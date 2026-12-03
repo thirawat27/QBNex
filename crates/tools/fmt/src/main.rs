@@ -8,14 +8,15 @@ use std::process::ExitCode;
 use qb_fmt::{KeywordCase, LineEnding, Options, format_bytes};
 
 const USAGE: &str = "\
-usage: qb-fmt [options] [file.bas ...]
+usage: qb fmt [options] [file.bas ...]
 
 With no files, reads standard input and writes standard output; `-` among
 the files is standard input too. With files, writes the formatted text to
 standard output unless --write or --check is given.
 
 options:
-  -w, --write              rewrite the files in place
+  -w, --write              rewrite the files in place and name each one
+                           (in qb fmt, -w is --write, not qb's -w warnings)
   --check                  write nothing; list the files that would change
                            and exit 1 if there are any
   --keyword-case <c>       upper (default), lower or preserve
@@ -103,7 +104,7 @@ fn run(args: Vec<OsString>, stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
             Err(e) => {
                 // reported, and the other files are still done
                 let what = if is_stdin { "reading standard input".to_string() } else { name };
-                let _ = writeln!(err, "qb-fmt: {what}: {e}");
+                let _ = writeln!(err, "qb fmt: {what}: {e}");
                 failed = true;
                 continue;
             }
@@ -116,9 +117,14 @@ fn run(args: Vec<OsString>, stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
                 return stdout_failed(err);
             }
         } else if write && !is_stdin {
-            if differs && let Err(e) = write_atomic(Path::new(f), &formatted) {
-                let _ = writeln!(err, "qb-fmt: {name}: {e}");
+            // say what happened to each file: a silent --write looked like nothing ran
+            if !differs {
+                let _ = writeln!(err, "unchanged  {name}");
+            } else if let Err(e) = write_atomic(Path::new(f), &formatted) {
+                let _ = writeln!(err, "qb fmt: {name}: {e}");
                 failed = true;
+            } else {
+                let _ = writeln!(err, "formatted  {name}");
             }
         } else if out.write_all(&formatted).is_err() {
             // (standard input has no file to rewrite: with --write it goes to standard output)
@@ -138,12 +144,12 @@ fn run(args: Vec<OsString>, stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
 }
 
 fn stdout_failed(err: &mut dyn Write) -> u8 {
-    let _ = writeln!(err, "qb-fmt: cannot write to standard output");
+    let _ = writeln!(err, "qb fmt: cannot write to standard output");
     2
 }
 
 fn usage_error(err: &mut dyn Write, msg: &str) -> u8 {
-    let _ = writeln!(err, "qb-fmt: {msg}\n\n{USAGE}");
+    let _ = writeln!(err, "qb fmt: {msg}\n\n{USAGE}");
     2
 }
 
@@ -293,6 +299,11 @@ mod tests {
         let (code, _, err) = qb_fmt(&[&os("--write"), &a.clone().into_os_string()], "");
         assert_eq!(code, 0, "{err}");
         assert_eq!(std::fs::read(&a).unwrap(), tidy());
+        assert!(err.contains("formatted") && err.contains("a.bas"), "{err}");
+        // a second run changes nothing, and says so
+        let (code, _, err) = qb_fmt(&[&os("--write"), &a.clone().into_os_string()], "");
+        assert_eq!(code, 0, "{err}");
+        assert!(err.contains("unchanged"), "{err}");
         let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, vec!["a.bas".to_string()]);
         #[cfg(unix)]

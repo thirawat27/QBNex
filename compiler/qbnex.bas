@@ -9331,6 +9331,7 @@ IF recompile THEN
         'temp folder lock #26 stays held (no close/relock window)
 
         ReportUnusedVariableWarnings
+        HaltOnPromotedWarnings
 
         FinishCompilerProgress
 
@@ -10952,6 +10953,7 @@ SUB addWarning (whichLineNumber AS LONG, includeLevel AS LONG, incLineNumber AS 
         IF lineStr = "" THEN lineStr = "?"
 
         _DEST _CONSOLE
+        HideCompilerProgress
         PRINT
         PRINT "[x] QBNex :: Error [" + GetDiagnosticCodeTag$(ERR_WARNING, warningCode) + "]  "; GetDiagnosticHeadline$(warningCode, warningMessage, warningContext)
         IF RTRIM$(locationText) <> "" THEN PRINT "  [@] " + RTRIM$(locationText)
@@ -10978,11 +10980,9 @@ SUB addWarning (whichLineNumber AS LONG, includeLevel AS LONG, incLineNumber AS 
             IF RTRIM$(causeText) <> "" THEN PRINT "  [!] cause    " + RTRIM$(causeText)
             IF RTRIM$(exampleText) <> "" THEN PRINT "  [+] example  " + RTRIM$(exampleText)
         END IF
-        PRINT
-        PRINT "[x] QBNex :: Build Halted  1 blocking diagnostic(s) (1 warning(s) promoted)"
-        WarnIfStaleOutputBinary
-        CleanupErrorHandler
-        SYSTEM 1
+        'the build goes on, so every warning is shown; it halts after the last check
+        '(HaltOnPromotedWarnings), before the program is written
+        EXIT SUB
     END IF
 
     IF ShowWarnings AND NOT IgnoreWarnings THEN
@@ -10991,9 +10991,8 @@ SUB addWarning (whichLineNumber AS LONG, includeLevel AS LONG, incLineNumber AS 
         thisincname$ = getfilepath$(incFileName$)
         thisincname$ = MID$(incFileName$, LEN(thisincname$) + 1)
 
-        'a warning starts a line of its own, not the end of the progress bar's line
-        '(the bar is drawn again below it)
-        IF compilerProgressVisible THEN PRINT
+        'the warnings are listed in place of the progress bar
+        HideCompilerProgress
         TuiColor 152
         IF includeLevel > 0 AND incLineNumber > 0 THEN
             PRINT thisincname$; ":";
@@ -11223,10 +11222,12 @@ SUB ShowRunHint (outPath$)
 END SUB
 
 SUB ShowWarningSummary
-    'how many warnings: -w printed them above; without it they are only counted
+    'how many warnings: -w printed them above; without it they are only counted.
+    '-q keeps the count (it is about warnings) but drops "No warnings."
     IF IgnoreWarnings = 0 THEN
         IF ShowWarnings THEN
             IF totalWarnings = 0 THEN
+                IF QuietMode THEN EXIT SUB
                 TuiColor 114: PRINT "No warnings."
             ELSE
                 TuiColor 222: PRINT str2$(totalWarnings) + " warning(s) shown above."
@@ -11249,6 +11250,29 @@ SUB CancelCompilerProgress
     END IF
 END SUB
 
+'a warning or a -Werror diagnostic is printed: the progress line is cleared and not drawn
+'again, so the warnings read as one list (it was drawn again after each one)
+SUB HideCompilerProgress
+    IF compilerProgressVisible THEN
+        PRINT CHR$(13) + SPACE$(79) + CHR$(13);
+        compilerProgressVisible = 0
+        compilerProgressLastPercentage = -1
+    END IF
+    compilerProgressHidden = -1
+END SUB
+
+'-Werror: every warning was shown as a blocking diagnostic; the build stops here, before
+'the program is written
+SUB HaltOnPromotedWarnings
+    IF WarningsAsErrors = 0 OR IgnoreWarnings OR totalWarnings = 0 THEN EXIT SUB
+    _DEST _CONSOLE
+    PRINT
+    PRINT "[x] QBNex :: Build Halted  " + str2$(totalWarnings) + " blocking diagnostic(s) (" + str2$(totalWarnings) + " warning(s) promoted)"
+    WarnIfStaleOutputBinary
+    CleanupErrorHandler
+    SYSTEM 1
+END SUB
+
 SUB ShowCompilerBanner
     IF compilerBannerShown = 0 THEN
         compilerStartTime = TIMER(.001)
@@ -11268,7 +11292,7 @@ SUB ShowCompilerBanner
         END IF
         PRINT
         compilerBannerShown = -1
-    ELSEIF compilerProgressVisible THEN
+    ELSEIF compilerProgressVisible OR compilerProgressHidden THEN
         EXIT SUB
     END IF
 

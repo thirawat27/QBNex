@@ -369,6 +369,17 @@ SUB RunToolSubcommand (sc$)
         END SELECT
         IF _FILEEXISTS(d$ + tool$) THEN exe$ = QBNexRoot$ + d$ + tool$: EXIT FOR
     NEXT
+    'a checkout whose cargo builds into another folder (CARGO_TARGET_DIR): its tools are
+    'newer than an installed qb-fmt on the PATH
+    IF LEN(exe$) = 0 AND LEN(ENVIRON$("CARGO_TARGET_DIR")) THEN
+        d$ = ENVIRON$("CARGO_TARGET_DIR")
+        IF RIGHT$(d$, 1) <> pathsep$ AND RIGHT$(d$, 1) <> "/" THEN d$ = d$ + pathsep$
+        IF _FILEEXISTS(d$ + "release" + pathsep$ + tool$) THEN
+            exe$ = d$ + "release" + pathsep$ + tool$
+        ELSEIF _FILEEXISTS(d$ + "debug" + pathsep$ + tool$) THEN
+            exe$ = d$ + "debug" + pathsep$ + tool$
+        END IF
+    END IF
     IF LEN(exe$) THEN c$ = ShellArg$(exe$) ELSE c$ = ShellArg$("qb-" + sc$)
     FOR k = 2 TO _COMMANDCOUNT
         c$ = c$ + " " + ShellArg$(COMMAND$(k))
@@ -383,7 +394,7 @@ SUB RunToolSubcommand (sc$)
     IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)
     rc = SHELL(c$)
     IF LEN(exe$) = 0 AND ((os$ = "WIN" AND rc = 9009) OR (os$ <> "WIN" AND rc = 127)) THEN
-        PRINT "qb: qb-" + sc$ + " was not found. Build it with: cargo build --release -p qb-" + sc$
+        PRINT "qb: qb-" + sc$ + " was not found. Build it with: cargo build --release -p qb-" + sc$ + " --target-dir target"
     END IF
     SYSTEM rc
 END SUB
@@ -535,7 +546,7 @@ SUB ApplyLetterSwitch (c$)
 END SUB
 
 FUNCTION ParseCMDLineArgs$ ()
-    DIM PassedFileName$, firstArg AS LONG, runSubcommand AS LONG, k AS LONG, termVar$
+    DIM PassedFileName$, firstArg AS LONG, runSubcommand AS LONG, k AS LONG, termVar$, noEffect$
 
     'qb fmt / lsp / dap go to the tools; qb run <file> builds and runs; everything else
     'is for the compiler
@@ -615,7 +626,8 @@ FUNCTION ParseCMDLineArgs$ ()
         CASE "-c", "-x", "-p", "-z"
             'QB64 switches that change nothing here (compiling is what qb always does,
             'it always prints to the console and nothing is precompiled): not in the help,
-            'but accepted so old build scripts keep working
+            'but accepted so old build scripts keep working; a note says they did nothing
+            noEffect$ = noEffect$ + " " + COMMAND$(i)
             cmdlineswitch = -1
         CASE "-o"
             IF LEN(COMMAND$(i + 1)) = 0 THEN
@@ -674,6 +686,8 @@ FUNCTION ParseCMDLineArgs$ ()
             END IF
         END SELECT
     NEXT i
+
+    IF LEN(noEffect$) AND QuietMode = 0 THEN PRINT "Note: QB64 switch(es)" + noEffect$ + " have no effect in qb (it always builds an executable)."
 
     'the ignorewarnings setting hides warnings, also the ones -Werror would block on
     IF IgnoreWarnings THEN SetWarningsAsErrors 0

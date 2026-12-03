@@ -21,6 +21,7 @@ DIM SHARED RunArgs$
 DIM SHARED RunArgsShown$
 DIM SHARED compilerBannerShown AS _BYTE
 DIM SHARED compilerProgressVisible AS _BYTE
+DIM SHARED compilerProgressHidden AS _BYTE
 DIM SHARED compilerProgressLastPercentage AS LONG
 DIM SHARED compilerStartTime AS DOUBLE
 DIM SHARED tuiVT AS _BYTE

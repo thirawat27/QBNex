@@ -2786,7 +2786,8 @@ SUB IrFinish (src$, outExe$)
         OPEN outPath$ FOR BINARY AS #fh
         PUT #fh, , q$
         CLOSE #fh
-        IF QuietMode = 0 THEN PRINT: PRINT "QIR written: " + outPath$: ShowWarningSummary
+        IF QuietMode = 0 THEN PRINT: PRINT "QIR written: " + outPath$
+        ShowWarningSummary
         IF RunAfterBuild THEN PRINT "Not run: --run starts an executable, and QIR text was written"
         ExitCompilerProcess
     END IF
@@ -2820,7 +2821,8 @@ SUB IrFinish (src$, outExe$)
         IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)
         rc = _SHELLHIDE(c$)
         IF rc = 0 AND _FILEEXISTS(outPath$) THEN
-            IF QuietMode = 0 THEN PRINT "QIR: linked " + outPath$: ShowRunHint outPath$: ShowWarningSummary
+            IF QuietMode = 0 THEN PRINT "QIR: linked " + outPath$: ShowRunHint outPath$
+            ShowWarningSummary
             IrRunAfterBuild outPath$
             SYSTEM 0
         END IF
@@ -2852,7 +2854,7 @@ SUB IrFinish (src$, outExe$)
     PUT #fh, , l$
     CLOSE #fh
     IF os$ <> "WIN" THEN SHELL _HIDE "chmod +x " + QuotedFilename$(outPath$)
-    IF QuietMode = 0 THEN ShowBuildComplete outPath$
+    IF QuietMode = 0 THEN ShowBuildComplete outPath$ ELSE ShowWarningSummary
     IF HasErrors% = 0 AND compfailed = 0 THEN IrRunAfterBuild outPath$
     ExitCompilerProcess
 END SUB

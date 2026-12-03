@@ -181,6 +181,12 @@ rem ---- -m ----
 call :run mono 0 "%T%\clean.bas" -m -o "%T%\mono.exe"
 call :exists "%T%\mono.exe"
 
+rem ---- QB64 switches that do nothing here: accepted, with a note ----
+call :run qb64sw 0 "%T%\clean.bas" -z -o "%T%\qb64sw.exe"
+call :has qb64sw "have no effect in qb"
+call :run qb64sw_q 0 "%T%\clean.bas" -z -q -o "%T%\qb64sw_q.exe"
+call :hasnot qb64sw_q "have no effect in qb"
+
 rem ---- warnings: counted, -w shows them, -Werror blocks ----
 call :run warn 0 "%T%\warn.bas" -o "%T%\warn.exe"
 call :has warn "warning(s) not shown; add -w"
@@ -190,6 +196,13 @@ call :has warn_w "warning: unused variable"
 call :has warn_w "warning(s) shown above"
 call :run clean_w 0 "%T%\clean.bas" -w -o "%T%\clean_w.exe"
 call :has clean_w "No warnings."
+rem -q keeps the warning count (help: warnings are still shown); -wq says nothing on a clean build
+call :run warn_q 0 "%T%\warn.bas" -q -o "%T%\warn_q.exe"
+call :has warn_q "warning(s) not shown; add -w"
+call :run warn_wq 0 "%T%\warn.bas" -wq -o "%T%\warn_wq.exe"
+call :has warn_wq "warning(s) shown above"
+call :run clean_wq 0 "%T%\clean.bas" -wq -o "%T%\clean_wq.exe"
+call :hasnot clean_wq "No warnings."
 call :run werror 1 "%T%\warn.bas" -Werror -o "%T%\werror.exe"
 call :has werror "warning promoted to blocking diagnostic"
 call :missing "%T%\werror.exe"

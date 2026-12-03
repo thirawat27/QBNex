@@ -180,6 +180,12 @@ exists "$T/quiet"
 run mono 0 "$T/clean.bas" -m -o "$T/mono"
 exists "$T/mono"
 
+# ---- QB64 switches that do nothing here: accepted, with a note ----
+run qb64sw 0 "$T/clean.bas" -z -o "$T/qb64sw"
+has qb64sw "have no effect in qb"
+run qb64sw_q 0 "$T/clean.bas" -z -q -o "$T/qb64sw_q"
+hasnot qb64sw_q "have no effect in qb"
+
 # ---- warnings: counted, -w shows them, -Werror blocks ----
 run warn 0 "$T/warn.bas" -o "$T/warn"
 has warn "warning(s) not shown; add -w"
@@ -189,6 +195,13 @@ has warn_w "warning: unused variable"
 has warn_w "warning(s) shown above"
 run clean_w 0 "$T/clean.bas" -w -o "$T/clean_w"
 has clean_w "No warnings."
+# -q keeps the warning count (help: warnings are still shown); -wq says nothing on a clean build
+run warn_q 0 "$T/warn.bas" -q -o "$T/warn_q"
+has warn_q "warning(s) not shown; add -w"
+run warn_wq 0 "$T/warn.bas" -wq -o "$T/warn_wq"
+has warn_wq "warning(s) shown above"
+run clean_wq 0 "$T/clean.bas" -wq -o "$T/clean_wq"
+hasnot clean_wq "No warnings."
 run werror 1 "$T/warn.bas" -Werror -o "$T/werror"
 has werror "warning promoted to blocking diagnostic"
 missing "$T/werror"
