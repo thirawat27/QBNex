@@ -5,6 +5,26 @@ All notable changes to QBNex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-03
+
+### Added
+
+- `examples/showcase/dreamcore.bas`: DREAMCORE, a 15-minute walk through 50 dream scenes raymarched on the GPU by a WGSL `_SHADER`, with music, place sounds and a spoken voice. `dreamcore_v1.bas` keeps the first version.
+
+### Fixed
+
+- `-q` hid the warning count along with the build output, though `qb --help` says warnings are still shown; it now prints the count. `-wq` now ends with the "shown above" line.
+- `-Werror` stopped at the first warning, so the others were never shown; it now lists every warning before it halts.
+- The progress bar was drawn again after every warning and split the list; it is now cleared once warnings start.
+- The QB64 switches `-c`, `-x`, `-p` and `-z` were accepted without a word; they now print a note (not under `-q`).
+- `qb fmt --write` rewrote files and printed nothing; it now names each file as formatted or unchanged.
+- `qb fmt` missed a `qb-fmt` built under `CARGO_TARGET_DIR` and ran an older installed one instead; it now looks there too.
+
+### Security
+
+- `curve25519-dalek` (used through `rustls-rustcrypto` for TLS) is updated to 5.1.0 for RUSTSEC-2026-0620, a scalar multiplication bug in its AVX-512 back end.
+- Rust dependencies are updated to their latest compatible versions; this replaces `pin-project-lite` 0.2.18 and `sha2` 0.11.2, which were yanked.
+
 ## [2.0.0] - 2026-11-27
 
 In QBNex 2.0, programs are compiled to QIR and run by a Rust runtime. Old
@@ -574,7 +594,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/thirawat27/QBNex/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/thirawat27/QBNex/releases/tag/v2.0.0
 [1.0.4]: https://github.com/thirawat27/QBNex/releases/tag/v1.0.4
 [1.0.3]: https://github.com/thirawat27/QBNex/releases/tag/v1.0.3
