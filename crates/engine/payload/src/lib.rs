@@ -17,6 +17,8 @@
 //! Every number is little endian. Both parts are found from the end of the file,
 //! so a reader needs only the last few dozen bytes to know where each one starts.
 
+pub mod resources;
+
 pub const MAGIC_IR: &[u8; 8] = b"QBNEXIR0";
 pub const MAGIC_IR_ZLIB: &[u8; 8] = b"QBNEXIZ0";
 pub const MAGIC_NATIVE: &[u8; 8] = b"QBNEXAO1";

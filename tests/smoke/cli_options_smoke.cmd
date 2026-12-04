@@ -134,10 +134,21 @@ call :run include_missing 1 "%T%\src\readme.bas" -q -o "%T%\readme.exe"
 popd
 call :has include_missing "File README.md not found (looked in"
 call :hasnot include_missing "Metacommands must start with"
-> "%T%\src\app.ico" echo not an icon: $EXEICON is accepted without effect
+rem the icon and $VERSIONINFO go into the executable, which still runs
+copy /y "%ROOT%..\..\assets\icons\windows\QBNex.ico" "%T%\src\app.ico" >nul
 > "%T%\src\icon.bas" echo $EXEICON:'app.ico'
+>> "%T%\src\icon.bas" echo $VERSIONINFO:CompanyName=Smoke Test Co
+>> "%T%\src\icon.bas" echo $VERSIONINFO:FILEVERSION#=1,2,3,4
 >> "%T%\src\icon.bas" echo PRINT "ICON_OK"
 call :run exeicon 0 "%T%\src\icon.bas" -q -o "%T%\icon.exe"
+"%T%\icon.exe" < NUL > "%T%\icon_run.txt" 2>&1
+call :has icon_run "ICON_OK"
+powershell -NoProfile -Command "$v = (Get-Item -LiteralPath $env:T\icon.exe).VersionInfo; $v.CompanyName + ' ' + $v.FileVersion" < NUL > "%T%\icon_ver.txt" 2>&1
+call :has icon_ver "Smoke Test Co 1.2.3.4"
+> "%T%\src\bad.ico" echo not an icon
+> "%T%\src\badicon.bas" echo $EXEICON:'bad.ico'
+call :run badicon 1 "%T%\src\badicon.bas" -q -o "%T%\badicon.exe"
+call :has badicon "is not an icon (.ico) file"
 copy /y "%SystemRoot%\System32\version.dll" "%T%\src\lib\mylib.dll" >nul
 > "%T%\src\dynlib.bas" echo DECLARE DYNAMIC LIBRARY "lib\mylib"
 >> "%T%\src\dynlib.bas" echo FUNCTION GetFileVersionInfoSizeA^& (BYVAL f AS _OFFSET, BYVAL h AS _OFFSET)

@@ -249,10 +249,11 @@ Compiled, but different:
   replace a running program: this one closes its files, stops its sound, hides
   its window and waits in the background for the other program, then ends with
   that program's exit code. Each program opens its own window.
-- `$EXEICON` and `$VERSIONINFO` are checked and accepted, but the executable
-  gets neither the icon nor the version information: it is the runner with the
-  program's QIR appended, and no Windows resource step runs. `$CHECKING:OFF` is
-  accepted and changes nothing; the checks stay on.
+- `$EXEICON` and `$VERSIONINFO` go into a Windows executable: Explorer shows the
+  icon, and the Details tab of its properties shows the version information.
+  Linux and macOS executables have no place for either (macOS shows an icon only
+  for an `.app` bundle), so there both are checked and change nothing.
+  `$CHECKING:OFF` is accepted and changes nothing; the checks stay on.
 - Sounds opened without `"STREAM"` are decoded into memory and limited to
   4 hours / 4 GiB of samples (a longer file fails to open: use `"STREAM"`);
   images are limited to 2^28 pixels (16384 x 16384) for PNG, JPEG, GIF, PCX

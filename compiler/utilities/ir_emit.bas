@@ -2821,6 +2821,7 @@ SUB IrFinish (src$, outExe$)
         IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)
         rc = _SHELLHIDE(c$)
         IF rc = 0 AND _FILEEXISTS(outPath$) THEN
+            IrExeResources runner$, outPath$
             IF QuietMode = 0 THEN PRINT "QIR: linked " + outPath$: ShowRunHint outPath$
             ShowWarningSummary
             IrRunAfterBuild outPath$
@@ -2853,10 +2854,57 @@ SUB IrFinish (src$, outExe$)
     l$ = MKL$(LEN(z$)) + MKL$(0) + MKL$(LEN(q$)) + MKL$(0) + "QBNEXIZ0"
     PUT #fh, , l$
     CLOSE #fh
+    IrExeResources runner$, outPath$
     IF os$ <> "WIN" THEN SHELL _HIDE "chmod +x " + QuotedFilename$(outPath$)
     IF QuietMode = 0 THEN ShowBuildComplete outPath$ ELSE ShowWarningSummary
     IF HasErrors% = 0 AND compfailed = 0 THEN IrRunAfterBuild outPath$
     ExitCompilerProcess
+END SUB
+
+'$EXEICON and $VERSIONINFO: the runner writes the icon and the version information into the
+'Windows executable as its resource section; the packed runner and the program after it stay
+'as they are. Linux and macOS executables have no place for either, so they get neither.
+SUB IrExeResources (runner$, exe$)
+    DIM fh AS LONG, spec$, errf$, c$, rc AS LONG, m$
+    IF os$ <> "WIN" THEN EXIT SUB
+    IF ExeIconSet = 0 AND VersionInfoSet = 0 THEN EXIT SUB
+    spec$ = tmpdir$ + "resources.txt"
+    errf$ = tmpdir$ + "resources.err"
+    fh = FREEFILE
+    OPEN spec$ FOR OUTPUT AS #fh
+    IF ExeIconSet THEN PRINT #fh, "icon=" + ExeIconPath$
+    IF LEN(viFileVersionNum$) THEN PRINT #fh, "FILEVERSION#=" + viFileVersionNum$
+    IF LEN(viProductVersionNum$) THEN PRINT #fh, "PRODUCTVERSION#=" + viProductVersionNum$
+    IF LEN(viCompanyName$) THEN PRINT #fh, "CompanyName=" + viCompanyName$
+    IF LEN(viFileDescription$) THEN PRINT #fh, "FileDescription=" + viFileDescription$
+    IF LEN(viFileVersion$) THEN PRINT #fh, "FileVersion=" + viFileVersion$
+    IF LEN(viInternalName$) THEN PRINT #fh, "InternalName=" + viInternalName$
+    IF LEN(viLegalCopyright$) THEN PRINT #fh, "LegalCopyright=" + viLegalCopyright$
+    IF LEN(viLegalTrademarks$) THEN PRINT #fh, "LegalTrademarks=" + viLegalTrademarks$
+    IF LEN(viOriginalFilename$) THEN PRINT #fh, "OriginalFilename=" + viOriginalFilename$
+    IF LEN(viProductName$) THEN PRINT #fh, "ProductName=" + viProductName$
+    IF LEN(viProductVersion$) THEN PRINT #fh, "ProductVersion=" + viProductVersion$
+    IF LEN(viComments$) THEN PRINT #fh, "Comments=" + viComments$
+    IF LEN(viWeb$) THEN PRINT #fh, "Web=" + viWeb$
+    CLOSE #fh
+    IF _FILEEXISTS(errf$) THEN KILL errf$
+    c$ = ShellArg$(runner$) + " resources " + ShellArg$(exe$) + " " + ShellArg$(spec$) + " 2> " + ShellArg$(errf$)
+    'cmd /c takes away the first and the last quote of a line with several quoted names
+    rc = _SHELLHIDE(CHR$(34) + c$ + CHR$(34))
+    IF rc = 0 THEN EXIT SUB
+    m$ = ""
+    IF _FILEEXISTS(errf$) THEN
+        fh = FREEFILE
+        OPEN errf$ FOR INPUT AS #fh
+        IF EOF(fh) = 0 THEN LINE INPUT #fh, m$
+        CLOSE #fh
+    END IF
+    IF LEFT$(m$, 9) = "qb-exec: " THEN m$ = MID$(m$, 10)
+    IF m$ = "" THEN m$ = "the runner ended with code " + LTRIM$(STR$(rc))
+    PRINT
+    PRINT "Cannot give " + exe$ + " its icon and version information: " + m$
+    IF _FILEEXISTS(exe$) THEN KILL exe$
+    SYSTEM 1
 END SUB
 
 '--run: start the executable just built, from the folder qb was started in, and leave with

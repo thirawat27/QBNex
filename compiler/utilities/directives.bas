@@ -532,6 +532,7 @@ END FUNCTION
 
 FUNCTION ValidateVersionInfoValue% (versionInfoKey AS STRING, versionInfoValue AS STRING)
     DIM viCommas AS LONG
+    DIM viStart AS LONG, viEnd AS LONG
 
     ValidateVersionInfoValue% = 0
     IF LEN(versionInfoValue) = 0 THEN
@@ -549,6 +550,19 @@ FUNCTION ValidateVersionInfoValue% (versionInfoKey AS STRING, versionInfoValue A
             EXIT FUNCTION
         END IF
     NEXT
+
+    'each number is 16 bits in the executable's version resource
+    viStart = 1
+    DO
+        viEnd = INSTR(viStart, versionInfoValue, ",")
+        IF viEnd = 0 THEN viEnd = LEN(versionInfoValue) + 1
+        IF viEnd = viStart OR VAL(MID$(versionInfoValue, viStart, viEnd - viStart)) > 65535 THEN
+            ModuleError$ = "Expected $VERSIONINFO:" + versionInfoKey + "=#,#,#,# (4 comma-separated numbers from 0 to 65535: major, minor, revision and build)"
+            ValidateVersionInfoValue% = -1
+            EXIT FUNCTION
+        END IF
+        viStart = viEnd + 1
+    LOOP WHILE viStart <= LEN(versionInfoValue)
 END FUNCTION
 
 FUNCTION HandleVersionInfoDirective% (upperLine AS STRING, rawLine AS STRING)
@@ -634,6 +648,7 @@ FUNCTION HandleExeIconDirective% (upperLine AS STRING, rawLine AS STRING)
     DIM secondDelimiter AS LONG
     DIM exeIconFile AS STRING
     DIM iconPath AS STRING
+    DIM iconHandle AS LONG, iconHead AS STRING
     HandleExeIconDirective% = 0
     IF LEFT$(upperLine, 8) <> "$EXEICON" THEN EXIT FUNCTION
 
@@ -684,8 +699,21 @@ FUNCTION HandleExeIconDirective% (upperLine AS STRING, rawLine AS STRING)
             EXIT FUNCTION
         END IF
 
+        'the icon goes into the executable: an .ico starts with 0, 1 (an icon) and its image count
+        iconHead = STRING$(6, 0)
+        iconHandle = FREEFILE
+        OPEN exeIconFile FOR BINARY AS #iconHandle
+        IF LOF(iconHandle) >= 6 THEN GET #iconHandle, 1, iconHead
+        CLOSE #iconHandle
+        IF LEFT$(iconHead, 4) <> CHR$(0) + CHR$(0) + CHR$(1) + CHR$(0) OR CVI(MID$(iconHead, 5, 2)) = 0 THEN
+            ModuleError$ = "File '" + exeIconFile + "' is not an icon (.ico) file"
+            HandleExeIconDirective% = 2
+            EXIT FUNCTION
+        END IF
+
     END IF
 
+    ExeIconPath$ = exeIconFile
     ExeIconSet = linenumber
     SetDependency DEPENDENCY_ICON
     HandleExeIconDirective% = 3

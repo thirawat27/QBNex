@@ -115,6 +115,8 @@ DIM SHARED maxLineNumber AS LONG
 DIM SHARED ExeIconSet AS LONG, qbnexprefix$, qbnexprefix_set
 DIM SHARED recompileDimSharedInitialized AS _BYTE
 DIM SHARED VersionInfoSet AS _BYTE
+'$EXEICON: the icon file, found next to the source (Windows builds put it into the executable)
+DIM SHARED ExeIconPath$
 
 'Variables to handle $VERSIONINFO metacommand:
 DIM SHARED viFileVersionNum$, viProductVersionNum$, viCompanyName$
@@ -1203,7 +1205,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
             addmetadynamic = 0
             DynamicMode = 0
             optionbase = 0
-            ExeIconSet = 0
+            ExeIconSet = 0: ExeIconPath$ = ""
             VersionInfoSet = 0
             viFileVersionNum$ = "": viProductVersionNum$ = "": viCompanyName$ = ""
             viFileDescription$ = "": viFileVersion$ = "": viInternalName$ = ""

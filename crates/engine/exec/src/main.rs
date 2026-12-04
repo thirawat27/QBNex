@@ -14,6 +14,8 @@
 //!   library into an ordinary executable (`qb_link::toolchain`). The two
 //!   payload forms above are the fallback (`--payload`).
 //! - `qb-exec native-kit ...` builds the kit (see `qb_link::toolchain`).
+//! - `qb-exec resources program.exe spec.txt` gives a Windows executable the
+//!   icon and version information of `$EXEICON` and `$VERSIONINFO`.
 //! - Development: `qb-exec program.qir` runs a QIR file directly.
 
 use std::io::{BufWriter, Write};
@@ -141,6 +143,66 @@ fn build(args: &[std::ffi::OsString]) -> ! {
     std::process::exit(0)
 }
 
+/// `qb-exec resources <program.exe> <spec>`: gives a Windows executable the icon
+/// and the version information of `$EXEICON` and `$VERSIONINFO`. `spec` holds one
+/// `key=value` per line: `icon=<.ico file>`, `FILEVERSION#=1,2,3,4`,
+/// `PRODUCTVERSION#=...` and the text fields (`CompanyName=...`). Text that is not
+/// UTF-8 is read as Latin-1. The bytes after the executable's sections (the packed
+/// runner and the program) stay as they are.
+fn resources(args: &[std::ffi::OsString]) -> ! {
+    use qb_payload::resources as rs;
+    let (Some(exe_path), Some(spec_path)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: qb-exec resources <program.exe> <spec file>");
+        std::process::exit(2)
+    };
+    let fail = |msg: String| -> ! {
+        eprintln!("qb-exec: {msg}");
+        std::process::exit(1)
+    };
+    let spec = read(spec_path);
+    let spec = String::from_utf8(spec.clone()).unwrap_or_else(|_| spec.iter().map(|&b| char::from(b)).collect());
+    let mut info = rs::VersionInfo::default();
+    let mut add = Vec::new();
+    let mut has_version = false;
+    for line in spec.lines() {
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let (key, value) = (key.trim(), value.trim_end_matches('\r'));
+        match key.to_ascii_uppercase().as_str() {
+            "ICON" => {
+                let ico = std::fs::read(value).unwrap_or_else(|e| fail(format!("cannot read the icon {value}: {e}")));
+                add.extend(rs::icon_resources(&ico, 1).unwrap_or_else(|e| fail(format!("{value}: {e}"))));
+            }
+            "FILEVERSION#" => {
+                info.file_version = Some(rs::parse_version_numbers(value).unwrap_or_else(|e| fail(format!("FILEVERSION#: {e}"))));
+                has_version = true;
+            }
+            "PRODUCTVERSION#" => {
+                info.product_version = Some(rs::parse_version_numbers(value).unwrap_or_else(|e| fail(format!("PRODUCTVERSION#: {e}"))));
+                has_version = true;
+            }
+            _ => {
+                info.strings.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+                info.strings.push((key.to_string(), value.to_string()));
+                has_version = true;
+            }
+        }
+    }
+    if has_version {
+        add.push(rs::Resource {
+            kind: rs::ResId::Id(rs::RT_VERSION),
+            name: rs::ResId::Id(1),
+            lang: rs::LANG_EN_US,
+            data: rs::version_resource(&info),
+        });
+    }
+    let exe = read(exe_path);
+    let out = rs::set_resources(&exe, &add).unwrap_or_else(|e| fail(format!("{}: {e}", exe_path.to_string_lossy())));
+    if let Err(e) = std::fs::write(exe_path, out) {
+        fail(format!("cannot write {}: {e}", exe_path.to_string_lossy()))
+    }
+    std::process::exit(0)
+}
+
 /// Marks a Windows executable as a GUI program, so starting it opens no console
 /// window next to its own (a program with `$CONSOLE` keeps the console). Other
 /// executable formats are left as they are.
@@ -193,6 +255,9 @@ fn main() {
     }
     if packaged.is_none() && args.first().is_some_and(|a| a == "native-kit") {
         native_kit(&args[1..]);
+    }
+    if packaged.is_none() && args.first().is_some_and(|a| a == "resources") {
+        resources(&args[1..]);
     }
     // the program text is copied out of the executable once (it can be megabytes)
     let (src, image) = match packaged {
