@@ -345,6 +345,7 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                     },
                 ),
                 Inst::Not { dst, src } => set(*dst, V::I(wrap(ty(*dst), !get(*src).i()))),
+                Inst::Select { dst, cond, a, b } => set(*dst, if get(*cond).i() != 0 { get(*a) } else { get(*b) }),
                 Inst::GLoad { dst, slot: s } => set(*dst, unsafe { read(gslot(*s) as *const u8, ty(*dst)) }),
                 Inst::GStore { slot: s, src } => unsafe { write_slot(gslot(*s), ty(*src), get(*src)) },
                 Inst::AddrOf { dst, slot: s } => set(*dst, V::I(slot(*s) as i64)),
@@ -433,8 +434,77 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                     }
                 }
                 Inst::Raise { code } => fail!(get(*code).i() as i32),
-                Inst::VAElem { load, reg, table, index, view_off, elem, idx, slow } => {
+                Inst::MAddr { dst, desc, idx, idx2, slow } => {
+                    let d = get(*desc).i();
                     let i = get(*idx).i();
+                    let j = idx2.map(|r| get(r).i());
+                    let id = (d & i64::MAX) as u64;
+                    // SAFETY: the embedder keeps `mviews_len` views valid while code runs.
+                    let view = (d < 0 && id < ctx.mviews_len).then(|| unsafe { *ctx.mviews.add(id as usize) });
+                    let fast = view.and_then(|v| {
+                        let k0 = i.wrapping_sub(v.lbound[0]);
+                        let in0 = (k0 as u64) < (v.len[0] as u64);
+                        match j {
+                            None => (v.ndim == 1 && in0).then_some(k0),
+                            Some(j) => {
+                                let k1 = j.wrapping_sub(v.lbound[1]);
+                                (v.ndim == 2 && in0 && (k1 as u64) < (v.len[1] as u64)).then(|| k0.wrapping_add(k1.wrapping_mul(v.len[0])))
+                            }
+                        }
+                        .map(|k| (v.data as i64).wrapping_add(k.wrapping_mul(v.esize)))
+                    });
+                    match fast {
+                        Some(a) => set(*dst, V::I(a)),
+                        None => {
+                            let mut args = vec![d as u64, i as u64];
+                            args.extend(j.map(|j| j as u64));
+                            let r = unsafe { thunks.call(*slow, ctx, &args) };
+                            set(*dst, V::I(r as i64));
+                            if ctx.err != 0 {
+                                ctx.err_line = line;
+                                ctx.exit_pc = pc;
+                                return status::ERROR;
+                            }
+                        }
+                    }
+                }
+                Inst::MLoad { dst, ptr, off, mem } | Inst::MStore { ptr, off, mem, src: dst } => {
+                    let a = get(*ptr).i().wrapping_add(i64::from(*off));
+                    if a <= 0 {
+                        fail!(5);
+                    }
+                    let p = a as usize;
+                    // SAFETY: test programs point at live buffers.
+                    unsafe {
+                        if matches!(inst, Inst::MLoad { .. }) {
+                            let v = match mem {
+                                MemTy::I8 => V::I(i64::from((p as *const i8).read())),
+                                MemTy::U8 => V::I(i64::from((p as *const u8).read())),
+                                MemTy::I16 => V::I(i64::from((p as *const i16).read_unaligned())),
+                                MemTy::U16 => V::I(i64::from((p as *const u16).read_unaligned())),
+                                MemTy::I32 => V::I(i64::from((p as *const i32).read_unaligned())),
+                                MemTy::U32 => V::I(i64::from((p as *const u32).read_unaligned())),
+                                MemTy::I64 => V::I((p as *const i64).read_unaligned()),
+                                MemTy::F32 => V::F64(f64::from((p as *const f32).read_unaligned())),
+                                MemTy::F64 => V::F64((p as *const f64).read_unaligned()),
+                            };
+                            set(*dst, v);
+                        } else {
+                            let v = get(*dst);
+                            match mem {
+                                MemTy::I8 | MemTy::U8 => (p as *mut u8).write(v.i() as u8),
+                                MemTy::I16 | MemTy::U16 => (p as *mut u16).write_unaligned(v.i() as u16),
+                                MemTy::I32 | MemTy::U32 => (p as *mut u32).write_unaligned(v.i() as u32),
+                                MemTy::I64 => (p as *mut i64).write_unaligned(v.i()),
+                                MemTy::F32 => (p as *mut f32).write_unaligned(as_f64(v) as f32),
+                                MemTy::F64 => (p as *mut f64).write_unaligned(as_f64(v)),
+                            }
+                        }
+                    }
+                }
+                Inst::VAElem { load, reg, table, index, view_off, elem, idx, idx2, slow } => {
+                    let i = get(*idx).i();
+                    let j = idx2.map(|r| get(r).i());
                     // SAFETY: the embedder keeps the table and the views valid while code runs.
                     let fast = unsafe {
                         let p = *ctx.tables[*table as usize].add(*index as usize);
@@ -442,9 +512,17 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                             None
                         } else {
                             let v = *((p as usize + *view_off as usize) as *const qb_jit::ctx::ArrView);
-                            let k = i.wrapping_sub(v.lbound);
-                            (!v.data.is_null() && (k as u64) < (v.count as u64))
-                                .then(|| v.data.add(k as usize * elem.size() as usize))
+                            let (k, inb) = match j {
+                                None => {
+                                    let k = i.wrapping_sub(v.lbound);
+                                    (k, (k as u64) < (v.count as u64))
+                                }
+                                Some(j) => {
+                                    let (k1, k2) = (i.wrapping_sub(v.lbound2[0]), j.wrapping_sub(v.lbound2[1]));
+                                    (k1.wrapping_mul(v.len2[1]).wrapping_add(k2), (k1 as u64) < (v.len2[0] as u64) && (k2 as u64) < (v.len2[1] as u64))
+                                }
+                            };
+                            (!v.data.is_null() && inb).then(|| v.data.add(k as usize * elem.size() as usize))
                         }
                     };
                     match fast {
@@ -463,7 +541,11 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                         }
                         None => {
                             let bits = unsafe { *slot(*reg) };
-                            let args = if *load { vec![u64::from(*index), i as u64] } else { vec![u64::from(*index), i as u64, bits] };
+                            let mut args = vec![u64::from(*index), i as u64];
+                            args.extend(j.map(|j| j as u64));
+                            if !*load {
+                                args.push(bits);
+                            }
                             let ret = unsafe { thunks.call(*slow, ctx, &args) };
                             if *load {
                                 unsafe { *slot(*reg) = ret };

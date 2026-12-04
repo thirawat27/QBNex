@@ -10,6 +10,7 @@
 
 use qb_runtime::error::code;
 use crate::bytecode::{DimMode, MTy, MVar};
+use qb_jit::ctx::MemView;
 
 pub(crate) enum Block {
     Bytes { data: Vec<u8>, strs: bool },
@@ -54,7 +55,15 @@ pub(crate) struct Mem {
     var_pool: Vec<Vec<Vec<u8>>>,
     /// per variable group (`Module::vgroups`): the byte ranges that hold string handles
     pub(crate) group_strs: Vec<Vec<(u32, u32)>>,
+    /// What native code reads to address array elements without a call: entry
+    /// `id` describes the array block `id` (`MemView::NONE` for every other
+    /// block). A fixed number of entries, so the table never moves; arrays with
+    /// a larger id take the host call.
+    views: Box<[MemView]>,
 }
+
+/// Arrays whose element addresses native code computes inline (block ids below this).
+const MEM_VIEWS: usize = 4096;
 
 /// Largest buffer a freed string handle keeps for its next string.
 const FREE_STR_KEEP: usize = 1 << 14;
@@ -73,7 +82,35 @@ type R<T> = Result<T, i32>;
 
 impl Mem {
     pub(crate) fn new() -> Mem {
-        Mem { strs: vec![Vec::new()], ..Mem::default() }
+        Mem { strs: vec![Vec::new()], views: vec![MemView::NONE; MEM_VIEWS].into_boxed_slice(), ..Mem::default() }
+    }
+
+    /// The element views native code reads (see `views`).
+    pub(crate) fn views(&self) -> &[MemView] {
+        &self.views
+    }
+
+    /// Brings the view of block `id` up to date with its array (if it is one).
+    fn sync_view(&mut self, id: u32) {
+        if id as usize >= self.views.len() {
+            return;
+        }
+        let v = match self.blocks.get(id as usize) {
+            Some(Block::Arr(a)) => match (a.data, a.dims.as_slice()) {
+                (Some(d), dims @ ([_] | [_, _])) => {
+                    let mut v = MemView { data: 0, esize: i64::from(a.esize), ndim: dims.len() as i64, ..MemView::NONE };
+                    for (k, (lo, hi)) in dims.iter().enumerate() {
+                        v.lbound[k] = *lo;
+                        v.len[k] = hi - lo + 1;
+                    }
+                    v.data = self.block_addr(d);
+                    v
+                }
+                _ => MemView::NONE,
+            },
+            _ => MemView::NONE,
+        };
+        self.views[id as usize] = v;
     }
 
     fn alloc(&mut self, b: Block) -> u32 {
@@ -135,6 +172,7 @@ impl Mem {
             }
             Block::Free => return,
         }
+        self.sync_view(i);
         self.free_blocks.push(i);
     }
 
@@ -466,6 +504,7 @@ impl Mem {
         a.dims = bounds;
         a.fixed = kind == DimMode::Static;
         a.erased = false;
+        self.sync_view((desc & !ARR_TAG) as u32);
         Ok(())
     }
 
@@ -496,6 +535,7 @@ impl Mem {
         if let Some(d) = a.data.take() {
             self.free_data(d);
         }
+        self.sync_view((desc & !ARR_TAG) as u32);
         Ok(())
     }
 
@@ -589,6 +629,30 @@ mod tests {
         // the data block has a real byte there (an empty Vec has only a dangling address)
         let d = m.arr(desc).unwrap().data.unwrap();
         assert!(matches!(&m.blocks[d as usize], Block::Bytes { data, .. } if !data.is_empty() && data.as_ptr() as u64 == p));
+    }
+
+    /// The view native code reads gives the same element addresses as `aaddr`,
+    /// follows REDIM, and is gone after ERASE and after the array is freed.
+    #[test]
+    fn array_views_follow_dim_redim_and_erase() {
+        let mut m = Mem::new();
+        let (desc, id) = m.new_var(&MVar { size: 12, strs: false, array: true });
+        let view = |m: &Mem| m.views()[id as usize];
+        assert_eq!(view(&m).ndim, 0);
+        m.dim(desc, DimMode::Redim, vec![(1, 5), (0, 3)]).unwrap();
+        let v = view(&m);
+        assert_eq!((v.ndim, v.esize, v.lbound, v.len), (2, 12, [1, 0], [5, 4]));
+        let at = |v: MemView, i: i64, j: i64| v.data as i64 + ((i - v.lbound[0]) + (j - v.lbound[1]) * v.len[0]) * v.esize;
+        assert_eq!(at(v, 4, 2) as u64, m.aaddr(desc, &[4, 2]).unwrap());
+        m.dim(desc, DimMode::RedimPreserve, vec![(0, 99)]).unwrap();
+        let v = view(&m);
+        assert_eq!((v.ndim, v.lbound[0], v.len[0]), (1, 0, 100));
+        assert_eq!(v.data + 7 * 12, m.aaddr(desc, &[7]).unwrap());
+        m.erase(desc).unwrap();
+        assert_eq!(view(&m).ndim, 0);
+        m.dim(desc, DimMode::Redim, vec![(0, 1)]).unwrap();
+        m.free_var(id);
+        assert_eq!(view(&m).ndim, 0);
     }
 
     #[test]

@@ -592,6 +592,7 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
             entry,
             end,
             num_init: fr.num_init,
+            n_vars: fr.n_vars,
             n_str: fr.n_str,
             arr_tys: fr.arr_tys,
             params,

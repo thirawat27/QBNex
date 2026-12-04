@@ -557,6 +557,18 @@ pub(crate) fn pure_str_into(p: Pure, s: &[u8], dst: &mut Vec<u8>) -> bool {
     true
 }
 
+/// STR$ of an integer `v` into `dst`, reusing its buffer; false (nothing written)
+/// for the other builtins and for floating-point STR$.
+pub(crate) fn pure_num_into(p: Pure, v: &V, dst: &mut Vec<u8>) -> bool {
+    match p {
+        Pure::StrNum(Ty::U64) => numfmt::str_u64_into(v.i() as u64, dst),
+        Pure::StrNum(Ty::F32 | Ty::F64 | Ty::F80) => return false,
+        Pure::StrNum(_) => numfmt::str_i64_into(v.i(), dst),
+        _ => return false,
+    }
+    true
+}
+
 /// As [`pure_str_into`], the argument being `v` itself.
 pub(crate) fn pure_str_in_place(p: Pure, v: &mut Vec<u8>) -> bool {
     let Some((a, b)) = pure_str_range(p, v) else { return false };

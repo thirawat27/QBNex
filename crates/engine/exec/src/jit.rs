@@ -108,6 +108,25 @@ fn constant_regs(m: &bc::Module, fi: usize) -> Vec<bool> {
     Vec::from_fn(n, |r| !written[r] && f.num_init[r] != 0)
 }
 
+/// The MIR type of a numeric memory value (None: strings and `_FLOAT`, which
+/// the VM handles). `_UNSIGNED _INTEGER64` and `_OFFSET` are their 64 bits.
+fn mem_ty(t: bc::MTy) -> Option<mir::MemTy> {
+    use bc::MTy as T;
+    use mir::MemTy as M;
+    Some(match t {
+        T::I8 => M::I8,
+        T::U8 => M::U8,
+        T::I16 => M::I16,
+        T::U16 => M::U16,
+        T::I32 => M::I32,
+        T::U32 => M::U32,
+        T::I64 | T::U64 | T::Ptr => M::I64,
+        T::F32 => M::F32,
+        T::F64 => M::F64,
+        T::F80 | T::Str => return None,
+    })
+}
+
 /// Compiled to native code (no VM callback).
 fn light(ins: &Ins) -> bool {
     use Ins::*;
@@ -123,6 +142,11 @@ fn light(ins: &Ins) -> bool {
         | LdE1 { .. } | StE1 { .. } | Gosub { .. } | Return => true,
         // a BYREF parameter that refers to its argument, through `jit_ldr` / `jit_str`
         LdR { .. } | StR { .. } => true,
+        // addressable memory (TYPE variables and arrays): numeric fields inline,
+        // element addresses through `jit_aaddr1` / `jit_aaddr2`
+        LdM { t, .. } | StM { t, .. } => mem_ty(*t).is_some(),
+        PAddM { .. } => true,
+        AAddrM { n, .. } => *n <= 2,
         LdE { n, .. } | StE { n, .. } => *n <= 2,
         // the emitter's FOR loop and accumulation shapes
         ForTestKI { .. } | ForTestKF { .. } => true,
@@ -200,6 +224,15 @@ fn vm_safe(ins: &Ins) -> bool {
             | Bound { .. }
             | LdRS { .. }
             | StRS { .. }
+            // addressable memory: strings, `_FLOAT` and `STRING * n` fields, copies of
+            // TYPE values, more than two subscripts
+            | LdM { .. }
+            | StM { .. }
+            | LdFs { .. }
+            | StFs { .. }
+            | CopyM { .. }
+            | AAddrM { .. }
+            | BoundM { .. }
             | Restore { .. }
             | Raise { .. }
             | Un { .. }
@@ -353,6 +386,14 @@ fn classes(m: &bc::Module, f: &bc::Func) -> Vec<Class> {
                 bc::Un::NegI(_) | bc::Un::Not => (vec![d, s], vec![]),
                 _ => (vec![], vec![d, s]),
             },
+            // addresses are integers; a numeric field takes the class of its type
+            LdM { t, d, p, .. } | StM { t, p, s: d, .. } => match mem_ty(t) {
+                Some(mt) if mt.is_float() => (vec![p], vec![d]),
+                Some(_) => (vec![d, p], vec![]),
+                None => (vec![p], vec![]),
+            },
+            PAddM { d, p, o } => (vec![d, p, o], vec![]),
+            AAddrM { d, a, i, n } => ([d, a].into_iter().chain(i..i + n).collect(), vec![]),
             _ => (vec![], vec![]),
         };
         for r in iv {
@@ -554,17 +595,31 @@ impl Lower<'_> {
             Class::Int => self.konst_i(0),
             Class::Float => self.konst_f(0.0),
         };
+        // A select (a conditional move) rather than masks: the sign of STEP does not
+        // change in the loop, so Cranelift can take its test out of the loop.
         let neg = self.cmp(Cmp::Lt, step, zero, cls);
         let below = self.cmp(Cmp::Lt, v, lim, cls);
         let above = self.cmp(Cmp::Gt, v, lim, cls);
-        let t1 = self.tmp(Class::Int);
-        self.insts.push(Inst::Bin { op: BinOp::And, dst: t1, a: neg, b: below });
-        let nn = self.tmp(Class::Int);
-        self.insts.push(Inst::Not { dst: nn, src: neg });
-        let t2 = self.tmp(Class::Int);
-        self.insts.push(Inst::Bin { op: BinOp::And, dst: t2, a: nn, b: above });
         let r = self.tmp(Class::Int);
-        self.insts.push(Inst::Bin { op: BinOp::Or, dst: r, a: t1, b: t2 });
+        self.insts.push(Inst::Select { dst: r, cond: neg, a: below, b: above });
+        r
+    }
+
+    /// [`Lower::for_exit`] of an INTEGER or LONG counter, whose 64-bit counter and
+    /// limit are both near the 32-bit range so `v - lim` cannot overflow: with
+    /// `s` = -1 for a negative STEP and 0 otherwise, the loop is done when
+    /// `(v - lim) XOR s > s`. `s` does not change in the loop, which leaves a
+    /// subtract, an XOR and a compare per iteration.
+    fn for_exit_narrow(&mut self, v: u32, lim: u32, step: u32) -> u32 {
+        let zero = self.konst_i(0);
+        let s = self.cmp(Cmp::Lt, step, zero, Class::Int);
+        let (v, lim) = (self.get(v, Class::Int), self.get(lim, Class::Int));
+        let d = self.tmp(Class::Int);
+        self.insts.push(Inst::Bin { op: BinOp::Sub, dst: d, a: v, b: lim });
+        let x = self.tmp(Class::Int);
+        self.insts.push(Inst::Bin { op: BinOp::Xor, dst: x, a: d, b: s });
+        let r = self.tmp(Class::Int);
+        self.insts.push(Inst::Cmp { cc: cc(Cmp::Gt), dst: r, a: x, b: s });
         r
     }
 
@@ -828,11 +883,55 @@ impl Lower<'_> {
                 let (table, index, view_off) = (u32::from(global), a & !bc::G, self.view_off);
                 if load {
                     let dd = self.dst(d, c);
-                    self.insts.push(Inst::VAElem { load, reg: dd, table, index, view_off, elem: et, idx: ir, slow });
+                    self.insts.push(Inst::VAElem { load, reg: dd, table, index, view_off, elem: et, idx: ir, idx2: None, slow });
                     self.put(d, dd);
                 } else {
                     let sr = self.get(d, c);
-                    self.insts.push(Inst::VAElem { load, reg: sr, table, index, view_off, elem: et, idx: ir, slow });
+                    self.insts.push(Inst::VAElem { load, reg: sr, table, index, view_off, elem: et, idx: ir, idx2: None, slow });
+                }
+            }
+            LdM { t, d, p, off } if let Some(mem) = mem_ty(t) => {
+                self.insts.push(Inst::At { pc });
+                let pr = self.get(p, Class::Int);
+                let dd = self.dst(d, if mem.is_float() { Class::Float } else { Class::Int });
+                self.insts.push(Inst::MLoad { dst: dd, ptr: pr, off, mem });
+                self.put(d, dd);
+            }
+            StM { t, p, off, s } if let Some(mem) = mem_ty(t) => {
+                self.insts.push(Inst::At { pc });
+                let pr = self.get(p, Class::Int);
+                let sr = self.get(s, if mem.is_float() { Class::Float } else { Class::Int });
+                self.insts.push(Inst::MStore { ptr: pr, off, mem, src: sr });
+            }
+            PAddM { d, p, o } => self.ibin(BinOp::Add, d, p, o, W::W64),
+            AAddrM { d, a, i, n: n @ (1 | 2) } => {
+                self.insts.push(Inst::At { pc });
+                let desc = self.get(a, Class::Int);
+                let idx = self.get(i, Class::Int);
+                let idx2 = (n == 2).then(|| self.get(i + 1, Class::Int));
+                let dd = self.dst(d, Class::Int);
+                let slow = if n == 1 { H_AADDR1 } else { H_AADDR2 };
+                self.insts.push(Inst::MAddr { dst: dd, desc, idx, idx2, slow });
+                self.put(d, dd);
+            }
+            LdE { d, a, i, n: 2 } | StE { a, i, n: 2, s: d } if self.elem_ty(a).is_some() => {
+                let load = matches!(ins, LdE { .. });
+                let et = self.elem_ty(a).expect("numeric");
+                let c = if et.is_float() { Class::Float } else { Class::Int };
+                self.insts.push(Inst::At { pc });
+                let (ir, jr) = (self.get(i, Class::Int), self.get(i + 1, Class::Int));
+                let global = a & bc::G != 0;
+                let slow = match (load, global) {
+                    (true, false) => H_LDE2,
+                    (true, true) => H_LDE2G,
+                    (false, false) => H_STE2,
+                    (false, true) => H_STE2G,
+                };
+                let (table, index, view_off) = (u32::from(global), a & !bc::G, self.view_off);
+                let reg = if load { self.dst(d, c) } else { self.get(d, c) };
+                self.insts.push(Inst::VAElem { load, reg, table, index, view_off, elem: et, idx: ir, idx2: Some(jr), slow });
+                if load {
+                    self.put(d, reg);
                 }
             }
             LdR { d, r } => {
@@ -982,6 +1081,10 @@ pub(crate) const NATIVE_IMPORTS: &[&str] = &[
     "qb_host_6",
     "qb_host_7",
     "qb_host_8",
+    "qb_host_9",
+    "qb_host_10",
+    "qb_host_11",
+    "qb_host_12",
     "qb_vm_op",
 ];
 
@@ -1199,7 +1302,11 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> mir::Module 
                             // c = iv + step (64-bit counter); iv = w(c); continue while in range
                             lw.ibin(BinOp::Add, c, iv, lim + 1, W::W64);
                             lw.inst(pc, &Wrap { d: iv, s: c, w });
-                            let ex = lw.for_exit(c, lim, lim + 1, Class::Int);
+                            let ex = if matches!(w, W::W16 | W::W32) {
+                                lw.for_exit_narrow(c, lim, lim + 1)
+                            } else {
+                                lw.for_exit(c, lim, lim + 1, Class::Int)
+                            };
                             Some(loop_branch(&mut lw, ex, next, body))
                         }
                         // GOSUB stack in the native context: the VM moves this frame's
@@ -1244,6 +1351,16 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> mir::Module 
         } else {
             (vec![], None)
         };
+        // Temporaries stay in registers only where every exit to the VM is at a
+        // statement start (see `mir::Func::temps_from`).
+        // The function's entry and its RETURN / END / ON ERROR / RESUME instructions
+        // are statement boundaries too.
+        let stmt = |pc: u32| {
+            pc == f.entry
+                || m.stmts.binary_search_by_key(&pc, |s| s.0).is_ok()
+                || m.code.get(pc as usize).is_some_and(exits)
+        };
+        let temps_from = blocks.iter().all(|b| !matches!(b.term, Term::Exit { pc } if !stmt(pc))).then_some(f.n_vars);
         funcs.push(mir::Func {
             name: if callver { format!("{}.call", f.name) } else { f.name.clone() },
             slots: lw.slots,
@@ -1251,6 +1368,7 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> mir::Module 
             ret,
             blocks,
             frame_len: Some(f.n_num()),
+            temps_from,
         });
     }
     let globals = gcls.iter().map(|c| ty_of(*c)).collect();
@@ -1282,6 +1400,10 @@ pub(crate) struct Hosts {
     pub ste1g: usize,
     pub ldr: usize,
     pub str_: usize,
+    pub aaddr1: usize,
+    pub aaddr2: usize,
+    pub lde2g: usize,
+    pub ste2g: usize,
     /// offset of the `ArrView` inside the VM's array object
     pub view_off: u32,
 }
@@ -1295,6 +1417,10 @@ const H_STE1G: u32 = 5;
 const H_CMPS: u32 = 6;
 const H_LDR: u32 = 7;
 const H_STR: u32 = 8;
+const H_AADDR1: u32 = 9;
+const H_AADDR2: u32 = 10;
+const H_LDE2G: u32 = 11;
+const H_STE2G: u32 = 12;
 
 /// `Cmp` as the integer `jit_cmps` receives.
 pub(crate) fn cmp_code(c: Cmp) -> i64 {
@@ -1337,7 +1463,11 @@ fn host_table(h: &Hosts) -> Vec<mir::HostFn> {
         },
         f("ldr", 1, true, h.ldr),
         f("str", 2, false, h.str_),
-            ]
+        f("aaddr1", 2, true, h.aaddr1),
+        f("aaddr2", 3, true, h.aaddr2),
+        f("lde2g", 3, true, h.lde2g),
+        f("ste2g", 4, false, h.ste2g),
+    ]
 }
 
 /// JIT state owned by a VM.
@@ -1472,6 +1602,7 @@ impl JitState {
         user: *mut core::ffi::c_void,
         hosts: &Hosts,
         tables: [*mut u64; 2],
+        mviews: &[qb_jit::ctx::MemView],
     ) -> Option<Result<(u32, bool), (i32, u32)>> {
         let (f, ctx): (qb_jit::NativeFn, *mut Ctx) = {
             // SAFETY: caller contract (`this` is the VM's live state); this borrow ends
@@ -1495,6 +1626,8 @@ impl JitState {
             ctx.ev_mask = mask;
             ctx.user = user;
             ctx.tables = tables;
+            ctx.mviews = mviews.as_ptr();
+            ctx.mviews_len = mviews.len() as u64;
             ctx.call_budget = qb_jit::ctx::DEFAULT_CALL_BUDGET;
             st.entries += 1;
             (f, ctx)

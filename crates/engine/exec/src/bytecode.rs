@@ -636,6 +636,9 @@ pub struct Func {
     pub end: u32,
     /// initial numeric registers (zeros + constants)
     pub num_init: Vec<u64>,
+    /// first numeric register that is not a variable: statement temporaries,
+    /// FOR limits, constants (what the JIT need not keep current in the frame)
+    pub n_vars: u32,
     pub n_str: u32,
     /// element type of each array register (for implicit `DIM a(10)`)
     pub arr_tys: Vec<Ty>,

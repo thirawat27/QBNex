@@ -73,6 +73,46 @@ fn int64_min_div_minus_one_wraps() {
 }
 
 #[test]
+fn select_picks_by_any_nonzero_condition() {
+    let mut f = Fb::new("s");
+    let (c0, c1, a, b, r0, r1) = (f.slot(Ty::I64), f.slot(Ty::I32), f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64));
+    let (x, y, rf) = (f.slot(Ty::F64), f.slot(Ty::F64), f.slot(Ty::F64));
+    f.ci(c0, 0);
+    f.ci(c1, 2);
+    f.ci(a, 10);
+    f.ci(b, -20);
+    f.cf(x, 1.5);
+    f.cf(y, -2.5);
+    f.i(Inst::Select { dst: r0, cond: c0, a, b });
+    f.i(Inst::Select { dst: r1, cond: c1, a, b });
+    f.i(Inst::Select { dst: rf, cond: c1, a: x, b: y });
+    let o = both(&module(vec![f.f], vec![]), 0, &Setup::default());
+    assert_eq!((o.frame[r0 as usize] as i64, o.frame[r1 as usize] as i64), (-20, 10));
+    assert_eq!(f64::from_bits(o.frame[rf as usize]), 1.5);
+}
+
+#[test]
+fn division_by_constants_truncates_toward_zero() {
+    let xs = [0i64, 1, -1, 6, 7, -7, 999, 1000, -1001, 123_456_789, i64::from(i32::MIN), i64::from(i32::MAX)];
+    for t in [Ty::I32, Ty::I64] {
+        for d in [2i64, 3, 7, -7, 10, 1000, -1000, 641] {
+            for &x in &xs {
+                let mut f = Fb::new("d");
+                let (a, b, q, r) = (f.slot(t), f.slot(t), f.slot(t), f.slot(t));
+                f.ci(a, x);
+                f.ci(b, d);
+                f.bin(BinOp::IDiv, q, a, b);
+                f.bin(BinOp::Mod, r, a, b);
+                let o = both(&module(vec![f.f], vec![]), 0, &Setup::default());
+                let (q, r) = (o.frame[2] as i64, o.frame[3] as i64);
+                let (q, r) = if t == Ty::I32 { (i64::from(q as i32), i64::from(r as i32)) } else { (q, r) };
+                assert_eq!((q, r), (x / d, x % d), "{t:?} {x} \\ {d}");
+            }
+        }
+    }
+}
+
+#[test]
 fn float_to_int_rounds_half_even() {
     let mut f = Fb::new("r");
     let src = f.slot(Ty::F64);
@@ -494,6 +534,29 @@ fn temporaries_beyond_frame_len_are_never_written_back() {
     assert_eq!(o.frame, vec![5, 0]);
 }
 
+#[test]
+fn statement_temporaries_stay_in_registers_inside_their_block() {
+    // slot 0 is a variable; 1.. are statement temporaries
+    let mut f = Fb::new("t");
+    let (v, t, u, w) = (f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64));
+    f.f.temps_from = Some(1);
+    f.line(10, 0);
+    f.ci(v, 5);
+    f.bin(BinOp::Add, t, v, v); // read in this block only: never stored
+    f.bin(BinOp::Add, v, t, t);
+    f.bin(BinOp::Add, u, v, v); // read after an event check: stored
+    f.line(11, 5);
+    f.bin(BinOp::Add, w, u, v); // never read: never stored
+    f.t(Term::End);
+    let m = module(vec![f.f], vec![]);
+    assert_eq!(run_one(&m, 0, &Setup::default(), Engine::Interp).frame, vec![20, 10, 40, 60]);
+    for e in [Engine::Jit, Engine::Aot] {
+        let o = run_one(&m, 0, &Setup::default(), e);
+        assert_eq!(o.status, status::END);
+        assert_eq!(o.frame, vec![20, 0, 40, 0]);
+    }
+}
+
 /// Embedder-owned array for `VAElem`: a header with an `ArrView` at offset 8.
 #[repr(C)]
 struct FakeArr {
@@ -521,8 +584,8 @@ fn embedder_array_elements_fast_and_slow_paths() {
     let data = vec![0i16; 4];
     let mut data = std::mem::ManuallyDrop::new(data);
     let mut fdata = vec![0f32; 4];
-    let a = Box::new(FakeArr { tag: 7, view: qb_jit::ctx::ArrView { data: data.as_mut_ptr() as *mut u8, lbound: 1, count: 4 } });
-    let b = Box::new(FakeArr { tag: 8, view: qb_jit::ctx::ArrView { data: fdata.as_mut_ptr() as *mut u8, lbound: 0, count: 4 } });
+    let a = Box::new(FakeArr { tag: 7, view: qb_jit::ctx::ArrView::one(data.as_mut_ptr() as *mut u8, 1, 4) });
+    let b = Box::new(FakeArr { tag: 8, view: qb_jit::ctx::ArrView::one(fdata.as_mut_ptr() as *mut u8, 0, 4) });
     let mut table: Vec<u64> = vec![&*a as *const FakeArr as u64, 0, &*b as *const FakeArr as u64];
     let mut f = Fb::new("va");
     let (i, v, out1, out2, x, y) = (f.slot(Ty::I32), f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::F64), f.slot(Ty::F64));
@@ -536,7 +599,7 @@ fn embedder_array_elements_fast_and_slow_paths() {
         sig: HostSig { name: "slow_store".into(), params: vec![Ty::I64; 3], ret: None, may_error: true },
         addr: slow_store as *const () as usize,
     });
-    let va = |load, reg, index, elem, idx, slow| Inst::VAElem { load, reg, table: 0, index, view_off: 8, elem, idx, slow };
+    let va = |load, reg, index, elem, idx, slow| Inst::VAElem { load, reg, table: 0, index, view_off: 8, elem, idx, idx2: None, slow };
     f.ci(i, 3);
     f.ci(v, 70000); // wraps to i16 on store
     f.i(va(false, v, 0, Ty::I16, i, hl + 1));
@@ -563,6 +626,165 @@ fn embedder_array_elements_fast_and_slow_paths() {
         assert_eq!(unsafe { core::ptr::read_volatile((a.view.data as *const i16).add(2)) }, 70000i64 as i16);
     }
     let _ = (a.tag, b.tag);
+}
+
+extern "C" fn slow_load2(ctx: *mut qb_jit::Ctx, _index: i64, i: i64, j: i64) -> i64 {
+    if i == 99 {
+        unsafe { (*ctx).err = 9 };
+        return 0;
+    }
+    -(100 * i + j)
+}
+
+extern "C" fn slow_store2(_ctx: *mut qb_jit::Ctx, _index: i64, _i: i64, _j: i64, _bits: i64) {}
+
+/// 2-D view: (i - lb1) * len2 + (j - lb2), slow path for either subscript out of range.
+#[test]
+fn embedder_2d_array_elements() {
+    let mut data = vec![0i32; 12];
+    let a = Box::new(FakeArr { tag: 9, view: qb_jit::ctx::ArrView::two(data.as_mut_ptr() as *mut u8, [1, 0], [3, 4]) });
+    let mut table: Vec<u64> = vec![&*a as *const FakeArr as u64];
+    let mut f = Fb::new("va2");
+    let (i, j, v, out, out2, out3) = (f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64));
+    let mut m = module(vec![], vec![]);
+    let hl = m.hosts.len() as u32;
+    m.hosts.push(qb_jit::mir::HostFn {
+        sig: HostSig { name: "slow_load2".into(), params: vec![Ty::I64; 3], ret: Some(Ty::I64), may_error: true },
+        addr: slow_load2 as *const () as usize,
+    });
+    m.hosts.push(qb_jit::mir::HostFn {
+        sig: HostSig { name: "slow_store2".into(), params: vec![Ty::I64; 4], ret: None, may_error: true },
+        addr: slow_store2 as *const () as usize,
+    });
+    let va = |load, reg, idx, idx2, slow| Inst::VAElem { load, reg, table: 0, index: 0, view_off: 8, elem: Ty::I32, idx, idx2: Some(idx2), slow };
+    f.ci(i, 3);
+    f.ci(j, 2);
+    f.ci(v, 77);
+    f.i(va(false, v, i, j, hl + 1));
+    f.i(va(true, out, i, j, hl));
+    f.ci(j, 4); // second subscript out of range: slow path
+    f.i(va(true, out2, i, j, hl));
+    f.ci(i, 0); // first subscript below its lower bound
+    f.ci(j, 1);
+    f.i(va(true, out3, i, j, hl));
+    f.line(4, 40);
+    f.ci(i, 99);
+    f.i(va(true, v, i, j, hl));
+    m.funcs.push(f.f);
+    for (e, name) in [(Engine::Interp, "interp"), (Engine::Jit, "jit")] {
+        unsafe { core::ptr::write_bytes(a.view.data, 0, 48) };
+        let o = run_with_tables(&m, &Setup::default(), e, [table.as_mut_ptr(), core::ptr::null_mut()]);
+        assert_eq!((o.status, o.err, o.err_line), (qb_jit::status::ERROR, 9, 4), "{name}");
+        assert_eq!(o.frame[out as usize] as i64, 77, "{name}");
+        assert_eq!(o.frame[out2 as usize] as i64, -304, "{name}");
+        assert_eq!(o.frame[out3 as usize] as i64, -1, "{name}");
+        // row 3 (index 2) column 2: element 2 * 4 + 2
+        assert_eq!(unsafe { core::ptr::read_volatile((a.view.data as *const i32).add(10)) }, 77, "{name}");
+    }
+    let _ = a.tag;
+}
+
+extern "C" fn slow_aaddr1(ctx: *mut qb_jit::Ctx, _desc: i64, i: i64) -> i64 {
+    if i == 99 {
+        unsafe { (*ctx).err = 9 };
+    }
+    1_000_000 + i
+}
+
+extern "C" fn slow_aaddr2(_ctx: *mut qb_jit::Ctx, _desc: i64, i: i64, j: i64) -> i64 {
+    2_000_000 + 100 * i + j
+}
+
+/// Memory array element addresses: inline from the view (1-D and 2-D, first
+/// subscript fastest), the host call for anything else.
+#[test]
+fn memory_array_addresses() {
+    use qb_jit::ctx::MemView;
+    let tag = i64::MIN;
+    let views = [
+        MemView::NONE,
+        MemView { data: 10_000, esize: 12, ndim: 1, _pad: 0, lbound: [1, 0], len: [5, 0] },
+        MemView { data: 50_000, esize: 4, ndim: 2, _pad: 0, lbound: [0, 1], len: [3, 2] },
+    ];
+    let mut f = Fb::new("maddr");
+    let (d1, d2, dn, i, j) = (f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64));    let outs: Vec<Reg> = (0..6).map(|_| f.slot(Ty::I64)).collect();
+    let mut m = module(vec![], vec![]);
+    let hl = m.hosts.len() as u32;
+    m.hosts.push(qb_jit::mir::HostFn {
+        sig: HostSig { name: "slow_aaddr1".into(), params: vec![Ty::I64; 2], ret: Some(Ty::I64), may_error: true },
+        addr: slow_aaddr1 as *const () as usize,
+    });
+    m.hosts.push(qb_jit::mir::HostFn {
+        sig: HostSig { name: "slow_aaddr2".into(), params: vec![Ty::I64; 3], ret: Some(Ty::I64), may_error: true },
+        addr: slow_aaddr2 as *const () as usize,
+    });
+    f.ci(d1, tag | 1);
+    f.ci(d2, tag | 2);
+    f.ci(dn, tag);
+    let a1 = |dst, desc| Inst::MAddr { dst, desc, idx: i, idx2: None, slow: hl };
+    let a2 = |dst, desc| Inst::MAddr { dst, desc, idx: i, idx2: Some(j), slow: hl + 1 };
+    f.ci(i, 3);
+    f.ci(j, 2);
+    f.i(a1(outs[0], d1)); // 10000 + 2 * 12
+    f.i(a2(outs[1], d2)); // 50000 + (3 + 1 * 3) * 4: i = 3 is out of range -> slow
+    f.ci(i, 2);
+    f.i(a2(outs[2], d2)); // 50000 + (2 + 1 * 3) * 4
+    f.i(a1(outs[3], dn)); // no view: slow
+    f.i(a2(outs[4], d1)); // a 1-D view used with two subscripts: slow
+    f.ci(i, 6);
+    f.i(a1(outs[5], d1)); // past the upper bound: slow
+    f.line(3, 30);
+    f.ci(i, 99);
+    f.i(a1(dn, d1)); // (not compared: the error leaves before the result is kept)
+    m.funcs.push(f.f);
+    let s = Setup { mviews: &views, ..Setup::default() };
+    for (e, name) in [(Engine::Interp, "interp"), (Engine::Jit, "jit")] {
+        let o = run_with_tables(&m, &s, e, [core::ptr::null_mut(); 2]);
+        assert_eq!((o.status, o.err, o.err_line), (qb_jit::status::ERROR, 9, 3), "{name}");
+        let got: Vec<i64> = outs.iter().map(|r| o.frame[*r as usize] as i64).collect();
+        assert_eq!(got, vec![10_024, 2_000_302, 50_020, 1_000_002, 2_000_202, 1_000_006], "{name}");
+    }
+}
+
+/// TYPE fields in addressable memory: every width, sign and zero extension,
+/// SINGLE rounding on store, unaligned offsets, and error 5 for a null pointer.
+#[test]
+fn memory_loads_and_stores_every_type() {
+    let mut buf = vec![0u8; 64];
+    let base = buf.as_mut_ptr() as i64;
+    let mut f = Fb::new("mem");
+    let p = f.slot(Ty::I64);
+    let (iv, fv) = (f.slot(Ty::I64), f.slot(Ty::F64));
+    let outs: Vec<Reg> = (0..9).map(|_| f.slot(Ty::I64)).collect();
+    let (f32o, f64o) = (f.slot(Ty::F64), f.slot(Ty::F64));
+    f.ci(p, base);
+    f.ci(iv, -2);
+    let st = |mem, off, src| Inst::MStore { ptr: p, off, mem, src };
+    let ld = |mem, off, dst| Inst::MLoad { dst, ptr: p, off, mem };
+    // -2 stored in every integer width at odd (unaligned) offsets
+    let ints = [(MemTy::I8, 1), (MemTy::U8, 3), (MemTy::I16, 5), (MemTy::U16, 9), (MemTy::I32, 13), (MemTy::U32, 19), (MemTy::I64, 25)];
+    for (k, (mt, off)) in ints.iter().enumerate() {
+        f.i(st(*mt, *off, iv));
+        f.i(ld(*mt, *off, outs[k]));
+    }
+    f.cf(fv, 0.1);
+    f.i(st(MemTy::F32, 34, fv));
+    f.i(ld(MemTy::F32, 34, f32o));
+    f.i(st(MemTy::F64, 41, fv));
+    f.i(ld(MemTy::F64, 41, f64o));
+    f.line(7, 70);
+    f.ci(p, 0);
+    f.i(ld(MemTy::I32, 0, outs[8]));
+    let m = module(vec![f.f], vec![]);
+    for (e, name) in [(Engine::Interp, "interp"), (Engine::Jit, "jit"), (Engine::Aot, "aot")] {
+        buf.fill(0);
+        let o = run_with_tables(&m, &Setup::default(), e, [core::ptr::null_mut(); 2]);
+        assert_eq!((o.status, o.err, o.err_line), (qb_jit::status::ERROR, 5, 7), "{name}");
+        let got: Vec<i64> = outs[..7].iter().map(|r| o.frame[*r as usize] as i64).collect();
+        assert_eq!(got, vec![-2, 0xFE, -2, 0xFFFE, -2, 0xFFFF_FFFE, -2], "{name}");
+        assert_eq!(f64s(o.frame[f32o as usize]), f64::from(0.1f32), "{name}");
+        assert_eq!(f64s(o.frame[f64o as usize]), 0.1, "{name}");
+    }
 }
 
 #[test]

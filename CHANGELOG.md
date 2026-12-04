@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install on Windows with Scoop: `scoop bucket add thirawat27 https://github.com/thirawat27/scoop-bucket`, then `scoop install thirawat27/qbnex`. The bucket follows each new release on its own, so `scoop update qbnex` is all it takes. It reads the `qbnex_v<version>_win-x64.zip` asset and `SHA256SUMS.txt`, so that asset name must not change.
 - Install on macOS (Apple Silicon) and Linux (x86_64) with Homebrew: `brew install thirawat27/tap/qbnex`, updated with `brew upgrade qbnex`. The tap follows each new release on its own; it reads the `qbnex_v<version>_osx.tar.gz` and `qbnex_v<version>_lnx.tar.gz` assets, so those names must not change either.
+- `$EXEICON` and `$VERSIONINFO` now take effect: a Windows executable gets the icon and the version details shown by Explorer and its Properties. `$EXEICON` rejects a file that is not an `.ico`, and each `$VERSIONINFO` number must fit in 16 bits. Linux and macOS executables have no place for either, so there the metacommands are accepted and change nothing. The window and taskbar icon of a running program is still the runner's.
+- `_SCREENIMAGE`, `_SCREENCLICK` and `_SCREENPRINT` work on Linux under X11 (or XWayland), and `_SCREENIMAGE` works on macOS (it needs the Screen Recording permission). libX11 and libXtst are loaded when first used, so a program still starts without them; with no X server the old behaviour stays: a blank image and no input.
+
+### Changed
+
+- Numeric loops run much faster under the JIT. On the benchmarks in `crates/engine/exec/benches`, against 2.0.1:
+  - a loop over the fields of a TYPE array (`p(i).x = p(i).x + p(i).vx`) went from about 480 ms to 35 ms;
+  - the same over a 2-D TYPE array, from about 500 ms to 32 ms;
+  - a 2-D `LONG` array, from about 245 ms to 65 ms.
+- How the JIT got there:
+  - It works out an element's address once per statement instead of at every use.
+  - It keeps a statement's temporaries in registers instead of writing them to memory.
+  - It tests the end of an INTEGER or LONG `FOR` loop in three instructions.
+  - It turns `\` and `MOD` by a constant into a multiplication.
+- `STR$` of an integer is about six times faster.
 
 ## [2.0.1] - 2026-12-03
 

@@ -170,6 +170,11 @@ pub struct Ctx {
     /// (bounds the native stack). Decremented per active native call.
     pub call_budget: u32,
     pub _pad3: u32,
+    /// Views of the arrays in addressable memory (`Inst::MAddr`): entry `id`
+    /// describes the array whose descriptor reference is `1 << 63 | id`.
+    /// `mviews_len` = 0: every element address takes the host call.
+    pub mviews: *const MemView,
+    pub mviews_len: u64,
     // ---- not accessed by native code ----
     pub chain: Vec<ChainRec>,
     gosub_buf: Vec<u32>,
@@ -187,8 +192,41 @@ pub const DEFAULT_CALL_BUDGET: u32 = 1000;
 pub(crate) const OFF_VIEW_DATA: i32 = offset_of!(ArrView, data) as i32;
 pub(crate) const OFF_VIEW_LB: i32 = offset_of!(ArrView, lbound) as i32;
 pub(crate) const OFF_VIEW_COUNT: i32 = offset_of!(ArrView, count) as i32;
+pub(crate) const OFF_MVIEWS: i32 = offset_of!(Ctx, mviews) as i32;
+pub(crate) const OFF_MVIEWS_LEN: i32 = offset_of!(Ctx, mviews_len) as i32;
+pub(crate) const OFF_MV_DATA: i32 = offset_of!(MemView, data) as i32;
+pub(crate) const OFF_MV_ESIZE: i32 = offset_of!(MemView, esize) as i32;
+pub(crate) const OFF_MV_NDIM: i32 = offset_of!(MemView, ndim) as i32;
+pub(crate) const OFF_MV_LB: i32 = offset_of!(MemView, lbound) as i32;
+pub(crate) const OFF_MV_LEN: i32 = offset_of!(MemView, len) as i32;
 
-/// Non-owning view of a 1-D array an embedder keeps (see `Inst::VAElem`).
+/// An array in addressable memory as native code sees it (see `Inst::MAddr`):
+/// element `(i[, j])` is at `data + ((i - lbound[0]) + (j - lbound[1]) * len[0]) * esize`
+/// (the first subscript varies fastest, as in QB64).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MemView {
+    pub data: u64,
+    pub esize: i64,
+    /// 1 or 2 for a dimensioned array with storage; 0 = no fast path.
+    pub ndim: i64,
+    pub _pad: i64,
+    pub lbound: [i64; 2],
+    pub len: [i64; 2],
+}
+
+/// log2 of `size_of::<MemView>()` (native code scales the id by a shift).
+pub const MEM_VIEW_SHIFT: u32 = 6;
+const _: () = assert!(core::mem::size_of::<MemView>() == 1 << MEM_VIEW_SHIFT);
+
+impl MemView {
+    pub const NONE: MemView = MemView { data: 0, esize: 0, ndim: 0, _pad: 0, lbound: [0; 2], len: [0; 2] };
+}
+
+pub(crate) const OFF_VIEW_LB2: i32 = offset_of!(ArrView, lbound2) as i32;
+pub(crate) const OFF_VIEW_LEN2: i32 = offset_of!(ArrView, len2) as i32;
+
+/// Non-owning view of a 1-D or 2-D array an embedder keeps (see `Inst::VAElem`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct ArrView {
@@ -197,10 +235,24 @@ pub struct ArrView {
     pub lbound: i64,
     /// Element count; 0 for arrays with more than one dimension.
     pub count: i64,
+    /// 2-D arrays: lower bound and length of each dimension, the second
+    /// subscript varying fastest; `len2[0]` is 0 for every other array.
+    pub lbound2: [i64; 2],
+    pub len2: [i64; 2],
 }
 
 impl ArrView {
-    pub const NONE: ArrView = ArrView { data: core::ptr::null_mut(), lbound: 0, count: 0 };
+    pub const NONE: ArrView = ArrView { data: core::ptr::null_mut(), lbound: 0, count: 0, lbound2: [0; 2], len2: [0; 2] };
+
+    /// View of a 1-D array of `count` elements from `lbound`.
+    pub fn one(data: *mut u8, lbound: i64, count: i64) -> ArrView {
+        ArrView { data, lbound, count, ..ArrView::NONE }
+    }
+
+    /// View of a 2-D array (second subscript varying fastest).
+    pub fn two(data: *mut u8, lbound2: [i64; 2], len2: [i64; 2]) -> ArrView {
+        ArrView { data, lbound2, len2, ..ArrView::NONE }
+    }
 }
 pub(crate) const OFF_ERR: i32 = offset_of!(Ctx, err) as i32;
 pub(crate) const OFF_ERR_LINE: i32 = offset_of!(Ctx, err_line) as i32;
@@ -252,6 +304,8 @@ impl Ctx {
             frame: core::ptr::null_mut(),
             call_budget: DEFAULT_CALL_BUDGET,
             _pad3: 0,
+            mviews: core::ptr::null(),
+            mviews_len: 0,
             _pad2: 0,
             chain: Vec::new(),
             gosub_buf,

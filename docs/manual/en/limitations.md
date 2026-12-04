@@ -50,9 +50,9 @@ Native executables:
 - Windows is tested on the development machine. Linux (ELF) and macOS
   (Mach-O) are built and tested in CI only.
 
-Both kinds are about the same size and speed: on Windows x64 a hello world
-is about 12.7 MB (the whole runtime: graphics, sound, network, JIT) and
-starts in under 0.1 s.
+Both kinds run at about the same speed. On Windows x64 a hello world of the
+default kind is about 4 MB (the whole runtime: graphics, sound, network, JIT,
+packed compressed) and starts in under 0.1 s.
 
 ## DECLARE LIBRARY
 

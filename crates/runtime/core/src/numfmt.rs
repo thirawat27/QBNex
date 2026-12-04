@@ -18,16 +18,45 @@
 
 /// `STR$` of any signed integer type (`printf` `"% i"`).
 pub fn str_i64(v: i64) -> Vec<u8> {
-    if v < 0 {
-        v.to_string().into_bytes()
-    } else {
-        format!(" {v}").into_bytes()
-    }
+    let mut out = Vec::with_capacity(21);
+    str_i64_into(v, &mut out);
+    out
 }
 
 /// `STR$` of any unsigned integer type (`printf` `" %u"`).
 pub fn str_u64(v: u64) -> Vec<u8> {
-    format!(" {v}").into_bytes()
+    let mut out = Vec::with_capacity(21);
+    str_u64_into(v, &mut out);
+    out
+}
+
+/// [`str_i64`] into `out`, replacing its contents but keeping its buffer: loops
+/// that build numbers into strings skip the allocation and `format!`.
+pub fn str_i64_into(v: i64, out: &mut Vec<u8>) {
+    out.clear();
+    out.push(if v < 0 { b'-' } else { b' ' });
+    push_digits(v.unsigned_abs(), out);
+}
+
+/// [`str_u64`] into `out`, as [`str_i64_into`].
+pub fn str_u64_into(v: u64, out: &mut Vec<u8>) {
+    out.clear();
+    out.push(b' ');
+    push_digits(v, out);
+}
+
+fn push_digits(mut v: u64, out: &mut Vec<u8>) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&buf[i..]);
 }
 
 /// Formats as `% .{prec}E`: sign column, exponent with at least 2 digits.

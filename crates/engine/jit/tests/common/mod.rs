@@ -31,6 +31,7 @@ impl Fb {
                 ret: None,
                 blocks: vec![Block { pc: Some(0), insts: vec![], term: Term::End }],
                 frame_len: None,
+                temps_from: None,
             },
             cur: 0,
         }
@@ -97,11 +98,13 @@ pub struct Setup<'a> {
     pub gosub: &'a [u32],
     pub gosub_base: u32,
     pub event: u32,
+    /// views of memory arrays (`Inst::MAddr`)
+    pub mviews: &'a [qb_jit::ctx::MemView],
 }
 
 impl Default for Setup<'_> {
     fn default() -> Self {
-        Setup { frame: &[], globals: &[], entry: ENTRY_CALL, gosub: &[], gosub_base: 0, event: 0 }
+        Setup { frame: &[], globals: &[], entry: ENTRY_CALL, gosub: &[], gosub_base: 0, event: 0, mviews: &[] }
     }
 }
 
@@ -185,6 +188,8 @@ fn run_full(m: &Module, func: FuncId, s: &Setup, e: Engine, tables: [*mut u64; 2
     let mut ctx = Ctx::with_capacity(globals.as_mut_ptr(), 64, 1 << 16);
     let mut rtst = Rt::default();
     ctx.user = &mut rtst as *mut Rt as *mut _;
+    ctx.mviews = s.mviews.as_ptr();
+    ctx.mviews_len = s.mviews.len() as u64;
     for &g in s.gosub {
         unsafe { *ctx.gosub.add(ctx.gosub_len as usize) = g };
         ctx.gosub_len += 1;

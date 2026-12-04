@@ -213,7 +213,8 @@ impl Arr {
             ArrData::Str(_) => core::ptr::null_mut(),
         };
         let view = match dims.as_slice() {
-            [(lb, ub)] if !ptr.is_null() => qb_jit::ctx::ArrView { data: ptr, lbound: *lb, count: ub - lb + 1 },
+            [(lb, ub)] if !ptr.is_null() => qb_jit::ctx::ArrView::one(ptr, *lb, ub - lb + 1),
+            [(l1, u1), (l2, u2)] if !ptr.is_null() => qb_jit::ctx::ArrView::two(ptr, [*l1, *l2], [u1 - l1 + 1, u2 - l2 + 1]),
             _ => qb_jit::ctx::ArrView::NONE,
         };
         Arr { dims, data, view, fixed: false, unset: false }
@@ -968,7 +969,9 @@ impl<'m, 'o> Vm<'m, 'o> {
         js.set_gosub_base(base);
         let js: *mut crate::jit::JitState = js;
         // SAFETY: as above; no reference into the JIT state is held across native code
-        let st = unsafe { crate::jit::JitState::enter(js, pc, np, globals, ev, mask, me, &hosts, tables) };
+        // (the views stay where they are for the whole run: native code may keep the pointer)
+        let mviews: *const [qb_jit::ctx::MemView] = self.mem.views();
+        let st = unsafe { crate::jit::JitState::enter(js, pc, np, globals, ev, mask, me, &hosts, tables, &*mviews) };
         let js: &mut crate::jit::JitState = self.jit.as_deref_mut()?;
         for r in js.gosub_take(base) {
             if r != crate::jit::GOSUB_VM_BELOW {
@@ -1313,7 +1316,7 @@ impl<'m, 'o> Vm<'m, 'o> {
     /// QIR `rt` builtin through the shared runtime. `Ok(Some(code))` = the program exits.
     fn rt_call(&mut self, f: u32, d: R, args: u32) -> Result<Option<i32>, i32> {
         let m = self.m;
-        let (name, rty) = m.rtfns[f as usize];
+        let rty = m.rtfns[f as usize].1;
         let a = &m.bargs[args as usize];
         let res = match (self.pure.get(f as usize).copied().flatten(), a.as_slice()) {
             // UCASE$, the TRIMs, ...: the result into the destination's own buffer
@@ -1328,23 +1331,19 @@ impl<'m, 'o> Vm<'m, 'o> {
                     rt::builtins::pure_str_into(p, unsafe { &*src }, &mut self.strs[i])
                 }
             } => return Ok(None),
+            // STR$ of an integer: the digits into the destination's own buffer
+            (Some(p @ rt::builtins::Pure::StrNum(_)), &[(r, ty)])
+                if rty == Some(Ty::Str) && d != NONE && ty != Ty::Str && {
+                    let v = self.rt_arg(r, ty);
+                    rt::builtins::pure_num_into(p, &v, &mut self.strs[self.sb + d as usize])
+                } =>
+            {
+                return Ok(None)
+            }
             // one argument: no argument vector, no name dispatch
             (Some(p), &[(r, Ty::Str)]) => rt::builtins::pure_call(p, self.sget(r), &V::I(0)).map(Some),
             (Some(p), &[(r, ty)]) => rt::builtins::pure_call(p, b"", &self.rt_arg(r, ty)).map(Some),
-            _ => {
-                let vals: rt::builtins::Args = a.iter().map(|&(r, ty)| self.rt_arg(r, ty)).collect();
-                let id = self.ids.get(f as usize).copied().unwrap_or(rt::ids::NONE);
-                if self.direct.get(f as usize).copied().unwrap_or(false) {
-                    rt::builtins::call_direct(self, name, id, vals)
-                } else {
-                    let mut stage = self.stage.get(f as usize).copied().unwrap_or(0);
-                    let r = rt::builtins::call_from(self, name, id, vals, &mut stage);
-                    if let Some(s) = self.stage.get_mut(f as usize) {
-                        *s = stage;
-                    }
-                    r
-                }
-            }
+            _ => self.rt_call_dispatch(f, args),
         };
         match res {
             // RUN, CLEAR, RUN file$, CHAIN: leave like END (run_status restarts the program)
@@ -1371,6 +1370,28 @@ impl<'m, 'o> Vm<'m, 'o> {
                 Ok(None)
             }
             Err(Stop::Err(c)) => Err(c),
+        }
+    }
+
+    /// The builtins without a fast path: argument vector and name dispatch. Kept
+    /// out of `rt_call` so that its large stack frame (on Windows, a stack probe
+    /// on every call) is paid only by these.
+    #[inline(never)]
+    fn rt_call_dispatch(&mut self, f: u32, args: u32) -> Result<Option<V>, Stop> {
+        let m = self.m;
+        let name = m.rtfns[f as usize].0;
+        let a = &m.bargs[args as usize];
+        let vals: rt::builtins::Args = a.iter().map(|&(r, ty)| self.rt_arg(r, ty)).collect();
+        let id = self.ids.get(f as usize).copied().unwrap_or(rt::ids::NONE);
+        if self.direct.get(f as usize).copied().unwrap_or(false) {
+            rt::builtins::call_direct(self, name, id, vals)
+        } else {
+            let mut stage = self.stage.get(f as usize).copied().unwrap_or(0);
+            let r = rt::builtins::call_from(self, name, id, vals, &mut stage);
+            if let Some(s) = self.stage.get_mut(f as usize) {
+                *s = stage;
+            }
+            r
         }
     }
 
@@ -3426,6 +3447,16 @@ extern "C" fn jit_ste1g(ctx: *mut qb_jit::Ctx, a: i64, i: i64, v: i64) {
     jit_ste1(ctx, a | G as i64, i, v)
 }
 
+#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_11"))]
+extern "C" fn jit_lde2g(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) -> i64 {
+    jit_lde2(ctx, a | G as i64, i, j)
+}
+
+#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_12"))]
+extern "C" fn jit_ste2g(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64, v: i64) {
+    jit_ste2(ctx, a | G as i64, i, j, v)
+}
+
 // Native code reads `Option<ArrBox>` table entries as plain pointers
 // (no native code in a browser build, where pointers are 4 bytes).
 #[cfg(not(target_arch = "wasm32"))]
@@ -3445,6 +3476,10 @@ pub(crate) fn vm_hosts() -> crate::jit::Hosts {
         ste1g: jit_ste1g as *const () as usize,
         ldr: jit_ldr as *const () as usize,
         str_: jit_str as *const () as usize,
+        aaddr1: jit_aaddr1 as *const () as usize,
+        aaddr2: jit_aaddr2 as *const () as usize,
+        lde2g: jit_lde2g as *const () as usize,
+        ste2g: jit_ste2g as *const () as usize,
         view_off: core::mem::offset_of!(Arr, view) as u32,
     }
 }
@@ -3482,6 +3517,33 @@ extern "C" fn jit_str(ctx: *mut qb_jit::Ctx, t: i64, v: i64) {
     let (ctx, vm) = host_vm(ctx);
     if let Err(c) = vm.ref_of(t as u64).and_then(|x| vm.ref_st(x, v as u64)) {
         ctx.err = c;
+    }
+}
+
+/// Native `aaddr` with one subscript: the address of an element of an array in
+/// addressable memory (`a` = its descriptor reference), as `Ins::AAddrM`.
+#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_9"))]
+extern "C" fn jit_aaddr1(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 {
+    let (ctx, vm) = host_vm(ctx);
+    match vm.mem.aaddr(a as u64, &[i]) {
+        Ok(p) => p as i64,
+        Err(c) => {
+            ctx.err = c;
+            0
+        }
+    }
+}
+
+/// Native `aaddr` with two subscripts.
+#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_10"))]
+extern "C" fn jit_aaddr2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) -> i64 {
+    let (ctx, vm) = host_vm(ctx);
+    match vm.mem.aaddr(a as u64, &[i, j]) {
+        Ok(p) => p as i64,
+        Err(c) => {
+            ctx.err = c;
+            0
+        }
     }
 }
 

@@ -59,6 +59,35 @@ impl Ty {
     }
 }
 
+/// Type of a value in addressable memory (TYPE fields, `STRING * n` neighbours,
+/// `_MEM` blocks), read by [`Inst::MLoad`] and written by [`Inst::MStore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemTy {
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    I64,
+    F32,
+    F64,
+}
+
+impl MemTy {
+    pub fn is_float(self) -> bool {
+        matches!(self, MemTy::F32 | MemTy::F64)
+    }
+    pub fn size(self) -> u32 {
+        match self {
+            MemTy::I8 | MemTy::U8 => 1,
+            MemTy::I16 | MemTy::U16 => 2,
+            MemTy::I32 | MemTy::U32 | MemTy::F32 => 4,
+            MemTy::I64 | MemTy::F64 => 8,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Imm {
     I(i64),
@@ -143,6 +172,9 @@ pub enum Inst {
     Cmp { cc: Cc, dst: Reg, a: Reg, b: Reg },
     Neg { dst: Reg, src: Reg },
     Not { dst: Reg, src: Reg },
+    /// `dst = if cond != 0 { a } else { b }`; `cond` is an integer slot, `dst`, `a`
+    /// and `b` share one type.
+    Select { dst: Reg, cond: Reg, a: Reg, b: Reg },
     /// Module-level (SHARED) variable access; `ty` is the slot type.
     GLoad { dst: Reg, slot: u32 },
     GStore { slot: u32, src: Reg },
@@ -181,13 +213,27 @@ pub enum Inst {
     /// The callback must store the current frame and globals in
     /// `Ctx::frame` / `Ctx::globals` (native code reloads both).
     VmOp { op: u32, reads: Vec<Reg>, writes: Vec<Reg> },
-    /// Element `idx` of a 1-D numeric array kept by the embedder:
-    /// `p = ctx.tables[table][index]`; when `p` is non-null, `p + view_off`
-    /// holds an [`crate::ctx::ArrView`] and in-bounds accesses are done inline.
-    /// Everything else calls host `slow(index, idx[, bits])`, which has the
-    /// embedder's full semantics (auto-DIM, error 9). `reg` (I64 for integer
-    /// elements, F64 for float) is the destination (`load`) or source.
-    VAElem { load: bool, reg: Reg, table: u32, index: u32, view_off: u32, elem: Ty, idx: Reg, slow: HostId },
+    /// Element `idx` (or `idx, idx2` of a 2-D array) of a numeric array kept by
+    /// the embedder: `p = ctx.tables[table][index]`; when `p` is non-null,
+    /// `p + view_off` holds an [`crate::ctx::ArrView`] and in-bounds accesses are
+    /// done inline. Everything else calls host `slow(index, idx[, idx2][, bits])`,
+    /// which has the embedder's full semantics (auto-DIM, error 9). `reg` (I64
+    /// for integer elements, F64 for float) is the destination (`load`) or source.
+    VAElem { load: bool, reg: Reg, table: u32, index: u32, view_off: u32, elem: Ty, idx: Reg, idx2: Option<Reg>, slow: HostId },
+    /// Load the `mem` value at address `ptr + off` (unaligned allowed). Integers are
+    /// sign- or zero-extended into an I64 slot, floats widened into an F64 slot. A
+    /// pointer that is null or has its top bit set (an array descriptor reference,
+    /// never a real address) raises error 5, like the VM.
+    MLoad { dst: Reg, ptr: Reg, off: u32, mem: MemTy },
+    /// Store to address `ptr + off`: the low bytes of an I64 slot, or an F64 slot
+    /// (rounded to single precision for F32). Pointer check as [`Inst::MLoad`].
+    MStore { ptr: Reg, off: u32, mem: MemTy, src: Reg },
+    /// Address of element `idx` (or `idx, idx2`) of the array in addressable
+    /// memory whose descriptor reference is in `desc`. Computed inline from
+    /// `ctx.mviews` when the array has a view of that many dimensions and the
+    /// subscripts are in range; anything else calls host `slow(desc, idx[, idx2])`
+    /// (implicit DIM, error 9). `dst` is an I64 slot.
+    MAddr { dst: Reg, desc: Reg, idx: Reg, idx2: Option<Reg>, slow: HostId },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -241,6 +287,13 @@ pub struct Func {
     /// that live only in native registers (start at 0, never written back).
     /// `None` = every slot is in the frame.
     pub frame_len: Option<u32>,
+    /// Frame slots from here on (below `frame_len`) are the VM's statement
+    /// temporaries: the VM reads one only inside the statement that wrote it, and
+    /// every `Term::Exit` hands over to the VM at a statement start. A
+    /// temporary written and read inside one block, with no `Line`, `Call` or
+    /// `VmOp` between, is then kept in a register only. `None` = every frame slot
+    /// goes to memory at every write.
+    pub temps_from: Option<u32>,
 }
 
 impl Func {
@@ -350,6 +403,11 @@ impl Module {
                             }
                             if matches!(i, Inst::Not { .. }) && !ty(*dst)?.is_int() {
                                 return Err(e(format!("block {bi}: NOT on float")));
+                            }
+                        }
+                        Inst::Select { dst, cond, a, b } => {
+                            if !ty(*cond)?.is_int() || ty(*a)? != ty(*dst)? || ty(*b)? != ty(*dst)? {
+                                return Err(e(format!("block {bi}: Select types")));
                             }
                         }
                         Inst::GLoad { dst, slot } => {
@@ -467,15 +525,39 @@ impl Module {
                                 ty(*r)?;
                             }
                         }
-                        Inst::VAElem { load, reg, table, elem, idx, slow, .. } => {
+                        Inst::VAElem { load, reg, table, elem, idx, idx2, slow, .. } => {
                             let rt = ty(*reg)?;
                             let ok_reg = if elem.is_float() { rt == Ty::F64 } else { rt == Ty::I64 };
                             let hf = self.hosts.get(*slow as usize).ok_or_else(|| e("VAElem slow host".into()))?;
-                            let ok_slow = hf.sig.params.len() == if *load { 2 } else { 3 }
+                            let n_args = 2 + usize::from(idx2.is_some()) + usize::from(!*load);
+                            let ok_slow = hf.sig.params.len() == n_args
                                 && hf.sig.params.iter().all(|t| *t == Ty::I64)
                                 && hf.sig.ret == load.then_some(Ty::I64);
-                            if !ok_reg || *elem == Ty::Ptr || *table > 1 || !ok_slow || !ty(*idx)?.is_int() {
+                            let ok_idx2 = match idx2 {
+                                Some(j) => ty(*j)?.is_int(),
+                                None => true,
+                            };
+                            if !ok_reg || *elem == Ty::Ptr || *table > 1 || !ok_slow || !ty(*idx)?.is_int() || !ok_idx2 {
                                 return Err(e(format!("block {bi}: VAElem")));
+                            }
+                        }
+                        Inst::MLoad { dst: v, ptr, mem, .. } | Inst::MStore { ptr, mem, src: v, .. } => {
+                            let want = if mem.is_float() { Ty::F64 } else { Ty::I64 };
+                            if ty(*v)? != want || !matches!(ty(*ptr)?, Ty::I64 | Ty::Ptr) {
+                                return Err(e(format!("block {bi}: memory access types")));
+                            }
+                        }
+                        Inst::MAddr { dst, desc, idx, idx2, slow } => {
+                            let hf = self.hosts.get(*slow as usize).ok_or_else(|| e("MAddr slow host".into()))?;
+                            let n = 2 + usize::from(idx2.is_some());
+                            let ok_slow =
+                                hf.sig.params.len() == n && hf.sig.params.iter().all(|t| *t == Ty::I64) && hf.sig.ret == Some(Ty::I64);
+                            let mut ok = ok_slow && ty(*dst)? == Ty::I64 && ty(*desc)?.is_int() && ty(*idx)?.is_int();
+                            if let Some(j) = idx2 {
+                                ok &= ty(*j)?.is_int();
+                            }
+                            if !ok {
+                                return Err(e(format!("block {bi}: MAddr")));
                             }
                         }
                         Inst::Raise { code } => {
