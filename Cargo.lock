@@ -3997,6 +3997,7 @@ dependencies = [
  "softbuffer",
  "windows-sys 0.61.2",
  "winit",
+ "x11-dl",
  "xkbcommon-dl",
  "zlib-rs",
  "zune-jpeg",

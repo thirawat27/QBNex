@@ -75,6 +75,10 @@ qb-gpu = { path = "../gpu", optional = true }
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
 # winit loads libxkbcommon(-x11) with dlopen and aborts when it is missing; it is checked first.
 xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
+# _SCREENIMAGE (XGetImage), _SCREENCLICK and _SCREENPRINT (XTest) on X11. Loads
+# libX11 and libXtst with dlopen, so programs start without them; winit already
+# depends on it.
+x11-dl = "2.21"
 
 [target.'cfg(unix)'.dependencies]
 # fcntl record locks and flock for LOCK / UNLOCK and OPEN ... LOCK.

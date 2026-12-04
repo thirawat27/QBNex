@@ -185,8 +185,10 @@ conventional memory มีขนาด 1 MB บวก 64 KB พื้นที�
   `QIR: unsupported` ข้างต้น
 - `_CONSOLE ON|OFF`, `_CONSOLEFONT`, `_CONSOLECURSOR`, `_CONSOLEINPUT`, `_CINP`,
   `_CONSOLETITLE`, `_WINDOWHANDLE` และการตั้ง `_CAPSLOCK`, `_NUMLOCK`, `_SCROLLLOCK`
-  ใช้ได้บน Windows เท่านั้น `_SCREENIMAGE` ได้ภาพว่างบน Linux และ macOS ส่วน
-  `_SCREENCLICK`/`_SCREENPRINT` ไม่ทำอะไรบน Linux และ `_DIR$` คืน `./` บนระบบที่ไม่ใช่ Windows
+  ใช้ได้บน Windows เท่านั้น บน Linux `_SCREENIMAGE`, `_SCREENCLICK` และ `_SCREENPRINT`
+  ต้องมี X server (X11 หรือ XWayland พร้อม libX11 และ libXtst) ถ้าไม่มี `_SCREENIMAGE`
+  ได้ภาพว่างและอีกสองคำสั่งไม่ทำอะไร บน Wayland เห็นและส่งถึงได้เฉพาะหน้าต่าง XWayland
+  และ `_DIR$` คืน `./` บนระบบที่ไม่ใช่ Windows
 - `_PRINTSTRING STEP(x, y)` นับต่อจากตำแหน่งของ `_PRINTSTRING` ครั้งก่อน (QB64 อ่าน `STEP`
   แล้วไม่ใช้)
 - `_MOUSEPIPECLOSE` ลบ pipe ออก (QB64 ปล่อยไว้)

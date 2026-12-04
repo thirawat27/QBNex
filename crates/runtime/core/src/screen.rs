@@ -5,13 +5,17 @@
 //! `screen_region`) that reproduce QB64 exactly, quirks included. Thin
 //! platform layers send them:
 //!
-//! | | Windows | macOS | Linux |
+//! | | Windows | macOS | Linux (X11) |
 //! | --- | --- | --- | --- |
-//! | `_SCREENIMAGE` | GDI `BitBlt` + `GetDIBits` | blank image of the screen size | blank image |
-//! | `_SCREENCLICK` | `SendInput` | CoreGraphics mouse events | nothing |
-//! | `_SCREENPRINT` | `SendInput` + `VkKeyScanA` | CoreGraphics key events | nothing |
+//! | `_SCREENIMAGE` | GDI `BitBlt` + `GetDIBits` | `CGDisplayCreateImageForRect` | `XGetImage` of the root window |
+//! | `_SCREENCLICK` | `SendInput` | CoreGraphics mouse events | XTest motion + button events |
+//! | `_SCREENPRINT` | `SendInput` + `VkKeyScanA` | CoreGraphics key events | XTest key events |
 //!
-//! These are the legacy platform gaps; they are kept as they were.
+//! On Linux libX11 and libXtst are loaded at run time (x11-dl), so a program
+//! still starts where they are missing. Without an X server (no `DISPLAY`,
+//! for example a Wayland session without XWayland), or when macOS refuses the
+//! capture, they behave as QB64 does off Windows: `_SCREENIMAGE` gives a blank
+//! image and `_SCREENCLICK`/`_SCREENPRINT` do nothing.
 
 /// `INPUT_MOUSE` flags, as the Win32 API defines them.
 pub const MOUSEEVENTF_MOVE: u32 = 0x0001;
@@ -283,6 +287,128 @@ pub fn mac_screenprint(txt: &[u8]) -> Vec<MacKey> {
     ev
 }
 
+/// X11 keysyms used by `_SCREENPRINT` (printable ASCII keysyms equal the character).
+pub const XK_BACKSPACE: u32 = 0xFF08;
+pub const XK_TAB: u32 = 0xFF09;
+pub const XK_RETURN: u32 = 0xFF0D;
+pub const XK_HOME: u32 = 0xFF50;
+pub const XK_LEFT: u32 = 0xFF51;
+pub const XK_UP: u32 = 0xFF52;
+pub const XK_RIGHT: u32 = 0xFF53;
+pub const XK_DOWN: u32 = 0xFF54;
+pub const XK_PRIOR: u32 = 0xFF55;
+pub const XK_NEXT: u32 = 0xFF56;
+pub const XK_END: u32 = 0xFF57;
+pub const XK_INSERT: u32 = 0xFF63;
+pub const XK_SHIFT_L: u32 = 0xFFE1;
+pub const XK_CONTROL_L: u32 = 0xFFE3;
+pub const XK_DELETE: u32 = 0xFFFF;
+
+/// One XTest key event (`XTestFakeKeyEvent`) by keycode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XKey {
+    pub code: u8,
+    pub down: bool,
+}
+
+/// `_SCREENCLICK` on X11: the X button to press, or none (only the pointer
+/// moves) for a button other than 1-3, as on Windows. QB numbers the buttons
+/// left, right, middle; X numbers them left, middle, right.
+pub fn x11_screenclick(button: i32, passed: bool) -> Option<u32> {
+    if !passed {
+        return Some(1);
+    }
+    match button {
+        1 => Some(1),
+        2 => Some(3),
+        3 => Some(2),
+        _ => None,
+    }
+}
+
+/// `_SCREENPRINT text$` on X11, with the same keys as on Windows. `lookup`
+/// gives the keycode that types a keysym and whether SHIFT is needed for it
+/// on the current keyboard layout; keys it cannot find are left out.
+pub fn x11_screenprint(txt: &[u8], lookup: impl Fn(u32) -> Option<(u8, bool)>) -> Vec<XKey> {
+    let mut ev = Vec::new();
+    let code = |sym| lookup(sym).map(|(c, _)| c);
+    let tap = |ev: &mut Vec<XKey>, code: u8| ev.extend([XKey { code, down: true }, XKey { code, down: false }]);
+    let held = |ev: &mut Vec<XKey>, modifier: Option<u8>, key: Option<u8>| {
+        if let (Some(m), Some(k)) = (modifier, key) {
+            ev.push(XKey { code: m, down: true });
+            tap(ev, k);
+            ev.push(XKey { code: m, down: false });
+        }
+    };
+    let mut i = 0;
+    while i < txt.len() {
+        let c = txt[i];
+        let sym = match c {
+            9 => Some(XK_TAB),
+            8 => Some(XK_BACKSPACE),
+            13 => Some(XK_RETURN),
+            1..=26 => {
+                // CTRL + the letter's unshifted key
+                held(&mut ev, code(XK_CONTROL_L), code(96 + u32::from(c)));
+                None
+            }
+            0 => {
+                let mut sym = None;
+                if i + 1 < txt.len() {
+                    i += 1;
+                    sym = match txt[i] {
+                        15 => {
+                            held(&mut ev, code(XK_SHIFT_L), code(XK_TAB));
+                            None
+                        }
+                        75 => Some(XK_LEFT),
+                        77 => Some(XK_RIGHT),
+                        72 => Some(XK_UP),
+                        80 => Some(XK_DOWN),
+                        82 => Some(XK_INSERT),
+                        71 => Some(XK_HOME),
+                        83 => Some(XK_DELETE),
+                        79 => Some(XK_END),
+                        81 => Some(XK_NEXT),
+                        73 => Some(XK_PRIOR),
+                        _ => None,
+                    };
+                }
+                sym
+            }
+            32..=126 => match lookup(u32::from(c)) {
+                Some((k, true)) => {
+                    held(&mut ev, code(XK_SHIFT_L), Some(k));
+                    None
+                }
+                Some((k, false)) => {
+                    tap(&mut ev, k);
+                    None
+                }
+                None => None,
+            },
+            _ => None,
+        };
+        if let Some(k) = sym.and_then(code) {
+            tap(&mut ev, k);
+        }
+        i += 1;
+    }
+    ev
+}
+
+/// Scales the bits of `pixel` under `mask` to 0-255 (an `XImage` colour channel).
+pub fn mask_channel(pixel: u64, mask: u64) -> u32 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let bits = (mask >> shift).count_ones();
+    let v = (pixel & mask) >> shift;
+    let v = if bits >= 8 { v >> (bits - 8) } else { v * 255 / ((1u64 << bits) - 1) };
+    v as u32
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -371,13 +497,29 @@ mod platform {
     use std::ffi::c_void;
 
     #[repr(C)]
+    #[derive(Clone, Copy)]
     struct CGPoint {
         x: f64,
         y: f64,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGPoint,
+    }
+
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+        fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
+        fn CGColorSpaceRelease(space: *mut c_void);
+        fn CGBitmapContextCreate(data: *mut c_void, w: usize, h: usize, bits: usize, row: usize, space: *mut c_void, info: u32) -> *mut c_void;
+        fn CGContextDrawImage(ctx: *mut c_void, rect: CGRect, image: *mut c_void);
+        fn CGContextRelease(ctx: *mut c_void);
+        fn CGImageRelease(image: *mut c_void);
         fn CGEventSourceCreate(state: i32) -> *mut c_void;
         fn CGEventCreateKeyboardEvent(src: *mut c_void, key: u16, down: bool) -> *mut c_void;
         fn CGEventCreateMouseEvent(src: *mut c_void, kind: u32, at: CGPoint, button: u32) -> *mut c_void;
@@ -428,6 +570,183 @@ mod platform {
                 CGEventPost(HID_EVENT_TAP, e);
                 CFRelease(e);
             }
+        }
+    }
+
+    /// Size of the main display in points.
+    pub fn desktop_size() -> (i32, i32) {
+        // SAFETY: plain CoreGraphics calls.
+        let r = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+        (r.size.x as i32, r.size.y as i32)
+    }
+
+    type CreateImageForRect = unsafe extern "C" fn(u32, CGRect) -> *mut c_void;
+
+    /// Captures a rectangle of the main display (in points) as `w` x `h`
+    /// top-down BGRA pixels with alpha 255. `CGDisplayCreateImageForRect` is
+    /// looked up at run time, as newer SDKs no longer declare it; `None` when
+    /// it is gone or the capture is refused.
+    pub fn capture(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u32>> {
+        // kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little: B, G, R, X in memory
+        const BGRX: u32 = 6 | (2 << 12);
+        // SAFETY: dlsym on the default namespace (CoreGraphics is linked); the
+        // bitmap context writes at most w*h 32-bit pixels into `px`, and every
+        // CoreGraphics object is released here.
+        unsafe {
+            let sym = libc::dlsym(libc::RTLD_DEFAULT, c"CGDisplayCreateImageForRect".as_ptr());
+            if sym.is_null() {
+                return None;
+            }
+            let create: CreateImageForRect = std::mem::transmute(sym);
+            let rect = |x: i32, y: i32| CGRect { origin: CGPoint { x: x as f64, y: y as f64 }, size: CGPoint { x: w as f64, y: h as f64 } };
+            let image = create(CGMainDisplayID(), rect(x, y));
+            if image.is_null() {
+                return None;
+            }
+            let mut px = vec![0u32; (w as usize) * (h as usize)];
+            let space = CGColorSpaceCreateDeviceRGB();
+            let ctx = CGBitmapContextCreate(px.as_mut_ptr().cast(), w as usize, h as usize, 8, w as usize * 4, space, BGRX);
+            if !ctx.is_null() {
+                // scaled to w x h points on a Retina display
+                CGContextDrawImage(ctx, rect(0, 0), image);
+                CGContextRelease(ctx);
+            }
+            CGColorSpaceRelease(space);
+            CGImageRelease(image);
+            if ctx.is_null() {
+                return None;
+            }
+            for p in &mut px {
+                *p |= 0xFF00_0000;
+            }
+            Some(px)
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+mod platform {
+    use super::*;
+    use std::os::raw::{c_int, c_ulong};
+    use std::sync::OnceLock;
+    use x11_dl::xlib::{Display, Xlib};
+    // (x11-dl names its XTest function table `Xf86vmode`)
+    use x11_dl::xtest::Xf86vmode as XTest;
+
+    const Z_PIXMAP: c_int = 2;
+    const ALL_PLANES: c_ulong = !0;
+    const CURRENT_TIME: c_ulong = 0;
+
+    fn xlib() -> Option<&'static Xlib> {
+        static LIB: OnceLock<Option<Xlib>> = OnceLock::new();
+        LIB.get_or_init(|| Xlib::open().ok()).as_ref()
+    }
+
+    fn xtest() -> Option<&'static XTest> {
+        static LIB: OnceLock<Option<XTest>> = OnceLock::new();
+        LIB.get_or_init(|| XTest::open().ok()).as_ref()
+    }
+
+    /// A connection to the X server that `DISPLAY` names, closed on drop.
+    /// None without libX11 or without an X server (a Wayland session
+    /// without XWayland).
+    pub struct Conn {
+        x: &'static Xlib,
+        dpy: *mut Display,
+    }
+
+    impl Conn {
+        pub fn open() -> Option<Self> {
+            let x = xlib()?;
+            // SAFETY: XOpenDisplay(NULL) reads DISPLAY; a null result is checked.
+            let dpy = unsafe { (x.XOpenDisplay)(std::ptr::null()) };
+            (!dpy.is_null()).then_some(Conn { x, dpy })
+        }
+
+        pub fn screen_size(&self) -> (i32, i32) {
+            // SAFETY: `dpy` is an open display.
+            unsafe {
+                let s = (self.x.XDefaultScreen)(self.dpy);
+                ((self.x.XDisplayWidth)(self.dpy, s), (self.x.XDisplayHeight)(self.dpy, s))
+            }
+        }
+
+        /// Captures a rectangle of the root window as top-down BGRA pixels
+        /// with alpha 255. The rectangle must lie inside the screen: X
+        /// reports anything else as a fatal BadMatch error.
+        // (c_ulong is u64 only on 64-bit Linux: the casts are needed elsewhere)
+        #[allow(clippy::unnecessary_cast)]
+        pub fn capture(&self, x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u32>> {
+            // SAFETY: `dpy` is open; the XImage is read inside its bounds
+            // through its own get_pixel and freed through its own destroy_image.
+            unsafe {
+                let root = (self.x.XDefaultRootWindow)(self.dpy);
+                let img = (self.x.XGetImage)(self.dpy, root, x, y, w as u32, h as u32, ALL_PLANES, Z_PIXMAP);
+                if img.is_null() {
+                    return None;
+                }
+                let im = &*img;
+                let px = im.funcs.get_pixel.map(|get| {
+                    let (r, g, b) = (im.red_mask as u64, im.green_mask as u64, im.blue_mask as u64);
+                    let mut px = Vec::with_capacity((w as usize) * (h as usize));
+                    for row in 0..h.min(im.height) {
+                        for col in 0..w.min(im.width) {
+                            let p = get(img, col, row) as u64;
+                            px.push(0xFF00_0000 | mask_channel(p, r) << 16 | mask_channel(p, g) << 8 | mask_channel(p, b));
+                        }
+                    }
+                    px
+                });
+                if let Some(destroy) = im.funcs.destroy_image {
+                    destroy(img);
+                }
+                px.filter(|px| px.len() == (w as usize) * (h as usize))
+            }
+        }
+
+        pub fn click(&self, x: i32, y: i32, button: Option<u32>) {
+            let Some(t) = xtest() else { return };
+            // SAFETY: `dpy` is open; XSync delivers the events before the close.
+            unsafe {
+                (t.XTestFakeMotionEvent)(self.dpy, -1, x, y, CURRENT_TIME);
+                if let Some(b) = button {
+                    (t.XTestFakeButtonEvent)(self.dpy, b, 1, CURRENT_TIME);
+                    (t.XTestFakeButtonEvent)(self.dpy, b, 0, CURRENT_TIME);
+                }
+                (self.x.XSync)(self.dpy, 0);
+            }
+        }
+
+        /// The keycode that types `sym` and whether SHIFT is needed for it.
+        pub fn lookup(&self, sym: u32) -> Option<(u8, bool)> {
+            // SAFETY: `dpy` is open.
+            unsafe {
+                let code = (self.x.XKeysymToKeycode)(self.dpy, c_ulong::from(sym));
+                if code == 0 {
+                    return None;
+                }
+                let level = |n| (self.x.XkbKeycodeToKeysym)(self.dpy, code, 0, n);
+                let sym = c_ulong::from(sym);
+                Some((code, level(0) != sym && level(1) == sym))
+            }
+        }
+
+        pub fn keys(&self, events: &[XKey]) {
+            let Some(t) = xtest() else { return };
+            // SAFETY: `dpy` is open.
+            unsafe {
+                for k in events {
+                    (t.XTestFakeKeyEvent)(self.dpy, u32::from(k.code), c_int::from(k.down), CURRENT_TIME);
+                }
+                (self.x.XSync)(self.dpy, 0);
+            }
+        }
+    }
+
+    impl Drop for Conn {
+        fn drop(&mut self) {
+            // SAFETY: closes the display opened in `open`, once.
+            unsafe { (self.x.XCloseDisplay)(self.dpy) };
         }
     }
 }
@@ -546,7 +865,32 @@ pub fn qb_screenimage(x1: i32, y1: i32, x2: i32, y2: i32, passed: i32) -> (i32, 
         let px = platform::capture(x, y, cw, ch);
         (cw, ch, (!px.is_empty()).then_some(px))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let (sw, sh) = platform::desktop_size();
+        let (x, y, cw, ch) = screen_region(sw, sh, x1, y1, x2, y2, passed != 0);
+        if cw <= 0 || ch <= 0 {
+            return (cw, ch, None);
+        }
+        match platform::capture(x, y, cw, ch) {
+            Some(px) => (cw, ch, Some(px)),
+            None => (1, 1, None),
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    {
+        let Some(conn) = platform::Conn::open() else { return (1, 1, None) };
+        let (sw, sh) = conn.screen_size();
+        let (x, y, cw, ch) = screen_region(sw, sh, x1, y1, x2, y2, passed != 0);
+        if cw <= 0 || ch <= 0 {
+            return (cw, ch, None);
+        }
+        match conn.capture(x, y, cw, ch) {
+            Some(px) => (cw, ch, Some(px)),
+            None => (1, 1, None),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", all(unix, not(target_arch = "wasm32")))))]
     {
         let _ = (x1, y1, x2, y2, passed);
         (1, 1, None)
@@ -565,7 +909,11 @@ pub fn qb_screenclick(x: i32, y: i32, button: i32, passed: i32) {
         let _ = (button, passed);
         platform::send_clicks(&mac_screenclick(x, y));
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    if let Some(conn) = platform::Conn::open() {
+        conn.click(x, y, x11_screenclick(button, passed != 0));
+    }
+    #[cfg(not(any(windows, target_os = "macos", all(unix, not(target_arch = "wasm32")))))]
     let _ = (x, y, button, passed);
 }
 
@@ -575,7 +923,11 @@ pub fn qb_screenprint(txt: &[u8]) {
     platform::send_keys(&win_screenprint(txt, platform::vk_key_scan));
     #[cfg(target_os = "macos")]
     platform::send_keys(&mac_screenprint(txt));
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    if let Some(conn) = platform::Conn::open() {
+        conn.keys(&x11_screenprint(txt, |sym| conn.lookup(sym)));
+    }
+    #[cfg(not(any(windows, target_os = "macos", all(unix, not(target_arch = "wasm32")))))]
     let _ = txt;
 }
 
@@ -735,5 +1087,81 @@ mod tests {
             [mk(MACVK_SHIFT, true, 0), mk(MACVK_TAB, true, CG_FLAG_SHIFT), mk(MACVK_TAB, false, 0), mk(MACVK_SHIFT, false, 0)]
         );
         assert_eq!(mac_screenprint(&[0]), []);
+    }
+
+    #[test]
+    fn x11_click_maps_qb_buttons_to_x_buttons() {
+        assert_eq!(x11_screenclick(0, false), Some(1));
+        assert_eq!(x11_screenclick(1, true), Some(1));
+        assert_eq!(x11_screenclick(2, true), Some(3)); // right
+        assert_eq!(x11_screenclick(3, true), Some(2)); // middle
+        assert_eq!(x11_screenclick(7, true), None); // only moves
+    }
+
+    /// A small US-like X keymap: keycode = the unshifted character for
+    /// printable keys, 128 + position in a list for the special keys; SHIFT
+    /// for upper case and '!'.
+    fn us_x11(sym: u32) -> Option<(u8, bool)> {
+        const SPECIAL: [u32; 15] = [
+            XK_BACKSPACE, XK_TAB, XK_RETURN, XK_HOME, XK_LEFT, XK_UP, XK_RIGHT, XK_DOWN, XK_PRIOR, XK_NEXT, XK_END,
+            XK_INSERT, XK_SHIFT_L, XK_CONTROL_L, XK_DELETE,
+        ];
+        match sym {
+            0x61..=0x7A | 0x30..=0x39 | 0x20 => Some((sym as u8, false)),
+            0x41..=0x5A => Some((sym as u8 + 32, true)),
+            0x21 => Some((0x31, true)),
+            _ => SPECIAL.iter().position(|&s| s == sym).map(|i| (128 + i as u8, false)),
+        }
+    }
+
+    fn xk(sym: u32) -> u8 {
+        us_x11(sym).unwrap().0
+    }
+
+    fn xtap(code: u8) -> [XKey; 2] {
+        [XKey { code, down: true }, XKey { code, down: false }]
+    }
+
+    fn xheld(modifier: u32, code: u8) -> [XKey; 4] {
+        let m = xk(modifier);
+        [XKey { code: m, down: true }, XKey { code, down: true }, XKey { code, down: false }, XKey { code: m, down: false }]
+    }
+
+    #[test]
+    fn x11_print_plain_shifted_and_unknown_characters() {
+        assert_eq!(x11_screenprint(b"a ", us_x11), [xtap(b'a'), xtap(b' ')].concat());
+        assert_eq!(x11_screenprint(b"A!", us_x11), [xheld(XK_SHIFT_L, b'a'), xheld(XK_SHIFT_L, 0x31)].concat());
+        // no key for '~', and bytes outside printable ASCII are skipped
+        assert_eq!(x11_screenprint(&[b'~', 127, 200, 27], us_x11), []);
+    }
+
+    #[test]
+    fn x11_print_control_and_extended_keys() {
+        assert_eq!(
+            x11_screenprint(b"\t\x08\r", us_x11),
+            [xtap(xk(XK_TAB)), xtap(xk(XK_BACKSPACE)), xtap(xk(XK_RETURN))].concat()
+        );
+        assert_eq!(x11_screenprint(&[3], us_x11), xheld(XK_CONTROL_L, b'c'));
+        assert_eq!(x11_screenprint(&[0, 75, b'a'], us_x11), [xtap(xk(XK_LEFT)), xtap(b'a')].concat());
+        assert_eq!(x11_screenprint(&[0, 83], us_x11), xtap(xk(XK_DELETE)));
+        assert_eq!(x11_screenprint(&[0, 15], us_x11), xheld(XK_SHIFT_L, xk(XK_TAB)));
+        assert_eq!(x11_screenprint(&[0, 59], us_x11), []);
+        assert_eq!(x11_screenprint(&[0], us_x11), []);
+    }
+
+    #[test]
+    fn x_image_channels_scale_to_eight_bits() {
+        // 24-bit TrueColor
+        let p = 0x00AB_CDEF;
+        assert_eq!(mask_channel(p, 0xFF_0000), 0xAB);
+        assert_eq!(mask_channel(p, 0x00_FF00), 0xCD);
+        assert_eq!(mask_channel(p, 0x00_00FF), 0xEF);
+        // 16-bit 5-6-5
+        assert_eq!(mask_channel(0xFFFF, 0xF800), 255);
+        assert_eq!(mask_channel(0x07E0, 0x07E0), 255);
+        assert_eq!(mask_channel(0x0000, 0x001F), 0);
+        // 30-bit (10 bits a channel) keeps the top 8 bits
+        assert_eq!(mask_channel(0x3FF << 20, 0x3FF << 20), 255);
+        assert_eq!(mask_channel(5, 0), 0);
     }
 }
