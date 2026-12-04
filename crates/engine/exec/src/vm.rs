@@ -30,6 +30,9 @@ use crate::RunError;
 #[path = "debug.rs"]
 pub mod debug;
 
+#[path = "callback.rs"]
+mod callback;
+
 // ---------------------------------------------------------------- arrays
 
 #[derive(Debug, Clone)]
@@ -605,6 +608,8 @@ pub struct Vm<'m, 'o> {
     xptrs: Vec<usize>,
     /// (library spec, the library or None when it could not be opened): each opened once
     xlibs: Vec<(String, Option<qb_ffi::Library>)>,
+    /// SUB/FUNCTIONs passed to library code with `_OFFSET(name)`
+    cb: callback::State,
     /// unhandled errors continue after the statement (the program executable, headless)
     continue_unhandled: bool,
     data_ptr: usize,
@@ -814,6 +819,7 @@ impl<'m, 'o> Vm<'m, 'o> {
             poll_thread: false,
             xptrs: vec![0; m.xfns.len()],
             xlibs: Vec::new(),
+            cb: callback::State::new(m.xcbs.len()),
             data_ptr: 0,
             ev: Arc::new(EvShared { pending: AtomicU32::new(0) }),
             poll_mask: u32::MAX,
@@ -1933,6 +1939,9 @@ impl<'m, 'o> Vm<'m, 'o> {
         let func = &m.funcs[fr.func as usize];
         let cd = &m.calls[fr.desc as usize];
         let cx = self.ctx(fr.caller_view);
+        if self.frames.len() == self.cb.depth {
+            self.callback_result(&fr);
+        }
         if let (Some(d), Some((slot, rty))) = (cd.dest, func.ret) {
             match slot {
                 Slot::N(r) => {
@@ -2457,7 +2466,7 @@ impl<'m, 'o> Vm<'m, 'o> {
         Ok(p)
     }
 
-    /// TIMERTHREAD: ticks the ON TIMER table every millisecond and raises event 0.
+    // ------------------------------------------------------------ TIMERTHREAD: ticks the ON TIMER table every millisecond and raises event 0.
     fn start_timer_thread(&mut self) {
         if self.timer_thread {
             return;
@@ -3040,7 +3049,7 @@ impl<'m, 'o> Vm<'m, 'o> {
                     }
                     let fp = tryc!(self.xresolve(xc.f as usize));
                     let mut vals = Vec::with_capacity(xc.args.len());
-                    for (&r, &t) in xc.args.iter().zip(&xf.args) {
+                    for (&r, &t) in xc.args.iter().zip(&xc.tys) {
                         use crate::bytecode::XTy as T;
                         vals.push(match t {
                             T::Str => {
@@ -3053,14 +3062,29 @@ impl<'m, 'o> Vm<'m, 'o> {
                             }
                             T::F32 => qb_ffi::Value::F32(rf!(r) as f32),
                             T::F64 => qb_ffi::Value::F64(rf!(r)),
+                            T::F80 => qb_ffi::Value::F80(qb_ffi::F80 { mant: r!(r), se: r!(r + 1) as u16 }),
                             T::Ptr => qb_ffi::Value::Ptr(r!(r) as usize),
                             T::U8 | T::U16 | T::U32 | T::U64 => qb_ffi::Value::U(r!(r)),
                             _ => qb_ffi::Value::I(ri!(r)),
                         });
                     }
-                    let sig = qb_ffi::Signature::new(xf.args.iter().map(|&t| xty(t)).collect(), xty(xf.ret));
+                    let tys = xc.tys.iter().map(|&t| xty(t)).collect();
+                    let sig = if xf.variadic {
+                        qb_ffi::Signature::variadic(tys, xty(xf.ret), xf.args.len())
+                    } else {
+                        qb_ffi::Signature::new(tys, xty(xf.ret))
+                    };
+                    // the library may call BASIC back (`_OFFSET(name)`) on this thread
+                    let outer = callback::enter(self);
                     // SAFETY: the program declared this signature for the symbol (DECLARE LIBRARY)
-                    let v = match unsafe { qb_ffi::call(fp as *const core::ffi::c_void, &sig, &vals) } {
+                    let v = unsafe { qb_ffi::call(fp as *const core::ffi::c_void, &sig, &vals) };
+                    callback::leave(outer);
+                    // a callback may have moved the register file
+                    reload!();
+                    if tryc!(self.cb.after_call()) {
+                        return Ok(u32::MAX);
+                    }
+                    let v = match v {
                         Ok(v) => v,
                         Err(_) => fail!(5),
                     };
@@ -3080,9 +3104,17 @@ impl<'m, 'o> Vm<'m, 'o> {
                             (_, qb_ffi::Value::Ptr(x)) => set!(d, x as u64),
                             (_, qb_ffi::Value::F32(x)) => setf!(d, f64::from(x)),
                             (_, qb_ffi::Value::F64(x)) => setf!(d, x),
+                            (_, qb_ffi::Value::F80(x)) => {
+                                set!(d, x.mant);
+                                set!(d + 1, u64::from(x.se));
+                            }
                             (_, qb_ffi::Value::Void) => {}
                         }
                     }
+                }
+                Ins::FnAddr { d, c } => {
+                    let p = tryc!(self.callback_ptr(c));
+                    set!(d, p as u64);
                 }
                 Ins::OnTimer { s, x, t } => {
                     // event id = handler pc + 1 (0 = no handler)
@@ -3561,6 +3593,7 @@ fn xty(t: crate::bytecode::XTy) -> qb_ffi::Ty {
         T::U64 => qb_ffi::Ty::U64,
         T::F32 => qb_ffi::Ty::F32,
         T::F64 => qb_ffi::Ty::F64,
+        T::F80 => qb_ffi::Ty::F80,
         T::Ptr | T::Str => qb_ffi::Ty::Ptr,
     }
 }

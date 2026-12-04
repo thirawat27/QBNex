@@ -1,0 +1,1 @@
+Hand-written golden: _FLOAT arguments and results of DECLARE LIBRARY are the C long double of the platform (QBNex used to reject them). Only exact values are printed, so the output is the same where long double is double.

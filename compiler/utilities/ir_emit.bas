@@ -1251,6 +1251,21 @@ FUNCTION IrExtCall$ (idn AS LONG, nargs AS LONG, lib$)
         END IF
         regs$ = regs$ + " " + x$: tys$ = tys$ + " " + ty$
     NEXT
+    'a variadic function (declared with a last ...): the values after the named arguments
+    'with the C default promotions (narrow integers become LONG, SINGLE becomes DOUBLE)
+    DIM va AS LONG
+    va = INSTR(IrVarArgs, CHR$(1) + nm$ + CHR$(1))
+    IF nargs > ids(idn).args AND va = 0 THEN IrNotSup "too many arguments": EXIT FUNCTION
+    FOR k = ids(idn).args + 1 TO nargs
+        x$ = IrEval$(sv(k), pt)
+        ty$ = IrT
+        SELECT CASE ty$
+            CASE "i8", "u8", "i16", "u16": x$ = IrCvt$(x$, ty$, "i32"): ty$ = "i32"
+            CASE "f32": x$ = IrCvt$(x$, ty$, "f64"): ty$ = "f64"
+        END SELECT
+        regs$ = regs$ + " " + x$
+    NEXT
+    IF va THEN tys$ = tys$ + " ..."
     IF ids(idn).subfunc = 1 THEN
         k = ids(idn).ret: IF k AND ISPOINTER THEN k = k - ISPOINTER
         IF k AND ISSTRING THEN rt$ = "str" ELSE rt$ = IrTy$(k)
@@ -1278,6 +1293,37 @@ FUNCTION IrExtCall$ (idn AS LONG, nargs AS LONG, lib$)
         IrT = rt$
         IrExtCall$ = d$
     END IF
+END FUNCTION
+
+'_OFFSET(e$) where e$ names a SUB/FUNCTION of the program (not a variable, not the
+'result variable of the FUNCTION being compiled): its QIR name, else ""; IrProcAddrBad: it
+'has a parameter C code cannot pass
+FUNCTION IrProcAddrName$ (e$)
+    DIM saveid AS idstruct, savecur AS LONG, try AS LONG, nm$, found$, k AS LONG
+    IrProcAddrBad = 0
+    IF numelements(e$) <> 1 THEN EXIT FUNCTION
+    IF ASC(e$) = 34 THEN EXIT FUNCTION
+    saveid = id: savecur = currentid
+    try = findid(e$)
+    DO WHILE try
+        IF id.subfunc = 0 THEN found$ = "": EXIT DO 'a variable of that name comes first
+        IF id.ccall = 0 AND id.internal_subfunc = 0 THEN
+            nm$ = LTRIM$(RTRIM$(removecast$(RTRIM$(id.callname))))
+            IF LEFT$(nm$, 5) = "FUNC_" OR LEFT$(nm$, 4) = "SUB_" THEN
+                IF nm$ <> LTRIM$(RTRIM$(removecast$(subfunc))) THEN
+                    found$ = nm$
+                    'C code passes numbers and pointers only: no array, TYPE or STRING * n parameter
+                    FOR k = 1 TO id.args
+                        IF CVL(MID$(id.arg, k * 4 - 3, 4)) AND (ISARRAY OR ISUDT OR ISFIXEDLENGTH) THEN IrProcAddrBad = -1
+                    NEXT
+                END IF
+            END IF
+        END IF
+        IF try = 2 THEN findanotherid = 1: try = findid(e$) ELSE try = 0
+    LOOP
+    IF Error_Happened THEN Error_Happened = 0: Error_Message = "": found$ = ""
+    id = saveid: currentid = savecur
+    IrProcAddrName$ = found$
 END FUNCTION
 
 'DECLARE DYNAMIC LIBRARY "path/name[:version]", and DECLARE LIBRARY with no static
@@ -1955,6 +2001,12 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
             x$ = IrEval$(sv(1), t)
             r$ = IrCvt$(x$, IrT, "i64"): IrT = "i64"
         CASE "_OFFSET"
+            '_OFFSET(name) of a SUB/FUNCTION: a C function pointer that runs it (callback)
+            z$ = IrProcAddrName$(sv(1))
+            IF LEN(z$) THEN
+                r$ = IrReg$: IrE "fnaddr " + r$ + " " + z$: IrT = "u64"
+                GOTO irfdone
+            END IF
             IrQuiet = -1: x$ = IrPlace$(sv(1), t): IrQuiet = 0
             IF x$ = "" THEN IrNotSup "_OFFSET argument": r$ = IrConst$("u64", "0"): IrT = "u64": GOTO irfdone
             y$ = IrAddr$(x$)

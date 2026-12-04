@@ -921,6 +921,10 @@ FUNCTION evaluatefunc$ (a2$, args AS LONG, typ AS LONG)
 ELSE 'no special format given
 
     IF n$ = "ASC" AND args = 2 THEN GOTO skipargnumchk
+    'a variadic DECLARE LIBRARY function (last parameter ...): more arguments may follow
+    IF id2.ccall <> 0 AND args > id2.args THEN
+        IF INSTR(IrVarArgs, CHR$(1) + LTRIM$(RTRIM$(removecast$(RTRIM$(id2.callname)))) + CHR$(1)) THEN GOTO skipargnumchk
+    END IF
     IF id2.overloaded = -1 AND (args >= id2.minargs AND args <= id2.args) THEN GOTO skipargnumchk
 
     IF id2.args <> args THEN
@@ -1023,9 +1027,13 @@ IF id2.args <> 0 THEN
             IF l$ = ")" THEN b = b - 1
             IF (l$ = "," AND b = 0) OR (i = n) THEN
 
-                targettyp = CVL(MID$(id2.arg, curarg * 4 - 4 + 1, 4))
-                nele = ASC(MID$(id2.nele, curarg, 1))
-                nelereq = ASC(MID$(id2.nelereq, curarg, 1))
+                IF curarg <= id2.args THEN
+                    targettyp = CVL(MID$(id2.arg, curarg * 4 - 4 + 1, 4))
+                    nele = ASC(MID$(id2.nele, curarg, 1))
+                    nelereq = ASC(MID$(id2.nelereq, curarg, 1))
+                ELSE
+                    targettyp = 0: nele = 0: nelereq = 0
+                END IF
 
                 IF i = n THEN
                     e$ = getelements$(a$, firsti, i)
@@ -1144,11 +1152,30 @@ IF id2.args <> 0 THEN
                 END IF
             END IF
 
+            '*special case*: _OFFSET(name) of a SUB/FUNCTION is the address of a C function
+            'that runs it (a callback for library code)
+            IF n$ = "_OFFSET" OR (n$ = "OFFSET" AND qbnexprefix_set = 1) THEN
+                IF LEN(IrProcAddrName$(e$)) THEN
+                    IF IrProcAddrBad THEN Give_Error "_OFFSET of a SUB/FUNCTION: its parameters must be numbers or variable-length strings": EXIT FUNCTION
+                    r$ = "@"
+                    typ& = UOFFSETTYPE - ISPOINTER
+                    GOTO evalfuncspecial
+                END IF
+            END IF
+
             '------------------------------------------------------------------------------------------------------------
             e2$ = e$
             e$ = evaluate(e$, sourcetyp)
             IF Error_Happened THEN EXIT FUNCTION
             '------------------------------------------------------------------------------------------------------------
+
+            'the ... part of a variadic DECLARE LIBRARY function: any number or string
+            IF curarg > id2.args THEN
+                IF (sourcetyp AND ISUDT) <> 0 OR (sourcetyp AND ISARRAY) <> 0 THEN Give_Error "Expected a number or a string after the declared arguments": EXIT FUNCTION
+                IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
+                IF Error_Happened THEN EXIT FUNCTION
+                GOTO dontevaluate
+            END IF
 
             '***special case***
             IF n$ = "_MEM" OR (n$ = "MEM" AND qbnexprefix_set = 1) THEN

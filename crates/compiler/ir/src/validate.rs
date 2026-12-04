@@ -88,6 +88,7 @@ fn def(i: &Inst) -> Option<(Reg, Ty)> {
             (*dst, Ty::Ptr)
         }
         Inst::PAdd { dst, .. } => (*dst, Ty::Ptr),
+        Inst::FnAddr { dst, .. } => (*dst, Ty::U64),
         Inst::LBound { dst, .. } | Inst::UBound { dst, .. } => (*dst, Ty::I32),
         _ => return None,
     })
@@ -312,13 +313,17 @@ fn check_inst(s: &Scope, i: &Inst, lbl: &HashSet<&str>, main_labels: &HashSet<&s
                 let Some(decl) = s.m.extfn(func) else {
                     return bad(fname, format!("`{ctx}`: unknown function {func}"));
                 };
-                if args.len() != decl.args.len() {
+                if args.len() != decl.args.len() && !(decl.variadic && args.len() > decl.args.len()) {
                     op_err(&format!("{func} takes {} arguments", decl.args.len()))?;
                 }
                 for (a, t) in args.iter().zip(&decl.args) {
                     if s.reg(*a, None, ctx)? != *t {
                         op_err(&format!("{func}: argument %{a} must be {}", t.name()))?;
                     }
+                }
+                // the `...` part: any value type
+                for a in args.iter().skip(decl.args.len()) {
+                    s.reg(*a, None, ctx)?;
                 }
                 if dst.is_some() != decl.ret.is_some() {
                     op_err(&format!("{func}: result register must match its return type"))?;
@@ -338,6 +343,19 @@ fn check_inst(s: &Scope, i: &Inst, lbl: &HashSet<&str>, main_labels: &HashSet<&s
             }
             if dst.is_some() != g.ret.is_some() {
                 op_err(&format!("{func}: result register must match its return type"))?;
+            }
+        }
+        Inst::FnAddr { func, .. } => {
+            let Some(&g) = s.funcs.get(func.as_str()) else {
+                return bad(fname, format!("`{ctx}`: unknown function {func}"));
+            };
+            if func == "main" {
+                op_err("main has no address")?;
+            }
+            for p in &g.params {
+                if p.array || !matches!(p.ty, StoreTy::Scalar(_)) {
+                    op_err(&format!("{func}: a callback takes numbers and strings only"))?;
+                }
             }
         }
         Inst::Ret(r) => match (r, s.f.ret) {

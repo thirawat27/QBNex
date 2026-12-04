@@ -24,6 +24,9 @@ DIM SHARED IrExtMeta AS STRING 'meta extfn lines (DECLARE LIBRARY)
 'DECLARE LIBRARY: spec of the library being declared ("" = none) and, per declared
 'procedure, CHR$(1) + QIR name + CHR$(2) + library symbol + CHR$(2) + library spec + CHR$(1)
 DIM SHARED IrLibSpec AS STRING, IrLibOf AS STRING
+'DECLARE LIBRARY functions declared with a last ... parameter: CHR$(1) + QIR name + CHR$(1) each
+DIM SHARED IrVarArgs AS STRING
+DIM SHARED IrProcAddrBad AS LONG 'set by IrProcAddrName$
 DIM SHARED IrPendLL AS LONG 'numeric line label waiting for its LASTLINE
 DIM SHARED IrQuiet AS _BYTE 'IrPlace$: return "" instead of failing
 'per control level (IF/SELECT/FOR...) state, indexed by controllevel

@@ -42,9 +42,12 @@
     clippy::items_after_statements
 )]
 mod abi;
+mod callback;
 mod loader;
 
+pub use callback::{CALLBACK_SLOTS, CallbackError, CallbackFn, callback_in_use, free_callback, make_callback};
 pub use loader::{Library, LibraryError, Os, default_modules, find_default_symbol, find_header, header_error, library_candidates, program_dir, set_program_dir};
+pub use qb_float80::F80;
 
 use std::ffi::c_void;
 use std::fmt;
@@ -53,9 +56,10 @@ use std::fmt;
 ///
 /// QB mapping: `_BYTE` I8, `_UNSIGNED _BYTE` U8, `INTEGER` I16,
 /// `_UNSIGNED INTEGER` U16, `LONG` I32, `_UNSIGNED LONG` U32, `_INTEGER64` I64,
-/// `_UNSIGNED _INTEGER64` U64, `SINGLE` F32, `DOUBLE` F64, `_OFFSET` and every
-/// `BYREF` parameter and `BYVAL ... AS STRING` (pointer to the bytes) Ptr,
-/// `SUB` Void. `_FLOAT` has no portable calling convention and is rejected.
+/// `_UNSIGNED _INTEGER64` U64, `SINGLE` F32, `DOUBLE` F64, `_FLOAT` F80 (C
+/// `long double`: x87 extended on SysV x86-64, IEEE quad on AArch64 Linux,
+/// `double` on Windows and Apple AArch64), `_OFFSET` and every `BYREF`
+/// parameter and `BYVAL ... AS STRING` (pointer to the bytes) Ptr, `SUB` Void.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
     Void,
@@ -69,13 +73,26 @@ pub enum Ty {
     U64,
     F32,
     F64,
+    F80,
     Ptr,
 }
 
 impl Ty {
     #[must_use]
     pub fn is_float(self) -> bool {
-        matches!(self, Ty::F32 | Ty::F64)
+        matches!(self, Ty::F32 | Ty::F64 | Ty::F80)
+    }
+
+    /// The type a C caller passes for an argument of this type in the `...`
+    /// part of a variadic call (default argument promotions: `float` becomes
+    /// `double`, integers narrower than `int` become `int`).
+    #[must_use]
+    pub fn promoted(self) -> Ty {
+        match self {
+            Ty::F32 => Ty::F64,
+            Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 => Ty::I32,
+            t => t,
+        }
     }
 }
 
@@ -94,6 +111,8 @@ impl Signature {
         Signature { args, ret, variadic_from: None }
     }
 
+    /// A variadic function with `fixed` named parameters; `args` lists the
+    /// types of one call, the named ones first.
     #[must_use]
     pub fn variadic(args: Vec<Ty>, ret: Ty, fixed: usize) -> Signature {
         Signature { args, ret, variadic_from: Some(fixed) }
@@ -103,7 +122,7 @@ impl Signature {
 /// An argument or result. Integers are converted to the declared width
 /// (truncated, then sign- or zero-extended); `I`/`U` are interchangeable on
 /// input. Results come back as `I` for signed types, `U` for unsigned, `Ptr`,
-/// `F32`, `F64` or `Void`.
+/// `F32`, `F64`, `F80` or `Void`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Value {
     Void,
@@ -111,6 +130,7 @@ pub enum Value {
     U(u64),
     F32(f32),
     F64(f64),
+    F80(F80),
     Ptr(usize),
 }
 
@@ -121,7 +141,7 @@ impl Value {
             Value::I(v) => v as u64,
             Value::U(v) => v,
             Value::Ptr(p) => p as u64,
-            Value::Void | Value::F32(_) | Value::F64(_) => 0,
+            Value::Void | Value::F32(_) | Value::F64(_) | Value::F80(_) => 0,
         }
     }
 }
@@ -151,7 +171,8 @@ impl fmt::Display for CallError {
 
 impl std::error::Error for CallError {}
 
-/// Converts an argument to the 64-bit register image of its declared type.
+/// Converts an argument to the 64-bit register image of its declared type
+/// (`F80`: use [`encode`]).
 fn arg_bits(ty: Ty, v: Value, i: usize) -> Result<u64, CallError> {
     let int = |v: Value| -> Result<u64, CallError> {
         match v {
@@ -159,16 +180,8 @@ fn arg_bits(ty: Ty, v: Value, i: usize) -> Result<u64, CallError> {
             // QB passes the value converted to the parameter type; accept it.
             Value::F32(x) => Ok((x as f64).round_ties_even() as i64 as u64),
             Value::F64(x) => Ok(x.round_ties_even() as i64 as u64),
+            Value::F80(x) => Ok(x.to_f64().round_ties_even() as i64 as u64),
             Value::Void => Err(CallError::Mismatch(i)),
-        }
-    };
-    let float = |v: Value| -> Result<f64, CallError> {
-        match v {
-            Value::F32(x) => Ok(x as f64),
-            Value::F64(x) => Ok(x),
-            Value::I(x) => Ok(x as f64),
-            Value::U(x) => Ok(x as f64),
-            Value::Ptr(_) | Value::Void => Err(CallError::Mismatch(i)),
         }
     };
     Ok(match ty {
@@ -180,12 +193,49 @@ fn arg_bits(ty: Ty, v: Value, i: usize) -> Result<u64, CallError> {
         Ty::I32 => int(v)? as i32 as i64 as u64,
         Ty::U32 => int(v)? as u32 as u64,
         Ty::I64 | Ty::U64 | Ty::Ptr => int(v)?,
-        Ty::F32 => (float(v)? as f32).to_bits() as u64,
-        Ty::F64 => float(v)?.to_bits(),
+        Ty::F32 => (float(v, i)? as f32).to_bits() as u64,
+        Ty::F64 | Ty::F80 => float(v, i)?.to_bits(),
     })
 }
 
-fn ret_value(ty: Ty, gpr: u64, fpr: u64) -> Value {
+fn float(v: Value, i: usize) -> Result<f64, CallError> {
+    match v {
+        Value::F32(x) => Ok(x as f64),
+        Value::F64(x) => Ok(x),
+        Value::F80(x) => Ok(x.to_f64()),
+        Value::I(x) => Ok(x as f64),
+        Value::U(x) => Ok(x as f64),
+        Value::Ptr(_) | Value::Void => Err(CallError::Mismatch(i)),
+    }
+}
+
+fn f80_of(v: Value, i: usize) -> Result<F80, CallError> {
+    match v {
+        Value::F80(x) => Ok(x),
+        Value::F32(x) => Ok(F80::from_f32(x)),
+        Value::F64(x) => Ok(F80::from_f64(x)),
+        Value::I(x) => Ok(F80::from_i64(x)),
+        Value::U(x) => Ok(F80::from_u64(x)),
+        Value::Ptr(_) | Value::Void => Err(CallError::Mismatch(i)),
+    }
+}
+
+/// Image of argument `v` of type `ty` in its machine class `m` (see `abi::mty`).
+fn encode(ty: Ty, m: abi::Mty, v: Value, i: usize) -> Result<u128, CallError> {
+    Ok(match m {
+        abi::Mty::X87 => {
+            let x = f80_of(v, i)?;
+            u128::from(x.mant) | (u128::from(x.se) << 64)
+        }
+        abi::Mty::Quad => abi::f80_to_quad(f80_of(v, i)?),
+        abi::Mty::F64 if ty == Ty::F80 => u128::from(f80_of(v, i)?.to_f64().to_bits()),
+        _ => u128::from(arg_bits(ty, v, i)?),
+    })
+}
+
+/// Value of a result (or of a callback argument) of type `ty` from its image.
+fn decode(ty: Ty, m: abi::Mty, bits: u128) -> Value {
+    let gpr = bits as u64;
     match ty {
         Ty::Void => Value::Void,
         Ty::I8 => Value::I(gpr as i8 as i64),
@@ -197,12 +247,25 @@ fn ret_value(ty: Ty, gpr: u64, fpr: u64) -> Value {
         Ty::I64 => Value::I(gpr as i64),
         Ty::U64 => Value::U(gpr),
         Ty::Ptr => Value::Ptr(gpr as usize),
-        Ty::F32 => Value::F32(f32::from_bits(fpr as u32)),
-        Ty::F64 => Value::F64(f64::from_bits(fpr)),
+        Ty::F32 => Value::F32(f32::from_bits(gpr as u32)),
+        Ty::F64 => Value::F64(f64::from_bits(gpr)),
+        Ty::F80 => Value::F80(match m {
+            abi::Mty::X87 => F80 { mant: gpr, se: (bits >> 64) as u16 },
+            abi::Mty::Quad => abi::quad_to_f80(bits),
+            _ => F80::from_f64(f64::from_bits(gpr)),
+        }),
     }
 }
 
+fn ret_value(ty: Ty, gpr: u64, fpr: u128) -> Value {
+    let m = abi::mty(abi::NATIVE, ty);
+    if ty.is_float() { decode(ty, m, fpr) } else { decode(ty, m, u128::from(gpr)) }
+}
+
 /// Calls `func` with `args` as described by `sig`.
+///
+/// The arguments of the variadic part of `sig` get the C default promotions
+/// ([`Ty::promoted`]) whatever type the signature gives them.
 ///
 /// # Errors
 /// [`CallError`] for a null pointer, a wrong argument count or a value of the
@@ -218,13 +281,15 @@ pub unsafe fn call(func: *const c_void, sig: &Signature, args: &[Value]) -> Resu
     if args.len() != sig.args.len() {
         return Err(CallError::ArgCount { expected: sig.args.len(), got: args.len() });
     }
+    let variadic_from = sig.variadic_from.unwrap_or(usize::MAX);
     let mut slots = Vec::with_capacity(args.len());
     for (i, (&ty, &v)) in sig.args.iter().zip(args).enumerate() {
-        slots.push((ty, arg_bits(ty, v, i)?));
+        let ty = if i >= variadic_from { ty.promoted() } else { ty };
+        let m = abi::mty(abi::NATIVE, ty);
+        slots.push((m, encode(ty, m, v, i)?));
     }
-    let variadic_from = sig.variadic_from.unwrap_or(usize::MAX);
     // SAFETY: forwarded caller contract.
-    let (gpr, fpr) = unsafe { abi::invoke(func, &slots, variadic_from) };
+    let (gpr, fpr) = unsafe { abi::invoke(func, &slots, variadic_from, abi::mty(abi::NATIVE, sig.ret)) };
     Ok(ret_value(sig.ret, gpr, fpr))
 }
 
@@ -268,5 +333,25 @@ mod tests {
         assert_eq!(ret_value(Ty::I16, 0xFFFF_FFFF_0001_FFFF, 0), Value::I(-1));
         assert_eq!(ret_value(Ty::U8, 0x1FF, 0), Value::U(0xFF));
         assert_eq!(ret_value(Ty::F32, 0, 0xDEAD_0000_3FC0_0000), Value::F32(1.5));
+    }
+
+    #[test]
+    fn long_double_images() {
+        let x = F80::from_f64(1.5);
+        assert_eq!(encode(Ty::F80, abi::Mty::X87, Value::F80(x), 0).unwrap(), u128::from(x.mant) | (0x3FFFu128 << 64));
+        assert_eq!(encode(Ty::F80, abi::Mty::F64, Value::F80(x), 0).unwrap(), u128::from(1.5f64.to_bits()));
+        assert_eq!(encode(Ty::F80, abi::Mty::Quad, Value::F64(1.5), 0).unwrap(), (0x3FFFu128 << 112) | (1u128 << 111));
+        for m in [abi::Mty::X87, abi::Mty::Quad, abi::Mty::F64] {
+            let img = encode(Ty::F80, m, Value::F80(x), 0).unwrap();
+            assert_eq!(decode(Ty::F80, m, img), Value::F80(x), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn variadic_promotions() {
+        assert_eq!(Ty::F32.promoted(), Ty::F64);
+        assert_eq!(Ty::U16.promoted(), Ty::I32);
+        assert_eq!(Ty::F80.promoted(), Ty::F80);
+        assert_eq!(Ty::Ptr.promoted(), Ty::Ptr);
     }
 }

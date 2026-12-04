@@ -256,3 +256,19 @@ fn extfn_is_parsed_once_into_the_module() {
     assert_eq!(m.extfn("beep").unwrap().ret, None);
     assert!(parse("QIR 1\nmeta extfn bad - i99\nfunc main\nend\nendfunc\n").is_err());
 }
+
+#[test]
+fn variadic_extfn_and_callback_address() {
+    let src = "QIR 1\nmeta extfn printf - i32 str ...\nfunc main\nconst.str %0 x25640A00\nconst.i32 %1 7\nconst.f64 %2 1.5\ncall %3 printf %0 %1 %2\nfnaddr %4 CMP\nend\nendfunc\nfunc CMP -> i32\nparam $A& i32 byval\nconst.i32 %0 0\nret %0\nendfunc\n";
+    let m = parse(src).unwrap();
+    validate(&m).unwrap();
+    assert!(m.extfn("printf").unwrap().variadic);
+    assert_eq!(m.extfn("printf").unwrap().args, vec![Ty::Str]);
+    assert_eq!(parse(&print(&m)).unwrap(), m);
+    // the named arguments are still required
+    let few = src.replace("call %3 printf %0 %1 %2", "call %3 printf");
+    assert!(validate(&parse(&few).unwrap()).is_err());
+    // main has no address
+    let main = src.replace("fnaddr %4 CMP", "fnaddr %4 main");
+    assert!(validate(&parse(&main).unwrap()).is_err());
+}

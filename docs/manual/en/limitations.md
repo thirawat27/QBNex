@@ -111,9 +111,39 @@ or linked into the program, so:
   A function that is not found raises error 453 when it is first called.
 - **Types.** Integers of every size, SINGLE, DOUBLE, `_OFFSET`, strings
   (passed as a pointer to their bytes) and BYREF arguments (passed as an
-  address) work. Not supported: `_FLOAT` arguments or results,
-  functions with a variable number of arguments, and callbacks from
-  library code into BASIC.
+  address) work. `_FLOAT` arguments and results are the C `long double`
+  of the platform: the x87 80-bit value on x86-64 Linux and macOS, IEEE
+  quad precision (converted exactly, rounded on the way back) on AArch64
+  Linux, and `double` on Windows (the MSVC and system DLL convention) and
+  on Apple AArch64, where `long double` is `double`. QB64 on Windows is
+  built with MinGW, whose `long double` is the 80-bit value passed by
+  reference: for such a DLL declare the parameter BYREF `AS _FLOAT`
+  (its address is passed); a MinGW `long double` result cannot be
+  received.
+- **Variable arguments.** A last parameter `...` of a `DECLARE LIBRARY`
+  FUNCTION (a QBNex extension) declares a C varargs function such as
+  `FUNCTION sprintf& (BYVAL buf AS _OFFSET, fmt AS STRING, ...)`. The
+  values after the declared ones are passed by value with the C default
+  promotions: `_BYTE` and `INTEGER` become `LONG` (`int`), SINGLE becomes
+  DOUBLE, `_FLOAT` stays `long double`, a string is a pointer to its
+  bytes (add `CHR$(0)` for `%s`). The varargs rules of each ABI are
+  followed (Win64 copies floats to the integer registers, Apple AArch64
+  puts every variable argument on the stack, Windows on ARM passes
+  variable floats in integer registers). Call a variadic function you
+  only need for its effect as a FUNCTION and ignore the result.
+- **Callbacks.** `_OFFSET(name)` of a SUB or FUNCTION of the program (a
+  QBNex extension; QB64 rejects it) is a C function pointer that runs it,
+  for library code such as `qsort`. The C caller passes each parameter
+  by value in its C type (`_OFFSET` for a pointer, a STRING parameter
+  receives a NUL-terminated `char *`); a FUNCTION result goes back the
+  same way. Array, user type and `STRING * n` parameters are a compile
+  error. The
+  procedure can only run while a library call of the program is in
+  progress, on the program's thread: a call from another thread or after
+  that library call has returned is not run (the library gets 0) and the
+  program stops with error 5 at its next library call. An error or END
+  inside the callback takes effect when the library call returns. At
+  most 128 different procedures can be passed this way.
 
 ## CALL ABSOLUTE
 
