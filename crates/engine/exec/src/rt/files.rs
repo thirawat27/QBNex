@@ -338,6 +338,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
             let err = if name == "GETARR" { fio::qb_file_get(ch0, pos, r, passed) } else { fio::qb_file_put(ch0, pos, r, passed) };
             Some(chk(err).map(|_| None))
         }
+        "GETSTRARR" | "PUTSTRARR" => Some(str_array(vm, name == "PUTSTRARR", ch0, i(1), a[2].p()).map(|_| None)),
         "GETREC" | "PUTREC" => {
             let (pos, size) = (i(1), i(3) as usize);
             let passed = pos != -1;
@@ -367,6 +368,33 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
         }
         _ => None,
     }
+}
+
+/// PUT/GET of a whole array of variable-length strings: each string has its own
+/// length, so the elements go one after another (in memory order, like a numeric
+/// array), each as PUT/GET of that one string would: PUT writes its characters
+/// (with a length prefix in RANDOM mode), GET reads as many characters as the
+/// element holds. Only the first element goes to the position given.
+fn str_array<'a>(vm: &mut dyn Host<'a>, put: bool, ch: i32, pos: i64, desc: u64) -> R<()> {
+    let (base, total) = vm.array_extent(desc)?;
+    if total == 0 {
+        return e(code::SUBSCRIPT_OUT_OF_RANGE); // not dimensioned
+    }
+    // a variable-length string element is the 8-byte handle of its string
+    for k in 0..total / 8 {
+        let p = base + k * 8;
+        let at = if k == 0 { pos } else { -1 };
+        let cur = vm.load_str(p)?;
+        if put {
+            chk(fio::qb_file_put_string(ch, at, &cur, at != -1))?;
+        } else {
+            let mut fixed = zeros(cur.len())?;
+            let (v, err) = fio::qb_file_get_string(ch, at, &mut fixed, at != -1);
+            chk(err)?;
+            vm.store_str(p, &v.unwrap_or(fixed))?;
+        }
+    }
+    Ok(())
 }
 
 /// `n` zero bytes (a record or fixed-length buffer), or error 7 (out of memory) when

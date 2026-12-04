@@ -93,7 +93,19 @@ SUB IrStmtEnd
             j = IrFindSep(2, "|=|")
             p$ = IrPlaceAtRaw$(2, j - 1, t)
             IF p$ = "" THEN EXIT SUB
-            IF LEFT$(IrPlaceSTy$(p$), 4) = "udt:" THEN IrNotSup f$ + " of a TYPE": EXIT SUB
+            IF LEFT$(IrPlaceSTy$(p$), 4) = "udt:" THEN
+                'record = record: both TYPEs are read and written as fixed-length strings of
+                'their size, so the source bytes are aligned and padded with spaces like a string
+                q$ = IrPlaceAtRaw$(j + 1, n, t2)
+                IF q$ = "" THEN EXIT SUB
+                x$ = "P" + CHR$(2) + IrAddr$(p$) + CHR$(2) + "0" + CHR$(2) + "fstr:" + str2$(IrSize&(IrPlaceSTy$(p$)))
+                y$ = "P" + CHR$(2) + IrAddr$(q$) + CHR$(2) + "0" + CHR$(2) + "fstr:" + str2$(IrSize&(IrPlaceSTy$(q$)))
+                w$ = IrLoad$(x$)
+                z$ = IrLoad$(y$)
+                m$ = IrRt$(f$, " " + w$ + " " + z$, "str")
+                IrStore x$, m$
+                EXIT SUB
+            END IF
             x$ = IrLoad$(p$)
             z$ = IrEvalTo$(fixoperationorder$(IrEls$(j + 1, n)), ISSTRING)
             m$ = IrRt$(f$, " " + x$ + " " + z$, "str")
@@ -488,9 +500,13 @@ SUB IrGetPut (f$)
     p$ = IrPlaceAtRaw$(k + 1, n, t)
     IF p$ = "" THEN EXIT SUB
     IF LEFT$(p$, 1) = "A" THEN
-        'the whole array as one block of bytes (not variable-length strings: each has its own length)
-        IF (t AND ISSTRING) <> 0 AND (t AND ISFIXEDLENGTH) = 0 THEN IrNotSup f$ + " of a whole array of variable-length strings": EXIT SUB
-        IrE "rt " + f$ + "ARR " + ch$ + " " + pos$ + " " + IrAddr$(p$)
+        'variable-length strings each have their own length: every element in turn, as
+        'PUT/GET of that string would; any other array as one block of bytes
+        IF (t AND ISSTRING) <> 0 AND (t AND ISFIXEDLENGTH) = 0 THEN
+            IrE "rt " + f$ + "STRARR " + ch$ + " " + pos$ + " " + IrAddr$(p$)
+        ELSE
+            IrE "rt " + f$ + "ARR " + ch$ + " " + pos$ + " " + IrAddr$(p$)
+        END IF
         EXIT SUB
     END IF
     st$ = IrPlaceSTy$(p$)

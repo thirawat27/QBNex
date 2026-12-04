@@ -8221,6 +8221,19 @@ IF firstelement$ = "LSET" OR firstelement$ = "RSET" THEN
     l$ = l$ + sp + tlayout$ + sp + "="
     e$ = evaluate(f$, sourcetyp)
     IF Error_Happened THEN GOTO errmes
+    IF LSetRecord&(e$, sourcetyp) THEN
+        'record = record (QBasic): the bytes of the source TYPE, aligned and padded with spaces
+        IF udtxvariable(LSetRecord&(e$, sourcetyp)) THEN a$ = "LSET/RSET cannot copy a TYPE that has a variable-length STRING field": GOTO errmes
+        source$ = fixoperationorder$(source$)
+        IF Error_Happened THEN GOTO errmes
+        l$ = l$ + sp + tlayout$
+        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
+        e$ = evaluate(source$, sourcetyp)
+        IF Error_Happened THEN GOTO errmes
+        IF LSetRecord&(e$, sourcetyp) = 0 THEN a$ = "LSET/RSET of a TYPE variable expects a TYPE variable after =": GOTO errmes
+        IF udtxvariable(LSetRecord&(e$, sourcetyp)) THEN a$ = "LSET/RSET cannot copy a TYPE that has a variable-length STRING field": GOTO errmes
+        GOTO finishedline
+    END IF
     IF (sourcetyp AND ISREFERENCE) = 0 OR (sourcetyp AND ISSTRING) = 0 THEN a$ = "LSET/RSET expects a string variable/array-element as its first argument": GOTO errmes
     dest$ = evaluatetotyp(f$, ISSTRING)
     IF Error_Happened THEN GOTO errmes
@@ -8652,8 +8665,9 @@ IF targettyp = -4 THEN
         IF Error_Happened THEN GOTO errmes
         IF (sourcetyp AND ISSTRING) THEN
             IF (sourcetyp AND ISFIXEDLENGTH) = 0 THEN
-                'GET into a variable-length string takes the string itself; PUT falls through
-                IF firstelement$ = "GET" THEN
+                'GET into a variable-length string takes the string itself; PUT falls through,
+                'except for a whole array, which both take element by element
+                IF firstelement$ = "GET" OR ((sourcetyp AND ISARRAY) <> 0 AND RIGHT$(e$, 2) = sp3 + "0") THEN
                     e$ = refer(e$, sourcetyp, 0)
                     IF Error_Happened THEN GOTO errmes
                     GOTO sete

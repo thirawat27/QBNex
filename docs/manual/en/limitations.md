@@ -206,11 +206,11 @@ than SINGLE and DOUBLE code.
 The build stops with `QIR: unsupported: line N: ...` on:
 
 - `ON TIMER(n) sub argument` (a SUB with an argument) inside a SUB or FUNCTION;
-- `_MEM` of an array of variable-length STRINGs (its elements are not stored
-  together; `_MEM` of one STRING variable works);
-- `LSET` or `RSET` of a TYPE variable;
-- `VARPTR$` of a string expression that is not a variable;
-- `PUT #` or `GET #` of a whole array of variable-length strings (see below).
+- `VARPTR$` of a string expression that is not a variable.
+
+`_MEM` of an array of variable-length STRINGs, or of one of its elements, stops
+the build with a compile error, as in QB64: its elements are not stored together
+(`_MEM` of one STRING variable works, see below).
 
 Every other statement and function the compiler knows is compiled (checked by
 compiling a one-line program for each keyword; forms with optional arguments
@@ -236,9 +236,17 @@ Compiled, but different:
   file.
 - `KEY ON`, `KEY OFF`, `KEY LIST` and `KEY n, text$` compile and do nothing:
   there is no function-key line and no soft keys. `KEY(n) ON|OFF|STOP` works.
-- `PUT #` and `GET #` take a whole array, except an array of variable-length
-  strings (each has its own length): that stops the build with the
-  `QIR: unsupported` message above.
+- `PUT #` and `GET #` of a whole array of variable-length strings (QB64 rejects
+  it) take the elements one after another, each as `PUT #`/`GET #` of that one
+  string would: `PUT` writes its characters (in a RANDOM file one record each,
+  with its length), `GET` reads as many characters as the element holds (in a
+  RANDOM file, the length its record gives). Only the first element goes to the
+  position given.
+- `LSET` and `RSET` of a TYPE variable take a TYPE variable after `=` (QBasic's
+  `LSET record1 = record2`; QB64 rejects both): the bytes of the source, cut to
+  the size of the target or padded with spaces, left aligned by `LSET` and right
+  aligned by `RSET`. A TYPE with a variable-length STRING field is a compile
+  error.
 - `_CONSOLE ON|OFF`, `_CONSOLEFONT`, `_CONSOLECURSOR`, `_CONSOLEINPUT`, `_CINP`,
   `_CONSOLETITLE`, `_WINDOWHANDLE` and setting `_CAPSLOCK`, `_NUMLOCK` or
   `_SCROLLLOCK` work on Windows only. On Linux `_SCREENIMAGE`, `_SCREENCLICK` and

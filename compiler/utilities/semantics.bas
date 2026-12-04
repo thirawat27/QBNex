@@ -2888,3 +2888,22 @@ separgslayout$(x) = separgslayout$(i) 'set final layout
 'PRINT "pass&="; pass&
 
 END FUNCTION
+
+'LSET/RSET: the TYPE number when the evaluated reference e$ (of type typ) is a whole
+'TYPE value (a variable, an array element or a field that is itself a TYPE), else 0
+FUNCTION LSetRecord& (e$, typ AS LONG)
+    DIM a$, i AS LONG, u AS LONG
+    IF (typ AND ISREFERENCE) = 0 OR (typ AND ISUDT) = 0 THEN EXIT FUNCTION
+    a$ = e$
+    i = INSTR(a$, sp3): IF i = 0 THEN EXIT FUNCTION
+    getid VAL(LEFT$(a$, i - 1))
+    IF Error_Happened THEN EXIT FUNCTION
+    a$ = MID$(a$, i + 1): u = VAL(a$)
+    i = INSTR(a$, sp3): IF i = 0 THEN EXIT FUNCTION
+    a$ = MID$(a$, i + 1)
+    IF VAL(a$) <> 0 THEN EXIT FUNCTION 'a field that is not a TYPE
+    i = INSTR(a$, sp3)
+    'a whole array of TYPEs, name()
+    IF id.arraytype <> 0 AND LEFT$(MID$(a$, i + 1), 3) = "(0)" THEN EXIT FUNCTION
+    LSetRecord& = u
+END FUNCTION

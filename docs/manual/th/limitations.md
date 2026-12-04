@@ -179,11 +179,11 @@ JIT คอมไพล์โค้ดที่ใช้ `_FLOAT` ได้ แ�
 การ build จะหยุดด้วย `QIR: unsupported: line N: ...` เมื่อเจอ:
 
 - `ON TIMER(n) sub argument` (SUB ที่รับ argument) ใน SUB หรือ FUNCTION
-- `_MEM` ของ array ของ STRING ความยาวไม่คงที่ (สมาชิกไม่ได้เก็บติดกัน ส่วน `_MEM` ของตัวแปร
-  STRING ตัวเดียวใช้ได้)
-- `LSET` หรือ `RSET` ของตัวแปรชนิด TYPE
 - `VARPTR$` ของนิพจน์ string ที่ไม่ใช่ตัวแปร
-- `PUT #` หรือ `GET #` ของ array ของ string ความยาวไม่คงที่ทั้งตัว (ดูด้านล่าง)
+
+`_MEM` ของ array ของ STRING ความยาวไม่คงที่ หรือของสมาชิกตัวใดตัวหนึ่งของมัน จะหยุด build
+ด้วย compile error เหมือน QB64 เพราะสมาชิกไม่ได้เก็บติดกัน (`_MEM` ของตัวแปร STRING
+ตัวเดียวใช้ได้ ดูด้านล่าง)
 
 คำสั่งและฟังก์ชันอื่นทั้งหมดที่คอมไพเลอร์รู้จักคอมไพล์ได้ (ตรวจด้วยการคอมไพล์โปรแกรม
 บรรทัดเดียวของทุก keyword รูปแบบที่มี argument เสริมยังลองไม่ครบ)
@@ -206,9 +206,14 @@ JIT คอมไพล์โค้ดที่ใช้ `_FLOAT` ได้ แ�
   illegal function call (error 5)
 - `KEY ON`, `KEY OFF`, `KEY LIST` และ `KEY n, text$` คอมไพล์ได้แต่ไม่ทำอะไร:
   ไม่มีแถบปุ่มฟังก์ชันและไม่มี soft key ส่วน `KEY(n) ON|OFF|STOP` ใช้ได้
-- `PUT #` และ `GET #` รับ array ทั้งตัวได้ ยกเว้น array ของ string
-  ความยาวไม่คงที่ (แต่ละตัวยาวไม่เท่ากัน) ซึ่งจะหยุด build พร้อมข้อความ
-  `QIR: unsupported` ข้างต้น
+- `PUT #` และ `GET #` ของ array ของ string ความยาวไม่คงที่ทั้งตัว (QB64 ไม่รับ) ทำทีละสมาชิก
+  ต่อกันไป เหมือน `PUT #`/`GET #` ของ string ตัวนั้นตัวเดียว: `PUT` เขียนตัวอักษรของมัน
+  (ในไฟล์ RANDOM ตัวละหนึ่ง record พร้อมความยาว) `GET` อ่านเท่าจำนวนตัวอักษรที่สมาชิกมีอยู่
+  (ในไฟล์ RANDOM อ่านตามความยาวที่ record บอก) มีเพียงสมาชิกตัวแรกที่ไปที่ตำแหน่งที่ระบุ
+- `LSET` และ `RSET` ของตัวแปรชนิด TYPE รับตัวแปรชนิด TYPE หลัง `=` (แบบ
+  `LSET record1 = record2` ของ QBasic ส่วน QB64 ไม่รับทั้งสองคำสั่ง): คัดลอก byte ของต้นทาง
+  ตัดให้เท่าขนาดของปลายทางหรือเติมช่องว่าง ชิดซ้ายเมื่อใช้ `LSET` และชิดขวาเมื่อใช้ `RSET`
+  ส่วน TYPE ที่มี field เป็น STRING ความยาวไม่คงที่จะเป็น compile error
 - `_CONSOLE ON|OFF`, `_CONSOLEFONT`, `_CONSOLECURSOR`, `_CONSOLEINPUT`, `_CINP`,
   `_CONSOLETITLE`, `_WINDOWHANDLE` และการตั้ง `_CAPSLOCK`, `_NUMLOCK`, `_SCROLLLOCK`
   ใช้ได้บน Windows เท่านั้น บน Linux `_SCREENIMAGE`, `_SCREENCLICK` และ `_SCREENPRINT`
