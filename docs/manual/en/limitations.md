@@ -210,9 +210,10 @@ Compiled, but different:
   `QIR: unsupported` message above.
 - `_CONSOLE ON|OFF`, `_CONSOLEFONT`, `_CONSOLECURSOR`, `_CONSOLEINPUT`, `_CINP`,
   `_CONSOLETITLE`, `_WINDOWHANDLE` and setting `_CAPSLOCK`, `_NUMLOCK` or
-  `_SCROLLLOCK` work on Windows only; `_SCREENIMAGE` gives a blank image on Linux and
-  macOS, and `_SCREENCLICK`/`_SCREENPRINT` do nothing on Linux. `_DIR$` returns `./` off
-  Windows.
+  `_SCROLLLOCK` work on Windows only. On Linux `_SCREENIMAGE`, `_SCREENCLICK` and
+  `_SCREENPRINT` need an X server (X11 or XWayland, with libX11 and libXtst); without
+  one `_SCREENIMAGE` gives a blank image and the other two do nothing, and under
+  Wayland they see and reach only XWayland windows. `_DIR$` returns `./` off Windows.
 - `_PRINTSTRING STEP(x, y)` moves on from the position of the last
   `_PRINTSTRING` (QB64 reads `STEP` and then ignores it).
 - `_MOUSEPIPECLOSE` removes the pipe (QB64 leaves it in place).

@@ -65,9 +65,13 @@ No open defects are known; see
 
 ## Platform gaps
 
-`_SCREENIMAGE`, `_SCREENCLICK` and `_SCREENPRINT` compile, but
-`_SCREENIMAGE` is a blank image on Linux/macOS and `_SCREENCLICK` and
-`_SCREENPRINT` do nothing on Linux. Printing (`LPRINT`, `_PRINTIMAGE`) goes to
+`_SCREENIMAGE`, `_SCREENCLICK` and `_SCREENPRINT` work on Windows, macOS and
+Linux under X11 (they need libX11 and libXtst, loaded when first used). On
+macOS `_SCREENIMAGE` needs the Screen Recording permission and
+`_SCREENCLICK`/`_SCREENPRINT` the Accessibility permission. Under Wayland they
+reach only XWayland windows, and with no X server at all (no `DISPLAY`)
+`_SCREENIMAGE` is a blank image and the other two do nothing, as in QB64 off
+Windows. Printing (`LPRINT`, `_PRINTIMAGE`) goes to
 the default printer on Windows and through `lp` on Linux and macOS.
 
 - Linux: OPEN … LOCK READ and LOCK WRITE refuse every other OPEN of the file,

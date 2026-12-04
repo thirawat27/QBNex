@@ -63,9 +63,12 @@ exponent ของ MBF เป็น 2, `STR$`
 
 ## ช่องว่างตามแพลตฟอร์ม
 
-`_SCREENIMAGE`, `_SCREENCLICK` และ `_SCREENPRINT` คอมไพล์ได้ แต่
-`_SCREENIMAGE` ได้ภาพว่างบน Linux/macOS, `_SCREENCLICK` และ
-`_SCREENPRINT` ไม่ทำอะไรบน Linux, การพิมพ์ (`LPRINT`, `_PRINTIMAGE`)
+`_SCREENIMAGE`, `_SCREENCLICK` และ `_SCREENPRINT` ใช้ได้บน Windows, macOS และ
+Linux ที่ใช้ X11 (ต้องมี libX11 และ libXtst ซึ่งโหลดตอนเรียกใช้ครั้งแรก) บน macOS
+`_SCREENIMAGE` ต้องได้สิทธิ์ Screen Recording และ `_SCREENCLICK`/`_SCREENPRINT`
+ต้องได้สิทธิ์ Accessibility บน Wayland ใช้ได้กับหน้าต่าง XWayland เท่านั้น
+และถ้าไม่มี X server เลย (ไม่มี `DISPLAY`) `_SCREENIMAGE` ได้ภาพว่างและอีกสองคำสั่ง
+ไม่ทำอะไร เหมือน QB64 บนระบบที่ไม่ใช่ Windows การพิมพ์ (`LPRINT`, `_PRINTIMAGE`)
 ส่งไปเครื่องพิมพ์หลักบน Windows และผ่าน `lp` บน Linux และ macOS
 
 - Linux: OPEN … LOCK READ และ LOCK WRITE ปฏิเสธการ OPEN ไฟล์นั้นทุกครั้งจากที่อื่น
