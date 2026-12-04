@@ -244,7 +244,13 @@ fn run_with_timeout(
         }
     }
     let [stdout, stderr] = outs;
-    Ok((status.code(), stdout.unwrap_or_default(), stderr.unwrap_or_default()))
+    let mut stderr = stderr.unwrap_or_default();
+    // no exit code: say which signal ended it (a crash, an abort from a panic)
+    #[cfg(unix)]
+    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        stderr.extend_from_slice(format!("\n[killed by signal {sig}]").as_bytes());
+    }
+    Ok((status.code(), stdout.unwrap_or_default(), stderr))
 }
 
 fn first_difference(expected: &[u8], actual: &[u8]) -> String {
@@ -352,7 +358,8 @@ fn run_program(opts: &Options, case: &Path, qb_args: &[String]) -> Result<(Vec<u
         actual.extend_from_slice(b"[LPRINT]\n");
         actual.extend_from_slice(&normalise(&printed));
     }
-    if opts.verbose && !stderr.is_empty() {
+    // a program that died without an exit code always shows why
+    if (opts.verbose || code.is_none()) && !stderr.is_empty() {
         eprintln!("    stderr({stem}): {}", String::from_utf8_lossy(&stderr));
     }
     let err_text = String::from_utf8_lossy(&stderr);

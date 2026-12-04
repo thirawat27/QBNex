@@ -879,6 +879,10 @@ pub fn qb_screenimage(x1: i32, y1: i32, x2: i32, y2: i32, passed: i32) -> (i32, 
     }
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
     {
+        // a headless run has no desktop: X11 is not loaded at all
+        if crate::window::qb_window_headless() != 0 {
+            return (1, 1, None);
+        }
         let Some(conn) = platform::Conn::open() else { return (1, 1, None) };
         let (sw, sh) = conn.screen_size();
         let (x, y, cw, ch) = screen_region(sw, sh, x1, y1, x2, y2, passed != 0);
@@ -910,7 +914,7 @@ pub fn qb_screenclick(x: i32, y: i32, button: i32, passed: i32) {
         platform::send_clicks(&mac_screenclick(x, y));
     }
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
-    if let Some(conn) = platform::Conn::open() {
+    if crate::window::qb_window_headless() == 0 && let Some(conn) = platform::Conn::open() {
         conn.click(x, y, x11_screenclick(button, passed != 0));
     }
     #[cfg(not(any(windows, target_os = "macos", all(unix, not(target_arch = "wasm32")))))]
@@ -924,7 +928,7 @@ pub fn qb_screenprint(txt: &[u8]) {
     #[cfg(target_os = "macos")]
     platform::send_keys(&mac_screenprint(txt));
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
-    if let Some(conn) = platform::Conn::open() {
+    if crate::window::qb_window_headless() == 0 && let Some(conn) = platform::Conn::open() {
         conn.keys(&x11_screenprint(txt, |sym| conn.lookup(sym)));
     }
     #[cfg(not(any(windows, target_os = "macos", all(unix, not(target_arch = "wasm32")))))]
