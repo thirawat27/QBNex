@@ -1,0 +1,1 @@
+QB64 stops the build on LSET or RSET of a TYPE variable ("LSET/RSET expects a string variable/array-element as its first argument"). QBNex copies the record as QBasic's LSET record = record does; RSET aligns it to the right. Expected output written by hand.

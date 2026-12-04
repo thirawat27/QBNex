@@ -1,0 +1,1 @@
+QB64 stops the build on PUT # or GET # of a whole array of variable-length strings ("Cannot pass array of variable-length strings"). QBNex takes the elements one after another, each as PUT/GET of that one string would. Expected output written by hand.

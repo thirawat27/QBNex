@@ -189,6 +189,40 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
             vm.bytes(base, n)?.copy_from_slice(&got);
             Ok(None)
         })(),
+        // a whole array of variable-length strings: PUT sends every element's characters;
+        // GET fills each element with as many characters as it holds, once that many
+        // have arrived for all of them
+        "PUTSTRARR" | "GETSTRARR" if h0 < 0 => (|| {
+            let (base, total) = vm.array_extent(a[2].p())?;
+            if total == 0 {
+                return e(code::SUBSCRIPT_OUT_OF_RANGE);
+            }
+            let mut cur = Vec::new();
+            for k in 0..total / 8 {
+                cur.push(vm.load_str(base + k * 8)?);
+            }
+            let Some(h) = vm.rt().net.get(h0) else { return e(code::BAD_FILE_NAME_OR_NUMBER) };
+            if h.ctype == qnet::CONN_HOST {
+                return e(code::BAD_FILE_NAME_OR_NUMBER);
+            }
+            if name == "PUTSTRARR" {
+                h.conn.send(&cur.concat());
+                return Ok(None);
+            }
+            let n: usize = cur.iter().map(Vec::len).sum();
+            update(h);
+            h.eof = h.inbuf.len() < n;
+            if h.eof {
+                return Ok(None);
+            }
+            let got: Vec<u8> = h.inbuf.drain(..n).collect();
+            let mut at = 0;
+            for (k, c) in cur.iter().enumerate() {
+                vm.store_str(base + k as u64 * 8, &got[at..at + c.len()])?;
+                at += c.len();
+            }
+            Ok(None)
+        })(),
         // EOF(handle): whether the last GET of a value went without data (as in QB64)
         "EOF" if h0 < 0 => match vm.rt().net.get(h0) {
             Some(h) if h.ctype != qnet::CONN_HOST => Ok(Some(V::I(if h.eof { -1 } else { 0 }))),

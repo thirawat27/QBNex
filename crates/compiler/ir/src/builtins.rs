@@ -241,6 +241,9 @@ pub static TABLE: &[Builtin] = &[
     // GET / PUT of a whole array: channel, position, the array
     b!("GETARR", [I32, I64, Ptr]),
     b!("PUTARR", [I32, I64, Ptr]),
+    // the same for an array of variable-length strings, element by element
+    b!("GETSTRARR", [I32, I64, Ptr]),
+    b!("PUTSTRARR", [I32, I64, Ptr]),
     b!("GETSTR", [I32, I64, I32], Str),
     b!("PUTSTR", [I32, I64, Str]),
     // FIELD #ch: FIELDNEW ch, then FIELD ch size var (string variable address) per item
