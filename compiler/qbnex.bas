@@ -2056,6 +2056,16 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
 
                                                     IF n = 1 THEN a$ = "Expected name after SUB/FUNCTION": GOTO errmes
 
+                                                    'a last parameter ... (variadic DECLARE LIBRARY function) is one element "..."
+                                                    IF declaringlibrary THEN
+                                                        i2 = INSTR(a$, sp + "." + sp + "." + sp + "." + sp + ")")
+                                                        IF i2 > 0 AND i2 + 8 >= LEN(a$) THEN
+                                                            a$ = LEFT$(a$, i2) + "..." + MID$(a$, i2 + 6)
+                                                            ca$ = LEFT$(ca$, i2) + "..." + MID$(ca$, i2 + 6)
+                                                            n = numelements(a$)
+                                                        END IF
+                                                    END IF
+
                                                     'convert periods to _046_
                                                     i2 = INSTR(a$, sp + "." + sp)
                                                     IF i2 THEN
@@ -2117,6 +2127,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                                                     END IF
 
                                                     params = 0
+                                                    sfvarargs = 0
                                                     params$ = ""
                                                     paramsize$ = ""
                                                     nele$ = ""
@@ -2139,6 +2150,15 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                                                                 getlastparam:
                                                                 IF a2$ = "" THEN a$ = "Expected ... ,": GOTO errmes
                                                                 a2$ = LEFT$(a2$, LEN(a2$) - 1)
+                                                                'DECLARE LIBRARY FUNCTION f (fmt AS STRING, ...): a C function with a
+                                                                'variable number of arguments; the call passes more values after the named ones
+                                                                IF a2$ = "..." THEN
+                                                                    IF declaringlibrary = 0 THEN a$ = "... can only be used with DECLARE LIBRARY": GOTO errmes
+                                                                    IF i <> n - 1 THEN a$ = "... must be the last parameter": GOTO errmes
+                                                                    IF sf <> 1 THEN a$ = "... needs a FUNCTION (call it and ignore the result)": GOTO errmes
+                                                                    sfvarargs = 1: a2$ = ""
+                                                                    GOTO nosfparams
+                                                                END IF
                                                                 'possible format: [BYVAL]a[%][(1)][AS][type]
                                                                 n2 = numelements(a2$)
                                                                 array = 0
@@ -2263,6 +2283,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                                                             IF Error_Happened THEN GOTO errmes
                                                         END IF
                                                         IF id.ret = 0 THEN a$ = "Invalid FUNCTION return type": GOTO errmes
+                                                        IF sfvarargs THEN IrVarArgs = IrVarArgs + CHR$(1) + LTRIM$(RTRIM$(removecast$(RTRIM$(id.callname)))) + CHR$(1)
 
                                                         s$ = LEFT$(symbol$, 1)
                                                         IF s$ <> "~" AND s$ <> "`" AND s$ <> "%" AND s$ <> "&" AND s$ <> "!" AND s$ <> "#" AND s$ <> "$" THEN
@@ -2892,6 +2913,11 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
 
 
     ca$ = a$
+    'a last parameter ... (variadic DECLARE LIBRARY function) is one element "..."
+    IF declaringlibrary THEN
+        x = INSTR(ca$, sp + "." + sp + "." + sp + "." + sp + ")")
+        IF x > 0 AND x + 8 >= LEN(ca$) THEN ca$ = LEFT$(ca$, x) + "..." + MID$(ca$, x + 6)
+    END IF
     a$ = eleucase$(ca$) '***REVISE THIS SECTION LATER***
 
 
@@ -3786,6 +3812,11 @@ IF n >= 1 THEN
                 getlastparam2:
                 IF a2$ = "" THEN a$ = "Expected ... ,": GOTO errmes
                 a2$ = LEFT$(a2$, LEN(a2$) - 1)
+                'the ... of a variadic DECLARE LIBRARY FUNCTION (checked by the prepass)
+                IF declaringlibrary <> 0 AND a2$ = "..." THEN
+                    IF RIGHT$(l$, 1) = "(" THEN l$ = l$ + sp2 + "..." ELSE l$ = l$ + sp + "..."
+                    GOTO declibjmp3
+                END IF
                 'possible format: [BYVAL]a[%][(1)][AS][type]
                 params = params + 1
                 glinkid = targetid

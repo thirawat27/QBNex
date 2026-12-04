@@ -76,9 +76,12 @@ use qb_ffi::{Library, Signature, Ty, Value, call, find_default_symbol, find_head
   `LONG` I32, `_UNSIGNED LONG` U32, `_INTEGER64` I64, `_UNSIGNED _INTEGER64` U64,
   `SINGLE` F32, `DOUBLE` F64, `_OFFSET` Ptr; every `BYREF` parameter and
   `BYVAL x AS STRING` is Ptr (the VM passes the address of the variable / of the
-  string bytes); `SUB` returns Void. `_FLOAT` parameters or results are a
-  compile error (an intentional deviation: the calling convention of an 80-bit value
-  differs per platform; the legacy build generated glue code for it).
+  string bytes); `SUB` returns Void. `_FLOAT` is F80, C `long double`
+  (`abi::mty`): the x87 image in memory and `st(0)` on SysV x86-64, IEEE quad
+  in a Q register on AArch64 Linux, `double` on Win64 and Apple AArch64.
+  A last `...` makes the function variadic (`meta extfn ... ...`): the call
+  site gives the type of each extra value, and `call` applies the C default
+  promotions (`Ty::promoted`).
 
 ### VM: run time
 
@@ -125,6 +128,14 @@ Thunks: one `global_asm!` routine per ABI (Win64, SysV x86-64, AAPCS64 with the
 Apple and Windows-on-ARM variadic rules) behind a common frame of 8 integer +
 8 float registers and a stack block. Win64 copies float arguments into the
 integer register of the same position as well (needed for variadic callees).
+
+Callbacks (`make_callback(sig, f, data)`, `free_callback`): 128 trampolines
+assembled into the crate (no writable and executable memory, so they work
+under macOS's hardened runtime). Each loads its slot number and jumps to one
+handler that saves the argument registers and the caller's stack pointer and
+reads the arguments back with the same placement rules (`abi::read_args`).
+The VM turns `fnaddr` (`_OFFSET(name)`) into one per procedure and runs the
+procedure in the VM that is inside a library call on the same thread.
 
 Evidence: `cargo test -p qb-ffi` (real `getpid`, `strlen`,
 `GetCurrentProcessId`, `MessageBeep`, 20 mixed arguments, a cdylib built from

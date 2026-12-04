@@ -298,6 +298,7 @@ fn inst(p: &mut P) -> Result<Inst, IrError> {
             "gret" => Inst::GRet,
             "gretl" => Inst::GRetL(p.name()?),
             "call" => Inst::Call { dst: p.opt_dst()?, func: p.name()?, args: p.regs()? },
+            "fnaddr" => Inst::FnAddr { dst: p.reg()?, func: p.name()? },
             "ret" => Inst::Ret(p.opt_dst()?),
             "rt" => Inst::Rt { dst: p.opt_dst()?, name: p.name()?, args: p.regs()? },
             "onerror" => match p.name()? {
@@ -333,8 +334,12 @@ fn inst(p: &mut P) -> Result<Inst, IrError> {
 fn extfn(w: &[&str]) -> Option<ExtFn> {
     let [name, lib, ret, args @ ..] = w else { return None };
     let ret = if *ret == "void" { None } else { Some(Ty::from_name(ret)?) };
+    let (args, variadic) = match args {
+        [named @ .., "..."] => (named, true),
+        _ => (args, false),
+    };
     let args = args.iter().map(|t| Ty::from_name(t)).collect::<Option<Vec<_>>>()?;
-    Some(ExtFn { name: name.to_string(), lib: lib.to_string(), ret, args })
+    Some(ExtFn { name: name.to_string(), lib: lib.to_string(), ret, args, variadic })
 }
 
 /// Parses QIR text. Rejects a header version newer than [`VERSION`].

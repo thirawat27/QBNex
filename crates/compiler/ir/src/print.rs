@@ -123,6 +123,7 @@ pub fn inst_text(i: &Inst) -> String {
         Inst::GRet => "gret".into(),
         Inst::GRetL(l) => format!("gretl {l}"),
         Inst::Call { dst, func, args } => format!("call{} {func}{}", opt(dst), regs(args)),
+        Inst::FnAddr { dst, func } => format!("fnaddr %{dst} {func}"),
         Inst::Ret(r) => format!("ret{}", opt(r)),
         Inst::Rt { dst, name, args } => format!("rt{} {name}{}", opt(dst), regs(args)),
         Inst::OnError(None) => "onerror 0".into(),

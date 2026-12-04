@@ -470,6 +470,8 @@ pub enum Ins {
     OnStrig { s: R, x: R, t: u32 },
     /// DECLARE LIBRARY call (`Module::xcalls[c]`)
     XCall { c: u32 },
+    /// `d` = C function pointer that calls BASIC procedure `Module::xcbs[c]`
+    FnAddr { d: R, c: u32 },
     Resume { k: ResumeK, t: u32 },
     /// raise the error whose code is in register `s`
     Raise { s: R },
@@ -679,6 +681,8 @@ pub struct Module {
     /// DECLARE LIBRARY functions (QIR `meta extfn`) and their call sites
     pub xfns: Vec<XFn>,
     pub xcalls: Vec<XCall>,
+    /// procedures whose address is taken (`FnAddr`)
+    pub xcbs: Vec<XCb>,
     /// `$CONSOLE` (`Some(false)`) / `$CONSOLE:ONLY` (`Some(true)`)
     pub console: Option<bool>,
     /// `$SCREENHIDE`
@@ -700,6 +704,35 @@ pub struct XFn {
     pub gl: bool,
     pub args: Vec<XTy>,
     pub ret: XTy,
+    /// `...` after `args`: the call sites give the types of the rest (`XCall::tys`)
+    pub variadic: bool,
+}
+
+/// A BASIC SUB/FUNCTION whose address is taken (`_OFFSET(name)`): the C
+/// signature of its trampoline (every parameter by value), the call
+/// descriptor without arguments the VM calls it with, and where each
+/// argument goes in the new frame.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct XCb {
+    pub func: u32,
+    pub args: Vec<XTy>,
+    pub ret: XTy,
+    pub desc: u32,
+    pub binds: Vec<CbBind>,
+}
+
+/// Where a callback argument goes in the callee's frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CbBind {
+    /// numeric register (`_FLOAT`: the pair from there)
+    N(R),
+    /// string register
+    S(R),
+    /// register mode, BYREF parameter: the reference register (to a cell the VM adds)
+    R(R),
+    /// memory mode, BYREF parameter: a new variable `Module::mvars[v]` of type `t`
+    /// holds the value, the register its address
+    M { r: R, v: u32, t: MTy },
 }
 
 /// Machine-level type of an extern argument or result.
@@ -717,6 +750,8 @@ pub enum XTy {
     U64,
     F32,
     F64,
+    /// `_FLOAT`: C `long double` (a register pair: significand, sign/exponent)
+    F80,
     /// address (BYREF, `_OFFSET`)
     Ptr,
     /// string: pointer to the bytes (argument) / pointer to NUL-terminated bytes (result)
@@ -728,6 +763,8 @@ pub enum XTy {
 pub struct XCall {
     pub f: u32,
     pub args: Vec<R>,
+    /// the type of each argument (the declared ones, then those of a `...` list)
+    pub tys: Vec<XTy>,
     pub dest: Option<R>,
 }
 
@@ -946,6 +983,7 @@ impl Ins {
                 f(O::TMain(t))
             }
             XCall { .. } => {}
+            FnAddr { d, .. } => f(O::N(d)),
             Resume { k, t } => {
                 if k == ResumeK::Label {
                     f(O::TMain(t))
@@ -1170,6 +1208,7 @@ impl Ins {
             OnPlay { .. } => "on_play".into(),
             OnStrig { .. } => "on_strig".into(),
             XCall { .. } => "xcall".into(),
+            FnAddr { .. } => "fnaddr".into(),
             Resume { k, .. } => format!("resume.{k:?}").to_lowercase(),
             Raise { .. } => "raise".into(),
             MovS { .. } => "mov.s".into(),
@@ -1436,12 +1475,33 @@ impl Module {
                     Ins::XCall { c } => {
                         let Some(xc) = self.xcalls.get(c as usize) else { return Err(format!("pc {pc}: bad extern call")) };
                         let Some(xf) = self.xfns.get(xc.f as usize) else { return Err(format!("pc {pc}: bad extern function")) };
-                        if xc.args.len() != xf.args.len() || (xc.dest.is_some() && xf.ret == XTy::Void) {
+                        let count_ok = if xf.variadic { xc.tys.len() >= xf.args.len() } else { xc.tys.len() == xf.args.len() };
+                        if !count_ok || xc.args.len() != xc.tys.len() || xc.tys.iter().zip(&xf.args).any(|(a, b)| a != b) || (xc.dest.is_some() && xf.ret == XTy::Void) {
                             return Err(format!("pc {pc}: extern call does not match {}", xf.name));
                         }
-                        let reg_ok = |r: R, t: XTy| if t == XTy::Str { self.sk_ok(f, r) } else { r < f.n_num() };
-                        if !xc.args.iter().zip(&xf.args).all(|(&r, &t)| reg_ok(r, t)) || xc.dest.is_some_and(|d| !(if xf.ret == XTy::Str { d < f.n_str } else { d < f.n_num() })) {
+                        let reg_ok = |r: R, t: XTy| match t {
+                            XTy::Str => self.sk_ok(f, r),
+                            XTy::F80 => r + 1 < f.n_num(),
+                            _ => r < f.n_num(),
+                        };
+                        if !xc.args.iter().zip(&xc.tys).all(|(&r, &t)| reg_ok(r, t)) || xc.dest.is_some_and(|d| !(if xf.ret == XTy::Str { self.sk_ok(f, d) && d < f.n_str } else { reg_ok(d, xf.ret) })) {
                             return Err(format!("pc {pc}: bad extern call register"));
+                        }
+                    }
+                    Ins::FnAddr { d, c } => {
+                        let Some(cb) = self.xcbs.get(c as usize) else { return Err(format!("pc {pc}: bad callback")) };
+                        if d >= f.n_num() || cb.func as usize >= self.funcs.len() || cb.func == 0 || cb.binds.len() != cb.args.len() {
+                            return Err(format!("pc {pc}: bad callback"));
+                        }
+                        let g = &self.funcs[cb.func as usize];
+                        let ok = cb.binds.iter().zip(&cb.args).all(|(b, &t)| match *b {
+                            CbBind::N(r) => r + u32::from(t == XTy::F80) < g.n_num(),
+                            CbBind::S(r) => r < g.n_str,
+                            CbBind::R(r) => r < g.n_num(),
+                            CbBind::M { r, v, .. } => r < g.n_num() && (v as usize) < self.mvars.len(),
+                        });
+                        if !ok || self.calls.get(cb.desc as usize).is_none_or(|d| !d.args.is_empty() || d.dest.is_some()) {
+                            return Err(format!("pc {pc}: bad callback"));
                         }
                     }
                     Ins::Chain { pl, .. } => {

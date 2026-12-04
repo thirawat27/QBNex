@@ -12,3 +12,4 @@ name = "qb_ffi"
 path = "src/lib.rs"
 
 [dependencies]
+qb-float80 = { path = "../../runtime/float80" }

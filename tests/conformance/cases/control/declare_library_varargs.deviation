@@ -1,0 +1,1 @@
+QBNex extension: QB64 has no way to declare a C varargs function. A last "..." parameter of a DECLARE LIBRARY FUNCTION takes extra arguments with the C default promotions. The golden is written by hand from the C printf semantics.

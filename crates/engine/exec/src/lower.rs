@@ -58,7 +58,7 @@ fn ty_map(t: IT) -> TyMap {
         IT::F32 => TyMap { w: None, v: Some(Ty::F32), m: MTy::F32, x: Some(XTy::F32), chain: Some(ChainK::F32) },
         IT::F64 => TyMap { w: None, v: Some(Ty::F64), m: MTy::F64, x: Some(XTy::F64), chain: Some(ChainK::F64) },
         // _FLOAT values live in register pairs and memory only
-        IT::F80 => TyMap { w: None, v: None, m: MTy::F80, x: None, chain: None },
+        IT::F80 => TyMap { w: None, v: None, m: MTy::F80, x: Some(XTy::F80), chain: None },
         IT::Str => TyMap { w: None, v: Some(Ty::Str), m: MTy::Str, x: Some(XTy::Str), chain: Some(ChainK::Str) },
         IT::Ptr => TyMap { w: None, v: None, m: MTy::Ptr, x: Some(XTy::Ptr), chain: None },
     }
@@ -151,6 +151,7 @@ fn regs(i: &Inst) -> (Option<u32>, Uses<'_>) {
         LBound { dst, dim, .. } | UBound { dst, dim, .. } => (Some(*dst), Uses::one(*dim)),
         Jz { c, .. } | Jnz { c, .. } | Error(c) => (None, Uses::one(*c)),
         Call { dst, args, .. } => (*dst, Uses::List(args)),
+        FnAddr { dst, .. } => (Some(*dst), Uses::NONE),
         Ret(v) => (None, Uses::opt(*v)),
         Rt { dst, args, .. } => (*dst, Uses::List(args)),
         Read { dst, .. } => (Some(*dst), Uses::NONE),
@@ -170,9 +171,9 @@ fn def_ty(m: &ir::Module, fnames: &HashMap<&str, &ir::Func>, i: &Inst) -> Option
         Call { dst: Some(_), func, .. } => match fnames.get(func.as_str()) {
             Some(f) => f.ret?,
             // DECLARE LIBRARY: result type of `meta extfn`
-            // (no _FLOAT: such a function is not callable, `xfn`)
-            None => m.extfn(func)?.ret.filter(|t| *t != IT::F80)?,
+            None => m.extfn(func)?.ret?,
         },
+        FnAddr { .. } => IT::U64,
         Rt { dst: Some(_), name, .. } => ir::builtins::lookup(name)?.ret?,
         _ => return None,
     })
@@ -470,6 +471,9 @@ fn check_store_ty(t: &StoreTy) -> Res<IT> {
     }
 }
 
+/// Where a callback argument goes (XCb::binds), with the memory variable to add for CbBind::M.
+type CbPlan = Option<(CbBind, Option<MVar>)>;
+
 struct Lw<'a> {
     ir: &'a ir::Module,
     m: Module,
@@ -493,6 +497,9 @@ struct Lw<'a> {
     refs: FxHashSet<(usize, usize)>,
     /// instructions run on entry of each function (storage of memory-backed variables)
     prologue: Vec<Vec<Ins>>,
+    /// per function, where a callback argument goes for each parameter (`XCb::binds`;
+    /// a memory variable not yet in `Module::mvars`); None: array or TYPE parameter
+    cb_binds: Vec<Vec<CbPlan>>,
     /// register-table entries the functions may still allocate (see `function`)
     reg_budget: usize,
     /// memory mode: QIR instructions before this index of the function body are already
@@ -552,6 +559,7 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
         taken: FxHashSet::default(),
         refs: if mem { FxHashSet::default() } else { crate::byref::reference_params(src, &order).into_iter().collect() },
         prologue: vec![Vec::new(); order.len()],
+        cb_binds: vec![Vec::new(); order.len()],
         reg_budget: src.funcs.iter().map(|f| f.body.len()).sum::<usize>().saturating_mul(4) + (1 << 16),
     };
     if mem {
@@ -601,6 +609,22 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
     for (pc, key) in std::mem::take(&mut lw.fixups) {
         let t = *lw.labels.get(&key).ok_or_else(|| format!("unknown label {key}"))?;
         *lw.m.code[pc as usize].target_mut().expect("fixup on a jump") = t;
+    }
+    // callbacks: the argument places of their procedures, known now
+    for c in 0..lw.m.xcbs.len() {
+        let func = lw.m.xcbs[c].func as usize;
+        let mut binds = Vec::new();
+        for b in &lw.cb_binds[func] {
+            let Some((b, mv)) = *b else { return Err(format!("{}: a callback takes numbers and strings only", funcs[func].name)) };
+            binds.push(match (b, mv) {
+                (CbBind::M { r, t, .. }, Some(mv)) => {
+                    lw.m.mvars.push(mv);
+                    CbBind::M { r, v: lw.m.mvars.len() as u32 - 1, t }
+                }
+                (b, _) => b,
+            });
+        }
+        lw.m.xcbs[c].binds = binds;
     }
     let mut m = lw.m;
     for (f, consts) in funcs.iter().zip(&const_sets) {
@@ -688,6 +712,32 @@ impl<'a> Lw<'a> {
         self.fnames.get(name).copied()
     }
 
+    /// `Module::xcbs` entry of SUB/FUNCTION `name` (`fnaddr`): the C signature
+    /// of its trampoline, every parameter by value (a STRING is a `char *`).
+    fn callback(&mut self, name: &str) -> Res<u32> {
+        let callee = self.callee(name).ok_or_else(|| format!("unknown function {name}"))?;
+        let func = self.fidx[name] as u32;
+        if let Some(c) = self.m.xcbs.iter().position(|c| c.func == func) {
+            return Ok(c as u32);
+        }
+        let mut args = Vec::new();
+        for p in &callee.params {
+            match (&p.ty, p.array) {
+                (StoreTy::Scalar(t), false) => args.push(ty_map(*t).x.ok_or_else(|| format!("{name}: parameter {} has no C type", p.name))?),
+                _ => return Err(format!("{name}: a callback takes numbers and strings only")),
+            }
+        }
+        let ret = match callee.ret {
+            None => XTy::Void,
+            Some(t) => ty_map(t).x.ok_or_else(|| format!("{name}: result has no C type"))?,
+        };
+        self.m.calls.push(CallDesc { args: Vec::new(), dest: None });
+        let desc = self.m.calls.len() as u32 - 1;
+        // (binds: filled in when every function is lowered)
+        self.m.xcbs.push(XCb { func, args, ret, desc, binds: Vec::new() });
+        Ok(self.m.xcbs.len() as u32 - 1)
+    }
+
     fn function(&mut self, k: usize, f: &'a ir::Func, statics: &HashMap<String, Var>) -> Res<FuncSlots> {
         // variables: this function's own names (statics, params, locals) over the
         // globals (module view). Looked up in that order instead of copying every
@@ -744,6 +794,7 @@ impl<'a> Lw<'a> {
             }
         }
         let mut params = Vec::new();
+        let mut binds = Vec::new();
         for (j, p) in f.params.iter().enumerate() {
             let byref = matches!(p.kind, VarKind::Param { byref: true }) || p.array;
             if !self.mem && byref && !p.array && self.refs.contains(&(k, j)) {
@@ -754,14 +805,20 @@ impl<'a> Lw<'a> {
                 }
                 let r = self.frames[k].new_n(0);
                 params.push(Slot::R(r));
+                binds.push(Some((CbBind::R(r), None)));
                 vars.insert(p.name.as_str(), Var::R(r, t));
                 continue;
             }
             if self.mem && byref {
                 // memory mode: BYREF / array parameters are the caller's pointers
-                let (mk, _) = self.mvar(p)?;
+                let (mk, mv) = self.mvar(p)?;
                 let r = self.frames[k].new_n(0);
                 params.push(Slot::N(r));
+                // a callback argument: a variable of its own, whose address the register gets
+                binds.push(match (&p.ty, p.array) {
+                    (StoreTy::Scalar(t), false) => Some((CbBind::M { r, v: 0, t: mty(*t) }, Some(mv))),
+                    _ => None,
+                });
                 vars.insert(p.name.as_str(), Var::M(r, mk));
                 continue;
             }
@@ -776,16 +833,19 @@ impl<'a> Lw<'a> {
                 if t == IT::Str {
                     let sr = self.frames[k].new_s();
                     params.push(Slot::S(sr));
+                    binds.push(Some((CbBind::S(sr), None)));
                     self.prologue[k].push(Ins::StM { t: MTy::Str, p: ptr_r, off: 0, s: sr });
                 } else if t == IT::F80 {
                     let nr = self.frames[k].new_n(0);
                     self.frames[k].new_n(0);
                     params.push(Slot::N(nr));
                     params.push(Slot::N(nr + 1));
+                    binds.push(Some((CbBind::N(nr), None)));
                     self.prologue[k].push(Ins::StM { t: MTy::F80, p: ptr_r, off: 0, s: nr });
                 } else {
                     let nr = self.frames[k].new_n(0);
                     params.push(Slot::N(nr));
+                    binds.push(Some((CbBind::N(nr), None)));
                     self.prologue[k].push(Ins::StM { t: mty(t), p: ptr_r, off: 0, s: nr });
                 }
                 vars.insert(p.name.as_str(), Var::M(ptr_r, mk));
@@ -796,10 +856,16 @@ impl<'a> Lw<'a> {
                 let Var::N(r, _) = self.alloc_var(k, p, k)? else { return Err("bad _FLOAT parameter".into()) };
                 params.push(Slot::N(r));
                 params.push(Slot::N(r + 1));
+                binds.push(Some((CbBind::N(r), None)));
                 vars.insert(p.name.as_str(), Var::N(r, IT::F80));
                 continue;
             }
             let v = self.alloc_var(k, p, k)?;
+            binds.push(match v {
+                Var::N(r, _) => Some((CbBind::N(r), None)),
+                Var::S(r) => Some((CbBind::S(r), None)),
+                _ => None,
+            });
             params.push(match v {
                 Var::N(r, _) => Slot::N(r),
                 Var::S(r) => Slot::S(r),
@@ -812,6 +878,7 @@ impl<'a> Lw<'a> {
             let v = self.alloc_var(k, l, k)?;
             vars.insert(l.name.as_str(), v);
         }
+        self.cb_binds[k] = binds;
         Ok((vars, params))
     }
 
@@ -984,7 +1051,7 @@ impl<'a> Lw<'a> {
             | Inst::Erase { .. }
             | Inst::LBound { .. }
             | Inst::UBound { .. } => self.lower_place(cx, ii),
-            Inst::Jmp(_) | Inst::Jz { .. } | Inst::Jnz { .. } | Inst::Gosub(_) | Inst::GRet | Inst::GRetL(_) | Inst::Call { .. } | Inst::Ret(_) => self.lower_flow(cx, ii),
+            Inst::Jmp(_) | Inst::Jz { .. } | Inst::Jnz { .. } | Inst::Gosub(_) | Inst::GRet | Inst::GRetL(_) | Inst::Call { .. } | Inst::FnAddr { .. } | Inst::Ret(_) => self.lower_flow(cx, ii),
             Inst::Rt { .. } | Inst::Read { .. } | Inst::Restore(_) => self.lower_runtime(cx, ii),
             Inst::OnError(_)
             | Inst::OnTimer { .. }
@@ -1481,6 +1548,11 @@ impl<'a> Lw<'a> {
                 let pc = self.emit(Ins::ReturnL { t: 0 });
                 self.fixups.push((pc, fkey(l)));
             }
+            Inst::FnAddr { dst, func } => {
+                let d = nreg!(*dst);
+                let c = self.callback(func)?;
+                self.emit(Ins::FnAddr { d, c });
+            }
             Inst::Call { func, .. } if self.callee(func).is_none() => {
                 // DECLARE LIBRARY calls pass real addresses: memory mode only
                 return Err(format!("{func}: DECLARE LIBRARY call (memory mode)"));
@@ -1883,22 +1955,34 @@ impl<'a> Lw<'a> {
             }
             Inst::Call { dst, func, args } if self.callee(func).is_none() => {
                 // DECLARE LIBRARY function (meta extfn): pointers are real addresses here
-                let f = self.m.xfns.iter().position(|x| x.name == *func).ok_or_else(|| format!("unknown function {func}"))? as u32;
+                let f = self.m.xfns.iter().position(|x| x.name == *func).ok_or_else(|| format!("unknown function {func}"))?;
+                let (fixed, variadic) = (self.m.xfns[f].args.clone(), self.m.xfns[f].variadic);
+                if args.len() < fixed.len() || (args.len() > fixed.len() && !variadic) {
+                    return Err(format!("{func}: wrong number of arguments"));
+                }
                 let mut regs = Vec::new();
-                for r in args {
+                let mut tys = Vec::new();
+                for (j, r) in args.iter().enumerate() {
+                    // the `...` part of a variadic function: the type of the value passed
+                    let t = match fixed.get(j) {
+                        Some(&t) => t,
+                        None => rg.rty[*r as usize].and_then(|t| ty_map(t).x).ok_or_else(|| format!("{func}: argument %{r} has no C type"))?,
+                    };
                     regs.push(match reg!(*r) {
-                        Rg::N(x) | Rg::S(x) => x,
-                        _ => return Err("_FLOAT argument of a DECLARE LIBRARY function".into()),
+                        Rg::N(x) | Rg::S(x) | Rg::X(x) => x,
+                        Rg::P => return Err(format!("{func}: pointer argument %{r}")),
                     });
+                    tys.push(t);
                 }
                 let dest = match dst {
                     Some(d) => Some(match reg!(*d) {
-                        Rg::N(x) | Rg::S(x) => x,
-                        _ => return Err("_FLOAT result of a DECLARE LIBRARY function".into()),
+                        Rg::N(x) | Rg::S(x) | Rg::X(x) => x,
+                        Rg::P => return Err(format!("{func}: pointer result")),
                     }),
                     None => None,
                 };
-                self.m.xcalls.push(XCall { f, args: regs, dest });
+                let f = f as u32;
+                self.m.xcalls.push(XCall { f, args: regs, tys, dest });
                 let c = self.m.xcalls.len() as u32 - 1;
                 self.emit(Ins::XCall { c });
                 return Ok(true);
@@ -2538,9 +2622,8 @@ fn invert(i: Ins) -> Ins {
     }
 }
 
-/// `meta extfn <name> <lib|-> <ret> <arg types...>` (emitter: DECLARE LIBRARY).
-/// The native call of a DECLARE LIBRARY function (`None` for a `_FLOAT`
-/// argument or result, which no platform calling convention here passes).
+/// `meta extfn <name> <lib|-> <ret> <arg types...> [...]` (emitter: DECLARE LIBRARY).
+/// The native call of a DECLARE LIBRARY function.
 fn xfn(f: &ir::ExtFn) -> Option<XFn> {
     let ty = |t: IT| ty_map(t).x;
     let ret = match f.ret {
@@ -2549,7 +2632,7 @@ fn xfn(f: &ir::ExtFn) -> Option<XFn> {
     };
     let args = f.args.iter().map(|&t| ty(t)).collect::<Option<Vec<_>>>()?;
     let gl = f.lib == "opengl";
-    Some(XFn { name: f.name.clone(), gl, lib: if gl { f.lib.clone() } else { xfn_lib(&f.lib)? }, args, ret })
+    Some(XFn { name: f.name.clone(), gl, lib: if gl { f.lib.clone() } else { xfn_lib(&f.lib)? }, args, ret, variadic: f.variadic })
 }
 
 /// Library spec of `meta extfn`: `-` = none (default system libraries), else the

@@ -269,6 +269,7 @@ fn def_reg(i: &Inst) -> Option<u32> {
         | UBound { dst, .. }
         | Read { dst, .. } => Some(*dst),
         Call { dst, .. } | Rt { dst, .. } => *dst,
+        FnAddr { dst, .. } => Some(*dst),
         _ => None,
     }
 }

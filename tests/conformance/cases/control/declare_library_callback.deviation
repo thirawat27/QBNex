@@ -1,0 +1,1 @@
+QBNex extension: QB64 cannot pass a BASIC SUB or FUNCTION to C code (_OFFSET of a SUB name is an error there). _OFFSET(name) gives a C function pointer that re-enters the program. The golden is written by hand.

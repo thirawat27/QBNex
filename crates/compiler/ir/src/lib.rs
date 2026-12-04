@@ -273,6 +273,9 @@ pub enum Inst {
     /// `RETURN label`.
     GRetL(String),
     Call { dst: Option<Reg>, func: String, args: Vec<Reg> },
+    /// `u64` C function pointer that calls SUB/FUNCTION `func` (`_OFFSET(name)`):
+    /// a library calls it with the C types of the parameters, passed by value.
+    FnAddr { dst: Reg, func: String },
     Ret(Option<Reg>),
     /// Runtime builtin call (see [`builtins::TABLE`]).
     Rt { dst: Option<Reg>, name: String, args: Vec<Reg> },
@@ -310,7 +313,8 @@ pub struct Func {
     pub body: Vec<Inst>,
 }
 
-/// A DECLARE LIBRARY function: `meta extfn <name> <lib> <ret> <arg types...>`.
+/// A DECLARE LIBRARY function: `meta extfn <name> <lib> <ret> <arg types...> [...]`
+/// (a last `...` marks a variadic function: calls may pass more arguments).
 /// `lib` is `-` (the default system libraries), `opengl`, or the library spec as
 /// `x` + hex bytes. Parsed once by [`parse`]; the `meta` line stays in
 /// [`Module::meta`] too (the printer writes it back from there).
@@ -321,6 +325,8 @@ pub struct ExtFn {
     /// None = `void` (a SUB)
     pub ret: Option<Ty>,
     pub args: Vec<Ty>,
+    /// the declaration ends with `...`
+    pub variadic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
