@@ -114,6 +114,10 @@ function Invoke-Proc([string]$exe, [string[]]$argv, [string]$cwd, [int]$timeoutS
     $psi.WorkingDirectory = $cwd
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    # Programs write UTF-8; without this .NET decodes with the console code page
+    # (CP437 when the script runs without a console), garbling non-ASCII output.
+    $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
     $psi.RedirectStandardInput = $true
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
