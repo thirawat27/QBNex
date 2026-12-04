@@ -90,6 +90,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The Scoop bucket (thirawat27/scoop-bucket) downloads qbnex_v<version>_win-x64.zip and
+        # reads its checksum from SHA256SUMS.txt, so do not rename that asset, and keep the
+        # single top-level folder "qbnex" inside it (the manifest extracts from there).
         include:
           - target: linux
             runs_on: ubuntu-latest

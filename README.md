@@ -121,6 +121,7 @@ Developer reference (QIR format, deviations from QB64, `DECLARE LIBRARY` and `_F
 - [System Requirements](#system-requirements)
 - [Installation](#installation)
   - [Release Packages and Installer](#release-packages-and-installer)
+  - [Scoop (Windows)](#scoop-windows)
   - [Build from Source](#build-from-source)
   - [Docker](#docker)
 - [Quick Start](#quick-start)
@@ -262,6 +263,17 @@ to your PATH, the Start menu and "Apps & features"; on Linux/macOS into
 
 The installer and `qb` are not code-signed, so SmartScreen and Gatekeeper may warn on the
 first run. Details: [installation manual](docs/manual/en/installation.md).
+
+### Scoop (Windows)
+
+```powershell
+scoop bucket add thirawat27 https://github.com/thirawat27/scoop-bucket
+scoop install thirawat27/qbnex
+```
+
+This puts `qb`, `qbnex`, `qb-fmt`, `qb-lsp` and `qb-dap` on your PATH. Update with
+`scoop update qbnex`: the bucket follows each new release on its own, so there is nothing to
+re-add.
 
 ### Build from Source
 

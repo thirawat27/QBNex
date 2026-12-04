@@ -42,6 +42,17 @@ the first run (macOS: `xattr -d com.apple.quarantine qbnex_<tag>_osx-setup`).
 Each release also has `SHA256SUMS.txt`; in the folder with the downloaded
 files, `sha256sum -c SHA256SUMS.txt --ignore-missing` checks them.
 
+### Scoop (Windows)
+
+```powershell
+scoop bucket add thirawat27 https://github.com/thirawat27/scoop-bucket
+scoop install thirawat27/qbnex
+```
+
+Scoop installs the `win-x64.zip` release under `~\scoop\apps\qbnex` and puts `qb`, `qbnex`,
+`qb-fmt`, `qb-lsp` and `qb-dap` on your PATH. `scoop update qbnex` updates it; the bucket picks
+up each new release automatically. Remove it with `scoop uninstall qbnex`.
+
 ## Building from source
 
 You need [Rust](https://rustup.rs) (`cargo`) on every platform. The compiler

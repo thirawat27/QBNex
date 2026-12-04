@@ -40,6 +40,17 @@ Windows ควรยกเว้นโฟลเดอร์นี้จากก
 แต่ละรุ่นมีไฟล์ `SHA256SUMS.txt` ด้วย ให้รัน
 `sha256sum -c SHA256SUMS.txt --ignore-missing` ในโฟลเดอร์ที่มีไฟล์ที่ดาวน์โหลดมาเพื่อตรวจไฟล์
 
+### Scoop (Windows)
+
+```powershell
+scoop bucket add thirawat27 https://github.com/thirawat27/scoop-bucket
+scoop install thirawat27/qbnex
+```
+
+Scoop ติดตั้งรุ่น `win-x64.zip` ไว้ใต้ `~\scoop\apps\qbnex` และใส่ `qb`, `qbnex`, `qb-fmt`,
+`qb-lsp` และ `qb-dap` ลงใน PATH อัปเดตด้วย `scoop update qbnex` โดย bucket จะตามรุ่นใหม่เอง
+ถอนการติดตั้งด้วย `scoop uninstall qbnex`
+
 ## Build จาก source
 
 ทุกระบบปฏิบัติการต้องมี [Rust](https://rustup.rs) (`cargo`)

@@ -5,6 +5,12 @@ All notable changes to QBNex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Install on Windows with Scoop: `scoop bucket add thirawat27 https://github.com/thirawat27/scoop-bucket`, then `scoop install thirawat27/qbnex`. The bucket follows each new release on its own, so `scoop update qbnex` is all it takes. It reads the `qbnex_v<version>_win-x64.zip` asset and `SHA256SUMS.txt`, so that asset name must not change.
+
 ## [2.0.1] - 2026-12-03
 
 ### Added
