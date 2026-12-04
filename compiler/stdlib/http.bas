@@ -26,29 +26,29 @@ DIM SHARED Http_LastHeaders AS STRING
 
 ' Sends a request and returns the body of the answer. headers: "Name: value"
 ' lines separated by CHR$(10) or CR LF.
-FUNCTION Http_Request$ (libMethod AS STRING, url AS STRING, OPTIONAL libBody AS STRING = "", OPTIONAL libHeaders AS STRING = "", OPTIONAL libTimeoutMs AS LONG = 0)
-    DIM libSt AS LONG, libAnswer AS STRING
-    libSt = qb_ext_http&(_OFFSET(libMethod), LEN(libMethod), _OFFSET(url), LEN(url), _OFFSET(libHeaders), LEN(libHeaders), _OFFSET(libBody), LEN(libBody), libTimeoutMs)
+FUNCTION Http_Request$ (method AS STRING, url AS STRING, OPTIONAL body AS STRING = "", OPTIONAL headers AS STRING = "", OPTIONAL timeoutMs AS LONG = 0)
+    DIM st AS LONG, answer AS STRING
+    st = qb_ext_http&(_OFFSET(method), LEN(method), _OFFSET(url), LEN(url), _OFFSET(headers), LEN(headers), _OFFSET(body), LEN(body), timeoutMs)
     Http_LastHeaders = ""
-    IF libSt >= 0 THEN
-        libAnswer = Ext_Result$
+    IF st >= 0 THEN
+        answer = Ext_Result$
         IF qb_ext_http_headers&& > 0 THEN Http_LastHeaders = Ext_Result$
     END IF
     Ext_Sync
-    Http_LastStatus = libSt
-    Http_Request$ = libAnswer
+    Http_LastStatus = st
+    Http_Request$ = answer
 END FUNCTION
 
 ' GET url; returns the body.
-FUNCTION Http_Get$ (url AS STRING, OPTIONAL libTimeoutMs AS LONG = 0)
-    Http_Get$ = Http_Request$("GET", url, "", "", libTimeoutMs)
+FUNCTION Http_Get$ (url AS STRING, OPTIONAL timeoutMs AS LONG = 0)
+    Http_Get$ = Http_Request$("GET", url, "", "", timeoutMs)
 END FUNCTION
 
 ' POST body to url; returns the body of the answer.
-FUNCTION Http_Post$ (url AS STRING, libBody AS STRING, OPTIONAL libContentType AS STRING = "application/json", OPTIONAL libTimeoutMs AS LONG = 0)
-    DIM libH AS STRING
-    IF LEN(libContentType) THEN libH = "Content-Type: " + libContentType
-    Http_Post$ = Http_Request$("POST", url, libBody, libH, libTimeoutMs)
+FUNCTION Http_Post$ (url AS STRING, body AS STRING, OPTIONAL contentType AS STRING = "application/json", OPTIONAL timeoutMs AS LONG = 0)
+    DIM h AS STRING
+    IF LEN(contentType) THEN h = "Content-Type: " + contentType
+    Http_Post$ = Http_Request$("POST", url, body, h, timeoutMs)
 END FUNCTION
 
 ' Status of the last answer (200, 404, ...); -1 when none came back.
@@ -62,16 +62,16 @@ FUNCTION Http_Headers$ ()
 END FUNCTION
 
 ' One header of the last answer (any letter case); "" when it is not there.
-FUNCTION Http_Header$ (libHeaderName AS STRING)
-    DIM libRest AS STRING, libOne AS STRING, libP AS LONG, libC AS LONG, libWant AS STRING
-    libWant = LCASE$(libHeaderName)
-    libRest = Http_LastHeaders
-    DO WHILE LEN(libRest)
-        libP = INSTR(libRest, CHR$(13) + CHR$(10))
-        IF libP THEN libOne = LEFT$(libRest, libP - 1): libRest = MID$(libRest, libP + 2) ELSE libOne = libRest: libRest = ""
-        libC = INSTR(libOne, ":")
-        IF libC THEN
-            IF LCASE$(LEFT$(libOne, libC - 1)) = libWant THEN Http_Header$ = LTRIM$(MID$(libOne, libC + 1)): EXIT FUNCTION
+FUNCTION Http_Header$ (headerName AS STRING)
+    DIM rest AS STRING, one AS STRING, p AS LONG, c AS LONG, want AS STRING
+    want = LCASE$(headerName)
+    rest = Http_LastHeaders
+    DO WHILE LEN(rest)
+        p = INSTR(rest, CHR$(13) + CHR$(10))
+        IF p THEN one = LEFT$(rest, p - 1): rest = MID$(rest, p + 2) ELSE one = rest: rest = ""
+        c = INSTR(one, ":")
+        IF c THEN
+            IF LCASE$(LEFT$(one, c - 1)) = want THEN Http_Header$ = LTRIM$(MID$(one, c + 1)): EXIT FUNCTION
         END IF
     LOOP
 END FUNCTION

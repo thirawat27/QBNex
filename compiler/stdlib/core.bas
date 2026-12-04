@@ -4,10 +4,11 @@
 ' LastError is the message of the last library call that failed, for every
 ' module ("" after a call that worked). Every other module imports this one.
 '
-' Naming rule for every module: a variable inside a SUB or FUNCTION may not
-' share its name with any SUB, FUNCTION or CONST of the program, so every
-' parameter and local variable of the library starts with "lib" (libText,
-' libI). Global names start with the module (Str_, Coll_, Json, ...).
+' Names in every module: the compiler reads the parameters and local variables
+' of a library SUB or FUNCTION as QBNexLib_<name> (StdLib_HideLocals$ in
+' compiler/utilities/imports.bas), so they never clash with a SUB, FUNCTION or
+' CONST of the program; programs cannot use names that start with QBNexLib_.
+' Global names start with the module (Str_, Coll_, Json, ...).
 ' tests/conformance/cases/stdlib/user_names_beside_library.bas checks it.
 '===============================================================================
 
@@ -19,6 +20,6 @@ FUNCTION LastError$ ()
 END FUNCTION
 
 ' Sets LastError ("" clears it). For modules that report errors.
-SUB Core_SetError (libMessage AS STRING)
-    Core_ErrorText = libMessage
+SUB Core_SetError (message AS STRING)
+    Core_ErrorText = message
 END SUB

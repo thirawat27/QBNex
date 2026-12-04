@@ -34,10 +34,6 @@ foreach ($f in Get-ChildItem $root -Recurse -Filter *.bas | Sort-Object FullName
             $kind = $matches[1].ToUpperInvariant()
             $name = $matches[2]
             $params = if ($matches[3]) { ' ' + $matches[3] } else { '' }
-            # Library parameters carry the prefix "lib" (libText) so they never
-            # collide with a user's SUB, FUNCTION or CONST of the same name;
-            # hover and completion show the plain name (text).
-            $params = [regex]::Replace($params, '(?<![\w.])lib([A-Z])', { param($m) $m.Groups[1].Value.ToLowerInvariant() })
             $key = $name.ToUpperInvariant()
             $bare = $key.TrimEnd('%', '&', '!', '#', '$', '~', '`')
             $internal = $name -match $internalPrefix -or $internalNames -contains $bare

@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A program that imported a standard library module could not have its own SUB, FUNCTION or CONST named like a parameter or local variable inside the library: `FUNCTION count`, `SUB p` or `CONST q` stopped the build with "'count' is already defined" in a library file. The library's parameters and locals now all start with `lib` (`libText`), so any name the library uses internally is free for your program; hover still shows the plain parameter names.
+- A program that imported a standard library module could not have its own SUB, FUNCTION or CONST named like a parameter or local variable inside the library: `FUNCTION count`, `SUB p` or `CONST q` stopped the build with "'count' is already defined" in a library file. The compiler now renames the parameters and locals of library procedures to `QBNexLib_<name>` as it reads them, so any name the library uses internally is free for your program. The `QBNexLib_` prefix is reserved: a program name that starts with it is an error. When a program name is also a public name of an imported module (`TYPE List`), the "Name already in use" error now names that module.
 - The documentation tests read a program's output in the console code page instead of UTF-8, so the non-ASCII output of an example (the `utf8` module page) failed when the tests ran without a console.
 
 ## [2.0.1] - 2026-12-03

@@ -40,9 +40,13 @@ used with [method calls](language.md#method-calls-on-type-values):
 `List_Count(names)`. Both forms work. The language server shows the
 declaration and the module of every library procedure on hover.
 
-Only the names on this page belong to the library. Its parameters and local
-variables all start with `lib` (`libText`), so your program can have its own
-`FUNCTION count`, `SUB p` or `CONST sep` next to any import.
+Only the names on this page belong to the library. The compiler renames the
+parameters and local variables inside library procedures to
+`QBNexLib_<name>`, so your program can have its own `FUNCTION count`,
+`SUB p` or `CONST sep` next to any import. Names that start with `QBNexLib_`
+are kept for this and cannot be used in a program. If one of your names is
+also a public name of an imported module (`TYPE List`, `FUNCTION Str_Trim$`),
+the error says which module has it.
 
 Status: all modules on this page are **Available**. The native modules
 (`regex`, `hash`, `zip`, `http`, `utf8`, `datetime`) call the Rust library

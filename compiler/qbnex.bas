@@ -719,6 +719,10 @@ FUNCTION getpid& ()
     DIM SHARED importedModules AS STRING
 DIM SHARED stdlibHoisted AS STRING, stdlibHeadFile AS STRING, stdlibBodyFile AS STRING 'hoisted $IMPORT modules (imports.bas)
 DIM SHARED stdlibImportOrigins AS STRING, stdlibOriginNow AS STRING 'imports.bas: the $IMPORT line that brought each hoisted module in
+'imports.bas: the library's parameters and local variables read as QBNexLib_<name> (StdLib_HideLocals$)
+DIM SHARED stdlibHideLastFile AS STRING, stdlibHideLastIs AS INTEGER, stdlibHideScanned AS STRING, stdlibHideProcs AS STRING
+DIM SHARED stdlibHideAtFile AS STRING, stdlibHideAtFrom AS LONG, stdlibHideAtTo AS LONG, stdlibHideAtNames AS STRING
+DIM SHARED stdlibReservedHit AS STRING, stdlibGlobalNames AS STRING
 DIM SHARED includeOnceFiles AS STRING 'imports.bas: the files that have $INCLUDEONCE, included once
 DIM SHARED defFnBodyText AS STRING 'FUNCTIONs made from single-line DEF FN (deffn.bas)
 DIM SHARED defFnDimTypes AS STRING 'deffn.bas: |NAME=TYPE| of the module's DIM name AS type
@@ -2405,6 +2409,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                                     IF EOF(fh) = 0 AND (incRangeEnd(inclevel) = 0 OR inclinenumber(inclevel) < incRangeEnd(inclevel)) THEN
                                         LINE INPUT #fh, x$
                                         IF LEN(defFnBodyText$) THEN x$ = DefFn_IncludeLine$(x$) 'its DEF FN became a FUNCTION (deffn.bas)
+                                        x$ = StdLib_HideLocals$(incname(inclevel), inclinenumber(inclevel) + 1, x$) 'a library module's own variables (imports.bas)
 
                                         wholeline$ = ClassSyntax_ProcessLine$(x$)
                                         'counted first: TopLevelRuntime_ProcessLine$ records this line's number
@@ -9118,6 +9123,7 @@ DO WHILE inclevel
     IF EOF(fh) = 0 AND (incRangeEnd(inclevel) = 0 OR inclinenumber(inclevel) < incRangeEnd(inclevel)) THEN
         LINE INPUT #fh, x$
         IF LEN(defFnBodyText$) THEN x$ = DefFn_IncludeLine$(x$) 'its DEF FN became a FUNCTION (deffn.bas)
+        x$ = StdLib_HideLocals$(incname(inclevel), inclinenumber(inclevel) + 1, x$) 'a library module's own variables (imports.bas)
         a3$ = ClassSyntax_ProcessLine$(x$)
         'counted first: TopLevelRuntime_ProcessLine$ records this line's number
         inclinenumber(inclevel) = inclinenumber(inclevel) + 1
@@ -10590,6 +10596,9 @@ FUNCTION validname (a$)
         IF l > 40 THEN EXIT FUNCTION
         l = LEN(a$)
     END IF
+
+    'QBNexLib_ names are the standard library's own variables (imports.bas)
+    IF StdLib_ReservedName%(a$) THEN EXIT FUNCTION
 
     'check for single, leading underscore
     IF l >= 2 THEN

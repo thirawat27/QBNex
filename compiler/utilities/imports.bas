@@ -345,6 +345,7 @@ SUB StdLib_HoistModule (module$, headText$, bodyText$)
     stdlibImportOrigins$ = stdlibImportOrigins$ + CHR$(0) + moduleKey + CHR$(1) + stdlibOriginNow$
     'the in-place $IMPORT lines (also inside modules) become no-ops
     importedModules$ = stdlibHoisted$
+    StdLib_NoteGlobals modulePath
     StdLib_HoistFile modulePath, headText$, bodyText$, 0
 END SUB
 
@@ -366,6 +367,8 @@ SUB StdLib_PrepareHoistedImports
 
     stdlibHoisted$ = "@"
     stdlibImportOrigins$ = ""
+    stdlibGlobalNames$ = ""
+    stdlibReservedHit$ = ""
     'each pass (and a recompile) starts at the first line here: $INCLUDEONCE files are read again
     includeOnceFiles$ = ""
     syntaxExtUsesTry = 0
@@ -540,4 +543,316 @@ FUNCTION IncludeChainName$ (x AS LONG)
     ELSE
         IncludeChainName$ = "QBNex's generated file " + incname$(x)
     END IF
+END FUNCTION
+
+'-------------------------------------------------------------------------------
+' The library's own variables. QBasic does not allow a variable inside a SUB or
+' FUNCTION to have the name of a SUB, FUNCTION or CONST of the program, so a
+' program could not have its own FUNCTION count or CONST sep beside a module
+' that uses count or sep inside. As the lines of a module are read, the
+' parameters and local variables of its procedures become QBNexLib_<name>, and
+' validname refuses names starting with QBNexLib_ anywhere else: whatever a
+' module uses inside, the program's own names never meet it.
+'-------------------------------------------------------------------------------
+
+'A file of a standard library module (under the QBNex folder's compiler\stdlib).
+FUNCTION StdLib_IsModuleFile% (f$)
+    DIM r AS STRING, p AS STRING
+
+    'asked for each line read from an $INCLUDE file: the same file again and again
+    IF f$ = stdlibHideLastFile$ THEN StdLib_IsModuleFile% = stdlibHideLastIs: EXIT FUNCTION
+    stdlibHideLastFile$ = f$
+    stdlibHideLastIs = 0
+    r = Path_Normalize$(QBNexRoot$ + "compiler" + pathsep$ + "stdlib" + pathsep$)
+    p = Path_Normalize$(f$)
+    IF os$ = "WIN" THEN p = UCASE$(p): r = UCASE$(r)
+    IF LEFT$(p, LEN(r)) = r THEN stdlibHideLastIs = -1
+    StdLib_IsModuleFile% = stdlibHideLastIs
+END FUNCTION
+
+'The line being compiled comes from a standard library module.
+FUNCTION StdLib_InModuleLine%
+    IF inclevel > 0 THEN StdLib_InModuleLine% = StdLib_IsModuleFile%(incname$(inclevel))
+END FUNCTION
+
+'The code of a line: string literals emptied, the comment cut off.
+FUNCTION StdLib_CodeOf$ (lineText$)
+    DIM r AS STRING, i AS LONG, j AS LONG, c AS LONG
+
+    i = 1
+    DO WHILE i <= LEN(lineText$)
+        c = ASC(lineText$, i)
+        IF c = 34 THEN
+            j = INSTR(i + 1, lineText$, CHR$(34))
+            IF j = 0 THEN j = LEN(lineText$)
+            r = r + CHR$(34) + CHR$(34)
+            i = j + 1
+        ELSEIF c = 39 THEN
+            EXIT DO
+        ELSE
+            r = r + CHR$(c)
+            i = i + 1
+        END IF
+    LOOP
+    StdLib_CodeOf$ = r
+END FUNCTION
+
+'The name at the start of t$ (letters, digits, underscores), "" when there is none.
+FUNCTION StdLib_LeadingName$ (t$)
+    DIM s AS STRING, i AS LONG, c AS LONG
+
+    s = LTRIM$(t$)
+    i = 1
+    DO WHILE i <= LEN(s)
+        c = ASC(s, i)
+        IF (c < 65 OR c > 90) AND (c < 97 OR c > 122) THEN
+            IF i = 1 THEN EXIT DO
+            IF (c < 48 OR c > 57) AND c <> 95 THEN EXIT DO
+        END IF
+        i = i + 1
+    LOOP
+    StdLib_LeadingName$ = LEFT$(s, i - 1)
+END FUNCTION
+
+'Adds to names$ ("@A@B@") the first name of each comma-separated part of list$ (commas
+'inside parentheses do not separate), leaving out the words in skip$ and the names in
+'notThese$.
+SUB StdLib_AddListNames (list$, names$, skip$, notThese$)
+    DIM part AS STRING, nm AS STRING, w AS STRING
+    DIM i AS LONG, depth AS LONG, c AS LONG
+
+    FOR i = 1 TO LEN(list$) + 1
+        IF i <= LEN(list$) THEN c = ASC(list$, i) ELSE c = 44
+        IF c = 40 THEN depth = depth + 1
+        IF c = 41 THEN depth = depth - 1
+        IF c = 44 AND depth <= 0 THEN
+            part = LTRIM$(part)
+            DO
+                w = UCASE$(StdLib_LeadingName$(part))
+                IF LEN(w) = 0 OR INSTR(skip$, "@" + w + "@") = 0 THEN EXIT DO
+                part = LTRIM$(MID$(part, LEN(w) + 1))
+            LOOP
+            nm = UCASE$(StdLib_LeadingName$(part))
+            IF LEN(nm) THEN
+                IF INSTR(notThese$, "@" + nm + "@") = 0 AND INSTR(names$, "@" + nm + "@") = 0 THEN names$ = names$ + nm + "@"
+            END IF
+            part = ""
+        ELSE
+            part = part + CHR$(c)
+        END IF
+    NEXT
+END SUB
+
+'Finds the parameters and local variables (DIM, REDIM, STATIC, FOR) of every SUB and
+'FUNCTION of module file f$, once per file. A record per procedure in stdlibHideProcs$:
+'CHR$(0) file CHR$(1) MKL$(first line) MKL$(last line) "@NAME@NAME@" CHR$(2).
+SUB StdLib_ScanLocals (f$)
+    DIM text AS STRING, lineText AS STRING, codeText AS STRING, st AS STRING, u AS STRING
+    DIM fileKey AS STRING, names AS STRING, sharedNames AS STRING
+    DIM p AS LONG, nl AS LONG, lineNo AS LONG, procStart AS LONG, pass AS LONG
+    DIM q1 AS LONG, q2 AS LONG, k AS LONG
+    DIM inDeclare AS INTEGER
+
+    fileKey = CHR$(0) + UCASE$(f$) + CHR$(1)
+    IF INSTR(stdlibHideScanned$, fileKey) THEN EXIT SUB
+    stdlibHideScanned$ = stdlibHideScanned$ + fileKey
+    text = StdLib_ReadText$(f$)
+    sharedNames = "@"
+    'pass 1: the module's DIM SHARED names (a procedure may REDIM them); pass 2: the procedures
+    FOR pass = 1 TO 2
+        p = 1: lineNo = 0: procStart = 0: inDeclare = 0
+        DO WHILE p <= LEN(text)
+            nl = INSTR(p, text, CHR$(10))
+            IF nl = 0 THEN nl = LEN(text) + 1
+            lineText = MID$(text, p, nl - p)
+            p = nl + 1
+            lineNo = lineNo + 1
+            codeText = StdLib_CodeOf$(lineText)
+            u = UCASE$(LTRIM$(RTRIM$(codeText)))
+            IF RIGHT$(u, 1) = CHR$(13) THEN u = RTRIM$(LEFT$(u, LEN(u) - 1))
+            IF inDeclare THEN
+                IF LEFT$(u, 11) = "END DECLARE" THEN inDeclare = 0
+            ELSEIF LEFT$(u, 8) = "DECLARE " THEN
+                IF INSTR(u, " LIBRARY") THEN inDeclare = -1
+            ELSEIF procStart = 0 THEN
+                IF LEFT$(u, 4) = "SUB " OR LEFT$(u, 9) = "FUNCTION " THEN
+                    procStart = lineNo
+                    names = "@"
+                    q1 = INSTR(codeText, "(")
+                    q2 = _INSTRREV(codeText, ")")
+                    IF pass = 2 AND q1 > 0 AND q2 > q1 THEN StdLib_AddListNames MID$(codeText, q1 + 1, q2 - q1 - 1), names, "@OPTIONAL@BYVAL@BYREF@", ""
+                ELSEIF pass = 1 AND (LEFT$(u, 11) = "DIM SHARED " OR LEFT$(u, 13) = "REDIM SHARED ") THEN
+                    StdLib_AddListNames MID$(u, INSTR(u, "SHARED ") + 7), sharedNames, "", ""
+                END IF
+            ELSEIF LEFT$(u, 7) = "END SUB" OR LEFT$(u, 12) = "END FUNCTION" THEN
+                IF pass = 2 AND LEN(names) > 1 THEN
+                    stdlibHideProcs$ = stdlibHideProcs$ + fileKey + MKL$(procStart) + MKL$(lineNo) + names + CHR$(2)
+                END IF
+                procStart = 0
+            ELSEIF pass = 2 THEN
+                'each statement of the line
+                DO
+                    k = INSTR(u, ":")
+                    IF k THEN st = LTRIM$(LEFT$(u, k - 1)): u = MID$(u, k + 1) ELSE st = LTRIM$(u): u = ""
+                    IF LEFT$(st, 4) = "DIM " OR LEFT$(st, 6) = "REDIM " OR LEFT$(st, 7) = "STATIC " THEN
+                        st = LTRIM$(MID$(st, INSTR(st, " ") + 1))
+                        IF LEFT$(st, 7) <> "SHARED " THEN StdLib_AddListNames st, names, "@_PRESERVE@", sharedNames
+                    ELSEIF LEFT$(st, 4) = "FOR " THEN
+                        StdLib_AddListNames MID$(st, 5), names, "", sharedNames
+                    END IF
+                LOOP WHILE LEN(u)
+            END IF
+        LOOP
+    NEXT
+END SUB
+
+'The names ("@A@B@") to rename on line lineNo of module file f$; "" outside a procedure.
+FUNCTION StdLib_LocalsAt$ (f$, lineNo AS LONG)
+    DIM fileKey AS STRING
+    DIM p AS LONG, q AS LONG, a AS LONG, b AS LONG
+
+    'lines come in order: mostly the same procedure as the line before
+    IF f$ = stdlibHideAtFile$ AND lineNo >= stdlibHideAtFrom AND lineNo <= stdlibHideAtTo THEN
+        StdLib_LocalsAt$ = stdlibHideAtNames$
+        EXIT FUNCTION
+    END IF
+    fileKey = CHR$(0) + UCASE$(f$) + CHR$(1)
+    p = INSTR(stdlibHideProcs$, fileKey)
+    DO WHILE p
+        p = p + LEN(fileKey)
+        a = CVL(MID$(stdlibHideProcs$, p, 4))
+        b = CVL(MID$(stdlibHideProcs$, p + 4, 4))
+        q = INSTR(p + 8, stdlibHideProcs$, CHR$(2))
+        IF lineNo >= a AND lineNo <= b THEN
+            stdlibHideAtFile$ = f$: stdlibHideAtFrom = a: stdlibHideAtTo = b
+            stdlibHideAtNames$ = MID$(stdlibHideProcs$, p + 8, q - p - 8)
+            StdLib_LocalsAt$ = stdlibHideAtNames$
+            EXIT FUNCTION
+        END IF
+        p = INSTR(q, stdlibHideProcs$, fileKey)
+    LOOP
+END FUNCTION
+
+'Line lineNo of file f$ as the compiler reads it: in a standard library module, the
+'parameters and local variables of the procedure it belongs to become QBNexLib_<name>.
+'Strings, comments, members after a dot and &H/&O/&B literals stay as written.
+FUNCTION StdLib_HideLocals$ (f$, lineNo AS LONG, lineText$)
+    DIM names AS STRING, r AS STRING, w AS STRING
+    DIM i AS LONG, j AS LONG, c AS LONG, pc AS LONG, segStart AS LONG
+
+    StdLib_HideLocals$ = lineText$
+    IF StdLib_IsModuleFile%(f$) = 0 THEN EXIT FUNCTION
+    StdLib_ScanLocals f$
+    names = StdLib_LocalsAt$(f$, lineNo)
+    IF LEN(names) < 3 THEN EXIT FUNCTION
+    segStart = 1
+    i = 1
+    DO WHILE i <= LEN(lineText$)
+        c = ASC(lineText$, i)
+        IF c = 34 THEN
+            j = INSTR(i + 1, lineText$, CHR$(34))
+            IF j = 0 THEN j = LEN(lineText$)
+            i = j + 1
+        ELSEIF c = 39 THEN
+            EXIT DO
+        ELSEIF (c >= 65 AND c <= 90) OR (c >= 97 AND c <= 122) THEN
+            j = i + 1
+            DO WHILE j <= LEN(lineText$)
+                pc = ASC(lineText$, j)
+                IF (pc >= 65 AND pc <= 90) OR (pc >= 97 AND pc <= 122) OR (pc >= 48 AND pc <= 57) OR pc = 95 THEN j = j + 1 ELSE EXIT DO
+            LOOP
+            w = MID$(lineText$, i, j - i)
+            pc = 0
+            IF i > 1 THEN pc = ASC(lineText$, i - 1)
+            IF UCASE$(w) = "REM" THEN EXIT DO
+            IF pc <> 46 AND pc <> 38 THEN
+                IF INSTR(names, "@" + UCASE$(w) + "@") THEN
+                    r = r + MID$(lineText$, segStart, i - segStart) + "QBNexLib_" + w
+                    segStart = j
+                END IF
+            END IF
+            i = j
+        ELSEIF (c >= 48 AND c <= 57) OR c = 95 THEN
+            'digits run into a name: 1E5, x1, a_b
+            j = i + 1
+            DO WHILE j <= LEN(lineText$)
+                pc = ASC(lineText$, j)
+                IF (pc >= 65 AND pc <= 90) OR (pc >= 97 AND pc <= 122) OR (pc >= 48 AND pc <= 57) OR pc = 95 THEN j = j + 1 ELSE EXIT DO
+            LOOP
+            i = j
+        ELSE
+            i = i + 1
+        END IF
+    LOOP
+    IF segStart > 1 THEN StdLib_HideLocals$ = r + MID$(lineText$, segStart)
+END FUNCTION
+
+'The program's own names may not start with QBNexLib_ (StdLib_HideLocals$).
+FUNCTION StdLib_ReservedName% (n$)
+    IF UCASE$(LEFT$(n$, 9)) <> "QBNEXLIB_" THEN EXIT FUNCTION
+    IF StdLib_InModuleLine% THEN EXIT FUNCTION
+    stdlibReservedHit$ = n$
+    StdLib_ReservedName% = -1
+END FUNCTION
+
+'Records the module-level names of module file path$ (TYPEs, CONSTs, DIM SHARED,
+'procedures) for StdLib_ExplainNameError$.
+SUB StdLib_NoteGlobals (path$)
+    DIM text AS STRING, u AS STRING, modKey AS STRING, nm AS STRING, list AS STRING
+    DIM p AS LONG, nl AS LONG, k AS LONG
+
+    nm = StdLib_ImportOriginOf$(path$, modKey)
+    IF LEN(modKey) = 0 THEN
+        modKey = LCASE$(MID$(path$, Path_LastSep&(path$) + 1))
+        IF RIGHT$(modKey, 4) = ".bas" THEN modKey = LEFT$(modKey, LEN(modKey) - 4)
+    END IF
+    text = StdLib_ReadText$(path$)
+    p = 1
+    DO WHILE p <= LEN(text)
+        nl = INSTR(p, text, CHR$(10))
+        IF nl = 0 THEN nl = LEN(text) + 1
+        u = UCASE$(LTRIM$(RTRIM$(StdLib_CodeOf$(MID$(text, p, nl - p)))))
+        IF RIGHT$(u, 1) = CHR$(13) THEN u = RTRIM$(LEFT$(u, LEN(u) - 1))
+        p = nl + 1
+        nm = ""
+        list = ""
+        IF LEFT$(u, 5) = "TYPE " THEN nm = StdLib_LeadingName$(MID$(u, 6))
+        IF LEFT$(u, 6) = "CONST " THEN nm = StdLib_LeadingName$(MID$(u, 7))
+        IF LEFT$(u, 4) = "SUB " THEN nm = StdLib_LeadingName$(MID$(u, 5))
+        IF LEFT$(u, 9) = "FUNCTION " THEN nm = StdLib_LeadingName$(MID$(u, 10))
+        IF LEFT$(u, 11) = "DIM SHARED " THEN list = "@": StdLib_AddListNames MID$(u, 12), list, "", ""
+        IF LEN(nm) THEN list = "@" + nm + "@"
+        DO WHILE LEN(list) > 1
+            k = INSTR(2, list, "@")
+            nm = MID$(list, 2, k - 2)
+            list = MID$(list, k)
+            IF INSTR(stdlibGlobalNames$, "@" + nm + "=") = 0 THEN stdlibGlobalNames$ = stdlibGlobalNames$ + "@" + nm + "=" + modKey
+        LOOP
+    LOOP
+    stdlibGlobalNames$ = stdlibGlobalNames$ + "@"
+END SUB
+
+'A message about a name that the program and the standard library both use says so.
+FUNCTION StdLib_ExplainNameError$ (m$)
+    DIM nm AS STRING, modKey AS STRING
+    DIM p AS LONG, q AS LONG
+
+    StdLib_ExplainNameError$ = m$
+    IF LEN(stdlibReservedHit$) THEN
+        IF LEFT$(m$, 7) = "Invalid" THEN
+            StdLib_ExplainNameError$ = "Invalid name (" + stdlibReservedHit$ + "): names starting with QBNexLib_ are kept for the variables of the standard library"
+        END IF
+        stdlibReservedHit$ = ""
+        EXIT FUNCTION
+    END IF
+    IF LEFT$(m$, 21) <> "Name already in use (" THEN EXIT FUNCTION
+    q = INSTR(22, m$, ")")
+    IF q = 0 THEN EXIT FUNCTION
+    nm = UCASE$(StdLib_LeadingName$(MID$(m$, 22, q - 22)))
+    p = INSTR(stdlibGlobalNames$, "@" + nm + "=")
+    IF p = 0 OR LEN(nm) = 0 THEN EXIT FUNCTION
+    p = p + LEN(nm) + 2
+    q = INSTR(p, stdlibGlobalNames$, "@")
+    modKey = MID$(stdlibGlobalNames$, p, q - p)
+    StdLib_ExplainNameError$ = m$ + ": also a name of the standard library module " + modKey + "; rename yours, or import only the modules the program uses"
 END FUNCTION

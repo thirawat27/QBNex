@@ -20,31 +20,31 @@ END DECLARE
 
 ' The text result of the last native call.
 FUNCTION Ext_Result$ ()
-    DIM libN AS _INTEGER64, libCopied AS _INTEGER64, libBuffer AS STRING
-    libN = qb_ext_result_len&&
-    IF libN <= 0 THEN EXIT FUNCTION
-    libBuffer = SPACE$(libN)
-    libCopied = qb_ext_result_copy&&(_OFFSET(libBuffer), libN)
-    Ext_Result$ = LEFT$(libBuffer, libCopied)
+    DIM n AS _INTEGER64, copied AS _INTEGER64, buffer AS STRING
+    n = qb_ext_result_len&&
+    IF n <= 0 THEN EXIT FUNCTION
+    buffer = SPACE$(n)
+    copied = qb_ext_result_copy&&(_OFFSET(buffer), n)
+    Ext_Result$ = LEFT$(buffer, copied)
 END FUNCTION
 
 ' Copies the error of the last native call into LastError.
 SUB Ext_Sync ()
-    DIM libN AS _INTEGER64, libCopied AS _INTEGER64, libBuffer AS STRING
-    libN = qb_ext_error_len&&
-    IF libN > 0 THEN
-        libBuffer = SPACE$(libN)
-        libCopied = qb_ext_error_copy&&(_OFFSET(libBuffer), libN)
-        Core_SetError LEFT$(libBuffer, libCopied)
+    DIM n AS _INTEGER64, copied AS _INTEGER64, buffer AS STRING
+    n = qb_ext_error_len&&
+    IF n > 0 THEN
+        buffer = SPACE$(n)
+        copied = qb_ext_error_copy&&(_OFFSET(buffer), n)
+        Core_SetError LEFT$(buffer, copied)
     ELSE
         Core_SetError ""
     END IF
 END SUB
 
 ' The text of a native call that returned r (r > 0: a result is there).
-FUNCTION Ext_Text$ (libR AS _INTEGER64)
+FUNCTION Ext_Text$ (r AS _INTEGER64)
     Ext_Sync
-    IF libR > 0 THEN Ext_Text$ = Ext_Result$
+    IF r > 0 THEN Ext_Text$ = Ext_Result$
 END FUNCTION
 
 ' Number of list items the last native call left (regex groups, split parts...).
@@ -53,7 +53,7 @@ FUNCTION Ext_PartCount& ()
 END FUNCTION
 
 ' List item i (0-based) of the last native call.
-FUNCTION Ext_Part$ (libIndex AS LONG)
-    IF qb_ext_part&&(libIndex) < 0 THEN EXIT FUNCTION
+FUNCTION Ext_Part$ (index AS LONG)
+    IF qb_ext_part&&(index) < 0 THEN EXIT FUNCTION
     Ext_Part$ = Ext_Result$
 END FUNCTION

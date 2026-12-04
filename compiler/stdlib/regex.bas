@@ -29,28 +29,28 @@ DIM SHARED Regex_LastPos AS LONG
 DIM SHARED Regex_Groups AS List
 
 ' -1 when text has a match of pattern.
-FUNCTION Regex_Test& (libPattern AS STRING, libText AS STRING)
-    DIM libR AS LONG
-    libR = qb_ext_regex_match&(_OFFSET(libPattern), LEN(libPattern), _OFFSET(libText), LEN(libText))
+FUNCTION Regex_Test& (pattern AS STRING, text AS STRING)
+    DIM r AS LONG
+    r = qb_ext_regex_match&(_OFFSET(pattern), LEN(pattern), _OFFSET(text), LEN(text))
     Ext_Sync
-    Regex_Test& = (libR = 1)
+    Regex_Test& = (r = 1)
 END FUNCTION
 
 ' The first match of pattern in text at or after byte start; "" when none.
 ' Regex_Pos and Regex_Group then describe it.
-FUNCTION Regex_Find$ (libPattern AS STRING, libText AS STRING, OPTIONAL libStart AS LONG = 1)
-    DIM libR AS _INTEGER64, libI AS LONG, libM AS STRING
-    libR = qb_ext_regex_find&&(_OFFSET(libPattern), LEN(libPattern), _OFFSET(libText), LEN(libText), libStart)
+FUNCTION Regex_Find$ (pattern AS STRING, text AS STRING, OPTIONAL start AS LONG = 1)
+    DIM r AS _INTEGER64, i AS LONG, m AS STRING
+    r = qb_ext_regex_find&&(_OFFSET(pattern), LEN(pattern), _OFFSET(text), LEN(text), start)
     Ext_Sync
     List_Clear Regex_Groups
     Regex_LastPos = 0
-    IF libR <= 0 THEN EXIT FUNCTION
-    libM = Ext_Result$
-    Regex_LastPos = libR
-    FOR libI = 0 TO Ext_PartCount& - 1
-        List_Add Regex_Groups, Ext_Part$(libI)
+    IF r <= 0 THEN EXIT FUNCTION
+    m = Ext_Result$
+    Regex_LastPos = r
+    FOR i = 0 TO Ext_PartCount& - 1
+        List_Add Regex_Groups, Ext_Part$(i)
     NEXT
-    Regex_Find$ = libM
+    Regex_Find$ = m
 END FUNCTION
 
 ' Byte position of the last Regex_Find match (0 = no match).
@@ -59,39 +59,39 @@ FUNCTION Regex_Pos& ()
 END FUNCTION
 
 ' Group index of the last Regex_Find match (0 = the whole match).
-FUNCTION Regex_Group$ (libIndex AS LONG)
-    Regex_Group$ = List_Get$(Regex_Groups, libIndex)
+FUNCTION Regex_Group$ (index AS LONG)
+    Regex_Group$ = List_Get$(Regex_Groups, index)
 END FUNCTION
 
 ' text with the matches of pattern replaced (only the first when firstOnly).
-FUNCTION Regex_Replace$ (libPattern AS STRING, libText AS STRING, libReplacement AS STRING, OPTIONAL libFirstOnly AS LONG = 0)
-    DIM libR AS _INTEGER64, libAll AS LONG
-    IF libFirstOnly = 0 THEN libAll = 1
-    libR = qb_ext_regex_replace&&(_OFFSET(libPattern), LEN(libPattern), _OFFSET(libText), LEN(libText), _OFFSET(libReplacement), LEN(libReplacement), libAll)
+FUNCTION Regex_Replace$ (pattern AS STRING, text AS STRING, replacement AS STRING, OPTIONAL firstOnly AS LONG = 0)
+    DIM r AS _INTEGER64, all AS LONG
+    IF firstOnly = 0 THEN all = 1
+    r = qb_ext_regex_replace&&(_OFFSET(pattern), LEN(pattern), _OFFSET(text), LEN(text), _OFFSET(replacement), LEN(replacement), all)
     Ext_Sync
-    IF libR >= 0 THEN Regex_Replace$ = Ext_Result$
+    IF r >= 0 THEN Regex_Replace$ = Ext_Result$
 END FUNCTION
 
 ' Replaces the items of parts with the pieces of text between matches.
-SUB Regex_Split (libPattern AS STRING, libText AS STRING, libParts AS List)
-    DIM libN AS LONG, libI AS LONG
-    libN = qb_ext_regex_split&(_OFFSET(libPattern), LEN(libPattern), _OFFSET(libText), LEN(libText))
+SUB Regex_Split (pattern AS STRING, text AS STRING, parts AS List)
+    DIM n AS LONG, i AS LONG
+    n = qb_ext_regex_split&(_OFFSET(pattern), LEN(pattern), _OFFSET(text), LEN(text))
     Ext_Sync
-    List_Clear libParts
-    FOR libI = 0 TO libN - 1
-        List_Add libParts, Ext_Part$(libI)
+    List_Clear parts
+    FOR i = 0 TO n - 1
+        List_Add parts, Ext_Part$(i)
     NEXT
 END SUB
 
 ' Replaces the items of found with every match of pattern in text.
-SUB Regex_FindAll (libPattern AS STRING, libText AS STRING, libFound AS List)
-    DIM libP AS LONG, libM AS STRING
-    List_Clear libFound
-    libP = 1
-    DO WHILE libP <= LEN(libText) + 1
-        libM = Regex_Find$(libPattern, libText, libP)
+SUB Regex_FindAll (pattern AS STRING, text AS STRING, found AS List)
+    DIM p AS LONG, m AS STRING
+    List_Clear found
+    p = 1
+    DO WHILE p <= LEN(text) + 1
+        m = Regex_Find$(pattern, text, p)
         IF Regex_LastPos = 0 THEN EXIT DO
-        List_Add libFound, libM
-        IF LEN(libM) THEN libP = Regex_LastPos + LEN(libM) ELSE libP = Regex_LastPos + 1
+        List_Add found, m
+        IF LEN(m) THEN p = Regex_LastPos + LEN(m) ELSE p = Regex_LastPos + 1
     LOOP
 END SUB

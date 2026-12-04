@@ -127,6 +127,8 @@ SUB HandleFrontendErrorAndExit (errMessage$)
         errMessage$ = Error_Message
         Error_Happened = 0
     END IF
+    'a name the program and the standard library both use says so (imports.bas)
+    errMessage$ = StdLib_ExplainNameError$(errMessage$)
 
     layout$ = ""
     layoutok = 0
