@@ -93,6 +93,9 @@ jobs:
         # The Scoop bucket (thirawat27/scoop-bucket) downloads qbnex_v<version>_win-x64.zip and
         # reads its checksum from SHA256SUMS.txt, so do not rename that asset, and keep the
         # single top-level folder "qbnex" inside it (the manifest extracts from there).
+        # The Homebrew tap (thirawat27/homebrew-tap) does the same with qbnex_v<version>_osx.tar.gz
+        # and qbnex_v<version>_lnx.tar.gz: keep those names too, and the macOS build on Apple
+        # Silicon and the Linux build on x86_64.
         include:
           - target: linux
             runs_on: ubuntu-latest

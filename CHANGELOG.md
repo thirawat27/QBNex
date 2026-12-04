@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Install on Windows with Scoop: `scoop bucket add thirawat27 https://github.com/thirawat27/scoop-bucket`, then `scoop install thirawat27/qbnex`. The bucket follows each new release on its own, so `scoop update qbnex` is all it takes. It reads the `qbnex_v<version>_win-x64.zip` asset and `SHA256SUMS.txt`, so that asset name must not change.
+- Install on macOS (Apple Silicon) and Linux (x86_64) with Homebrew: `brew install thirawat27/tap/qbnex`, updated with `brew upgrade qbnex`. The tap follows each new release on its own; it reads the `qbnex_v<version>_osx.tar.gz` and `qbnex_v<version>_lnx.tar.gz` assets, so those names must not change either.
 
 ## [2.0.1] - 2026-12-03
 

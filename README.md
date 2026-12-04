@@ -122,6 +122,7 @@ Developer reference (QIR format, deviations from QB64, `DECLARE LIBRARY` and `_F
 - [Installation](#installation)
   - [Release Packages and Installer](#release-packages-and-installer)
   - [Scoop (Windows)](#scoop-windows)
+  - [Homebrew (macOS and Linux)](#homebrew-macos-and-linux)
   - [Build from Source](#build-from-source)
   - [Docker](#docker)
 - [Quick Start](#quick-start)
@@ -274,6 +275,16 @@ scoop install thirawat27/qbnex
 This puts `qb`, `qbnex`, `qb-fmt`, `qb-lsp` and `qb-dap` on your PATH. Update with
 `scoop update qbnex`: the bucket follows each new release on its own, so there is nothing to
 re-add.
+
+### Homebrew (macOS and Linux)
+
+```sh
+brew install thirawat27/tap/qbnex
+```
+
+This is for Apple Silicon macOS and x86_64 Linux. It puts `qb`, `qbnex`, `qb-fmt`, `qb-lsp` and
+`qb-dap` on your PATH. Update with `brew upgrade qbnex`: the tap follows each new release on
+its own.
 
 ### Build from Source
 

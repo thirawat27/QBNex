@@ -51,6 +51,17 @@ Scoop ติดตั้งรุ่น `win-x64.zip` ไว้ใต้ `~\scoo
 `qb-lsp` และ `qb-dap` ลงใน PATH อัปเดตด้วย `scoop update qbnex` โดย bucket จะตามรุ่นใหม่เอง
 ถอนการติดตั้งด้วย `scoop uninstall qbnex`
 
+### Homebrew (macOS และ Linux)
+
+```sh
+brew install thirawat27/tap/qbnex
+```
+
+Homebrew ติดตั้งรุ่น `osx` (Apple Silicon) หรือ `lnx` (x86_64) และใส่ `qb`, `qbnex`, `qb-fmt`,
+`qb-lsp` และ `qb-dap` ลงใน PATH อัปเดตด้วย `brew upgrade qbnex` โดย tap จะตามรุ่นใหม่เอง
+ถอนการติดตั้งด้วย `brew uninstall qbnex` ตัว qb สร้างโฟลเดอร์ `target` ไว้ในโฟลเดอร์ของตัวเอง
+จึงต้องให้ prefix ของ Homebrew เป็นโฟลเดอร์ที่คุณเขียนได้ (ค่าปริยายเป็นอยู่แล้ว)
+
 ## Build จาก source
 
 ทุกระบบปฏิบัติการต้องมี [Rust](https://rustup.rs) (`cargo`)
