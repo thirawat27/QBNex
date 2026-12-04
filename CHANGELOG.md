@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Install on Windows with Scoop: `scoop bucket add thirawat27 https://github.com/thirawat27/scoop-bucket`, then `scoop install thirawat27/qbnex`. The bucket follows each new release on its own, so `scoop update qbnex` is all it takes. It reads the `qbnex_v<version>_win-x64.zip` asset and `SHA256SUMS.txt`, so that asset name must not change.
 - Install on macOS (Apple Silicon) and Linux (x86_64) with Homebrew: `brew install thirawat27/tap/qbnex`, updated with `brew upgrade qbnex`. The tap follows each new release on its own; it reads the `qbnex_v<version>_osx.tar.gz` and `qbnex_v<version>_lnx.tar.gz` assets, so those names must not change either.
 - `$EXEICON` and `$VERSIONINFO` now take effect: a Windows executable gets the icon and the version details shown by Explorer and its Properties. `$EXEICON` rejects a file that is not an `.ico`, and each `$VERSIONINFO` number must fit in 16 bits. Linux and macOS executables have no place for either, so there the metacommands are accepted and change nothing. The window and taskbar icon of a running program is still the runner's.
+- `examples/stdlib`: eleven console programs that use the standard library the way real programs do (word counts, a JSON inventory, a log scanner, a CSV report, a zip backup with checksums, a calendar, a settings loader, a weather client and a tour of every module).
 - `_SCREENIMAGE`, `_SCREENCLICK` and `_SCREENPRINT` work on Linux under X11 (or XWayland), and `_SCREENIMAGE` works on macOS (it needs the Screen Recording permission). libX11 and libXtst are loaded when first used, so a program still starts without them; with no X server the old behaviour stays: a blank image and no input.
 
 ### Changed
@@ -27,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - It turns `\` and `MOD` by a constant into a multiplication.
 - `STR$` of an integer is about six times faster.
 - Code that uses `_FLOAT` is now JIT-compiled: the `_FLOAT` arithmetic, compares and conversions call the software routines directly, and the rest of the loop runs as machine code.
+
+### Fixed
+
+- A program that imported a standard library module could not have its own SUB, FUNCTION or CONST named like a parameter or local variable inside the library: `FUNCTION count`, `SUB p` or `CONST q` stopped the build with "'count' is already defined" in a library file. The library's parameters and locals now all start with `lib` (`libText`), so any name the library uses internally is free for your program; hover still shows the plain parameter names.
+- The documentation tests read a program's output in the console code page instead of UTF-8, so the non-ASCII output of an example (the `utf8` module page) failed when the tests ran without a console.
 
 ## [2.0.1] - 2026-12-03
 

@@ -40,11 +40,19 @@ used with [method calls](language.md#method-calls-on-type-values):
 `List_Count(names)`. Both forms work. The language server shows the
 declaration and the module of every library procedure on hover.
 
+Only the names on this page belong to the library. Its parameters and local
+variables all start with `lib` (`libText`), so your program can have its own
+`FUNCTION count`, `SUB p` or `CONST sep` next to any import.
+
 Status: all modules on this page are **Available**. The native modules
 (`regex`, `hash`, `zip`, `http`, `utf8`, `datetime`) call the Rust library
 `crates/runtime/ext` (pure Rust, no OpenSSL), which is linked into every
 native program; they are not available in the [web build](web.md). The BASIC
 modules work in native programs and in the web build.
+
+Complete programs that use every module (word counts, JSON, log scanning
+with regex, CSV, a zip backup with checksums, a calendar, HTTP and more) are
+in [`examples/stdlib`](../../../examples/stdlib/README.md).
 
 ## Overview
 

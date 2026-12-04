@@ -27,14 +27,14 @@ DIM SHARED QBNEX_ClassCount AS LONG
 DIM SHARED QBNEX_ClassRegistry(1 TO 256) AS QBNex_ClassInfo
 DIM SHARED QBNEX_MethodRegistry(1 TO 256, 1 TO 64) AS QBNex_MethodSlot
 
-FUNCTION QBNEX_FindClass& (className AS STRING)
-    DIM i AS LONG
-    DIM lookupName AS STRING
+FUNCTION QBNEX_FindClass& (libClassName AS STRING)
+    DIM libI AS LONG
+    DIM libLookupName AS STRING
 
-    lookupName = UCASE$(RTRIM$(className))
-    FOR i = 1 TO QBNEX_ClassCount
-        IF UCASE$(RTRIM$(QBNEX_ClassRegistry(i).ClassName)) = lookupName THEN
-            QBNEX_FindClass = i
+    libLookupName = UCASE$(RTRIM$(libClassName))
+    FOR libI = 1 TO QBNEX_ClassCount
+        IF UCASE$(RTRIM$(QBNEX_ClassRegistry(libI).ClassName)) = libLookupName THEN
+            QBNEX_FindClass = libI
             EXIT FUNCTION
         END IF
     NEXT
@@ -43,20 +43,20 @@ END FUNCTION
 
 ' The class named className, registered first when it is not yet (CLASS ... END CLASS
 ' lowers to a call of this).
-FUNCTION QBNEX_EnsureClass& (className AS STRING, baseClassID AS LONG)
-    DIM classID AS LONG
+FUNCTION QBNEX_EnsureClass& (libClassName AS STRING, libBaseClassID AS LONG)
+    DIM libClassID AS LONG
 
-    classID = QBNEX_FindClass(className)
-    IF classID = 0 THEN classID = QBNEX_RegisterClass(className, baseClassID)
-    QBNEX_EnsureClass = classID
+    libClassID = QBNEX_FindClass(libClassName)
+    IF libClassID = 0 THEN libClassID = QBNEX_RegisterClass(libClassName, libBaseClassID)
+    QBNEX_EnsureClass = libClassID
 END FUNCTION
 
-FUNCTION QBNEX_RegisterClass& (className AS STRING, baseClassID AS LONG)
-    DIM classID AS LONG
+FUNCTION QBNEX_RegisterClass& (libClassName AS STRING, libBaseClassID AS LONG)
+    DIM libClassID AS LONG
 
-    classID = QBNEX_FindClass(className)
-    IF classID <> 0 THEN
-        QBNEX_RegisterClass = classID
+    libClassID = QBNEX_FindClass(libClassName)
+    IF libClassID <> 0 THEN
+        QBNEX_RegisterClass = libClassID
         EXIT FUNCTION
     END IF
 
@@ -67,98 +67,98 @@ FUNCTION QBNEX_RegisterClass& (className AS STRING, baseClassID AS LONG)
     END IF
     QBNEX_ClassCount = QBNEX_ClassCount + 1
 
-    QBNEX_ClassRegistry(QBNEX_ClassCount).ClassName = RTRIM$(className)
-    QBNEX_ClassRegistry(QBNEX_ClassCount).BaseClassID = baseClassID
+    QBNEX_ClassRegistry(QBNEX_ClassCount).ClassName = RTRIM$(libClassName)
+    QBNEX_ClassRegistry(QBNEX_ClassCount).BaseClassID = libBaseClassID
     QBNEX_ClassRegistry(QBNEX_ClassCount).MethodCount = 0
     QBNEX_RegisterClass = QBNEX_ClassCount
 END FUNCTION
 
-SUB QBNEX_RegisterMethod (classID AS LONG, methodName AS STRING, methodSlot AS LONG)
-    DIM index AS LONG
-    DIM count AS LONG
-    DIM lookupName AS STRING
+SUB QBNEX_RegisterMethod (libClassID AS LONG, libMethodName AS STRING, libMethodSlot AS LONG)
+    DIM libIndex AS LONG
+    DIM libCount AS LONG
+    DIM libLookupName AS STRING
 
-    IF classID < 1 OR classID > QBNEX_ClassCount THEN EXIT SUB
+    IF libClassID < 1 OR libClassID > QBNEX_ClassCount THEN EXIT SUB
 
-    lookupName = UCASE$(RTRIM$(methodName))
-    count = QBNEX_ClassRegistry(classID).MethodCount
+    libLookupName = UCASE$(RTRIM$(libMethodName))
+    libCount = QBNEX_ClassRegistry(libClassID).MethodCount
 
-    FOR index = 1 TO count
-        IF UCASE$(RTRIM$(QBNEX_MethodRegistry(classID, index).MethodName)) = lookupName THEN
-            QBNEX_MethodRegistry(classID, index).MethodSlot = methodSlot
+    FOR libIndex = 1 TO libCount
+        IF UCASE$(RTRIM$(QBNEX_MethodRegistry(libClassID, libIndex).MethodName)) = libLookupName THEN
+            QBNEX_MethodRegistry(libClassID, libIndex).MethodSlot = libMethodSlot
             EXIT SUB
         END IF
     NEXT
 
-    count = count + 1
-    IF count > 64 THEN
-        PRINT "ERROR: Maximum method limit exceeded for class "; RTRIM$(QBNEX_ClassRegistry(classID).ClassName)
+    libCount = libCount + 1
+    IF libCount > 64 THEN
+        PRINT "ERROR: Maximum method limit exceeded for class "; RTRIM$(QBNEX_ClassRegistry(libClassID).ClassName)
         EXIT SUB
     END IF
 
-    QBNEX_MethodRegistry(classID, count).MethodName = RTRIM$(methodName)
-    QBNEX_MethodRegistry(classID, count).MethodSlot = methodSlot
-    QBNEX_ClassRegistry(classID).MethodCount = count
+    QBNEX_MethodRegistry(libClassID, libCount).MethodName = RTRIM$(libMethodName)
+    QBNEX_MethodRegistry(libClassID, libCount).MethodSlot = libMethodSlot
+    QBNEX_ClassRegistry(libClassID).MethodCount = libCount
 END SUB
 
-FUNCTION QBNEX_FindMethodSlot& (classID AS LONG, methodName AS STRING)
-    DIM currentID AS LONG
-    DIM index AS LONG
-    DIM lookupName AS STRING
+FUNCTION QBNEX_FindMethodSlot& (libClassID AS LONG, libMethodName AS STRING)
+    DIM libCurrentID AS LONG
+    DIM libIndex AS LONG
+    DIM libLookupName AS STRING
 
-    currentID = classID
-    lookupName = UCASE$(RTRIM$(methodName))
+    libCurrentID = libClassID
+    libLookupName = UCASE$(RTRIM$(libMethodName))
 
-    DO WHILE currentID > 0 AND currentID <= QBNEX_ClassCount
-        FOR index = 1 TO QBNEX_ClassRegistry(currentID).MethodCount
-            IF UCASE$(RTRIM$(QBNEX_MethodRegistry(currentID, index).MethodName)) = lookupName THEN
-                QBNEX_FindMethodSlot = QBNEX_MethodRegistry(currentID, index).MethodSlot
+    DO WHILE libCurrentID > 0 AND libCurrentID <= QBNEX_ClassCount
+        FOR libIndex = 1 TO QBNEX_ClassRegistry(libCurrentID).MethodCount
+            IF UCASE$(RTRIM$(QBNEX_MethodRegistry(libCurrentID, libIndex).MethodName)) = libLookupName THEN
+                QBNEX_FindMethodSlot = QBNEX_MethodRegistry(libCurrentID, libIndex).MethodSlot
                 EXIT FUNCTION
             END IF
         NEXT
-        currentID = QBNEX_ClassRegistry(currentID).BaseClassID
+        libCurrentID = QBNEX_ClassRegistry(libCurrentID).BaseClassID
     LOOP
     QBNEX_FindMethodSlot = 0
 END FUNCTION
 
-FUNCTION QBNEX_ClassName$ (classID AS LONG)
-    IF classID > 0 AND classID <= QBNEX_ClassCount THEN
-        QBNEX_ClassName = RTRIM$(QBNEX_ClassRegistry(classID).ClassName)
+FUNCTION QBNEX_ClassName$ (libClassID AS LONG)
+    IF libClassID > 0 AND libClassID <= QBNEX_ClassCount THEN
+        QBNEX_ClassName = RTRIM$(QBNEX_ClassRegistry(libClassID).ClassName)
     ELSE
         QBNEX_ClassName = ""
     END IF
 END FUNCTION
 
-FUNCTION QBNEX_IsInstance& (classID AS LONG, className AS STRING)
-    DIM lookupID AS LONG
-    DIM currentID AS LONG
+FUNCTION QBNEX_IsInstance& (libClassID AS LONG, libClassName AS STRING)
+    DIM libLookupID AS LONG
+    DIM libCurrentID AS LONG
 
-    lookupID = QBNEX_FindClass(className)
-    IF lookupID = 0 THEN
+    libLookupID = QBNEX_FindClass(libClassName)
+    IF libLookupID = 0 THEN
         QBNEX_IsInstance = 0
         EXIT FUNCTION
     END IF
 
-    currentID = classID
-    DO WHILE currentID > 0 AND currentID <= QBNEX_ClassCount
-        IF currentID = lookupID THEN
+    libCurrentID = libClassID
+    DO WHILE libCurrentID > 0 AND libCurrentID <= QBNEX_ClassCount
+        IF libCurrentID = libLookupID THEN
             QBNEX_IsInstance = -1
             EXIT FUNCTION
         END IF
-        currentID = QBNEX_ClassRegistry(currentID).BaseClassID
+        libCurrentID = QBNEX_ClassRegistry(libCurrentID).BaseClassID
     LOOP
     QBNEX_IsInstance = 0
 END FUNCTION
 
-SUB QBNEX_ObjectInit (header AS QBNex_ObjectHeader, classID AS LONG)
-    header.ClassID = classID
-    header.Flags = 0
+SUB QBNEX_ObjectInit (libHeader AS QBNex_ObjectHeader, libClassID AS LONG)
+    libHeader.ClassID = libClassID
+    libHeader.Flags = 0
 END SUB
 
-FUNCTION QBNEX_ObjectClassName$ (header AS QBNex_ObjectHeader)
-    QBNEX_ObjectClassName = QBNEX_ClassName$(header.ClassID)
+FUNCTION QBNEX_ObjectClassName$ (libHeader AS QBNex_ObjectHeader)
+    QBNEX_ObjectClassName = QBNEX_ClassName$(libHeader.ClassID)
 END FUNCTION
 
-FUNCTION QBNEX_ObjectIs& (header AS QBNex_ObjectHeader, className AS STRING)
-    QBNEX_ObjectIs = QBNEX_IsInstance(header.ClassID, className)
+FUNCTION QBNEX_ObjectIs& (libHeader AS QBNex_ObjectHeader, libClassName AS STRING)
+    QBNEX_ObjectIs = QBNEX_IsInstance(libHeader.ClassID, libClassName)
 END FUNCTION

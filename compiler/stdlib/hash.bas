@@ -19,55 +19,55 @@ DECLARE LIBRARY
     FUNCTION qb_ext_codec&& (BYVAL op AS LONG, BYVAL d AS _OFFSET, BYVAL dl AS _INTEGER64)
 END DECLARE
 
-FUNCTION Hash_Digest$ (kind AS LONG, bytes AS STRING)
-    Hash_Digest$ = Ext_Text$(qb_ext_hash&&(kind, _OFFSET(bytes), LEN(bytes)))
+FUNCTION Hash_Digest$ (libKind AS LONG, libBytes AS STRING)
+    Hash_Digest$ = Ext_Text$(qb_ext_hash&&(libKind, _OFFSET(libBytes), LEN(libBytes)))
 END FUNCTION
 
-FUNCTION Hash_Codec$ (op AS LONG, bytes AS STRING)
-    Hash_Codec$ = Ext_Text$(qb_ext_codec&&(op, _OFFSET(bytes), LEN(bytes)))
+FUNCTION Hash_Codec$ (libOp AS LONG, libBytes AS STRING)
+    Hash_Codec$ = Ext_Text$(qb_ext_codec&&(libOp, _OFFSET(libBytes), LEN(libBytes)))
 END FUNCTION
 
 ' MD5 digest (hex).
-FUNCTION Hash_Md5$ (bytes AS STRING)
-    Hash_Md5$ = Hash_Digest$(2, bytes)
+FUNCTION Hash_Md5$ (libBytes AS STRING)
+    Hash_Md5$ = Hash_Digest$(2, libBytes)
 END FUNCTION
 
 ' SHA-1 digest (hex).
-FUNCTION Hash_Sha1$ (bytes AS STRING)
-    Hash_Sha1$ = Hash_Digest$(3, bytes)
+FUNCTION Hash_Sha1$ (libBytes AS STRING)
+    Hash_Sha1$ = Hash_Digest$(3, libBytes)
 END FUNCTION
 
 ' SHA-256 digest (hex).
-FUNCTION Hash_Sha256$ (bytes AS STRING)
-    Hash_Sha256$ = Hash_Digest$(4, bytes)
+FUNCTION Hash_Sha256$ (libBytes AS STRING)
+    Hash_Sha256$ = Hash_Digest$(4, libBytes)
 END FUNCTION
 
 ' SHA-512 digest (hex).
-FUNCTION Hash_Sha512$ (bytes AS STRING)
-    Hash_Sha512$ = Hash_Digest$(5, bytes)
+FUNCTION Hash_Sha512$ (libBytes AS STRING)
+    Hash_Sha512$ = Hash_Digest$(5, libBytes)
 END FUNCTION
 
 ' CRC32 as a number (HEX$ gives its hex digits).
-FUNCTION Hash_Crc32~& (bytes AS STRING)
-    Hash_Crc32~& = qb_ext_crc32~&(_OFFSET(bytes), LEN(bytes))
+FUNCTION Hash_Crc32~& (libBytes AS STRING)
+    Hash_Crc32~& = qb_ext_crc32~&(_OFFSET(libBytes), LEN(libBytes))
 END FUNCTION
 
 ' Base64 text of bytes; urlSafe gives the URL-safe alphabet without padding.
-FUNCTION Base64_Encode$ (bytes AS STRING, OPTIONAL urlSafe AS LONG = 0)
-    IF urlSafe THEN Base64_Encode$ = Hash_Codec$(3, bytes) ELSE Base64_Encode$ = Hash_Codec$(1, bytes)
+FUNCTION Base64_Encode$ (libBytes AS STRING, OPTIONAL libUrlSafe AS LONG = 0)
+    IF libUrlSafe THEN Base64_Encode$ = Hash_Codec$(3, libBytes) ELSE Base64_Encode$ = Hash_Codec$(1, libBytes)
 END FUNCTION
 
 ' The bytes of Base64 text (either alphabet; line breaks are ignored).
-FUNCTION Base64_Decode$ (text AS STRING)
-    Base64_Decode$ = Hash_Codec$(2, text)
+FUNCTION Base64_Decode$ (libText AS STRING)
+    Base64_Decode$ = Hash_Codec$(2, libText)
 END FUNCTION
 
 ' Hex digits of bytes (lower case).
-FUNCTION Hex_Encode$ (bytes AS STRING)
-    Hex_Encode$ = Hash_Codec$(4, bytes)
+FUNCTION Hex_Encode$ (libBytes AS STRING)
+    Hex_Encode$ = Hash_Codec$(4, libBytes)
 END FUNCTION
 
 ' The bytes of hex digits (spaces are ignored).
-FUNCTION Hex_Decode$ (text AS STRING)
-    Hex_Decode$ = Hash_Codec$(5, text)
+FUNCTION Hex_Decode$ (libText AS STRING)
+    Hex_Decode$ = Hash_Codec$(5, libText)
 END FUNCTION

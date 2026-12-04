@@ -36,116 +36,116 @@ TYPE Url
 END TYPE
 ' The port of a URL: digits only, 0 to 65535 (an empty port means none, as in
 ' "http://h:/"). Returns -1 when portText is not a valid port.
-FUNCTION UrlPortValue& (portText AS STRING)
-    DIM i&, c%, v&
-    IF LEN(portText) > 5 THEN UrlPortValue& = -1: EXIT FUNCTION
-    FOR i& = 1 TO LEN(portText)
-        c% = ASC(portText, i&)
-        IF c% < 48 OR c% > 57 THEN UrlPortValue& = -1: EXIT FUNCTION
-        v& = v& * 10 + c% - 48
+FUNCTION UrlPortValue& (libPortText AS STRING)
+    DIM libI&, libC%, libV&
+    IF LEN(libPortText) > 5 THEN UrlPortValue& = -1: EXIT FUNCTION
+    FOR libI& = 1 TO LEN(libPortText)
+        libC% = ASC(libPortText, libI&)
+        IF libC% < 48 OR libC% > 57 THEN UrlPortValue& = -1: EXIT FUNCTION
+        libV& = libV& * 10 + libC% - 48
     NEXT
-    IF v& > 65535 THEN v& = -1
-    UrlPortValue& = v&
+    IF libV& > 65535 THEN libV& = -1
+    UrlPortValue& = libV&
 END FUNCTION
 
 ' Fills u from the text of a URL.
-SUB Url_Parse (urlParseParts AS Url, urlParseText AS STRING)
-    DIM rest AS STRING, auth AS STRING, hostPort AS STRING
-    DIM p&, c&, portValue&
+SUB Url_Parse (libUrlParseParts AS Url, libUrlParseText AS STRING)
+    DIM libRest AS STRING, libAuth AS STRING, libHostPort AS STRING
+    DIM libP&, libC&, libPortValue&
 
     Core_SetError ""
-    urlParseParts.href = urlParseText
-    urlParseParts.protocol = ""
-    urlParseParts.username = ""
-    urlParseParts.password = ""
-    urlParseParts.hostname = ""
-    urlParseParts.port = 0
-    urlParseParts.pathname = ""
-    urlParseParts.search = ""
-    urlParseParts.hash = ""
-    urlParseParts.host = ""
-    urlParseParts.origin = ""
-    urlParseParts.queryCount = 0
-    urlParseParts.queryData = ""
+    libUrlParseParts.href = libUrlParseText
+    libUrlParseParts.protocol = ""
+    libUrlParseParts.username = ""
+    libUrlParseParts.password = ""
+    libUrlParseParts.hostname = ""
+    libUrlParseParts.port = 0
+    libUrlParseParts.pathname = ""
+    libUrlParseParts.search = ""
+    libUrlParseParts.hash = ""
+    libUrlParseParts.host = ""
+    libUrlParseParts.origin = ""
+    libUrlParseParts.queryCount = 0
+    libUrlParseParts.queryData = ""
 
-    rest = urlParseText
-    p& = INSTR(rest, "#")
-    IF p& > 0 THEN
-        urlParseParts.hash = MID$(rest, p&)
-        rest = LEFT$(rest, p& - 1)
+    libRest = libUrlParseText
+    libP& = INSTR(libRest, "#")
+    IF libP& > 0 THEN
+        libUrlParseParts.hash = MID$(libRest, libP&)
+        libRest = LEFT$(libRest, libP& - 1)
     END IF
-    p& = INSTR(rest, "?")
-    IF p& > 0 THEN
-        urlParseParts.search = MID$(rest, p&)
-        UrlParseQueryString MID$(rest, p& + 1), urlParseParts
-        rest = LEFT$(rest, p& - 1)
-    END IF
-
-    p& = UrlSchemeEnd&(rest)
-    IF p& > 0 THEN
-        urlParseParts.protocol = LCASE$(LEFT$(rest, p&))
-        rest = MID$(rest, p& + 1)
+    libP& = INSTR(libRest, "?")
+    IF libP& > 0 THEN
+        libUrlParseParts.search = MID$(libRest, libP&)
+        UrlParseQueryString MID$(libRest, libP& + 1), libUrlParseParts
+        libRest = LEFT$(libRest, libP& - 1)
     END IF
 
-    IF LEFT$(rest, 2) = "//" THEN
-        rest = MID$(rest, 3)
-        p& = INSTR(rest, "/")
-        IF p& > 0 THEN
-            hostPort = LEFT$(rest, p& - 1)
-            rest = MID$(rest, p&)
+    libP& = UrlSchemeEnd&(libRest)
+    IF libP& > 0 THEN
+        libUrlParseParts.protocol = LCASE$(LEFT$(libRest, libP&))
+        libRest = MID$(libRest, libP& + 1)
+    END IF
+
+    IF LEFT$(libRest, 2) = "//" THEN
+        libRest = MID$(libRest, 3)
+        libP& = INSTR(libRest, "/")
+        IF libP& > 0 THEN
+            libHostPort = LEFT$(libRest, libP& - 1)
+            libRest = MID$(libRest, libP&)
         ELSE
-            hostPort = rest
-            rest = ""
+            libHostPort = libRest
+            libRest = ""
         END IF
-        p& = UrlInstrRev%(hostPort, "@")
-        IF p& > 0 THEN
-            auth = LEFT$(hostPort, p& - 1)
-            hostPort = MID$(hostPort, p& + 1)
-            c& = INSTR(auth, ":")
-            IF c& > 0 THEN
-                urlParseParts.username = LEFT$(auth, c& - 1)
-                urlParseParts.password = MID$(auth, c& + 1)
+        libP& = UrlInstrRev%(libHostPort, "@")
+        IF libP& > 0 THEN
+            libAuth = LEFT$(libHostPort, libP& - 1)
+            libHostPort = MID$(libHostPort, libP& + 1)
+            libC& = INSTR(libAuth, ":")
+            IF libC& > 0 THEN
+                libUrlParseParts.username = LEFT$(libAuth, libC& - 1)
+                libUrlParseParts.password = MID$(libAuth, libC& + 1)
             ELSE
-                urlParseParts.username = auth
+                libUrlParseParts.username = libAuth
             END IF
         END IF
-        c& = UrlInstrRev%(hostPort, ":")
-        IF c& > 0 AND INSTR(MID$(hostPort, c& + 1), "]") = 0 THEN
-            urlParseParts.hostname = LCASE$(LEFT$(hostPort, c& - 1))
-            portValue& = UrlPortValue&(MID$(hostPort, c& + 1))
-            IF portValue& < 0 THEN
-                Core_SetError "invalid port: " + MID$(hostPort, c& + 1)
+        libC& = UrlInstrRev%(libHostPort, ":")
+        IF libC& > 0 AND INSTR(MID$(libHostPort, libC& + 1), "]") = 0 THEN
+            libUrlParseParts.hostname = LCASE$(LEFT$(libHostPort, libC& - 1))
+            libPortValue& = UrlPortValue&(MID$(libHostPort, libC& + 1))
+            IF libPortValue& < 0 THEN
+                Core_SetError "invalid port: " + MID$(libHostPort, libC& + 1)
             ELSE
-                urlParseParts.port = portValue&
+                libUrlParseParts.port = libPortValue&
             END IF
         ELSE
-            urlParseParts.hostname = LCASE$(hostPort)
+            libUrlParseParts.hostname = LCASE$(libHostPort)
         END IF
-        IF rest = "" THEN rest = "/"
+        IF libRest = "" THEN libRest = "/"
     END IF
-    urlParseParts.pathname = rest
+    libUrlParseParts.pathname = libRest
 
-    IF urlParseParts.port > 0 THEN
-        urlParseParts.host = urlParseParts.hostname + ":" + LTRIM$(STR$(urlParseParts.port))
+    IF libUrlParseParts.port > 0 THEN
+        libUrlParseParts.host = libUrlParseParts.hostname + ":" + LTRIM$(STR$(libUrlParseParts.port))
     ELSE
-        urlParseParts.host = urlParseParts.hostname
+        libUrlParseParts.host = libUrlParseParts.hostname
     END IF
-    IF LEN(urlParseParts.protocol) > 0 AND LEN(urlParseParts.host) > 0 THEN
-        urlParseParts.origin = urlParseParts.protocol + "//" + urlParseParts.host
+    IF LEN(libUrlParseParts.protocol) > 0 AND LEN(libUrlParseParts.host) > 0 THEN
+        libUrlParseParts.origin = libUrlParseParts.protocol + "//" + libUrlParseParts.host
     END IF
 END SUB
 
 ' Length of "scheme:" at the start of a reference (0 when there is none).
-FUNCTION UrlSchemeEnd& (t AS STRING)
-    DIM i&, c%
-    FOR i& = 1 TO LEN(t)
-        c% = ASC(t, i&)
-        SELECT CASE c%
+FUNCTION UrlSchemeEnd& (libT AS STRING)
+    DIM libI&, libC%
+    FOR libI& = 1 TO LEN(libT)
+        libC% = ASC(libT, libI&)
+        SELECT CASE libC%
             CASE 65 TO 90, 97 TO 122
             CASE 48 TO 57, 43, 45, 46
-                IF i& = 1 THEN EXIT FUNCTION
+                IF libI& = 1 THEN EXIT FUNCTION
             CASE 58
-                IF i& > 1 THEN UrlSchemeEnd& = i&
+                IF libI& > 1 THEN UrlSchemeEnd& = libI&
                 EXIT FUNCTION
             CASE ELSE
                 EXIT FUNCTION
@@ -153,250 +153,250 @@ FUNCTION UrlSchemeEnd& (t AS STRING)
     NEXT
 END FUNCTION
 
-SUB UrlParseQueryString (urlQueryText AS STRING, urlQueryParts AS Url)
-    DIM item AS STRING, rest AS STRING, qd AS STRING
-    DIM p&, n%
-    rest = urlQueryText
-    DO WHILE LEN(rest) > 0
-        p& = INSTR(rest, "&")
-        IF p& > 0 THEN
-            item = LEFT$(rest, p& - 1)
-            rest = MID$(rest, p& + 1)
+SUB UrlParseQueryString (libUrlQueryText AS STRING, libUrlQueryParts AS Url)
+    DIM libItem AS STRING, libRest AS STRING, libQd AS STRING
+    DIM libP&, libN%
+    libRest = libUrlQueryText
+    DO WHILE LEN(libRest) > 0
+        libP& = INSTR(libRest, "&")
+        IF libP& > 0 THEN
+            libItem = LEFT$(libRest, libP& - 1)
+            libRest = MID$(libRest, libP& + 1)
         ELSE
-            item = rest
-            rest = ""
+            libItem = libRest
+            libRest = ""
         END IF
-        IF LEN(item) > 0 THEN
-            IF n% > 0 THEN qd = qd + CHR$(10)
-            qd = qd + item
-            n% = n% + 1
+        IF LEN(libItem) > 0 THEN
+            IF libN% > 0 THEN libQd = libQd + CHR$(10)
+            libQd = libQd + libItem
+            libN% = libN% + 1
         END IF
     LOOP
-    urlQueryParts.queryData = qd
-    urlQueryParts.queryCount = n%
+    libUrlQueryParts.queryData = libQd
+    libUrlQueryParts.queryCount = libN%
 END SUB
 
 ' Percent-encodes everything except the RFC 3986 unreserved characters
 ' (JS encodeURIComponent, Python quote with safe="").
-FUNCTION Url_Encode$ (urlEncodeComponentText AS STRING)
-    DIM i&, c%, r$
-    FOR i& = 1 TO LEN(urlEncodeComponentText)
-        c% = ASC(urlEncodeComponentText, i&)
-        SELECT CASE c%
+FUNCTION Url_Encode$ (libUrlEncodeComponentText AS STRING)
+    DIM libI&, libC%, libR$
+    FOR libI& = 1 TO LEN(libUrlEncodeComponentText)
+        libC% = ASC(libUrlEncodeComponentText, libI&)
+        SELECT CASE libC%
             CASE 65 TO 90, 97 TO 122, 48 TO 57, 45, 95, 46, 126
-                r$ = r$ + CHR$(c%)
+                libR$ = libR$ + CHR$(libC%)
             CASE ELSE
-                r$ = r$ + "%" + RIGHT$("0" + HEX$(c%), 2)
+                libR$ = libR$ + "%" + RIGHT$("0" + HEX$(libC%), 2)
         END SELECT
     NEXT
-    Url_Encode$ = r$
+    Url_Encode$ = libR$
 END FUNCTION
 
 ' Decodes %XX escapes; a "%" not followed by two hex digits is kept as is.
-FUNCTION Url_Decode$ (urlDecodeText AS STRING)
-    DIM i&, r$, h$
-    i& = 1
-    DO WHILE i& <= LEN(urlDecodeText)
-        h$ = MID$(urlDecodeText, i& + 1, 2)
-        IF MID$(urlDecodeText, i&, 1) = "%" AND UrlIsHex2%(h$) THEN
-            r$ = r$ + CHR$(VAL("&H" + h$))
-            i& = i& + 3
+FUNCTION Url_Decode$ (libUrlDecodeText AS STRING)
+    DIM libI&, libR$, libH$
+    libI& = 1
+    DO WHILE libI& <= LEN(libUrlDecodeText)
+        libH$ = MID$(libUrlDecodeText, libI& + 1, 2)
+        IF MID$(libUrlDecodeText, libI&, 1) = "%" AND UrlIsHex2%(libH$) THEN
+            libR$ = libR$ + CHR$(VAL("&H" + libH$))
+            libI& = libI& + 3
         ELSE
-            r$ = r$ + MID$(urlDecodeText, i&, 1)
-            i& = i& + 1
+            libR$ = libR$ + MID$(libUrlDecodeText, libI&, 1)
+            libI& = libI& + 1
         END IF
     LOOP
-    Url_Decode$ = r$
+    Url_Decode$ = libR$
 END FUNCTION
 
-FUNCTION UrlIsHex2% (h AS STRING)
-    DIM i%, c%
-    IF LEN(h) <> 2 THEN EXIT FUNCTION
-    FOR i% = 1 TO 2
-        c% = ASC(UCASE$(h), i%)
-        IF NOT ((c% >= 48 AND c% <= 57) OR (c% >= 65 AND c% <= 70)) THEN EXIT FUNCTION
+FUNCTION UrlIsHex2% (libH AS STRING)
+    DIM libI%, libC%
+    IF LEN(libH) <> 2 THEN EXIT FUNCTION
+    FOR libI% = 1 TO 2
+        libC% = ASC(UCASE$(libH), libI%)
+        IF NOT ((libC% >= 48 AND libC% <= 57) OR (libC% >= 65 AND libC% <= 70)) THEN EXIT FUNCTION
     NEXT
     UrlIsHex2% = -1
 END FUNCTION
 
 ' Query-string value decoding: "+" is a space, then %XX escapes.
-FUNCTION UrlDecodeQuery$ (t AS STRING)
-    DIM i&, r$
-    r$ = t
-    FOR i& = 1 TO LEN(r$)
-        IF ASC(r$, i&) = 43 THEN MID$(r$, i&, 1) = " "
+FUNCTION UrlDecodeQuery$ (libT AS STRING)
+    DIM libI&, libR$
+    libR$ = libT
+    FOR libI& = 1 TO LEN(libR$)
+        IF ASC(libR$, libI&) = 43 THEN MID$(libR$, libI&, 1) = " "
     NEXT
-    UrlDecodeQuery$ = Url_Decode$(r$)
+    UrlDecodeQuery$ = Url_Decode$(libR$)
 END FUNCTION
 
 ' Sets query parameter urlSetKey (replaces it, or adds it at the end).
-SUB Url_SetQuery (urlSetParts AS Url, urlSetKey AS STRING, urlSetValue AS STRING)
-    DIM lines$, item$, qd$, encoded$
-    DIM p&, eq&, found%, n%
-    encoded$ = Url_Encode$(urlSetKey) + "=" + Url_Encode$(urlSetValue)
-    lines$ = urlSetParts.queryData
-    DO WHILE LEN(lines$) > 0
-        p& = INSTR(lines$, CHR$(10))
-        IF p& > 0 THEN
-            item$ = LEFT$(lines$, p& - 1)
-            lines$ = MID$(lines$, p& + 1)
+SUB Url_SetQuery (libUrlSetParts AS Url, libUrlSetKey AS STRING, libUrlSetValue AS STRING)
+    DIM libLines$, libItem$, libQd$, libEncoded$
+    DIM libP&, libEq&, libFound%, libN%
+    libEncoded$ = Url_Encode$(libUrlSetKey) + "=" + Url_Encode$(libUrlSetValue)
+    libLines$ = libUrlSetParts.queryData
+    DO WHILE LEN(libLines$) > 0
+        libP& = INSTR(libLines$, CHR$(10))
+        IF libP& > 0 THEN
+            libItem$ = LEFT$(libLines$, libP& - 1)
+            libLines$ = MID$(libLines$, libP& + 1)
         ELSE
-            item$ = lines$
-            lines$ = ""
+            libItem$ = libLines$
+            libLines$ = ""
         END IF
-        eq& = INSTR(item$, "=")
-        IF eq& = 0 THEN eq& = LEN(item$) + 1
-        IF UrlDecodeQuery$(LEFT$(item$, eq& - 1)) = urlSetKey THEN
-            IF found% THEN item$ = "" ELSE item$ = encoded$
-            found% = -1
+        libEq& = INSTR(libItem$, "=")
+        IF libEq& = 0 THEN libEq& = LEN(libItem$) + 1
+        IF UrlDecodeQuery$(LEFT$(libItem$, libEq& - 1)) = libUrlSetKey THEN
+            IF libFound% THEN libItem$ = "" ELSE libItem$ = libEncoded$
+            libFound% = -1
         END IF
-        IF LEN(item$) THEN
-            IF n% > 0 THEN qd$ = qd$ + CHR$(10)
-            qd$ = qd$ + item$
-            n% = n% + 1
+        IF LEN(libItem$) THEN
+            IF libN% > 0 THEN libQd$ = libQd$ + CHR$(10)
+            libQd$ = libQd$ + libItem$
+            libN% = libN% + 1
         END IF
     LOOP
-    IF NOT found% THEN
-        IF n% > 0 THEN qd$ = qd$ + CHR$(10)
-        qd$ = qd$ + encoded$
-        n% = n% + 1
+    IF NOT libFound% THEN
+        IF libN% > 0 THEN libQd$ = libQd$ + CHR$(10)
+        libQd$ = libQd$ + libEncoded$
+        libN% = libN% + 1
     END IF
-    urlSetParts.queryData = qd$
-    urlSetParts.queryCount = n%
-    urlSetParts.search = "?" + UrlLines$(qd$, "&")
-    urlSetParts.href = Url_Format$(urlSetParts)
+    libUrlSetParts.queryData = libQd$
+    libUrlSetParts.queryCount = libN%
+    libUrlSetParts.search = "?" + UrlLines$(libQd$, "&")
+    libUrlSetParts.href = Url_Format$(libUrlSetParts)
 END SUB
 
 ' The decoded value of query parameter urlGetKey ("" when it is not there).
-FUNCTION Url_Query$ (urlGetParts AS Url, urlGetKey AS STRING)
-    DIM lines$, item$
-    DIM p&, eq&
-    lines$ = urlGetParts.queryData
-    DO WHILE LEN(lines$) > 0
-        p& = INSTR(lines$, CHR$(10))
-        IF p& > 0 THEN
-            item$ = LEFT$(lines$, p& - 1)
-            lines$ = MID$(lines$, p& + 1)
+FUNCTION Url_Query$ (libUrlGetParts AS Url, libUrlGetKey AS STRING)
+    DIM libLines$, libItem$
+    DIM libP&, libEq&
+    libLines$ = libUrlGetParts.queryData
+    DO WHILE LEN(libLines$) > 0
+        libP& = INSTR(libLines$, CHR$(10))
+        IF libP& > 0 THEN
+            libItem$ = LEFT$(libLines$, libP& - 1)
+            libLines$ = MID$(libLines$, libP& + 1)
         ELSE
-            item$ = lines$
-            lines$ = ""
+            libItem$ = libLines$
+            libLines$ = ""
         END IF
-        eq& = INSTR(item$, "=")
-        IF eq& = 0 THEN eq& = LEN(item$) + 1
-        IF UrlDecodeQuery$(LEFT$(item$, eq& - 1)) = urlGetKey THEN
-            Url_Query$ = UrlDecodeQuery$(MID$(item$, eq& + 1))
+        libEq& = INSTR(libItem$, "=")
+        IF libEq& = 0 THEN libEq& = LEN(libItem$) + 1
+        IF UrlDecodeQuery$(LEFT$(libItem$, libEq& - 1)) = libUrlGetKey THEN
+            Url_Query$ = UrlDecodeQuery$(MID$(libItem$, libEq& + 1))
             EXIT FUNCTION
         END IF
     LOOP
 END FUNCTION
 
 ' The URL text of u's fields.
-FUNCTION Url_Format$ (urlFormatParts AS Url)
-    DIM r$
-    IF LEN(urlFormatParts.protocol) > 0 THEN r$ = urlFormatParts.protocol
-    IF LEN(urlFormatParts.hostname) > 0 THEN
-        r$ = r$ + "//"
-        IF LEN(urlFormatParts.username) > 0 THEN
-            r$ = r$ + urlFormatParts.username
-            IF LEN(urlFormatParts.password) > 0 THEN r$ = r$ + ":" + urlFormatParts.password
-            r$ = r$ + "@"
+FUNCTION Url_Format$ (libUrlFormatParts AS Url)
+    DIM libR$
+    IF LEN(libUrlFormatParts.protocol) > 0 THEN libR$ = libUrlFormatParts.protocol
+    IF LEN(libUrlFormatParts.hostname) > 0 THEN
+        libR$ = libR$ + "//"
+        IF LEN(libUrlFormatParts.username) > 0 THEN
+            libR$ = libR$ + libUrlFormatParts.username
+            IF LEN(libUrlFormatParts.password) > 0 THEN libR$ = libR$ + ":" + libUrlFormatParts.password
+            libR$ = libR$ + "@"
         END IF
-        r$ = r$ + urlFormatParts.hostname
-        IF urlFormatParts.port > 0 THEN r$ = r$ + ":" + LTRIM$(STR$(urlFormatParts.port))
+        libR$ = libR$ + libUrlFormatParts.hostname
+        IF libUrlFormatParts.port > 0 THEN libR$ = libR$ + ":" + LTRIM$(STR$(libUrlFormatParts.port))
     END IF
-    Url_Format$ = r$ + urlFormatParts.pathname + urlFormatParts.search + urlFormatParts.hash
+    Url_Format$ = libR$ + libUrlFormatParts.pathname + libUrlFormatParts.search + libUrlFormatParts.hash
 END FUNCTION
 
 ' A reference resolved against a base URL (RFC 3986 section 5.2; Python urljoin).
-FUNCTION Url_Resolve$ (urlResolveBase AS STRING, urlResolveRelative AS STRING)
-    DIM b AS Url, res AS Url
-    DIM r$, path$, query$, frag$, p&, basePath$, authority$
-    r$ = urlResolveRelative
-    IF UrlSchemeEnd&(r$) > 0 THEN
-        Url_Parse res, r$
-        res.pathname = UrlNormalizePath$(res.pathname)
-        Url_Resolve$ = Url_Format$(res)
+FUNCTION Url_Resolve$ (libUrlResolveBase AS STRING, libUrlResolveRelative AS STRING)
+    DIM libB AS Url, libRes AS Url
+    DIM libR$, libPath$, libQuery$, libFrag$, libP&, libBasePath$, libAuthority$
+    libR$ = libUrlResolveRelative
+    IF UrlSchemeEnd&(libR$) > 0 THEN
+        Url_Parse libRes, libR$
+        libRes.pathname = UrlNormalizePath$(libRes.pathname)
+        Url_Resolve$ = Url_Format$(libRes)
         EXIT FUNCTION
     END IF
-    Url_Parse b, urlResolveBase
-    p& = INSTR(r$, "#")
-    IF p& > 0 THEN
-        frag$ = MID$(r$, p&)
-        r$ = LEFT$(r$, p& - 1)
+    Url_Parse libB, libUrlResolveBase
+    libP& = INSTR(libR$, "#")
+    IF libP& > 0 THEN
+        libFrag$ = MID$(libR$, libP&)
+        libR$ = LEFT$(libR$, libP& - 1)
     END IF
-    p& = INSTR(r$, "?")
-    IF p& > 0 THEN
-        query$ = MID$(r$, p&)
-        r$ = LEFT$(r$, p& - 1)
+    libP& = INSTR(libR$, "?")
+    IF libP& > 0 THEN
+        libQuery$ = MID$(libR$, libP&)
+        libR$ = LEFT$(libR$, libP& - 1)
     END IF
-    IF LEN(b.hostname) > 0 THEN
-        authority$ = "//"
-        IF LEN(b.username) > 0 THEN
-            authority$ = authority$ + b.username
-            IF LEN(b.password) > 0 THEN authority$ = authority$ + ":" + b.password
-            authority$ = authority$ + "@"
+    IF LEN(libB.hostname) > 0 THEN
+        libAuthority$ = "//"
+        IF LEN(libB.username) > 0 THEN
+            libAuthority$ = libAuthority$ + libB.username
+            IF LEN(libB.password) > 0 THEN libAuthority$ = libAuthority$ + ":" + libB.password
+            libAuthority$ = libAuthority$ + "@"
         END IF
-        authority$ = authority$ + b.host
+        libAuthority$ = libAuthority$ + libB.host
     END IF
-    IF LEFT$(r$, 2) = "//" THEN
-        Url_Parse res, b.protocol + urlResolveRelative
-        res.pathname = UrlNormalizePath$(res.pathname)
-        Url_Resolve$ = Url_Format$(res)
+    IF LEFT$(libR$, 2) = "//" THEN
+        Url_Parse libRes, libB.protocol + libUrlResolveRelative
+        libRes.pathname = UrlNormalizePath$(libRes.pathname)
+        Url_Resolve$ = Url_Format$(libRes)
         EXIT FUNCTION
     END IF
-    basePath$ = b.pathname
-    IF r$ = "" THEN
-        path$ = basePath$
-        IF query$ = "" THEN query$ = b.search
-    ELSEIF LEFT$(r$, 1) = "/" THEN
-        path$ = UrlNormalizePath$(r$)
-    ELSEIF LEN(authority$) > 0 AND basePath$ = "" THEN
-        path$ = UrlNormalizePath$("/" + r$)
+    libBasePath$ = libB.pathname
+    IF libR$ = "" THEN
+        libPath$ = libBasePath$
+        IF libQuery$ = "" THEN libQuery$ = libB.search
+    ELSEIF LEFT$(libR$, 1) = "/" THEN
+        libPath$ = UrlNormalizePath$(libR$)
+    ELSEIF LEN(libAuthority$) > 0 AND libBasePath$ = "" THEN
+        libPath$ = UrlNormalizePath$("/" + libR$)
     ELSE
-        p& = UrlInstrRev%(basePath$, "/")
-        path$ = UrlNormalizePath$(LEFT$(basePath$, p&) + r$)
+        libP& = UrlInstrRev%(libBasePath$, "/")
+        libPath$ = UrlNormalizePath$(LEFT$(libBasePath$, libP&) + libR$)
     END IF
-    Url_Resolve$ = b.protocol + authority$ + path$ + query$ + frag$
+    Url_Resolve$ = libB.protocol + libAuthority$ + libPath$ + libQuery$ + libFrag$
 END FUNCTION
 
 ' The file path of a file:/// URL (other text is returned as it is).
-FUNCTION Url_ToPath$ (urlFileUrl AS STRING)
-    DIM t$
-    t$ = urlFileUrl
-    IF LEFT$(LCASE$(t$), 8) = "file:///" THEN
-        t$ = MID$(t$, 9)
+FUNCTION Url_ToPath$ (libUrlFileUrl AS STRING)
+    DIM libT$
+    libT$ = libUrlFileUrl
+    IF LEFT$(LCASE$(libT$), 8) = "file:///" THEN
+        libT$ = MID$(libT$, 9)
         ' file:///C:/x -> C:/x, file:///usr/x -> /usr/x
-        IF NOT (LEN(t$) >= 2 AND MID$(t$, 2, 1) = ":") THEN t$ = "/" + t$
-        Url_ToPath$ = Url_Decode$(t$)
+        IF NOT (LEN(libT$) >= 2 AND MID$(libT$, 2, 1) = ":") THEN libT$ = "/" + libT$
+        Url_ToPath$ = Url_Decode$(libT$)
     ELSE
-        Url_ToPath$ = urlFileUrl
+        Url_ToPath$ = libUrlFileUrl
     END IF
 END FUNCTION
 
 ' The file:/// URL of a file path.
-FUNCTION Url_FromPath$ (urlFilePath AS STRING)
-    DIM t$, i&, c%, r$
-    t$ = urlFilePath
-    FOR i& = 1 TO LEN(t$)
-        IF ASC(t$, i&) = 92 THEN MID$(t$, i&, 1) = "/"
+FUNCTION Url_FromPath$ (libUrlFilePath AS STRING)
+    DIM libT$, libI&, libC%, libR$
+    libT$ = libUrlFilePath
+    FOR libI& = 1 TO LEN(libT$)
+        IF ASC(libT$, libI&) = 92 THEN MID$(libT$, libI&, 1) = "/"
     NEXT
-    IF LEFT$(t$, 1) = "/" THEN t$ = MID$(t$, 2)
-    FOR i& = 1 TO LEN(t$)
-        c% = ASC(t$, i&)
-        SELECT CASE c%
-            CASE 32, 35, 37, 63: r$ = r$ + "%" + RIGHT$("0" + HEX$(c%), 2)
-            CASE ELSE: r$ = r$ + CHR$(c%)
+    IF LEFT$(libT$, 1) = "/" THEN libT$ = MID$(libT$, 2)
+    FOR libI& = 1 TO LEN(libT$)
+        libC% = ASC(libT$, libI&)
+        SELECT CASE libC%
+            CASE 32, 35, 37, 63: libR$ = libR$ + "%" + RIGHT$("0" + HEX$(libC%), 2)
+            CASE ELSE: libR$ = libR$ + CHR$(libC%)
         END SELECT
     NEXT
-    Url_FromPath$ = "file:///" + r$
+    Url_FromPath$ = "file:///" + libR$
 END FUNCTION
 
-FUNCTION UrlInstrRev% (urlInstrText AS STRING, urlInstrNeedle AS STRING)
-    DIM i&
-    IF LEN(urlInstrNeedle) = 0 THEN EXIT FUNCTION
-    FOR i& = LEN(urlInstrText) - LEN(urlInstrNeedle) + 1 TO 1 STEP -1
-        IF MID$(urlInstrText, i&, LEN(urlInstrNeedle)) = urlInstrNeedle THEN
-            UrlInstrRev% = i&
+FUNCTION UrlInstrRev% (libUrlInstrText AS STRING, libUrlInstrNeedle AS STRING)
+    DIM libI&
+    IF LEN(libUrlInstrNeedle) = 0 THEN EXIT FUNCTION
+    FOR libI& = LEN(libUrlInstrText) - LEN(libUrlInstrNeedle) + 1 TO 1 STEP -1
+        IF MID$(libUrlInstrText, libI&, LEN(libUrlInstrNeedle)) = libUrlInstrNeedle THEN
+            UrlInstrRev% = libI&
             EXIT FUNCTION
         END IF
     NEXT
@@ -404,9 +404,9 @@ END FUNCTION
 
 
 ' RFC 3986 section 5.2.4 (remove_dot_segments).
-FUNCTION UrlNormalizePath$ (urlNormalizeValue AS STRING)
-    DIM inp$, out$, p&
-    inp$ = urlNormalizeValue
+FUNCTION UrlNormalizePath$ (libUrlNormalizeValue AS STRING)
+    DIM inp$, out$, libP&
+    inp$ = libUrlNormalizeValue
     DO WHILE LEN(inp$) > 0
         IF LEFT$(inp$, 3) = "../" THEN
             inp$ = MID$(inp$, 4)
@@ -418,30 +418,30 @@ FUNCTION UrlNormalizePath$ (urlNormalizeValue AS STRING)
             inp$ = "/"
         ELSEIF LEFT$(inp$, 4) = "/../" OR inp$ = "/.." THEN
             IF inp$ = "/.." THEN inp$ = "/" ELSE inp$ = MID$(inp$, 4)
-            p& = UrlInstrRev%(out$, "/")
-            IF p& > 0 THEN out$ = LEFT$(out$, p& - 1) ELSE out$ = ""
+            libP& = UrlInstrRev%(out$, "/")
+            IF libP& > 0 THEN out$ = LEFT$(out$, libP& - 1) ELSE out$ = ""
         ELSEIF inp$ = "." OR inp$ = ".." THEN
             inp$ = ""
         ELSE
-            p& = INSTR(2, inp$, "/")
-            IF p& = 0 THEN p& = LEN(inp$) + 1
-            out$ = out$ + LEFT$(inp$, p& - 1)
-            inp$ = MID$(inp$, p&)
+            libP& = INSTR(2, inp$, "/")
+            IF libP& = 0 THEN libP& = LEN(inp$) + 1
+            out$ = out$ + LEFT$(inp$, libP& - 1)
+            inp$ = MID$(inp$, libP&)
         END IF
     LOOP
     UrlNormalizePath$ = out$
 END FUNCTION
 
 ' Lines of text joined with replaceLineReplacement.
-FUNCTION UrlLines$ (replaceLineText AS STRING, replaceLineReplacement AS STRING)
-    DIM r$, i&, c$
-    FOR i& = 1 TO LEN(replaceLineText)
-        c$ = MID$(replaceLineText, i&, 1)
-        IF c$ = CHR$(10) THEN
-            r$ = r$ + replaceLineReplacement
-        ELSEIF c$ <> CHR$(13) THEN
-            r$ = r$ + c$
+FUNCTION UrlLines$ (libReplaceLineText AS STRING, libReplaceLineReplacement AS STRING)
+    DIM libR$, libI&, libC$
+    FOR libI& = 1 TO LEN(libReplaceLineText)
+        libC$ = MID$(libReplaceLineText, libI&, 1)
+        IF libC$ = CHR$(10) THEN
+            libR$ = libR$ + libReplaceLineReplacement
+        ELSEIF libC$ <> CHR$(13) THEN
+            libR$ = libR$ + libC$
         END IF
     NEXT
-    UrlLines$ = r$
+    UrlLines$ = libR$
 END FUNCTION

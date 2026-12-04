@@ -69,30 +69,30 @@ SUB Json_FreeAll ()
 END SUB
 
 FUNCTION JsonAllocValue% ()
-    DIM n%, c&
+    DIM libN%, libC&
     IF JsonFreeValue% > 0 THEN
-        n% = JsonFreeValue%
-        JsonFreeValue% = JsonNextSibling%(n%)
+        libN% = JsonFreeValue%
+        JsonFreeValue% = JsonNextSibling%(libN%)
     ELSE
         IF JsonValuePoolSize% >= JSON_POOL_MAX THEN EXIT FUNCTION
-        n% = JsonValuePoolSize% + 1
-        IF n% > JsonPoolCapacity% THEN
-            c& = JsonPoolCapacity% * 2&
-            IF c& < 64 THEN c& = 64
-            IF c& > JSON_POOL_MAX THEN c& = JSON_POOL_MAX
-            REDIM _PRESERVE JsonValueType%(1 TO c&)
-            REDIM _PRESERVE JsonBoolValue%(1 TO c&)
-            REDIM _PRESERVE JsonNumValue#(1 TO c&)
-            REDIM _PRESERVE JsonStrValue$(1 TO c&)
-            REDIM _PRESERVE JsonKey$(1 TO c&)
-            REDIM _PRESERVE JsonParent%(1 TO c&)
-            REDIM _PRESERVE JsonFirstChild%(1 TO c&)
-            REDIM _PRESERVE JsonLastChild%(1 TO c&)
-            REDIM _PRESERVE JsonNextSibling%(1 TO c&)
-            REDIM _PRESERVE JsonChildCount%(1 TO c&)
-            JsonPoolCapacity% = c&
+        libN% = JsonValuePoolSize% + 1
+        IF libN% > JsonPoolCapacity% THEN
+            libC& = JsonPoolCapacity% * 2&
+            IF libC& < 64 THEN libC& = 64
+            IF libC& > JSON_POOL_MAX THEN libC& = JSON_POOL_MAX
+            REDIM _PRESERVE JsonValueType%(1 TO libC&)
+            REDIM _PRESERVE JsonBoolValue%(1 TO libC&)
+            REDIM _PRESERVE JsonNumValue#(1 TO libC&)
+            REDIM _PRESERVE JsonStrValue$(1 TO libC&)
+            REDIM _PRESERVE JsonKey$(1 TO libC&)
+            REDIM _PRESERVE JsonParent%(1 TO libC&)
+            REDIM _PRESERVE JsonFirstChild%(1 TO libC&)
+            REDIM _PRESERVE JsonLastChild%(1 TO libC&)
+            REDIM _PRESERVE JsonNextSibling%(1 TO libC&)
+            REDIM _PRESERVE JsonChildCount%(1 TO libC&)
+            JsonPoolCapacity% = libC&
         END IF
-        JsonValuePoolSize% = n%
+        JsonValuePoolSize% = libN%
     END IF
     IF JsonParsing THEN
         JsonParseLogged& = JsonParseLogged& + 1
@@ -100,69 +100,69 @@ FUNCTION JsonAllocValue% ()
             JsonParseLogCap& = JsonParseLogCap& * 2 + 64
             REDIM _PRESERVE JsonParseLog%(1 TO JsonParseLogCap&)
         END IF
-        JsonParseLog%(JsonParseLogged&) = n%
+        JsonParseLog%(JsonParseLogged&) = libN%
     END IF
-    JsonValueType%(n%) = JSON_TYPE_NULL
-    JsonBoolValue%(n%) = 0
-    JsonNumValue#(n%) = 0
-    JsonStrValue$(n%) = ""
-    JsonKey$(n%) = ""
-    JsonParent%(n%) = 0
-    JsonFirstChild%(n%) = 0
-    JsonLastChild%(n%) = 0
-    JsonNextSibling%(n%) = 0
-    JsonChildCount%(n%) = 0
-    JsonAllocValue% = n%
+    JsonValueType%(libN%) = JSON_TYPE_NULL
+    JsonBoolValue%(libN%) = 0
+    JsonNumValue#(libN%) = 0
+    JsonStrValue$(libN%) = ""
+    JsonKey$(libN%) = ""
+    JsonParent%(libN%) = 0
+    JsonFirstChild%(libN%) = 0
+    JsonLastChild%(libN%) = 0
+    JsonNextSibling%(libN%) = 0
+    JsonChildCount%(libN%) = 0
+    JsonAllocValue% = libN%
 END FUNCTION
 
-FUNCTION JsonValid% (valueIndex AS INTEGER)
-    IF valueIndex >= 1 AND valueIndex <= JsonValuePoolSize% THEN JsonValid% = (JsonValueType%(valueIndex) <> JSON_TYPE_FREE)
+FUNCTION JsonValid% (libValueIndex AS INTEGER)
+    IF libValueIndex >= 1 AND libValueIndex <= JsonValuePoolSize% THEN JsonValid% = (JsonValueType%(libValueIndex) <> JSON_TYPE_FREE)
 END FUNCTION
 
 ' Gives back a value and all values in it (a document: free its root); it is first removed from the array
 ' or object that holds it. Its handle (and those of its children) are then
 ' invalid and are used again for new values.
-SUB Json_Free (valueIndex AS INTEGER)
-    DIM p%, c%, prev%
-    IF NOT JsonValid%(valueIndex) THEN EXIT SUB
-    p% = JsonParent%(valueIndex)
-    IF JsonValid%(p%) THEN
-        c% = JsonFirstChild%(p%)
-        DO WHILE c% > 0
-            IF c% = valueIndex THEN
-                IF prev% > 0 THEN JsonNextSibling%(prev%) = JsonNextSibling%(c%) ELSE JsonFirstChild%(p%) = JsonNextSibling%(c%)
-                IF JsonLastChild%(p%) = c% THEN JsonLastChild%(p%) = prev%
-                JsonChildCount%(p%) = JsonChildCount%(p%) - 1
+SUB Json_Free (libValueIndex AS INTEGER)
+    DIM libP%, libC%, libPrev%
+    IF NOT JsonValid%(libValueIndex) THEN EXIT SUB
+    libP% = JsonParent%(libValueIndex)
+    IF JsonValid%(libP%) THEN
+        libC% = JsonFirstChild%(libP%)
+        DO WHILE libC% > 0
+            IF libC% = libValueIndex THEN
+                IF libPrev% > 0 THEN JsonNextSibling%(libPrev%) = JsonNextSibling%(libC%) ELSE JsonFirstChild%(libP%) = JsonNextSibling%(libC%)
+                IF JsonLastChild%(libP%) = libC% THEN JsonLastChild%(libP%) = libPrev%
+                JsonChildCount%(libP%) = JsonChildCount%(libP%) - 1
                 EXIT DO
             END IF
-            prev% = c%
-            c% = JsonNextSibling%(c%)
+            libPrev% = libC%
+            libC% = JsonNextSibling%(libC%)
         LOOP
     END IF
-    JsonFreeTree valueIndex
+    JsonFreeTree libValueIndex
 END SUB
 
-SUB JsonFreeTree (valueIndex AS INTEGER)
-    DIM c%, nx%
-    c% = JsonFirstChild%(valueIndex)
-    DO WHILE c% > 0
-        nx% = JsonNextSibling%(c%)
-        JsonFreeTree c%
-        c% = nx%
+SUB JsonFreeTree (libValueIndex AS INTEGER)
+    DIM libC%, libNx%
+    libC% = JsonFirstChild%(libValueIndex)
+    DO WHILE libC% > 0
+        libNx% = JsonNextSibling%(libC%)
+        JsonFreeTree libC%
+        libC% = libNx%
     LOOP
-    JsonFreeOne valueIndex
+    JsonFreeOne libValueIndex
 END SUB
 
-SUB JsonFreeOne (valueIndex AS INTEGER)
-    JsonValueType%(valueIndex) = JSON_TYPE_FREE
-    JsonStrValue$(valueIndex) = ""
-    JsonKey$(valueIndex) = ""
-    JsonParent%(valueIndex) = 0
-    JsonFirstChild%(valueIndex) = 0
-    JsonLastChild%(valueIndex) = 0
-    JsonChildCount%(valueIndex) = 0
-    JsonNextSibling%(valueIndex) = JsonFreeValue%
-    JsonFreeValue% = valueIndex
+SUB JsonFreeOne (libValueIndex AS INTEGER)
+    JsonValueType%(libValueIndex) = JSON_TYPE_FREE
+    JsonStrValue$(libValueIndex) = ""
+    JsonKey$(libValueIndex) = ""
+    JsonParent%(libValueIndex) = 0
+    JsonFirstChild%(libValueIndex) = 0
+    JsonLastChild%(libValueIndex) = 0
+    JsonChildCount%(libValueIndex) = 0
+    JsonNextSibling%(libValueIndex) = JsonFreeValue%
+    JsonFreeValue% = libValueIndex
 END SUB
 
 '------------------------------------------------------------------ creation
@@ -171,227 +171,227 @@ FUNCTION JsonCreateNull% ()
     JsonCreateNull% = JsonAllocValue%
 END FUNCTION
 
-FUNCTION JsonCreateBoolean% (value AS _BYTE)
-    DIM v%
-    v% = JsonAllocValue%
-    IF v% > 0 THEN
-        JsonValueType%(v%) = JSON_TYPE_BOOLEAN
-        IF value THEN JsonBoolValue%(v%) = -1
+FUNCTION JsonCreateBoolean% (libValue AS _BYTE)
+    DIM libV%
+    libV% = JsonAllocValue%
+    IF libV% > 0 THEN
+        JsonValueType%(libV%) = JSON_TYPE_BOOLEAN
+        IF libValue THEN JsonBoolValue%(libV%) = -1
     END IF
-    JsonCreateBoolean% = v%
+    JsonCreateBoolean% = libV%
 END FUNCTION
 
-FUNCTION JsonCreateNumber% (value AS DOUBLE)
-    DIM v%
-    v% = JsonAllocValue%
-    IF v% > 0 THEN
-        JsonValueType%(v%) = JSON_TYPE_NUMBER
-        JsonNumValue#(v%) = value
+FUNCTION JsonCreateNumber% (libValue AS DOUBLE)
+    DIM libV%
+    libV% = JsonAllocValue%
+    IF libV% > 0 THEN
+        JsonValueType%(libV%) = JSON_TYPE_NUMBER
+        JsonNumValue#(libV%) = libValue
     END IF
-    JsonCreateNumber% = v%
+    JsonCreateNumber% = libV%
 END FUNCTION
 
-FUNCTION JsonCreateString% (value AS STRING)
-    DIM v%
-    v% = JsonAllocValue%
-    IF v% > 0 THEN
-        JsonValueType%(v%) = JSON_TYPE_STRING
-        JsonStrValue$(v%) = value
+FUNCTION JsonCreateString% (libValue AS STRING)
+    DIM libV%
+    libV% = JsonAllocValue%
+    IF libV% > 0 THEN
+        JsonValueType%(libV%) = JSON_TYPE_STRING
+        JsonStrValue$(libV%) = libValue
     END IF
-    JsonCreateString% = v%
+    JsonCreateString% = libV%
 END FUNCTION
 
 FUNCTION JsonCreateArray% ()
-    DIM v%
-    v% = JsonAllocValue%
-    IF v% > 0 THEN JsonValueType%(v%) = JSON_TYPE_ARRAY
-    JsonCreateArray% = v%
+    DIM libV%
+    libV% = JsonAllocValue%
+    IF libV% > 0 THEN JsonValueType%(libV%) = JSON_TYPE_ARRAY
+    JsonCreateArray% = libV%
 END FUNCTION
 
 FUNCTION JsonCreateObject% ()
-    DIM v%
-    v% = JsonAllocValue%
-    IF v% > 0 THEN JsonValueType%(v%) = JSON_TYPE_OBJECT
-    JsonCreateObject% = v%
+    DIM libV%
+    libV% = JsonAllocValue%
+    IF libV% > 0 THEN JsonValueType%(libV%) = JSON_TYPE_OBJECT
+    JsonCreateObject% = libV%
 END FUNCTION
 
 ' Deep copy of a value (used when a value that already has a parent is added).
-FUNCTION JsonClone% (valueIndex AS INTEGER)
-    DIM v%, c%, k%
-    IF NOT JsonValid%(valueIndex) THEN EXIT FUNCTION
-    v% = JsonAllocValue%
-    IF v% = 0 THEN EXIT FUNCTION
-    JsonValueType%(v%) = JsonValueType%(valueIndex)
-    JsonBoolValue%(v%) = JsonBoolValue%(valueIndex)
-    JsonNumValue#(v%) = JsonNumValue#(valueIndex)
-    JsonStrValue$(v%) = JsonStrValue$(valueIndex)
-    c% = JsonFirstChild%(valueIndex)
-    DO WHILE c% > 0
-        k% = JsonClone%(c%)
-        IF k% = 0 THEN EXIT DO
-        JsonKey$(k%) = JsonKey$(c%)
-        JsonLinkChild v%, k%
-        c% = JsonNextSibling%(c%)
+FUNCTION JsonClone% (libValueIndex AS INTEGER)
+    DIM libV%, libC%, libK%
+    IF NOT JsonValid%(libValueIndex) THEN EXIT FUNCTION
+    libV% = JsonAllocValue%
+    IF libV% = 0 THEN EXIT FUNCTION
+    JsonValueType%(libV%) = JsonValueType%(libValueIndex)
+    JsonBoolValue%(libV%) = JsonBoolValue%(libValueIndex)
+    JsonNumValue#(libV%) = JsonNumValue#(libValueIndex)
+    JsonStrValue$(libV%) = JsonStrValue$(libValueIndex)
+    libC% = JsonFirstChild%(libValueIndex)
+    DO WHILE libC% > 0
+        libK% = JsonClone%(libC%)
+        IF libK% = 0 THEN EXIT DO
+        JsonKey$(libK%) = JsonKey$(libC%)
+        JsonLinkChild libV%, libK%
+        libC% = JsonNextSibling%(libC%)
     LOOP
-    JsonClone% = v%
+    JsonClone% = libV%
 END FUNCTION
 
-SUB JsonLinkChild (parentIndex AS INTEGER, childIndex AS INTEGER)
-    JsonParent%(childIndex) = parentIndex
-    JsonNextSibling%(childIndex) = 0
-    IF JsonLastChild%(parentIndex) > 0 THEN
-        JsonNextSibling%(JsonLastChild%(parentIndex)) = childIndex
+SUB JsonLinkChild (libParentIndex AS INTEGER, libChildIndex AS INTEGER)
+    JsonParent%(libChildIndex) = libParentIndex
+    JsonNextSibling%(libChildIndex) = 0
+    IF JsonLastChild%(libParentIndex) > 0 THEN
+        JsonNextSibling%(JsonLastChild%(libParentIndex)) = libChildIndex
     ELSE
-        JsonFirstChild%(parentIndex) = childIndex
+        JsonFirstChild%(libParentIndex) = libChildIndex
     END IF
-    JsonLastChild%(parentIndex) = childIndex
-    JsonChildCount%(parentIndex) = JsonChildCount%(parentIndex) + 1
+    JsonLastChild%(libParentIndex) = libChildIndex
+    JsonChildCount%(libParentIndex) = JsonChildCount%(libParentIndex) + 1
 END SUB
 
 ' A child that is free to link: the value itself, or a copy when it already
 ' has a parent (or is the container itself / one of its ancestors).
-FUNCTION JsonAdoptable% (containerIndex AS INTEGER, valueIndex AS INTEGER)
-    DIM a%
-    IF NOT JsonValid%(valueIndex) THEN
+FUNCTION JsonAdoptable% (libContainerIndex AS INTEGER, libValueIndex AS INTEGER)
+    DIM libA%
+    IF NOT JsonValid%(libValueIndex) THEN
         JsonAdoptable% = JsonCreateNull%
         EXIT FUNCTION
     END IF
-    a% = containerIndex
-    DO WHILE a% > 0
-        IF a% = valueIndex THEN
-            JsonAdoptable% = JsonClone%(valueIndex)
+    libA% = libContainerIndex
+    DO WHILE libA% > 0
+        IF libA% = libValueIndex THEN
+            JsonAdoptable% = JsonClone%(libValueIndex)
             EXIT FUNCTION
         END IF
-        a% = JsonParent%(a%)
+        libA% = JsonParent%(libA%)
     LOOP
-    IF JsonParent%(valueIndex) <> 0 THEN
-        JsonAdoptable% = JsonClone%(valueIndex)
+    IF JsonParent%(libValueIndex) <> 0 THEN
+        JsonAdoptable% = JsonClone%(libValueIndex)
     ELSE
-        JsonAdoptable% = valueIndex
+        JsonAdoptable% = libValueIndex
     END IF
 END FUNCTION
 
-SUB JsonArrayPush (arrayIndex AS INTEGER, valueIndex AS INTEGER)
-    DIM c%
-    IF NOT JsonValid%(arrayIndex) THEN EXIT SUB
-    IF JsonValueType%(arrayIndex) <> JSON_TYPE_ARRAY THEN EXIT SUB
-    c% = JsonAdoptable%(arrayIndex, valueIndex)
-    IF c% = 0 THEN EXIT SUB
-    JsonKey$(c%) = ""
-    JsonLinkChild arrayIndex, c%
+SUB JsonArrayPush (libArrayIndex AS INTEGER, libValueIndex AS INTEGER)
+    DIM libC%
+    IF NOT JsonValid%(libArrayIndex) THEN EXIT SUB
+    IF JsonValueType%(libArrayIndex) <> JSON_TYPE_ARRAY THEN EXIT SUB
+    libC% = JsonAdoptable%(libArrayIndex, libValueIndex)
+    IF libC% = 0 THEN EXIT SUB
+    JsonKey$(libC%) = ""
+    JsonLinkChild libArrayIndex, libC%
 END SUB
 
-SUB JsonObjectSet (objectIndex AS INTEGER, memberName AS STRING, valueIndex AS INTEGER)
-    DIM c%, p%, old%
-    IF NOT JsonValid%(objectIndex) THEN EXIT SUB
-    IF JsonValueType%(objectIndex) <> JSON_TYPE_OBJECT THEN EXIT SUB
-    c% = JsonAdoptable%(objectIndex, valueIndex)
-    IF c% = 0 THEN EXIT SUB
-    JsonKey$(c%) = memberName
+SUB JsonObjectSet (libObjectIndex AS INTEGER, libMemberName AS STRING, libValueIndex AS INTEGER)
+    DIM libC%, libP%, libOld%
+    IF NOT JsonValid%(libObjectIndex) THEN EXIT SUB
+    IF JsonValueType%(libObjectIndex) <> JSON_TYPE_OBJECT THEN EXIT SUB
+    libC% = JsonAdoptable%(libObjectIndex, libValueIndex)
+    IF libC% = 0 THEN EXIT SUB
+    JsonKey$(libC%) = libMemberName
     ' replace an existing member in place
-    p% = 0
-    old% = JsonFirstChild%(objectIndex)
-    DO WHILE old% > 0
-        IF JsonKey$(old%) = memberName THEN
-            JsonParent%(c%) = objectIndex
-            JsonNextSibling%(c%) = JsonNextSibling%(old%)
-            IF p% > 0 THEN JsonNextSibling%(p%) = c% ELSE JsonFirstChild%(objectIndex) = c%
-            IF JsonLastChild%(objectIndex) = old% THEN JsonLastChild%(objectIndex) = c%
-            JsonParent%(old%) = 0
-            JsonNextSibling%(old%) = 0
+    libP% = 0
+    libOld% = JsonFirstChild%(libObjectIndex)
+    DO WHILE libOld% > 0
+        IF JsonKey$(libOld%) = libMemberName THEN
+            JsonParent%(libC%) = libObjectIndex
+            JsonNextSibling%(libC%) = JsonNextSibling%(libOld%)
+            IF libP% > 0 THEN JsonNextSibling%(libP%) = libC% ELSE JsonFirstChild%(libObjectIndex) = libC%
+            IF JsonLastChild%(libObjectIndex) = libOld% THEN JsonLastChild%(libObjectIndex) = libC%
+            JsonParent%(libOld%) = 0
+            JsonNextSibling%(libOld%) = 0
             EXIT SUB
         END IF
-        p% = old%
-        old% = JsonNextSibling%(old%)
+        libP% = libOld%
+        libOld% = JsonNextSibling%(libOld%)
     LOOP
-    JsonLinkChild objectIndex, c%
+    JsonLinkChild libObjectIndex, libC%
 END SUB
 
-SUB JsonObjectRemove (objectIndex AS INTEGER, memberName AS STRING)
-    DIM p%, c%
-    IF NOT JsonValid%(objectIndex) THEN EXIT SUB
-    IF JsonValueType%(objectIndex) <> JSON_TYPE_OBJECT THEN EXIT SUB
-    c% = JsonFirstChild%(objectIndex)
-    DO WHILE c% > 0
-        IF JsonKey$(c%) = memberName THEN
-            IF p% > 0 THEN JsonNextSibling%(p%) = JsonNextSibling%(c%) ELSE JsonFirstChild%(objectIndex) = JsonNextSibling%(c%)
-            IF JsonLastChild%(objectIndex) = c% THEN JsonLastChild%(objectIndex) = p%
-            JsonChildCount%(objectIndex) = JsonChildCount%(objectIndex) - 1
-            JsonParent%(c%) = 0
-            JsonNextSibling%(c%) = 0
+SUB JsonObjectRemove (libObjectIndex AS INTEGER, libMemberName AS STRING)
+    DIM libP%, libC%
+    IF NOT JsonValid%(libObjectIndex) THEN EXIT SUB
+    IF JsonValueType%(libObjectIndex) <> JSON_TYPE_OBJECT THEN EXIT SUB
+    libC% = JsonFirstChild%(libObjectIndex)
+    DO WHILE libC% > 0
+        IF JsonKey$(libC%) = libMemberName THEN
+            IF libP% > 0 THEN JsonNextSibling%(libP%) = JsonNextSibling%(libC%) ELSE JsonFirstChild%(libObjectIndex) = JsonNextSibling%(libC%)
+            IF JsonLastChild%(libObjectIndex) = libC% THEN JsonLastChild%(libObjectIndex) = libP%
+            JsonChildCount%(libObjectIndex) = JsonChildCount%(libObjectIndex) - 1
+            JsonParent%(libC%) = 0
+            JsonNextSibling%(libC%) = 0
             EXIT SUB
         END IF
-        p% = c%
-        c% = JsonNextSibling%(c%)
+        libP% = libC%
+        libC% = JsonNextSibling%(libC%)
     LOOP
 END SUB
 
 '------------------------------------------------------------------- queries
 
-FUNCTION JsonGetType% (valueIndex AS INTEGER)
-    IF JsonValid%(valueIndex) THEN JsonGetType% = JsonValueType%(valueIndex) ELSE JsonGetType% = JSON_TYPE_NULL
+FUNCTION JsonGetType% (libValueIndex AS INTEGER)
+    IF JsonValid%(libValueIndex) THEN JsonGetType% = JsonValueType%(libValueIndex) ELSE JsonGetType% = JSON_TYPE_NULL
 END FUNCTION
 
-FUNCTION JsonGetBoolean% (valueIndex AS INTEGER)
-    IF JsonValid%(valueIndex) THEN JsonGetBoolean% = JsonBoolValue%(valueIndex)
+FUNCTION JsonGetBoolean% (libValueIndex AS INTEGER)
+    IF JsonValid%(libValueIndex) THEN JsonGetBoolean% = JsonBoolValue%(libValueIndex)
 END FUNCTION
 
-FUNCTION JsonGetNumber# (valueIndex AS INTEGER)
-    IF JsonValid%(valueIndex) THEN JsonGetNumber# = JsonNumValue#(valueIndex)
+FUNCTION JsonGetNumber# (libValueIndex AS INTEGER)
+    IF JsonValid%(libValueIndex) THEN JsonGetNumber# = JsonNumValue#(libValueIndex)
 END FUNCTION
 
-FUNCTION JsonGetString$ (valueIndex AS INTEGER)
-    IF JsonValid%(valueIndex) THEN
-        IF JsonValueType%(valueIndex) = JSON_TYPE_STRING THEN JsonGetString$ = JsonStrValue$(valueIndex)
+FUNCTION JsonGetString$ (libValueIndex AS INTEGER)
+    IF JsonValid%(libValueIndex) THEN
+        IF JsonValueType%(libValueIndex) = JSON_TYPE_STRING THEN JsonGetString$ = JsonStrValue$(libValueIndex)
     END IF
 END FUNCTION
 
-FUNCTION JsonArrayLength% (arrayIndex AS INTEGER)
-    IF JsonValid%(arrayIndex) THEN
-        IF JsonValueType%(arrayIndex) = JSON_TYPE_ARRAY OR JsonValueType%(arrayIndex) = JSON_TYPE_OBJECT THEN JsonArrayLength% = JsonChildCount%(arrayIndex)
+FUNCTION JsonArrayLength% (libArrayIndex AS INTEGER)
+    IF JsonValid%(libArrayIndex) THEN
+        IF JsonValueType%(libArrayIndex) = JSON_TYPE_ARRAY OR JsonValueType%(libArrayIndex) = JSON_TYPE_OBJECT THEN JsonArrayLength% = JsonChildCount%(libArrayIndex)
     END IF
 END FUNCTION
 
-FUNCTION JsonObjectCount% (objectIndex AS INTEGER)
-    JsonObjectCount% = JsonArrayLength%(objectIndex)
+FUNCTION JsonObjectCount% (libObjectIndex AS INTEGER)
+    JsonObjectCount% = JsonArrayLength%(libObjectIndex)
 END FUNCTION
 
 ' 0-based element of an array (or member of an object, in order); 0 if none.
-FUNCTION JsonArrayGet% (arrayIndex AS INTEGER, index AS INTEGER)
-    DIM c%, i%
-    IF NOT JsonValid%(arrayIndex) OR index < 0 THEN EXIT FUNCTION
-    c% = JsonFirstChild%(arrayIndex)
-    DO WHILE c% > 0 AND i% < index
-        c% = JsonNextSibling%(c%)
-        i% = i% + 1
+FUNCTION JsonArrayGet% (libArrayIndex AS INTEGER, libIndex AS INTEGER)
+    DIM libC%, libI%
+    IF NOT JsonValid%(libArrayIndex) OR libIndex < 0 THEN EXIT FUNCTION
+    libC% = JsonFirstChild%(libArrayIndex)
+    DO WHILE libC% > 0 AND libI% < libIndex
+        libC% = JsonNextSibling%(libC%)
+        libI% = libI% + 1
     LOOP
-    JsonArrayGet% = c%
+    JsonArrayGet% = libC%
 END FUNCTION
 
-FUNCTION JsonObjectGet% (objectIndex AS INTEGER, memberName AS STRING)
-    DIM c%
-    IF NOT JsonValid%(objectIndex) THEN EXIT FUNCTION
-    IF JsonValueType%(objectIndex) <> JSON_TYPE_OBJECT THEN EXIT FUNCTION
-    c% = JsonFirstChild%(objectIndex)
-    DO WHILE c% > 0
-        IF JsonKey$(c%) = memberName THEN
-            JsonObjectGet% = c%
+FUNCTION JsonObjectGet% (libObjectIndex AS INTEGER, libMemberName AS STRING)
+    DIM libC%
+    IF NOT JsonValid%(libObjectIndex) THEN EXIT FUNCTION
+    IF JsonValueType%(libObjectIndex) <> JSON_TYPE_OBJECT THEN EXIT FUNCTION
+    libC% = JsonFirstChild%(libObjectIndex)
+    DO WHILE libC% > 0
+        IF JsonKey$(libC%) = libMemberName THEN
+            JsonObjectGet% = libC%
             EXIT FUNCTION
         END IF
-        c% = JsonNextSibling%(c%)
+        libC% = JsonNextSibling%(libC%)
     LOOP
 END FUNCTION
 
-FUNCTION JsonObjectHas% (objectIndex AS INTEGER, memberName AS STRING)
-    JsonObjectHas% = (JsonObjectGet%(objectIndex, memberName) > 0)
+FUNCTION JsonObjectHas% (libObjectIndex AS INTEGER, libMemberName AS STRING)
+    JsonObjectHas% = (JsonObjectGet%(libObjectIndex, libMemberName) > 0)
 END FUNCTION
 
 ' Name of the 0-based member of an object.
-FUNCTION JsonObjectKey$ (objectIndex AS INTEGER, index AS INTEGER)
-    DIM c%
-    IF JsonGetType%(objectIndex) <> JSON_TYPE_OBJECT THEN EXIT FUNCTION
-    c% = JsonArrayGet%(objectIndex, index)
-    IF c% > 0 THEN JsonObjectKey$ = JsonKey$(c%)
+FUNCTION JsonObjectKey$ (libObjectIndex AS INTEGER, libIndex AS INTEGER)
+    DIM libC%
+    IF JsonGetType%(libObjectIndex) <> JSON_TYPE_OBJECT THEN EXIT FUNCTION
+    libC% = JsonArrayGet%(libObjectIndex, libIndex)
+    IF libC% > 0 THEN JsonObjectKey$ = JsonKey$(libC%)
 END FUNCTION
 
 ' Byte position (1-based) where the last Json_Parse failed.
@@ -402,126 +402,126 @@ END FUNCTION
 '---------------------------------------------------------------- serializer
 
 ' JSON text of a value; indent > 0 puts members on lines indented that much.
-FUNCTION Json_Stringify$ (valueIndex AS INTEGER, OPTIONAL indent AS INTEGER = 0)
-    JsonPrettyPrint = (indent > 0)
-    JsonIndentSize% = indent
-    Json_Stringify$ = JsonStringifyValue$(valueIndex, 0)
+FUNCTION Json_Stringify$ (libValueIndex AS INTEGER, OPTIONAL libIndent AS INTEGER = 0)
+    JsonPrettyPrint = (libIndent > 0)
+    JsonIndentSize% = libIndent
+    Json_Stringify$ = JsonStringifyValue$(libValueIndex, 0)
     JsonPrettyPrint = 0
 END FUNCTION
 
 ' JSON text for a DOUBLE: STR$ digits with a leading 0 and an E exponent.
-FUNCTION JsonNumberText$ (value AS DOUBLE)
-    DIM s$, p%
-    IF value <> value THEN
+FUNCTION JsonNumberText$ (libValue AS DOUBLE)
+    DIM libS$, libP%
+    IF libValue <> libValue THEN
         JsonNumberText$ = "null" ' NaN has no JSON form
         EXIT FUNCTION
     END IF
-    s$ = LTRIM$(STR$(value))
-    p% = INSTR(s$, "D")
-    IF p% > 0 THEN MID$(s$, p%, 1) = "E"
-    IF LEFT$(s$, 1) = "." THEN s$ = "0" + s$
-    IF LEFT$(s$, 2) = "-." THEN s$ = "-0" + MID$(s$, 2)
-    p% = INSTR(s$, ".E")
-    IF p% > 0 THEN s$ = LEFT$(s$, p%) + "0" + MID$(s$, p% + 1)
-    IF RIGHT$(s$, 1) = "." THEN s$ = s$ + "0"
-    JsonNumberText$ = s$
+    libS$ = LTRIM$(STR$(libValue))
+    libP% = INSTR(libS$, "D")
+    IF libP% > 0 THEN MID$(libS$, libP%, 1) = "E"
+    IF LEFT$(libS$, 1) = "." THEN libS$ = "0" + libS$
+    IF LEFT$(libS$, 2) = "-." THEN libS$ = "-0" + MID$(libS$, 2)
+    libP% = INSTR(libS$, ".E")
+    IF libP% > 0 THEN libS$ = LEFT$(libS$, libP%) + "0" + MID$(libS$, libP% + 1)
+    IF RIGHT$(libS$, 1) = "." THEN libS$ = libS$ + "0"
+    JsonNumberText$ = libS$
 END FUNCTION
 
-FUNCTION JsonStringifyValue$ (valueIndex AS INTEGER, indent AS INTEGER)
-    DIM r$, c%, nl$, pad$, inner$
-    IF NOT JsonValid%(valueIndex) THEN
+FUNCTION JsonStringifyValue$ (libValueIndex AS INTEGER, libIndent AS INTEGER)
+    DIM libR$, libC%, libNl$, libPad$, libInner$
+    IF NOT JsonValid%(libValueIndex) THEN
         JsonStringifyValue$ = "null"
         EXIT FUNCTION
     END IF
 
-    SELECT CASE JsonValueType%(valueIndex)
+    SELECT CASE JsonValueType%(libValueIndex)
         CASE JSON_TYPE_BOOLEAN
-            IF JsonBoolValue%(valueIndex) THEN r$ = "true" ELSE r$ = "false"
+            IF JsonBoolValue%(libValueIndex) THEN libR$ = "true" ELSE libR$ = "false"
         CASE JSON_TYPE_NUMBER
-            IF LEN(JsonStrValue$(valueIndex)) THEN r$ = JsonStrValue$(valueIndex) ELSE r$ = JsonNumberText$(JsonNumValue#(valueIndex))
+            IF LEN(JsonStrValue$(libValueIndex)) THEN libR$ = JsonStrValue$(libValueIndex) ELSE libR$ = JsonNumberText$(JsonNumValue#(libValueIndex))
         CASE JSON_TYPE_STRING
-            r$ = CHR$(34) + JsonEscapeString$(JsonStrValue$(valueIndex)) + CHR$(34)
+            libR$ = CHR$(34) + JsonEscapeString$(JsonStrValue$(libValueIndex)) + CHR$(34)
         CASE JSON_TYPE_ARRAY, JSON_TYPE_OBJECT
-            nl$ = JsonNewLine$
-            pad$ = ""
-            inner$ = ""
+            libNl$ = JsonNewLine$
+            libPad$ = ""
+            libInner$ = ""
             IF JsonPrettyPrint THEN
-                pad$ = JsonIndent$(indent + 1)
-                inner$ = JsonIndent$(indent)
+                libPad$ = JsonIndent$(libIndent + 1)
+                libInner$ = JsonIndent$(libIndent)
             END IF
-            IF JsonValueType%(valueIndex) = JSON_TYPE_ARRAY THEN r$ = "[" ELSE r$ = "{"
-            c% = JsonFirstChild%(valueIndex)
-            IF c% > 0 THEN r$ = r$ + nl$
-            DO WHILE c% > 0
-                r$ = r$ + pad$
-                IF JsonValueType%(valueIndex) = JSON_TYPE_OBJECT THEN
-                    r$ = r$ + CHR$(34) + JsonEscapeString$(JsonKey$(c%)) + CHR$(34) + ":"
-                    IF JsonPrettyPrint THEN r$ = r$ + " "
+            IF JsonValueType%(libValueIndex) = JSON_TYPE_ARRAY THEN libR$ = "[" ELSE libR$ = "{"
+            libC% = JsonFirstChild%(libValueIndex)
+            IF libC% > 0 THEN libR$ = libR$ + libNl$
+            DO WHILE libC% > 0
+                libR$ = libR$ + libPad$
+                IF JsonValueType%(libValueIndex) = JSON_TYPE_OBJECT THEN
+                    libR$ = libR$ + CHR$(34) + JsonEscapeString$(JsonKey$(libC%)) + CHR$(34) + ":"
+                    IF JsonPrettyPrint THEN libR$ = libR$ + " "
                 END IF
-                r$ = r$ + JsonStringifyValue$(c%, indent + 1)
-                c% = JsonNextSibling%(c%)
-                IF c% > 0 THEN r$ = r$ + ","
-                r$ = r$ + nl$
+                libR$ = libR$ + JsonStringifyValue$(libC%, libIndent + 1)
+                libC% = JsonNextSibling%(libC%)
+                IF libC% > 0 THEN libR$ = libR$ + ","
+                libR$ = libR$ + libNl$
             LOOP
-            IF JsonFirstChild%(valueIndex) > 0 THEN r$ = r$ + inner$
-            IF JsonValueType%(valueIndex) = JSON_TYPE_ARRAY THEN r$ = r$ + "]" ELSE r$ = r$ + "}"
+            IF JsonFirstChild%(libValueIndex) > 0 THEN libR$ = libR$ + libInner$
+            IF JsonValueType%(libValueIndex) = JSON_TYPE_ARRAY THEN libR$ = libR$ + "]" ELSE libR$ = libR$ + "}"
         CASE ELSE
-            r$ = "null"
+            libR$ = "null"
     END SELECT
-    JsonStringifyValue$ = r$
+    JsonStringifyValue$ = libR$
 END FUNCTION
 
-FUNCTION JsonEscapeString$ (s AS STRING)
-    DIM i&, c%, r$
-    FOR i& = 1 TO LEN(s)
-        c% = ASC(s, i&)
-        SELECT CASE c%
-            CASE 34: r$ = r$ + "\" + CHR$(34)
-            CASE 92: r$ = r$ + "\\"
-            CASE 8: r$ = r$ + "\b"
-            CASE 9: r$ = r$ + "\t"
-            CASE 10: r$ = r$ + "\n"
-            CASE 12: r$ = r$ + "\f"
-            CASE 13: r$ = r$ + "\r"
-            CASE IS < 32: r$ = r$ + "\u00" + RIGHT$("0" + LCASE$(HEX$(c%)), 2)
-            CASE ELSE: r$ = r$ + CHR$(c%)
+FUNCTION JsonEscapeString$ (libS AS STRING)
+    DIM libI&, libC%, libR$
+    FOR libI& = 1 TO LEN(libS)
+        libC% = ASC(libS, libI&)
+        SELECT CASE libC%
+            CASE 34: libR$ = libR$ + "\" + CHR$(34)
+            CASE 92: libR$ = libR$ + "\\"
+            CASE 8: libR$ = libR$ + "\b"
+            CASE 9: libR$ = libR$ + "\t"
+            CASE 10: libR$ = libR$ + "\n"
+            CASE 12: libR$ = libR$ + "\f"
+            CASE 13: libR$ = libR$ + "\r"
+            CASE IS < 32: libR$ = libR$ + "\u00" + RIGHT$("0" + LCASE$(HEX$(libC%)), 2)
+            CASE ELSE: libR$ = libR$ + CHR$(libC%)
         END SELECT
     NEXT
-    JsonEscapeString$ = r$
+    JsonEscapeString$ = libR$
 END FUNCTION
 
 FUNCTION JsonNewLine$ ()
     IF JsonPrettyPrint THEN JsonNewLine$ = CHR$(10) ELSE JsonNewLine$ = ""
 END FUNCTION
 
-FUNCTION JsonIndent$ (level AS INTEGER)
+FUNCTION JsonIndent$ (libLevel AS INTEGER)
     IF JsonIndentSize% <= 0 THEN JsonIndentSize% = 2
-    JsonIndent$ = SPACE$(level * JsonIndentSize%)
+    JsonIndent$ = SPACE$(libLevel * JsonIndentSize%)
 END FUNCTION
 
 '-------------------------------------------------------------------- parser
 
 ' Parses a complete JSON text. Returns the root value, or 0 on error
 ' (LastError / Json_ErrorPos describe it).
-FUNCTION Json_Parse% (jsonString AS STRING)
-    DIM v%, i&
+FUNCTION Json_Parse% (libJsonString AS STRING)
+    DIM libV%, libI&
     JsonParsing = -1
     JsonParseLogged& = 0
-    v% = JsonParseText%(jsonString)
+    libV% = JsonParseText%(libJsonString)
     JsonParsing = 0
-    IF v% = 0 THEN
-        FOR i& = JsonParseLogged& TO 1 STEP -1
-            IF JsonValueType%(JsonParseLog%(i&)) <> JSON_TYPE_FREE THEN JsonFreeOne JsonParseLog%(i&)
+    IF libV% = 0 THEN
+        FOR libI& = JsonParseLogged& TO 1 STEP -1
+            IF JsonValueType%(JsonParseLog%(libI&)) <> JSON_TYPE_FREE THEN JsonFreeOne JsonParseLog%(libI&)
         NEXT
     END IF
     JsonParseLogged& = 0
     Core_SetError JsonErrMsg$
-    Json_Parse% = v%
+    Json_Parse% = libV%
 END FUNCTION
 
-FUNCTION JsonParseText% (jsonString AS STRING)
-    DIM v%
-    JsonSrc$ = jsonString
+FUNCTION JsonParseText% (libJsonString AS STRING)
+    DIM libV%
+    JsonSrc$ = libJsonString
     JsonPos& = 1
     JsonErrMsg$ = ""
     JsonErrPos& = 0
@@ -531,28 +531,28 @@ FUNCTION JsonParseText% (jsonString AS STRING)
         JsonFail "unexpected end of input, expected a value"
         EXIT FUNCTION
     END IF
-    v% = JsonParseAny%
+    libV% = JsonParseAny%
     IF LEN(JsonErrMsg$) THEN EXIT FUNCTION
     JsonSkipWs
     IF JsonPos& <= LEN(JsonSrc$) THEN
         JsonFail "unexpected text after the value"
         EXIT FUNCTION
     END IF
-    JsonParseText% = v%
+    JsonParseText% = libV%
 END FUNCTION
 
-SUB JsonFail (message AS STRING)
+SUB JsonFail (libMessage AS STRING)
     IF LEN(JsonErrMsg$) = 0 THEN
-        JsonErrMsg$ = message
+        JsonErrMsg$ = libMessage
         JsonErrPos& = JsonPos&
     END IF
 END SUB
 
 SUB JsonSkipWs
-    DIM c%
+    DIM libC%
     DO WHILE JsonPos& <= LEN(JsonSrc$)
-        c% = ASC(JsonSrc$, JsonPos&)
-        IF c% <> 32 AND c% <> 9 AND c% <> 10 AND c% <> 13 THEN EXIT SUB
+        libC% = ASC(JsonSrc$, JsonPos&)
+        IF libC% <> 32 AND libC% <> 9 AND libC% <> 10 AND libC% <> 13 THEN EXIT SUB
         JsonPos& = JsonPos& + 1
     LOOP
 END SUB
@@ -562,10 +562,10 @@ FUNCTION JsonPeek% ()
 END FUNCTION
 
 FUNCTION JsonParseAny% ()
-    DIM c%, v%
+    DIM libC%, libV%
     JsonSkipWs
-    c% = JsonPeek%
-    SELECT CASE c%
+    libC% = JsonPeek%
+    SELECT CASE libC%
         CASE -1
             JsonFail "unexpected end of input, expected a value"
         CASE 123 ' {
@@ -573,12 +573,12 @@ FUNCTION JsonParseAny% ()
         CASE 91 ' [
             JsonParseAny% = JsonParseArrayAt%
         CASE 34 ' "
-            DIM s$
-            s$ = JsonParseStringText$
+            DIM libS$
+            libS$ = JsonParseStringText$
             IF LEN(JsonErrMsg$) = 0 THEN
-                v% = JsonCreateString%(s$)
-                IF v% = 0 THEN JsonFail "out of JSON value space"
-                JsonParseAny% = v%
+                libV% = JsonCreateString%(libS$)
+                IF libV% = 0 THEN JsonFail "out of JSON value space"
+                JsonParseAny% = libV%
             END IF
         CASE 116 ' t
             JsonParseAny% = JsonParseLiteral%("true", JSON_TYPE_BOOLEAN, -1)
@@ -589,35 +589,35 @@ FUNCTION JsonParseAny% ()
         CASE 45, 48 TO 57
             JsonParseAny% = JsonParseNumberAt%
         CASE ELSE
-            JsonFail "unexpected character '" + CHR$(c%) + "'"
+            JsonFail "unexpected character '" + CHR$(libC%) + "'"
     END SELECT
 END FUNCTION
 
-FUNCTION JsonParseLiteral% (word AS STRING, kind AS INTEGER, flag AS INTEGER)
-    DIM v%
-    IF MID$(JsonSrc$, JsonPos&, LEN(word)) <> word THEN
-        JsonFail "invalid literal, expected " + word
+FUNCTION JsonParseLiteral% (libWord AS STRING, libKind AS INTEGER, libFlag AS INTEGER)
+    DIM libV%
+    IF MID$(JsonSrc$, JsonPos&, LEN(libWord)) <> libWord THEN
+        JsonFail "invalid literal, expected " + libWord
         EXIT FUNCTION
     END IF
-    JsonPos& = JsonPos& + LEN(word)
-    v% = JsonAllocValue%
-    IF v% = 0 THEN
+    JsonPos& = JsonPos& + LEN(libWord)
+    libV% = JsonAllocValue%
+    IF libV% = 0 THEN
         JsonFail "out of JSON value space"
         EXIT FUNCTION
     END IF
-    JsonValueType%(v%) = kind
-    JsonBoolValue%(v%) = flag
-    JsonParseLiteral% = v%
+    JsonValueType%(libV%) = libKind
+    JsonBoolValue%(libV%) = libFlag
+    JsonParseLiteral% = libV%
 END FUNCTION
 
-FUNCTION JsonIsDigit% (c AS INTEGER)
-    JsonIsDigit% = (c >= 48 AND c <= 57)
+FUNCTION JsonIsDigit% (libC AS INTEGER)
+    JsonIsDigit% = (libC >= 48 AND libC <= 57)
 END FUNCTION
 
 ' number = [ minus ] int [ frac ] [ exp ]   (RFC 8259 section 6)
 FUNCTION JsonParseNumberAt% ()
-    DIM start&, v%, t$
-    start& = JsonPos&
+    DIM libStart&, libV%, libT$
+    libStart& = JsonPos&
     IF JsonPeek% = 45 THEN JsonPos& = JsonPos& + 1
     IF JsonPeek% = 48 THEN
         JsonPos& = JsonPos& + 1
@@ -648,160 +648,160 @@ FUNCTION JsonParseNumberAt% ()
         END IF
         DO WHILE JsonIsDigit%(JsonPeek%): JsonPos& = JsonPos& + 1: LOOP
     END IF
-    t$ = MID$(JsonSrc$, start&, JsonPos& - start&)
-    v% = JsonAllocValue%
-    IF v% = 0 THEN
+    libT$ = MID$(JsonSrc$, libStart&, JsonPos& - libStart&)
+    libV% = JsonAllocValue%
+    IF libV% = 0 THEN
         JsonFail "out of JSON value space"
         EXIT FUNCTION
     END IF
-    JsonValueType%(v%) = JSON_TYPE_NUMBER
-    JsonNumValue#(v%) = JsonNumberValue#(t$)
-    JsonStrValue$(v%) = t$
-    JsonParseNumberAt% = v%
+    JsonValueType%(libV%) = JSON_TYPE_NUMBER
+    JsonNumValue#(libV%) = JsonNumberValue#(libT$)
+    JsonStrValue$(libV%) = libT$
+    JsonParseNumberAt% = libV%
 END FUNCTION
 
 ' ' Value of a JSON number lexeme. Magnitudes beyond DOUBLE become the largest
 ' DOUBLE (with sign) and tiny ones 0, so VAL never sees an out-of-range text.
-FUNCTION JsonNumberValue# (t AS STRING)
-    DIM p&, e&, m$, i&, c%, intDigits&, seenPoint%, lead&, pos10&, neg%, leadInt%, r#
-    p& = INSTR(t, "e")
-    IF p& = 0 THEN p& = INSTR(t, "E")
-    m$ = t
-    IF p& THEN
-        m$ = LEFT$(t, p& - 1)
-        IF LEN(t) - p& > 9 THEN
-            IF MID$(t, p& + 1, 1) = "-" THEN e& = -999999999 ELSE e& = 999999999
+FUNCTION JsonNumberValue# (libT AS STRING)
+    DIM libP&, libE&, libM$, libI&, libC%, libIntDigits&, libSeenPoint%, libLead&, libPos10&, libNeg%, libLeadInt%, libR#
+    libP& = INSTR(libT, "e")
+    IF libP& = 0 THEN libP& = INSTR(libT, "E")
+    libM$ = libT
+    IF libP& THEN
+        libM$ = LEFT$(libT, libP& - 1)
+        IF LEN(libT) - libP& > 9 THEN
+            IF MID$(libT, libP& + 1, 1) = "-" THEN libE& = -999999999 ELSE libE& = 999999999
         ELSE
-            e& = VAL(MID$(t, p& + 1))
+            libE& = VAL(MID$(libT, libP& + 1))
         END IF
     END IF
-    neg% = (LEFT$(m$, 1) = "-")
+    libNeg% = (LEFT$(libM$, 1) = "-")
     ' pos10& = decimal exponent of the first significant digit (d.ddd x 10^pos10&)
-    lead& = 0
-    FOR i& = 1 TO LEN(m$)
-        c% = ASC(m$, i&)
-        IF c% = 46 THEN
-            seenPoint% = -1
-        ELSEIF c% >= 48 AND c% <= 57 THEN
-            IF NOT seenPoint% THEN intDigits& = intDigits& + 1
-            IF lead& = 0 AND c% > 48 THEN
-                lead& = intDigits&
-                IF seenPoint% THEN lead& = -(i& - INSTR(m$, ".")) ' position after the point
-                IF seenPoint% THEN pos10& = lead& ELSE leadInt% = -1
+    libLead& = 0
+    FOR libI& = 1 TO LEN(libM$)
+        libC% = ASC(libM$, libI&)
+        IF libC% = 46 THEN
+            libSeenPoint% = -1
+        ELSEIF libC% >= 48 AND libC% <= 57 THEN
+            IF NOT libSeenPoint% THEN libIntDigits& = libIntDigits& + 1
+            IF libLead& = 0 AND libC% > 48 THEN
+                libLead& = libIntDigits&
+                IF libSeenPoint% THEN libLead& = -(libI& - INSTR(libM$, ".")) ' position after the point
+                IF libSeenPoint% THEN libPos10& = libLead& ELSE libLeadInt% = -1
             END IF
         END IF
     NEXT
-    IF lead& = 0 THEN EXIT FUNCTION ' the value is zero
-    IF leadInt% THEN pos10& = intDigits& - lead& ' first significant digit before the point
-    IF pos10& + e& > 308 THEN
-        IF neg% THEN JsonNumberValue# = -1.7976931348623157D+308 ELSE JsonNumberValue# = 1.7976931348623157D+308
+    IF libLead& = 0 THEN EXIT FUNCTION ' the value is zero
+    IF libLeadInt% THEN libPos10& = libIntDigits& - libLead& ' first significant digit before the point
+    IF libPos10& + libE& > 308 THEN
+        IF libNeg% THEN JsonNumberValue# = -1.7976931348623157D+308 ELSE JsonNumberValue# = 1.7976931348623157D+308
         EXIT FUNCTION
     END IF
-    IF pos10& + e& < -330 THEN EXIT FUNCTION
-    r# = VAL(t)
-    IF ABS(r#) > 1.7976931348623157D+308 THEN ' a mantissa above 1.797...: VAL overflowed to infinity
-        IF neg% THEN r# = -1.7976931348623157D+308 ELSE r# = 1.7976931348623157D+308
+    IF libPos10& + libE& < -330 THEN EXIT FUNCTION
+    libR# = VAL(libT)
+    IF ABS(libR#) > 1.7976931348623157D+308 THEN ' a mantissa above 1.797...: VAL overflowed to infinity
+        IF libNeg% THEN libR# = -1.7976931348623157D+308 ELSE libR# = 1.7976931348623157D+308
     END IF
-    JsonNumberValue# = r#
+    JsonNumberValue# = libR#
 END FUNCTION
-FUNCTION JsonHexValue& (h AS STRING)
-    DIM i%, c%, v&
-    IF LEN(h) <> 4 THEN
+FUNCTION JsonHexValue& (libH AS STRING)
+    DIM libI%, libC%, libV&
+    IF LEN(libH) <> 4 THEN
         JsonHexValue& = -1
         EXIT FUNCTION
     END IF
-    FOR i% = 1 TO 4
-        c% = ASC(h, i%)
-        SELECT CASE c%
-            CASE 48 TO 57: v& = v& * 16 + c% - 48
-            CASE 65 TO 70: v& = v& * 16 + c% - 55
-            CASE 97 TO 102: v& = v& * 16 + c% - 87
+    FOR libI% = 1 TO 4
+        libC% = ASC(libH, libI%)
+        SELECT CASE libC%
+            CASE 48 TO 57: libV& = libV& * 16 + libC% - 48
+            CASE 65 TO 70: libV& = libV& * 16 + libC% - 55
+            CASE 97 TO 102: libV& = libV& * 16 + libC% - 87
             CASE ELSE
                 JsonHexValue& = -1
                 EXIT FUNCTION
         END SELECT
     NEXT
-    JsonHexValue& = v&
+    JsonHexValue& = libV&
 END FUNCTION
 
-FUNCTION JsonUtf8$ (cp AS LONG)
-    IF cp < &H80 THEN
-        JsonUtf8$ = CHR$(cp)
-    ELSEIF cp < &H800 THEN
-        JsonUtf8$ = CHR$(&HC0 OR (cp \ 64)) + CHR$(&H80 OR (cp AND 63))
-    ELSEIF cp < &H10000 THEN
-        JsonUtf8$ = CHR$(&HE0 OR (cp \ 4096)) + CHR$(&H80 OR ((cp \ 64) AND 63)) + CHR$(&H80 OR (cp AND 63))
+FUNCTION JsonUtf8$ (libCp AS LONG)
+    IF libCp < &H80 THEN
+        JsonUtf8$ = CHR$(libCp)
+    ELSEIF libCp < &H800 THEN
+        JsonUtf8$ = CHR$(&HC0 OR (libCp \ 64)) + CHR$(&H80 OR (libCp AND 63))
+    ELSEIF libCp < &H10000 THEN
+        JsonUtf8$ = CHR$(&HE0 OR (libCp \ 4096)) + CHR$(&H80 OR ((libCp \ 64) AND 63)) + CHR$(&H80 OR (libCp AND 63))
     ELSE
-        JsonUtf8$ = CHR$(&HF0 OR (cp \ 262144)) + CHR$(&H80 OR ((cp \ 4096) AND 63)) + CHR$(&H80 OR ((cp \ 64) AND 63)) + CHR$(&H80 OR (cp AND 63))
+        JsonUtf8$ = CHR$(&HF0 OR (libCp \ 262144)) + CHR$(&H80 OR ((libCp \ 4096) AND 63)) + CHR$(&H80 OR ((libCp \ 64) AND 63)) + CHR$(&H80 OR (libCp AND 63))
     END IF
 END FUNCTION
 
 ' Reads a string token at JsonPos& (which is on the opening quote).
 FUNCTION JsonParseStringText$ ()
-    DIM r$, c%, runStart&, cp&, lo&
+    DIM libR$, libC%, libRunStart&, libCp&, libLo&
     JsonPos& = JsonPos& + 1
-    runStart& = JsonPos&
+    libRunStart& = JsonPos&
     DO
         IF JsonPos& > LEN(JsonSrc$) THEN
             JsonFail "unterminated string"
             EXIT FUNCTION
         END IF
-        c% = ASC(JsonSrc$, JsonPos&)
-        IF c% = 34 THEN
-            r$ = r$ + MID$(JsonSrc$, runStart&, JsonPos& - runStart&)
+        libC% = ASC(JsonSrc$, JsonPos&)
+        IF libC% = 34 THEN
+            libR$ = libR$ + MID$(JsonSrc$, libRunStart&, JsonPos& - libRunStart&)
             JsonPos& = JsonPos& + 1
-            JsonParseStringText$ = r$
+            JsonParseStringText$ = libR$
             EXIT FUNCTION
-        ELSEIF c% < 32 THEN
+        ELSEIF libC% < 32 THEN
             JsonFail "control character in string"
             EXIT FUNCTION
-        ELSEIF c% = 92 THEN
-            r$ = r$ + MID$(JsonSrc$, runStart&, JsonPos& - runStart&)
+        ELSEIF libC% = 92 THEN
+            libR$ = libR$ + MID$(JsonSrc$, libRunStart&, JsonPos& - libRunStart&)
             JsonPos& = JsonPos& + 1
             IF JsonPos& > LEN(JsonSrc$) THEN
                 JsonFail "unterminated string"
                 EXIT FUNCTION
             END IF
-            c% = ASC(JsonSrc$, JsonPos&)
-            SELECT CASE c%
-                CASE 34: r$ = r$ + CHR$(34)
-                CASE 92: r$ = r$ + "\"
-                CASE 47: r$ = r$ + "/"
-                CASE 98: r$ = r$ + CHR$(8)
-                CASE 102: r$ = r$ + CHR$(12)
-                CASE 110: r$ = r$ + CHR$(10)
-                CASE 114: r$ = r$ + CHR$(13)
-                CASE 116: r$ = r$ + CHR$(9)
+            libC% = ASC(JsonSrc$, JsonPos&)
+            SELECT CASE libC%
+                CASE 34: libR$ = libR$ + CHR$(34)
+                CASE 92: libR$ = libR$ + "\"
+                CASE 47: libR$ = libR$ + "/"
+                CASE 98: libR$ = libR$ + CHR$(8)
+                CASE 102: libR$ = libR$ + CHR$(12)
+                CASE 110: libR$ = libR$ + CHR$(10)
+                CASE 114: libR$ = libR$ + CHR$(13)
+                CASE 116: libR$ = libR$ + CHR$(9)
                 CASE 117 ' u
-                    cp& = JsonHexValue&(MID$(JsonSrc$, JsonPos& + 1, 4))
-                    IF cp& < 0 THEN
+                    libCp& = JsonHexValue&(MID$(JsonSrc$, JsonPos& + 1, 4))
+                    IF libCp& < 0 THEN
                         JsonFail "invalid \u escape"
                         EXIT FUNCTION
                     END IF
                     JsonPos& = JsonPos& + 4
-                    IF cp& >= &HD800& AND cp& <= &HDBFF& THEN
+                    IF libCp& >= &HD800& AND libCp& <= &HDBFF& THEN
                         IF MID$(JsonSrc$, JsonPos& + 1, 2) <> "\u" THEN
                             JsonFail "unpaired surrogate in \u escape"
                             EXIT FUNCTION
                         END IF
-                        lo& = JsonHexValue&(MID$(JsonSrc$, JsonPos& + 3, 4))
-                        IF lo& < &HDC00& OR lo& > &HDFFF& THEN
+                        libLo& = JsonHexValue&(MID$(JsonSrc$, JsonPos& + 3, 4))
+                        IF libLo& < &HDC00& OR libLo& > &HDFFF& THEN
                             JsonFail "unpaired surrogate in \u escape"
                             EXIT FUNCTION
                         END IF
                         JsonPos& = JsonPos& + 6
-                        cp& = &H10000 + (cp& - &HD800&) * 1024 + (lo& - &HDC00&)
-                    ELSEIF cp& >= &HDC00& AND cp& <= &HDFFF& THEN
+                        libCp& = &H10000 + (libCp& - &HD800&) * 1024 + (libLo& - &HDC00&)
+                    ELSEIF libCp& >= &HDC00& AND libCp& <= &HDFFF& THEN
                         JsonFail "unpaired surrogate in \u escape"
                         EXIT FUNCTION
                     END IF
-                    r$ = r$ + JsonUtf8$(cp&)
+                    libR$ = libR$ + JsonUtf8$(libCp&)
                 CASE ELSE
-                    JsonFail "invalid escape \" + CHR$(c%)
+                    JsonFail "invalid escape \" + CHR$(libC%)
                     EXIT FUNCTION
             END SELECT
             JsonPos& = JsonPos& + 1
-            runStart& = JsonPos&
+            libRunStart& = JsonPos&
         ELSE
             JsonPos& = JsonPos& + 1
         END IF
@@ -809,14 +809,14 @@ FUNCTION JsonParseStringText$ ()
 END FUNCTION
 
 FUNCTION JsonParseArrayAt% ()
-    DIM a%, v%
+    DIM libA%, libV%
     JsonDepth% = JsonDepth% + 1
     IF JsonDepth% > JSON_MAX_DEPTH THEN
         JsonFail "nesting too deep"
         EXIT FUNCTION
     END IF
-    a% = JsonCreateArray%
-    IF a% = 0 THEN
+    libA% = JsonCreateArray%
+    IF libA% = 0 THEN
         JsonFail "out of JSON value space"
         EXIT FUNCTION
     END IF
@@ -825,13 +825,13 @@ FUNCTION JsonParseArrayAt% ()
     IF JsonPeek% = 93 THEN
         JsonPos& = JsonPos& + 1
         JsonDepth% = JsonDepth% - 1
-        JsonParseArrayAt% = a%
+        JsonParseArrayAt% = libA%
         EXIT FUNCTION
     END IF
     DO
-        v% = JsonParseAny%
+        libV% = JsonParseAny%
         IF LEN(JsonErrMsg$) THEN EXIT FUNCTION
-        JsonLinkChild a%, v%
+        JsonLinkChild libA%, libV%
         JsonSkipWs
         SELECT CASE JsonPeek%
             CASE 44
@@ -848,18 +848,18 @@ FUNCTION JsonParseArrayAt% ()
         END SELECT
     LOOP
     JsonDepth% = JsonDepth% - 1
-    JsonParseArrayAt% = a%
+    JsonParseArrayAt% = libA%
 END FUNCTION
 
 FUNCTION JsonParseObjectAt% ()
-    DIM o%, v%, k$, old%
+    DIM libO%, libV%, libK$, libOld%
     JsonDepth% = JsonDepth% + 1
     IF JsonDepth% > JSON_MAX_DEPTH THEN
         JsonFail "nesting too deep"
         EXIT FUNCTION
     END IF
-    o% = JsonCreateObject%
-    IF o% = 0 THEN
+    libO% = JsonCreateObject%
+    IF libO% = 0 THEN
         JsonFail "out of JSON value space"
         EXIT FUNCTION
     END IF
@@ -868,7 +868,7 @@ FUNCTION JsonParseObjectAt% ()
     IF JsonPeek% = 125 THEN
         JsonPos& = JsonPos& + 1
         JsonDepth% = JsonDepth% - 1
-        JsonParseObjectAt% = o%
+        JsonParseObjectAt% = libO%
         EXIT FUNCTION
     END IF
     DO
@@ -877,7 +877,7 @@ FUNCTION JsonParseObjectAt% ()
             IF JsonPeek% = -1 THEN JsonFail "unexpected end of input in object" ELSE JsonFail "expected a string key"
             EXIT FUNCTION
         END IF
-        k$ = JsonParseStringText$
+        libK$ = JsonParseStringText$
         IF LEN(JsonErrMsg$) THEN EXIT FUNCTION
         JsonSkipWs
         IF JsonPeek% <> 58 THEN
@@ -885,13 +885,13 @@ FUNCTION JsonParseObjectAt% ()
             EXIT FUNCTION
         END IF
         JsonPos& = JsonPos& + 1
-        v% = JsonParseAny%
+        libV% = JsonParseAny%
         IF LEN(JsonErrMsg$) THEN EXIT FUNCTION
         ' a duplicate key keeps the last value: the one it replaces is given back
-        old% = JsonObjectGet%(o%, k$)
-        JsonObjectSet o%, k$, v%
-        IF old% > 0 THEN
-            IF JsonParent%(old%) = 0 THEN JsonFreeTree old%
+        libOld% = JsonObjectGet%(libO%, libK$)
+        JsonObjectSet libO%, libK$, libV%
+        IF libOld% > 0 THEN
+            IF JsonParent%(libOld%) = 0 THEN JsonFreeTree libOld%
         END IF
         JsonSkipWs
         SELECT CASE JsonPeek%
@@ -909,7 +909,7 @@ FUNCTION JsonParseObjectAt% ()
         END SELECT
     LOOP
     JsonDepth% = JsonDepth% - 1
-    JsonParseObjectAt% = o%
+    JsonParseObjectAt% = libO%
 END FUNCTION
 
 '-------------------------------------------
@@ -918,46 +918,46 @@ END FUNCTION
 
 ' The value at path inside v ("" = v itself): member names and 0-based
 ' indexes, "user.tags.0" or "items[2].id". 0 when there is none.
-FUNCTION Json_Get% (v AS INTEGER, OPTIONAL path AS STRING = "")
-    DIM cur%, i&, c$, part$, p$
-    cur% = v
-    IF NOT JsonValid%(cur%) THEN EXIT FUNCTION
-    p$ = path + "."
-    FOR i& = 1 TO LEN(p$)
-        c$ = MID$(p$, i&, 1)
-        IF c$ = "." OR c$ = "[" OR c$ = "]" THEN
-            IF LEN(part$) THEN
-                cur% = JsonStep%(cur%, part$)
-                IF cur% = 0 THEN EXIT FUNCTION
-                part$ = ""
+FUNCTION Json_Get% (libV AS INTEGER, OPTIONAL libPath AS STRING = "")
+    DIM libCur%, libI&, libC$, libPart$, libP$
+    libCur% = libV
+    IF NOT JsonValid%(libCur%) THEN EXIT FUNCTION
+    libP$ = libPath + "."
+    FOR libI& = 1 TO LEN(libP$)
+        libC$ = MID$(libP$, libI&, 1)
+        IF libC$ = "." OR libC$ = "[" OR libC$ = "]" THEN
+            IF LEN(libPart$) THEN
+                libCur% = JsonStep%(libCur%, libPart$)
+                IF libCur% = 0 THEN EXIT FUNCTION
+                libPart$ = ""
             END IF
         ELSE
-            part$ = part$ + c$
+            libPart$ = libPart$ + libC$
         END IF
     NEXT
-    Json_Get% = cur%
+    Json_Get% = libCur%
 END FUNCTION
 
 ' The member name of an object, or the index of an array, one step down.
-FUNCTION JsonStep% (v AS INTEGER, part AS STRING)
-    DIM i&
-    SELECT CASE JsonValueType%(v)
+FUNCTION JsonStep% (libV AS INTEGER, libPart AS STRING)
+    DIM libI&
+    SELECT CASE JsonValueType%(libV)
         CASE JSON_TYPE_OBJECT
-            JsonStep% = JsonObjectGet%(v, part)
+            JsonStep% = JsonObjectGet%(libV, libPart)
         CASE JSON_TYPE_ARRAY
-            FOR i& = 1 TO LEN(part)
-                IF INSTR("0123456789", MID$(part, i&, 1)) = 0 THEN EXIT FUNCTION
+            FOR libI& = 1 TO LEN(libPart)
+                IF INSTR("0123456789", MID$(libPart, libI&, 1)) = 0 THEN EXIT FUNCTION
             NEXT
-            IF LEN(part) < 6 THEN JsonStep% = JsonArrayGet%(v, VAL(part))
+            IF LEN(libPart) < 6 THEN JsonStep% = JsonArrayGet%(libV, VAL(libPart))
     END SELECT
 END FUNCTION
 
 ' "object", "array", "string", "number", "boolean" or "null"; "" when missing.
-FUNCTION Json_Type$ (v AS INTEGER, OPTIONAL path AS STRING = "")
-    DIM x%
-    x% = Json_Get%(v, path)
-    IF x% = 0 THEN EXIT FUNCTION
-    SELECT CASE JsonValueType%(x%)
+FUNCTION Json_Type$ (libV AS INTEGER, OPTIONAL libPath AS STRING = "")
+    DIM libX%
+    libX% = Json_Get%(libV, libPath)
+    IF libX% = 0 THEN EXIT FUNCTION
+    SELECT CASE JsonValueType%(libX%)
         CASE JSON_TYPE_OBJECT: Json_Type$ = "object"
         CASE JSON_TYPE_ARRAY: Json_Type$ = "array"
         CASE JSON_TYPE_STRING: Json_Type$ = "string"
@@ -968,47 +968,47 @@ FUNCTION Json_Type$ (v AS INTEGER, OPTIONAL path AS STRING = "")
 END FUNCTION
 
 ' -1 when there is a value at path.
-FUNCTION Json_Has% (v AS INTEGER, path AS STRING)
-    Json_Has% = (Json_Get%(v, path) > 0)
+FUNCTION Json_Has% (libV AS INTEGER, libPath AS STRING)
+    Json_Has% = (Json_Get%(libV, libPath) > 0)
 END FUNCTION
 
 ' A string as its text; a number, true or false as JSON text; null or missing as "".
-FUNCTION Json_Str$ (v AS INTEGER, OPTIONAL path AS STRING = "")
-    DIM x%
-    x% = Json_Get%(v, path)
-    IF x% = 0 THEN EXIT FUNCTION
-    SELECT CASE JsonValueType%(x%)
-        CASE JSON_TYPE_STRING: Json_Str$ = JsonStrValue$(x%)
+FUNCTION Json_Str$ (libV AS INTEGER, OPTIONAL libPath AS STRING = "")
+    DIM libX%
+    libX% = Json_Get%(libV, libPath)
+    IF libX% = 0 THEN EXIT FUNCTION
+    SELECT CASE JsonValueType%(libX%)
+        CASE JSON_TYPE_STRING: Json_Str$ = JsonStrValue$(libX%)
         CASE JSON_TYPE_NULL
-        CASE ELSE: Json_Str$ = JsonStringifyValue$(x%, 0)
+        CASE ELSE: Json_Str$ = JsonStringifyValue$(libX%, 0)
     END SELECT
 END FUNCTION
 
 ' A number (a string through VAL, true = -1); 0 when missing.
-FUNCTION Json_Num# (v AS INTEGER, OPTIONAL path AS STRING = "")
-    DIM x%
-    x% = Json_Get%(v, path)
-    IF x% = 0 THEN EXIT FUNCTION
-    SELECT CASE JsonValueType%(x%)
-        CASE JSON_TYPE_NUMBER: Json_Num# = JsonNumValue#(x%)
-        CASE JSON_TYPE_STRING: Json_Num# = VAL(JsonStrValue$(x%))
-        CASE JSON_TYPE_BOOLEAN: Json_Num# = JsonBoolValue%(x%)
+FUNCTION Json_Num# (libV AS INTEGER, OPTIONAL libPath AS STRING = "")
+    DIM libX%
+    libX% = Json_Get%(libV, libPath)
+    IF libX% = 0 THEN EXIT FUNCTION
+    SELECT CASE JsonValueType%(libX%)
+        CASE JSON_TYPE_NUMBER: Json_Num# = JsonNumValue#(libX%)
+        CASE JSON_TYPE_STRING: Json_Num# = VAL(JsonStrValue$(libX%))
+        CASE JSON_TYPE_BOOLEAN: Json_Num# = JsonBoolValue%(libX%)
     END SELECT
 END FUNCTION
 
 ' -1 for true or a number that is not 0; 0 otherwise.
-FUNCTION Json_Bool% (v AS INTEGER, OPTIONAL path AS STRING = "")
-    Json_Bool% = (Json_Num#(v, path) <> 0)
+FUNCTION Json_Bool% (libV AS INTEGER, OPTIONAL libPath AS STRING = "")
+    Json_Bool% = (Json_Num#(libV, libPath) <> 0)
 END FUNCTION
 
 ' Number of elements of an array or members of an object.
-FUNCTION Json_Count% (v AS INTEGER, OPTIONAL path AS STRING = "")
-    Json_Count% = JsonArrayLength%(Json_Get%(v, path))
+FUNCTION Json_Count% (libV AS INTEGER, OPTIONAL libPath AS STRING = "")
+    Json_Count% = JsonArrayLength%(Json_Get%(libV, libPath))
 END FUNCTION
 
 ' Name of member index (0-based) of an object.
-FUNCTION Json_Key$ (v AS INTEGER, index AS INTEGER, OPTIONAL path AS STRING = "")
-    Json_Key$ = JsonObjectKey$(Json_Get%(v, path), index)
+FUNCTION Json_Key$ (libV AS INTEGER, libIndex AS INTEGER, OPTIONAL libPath AS STRING = "")
+    Json_Key$ = JsonObjectKey$(Json_Get%(libV, libPath), libIndex)
 END FUNCTION
 
 ' A new, empty object.
@@ -1022,51 +1022,51 @@ FUNCTION Json_Array% ()
 END FUNCTION
 
 ' Sets member keyName of object o to value x (an object, an array, ...).
-SUB Json_Set (o AS INTEGER, keyName AS STRING, x AS INTEGER)
-    JsonObjectSet o, keyName, x
+SUB Json_Set (libO AS INTEGER, libKeyName AS STRING, libX AS INTEGER)
+    JsonObjectSet libO, libKeyName, libX
 END SUB
 
 ' Sets member keyName of object o to a string.
-SUB Json_SetStr (o AS INTEGER, keyName AS STRING, text AS STRING)
-    JsonObjectSet o, keyName, JsonCreateString%(text)
+SUB Json_SetStr (libO AS INTEGER, libKeyName AS STRING, libText AS STRING)
+    JsonObjectSet libO, libKeyName, JsonCreateString%(libText)
 END SUB
 
 ' Sets member keyName of object o to a number.
-SUB Json_SetNum (o AS INTEGER, keyName AS STRING, n AS DOUBLE)
-    JsonObjectSet o, keyName, JsonCreateNumber%(n)
+SUB Json_SetNum (libO AS INTEGER, libKeyName AS STRING, libN AS DOUBLE)
+    JsonObjectSet libO, libKeyName, JsonCreateNumber%(libN)
 END SUB
 
 ' Sets member keyName of object o to true (b <> 0) or false.
-SUB Json_SetBool (o AS INTEGER, keyName AS STRING, b AS INTEGER)
-    JsonObjectSet o, keyName, JsonCreateBoolean%(b <> 0)
+SUB Json_SetBool (libO AS INTEGER, libKeyName AS STRING, libB AS INTEGER)
+    JsonObjectSet libO, libKeyName, JsonCreateBoolean%(libB <> 0)
 END SUB
 
 ' Sets member keyName of object o to null.
-SUB Json_SetNull (o AS INTEGER, keyName AS STRING)
-    JsonObjectSet o, keyName, JsonCreateNull%
+SUB Json_SetNull (libO AS INTEGER, libKeyName AS STRING)
+    JsonObjectSet libO, libKeyName, JsonCreateNull%
 END SUB
 
 ' Removes member keyName of object o.
-SUB Json_Remove (o AS INTEGER, keyName AS STRING)
-    JsonObjectRemove o, keyName
+SUB Json_Remove (libO AS INTEGER, libKeyName AS STRING)
+    JsonObjectRemove libO, libKeyName
 END SUB
 
 ' Adds value x at the end of array a.
-SUB Json_Push (a AS INTEGER, x AS INTEGER)
-    JsonArrayPush a, x
+SUB Json_Push (libA AS INTEGER, libX AS INTEGER)
+    JsonArrayPush libA, libX
 END SUB
 
 ' Adds a string at the end of array a.
-SUB Json_PushStr (a AS INTEGER, text AS STRING)
-    JsonArrayPush a, JsonCreateString%(text)
+SUB Json_PushStr (libA AS INTEGER, libText AS STRING)
+    JsonArrayPush libA, JsonCreateString%(libText)
 END SUB
 
 ' Adds a number at the end of array a.
-SUB Json_PushNum (a AS INTEGER, n AS DOUBLE)
-    JsonArrayPush a, JsonCreateNumber%(n)
+SUB Json_PushNum (libA AS INTEGER, libN AS DOUBLE)
+    JsonArrayPush libA, JsonCreateNumber%(libN)
 END SUB
 
 ' Adds true (b <> 0) or false at the end of array a.
-SUB Json_PushBool (a AS INTEGER, b AS INTEGER)
-    JsonArrayPush a, JsonCreateBoolean%(b <> 0)
+SUB Json_PushBool (libA AS INTEGER, libB AS INTEGER)
+    JsonArrayPush libA, JsonCreateBoolean%(libB <> 0)
 END SUB

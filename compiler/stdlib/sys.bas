@@ -30,15 +30,15 @@ FUNCTION Sys_Is64Bit& ()
 END FUNCTION
 
 ' Value of environment variable varName, or fallback when it is not set.
-FUNCTION Sys_Env$ (varName AS STRING, OPTIONAL fallback AS STRING = "")
-    DIM v AS STRING
-    v = ENVIRON$(varName)
-    IF LEN(v) THEN Sys_Env$ = v ELSE Sys_Env$ = fallback
+FUNCTION Sys_Env$ (libVarName AS STRING, OPTIONAL libFallback AS STRING = "")
+    DIM libV AS STRING
+    libV = ENVIRON$(libVarName)
+    IF LEN(libV) THEN Sys_Env$ = libV ELSE Sys_Env$ = libFallback
 END FUNCTION
 
 ' -1 when environment variable varName is set.
-FUNCTION Sys_HasEnv& (varName AS STRING)
-    Sys_HasEnv& = (LEN(ENVIRON$(varName)) > 0)
+FUNCTION Sys_HasEnv& (libVarName AS STRING)
+    Sys_HasEnv& = (LEN(ENVIRON$(libVarName)) > 0)
 END FUNCTION
 
 ' The user's home folder.
@@ -52,6 +52,6 @@ FUNCTION Sys_ArgCount& ()
 END FUNCTION
 
 ' Argument number index (0 = the program), or fallback when there is none.
-FUNCTION Sys_Arg$ (index AS LONG, OPTIONAL fallback AS STRING = "")
-    IF index < 0 OR index > _COMMANDCOUNT THEN Sys_Arg$ = fallback ELSE Sys_Arg$ = COMMAND$(index)
+FUNCTION Sys_Arg$ (libIndex AS LONG, OPTIONAL libFallback AS STRING = "")
+    IF libIndex < 0 OR libIndex > _COMMANDCOUNT THEN Sys_Arg$ = libFallback ELSE Sys_Arg$ = COMMAND$(libIndex)
 END FUNCTION

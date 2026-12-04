@@ -35,8 +35,8 @@ DECLARE LIBRARY
     FUNCTION qb_ext_dt_part&& (BYVAL ms AS DOUBLE, BYVAL part AS LONG, BYVAL isLocal AS LONG)
 END DECLARE
 
-FUNCTION Date_Flag& (isLocal AS LONG)
-    IF isLocal THEN Date_Flag& = 1
+FUNCTION Date_Flag& (libIsLocal AS LONG)
+    IF libIsLocal THEN Date_Flag& = 1
 END FUNCTION
 
 ' Now, in milliseconds since 1970 (UTC).
@@ -45,98 +45,98 @@ FUNCTION Date_Now# ()
 END FUNCTION
 
 ' -1 unless t is the "invalid" value parsing returns.
-FUNCTION Date_IsValid& (t AS DOUBLE)
-    Date_IsValid& = (t = t) ' NaN is the only value not equal to itself
+FUNCTION Date_IsValid& (libT AS DOUBLE)
+    Date_IsValid& = (libT = libT) ' NaN is the only value not equal to itself
 END FUNCTION
 
 ' ISO 8601 text of t.
-FUNCTION Date_Iso$ (t AS DOUBLE, OPTIONAL isLocal AS LONG = 0)
-    Date_Iso$ = Ext_Text$(qb_ext_dt_iso&&(t, Date_Flag&(isLocal)))
+FUNCTION Date_Iso$ (libT AS DOUBLE, OPTIONAL libIsLocal AS LONG = 0)
+    Date_Iso$ = Ext_Text$(qb_ext_dt_iso&&(libT, Date_Flag&(libIsLocal)))
 END FUNCTION
 
 ' t written with strftime codes (default "%Y-%m-%d %H:%M:%S").
-FUNCTION Date_Format$ (t AS DOUBLE, OPTIONAL pattern AS STRING = "%Y-%m-%d %H:%M:%S", OPTIONAL isLocal AS LONG = 0)
-    Date_Format$ = Ext_Text$(qb_ext_dt_format&&(t, _OFFSET(pattern), LEN(pattern), Date_Flag&(isLocal)))
+FUNCTION Date_Format$ (libT AS DOUBLE, OPTIONAL libPattern AS STRING = "%Y-%m-%d %H:%M:%S", OPTIONAL libIsLocal AS LONG = 0)
+    Date_Format$ = Ext_Text$(qb_ext_dt_format&&(libT, _OFFSET(libPattern), LEN(libPattern), Date_Flag&(libIsLocal)))
 END FUNCTION
 
 ' The time in text: ISO 8601 when pattern is "", else strftime codes.
 ' Without an offset in the text it is UTC (local time when isLocal).
-FUNCTION Date_Parse# (text AS STRING, OPTIONAL pattern AS STRING = "", OPTIONAL isLocal AS LONG = 0)
-    Date_Parse# = qb_ext_dt_parse#(_OFFSET(text), LEN(text), _OFFSET(pattern), LEN(pattern), Date_Flag&(isLocal))
+FUNCTION Date_Parse# (libText AS STRING, OPTIONAL libPattern AS STRING = "", OPTIONAL libIsLocal AS LONG = 0)
+    Date_Parse# = qb_ext_dt_parse#(_OFFSET(libText), LEN(libText), _OFFSET(libPattern), LEN(libPattern), Date_Flag&(libIsLocal))
     Ext_Sync
 END FUNCTION
 
 ' The time of a date (month 1-12) and clock time.
-FUNCTION Date_Make# (y AS LONG, mo AS LONG, d AS LONG, OPTIONAL h AS LONG = 0, OPTIONAL mi AS LONG = 0, OPTIONAL s AS LONG = 0, OPTIONAL ms AS LONG = 0, OPTIONAL isLocal AS LONG = 0)
-    Date_Make# = qb_ext_dt_make#(y, mo, d, h, mi, s, ms, Date_Flag&(isLocal))
+FUNCTION Date_Make# (libY AS LONG, libMo AS LONG, libD AS LONG, OPTIONAL libH AS LONG = 0, OPTIONAL libMi AS LONG = 0, OPTIONAL libS AS LONG = 0, OPTIONAL libMs AS LONG = 0, OPTIONAL libIsLocal AS LONG = 0)
+    Date_Make# = qb_ext_dt_make#(libY, libMo, libD, libH, libMi, libS, libMs, Date_Flag&(libIsLocal))
     Ext_Sync
 END FUNCTION
 
-FUNCTION Date_Part& (t AS DOUBLE, part AS LONG, isLocal AS LONG)
-    Date_Part& = qb_ext_dt_part&&(t, part, Date_Flag&(isLocal))
+FUNCTION Date_Part& (libT AS DOUBLE, libPart AS LONG, libIsLocal AS LONG)
+    Date_Part& = qb_ext_dt_part&&(libT, libPart, Date_Flag&(libIsLocal))
 END FUNCTION
 
 ' Year of t.
-FUNCTION Date_Year& (t AS DOUBLE, OPTIONAL isLocal AS LONG = 0)
-    Date_Year& = Date_Part&(t, 1, isLocal)
+FUNCTION Date_Year& (libT AS DOUBLE, OPTIONAL libIsLocal AS LONG = 0)
+    Date_Year& = Date_Part&(libT, 1, libIsLocal)
 END FUNCTION
 
 ' Month of t, 1-12.
-FUNCTION Date_Month& (t AS DOUBLE, OPTIONAL isLocal AS LONG = 0)
-    Date_Month& = Date_Part&(t, 2, isLocal)
+FUNCTION Date_Month& (libT AS DOUBLE, OPTIONAL libIsLocal AS LONG = 0)
+    Date_Month& = Date_Part&(libT, 2, libIsLocal)
 END FUNCTION
 
 ' Day of the month of t.
-FUNCTION Date_Day& (t AS DOUBLE, OPTIONAL isLocal AS LONG = 0)
-    Date_Day& = Date_Part&(t, 3, isLocal)
+FUNCTION Date_Day& (libT AS DOUBLE, OPTIONAL libIsLocal AS LONG = 0)
+    Date_Day& = Date_Part&(libT, 3, libIsLocal)
 END FUNCTION
 
 ' Hour of t, 0-23.
-FUNCTION Date_Hour& (t AS DOUBLE, OPTIONAL isLocal AS LONG = 0)
-    Date_Hour& = Date_Part&(t, 4, isLocal)
+FUNCTION Date_Hour& (libT AS DOUBLE, OPTIONAL libIsLocal AS LONG = 0)
+    Date_Hour& = Date_Part&(libT, 4, libIsLocal)
 END FUNCTION
 
 ' Minute of t.
-FUNCTION Date_Minute& (t AS DOUBLE, OPTIONAL isLocal AS LONG = 0)
-    Date_Minute& = Date_Part&(t, 5, isLocal)
+FUNCTION Date_Minute& (libT AS DOUBLE, OPTIONAL libIsLocal AS LONG = 0)
+    Date_Minute& = Date_Part&(libT, 5, libIsLocal)
 END FUNCTION
 
 ' Second of t.
-FUNCTION Date_Second& (t AS DOUBLE, OPTIONAL isLocal AS LONG = 0)
-    Date_Second& = Date_Part&(t, 6, isLocal)
+FUNCTION Date_Second& (libT AS DOUBLE, OPTIONAL libIsLocal AS LONG = 0)
+    Date_Second& = Date_Part&(libT, 6, libIsLocal)
 END FUNCTION
 
 ' Millisecond of t.
-FUNCTION Date_Millisecond& (t AS DOUBLE, OPTIONAL isLocal AS LONG = 0)
-    Date_Millisecond& = Date_Part&(t, 7, isLocal)
+FUNCTION Date_Millisecond& (libT AS DOUBLE, OPTIONAL libIsLocal AS LONG = 0)
+    Date_Millisecond& = Date_Part&(libT, 7, libIsLocal)
 END FUNCTION
 
 ' Day of the week of t (0 = Sunday).
-FUNCTION Date_Weekday& (t AS DOUBLE, OPTIONAL isLocal AS LONG = 0)
-    Date_Weekday& = Date_Part&(t, 8, isLocal)
+FUNCTION Date_Weekday& (libT AS DOUBLE, OPTIONAL libIsLocal AS LONG = 0)
+    Date_Weekday& = Date_Part&(libT, 8, libIsLocal)
 END FUNCTION
 
 ' Day of the year of t (1-366).
-FUNCTION Date_YearDay& (t AS DOUBLE, OPTIONAL isLocal AS LONG = 0)
-    Date_YearDay& = Date_Part&(t, 9, isLocal)
+FUNCTION Date_YearDay& (libT AS DOUBLE, OPTIONAL libIsLocal AS LONG = 0)
+    Date_YearDay& = Date_Part&(libT, 9, libIsLocal)
 END FUNCTION
 
 ' ISO 8601 week number of t.
-FUNCTION Date_IsoWeek& (t AS DOUBLE, OPTIONAL isLocal AS LONG = 0)
-    Date_IsoWeek& = Date_Part&(t, 10, isLocal)
+FUNCTION Date_IsoWeek& (libT AS DOUBLE, OPTIONAL libIsLocal AS LONG = 0)
+    Date_IsoWeek& = Date_Part&(libT, 10, libIsLocal)
 END FUNCTION
 
 ' Seconds the local time zone is ahead of UTC at t.
-FUNCTION Date_Offset& (t AS DOUBLE)
-    Date_Offset& = qb_ext_dt_offset&(t)
+FUNCTION Date_Offset& (libT AS DOUBLE)
+    Date_Offset& = qb_ext_dt_offset&(libT)
 END FUNCTION
 
 ' t plus days (may be negative or a fraction).
-FUNCTION Date_AddDays# (t AS DOUBLE, days AS DOUBLE)
-    Date_AddDays# = t + days * 86400000#
+FUNCTION Date_AddDays# (libT AS DOUBLE, libDays AS DOUBLE)
+    Date_AddDays# = libT + libDays * 86400000#
 END FUNCTION
 
 ' Days from b to a.
-FUNCTION Date_DiffDays# (a AS DOUBLE, b AS DOUBLE)
-    Date_DiffDays# = (a - b) / 86400000#
+FUNCTION Date_DiffDays# (libA AS DOUBLE, libB AS DOUBLE)
+    Date_DiffDays# = (libA - libB) / 86400000#
 END FUNCTION

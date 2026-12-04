@@ -13,26 +13,26 @@ DIM SHARED QBNEX_InterfaceRegistry(1 TO 256) AS QBNex_InterfaceInfo
 DIM SHARED QBNEX_ClassInterfaceCount(1 TO 256) AS LONG
 DIM SHARED QBNEX_ClassInterfaces(1 TO 256, 1 TO 32) AS LONG
 
-FUNCTION QBNEX_FindInterface& (interfaceName AS STRING)
-    DIM i AS LONG
-    DIM lookupName AS STRING
+FUNCTION QBNEX_FindInterface& (libInterfaceName AS STRING)
+    DIM libI AS LONG
+    DIM libLookupName AS STRING
 
-    lookupName = UCASE$(RTRIM$(interfaceName))
-    FOR i = 1 TO QBNEX_InterfaceCount
-        IF UCASE$(RTRIM$(QBNEX_InterfaceRegistry(i).InterfaceName)) = lookupName THEN
-            QBNEX_FindInterface = i
+    libLookupName = UCASE$(RTRIM$(libInterfaceName))
+    FOR libI = 1 TO QBNEX_InterfaceCount
+        IF UCASE$(RTRIM$(QBNEX_InterfaceRegistry(libI).InterfaceName)) = libLookupName THEN
+            QBNEX_FindInterface = libI
             EXIT FUNCTION
         END IF
     NEXT
     QBNEX_FindInterface = 0
 END FUNCTION
 
-FUNCTION QBNEX_RegisterInterfaceName& (interfaceName AS STRING)
-    DIM interfaceID AS LONG
+FUNCTION QBNEX_RegisterInterfaceName& (libInterfaceName AS STRING)
+    DIM libInterfaceID AS LONG
 
-    interfaceID = QBNEX_FindInterface(interfaceName)
-    IF interfaceID <> 0 THEN
-        QBNEX_RegisterInterfaceName = interfaceID
+    libInterfaceID = QBNEX_FindInterface(libInterfaceName)
+    IF libInterfaceID <> 0 THEN
+        QBNEX_RegisterInterfaceName = libInterfaceID
         EXIT FUNCTION
     END IF
 
@@ -43,62 +43,62 @@ FUNCTION QBNEX_RegisterInterfaceName& (interfaceName AS STRING)
     END IF
     QBNEX_InterfaceCount = QBNEX_InterfaceCount + 1
 
-    QBNEX_InterfaceRegistry(QBNEX_InterfaceCount).InterfaceName = RTRIM$(interfaceName)
+    QBNEX_InterfaceRegistry(QBNEX_InterfaceCount).InterfaceName = RTRIM$(libInterfaceName)
     QBNEX_RegisterInterfaceName = QBNEX_InterfaceCount
 END FUNCTION
 
-FUNCTION QBNEX_EnsureInterfaceName& (interfaceName AS STRING)
-    DIM interfaceID AS LONG
+FUNCTION QBNEX_EnsureInterfaceName& (libInterfaceName AS STRING)
+    DIM libInterfaceID AS LONG
 
-    interfaceID = QBNEX_FindInterface(interfaceName)
-    IF interfaceID = 0 THEN interfaceID = QBNEX_RegisterInterfaceName(interfaceName)
-    QBNEX_EnsureInterfaceName = interfaceID
+    libInterfaceID = QBNEX_FindInterface(libInterfaceName)
+    IF libInterfaceID = 0 THEN libInterfaceID = QBNEX_RegisterInterfaceName(libInterfaceName)
+    QBNEX_EnsureInterfaceName = libInterfaceID
 END FUNCTION
 
-SUB QBNEX_RegisterInterface (classID AS LONG, interfaceName AS STRING)
-    DIM interfaceID AS LONG
-    DIM index AS LONG
-    DIM count AS LONG
+SUB QBNEX_RegisterInterface (libClassID AS LONG, libInterfaceName AS STRING)
+    DIM libInterfaceID AS LONG
+    DIM libIndex AS LONG
+    DIM libCount AS LONG
 
-    IF classID < 1 OR classID > QBNEX_ClassCount THEN EXIT SUB
+    IF libClassID < 1 OR libClassID > QBNEX_ClassCount THEN EXIT SUB
 
-    interfaceID = QBNEX_RegisterInterfaceName(interfaceName)
-    count = QBNEX_ClassInterfaceCount(classID)
+    libInterfaceID = QBNEX_RegisterInterfaceName(libInterfaceName)
+    libCount = QBNEX_ClassInterfaceCount(libClassID)
 
-    FOR index = 1 TO count
-        IF QBNEX_ClassInterfaces(classID, index) = interfaceID THEN EXIT SUB
+    FOR libIndex = 1 TO libCount
+        IF QBNEX_ClassInterfaces(libClassID, libIndex) = libInterfaceID THEN EXIT SUB
     NEXT
 
-    count = count + 1
-    IF count > 32 THEN
+    libCount = libCount + 1
+    IF libCount > 32 THEN
         PRINT "ERROR: Maximum interface limit exceeded"
         EXIT SUB
     END IF
 
-    QBNEX_ClassInterfaces(classID, count) = interfaceID
-    QBNEX_ClassInterfaceCount(classID) = count
+    QBNEX_ClassInterfaces(libClassID, libCount) = libInterfaceID
+    QBNEX_ClassInterfaceCount(libClassID) = libCount
 END SUB
 
-FUNCTION QBNEX_Implements& (classID AS LONG, interfaceName AS STRING)
-    DIM interfaceID AS LONG
-    DIM currentID AS LONG
-    DIM index AS LONG
+FUNCTION QBNEX_Implements& (libClassID AS LONG, libInterfaceName AS STRING)
+    DIM libInterfaceID AS LONG
+    DIM libCurrentID AS LONG
+    DIM libIndex AS LONG
 
-    interfaceID = QBNEX_FindInterface(interfaceName)
-    IF interfaceID = 0 THEN
+    libInterfaceID = QBNEX_FindInterface(libInterfaceName)
+    IF libInterfaceID = 0 THEN
         QBNEX_Implements = 0
         EXIT FUNCTION
     END IF
 
-    currentID = classID
-    DO WHILE currentID > 0 AND currentID <= QBNEX_ClassCount
-        FOR index = 1 TO QBNEX_ClassInterfaceCount(currentID)
-            IF QBNEX_ClassInterfaces(currentID, index) = interfaceID THEN
+    libCurrentID = libClassID
+    DO WHILE libCurrentID > 0 AND libCurrentID <= QBNEX_ClassCount
+        FOR libIndex = 1 TO QBNEX_ClassInterfaceCount(libCurrentID)
+            IF QBNEX_ClassInterfaces(libCurrentID, libIndex) = libInterfaceID THEN
                 QBNEX_Implements = -1
                 EXIT FUNCTION
             END IF
         NEXT
-        currentID = QBNEX_ClassRegistry(currentID).BaseClassID
+        libCurrentID = QBNEX_ClassRegistry(libCurrentID).BaseClassID
     LOOP
     QBNEX_Implements = 0
 END FUNCTION

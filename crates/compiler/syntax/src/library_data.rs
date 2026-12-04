@@ -121,7 +121,7 @@ pub(crate) static LIBRARY: &[(&str, &str, bool, &str, &str)] = &[
     ("QBNEX_RegisterInterface", "oop.interface", false, "SUB QBNEX_RegisterInterface (classID AS LONG, interfaceName AS STRING)", ""),
     ("QBNEX_Implements&", "oop.interface", true, "FUNCTION QBNEX_Implements& (classID AS LONG, interfaceName AS STRING)", ""),
     ("Path_Sep$", "path", true, "FUNCTION Path_Sep$ ()", "\"\\\" on Windows, \"/\" elsewhere."),
-    ("Path_Normalize$", "path", true, "FUNCTION Path_Normalize$ (p AS STRING)", "p with the computer's separator and no doubled separators."),
+    ("Path_Normalize$", "path", true, "FUNCTION Path_Normalize$ (p AS STRING)", "p with the computer's separator and no doubled separators. A network path keeps its leading pair: \\\\server\\share (and //server/share on Windows)."),
     ("Path_Join$", "path", true, "FUNCTION Path_Join$ (a AS STRING, b AS STRING, OPTIONAL c AS STRING = \"\", OPTIONAL d AS STRING = \"\")", "The parts joined with the separator (Python os.path.join)."),
     ("Path_Base$", "path", true, "FUNCTION Path_Base$ (p AS STRING)", "The last part of p: the file name (Python basename)."),
     ("Path_Dir$", "path", true, "FUNCTION Path_Dir$ (p AS STRING)", "p without its last part: the folder (Python dirname)."),

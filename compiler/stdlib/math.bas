@@ -7,29 +7,29 @@
 '===============================================================================
 
 ' The smaller of a and b.
-FUNCTION Math_Min# (a AS DOUBLE, b AS DOUBLE)
-    IF a <= b THEN Math_Min# = a ELSE Math_Min# = b
+FUNCTION Math_Min# (libA AS DOUBLE, libB AS DOUBLE)
+    IF libA <= libB THEN Math_Min# = libA ELSE Math_Min# = libB
 END FUNCTION
 
 ' The larger of a and b.
-FUNCTION Math_Max# (a AS DOUBLE, b AS DOUBLE)
-    IF a >= b THEN Math_Max# = a ELSE Math_Max# = b
+FUNCTION Math_Max# (libA AS DOUBLE, libB AS DOUBLE)
+    IF libA >= libB THEN Math_Max# = libA ELSE Math_Max# = libB
 END FUNCTION
 
 ' x kept between low and high.
-FUNCTION Math_Clamp# (x AS DOUBLE, low AS DOUBLE, high AS DOUBLE)
-    IF x < low THEN
-        Math_Clamp# = low
-    ELSEIF x > high THEN
-        Math_Clamp# = high
+FUNCTION Math_Clamp# (libX AS DOUBLE, libLow AS DOUBLE, libHigh AS DOUBLE)
+    IF libX < libLow THEN
+        Math_Clamp# = libLow
+    ELSEIF libX > libHigh THEN
+        Math_Clamp# = libHigh
     ELSE
-        Math_Clamp# = x
+        Math_Clamp# = libX
     END IF
 END FUNCTION
 
 ' The value at t (0 to 1) of the way from a to b.
-FUNCTION Math_Lerp# (a AS DOUBLE, b AS DOUBLE, t AS DOUBLE)
-    Math_Lerp# = a + (b - a) * t
+FUNCTION Math_Lerp# (libA AS DOUBLE, libB AS DOUBLE, libT AS DOUBLE)
+    Math_Lerp# = libA + (libB - libA) * libT
 END FUNCTION
 
 ' 3.14159...
@@ -38,11 +38,11 @@ FUNCTION Math_Pi# ()
 END FUNCTION
 
 ' Degrees to radians.
-FUNCTION Math_Radians# (degrees AS DOUBLE)
-    Math_Radians# = degrees * 3.141592653589793# / 180#
+FUNCTION Math_Radians# (libDegrees AS DOUBLE)
+    Math_Radians# = libDegrees * 3.141592653589793# / 180#
 END FUNCTION
 
 ' Radians to degrees.
-FUNCTION Math_Degrees# (radians AS DOUBLE)
-    Math_Degrees# = radians * 180# / 3.141592653589793#
+FUNCTION Math_Degrees# (libRadians AS DOUBLE)
+    Math_Degrees# = libRadians * 180# / 3.141592653589793#
 END FUNCTION
