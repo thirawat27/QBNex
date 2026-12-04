@@ -140,6 +140,8 @@ fn light(ins: &Ins) -> bool {
         | PowF { .. } | CmpI { .. } | CmpF { .. } | Jmp { .. } | Loop { .. } | JzI { .. } | JnzI { .. }
         | BrI { .. } | BrF { .. }
         | LdE1 { .. } | StE1 { .. } | Gosub { .. } | Return => true,
+        // _FLOAT through the jit_x* host functions (no register flush)
+        MovX { .. } | XNeg { .. } | XBin { .. } | XCmp { .. } | XFromI { .. } | XFromF { .. } | XToF { .. } | XToI { .. } => true,
         // a BYREF parameter that refers to its argument, through `jit_ldr` / `jit_str`
         LdR { .. } | StR { .. } => true,
         // addressable memory (TYPE variables and arrays): numeric fields inline,
@@ -293,13 +295,16 @@ fn frame_regs(m: &bc::Module, ins: &Ins, n: u32, is_main: bool) -> Vec<u32> {
             v.insert(r);
         }
     };
+    // a _FLOAT value is a register pair
+    let width = |t: bc::Ty| if t == bc::Ty::F80 { 2 } else { 1 };
     if let Ins::Call { f, desc } = ins {
         let c = &m.calls[*desc as usize];
         for a in &c.args {
             match *a {
-                bc::Arg::N(r) => add(r),
+                // (the next register too: the argument may be a _FLOAT pair)
+                bc::Arg::N(r) => (r..r + 2).for_each(&mut add),
                 bc::Arg::Ref(p) => match m.places[p as usize] {
-                    bc::Place::N(r, _) => add(r),
+                    bc::Place::N(r, t) => (r..r + width(t)).for_each(&mut add),
                     bc::Place::NG(g, _) if is_main => add(g),
                     bc::Place::E { i, n: k, .. } => (i..i + k).for_each(&mut add),
                     // (the register holds the reference, see `Slot::R`)
@@ -309,28 +314,30 @@ fn frame_regs(m: &bc::Module, ins: &Ins, n: u32, is_main: bool) -> Vec<u32> {
                 _ => {}
             }
         }
-        if let (Some(d), Some((bc::Slot::N(_), _))) = (c.dest, m.funcs[*f as usize].ret) {
-            add(d);
+        if let (Some(d), Some((bc::Slot::N(_), t))) = (c.dest, m.funcs[*f as usize].ret) {
+            (d..d + width(t)).for_each(&mut add);
         }
     }
     ins.operands(&mut |o| match o {
         Opnd::Rt(b, d) => {
-            if matches!(m.rtfns[b as usize].1, Some(t) if t != bc::Ty::Str) {
-                add(d)
+            if let Some(t) = m.rtfns[b as usize].1
+                && t != bc::Ty::Str
+            {
+                (d..d + width(t)).for_each(&mut add)
             }
         }
         Opnd::N(r) => add(r),
         Opnd::NRun(r, k) => (r..r.saturating_add(k)).for_each(&mut add),
         Opnd::NG(g) if is_main => add(g),
         Opnd::BArgs(k) => {
-            for (r, t) in &m.bargs[k as usize] {
-                if *t != bc::Ty::Str {
-                    add(*r)
+            for &(r, t) in &m.bargs[k as usize] {
+                if t != bc::Ty::Str {
+                    (r..r + width(t)).for_each(&mut add)
                 }
             }
         }
         Opnd::Place(p) => match m.places[p as usize] {
-            bc::Place::N(r, _) => add(r),
+            bc::Place::N(r, t) => (r..r + width(t)).for_each(&mut add),
             bc::Place::NG(g, _) if is_main => add(g),
             bc::Place::E { i, n: k, .. } => (i..i + k).for_each(&mut add),
             bc::Place::R(r, _) => add(r),
@@ -393,6 +400,14 @@ fn classes(m: &bc::Module, f: &bc::Func) -> Vec<Class> {
                 None => (vec![p], vec![]),
             },
             PAddM { d, p, o } => (vec![d, p, o], vec![]),
+            // _FLOAT pairs are raw bits
+            MovX { d, s } | XNeg { d, s } => (vec![d, d + 1, s, s + 1], vec![]),
+            XBin { d, a, b, .. } => (vec![d, d + 1, a, a + 1, b, b + 1], vec![]),
+            XCmp { d, a, b, .. } => (vec![d, a, a + 1, b, b + 1], vec![]),
+            XFromI { d, s, .. } => (vec![d, d + 1, s], vec![]),
+            XFromF { d, s } => (vec![d, d + 1], vec![s]),
+            XToF { d, s, .. } => (vec![s, s + 1], vec![d]),
+            XToI { d, s, .. } => (vec![d, s, s + 1], vec![]),
             AAddrM { d, a, i, n } => ([d, a].into_iter().chain(i..i + n).collect(), vec![]),
             _ => (vec![], vec![]),
         };
@@ -499,6 +514,17 @@ impl Lower<'_> {
         if d != r {
             self.insts.push(Inst::Bitcast { dst: r, src: d });
         }
+    }
+
+    /// _FLOAT result of host  into the pair at d: the significand it
+    /// returns, then the sign and exponent from jit_xhi.
+    fn x_result(&mut self, d: u32, f: u32, args: Vec<u32>) {
+        let dm = self.dst(d, Class::Int);
+        self.insts.push(Inst::Host { f, args, dst: Some(dm) });
+        self.put(d, dm);
+        let de = self.dst(d + 1, Class::Int);
+        self.insts.push(Inst::Host { f: H_XHI, args: vec![], dst: Some(de) });
+        self.put(d + 1, de);
     }
 
     fn konst_i(&mut self, v: i64) -> u32 {
@@ -978,6 +1004,70 @@ impl Lower<'_> {
                 self.insts.push(Inst::Mov { dst: dd, src: r });
                 self.put(d, dd);
             }
+            // _FLOAT: register pairs; arithmetic through the jit_x* host functions
+            MovX { d, s } => {
+                for k in 0..2 {
+                    let v = self.get(s + k, Class::Int);
+                    let dd = self.dst(d + k, Class::Int);
+                    self.insts.push(Inst::Mov { dst: dd, src: v });
+                    self.put(d + k, dd);
+                }
+            }
+            XNeg { d, s } => {
+                // `fchs`: the sign bit of any encoding
+                let (m, se) = (self.get(s, Class::Int), self.get(s + 1, Class::Int));
+                let sign = self.konst_i(0x8000);
+                let dm = self.dst(d, Class::Int);
+                self.insts.push(Inst::Mov { dst: dm, src: m });
+                self.put(d, dm);
+                let de = self.dst(d + 1, Class::Int);
+                self.insts.push(Inst::Bin { op: BinOp::Xor, dst: de, a: se, b: sign });
+                self.put(d + 1, de);
+            }
+            XBin { op, d, a, b } => {
+                self.insts.push(Inst::At { pc });
+                let code = match op {
+                    bc::XOp::Add => 0,
+                    bc::XOp::Sub => 1,
+                    bc::XOp::Mul => 2,
+                    bc::XOp::Div => 3,
+                    bc::XOp::Pow => 4,
+                };
+                let opr = self.konst_i(code);
+                let args = vec![opr, self.get(a, Class::Int), self.get(a + 1, Class::Int), self.get(b, Class::Int), self.get(b + 1, Class::Int)];
+                self.x_result(d, H_XBIN, args);
+            }
+            XCmp { c, d, a, b } => {
+                let (c, negated) = c.plain();
+                let code = self.konst_i(cmp_code(c) + if negated { 8 } else { 0 });
+                let args = vec![code, self.get(a, Class::Int), self.get(a + 1, Class::Int), self.get(b, Class::Int), self.get(b + 1, Class::Int)];
+                let dd = self.dst(d, Class::Int);
+                self.insts.push(Inst::Host { f: H_XCMP, args, dst: Some(dd) });
+                self.put(d, dd);
+            }
+            XFromI { d, s, u } => {
+                let uv = self.konst_i(i64::from(u));
+                let args = vec![self.get(s, Class::Int), uv];
+                self.x_result(d, H_XFROMI, args);
+            }
+            XFromF { d, s } => {
+                let args = vec![self.get(s, Class::Int)];
+                self.x_result(d, H_XFROMF, args);
+            }
+            XToF { d, s, f32 } => {
+                let fv = self.konst_i(i64::from(f32));
+                let args = vec![self.get(s, Class::Int), self.get(s + 1, Class::Int), fv];
+                let dd = self.dst(d, Class::Int);
+                self.insts.push(Inst::Host { f: H_XTOF, args, dst: Some(dd) });
+                self.put(d, dd);
+            }
+            XToI { d, s, w, trunc } => {
+                let (wv, tv) = (self.konst_i(x_width_code(w)), self.konst_i(i64::from(trunc)));
+                let args = vec![self.get(s, Class::Int), self.get(s + 1, Class::Int), wv, tv];
+                let dd = self.dst(d, Class::Int);
+                self.insts.push(Inst::Host { f: H_XTOI, args, dst: Some(dd) });
+                self.put(d, dd);
+            }
             Call { f, desc } if self.natcall[f as usize].is_some() && call_args_native(self.m, self.is_main(), f, desc) => {
                 self.native_call(pc, f, desc)
             }
@@ -1085,6 +1175,13 @@ pub(crate) const NATIVE_IMPORTS: &[&str] = &[
     "qb_host_10",
     "qb_host_11",
     "qb_host_12",
+    "qb_host_13",
+    "qb_host_14",
+    "qb_host_15",
+    "qb_host_16",
+    "qb_host_17",
+    "qb_host_18",
+    "qb_host_19",
     "qb_vm_op",
 ];
 
@@ -1421,6 +1518,13 @@ const H_AADDR1: u32 = 9;
 const H_AADDR2: u32 = 10;
 const H_LDE2G: u32 = 11;
 const H_STE2G: u32 = 12;
+const H_XBIN: u32 = 13;
+const H_XHI: u32 = 14;
+const H_XCMP: u32 = 15;
+const H_XFROMI: u32 = 16;
+const H_XFROMF: u32 = 17;
+const H_XTOF: u32 = 18;
+const H_XTOI: u32 = 19;
 
 /// `Cmp` as the integer `jit_cmps` receives.
 pub(crate) fn cmp_code(c: Cmp) -> i64 {
@@ -1445,9 +1549,116 @@ pub(crate) fn cmp_of(code: i64) -> Cmp {
     }
 }
 
+// ---- _FLOAT for native code: a value is a register pair (significand, sign and
+// exponent), as in the VM. A result's significand is returned; its sign and
+// exponent are kept per thread for `jit_xhi`, which native code calls next.
+
+thread_local! {
+    static X_HI: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+fn x_of(m: i64, se: i64) -> qb_float80::F80 {
+    qb_float80::F80 { mant: m as u64, se: se as u16 }
+}
+
+fn x_out(x: qb_float80::F80) -> i64 {
+    X_HI.with(|c| c.set(u64::from(x.se)));
+    x.mant as i64
+}
+
+const X_WIDTHS: [W; 8] = [W::W16, W::W32, W::W64, W::W8, W::U8, W::U16, W::U32, W::U64];
+
+fn x_width_code(w: W) -> i64 {
+    X_WIDTHS.iter().position(|&x| x == w).expect("every width") as i64
+}
+
+/// `a op b` (op: Add, Sub, Mul, Div, Pow in that order); `^` can raise error 5.
+#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_13"))]
+extern "C" fn jit_xbin(ctx: *mut Ctx, op: i64, am: i64, ae: i64, bm: i64, be: i64) -> i64 {
+    let (x, z) = (x_of(am, ae), x_of(bm, be));
+    let v = match op {
+        0 => x + z,
+        1 => x - z,
+        2 => x * z,
+        3 => x / z,
+        _ => match qb_float80::qb::pow2(x, z) {
+            Ok(v) => v,
+            Err(code) => {
+                // SAFETY: native code passes its live context.
+                unsafe { (*ctx).err = code };
+                return 0;
+            }
+        },
+    };
+    x_out(v)
+}
+
+/// Sign and exponent of the last `_FLOAT` result.
+#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_14"))]
+extern "C" fn jit_xhi(_: *mut Ctx) -> i64 {
+    X_HI.with(core::cell::Cell::get) as i64
+}
+
+/// `a c b` -> -1 / 0; `code` = `cmp_code` of the plain comparison, plus 8 when negated
+/// (a negated comparison is true on NaN), as the VM's `XCmp`.
+#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_15"))]
+extern "C" fn jit_xcmp(_: *mut Ctx, code: i64, am: i64, ae: i64, bm: i64, be: i64) -> i64 {
+    use std::cmp::Ordering::*;
+    let o = x_of(am, ae).compare(x_of(bm, be));
+    let v = (code & 8 != 0)
+        ^ match (cmp_of(code & 7), o) {
+            (Cmp::Ne, None) => true,
+            (_, None) => false,
+            (Cmp::Eq, Some(o)) => o == Equal,
+            (Cmp::Ne, Some(o)) => o != Equal,
+            (Cmp::Lt, Some(o)) => o == Less,
+            (Cmp::Le, Some(o)) => o != Greater,
+            (Cmp::Gt, Some(o)) => o == Greater,
+            (_, Some(o)) => o != Less,
+        };
+    if v { -1 } else { 0 }
+}
+
+#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_16"))]
+extern "C" fn jit_xfromi(_: *mut Ctx, v: i64, unsigned: i64) -> i64 {
+    x_out(if unsigned != 0 { qb_float80::F80::from_u64(v as u64) } else { qb_float80::F80::from_i64(v) })
+}
+
+#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_17"))]
+extern "C" fn jit_xfromf(_: *mut Ctx, bits: i64) -> i64 {
+    x_out(qb_float80::F80::from_f64(f64::from_bits(bits as u64)))
+}
+
+/// To DOUBLE bits (SINGLE precision when `f32` is non-zero).
+#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_18"))]
+extern "C" fn jit_xtof(_: *mut Ctx, m: i64, se: i64, f32: i64) -> i64 {
+    let x = x_of(m, se);
+    let v = if f32 != 0 { f64::from(x.to_f32()) } else { x.to_f64() };
+    v.to_bits() as i64
+}
+
+/// To an integer of width `X_WIDTHS[w]`, rounded as QB (or toward zero), wrapped.
+#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_19"))]
+extern "C" fn jit_xtoi(_: *mut Ctx, m: i64, se: i64, w: i64, trunc: i64) -> i64 {
+    let x = x_of(m, se);
+    let w = X_WIDTHS[w as usize & 7];
+    let n = if w == W::U64 {
+        x.to_u64_cast() as i64
+    } else if trunc != 0 {
+        x.to_i64(qb_float80::Round::Zero)
+    } else {
+        qb_float80::qb::qbr(x)
+    };
+    w.wrap(n)
+}
+
 fn host_table(h: &Hosts) -> Vec<mir::HostFn> {
     let f = |name: &str, n: usize, ret: bool, addr: usize| mir::HostFn {
         sig: mir::HostSig { name: name.into(), params: vec![Ty::I64; n], ret: ret.then_some(Ty::I64), may_error: true },
+        addr,
+    };
+    let pure = |name: &str, n: usize, addr: usize| mir::HostFn {
+        sig: mir::HostSig { name: name.into(), params: vec![Ty::I64; n], ret: Some(Ty::I64), may_error: false },
         addr,
     };
     vec![
@@ -1467,6 +1678,14 @@ fn host_table(h: &Hosts) -> Vec<mir::HostFn> {
         f("aaddr2", 3, true, h.aaddr2),
         f("lde2g", 3, true, h.lde2g),
         f("ste2g", 4, false, h.ste2g),
+        // _FLOAT arithmetic (jit_x*): only `^` can fail
+        f("xbin", 5, true, jit_xbin as *const () as usize),
+        pure("xhi", 0, jit_xhi as *const () as usize),
+        pure("xcmp", 5, jit_xcmp as *const () as usize),
+        pure("xfromi", 2, jit_xfromi as *const () as usize),
+        pure("xfromf", 1, jit_xfromf as *const () as usize),
+        pure("xtof", 3, jit_xtof as *const () as usize),
+        pure("xtoi", 4, jit_xtoi as *const () as usize),
     ]
 }
 

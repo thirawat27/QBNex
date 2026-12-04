@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - It tests the end of an INTEGER or LONG `FOR` loop in three instructions.
   - It turns `\` and `MOD` by a constant into a multiplication.
 - `STR$` of an integer is about six times faster.
+- Code that uses `_FLOAT` is now JIT-compiled: the `_FLOAT` arithmetic, compares and conversions call the software routines directly, and the rest of the loop runs as machine code.
 
 ## [2.0.1] - 2026-12-03
 

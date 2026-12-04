@@ -167,8 +167,9 @@ it returns at once. Without a game controller `STICK` returns 128 and `STRIG` 0.
 equal to the x87 unit. `EXP`, `LOG` and `^` with a non-integer exponent
 use the x87 unit on x86/x86-64. On other CPUs they use a software version
 that differs from the x87 unit on about 3% of inputs, by at most 1 unit
-in the last place. Code using `_FLOAT` is not JIT-compiled, so
-it runs slower than SINGLE and DOUBLE code.
+in the last place. Code using `_FLOAT` is JIT-compiled, but each `_FLOAT`
+operation is still a call to the software routines, so it runs much slower
+than SINGLE and DOUBLE code.
 
 ## Statements that are not supported, or behave differently
 
