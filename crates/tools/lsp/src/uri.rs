@@ -111,7 +111,9 @@ mod tests {
 
     #[test]
     fn windows_and_unix() {
-        assert_eq!(uri_to_path("file:///d%3A/My%20Dir/a.bas").unwrap(), PathBuf::from("d:/My Dir/a.bas"));
+        // a drive letter is a Windows thing; elsewhere `/d:` is a folder at the root
+        let want = if cfg!(windows) { "d:/My Dir/a.bas" } else { "/d:/My Dir/a.bas" };
+        assert_eq!(uri_to_path("file:///d%3A/My%20Dir/a.bas").unwrap(), PathBuf::from(want));
         assert_eq!(uri_to_path("file:///home/x/a.bas").unwrap(), PathBuf::from("/home/x/a.bas"));
         assert!(uri_to_path("untitled:Untitled-1").is_none());
         assert_eq!(path_to_uri(Path::new("D:\\My Dir\\a.bas")), "file:///D:/My%20Dir/a.bas");
