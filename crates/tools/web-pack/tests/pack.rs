@@ -205,10 +205,20 @@ fn compiler_failure_writes_nothing() {
 }
 
 fn get(port: u16, request: &str) -> String {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    s.write_all(request.as_bytes()).unwrap();
-    let mut r = Vec::new();
-    s.read_to_end(&mut r).unwrap();
+    // Once, on a heavily loaded Windows machine, a connection was reset before the reply
+    // (os error 10054). It did not happen again in 30 runs, so a reset gets one more try;
+    // any other error, or a second reset, still fails the test.
+    let once = || -> std::io::Result<Vec<u8>> {
+        let mut s = TcpStream::connect(("127.0.0.1", port))?;
+        s.write_all(request.as_bytes())?;
+        let mut r = Vec::new();
+        s.read_to_end(&mut r)?;
+        Ok(r)
+    };
+    let r = match once() {
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => once().unwrap(),
+        other => other.unwrap(),
+    };
     String::from_utf8_lossy(&r).into_owned()
 }
 
