@@ -44,10 +44,60 @@ jobs:
           tool: cargo-audit
       - run: cargo audit
 
+  # The browser build: qb_web.wasm built the way releases build it, and the headless
+  # tests of crates/web (file system, screen, input, sound) against it. The build job
+  # puts the module into its bundle, so the installer check runs qb web too.
+  web:
+    name: Web runtime (wasm)
+    if: ${{ github.event_name != 'schedule' && !contains(github.event.head_commit.message || '', 'ci-skip') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        run: for i in 1 2 3 4 5; do sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y libasound2-dev libudev-dev libxkbcommon-dev libx11-dev pkg-config && ok=1 && break; sleep 20; done; [ -n "${ok:-}" ]
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          rustc -vV
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Install wasm-opt
+        run: |
+          for i in 1 2 3; do sudo apt-get -o Acquire::Retries=5 install -y binaryen && break; sleep 20; done
+          wasm-opt --version || echo "::warning::wasm-opt is not available; the module is not optimized"
+
+      - name: Build qb_web.wasm
+        shell: bash
+        run: bash ./.github/scripts/build_web_wasm.sh dist/web-runtime/qb_web.wasm
+
+      - name: Web runtime tests
+        shell: bash
+        run: node crates/web/tests/run.mjs dist/web-runtime/qb_web.wasm
+
+      - name: Upload web runtime
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-wasm
+          path: dist/web-runtime/qb_web.wasm
+          if-no-files-found: error
+          retention-days: 14
   # Compiler, runtime, tests, conformance and the self-host fixpoint on every OS
   # (macOS arm64 included: no macOS machine runs these by hand).
   build:
     name: Build and test (${{ matrix.os_name }})
+    needs: web
     if: ${{ github.event_name != 'schedule' && !contains(github.event.head_commit.message || '', 'ci-skip') }}
     runs-on: ${{ matrix.runs_on }}
     # A warm run takes 10 to 17 minutes and a cold one about 50; a program that waits
@@ -77,10 +127,18 @@ jobs:
     env:
       QBNEX_CI: "1"
       QBNEX_BUNDLE_DIR: dist/bundle/qbnex
+      # the wasm of the web job; portable_bundle.* puts it in the bundle's web/ folder
+      QBNEX_WEB_WASM: ${{ github.workspace }}/dist/web-runtime/qb_web.wasm
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+
+      - name: Download web runtime
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: web-wasm
+          path: dist/web-runtime
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -215,6 +273,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: cmd
         run: call scripts\selfhost_fixpoint.cmd
+
+      # qb web needs its packer in the bundle (the release build makes all the tools)
+      - name: Build qb web packer
+        shell: bash
+        run: cargo build --locked --release -p qb-web-pack
 
       - name: Stage portable bundle (Unix)
         if: runner.os != 'Windows'

@@ -30,7 +30,7 @@ SUB ShowCommandLineHelp
     TuiColor 114: PRINT "Usage: ";
     TuiColor 152: PRINT "qb <file> [switches]"
     PRINT "       qb run <file> [switches] [-- program arguments]"
-    PRINT "       qb fmt|lsp|dap [tool options]"
+    PRINT "       qb fmt|lsp|dap|web [tool options]"
     TuiDefault
     PRINT
     HelpHead "Commands:"
@@ -43,6 +43,7 @@ SUB ShowCommandLineHelp
     HelpRow "fmt [options] [files]", "Format source files (qb fmt --help)"
     HelpRow "lsp", "Language server on stdio (for editors)"
     HelpRow "dap", "Debug adapter on stdio (for editors)"
+    HelpRow "web <file> [options]", "Pack a program for the browser (qb web --help)"
     PRINT
     HelpHead "Options:"
     HelpRow "<file>", "Source file to compile; without -o the executable"
@@ -351,14 +352,16 @@ SUB StdErrForMessages (onoff AS LONG)
     END IF
 END SUB
 
-'qb fmt / qb lsp / qb dap: run qb-fmt, qb-lsp or qb-dap with the arguments after the
+'qb fmt / qb lsp / qb dap / qb web: run qb-fmt, qb-lsp, qb-dap or qb-web-pack with the arguments after the
 'subcommand, and exit with its exit code. On the PATH, qb finds qb.exe before qb.cmd, so
 'qb.exe has to do what qb.cmd and the Unix launcher do. The current directory is the
 'QBNex folder here (VerifyInternalFolderOrExit): the tool is looked up next to qb, then
 'in a cargo build of this checkout, then on the PATH.
 SUB RunToolSubcommand (sc$)
-    DIM tool$, exe$, c$, d$, k AS LONG, rc AS LONG
-    tool$ = "qb-" + sc$
+    DIM tool$, pkg$, exe$, c$, d$, k AS LONG, rc AS LONG
+    pkg$ = "qb-" + sc$
+    IF sc$ = "web" THEN pkg$ = "qb-web-pack"
+    tool$ = pkg$
     IF os$ = "WIN" THEN tool$ = tool$ + ".exe"
     exe$ = ""
     FOR k = 1 TO 3
@@ -380,7 +383,7 @@ SUB RunToolSubcommand (sc$)
             exe$ = d$ + "debug" + pathsep$ + tool$
         END IF
     END IF
-    IF LEN(exe$) THEN c$ = ShellArg$(exe$) ELSE c$ = ShellArg$("qb-" + sc$)
+    IF LEN(exe$) THEN c$ = ShellArg$(exe$) ELSE c$ = ShellArg$(pkg$)
     FOR k = 2 TO _COMMANDCOUNT
         c$ = c$ + " " + ShellArg$(COMMAND$(k))
     NEXT
@@ -394,7 +397,7 @@ SUB RunToolSubcommand (sc$)
     IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)
     rc = SHELL(c$)
     IF LEN(exe$) = 0 AND ((os$ = "WIN" AND rc = 9009) OR (os$ <> "WIN" AND rc = 127)) THEN
-        PRINT "qb: qb-" + sc$ + " was not found. Build it with: cargo build --release -p qb-" + sc$ + " --target-dir target"
+        PRINT "qb: " + pkg$ + " was not found. Build it with: cargo build --release -p " + pkg$ + " --target-dir target"
     END IF
     SYSTEM rc
 END SUB
@@ -553,7 +556,7 @@ FUNCTION ParseCMDLineArgs$ ()
     firstArg = 1
     IF _COMMANDCOUNT >= 1 THEN
         SELECT CASE LCASE$(COMMAND$(1))
-        CASE "fmt", "lsp", "dap": RunToolSubcommand LCASE$(COMMAND$(1))
+        CASE "fmt", "lsp", "dap", "web": RunToolSubcommand LCASE$(COMMAND$(1))
         CASE "run": runSubcommand = -1: RunAfterBuild = -1: firstArg = 2: StdErrForMessages -1
         END SELECT
     END IF

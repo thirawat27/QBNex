@@ -4047,6 +4047,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "qb-web-pack"
+version = "2.0.1"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "qbnex-conformance"
 version = "2.0.1"
 

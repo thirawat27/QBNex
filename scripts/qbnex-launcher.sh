@@ -5,6 +5,7 @@
 #   qbnex fmt [options] [files]   formatter        (qb-fmt)
 #   qbnex lsp                     language server  (qb-lsp, stdio)
 #   qbnex dap                     debug adapter    (qb-dap, stdio)
+#   qbnex web <file> [options]    packs a program for the browser (qb-web-pack)
 #   qbnex <anything else>         the compiler (./qb next to this script)
 #
 # Tools are looked up next to this script, then in this checkout's cargo
@@ -26,6 +27,7 @@ case "${1:-}" in
   fmt) tool=qb-fmt ;;
   lsp) tool=qb-lsp ;;
   dap) tool=qb-dap ;;
+  web) tool=qb-web-pack ;;
   *) exec "$here/qb" "$@" ;;
 esac
 shift

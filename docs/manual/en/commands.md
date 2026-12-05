@@ -3,7 +3,7 @@
 [Manual index](../README.md) · [ภาษาไทย](../th/commands.md)
 
 `qb` and `qbnex` are the same compiler, and both run the developer tools
-(`qb fmt`, `qb lsp`, `qb dap`).
+(`qb fmt`, `qb lsp`, `qb dap`, `qb web`).
 
 ## Compile
 
@@ -108,6 +108,16 @@ for you (VS Code: F5). It compiles the program with `qb` and runs it on
 the VM with breakpoints, stepping and variable views. See
 [VS Code and tools](vscode.md#debugger).
 
+## `qb web`: pack a program for the browser
+
+```bash
+qb web game.bas [-s] [-r [-p <port>]] [-d <dir>]... [-t <title>] [-o <out>] [--no-persist]
+```
+
+Compiles the program to QIR and writes a page (a folder, or one HTML file with
+`-s`) that runs it in a browser. `-r` serves the result on 127.0.0.1 and opens
+the browser. `qb web --help` lists the switches; the details are in
+[Web build](web.md#pack-a-program-qb-web).
 ## Environment variables
 
 | Variable | Effect |
