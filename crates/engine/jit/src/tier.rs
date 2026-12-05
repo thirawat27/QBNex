@@ -147,8 +147,12 @@ impl Tiering {
                 if self.pending.is_some() {
                     return self.ensure_hot(m);
                 }
+                // after a failed compile nothing more is compiled: stop counting
+                if self.failed.is_some() {
+                    return None;
+                }
                 let c = self.counts.entry((func, pc)).or_insert(0);
-                *c += 1;
+                *c = c.saturating_add(1);
                 if *c >= self.threshold {
                     self.ensure_hot(m)
                 } else {

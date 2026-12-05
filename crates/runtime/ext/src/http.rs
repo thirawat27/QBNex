@@ -88,6 +88,7 @@ pub fn request_with_roots(
     let mut redirects = 0;
     // false once a redirect has left the server the caller named
     let mut same_origin = true;
+    let mut body_dropped = false;
     let mut resp = loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
@@ -105,6 +106,10 @@ pub fn request_with_roots(
             // the caller's credentials are for the server it named, not for one a
             // redirect leads to
             if !same_origin && is_credential_header(k.trim()) {
+                continue;
+            }
+            // the body was dropped by a redirect, and with it what described it
+            if body_dropped && k.trim().get(..8).is_some_and(|p| p.eq_ignore_ascii_case("content-")) {
                 continue;
             }
             b = b.header(k.trim(), v.trim());
@@ -140,6 +145,7 @@ pub fn request_with_roots(
         if (!matches!(code, 307 | 308) || leaves) && method != "HEAD" {
             method = "GET".into();
             body.clear();
+            body_dropped = true;
         }
     };
     let status = resp.status().as_u16();
@@ -160,6 +166,15 @@ pub fn request_with_roots(
 #[cfg(not(target_arch = "wasm32"))]
 fn is_credential_header(name: &str) -> bool {
     ["authorization", "cookie", "proxy-authorization"].iter().any(|h| name.eq_ignore_ascii_case(h))
+}
+
+/// True when `url` starts with `<scheme>://`. A relative address can hold `://` later on
+/// (`/login?next=https://x`), which does not make it absolute.
+#[cfg(not(target_arch = "wasm32"))]
+fn has_scheme(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(s, _)| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 /// The scheme of `url`, in lower case.
@@ -183,7 +198,7 @@ fn origin_of(url: &str) -> String {
 /// `location` of a redirect, made absolute against the URL that was asked for.
 #[cfg(not(target_arch = "wasm32"))]
 fn join_url(base: &str, location: &str) -> String {
-    if location.contains("://") {
+    if has_scheme(location) {
         return location.to_string();
     }
     // only a query or a fragment: the same path with it
@@ -467,6 +482,7 @@ mod redirect_tests {
         assert_eq!(join_url("http://h", "c"), "http://h/c");
         assert_eq!(join_url("https://h/a", "//o/p"), "https://o/p");
         assert_eq!(join_url("http://h/a", "https://o/p"), "https://o/p");
+        assert_eq!(join_url("https://h/a", "/login?next=https://o/x"), "https://h/login?next=https://o/x");
         // only a query or a fragment: the same path
         assert_eq!(join_url("http://h/a/b?x=1", "?page=2"), "http://h/a/b?page=2");
         assert_eq!(join_url("http://h/a/b?x=1#top", "#end"), "http://h/a/b?x=1#end");

@@ -136,7 +136,7 @@ findstr /L /C:"Unknown switch: --definitely-invalid" "%OUT_INVALID%" >nul || (
     echo [FAIL] Unknown switch output is missing the switch error.
     set "FAIL=1"
 )
-findstr /L /C:"Run 'qb --help' for usage." "%OUT_INVALID%" >nul || (
+findstr /L /C:"Run qb --help for usage." "%OUT_INVALID%" >nul || (
     echo [FAIL] Unknown switch output is missing usage guidance.
     set "FAIL=1"
 )

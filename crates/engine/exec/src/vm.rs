@@ -170,7 +170,9 @@ fn put_arr(slot: &mut Option<ArrBox>, new: Arr) {
 
 impl Arr {
     fn new(ty: Ty, dims: Vec<(i64, i64)>) -> Result<Arr, i32> {
-        let mut count: usize = 1;
+        // no dimensions (an erased array) is no elements: a reference taken to an
+        // element before the ERASE then fails with error 9 instead of reaching a dummy
+        let mut count: usize = usize::from(!dims.is_empty());
         for &(lb, ub) in &dims {
             if ub < lb {
                 return Err(code::SUBSCRIPT_OUT_OF_RANGE);
@@ -1964,7 +1966,11 @@ impl<'m, 'o> Vm<'m, 'o> {
         if !self.try_stack.is_empty() {
             self.try_unwind(depth);
         }
-        self.gosub.retain(|g| g.depth <= depth);
+        // depths only grow toward the top of the stack (an entry is pushed at the current
+        // frame count): popping the deeper ones is enough, no scan of a deep stack
+        while self.gosub.last().is_some_and(|g| g.depth > depth) {
+            self.gosub.pop();
+        }
         self.set_view(fr.caller_view);
         Ok(fr.ret)
     }
@@ -2199,7 +2205,9 @@ impl<'m, 'o> Vm<'m, 'o> {
             self.unbind_args(&fr, cx, usize::MAX);
             self.drop_window(&fr);
         }
-        self.gosub.retain(|g| g.depth <= 1);
+        while self.gosub.last().is_some_and(|g| g.depth > 1) {
+            self.gosub.pop();
+        }
         self.set_view(0);
     }
 
@@ -3037,6 +3045,10 @@ impl<'m, 'o> Vm<'m, 'o> {
                     // pass on an error the handler does not know).
                     if t == NONE && let Some((at, view)) = self.in_handler.take() {
                         self.set_view(view);
+                        // the handler ends here as with RESUME: a runner that goes on
+                        // after the error goes back into the procedures with their
+                        // BYREF arguments read again
+                        self.handler_leave();
                         return Err((self.err, at));
                     }
                 }

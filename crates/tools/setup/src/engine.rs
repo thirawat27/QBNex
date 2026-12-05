@@ -583,6 +583,11 @@ pub fn install_with(
     o: &Options, bundle: &Bundle, progress: &mut dyn Progress, register: &mut dyn FnMut(&Options, u64) -> Result<(), String>,
 ) -> Result<Report, String> {
     let dir = &o.dir;
+    // Windows puts the folder itself on the PATH (Unix links the commands instead): a `;`
+    // in its name would split it into two entries, and an uninstall could find neither
+    if cfg!(windows) && o.add_path && std::env::join_paths([dir]).is_err() {
+        return Err(format!("{} cannot be put on the PATH: its name holds the PATH separator", dir.display()));
+    }
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     recover_interrupted(dir);
     // before the transaction: rolling back would empty a backup folder it does not own

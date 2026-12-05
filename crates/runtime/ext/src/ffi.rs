@@ -189,7 +189,7 @@ pub unsafe extern "C" fn qb_ext_regex_match(p: *const u8, pl: i64, t: *const u8,
 /// Pointer/length pairs valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qb_ext_regex_find(p: *const u8, pl: i64, t: *const u8, tl: i64, start: i64) -> i64 {
-    match re::find(unsafe { bytes(p, pl) }, unsafe { bytes(t, tl) }, start.max(1) as usize) {
+    match re::find(unsafe { bytes(p, pl) }, unsafe { bytes(t, tl) }, usize::try_from(start.max(1)).unwrap_or(usize::MAX)) {
         Ok(Some(f)) => {
             let groups: Vec<Vec<u8>> = f.groups.into_iter().map(Option::unwrap_or_default).collect();
             let whole = groups.first().cloned().unwrap_or_default();

@@ -1533,18 +1533,19 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
             return ok(V::S(v.unwrap_or_default()));
         }
         ids::ENVIRON => {
-            let t = String::from_utf8_lossy(s(0)).into_owned();
-            let lead = t.len() - t.trim_start().len();
-            let split = t.find('=').or_else(|| t[lead..].find(' ').map(|p| p + lead));
+            // on the bytes: text that is not UTF-8 (CHR$(233)) is kept as it is
+            let t = s(0);
+            let lead = t.len() - t.trim_ascii_start().len();
+            let split = t.iter().position(|&b| b == b'=').or_else(|| t[lead..].iter().position(|&b| b == b' ').map(|p| p + lead));
             if let Some(p) = split {
-                let k = t[..p].trim().to_string();
-                let v = if t.as_bytes()[p] == b' ' { t[p + 1..].trim_start() } else { &t[p + 1..] };
+                let k = t[..p].trim_ascii();
+                let v = if t[p] == b' ' { t[p + 1..].trim_ascii_start() } else { &t[p + 1..] };
                 // names and values set_var/remove_var panic on
-                if k.is_empty() || k.contains(['=', '\0']) || v.contains('\0') {
+                if k.is_empty() || k.iter().any(|&b| b == b'=' || b == 0) || v.contains(&0) {
                     return e(code::ILLEGAL_FUNCTION_CALL);
                 }
                 // the program's bytes as the system's string, as ENVIRON$ reads them back
-                let (k, v) = (qb_runtime::osstr::os_string(k.as_bytes()), qb_runtime::osstr::os_string(v.as_bytes()));
+                let (k, v) = (qb_runtime::osstr::os_string(k), qb_runtime::osstr::os_string(v));
                 if v.is_empty() {
                     // SAFETY: the program thread is the only one touching the environment.
                     unsafe { std::env::remove_var(&k) };
@@ -1568,21 +1569,30 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
             return ok(V::S(qb_runtime::compress::deflate(s(0))));
         }
         ids::INFLATE_S | ids::INFLATE_S_N => {
-            // a given size is used as is, otherwise the buffer grows in 10 MB steps;
-            // more than 512 MiB of output (a zip bomb) is error 7 instead of exhausting memory
+            // a given size is used as is; otherwise the buffer starts near the likely size
+            // (a few times the input) and doubles. More than 512 MiB of output (a zip bomb)
+            // is error 7 instead of exhausting memory.
             const INFLATE_CAP: u64 = 512 << 20;
+            const INFLATE_FIRST: u64 = 64 << 10;
             let src = s(0);
-            let mut size: u64 = if name == "_INFLATE$.n" { i(1).max(0) as u64 } else { 0 };
+            let guess = name == "_INFLATE$";
+            let mut size: u64 =
+                if guess { (src.len() as u64).saturating_mul(4).clamp(INFLATE_FIRST, INFLATE_CAP) } else { i(1).max(0) as u64 };
             loop {
-                if name == "_INFLATE$" {
-                    size += 10_000_000;
-                }
                 if size > INFLATE_CAP {
                     return e(code::OUT_OF_MEMORY);
                 }
-                let mut dst = vec![0u8; size as usize];
+                let mut dst = Vec::new();
+                if dst.try_reserve_exact(size as usize).is_err() {
+                    return e(code::OUT_OF_MEMORY);
+                }
+                dst.resize(size as usize, 0);
                 let (r, out_len) = qb_runtime::compress::inflate(src, &mut dst);
-                if name == "_INFLATE$" && r == qb_runtime::compress::Z_BUF_ERROR {
+                if guess && r == qb_runtime::compress::Z_BUF_ERROR {
+                    if size == INFLATE_CAP {
+                        return e(code::OUT_OF_MEMORY);
+                    }
+                    size = size.saturating_mul(2).min(INFLATE_CAP);
                     continue;
                 }
                 dst.truncate(out_len);

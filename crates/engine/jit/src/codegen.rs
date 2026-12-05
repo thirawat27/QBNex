@@ -1006,7 +1006,8 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 let t = self.ty(*dst);
                 let v = match (*imm, t) {
                     (Imm::I(v), Ty::F64) => self.b.ins().f64const(v as f64),
-                    (Imm::I(v), Ty::F32) => self.b.ins().f32const(v as f32),
+                    // integer -> SINGLE goes through DOUBLE, as Conv does
+                    (Imm::I(v), Ty::F32) => self.b.ins().f32const((v as f64) as f32),
                     (Imm::F(v), Ty::F32) => self.b.ins().f32const(v as f32),
                     (Imm::F(v), _) => self.b.ins().f64const(v),
                     (Imm::I(v), t) => self.b.ins().iconst(clif_ty(t), wrap_imm(t, v)),

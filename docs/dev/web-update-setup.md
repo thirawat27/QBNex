@@ -182,7 +182,7 @@ combined, for example `-sr`. An `-o` name that ends in `.html` means `-s`, the s
 ```
 qb update            check, then download, verify and install the newest release
 qb update --check    print the installed and the newest version; exit 0 = up to date, 10 = update available
-qb update --version 2.1.0 | --yes | --pre
+qb update --version 2.x.x | --yes | --pre
 ```
 
 - Source: `https://api.github.com/repos/thirawat27/QBNex/releases/latest`, and

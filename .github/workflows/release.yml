@@ -347,6 +347,7 @@ jobs:
         run: |
           image="dist/QBNex-${RELEASE_TAG#v}-x86_64.AppImage"
           bash ./.github/scripts/appimage.sh "$QBNEX_BUNDLE_DIR" "${RELEASE_TAG#v}" "$image"
+          sudo apt-get update
           sudo apt-get install -y desktop-file-utils appstream
           dir="$RUNNER_TEMP/appimage-check"
           rm -rf "$dir" && mkdir -p "$dir" && cd "$dir"

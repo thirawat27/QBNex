@@ -21,6 +21,9 @@ use qb_payload::PackedRunner;
 
 /// Must match `qb_exec::payload::PACKED_EXE_VAR`.
 const PACKED_EXE_VAR: &str = "QBNEX_PACKED_EXE";
+/// Must match `qb_exec::payload::PRIVATE_DIR_VAR`.
+#[cfg(unix)]
+const PRIVATE_DIR_VAR: &str = "QBNEX_PRIVATE_RUNNER_DIR";
 
 /// Reports a launcher failure (a message box for a Windows GUI program, which has
 /// no console to print to) and ends with status 2.
@@ -75,13 +78,39 @@ fn private_dir() -> Option<PathBuf> {
     b.create(&dir).ok().map(|()| dir)
 }
 
+/// Largest runner accepted (the real one is a few MB).
+const MAX_RUNNER: usize = 256 << 20;
+
+/// A Vec that refuses to grow past `max` bytes.
+struct Limited {
+    out: Vec<u8>,
+    max: usize,
+}
+
+impl Write for Limited {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if self.out.len() + b.len() > self.max {
+            return Err(std::io::Error::other("runner longer than its trailer says"));
+        }
+        self.out.extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The runner, unpacked from `f` (filtered back, checked against its id and
 /// given the launcher's Windows subsystem).
 fn unpack(f: &mut File, r: &PackedRunner, subsystem: Option<u16>) -> Result<Vec<u8>, String> {
     let packed_len = usize::try_from(r.packed_len).map_err(|_| "damaged program file")?;
     let packed = read_at(f, r.at, packed_len).map_err(|e| format!("cannot read the program file: {e}"))?;
-    let mut runner = Vec::with_capacity(usize::try_from(r.runner_len).unwrap_or(0));
+    // the length comes from the file: not trusted with an allocation, and the
+    // decompressor may not write more than it says (a damaged or crafted stream)
+    let want = usize::try_from(r.runner_len).ok().filter(|&n| n <= MAX_RUNNER).ok_or("damaged program file")?;
+    let mut runner = Limited { out: Vec::with_capacity(want), max: want };
     brotli_decompressor::BrotliDecompress(&mut &packed[..], &mut runner).map_err(|_| "damaged program file")?;
+    let mut runner = runner.out;
     r.filter.apply(&mut runner, false);
     if runner.len() as u64 != r.runner_len || qb_payload::runner_id(&runner) != r.id {
         return Err("damaged program file".into());
@@ -181,11 +210,17 @@ fn main() {
 }
 
 #[cfg(unix)]
-fn launch(runner: &Path, me: &Path, gui: bool, _private: Option<&Path>) -> ! {
+fn launch(runner: &Path, me: &Path, gui: bool, private: Option<&Path>) -> ! {
     use std::os::unix::process::CommandExt;
     let mut args = std::env::args_os();
     let arg0 = args.next().unwrap_or_else(|| me.as_os_str().to_owned());
-    let e = Command::new(runner).arg0(arg0).args(args).env(PACKED_EXE_VAR, me).exec();
+    let mut cmd = Command::new(runner);
+    cmd.arg0(arg0).args(args).env(PACKED_EXE_VAR, me);
+    // exec leaves nobody to remove a folder of this run: the runner does it
+    if let Some(dir) = private {
+        cmd.env(PRIVATE_DIR_VAR, dir);
+    }
+    let e = cmd.exec();
     fail(gui, &format!("cannot start {}: {e}", runner.display()))
 }
 

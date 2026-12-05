@@ -99,7 +99,35 @@ Connection: close\r\n\r\n",
     s.flush()
 }
 
-fn handle(mut s: TcpStream, root: &Path, index: &str) -> io::Result<()> {
+/// Which files the server hands out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scope {
+    /// Everything in the folder (the `qb web` output folder holds only the bundle).
+    Folder,
+    /// Only the page itself: a single HTML file is written next to the sources, and the
+    /// rest of that folder is the user's project, not part of the site.
+    PageOnly,
+}
+
+/// True when the `Host` header names this machine. A page on another site can point its
+/// own host name at 127.0.0.1 (DNS rebinding) and would otherwise read what is served here.
+fn local_host(head: &str) -> bool {
+    let Some(value) = head
+        .lines()
+        .skip(1)
+        .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("host")).map(|(_, v)| v.trim()))
+    else {
+        return false;
+    };
+    let host = if let Some(rest) = value.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        value.rsplit_once(':').map_or(value, |(h, _)| h)
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+fn handle(mut s: TcpStream, root: &Path, index: &str, scope: Scope) -> io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     s.set_write_timeout(Some(Duration::from_secs(30)))?;
     let mut buf = Vec::new();
@@ -119,7 +147,11 @@ fn handle(mut s: TcpStream, root: &Path, index: &str) -> io::Result<()> {
     if method != "GET" && !head_only {
         return respond(&mut s, "405 Method Not Allowed", "text/plain", b"method not allowed", head_only);
     }
-    match resolve(root, index, target) {
+    if !local_host(&text) {
+        return respond(&mut s, "403 Forbidden", "text/plain", b"forbidden", head_only);
+    }
+    let page = || fs::canonicalize(root.join(index)).ok();
+    match resolve(root, index, target).filter(|f| scope == Scope::Folder || Some(f) == page().as_ref()) {
         None => respond(&mut s, "404 Not Found", "text/plain", b"not found", head_only),
         Some(file) => match fs::read(&file) {
             Ok(body) => respond(&mut s, "200 OK", mime(&file), &body, head_only),
@@ -129,12 +161,12 @@ fn handle(mut s: TcpStream, root: &Path, index: &str) -> io::Result<()> {
 }
 
 /// Serves `root` (the page is `index` at `/`) on `listener` until the process ends.
-pub fn serve(listener: TcpListener, root: PathBuf, index: String) {
+pub fn serve(listener: TcpListener, root: PathBuf, index: String, scope: Scope) {
     for conn in listener.incoming() {
         let Ok(stream) = conn else { continue };
         let (root, index) = (root.clone(), index.clone());
         std::thread::spawn(move || {
-            let _ = handle(stream, &root, &index);
+            let _ = handle(stream, &root, &index, scope);
         });
     }
 }
@@ -148,6 +180,17 @@ mod tests {
         assert_eq!(mime(Path::new("a/qb_web.wasm")), "application/wasm");
         assert_eq!(mime(Path::new("a.JS")), "text/javascript; charset=utf-8");
         assert_eq!(mime(Path::new("a.unknown")), "application/octet-stream");
+    }
+
+    #[test]
+    fn only_local_hosts() {
+        assert!(local_host("GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n"));
+        assert!(local_host("GET / HTTP/1.1\r\nhost: localhost:8080\r\n\r\n"));
+        assert!(local_host("GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n"));
+        assert!(local_host("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+        assert!(!local_host("GET / HTTP/1.1\r\nHost: evil.example:8080\r\n\r\n"));
+        assert!(!local_host("GET / HTTP/1.1\r\nHost: 127.0.0.1.evil.example\r\n\r\n"));
+        assert!(!local_host("GET / HTTP/1.1\r\n\r\n"));
     }
 
     #[test]

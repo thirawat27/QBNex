@@ -79,12 +79,7 @@ done < "${changelog_path}"
 
 flush_section
 
-selected_section="${matching_section}"
-if [[ -z "${selected_section}" ]]; then
-  selected_section="${latest_section}"
-fi
-
-if [[ -z "${selected_section}" ]]; then
+if [[ -z "${latest_section}" ]]; then
   {
     echo "Release ${release_tag}"
     echo
@@ -92,6 +87,13 @@ if [[ -z "${selected_section}" ]]; then
   } > "${output_path}"
   exit 0
 fi
+
+# Never publish another version's notes under this tag.
+if [[ -z "${matching_section}" ]]; then
+  echo "error: ${changelog_path} has no '## [${release_version}]' section for ${release_tag}" >&2
+  exit 1
+fi
+selected_section="${matching_section}"
 
 changes="$(printf '%s' "${selected_section}" | trim_section)"
 

@@ -293,7 +293,10 @@ impl Vm<'_, '_> {
             self.drop_window(&fr);
             self.set_view(fr.caller_view);
         }
-        self.gosub.retain(|g| g.depth <= depth);
+        // depths only grow toward the top of the stack: pop the deeper entries
+        while self.gosub.last().is_some_and(|g| g.depth > depth) {
+            self.gosub.pop();
+        }
         self.try_unwind(depth);
     }
 }

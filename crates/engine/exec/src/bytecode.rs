@@ -1421,6 +1421,13 @@ impl Module {
                         }
                 };
                 ins.operands(&mut chk);
+                // the VM goes on at pc + skip without a bounds check: it must stay in
+                // the function like a jump target
+                if let Ins::ForTestKI { skip, .. } | Ins::ForTestKF { skip, .. } = *ins
+                    && !(f.entry..f.end).contains(&(pc + u32::from(skip)))
+                {
+                    return Err(format!("pc {pc}: for_test skip leaves the function"));
+                }
                 if let Ins::Call { f: callee, desc } = *ins {
                     let (Some(cf), Some(cd)) = (self.funcs.get(callee as usize), self.calls.get(desc as usize)) else {
                         return Err(format!("pc {pc}: bad call"));

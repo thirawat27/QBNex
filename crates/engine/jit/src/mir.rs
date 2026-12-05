@@ -461,7 +461,8 @@ impl Module {
                                 return Err(e(format!("call {}: arity", callee.name)));
                             }
                             for (a, p) in args.iter().zip(&callee.params) {
-                                let pt = callee.slots[*p as usize];
+                                // the callee may not be validated yet: its slots are looked up, not indexed
+                                let pt = *callee.slots.get(*p as usize).ok_or_else(|| e(format!("call {}: param slot", callee.name)))?;
                                 match a {
                                     Arg::Val(r) if ty(*r)? != pt => return Err(e("call arg type".into())),
                                     Arg::Ref(r) => {
@@ -474,7 +475,7 @@ impl Module {
                                 }
                             }
                             match (dst, callee.ret) {
-                                (Some(d), Some(r)) if ty(*d)? != callee.slots[r as usize] => {
+                                (Some(d), Some(r)) if Some(&ty(*d)?) != callee.slots.get(r as usize) => {
                                     return Err(e("call result type".into()))
                                 }
                                 (Some(_), None) => return Err(e("call result of a SUB".into())),

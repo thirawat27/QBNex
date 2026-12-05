@@ -15,8 +15,9 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     }
     let decoded = percent_decode(path)?;
     let b = decoded.as_bytes();
-    // `/C:/dir` -> `C:/dir`
-    let p = if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' { &decoded[1..] } else { &decoded[..] };
+    // `/C:/dir` -> `C:/dir` on Windows; elsewhere `/a:/x` is a real folder named `a:`
+    let drive = cfg!(windows) && b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':';
+    let p = if drive { &decoded[1..] } else { &decoded[..] };
     Some(PathBuf::from(p))
 }
 
@@ -87,9 +88,14 @@ fn percent_decode(s: &str) -> Option<String> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
+        // two hex digits exactly: from_str_radix alone would take a sign (`%+1`)
         if b[i] == b'%' && i + 2 < b.len() {
-            let h = std::str::from_utf8(&b[i + 1..i + 3]).ok()?;
-            out.push(u8::from_str_radix(h, 16).ok()?);
+            let (h, l) = (b[i + 1], b[i + 2]);
+            if !h.is_ascii_hexdigit() || !l.is_ascii_hexdigit() {
+                return None;
+            }
+            let digit = |d: u8| (d as char).to_digit(16).unwrap_or(0) as u8;
+            out.push(digit(h) * 16 + digit(l));
             i += 3;
         } else {
             out.push(b[i]);

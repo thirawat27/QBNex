@@ -104,6 +104,6 @@ fn main() -> ExitCode {
     if !open_browser(&url) {
         say(format!("Open {} in a browser.", qb_paint::c(qb_paint::LINK, &url)));
     }
-    serve::serve(listener, out.serve_root, out.serve_index);
+    serve::serve(listener, out.serve_root, out.serve_index, out.serve_scope);
     ExitCode::SUCCESS
 }

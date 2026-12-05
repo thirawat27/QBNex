@@ -18,6 +18,7 @@ pub struct Output {
     /// The folder `-r` serves, and the page in it.
     pub serve_root: PathBuf,
     pub serve_index: String,
+    pub serve_scope: crate::serve::Scope,
     pub data_files: usize,
     pub bytes: u64,
     pub warnings: Vec<String>,
@@ -169,6 +170,7 @@ pub fn run(o: &Options, search: &Search) -> Result<Output, String> {
             path: file,
             serve_root,
             serve_index,
+            serve_scope: crate::serve::Scope::PageOnly,
             data_files: files.len(),
             warnings,
         });
@@ -205,6 +207,7 @@ pub fn run(o: &Options, search: &Search) -> Result<Output, String> {
         path: out.clone(),
         serve_root: out,
         serve_index: "index.html".into(),
+        serve_scope: crate::serve::Scope::Folder,
         data_files: files.len(),
         bytes,
         warnings,

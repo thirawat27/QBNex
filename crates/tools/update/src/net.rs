@@ -53,6 +53,8 @@ fn agent(total: Option<Duration>) -> ureq::Agent {
     let b = ureq::Agent::config_builder()
         .user_agent(USER_AGENT)
         .http_status_as_error(false)
+        // check_url only sees the first URL; this also refuses a redirect to plain HTTP
+        .https_only(true)
         .tls_config(tls_config())
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)));

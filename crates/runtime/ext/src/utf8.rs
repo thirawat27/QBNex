@@ -32,11 +32,12 @@ pub fn len(s: &[u8]) -> usize {
 /// `MID$` by character: `start` is 1-based, `count` < 0 means "to the end".
 pub fn mid(s: &[u8], start: i64, count: i64) -> Vec<u8> {
     let r = char_ranges(s);
-    let first = (start.max(1) - 1) as usize;
+    // `as usize` would wrap a large start or count on a 32-bit target (wasm32)
+    let first = usize::try_from(start.max(1) - 1).unwrap_or(usize::MAX);
     if first >= r.len() || count == 0 {
         return Vec::new();
     }
-    let last = if count < 0 { r.len() } else { (first + count as usize).min(r.len()) };
+    let last = if count < 0 { r.len() } else { first.saturating_add(usize::try_from(count).unwrap_or(usize::MAX)).min(r.len()) };
     s[r[first].0..r[last - 1].1].to_vec()
 }
 

@@ -444,7 +444,9 @@ pub fn locate(row: i32, column: i32, passed: i32) {
             if row == 0 {
                 row = info.dwCursorPosition.Y as i32 + 1;
             }
-            let pos = win::COORD { X: (column - 1) as i16, Y: (row - 1) as i16 };
+            // clamped as on the other systems (`as i16` would wrap 70001 to another row)
+            let at = |v: i32| (v - 1).clamp(0, i32::from(i16::MAX)) as i16;
+            let pos = win::COORD { X: at(column), Y: at(row) };
             win::SetConsoleCursorPosition(win::std(win::STD_OUTPUT_HANDLE), pos);
         }
     }
@@ -473,10 +475,15 @@ pub fn locate(row: i32, column: i32, passed: i32) {
 
 /// COLOR on the console. Returns an error number (non-Windows range check).
 pub fn color(col1: u32, col2: u32, passed: i32) -> i32 {
+    // the same range on every system: a color above 255 (or a negative one, which
+    // arrives here wrapped) is Illegal function call
+    if (passed & 1 != 0 && col1 > 255) || (passed & 2 != 0 && col2 > 255) {
+        return 5;
+    }
     #[cfg(windows)]
     {
         let (fg, bg) = (passed & 1 != 0, passed & 2 != 0);
-        if ((fg && col1 > 15) || (bg && col2 > 15)) && col1 <= 255 && col2 <= 255 {
+        if (fg && col1 > 15) || (bg && col2 > 15) {
             // the console's own attributes have 16 colors: colors 16 to 255 go as a VT
             // sequence (Windows 10 and later consoles); without VT support nothing changes
             // SAFETY: Win32 calls with valid buffers.
@@ -516,9 +523,6 @@ pub fn color(col1: u32, col2: u32, passed: i32) -> i32 {
     #[cfg(all(not(windows), not(target_arch = "wasm32")))]
     {
         use crossterm::style::{Color, SetBackgroundColor, SetForegroundColor};
-        if (passed & 1 != 0 && col1 > 255) || (passed & 2 != 0 && col2 > 255) {
-            return 5;
-        }
         if passed & 1 != 0 {
             term(SetForegroundColor(Color::AnsiValue(ansi_color(col1))));
         }
@@ -529,9 +533,6 @@ pub fn color(col1: u32, col2: u32, passed: i32) -> i32 {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        if (passed & 1 != 0 && col1 > 255) || (passed & 2 != 0 && col2 > 255) {
-            return 5;
-        }
         if passed & 1 != 0 {
             write_raw(format!("\x1b[38;5;{col1}m").as_bytes());
         }

@@ -33,6 +33,7 @@ TYPE Url
     origin AS STRING
     queryCount AS INTEGER
     queryData AS STRING
+    hasAuthority AS INTEGER ' -1 when the text had "//" (file:///x has one, with no host)
 END TYPE
 ' The port of a URL: digits only, 0 to 65535 (an empty port means none, as in
 ' "http://h:/"). Returns -1 when portText is not a valid port.
@@ -67,6 +68,7 @@ SUB Url_Parse (urlParseParts AS Url, urlParseText AS STRING)
     urlParseParts.origin = ""
     urlParseParts.queryCount = 0
     urlParseParts.queryData = ""
+    urlParseParts.hasAuthority = 0
 
     rest = urlParseText
     p& = INSTR(rest, "#")
@@ -88,6 +90,7 @@ SUB Url_Parse (urlParseParts AS Url, urlParseText AS STRING)
     END IF
 
     IF LEFT$(rest, 2) = "//" THEN
+        urlParseParts.hasAuthority = -1
         rest = MID$(rest, 3)
         p& = INSTR(rest, "/")
         IF p& > 0 THEN
@@ -294,7 +297,7 @@ END FUNCTION
 FUNCTION Url_Format$ (urlFormatParts AS Url)
     DIM r$
     IF LEN(urlFormatParts.protocol) > 0 THEN r$ = urlFormatParts.protocol
-    IF LEN(urlFormatParts.hostname) > 0 THEN
+    IF LEN(urlFormatParts.hostname) > 0 OR urlFormatParts.hasAuthority THEN
         r$ = r$ + "//"
         IF LEN(urlFormatParts.username) > 0 THEN
             r$ = r$ + urlFormatParts.username
@@ -329,7 +332,7 @@ FUNCTION Url_Resolve$ (urlResolveBase AS STRING, urlResolveRelative AS STRING)
         query$ = MID$(r$, p&)
         r$ = LEFT$(r$, p& - 1)
     END IF
-    IF LEN(b.hostname) > 0 THEN
+    IF LEN(b.hostname) > 0 OR b.hasAuthority THEN
         authority$ = "//"
         IF LEN(b.username) > 0 THEN
             authority$ = authority$ + b.username

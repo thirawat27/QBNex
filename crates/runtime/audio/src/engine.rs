@@ -603,13 +603,12 @@ impl Engine {
                 return;
             }
             let frames = s.frames();
-            let len_secs = frames as f32 / rate as f32;
-            if seconds > len_secs as f64 {
+            // a stream of unknown length (0 frames) has no end to pass; it seeks
+            if frames > 0 && seconds > frames as f64 / f64::from(rate) {
                 s.playing = false;
                 return;
             }
-            let frame = (frames as f64 * (seconds / len_secs as f64)) as u64;
-            s.seek(frame as usize);
+            s.seek((seconds * f64::from(rate)) as usize);
         }
     }
 

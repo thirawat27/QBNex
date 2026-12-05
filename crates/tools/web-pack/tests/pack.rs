@@ -222,13 +222,25 @@ fn get(port: u16, request: &str) -> String {
     String::from_utf8_lossy(&r).into_owned()
 }
 
-/// Starts `qb-web-pack ... -r` (the browser is not opened) and returns the child and the port.
-fn start_run(e: &Env, args: &[&str]) -> (std::process::Child, u16) {
+/// The server under test; killed on drop so a failed assertion cannot leave it running
+/// (a live server keeps `cargo test` waiting).
+struct Server(std::process::Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts `qb-web-pack ... -r` (the browser is not opened) and returns the server and the port.
+fn start_run(e: &Env, args: &[&str]) -> (Server, u16) {
     let mut child = Command::new(BIN)
         .args(["--qb", e.qb.to_str().unwrap(), "--runtime", e.runtime.to_str().unwrap()])
         .args(args)
         .current_dir(&e.root)
         .env("QB_WEB_NO_BROWSER", "1")
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -250,8 +262,9 @@ fn start_run(e: &Env, args: &[&str]) -> (std::process::Child, u16) {
     // (it prints one more line when there is no browser to open).
     drop(lines);
     std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(child.try_wait().unwrap().is_none(), "the server stopped once its output was no longer read");
-    (child, port)
+    let mut server = Server(child);
+    assert!(server.0.try_wait().unwrap().is_none(), "the server stopped once its output was no longer read");
+    (server, port)
 }
 
 #[test]
@@ -259,9 +272,9 @@ fn run_serves_with_isolation_headers_and_stays_in_the_folder() {
     let e = env();
     let prog = program(&e);
     fs::write(e.root.join("secret.txt"), "TOPSECRET").unwrap();
-    let (mut child, port) = start_run(&e, &[prog.to_str().unwrap(), "-o", "site", "-r", "-p", "0"]);
+    let (_server, port) = start_run(&e, &[prog.to_str().unwrap(), "-o", "site", "-r", "-p", "0"]);
 
-    let r = get(port, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+    let r = get(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     assert!(r.starts_with("HTTP/1.1 200 OK"), "{r}");
     let lower = r.to_ascii_lowercase();
     assert!(lower.contains("cross-origin-opener-policy: same-origin"));
@@ -269,22 +282,24 @@ fn run_serves_with_isolation_headers_and_stays_in_the_folder() {
     assert!(lower.contains("content-type: text/html"));
     assert!(r.contains("qbnex-player"));
 
-    let w = get(port, "GET /qb_web.wasm HTTP/1.1\r\nHost: x\r\n\r\n");
+    let w = get(port, "GET /qb_web.wasm HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     assert!(w.to_ascii_lowercase().contains("content-type: application/wasm"), "{w}");
-    let j = get(port, "GET /qbnex.json HTTP/1.1\r\nHost: x\r\n\r\n");
+    let j = get(port, "GET /qbnex.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     assert!(j.to_ascii_lowercase().contains("content-type: application/json"));
-    let h = get(port, "HEAD /index.html HTTP/1.1\r\nHost: x\r\n\r\n");
+    let h = get(port, "HEAD /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     assert!(h.starts_with("HTTP/1.1 200") && !h.contains("qbnex-player"));
 
     for bad in ["/../secret.txt", "/%2e%2e/secret.txt", "/..%5csecret.txt", "/nope"] {
-        let r = get(port, &format!("GET {bad} HTTP/1.1\r\nHost: x\r\n\r\n"));
+        let r = get(port, &format!("GET {bad} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"));
         assert!(r.starts_with("HTTP/1.1 404"), "{bad}: {r}");
         assert!(!r.contains("TOPSECRET"));
     }
-    let r = get(port, "POST / HTTP/1.1\r\nHost: x\r\n\r\n");
+    let r = get(port, "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     assert!(r.starts_with("HTTP/1.1 405"));
-    child.kill().unwrap();
-    let _ = child.wait();
+    // a page on another site that points at this port (DNS rebinding) is refused
+    let r = get(port, "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n");
+    assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+    assert!(!r.contains("qbnex-player"));
 }
 
 #[test]
@@ -294,13 +309,14 @@ fn run_with_single_file_serves_that_file_and_takes_the_next_free_port() {
     // hold a port, then ask for it
     let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let want = held.local_addr().unwrap().port();
-    let (mut child, port) = start_run(&e, &[prog.to_str().unwrap(), "-sr", "-p", &want.to_string()]);
+    let (_server, port) = start_run(&e, &[prog.to_str().unwrap(), "-sr", "-p", &want.to_string()]);
     assert_ne!(port, want, "the port was taken");
-    let r = get(port, "GET /game.html HTTP/1.1\r\nHost: x\r\n\r\n");
+    let r = get(port, "GET /game.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     assert!(r.starts_with("HTTP/1.1 200 OK"), "{r}");
     assert!(r.contains("AGFzbQEAAAA="));
-    child.kill().unwrap();
-    let _ = child.wait();
+    // only the page itself is served, not the folder around it
+    let r = get(port, "GET /game.bas HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    assert!(r.starts_with("HTTP/1.1 404"), "{r}");
 }
 
 fn decode(s: &str) -> Vec<u8> {

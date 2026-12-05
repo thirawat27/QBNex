@@ -288,6 +288,10 @@ pub(crate) fn call_absolute(m: &mut [u8], defseg: usize, ds: u16, offset: u16, a
                 int(n, &mut c.r);
             }
             0xFF => {
+                // only PUSH r/m (/6) of the group is run; INC, DEC, CALL and JMP are not
+                if (c.rd(c.ip) >> 3) & 7 != 6 {
+                    return Err(86);
+                }
                 let l = c.ea();
                 let v = c.get(l, wsz);
                 c.push(v, wsz);

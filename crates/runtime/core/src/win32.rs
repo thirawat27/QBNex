@@ -1,8 +1,7 @@
 //! Minimal Win32 declarations used by the file, file-system and SHELL layers.
 //!
-//! The legacy runtime was compiled without `UNICODE`, so every call goes to the
-//! ANSI (`...A`) entry point, exactly as QB64 did. Declared by hand to keep
-//! the crate free of dependencies.
+//! Names go to the UTF-16 (`...W`) entry points (`wide_name`); the ANSI (`...A`) ones
+//! that remain take the program's bytes as they are (SHELL, file handles, COM ports).
 #![allow(non_snake_case, non_camel_case_types, clippy::upper_case_acronyms)]
 
 use std::ffi::c_void;
@@ -12,7 +11,6 @@ pub type BOOL = i32;
 pub type DWORD = u32;
 
 pub const INVALID_HANDLE_VALUE: HANDLE = usize::MAX as HANDLE;
-pub const INVALID_FILE_ATTRIBUTES: DWORD = 0xFFFF_FFFF;
 pub const FILE_ATTRIBUTE_DIRECTORY: DWORD = 0x10;
 pub const FILE_ATTRIBUTE_NORMAL: DWORD = 0x80;
 pub const GENERIC_READ: DWORD = 0x8000_0000;
@@ -74,28 +72,7 @@ pub struct FILETIME {
     pub hi: DWORD,
 }
 
-#[repr(C)]
-pub struct WIN32_FIND_DATAA {
-    pub dwFileAttributes: DWORD,
-    pub ftCreationTime: FILETIME,
-    pub ftLastAccessTime: FILETIME,
-    pub ftLastWriteTime: FILETIME,
-    pub nFileSizeHigh: DWORD,
-    pub nFileSizeLow: DWORD,
-    pub dwReserved0: DWORD,
-    pub dwReserved1: DWORD,
-    pub cFileName: [u8; MAX_PATH],
-    pub cAlternateFileName: [u8; 14],
-}
-
-impl WIN32_FIND_DATAA {
-    pub fn zeroed() -> Self {
-        // SAFETY: plain-old-data struct; all-zero is a valid value.
-        unsafe { std::mem::zeroed() }
-    }
-}
-
-/// `WIN32_FIND_DATAA` with UTF-16 names.
+/// The `FindFirstFileW` / `FindNextFileW` record.
 #[repr(C)]
 pub struct WIN32_FIND_DATAW {
     pub dwFileAttributes: DWORD,
@@ -218,14 +195,7 @@ unsafe extern "system" {
     pub fn SetCommState(h: HANDLE, dcb: *mut DCB) -> BOOL;
     pub fn SetCommTimeouts(h: HANDLE, t: *mut COMMTIMEOUTS) -> BOOL;
     pub fn ClearCommError(h: HANDLE, errors: *mut DWORD, stat: *mut COMSTAT) -> BOOL;
-    pub fn FindFirstFileA(name: *const u8, data: *mut WIN32_FIND_DATAA) -> HANDLE;
-    pub fn FindNextFileA(h: HANDLE, data: *mut WIN32_FIND_DATAA) -> BOOL;
     pub fn FindClose(h: HANDLE) -> BOOL;
-    pub fn DeleteFileA(name: *const u8) -> BOOL;
-    pub fn GetFileAttributesA(name: *const u8) -> DWORD;
-    pub fn GetCurrentDirectoryA(n: DWORD, buf: *mut u8) -> DWORD;
-    pub fn GetShortPathNameA(long: *const u8, short: *mut u8, n: DWORD) -> DWORD;
-    pub fn GetDiskFreeSpaceExA(dir: *const u8, avail: *mut u64, total: *mut u64, free: *mut u64) -> BOOL;
     pub fn FindFirstFileW(name: *const u16, data: *mut WIN32_FIND_DATAW) -> HANDLE;
     pub fn FindNextFileW(h: HANDLE, data: *mut WIN32_FIND_DATAW) -> BOOL;
     pub fn GetCurrentDirectoryW(n: DWORD, buf: *mut u16) -> DWORD;
@@ -252,8 +222,6 @@ unsafe extern "system" {
 unsafe extern "system" {
     pub fn ShellExecuteExA(info: *mut SHELLEXECUTEINFOA) -> BOOL;
     pub fn ShellExecuteExW(info: *mut SHELLEXECUTEINFOW) -> BOOL;
-    /// `path` must hold MAX_PATH bytes; a negative result is a failure.
-    pub fn SHGetFolderPathA(owner: HANDLE, csidl: i32, token: HANDLE, flags: DWORD, path: *mut u8) -> i32;
     /// `path` must hold MAX_PATH UTF-16 units; a negative result is a failure.
     pub fn SHGetFolderPathW(owner: HANDLE, csidl: i32, token: HANDLE, flags: DWORD, path: *mut u16) -> i32;
 }

@@ -18,17 +18,7 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
         r$ = LTRIM$(MID$(temp$, tempPos + 1))
         layout$ = SCase$("$Let ") + l$ + " = " + r$
 
-        FOR i = 7 TO UserDefineCount
-            IF UserDefineName$(i) = l$ THEN
-                UserDefineValue$(i) = r$
-                HandleSimpleDirective% = 1
-                EXIT FUNCTION
-            END IF
-        NEXT
-
-        UserDefineCount = UserDefineCount + 1
-        UserDefineName$(UserDefineCount) = l$
-        UserDefineValue$(UserDefineCount) = r$
+        SetUserDefine l$, r$
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
@@ -376,20 +366,29 @@ FUNCTION HandlePrepassMetaDirective% (upperLine AS STRING)
     NEXT
     defineValue = normalizedValue
 
+    SetUserDefine defineName, defineValue
+    HandlePrepassMetaDirective% = 1
+END FUNCTION
+
+'$LET name = value, the same in the prepass and the main pass: the flags from 8 on are the
+'program's (1 to 7 are built in, VERSION among them, and are not changed), and the list
+'grows past its first 1000 names instead of stopping the compiler
+SUB SetUserDefine (defineName AS STRING, defineValue AS STRING)
+    DIM i AS LONG
     FOR i = 8 TO UserDefineCount
-            IF UserDefineName$(i) = defineName THEN
-                UserDefineValue$(i) = defineValue
-            HandlePrepassMetaDirective% = 1
-            EXIT FUNCTION
+        IF UserDefineName$(i) = defineName THEN
+            UserDefineValue$(i) = defineValue
+            EXIT SUB
         END IF
     NEXT
-
+    IF UserDefineCount >= UBOUND(UserDefineName) THEN
+        REDIM _PRESERVE UserDefineName(0 TO UBOUND(UserDefineName) * 2) AS STRING
+        REDIM _PRESERVE UserDefineValue(0 TO UBOUND(UserDefineValue) * 2) AS STRING
+    END IF
     UserDefineCount = UserDefineCount + 1
     UserDefineName$(UserDefineCount) = defineName
     UserDefineValue$(UserDefineCount) = defineValue
-
-    HandlePrepassMetaDirective% = 1
-END FUNCTION
+END SUB
 
 FUNCTION HandleMainPassConditionalDirective% (upperLine AS STRING)
     DIM conditionText AS STRING

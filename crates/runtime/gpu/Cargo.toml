@@ -21,5 +21,3 @@ winit = "0.30"
 gltf = "1"
 # _SHADER compiles user WGSL with naga (same version as wgpu's) for clean error messages
 naga = { version = "30", features = ["wgsl-in"] }
-[dev-dependencies]
-glam = "0.34"

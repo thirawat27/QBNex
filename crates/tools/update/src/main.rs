@@ -409,7 +409,7 @@ fn download_and_start(asset: &release::Asset, expected: &str, place: &Place, wor
         std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("cannot make the installer executable: {e}"))?;
     }
     let log = workdir.parent().unwrap_or(workdir).join(format!("{}.log", workdir.file_name().and_then(|n| n.to_str()).unwrap_or("qbnex-update")));
-    let _ = std::fs::remove_file(&log);
+    create_log(&log)?;
     let job = apply::Job { setup, dir: place.root.clone(), log: log.clone(), workdir: workdir.to_path_buf() };
     apply::launch(&job)?;
     Ok(log)
@@ -419,17 +419,34 @@ fn mib(bytes: u64) -> String {
     if bytes == 0 { "size unknown".to_string() } else { format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0)) }
 }
 
-/// A new folder for the download, readable by this user only.
+/// Makes the helper's log as a new file of this user's. The log sits in the shared temp
+/// folder, so a file or link someone else put under the name is never opened: `create_new`
+/// fails on anything already there, a link included.
+fn create_log(log: &std::path::Path) -> Result<(), String> {
+    let _ = std::fs::remove_file(log);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(log).map(drop).map_err(|e| format!("cannot create {}: {e}", log.display()))
+}
+
+/// A new folder for the download, readable by this user only from the moment it exists.
 fn new_workdir() -> Result<PathBuf, String> {
     let base = std::env::temp_dir();
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     let dir = base.join(format!("qbnex-update-{}-{nanos}", std::process::id()));
-    std::fs::create_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
     }
+    b.create(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     Ok(dir)
 }
 

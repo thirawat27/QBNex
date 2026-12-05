@@ -97,14 +97,9 @@ impl Default for Server {
 /// aborted the server on a wrong one.
 pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
-/// Reads one message; `Ok(None)` at end of input.
-pub fn read_message(r: &mut impl std::io::BufRead) -> std::io::Result<Option<Message>> {
-    use std::io::{Error, ErrorKind};
-    match read_frame(r)? {
-        Some(body) => serde_json::from_slice(&body).map(Some).map_err(|e| Error::new(ErrorKind::InvalidData, e)),
-        None => Ok(None),
-    }
-}
+/// Largest source file read from disk (an `$INCLUDE` the editor does not have open).
+const MAX_SOURCE: u64 = 16 * 1024 * 1024;
+
 
 /// Reads the body of one message without parsing it; `Ok(None)` at end of
 /// input. An error here means the header framing is broken (the next message
@@ -415,6 +410,10 @@ impl Server {
         let cached = self.disk.borrow().get(&key).filter(|(s, d)| stamp == Some(*s) && d.uri == uri).map(|(_, d)| d.clone());
         if cached.is_some() {
             return cached;
+        }
+        // an include can name any file; a huge one is not read into memory
+        if std::fs::metadata(&path).ok()?.len() > MAX_SOURCE {
+            return None;
         }
         let bytes = std::fs::read(&path).ok()?;
         let (text, _) = qb_syntax::encoding::decode(&bytes);
@@ -801,12 +800,11 @@ impl Server {
         let at = doc.as_deref().map(|d| (d, d.offset(pos)));
         if let Some(at) = at {
             let chain = dotted_before(&at.0.parse.text, at.1);
-            let ty = match chain.split_last() {
-                Some((_, recv)) if !recv.is_empty() => Self::receiver_type(&self.file_set(uri), recv, at),
-                _ => None,
-            };
-            if let Some(ty) = ty {
-                return lt::CompletionResponse::Array(Self::members(&self.file_set(uri), &ty));
+            if let Some((_, recv)) = chain.split_last().filter(|(_, r)| !r.is_empty()) {
+                let files = self.file_set(uri);
+                if let Some(ty) = Self::receiver_type(&files, recv, at) {
+                    return lt::CompletionResponse::Array(Self::members(&files, &ty));
+                }
             }
         }
         if dot_typed { lt::CompletionResponse::Array(vec![]) } else { self.all_completions(uri, at) }

@@ -5,7 +5,8 @@ All notable changes to QBNex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+
+## [2.1.1] - 2026-12-05
 
 ### Added
 
@@ -15,9 +16,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Every screen of `qb` and of its tools (`qb fmt`, `qb web`, `qb update`, `qb lsp`, `qb dap`, `qbnex-setup`) uses the same colors, taken from the logo: headings in sky blue, versions and good news in green, and a command line shaded word by word, with `qb` in green, its commands and switches in periwinkle and the files and values they take in light blue. Errors are soft red, warnings yellow and notes gray everywhere, and the version is written `v2.1.0` on every screen. The tools color their output only on a terminal and not when `NO_COLOR` is set, as `qb` does.
+- Every screen of `qb` and of its tools (`qb fmt`, `qb web`, `qb update`, `qb lsp`, `qb dap`, `qbnex-setup`) uses the same colors, taken from the logo: headings in sky blue, versions and good news in green, and a command line shaded word by word, with `qb` in green, its commands and switches in periwinkle and the files and values they take in light blue. Errors are soft red, warnings yellow and notes gray everywhere, and the version is written `v<version>` on every screen. The tools color their output only on a terminal and not when `NO_COLOR` is set, as `qb` does.
 - The AppImage's AppStream data lists four screenshots, led by one that shows a program, its build in a terminal and the window of the program it made.
 
+### Fixed
+
+- `ON ERROR GOTO 0` inside an error handler in a SUB or FUNCTION ends the handler as `RESUME` does, so the procedure's reference parameters are read back and a later handler sees their current values.
+- A reference to an array element that the called procedure `ERASE`s is error 9 (Subscript out of range) instead of reading or writing a leftover element.
+- `ENVIRON` keeps bytes that are not UTF-8 (`CHR$(233)`) as they are, so `ENVIRON$` reads back what was set.
+- `_INFLATE$` without a size starts from a buffer near the likely size and doubles it, instead of clearing 10 MB for every call and inflating again in 10 MB steps; running out of memory is error 7.
+- `CALL ABSOLUTE` reports the x86 opcodes `INC`, `DEC`, `CALL` and `JMP` of group `FF` as unsupported (error 86) instead of running them as `PUSH`.
+- Console `COLOR` above 255 or below 0 is Illegal function call on Windows too, and `LOCATE` past row or column 32767 no longer wraps there.
+- A file read that fails part way keeps the file position in step with what was read, so `LOC`, `EOF` and `SEEK` stay right after `ON ERROR RESUME NEXT` (Linux, macOS).
+- `_SNDSETPOS` on a streamed sound of unknown length seeks instead of stopping the sound.
+- `_HTTP` follows a relative redirect whose query holds a URL (`/login?next=https://...`), and drops the `Content-*` headers when a redirect turns the request into a GET without its body.
+- The UTF-8 `MID` and `REGEX` start and count are no longer cut down on 32-bit targets (the web runtime).
+- `qb lsp` does not read an `$INCLUDE` file over 16 MB, keeps `/a:/x` a path on Linux and macOS, and refuses a malformed `%` escape in a URI.
+- On Windows the installer refuses an install folder whose name holds `;`, which the PATH would split in two.
+- A program whose launcher could not use the cache folder no longer leaves a copy of the runner in the temporary folder on every run (Linux, macOS).
+- A damaged program file is reported as damaged instead of crashing the launcher when its runner length is wrong.
+- `licenses/THIRD_PARTY.TXT` lists the crates of `qb update` and `qb web` too, at the versions in `Cargo.lock`.
+- CI: the CLI smoke test expects the new `Run qb --help for usage.` line; a release fails when `CHANGELOG.md` has no section for its tag instead of publishing another version's notes; `selfhost_fixpoint.sh` removes its intermediate compilers when it fails.
+
+### Security
+
+- `qb web -s -r` of a single HTML file serves that page only, not the rest of the source folder, and the server answers only requests addressed to `localhost`, `127.0.0.1` or `[::1]` (a web page cannot reach it through DNS rebinding).
+- `qb update` creates its log as a new file of the user's own, so a link planted under its name in the shared temporary folder is never followed; its download folder is private from the moment it exists, and a redirect to plain HTTP is refused.
 ## [2.1.0] - 2026-12-05
 
 ### Added
@@ -644,7 +668,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/thirawat27/QBNex/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/thirawat27/QBNex/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/thirawat27/QBNex/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/thirawat27/QBNex/releases/tag/v2.0.0

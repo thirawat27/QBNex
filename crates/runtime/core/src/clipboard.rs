@@ -68,13 +68,18 @@ mod platform {
             let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len() + nul);
             if !h.is_null() {
                 let p = GlobalLock(h).cast::<u8>();
+                // the block is the clipboard's only once SetClipboardData took it
+                let mut given = false;
                 if !p.is_null() {
                     std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
                     if nul == 1 {
                         *p.add(bytes.len()) = 0;
                     }
                     GlobalUnlock(h);
-                    SetClipboardData(u32::from(format), h);
+                    given = !SetClipboardData(u32::from(format), h).is_null();
+                }
+                if !given {
+                    windows_sys::Win32::Foundation::GlobalFree(h);
                 }
             }
             CloseClipboard();
@@ -162,7 +167,9 @@ mod platform {
                 ReleaseDC(null_mut(), hdc);
                 return;
             }
-            std::ptr::copy_nonoverlapping(img.pixels.as_ptr(), bits.cast::<u32>(), img.pixels.len());
+            // the section holds w*h pixels, whatever the image's pixel list says
+            let n = img.pixels.len().min(w.max(0) as usize * h.max(0) as usize);
+            std::ptr::copy_nonoverlapping(img.pixels.as_ptr(), bits.cast::<u32>(), n);
             let copy = CreateCompatibleBitmap(hdc, w, h);
             let dst = CreateCompatibleDC(hdc);
             let src = CreateCompatibleDC(hdc);

@@ -48,10 +48,40 @@ pub const PACKED_EXE_VAR: &str = "QBNEX_PACKED_EXE";
 /// No other thread may read or write the environment at the same time (call it
 /// first thing in `main`).
 pub unsafe fn take_packed_exe() -> Option<std::path::PathBuf> {
+    // SAFETY: the caller's contract.
+    unsafe { remove_private_dir() };
     let v = std::env::var_os(PACKED_EXE_VAR)?;
     // SAFETY: the caller's contract.
     unsafe { std::env::remove_var(PACKED_EXE_VAR) };
     (!v.is_empty()).then(|| v.into())
+}
+
+/// Environment variable through which `qb-stub` names the folder of this run only that
+/// it unpacked the runner into when the cache could not be written. On Unix the
+/// launcher becomes the runner (exec) and cannot remove the folder afterwards, so the
+/// runner removes it as it starts: a running program's file may be deleted there.
+pub const PRIVATE_DIR_VAR: &str = "QBNEX_PRIVATE_RUNNER_DIR";
+
+/// # Safety
+/// As [`take_packed_exe`].
+unsafe fn remove_private_dir() {
+    let Some(v) = std::env::var_os(PRIVATE_DIR_VAR) else { return };
+    // SAFETY: the caller's contract.
+    unsafe { std::env::remove_var(PRIVATE_DIR_VAR) };
+    if !cfg!(unix) {
+        return;
+    }
+    // only the folder the launcher made: in the temp folder, named as it names it, and
+    // holding this very runner (a stray variable never deletes anything else)
+    // (resolved: on macOS the temp folder is reached through a link)
+    let real = |p: std::path::PathBuf| std::fs::canonicalize(p).ok();
+    let (Some(dir), Some(temp)) = (real(v.into()), real(std::env::temp_dir())) else { return };
+    let ours = dir.parent() == Some(temp.as_path())
+        && dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("qbnex-runner-"))
+        && std::env::current_exe().ok().and_then(real).is_some_and(|me| me.starts_with(&dir));
+    if ours {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

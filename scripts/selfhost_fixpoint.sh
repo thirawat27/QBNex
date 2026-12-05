@@ -16,6 +16,8 @@ if [ ! -x ./qb ]; then
 fi
 rm -rf "$WORK"
 mkdir -p "$WORK"
+# Remove the intermediate compilers on every exit, failure included (as the .cmd does).
+trap 'rm -f qb-gen2 qb-gen3' EXIT
 
 echo "[fixpoint] gen1 -> qb-gen2"
 ./qb compiler/qbnex.bas -q -o qb-gen2 > "$WORK/gen2.log" 2>&1 || { cat "$WORK/gen2.log"; echo "[FAIL] gen1 could not build gen2"; exit 1; }
@@ -38,5 +40,4 @@ if [ "${1:-}" = "--conformance" ]; then
   echo "[fixpoint] conformance with qb-gen3"
   cargo run --release -q -p qbnex-conformance -- --qb ./qb-gen3 --work "$WORK/conf" --timeout 60
 fi
-rm -f qb-gen2 qb-gen3
 echo "[PASS] self-host fixpoint"

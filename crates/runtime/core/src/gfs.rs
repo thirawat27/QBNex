@@ -1658,7 +1658,11 @@ mod os {
                 Ok(n) => done += n,
                 // a signal arrived during the call: nothing was read, ask again
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return (-7, done as i64),
+                // the OS offset moved by what was read: keep the position with it
+                Err(_) => {
+                    s.file.pos += done as i64;
+                    return (-7, done as i64);
+                }
             }
         }
         s.file.pos += done as i64;

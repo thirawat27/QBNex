@@ -297,8 +297,9 @@ SUB JsonObjectSet (objectIndex AS INTEGER, memberName AS STRING, valueIndex AS I
             JsonNextSibling%(c%) = JsonNextSibling%(old%)
             IF p% > 0 THEN JsonNextSibling%(p%) = c% ELSE JsonFirstChild%(objectIndex) = c%
             IF JsonLastChild%(objectIndex) = old% THEN JsonLastChild%(objectIndex) = c%
-            JsonParent%(old%) = 0
-            JsonNextSibling%(old%) = 0
+            ' the object owned the value it replaces: give it back, or every update of
+            ' a key would keep one more value until the pool of 32767 runs out
+            JsonFreeTree old%
             EXIT SUB
         END IF
         p% = old%
@@ -317,8 +318,8 @@ SUB JsonObjectRemove (objectIndex AS INTEGER, memberName AS STRING)
             IF p% > 0 THEN JsonNextSibling%(p%) = JsonNextSibling%(c%) ELSE JsonFirstChild%(objectIndex) = JsonNextSibling%(c%)
             IF JsonLastChild%(objectIndex) = c% THEN JsonLastChild%(objectIndex) = p%
             JsonChildCount%(objectIndex) = JsonChildCount%(objectIndex) - 1
-            JsonParent%(c%) = 0
-            JsonNextSibling%(c%) = 0
+            ' the removed value (and all in it) is given back, as Json_Free does
+            JsonFreeTree c%
             EXIT SUB
         END IF
         p% = c%
@@ -852,7 +853,7 @@ FUNCTION JsonParseArrayAt% ()
 END FUNCTION
 
 FUNCTION JsonParseObjectAt% ()
-    DIM o%, v%, k$, old%
+    DIM o%, v%, k$
     JsonDepth% = JsonDepth% + 1
     IF JsonDepth% > JSON_MAX_DEPTH THEN
         JsonFail "nesting too deep"
@@ -887,12 +888,8 @@ FUNCTION JsonParseObjectAt% ()
         JsonPos& = JsonPos& + 1
         v% = JsonParseAny%
         IF LEN(JsonErrMsg$) THEN EXIT FUNCTION
-        ' a duplicate key keeps the last value: the one it replaces is given back
-        old% = JsonObjectGet%(o%, k$)
+        ' a duplicate key keeps the last value (JsonObjectSet gives the old one back)
         JsonObjectSet o%, k$, v%
-        IF old% > 0 THEN
-            IF JsonParent%(old%) = 0 THEN JsonFreeTree old%
-        END IF
         JsonSkipWs
         SELECT CASE JsonPeek%
             CASE 44
@@ -1046,7 +1043,7 @@ SUB Json_SetNull (o AS INTEGER, keyName AS STRING)
     JsonObjectSet o, keyName, JsonCreateNull%
 END SUB
 
-' Removes member keyName of object o.
+' Removes member keyName of object o and gives its value back (its handle is then invalid).
 SUB Json_Remove (o AS INTEGER, keyName AS STRING)
     JsonObjectRemove o, keyName
 END SUB

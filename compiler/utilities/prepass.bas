@@ -5,7 +5,7 @@ SUB EnsureInvalidLineCapacity (targetLineNumber AS LONG)
 
     newSize = UBOUND(InValidLine) * 2
     IF newSize < targetLineNumber + 1000 THEN newSize = targetLineNumber + 1000
-    REDIM _PRESERVE InValidLine(1 TO newSize) AS _BYTE
+    REDIM _PRESERVE InValidLine(0 TO newSize) AS _BYTE 'keeps DIM's lower bound: 0 is a line number too
 END SUB
 
 FUNCTION ResolveColorSupportInclude$ (colorDepth AS LONG)

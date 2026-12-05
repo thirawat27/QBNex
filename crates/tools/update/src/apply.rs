@@ -109,7 +109,9 @@ fn note(log: &mut File, text: &str) {
 
 /// The helper's work. Returns the exit code of the installer (1 when it could not run).
 pub fn finish(job: &Job, wait: Duration) -> i32 {
-    let Ok(mut log) = OpenOptions::new().create(true).append(true).open(&job.log) else { return 1 };
+    // made by `qb update` (create_log); opening, not creating, keeps a link planted in
+    // the shared temp folder from being followed
+    let Ok(mut log) = OpenOptions::new().append(true).open(&job.log) else { return 1 };
     // `qb` exits right after it starts the updater; a moment more lets its process end
     std::thread::sleep(Duration::from_millis(300));
     if !wait_until_free(&job.dir, wait) {
@@ -177,6 +179,7 @@ mod tests {
         let dir = temp("ok-dir");
         let log = work.parent().unwrap().join(format!("qbnex-apply-ok-{}.log", std::process::id()));
         let _ = std::fs::remove_file(&log);
+        std::fs::write(&log, "").unwrap(); // qb update makes the log before the helper runs
         let job = Job { setup: fake_installer(&work, 0), dir: dir.clone(), log: log.clone(), workdir: work };
         assert_eq!(finish(&job, Duration::from_secs(2)), 0);
         let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
@@ -196,6 +199,7 @@ mod tests {
         let dir = temp("fail-dir");
         let log = work.parent().unwrap().join(format!("qbnex-apply-fail-{}.log", std::process::id()));
         let _ = std::fs::remove_file(&log);
+        std::fs::write(&log, "").unwrap(); // qb update makes the log before the helper runs
         let job = Job { setup: fake_installer(&work, 3), dir: dir.clone(), log: log.clone(), workdir: work };
         assert_eq!(finish(&job, Duration::from_secs(2)), 3);
         let text = std::fs::read_to_string(&log).unwrap();
@@ -211,6 +215,7 @@ mod tests {
         let dir = temp("missing-dir");
         let log = work.parent().unwrap().join(format!("qbnex-apply-missing-{}.log", std::process::id()));
         let _ = std::fs::remove_file(&log);
+        std::fs::write(&log, "").unwrap(); // qb update makes the log before the helper runs
         let job = Job { setup: work.join("no-such-setup"), dir: dir.clone(), log: log.clone(), workdir: work };
         assert_eq!(finish(&job, Duration::from_secs(1)), 1);
         assert!(std::fs::read_to_string(&log).unwrap().contains("Cannot run the installer"));

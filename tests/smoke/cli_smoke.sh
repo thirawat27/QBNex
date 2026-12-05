@@ -127,7 +127,7 @@ grep -F "Unknown switch: --definitely-invalid" "$OUT_INVALID" >/dev/null 2>&1 ||
   echo "[FAIL] Unknown switch output is missing the switch error."
   FAIL=1
 }
-grep -F "Run 'qb --help' for usage." "$OUT_INVALID" >/dev/null 2>&1 || {
+grep -F "Run qb --help for usage." "$OUT_INVALID" >/dev/null 2>&1 || {
   echo "[FAIL] Unknown switch output is missing usage guidance."
   FAIL=1
 }
