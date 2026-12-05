@@ -19,6 +19,7 @@ members = [
     "crates/runtime/ext",
     "crates/web",
     "crates/tools/dap",
+    "crates/tools/web-pack",
     "crates/tools/setup",
     "tests/conformance",
     "crates/compat/paste",

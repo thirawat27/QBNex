@@ -80,8 +80,52 @@ jobs:
             fi
           fi
 
-  build:
+  # qb_web.wasm (the QBNex VM for browsers) is built once, on Linux. Every bundle gets the
+  # same file in its web/ folder, next to the scripts of crates/web/www, for `qb web`.
+  web-wasm:
     needs: check-tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        run: for i in 1 2 3 4 5; do sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y libasound2-dev libudev-dev libxkbcommon-dev libx11-dev pkg-config && ok=1 && break; sleep 20; done; [ -n "${ok:-}" ]
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          rustc -vV
+
+      - name: Install wasm-opt
+        run: |
+          for i in 1 2 3; do sudo apt-get -o Acquire::Retries=5 install -y binaryen && ok=1 && break; sleep 20; done
+          wasm-opt --version || echo "::warning::wasm-opt is not available; the module is not optimized"
+
+      - name: Build qb_web.wasm
+        shell: bash
+        run: bash ./.github/scripts/build_web_wasm.sh dist/web-runtime/qb_web.wasm
+
+      # The same checks as the CI web job, against the module that ships.
+      - name: Web runtime tests
+        shell: bash
+        run: node crates/web/tests/run.mjs dist/web-runtime/qb_web.wasm
+
+      - name: Upload web runtime
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-wasm
+          path: dist/web-runtime/qb_web.wasm
+          if-no-files-found: error
+
+  build:
+    needs: [check-tag, web-wasm]
     runs-on: ${{ matrix.runs_on }}
     # Clean build, tests and (macOS) up to 30 minutes of notarization.
     timeout-minutes: 120
@@ -115,10 +159,18 @@ jobs:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
       QBNEX_CI: "1"
       QBNEX_BUNDLE_DIR: dist/bundle/qbnex
+      # the wasm of the web-wasm job; portable_bundle.* puts it in the bundle's web/ folder
+      QBNEX_WEB_WASM: ${{ github.workspace }}/dist/web-runtime/qb_web.wasm
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+
+      - name: Download web runtime
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: web-wasm
+          path: dist/web-runtime
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -157,14 +209,14 @@ jobs:
         shell: bash
         run: cargo run --locked --release -p qbnex-conformance -- --timeout 60
 
-      # The tools behind `qbnex fmt|lsp|dap` go into the bundle; qbnex-setup builds the installer.
+      # The tools behind `qbnex fmt|lsp|dap|web` go into the bundle; qbnex-setup builds the installer.
       - name: Build developer tools and installer
         shell: bash
-        run: cargo build --locked --release -p qb-fmt -p qb-lsp -p qb-dap -p qb-setup
+        run: cargo build --locked --release -p qb-fmt -p qb-lsp -p qb-dap -p qb-web-pack -p qb-setup
 
       # Code signing runs only when the repository has the signing secrets; without them
-      # it prints a notice and the release is built unsigned. Only qb-fmt, qb-lsp and
-      # qb-dap are signed: qb, the runner copies (every compiled program) and the
+      # it prints a notice and the release is built unsigned. Only qb-fmt, qb-lsp,
+      # qb-dap and qb-web-pack are signed: qb, the runner copies (every compiled program) and the
       # one-file installers carry data appended after the executable and are found by a
       # trailer at the end of the file, which a signature would break (Windows) or which
       # codesign refuses (macOS). The secrets and their format are in CONTRIBUTING.md.
@@ -182,7 +234,7 @@ jobs:
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
           if (-not $signtool) { throw 'signtool.exe was not found in the Windows SDK' }
-          $files = @('qb-fmt', 'qb-lsp', 'qb-dap') | ForEach-Object { "target/release/$_.exe" }
+          $files = @('qb-fmt', 'qb-lsp', 'qb-dap', 'qb-web-pack') | ForEach-Object { "target/release/$_.exe" }
           $pfx = Join-Path $env:RUNNER_TEMP 'qbnex-sign.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
           try {
@@ -210,7 +262,7 @@ jobs:
               exit 0
             fi
           done
-          files="target/release/qb-fmt target/release/qb-lsp target/release/qb-dap"
+          files="target/release/qb-fmt target/release/qb-lsp target/release/qb-dap target/release/qb-web-pack"
           keychain="$RUNNER_TEMP/qbnex-sign.keychain-db"
           p12="$RUNNER_TEMP/qbnex-sign.p12"
           stage="$RUNNER_TEMP/qbnex-notarize"

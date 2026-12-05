@@ -33,9 +33,9 @@ copy_if_exists "${repo_root}/compiler/stdlib" "${output_dir}/compiler/stdlib"
 copy_if_exists "${repo_root}/compiler/support" "${output_dir}/compiler/support"
 # QIR runner (every compiled program is a copy of it plus the program's QIR).
 copy_if_exists "${repo_root}/crates/engine/exec/bin" "${output_dir}/crates/engine/exec/bin"
-# Developer tools behind `qbnex fmt|lsp|dap`, when a cargo release build made them;
+# Developer tools behind `qbnex fmt|lsp|dap|web`, when a cargo release build made them;
 # otherwise the launcher reports how to build them.
-for tool in qb-fmt qb-lsp qb-dap; do
+for tool in qb-fmt qb-lsp qb-dap qb-web-pack; do
   copy_if_exists "${repo_root}/target/release/${tool}" "${output_dir}/${tool}"
 done
 for notice in LICENSE LICENSE-EXCEPTION.txt NOTICE.txt TRADEMARKS.md; do
@@ -44,3 +44,27 @@ done
 copy_if_exists "${repo_root}/licenses" "${output_dir}/licenses"
 copy_if_exists "${repo_root}/README.md" "${output_dir}/README.md"
 copy_if_exists "${repo_root}/CHANGELOG.md" "${output_dir}/CHANGELOG.md"
+# The browser runtime behind `qbnex web`: the scripts from crates/web/www and the wasm VM.
+# The wasm is built once on Linux (release.yml, ci.yml); QBNEX_WEB_WASM names it, else a
+# cargo build in target/wasm is used. Without a wasm there is no web/ folder, and
+# qb-web-pack reports that it is missing.
+web_wasm="${QBNEX_WEB_WASM:-}"
+if [[ -z "${web_wasm}" ]]; then
+  for profile in wasm-release release; do
+    candidate="${repo_root}/target/wasm/wasm32-unknown-unknown/${profile}/qb_web.wasm"
+    if [[ -f "${candidate}" ]]; then web_wasm="${candidate}"; break; fi
+  done
+fi
+if [[ -n "${web_wasm}" && -f "${web_wasm}" ]]; then
+  mkdir -p "${output_dir}/web"
+  cp "${web_wasm}" "${output_dir}/web/qb_web.wasm"
+  for f in qbnex.js worker.js player.js template.html; do
+    if [[ ! -f "${repo_root}/crates/web/www/${f}" ]]; then
+      echo "portable_bundle: crates/web/www/${f} is missing" >&2
+      exit 1
+    fi
+    cp "${repo_root}/crates/web/www/${f}" "${output_dir}/web/${f}"
+  done
+else
+  echo "portable_bundle: no qb_web.wasm (set QBNEX_WEB_WASM); the bundle has no web/ folder" >&2
+fi

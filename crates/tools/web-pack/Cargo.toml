@@ -1,0 +1,22 @@
+[package]
+name = "qb-web-pack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Packs a QBasic/QB64/QBNex program for the browser (`qb web`): compiles it to QIR and writes a page that runs it on the qb-web wasm VM."
+publish = false
+
+[lib]
+name = "qb_web_pack"
+path = "src/lib.rs"
+
+[[bin]]
+name = "qb-web-pack"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
