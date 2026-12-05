@@ -1,0 +1,42 @@
+QIR 1
+meta console only
+func main
+line 2
+const.str %0 x6561726C792E747874
+const.i32 %1 1
+const.i32 %2 0
+const.i32 %3 2
+rt OPEN %0 %3 %1 %2
+line 2
+const.i32 %4 1
+const.str %5 x7772697474656E206265666F72652074686520656E64
+rt PRINTS %4 %5
+rt PRINTNL %4
+line 2
+const.i32 %6 1
+rt CLOSE %6
+line 3
+const.f64 %8 0.2E+0
+rt %7 DELAYBEGIN %8
+label ~Y1
+rt %9 DELAYSTEP %7
+jz %9 ~Y1.E
+jmp ~Y1
+label ~Y1.E
+line 4
+const.str %10 x656E64
+const.i32 %11 0
+rt PRINTS %11 %10
+const.i32 %12 0
+rt PRINTNL %12
+call SUB_QBNEX_TOPLEVEL_RUNTIME0
+end
+endfunc
+func SUB_QBNEX_TOPLEVEL_RUNTIME0
+label ~EXIT
+ret
+endfunc
+func SUB_VWATCH
+label ~EXIT
+ret
+endfunc

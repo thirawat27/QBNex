@@ -90,3 +90,13 @@ opt-level = "z"
 
 [profile.dev]
 panic = "abort"
+
+# The browser build (crates/web): qb_web.wasm is downloaded by every visitor, so it
+# gets fat LTO, which the native binaries skip.
+#   cargo build -p qb-web --profile wasm-release --target wasm32-unknown-unknown
+[profile.wasm-release]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

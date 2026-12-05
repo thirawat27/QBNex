@@ -15,10 +15,14 @@
 //! - **INPUT** reads the stdin text given to [`qb_web_run`] and echoes what it
 //!   consumed on the screen. There is no interactive keyboard yet: a wasm call
 //!   cannot wait for the page's events.
-//! - **Unsupported** host services return QBasic errors, never a trap: files
-//!   and directories (no file system: error 75/53), TCP/HTTP, SHELL, the
-//!   clipboard (page-private), sound (silent). Any other import the module
-//!   needs is stubbed by the page with an error.
+//! - **Files** live in an in-memory tree (`qb_runtime::vfs`), one per run:
+//!   OPEN, GET/PUT, INPUT #, KILL, NAME, MKDIR, FILES, ... work on it with the
+//!   desktop's error numbers. The page seeds it before the run
+//!   ([`qb_web_fs_put`]) and reads back what the program wrote
+//!   ([`qb_web_fs_changed`], [`qb_web_fs_get`]) to keep it.
+//! - **Unsupported** host services return QBasic errors, never a trap:
+//!   TCP/HTTP, SHELL, the clipboard (page-private). Any other import the
+//!   module needs is stubbed by the page with an error.
 //!
 //! Export interface: every export is `qb_web_*`; strings and buffers are
 //! (pointer, length) pairs in wasm memory, allocated with [`qb_web_alloc`].
@@ -198,17 +202,29 @@ pub extern "C" fn qb_web_buf() -> *const u8 {
 
 static FRAME_SIZE: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
+/// The screen record [`qb_web_frame`] 0 last rendered: a frame that shows the
+/// same is not rendered and sent again (a program waiting in an INKEY$ loop
+/// presents the same screen many times a second).
+#[cfg(target_arch = "wasm32")]
+static SHOWN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
 /// Renders a screen into the result buffer as RGBA (`qb_web_buf`, width
 /// [`qb_web_frame_width`], height [`qb_web_frame_height`]); returns 1, or 0
 /// when there is none. `which`: 0 = the frame `_DISPLAY` just finished (call
-/// it from the `qb_web_present` import, also while the program runs), 1 =
-/// the screen when the last run stopped.
+/// it from the `qb_web_present` import, also while the program runs; 2 when
+/// it shows the same as the last one, which is then not rendered), 1 = the
+/// screen when the last run stopped.
 #[unsafe(no_mangle)]
 pub extern "C" fn qb_web_frame(which: i32) -> i32 {
     let f = match which {
         #[cfg(target_arch = "wasm32")]
         0 => {
-            let rec = lock(&qb_runtime::gfx::capture::WEB_FRAME).clone();
+            let rec = lock(&qb_runtime::gfx::capture::WEB_FRAME);
+            let mut shown = lock(&SHOWN);
+            if *rec == *shown {
+                return 2;
+            }
+            shown.clone_from(&rec);
             screen::parse(&rec).map(|p| screen::render(&p))
         }
         1 => lock(&LAST).screen.clone(),
@@ -236,6 +252,51 @@ pub extern "C" fn qb_web_frame_height() -> u32 {
 pub extern "C" fn qb_web_poll_stdout() -> usize {
     let v = lock(&OUT).clone();
     publish(v)
+}
+
+// --- file system (the run's in-memory tree) ------------------------------------
+
+/// Puts a file into the file system before the run (a bundle file, or one the
+/// page kept from an earlier visit): `path` is UTF-8, relative to the folder
+/// the program starts in, with `/` or `\`; the folders on the way are made. A
+/// path that ends with `/` makes an empty folder. Returns 0, or -1 for a name
+/// the file system does not take (a folder of that name, `*`, ...). Seeded
+/// files are not reported by [`qb_web_fs_changed`].
+///
+/// # Safety
+/// Both buffers readable for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_web_fs_put(path: *const u8, path_len: usize, data: *const u8, data_len: usize) -> i32 {
+    // SAFETY: caller contract.
+    let (path, data) = unsafe { (bytes(path, path_len), bytes(data, data_len)) };
+    match qb_runtime::vfs::fs().put(&String::from_utf8_lossy(path), data) {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
+}
+
+/// Paths the program wrote, made, renamed or removed since the last call,
+/// one per line (LF) in the result buffer; returns its length. A folder ends
+/// with `/`. [`qb_web_fs_get`] tells which of them still exist.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_web_fs_changed() -> usize {
+    let list = qb_runtime::vfs::fs().changed();
+    publish(list.join("\n").into_bytes())
+}
+
+/// Copies a file into the result buffer and returns its length; -1 when there
+/// is no such file. A folder path (ending with `/`) gives 0 when the folder is
+/// there.
+///
+/// # Safety
+/// `path` readable for `path_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_web_fs_get(path: *const u8, path_len: usize) -> i32 {
+    // SAFETY: caller contract.
+    let path = unsafe { bytes(path, path_len) };
+    let Some(v) = qb_runtime::vfs::fs().get(&String::from_utf8_lossy(path)) else { return -1 };
+    // files over 2 GiB do not fit wasm32 memory anyway
+    i32::try_from(publish(v)).unwrap_or(-1)
 }
 
 /// Mixes the next `frames` stereo frames of the program's sound (SOUND,

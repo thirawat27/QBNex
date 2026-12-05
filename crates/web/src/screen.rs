@@ -54,11 +54,9 @@ pub fn parse(rec: &[u8]) -> Option<Page> {
     Some(Page { width, height, bytes_per_pixel: bpp, mode, data, palette })
 }
 
-fn put(rgba: &mut [u8], i: usize, argb: u32) {
-    rgba[4 * i] = (argb >> 16) as u8;
-    rgba[4 * i + 1] = (argb >> 8) as u8;
-    rgba[4 * i + 2] = argb as u8;
-    rgba[4 * i + 3] = 255;
+/// An ARGB colour as the canvas's RGBA bytes (opaque).
+fn rgba_of(argb: u32) -> [u8; 4] {
+    [(argb >> 16) as u8, (argb >> 8) as u8, argb as u8, 255]
 }
 
 /// Character a text cell shows as text (control codes and NUL as spaces; a cell
@@ -78,14 +76,17 @@ pub fn render(p: &Page) -> Frame {
     }
     let (w, h) = (p.width as usize, p.height as usize);
     let mut rgba = vec![0u8; w * h * 4];
-    for i in 0..w * h {
-        let argb = if p.bytes_per_pixel == 4 {
-            u32::from_le_bytes(p.data[4 * i..4 * i + 4].try_into().unwrap())
-        } else {
-            let k = p.data[i] as usize;
-            p.palette.get(k).copied().unwrap_or(0)
-        };
-        put(&mut rgba, i, argb);
+    if p.bytes_per_pixel == 4 {
+        for (o, s) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(p.data.as_chunks::<4>().0) {
+            *o = rgba_of(u32::from_le_bytes(*s));
+        }
+    } else {
+        // the palette as RGBA once, then one copy per pixel (the first byte of a pixel
+        // is its index)
+        let lut: Vec<[u8; 4]> = (0..256).map(|k| rgba_of(p.palette.get(k).copied().unwrap_or(0))).collect();
+        for (o, &k) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&p.data) {
+            *o = lut[usize::from(k)];
+        }
     }
     Frame { width: p.width, height: p.height, rgba, text: String::new() }
 }
@@ -104,12 +105,12 @@ fn render_text(p: &Page) -> Frame {
             let at = 2 * (row * cols + col);
             let (ch, attr) = (p.data.get(at).copied().unwrap_or(0), p.data.get(at + 1).copied().unwrap_or(7));
             line.push(cell_char(ch));
-            let (fg, bg) = (pal(usize::from(attr & 15)), pal(usize::from((attr >> 4) & 7)));
+            let (fg, bg) = (rgba_of(pal(usize::from(attr & 15))), rgba_of(pal(usize::from((attr >> 4) & 7))));
             for y in 0..fh {
-                for x in 0..8 * sx {
-                    let on = font[(usize::from(ch) * fh + y) * 8 + x / sx] != 0;
-                    let i = (row * fh + y) * w + col * 8 * sx + x;
-                    put(&mut rgba, i, if on { fg } else { bg });
+                let glyph = &font[(usize::from(ch) * fh + y) * 8..][..8];
+                let at = ((row * fh + y) * w + col * 8 * sx) * 4;
+                for (x, o) in rgba[at..at + 8 * sx * 4].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    *o = if glyph[x / sx] != 0 { fg } else { bg };
                 }
             }
         }

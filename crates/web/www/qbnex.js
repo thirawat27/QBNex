@@ -7,8 +7,8 @@
 // page's main thread, use the worker: a run blocks its thread until the
 // program ends.
 //
-//   const qb = await QBNex.load(wasmBytesOrResponse, hooks);
-//   const r = qb.run(qirText, stdinText);
+//   const qb = await QBNex.load(wasmSource, hooks);
+//   const r = qb.run(qirText, stdinText, { files: [{ path, data }] });
 //   r.status        0 finished, 1 runtime error, 2 did not load, 3 trapped
 //   r.exitCode      SYSTEM n
 //   r.error, r.line QBasic error number and source line
@@ -17,9 +17,24 @@
 //   r.screenText    characters of the final text screen
 //   r.frame         { width, height, rgba: Uint8ClampedArray } of the final screen
 //
+// wasmSource: a WebAssembly.Module (compiled once per page, see compileWasm), a fetch
+// Response or a promise of one (compiled while it downloads), or the bytes.
+//
+// Files: each run has its own in-memory file system. `files` are put into it before the
+// program starts (path relative to the start folder, data a Uint8Array; a path ending
+// with / is an empty folder). During the run (from a hook) and after it, qb.fsChanged()
+// lists what the program wrote, made, renamed or removed since the last call, and
+// qb.fsGet(path) reads a file (null when it is gone).
+//
 // hooks (all optional):
-//   onFrame(frame)        a frame is ready (_DISPLAY, _LIMIT, _DELAY, input polling)
-//   onSleep(ms)           wait; default: busy wait (workers, Node), none on a page
+//   onFrame(frame)        a new frame is ready (_DISPLAY, _LIMIT, _DELAY, input polling);
+//                         a frame that shows the same as the last one is not sent again
+//   onPresent()           every time the program presents a frame, new or not
+//   onTick()              very often while the program runs (keep it cheap)
+//   onSleep(ms)           wait; default: Atomics.wait where the platform has it (Node,
+//                         cross-origin isolated workers), else a busy wait; never on a page
+//   wake                  Int32Array on a SharedArrayBuffer: a sleep ends early when
+//                         wake[0] changes (the page's input ring)
 //   pollEvent()           next input event as [kind, a, b, c, d, mods] or null (see EVENT_*)
 //   interactive           true when pollEvent delivers live keys: INPUT then waits for typing
 //                         once the stdin text is used up
@@ -106,13 +121,58 @@ function monoMs() {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 
+const IS_WINDOW = typeof window !== 'undefined' && typeof document !== 'undefined';
+/** A cell to Atomics.wait on, when this thread may block on one (null: busy wait). */
+const SLEEP_CELL = (() => {
+  if (IS_WINDOW || typeof SharedArrayBuffer === 'undefined' || typeof Atomics === 'undefined') return null;
+  try {
+    const cell = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.wait(cell, 0, 1, 0); // throws where blocking is not allowed
+    return cell;
+  } catch {
+    return null;
+  }
+})();
+
 // Blocks for `ms` where the platform allows it (workers, Node); returns at
-// once on a page's main thread, which must never block.
-function defaultSleep(ms) {
-  const isWindow = typeof window !== 'undefined' && typeof document !== 'undefined';
-  if (isWindow || !(ms > 0)) return;
-  const until = monoMs() + Math.min(ms, 60000);
-  while (monoMs() < until) { /* busy wait: no SharedArrayBuffer needed */ }
+// once on a page's main thread, which must never block. `wake`: a shared
+// Int32Array whose cell 0 changing ends the wait early.
+function defaultSleep(ms, wake) {
+  if (IS_WINDOW || !(ms > 0)) return;
+  ms = Math.min(ms, 60000);
+  if (wake && SLEEP_CELL) {
+    Atomics.wait(wake, 0, Atomics.load(wake, 0), ms);
+  } else if (SLEEP_CELL) {
+    Atomics.wait(SLEEP_CELL, 0, 0, ms);
+  } else {
+    // no SharedArrayBuffer (a page that is not cross-origin isolated): busy wait
+    const until = monoMs() + ms;
+    while (monoMs() < until) { /* wait */ }
+  }
+}
+
+/**
+ * Compiles qb_web.wasm once: streaming from a Response (or a promise of one) when the
+ * platform can, else from the bytes. Pass the result to QBNex.load (or post it to a
+ * worker) instead of compiling again.
+ * @param {BufferSource|Response|Promise<Response>|WebAssembly.Module} source
+ * @returns {Promise<WebAssembly.Module>}
+ */
+export async function compileWasm(source) {
+  let s = await source;
+  if (s instanceof WebAssembly.Module) return s;
+  if (typeof Response !== 'undefined' && s instanceof Response) {
+    if (!s.ok) throw new Error(`qb_web.wasm: HTTP ${s.status}`);
+    if (typeof WebAssembly.compileStreaming === 'function') {
+      try {
+        return await WebAssembly.compileStreaming(s.clone());
+      } catch {
+        // a server that does not send application/wasm: compile the bytes instead
+      }
+    }
+    s = await s.arrayBuffer();
+  }
+  return WebAssembly.compile(s);
 }
 
 /** Seconds of sound mixed ahead of the clock. */
@@ -128,13 +188,11 @@ export class QBNex {
   }
 
   /**
-   * @param {BufferSource|Response|Promise<Response>} source the .wasm
+   * @param {BufferSource|Response|Promise<Response>|WebAssembly.Module} source the .wasm
    * @param {object} hooks see the top of this file
    */
   static async load(source, hooks = {}) {
-    let bytes = await source;
-    if (typeof Response !== 'undefined' && bytes instanceof Response) bytes = await bytes.arrayBuffer();
-    const module = await WebAssembly.compile(bytes);
+    const module = await compileWasm(source);
     const qb = new QBNex(module, hooks);
     qb.instantiate();
     return qb;
@@ -144,7 +202,9 @@ export class QBNex {
   instantiate() {
     const { module, hooks } = this;
     const self = this;
-    const tick = () => self.pumpAudio(false);
+    const tick = hooks.onTick
+      ? () => { self.pumpAudio(false); hooks.onTick(); }
+      : () => self.pumpAudio(false);
     const qbnex = {
       qb_web_now_ms: () => { tick(); return nowMs(); },
       qb_web_monotonic_ms: () => { tick(); return monoMs(); },
@@ -155,8 +215,11 @@ export class QBNex {
           tick();
           const left = until - monoMs();
           if (left <= 0) break;
-          (hooks.onSleep || defaultSleep)(Math.min(left, 20));
-          if (hooks.onSleep) break; // a custom sleep decides itself
+          if (hooks.onSleep) {
+            hooks.onSleep(left); // a custom sleep decides itself
+            break;
+          }
+          defaultSleep(Math.min(left, 20), hooks.wake);
         }
       },
       qb_web_present: () => {
@@ -165,6 +228,7 @@ export class QBNex {
           const f = self.frame(0);
           if (f) hooks.onFrame(f);
         }
+        if (hooks.onPresent) hooks.onPresent();
       },
       qb_web_poll_event: (ptr) => {
         tick();
@@ -230,7 +294,8 @@ export class QBNex {
 
   /** @param {0|1} which 0 = frame of the last _DISPLAY, 1 = final screen */
   frame(which) {
-    if (!this.x.qb_web_frame(which)) return null;
+    // 0 no screen, 2 the same as the frame sent last
+    if (this.x.qb_web_frame(which) !== 1) return null;
     const width = this.x.qb_web_frame_width();
     const height = this.x.qb_web_frame_height();
     const rgba = new Uint8ClampedArray(this.buf(width * height * 4).buffer);
@@ -248,13 +313,55 @@ export class QBNex {
     return p;
   }
 
+  /** Calls `f(ptr, len)` with `bytes` in wasm memory, then frees them. */
+  withBytes(bytes, f) {
+    const p = this.put(bytes);
+    try {
+      return f(p, bytes.length);
+    } finally {
+      this.x.qb_web_free(p, bytes.length);
+    }
+  }
+
+  /**
+   * Puts a file into this run's file system (before the run: QBNex.run does it for
+   * `files`). A path ending with / makes an empty folder. False when the file system
+   * does not take the name.
+   * @param {string} path @param {Uint8Array} data
+   */
+  fsPut(path, data = new Uint8Array(0)) {
+    const p = new TextEncoder().encode(path);
+    if (!(data instanceof Uint8Array)) data = new Uint8Array(data);
+    return this.withBytes(p, (pp, pl) => this.withBytes(data, (dp, dl) => this.x.qb_web_fs_put(pp, pl, dp, dl))) === 0;
+  }
+
+  /** Paths written, made, renamed or removed since the last call (a folder ends with /). */
+  fsChanged() {
+    const n = this.x.qb_web_fs_changed();
+    if (!n) return [];
+    return new TextDecoder().decode(this.buf(n)).split('\n');
+  }
+
+  /** A file's bytes; an empty array for a folder path (ending with /) that exists; null when it is not there. */
+  fsGet(path) {
+    const n = this.withBytes(new TextEncoder().encode(path), (p, l) => this.x.qb_web_fs_get(p, l));
+    return n < 0 ? null : this.buf(n);
+  }
+
+  /** What changed since the last call, as [{ path, data }] (data null: removed). */
+  fsChanges() {
+    return this.fsChanged().map((path) => ({ path, data: this.fsGet(path) }));
+  }
+
   /**
    * @param {string} qir program text (`qb --ir`)
    * @param {string} stdin text INPUT and LINE INPUT read (lines end with \n)
+   * @param {{files?: {path: string, data: Uint8Array}[]}} options
    */
-  run(qir, stdin = '') {
+  run(qir, stdin = '', options = {}) {
     if (this.used) this.instantiate();
     this.used = true;
+    for (const f of options.files || []) this.fsPut(f.path, f.data);
     const enc = new TextEncoder();
     const src = enc.encode(qir);
     // UTF-8, as a terminal sends it (the low byte of each UTF-16 unit turned Thai into control codes)
