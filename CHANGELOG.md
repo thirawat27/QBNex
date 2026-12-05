@@ -5,7 +5,8 @@ All notable changes to QBNex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+
+## [2.1.0] - 2026-12-05
 
 ### Added
 
@@ -28,9 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - It turns `\` and `MOD` by a constant into a multiplication.
 - `STR$` of an integer is about six times faster.
 - Code that uses `_FLOAT` is now JIT-compiled: the `_FLOAT` arithmetic, compares and conversions call the software routines directly, and the rest of the loop runs as machine code.
+- The compiler compiles itself in about 6.5 s instead of 8-9 s and needs half the memory (115 MB to 54 MB). The `$JIT:OFF` metacommand turns the JIT off for a program that runs once and briefly, as the compiler does.
+- A running program shows under its own name in the Task Manager and in `ps` (`game.exe`, not `qb-exec-<id>`).
+- A program waiting in an `INKEY$` or `_KEYHIT` loop no longer keeps a whole CPU core busy.
+- On Windows, building a program that is still running no longer fails with "the file is in use": the running copy is renamed to `<name>.exe.old` and removed by the next build.
 
 ### Fixed
 
+- On Linux, `DECLARE LIBRARY "z"` (or any library declared without a version) failed with error 453 on a system without the library's -dev package, which is what installs the unversioned `libz.so`. When that name is missing, the runner now loads the newest installed `libz.so.<N>`, looking in `LD_LIBRARY_PATH` and the standard and multiarch library folders.
 - A program that imported a standard library module could not have its own SUB, FUNCTION or CONST named like a parameter or local variable inside the library: `FUNCTION count`, `SUB p` or `CONST q` stopped the build with "'count' is already defined" in a library file. The compiler now renames the parameters and locals of library procedures to `QBNexLib_<name>` as it reads them, so any name the library uses internally is free for your program. The `QBNexLib_` prefix is reserved: a program name that starts with it is an error. When a program name is also a public name of an imported module (`TYPE List`), the "Name already in use" error now names that module.
 - The documentation tests read a program's output in the console code page instead of UTF-8, so the non-ASCII output of an example (the `utf8` module page) failed when the tests ran without a console.
 
@@ -623,7 +629,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/thirawat27/QBNex/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/thirawat27/QBNex/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/thirawat27/QBNex/releases/tag/v2.0.0
 [1.0.4]: https://github.com/thirawat27/QBNex/releases/tag/v1.0.4

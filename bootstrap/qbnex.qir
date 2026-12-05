@@ -2370,7 +2370,7 @@ line 31
 incline 3 0
 line 31
 incline 5 0
-const.str %0 x322E302E31
+const.str %0 x322E312E30
 store.str $__STRING_VERSION %0
 line 31
 incline 6 0

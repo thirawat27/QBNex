@@ -258,6 +258,50 @@ fn search_names(spec: &str, os: Os) -> Vec<String> {
     }
 }
 
+/// Folders that hold the run-time libraries of a Linux system: `LD_LIBRARY_PATH`,
+/// then the standard and multiarch folders (`/usr/lib/x86_64-linux-gnu`, ...).
+fn linux_lib_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("LD_LIBRARY_PATH")
+        .map(|v| std::env::split_paths(&v).filter(|d| d.is_absolute()).collect())
+        .unwrap_or_default();
+    for base in ["/lib64", "/usr/lib64", "/lib", "/usr/lib", "/usr/local/lib"] {
+        dirs.push(PathBuf::from(base));
+        if let Ok(rd) = std::fs::read_dir(base) {
+            let mut multi: Vec<PathBuf> = rd
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().contains("-linux-"))
+                .map(|e| e.path())
+                .collect();
+            multi.sort();
+            dirs.extend(multi);
+        }
+    }
+    dirs
+}
+
+/// `lib<name>.so.<major>` for every major version of `name` found in `dirs`,
+/// newest first: the names to hand to the loader's search when the
+/// unversioned `lib<name>.so` is not installed.
+fn installed_sonames(name: &str, dirs: &[PathBuf]) -> Vec<String> {
+    let prefix = format!("lib{name}.so.");
+    let mut majors: Vec<u64> = Vec::new();
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        for e in rd.flatten() {
+            let f = e.file_name();
+            let Some(rest) = f.to_str().and_then(|f| f.strip_prefix(&prefix)) else { continue };
+            let major = rest.split('.').next().unwrap_or("");
+            if let Ok(m) = major.parse::<u64>() {
+                if is_uint(major) && !majors.contains(&m) {
+                    majors.push(m);
+                }
+            }
+        }
+    }
+    majors.sort_unstable_by(|a, b| b.cmp(a));
+    majors.into_iter().map(|m| format!("{prefix}{m}")).collect()
+}
+
 /// The header file QB64 would use for `DECLARE LIBRARY
 /// "spec"` (`name.h`, then `name.hpp`; next to the path, then bare, and in
 /// `/usr/include` on Linux/macOS). `Some` means the declaration names a
@@ -369,6 +413,20 @@ impl Library {
             match sys::open_search(&name) {
                 Ok(h) => return Ok(Library { handle: h, path: name, owned: true }),
                 Err(e) => last = e,
+            }
+        }
+        // Linux: `libz.so` comes only with the -dev package; a system without it
+        // still has the run-time `libz.so.1`. With no version in the declaration,
+        // try the versions installed, newest first, through the loader's search.
+        if Os::NATIVE == Os::Linux {
+            let s = parse_spec(spec, None, Os::Linux);
+            if s.version.is_empty() && s.path.is_empty() {
+                for name in installed_sonames(&s.name, &linux_lib_dirs()) {
+                    match sys::open_search(&name) {
+                        Ok(h) => return Ok(Library { handle: h, path: name, owned: true }),
+                        Err(e) => last = e,
+                    }
+                }
             }
         }
         Err(LibraryError { spec: spec.to_string(), tried, os_error: last })
@@ -736,6 +794,20 @@ mod tests {
         assert!(at("/Users/me/lib/libpng.dylib") < at("/usr/local/lib/libpng.dylib"));
         // dlopen of a bare name searches the current directory on macOS: never used
         assert!(search_names("png", Os::MacOs).is_empty());
+    }
+
+    #[test]
+    fn installed_versions_are_found_newest_first() {
+        let root = std::env::temp_dir().join(format!("qb-ffi-sonames-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        for (d, f) in [(&a, "libz.so.1"), (&a, "libz.so.1.3.1"), (&b, "libz.so.2"), (&b, "libzz.so.9"), (&b, "libz.so.x"), (&b, "libz.so")] {
+            std::fs::write(d.join(f), b"").unwrap();
+        }
+        let got = installed_sonames("z", &[a.clone(), b.clone(), root.join("missing")]);
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(got, ["libz.so.2", "libz.so.1"]);
     }
 
     #[test]
