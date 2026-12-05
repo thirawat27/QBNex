@@ -72,6 +72,29 @@ pub struct Wizard {
     agreed_dir: Option<String>,
 }
 
+/// What the chosen folder is like.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FolderFacts {
+    /// Bytes the install needs.
+    pub required: u64,
+    /// Bytes free on its drive, when that can be told.
+    pub free: Option<u64>,
+    /// The version installed there (empty when not recorded), None when there is no install.
+    pub installed: Option<String>,
+    pub caution: Option<String>,
+}
+
+impl FolderFacts {
+    /// The sentence that says the install there will be replaced.
+    pub fn upgrade_note(&self) -> Option<String> {
+        match self.installed.as_deref()? {
+            "" => Some(Key::UpgradeUnknown.text().to_string()),
+            v => Some(fill(Key::Upgrade.text(), v)),
+        }
+    }
+}
+
+#[cfg(test)]
 const MB: u64 = 1024 * 1024;
 
 impl Wizard {
@@ -218,26 +241,17 @@ impl Wizard {
         Ok(())
     }
 
-    /// The lines below the folder box: space needed and free, and what is installed there.
-    pub fn folder_notes(&self, machine: &dyn Machine) -> Vec<String> {
-        let mb = |bytes: u64| bytes.div_ceil(MB).to_string();
-        let mut notes = vec![fill(self.text(Key::SpaceRequired), &mb(self.required))];
+    /// What the folder page shows below the folder box: space needed and free, what
+    /// is installed there, and what to know about installing there.
+    pub fn folder_facts(&self, machine: &dyn Machine) -> FolderFacts {
+        let mut facts = FolderFacts { required: self.required, free: None, installed: None, caution: None };
         let dir = self.folder();
-        if !dir.is_absolute() {
-            return notes;
+        if dir.is_absolute() {
+            facts.free = machine.free_space(&dir);
+            facts.installed = machine.installed_version(&dir);
+            facts.caution = machine.caution(&dir).map(|c| c.text);
         }
-        if let Some(free) = machine.free_space(&dir) {
-            notes.push(fill(self.text(Key::SpaceFree), &(free / MB).to_string()));
-        }
-        match machine.installed_version(&dir) {
-            Some(v) if v.is_empty() => notes.push(self.text(Key::UpgradeUnknown).to_string()),
-            Some(v) => notes.push(fill(self.text(Key::Upgrade), &v)),
-            None => {}
-        }
-        if let Some(caution) = machine.caution(&dir) {
-            notes.push(caution.text);
-        }
-        notes
+        facts
     }
 
     /// The tasks that are on, as the Ready page lists them.
@@ -418,7 +432,7 @@ mod tests {
     fn a_caution_is_shown_and_asked_about_when_it_must_be() {
         let note = Fake { caution: Some(Caution { text: "runs as administrator".into(), ask: false }), ..Fake::default() };
         let mut w = at_folder();
-        assert_eq!(w.folder_notes(&note).last().map(String::as_str), Some("runs as administrator"));
+        assert_eq!(w.folder_facts(&note).caution.as_deref(), Some("runs as administrator"));
         w.next(&note).unwrap();
         assert_eq!(w.page, Page::Tasks, "a note only");
 
@@ -440,11 +454,13 @@ mod tests {
     #[test]
     fn notes_and_tasks_follow_the_choices() {
         let mut w = at_folder();
-        let notes = w.folder_notes(&Fake { installed: Some("1.0.0"), ..Fake::default() });
-        assert_eq!(notes, ["Space required: 40 MB", "Space available: 500 MB", "QBNex 1.0.0 is installed in this folder and will be replaced."]);
-        assert_eq!(w.folder_notes(&Fake { installed: Some(""), ..Fake::default() })[2], Key::UpgradeUnknown.text());
+        let facts = w.folder_facts(&Fake { installed: Some("1.0.0"), ..Fake::default() });
+        assert_eq!((facts.required, facts.free, facts.caution.as_deref()), (40 * MB, Some(500 * MB), None));
+        assert_eq!(facts.upgrade_note().as_deref(), Some("QBNex 1.0.0 is installed in this folder and will be replaced."));
+        assert_eq!(w.folder_facts(&Fake { installed: Some(""), ..Fake::default() }).upgrade_note().as_deref(), Some(Key::UpgradeUnknown.text()));
+        assert_eq!(w.folder_facts(&Fake::default()).upgrade_note(), None);
         w.dir = "x".into();
-        assert_eq!(w.folder_notes(&Fake::default()).len(), 1);
+        assert_eq!(w.folder_facts(&Fake::default()), FolderFacts { required: 40 * MB, free: None, installed: None, caution: None });
 
         w.dir = format!("  {}  ", full_path().display());
         w.add_path = false;
