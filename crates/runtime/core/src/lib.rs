@@ -22,6 +22,7 @@ pub mod fsops;
 pub mod gamepad;
 pub mod gfs;
 pub mod gfx;
+pub mod hostfs;
 #[cfg(feature = "gpu")]
 pub mod gpu_present;
 #[cfg(all(test, feature = "gpu"))]
@@ -46,6 +47,7 @@ pub mod shell;
 pub mod systime;
 pub mod timer;
 pub mod val;
+pub mod vfs;
 #[cfg(windows)]
 pub mod win32;
 

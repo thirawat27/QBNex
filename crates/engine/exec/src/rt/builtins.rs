@@ -1408,46 +1408,46 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
                 return e(code::FILE_NOT_FOUND);
             }
             for f in files {
-                if std::fs::remove_file(&f).is_err() {
+                if !qb_runtime::hostfs::remove_file(&f) {
                     return e(code::PATH_FILE_ACCESS_ERROR);
                 }
             }
         }
         ids::NAME => {
             let (from, to) = (os_path(s(0)), os_path(s(1)));
-            if std::fs::symlink_metadata(&from).is_err() {
+            if !qb_runtime::hostfs::exists(&from) {
                 return e(code::FILE_NOT_FOUND);
             }
             // NAME does not replace a file (`rename` does, without a word): error 58,
             // unless both names are the one file (a change of letter case on Windows)
-            let same = || matches!((std::fs::canonicalize(&from), std::fs::canonicalize(&to)), (Ok(a), Ok(b)) if a == b);
-            if std::fs::symlink_metadata(&to).is_ok() && !same() {
+            let same = || qb_runtime::hostfs::same_file(&from, &to);
+            if qb_runtime::hostfs::exists(&to) && !same() {
                 return e(code::FILE_ALREADY_EXISTS);
             }
-            if std::fs::rename(&from, &to).is_err() {
+            if !qb_runtime::hostfs::rename(&from, &to) {
                 return e(code::FILE_NOT_FOUND);
             }
         }
         ids::MKDIR => {
-            if std::fs::create_dir(os_path(s(0))).is_err() {
+            if !qb_runtime::hostfs::create_dir(&os_path(s(0))) {
                 return e(code::PATH_FILE_ACCESS_ERROR);
             }
         }
         ids::RMDIR => {
-            if std::fs::remove_dir(os_path(s(0))).is_err() {
+            if !qb_runtime::hostfs::remove_dir(&os_path(s(0))) {
                 return e(code::PATH_FILE_ACCESS_ERROR);
             }
         }
         ids::CHDIR => {
-            if std::env::set_current_dir(os_path(s(0))).is_err() {
+            if !qb_runtime::hostfs::set_current_dir(&os_path(s(0))) {
                 return e(code::PATH_NOT_FOUND);
             }
         }
         ids::FILEEXISTS => {
-            return ok(V::I(if std::path::Path::new(&os_path(s(0))).is_file() { -1 } else { 0 }))
+            return ok(V::I(if qb_runtime::hostfs::is_file(&os_path(s(0))) { -1 } else { 0 }))
         }
         ids::DIREXISTS => {
-            return ok(V::I(if std::path::Path::new(&os_path(s(0))).is_dir() { -1 } else { 0 }))
+            return ok(V::I(if qb_runtime::hostfs::is_dir(&os_path(s(0))) { -1 } else { 0 }))
         }
         ids::POS => return ok(V::I(rt.col as i64)),
         ids::FUNC_LPOS => return ok(V::I(rt.lprint.pos() as i64)),
@@ -1599,7 +1599,7 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
         ids::STRCMP | ids::STRICMP => return ok(V::I(str_compare(s(0), s(1), name == "_STRICMP"))),
         ids::CWD_S => {
             // the system's bytes: CHDIR _CWD$ works in a folder whose name is not UTF-8
-            let d = std::env::current_dir().map(|p| qb_runtime::osstr::bytes_of(p.as_os_str())).unwrap_or_default();
+            let d = qb_runtime::hostfs::current_dir();
             return ok(V::S(d));
         }
         ids::STARTDIR_S => return ok(V::S(start_dir().to_vec())),
@@ -2498,7 +2498,7 @@ static START_DIR: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 /// `_STARTDIR$`: the current directory when the program started (a later CHDIR
 /// does not change it). The VM records it when it is created.
 pub(crate) fn start_dir() -> &'static [u8] {
-    START_DIR.get_or_init(|| std::env::current_dir().map(|p| qb_runtime::osstr::bytes_of(p.as_os_str())).unwrap_or_default())
+    START_DIR.get_or_init(qb_runtime::hostfs::current_dir)
 }
 
 /// TIMER's reference, taken at the first TIMER call: the millisecond tick count and the

@@ -111,6 +111,29 @@ pub fn special_dir(context: &[u8]) -> Vec<u8> {
     b"./".to_vec()
 }
 
+/// One FILES entry: the name in upper case, padded in 8.3 style to 12 columns
+/// (name, then the extension from column 9), then `<DIR> ` or six spaces.
+#[cfg(any(windows, target_arch = "wasm32"))]
+fn entry_line(name: &[u8], dir: bool) -> Vec<u8> {
+    let mut s = name.to_ascii_uppercase();
+    if s.len() < 12 {
+        s.resize(12, b' ');
+        if let Some(i) = s[..12].iter().position(|&c| c == b'.') {
+            // memmove(&s[8], &s[i], 4) reads past the 12 bytes for i > 8
+            let mut src = [b' '; 4];
+            for (k, slot) in src.iter_mut().enumerate() {
+                *slot = s.get(i + k).copied().unwrap_or(0);
+            }
+            s[8..12].copy_from_slice(&src);
+            for c in &mut s[i..8.max(i)] {
+                *c = b' ';
+            }
+        }
+    }
+    s.extend_from_slice(if dir { b"<DIR> " } else { b"      " });
+    s
+}
+
 /// FILES listing. Returns the error and the lines to print: the current
 /// directory (short path, upper case), one 18-column entry per match, and
 /// the "Bytes free" line. With error 53 only the directory line is printed
@@ -153,23 +176,8 @@ pub fn files(spec: Option<&[u8]>) -> (i32, Vec<Vec<u8>>) {
         }
         loop {
             let alt = utf8_name(&fd.cAlternateFileName);
-            let mut s = if alt.is_empty() { utf8_name(&fd.cFileName) } else { alt }.to_ascii_uppercase();
-            if s.len() < 12 {
-                s.resize(12, b' ');
-                if let Some(i) = s[..12].iter().position(|&c| c == b'.') {
-                    // memmove(&s[8], &s[i], 4) reads past the 12 bytes for i > 8
-                    let mut src = [b' '; 4];
-                    for (k, slot) in src.iter_mut().enumerate() {
-                        *slot = s.get(i + k).copied().unwrap_or(0);
-                    }
-                    s[8..12].copy_from_slice(&src);
-                    for c in &mut s[i..8.max(i)] {
-                        *c = b' ';
-                    }
-                }
-            }
-            s.extend_from_slice(if fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 { b"<DIR> " } else { b"      " });
-            lines.push(s);
+            let name = if alt.is_empty() { utf8_name(&fd.cFileName) } else { alt };
+            lines.push(entry_line(&name, fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0));
             if FindNextFileW(h, &mut fd) == 0 {
                 break;
             }
@@ -186,9 +194,74 @@ pub fn files(spec: Option<&[u8]>) -> (i32, Vec<Vec<u8>>) {
     (0, lines)
 }
 
-#[cfg(not(windows))]
+/// FILES in the browser build: the run's in-memory tree, listed as Windows
+/// lists a folder (the current folder, the entries, a nominal "Bytes free").
+#[cfg(target_arch = "wasm32")]
+pub fn files(spec: Option<&[u8]>) -> (i32, Vec<Vec<u8>>) {
+    let mut pattern: Vec<u8> = spec.map(<[u8]>::to_vec).unwrap_or_default();
+    if pattern.is_empty() || matches!(pattern.last(), Some(b'\\' | b'/')) {
+        pattern.push(b'*');
+    }
+    let cut = pattern.iter().rposition(|&c| c == b'/' || c == b'\\').map_or(0, |p| p + 1);
+    let (dir, pat) = pattern.split_at(cut);
+    let fs = crate::vfs::fs();
+    let mut lines = vec![fs.cwd().to_uppercase().into_bytes()];
+    let Ok(list) = fs.list(if dir.is_empty() { b"." } else { dir }) else { return (53, lines) };
+    let fold = |s: &str| -> Vec<char> { s.to_lowercase().chars().collect() };
+    let pat = fold(&String::from_utf8_lossy(pat));
+    // "name.*": the name alone too
+    let bare = pat.strip_suffix(&['.', '*']).map(<[char]>::to_vec);
+    for (name, is_dir) in list {
+        let n = fold(&name);
+        if dos_match(&pat, &n) || bare.as_ref().is_some_and(|b| !n.contains(&'.') && dos_match(b, &n)) {
+            lines.push(entry_line(name.as_bytes(), is_dir));
+        }
+    }
+    if lines.len() == 1 {
+        return (53, lines);
+    }
+    let free = (i32::MAX as u64).saturating_sub(fs.used());
+    let mut last = crate::numfmt::str_i64(free as i64);
+    last.extend_from_slice(b" Bytes free");
+    lines.push(last);
+    (0, lines)
+}
+
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
 pub fn files(_spec: Option<&[u8]>) -> (i32, Vec<Vec<u8>>) {
     (0, Vec::new()) // legacy FILES did nothing outside Windows
+}
+
+/// `*` any run of letters, `?` one letter, anything else itself (FILES, KILL and
+/// NAME patterns).
+///
+/// Only the last `*` is ever retried: what an earlier one took can be given to the
+/// later one instead, so time stays linear in name x pattern. Trying every split at
+/// every `*` took exponential time (`KILL "*a*a*a*a*a*a*a*a*b"` never returned).
+pub fn dos_match(p: &[char], t: &[char]) -> bool {
+    let (mut pi, mut ti) = (0, 0);
+    // the pattern after the last `*` seen, and the first letter it has not yet taken
+    let mut retry: Option<(usize, usize)> = None;
+    while ti < t.len() {
+        match p.get(pi) {
+            Some('*') => {
+                pi += 1;
+                retry = Some((pi, ti));
+            }
+            Some(&c) if c == '?' || c == t[ti] => {
+                pi += 1;
+                ti += 1;
+            }
+            _ => {
+                let Some((after_star, taken)) = retry else { return false };
+                // the `*` takes one more letter
+                pi = after_star;
+                ti = taken + 1;
+                retry = Some((after_star, ti));
+            }
+        }
+    }
+    p[pi..].iter().all(|&c| c == '*')
 }
 
 #[cfg(test)]

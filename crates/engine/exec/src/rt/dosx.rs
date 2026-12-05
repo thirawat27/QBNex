@@ -418,7 +418,7 @@ fn bload(vm: &mut dyn Host<'_>, file: &[u8], offset: i64, passed: bool) -> R<()>
         offset &= 0xFFFF;
     }
     // as OPEN reads a name: "data\pic.bin" on Linux and macOS too
-    let data = std::fs::read(qb_runtime::gfs::user_path(file)).or_else(|_| e(code::FILE_NOT_FOUND))?;
+    let data = qb_runtime::hostfs::read(&qb_runtime::gfs::user_path(file)).or_else(|_| e(code::FILE_NOT_FOUND))?;
     if data.len() < 7 || data[0] != 253 {
         return e(code::BAD_FILE_MODE);
     }
@@ -458,7 +458,7 @@ fn bsave(vm: &mut dyn Host<'_>, file: &[u8], offset: i64, size: i64) -> R<()> {
     b.extend_from_slice(&(if size > 65535 { 0 } else { size as u16 }).to_le_bytes());
     let end = (at + size).min(rt.cmem.len());
     b.extend_from_slice(&rt.cmem[at..end]);
-    std::fs::write(qb_runtime::gfs::user_path(file), b).or_else(|_| e(code::BAD_FILE_NAME))
+    qb_runtime::hostfs::write(&qb_runtime::gfs::user_path(file), &b).or_else(|_| e(code::BAD_FILE_NAME))
 }
 
 /// What this program holds that the next one may need, released before
