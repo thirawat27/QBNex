@@ -77,6 +77,7 @@ endfunc
 | `console only` / `console` | `$CONSOLE:ONLY` / `$CONSOLE` |
 | `source <hex>` | ชื่อไฟล์ต้นฉบับ (สำหรับข้อความ error) |
 | `screenhide` | `$SCREENHIDE` (no window: `_DISPLAY` leaves `_AUTODISPLAY` on) |
+| `jit off` | `$JIT:OFF` (the runner does not JIT the program unless `QB_JIT` is set) |
 | `endkey 0` | `END` ไม่พิมพ์ "Press any key to continue" |
 | `extfn <name> <lib> <ret> <types...>` | ฟังก์ชัน DECLARE LIBRARY: `lib` = `-` / `opengl` / `x<hex>`, `ret` = ชนิด register หรือ `void`, ตามด้วยชนิดของ argument. parser อ่านครั้งเดียวเป็น `Module::extfns` และปฏิเสธรูปแบบที่ผิด |
 

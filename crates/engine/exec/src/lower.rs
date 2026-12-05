@@ -541,6 +541,7 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
                 srcfiles: src.srcfiles.clone(),
                 console: src.meta("console").map(|v| v == "only"),
                 screenhide: src.meta("screenhide").is_some(),
+                jit_off: src.meta("jit") == Some("off"),
                 option_base: i64::from(src.meta("optionbase") == Some("1")),
                 xfns: src.extfns.iter().filter_map(xfn).collect(),
                 ..Module::default()

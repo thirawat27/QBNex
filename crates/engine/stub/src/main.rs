@@ -4,7 +4,8 @@
 //! program (layout: crate `qb-payload`). The launcher unpacks the runner once
 //! into a cache folder, named after the runner build, and starts it there with
 //! the program file in `QBNEX_PACKED_EXE`; the runner reads the program from that
-//! file. Later starts find the runner in the cache and unpack nothing.
+//! file. Later starts find the runner in the cache and unpack nothing. It starts
+//! through a hard link named after the program, so the process has its name.
 //!
 //! Linux and macOS: the runner replaces the launcher (`exec`), so the program
 //! keeps the process, its signals and its exit status. Windows: the runner is a
@@ -117,6 +118,27 @@ fn store(dir: &Path, name: &str, runner: &[u8]) -> std::io::Result<PathBuf> {
     }
 }
 
+/// The runner `runner` (`len` bytes) under the program's own name, so the task
+/// manager, `ps` and `top` show the program and not `qb-exec-<id>`: a hard link
+/// in the folder `<base>.d` next to it, one per program name, the bytes still on
+/// disk once. `runner` itself when no link can be made (a file system without
+/// hard links, a name the system refuses).
+fn named(runner: &Path, base: &str, me: &Path, len: u64) -> PathBuf {
+    let (Some(stem), Some(cache)) = (me.file_stem(), runner.parent()) else { return runner.to_path_buf() };
+    let mut file = stem.to_os_string();
+    file.push(std::env::consts::EXE_SUFFIX);
+    let path = cache.join(format!("{base}.d")).join(file);
+    let ready = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() == len);
+    if ready(&path) {
+        return path;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // a link appears whole; another start of a program of that name may make it first
+    if std::fs::hard_link(runner, &path).is_ok() || ready(&path) { path } else { runner.to_path_buf() }
+}
+
 fn main() {
     let me = std::env::current_exe().unwrap_or_else(|e| fail(false, &format!("cannot find its own file: {e}")));
     let mut f = File::open(&me).unwrap_or_else(|e| fail(false, &format!("cannot open {}: {e}", me.display())));
@@ -133,7 +155,8 @@ fn main() {
 
     // one file per runner build and Windows subsystem (a window program's runner
     // is a GUI executable, so no console window opens next to it)
-    let name = format!("qb-exec-{:016x}{}{}", packed.id, if gui { "-gui" } else { "" }, std::env::consts::EXE_SUFFIX);
+    let base = format!("qb-exec-{:016x}{}", packed.id, if gui { "-gui" } else { "" });
+    let name = format!("{base}{}", std::env::consts::EXE_SUFFIX);
     let cached = cache_root().map(|d| d.join(&name)).filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == packed.runner_len));
     let mut private = None;
     let runner = match cached {
@@ -153,6 +176,7 @@ fn main() {
         }
     };
     drop(f);
+    let runner = named(&runner, &base, &me, packed.runner_len);
     launch(&runner, &me, gui, private.as_deref())
 }
 

@@ -744,6 +744,24 @@ pub fn console_is_own() -> bool {
     }
 }
 
+/// True when the console is the program's own (see [`console_is_own`]) and its window
+/// can be seen: started from Explorer. A tool that starts a program with a hidden
+/// console (CREATE_NO_WINDOW: editors, build scripts, test runners) also leaves it
+/// alone on its console, but nobody reads that window or presses a key in it.
+pub fn console_opened_for_program() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let w = console_window();
+        // SAFETY: a window handle of this process's console, checked for 0 first.
+        console_is_own() && w != 0 && unsafe { IsWindowVisible(w as _) } != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// `_CONSOLE ON|OFF`: shows or hides the program's own console window. A
 /// console that belongs to a shell is left alone.
 pub fn console_show(show: bool) {

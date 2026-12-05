@@ -2743,6 +2743,7 @@ SUB IrFinish (src$, outExe$)
         PRINT #fh, "meta console"
     END IF
     IF ScreenHide THEN PRINT #fh, "meta screenhide"
+    IF JitOff THEN PRINT #fh, "meta jit off"
     'an array used without DIM is name(10): from 1 under OPTION BASE 1 (the run time made it 0 TO 10)
     IF optionbase = 1 THEN PRINT #fh, "meta optionbase 1"
     IF Resize THEN

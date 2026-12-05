@@ -1748,7 +1748,7 @@ IF (targettyp AND ISPOINTER) THEN
                 MID$(id2.nelereq, curarg, 1) = CHR$(nelereq)
             END IF
 
-            ids(targetid) = id2
+            ids(targetid) = id2: idMarkGen = idMarkGen + 1
 
         ELSE
 

@@ -690,6 +690,8 @@ pub struct Module {
     pub console: Option<bool>,
     /// `$SCREENHIDE`
     pub screenhide: bool,
+    /// `$JIT:OFF` (QIR `meta jit off`): the interpreter runs everything unless `QB_JIT` says otherwise
+    pub jit_off: bool,
     /// `OPTION BASE`: lower bound of an array used without DIM
     pub option_base: i64,
     /// `SUB _GL` (QIR `meta glsub`): (function, call descriptor without arguments)

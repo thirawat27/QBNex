@@ -7,6 +7,10 @@ DEFLNG A-Z
 'A command-line program: it reads and writes the console and has no screen
 $CONSOLE:ONLY
 
+'Mostly string work, and short runs: the interpreter alone is as fast as with the JIT
+'and needs a fraction of the memory
+$JIT:OFF
+
 $EXEICON:'./qbnex.ico'
 
 $VERSIONINFO:FILEVERSION#=2,0,0,0
@@ -83,6 +87,10 @@ CONST DEPENDENCY_AUDIO_OUT = 4: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
 CONST DEPENDENCY_GL = 5: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
 CONST DEPENDENCY_IMAGE_CODEC = 6: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
 CONST DEPENDENCY_CONSOLE_ONLY = 7: DEPENDENCY_LAST = DEPENDENCY_LAST + 1 '=2 if via -g switch, =1 if via metacommand $CONSOLE:ONLY
+
+'Mostly string work, and short runs: the interpreter alone is as fast as with the JIT
+'and needs a fraction of the memory
+$JIT:OFF
 CONST DEPENDENCY_SOCKETS = 8: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
 CONST DEPENDENCY_PRINTER = 9: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
 CONST DEPENDENCY_ICON = 10: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
@@ -126,6 +134,7 @@ DIM SHARED viProductName$, viProductVersion$, viComments$, viWeb$
 
 DIM SHARED Console
 DIM SHARED ScreenHide
+DIM SHARED JitOff
 '$RESIZE: the window may be resized (Resize); the screen is then stretched (1) or smoothed (2)
 DIM SHARED Resize, Resize_Scale
 DIM SHARED Asserts
@@ -633,6 +642,15 @@ FUNCTION getpid& ()
     DIM SHARED cmemlist(1 TO ids_max + 1) AS INTEGER 'variables that must be in cmem
     DIM SHARED sfcmemargs(1 TO ids_max + 1) AS STRING * 100 's/f arg that must be in cmem
     DIM SHARED arrayelementslist(1 TO ids_max + 1) AS INTEGER 'arrayelementslist (like cmemlist) helps to resolve the number of elements in arrays with an unknown number of elements. Note: arrays with an unknown number of elements have .arrayelements=-1
+    'findid marks the id it finds as a used variable; marking it again changes nothing until
+    'the variable list or an id changes (idMarkGen is bumped then) or another procedure
+    'names it. Per id: the generation and the procedure of its last marking.
+    DIM SHARED idMarkGen AS LONG
+    DIM SHARED idMarkedGen(1 TO ids_max) AS LONG
+    DIM SHARED idMarkedSub(1 TO ids_max) AS STRING
+    idMarkGen = 1 'no id is marked yet
+    'the ids SHARED inside the current procedure (MKL$ each), unshared at its end
+    DIM SHARED tempSharedIds AS STRING
 
 
     'create blank id template for idclear to copy (stops strings being set to chr$(0))
@@ -1123,6 +1141,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
             'clear/init variables
             Console = 0
             ScreenHide = 0
+            JitOff = 0
             Asserts = 0
             ResolveStaticFunctions = 0
             dynamiclibrary = 0
@@ -1227,6 +1246,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                 classSyntaxSourceLine = ""
                 linefragment$ = ""
                 idn = 0
+                tempSharedIds$ = ""
                 subfuncn = 0
                 closedsubfunc = 0
                 subfunc = ""
@@ -1234,6 +1254,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                 ExecCounter = 0
                 UserDefineCount = 7
                 totalVariablesCreated = 0
+                idMarkGen = idMarkGen + 1
                 typeDefinitions$ = ""
                 totalMainVariablesCreated = 0
                 totalWarnings = 0
@@ -3928,7 +3949,7 @@ IF n >= 1 THEN
                     nele = nelereq
                     MID$(id2.nele, params, 1) = CHR$(nele)
 
-                    ids(targetid) = id2
+                    ids(targetid) = id2: idMarkGen = idMarkGen + 1
 
                     ignore = dim2(n2$, t2$, dimmethod, str2$(nele))
                     IF Error_Happened THEN GOTO errmes
@@ -3937,7 +3958,7 @@ IF n >= 1 THEN
                     nele = 1
                     MID$(id2.nele, params, 1) = CHR$(nele)
 
-                    ids(targetid) = id2
+                    ids(targetid) = id2: idMarkGen = idMarkGen + 1
 
                     ignore = dim2(n2$, t2$, dimmethod, "?")
                     IF Error_Happened THEN GOTO errmes
@@ -4070,9 +4091,12 @@ IF n = 2 THEN
         closedsubfunc = -1
 
         'unshare temp. shared variables
-        FOR i = 1 TO idn
-            IF ids(i).share AND 2 THEN ids(i).share = ids(i).share - 2
+        'only the ids SHARED inside this procedure (every id at every END SUB was quadratic)
+        FOR i = 1 TO LEN(tempSharedIds$) STEP 4
+            tsi = CVL(MID$(tempSharedIds$, i, 4))
+            IF ids(tsi).share AND 2 THEN ids(tsi).share = ids(tsi).share - 2: idMarkGen = idMarkGen + 1
         NEXT
+        tempSharedIds$ = ""
 
         FOR i = 1 TO revertmaymusthaven
             x = revertmaymusthave(i)
@@ -6042,7 +6066,8 @@ IF n >= 1 THEN
                 END IF
             END IF
 
-            ids(currentid).share = ids(currentid).share OR 2 'set as temporarily shared
+            IF (ids(currentid).share AND 2) = 0 THEN tempSharedIds$ = tempSharedIds$ + MKL$(currentid)
+            ids(currentid).share = ids(currentid).share OR 2: idMarkGen = idMarkGen + 1 'set as temporarily shared
 
             'method must apply to the current sub/function regardless of how the variable was defined in 'main'
             lmay = LEN(RTRIM$(id.mayhave)): lmust = LEN(RTRIM$(id.musthave))
@@ -6754,7 +6779,7 @@ IF commonoption THEN
 
                 IF match THEN
                     x = currentid
-                    IF dimshared THEN ids(x).share = 1 'share if necessary
+                    IF dimshared THEN ids(x).share = 1: idMarkGen = idMarkGen + 1 'share if necessary
                     tlayout$ = RTRIM$(id.cn) + sp + "(" + sp2 + ")"
 
                     IF dimmethod = 0 THEN
@@ -8781,7 +8806,7 @@ IF separgs_local$(i) <> "N-LL" THEN 'an omitted argument needs no checks
 
             'print rtrim$(id2.n)+">nelereq=";nelereq
 
-            ids(targetid) = id2
+            ids(targetid) = id2: idMarkGen = idMarkGen + 1
 
         ELSE
 
@@ -10862,6 +10887,7 @@ SUB manageVariableList (__name$, __cname$, localIndex AS LONG, action AS _BYTE)
             END IF
             IF i > UBOUND(varListNext) THEN REDIM _PRESERVE varListNext(i + 999) AS LONG
             varListNext(i) = varListHead(vlHash): varListHead(vlHash) = i: varListHeadCount = varListHeadCount + 1
+            idMarkGen = idMarkGen + 1
 
             usedVariableList(i).id = currentid
             usedVariableList(i).used = 0

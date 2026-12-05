@@ -1253,7 +1253,10 @@ SUB regid
         REDIM _PRESERVE cmemlist(1 TO ids_max + 1) AS INTEGER
         REDIM _PRESERVE sfcmemargs(1 TO ids_max + 1) AS STRING * 100
         REDIM _PRESERVE arrayelementslist(1 TO ids_max + 1) AS INTEGER
+        REDIM _PRESERVE idMarkedGen(1 TO ids_max) AS LONG
+        REDIM _PRESERVE idMarkedSub(1 TO ids_max) AS STRING
     END IF
+    idMarkGen = idMarkGen + 1
 
     n$ = RTRIM$(id.n)
 

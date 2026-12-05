@@ -1780,6 +1780,10 @@ impl JitState {
     }
 
     pub(crate) fn from_env(m: &bc::Module) -> Option<Box<JitState>> {
+        // `$JIT:OFF` in the program; QB_JIT set by hand still decides
+        if m.jit_off && std::env::var_os("QB_JIT").is_none() {
+            return None;
+        }
         let t = Tiering::from_env();
         JitState::new(m, t.mode, t.threshold)
     }

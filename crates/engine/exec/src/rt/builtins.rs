@@ -123,6 +123,9 @@ pub(crate) struct RtState<'a> {
     pub(crate) input: super::input::Input,
     /// _LIMIT: time of the previous frame
     pub(crate) limit_last: Option<f64>,
+    /// empty keyboard polls (INKEY$, _KEYHIT) in the millisecond `idle_ms` (see `idle_poll`)
+    pub(crate) idle_polls: u32,
+    pub(crate) idle_ms: i64,
     /// VARPTR$ value slots in DBLOCK (offset, next slot)
     pub(crate) varptr_slots: usize,
     pub(crate) varptr_next: usize,
@@ -190,6 +193,8 @@ impl<'a> RtState<'a> {
             abs_mark: None,
             input: super::input::Input::default(),
             limit_last: None,
+            idle_polls: 0,
+            idle_ms: 0,
             varptr_slots: 0,
             varptr_next: 0,
             display: super::display::Display::default(),
@@ -2173,6 +2178,31 @@ fn int33(reg: &mut [u32; 8], mouse: (i32, i32, u32), page: Option<(bool, u16, i3
     }
 }
 
+/// Empty keyboard polls in one millisecond past which a loop counts as only waiting.
+const IDLE_POLLS: u32 = 50;
+
+/// A loop that does nothing but wait for a key (`DO: k$ = INKEY$: LOOP UNTIL k$ <> ""`)
+/// gives the processor back: past `IDLE_POLLS` empty polls within one millisecond,
+/// the poll waits a millisecond, so the loop takes about 1% of a core instead of all
+/// of it, and a key still answers within a millisecond or two. A loop that does real
+/// work between its polls (a game frame) never polls that often and keeps its speed.
+fn idle_poll(rt: &mut RtState<'_>, empty: bool) {
+    if !empty {
+        rt.idle_polls = 0;
+        return;
+    }
+    let now = qb_runtime::systime::ticks();
+    if now != rt.idle_ms {
+        rt.idle_ms = now;
+        rt.idle_polls = 0;
+    }
+    rt.idle_polls += 1;
+    if rt.idle_polls > IDLE_POLLS {
+        rt.flush();
+        qb_runtime::systime::sleep_ms(1);
+    }
+}
+
 /// Keyboard, mouse and frame-rate builtins (rt/input.rs).
 fn input_call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<Option<V>>> {
     let rt = vm.rt();
@@ -2200,11 +2230,14 @@ fn input_call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<Option
             {
                 return Some(Ok(Some(V::S(c))));
             }
+            idle_poll(rt, k.is_empty());
             V::S(k)
         }
         "func__keyhit" => {
             rt.input.pump(cm);
-            V::I(i64::from(qb_runtime::keybuf::qb_keyhit_pop()))
+            let k = qb_runtime::keybuf::qb_keyhit_pop();
+            idle_poll(rt, k == 0);
+            V::I(i64::from(k))
         }
         "func__keydown" => {
             rt.input.pump(cm);

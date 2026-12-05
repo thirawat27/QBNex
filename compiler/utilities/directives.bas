@@ -125,6 +125,22 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
         EXIT FUNCTION
     END IF
 
+    'the runner stays in its interpreter: for short or string-heavy programs (qb itself)
+    'compiling to machine code costs more time and memory than it saves
+    IF upperLine = "$JIT:OFF" THEN
+        layout$ = SCase$("$Jit:Off")
+        JitOff = 1
+        HandleSimpleDirective% = 1
+        EXIT FUNCTION
+    END IF
+
+    IF upperLine = "$JIT:ON" THEN
+        layout$ = SCase$("$Jit:On")
+        JitOff = 0
+        HandleSimpleDirective% = 1
+        EXIT FUNCTION
+    END IF
+
     IF upperLine = "$SCREENHIDE" THEN
         layout$ = SCase$("$ScreenHide")
         ScreenHide = 1

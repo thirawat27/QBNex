@@ -775,6 +775,8 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
     DIM className$
     DIM savedQueue$
     DIM methodHeader$
+    DIM dispatched$
+    DIM settled AS LONG
 
     classSyntaxSourceLine = rawLine$
     IF rawLine$ = CHR$(13) THEN
@@ -788,9 +790,13 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
         'x.Method(...) first, so that the call it becomes gets its OPTIONAL defaults; a DIM
         'of the line is known first ("DIM l AS List: PRINT l.Pop$")
         ClassSyntax_RegisterDeclarationLine rawLine$
-        rawLine$ = ClassSyntax_RewriteDispatch$(rawLine$, "")
+        dispatched$ = ClassSyntax_RewriteDispatch$(rawLine$, "")
+        'a line no step below changes was registered and dispatched already: the second
+        'registration and dispatch of it further down are skipped
+        IF dispatched$ = rawLine$ THEN settled = -1 ELSE rawLine$ = dispatched$
         syntaxExtLine$ = SyntaxExt_ProcessLine$(rawLine$)
         IF syntaxExtLine$ <> rawLine$ THEN
+            settled = 0
             'a rewritten SUB/FUNCTION header (OPTIONAL parameters) still goes through the class scope tracking
             IF LEFT$(UCASE$(LTRIM$(syntaxExtLine$)), 4) = "SUB " OR LEFT$(UCASE$(LTRIM$(syntaxExtLine$)), 9) = "FUNCTION " THEN
                 rawLine$ = syntaxExtLine$
@@ -818,10 +824,14 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
             EXIT FUNCTION
         END IF
 
-        ClassSyntax_RegisterDeclarationLine rawLine$
+        IF settled = 0 THEN ClassSyntax_RegisterDeclarationLine rawLine$
 
         IF LEFT$(upperLine$, 6) <> "CLASS " THEN
-            ClassSyntax_ProcessLine$ = ClassSyntax_RewriteDispatch$(rawLine$, "")
+            IF settled THEN
+                ClassSyntax_ProcessLine$ = rawLine$
+            ELSE
+                ClassSyntax_ProcessLine$ = ClassSyntax_RewriteDispatch$(rawLine$, "")
+            END IF
             EXIT FUNCTION
         END IF
 

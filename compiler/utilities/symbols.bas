@@ -110,8 +110,14 @@ findidok:
     'id = ids(i): refer$ makes this copy (getid) before anything else
     t = ids(i).t
     ri = i 'a copy for the BYREF parameter: i stays a plain local
-    temp$ = refer$(str2$(ri), t, 1)
-    manageVariableList "", temp$, 0, 1
+    IF idMarkedGen(i) = idMarkGen AND idMarkedSub(i) = subfunc THEN
+        'marked already, and nothing it depends on changed since
+        getid ri
+    ELSE
+        temp$ = refer$(str2$(ri), t, 1)
+        manageVariableList "", temp$, 0, 1
+        idMarkedGen(i) = idMarkGen: idMarkedSub(i) = subfunc
+    END IF
     currentid = i
     EXIT FUNCTION
 

@@ -212,6 +212,28 @@ fn windows_gui_subsystem(exe: &mut [u8]) {
     }
 }
 
+/// The program an executable carries: its bytes from where the program starts to the
+/// end of the file, trailer included (the layout is the same, only the front is left
+/// out). The runner or launcher in front of it, megabytes, is not read. Empty when the
+/// file carries no program.
+fn read_program_part(path: &std::path::Path) -> Vec<u8> {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut f = std::fs::File::open(path)?;
+        let n = f.metadata()?.len();
+        let t = n.min(qb_payload::PROGRAM_TRAILER_MAX as u64);
+        let mut tail = vec![0u8; t as usize];
+        f.seek(SeekFrom::Start(n - t))?;
+        f.read_exact(&mut tail)?;
+        let Some(span) = qb_payload::program_span(&tail, n) else { return Ok(Vec::new()) };
+        f.seek(SeekFrom::Start(span.start()))?;
+        let mut v = Vec::with_capacity(usize::try_from(n - span.start()).unwrap_or(0));
+        f.read_to_end(&mut v)?;
+        Ok(v)
+    };
+    read().unwrap_or_default()
+}
+
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     // Started by the launcher qb-stub from its cache folder: the program is the file
@@ -231,7 +253,7 @@ fn main() {
     // QBNEX_STDOUT_TERMINAL=1 when stdout is a terminal, so qb prints plain text
     // (no color escape sequences) into a pipe, a file or a CI log.
     unsafe {
-        if qb_runtime::console::stdio::console_is_own() {
+        if qb_runtime::console::stdio::console_opened_for_program() {
             std::env::set_var("QBNEX_OWN_CONSOLE", "1");
         } else {
             std::env::remove_var("QBNEX_OWN_CONSOLE");
@@ -248,7 +270,7 @@ fn main() {
             std::env::remove_var("QBNEX_STDERR_TERMINAL");
         }
     }
-    let exe = packed_exe.map_or_else(std::env::current_exe, Ok).and_then(std::fs::read).unwrap_or_default();
+    let exe = packed_exe.map_or_else(std::env::current_exe, Ok).map(|p| read_program_part(&p)).unwrap_or_default();
     let packaged = qb_exec::payload::find(&exe).map(|(p, _)| p);
     if packaged.is_none() && args.first().is_some_and(|a| a == "build") {
         build(&args[1..]);

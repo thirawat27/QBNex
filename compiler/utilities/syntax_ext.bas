@@ -1015,8 +1015,25 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
     DIM given AS LONG
     DIM defs AS STRING
     DIM e AS LONG
-    REDIM parts(1 TO 16) AS STRING
+    DIM upper AS STRING
+    DIM q AS LONG
+    DIM t AS LONG
 
+    'Only a name in the list changes the line (the scan below copies everything else as
+    'it is), and its key is the name in capitals: a line that holds none of the keys, most
+    'lines, is the answer, without the scan (one call per character of every line).
+    upper = UCASE$(codeText$)
+    q = INSTR(syntaxExtOptional$, CHR$(10))
+    DO
+        IF q = 0 OR q >= LEN(syntaxExtOptional$) THEN SyntaxExt_OptCallsIn$ = codeText$: EXIT FUNCTION
+        t = INSTR(q + 1, syntaxExtOptional$, CHR$(9))
+        IF t > q + 1 THEN
+            IF INSTR(upper, MID$(syntaxExtOptional$, q + 1, t - q - 1)) THEN EXIT DO
+        END IF
+        q = INSTR(q + 1, syntaxExtOptional$, CHR$(10))
+    LOOP
+
+    REDIM parts(1 TO 16) AS STRING
     IF asExpression THEN stmtStart = 0 ELSE stmtStart = -1
     i = 1
     DO WHILE i <= LEN(codeText$)
