@@ -30,7 +30,7 @@ SUB ShowCommandLineHelp
     TuiColor 114: PRINT "Usage: ";
     TuiColor 152: PRINT "qb <file> [switches]"
     PRINT "       qb run <file> [switches] [-- program arguments]"
-    PRINT "       qb fmt|lsp|dap [tool options]"
+    PRINT "       qb fmt|lsp|dap|update [tool options]"
     TuiDefault
     PRINT
     HelpHead "Commands:"
@@ -43,6 +43,7 @@ SUB ShowCommandLineHelp
     HelpRow "fmt [options] [files]", "Format source files (qb fmt --help)"
     HelpRow "lsp", "Language server on stdio (for editors)"
     HelpRow "dap", "Debug adapter on stdio (for editors)"
+    HelpRow "update [options]", "Look for a newer release and install it (qb update --help)"
     PRINT
     HelpHead "Options:"
     HelpRow "<file>", "Source file to compile; without -o the executable"
@@ -212,6 +213,7 @@ SUB ShowSettingsUsageAndExit (token$)
     PRINT "Valid switches:"
     PRINT "    -s:ignorewarnings=true/false (Hide warnings, even with -w or -Werror)"
     PRINT "    -s:debuginfo=true/false      (Accepted for old scripts; no effect)"
+    PRINT "    -s:checkupdates=true/false   (Once a day, say when a newer release exists)"
     SYSTEM 1
 END SUB
 
@@ -233,6 +235,7 @@ SUB HandleSettingsSwitch (token$)
         TuiDefault: PRINT SettingsFilePath$
         SettingRow "ignorewarnings", (IgnoreWarnings), "hide warnings, even with -w or -Werror"
         SettingRow "debuginfo", (compilerdebuginfo), "kept for old scripts; no effect"
+        SettingRow "checkupdates", CheckUpdatesEnabled%, "once a day, say when a newer release exists"
         PRINT
         TuiColor 248: PRINT "Change one with -s:<name>=true or -s:<name>=false."
         TuiDefault
@@ -249,6 +252,16 @@ SUB HandleSettingsSwitch (token$)
         WriteConfigSetting generalSettingsSection$, "IgnoreWarnings", "False"
         PRINT "ignorewarnings = false"
         IgnoreWarnings = 0
+    CASE ":checkupdates"
+        PRINT "checkupdates = ";
+        IF CheckUpdatesEnabled% THEN PRINT "true" ELSE PRINT "false"
+        SYSTEM
+    CASE ":checkupdates=true"
+        WriteConfigSetting generalSettingsSection$, "CheckUpdates", "True"
+        PRINT "checkupdates = true"
+    CASE ":checkupdates=false"
+        WriteConfigSetting generalSettingsSection$, "CheckUpdates", "False"
+        PRINT "checkupdates = false"
     CASE ":debuginfo"
         PRINT "debuginfo = ";
         IF compilerdebuginfo THEN PRINT "true" ELSE PRINT "false"
@@ -351,7 +364,7 @@ SUB StdErrForMessages (onoff AS LONG)
     END IF
 END SUB
 
-'qb fmt / qb lsp / qb dap: run qb-fmt, qb-lsp or qb-dap with the arguments after the
+'qb fmt / qb lsp / qb dap / qb update: run qb-fmt, qb-lsp, qb-dap or qb-update with the arguments after the
 'subcommand, and exit with its exit code. On the PATH, qb finds qb.exe before qb.cmd, so
 'qb.exe has to do what qb.cmd and the Unix launcher do. The current directory is the
 'QBNex folder here (VerifyInternalFolderOrExit): the tool is looked up next to qb, then
@@ -397,6 +410,89 @@ SUB RunToolSubcommand (sc$)
         PRINT "qb: qb-" + sc$ + " was not found. Build it with: cargo build --release -p qb-" + sc$ + " --target-dir target"
     END IF
     SYSTEM rc
+END SUB
+
+'the checkupdates setting: true unless the settings file says false (a missing value is
+'true, and reading it writes nothing)
+FUNCTION CheckUpdatesEnabled%
+    CheckUpdatesEnabled% = (TFStringToBool%(ReadSetting$(ConfigFile$, generalSettingsSection$, "CheckUpdates")) <> 0)
+END FUNCTION
+
+'minutes since 1970-01-01 on the local clock (DATE$ is mm-dd-yyyy, TIME$ is hh:mm:ss);
+'the update check compares two of these, so the time zone does not matter
+FUNCTION LocalMinutes&
+    DIM d$, t$, y AS LONG, m AS LONG, dd AS LONG, era AS LONG, yoe AS LONG, doy AS LONG, days AS LONG
+    d$ = DATE$: t$ = TIME$
+    m = VAL(LEFT$(d$, 2)): dd = VAL(MID$(d$, 4, 2)): y = VAL(MID$(d$, 7, 4))
+    IF m <= 2 THEN y = y - 1
+    era = y \ 400
+    yoe = y - era * 400
+    IF m > 2 THEN doy = (153 * (m - 3) + 2) \ 5 + dd - 1 ELSE doy = (153 * (m + 9) + 2) \ 5 + dd - 1
+    days = era * 146097 + yoe * 365 + yoe \ 4 - yoe \ 100 + doy - 719468
+    LocalMinutes& = days * 1440 + VAL(LEFT$(t$, 2)) * 60 + VAL(MID$(t$, 4, 2))
+END FUNCTION
+
+'After a successful build: say when a newer release is known, from the file qb-update
+'wrote (no network here), and when that file is a day old start qb-update --refresh in the
+'background without waiting for it. Nothing is shown for -q, CI, output that is not a
+'terminal, qb run, or -s:checkupdates=false.
+SUB ShowUpdateNotice
+    DIM f$, fh AS LONG, ln$, p AS LONG, k$, v$, exe$, c$, d$, j AS LONG
+    DIM checked AS LONG, installed$, newest$, update AS LONG, now AS LONG, fresh AS LONG
+    IF QuietMode OR RunAfterBuild THEN EXIT SUB
+    IF LEN(ENVIRON$("CI")) THEN EXIT SUB
+    IF ENVIRON$("QBNEX_STDOUT_TERMINAL") <> "1" THEN EXIT SUB
+    IF CheckUpdatesEnabled% = 0 THEN EXIT SUB
+    now = LocalMinutes&
+    f$ = QBNexRoot$ + "target" + pathsep$ + "update-check.txt"
+    IF _FILEEXISTS(f$) THEN
+        fh = FREEFILE
+        OPEN f$ FOR INPUT AS #fh
+        DO WHILE NOT EOF(fh)
+            LINE INPUT #fh, ln$
+            p = INSTR(ln$, "=")
+            IF p THEN
+                k$ = LEFT$(ln$, p - 1): v$ = MID$(ln$, p + 1)
+                SELECT CASE k$
+                CASE "checked": checked = VAL(v$)
+                CASE "installed": installed$ = v$
+                CASE "newest": newest$ = v$
+                CASE "update": update = (VAL(v$) = 1)
+                END SELECT
+            END IF
+        LOOP
+        CLOSE #fh
+        'a stamp of 0 (written by a check run by hand) or one from the future is old
+        fresh = (checked > 0 AND now >= checked AND now - checked < 1440)
+    END IF
+    'the answer was worked out for this version: after an update it says nothing
+    IF update AND LEN(newest$) AND installed$ = Version$ THEN
+        PRINT
+        IF MonochromeLoggingMode THEN
+            PRINT "A newer QBNex is available: " + newest$ + " (this is " + Version$ + "). Update with: qb update"
+        ELSE
+            TuiColor 222: PRINT "  A newer QBNex is available: " + newest$;
+            TuiColor 248: PRINT "  (this is " + Version$ + ")  ";
+            TuiColor 152: PRINT "qb update"
+            TuiDefault
+        END IF
+    END IF
+    IF fresh THEN EXIT SUB
+    'qb-update is next to qb, or in a cargo build of this checkout
+    exe$ = ""
+    FOR j = 1 TO 3
+        SELECT CASE j
+        CASE 1: d$ = ""
+        CASE 2: d$ = "target" + pathsep$ + "release" + pathsep$
+        CASE 3: d$ = "target" + pathsep$ + "debug" + pathsep$
+        END SELECT
+        IF os$ = "WIN" THEN k$ = "qb-update.exe" ELSE k$ = "qb-update"
+        IF _FILEEXISTS(d$ + k$) THEN exe$ = QBNexRoot$ + d$ + k$: EXIT FOR
+    NEXT
+    IF LEN(exe$) = 0 THEN EXIT SUB
+    c$ = ShellArg$(exe$) + " --refresh --root " + ShellArg$(QBNexRoot$) + " --stamp " + LTRIM$(STR$(now))
+    IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)
+    SHELL _DONTWAIT _HIDE c$
 END SUB
 
 'how many one-character edits turn a$ into b$, letter case ignored ("did you mean")
@@ -553,7 +649,7 @@ FUNCTION ParseCMDLineArgs$ ()
     firstArg = 1
     IF _COMMANDCOUNT >= 1 THEN
         SELECT CASE LCASE$(COMMAND$(1))
-        CASE "fmt", "lsp", "dap": RunToolSubcommand LCASE$(COMMAND$(1))
+        CASE "fmt", "lsp", "dap", "update": RunToolSubcommand LCASE$(COMMAND$(1))
         CASE "run": runSubcommand = -1: RunAfterBuild = -1: firstArg = 2: StdErrForMessages -1
         END SELECT
     END IF

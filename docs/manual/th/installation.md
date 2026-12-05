@@ -62,6 +62,15 @@ Homebrew ติดตั้งรุ่น `osx` (Apple Silicon) หรือ `l
 ถอนการติดตั้งด้วย `brew uninstall qbnex` ตัว qb สร้างโฟลเดอร์ `target` ไว้ในโฟลเดอร์ของตัวเอง
 จึงต้องให้ prefix ของ Homebrew เป็นโฟลเดอร์ที่คุณเขียนได้ (ค่าปริยายเป็นอยู่แล้ว)
 
+## อัปเดต
+
+`qb update` ติดตั้งรุ่นล่าสุดทับการติดตั้งที่ทำด้วย `qbnex-setup`
+(`qb update --check` แค่ตรวจ ส่วน `qb update --yes` ไม่ถามก่อน) โดยตรวจตัวติดตั้งกับ
+`SHA256SUMS.txt` ก่อนเสมอ ถ้าติดตั้งผ่าน Scoop หรือ Homebrew ให้อัปเดตด้วยคำสั่งของมัน
+(`scoop update qbnex`, `brew upgrade qbnex`) และ `qb update` จะพิมพ์คำสั่งที่ถูกให้
+วันละครั้งหลัง build `qb` จะแจ้งเมื่อมีรุ่นใหม่ ปิดได้ด้วย `qb -s:checkupdates=false`
+ดู[คำสั่ง](commands.md#qbnex-update-รุ่นใหม่)
+
 ## Build จาก source
 
 ทุกระบบปฏิบัติการต้องมี [Rust](https://rustup.rs) (`cargo`)

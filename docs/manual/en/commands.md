@@ -38,7 +38,7 @@ path is resolved against the current folder.
 | `-k`, `--compact-errors` | Short diagnostics (detailed ones are the default). |
 | `-d`, `--verbose-errors` | Detailed diagnostics plus the two source lines before and after each one. |
 | `-e` | `OPTION _EXPLICIT` for this compilation. |
-| `-s[:setting=true/false]` | Show or change compiler settings (`ignorewarnings`; `debuginfo` is kept but has no effect). `-s` alone lists them with the settings file. |
+| `-s[:setting=true/false]` | Show or change compiler settings (`ignorewarnings`; `checkupdates`, on by default, see [`qbnex update`](#qbnex-update-new-releases); `debuginfo` is kept but has no effect). `-s` alone lists them with the settings file. |
 | `-h`, `--help` · `-v`, `--version` · `-i`, `--info`, `--about` · `-g`, `--examples` | Help; the version (one line); project information (folders, settings file, platform, license); examples with what each does. The Windows-style `/?`, `/help` and `/version` work too. |
 
 Exit code 0 means the program compiled (with `--run`, the exit code is the
@@ -107,6 +107,35 @@ Starts the Debug Adapter Protocol server on stdin/stdout. Editors start it
 for you (VS Code: F5). It compiles the program with `qb` and runs it on
 the VM with breakpoints, stepping and variable views. See
 [VS Code and tools](vscode.md#debugger).
+
+## `qbnex update`: new releases
+
+```
+qbnex update                  look for a newer release, then download, verify and install it
+qbnex update --check          print the installed and the newest version; exit code 0 = up to date, 10 = update available
+qbnex update --yes            do not ask before installing
+qbnex update --version 2.x.x  install that release instead of the newest
+qbnex update --pre            also consider pre-releases
+```
+
+`qb update` reads the release list of the GitHub project (it sends only a generic
+`qbnex-update/<version>` User-Agent, nothing about you or your machine), downloads the
+installer for your system, and checks its SHA-256 against the release's `SHA256SUMS.txt`.
+It stops, and installs nothing, when the checksum differs or is missing. The installer
+then runs in the background with `--yes --dir <your install folder>` after `qb` has
+exited; what it says is written to a log file whose path is printed. The installer keeps
+the previous version and puts it back if the update fails.
+
+Installs under Scoop or Homebrew are not replaced: `qb update` prints `scoop update qbnex`
+or `brew upgrade qbnex` instead. A source checkout or an unpacked archive is not replaced
+either; `qb update` says so.
+
+Once a day, after a successful build in a terminal, `qb` reads the result of the last
+check (`target/update-check.txt` in the install folder) and prints one line when a newer
+release exists. When that file is a day old, `qb` starts `qb-update --refresh` in the
+background and does not wait for it. No line and no check happen with `-q`, when the
+`CI` variable is set, when the output is not a terminal, or after
+`qb -s:checkupdates=false` (`qb -s:checkupdates=true` turns it back on).
 
 ## Environment variables
 

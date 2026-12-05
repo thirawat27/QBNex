@@ -20,6 +20,7 @@ members = [
     "crates/web",
     "crates/tools/dap",
     "crates/tools/setup",
+    "crates/tools/update",
     "tests/conformance",
     "crates/compat/paste",
 ]

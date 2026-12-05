@@ -1,0 +1,20 @@
+[package]
+name = "qb-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "`qb update`: checks GitHub for a newer QBNex release, verifies the installer's SHA-256 and runs it."
+publish = false
+
+[[bin]]
+name = "qb-update"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+# HTTPS is rustls with the pure-Rust RustCrypto provider (the stack of qb-ext): no C or C++.
+ureq = { version = "3.5.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging"] }
+rustls-rustcrypto = "0.1.0-pre.0"
