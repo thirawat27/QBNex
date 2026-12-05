@@ -244,6 +244,8 @@ fn run_with_timeout(
         }
     }
     let [stdout, stderr] = outs;
+    // only Unix appends to it (the signal note below)
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut stderr = stderr.unwrap_or_default();
     // no exit code: say which signal ended it (a crash, an abort from a panic)
     #[cfg(unix)]
