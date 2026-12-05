@@ -745,29 +745,8 @@ FUNCTION IrPlaceAt$ (a$, i AS LONG, n AS LONG, typ AS LONG)
         IF Error_Happened THEN Error_Happened = 0: try = 0
         DO WHILE try
             IF (subfuncn = id.insubfuncn AND try_method <= 2) OR try_method >= 3 THEN
-                idn = currentid
-                IF nextl$ = "(" AND id.arraytype <> 0 THEN
-                    j = IrMatch(a$, i + 1, n)
-                    IF j = i + 2 THEN 'a() : whole array
-                        i = j + 1: typ = id.arraytype
-                        p$ = IrVar$(idn)
-                        IrPlaceAt$ = "A" + CHR$(2) + p$: EXIT FUNCTION
-                    END IF
-                    p$ = IrElemPlace$(idn, getelements$(a$, i + 2, j - 1), typ)
-                    i = j + 1
-                    IF typ AND ISUDT THEN p$ = IrUdtPlace$(p$, typ AND 511, a$, i, n, typ)
-                    IrPlaceAt$ = p$: EXIT FUNCTION
-                END IF
-                IF nextl$ <> "(" AND id.t <> 0 AND id.subfunc = 0 THEN
-                    IF id.t AND ISUDT THEN
-                        p$ = "V" + CHR$(2) + IrVar$(idn) + CHR$(2) + IrSTy$(id.t, id.tsize)
-                        i = i + 1
-                        p$ = IrUdtPlace$(p$, id.t AND 511, a$, i, n, typ)
-                        IrPlaceAt$ = p$: EXIT FUNCTION
-                    END IF
-                    typ = id.t
-                    i = i + 1
-                    IrPlaceAt$ = "V" + CHR$(2) + IrVar$(idn) + CHR$(2) + IrSTy$(id.t, id.tsize): EXIT FUNCTION
+                IF (nextl$ = "(" AND id.arraytype <> 0) OR (nextl$ <> "(" AND id.t <> 0 AND id.subfunc = 0) THEN
+                    IrPlaceAt$ = IrPlaceOf$(a$, i, n, typ, currentid): EXIT FUNCTION
                 END IF
             END IF
             IF try = 2 THEN findanotherid = 1: try = findid(l$) ELSE try = 0
@@ -776,6 +755,32 @@ FUNCTION IrPlaceAt$ (a$, i AS LONG, n AS LONG, typ AS LONG)
     NEXT
     IF IrQuiet = 0 THEN IrNotSup "not a variable: " + l2$
     IrPlaceAt$ = ""
+END FUNCTION
+
+'lvalue at elements i.. of a$ once its name is found: id is variable idn, an array
+'followed by "(" or a plain variable; advances i
+FUNCTION IrPlaceOf$ (a$, i AS LONG, n AS LONG, typ AS LONG, idn AS LONG)
+    DIM p$, j AS LONG, nextl$
+    IF i < n THEN nextl$ = getelement$(a$, i + 1)
+    IF nextl$ = "(" AND id.arraytype <> 0 THEN
+        j = IrMatch(a$, i + 1, n)
+        IF j = i + 2 THEN 'a() : whole array
+            i = j + 1: typ = id.arraytype
+            IrPlaceOf$ = "A" + CHR$(2) + IrVar$(idn): EXIT FUNCTION
+        END IF
+        p$ = IrElemPlace$(idn, getelements$(a$, i + 2, j - 1), typ)
+        i = j + 1
+        IF typ AND ISUDT THEN p$ = IrUdtPlace$(p$, typ AND 511, a$, i, n, typ)
+        IrPlaceOf$ = p$: EXIT FUNCTION
+    END IF
+    p$ = "V" + CHR$(2) + IrVar$(idn) + CHR$(2) + IrSTy$(id.t, id.tsize)
+    i = i + 1
+    IF id.t AND ISUDT THEN
+        p$ = IrUdtPlace$(p$, id.t AND 511, a$, i, n, typ)
+    ELSE
+        typ = id.t
+    END IF
+    IrPlaceOf$ = p$
 END FUNCTION
 
 'lvalue of a whole fixed expression (assignment target, BYREF argument, INPUT/READ target)
@@ -900,7 +905,7 @@ FUNCTION IrOperand$ (a$, i AS LONG, n AS LONG, typ AS LONG)
         DO WHILE try
             IF (subfuncn = id.insubfuncn AND try_method <= 2) OR try_method >= 3 THEN
                 IF (nextl$ = "(" AND id.arraytype <> 0) OR (nextl$ <> "(" AND id.t <> 0 AND id.subfunc = 0) THEN
-                    p$ = IrPlaceAt$(a$, i, n, typ)
+                    p$ = IrPlaceOf$(a$, i, n, typ, currentid) 'the name is found: no second lookup
                     IF LEN(p$) = 0 THEN IrT = "i32": IrOperand$ = IrI32$(0): EXIT FUNCTION
                     IF LEFT$(p$, 1) = "A" THEN IrNotSup "array used as a value": IrT = "i32": IrOperand$ = IrI32$(0): EXIT FUNCTION
                     r$ = IrLoad$(p$)
@@ -2988,12 +2993,19 @@ END SUB
 
 'Removes the old output path$ and creates it empty, so a file that cannot be written (the
 'old executable still running, a read-only file or folder) ends the build with a message
-'that says so, not with an internal compiler error.
+'that says so, not with an internal compiler error. A running executable cannot be deleted on
+'Windows but can be renamed: it is moved to path$.old (removed by the next build once that
+'copy has ended), so a program still open does not stop the build.
 SUB IrPrepareOutput (path$)
     DIM fh AS LONG
     ON ERROR GOTO qberror_test
     E = 0
+    IF _FILEEXISTS(path$ + ".old") THEN KILL path$ + ".old"
+    E = 0
     IF _FILEEXISTS(path$) THEN KILL path$
+    IF E <> 0 AND os$ = "WIN" THEN
+        IF _FILEEXISTS(path$ + ".old") = 0 THEN E = 0: NAME path$ AS path$ + ".old"
+    END IF
     IF E = 0 THEN
         fh = FREEFILE
         OPEN path$ FOR BINARY AS #fh

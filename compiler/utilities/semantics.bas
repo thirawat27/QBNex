@@ -216,6 +216,13 @@ FUNCTION evaluate$ (a2$, typ AS LONG)
 
 
         l2$ = l$ 'pure version of l$
+        'an operator, bracket, comma, number or string is no name: the four lookups below
+        'find nothing (a name starts with a letter or _), so only their "not found" stays
+        IF LEN(l$) THEN c = ASC(l$) ELSE c = 65
+        IF (c < 65 OR c > 90) AND (c < 97 OR c > 122) AND c <> 95 THEN
+            findidsecondarg = "": findanotherid = 0: findidinternal = 0: currentid = -1
+            GOTO evalnoname
+        END IF
         FOR try_method = 1 TO 4
             l$ = l2$
             IF try_method = 2 OR try_method = 4 THEN
@@ -379,6 +386,7 @@ FUNCTION evaluate$ (a2$, typ AS LONG)
                 IF Error_Happened THEN EXIT FUNCTION
             LOOP
         NEXT 'try method (1-4)
+        evalnoname:
 
         'assume l$ an undefined array?
 
