@@ -55,6 +55,8 @@
       <textarea id="stdin" spellcheck="false"></textarea>
       <label style="margin-top:10px">Console output</label>
       <pre id="stdout"></pre>
+      <label style="margin-top:10px">Files the program wrote (kept until the page closes)</label>
+      <pre id="files">(none)</pre>
     </section>
   </div>
   <section>
@@ -63,12 +65,18 @@
   </section>
 </main>
 <script type="module">
-import { keyEvent, RING, EVENT_BUTTON, EVENT_MOVE, EVENT_WHEEL } from './qbnex.js';
+import { keyEvent, compileWasm, RING, EVENT_BUTTON, EVENT_MOVE, EVENT_WHEEL } from './qbnex.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('screen');
 const ctx = canvas.getContext('2d');
 const worker = new Worker('worker.js', { type: 'module' });
+// compiled here while it downloads, once per page; the worker gets the compiled module
+compileWasm(fetch('qb_web.wasm'))
+  .then((module) => worker.postMessage({ type: 'init', module }))
+  .catch((e) => { $('status').textContent = 'could not load qb_web.wasm: ' + e.message; });
+// the program's files: kept from one run to the next while the page is open
+const files = new Map();
 let busy = false;
 
 // keyboard/mouse ring shared with the worker (needs cross-origin isolation: serve.mjs)
@@ -88,6 +96,7 @@ function send(e) {
   if (written - Atomics.load(ring, 1) >= RING) return; // full: drop
   ring.set(e, 2 + (written % RING) * 6);
   Atomics.store(ring, 0, written + 1);
+  Atomics.notify(ring, 0); // ends the worker's sleep
 }
 
 canvas.addEventListener('keydown', (e) => { if (busy) { e.preventDefault(); send(keyEvent(e, true)); } });
@@ -142,8 +151,11 @@ worker.onmessage = ({ data }) => {
     $('stdout').textContent = data.text;
   } else if (data.type === 'audio') {
     play(data.pcm, data.rate);
+  } else if (data.type === 'files') {
+    keep(data.changes);
   } else if (data.type === 'done') {
     const r = data.result;
+    keep(data.changes);
     busy = false;
     $('run').disabled = false;
     draw(r.frame);
@@ -156,6 +168,14 @@ worker.onmessage = ({ data }) => {
       : `stopped: ${r.message}`;
   }
 };
+
+function keep(changes) {
+  for (const c of changes || []) {
+    if (c.data) files.set(c.path.toLowerCase(), c);
+    else files.delete(c.path.toLowerCase());
+  }
+  $('files').textContent = [...files.values()].map((f) => f.path.endsWith('/') ? f.path : `${f.path} (${f.data.length} bytes)`).join('\n') || '(none)';
+}
 
 $('example').onchange = async () => {
   const n = $('example').value;
@@ -182,7 +202,7 @@ $('run').onclick = () => {
   let stdin = $('stdin').value;
   if (stdin && !stdin.endsWith('\n')) stdin += '\n';
   canvas.focus();
-  worker.postMessage({ type: 'run', qir: $('qir').value, stdin });
+  worker.postMessage({ type: 'run', qir: $('qir').value, stdin, files: [...files.values()] });
 };
 </script>
 </body>

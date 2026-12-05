@@ -1,0 +1,38 @@
+QIR 1
+func main
+line 1
+const.str %0 x77616974696E6720666F722061206B6579
+const.i32 %1 0
+rt PRINTS %1 %0
+const.i32 %2 0
+rt PRINTNL %2
+line 2
+label ~W2.T
+line 3
+const.i32 %3 100
+cvt.f64.i32 %4 %3
+rt sub__limit %4
+line 4
+label ~W2.C
+rt %5 INKEY$
+const.str %6 x
+eq.str %7 %5 %6
+jnz %7 ~W2.T
+label ~W2.X
+line 5
+const.str %8 x646F6E65
+const.i32 %9 0
+rt PRINTS %9 %8
+const.i32 %10 0
+rt PRINTNL %10
+call SUB_QBNEX_TOPLEVEL_RUNTIME0
+end
+endfunc
+func SUB_QBNEX_TOPLEVEL_RUNTIME0
+label ~EXIT
+ret
+endfunc
+func SUB_VWATCH
+label ~EXIT
+ret
+endfunc

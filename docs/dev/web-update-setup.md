@@ -57,14 +57,45 @@ Keep those names stable.
 ```
 
 - `files` are loaded into the virtual file system before the program starts, at `path`
-  (relative to the program's start folder). In `--single-file` output, each entry has
-  `"data": "<base64>"` and no `url`. In that case `program` also holds the QIR text
-  inline under the key `"qir"`.
+  (relative to the program's start folder, `/` or `\`). A `path` that ends with `/` is
+  an empty folder and needs no `url` or `data`. In `-s` (single-file) output, each entry has
+  `"data": "<base64>"` and no `url`. In that case the bundle also holds the QIR text
+  inline under the top-level key `"qir"` (`program` may stay as the file name; the
+  player also accepts `"program": { "qir": "..." }`). The player also takes the wasm
+  module as base64 under an optional top-level key `"wasm"`; `qb web` does not need it
+  (its fetch shim serves `qb_web.wasm`).
 - `persist`: the key for the program's saved files in the browser (IndexedDB).
   `null` means writes last only until the page closes.
-- Unknown keys are ignored, so later versions can add keys.
+- `format` other than 1 is refused by the player. Unknown keys are ignored, so later
+  versions can add keys.
 
-### File system in the browser
+### ### The page (`template.html`)
+
+```html
+<qbnex-player src="{{BUNDLE}}"></qbnex-player>
+<script type="module" src="player.js"></script>
+```
+
+- `{{TITLE}}`: the title, HTML-escaped.
+- `{{BUNDLE}}`: the bundle's URL: `qbnex.json` in a folder, a
+  `data:application/json;base64,...` URL in `-s` output (that bundle has the
+  inline `"qir"` and every file's `"data"`). The player `fetch()`es it. Relative file
+  URLs are resolved against the bundle's URL; a `data:` bundle has none.
+- `-s`: the packer inlines `player.js` and `qbnex.js` and puts a shim first
+  that patches `fetch` for `qb_web.wasm`, `Worker` for `worker.js`, and the worker's
+  `fetch`. So `player.js` and `worker.js` load the runtime by exactly the relative names
+  `qb_web.wasm` and `worker.js` (never a URL computed from `import.meta.url`), and import
+  `qbnex.js` with the quoted specifier `'./qbnex.js'`.
+- `index.html` of the output is rendered from `template.html`; `template.html` itself is
+  not copied.
+- `<qbnex-player>` attributes: `src`, `wasm` (URL of `qb_web.wasm`, default
+  `qb_web.wasm`), `autostart`. Without `src` the player reads
+  `<script type="application/json" id="qbnex-bundle">` (the bundle, or a JSON string
+  with its URL).
+- Bundle `files[].path` keeps the `--data` folder name as its first part
+  (`levels/l1.dat`); `url`s are percent-encoded. `persist` is the program file name in
+  lower case with every non-alphanumeric character turned into `-`, or `null`.
+File system in the browser
 
 - There is one in-memory file system per run, inside the wasm module. OPEN, GET, PUT,
   INPUT #, PRINT #, LINE INPUT #, EOF, LOF, SEEK, KILL, NAME, MKDIR, RMDIR, CHDIR,
@@ -74,8 +105,24 @@ Keep those names stable.
 - Saving: when the program ends, and every few seconds while it runs, `player.js`
   reads the files that changed and stores them under the `persist` key. At the next
   start they are loaded over the bundle files.
-- Host exports that the page uses: `qb_web_fs_put(path, data)`, `qb_web_fs_changed()`
-  (a list of paths), and `qb_web_fs_get(path)`. W may rename these before P depends on them.
+- Host exports that the page uses (strings and data are pointer/length pairs from
+  `qb_web_alloc`; results are in the buffer at `qb_web_buf()`):
+  - `qb_web_fs_put(path, path_len, data, data_len) -> i32`: 0, or -1 when the name is
+    refused. A path ending with `/` makes an empty folder. Seeded files are not
+    reported as changed.
+  - `qb_web_fs_changed() -> usize`: the paths written, made, renamed or removed since
+    the last call, LF-separated (a folder ends with `/`).
+  - `qb_web_fs_get(path, path_len) -> i32`: the file's length (bytes in the buffer),
+    0 for an existing folder path, -1 when it is gone.
+
+  `qbnex.js` wraps them as `qb.fsPut(path, bytes)`, `qb.fsChanged()`, `qb.fsGet(path)`
+  and `qb.fsChanges()` (`[{ path, data | null }]`), and `qb.run(qir, stdin, { files })`
+  seeds `files` before the run.
+- Names behave as on Windows: `\` and `/`, letter case kept but not compared, a drive
+  letter ignored. The program starts in `/`.
+- Saved files are kept in the IndexedDB database `qbnex`, store `files`, one record
+  per file under the key `[persist, lower-case path]`, value `{ path, data }`
+  (`data: null` = the program removed it, which hides a bundle file of that name).
 
 ### Performance work (measure before and after; report the numbers)
 
@@ -92,7 +139,10 @@ Keep those names stable.
 ### Tests
 
 `node crates/web/tests/run.mjs` covers the file system: seed, read, write, persist and
-reload, and the error numbers. CI runs it (P adds the CI step).
+reload, and the error numbers. CI runs it (P adds the CI step). It takes the wasm path
+as its first argument; without one it uses
+`target/wasm/wasm32-unknown-unknown/wasm-release/qb_web.wasm`, else `.../release/`.
+`node crates/web/tests/bench.mjs` prints the size, startup and frame-rate numbers.
 
 ## P: `qb web` packer and release
 

@@ -3,7 +3,7 @@
 // Sends the cross-origin isolation headers (COOP/COEP) the page needs for
 // live keyboard and mouse input (SharedArrayBuffer), and serves qb_web.wasm
 // from this folder or, when it is not here, from the cargo build output
-// (target/wasm/wasm32-unknown-unknown/release). Local use only.
+// (target/wasm/wasm32-unknown-unknown/wasm-release, then .../release). Local use only.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -11,13 +11,14 @@ import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const www = dirname(fileURLToPath(import.meta.url));
-const built = resolve(www, '../../../target/wasm/wasm32-unknown-unknown/release/qb_web.wasm');
+const builds = ['wasm-release', 'release'].map((p) => resolve(www, `../../../target/wasm/wasm32-unknown-unknown/${p}/qb_web.wasm`));
 const port = Number(process.argv[2]) || 8080;
 const types = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.wasm': 'application/wasm',
+  '.json': 'application/json; charset=utf-8',
   '.qir': 'text/plain; charset=utf-8',
   '.bas': 'text/plain; charset=utf-8',
 };
@@ -37,7 +38,7 @@ createServer(async (req, res) => {
     res.writeHead(403).end();
     return;
   }
-  if (path === '/qb_web.wasm' && !existsSync(file)) file = built;
+  if (path === '/qb_web.wasm' && !existsSync(file)) file = builds.find((b) => existsSync(b)) || file;
   try {
     const body = await readFile(file);
     res.writeHead(200, {

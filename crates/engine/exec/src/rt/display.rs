@@ -378,7 +378,7 @@ impl Display {
         }
         // as OPEN reads a name ("fonts\my.ttf" on Linux and macOS too)
         let path = qb_runtime::gfs::user_path(file);
-        let content = match std::fs::read(&path) {
+        let content = match qb_runtime::hostfs::read(&path) {
             Ok(c) => c,
             Err(_) => {
                 #[cfg(windows)]
@@ -465,7 +465,7 @@ impl Display {
             return -1;
         }
         // as OPEN reads a name ("assets\hero.png" on Linux and macOS too)
-        let Ok(content) = std::fs::read(qb_runtime::gfs::user_path(file)) else { return -1 };
+        let Ok(content) = qb_runtime::hostfs::read(&qb_runtime::gfs::user_path(file)) else { return -1 };
         let Some(img) = qb_runtime::image::decode(&content) else { return -1 };
         let (w, h) = (img.w as usize, img.h as usize);
         if bpp == 256 {
