@@ -79,6 +79,7 @@ pub fn platform_suffix(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
         ("windows", "x86_64") => Some("win-x64"),
         ("linux", "x86_64") => Some("lnx"),
+        ("linux", "aarch64") => Some("lnx-arm64"),
         ("macos", "aarch64") => Some("osx"),
         _ => None,
     }
@@ -117,6 +118,7 @@ mod tests {
       {"tag_name":"v2.1.0-preview.1","draft":false,"prerelease":true,"html_url":"https://github.com/thirawat27/QBNex/releases/tag/v2.1.0-preview.1","assets":[]},
       {"tag_name":"v2.0.1","draft":false,"prerelease":false,"html_url":"https://github.com/thirawat27/QBNex/releases/tag/v2.0.1","assets":[
         {"name":"qbnex_v2.0.1_win-x64-setup.exe","browser_download_url":"https://github.com/thirawat27/QBNex/releases/download/v2.0.1/qbnex_v2.0.1_win-x64-setup.exe","size":1234},
+        {"name":"qbnex_v2.0.1_lnx-arm64-setup","browser_download_url":"https://example.invalid/lnx-arm64","size":6},
         {"name":"qbnex_v2.0.1_lnx-setup","browser_download_url":"https://example.invalid/lnx","size":5},
         {"name":"SHA256SUMS.txt","browser_download_url":"https://example.invalid/sums","size":99},
         {"name":"broken"}]},
@@ -130,7 +132,7 @@ mod tests {
         let all = parse_releases(LIST).unwrap();
         let tags: Vec<_> = all.iter().map(|r| r.tag.as_str()).collect();
         assert_eq!(tags, ["v2.1.0-preview.1", "v2.0.1", "v2.1.0"]);
-        assert_eq!(all[1].assets.len(), 3, "an asset without a url is dropped");
+        assert_eq!(all[1].assets.len(), 4,"an asset without a url is dropped");
         assert_eq!(all[2].page, "https://github.com/thirawat27/QBNex/releases/tag/v2.1.0");
     }
 
@@ -158,7 +160,8 @@ mod tests {
         let win = setup_asset(rel, "win-x64", true).unwrap();
         assert_eq!(win.name, "qbnex_v2.0.1_win-x64-setup.exe");
         assert_eq!(win.size, 1234);
-        assert_eq!(setup_asset(rel, "lnx", false).unwrap().name, "qbnex_v2.0.1_lnx-setup");
+        assert_eq!(setup_asset(rel, "lnx", false).unwrap().name, "qbnex_v2.0.1_lnx-setup", "not the arm64 one");
+        assert_eq!(setup_asset(rel, "lnx-arm64", false).unwrap().name, "qbnex_v2.0.1_lnx-arm64-setup");
         assert!(setup_asset(rel, "lnx", true).is_none(), "a Windows installer ends in .exe");
         assert!(setup_asset(rel, "osx", false).is_none());
         assert_eq!(rel.asset(SUMS_ASSET).unwrap().size, 99);
@@ -169,7 +172,7 @@ mod tests {
         assert_eq!(platform_suffix("windows", "x86_64"), Some("win-x64"));
         assert_eq!(platform_suffix("linux", "x86_64"), Some("lnx"));
         assert_eq!(platform_suffix("macos", "aarch64"), Some("osx"));
-        assert_eq!(platform_suffix("linux", "aarch64"), None);
+        assert_eq!(platform_suffix("linux", "aarch64"), Some("lnx-arm64"));
         assert_eq!(platform_suffix("windows", "aarch64"), None);
     }
 

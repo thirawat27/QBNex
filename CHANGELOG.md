@@ -5,6 +5,12 @@ All notable changes to QBNex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Linux on ARM 64-bit (Raspberry Pi OS 64-bit, ARM servers): each release has `qbnex_v<version>_lnx-arm64.tar.gz` and `qbnex_v<version>_lnx-arm64-setup`, built and tested on an arm64 machine, and `qb update` installs them there. CI builds and tests Linux arm64 too.
+- Docker image for each release: `docker run --rm -v "$(pwd)":/project ghcr.io/thirawat27/qbnex qb yourfile.bas -o yourfile`, for x86_64 and ARM 64-bit, tagged with the version, its minor and major line, and `latest`. It is made from the release's Linux downloads and checked to compile and run a program on each platform before it is pushed.
 
 ## [2.1.0] - 2026-12-05
 

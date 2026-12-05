@@ -1,0 +1,39 @@
+# QBNex image made from a release's Linux bundles (qbnex_v<version>_lnx.tar.gz for amd64,
+# qbnex_v<version>_lnx-arm64.tar.gz for arm64), the same files a download gives. docker.yml
+# unpacks them into bundle-amd64/ and bundle-arm64/ next to this file and publishes the
+# image as ghcr.io/thirawat27/qbnex. docker/Dockerfile builds the same image from source.
+
+# The multi-arch index of ubuntu:22.04, pinned by digest (as in docker/Dockerfile).
+FROM ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b03b66881c
+
+# Libraries compiled programs load (sound, window, keyboard).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libasound2 \
+    libudev1 \
+    libx11-6 \
+    libxext6 \
+    libxrandr2 \
+    libxi6 \
+    libxcursor1 \
+    libxkbcommon-x11-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG TARGETARCH
+COPY bundle-${TARGETARCH}/ /app/
+
+# Launchers on PATH that call /app/qb by its full path, so it finds its files.
+# `qbnex` is the product-name alias of `qb`.
+RUN rm -f /app/qbnex && \
+    printf '#!/bin/sh\nexec /app/qb "$@"\n' > /usr/local/bin/qb && \
+    chmod +x /usr/local/bin/qb && \
+    ln -s qb /usr/local/bin/qbnex
+
+# Run as a non-root user. The compiler writes /app/target (build folders,
+# qb-config.ini) next to itself, so that folder and /project belong to the user.
+RUN useradd --create-home --uid 1000 qbnex && \
+    mkdir -p /app/target /project && \
+    chown qbnex:qbnex /app/target /project
+USER qbnex
+
+WORKDIR /project
+CMD ["qb", "--help"]

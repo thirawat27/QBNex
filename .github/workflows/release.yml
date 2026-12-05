@@ -142,10 +142,17 @@ jobs:
         # Silicon and the Linux build on x86_64.
         # Linux builds on the oldest supported Ubuntu LTS: the AppImage catalog
         # (appimage.github.io) runs it there, and an older glibc reaches more systems.
+        # Linux arm64 builds on GitHub's arm64 runner (no emulation); the Docker image
+        # for arm64 is made from its bundle.
         include:
           - target: linux
             runs_on: ubuntu-22.04
             artifact_suffix: lnx
+            artifact_path: qb
+            build_command: bash ./scripts/setup_lnx.sh
+          - target: linux-arm64
+            runs_on: ubuntu-22.04-arm
+            artifact_suffix: lnx-arm64
             artifact_path: qb
             build_command: bash ./scripts/setup_lnx.sh
           - target: macos
@@ -334,8 +341,8 @@ jobs:
       # The AppImage: the bundle with a start script that runs it from ~/.cache (QBNex
       # writes build files next to itself and the image is read-only). Linted the way the
       # AppImage catalog does, then started and made to build a program.
-      - name: Make and check AppImage (Linux)
-        if: runner.os == 'Linux'
+      - name: Make and check AppImage (Linux x86_64)
+        if: matrix.target == 'linux'
         shell: bash
         run: |
           image="dist/QBNex-${RELEASE_TAG#v}-x86_64.AppImage"
@@ -439,3 +446,15 @@ jobs:
           prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           body_path: release-notes.md
           files: release-assets/*
+
+  # ghcr.io/thirawat27/qbnex from the Linux bundles just published (not for a draft,
+  # whose assets cannot be downloaded yet).
+  docker-image:
+    needs: publish-release
+    if: github.event_name != 'workflow_dispatch' || !inputs.draft
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}

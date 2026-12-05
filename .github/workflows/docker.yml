@@ -1,7 +1,12 @@
 name: Docker
 
-# Builds the image of docker/Dockerfile whenever the Docker files change, so a
-# broken image is not found by the first user who tries the README's Docker guide.
+# Two jobs:
+# - image: builds docker/Dockerfile (from source) whenever the Docker files change, so a
+#   broken image is not found by the first user who tries the README's Docker guide.
+# - publish: makes ghcr.io/thirawat27/qbnex from a published release's Linux bundles
+#   (amd64, and arm64 when the release has it), checks each platform compiles and runs a
+#   program, and pushes it. release.yml calls it after each release; a manual run with a
+#   tag (re)publishes the image of that release.
 on:
   push:
     branches: ["main", "rust-port"]
@@ -15,21 +20,33 @@ on:
       - "docker/**"
       - ".dockerignore"
       - ".github/workflows/docker.yml"
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag whose Linux bundles go into the image
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish the image of (empty builds docker/Dockerfile from source)
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
-concurrency:
-  group: docker-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
   image:
     name: Build the Docker image
+    if: inputs.tag == ''
     runs-on: ubuntu-latest
     # A cold build compiles qb-exec and self-hosts the compiler (about 15 minutes).
     timeout-minutes: 60
+    concurrency:
+      group: docker-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -54,3 +71,127 @@ jobs:
           docker run --rm -v "$work":/project qbnex:ci qb hello.bas -o hello
           docker run --rm -v "$work":/project qbnex:ci ./hello | tee "$work/out.txt"
           grep -q "hello from docker" "$work/out.txt"
+
+  publish:
+    name: Publish the image of ${{ inputs.tag }}
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    # arm64 is checked under QEMU, which is slow.
+    timeout-minutes: 60
+    concurrency:
+      group: docker-publish-${{ inputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # The tag reaches the shell only through env, and must be a version tag.
+      - name: Download and unpack the release's Linux bundles
+        id: bundles
+        shell: bash
+        run: |
+          re='^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'
+          if [[ ! "$RELEASE_TAG" =~ $re ]]; then
+            echo "::error::'$RELEASE_TAG' is not a version tag (vMAJOR.MINOR.PATCH[-suffix])."
+            exit 1
+          fi
+          dl="$RUNNER_TEMP/dl"
+          ctx="$RUNNER_TEMP/image"
+          mkdir -p "$dl" "$ctx"
+          cp docker/Dockerfile.release "$ctx/Dockerfile"
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D "$dl" -p SHA256SUMS.txt
+          platforms=""
+          for arch in amd64 arm64; do
+            case "$arch" in amd64) suffix=lnx ;; arm64) suffix=lnx-arm64 ;; esac
+            name="qbnex_${RELEASE_TAG}_${suffix}.tar.gz"
+            if ! gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D "$dl" -p "$name"; then
+              [ "$arch" = amd64 ] && { echo "::error::$name is not in release $RELEASE_TAG."; exit 1; }
+              echo "::notice::$name is not in release $RELEASE_TAG; the image is amd64 only."
+              continue
+            fi
+            (cd "$dl" && grep -E "[ *]${name}\$" SHA256SUMS.txt | sha256sum -c -)
+            mkdir -p "$RUNNER_TEMP/unpack-$arch"
+            tar -xzf "$dl/$name" -C "$RUNNER_TEMP/unpack-$arch"
+            mv "$RUNNER_TEMP/unpack-$arch/qbnex" "$ctx/bundle-$arch"
+            platforms="${platforms:+$platforms,}linux/$arch"
+          done
+          echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
+          echo "context=$ctx" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU (arm64 checks)
+        if: contains(steps.bundles.outputs.platforms, 'arm64')
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Each platform is built on its own, loaded and made to compile and run a program
+      # in a mounted folder as the image's user (uid 1000), as the README shows.
+      - name: Check each platform
+        shell: bash
+        env:
+          PLATFORMS: ${{ steps.bundles.outputs.platforms }}
+          CONTEXT: ${{ steps.bundles.outputs.context }}
+        run: |
+          for platform in ${PLATFORMS//,/ }; do
+            arch="${platform#linux/}"
+            echo "::group::$platform"
+            docker buildx build --platform "$platform" --load -t "qbnex:check-$arch" "$CONTEXT"
+            docker run --rm --platform "$platform" "qbnex:check-$arch" qb --version
+            work="$RUNNER_TEMP/hello-$arch"
+            mkdir -p "$work"
+            printf '$CONSOLE:ONLY\nPRINT "hello from docker"\n' > "$work/hello.bas"
+            chmod 777 "$work"
+            docker run --rm --platform "$platform" -v "$work":/project "qbnex:check-$arch" qb hello.bas -o hello
+            docker run --rm --platform "$platform" -v "$work":/project "qbnex:check-$arch" ./hello | tee "$work/out.txt"
+            grep -q "hello from docker" "$work/out.txt"
+            echo "::endgroup::"
+          done
+
+      # The version tag always; 2.1, 2 and latest only when this is the newest release
+      # (a manual run for an older tag must not move them back).
+      - name: Image tags
+        id: tags
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/qbnex"
+          version="${RELEASE_TAG#v}"
+          tags="$image:$version"
+          latest=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
+          if [ "$latest" = "$RELEASE_TAG" ] && [[ "$version" != *-* ]]; then
+            minor="${version%.*}"
+            tags="$tags,$image:$minor,$image:${minor%.*},$image:latest"
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "$tags"
+
+      - name: Log in to the GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ steps.bundles.outputs.context }}
+          platforms: ${{ steps.bundles.outputs.platforms }}
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=QBNex
+            org.opencontainers.image.description=QBasic compiler that builds standalone executables
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+            org.opencontainers.image.licenses=GPL-3.0-or-later

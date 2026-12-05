@@ -242,12 +242,12 @@ Window, graphics, audio, fonts, images and compression are Rust crates of the ru
 
 ### Release Packages and Installer
 
-Tagged releases publish `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz` and
-`qbnex_<tag>_osx.tar.gz`. Extract to a folder you can write to. Each release also lists the
+Tagged releases publish `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz` (Linux x86_64),
+`qbnex_<tag>_lnx-arm64.tar.gz` (Linux on ARM 64-bit) and `qbnex_<tag>_osx.tar.gz`. Extract to a folder you can write to. Each release also lists the
 checksums of its files in `SHA256SUMS.txt`: `sha256sum -c SHA256SUMS.txt --ignore-missing`.
 
 Or download the one-file installer for your system (`qbnex_<tag>_win-x64-setup.exe`,
-`qbnex_<tag>_lnx-setup`, `qbnex_<tag>_osx-setup`) and run it. It installs for the current
+`qbnex_<tag>_lnx-setup`, `qbnex_<tag>_lnx-arm64-setup`, `qbnex_<tag>_osx-setup`) and run it. It installs for the current
 user without administrator rights: on Windows into `%LOCALAPPDATA%\Programs\QBNex`, added
 to your PATH, the Start menu and "Apps & features"; on Linux/macOS into
 `~/.local/share/qbnex` with `qb` and `qbnex` linked in `~/.local/bin`.
@@ -329,10 +329,13 @@ the compiler's build folders, its settings and `qb.exe`.
 
 ### Docker
 
+Each release publishes an image for x86_64 and ARM 64-bit:
+
 ```bash
-docker build -f docker/Dockerfile -t qbnex .
-docker run --rm -v "$(pwd)":/project qbnex qb yourfile.bas -o yourfile
+docker run --rm -v "$(pwd)":/project ghcr.io/thirawat27/qbnex qb yourfile.bas -o yourfile
 ```
+
+To build the image from source instead: `docker build -f docker/Dockerfile -t qbnex .`
 
 See the [Docker Guide](#docker-guide) below.
 
@@ -1201,14 +1204,19 @@ Details: [commands](docs/manual/en/commands.md), [VS Code and tools](docs/manual
 
 ## Docker Guide
 
-`docker/Dockerfile` builds QBNex on Ubuntu 22.04 (pinned by digest; Rust 1.100.0 from a checksum-verified
-rustup-init, plus the Linux build packages) and copies
-the compiler, the runner and the standard library into a smaller runtime image. In that image
-`qb` and `qbnex` are on PATH, the work folder is `/project`, and the container runs as the
-non-root user `qbnex` (uid 1000), so files it writes into a mounted folder belong to uid 1000.
+Each release publishes `ghcr.io/thirawat27/qbnex` for `linux/amd64` and `linux/arm64`, made
+from the release's Linux downloads on Ubuntu 22.04. Tags: the version (`<major>.<minor>.<patch>`),
+its minor and major line (`<major>.<minor>`, `<major>`) and `latest`. In the image `qb` and `qbnex` are on PATH, the work folder
+is `/project`, and the container runs as the non-root user `qbnex` (uid 1000), so files it writes
+into a mounted folder belong to uid 1000.
+
+`docker/Dockerfile` builds the same image from source (Ubuntu 22.04 pinned by digest; Rust 1.100.0
+from a checksum-verified rustup-init, plus the Linux build packages). The examples below use the
+name `qbnex` for an image built that way; put `ghcr.io/thirawat27/qbnex` in its place to use the
+published one.
 
 ```bash
-# Build the image (the build context is the repository root)
+# Build the image from source (the build context is the repository root)
 docker build -f docker/Dockerfile -t qbnex .
 
 # Compile a program in the current folder
@@ -2222,7 +2230,7 @@ QBNex/
 ### Continuous Integration and Releases
 
 - **`ci.yml`** (pushes and pull requests to `main` and `rust-port`, and weekly for the audit): dependency audit, build, clippy, Rust tests, smoke scripts, conformance, GPU tests, self-host fixpoint, the portable bundle, the one-file installer and native executables on Linux, macOS and Windows x64. A commit message containing `ci-skip` skips the push jobs. Actions are pinned to commit SHAs and run with read-only permissions.
-- **`release.yml`** (tags `v*` and manual dispatch): builds and packages `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`, `qbnex_<tag>_osx.tar.gz` and the matching `-setup` installers, tests the installers, signs `qb-fmt`, `qb-lsp` and `qb-dap` (and notarizes them on macOS) when signing secrets are set, and publishes a GitHub Release with `SHA256SUMS.txt`.
+- **`release.yml`** (tags `v*` and manual dispatch): builds and packages `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`, `qbnex_<tag>_lnx-arm64.tar.gz`, `qbnex_<tag>_osx.tar.gz`, the matching `-setup` installers and the x86_64 AppImage, tests the installers, signs `qb-fmt`, `qb-lsp` and `qb-dap` (and notarizes them on macOS) when signing secrets are set, publishes a GitHub Release with `SHA256SUMS.txt`, and then has `docker.yml` publish `ghcr.io/thirawat27/qbnex` (amd64 and arm64) from the Linux bundles.
 - **`docs.yml`** (pushes and pull requests that change `README.md`, `docs/` or `tests/docs/`): runs `tests/docs/check_docs.ps1`, so every BASIC block of the README and the manual still compiles and prints what it shows. `ci.yml` skips pushes that only change prose.
 - **`extension.yml`** (changes to `packaging/vscode/` or `crates/compiler/syntax/`): `npm ci`, `npm audit`, `npm test` of the VS Code extension, and a check that `syntaxes/qbasic.tmLanguage.json` is what `npm run grammar` generates.
 - **`docker.yml`** (changes to `docker/`): validates `docker/docker-compose.yml`, builds `docker/Dockerfile`, runs `qb --version` in the image and compiles and runs a hello program as the image's user (uid 1000).

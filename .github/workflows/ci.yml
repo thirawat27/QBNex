@@ -113,6 +113,12 @@ jobs:
             artifact_suffix: lnx
             artifact_path: qb
             build_command: bash ./scripts/setup_lnx.sh
+          - target: linux-arm64
+            os_name: Linux arm64
+            runs_on: ubuntu-24.04-arm
+            artifact_suffix: lnx-arm64
+            artifact_path: qb
+            build_command: bash ./scripts/setup_lnx.sh
           - target: macos
             os_name: macOS arm64
             runs_on: macos-latest
@@ -179,14 +185,14 @@ jobs:
 
       # Tests and examples too (--all-targets is safe here: the LNK1104 above is Windows only).
       - name: Clippy
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux'
         shell: bash
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # The browser build: the runtime's non-Windows code must keep its Unix-only
       # parts behind cfg(unix) (they stopped qb-web from building for a while).
       - name: Clippy (web build, wasm32)
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux'
         shell: bash
         run: |
           rustup target add wasm32-unknown-unknown

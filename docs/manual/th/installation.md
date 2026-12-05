@@ -5,13 +5,14 @@
 ## แพ็กเกจสำเร็จรูป
 
 รุ่นที่ติด tag จะมีไฟล์ `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`
-และ `qbnex_<tag>_osx.tar.gz` ให้แตกไฟล์ไว้ในโฟลเดอร์ที่เขียนไฟล์ได้ บน
+(Linux x86_64), `qbnex_<tag>_lnx-arm64.tar.gz` (Linux บน ARM 64 บิต เช่น Raspberry Pi OS
+64 บิต) และ `qbnex_<tag>_osx.tar.gz` ให้แตกไฟล์ไว้ในโฟลเดอร์ที่เขียนไฟล์ได้ บน
 Windows ควรยกเว้นโฟลเดอร์นี้จากการสแกนของโปรแกรมแอนตี้ไวรัส
 (โปรแกรมที่คอมไพล์ออกมาเป็นไฟล์ exe ใหม่ ซึ่งตัวสแกนมักจะเข้าไปตรวจ)
 
 รุ่นเดียวกันมีตัวติดตั้งไฟล์เดียวของแต่ละระบบด้วย:
-`qbnex_<tag>_win-x64-setup.exe`, `qbnex_<tag>_lnx-setup` และ
-`qbnex_<tag>_osx-setup` เปิดแล้วจะมีหน้าต่างติดตั้ง (ข้อความภาษาอังกฤษ) พาไปทีละขั้น:
+`qbnex_<tag>_win-x64-setup.exe`, `qbnex_<tag>_lnx-setup`,
+`qbnex_<tag>_lnx-arm64-setup` และ `qbnex_<tag>_osx-setup` เปิดแล้วจะมีหน้าต่างติดตั้ง (ข้อความภาษาอังกฤษ) พาไปทีละขั้น:
 สัญญาอนุญาต โฟลเดอร์ และงานเพิ่มเติมด้านล่าง แสดงความคืบหน้า และยกเลิกได้ทุกเมื่อ
 (ถ้ายกเลิกหรือติดตั้งไม่สำเร็จ ของเดิมจะถูกคืนกลับมา) ติดตั้งให้ผู้ใช้ปัจจุบัน
 โดยไม่ต้องใช้สิทธิ์ผู้ดูแลระบบ:
@@ -74,6 +75,18 @@ chmod +x QBNex-*-x86_64.AppImage
 AppImage แก้ไขไฟล์ข้างในไม่ได้ แต่ qb เขียนไฟล์ระหว่าง build ไว้ข้างตัวเอง ครั้งแรกที่เปิดแต่ละรุ่น
 จึงคัดลอก QBNex ไปไว้ที่ `~/.cache/qbnex/appimage-<version>` (และลบชุดของรุ่นเก่าทิ้ง)
 `qb update` จะเอาไฟล์ `.AppImage` รุ่นใหม่มาแทนไฟล์เดิม
+
+### Docker
+
+ทุกรุ่นมี image สำหรับ Linux x86_64 และ ARM 64 บิต:
+
+```sh
+docker run --rm -v "$(pwd)":/project ghcr.io/thirawat27/qbnex qb myprogram.bas -o myprogram
+```
+
+container ทำงานใน `/project` ในชื่อผู้ใช้ `qbnex` (uid 1000) มี tag เป็นเลขรุ่น, สาย
+`<major>.<minor>` และ `<major>` และ `latest` ใช้ `docker pull` เพื่อรับรุ่นใหม่ ส่วนโปรแกรมกราฟิก
+และการ build image จากซอร์ส ดูได้ในหัวข้อ Docker Guide ของ README
 
 ## อัปเดต
 

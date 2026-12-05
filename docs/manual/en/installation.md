@@ -5,13 +5,14 @@
 ## Release packages
 
 Tagged releases publish `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`
-and `qbnex_<tag>_osx.tar.gz`. Extract to a folder you can write to. On
+(Linux x86_64), `qbnex_<tag>_lnx-arm64.tar.gz` (Linux on ARM 64-bit, such as
+Raspberry Pi OS 64-bit) and `qbnex_<tag>_osx.tar.gz`. Extract to a folder you can write to. On
 Windows it helps to exclude that folder from antivirus scanning (compiled
 programs are new executables, which scanners like to inspect).
 
 The same releases have a one-file installer per system:
-`qbnex_<tag>_win-x64-setup.exe`, `qbnex_<tag>_lnx-setup` and
-`qbnex_<tag>_osx-setup`. Run it: a setup window (in English) leads through the license,
+`qbnex_<tag>_win-x64-setup.exe`, `qbnex_<tag>_lnx-setup`,
+`qbnex_<tag>_lnx-arm64-setup` and `qbnex_<tag>_osx-setup`. Run it: a setup window (in English) leads through the license,
 the folder and the tasks below, shows the progress, and can be cancelled at
 any point (a cancelled or failed install puts back what was there before).
 It installs for the current user, without administrator rights:
@@ -76,6 +77,18 @@ chmod +x QBNex-*-x86_64.AppImage
 An AppImage is read-only and qb writes its build files next to itself, so the first start of
 each version copies QBNex to `~/.cache/qbnex/appimage-<version>` (and removes the copy of an
 older version). `qb update` replaces the `.AppImage` file with the new one.
+
+### Docker
+
+Each release publishes an image for x86_64 and ARM 64-bit Linux:
+
+```sh
+docker run --rm -v "$(pwd)":/project ghcr.io/thirawat27/qbnex qb myprogram.bas -o myprogram
+```
+
+The container works in `/project` as user `qbnex` (uid 1000). Tags: the version, its
+`<major>.<minor>` and `<major>` line, and `latest`; `docker pull` gets a new release. The
+README's Docker guide covers graphics programs and building the image from source.
 
 ## Updating
 

@@ -115,11 +115,14 @@ appimage="QBNex-${release_version}-x86_64.AppImage"
   echo "| Linux (x86_64), installer | $(link "${q}_lnx-setup") |"
   echo "| Linux (x86_64), one file that runs anywhere | $(link "${appimage}") |"
   echo "| Linux (x86_64), portable | $(link "${q}_lnx.tar.gz") |"
+  echo "| Linux on ARM 64-bit (Raspberry Pi OS 64-bit, ARM servers), installer | $(link "${q}_lnx-arm64-setup") |"
+  echo "| Linux on ARM 64-bit, portable | $(link "${q}_lnx-arm64.tar.gz") |"
   echo
-  echo "With a package manager instead:"
+  echo "With a package manager or Docker instead:"
   echo
   echo '- Windows (Scoop): `scoop bucket add thirawat27 https://github.com/thirawat27/scoop-bucket`, then `scoop install thirawat27/qbnex`'
-  echo '- macOS and Linux (Homebrew): `brew install thirawat27/tap/qbnex`'
+  echo '- macOS and Linux x86_64 (Homebrew): `brew install thirawat27/tap/qbnex`'
+  echo "- Docker (x86_64 and ARM 64-bit): \`docker run --rm -v \"\$(pwd)\":/project ghcr.io/${repo,,}:${release_version} qb yourfile.bas -o yourfile\`"
   echo
   echo 'Already installed? `qb update` updates QBNex the way it was installed.'
   echo
