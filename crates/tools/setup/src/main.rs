@@ -83,11 +83,11 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
             "--pack" => a.pack = Some(value("--pack")?),
             "--out" => a.out = Some(value("--out")?),
             "-h" | "--help" => {
-                print!("{}", usage());
+                print!("{}", qb_paint::help(usage()));
                 return Ok(None);
             }
             "-v" | "--version" => {
-                println!("qbnex-setup {VERSION}");
+                println!("{}", qb_paint::title("qbnex-setup", VERSION));
                 return Ok(None);
             }
             other => match other.strip_prefix("/DIR=") {
@@ -136,7 +136,7 @@ fn main() -> ExitCode {
     if let Some(src) = &args.pack {
         // a build step: it never asks and never waits for Enter
         let result = match &args.out {
-            Some(out) => payload::pack(src, out).map(|n| println!("wrote {} ({n} files)", out.display())),
+            Some(out) => payload::pack(src, out).map(|n| println!("{} {} {}", qb_paint::c(qb_paint::GOOD, "wrote"), qb_paint::c(qb_paint::LINK, out.display()), qb_paint::c(qb_paint::NOTE, format!("({n} files)")))),
             None => Err("--pack needs --out <file>".into()),
         };
         return report(result);
@@ -146,7 +146,7 @@ fn main() -> ExitCode {
         match window(&args) {
             Ok(result) => return report(result),
             // no window after all (no display server answers): the terminal it is
-            Err(e) if io::stdin().is_terminal() => eprintln!("qbnex-setup: no setup window ({e}); asking here"),
+            Err(e) if io::stdin().is_terminal() => eprintln!("{} no setup window ({e}); asking here", qb_paint::e(qb_paint::WARN, "qbnex-setup:")),
             Err(e) => return report(Err(format!("cannot open the setup window: {e}"))),
         }
     }
@@ -163,7 +163,7 @@ fn report(result: Result<(), String>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("qbnex-setup: {e}");
+            eprintln!("{}", qb_paint::error_line("qbnex-setup", e));
             ExitCode::FAILURE
         }
     }
@@ -198,7 +198,7 @@ fn window(args: &Args) -> Result<Result<(), String>, String> {
 }
 
 fn ask(question: &str) -> bool {
-    print!("{question} [Y/n] ");
+    print!("{question} {} ", qb_paint::c(qb_paint::NOTE, "[Y/n]"));
     let _ = io::stdout().flush();
     let mut line = String::new();
     if io::stdin().lock().read_line(&mut line).is_err() {
@@ -209,7 +209,7 @@ fn ask(question: &str) -> bool {
 }
 
 fn pause() {
-    print!("Press Enter to close.");
+    print!("{}", qb_paint::c(qb_paint::NOTE, "Press Enter to close."));
     let _ = io::stdout().flush();
     let mut line = String::new();
     let _ = io::stdin().lock().read_line(&mut line);
@@ -226,11 +226,11 @@ fn install(args: &Args, interactive: bool) -> Result<(), String> {
     let bundle = Bundle::open()?;
     let options = args.options()?;
     let dir = &options.dir;
-    println!("QBNex {VERSION} setup");
-    println!("Install folder: {}", dir.display());
+    println!("{}", qb_paint::title("QBNex setup", VERSION));
+    println!("{}{}", qb_paint::c(qb_paint::LABEL, "Install folder: "), qb_paint::c(qb_paint::LINK, dir.display()));
     let caution = platform::caution(dir);
     if let Some(c) = &caution {
-        println!("Warning: {}", c.text);
+        println!("{} {}", qb_paint::c(qb_paint::WARN, "Warning:"), c.text);
     }
     // an install the compiler would not work in for the user goes ahead only on a yes
     let must_ask = caution.as_ref().is_some_and(|c| c.ask);
@@ -241,9 +241,9 @@ fn install(args: &Args, interactive: bool) -> Result<(), String> {
         return Err("cancelled".into());
     }
     let report = engine::install(&options, &bundle, &mut Quiet)?;
-    println!("QBNex {VERSION} is installed in {}.", dir.display());
+    println!("{} {}.", qb_paint::c(qb_paint::GOOD, format!("QBNex v{VERSION} is installed in")), qb_paint::c(qb_paint::LINK, dir.display()));
     if args.no_path {
-        println!("PATH was not changed; run {} directly.", dir.join(platform::compiler_name()).display());
+        println!("PATH was not changed; run {} directly.", qb_paint::c(qb_paint::LABEL, dir.join(platform::compiler_name()).display()));
     } else {
         println!("{}", platform::path_hint(dir));
     }
@@ -260,7 +260,7 @@ fn uninstall(args: &Args, interactive: bool) -> Result<(), String> {
     }
     engine::uninstall(&dir, &mut Quiet)?;
     platform::remove_install_dir(&dir);
-    println!("QBNex was removed from {}.", dir.display());
+    println!("{} {}.", qb_paint::c(qb_paint::GOOD, "QBNex was removed from"), qb_paint::c(qb_paint::LINK, dir.display()));
     Ok(())
 }
 

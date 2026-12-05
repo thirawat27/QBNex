@@ -50,7 +50,7 @@ fn run(args: Vec<OsString>, stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         let mut value = || args.next().and_then(|v| v.into_string().ok());
         match word.as_deref() {
             Some("-h" | "--help") => {
-                return if writeln!(out, "{USAGE}").and_then(|()| out.flush()).is_ok() { 0 } else { 2 };
+                return if write!(out, "{}", qb_paint::help(&format!("{USAGE}\n"))).and_then(|()| out.flush()).is_ok() { 0 } else { 2 };
             }
             Some("-w" | "--write") => write = true,
             Some("--check") => check = true,
@@ -104,7 +104,7 @@ fn run(args: Vec<OsString>, stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
             Err(e) => {
                 // reported, and the other files are still done
                 let what = if is_stdin { "reading standard input".to_string() } else { name };
-                let _ = writeln!(err, "qb fmt: {what}: {e}");
+                let _ = writeln!(err, "{}", qb_paint::error_line("qb fmt", format!("{what}: {e}")));
                 failed = true;
                 continue;
             }
@@ -119,12 +119,12 @@ fn run(args: Vec<OsString>, stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         } else if write && !is_stdin {
             // say what happened to each file: a silent --write looked like nothing ran
             if !differs {
-                let _ = writeln!(err, "unchanged  {name}");
+                let _ = writeln!(err, "{}  {}", qb_paint::e(qb_paint::NOTE, "unchanged"), qb_paint::e(qb_paint::LINK, &name));
             } else if let Err(e) = write_atomic(Path::new(f), &formatted) {
-                let _ = writeln!(err, "qb fmt: {name}: {e}");
+                let _ = writeln!(err, "{}", qb_paint::error_line("qb fmt", format!("{name}: {e}")));
                 failed = true;
             } else {
-                let _ = writeln!(err, "formatted  {name}");
+                let _ = writeln!(err, "{}  {}", qb_paint::e(qb_paint::GOOD, "formatted"), qb_paint::e(qb_paint::LINK, &name));
             }
         } else if out.write_all(&formatted).is_err() {
             // (standard input has no file to rewrite: with --write it goes to standard output)
@@ -144,12 +144,12 @@ fn run(args: Vec<OsString>, stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
 }
 
 fn stdout_failed(err: &mut dyn Write) -> u8 {
-    let _ = writeln!(err, "qb fmt: cannot write to standard output");
+    let _ = writeln!(err, "{}", qb_paint::error_line("qb fmt", "cannot write to standard output"));
     2
 }
 
 fn usage_error(err: &mut dyn Write, msg: &str) -> u8 {
-    let _ = writeln!(err, "qb fmt: {msg}\n\n{USAGE}");
+    let _ = writeln!(err, "{}\n\n{USAGE}", qb_paint::error_line("qb fmt", msg));
     2
 }
 

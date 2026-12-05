@@ -83,6 +83,8 @@ cp "$repo_root/assets/icons/linux/QBNex.png" "$app/usr/share/icons/hicolor/512x5
 cp "$repo_root/assets/icons/linux/QBNex.png" "$app/qbnex.png"
 ln -s qbnex.png "$app/.DirIcon"
 
+# Screenshots from assets/showcase at this release's tag, so they match the release.
+shots="https://raw.githubusercontent.com/thirawat27/QBNex/v$version/assets/showcase"
 cat > "$app/usr/share/metainfo/$id.appdata.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
@@ -114,6 +116,24 @@ cat > "$app/usr/share/metainfo/$id.appdata.xml" <<EOF
   <provides>
     <binary>qb</binary>
   </provides>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Write a QBasic program, compile it with qb and run the result</caption>
+      <image>$shots/qbnex-at-work.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A ray tracer in about 100 lines of BASIC, compiled with QBNex</caption>
+      <image>$shots/raytrace.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A QuickBASIC-style text-mode application</caption>
+      <image>$shots/textui.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Star Patrol, an arcade game written in BASIC</caption>
+      <image>$shots/starfighter.png</image>
+    </screenshot>
+  </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="$version" date="$(date -u +%Y-%m-%d)"/>

@@ -99,12 +99,12 @@ fn main() -> ExitCode {
     let args = match parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("qb update: {e}\n\n{USAGE}");
+            eprintln!("{}\n\n{USAGE}", qb_paint::error_line("qb update", e));
             return ExitCode::from(2);
         }
     };
     if args.help {
-        print!("{USAGE}");
+        print!("{}", qb_paint::help(USAGE));
         return ExitCode::SUCCESS;
     }
     if let Some(job) = &args.finish {
@@ -118,7 +118,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("qb update: cannot find this program: {e}");
+            eprintln!("{}", qb_paint::error_line("qb update", format!("cannot find this program: {e}")));
             return ExitCode::FAILURE;
         }
     };
@@ -129,7 +129,7 @@ fn main() -> ExitCode {
     match run(&args, &place) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            eprintln!("qb update: {e}");
+            eprintln!("{}", qb_paint::error_line("qb update", e));
             ExitCode::FAILURE
         }
     }
@@ -199,9 +199,16 @@ fn run(args: &Args, place: &Place) -> Result<u8, String> {
     let installed = Version::parse(&installed_s).ok_or(format!("the installed version \"{installed_s}\" is not a version"))?;
     let rel = fetch(args, Duration::from_secs(30))?;
 
-    println!("Installed: {installed}");
-    println!("Newest:    {}{}", rel.version, if args.version.is_some() { " (the one asked for)" } else { "" });
-    println!("Release:   {}", rel.page);
+    use qb_paint::{GOOD, LABEL, LINK, NOTE, WARN, c};
+    let newer = rel.version > installed;
+    println!("{}{}", c(LABEL, "Installed: "), c(GOOD, format!("v{installed}")));
+    println!(
+        "{}{}{}",
+        c(LABEL, "Newest:    "),
+        c(if newer { WARN } else { GOOD }, format!("v{}", rel.version)),
+        if args.version.is_some() { c(NOTE, " (the one asked for)") } else { String::new() }
+    );
+    println!("{}{}", c(LABEL, "Release:   "), c(LINK, &rel.page));
 
     // a plain check also feeds the daily notice
     if args.version.is_none() && !args.pre {
@@ -213,22 +220,25 @@ fn run(args: &Args, place: &Place) -> Result<u8, String> {
         let _ = cache::write(&place.root, &c);
     }
 
-    let newer = rel.version > installed;
     if args.check {
-        println!("{}", if newer { "A newer version is available. Run: qb update" } else { "QBNex is up to date." });
+        if newer {
+            println!("{} {}", c(WARN, "A newer version is available. Run:"), c(LABEL, "qb update"));
+        } else {
+            println!("{}", c(GOOD, "QBNex is up to date."));
+        }
         return Ok(if newer { UPDATE_AVAILABLE } else { 0 });
     }
     if args.version.is_none() && !newer {
-        println!("QBNex is up to date.");
+        println!("{}", c(GOOD, "QBNex is up to date."));
         return Ok(0);
     }
     if args.version.is_some() && rel.version == installed {
-        println!("That version is installed already.");
+        println!("{}", c(GOOD, "That version is installed already."));
         return Ok(0);
     }
     match &place.kind {
         Kind::Package(cmd) => {
-            println!("\nThis copy of QBNex belongs to a package manager, which updates it with:\n\n    {cmd}\n");
+            println!("\nThis copy of QBNex belongs to a package manager, which updates it with:\n\n    {}\n", c(LABEL, cmd));
             if !confirm(args, &format!("Run {cmd} now?"))? {
                 println!("Not updated.");
                 return Ok(0);
@@ -269,9 +279,10 @@ fn install(args: &Args, place: &Place, installed: &Version, rel: &Release) -> Re
         let _ = std::fs::remove_dir_all(&workdir);
     }
     let log = result?;
-    println!("QBNex {} is being installed in the background; this window can be closed.", rel.version);
-    println!("What the installer says is written to {}", log.display());
-    println!("Check the result with: qb --version");
+    use qb_paint::{GOOD, LABEL, LINK, c};
+    println!("{}", c(GOOD, format!("QBNex v{} is being installed in the background; this window can be closed.", rel.version)));
+    println!("What the installer says is written to {}", c(LINK, log.display()));
+    println!("Check the result with: {}", c(LABEL, "qb --version"));
     Ok(())
 }
 
@@ -283,7 +294,7 @@ fn confirm(args: &Args, question: &str) -> Result<bool, String> {
     if !std::io::stdin().is_terminal() {
         return Err(format!("nothing to answer the question \"{question}\": run it in a terminal, or add --yes"));
     }
-    print!("{question} [y/N] ");
+    print!("{question} {} ", qb_paint::c(qb_paint::NOTE, "[y/N]"));
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     let _ = std::io::stdin().lock().read_line(&mut line);
@@ -360,7 +371,7 @@ fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, re
         if got != expected {
             return Err(format!("the download does not match {}: expected {expected}, got {got}. Nothing was changed.", release::SUMS_ASSET));
         }
-        println!("SHA-256 matches {}", release::SUMS_ASSET);
+        println!("{}", qb_paint::c(qb_paint::GOOD, format!("SHA-256 matches {}", release::SUMS_ASSET)));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -372,7 +383,7 @@ fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, re
         let _ = std::fs::remove_file(&part);
     }
     result?;
-    println!("{} is now QBNex {}; it is used from the next start.", image.display(), rel.version);
+    println!("{}", qb_paint::c(qb_paint::GOOD, format!("{} is now QBNex v{}; it is used from the next start.", image.display(), rel.version)));
     Ok(())
 }
 
@@ -391,7 +402,7 @@ fn download_and_start(asset: &release::Asset, expected: &str, place: &Place, wor
             release::SUMS_ASSET
         ));
     }
-    println!("SHA-256 matches {}", release::SUMS_ASSET);
+    println!("{}", qb_paint::c(qb_paint::GOOD, format!("SHA-256 matches {}", release::SUMS_ASSET)));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

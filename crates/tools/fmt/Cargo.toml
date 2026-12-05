@@ -16,6 +16,7 @@ name = "qb-fmt"
 path = "src/main.rs"
 
 [dependencies]
+qb-paint = { path = "../paint" }
 qb-syntax = { path = "../../compiler/syntax" }
 
 [dev-dependencies]

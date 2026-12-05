@@ -1,0 +1,12 @@
+[package]
+name = "qb-paint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The colors of qb's own screens, for the Rust tools behind qb update, qb web, qb fmt and the others."
+publish = false
+
+[lib]
+name = "qb_paint"
+path = "src/lib.rs"

@@ -3849,6 +3849,7 @@ dependencies = [
  "qb-exec",
  "qb-ffi",
  "qb-ir",
+ "qb-paint",
  "qb-syntax",
  "serde",
  "serde_json",
@@ -3910,6 +3911,7 @@ name = "qb-fmt"
 version = "2.1.0"
 dependencies = [
  "proptest",
+ "qb-paint",
  "qb-syntax",
 ]
 
@@ -3962,6 +3964,7 @@ dependencies = [
  "lsp-server",
  "lsp-types",
  "qb-fmt",
+ "qb-paint",
  "qb-syntax",
  "serde",
  "serde_json",
@@ -3974,6 +3977,10 @@ dependencies = [
  "qb-exec",
  "qb-jit",
 ]
+
+[[package]]
+name = "qb-paint"
+version = "2.1.0"
 
 [[package]]
 name = "qb-payload"
@@ -4013,6 +4020,7 @@ dependencies = [
  "eframe",
  "image",
  "libc",
+ "qb-paint",
  "rfd",
  "windows",
  "windows-sys 0.61.2",
@@ -4041,6 +4049,7 @@ dependencies = [
 name = "qb-update"
 version = "2.1.0"
 dependencies = [
+ "qb-paint",
  "rustls",
  "rustls-rustcrypto",
  "serde_json",
@@ -4061,6 +4070,7 @@ dependencies = [
 name = "qb-web-pack"
 version = "2.1.0"
 dependencies = [
+ "qb-paint",
  "serde_json",
  "tempfile",
 ]

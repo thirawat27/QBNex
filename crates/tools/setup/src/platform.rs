@@ -788,7 +788,7 @@ mod imp {
                 None
             };
             if let Some(lib) = missing {
-                eprintln!("qbnex-setup: no setup window: {lib} is not installed");
+                eprintln!("{} no setup window: {lib} is not installed", qb_paint::e(qb_paint::WARN, "qbnex-setup:"));
                 return false;
             }
         }
@@ -825,7 +825,7 @@ mod imp {
             let link = bin.join(name);
             if std::fs::symlink_metadata(&link).is_ok() {
                 if !ours(&link, dir) {
-                    eprintln!("note: {} exists and is not QBNex's; left as is", link.display());
+                    eprintln!("{} {} exists and is not QBNex's; left as is", qb_paint::e(qb_paint::NOTE, "note:"), link.display());
                     continue;
                 }
                 let _ = std::fs::remove_file(&link);
@@ -1019,7 +1019,7 @@ mod imp {
             let home = home()?;
             match desktop.parent() {
                 Some(folder) if folder.is_dir() && folder != home.as_path() => write_executable(&desktop, &terminal_entry(dir))?,
-                folder => eprintln!("note: no desktop folder ({}); no desktop shortcut was made", folder.unwrap_or(Path::new("?")).display()),
+                folder => eprintln!("{} no desktop folder ({}); no desktop shortcut was made", qb_paint::e(qb_paint::NOTE, "note:"), folder.unwrap_or(Path::new("?")).display()),
             }
         }
         if o.associate && can_associate() {

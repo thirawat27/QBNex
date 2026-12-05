@@ -44,12 +44,12 @@ fn listen(first: u16) -> std::io::Result<TcpListener> {
 fn main() -> ExitCode {
     let opts = match cli::parse(std::env::args_os().skip(1).collect()) {
         Ok(Parsed::Help) => {
-            println!("{}", cli::USAGE);
+            println!("{}", qb_paint::help(cli::USAGE));
             return ExitCode::SUCCESS;
         }
         Ok(Parsed::Run(o)) => o,
         Err(e) => {
-            eprintln!("qb web: {e}\n\n{}", cli::USAGE);
+            eprintln!("{}\n\n{}", qb_paint::error_line("qb web", e), cli::USAGE);
             return ExitCode::from(2);
         }
     };
@@ -63,19 +63,18 @@ fn main() -> ExitCode {
     let out = match pack::run(&opts, &search) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("qb web: {e}");
+            eprintln!("{}", qb_paint::error_line("qb web", e));
             return ExitCode::from(1);
         }
     };
     for w in &out.warnings {
-        eprintln!("warning: {w}");
+        eprintln!("{} {w}", qb_paint::e(qb_paint::WARN, "warning:"));
     }
     println!(
-        "qb web: wrote {} ({} data file{}, {} KB)",
-        out.path.display(),
-        out.data_files,
-        if out.data_files == 1 { "" } else { "s" },
-        out.bytes.div_ceil(1024)
+        "{} {} {}",
+        qb_paint::c(qb_paint::GOOD, "qb web: wrote"),
+        qb_paint::c(qb_paint::LINK, out.path.display()),
+        qb_paint::c(qb_paint::NOTE, format!("({} data file{}, {} KB)", out.data_files, if out.data_files == 1 { "" } else { "s" }, out.bytes.div_ceil(1024)))
     );
 
     if !opts.run {
@@ -85,7 +84,7 @@ fn main() -> ExitCode {
     let listener = match listen(want) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("qb web: cannot listen on port {want}: {e}");
+            eprintln!("{}", qb_paint::error_line("qb web", format!("cannot listen on port {want}: {e}")));
             return ExitCode::from(1);
         }
     };
@@ -100,10 +99,10 @@ fn main() -> ExitCode {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{line}").and_then(|()| out.flush());
     };
-    say(format!("Serving {url}{note}  (Ctrl+C stops)"));
+    say(format!("{} {}{}  {}", qb_paint::c(qb_paint::GOOD, "Serving"), qb_paint::c(qb_paint::LINK, &url), qb_paint::c(qb_paint::WARN, &note), qb_paint::c(qb_paint::NOTE, "(Ctrl+C stops)")));
     // the listener is bound, so the browser's first request waits in its queue
     if !open_browser(&url) {
-        say(format!("Open {url} in a browser."));
+        say(format!("Open {} in a browser.", qb_paint::c(qb_paint::LINK, &url)));
     }
     serve::serve(listener, out.serve_root, out.serve_index);
     ExitCode::SUCCESS

@@ -1,20 +1,73 @@
 SUB PrintCommandLineBanner
     IF qbnexversionprinted = 0 THEN
         qbnexversionprinted = -1
-        TuiTitle "QBNex Compiler "
-        TuiColor 114: PRINT "V" + Version$
-        TuiDefault
+        PrintVersionLine
     END IF
 END SUB
 
+SUB PrintVersionLine
+    'the name and version as every screen shows them (the build banner too)
+    TuiTitle "QBNex Compiler "
+    TuiColor 114: PRINT "v" + Version$
+    TuiDefault
+END SUB
+
+SUB CliError (m$)
+    'what went wrong on the command line, in the soft red of the build's errors
+    TuiColor 210: PRINT m$
+    TuiDefault
+END SUB
+
+SUB CliHint (before$, code$, after$)
+    'a hint with a command line or a name in it, colored as the help colors them
+    TuiDefault: PRINT before$;
+    PaintCmd code$
+    PRINT after$
+END SUB
+
+FUNCTION CmdWordColor& (w$)
+    'qb itself green, its commands and switches periwinkle, the files and values they take sky:
+    'three colors of the logo
+    SELECT CASE w$
+        CASE "qb", "cargo": CmdWordColor& = 114
+        CASE "run", "fmt", "lsp", "dap", "web", "update", "build", "fmt|lsp|dap|web|update": CmdWordColor& = 105
+        CASE ELSE
+            IF LEFT$(w$, 1) = "-" THEN CmdWordColor& = 105 ELSE CmdWordColor& = 117
+    END SELECT
+END FUNCTION
+
+SUB PaintCmd (c$)
+    'a command line word by word in the colors of CmdWordColor&; a comma between two
+    'switches stays in the text color. Ends in the text color, on the same line.
+    DIM i AS LONG, j AS LONG
+    i = 1
+    DO WHILE i <= LEN(c$)
+        IF MID$(c$, i, 1) = " " THEN
+            PRINT " ";
+            i = i + 1
+        ELSE
+            j = INSTR(i, c$, " ")
+            IF j = 0 THEN j = LEN(c$) + 1
+            w$ = MID$(c$, i, j - i)
+            comma$ = ""
+            IF RIGHT$(w$, 1) = "," THEN w$ = LEFT$(w$, LEN(w$) - 1): comma$ = ","
+            TuiColor CmdWordColor&(w$): PRINT w$;
+            IF LEN(comma$) THEN TuiDefault: PRINT comma$;
+            i = j
+        END IF
+    LOOP
+    TuiDefault
+END SUB
+
 SUB HelpHead (h$)
-    TuiColor 114: PRINT h$
+    'a heading in the sky blue of the name, apart from the green of qb itself
+    TuiColor 75: PRINT h$
     TuiDefault
 END SUB
 
 SUB HelpRow (sw$, desc$)
     'a switch in a 24-column field, then its description
-    TuiColor 111: PRINT "  " + sw$;
+    PRINT "  ";: PaintCmd sw$
     IF LEN(desc$) THEN
         TuiDefault: PRINT SPACE$(24 - LEN(sw$)) + desc$
     ELSE
@@ -27,11 +80,10 @@ SUB ShowCommandLineHelp
     _DEST _CONSOLE
     PrintCommandLineBanner
     PRINT
-    TuiColor 114: PRINT "Usage: ";
-    TuiColor 152: PRINT "qb <file> [switches]"
-    PRINT "       qb run <file> [switches] [-- program arguments]"
-    PRINT "       qb fmt|lsp|dap|web|update [tool options]"
-    TuiDefault
+    TuiColor 75: PRINT "Usage: ";
+    PaintCmd "qb <file> [switches]": PRINT
+    PRINT "       ";: PaintCmd "qb run <file> [switches] [-- program arguments]": PRINT
+    PRINT "       ";: PaintCmd "qb fmt|lsp|dap|web|update [tool options]": PRINT
     PRINT
     HelpHead "Commands:"
     HelpRow "run <file>", "Compile, then run the program (same as --run)"
@@ -75,6 +127,36 @@ SUB ShowCommandLineHelp
     PRINT
 END SUB
 
+SUB WelcomeRow (cmd$, desc$)
+    'a command in a 24-column field, then what it does
+    PRINT "  ";: PaintCmd cmd$
+    PRINT SPACE$(24 - LEN(cmd$)) + desc$
+END SUB
+
+SUB ShowWelcome
+    'qb with nothing to do: what QBNex is and the few commands to start with; every
+    'switch is one qb -h away
+    _DEST _CONSOLE
+    PRINT
+    PrintCommandLineBanner
+    TuiDefault: PRINT "QBasic and QuickBASIC programs, compiled into standalone executables."
+    PRINT
+    HelpHead "Start here:"
+    WelcomeRow "qb hello.bas", "Compile hello.bas into a program next to it"
+    WelcomeRow "qb run hello.bas", "Compile it and run it at once"
+    WelcomeRow "qb web game.bas", "Pack it to play in a web browser"
+    WelcomeRow "qb fmt -w hello.bas", "Tidy its indentation and keyword case"
+    PRINT
+    HelpHead "More:"
+    WelcomeRow "qb -g", "Common command lines with what each does"
+    WelcomeRow "qb -h", "Every command and switch"
+    WelcomeRow "qb update", "Install the newest release"
+    PRINT
+    TuiColor 248: PRINT "Manual and examples: https://github.com/thirawat27/QBNex"
+    TuiDefault
+    PRINT
+END SUB
+
 SUB ShowDoubleClickHelp
     'qb was started by a double-click: say what it is and how to use it, and keep
     'the window open until a key is pressed
@@ -88,11 +170,11 @@ SUB ShowDoubleClickHelp
     TuiDefault: PRINT "Open a terminal (Windows Terminal, PowerShell or Command Prompt)."
     TuiColor 248: PRINT "  2. ";
     TuiDefault: PRINT "Go to the folder of your program and run:  ";
-    TuiColor 111: PRINT "qb myprogram.bas"
+    PaintCmd "qb myprogram.bas": PRINT
     TuiColor 248: PRINT "  3. ";
     TuiDefault: PRINT "Run ";
-    TuiColor 111: PRINT "qb -h";
-    TuiDefault: PRINT " to see every option."
+    PaintCmd "qb -h"
+    PRINT " to see every option."
     PRINT
     TuiColor 248: PRINT "To install QBNex and put qb on your PATH, run the qbnex-setup installer."
     PRINT
@@ -131,15 +213,15 @@ END SUB
 'target/qb-temp in the QBNex folder cannot be made or written (installed in a folder the
 'user cannot write to): say which folder, not an internal error or a wait for ever
 SUB ReportNoBuildFolder
-    PRINT "Unable to create a build folder in 'target': " + QBNexRoot$ + "target" + pathsep$ + " cannot be written"
+    CliError "Unable to create a build folder in 'target': " + QBNexRoot$ + "target" + pathsep$ + " cannot be written"
     PRINT "QBNex builds in its own folder: install it where you can write, or make that folder writable."
     SYSTEM 1
 END SUB
 
 SUB InfoRow (label$, value$)
-    TuiColor 248: PRINT label$;
+    'a label in the color of the help's switches, then its value
+    TuiColor 111: PRINT label$;
     TuiDefault: PRINT value$
-    TuiDefault
 END SUB
 
 FUNCTION NativePath$ (p$)
@@ -159,9 +241,7 @@ END FUNCTION
 
 SUB ShowProjectInfo
     _DEST _CONSOLE
-    TuiTitle "QBNex Compiler "
-    TuiColor 114: PRINT Version$
-    TuiDefault
+    PrintVersionLine
     TuiColor 248: PRINT "A QBasic/QB64-compatible BASIC compiler: BASIC -> QIR -> executable"
     TuiDefault
     PRINT
@@ -181,7 +261,7 @@ END SUB
 
 SUB ExampleRow (cmd$, desc$)
     'a command line in a 36-column field, then what it does
-    TuiColor 111: PRINT "  " + cmd$;
+    PRINT "  ";: PaintCmd cmd$
     TuiColor 248: PRINT SPACE$(36 - LEN(cmd$)) + desc$
     TuiDefault
 END SUB
@@ -209,20 +289,32 @@ SUB ShowCommandExamples
 END SUB
 
 SUB ShowSettingsUsageAndExit (token$)
-    PRINT "Invalid settings switch: "; token$
+    TuiColor 210: PRINT "Invalid settings switch: ";
+    TuiDefault: PRINT token$
     PRINT
-    PRINT "Valid switches:"
-    PRINT "    -s:ignorewarnings=true/false (Hide warnings, even with -w or -Werror)"
-    PRINT "    -s:debuginfo=true/false      (Accepted for old scripts; no effect)"
-    PRINT "    -s:checkupdates=true/false   (Once a day, say when a newer release exists)"
+    HelpHead "Valid switches:"
+    HelpRow "-s:ignorewarnings=true/false", ""
+    HelpRow "", "Hide warnings, even with -w or -Werror"
+    HelpRow "-s:checkupdates=true/false", ""
+    HelpRow "", "Once a day, say when a newer release exists"
+    HelpRow "-s:debuginfo=true/false", ""
+    HelpRow "", "Accepted for old scripts; no effect"
     SYSTEM 1
 END SUB
 
 SUB SettingRow (name$, value AS LONG, note$)
     TuiColor 111: PRINT "  " + name$ + SPACE$(15 - LEN(name$));
     TuiDefault: PRINT "= ";
-    IF value THEN PRINT "true "; ELSE PRINT "false";
+    TuiColor 114: IF value THEN PRINT "true "; ELSE PRINT "false";
     TuiColor 248: PRINT "   " + note$
+    TuiDefault
+END SUB
+
+SUB SettingLine (name$, value AS LONG)
+    'one setting read or just changed with -s:<name>[=true|false]
+    TuiColor 111: PRINT name$;
+    TuiDefault: PRINT " = ";
+    TuiColor 114: IF value THEN PRINT "true" ELSE PRINT "false"
     TuiDefault
 END SUB
 
@@ -232,7 +324,7 @@ SUB HandleSettingsSwitch (token$)
 
     SELECT CASE LCASE$(MID$(token$, 3))
     CASE ""
-        TuiColor 248: PRINT "Settings file: ";
+        TuiColor 111: PRINT "Settings file: ";
         TuiDefault: PRINT SettingsFilePath$
         SettingRow "ignorewarnings", (IgnoreWarnings), "hide warnings, even with -w or -Werror"
         SettingRow "debuginfo", (compilerdebuginfo), "kept for old scripts; no effect"
@@ -242,37 +334,34 @@ SUB HandleSettingsSwitch (token$)
         TuiDefault
         SYSTEM
     CASE ":ignorewarnings"
-        PRINT "ignorewarnings = ";
-        IF IgnoreWarnings THEN PRINT "true" ELSE PRINT "false"
+        SettingLine "ignorewarnings", (IgnoreWarnings)
         SYSTEM
     CASE ":ignorewarnings=true"
         WriteConfigSetting generalSettingsSection$, "IgnoreWarnings", "True"
-        PRINT "ignorewarnings = true"
+        SettingLine "ignorewarnings", -1
         IgnoreWarnings = -1
     CASE ":ignorewarnings=false"
         WriteConfigSetting generalSettingsSection$, "IgnoreWarnings", "False"
-        PRINT "ignorewarnings = false"
+        SettingLine "ignorewarnings", 0
         IgnoreWarnings = 0
     CASE ":checkupdates"
-        PRINT "checkupdates = ";
-        IF CheckUpdatesEnabled% THEN PRINT "true" ELSE PRINT "false"
+        SettingLine "checkupdates", CheckUpdatesEnabled%
         SYSTEM
     CASE ":checkupdates=true"
         WriteConfigSetting generalSettingsSection$, "CheckUpdates", "True"
-        PRINT "checkupdates = true"
+        SettingLine "checkupdates", -1
     CASE ":checkupdates=false"
         WriteConfigSetting generalSettingsSection$, "CheckUpdates", "False"
-        PRINT "checkupdates = false"
+        SettingLine "checkupdates", 0
     CASE ":debuginfo"
-        PRINT "debuginfo = ";
-        IF compilerdebuginfo THEN PRINT "true" ELSE PRINT "false"
+        SettingLine "debuginfo", (compilerdebuginfo)
         SYSTEM
     CASE ":debuginfo=true"
-        PRINT "debuginfo = true"
+        SettingLine "debuginfo", -1
         WriteConfigSetting generalSettingsSection$, "DebugInfo", "True" + DebugInfoIniWarning$
         compilerdebuginfo = 1
     CASE ":debuginfo=false"
-        PRINT "debuginfo = false"
+        SettingLine "debuginfo", 0
         WriteConfigSetting generalSettingsSection$, "DebugInfo", "False" + DebugInfoIniWarning$
         compilerdebuginfo = 0
     CASE ELSE
@@ -410,7 +499,8 @@ SUB RunToolSubcommand (sc$)
     IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)
     rc = SHELL(c$)
     IF LEN(exe$) = 0 AND ((os$ = "WIN" AND rc = 9009) OR (os$ <> "WIN" AND rc = 127)) THEN
-        PRINT "qb: " + pkg$ + " was not found. Build it with: cargo build --release -p " + pkg$ + " --target-dir target"
+        CliError "qb: " + pkg$ + " was not found."
+        CliHint "Build it with: ", "cargo build --release -p " + pkg$ + " --target-dir target", ""
     END IF
     SYSTEM rc
 END SUB
@@ -472,12 +562,11 @@ SUB ShowUpdateNotice
     IF update AND LEN(newest$) AND installed$ = Version$ THEN
         PRINT
         IF MonochromeLoggingMode THEN
-            PRINT "A newer QBNex is available: " + newest$ + " (this is " + Version$ + "). Update with: qb update"
+            PRINT "A newer QBNex is available: v" + newest$ + " (this is v" + Version$ + "). Update with: qb update"
         ELSE
-            TuiColor 222: PRINT "  A newer QBNex is available: " + newest$;
-            TuiColor 248: PRINT "  (this is " + Version$ + ")  ";
-            TuiColor 152: PRINT "qb update"
-            TuiDefault
+            TuiColor 222: PRINT "  A newer QBNex is available: v" + newest$;
+            TuiColor 248: PRINT "  (this is v" + Version$ + ")  ";
+            PaintCmd "qb update": PRINT
         END IF
     END IF
     IF fresh THEN EXIT SUB
@@ -542,13 +631,13 @@ END FUNCTION
 SUB ReportUnknownSwitch (raw$)
     DIM s$
     _DEST _CONSOLE
-    PRINT "Unknown switch: "; raw$
+    CliError "Unknown switch: " + raw$
     'one-letter switches are too short to guess from
     IF LEN(raw$) > 2 THEN
         s$ = ClosestWord$(raw$, "--help --version --info --examples --output --run --warnings -Werror --warnings-as-errors --quiet --no-color --verbose-errors --compact-errors --explicit --settings --emit-ir")
-        IF LEN(s$) THEN PRINT "Did you mean "; s$; "?"
+        IF LEN(s$) THEN CliHint "Did you mean ", s$, "?"
     END IF
-    PRINT "Run 'qb --help' for usage."
+    CliHint "Run ", "qb --help", " for usage."
     SYSTEM 1
 END SUB
 
@@ -560,12 +649,12 @@ SUB ReportMissingSource (f$, isFolder AS LONG)
     DIM d AS LONG, bestd AS LONG, allowed AS LONG
     _DEST _CONSOLE
     IF isFolder THEN
-        PRINT f$ + " is a folder, not a source file"
+        CliError f$ + " is a folder, not a source file"
         typed$ = f$
         IF RIGHT$(typed$, 1) <> "/" AND RIGHT$(typed$, 1) <> "\" THEN typed$ = typed$ + pathsep$
         nm$ = ""
     ELSE
-        PRINT "Cannot find the source file: " + f$
+        CliError "Cannot find the source file: " + f$
         typed$ = getfilepath$(f$)
         nm$ = MID$(f$, LEN(typed$) + 1)
     END IF
@@ -577,7 +666,7 @@ SUB ReportMissingSource (f$, isFolder AS LONG)
     IF IsAbsolutePath%(dir$) = 0 THEN dir$ = JoinPath$(_STARTDIR$, dir$)
     IF RIGHT$(dir$, 1) <> "/" AND RIGHT$(dir$, 1) <> "\" THEN dir$ = dir$ + pathsep$
     IF _DIREXISTS(dir$) = 0 THEN
-        PRINT "The folder does not exist: " + typed$
+        CliError "The folder does not exist: " + typed$
         SYSTEM 1
     END IF
     'the shell lists the folder's .bas files (the runtime has no function that does)
@@ -617,12 +706,13 @@ SUB ReportMissingSource (f$, isFolder AS LONG)
         END IF
     LOOP
     IF LEN(best$) THEN
-        PRINT "Did you mean "; typed$ + best$; "?"
+        CliHint "Did you mean ", typed$ + best$, "?"
     ELSEIF n THEN
-        IF isFolder THEN PRINT "Source files in it:" ELSE PRINT "Source files in that folder:"
-        PRINT names$;
+        IF isFolder THEN HelpHead "Source files in it:" ELSE HelpHead "Source files in that folder:"
+        TuiColor 152: PRINT names$;
+        TuiDefault
     ELSE
-        PRINT "There is no .bas file in that folder."
+        CliError "There is no .bas file in that folder."
     END IF
     SYSTEM 1
 END SUB
@@ -705,9 +795,7 @@ FUNCTION ParseCMDLineArgs$ ()
             SYSTEM
         CASE "-v"
             _DEST _CONSOLE
-            TuiTitle "QBNex Compiler "
-            TuiColor 114: PRINT Version$
-            TuiDefault
+            PrintVersionLine
             SYSTEM
         CASE "-i"
             IF LCASE$(token$) = "-ir" THEN
@@ -730,15 +818,15 @@ FUNCTION ParseCMDLineArgs$ ()
             cmdlineswitch = -1
         CASE "-o"
             IF LEN(COMMAND$(i + 1)) = 0 THEN
-                PRINT "Missing file name after -o"
-                PRINT "Run 'qb --help' for usage."
+                CliError "Missing file name after -o"
+                CliHint "Run ", "qb --help", " for usage."
                 SYSTEM 1
             END IF
             'qb x.bas -o -q wrote -q.exe and dropped -q; a name that starts with - is
             'written .\-name (./-name)
             IF LEFT$(COMMAND$(i + 1), 1) = "-" THEN
-                PRINT "Missing file name after -o: " + COMMAND$(i + 1) + " is a switch"
-                PRINT "For a file whose name starts with -, write ." + pathsep$ + COMMAND$(i + 1)
+                CliError "Missing file name after -o: " + COMMAND$(i + 1) + " is a switch"
+                CliHint "For a file whose name starts with -, write ", "." + pathsep$ + COMMAND$(i + 1), ""
                 SYSTEM 1
             END IF
             outputfile_cmd$ = COMMAND$(i + 1): i = i + 1
@@ -755,7 +843,7 @@ FUNCTION ParseCMDLineArgs$ ()
             '-s:name=value went on to the "no source file" help and exit code 1
             settingsMode = -1
         CASE "-l"
-            PRINT "The -l switch is no longer supported in the CLI compiler."
+            CliError "The -l switch is no longer supported in the CLI compiler."
             SYSTEM 1
         CASE ELSE
             'a switch starts with "-" (or "/" on Windows); on macOS/Linux "/..." is an absolute path,
@@ -778,15 +866,19 @@ FUNCTION ParseCMDLineArgs$ ()
             ELSEIF PassedFileName$ = "" THEN
                 PassedFileName$ = rawtoken$
             ELSE
-                PRINT "Only one source file can be compiled: "; PassedFileName$; " and "; rawtoken$
+                CliError "Only one source file can be compiled: " + PassedFileName$ + " and " + rawtoken$
                 PRINT "To pass arguments to the program, put them after --:"
-                PRINT "  qb run "; PassedFileName$; " -- "; rawtoken$
+                CliHint "  ", "qb run " + PassedFileName$ + " -- " + rawtoken$, ""
                 SYSTEM 1
             END IF
         END SELECT
     NEXT i
 
-    IF LEN(noEffect$) AND QuietMode = 0 THEN PRINT "Note: QB64 switch(es)" + noEffect$ + " have no effect in qb (it always builds an executable)."
+    IF LEN(noEffect$) AND QuietMode = 0 THEN
+        'a note in the gray of the help's notes
+        TuiColor 248: PRINT "Note: QB64 switch(es)" + noEffect$ + " have no effect in qb (it always builds an executable)."
+        TuiDefault
+    END IF
 
     'the ignorewarnings setting hides warnings, also the ones -Werror would block on
     IF IgnoreWarnings THEN SetWarningsAsErrors 0
@@ -801,7 +893,7 @@ FUNCTION ParseCMDLineArgs$ ()
     IF LEN(PassedFileName$) THEN
         ParseCMDLineArgs$ = PassedFileName$
     ELSEIF runSubcommand OR LEN(RunArgs$) THEN
-        PRINT "Name the source file to build and run, for example:  qb run hello.bas"
+        CliHint "Name the source file to build and run, for example:  ", "qb run hello.bas", ""
         SYSTEM 1
     ELSE
         IF cmdlineswitch = 0 AND settingsMode = -1 THEN SYSTEM

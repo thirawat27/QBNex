@@ -875,8 +875,9 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
     noide:
     IF CMDLineFile = "" THEN
         'no source file: started from Explorer, the console window would close at
-        'once, so explain how to use qb and wait; from a terminal, show the help
-        IF ENVIRON$("QBNEX_OWN_CONSOLE") = "1" THEN ShowDoubleClickHelp ELSE ShowCommandLineHelp
+        'once, so explain how to use qb and wait; from a terminal, say what QBNex is
+        'and how to start (qb -h has every switch)
+        IF ENVIRON$("QBNEX_OWN_CONSOLE") = "1" THEN ShowDoubleClickHelp ELSE ShowWelcome
         SYSTEM 1
     ELSE
         f$ = CMDLineFile

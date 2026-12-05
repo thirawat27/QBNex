@@ -68,6 +68,11 @@ run examples 0 -g
 has examples "Examples:"
 has examples "qb run hello.bas"
 hasnot examples "Usage:"
+# no file: a short welcome with the commands to start with, not the whole help
+run welcome 1
+has welcome "Start here:"
+has welcome "qb run hello.bas"
+hasnot welcome "Usage:"
 
 # ---- building: <file>, -o; the QB64 switches -c -x -p -z (not in the help) still build ----
 run clean 0 "$T/clean.bas" -o "$T/clean"

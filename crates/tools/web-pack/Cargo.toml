@@ -16,6 +16,7 @@ name = "qb-web-pack"
 path = "src/main.rs"
 
 [dependencies]
+qb-paint = { path = "../paint" }
 serde_json = "1"
 
 [dev-dependencies]

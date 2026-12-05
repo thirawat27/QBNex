@@ -22,6 +22,7 @@ members = [
     "crates/tools/web-pack",
     "crates/tools/setup",
     "crates/tools/update",
+    "crates/tools/paint",
     "tests/conformance",
     "crates/compat/paste",
 ]

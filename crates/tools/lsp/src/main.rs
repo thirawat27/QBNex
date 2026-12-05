@@ -9,11 +9,11 @@ fn main() -> std::process::ExitCode {
     // other arguments are ignored: editors add their own (--stdio)
     match args.first().map(String::as_str) {
         Some("-h" | "--help") => {
-            println!("usage: qb-lsp\n\nLanguage server for QBasic/QB64/QBNex on standard input/output.\nAn editor starts it; it is not used from a terminal.");
+            print!("{}", qb_paint::help("usage: qb-lsp\n\nLanguage server for QBasic/QB64/QBNex on standard input/output.\nAn editor starts it; it is not used from a terminal.\n"));
             return std::process::ExitCode::SUCCESS;
         }
         Some("-V" | "--version") => {
-            println!("qb-lsp {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", qb_paint::title("qb-lsp", env!("CARGO_PKG_VERSION")));
             return std::process::ExitCode::SUCCESS;
         }
         _ => {}
@@ -24,11 +24,11 @@ fn main() -> std::process::ExitCode {
         Err(e) if e.is::<qb_lsp::ExitWithoutShutdown>() => std::process::ExitCode::FAILURE,
         // lsp-server's words for standard input that ended before an exit message
         Err(e) if e.to_string() == "disconnected channel" => {
-            eprintln!("qb-lsp: the input ended without an exit message (an editor starts qb-lsp; see qb-lsp --help)");
+            eprintln!("{}", qb_paint::error_line("qb-lsp", "the input ended without an exit message (an editor starts qb-lsp; see qb-lsp --help)"));
             std::process::ExitCode::FAILURE
         }
         Err(e) => {
-            eprintln!("qb-lsp: {e}");
+            eprintln!("{}", qb_paint::error_line("qb-lsp", e));
             std::process::ExitCode::FAILURE
         }
     }

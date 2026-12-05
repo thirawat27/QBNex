@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Linux on ARM 64-bit (Raspberry Pi OS 64-bit, ARM servers): each release has `qbnex_v<version>_lnx-arm64.tar.gz` and `qbnex_v<version>_lnx-arm64-setup`, built and tested on an arm64 machine, and `qb update` installs them there. CI builds and tests Linux arm64 too.
 - Docker image for each release: `docker run --rm -v "$(pwd)":/project ghcr.io/thirawat27/qbnex qb yourfile.bas -o yourfile`, for x86_64 and ARM 64-bit, tagged with the version, its minor and major line, and `latest`. It is made from the release's Linux downloads and checked to compile and run a program on each platform before it is pushed.
+- `qb` with nothing to do shows a short welcome: what QBNex is, the four commands to start with (`qb hello.bas`, `qb run hello.bas`, `qb web game.bas`, `qb fmt -w hello.bas`) and where the rest is. It used to print the usage line only. It still exits with code 1.
+
+### Changed
+
+- Every screen of `qb` and of its tools (`qb fmt`, `qb web`, `qb update`, `qb lsp`, `qb dap`, `qbnex-setup`) uses the same colors, taken from the logo: headings in sky blue, versions and good news in green, and a command line shaded word by word, with `qb` in green, its commands and switches in periwinkle and the files and values they take in light blue. Errors are soft red, warnings yellow and notes gray everywhere, and the version is written `v2.1.0` on every screen. The tools color their output only on a terminal and not when `NO_COLOR` is set, as `qb` does.
+- The AppImage's AppStream data lists four screenshots, led by one that shows a program, its build in a terminal and the window of the program it made.
 
 ## [2.1.0] - 2026-12-05
 

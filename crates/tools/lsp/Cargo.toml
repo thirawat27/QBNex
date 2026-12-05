@@ -16,6 +16,7 @@ name = "qb-lsp"
 path = "src/main.rs"
 
 [dependencies]
+qb-paint = { path = "../paint" }
 qb-syntax = { path = "../../compiler/syntax" }
 qb-fmt = { path = "../fmt" }
 lsp-server = "0.10"

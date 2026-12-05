@@ -46,6 +46,11 @@ call :run examples 0 -g
 call :has examples "Examples:"
 call :has examples "qb run hello.bas"
 call :hasnot examples "Usage:"
+rem no file: a short welcome with the commands to start with, not the whole help
+call :run welcome 1
+call :has welcome "Start here:"
+call :has welcome "qb run hello.bas"
+call :hasnot welcome "Usage:"
 
 rem ---- building: <file>, -o; the QB64 switches -c -x -p -z (not in the help) still build ----
 call :run clean 0 "%T%\clean.bas" -o "%T%\clean.exe"

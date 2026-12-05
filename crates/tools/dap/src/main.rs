@@ -23,11 +23,11 @@ fn main() -> ExitCode {
     }
     match args.first().and_then(|a| a.to_str()) {
         Some("-h" | "--help") => {
-            println!("usage: qb-dap\n\nDebug adapter (Debug Adapter Protocol) for QBNex programs on standard input/output.\nAn editor starts it; it is not used from a terminal.");
+            print!("{}", qb_paint::help("usage: qb-dap\n\nDebug adapter (Debug Adapter Protocol) for QBNex programs on standard input/output.\nAn editor starts it; it is not used from a terminal.\n"));
             return ExitCode::SUCCESS;
         }
         Some("-V" | "--version") => {
-            println!("qb-dap {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", qb_paint::title("qb-dap", env!("CARGO_PKG_VERSION")));
             return ExitCode::SUCCESS;
         }
         Some("--debuggee") => {}
