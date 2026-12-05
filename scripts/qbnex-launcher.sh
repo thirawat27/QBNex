@@ -6,6 +6,7 @@
 #   qbnex lsp                     language server  (qb-lsp, stdio)
 #   qbnex dap                     debug adapter    (qb-dap, stdio)
 #   qbnex web <file> [options]    packs a program for the browser (qb-web-pack)
+#   qbnex update [options]        look for a newer release and install it (qb-update)
 #   qbnex <anything else>         the compiler (./qb next to this script)
 #
 # Tools are looked up next to this script, then in this checkout's cargo
@@ -28,6 +29,7 @@ case "${1:-}" in
   lsp) tool=qb-lsp ;;
   dap) tool=qb-dap ;;
   web) tool=qb-web-pack ;;
+  update) tool=qb-update ;;
   *) exec "$here/qb" "$@" ;;
 esac
 shift

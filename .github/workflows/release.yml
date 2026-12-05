@@ -212,7 +212,7 @@ jobs:
       # The tools behind `qbnex fmt|lsp|dap|web` go into the bundle; qbnex-setup builds the installer.
       - name: Build developer tools and installer
         shell: bash
-        run: cargo build --locked --release -p qb-fmt -p qb-lsp -p qb-dap -p qb-web-pack -p qb-setup
+        run: cargo build --locked --release -p qb-fmt -p qb-lsp -p qb-dap -p qb-web-pack -p qb-update -p qb-setup
 
       # Code signing runs only when the repository has the signing secrets; without them
       # it prints a notice and the release is built unsigned. Only qb-fmt, qb-lsp,
@@ -234,7 +234,7 @@ jobs:
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
           if (-not $signtool) { throw 'signtool.exe was not found in the Windows SDK' }
-          $files = @('qb-fmt', 'qb-lsp', 'qb-dap', 'qb-web-pack') | ForEach-Object { "target/release/$_.exe" }
+          $files = @('qb-fmt', 'qb-lsp', 'qb-dap', 'qb-web-pack', 'qb-update') | ForEach-Object { "target/release/$_.exe" }
           $pfx = Join-Path $env:RUNNER_TEMP 'qbnex-sign.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
           try {
@@ -262,7 +262,7 @@ jobs:
               exit 0
             fi
           done
-          files="target/release/qb-fmt target/release/qb-lsp target/release/qb-dap target/release/qb-web-pack"
+          files="target/release/qb-fmt target/release/qb-lsp target/release/qb-dap target/release/qb-web-pack target/release/qb-update"
           keychain="$RUNNER_TEMP/qbnex-sign.keychain-db"
           p12="$RUNNER_TEMP/qbnex-sign.p12"
           stage="$RUNNER_TEMP/qbnex-notarize"

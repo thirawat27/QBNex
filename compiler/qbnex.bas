@@ -11252,6 +11252,7 @@ SUB ShowBuildComplete (outPath$)
         PRINT
     END IF
     ShowWarningSummary
+    ShowUpdateNotice
 END SUB
 
 'how to start the program just built: its path from the folder qb was started in

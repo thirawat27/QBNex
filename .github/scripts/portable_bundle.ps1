@@ -49,9 +49,9 @@ Copy-IfExists -Source (Join-Path $repoRoot "compiler\stdlib") -Destination (Join
 Copy-IfExists -Source (Join-Path $repoRoot "compiler\support") -Destination (Join-Path $bundleRoot "compiler\support")
 # QIR runner (every compiled program is a copy of it plus the program's QIR).
 Copy-IfExists -Source (Join-Path $repoRoot "crates\engine\exec\bin") -Destination (Join-Path $bundleRoot "crates\engine\exec\bin")
-# Developer tools behind `qb fmt|lsp|dap|web` (qb.cmd, qbnex.cmd), when a cargo release build
+# Developer tools behind `qb fmt|lsp|dap|web|update` (qb.cmd, qbnex.cmd), when a cargo release build
 # made them; otherwise the launcher reports how to build them.
-foreach ($tool in @("qb-fmt.exe", "qb-lsp.exe", "qb-dap.exe", "qb-web-pack.exe")) {
+foreach ($tool in @("qb-fmt.exe", "qb-lsp.exe", "qb-dap.exe", "qb-web-pack.exe", "qb-update.exe")) {
     Copy-IfExists -Source (Join-Path $repoRoot "target\release\$tool") -Destination (Join-Path $bundleRoot $tool)
 }
 foreach ($notice in @("LICENSE", "LICENSE-EXCEPTION.txt", "NOTICE.txt", "TRADEMARKS.md")) {

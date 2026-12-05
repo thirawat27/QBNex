@@ -4038,6 +4038,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "qb-update"
+version = "2.0.1"
+dependencies = [
+ "rustls",
+ "rustls-rustcrypto",
+ "serde_json",
+ "sha2",
+ "ureq",
+]
+
+[[package]]
 name = "qb-web"
 version = "2.0.1"
 dependencies = [

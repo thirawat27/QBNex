@@ -33,9 +33,9 @@ copy_if_exists "${repo_root}/compiler/stdlib" "${output_dir}/compiler/stdlib"
 copy_if_exists "${repo_root}/compiler/support" "${output_dir}/compiler/support"
 # QIR runner (every compiled program is a copy of it plus the program's QIR).
 copy_if_exists "${repo_root}/crates/engine/exec/bin" "${output_dir}/crates/engine/exec/bin"
-# Developer tools behind `qbnex fmt|lsp|dap|web`, when a cargo release build made them;
+# Developer tools behind `qbnex fmt|lsp|dap|web|update`, when a cargo release build made them;
 # otherwise the launcher reports how to build them.
-for tool in qb-fmt qb-lsp qb-dap qb-web-pack; do
+for tool in qb-fmt qb-lsp qb-dap qb-web-pack qb-update; do
   copy_if_exists "${repo_root}/target/release/${tool}" "${output_dir}/${tool}"
 done
 for notice in LICENSE LICENSE-EXCEPTION.txt NOTICE.txt TRADEMARKS.md; do
