@@ -19,7 +19,7 @@ dist-*
 *.bak
 *.tmp
 .vscode/
-
+.rtidy.toml
 # Fonts are not redistributed, except the test subsets
 *.ttf
 !tests/data/fonts/*.ttf
