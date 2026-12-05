@@ -46,6 +46,20 @@ pub fn package_manager(path: &Path) -> Option<&'static str> {
 /// folder (qb writes its build files next to itself) and leaves this file there.
 pub const APPIMAGE_MARK: &str = ".qbnex-appimage";
 
+/// `\\?\C:\x` as `C:\x` and `\\?\UNC\server\share` as `\\server\share`. Canonical
+/// paths on Windows take the `\\?\` form, which the installer passes on to shortcuts
+/// and PATH; Windows refuses it there (a shortcut fails with "The parameter is incorrect").
+pub fn plain_path(p: PathBuf) -> PathBuf {
+    let Some(s) = p.to_str() else { return p };
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
 fn is_checkout(dir: &Path) -> bool {
     dir.join("Cargo.toml").is_file() && dir.join("compiler").is_dir() && dir.join("crates").is_dir()
 }
@@ -54,10 +68,10 @@ fn is_checkout(dir: &Path) -> bool {
 /// `root` names the folder when `qb` told it (`--root`).
 pub fn locate(exe: &Path, root: Option<&Path>) -> Place {
     // A package manager's links lead into its own folders: judge the real path.
-    let real = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let real = std::fs::canonicalize(exe).map(plain_path).unwrap_or_else(|_| exe.to_path_buf());
     let manager = package_manager(&real).or_else(|| package_manager(exe));
     let start = match root {
-        Some(r) => vec![r.to_path_buf()],
+        Some(r) => vec![plain_path(r.to_path_buf())],
         // qb-update sits in the install folder; in a checkout it is in target/<profile>
         None => real.parent().into_iter().flat_map(|d| d.ancestors().take(4)).map(Path::to_path_buf).collect(),
     };
@@ -101,6 +115,15 @@ mod tests {
     }
 
     #[test]
+    fn verbatim_paths_become_plain() {
+        assert_eq!(plain_path(PathBuf::from(r"\\?\C:\Users\me\QBNex")), PathBuf::from(r"C:\Users\me\QBNex"));
+        assert_eq!(plain_path(PathBuf::from(r"\\?\UNC\server\share\QBNex")), PathBuf::from(r"\\server\share\QBNex"));
+        // a device path stays as it is
+        assert_eq!(plain_path(PathBuf::from(r"\\?\Volume{1}\x")), PathBuf::from(r"\\?\Volume{1}\x"));
+        assert_eq!(plain_path(PathBuf::from("/home/me/qbnex")), PathBuf::from("/home/me/qbnex"));
+    }
+
+    #[test]
     fn manifest_names_the_version() {
         assert_eq!(manifest_version("# QBNex 2.0.1\nqb.exe\n"), "2.0.1");
         assert_eq!(manifest_version("qb.exe\n"), "");
@@ -130,6 +153,8 @@ mod tests {
         let p = locate(&exe, None);
         assert_eq!(p.kind, Kind::Checkout);
         assert_eq!(std::fs::canonicalize(&p.root).unwrap(), std::fs::canonicalize(&d).unwrap());
+        // the folder goes to the installer, which makes shortcuts with it
+        assert!(!p.root.to_string_lossy().starts_with(r"\\?\"), "{}", p.root.display());
         let _ = std::fs::remove_dir_all(&d);
     }
 

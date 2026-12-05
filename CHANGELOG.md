@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [2.1.2] - 2026-12-05
+
+### Changed
+
+- `qb update` asks `[Y/n]`: Enter alone installs the update (or runs the package manager's update command), and `n` or any other answer keeps the installed version. It used to ask `[y/N]`, so Enter alone did nothing. Closing the input (Ctrl+Z, Ctrl+D) still installs nothing, and without a terminal it still needs `--yes`.
+
+### Fixed
+
+- `qb update` on Windows installs the new version again. It found its install folder in the long `\\?\C:\...` form and handed that to the installer, which then failed to make the Start menu shortcuts ("The parameter is incorrect") and kept the old version. `qb update` now passes the folder in its usual `C:\...` form (`\\server\share\...` for a network folder).
+- The installer takes an install folder in the `\\?\` form too (`--dir \\?\C:\...`, as `qb update` 2.1.0 and 2.1.1 pass it) and installs into the same folder in its usual form, so updating from 2.1.0 or 2.1.1 with `qb update` works. Linux and macOS were not affected.
+- CI: the `qb lsp` URI test expects `/d:/` to stay a folder on Linux and macOS, as 2.1.1 reads it, and the conformance runner builds without an unused-variable warning on Windows.
+
 ## [2.1.1] - 2026-12-05
 
 ### Added
@@ -42,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `qb web -s -r` of a single HTML file serves that page only, not the rest of the source folder, and the server answers only requests addressed to `localhost`, `127.0.0.1` or `[::1]` (a web page cannot reach it through DNS rebinding).
 - `qb update` creates its log as a new file of the user's own, so a link planted under its name in the shared temporary folder is never followed; its download folder is private from the moment it exists, and a redirect to plain HTTP is refused.
+
 ## [2.1.0] - 2026-12-05
 
 ### Added
@@ -668,7 +681,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.1.2...HEAD
+[2.1.2]: https://github.com/thirawat27/QBNex/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/thirawat27/QBNex/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/thirawat27/QBNex/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/thirawat27/QBNex/compare/v2.0.0...v2.0.1

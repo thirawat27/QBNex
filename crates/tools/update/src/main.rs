@@ -286,7 +286,7 @@ fn install(args: &Args, place: &Place, installed: &Version, rel: &Release) -> Re
     Ok(())
 }
 
-/// Asks `question` [y/N]; true with --yes. An error when there is no terminal to answer.
+/// Asks `question` [Y/n]; true with --yes. An error when there is no terminal to answer.
 fn confirm(args: &Args, question: &str) -> Result<bool, String> {
     if args.yes {
         return Ok(true);
@@ -294,11 +294,17 @@ fn confirm(args: &Args, question: &str) -> Result<bool, String> {
     if !std::io::stdin().is_terminal() {
         return Err(format!("nothing to answer the question \"{question}\": run it in a terminal, or add --yes"));
     }
-    print!("{question} {} ", qb_paint::c(qb_paint::NOTE, "[y/N]"));
+    print!("{question} {} ", qb_paint::c(qb_paint::NOTE, "[Y/n]"));
     let _ = std::io::stdout().flush();
     let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
-    Ok(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+    // the input closed (Ctrl+Z, Ctrl+D) is no answer at all: nothing is installed
+    let read = std::io::stdin().lock().read_line(&mut line).unwrap_or(0);
+    Ok(read > 0 && is_yes(&line))
+}
+
+/// Enter alone is yes; so is `y` or `yes`. Anything else is no.
+fn is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
 }
 
 /// The SHA-256 the release's `SHA256SUMS.txt` gives for `name`: no entry, no install.
@@ -562,5 +568,15 @@ mod tests {
     fn sizes() {
         assert_eq!(mib(0), "size unknown");
         assert_eq!(mib(3 * 1024 * 1024 / 2), "1.5 MiB");
+    }
+
+    #[test]
+    fn enter_alone_means_yes() {
+        for yes in ["\n", "\r\n", "y\n", "Y", " yes \n"] {
+            assert!(is_yes(yes), "{yes:?}");
+        }
+        for no in ["n\n", "N", "no", "nope", "q\n"] {
+            assert!(!is_yes(no), "{no:?}");
+        }
     }
 }

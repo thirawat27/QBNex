@@ -99,6 +99,19 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     Ok(Some(a))
 }
 
+/// `\\?\C:\x` as `C:\x` and `\\?\UNC\server\share` as `\\server\share`: Windows
+/// shortcuts and PATH entries do not take the `\\?\` form that canonical paths have.
+fn plain_path(p: PathBuf) -> PathBuf {
+    let Some(s) = p.to_str() else { return p };
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
 impl Args {
     /// What to install where, from the switches.
     fn options(&self) -> Result<Options, String> {
@@ -108,6 +121,7 @@ impl Args {
         };
         // PATH entries and links must not depend on the folder setup was started from
         let dir = std::path::absolute(&dir).map_err(|e| format!("bad install folder {}: {e}", dir.display()))?;
+        let dir = plain_path(dir);
         Ok(Options { dir, add_path: !self.no_path, menu: !self.no_menu, desktop: self.desktop, associate: self.associate && platform::can_associate() })
     }
 
@@ -293,6 +307,14 @@ mod tests {
         let a = args(&["/VERYSILENT", r#"/DIR="C:\My QBNex""#]).unwrap().unwrap();
         assert_eq!(a.dir, Some(PathBuf::from(r"C:\My QBNex")));
         assert!(args(&["/DIR="]).is_err());
+    }
+
+    /// `qb update` 2.1.0 passes the canonical `\\?\` form; shortcuts refuse it.
+    #[test]
+    fn a_verbatim_install_folder_becomes_plain() {
+        assert_eq!(plain_path(PathBuf::from(r"\\?\C:\Programs\QBNex")), PathBuf::from(r"C:\Programs\QBNex"));
+        assert_eq!(plain_path(PathBuf::from(r"\\?\UNC\srv\share\QBNex")), PathBuf::from(r"\\srv\share\QBNex"));
+        assert_eq!(plain_path(PathBuf::from(r"C:\QBNex")), PathBuf::from(r"C:\QBNex"));
     }
 
     #[test]
