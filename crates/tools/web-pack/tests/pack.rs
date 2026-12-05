@@ -246,6 +246,11 @@ fn start_run(e: &Env, args: &[&str]) -> (std::process::Child, u16) {
         }
     }
     assert_ne!(port, 0, "the server did not announce itself");
+    // The pipe closes when the reader is dropped; the server must keep serving after that
+    // (it prints one more line when there is no browser to open).
+    drop(lines);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(child.try_wait().unwrap().is_none(), "the server stopped once its output was no longer read");
     (child, port)
 }
 

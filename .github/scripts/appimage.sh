@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Builds QBNex-<version>-x86_64.AppImage from the portable bundle (portable_bundle.sh).
+#
+#   appimage.sh <bundle-dir> <version> <output-file>
+#
+# QBNex writes its build files next to itself (target/qb-temp, target/qb-config.ini), and
+# an AppImage is mounted read-only, so AppRun runs a copy in ~/.cache/qbnex/appimage-<version>,
+# made the first time this version starts. The copy holds .qbnex-appimage, which tells
+# qb update to point at a new AppImage instead of replacing files.
+#
+# appimagetool and the AppImage runtime are pinned releases, checked by SHA-256.
+set -euo pipefail
+
+bundle="${1:?bundle dir}"
+version="${2:?version}"
+out="${3:?output file}"
+
+APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+fetch() { # url sha256 file
+  curl -fsSL --retry 5 -o "$3" "$1"
+  echo "$2  $3" | sha256sum -c --quiet -
+}
+fetch "$APPIMAGETOOL_URL" "$APPIMAGETOOL_SHA256" "$work/appimagetool"
+fetch "$RUNTIME_URL" "$RUNTIME_SHA256" "$work/runtime"
+chmod +x "$work/appimagetool"
+
+id="io.github.thirawat27.QBNex"
+app="$work/QBNex.AppDir"
+mkdir -p "$app/usr/lib" "$app/usr/share/applications" "$app/usr/share/metainfo" "$app/usr/share/icons/hicolor/512x512/apps"
+cp -R "$bundle" "$app/usr/lib/qbnex"
+
+cat > "$app/AppRun" <<EOF
+#!/bin/sh
+# QBNex writes build files next to itself and this image is read-only: run a copy in the
+# user's cache folder, made once for each version.
+set -eu
+here="\$(dirname "\$(readlink -f "\$0")")"
+cache="\${XDG_CACHE_HOME:-\$HOME/.cache}/qbnex"
+dest="\$cache/appimage-$version"
+if [ ! -f "\$dest/.qbnex-appimage" ]; then
+  mkdir -p "\$cache"
+  # a copy without the mark was cut short
+  [ -d "\$dest" ] && rm -rf "\$dest"
+  tmp="\$(mktemp -d "\$cache/.appimage-XXXXXX")"
+  cp -R "\$here/usr/lib/qbnex/." "\$tmp/"
+  chmod -R u+w "\$tmp"
+  : > "\$tmp/.qbnex-appimage"
+  # another start of this version may have finished first: keep that one
+  mv -T "\$tmp" "\$dest" 2>/dev/null || rm -rf "\$tmp"
+  # copies of other versions
+  for old in "\$cache"/appimage-*; do
+    [ "\$old" = "\$dest" ] || rm -rf "\$old"
+  done
+fi
+exec "\$dest/qb" "\$@"
+EOF
+chmod +x "$app/AppRun"
+
+cat > "$app/$id.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=QBNex
+GenericName=BASIC Compiler
+Comment=Compile QBasic and QuickBASIC programs into standalone executables
+Exec=qb %f
+Icon=qbnex
+Terminal=true
+Categories=Development;
+Keywords=QBasic;QuickBASIC;BASIC;QB64;compiler;
+MimeType=text/x-basic;
+EOF
+cp "$app/$id.desktop" "$app/usr/share/applications/$id.desktop"
+
+cp "$repo_root/assets/icons/linux/QBNex.png" "$app/usr/share/icons/hicolor/512x512/apps/qbnex.png"
+cp "$repo_root/assets/icons/linux/QBNex.png" "$app/qbnex.png"
+ln -s qbnex.png "$app/.DirIcon"
+
+cat > "$app/usr/share/metainfo/$id.appdata.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>$id</id>
+  <name>QBNex</name>
+  <summary>QBasic compiler that builds standalone executables</summary>
+  <developer id="io.github.thirawat27">
+    <name>thirawat27</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>
+      QBNex is a modern QBasic compiler built to keep the QuickBASIC and QBasic spirit alive.
+      Classic BASIC programs compile as they are, and a standard library, editor tools and
+      a browser build come with it.
+    </p>
+    <p>
+      QBNex is a command line tool: run qb with a .bas file to build a standalone
+      executable, or qb --help to see what it can do.
+    </p>
+  </description>
+  <launchable type="desktop-id">$id.desktop</launchable>
+  <url type="homepage">https://github.com/thirawat27/QBNex</url>
+  <url type="bugtracker">https://github.com/thirawat27/QBNex/issues</url>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <provides>
+    <binary>qb</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="$version" date="$(date -u +%Y-%m-%d)"/>
+  </releases>
+</component>
+EOF
+
+mkdir -p "$(dirname "$out")"
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$work/appimagetool" --no-appstream --runtime-file "$work/runtime" "$app" "$out"
+echo "Built $out"

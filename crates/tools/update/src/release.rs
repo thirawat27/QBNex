@@ -84,6 +84,11 @@ pub fn platform_suffix(os: &str, arch: &str) -> Option<&'static str> {
     }
 }
 
+/// The AppImage of a release (`release.yml` builds it for x86_64 only).
+pub fn appimage_name(version: &Version) -> String {
+    format!("QBNex-{version}-x86_64.AppImage")
+}
+
 /// The installer of `suffix` in a release (`.exe` on Windows).
 pub fn setup_asset<'a>(release: &'a Release, suffix: &str, windows: bool) -> Option<&'a Asset> {
     let tail = format!("_{suffix}-setup{}", if windows { ".exe" } else { "" });

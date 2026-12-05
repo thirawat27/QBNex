@@ -93,10 +93,17 @@ fn main() -> ExitCode {
     let note = if want != 0 && port != want { format!(" (port {want} is in use)") } else { String::new() };
     let page = if out.serve_index == "index.html" { String::new() } else { out.serve_index.clone() };
     let url = format!("http://127.0.0.1:{port}/{page}");
-    println!("Serving {url}{note}  (Ctrl+C stops)");
+    // Not println!: once whoever reads the output has stopped (`qb web -r | head`, a test
+    // that has the port), a write fails, and println! would panic and take the server down.
+    let say = |line: String| {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+    };
+    say(format!("Serving {url}{note}  (Ctrl+C stops)"));
     // the listener is bound, so the browser's first request waits in its queue
     if !open_browser(&url) {
-        println!("Open {url} in a browser.");
+        say(format!("Open {url} in a browser."));
     }
     serve::serve(listener, out.serve_root, out.serve_index);
     ExitCode::SUCCESS

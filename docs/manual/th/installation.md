@@ -62,12 +62,27 @@ Homebrew ติดตั้งรุ่น `osx` (Apple Silicon) หรือ `l
 ถอนการติดตั้งด้วย `brew uninstall qbnex` ตัว qb สร้างโฟลเดอร์ `target` ไว้ในโฟลเดอร์ของตัวเอง
 จึงต้องให้ prefix ของ Homebrew เป็นโฟลเดอร์ที่คุณเขียนได้ (ค่าปริยายเป็นอยู่แล้ว)
 
+### AppImage (Linux)
+
+ดาวน์โหลด `QBNex-<version>-x86_64.AppImage` จากหน้า release ทำให้รันได้ แล้วรันเลย:
+
+```sh
+chmod +x QBNex-*-x86_64.AppImage
+./QBNex-*-x86_64.AppImage myprogram.bas
+```
+
+AppImage แก้ไขไฟล์ข้างในไม่ได้ แต่ qb เขียนไฟล์ระหว่าง build ไว้ข้างตัวเอง ครั้งแรกที่เปิดแต่ละรุ่น
+จึงคัดลอก QBNex ไปไว้ที่ `~/.cache/qbnex/appimage-<version>` (และลบชุดของรุ่นเก่าทิ้ง)
+`qb update` จะเอาไฟล์ `.AppImage` รุ่นใหม่มาแทนไฟล์เดิม
+
 ## อัปเดต
 
 `qb update` ติดตั้งรุ่นล่าสุดทับการติดตั้งที่ทำด้วย `qbnex-setup`
 (`qb update --check` แค่ตรวจ ส่วน `qb update --yes` ไม่ถามก่อน) โดยตรวจตัวติดตั้งกับ
-`SHA256SUMS.txt` ก่อนเสมอ ถ้าติดตั้งผ่าน Scoop หรือ Homebrew ให้อัปเดตด้วยคำสั่งของมัน
-(`scoop update qbnex`, `brew upgrade qbnex`) และ `qb update` จะพิมพ์คำสั่งที่ถูกให้
+`SHA256SUMS.txt` ก่อนเสมอ ถ้าติดตั้งผ่าน Scoop หรือ Homebrew `qb update` จะสั่งตัวจัดการแพ็กเกจนั้นให้
+คือ `scoop update qbnex` (เปิดในหน้าต่างใหม่หลัง qb ปิดแล้ว) หรือ `brew upgrade qbnex`
+ส่วน AppImage จะถูกแทนด้วย AppImage ของรุ่นใหม่ ซึ่งตรวจกับ `SHA256SUMS.txt` เช่นกัน
+ทุกแบบจะถามก่อน ยกเว้นใส่ `--yes`
 วันละครั้งหลัง build `qb` จะแจ้งเมื่อมีรุ่นใหม่ ปิดได้ด้วย `qb -s:checkupdates=false`
 ดู[คำสั่ง](commands.md#qbnex-update-รุ่นใหม่)
 

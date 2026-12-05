@@ -64,12 +64,27 @@ Homebrew installs the `osx` (Apple Silicon) or `lnx` (x86_64) release and puts `
 each new release automatically. Remove it with `brew uninstall qbnex`. qb builds in a `target`
 folder inside its own folder, so the Homebrew prefix must be writable by you (the default).
 
+### AppImage (Linux)
+
+Download `QBNex-<version>-x86_64.AppImage` from the release, make it executable and run it:
+
+```sh
+chmod +x QBNex-*-x86_64.AppImage
+./QBNex-*-x86_64.AppImage myprogram.bas
+```
+
+An AppImage is read-only and qb writes its build files next to itself, so the first start of
+each version copies QBNex to `~/.cache/qbnex/appimage-<version>` (and removes the copy of an
+older version). `qb update` replaces the `.AppImage` file with the new one.
+
 ## Updating
 
 `qb update` installs the newest release over an installation made by `qbnex-setup`
 (`qb update --check` only looks; `qb update --yes` does not ask). It verifies the installer
-against `SHA256SUMS.txt` first. Scoop and Homebrew installs are updated with their own
-commands (`scoop update qbnex`, `brew upgrade qbnex`), and `qb update` prints the right one.
+against `SHA256SUMS.txt` first. A Scoop or Homebrew install is updated by that package manager:
+`qb update` runs `scoop update qbnex` (in a window of its own once qb has exited) or
+`brew upgrade qbnex`. An AppImage is replaced by the release's AppImage, also checked against
+`SHA256SUMS.txt`. Each asks first unless given `--yes`.
 Once a day, after a build, `qb` says when a newer release exists; turn that off with
 `qb -s:checkupdates=false`. See [commands](commands.md#qbnex-update-new-releases).
 

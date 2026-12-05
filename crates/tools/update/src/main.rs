@@ -13,6 +13,10 @@
 //! The installer (`qbnex_v<ver>_<suffix>-setup`) is checked against the release's
 //! `SHA256SUMS.txt` before it runs, and it runs with `--yes --dir <install folder>` after
 //! `qb` has exited. See `apply.rs` for how that is arranged.
+//!
+//! A copy that Scoop or Homebrew installed is updated by running that package manager;
+//! the copy an AppImage runs is updated by replacing the `.AppImage` file with the
+//! release's (also checked against `SHA256SUMS.txt`).
 
 mod apply;
 mod cache;
@@ -39,7 +43,9 @@ const USAGE: &str = "\
 Usage: qb update [options]
 
   (no option)         check, then download, verify and install the newest release
-  --check             print the installed and the newest version;
+                      (a copy from Scoop or Homebrew is updated by that package
+                      manager; an AppImage is replaced by the new AppImage)
+  --check            print the installed and the newest version;
                       exit code 0 = up to date, 10 = update available
   -y, --yes           install without asking
   --version <x.y.z>   install that release instead of the newest
@@ -222,12 +228,17 @@ fn run(args: &Args, place: &Place) -> Result<u8, String> {
     }
     match &place.kind {
         Kind::Package(cmd) => {
-            println!("\nThis copy of QBNex belongs to a package manager. Update it with:\n\n    {cmd}");
-            Ok(0)
+            println!("\nThis copy of QBNex belongs to a package manager, which updates it with:\n\n    {cmd}\n");
+            if !confirm(args, &format!("Run {cmd} now?"))? {
+                println!("Not updated.");
+                return Ok(0);
+            }
+            package_update(cmd, place)
         }
         Kind::Checkout => {
             Err("this is a development checkout, not an installed copy: update it with git (git pull) and rebuild".into())
         }
+        Kind::AppImage(image) => appimage_update(args, image, &installed, &rel).map(|()| 0),
         Kind::Portable => Err(format!(
             "this copy was not put here by the QBNex installer, so qb update does not replace it.\nDownload the installer from {} and run it.",
             rel.page
@@ -242,26 +253,13 @@ fn install(args: &Args, place: &Place, installed: &Version, rel: &Release) -> Re
     let suffix = release::platform_suffix(os, arch).ok_or(format!("there is no installer for {os} on {arch}; see {}", rel.page))?;
     let asset = release::setup_asset(rel, suffix, cfg!(windows)).ok_or(format!("release {} has no installer for {suffix}; see {}", rel.tag, rel.page))?;
     // the checksum list is needed before anything is downloaded: no entry, no install
-    let sums_asset = rel.asset(release::SUMS_ASSET).ok_or(format!("release {} has no {}; not installing a file that cannot be verified", rel.tag, release::SUMS_ASSET))?;
-    let sums = net::get_text(&sums_asset.url, Duration::from_secs(60)).map_err(|e| format!("cannot read {}: {e}", release::SUMS_ASSET))?;
-    let expected = release::parse_sums(&sums)
-        .remove(&asset.name)
-        .ok_or(format!("{} has no checksum for {}; not installing a file that cannot be verified", release::SUMS_ASSET, asset.name))?;
+    let expected = expected_sum(rel, &asset.name)?;
 
     let verb = if rel.version < *installed { "Replace" } else { "Update" };
     println!();
-    if !args.yes {
-        if !std::io::stdin().is_terminal() {
-            return Err("nothing to answer the question \"install?\": run it in a terminal, or add --yes".into());
-        }
-        print!("{verb} QBNex {installed} with {} in {} (download {})? [y/N] ", rel.version, place.root.display(), mib(asset.size));
-        let _ = std::io::stdout().flush();
-        let mut line = String::new();
-        let _ = std::io::stdin().lock().read_line(&mut line);
-        if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-            println!("Not installed.");
-            return Ok(());
-        }
+    if !confirm(args, &format!("{verb} QBNex {installed} with {} in {} (download {})?", rel.version, place.root.display(), mib(asset.size)))? {
+        println!("Not installed.");
+        return Ok(());
     }
 
     sweep_old_downloads();
@@ -274,6 +272,107 @@ fn install(args: &Args, place: &Place, installed: &Version, rel: &Release) -> Re
     println!("QBNex {} is being installed in the background; this window can be closed.", rel.version);
     println!("What the installer says is written to {}", log.display());
     println!("Check the result with: qb --version");
+    Ok(())
+}
+
+/// Asks `question` [y/N]; true with --yes. An error when there is no terminal to answer.
+fn confirm(args: &Args, question: &str) -> Result<bool, String> {
+    if args.yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(format!("nothing to answer the question \"{question}\": run it in a terminal, or add --yes"));
+    }
+    print!("{question} [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut line);
+    Ok(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
+/// The SHA-256 the release's `SHA256SUMS.txt` gives for `name`: no entry, no install.
+fn expected_sum(rel: &Release, name: &str) -> Result<String, String> {
+    let sums_asset = rel.asset(release::SUMS_ASSET).ok_or(format!("release {} has no {}; not installing a file that cannot be verified", rel.tag, release::SUMS_ASSET))?;
+    let sums = net::get_text(&sums_asset.url, Duration::from_secs(60)).map_err(|e| format!("cannot read {}: {e}", release::SUMS_ASSET))?;
+    release::parse_sums(&sums)
+        .remove(name)
+        .ok_or(format!("{} has no checksum for {name}; not installing a file that cannot be verified", release::SUMS_ASSET))
+}
+
+/// Runs the package manager's update. Homebrew replaces files a running program holds,
+/// so it runs here. Scoop refuses while a program of the app runs (qb waits for this tool),
+/// so on Windows it runs in a window of its own once qb.exe is free.
+fn package_update(cmd: &str, place: &Place) -> Result<u8, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        let qb = place.root.join("qb.exe").display().to_string().replace('\'', "''");
+        let script = format!(
+            "$f = '{qb}'; for ($i = 0; $i -lt 240; $i++) {{ try {{ [IO.File]::Open($f, 'Open', 'ReadWrite', 'None').Close(); break }} catch {{ Start-Sleep -Milliseconds 250 }} }}; \
+             {cmd}; Write-Host; Read-Host 'Press Enter to close this window'"
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
+            .map_err(|e| format!("cannot start {cmd}: {e}"))?;
+        println!("{cmd} runs in a new window once qb has exited.");
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = place;
+        let mut parts = cmd.split_whitespace();
+        let program = parts.next().ok_or("no package manager command")?;
+        let status = std::process::Command::new(program).args(parts).status().map_err(|e| format!("cannot run {cmd}: {e}"))?;
+        if status.success() { Ok(0) } else { Err(format!("{cmd} stopped with {status}")) }
+    }
+}
+
+/// Replaces the `.AppImage` file with the release's, checked against `SHA256SUMS.txt`.
+/// The running image keeps working: the new file takes the old one's name by a rename.
+fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, rel: &Release) -> Result<(), String> {
+    let name = release::appimage_name(&rel.version);
+    if image.as_os_str().is_empty() || !image.is_file() {
+        println!("\nThis copy of QBNex comes from an AppImage whose file is not known here. Download\n{name} from {}\nand use it in place of the old one.", rel.page);
+        return Ok(());
+    }
+    if std::env::consts::ARCH != "x86_64" {
+        return Err(format!("AppImages are built for x86_64 only; see {}", rel.page));
+    }
+    let asset = rel.asset(&name).ok_or(format!("release {} has no {name}; see {}", rel.tag, rel.page))?;
+    let expected = expected_sum(rel, &name)?;
+    let verb = if rel.version < *installed { "Replace" } else { "Update" };
+    println!();
+    if !confirm(args, &format!("{verb} {} with {name} (download {})?", image.display(), mib(asset.size)))? {
+        println!("Not updated.");
+        return Ok(());
+    }
+    let part = image.with_file_name(format!(".{name}.part"));
+    let result = (|| {
+        let mut file = std::fs::File::create(&part).map_err(|e| format!("cannot create {}: {e}", part.display()))?;
+        let mut shown = Progress::new(&name);
+        let got = net::download(&asset.url, &mut file, &mut |done, total| shown.update(done, total.or((asset.size > 0).then_some(asset.size))))
+            .map_err(|e| format!("download failed: {e}"))?;
+        shown.finish();
+        drop(file);
+        if got != expected {
+            return Err(format!("the download does not match {}: expected {expected}, got {got}. Nothing was changed.", release::SUMS_ASSET));
+        }
+        println!("SHA-256 matches {}", release::SUMS_ASSET);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("cannot make {} executable: {e}", part.display()))?;
+        }
+        std::fs::rename(&part, image).map_err(|e| format!("cannot replace {}: {e}", image.display()))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result?;
+    println!("{} is now QBNex {}; it is used from the next start.", image.display(), rel.version);
     Ok(())
 }
 

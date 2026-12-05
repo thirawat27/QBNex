@@ -140,9 +140,11 @@ jobs:
         # The Homebrew tap (thirawat27/homebrew-tap) does the same with qbnex_v<version>_osx.tar.gz
         # and qbnex_v<version>_lnx.tar.gz: keep those names too, and the macOS build on Apple
         # Silicon and the Linux build on x86_64.
+        # Linux builds on the oldest supported Ubuntu LTS: the AppImage catalog
+        # (appimage.github.io) runs it there, and an older glibc reaches more systems.
         include:
           - target: linux
-            runs_on: ubuntu-latest
+            runs_on: ubuntu-22.04
             artifact_suffix: lnx
             artifact_path: qb
             build_command: bash ./scripts/setup_lnx.sh
@@ -329,6 +331,28 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path "$env:QBNEX_BUNDLE_DIR" -DestinationPath "dist/qbnex_$($env:RELEASE_TAG)_${{ matrix.artifact_suffix }}.zip" -Force
 
+      # The AppImage: the bundle with a start script that runs it from ~/.cache (QBNex
+      # writes build files next to itself and the image is read-only). Linted the way the
+      # AppImage catalog does, then started and made to build a program.
+      - name: Make and check AppImage (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          image="dist/QBNex-${RELEASE_TAG#v}-x86_64.AppImage"
+          bash ./.github/scripts/appimage.sh "$QBNEX_BUNDLE_DIR" "${RELEASE_TAG#v}" "$image"
+          sudo apt-get install -y desktop-file-utils appstream
+          dir="$RUNNER_TEMP/appimage-check"
+          rm -rf "$dir" && mkdir -p "$dir" && cd "$dir"
+          "$GITHUB_WORKSPACE/$image" --appimage-extract >/dev/null
+          desktop-file-validate squashfs-root/*.desktop
+          appstreamcli validate-tree --no-net squashfs-root
+          export XDG_CACHE_HOME="$dir/cache"
+          printf 'PRINT "hello from the AppImage"\n' > hello.bas
+          APPIMAGE_EXTRACT_AND_RUN=1 "$GITHUB_WORKSPACE/$image" --version
+          APPIMAGE_EXTRACT_AND_RUN=1 "$GITHUB_WORKSPACE/$image" hello.bas -o hello -q
+          ./hello | grep -q "hello from the AppImage"
+          test -f "$XDG_CACHE_HOME/qbnex/appimage-${RELEASE_TAG#v}/.qbnex-appimage"
+
       # One-file installer: qbnex-setup with the bundle appended (no Inno Setup). Installed
       # into a scratch folder, run, and uninstalled again before it is published.
       - name: Make and check installer (Unix)
@@ -364,7 +388,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-${{ matrix.artifact_suffix }}
-          path: ${{ github.workspace }}/dist/qbnex_${{ env.RELEASE_TAG }}_${{ matrix.artifact_suffix }}*
+          path: |
+            ${{ github.workspace }}/dist/qbnex_${{ env.RELEASE_TAG }}_${{ matrix.artifact_suffix }}*
+            ${{ github.workspace }}/dist/QBNex-*-x86_64.AppImage
           if-no-files-found: error
 
   publish-release:

@@ -13,6 +13,8 @@ pub enum Kind {
     Package(&'static str),
     /// A git checkout of QBNex.
     Checkout,
+    /// The copy an AppImage runs: the `.AppImage` file to replace (empty when unknown).
+    AppImage(PathBuf),
     /// Anything else: an unpacked archive, a copy somebody made.
     Portable,
 }
@@ -40,6 +42,10 @@ pub fn package_manager(path: &Path) -> Option<&'static str> {
     }
 }
 
+/// The AppImage's start script copies QBNex out of the read-only image into a cache
+/// folder (qb writes its build files next to itself) and leaves this file there.
+pub const APPIMAGE_MARK: &str = ".qbnex-appimage";
+
 fn is_checkout(dir: &Path) -> bool {
     dir.join("Cargo.toml").is_file() && dir.join("compiler").is_dir() && dir.join("crates").is_dir()
 }
@@ -59,6 +65,11 @@ pub fn locate(exe: &Path, root: Option<&Path>) -> Place {
         return Place { root: start.into_iter().next().unwrap_or_else(|| PathBuf::from(".")), kind: Kind::Package(cmd) };
     }
     for dir in &start {
+        if dir.join(APPIMAGE_MARK).is_file() {
+            // the AppImage runtime names the image file in $APPIMAGE
+            let image = std::env::var_os("APPIMAGE").map(PathBuf::from).unwrap_or_default();
+            return Place { root: dir.clone(), kind: Kind::AppImage(image) };
+        }
         if let Ok(text) = std::fs::read_to_string(dir.join(MANIFEST)) {
             return Place { root: dir.clone(), kind: Kind::Installed(manifest_version(&text)) };
         }
@@ -119,6 +130,15 @@ mod tests {
         let p = locate(&exe, None);
         assert_eq!(p.kind, Kind::Checkout);
         assert_eq!(std::fs::canonicalize(&p.root).unwrap(), std::fs::canonicalize(&d).unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_copy_an_appimage_runs_is_told_apart() {
+        let d = temp("appimage");
+        std::fs::write(d.join(APPIMAGE_MARK), "").unwrap();
+        let p = locate(&d.join("qb-update"), None);
+        assert!(matches!(p.kind, Kind::AppImage(_)));
         let _ = std::fs::remove_dir_all(&d);
     }
 
