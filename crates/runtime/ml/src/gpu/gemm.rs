@@ -81,8 +81,12 @@ pub(crate) enum Bias {
 /// (columns), OH*OW, O*OH*OW, C*H*W. Bindings: a, b, c, the patch table
 /// (convolutions: per patch row, its offset in the image and (i << 16 | j)),
 /// the bias.
-fn source(t: Tile, mode: Mode, bias: Bias) -> String {
+fn source(t: Tile, mode: Mode, bias: Bias, scalar: bool) -> String {
     let Tile { bm, bn, bk, tm, tn } = t;
+    // component `c` of vec4 `i` of workgroup array `arr` gets `v`
+    let put = |arr: &str, i: &str, c: &str, v: &str| if scalar { format!("{arr}[({i}) * 4u + {c}] = {v};") } else { format!("{arr}[{i}][{c}] = {v};") };
+    // vec4 `i` of workgroup array `arr`
+    let get = |arr: &str, i: String| if scalar { format!("{arr}4({i})") } else { format!("{arr}[{i}]") };
     let threads = t.threads();
     let (tx_n, ty_n) = (bn / tn, bm / tm);
     let (bm4, bn4) = (bm / 4, bn / 4);
@@ -109,8 +113,20 @@ fn source(t: Tile, mode: Mode, bias: Bias) -> String {
     if bias != Bias::None {
         let _ = writeln!(w, "@group(0) @binding({next}) var<storage, read> bias: array<f32>;");
     }
-    let _ = writeln!(w, "var<workgroup> sa: array<vec4<f32>, {}>;", 2 * bk * bm4);
-    let _ = writeln!(w, "var<workgroup> sb: array<vec4<f32>, {}>;", 2 * bk * bn4);
+    // On Metal a store into one component of a vec4 in workgroup memory is a
+    // read-modify-write of the whole vector, so four threads filling one vec4
+    // at once undo each other's stores: there the slices are scalar arrays
+    // read four values at a time (elsewhere that costs up to a quarter of the
+    // speed of a convolution).
+    if scalar {
+        let _ = writeln!(w, "var<workgroup> sa: array<f32, {}>;", 8 * bk * bm4);
+        let _ = writeln!(w, "var<workgroup> sb: array<f32, {}>;", 8 * bk * bn4);
+        let _ = writeln!(w, "fn sa4(i: u32) -> vec4<f32> {{ let j = i * 4u; return vec4<f32>(sa[j], sa[j + 1u], sa[j + 2u], sa[j + 3u]); }}");
+        let _ = writeln!(w, "fn sb4(i: u32) -> vec4<f32> {{ let j = i * 4u; return vec4<f32>(sb[j], sb[j + 1u], sb[j + 2u], sb[j + 3u]); }}");
+    } else {
+        let _ = writeln!(w, "var<workgroup> sa: array<vec4<f32>, {}>;", 2 * bk * bm4);
+        let _ = writeln!(w, "var<workgroup> sb: array<vec4<f32>, {}>;", 2 * bk * bn4);
+    }
     let _ = writeln!(w, "@compute @workgroup_size({threads})");
     let _ = writeln!(w, "fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) tid: u32) {{");
     let _ = writeln!(w, "  let m = pu(0u); let k = pu(1u); let n = pu(2u);");
@@ -234,10 +250,10 @@ fn source(t: Tile, mode: Mode, bias: Bias) -> String {
     // registers -> workgroup buffer `buf`
     let stash = |w: &mut String, buf: &str| {
         for q in 0..la {
-            let _ = writeln!(w, "    sa[{buf} * {}u + as{q}][ac{q}] = ra{q};", bk * bm4);
+            let _ = writeln!(w, "    {}", put("sa", &format!("{buf} * {}u + as{q}", bk * bm4), &format!("ac{q}"), &format!("ra{q}")));
         }
         for q in 0..lb {
-            let _ = writeln!(w, "    sb[{buf} * {}u + bs{q}][bc{q}] = rb{q};", bk * bn4);
+            let _ = writeln!(w, "    {}", put("sb", &format!("{buf} * {}u + bs{q}", bk * bn4), &format!("bc{q}"), &format!("rb{q}")));
         }
     };
     let _ = writeln!(w, "  {{");
@@ -256,10 +272,10 @@ fn source(t: Tile, mode: Mode, bias: Bias) -> String {
         let _ = writeln!(w, "    {{");
         let _ = writeln!(w, "      let ya = ty ^ {f}u; let xb = tx ^ {f}u;");
         for i in 0..sm {
-            let _ = writeln!(w, "      let a{i} = sa[pa + {}u + ya];", kk * bm4 + i * ty_n);
+            let _ = writeln!(w, "      let a{i} = {};", get("sa", format!("pa + {}u + ya", kk * bm4 + i * ty_n)));
         }
         for j in 0..sn {
-            let _ = writeln!(w, "      let b{j} = sb[pb + {}u + xb];", kk * bn4 + j * tx_n);
+            let _ = writeln!(w, "      let b{j} = {};", get("sb", format!("pb + {}u + xb", kk * bn4 + j * tx_n)));
         }
         for r in 0..tm {
             let comp = ["x", "y", "z", "w"][r % 4];
@@ -318,7 +334,7 @@ fn kernel(t: Tile, mode: Mode, bias: Bias) -> &'static Kernel {
             Bias::Rows => "+br",
         };
         let name: &'static str = Box::leak(format!("gemm{}x{}{m}{b}", t.bm, t.bn).into_boxed_str());
-        let src: &'static str = Box::leak(source(t, mode, bias).into_boxed_str());
+        let src: &'static str = Box::leak(source(t, mode, bias, super::device::on_metal()).into_boxed_str());
         Box::leak(Box::new(Kernel { name, src, trusted: true }))
     })
 }

@@ -110,6 +110,8 @@ struct Ctx {
     device: wgpu::Device,
     queue: wgpu::Queue,
     name: String,
+    /// Runs on Metal (see `gemm::source`).
+    metal: bool,
     /// Largest storage binding, in values.
     max_elems: usize,
     failed: Arc<AtomicBool>,
@@ -135,6 +137,11 @@ struct Timer {
 fn ctx() -> Option<&'static Ctx> {
     static CTX: OnceLock<Option<Ctx>> = OnceLock::new();
     CTX.get_or_init(|| std::panic::catch_unwind(init).ok().flatten()).as_ref()
+}
+
+/// Whether the GPU in use is driven through Metal.
+pub(crate) fn on_metal() -> bool {
+    ctx().is_some_and(|c| c.metal)
 }
 
 fn live() -> &'static Ctx {
@@ -216,6 +223,7 @@ fn init() -> Option<Ctx> {
         device,
         queue,
         name: format!("{} ({backend})", info.name.trim()),
+        metal: info.backend == wgpu::Backend::Metal,
         // indices in the shaders are u32
         max_elems: usize::try_from(max_binding / 4).unwrap_or(usize::MAX).min(u32::MAX as usize),
         failed,
