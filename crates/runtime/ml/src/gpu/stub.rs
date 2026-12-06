@@ -33,6 +33,10 @@ pub fn adapter_name() -> Option<String> {
     None
 }
 
+pub(crate) fn on_metal() -> bool {
+    false
+}
+
 pub fn max_elems() -> usize {
     0
 }
