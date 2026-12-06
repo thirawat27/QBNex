@@ -101,6 +101,51 @@ fn repeated_calls_reuse_buffers() {
     }
 }
 
+/// `A` (`m` x `k`) stored as its transpose when `t`.
+fn stored(x: &[f32], rows: usize, cols: usize, t: bool) -> Vec<f32> {
+    if !t {
+        return x.to_vec();
+    }
+    let mut out = vec![0.0; x.len()];
+    for r in 0..rows {
+        for c in 0..cols {
+            out[c * rows + r] = x[r * cols + c];
+        }
+    }
+    out
+}
+
+#[test]
+fn every_tile_layout_and_split_matches_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let shapes = [(1, 1, 1, 1), (2, 37, 61, 45), (1, 130, 9, 129), (3, 33, 300, 70), (1, 200, 1031, 3), (2, 5, 17, 260)];
+    for (batch, m, k, n) in shapes {
+        let a = values(batch * m * k, (m * 7 + k) as u64);
+        let b = values(batch * k * n, (n * 5 + k) as u64);
+        let mut want = Vec::new();
+        for z in 0..batch {
+            want.extend(matmul_cpu(&a[z * m * k..(z + 1) * m * k], &b[z * k * n..(z + 1) * k * n], m, k, n));
+        }
+        let scale = want.iter().fold(1.0f32, |s, v| s.max(v.abs()));
+        for tile in gemm::TILES {
+            for (ta, tb) in [(false, false), (false, true), (true, false), (true, true)] {
+                let sa: Vec<f32> = (0..batch).flat_map(|z| stored(&a[z * m * k..(z + 1) * m * k], m, k, ta)).collect();
+                let sb: Vec<f32> = (0..batch).flat_map(|z| stored(&b[z * k * n..(z + 1) * k * n], k, n, tb)).collect();
+                let (ab, bb) = (upload(&sa), upload(&sb));
+                for splits in [1, 3] {
+                    let got = download(&gemm::matmul_with(&ab, &bb, batch, m, k, n, ta, tb, m * k, k * n, tile, splits));
+                    assert_eq!(got.len(), want.len());
+                    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                        assert!((g - w).abs() <= 1e-4 * scale * (k as f32).sqrt().max(1.0), "{tile:?} ta {ta} tb {tb} splits {splits} {batch}x{m}x{k}x{n}: value {i} is {g}, CPU says {w}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------ kernels against the CPU
 
 fn rand_t(shape: &[usize], seed: u64) -> Tensor {
@@ -311,11 +356,58 @@ fn convolution_and_pooling() {
         let ins = [x.clone(), rand_t(&[o, 3, kk, kk], 91 + o as u64)];
         parity_tol(&format!("conv2d o{o} k{kk} s{stride} p{pad}"), &ins, 1e-3, |g, i| g.conv2d(i[0], i[1], stride, pad));
     }
+    // with a bias (fused on the GPU), padding as large as the kernel (the
+    // input gradient then takes the patch-matrix path), more channels than a
+    // tile and positions that do not fill one
+    let x = rand_t(&[3, 70, 6, 5], 96);
+    for (o, kk, stride, pad) in [(33, 3, 1, 1), (65, 2, 1, 2), (9, 3, 2, 2), (130, 1, 1, 0)] {
+        let ins = [x.clone(), rand_t(&[o, 70, kk, kk], 97 + o as u64), rand_t(&[o], 98)];
+        parity_tol(&format!("conv2d+bias o{o} k{kk} s{stride} p{pad}"), &ins, 1e-3, |g, i| g.conv2d_bias(i[0], i[1], Some(i[2]), stride, pad));
+    }
+    // a linear layer with its bias fused, both weight layouts, rows in a stack
+    let ins = [rand_t(&[3, 37, 70], 99), rand_t(&[45, 70], 100), rand_t(&[45], 101)];
+    parity_tol("linear x W^T + b", &ins, 1e-3, |g, i| g.linear(i[0], i[1], Some(i[2]), true));
+    let ins = [rand_t(&[130, 33], 102), rand_t(&[33, 129], 103), rand_t(&[129], 104)];
+    parity_tol("linear x W + b", &ins, 1e-3, |g, i| g.linear(i[0], i[1], Some(i[2]), false));
     let p = rand_t(&[2, 3, 9, 7], 95);
     let ps = std::slice::from_ref(&p);
     for (kk, stride) in [(2, 2), (3, 2), (3, 1)] {
         parity(&format!("max_pool2d k{kk} s{stride}"), ps, |g, i| g.max_pool2d(i[0], kk, stride));
         parity(&format!("avg_pool2d k{kk} s{stride}"), ps, |g, i| g.avg_pool2d(i[0], kk, stride));
+    }
+}
+
+/// Causal attention from packed rows [N, T, 3C] built from the plain
+/// operations (what the CPU runs).
+fn attention_ref(g: &mut Graph, qkv: usize, heads: usize) -> Result<usize> {
+    let s = g.value(qkv)?.shape().to_vec();
+    let (n, t, c) = (s[0] as isize, s[1] as isize, (s[2] / 3) as isize);
+    let (h, d) = (heads as isize, c / heads as isize);
+    let r = g.reshape(qkv, &[n, t, 3, h, d])?;
+    let p = g.permute(r, &[2, 0, 3, 1, 4])?;
+    let mut parts = [0usize; 3];
+    for (i, part) in parts.iter_mut().enumerate() {
+        let one = g.select(p, 0, &[i])?;
+        *part = g.reshape(one, &[n, h, t, d])?;
+    }
+    let att = g.matmul_bt(parts[0], parts[1])?;
+    let att = g.scaled_causal_softmax(att, 1.0 / (d as f32).sqrt())?;
+    let y = g.matmul(att, parts[2])?;
+    let y = g.permute(y, &[0, 2, 1, 3])?;
+    g.reshape(y, &[n, t, c])
+}
+
+#[test]
+fn attention_in_place() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for (n, t, c, heads) in [(2, 5, 12, 3), (3, 37, 40, 2), (1, 70, 64, 4)] {
+        let ins = [rand_t(&[n, t, 3 * c], 120 + t as u64)];
+        parity_tol(&format!("attention n{n} t{t} c{c} h{heads}"), &ins, 1e-3, |g, i| match g.causal_attention(i[0], heads)? {
+            Some(y) => Ok(y),
+            None => attention_ref(g, i[0], heads),
+        });
     }
 }
 
@@ -352,6 +444,11 @@ fn norms_and_dropout() {
     let x = rand_t(&[4, 6, 10], 110);
     let ins = [x, positive(&[10], 111), rand_t(&[10], 112)];
     parity("layer_norm", &ins, |g, i| nn::layer_norm_forward(g, i[0], i[1], i[2], 1e-5));
+    // rows wider than a workgroup, and one value per row
+    let ins = [rand_t(&[5, 300], 113), positive(&[300], 114), rand_t(&[300], 115)];
+    parity("layer_norm wide", &ins, |g, i| nn::layer_norm_forward(g, i[0], i[1], i[2], 1e-5));
+    let ins = [rand_t(&[3, 1], 116), positive(&[1], 117), rand_t(&[1], 118)];
+    parity("layer_norm of one", &ins, |g, i| nn::layer_norm_forward(g, i[0], i[1], i[2], 1e-5));
 
     // the same seed gives the same mask on both sides
     for (shape, p) in [(&[7usize, 13][..], 0.3f32), (&[2, 3, 5, 5][..], 0.5), (&[1000][..], 0.1)] {

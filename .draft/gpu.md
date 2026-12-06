@@ -38,9 +38,29 @@ Device::Gpu)`, `Model::device(&g)`, `Optimizer::to(d)`, `gpu::memory_in_use()`,
 
 Elementwise ops with broadcasting, matrix products (batched, transposed),
 reductions, softmax / log-softmax / causal softmax, cross entropy, MSE, BCE,
-convolution (im2col / col2im), max and average pooling, embedding lookup and
-its gradient, dropout, permute, index-select, concat, every optimizer as one
-fused kernel, and gradient clipping. Layer norm and batch norm are built from
-those ops. Anything else runs on the CPU and its result goes back to the GPU.
+convolution, max and average pooling, embedding lookup and its gradient,
+dropout, permute, index-select, concat, every optimizer as one fused kernel,
+and gradient clipping. Layer norm is one kernel each way; batch norm is built
+from the ops above. Anything else runs on the CPU and its result goes back to
+the GPU.
 
-Benchmark: `cargo run --release -p qb-ml --features gpu --example gpu_bench`.
+Matrix products are register-blocked kernels generated per tile size
+(128x128, 64x64, 32x32), with transposed and strided operands, split-K for
+long sums, and the bias added in the same kernel. Convolutions read patches
+straight from the image (no patch matrix); the stride-1 input gradient is a
+convolution with the flipped weights. GPT attention reads its heads in place
+from the packed query/key/value rows, with scale, causal mask and softmax in
+one kernel.
+
+Benchmark: `cargo run --release -p qb-ml --features gpu --example gpu_bench`
+(`gpu_bench matmul` prints TFLOPS per shape; `QBNEX_ML_GPU_PROFILE=1` prints
+time per kernel). RTX 4050 Laptop, Vulkan, ms per training step:
+
+| model | before | now |
+|-------|-------:|----:|
+| mlp   |   2.46 | 1.13 |
+| cnn   |  42.34 | 6.48 |
+| gpt   |  74.31 | 28.7 |
+
+Square 1024 products went from 1.8 to about 4.0-5.0 TFLOPS, 2048 from 2.3 to
+about 4.8-5.9.

@@ -406,24 +406,8 @@ fn layer_forward(g: &mut Graph, l: &Layer, x: usize, training: bool) -> Result<u
     match *l {
         Layer::Recurrent(ref r) => rnn::forward(g, r, x, training),
         Layer::LastStep => rnn::last_step(g, x),
-        Layer::Linear { w, b } => {
-            let y = g.matmul_bt(x, w)?;
-            match b {
-                Some(b) => g.add(y, b),
-                None => Ok(y),
-            }
-        }
-        Layer::Conv2d { w, b, stride, pad } => {
-            let y = g.conv2d(x, w, stride, pad)?;
-            match b {
-                Some(b) => {
-                    let o = g.value(b)?.numel() as isize;
-                    let br = g.reshape(b, &[1, o, 1, 1])?;
-                    g.add(y, br)
-                }
-                None => Ok(y),
-            }
-        }
+        Layer::Linear { w, b } => g.linear(x, w, b, true),
+        Layer::Conv2d { w, b, stride, pad } => g.conv2d_bias(x, w, b, stride, pad),
         Layer::MaxPool2d { k, stride } => g.max_pool2d(x, k, stride),
         Layer::AvgPool2d { k, stride } => g.avg_pool2d(x, k, stride),
         Layer::GlobalAvgPool => {
@@ -500,20 +484,12 @@ fn dropout(g: &mut Graph, x: usize, p: f32, training: bool) -> Result<usize> {
 
 /// Normalizes the last axis, then scales and shifts it.
 pub fn layer_norm_forward(g: &mut Graph, x: usize, gamma: usize, beta: usize, eps: f32) -> Result<usize> {
-    let m = g.mean_axis(x, -1, true)?;
-    let v = g.var_axis(x, -1, true)?;
-    let d = g.sub(x, m)?;
-    let ve = g.unary(v, Unary::AddS(eps))?;
-    let inv = g.unary(ve, Unary::PowS(-0.5))?;
-    let xh = g.mul(d, inv)?;
-    let y = g.mul(xh, gamma)?;
-    g.add(y, beta)
+    g.layer_norm(x, gamma, beta, eps)
 }
 
 /// `x w + b` with `w` [in, out] (GPT-2's Conv1D).
 fn conv1d(g: &mut Graph, x: usize, w: usize, b: usize) -> Result<usize> {
-    let y = g.matmul(x, w)?;
-    g.add(y, b)
+    g.linear(x, w, Some(b), false)
 }
 
 /// Causal multi-head self-attention: [N, T, C] -> [N, T, C].
@@ -527,6 +503,13 @@ pub fn attention_forward(g: &mut Graph, a: &Attention, x: usize, training: bool)
     let d = c / h;
     let (n, t, h, d) = (n as isize, t as isize, h as isize, d as isize);
     let qkv = conv1d(g, x, a.qkv_w, a.qkv_b)?; // [N, T, 3C]
+    // without dropout on the weights, the GPU reads the heads in place
+    if (a.dropout <= 0.0 || !training)
+        && let Some(y) = g.causal_attention(qkv, h as usize)?
+    {
+        let y = conv1d(g, y, a.proj_w, a.proj_b)?;
+        return dropout(g, y, a.dropout, training);
+    }
     let r = g.reshape(qkv, &[n, t, 3, h, d])?;
     let p = g.permute(r, &[2, 0, 3, 1, 4])?; // [3, N, H, T, D]
     let mut qkv3 = [0usize; 3];
@@ -535,10 +518,8 @@ pub fn attention_forward(g: &mut Graph, a: &Attention, x: usize, training: bool)
         *part = g.reshape(one, &[n, h, t, d])?;
     }
     let [q, k, v] = qkv3;
-    let kt = g.transpose(k, -2, -1)?; // [N, H, D, T]
-    let att = g.matmul(q, kt)?; // [N, H, T, T]
-    let att = g.unary(att, Unary::MulS(1.0 / (d as f32).sqrt()))?;
-    let att = g.causal_softmax(att)?;
+    let att = g.matmul_bt(q, k)?; // [N, H, T, T]
+    let att = g.scaled_causal_softmax(att, 1.0 / (d as f32).sqrt())?;
     let att = dropout(g, att, a.dropout, training)?;
     let y = g.matmul(att, v)?; // [N, H, T, D]
     let y = g.permute(y, &[0, 2, 1, 3])?; // [N, T, H, D]

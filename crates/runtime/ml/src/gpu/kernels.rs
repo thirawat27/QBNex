@@ -95,13 +95,33 @@ pub fn reduce(x: &Buf, outer: usize, n: usize, inner: usize, op: u32, scale: f32
 /// Softmax along the middle axis of (rows / inner, n, inner); `mode` 0 softmax,
 /// 1 log softmax, 2 causal softmax over the last axis (`tq` queries, `tk` keys).
 pub fn softmax(x: &Buf, rows: usize, n: usize, inner: usize, mode: u32, tq: usize, tk: usize) -> Arc<Buf> {
+    if inner == 1 {
+        return softmax_scaled(x, rows, n, mode, tq, tk, 1.0);
+    }
     let o = alloc(rows * n);
     launch(&sh::SOFTMAX, &[w(rows), w(n), w(inner), mode, w(tq), w(tk)], &[x, &o], groups(rows));
     o
 }
 
+/// [`softmax`] of `x * scale` over rows of `n` contiguous values (a workgroup per row).
+pub fn softmax_scaled(x: &Buf, rows: usize, n: usize, mode: u32, tq: usize, tk: usize, scale: f32) -> Arc<Buf> {
+    let o = alloc(rows * n);
+    launch(&sh::SOFTMAX_ROWS, &[w(rows), w(n), mode, w(tq), w(tk), fb(scale)], &[x, &o], row_groups(rows));
+    o
+}
+
+/// The gradient of [`softmax_scaled`] (`mode` 0 or 2: softmax, 1: log softmax).
+pub fn softmax_scaled_bwd(g: &Buf, y: &Buf, rows: usize, n: usize, mode: u32, scale: f32) -> Arc<Buf> {
+    let o = alloc(rows * n);
+    launch(&sh::SOFTMAX_ROWS_BWD, &[w(rows), w(n), u32::from(mode == 1), fb(scale)], &[g, y, &o], row_groups(rows));
+    o
+}
+
 /// The input gradient of softmax (`mode` 0) or log softmax (1) from the output `y`.
 pub fn softmax_bwd(g: &Buf, y: &Buf, rows: usize, n: usize, inner: usize, mode: u32) -> Arc<Buf> {
+    if inner == 1 {
+        return softmax_scaled_bwd(g, y, rows, n, mode, 1.0);
+    }
     let o = alloc(rows * n);
     launch(&sh::SOFTMAX_BWD, &[w(rows), w(n), w(inner), mode], &[g, y, &o], groups(rows));
     o
@@ -111,15 +131,7 @@ pub fn softmax_bwd(g: &Buf, y: &Buf, rows: usize, n: usize, inner: usize, mode: 
 /// batch strides (0: the same matrix for every batch).
 #[allow(clippy::too_many_arguments)]
 pub fn matmul(a: &Buf, b: &Buf, batch: usize, m: usize, k: usize, n: usize, ta: bool, tb: bool, sa: usize, sb: usize) -> Arc<Buf> {
-    let c = alloc(batch * m * n);
-    let (gx, gy) = (n.div_ceil(64) as u32, m.div_ceil(64) as u32);
-    let mut z0 = 0;
-    while z0 < batch {
-        let z = (batch - z0).min(65535);
-        launch(&sh::MATMUL, &[w(m), w(k), w(n), u32::from(ta), u32::from(tb), w(sa), w(sb), w(z0)], &[a, b, &c], [gx, gy, z as u32]);
-        z0 += z;
-    }
-    c
+    super::gemm::matmul(a, b, batch, m, k, n, ta, tb, sa, sb)
 }
 
 /// Rows `idx` of the middle axis of (outer, n, inner).
@@ -153,6 +165,37 @@ pub fn concat(parts: &[(&Buf, usize)], outer: usize) -> Arc<Buf> {
         at += width;
     }
     o
+}
+
+pub use super::gemm::Conv;
+
+/// `A op(B) + bias` for `m` rows (a linear layer; `B` [n, k] when `tb`, else [k, n]).
+pub fn matmul_bias(a: &Buf, b: &Buf, bias: &Buf, m: usize, k: usize, n: usize, tb: bool) -> Arc<Buf> {
+    super::gemm::matmul_bias(a, b, bias, m, k, n, tb)
+}
+
+/// A convolution without the patch matrix: [N, O, OH, OW], plus `bias` [O].
+pub fn conv2d(x: &Buf, wt: &Buf, bias: Option<&Buf>, d: &Conv) -> Arc<Buf> {
+    super::gemm::conv(x, wt, bias, d)
+}
+
+/// The weight gradient of [`conv2d`].
+pub fn conv2d_wgrad(g: &Buf, x: &Buf, d: &Conv) -> Arc<Buf> {
+    super::gemm::conv_wgrad(g, x, d)
+}
+
+/// The input gradient of [`conv2d`] with stride 1 (and padding smaller than
+/// the kernel): the convolution of `g` with the flipped, transposed weights.
+/// `None` for other convolutions.
+pub fn conv2d_dgrad(g: &Buf, wt: &Buf, d: &Conv) -> Option<Arc<Buf>> {
+    if d.stride != 1 || d.pad_h >= d.kh || d.pad_w >= d.kw {
+        return None;
+    }
+    let count = d.o * d.c * d.kh * d.kw;
+    let flipped = alloc(count);
+    launch(&sh::CONV_FLIP, &[w(count), w(d.o), w(d.c), w(d.kh * d.kw)], &[wt, &flipped], groups(count));
+    let t = Conv { n: d.n, c: d.o, h: d.oh, w: d.ow, o: d.c, kh: d.kh, kw: d.kw, stride: 1, pad_h: d.kh - 1 - d.pad_h, pad_w: d.kw - 1 - d.pad_w, oh: d.h, ow: d.w };
+    Some(super::gemm::conv(g, &flipped, None, &t))
 }
 
 /// (n, c, h, w, kh, kw, stride, pad, oh, ow) of a convolution.
@@ -274,4 +317,26 @@ pub fn rmsprop(wt: &Buf, g: &Buf, v: &Buf, n: usize, lr: f32, wd: f32, alpha: f3
     let (wo, vo) = (alloc(n), alloc(n));
     launch(&sh::RMSPROP, &[w(n), fb(lr), fb(wd), fb(alpha), fb(eps)], &[wt, g, v, &wo, &vo], groups(n));
     (wo, vo)
+}
+
+fn row_groups(rows: usize) -> [u32; 3] {
+    [rows.clamp(1, 65535) as u32, 1, 1]
+}
+
+/// Layer norm of `rows` rows of `d` values: the output and per row (mean, 1 / std).
+pub fn layer_norm(x: &Buf, gamma: &Buf, beta: &Buf, rows: usize, d: usize, eps: f32) -> (Arc<Buf>, Arc<Buf>) {
+    let y = alloc(rows * d);
+    let stats = alloc(rows * 2);
+    launch(&sh::LN_FWD, &[w(rows), w(d), fb(eps)], &[x, gamma, beta, &y, &stats], row_groups(rows));
+    (y, stats)
+}
+
+/// Layer norm's gradients: the input's, the scale's and the shift's.
+pub fn layer_norm_bwd(g: &Buf, x: &Buf, gamma: &Buf, stats: &Buf, rows: usize, d: usize) -> (Arc<Buf>, Arc<Buf>, Arc<Buf>) {
+    let dx = alloc(rows * d);
+    let gx = alloc(rows * d);
+    launch(&sh::LN_BWD, &[w(rows), w(d)], &[g, x, gamma, stats, &dx, &gx], row_groups(rows));
+    let dgamma = reduce(&gx, 1, rows, d, SUM, 1.0);
+    let dbeta = reduce(g, 1, rows, d, SUM, 1.0);
+    (dx, dgamma, dbeta)
 }

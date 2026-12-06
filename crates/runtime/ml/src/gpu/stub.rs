@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub struct Kernel {
     pub name: &'static str,
     pub src: &'static str,
+    pub trusted: bool,
 }
 
 /// A GPU buffer; this build has none.
@@ -47,6 +48,10 @@ pub fn memory_cached() -> u64 {
 pub fn empty_cache() {}
 
 pub fn synchronize() {}
+
+pub fn profile_take() -> Vec<(&'static str, u64, f64)> {
+    Vec::new()
+}
 
 pub fn alloc(_len: usize) -> Arc<Buf> {
     unreachable!("qb-ml was built without the gpu feature")

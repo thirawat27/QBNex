@@ -50,26 +50,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
 }
 ";
 
-macro_rules! kernel {
-    ($id:ident, $name:literal, $src:expr) => {
-        pub static $id: Kernel = Kernel { name: $name, src: $src };
-    };
-}
 
 macro_rules! grid_kernel {
     ($id:ident, $name:literal, $src:literal) => {
-        pub static $id: Kernel = Kernel { name: $name, src: const_format_concat!($src, GRID) };
+        pub static $id: Kernel = Kernel { name: $name, src: const_format_concat!($src, GRID), trusted: false };
     };
 }
 
-/// `concat!` only takes literals; this joins a literal and [`GRID`] at compile time.
+/// `concat!` only takes literals; this joins a literal and a `&str` constant at compile time.
 macro_rules! const_format_concat {
-    ($a:literal, GRID) => {{
+    ($a:literal, $b:ident) => {{
         const A: &str = $a;
-        const LEN: usize = A.len() + GRID.len();
+        const LEN: usize = A.len() + $b.len();
         const BYTES: [u8; LEN] = {
             let mut out = [0u8; LEN];
-            let (a, b) = (A.as_bytes(), GRID.as_bytes());
+            let (a, b) = (A.as_bytes(), $b.as_bytes());
             let mut i = 0;
             while i < a.len() {
                 out[i] = a[i];
@@ -138,7 +133,8 @@ fn d(op: u32, v: f32, w: f32, a: f32, b: f32) -> f32 {
         case 4u: { return select(select(0.0, -1.0, v < 0.0), 1.0, v > 0.0); }
         case 5u: { return 1.0 - w * w; }
         case 6u: { return w * (1.0 - w); }
-        case 7u: { return select(0.0, 1.0, v > 0.0); }
+        // from the output: ReLU's gradient reads only y
+        case 7u: { return select(0.0, 1.0, w > 0.0); }
         case 8u: { return select(a, 1.0, v > 0.0); }
         case 9u: { return select(w + a, 1.0, v > 0.0); }
         case 10u: {
@@ -156,7 +152,15 @@ fn d(op: u32, v: f32, w: f32, a: f32, b: f32) -> f32 {
         default: { return 1.0; }
     }
 }
-fn body(i: u32) { o[i] = g[i] * d(pu(1u), x[i], y[i], pf(2u), pf(3u)); }
+fn body(i: u32) {
+    // each input is read only when the derivative uses it
+    let op = pu(1u);
+    var v = 0.0;
+    var w = 0.0;
+    if (op == 2u || op == 4u || (op >= 8u && op <= 14u) || op == 17u || op == 18u) { v = x[i]; }
+    if (op == 1u || op == 3u || op == 5u || op == 6u || op == 7u || op == 9u) { w = y[i]; }
+    o[i] = g[i] * d(op, v, w, pf(2u), pf(3u));
+}
 ");
 
 // params: n, op, mode, rank, s, shape[6] @5, a strides[6] @11, b strides[6] @17
@@ -423,6 +427,19 @@ fn body(e: u32) {
 }
 ");
 
+// params: count, O, C, kh*kw; out[ci, o, t] = w[o, ci, kh*kw - 1 - t] (the
+// weights of the transposed convolution that gives the input gradient)
+grid_kernel!(CONV_FLIP, "conv_flip", r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read_write> o: array<f32>;
+fn body(e: u32) {
+    let oc = pu(1u); let c = pu(2u); let kk = pu(3u);
+    let t = e % kk;
+    let r = e / kk;
+    o[e] = x[((r % oc) * c + r / oc) * kk + (kk - 1u - t)];
+}
+");
+
 // params: count, H, W, k, stride, OH, OW
 grid_kernel!(MAXPOOL, "maxpool", r"
 @group(0) @binding(1) var<storage, read> x: array<f32>;
@@ -630,88 +647,176 @@ fn body(i: u32) {
 }
 ");
 
-// params: M, K, N, transpose A, transpose B, A batch stride, B batch stride, first batch.
-// C[z] = op(A[z]) op(B[z]): 64x64 tiles per workgroup, 4x4 values per thread
-// (rows and columns 16 apart, so neighbouring threads touch neighbouring words).
-kernel!(MATMUL, "matmul", r"
-@group(0) @binding(1) var<storage, read> a: array<f32>;
-@group(0) @binding(2) var<storage, read> b: array<f32>;
-@group(0) @binding(3) var<storage, read_write> c: array<f32>;
-var<workgroup> tile_a: array<f32, 1024>;
-var<workgroup> tile_b: array<f32, 1024>;
-fn store(base: u32, row: u32, col0: u32, v: vec4<f32>) {
-    let m = pu(0u);
-    let n = pu(2u);
-    if (row >= m) { return; }
-    let p = base + row * n;
-    if (col0 < n) { c[p + col0] = v.x; }
-    if (col0 + 16u < n) { c[p + col0 + 16u] = v.y; }
-    if (col0 + 32u < n) { c[p + col0 + 32u] = v.z; }
-    if (col0 + 48u < n) { c[p + col0 + 48u] = v.w; }
-}
-@compute @workgroup_size(16, 16, 1)
-fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
-    let m = pu(0u);
-    let k = pu(1u);
-    let n = pu(2u);
-    let ta = pu(3u);
-    let tb = pu(4u);
-    let z = pu(7u) + wg.z;
-    let aoff = z * pu(5u);
-    let boff = z * pu(6u);
-    let row0 = wg.y * 64u;
-    let col0 = wg.x * 64u;
-    let tid = lid.y * 16u + lid.x;
-    var acc0 = vec4<f32>(0.0);
-    var acc1 = vec4<f32>(0.0);
-    var acc2 = vec4<f32>(0.0);
-    var acc3 = vec4<f32>(0.0);
-    let tiles = (k + 15u) / 16u;
-    for (var t = 0u; t < tiles; t++) {
-        let k0 = t * 16u;
-        for (var q = 0u; q < 4u; q++) {
-            let i = tid + q * 256u;
-            // consecutive threads read consecutive addresses whichever way A and B are stored
-            var ar = i / 16u;
-            var ak = i % 16u;
-            if (ta == 1u) { ar = i % 64u; ak = i / 64u; }
-            let gr = row0 + ar;
-            let gk = k0 + ak;
-            var av = 0.0;
-            if (gr < m && gk < k) {
-                if (ta == 1u) { av = a[aoff + gk * m + gr]; } else { av = a[aoff + gr * k + gk]; }
-            }
-            tile_a[ak * 64u + ar] = av;
-            var bk = i / 64u;
-            var bc = i % 64u;
-            if (tb == 1u) { bk = i % 16u; bc = i / 16u; }
-            let hk = k0 + bk;
-            let hc = col0 + bc;
-            var bv = 0.0;
-            if (hk < k && hc < n) {
-                if (tb == 1u) { bv = b[boff + hc * k + hk]; } else { bv = b[boff + hk * n + hc]; }
-            }
-            tile_b[bk * 64u + bc] = bv;
-        }
-        workgroupBarrier();
-        for (var kk = 0u; kk < 16u; kk++) {
-            let pa = kk * 64u + lid.y;
-            let pb = kk * 64u + lid.x;
-            let x = vec4<f32>(tile_a[pa], tile_a[pa + 16u], tile_a[pa + 32u], tile_a[pa + 48u]);
-            let y = vec4<f32>(tile_b[pb], tile_b[pb + 16u], tile_b[pb + 32u], tile_b[pb + 48u]);
-            acc0 = acc0 + x.x * y;
-            acc1 = acc1 + x.y * y;
-            acc2 = acc2 + x.z * y;
-            acc3 = acc3 + x.w * y;
-        }
+//
+
+// Row statistics with one workgroup of 64 threads per row (rows loop with
+// the grid): a tree sum in workgroup memory, the same tree in every kernel.
+const ROW_SUM: &str = r"
+var<workgroup> red: array<vec2<f32>, 64>;
+fn row_sum(v: vec2<f32>, lid: u32) -> vec2<f32> {
+    red[lid] = v;
+    workgroupBarrier();
+    for (var s = 32u; s > 0u; s >>= 1u) {
+        if (lid < s) { red[lid] += red[lid + s]; }
         workgroupBarrier();
     }
-    let base = z * m * n;
-    let r = row0 + lid.y;
-    let cc = col0 + lid.x;
-    store(base, r, cc, acc0);
-    store(base, r + 16u, cc, acc1);
-    store(base, r + 32u, cc, acc2);
-    store(base, r + 48u, cc, acc3);
+    let r = red[0];
+    workgroupBarrier();
+    return r;
 }
-");
+fn row_max(v: f32, lid: u32) -> f32 {
+    red[lid] = vec2<f32>(v, 0.0);
+    workgroupBarrier();
+    for (var s = 32u; s > 0u; s >>= 1u) {
+        if (lid < s) { red[lid].x = max(red[lid].x, red[lid + s].x); }
+        workgroupBarrier();
+    }
+    let r = red[0].x;
+    workgroupBarrier();
+    return r;
+}
+";
+
+/// Softmax of rows of `n` contiguous values of `x * scale`, a workgroup per
+/// row. params: rows, n, mode, tq, tk, scale; mode 0 softmax, 1 log softmax,
+/// 2 causal softmax (row r sees r % tq + tk - tq + 1 values, the rest are 0)
+pub static SOFTMAX_ROWS: Kernel = Kernel {
+    name: "softmax_rows",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read_write> o: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let rows = pu(0u);
+    let n = pu(1u);
+    let mode = pu(2u);
+    let sc = pf(5u);
+    for (var r = wg.x; r < rows; r += nw.x) {
+        let base = r * n;
+        var seen = n;
+        if (mode == 2u) {
+            let tq = pu(3u);
+            seen = min(n, r % tq + (pu(4u) - tq) + 1u);
+        }
+        var m = -inf();
+        for (var i = lid; i < seen; i += 64u) { m = max(m, x[base + i] * sc); }
+        m = row_max(m, lid);
+        var s = 0.0;
+        for (var i = lid; i < seen; i += 64u) { s += exp(x[base + i] * sc - m); }
+        s = row_sum(vec2<f32>(s, 0.0), lid).x;
+        if (mode == 1u) {
+            let l = m + log(s);
+            for (var i = lid; i < n; i += 64u) { o[base + i] = x[base + i] * sc - l; }
+        } else {
+            let inv = 1.0 / s;
+            for (var i = lid; i < n; i += 64u) {
+                var v = 0.0;
+                if (i < seen) { v = exp(x[base + i] * sc - m) * inv; }
+                o[base + i] = v;
+            }
+        }
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
+
+/// The input gradient of [`SOFTMAX_ROWS`] from its output `y`. params: rows,
+/// n, mode, scale; mode 0: scale y (g - sum g y), 1: scale (g - exp(y) sum g)
+pub static SOFTMAX_ROWS_BWD: Kernel = Kernel {
+    name: "softmax_rows_bwd",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> g: array<f32>;
+@group(0) @binding(2) var<storage, read> y: array<f32>;
+@group(0) @binding(3) var<storage, read_write> o: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let rows = pu(0u);
+    let n = pu(1u);
+    let logm = pu(2u) == 1u;
+    let sc = pf(3u);
+    for (var r = wg.x; r < rows; r += nw.x) {
+        let base = r * n;
+        var s = 0.0;
+        for (var i = lid; i < n; i += 64u) {
+            if (logm) { s += g[base + i]; } else { s += g[base + i] * y[base + i]; }
+        }
+        s = row_sum(vec2<f32>(s, 0.0), lid).x;
+        for (var i = lid; i < n; i += 64u) {
+            let p = base + i;
+            if (logm) { o[p] = sc * (g[p] - exp(y[p]) * s); } else { o[p] = sc * (y[p] * (g[p] - s)); }
+        }
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
+
+/// Layer norm over the last axis. params: rows, D, eps; per row the output
+/// and (mean, 1 / sqrt(var + eps)).
+pub static LN_FWD: Kernel = Kernel {
+    name: "ln_fwd",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> gm: array<f32>;
+@group(0) @binding(3) var<storage, read> bt: array<f32>;
+@group(0) @binding(4) var<storage, read_write> y: array<f32>;
+@group(0) @binding(5) var<storage, read_write> stats: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let rows = pu(0u);
+    let d = pu(1u);
+    let inv_d = 1.0 / f32(d);
+    for (var r = wg.x; r < rows; r += nw.x) {
+        let base = r * d;
+        var s = 0.0;
+        for (var i = lid; i < d; i += 64u) { s += x[base + i]; }
+        let mean = row_sum(vec2<f32>(s, 0.0), lid).x * inv_d;
+        var q = 0.0;
+        for (var i = lid; i < d; i += 64u) { let t = x[base + i] - mean; q += t * t; }
+        let rs = 1.0 / sqrt(row_sum(vec2<f32>(q, 0.0), lid).x * inv_d + pf(2u));
+        for (var i = lid; i < d; i += 64u) { y[base + i] = (x[base + i] - mean) * rs * gm[i] + bt[i]; }
+        if (lid == 0u) { stats[2u * r] = mean; stats[2u * r + 1u] = rs; }
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
+
+/// The input gradient of layer norm, and `g * xhat` (summed over rows later
+/// for the scale's gradient). params: rows, D
+pub static LN_BWD: Kernel = Kernel {
+    name: "ln_bwd",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> g: array<f32>;
+@group(0) @binding(2) var<storage, read> x: array<f32>;
+@group(0) @binding(3) var<storage, read> gm: array<f32>;
+@group(0) @binding(4) var<storage, read> stats: array<f32>;
+@group(0) @binding(5) var<storage, read_write> dx: array<f32>;
+@group(0) @binding(6) var<storage, read_write> gx: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let rows = pu(0u);
+    let d = pu(1u);
+    let inv_d = 1.0 / f32(d);
+    for (var r = wg.x; r < rows; r += nw.x) {
+        let base = r * d;
+        let mean = stats[2u * r];
+        let rs = stats[2u * r + 1u];
+        var acc = vec2<f32>(0.0);
+        for (var i = lid; i < d; i += 64u) {
+            let gg = g[base + i] * gm[i];
+            acc += vec2<f32>(gg, gg * (x[base + i] - mean) * rs);
+        }
+        let s = row_sum(acc, lid) * inv_d;
+        for (var i = lid; i < d; i += 64u) {
+            let xh = (x[base + i] - mean) * rs;
+            let gv = g[base + i];
+            dx[base + i] = rs * (gv * gm[i] - s.x - xh * s.y);
+            gx[base + i] = gv * xh;
+        }
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
