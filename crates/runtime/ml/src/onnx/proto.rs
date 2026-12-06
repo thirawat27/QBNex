@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use super::{Attr, Dim, Kind, Node, Port, Value};
+use std::sync::Arc;
+
+use super::{Attr, Dim, Graph, Kind, Node, Port, Value};
 use crate::io::f16_to_f32;
 use crate::tensor::{Tensor, fmt_shape};
 use crate::{MlError, Result, bail};
@@ -217,7 +219,7 @@ fn graph(buf: &[u8], dir: &Path) -> Result<GraphParts> {
 
 fn node(buf: &[u8], dir: &Path) -> Result<Node> {
     let mut r = Reader::new(buf);
-    let mut n = Node { op: String::new(), domain: String::new(), name: String::new(), inputs: Vec::new(), outputs: Vec::new(), attrs: HashMap::new() };
+    let mut n = Node { op: String::new(), domain: String::new(), name: String::new(), inputs: Vec::new(), outputs: Vec::new(), attrs: HashMap::new(), implicit: Vec::new() };
     while let Some((num, w)) = r.field()? {
         match num {
             1 => n.inputs.push(string(w)),
@@ -241,7 +243,8 @@ fn attribute(buf: &[u8], dir: &Path) -> Result<(String, Attr)> {
     let mut kind = 0i64;
     let (mut f, mut i, mut s, mut t) = (None, None, None, None);
     let (mut floats, mut ints, mut strings) = (Vec::new(), Vec::new(), false);
-    let mut graph = false;
+    let mut graph: Option<&[u8]> = None;
+    let mut graphs = false;
     while let Some((num, w)) = r.field()? {
         match num {
             1 => name = string(w),
@@ -250,7 +253,8 @@ fn attribute(buf: &[u8], dir: &Path) -> Result<(String, Attr)> {
             3 => i = Some(int(w)),
             4 => s = Some(string(w)),
             5 => t = Some(tensor(bytes(w), dir)?.1),
-            6 | 11 => graph = true,
+            6 => graph = Some(bytes(w)),
+            11 => graphs = true,
             7 => push_f32s(w, &mut floats),
             8 => push_ints(w, &mut ints)?,
             9 => strings = true,
@@ -264,11 +268,13 @@ fn attribute(buf: &[u8], dir: &Path) -> Result<(String, Attr)> {
         2 => Attr::Int(i.unwrap_or(0)),
         3 => Attr::Str(s.unwrap_or_default()),
         4 => Attr::Tensor(t.ok_or_else(|| MlError(format!("attribute {name} has no tensor")))?),
-        5 | 10 => Attr::Graph,
+        5 => Attr::Graph(Arc::new(subgraph(graph, &name, dir)?)),
+        10 => Attr::Other,
         6 => Attr::Floats(floats),
         7 => Attr::Ints(ints),
         8 => Attr::Other,
-        _ if graph => Attr::Graph,
+        _ if graph.is_some() => Attr::Graph(Arc::new(subgraph(graph, &name, dir)?)),
+        _ if graphs => Attr::Other,
         _ => {
             if let Some(t) = t {
                 Attr::Tensor(t)
@@ -288,6 +294,11 @@ fn attribute(buf: &[u8], dir: &Path) -> Result<(String, Attr)> {
         }
     };
     Ok((name, a))
+}
+
+fn subgraph(buf: Option<&[u8]>, name: &str, dir: &Path) -> Result<Graph> {
+    let Some(b) = buf else { bail!("attribute {name} has no graph") };
+    Graph::build(graph(b, dir)?, true)
 }
 
 fn port(buf: &[u8]) -> Result<Port> {
@@ -535,5 +546,5 @@ pub(crate) fn tensor(buf: &[u8], dir: &Path) -> Result<(String, Value)> {
     if data.len() != count {
         bail!("weight {name} {} needs {count} values, the file has {}", fmt_shape(&shape), data.len());
     }
-    Ok((name, Value { t: Tensor::new(&shape, data)?, kind }))
+    Ok((name, Value { t: Tensor::new(&shape, data)?, kind, elem: ty }))
 }

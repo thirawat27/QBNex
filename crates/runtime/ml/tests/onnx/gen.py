@@ -318,7 +318,7 @@ def f_packed_floats(field, vals):
     return f_bytes(field, struct.pack("<%df" % len(vals), *vals))
 
 
-FLOAT, UINT8, INT8, INT32, INT64, BOOL, FLOAT16, DOUBLE, BFLOAT16 = 1, 2, 3, 6, 7, 9, 10, 11, 16
+FLOAT, UINT8, INT8, UINT16, INT16, INT32, INT64, BOOL, FLOAT16, DOUBLE, BFLOAT16 = 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 16
 
 
 def tensor(name, arr, dtype=FLOAT, how="raw", unpacked_dims=False, ext=None):
@@ -338,8 +338,8 @@ def tensor(name, arr, dtype=FLOAT, how="raw", unpacked_dims=False, ext=None):
         field = f_bytes(10, raw)
     elif dtype == INT64:
         raw, field = flat.astype("<i8").tobytes(), f_packed_ints(7, flat.astype(np.int64).tolist())
-    elif dtype in (INT32, INT8, UINT8, BOOL):
-        np_t = {INT32: "<i4", INT8: "i1", UINT8: "u1", BOOL: "?"}[dtype]
+    elif dtype in (INT32, INT16, UINT16, INT8, UINT8, BOOL):
+        np_t = {INT32: "<i4", INT16: "<i2", UINT16: "<u2", INT8: "i1", UINT8: "u1", BOOL: "?"}[dtype]
         raw, field = flat.astype(np_t).tobytes(), f_packed_ints(5, flat.astype(np.int64).tolist())
     else:
         raw, field = flat.astype("<f4").tobytes(), f_packed_floats(4, flat.astype(np.float32).tolist())
@@ -357,8 +357,14 @@ def tensor(name, arr, dtype=FLOAT, how="raw", unpacked_dims=False, ext=None):
     return b
 
 
+class Graph(bytes):
+    """An encoded GraphProto, for the subgraph attributes of If, Loop and Scan."""
+
+
 def attr(name, v):
     b = f_bytes(1, name)
+    if isinstance(v, Graph):
+        return b + f_int(20, 5) + f_bytes(6, v)
     if isinstance(v, float):
         return b + f_int(20, 1) + f_float(2, v)
     if isinstance(v, bool) or isinstance(v, int):
@@ -374,10 +380,12 @@ def attr(name, v):
     raise TypeError(v)
 
 
-def node(op, inputs, outputs, **attrs):
+def node(op, inputs, outputs, _domain=None, **attrs):
     b = b"".join(f_bytes(1, i) for i in inputs) + b"".join(f_bytes(2, o) for o in outputs)
     b += f_bytes(3, outputs[0] + "_node") + f_bytes(4, op)
     b += b"".join(f_bytes(5, attr(k, v)) for k, v in attrs.items())
+    if _domain:
+        b += f_bytes(7, _domain)
     return b
 
 
@@ -391,18 +399,25 @@ def value_info(name, elem, dims):
     return f_bytes(1, name) + f_bytes(2, f_bytes(1, tt))
 
 
-def model_bytes(nodes, inits, inputs, outputs, opset):
-    g = b"".join(f_bytes(1, n) for n in nodes) + f_bytes(2, "handmade")
+def graph_bytes(nodes, inits, inputs, outputs, name="handmade"):
+    g = b"".join(f_bytes(1, n) for n in nodes) + f_bytes(2, name)
     g += b"".join(f_bytes(5, t) for t in inits)
     g += b"".join(f_bytes(11, i) for i in inputs) + b"".join(f_bytes(12, o) for o in outputs)
-    m = f_int(1, 9) + f_bytes(2, "qb-ml gen.py") + f_bytes(3, "1") + f_bytes(7, g)
+    return Graph(g)
+
+
+def model_bytes(nodes, inits, inputs, outputs, opset, domains=()):
+    g = graph_bytes(nodes, inits, inputs, outputs)
+    m = f_int(1, 10 if opset >= 21 else 9) + f_bytes(2, "qb-ml gen.py") + f_bytes(3, "1") + f_bytes(7, g)
     m += f_bytes(8, f_bytes(1, "") + f_int(2, opset))
+    for d, v in domains:
+        m += f_bytes(8, f_bytes(1, d) + f_int(2, v))
     return m
 
 
-def save_handmade(name, nodes, inits, inputs, outputs, opset, feeds):
+def save_handmade(name, nodes, inits, inputs, outputs, opset, feeds, domains=()):
     with open(os.path.join(HERE, name + ".onnx"), "wb") as f:
-        f.write(model_bytes(nodes, inits, inputs, outputs, opset))
+        f.write(model_bytes(nodes, inits, inputs, outputs, opset, domains))
     reference(name, feeds)
 
 
@@ -549,18 +564,546 @@ def handmade():
     save_handmade("handmade", list(reversed(nodes)), inits, inputs, outputs, 20, {"x": x, "v": v})
 
 
+# --------------------------------------------------------------------- 3-D windows, control flow, quantization, more operators
+
+
+class Outs:
+    """Collects the names (and element types) of a handmade model's outputs."""
+
+    def __init__(self):
+        self.items = []
+
+    def __call__(self, name, elem=FLOAT):
+        self.items.append((name, elem))
+        return name
+
+    def infos(self):
+        return [value_info(n, e, None) for n, e in self.items]
+
+
+def f32(a):
+    return np.asarray(a, dtype=np.float32)
+
+
+def spatial3d():
+    rng = np.random.default_rng(11)
+    x = rng.standard_normal((1, 4, 5, 6, 7)).astype(np.float32)
+    out = Outs()
+    inits = [
+        tensor("w1", rng.standard_normal((6, 4, 3, 3, 3)).astype(np.float32) * 0.2),
+        tensor("b1", rng.standard_normal((6,)).astype(np.float32)),
+        tensor("w2", rng.standard_normal((6, 2, 2, 2, 3)).astype(np.float32) * 0.3),
+        tensor("tw1", rng.standard_normal((4, 3, 2, 3, 2)).astype(np.float32) * 0.3),
+        tensor("tb1", rng.standard_normal((3,)).astype(np.float32)),
+        tensor("tw2", rng.standard_normal((4, 2, 3, 2, 2)).astype(np.float32) * 0.3),
+    ]
+    nodes = [
+        node("Conv", ["x", "w1", "b1"], [out("conv_pad")], pads=[1, 0, 1, 1, 2, 0], strides=[1, 2, 2]),
+        node("Conv", ["x", "w2"], [out("conv_group")], group=2, dilations=[2, 1, 1], pads=[1, 0, 1, 1, 0, 2], strides=[2, 1, 2]),
+        node("Conv", ["x", "w2"], [out("conv_same")], group=2, auto_pad="SAME_UPPER", strides=[2, 1, 2]),
+        node("ConvTranspose", ["x", "tw1", "tb1"], [out("convt")], strides=[2, 1, 2], pads=[0, 1, 0, 1, 0, 0], output_padding=[1, 0, 1]),
+        node("ConvTranspose", ["x", "tw2"], [out("convt_group")], group=2, strides=[2, 2, 1], dilations=[1, 2, 1], output_shape=[10, 12, 8]),
+        node("MaxPool", ["x"], [out("maxpool"), out("maxpool_idx", INT64)], kernel_shape=[2, 3, 2], strides=[2, 2, 2], pads=[1, 0, 1, 0, 1, 1], dilations=[1, 1, 2]),
+        node("MaxPool", ["x"], [out("maxpool_ceil")], kernel_shape=[2, 2, 2], strides=[2, 2, 2], ceil_mode=1),
+        node("AveragePool", ["x"], [out("avg_incl")], kernel_shape=[3, 3, 3], strides=[2, 2, 2], pads=[1, 1, 1, 1, 1, 1], count_include_pad=1),
+        node("AveragePool", ["x"], [out("avg_ceil")], kernel_shape=[2, 3, 3], strides=[2, 2, 2], ceil_mode=1),
+        node("AveragePool", ["x"], [out("avg_same")], kernel_shape=[3, 2, 3], auto_pad="SAME_UPPER"),
+        node("GlobalAveragePool", ["x"], [out("gavg")]),
+        node("GlobalMaxPool", ["x"], [out("gmax")]),
+    ]
+    save_handmade("spatial3d", nodes, inits, [value_info("x", FLOAT, [1, 4, 5, 6, 7])], out.infos(), 19, {"x": x})
+
+
+def control():
+    """If, Loop and Scan, with subgraphs that read values of the graphs around them."""
+    rng = np.random.default_rng(5)
+    x = rng.standard_normal((3, 4)).astype(np.float32)
+    out = Outs()
+    vi = value_info
+    inits = [
+        tensor("W", rng.standard_normal((4, 4)).astype(np.float32) * 0.5),
+        tensor("bias", rng.standard_normal((4,)).astype(np.float32)),
+        tensor("k5", f32(5.0)),
+        tensor("one", f32(1.0)),
+        tensor("half", f32(0.5)),
+        tensor("two", f32(2.0)),
+        tensor("zero_s", f32(0.0)),
+        tensor("zero4", np.zeros(4, dtype=np.float32)),
+        tensor("t", np.array(True), BOOL),
+        tensor("axes1", np.array([1]), INT64),
+    ]
+    nodes = []
+    # If on an input flag: the then branch reads x and an outer weight, the else branch has its own weight
+    then1 = graph_bytes([node("Add", ["x", "bias"], ["t_out"])], [], [], [vi("t_out", FLOAT, None)], "then1")
+    else1 = graph_bytes([node("Mul", ["x", "c2"], ["e_out"])], [tensor("c2", f32(2.0))], [], [vi("e_out", FLOAT, None)], "else1")
+    nodes.append(node("If", ["flag"], [out("if_flag")], then_branch=then1, else_branch=else1))
+    # If on a condition computed from the data
+    nodes.append(node("ReduceSum", ["x"], ["xsum"], keepdims=0))
+    nodes.append(node("Greater", ["xsum", "zero_s"], ["xpos"]))
+    then2 = graph_bytes([node("Relu", ["x"], ["r_out"])], [], [], [vi("r_out", FLOAT, None)], "then2")
+    else2 = graph_bytes([node("Neg", ["x"], ["n_out"])], [], [], [vi("n_out", FLOAT, None)], "else2")
+    nodes.append(node("If", ["xpos"], [out("if_data")], then_branch=then2, else_branch=else2))
+    # Loop with a trip count and a condition, a loop-carried value and a scan output
+    body = graph_bytes(
+        [
+            node("MatMul", ["h_in", "W"], ["mm"]),
+            node("Cast", ["i"], ["fi"], to=FLOAT),
+            node("Add", ["mm", "fi"], ["a"]),
+            node("Tanh", ["a"], ["h_out"]),
+            node("ReduceSum", ["h_out"], ["s"], keepdims=0),
+            node("Less", ["s", "k5"], ["c_out"]),
+            node("ReduceSum", ["h_out", "axes1"], ["row"], keepdims=0),
+        ],
+        [],
+        [vi("i", INT64, []), vi("c_in", BOOL, []), vi("h_in", FLOAT, [3, 4])],
+        [vi("c_out", BOOL, []), vi("h_out", FLOAT, [3, 4]), vi("row", FLOAT, [3])],
+        "body1",
+    )
+    nodes.append(node("Loop", ["n", "t", "x"], [out("loop_h"), out("loop_rows")], body=body))
+    # Loop on a condition alone (no trip count)
+    body2 = graph_bytes(
+        [node("Add", ["c_in2", "one"], ["c_out2"]), node("Less", ["c_out2", "k5"], ["go"])],
+        [],
+        [vi("i2", INT64, []), vi("cond2", BOOL, []), vi("c_in2", FLOAT, [])],
+        [vi("go", BOOL, []), vi("c_out2", FLOAT, [])],
+        "body2",
+    )
+    nodes.append(node("Loop", ["", "t", "zero_s"], [out("loop_while")], body=body2))
+    # Loop on a trip count alone, whose body holds an If that reads the body's input and a top-level weight
+    inner_then = graph_bytes([node("Sub", ["h3", "bias"], ["it"])], [], [], [vi("it", FLOAT, None)], "inner_then")
+    inner_else = graph_bytes([node("Add", ["h3", "bias"], ["ie"])], [], [], [vi("ie", FLOAT, None)], "inner_else")
+    body3 = graph_bytes(
+        [
+            node("ReduceSum", ["h3"], ["s3"], keepdims=0),
+            node("Greater", ["s3", "zero_s"], ["p3"]),
+            node("If", ["p3"], ["ib"], then_branch=inner_then, else_branch=inner_else),
+            node("Mul", ["ib", "half"], ["h3_out"]),
+            node("Identity", ["cond3"], ["cond3_out"]),
+        ],
+        [],
+        [vi("i3", INT64, []), vi("cond3", BOOL, []), vi("h3", FLOAT, [3, 4])],
+        [vi("cond3_out", BOOL, []), vi("h3_out", FLOAT, [3, 4])],
+        "body3",
+    )
+    nodes.append(node("Loop", ["n", "", "x"], [out("loop_nested")], body=body3))
+    # Scan: one input forward along axis 0, one backward along axis 1; outputs stacked on other axes
+    nodes.append(node("Transpose", ["x"], ["xt"]))
+    sbody = graph_bytes(
+        [node("Add", ["s_in", "row_in"], ["s1"]), node("Add", ["s1", "col_in"], ["s_out"]), node("Mul", ["s_out", "two"], ["y"]), node("Neg", ["row_in"], ["z"])],
+        [],
+        [vi("s_in", FLOAT, [4]), vi("row_in", FLOAT, [4]), vi("col_in", FLOAT, [4])],
+        [vi("s_out", FLOAT, [4]), vi("y", FLOAT, [4]), vi("z", FLOAT, [4])],
+        "scan_body",
+    )
+    nodes.append(
+        node(
+            "Scan",
+            ["zero4", "x", "xt"],
+            [out("scan_s"), out("scan_y"), out("scan_z")],
+            body=sbody,
+            num_scan_inputs=2,
+            scan_input_axes=[0, 1],
+            scan_input_directions=[0, 1],
+            scan_output_axes=[1, 0],
+            scan_output_directions=[1, 0],
+        )
+    )
+    inputs = [vi("x", FLOAT, [3, 4]), vi("n", INT64, []), vi("flag", BOOL, [])]
+    feeds = {"x": x, "n": np.array(4, dtype=np.int64), "flag": np.array(True)}
+    save_handmade("control", nodes, inits, inputs, out.infos(), 17, feeds)
+    feeds["flag"] = np.array(False)
+    feeds["x"] = -x
+    save_handmade("control_else", nodes, inits, inputs, out.infos(), 17, feeds)
+
+
+def quant():
+    """Quantized operators at opset 21 (per-tensor, per-axis and blocked)."""
+    rng = np.random.default_rng(9)
+    out = Outs()
+    # quarter steps land exactly between two integers at scale 0.5: rounding must go to even
+    xf = f32([[0.25, 0.75, -0.25, -0.75, 1.25, 63.9], [-70.0, 2.6, -1.3, 0.0, 100.0, -0.5]])
+    a8 = rng.integers(0, 256, (3, 4)).astype(np.uint8)
+    xq = rng.integers(0, 256, (1, 2, 5, 5)).astype(np.uint8)
+    inits = [
+        tensor("s_t", f32(0.5)),
+        tensor("zp_u8", np.array(128), UINT8),
+        tensor("s_axis", f32([0.5, 0.25, 1.0, 0.1, 2.0, 0.3])),
+        tensor("zp_i8", np.array([0, -3, 5, 10, -128, 127]), INT8),
+        tensor("s_blk", f32([[0.5, 0.2, 1.5], [0.25, 0.4, 0.7]])),
+        tensor("zp_blk", np.array([[3, 200, 0], [128, 10, 255]]), UINT8),
+        tensor("zp_i16", np.array(-300), INT16),
+        tensor("i32", np.array([[-5, 0, 7], [1000, -2000, 3]]), INT32),
+        tensor("b8u", rng.integers(0, 256, (4, 5)), UINT8),
+        tensor("a_zp", np.array(120), UINT8),
+        tensor("b_zp", np.array([0, 10, 128, 255, 77]), UINT8),
+        tensor("wq", rng.integers(0, 256, (3, 2, 3, 3)), UINT8),
+        tensor("x_zp", np.array(100), UINT8),
+        tensor("w_zp", np.array(130), UINT8),
+        tensor("xs", f32(0.02)),
+        tensor("wq8", rng.integers(-128, 128, (3, 2, 3, 3)), INT8),
+        tensor("ws", f32([0.01, 0.03, 0.002])),
+        tensor("wzp8", np.zeros(3), INT8),
+        tensor("ys", f32(0.1)),
+        tensor("yzp", np.array(128), UINT8),
+        tensor("qbias", np.array([500, -3000, 70]), INT32),
+        tensor("as", f32(0.05)),
+        tensor("b8", rng.integers(-128, 128, (4, 5)), INT8),
+        tensor("bs", f32(0.02)),
+        tensor("bzp8", np.array(0), INT8),
+        tensor("mys", f32(0.7)),
+        tensor("myzp", np.array(5), UINT8),
+        tensor("gshape", np.array([1, 3, 5, 1]), INT64),
+        tensor("gn_s", f32([0.5, 1.5, -1.0])),
+        tensor("gn_b", f32([0.1, -0.2, 0.3])),
+    ]
+    nodes = [
+        node("QuantizeLinear", ["xf", "s_t", "zp_u8"], [out("q_u8", UINT8)]),
+        node("QuantizeLinear", ["xf", "s_axis", "zp_i8"], [out("q_axis", INT8)], axis=1),
+        node("QuantizeLinear", ["xf", "s_blk", "zp_blk"], [out("q_blk", UINT8)], axis=1, block_size=2),
+        node("QuantizeLinear", ["xf", "s_t"], [out("q_default", UINT8)]),
+        node("QuantizeLinear", ["xf", "s_t", "zp_i16"], [out("q_i16", INT16)]),
+        node("DequantizeLinear", ["q_u8", "s_t", "zp_u8"], [out("dq")]),
+        node("DequantizeLinear", ["q_axis", "s_axis", "zp_i8"], [out("dq_axis")], axis=1),
+        node("DequantizeLinear", ["q_blk", "s_blk", "zp_blk"], [out("dq_blk")], axis=1, block_size=2),
+        node("DequantizeLinear", ["i32", "s_t"], [out("dq_i32")]),
+        node("DynamicQuantizeLinear", ["xf"], [out("dyn_y", UINT8), out("dyn_s"), out("dyn_zp", UINT8)]),
+        node("DynamicQuantizeLinear", ["xg"], [out("dyn2_y", UINT8), out("dyn2_s"), out("dyn2_zp", UINT8)]),
+        node("MatMulInteger", ["a8", "b8u", "a_zp", "b_zp"], [out("mmi", INT32)]),
+        node("ConvInteger", ["xq", "wq", "x_zp", "w_zp"], [out("convi", INT32)], pads=[1, 1, 1, 1]),
+        node("QLinearConv", ["xq", "xs", "x_zp", "wq8", "ws", "wzp8", "ys", "yzp", "qbias"], [out("qconv", UINT8)], pads=[1, 1, 1, 1], strides=[2, 2]),
+        node("QLinearMatMul", ["a8", "as", "a_zp", "b8", "bs", "bzp8", "mys", "myzp"], [out("qmm", UINT8)]),
+        # GroupNormalization of opset 21: one scale per channel
+        node("Reshape", ["xg", "gshape"], ["xg4"]),
+        node("GroupNormalization", ["xg4", "gn_s", "gn_b"], [out("groupnorm21")], num_groups=1, epsilon=1e-4),
+    ]
+    inputs = [value_info("xf", FLOAT, [2, 6]), value_info("xg", FLOAT, [3, 5]), value_info("a8", UINT8, [3, 4]), value_info("xq", UINT8, [1, 2, 5, 5])]
+    xg = (rng.standard_normal((3, 5)) * 3 + 2).astype(np.float32)
+    save_handmade("quant", nodes, inits, inputs, out.infos(), 21, {"xf": xf, "xg": xg, "a8": a8, "xq": xq})
+
+
+def quant10():
+    """The opset 10 forms: per-tensor only, no axis."""
+    rng = np.random.default_rng(10)
+    out = Outs()
+    xf = f32([[0.3, -0.75, 1.25, 40.0], [-40.0, 2.5, 3.5, -0.1]])
+    inits = [
+        tensor("s", f32(0.25)),
+        tensor("zp", np.array(-10), INT8),
+        tensor("b", rng.integers(0, 256, (4, 3)), UINT8),
+        tensor("azp", np.array(3), UINT8),
+        tensor("bzp", np.array(250), UINT8),
+        tensor("as", f32(0.1)),
+        tensor("bs", f32(0.05)),
+        tensor("ys", f32(0.3)),
+        tensor("yzp", np.array(17), UINT8),
+    ]
+    nodes = [
+        node("QuantizeLinear", ["xf", "s", "zp"], [out("q", INT8)]),
+        node("DequantizeLinear", ["q", "s", "zp"], [out("dq")]),
+        node("QuantizeLinear", ["xf", "s"], [out("q_u8", UINT8)]),
+        node("DequantizeLinear", ["q_u8", "s"], [out("dq_u8")]),
+        node("MatMulInteger", ["a", "b", "azp", "bzp"], [out("mmi", INT32)]),
+        node("QLinearMatMul", ["a", "as", "azp", "b", "bs", "bzp", "ys", "yzp"], [out("qmm", UINT8)]),
+    ]
+    a = rng.integers(0, 256, (2, 4)).astype(np.uint8)
+    inputs = [value_info("xf", FLOAT, [2, 4]), value_info("a", UINT8, [2, 4])]
+    save_handmade("quant10", nodes, inits, inputs, out.infos(), 10, {"xf": xf, "a": a})
+
+
+def qdq():
+    """A quantized CNN in the QDQ form quantization tools write: integer weights
+    with per-channel scales, QuantizeLinear / DequantizeLinear pairs around the
+    float operators."""
+    rng = np.random.default_rng(12)
+    out = Outs()
+    x = rng.standard_normal((1, 3, 8, 8)).astype(np.float32)
+    ws = (rng.random(8) * 0.01 + 0.005).astype(np.float32)
+    s0 = np.float32(0.02)
+    inits = [
+        tensor("s0", f32(s0)),
+        tensor("z0", np.array(128), UINT8),
+        tensor("wq", rng.integers(-127, 128, (8, 3, 3, 3)), INT8),
+        tensor("ws", ws),
+        tensor("wz", np.zeros(8), INT8),
+        tensor("bq", rng.integers(-2000, 2000, (8,)), INT32),
+        tensor("bs", (ws * s0).astype(np.float32)),
+        tensor("s1", f32(0.03)),
+        tensor("z1", np.array(0), UINT8),
+        tensor("s2", f32(0.01)),
+        tensor("z2", np.array(0), UINT8),
+        tensor("w2q", rng.integers(-127, 128, (8, 4)), INT8),
+        tensor("w2s", f32(0.004)),
+        tensor("b2", rng.standard_normal(4).astype(np.float32) * 0.1),
+    ]
+    nodes = [
+        node("QuantizeLinear", ["x", "s0", "z0"], ["q0"]),
+        node("DequantizeLinear", ["q0", "s0", "z0"], ["d0"]),
+        node("DequantizeLinear", ["wq", "ws", "wz"], ["wd"], axis=0),
+        node("DequantizeLinear", ["bq", "bs"], ["bd"], axis=0),
+        node("Conv", ["d0", "wd", "bd"], ["c"], pads=[1, 1, 1, 1]),
+        node("Relu", ["c"], ["r"]),
+        node("QuantizeLinear", ["r", "s1", "z1"], [out("q1", UINT8)]),
+        node("DequantizeLinear", ["q1", "s1", "z1"], ["d1"]),
+        node("GlobalAveragePool", ["d1"], ["p"]),
+        node("Flatten", ["p"], ["f"]),
+        node("QuantizeLinear", ["f", "s2", "z2"], ["q2"]),
+        node("DequantizeLinear", ["q2", "s2", "z2"], ["d2"]),
+        node("DequantizeLinear", ["w2q", "w2s"], ["w2d"]),
+        node("MatMul", ["d2", "w2d"], ["m"]),
+        node("Add", ["m", "b2"], [out("logits")]),
+    ]
+    save_handmade("qdq", nodes, inits, [value_info("x", FLOAT, [1, 3, 8, 8])], out.infos(), 13, {"x": x})
+
+
+def ops2():
+    """The operators added after the first set, at opset 20."""
+    rng = np.random.default_rng(21)
+    out = Outs()
+    rn = lambda *s: rng.standard_normal(s).astype(np.float32)  # noqa: E731
+    x, v, m, img = rn(2, 3, 4, 5), rn(3, 5), rn(2, 3, 3), rn(1, 2, 6, 7)
+    boxes = f32([[[0, 0, 1, 1], [0, 0.1, 1, 1.1], [0, -0.1, 1, 0.9], [0, 10, 1, 11], [0, 10.1, 1, 11.1], [0, 100, 1, 101]]])
+    scores = f32([[[0.9, 0.75, 0.6, 0.95, 0.5, 0.3], [0.1, 0.2, 0.85, 0.05, 0.4, 0.7]]])
+    grid = (rng.random((1, 3, 4, 2)) * 2.6 - 1.3).astype(np.float32)
+    i64 = lambda name, a: tensor(name, np.array(a), INT64)  # noqa: E731
+    inits = [
+        tensor("ea", rn(2, 3, 4)), tensor("eb", rn(2, 4, 5)), tensor("sq", rn(4, 4)), tensor("vec", rn(4)),
+        tensor("ebA", rn(2, 1, 3, 4)), tensor("ebB", rn(1, 5, 4, 2)), tensor("eq", rn(1, 2, 3, 4)), tensor("ek", rn(1, 2, 3, 4)),
+        tensor("e3", rn(4, 2)),
+        i64("snd_i", [[0, 1], [2, 4]]), tensor("snd_u", f32([10, 20])), i64("snd_i2", [[1], [0]]), tensor("snd_u2", rn(2, 5)),
+        i64("se_i", [[1, 0, 2], [0, 2, -1]]), tensor("se_u", rn(2, 3)),
+        i64("gnd_i", [[0, 1], [1, 2]]), i64("gnd_ib", [[[1, 2], [0, 3]], [[2, 0], [1, 1]]]),
+        i64("oh_i", [[1, -1], [3, 0]]), i64("oh_d", 4), tensor("oh_v", f32([0.5, 2.0])),
+        tensor("rois", f32([[0.5, 1, 4.2, 5.1], [1, 0, 6, 3.5], [-1, -1, 3, 2]])), i64("rbi", [0, 0, 0]),
+        i64("nms_max", 3), tensor("nms_iou", f32(0.4)), tensor("nms_sc", f32(0.1)), i64("nms_max2", 2), tensor("nms_iou2", f32(0.0)),
+        tensor("cboxes", f32([[[0.5, 0.5, 1, 1], [0.6, 0.55, 1, 1], [5, 5, 2, 2], [5.1, 5, 2, 2]]])), tensor("cscores", f32([[[0.6, 0.9, 0.5, 0.7]]])),
+        tensor("crop_roi", f32([0, 0, 0.1, 0.2, 1, 1, 0.9, 1.3])), i64("crop_sizes", [1, 2, 5, 6]), tensor("crop_scales", f32([1, 1, 0.8, 0.7])),
+        tensor("aa_scales", f32([1, 1, 0.5, 0.6])), i64("aa_sizes", [1, 2, 3, 3]),
+        tensor("rs_in", rn(4, 3)), i64("rs_len", [4, 2, 1]),
+        tensor("cmp_c", np.array([True, False, True]), BOOL), tensor("cmp_c2", np.array([False, True, True, False, True, True, False]), BOOL),
+        tensor("u_in", f32([2, 1, 1, 3, 4, 3])), tensor("u_mat", f32([[1, 2], [3, 4], [1, 2], [0, 1]])),
+        tensor("mult_l", f32([[0, -1000, -1000], [-1000, -1000, 0]])),
+        i64("ccp_s", [4, 9]), i64("ccp_s2", [5, 4]),
+        tensor("theta", f32([[[0.9, -0.2, 0.1], [0.3, 1.1, -0.2]]])), i64("ag_size", [1, 1, 3, 4]),
+        tensor("theta3", rn(1, 3, 4)), i64("ag_size3", [1, 1, 2, 3, 4]),
+        tensor("cols", rn(1, 8, 6)), i64("c2i_img", [3, 4]), i64("c2i_blk", [2, 2]), tensor("cols2", rn(1, 8, 8)),
+        tensor("dft_x", rn(2, 6, 1)), tensor("dft_c", rn(2, 5, 2)), i64("dft_len", 6), i64("dft_ax", 1),
+        tensor("x2", rn(2, 3, 4, 5)), tensor("b5", rn(5)), i64("ax1", [1]), i64("int_like", [0]),
+        tensor("gn_s", rn(3)), tensor("gn_b", rn(3)),
+    ]
+    nodes = []
+    add = nodes.append
+    for k, (eq, ins) in enumerate([
+        ("bij,bjk->bik", ["ea", "eb"]), ("ii->i", ["sq"]), ("ii", ["sq"]), ("ij->ji", ["sq"]), ("i,i->", ["vec", "vec"]),
+        ("...ij,...jk->...ik", ["ebA", "ebB"]), ("bhid,bhjd->bhij", ["eq", "ek"]), ("ij,jk", ["sq", "sq"]), ("ab,ab->a", ["sq", "sq"]),
+        ("ij,jk,kl->il", ["sq", "sq", "e3"]), ("abc->", ["ea"]), ("iij->j", ["ea2"]),
+    ]):
+        add(node("Einsum", ins, [out(f"einsum{k}")], equation=eq))
+    add(node("Slice", ["ea", "s00", "s33", "s01"], ["ea2"]))
+    inits += [i64("s00", [0, 0]), i64("s33", [2, 2]), i64("s01", [0, 1])]
+    add(node("ScatterND", ["v", "snd_i", "snd_u"], [out("scatter_nd")]))
+    add(node("ScatterND", ["v", "snd_i2", "snd_u2"], [out("scatter_nd_add")], reduction="add"))
+    add(node("ScatterElements", ["v", "se_i", "se_u"], [out("scatter_el_max")], axis=1, reduction="max"))
+    add(node("ScatterElements", ["v", "se_i", "se_u"], [out("scatter_el")], axis=1))
+    add(node("GatherND", ["x", "gnd_i"], [out("gather_nd")]))
+    add(node("GatherND", ["x", "gnd_ib"], [out("gather_nd_b")], batch_dims=1))
+    add(node("OneHot", ["oh_i", "oh_d", "oh_v"], [out("onehot")]))
+    add(node("OneHot", ["oh_i", "oh_d", "oh_v"], [out("onehot_ax0")], axis=0))
+    add(node("LRN", ["img"], [out("lrn")], size=3, alpha=0.01, beta=0.6, bias=2.0))
+    add(node("NonMaxSuppression", ["boxes", "scores", "nms_max", "nms_iou", "nms_sc"], [out("nms", INT64)]))
+    add(node("NonMaxSuppression", ["cboxes", "cscores", "nms_max2", "nms_iou2"], [out("nms_center", INT64)], center_point_box=1))
+    add(node("RoiAlign", ["img", "rois", "rbi"], [out("roi_avg")], output_height=3, output_width=2, sampling_ratio=2, spatial_scale=0.9))
+    add(node("RoiAlign", ["img", "rois", "rbi"], [out("roi_max")], output_height=2, output_width=3, mode="max", coordinate_transformation_mode="output_half_pixel"))
+    add(node("Resize", ["img", "crop_roi", "", "crop_sizes"], [out("rs_crop")], mode="linear", coordinate_transformation_mode="tf_crop_and_resize", extrapolation_value=9.0))
+    add(node("Resize", ["img", "crop_roi", "crop_scales"], [out("rs_crop_near")], mode="nearest", coordinate_transformation_mode="tf_crop_and_resize"))
+    add(node("Resize", ["img", "", "aa_scales"], [out("rs_aa_linear")], mode="linear", antialias=1))
+    add(node("Resize", ["img", "", "", "aa_sizes"], [out("rs_aa_cubic")], mode="cubic", antialias=1))
+    add(node("ReverseSequence", ["rs_in", "rs_len"], [out("revseq")], time_axis=0, batch_axis=1))
+    add(node("Compress", ["v", "cmp_c"], [out("compress_ax")], axis=0))
+    add(node("Compress", ["v", "cmp_c2"], [out("compress_flat")]))
+    add(node("Unique", ["u_in"], [out("uniq_y"), out("uniq_i", INT64), out("uniq_inv", INT64), out("uniq_n", INT64)]))
+    add(node("Unique", ["u_mat"], [out("uniqa_y"), out("uniqa_i", INT64), out("uniqa_inv", INT64), out("uniqa_n", INT64)], axis=0, sorted=0))
+    add(node("Det", ["m"], [out("det")]))
+    add(node("LpNormalization", ["x"], [out("lp1")], axis=1, p=1))
+    add(node("LpNormalization", ["x"], [out("lp2")]))
+    add(node("MeanVarianceNormalization", ["x"], [out("mvn")]))
+    add(node("MeanVarianceNormalization", ["x"], [out("mvn_ax")], axes=[1, 3]))
+    add(node("EyeLike", ["v"], [out("eye")], k=1))
+    add(node("EyeLike", ["v"], [out("eye_i", INT64)], k=-1, dtype=INT64))
+    add(node("RandomUniform", [], [out("runi")], shape=[2, 3], low=3.0, high=3.0))
+    add(node("RandomNormal", [], [out("rnorm")], shape=[3], mean=1.5, scale=0.0))
+    add(node("RandomNormalLike", ["v"], [out("rnorm_like")], mean=-2.0, scale=0.0))
+    add(node("RandomUniformLike", ["v"], [out("runi_like")], low=0.5, high=0.5, seed=3.0))
+    # Bernoulli is not compared: onnxruntime 1.25 gives 1 where p = 0 and 0 where p = 1 (the spec says the opposite)
+    add(node("Multinomial", ["mult_l"], [out("mult", INT32)], sample_size=3))
+    add(node("CenterCropPad", ["img", "ccp_s"], [out("ccp")], axes=[2, 3]))
+    add(node("CenterCropPad", ["img", "ccp_s2"], [out("ccp2")], axes=[-2, -1]))
+    add(node("GridSample", ["img", "grid"], [out("gs_linear")], mode="linear"))
+    add(node("GridSample", ["img", "grid"], [out("gs_nearest_border")], mode="nearest", padding_mode="border", align_corners=1))
+    add(node("GridSample", ["img", "grid"], [out("gs_cubic_refl")], mode="cubic", padding_mode="reflection"))
+    add(node("GridSample", ["img", "grid"], [out("gs_linear_refl_ac")], mode="linear", padding_mode="reflection", align_corners=1))
+    add(node("AffineGrid", ["theta", "ag_size"], [out("agrid")]))
+    add(node("AffineGrid", ["theta", "ag_size"], [out("agrid_ac")], align_corners=1))
+    add(node("AffineGrid", ["theta3", "ag_size3"], [out("agrid3")]))
+    add(node("Col2Im", ["cols", "c2i_img", "c2i_blk"], [out("col2im")]))
+    add(node("Col2Im", ["cols2", "c2i_img", "c2i_blk"], [out("col2im_pad")], pads=[1, 0, 1, 0], dilations=[1, 2]))
+    add(node("DFT", ["dft_x", "", "dft_ax"], [out("dft_onesided")], onesided=1))
+    add(node("DFT", ["dft_c", "dft_len"], [out("dft_inv")], inverse=1))
+    # the operators of the first set that had no onnxruntime comparison yet
+    add(node("Tanh", ["x"], ["th"]))
+    add(node("Mul", ["th", "nine"], ["th9"]))
+    inits.append(tensor("nine", f32(0.9)))
+    for op in ["Asin", "Acos", "Atan", "Atanh", "Tan", "Sinh", "Cosh", "Asinh"]:
+        add(node(op, ["th9"], [out(op.lower())]))
+    add(node("Abs", ["x"], ["ax"]))
+    add(node("Add", ["ax", "one"], ["ax1p"]))
+    inits.append(tensor("one", f32(1.0)))
+    add(node("Acosh", ["ax1p"], [out("acosh")]))
+    add(node("Sum", ["x", "x2", "b5"], [out("sum3")]))
+    add(node("Mean", ["x", "x2", "b5"], [out("mean3")]))
+    add(node("Sum", ["x"], [out("sum1")]))
+    add(node("ReduceLogSum", ["ax1p", "ax1"], [out("rlogsum")]))
+    add(node("ReduceLogSum", ["ax1p"], [out("rlogsum_all")], keepdims=0))
+    add(node("Mul", ["x", "three"], ["x3"]))
+    inits.append(tensor("three", f32(3.0)))
+    add(node("CastLike", ["x3", "int_like"], [out("castlike_i", INT64)]))
+    add(node("CastLike", ["castlike_i", "x"], [out("castlike_f")]))
+    add(node("Size", ["x"], [out("size", INT64)]))
+    add(node("GroupNormalization", ["x", "gn_s", "gn_b"], [out("groupnorm")], num_groups=3, epsilon=1e-3))
+    inputs = [
+        value_info("x", FLOAT, [2, 3, 4, 5]), value_info("v", FLOAT, [3, 5]), value_info("m", FLOAT, [2, 3, 3]), value_info("img", FLOAT, [1, 2, 6, 7]),
+        value_info("boxes", FLOAT, [1, 6, 4]), value_info("scores", FLOAT, [1, 2, 6]), value_info("grid", FLOAT, [1, 3, 4, 2]),
+    ]
+    feeds = {"x": x, "v": v, "m": m, "img": img, "boxes": boxes, "scores": scores, "grid": grid}
+    save_handmade("ops2", nodes, inits, inputs, out.infos(), 20, feeds)
+
+
+def signal17():
+    """DFT and STFT of opset 17 and GridSample of opset 16 (mode names bilinear / bicubic)."""
+    rng = np.random.default_rng(17)
+    out = Outs()
+    rn = lambda *s: rng.standard_normal(s).astype(np.float32)  # noqa: E731
+    sig = rn(1, 32, 1)
+    hann = (0.5 - 0.5 * np.cos(2 * np.pi * np.arange(8) / 8)).astype(np.float32)
+    inits = [
+        tensor("dx", rn(2, 8, 1)), tensor("dc", rn(1, 6, 2)), tensor("dlen", np.array(10), INT64),
+        tensor("step", np.array(4), INT64), tensor("win", hann), tensor("step5", np.array(5), INT64),
+        tensor("flen6", np.array(6), INT64), tensor("img", rn(1, 2, 5, 6)), tensor("grid", (rng.random((1, 4, 3, 2)) * 2.4 - 1.2).astype(np.float32)),
+    ]
+    nodes = [
+        node("DFT", ["dx"], [out("dft")], axis=1),
+        node("DFT", ["dc"], [out("idft")], axis=1, inverse=1),
+        node("DFT", ["dx", "dlen"], [out("dft_len_onesided")], axis=1, onesided=1),
+        node("STFT", ["sig", "step", "win"], [out("stft")]),
+        # complex signals are not compared: onnxruntime 1.25 starts frame f at sample 2 * f * step for them
+        node("STFT", ["sig", "step5", "", "flen6"], [out("stft_plain")], onesided=0),
+        node("GridSample", ["img", "grid"], [out("gs_bilinear_border")], mode="bilinear", padding_mode="border", align_corners=1),
+        node("GridSample", ["img", "grid"], [out("gs_bicubic")], mode="bicubic"),
+        node("GridSample", ["img", "grid"], [out("gs_nearest_refl")], mode="nearest", padding_mode="reflection"),
+    ]
+    save_handmade("signal17", nodes, inits, [value_info("sig", FLOAT, [1, 32, 1])], out.infos(), 17, {"sig": sig})
+
+
+def contrib():
+    """The com.microsoft operators of exported Transformer models."""
+    rng = np.random.default_rng(31)
+    out = Outs()
+    rn = lambda *s: rng.standard_normal(s).astype(np.float32)  # noqa: E731
+    h = rn(2, 5, 8)
+    mask = np.array([[1, 1, 1, 1, 1], [1, 1, 1, 0, 0]], dtype=np.int32)
+    lens = np.array([5, 3], dtype=np.int32)
+    ms = "com.microsoft"
+    inits = [
+        tensor("fb", rn(8)), tensor("skip", rn(2, 5, 8)), tensor("gamma", rn(8)), tensor("beta", rn(8)), tensor("sbias", rn(8)),
+        tensor("aw", rn(8, 24) * 0.4), tensor("ab", rn(24) * 0.1), tensor("fw", rn(8, 8)), tensor("fw2", rn(8, 3)),
+    ]
+    nodes = [
+        node("Gelu", ["h"], [out("gelu")], _domain=ms),
+        node("FastGelu", ["h", "fb"], [out("fastgelu")], _domain=ms),
+        node("FastGelu", ["h"], [out("fastgelu_nobias")], _domain=ms),
+        node("BiasGelu", ["h", "fb"], [out("biasgelu")], _domain=ms),
+        node("QuickGelu", ["h"], [out("quickgelu")], _domain=ms, alpha=1.5),
+        node("SkipLayerNormalization", ["h", "skip", "gamma", "beta", "sbias"], [out("skipln"), "", "", out("skipln_sum")], _domain=ms, epsilon=1e-5),
+        node("SkipLayerNormalization", ["h", "skip", "gamma"], [out("skipln_plain")], _domain=ms, epsilon=1e-5),
+        node("Attention", ["h", "aw", "ab", "mask"], [out("att_mask")], _domain=ms, num_heads=2),
+        node("Attention", ["h", "aw", "ab"], [out("att_causal")], _domain=ms, num_heads=4, unidirectional=1),
+        node("Attention", ["h", "aw", "ab", "lens"], [out("att_lens")], _domain=ms, num_heads=2, scale=0.3),
+        node("FusedMatMul", ["h", "fw"], [out("fmm")], _domain=ms, transB=1, alpha=0.5),
+        node("Transpose", ["h"], ["ht"], perm=[0, 2, 1]),
+        node("FusedMatMul", ["ht", "fw2"], [out("fmm_ta")], _domain=ms, transA=1),
+        node("LayerNormalization", ["h", "gamma", "beta"], [out("ln")], axis=-1, epsilon=1e-5),
+        node("SimplifiedLayerNormalization", ["h", "gamma"], [out("rms"), out("rms_inv")], axis=-1, epsilon=1e-5),
+        node("SkipSimplifiedLayerNormalization", ["h", "skip", "gamma", "sbias"], [out("skiprms"), "", "", out("skiprms_sum")], _domain=ms, epsilon=1e-5),
+    ]
+    inputs = [value_info("h", FLOAT, [2, 5, 8]), value_info("mask", INT32, [2, 5]), value_info("lens", INT32, [2])]
+    save_handmade("contrib", nodes, inits, inputs, out.infos(), 13, {"h": h, "mask": mask, "lens": lens}, domains=[(ms, 1)])
+
+
+class LoopNet(nn.Module):
+    """A scripted model: a for loop over a tensor trip count with a branch on
+    the data inside, then a while loop on a condition."""
+
+    def __init__(self):
+        super().__init__()
+        self.fc = nn.Linear(4, 4)
+
+    def forward(self, x, steps):
+        h = x
+        for i in range(int(steps)):
+            h = torch.tanh(self.fc(h)) + i * 0.1
+            if bool(h.sum() > 0):
+                h = h * 0.5
+            else:
+                h = h - 1.0
+        k = 0
+        while bool(h.abs().max() > 0.05) and k < 20:
+            h = h * 0.7
+            k += 1
+        return h, torch.tensor(k)
+
+
+class Conv3d(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.c = nn.Conv3d(2, 4, 3, padding=1)
+        self.bn = nn.BatchNorm3d(4)
+        self.t = nn.ConvTranspose3d(4, 2, 2, stride=2)
+
+    def forward(self, x):
+        y = F.max_pool3d(F.relu(self.bn(self.c(x))), 2)
+        z = self.t(y)
+        return F.avg_pool3d(z, 2, stride=1, padding=1, count_include_pad=False), F.adaptive_avg_pool3d(y, 1).flatten(1)
+
+
+def torch_models2():
+    torch.manual_seed(11)
+    net = torch.jit.script(LoopNet().eval())
+    export("loop_script", net, (torch.randn(2, 4), torch.tensor(3)), ["x", "steps"], ["h", "k"], 17)
+    export("conv3d", Conv3d(), (torch.randn(1, 2, 4, 6, 6),), ["x"], ["pooled", "features"], 17)
+
+
 def unsupported():
     """A model with operators qb-ml does not run (loading must fail and name them)."""
-    nodes = [node("Einsum", ["a", "a"], ["b"], equation="ij,ij->i"), node("Relu", ["b"], ["c"]), node("Unique", ["c"], ["d"])]
+    nodes = [node("StringNormalizer", ["a"], ["b"]), node("Relu", ["b"], ["c"]), node("TfIdfVectorizer", ["c"], ["d"])]
     m = model_bytes(nodes, [], [value_info("a", FLOAT, [2, 2])], [value_info("d", FLOAT, None)], 17)
     with open(os.path.join(HERE, "unsupported.onnx"), "wb") as f:
         f.write(m)
 
 
 if __name__ == "__main__":
-    which = sys.argv[1:] or ["torch", "handmade"]
+    which = sys.argv[1:] or ["torch", "handmade", "torch2", "more"]
     if "torch" in which:
         torch_models()
     if "handmade" in which:
         handmade()
         unsupported()
+    if "torch2" in which:
+        torch_models2()
+    if "more" in which:
+        spatial3d()
+        control()
+        quant()
+        quant10()
+        qdq()
+        ops2()
+        signal17()
+        contrib()

@@ -60,6 +60,7 @@ fn check(name: &str) {
     let out = m.run(&feeds).unwrap_or_else(|e| panic!("{name}: {e}"));
     assert_eq!(out.len(), r.outputs.len(), "{name}: number of outputs");
     let mut bad = Vec::new();
+    let mut largest = 0.0f32;
     for ((got_name, got), (want_name, want, int)) in out.iter().zip(&r.outputs) {
         assert_eq!(got_name, want_name);
         if got.shape() != want.shape() {
@@ -72,6 +73,7 @@ fn check(name: &str) {
             if (a.is_nan() && b.is_nan()) || a == b {
                 continue;
             }
+            largest = largest.max((a - b).abs());
             let tol = if *int { 0.0 } else { 1e-4 + 1e-4 * b.abs() };
             let excess = (a - b).abs() - tol;
             if excess > worst_excess || excess.is_nan() {
@@ -84,6 +86,8 @@ fn check(name: &str) {
         }
     }
     assert!(bad.is_empty(), "{name} differs from onnxruntime:\n{}", bad.join("\n"));
+    // seen with --nocapture
+    eprintln!("{name}: {} outputs, largest difference from onnxruntime {largest:.1e}", out.len());
 }
 
 #[test]
@@ -127,6 +131,49 @@ fn handmade_weights_and_attributes() {
 }
 
 #[test]
+fn windows_3d() {
+    check("spatial3d");
+    check("conv3d");
+}
+
+#[test]
+fn control_flow() {
+    check("control");
+    check("control_else");
+}
+
+#[test]
+fn scripted_loop_export() {
+    check("loop_script");
+}
+
+#[test]
+fn quantized() {
+    check("quant");
+    check("quant10");
+}
+
+#[test]
+fn quantized_qdq_model() {
+    check("qdq");
+}
+
+#[test]
+fn more_operators() {
+    check("ops2");
+}
+
+#[test]
+fn signal_and_grid_opset17() {
+    check("signal17");
+}
+
+#[test]
+fn contrib_operators() {
+    check("contrib");
+}
+
+#[test]
 fn on_the_gpu() {
     // the same models with every product sent to the GPU (when there is one)
     if !qb_ml::gpu::available() {
@@ -136,6 +183,8 @@ fn on_the_gpu() {
     let r = std::panic::catch_unwind(|| {
         check("cnn");
         check("transformer");
+        check("spatial3d");
+        check("qdq");
     });
     qb_ml::backend::set_device(qb_ml::backend::Device::Auto);
     if let Err(e) = r {
@@ -146,7 +195,7 @@ fn on_the_gpu() {
 #[test]
 fn unsupported_operators_fail_at_load() {
     let e = Model::load(&dir().join("unsupported.onnx")).err().expect("the model must not load");
-    assert!(e.0.contains("Einsum") && e.0.contains("Unique"), "{e}");
+    assert!(e.0.contains("StringNormalizer") && e.0.contains("TfIdfVectorizer"), "{e}");
     assert!(!e.0.contains("Relu"), "{e}");
 }
 
@@ -247,7 +296,7 @@ fn exports() {
 
     let bad = dir().join("unsupported.onnx").to_string_lossy().into_owned();
     assert_eq!(unsafe { qb_ml_onnx_load(bad.as_ptr(), bad.len() as i64) }, 0);
-    assert!(error_text().contains("Einsum"));
+    assert!(error_text().contains("StringNormalizer"));
     // a freed slot is used again
     let again = unsafe { qb_ml_onnx_load(path.as_ptr(), path.len() as i64) };
     assert_eq!(again, m);

@@ -8,20 +8,30 @@
 //! [`Model::run`] computes the outputs from named inputs.
 //!
 //! Every value is an `f32` [`Tensor`]. Integer and bool tensors (shapes,
-//! indices, masks) are `f32` too, tagged with a [`Kind`] so integer division
-//! and comparisons behave as ONNX says; integers are exact up to 2^24, which
-//! covers shapes, token ids and indices. Matrix products (MatMul, Gemm and the
-//! convolutions) go through [`crate::backend::matmul`], so large ones run on
-//! the GPU when one is available.
+//! indices, masks, quantized data) are `f32` too, tagged with a [`Kind`] and
+//! their ONNX element type so integer division, comparisons and quantization
+//! ranges behave as ONNX says; integers are exact up to 2^24, which covers
+//! shapes, token ids, indices and 8-bit quantized values. Matrix products
+//! (MatMul, Gemm and the convolutions) go through [`crate::backend::matmul`],
+//! so large ones run on the GPU when one is available.
+//!
+//! Control flow (`If`, `Loop`, `Scan`) runs subgraphs, which read values of
+//! the graphs around them by name.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::tensor::Tensor;
 use crate::{MlError, Result, bail};
 
+mod contrib;
+mod control;
+mod extra;
+mod image;
 mod ops;
 mod proto;
+mod quant;
 mod spatial;
 
 /// How a value's numbers are meant (all are stored as `f32`).
@@ -37,17 +47,24 @@ pub enum Kind {
 pub struct Value {
     pub t: Tensor,
     pub kind: Kind,
+    /// The ONNX element type (1 = float, 2 = uint8, 3 = int8, 7 = int64, ...);
+    /// quantization reads it for the range of its integers.
+    pub elem: i32,
 }
 
 impl Value {
     pub fn float(t: Tensor) -> Value {
-        Value { t, kind: Kind::Float }
+        Value { t, kind: Kind::Float, elem: proto::dt::FLOAT }
     }
     pub fn int(t: Tensor) -> Value {
-        Value { t, kind: Kind::Int }
+        Value { t, kind: Kind::Int, elem: proto::dt::INT64 }
     }
     pub fn bool(t: Tensor) -> Value {
-        Value { t, kind: Kind::Bool }
+        Value { t, kind: Kind::Bool, elem: proto::dt::BOOL }
+    }
+    /// A value of ONNX element type `elem`.
+    pub(crate) fn typed(t: Tensor, elem: i32) -> Result<Value> {
+        Ok(Value { t, kind: proto::kind_of(elem)?, elem })
     }
 }
 
@@ -101,8 +118,8 @@ pub(crate) enum Attr {
     Ints(Vec<i64>),
     /// Strings and the other kinds no supported operator reads.
     Other,
-    /// A subgraph (If, Loop, Scan): not run here.
-    Graph,
+    /// A subgraph (the branches of If, the body of Loop and Scan).
+    Graph(Arc<Graph>),
 }
 
 #[derive(Clone, Debug)]
@@ -113,6 +130,8 @@ pub(crate) struct Node {
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,
     pub attrs: HashMap<String, Attr>,
+    /// Values of this graph its subgraphs read by name (not listed as inputs).
+    pub implicit: Vec<String>,
 }
 
 impl Node {
@@ -162,6 +181,13 @@ impl Node {
         }
     }
 
+    pub(crate) fn graph(&self, key: &str) -> Result<&Graph> {
+        match self.attrs.get(key) {
+            Some(Attr::Graph(g)) => Ok(g),
+            _ => bail!("{} needs the subgraph attribute {key}", self.op),
+        }
+    }
+
     pub(crate) fn has(&self, key: &str) -> bool {
         self.attrs.contains_key(key)
     }
@@ -170,23 +196,247 @@ impl Node {
     pub(crate) fn wants(&self, i: usize) -> bool {
         self.outputs.get(i).is_some_and(|s| !s.is_empty())
     }
+
+    fn is_default_domain(&self) -> bool {
+        self.domain.is_empty() || self.domain == "ai.onnx"
+    }
 }
 
 /// The operators this executor runs (default ONNX domain).
 pub const SUPPORTED_OPS: &[&str] = &[
-    "Abs", "Acos", "Acosh", "Add", "And", "ArgMax", "ArgMin", "Asin", "Asinh", "Atan", "Atanh", "AveragePool",
-    "BatchNormalization", "Cast", "CastLike", "Ceil", "Celu", "Clip", "Concat", "Constant", "ConstantOfShape", "Conv",
-    "ConvTranspose", "Cos", "Cosh", "CumSum", "DepthToSpace", "Div", "Dropout", "Elu", "Equal", "Erf", "Exp", "Expand",
-    "Flatten", "Floor", "Gather", "GatherElements", "Gelu", "Gemm", "GlobalAveragePool", "GlobalMaxPool", "Greater",
-    "GreaterOrEqual", "GroupNormalization", "HardSigmoid", "HardSwish", "Hardmax", "Identity", "InstanceNormalization",
-    "IsInf", "IsNaN", "LayerNormalization", "LeakyRelu", "Less", "LessOrEqual", "Log", "LogSoftmax", "MatMul", "Max",
-    "MaxPool", "Mean", "Min", "Mish", "Mod", "Mul", "Neg", "NonZero", "Not", "Or", "PRelu", "Pad", "Pow", "Range",
-    "Reciprocal", "ReduceL1", "ReduceL2", "ReduceLogSum", "ReduceLogSumExp", "ReduceMax", "ReduceMean", "ReduceMin",
-    "ReduceProd", "ReduceSum", "ReduceSumSquare", "Relu", "Reshape", "Resize", "Round", "Selu", "Shape", "Sigmoid",
-    "Sign", "Sin", "Sinh", "Size", "Slice", "Softmax", "Softplus", "Softsign", "SpaceToDepth", "Split", "Sqrt",
-    "Squeeze", "Sub", "Sum", "Tan", "Tanh", "ThresholdedRelu", "Tile", "TopK", "Transpose", "Trilu", "Unsqueeze",
-    "Upsample", "Where", "Xor",
+    "Abs", "Acos", "Acosh", "Add", "AffineGrid", "And", "ArgMax", "ArgMin", "Asin", "Asinh", "Atan", "Atanh",
+    "AveragePool", "BatchNormalization", "Bernoulli", "Cast", "CastLike", "Ceil", "Celu", "CenterCropPad", "Clip",
+    "Col2Im", "Compress", "Concat", "Constant", "ConstantOfShape", "Conv", "ConvInteger", "ConvTranspose", "Cos", "Cosh",
+    "CumSum", "DFT", "DepthToSpace", "DequantizeLinear", "Det", "Div", "Dropout", "DynamicQuantizeLinear", "Einsum",
+    "Elu", "Equal", "Erf", "Exp", "Expand", "EyeLike", "Flatten", "Floor", "Gather", "GatherElements", "GatherND", "Gelu",
+    "Gemm", "GlobalAveragePool", "GlobalMaxPool", "Greater", "GreaterOrEqual", "GridSample", "GroupNormalization",
+    "HardSigmoid", "HardSwish", "Hardmax", "Identity", "If", "InstanceNormalization", "IsInf", "IsNaN", "LRN",
+    "LayerNormalization", "LeakyRelu", "Less", "LessOrEqual", "Log", "LogSoftmax", "Loop", "LpNormalization", "MatMul",
+    "MatMulInteger", "Max", "MaxPool", "Mean", "MeanVarianceNormalization", "Min", "Mish", "Mod", "Mul", "Multinomial",
+    "Neg", "NonMaxSuppression", "NonZero", "Not", "OneHot", "Or", "PRelu", "Pad", "Pow", "QLinearConv", "QLinearMatMul",
+    "QuantizeLinear", "RandomNormal", "RandomNormalLike", "RandomUniform", "RandomUniformLike", "Range", "Reciprocal",
+    "ReduceL1", "ReduceL2", "ReduceLogSum", "ReduceLogSumExp", "ReduceMax", "ReduceMean", "ReduceMin", "ReduceProd",
+    "ReduceSum", "ReduceSumSquare", "Relu", "Reshape", "Resize", "ReverseSequence", "RoiAlign", "Round", "STFT", "Scan",
+    "Scatter", "ScatterElements", "ScatterND", "Selu", "Shape", "Sigmoid", "Sign", "SimplifiedLayerNormalization", "Sin", "Sinh", "Size", "Slice",
+    "Softmax", "Softplus", "Softsign", "SpaceToDepth", "Split", "Sqrt", "Squeeze", "Sub", "Sum", "Tan", "Tanh",
+    "ThresholdedRelu", "Tile", "TopK", "Transpose", "Trilu", "Unique", "Unsqueeze", "Upsample", "Where", "Xor",
 ];
+
+/// The operators of the `com.microsoft` domain (onnxruntime's contrib
+/// operators) this executor runs: the ones Hugging Face exports and the
+/// onnxruntime transformer optimizer commonly leave in a model.
+pub const CONTRIB_OPS: &[&str] =
+    &["Attention", "BiasGelu", "FastGelu", "FusedMatMul", "Gelu", "QuickGelu", "SkipLayerNormalization", "SkipSimplifiedLayerNormalization"];
+
+/// A graph: the main one of a model, or a subgraph of If, Loop or Scan.
+#[derive(Debug)]
+pub(crate) struct Graph {
+    /// The inputs a caller gives (graph inputs that are not weights).
+    pub inputs: Vec<Port>,
+    pub outputs: Vec<Port>,
+    nodes: Vec<Node>,
+    consts: HashMap<String, Value>,
+    /// For each node, the values no later node needs (freed after it runs).
+    drops: Vec<Vec<String>>,
+    /// The names a subgraph reads from the graphs around it.
+    free: Vec<String>,
+}
+
+/// The values a running graph sees: its own, then those of the graphs around it.
+pub(crate) struct Scope<'a> {
+    env: &'a HashMap<String, Value>,
+    consts: &'a HashMap<String, Value>,
+    parent: Option<&'a Scope<'a>>,
+}
+
+impl<'a> Scope<'a> {
+    fn get(&self, name: &str) -> Option<&'a Value> {
+        self.env.get(name).or_else(|| self.consts.get(name)).or_else(|| self.parent.and_then(|p| p.get(name)))
+    }
+}
+
+impl Graph {
+    /// Builds a graph from its parts; `sub` for a subgraph, whose nodes may
+    /// read values of the graphs around it.
+    pub(crate) fn build(parts: proto::GraphParts, sub: bool) -> Result<Graph> {
+        let mut consts: HashMap<String, Value> = HashMap::new();
+        for (name, v) in parts.inits {
+            consts.insert(name, v);
+        }
+        let inputs: Vec<Port> = parts.inputs.into_iter().filter(|p| !consts.contains_key(&p.name)).collect();
+        let mut nodes = parts.nodes;
+        for n in &mut nodes {
+            let mut implicit: Vec<String> = Vec::new();
+            for a in n.attrs.values() {
+                if let Attr::Graph(g) = a {
+                    for f in &g.free {
+                        if !implicit.contains(f) {
+                            implicit.push(f.clone());
+                        }
+                    }
+                }
+            }
+            n.implicit = implicit;
+        }
+        let mut g = Graph { inputs, outputs: parts.outputs, nodes: Vec::new(), consts, drops: Vec::new(), free: Vec::new() };
+        g.nodes = g.order(nodes, sub)?;
+        g.prepare();
+        g.plan_drops();
+        g.find_free();
+        Ok(g)
+    }
+
+    /// The nodes in an order where each runs after the nodes it reads from
+    /// (files are meant to be in that order already; this also accepts those
+    /// that are not).
+    fn order(&self, nodes: Vec<Node>, sub: bool) -> Result<Vec<Node>> {
+        let mut known: HashSet<String> = self.consts.keys().cloned().collect();
+        known.extend(self.inputs.iter().map(|p| p.name.clone()));
+        known.insert(String::new());
+        if sub {
+            // what no node here makes comes from the graphs around
+            let made: HashSet<&String> = nodes.iter().flat_map(|n| &n.outputs).collect();
+            for n in &nodes {
+                for i in n.inputs.iter().chain(&n.implicit) {
+                    if !made.contains(i) {
+                        known.insert(i.clone());
+                    }
+                }
+            }
+        }
+        let mut pending: Vec<Option<Node>> = nodes.into_iter().map(Some).collect();
+        let mut out = Vec::with_capacity(pending.len());
+        loop {
+            let mut progressed = false;
+            for slot in pending.iter_mut() {
+                let ready = slot.as_ref().is_some_and(|n| n.inputs.iter().chain(&n.implicit).all(|i| known.contains(i)));
+                if ready && let Some(n) = slot.take() {
+                    known.extend(n.outputs.iter().cloned());
+                    out.push(n);
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+        let stuck: Vec<&Node> = pending.iter().flatten().collect();
+        if let Some(n) = stuck.first() {
+            let missing: Vec<&String> = n.inputs.iter().chain(&n.implicit).filter(|i| !known.contains(*i)).collect();
+            bail!("ONNX node {} ({}) reads {:?}, which nothing in the model makes", n.name, n.op, missing);
+        }
+        Ok(out)
+    }
+
+    /// Work done once at load time instead of on every run.
+    fn prepare(&mut self) {
+        for i in 0..self.nodes.len() {
+            // Gemm with transB = 1 (every exported Linear layer): keep the
+            // weight transposed so a run multiplies without copying it first
+            let n = &self.nodes[i];
+            if n.op == "Gemm" && n.is_default_domain() && n.int("transB", 0) == 1 && n.inputs.len() > 1 {
+                let wname = n.inputs[1].clone();
+                let used_elsewhere = self.nodes.iter().enumerate().any(|(j, m)| j != i && (m.inputs.contains(&wname) || m.implicit.contains(&wname)));
+                if let Some(w) = self.consts.get(&wname)
+                    && w.t.ndim() == 2
+                    && let Ok(t) = w.t.t()
+                {
+                    let v = Value { t, kind: w.kind, elem: w.elem };
+                    let name = if used_elsewhere { format!("{wname}\u{0}transposed") } else { wname.clone() };
+                    self.consts.insert(name.clone(), v);
+                    let n = &mut self.nodes[i];
+                    n.inputs[1] = name;
+                    n.attrs.insert("transB".into(), Attr::Int(0));
+                }
+            }
+        }
+    }
+
+    fn plan_drops(&mut self) {
+        let keep: HashSet<&str> = self.outputs.iter().map(|p| p.name.as_str()).collect();
+        let mut last: HashMap<&str, usize> = HashMap::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            for name in n.inputs.iter().chain(&n.implicit).chain(&n.outputs) {
+                last.insert(name.as_str(), i);
+            }
+        }
+        let mut drops = vec![Vec::new(); self.nodes.len()];
+        for (name, i) in last {
+            if !keep.contains(name) && !self.consts.contains_key(name) && !name.is_empty() {
+                drops[i].push(name.to_string());
+            }
+        }
+        self.drops = drops;
+    }
+
+    fn find_free(&mut self) {
+        let mut defined: HashSet<&str> = self.consts.keys().map(String::as_str).collect();
+        defined.extend(self.inputs.iter().map(|p| p.name.as_str()));
+        defined.insert("");
+        for n in &self.nodes {
+            defined.extend(n.outputs.iter().map(String::as_str));
+        }
+        let mut free: Vec<String> = Vec::new();
+        let reads = self.nodes.iter().flat_map(|n| n.inputs.iter().chain(&n.implicit)).chain(self.outputs.iter().map(|p| &p.name));
+        for r in reads {
+            if !defined.contains(r.as_str()) && !free.contains(r) {
+                free.push(r.clone());
+            }
+        }
+        self.free = free;
+    }
+
+    /// Runs the graph on `env` (its inputs by name); `parent` holds the values
+    /// of the graphs around it. Returns the outputs in the order the graph lists them.
+    pub(crate) fn exec(&self, mut env: HashMap<String, Value>, parent: Option<&Scope>, opset: i64) -> Result<Vec<Value>> {
+        for (i, n) in self.nodes.iter().enumerate() {
+            let outs = {
+                let scope = Scope { env: &env, consts: &self.consts, parent };
+                let ins: Vec<Option<&Value>> = n.inputs.iter().map(|s| if s.is_empty() { None } else { scope.get(s) }).collect();
+                let r = if n.is_default_domain() && matches!(n.op.as_str(), "If" | "Loop" | "Scan") { control::run(n, &ins, &scope, opset) } else { ops::run(n, &ins, opset) };
+                r.map_err(|e| {
+                    let who = if n.name.is_empty() { n.op.clone() } else { format!("{} ({})", n.name, n.op) };
+                    MlError(format!("ONNX node {who}: {e}"))
+                })?
+            };
+            for (name, v) in n.outputs.iter().zip(outs) {
+                if !name.is_empty() {
+                    env.insert(name.clone(), v);
+                }
+            }
+            for d in &self.drops[i] {
+                env.remove(d);
+            }
+        }
+        let scope = Scope { env: &env, consts: &self.consts, parent };
+        self.outputs
+            .iter()
+            .map(|p| scope.get(&p.name).cloned().ok_or_else(|| MlError(format!("the graph did not compute its output {}", p.name))))
+            .collect()
+    }
+
+    /// The operators of this graph and its subgraphs that this executor does not run.
+    fn unknown_ops(&self, out: &mut Vec<String>) {
+        for n in &self.nodes {
+            let known = if n.is_default_domain() {
+                SUPPORTED_OPS.contains(&n.op.as_str())
+            } else {
+                n.domain == "com.microsoft" && CONTRIB_OPS.contains(&n.op.as_str())
+            };
+            if !known {
+                let what = if n.is_default_domain() { n.op.clone() } else { format!("{}:{}", n.domain, n.op) };
+                if !out.contains(&what) {
+                    out.push(what);
+                }
+            }
+            for a in n.attrs.values() {
+                if let Attr::Graph(g) = a {
+                    g.unknown_ops(out);
+                }
+            }
+        }
+    }
+}
 
 /// A loaded ONNX model.
 pub struct Model {
@@ -197,10 +447,7 @@ pub struct Model {
     /// The inputs a caller gives (graph inputs that are not weights).
     pub inputs: Vec<Port>,
     pub outputs: Vec<Port>,
-    nodes: Vec<Node>,
-    consts: HashMap<String, Value>,
-    /// For each node, the values no later node needs (freed after it runs).
-    drops: Vec<Vec<String>>,
+    graph: Graph,
 }
 
 impl Model {
@@ -217,108 +464,14 @@ impl Model {
     pub fn from_bytes(buf: &[u8], dir: &Path) -> Result<Model> {
         let parts = proto::model(buf, dir)?;
         let opset = parts.opsets.iter().find(|(d, _)| d.is_empty() || d == "ai.onnx").map_or(21, |(_, v)| *v);
-        let g = parts.graph;
-
+        let graph = Graph::build(parts.graph, false)?;
         let mut unknown: Vec<String> = Vec::new();
-        for n in &g.nodes {
-            let known = (n.domain.is_empty() || n.domain == "ai.onnx") && SUPPORTED_OPS.contains(&n.op.as_str());
-            if !known {
-                let what = if n.domain.is_empty() || n.domain == "ai.onnx" { n.op.clone() } else { format!("{}:{}", n.domain, n.op) };
-                if !unknown.contains(&what) {
-                    unknown.push(what);
-                }
-            }
-            if n.attrs.values().any(|a| matches!(a, Attr::Graph)) && !unknown.contains(&n.op) {
-                unknown.push(n.op.clone());
-            }
-        }
+        graph.unknown_ops(&mut unknown);
         if !unknown.is_empty() {
             unknown.sort();
             bail!("this ONNX model uses operators qb-ml does not run: {}", unknown.join(", "));
         }
-
-        let mut consts: HashMap<String, Value> = HashMap::new();
-        for (name, v) in g.inits {
-            consts.insert(name, v);
-        }
-        let inputs: Vec<Port> = g.inputs.into_iter().filter(|p| !consts.contains_key(&p.name)).collect();
-        let mut m = Model { ir_version: parts.ir_version, opset, producer: parts.producer, inputs, outputs: g.outputs, nodes: Vec::new(), consts, drops: Vec::new() };
-        m.nodes = m.order(g.nodes)?;
-        m.prepare();
-        m.plan_drops();
-        Ok(m)
-    }
-
-    /// The nodes in an order where each runs after the nodes it reads from
-    /// (files are meant to be in that order already; this also accepts those
-    /// that are not).
-    fn order(&self, nodes: Vec<Node>) -> Result<Vec<Node>> {
-        let mut known: HashSet<String> = self.consts.keys().cloned().collect();
-        known.extend(self.inputs.iter().map(|p| p.name.clone()));
-        known.insert(String::new());
-        let mut pending: Vec<Option<Node>> = nodes.into_iter().map(Some).collect();
-        let mut out = Vec::with_capacity(pending.len());
-        loop {
-            let mut progressed = false;
-            for slot in pending.iter_mut() {
-                let ready = slot.as_ref().is_some_and(|n| n.inputs.iter().all(|i| known.contains(i)));
-                if ready && let Some(n) = slot.take() {
-                    known.extend(n.outputs.iter().cloned());
-                    out.push(n);
-                    progressed = true;
-                }
-            }
-            if !progressed {
-                break;
-            }
-        }
-        let stuck: Vec<&Node> = pending.iter().flatten().collect();
-        if let Some(n) = stuck.first() {
-            let missing: Vec<&String> = n.inputs.iter().filter(|i| !known.contains(*i)).collect();
-            bail!("ONNX node {} ({}) reads {:?}, which nothing in the model makes", n.name, n.op, missing);
-        }
-        Ok(out)
-    }
-
-    /// Work done once at load time instead of on every run.
-    fn prepare(&mut self) {
-        for i in 0..self.nodes.len() {
-            // Gemm with transB = 1 (every exported Linear layer): keep the
-            // weight transposed so a run multiplies without copying it first
-            let n = &self.nodes[i];
-            if n.op == "Gemm" && n.int("transB", 0) == 1 && n.inputs.len() > 1 {
-                let wname = n.inputs[1].clone();
-                let used_elsewhere = self.nodes.iter().enumerate().any(|(j, m)| j != i && m.inputs.contains(&wname));
-                if let Some(w) = self.consts.get(&wname)
-                    && w.t.ndim() == 2
-                    && let Ok(t) = w.t.t()
-                {
-                    let v = Value { t, kind: w.kind };
-                    let name = if used_elsewhere { format!("{wname}\u{0}transposed") } else { wname.clone() };
-                    self.consts.insert(name.clone(), v);
-                    let n = &mut self.nodes[i];
-                    n.inputs[1] = name;
-                    n.attrs.insert("transB".into(), Attr::Int(0));
-                }
-            }
-        }
-    }
-
-    fn plan_drops(&mut self) {
-        let keep: HashSet<&str> = self.outputs.iter().map(|p| p.name.as_str()).collect();
-        let mut last: HashMap<&str, usize> = HashMap::new();
-        for (i, n) in self.nodes.iter().enumerate() {
-            for name in n.inputs.iter().chain(&n.outputs) {
-                last.insert(name.as_str(), i);
-            }
-        }
-        let mut drops = vec![Vec::new(); self.nodes.len()];
-        for (name, i) in last {
-            if !keep.contains(name) && !self.consts.contains_key(name) && !name.is_empty() {
-                drops[i].push(name.to_string());
-            }
-        }
-        self.drops = drops;
+        Ok(Model { ir_version: parts.ir_version, opset, producer: parts.producer, inputs: graph.inputs.clone(), outputs: graph.outputs.clone(), graph })
     }
 
     /// Computes the outputs from the inputs given by name; returns every graph
@@ -333,47 +486,26 @@ impl Model {
             check_input(p, t)?;
             let kind = proto::kind_of(p.elem)?;
             let t = if kind == Kind::Float { (*t).clone() } else { t.map(f32::trunc) };
-            env.insert(p.name.clone(), Value { t, kind });
+            env.insert(p.name.clone(), Value { t, kind, elem: if p.elem == 0 { proto::dt::FLOAT } else { p.elem } });
         }
         for p in &self.inputs {
             if !env.contains_key(&p.name) {
                 bail!("the model needs input {}", p.describe());
             }
         }
-        for (i, n) in self.nodes.iter().enumerate() {
-            let outs = {
-                let ins: Vec<Option<&Value>> = n.inputs.iter().map(|s| if s.is_empty() { None } else { env.get(s).or_else(|| self.consts.get(s)) }).collect();
-                ops::run(n, &ins, self.opset).map_err(|e| {
-                    let who = if n.name.is_empty() { n.op.clone() } else { format!("{} ({})", n.name, n.op) };
-                    MlError(format!("ONNX node {who}: {e}"))
-                })?
-            };
-            for (name, v) in n.outputs.iter().zip(outs) {
-                if !name.is_empty() {
-                    env.insert(name.clone(), v);
-                }
-            }
-            for d in &self.drops[i] {
-                env.remove(d);
-            }
-        }
-        let mut out = Vec::with_capacity(self.outputs.len());
-        for p in &self.outputs {
-            let v = env.get(&p.name).or_else(|| self.consts.get(&p.name)).ok_or_else(|| MlError(format!("the model did not compute its output {}", p.name)))?;
-            out.push((p.name.clone(), v.t.clone()));
-        }
-        Ok(out)
+        let outs = self.graph.exec(env, None, self.opset).map_err(|e| MlError(e.0.replace("the graph did not", "the model did not")))?;
+        Ok(self.outputs.iter().zip(outs).map(|(p, v)| (p.name.clone(), v.t)).collect())
     }
 
     /// The number of weight tensors and of values in them.
     pub fn weight_count(&self) -> (usize, usize) {
-        (self.consts.len(), self.consts.values().map(|v| v.t.numel()).sum())
+        (self.graph.consts.len(), self.graph.consts.values().map(|v| v.t.numel()).sum())
     }
 
     /// How many nodes of each operator the graph has.
     pub fn op_counts(&self) -> BTreeMap<String, usize> {
         let mut m = BTreeMap::new();
-        for n in &self.nodes {
+        for n in &self.graph.nodes {
             *m.entry(n.op.clone()).or_insert(0) += 1;
         }
         m
@@ -394,7 +526,7 @@ impl Model {
             s.push_str(&format!("  {}\n", p.describe()));
         }
         let ops: Vec<String> = self.op_counts().iter().map(|(k, v)| format!("{k} {v}")).collect();
-        s.push_str(&format!("nodes: {} ({})\n", self.nodes.len(), ops.join(", ")));
+        s.push_str(&format!("nodes: {} ({})\n", self.graph.nodes.len(), ops.join(", ")));
         let (tensors, values) = self.weight_count();
         s.push_str(&format!("weights: {values} values in {tensors} tensors"));
         s

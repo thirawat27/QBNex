@@ -1,9 +1,10 @@
 //! The operators that slide a window over images: Conv, ConvTranspose,
 //! MaxPool, AveragePool, and Resize.
 //!
-//! Convolutions run on 1-D `(N, C, L)` and 2-D `(N, C, H, W)` inputs. A 1-D
-//! input is treated as an image of height 1, so one set of loops covers both.
-//! The products themselves go through [`backend::matmul`] (im2col: every window
+//! Convolutions and pooling run on 1-D `(N, C, L)`, 2-D `(N, C, H, W)` and
+//! 3-D `(N, C, D, H, W)` inputs. Every input is treated as a volume (a 1-D one
+//! has depth and height 1), so one set of loops covers all three. The
+//! products themselves go through [`backend::matmul`] (im2col: every window
 //! becomes a column), which sends large ones to the GPU.
 
 use super::{Node, Value};
@@ -11,68 +12,93 @@ use crate::backend;
 use crate::tensor::{Tensor, fmt_shape};
 use crate::{Result, bail};
 
-/// The window of a convolution or pooling along the two image axes.
+/// The window of a convolution or pooling along the three volume axes.
 pub(super) struct Win {
-    pub k: [usize; 2],
-    pub s: [usize; 2],
-    pub d: [usize; 2],
-    pub pb: [usize; 2],
-    pub pe: [usize; 2],
-    pub out: [usize; 2],
+    pub k: [usize; 3],
+    pub s: [usize; 3],
+    pub d: [usize; 3],
+    pub pb: [usize; 3],
+    pub pe: [usize; 3],
+    pub out: [usize; 3],
 }
 
-/// Batch, channels, height, width of an input (height 1 for 1-D).
+/// Batch, channels and the depth, height, width of an input.
 struct Img {
     n: usize,
     c: usize,
-    h: usize,
-    w: usize,
+    sz: [usize; 3],
 }
 
-fn image(x: &Tensor, what: &str) -> Result<(Img, usize)> {
-    let s = x.shape();
-    match s.len() {
-        3 => Ok((Img { n: s[0], c: s[1], h: 1, w: s[2] }, 1)),
-        4 => Ok((Img { n: s[0], c: s[1], h: s[2], w: s[3] }, 2)),
-        _ => bail!("{what} runs on (N, C, L) and (N, C, H, W) inputs, not on shape {}", fmt_shape(s)),
+impl Img {
+    fn vol(&self) -> usize {
+        self.sz.iter().product()
     }
 }
 
-/// An attribute with one value per spatial axis, as a pair for the two image
-/// axes (a 1-D input gets `lead` for its height axis).
-fn pair(node: &Node, key: &str, sp: usize, default: usize, lead: usize) -> Result<[usize; 2]> {
+/// The input as a volume, and how many spatial axes it really has.
+fn image(x: &Tensor, what: &str) -> Result<(Img, usize)> {
+    let s = x.shape();
+    match s.len() {
+        3 => Ok((Img { n: s[0], c: s[1], sz: [1, 1, s[2]] }, 1)),
+        4 => Ok((Img { n: s[0], c: s[1], sz: [1, s[2], s[3]] }, 2)),
+        5 => Ok((Img { n: s[0], c: s[1], sz: [s[2], s[3], s[4]] }, 3)),
+        _ => bail!("{what} runs on (N, C, L), (N, C, H, W) and (N, C, D, H, W) inputs, not on shape {}", fmt_shape(s)),
+    }
+}
+
+/// The output shape `(n, c, spatial...)` for `sp` spatial axes.
+fn shape_of(n: usize, c: usize, out: [usize; 3], sp: usize) -> Vec<usize> {
+    let mut s = vec![n, c];
+    s.extend_from_slice(&out[3 - sp..]);
+    s
+}
+
+/// An attribute with one value per spatial axis, as three for the volume
+/// axes (the axes an input does not have get `lead`).
+fn triple(node: &Node, key: &str, sp: usize, default: usize, lead: usize) -> Result<[usize; 3]> {
+    let mut r = [lead; 3];
     let Some(v) = node.ints(key) else {
-        return Ok(if sp == 1 { [lead, default] } else { [default, default] });
+        for x in &mut r[3 - sp..] {
+            *x = default;
+        }
+        return Ok(r);
     };
     // output_shape may list more axes than the spatial ones: the last ones count
     let v: Vec<i64> = if key == "output_shape" && v.len() > sp { v[v.len() - sp..].to_vec() } else { v };
     if v.len() != sp || v.iter().any(|&x| x < 0) {
         bail!("{key} {v:?} does not fit {sp} spatial axes");
     }
-    Ok(if sp == 1 { [lead, v[0] as usize] } else { [v[0] as usize, v[1] as usize] })
+    for (i, &x) in v.iter().enumerate() {
+        r[3 - sp + i] = x as usize;
+    }
+    Ok(r)
 }
 
-/// `pads` as (begin, end) pairs.
-fn pads(node: &Node, sp: usize) -> Result<([usize; 2], [usize; 2])> {
-    let Some(v) = node.ints("pads") else { return Ok(([0, 0], [0, 0])) };
+/// `pads` as (begin, end) for the three volume axes.
+fn pads(node: &Node, sp: usize) -> Result<([usize; 3], [usize; 3])> {
+    let (mut b, mut e) = ([0; 3], [0; 3]);
+    let Some(v) = node.ints("pads") else { return Ok((b, e)) };
     if v.len() != 2 * sp || v.iter().any(|&x| x < 0) {
         bail!("pads {v:?} does not fit {sp} spatial axes");
     }
-    let u: Vec<usize> = v.iter().map(|&x| x as usize).collect();
-    Ok(if sp == 1 { ([0, u[0]], [0, u[1]]) } else { ([u[0], u[1]], [u[2], u[3]]) })
+    for i in 0..sp {
+        b[3 - sp + i] = v[i] as usize;
+        e[3 - sp + i] = v[sp + i] as usize;
+    }
+    Ok((b, e))
 }
 
 /// Strides, dilations, padding (incl. `auto_pad`) and output size of a window.
-fn window(node: &Node, sp: usize, input: [usize; 2], k: [usize; 2], ceil: bool) -> Result<Win> {
-    let s = pair(node, "strides", sp, 1, 1)?;
-    let d = pair(node, "dilations", sp, 1, 1)?;
+fn window(node: &Node, sp: usize, input: [usize; 3], k: [usize; 3], ceil: bool) -> Result<Win> {
+    let s = triple(node, "strides", sp, 1, 1)?;
+    let d = triple(node, "dilations", sp, 1, 1)?;
     if s.contains(&0) || d.contains(&0) || k.contains(&0) {
         bail!("strides, dilations and kernel sizes must be at least 1");
     }
     let (mut pb, mut pe) = pads(node, sp)?;
     let auto = node.text("auto_pad", "NOTSET");
-    let mut out = [0; 2];
-    for a in 0..2 {
+    let mut out = [0; 3];
+    for a in 0..3 {
         let eff = (k[a] - 1) * d[a] + 1;
         match auto.as_str() {
             "SAME_UPPER" | "SAME_LOWER" => {
@@ -98,32 +124,41 @@ fn window(node: &Node, sp: usize, input: [usize; 2], k: [usize; 2], ceil: bool) 
     Ok(Win { k, s, d, pb, pe, out })
 }
 
+/// Where window position `o`, kernel tap `i` of axis `a` reads the input
+/// (`None` in the padding).
+fn tap(win: &Win, a: usize, o: usize, i: usize, len: usize) -> Option<usize> {
+    let p = (o * win.s[a] + i * win.d[a]) as isize - win.pb[a] as isize;
+    (p >= 0 && (p as usize) < len).then_some(p as usize)
+}
+
 /// Columns of the windows of channels `c0 .. c0 + cg`, for all images:
-/// `[cg * kh * kw, n * oh * ow]`.
+/// `[cg * kd * kh * kw, n * od * oh * ow]`.
 fn im2col(x: &[f32], img: &Img, c0: usize, cg: usize, win: &Win) -> Vec<f32> {
-    let [kh, kw] = win.k;
-    let [oh, ow] = win.out;
-    let (hw, ohw) = (img.h * img.w, oh * ow);
-    let width = img.n * ohw;
-    let mut cols = vec![0.0f32; cg * kh * kw * width];
+    let [kd, kh, kw] = win.k;
+    let [od, oh, ow] = win.out;
+    let [_, h, w] = img.sz;
+    let (vol, ovol) = (img.vol(), od * oh * ow);
+    let width = img.n * ovol;
+    let mut cols = vec![0.0f32; cg * kd * kh * kw * width];
     for c in 0..cg {
-        for i in 0..kh {
-            for j in 0..kw {
-                let row = (c * kh + i) * kw + j;
-                let dst = &mut cols[row * width..(row + 1) * width];
-                for b in 0..img.n {
-                    let src = &x[(b * img.c + c0 + c) * hw..][..hw];
-                    for oy in 0..oh {
-                        let iy = (oy * win.s[0] + i * win.d[0]) as isize - win.pb[0] as isize;
-                        if iy < 0 || iy >= img.h as isize {
-                            continue;
-                        }
-                        let srow = &src[iy as usize * img.w..][..img.w];
-                        let drow = &mut dst[b * ohw + oy * ow..][..ow];
-                        for (ox, v) in drow.iter_mut().enumerate() {
-                            let ix = (ox * win.s[1] + j * win.d[1]) as isize - win.pb[1] as isize;
-                            if ix >= 0 && (ix as usize) < img.w {
-                                *v = srow[ix as usize];
+        for kz in 0..kd {
+            for ky in 0..kh {
+                for kx in 0..kw {
+                    let row = ((c * kd + kz) * kh + ky) * kw + kx;
+                    let dst = &mut cols[row * width..(row + 1) * width];
+                    for b in 0..img.n {
+                        let src = &x[(b * img.c + c0 + c) * vol..][..vol];
+                        for oz in 0..od {
+                            let Some(iz) = tap(win, 0, oz, kz, img.sz[0]) else { continue };
+                            for oy in 0..oh {
+                                let Some(iy) = tap(win, 1, oy, ky, h) else { continue };
+                                let srow = &src[(iz * h + iy) * w..][..w];
+                                let drow = &mut dst[b * ovol + (oz * oh + oy) * ow..][..ow];
+                                for (ox, v) in drow.iter_mut().enumerate() {
+                                    if let Some(ix) = tap(win, 2, ox, kx, w) {
+                                        *v = srow[ix];
+                                    }
+                                }
                             }
                         }
                     }
@@ -134,9 +169,11 @@ fn im2col(x: &[f32], img: &Img, c0: usize, cg: usize, win: &Win) -> Vec<f32> {
     cols
 }
 
-fn kernel(w: &Tensor, sp: usize) -> [usize; 2] {
+fn kernel(w: &Tensor, sp: usize) -> [usize; 3] {
     let s = w.shape();
-    if sp == 1 { [1, s[2]] } else { [s[2], s[3]] }
+    let mut k = [1; 3];
+    k[3 - sp..].copy_from_slice(&s[2..]);
+    k
 }
 
 fn check_bias(b: Option<&Tensor>, m: usize) -> Result<()> {
@@ -161,28 +198,27 @@ pub(super) fn conv(node: &Node, x: &Tensor, w: &Tensor, b: Option<&Tensor>) -> R
     }
     check_bias(b, m)?;
     let k = kernel(w, sp);
-    let win = window(node, sp, [img.h, img.w], k, false)?;
-    let ohw = win.out[0] * win.out[1];
-    let (mg, kk) = (m / group, cg * k[0] * k[1]);
-    let mut y = vec![0.0f32; img.n * m * ohw];
+    let win = window(node, sp, img.sz, k, false)?;
+    let ovol: usize = win.out.iter().product();
+    let (mg, kk) = (m / group, cg * k.iter().product::<usize>());
+    let mut y = vec![0.0f32; img.n * m * ovol];
     for g in 0..group {
         let cols = im2col(x.data(), &img, g * cg, cg, &win);
         let wg = &w.data()[g * mg * kk..(g + 1) * mg * kk];
-        let r = backend::matmul(wg, &cols, mg, kk, img.n * ohw);
+        let r = backend::matmul(wg, &cols, mg, kk, img.n * ovol);
         for bi in 0..img.n {
             for mm in 0..mg {
                 let oc = g * mg + mm;
                 let bias = b.map_or(0.0, |t| t.data()[oc]);
-                let dst = &mut y[(bi * m + oc) * ohw..][..ohw];
-                let src = &r[mm * img.n * ohw + bi * ohw..][..ohw];
+                let dst = &mut y[(bi * m + oc) * ovol..][..ovol];
+                let src = &r[mm * img.n * ovol + bi * ovol..][..ovol];
                 for (d, &s) in dst.iter_mut().zip(src) {
                     *d = s + bias;
                 }
             }
         }
     }
-    let shape = if sp == 1 { vec![img.n, m, win.out[1]] } else { vec![img.n, m, win.out[0], win.out[1]] };
-    Tensor::new(&shape, y)
+    Tensor::new(&shape_of(img.n, m, win.out, sp), y)
 }
 
 /// `ConvTranspose`: `x (N, C, ...)`, weights `(C, M / group, k...)`, bias `(M,)`.
@@ -199,18 +235,18 @@ pub(super) fn conv_transpose(node: &Node, x: &Tensor, w: &Tensor, b: Option<&Ten
     let m = mg * group;
     check_bias(b, m)?;
     let k = kernel(w, sp);
-    let s = pair(node, "strides", sp, 1, 1)?;
-    let d = pair(node, "dilations", sp, 1, 1)?;
-    let extra = pair(node, "output_padding", sp, 0, 0)?;
+    let s = triple(node, "strides", sp, 1, 1)?;
+    let d = triple(node, "dilations", sp, 1, 1)?;
+    let extra = triple(node, "output_padding", sp, 0, 0)?;
     if s.contains(&0) || d.contains(&0) {
         bail!("strides and dilations must be at least 1");
     }
     let (mut pb, mut pe) = pads(node, sp)?;
     let auto = node.text("auto_pad", "NOTSET");
-    let wanted = if node.has("output_shape") { Some(pair(node, "output_shape", sp, 1, 1)?) } else { None };
-    let input = [img.h, img.w];
-    let mut out = [0; 2];
-    for a in 0..2 {
+    let wanted = if node.has("output_shape") { Some(triple(node, "output_shape", sp, 1, 1)?) } else { None };
+    let input = img.sz;
+    let mut out = [0; 3];
+    for a in 0..3 {
         let full = s[a] * (input[a].max(1) - 1) + extra[a] + (k[a] - 1) * d[a] + 1;
         let target = match (&wanted, auto.as_str()) {
             (Some(o), _) => Some(o[a]),
@@ -231,17 +267,22 @@ pub(super) fn conv_transpose(node: &Node, x: &Tensor, w: &Tensor, b: Option<&Ten
         }
         out[a] = full - pb[a] - pe[a];
     }
-    let (hw, ohw) = (img.h * img.w, out[0] * out[1]);
-    let kk = k[0] * k[1];
-    let nhw = img.n * hw;
-    let mut y = vec![0.0f32; img.n * m * ohw];
+    let (vol, ovol) = (img.vol(), out.iter().product::<usize>());
+    let kk: usize = k.iter().product();
+    let nv = img.n * vol;
+    let [_, h, wd] = img.sz;
+    let place = |a: usize, i: usize, j: usize| -> Option<usize> {
+        let o = (i * s[a] + j * d[a]) as isize - pb[a] as isize;
+        (o >= 0 && (o as usize) < out[a]).then_some(o as usize)
+    };
+    let mut y = vec![0.0f32; img.n * m * ovol];
     for g in 0..group {
-        // this group's inputs as [cg, n * h * w]
-        let mut xg = vec![0.0f32; cg * nhw];
+        // this group's inputs as [cg, n * volume]
+        let mut xg = vec![0.0f32; cg * nv];
         for ci in 0..cg {
             for bi in 0..img.n {
-                let src = &x.data()[(bi * img.c + g * cg + ci) * hw..][..hw];
-                xg[ci * nhw + bi * hw..][..hw].copy_from_slice(src);
+                let src = &x.data()[(bi * img.c + g * cg + ci) * vol..][..vol];
+                xg[ci * nv + bi * vol..][..vol].copy_from_slice(src);
             }
         }
         // its weights [cg, mg * kk], transposed to [mg * kk, cg]
@@ -253,23 +294,26 @@ pub(super) fn conv_transpose(node: &Node, x: &Tensor, w: &Tensor, b: Option<&Ten
                 wt[r * cg + ci] = wg[ci * rows + r];
             }
         }
-        let cols = backend::matmul(&wt, &xg, rows, cg, nhw);
+        let cols = backend::matmul(&wt, &xg, rows, cg, nv);
         // each column adds its kernel-sized patch to the output
         for mm in 0..mg {
-            for i in 0..k[0] {
-                for j in 0..k[1] {
-                    let row = &cols[((mm * k[0] + i) * k[1] + j) * nhw..][..nhw];
-                    for bi in 0..img.n {
-                        let plane = &mut y[(bi * m + g * mg + mm) * ohw..][..ohw];
-                        for iy in 0..img.h {
-                            let oy = (iy * s[0] + i * d[0]) as isize - pb[0] as isize;
-                            if oy < 0 || oy >= out[0] as isize {
-                                continue;
-                            }
-                            for ix in 0..img.w {
-                                let ox = (ix * s[1] + j * d[1]) as isize - pb[1] as isize;
-                                if ox >= 0 && (ox as usize) < out[1] {
-                                    plane[oy as usize * out[1] + ox as usize] += row[bi * hw + iy * img.w + ix];
+            for kz in 0..k[0] {
+                for ky in 0..k[1] {
+                    for kx in 0..k[2] {
+                        let row = &cols[(((mm * k[0] + kz) * k[1] + ky) * k[2] + kx) * nv..][..nv];
+                        for bi in 0..img.n {
+                            let plane = &mut y[(bi * m + g * mg + mm) * ovol..][..ovol];
+                            for iz in 0..img.sz[0] {
+                                let Some(oz) = place(0, iz, kz) else { continue };
+                                for iy in 0..h {
+                                    let Some(oy) = place(1, iy, ky) else { continue };
+                                    let src = &row[bi * vol + (iz * h + iy) * wd..][..wd];
+                                    let dst = (oz * out[1] + oy) * out[2];
+                                    for (ix, &v) in src.iter().enumerate() {
+                                        if let Some(ox) = place(2, ix, kx) {
+                                            plane[dst + ox] += v;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -281,14 +325,13 @@ pub(super) fn conv_transpose(node: &Node, x: &Tensor, w: &Tensor, b: Option<&Ten
     if let Some(b) = b {
         for bi in 0..img.n {
             for (oc, &bv) in b.data().iter().enumerate() {
-                for v in &mut y[(bi * m + oc) * ohw..][..ohw] {
+                for v in &mut y[(bi * m + oc) * ovol..][..ovol] {
                     *v += bv;
                 }
             }
         }
     }
-    let shape = if sp == 1 { vec![img.n, m, out[1]] } else { vec![img.n, m, out[0], out[1]] };
-    Tensor::new(&shape, y)
+    Tensor::new(&shape_of(img.n, m, out, sp), y)
 }
 
 /// `MaxPool` (with the optional indices output) and `AveragePool`.
@@ -298,64 +341,71 @@ pub(super) fn pool(node: &Node, x: &Tensor, max: bool) -> Result<Vec<Value>> {
     if !node.has("kernel_shape") {
         bail!("{what} needs kernel_shape");
     }
-    let k = pair(node, "kernel_shape", sp, 1, 1)?;
-    let win = window(node, sp, [img.h, img.w], k, node.int("ceil_mode", 0) == 1)?;
+    let k = triple(node, "kernel_shape", sp, 1, 1)?;
+    let win = window(node, sp, img.sz, k, node.int("ceil_mode", 0) == 1)?;
     let include_pad = node.int("count_include_pad", 0) == 1;
     let column_major = node.int("storage_order", 0) == 1;
-    let [oh, ow] = win.out;
-    let (hw, ohw) = (img.h * img.w, oh * ow);
-    let mut y = vec![0.0f32; img.n * img.c * ohw];
+    let [od, oh, ow] = win.out;
+    let (vol, ovol) = (img.vol(), od * oh * ow);
+    let mut y = vec![0.0f32; img.n * img.c * ovol];
     let want_idx = max && node.wants(1);
     let mut idx = if want_idx { vec![0.0f32; y.len()] } else { Vec::new() };
-    let (h, w) = (img.h as isize, img.w as isize);
+    let sz = img.sz.map(|v| v as isize);
     // the padded area a window may count with count_include_pad
-    let (lo_y, lo_x) = (-(win.pb[0] as isize), -(win.pb[1] as isize));
-    let (hi_y, hi_x) = (h + win.pe[0] as isize, w + win.pe[1] as isize);
+    let lo: [isize; 3] = std::array::from_fn(|a| -(win.pb[a] as isize));
+    let hi: [isize; 3] = std::array::from_fn(|a| sz[a] + win.pe[a] as isize);
     for plane in 0..img.n * img.c {
-        let src = &x.data()[plane * hw..][..hw];
-        for oy in 0..oh {
-            for ox in 0..ow {
-                let y0 = (oy * win.s[0]) as isize - win.pb[0] as isize;
-                let x0 = (ox * win.s[1]) as isize - win.pb[1] as isize;
-                let mut best = f32::NEG_INFINITY;
-                let mut best_at = 0usize;
-                let (mut sum, mut count, mut padded) = (0.0f32, 0usize, 0usize);
-                for i in 0..win.k[0] {
-                    let iy = y0 + (i * win.d[0]) as isize;
-                    for j in 0..win.k[1] {
-                        let ix = x0 + (j * win.d[1]) as isize;
-                        if iy >= lo_y && iy < hi_y && ix >= lo_x && ix < hi_x {
-                            padded += 1;
-                        }
-                        if iy < 0 || iy >= h || ix < 0 || ix >= w {
-                            continue;
-                        }
-                        let v = src[iy as usize * img.w + ix as usize];
-                        if max {
-                            if v > best || count == 0 {
-                                best = v;
-                                best_at = if column_major { ix as usize * img.h + iy as usize } else { iy as usize * img.w + ix as usize };
+        let src = &x.data()[plane * vol..][..vol];
+        for oz in 0..od {
+            for oy in 0..oh {
+                for ox in 0..ow {
+                    let o = [oz, oy, ox];
+                    let start: [isize; 3] = std::array::from_fn(|a| (o[a] * win.s[a]) as isize - win.pb[a] as isize);
+                    let mut best = f32::NEG_INFINITY;
+                    let mut best_at = 0usize;
+                    let (mut sum, mut count, mut padded) = (0.0f32, 0usize, 0usize);
+                    for i in 0..win.k[0] {
+                        let iz = start[0] + (i * win.d[0]) as isize;
+                        for j in 0..win.k[1] {
+                            let iy = start[1] + (j * win.d[1]) as isize;
+                            for l in 0..win.k[2] {
+                                let ix = start[2] + (l * win.d[2]) as isize;
+                                let p = [iz, iy, ix];
+                                if (0..3).all(|a| p[a] >= lo[a] && p[a] < hi[a]) {
+                                    padded += 1;
+                                }
+                                if (0..3).any(|a| p[a] < 0 || p[a] >= sz[a]) {
+                                    continue;
+                                }
+                                let at = ((iz * sz[1] + iy) * sz[2] + ix) as usize;
+                                let v = src[at];
+                                if max {
+                                    if v > best || count == 0 {
+                                        best = v;
+                                        best_at = if column_major && sp == 2 { ix as usize * img.sz[1] + iy as usize } else { at };
+                                    }
+                                } else {
+                                    sum += v;
+                                }
+                                count += 1;
                             }
-                        } else {
-                            sum += v;
                         }
-                        count += 1;
                     }
-                }
-                let at = plane * ohw + oy * ow + ox;
-                y[at] = if max {
-                    best
-                } else {
-                    let div = if include_pad { padded } else { count };
-                    if div == 0 { 0.0 } else { sum / div as f32 }
-                };
-                if want_idx {
-                    idx[at] = (plane * hw + best_at) as f32;
+                    let at = plane * ovol + (oz * oh + oy) * ow + ox;
+                    y[at] = if max {
+                        best
+                    } else {
+                        let div = if include_pad { padded } else { count };
+                        if div == 0 { 0.0 } else { sum / div as f32 }
+                    };
+                    if want_idx {
+                        idx[at] = (plane * vol + best_at) as f32;
+                    }
                 }
             }
         }
     }
-    let shape = if sp == 1 { vec![img.n, img.c, ow] } else { vec![img.n, img.c, oh, ow] };
+    let shape = shape_of(img.n, img.c, win.out, sp);
     let mut out = vec![Value::float(Tensor::new(&shape, y)?)];
     if want_idx {
         out.push(Value::int(Tensor::new(&shape, idx)?));
@@ -365,9 +415,18 @@ pub(super) fn pool(node: &Node, x: &Tensor, max: bool) -> Result<Vec<Value>> {
 
 // ------------------------------------------------------------------ Resize
 
+/// How Resize maps output positions of one axis to input positions.
+struct Axis {
+    scale: f32,
+    len_in: usize,
+    len_out: usize,
+    /// The region of interest of tf_crop_and_resize (start, end) as fractions.
+    roi: (f32, f32),
+}
+
 /// Where output position `x` of an axis samples the input.
-fn source(mode: &str, x: usize, scale: f32, len_in: usize, len_out: usize) -> f32 {
-    let xf = x as f32;
+fn source(mode: &str, x: usize, ax: &Axis) -> f32 {
+    let (xf, scale, len_in, len_out) = (x as f32, ax.scale, ax.len_in, ax.len_out);
     match mode {
         "asymmetric" => xf / scale,
         "align_corners" => {
@@ -388,6 +447,11 @@ fn source(mode: &str, x: usize, scale: f32, len_in: usize, len_out: usize) -> f3
             let adjust = len_out as f32 / (scale * len_in as f32);
             let center = len_in as f32 / 2.0;
             center * (1.0 - adjust) + (xf + 0.5) / scale - 0.5
+        }
+        "tf_crop_and_resize" => {
+            let (s, e) = ax.roi;
+            let last = len_in as f32 - 1.0;
+            if len_out > 1 { s * last + xf * (e - s) * last / (len_out as f32 - 1.0) } else { 0.5 * (s + e) * last }
         }
         _ => (xf + 0.5) / scale - 0.5,
     }
@@ -422,16 +486,74 @@ struct Sampling {
     nearest: String,
     cubic_a: f32,
     exclude_outside: bool,
+    antialias: bool,
 }
 
-/// The input positions and weights each output position of one axis reads.
-fn taps(how: &Sampling, scale: f32, len_in: usize, len_out: usize) -> Vec<Vec<(usize, f32)>> {
+fn cubic_weight(a: f32, x: f32) -> f32 {
+    let x = x.abs();
+    if x <= 1.0 {
+        ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0
+    } else if x < 2.0 {
+        ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a
+    } else {
+        0.0
+    }
+}
+
+/// The taps of linear and cubic sampling with an antialias filter: when an axis
+/// shrinks, the filter widens by the inverse of the scale, so every input
+/// position contributes (the rule of the ONNX reference implementation).
+fn antialias_taps(how: &Sampling, v: f32, scale: f32, len_in: usize) -> Vec<(usize, f32)> {
+    let s = scale.min(1.0);
+    let fl = v.floor();
+    // the input position on the left of v is preferred: an integer v counts as the end of its interval
+    let ratio = if v == fl { 1.0 } else { v - fl };
+    let base = (v - ratio).round() as i64;
+    let (start, end) = if how.mode == "cubic" {
+        let st = (-2.0 / s).floor() as i64 + 1;
+        (st, 2 - st)
+    } else {
+        let st = (-1.0 / s).floor() as i64 + 1;
+        (st, 2 - st)
+    };
+    let last = len_in as i64 - 1;
+    let mut t: Vec<(usize, f32)> = Vec::new();
+    let mut total = 0.0f32;
+    for i in start..end {
+        let arg = s * (i as f32 - ratio);
+        let w = if how.mode == "cubic" { cubic_weight(how.cubic_a, arg) } else { (1.0 - arg.abs()).clamp(0.0, 1.0) };
+        let p = base + i;
+        if how.exclude_outside && (p < 0 || p > last) {
+            continue;
+        }
+        total += w;
+        t.push((p.clamp(0, last) as usize, w));
+    }
+    if total != 0.0 {
+        for p in &mut t {
+            p.1 /= total;
+        }
+    }
+    t
+}
+
+/// The input positions and weights each output position of one axis reads,
+/// and whether it lies outside the input (tf_crop_and_resize extrapolates there).
+fn taps(how: &Sampling, ax: &Axis) -> (Vec<Vec<(usize, f32)>>, Vec<bool>) {
+    let (len_in, scale) = (ax.len_in, ax.scale);
     let last = len_in as f32 - 1.0;
     let clamp = |i: f32| -> usize { i.clamp(0.0, last) as usize };
-    (0..len_out)
+    let crop = how.coords == "tf_crop_and_resize";
+    let mut outside = vec![false; ax.len_out];
+    let t = (0..ax.len_out)
         .map(|x| {
-            let v = source(&how.coords, x, scale, len_in, len_out);
+            let v = source(&how.coords, x, ax);
+            if crop && (v < 0.0 || v > last) {
+                outside[x] = true;
+                return Vec::new();
+            }
             match how.mode.as_str() {
+                "linear" | "cubic" if how.antialias => antialias_taps(how, v, scale, len_in),
                 "linear" => {
                     let v = v.clamp(0.0, last);
                     let x1 = (v as usize).min(len_in - 1);
@@ -446,12 +568,7 @@ fn taps(how: &Sampling, scale: f32, len_in: usize, len_out: usize) -> Vec<Vec<(u
                     let base = v.floor();
                     let s = v - base;
                     let a = how.cubic_a;
-                    let c = [
-                        ((a * (s + 1.0) - 5.0 * a) * (s + 1.0) + 8.0 * a) * (s + 1.0) - 4.0 * a,
-                        ((a + 2.0) * s - (a + 3.0)) * s * s + 1.0,
-                        ((a + 2.0) * (1.0 - s) - (a + 3.0)) * (1.0 - s) * (1.0 - s) + 1.0,
-                        ((a * (2.0 - s) - 5.0 * a) * (2.0 - s) + 8.0 * a) * (2.0 - s) - 4.0 * a,
-                    ];
+                    let c = [cubic_weight(a, s + 1.0), cubic_weight(a, s), cubic_weight(a, 1.0 - s), cubic_weight(a, 2.0 - s)];
                     let mut t: Vec<(usize, f32)> = Vec::with_capacity(4);
                     let mut total = 0.0;
                     for (i, &w) in c.iter().enumerate() {
@@ -472,24 +589,30 @@ fn taps(how: &Sampling, scale: f32, len_in: usize, len_out: usize) -> Vec<Vec<(u
                 _ => vec![(clamp(nearest(v, &how.nearest, scale < 1.0)), 1.0)],
             }
         })
-        .collect()
+        .collect();
+    (t, outside)
 }
 
-/// Resamples one axis.
-fn resample_axis(x: &Tensor, axis: usize, len_out: usize, scale: f32, how: &Sampling) -> Result<Tensor> {
+/// Resamples one axis; positions outside the input (tf_crop_and_resize) get `fill`.
+fn resample_axis(x: &Tensor, axis: usize, ax: &Axis, how: &Sampling, fill: f32) -> Result<Tensor> {
     let s = x.shape();
     let len_in = s[axis];
     if len_in == 0 {
         bail!("cannot resize an empty axis");
     }
+    let len_out = ax.len_out;
     let outer: usize = s[..axis].iter().product();
     let inner: usize = s[axis + 1..].iter().product();
-    let t = taps(how, scale, len_in, len_out);
+    let (t, outside) = taps(how, ax);
     let mut out = vec![0.0f32; outer * len_out * inner];
     let src = x.data();
     for o in 0..outer {
         for (j, tj) in t.iter().enumerate() {
             let dst = &mut out[(o * len_out + j) * inner..][..inner];
+            if outside[j] {
+                dst.fill(fill);
+                continue;
+            }
             for &(i, w) in tj {
                 let row = &src[(o * len_in + i) * inner..][..inner];
                 for (d, &v) in dst.iter_mut().zip(row) {
@@ -516,6 +639,7 @@ pub(super) fn resize(node: &Node, ins: &[Option<&Value>], opset: i64) -> Result<
         nearest: if old { "simple".into() } else { node.text("nearest_mode", "round_prefer_floor") },
         cubic_a: node.float("cubic_coeff_a", -0.75),
         exclude_outside: node.int("exclude_outside", 0) == 1,
+        antialias: node.int("antialias", 0) == 1,
     };
     if how.mode == "bilinear" || how.mode == "trilinear" {
         how.mode = "linear".into();
@@ -523,9 +647,7 @@ pub(super) fn resize(node: &Node, ins: &[Option<&Value>], opset: i64) -> Result<
     if !matches!(how.mode.as_str(), "nearest" | "linear" | "cubic") {
         bail!("mode {} is not supported (nearest, linear, cubic)", how.mode);
     }
-    if how.coords == "tf_crop_and_resize" {
-        bail!("coordinate_transformation_mode tf_crop_and_resize is not supported");
-    }
+    let crop = how.coords == "tf_crop_and_resize";
     // the inputs: X, scales (opset 10, Upsample 9) or X, roi, scales, sizes (11 and later)
     let given = |i: usize| ins.get(i).copied().flatten().filter(|v| v.t.numel() > 0);
     let (scales_in, sizes_in) = if upsample && opset < 9 {
@@ -541,6 +663,17 @@ pub(super) fn resize(node: &Node, ins: &[Option<&Value>], opset: i64) -> Result<
     };
     if axes.iter().any(|&a| a >= rank) {
         bail!("axes {:?} are out of range for rank {rank}", node.ints("axes"));
+    }
+    let mut roi = vec![(0.0f32, 1.0f32); rank];
+    if crop {
+        let Some(r) = given(1) else { bail!("tf_crop_and_resize needs the roi input") };
+        let r = r.t.data();
+        if r.len() != 2 * axes.len() {
+            bail!("roi has {} values for {} axes", r.len(), axes.len());
+        }
+        for (i, &a) in axes.iter().enumerate() {
+            roi[a] = (r[i], r[axes.len() + i]);
+        }
     }
     let shape = x.shape().to_vec();
     let mut scale = vec![1.0f32; rank];
@@ -582,13 +715,16 @@ pub(super) fn resize(node: &Node, ins: &[Option<&Value>], opset: i64) -> Result<
     } else {
         bail!("Resize needs scales or sizes");
     }
-    if node.int("antialias", 0) == 1 && how.mode != "nearest" && scale.iter().any(|&s| s < 1.0) {
-        bail!("Resize with antialias is not supported");
+    if how.mode == "nearest" {
+        how.antialias = false;
     }
+    let fill = node.float("extrapolation_value", 0.0);
     let mut t = x.clone();
     for a in 0..rank {
-        if out[a] != shape[a] || (scale[a] != 1.0 && how.coords != "align_corners") {
-            t = resample_axis(&t, a, out[a], scale[a], &how)?;
+        let whole = roi[a] == (0.0, 1.0);
+        if out[a] != shape[a] || (scale[a] != 1.0 && how.coords != "align_corners") || (crop && !whole) {
+            let ax = Axis { scale: scale[a], len_in: shape[a], len_out: out[a], roi: roi[a] };
+            t = resample_axis(&t, a, &ax, &how, fill)?;
         }
     }
     Ok(t)
