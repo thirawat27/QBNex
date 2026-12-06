@@ -17,6 +17,8 @@ png = "0.18"
 zune-jpeg = "0.5.15"
 # safetensors headers (the weight format PyTorch and Hugging Face share)
 serde_json = "1.0.154"
+# the persistent thread pool behind the CPU matrix products and large elementwise loops
+rayon = "1.10"
 
 [features]
 # Matrix products and convolutions on the GPU through wgpu compute shaders.

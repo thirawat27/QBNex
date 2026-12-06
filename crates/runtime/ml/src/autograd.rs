@@ -838,7 +838,7 @@ impl Graph {
                     let (code, p, q) = u.code();
                     return Ok(vec![(*a, Tensor::from_buf(x.shape(), k::unary_bwd(g.buf(), x.buf(), y.buf(), x.numel(), code, p, q)))]);
                 }
-                let data = g.data().iter().zip(x.data()).zip(y.data()).map(|((&g, &x), &y)| g * u.derivative(x, y)).collect();
+                let data = crate::cpu::unary_grad(*u, g.data(), x.data(), y.data(), |g, x, y| g * u.derivative(x, y));
                 vec![(*a, Tensor::new(x.shape(), data)?)]
             }
             Op::MatMul(a, b) => {
@@ -948,11 +948,7 @@ impl Graph {
                     let d = pool_dims(vx.shape(), *kk, *stride)?;
                     return Ok(vec![(*x, Tensor::from_buf(vx.shape(), k::pool_bwd(g.buf(), Some(argmax.buf()), d)))]);
                 }
-                let mut gx = vec![0.0f32; vx.numel()];
-                for (o, &src) in argmax.data().iter().enumerate() {
-                    gx[src.to_bits() as usize] += g.data()[o];
-                }
-                vec![(*x, Tensor::new(vx.shape(), gx)?)]
+                vec![(*x, crate::cpu::max_pool2d_backward(vx.shape(), g, argmax)?)]
             }
             Op::AvgPool2d { x, k, stride } => {
                 let vx = self.val(*x)?;
@@ -1031,18 +1027,7 @@ fn scatter_rows(shape: &[usize], axis: usize, idx: &[usize], g: &Tensor) -> Tens
         let (ob, lb) = (gpu::upload_u32(&offs), gpu::upload_u32(&list));
         return Tensor::from_buf(shape, k::scatter(g.buf(), &ob, &lb, outer, n, inner, idx.len()));
     }
-    let mut out = vec![0.0f32; numel(shape)];
-    let gd = g.data();
-    for o in 0..outer {
-        for (k, &i) in idx.iter().enumerate() {
-            let src = &gd[(o * idx.len() + k) * inner..(o * idx.len() + k + 1) * inner];
-            let dst = &mut out[(o * n + i) * inner..(o * n + i + 1) * inner];
-            for (d, &s) in dst.iter_mut().zip(src) {
-                *d += s;
-            }
-        }
-    }
-    Tensor::new(shape, out).expect("scatter shape")
+    crate::cpu::scatter_rows(shape, (outer, n, inner), idx, g)
 }
 
 fn dims4(t: &[usize], what: &str) -> Result<[usize; 4]> {
@@ -1144,6 +1129,9 @@ fn col2im(cols: &Tensor, shape: [usize; 4], kh: usize, kw: usize, stride: usize,
 /// Convolution as one matrix product (so it runs on the GPU when that is on):
 /// returns the output [N, O, OH, OW] and the columns kept for backward.
 pub fn conv2d_forward(x: &Tensor, w: &Tensor, stride: usize, pad: usize) -> Result<(Tensor, Tensor)> {
+    if let Some(r) = crate::cpu::conv2d_forward(x, w, stride, pad) {
+        return r;
+    }
     let [n, c, _, _] = dims4(x.shape(), "conv2d input")?;
     let [o, wc, kh, kw] = dims4(w.shape(), "conv2d weight")?;
     if c != wc {
@@ -1169,6 +1157,9 @@ fn conv2d_backward(
     want_x: bool,
     want_w: bool,
 ) -> Result<(Option<Tensor>, Option<Tensor>)> {
+    if let Some(r) = crate::cpu::conv2d_backward(xs, w, cols, g, stride, pad, want_x, want_w) {
+        return r;
+    }
     let [o, c, kh, kw] = dims4(w.shape(), "conv2d weight")?;
     let g2 = g.permute(&[1, 0, 2, 3])?.reshape(&[o as isize, -1])?; // [O, N*OH*OW]
     let gw = if want_w { Some(g2.matmul_t(cols, false, true)?.reshape_dims(w.shape())?) } else { None };
@@ -1190,6 +1181,9 @@ fn pool_dims(xs: &[usize], k: usize, stride: usize) -> Result<[usize; 7]> {
 
 /// The output and, per output, the flat index of the input that won (as the bits of each value).
 fn max_pool2d_forward(x: &Tensor, k: usize, stride: usize) -> Result<(Tensor, Tensor)> {
+    if let Some(r) = crate::cpu::max_pool2d(x, k, stride) {
+        return r;
+    }
     let [n, c, h, w] = dims4(x.shape(), "max pooling")?;
     let (oh, ow) = (out_size(h, k, stride, 0)?, out_size(w, k, stride, 0)?);
     if Tensor::gpu_ok(&[x]) && n * c * oh * ow > 0 {

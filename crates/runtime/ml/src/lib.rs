@@ -25,14 +25,17 @@
 pub mod autograd;
 pub mod backend;
 pub mod classic;
+pub mod cpu;
 pub mod detect;
 pub mod ffi;
 pub mod frame;
+pub mod gemm;
 pub mod gpu;
 pub mod io;
 pub mod llm;
 pub mod nn;
 pub mod onnx;
+pub mod pool;
 pub mod rng;
 pub mod tensor;
 pub mod vision;
