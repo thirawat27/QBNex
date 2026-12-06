@@ -1339,7 +1339,8 @@ fn col2im(cols: &Tensor, shape: [usize; 4], kh: usize, kw: usize, stride: usize,
 }
 
 /// Convolution as one matrix product (so it runs on the GPU when that is on):
-/// returns the output [N, O, OH, OW] and the columns kept for backward.
+/// returns the output [N, O, OH, OW] and what backward needs: the input itself
+/// on the threaded CPU path, else the im2col columns.
 pub fn conv2d_forward(x: &Tensor, w: &Tensor, stride: usize, pad: usize) -> Result<(Tensor, Tensor)> {
     if let Some(r) = crate::cpu::conv2d_forward(x, w, stride, pad) {
         return r;
@@ -1394,7 +1395,10 @@ fn conv2d_backward(
     want_x: bool,
     want_w: bool,
 ) -> Result<(Option<Tensor>, Option<Tensor>)> {
-    if let Some(r) = crate::cpu::conv2d_backward(xs, w, cols, g, stride, pad, want_x, want_w) {
+    // the GPU path keeps nothing (it reads the input from the graph); the CPU path saved its input here
+    if let Some(saved) = cols
+        && let Some(r) = crate::cpu::conv2d_backward(xs, w, saved, g, stride, pad, want_x, want_w)
+    {
         return r;
     }
     let [o, c, kh, kw] = dims4(w.shape(), "conv2d weight")?;
