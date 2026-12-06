@@ -21,6 +21,12 @@ use crate::nn::{self, Layer, Loss, Model, Optimizer};
 use crate::tensor::{Tensor, fmt_shape, parse_dims, parse_shape};
 use crate::{MlError, Result, bail, classic, io, rng, vision};
 
+// The exports of the newer modules live in files of their own (ffi/<name>.rs);
+// build.rs finds them there. They share this file's state through `run`.
+pub mod frame;
+pub mod llm;
+pub mod onnx;
+
 #[derive(Default)]
 struct State {
     g: Graph,
