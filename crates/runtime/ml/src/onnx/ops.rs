@@ -4,6 +4,7 @@
 //! `spatial.rs`.
 
 use super::{Kind, Node, Value, contrib, extra, proto, quant, spatial};
+use crate::autograd::Unary;
 use crate::tensor::{Tensor, broadcast_shape, fmt_shape, strides};
 use crate::{MlError, Result, bail};
 
@@ -90,10 +91,36 @@ fn softplus(x: f32) -> f32 {
     if x > 0.0 { x + (-x).exp().ln_1p() } else { x.exp().ln_1p() }
 }
 
+/// The GPU kernel's form of a one-input operator, for a GPU tensor.
+fn gpu_unary(n: &Node, op: &str) -> Option<Unary> {
+    Some(match op {
+        "Neg" => Unary::Neg,
+        "Abs" => Unary::Abs,
+        "Relu" => Unary::Relu,
+        "Sqrt" => Unary::Sqrt,
+        "Exp" => Unary::Exp,
+        "Log" => Unary::Log,
+        "Sigmoid" => Unary::Sigmoid,
+        "Tanh" => Unary::Tanh,
+        "Sin" => Unary::Sin,
+        "Cos" => Unary::Cos,
+        "Softplus" => Unary::Softplus,
+        "LeakyRelu" => Unary::LeakyRelu(n.float("alpha", 0.01)),
+        "Elu" => Unary::Elu(n.float("alpha", 1.0)),
+        _ => return None,
+    })
+}
+
 /// The element-wise operators of one input; `None` when `op` is not one.
 fn unary(n: &Node, op: &str, v: &Value) -> Option<Value> {
-    let float = |f: &dyn Fn(f32) -> f32| Value::float(v.t.map(f));
-    let keep = |f: &dyn Fn(f32) -> f32| same(v, v.t.map(f));
+    if v.t.is_gpu()
+        && let Some(u) = gpu_unary(n, op)
+    {
+        let t = v.t.unary(u);
+        return Some(if matches!(op, "Neg" | "Abs" | "Relu") { same(v, t) } else { Value::float(t) });
+    }
+    let float = |f: &(dyn Fn(f32) -> f32 + Sync)| Value::float(v.t.par_map(f));
+    let keep = |f: &(dyn Fn(f32) -> f32 + Sync)| same(v, v.t.par_map(f));
     Some(match op {
         "Abs" => keep(&f32::abs),
         "Neg" => keep(&|x| -x),

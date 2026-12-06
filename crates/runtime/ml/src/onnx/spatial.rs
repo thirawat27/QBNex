@@ -3,12 +3,16 @@
 //!
 //! Convolutions and pooling run on 1-D `(N, C, L)`, 2-D `(N, C, H, W)` and
 //! 3-D `(N, C, D, H, W)` inputs. Every input is treated as a volume (a 1-D one
-//! has depth and height 1), so one set of loops covers all three. The
-//! products themselves go through [`backend::matmul`] (im2col: every window
-//! becomes a column), which sends large ones to the GPU.
+//! has depth and height 1), so one set of loops covers all three. 1-D and 2-D
+//! convolutions take the fast paths: the GPU's convolution kernel for a GPU
+//! input, else the CPU's threaded one ([`crate::cpu::conv2d_infer`]). 3-D ones
+//! go through [`backend::matmul`] (im2col: every window becomes a column).
 
 use super::{Node, Value};
-use crate::backend;
+use crate::autograd::Unary;
+use crate::backend::{self, Device};
+use crate::cpu;
+use crate::gpu::kernels as k;
 use crate::tensor::{Tensor, fmt_shape};
 use crate::{Result, bail};
 
@@ -185,7 +189,9 @@ fn check_bias(b: Option<&Tensor>, m: usize) -> Result<()> {
     Ok(())
 }
 
-/// `Conv`: `x (N, C, ...)`, weights `(M, C / group, k...)`, bias `(M,)`.
+/// `Conv`: `x (N, C, ...)`, weights `(M, C / group, k...)`, bias `(M,)`; with
+/// [`super::FUSED_SILU`] set (the loader folds a following `x * Sigmoid(x)`
+/// into the node) SiLU is applied to the result.
 pub(super) fn conv(node: &Node, x: &Tensor, w: &Tensor, b: Option<&Tensor>) -> Result<Tensor> {
     let (img, sp) = image(x, "Conv")?;
     if w.ndim() != x.ndim() {
@@ -199,11 +205,83 @@ pub(super) fn conv(node: &Node, x: &Tensor, w: &Tensor, b: Option<&Tensor>) -> R
     check_bias(b, m)?;
     let k = kernel(w, sp);
     let win = window(node, sp, img.sz, k, false)?;
+    let silu = node.int(super::FUSED_SILU, 0) == 1;
+    if sp < 3 {
+        let shape = shape_of(img.n, m, win.out, sp);
+        if let Some(y) = conv_gpu(x, w, b, &img, &win, group, &shape) {
+            return Ok(if silu { y.unary(Unary::Silu) } else { y });
+        }
+        let y = conv_cpu(x, w, b, &img, &win, group, &shape, silu)?;
+        // what came from the GPU goes back there, so the layers after it stay there
+        return Ok(if x.is_gpu() { y.into_device(Device::Gpu) } else { y });
+    }
+    let y = conv_general(x, w, b, &img, sp, &win, group)?;
+    Ok(if silu { y.unary(Unary::Silu) } else { y })
+}
+
+/// A 1-D or 2-D convolution of a GPU input by the GPU's convolution kernel
+/// (no patch matrix, the bias added as the results are written), which reads
+/// the input and writes the output where they are. `None` when the kernel does
+/// not cover it: grouped or dilated convolutions, different strides along the
+/// two axes, sizes over its limits.
+fn conv_gpu(x: &Tensor, w: &Tensor, b: Option<&Tensor>, img: &Img, win: &Win, group: usize, shape: &[usize]) -> Option<Tensor> {
+    let ([_, kh, kw], [_, oh, ow]) = (win.k, win.out);
+    let [_, h, wd] = img.sz;
+    // with one row (a 1-D input) and no padding above or below it there is one
+    // output row, so only the column stride matters
+    let one_row = h == 1 && kh == 1 && win.pb[1] == 0 && win.pe[1] == 0;
+    let same_stride = one_row || win.s[1] == win.s[2];
+    let ins: Vec<&Tensor> = [x, w].into_iter().chain(b).collect();
+    let fits = Tensor::gpu_ok(&ins)
+        && x.is_gpu()
+        && group == 1
+        && win.d[1..] == [1, 1]
+        && same_stride
+        && kh < 65536
+        && kw < 65536
+        && shape.iter().product::<usize>() <= crate::gpu::max_elems()
+        && (oh * ow).div_ceil(32) <= 65535
+        && w.shape()[0].div_ceil(32) <= 65535;
+    if !fits {
+        return None;
+    }
+    let d = k::Conv { n: img.n, c: img.c, h, w: wd, o: w.shape()[0], kh, kw, stride: win.s[2], pad_h: win.pb[1], pad_w: win.pb[2], oh, ow };
+    Some(Tensor::from_buf(shape, k::conv2d(x.buf(), w.buf(), b.map(|t| &**t.buf()), &d)))
+}
+
+/// A 1-D or 2-D convolution on the CPU's threaded path ([`crate::cpu::conv2d_infer`]),
+/// any strides, padding, dilations and groups, with the bias and SiLU applied
+/// in the same pass.
+#[allow(clippy::too_many_arguments)]
+fn conv_cpu(x: &Tensor, w: &Tensor, b: Option<&Tensor>, img: &Img, win: &Win, group: usize, shape: &[usize], silu: bool) -> Result<Tensor> {
+    let ([_, h, wd], [_, kh, kw]) = (img.sz, win.k);
+    let geo = cpu::ConvGeometry { stride: [win.s[1], win.s[2]], pad: [win.pb[1], win.pb[2]], dilation: [win.d[1], win.d[2]], out: [win.out[1], win.out[2]], groups: group };
+    let xs = [img.n, img.c, h, wd];
+    let ws = [w.shape()[0], w.shape()[1], kh, kw];
+    let y = cpu::conv2d_infer(x.data(), xs, w.data(), ws, b.map(Tensor::data), &geo, silu);
+    Tensor::new(shape, y)
+}
+
+/// `Conv` by the general path only (what the fast paths are checked against).
+#[cfg(test)]
+pub(super) fn conv_reference(node: &Node, x: &Tensor, w: &Tensor, b: Option<&Tensor>) -> Result<Tensor> {
+    let (img, sp) = image(x, "Conv")?;
+    let group = node.int("group", 1).max(1) as usize;
+    let win = window(node, sp, img.sz, kernel(w, sp), false)?;
+    conv_general(&x.to_device(Device::Cpu), &w.to_device(Device::Cpu), b, &img, sp, &win, group)
+}
+
+/// Any convolution (1-D, 2-D or 3-D) as one matrix product per group over
+/// the im2col columns.
+fn conv_general(x: &Tensor, w: &Tensor, b: Option<&Tensor>, img: &Img, sp: usize, win: &Win, group: usize) -> Result<Tensor> {
+    let m = w.shape()[0];
+    let cg = w.shape()[1];
+    let k = win.k;
     let ovol: usize = win.out.iter().product();
     let (mg, kk) = (m / group, cg * k.iter().product::<usize>());
     let mut y = vec![0.0f32; img.n * m * ovol];
     for g in 0..group {
-        let cols = im2col(x.data(), &img, g * cg, cg, &win);
+        let cols = im2col(x.data(), img, g * cg, cg, win);
         let wg = &w.data()[g * mg * kk..(g + 1) * mg * kk];
         let r = backend::matmul(wg, &cols, mg, kk, img.n * ovol);
         for bi in 0..img.n {
@@ -334,6 +412,79 @@ pub(super) fn conv_transpose(node: &Node, x: &Tensor, w: &Tensor, b: Option<&Ten
     Tensor::new(&shape_of(img.n, m, out, sp), y)
 }
 
+/// 2-D max pooling of a GPU input by the GPU's pooling kernel, which has no
+/// padding: the input is padded with -inf first (a padded position then never
+/// wins, as ONNX says). `None` when the kernel does not cover the window:
+/// dilations, a kernel or strides that differ between the axes, or `ceil_mode`
+/// adding a window.
+fn max_pool_gpu(x: &Tensor, img: &Img, win: &Win) -> Result<Option<Tensor>> {
+    let ([_, h, w], [_, kh, kw], [_, oh, ow]) = (img.sz, win.k, win.out);
+    let (ph, pw) = (h + win.pb[1] + win.pe[1], w + win.pb[2] + win.pe[2]);
+    let s = win.s[2];
+    let fits = x.is_gpu()
+        && Tensor::gpu_ok(&[x])
+        && win.d[1..] == [1, 1]
+        && kh == kw
+        && win.s[1] == s
+        && (ph - kh) / s + 1 == oh
+        && (pw - kw) / s + 1 == ow
+        && img.n * img.c * ph * pw <= crate::gpu::max_elems();
+    if !fits {
+        return Ok(None);
+    }
+    let pad = |t: Tensor, axis: usize, before: usize, after: usize| -> Result<Tensor> {
+        if before == 0 && after == 0 {
+            return Ok(t);
+        }
+        let side = |len: usize| {
+            let mut s = t.shape().to_vec();
+            s[axis] = len;
+            Tensor::full_on(&s, f32::NEG_INFINITY, true)
+        };
+        let (b, a) = (side(before), side(after));
+        let parts: Vec<&Tensor> = [(&b, before), (&t, 1), (&a, after)].into_iter().filter(|p| p.1 > 0).map(|p| p.0).collect();
+        Tensor::concat(&parts, axis)
+    };
+    let padded = pad(pad(x.clone(), 3, win.pb[2], win.pe[2])?, 2, win.pb[1], win.pe[1])?;
+    let (out, _) = k::maxpool(padded.buf(), [img.n * img.c, ph, pw, kh, s, oh, ow]);
+    Ok(Some(Tensor::from_buf(&[img.n, img.c, oh, ow], out)))
+}
+
+/// 1-D or 2-D max pooling on the CPU, one plane per task: each window's rows
+/// and columns are clipped to the input once instead of testing every tap.
+fn max_pool_cpu(x: &Tensor, img: &Img, win: &Win) -> Vec<f32> {
+    let ([_, h, w], [_, kh, kw], [_, oh, ow]) = (img.sz, win.k, win.out);
+    let (vol, ovol) = (h * w, oh * ow);
+    // the taps of output position `o` along axis `a` that fall inside the input
+    let taps = |a: usize, o: usize, len: usize, k: usize| {
+        (0..k).filter_map(move |i| {
+            let p = (o * win.s[a] + i * win.d[a]) as isize - win.pb[a] as isize;
+            (p >= 0 && (p as usize) < len).then_some(p as usize)
+        })
+    };
+    let xd = x.data();
+    cpu::rows(img.n * img.c, ovol, |plane, out| {
+        let src = &xd[plane * vol..][..vol];
+        for oy in 0..oh {
+            for ox in 0..ow {
+                let mut best = f32::NEG_INFINITY;
+                let mut first = true;
+                for iy in taps(1, oy, h, kh) {
+                    let row = &src[iy * w..][..w];
+                    for ix in taps(2, ox, w, kw) {
+                        let v = row[ix];
+                        if first || v > best {
+                            best = v;
+                            first = false;
+                        }
+                    }
+                }
+                out[oy * ow + ox] = best;
+            }
+        }
+    })
+}
+
 /// `MaxPool` (with the optional indices output) and `AveragePool`.
 pub(super) fn pool(node: &Node, x: &Tensor, max: bool) -> Result<Vec<Value>> {
     let what = if max { "MaxPool" } else { "AveragePool" };
@@ -343,12 +494,22 @@ pub(super) fn pool(node: &Node, x: &Tensor, max: bool) -> Result<Vec<Value>> {
     }
     let k = triple(node, "kernel_shape", sp, 1, 1)?;
     let win = window(node, sp, img.sz, k, node.int("ceil_mode", 0) == 1)?;
+    let want_idx = max && node.wants(1);
+    if max && sp <= 2 && !want_idx {
+        if sp == 2
+            && let Some(y) = max_pool_gpu(x, &img, &win)?
+        {
+            return Ok(vec![Value::float(y)]);
+        }
+        let y = max_pool_cpu(x, &img, &win);
+        let y = Tensor::new(&shape_of(img.n, img.c, win.out, sp), y)?;
+        return Ok(vec![Value::float(if x.is_gpu() { y.into_device(Device::Gpu) } else { y })]);
+    }
     let include_pad = node.int("count_include_pad", 0) == 1;
     let column_major = node.int("storage_order", 0) == 1;
     let [od, oh, ow] = win.out;
     let (vol, ovol) = (img.vol(), od * oh * ow);
     let mut y = vec![0.0f32; img.n * img.c * ovol];
-    let want_idx = max && node.wants(1);
     let mut idx = if want_idx { vec![0.0f32; y.len()] } else { Vec::new() };
     let sz = img.sz.map(|v| v as isize);
     // the padded area a window may count with count_include_pad
@@ -604,6 +765,13 @@ fn resample_axis(x: &Tensor, axis: usize, ax: &Axis, how: &Sampling, fill: f32) 
     let outer: usize = s[..axis].iter().product();
     let inner: usize = s[axis + 1..].iter().product();
     let (t, outside) = taps(how, ax);
+    if t.iter().all(|tj| tj.len() == 1 && tj[0].1 == 1.0) && !outside.contains(&true) {
+        // every output position copies one input position (nearest, or a whole
+        // number of input positions per output): a gather, which runs on the
+        // GPU for a GPU tensor
+        let idx: Vec<usize> = t.iter().map(|tj| tj[0].0).collect();
+        return x.index_select(axis, &idx);
+    }
     let mut out = vec![0.0f32; outer * len_out * inner];
     let src = x.data();
     for o in 0..outer {
