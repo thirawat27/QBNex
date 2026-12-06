@@ -1,0 +1,126 @@
+name: Publish VS Code extension
+
+# Push the tag extension-v<version> (the version in packaging/vscode/package.json) to
+# build, test and package the extension once, then publish that same .vsix to the
+# Visual Studio Marketplace and to Open VSX.
+#
+# The tag does not start with "v", so release.yml (tags v*) does not run, and this
+# workflow makes no GitHub release: `qb update` and docker.yml read the latest release
+# and must keep seeing only compiler releases.
+#
+# Secrets: VSCE_PAT (Azure DevOps token, scope Marketplace > Manage) and OVSX_PAT
+# (Open VSX access token). See packaging/vscode/PUBLISHING.md.
+on:
+  push:
+    tags:
+      - "extension-v*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to the stores (only from main). Off: build, test and package only."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extension-publish
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Build, test and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: packaging/vscode
+    outputs:
+      vsix: ${{ steps.package.outputs.vsix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packaging/vscode/package-lock.json
+
+      - run: npm ci
+
+      - name: Audit dependencies
+        run: |
+          npm audit --omit=dev --audit-level=low
+          node scripts/audit-dev.mjs
+
+      - run: npm test
+
+      - name: Grammar is current (npm run grammar)
+        run: |
+          npm run grammar
+          git diff --exit-code -- syntaxes/
+
+      - name: Tag matches package.json
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_NAME" != "extension-v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version (expected extension-v$version)"
+            exit 1
+          fi
+          if ! grep -q "^## $version\$" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## $version' section"
+            exit 1
+          fi
+
+      - name: Package
+        id: package
+        run: |
+          version=$(node -p "require('./package.json').version")
+          vsix="qbnex-$version.vsix"
+          npx vsce package --out "$vsix"
+          echo "vsix=$vsix" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vsix
+          path: packaging/vscode/${{ steps.package.outputs.vsix }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish to the Marketplace and Open VSX
+    needs: package
+    if: github.ref_type == 'tag' || (inputs.publish && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Settings > Environments > extension-stores: add required reviewers there to
+    # approve each publish by hand.
+    environment: extension-stores
+    env:
+      VSIX: ${{ needs.package.outputs.vsix }}
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vsix
+
+      # --skip-duplicate: a re-run after one store failed does not fail on the other.
+      - name: Visual Studio Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then echo "::error::The VSCE_PAT secret is not set"; exit 1; fi
+          npx --yes @vscode/vsce@4.1.1 publish --packagePath "$VSIX" --skip-duplicate
+
+      - name: Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then echo "::error::The OVSX_PAT secret is not set"; exit 1; fi
+          npx --yes ovsx@1.4.0 publish "$VSIX" --skip-duplicate

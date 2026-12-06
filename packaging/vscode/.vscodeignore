@@ -1,9 +1,10 @@
 src/**
 test/**
 scripts/**
-out/**/*.map
+out/**
+node_modules/**
 tsconfig.json
-node_modules/.bin/**
-**/*.ts
-!out/**/*.js
 *.vsix
+.gitignore
+PUBLISHING.md
+images/screenshots/**

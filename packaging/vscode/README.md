@@ -1,6 +1,22 @@
 # QBNex BASIC for Visual Studio Code
 
-Language support for QBasic, QB64 and QBNex source files (`.bas`, `.bi`, `.bm`).
+Language support for QBasic, QB64 and QBNex source files (`.bas`, `.bi`, `.bm`),
+built on the real QBNex tools: the `qb` compiler, the `qb-lsp` language server
+and the `qb-dap` debugger.
+
+![Highlighting and the outline of a QBasic program](https://github.com/thirawat27/QBNex/raw/HEAD/packaging/vscode/images/screenshots/editor.jpg)
+
+![Errors as you type, with keyword help on hover](https://github.com/thirawat27/QBNex/raw/HEAD/packaging/vscode/images/screenshots/diagnostics.jpg)
+
+![Debugging: breakpoints, call stack and arrays](https://github.com/thirawat27/QBNex/raw/HEAD/packaging/vscode/images/screenshots/debug.jpg)
+
+## Quick start
+
+1. Install QBNex 2.x from the
+   [QBNex releases](https://github.com/thirawat27/QBNex/releases) (the installer
+   puts `qb` on `PATH`; the release bundle also holds `qb-lsp` and `qb-dap`).
+2. Install this extension and open a `.bas` file.
+3. Press Ctrl+F5 to run it, F5 to debug it.
 
 ## Features
 
@@ -43,12 +59,15 @@ out (per statement), the call stack of SUB/FUNCTION frames, variables of each
 frame and globals (numbers, strings, arrays, TYPE fields; arrays show up to
 1000 elements), and watch/hover expressions `name`, `name.field`,
 `name(i, j)`. Launch options: `program`, `qir` (skip compiling),
-`compiler`, `cwd`, `stopOnEntry`, `input` (file used as standard input;
+`compiler`, `cwd`, `args` (what `COMMAND$` returns), `stopOnEntry`, `input` (file used as standard input;
 without it INPUT sees end of file). Program output goes to the Debug Console.
 
 ## Requirements
 
-- The QBNex compiler `qb` (or `qbnex`) on `PATH`, or set `qbnex.compilerPath`.
+- VS Code 1.91 or later, or an editor built on it that installs from Open VSX
+  (VSCodium, Cursor, Windsurf, ...).
+- The QBNex 2.x compiler `qb` (or `qbnex`) on `PATH`, or set `qbnex.compilerPath`.
+  QBNex 1.x does not have the language server or the debugger.
   On Windows `qb.cmd` / `qbnex.cmd` are front ends: the extension starts the
   `qb.exe` next to them, or set `qbnex.compilerPath` to `qb.exe` itself.
 - `qb-lsp` and `qb-dap`: set `qbnex.lsp.path` / `qbnex.dap.path`, or the
@@ -93,4 +112,7 @@ system: `qb fmt file.bas`, `qb lsp`, `qb dap`.
 
 `syntaxes/qbasic.tmLanguage.json` is generated: after the keyword tables in
 `crates/compiler/syntax` change, run `npm run grammar`.
+
+Publishing to the Visual Studio Marketplace and Open VSX:
+see [PUBLISHING.md](https://github.com/thirawat27/QBNex/blob/main/packaging/vscode/PUBLISHING.md).
 

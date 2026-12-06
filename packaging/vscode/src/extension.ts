@@ -22,7 +22,9 @@ const runTerminals = new Map<string, vscode.Terminal>();
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
     output = vscode.window.createOutputChannel('QBNex');
     serverLog = vscode.window.createOutputChannel('QBNex Language Server', { log: true });
-    diagnostics = vscode.languages.createDiagnosticCollection('qbnex');
+    // Not 'qbnex': the language client already owns a collection by that name, and two
+    // collections with one name overwrite each other's problems on the same file.
+    diagnostics = vscode.languages.createDiagnosticCollection('qbnex-compile');
     context.subscriptions.push(output, serverLog, diagnostics);
     context.subscriptions.push(
         vscode.commands.registerCommand('qbnex.compile', () => compileCommand()),

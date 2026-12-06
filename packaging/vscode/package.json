@@ -1,29 +1,49 @@
 {
   "name": "qbnex",
   "displayName": "QBNex BASIC",
-  "description": "QBasic / QB64 / QBNex language support: highlighting, snippets, diagnostics, navigation and formatting through qb-lsp, plus Run and Compile commands.",
-  "version": "2.0.0",
+  "description": "QBasic, QuickBASIC and QB64 for the QBNex compiler: highlighting, snippets, live diagnostics, go to definition, hover, formatting, debugging, and one-key Run / Compile.",
+  "version": "1.0.0",
   "publisher": "qbnex",
   "license": "GPL-3.0-or-later",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#14182E",
+    "theme": "dark"
+  },
+  "pricing": "Free",
+  "homepage": "https://github.com/thirawat27/QBNex/tree/main/packaging/vscode#readme",
+  "bugs": {
+    "url": "https://github.com/thirawat27/QBNex/issues"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/thirawat27/QBNex"
+    "url": "https://github.com/thirawat27/QBNex.git",
+    "directory": "packaging/vscode"
   },
   "engines": {
-    "vscode": "^1.146.0"
+    "vscode": "^1.91.0"
   },
   "categories": [
     "Programming Languages",
-    "Snippets",
-    "Formatters"
+    "Debuggers",
+    "Formatters",
+    "Linters",
+    "Snippets"
   ],
   "keywords": [
     "qbasic",
+    "quickbasic",
     "qb64",
     "qbnex",
-    "basic"
+    "basic",
+    "bas",
+    "retro",
+    "dos",
+    "compiler",
+    "language server",
+    "debugger"
   ],
-  "main": "./out/extension.js",
+  "main": "./dist/extension.js",
   "activationEvents": [],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -249,23 +269,25 @@
     }
   },
   "scripts": {
-    "vscode:prepublish": "npm run compile",
+    "vscode:prepublish": "npm run compile && npm run bundle",
     "compile": "tsc -p ./",
+    "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --minify --outfile=dist/extension.js",
     "grammar": "node scripts/gen-grammar.mjs",
     "bundle-server": "node scripts/bundle-server.mjs",
     "test": "npm run compile && node --test test/*.test.mjs",
     "package": "vsce package"
   },
   "dependencies": {
-    "vscode-languageclient": "^11.0.0"
+    "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
-    "@types/vscode": "~1.146.0",
+    "@types/node": "^26.6.11",
+    "@types/vscode": "~1.91.0",
     "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
     "vscode-oniguruma": "^2.0.1",
-    "vscode-textmate": "^9.3.2"
+    "vscode-textmate": "^9.4.1"
   },
   "overrides": {
     "minimatch": "^11.0.8"
