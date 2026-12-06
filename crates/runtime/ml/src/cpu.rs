@@ -398,6 +398,191 @@ pub fn scatter_rows(shape: &[usize], (outer, n, inner): (usize, usize, usize), i
     Tensor::new(shape, data).expect("scatter shape")
 }
 
+// ------------------------------------------------------------- layer norm
+
+/// The sum of `x` in eight running lanes, so the loop vectorizes (one running
+/// sum would be a chain of dependent adds the compiler must keep in order).
+#[inline(always)]
+fn lane_sum(x: impl Iterator<Item = f32>) -> f32 {
+    let mut acc = [0.0f32; 8];
+    for (i, v) in x.enumerate() {
+        acc[i & 7] += v;
+    }
+    acc.iter().sum()
+}
+
+/// Layer norm of each row of `d` values: `(x - mean) / sqrt(var + eps) * gamma
+/// + beta`. Returns the output and each row's mean and 1 / std (for backward).
+pub fn layer_norm(x: &[f32], gamma: &[f32], beta: &[f32], d: usize, eps: f32) -> (Vec<f32>, Vec<f32>) {
+    let rows_n = x.len().checked_div(d).unwrap_or(0);
+    let mut stats = vec![0.0f32; rows_n * 2];
+    let one = |r: usize, out: &mut [f32], st: &mut [f32]| {
+        let xr = &x[r * d..(r + 1) * d];
+        let mean = lane_sum(xr.iter().copied()) / d as f32;
+        let var = lane_sum(xr.iter().map(|&v| (v - mean) * (v - mean))) / d as f32;
+        let rstd = 1.0 / (var + eps).sqrt();
+        for (((o, &v), &g), &b) in out.iter_mut().zip(xr).zip(gamma).zip(beta) {
+            *o = (v - mean) * rstd * g + b;
+        }
+        st[0] = mean;
+        st[1] = rstd;
+    };
+    let mut out = pool::dirty(x.len());
+    if d == 0 {
+        return (out, stats);
+    }
+    if x.len() < PAR_MIN {
+        for (r, (o, st)) in out.chunks_mut(d).zip(stats.chunks_mut(2)).enumerate() {
+            one(r, o, st);
+        }
+    } else {
+        let per = CHUNK.div_ceil(d).max(1);
+        out.par_chunks_mut(per * d).zip(stats.par_chunks_mut(per * 2)).enumerate().for_each(|(t, (o, st))| {
+            for (i, (o, st)) in o.chunks_mut(d).zip(st.chunks_mut(2)).enumerate() {
+                one(t * per + i, o, st);
+            }
+        });
+    }
+    (out, stats)
+}
+
+/// The gradients of [`layer_norm`] from the output gradient `g`: those of
+/// `x`, `gamma` and `beta`. The sums over rows for `gamma` and `beta` are
+/// taken per block of rows, then the blocks are added in order.
+pub fn layer_norm_backward(g: &[f32], x: &[f32], gamma: &[f32], stats: &[f32], d: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let rows_n = x.len().checked_div(d).unwrap_or(0);
+    let mut dx = pool::dirty(x.len());
+    if d == 0 || rows_n == 0 {
+        return (dx, vec![0.0; d], vec![0.0; d]);
+    }
+    let inv_d = 1.0 / d as f32;
+    // rows r0.., their dx in `out`, adding to the block's sums of gamma and beta
+    let block = |r0: usize, out: &mut [f32], dg: &mut [f32], db: &mut [f32]| {
+        for (i, dxr) in out.chunks_mut(d).enumerate() {
+            let r = r0 + i;
+            let (gr, xr) = (&g[r * d..(r + 1) * d], &x[r * d..(r + 1) * d]);
+            let (mean, rstd) = (stats[2 * r], stats[2 * r + 1]);
+            let a = lane_sum(gr.iter().zip(gamma).map(|(&gv, &w)| gv * w)) * inv_d;
+            let b = lane_sum(gr.iter().zip(gamma).zip(xr).map(|((&gv, &w), &v)| gv * w * ((v - mean) * rstd))) * inv_d;
+            for ((((o, &gv), &w), &v), (sg, sb)) in dxr.iter_mut().zip(gr).zip(gamma).zip(xr).zip(dg.iter_mut().zip(db.iter_mut())) {
+                let xh = (v - mean) * rstd;
+                *o = rstd * (gv * w - a - xh * b);
+                *sg += gv * xh;
+                *sb += gv;
+            }
+        }
+    };
+    let blocks = if x.len() < PAR_MIN { 1 } else { rayon::current_num_threads().clamp(1, rows_n) };
+    if blocks == 1 {
+        let (mut dg, mut db) = (vec![0.0f32; d], vec![0.0f32; d]);
+        block(0, &mut dx, &mut dg, &mut db);
+        return (dx, dg, db);
+    }
+    let per = rows_n.div_ceil(blocks);
+    let mut sums = vec![0.0f32; blocks * 2 * d];
+    dx.par_chunks_mut(per * d).zip(sums.par_chunks_mut(2 * d)).enumerate().for_each(|(t, (out, s))| {
+        let (dg, db) = s.split_at_mut(d);
+        block(t * per, out, dg, db);
+    });
+    let (mut dg, mut db) = (vec![0.0f32; d], vec![0.0f32; d]);
+    for s in sums.chunks(2 * d) {
+        for (a, &v) in dg.iter_mut().zip(&s[..d]) {
+            *a += v;
+        }
+        for (a, &v) in db.iter_mut().zip(&s[d..]) {
+            *a += v;
+        }
+    }
+    (dx, dg, db)
+}
+
+// -------------------------------------------------------------- optimizers
+
+/// The update rule and hyperparameters of one optimizer step, as
+/// [`optimize`] applies them to every value.
+#[derive(Clone, Copy, Debug)]
+pub enum OptRule {
+    /// `w -= lr * g` (with momentum: through the buffer `m`, Nesterov's form if set).
+    Sgd { lr: f32, momentum: f32, nesterov: bool },
+    /// Adam's moments `m`, `v`; `decay` multiplies the weight first (AdamW's
+    /// decoupled weight decay, 1 for none); `bc1`, `bc2` are the bias corrections.
+    Adam { lr: f32, beta1: f32, beta2: f32, eps: f32, bc1: f32, bc2: f32, decay: f32 },
+    /// RMSprop's running mean of squares `v`.
+    RmsProp { lr: f32, alpha: f32, eps: f32 },
+}
+
+/// One parameter's values for [`optimize`]: the weight, its gradient and the
+/// state buffers the rule uses (empty when it uses none).
+pub struct OptSlices<'a> {
+    pub w: &'a mut [f32],
+    pub g: &'a [f32],
+    pub m: &'a mut [f32],
+    pub v: &'a mut [f32],
+}
+
+/// The values a piece of an optimizer step covers, so small parameters and
+/// pieces of large ones spread evenly over the threads.
+const OPT_PIECE: usize = 1 << 14;
+
+/// One step of `rule` on every parameter in one pass per value: the weight
+/// decay `wd` added to the gradient (when not 0), the state updates and the
+/// weight's update, with the same operations in the same order as the
+/// tensor-by-tensor form so the results are the same.
+pub fn optimize(rule: OptRule, wd: f32, params: Vec<OptSlices>) {
+    let run = |p: OptSlices| {
+        let gw = |g: f32, w: f32| if wd != 0.0 { g + w * wd } else { g };
+        match rule {
+            OptRule::Sgd { lr, momentum, nesterov } if momentum != 0.0 => {
+                for ((w, &g), m) in p.w.iter_mut().zip(p.g).zip(p.m.iter_mut()) {
+                    let g = gw(g, *w);
+                    *m = *m * momentum + g;
+                    let s = if nesterov { g + *m * momentum } else { *m };
+                    *w += s * -lr;
+                }
+            }
+            OptRule::Sgd { lr, .. } => {
+                for (w, &g) in p.w.iter_mut().zip(p.g) {
+                    *w += gw(g, *w) * -lr;
+                }
+            }
+            OptRule::Adam { lr, beta1, beta2, eps, bc1, bc2, decay } => {
+                for (((w, &g), m), v) in p.w.iter_mut().zip(p.g).zip(p.m.iter_mut()).zip(p.v.iter_mut()) {
+                    let g = gw(g, *w);
+                    *w *= decay;
+                    *m = *m * beta1 + g * (1.0 - beta1);
+                    *v = *v * beta2 + g * g * (1.0 - beta2);
+                    *w -= lr * (*m / bc1) / ((*v / bc2).sqrt() + eps);
+                }
+            }
+            OptRule::RmsProp { lr, alpha, eps } => {
+                for ((w, &g), v) in p.w.iter_mut().zip(p.g).zip(p.v.iter_mut()) {
+                    let g = gw(g, *w);
+                    *v = *v * alpha + g * g * (1.0 - alpha);
+                    *w -= lr * g / (v.sqrt() + eps);
+                }
+            }
+        }
+    };
+    let total: usize = params.iter().map(|p| p.w.len()).sum();
+    if total < PAR_MIN {
+        params.into_iter().for_each(run);
+        return;
+    }
+    let mut pieces = Vec::with_capacity(total / OPT_PIECE + params.len());
+    for p in params {
+        let (mut m, mut v) = (p.m, p.v);
+        for (w, g) in p.w.chunks_mut(OPT_PIECE).zip(p.g.chunks(OPT_PIECE)) {
+            // the state buffers are empty when the rule does not use them
+            let (lm, lv) = (w.len().min(m.len()), w.len().min(v.len()));
+            let (mh, mt) = std::mem::take(&mut m).split_at_mut(lm);
+            let (vh, vt) = std::mem::take(&mut v).split_at_mut(lv);
+            (m, v) = (mt, vt);
+            pieces.push(OptSlices { w, g, m: mh, v: vh });
+        }
+    }
+    pieces.into_par_iter().for_each(run);
+}
+
 // ---------------------------------------------------------------- pooling
 
 /// Max pooling of a CPU tensor [N, C, H, W]: the output and, per output, the

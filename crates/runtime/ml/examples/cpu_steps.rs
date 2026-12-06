@@ -166,6 +166,11 @@ fn main() {
     run("att @ v^T... g @ v^T (ta=0 tb=1)", 128 * 128 * 64 * 128, &mut || drop(a.matmul_t(&q, false, false).unwrap()));
     run("att^T @ g (ta=1)", 128 * 128 * 64 * 128, &mut || drop(a.matmul_t(&q, true, false).unwrap()));
     run("g @ kt^T (tb=1)", 128 * 128 * 64 * 128, &mut || drop(a.matmul_t(&kt, false, true).unwrap()));
+    // the small products of the MLP's 10-class head
+    let (xh, wh, gh) = (Tensor::randn(&[256, 1024]), Tensor::randn(&[10, 1024]), Tensor::randn(&[256, 10]));
+    run("head x[256,1024] @ W^T [1024,10]", 256 * 1024 * 10, &mut || drop(xh.matmul_t(&wh, false, true).unwrap()));
+    run("head g[256,10] @ W[10,1024] (dX)", 256 * 1024 * 10, &mut || drop(gh.matmul(&wh).unwrap()));
+    run("head g^T @ x (dW)", 256 * 1024 * 10, &mut || drop(gh.matmul_t(&xh, true, false).unwrap()));
     // the CNN's convolutions, forward and both gradients
     for (what, xs, ws) in [("conv1 1->32", [128, 1, 28, 28], [32, 1, 3, 3]), ("conv2 32->64", [128, 32, 28, 28], [64, 32, 3, 3])] {
         let (x, w) = (Tensor::randn(&xs), Tensor::randn(&ws));
