@@ -11,6 +11,8 @@ use crate::autograd::{Graph, Unary};
 use crate::tensor::{Tensor, fmt_shape};
 use crate::{MlError, Result, bail, rng};
 
+pub mod rnn;
+
 #[derive(Clone, Debug)]
 pub enum Layer {
     /// `y = x W^T + b`; `w` [out, in].
@@ -42,6 +44,10 @@ pub enum Layer {
     /// Scores over a vocabulary from the weight of an embedding layer of the same
     /// model (tied weights, as in GPT-2): [.., C] -> [.., count]. It owns no tensor.
     TiedHead { w: usize },
+    /// RNN, LSTM or GRU over [N, T, F] (PyTorch's, batch first); see [rnn].
+    Recurrent(rnn::Rnn),
+    /// [N, T, F] -> [N, F]: the last time step.
+    LastStep,
 }
 
 /// Causal multi-head self-attention, GPT-2's `attn`: one product makes the
@@ -137,12 +143,15 @@ impl Layer {
             Layer::SelfAttention(_) => "SelfAttention".into(),
             Layer::TransformerBlock(_) => "Transformer".into(),
             Layer::TiedHead { .. } => "TiedHead".into(),
+            Layer::Recurrent(r) => r.name().into(),
+            Layer::LastStep => "LastStep".into(),
         }
     }
 
     /// Named tensors: (suffix, slot, trainable).
     fn tensors(&self) -> Vec<(&'static str, usize, bool)> {
         match *self {
+            Layer::Recurrent(ref r) => r.tensors(),
             Layer::Linear { w, b } | Layer::Conv2d { w, b, .. } => {
                 let mut v = vec![("weight", w, true)];
                 if let Some(b) = b {
@@ -373,6 +382,8 @@ impl Model {
 
 fn layer_forward(g: &mut Graph, l: &Layer, x: usize, training: bool) -> Result<usize> {
     match *l {
+        Layer::Recurrent(ref r) => rnn::forward(g, r, x, training),
+        Layer::LastStep => rnn::last_step(g, x),
         Layer::Linear { w, b } => {
             let wt = g.transpose(w, 0, 1)?;
             let y = g.matmul(x, wt)?;

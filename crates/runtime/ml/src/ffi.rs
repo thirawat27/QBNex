@@ -919,6 +919,18 @@ fn parse_layer(g: &mut Graph, spec: &str) -> Result<Layer> {
             need(1, "the number of features: \"layernorm 64\"")?;
             nn::layer_norm(g, u(0))
         }
+        "rnn" | "lstm" | "gru" => {
+            need(2, "input size and hidden size: \"lstm 8 32 layers=2 bidirectional=1 dropout=0.1 last=1\"")?;
+            let cell = match kind.as_str() {
+                "rnn" => nn::rnn::Cell::Rnn { relu: opt("relu", 0.0) != 0.0 },
+                "lstm" => nn::rnn::Cell::Lstm,
+                _ => nn::rnn::Cell::Gru,
+            };
+            let layers = nums.get(2).copied().unwrap_or(opt("layers", 1.0)).max(0.0) as usize;
+            let rnn = nn::rnn::recurrent(g, cell, u(0), u(1), layers, opt("bidirectional", 0.0) != 0.0, opt("dropout", 0.0) as f32, bias, opt("last", 0.0) != 0.0)?;
+            Layer::Recurrent(rnn)
+        }
+        "laststep" | "last_step" => Layer::LastStep,
         "embedding" => {
             need(2, "count and size: \"embedding 1000 64\"")?;
             nn::embedding(g, u(0), u(1))
@@ -926,7 +938,7 @@ fn parse_layer(g: &mut Graph, spec: &str) -> Result<Layer> {
         other => match unary_by_name(other, nums.first().copied().unwrap_or(0.0) as f32, 0.0)? {
             Some(a) if !matches!(a, Unary::AddS(_) | Unary::MulS(_) | Unary::PowS(_) | Unary::Clip(..) | Unary::Neg) => Layer::Act(a),
             _ => bail!(
-                "unknown layer \"{other}\" (linear, conv2d, maxpool, avgpool, globalavgpool, flatten, dropout, batchnorm, layernorm, embedding, relu, leaky_relu, elu, gelu, silu, sigmoid, tanh, softplus, softmax, logsoftmax)"
+                "unknown layer \"{other}\" (linear, conv2d, maxpool, avgpool, globalavgpool, flatten, dropout, batchnorm, layernorm, embedding, rnn, lstm, gru, laststep, relu, leaky_relu, elu, gelu, silu, sigmoid, tanh, softplus, softmax, logsoftmax)"
             ),
         },
     })

@@ -119,6 +119,43 @@ SUB NN_Embedding (model AS LONG, count AS LONG, dimensions AS LONG)
     NN_Layer model, "embedding" + STR$(count) + STR$(dimensions)
 END SUB
 
+' Recurrent layers, PyTorch's nn.RNN / nn.LSTM / nn.GRU with batch_first=True:
+' (N, T, inputSize) in, (N, T, hiddenSize * 2 if bidirectional) out. layers stacks
+' that many; dropRate drops values between stacked layers while training; lastOnly
+' keeps just the final hidden state, (N, hiddenSize * directions), so a classifier
+' like Embedding -> LSTM -> Linear works. Weights are saved as "0.weight_ih_l0",
+' "0.weight_hh_l0", "0.bias_ih_l0", ... (plus "_reverse" and l1, l2 ...) like PyTorch.
+SUB NN_RNN (model AS LONG, inputSize AS LONG, hiddenSize AS LONG, OPTIONAL layers AS LONG = 1, OPTIONAL nonlinearity AS STRING = "tanh", OPTIONAL bidirectional AS LONG = 0, OPTIONAL dropRate AS DOUBLE = 0, OPTIONAL lastOnly AS LONG = 0)
+    DIM s AS STRING
+    s = NNx_Recurrent$("rnn", inputSize, hiddenSize, layers, bidirectional, dropRate, lastOnly)
+    IF LCASE$(nonlinearity) = "relu" THEN s = s + " relu=1"
+    NN_Layer model, s
+END SUB
+
+' Long short-term memory (gates i, f, g, o). Options as NN_RNN.
+SUB NN_LSTM (model AS LONG, inputSize AS LONG, hiddenSize AS LONG, OPTIONAL layers AS LONG = 1, OPTIONAL bidirectional AS LONG = 0, OPTIONAL dropRate AS DOUBLE = 0, OPTIONAL lastOnly AS LONG = 0)
+    NN_Layer model, NNx_Recurrent$("lstm", inputSize, hiddenSize, layers, bidirectional, dropRate, lastOnly)
+END SUB
+
+' Gated recurrent unit (gates r, z, n). Options as NN_RNN.
+SUB NN_GRU (model AS LONG, inputSize AS LONG, hiddenSize AS LONG, OPTIONAL layers AS LONG = 1, OPTIONAL bidirectional AS LONG = 0, OPTIONAL dropRate AS DOUBLE = 0, OPTIONAL lastOnly AS LONG = 0)
+    NN_Layer model, NNx_Recurrent$("gru", inputSize, hiddenSize, layers, bidirectional, dropRate, lastOnly)
+END SUB
+
+' (N, T, F) -> (N, F): keeps the last time step of a sequence.
+SUB NN_LastStep (model AS LONG)
+    NN_Layer model, "laststep"
+END SUB
+
+FUNCTION NNx_Recurrent$ (kind AS STRING, inputSize AS LONG, hiddenSize AS LONG, layers AS LONG, bidirectional AS LONG, dropRate AS DOUBLE, lastOnly AS LONG)
+    DIM s AS STRING
+    s = kind + STR$(inputSize) + STR$(hiddenSize) + " layers=" + LTRIM$(STR$(layers))
+    IF bidirectional THEN s = s + " bidirectional=1"
+    IF dropRate > 0 THEN s = s + " dropout=" + LTRIM$(STR$(dropRate))
+    IF lastOnly THEN s = s + " last=1"
+    NNx_Recurrent$ = s
+END FUNCTION
+
 SUB NN_ReLU (model AS LONG)
     NN_Layer model, "relu"
 END SUB
