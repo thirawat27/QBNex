@@ -271,6 +271,11 @@ impl Graph {
         Ok(In { id, generation: self.generations[id] })
     }
 
+    /// Whether backward should compute a gradient for this input.
+    fn wants(&self, i: In) -> bool {
+        self.node(i.id).is_ok_and(|n| n.requires_grad)
+    }
+
     fn val(&self, i: In) -> Result<&Tensor> {
         if self.generations.get(i.id) != Some(&i.generation) {
             bail!("a tensor this result was computed from was freed before backward");
@@ -720,15 +725,21 @@ impl Graph {
             }
             Op::MatMul(a, b) => {
                 let (va, vb) = (self.val(*a)?, self.val(*b)?);
-                let ga = g.matmul(&vb.t()?)?.sum_to_shape(va.shape())?;
-                let gb = if vb.ndim() == 2 && va.ndim() > 2 {
-                    let k = va.shape()[va.ndim() - 1];
-                    let n = g.shape()[g.ndim() - 1];
-                    va.reshape(&[-1, k as isize])?.t()?.matmul(&g.reshape(&[-1, n as isize])?)?
-                } else {
-                    va.t()?.matmul(g)?.sum_to_shape(vb.shape())?
-                };
-                vec![(*a, ga), (*b, gb)]
+                let mut out = Vec::with_capacity(2);
+                if self.wants(*a) {
+                    out.push((*a, g.matmul(&vb.t()?)?.sum_to_shape(va.shape())?));
+                }
+                if self.wants(*b) {
+                    let gb = if vb.ndim() == 2 && va.ndim() > 2 {
+                        let k = va.shape()[va.ndim() - 1];
+                        let n = g.shape()[g.ndim() - 1];
+                        va.reshape(&[-1, k as isize])?.t()?.matmul(&g.reshape(&[-1, n as isize])?)?
+                    } else {
+                        va.t()?.matmul(g)?.sum_to_shape(vb.shape())?
+                    };
+                    out.push((*b, gb));
+                }
+                out
             }
             Op::SumAll(a) => vec![(*a, Tensor::full(self.val(*a)?.shape(), g.item()?))],
             Op::SumAxis(a, axis, keepdim) => {
@@ -781,8 +792,8 @@ impl Graph {
             }
             Op::Conv2d { x, w, stride, pad, cols } => {
                 let (vx, vw) = (self.val(*x)?, self.val(*w)?);
-                let (gx, gw) = conv2d_backward(vx.shape(), vw, cols, g, *stride, *pad)?;
-                vec![(*x, gx), (*w, gw)]
+                let (gx, gw) = conv2d_backward(vx.shape(), vw, cols, g, *stride, *pad, self.wants(*x), self.wants(*w))?;
+                gx.map(|t| (*x, t)).into_iter().chain(gw.map(|t| (*w, t))).collect()
             }
             Op::MaxPool2d { x, argmax } => {
                 let vx = self.val(*x)?;
@@ -942,13 +953,29 @@ pub fn conv2d_forward(x: &Tensor, w: &Tensor, stride: usize, pad: usize) -> Resu
     Ok((out, cols))
 }
 
-fn conv2d_backward(xs: &[usize], w: &Tensor, cols: &Tensor, g: &Tensor, stride: usize, pad: usize) -> Result<(Tensor, Tensor)> {
+/// The gradients of the input and of the weight, each only when asked for (the
+/// first layer's input, the data, needs none).
+#[allow(clippy::too_many_arguments)]
+fn conv2d_backward(
+    xs: &[usize],
+    w: &Tensor,
+    cols: &Tensor,
+    g: &Tensor,
+    stride: usize,
+    pad: usize,
+    want_x: bool,
+    want_w: bool,
+) -> Result<(Option<Tensor>, Option<Tensor>)> {
     let [o, c, kh, kw] = dims4(w.shape(), "conv2d weight")?;
     let g2 = g.permute(&[1, 0, 2, 3])?.reshape(&[o as isize, -1])?; // [O, N*OH*OW]
-    let gw = g2.matmul(&cols.t()?)?.reshape_dims(w.shape())?;
-    let wf = w.reshape(&[o as isize, (c * kh * kw) as isize])?;
-    let gcols = wf.t()?.matmul(&g2)?;
-    let gx = col2im(&gcols, dims4(xs, "conv2d input")?, kh, kw, stride, pad)?;
+    let gw = if want_w { Some(g2.matmul(&cols.t()?)?.reshape_dims(w.shape())?) } else { None };
+    let gx = if want_x {
+        let wf = w.reshape(&[o as isize, (c * kh * kw) as isize])?;
+        let gcols = wf.t()?.matmul(&g2)?;
+        Some(col2im(&gcols, dims4(xs, "conv2d input")?, kh, kw, stride, pad)?)
+    } else {
+        None
+    };
     Ok((gx, gw))
 }
 

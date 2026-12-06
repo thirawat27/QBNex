@@ -388,6 +388,25 @@ impl Tensor {
             }
             return Ok(Tensor { shape: new_shape, data });
         }
+        // trailing axes that stay in place move as contiguous runs
+        let keep = (0..n).take_while(|&i| perm[n - 1 - i] == n - 1 - i).count();
+        if keep > 0 && keep < n && self.numel() > 0 {
+            let run = numel(&self.shape[n - keep..]);
+            let lead = n - keep;
+            let mut idx = vec![0usize; lead];
+            for _ in 0..self.numel() / run {
+                let off: usize = idx.iter().zip(&src_st[..lead]).map(|(i, s)| i * s).sum();
+                data.extend_from_slice(&self.data[off..off + run]);
+                for k in (0..lead).rev() {
+                    idx[k] += 1;
+                    if idx[k] < new_shape[k] {
+                        break;
+                    }
+                    idx[k] = 0;
+                }
+            }
+            return Ok(Tensor { shape: new_shape, data });
+        }
         let mut idx = vec![0usize; n];
         for _ in 0..self.numel() {
             let off: usize = idx.iter().zip(&src_st).map(|(i, s)| i * s).sum();
@@ -513,25 +532,62 @@ impl Tensor {
         let (sa, sb) = (bst(&self.shape), bst(&other.shape));
         let total = numel(&shape);
         let mut data = Vec::with_capacity(total);
+        if total == 0 {
+            return Ok(Tensor { shape, data });
+        }
+        // Neighbouring axes that both sides walk the same way become one axis, so
+        // (N, C, H, W) + (1, C, 1, 1) runs as (N, C, H*W) with a long inner loop.
+        let (mut dims, mut ca, mut cb) = (vec![shape[n - 1]], vec![sa[n - 1]], vec![sb[n - 1]]);
+        for k in (0..n - 1).rev() {
+            let (d, a, b) = (shape[k], sa[k], sb[k]);
+            let (id, ia, ib) = (dims[0], ca[0], cb[0]);
+            let joins = |outer: usize, inner: usize| (outer == 0 && inner == 0) || (inner != 0 && outer == inner * id);
+            if d == 1 {
+                continue;
+            }
+            if id == 1 {
+                (dims[0], ca[0], cb[0]) = (d, a, b);
+            } else if joins(a, ia) && joins(b, ib) {
+                dims[0] = d * id;
+            } else {
+                dims.insert(0, d);
+                ca.insert(0, a);
+                cb.insert(0, b);
+            }
+        }
+        let m = dims.len();
         // the last axis runs as a tight loop
-        let last = shape[n - 1];
-        let (la, lb) = (sa[n - 1], sb[n - 1]);
-        let mut idx = vec![0usize; n];
+        let last = dims[m - 1];
+        let (la, lb) = (ca[m - 1], cb[m - 1]);
+        let mut idx = vec![0usize; m];
         let mut done = 0;
         while done < total {
             let mut oa = 0;
             let mut ob = 0;
-            for k in 0..n - 1 {
-                oa += idx[k] * sa[k];
-                ob += idx[k] * sb[k];
+            for k in 0..m - 1 {
+                oa += idx[k] * ca[k];
+                ob += idx[k] * cb[k];
             }
-            for j in 0..last {
-                data.push(f(self.data[oa + j * la], other.data[ob + j * lb]));
+            match (la, lb) {
+                (1, 1) => data.extend(self.data[oa..oa + last].iter().zip(&other.data[ob..ob + last]).map(|(&x, &y)| f(x, y))),
+                (1, 0) => {
+                    let y = other.data[ob];
+                    data.extend(self.data[oa..oa + last].iter().map(|&x| f(x, y)));
+                }
+                (0, 1) => {
+                    let x = self.data[oa];
+                    data.extend(other.data[ob..ob + last].iter().map(|&y| f(x, y)));
+                }
+                _ => {
+                    for j in 0..last {
+                        data.push(f(self.data[oa + j * la], other.data[ob + j * lb]));
+                    }
+                }
             }
             done += last;
-            for k in (0..n - 1).rev() {
+            for k in (0..m - 1).rev() {
                 idx[k] += 1;
-                if idx[k] < shape[k] {
+                if idx[k] < dims[k] {
                     break;
                 }
                 idx[k] = 0;
