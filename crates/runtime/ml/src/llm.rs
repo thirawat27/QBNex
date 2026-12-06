@@ -1,2 +1,1730 @@
 //! Language models: tokenizers, attention and Transformer blocks, text generation,
 //! and loading GPT-2 style weights.
+//!
+//! - [`Tokenizer`]: characters ([`Tokenizer::chars`]) or GPT-2's byte-level BPE
+//!   ([`Tokenizer::load`] reads `vocab.json` + `merges.txt` or a Hugging Face
+//!   `tokenizer.json`; [`Tokenizer::train_bpe`] learns one from a text).
+//! - [`gpt`]: a GPT as an [`nn::Model`] (token and position embeddings,
+//!   Transformer blocks, a final layer norm, scores from the token embedding),
+//!   so the optimizers, saving and loading and the training loop of [`nn`] work
+//!   on it. The attention and block layers themselves live in [`nn`].
+//! - [`load_gpt2`] / [`save_gpt2`]: Hugging Face GPT-2 folders (`config.json` +
+//!   `model.safetensors`).
+//! - [`generate`]: greedy or sampled continuation (temperature, top-k, top-p),
+//!   computed without a gradient graph and with a key/value cache.
+//! - [`train_text`] / [`eval_text`]: steps on random windows of a token sequence.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use serde_json::{Map, Value};
+
+use crate::autograd::{Graph, Unary};
+use crate::nn::{self, Block, Layer, Loss, Model, Optimizer};
+use crate::tensor::{Tensor, fmt_shape};
+use crate::{MlError, Result, bail, rng};
+
+// ---------------------------------------------------------------- text classes
+
+// Unicode letters (general category L) above ASCII, from Unicode 15.0 as
+// "gap.length" pairs in hex: each range starts `gap` after the end of the one
+// before and runs `length` more code points. GPT-2's pattern splits on `\p{L}`,
+// and Rust's `is_alphabetic` also counts marks (Thai vowel signs, for one), so
+// the table is needed to cut text where Python's tokenizers cut it.
+const LETTERS: &str = concat!(
+    "aa.0,a.0,4.0,5.16,1.1e,1.1c9,4.b,e.4,7.0,1.0,81.4,1.1,2.3,1.0,6.0,1.2,1.0,1.13,1.52,1.8a,8.a5,",
+    "1.25,2.0,6.28,47.1a,4.3,2d.2a,23.1,1.62,1.0,f.1,7.1,a.2,2.0,10.0,1.1d,1d.58,b.0,18.20,9.1,4.0,",
+    "5.15,4.0,9.0,3.0,17.18,7.a,5.17,1.5,11.29,3a.35,3.0,12.0,7.9,f.f,4.7,2.1,2.15,1.6,1.0,3.3,3.0,",
+    "10.0,d.1,1.2,e.1,a.0,8.5,4.1,2.15,1.6,1.1,1.1,1.1,1f.3,1.0,13.2,10.8,1.2,1.15,1.6,1.1,1.4,3.0,",
+    "12.0,f.1,17.0,b.7,2.1,2.15,1.6,1.1,1.4,3.0,1e.1,1.2,f.0,11.0,1.5,3.2,1.3,3.1,1.0,1.1,3.1,3.2,3.b,",
+    "16.0,34.7,1.2,1.16,1.f,3.0,1a.2,2.0,2.1,1e.0,4.7,1.2,1.16,1.9,1.4,3.0,1f.1,1.1,f.1,11.8,1.2,1.28,",
+    "2.0,10.0,5.2,8.2,18.5,5.11,3.17,1.8,1.0,2.6,3a.2f,1.1,c.6,3a.1,1.0,1.4,1.17,1.0,1.9,1.1,9.0,2.4,",
+    "1.0,15.3,20.0,3f.7,1.23,1b.4,73.2a,14.0,10.5,4.3,3.0,3.1,7.2,4.c,c.0,11.25,1.0,5.0,2.2a,1.14c,",
+    "1.3,2.6,1.0,1.3,2.28,1.3,2.20,1.3,2.6,1.0,1.3,2.e,1.38,1.3,2.42,25.f,10.55,2.5,3.26b,2.10,1.19,",
+    "5.4a,6.7,7.11,d.12,e.11,e.c,1.2,f.33,23.0,4.0,43.58,7.4,2.21,1.0,5.45,a.1e,31.1d,2.4,b.2b,4.19,",
+    "36.16,9.34,52.0,5d.2e,11.7,36.1d,d.1,a.2b,1a.23,29.2,a.23,2.8,7.2a,2.2,29.3,1.5,1.1,3.0,5.bf,",
+    "40.115,2.5,2.25,2.5,2.7,1.0,1.0,1.0,1.1e,2.34,1.6,1.0,3.2,1.6,3.3,2.5,4.c,5.2,1.6,74.0,d.0,10.c,",
+    "65.0,4.0,2.9,1.0,3.4,6.0,1.0,1.0,1.3,1.a,2.3,5.4,4.0,34.1,a7b.e4,6.3,3.1,c.25,1.0,5.0,2.37,7.0,",
+    "10.16,9.6,1.6,1.6,1.6,1.6,1.6,1.6,1.6,50.0,1d5.1,2a.4,5.1,4.55,6.2,1.59,1.3,5.2a,1.5d,11.1f,30.f,",
+    "200.19bf,40.568c,43.2d,2.10c,3.f,a.1,14.2e,10.1e,2.45,31.8,2.66,2.3f,5.1,1.0,1.4,18.f,1.2,1.3,",
+    "1.16,1d.33,e.31,3e.5,3.0,1.1,b.1b,a.16,19.1c,7.2e,1c.0,10.4,1.9,a.4,1.28,17.2,1.7,14.16,3.0,3.31,",
+    "1.0,3.1,2.4,2.0,1.0,18.2,2.a,7.2,c.5,2.5,2.5,9.6,1.6,1.2a,1.d,6.72,1d.2ba3,c.16,4.30,2104.16d,",
+    "2.69,26.6,c.4,5.0,1.9,1.c,1.4,1.0,1.1,1.1,1.6b,21.16a,12.3f,2.35,28.b,74.4,1.86,24.19,6.19,b.58,",
+    "3.5,2.5,2.5,2.2,23.b,1.19,1.12,1.1,1.e,2.d,22.7a,185.1c,3.30,2f.1f,d.13,1.7,6.25,a.1d,2.23,4.7,",
+    "30.9d,12.23,4.23,4.27,8.33,c.a,1.e,1.6,1.1,1.a,1.e,1.6,1.1,43.136,9.15,a.7,18.5,1.29,1.8,45.5,",
+    "2.0,1.2b,1.1,3.0,2.16,a.16,9.1e,41.12,1.1,a.15,a.19,46.37,6.1,40.0,f.3,1.2,1.1c,2a.1c,3.1c,23.7,",
+    "1.1b,1b.35,a.15,a.12,d.11,6e.48,37.32,d.32,d.23,15c.29,6.1,4e.1c,a.0,8.15,2a.11,2e.14,1b.16,c.34,",
+    "39.1,2.0,d.2c,20.18,1a.23,1d.0,2.0,8.22,3.0,c.2f,e.3,15.0,1.0,23.11,1.18,13.1,3f.6,1.0,1.3,1.e,",
+    "1.9,7.2e,26.7,2.1,2.15,1.6,1.1,1.4,3.0,12.0,c.4,9e.34,12.3,14.2,1e.2f,14.1,1.0,b8.2e,29.3,24.2f,",
+    "14.0,3b.2a,d.0,47.1a,25.6,b9.2b,74.3f,1f.7,2.0,2.7,1.1,1.17,f.0,1.0,5e.7,2.26,10.0,1.0,1c.0,a.27,",
+    "7.0,15.0,b.2d,13.0,12.48,107.8,1.24,11.0,31.1d,70.6,1.1,1.25,15.0,19.5,1.1,1.1f,e.0,147.12,f.0,",
+    "1.c,1.21,7c.0,4f.399,e6.c3,a4c.60,f.42f,11.5,fb9.246,21b9.238,7.1e,11.4e,11.1d,12.2f,10.3,1f.14,",
+    "5.12,2b0.3f,80.4a,5.0,42.c,40.1,1.0,1c.17f7,8.4d5,2a.8,22e7.3,1.6,1.1,1.122,f.0,1d.2,2.0,e.3,",
+    "8.18b,904.6a,5.c,3.8,7.9,1766.54,1.46,1.1,2.0,2.1,2.3,1.b,1.0,1.6,1.40,1.3,2.7,1.6,1.1b,1.3,1.4,",
+    "1.0,3.6,1.153,2.18,1.18,1.1e,1.18,1.1e,1.18,1.1e,1.18,1.1e,1.18,1.7,734.1e,6.5,105.3d,92.2c,a.6,",
+    "10.0,141.1d,12.2b,1e4.1b,2f4.6,1.3,1.1,1.e,1.c4,3b.43,7.0,4b4.3,1.1a,1.1,1.0,2.0,1.9,1.3,1.0,1.0,",
+    "6.0,4.0,1.0,1.0,1.2,1.1,1.0,2.0,1.0,1.0,1.0,1.0,1.1,1.0,2.3,1.6,1.3,1.3,1.0,1.9,1.10,5.2,1.4,",
+    "1.10,1144.a6df,20.1039,6.dd,2.1681,e.1d30,c1f.21d,5e2.134a,5.105f",
+);
+
+fn letter_ranges() -> &'static [(u32, u32)] {
+    static RANGES: OnceLock<Vec<(u32, u32)>> = OnceLock::new();
+    RANGES.get_or_init(|| {
+        let mut out = Vec::new();
+        let mut prev: i64 = -1;
+        for part in LETTERS.split(',') {
+            let (gap, len) = part.split_once('.').expect("letter table entry");
+            let start = prev + 1 + i64::from_str_radix(gap, 16).expect("letter table gap");
+            let end = start + i64::from_str_radix(len, 16).expect("letter table length");
+            out.push((start as u32, end as u32));
+            prev = end;
+        }
+        out
+    })
+}
+
+/// `\p{L}`: a Unicode letter (marks and letter-numbers are not).
+fn is_letter(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphabetic();
+    }
+    let u = c as u32;
+    letter_ranges()
+        .binary_search_by(|&(a, b)| {
+            if b < u {
+                std::cmp::Ordering::Less
+            } else if a > u {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+/// `\p{N}`: Rust's `is_numeric` is exactly the N categories (Nd, Nl, No).
+fn is_number(c: char) -> bool {
+    if c.is_ascii() { c.is_ascii_digit() } else { c.is_numeric() }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Letter,
+    Number,
+    Space,
+    Other,
+}
+
+fn class(c: char) -> Class {
+    if c.is_whitespace() {
+        Class::Space
+    } else if is_letter(c) {
+        Class::Letter
+    } else if is_number(c) {
+        Class::Number
+    } else {
+        Class::Other
+    }
+}
+
+/// Splits text the way GPT-2's pattern does before BPE:
+/// `'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`.
+/// The pieces joined give the text back.
+pub fn gpt2_pieces(text: &str) -> Vec<&str> {
+    let cs: Vec<(usize, char)> = text.char_indices().collect();
+    let n = cs.len();
+    let byte = |i: usize| if i < n { cs[i].0 } else { text.len() };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let c = cs[i].1;
+        let j = if let Some(len) = contraction(&text[cs[i].0..]) {
+            i + len
+        } else {
+            // a single space joins the word, number or punctuation run after it
+            let body = if c == ' ' && i + 1 < n && class(cs[i + 1].1) != Class::Space { i + 1 } else { i };
+            let k = class(cs[body].1);
+            if k != Class::Space {
+                let mut j = body + 1;
+                while j < n && class(cs[j].1) == k {
+                    j += 1;
+                }
+                j
+            } else {
+                let mut j = i + 1;
+                while j < n && cs[j].1.is_whitespace() {
+                    j += 1;
+                }
+                // `\s+(?!\S)`: a run before a word leaves its last space to that word
+                if j < n && j - i >= 2 { j - 1 } else { j }
+            }
+        };
+        out.push(&text[byte(i)..byte(j)]);
+        i = j;
+    }
+    out
+}
+
+/// Length in characters of an English contraction (`'s`, `'ll`, ...) at the start of `s`.
+fn contraction(s: &str) -> Option<usize> {
+    let rest = s.strip_prefix('\'')?;
+    ["s", "t", "re", "ve", "m", "ll", "d"].iter().find(|p| rest.starts_with(*p)).map(|p| 1 + p.len())
+}
+
+/// GPT-2's map from bytes to printable characters (so a byte-level vocabulary is
+/// text): printable Latin-1 bytes stay, the others move to U+0100 and up.
+pub fn bytes_to_unicode() -> [char; 256] {
+    let mut map = ['\0'; 256];
+    let mut n = 0u32;
+    for (b, slot) in map.iter_mut().enumerate() {
+        let b = b as u32;
+        let printable = (0x21..=0x7E).contains(&b) || (0xA1..=0xAC).contains(&b) || (0xAE..=0xFF).contains(&b);
+        let code = if printable {
+            b
+        } else {
+            n += 1;
+            255 + n
+        };
+        *slot = char::from_u32(code).expect("byte map");
+    }
+    map
+}
+
+// ---------------------------------------------------------------- tokenizers
+
+const END_OF_TEXT: &str = "<|endoftext|>";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// One token per character.
+    Chars,
+    /// GPT-2's byte-level byte-pair encoding.
+    Bpe,
+}
+
+/// Text to token numbers and back.
+#[derive(Clone, Debug)]
+pub struct Tokenizer {
+    kind: Kind,
+    /// Token number -> token (byte-level BPE tokens are in GPT-2's byte-as-character form).
+    tokens: Vec<String>,
+    vocab: HashMap<String, u32>,
+    /// (left, right) -> (rank, merged token).
+    merges: HashMap<(u32, u32), (u32, u32)>,
+    /// The merges in rank order, as text (what `merges.txt` holds).
+    merge_list: Vec<(String, String)>,
+    /// Tokens matched whole in the text before it is split (`<|endoftext|>`), longest first.
+    specials: Vec<(String, u32)>,
+    /// The token of each byte, when the vocabulary has one.
+    byte_token: [Option<u32>; 256],
+    char_byte: HashMap<char, u8>,
+    /// Pieces already encoded (text repeats words a lot).
+    cache: RefCell<HashMap<String, Vec<u32>>>,
+}
+
+impl Tokenizer {
+    fn base(kind: Kind, vocab: HashMap<String, u32>) -> Result<Tokenizer> {
+        let size = vocab.values().map(|&i| i as usize + 1).max().unwrap_or(0);
+        let mut tokens = vec![String::new(); size];
+        for (t, &i) in &vocab {
+            tokens[i as usize] = t.clone();
+        }
+        let map = bytes_to_unicode();
+        let mut byte_token = [None; 256];
+        let mut char_byte = HashMap::new();
+        for (b, &ch) in map.iter().enumerate() {
+            byte_token[b] = vocab.get(&ch.to_string()).copied();
+            char_byte.insert(ch, b as u8);
+        }
+        Ok(Tokenizer {
+            kind,
+            tokens,
+            vocab,
+            merges: HashMap::new(),
+            merge_list: Vec::new(),
+            specials: Vec::new(),
+            byte_token,
+            char_byte,
+            cache: RefCell::new(HashMap::new()),
+        })
+    }
+
+    /// One token per distinct character of `text`, in character order (nanoGPT's
+    /// Shakespeare tokenizer).
+    pub fn chars(text: &str) -> Result<Tokenizer> {
+        let mut set: Vec<char> = text.chars().collect::<HashSet<char>>().into_iter().collect();
+        set.sort_unstable();
+        if set.is_empty() {
+            bail!("a character tokenizer needs a text with at least one character");
+        }
+        let vocab = set.iter().enumerate().map(|(i, c)| (c.to_string(), i as u32)).collect();
+        Tokenizer::base(Kind::Chars, vocab)
+    }
+
+    /// A byte-level BPE from its vocabulary and merges (GPT-2's `vocab.json` and
+    /// `merges.txt`). Tokens written like `<|endoftext|>` and those in `specials`
+    /// are matched whole in the text.
+    pub fn bpe(vocab: HashMap<String, u32>, merges: Vec<(String, String)>, specials: &[String]) -> Result<Tokenizer> {
+        let mut t = Tokenizer::base(Kind::Bpe, vocab)?;
+        for (rank, (a, b)) in merges.iter().enumerate() {
+            let (Some(&ia), Some(&ib)) = (t.vocab.get(a), t.vocab.get(b)) else {
+                bail!("merge {} \"{a} {b}\" names a token that is not in the vocabulary", rank + 1);
+            };
+            let Some(&m) = t.vocab.get(&format!("{a}{b}")) else {
+                bail!("merge {} \"{a} {b}\" makes \"{a}{b}\", which is not in the vocabulary", rank + 1);
+            };
+            t.merges.entry((ia, ib)).or_insert((rank as u32, m));
+        }
+        t.merge_list = merges;
+        let mut sp: Vec<(String, u32)> = t.vocab.iter().filter(|(s, _)| s.starts_with("<|") && s.ends_with("|>") && s.len() > 4).map(|(s, &i)| (s.clone(), i)).collect();
+        for s in specials {
+            if let Some(&i) = t.vocab.get(s)
+                && !sp.iter().any(|(x, _)| x == s)
+            {
+                sp.push((s.clone(), i));
+            }
+        }
+        sp.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        t.specials = sp;
+        Ok(t)
+    }
+
+    /// Reads a tokenizer from a folder (or one of its files): `vocab.json` with
+    /// `merges.txt` (GPT-2's files), `tokenizer.json` (Hugging Face's), or a
+    /// `vocab.json` alone (a character tokenizer saved by [`Tokenizer::save`]).
+    pub fn load(path: &Path) -> Result<Tokenizer> {
+        let dir = if path.is_dir() { path.to_path_buf() } else { path.parent().map_or_else(PathBuf::new, Path::to_path_buf) };
+        let vocab_file = dir.join("vocab.json");
+        let merges_file = dir.join("merges.txt");
+        let hf_file = dir.join("tokenizer.json");
+        let named = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        if (named == "tokenizer.json" || !vocab_file.exists()) && hf_file.exists() {
+            return Tokenizer::load_hf(&hf_file);
+        }
+        if !vocab_file.exists() {
+            bail!("{}: no vocab.json or tokenizer.json there", dir.display());
+        }
+        let vocab = read_vocab(&serde_json::from_str(&read_text(&vocab_file)?).map_err(|e| MlError(format!("{}: {e}", vocab_file.display())))?, &vocab_file)?;
+        if !merges_file.exists() {
+            return Tokenizer::base(Kind::Chars, vocab);
+        }
+        let mut merges = Vec::new();
+        for (n, line) in read_text(&merges_file)?.lines().enumerate() {
+            if line.starts_with("#version") || line.trim().is_empty() {
+                continue;
+            }
+            let Some((a, b)) = line.split_once(' ') else { bail!("{}: line {} is not two tokens", merges_file.display(), n + 1) };
+            merges.push((a.to_string(), b.to_string()));
+        }
+        Tokenizer::bpe(vocab, merges, &[])
+    }
+
+    fn load_hf(file: &Path) -> Result<Tokenizer> {
+        let v: Value = serde_json::from_str(&read_text(file)?).map_err(|e| MlError(format!("{}: {e}", file.display())))?;
+        let model = &v["model"];
+        if model["type"].as_str().is_some_and(|t| t != "BPE") {
+            bail!("{}: a {} tokenizer; only byte-level BPE (GPT-2's kind) is supported", file.display(), model["type"]);
+        }
+        let mut vocab = read_vocab(&model["vocab"], file)?;
+        let mut merges = Vec::new();
+        for m in model["merges"].as_array().map(Vec::as_slice).unwrap_or_default() {
+            let pair = match m {
+                Value::String(s) => s.split_once(' ').map(|(a, b)| (a.to_string(), b.to_string())),
+                Value::Array(p) if p.len() == 2 => p[0].as_str().zip(p[1].as_str()).map(|(a, b)| (a.to_string(), b.to_string())),
+                _ => None,
+            };
+            merges.push(pair.ok_or_else(|| MlError(format!("{}: merge {m} is not two tokens", file.display())))?);
+        }
+        let mut specials = Vec::new();
+        for t in v["added_tokens"].as_array().map(Vec::as_slice).unwrap_or_default() {
+            if let (Some(s), Some(id)) = (t["content"].as_str(), t["id"].as_u64()) {
+                vocab.entry(s.to_string()).or_insert(id as u32);
+                specials.push(s.to_string());
+            }
+        }
+        Tokenizer::bpe(vocab, merges, &specials)
+    }
+
+    /// Writes `vocab.json` (and `merges.txt` for a BPE) into the folder `dir`.
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        std::fs::create_dir_all(dir).map_err(|e| MlError(format!("{}: {e}", dir.display())))?;
+        let mut map = Map::new();
+        for (i, t) in self.tokens.iter().enumerate() {
+            if self.vocab.get(t) == Some(&(i as u32)) {
+                map.insert(t.clone(), Value::from(i as u64));
+            }
+        }
+        let json = serde_json::to_string(&Value::Object(map)).map_err(|e| MlError(e.to_string()))?;
+        write_text(&dir.join("vocab.json"), &json)?;
+        if self.kind == Kind::Bpe {
+            let mut s = String::from("#version: 0.2\n");
+            for (a, b) in &self.merge_list {
+                s.push_str(a);
+                s.push(' ');
+                s.push_str(b);
+                s.push('\n');
+            }
+            write_text(&dir.join("merges.txt"), &s)?;
+        }
+        Ok(())
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// Number of token numbers (the largest one + 1).
+    pub fn vocab_size(&self) -> usize {
+        self.tokens.len()
+    }
+
+    /// GPT-2's end-of-text token, when the vocabulary has it.
+    pub fn eos(&self) -> Option<u32> {
+        self.vocab.get(END_OF_TEXT).copied()
+    }
+
+    /// The token number of a piece of text that is one token, if it is one.
+    pub fn id_of(&self, piece: &str) -> Option<u32> {
+        if let Some(&i) = self.vocab.get(piece)
+            && (self.kind == Kind::Chars || self.specials.iter().any(|s| s.1 == i))
+        {
+            return Some(i);
+        }
+        match self.kind {
+            Kind::Chars => None,
+            Kind::Bpe => {
+                let map = bytes_to_unicode();
+                let t: String = piece.bytes().map(|b| map[b as usize]).collect();
+                self.vocab.get(&t).copied()
+            }
+        }
+    }
+
+    pub fn encode(&self, text: &str) -> Result<Vec<u32>> {
+        let mut out = Vec::new();
+        match self.kind {
+            Kind::Chars => {
+                let mut buf = [0u8; 4];
+                for c in text.chars() {
+                    match self.vocab.get(&*c.encode_utf8(&mut buf)) {
+                        Some(&i) => out.push(i),
+                        None => bail!("the character {c:?} is not in the tokenizer's vocabulary"),
+                    }
+                }
+            }
+            Kind::Bpe => {
+                for (part, special) in self.split_specials(text) {
+                    match special {
+                        Some(i) => out.push(i),
+                        None => {
+                            for piece in gpt2_pieces(part) {
+                                self.encode_piece(piece, &mut out)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The text cut at the special tokens: (text, None) and (token text, Some(token)).
+    fn split_specials<'a>(&self, text: &'a str) -> Vec<(&'a str, Option<u32>)> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        loop {
+            // the earliest special token; at one place the longest (they are sorted that way)
+            let hit = self.specials.iter().filter_map(|(s, i)| rest.find(s.as_str()).map(|p| (p, s.len(), *i))).min_by_key(|&(p, len, _)| (p, usize::MAX - len));
+            let Some((p, len, id)) = hit else { break };
+            if p > 0 {
+                out.push((&rest[..p], None));
+            }
+            out.push((&rest[p..p + len], Some(id)));
+            rest = &rest[p + len..];
+        }
+        if !rest.is_empty() {
+            out.push((rest, None));
+        }
+        out
+    }
+
+    /// Byte-pair encoding of one piece: start from its bytes and keep merging the
+    /// adjacent pair with the lowest rank, every place it occurs, as GPT-2 does.
+    fn encode_piece(&self, piece: &str, out: &mut Vec<u32>) -> Result<()> {
+        if let Some(ids) = self.cache.borrow().get(piece) {
+            out.extend_from_slice(ids);
+            return Ok(());
+        }
+        let mut syms = Vec::with_capacity(piece.len());
+        for &b in piece.as_bytes() {
+            match self.byte_token[b as usize] {
+                Some(i) => syms.push(i),
+                None => bail!("the tokenizer has no token for the byte {b:#04x}"),
+            }
+        }
+        loop {
+            let mut best: Option<(u32, u32, u32, u32)> = None; // rank, left, right, merged
+            for w in syms.windows(2) {
+                if let Some(&(rank, m)) = self.merges.get(&(w[0], w[1]))
+                    && best.is_none_or(|b| rank < b.0)
+                {
+                    best = Some((rank, w[0], w[1], m));
+                }
+            }
+            let Some((_, a, b, m)) = best else { break };
+            let mut merged = Vec::with_capacity(syms.len());
+            let mut i = 0;
+            while i < syms.len() {
+                if i + 1 < syms.len() && syms[i] == a && syms[i + 1] == b {
+                    merged.push(m);
+                    i += 2;
+                } else {
+                    merged.push(syms[i]);
+                    i += 1;
+                }
+            }
+            syms = merged;
+        }
+        let mut cache = self.cache.borrow_mut();
+        if cache.len() > 200_000 {
+            cache.clear();
+        }
+        cache.insert(piece.to_string(), syms.clone());
+        out.extend_from_slice(&syms);
+        Ok(())
+    }
+
+    /// Token numbers back to text (bytes that do not make UTF-8 become U+FFFD).
+    pub fn decode(&self, ids: &[u32]) -> Result<String> {
+        let mut bytes = Vec::new();
+        for &i in ids {
+            let Some(t) = self.tokens.get(i as usize).filter(|t| !t.is_empty()) else {
+                bail!("token {i} is not in the vocabulary of {} tokens", self.tokens.len());
+            };
+            match self.kind {
+                Kind::Chars => bytes.extend_from_slice(t.as_bytes()),
+                Kind::Bpe => {
+                    if self.specials.iter().any(|s| s.1 == i) {
+                        bytes.extend_from_slice(t.as_bytes());
+                        continue;
+                    }
+                    for ch in t.chars() {
+                        match self.char_byte.get(&ch) {
+                            Some(&b) => bytes.push(b),
+                            None => bytes.extend_from_slice(ch.encode_utf8(&mut [0u8; 4]).as_bytes()),
+                        }
+                    }
+                }
+            }
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Learns a byte-level BPE of `vocab_size` tokens from `text`: the 256 bytes,
+    /// then the most frequent adjacent pair merged again and again (pairs seen
+    /// fewer than `min_count` times are not merged), then `<|endoftext|>`.
+    pub fn train_bpe(text: &str, vocab_size: usize, min_count: usize) -> Result<Tokenizer> {
+        if vocab_size < 257 {
+            bail!("a byte-level BPE needs at least 257 tokens (256 bytes and <|endoftext|>), got {vocab_size}");
+        }
+        let map = bytes_to_unicode();
+        let mut tokens: Vec<String> = map.iter().map(|c| c.to_string()).collect();
+        let mut vocab: HashMap<String, u32> = tokens.iter().enumerate().map(|(i, t)| (t.clone(), i as u32)).collect();
+        // distinct pieces and how often each occurs (sorted, so the result does not depend on hashing)
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for part in text.split(END_OF_TEXT) {
+            for p in gpt2_pieces(part) {
+                *counts.entry(p).or_default() += 1;
+            }
+        }
+        let mut pieces: Vec<(&str, usize)> = counts.into_iter().collect();
+        pieces.sort_unstable();
+        let mut words: Vec<(Vec<u32>, i64)> = pieces.iter().map(|&(p, n)| (p.bytes().map(u32::from).collect(), n as i64)).collect();
+        let mut pairs: HashMap<(u32, u32), i64> = HashMap::new();
+        let mut where_: HashMap<(u32, u32), HashSet<usize>> = HashMap::new();
+        for (w, (syms, n)) in words.iter().enumerate() {
+            for p in syms.windows(2) {
+                *pairs.entry((p[0], p[1])).or_default() += n;
+                where_.entry((p[0], p[1])).or_default().insert(w);
+            }
+        }
+        let mut merges = Vec::new();
+        while tokens.len() + 1 < vocab_size {
+            // the most frequent pair; ties go to the pair whose text sorts first
+            let mut best: Option<((u32, u32), i64)> = None;
+            for (&p, &c) in &pairs {
+                let better = match best {
+                    None => true,
+                    Some((bp, bc)) => c > bc || (c == bc && (&tokens[p.0 as usize], &tokens[p.1 as usize]) < (&tokens[bp.0 as usize], &tokens[bp.1 as usize])),
+                };
+                if better {
+                    best = Some((p, c));
+                }
+            }
+            let Some(((a, b), c)) = best else { break };
+            if c < min_count.max(1) as i64 {
+                break;
+            }
+            let joined = format!("{}{}", tokens[a as usize], tokens[b as usize]);
+            let m = match vocab.get(&joined) {
+                Some(&m) => m,
+                None => {
+                    let m = tokens.len() as u32;
+                    tokens.push(joined.clone());
+                    vocab.insert(joined, m);
+                    m
+                }
+            };
+            merges.push((tokens[a as usize].clone(), tokens[b as usize].clone()));
+            pairs.remove(&(a, b));
+            for w in where_.remove(&(a, b)).unwrap_or_default() {
+                let (syms, n) = &mut words[w];
+                let n = *n;
+                if !syms.windows(2).any(|p| p[0] == a && p[1] == b) {
+                    continue;
+                }
+                for p in syms.windows(2) {
+                    if (p[0], p[1]) != (a, b)
+                        && let Some(c) = pairs.get_mut(&(p[0], p[1]))
+                    {
+                        *c -= n;
+                    }
+                }
+                let mut merged = Vec::with_capacity(syms.len());
+                let mut i = 0;
+                while i < syms.len() {
+                    if i + 1 < syms.len() && syms[i] == a && syms[i + 1] == b {
+                        merged.push(m);
+                        i += 2;
+                    } else {
+                        merged.push(syms[i]);
+                        i += 1;
+                    }
+                }
+                *syms = merged;
+                for p in syms.windows(2) {
+                    *pairs.entry((p[0], p[1])).or_default() += n;
+                    where_.entry((p[0], p[1])).or_default().insert(w);
+                }
+            }
+            pairs.retain(|_, c| *c > 0);
+        }
+        vocab.insert(END_OF_TEXT.to_string(), tokens.len() as u32);
+        Tokenizer::bpe(vocab, merges, &[])
+    }
+}
+
+fn read_text(p: &Path) -> Result<String> {
+    std::fs::read_to_string(p).map_err(|e| MlError(format!("{}: {e}", p.display())))
+}
+
+fn write_text(p: &Path, s: &str) -> Result<()> {
+    std::fs::write(p, s).map_err(|e| MlError(format!("{}: {e}", p.display())))
+}
+
+fn read_vocab(v: &Value, file: &Path) -> Result<HashMap<String, u32>> {
+    let Some(obj) = v.as_object() else { bail!("{}: the vocabulary is not a {{\"token\": number}} table", file.display()) };
+    let mut out = HashMap::with_capacity(obj.len());
+    for (k, n) in obj {
+        let Some(n) = n.as_u64().filter(|&n| n < u32::MAX as u64) else { bail!("{}: token {k:?} has no number", file.display()) };
+        out.insert(k.clone(), n as u32);
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- models
+
+/// The sizes of a GPT.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GptConfig {
+    pub vocab: usize,
+    /// Longest sequence (the number of learned positions).
+    pub context: usize,
+    pub layers: usize,
+    pub heads: usize,
+    pub dim: usize,
+    pub dropout: f32,
+    pub eps: f32,
+}
+
+fn weight(g: &mut Graph, t: Tensor) -> usize {
+    let id = g.leaf(t, true);
+    let _ = g.set_keep(id, true);
+    id
+}
+
+/// A new GPT with GPT-2's layout and initialization (nanoGPT's model):
+/// layers `0` token embedding, `1` positions, `2` dropout, `3 ..` Transformer
+/// blocks, then a layer norm and scores from the token embedding (tied).
+/// It takes token numbers (N, T) and gives scores (N, T, vocab).
+pub fn gpt(g: &mut Graph, c: &GptConfig) -> Result<Model> {
+    if c.vocab == 0 || c.context == 0 || c.layers == 0 || c.dim == 0 {
+        bail!("a GPT needs a vocabulary, a context, layers and a width of at least 1");
+    }
+    if c.heads == 0 || !c.dim.is_multiple_of(c.heads) {
+        bail!("{} heads do not divide the width {}", c.heads, c.dim);
+    }
+    if !(0.0..1.0).contains(&c.dropout) {
+        bail!("dropout must be in 0 .. 1, got {}", c.dropout);
+    }
+    let mut m = Model::new();
+    let wte = weight(g, nn::normal_init(&[c.vocab, c.dim], 0.02));
+    m.add(Layer::Embedding { w: wte });
+    m.add(nn::pos_embedding(g, c.context, c.dim)?);
+    // always there, so a model saved with dropout loads into one without (the layer numbers match)
+    m.add(Layer::Dropout(c.dropout));
+    for _ in 0..c.layers {
+        let mut b = nn::transformer_block(g, c.dim, c.heads, c.dropout, c.layers)?;
+        b.eps = c.eps;
+        m.add(Layer::TransformerBlock(b));
+    }
+    m.add(Layer::LayerNorm { gamma: weight(g, Tensor::ones(&[c.dim])), beta: weight(g, Tensor::zeros(&[c.dim])), eps: c.eps });
+    m.add(Layer::TiedHead { w: wte });
+    Ok(m)
+}
+
+/// The number of positions of a model (its longest sequence), if it has position embeddings.
+pub fn context(g: &Graph, model: &Model) -> Option<usize> {
+    model.layers.iter().find_map(|l| match *l {
+        Layer::PosEmbedding { w } => g.value(w).ok().map(|t| t.shape()[0]),
+        _ => None,
+    })
+}
+
+/// Where scores over the vocabulary come from.
+#[derive(Clone, Copy, Debug)]
+enum Head {
+    /// The token embedding [vocab, C].
+    Tied(usize),
+    /// A linear layer, weight [vocab, C].
+    Linear(usize, Option<usize>),
+}
+
+/// A model in GPT shape, as the fast inference path and the GPT-2 writer see it.
+#[derive(Clone, Debug)]
+struct GptView {
+    wte: usize,
+    wpe: Option<usize>,
+    embd_dropout: f32,
+    blocks: Vec<Block>,
+    ln_f: Option<(usize, usize, f32)>,
+    head: Head,
+}
+
+fn view(model: &Model) -> Option<GptView> {
+    let mut it = model.layers.iter().peekable();
+    let Some(&Layer::Embedding { w: wte }) = it.next() else { return None };
+    let mut wpe = None;
+    if let Some(&&Layer::PosEmbedding { w }) = it.peek() {
+        wpe = Some(w);
+        it.next();
+    }
+    let mut v = GptView { wte, wpe, embd_dropout: 0.0, blocks: Vec::new(), ln_f: None, head: Head::Tied(wte) };
+    let mut head = None;
+    for l in it {
+        if head.is_some() {
+            return None;
+        }
+        match *l {
+            Layer::Dropout(p) if v.blocks.is_empty() && v.ln_f.is_none() => v.embd_dropout = p,
+            Layer::TransformerBlock(b) if v.ln_f.is_none() => v.blocks.push(b),
+            Layer::LayerNorm { gamma, beta, eps } if v.ln_f.is_none() => v.ln_f = Some((gamma, beta, eps)),
+            Layer::TiedHead { w } => head = Some(Head::Tied(w)),
+            Layer::Linear { w, b } => head = Some(Head::Linear(w, b)),
+            _ => return None,
+        }
+    }
+    v.head = head?;
+    Some(v)
+}
+
+impl GptView {
+    /// Checks every weight's shape once, so the loops below can index freely.
+    fn check(&self, g: &Graph) -> Result<(usize, usize)> {
+        let wte = g.value(self.wte)?;
+        let &[vocab, c] = wte.shape() else { bail!("the token embedding is not (vocab, width)") };
+        let want = |id: usize, shape: &[usize], what: &str| -> Result<()> {
+            let s = g.value(id)?.shape();
+            if s != shape {
+                bail!("{what} has shape {}, the model needs {}", fmt_shape(s), fmt_shape(shape));
+            }
+            Ok(())
+        };
+        if let Some(p) = self.wpe {
+            let s = g.value(p)?.shape();
+            if s.len() != 2 || s[1] != c {
+                bail!("the position embedding has shape {}, the model needs (positions, {c})", fmt_shape(s));
+            }
+        }
+        for (i, b) in self.blocks.iter().enumerate() {
+            let what = format!("block {i}");
+            if b.attn.heads == 0 || !c.is_multiple_of(b.attn.heads) {
+                bail!("{what}: {} heads do not divide the width {c}", b.attn.heads);
+            }
+            for (id, s, name) in [
+                (b.ln1.0, vec![c], "ln_1.weight"),
+                (b.ln1.1, vec![c], "ln_1.bias"),
+                (b.attn.qkv_w, vec![c, 3 * c], "attn.c_attn.weight"),
+                (b.attn.qkv_b, vec![3 * c], "attn.c_attn.bias"),
+                (b.attn.proj_w, vec![c, c], "attn.c_proj.weight"),
+                (b.attn.proj_b, vec![c], "attn.c_proj.bias"),
+                (b.ln2.0, vec![c], "ln_2.weight"),
+                (b.ln2.1, vec![c], "ln_2.bias"),
+                (b.fc_w, vec![c, 4 * c], "mlp.c_fc.weight"),
+                (b.fc_b, vec![4 * c], "mlp.c_fc.bias"),
+                (b.proj_w, vec![4 * c, c], "mlp.c_proj.weight"),
+                (b.proj_b, vec![c], "mlp.c_proj.bias"),
+            ] {
+                want(id, &s, &format!("{what} {name}"))?;
+            }
+        }
+        if let Some((gm, bt, _)) = self.ln_f {
+            want(gm, &[c], "the final layer norm")?;
+            want(bt, &[c], "the final layer norm")?;
+        }
+        let out = match self.head {
+            Head::Tied(w) => {
+                want(w, &[vocab, c], "the tied output weight")?;
+                vocab
+            }
+            Head::Linear(w, b) => {
+                let s = g.value(w)?.shape().to_vec();
+                if s.len() != 2 || s[1] != c {
+                    bail!("the output layer has shape {}, the model needs (vocab, {c})", fmt_shape(&s));
+                }
+                if let Some(b) = b {
+                    want(b, &[s[0]], "the output bias")?;
+                }
+                s[0]
+            }
+        };
+        Ok((c, out))
+    }
+}
+
+// ---------------------------------------------------------------- GPT-2 files
+
+fn cfg_usize(cfg: &Value, keys: &[&str], file: &Path) -> Result<usize> {
+    for k in keys {
+        if let Some(v) = cfg.get(*k).and_then(Value::as_u64) {
+            return Ok(v as usize);
+        }
+    }
+    bail!("{}: no \"{}\"", file.display(), keys[0])
+}
+
+/// Every tensor of a Hugging Face checkpoint: `model.safetensors`, or the shards
+/// `model.safetensors.index.json` lists.
+fn read_checkpoint(dir: &Path) -> Result<Vec<(String, Tensor)>> {
+    let single = dir.join("model.safetensors");
+    if single.exists() {
+        return crate::io::load_safetensors(&single);
+    }
+    let index = dir.join("model.safetensors.index.json");
+    if index.exists() {
+        let v: Value = serde_json::from_str(&read_text(&index)?).map_err(|e| MlError(format!("{}: {e}", index.display())))?;
+        let mut files: Vec<&str> = v["weight_map"].as_object().map(|m| m.values().filter_map(Value::as_str).collect()).unwrap_or_default();
+        files.sort_unstable();
+        files.dedup();
+        let mut out = Vec::new();
+        for f in files {
+            out.extend(crate::io::load_safetensors(&dir.join(f))?);
+        }
+        return Ok(out);
+    }
+    if dir.join("pytorch_model.bin").exists() {
+        bail!("{}: only pytorch_model.bin is there; convert it to model.safetensors (safetensors.torch.save_file) first", dir.display());
+    }
+    bail!("{}: no model.safetensors there", dir.display())
+}
+
+/// Reads a Hugging Face GPT-2 folder (`config.json` + `model.safetensors`, as
+/// `save_pretrained` writes it or as the hub has it for gpt2, distilgpt2, ...).
+/// The model comes in evaluation mode, as `from_pretrained` gives it.
+pub fn load_gpt2(g: &mut Graph, path: &Path) -> Result<Model> {
+    let dir = if path.is_dir() { path.to_path_buf() } else { path.parent().map_or_else(PathBuf::new, Path::to_path_buf) };
+    let cfg_file = dir.join("config.json");
+    let cfg: Value = serde_json::from_str(&read_text(&cfg_file)?).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
+    if let Some(t) = cfg.get("model_type").and_then(Value::as_str)
+        && t != "gpt2"
+    {
+        bail!("{}: a \"{t}\" model; this reads GPT-2 models", cfg_file.display());
+    }
+    let layers = cfg_usize(&cfg, &["n_layer", "num_hidden_layers"], &cfg_file)?;
+    let heads = cfg_usize(&cfg, &["n_head", "num_attention_heads"], &cfg_file)?;
+    let dim = cfg_usize(&cfg, &["n_embd", "hidden_size"], &cfg_file)?;
+    let vocab = cfg_usize(&cfg, &["vocab_size"], &cfg_file)?;
+    let positions = cfg_usize(&cfg, &["n_positions", "n_ctx", "max_position_embeddings"], &cfg_file)?;
+    let eps = cfg.get("layer_norm_epsilon").and_then(Value::as_f64).unwrap_or(1e-5) as f32;
+    let act = cfg.get("activation_function").and_then(Value::as_str).unwrap_or("gelu_new");
+    if !matches!(act, "gelu_new" | "gelu_pytorch_tanh" | "gelu_fast") {
+        bail!("{}: activation \"{act}\" is not supported (GPT-2 uses gelu_new)", cfg_file.display());
+    }
+    if cfg.get("n_inner").and_then(Value::as_u64).is_some_and(|n| n as usize != 4 * dim) {
+        bail!("{}: n_inner other than 4 * n_embd is not supported", cfg_file.display());
+    }
+    if cfg.get("scale_attn_by_inverse_layer_idx").and_then(Value::as_bool) == Some(true) || cfg.get("scale_attn_weights").and_then(Value::as_bool) == Some(false) {
+        bail!("{}: this attention scaling is not supported", cfg_file.display());
+    }
+    if heads == 0 || !dim.is_multiple_of(heads) {
+        bail!("{}: {heads} heads do not divide n_embd {dim}", cfg_file.display());
+    }
+    let resid_drop = cfg.get("resid_pdrop").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let embd_drop = cfg.get("embd_pdrop").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let tied = cfg.get("tie_word_embeddings").and_then(Value::as_bool).unwrap_or(true);
+
+    let mut file: HashMap<String, Tensor> = HashMap::new();
+    for (name, t) in read_checkpoint(&dir)? {
+        let short = name.strip_prefix("transformer.").unwrap_or(&name).to_string();
+        file.insert(short, t);
+    }
+    let mut take = |name: &str, shape: &[usize]| -> Result<usize> {
+        let Some(t) = file.remove(name) else { bail!("{}: no tensor \"{name}\"", dir.display()) };
+        if t.shape() != shape {
+            bail!("{}: \"{name}\" has shape {}, config.json says {}", dir.display(), fmt_shape(t.shape()), fmt_shape(shape));
+        }
+        Ok(weight(g, t))
+    };
+    let wte = take("wte.weight", &[vocab, dim])?;
+    let wpe = take("wpe.weight", &[positions, dim])?;
+    let mut m = Model::new();
+    m.add(Layer::Embedding { w: wte });
+    m.add(Layer::PosEmbedding { w: wpe });
+    m.add(Layer::Dropout(embd_drop));
+    for i in 0..layers {
+        let p = |s: &str| format!("h.{i}.{s}");
+        let ln1 = (take(&p("ln_1.weight"), &[dim])?, take(&p("ln_1.bias"), &[dim])?);
+        let attn = nn::Attention {
+            qkv_w: take(&p("attn.c_attn.weight"), &[dim, 3 * dim])?,
+            qkv_b: take(&p("attn.c_attn.bias"), &[3 * dim])?,
+            proj_w: take(&p("attn.c_proj.weight"), &[dim, dim])?,
+            proj_b: take(&p("attn.c_proj.bias"), &[dim])?,
+            heads,
+            dropout: resid_drop,
+        };
+        let ln2 = (take(&p("ln_2.weight"), &[dim])?, take(&p("ln_2.bias"), &[dim])?);
+        let b = Block {
+            ln1,
+            attn,
+            ln2,
+            fc_w: take(&p("mlp.c_fc.weight"), &[dim, 4 * dim])?,
+            fc_b: take(&p("mlp.c_fc.bias"), &[4 * dim])?,
+            proj_w: take(&p("mlp.c_proj.weight"), &[4 * dim, dim])?,
+            proj_b: take(&p("mlp.c_proj.bias"), &[dim])?,
+            eps,
+        };
+        m.add(Layer::TransformerBlock(b));
+    }
+    m.add(Layer::LayerNorm { gamma: take("ln_f.weight", &[dim])?, beta: take("ln_f.bias", &[dim])?, eps });
+    let lm_head = file.remove("lm_head.weight");
+    match lm_head {
+        Some(h) if !tied => {
+            if h.shape() != [vocab, dim] {
+                bail!("{}: \"lm_head.weight\" has shape {}, config.json says {}", dir.display(), fmt_shape(h.shape()), fmt_shape(&[vocab, dim]));
+            }
+            let w = weight(g, h);
+            m.add(Layer::Linear { w, b: None });
+        }
+        _ => m.add(Layer::TiedHead { w: wte }),
+    }
+    m.training = false;
+    Ok(m)
+}
+
+/// Writes a GPT as a Hugging Face GPT-2 folder (`config.json` + `model.safetensors`),
+/// which `GPT2LMHeadModel.from_pretrained` reads.
+pub fn save_gpt2(g: &Graph, model: &Model, dir: &Path) -> Result<()> {
+    let Some(v) = view(model) else { bail!("only a GPT (made by LLM_GPT or LLM_LoadGPT2) can be written in GPT-2's format") };
+    let (dim, vocab) = v.check(g)?;
+    let Some(wpe) = v.wpe else { bail!("GPT-2's format needs position embeddings") };
+    let Some((lg, lb, eps)) = v.ln_f else { bail!("GPT-2's format needs a final layer norm") };
+    let Some(first) = v.blocks.first() else { bail!("GPT-2's format needs at least one Transformer block") };
+    if v.blocks.iter().any(|b| b.attn.heads != first.attn.heads || b.eps != eps) {
+        bail!("GPT-2's format needs every block to have the same heads and layer-norm epsilon");
+    }
+    let tied = matches!(v.head, Head::Tied(w) if w == v.wte);
+    if let Head::Linear(_, Some(_)) = v.head {
+        bail!("GPT-2's format has no output bias");
+    }
+    let mut named: Vec<(String, &Tensor)> = vec![("transformer.wte.weight".into(), g.value(v.wte)?), ("transformer.wpe.weight".into(), g.value(wpe)?)];
+    for (i, b) in v.blocks.iter().enumerate() {
+        for (name, id, _) in b.tensors() {
+            named.push((format!("transformer.h.{i}.{name}"), g.value(id)?));
+        }
+    }
+    named.push(("transformer.ln_f.weight".into(), g.value(lg)?));
+    named.push(("transformer.ln_f.bias".into(), g.value(lb)?));
+    if let Head::Linear(w, None) = v.head {
+        named.push(("lm_head.weight".into(), g.value(w)?));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| MlError(format!("{}: {e}", dir.display())))?;
+    let positions = g.value(wpe)?.shape()[0];
+    let drop = first.attn.dropout as f64;
+    let cfg = serde_json::json!({
+        "architectures": ["GPT2LMHeadModel"],
+        "model_type": "gpt2",
+        "activation_function": "gelu_new",
+        "vocab_size": vocab,
+        "n_positions": positions,
+        "n_ctx": positions,
+        "n_embd": dim,
+        "n_layer": v.blocks.len(),
+        "n_head": first.attn.heads,
+        "n_inner": null,
+        "layer_norm_epsilon": eps as f64,
+        "resid_pdrop": drop,
+        "attn_pdrop": drop,
+        "embd_pdrop": v.embd_dropout as f64,
+        "tie_word_embeddings": tied,
+        "bos_token_id": vocab.saturating_sub(1),
+        "eos_token_id": vocab.saturating_sub(1),
+    });
+    let text = serde_json::to_string_pretty(&cfg).map_err(|e| MlError(e.to_string()))?;
+    write_text(&dir.join("config.json"), &text)?;
+    crate::io::save_safetensors(&dir.join("model.safetensors"), &named)
+}
+
+// ---------------------------------------------------------------- inference
+
+/// Keys and values of the positions seen so far, per block: [heads][capacity][head size].
+struct Cache {
+    k: Vec<Vec<f32>>,
+    v: Vec<Vec<f32>>,
+    len: usize,
+    cap: usize,
+}
+
+impl Cache {
+    fn new(blocks: usize, c: usize, cap: usize) -> Cache {
+        Cache { k: vec![vec![0.0; cap * c]; blocks], v: vec![vec![0.0; cap * c]; blocks], len: 0, cap }
+    }
+}
+
+fn layer_norm_rows(x: &[f32], c: usize, gamma: &[f32], beta: &[f32], eps: f32) -> Vec<f32> {
+    let mut out = vec![0.0f32; x.len()];
+    for (row, dst) in x.chunks(c).zip(out.chunks_mut(c)) {
+        let mean = row.iter().sum::<f32>() / c as f32;
+        let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / c as f32;
+        let inv = 1.0 / (var + eps).sqrt();
+        for (((d, &v), &gm), &bt) in dst.iter_mut().zip(row).zip(gamma).zip(beta) {
+            *d = (v - mean) * inv * gm + bt;
+        }
+    }
+    out
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    // eight running sums so the loop vectorizes (one sum would be a serial chain)
+    let mut acc = [0.0f32; 8];
+    let ((ca, ra), (cb, rb)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    for (x, y) in ca.iter().zip(cb) {
+        for ((s, &p), &q) in acc.iter_mut().zip(x).zip(y) {
+            *s += p * q;
+        }
+    }
+    acc.iter().sum::<f32>() + ra.iter().zip(rb).map(|(x, y)| x * y).sum::<f32>()
+}
+
+fn threads_for(work: usize) -> usize {
+    if work < 1 << 20 { 1 } else { std::thread::available_parallelism().map_or(1, |p| p.get()) }
+}
+
+/// An [m, n] result computed in column blocks over the cores: `part(j0, j1)`
+/// gives columns `j0 .. j1` of every row (row-major, `m * (j1 - j0)` values).
+fn by_columns(m: usize, n: usize, work: usize, part: impl Fn(usize, usize) -> Vec<f32> + Sync) -> Vec<f32> {
+    let threads = threads_for(work).min(n / 64).max(1);
+    if threads == 1 {
+        return part(0, n);
+    }
+    let cols = n.div_ceil(threads);
+    let parts: Vec<(usize, Vec<f32>)> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..threads)
+            .map(|t| {
+                let (j0, j1) = ((t * cols).min(n), ((t + 1) * cols).min(n));
+                let part = &part;
+                (j0, s.spawn(move || part(j0, j1)))
+            })
+            .collect();
+        hs.into_iter().map(|(j0, h)| (j0, h.join().expect("matmul worker"))).collect()
+    });
+    let mut out = vec![0.0f32; m * n];
+    for (j0, c) in parts {
+        let w = c.len().checked_div(m).unwrap_or(0);
+        for i in 0..m {
+            out[i * n + j0..i * n + j0 + w].copy_from_slice(&c[i * w..(i + 1) * w]);
+        }
+    }
+    out
+}
+
+/// `a` [m, k] times `b` [k, n]. Few rows (one new token) split the columns over
+/// the cores; the GPU is not worth a round trip for them. Many rows go to the
+/// backend (the GPU for large products).
+fn matmul_rows(a: &[f32], m: usize, k: usize, b: &[f32], n: usize) -> Vec<f32> {
+    if m >= 16 {
+        return crate::backend::matmul(a, b, m, k, n);
+    }
+    by_columns(m, n, m * k * n, |j0, j1| {
+        let w = j1 - j0;
+        let mut c = vec![0.0f32; m * w];
+        for i in 0..m {
+            let crow = &mut c[i * w..(i + 1) * w];
+            for p in 0..k {
+                let av = a[i * k + p];
+                if av == 0.0 {
+                    continue;
+                }
+                for (cv, &bv) in crow.iter_mut().zip(&b[p * n + j0..p * n + j1]) {
+                    *cv += av * bv;
+                }
+            }
+        }
+        c
+    })
+}
+
+/// `a` [m, k] times the transpose of `w` [n, k] (scores against an embedding).
+fn matmul_bt(a: &[f32], m: usize, k: usize, w: &[f32], n: usize) -> Vec<f32> {
+    by_columns(m, n, m * k * n, |j0, j1| {
+        let mut c = Vec::with_capacity(m * (j1 - j0));
+        for i in 0..m {
+            let ar = &a[i * k..(i + 1) * k];
+            for j in j0..j1 {
+                c.push(dot(ar, &w[j * k..(j + 1) * k]));
+            }
+        }
+        c
+    })
+}
+
+fn add_bias(y: &mut [f32], b: &[f32]) {
+    for row in y.chunks_mut(b.len()) {
+        for (v, &bv) in row.iter_mut().zip(b) {
+            *v += bv;
+        }
+    }
+}
+
+/// Runs `ids` (the positions after those in the cache) through the model on
+/// plain arrays: no gradient records, keys and values kept for the next call.
+/// Returns the scores of every new position (`all`) or of the last one.
+fn infer(g: &Graph, v: &GptView, dims: (usize, usize), ids: &[u32], cache: &mut Cache, all: bool) -> Result<Vec<f32>> {
+    let (c, out_size) = dims;
+    let wte = g.value(v.wte)?;
+    let vocab = wte.shape()[0];
+    let (t, past) = (ids.len(), cache.len);
+    if t == 0 || past + t > cache.cap {
+        bail!("inference of {t} tokens after {past} with room for {}", cache.cap);
+    }
+    let mut h = vec![0.0f32; t * c];
+    let wpe = v.wpe.map(|p| g.value(p)).transpose()?;
+    for (i, &id) in ids.iter().enumerate() {
+        let id = id as usize;
+        if id >= vocab {
+            bail!("token {id} is out of range for a vocabulary of {vocab}");
+        }
+        let row = &mut h[i * c..(i + 1) * c];
+        row.copy_from_slice(&wte.data()[id * c..(id + 1) * c]);
+        if let Some(p) = wpe {
+            let pos = past + i;
+            if pos >= p.shape()[0] {
+                bail!("position {pos} is past the {} the model has", p.shape()[0]);
+            }
+            for (x, &pv) in row.iter_mut().zip(&p.data()[pos * c..(pos + 1) * c]) {
+                *x += pv;
+            }
+        }
+    }
+    let val = |id: usize| -> Result<&[f32]> { Ok(g.value(id)?.data()) };
+    let mut scores = vec![0.0f32; past + t];
+    for (li, b) in v.blocks.iter().enumerate() {
+        let heads = b.attn.heads;
+        let d = c / heads;
+        let scale = 1.0 / (d as f32).sqrt();
+        let a = layer_norm_rows(&h, c, val(b.ln1.0)?, val(b.ln1.1)?, b.eps);
+        let mut qkv = matmul_rows(&a, t, c, val(b.attn.qkv_w)?, 3 * c);
+        add_bias(&mut qkv, val(b.attn.qkv_b)?);
+        let (kc, vc) = (&mut cache.k[li], &mut cache.v[li]);
+        let cap = cache.cap;
+        for i in 0..t {
+            for hh in 0..heads {
+                let dst = (hh * cap + past + i) * d;
+                let src = i * 3 * c + hh * d;
+                kc[dst..dst + d].copy_from_slice(&qkv[src + c..src + c + d]);
+                vc[dst..dst + d].copy_from_slice(&qkv[src + 2 * c..src + 2 * c + d]);
+            }
+        }
+        let mut y = vec![0.0f32; t * c];
+        for i in 0..t {
+            let seen = past + i + 1;
+            for hh in 0..heads {
+                let q = &qkv[i * 3 * c + hh * d..i * 3 * c + (hh + 1) * d];
+                let mut m = f32::NEG_INFINITY;
+                for (j, s) in scores[..seen].iter_mut().enumerate() {
+                    *s = dot(q, &kc[(hh * cap + j) * d..(hh * cap + j + 1) * d]) * scale;
+                    m = m.max(*s);
+                }
+                let mut sum = 0.0f32;
+                for s in &mut scores[..seen] {
+                    *s = (*s - m).exp();
+                    sum += *s;
+                }
+                let out = &mut y[i * c + hh * d..i * c + (hh + 1) * d];
+                for (j, &p) in scores[..seen].iter().enumerate() {
+                    let p = p / sum;
+                    for (o, &x) in out.iter_mut().zip(&vc[(hh * cap + j) * d..(hh * cap + j + 1) * d]) {
+                        *o += p * x;
+                    }
+                }
+            }
+        }
+        let mut o = matmul_rows(&y, t, c, val(b.attn.proj_w)?, c);
+        add_bias(&mut o, val(b.attn.proj_b)?);
+        for (x, &ov) in h.iter_mut().zip(&o) {
+            *x += ov;
+        }
+        let a = layer_norm_rows(&h, c, val(b.ln2.0)?, val(b.ln2.1)?, b.eps);
+        let mut f = matmul_rows(&a, t, c, val(b.fc_w)?, 4 * c);
+        add_bias(&mut f, val(b.fc_b)?);
+        for x in &mut f {
+            *x = Unary::Gelu.apply(*x);
+        }
+        let mut o = matmul_rows(&f, t, 4 * c, val(b.proj_w)?, c);
+        add_bias(&mut o, val(b.proj_b)?);
+        for (x, &ov) in h.iter_mut().zip(&o) {
+            *x += ov;
+        }
+    }
+    cache.len += t;
+    let rows = if all { &h[..] } else { &h[(t - 1) * c..] };
+    let n = rows.len() / c;
+    let hn = match v.ln_f {
+        Some((gm, bt, eps)) => layer_norm_rows(rows, c, val(gm)?, val(bt)?, eps),
+        None => rows.to_vec(),
+    };
+    Ok(match v.head {
+        Head::Tied(w) => matmul_bt(&hn, n, c, val(w)?, out_size),
+        Head::Linear(w, b) => {
+            let mut y = matmul_bt(&hn, n, c, val(w)?, out_size);
+            if let Some(b) = b {
+                add_bias(&mut y, val(b)?);
+            }
+            y
+        }
+    })
+}
+
+/// The scores (N, T, vocab) of a GPT for token numbers (N, T), computed without
+/// a gradient graph (the fast path generation uses). Models of other shapes go
+/// through their layers with recording off.
+pub fn logits(g: &mut Graph, model: &Model, ids: &Tensor) -> Result<Tensor> {
+    let s = ids.shape().to_vec();
+    if let Some(v) = view(model)
+        && s.len() == 2
+    {
+        let dims = v.check(g)?;
+        let (n, t) = (s[0], s[1]);
+        let mut rows = Vec::with_capacity(n * t * dims.1);
+        for r in 0..n {
+            let seq = to_ids(&ids.data()[r * t..(r + 1) * t])?;
+            let mut cache = Cache::new(v.blocks.len(), dims.0, t.max(1));
+            if t > 0 {
+                rows.extend(infer(g, &v, dims, &seq, &mut cache, true)?);
+            }
+        }
+        return Tensor::new(&[n, t, dims.1], rows);
+    }
+    let was = g.set_grad_enabled(false);
+    let mark = g.mark();
+    let r = (|| {
+        let x = g.leaf(ids.clone(), false);
+        let y = model.forward_mode(g, x, false)?;
+        g.value(y).cloned()
+    })();
+    g.collect(mark);
+    g.set_grad_enabled(was);
+    r
+}
+
+/// Whole, non-negative numbers as token numbers.
+pub fn to_ids(v: &[f32]) -> Result<Vec<u32>> {
+    v.iter()
+        .map(|&x| {
+            if x < 0.0 || x != x.trunc() || x > u32::MAX as f32 {
+                Err(MlError(format!("{x} is not a token number (a whole number from 0)")))
+            } else {
+                Ok(x as u32)
+            }
+        })
+        .collect()
+}
+
+/// How the next token is picked from the scores.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sampling {
+    /// 0: always the most likely token (greedy); otherwise the scores are divided by it.
+    pub temperature: f32,
+    /// Only the `top_k` most likely tokens (0: all).
+    pub top_k: usize,
+    /// Only the most likely tokens whose probabilities add up to `top_p` (1: all).
+    pub top_p: f32,
+}
+
+impl Default for Sampling {
+    fn default() -> Self {
+        Sampling { temperature: 1.0, top_k: 0, top_p: 1.0 }
+    }
+}
+
+fn argmax(x: &[f32]) -> usize {
+    let mut best = 0;
+    for (i, &v) in x.iter().enumerate() {
+        if v > x[best] {
+            best = i;
+        }
+    }
+    best
+}
+
+/// Picks a token as Hugging Face's `generate` does: temperature, then top-k,
+/// then top-p, then a draw from what is left (this thread's generator, so
+/// `Tensor_Seed` repeats it).
+pub fn sample(scores: &[f32], s: Sampling) -> Result<u32> {
+    if scores.is_empty() {
+        bail!("no scores to pick a token from");
+    }
+    if scores.iter().any(|v| v.is_nan()) {
+        bail!("the model gave NaN scores");
+    }
+    if s.temperature <= 0.0 || s.top_k == 1 {
+        return Ok(argmax(scores) as u32);
+    }
+    let n = scores.len();
+    let mut idx: Vec<usize> = (0..n).collect();
+    let filtered = (s.top_k > 0 && s.top_k < n) || s.top_p < 1.0;
+    if filtered {
+        idx.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
+        if s.top_k > 0 && s.top_k < n {
+            idx.truncate(s.top_k);
+        }
+    }
+    let m = idx.iter().map(|&i| scores[i]).fold(f32::NEG_INFINITY, f32::max);
+    let mut p: Vec<f64> = idx.iter().map(|&i| (((scores[i] - m) / s.temperature) as f64).exp()).collect();
+    let total: f64 = p.iter().sum();
+    if s.top_p < 1.0 {
+        // the smallest set of the most likely tokens that reaches top_p (at least one)
+        let mut acc = 0.0;
+        let mut keep = p.len();
+        for (k, v) in p.iter().enumerate() {
+            acc += v / total;
+            if acc >= s.top_p.max(0.0) as f64 {
+                keep = k + 1;
+                break;
+            }
+        }
+        p.truncate(keep);
+        idx.truncate(keep);
+    }
+    let total: f64 = p.iter().sum();
+    let mut r = rng::with(|g| g.uniform_f64()) * total;
+    for (k, v) in p.iter().enumerate() {
+        r -= v;
+        if r < 0.0 {
+            return Ok(idx[k] as u32);
+        }
+    }
+    Ok(idx[idx.len() - 1] as u32)
+}
+
+/// Continues `prompt` by up to `max_new` tokens (stopping after `stop`, when
+/// given) and returns the new tokens. A GPT runs on the key/value cache; when
+/// its window is full it starts again from the last three quarters of it.
+/// Other models that map (1, T) token numbers to (1, T, vocab) scores work too,
+/// one full pass per token.
+pub fn generate(g: &mut Graph, model: &Model, prompt: &[u32], max_new: usize, s: Sampling, stop: Option<u32>) -> Result<Vec<u32>> {
+    if prompt.is_empty() {
+        bail!("generation needs a prompt of at least one token");
+    }
+    let mut seq = prompt.to_vec();
+    let mut out = Vec::with_capacity(max_new);
+    if max_new == 0 {
+        return Ok(out);
+    }
+    let ctx = context(g, model);
+    if let Some(v) = view(model) {
+        let dims = v.check(g)?;
+        let window = ctx.unwrap_or(prompt.len() + max_new).max(1);
+        let mut cache = Cache::new(v.blocks.len(), dims.0, window);
+        let start = seq.len().saturating_sub(window);
+        let mut scores = infer(g, &v, dims, &seq[start..], &mut cache, false)?;
+        loop {
+            let next = sample(&scores, s)?;
+            out.push(next);
+            seq.push(next);
+            if Some(next) == stop || out.len() == max_new {
+                break;
+            }
+            if cache.len == cache.cap {
+                cache.len = 0;
+                let keep = (window * 3 / 4).max(1);
+                scores = infer(g, &v, dims, &seq[seq.len() - keep..], &mut cache, false)?;
+            } else {
+                scores = infer(g, &v, dims, &[next], &mut cache, false)?;
+            }
+        }
+        return Ok(out);
+    }
+    let was = g.set_grad_enabled(false);
+    let r = (|| -> Result<()> {
+        while out.len() < max_new {
+            let start = ctx.map_or(0, |c| seq.len().saturating_sub(c));
+            let x = Tensor::new(&[1, seq.len() - start], seq[start..].iter().map(|&i| i as f32).collect())?;
+            let mark = g.mark();
+            let row = (|| -> Result<Vec<f32>> {
+                let xi = g.leaf(x, false);
+                let y = model.forward_mode(g, xi, false)?;
+                let yv = g.value(y)?;
+                let sh = yv.shape();
+                if sh.len() != 3 || sh[0] != 1 {
+                    bail!("generation needs a model that gives scores (1, T, vocab), this one gives {}", fmt_shape(sh));
+                }
+                let vsz = sh[2];
+                Ok(yv.data()[yv.numel() - vsz..].to_vec())
+            })();
+            g.collect(mark);
+            let next = sample(&row?, s)?;
+            out.push(next);
+            seq.push(next);
+            if Some(next) == stop {
+                break;
+            }
+        }
+        Ok(())
+    })();
+    g.set_grad_enabled(was);
+    r?;
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- training
+
+/// `batch` random windows of `context` tokens from the sequence `tokens`, and the
+/// same windows one token later (the next-token targets): two (batch, context) tensors.
+pub fn batch(tokens: &Tensor, batch: usize, context: usize) -> Result<(Tensor, Tensor)> {
+    let data = tokens.data();
+    let n = data.len();
+    if batch == 0 || context == 0 {
+        bail!("a batch needs at least one window of at least one token");
+    }
+    if n < context + 1 {
+        bail!("{n} tokens are too few for windows of {context} (at least {} are needed)", context + 1);
+    }
+    let starts: Vec<usize> = rng::with(|r| (0..batch).map(|_| r.below(n - context)).collect());
+    let mut x = Vec::with_capacity(batch * context);
+    let mut y = Vec::with_capacity(batch * context);
+    for s in starts {
+        x.extend_from_slice(&data[s..s + context]);
+        y.extend_from_slice(&data[s + 1..s + context + 1]);
+    }
+    Ok((Tensor::new(&[batch, context], x)?, Tensor::new(&[batch, context], y)?))
+}
+
+fn window(g: &Graph, model: &Model, context_len: usize) -> Result<usize> {
+    match (context_len, context(g, model)) {
+        (0, Some(c)) => Ok(c),
+        (0, None) => bail!("the model has no position embeddings: give the context length"),
+        (n, Some(c)) if n > c => bail!("a context of {n} is longer than the {c} positions the model has"),
+        (n, _) => Ok(n),
+    }
+}
+
+/// `steps` training steps, each on `batch` random windows of `context` tokens
+/// (0: the model's context) with next-token cross entropy; gradients are
+/// scaled to a total length of at most `clip` (0: not at all). Returns the mean loss.
+#[allow(clippy::too_many_arguments)]
+pub fn train_text(g: &mut Graph, model: &Model, opt: &mut Optimizer, tokens: &Tensor, steps: usize, batch_size: usize, context_len: usize, clip: f32) -> Result<f32> {
+    let ctx = window(g, model, context_len)?;
+    let was = g.set_grad_enabled(true);
+    let mut total = 0.0f64;
+    let r = (|| -> Result<()> {
+        for _ in 0..steps.max(1) {
+            let mark = g.mark();
+            let step = (|| -> Result<f32> {
+                let (x, y) = batch(tokens, batch_size, ctx)?;
+                let xi = g.leaf(x, false);
+                let out = model.forward_mode(g, xi, true)?;
+                let l = Loss::CrossEntropy.apply(g, out, &y)?;
+                let lv = g.value(l)?.item()?;
+                if !lv.is_finite() {
+                    bail!("the loss became {lv}; try a smaller learning rate");
+                }
+                g.backward(l)?;
+                if clip > 0.0 {
+                    nn::clip_grad_norm(g, &opt.params, clip)?;
+                }
+                opt.step(g)?;
+                opt.zero_grad(g)?;
+                Ok(lv)
+            })();
+            g.collect(mark);
+            total += step? as f64;
+        }
+        Ok(())
+    })();
+    g.set_grad_enabled(was);
+    r?;
+    Ok((total / steps.max(1) as f64) as f32)
+}
+
+/// The mean next-token loss over `steps` random batches, without training
+/// (evaluation mode, nothing recorded), like nanoGPT's `estimate_loss`.
+pub fn eval_text(g: &mut Graph, model: &Model, tokens: &Tensor, steps: usize, batch_size: usize, context_len: usize) -> Result<f32> {
+    let ctx = window(g, model, context_len)?;
+    let was = g.set_grad_enabled(false);
+    let mut total = 0.0f64;
+    let r = (|| -> Result<()> {
+        for _ in 0..steps.max(1) {
+            let mark = g.mark();
+            let step = (|| -> Result<f32> {
+                let (x, y) = batch(tokens, batch_size, ctx)?;
+                let xi = g.leaf(x, false);
+                let out = model.forward_mode(g, xi, false)?;
+                let l = Loss::CrossEntropy.apply(g, out, &y)?;
+                g.value(l)?.item()
+            })();
+            g.collect(mark);
+            total += step? as f64;
+        }
+        Ok(())
+    })();
+    g.set_grad_enabled(was);
+    r?;
+    Ok((total / steps.max(1) as f64) as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(rel: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("llm").join(rel)
+    }
+
+    fn parity() -> HashMap<String, Tensor> {
+        crate::io::load_safetensors(&fixture("tiny_gpt2/parity.safetensors")).unwrap().into_iter().collect()
+    }
+
+    fn max_diff(a: &[f32], b: &[f32]) -> f32 {
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn gpt2_pieces_follow_the_pattern() {
+        assert_eq!(gpt2_pieces("Hello world"), ["Hello", " world"]);
+        assert_eq!(gpt2_pieces(" Hello  world "), [" Hello", " ", " world", " "]);
+        assert_eq!(gpt2_pieces("I'd've it's 42!?"), ["I", "'d", "'ve", " it", "'s", " 42", "!?"]);
+        assert_eq!(gpt2_pieces("a\n\n  b\tc  "), ["a", "\n\n ", " b", "\t", "c", "  "]);
+        assert_eq!(gpt2_pieces("PANIC'S"), ["PANIC", "'", "S"]);
+        // Thai vowel signs are marks, not letters: they split the word as \p{L} does
+        assert_eq!(gpt2_pieces("สวัสดี").concat(), "สวัสดี");
+        assert!(gpt2_pieces("สวัสดี").len() > 1);
+        assert_eq!(gpt2_pieces("Ⅻ ① x²"), ["Ⅻ", " ①", " x", "²"]);
+        assert!(gpt2_pieces("").is_empty());
+    }
+
+    #[test]
+    fn byte_map_is_gpt2s() {
+        let m = bytes_to_unicode();
+        assert_eq!(m[b'!' as usize], '!');
+        assert_eq!(m[b' ' as usize], 'Ġ');
+        assert_eq!(m[b'\n' as usize], 'Ċ');
+        assert_eq!(m[0], 'Ā');
+        let set: HashSet<char> = m.iter().copied().collect();
+        assert_eq!(set.len(), 256);
+    }
+
+    #[test]
+    fn bpe_matches_pythons_gpt2_tokenizer() {
+        let tok = Tokenizer::load(&fixture("bpe")).unwrap();
+        assert_eq!(tok.kind(), Kind::Bpe);
+        let cases: Value = serde_json::from_str(&std::fs::read_to_string(fixture("bpe/encodings.json")).unwrap()).unwrap();
+        let cases = cases.as_array().unwrap();
+        assert!(cases.len() > 10);
+        for c in cases {
+            let text = c["text"].as_str().unwrap();
+            let want: Vec<u32> = c["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+            let got = tok.encode(text).unwrap();
+            assert_eq!(got, want, "encoding {text:?}");
+            assert_eq!(tok.decode(&got).unwrap(), c["decoded"].as_str().unwrap(), "decoding {text:?}");
+        }
+        assert_eq!(tok.eos(), Some(0));
+        assert_eq!(tok.id_of("<|endoftext|>"), Some(0));
+        // the same files written back read the same
+        let dir = std::env::temp_dir().join(format!("qbml-bpe-{}", std::process::id()));
+        tok.save(&dir).unwrap();
+        let again = Tokenizer::load(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        for c in cases {
+            let text = c["text"].as_str().unwrap();
+            assert_eq!(again.encode(text).unwrap(), tok.encode(text).unwrap());
+        }
+    }
+
+    #[test]
+    fn char_tokenizer_round_trip() {
+        let tok = Tokenizer::chars("hello world").unwrap();
+        assert_eq!(tok.vocab_size(), 8);
+        let ids = tok.encode("hello").unwrap();
+        assert_eq!(tok.decode(&ids).unwrap(), "hello");
+        assert!(tok.encode("xyz").is_err());
+        let dir = std::env::temp_dir().join(format!("qbml-chars-{}", std::process::id()));
+        tok.save(&dir).unwrap();
+        let again = Tokenizer::load(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(again.kind(), Kind::Chars);
+        assert_eq!(again.encode("world").unwrap(), tok.encode("world").unwrap());
+    }
+
+    #[test]
+    fn trained_bpe_compresses_and_round_trips() {
+        let text = "the cat sat on the mat. the cat ate the rat. ภาษาไทย ภาษาไทย 🙂\n".repeat(20);
+        let tok = Tokenizer::train_bpe(&text, 300, 2).unwrap();
+        assert!(tok.vocab_size() <= 300 && tok.vocab_size() > 260, "{} tokens", tok.vocab_size());
+        let ids = tok.encode(&text).unwrap();
+        assert!(ids.len() * 3 < text.len(), "{} tokens for {} bytes", ids.len(), text.len());
+        assert_eq!(tok.decode(&ids).unwrap(), text);
+        assert_eq!(tok.encode("unseen words: zebra").map(|i| tok.decode(&i).unwrap()).unwrap(), "unseen words: zebra");
+        assert_eq!(tok.encode("a<|endoftext|>b").unwrap()[1], tok.eos().unwrap());
+        // the same text trains the same tokenizer
+        let again = Tokenizer::train_bpe(&text, 300, 2).unwrap();
+        assert_eq!(again.encode(&text).unwrap(), ids);
+        assert!(Tokenizer::train_bpe(&text, 100, 2).is_err());
+    }
+
+    #[test]
+    fn gpt2_logits_match_transformers() {
+        let p = parity();
+        let mut g = Graph::new();
+        let m = load_gpt2(&mut g, &fixture("tiny_gpt2")).unwrap();
+        assert!(!m.training);
+        assert_eq!(context(&g, &m), Some(16));
+        // through the layers (the training path)
+        let ids = g.leaf(p["ids"].clone(), false);
+        let was = g.set_grad_enabled(false);
+        let y = m.forward(&mut g, ids).unwrap();
+        g.set_grad_enabled(was);
+        let want = &p["logits"];
+        assert_eq!(g.value(y).unwrap().shape(), want.shape());
+        let d = max_diff(g.value(y).unwrap().data(), want.data());
+        assert!(d < 1e-4, "graph logits differ by {d}");
+        let xb = g.leaf(p["batch"].clone(), false);
+        let yb = m.forward_mode(&mut g, xb, false).unwrap();
+        let d = max_diff(g.value(yb).unwrap().data(), p["batch_logits"].data());
+        assert!(d < 1e-4, "batch logits differ by {d}");
+        // the inference path, all positions at once
+        let fast = logits(&mut g, &m, &p["batch"]).unwrap();
+        let d = max_diff(fast.data(), p["batch_logits"].data());
+        assert!(d < 1e-4, "inference logits differ by {d}");
+        // and one token at a time through the cache
+        let v = view(&m).unwrap();
+        let dims = v.check(&g).unwrap();
+        let seq = to_ids(p["ids"].data()).unwrap();
+        let mut cache = Cache::new(v.blocks.len(), dims.0, 16);
+        let mut rows = infer(&g, &v, dims, &seq[..4], &mut cache, true).unwrap();
+        for &t in &seq[4..] {
+            rows.extend(infer(&g, &v, dims, &[t], &mut cache, false).unwrap());
+        }
+        let d = max_diff(&rows, want.data());
+        assert!(d < 1e-4, "cached logits differ by {d}");
+    }
+
+    #[test]
+    fn gpt2_greedy_generation_matches_transformers() {
+        let p = parity();
+        let mut g = Graph::new();
+        let m = load_gpt2(&mut g, &fixture("tiny_gpt2")).unwrap();
+        let prompt = to_ids(p["ids"].data()).unwrap();
+        let want = to_ids(p["greedy"].data()).unwrap();
+        let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
+        let out = generate(&mut g, &m, &prompt, 5, greedy, None).unwrap();
+        assert_eq!(out, want[prompt.len()..]);
+        // top-k 1 and a tiny top-p are greedy too
+        assert_eq!(generate(&mut g, &m, &prompt, 5, Sampling { top_k: 1, ..Sampling::default() }, None).unwrap(), out);
+        assert_eq!(generate(&mut g, &m, &prompt, 5, Sampling { top_p: 1e-6, ..Sampling::default() }, None).unwrap(), out);
+        // past the 16 positions: the window slides and generation goes on
+        let long = generate(&mut g, &m, &prompt, 20, greedy, None).unwrap();
+        assert_eq!(long.len(), 20);
+        assert_eq!(long[..5], out[..]);
+        // a stop token ends it (the stop token is the last one returned)
+        let stopped = generate(&mut g, &m, &prompt, 5, greedy, Some(out[1])).unwrap();
+        let first = out.iter().position(|&t| t == out[1]).unwrap();
+        assert_eq!(stopped, out[..=first]);
+    }
+
+    #[test]
+    fn sampling_is_repeatable_with_a_seed() {
+        let mut g = Graph::new();
+        let m = load_gpt2(&mut g, &fixture("tiny_gpt2")).unwrap();
+        let s = Sampling { temperature: 0.9, top_k: 20, top_p: 0.95 };
+        rng::seed(5);
+        let a = generate(&mut g, &m, &[1, 2, 3], 12, s, None).unwrap();
+        rng::seed(5);
+        let b = generate(&mut g, &m, &[1, 2, 3], 12, s, None).unwrap();
+        assert_eq!(a, b);
+        assert!(a.iter().all(|&t| t < 101));
+        // top-k keeps the draws among the k best
+        let scores: Vec<f32> = (0..10).map(|i| i as f32).collect();
+        for _ in 0..50 {
+            assert!(sample(&scores, Sampling { temperature: 5.0, top_k: 3, top_p: 1.0 }).unwrap() >= 7);
+        }
+    }
+
+    #[test]
+    fn gpt2_save_and_load_round_trip() {
+        let mut g = Graph::new();
+        let m = load_gpt2(&mut g, &fixture("tiny_gpt2")).unwrap();
+        let dir = std::env::temp_dir().join(format!("qbml-gpt2-{}", std::process::id()));
+        save_gpt2(&g, &m, &dir).unwrap();
+        let m2 = load_gpt2(&mut g, &dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let ids = Tensor::parse("[[3, 1, 4, 1, 5, 9, 2, 6]]").unwrap();
+        let a = logits(&mut g, &m, &ids).unwrap();
+        let b = logits(&mut g, &m2, &ids).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn small_gpt_learns_a_repeating_text() {
+        rng::seed(21);
+        let text = "hello world! ".repeat(40);
+        let tok = Tokenizer::chars(&text).unwrap();
+        let ids = tok.encode(&text).unwrap();
+        let data = Tensor::from_vec(ids.iter().map(|&i| i as f32).collect());
+        let mut g = Graph::new();
+        let cfg = GptConfig { vocab: tok.vocab_size(), context: 8, layers: 1, heads: 2, dim: 16, dropout: 0.0, eps: 1e-5 };
+        let m = gpt(&mut g, &cfg).unwrap();
+        let live = g.live();
+        let before = eval_text(&mut g, &m, &data, 2, 8, 0).unwrap();
+        let mut opt = Optimizer::new(m.params().into_iter().map(|p| p.1).collect(), Optimizer::parse_kind("adamw").unwrap(), 1e-2, 0.0);
+        let mut last = 0.0;
+        for _ in 0..60 {
+            last = train_text(&mut g, &m, &mut opt, &data, 2, 8, 0, 1.0).unwrap();
+        }
+        assert_eq!(g.live(), live, "training must not leak tensors");
+        let after = eval_text(&mut g, &m, &data, 2, 8, 0).unwrap();
+        assert!(after < before * 0.4 && last < 1.0, "loss {before} -> {after} (last train {last})");
+        let prompt = tok.encode("hello").unwrap();
+        let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
+        // 13 tokens through a window of 8: the cache starts again on the way
+        let out = generate(&mut g, &m, &prompt, 8, greedy, None).unwrap();
+        assert_eq!(tok.decode(&out).unwrap(), " world! ");
+        // the cached path and a plain pass through the layers agree (inside one window)
+        let mut plain = m.clone();
+        plain.layers.push(Layer::Act(Unary::MulS(1.0)));
+        assert!(view(&plain).is_none());
+        assert_eq!(generate(&mut g, &plain, &prompt, 3, greedy, None).unwrap(), out[..3]);
+    }
+}

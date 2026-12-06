@@ -188,8 +188,17 @@ enum Op {
     AvgPool2d { x: In, k: usize, stride: usize },
     Mask(In, Tensor),
     Mse(In, In),
-    CrossEntropy { logits: In, target: Tensor, probs: Tensor },
+    CrossEntropy { logits: In, target: CeTarget, probs: Tensor },
     BceLogits(In, Tensor),
+}
+
+/// What a cross entropy compared against.
+#[derive(Clone, Debug)]
+enum CeTarget {
+    /// A class number per row.
+    Classes(Vec<usize>),
+    /// A probability row per row.
+    Probs(Tensor),
 }
 
 impl Op {
@@ -513,6 +522,42 @@ impl Graph {
         self.record(v, &[x], op)
     }
 
+    /// Softmax over the last axis with attention's causal mask: row `i` of the
+    /// last two axes (Tq, Tk) sees the positions `0 ..= i + Tk - Tq` only, the
+    /// others get 0. Masked values add nothing to the sum, so the gradient is
+    /// the plain softmax's and the record is one.
+    pub fn causal_softmax(&mut self, x: usize) -> Result<usize> {
+        let t = self.value(x)?;
+        let nd = t.ndim();
+        if nd < 2 {
+            bail!("causal softmax needs (.., queries, keys), got {}", fmt_shape(t.shape()));
+        }
+        let (tq, tk) = (t.shape()[nd - 2], t.shape()[nd - 1]);
+        if tk < tq {
+            bail!("causal softmax: {tq} queries but only {tk} keys");
+        }
+        let mut data = t.data().to_vec();
+        if tk > 0 {
+            for (r, row) in data.chunks_mut(tk).enumerate() {
+                let seen = r % tq.max(1) + (tk - tq) + 1;
+                let (vis, hidden) = row.split_at_mut(seen.min(tk));
+                let m = vis.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let mut s = 0.0f32;
+                for v in vis.iter_mut() {
+                    *v = (*v - m).exp();
+                    s += *v;
+                }
+                for v in vis.iter_mut() {
+                    *v /= s;
+                }
+                hidden.fill(0.0);
+            }
+        }
+        let v = Tensor::new(t.shape(), data)?;
+        let op = Op::Softmax(self.input(x)?, nd - 1);
+        self.record(v, &[x], op)
+    }
+
     pub fn log_softmax(&mut self, x: usize, axis: isize) -> Result<usize> {
         let ax = self.value(x)?.axis(axis)?;
         let v = self.value(x)?.log_softmax(ax)?;
@@ -592,25 +637,50 @@ impl Graph {
     }
 
     /// Cross entropy of logits [N, C] against class numbers [N] or class
-    /// probabilities [N, C] (softmax is part of it, as in PyTorch).
+    /// probabilities [N, C] (softmax is part of it, as in PyTorch). Logits with
+    /// more axes, like a language model's [N, T, C], go against class numbers
+    /// [N, T] (or probabilities [N, T, C]): every position is a row.
     pub fn cross_entropy(&mut self, logits: usize, target: &Tensor) -> Result<usize> {
+        let shape = self.value(logits)?.shape().to_vec();
+        if shape.len() > 2 {
+            let c = shape[shape.len() - 1] as isize;
+            let t = if target.shape() == shape.as_slice() {
+                target.reshape(&[-1, c])?
+            } else if target.shape() == &shape[..shape.len() - 1] {
+                target.flatten()
+            } else {
+                bail!("cross entropy target shape {} does not match logits {}", fmt_shape(target.shape()), fmt_shape(&shape));
+            };
+            let rows = self.reshape(logits, &[-1, c])?;
+            return self.cross_entropy(rows, &t);
+        }
         let z = self.value(logits)?;
         if z.ndim() != 2 {
             bail!("cross entropy needs logits of shape (N, C), got {}", fmt_shape(z.shape()));
         }
         let (n, c) = (z.shape()[0], z.shape()[1]);
         let ls = z.log_softmax(1)?;
-        let target = if target.ndim() <= 1 {
+        let (loss, target) = if target.ndim() <= 1 {
             if target.numel() != n {
                 bail!("cross entropy: {} targets for {} rows", target.numel(), n);
             }
-            target.one_hot(c)?
+            // class numbers stay numbers: one-hot rows of a 50,000-token vocabulary would be huge
+            let mut s = 0.0f64;
+            let mut classes = Vec::with_capacity(n);
+            for (row, &k) in target.data().iter().enumerate() {
+                let k = k as isize;
+                if k < 0 || k as usize >= c {
+                    bail!("class {k} is out of range for {c} classes");
+                }
+                s += ls.data()[row * c + k as usize] as f64;
+                classes.push(k as usize);
+            }
+            (-s / n.max(1) as f64, CeTarget::Classes(classes))
         } else if target.shape() == z.shape() {
-            target.clone()
+            (-(ls.mul(target)?.sum() as f64) / n.max(1) as f64, CeTarget::Probs(target.clone()))
         } else {
             bail!("cross entropy target shape {} does not match logits {}", fmt_shape(target.shape()), fmt_shape(z.shape()));
         };
-        let loss = -(ls.mul(&target)?.sum() as f64) / n.max(1) as f64;
         let probs = ls.map(f32::exp);
         let op = Op::CrossEntropy { logits: self.input(logits)?, target, probs };
         self.record(Tensor::scalar(loss as f32), &[logits], op)
@@ -806,9 +876,23 @@ impl Graph {
             }
             Op::CrossEntropy { logits, target, probs } => {
                 let n = probs.shape()[0].max(1) as f32;
-                // softmax * sum(target) - target, per row (sum(target) is 1 for class numbers)
-                let ts = target.sum_axis(1, true)?;
-                let gz = probs.mul(&ts)?.sub(target)?.mul_scalar(g.item()? / n);
+                let s = g.item()? / n;
+                let gz = match target {
+                    // softmax - one-hot, per row
+                    CeTarget::Classes(k) => {
+                        let c = probs.shape()[1];
+                        let mut gz = probs.clone();
+                        for (row, &k) in k.iter().enumerate() {
+                            gz.data_mut()[row * c + k] -= 1.0;
+                        }
+                        gz.mul_scalar(s)
+                    }
+                    // softmax * sum(target) - target, per row
+                    CeTarget::Probs(t) => {
+                        let ts = t.sum_axis(1, true)?;
+                        probs.mul(&ts)?.sub(t)?.mul_scalar(s)
+                    }
+                };
                 vec![(*logits, gz)]
             }
             Op::BceLogits(a, t) => {
@@ -1138,6 +1222,42 @@ mod tests {
             let t = g.unary(y, Unary::Tanh).unwrap();
             g.sum(t).unwrap()
         });
+        // attention's (N, H, T, D) x (N, H, D, T) stacks
+        check(&[rnd(&[2, 2, 3, 4]), rnd(&[2, 2, 3, 4])], |g, x| {
+            let kt = g.transpose(x[1], -2, -1).unwrap();
+            let y = g.matmul(x[0], kt).unwrap();
+            let t = g.unary(y, Unary::Sin).unwrap();
+            g.sum(t).unwrap()
+        });
+    }
+
+    #[test]
+    fn causal_softmax_masks_the_future_and_has_softmax_grads() {
+        rng::seed(8);
+        let mut g = Graph::new();
+        let x = g.leaf(rnd(&[2, 3, 3]), false);
+        let y = g.causal_softmax(x).unwrap();
+        let v = g.value(y).unwrap();
+        for b in 0..2 {
+            for i in 0..3 {
+                let row: Vec<f32> = (0..3).map(|j| v.get(&[b, i, j]).unwrap()).collect();
+                assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+                assert!(row[i as usize + 1..].iter().all(|&p| p == 0.0), "row {i} sees the future: {row:?}");
+            }
+        }
+        // two queries over four keys (a cache of two earlier positions): row 0 sees 3 keys
+        let x2 = g.leaf(rnd(&[2, 4]), false);
+        let y2 = g.causal_softmax(x2).unwrap();
+        let v2 = g.value(y2).unwrap();
+        assert_eq!(v2.get(&[0, 3]).unwrap(), 0.0);
+        assert!(v2.get(&[1, 3]).unwrap() > 0.0);
+        let w = rnd(&[2, 4, 4]);
+        check(&[rnd(&[2, 4, 4])], move |g, x| {
+            let s = g.causal_softmax(x[0]).unwrap();
+            let c = g.leaf(w.clone(), false);
+            let m = g.mul(s, c).unwrap();
+            g.sum(m).unwrap()
+        });
     }
 
     #[test]
@@ -1193,6 +1313,9 @@ mod tests {
         check(&[rnd(&[3, 4])], move |g, x| g.cross_entropy(x[0], &target).unwrap());
         let soft = Tensor::rand(&[3, 4]).softmax(1).unwrap();
         check(&[rnd(&[3, 4])], move |g, x| g.cross_entropy(x[0], &soft).unwrap());
+        // a language model's (N, T, V) logits against (N, T) token numbers
+        let tokens = Tensor::parse("[[1, 0, 4], [2, 2, 3]]").unwrap();
+        check(&[rnd(&[2, 3, 5])], move |g, x| g.cross_entropy(x[0], &tokens).unwrap());
         check(&[rnd(&[3, 2]), rnd(&[3, 2])], |g, x| g.mse(x[0], x[1]).unwrap());
         let bt = Tensor::from_vec(vec![1.0, 0.0, 1.0, 0.0]);
         check(&[rnd(&[4])], move |g, x| g.bce_with_logits(x[0], &bt).unwrap());
