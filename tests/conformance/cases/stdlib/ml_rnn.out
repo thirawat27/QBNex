@@ -1,0 +1,40 @@
+#    Layer          Weights                          Params
+-----------------------------------------------------------
+0    LSTM           (128, 1) (128, 32) (128,) (128,)       4480
+1    Linear         (2, 32) (2,)                         66
+-----------------------------------------------------------
+Trainable params: 4546
+
+lstm parameters 4546 
+output (256, 2)
+lstm learned: -1 
+gru learned: -1 
+#    Layer          Weights                          Params
+-----------------------------------------------------------
+0    RNN            (16, 1) (16, 16) (16,) (16,)        304
+1    LastStep                                             0
+2    Linear         (2, 16) (2,)                         34
+-----------------------------------------------------------
+Trainable params: 338
+
+rnn output (256, 2)
+sequence output (256, 8, 16)
+0.weight_ih_l0 (48, 1)
+0.weight_hh_l0 (48, 16)
+0.bias_ih_l0 (48,)
+0.bias_hh_l0 (48,)
+0.weight_ih_l0_reverse (48, 1)
+0.weight_hh_l0_reverse (48, 16)
+0.bias_ih_l0_reverse (48,)
+0.bias_hh_l0_reverse (48,)
+0.weight_ih_l1 (48, 32)
+0.weight_hh_l1 (48, 16)
+0.bias_ih_l1 (48,)
+0.bias_hh_l1 (48,)
+0.weight_ih_l1_reverse (48, 32)
+0.weight_hh_l1_reverse (48, 16)
+0.bias_ih_l1_reverse (48,)
+0.bias_hh_l1_reverse (48,)
+1.weight (2, 32)
+1.bias (2,)
+reloaded same: -1 
