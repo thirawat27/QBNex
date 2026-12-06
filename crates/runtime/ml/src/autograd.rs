@@ -229,7 +229,8 @@ enum Op {
     Mse(In, In),
     CrossEntropy { logits: In, target: CeTarget, probs: Tensor },
     BceLogits(In, Tensor),
-    /// One fused kernel on the GPU; `stats` holds each row's mean and 1 / std.
+    /// One fused kernel on the GPU, one pass over the rows on the CPU; `stats`
+    /// holds each row's mean and 1 / std, where the forward ran.
     LayerNorm { x: In, gamma: In, beta: In, stats: Tensor },
 }
 
@@ -665,18 +666,32 @@ impl Graph {
     }
 
     /// Normalizes the last axis of `x`, then scales by `gamma` and shifts by
-    /// `beta` (both as long as that axis). On the GPU it is one kernel each
-    /// way; elsewhere it is built from the elementwise operations.
+    /// `beta` (both as long as that axis): one operation each way, a kernel on
+    /// the GPU and a pass over the rows on the CPU. Other shapes of `gamma`
+    /// and `beta` are built from the elementwise operations.
     pub fn layer_norm(&mut self, x: usize, gamma: usize, beta: usize, eps: f32) -> Result<usize> {
         let (xv, gv, bv) = (self.value(x)?, self.value(gamma)?, self.value(beta)?);
         let d = xv.shape().last().copied().unwrap_or(0);
-        if Tensor::gpu_ok(&[xv, gv, bv]) && gv.shape() == [d] && bv.shape() == [d] {
-            let rows = xv.numel() / d;
-            let (y, stats) = k::layer_norm(xv.buf(), gv.buf(), bv.buf(), rows, d, eps);
-            let y = Tensor::from_buf(xv.shape(), y);
-            let op = Op::LayerNorm { x: self.input(x)?, gamma: self.input(gamma)?, beta: self.input(beta)?, stats: Tensor::from_buf(&[rows, 2], stats) };
-            return self.record(y, &[x, gamma, beta], op);
+        if d == 0 || gv.shape() != [d] || bv.shape() != [d] {
+            return self.layer_norm_composite(x, gamma, beta, eps);
         }
+        let rows = xv.numel() / d;
+        let (y, stats) = if Tensor::gpu_ok(&[xv, gv, bv]) {
+            let (y, stats) = k::layer_norm(xv.buf(), gv.buf(), bv.buf(), rows, d, eps);
+            (Tensor::from_buf(xv.shape(), y), Tensor::from_buf(&[rows, 2], stats))
+        } else if xv.is_gpu() || gv.is_gpu() || bv.is_gpu() {
+            // too large for a GPU kernel
+            return self.layer_norm_composite(x, gamma, beta, eps);
+        } else {
+            let (y, stats) = crate::cpu::layer_norm(xv.data(), gv.data(), bv.data(), d, eps);
+            (Tensor::new(xv.shape(), y)?, Tensor::new(&[rows, 2], stats)?)
+        };
+        let op = Op::LayerNorm { x: self.input(x)?, gamma: self.input(gamma)?, beta: self.input(beta)?, stats };
+        self.record(y, &[x, gamma, beta], op)
+    }
+
+    /// [`Graph::layer_norm`] built from the elementwise operations.
+    fn layer_norm_composite(&mut self, x: usize, gamma: usize, beta: usize, eps: f32) -> Result<usize> {
         let m = self.mean_axis(x, -1, true)?;
         let v = self.var_axis(x, -1, true)?;
         let d = self.sub(x, m)?;
@@ -1207,9 +1222,14 @@ impl Graph {
             Op::LayerNorm { x, gamma, beta, stats } => {
                 let (vx, vg) = (self.val(*x)?, self.val(*gamma)?);
                 let d = vg.numel();
-                let rows = vx.numel() / d;
-                let (dx, dg, db) = k::layer_norm_bwd(g.buf(), vx.buf(), vg.buf(), stats.buf(), rows, d);
-                vec![(*x, Tensor::from_buf(vx.shape(), dx)), (*gamma, Tensor::from_buf(&[d], dg)), (*beta, Tensor::from_buf(&[d], db))]
+                if stats.is_gpu() {
+                    let rows = vx.numel() / d;
+                    let (dx, dg, db) = k::layer_norm_bwd(g.buf(), vx.buf(), vg.buf(), stats.buf(), rows, d);
+                    vec![(*x, Tensor::from_buf(vx.shape(), dx)), (*gamma, Tensor::from_buf(&[d], dg)), (*beta, Tensor::from_buf(&[d], db))]
+                } else {
+                    let (dx, dg, db) = crate::cpu::layer_norm_backward(g.data(), vx.data(), vg.data(), stats.data(), d);
+                    vec![(*x, Tensor::new(vx.shape(), dx)?), (*gamma, Tensor::new(&[d], dg)?), (*beta, Tensor::new(&[d], db)?)]
+                }
             }
         })
     }
@@ -1689,6 +1709,47 @@ mod tests {
         check(&[rnd(&[5, 3])], |g, x| {
             let e = g.select(x[0], 0, &[1, 1, 4]).unwrap();
             let t = g.unary(e, Unary::Tanh).unwrap();
+            g.sum(t).unwrap()
+        });
+    }
+
+    #[test]
+    fn fused_layer_norm_matches_the_composite_form() {
+        rng::seed(9);
+        // a small one on one thread, one large enough for the threaded passes
+        for shape in [vec![3usize, 5, 8], vec![70, 13, 37]] {
+            let d = *shape.last().unwrap();
+            let (x, gamma, beta) = (rnd(&shape).mul_scalar(3.0).add_scalar(1.5), rnd(&[d]), rnd(&[d]));
+            let up = rnd(&shape);
+            let run = |fused: bool| {
+                let mut g = Graph::new();
+                let ids = [g.leaf_placed(x.clone(), true), g.leaf_placed(gamma.clone(), true), g.leaf_placed(beta.clone(), true)];
+                let y = if fused { g.layer_norm(ids[0], ids[1], ids[2], 1e-5) } else { g.layer_norm_composite(ids[0], ids[1], ids[2], 1e-5) }.unwrap();
+                // a weighted sum, so every output value has its own gradient
+                let w = g.leaf_placed(up.clone(), false);
+                let p = g.mul(y, w).unwrap();
+                let s = g.sum(p).unwrap();
+                g.backward(s).unwrap();
+                let grads: Vec<Tensor> = ids.iter().map(|&i| g.grad(i).unwrap().unwrap().clone()).collect();
+                (g.value(y).unwrap().clone(), grads)
+            };
+            let (y1, g1) = run(true);
+            let (y2, g2) = run(false);
+            let close = |a: &Tensor, b: &Tensor, what: &str| {
+                assert_eq!(a.shape(), b.shape(), "{what}");
+                for (i, (p, q)) in a.data().iter().zip(b.data()).enumerate() {
+                    assert!((p - q).abs() <= 1e-4 * (1.0 + q.abs()), "{shape:?} {what} {i}: {p} vs {q}");
+                }
+            };
+            close(&y1, &y2, "output");
+            for (k, what) in ["x grad", "gamma grad", "beta grad"].iter().enumerate() {
+                close(&g1[k], &g2[k], what);
+            }
+        }
+        // and the fused form against central differences
+        check(&[rnd(&[3, 6]), rnd(&[6]), rnd(&[6])], |g, x| {
+            let y = g.layer_norm(x[0], x[1], x[2], 1e-5).unwrap();
+            let t = g.unary(y, Unary::Tanh).unwrap();
             g.sum(t).unwrap()
         });
     }

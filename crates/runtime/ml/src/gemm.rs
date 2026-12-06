@@ -63,9 +63,35 @@ struct Out(*mut f32);
 unsafe impl Send for Out {}
 unsafe impl Sync for Out {}
 
+/// Where the register kernel reads its operands: row `r` of step `p` of `A`
+/// at `a + r * ars + p * acs`, the `NR` values of step `p` of `B` from
+/// `b + p * ldb`. A packed panel is `(1, MR)` and `NR`; an operand read in
+/// place has its own strides.
+#[derive(Clone, Copy)]
+struct Strides {
+    ars: usize,
+    acs: usize,
+    ldb: usize,
+}
+
 /// The register kernel: `C[0..MR, 0..NR] (+)= A panel * B panel` over `kc`
 /// steps, storing when `first`, adding otherwise.
-type Kernel = unsafe fn(kc: usize, a: *const f32, b: *const f32, c: *mut f32, ldc: usize, first: bool);
+type Kernel = unsafe fn(kc: usize, a: *const f32, b: *const f32, s: Strides, c: *mut f32, ldc: usize, first: bool);
+
+/// A product with at most this many rows reads `B` in place instead of
+/// packing it (when `B`'s rows are contiguous): each packed value of `B`
+/// would serve only a few row panels, so the copy costs more than it saves.
+/// Measured on AVX2: in place is up to twice as fast at 1 to 24 rows, even at
+/// 36 and slower from about 48 on.
+const DIRECT_B_ROWS: usize = 4 * MR;
+/// A product with at most this many columns reads a row-major `A` in place:
+/// each packed value of `A` would serve only a few column panels. Measured:
+/// 1.1 to 2 times as fast from 10 up to 128 columns.
+const DIRECT_A_COLS: usize = 8 * NR;
+/// The same for a transposed `A`, as long as one step moves at most this
+/// many values: measured 1.2 to 1.9 times as fast at 256 rows, slower at 4096.
+const DIRECT_AT_COLS: usize = 2 * NR;
+const DIRECT_AT_STRIDE: usize = 1024;
 
 fn kernel() -> Kernel {
     #[cfg(target_arch = "x86_64")]
@@ -110,9 +136,10 @@ pub fn gemm_ld(m: usize, k: usize, n: usize, a: View, b: View, c: &mut [f32], ld
     let kern = kernel();
     let out = Out(c.as_mut_ptr());
     let t = threads.min(threads_for(m, k, n)).max(1);
+    let pack = Packing { a: !a_in_place(a, n), b: b.cs != 1 || m > DIRECT_B_ROWS };
     if t == 1 {
         // SAFETY: the operands cover m x k and k x n (checked above) and C holds m rows of ldc.
-        unsafe { block(a, b, out, ldc, (0, m), (0, n), k, kern, accumulate) };
+        unsafe { block(a, b, out, ldc, (0, m), (0, n), k, kern, accumulate, pack) };
         return;
     }
     let (mp, np) = (m.div_ceil(MR), n.div_ceil(NR));
@@ -125,9 +152,24 @@ pub fn gemm_ld(m: usize, k: usize, n: usize, a: View, b: View, c: &mut [f32], ld
         let cols = part(np, tn, id % tn, NR, n);
         if rows.0 < rows.1 && cols.0 < cols.1 {
             // SAFETY: as above; the rectangles of the tm x tn grid do not overlap.
-            unsafe { block(a, b, out, ldc, rows, cols, k, kern, accumulate) };
+            unsafe { block(a, b, out, ldc, rows, cols, k, kern, accumulate, pack) };
         }
     });
+}
+
+/// Whether a product with `n` columns reads `A` in place. Its rows read in
+/// place are six streams of contiguous values; a transposed `A` jumps a row
+/// of the stored matrix per step, which only pays while those rows are short
+/// (a jump of a page or more per step costs more than the copy saves).
+fn a_in_place(a: View, n: usize) -> bool {
+    if a.cs == 1 { n <= DIRECT_A_COLS } else { n <= DIRECT_AT_COLS && a.cs <= DIRECT_AT_STRIDE }
+}
+
+/// Which operands a product copies into panels; the others are read in place.
+#[derive(Clone, Copy)]
+struct Packing {
+    a: bool,
+    b: bool,
 }
 
 /// `nb` products of the same shape, the `i`-th reading `A` from `i * sa` and `B`
@@ -200,32 +242,66 @@ thread_local! {
 /// points at a row-major matrix with `ldc` columns holding those ranges, and no
 /// other thread touches that rectangle meanwhile.
 #[allow(clippy::too_many_arguments)]
-unsafe fn block(a: View, b: View, c: Out, ldc: usize, (r0, r1): (usize, usize), (c0, c1): (usize, usize), k: usize, kern: Kernel, acc: bool) {
+unsafe fn block(
+    a: View,
+    b: View,
+    c: Out,
+    ldc: usize,
+    (r0, r1): (usize, usize),
+    (c0, c1): (usize, usize),
+    k: usize,
+    kern: Kernel,
+    acc: bool,
+    pack: Packing,
+) {
+    // `ab`, `bb` hold the packed blocks, or, for an operand read in place,
+    // the one edge panel too narrow to read in place
     let run = |ab: &mut [f32], bb: &mut [f32]| {
         for jc in (c0..c1).step_by(NC) {
             let nc = NC.min(c1 - jc);
             for pc in (0..k).step_by(KC) {
                 let kc = KC.min(k - pc);
                 let first = pc == 0 && !acc;
-                pack_b(b, pc, kc, jc, nc, bb);
+                if pack.b {
+                    pack_b(b, pc, kc, jc, nc, bb);
+                }
                 for ic in (r0..r1).step_by(MC) {
                     let mc = MC.min(r1 - ic);
-                    pack_a(a, ic, mc, pc, kc, ab);
+                    if pack.a {
+                        pack_a(a, ic, mc, pc, kc, ab);
+                    }
                     for jr in (0..nc).step_by(NR) {
                         let nr = NR.min(nc - jr);
-                        let bp = bb[jr * kc..].as_ptr();
+                        let (bp, ldb) = if pack.b {
+                            (bb[jr * kc..].as_ptr(), NR)
+                        } else if nr == NR {
+                            (b.data[pc * b.rs + jc + jr..].as_ptr(), b.rs)
+                        } else {
+                            pack_b(b, pc, kc, jc + jr, nr, bb);
+                            (bb.as_ptr(), NR)
+                        };
                         for ir in (0..mc).step_by(MR) {
                             let mr = MR.min(mc - ir);
-                            let ap = ab[ir * kc..].as_ptr();
+                            let (ap, ars, acs) = if pack.a {
+                                (ab[ir * kc..].as_ptr(), 1, MR)
+                            } else if mr == MR {
+                                (a.data[(ic + ir) * a.rs + pc * a.cs..].as_ptr(), a.rs, a.cs)
+                            } else {
+                                pack_a(a, ic + ir, mr, pc, kc, ab);
+                                (ab.as_ptr(), 1, MR)
+                            };
+                            let s = Strides { ars, acs, ldb };
                             // SAFETY: the tile (ic + ir, jc + jr) of mr x nr lies in this thread's
-                            // rectangle; the panels hold kc steps of MR and NR values.
+                            // rectangle; the panels hold kc steps of MR and NR values, and an
+                            // operand read in place covers m x k or k x n (checked by `gemm_ld`)
+                            // with a full MR rows or NR columns from this tile on.
                             unsafe {
                                 let cp = c.0.add((ic + ir) * ldc + jc + jr);
                                 if mr == MR && nr == NR {
-                                    kern(kc, ap, bp, cp, ldc, first);
+                                    kern(kc, ap, bp, s, cp, ldc, first);
                                 } else {
                                     let mut tile = [0.0f32; MR * NR];
-                                    kern(kc, ap, bp, tile.as_mut_ptr(), NR, true);
+                                    kern(kc, ap, bp, s, tile.as_mut_ptr(), NR, true);
                                     for r in 0..mr {
                                         let row = cp.add(r * ldc);
                                         for j in 0..nr {
@@ -318,16 +394,18 @@ fn pack_b(b: View, p0: usize, kc: usize, j0: usize, nc: usize, dst: &mut [f32]) 
 /// SSE on x86 without AVX2).
 ///
 /// # Safety
-/// `a` holds `kc * MR` values, `b` holds `kc * NR`, and `c` an MR x NR tile with row stride `ldc`.
-unsafe fn kernel_portable(kc: usize, a: *const f32, b: *const f32, c: *mut f32, ldc: usize, first: bool) {
-    // SAFETY: the caller's contract.
-    let (a, b) = unsafe { (std::slice::from_raw_parts(a, kc * MR), std::slice::from_raw_parts(b, kc * NR)) };
+/// `a` and `b` hold `kc` steps of MR and NR values at the strides `s`, and
+/// `c` an MR x NR tile with row stride `ldc`.
+unsafe fn kernel_portable(kc: usize, a: *const f32, b: *const f32, s: Strides, c: *mut f32, ldc: usize, first: bool) {
     let mut acc = [[0.0f32; NR]; MR];
-    for (ap, bp) in a.as_chunks::<MR>().0.iter().zip(b.as_chunks::<NR>().0) {
-        for r in 0..MR {
-            let av = ap[r];
-            for j in 0..NR {
-                acc[r][j] = madd(av, bp[j], acc[r][j]);
+    for p in 0..kc {
+        // SAFETY: the caller's contract.
+        let (ap, bp) = unsafe { (a.add(p * s.acs), &*(b.add(p * s.ldb) as *const [f32; NR])) };
+        for (r, row) in acc.iter_mut().enumerate() {
+            // SAFETY: the caller's contract.
+            let av = unsafe { *ap.add(r * s.ars) };
+            for (d, &bv) in row.iter_mut().zip(bp) {
+                *d = madd(av, bv, *d);
             }
         }
     }
@@ -358,40 +436,51 @@ fn madd(a: f32, b: f32, c: f32) -> f32 {
 mod avx {
     use std::arch::x86_64::*;
 
-    use super::{MR, NR};
+    use super::{MR, NR, Strides};
 
     /// The AVX2 + FMA kernel: 6 rows x 16 columns of `C` in 12 registers.
     ///
     /// # Safety
-    /// The CPU has AVX2 and FMA; `a` holds `kc * MR` values, `b` holds
-    /// `kc * NR`, and `c` an MR x NR tile with row stride `ldc`.
+    /// The CPU has AVX2 and FMA; `a` and `b` hold `kc` steps of MR and NR
+    /// values at the strides `s`, and `c` an MR x NR tile with row stride `ldc`.
     #[target_feature(enable = "avx2,fma")]
-    pub unsafe fn kernel(kc: usize, a: *const f32, b: *const f32, c: *mut f32, ldc: usize, first: bool) {
+    pub unsafe fn kernel(kc: usize, a: *const f32, b: *const f32, s: Strides, c: *mut f32, ldc: usize, first: bool) {
         const _: () = assert!(MR == 6 && NR == 16);
         // SAFETY: the caller's contract bounds every pointer below.
         unsafe {
             let mut acc = [_mm256_setzero_ps(); 12];
             let (mut a, mut b) = (a, b);
-            let mut p = 0;
-            while p < kc {
-                let b0 = _mm256_loadu_ps(b);
-                let b1 = _mm256_loadu_ps(b.add(8));
-                macro_rules! row {
-                    ($r:expr) => {
-                        let x = _mm256_broadcast_ss(&*a.add($r));
-                        acc[2 * $r] = _mm256_fmadd_ps(x, b0, acc[2 * $r]);
-                        acc[2 * $r + 1] = _mm256_fmadd_ps(x, b1, acc[2 * $r + 1]);
-                    };
-                }
-                row!(0);
-                row!(1);
-                row!(2);
-                row!(3);
-                row!(4);
-                row!(5);
-                a = a.add(MR);
-                b = b.add(NR);
-                p += 1;
+            // the loop written out twice, so the packed form keeps its constant offsets
+            macro_rules! steps {
+                ($ars:expr, $acs:expr, $ldb:expr) => {
+                    let rows = [0, $ars, 2 * $ars, 3 * $ars, 4 * $ars, 5 * $ars];
+                    let mut p = 0;
+                    while p < kc {
+                        let b0 = _mm256_loadu_ps(b);
+                        let b1 = _mm256_loadu_ps(b.add(8));
+                        macro_rules! row {
+                            ($r:expr) => {
+                                let x = _mm256_broadcast_ss(&*a.add(rows[$r]));
+                                acc[2 * $r] = _mm256_fmadd_ps(x, b0, acc[2 * $r]);
+                                acc[2 * $r + 1] = _mm256_fmadd_ps(x, b1, acc[2 * $r + 1]);
+                            };
+                        }
+                        row!(0);
+                        row!(1);
+                        row!(2);
+                        row!(3);
+                        row!(4);
+                        row!(5);
+                        a = a.add($acs);
+                        b = b.add($ldb);
+                        p += 1;
+                    }
+                };
+            }
+            if s.ars == 1 && s.acs == MR && s.ldb == NR {
+                steps!(1, MR, NR);
+            } else {
+                steps!(s.ars, s.acs, s.ldb);
             }
             for r in 0..MR {
                 let cr = c.add(r * ldc);
@@ -439,6 +528,40 @@ mod tests {
                         gemm(m, k, n, a, b, &mut c, threads);
                         for (x, y) in c.iter().zip(&want) {
                             assert!((x - y).abs() < 1e-3, "{m}x{k}x{n} ta {ta} tb {tb} threads {threads}: {x} vs {y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn small_products_read_in_place_match_naive() {
+        // few rows (B read in place), few columns (A read in place), both, and
+        // the sizes around the limits, with edge tiles on every side
+        let shapes = [(24, 300, 32), (25, 513, 33), (1, 700, 1), (19, 600, 17), (10, 256, 1024), (256, 1024, 10), (3, 40, 50), (60, 9, 30)];
+        for &(m, k, n) in &shapes {
+            let (ad, bd) = (vals(m * k, 3), vals(k * n, 8));
+            for ta in [false, true] {
+                for tb in [false, true] {
+                    let (a, b) = (View::new(&ad, m, k, ta), View::new(&bd, k, n, tb));
+                    let want = naive(m, k, n, a, b);
+                    for threads in [1, 8] {
+                        let mut c = vec![f32::NAN; m * n];
+                        gemm(m, k, n, a, b, &mut c, threads);
+                        for (x, y) in c.iter().zip(&want) {
+                            assert!((x - y).abs() < 1e-3 * (1.0 + y.abs()), "{m}x{k}x{n} ta {ta} tb {tb} threads {threads}: {x} vs {y}");
+                        }
+                        // added into a wider C
+                        let ldc = n + 3;
+                        let mut c = vec![1.0f32; m * ldc];
+                        gemm_ld(m, k, n, a, b, &mut c, ldc, threads, true);
+                        for i in 0..m {
+                            for j in 0..ldc {
+                                let want = if j < n { want[i * n + j] + 1.0 } else { 1.0 };
+                                let x = c[i * ldc + j];
+                                assert!((x - want).abs() < 1e-3 * (1.0 + want.abs()), "{m}x{k}x{n} accumulate ({i}, {j}): {x} vs {want}");
+                            }
                         }
                     }
                 }

@@ -9,6 +9,7 @@
 
 use crate::autograd::{Graph, Unary};
 use crate::backend::Device;
+use crate::cpu;
 use crate::gpu::kernels as kern;
 use crate::tensor::{Tensor, fmt_shape};
 use crate::{MlError, Result, bail, rng};
@@ -674,6 +675,22 @@ impl Optimizer {
     /// a gradient is left alone.
     pub fn step(&mut self, g: &mut Graph) -> Result<()> {
         self.t += 1;
+        // the CPU parameters are taken out of the graph and updated together,
+        // in place when nothing else holds their storage
+        let mut taken: Vec<(usize, Tensor, Tensor)> = Vec::new();
+        let found = self.take_cpu_params(g, &mut taken);
+        if found.is_ok() {
+            self.step_cpu(&mut taken);
+        }
+        for (k, w, _) in taken {
+            g.set_value(self.params[k], w)?;
+        }
+        found
+    }
+
+    /// Runs the GPU updates and moves each CPU parameter that has a gradient
+    /// into `taken` as (index, weight, gradient).
+    fn take_cpu_params(&mut self, g: &mut Graph, taken: &mut Vec<(usize, Tensor, Tensor)>) -> Result<()> {
         for k in 0..self.params.len() {
             let id = self.params[k];
             let Some(grad) = g.grad(id)?.cloned() else { continue };
@@ -681,66 +698,60 @@ impl Optimizer {
                 g.set_value(id, new_w)?;
                 continue;
             }
-            let w = g.value(id)?.clone();
-            let mut grad = grad;
-            let decoupled = matches!(self.kind, OptKind::Adam { decoupled: true, .. });
-            if self.weight_decay != 0.0 && !decoupled {
-                grad.add_scaled_(&w, self.weight_decay)?;
+            if grad.shape() != g.value(id)?.shape() {
+                bail!("the gradient {} of a parameter {} has another shape", fmt_shape(grad.shape()), fmt_shape(g.value(id)?.shape()));
             }
-            let mut new_w = w.clone();
-            match self.kind {
-                OptKind::Sgd { momentum, nesterov } => {
-                    let step = if momentum != 0.0 {
-                        let buf = match self.m[k].take() {
-                            Some(b) => b.mul_scalar(momentum).add(&grad)?,
-                            None => grad.clone(),
-                        };
-                        let s = if nesterov { grad.add(&buf.mul_scalar(momentum))? } else { buf.clone() };
-                        self.m[k] = Some(buf);
-                        s
-                    } else {
-                        grad
-                    };
-                    new_w.add_scaled_(&step, -self.lr)?;
-                }
-                OptKind::Adam { beta1, beta2, eps, decoupled } => {
-                    if decoupled && self.weight_decay != 0.0 {
-                        new_w = new_w.mul_scalar(1.0 - self.lr * self.weight_decay);
-                    }
-                    let m = match self.m[k].take() {
-                        Some(m) => m.mul_scalar(beta1).add(&grad.mul_scalar(1.0 - beta1))?,
-                        None => grad.mul_scalar(1.0 - beta1),
-                    };
-                    let g2 = grad.mul(&grad)?;
-                    let v = match self.v[k].take() {
-                        Some(v) => v.mul_scalar(beta2).add(&g2.mul_scalar(1.0 - beta2))?,
-                        None => g2.mul_scalar(1.0 - beta2),
-                    };
-                    let bc1 = 1.0 - beta1.powi(self.t);
-                    let bc2 = 1.0 - beta2.powi(self.t);
-                    let lr = self.lr;
-                    for ((wv, &mv), &vv) in new_w.data_mut().iter_mut().zip(m.data()).zip(v.data()) {
-                        *wv -= lr * (mv / bc1) / ((vv / bc2).sqrt() + eps);
-                    }
-                    self.m[k] = Some(m);
-                    self.v[k] = Some(v);
-                }
-                OptKind::RmsProp { alpha, eps } => {
-                    let g2 = grad.mul(&grad)?;
-                    let v = match self.v[k].take() {
-                        Some(v) => v.mul_scalar(alpha).add(&g2.mul_scalar(1.0 - alpha))?,
-                        None => g2.mul_scalar(1.0 - alpha),
-                    };
-                    let lr = self.lr;
-                    for ((wv, &gv), &vv) in new_w.data_mut().iter_mut().zip(grad.data()).zip(v.data()) {
-                        *wv -= lr * gv / (vv.sqrt() + eps);
-                    }
-                    self.v[k] = Some(v);
-                }
-            }
-            g.set_value(id, new_w)?;
+            let w = std::mem::replace(g.value_mut(id)?, Tensor::from_vec(Vec::new()));
+            taken.push((k, w, grad));
         }
         Ok(())
+    }
+
+    /// The update of the CPU parameters: one fused pass per value, spread over
+    /// the cores across and within the tensors.
+    fn step_cpu(&mut self, taken: &mut [(usize, Tensor, Tensor)]) {
+        let decoupled = matches!(self.kind, OptKind::Adam { decoupled: true, .. });
+        let wd = if decoupled { 0.0 } else { self.weight_decay };
+        let lr = self.lr;
+        let (rule, uses_m, uses_v) = match self.kind {
+            OptKind::Sgd { momentum, nesterov } => (cpu::OptRule::Sgd { lr, momentum, nesterov }, momentum != 0.0, false),
+            OptKind::Adam { beta1, beta2, eps, decoupled } => {
+                let decay = if decoupled && self.weight_decay != 0.0 { 1.0 - lr * self.weight_decay } else { 1.0 };
+                let (bc1, bc2) = (1.0 - beta1.powi(self.t), 1.0 - beta2.powi(self.t));
+                (cpu::OptRule::Adam { lr, beta1, beta2, eps, bc1, bc2, decay }, true, true)
+            }
+            OptKind::RmsProp { alpha, eps } => (cpu::OptRule::RmsProp { lr, alpha, eps }, false, true),
+        };
+        // state starts at zero, which gives the same first step as starting from the gradient
+        let state = |slot: &mut Option<Tensor>, used: bool, shape: &[usize]| -> Option<Tensor> {
+            used.then(|| match slot.take() {
+                Some(t) if t.shape() == shape => t.to_device(Device::Cpu),
+                _ => Tensor::zeros(shape),
+            })
+        };
+        let mut states: Vec<(Option<Tensor>, Option<Tensor>)> = taken
+            .iter()
+            .map(|(k, w, _)| (state(&mut self.m[*k], uses_m, w.shape()), state(&mut self.v[*k], uses_v, w.shape())))
+            .collect();
+        let slices = taken
+            .iter_mut()
+            .zip(states.iter_mut())
+            .map(|((_, w, grad), (m, v))| cpu::OptSlices {
+                w: w.data_mut(),
+                g: grad.data(),
+                m: m.as_mut().map_or(&mut [][..], Tensor::data_mut),
+                v: v.as_mut().map_or(&mut [][..], Tensor::data_mut),
+            })
+            .collect();
+        cpu::optimize(rule, wd, slices);
+        for ((k, ..), (m, v)) in taken.iter().zip(states) {
+            if m.is_some() {
+                self.m[*k] = m;
+            }
+            if v.is_some() {
+                self.v[*k] = v;
+            }
+        }
     }
 
     /// The update of parameter `k` as one fused kernel, when the weight lives
@@ -958,6 +969,105 @@ pub fn accuracy(pred: &Tensor, y: &Tensor) -> Result<f32> {
 mod tests {
     use super::*;
     use crate::tensor::numel;
+
+    /// The optimizers written one value at a time, state starting from the
+    /// first gradient: what the fused, threaded update must reproduce.
+    #[allow(clippy::too_many_arguments)]
+    fn reference_step(kind: OptKind, lr: f32, wd: f32, t: i32, w: &mut [f32], g: &[f32], m: &mut Option<Vec<f32>>, v: &mut Option<Vec<f32>>) {
+        let decoupled = matches!(kind, OptKind::Adam { decoupled: true, .. });
+        let g: Vec<f32> = g.iter().zip(w.iter()).map(|(&g, &w)| if wd != 0.0 && !decoupled { g + w * wd } else { g }).collect();
+        match kind {
+            OptKind::Sgd { momentum, nesterov } => {
+                let step: Vec<f32> = if momentum != 0.0 {
+                    let buf: Vec<f32> = match m.take() {
+                        Some(b) => b.iter().zip(&g).map(|(&b, &g)| b * momentum + g).collect(),
+                        None => g.clone(),
+                    };
+                    let s = if nesterov { g.iter().zip(&buf).map(|(&g, &b)| g + b * momentum).collect() } else { buf.clone() };
+                    *m = Some(buf);
+                    s
+                } else {
+                    g
+                };
+                for (w, s) in w.iter_mut().zip(step) {
+                    *w += s * -lr;
+                }
+            }
+            OptKind::Adam { beta1, beta2, eps, decoupled } => {
+                if decoupled && wd != 0.0 {
+                    w.iter_mut().for_each(|w| *w *= 1.0 - lr * wd);
+                }
+                let nm: Vec<f32> = match m.take() {
+                    Some(m) => m.iter().zip(&g).map(|(&m, &g)| m * beta1 + g * (1.0 - beta1)).collect(),
+                    None => g.iter().map(|&g| g * (1.0 - beta1)).collect(),
+                };
+                let nv: Vec<f32> = match v.take() {
+                    Some(v) => v.iter().zip(&g).map(|(&v, &g)| v * beta2 + g * g * (1.0 - beta2)).collect(),
+                    None => g.iter().map(|&g| g * g * (1.0 - beta2)).collect(),
+                };
+                let (bc1, bc2) = (1.0 - beta1.powi(t), 1.0 - beta2.powi(t));
+                for ((w, &mv), &vv) in w.iter_mut().zip(&nm).zip(&nv) {
+                    *w -= lr * (mv / bc1) / ((vv / bc2).sqrt() + eps);
+                }
+                (*m, *v) = (Some(nm), Some(nv));
+            }
+            OptKind::RmsProp { alpha, eps } => {
+                let nv: Vec<f32> = match v.take() {
+                    Some(v) => v.iter().zip(&g).map(|(&v, &g)| v * alpha + g * g * (1.0 - alpha)).collect(),
+                    None => g.iter().map(|&g| g * g * (1.0 - alpha)).collect(),
+                };
+                for ((w, &g), &vv) in w.iter_mut().zip(&g).zip(&nv) {
+                    *w -= lr * g / (vv.sqrt() + eps);
+                }
+                *v = Some(nv);
+            }
+        }
+    }
+
+    #[test]
+    fn fused_cpu_optimizers_match_the_reference() {
+        rng::seed(21);
+        // one tensor large enough to be split over threads, a few small ones
+        let shapes: [&[usize]; 4] = [&[300, 700], &[7], &[33, 5], &[1]];
+        let kinds = [
+            OptKind::Sgd { momentum: 0.0, nesterov: false },
+            OptKind::Sgd { momentum: 0.9, nesterov: false },
+            OptKind::Sgd { momentum: 0.9, nesterov: true },
+            OptKind::Adam { beta1: 0.9, beta2: 0.999, eps: 1e-8, decoupled: false },
+            OptKind::Adam { beta1: 0.9, beta2: 0.95, eps: 1e-8, decoupled: true },
+            OptKind::RmsProp { alpha: 0.99, eps: 1e-8 },
+        ];
+        for kind in kinds {
+            for wd in [0.0, 0.01] {
+                let mut g = Graph::new();
+                let ids: Vec<usize> = shapes.iter().map(|s| g.leaf_placed(Tensor::randn(s), true)).collect();
+                let mut want: Vec<Vec<f32>> = ids.iter().map(|&i| g.value(i).unwrap().data().to_vec()).collect();
+                let mut state = vec![(None, None); ids.len()];
+                let mut opt = Optimizer::new(ids.clone(), kind, 1e-2, wd);
+                for t in 1..=4 {
+                    for (k, &i) in ids.iter().enumerate() {
+                        // the last parameter gets no gradient in the second step
+                        if k == 3 && t == 2 {
+                            g.set_grad(i, None).unwrap();
+                            continue;
+                        }
+                        let gr = Tensor::randn(shapes[k]);
+                        let (m, v) = &mut state[k];
+                        reference_step(kind, 1e-2, wd, t, &mut want[k], gr.data(), m, v);
+                        g.set_grad(i, Some(gr)).unwrap();
+                    }
+                    opt.step(&mut g).unwrap();
+                    for (k, &i) in ids.iter().enumerate() {
+                        let got = g.value(i).unwrap().data();
+                        assert_eq!(got.len(), want[k].len());
+                        for (j, (a, b)) in got.iter().zip(&want[k]).enumerate() {
+                            assert!(a == b, "{kind:?} wd {wd} step {t} tensor {k} value {j}: {a} vs {b}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn mlp_learns_xor() {
