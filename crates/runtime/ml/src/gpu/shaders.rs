@@ -1018,3 +1018,266 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
 ", ROW_SUM),
     trusted: false,
 };
+
+// ------------------------------------------------------------ training extras
+//
+// Kernels that let a training or evaluation loop stay on the GPU: picking
+// classes, counting hits, one-hot rows, selecting by a mask, batch norm in a
+// few dispatches, and Adam over every parameter at once.
+
+// params: count (outer * inner), n, inner, largest; the position of the largest
+// (largest 1) or smallest value along the middle axis of (outer, n, inner), the
+// first one on ties, as the CPU picks it
+grid_kernel!(ARG_AXIS, "arg_axis", r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read_write> o: array<f32>;
+fn body(e: u32) {
+    let n = pu(1u);
+    let inner = pu(2u);
+    let big = pu(3u) == 1u;
+    let base = (e / inner) * n * inner + e % inner;
+    var best = 0u;
+    var bv = x[base];
+    for (var i = 1u; i < n; i++) {
+        let v = x[base + i * inner];
+        if ((big && v > bv) || (!big && v < bv)) { bv = v; best = i; }
+    }
+    o[e] = f32(best);
+}
+");
+
+// params: rows, C; 1 where the row's prediction is its target, else 0: the
+// largest of C scores, or for C = 1 whether the score is above 0
+grid_kernel!(HITS, "hits", r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> y: array<f32>;
+@group(0) @binding(3) var<storage, read_write> o: array<f32>;
+fn body(r: u32) {
+    let c = pu(1u);
+    var cls = 0.0;
+    if (c == 1u) {
+        cls = select(0.0, 1.0, x[r] > 0.0);
+    } else {
+        let base = r * c;
+        var best = 0u;
+        var bv = x[base];
+        for (var i = 1u; i < c; i++) {
+            let v = x[base + i];
+            if (v > bv) { bv = v; best = i; }
+        }
+        cls = f32(best);
+    }
+    o[r] = select(0.0, 1.0, abs(cls - y[r]) < 0.5);
+}
+");
+
+// params: count (rows * classes), classes; one-hot rows of class numbers (cut
+// toward zero, as the CPU reads them). A row whose class is out of range is NaN:
+// the GPU cannot stop with an error, and NaN shows up in whatever uses it.
+grid_kernel!(ONE_HOT, "one_hot", r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read_write> o: array<f32>;
+fn body(e: u32) {
+    let classes = pu(1u);
+    let v = x[e / classes];
+    let t = select(trunc(v), 0.0, v != v);
+    var r = 0.0;
+    if (t < 0.0 || t >= f32(classes)) {
+        r = nan();
+    } else if (u32(t) == e % classes) {
+        r = 1.0;
+    }
+    o[e] = r;
+}
+");
+
+// params: n; a where cond is not 0, else b (all the same shape)
+grid_kernel!(WHERE, "where", r"
+@group(0) @binding(1) var<storage, read> cond: array<f32>;
+@group(0) @binding(2) var<storage, read> a: array<f32>;
+@group(0) @binding(3) var<storage, read> b: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o: array<f32>;
+fn body(i: u32) { o[i] = select(b[i], a[i], cond[i] != 0.0); }
+");
+
+/// Batch norm statistics, first pass: x is (N, C, S) and each channel's m =
+/// N * S values are cut into P parts of `chunk`; a workgroup per (channel,
+/// part) gives the part's mean and sum of squared differences from it (two
+/// passes over the part, so no precision is lost to large means).
+/// params: C, S, m, P, chunk
+pub static BN_PART: Kernel = Kernel {
+    name: "bn_part",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read_write> part: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let ch = pu(0u);
+    let s = pu(1u);
+    let m = pu(2u);
+    let parts = pu(3u);
+    let chunk = pu(4u);
+    for (var t = wg.x; t < ch * parts; t += nw.x) {
+        let c = t / parts;
+        let q0 = (t % parts) * chunk;
+        let q1 = min(m, q0 + chunk);
+        var acc = 0.0;
+        for (var q = q0 + lid; q < q1; q += 64u) { acc += x[((q / s) * ch + c) * s + q % s]; }
+        let mean = row_sum(vec2<f32>(acc, 0.0), lid).x / f32(max(q1 - min(q0, q1), 1u));
+        var d = 0.0;
+        for (var q = q0 + lid; q < q1; q += 64u) {
+            let v = x[((q / s) * ch + c) * s + q % s] - mean;
+            d += v * v;
+        }
+        let m2 = row_sum(vec2<f32>(d, 0.0), lid).x;
+        if (lid == 0u) { part[2u * t] = mean; part[2u * t + 1u] = m2; }
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
+
+// params: C, P, m, chunk, eps, momentum, unbias (m / (m - 1)); each channel's
+// parts merged (Chan's pairwise rule): stats (mean, 1 / sqrt(var + eps)) and
+// the running mean and variance moved toward the batch's
+grid_kernel!(BN_FINAL, "bn_final", r"
+@group(0) @binding(1) var<storage, read> part: array<f32>;
+@group(0) @binding(2) var<storage, read> rm: array<f32>;
+@group(0) @binding(3) var<storage, read> rv: array<f32>;
+@group(0) @binding(4) var<storage, read_write> stats: array<f32>;
+@group(0) @binding(5) var<storage, read_write> rm_out: array<f32>;
+@group(0) @binding(6) var<storage, read_write> rv_out: array<f32>;
+fn body(c: u32) {
+    let parts = pu(1u);
+    let m = pu(2u);
+    let chunk = pu(3u);
+    let mom = pf(5u);
+    var n = 0.0;
+    var mean = 0.0;
+    var m2 = 0.0;
+    for (var p = 0u; p < parts; p++) {
+        let nb = f32(min(chunk, m - min(m, p * chunk)));
+        if (nb == 0.0) { continue; }
+        let at = 2u * (c * parts + p);
+        let tot = n + nb;
+        let delta = part[at] - mean;
+        mean += delta * (nb / tot);
+        m2 += part[at + 1u] + delta * delta * (n * nb / tot);
+        n = tot;
+    }
+    let vr = m2 / max(n, 1.0);
+    stats[2u * c] = mean;
+    stats[2u * c + 1u] = 1.0 / sqrt(vr + pf(4u));
+    rm_out[c] = rm[c] * (1.0 - mom) + mean * mom;
+    rv_out[c] = rv[c] * (1.0 - mom) + (vr * pf(6u)) * mom;
+}
+");
+
+// params: count (N * C * S), C, S; (x - mean) / std * gamma + beta per channel
+grid_kernel!(BN_APPLY, "bn_apply", r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> stats: array<f32>;
+@group(0) @binding(3) var<storage, read> gm: array<f32>;
+@group(0) @binding(4) var<storage, read> bt: array<f32>;
+@group(0) @binding(5) var<storage, read_write> y: array<f32>;
+fn body(e: u32) {
+    let c = (e / pu(2u)) % pu(1u);
+    y[e] = ((x[e] - stats[2u * c]) * stats[2u * c + 1u]) * gm[c] + bt[c];
+}
+");
+
+/// Batch norm's gradient, first pass: per (channel, part) the sums of g and
+/// of g * xhat. params: C, S, m, P, chunk
+pub static BN_BWD_PART: Kernel = Kernel {
+    name: "bn_bwd_part",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> g: array<f32>;
+@group(0) @binding(2) var<storage, read> x: array<f32>;
+@group(0) @binding(3) var<storage, read> stats: array<f32>;
+@group(0) @binding(4) var<storage, read_write> part: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let ch = pu(0u);
+    let s = pu(1u);
+    let m = pu(2u);
+    let parts = pu(3u);
+    let chunk = pu(4u);
+    for (var t = wg.x; t < ch * parts; t += nw.x) {
+        let c = t / parts;
+        let mean = stats[2u * c];
+        let rs = stats[2u * c + 1u];
+        let q0 = (t % parts) * chunk;
+        let q1 = min(m, q0 + chunk);
+        var acc = vec2<f32>(0.0);
+        for (var q = q0 + lid; q < q1; q += 64u) {
+            let at = ((q / s) * ch + c) * s + q % s;
+            let gv = g[at];
+            acc += vec2<f32>(gv, gv * ((x[at] - mean) * rs));
+        }
+        let r = row_sum(acc, lid);
+        if (lid == 0u) { part[2u * t] = r.x; part[2u * t + 1u] = r.y; }
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
+
+// params: C, P; the parts added up: the shift's gradient (sum of g) and the
+// scale's (sum of g * xhat) per channel
+grid_kernel!(BN_BWD_FINAL, "bn_bwd_final", r"
+@group(0) @binding(1) var<storage, read> part: array<f32>;
+@group(0) @binding(2) var<storage, read_write> dgamma: array<f32>;
+@group(0) @binding(3) var<storage, read_write> dbeta: array<f32>;
+fn body(c: u32) {
+    let parts = pu(1u);
+    var acc = vec2<f32>(0.0);
+    for (var p = 0u; p < parts; p++) {
+        let at = 2u * (c * parts + p);
+        acc += vec2<f32>(part[at], part[at + 1u]);
+    }
+    dbeta[c] = acc.x;
+    dgamma[c] = acc.y;
+}
+");
+
+// params: count, C, S, 1 / m; the input gradient
+// gamma / std * (g - sum g / m - xhat * sum(g xhat) / m)
+grid_kernel!(BN_BWD_APPLY, "bn_bwd_apply", r"
+@group(0) @binding(1) var<storage, read> g: array<f32>;
+@group(0) @binding(2) var<storage, read> x: array<f32>;
+@group(0) @binding(3) var<storage, read> stats: array<f32>;
+@group(0) @binding(4) var<storage, read> gm: array<f32>;
+@group(0) @binding(5) var<storage, read> dgamma: array<f32>;
+@group(0) @binding(6) var<storage, read> dbeta: array<f32>;
+@group(0) @binding(7) var<storage, read_write> dx: array<f32>;
+fn body(e: u32) {
+    let c = (e / pu(2u)) % pu(1u);
+    let rs = stats[2u * c + 1u];
+    let inv_m = pf(3u);
+    let xh = (x[e] - stats[2u * c]) * rs;
+    dx[e] = gm[c] * rs * (g[e] - dbeta[c] * inv_m - xh * (dgamma[c] * inv_m));
+}
+");
+
+// params: n, lr, weight decay, beta1, beta2, eps, bias correction 1, 2,
+// decoupled; Adam over every parameter at once, in place: the weights, their
+// gradients and both moments each packed into one buffer (the math of ADAM)
+grid_kernel!(ADAM_FLAT, "adam_flat", r"
+@group(0) @binding(1) var<storage, read_write> w: array<f32>;
+@group(0) @binding(2) var<storage, read> g: array<f32>;
+@group(0) @binding(3) var<storage, read_write> m: array<f32>;
+@group(0) @binding(4) var<storage, read_write> v: array<f32>;
+fn body(i: u32) {
+    let lr = pf(1u); let wd = pf(2u); let b1 = pf(3u); let b2 = pf(4u);
+    var wv = w[i];
+    var gr = g[i];
+    if (wd != 0.0) {
+        if (pu(8u) == 1u) { wv = wv * (1.0 - lr * wd); } else { gr = gr + wv * wd; }
+    }
+    let mm = m[i] * b1 + gr * (1.0 - b1);
+    let vv = v[i] * b2 + (gr * gr) * (1.0 - b2);
+    w[i] = wv - lr * (mm / pf(6u)) / (sqrt(vv / pf(7u)) + pf(5u));
+    m[i] = mm;
+    v[i] = vv;
+}
+");

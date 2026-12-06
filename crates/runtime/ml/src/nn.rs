@@ -7,8 +7,11 @@
 //! [out, in], a convolution's [out, in, kh, kw], and the tensors of layer `i`
 //! are `i.weight`, `i.bias`, `i.running_mean`, `i.running_var`.
 
+use std::sync::Arc;
+
 use crate::autograd::{Graph, Unary};
 use crate::backend::Device;
+use crate::gpu;
 use crate::gpu::kernels as kern;
 use crate::tensor::{Tensor, fmt_shape};
 use crate::{MlError, Result, bail, rng};
@@ -541,8 +544,11 @@ pub fn block_forward(g: &mut Graph, b: &Block, x: usize, training: bool) -> Resu
     g.add(x, f)
 }
 
-fn batch_norm_forward(g: &mut Graph, x: usize, p: [usize; 4], momentum: f32, eps: f32, training: bool) -> Result<usize> {
+pub(crate) fn batch_norm_forward(g: &mut Graph, x: usize, p: [usize; 4], momentum: f32, eps: f32, training: bool) -> Result<usize> {
     let [gamma, beta, rmean, rvar] = p;
+    if training && let Some(y) = g.batch_norm_train_gpu(x, gamma, beta, rmean, rvar, momentum, eps)? {
+        return Ok(y);
+    }
     let shape = g.value(x)?.shape().to_vec();
     let c = g.value(gamma)?.numel();
     let (view, flat): (Vec<isize>, bool) = match shape.len() {
@@ -640,6 +646,35 @@ pub enum OptKind {
     RmsProp { alpha: f32, eps: f32 },
 }
 
+/// Adam's state packed so one kernel updates every parameter: the weights live
+/// in the arena `w` (each parameter's value is a view of its slot), the
+/// moments in `m` and `v` with the same layout, and `g` takes the gradients
+/// each step. Slots start at multiples of [`gpu::VIEW_ALIGN`] bytes.
+#[derive(Clone)]
+struct Packed {
+    w: Arc<gpu::Buf>,
+    g: Arc<gpu::Buf>,
+    m: Arc<gpu::Buf>,
+    v: Arc<gpu::Buf>,
+    slots: Vec<Slot>,
+    total: usize,
+}
+
+#[derive(Clone)]
+struct Slot {
+    /// First value in the arenas.
+    at: usize,
+    shape: Vec<usize>,
+    /// The parameter's value while it is packed.
+    view: Arc<gpu::Buf>,
+}
+
+impl std::fmt::Debug for Packed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Packed({} parameters, {} values)", self.slots.len(), self.total)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Optimizer {
     pub params: Vec<usize>,
@@ -649,12 +684,14 @@ pub struct Optimizer {
     m: Vec<Option<Tensor>>,
     v: Vec<Option<Tensor>>,
     t: i32,
+    /// Adam's state when every parameter lives on the GPU (see [`Packed`]).
+    packed: Option<Packed>,
 }
 
 impl Optimizer {
     pub fn new(params: Vec<usize>, kind: OptKind, lr: f32, weight_decay: f32) -> Optimizer {
         let n = params.len();
-        Optimizer { params, lr, weight_decay, kind, m: vec![None; n], v: vec![None; n], t: 0 }
+        Optimizer { params, lr, weight_decay, kind, m: vec![None; n], v: vec![None; n], t: 0, packed: None }
     }
 
     /// "sgd", "momentum", "nesterov", "adam", "adamw", "rmsprop".
@@ -674,6 +711,9 @@ impl Optimizer {
     /// a gradient is left alone.
     pub fn step(&mut self, g: &mut Graph) -> Result<()> {
         self.t += 1;
+        if self.step_packed(g)? {
+            return Ok(());
+        }
         for k in 0..self.params.len() {
             let id = self.params[k];
             let Some(grad) = g.grad(id)?.cloned() else { continue };
@@ -779,8 +819,93 @@ impl Optimizer {
         })
     }
 
+    /// Adam on the GPU for every parameter at once: one kernel per step over
+    /// the packed weights, gradients and moments, instead of one per
+    /// parameter. The first step (and any step after the parameters were
+    /// replaced) packs the weights into one arena and gives each parameter a
+    /// view of its part, so the kernel updates them in place, as PyTorch's
+    /// optimizers do: a tensor that shares a parameter's storage (a detached
+    /// copy) sees the new values too. `false` (nothing done) when some
+    /// parameter is not on the GPU, has no gradient or appears twice; the
+    /// state then goes back to one tensor per parameter.
+    fn step_packed(&mut self, g: &mut Graph) -> Result<bool> {
+        let OptKind::Adam { beta1, beta2, eps, decoupled } = self.kind else { return Ok(false) };
+        let mut ok = !self.params.is_empty();
+        let mut seen = std::collections::HashSet::new();
+        for &id in &self.params {
+            let (w, gr) = (g.value(id)?, g.grad(id)?);
+            ok &= seen.insert(id) && w.is_gpu() && gr.is_some_and(|gr| gr.shape() == w.shape() && Tensor::gpu_ok(&[w, gr]));
+        }
+        let total = self.params.iter().map(|&id| g.value(id).map_or(0, |w| w.numel().next_multiple_of(gpu::VIEW_ALIGN / 4))).sum::<usize>();
+        if !ok || total > gpu::max_elems() {
+            self.unpack();
+            return Ok(false);
+        }
+        let current = self.packed.as_ref().is_some_and(|p| {
+            p.slots.len() == self.params.len()
+                && self.params.iter().zip(&p.slots).all(|(&id, s)| g.value(id).is_ok_and(|w| w.shape() == s.shape.as_slice() && w.is_view_of(&s.view)))
+        });
+        if !current {
+            self.unpack();
+            self.pack(g, total)?;
+        }
+        let p = self.packed.as_ref().expect("packed above");
+        for (&id, s) in self.params.iter().zip(&p.slots) {
+            let gr = g.grad(id)?.expect("checked above");
+            gpu::copy_buf(gr.buf(), 0, &p.g, s.at, s.view.len());
+        }
+        let hp = [self.lr, self.weight_decay, beta1, beta2, eps, 1.0 - beta1.powi(self.t), 1.0 - beta2.powi(self.t)];
+        kern::adam_flat(&p.w, &p.g, &p.m, &p.v, p.total, hp, decoupled);
+        // fresh tensors over the same views: a host copy read before the step is stale now
+        for (&id, s) in self.params.iter().zip(&p.slots) {
+            g.set_value(id, Tensor::from_buf(&s.shape, s.view.clone()))?;
+        }
+        Ok(true)
+    }
+
+    /// Packs the parameters (all on the GPU) and their moments (zero, or the
+    /// per-parameter state so far) into arenas of `total` values.
+    fn pack(&mut self, g: &mut Graph, total: usize) -> Result<()> {
+        let w = gpu::alloc_buf(total);
+        let (m, v) = (kern::fill(total, 0.0), kern::fill(total, 0.0));
+        let mut slots = Vec::with_capacity(self.params.len());
+        let mut at = 0;
+        for k in 0..self.params.len() {
+            let id = self.params[k];
+            let value = g.value(id)?;
+            let (n, shape) = (value.numel(), value.shape().to_vec());
+            gpu::copy_buf(value.buf(), 0, &w, at, n);
+            for (state, arena) in [(self.m[k].take(), &m), (self.v[k].take(), &v)] {
+                if let Some(s) = state.filter(|s| s.numel() == n) {
+                    gpu::copy_buf(s.to_device(Device::Gpu).buf(), 0, arena, at, n);
+                }
+            }
+            let view = gpu::view_buf(&w, at, n);
+            g.set_value(id, Tensor::from_buf(&shape, view.clone()))?;
+            slots.push(Slot { at, shape, view });
+            at += n.next_multiple_of(gpu::VIEW_ALIGN / 4);
+        }
+        self.packed = Some(Packed { g: gpu::alloc_buf(total), w, m, v, slots, total });
+        Ok(())
+    }
+
+    /// Back to one state tensor per parameter (copies of the packed moments).
+    /// The parameters keep their views, which stay valid on their own.
+    fn unpack(&mut self) {
+        let Some(p) = self.packed.take() else { return };
+        for (k, s) in p.slots.iter().enumerate() {
+            let n = s.view.len();
+            for (arena, state) in [(&p.m, &mut self.m[k]), (&p.v, &mut self.v[k])] {
+                let b = gpu::alloc_buf(n);
+                gpu::copy_buf(arena, s.at, &b, 0, n);
+                *state = Some(Tensor::from_buf(&s.shape, b));
+            }
+        }
+    }
+
     /// Moves the optimizer's state (momentum, moments) to `d`.
     pub fn to(&mut self, d: Device) {
+        self.unpack();
         for s in self.m.iter_mut().chain(self.v.iter_mut()).flatten() {
             *s = s.to_device(d);
         }
@@ -942,6 +1067,15 @@ pub fn predict(g: &mut Graph, model: &Model, x: &Tensor, batch: usize) -> Result
 
 /// Fraction of rows whose largest output is the target class.
 pub fn accuracy(pred: &Tensor, y: &Tensor) -> Result<f32> {
+    if pred.is_gpu() && Tensor::gpu_ok(&[pred, y]) {
+        // the rows are picked and counted on the GPU: one value comes back
+        let (rows, c) = if pred.ndim() == 2 && pred.shape()[1] > 1 { (pred.shape()[0], pred.shape()[1]) } else { (pred.numel(), 1) };
+        if rows != y.numel() {
+            bail!("{rows} predictions for {} targets", y.numel());
+        }
+        let hits = Tensor::from_buf(&[], kern::count_hits(pred.buf(), y.buf(), rows, c)).item()?;
+        return Ok(hits / rows.max(1) as f32);
+    }
     let classes = if pred.ndim() == 2 && pred.shape()[1] > 1 {
         pred.arg_axis(1, false, true)?
     } else {

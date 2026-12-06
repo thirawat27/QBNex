@@ -69,6 +69,16 @@ pub fn download(b: &Buf) -> Vec<f32> {
     match *b {}
 }
 
+pub const VIEW_ALIGN: usize = 256;
+
+pub fn view(arena: &Arc<Buf>, _at: usize, _len: usize) -> Arc<Buf> {
+    match **arena {}
+}
+
+pub fn copy(src: &Buf, _from: usize, _dst: &Buf, _to: usize, _len: usize) {
+    match *src {}
+}
+
 pub fn launch(_k: &'static Kernel, _params: &[u32], bufs: &[&Buf], _groups: [u32; 3]) {
     if let Some(b) = bufs.first() {
         match **b {}

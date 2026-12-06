@@ -26,7 +26,7 @@ mod shaders;
 mod tests;
 
 pub use device::{Buf, adapter_name, available, empty_cache, max_elems, memory_cached, memory_in_use, profile_take, synchronize};
-pub(crate) use device::{alloc as alloc_buf, download, upload, upload_u32};
+pub(crate) use device::{VIEW_ALIGN, alloc as alloc_buf, copy as copy_buf, download, upload, upload_u32, view as view_buf};
 
 /// Rows and columns of `C` one workgroup of the product kernel computes.
 const TILE: usize = 64;

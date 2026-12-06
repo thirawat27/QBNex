@@ -493,6 +493,11 @@ impl Tensor {
         self.dev.get_or_init(|| gpu::upload(self.host.get().expect("a tensor holds its values on the CPU or the GPU").as_slice()))
     }
 
+    /// Whether the tensor lives on the GPU in exactly the buffer `b`.
+    pub(crate) fn is_view_of(&self, b: &Arc<Buf>) -> bool {
+        self.gpu && self.dev.get().is_some_and(|d| Arc::ptr_eq(d, b))
+    }
+
     /// Whether an operation on `ts` runs on the GPU: one of them is placed there
     /// and every one is non-empty and fits in a GPU buffer.
     pub(crate) fn gpu_ok(ts: &[&Tensor]) -> bool {
@@ -970,6 +975,14 @@ impl Tensor {
 
     /// 1 where `cond` is not 0, else 0.
     pub fn where_(cond: &Tensor, a: &Tensor, b: &Tensor) -> Result<Tensor> {
+        if Tensor::gpu_ok(&[cond, a, b]) {
+            let shape = broadcast_shape(&broadcast_shape(cond.shape(), a.shape())?, b.shape())?;
+            if Tensor::fits(numel(&shape)) {
+                // each side spread to the result's shape (no copy when it has it already)
+                let (c2, a2, b2) = (cond.broadcast_to(&shape)?, a.broadcast_to(&shape)?, b.broadcast_to(&shape)?);
+                return Ok(Tensor::from_buf(&shape, k::select(c2.buf(), a2.buf(), b2.buf(), numel(&shape))));
+            }
+        }
         let sel = cond.zip_with(a, |c, x| if c != 0.0 { x } else { f32::NAN })?;
         let shape = broadcast_shape(sel.shape(), b.shape())?;
         let sel = sel.broadcast_to(&shape)?;
@@ -1120,6 +1133,9 @@ impl Tensor {
             bail!("axis {axis} is out of range");
         }
         let (outer, n, inner) = split_axis(&self.shape, axis);
+        if Tensor::gpu_ok(&[self]) && Tensor::fits(outer * inner) {
+            return Ok(Tensor::from_buf(&self.reduced_shape(axis, keepdim), k::arg_axis(self.buf(), outer, n, inner, largest)));
+        }
         let src = self.data();
         let mut data = vec![0.0; outer * inner];
         for o in 0..outer {
@@ -1443,6 +1459,16 @@ impl Tensor {
 
     /// One-hot rows: `[n]` class numbers -> `[n, classes]`.
     pub fn one_hot(&self, classes: usize) -> Result<Tensor> {
+        if self.gpu && Tensor::fits(self.numel() * classes) {
+            // a host copy is checked as on the CPU; values only on the GPU are
+            // not read back for it: a class out of range gives a row of NaN there
+            if let Some(h) = self.host.get()
+                && let Some(&bad) = h.iter().find(|&&c| c as isize as usize >= classes)
+            {
+                bail!("class {} is out of range for {classes} classes", bad as isize);
+            }
+            return Ok(Tensor::from_buf(&[self.numel(), classes], k::one_hot(self.buf(), self.numel(), classes)));
+        }
         let mut out = Tensor::zeros(&[self.numel(), classes]);
         let od = out.data_mut();
         for (i, &c) in self.data().iter().enumerate() {

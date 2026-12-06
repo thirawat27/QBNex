@@ -341,6 +341,93 @@ pub fn layer_norm_bwd(g: &Buf, x: &Buf, gamma: &Buf, stats: &Buf, rows: usize, d
     (dx, dgamma, dbeta)
 }
 
+/// The position of the largest (`largest`) or smallest value along the middle
+/// axis of (outer, n, inner), as numbers.
+pub fn arg_axis(x: &Buf, outer: usize, n: usize, inner: usize, largest: bool) -> Arc<Buf> {
+    let count = outer * inner;
+    let o = alloc(count);
+    launch(&sh::ARG_AXIS, &[w(count), w(n), w(inner), u32::from(largest)], &[x, &o], groups(count));
+    o
+}
+
+/// How many of `rows` rows of `c` scores (`c` = 1: one score, a hit when it is
+/// above 0 for class 1) pick the class `y` says: one value.
+pub fn count_hits(x: &Buf, y: &Buf, rows: usize, c: usize) -> Arc<Buf> {
+    let hits = alloc(rows);
+    launch(&sh::HITS, &[w(rows), w(c)], &[x, y, &hits], groups(rows));
+    reduce(&hits, 1, rows, 1, SUM, 1.0)
+}
+
+/// One-hot rows [rows, classes] of class numbers.
+pub fn one_hot(x: &Buf, rows: usize, classes: usize) -> Arc<Buf> {
+    let count = rows * classes;
+    let o = alloc(count);
+    launch(&sh::ONE_HOT, &[w(count), w(classes)], &[x, &o], groups(count));
+    o
+}
+
+/// `a` where `cond` is not 0, else `b`; all `n` values long.
+pub fn select(cond: &Buf, a: &Buf, b: &Buf, n: usize) -> Arc<Buf> {
+    let o = alloc(n);
+    launch(&sh::WHERE, &[w(n)], &[cond, a, b, &o], groups(n));
+    o
+}
+
+/// How batch norm cuts each channel's `m` values: (parts, values per part).
+/// Enough parts that the whole GPU works even with few channels, none shorter
+/// than 512 values.
+fn bn_parts(c: usize, m: usize) -> (usize, usize) {
+    let parts = m.div_ceil(512).min(1024usize.div_ceil(c.max(1))).max(1);
+    let chunk = m.div_ceil(parts).max(1);
+    (m.div_ceil(chunk).max(1), chunk)
+}
+
+/// Batch norm in training of `x` viewed as (N, C, S): the output, per channel
+/// (mean, 1 / std), and the new running mean and variance (moved toward the
+/// batch's by `momentum`, with the unbiased variance as PyTorch keeps it).
+#[allow(clippy::too_many_arguments)]
+pub fn batch_norm(x: &Buf, gamma: &Buf, beta: &Buf, rmean: &Buf, rvar: &Buf, n: usize, c: usize, s: usize, eps: f32, momentum: f32) -> [Arc<Buf>; 4] {
+    let m = n * s;
+    let (parts, chunk) = bn_parts(c, m);
+    let part = alloc(c * parts * 2);
+    launch(&sh::BN_PART, &[w(c), w(s), w(m), w(parts), w(chunk)], &[x, &part], row_groups(c * parts));
+    let (stats, rm, rv) = (alloc(2 * c), alloc(c), alloc(c));
+    let unbias = m as f32 / (m.max(2) - 1) as f32;
+    let params = [w(c), w(parts), w(m), w(chunk), fb(eps), fb(momentum), fb(unbias)];
+    launch(&sh::BN_FINAL, &params, &[&part, rmean, rvar, &stats, &rm, &rv], groups(c));
+    let count = m * c;
+    let y = alloc(count);
+    launch(&sh::BN_APPLY, &[w(count), w(c), w(s)], &[x, &stats, gamma, beta, &y], groups(count));
+    [y, stats, rm, rv]
+}
+
+/// Batch norm's gradients (training statistics `stats` from [`batch_norm`]):
+/// the input's, the scale's and the shift's.
+pub fn batch_norm_bwd(g: &Buf, x: &Buf, gamma: &Buf, stats: &Buf, n: usize, c: usize, s: usize) -> [Arc<Buf>; 3] {
+    let m = n * s;
+    let (parts, chunk) = bn_parts(c, m);
+    let part = alloc(c * parts * 2);
+    launch(&sh::BN_BWD_PART, &[w(c), w(s), w(m), w(parts), w(chunk)], &[g, x, stats, &part], row_groups(c * parts));
+    let (dgamma, dbeta) = (alloc(c), alloc(c));
+    launch(&sh::BN_BWD_FINAL, &[w(c), w(parts)], &[&part, &dgamma, &dbeta], groups(c));
+    let count = m * c;
+    let dx = alloc(count);
+    launch(&sh::BN_BWD_APPLY, &[w(count), w(c), w(s), fb(1.0 / m.max(1) as f32)], &[g, x, stats, gamma, &dgamma, &dbeta, &dx], groups(count));
+    [dx, dgamma, dbeta]
+}
+
+/// Adam / AdamW over `n` packed values in place: the weights `wt`, the moments
+/// `m` and `v` are updated, `g` holds the gradients. `hp` as for [`adam`].
+pub fn adam_flat(wt: &Buf, g: &Buf, m: &Buf, v: &Buf, n: usize, hp: [f32; 7], decoupled: bool) {
+    let mut p = [0u32; 9];
+    p[0] = w(n);
+    for (i, &x) in hp.iter().enumerate() {
+        p[1 + i] = fb(x);
+    }
+    p[8] = u32::from(decoupled);
+    launch(&sh::ADAM_FLAT, &p, &[wt, g, m, v], groups(n));
+}
+
 /// Workgroups that keep the GPU's memory busy for a one-row product.
 const GEMV_GROUPS: usize = 256;
 

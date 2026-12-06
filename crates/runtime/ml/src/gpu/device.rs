@@ -37,7 +37,16 @@ pub struct Buf {
     bytes: u64,
     /// Values it holds.
     len: usize,
+    /// Where the values start in `buffer`, in bytes: 0, or the place of a
+    /// view in the arena it was cut from.
+    offset: u64,
+    /// For a view, the arena it keeps alive; dropping a view gives nothing back.
+    arena: Option<Arc<Buf>>,
 }
+
+/// Views into an arena start at multiples of this many bytes (no adapter asks
+/// more of a storage binding's offset; checked when the device is made).
+pub const VIEW_ALIGN: usize = 256;
 
 impl Buf {
     pub fn len(&self) -> usize {
@@ -51,10 +60,21 @@ impl Buf {
     fn raw(&self) -> &wgpu::Buffer {
         self.buffer.as_ref().expect("a live GPU buffer")
     }
+
+    /// The bytes of this buffer's values, for a binding or a copy.
+    fn binding(&self) -> wgpu::BufferBinding<'_> {
+        if self.arena.is_none() {
+            return self.raw().as_entire_buffer_binding();
+        }
+        wgpu::BufferBinding { buffer: self.raw(), offset: self.offset, size: wgpu::BufferSize::new(self.len.max(1) as u64 * 4) }
+    }
 }
 
 impl Drop for Buf {
     fn drop(&mut self) {
+        if self.arena.is_some() {
+            return;
+        }
         if let (Some(b), Some(ctx)) = (self.buffer.take(), ctx()) {
             ctx.in_use.fetch_sub(self.bytes, Ordering::Relaxed);
             ctx.cached.fetch_add(self.bytes, Ordering::Relaxed);
@@ -101,6 +121,7 @@ struct Ctx {
     cached: AtomicU64,
     /// GPU timestamps for the profiler (only asked for while profiling).
     timer: Option<Timer>,
+    cache: Option<PipeCache>,
 }
 
 struct Timer {
@@ -127,38 +148,30 @@ fn init() -> Option<Ctx> {
     if std::env::var("QBNEX_ML_GPU").is_ok_and(|v| v.trim() == "0") {
         return None;
     }
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
-        ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
-    });
-    // The discrete GPU when a laptop has two.
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        force_fallback_adapter: false,
-        compatible_surface: None,
-        apply_limit_buckets: false,
-    }))
-    .ok()?;
+    // Vulkan alone first: asking every API at once also starts DX12, whose
+    // adapter list takes about 0.4 s on Windows, longer than the rest of the
+    // start together. The other APIs are tried only when Vulkan has no GPU.
+    let (instance, adapter) = open_adapter(wgpu::Backends::VULKAN).or_else(|| open_adapter(wgpu::Backends::PRIMARY - wgpu::Backends::VULKAN))?;
     let info = adapter.get_info();
-    // A software rasterizer runs on the same cores as the CPU path, only slower.
-    if info.device_type == wgpu::DeviceType::Cpu {
-        return None;
-    }
     let limits = adapter.limits();
-    if limits.max_compute_invocations_per_workgroup < 256
-        || limits.max_compute_workgroup_size_x < 256
-        // the largest product tile holds two slices of each operand in 16 KiB
-        || limits.max_compute_workgroup_storage_size < 16384
-        || limits.max_storage_buffers_per_shader_stage < 8
-        || limits.max_compute_workgroups_per_dimension < 65535
-        || limits.min_uniform_buffer_offset_alignment as usize > SLOT
-    {
-        return None;
-    }
     let timed = profiler().is_some() && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-    let features = if timed { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() };
+    let mut features = if timed { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() };
+    let cache_file = cache_dir().zip(wgpu::util::pipeline_cache_key(&info)).filter(|_| adapter.features().contains(wgpu::Features::PIPELINE_CACHE));
+    if cache_file.is_some() {
+        features |= wgpu::Features::PIPELINE_CACHE;
+    }
     let desc = wgpu::DeviceDescriptor { label: Some("qb-ml"), required_features: features, required_limits: limits.clone(), ..Default::default() };
     let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
+    let cache = cache_file.map(|(dir, key)| {
+        let path = dir.join(format!("{key}.bin"));
+        let data = load_cache(&path);
+        // SAFETY: the data is only ever what `get_data` gave for an adapter
+        // with this key (the file is checked against its own length and hash,
+        // so a damaged or foreign file is not passed on), and with `fallback`
+        // wgpu starts an empty cache when the driver does not take it
+        let cache = unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("qb-ml"), data: data.as_deref(), fallback: true }) };
+        PipeCache { cache, path, dirty: AtomicBool::new(false) }
+    });
     let timer = timed.then(|| Timer {
         set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("qb-ml timer"), ty: wgpu::QueryType::Timestamp, count: 2 }),
         resolve: device.create_buffer(&wgpu::BufferDescriptor {
@@ -212,7 +225,122 @@ fn init() -> Option<Ctx> {
         in_use: AtomicU64::new(0),
         cached: AtomicU64::new(0),
         timer,
+        cache,
     })
+}
+
+/// An instance of `backends` and its best adapter for compute (the discrete
+/// GPU when a laptop has two), when it has one that can run the kernels.
+fn open_adapter(backends: wgpu::Backends) -> Option<(wgpu::Instance, wgpu::Adapter)> {
+    if backends.is_empty() {
+        return None;
+    }
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        apply_limit_buckets: false,
+    }))
+    .ok()?;
+    // A software rasterizer runs on the same cores as the CPU path, only slower.
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        return None;
+    }
+    let limits = adapter.limits();
+    if limits.max_compute_invocations_per_workgroup < 256
+        || limits.max_compute_workgroup_size_x < 256
+        // the largest product tile holds two slices of each operand in 16 KiB
+        || limits.max_compute_workgroup_storage_size < 16384
+        || limits.max_storage_buffers_per_shader_stage < 8
+        || limits.max_compute_workgroups_per_dimension < 65535
+        || limits.min_uniform_buffer_offset_alignment as usize > SLOT
+        || limits.min_storage_buffer_offset_alignment as usize > VIEW_ALIGN
+    {
+        return None;
+    }
+    Some((instance, adapter))
+}
+
+/// The compiled pipelines kept on disk between runs (Vulkan only: the other
+/// APIs have no pipeline cache in wgpu, and their drivers keep their own).
+struct PipeCache {
+    cache: wgpu::PipelineCache,
+    path: std::path::PathBuf,
+    /// A pipeline was made since the file was last written.
+    dirty: AtomicBool,
+}
+
+/// Where the pipeline cache lives: `QBNEX_ML_GPU_CACHE` when set (`0`
+/// turns it off), else the user's cache folder: `%LOCALAPPDATA%\QBNex\gpu-cache`,
+/// `~/Library/Caches/QBNex/gpu-cache` or `$XDG_CACHE_HOME/qbnex/gpu-cache`
+/// (`~/.cache/qbnex/gpu-cache`).
+fn cache_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Some(v) = std::env::var_os("QBNEX_ML_GPU_CACHE") {
+        return (v != "0" && !v.is_empty()).then(|| PathBuf::from(v));
+    }
+    let var = |n: &str| std::env::var_os(n).map(PathBuf::from).filter(|p| p.is_absolute());
+    if cfg!(windows) {
+        var("LOCALAPPDATA").map(|d| d.join("QBNex").join("gpu-cache"))
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library").join("Caches").join("QBNex").join("gpu-cache"))
+    } else {
+        var("XDG_CACHE_HOME").or_else(|| var("HOME").map(|h| h.join(".cache"))).map(|d| d.join("qbnex").join("gpu-cache"))
+    }
+}
+
+/// The cache file starts with this, then the data's length and hash.
+const CACHE_MAGIC: &[u8; 8] = b"QBNXPC01";
+
+fn fnv1a(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The pipeline cache data of `path`, or `None` when the file is missing,
+/// cut short or damaged (then the pipelines are compiled again).
+pub(crate) fn load_cache(path: &std::path::Path) -> Option<Vec<u8>> {
+    let mut bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 24 || &bytes[..8] != CACHE_MAGIC {
+        return None;
+    }
+    let len = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
+    let hash = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+    if len != (bytes.len() - 24) as u64 || fnv1a(&bytes[24..]) != hash {
+        return None;
+    }
+    bytes.drain(..24);
+    Some(bytes)
+}
+
+/// Writes the pipeline cache data to `path` (through a temporary file, so a
+/// reader never sees half of it). Failing to write only costs the next run
+/// its compile time.
+pub(crate) fn store_cache(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut out = Vec::with_capacity(data.len() + 24);
+    out.extend_from_slice(CACHE_MAGIC);
+    out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    out.extend_from_slice(&fnv1a(data).to_le_bytes());
+    out.extend_from_slice(data);
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, &out)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Saves the pipeline cache when kernels were compiled since the last save.
+/// Called where the CPU waits for the GPU anyway.
+fn save_cache(c: &Ctx) {
+    if let Some(pc) = &c.cache
+        && pc.dirty.swap(false, Ordering::Relaxed)
+        && let Some(data) = pc.cache.get_data()
+    {
+        let _ = store_cache(&pc.path, &data);
+    }
 }
 
 fn error_text(e: &wgpu::Error) -> String {
@@ -273,6 +401,7 @@ pub fn synchronize() {
     let Some(c) = ctx() else { return };
     let idx = c.batch.lock().ok().and_then(|mut b| c.submit(&mut b));
     let _ = c.device.poll(wgpu::PollType::Wait { submission_index: idx, timeout: None });
+    save_cache(c);
 }
 
 /// Sizes rounded so a training step's buffers repeat: powers of two up to
@@ -312,7 +441,28 @@ pub fn alloc(len: usize) -> Arc<Buf> {
         }),
     };
     c.in_use.fetch_add(bytes, Ordering::Relaxed);
-    Arc::new(Buf { buffer: Some(buffer), bytes, len })
+    Arc::new(Buf { buffer: Some(buffer), bytes, len, offset: 0, arena: None })
+}
+
+/// `len` values of `arena` from value `at` on (a multiple of
+/// [`VIEW_ALIGN`] / 4), as a buffer of their own: kernels read and write it in
+/// place, and it keeps the arena alive.
+pub fn view(arena: &Arc<Buf>, at: usize, len: usize) -> Arc<Buf> {
+    assert!(arena.arena.is_none() && (at * 4).is_multiple_of(VIEW_ALIGN) && at + len <= arena.len, "a view inside its arena");
+    Arc::new(Buf { buffer: arena.buffer.clone(), bytes: 0, len, offset: at as u64 * 4, arena: Some(arena.clone()) })
+}
+
+/// Records a copy of `len` values from `src` (from value `from`) into `dst`
+/// (from value `to`). Like a kernel it runs when the GPU gets there.
+pub fn copy(src: &Buf, from: usize, dst: &Buf, to: usize, len: usize) {
+    if len == 0 {
+        return;
+    }
+    assert!(from + len <= src.len && to + len <= dst.len, "a copy inside both buffers");
+    let c = live();
+    let mut batch = c.batch.lock().expect("GPU queue lock");
+    let enc = c.encoder(&mut batch);
+    enc.copy_buffer_to_buffer(src.raw(), src.offset + from as u64 * 4, dst.raw(), dst.offset + to as u64 * 4, len as u64 * 4);
 }
 
 /// Copies values to a new GPU buffer.
@@ -353,7 +503,7 @@ pub fn download(b: &Buf) -> Vec<f32> {
     let idx = {
         let mut batch = c.batch.lock().expect("GPU queue lock");
         let enc = c.encoder(&mut batch);
-        enc.copy_buffer_to_buffer(b.raw(), 0, &staging, 0, size);
+        enc.copy_buffer_to_buffer(b.raw(), b.offset, &staging, 0, size);
         c.submit(&mut batch)
     };
     let slice = staging.slice(..size);
@@ -384,6 +534,7 @@ pub fn download(b: &Buf) -> Vec<f32> {
     if let Ok(mut p) = c.pool.lock() {
         p.staging.entry(class).or_default().push(staging);
     }
+    save_cache(c);
     out
 }
 
@@ -405,7 +556,7 @@ pub fn launch(k: &'static Kernel, params: &[u32], bufs: &[&Buf], groups: [u32; 3
         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &c.params, offset: offset as u64, size: wgpu::BufferSize::new(SLOT as u64) }),
     });
     for (i, b) in bufs.iter().enumerate() {
-        entries.push(wgpu::BindGroupEntry { binding: i as u32 + 1, resource: b.raw().as_entire_binding() });
+        entries.push(wgpu::BindGroupEntry { binding: i as u32 + 1, resource: wgpu::BindingResource::Buffer(b.binding()) });
     }
     let bind = c.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(k.name), layout: &pipe.layout, entries: &entries });
     let prof = profiler();
@@ -518,8 +669,11 @@ impl Ctx {
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: self.cache.as_ref().map(|c| &c.cache),
         });
+        if let Some(c) = &self.cache {
+            c.dirty.store(true, Ordering::Relaxed);
+        }
         let layout = pipeline.get_bind_group_layout(0);
         if let Some(e) = pollster::block_on(scope.pop()) {
             self.failed.store(true, Ordering::SeqCst);
@@ -533,7 +687,31 @@ impl Ctx {
 
 #[cfg(test)]
 mod tests {
-    use super::size_class;
+    use super::{load_cache, size_class, store_cache};
+
+    #[test]
+    fn a_damaged_pipeline_cache_is_ignored() {
+        let dir = std::env::temp_dir().join(format!("qbnex-gpu-cache-test-{}", std::process::id()));
+        let path = dir.join("cache.bin");
+        let data: Vec<u8> = (0..5000u32).map(|i| (i * 7 % 251) as u8).collect();
+        store_cache(&path, &data).unwrap();
+        assert_eq!(load_cache(&path).as_deref(), Some(&data[..]), "a written cache reads back");
+        let good = std::fs::read(&path).unwrap();
+        // one byte changed, cut short, longer, another file's header, empty, missing
+        let mut flipped = good.clone();
+        flipped[good.len() / 2] ^= 0x40;
+        let mut longer = good.clone();
+        longer.push(0);
+        let mut foreign = good.clone();
+        foreign[..8].copy_from_slice(b"NOTACACH");
+        for (what, bytes) in [("flipped", flipped), ("truncated", good[..good.len() - 9].to_vec()), ("longer", longer), ("foreign", foreign), ("empty", Vec::new())] {
+            std::fs::write(&path, &bytes).unwrap();
+            assert!(load_cache(&path).is_none(), "a {what} cache file must be ignored");
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(load_cache(&path).is_none());
+        let _ = std::fs::remove_dir(&dir);
+    }
 
     #[test]
     fn size_classes_cover_and_repeat() {

@@ -231,6 +231,9 @@ enum Op {
     BceLogits(In, Tensor),
     /// One fused kernel on the GPU; `stats` holds each row's mean and 1 / std.
     LayerNorm { x: In, gamma: In, beta: In, stats: Tensor },
+    /// Batch norm in training on the GPU, a few kernels each way; `stats`
+    /// holds each channel's batch mean and 1 / std.
+    BatchNorm { x: In, gamma: In, beta: In, stats: Tensor },
 }
 
 /// What a cross entropy compared against.
@@ -267,6 +270,7 @@ impl Op {
             Op::MaxPool2d { x, .. } | Op::AvgPool2d { x, .. } => vec![*x],
             Op::CrossEntropy { logits, .. } => vec![*logits],
             Op::LayerNorm { x, gamma, beta, .. } => vec![*x, *gamma, *beta],
+            Op::BatchNorm { x, gamma, beta, .. } => vec![*x, *gamma, *beta],
         }
     }
 }
@@ -685,6 +689,32 @@ impl Graph {
         let xh = self.mul(d, inv)?;
         let y = self.mul(xh, gamma)?;
         self.add(y, beta)
+    }
+
+    /// Batch norm in training mode on the GPU: `x` (N, C) or (N, C, H, W)
+    /// normalized per channel with the batch's statistics, then scaled by
+    /// `gamma` and shifted by `beta`; the running statistics `rmean`, `rvar`
+    /// move toward the batch's by `momentum` (with the unbiased variance, as
+    /// PyTorch keeps it). A few fused kernels each way instead of a dozen
+    /// elementwise ones. `None` when `x` is not on the GPU (the caller then
+    /// builds it from the elementwise operations).
+    #[allow(clippy::too_many_arguments)]
+    pub fn batch_norm_train_gpu(&mut self, x: usize, gamma: usize, beta: usize, rmean: usize, rvar: usize, momentum: f32, eps: f32) -> Result<Option<usize>> {
+        let (xv, gv, bv) = (self.value(x)?, self.value(gamma)?, self.value(beta)?);
+        let (rm, rv) = (self.value(rmean)?, self.value(rvar)?);
+        let c = gv.numel();
+        let shape = xv.shape().to_vec();
+        let fits = matches!(shape.len(), 2 | 4) && shape[1] == c && [bv, rm, rv].iter().all(|t| t.numel() == c);
+        if !fits || !xv.is_gpu() || !Tensor::gpu_ok(&[xv, gv, bv, rm, rv]) {
+            return Ok(None);
+        }
+        let (n, s) = (shape[0], xv.numel() / (shape[0] * c));
+        let [y, stats, nm, nv] = k::batch_norm(xv.buf(), gv.buf(), bv.buf(), rm.buf(), rv.buf(), n, c, s, eps, momentum);
+        let (ms, vs) = (rm.shape().to_vec(), rv.shape().to_vec());
+        self.set_value(rmean, Tensor::from_buf(&ms, nm))?;
+        self.set_value(rvar, Tensor::from_buf(&vs, nv))?;
+        let op = Op::BatchNorm { x: self.input(x)?, gamma: self.input(gamma)?, beta: self.input(beta)?, stats: Tensor::from_buf(&[c, 2], stats) };
+        self.record(Tensor::from_buf(&shape, y), &[x, gamma, beta], op).map(Some)
     }
 
     /// 2D convolution: `x` [N, C, H, W], `w` [O, C, kh, kw] -> [N, O, OH, OW] (no bias).
@@ -1210,6 +1240,13 @@ impl Graph {
                 let rows = vx.numel() / d;
                 let (dx, dg, db) = k::layer_norm_bwd(g.buf(), vx.buf(), vg.buf(), stats.buf(), rows, d);
                 vec![(*x, Tensor::from_buf(vx.shape(), dx)), (*gamma, Tensor::from_buf(&[d], dg)), (*beta, Tensor::from_buf(&[d], db))]
+            }
+            Op::BatchNorm { x, gamma, beta, stats } => {
+                let (vx, vg) = (self.val(*x)?, self.val(*gamma)?);
+                let c = vg.numel();
+                let (n, s) = (vx.shape()[0], vx.numel() / (vx.shape()[0] * c).max(1));
+                let [dx, dg, db] = k::batch_norm_bwd(g.buf(), vx.buf(), vg.buf(), stats.buf(), n, c, s);
+                vec![(*x, Tensor::from_buf(vx.shape(), dx)), (*gamma, Tensor::from_buf(&[c], dg)), (*beta, Tensor::from_buf(&[c], db))]
             }
         })
     }

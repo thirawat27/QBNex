@@ -672,3 +672,181 @@ fn without_a_gpu_tensors_stay_on_the_cpu() {
     assert!(!back.is_gpu());
     assert_eq!(back.data(), rand_t(&[3, 4], 170).data());
 }
+
+// ------------------------------------------------------------ evaluation on the GPU
+
+/// Whole numbers in [0, n) with repeats, so ties are common.
+fn small_ints(shape: &[usize], n: usize, seed: u64) -> Tensor {
+    rand_t(shape, seed).map(|v| ((v + 1.0) * 0.5 * n as f32).floor().min(n as f32 - 1.0))
+}
+
+#[test]
+fn arg_axis_matches_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for shape in [&[7usize, 13][..], &[3, 5, 4][..], &[1, 1][..], &[300, 10][..]] {
+        // few distinct values: the first of equal ones must win on both sides
+        let x = small_ints(shape, 3, 180 + shape.len() as u64);
+        let xg = x.to_device(Device::Gpu);
+        for axis in 0..shape.len() {
+            for keep in [false, true] {
+                for largest in [true, false] {
+                    let want = x.arg_axis(axis, keep, largest).unwrap();
+                    let got = xg.arg_axis(axis, keep, largest).unwrap();
+                    assert!(got.is_gpu());
+                    assert_eq!(got.shape(), want.shape());
+                    assert_eq!(got.to_device(Device::Cpu).data(), want.data(), "arg_axis {shape:?} axis {axis} largest {largest}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn accuracy_counts_on_the_gpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let scores = small_ints(&[257, 7], 4, 190);
+    let y = small_ints(&[257], 7, 191);
+    let want = nn::accuracy(&scores, &y).unwrap();
+    let got = nn::accuracy(&scores.to_device(Device::Gpu), &y).unwrap();
+    assert_eq!(got, want, "accuracy of classes");
+    // targets on the GPU too
+    assert_eq!(nn::accuracy(&scores.to_device(Device::Gpu), &y.to_device(Device::Gpu)).unwrap(), want);
+    // one score per row: above 0 is class 1
+    let logits = rand_t(&[101, 1], 192);
+    let yb = small_ints(&[101], 2, 193);
+    assert_eq!(nn::accuracy(&logits.to_device(Device::Gpu), &yb).unwrap(), nn::accuracy(&logits, &yb).unwrap(), "binary accuracy");
+    assert!(nn::accuracy(&scores.to_device(Device::Gpu), &small_ints(&[10], 7, 194)).is_err());
+}
+
+#[test]
+fn one_hot_and_where_on_the_gpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let cls = small_ints(&[37], 6, 200);
+    let want = cls.one_hot(6).unwrap();
+    let got = cls.to_device(Device::Gpu).one_hot(6).unwrap();
+    assert!(got.is_gpu());
+    close("one_hot", &got, &want, 0.0);
+    // a GPU-only tensor out of range: a row of NaN; with a host copy: the CPU's error
+    let bad = Tensor::from_vec(vec![1.0, 9.0, -1.0]);
+    assert!(bad.to_device(Device::Gpu).one_hot(4).is_err());
+    let gpu_only = Tensor::from_buf(&[3], kernels::unary(bad.to_device(Device::Gpu).buf(), 3, 15, 0.0, 0.0));
+    let rows = gpu_only.one_hot(4).unwrap().to_device(Device::Cpu);
+    assert_eq!(&rows.data()[..4], &[0.0, 1.0, 0.0, 0.0]);
+    assert!(rows.data()[4..].iter().all(|v| v.is_nan()));
+
+    for (sc, sa, sb) in [(&[5usize, 4][..], &[5usize, 4][..], &[5usize, 4][..]), (&[5, 1], &[4], &[1]), (&[2, 1, 3], &[4, 1], &[2, 4, 3])] {
+        let c = small_ints(sc, 2, 210);
+        let (a, b) = (rand_t(sa, 211), rand_t(sb, 212));
+        let want = Tensor::where_(&c, &a, &b).unwrap();
+        let got = Tensor::where_(&c.to_device(Device::Gpu), &a.to_device(Device::Gpu), &b).unwrap();
+        assert!(got.is_gpu());
+        close(&format!("where {sc:?} {sa:?} {sb:?}"), &got, &want, 0.0);
+    }
+}
+
+#[test]
+fn fused_batch_norm_matches_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    // a 2-axis input, one with many values per channel (several parts per
+    // channel), one with many channels, and a large mean (two-pass variance)
+    let cases: [(&[usize], f32); 4] = [(&[6, 5], 0.0), (&[8, 3, 30, 30], 0.0), (&[600, 4], 0.0), (&[4, 70, 3, 3], 50.0)];
+    for (shape, shift) in cases {
+        let c = shape[1];
+        let x = rand_t(shape, 220).add_scalar(shift);
+        let ins = [x, positive(&[c], 221), rand_t(&[c], 222), rand_t(&[c], 223), positive(&[c], 224)];
+        let mut out = Vec::new();
+        for on_gpu in [false, true] {
+            let mut g = Graph::new();
+            let res = run_in(&mut g, &ins, on_gpu, &|g, i| nn::batch_norm_forward(g, i[0], [i[1], i[2], i[3], i[4]], 0.1, 1e-5, true));
+            // the inputs are the graph's first tensors: 3 and 4 are the running statistics
+            let stats = [g.value(3).unwrap().clone(), g.value(4).unwrap().clone()];
+            assert_eq!(stats[0].is_gpu(), on_gpu);
+            out.push((res, stats));
+        }
+        let (cpu, gpu) = (&out[0], &out[1]);
+        let what = format!("batch norm {shape:?}");
+        close(&format!("{what} forward"), &gpu.0.0, &cpu.0.0, 2e-4);
+        for (i, name) in [(0, "input"), (1, "scale"), (2, "shift")] {
+            close(&format!("{what} {name} gradient"), gpu.0.1[i].as_ref().unwrap(), cpu.0.1[i].as_ref().unwrap(), 2e-4);
+        }
+        close(&format!("{what} running mean"), &gpu.1[0], &cpu.1[0], 2e-4);
+        close(&format!("{what} running variance"), &gpu.1[1], &cpu.1[1], 2e-4);
+    }
+}
+
+#[test]
+fn packed_adam_matches_one_kernel_per_tensor() {
+    if !gpu_or_skip() {
+        return;
+    }
+    // sizes that are not multiples of the slot alignment
+    let sizes = [1usize, 63, 64, 65, 1000, 7];
+    for decoupled in [false, true] {
+        let hp = [0.01, 0.05, 0.9, 0.999, 1e-8, 1.0 - 0.9f32.powi(3), 1.0 - 0.999f32.powi(3)];
+        let total: usize = sizes.iter().map(|n| n.next_multiple_of(VIEW_ALIGN / 4)).sum();
+        let (wa, ga, ma, va) = (alloc_buf(total), alloc_buf(total), alloc_buf(total), alloc_buf(total));
+        let mut at = 0;
+        let mut want = Vec::new();
+        for (i, &n) in sizes.iter().enumerate() {
+            let s = i as u64 * 4 + 300;
+            let (w, g, m) = (rand_t(&[n], s), rand_t(&[n], s + 1), rand_t(&[n], s + 2));
+            let v = positive(&[n], s + 3);
+            for (t, arena) in [(&w, &wa), (&g, &ga), (&m, &ma), (&v, &va)] {
+                copy_buf(t.to_device(Device::Gpu).buf(), 0, arena, at, n);
+            }
+            let (wg, gg, mg, vg) = (w.to_device(Device::Gpu), g.to_device(Device::Gpu), m.to_device(Device::Gpu), v.to_device(Device::Gpu));
+            let (wo, mo, vo) = kernels::adam(wg.buf(), gg.buf(), mg.buf(), vg.buf(), n, hp, decoupled);
+            want.push((at, n, [wo, mo, vo]));
+            at += n.next_multiple_of(VIEW_ALIGN / 4);
+        }
+        kernels::adam_flat(&wa, &ga, &ma, &va, total, hp, decoupled);
+        for (at, n, per) in want {
+            for (arena, one) in [&wa, &ma, &va].into_iter().zip(&per) {
+                let got = Tensor::from_buf(&[n], view_buf(arena, at, n));
+                close(&format!("packed adam, {n} values, decoupled {decoupled}"), &got, &Tensor::from_buf(&[n], one.clone()), 1e-6);
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_optimizer_follows_replaced_weights() {
+    if !gpu_or_skip() {
+        return;
+    }
+    // two parameters on the GPU: the packed path, then one is replaced and the
+    // optimizer packs again; the CPU optimizer does the same steps
+    let shapes = [[5usize, 3], [3, 1]];
+    let mut finals = Vec::new();
+    for on_gpu in [false, true] {
+        let mut g = Graph::new();
+        let place = |t: Tensor| if on_gpu { t.to_device(Device::Gpu) } else { t };
+        let ids: Vec<usize> = shapes.iter().enumerate().map(|(i, s)| g.leaf_placed(place(rand_t(s, 400 + i as u64)), true)).collect();
+        let mut opt = Optimizer::new(ids.clone(), Optimizer::parse_kind("adamw").unwrap(), 0.03, 0.01);
+        for step in 0..5u64 {
+            if step == 3 {
+                g.set_value(ids[1], place(rand_t(&shapes[1], 410))).unwrap();
+            }
+            for (i, &id) in ids.iter().enumerate() {
+                g.set_grad(id, Some(place(rand_t(&shapes[i], 420 + step * 2 + i as u64)))).unwrap();
+            }
+            opt.step(&mut g).unwrap();
+            // reading a weight between steps must not keep an old copy around
+            let _ = g.value(ids[0]).unwrap().data()[0];
+        }
+        finals.push(ids.iter().map(|&id| g.value(id).unwrap().to_device(Device::Cpu)).collect::<Vec<_>>());
+        // moving the state off the GPU unpacks it
+        opt.to(Device::Cpu);
+    }
+    for (a, b) in finals[1].iter().zip(&finals[0]) {
+        close("packed adamw over replaced weights", a, b, 1e-5);
+    }
+}
