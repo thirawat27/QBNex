@@ -82,10 +82,10 @@ in [`examples/stdlib`](../../../examples/stdlib/README.md).
 | [`http`](#http) | HTTP/HTTPS client (native) |
 | [`utf8`](#utf8) | UTF-8 text by character, case, normalization, CP437 (native) |
 | [`datetime`](#datetime) | Dates as milliseconds since 1970: ISO 8601, formatting, parsing, parts (native) |
-| [`tensor`](#tensor) | N-dimensional arrays like NumPy, with autograd like PyTorch; GPU matrix products (native) |
-| [`nn`](#nn) | Neural networks: layers, losses, optimizers, training, safetensors weights (native) |
+| [`tensor`](#tensor) | N-dimensional arrays like NumPy, with autograd like PyTorch; training on the GPU (native) |
+| [`nn`](#nn) | Neural networks: layers (also RNN, LSTM, GRU), losses, optimizers, training, safetensors weights (native) |
 | [`ml`](#ml) | Classic machine learning like scikit-learn: models, splits, metrics (native) |
-| [`vision`](#vision) | Images and computer vision like OpenCV and torchvision (native) |
+| [`vision`](#vision) | Images and computer vision like OpenCV and torchvision; YOLO object detection (native) |
 | [`dataframe`](#dataframe) | Tables of named columns like pandas: CSV, filter, group by, merge, to tensors (native) |
 | [`onnx`](#onnx) | Run models exported from PyTorch, TensorFlow or scikit-learn as ONNX (native) |
 | [`llm`](#llm) | Language models: tokenizers, GPT training, GPT-2 weights, text generation (native) |
@@ -732,14 +732,64 @@ A call that fails stops the program with "Tensor error: ..." (a wrong shape,
 for example). After `Tensor_Strict 0` it returns 0 instead and sets
 `LastError`.
 
-**GPU.** `Tensor_Device "auto"` (the default) sends large matrix products
-to the graphics card through wgpu (Vulkan, Metal or DirectX 12; no CUDA
-install needed). These include the products inside `Linear` and `Conv2d`
-layers. Small products, element-wise work and reductions run on all CPU
-cores. `Tensor_Device "gpu"` and `"cpu"` choose by hand.
-`Tensor_HasGPU` and `Tensor_DeviceName$` tell what was found. With no
-usable GPU, everything runs on the CPU and gives the same results. Setting
-the environment variable `QBNEX_ML_GPU=0` turns the GPU off.
+**GPU.** Training runs on the graphics card the way PyTorch does with CUDA,
+on NVIDIA, AMD and Intel cards alike. It goes through wgpu (Vulkan first,
+then DirectX 12 or Metal), so there is no CUDA or other toolkit to install.
+With no usable GPU, everything runs on the CPU and gives the same results.
+
+<!-- docs-test: skip the output depends on the GPU -->
+```basic
+'$IMPORT:'nn'
+DEFLNG A-Z
+Tensor_Device "gpu"              ' new tensors and models are made on the GPU
+PRINT Tensor_DeviceName$
+model = NN_Model
+NN_Linear model, 784, 128: NN_ReLU model: NN_Linear model, 128, 10
+PRINT NN_DeviceOf$(model)        ' "gpu", or "cpu" when there is no GPU
+x = Tensor_To(Tensor_Load("batch.npy"), "gpu")
+PRINT Tensor_DeviceOf$(x); Tensor_GPUMemory&&
+NN_To model, "cpu"               ' the weights and the optimizer state move
+Tensor_GPUEmptyCache
+```
+
+- `Tensor_Device "auto"` (the default) keeps tensors on the CPU and sends
+  only large matrix products to the GPU, including those inside `Linear`
+  and `Conv2d` layers. `Tensor_Device "gpu"` makes new tensors and models
+  on the GPU, so a whole training step runs there: element-wise work,
+  matrix products, convolutions, pooling, softmax, losses, embeddings,
+  dropout, layer and batch norm, and every optimizer. `"cpu"` uses only
+  the CPU (all cores). Without a GPU, `"gpu"` acts like `"auto"`.
+- `Tensor_To(t, device$)` gives a copy of a tensor on `"gpu"` or `"cpu"`
+  and `Tensor_DeviceOf$(t)` tells where it is, like PyTorch's
+  `t.to(device)` and `t.device`. `NN_To model, device$` moves a model's
+  weights and its optimizers' state (`model.to(device)`), and
+  `NN_DeviceOf$(model)` tells where they are. `NN_Fit#`, `NN_Predict` and
+  the `llm` training calls move each batch to the model's device.
+- `Tensor_HasGPU` (-1 when a GPU can run tensor work) and
+  `Tensor_DeviceName$` tell what was found. `Tensor_GPUMemory&&` is the
+  number of bytes tensors hold on the GPU now. Freed tensors
+  (`Tensor_Free`, `Tensor_Release`) keep their GPU memory for reuse, and
+  `Tensor_GPUEmptyCache` gives it back to the driver.
+- GPU work runs in the background: a call returns before the card has
+  finished, and reading a value (`Tensor_Item#`, `Tensor_Get#`,
+  `Tensor_Print`, a loss, saving) waits for it. To time GPU work with
+  `TIMER`, read a value before you take the end time.
+- Environment variables: `QBNEX_ML_GPU=0` turns the GPU off.
+  `QBNEX_ML_GPU_CACHE` is the folder where compiled GPU programs are kept
+  between runs, so later runs start sooner (Vulkan only; `0` turns it off).
+  By default it is `%LOCALAPPDATA%\QBNex\gpu-cache` on Windows,
+  `~/Library/Caches/QBNex/gpu-cache` on macOS and
+  `~/.cache/qbnex/gpu-cache` (or under `$XDG_CACHE_HOME`) on Linux.
+  `QBNEX_ML_GPU_PROFILE=1` times every GPU dispatch on its own for the
+  benchmark programs in `crates/runtime/ml/examples`; it slows every run,
+  so leave it unset otherwise. `QBNEX_ML_GEMM=bm,bn,bk,tm,tn,splits` fixes
+  the tile of every GPU matrix product, for tuning only.
+
+**Speed.** Training on the CPU uses every core and runs at about the speed
+of PyTorch on the CPU, or faster. On one test laptop (RTX 4050 Laptop GPU),
+GPT-2 small made 66 tokens a second on the CPU and 183 on the GPU (greedy),
+and YOLOv8n took 38.5 ms per 640x640 image on the CPU and 10.9 ms on the
+GPU. Other machines give other numbers.
 
 ## nn
 
@@ -786,6 +836,24 @@ A model is a stack of layers, like `torch.nn.Sequential` or a Keras
   and the activations `NN_ReLU`, `NN_LeakyReLU`, `NN_ELU`, `NN_GELU`,
   `NN_SiLU`, `NN_Sigmoid`, `NN_Tanh`, `NN_Softmax`. `NN_Layer model, spec$`
   adds one from text (`"linear 2 16"`, `"conv2d 1 8 3 1 1"`, `"relu"`).
+- Recurrent layers, PyTorch's `nn.RNN`, `nn.LSTM` and `nn.GRU` with
+  `batch_first=True`:
+  `NN_RNN model, inputSize, hiddenSize[, layers[, nonlinearity$[, bidirectional[, dropRate[, lastOnly]]]]]`,
+  `NN_LSTM model, inputSize, hiddenSize[, layers[, bidirectional[, dropRate[, lastOnly]]]]`
+  and `NN_GRU` (the same arguments as `NN_LSTM`). The input is
+  (samples, steps, inputSize) and the output is the whole sequence
+  (samples, steps, hiddenSize), twice as wide when `bidirectional` is not 0
+  (forward first). `layers` stacks 1 to 16 layers, `dropRate` drops values
+  between stacked layers while training, and `nonlinearity$` is `"tanh"`
+  (the default) or `"relu"`. With `lastOnly` not 0 the layer gives only
+  the final hidden state (samples, hiddenSize x directions), like PyTorch's
+  `h_n`, so `NN_Embedding`, `NN_LSTM` and `NN_Linear` make a text
+  classifier. `NN_LastStep model` keeps the last step of a sequence
+  (`x[:, -1]`). The gates and weight names are PyTorch's (`0.weight_ih_l0`,
+  `0.weight_hh_l0`, `0.bias_ih_l0`, `0.bias_hh_l0`, then `_reverse`,
+  `_l1`, ...), so weights move both ways through safetensors. As text:
+  `"lstm 64 128 layers=2 bidirectional=1 dropout=0.1 last=1"`,
+  `"rnn 8 16 relu=1"`, `"gru 8 16 bias=0"`, `"laststep"`.
 - Training: `opt = NN_Optimizer(model, kind$[, lr[, weightDecay]])` with
   kind `"sgd"`, `"momentum"`, `"nesterov"`, `"adam"`, `"adamw"` or
   `"rmsprop"`. Then use
@@ -798,7 +866,8 @@ A model is a stack of layers, like `torch.nn.Sequential` or a Keras
   `NN_Evaluate#(model, x, y)` (accuracy), `NN_Accuracy#(pred, y)`,
   `NN_Train model, 0` (evaluation mode: no dropout, BatchNorm uses its
   running statistics), `NN_Summary$`, `NN_ParamCount`,
-  `NN_Weight(model, "0.weight")`.
+  `NN_Weight(model, "0.weight")`, `NN_To` and `NN_DeviceOf$` (see GPU
+  under [tensor](#tensor)).
 - Your own loop: `NN_OptimizerFor(Tensor_List$(w, b), kind$, lr)` trains
   any tensors. Each step is `NN_ZeroGrad opt`, the loss,
   `Tensor_Backward loss`, then `NN_Step opt`.
@@ -933,6 +1002,58 @@ shot = Vision_FromImage(_DEST)        ' the screen back as a tensor
   (N, 1, 28, 28) and `Vision_LoadCIFAR10(file$, labels)` gives
   (N, 32, 32, 3).
 
+**Object detection.** A YOLO model (YOLOv5, v8 or v11) exported to ONNX
+runs with [onnx](#onnx), and `vision` does the steps around it with the
+same results as ultralytics and torchvision. Export one with ultralytics:
+`yolo export model=yolov8n.pt format=onnx`.
+
+<!-- docs-test: skip needs a model file -->
+```basic
+'$IMPORT:'vision'
+'$IMPORT:'onnx'
+net = Onnx_Load("yolov8n.onnx")
+img = Vision_Load("bus.jpg")
+lb = Vision_Letterbox(img, 640)               ' 640x640, aspect ratio kept
+info$ = Vision_LetterboxInfo$                 ' its scale and padding
+x = Tensor_Unsqueeze(Vision_CHW(lb), 0)       ' (1, 3, 640, 640)
+det = Vision_ScaleBoxes(Vision_DecodeYOLO(Onnx_Run(net, x), 0.25, 0.45), info$)
+Vision_Save Vision_DrawBoxes(img, det, Vision_CocoNames$), "out.png"
+```
+
+Boxes are rows x1, y1, x2, y2 in pixels, and a detection row is x1, y1,
+x2, y2, score, class. Indices and classes count from 0.
+
+- `Vision_Letterbox(img, size[, rgb$[, frameWidth]])` resizes to
+  `size` x `size` (or `size` high and `frameWidth` wide) without changing
+  the aspect ratio and fills the rest (`""` is the gray 114/255 of
+  ultralytics). `Vision_LetterboxInfo$` gives
+  `"scale,left,top,srcH,srcW,dstH,dstW"` of the last letterbox.
+- `Vision_DecodeYOLO(raw, conf, iou[, maxDet[, layout$]])` turns the
+  model's output into detections (M, 6), best first: scores above `conf`,
+  then non-maximum suppression per class at `iou`. `maxDet` 0 means 300.
+  `layout$` is `"auto"` (the default: (1, 4 + classes, N) is v8 or v11,
+  (1, N, 5 + classes) is v5 with its objectness score), `"v8"`,
+  `"v8rows"` for (1, N, 4 + classes), or `"v5"`. The boxes are in pixels
+  of the letterboxed picture; `Vision_ScaleBoxes(boxes[, info$])` maps
+  them back to the original image and clips them (`""` uses the last
+  letterbox).
+- `Vision_BoxConvert(boxes, from$, to$)` between `"xyxy"` (corners),
+  `"xywh"` (top-left corner and size) and `"cxcywh"` (center and size),
+  like `torchvision.ops.box_convert`; extra columns are kept. Shortcuts:
+  `Vision_XYWHToXYXY`, `Vision_XYXYToXYWH`, `Vision_CenterToCorners`,
+  `Vision_CornersToCenter`.
+- `Vision_IoU(a, b)` is the (N, M) matrix of intersection over union.
+  `Vision_NMS(boxes, scores, iou[, scoreThreshold[, maxDetections]])` gives
+  the indices of the boxes kept, best score first, like
+  `torchvision.ops.nms`; `Vision_BatchedNMS(boxes, scores, classes, iou[, ...])`
+  does it within each class.
+- Drawing: `Vision_DrawBoxes(img, det[, labels$[, thickness]])` draws a
+  box in a color per class with a strip holding the class name and the
+  score (`labels$` has one name per line; empty shows the class number).
+  `Vision_DrawText(img, x, y, message$[, rgb$[, scale]])` writes text in a
+  built-in 5x7 font. `Vision_CocoNames$` lists the 80 COCO classes in YOLO
+  order, and `Vision_CocoName$(i)` is one of them (0 is `"person"`).
+
 ## dataframe
 
 <!-- docs-test: output -->
@@ -1046,7 +1167,9 @@ ONNX is the file format PyTorch (`torch.onnx.export`), TensorFlow
 (`tf2onnx`), scikit-learn (`skl2onnx`) and most other frameworks export
 trained models to. `'$IMPORT:'onnx'` runs them (inference only); inputs and
 outputs are tensors. Large matrix products and convolutions run on the GPU
-when one is available.
+when one is available. After `Tensor_Device "gpu"` the inputs go to the
+GPU, and the operators with GPU kernels keep their results there until the
+outputs are read.
 
 - `model = Onnx_Load(fileName$)` (weights stored in separate files are read
   from the same folder; a model with an operator the library does not run
@@ -1059,13 +1182,26 @@ when one is available.
   operators), `Onnx_InputCount` / `Onnx_OutputCount`, `Onnx_InputName$` /
   `Onnx_OutputName$(model, index)`, `Onnx_InputShape$` /
   `Onnx_OutputShape$` (a name such as `batch` is chosen when the model runs).
-- Values are `SINGLE`; integer inputs and outputs (token ids, class numbers)
-  are whole numbers, exact up to 16,777,216.
-- Operators: 112 of opsets 7 to 21, enough for exported MLPs, CNNs (ResNet
-  and MobileNet style, depthwise and grouped convolutions) and Transformer
-  encoders. Not supported: 3-D convolution, control flow (`If`, `Loop`,
-  `Scan`), quantized operators, string tensors and other domains such as
-  `com.microsoft`.
+- Values are `SINGLE`; integer inputs and outputs (token ids, class numbers,
+  8-bit quantized data) are whole numbers, exact up to 16,777,216. float16,
+  bfloat16 and double weights are read as `SINGLE`.
+- Operators: 156 of opsets 7 to 21, plus 8 of onnxruntime's `com.microsoft`
+  domain (`Attention`, `BiasGelu`, `FastGelu`, `FusedMatMul`, `Gelu`,
+  `QuickGelu`, `SkipLayerNormalization`, `SkipSimplifiedLayerNormalization`).
+  That covers exported MLPs, CNNs (ResNet and MobileNet style, depthwise and
+  grouped convolutions, 1-D and 3-D convolutions and pooling), YOLO
+  detectors, Transformer encoders (also after the onnxruntime optimizer
+  fused them), models with `torch.jit.script` loops and branches (`If`,
+  `Loop`, `Scan`), and quantized models (QDQ and QOperator form, int8 and
+  uint8, per-tensor, per-channel and blocked scales). `Onnx_Load` names any
+  operator a model uses that is not among them.
+- Random operators draw from the library's generator (`Tensor_Seed` makes
+  them repeat) unless the node has its own `seed`.
+- Not supported: int4, float8 and string tensors, `Scan` of opset 8,
+  `Attention` with a past key/value cache, sequence and optional types
+  (`SequenceConstruct`, `Optional`, ...) and other `com.microsoft`
+  operators. `GridSample` and `RoiAlign` take 2-D images, and quantized
+  integer sums are exact while they stay below 16,777,216.
 
 ## llm
 
@@ -1126,7 +1262,10 @@ numbers are tensors.
 - GPT-2: `LLM_LoadGPT2(folder$)` reads a Hugging Face GPT-2 folder
   (`config.json` + `model.safetensors`: gpt2, distilgpt2, gpt2-medium, ...);
   load its tokenizer from the same folder. `LLM_SaveGPT2 model, folder$`
-  writes one that `GPT2LMHeadModel.from_pretrained` reads.
+  writes one that `GPT2LMHeadModel.from_pretrained` reads. The results
+  match PyTorch's `transformers`. With `Tensor_Device "gpu"` set before
+  loading (or after `NN_To gpt2, "gpu"`), generation runs on the GPU with
+  the weights and the key/value cache kept there.
 
 <!-- docs-test: skip needs the GPT-2 files -->
 ```basic
