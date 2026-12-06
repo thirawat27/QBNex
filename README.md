@@ -2233,6 +2233,7 @@ QBNex/
 - **`release.yml`** (tags `v*` and manual dispatch): builds and packages `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`, `qbnex_<tag>_lnx-arm64.tar.gz`, `qbnex_<tag>_osx.tar.gz`, the matching `-setup` installers and the x86_64 AppImage, tests the installers, signs `qb-fmt`, `qb-lsp` and `qb-dap` (and notarizes them on macOS) when signing secrets are set, publishes a GitHub Release with `SHA256SUMS.txt`, and then has `docker.yml` publish `ghcr.io/thirawat27/qbnex` (amd64 and arm64) from the Linux bundles.
 - **`docs.yml`** (pushes and pull requests that change `README.md`, `docs/` or `tests/docs/`): runs `tests/docs/check_docs.ps1`, so every BASIC block of the README and the manual still compiles and prints what it shows. `ci.yml` skips pushes that only change prose.
 - **`extension.yml`** (changes to `packaging/vscode/` or `crates/compiler/syntax/`): `npm ci`, `npm audit`, `npm test` of the VS Code extension, and a check that `syntaxes/qbasic.tmLanguage.json` is what `npm run grammar` generates.
+- **`extension-publish.yml`** (tags `extension-v*`): tests and packages the VS Code extension once and publishes that `.vsix` to the Visual Studio Marketplace and Open VSX (secrets `VSCE_PAT`, `OVSX_PAT`; see `packaging/vscode/PUBLISHING.md`). It makes no GitHub Release, so `qb update` keeps finding the compiler releases.
 - **`docker.yml`** (changes to `docker/`): validates `docker/docker-compose.yml`, builds `docker/Dockerfile`, runs `qb --version` in the image and compiles and runs a hello program as the image's user (uid 1000).
 
 There are no 32-bit Windows builds.
@@ -2244,6 +2245,13 @@ The tag must match `version` in `[workspace.package]` of `Cargo.toml` (the relea
 ```bash
 git tag v<version>
 git push origin v<version>
+```
+
+Or let the release script do all of it: double-click `scripts/release.bat` on Windows or `scripts/release.command` on macOS, or run `sh scripts/release.sh` on Linux (all three run `scripts/release.ps1`; Linux and macOS need PowerShell 7, `pwsh`, and say how to install it when it is missing). It asks for the new QBNex version and/or VS Code extension version, writes it everywhere it is kept (`Cargo.toml`, `Cargo.lock`, `compiler/global/version.bas`, `compiler/qbnex.bas`, `bootstrap/qbnex.qir`, the extension's `package.json` and `package-lock.json`), moves the `[Unreleased]` notes of the changelog to the new version, commits, tags `v<version>` and `extension-v<version>`, and pushes main and the tags together. `-DryRun` shows what it would do; `-NoPush` stops before the push.
+
+```bash
+scripts\release.bat
+scripts\release.bat -QBNex 2.2.0 -Extension 1.0.1 -DryRun
 ```
 
 ---
