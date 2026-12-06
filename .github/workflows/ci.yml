@@ -238,9 +238,12 @@ jobs:
           grep -E 'qb-gpu adapter|skipped: no GPU adapter' gpu.log | sort | uniq -c
 
       # The AI library's GPU kernels against its CPU paths: the runner's GPU on macOS
-      # (Metal), Mesa's software Vulkan on Linux, WARP on Windows. A missing adapter
-      # fails the step instead of skipping the tests.
+      # (Metal), Mesa's software Vulkan on Linux. A missing adapter fails the step
+      # instead of skipping the tests. Not on Windows: WARP ran the suite for more
+      # than 20 minutes without finishing, where lavapipe takes half a minute.
       - name: AI library GPU tests
+        if: runner.os != 'Windows'
+        timeout-minutes: 10
         shell: bash
         env:
           QBNEX_ML_GPU: software
