@@ -28,6 +28,8 @@ use crate::{MlError, Result, bail, rng};
 
 mod gpu;
 
+use rayon::prelude::*;
+
 // ---------------------------------------------------------------- text classes
 
 // Unicode letters (general category L) above ASCII, from Unicode 15.0 as
@@ -1040,7 +1042,7 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 }
 
 fn threads_for(work: usize) -> usize {
-    if work < 1 << 20 { 1 } else { std::thread::available_parallelism().map_or(1, |p| p.get()) }
+    if work < 1 << 20 { 1 } else { rayon::current_num_threads() }
 }
 
 /// An [m, n] result computed in column blocks over the cores: `part(j0, j1)`
@@ -1051,16 +1053,15 @@ fn by_columns(m: usize, n: usize, work: usize, part: impl Fn(usize, usize) -> Ve
         return part(0, n);
     }
     let cols = n.div_ceil(threads);
-    let parts: Vec<(usize, Vec<f32>)> = std::thread::scope(|s| {
-        let hs: Vec<_> = (0..threads)
-            .map(|t| {
-                let (j0, j1) = ((t * cols).min(n), ((t + 1) * cols).min(n));
-                let part = &part;
-                (j0, s.spawn(move || part(j0, j1)))
-            })
-            .collect();
-        hs.into_iter().map(|(j0, h)| (j0, h.join().expect("matmul worker"))).collect()
-    });
+    // the shared pool: one token makes ~50 of these products, and starting fresh
+    // threads for each cost more than the products themselves
+    let parts: Vec<(usize, Vec<f32>)> = (0..threads)
+        .into_par_iter()
+        .map(|t| {
+            let (j0, j1) = ((t * cols).min(n), ((t + 1) * cols).min(n));
+            (j0, part(j0, j1))
+        })
+        .collect();
     let mut out = vec![0.0f32; m * n];
     for (j0, c) in parts {
         let w = c.len().checked_div(m).unwrap_or(0);
