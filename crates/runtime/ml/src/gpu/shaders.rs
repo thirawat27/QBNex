@@ -53,7 +53,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
 
 macro_rules! grid_kernel {
     ($id:ident, $name:literal, $src:literal) => {
-        pub static $id: Kernel = Kernel { name: $name, src: const_format_concat!($src, GRID) };
+        pub static $id: Kernel = Kernel { name: $name, src: const_format_concat!($src, GRID), trusted: false };
     };
 }
 
@@ -133,7 +133,8 @@ fn d(op: u32, v: f32, w: f32, a: f32, b: f32) -> f32 {
         case 4u: { return select(select(0.0, -1.0, v < 0.0), 1.0, v > 0.0); }
         case 5u: { return 1.0 - w * w; }
         case 6u: { return w * (1.0 - w); }
-        case 7u: { return select(0.0, 1.0, v > 0.0); }
+        // from the output: ReLU's gradient reads only y
+        case 7u: { return select(0.0, 1.0, w > 0.0); }
         case 8u: { return select(a, 1.0, v > 0.0); }
         case 9u: { return select(w + a, 1.0, v > 0.0); }
         case 10u: {
@@ -151,7 +152,15 @@ fn d(op: u32, v: f32, w: f32, a: f32, b: f32) -> f32 {
         default: { return 1.0; }
     }
 }
-fn body(i: u32) { o[i] = g[i] * d(pu(1u), x[i], y[i], pf(2u), pf(3u)); }
+fn body(i: u32) {
+    // each input is read only when the derivative uses it
+    let op = pu(1u);
+    var v = 0.0;
+    var w = 0.0;
+    if (op == 2u || op == 4u || (op >= 8u && op <= 14u) || op == 17u || op == 18u) { v = x[i]; }
+    if (op == 1u || op == 3u || op == 5u || op == 6u || op == 7u || op == 9u) { w = y[i]; }
+    o[i] = g[i] * d(op, v, w, pf(2u), pf(3u));
+}
 ");
 
 // params: n, op, mode, rank, s, shape[6] @5, a strides[6] @11, b strides[6] @17
@@ -415,6 +424,19 @@ fn body(e: u32) {
         }
     }
     x[e] = acc;
+}
+");
+
+// params: count, O, C, kh*kw; out[ci, o, t] = w[o, ci, kh*kw - 1 - t] (the
+// weights of the transposed convolution that gives the input gradient)
+grid_kernel!(CONV_FLIP, "conv_flip", r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read_write> o: array<f32>;
+fn body(e: u32) {
+    let oc = pu(1u); let c = pu(2u); let kk = pu(3u);
+    let t = e % kk;
+    let r = e / kk;
+    o[e] = x[((r % oc) * c + r / oc) * kk + (kk - 1u - t)];
 }
 ");
 
@@ -696,6 +718,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
     }
 }
 ", ROW_SUM),
+    trusted: false,
 };
 
 /// The input gradient of [`SOFTMAX_ROWS`] from its output `y`. params: rows,
@@ -726,6 +749,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
     }
 }
 ", ROW_SUM),
+    trusted: false,
 };
 
 /// Layer norm over the last axis. params: rows, D, eps; per row the output
@@ -756,6 +780,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
     }
 }
 ", ROW_SUM),
+    trusted: false,
 };
 
 /// The input gradient of layer norm, and `g * xhat` (summed over rows later
@@ -793,4 +818,5 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
     }
 }
 ", ROW_SUM),
+    trusted: false,
 };

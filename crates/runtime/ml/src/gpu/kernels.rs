@@ -167,6 +167,37 @@ pub fn concat(parts: &[(&Buf, usize)], outer: usize) -> Arc<Buf> {
     o
 }
 
+pub use super::gemm::Conv;
+
+/// `A op(B) + bias` for `m` rows (a linear layer; `B` [n, k] when `tb`, else [k, n]).
+pub fn matmul_bias(a: &Buf, b: &Buf, bias: &Buf, m: usize, k: usize, n: usize, tb: bool) -> Arc<Buf> {
+    super::gemm::matmul_bias(a, b, bias, m, k, n, tb)
+}
+
+/// A convolution without the patch matrix: [N, O, OH, OW], plus `bias` [O].
+pub fn conv2d(x: &Buf, wt: &Buf, bias: Option<&Buf>, d: &Conv) -> Arc<Buf> {
+    super::gemm::conv(x, wt, bias, d)
+}
+
+/// The weight gradient of [`conv2d`].
+pub fn conv2d_wgrad(g: &Buf, x: &Buf, d: &Conv) -> Arc<Buf> {
+    super::gemm::conv_wgrad(g, x, d)
+}
+
+/// The input gradient of [`conv2d`] with stride 1 (and padding smaller than
+/// the kernel): the convolution of `g` with the flipped, transposed weights.
+/// `None` for other convolutions.
+pub fn conv2d_dgrad(g: &Buf, wt: &Buf, d: &Conv) -> Option<Arc<Buf>> {
+    if d.stride != 1 || d.pad_h >= d.kh || d.pad_w >= d.kw {
+        return None;
+    }
+    let count = d.o * d.c * d.kh * d.kw;
+    let flipped = alloc(count);
+    launch(&sh::CONV_FLIP, &[w(count), w(d.o), w(d.c), w(d.kh * d.kw)], &[wt, &flipped], groups(count));
+    let t = Conv { n: d.n, c: d.o, h: d.oh, w: d.ow, o: d.c, kh: d.kh, kw: d.kw, stride: 1, pad_h: d.kh - 1 - d.pad_h, pad_w: d.kw - 1 - d.pad_w, oh: d.h, ow: d.w };
+    Some(super::gemm::conv(g, &flipped, None, &t))
+}
+
 /// (n, c, h, w, kh, kw, stride, pad, oh, ow) of a convolution.
 pub type ConvDims = [usize; 10];
 

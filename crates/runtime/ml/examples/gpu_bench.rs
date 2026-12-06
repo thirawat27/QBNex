@@ -137,7 +137,7 @@ fn print_profile(steps: usize) {
 /// Achieved rate of the matrix product on shapes the models use.
 fn matmul_rates() {
     // (label, batch, m, k, n, transpose a, transpose b)
-    let shapes: [(&str, usize, usize, usize, usize, bool, bool); 20] = [
+    let shapes: [(&str, usize, usize, usize, usize, bool, bool); 25] = [
         ("square 1024", 1, 1024, 1024, 1024, false, false),
         ("4096x1024x1024", 1, 4096, 1024, 1024, false, false),
         ("square 2048", 1, 2048, 2048, 2048, false, false),
@@ -156,6 +156,11 @@ fn matmul_rates() {
         ("gpt proj x W", 1, 4096, 1024, 256, false, false),
         ("gpt dW x^T g", 1, 256, 4096, 1024, true, false),
         ("gpt head x E^T", 1, 4096, 256, 65, false, true),
+        ("gpt dWqkv x^T g", 1, 256, 4096, 768, true, false),
+        ("gpt dWproj2 x^T g", 1, 1024, 4096, 256, true, false),
+        ("gpt dX g W^T", 1, 4096, 768, 256, false, true),
+        ("gpt att dV p^T g", 128, 128, 128, 64, true, false),
+        ("cnn dgrad conv (as mm)", 128, 32, 576, 784, false, false),
         ("gpt att q k^T", 128, 128, 64, 128, false, true),
         ("gpt att p v", 128, 128, 128, 64, false, false),
     ];

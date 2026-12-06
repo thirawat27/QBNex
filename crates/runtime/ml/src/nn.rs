@@ -406,24 +406,8 @@ fn layer_forward(g: &mut Graph, l: &Layer, x: usize, training: bool) -> Result<u
     match *l {
         Layer::Recurrent(ref r) => rnn::forward(g, r, x, training),
         Layer::LastStep => rnn::last_step(g, x),
-        Layer::Linear { w, b } => {
-            let y = g.matmul_bt(x, w)?;
-            match b {
-                Some(b) => g.add(y, b),
-                None => Ok(y),
-            }
-        }
-        Layer::Conv2d { w, b, stride, pad } => {
-            let y = g.conv2d(x, w, stride, pad)?;
-            match b {
-                Some(b) => {
-                    let o = g.value(b)?.numel() as isize;
-                    let br = g.reshape(b, &[1, o, 1, 1])?;
-                    g.add(y, br)
-                }
-                None => Ok(y),
-            }
-        }
+        Layer::Linear { w, b } => g.linear(x, w, b, true),
+        Layer::Conv2d { w, b, stride, pad } => g.conv2d_bias(x, w, b, stride, pad),
         Layer::MaxPool2d { k, stride } => g.max_pool2d(x, k, stride),
         Layer::AvgPool2d { k, stride } => g.avg_pool2d(x, k, stride),
         Layer::GlobalAvgPool => {
@@ -505,8 +489,7 @@ pub fn layer_norm_forward(g: &mut Graph, x: usize, gamma: usize, beta: usize, ep
 
 /// `x w + b` with `w` [in, out] (GPT-2's Conv1D).
 fn conv1d(g: &mut Graph, x: usize, w: usize, b: usize) -> Result<usize> {
-    let y = g.matmul(x, w)?;
-    g.add(y, b)
+    g.linear(x, w, Some(b), false)
 }
 
 /// Causal multi-head self-attention: [N, T, C] -> [N, T, C].
@@ -520,6 +503,13 @@ pub fn attention_forward(g: &mut Graph, a: &Attention, x: usize, training: bool)
     let d = c / h;
     let (n, t, h, d) = (n as isize, t as isize, h as isize, d as isize);
     let qkv = conv1d(g, x, a.qkv_w, a.qkv_b)?; // [N, T, 3C]
+    // without dropout on the weights, the GPU reads the heads in place
+    if (a.dropout <= 0.0 || !training)
+        && let Some(y) = g.causal_attention(qkv, h as usize)?
+    {
+        let y = conv1d(g, y, a.proj_w, a.proj_b)?;
+        return dropout(g, y, a.dropout, training);
+    }
     let r = g.reshape(qkv, &[n, t, 3, h, d])?;
     let p = g.permute(r, &[2, 0, 3, 1, 4])?; // [3, N, H, T, D]
     let mut qkv3 = [0usize; 3];

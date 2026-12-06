@@ -356,11 +356,58 @@ fn convolution_and_pooling() {
         let ins = [x.clone(), rand_t(&[o, 3, kk, kk], 91 + o as u64)];
         parity_tol(&format!("conv2d o{o} k{kk} s{stride} p{pad}"), &ins, 1e-3, |g, i| g.conv2d(i[0], i[1], stride, pad));
     }
+    // with a bias (fused on the GPU), padding as large as the kernel (the
+    // input gradient then takes the patch-matrix path), more channels than a
+    // tile and positions that do not fill one
+    let x = rand_t(&[3, 70, 6, 5], 96);
+    for (o, kk, stride, pad) in [(33, 3, 1, 1), (65, 2, 1, 2), (9, 3, 2, 2), (130, 1, 1, 0)] {
+        let ins = [x.clone(), rand_t(&[o, 70, kk, kk], 97 + o as u64), rand_t(&[o], 98)];
+        parity_tol(&format!("conv2d+bias o{o} k{kk} s{stride} p{pad}"), &ins, 1e-3, |g, i| g.conv2d_bias(i[0], i[1], Some(i[2]), stride, pad));
+    }
+    // a linear layer with its bias fused, both weight layouts, rows in a stack
+    let ins = [rand_t(&[3, 37, 70], 99), rand_t(&[45, 70], 100), rand_t(&[45], 101)];
+    parity_tol("linear x W^T + b", &ins, 1e-3, |g, i| g.linear(i[0], i[1], Some(i[2]), true));
+    let ins = [rand_t(&[130, 33], 102), rand_t(&[33, 129], 103), rand_t(&[129], 104)];
+    parity_tol("linear x W + b", &ins, 1e-3, |g, i| g.linear(i[0], i[1], Some(i[2]), false));
     let p = rand_t(&[2, 3, 9, 7], 95);
     let ps = std::slice::from_ref(&p);
     for (kk, stride) in [(2, 2), (3, 2), (3, 1)] {
         parity(&format!("max_pool2d k{kk} s{stride}"), ps, |g, i| g.max_pool2d(i[0], kk, stride));
         parity(&format!("avg_pool2d k{kk} s{stride}"), ps, |g, i| g.avg_pool2d(i[0], kk, stride));
+    }
+}
+
+/// Causal attention from packed rows [N, T, 3C] built from the plain
+/// operations (what the CPU runs).
+fn attention_ref(g: &mut Graph, qkv: usize, heads: usize) -> Result<usize> {
+    let s = g.value(qkv)?.shape().to_vec();
+    let (n, t, c) = (s[0] as isize, s[1] as isize, (s[2] / 3) as isize);
+    let (h, d) = (heads as isize, c / heads as isize);
+    let r = g.reshape(qkv, &[n, t, 3, h, d])?;
+    let p = g.permute(r, &[2, 0, 3, 1, 4])?;
+    let mut parts = [0usize; 3];
+    for (i, part) in parts.iter_mut().enumerate() {
+        let one = g.select(p, 0, &[i])?;
+        *part = g.reshape(one, &[n, h, t, d])?;
+    }
+    let att = g.matmul_bt(parts[0], parts[1])?;
+    let att = g.scaled_causal_softmax(att, 1.0 / (d as f32).sqrt())?;
+    let y = g.matmul(att, parts[2])?;
+    let y = g.permute(y, &[0, 2, 1, 3])?;
+    g.reshape(y, &[n, t, c])
+}
+
+#[test]
+fn attention_in_place() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for (n, t, c, heads) in [(2, 5, 12, 3), (3, 37, 40, 2), (1, 70, 64, 4)] {
+        let ins = [rand_t(&[n, t, 3 * c], 120 + t as u64)];
+        parity_tol(&format!("attention n{n} t{t} c{c} h{heads}"), &ins, 1e-3, |g, i| match g.causal_attention(i[0], heads)? {
+            Some(y) => Ok(y),
+            None => attention_ref(g, i[0], heads),
+        });
     }
 }
 

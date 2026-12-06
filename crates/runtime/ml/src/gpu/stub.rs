@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub struct Kernel {
     pub name: &'static str,
     pub src: &'static str,
+    pub trusted: bool,
 }
 
 /// A GPU buffer; this build has none.

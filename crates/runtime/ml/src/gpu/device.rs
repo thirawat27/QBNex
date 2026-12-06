@@ -19,6 +19,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub struct Kernel {
     pub name: &'static str,
     pub src: &'static str,
+    /// Compiled without the checks wgpu adds to shaders (array bounds, loop
+    /// bounds, division by zero): for generated kernels whose every access
+    /// is guarded and whose loops are bounded by their parameters.
+    pub trusted: bool,
 }
 
 /// Bytes of parameters each dispatch gets (64 words, one uniform binding).
@@ -499,7 +503,15 @@ impl Ctx {
         }
         let source = format!("{}\n{}", super::shaders::PRELUDE, k.src);
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(k.name), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let desc = wgpu::ShaderModuleDescriptor { label: Some(k.name), source: wgpu::ShaderSource::Wgsl(source.into()) };
+        let module = if k.trusted {
+            // SAFETY: trusted kernels check every index against the sizes
+            // they are given and loop only up to those sizes (the tests run
+            // each one on odd shapes against the CPU)
+            unsafe { self.device.create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked()) }
+        } else {
+            self.device.create_shader_module(desc)
+        };
         let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(k.name),
             layout: None,

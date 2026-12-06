@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::backend::Device;
-use crate::gpu::{self, kernels as k};
+use crate::gpu::{self, gemm, kernels as k};
 use crate::tensor::{Tensor, fmt_shape, numel, split_axis};
 use crate::{MlError, Result, bail};
 
@@ -214,7 +214,14 @@ enum Op {
     LogSoftmax(In, usize),
     Select(In, usize, Vec<usize>),
     Concat(Vec<In>, usize),
-    Conv2d { x: In, w: In, stride: usize, pad: usize, cols: Tensor },
+    /// `cols` (the patch matrix) is kept on the CPU only; the GPU reads the
+    /// patches from `x` again. `b` is a bias added on the GPU in the same kernel.
+    Conv2d { x: In, w: In, b: Option<In>, stride: usize, pad: usize, cols: Option<Tensor> },
+    /// `x op(w) + b` in one GPU kernel, `op` transposing `w` [n, k] when `wt`.
+    Linear { x: In, w: In, b: In, wt: bool },
+    /// Causal self-attention on the GPU from packed query, key and value rows
+    /// [N, T, 3C]; `probs` are the attention weights [N, H, T, T].
+    Attention { qkv: In, heads: usize, probs: Tensor },
     /// `argmax`: per output, the flat index of the input that won, as the bits of each value.
     MaxPool2d { x: In, k: usize, stride: usize, argmax: Tensor },
     AvgPool2d { x: In, k: usize, stride: usize },
@@ -241,7 +248,9 @@ impl Op {
             Op::Add(a, b) | Op::Sub(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::MatMul(a, b) | Op::MatMulBT(a, b) | Op::Mse(a, b) => {
                 vec![*a, *b]
             }
-            Op::Conv2d { x, w, .. } => vec![*x, *w],
+            Op::Conv2d { x, w, b, .. } => [*x, *w].into_iter().chain(*b).collect(),
+            Op::Linear { x, w, b, .. } => vec![*x, *w, *b],
+            Op::Attention { qkv, .. } => vec![*qkv],
             Op::Concat(v, _) => v.clone(),
             Op::Unary(a, _)
             | Op::SumAll(a)
@@ -680,9 +689,85 @@ impl Graph {
 
     /// 2D convolution: `x` [N, C, H, W], `w` [O, C, kh, kw] -> [N, O, OH, OW] (no bias).
     pub fn conv2d(&mut self, x: usize, w: usize, stride: usize, pad: usize) -> Result<usize> {
-        let (out, cols) = conv2d_forward(self.value(x)?, self.value(w)?, stride, pad)?;
-        let op = Op::Conv2d { x: self.input(x)?, w: self.input(w)?, stride, pad, cols };
-        self.record(out, &[x, w], op)
+        self.conv2d_bias(x, w, None, stride, pad)
+    }
+
+    /// [`Graph::conv2d`] plus a bias `b` [O] per output channel. On the GPU
+    /// it is one kernel with no patch matrix in memory.
+    pub fn conv2d_bias(&mut self, x: usize, w: usize, b: Option<usize>, stride: usize, pad: usize) -> Result<usize> {
+        let (xv, wv) = (self.value(x)?, self.value(w)?);
+        let bv = b.map(|b| self.value(b)).transpose()?;
+        if let Some(d) = gpu_conv_dims(xv, wv, bv, stride, pad)? {
+            let out = k::conv2d(xv.buf(), wv.buf(), bv.map(|t| &**t.buf()), &d);
+            let out = Tensor::from_buf(&[d.n, d.o, d.oh, d.ow], out);
+            let op = Op::Conv2d { x: self.input(x)?, w: self.input(w)?, b: b.map(|b| self.input(b)).transpose()?, stride, pad, cols: None };
+            let ins: Vec<usize> = [x, w].into_iter().chain(b).collect();
+            return self.record(out, &ins, op);
+        }
+        let (out, cols) = conv2d_forward(xv, wv, stride, pad)?;
+        let op = Op::Conv2d { x: self.input(x)?, w: self.input(w)?, b: None, stride, pad, cols: Some(cols) };
+        let y = self.record(out, &[x, w], op)?;
+        match b {
+            Some(b) => {
+                let o = self.value(b)?.numel() as isize;
+                let br = self.reshape(b, &[1, o, 1, 1])?;
+                self.add(y, br)
+            }
+            None => Ok(y),
+        }
+    }
+
+    /// Causal multi-head self-attention without dropout, on the GPU only:
+    /// `qkv` [N, T, 3C] holds each position's query, key and value (GPT-2's
+    /// packing), the result is [N, T, C] with the heads side by side. The
+    /// heads are read and written in place, so nothing is permuted or copied.
+    /// `None` when the tensor is not on the GPU (build it from the other
+    /// operations then).
+    pub fn causal_attention(&mut self, qkv: usize, heads: usize) -> Result<Option<usize>> {
+        let v = self.value(qkv)?;
+        let &[n, t, c3] = v.shape() else { return Ok(None) };
+        if !Tensor::gpu_ok(&[v]) || heads == 0 || c3 % (3 * heads) != 0 || !fits_gpu(n * heads * t * t) || t.div_ceil(32) > 65535 || n * heads > 65535 {
+            return Ok(None);
+        }
+        let (c, d) = (c3 / 3, c3 / 3 / heads);
+        let scale = 1.0 / (d as f32).sqrt();
+        let (nh, tt) = (n * heads, t * t);
+        let qb = v.buf();
+        let rows = |base| gemm::Layout { base, ld: c3, s1: t * c3, s2: d };
+        let scores = gpu::alloc_buf(nh * tt);
+        let packed = gemm::Layout { base: 0, ld: t, s1: heads * tt, s2: tt };
+        gemm::matmul_into((qb, rows(0)), (qb, rows(c)), (&scores, packed), nh, heads, t, d, t, false, true);
+        let probs = k::softmax_scaled(&scores, nh * t, t, 2, t, t, scale);
+        let y = gpu::alloc_buf(n * t * c);
+        let out = gemm::Layout { base: 0, ld: c, s1: t * c, s2: d };
+        gemm::matmul_into((&probs, packed), (qb, rows(2 * c)), (&y, out), nh, heads, t, t, d, false, false);
+        let op = Op::Attention { qkv: self.input(qkv)?, heads, probs: Tensor::from_buf(&[n, heads, t, t], probs) };
+        Ok(Some(self.record(Tensor::from_buf(&[n, t, c], y), &[qkv], op)?))
+    }
+
+    /// A linear layer: `x op(w) + b`, where `op(w)` is `w` [k, n], or its
+    /// transpose when `wt` (`w` [n, k], PyTorch's layout). With a bias on the
+    /// GPU the product and the bias are one kernel.
+    pub fn linear(&mut self, x: usize, w: usize, b: Option<usize>, wt: bool) -> Result<usize> {
+        if let Some(bi) = b {
+            let (xv, wv, bv) = (self.value(x)?, self.value(w)?, self.value(bi)?);
+            if Tensor::gpu_ok(&[xv, wv, bv]) && wv.ndim() == 2 && xv.ndim() >= 2 {
+                let (n, kk) = if wt { (wv.shape()[0], wv.shape()[1]) } else { (wv.shape()[1], wv.shape()[0]) };
+                let rows = xv.numel() / kk.max(1);
+                if xv.shape()[xv.ndim() - 1] == kk && bv.shape() == [n] && fits_gpu(rows * n) && rows.div_ceil(32) <= 65535 && n.div_ceil(32) <= 65535 {
+                    let mut shape = xv.shape().to_vec();
+                    *shape.last_mut().expect("two axes") = n;
+                    let y = Tensor::from_buf(&shape, k::matmul_bias(xv.buf(), wv.buf(), bv.buf(), rows, kk, n, wt));
+                    let op = Op::Linear { x: self.input(x)?, w: self.input(w)?, b: self.input(bi)?, wt };
+                    return self.record(y, &[x, w, bi], op);
+                }
+            }
+        }
+        let y = if wt { self.matmul_bt(x, w)? } else { self.matmul(x, w)? };
+        match b {
+            Some(b) => self.add(y, b),
+            None => Ok(y),
+        }
     }
 
     pub fn max_pool2d(&mut self, x: usize, k: usize, stride: usize) -> Result<usize> {
@@ -997,10 +1082,70 @@ impl Graph {
                 }
                 out
             }
-            Op::Conv2d { x, w, stride, pad, cols } => {
+            Op::Conv2d { x, w, b, stride, pad, cols } => {
                 let (vx, vw) = (self.val(*x)?, self.val(*w)?);
-                let (gx, gw) = conv2d_backward(vx.shape(), vw, cols, g, *stride, *pad, self.wants(*x), self.wants(*w))?;
-                gx.map(|t| (*x, t)).into_iter().chain(gw.map(|t| (*w, t))).collect()
+                let gpu = match cols {
+                    Some(_) => None,
+                    None => gpu_conv_dims(vx, vw, None, *stride, *pad)?,
+                };
+                let Some(d) = gpu else {
+                    let (gx, gw) = conv2d_backward(vx.shape(), vw, cols.as_ref(), g, *stride, *pad, self.wants(*x), self.wants(*w))?;
+                    return Ok(gx.map(|t| (*x, t)).into_iter().chain(gw.map(|t| (*w, t))).collect());
+                };
+                let mut out = Vec::with_capacity(3);
+                if self.wants(*w) {
+                    out.push((*w, Tensor::from_buf(vw.shape(), k::conv2d_wgrad(g.buf(), vx.buf(), &d))));
+                }
+                if self.wants(*x) {
+                    let gx = match k::conv2d_dgrad(g.buf(), vw.buf(), &d) {
+                        Some(gx) => Tensor::from_buf(vx.shape(), gx),
+                        None => conv2d_backward(vx.shape(), vw, None, g, *stride, *pad, true, false)?.0.expect("the input gradient"),
+                    };
+                    out.push((*x, gx));
+                }
+                if let Some(b) = b {
+                    let per = g.reshape(&[d.n as isize, d.o as isize, -1])?.sum_axis(2, false)?;
+                    out.push((*b, per.sum_axis(0, false)?));
+                }
+                out
+            }
+            Op::Attention { qkv, heads, probs } => {
+                let v = self.val(*qkv)?;
+                let &[n, t, c3] = v.shape() else { bail!("attention input changed shape") };
+                let (heads, c) = (*heads, c3 / 3);
+                let d = c / heads;
+                let scale = 1.0 / (d as f32).sqrt();
+                let (nh, tt) = (n * heads, t * t);
+                let (qb, gb) = (v.buf(), g.buf());
+                let rows = |base| gemm::Layout { base, ld: c3, s1: t * c3, s2: d };
+                let packed = gemm::Layout { base: 0, ld: t, s1: heads * tt, s2: tt };
+                let heads_of_y = gemm::Layout { base: 0, ld: c, s1: t * c, s2: d };
+                // dP = dY V^T, then the softmax's gradient (with the scale)
+                let dp = gpu::alloc_buf(nh * tt);
+                gemm::matmul_into((gb, heads_of_y), (qb, rows(2 * c)), (&dp, packed), nh, heads, t, d, t, false, true);
+                let ds = k::softmax_scaled_bwd(&dp, probs.buf(), nh * t, t, 0, scale);
+                // dQ = dS K, dK = dS^T Q, dV = P^T dY, each into its third of the packed rows
+                let dqkv = gpu::alloc_buf(n * t * c3);
+                gemm::matmul_into((&ds, packed), (qb, rows(c)), (&dqkv, rows(0)), nh, heads, t, t, d, false, false);
+                gemm::matmul_into((&ds, packed), (qb, rows(0)), (&dqkv, rows(c)), nh, heads, t, t, d, true, false);
+                gemm::matmul_into((probs.buf(), packed), (gb, heads_of_y), (&dqkv, rows(2 * c)), nh, heads, t, t, d, true, false);
+                vec![(*qkv, Tensor::from_buf(v.shape(), dqkv))]
+            }
+            Op::Linear { x, w, b, wt } => {
+                let (vx, vw) = (self.val(*x)?, self.val(*w)?);
+                let n = g.shape()[g.ndim() - 1] as isize;
+                let kk = vx.shape()[vx.ndim() - 1] as isize;
+                let g2 = g.reshape(&[-1, n])?;
+                let mut out = Vec::with_capacity(3);
+                if self.wants(*x) {
+                    out.push((*x, g.matmul_t(vw, false, !*wt)?));
+                }
+                if self.wants(*w) {
+                    let x2 = vx.reshape(&[-1, kk])?;
+                    out.push((*w, if *wt { g2.matmul_t(&x2, true, false)? } else { x2.matmul_t(&g2, true, false)? }));
+                }
+                out.push((*b, g2.sum_axis(0, false)?));
+                out
             }
             Op::MaxPool2d { x, k: kk, stride, argmax } => {
                 let vx = self.val(*x)?;
@@ -1225,11 +1370,36 @@ pub fn conv2d_forward(x: &Tensor, w: &Tensor, stride: usize, pad: usize) -> Resu
 
 /// The gradients of the input and of the weight, each only when asked for (the
 /// first layer's input, the data, needs none).
+/// Whether a GPU result of `n` values fits in one buffer.
+fn fits_gpu(n: usize) -> bool {
+    n > 0 && n <= gpu::max_elems()
+}
+
+/// The sizes of a convolution that runs on the GPU without a patch matrix;
+/// `None` when it runs elsewhere (an error when the shapes do not fit).
+fn gpu_conv_dims(x: &Tensor, w: &Tensor, b: Option<&Tensor>, stride: usize, pad: usize) -> Result<Option<k::Conv>> {
+    let on: Vec<&Tensor> = [x, w].into_iter().chain(b).collect();
+    if !Tensor::gpu_ok(&on) {
+        return Ok(None);
+    }
+    let [n, c, h, wd] = dims4(x.shape(), "conv2d input")?;
+    let [o, wc, kh, kw] = dims4(w.shape(), "conv2d weight")?;
+    if c != wc {
+        bail!("conv2d: input has {c} channels, the weight expects {wc}");
+    }
+    if b.is_some_and(|b| b.numel() != o) {
+        bail!("conv2d: a bias of {} values for {o} output channels", b.map_or(0, Tensor::numel));
+    }
+    let (oh, ow) = (out_size(h, kh, stride, pad)?, out_size(wd, kw, stride, pad)?);
+    let fits = fits_gpu(n * o * oh * ow) && kh < 65536 && kw < 65536 && (oh * ow).div_ceil(32) <= 65535 && o.div_ceil(32) <= 65535;
+    Ok(fits.then_some(k::Conv { n, c, h, w: wd, o, kh, kw, stride, pad_h: pad, pad_w: pad, oh, ow }))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn conv2d_backward(
     xs: &[usize],
     w: &Tensor,
-    cols: &Tensor,
+    cols: Option<&Tensor>,
     g: &Tensor,
     stride: usize,
     pad: usize,
@@ -1238,7 +1408,10 @@ fn conv2d_backward(
 ) -> Result<(Option<Tensor>, Option<Tensor>)> {
     let [o, c, kh, kw] = dims4(w.shape(), "conv2d weight")?;
     let g2 = g.permute(&[1, 0, 2, 3])?.reshape(&[o as isize, -1])?; // [O, N*OH*OW]
-    let gw = if want_w { Some(g2.matmul_t(cols, false, true)?.reshape_dims(w.shape())?) } else { None };
+    let gw = match cols {
+        Some(cols) if want_w => Some(g2.matmul_t(cols, false, true)?.reshape_dims(w.shape())?),
+        _ => None,
+    };
     let gx = if want_x {
         let wf = w.reshape(&[o as isize, (c * kh * kw) as isize])?;
         let gcols = wf.matmul_t(&g2, true, false)?;
