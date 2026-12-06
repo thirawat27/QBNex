@@ -75,10 +75,10 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 | [`http`](#http) | HTTP/HTTPS client (native) |
 | [`utf8`](#utf8) | ข้อความ UTF-8 แบบนับเป็นตัวอักษร, ตัวพิมพ์ใหญ่เล็ก, normalization, CP437 (native) |
 | [`datetime`](#datetime) | วันเวลาในรูปมิลลิวินาทีนับจากปี 1970: ISO 8601, จัดรูปแบบ, parse, แยกส่วน (native) |
-| [`tensor`](#tensor) | array หลายมิติแบบ NumPy พร้อม autograd แบบ PyTorch คูณเมทริกซ์บน GPU (native) |
-| [`nn`](#nn) | neural network: layer, loss, optimizer, การเทรน, น้ำหนักแบบ safetensors (native) |
+| [`tensor`](#tensor) | array หลายมิติแบบ NumPy พร้อม autograd แบบ PyTorch เทรนบน GPU ได้ (native) |
+| [`nn`](#nn) | neural network: layer (รวม RNN, LSTM, GRU), loss, optimizer, การเทรน, น้ำหนักแบบ safetensors (native) |
 | [`ml`](#ml) | machine learning แบบดั้งเดิมสไตล์ scikit-learn: โมเดล, แบ่งข้อมูล, ตัววัดผล (native) |
-| [`vision`](#vision) | ภาพและ computer vision แบบ OpenCV และ torchvision (native) |
+| [`vision`](#vision) | ภาพและ computer vision แบบ OpenCV และ torchvision ตรวจจับวัตถุด้วย YOLO (native) |
 | [`dataframe`](#dataframe) | ตารางที่มีชื่อคอลัมน์แบบ pandas: CSV, กรอง, group by, merge, แปลงเป็น tensor (native) |
 | [`onnx`](#onnx) | รันโมเดลที่ export เป็น ONNX จาก PyTorch, TensorFlow หรือ scikit-learn (native) |
 | [`llm`](#llm) | โมเดลภาษา: tokenizer, เทรน GPT, น้ำหนัก GPT-2, สร้างข้อความ (native) |
@@ -705,12 +705,56 @@ tensor อยู่จนกว่าจะสั่ง `Tensor_Free t` หร�
 ถ้าการเรียกล้มเหลว (เช่น shape ไม่ตรงกัน) โปรแกรมจะหยุดพร้อมข้อความ "Tensor error: ..."
 หลังสั่ง `Tensor_Strict 0` จะคืน 0 แทนและตั้ง `LastError`
 
-**GPU** `Tensor_Device "auto"` (ค่าเริ่มต้น) ส่งการคูณเมทริกซ์ขนาดใหญ่ไปที่การ์ดจอผ่าน wgpu
-(Vulkan, Metal หรือ DirectX 12 ไม่ต้องติดตั้ง CUDA) รวมถึงการคูณภายใน layer `Linear`
-และ `Conv2d` การคูณขนาดเล็ก งานทีละสมาชิก และการลดรูปทำบน CPU ทุกคอร์
-`Tensor_Device "gpu"` และ `"cpu"` ใช้เลือกเอง `Tensor_HasGPU` และ `Tensor_DeviceName$`
-บอกว่าเจออะไร ถ้าไม่มี GPU ที่ใช้ได้ ทุกอย่างจะทำบน CPU และได้ผลเหมือนกัน
-ตั้ง environment variable `QBNEX_ML_GPU=0` เพื่อปิด GPU
+**GPU** เทรนบนการ์ดจอได้แบบเดียวกับที่ PyTorch ใช้ CUDA ใช้ได้ทั้งการ์ด NVIDIA, AMD และ Intel
+โดยทำงานผ่าน wgpu (ลอง Vulkan ก่อน แล้วจึงเป็น DirectX 12 หรือ Metal) จึงไม่ต้องติดตั้ง CUDA
+หรือชุดเครื่องมืออื่น ถ้าไม่มี GPU ที่ใช้ได้ ทุกอย่างจะทำบน CPU และได้ผลเหมือนกัน
+
+<!-- docs-test: skip the output depends on the GPU -->
+```basic
+'$IMPORT:'nn'
+DEFLNG A-Z
+Tensor_Device "gpu"              ' new tensors and models are made on the GPU
+PRINT Tensor_DeviceName$
+model = NN_Model
+NN_Linear model, 784, 128: NN_ReLU model: NN_Linear model, 128, 10
+PRINT NN_DeviceOf$(model)        ' "gpu", or "cpu" when there is no GPU
+x = Tensor_To(Tensor_Load("batch.npy"), "gpu")
+PRINT Tensor_DeviceOf$(x); Tensor_GPUMemory&&
+NN_To model, "cpu"               ' the weights and the optimizer state move
+Tensor_GPUEmptyCache
+```
+
+- `Tensor_Device "auto"` (ค่าเริ่มต้น) เก็บ tensor ไว้บน CPU และส่งเฉพาะการคูณเมทริกซ์ขนาดใหญ่
+  ไปที่ GPU รวมถึงการคูณภายใน layer `Linear` และ `Conv2d` ส่วน `Tensor_Device "gpu"`
+  สร้าง tensor และโมเดลใหม่บน GPU ทำให้การเทรนทั้งขั้นทำบน GPU ทั้งหมด ได้แก่ งานทีละสมาชิก
+  การคูณเมทริกซ์ convolution, pooling, softmax, loss, embedding, dropout, layer norm
+  และ batch norm รวมถึง optimizer ทุกตัว `"cpu"` ใช้แต่ CPU (ทุกคอร์) ถ้าไม่มี GPU
+  `"gpu"` จะทำงานเหมือน `"auto"`
+- `Tensor_To(t, device$)` ให้สำเนาของ tensor บน `"gpu"` หรือ `"cpu"` และ
+  `Tensor_DeviceOf$(t)` บอกว่า tensor อยู่ที่ไหน เหมือน `t.to(device)` และ `t.device` ของ
+  PyTorch ส่วน `NN_To model, device$` ย้ายน้ำหนักของโมเดลพร้อมสถานะของ optimizer
+  (`model.to(device)`) และ `NN_DeviceOf$(model)` บอกว่าน้ำหนักอยู่ที่ไหน `NN_Fit#`,
+  `NN_Predict` และคำสั่งเทรนของ `llm` ย้ายแต่ละ batch ไปยังอุปกรณ์ที่โมเดลอยู่ให้เอง
+- `Tensor_HasGPU` (-1 เมื่อมี GPU ที่ทำงานกับ tensor ได้) และ `Tensor_DeviceName$`
+  บอกว่าเจออะไร `Tensor_GPUMemory&&` คือจำนวนไบต์ที่ tensor ใช้บน GPU อยู่ตอนนี้
+  tensor ที่คืนแล้ว (`Tensor_Free`, `Tensor_Release`) เก็บหน่วยความจำ GPU ไว้ใช้ซ้ำ
+  และ `Tensor_GPUEmptyCache` คืนหน่วยความจำส่วนนั้นให้ไดรเวอร์
+- งานบน GPU ทำอยู่เบื้องหลัง: คำสั่งจะกลับมาก่อนที่การ์ดทำเสร็จ และการอ่านค่า (`Tensor_Item#`,
+  `Tensor_Get#`, `Tensor_Print`, ค่า loss, การบันทึกไฟล์) จะรอจนเสร็จ ถ้าจะจับเวลางานบน GPU
+  ด้วย `TIMER` ให้อ่านค่าสักตัวก่อนจดเวลาสิ้นสุด
+- environment variable: `QBNEX_ML_GPU=0` ปิด GPU `QBNEX_ML_GPU_CACHE` คือโฟลเดอร์ที่เก็บ
+  โปรแกรม GPU ที่คอมไพล์แล้วไว้ข้ามการรัน ทำให้รันครั้งต่อไปเริ่มเร็วขึ้น (เฉพาะ Vulkan; `0` ปิด)
+  ค่าเริ่มต้นคือ `%LOCALAPPDATA%\QBNex\gpu-cache` บน Windows,
+  `~/Library/Caches/QBNex/gpu-cache` บน macOS และ `~/.cache/qbnex/gpu-cache`
+  (หรือใต้ `$XDG_CACHE_HOME`) บน Linux `QBNEX_ML_GPU_PROFILE=1` จับเวลาการสั่งงาน GPU
+  ทีละครั้งให้โปรแกรม benchmark ใน `crates/runtime/ml/examples` ซึ่งทำให้ทุกการรันช้าลง
+  จึงไม่ควรตั้งไว้ในเวลาปกติ `QBNEX_ML_GEMM=bm,bn,bk,tm,tn,splits` กำหนดขนาด tile
+  ของการคูณเมทริกซ์บน GPU ทุกครั้ง ใช้สำหรับปรับจูนเท่านั้น
+
+**ความเร็ว** การเทรนบน CPU ใช้ทุกคอร์และเร็วพอ ๆ กับ PyTorch บน CPU หรือเร็วกว่า
+บนแล็ปท็อปทดสอบเครื่องหนึ่ง (RTX 4050 Laptop GPU) GPT-2 small สร้างได้ 66 token ต่อวินาทีบน CPU
+และ 183 บน GPU (แบบ greedy) ส่วน YOLOv8n ใช้ 38.5 ms ต่อภาพขนาด 640x640 บน CPU และ 10.9 ms
+บน GPU เครื่องอื่นจะได้ตัวเลขต่างออกไป
 
 ## nn
 
@@ -755,6 +799,21 @@ KILL "xor.safetensors"
   `NN_LayerNorm`, `NN_Embedding model, count, dims` และ activation `NN_ReLU`,
   `NN_LeakyReLU`, `NN_ELU`, `NN_GELU`, `NN_SiLU`, `NN_Sigmoid`, `NN_Tanh`, `NN_Softmax`
   `NN_Layer model, spec$` เพิ่ม layer จากข้อความ (`"linear 2 16"`, `"conv2d 1 8 3 1 1"`, `"relu"`)
+- Recurrent layer แบบ `nn.RNN`, `nn.LSTM` และ `nn.GRU` ของ PyTorch ที่ตั้ง `batch_first=True`:
+  `NN_RNN model, inputSize, hiddenSize[, layers[, nonlinearity$[, bidirectional[, dropRate[, lastOnly]]]]]`,
+  `NN_LSTM model, inputSize, hiddenSize[, layers[, bidirectional[, dropRate[, lastOnly]]]]`
+  และ `NN_GRU` (argument เหมือน `NN_LSTM`) input คือ (ตัวอย่าง, ลำดับขั้น, inputSize)
+  และ output คือลำดับทั้งหมด (ตัวอย่าง, ลำดับขั้น, hiddenSize) ซึ่งกว้างเป็นสองเท่าเมื่อ
+  `bidirectional` ไม่ใช่ 0 (ทิศไปข้างหน้ามาก่อน) `layers` ซ้อน layer ได้ 1 ถึง 16 ชั้น
+  `dropRate` ทิ้งค่าบางส่วนระหว่างชั้นที่ซ้อนกันตอนเทรน และ `nonlinearity$` เป็น `"tanh"`
+  (ค่าเริ่มต้น) หรือ `"relu"` ถ้า `lastOnly` ไม่ใช่ 0 layer จะให้เฉพาะ hidden state สุดท้าย
+  (ตัวอย่าง, hiddenSize x จำนวนทิศ) เหมือน `h_n` ของ PyTorch จึงต่อ `NN_Embedding`,
+  `NN_LSTM` และ `NN_Linear` เป็นตัวจำแนกข้อความได้ `NN_LastStep model` เก็บเฉพาะขั้นสุดท้าย
+  ของลำดับ (`x[:, -1]`) gate และชื่อน้ำหนักเป็นแบบ PyTorch (`0.weight_ih_l0`,
+  `0.weight_hh_l0`, `0.bias_ih_l0`, `0.bias_hh_l0` ตามด้วย `_reverse`, `_l1`, ...)
+  จึงย้ายน้ำหนักไปมาระหว่างสองฝั่งผ่าน safetensors ได้ เขียนเป็นข้อความได้ว่า
+  `"lstm 64 128 layers=2 bidirectional=1 dropout=0.1 last=1"`,
+  `"rnn 8 16 relu=1"`, `"gru 8 16 bias=0"`, `"laststep"`
 - การเทรน: `opt = NN_Optimizer(model, kind$[, lr[, weightDecay]])` โดย kind เป็น
   `"sgd"`, `"momentum"`, `"nesterov"`, `"adam"`, `"adamw"` หรือ `"rmsprop"`
   จากนั้นใช้ `NN_Fit#(model, opt, x, y, loss$, epochs[, batch[, verbose]])` (สลับลำดับ
@@ -765,7 +824,7 @@ KILL "xor.safetensors"
   `NN_Classify` (หมายเลขคลาส), `NN_Evaluate#(model, x, y)` (ความแม่นยำ),
   `NN_Accuracy#(pred, y)`, `NN_Train model, 0` (โหมดประเมินผล: ไม่มี dropout
   และ BatchNorm ใช้ค่าสถิติที่สะสมไว้), `NN_Summary$`, `NN_ParamCount`,
-  `NN_Weight(model, "0.weight")`
+  `NN_Weight(model, "0.weight")`, `NN_To` และ `NN_DeviceOf$` (ดูหัวข้อ GPU ใน [tensor](#tensor))
 - เขียนลูปเอง: `NN_OptimizerFor(Tensor_List$(w, b), kind$, lr)` เทรน tensor อะไรก็ได้
   แต่ละรอบคือ `NN_ZeroGrad opt` คำนวณ loss สั่ง `Tensor_Backward loss` แล้ว `NN_Step opt`
 - น้ำหนัก: `NN_Save model, "m.safetensors"` และ `NN_Load` ใช้ชื่อและการจัดเรียงแบบ
@@ -884,6 +943,51 @@ shot = Vision_FromImage(_DEST)        ' the screen back as a tensor
   (`Vision_ClassName$(i)` บอกชื่อคลาส) `Vision_LoadMNIST(imagesFile$, labelsFile$, labels)`
   ให้ (N, 1, 28, 28) และ `Vision_LoadCIFAR10(file$, labels)` ให้ (N, 32, 32, 3)
 
+**การตรวจจับวัตถุ** โมเดล YOLO (YOLOv5, v8 หรือ v11) ที่ export เป็น ONNX รันได้ด้วย
+[onnx](#onnx) และ `vision` ทำขั้นตอนก่อนและหลังให้ ได้ผลเหมือน ultralytics และ torchvision
+export โมเดลด้วย ultralytics: `yolo export model=yolov8n.pt format=onnx`
+
+<!-- docs-test: skip needs a model file -->
+```basic
+'$IMPORT:'vision'
+'$IMPORT:'onnx'
+net = Onnx_Load("yolov8n.onnx")
+img = Vision_Load("bus.jpg")
+lb = Vision_Letterbox(img, 640)               ' 640x640, aspect ratio kept
+info$ = Vision_LetterboxInfo$                 ' its scale and padding
+x = Tensor_Unsqueeze(Vision_CHW(lb), 0)       ' (1, 3, 640, 640)
+det = Vision_ScaleBoxes(Vision_DecodeYOLO(Onnx_Run(net, x), 0.25, 0.45), info$)
+Vision_Save Vision_DrawBoxes(img, det, Vision_CocoNames$), "out.png"
+```
+
+กล่องคือแถว x1, y1, x2, y2 หน่วยเป็นพิกเซล และแถวของผลตรวจจับคือ x1, y1, x2, y2,
+คะแนน, คลาส ตำแหน่งและหมายเลขคลาสนับจาก 0
+
+- `Vision_Letterbox(img, size[, rgb$[, frameWidth]])` ย่อขยายภาพเป็น `size` x `size`
+  (หรือสูง `size` กว้าง `frameWidth`) โดยคงสัดส่วนภาพ แล้วเติมส่วนที่เหลือ (`""` คือสีเทา
+  114/255 แบบ ultralytics) `Vision_LetterboxInfo$` ให้ `"scale,left,top,srcH,srcW,dstH,dstW"`
+  ของ letterbox ครั้งล่าสุด
+- `Vision_DecodeYOLO(raw, conf, iou[, maxDet[, layout$]])` แปลง output ของโมเดลเป็นผลตรวจจับ
+  (M, 6) เรียงจากดีที่สุด: เลือกที่คะแนนเกิน `conf` แล้วทำ non-maximum suppression แยกตามคลาส
+  ที่ `iou` ถ้า `maxDet` เป็น 0 จะได้ไม่เกิน 300 `layout$` เป็น `"auto"` (ค่าเริ่มต้น:
+  (1, 4 + คลาส, N) คือ v8 หรือ v11 และ (1, N, 5 + คลาส) คือ v5 ที่มีคะแนน objectness),
+  `"v8"`, `"v8rows"` สำหรับ (1, N, 4 + คลาส) หรือ `"v5"` กล่องที่ได้อยู่ในพิกเซลของภาพที่ผ่าน
+  letterbox แล้ว `Vision_ScaleBoxes(boxes[, info$])` แปลงกลับเป็นพิกเซลของภาพต้นฉบับ
+  และตัดให้อยู่ในภาพ (`""` ใช้ letterbox ครั้งล่าสุด)
+- `Vision_BoxConvert(boxes, from$, to$)` แปลงระหว่าง `"xyxy"` (มุมสองมุม), `"xywh"`
+  (มุมซ้ายบนและขนาด) และ `"cxcywh"` (จุดกลางและขนาด) เหมือน `torchvision.ops.box_convert`
+  คอลัมน์ที่เกินมาคงไว้ตามเดิม ทางลัด: `Vision_XYWHToXYXY`, `Vision_XYXYToXYWH`,
+  `Vision_CenterToCorners`, `Vision_CornersToCenter`
+- `Vision_IoU(a, b)` คือเมทริกซ์ (N, M) ของ intersection over union
+  `Vision_NMS(boxes, scores, iou[, scoreThreshold[, maxDetections]])` ให้ตำแหน่งของกล่อง
+  ที่เก็บไว้ เรียงจากคะแนนสูงสุด เหมือน `torchvision.ops.nms` ส่วน
+  `Vision_BatchedNMS(boxes, scores, classes, iou[, ...])` ทำแบบเดียวกันแยกตามคลาส
+- การวาด: `Vision_DrawBoxes(img, det[, labels$[, thickness]])` วาดกล่องสีตามคลาสพร้อมแถบ
+  ชื่อคลาสและคะแนน (`labels$` มีชื่อบรรทัดละหนึ่งชื่อ ถ้าว่างจะแสดงหมายเลขคลาส)
+  `Vision_DrawText(img, x, y, message$[, rgb$[, scale]])` เขียนข้อความด้วยฟอนต์ 5x7
+  ในตัว `Vision_CocoNames$` ให้ชื่อคลาส COCO ทั้ง 80 คลาสตามลำดับของ YOLO และ
+  `Vision_CocoName$(i)` ให้ชื่อทีละคลาส (0 คือ `"person"`)
+
 ## dataframe
 
 <!-- docs-test: output -->
@@ -990,7 +1094,9 @@ Onnx_Free model
 ONNX คือรูปแบบไฟล์ที่ PyTorch (`torch.onnx.export`), TensorFlow (`tf2onnx`),
 scikit-learn (`skl2onnx`) และ framework ส่วนใหญ่ใช้ export โมเดลที่เทรนแล้ว
 `'$IMPORT:'onnx'` รันไฟล์เหล่านี้ได้ (ใช้งานอย่างเดียว ไม่เทรน) input และ output เป็น tensor
-การคูณเมทริกซ์และ convolution ขนาดใหญ่ทำบน GPU เมื่อมีการ์ดจอให้ใช้
+การคูณเมทริกซ์และ convolution ขนาดใหญ่ทำบน GPU เมื่อมีการ์ดจอให้ใช้ หลังสั่ง
+`Tensor_Device "gpu"` input จะถูกส่งไปที่ GPU และ operator ที่มี kernel บน GPU จะเก็บผลไว้บน GPU
+จนกว่าจะอ่าน output
 
 - `model = Onnx_Load(fileName$)` (น้ำหนักที่เก็บแยกไฟล์จะอ่านจากโฟลเดอร์เดียวกัน; โมเดลที่ใช้
   operator ที่ไลบรารียังไม่รองรับจะหยุดตรงนี้และบอกชื่อ operator), `Onnx_Free model`
@@ -1001,12 +1107,25 @@ scikit-learn (`skl2onnx`) และ framework ส่วนใหญ่ใช้ 
 - ดูข้างใน: `Onnx_Info$(model)` (input, output, opset, โปรแกรมที่สร้าง, operator),
   `Onnx_InputCount` / `Onnx_OutputCount`, `Onnx_InputName$` / `Onnx_OutputName$(model, index)`,
   `Onnx_InputShape$` / `Onnx_OutputShape$` (ขนาดที่เป็นชื่อ เช่น `batch` กำหนดตอนรัน)
-- ค่าเป็น `SINGLE` input และ output ที่เป็นจำนวนเต็ม (เลข token, เลขคลาส) เป็นจำนวนเต็มที่แม่นยำ
-  ถึง 16,777,216
-- operator: 112 ตัวของ opset 7 ถึง 21 พอสำหรับ MLP, CNN (แบบ ResNet และ MobileNet รวม
-  depthwise และ grouped convolution) และ Transformer encoder ที่ export มา ยังไม่รองรับ
-  convolution 3 มิติ, control flow (`If`, `Loop`, `Scan`), operator แบบ quantized,
-  tensor ข้อความ และ domain อื่นเช่น `com.microsoft`
+- ค่าเป็น `SINGLE` input และ output ที่เป็นจำนวนเต็ม (เลข token, เลขคลาส, ข้อมูล quantized
+  8 บิต) เป็นจำนวนเต็มที่แม่นยำถึง 16,777,216 น้ำหนักแบบ float16, bfloat16 และ double
+  อ่านเป็น `SINGLE`
+- operator: 156 ตัวของ opset 7 ถึง 21 และอีก 8 ตัวจาก domain `com.microsoft` ของ onnxruntime
+  (`Attention`, `BiasGelu`, `FastGelu`, `FusedMatMul`, `Gelu`, `QuickGelu`,
+  `SkipLayerNormalization`, `SkipSimplifiedLayerNormalization`) ครอบคลุม MLP, CNN
+  (แบบ ResNet และ MobileNet รวม depthwise และ grouped convolution, convolution และ pooling
+  แบบ 1 มิติและ 3 มิติ), ตัวตรวจจับวัตถุ YOLO, Transformer encoder (รวมถึงที่ผ่านการรวม
+  operator ด้วย optimizer ของ onnxruntime), โมเดลที่มีลูปและเงื่อนไขจาก `torch.jit.script`
+  (`If`, `Loop`, `Scan`) และโมเดล quantized (แบบ QDQ และ QOperator, int8 และ uint8,
+  scale ต่อ tensor, ต่อ channel และแบบ block) ถ้าโมเดลใช้ operator ที่ไม่อยู่ในนี้
+  `Onnx_Load` จะบอกชื่อ
+- operator แบบสุ่มใช้ตัวสุ่มของไลบรารี (`Tensor_Seed` ทำให้ได้ผลเดิม) เว้นแต่ node นั้นมี
+  `seed` ของตัวเอง
+- ยังไม่รองรับ: tensor แบบ int4, float8 และข้อความ, `Scan` ของ opset 8, `Attention` ที่มี
+  cache ของ key/value ก่อนหน้า, ชนิด sequence และ optional (`SequenceConstruct`,
+  `Optional`, ...) และ operator อื่นของ `com.microsoft` ส่วน `GridSample` และ `RoiAlign`
+  รับภาพ 2 มิติเท่านั้น และผลรวมจำนวนเต็มของ operator แบบ quantized แม่นยำตราบที่ไม่เกิน
+  16,777,216
 
 ## llm
 
@@ -1062,7 +1181,9 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 - GPT-2: `LLM_LoadGPT2(folder$)` อ่านโฟลเดอร์ GPT-2 ของ Hugging Face (`config.json` +
   `model.safetensors` เช่น gpt2, distilgpt2, gpt2-medium) แล้วโหลด tokenizer จากโฟลเดอร์
   เดียวกัน `LLM_SaveGPT2 model, folder$` เขียนโฟลเดอร์ที่ `GPT2LMHeadModel.from_pretrained`
-  อ่านได้
+  อ่านได้ ผลที่ได้ตรงกับ `transformers` ของ PyTorch ถ้าสั่ง `Tensor_Device "gpu"` ก่อนโหลด
+  (หรือสั่ง `NN_To gpt2, "gpu"` ภายหลัง) การสร้างข้อความจะทำบน GPU โดยเก็บน้ำหนักและ cache
+  ของ key/value ไว้บน GPU
 
 <!-- docs-test: skip needs the GPT-2 files -->
 ```basic
