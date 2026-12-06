@@ -26,6 +26,8 @@ use crate::nn::{self, Block, Layer, Loss, Model, Optimizer};
 use crate::tensor::{Tensor, fmt_shape};
 use crate::{MlError, Result, bail, rng};
 
+mod gpu;
+
 // ---------------------------------------------------------------- text classes
 
 // Unicode letters (general category L) above ASCII, from Unicode 15.0 as
@@ -989,16 +991,26 @@ pub fn save_gpt2(g: &Graph, model: &Model, dir: &Path) -> Result<()> {
 // ---------------------------------------------------------------- inference
 
 /// Keys and values of the positions seen so far, per block: [heads][capacity][head size].
+/// They live on the GPU (`gk`, `gv`) when the model's weights do, else on the CPU.
 struct Cache {
     k: Vec<Vec<f32>>,
     v: Vec<Vec<f32>>,
+    gk: Vec<std::sync::Arc<crate::gpu::Buf>>,
+    gv: Vec<std::sync::Arc<crate::gpu::Buf>>,
+    gpu: bool,
     len: usize,
     cap: usize,
 }
 
 impl Cache {
-    fn new(blocks: usize, c: usize, cap: usize) -> Cache {
-        Cache { k: vec![vec![0.0; cap * c]; blocks], v: vec![vec![0.0; cap * c]; blocks], len: 0, cap }
+    /// A cache of `cap` positions for `v` (width `c`), on the GPU when [`gpu::ready`] says so.
+    fn new(g: &Graph, v: &GptView, c: usize, cap: usize) -> Cache {
+        let blocks = v.blocks.len();
+        if gpu::ready(g, v, c) {
+            let (gk, gv) = gpu::cache(blocks, c, cap);
+            return Cache { k: Vec::new(), v: Vec::new(), gk, gv, gpu: true, len: 0, cap };
+        }
+        Cache { k: vec![vec![0.0; cap * c]; blocks], v: vec![vec![0.0; cap * c]; blocks], gk: Vec::new(), gv: Vec::new(), gpu: false, len: 0, cap }
     }
 }
 
@@ -1118,20 +1130,25 @@ fn infer(g: &Graph, v: &GptView, dims: (usize, usize), ids: &[u32], cache: &mut 
     if t == 0 || past + t > cache.cap {
         bail!("inference of {t} tokens after {past} with room for {}", cache.cap);
     }
-    let mut h = vec![0.0f32; t * c];
     let wpe = v.wpe.map(|p| g.value(p)).transpose()?;
+    if let Some(&id) = ids.iter().find(|&&id| id as usize >= vocab) {
+        bail!("token {id} is out of range for a vocabulary of {vocab}");
+    }
+    if let Some(p) = wpe
+        && past + t > p.shape()[0]
+    {
+        bail!("position {} is past the {} the model has", p.shape()[0].max(past), p.shape()[0]);
+    }
+    if cache.gpu {
+        return gpu::infer(g, v, dims, ids, cache, all);
+    }
+    let mut h = vec![0.0f32; t * c];
     for (i, &id) in ids.iter().enumerate() {
         let id = id as usize;
-        if id >= vocab {
-            bail!("token {id} is out of range for a vocabulary of {vocab}");
-        }
         let row = &mut h[i * c..(i + 1) * c];
         row.copy_from_slice(&wte.data()[id * c..(id + 1) * c]);
         if let Some(p) = wpe {
             let pos = past + i;
-            if pos >= p.shape()[0] {
-                bail!("position {pos} is past the {} the model has", p.shape()[0]);
-            }
             for (x, &pv) in row.iter_mut().zip(&p.data()[pos * c..(pos + 1) * c]) {
                 *x += pv;
             }
@@ -1229,7 +1246,7 @@ pub fn logits(g: &mut Graph, model: &Model, ids: &Tensor) -> Result<Tensor> {
         let mut rows = Vec::with_capacity(n * t * dims.1);
         for r in 0..n {
             let seq = to_ids(&ids.data()[r * t..(r + 1) * t])?;
-            let mut cache = Cache::new(v.blocks.len(), dims.0, t.max(1));
+            let mut cache = Cache::new(g, &v, dims.0, t.max(1));
             if t > 0 {
                 rows.extend(infer(g, &v, dims, &seq, &mut cache, true)?);
             }
@@ -1356,7 +1373,7 @@ pub fn generate(g: &mut Graph, model: &Model, prompt: &[u32], max_new: usize, s:
     if let Some(v) = view(model) {
         let dims = v.check(g)?;
         let window = ctx.unwrap_or(prompt.len() + max_new).max(1);
-        let mut cache = Cache::new(v.blocks.len(), dims.0, window);
+        let mut cache = Cache::new(g, &v, dims.0, window);
         let start = seq.len().saturating_sub(window);
         let mut scores = infer(g, &v, dims, &seq[start..], &mut cache, false)?;
         loop {
@@ -1677,7 +1694,7 @@ mod tests {
         let v = view(&m).unwrap();
         let dims = v.check(&g).unwrap();
         let seq = to_ids(p["ids"].data()).unwrap();
-        let mut cache = Cache::new(v.blocks.len(), dims.0, 16);
+        let mut cache = Cache::new(&g, &v, dims.0, 16);
         let mut rows = infer(&g, &v, dims, &seq[..4], &mut cache, true).unwrap();
         for &t in &seq[4..] {
             rows.extend(infer(&g, &v, dims, &[t], &mut cache, false).unwrap());
@@ -1771,5 +1788,126 @@ mod tests {
         plain.layers.push(Layer::Act(Unary::MulS(1.0)));
         assert!(view(&plain).is_none());
         assert_eq!(generate(&mut g, &plain, &prompt, 3, greedy, None).unwrap(), out[..3]);
+    }
+
+    /// `got` within 1e-3 of the largest value of `want` (the GPU adds in another order).
+    fn close(got: &[f32], want: &[f32], what: &str) {
+        let scale = want.iter().fold(1.0f32, |s, v| s.max(v.abs()));
+        let d = max_diff(got, want);
+        assert!(d <= 1e-3 * scale, "{what}: GPU and CPU differ by {d} (largest value {scale})");
+    }
+
+    fn gpu_or_skip() -> bool {
+        let ok = crate::gpu::available();
+        if !ok {
+            eprintln!("no GPU adapter here, nothing to check");
+        }
+        ok
+    }
+
+    /// The prompt's scores (all positions), then one token at a time through the cache.
+    fn cached_rows(g: &Graph, m: &Model, seq: &[u32], prompt: usize, cap: usize) -> (Vec<f32>, bool) {
+        let v = view(m).unwrap();
+        let dims = v.check(g).unwrap();
+        let mut cache = Cache::new(g, &v, dims.0, cap);
+        let mut rows = infer(g, &v, dims, &seq[..prompt], &mut cache, true).unwrap();
+        for &t in &seq[prompt..] {
+            rows.extend(infer(g, &v, dims, &[t], &mut cache, false).unwrap());
+        }
+        (rows, cache.gpu)
+    }
+
+    #[test]
+    fn gpt2_inference_on_the_gpu_matches_transformers() {
+        if !gpu_or_skip() {
+            return;
+        }
+        let p = parity();
+        let mut g = Graph::new();
+        let m = load_gpt2(&mut g, &fixture("tiny_gpt2")).unwrap();
+        m.to(&mut g, crate::backend::Device::Gpu).unwrap();
+        let fast = logits(&mut g, &m, &p["batch"]).unwrap();
+        close(fast.data(), p["batch_logits"].data(), "batch logits");
+        let seq = to_ids(p["ids"].data()).unwrap();
+        let (rows, on_gpu) = cached_rows(&g, &m, &seq, 4, 16);
+        assert!(on_gpu, "the cache of a GPU model lives on the GPU");
+        close(&rows, p["logits"].data(), "cached logits");
+        // a prompt of several tokens gives only the last position's scores
+        let v = view(&m).unwrap();
+        let dims = v.check(&g).unwrap();
+        let mut cache = Cache::new(&g, &v, dims.0, 16);
+        let last = infer(&g, &v, dims, &seq, &mut cache, false).unwrap();
+        close(&last, &p["logits"].data()[(seq.len() - 1) * dims.1..], "last position");
+        assert!(infer(&g, &v, dims, &[1000], &mut cache, false).is_err());
+        let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
+        let want = to_ids(p["greedy"].data()).unwrap();
+        assert_eq!(generate(&mut g, &m, &seq, 5, greedy, None).unwrap(), want[seq.len()..]);
+        // past the 16 positions the window slides, as on the CPU
+        let mut gc = Graph::new();
+        let mc = load_gpt2(&mut gc, &fixture("tiny_gpt2")).unwrap();
+        assert_eq!(generate(&mut g, &m, &seq, 20, greedy, None).unwrap(), generate(&mut gc, &mc, &seq, 20, greedy, None).unwrap());
+    }
+
+    /// Wider than the fixture: products split over many workgroups, heads of
+    /// 96 values and more than 256 cached positions (two blocks of keys).
+    #[test]
+    fn gpu_inference_matches_the_cpu_on_a_wider_model() {
+        if !gpu_or_skip() {
+            return;
+        }
+        rng::seed(8);
+        let mut g = Graph::new();
+        let cfg = GptConfig { vocab: 70, context: 320, layers: 2, heads: 2, dim: 192, dropout: 0.0, eps: 1e-5 };
+        let m = gpt(&mut g, &cfg).unwrap();
+        let seq: Vec<u32> = (0..300u32).map(|i| (i * 37 + i / 7) % 70).collect();
+        let ids = Tensor::new(&[1, 300], seq.iter().map(|&i| i as f32).collect()).unwrap();
+        let (cpu_rows, on_gpu) = cached_rows(&g, &m, &seq, 270, 320);
+        assert!(!on_gpu);
+        let cpu_all = logits(&mut g, &m, &ids).unwrap();
+        m.to(&mut g, crate::backend::Device::Gpu).unwrap();
+        let (gpu_rows, on_gpu) = cached_rows(&g, &m, &seq, 270, 320);
+        assert!(on_gpu);
+        close(&gpu_rows, &cpu_rows, "cached rows");
+        close(logits(&mut g, &m, &ids).unwrap().data(), cpu_all.data(), "all positions");
+    }
+
+    /// GPT-2 small (124M) against PyTorch, and greedy speed on the CPU and the
+    /// GPU. The weights are not in the repository: set `QBNEX_GPT2_DIR` to a
+    /// folder with `config.json` and `model.safetensors`.
+    #[test]
+    #[ignore = "needs the GPT-2 small weights (QBNEX_GPT2_DIR)"]
+    fn gpt2_small_speed_on_cpu_and_gpu() {
+        let Ok(dir) = std::env::var("QBNEX_GPT2_DIR") else {
+            eprintln!("QBNEX_GPT2_DIR is not set");
+            return;
+        };
+        // "The meaning of life is"
+        let prompt = [464u32, 3616, 286, 1204, 318];
+        let torch_next = [407u32, 262, 976, 355, 262, 3616, 286, 1918, 13];
+        let torch_scores = [-103.5464f32, -102.3604, -110.1376];
+        let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
+        let mut speeds = Vec::new();
+        for dev in [crate::backend::Device::Cpu, crate::backend::Device::Gpu] {
+            let mut g = Graph::new();
+            let m = load_gpt2(&mut g, Path::new(&dir)).unwrap();
+            m.to(&mut g, dev).unwrap();
+            let ids = Tensor::new(&[1, 5], prompt.iter().map(|&i| i as f32).collect()).unwrap();
+            let all = logits(&mut g, &m, &ids).unwrap();
+            let vocab = all.shape()[2];
+            let last = &all.data()[4 * vocab..4 * vocab + 3];
+            for (a, b) in last.iter().zip(torch_scores) {
+                assert!((a - b).abs() < 2e-2, "{dev:?}: scores {last:?}, PyTorch {torch_scores:?}");
+            }
+            // the first run compiles the kernels and fills the pools
+            let warm = generate(&mut g, &m, &prompt, 40, greedy, None).unwrap();
+            assert_eq!(warm[..torch_next.len()], torch_next, "{dev:?}");
+            let t0 = std::time::Instant::now();
+            let out = generate(&mut g, &m, &prompt, 40, greedy, None).unwrap();
+            let secs = t0.elapsed().as_secs_f64();
+            assert_eq!(out, warm);
+            eprintln!("{dev:?}: 40 tokens in {secs:.3} s = {:.1} tokens/s, scores {last:?}", 40.0 / secs);
+            speeds.push((out, 40.0 / secs));
+        }
+        assert_eq!(speeds[0].0, speeds[1].0, "the CPU and the GPU continue differently");
     }
 }

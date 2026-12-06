@@ -820,3 +820,201 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
 ", ROW_SUM),
     trusted: false,
 };
+
+// ------------------------------------------------------------ text generation
+//
+// One new token through a GPT is a row times each weight matrix: the speed is
+// how fast the weights stream from memory, so these kernels spread every
+// matrix over many workgroups and keep the cache of keys and values on the GPU.
+
+/// One row `x` [K] times `w` [K, N], the inner axis split in chunks: partial
+/// sums [splits, N] for [`GEMV_SUM`]. A workgroup takes 64 columns (read as
+/// whole rows of 64 neighbours) and four lanes of the chunk.
+/// params: K, N, chunk; workgroups (N / 64, splits)
+pub static GEMV: Kernel = Kernel {
+    name: "gemv",
+    src: r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> w: array<f32>;
+@group(0) @binding(3) var<storage, read_write> o: array<f32>;
+var<workgroup> part: array<f32, 256>;
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let k = pu(0u);
+    let n = pu(1u);
+    let col = wg.x * 64u + (lid & 63u);
+    let lane = lid >> 6u;
+    let k0 = wg.y * pu(2u);
+    let k1 = min(k, k0 + pu(2u));
+    var acc = 0.0;
+    if (col < n) {
+        for (var i = k0 + lane; i < k1; i += 4u) { acc = fma(x[i], w[i * n + col], acc); }
+    }
+    part[lid] = acc;
+    workgroupBarrier();
+    if (lane == 0u && col < n) {
+        o[wg.y * n + col] = (part[lid] + part[lid + 64u]) + (part[lid + 128u] + part[lid + 192u]);
+    }
+}
+",
+    trusted: false,
+};
+
+// params: n, splits, flags (1: GELU, 2: add res); the partial sums of GEMV
+// added up, plus the bias, then GELU and the residual
+grid_kernel!(GEMV_SUM, "gemv_sum", r"
+@group(0) @binding(1) var<storage, read> part: array<f32>;
+@group(0) @binding(2) var<storage, read> bias: array<f32>;
+@group(0) @binding(3) var<storage, read> res: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o: array<f32>;
+fn body(j: u32) {
+    let n = pu(0u);
+    let flags = pu(2u);
+    var acc = 0.0;
+    for (var p = 0u; p < pu(1u); p++) { acc += part[p * n + j]; }
+    var v = acc + bias[j];
+    if ((flags & 1u) != 0u) { v = 0.5 * v * (1.0 + tanh_s(GELU_C * (v + 0.044715 * v * v * v))); }
+    if ((flags & 2u) != 0u) { v = res[j] + v; }
+    o[j] = v;
+}
+");
+
+/// Scores of one row of `x` (at offset xoff, K values) against every row of
+/// `w` [N, K], plus the bias when has_bias is 1: a workgroup per row.
+/// params: N, K, xoff, has_bias
+pub static GEMV_T: Kernel = Kernel {
+    name: "gemv_t",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> w: array<f32>;
+@group(0) @binding(3) var<storage, read> bias: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let n = pu(0u);
+    let k = pu(1u);
+    let xoff = pu(2u);
+    // two rows per pass share the tree sum
+    for (var r = wg.x * 2u; r < n; r += nw.x * 2u) {
+        let r1 = min(r + 1u, n - 1u);
+        var s = vec2<f32>(0.0);
+        for (var i = lid; i < k; i += 64u) {
+            let xv = x[xoff + i];
+            s = fma(vec2<f32>(xv), vec2<f32>(w[r * k + i], w[r1 * k + i]), s);
+        }
+        s = row_sum(s, lid);
+        if (lid == 0u) {
+            var b = vec2<f32>(0.0);
+            if (pu(3u) == 1u) { b = vec2<f32>(bias[r], bias[r1]); }
+            o[r] = s.x + b.x;
+            o[r1] = s.y + b.y;
+        }
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
+
+// params: count (T * C), C, past, has_pos; token embedding rows plus the
+// position rows from `past` on
+grid_kernel!(EMBED, "embed", r"
+@group(0) @binding(1) var<storage, read> ids: array<u32>;
+@group(0) @binding(2) var<storage, read> wte: array<f32>;
+@group(0) @binding(3) var<storage, read> wpe: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o: array<f32>;
+fn body(e: u32) {
+    let c = pu(1u);
+    let i = e / c;
+    let r = e % c;
+    var v = wte[ids[i] * c + r];
+    if (pu(3u) == 1u) { v += wpe[(pu(2u) + i) * c + r]; }
+    o[e] = v;
+}
+");
+
+// params: count (T * C), C, head size, capacity, past; the keys and values of
+// T rows of packed (query, key, value) into the cache [heads][capacity][head size]
+grid_kernel!(KV_APPEND, "kv_append", r"
+@group(0) @binding(1) var<storage, read> qkv: array<f32>;
+@group(0) @binding(2) var<storage, read_write> kc: array<f32>;
+@group(0) @binding(3) var<storage, read_write> vc: array<f32>;
+fn body(e: u32) {
+    let c = pu(1u);
+    let d = pu(2u);
+    let i = e / c;
+    let r = e % c;
+    let dst = ((r / d) * pu(3u) + pu(4u) + i) * d + r % d;
+    let src = i * 3u * c + c + r;
+    kc[dst] = qkv[src];
+    vc[dst] = qkv[src + c];
+}
+");
+
+/// Attention of T new queries over the cached keys and values (query i sees
+/// the first past + i + 1), a workgroup per (query, head). Keys go in blocks
+/// of 256 with a running maximum and sum (the softmax is rescaled as the
+/// maximum grows), so any length fits in workgroup memory; head size <= 256.
+/// params: T * heads, heads, head size, C, capacity, past, scale
+pub static ATTEND_CACHED: Kernel = Kernel {
+    name: "attend_cached",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> qkv: array<f32>;
+@group(0) @binding(2) var<storage, read> kc: array<f32>;
+@group(0) @binding(3) var<storage, read> vc: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o: array<f32>;
+var<workgroup> qs: array<f32, 256>;
+var<workgroup> sc: array<f32, 256>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let rows = pu(0u);
+    let heads = pu(1u);
+    let d = pu(2u);
+    let c = pu(3u);
+    let cap = pu(4u);
+    let scale = pf(6u);
+    for (var r = wg.x; r < rows; r += nw.x) {
+        let i = r / heads;
+        let hh = r % heads;
+        let seen = pu(5u) + i + 1u;
+        for (var t = lid; t < d; t += 64u) { qs[t] = qkv[i * 3u * c + hh * d + t]; }
+        workgroupBarrier();
+        var m = -inf();
+        var l = 0.0;
+        var acc = vec4<f32>(0.0);
+        for (var j0 = 0u; j0 < seen; j0 += 256u) {
+            let cnt = min(256u, seen - j0);
+            var lm = -inf();
+            for (var jj = lid; jj < cnt; jj += 64u) {
+                let kb = (hh * cap + j0 + jj) * d;
+                var s = 0.0;
+                for (var t = 0u; t < d; t++) { s = fma(qs[t], kc[kb + t], s); }
+                s = s * scale;
+                sc[jj] = s;
+                lm = max(lm, s);
+            }
+            let nm = max(m, row_max(lm, lid));
+            let f = exp(m - nm);
+            l = l * f;
+            acc = acc * f;
+            for (var jj = 0u; jj < cnt; jj++) {
+                let p = exp(sc[jj] - nm);
+                l += p;
+                let vb = (hh * cap + j0 + jj) * d;
+                for (var q = 0u; q < 4u; q++) {
+                    let t = lid + q * 64u;
+                    if (t < d) { acc[q] = fma(p, vc[vb + t], acc[q]); }
+                }
+            }
+            m = nm;
+            workgroupBarrier();
+        }
+        for (var q = 0u; q < 4u; q++) {
+            let t = lid + q * 64u;
+            if (t < d) { o[i * c + hh * d + t] = acc[q] / l; }
+        }
+        workgroupBarrier();
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};

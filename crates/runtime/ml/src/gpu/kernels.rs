@@ -340,3 +340,60 @@ pub fn layer_norm_bwd(g: &Buf, x: &Buf, gamma: &Buf, stats: &Buf, rows: usize, d
     let dbeta = reduce(g, 1, rows, d, SUM, 1.0);
     (dx, dgamma, dbeta)
 }
+
+/// Workgroups that keep the GPU's memory busy for a one-row product.
+const GEMV_GROUPS: usize = 256;
+
+/// One row `x` [k] times `wt` [k, n] plus `bias`, then GELU (`gelu`) and
+/// `res` added: a linear layer for one token. The inner axis is split so
+/// even a narrow output streams its weights through many workgroups.
+pub fn gemv(x: &Buf, wt: &Buf, bias: &Buf, k: usize, n: usize, gelu: bool, res: Option<&Buf>) -> Arc<Buf> {
+    let cols = n.div_ceil(64);
+    let splits = GEMV_GROUPS.div_ceil(cols).clamp(1, k.div_ceil(32).max(1));
+    // whole steps of the four lanes per chunk
+    let chunk = k.div_ceil(splits).next_multiple_of(4).max(4);
+    let splits = k.div_ceil(chunk).max(1);
+    let part = alloc(splits * n);
+    launch(&sh::GEMV, &[w(k), w(n), w(chunk)], &[x, wt, &part], [cols as u32, splits as u32, 1]);
+    let o = alloc(n);
+    let flags = u32::from(gelu) | (u32::from(res.is_some()) << 1);
+    launch(&sh::GEMV_SUM, &[w(n), w(splits), flags], &[&part, bias, res.unwrap_or(bias), &o], groups(n));
+    o
+}
+
+/// Scores of the row of `x` at `xoff` (`k` values) against each of the `n`
+/// rows of `wt` [n, k], plus `bias`: the output layer for one token.
+pub fn gemv_t(x: &Buf, xoff: usize, wt: &Buf, bias: Option<&Buf>, k: usize, n: usize) -> Arc<Buf> {
+    let o = alloc(n);
+    let params = [w(n), w(k), w(xoff), u32::from(bias.is_some())];
+    launch(&sh::GEMV_T, &params, &[x, wt, bias.unwrap_or(wt), &o], row_groups(n.div_ceil(2)));
+    o
+}
+
+/// Rows of the token embedding `wte` [vocab, c] for `ids` (`t` of them), plus
+/// the position embedding rows from `past` on when `wpe` is given.
+pub fn embed(ids: &Buf, wte: &Buf, wpe: Option<&Buf>, t: usize, c: usize, past: usize) -> Arc<Buf> {
+    let count = t * c;
+    let o = alloc(count);
+    launch(&sh::EMBED, &[w(count), w(c), w(past), u32::from(wpe.is_some())], &[ids, wte, wpe.unwrap_or(wte), &o], groups(count));
+    o
+}
+
+/// Writes the keys and values of `t` rows of packed (query, key, value) [t, 3c]
+/// into the caches `kc`, `vc` [heads, cap, d] at positions `past ..`.
+#[allow(clippy::too_many_arguments)]
+pub fn kv_append(qkv: &Buf, kc: &Buf, vc: &Buf, t: usize, c: usize, d: usize, cap: usize, past: usize) {
+    let count = t * c;
+    launch(&sh::KV_APPEND, &[w(count), w(c), w(d), w(cap), w(past)], &[qkv, kc, vc], groups(count));
+}
+
+/// Causal attention of the `t` queries in `qkv` [t, 3c] over the cached keys
+/// and values (query `i` sees positions `0 ..= past + i`): [t, c]. `d` <= 256.
+#[allow(clippy::too_many_arguments)]
+pub fn attend_cached(qkv: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, d: usize, cap: usize, past: usize, scale: f32) -> Arc<Buf> {
+    let o = alloc(t * heads * d);
+    let rows = t * heads;
+    let params = [w(rows), w(heads), w(d), w(heads * d), w(cap), w(past), fb(scale)];
+    launch(&sh::ATTEND_CACHED, &params, &[qkv, kc, vc, &o], row_groups(rows));
+    o
+}
