@@ -237,6 +237,19 @@ jobs:
           done
           grep -E 'qb-gpu adapter|skipped: no GPU adapter' gpu.log | sort | uniq -c
 
+      # The AI library's GPU kernels against its CPU paths: the runner's GPU on macOS
+      # (Metal), Mesa's software Vulkan on Linux, WARP on Windows. A missing adapter
+      # fails the step instead of skipping the tests.
+      - name: AI library GPU tests
+        shell: bash
+        env:
+          QBNEX_ML_GPU: software
+          QBNEX_ML_GPU_REQUIRED: "1"
+          QBNEX_ML_GPU_CACHE: "0"
+        run: |
+          cargo test --locked -p qb-ml --features gpu --lib -- --test-threads 1 an_adapter_is_found --nocapture 2>&1 | grep -E 'qb-ml adapter|test result|panicked'
+          cargo test --locked -p qb-ml --features gpu --lib
+
       # Each script runs under the shell its first line names (dash is sh on Ubuntu,
       # bash 3.2 on macOS), so a bash-only script never runs under dash.
       - name: Smoke tests (Unix)

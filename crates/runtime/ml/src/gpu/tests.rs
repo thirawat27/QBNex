@@ -24,6 +24,16 @@ fn values(len: usize, seed: u64) -> Vec<f32> {
         .collect()
 }
 
+/// With QBNEX_ML_GPU_REQUIRED=1 (CI) a missing adapter fails instead of
+/// quietly skipping every GPU test.
+#[test]
+fn an_adapter_is_found_where_one_is_required() {
+    if std::env::var("QBNEX_ML_GPU_REQUIRED").is_ok_and(|v| v.trim() == "1") {
+        assert!(available(), "QBNEX_ML_GPU_REQUIRED=1 but no GPU adapter was found");
+    }
+    eprintln!("qb-ml adapter: {}", adapter_name().unwrap_or_else(|| "none".into()));
+}
+
 fn gpu_or_skip() -> bool {
     if available() {
         eprintln!("qb-ml gpu tests on {}", adapter_name().unwrap_or_default());
