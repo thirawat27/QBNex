@@ -425,11 +425,14 @@ mod tests {
 
     #[test]
     fn gpt2_folder_and_bpe_through_the_exports() {
-        let (p, l) = s(&fixture("tiny_gpt2"));
+        // the paths must outlive the raw pointers handed to the exports
+        let model_dir = fixture("tiny_gpt2");
+        let (p, l) = s(&model_dir);
         let m = unsafe { qb_ml_llm_load_gpt2(p, l) };
         assert!(m > 0, "{}", error());
         assert_eq!(qb_ml_llm_context(m), 16);
-        let (bp, bl) = s(&fixture("bpe"));
+        let bpe_dir = fixture("bpe");
+        let (bp, bl) = s(&bpe_dir);
         let tok = unsafe { qb_ml_llm_load_tokenizer(bp, bl) };
         assert!(tok > 0, "{}", error());
         let (hp, hl) = s("Hello world");
