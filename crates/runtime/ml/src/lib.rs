@@ -25,6 +25,7 @@
 pub mod autograd;
 pub mod backend;
 pub mod classic;
+pub mod detect;
 pub mod ffi;
 pub mod frame;
 pub mod gpu;

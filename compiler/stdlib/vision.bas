@@ -27,6 +27,16 @@ DECLARE LIBRARY
     FUNCTION qb_ml_to_rgba32&& (BYVAL h AS LONG, BYVAL dst AS _OFFSET, BYVAL cap AS _INTEGER64)
     FUNCTION qb_ml_from_rgba32& (BYVAL src AS _OFFSET, BYVAL w AS LONG, BYVAL h AS LONG, BYVAL alpha AS LONG)
     FUNCTION qb_ml_dataset& (BYVAL kp AS _OFFSET, BYVAL kl AS _INTEGER64, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64, BYVAL h AS LONG, BYVAL w AS LONG)
+    FUNCTION qb_ml_detect_letterbox& (BYVAL h AS LONG, BYVAL newH AS LONG, BYVAL newW AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
+    FUNCTION qb_ml_detect_info&& ()
+    FUNCTION qb_ml_detect_scale_boxes& (BYVAL boxes AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
+    FUNCTION qb_ml_detect_convert& (BYVAL boxes AS LONG, BYVAL fp AS _OFFSET, BYVAL fl AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ml_detect_iou& (BYVAL a AS LONG, BYVAL b AS LONG)
+    FUNCTION qb_ml_detect_nms& (BYVAL boxes AS LONG, BYVAL scores AS LONG, BYVAL classes AS LONG, BYVAL iou AS DOUBLE, BYVAL scoreThreshold AS DOUBLE, BYVAL maxDetections AS LONG)
+    FUNCTION qb_ml_detect_decode& (BYVAL raw AS LONG, BYVAL conf AS DOUBLE, BYVAL iou AS DOUBLE, BYVAL maxDetections AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
+    FUNCTION qb_ml_detect_draw_text& (BYVAL img AS LONG, BYVAL x AS LONG, BYVAL y AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64, BYVAL cp AS _OFFSET, BYVAL cl AS _INTEGER64, BYVAL scale AS LONG)
+    FUNCTION qb_ml_detect_draw_boxes& (BYVAL img AS LONG, BYVAL det AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64, BYVAL thickness AS LONG)
+    FUNCTION qb_ml_detect_coco_names&& ()
 END DECLARE
 
 DIM SHARED Vision_Names AS STRING
@@ -356,4 +366,114 @@ FUNCTION Vision_ClassName$ (i AS LONG)
     q = INSTR(p, Vision_Names, CHR$(10))
     IF q = 0 THEN q = LEN(Vision_Names) + 1
     Vision_ClassName$ = MID$(Vision_Names, p, q - p)
+END FUNCTION
+
+' ---------------------------------------------------------------- object detection
+' Run a YOLO model exported to ONNX (see 'onnx'): Vision_Letterbox the picture to
+' the model's size, Vision_CHW and Tensor_Unsqueeze it into a batch, Onnx_Run, then
+' Vision_DecodeYOLO the output. Boxes are rows x1, y1, x2, y2 in pixels; a
+' detection row is x1, y1, x2, y2, score, class. Indices count from 0.
+
+' Resizes img to a size x size frame (frameWidth > 0: size high and frameWidth wide)
+' keeping its aspect ratio; the rest is filled with rgb ("" = the gray 114/255 that
+' ultralytics uses). Vision_LetterboxInfo$ then describes the scale and padding.
+FUNCTION Vision_Letterbox& (img AS LONG, size AS LONG, OPTIONAL rgb AS STRING = "", OPTIONAL frameWidth AS LONG = 0)
+    Vision_Letterbox& = MLx_H&(qb_ml_detect_letterbox&(img, size, frameWidth, _OFFSET(rgb), LEN(rgb)))
+END FUNCTION
+
+' "scale,left,top,srcH,srcW,dstH,dstW" of the last Vision_Letterbox: the scale is
+' resized pixels per original pixel; left and top are the padding.
+FUNCTION Vision_LetterboxInfo$
+    Vision_LetterboxInfo$ = MLx_Text$(qb_ml_detect_info&&)
+END FUNCTION
+
+' Boxes (or detections) found in the letterboxed picture, mapped back to the original
+' image and clipped to it. info$ = "" uses the last Vision_Letterbox.
+FUNCTION Vision_ScaleBoxes& (boxes AS LONG, OPTIONAL info AS STRING = "")
+    Vision_ScaleBoxes& = MLx_H&(qb_ml_detect_scale_boxes&(boxes, _OFFSET(info), LEN(info)))
+END FUNCTION
+
+' Boxes between "xyxy" (corners), "xywh" (top-left corner and size) and "cxcywh"
+' (center and size), like torchvision.ops.box_convert. Extra columns are kept.
+FUNCTION Vision_BoxConvert& (boxes AS LONG, fromFormat AS STRING, toFormat AS STRING)
+    Vision_BoxConvert& = MLx_H&(qb_ml_detect_convert&(boxes, _OFFSET(fromFormat), LEN(fromFormat), _OFFSET(toFormat), LEN(toFormat)))
+END FUNCTION
+
+FUNCTION Vision_XYWHToXYXY& (boxes AS LONG)
+    Vision_XYWHToXYXY& = Vision_BoxConvert&(boxes, "xywh", "xyxy")
+END FUNCTION
+
+FUNCTION Vision_XYXYToXYWH& (boxes AS LONG)
+    Vision_XYXYToXYWH& = Vision_BoxConvert&(boxes, "xyxy", "xywh")
+END FUNCTION
+
+' Center and size (what YOLO outputs) to corners and back.
+FUNCTION Vision_CenterToCorners& (boxes AS LONG)
+    Vision_CenterToCorners& = Vision_BoxConvert&(boxes, "cxcywh", "xyxy")
+END FUNCTION
+
+FUNCTION Vision_CornersToCenter& (boxes AS LONG)
+    Vision_CornersToCenter& = Vision_BoxConvert&(boxes, "xyxy", "cxcywh")
+END FUNCTION
+
+' The (N, M) matrix of intersection over union between boxes a (N, 4) and b (M, 4).
+FUNCTION Vision_IoU& (a AS LONG, b AS LONG)
+    Vision_IoU& = MLx_H&(qb_ml_detect_iou&(a, b))
+END FUNCTION
+
+' Non-maximum suppression: the indices (a tensor, best score first) of the boxes
+' kept when a box overlapping a better one by more than iouThreshold is dropped, like
+' torchvision.ops.nms. Scores must be above scoreThreshold; maxDetections 0 = all.
+FUNCTION Vision_NMS& (boxes AS LONG, scores AS LONG, iouThreshold AS DOUBLE, OPTIONAL scoreThreshold AS DOUBLE = -1, OPTIONAL maxDetections AS LONG = 0)
+    Vision_NMS& = MLx_H&(qb_ml_detect_nms&(boxes, scores, 0, iouThreshold, scoreThreshold, maxDetections))
+END FUNCTION
+
+' The same within each class only (torchvision.ops.batched_nms); classes holds one
+' class number per box.
+FUNCTION Vision_BatchedNMS& (boxes AS LONG, scores AS LONG, classes AS LONG, iouThreshold AS DOUBLE, OPTIONAL scoreThreshold AS DOUBLE = -1, OPTIONAL maxDetections AS LONG = 0)
+    Vision_BatchedNMS& = MLx_H&(qb_ml_detect_nms&(boxes, scores, classes, iouThreshold, scoreThreshold, maxDetections))
+END FUNCTION
+
+' The detections (M, 6) = x1, y1, x2, y2, score, class of a YOLOv5, v8 or v11 output,
+' best first: candidates above confThreshold, then NMS per class at iouThreshold.
+' maxDet 0 = 300. layout$: "auto" ((1, 4+classes, N) is v8/v11, (1, N, 5+classes) with
+' an objectness score is v5), "v8", "v8rows" for (1, N, 4+classes), or "v5". The
+' boxes are in pixels of the picture the model saw: use Vision_ScaleBoxes.
+FUNCTION Vision_DecodeYOLO& (raw AS LONG, confThreshold AS DOUBLE, iouThreshold AS DOUBLE, OPTIONAL maxDet AS LONG = 0, OPTIONAL layout AS STRING = "auto")
+    Vision_DecodeYOLO& = MLx_H&(qb_ml_detect_decode&(raw, confThreshold, iouThreshold, maxDet, _OFFSET(layout), LEN(layout)))
+END FUNCTION
+
+' A copy with message written at x, y (its top-left corner) in a built-in 5x7 font;
+' scale makes every dot scale pixels wide. Newlines (CHR$(10)) start a new line.
+FUNCTION Vision_DrawText& (img AS LONG, x AS LONG, y AS LONG, message AS STRING, OPTIONAL rgb AS STRING = "1, 1, 1", OPTIONAL scale AS LONG = 1)
+    Vision_DrawText& = MLx_H&(qb_ml_detect_draw_text&(img, x, y, _OFFSET(message), LEN(message), _OFFSET(rgb), LEN(rgb), scale))
+END FUNCTION
+
+' A copy with the detections (M, 6) drawn: a box in a color per class with a strip
+' above it holding the class name and the score. labels$ lists the class names, one
+' per line (Vision_CocoNames$ for COCO models; empty: the class number).
+' thickness 0 = from the image size.
+FUNCTION Vision_DrawBoxes& (img AS LONG, detections AS LONG, OPTIONAL labels AS STRING = "", OPTIONAL thickness AS LONG = 0)
+    Vision_DrawBoxes& = MLx_H&(qb_ml_detect_draw_boxes&(img, detections, _OFFSET(labels), LEN(labels), thickness))
+END FUNCTION
+
+' The 80 COCO class names, one per line, in the order YOLO models use.
+FUNCTION Vision_CocoNames$
+    Vision_CocoNames$ = MLx_Text$(qb_ml_detect_coco_names&&)
+END FUNCTION
+
+' Name of COCO class i (0 = "person"); "" outside 0 .. 79.
+FUNCTION Vision_CocoName$ (i AS LONG)
+    DIM names AS STRING, p AS LONG, q AS LONG, k AS LONG
+    names = Vision_CocoNames$
+    IF i < 0 THEN EXIT FUNCTION
+    p = 1
+    FOR k = 1 TO i
+        q = INSTR(p, names, CHR$(10))
+        IF q = 0 THEN EXIT FUNCTION
+        p = q + 1
+    NEXT
+    q = INSTR(p, names, CHR$(10))
+    IF q = 0 THEN q = LEN(names) + 1
+    Vision_CocoName$ = MID$(names, p, q - p)
 END FUNCTION
