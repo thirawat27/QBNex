@@ -398,25 +398,8 @@ impl Tensor {
             }
             return Ok(Tensor { shape: new_shape, data });
         }
-        if n > 1 && perm[n - 1] == n - 1 {
-            // the last axis stays (heads split from or joined to the features): whole rows move
-            let row = self.shape[n - 1];
-            let mut idx = vec![0usize; n - 1];
-            let rows = self.numel() / row.max(1);
-            for _ in 0..rows {
-                let off: usize = idx.iter().zip(&src_st).map(|(i, s)| i * s).sum();
-                data.extend_from_slice(&self.data[off..off + row]);
-                for k in (0..n - 1).rev() {
-                    idx[k] += 1;
-                    if idx[k] < new_shape[k] {
-                        break;
-                    }
-                    idx[k] = 0;
-                }
-            }
-            return Ok(Tensor { shape: new_shape, data });
-        }
-        // trailing axes that stay in place move as contiguous runs
+        // trailing axes that stay in place (heads split from or joined to the
+        // features, a convolution's channels) move as contiguous runs
         let keep = (0..n).take_while(|&i| perm[n - 1 - i] == n - 1 - i).count();
         if keep > 0 && keep < n && self.numel() > 0 {
             let run = numel(&self.shape[n - keep..]);

@@ -14,7 +14,8 @@ The import line can be anywhere in the main file (see
 [language](language.md#standard-library-modules-importname)). Each module is
 loaded once, whatever the order, even when another module imports it too.
 `'$IMPORT:'qbnex'` imports every module at once (except the AI modules
-`tensor`, `nn`, `ml` and `vision`, which are imported by name):
+`tensor`, `nn`, `ml`, `vision`, `dataframe`, `onnx` and `llm`, which are
+imported by name):
 
 <!-- docs-test: output -->
 ```basic
@@ -53,8 +54,8 @@ Status: all modules on this page are **Available**. The native modules
 (`regex`, `hash`, `zip`, `http`, `utf8`, `datetime`) call the Rust library
 `crates/runtime/ext` (pure Rust, no OpenSSL), which is linked into every
 native program; they are not available in the [web build](web.md). The AI
-modules (`tensor`, `nn`, `ml`, `vision`) call `crates/runtime/ml` the same
-way. The BASIC modules work in native programs and in the web build.
+modules (`tensor`, `nn`, `ml`, `vision`, `dataframe`, `onnx`, `llm`) call
+`crates/runtime/ml` the same way. The BASIC modules work in native programs and in the web build.
 
 Complete programs that use every module (word counts, JSON, log scanning
 with regex, CSV, a zip backup with checksums, a calendar, HTTP, neural
@@ -85,6 +86,9 @@ in [`examples/stdlib`](../../../examples/stdlib/README.md).
 | [`nn`](#nn) | Neural networks: layers, losses, optimizers, training, safetensors weights (native) |
 | [`ml`](#ml) | Classic machine learning like scikit-learn: models, splits, metrics (native) |
 | [`vision`](#vision) | Images and computer vision like OpenCV and torchvision (native) |
+| [`dataframe`](#dataframe) | Tables of named columns like pandas: CSV, filter, group by, merge, to tensors (native) |
+| [`onnx`](#onnx) | Run models exported from PyTorch, TensorFlow or scikit-learn as ONNX (native) |
+| [`llm`](#llm) | Language models: tokenizers, GPT training, GPT-2 weights, text generation (native) |
 | `qbnex` | Every module in one import, except the AI modules (import those by name) |
 
 `ext` is the plumbing the native modules share, and `oop.class` /
@@ -928,3 +932,207 @@ shot = Vision_FromImage(_DEST)        ' the screen back as a tensor
   `Vision_LoadMNIST(imagesFile$, labelsFile$, labels)` gives
   (N, 1, 28, 28) and `Vision_LoadCIFAR10(file$, labels)` gives
   (N, 32, 32, 3).
+
+## dataframe
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'dataframe'
+DEFLNG A-Z
+nl$ = CHR$(10)
+df = DF_ParseCSV("name,age,city,salary" + nl$ + "Ann,34,Bangkok,50000" + nl$ + "Bob,28,Phuket,42000" + nl$ + "Cat,,Bangkok,61000.5" + nl$ + "Dan,45,Bangkok," + nl$)
+DF_Print df
+PRINT DF_Shape$(df)
+DF_Print DF_Filter(df, "age > 30 and city = 'Bangkok'")
+DF_Print DF_GroupBy(df, "city", "salary:mean, name:count")
+filled = DF_FillNA(DF_FillNA(df, "median", "age"), "mean", "salary")
+DF_Print filled
+Tensor_Print DF_ToTensor(DF_DropNA(df), "age, salary")
+```
+
+<!-- expected output -->
+```text
+  name   age     city   salary
+0  Ann  34.0  Bangkok  50000.0
+1  Bob  28.0   Phuket  42000.0
+2  Cat   NaN  Bangkok  61000.5
+3  Dan  45.0  Bangkok      NaN
+(4, 4)
+  name  age     city   salary
+0  Ann   34  Bangkok  50000.0
+3  Dan   45  Bangkok      NaN
+      city  salary_mean  name_count
+0  Bangkok     55500.25           3
+1   Phuket     42000.00           1
+  name  age     city        salary
+0  Ann   34  Bangkok  50000.000000
+1  Bob   28   Phuket  42000.000000
+2  Cat   34  Bangkok  61000.500000
+3  Dan   45  Bangkok  51000.166667
+[[34, 50000],
+ [28, 42000]]
+```
+
+A data frame is a table of named columns, like a pandas `DataFrame`: load a
+CSV file, clean and explore it, and turn the numbers into tensors for `ml`
+and `nn`. A column holds numbers (missing values are NaN) or text (missing
+values are empty). A frame is a LONG handle. Every function returns a new
+frame and leaves its input alone; only `DF_Set` and `DF_SetText` change a
+cell in place. A filtered or sorted frame keeps its row numbers, as pandas
+does (`DF_ResetIndex` starts again at 0). A column of whole numbers prints
+without decimals unless it holds a missing value.
+
+Lists of columns are text: `"age, salary"` (a name with a comma or spaces
+goes between backticks). Filter and compute expressions know numbers, texts
+in quotes, column names, `+ - * / % ^`, `abs sqrt log log10 exp round floor
+ceil min max`, `= <> != < <= > >=`, `and or not`, parentheses, `isna(col)`,
+`notna(col)` and `col in ('a', 'b')`. A comparison with a missing value is
+false (`<>` is true).
+
+- Files and text: `DF_ReadCSV(file$[, delimiter$[, header]])` (RFC 4180;
+  `";"`, `"tab"` or any character; an empty field, `NA`, `NaN`, `null`,
+  `N/A` and `None` are missing), `DF_ParseCSV(text$[, ...])`,
+  `DF_SaveCSV df, file$[, delimiter$]`, `DF_ToCSV$`.
+- Look: `DF_Print df[, maxRows]` and `DF_Str$` (more than `maxRows`, 10 by
+  default, show the first and last rows; 0 shows all), `DF_Rows`, `DF_Cols`,
+  `DF_Shape$`, `DF_Names$`, `DF_Name$(df, i)`, `DF_Type$(df, col$)`,
+  `DF_Head(df[, n])`, `DF_Tail`, `DF_Unique$(df, col$)` (one per line),
+  `DF_ValueCounts`, `DF_Describe` (count, mean, std, min, quartiles, max, as
+  pandas computes them).
+- Columns and rows: `DF_Select(df, cols$)`, `DF_Drop`,
+  `DF_Rename(df, old$, new$)`, `DF_Filter(df, condition$)`,
+  `DF_Where(df, maskTensor)`, `DF_Sort(df, "dept, age desc"[, descending])`
+  (missing values last, ties keep their order), `DF_DropDuplicates`.
+- Statistics: `DF_GroupBy(df, keys$, aggs$)` with `"col:func"` items (`sum
+  mean count size min max std median first nunique`; columns named
+  `col_func`, or `"salary:mean as avg_pay"`).
+- Missing values and types: `DF_FillNA(df, how$[, cols$])` (`"mean"`,
+  `"median"`, `"mode"` or a value), `DF_DropNA(df[, cols$])`,
+  `DF_AsType(df, col$, "number" | "text" | "coerce")`.
+- New columns and tensors: `DF_Compute(df, newCol$, expr$)`,
+  `DF_SetColumn(df, col$, tensor)`, `DF_Column(df, col$)`,
+  `DF_ToTensor(df[, cols$])`, `DF_FromTensor(t[, names$])`,
+  `DF_GetDummies(df[, cols$[, dropFirst]])` (one-hot `col_value`),
+  `DF_LabelEncode(df, col$)` (class names from `DF_Classes$`).
+- Combine: `DF_Merge(a, b, on$[, how$])` (`"inner"`, `"left"`, `"outer"`;
+  missing keys never match), `DF_Concat(a, b)`.
+- Cells: `DF_Get#(df, row, col$)`, `DF_GetText$`, `DF_IsNA`,
+  `DF_Set df, row, col$, value`, `DF_SetText` (rows count from 0).
+- `DF_Copy`, `DF_ResetIndex(df[, keep])`, `DF_Free`.
+
+## onnx
+
+Train in Python, run in BASIC. Export the model from PyTorch:
+
+```python
+torch.onnx.export(model.eval(), (torch.randn(1, 4),), "iris.onnx",
+                  input_names=["x"], output_names=["scores"],
+                  dynamic_axes={"x": {0: "batch"}, "scores": {0: "batch"}})
+```
+
+<!-- docs-test: skip needs a model file -->
+```basic
+'$IMPORT:'onnx'
+DEFLNG A-Z
+model = Onnx_Load("iris.onnx")
+PRINT Onnx_Info$(model)
+x = Tensor_From("[[5.1, 3.5, 1.4, 0.2], [6.7, 3.0, 5.2, 2.3]]")
+scores = Onnx_Run(model, x)
+Tensor_Print Tensor_ArgMax(scores, -1)
+Onnx_Free model
+```
+
+ONNX is the file format PyTorch (`torch.onnx.export`), TensorFlow
+(`tf2onnx`), scikit-learn (`skl2onnx`) and most other frameworks export
+trained models to. `'$IMPORT:'onnx'` runs them (inference only); inputs and
+outputs are tensors. Large matrix products and convolutions run on the GPU
+when one is available.
+
+- `model = Onnx_Load(fileName$)` (weights stored in separate files are read
+  from the same folder; a model with an operator the library does not run
+  fails here and the message names it), `Onnx_Free model`.
+- One input, one output: `y = Onnx_Run(model, x)`.
+- Several: `Onnx_SetInput model, inputName$, t` for each input (`""` is the
+  first), `Onnx_RunAll model`, then `Onnx_Output(model, outputName$)` or
+  `Onnx_OutputAt(model, index)`.
+- Looking inside: `Onnx_Info$(model)` (inputs, outputs, opset, producer,
+  operators), `Onnx_InputCount` / `Onnx_OutputCount`, `Onnx_InputName$` /
+  `Onnx_OutputName$(model, index)`, `Onnx_InputShape$` /
+  `Onnx_OutputShape$` (a name such as `batch` is chosen when the model runs).
+- Values are `SINGLE`; integer inputs and outputs (token ids, class numbers)
+  are whole numbers, exact up to 16,777,216.
+- Operators: 112 of opsets 7 to 21, enough for exported MLPs, CNNs (ResNet
+  and MobileNet style, depthwise and grouped convolutions) and Transformer
+  encoders. Not supported: 3-D convolution, control flow (`If`, `Loop`,
+  `Scan`), quantized operators, string tensors and other domains such as
+  `com.microsoft`.
+
+## llm
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'llm'
+DEFLNG A-Z
+Tensor_Device "cpu"
+Tensor_Seed 31
+FOR i = 1 TO 40: txt$ = txt$ + "abc": NEXT
+tok = LLM_CharTokenizer(txt$)
+ids = LLM_Encode(tok, txt$)
+PRINT LLM_VocabSize(tok); Tensor_Size&&(ids)
+model = LLM_GPT(LLM_VocabSize(tok), 8, 1, 2, 16)
+opt = NN_Optimizer(model, "adamw", 0.01)
+FOR i = 1 TO 30: loss# = LLM_TrainText#(model, opt, ids, 2, 8): NEXT
+PRINT LLM_Generate$(model, tok, "abc", 6, 0)
+PRINT LLM_Decode$(tok, LLM_Encode(tok, "cab"))
+```
+
+<!-- expected output -->
+```text
+ 3  120
+abcabc
+cab
+```
+
+Language models, like Hugging Face `transformers` and nanoGPT: tokenizers,
+GPT models built from Transformer blocks, training on a text, GPT-2 weights
+and text generation. A model is an `nn` model, so `NN_Optimizer`,
+`NN_Save`, `NN_Load`, `NN_Forward` and `NN_Summary$` work on it. Token
+numbers are tensors.
+
+- Tokenizers: `LLM_CharTokenizer(txt$)` (one token per character),
+  `LLM_TrainBPE(txt$, vocabSize[, minCount])` (GPT-2's byte-level BPE
+  learned from a text), `LLM_LoadTokenizer(folder$)` (`vocab.json` +
+  `merges.txt`, or a Hugging Face `tokenizer.json`; a GPT-2 tokenizer gives
+  the same numbers as Python), `LLM_SaveTokenizer tok, folder$`,
+  `LLM_Encode(tok, txt$)`, `LLM_Decode$(tok, ids)`, `LLM_VocabSize`,
+  `LLM_TokenText$(tok, id)`, `LLM_TokenId(tok, piece$)` (-1 when it is not
+  one token), `LLM_FreeTokenizer`. `LLM_ReadFile$(file$)` reads a text file.
+- A new GPT: `LLM_GPT(vocab, context, layers, heads, dims[, dropout])`
+  (token and position embeddings, Transformer blocks with causal
+  multi-head attention, tied output weights); it takes token numbers
+  (N, T) and gives scores (N, T, vocab). `LLM_Context(model)` is the
+  longest T. Your own stack: `LLM_Positions`, `LLM_Attention`, `LLM_Block`,
+  `LLM_TiedHead` with `NN_Embedding` and `NN_LayerNorm`.
+- Training: `LLM_TrainText#(model, opt, ids[, iters[, batch[, context[, clip]]]])`
+  runs `iters` steps on random windows of `ids` and returns the mean loss;
+  `LLM_EvalText#` measures without training; `LLM_Batch ids, batch,
+  context, x, y` gives windows for a loop of your own.
+- Generation: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP]]])`
+  returns the text after the prompt (temperature 0 takes the most likely
+  token; it stops after `<|endoftext|>` and repeats with `Tensor_Seed`).
+  Earlier tokens' keys and values are kept, so each new token costs one
+  step. `LLM_GenerateIds` works on token tensors, `LLM_Logits(model, ids)`
+  gives the scores.
+- GPT-2: `LLM_LoadGPT2(folder$)` reads a Hugging Face GPT-2 folder
+  (`config.json` + `model.safetensors`: gpt2, distilgpt2, gpt2-medium, ...);
+  load its tokenizer from the same folder. `LLM_SaveGPT2 model, folder$`
+  writes one that `GPT2LMHeadModel.from_pretrained` reads.
+
+<!-- docs-test: skip needs the GPT-2 files -->
+```basic
+'$IMPORT:'llm'
+gpt2 = LLM_LoadGPT2("gpt2")       ' config.json, model.safetensors
+tok = LLM_LoadTokenizer("gpt2")   ' vocab.json, merges.txt
+Tensor_Seed 1
+PRINT LLM_Generate$(gpt2, tok, "The meaning of life is", 40, 0.7, 50, 0.9)
+```

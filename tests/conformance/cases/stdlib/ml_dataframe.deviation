@@ -1,0 +1,1 @@
+QBNex extension with no QB64 counterpart (the dataframe standard library). Expected output checked by hand; every value is exact in double precision.

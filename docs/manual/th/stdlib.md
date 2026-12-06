@@ -12,7 +12,8 @@
 วางบรรทัด import ตรงไหนของไฟล์หลักก็ได้ (ดู[ส่วนขยายของภาษา](language.md#โมดูลไลบรารีมาตรฐาน-importname))
 แต่ละโมดูลถูกโหลดเพียงครั้งเดียว จะ import ในลำดับใดก็ได้ และแม้โมดูลอื่นจะ
 import โมดูลนั้นซ้ำก็ไม่เป็นไร `'$IMPORT:'qbnex'` import ทุกโมดูลในครั้งเดียว
-(ยกเว้นโมดูล AI คือ `tensor`, `nn`, `ml` และ `vision` ซึ่งต้อง import ด้วยชื่อ)
+(ยกเว้นโมดูล AI คือ `tensor`, `nn`, `ml`, `vision`, `dataframe`, `onnx` และ `llm`
+ซึ่งต้อง import ด้วยชื่อ)
 
 <!-- docs-test: output -->
 ```basic
@@ -48,7 +49,7 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 สถานะ: ทุกโมดูลในหน้านี้ **ใช้ได้แล้ว** โมดูล native (`regex`, `hash`, `zip`,
 `http`, `utf8`, `datetime`) เรียกไลบรารี Rust `crates/runtime/ext` (Rust ล้วน
 ไม่ใช้ OpenSSL) ซึ่งถูกลิงก์เข้าไปในโปรแกรม native ทุกตัว โมดูลกลุ่มนี้ใช้ไม่ได้ใน
-[รุ่นเว็บ](web.md) โมดูล AI (`tensor`, `nn`, `ml`, `vision`) เรียก `crates/runtime/ml`
+[รุ่นเว็บ](web.md) โมดูล AI (`tensor`, `nn`, `ml`, `vision`, `dataframe`, `onnx`, `llm`) เรียก `crates/runtime/ml`
 ในแบบเดียวกัน ส่วนโมดูลที่เขียนด้วย BASIC ใช้ได้ทั้งในโปรแกรม native และในรุ่นเว็บ
 
 ตัวอย่างโปรแกรมเต็มที่ใช้ทุกโมดูล (นับคำ, JSON, อ่าน log ด้วย regex, CSV, สำรองไฟล์เป็น zip
@@ -78,6 +79,9 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 | [`nn`](#nn) | neural network: layer, loss, optimizer, การเทรน, น้ำหนักแบบ safetensors (native) |
 | [`ml`](#ml) | machine learning แบบดั้งเดิมสไตล์ scikit-learn: โมเดล, แบ่งข้อมูล, ตัววัดผล (native) |
 | [`vision`](#vision) | ภาพและ computer vision แบบ OpenCV และ torchvision (native) |
+| [`dataframe`](#dataframe) | ตารางที่มีชื่อคอลัมน์แบบ pandas: CSV, กรอง, group by, merge, แปลงเป็น tensor (native) |
+| [`onnx`](#onnx) | รันโมเดลที่ export เป็น ONNX จาก PyTorch, TensorFlow หรือ scikit-learn (native) |
+| [`llm`](#llm) | โมเดลภาษา: tokenizer, เทรน GPT, น้ำหนัก GPT-2, สร้างข้อความ (native) |
 | `qbnex` | ทุกโมดูลใน import เดียว ยกเว้นโมดูล AI (import ด้วยชื่อ) |
 
 `ext` เป็นส่วนเชื่อมต่อที่โมดูล native ใช้ร่วมกัน และ `oop.class` /
@@ -879,3 +883,192 @@ shot = Vision_FromImage(_DEST)        ' the screen back as a tensor
 - ชุดข้อมูล: `Vision_LoadFolder(dir$, h, w, labels)` อ่านโฟลเดอร์ที่แยกโฟลเดอร์ย่อยละหนึ่งคลาส
   (`Vision_ClassName$(i)` บอกชื่อคลาส) `Vision_LoadMNIST(imagesFile$, labelsFile$, labels)`
   ให้ (N, 1, 28, 28) และ `Vision_LoadCIFAR10(file$, labels)` ให้ (N, 32, 32, 3)
+
+## dataframe
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'dataframe'
+DEFLNG A-Z
+nl$ = CHR$(10)
+df = DF_ParseCSV("name,age,city,salary" + nl$ + "Ann,34,Bangkok,50000" + nl$ + "Bob,28,Phuket,42000" + nl$ + "Cat,,Bangkok,61000.5" + nl$ + "Dan,45,Bangkok," + nl$)
+DF_Print df
+PRINT DF_Shape$(df)
+DF_Print DF_Filter(df, "age > 30 and city = 'Bangkok'")
+DF_Print DF_GroupBy(df, "city", "salary:mean, name:count")
+filled = DF_FillNA(DF_FillNA(df, "median", "age"), "mean", "salary")
+DF_Print filled
+Tensor_Print DF_ToTensor(DF_DropNA(df), "age, salary")
+```
+
+<!-- expected output -->
+```text
+  name   age     city   salary
+0  Ann  34.0  Bangkok  50000.0
+1  Bob  28.0   Phuket  42000.0
+2  Cat   NaN  Bangkok  61000.5
+3  Dan  45.0  Bangkok      NaN
+(4, 4)
+  name  age     city   salary
+0  Ann   34  Bangkok  50000.0
+3  Dan   45  Bangkok      NaN
+      city  salary_mean  name_count
+0  Bangkok     55500.25           3
+1   Phuket     42000.00           1
+  name  age     city        salary
+0  Ann   34  Bangkok  50000.000000
+1  Bob   28   Phuket  42000.000000
+2  Cat   34  Bangkok  61000.500000
+3  Dan   45  Bangkok  51000.166667
+[[34, 50000],
+ [28, 42000]]
+```
+
+data frame คือตารางที่แต่ละคอลัมน์มีชื่อ เหมือน `DataFrame` ของ pandas ใช้โหลดไฟล์ CSV
+ทำความสะอาดและสำรวจข้อมูล แล้วแปลงตัวเลขเป็น tensor ให้ `ml` และ `nn` คอลัมน์หนึ่งเก็บตัวเลข
+(ค่าที่หายไปคือ NaN) หรือข้อความ (ค่าที่หายไปคือข้อความว่าง) frame เป็น handle ชนิด LONG
+ทุกฟังก์ชันคืน frame ใหม่โดยไม่แตะของเดิม มีเพียง `DF_Set` และ `DF_SetText` ที่แก้ช่องในที่เดิม
+frame ที่กรองหรือเรียงแล้วยังคงเลขแถวเดิมเหมือน pandas (`DF_ResetIndex` เริ่มนับ 0 ใหม่)
+คอลัมน์ที่เป็นจำนวนเต็มล้วนพิมพ์โดยไม่มีทศนิยม เว้นแต่มีค่าที่หายไปอยู่
+
+รายชื่อคอลัมน์เขียนเป็นข้อความ `"age, salary"` (ชื่อที่มีจุลภาคหรือช่องว่างใส่ไว้ใน backtick)
+นิพจน์ของการกรองและการคำนวณรู้จักตัวเลข ข้อความในเครื่องหมายคำพูด ชื่อคอลัมน์ `+ - * / % ^`,
+`abs sqrt log log10 exp round floor ceil min max`, `= <> != < <= > >=`, `and or not`,
+วงเล็บ, `isna(col)`, `notna(col)` และ `col in ('a', 'b')` การเปรียบเทียบกับค่าที่หายไป
+เป็นเท็จ (ยกเว้น `<>` เป็นจริง)
+
+- ไฟล์และข้อความ: `DF_ReadCSV(file$[, delimiter$[, header]])` (RFC 4180; `";"`, `"tab"`
+  หรืออักขระใดก็ได้; ช่องว่าง `NA`, `NaN`, `null`, `N/A` และ `None` คือค่าที่หายไป),
+  `DF_ParseCSV(text$[, ...])`, `DF_SaveCSV df, file$[, delimiter$]`, `DF_ToCSV$`
+- ดูข้อมูล: `DF_Print df[, maxRows]` และ `DF_Str$` (เกิน `maxRows` ซึ่งค่าเริ่มต้นคือ 10
+  จะแสดงแถวต้นและท้าย; 0 แสดงทั้งหมด), `DF_Rows`, `DF_Cols`, `DF_Shape$`, `DF_Names$`,
+  `DF_Name$(df, i)`, `DF_Type$(df, col$)`, `DF_Head(df[, n])`, `DF_Tail`,
+  `DF_Unique$(df, col$)` (บรรทัดละค่า), `DF_ValueCounts`, `DF_Describe` (count, mean,
+  std, min, ควอไทล์, max คำนวณแบบเดียวกับ pandas)
+- คอลัมน์และแถว: `DF_Select(df, cols$)`, `DF_Drop`, `DF_Rename(df, old$, new$)`,
+  `DF_Filter(df, condition$)`, `DF_Where(df, maskTensor)`,
+  `DF_Sort(df, "dept, age desc"[, descending])` (ค่าที่หายไปอยู่ท้าย ค่าเท่ากันคงลำดับเดิม),
+  `DF_DropDuplicates`
+- สถิติ: `DF_GroupBy(df, keys$, aggs$)` เขียนเป็น `"col:func"` (`sum mean count size min max
+  std median first nunique` ได้คอลัมน์ชื่อ `col_func` หรือตั้งชื่อเองด้วย
+  `"salary:mean as avg_pay"`)
+- ค่าที่หายไปและชนิด: `DF_FillNA(df, how$[, cols$])` (`"mean"`, `"median"`, `"mode"`
+  หรือค่าที่ต้องการ), `DF_DropNA(df[, cols$])`,
+  `DF_AsType(df, col$, "number" | "text" | "coerce")`
+- คอลัมน์ใหม่และ tensor: `DF_Compute(df, newCol$, expr$)`, `DF_SetColumn(df, col$, tensor)`,
+  `DF_Column(df, col$)`, `DF_ToTensor(df[, cols$])`, `DF_FromTensor(t[, names$])`,
+  `DF_GetDummies(df[, cols$[, dropFirst]])` (one-hot ชื่อ `col_value`),
+  `DF_LabelEncode(df, col$)` (ชื่อคลาสได้จาก `DF_Classes$`)
+- รวมตาราง: `DF_Merge(a, b, on$[, how$])` (`"inner"`, `"left"`, `"outer"`; key ที่หายไป
+  ไม่จับคู่กับอะไร), `DF_Concat(a, b)`
+- ช่อง: `DF_Get#(df, row, col$)`, `DF_GetText$`, `DF_IsNA`, `DF_Set df, row, col$, value`,
+  `DF_SetText` (แถวเริ่มนับจาก 0)
+- `DF_Copy`, `DF_ResetIndex(df[, keep])`, `DF_Free`
+
+## onnx
+
+เทรนใน Python แล้วรันใน BASIC โดย export โมเดลจาก PyTorch:
+
+```python
+torch.onnx.export(model.eval(), (torch.randn(1, 4),), "iris.onnx",
+                  input_names=["x"], output_names=["scores"],
+                  dynamic_axes={"x": {0: "batch"}, "scores": {0: "batch"}})
+```
+
+<!-- docs-test: skip needs a model file -->
+```basic
+'$IMPORT:'onnx'
+DEFLNG A-Z
+model = Onnx_Load("iris.onnx")
+PRINT Onnx_Info$(model)
+x = Tensor_From("[[5.1, 3.5, 1.4, 0.2], [6.7, 3.0, 5.2, 2.3]]")
+scores = Onnx_Run(model, x)
+Tensor_Print Tensor_ArgMax(scores, -1)
+Onnx_Free model
+```
+
+ONNX คือรูปแบบไฟล์ที่ PyTorch (`torch.onnx.export`), TensorFlow (`tf2onnx`),
+scikit-learn (`skl2onnx`) และ framework ส่วนใหญ่ใช้ export โมเดลที่เทรนแล้ว
+`'$IMPORT:'onnx'` รันไฟล์เหล่านี้ได้ (ใช้งานอย่างเดียว ไม่เทรน) input และ output เป็น tensor
+การคูณเมทริกซ์และ convolution ขนาดใหญ่ทำบน GPU เมื่อมีการ์ดจอให้ใช้
+
+- `model = Onnx_Load(fileName$)` (น้ำหนักที่เก็บแยกไฟล์จะอ่านจากโฟลเดอร์เดียวกัน; โมเดลที่ใช้
+  operator ที่ไลบรารียังไม่รองรับจะหยุดตรงนี้และบอกชื่อ operator), `Onnx_Free model`
+- input เดียว output เดียว: `y = Onnx_Run(model, x)`
+- หลายตัว: `Onnx_SetInput model, inputName$, t` ทีละ input (`""` คือตัวแรก) แล้ว
+  `Onnx_RunAll model` จากนั้น `Onnx_Output(model, outputName$)` หรือ
+  `Onnx_OutputAt(model, index)`
+- ดูข้างใน: `Onnx_Info$(model)` (input, output, opset, โปรแกรมที่สร้าง, operator),
+  `Onnx_InputCount` / `Onnx_OutputCount`, `Onnx_InputName$` / `Onnx_OutputName$(model, index)`,
+  `Onnx_InputShape$` / `Onnx_OutputShape$` (ขนาดที่เป็นชื่อ เช่น `batch` กำหนดตอนรัน)
+- ค่าเป็น `SINGLE` input และ output ที่เป็นจำนวนเต็ม (เลข token, เลขคลาส) เป็นจำนวนเต็มที่แม่นยำ
+  ถึง 16,777,216
+- operator: 112 ตัวของ opset 7 ถึง 21 พอสำหรับ MLP, CNN (แบบ ResNet และ MobileNet รวม
+  depthwise และ grouped convolution) และ Transformer encoder ที่ export มา ยังไม่รองรับ
+  convolution 3 มิติ, control flow (`If`, `Loop`, `Scan`), operator แบบ quantized,
+  tensor ข้อความ และ domain อื่นเช่น `com.microsoft`
+
+## llm
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'llm'
+DEFLNG A-Z
+Tensor_Device "cpu"
+Tensor_Seed 31
+FOR i = 1 TO 40: txt$ = txt$ + "abc": NEXT
+tok = LLM_CharTokenizer(txt$)
+ids = LLM_Encode(tok, txt$)
+PRINT LLM_VocabSize(tok); Tensor_Size&&(ids)
+model = LLM_GPT(LLM_VocabSize(tok), 8, 1, 2, 16)
+opt = NN_Optimizer(model, "adamw", 0.01)
+FOR i = 1 TO 30: loss# = LLM_TrainText#(model, opt, ids, 2, 8): NEXT
+PRINT LLM_Generate$(model, tok, "abc", 6, 0)
+PRINT LLM_Decode$(tok, LLM_Encode(tok, "cab"))
+```
+
+<!-- expected output -->
+```text
+ 3  120
+abcabc
+cab
+```
+
+โมเดลภาษาแบบ `transformers` ของ Hugging Face และ nanoGPT: tokenizer, โมเดล GPT ที่สร้างจาก
+Transformer block, การเทรนบนข้อความ, น้ำหนัก GPT-2 และการสร้างข้อความ โมเดลเป็นโมเดลของ
+`nn` จึงใช้ `NN_Optimizer`, `NN_Save`, `NN_Load`, `NN_Forward` และ `NN_Summary$` ได้
+เลข token เป็น tensor
+
+- tokenizer: `LLM_CharTokenizer(txt$)` (อักขระละหนึ่ง token),
+  `LLM_TrainBPE(txt$, vocabSize[, minCount])` (byte-level BPE แบบ GPT-2 ที่เรียนจากข้อความ),
+  `LLM_LoadTokenizer(folder$)` (`vocab.json` + `merges.txt` หรือ `tokenizer.json` ของ
+  Hugging Face; tokenizer ของ GPT-2 ให้เลขตรงกับ Python), `LLM_SaveTokenizer tok, folder$`,
+  `LLM_Encode(tok, txt$)`, `LLM_Decode$(tok, ids)`, `LLM_VocabSize`,
+  `LLM_TokenText$(tok, id)`, `LLM_TokenId(tok, piece$)` (-1 ถ้าไม่ใช่ token เดียว),
+  `LLM_FreeTokenizer` และ `LLM_ReadFile$(file$)` อ่านไฟล์ข้อความทั้งไฟล์
+- GPT ใหม่: `LLM_GPT(vocab, context, layers, heads, dims[, dropout])` (embedding ของ
+  token และตำแหน่ง, Transformer block ที่มี causal multi-head attention, น้ำหนัก output
+  ใช้ร่วมกับ embedding) รับเลข token (N, T) ให้คะแนน (N, T, vocab) `LLM_Context(model)`
+  คือ T ที่ยาวที่สุด สร้างเองทีละชั้นได้ด้วย `LLM_Positions`, `LLM_Attention`, `LLM_Block`,
+  `LLM_TiedHead` ร่วมกับ `NN_Embedding` และ `NN_LayerNorm`
+- การเทรน: `LLM_TrainText#(model, opt, ids[, iters[, batch[, context[, clip]]]])` เทรน
+  `iters` รอบบนช่วงข้อความที่สุ่มจาก `ids` แล้วคืนค่า loss เฉลี่ย, `LLM_EvalText#` วัดโดยไม่เทรน,
+  `LLM_Batch ids, batch, context, x, y` ให้ช่วงข้อความสำหรับลูปที่เขียนเอง
+- การสร้างข้อความ: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP]]])`
+  คืนข้อความที่ต่อจาก prompt (temperature 0 เลือก token ที่น่าจะเป็นที่สุด; หยุดหลัง
+  `<|endoftext|>` และได้ผลเดิมเมื่อใช้ `Tensor_Seed` เดิม) เก็บ key และ value ของ token
+  ก่อนหน้าไว้ token ใหม่แต่ละตัวจึงคำนวณแค่ขั้นเดียว `LLM_GenerateIds` ทำงานกับ tensor ของ
+  token และ `LLM_Logits(model, ids)` ให้คะแนน
+- GPT-2: `LLM_LoadGPT2(folder$)` อ่านโฟลเดอร์ GPT-2 ของ Hugging Face (`config.json` +
+  `model.safetensors` เช่น gpt2, distilgpt2, gpt2-medium) แล้วโหลด tokenizer จากโฟลเดอร์
+  เดียวกัน `LLM_SaveGPT2 model, folder$` เขียนโฟลเดอร์ที่ `GPT2LMHeadModel.from_pretrained`
+  อ่านได้
+
+<!-- docs-test: skip needs the GPT-2 files -->
+```basic
+'$IMPORT:'llm'
+gpt2 = LLM_LoadGPT2("gpt2")       ' config.json, model.safetensors
+tok = LLM_LoadTokenizer("gpt2")   ' vocab.json, merges.txt
+Tensor_Seed 1
+PRINT LLM_Generate$(gpt2, tok, "The meaning of life is", 40, 0.7, 50, 0.9)
+```
