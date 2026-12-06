@@ -1,0 +1,19 @@
+id,name,age,city,dept,salary,score,joined,note
+2,Mary Jones,28,Chiang Mai,HR,42000,7.25,2019-06-01,
+3,"O'Brien, Pat",45,Bangkok,Eng,78000,9.0999999999999996,2018-03-20,"line one
+line two"
+4,Somchai,,Phuket,Sales,39000.75,6.5,2021-07-09,
+5,Anong,31,,Sales,,7.75,2022-02-14,
+6,Li Wei,29,Bangkok,HR,45500,8,2020-11-30,"x,y"
+7,Nok,52,Chiang Mai,Eng,91000,9.5,2015-05-05,
+8,Dao,38,Phuket,Sales,52000,6.5,2017-09-12,
+9,Ploy,26,Bangkok,Eng,48000.25,7,2023-01-02,
+10,Tom,41,Chiang Mai,HR,,8.25,2016-08-22,
+12,Arm,,Phuket,Eng,70500,,2018-04-18,
+13,Boss,60,Bangkok,Mgmt,150000,9.9000000000000004,2010-01-01,
+14,Fah,23,Chiang Mai,Sales,33000,5.5,2024-03-03,
+16,Jim,47,Bangkok,Mgmt,130000.5,9,2012-06-06,
+17,Kai,30,Bangkok,Eng,62000,8.75,2021-09-09,
+18,Lek,36,Chiang Mai,Eng,66000,8,2019-02-02,
+19,Mint,27,Phuket,Sales,36500,6,2022-12-12,
+20,Nan,33,,HR,43000,7.5,2018-08-08,

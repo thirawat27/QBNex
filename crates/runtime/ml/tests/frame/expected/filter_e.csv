@@ -1,0 +1,12 @@
+id,name,age,city,dept,salary,score,joined,note
+1,"Smith, John",34,Bangkok,Eng,55000.5,8.5,2020-01-15,"said ""hi"""
+3,"O'Brien, Pat",45,Bangkok,Eng,78000,9.0999999999999996,2018-03-20,"line one
+line two"
+7,Nok,52,Chiang Mai,Eng,91000,9.5,2015-05-05,
+8,Dao,38,Phuket,Sales,52000,6.5,2017-09-12,
+11,"Kim ""KJ"" Lee",34,Bangkok,Sales,61000,7.5,2019-12-31,
+12,Arm,,Phuket,Eng,70500,,2018-04-18,
+13,Boss,60,Bangkok,Mgmt,150000,9.9000000000000004,2010-01-01,
+16,Jim,47,Bangkok,Mgmt,130000.5,9,2012-06-06,
+17,Kai,30,Bangkok,Eng,62000,8.75,2021-09-09,
+18,Lek,36,Chiang Mai,Eng,66000,8,2019-02-02,

@@ -1,0 +1,8 @@
+id,name,age,city,dept,salary,score,joined,note
+1,"Smith, John",34,Bangkok,Eng,55000.5,8.5,2020-01-15,"said ""hi"""
+3,"O'Brien, Pat",45,Bangkok,Eng,78000,9.0999999999999996,2018-03-20,"line one
+line two"
+6,Li Wei,29,Bangkok,HR,45500,8,2020-11-30,"x,y"
+13,Boss,60,Bangkok,Mgmt,150000,9.9000000000000004,2010-01-01,
+16,Jim,47,Bangkok,Mgmt,130000.5,9,2012-06-06,
+17,Kai,30,Bangkok,Eng,62000,8.75,2021-09-09,

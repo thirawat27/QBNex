@@ -1,0 +1,11 @@
+dept,city,salary_sum,id_count
+Eng,Bangkok,243000.75,4
+Eng,Chiang Mai,157000,2
+Eng,Phuket,70500,1
+HR,Bangkok,45500,1
+HR,Chiang Mai,42000,2
+HR,Phuket,44000,1
+Mgmt,Bangkok,280000.5,2
+Sales,Bangkok,61000,1
+Sales,Chiang Mai,33000,1
+Sales,Phuket,127500.75,3
