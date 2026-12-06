@@ -3,7 +3,7 @@
   "displayName": "QBNex BASIC",
   "description": "QBasic, QuickBASIC and QB64 for the QBNex compiler: highlighting, snippets, live diagnostics, go to definition, hover, formatting, debugging, and one-key Run / Compile.",
   "version": "1.0.0",
-  "publisher": "qbnex",
+  "publisher": "thirawat27",
   "license": "GPL-3.0-or-later",
   "icon": "images/icon.png",
   "galleryBanner": {
@@ -262,7 +262,7 @@
     "configurationDefaults": {
       "[qbasic]": {
         "editor.formatOnSave": true,
-        "editor.defaultFormatter": "qbnex.qbnex",
+        "editor.defaultFormatter": "thirawat27.qbnex",
         "editor.insertSpaces": true,
         "editor.tabSize": 4
       }

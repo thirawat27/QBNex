@@ -84,12 +84,12 @@ Publish this one `.vsix` file to both stores, so both get exactly the same packa
 2. Create a personal access token: *User settings > Personal access tokens > New Token*,
    Organization **All accessible organizations**, Scopes *Custom defined* >
    **Marketplace > Manage**. Copy it.
-3. Create the publisher at <https://marketplace.visualstudio.com/manage>: the ID must be
-   **`qbnex`**, the `publisher` field of `package.json`.
+3. Use the publisher **`thirawat27`** at <https://marketplace.visualstudio.com/manage>.
+   That ID is the `publisher` field of `package.json`.
 4. Save the token for vsce:
 
    ```powershell
-   npx @vscode/vsce login qbnex
+   npx @vscode/vsce login thirawat27
    ```
 
 ### Open VSX
@@ -98,15 +98,8 @@ Publish this one `.vsix` file to both stores, so both get exactly the same packa
 2. In your profile, connect an Eclipse account and sign the **Eclipse Foundation
    Open VSX Publisher Agreement** (publishing is refused without it).
 3. Create an access token at <https://open-vsx.org/user-settings/tokens>. Copy it.
-4. Create the namespace (once). It must be **`qbnex`**, the same as the publisher:
-
-   ```powershell
-   $env:OVSX_PAT = '<your Open VSX token>'
-   npx ovsx create-namespace qbnex
-   ```
-
-   To get the "verified" mark on the namespace, ask for ownership in an issue at
-   <https://github.com/EclipseFdn/open-vsx.org/issues>.
+4. Publish into the existing namespace **`thirawat27`**, the same as the publisher.
+   It is already verified. Do not create a `qbnex` namespace.
 
 ## Publish
 
@@ -120,8 +113,8 @@ npx ovsx publish qbnex-1.0.0.vsix
 ```
 
 Instead of `vsce login` you can set `$env:VSCE_PAT = '<your Azure DevOps token>'`.
-To check a token before publishing: `npx @vscode/vsce verify-pat qbnex` and
-`npx ovsx verify-pat qbnex`.
+To check a token before publishing: `npx @vscode/vsce verify-pat thirawat27` and
+`npx ovsx verify-pat thirawat27`.
 
 The Marketplace page shows up a few minutes after the upload (it is scanned first).
 Open VSX shows it at once.
