@@ -18,7 +18,7 @@ use std::path::Path;
 // ====================================================================== helpers
 
 /// Height, width and channel count of an image; `[H, W]` counts as one channel.
-fn dims(img: &Tensor) -> Result<(usize, usize, usize)> {
+pub(crate) fn dims(img: &Tensor) -> Result<(usize, usize, usize)> {
     let (h, w, c) = match *img.shape() {
         [h, w] => (h, w, 1),
         [h, w, c] => (h, w, c),
@@ -35,7 +35,7 @@ fn dims(img: &Tensor) -> Result<(usize, usize, usize)> {
 
 /// A tensor like `like`: `[H, W]` when `like` was 2-D and there is one channel,
 /// otherwise `[H, W, C]`.
-fn rebuild(like: &Tensor, h: usize, w: usize, c: usize, data: Vec<f32>) -> Result<Tensor> {
+pub(crate) fn rebuild(like: &Tensor, h: usize, w: usize, c: usize, data: Vec<f32>) -> Result<Tensor> {
     if like.ndim() == 2 && c == 1 { Tensor::new(&[h, w], data) } else { Tensor::new(&[h, w, c], data) }
 }
 
@@ -81,7 +81,7 @@ fn map_color(img: &Tensor, f: impl Fn(f32) -> f32) -> Result<Tensor> {
 }
 
 /// BT.601 luma of one pixel.
-fn luma(r: f32, g: f32, b: f32) -> f32 {
+pub(crate) fn luma(r: f32, g: f32, b: f32) -> f32 {
     0.299 * r + 0.587 * g + 0.114 * b
 }
 
@@ -1138,7 +1138,7 @@ pub fn integral_image(img: &Tensor) -> Result<Tensor> {
 // ====================================================================== drawing
 
 /// How an RGB color is written into a pixel of `c` channels (gray uses its luma; alpha is untouched).
-fn paint(data: &mut [f32], w: usize, h: usize, c: usize, y: isize, x: isize, color: [f32; 3]) {
+pub(crate) fn paint(data: &mut [f32], w: usize, h: usize, c: usize, y: isize, x: isize, color: [f32; 3]) {
     if y < 0 || x < 0 || y >= h as isize || x >= w as isize {
         return;
     }

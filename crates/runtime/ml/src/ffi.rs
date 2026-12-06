@@ -23,6 +23,7 @@ use crate::{MlError, Result, bail, classic, io, rng, vision};
 
 // The exports of the newer modules live in files of their own (ffi/<name>.rs);
 // build.rs finds them there. They share this file's state through `run`.
+pub mod detect;
 pub mod frame;
 pub mod llm;
 pub mod onnx;
@@ -37,6 +38,8 @@ struct State {
     error: Vec<u8>,
     handles: Vec<i32>,
     count: i64,
+    /// The scale and padding of the last letterboxed image (see `ffi/detect.rs`).
+    detect_info: String,
 }
 
 thread_local! {
