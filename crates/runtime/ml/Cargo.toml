@@ -1,0 +1,29 @@
+[package]
+name = "qb-ml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "QBNex machine learning library: tensors, autograd, neural networks, classic ML and image processing, with GPU compute on wgpu (qb_ml_* functions for the BASIC stdlib). Pure Rust."
+publish = false
+
+[lib]
+name = "qb_ml"
+path = "src/lib.rs"
+
+[dependencies]
+# image files for the vision module (the same decoders the runtime uses for _LOADIMAGE)
+png = "0.18"
+zune-jpeg = "0.5.15"
+# safetensors headers (the weight format PyTorch and Hugging Face share)
+serde_json = "1.0.154"
+
+[features]
+# Matrix products and convolutions on the GPU through wgpu compute shaders.
+# Without it (or without an adapter) everything runs on the CPU.
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "30", optional = true }
+pollster = { version = "1", optional = true }
+bytemuck = { version = "1", optional = true }

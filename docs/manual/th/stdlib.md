@@ -12,6 +12,7 @@
 วางบรรทัด import ตรงไหนของไฟล์หลักก็ได้ (ดู[ส่วนขยายของภาษา](language.md#โมดูลไลบรารีมาตรฐาน-importname))
 แต่ละโมดูลถูกโหลดเพียงครั้งเดียว จะ import ในลำดับใดก็ได้ และแม้โมดูลอื่นจะ
 import โมดูลนั้นซ้ำก็ไม่เป็นไร `'$IMPORT:'qbnex'` import ทุกโมดูลในครั้งเดียว
+(ยกเว้นโมดูล AI คือ `tensor`, `nn`, `ml` และ `vision` ซึ่งต้อง import ด้วยชื่อ)
 
 <!-- docs-test: output -->
 ```basic
@@ -47,10 +48,11 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 สถานะ: ทุกโมดูลในหน้านี้ **ใช้ได้แล้ว** โมดูล native (`regex`, `hash`, `zip`,
 `http`, `utf8`, `datetime`) เรียกไลบรารี Rust `crates/runtime/ext` (Rust ล้วน
 ไม่ใช้ OpenSSL) ซึ่งถูกลิงก์เข้าไปในโปรแกรม native ทุกตัว โมดูลกลุ่มนี้ใช้ไม่ได้ใน
-[รุ่นเว็บ](web.md) ส่วนโมดูลที่เขียนด้วย BASIC ใช้ได้ทั้งในโปรแกรม native และในรุ่นเว็บ
+[รุ่นเว็บ](web.md) โมดูล AI (`tensor`, `nn`, `ml`, `vision`) เรียก `crates/runtime/ml`
+ในแบบเดียวกัน ส่วนโมดูลที่เขียนด้วย BASIC ใช้ได้ทั้งในโปรแกรม native และในรุ่นเว็บ
 
 ตัวอย่างโปรแกรมเต็มที่ใช้ทุกโมดูล (นับคำ, JSON, อ่าน log ด้วย regex, CSV, สำรองไฟล์เป็น zip
-พร้อม checksum, ปฏิทิน, HTTP และอื่นๆ) อยู่ใน [`examples/stdlib`](../../../examples/stdlib/README.md)
+พร้อม checksum, ปฏิทิน, HTTP, neural network, computer vision และอื่นๆ) อยู่ใน [`examples/stdlib`](../../../examples/stdlib/README.md)
 
 ## ภาพรวม
 
@@ -72,7 +74,11 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 | [`http`](#http) | HTTP/HTTPS client (native) |
 | [`utf8`](#utf8) | ข้อความ UTF-8 แบบนับเป็นตัวอักษร, ตัวพิมพ์ใหญ่เล็ก, normalization, CP437 (native) |
 | [`datetime`](#datetime) | วันเวลาในรูปมิลลิวินาทีนับจากปี 1970: ISO 8601, จัดรูปแบบ, parse, แยกส่วน (native) |
-| `qbnex` | ทุกโมดูลใน import เดียว |
+| [`tensor`](#tensor) | array หลายมิติแบบ NumPy พร้อม autograd แบบ PyTorch คูณเมทริกซ์บน GPU (native) |
+| [`nn`](#nn) | neural network: layer, loss, optimizer, การเทรน, น้ำหนักแบบ safetensors (native) |
+| [`ml`](#ml) | machine learning แบบดั้งเดิมสไตล์ scikit-learn: โมเดล, แบ่งข้อมูล, ตัววัดผล (native) |
+| [`vision`](#vision) | ภาพและ computer vision แบบ OpenCV และ torchvision (native) |
+| `qbnex` | ทุกโมดูลใน import เดียว ยกเว้นโมดูล AI (import ด้วยชื่อ) |
 
 `ext` เป็นส่วนเชื่อมต่อที่โมดูล native ใช้ร่วมกัน และ `oop.class` /
 `oop.interface` เป็น runtime ที่ [CLASS](language.md) ใช้ โปรแกรมไม่ต้องเรียกโมดูลเหล่านี้โดยตรง
@@ -619,3 +625,257 @@ Tuesday 05 March 2024, 07:08
 ชื่อวัน, `%B`/`%b` ชื่อเดือน, `%j` วันที่ของปี, `%V` สัปดาห์แบบ ISO, `%z`
 `+0700`, `%:z` `+07:00`, `%s` วินาทีแบบ Unix, `%F` = `%Y-%m-%d`, `%T` =
 `%H:%M:%S`, `%%` เครื่องหมายเปอร์เซ็นต์
+
+## tensor
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'tensor'
+DEFLNG A-Z
+Tensor_Device "cpu"
+a = Tensor_From("[[1, 2, 3], [4, 5, 6]]")
+PRINT Tensor_Shape$(a); Tensor_Total#(a); Tensor_Get#(a, "1, 2")
+Tensor_Print Tensor_MatMul(a, Tensor_Transpose(a))
+Tensor_Print Tensor_Mean(Tensor_Add(a, Tensor_From("[10, 20, 30]")), 0)
+Tensor_Print Tensor_Column(a, -1)
+w = Tensor_From("[1, -2, 3]")
+Tensor_RequiresGrad w
+Tensor_Backward Tensor_Sum(Tensor_Mul(w, w))
+Tensor_Print Tensor_Grad(w)
+```
+
+<!-- expected output -->
+```text
+(2, 3) 21  6
+[[14, 32],
+ [32, 77]]
+[12.5, 23.5, 34.5]
+[3, 6]
+[2, -4, 6]
+```
+
+tensor คือ array หลายมิติของค่า SINGLE เหมือน array ของ NumPy หรือ tensor ของ
+PyTorch โปรแกรมถือไว้เป็น handle ชนิด LONG (ใช้ `DEFLNG A-Z` หรือ `DIM t AS LONG`)
+ทุกฟังก์ชันคืน tensor ตัวใหม่และไม่แก้ตัวที่รับเข้ามา shape เขียนเป็นข้อความ
+`"2, 3"`, `"(2, 3)"` และ `"2x3"` มีความหมายเดียวกัน ส่วน `-1` ใน `Tensor_Reshape` หมายถึง
+"ที่เหลือทั้งหมด" การคำนวณระหว่าง tensor สองตัว broadcast แบบ NumPy แกนนับจาก 0
+และแกนที่ติดลบนับจากท้าย
+
+- สร้าง: `Tensor_From("[[1, 2], [3, 4]]")` (หรือ `"1 2; 3 4"`), `Tensor_Zeros`,
+  `Tensor_Ones`, `Tensor_Full(shape$, v)`, `Tensor_Rand` (0 .. 1), `Tensor_Randn`
+  (แจกแจงปกติ), `Tensor_Randint(lo, hi, shape$)`, `Tensor_Arange(start, finish[, step])`,
+  `Tensor_Linspace`, `Tensor_Eye`, `Tensor_Randperm` และ `Tensor_Seed` เพื่อให้สุ่มได้ผลเดิมทุกครั้ง
+  `Tensor_FromSingles(arr()[, shape$])` / `Tensor_FromDoubles` อ่านจาก array ของ BASIC
+  และ `Tensor_ToSingles t, arr()` / `Tensor_ToDoubles` เขียนกลับลง array (REDIM เริ่มที่ 0)
+- อ่านค่า: `Tensor_Shape$`, `Tensor_Dim(t, axis)`, `Tensor_NDim`, `Tensor_Size`,
+  `Tensor_Get#(t, "i, j")`, `Tensor_Set`, `Tensor_At#(t, i)` (ตำแหน่งแบบแบน),
+  `Tensor_Item#` (ค่าเดียว), `Tensor_Str$`, `Tensor_Print`
+- คำนวณ: `Tensor_Add`, `Sub`, `Mul`, `Div`, `Pow`, `Maximum`, `Minimum`, `MatMul`
+  (กฎแบบ NumPy รวมถึงแบบ batch), `Tensor_Compare(a, op$, b)` (ได้ 1 หรือ 0)
+  และแบบสเกลาร์ `Tensor_AddS`, `SubS`, `MulS`, `DivS`, `PowS`, `CompareS`, `RSubS`, `RDivS`
+- ฟังก์ชัน: `Tensor_Neg`, `Exp`, `Log`, `Sqrt`, `Abs`, `Sin`, `Cos`, `Tanh`, `Sigmoid`,
+  `Relu`, `LeakyRelu`, `Gelu`, `Silu`, `Softplus`, `Clip(t, lo, hi)`,
+  `Softmax(t[, axis])`, `LogSoftmax`, `Where(cond, a, b)`, `OneHot(t, classes)`
+- ลดรูปทั้งก้อนหรือตามแกน (`[, axis[, keepdim]]`): `Tensor_Sum`, `Mean`, `Max`, `Min`,
+  `Var`, `Std`, `Prod`, `ArgMax`, `ArgMin`, `CumSum` และ `Tensor_Total#`,
+  `Tensor_Average#` ที่คืนเป็นตัวเลข
+- รูปร่าง: `Tensor_Reshape`, `Permute(t, "2, 0, 1")`, `Transpose`, `Flatten`, `Squeeze`,
+  `Unsqueeze`, `Slice(t, axis, first, last[, step])` (เหมือน `t[first:last:step]`),
+  `Row(t, i)`, `Column(t, j)`, `Take(t, axis, i)`, `Select(t, axis, indexTensor)`,
+  `Concat(Tensor_List$(a, b, ...)[, axis])`, `Stack`
+- Autograd: สั่ง `Tensor_RequiresGrad t` คำนวณอะไรก็ได้ แล้วสั่ง `Tensor_Backward loss`
+  จากนั้น `Tensor_Grad(t)` จะให้ d loss / d t ส่วน `Tensor_ZeroGrad`, `Tensor_Detach`
+  และ `Tensor_GradMode(0)` (ไม่สร้างกราฟ ใช้ตอนทำนาย) ใช้ประกอบกัน
+  `Tensor_Loss(pred, target, kind$)` คำนวณ `"mse"`, `"l1"`, `"cross_entropy"`
+  (คะแนนเทียบกับหมายเลขคลาส) หรือ `"bce"`
+- ไฟล์: `Tensor_Save t, file$` และ `Tensor_Load(file$)` เลือกรูปแบบจากนามสกุล
+  `.npy` เป็นของ NumPy, `.safetensors` เป็นของ PyTorch และ Hugging Face
+  (`Tensor_Load(f$, 0, name$)` เลือก tensor ตัวเดียว `Tensor_FileNames$` แสดงรายชื่อ)
+  และ `.csv` เป็นตาราง (`Tensor_Load(f$, -1)` ข้ามแถวหัวตาราง `Tensor_CsvHeader$` อ่านหัวตาราง)
+  โหลดไฟล์ `idx` ของ MNIST และรูปภาพ (`.png`, `.jpg`, `.bmp`, `.ppm`, `.pgm`) ได้ด้วย
+
+tensor อยู่จนกว่าจะสั่ง `Tensor_Free t` หรือโปรแกรมจบ ในลูปให้ใช้ `m = Tensor_Mark` ...
+`Tensor_Release m` เพื่อคืนทุกตัวที่สร้างหลัง mark ยกเว้นตัวที่ `Tensor_Keep` ไว้
+`Tensor_Count` บอกว่ายังมีอยู่กี่ตัว
+
+ถ้าการเรียกล้มเหลว (เช่น shape ไม่ตรงกัน) โปรแกรมจะหยุดพร้อมข้อความ "Tensor error: ..."
+หลังสั่ง `Tensor_Strict 0` จะคืน 0 แทนและตั้ง `LastError`
+
+**GPU** `Tensor_Device "auto"` (ค่าเริ่มต้น) ส่งการคูณเมทริกซ์ขนาดใหญ่ไปที่การ์ดจอผ่าน wgpu
+(Vulkan, Metal หรือ DirectX 12 ไม่ต้องติดตั้ง CUDA) รวมถึงการคูณภายใน layer `Linear`
+และ `Conv2d` การคูณขนาดเล็ก งานทีละสมาชิก และการลดรูปทำบน CPU ทุกคอร์
+`Tensor_Device "gpu"` และ `"cpu"` ใช้เลือกเอง `Tensor_HasGPU` และ `Tensor_DeviceName$`
+บอกว่าเจออะไร ถ้าไม่มี GPU ที่ใช้ได้ ทุกอย่างจะทำบน CPU และได้ผลเหมือนกัน
+ตั้ง environment variable `QBNEX_ML_GPU=0` เพื่อปิด GPU
+
+## nn
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'nn'
+DEFLNG A-Z
+Tensor_Device "cpu"
+Tensor_Seed 3
+x = Tensor_From("[[0, 0], [0, 1], [1, 0], [1, 1]]")
+y = Tensor_From("[0, 1, 1, 0]")
+net = NN_Model
+NN_Linear net, 2, 16
+NN_Tanh net
+NN_Linear net, 16, 2
+opt = NN_Optimizer(net, "adam", 0.05)
+loss# = NN_Fit#(net, opt, x, y, "cross_entropy", 300, 4, 0)
+Tensor_Print NN_Classify(net, x)
+PRINT NN_ParamCount&&(net); NN_Evaluate#(net, x, y)
+NN_Save net, "xor.safetensors"
+PRINT Tensor_FileNames$("xor.safetensors")
+KILL "xor.safetensors"
+```
+
+<!-- expected output -->
+```text
+[0, 1, 1, 0]
+ 82  1
+0.weight (16, 2)
+0.bias (16,)
+2.weight (2, 16)
+2.bias (2,)
+```
+
+โมเดลคือ layer ที่เรียงซ้อนกัน เหมือน `torch.nn.Sequential` หรือ `Sequential` ของ Keras
+ทำงานกับข้อมูลเป็น batch: (ตัวอย่าง, feature) สำหรับ `Linear` และ
+(ตัวอย่าง, channel, สูง, กว้าง) สำหรับรูปภาพ
+
+- Layer: `NN_Linear model, in, out`, `NN_Conv2d model, inCh, outCh, kernel[, stride[, padding]]`,
+  `NN_MaxPool` / `NN_AvgPool model[, size]`, `NN_GlobalAvgPool`, `NN_Flatten`,
+  `NN_Dropout model, p`, `NN_BatchNorm model, features` (จำนวน channel หลัง conv),
+  `NN_LayerNorm`, `NN_Embedding model, count, dims` และ activation `NN_ReLU`,
+  `NN_LeakyReLU`, `NN_ELU`, `NN_GELU`, `NN_SiLU`, `NN_Sigmoid`, `NN_Tanh`, `NN_Softmax`
+  `NN_Layer model, spec$` เพิ่ม layer จากข้อความ (`"linear 2 16"`, `"conv2d 1 8 3 1 1"`, `"relu"`)
+- การเทรน: `opt = NN_Optimizer(model, kind$[, lr[, weightDecay]])` โดย kind เป็น
+  `"sgd"`, `"momentum"`, `"nesterov"`, `"adam"`, `"adamw"` หรือ `"rmsprop"`
+  จากนั้นใช้ `NN_Fit#(model, opt, x, y, loss$, epochs[, batch[, verbose]])` (สลับลำดับ
+  mini-batch ทุก epoch แสดงผลแต่ละ epoch ถ้า verbose ไม่ใช่ 0 คืน loss ล่าสุด)
+  หรือ `NN_TrainEpoch#` สำหรับทีละ epoch `NN_SetLR`, `NN_LR#` และ `NN_ClipGrad#`
+  (norm ของ gradient) ใช้ปรับการเทรน
+- ใช้โมเดล: `NN_Forward(model, x)` (มี gradient), `NN_Predict` (ทีละ batch ไม่มี gradient),
+  `NN_Classify` (หมายเลขคลาส), `NN_Evaluate#(model, x, y)` (ความแม่นยำ),
+  `NN_Accuracy#(pred, y)`, `NN_Train model, 0` (โหมดประเมินผล: ไม่มี dropout
+  และ BatchNorm ใช้ค่าสถิติที่สะสมไว้), `NN_Summary$`, `NN_ParamCount`,
+  `NN_Weight(model, "0.weight")`
+- เขียนลูปเอง: `NN_OptimizerFor(Tensor_List$(w, b), kind$, lr)` เทรน tensor อะไรก็ได้
+  แต่ละรอบคือ `NN_ZeroGrad opt` คำนวณ loss สั่ง `Tensor_Backward loss` แล้ว `NN_Step opt`
+- น้ำหนัก: `NN_Save model, "m.safetensors"` และ `NN_Load` ใช้ชื่อและการจัดเรียงแบบ
+  PyTorch (`"0.weight"` เป็น (out, in) และน้ำหนัก conv เป็น (out, in, kh, kw))
+  `state_dict` ของ `nn.Sequential` ใน PyTorch ที่มี layer เหมือนกันและบันทึกด้วย
+  `safetensors.torch.save_file` โหลดได้ทันที และ `safetensors.torch.load_file`
+  อ่านไฟล์ของเราได้
+
+## ml
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'ml'
+DEFLNG A-Z
+Tensor_Device "cpu"
+Tensor_Seed 5
+x = Tensor_Randn("50, 2")
+y = Tensor_AddS(Tensor_Sub(Tensor_MulS(Tensor_Column(x, 0), 3), Tensor_MulS(Tensor_Column(x, 1), 2)), 1)
+model = ML_LinearRegression(x, y)
+Tensor_Print ML_Param(model, "coef")
+PRINT ML_Info$(model)
+yTrue = Tensor_From("[0, 0, 1, 1, 2, 2]")
+yPred = Tensor_From("[0, 1, 1, 1, 2, 0]")
+PRINT USING "accuracy #.### f1 #.###"; ML_Accuracy#(yTrue, yPred); ML_Metric#("f1", yTrue, yPred)
+Tensor_Print ML_Confusion(yTrue, yPred)
+```
+
+<!-- expected output -->
+```text
+[3, -2]
+LinearRegression: coef, intercept
+accuracy 0.667 f1 0.656
+[[1, 1, 0],
+ [0, 2, 0],
+ [1, 0, 1]]
+```
+
+โมเดลสไตล์ scikit-learn X มีรูป (ตัวอย่าง, feature) ส่วน y เป็นหมายเลขคลาส 0, 1, 2, ...
+สำหรับตัวจำแนก หรือเป็นค่าตัวเลขสำหรับ regression โมเดลที่ fit แล้วเป็น handle
+
+- โมเดล: `ML_LinearRegression`, `ML_Ridge(x, y[, alpha])`,
+  `ML_Logistic(x, y[, lr[, epochs[, l2]]])` (สองคลาสขึ้นไป), `ML_KNN(x, y[, k[, classify]])`,
+  `ML_NaiveBayes` (Gaussian), `ML_DecisionTree(x, y[, maxDepth[, minSplit[, classify]]])`,
+  `ML_RandomForest(x, y[, trees[, maxDepth[, features[, classify]]]])`, `ML_KMeans(x, k)`,
+  `ML_PCA(x, components)`, `ML_StandardScaler`, `ML_MinMaxScaler`
+  ถ้า `classify` เป็น 0 KNN และต้นไม้จะทำ regression
+- ใช้งาน: `ML_Predict`, `ML_PredictProba`, `ML_Transform` (scaler, PCA, ระยะถึง centroid
+  ของ k-means), `ML_InverseTransform`, `ML_Score#(model, x, y)` (ความแม่นยำหรือ R²),
+  `ML_Param(model, name$)` (`"coef"`, `"intercept"`, `"centroids"`, `"components"`,
+  `"explained_variance_ratio"`, `"feature_importances"`, ... `ML_Info$` แสดงรายชื่อ), `ML_Free`
+- ข้อมูลและคะแนน: `ML_Split x, y, testFraction, xTrain, xTest, yTrain, yTest`,
+  `ML_Metric#(name$, yTrue, yPred)` ที่ใช้ `"accuracy"`, `"precision"`, `"recall"`, `"f1"`
+  (macro เติม `"_micro"` หรือ `"_weighted"` ได้), `"mse"`, `"rmse"`, `"mae"`, `"r2"`,
+  `"log_loss"`, `"roc_auc"` รวมถึง `ML_Confusion(yTrue, yPred)` และ
+  `ML_CrossVal#(kind$, x, y[, folds, settings...])` (ค่าเฉลี่ยของ k-fold
+  `ML_CrossValScores$` ให้คะแนนแต่ละ fold)
+
+## vision
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'vision'
+DEFLNG A-Z
+Tensor_Device "cpu"
+img = Tensor_Zeros("20, 30, 3")
+img = Vision_DrawRect(img, 2, 3, 6, 8, "1, 1, 1", 2)
+img = Vision_DrawRect(img, 12, 15, 5, 10, "0, 0, 1", 1)
+g = Vision_Gray(img)
+labels = Vision_Components(Tensor_Squeeze(Vision_Threshold(g, 0.05), -1), count)
+PRINT Tensor_Shape$(g); count
+PRINT Tensor_Shape$(Vision_Resize(img, 10, 15)); " "; Tensor_Shape$(Vision_CHW(img))
+Vision_Save img, "boxes.png"
+PRINT Tensor_Shape$(Vision_Load("boxes.png"))
+KILL "boxes.png"
+```
+
+<!-- expected output -->
+```text
+(20, 30, 1) 2
+(10, 15, 3) (3, 20, 30)
+(20, 30, 3)
+```
+
+รูปภาพคือ tensor (สูง, กว้าง, channel) ที่มีค่า 0 .. 1 โดย 1 channel คือภาพเทา 3 คือ RGB
+และ 4 คือ RGBA ภาพเทาจะเป็น (สูง, กว้าง) ก็ได้ สีเขียนเป็นข้อความ `"r, g, b"`
+
+<!-- docs-test: skip opens a window -->
+```basic
+'$IMPORT:'vision'
+SCREEN _NEWIMAGE(800, 400, 32)
+img = Vision_Load("photo.jpg")
+Vision_Show Vision_Resize(img, 300, 400), 0, 0
+Vision_Show Vision_Canny(Vision_Gray(img)), 400, 0
+shot = Vision_FromImage(_DEST)        ' the screen back as a tensor
+```
+
+- ไฟล์และหน้าจอ: `Vision_Load` (PNG, JPEG, BMP, PPM, PGM), `Vision_Save` (`.png`, `.bmp`,
+  `.ppm`, `.pgm`), `Vision_Show img[, x, y]` (วาดลงหน้าจอหรือภาพ 32 บิตปัจจุบัน)
+  และ `Vision_FromImage(handle[, keepAlpha])` (จาก `_LOADIMAGE`, `_NEWIMAGE` หรือหน้าจอ)
+- สี: `Vision_Gray`, `Vision_RGB`, `Vision_HSV`, `Vision_FromHSV`, `Vision_Brightness`,
+  `Vision_Contrast`, `Vision_Invert`, `Vision_Normalize(img, means$, stds$)`,
+  `Vision_Equalize`, `Vision_Histogram`
+- เรขาคณิต: `Vision_Resize(img, h, w[, "nearest"])`, `Vision_Crop`, `Vision_CenterCrop`,
+  `Vision_Pad`, `Vision_FlipH`, `Vision_FlipV`, `Vision_Rotate90`, `Vision_Rotate(img, degrees)`
+- ฟิลเตอร์: `Vision_Blur(img, sigma)` (Gaussian), `Vision_BoxBlur`, `Vision_Median`,
+  `Vision_Sharpen`, `Vision_Filter(img, kernel)`, `Vision_Sobel`, `Vision_SobelXY img, gx, gy`,
+  `Vision_Laplacian`, `Vision_Canny(img[, low, high])`
+- รูปทรง: `Vision_Threshold`, `Vision_Otsu` / `Vision_OtsuLevel#`, `Vision_AdaptiveThreshold`,
+  `Vision_Erode`, `Vision_Dilate`, `Vision_Opening`, `Vision_Closing`,
+  `Vision_Components(mask, count)` (ป้ายกำกับ 1 .. count), `Vision_Integral`,
+  `Vision_DrawRect`, `Vision_DrawLine`
+- สำหรับ network: `Vision_CHW` / `Vision_HWC` แปลงภาพไปและกลับจาก (channel, สูง, กว้าง)
+  และ `Vision_Batch(Tensor_List$(a, b, ...))` สร้าง (N, C, H, W) การทำ augmentation:
+  `Vision_RandomFlip`, `Vision_RandomCrop`, `Vision_RandomRotate`, `Vision_ColorJitter`
+- ชุดข้อมูล: `Vision_LoadFolder(dir$, h, w, labels)` อ่านโฟลเดอร์ที่แยกโฟลเดอร์ย่อยละหนึ่งคลาส
+  (`Vision_ClassName$(i)` บอกชื่อคลาส) `Vision_LoadMNIST(imagesFile$, labelsFile$, labels)`
+  ให้ (N, 1, 28, 28) และ `Vision_LoadCIFAR10(file$, labels)` ให้ (N, 32, 32, 3)

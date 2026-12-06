@@ -20,6 +20,11 @@ qb examples/stdlib/tour.bas -o tour
 | [`calendar_datetime.bas`](calendar_datetime.bas) | datetime, sys | A month calendar with ISO weeks (`calendar_datetime 2025 4`), days between dates, parsing and time zones |
 | [`config_result_sys.bas`](config_result_sys.bas) | result, sys, path, collections | Loads an INI file with errors as a `Result`; environment variables and `key=value` arguments override settings |
 | [`weather_http.bas`](weather_http.bas) | http, json, url | Current weather for three cities from a public web service, a POST with a header, a failed request (needs internet) |
+| [`ai_spiral_nn.bas`](ai_spiral_nn.bas) | nn, tensor | A neural network learns two interleaved spirals; its decision map drawn in text |
+| [`ai_shapes_cnn.bas`](ai_shapes_cnn.bas) | nn, vision | A convolutional network tells squares, crosses and diagonals apart; weights saved as safetensors |
+| [`ai_classic_ml.bas`](ai_classic_ml.bas) | ml | Five models compared with cross validation, scores and feature importance, PCA and k-means groups |
+| [`ai_vision_demo.bas`](ai_vision_demo.bas) | vision | Blur, Canny edges, Otsu threshold and boxes around the objects, on screen (a window; pass an image file to use your own) |
+| [`ai_gpu_matmul.bas`](ai_gpu_matmul.bas) | tensor | Matrix products timed on the CPU and the GPU |
 
 The programs that write files create them in the current folder and delete
 them before they end.

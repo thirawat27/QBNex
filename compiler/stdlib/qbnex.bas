@@ -11,6 +11,10 @@
 '   result       Result TYPE              core      LastError
 '   regex, hash, zip, http, utf8, datetime   (native: not in the web build)
 '   oop.class, oop.interface                  (used by CLASS)
+'
+' The AI modules tensor, nn, ml and vision are imported by name only: vision
+' uses graphics statements, which would open a window for every program that
+' imports 'qbnex', and the GPU runner is larger than the console one.
 '===============================================================================
 
 '$IMPORT:'core'

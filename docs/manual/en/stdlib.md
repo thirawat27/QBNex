@@ -13,7 +13,8 @@ module by its short name:
 The import line can be anywhere in the main file (see
 [language](language.md#standard-library-modules-importname)). Each module is
 loaded once, whatever the order, even when another module imports it too.
-`'$IMPORT:'qbnex'` imports every module at once:
+`'$IMPORT:'qbnex'` imports every module at once (except the AI modules
+`tensor`, `nn`, `ml` and `vision`, which are imported by name):
 
 <!-- docs-test: output -->
 ```basic
@@ -51,11 +52,13 @@ the error says which module has it.
 Status: all modules on this page are **Available**. The native modules
 (`regex`, `hash`, `zip`, `http`, `utf8`, `datetime`) call the Rust library
 `crates/runtime/ext` (pure Rust, no OpenSSL), which is linked into every
-native program; they are not available in the [web build](web.md). The BASIC
-modules work in native programs and in the web build.
+native program; they are not available in the [web build](web.md). The AI
+modules (`tensor`, `nn`, `ml`, `vision`) call `crates/runtime/ml` the same
+way. The BASIC modules work in native programs and in the web build.
 
 Complete programs that use every module (word counts, JSON, log scanning
-with regex, CSV, a zip backup with checksums, a calendar, HTTP and more) are
+with regex, CSV, a zip backup with checksums, a calendar, HTTP, neural
+networks, computer vision and more) are
 in [`examples/stdlib`](../../../examples/stdlib/README.md).
 
 ## Overview
@@ -78,7 +81,11 @@ in [`examples/stdlib`](../../../examples/stdlib/README.md).
 | [`http`](#http) | HTTP/HTTPS client (native) |
 | [`utf8`](#utf8) | UTF-8 text by character, case, normalization, CP437 (native) |
 | [`datetime`](#datetime) | Dates as milliseconds since 1970: ISO 8601, formatting, parsing, parts (native) |
-| `qbnex` | Every module in one import |
+| [`tensor`](#tensor) | N-dimensional arrays like NumPy, with autograd like PyTorch; GPU matrix products (native) |
+| [`nn`](#nn) | Neural networks: layers, losses, optimizers, training, safetensors weights (native) |
+| [`ml`](#ml) | Classic machine learning like scikit-learn: models, splits, metrics (native) |
+| [`vision`](#vision) | Images and computer vision like OpenCV and torchvision (native) |
+| `qbnex` | Every module in one import, except the AI modules (import those by name) |
 
 `ext` is the plumbing the native modules share, and `oop.class` /
 `oop.interface` are the runtime used by [CLASS](language.md); programs do not
@@ -638,3 +645,286 @@ Format codes: `%Y` year, `%m` month 01-12, `%d` day, `%H` hour 00-23, `%I`
 weekday name, `%B`/`%b` month name, `%j` day of the year, `%V` ISO week, `%z`
 `+0700`, `%:z` `+07:00`, `%s` Unix seconds, `%F` = `%Y-%m-%d`, `%T` =
 `%H:%M:%S`, `%%` a percent sign.
+
+## tensor
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'tensor'
+DEFLNG A-Z
+Tensor_Device "cpu"
+a = Tensor_From("[[1, 2, 3], [4, 5, 6]]")
+PRINT Tensor_Shape$(a); Tensor_Total#(a); Tensor_Get#(a, "1, 2")
+Tensor_Print Tensor_MatMul(a, Tensor_Transpose(a))
+Tensor_Print Tensor_Mean(Tensor_Add(a, Tensor_From("[10, 20, 30]")), 0)
+Tensor_Print Tensor_Column(a, -1)
+w = Tensor_From("[1, -2, 3]")
+Tensor_RequiresGrad w
+Tensor_Backward Tensor_Sum(Tensor_Mul(w, w))
+Tensor_Print Tensor_Grad(w)
+```
+
+<!-- expected output -->
+```text
+(2, 3) 21  6
+[[14, 32],
+ [32, 77]]
+[12.5, 23.5, 34.5]
+[3, 6]
+[2, -4, 6]
+```
+
+A tensor is an n-dimensional array of SINGLE values, like a NumPy array or
+a PyTorch tensor. A program holds it as a LONG handle (`DEFLNG A-Z` or
+`DIM t AS LONG`). Every function returns a new tensor and leaves its inputs
+alone. Shapes are text: `"2, 3"`, `"(2, 3)"` and `"2x3"` are the same, and
+`-1` in `Tensor_Reshape` means "the rest". Operations between two tensors
+broadcast like NumPy. Axes count from 0, and negative axes count from the end.
+
+- Make: `Tensor_From("[[1, 2], [3, 4]]")` (also `"1 2; 3 4"`),
+  `Tensor_Zeros`, `Tensor_Ones`, `Tensor_Full(shape$, v)`, `Tensor_Rand`
+  (0 .. 1), `Tensor_Randn` (normal), `Tensor_Randint(lo, hi, shape$)`,
+  `Tensor_Arange(start, finish[, step])`, `Tensor_Linspace`, `Tensor_Eye`,
+  `Tensor_Randperm`, and `Tensor_Seed` for repeatable random numbers.
+  `Tensor_FromSingles(arr()[, shape$])` / `Tensor_FromDoubles` read a BASIC
+  array, and `Tensor_ToSingles t, arr()` / `Tensor_ToDoubles` write one
+  (REDIMmed from 0).
+- Read: `Tensor_Shape$`, `Tensor_Dim(t, axis)`, `Tensor_NDim`,
+  `Tensor_Size`, `Tensor_Get#(t, "i, j")`, `Tensor_Set`, `Tensor_At#(t, i)`
+  (flat index), `Tensor_Item#` (one value), `Tensor_Str$`, `Tensor_Print`.
+- Arithmetic: `Tensor_Add`, `Sub`, `Mul`, `Div`, `Pow`, `Maximum`,
+  `Minimum`, `MatMul` (NumPy rules, batched), `Tensor_Compare(a, op$, b)`
+  (1 or 0), and the scalar forms `Tensor_AddS`, `SubS`, `MulS`, `DivS`,
+  `PowS`, `CompareS`, `RSubS`, `RDivS`.
+- Functions: `Tensor_Neg`, `Exp`, `Log`, `Sqrt`, `Abs`, `Sin`, `Cos`,
+  `Tanh`, `Sigmoid`, `Relu`, `LeakyRelu`, `Gelu`, `Silu`, `Softplus`,
+  `Clip(t, lo, hi)`, `Softmax(t[, axis])`, `LogSoftmax`, `Where(cond, a, b)`,
+  `OneHot(t, classes)`.
+- Reductions over all values or one axis (`[, axis[, keepdim]]`):
+  `Tensor_Sum`, `Mean`, `Max`, `Min`, `Var`, `Std`, `Prod`, `ArgMax`,
+  `ArgMin`, `CumSum`, plus `Tensor_Total#` and `Tensor_Average#` as numbers.
+- Shape: `Tensor_Reshape`, `Permute(t, "2, 0, 1")`, `Transpose`, `Flatten`,
+  `Squeeze`, `Unsqueeze`, `Slice(t, axis, first, last[, step])` (like
+  `t[first:last:step]`), `Row(t, i)`, `Column(t, j)`, `Take(t, axis, i)`,
+  `Select(t, axis, indexTensor)`, `Concat(Tensor_List$(a, b, ...)[, axis])`,
+  `Stack`.
+- Autograd: `Tensor_RequiresGrad t`, then any calculation, then
+  `Tensor_Backward loss`. After that, `Tensor_Grad(t)` gives d loss / d t.
+  `Tensor_ZeroGrad`, `Tensor_Detach` and `Tensor_GradMode(0)` (no graph, for
+  prediction) complete it. `Tensor_Loss(pred, target, kind$)` gives `"mse"`,
+  `"l1"`, `"cross_entropy"` (scores against class numbers) or `"bce"`.
+- Files: `Tensor_Save t, file$` and `Tensor_Load(file$)` choose the format
+  from the extension. `.npy` is NumPy, `.safetensors` is PyTorch and Hugging
+  Face (`Tensor_Load(f$, 0, name$)` picks one tensor; `Tensor_FileNames$`
+  lists them), and `.csv` is a table (`Tensor_Load(f$, -1)` skips a header
+  row; `Tensor_CsvHeader$` reads it). MNIST `idx` files and images
+  (`.png`, `.jpg`, `.bmp`, `.ppm`, `.pgm`) load too.
+
+Tensors live until `Tensor_Free t` or the end of the program. In a loop,
+`m = Tensor_Mark` ... `Tensor_Release m` frees everything made since the
+mark, except what `Tensor_Keep` kept. `Tensor_Count` tells how many are alive.
+
+A call that fails stops the program with "Tensor error: ..." (a wrong shape,
+for example). After `Tensor_Strict 0` it returns 0 instead and sets
+`LastError`.
+
+**GPU.** `Tensor_Device "auto"` (the default) sends large matrix products
+to the graphics card through wgpu (Vulkan, Metal or DirectX 12; no CUDA
+install needed). These include the products inside `Linear` and `Conv2d`
+layers. Small products, element-wise work and reductions run on all CPU
+cores. `Tensor_Device "gpu"` and `"cpu"` choose by hand.
+`Tensor_HasGPU` and `Tensor_DeviceName$` tell what was found. With no
+usable GPU, everything runs on the CPU and gives the same results. Setting
+the environment variable `QBNEX_ML_GPU=0` turns the GPU off.
+
+## nn
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'nn'
+DEFLNG A-Z
+Tensor_Device "cpu"
+Tensor_Seed 3
+x = Tensor_From("[[0, 0], [0, 1], [1, 0], [1, 1]]")
+y = Tensor_From("[0, 1, 1, 0]")
+net = NN_Model
+NN_Linear net, 2, 16
+NN_Tanh net
+NN_Linear net, 16, 2
+opt = NN_Optimizer(net, "adam", 0.05)
+loss# = NN_Fit#(net, opt, x, y, "cross_entropy", 300, 4, 0)
+Tensor_Print NN_Classify(net, x)
+PRINT NN_ParamCount&&(net); NN_Evaluate#(net, x, y)
+NN_Save net, "xor.safetensors"
+PRINT Tensor_FileNames$("xor.safetensors")
+KILL "xor.safetensors"
+```
+
+<!-- expected output -->
+```text
+[0, 1, 1, 0]
+ 82  1
+0.weight (16, 2)
+0.bias (16,)
+2.weight (2, 16)
+2.bias (2,)
+```
+
+A model is a stack of layers, like `torch.nn.Sequential` or a Keras
+`Sequential`. It works on batches: (samples, features) for `Linear` and
+(samples, channels, height, width) for images.
+
+- Layers: `NN_Linear model, in, out`,
+  `NN_Conv2d model, inCh, outCh, kernel[, stride[, padding]]`,
+  `NN_MaxPool` / `NN_AvgPool model[, size]`, `NN_GlobalAvgPool`,
+  `NN_Flatten`, `NN_Dropout model, p`, `NN_BatchNorm model, features`
+  (channels after a conv), `NN_LayerNorm`, `NN_Embedding model, count, dims`,
+  and the activations `NN_ReLU`, `NN_LeakyReLU`, `NN_ELU`, `NN_GELU`,
+  `NN_SiLU`, `NN_Sigmoid`, `NN_Tanh`, `NN_Softmax`. `NN_Layer model, spec$`
+  adds one from text (`"linear 2 16"`, `"conv2d 1 8 3 1 1"`, `"relu"`).
+- Training: `opt = NN_Optimizer(model, kind$[, lr[, weightDecay]])` with
+  kind `"sgd"`, `"momentum"`, `"nesterov"`, `"adam"`, `"adamw"` or
+  `"rmsprop"`. Then use
+  `NN_Fit#(model, opt, x, y, loss$, epochs[, batch[, verbose]])` (shuffled
+  mini-batches, prints each epoch unless verbose is 0, returns the last
+  loss) or `NN_TrainEpoch#` for one epoch. `NN_SetLR`, `NN_LR#` and
+  `NN_ClipGrad#` (gradient norm) adjust training.
+- Using a model: `NN_Forward(model, x)` (with gradients), `NN_Predict`
+  (in batches, no gradients), `NN_Classify` (class numbers),
+  `NN_Evaluate#(model, x, y)` (accuracy), `NN_Accuracy#(pred, y)`,
+  `NN_Train model, 0` (evaluation mode: no dropout, BatchNorm uses its
+  running statistics), `NN_Summary$`, `NN_ParamCount`,
+  `NN_Weight(model, "0.weight")`.
+- Your own loop: `NN_OptimizerFor(Tensor_List$(w, b), kind$, lr)` trains
+  any tensors. Each step is `NN_ZeroGrad opt`, the loss,
+  `Tensor_Backward loss`, then `NN_Step opt`.
+- Weights: `NN_Save model, "m.safetensors"` and `NN_Load`. The names and
+  layouts are PyTorch's (`"0.weight"` is (out, in), and conv weights are
+  (out, in, kh, kw)). The `state_dict` of a PyTorch `nn.Sequential` with
+  the same layers, saved with `safetensors.torch.save_file`, loads directly.
+  `safetensors.torch.load_file` reads our files.
+
+## ml
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'ml'
+DEFLNG A-Z
+Tensor_Device "cpu"
+Tensor_Seed 5
+x = Tensor_Randn("50, 2")
+y = Tensor_AddS(Tensor_Sub(Tensor_MulS(Tensor_Column(x, 0), 3), Tensor_MulS(Tensor_Column(x, 1), 2)), 1)
+model = ML_LinearRegression(x, y)
+Tensor_Print ML_Param(model, "coef")
+PRINT ML_Info$(model)
+yTrue = Tensor_From("[0, 0, 1, 1, 2, 2]")
+yPred = Tensor_From("[0, 1, 1, 1, 2, 0]")
+PRINT USING "accuracy #.### f1 #.###"; ML_Accuracy#(yTrue, yPred); ML_Metric#("f1", yTrue, yPred)
+Tensor_Print ML_Confusion(yTrue, yPred)
+```
+
+<!-- expected output -->
+```text
+[3, -2]
+LinearRegression: coef, intercept
+accuracy 0.667 f1 0.656
+[[1, 1, 0],
+ [0, 2, 0],
+ [1, 0, 1]]
+```
+
+Models in the style of scikit-learn. X is (samples, features), and y holds
+class numbers 0, 1, 2, ... for classifiers or values for regressors. A
+fitted model is a handle.
+
+- Models: `ML_LinearRegression`, `ML_Ridge(x, y[, alpha])`,
+  `ML_Logistic(x, y[, lr[, epochs[, l2]]])` (two or more classes),
+  `ML_KNN(x, y[, k[, classify]])`, `ML_NaiveBayes` (Gaussian),
+  `ML_DecisionTree(x, y[, maxDepth[, minSplit[, classify]]])`,
+  `ML_RandomForest(x, y[, trees[, maxDepth[, features[, classify]]]])`,
+  `ML_KMeans(x, k)`, `ML_PCA(x, components)`, `ML_StandardScaler`,
+  `ML_MinMaxScaler`. With `classify` 0, KNN and the trees do regression.
+- Use: `ML_Predict`, `ML_PredictProba`, `ML_Transform` (scalers, PCA,
+  distances to k-means centroids), `ML_InverseTransform`,
+  `ML_Score#(model, x, y)` (accuracy or R²), `ML_Param(model, name$)`
+  (`"coef"`, `"intercept"`, `"centroids"`, `"components"`,
+  `"explained_variance_ratio"`, `"feature_importances"`, ...; `ML_Info$`
+  lists them), `ML_Free`.
+- Data and scores: `ML_Split x, y, testFraction, xTrain, xTest, yTrain, yTest`,
+  `ML_Metric#(name$, yTrue, yPred)` with `"accuracy"`, `"precision"`,
+  `"recall"`, `"f1"` (macro; add `"_micro"` or `"_weighted"`), `"mse"`,
+  `"rmse"`, `"mae"`, `"r2"`, `"log_loss"`, `"roc_auc"`, plus
+  `ML_Confusion(yTrue, yPred)` and
+  `ML_CrossVal#(kind$, x, y[, folds, settings...])` (k-fold mean;
+  `ML_CrossValScores$` gives each fold).
+
+## vision
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'vision'
+DEFLNG A-Z
+Tensor_Device "cpu"
+img = Tensor_Zeros("20, 30, 3")
+img = Vision_DrawRect(img, 2, 3, 6, 8, "1, 1, 1", 2)
+img = Vision_DrawRect(img, 12, 15, 5, 10, "0, 0, 1", 1)
+g = Vision_Gray(img)
+labels = Vision_Components(Tensor_Squeeze(Vision_Threshold(g, 0.05), -1), count)
+PRINT Tensor_Shape$(g); count
+PRINT Tensor_Shape$(Vision_Resize(img, 10, 15)); " "; Tensor_Shape$(Vision_CHW(img))
+Vision_Save img, "boxes.png"
+PRINT Tensor_Shape$(Vision_Load("boxes.png"))
+KILL "boxes.png"
+```
+
+<!-- expected output -->
+```text
+(20, 30, 1) 2
+(10, 15, 3) (3, 20, 30)
+(20, 30, 3)
+```
+
+An image is a tensor (height, width, channels) with values 0 .. 1: 1
+channel is gray, 3 is RGB and 4 is RGBA. A gray image may also be
+(height, width). Colors are text `"r, g, b"`.
+
+<!-- docs-test: skip opens a window -->
+```basic
+'$IMPORT:'vision'
+SCREEN _NEWIMAGE(800, 400, 32)
+img = Vision_Load("photo.jpg")
+Vision_Show Vision_Resize(img, 300, 400), 0, 0
+Vision_Show Vision_Canny(Vision_Gray(img)), 400, 0
+shot = Vision_FromImage(_DEST)        ' the screen back as a tensor
+```
+
+- Files and screen: `Vision_Load` (PNG, JPEG, BMP, PPM, PGM),
+  `Vision_Save` (`.png`, `.bmp`, `.ppm`, `.pgm`),
+  `Vision_Show img[, x, y]` (onto the current 32-bit screen or image), and
+  `Vision_FromImage(handle[, keepAlpha])` (from `_LOADIMAGE`, `_NEWIMAGE`
+  or the screen).
+- Color: `Vision_Gray`, `Vision_RGB`, `Vision_HSV`, `Vision_FromHSV`,
+  `Vision_Brightness`, `Vision_Contrast`, `Vision_Invert`,
+  `Vision_Normalize(img, means$, stds$)`, `Vision_Equalize`,
+  `Vision_Histogram`.
+- Geometry: `Vision_Resize(img, h, w[, "nearest"])`, `Vision_Crop`,
+  `Vision_CenterCrop`, `Vision_Pad`, `Vision_FlipH`, `Vision_FlipV`,
+  `Vision_Rotate90`, `Vision_Rotate(img, degrees)`.
+- Filters: `Vision_Blur(img, sigma)` (Gaussian), `Vision_BoxBlur`,
+  `Vision_Median`, `Vision_Sharpen`, `Vision_Filter(img, kernel)`,
+  `Vision_Sobel`, `Vision_SobelXY img, gx, gy`, `Vision_Laplacian`,
+  `Vision_Canny(img[, low, high])`.
+- Shapes: `Vision_Threshold`, `Vision_Otsu` / `Vision_OtsuLevel#`,
+  `Vision_AdaptiveThreshold`, `Vision_Erode`, `Vision_Dilate`,
+  `Vision_Opening`, `Vision_Closing`,
+  `Vision_Components(mask, count)` (labels 1 .. count), `Vision_Integral`,
+  `Vision_DrawRect`, `Vision_DrawLine`.
+- For networks: `Vision_CHW` / `Vision_HWC` turn an image to and from
+  (channels, height, width), and `Vision_Batch(Tensor_List$(a, b, ...))`
+  makes (N, C, H, W). Augmentation: `Vision_RandomFlip`,
+  `Vision_RandomCrop`, `Vision_RandomRotate`, `Vision_ColorJitter`.
+- Datasets: `Vision_LoadFolder(dir$, h, w, labels)` reads one subfolder of
+  images per class (`Vision_ClassName$(i)` names them).
+  `Vision_LoadMNIST(imagesFile$, labelsFile$, labels)` gives
+  (N, 1, 28, 28) and `Vision_LoadCIFAR10(file$, labels)` gives
+  (N, 32, 32, 3).

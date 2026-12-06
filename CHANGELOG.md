@@ -5,6 +5,17 @@ All notable changes to QBNex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- AI standard library, close to the Python tools people know (see the stdlib manual):
+  - `'$IMPORT:'tensor'`: n-dimensional arrays like NumPy, with broadcasting, reductions, slicing and autograd like PyTorch. Large matrix products, including those inside `Linear` and `Conv2d` layers, run on the graphics card through wgpu (Vulkan, Metal or DirectX 12; no CUDA install). Everything else runs on all CPU cores, and the CPU takes over when there is no GPU. Tensors load and save as `.npy`, `.safetensors` and `.csv`.
+  - `'$IMPORT:'nn'`: neural networks with Linear, Conv2d, pooling, BatchNorm, LayerNorm, Dropout, Embedding and the common activations; MSE, L1, cross-entropy and BCE losses; SGD, momentum, Nesterov, Adam, AdamW and RMSprop. `NN_Fit` trains in mini-batches. Weights are saved in safetensors form with PyTorch's names and layouts.
+  - `'$IMPORT:'ml'`: scikit-learn style linear and ridge regression, logistic regression, k-nearest neighbours, Gaussian naive Bayes, decision trees, random forests, k-means, PCA and scalers, with train/test split, cross validation, accuracy, precision, recall, F1, R², log loss, ROC AUC and confusion matrices.
+  - `'$IMPORT:'vision'`: images as tensors, like OpenCV and torchvision. Load and save PNG, JPEG, BMP and PPM/PGM; resize, crop, rotate and flip; blur, Sobel, Canny, Otsu and adaptive threshold, morphology and connected components; drawing, augmentation, and the MNIST, CIFAR-10 and folder-per-class datasets. `Vision_Show` draws a tensor on the screen and `Vision_FromImage` reads one back.
+  - Five example programs in `examples/stdlib` (`ai_*.bas`).
+
 
 ## [2.1.2] - 2026-12-05
 

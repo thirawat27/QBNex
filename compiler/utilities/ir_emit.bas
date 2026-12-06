@@ -3025,6 +3025,8 @@ END SUB
 'start, so a new keyword of the same family is found too.
 FUNCTION IrUsesGpu% (q$)
     DIM l$, n$, p AS LONG, e AS LONG
+    'the tensor modules compute on the GPU (wgpu) even in a console program
+    IF INSTR(q$, "qb_ml_") THEN IrUsesGpu% = -1: EXIT FUNCTION
     l$ = "mesh draw3d camera ambient light clear3d gpu3d shader loadmodel maptriangle depthbuffer freemesh freelight freeshader "
     p = 1
     DO

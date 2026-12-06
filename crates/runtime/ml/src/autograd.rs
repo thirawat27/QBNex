@@ -1,0 +1,1283 @@
+//! Reverse-mode automatic differentiation, like PyTorch's autograd.
+//!
+//! Tensors live in a [`Graph`] and are named by a slot number. An operation on
+//! tensors of which at least one requires a gradient records how it was made;
+//! [`Graph::backward`] walks those records from a result (usually a loss) back
+//! to the leaves and adds each leaf's gradient to its `grad`.
+//!
+//! A slot carries a generation number, so a record that names a tensor freed
+//! (and its slot reused) since is caught instead of reading the wrong values.
+//! [`Graph::mark`] and [`Graph::collect`] free in one go everything a training
+//! step made, except the tensors marked to keep (weights, optimizer state).
+
+use std::collections::{HashMap, HashSet};
+
+use crate::tensor::{Tensor, fmt_shape, numel};
+use crate::{MlError, Result, bail};
+
+/// A recorded input: slot and the generation it had then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct In {
+    id: usize,
+    generation: u32,
+}
+
+/// Elementwise functions of one tensor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unary {
+    Neg,
+    Exp,
+    Log,
+    Sqrt,
+    Abs,
+    Tanh,
+    Sigmoid,
+    Relu,
+    LeakyRelu(f32),
+    Elu(f32),
+    Gelu,
+    Silu,
+    Softplus,
+    Sin,
+    Cos,
+    AddS(f32),
+    MulS(f32),
+    PowS(f32),
+    Clip(f32, f32),
+}
+
+impl Unary {
+    pub fn apply(self, x: f32) -> f32 {
+        match self {
+            Unary::Neg => -x,
+            Unary::Exp => x.exp(),
+            Unary::Log => x.ln(),
+            Unary::Sqrt => x.sqrt(),
+            Unary::Abs => x.abs(),
+            Unary::Tanh => x.tanh(),
+            Unary::Sigmoid => sigmoid(x),
+            Unary::Relu => x.max(0.0),
+            Unary::LeakyRelu(a) => {
+                if x > 0.0 {
+                    x
+                } else {
+                    a * x
+                }
+            }
+            Unary::Elu(a) => {
+                if x > 0.0 {
+                    x
+                } else {
+                    a * (x.exp() - 1.0)
+                }
+            }
+            Unary::Gelu => {
+                let t = (GELU_C * (x + 0.044715 * x * x * x)).tanh();
+                0.5 * x * (1.0 + t)
+            }
+            Unary::Silu => x * sigmoid(x),
+            Unary::Softplus => softplus(x),
+            Unary::Sin => x.sin(),
+            Unary::Cos => x.cos(),
+            Unary::AddS(s) => x + s,
+            Unary::MulS(s) => x * s,
+            Unary::PowS(p) => x.powf(p),
+            Unary::Clip(lo, hi) => x.clamp(lo, hi),
+        }
+    }
+
+    /// d(output)/d(input) at input `x` with output `y`.
+    fn derivative(self, x: f32, y: f32) -> f32 {
+        match self {
+            Unary::Neg => -1.0,
+            Unary::Exp => y,
+            Unary::Log => 1.0 / x,
+            Unary::Sqrt => 0.5 / y,
+            Unary::Abs => {
+                if x > 0.0 {
+                    1.0
+                } else if x < 0.0 {
+                    -1.0
+                } else {
+                    0.0
+                }
+            }
+            Unary::Tanh => 1.0 - y * y,
+            Unary::Sigmoid => y * (1.0 - y),
+            Unary::Relu => {
+                if x > 0.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Unary::LeakyRelu(a) => {
+                if x > 0.0 {
+                    1.0
+                } else {
+                    a
+                }
+            }
+            Unary::Elu(a) => {
+                if x > 0.0 {
+                    1.0
+                } else {
+                    y + a
+                }
+            }
+            Unary::Gelu => {
+                let u = GELU_C * (x + 0.044715 * x * x * x);
+                let t = u.tanh();
+                0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * GELU_C * (1.0 + 3.0 * 0.044715 * x * x)
+            }
+            Unary::Silu => {
+                let s = sigmoid(x);
+                s * (1.0 + x * (1.0 - s))
+            }
+            Unary::Softplus => sigmoid(x),
+            Unary::Sin => x.cos(),
+            Unary::Cos => -x.sin(),
+            Unary::AddS(_) => 1.0,
+            Unary::MulS(s) => s,
+            Unary::PowS(p) => p * x.powf(p - 1.0),
+            Unary::Clip(lo, hi) => {
+                if (lo..=hi).contains(&x) {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+}
+
+const GELU_C: f32 = 0.797_884_6; // sqrt(2 / pi)
+
+pub fn sigmoid(x: f32) -> f32 {
+    if x >= 0.0 {
+        1.0 / (1.0 + (-x).exp())
+    } else {
+        let e = x.exp();
+        e / (1.0 + e)
+    }
+}
+
+fn softplus(x: f32) -> f32 {
+    x.max(0.0) + (-x.abs()).exp().ln_1p()
+}
+
+#[derive(Clone, Debug)]
+enum Op {
+    Add(In, In),
+    Sub(In, In),
+    Mul(In, In),
+    Div(In, In),
+    Unary(In, Unary),
+    MatMul(In, In),
+    SumAll(In),
+    SumAxis(In, usize, bool),
+    MaxAxis(In, usize, bool),
+    Reshape(In),
+    Permute(In, Vec<usize>),
+    Softmax(In, usize),
+    LogSoftmax(In, usize),
+    Select(In, usize, Vec<usize>),
+    Concat(Vec<In>, usize),
+    Conv2d { x: In, w: In, stride: usize, pad: usize, cols: Tensor },
+    MaxPool2d { x: In, argmax: Vec<usize> },
+    AvgPool2d { x: In, k: usize, stride: usize },
+    Mask(In, Tensor),
+    Mse(In, In),
+    CrossEntropy { logits: In, target: Tensor, probs: Tensor },
+    BceLogits(In, Tensor),
+}
+
+impl Op {
+    fn inputs(&self) -> Vec<In> {
+        match self {
+            Op::Add(a, b) | Op::Sub(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::MatMul(a, b) | Op::Mse(a, b) => vec![*a, *b],
+            Op::Conv2d { x, w, .. } => vec![*x, *w],
+            Op::Concat(v, _) => v.clone(),
+            Op::Unary(a, _)
+            | Op::SumAll(a)
+            | Op::SumAxis(a, ..)
+            | Op::MaxAxis(a, ..)
+            | Op::Reshape(a)
+            | Op::Permute(a, _)
+            | Op::Softmax(a, _)
+            | Op::LogSoftmax(a, _)
+            | Op::Select(a, ..)
+            | Op::Mask(a, _)
+            | Op::BceLogits(a, _) => vec![*a],
+            Op::MaxPool2d { x, .. } | Op::AvgPool2d { x, .. } => vec![*x],
+            Op::CrossEntropy { logits, .. } => vec![*logits],
+        }
+    }
+}
+
+struct Node {
+    value: Tensor,
+    grad: Option<Tensor>,
+    requires_grad: bool,
+    keep: bool,
+    serial: u64,
+    op: Option<Op>,
+}
+
+pub struct Graph {
+    slots: Vec<Option<Node>>,
+    generations: Vec<u32>,
+    free: Vec<usize>,
+    serial: u64,
+    grad_enabled: bool,
+}
+
+impl Default for Graph {
+    fn default() -> Self {
+        Graph { slots: Vec::new(), generations: Vec::new(), free: Vec::new(), serial: 0, grad_enabled: true }
+    }
+}
+
+impl Graph {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    // ------------------------------------------------------------ slots
+
+    fn push(&mut self, value: Tensor, op: Option<Op>, requires_grad: bool) -> usize {
+        self.serial += 1;
+        let node = Node { value, grad: None, requires_grad, keep: false, serial: self.serial, op };
+        if let Some(id) = self.free.pop() {
+            self.slots[id] = Some(node);
+            id
+        } else {
+            self.slots.push(Some(node));
+            self.generations.push(0);
+            self.slots.len() - 1
+        }
+    }
+
+    fn node(&self, id: usize) -> Result<&Node> {
+        self.slots.get(id).and_then(Option::as_ref).ok_or_else(|| MlError(format!("tensor {} does not exist", id + 1)))
+    }
+
+    fn node_mut(&mut self, id: usize) -> Result<&mut Node> {
+        self.slots.get_mut(id).and_then(Option::as_mut).ok_or_else(|| MlError(format!("tensor {} does not exist", id + 1)))
+    }
+
+    fn input(&self, id: usize) -> Result<In> {
+        self.node(id)?;
+        Ok(In { id, generation: self.generations[id] })
+    }
+
+    fn val(&self, i: In) -> Result<&Tensor> {
+        if self.generations.get(i.id) != Some(&i.generation) {
+            bail!("a tensor this result was computed from was freed before backward");
+        }
+        Ok(&self.node(i.id)?.value)
+    }
+
+    fn record(&mut self, value: Tensor, inputs: &[usize], op: Op) -> Result<usize> {
+        let mut rg = false;
+        if self.grad_enabled {
+            for &i in inputs {
+                rg |= self.node(i)?.requires_grad;
+            }
+        }
+        Ok(self.push(value, if rg { Some(op) } else { None }, rg))
+    }
+
+    /// A new tensor that operations start from.
+    pub fn leaf(&mut self, value: Tensor, requires_grad: bool) -> usize {
+        self.push(value, None, requires_grad)
+    }
+
+    pub fn exists(&self, id: usize) -> bool {
+        self.node(id).is_ok()
+    }
+
+    pub fn value(&self, id: usize) -> Result<&Tensor> {
+        Ok(&self.node(id)?.value)
+    }
+
+    /// Changes a tensor's values in place (`Tensor_Set`). Records already made from it
+    /// keep using the new values.
+    pub fn value_mut(&mut self, id: usize) -> Result<&mut Tensor> {
+        Ok(&mut self.node_mut(id)?.value)
+    }
+
+    /// Replaces a tensor's values (same shape not required).
+    pub fn set_value(&mut self, id: usize, v: Tensor) -> Result<()> {
+        self.node_mut(id)?.value = v;
+        Ok(())
+    }
+
+    pub fn grad(&self, id: usize) -> Result<Option<&Tensor>> {
+        Ok(self.node(id)?.grad.as_ref())
+    }
+
+    pub fn set_grad(&mut self, id: usize, g: Option<Tensor>) -> Result<()> {
+        self.node_mut(id)?.grad = g;
+        Ok(())
+    }
+
+    pub fn requires_grad(&self, id: usize) -> Result<bool> {
+        Ok(self.node(id)?.requires_grad)
+    }
+
+    /// Makes a tensor a leaf that collects a gradient (or stops it).
+    pub fn set_requires_grad(&mut self, id: usize, on: bool) -> Result<()> {
+        let n = self.node_mut(id)?;
+        if on && n.op.is_some() {
+            bail!("only a tensor that was not computed from others can be set to require a gradient; detach it first");
+        }
+        n.requires_grad = on;
+        Ok(())
+    }
+
+    /// Kept tensors survive [`Graph::collect`].
+    pub fn set_keep(&mut self, id: usize, keep: bool) -> Result<()> {
+        self.node_mut(id)?.keep = keep;
+        Ok(())
+    }
+
+    pub fn free(&mut self, id: usize) {
+        if self.exists(id) {
+            self.slots[id] = None;
+            self.generations[id] = self.generations[id].wrapping_add(1);
+            self.free.push(id);
+        }
+    }
+
+    /// The point to free back to with [`Graph::collect`].
+    pub fn mark(&self) -> u64 {
+        self.serial + 1
+    }
+
+    /// Frees every tensor made at or after `mark` that is not kept.
+    pub fn collect(&mut self, mark: u64) -> usize {
+        let ids: Vec<usize> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.as_ref().filter(|n| n.serial >= mark && !n.keep).map(|_| i))
+            .collect();
+        for &i in &ids {
+            self.free(i);
+        }
+        ids.len()
+    }
+
+    /// Tensors that exist.
+    pub fn live(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    pub fn set_grad_enabled(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.grad_enabled, on)
+    }
+
+    pub fn grad_enabled(&self) -> bool {
+        self.grad_enabled
+    }
+
+    /// The same values as a new leaf that records nothing.
+    pub fn detach(&mut self, id: usize) -> Result<usize> {
+        let v = self.value(id)?.clone();
+        Ok(self.leaf(v, false))
+    }
+
+    // ------------------------------------------------------------ operations
+
+    pub fn add(&mut self, a: usize, b: usize) -> Result<usize> {
+        let v = self.value(a)?.add(self.value(b)?)?;
+        let op = Op::Add(self.input(a)?, self.input(b)?);
+        self.record(v, &[a, b], op)
+    }
+
+    pub fn sub(&mut self, a: usize, b: usize) -> Result<usize> {
+        let v = self.value(a)?.sub(self.value(b)?)?;
+        let op = Op::Sub(self.input(a)?, self.input(b)?);
+        self.record(v, &[a, b], op)
+    }
+
+    pub fn mul(&mut self, a: usize, b: usize) -> Result<usize> {
+        let v = self.value(a)?.mul(self.value(b)?)?;
+        let op = Op::Mul(self.input(a)?, self.input(b)?);
+        self.record(v, &[a, b], op)
+    }
+
+    pub fn div(&mut self, a: usize, b: usize) -> Result<usize> {
+        let v = self.value(a)?.div(self.value(b)?)?;
+        let op = Op::Div(self.input(a)?, self.input(b)?);
+        self.record(v, &[a, b], op)
+    }
+
+    pub fn unary(&mut self, x: usize, u: Unary) -> Result<usize> {
+        let v = self.value(x)?.map(|a| u.apply(a));
+        let op = Op::Unary(self.input(x)?, u);
+        self.record(v, &[x], op)
+    }
+
+    /// Matrix product (NumPy rules); vectors become one-row or one-column matrices.
+    pub fn matmul(&mut self, a: usize, b: usize) -> Result<usize> {
+        let (na, nb) = (self.value(a)?.ndim(), self.value(b)?.ndim());
+        if na == 0 || nb == 0 {
+            bail!("matmul needs at least one axis on each side; use * for scalars");
+        }
+        let a2 = if na == 1 { self.reshape(a, &[1, -1])? } else { a };
+        let b2 = if nb == 1 { self.reshape(b, &[-1, 1])? } else { b };
+        let v = self.value(a2)?.matmul(self.value(b2)?)?;
+        let op = Op::MatMul(self.input(a2)?, self.input(b2)?);
+        let mut r = self.record(v, &[a2, b2], op)?;
+        if na == 1 || nb == 1 {
+            let mut shape: Vec<isize> = self.value(r)?.shape().iter().map(|&d| d as isize).collect();
+            let n = shape.len();
+            if nb == 1 {
+                shape.remove(n - 1);
+            }
+            if na == 1 {
+                shape.remove(shape.len() - 1 - usize::from(nb != 1));
+            }
+            r = self.reshape(r, &shape)?;
+        }
+        Ok(r)
+    }
+
+    pub fn sum(&mut self, x: usize) -> Result<usize> {
+        let v = Tensor::scalar(self.value(x)?.sum());
+        let op = Op::SumAll(self.input(x)?);
+        self.record(v, &[x], op)
+    }
+
+    pub fn sum_axis(&mut self, x: usize, axis: isize, keepdim: bool) -> Result<usize> {
+        let ax = self.value(x)?.axis(axis)?;
+        let v = self.value(x)?.sum_axis(ax, keepdim)?;
+        let op = Op::SumAxis(self.input(x)?, ax, keepdim);
+        self.record(v, &[x], op)
+    }
+
+    pub fn mean(&mut self, x: usize) -> Result<usize> {
+        let n = self.value(x)?.numel().max(1) as f32;
+        let s = self.sum(x)?;
+        self.unary(s, Unary::MulS(1.0 / n))
+    }
+
+    pub fn mean_axis(&mut self, x: usize, axis: isize, keepdim: bool) -> Result<usize> {
+        let ax = self.value(x)?.axis(axis)?;
+        let n = self.value(x)?.shape()[ax].max(1) as f32;
+        let s = self.sum_axis(x, axis, keepdim)?;
+        self.unary(s, Unary::MulS(1.0 / n))
+    }
+
+    /// Variance along an axis (biased, as normalization layers use it).
+    pub fn var_axis(&mut self, x: usize, axis: isize, keepdim: bool) -> Result<usize> {
+        let m = self.mean_axis(x, axis, true)?;
+        let d = self.sub(x, m)?;
+        let d2 = self.mul(d, d)?;
+        self.mean_axis(d2, axis, keepdim)
+    }
+
+    pub fn max_axis(&mut self, x: usize, axis: isize, keepdim: bool) -> Result<usize> {
+        let ax = self.value(x)?.axis(axis)?;
+        let v = self.value(x)?.max_axis(ax, keepdim)?;
+        let op = Op::MaxAxis(self.input(x)?, ax, keepdim);
+        self.record(v, &[x], op)
+    }
+
+    pub fn reshape(&mut self, x: usize, shape: &[isize]) -> Result<usize> {
+        let v = self.value(x)?.reshape(shape)?;
+        let op = Op::Reshape(self.input(x)?);
+        self.record(v, &[x], op)
+    }
+
+    pub fn permute(&mut self, x: usize, perm: &[usize]) -> Result<usize> {
+        let v = self.value(x)?.permute(perm)?;
+        let op = Op::Permute(self.input(x)?, perm.to_vec());
+        self.record(v, &[x], op)
+    }
+
+    pub fn transpose(&mut self, x: usize, a: isize, b: isize) -> Result<usize> {
+        let t = self.value(x)?;
+        let (a, b) = (t.axis(a)?, t.axis(b)?);
+        let mut perm: Vec<usize> = (0..t.ndim()).collect();
+        perm.swap(a, b);
+        self.permute(x, &perm)
+    }
+
+    pub fn softmax(&mut self, x: usize, axis: isize) -> Result<usize> {
+        let ax = self.value(x)?.axis(axis)?;
+        let v = self.value(x)?.softmax(ax)?;
+        let op = Op::Softmax(self.input(x)?, ax);
+        self.record(v, &[x], op)
+    }
+
+    pub fn log_softmax(&mut self, x: usize, axis: isize) -> Result<usize> {
+        let ax = self.value(x)?.axis(axis)?;
+        let v = self.value(x)?.log_softmax(ax)?;
+        let op = Op::LogSoftmax(self.input(x)?, ax);
+        self.record(v, &[x], op)
+    }
+
+    /// Rows `idx` of one axis (slicing, embedding lookup, batching).
+    pub fn select(&mut self, x: usize, axis: isize, idx: &[usize]) -> Result<usize> {
+        let ax = self.value(x)?.axis(axis)?;
+        let v = self.value(x)?.index_select(ax, idx)?;
+        let op = Op::Select(self.input(x)?, ax, idx.to_vec());
+        self.record(v, &[x], op)
+    }
+
+    pub fn slice(&mut self, x: usize, axis: isize, start: isize, end: isize, step: usize) -> Result<usize> {
+        let t = self.value(x)?;
+        let ax = t.axis(axis)?;
+        let d = t.shape()[ax] as isize;
+        let fix = |v: isize| -> usize { (if v < 0 { v + d } else { v }).clamp(0, d) as usize };
+        let (s, e) = (fix(start), fix(end));
+        let idx: Vec<usize> = (s..e.max(s)).step_by(step.max(1)).collect();
+        self.select(x, axis, &idx)
+    }
+
+    pub fn concat(&mut self, xs: &[usize], axis: isize) -> Result<usize> {
+        let Some(&first) = xs.first() else { bail!("concat needs at least one tensor") };
+        let ax = self.value(first)?.axis(axis)?;
+        let parts: Vec<&Tensor> = xs.iter().map(|&i| self.value(i)).collect::<Result<_>>()?;
+        let v = Tensor::concat(&parts, ax)?;
+        let ins: Vec<In> = xs.iter().map(|&i| self.input(i)).collect::<Result<_>>()?;
+        self.record(v, xs, Op::Concat(ins, ax))
+    }
+
+    /// 2D convolution: `x` [N, C, H, W], `w` [O, C, kh, kw] -> [N, O, OH, OW] (no bias).
+    pub fn conv2d(&mut self, x: usize, w: usize, stride: usize, pad: usize) -> Result<usize> {
+        let (out, cols) = conv2d_forward(self.value(x)?, self.value(w)?, stride, pad)?;
+        let op = Op::Conv2d { x: self.input(x)?, w: self.input(w)?, stride, pad, cols };
+        self.record(out, &[x, w], op)
+    }
+
+    pub fn max_pool2d(&mut self, x: usize, k: usize, stride: usize) -> Result<usize> {
+        let (out, argmax) = max_pool2d_forward(self.value(x)?, k, stride)?;
+        let op = Op::MaxPool2d { x: self.input(x)?, argmax };
+        self.record(out, &[x], op)
+    }
+
+    pub fn avg_pool2d(&mut self, x: usize, k: usize, stride: usize) -> Result<usize> {
+        let out = avg_pool2d_forward(self.value(x)?, k, stride)?;
+        let op = Op::AvgPool2d { x: self.input(x)?, k, stride };
+        self.record(out, &[x], op)
+    }
+
+    /// `x * mask` with a fixed mask (dropout).
+    pub fn mask(&mut self, x: usize, mask: Tensor) -> Result<usize> {
+        let v = self.value(x)?.mul(&mask)?;
+        if v.shape() != self.value(x)?.shape() {
+            bail!("mask shape {} does not match {}", fmt_shape(mask.shape()), fmt_shape(self.value(x)?.shape()));
+        }
+        let op = Op::Mask(self.input(x)?, mask);
+        self.record(v, &[x], op)
+    }
+
+    /// Mean squared error.
+    pub fn mse(&mut self, pred: usize, target: usize) -> Result<usize> {
+        let d = self.value(pred)?.sub(self.value(target)?)?;
+        let v = Tensor::scalar(d.data().iter().map(|&x| (x * x) as f64).sum::<f64>() as f32 / d.numel().max(1) as f32);
+        let op = Op::Mse(self.input(pred)?, self.input(target)?);
+        self.record(v, &[pred, target], op)
+    }
+
+    /// Mean absolute error.
+    pub fn l1(&mut self, pred: usize, target: usize) -> Result<usize> {
+        let d = self.sub(pred, target)?;
+        let a = self.unary(d, Unary::Abs)?;
+        self.mean(a)
+    }
+
+    /// Cross entropy of logits [N, C] against class numbers [N] or class
+    /// probabilities [N, C] (softmax is part of it, as in PyTorch).
+    pub fn cross_entropy(&mut self, logits: usize, target: &Tensor) -> Result<usize> {
+        let z = self.value(logits)?;
+        if z.ndim() != 2 {
+            bail!("cross entropy needs logits of shape (N, C), got {}", fmt_shape(z.shape()));
+        }
+        let (n, c) = (z.shape()[0], z.shape()[1]);
+        let ls = z.log_softmax(1)?;
+        let target = if target.ndim() <= 1 {
+            if target.numel() != n {
+                bail!("cross entropy: {} targets for {} rows", target.numel(), n);
+            }
+            target.one_hot(c)?
+        } else if target.shape() == z.shape() {
+            target.clone()
+        } else {
+            bail!("cross entropy target shape {} does not match logits {}", fmt_shape(target.shape()), fmt_shape(z.shape()));
+        };
+        let loss = -(ls.mul(&target)?.sum() as f64) / n.max(1) as f64;
+        let probs = ls.map(f32::exp);
+        let op = Op::CrossEntropy { logits: self.input(logits)?, target, probs };
+        self.record(Tensor::scalar(loss as f32), &[logits], op)
+    }
+
+    /// Binary cross entropy of logits against 0/1 targets (sigmoid included).
+    pub fn bce_with_logits(&mut self, logits: usize, target: &Tensor) -> Result<usize> {
+        let x = self.value(logits)?;
+        let t = target.broadcast_to(x.shape())?;
+        let s: f64 = x.data().iter().zip(t.data()).map(|(&x, &t)| (x.max(0.0) - x * t + (-x.abs()).exp().ln_1p()) as f64).sum();
+        let v = Tensor::scalar((s / x.numel().max(1) as f64) as f32);
+        let op = Op::BceLogits(self.input(logits)?, t);
+        self.record(v, &[logits], op)
+    }
+
+    // ------------------------------------------------------------ backward
+
+    /// Computes the gradient of `root` (summed, when it has more than one value)
+    /// with respect to every leaf that requires one, adding it to the leaf's grad.
+    pub fn backward(&mut self, root: usize) -> Result<()> {
+        let rn = self.node(root)?;
+        if !rn.requires_grad {
+            bail!("backward: this tensor was not computed from any tensor that requires a gradient");
+        }
+        let seed = Tensor::ones(rn.value.shape());
+        // post-order: every input before the tensors made from it
+        let mut order = Vec::new();
+        let mut seen = HashSet::new();
+        let mut stack = vec![(root, false)];
+        while let Some((id, done)) = stack.pop() {
+            if done {
+                order.push(id);
+                continue;
+            }
+            if !seen.insert(id) {
+                continue;
+            }
+            stack.push((id, true));
+            if let Some(op) = &self.node(id)?.op {
+                for i in op.inputs() {
+                    self.val(i)?;
+                    if !seen.contains(&i.id) && self.node(i.id)?.requires_grad {
+                        stack.push((i.id, false));
+                    }
+                }
+            }
+        }
+        let mut grads: HashMap<usize, Tensor> = HashMap::new();
+        grads.insert(root, seed);
+        let mut leaves: Vec<(usize, Tensor)> = Vec::new();
+        for &id in order.iter().rev() {
+            let Some(g) = grads.remove(&id) else { continue };
+            let node = self.node(id)?;
+            match &node.op {
+                None => leaves.push((id, g)),
+                Some(op) => {
+                    for (inp, gi) in self.op_backward(node, op, &g)? {
+                        if !self.node(inp.id)?.requires_grad {
+                            continue;
+                        }
+                        match grads.get_mut(&inp.id) {
+                            Some(acc) => acc.add_scaled_(&gi, 1.0)?,
+                            None => {
+                                grads.insert(inp.id, gi);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (id, g) in leaves {
+            let n = self.node_mut(id)?;
+            match &mut n.grad {
+                Some(acc) if acc.shape() == g.shape() => acc.add_scaled_(&g, 1.0)?,
+                slot => *slot = Some(g),
+            }
+        }
+        Ok(())
+    }
+
+    fn op_backward(&self, node: &Node, op: &Op, g: &Tensor) -> Result<Vec<(In, Tensor)>> {
+        let y = &node.value;
+        Ok(match op {
+            Op::Add(a, b) => {
+                let (sa, sb) = (self.val(*a)?.shape(), self.val(*b)?.shape());
+                vec![(*a, g.sum_to_shape(sa)?), (*b, g.sum_to_shape(sb)?)]
+            }
+            Op::Sub(a, b) => {
+                let (sa, sb) = (self.val(*a)?.shape(), self.val(*b)?.shape());
+                vec![(*a, g.sum_to_shape(sa)?), (*b, g.mul_scalar(-1.0).sum_to_shape(sb)?)]
+            }
+            Op::Mul(a, b) => {
+                let (va, vb) = (self.val(*a)?, self.val(*b)?);
+                vec![(*a, g.mul(vb)?.sum_to_shape(va.shape())?), (*b, g.mul(va)?.sum_to_shape(vb.shape())?)]
+            }
+            Op::Div(a, b) => {
+                let (va, vb) = (self.val(*a)?, self.val(*b)?);
+                let ga = g.div(vb)?.sum_to_shape(va.shape())?;
+                // d(a/b)/db = -a/b^2 = -y/b
+                let gb = g.mul(y)?.div(vb)?.mul_scalar(-1.0).sum_to_shape(vb.shape())?;
+                vec![(*a, ga), (*b, gb)]
+            }
+            Op::Unary(a, u) => {
+                let x = self.val(*a)?;
+                let data = g.data().iter().zip(x.data()).zip(y.data()).map(|((&g, &x), &y)| g * u.derivative(x, y)).collect();
+                vec![(*a, Tensor::new(x.shape(), data)?)]
+            }
+            Op::MatMul(a, b) => {
+                let (va, vb) = (self.val(*a)?, self.val(*b)?);
+                let ga = g.matmul(&vb.t()?)?.sum_to_shape(va.shape())?;
+                let gb = if vb.ndim() == 2 && va.ndim() > 2 {
+                    let k = va.shape()[va.ndim() - 1];
+                    let n = g.shape()[g.ndim() - 1];
+                    va.reshape(&[-1, k as isize])?.t()?.matmul(&g.reshape(&[-1, n as isize])?)?
+                } else {
+                    va.t()?.matmul(g)?.sum_to_shape(vb.shape())?
+                };
+                vec![(*a, ga), (*b, gb)]
+            }
+            Op::SumAll(a) => vec![(*a, Tensor::full(self.val(*a)?.shape(), g.item()?))],
+            Op::SumAxis(a, axis, keepdim) => {
+                let x = self.val(*a)?;
+                let gk = if *keepdim { g.clone() } else { g.unsqueeze(*axis as isize)? };
+                vec![(*a, gk.broadcast_to(x.shape())?)]
+            }
+            Op::MaxAxis(a, axis, keepdim) => {
+                let x = self.val(*a)?;
+                let (gk, mk) = if *keepdim {
+                    (g.clone(), y.clone())
+                } else {
+                    (g.unsqueeze(*axis as isize)?, y.unsqueeze(*axis as isize)?)
+                };
+                let mask = x.zip_with(&mk, |v, m| if v == m { 1.0 } else { 0.0 })?;
+                let count = mask.sum_axis(*axis, true)?;
+                vec![(*a, mask.mul(&gk)?.div(&count)?)]
+            }
+            Op::Reshape(a) => vec![(*a, g.reshape_dims(self.val(*a)?.shape())?)],
+            Op::Permute(a, perm) => {
+                let mut inv = vec![0; perm.len()];
+                for (i, &p) in perm.iter().enumerate() {
+                    inv[p] = i;
+                }
+                vec![(*a, g.permute(&inv)?)]
+            }
+            Op::Softmax(a, axis) => {
+                let s = g.mul(y)?.sum_axis(*axis, true)?;
+                vec![(*a, y.mul(&g.sub(&s)?)?)]
+            }
+            Op::LogSoftmax(a, axis) => {
+                let sm = y.map(f32::exp);
+                let s = g.sum_axis(*axis, true)?;
+                vec![(*a, g.sub(&sm.mul(&s)?)?)]
+            }
+            Op::Select(a, axis, idx) => {
+                let x = self.val(*a)?;
+                vec![(*a, scatter_rows(x.shape(), *axis, idx, g))]
+            }
+            Op::Concat(ins, axis) => {
+                let mut out = Vec::with_capacity(ins.len());
+                let mut at = 0;
+                for i in ins {
+                    let w = self.val(*i)?.shape()[*axis];
+                    let idx: Vec<usize> = (at..at + w).collect();
+                    out.push((*i, g.index_select(*axis, &idx)?));
+                    at += w;
+                }
+                out
+            }
+            Op::Conv2d { x, w, stride, pad, cols } => {
+                let (vx, vw) = (self.val(*x)?, self.val(*w)?);
+                let (gx, gw) = conv2d_backward(vx.shape(), vw, cols, g, *stride, *pad)?;
+                vec![(*x, gx), (*w, gw)]
+            }
+            Op::MaxPool2d { x, argmax } => {
+                let vx = self.val(*x)?;
+                let mut gx = vec![0.0f32; vx.numel()];
+                for (o, &src) in argmax.iter().enumerate() {
+                    gx[src] += g.data()[o];
+                }
+                vec![(*x, Tensor::new(vx.shape(), gx)?)]
+            }
+            Op::AvgPool2d { x, k, stride } => {
+                let vx = self.val(*x)?;
+                vec![(*x, avg_pool2d_backward(vx.shape(), g, *k, *stride)?)]
+            }
+            Op::Mask(a, m) => vec![(*a, g.mul(m)?)],
+            Op::Mse(a, b) => {
+                let (va, vb) = (self.val(*a)?, self.val(*b)?);
+                let d = va.sub(vb)?;
+                let s = 2.0 * g.item()? / d.numel().max(1) as f32;
+                let gd = d.mul_scalar(s);
+                vec![(*a, gd.sum_to_shape(va.shape())?), (*b, gd.mul_scalar(-1.0).sum_to_shape(vb.shape())?)]
+            }
+            Op::CrossEntropy { logits, target, probs } => {
+                let n = probs.shape()[0].max(1) as f32;
+                // softmax * sum(target) - target, per row (sum(target) is 1 for class numbers)
+                let ts = target.sum_axis(1, true)?;
+                let gz = probs.mul(&ts)?.sub(target)?.mul_scalar(g.item()? / n);
+                vec![(*logits, gz)]
+            }
+            Op::BceLogits(a, t) => {
+                let x = self.val(*a)?;
+                let s = g.item()? / x.numel().max(1) as f32;
+                let data = x.data().iter().zip(t.data()).map(|(&x, &t)| (sigmoid(x) - t) * s).collect();
+                vec![(*a, Tensor::new(x.shape(), data)?)]
+            }
+        })
+    }
+}
+
+/// A zero tensor of `shape` with `g`'s rows added at positions `idx` of `axis`.
+fn scatter_rows(shape: &[usize], axis: usize, idx: &[usize], g: &Tensor) -> Tensor {
+    let outer = numel(&shape[..axis]);
+    let n = shape[axis];
+    let inner = numel(&shape[axis + 1..]);
+    let mut out = vec![0.0f32; numel(shape)];
+    let gd = g.data();
+    for o in 0..outer {
+        for (k, &i) in idx.iter().enumerate() {
+            let src = &gd[(o * idx.len() + k) * inner..(o * idx.len() + k + 1) * inner];
+            let dst = &mut out[(o * n + i) * inner..(o * n + i + 1) * inner];
+            for (d, &s) in dst.iter_mut().zip(src) {
+                *d += s;
+            }
+        }
+    }
+    Tensor::new(shape, out).expect("scatter shape")
+}
+
+fn dims4(t: &[usize], what: &str) -> Result<[usize; 4]> {
+    match t {
+        &[a, b, c, d] => Ok([a, b, c, d]),
+        _ => bail!("{what} needs a 4-axis tensor (N, C, H, W), got {}", fmt_shape(t)),
+    }
+}
+
+fn out_size(n: usize, k: usize, stride: usize, pad: usize) -> Result<usize> {
+    if stride == 0 {
+        bail!("stride must be at least 1");
+    }
+    let padded = n + 2 * pad;
+    if padded < k {
+        bail!("kernel {k} is larger than the input {n} (padding {pad})");
+    }
+    Ok((padded - k) / stride + 1)
+}
+
+/// Patches of `x` [N, C, H, W] as columns: [C*kh*kw, N*OH*OW].
+pub fn im2col(x: &Tensor, kh: usize, kw: usize, stride: usize, pad: usize) -> Result<(Tensor, usize, usize)> {
+    let [n, c, h, w] = dims4(x.shape(), "convolution")?;
+    let (oh, ow) = (out_size(h, kh, stride, pad)?, out_size(w, kw, stride, pad)?);
+    let ncols = n * oh * ow;
+    let mut cols = vec![0.0f32; c * kh * kw * ncols];
+    let xd = x.data();
+    for ci in 0..c {
+        for i in 0..kh {
+            for j in 0..kw {
+                let row = (ci * kh + i) * kw + j;
+                let dst = &mut cols[row * ncols..(row + 1) * ncols];
+                for b in 0..n {
+                    let plane = &xd[(b * c + ci) * h * w..(b * c + ci + 1) * h * w];
+                    for oy in 0..oh {
+                        let iy = (oy * stride + i) as isize - pad as isize;
+                        if iy < 0 || iy >= h as isize {
+                            continue;
+                        }
+                        let src = &plane[iy as usize * w..(iy as usize + 1) * w];
+                        let base = (b * oh + oy) * ow;
+                        for ox in 0..ow {
+                            let ix = (ox * stride + j) as isize - pad as isize;
+                            if ix >= 0 && ix < w as isize {
+                                dst[base + ox] = src[ix as usize];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((Tensor::new(&[c * kh * kw, ncols], cols)?, oh, ow))
+}
+
+/// The inverse gather of [`im2col`]: adds columns back into an [N, C, H, W] tensor.
+fn col2im(cols: &Tensor, shape: [usize; 4], kh: usize, kw: usize, stride: usize, pad: usize) -> Result<Tensor> {
+    let [n, c, h, w] = shape;
+    let (oh, ow) = (out_size(h, kh, stride, pad)?, out_size(w, kw, stride, pad)?);
+    let ncols = n * oh * ow;
+    let mut x = vec![0.0f32; n * c * h * w];
+    let cd = cols.data();
+    for ci in 0..c {
+        for i in 0..kh {
+            for j in 0..kw {
+                let row = (ci * kh + i) * kw + j;
+                let src = &cd[row * ncols..(row + 1) * ncols];
+                for b in 0..n {
+                    let plane = &mut x[(b * c + ci) * h * w..(b * c + ci + 1) * h * w];
+                    for oy in 0..oh {
+                        let iy = (oy * stride + i) as isize - pad as isize;
+                        if iy < 0 || iy >= h as isize {
+                            continue;
+                        }
+                        let base = (b * oh + oy) * ow;
+                        for ox in 0..ow {
+                            let ix = (ox * stride + j) as isize - pad as isize;
+                            if ix >= 0 && ix < w as isize {
+                                plane[iy as usize * w + ix as usize] += src[base + ox];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Tensor::new(&[n, c, h, w], x)
+}
+
+/// Convolution as one matrix product (so it runs on the GPU when that is on):
+/// returns the output [N, O, OH, OW] and the columns kept for backward.
+pub fn conv2d_forward(x: &Tensor, w: &Tensor, stride: usize, pad: usize) -> Result<(Tensor, Tensor)> {
+    let [n, c, _, _] = dims4(x.shape(), "conv2d input")?;
+    let [o, wc, kh, kw] = dims4(w.shape(), "conv2d weight")?;
+    if c != wc {
+        bail!("conv2d: input has {c} channels, the weight expects {wc}");
+    }
+    let (cols, oh, ow) = im2col(x, kh, kw, stride, pad)?;
+    let wf = w.reshape(&[o as isize, (c * kh * kw) as isize])?;
+    let out = wf.matmul(&cols)?; // [O, N*OH*OW]
+    let out = out.reshape(&[o as isize, n as isize, oh as isize, ow as isize])?.permute(&[1, 0, 2, 3])?;
+    Ok((out, cols))
+}
+
+fn conv2d_backward(xs: &[usize], w: &Tensor, cols: &Tensor, g: &Tensor, stride: usize, pad: usize) -> Result<(Tensor, Tensor)> {
+    let [o, c, kh, kw] = dims4(w.shape(), "conv2d weight")?;
+    let g2 = g.permute(&[1, 0, 2, 3])?.reshape(&[o as isize, -1])?; // [O, N*OH*OW]
+    let gw = g2.matmul(&cols.t()?)?.reshape_dims(w.shape())?;
+    let wf = w.reshape(&[o as isize, (c * kh * kw) as isize])?;
+    let gcols = wf.t()?.matmul(&g2)?;
+    let gx = col2im(&gcols, dims4(xs, "conv2d input")?, kh, kw, stride, pad)?;
+    Ok((gx, gw))
+}
+
+fn max_pool2d_forward(x: &Tensor, k: usize, stride: usize) -> Result<(Tensor, Vec<usize>)> {
+    let [n, c, h, w] = dims4(x.shape(), "max pooling")?;
+    let (oh, ow) = (out_size(h, k, stride, 0)?, out_size(w, k, stride, 0)?);
+    let mut out = Vec::with_capacity(n * c * oh * ow);
+    let mut arg = Vec::with_capacity(n * c * oh * ow);
+    let xd = x.data();
+    for p in 0..n * c {
+        let base = p * h * w;
+        for oy in 0..oh {
+            for ox in 0..ow {
+                let mut best = base + oy * stride * w + ox * stride;
+                for i in 0..k {
+                    for j in 0..k {
+                        let at = base + (oy * stride + i) * w + ox * stride + j;
+                        if xd[at] > xd[best] {
+                            best = at;
+                        }
+                    }
+                }
+                out.push(xd[best]);
+                arg.push(best);
+            }
+        }
+    }
+    Ok((Tensor::new(&[n, c, oh, ow], out)?, arg))
+}
+
+fn avg_pool2d_forward(x: &Tensor, k: usize, stride: usize) -> Result<Tensor> {
+    let [n, c, h, w] = dims4(x.shape(), "average pooling")?;
+    let (oh, ow) = (out_size(h, k, stride, 0)?, out_size(w, k, stride, 0)?);
+    let inv = 1.0 / (k * k) as f32;
+    let xd = x.data();
+    let mut out = Vec::with_capacity(n * c * oh * ow);
+    for p in 0..n * c {
+        let base = p * h * w;
+        for oy in 0..oh {
+            for ox in 0..ow {
+                let mut s = 0.0;
+                for i in 0..k {
+                    for j in 0..k {
+                        s += xd[base + (oy * stride + i) * w + ox * stride + j];
+                    }
+                }
+                out.push(s * inv);
+            }
+        }
+    }
+    Tensor::new(&[n, c, oh, ow], out)
+}
+
+fn avg_pool2d_backward(xs: &[usize], g: &Tensor, k: usize, stride: usize) -> Result<Tensor> {
+    let [n, c, h, w] = dims4(xs, "average pooling")?;
+    let (oh, ow) = (out_size(h, k, stride, 0)?, out_size(w, k, stride, 0)?);
+    let inv = 1.0 / (k * k) as f32;
+    let mut gx = vec![0.0f32; n * c * h * w];
+    let gd = g.data();
+    for p in 0..n * c {
+        let base = p * h * w;
+        for oy in 0..oh {
+            for ox in 0..ow {
+                let v = gd[(p * oh + oy) * ow + ox] * inv;
+                for i in 0..k {
+                    for j in 0..k {
+                        gx[base + (oy * stride + i) * w + ox * stride + j] += v;
+                    }
+                }
+            }
+        }
+    }
+    Tensor::new(xs, gx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng;
+
+    /// Compares backward's gradient of `f` with central differences, for every input.
+    fn check(inputs: &[Tensor], f: impl Fn(&mut Graph, &[usize]) -> usize) {
+        let mut g = Graph::new();
+        let ids: Vec<usize> = inputs.iter().map(|t| g.leaf(t.clone(), true)).collect();
+        let out = f(&mut g, &ids);
+        g.backward(out).unwrap();
+        let eps = 1e-2f32;
+        for (k, t) in inputs.iter().enumerate() {
+            let analytic = g.grad(ids[k]).unwrap().unwrap().clone();
+            for i in 0..t.numel() {
+                let eval = |delta: f32| -> f64 {
+                    let mut g2 = Graph::new();
+                    let ids2: Vec<usize> = inputs
+                        .iter()
+                        .enumerate()
+                        .map(|(j, t)| {
+                            let mut t = t.clone();
+                            if j == k {
+                                t.data_mut()[i] += delta;
+                            }
+                            g2.leaf(t, true)
+                        })
+                        .collect();
+                    let o = f(&mut g2, &ids2);
+                    g2.value(o).unwrap().sum() as f64
+                };
+                let num = ((eval(eps) - eval(-eps)) / (2.0 * eps as f64)) as f32;
+                let a = analytic.data()[i];
+                let tol = 2e-2 * (1.0 + num.abs().max(a.abs()));
+                assert!((a - num).abs() <= tol, "input {k} element {i}: backward {a}, numeric {num}");
+            }
+        }
+    }
+
+    fn rnd(shape: &[usize]) -> Tensor {
+        Tensor::randn(shape)
+    }
+
+    #[test]
+    fn grads_of_broadcast_arithmetic() {
+        rng::seed(1);
+        check(&[rnd(&[3, 4]), rnd(&[4])], |g, x| {
+            let a = g.add(x[0], x[1]).unwrap();
+            let m = g.mul(a, x[1]).unwrap();
+            let s = g.sub(m, x[0]).unwrap();
+            g.sum(s).unwrap()
+        });
+        let pos = Tensor::rand(&[2, 3]).add_scalar(0.5);
+        check(&[rnd(&[2, 3]), pos], |g, x| {
+            let d = g.div(x[0], x[1]).unwrap();
+            g.sum(d).unwrap()
+        });
+    }
+
+    #[test]
+    fn grads_of_unary_functions() {
+        rng::seed(2);
+        for u in [
+            Unary::Tanh,
+            Unary::Sigmoid,
+            Unary::Exp,
+            Unary::Gelu,
+            Unary::Silu,
+            Unary::Softplus,
+            Unary::Sin,
+            Unary::Elu(1.0),
+            Unary::PowS(3.0),
+            Unary::MulS(2.5),
+        ] {
+            check(&[rnd(&[5])], move |g, x| {
+                let y = g.unary(x[0], u).unwrap();
+                g.sum(y).unwrap()
+            });
+        }
+        check(&[Tensor::rand(&[5]).add_scalar(0.5)], |g, x| {
+            let y = g.unary(x[0], Unary::Log).unwrap();
+            let z = g.unary(x[0], Unary::Sqrt).unwrap();
+            let s = g.add(y, z).unwrap();
+            g.sum(s).unwrap()
+        });
+    }
+
+    #[test]
+    fn grads_of_matmul_in_all_shapes() {
+        rng::seed(3);
+        check(&[rnd(&[3, 4]), rnd(&[4, 2])], |g, x| {
+            let y = g.matmul(x[0], x[1]).unwrap();
+            g.sum(y).unwrap()
+        });
+        check(&[rnd(&[2, 3, 4]), rnd(&[4, 2])], |g, x| {
+            let y = g.matmul(x[0], x[1]).unwrap();
+            let t = g.unary(y, Unary::Tanh).unwrap();
+            g.sum(t).unwrap()
+        });
+        check(&[rnd(&[2, 3, 4]), rnd(&[2, 4, 5])], |g, x| {
+            let y = g.matmul(x[0], x[1]).unwrap();
+            let t = g.unary(y, Unary::Sin).unwrap();
+            g.sum(t).unwrap()
+        });
+        check(&[rnd(&[4]), rnd(&[4, 3])], |g, x| {
+            let y = g.matmul(x[0], x[1]).unwrap();
+            let t = g.unary(y, Unary::Tanh).unwrap();
+            g.sum(t).unwrap()
+        });
+        check(&[rnd(&[3, 4]), rnd(&[4])], |g, x| {
+            let y = g.matmul(x[0], x[1]).unwrap();
+            let t = g.unary(y, Unary::Tanh).unwrap();
+            g.sum(t).unwrap()
+        });
+    }
+
+    #[test]
+    fn grads_of_reductions_and_shapes() {
+        rng::seed(4);
+        check(&[rnd(&[3, 4])], |g, x| {
+            let m = g.mean_axis(x[0], 0, false).unwrap();
+            let v = g.var_axis(x[0], 1, true).unwrap();
+            let mx = g.max_axis(x[0], 1, false).unwrap();
+            let a = g.sum(m).unwrap();
+            let b = g.sum(v).unwrap();
+            let c = g.sum(mx).unwrap();
+            let ab = g.add(a, b).unwrap();
+            g.add(ab, c).unwrap()
+        });
+        check(&[rnd(&[2, 3, 4])], |g, x| {
+            let p = g.permute(x[0], &[2, 0, 1]).unwrap();
+            let r = g.reshape(p, &[4, -1]).unwrap();
+            let s = g.slice(r, 1, 1, 5, 2).unwrap();
+            let t = g.unary(s, Unary::Tanh).unwrap();
+            g.sum(t).unwrap()
+        });
+        check(&[rnd(&[2, 3]), rnd(&[2, 2])], |g, x| {
+            let c = g.concat(&[x[0], x[1]], 1).unwrap();
+            let t = g.unary(c, Unary::Sin).unwrap();
+            g.sum(t).unwrap()
+        });
+        check(&[rnd(&[5, 3])], |g, x| {
+            let e = g.select(x[0], 0, &[1, 1, 4]).unwrap();
+            let t = g.unary(e, Unary::Tanh).unwrap();
+            g.sum(t).unwrap()
+        });
+    }
+
+    #[test]
+    fn grads_of_softmax_family_and_losses() {
+        rng::seed(5);
+        let w = rnd(&[2, 4]);
+        check(&[rnd(&[2, 4])], move |g, x| {
+            let s = g.softmax(x[0], 1).unwrap();
+            let c = g.leaf(w.clone(), false);
+            let m = g.mul(s, c).unwrap();
+            g.sum(m).unwrap()
+        });
+        let w2 = rnd(&[3, 4]);
+        check(&[rnd(&[3, 4])], move |g, x| {
+            let s = g.log_softmax(x[0], -1).unwrap();
+            let c = g.leaf(w2.clone(), false);
+            let m = g.mul(s, c).unwrap();
+            g.sum(m).unwrap()
+        });
+        let target = Tensor::from_vec(vec![2.0, 0.0, 1.0]);
+        check(&[rnd(&[3, 4])], move |g, x| g.cross_entropy(x[0], &target).unwrap());
+        let soft = Tensor::rand(&[3, 4]).softmax(1).unwrap();
+        check(&[rnd(&[3, 4])], move |g, x| g.cross_entropy(x[0], &soft).unwrap());
+        check(&[rnd(&[3, 2]), rnd(&[3, 2])], |g, x| g.mse(x[0], x[1]).unwrap());
+        let bt = Tensor::from_vec(vec![1.0, 0.0, 1.0, 0.0]);
+        check(&[rnd(&[4])], move |g, x| g.bce_with_logits(x[0], &bt).unwrap());
+    }
+
+    #[test]
+    fn grads_of_convolution_and_pooling() {
+        rng::seed(6);
+        check(&[rnd(&[2, 2, 5, 5]), rnd(&[3, 2, 3, 3])], |g, x| {
+            let y = g.conv2d(x[0], x[1], 1, 1).unwrap();
+            let t = g.unary(y, Unary::Tanh).unwrap();
+            g.sum(t).unwrap()
+        });
+        check(&[rnd(&[1, 1, 6, 6]), rnd(&[2, 1, 2, 2])], |g, x| {
+            let y = g.conv2d(x[0], x[1], 2, 0).unwrap();
+            let t = g.unary(y, Unary::Sin).unwrap();
+            g.sum(t).unwrap()
+        });
+        check(&[rnd(&[1, 2, 4, 4])], |g, x| {
+            let y = g.avg_pool2d(x[0], 2, 2).unwrap();
+            let t = g.unary(y, Unary::Tanh).unwrap();
+            g.sum(t).unwrap()
+        });
+        // max pooling: distinct values so the winner does not change under the probe
+        let mut v = Tensor::arange(0.0, 16.0, 1.0).unwrap().reshape(&[1, 1, 4, 4]).unwrap();
+        v.data_mut().reverse();
+        check(&[v], |g, x| {
+            let y = g.max_pool2d(x[0], 2, 2).unwrap();
+            let t = g.unary(y, Unary::Sin).unwrap();
+            g.sum(t).unwrap()
+        });
+    }
+
+    #[test]
+    fn conv_matches_direct_sum() {
+        rng::seed(7);
+        let x = rnd(&[1, 2, 4, 4]);
+        let w = rnd(&[1, 2, 3, 3]);
+        let (y, _) = conv2d_forward(&x, &w, 1, 0).unwrap();
+        assert_eq!(y.shape(), &[1, 1, 2, 2]);
+        let mut direct = 0.0;
+        for c in 0..2 {
+            for i in 0..3 {
+                for j in 0..3 {
+                    direct += x.get(&[0, c, i as isize, j as isize + 1]).unwrap() * w.get(&[0, c, i as isize, j as isize]).unwrap();
+                }
+            }
+        }
+        assert!((y.get(&[0, 0, 0, 1]).unwrap() - direct).abs() < 1e-4);
+    }
+
+    #[test]
+    fn gradients_accumulate_and_collect_frees() {
+        let mut g = Graph::new();
+        let w = g.leaf(Tensor::from_vec(vec![1.0, 2.0]), true);
+        g.set_keep(w, true).unwrap();
+        let m = g.mark();
+        for _ in 0..2 {
+            let y = g.mul(w, w).unwrap();
+            let s = g.sum(y).unwrap();
+            g.backward(s).unwrap();
+        }
+        assert_eq!(g.grad(w).unwrap().unwrap().data(), &[4.0, 8.0]);
+        assert!(g.collect(m) > 0);
+        assert_eq!(g.live(), 1);
+    }
+
+    #[test]
+    fn freed_input_is_reported() {
+        let mut g = Graph::new();
+        let a = g.leaf(Tensor::from_vec(vec![1.0]), true);
+        let b = g.unary(a, Unary::Exp).unwrap();
+        let c = g.unary(b, Unary::Exp).unwrap();
+        g.free(b);
+        let _reuse = g.leaf(Tensor::scalar(0.0), false);
+        assert!(g.backward(c).is_err());
+    }
+
+    #[test]
+    fn no_grad_records_nothing() {
+        let mut g = Graph::new();
+        let a = g.leaf(Tensor::from_vec(vec![1.0]), true);
+        g.set_grad_enabled(false);
+        let b = g.unary(a, Unary::Exp).unwrap();
+        assert!(!g.requires_grad(b).unwrap());
+        assert!(g.backward(b).is_err());
+    }
+}
