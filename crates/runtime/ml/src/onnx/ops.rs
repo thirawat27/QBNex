@@ -3,30 +3,30 @@
 //! its code. The window operators (convolutions, pooling, Resize) are in
 //! `spatial.rs`.
 
-use super::{Kind, Node, Value, proto, spatial};
+use super::{Kind, Node, Value, contrib, extra, proto, quant, spatial};
 use crate::tensor::{Tensor, broadcast_shape, fmt_shape, strides};
 use crate::{MlError, Result, bail};
 
-type Ins<'a> = [Option<&'a Value>];
+pub(super) type Ins<'a> = [Option<&'a Value>];
 
 /// What a reduction does to the values of one output position.
 type RowFn = Box<dyn Fn(&[f32]) -> f32>;
 
-fn need<'a>(ins: &Ins<'a>, i: usize) -> Result<&'a Value> {
+pub(super) fn need<'a>(ins: &Ins<'a>, i: usize) -> Result<&'a Value> {
     ins.get(i).copied().flatten().ok_or_else(|| MlError(format!("input {i} is missing")))
 }
 
-fn opt<'a>(ins: &Ins<'a>, i: usize) -> Option<&'a Value> {
+pub(super) fn opt<'a>(ins: &Ins<'a>, i: usize) -> Option<&'a Value> {
     ins.get(i).copied().flatten()
 }
 
 /// The values of a shape, index or axes tensor as integers.
-fn ints(v: &Value) -> Vec<i64> {
+pub(super) fn ints(v: &Value) -> Vec<i64> {
     v.t.data().iter().map(|&x| x as i64).collect()
 }
 
 /// A possibly negative axis of a tensor of `rank` axes.
-fn axis(a: i64, rank: usize) -> Result<usize> {
+pub(super) fn axis(a: i64, rank: usize) -> Result<usize> {
     let r = rank as i64;
     let v = if a < 0 { a + r } else { a };
     if v < 0 || v >= r {
@@ -36,15 +36,15 @@ fn axis(a: i64, rank: usize) -> Result<usize> {
 }
 
 /// (outer, size, inner) around `axis` of `shape`.
-fn split3(shape: &[usize], axis: usize) -> (usize, usize, usize) {
+pub(super) fn split3(shape: &[usize], axis: usize) -> (usize, usize, usize) {
     (shape[..axis].iter().product(), shape[axis], shape[axis + 1..].iter().product())
 }
 
-fn same(v: &Value, t: Tensor) -> Value {
-    Value { t, kind: v.kind }
+pub(super) fn same(v: &Value, t: Tensor) -> Value {
+    Value { t, kind: v.kind, elem: v.elem }
 }
 
-fn flag(b: bool) -> f32 {
+pub(super) fn flag(b: bool) -> f32 {
     if b { 1.0 } else { 0.0 }
 }
 
@@ -77,7 +77,7 @@ pub(crate) fn erf(x: f32) -> f32 {
     (if x < 0.0 { -r } else { r }) as f32
 }
 
-fn sigmoid(x: f32) -> f32 {
+pub(super) fn sigmoid(x: f32) -> f32 {
     if x >= 0.0 {
         1.0 / (1.0 + (-x).exp())
     } else {
@@ -451,14 +451,14 @@ fn batch_norm(n: &Node, ins: &Ins) -> Result<Tensor> {
 }
 
 /// Mean and 1 / sqrt(variance + eps) of a row.
-fn stats(r: &[f32], eps: f32) -> (f32, f32) {
+pub(super) fn stats(r: &[f32], eps: f32) -> (f32, f32) {
     let len = r.len().max(1) as f64;
     let mean = r.iter().map(|&v| f64::from(v)).sum::<f64>() / len;
     let var = r.iter().map(|&v| (f64::from(v) - mean).powi(2)).sum::<f64>() / len;
     (mean as f32, (1.0 / (var + f64::from(eps)).sqrt()) as f32)
 }
 
-fn layer_norm(n: &Node, ins: &Ins) -> Result<Vec<Value>> {
+pub(super) fn layer_norm(n: &Node, ins: &Ins) -> Result<Vec<Value>> {
     let x = &need(ins, 0)?.t;
     let scale = &need(ins, 1)?.t;
     let a = axis(n.int("axis", -1), x.ndim())?;
@@ -581,8 +581,8 @@ fn concat(n: &Node, ins: &Ins) -> Result<Value> {
     let a = axis(n.int("axis", 0), first.t.ndim())?;
     // exporters sometimes join an empty 1-D tensor with others: it adds nothing
     let parts: Vec<&Tensor> = vals.iter().map(|v| &v.t).filter(|t| t.numel() > 0 || t.ndim() == first.t.ndim()).collect();
-    let kind = if vals.iter().all(|v| v.kind == first.kind) { first.kind } else { Kind::Float };
-    Ok(Value { t: Tensor::concat(&parts, a)?, kind })
+    let t = Tensor::concat(&parts, a)?;
+    Ok(if vals.iter().all(|v| v.kind == first.kind) { same(first, t) } else { Value::float(t) })
 }
 
 fn split(n: &Node, ins: &Ins) -> Result<Vec<Value>> {
@@ -876,15 +876,17 @@ fn constant(n: &Node) -> Result<Value> {
     bail!("Constant holds a kind of value (string or sparse) that is not supported")
 }
 
-fn cast(v: &Value, to: Kind) -> Value {
-    match to {
-        Kind::Float => Value::float(v.t.clone()),
-        Kind::Int => Value::int(v.t.map(|x| if x.is_nan() { 0.0 } else { x.trunc() })),
-        Kind::Bool => Value::bool(v.t.map(|x| flag(x != 0.0))),
-    }
+/// Cast to ONNX element type `to`.
+fn cast(v: &Value, to: i32) -> Result<Value> {
+    let t = match proto::kind_of(to)? {
+        Kind::Float => v.t.clone(),
+        Kind::Int => v.t.map(|x| if x.is_nan() { 0.0 } else { x.trunc() }),
+        Kind::Bool => v.t.map(|x| flag(x != 0.0)),
+    };
+    Value::typed(t, to)
 }
 
-fn scalar_of(v: &Value) -> f64 {
+pub(super) fn scalar_of(v: &Value) -> f64 {
     v.t.data().first().map_or(0.0, |&x| f64::from(x))
 }
 
@@ -921,6 +923,9 @@ fn gemm(n: &Node, ins: &Ins) -> Result<Tensor> {
 
 /// Runs one node.
 pub(super) fn run(n: &Node, ins: &Ins, opset: i64) -> Result<Vec<Value>> {
+    if n.domain == "com.microsoft" {
+        return contrib::run(n, ins);
+    }
     let op = n.op.as_str();
     let x = || need(ins, 0);
     let one = |v: Value| Ok(vec![v]);
@@ -978,6 +983,7 @@ pub(super) fn run(n: &Node, ins: &Ins, opset: i64) -> Result<Vec<Value>> {
         "Resize" | "Upsample" => float(spatial::resize(n, ins, opset)?),
         "BatchNormalization" => float(batch_norm(n, ins)?),
         "LayerNormalization" => layer_norm(n, ins),
+        "SimplifiedLayerNormalization" => contrib::rms_norm(n, &x()?.t, &need(ins, 1)?.t, None),
         "InstanceNormalization" => float(instance_norm(n, ins)?),
         "GroupNormalization" => float(group_norm(n, ins)?),
         "Softmax" | "LogSoftmax" | "Hardmax" => float(softmax(n, &x()?.t, opset)?),
@@ -999,8 +1005,8 @@ pub(super) fn run(n: &Node, ins: &Ins, opset: i64) -> Result<Vec<Value>> {
             let (c, a, b) = (x()?, need(ins, 1)?, need(ins, 2)?);
             one(same(a, Tensor::where_(&c.t, &a.t, &b.t)?))
         }
-        "Cast" => one(cast(x()?, proto::kind_of(n.int("to", 1) as i32)?)),
-        "CastLike" => one(cast(x()?, need(ins, 1)?.kind)),
+        "Cast" => one(cast(x()?, n.int("to", 1) as i32)?),
+        "CastLike" => one(cast(x()?, need(ins, 1)?.elem)?),
         "Shape" => {
             let s = x()?.t.shape();
             let r = s.len() as i64;
@@ -1013,11 +1019,11 @@ pub(super) fn run(n: &Node, ins: &Ins, opset: i64) -> Result<Vec<Value>> {
         "Constant" => one(constant(n)?),
         "ConstantOfShape" => {
             let dims: Vec<usize> = ints(x()?).iter().map(|&d| d.max(0) as usize).collect();
-            let (v, kind) = match n.tensor("value") {
-                Some(t) => (t.t.data().first().copied().unwrap_or(0.0), t.kind),
-                None => (0.0, Kind::Float),
-            };
-            one(Value { t: Tensor::full(&dims, v), kind })
+            let full = |v: f32| Tensor::full(&dims, v);
+            one(match n.tensor("value") {
+                Some(t) => same(t, full(t.t.data().first().copied().unwrap_or(0.0))),
+                None => Value::float(full(0.0)),
+            })
         }
         "Reshape" => {
             let v = x()?;
@@ -1092,6 +1098,7 @@ pub(super) fn run(n: &Node, ins: &Ins, opset: i64) -> Result<Vec<Value>> {
             one(trilu(n, x()?, k)?)
         }
         "NonZero" => one(nonzero(&x()?.t)?),
-        other => bail!("operator {other} is not supported"),
+        "QuantizeLinear" | "DequantizeLinear" | "DynamicQuantizeLinear" | "MatMulInteger" | "ConvInteger" | "QLinearConv" | "QLinearMatMul" => quant::run(n, ins, opset),
+        _ => extra::run(n, ins, opset),
     }
 }
