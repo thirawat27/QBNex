@@ -79,6 +79,12 @@ pub fn numel(shape: &[usize]) -> usize {
     shape.iter().product()
 }
 
+/// [`numel`] of a shape that comes from outside (a file, a program): `None`
+/// when the product does not fit a `usize`.
+pub fn checked_numel(shape: &[usize]) -> Option<usize> {
+    shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d))
+}
+
 /// The shape two shapes broadcast to.
 pub fn broadcast_shape(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
     let n = a.len().max(b.len());
@@ -237,8 +243,9 @@ impl Tensor {
     }
 
     pub fn new(shape: &[usize], data: Vec<f32>) -> Result<Tensor> {
-        if numel(shape) != data.len() {
-            bail!("shape {} needs {} values, got {}", fmt_shape(shape), numel(shape), data.len());
+        let Some(n) = checked_numel(shape) else { bail!("shape {} is too large", fmt_shape(shape)) };
+        if n != data.len() {
+            bail!("shape {} needs {n} values, got {}", fmt_shape(shape), data.len());
         }
         Ok(Tensor::cpu(shape.to_vec(), data))
     }
@@ -322,8 +329,9 @@ impl Tensor {
         if high <= low {
             bail!("randint needs high > low");
         }
-        let span = (high - low) as usize;
-        let data = rng::with(|r| (0..numel(shape)).map(|_| (low + r.below(span) as i64) as f32).collect());
+        let Some(n) = checked_numel(shape) else { bail!("shape {} is too large", fmt_shape(shape)) };
+        let span = high.abs_diff(low) as usize;
+        let data = rng::with(|r| (0..n).map(|_| low.wrapping_add_unsigned(r.below(span) as u64) as f32).collect());
         Ok(Tensor::cpu(shape.to_vec(), data))
     }
 
@@ -623,7 +631,7 @@ impl Tensor {
             } else if d < 0 {
                 bail!("bad size {d} in reshape");
             } else {
-                known *= d as usize;
+                known = known.saturating_mul(d as usize);
                 out.push(d as usize);
             }
         }
@@ -633,7 +641,7 @@ impl Tensor {
             }
             out[i] = self.numel() / known;
         }
-        if numel(&out) != self.numel() {
+        if checked_numel(&out) != Some(self.numel()) {
             bail!("cannot reshape shape {} ({} values) to {}", fmt_shape(&self.shape), self.numel(), fmt_shape(&out));
         }
         Ok(self.share(out))
@@ -1668,6 +1676,16 @@ mod tests {
         assert_eq!(a.reshape(&[3, -1]).unwrap().shape(), &[3, 4]);
         assert!(a.reshape(&[5, -1]).is_err());
         assert!(a.reshape(&[-1, -1]).is_err());
+        // 4 * (2^62 + 3) wraps to 12
+        assert!(a.reshape(&[4, (1 << 62) + 3]).is_err());
+        assert!(a.reshape(&[1 << 32, 1 << 32, -1]).is_err());
+    }
+
+    #[test]
+    fn randint_takes_the_whole_i64_range() {
+        let r = Tensor::randint(i64::MIN, i64::MAX, &[64]).unwrap();
+        assert_eq!(r.numel(), 64);
+        assert!(Tensor::randint(0, 9, &[4611686018427387907, 4]).is_err());
     }
 
     #[test]

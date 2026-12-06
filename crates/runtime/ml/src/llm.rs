@@ -228,9 +228,16 @@ pub struct Tokenizer {
     cache: RefCell<HashMap<String, Vec<u32>>>,
 }
 
+/// Unused token numbers a vocabulary may skip (added tokens placed past the
+/// end); the table of tokens is as long as the largest number.
+const MAX_TOKEN_GAPS: usize = 1 << 16;
+
 impl Tokenizer {
     fn base(kind: Kind, vocab: HashMap<String, u32>) -> Result<Tokenizer> {
         let size = vocab.values().map(|&i| i as usize + 1).max().unwrap_or(0);
+        if size > vocab.len() + MAX_TOKEN_GAPS {
+            bail!("the vocabulary numbers a token {} but holds only {} tokens", size - 1, vocab.len());
+        }
         let mut tokens = vec![String::new(); size];
         for (t, &i) in &vocab {
             tokens[i as usize] = t.clone();
@@ -1634,6 +1641,18 @@ mod tests {
             let text = c["text"].as_str().unwrap();
             assert_eq!(again.encode(text).unwrap(), tok.encode(text).unwrap());
         }
+    }
+
+    /// The token table is as long as the largest token number: a vocabulary
+    /// file that numbers one token 4 000 000 000 is an error, not 96 GB.
+    #[test]
+    fn sparse_token_numbers_are_an_error() {
+        let vocab = HashMap::from([("a".to_string(), 0), ("x".to_string(), 4_000_000_000)]);
+        let e = Tokenizer::base(Kind::Chars, vocab).err().unwrap();
+        assert!(e.0.contains("4000000000"), "{e}");
+        // gaps of a real vocabulary (added tokens past the end) still load
+        let vocab = HashMap::from([("a".to_string(), 0), ("<|pad|>".to_string(), 50_000)]);
+        assert_eq!(Tokenizer::base(Kind::Chars, vocab).unwrap().vocab_size(), 50_001);
     }
 
     #[test]

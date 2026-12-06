@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Component, Path};
 
 use std::sync::Arc;
 
@@ -171,7 +171,7 @@ pub(crate) fn model(buf: &[u8], dir: &Path) -> Result<ModelParts> {
             2 => m.producer = string(w),
             3 => version = string(w),
             7 => {
-                m.graph = graph(bytes(w), dir)?;
+                m.graph = graph(bytes(w), dir, 0)?;
                 saw_graph = true;
             }
             8 => {
@@ -198,12 +198,16 @@ pub(crate) fn model(buf: &[u8], dir: &Path) -> Result<ModelParts> {
     Ok(m)
 }
 
-fn graph(buf: &[u8], dir: &Path) -> Result<GraphParts> {
+/// Deepest nesting of subgraphs (`Loop` / `If` / `Scan` bodies) read: each
+/// level is a few frames of recursion, and real models nest a handful deep.
+const MAX_GRAPH_DEPTH: u32 = 64;
+
+fn graph(buf: &[u8], dir: &Path, depth: u32) -> Result<GraphParts> {
     let mut r = Reader::new(buf);
     let mut g = GraphParts { nodes: Vec::new(), inits: Vec::new(), inputs: Vec::new(), outputs: Vec::new() };
     while let Some((num, w)) = r.field()? {
         match num {
-            1 => g.nodes.push(node(bytes(w), dir)?),
+            1 => g.nodes.push(node(bytes(w), dir, depth)?),
             5 => {
                 let (name, v) = tensor(bytes(w), dir)?;
                 g.inits.push((name, v));
@@ -217,7 +221,7 @@ fn graph(buf: &[u8], dir: &Path) -> Result<GraphParts> {
     Ok(g)
 }
 
-fn node(buf: &[u8], dir: &Path) -> Result<Node> {
+fn node(buf: &[u8], dir: &Path, depth: u32) -> Result<Node> {
     let mut r = Reader::new(buf);
     let mut n = Node { op: String::new(), domain: String::new(), name: String::new(), inputs: Vec::new(), outputs: Vec::new(), attrs: HashMap::new(), implicit: Vec::new() };
     while let Some((num, w)) = r.field()? {
@@ -228,7 +232,7 @@ fn node(buf: &[u8], dir: &Path) -> Result<Node> {
             4 => n.op = string(w),
             7 => n.domain = string(w),
             5 => {
-                let (name, a) = attribute(bytes(w), dir)?;
+                let (name, a) = attribute(bytes(w), dir, depth)?;
                 n.attrs.insert(name, a);
             }
             _ => {}
@@ -237,7 +241,7 @@ fn node(buf: &[u8], dir: &Path) -> Result<Node> {
     Ok(n)
 }
 
-fn attribute(buf: &[u8], dir: &Path) -> Result<(String, Attr)> {
+fn attribute(buf: &[u8], dir: &Path, depth: u32) -> Result<(String, Attr)> {
     let mut r = Reader::new(buf);
     let mut name = String::new();
     let mut kind = 0i64;
@@ -268,12 +272,12 @@ fn attribute(buf: &[u8], dir: &Path) -> Result<(String, Attr)> {
         2 => Attr::Int(i.unwrap_or(0)),
         3 => Attr::Str(s.unwrap_or_default()),
         4 => Attr::Tensor(t.ok_or_else(|| MlError(format!("attribute {name} has no tensor")))?),
-        5 => Attr::Graph(Arc::new(subgraph(graph, &name, dir)?)),
+        5 => Attr::Graph(Arc::new(subgraph(graph, &name, dir, depth)?)),
         10 => Attr::Other,
         6 => Attr::Floats(floats),
         7 => Attr::Ints(ints),
         8 => Attr::Other,
-        _ if graph.is_some() => Attr::Graph(Arc::new(subgraph(graph, &name, dir)?)),
+        _ if graph.is_some() => Attr::Graph(Arc::new(subgraph(graph, &name, dir, depth)?)),
         _ if graphs => Attr::Other,
         _ => {
             if let Some(t) = t {
@@ -296,9 +300,12 @@ fn attribute(buf: &[u8], dir: &Path) -> Result<(String, Attr)> {
     Ok((name, a))
 }
 
-fn subgraph(buf: Option<&[u8]>, name: &str, dir: &Path) -> Result<Graph> {
+fn subgraph(buf: Option<&[u8]>, name: &str, dir: &Path, depth: u32) -> Result<Graph> {
     let Some(b) = buf else { bail!("attribute {name} has no graph") };
-    Graph::build(graph(b, dir)?, true)
+    if depth >= MAX_GRAPH_DEPTH {
+        bail!("attribute {name}: subgraphs are nested more than {MAX_GRAPH_DEPTH} deep");
+    }
+    Graph::build(graph(b, dir, depth + 1)?, true)
 }
 
 fn port(buf: &[u8]) -> Result<Port> {
@@ -457,20 +464,25 @@ fn external(dir: &Path, entries: &[(String, String)], name: &str) -> Result<Vec<
         }
     };
     let (offset, length) = (num("offset")?.unwrap_or(0), num("length")?);
+    // As in ONNX Runtime: a plain relative path, so a model cannot read any file it names.
+    if !Path::new(loc).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        bail!("weight {name} names the file \"{loc}\", outside the model's folder");
+    }
     let file = dir.join(loc);
     let mut f = std::fs::File::open(&file).map_err(|e| MlError(format!("cannot open the weight file {} of {name}: {e}", file.display())))?;
     let io = |e: std::io::Error| MlError(format!("cannot read the weight file {} of {name}: {e}", file.display()));
-    f.seek(SeekFrom::Start(offset)).map_err(io)?;
-    let mut out = Vec::new();
-    match length {
-        Some(n) => {
-            out.resize(usize::try_from(n).map_err(|_| MlError(format!("weight {name} is too large")))?, 0);
-            f.read_exact(&mut out).map_err(io)?;
-        }
-        None => {
-            f.read_to_end(&mut out).map_err(io)?;
-        }
+    let size = f.metadata().map_err(io)?.len();
+    let past_end = || MlError(format!("weight {name} runs past the end of {} ({size} bytes)", file.display()));
+    let n = match length {
+        Some(n) => n,
+        None => size.checked_sub(offset).ok_or_else(past_end)?,
+    };
+    if offset.checked_add(n).is_none_or(|end| end > size) {
+        return Err(past_end());
     }
+    f.seek(SeekFrom::Start(offset)).map_err(io)?;
+    let mut out = vec![0; usize::try_from(n).map_err(|_| MlError(format!("weight {name} is too large")))?];
+    f.read_exact(&mut out).map_err(io)?;
     Ok(out)
 }
 
@@ -520,7 +532,8 @@ pub(crate) fn tensor(buf: &[u8], dir: &Path) -> Result<(String, Value)> {
         bail!("weight {name} has a negative size");
     }
     let shape: Vec<usize> = dims.iter().map(|&d| d as usize).collect();
-    let count: usize = shape.iter().product();
+    let too_large = || MlError(format!("weight {name} {} is too large", fmt_shape(&shape)));
+    let count = shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).ok_or_else(too_large)?;
     let file_bytes;
     let raw = if location == 1 {
         file_bytes = external(dir, &ext, &name)?;
@@ -530,10 +543,11 @@ pub(crate) fn tensor(buf: &[u8], dir: &Path) -> Result<(String, Value)> {
     };
     let data: Vec<f32> = if let Some(b) = raw {
         let Some(wd) = width(ty) else { bail!("weight {name}: {} tensors are not supported", type_name(ty)) };
-        if b.len() < count * wd {
-            bail!("weight {name} {} needs {} bytes, the file has {}", fmt_shape(&shape), count * wd, b.len());
+        let need = count.checked_mul(wd).ok_or_else(too_large)?;
+        if b.len() < need {
+            bail!("weight {name} {} needs {need} bytes, the file has {}", fmt_shape(&shape), b.len());
         }
-        from_raw(ty, &b[..count * wd])
+        from_raw(ty, &b[..need])
     } else {
         match ty {
             dt::FLOAT => floats,

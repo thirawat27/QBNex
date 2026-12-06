@@ -204,9 +204,12 @@ pub fn save(path: &Path, img: &Tensor) -> Result<()> {
     std::fs::write(path, bytes).map_err(|e| crate::MlError(format!("cannot write {}: {e}", path.display())))
 }
 
+/// Largest decoded picture (bytes of pixels) a PNG or JPEG file may ask for.
+const MAX_DECODED_BYTES: usize = 256 << 20;
+
 fn decode_png(bytes: &[u8]) -> Result<Tensor> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
-    dec.set_limits(png::Limits { bytes: 256 << 20 });
+    dec.set_limits(png::Limits { bytes: MAX_DECODED_BYTES });
     dec.set_transformations(png::Transformations::EXPAND);
     let mut reader = dec.read_info().map_err(|e| crate::MlError(format!("bad PNG: {e}")))?;
     let Some(size) = reader.output_buffer_size() else { bail!("PNG is too large") };
@@ -277,6 +280,12 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Tensor> {
     use zune_jpeg::zune_core::options::DecoderOptions;
     let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
+    dec.decode_headers().map_err(|e| crate::MlError(format!("bad JPEG: {e:?}")))?;
+    if let Some(info) = dec.info()
+        && usize::from(info.width) * usize::from(info.height) * 3 > MAX_DECODED_BYTES
+    {
+        bail!("JPEG of {}x{} is too large", info.width, info.height);
+    }
     let px = dec.decode().map_err(|e| crate::MlError(format!("bad JPEG: {e:?}")))?;
     let Some(info) = dec.info() else { bail!("bad JPEG: no header") };
     let (w, h) = (info.width as usize, info.height as usize);

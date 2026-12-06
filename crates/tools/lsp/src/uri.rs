@@ -10,8 +10,12 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     // other names a network share.
     let slash = rest.find('/')?;
     let (host, path) = rest.split_at(slash);
+    let host = percent_decode(host)?;
+    if cfg!(windows) && host.len() == 2 && host.as_bytes()[0].is_ascii_alphabetic() && host.as_bytes()[1] == b':' {
+        return Some(PathBuf::from(format!("{host}{}", percent_decode(path)?)));
+    }
     if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
-        return unc_path(&percent_decode(host)?, &percent_decode(path)?);
+        return unc_path(&host, &percent_decode(path)?);
     }
     let decoded = percent_decode(path)?;
     let b = decoded.as_bytes();
@@ -154,5 +158,16 @@ mod tests {
             assert_eq!(wsl, None);
         }
         assert_eq!(uri_to_path("file://localhost/home/x.bas"), Some(PathBuf::from("/home/x.bas")));
+    }
+
+    /// Some tools write a drive with two slashes (`file://C:/x`): the drive is
+    /// not a server name.
+    #[test]
+    fn drive_after_two_slashes() {
+        if cfg!(windows) {
+            assert_eq!(uri_to_path("file://C:/My%20Dir/a.bas"), Some(PathBuf::from("C:/My Dir/a.bas")));
+            assert_eq!(uri_to_path("file://c%3A/a.bas"), Some(PathBuf::from("c:/a.bas")));
+            assert_eq!(uri_key("file://C:/a.bas"), uri_key("file:///c%3A/a.bas"));
+        }
     }
 }

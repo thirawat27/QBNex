@@ -109,7 +109,8 @@ pub unsafe fn sub_circle(
     im.draw_color = col;
 
     let c = PI2 * r;
-    let pixels = cvt_i32(c / 4.0 + 0.5);
+    // `i` counts up to `pixels + 1`
+    let pixels = cvt_i32(c / 4.0 + 0.5).min(i32::MAX - 1);
     let (mut arc1, mut arc2, mut arc3, mut arc4) = (0.0, PI, PI, PI2);
     let arcinc = (PI / 2.0) / f64::from(pixels);
     let sinb = arcinc.sin();

@@ -282,14 +282,19 @@ struct Parser<'f> {
     toks: Vec<(Tok, usize)>,
     pos: usize,
     frame: &'f Frame,
+    depth: u32,
 }
+
+/// How deep `not`, signs and brackets may nest; parsing, evaluating and dropping
+/// an expression all recurse once per level.
+const MAX_DEPTH: u32 = 100;
 
 /// Parses `src` against the columns of `frame`.
 pub fn parse(frame: &Frame, src: &str) -> Result<Expr> {
     if src.trim().is_empty() {
         bail!("the expression is empty");
     }
-    let mut p = Parser { toks: lex(src)?, pos: 0, frame };
+    let mut p = Parser { toks: lex(src)?, pos: 0, frame, depth: 0 };
     let e = p.or_expr()?;
     match p.peek() {
         Tok::End => Ok(e),
@@ -372,6 +377,16 @@ impl Parser<'_> {
         Expr { node, ty }
     }
 
+    fn nested(&mut self, f: impl FnOnce(&mut Self) -> Result<Expr>) -> Result<Expr> {
+        if self.depth >= MAX_DEPTH {
+            bail!("expression: nested more than {MAX_DEPTH} deep at position {}", self.at());
+        }
+        self.depth += 1;
+        let e = f(self);
+        self.depth -= 1;
+        e
+    }
+
     fn or_expr(&mut self) -> Result<Expr> {
         let mut a = self.and_expr()?;
         while self.keyword("or") {
@@ -398,7 +413,7 @@ impl Parser<'_> {
 
     fn not_expr(&mut self) -> Result<Expr> {
         if self.keyword("not") {
-            let a = self.not_expr()?;
+            let a = self.nested(Self::not_expr)?;
             if a.ty != Ty::Bool {
                 bail!("expression: 'not' needs a condition after it");
             }
@@ -486,18 +501,18 @@ impl Parser<'_> {
 
     fn unary(&mut self) -> Result<Expr> {
         if self.sym("-") {
-            let a = self.unary()?;
+            let a = self.nested(Self::unary)?;
             if !numeric(a.ty) {
                 bail!("expression: '-' works on numbers, not on text");
             }
             return Ok(Self::mk(Node::Neg(Box::new(a)), Ty::Num));
         }
         if self.sym("+") {
-            return self.unary();
+            return self.nested(Self::unary);
         }
         let a = self.atom()?;
         if self.sym("^") {
-            let b = self.unary()?;
+            let b = self.nested(Self::unary)?;
             return self.arith('^', a, b);
         }
         Ok(a)
@@ -509,7 +524,7 @@ impl Parser<'_> {
             Tok::Num(v) => Ok(Self::mk(Node::Num(v), Ty::Num)),
             Tok::Str(s) => Ok(Self::mk(Node::Str(s), Ty::Text)),
             Tok::Sym("(") => {
-                let e = self.or_expr()?;
+                let e = self.nested(Self::or_expr)?;
                 self.expect(")")?;
                 Ok(e)
             }
@@ -530,7 +545,7 @@ impl Parser<'_> {
         let mut args = Vec::new();
         if !self.sym(")") {
             loop {
-                args.push(self.or_expr()?);
+                args.push(self.nested(Self::or_expr)?);
                 if !self.sym(",") {
                     break;
                 }

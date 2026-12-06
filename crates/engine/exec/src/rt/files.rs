@@ -129,10 +129,11 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 return Some(e(code::ILLEGAL_FUNCTION_CALL));
             }
             let off = vm.rt().field_cur.1;
-            if off + size as usize > rl {
+            let Some(end) = usize::try_from(size).ok().and_then(|n| off.checked_add(n)).filter(|&end| end <= rl) else {
                 return Some(e(code::FIELD_OVERFLOW));
-            }
-            vm.rt().field_cur.1 += size as usize;
+            };
+            let size = end - off;
+            vm.rt().field_cur.1 = end;
             if let std::collections::hash_map::Entry::Vacant(v) = vm.rt().field_buf.entry(ch0) {
                 match zeros(rl) {
                     Ok(b) => {
@@ -142,9 +143,9 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 }
             }
             let buf = &vm.rt().field_buf[&ch0];
-            let val = buf[off..off + size as usize].to_vec();
+            let val = buf[off..end].to_vec();
             vm.rt().field_vars.retain(|f| f.0 != var);
-            vm.rt().field_vars.push((var, ch0, off, size as usize));
+            vm.rt().field_vars.push((var, ch0, off, size));
             vm.rt().field_store = true;
             let r = vm.store_str(var, &val);
             vm.rt().field_store = false;

@@ -173,6 +173,20 @@ fn filter_keeps_labels_and_reports_mistakes() {
 }
 
 #[test]
+fn deep_expressions_are_an_error_not_a_stack_overflow() {
+    let d = load("data.csv");
+    let n = 100_000;
+    for deep in [format!("{}age > 1{}", "(".repeat(n), ")".repeat(n)), "not ".repeat(n) + "age > 1", format!("age > {}1", "-".repeat(n)),
+        format!("age > {}1{}", "abs(".repeat(n), ")".repeat(n)),
+    ] {
+        assert!(d.filter(&deep).unwrap_err().0.contains("nested"), "{}", &deep[..20]);
+    }
+    let shallow = format!("{}age > 30{}", "(".repeat(20), ")".repeat(20));
+    assert_eq!(shallow.len(), 48);
+    assert!(d.filter(&shallow).is_ok());
+}
+
+#[test]
 fn merge_matches_pandas() {
     let d = load("data.csv");
     let depts = load("depts.csv");

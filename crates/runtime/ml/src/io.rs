@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use crate::tensor::{Tensor, numel};
+use crate::tensor::{Tensor, checked_numel};
 use crate::{MlError, Result, bail};
 
 fn read(path: &Path) -> Result<Vec<u8>> {
@@ -129,7 +129,7 @@ pub fn parse_safetensors(bytes: &[u8]) -> Result<Vec<(String, Tensor)>> {
             (Some(s), Some(e)) => (s as usize, e as usize),
             _ => bail!("tensor \"{name}\" has bad data_offsets"),
         };
-        if s > e || e > data.len() || (e - s) != numel(&shape) * size {
+        if s > e || e > data.len() || checked_numel(&shape).and_then(|n| n.checked_mul(size)) != Some(e - s) {
             bail!("tensor \"{name}\": data_offsets do not match its shape and dtype");
         }
         let vals: Vec<f32> = data[s..e].chunks_exact(size).map(dec).collect();
@@ -203,10 +203,12 @@ pub fn parse_npy(b: &[u8]) -> Result<Tensor> {
         .filter(|s| !s.is_empty())
         .map(|s| s.trim_end_matches('L').parse::<usize>().map_err(|_| MlError(format!("bad .npy shape {shape_txt}"))))
         .collect::<Result<_>>()?;
-    let (order, kind) = descr.split_at(1);
+    let (Some(order), Some(kind), Some(size)) = (descr.get(..1), descr.get(1..2), descr.get(2..)) else {
+        bail!(".npy dtype {descr} is not supported")
+    };
     let big = order == ">";
-    let size: usize = kind[1..].parse().map_err(|_| MlError(format!(".npy dtype {descr} is not supported")))?;
-    let dec: fn(&[u8]) -> f32 = match (&kind[..1], size) {
+    let size: usize = size.parse().map_err(|_| MlError(format!(".npy dtype {descr} is not supported")))?;
+    let dec: fn(&[u8]) -> f32 = match (kind, size) {
         ("f", 4) => |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
         ("f", 8) => |b| f64::from_le_bytes(b[..8].try_into().unwrap()) as f32,
         ("f", 2) => |b| f16_to_f32(u16::from_le_bytes([b[0], b[1]])),
@@ -221,11 +223,11 @@ pub fn parse_npy(b: &[u8]) -> Result<Tensor> {
         _ => bail!(".npy dtype {descr} is not supported"),
     };
     let data = &b[start + hlen..];
-    let n = numel(&shape);
-    if data.len() < n * size {
+    let Some(bytes) = checked_numel(&shape).and_then(|n| n.checked_mul(size)) else { bail!(".npy shape {shape_txt} is too large") };
+    if data.len() < bytes {
         bail!(".npy data is shorter than its shape needs");
     }
-    let vals = data[..n * size]
+    let vals = data[..bytes]
         .chunks_exact(size)
         .map(|c| {
             if big && size > 1 {
@@ -335,6 +337,32 @@ mod tests {
         let back = load_safetensors(&p).unwrap();
         let _ = std::fs::remove_file(&p);
         assert_eq!(back, vec![("0.weight".to_string(), a), ("0.bias".to_string(), b)]);
+    }
+
+    /// Sizes whose product wraps to 0 must not give a tensor with that shape and no values.
+    #[test]
+    fn shapes_that_overflow_are_errors() {
+        let header = br#"{"w":{"dtype":"F32","shape":[8589934592,2147483648],"data_offsets":[0,0]}}"#;
+        let mut st = (header.len() as u64).to_le_bytes().to_vec();
+        st.extend_from_slice(header);
+        assert!(parse_safetensors(&st).is_err());
+        let mut npy = b"\x93NUMPY\x01\x00".to_vec();
+        let h = b"{'descr': '<f4', 'fortran_order': False, 'shape': (8589934592, 2147483648), }\n";
+        npy.extend_from_slice(&(h.len() as u16).to_le_bytes());
+        npy.extend_from_slice(h);
+        assert!(parse_npy(&npy).is_err());
+    }
+
+    #[test]
+    fn short_npy_dtypes_are_errors_not_panics() {
+        for descr in ["", "<", "<é4", "é4"] {
+            let h = format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': (1,), }}\n");
+            let mut npy = b"\x93NUMPY\x01\x00".to_vec();
+            npy.extend_from_slice(&(h.len() as u16).to_le_bytes());
+            npy.extend_from_slice(h.as_bytes());
+            npy.extend_from_slice(&[0; 8]);
+            assert!(parse_npy(&npy).is_err(), "{descr:?}");
+        }
     }
 
     #[test]

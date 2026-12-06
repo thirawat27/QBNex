@@ -99,7 +99,8 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 let src: Vec<u8> = if name == "_MEMFILLS" {
                     a[3].s().to_vec()
                 } else {
-                    vm.bytes(p(3), i(4) as usize)?.to_vec()
+                    let n = usize::try_from(i(4)).map_err(|_| Stop::Err(301))?;
+                    vm.bytes(p(3), n)?.to_vec()
                 };
                 let b = blk(vm, p(0))?;
                 // SAFETY: memfill checks the destination range.

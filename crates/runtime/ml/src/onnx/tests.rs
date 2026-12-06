@@ -193,6 +193,63 @@ fn damaged_files_are_errors() {
     assert!(e.0.contains("no ONNX graph"), "{e}");
 }
 
+/// A float tensor whose values live in a file next to the model.
+fn external_floats(name: &str, dims: &[i64], entries: &[(&str, &str)]) -> Vec<u8> {
+    let mut b: Vec<u8> = dims.iter().flat_map(|&d| int_field(1, d)).collect();
+    b.extend(int_field(2, 1));
+    b.extend(text(8, name));
+    for (k, v) in entries {
+        b.extend(bytes_field(13, &[text(1, k), text(2, v)].concat()));
+    }
+    b.extend(int_field(14, 1));
+    b
+}
+
+fn load_with_init(init: &[u8], dir: &Path) -> std::result::Result<Model, MlError> {
+    let mut g = bytes_field(5, init);
+    g.extend(bytes_field(12, &text(1, "w")));
+    Model::from_bytes(&[int_field(1, 8), bytes_field(7, &g)].concat(), dir)
+}
+
+#[test]
+fn external_weights_stay_in_the_model_folder() {
+    let dir = std::env::temp_dir().join(format!("qbml-onnx-ext-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("m")).unwrap();
+    std::fs::write(dir.join("secret.bin"), [0u8; 8]).unwrap();
+    std::fs::write(dir.join("m").join("w.bin"), 1.5f32.to_le_bytes().repeat(2)).unwrap();
+    let m = dir.join("m");
+    for loc in ["../secret.bin", "sub/../../secret.bin", if cfg!(windows) { r"C:\secret.bin" } else { "/etc/hostname" }] {
+        let e = load_with_init(&external_floats("w", &[2], &[("location", loc)]), &m).err().unwrap();
+        assert!(e.0.contains("outside the model's folder"), "{loc}: {e}");
+    }
+    let ok = load_with_init(&external_floats("w", &[2], &[("location", "./w.bin")]), &m).unwrap();
+    assert_eq!(ok.graph.consts["w"].t.data(), [1.5, 1.5]);
+    // a length or offset past the end of the file is an error, not an allocation of that size
+    for (off, len) in [("0", "1000000000000"), ("4", "8"), ("100", "4")] {
+        let e = load_with_init(&external_floats("w", &[2], &[("location", "w.bin"), ("offset", off), ("length", len)]), &m).err().unwrap();
+        assert!(e.0.contains("past the end"), "offset {off} length {len}: {e}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn deeply_nested_subgraphs_are_an_error_not_a_stack_overflow() {
+    let mut g = Vec::new();
+    for _ in 0..1000 {
+        let attr = [text(1, "body"), int_field(20, 5), bytes_field(6, &g)].concat();
+        g = bytes_field(1, &node("Loop", &[], &["y"], &[attr]));
+    }
+    let e = Model::from_bytes(&[int_field(1, 8), bytes_field(7, &g)].concat(), Path::new(".")).err().unwrap();
+    assert!(e.0.contains("nested"), "{e}");
+}
+
+#[test]
+fn weight_sizes_that_overflow_are_errors() {
+    let t = [int_field(1, 1 << 40), int_field(1, 1 << 40), int_field(2, 1), text(8, "w"), bytes_field(9, &[0; 8])].concat();
+    let e = load_with_init(&t, Path::new(".")).err().unwrap();
+    assert!(e.0.contains("too large"), "{e}");
+}
+
 #[test]
 fn erf_values() {
     for (x, want) in [(0.0f32, 0.0f64), (0.5, 0.520_499_877_8), (1.0, 0.842_700_792_9), (2.0, 0.995_322_265), (3.5, 0.999_999_256_9), (-1.2, -0.910_313_978_2), (8.0, 1.0)] {

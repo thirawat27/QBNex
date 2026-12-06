@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use crate::autograd::{Graph, Unary};
 use crate::backend::{self, Device};
 use crate::nn::{self, Layer, Loss, Model, Optimizer};
-use crate::tensor::{Tensor, fmt_shape, parse_dims, parse_shape};
+use crate::tensor::{Tensor, checked_numel, fmt_shape, parse_dims, parse_shape};
 use crate::{MlError, Result, bail, classic, io, rng, vision};
 
 // The exports of the newer modules live in files of their own (ffi/<name>.rs);
@@ -291,6 +291,9 @@ pub unsafe extern "C" fn qb_ml_make(kind: i32, p: *const u8, l: i64, v: f64) -> 
     let s = unsafe { text(p, l) };
     run(0, |st| {
         let shape = parse_dims(&s)?;
+        if checked_numel(&shape).is_none() {
+            bail!("shape {s} is too large");
+        }
         let t = match kind {
             0 | 5 => Tensor::zeros(&shape),
             1 => Tensor::ones(&shape),
@@ -310,7 +313,13 @@ pub extern "C" fn qb_ml_range(kind: i32, a: f64, b: f64, c: f64) -> i32 {
         let t = match kind {
             0 => Tensor::arange(a as f32, b as f32, c as f32)?,
             1 => Tensor::linspace(a as f32, b as f32, c.max(0.0) as usize),
-            2 => Tensor::eye(a.max(0.0) as usize),
+            2 => {
+                let n = a.max(0.0) as usize;
+                if n.checked_mul(n).is_none() {
+                    bail!("eye of {n} is too large");
+                }
+                Tensor::eye(n)
+            }
             3 => Tensor::randperm(a.max(0.0) as usize),
             _ => bail!("unknown range kind {kind}"),
         };
@@ -1620,4 +1629,22 @@ pub unsafe extern "C" fn qb_ml_dataset(kp: *const u8, kl: i64, p: *const u8, l: 
         st.handles = vec![hx, hy];
         Ok(2)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Program-given sizes whose product does not fit a `usize` are errors, not a tensor
+    /// whose shape claims more values than it holds.
+    #[test]
+    fn shapes_that_overflow_are_errors() {
+        let s = "4611686018427387907, 4";
+        for kind in 0..5 {
+            assert_eq!(unsafe { qb_ml_make(kind, s.as_ptr(), s.len() as i64, 0.0) }, 0, "kind {kind}");
+        }
+        assert_eq!(unsafe { qb_ml_randint(0, 9, s.as_ptr(), s.len() as i64) }, 0);
+        assert_eq!(qb_ml_range(2, 8589934592.0, 0.0, 0.0), 0);
+        assert!(qb_ml_error_len() > 0);
+    }
 }
