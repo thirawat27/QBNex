@@ -243,8 +243,10 @@ fn open_adapter(backends: wgpu::Backends) -> Option<(wgpu::Instance, wgpu::Adapt
         apply_limit_buckets: false,
     }))
     .ok()?;
-    // A software rasterizer runs on the same cores as the CPU path, only slower.
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+    // A software rasterizer runs on the same cores as the CPU path, only slower;
+    // QBNEX_ML_GPU=software takes it anyway, so the kernels can be tested on
+    // machines without a GPU (Mesa's lavapipe, Windows' WARP).
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu && !std::env::var("QBNEX_ML_GPU").is_ok_and(|v| v.trim() == "software") {
         return None;
     }
     let limits = adapter.limits();
