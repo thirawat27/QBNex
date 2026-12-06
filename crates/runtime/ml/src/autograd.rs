@@ -209,6 +209,8 @@ enum Op {
     Reshape(In),
     Permute(In, Vec<usize>),
     Softmax(In, usize),
+    /// Causal softmax of the input times a factor, over the last axis.
+    ScaledCausalSoftmax(In, f32),
     LogSoftmax(In, usize),
     Select(In, usize, Vec<usize>),
     Concat(Vec<In>, usize),
@@ -220,6 +222,8 @@ enum Op {
     Mse(In, In),
     CrossEntropy { logits: In, target: CeTarget, probs: Tensor },
     BceLogits(In, Tensor),
+    /// One fused kernel on the GPU; `stats` holds each row's mean and 1 / std.
+    LayerNorm { x: In, gamma: In, beta: In, stats: Tensor },
 }
 
 /// What a cross entropy compared against.
@@ -246,12 +250,14 @@ impl Op {
             | Op::Reshape(a)
             | Op::Permute(a, _)
             | Op::Softmax(a, _)
+            | Op::ScaledCausalSoftmax(a, _)
             | Op::LogSoftmax(a, _)
             | Op::Select(a, ..)
             | Op::Mask(a, _)
             | Op::BceLogits(a, _) => vec![*a],
             Op::MaxPool2d { x, .. } | Op::AvgPool2d { x, .. } => vec![*x],
             Op::CrossEntropy { logits, .. } => vec![*logits],
+            Op::LayerNorm { x, gamma, beta, .. } => vec![*x, *gamma, *beta],
         }
     }
 }
@@ -503,9 +509,12 @@ impl Graph {
     }
 
     /// `a` times the transpose of the matrix `b` [n, k] (a linear layer's
-    /// `x W^T`), without copying the transpose.
+    /// `x W^T`), or of each matrix of a stack `b` with the same leading axes
+    /// as `a` (attention's `Q K^T`), without copying the transpose.
     pub fn matmul_bt(&mut self, a: usize, b: usize) -> Result<usize> {
-        if self.value(b)?.ndim() != 2 || self.value(a)?.ndim() < 2 {
+        let (va, vb) = (self.value(a)?, self.value(b)?);
+        let stacked = va.ndim() > 2 && vb.ndim() == va.ndim() && va.shape()[..va.ndim() - 2] == vb.shape()[..vb.ndim() - 2];
+        if (vb.ndim() != 2 && !stacked) || va.ndim() < 2 {
             let bt = self.transpose(b, 0, 1)?;
             return self.matmul(a, bt);
         }
@@ -594,6 +603,24 @@ impl Graph {
         self.record(v, &[x], op)
     }
 
+    /// [`Graph::causal_softmax`] of `x * scale` (attention's scores) in one
+    /// kernel each way on the GPU.
+    pub fn scaled_causal_softmax(&mut self, x: usize, scale: f32) -> Result<usize> {
+        let t = self.value(x)?;
+        let nd = t.ndim();
+        if nd < 2 {
+            bail!("causal softmax needs (.., queries, keys), got {}", fmt_shape(t.shape()));
+        }
+        let (tq, tk) = (t.shape()[nd - 2], t.shape()[nd - 1]);
+        let v = if Tensor::gpu_ok(&[t]) && tk >= tq {
+            Tensor::from_buf(t.shape(), k::softmax_scaled(t.buf(), t.numel() / tk, tk, 2, tq, tk, scale))
+        } else {
+            t.mul_scalar(scale).causal_softmax()?
+        };
+        let op = Op::ScaledCausalSoftmax(self.input(x)?, scale);
+        self.record(v, &[x], op)
+    }
+
     pub fn log_softmax(&mut self, x: usize, axis: isize) -> Result<usize> {
         let ax = self.value(x)?.axis(axis)?;
         let v = self.value(x)?.log_softmax(ax)?;
@@ -626,6 +653,29 @@ impl Graph {
         let v = Tensor::concat(&parts, ax)?;
         let ins: Vec<In> = xs.iter().map(|&i| self.input(i)).collect::<Result<_>>()?;
         self.record(v, xs, Op::Concat(ins, ax))
+    }
+
+    /// Normalizes the last axis of `x`, then scales by `gamma` and shifts by
+    /// `beta` (both as long as that axis). On the GPU it is one kernel each
+    /// way; elsewhere it is built from the elementwise operations.
+    pub fn layer_norm(&mut self, x: usize, gamma: usize, beta: usize, eps: f32) -> Result<usize> {
+        let (xv, gv, bv) = (self.value(x)?, self.value(gamma)?, self.value(beta)?);
+        let d = xv.shape().last().copied().unwrap_or(0);
+        if Tensor::gpu_ok(&[xv, gv, bv]) && gv.shape() == [d] && bv.shape() == [d] {
+            let rows = xv.numel() / d;
+            let (y, stats) = k::layer_norm(xv.buf(), gv.buf(), bv.buf(), rows, d, eps);
+            let y = Tensor::from_buf(xv.shape(), y);
+            let op = Op::LayerNorm { x: self.input(x)?, gamma: self.input(gamma)?, beta: self.input(beta)?, stats: Tensor::from_buf(&[rows, 2], stats) };
+            return self.record(y, &[x, gamma, beta], op);
+        }
+        let m = self.mean_axis(x, -1, true)?;
+        let v = self.var_axis(x, -1, true)?;
+        let d = self.sub(x, m)?;
+        let ve = self.unary(v, Unary::AddS(eps))?;
+        let inv = self.unary(ve, Unary::PowS(-0.5))?;
+        let xh = self.mul(d, inv)?;
+        let y = self.mul(xh, gamma)?;
+        self.add(y, beta)
     }
 
     /// 2D convolution: `x` [N, C, H, W], `w` [O, C, kh, kw] -> [N, O, OH, OW] (no bias).
@@ -865,7 +915,9 @@ impl Graph {
                 if self.wants(*a) {
                     out.push((*a, g.matmul_t(vb, false, false)?));
                 }
-                if self.wants(*b) {
+                if self.wants(*b) && vb.ndim() > 2 {
+                    out.push((*b, g.matmul_t(va, true, false)?));
+                } else if self.wants(*b) {
                     let kk = va.shape()[va.ndim() - 1] as isize;
                     let n = g.shape()[g.ndim() - 1] as isize;
                     out.push((*b, g.reshape(&[-1, n])?.matmul_t(&va.reshape(&[-1, kk])?, true, false)?));
@@ -912,6 +964,14 @@ impl Graph {
                 }
                 let s = g.mul(y)?.sum_axis(*axis, true)?;
                 vec![(*a, y.mul(&g.sub(&s)?)?)]
+            }
+            Op::ScaledCausalSoftmax(a, scale) => {
+                let n = y.shape()[y.ndim() - 1];
+                if Tensor::gpu_ok(&[g, y]) {
+                    return Ok(vec![(*a, Tensor::from_buf(y.shape(), k::softmax_scaled_bwd(g.buf(), y.buf(), y.numel() / n, n, 0, *scale)))]);
+                }
+                let s = g.mul(y)?.sum_axis(y.ndim() - 1, true)?;
+                vec![(*a, y.mul(&g.sub(&s)?)?.mul_scalar(*scale))]
             }
             Op::LogSoftmax(a, axis) => {
                 if Tensor::gpu_ok(&[g, y]) {
@@ -1002,6 +1062,13 @@ impl Graph {
                 let s = g.item()? / x.numel().max(1) as f32;
                 let data = x.data().iter().zip(t.data()).map(|(&x, &t)| (sigmoid(x) - t) * s).collect();
                 vec![(*a, Tensor::new(x.shape(), data)?)]
+            }
+            Op::LayerNorm { x, gamma, beta, stats } => {
+                let (vx, vg) = (self.val(*x)?, self.val(*gamma)?);
+                let d = vg.numel();
+                let rows = vx.numel() / d;
+                let (dx, dg, db) = k::layer_norm_bwd(g.buf(), vx.buf(), vg.buf(), stats.buf(), rows, d);
+                vec![(*x, Tensor::from_buf(vx.shape(), dx)), (*gamma, Tensor::from_buf(&[d], dg)), (*beta, Tensor::from_buf(&[d], db))]
             }
         })
     }

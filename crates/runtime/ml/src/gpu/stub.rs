@@ -48,6 +48,10 @@ pub fn empty_cache() {}
 
 pub fn synchronize() {}
 
+pub fn profile_take() -> Vec<(&'static str, u64, f64)> {
+    Vec::new()
+}
+
 pub fn alloc(_len: usize) -> Arc<Buf> {
     unreachable!("qb-ml was built without the gpu feature")
 }

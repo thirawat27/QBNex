@@ -95,6 +95,16 @@ struct Ctx {
     pool: Mutex<Pool>,
     in_use: AtomicU64,
     cached: AtomicU64,
+    /// GPU timestamps for the profiler (only asked for while profiling).
+    timer: Option<Timer>,
+}
+
+struct Timer {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    /// Nanoseconds per tick.
+    period: f32,
 }
 
 fn ctx() -> Option<&'static Ctx> {
@@ -133,15 +143,34 @@ fn init() -> Option<Ctx> {
     let limits = adapter.limits();
     if limits.max_compute_invocations_per_workgroup < 256
         || limits.max_compute_workgroup_size_x < 256
-        || limits.max_compute_workgroup_storage_size < 8192
+        // the largest product tile holds two slices of each operand in 16 KiB
+        || limits.max_compute_workgroup_storage_size < 16384
         || limits.max_storage_buffers_per_shader_stage < 8
         || limits.max_compute_workgroups_per_dimension < 65535
         || limits.min_uniform_buffer_offset_alignment as usize > SLOT
     {
         return None;
     }
-    let desc = wgpu::DeviceDescriptor { label: Some("qb-ml"), required_features: wgpu::Features::empty(), required_limits: limits.clone(), ..Default::default() };
+    let timed = profiler().is_some() && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+    let features = if timed { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() };
+    let desc = wgpu::DeviceDescriptor { label: Some("qb-ml"), required_features: features, required_limits: limits.clone(), ..Default::default() };
     let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
+    let timer = timed.then(|| Timer {
+        set: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("qb-ml timer"), ty: wgpu::QueryType::Timestamp, count: 2 }),
+        resolve: device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("qb-ml timer"),
+            size: 16,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        }),
+        read: device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("qb-ml timer"),
+            size: 16,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+        period: queue.get_timestamp_period(),
+    });
     let failed = Arc::new(AtomicBool::new(false));
     let flag = failed.clone();
     device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
@@ -178,6 +207,7 @@ fn init() -> Option<Ctx> {
         pool: Mutex::new(Pool::default()),
         in_use: AtomicU64::new(0),
         cached: AtomicU64::new(0),
+        timer,
     })
 }
 
@@ -374,16 +404,64 @@ pub fn launch(k: &'static Kernel, params: &[u32], bufs: &[&Buf], groups: [u32; 3
         entries.push(wgpu::BindGroupEntry { binding: i as u32 + 1, resource: b.raw().as_entire_binding() });
     }
     let bind = c.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(k.name), layout: &pipe.layout, entries: &entries });
+    let prof = profiler();
+    let timer = c.timer.as_ref().filter(|_| prof.is_some());
     {
         let enc = c.encoder(&mut batch);
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(k.name), timestamp_writes: None });
+        let ts = timer.map(|t| wgpu::ComputePassTimestampWrites { query_set: &t.set, beginning_of_pass_write_index: Some(0), end_of_pass_write_index: Some(1) });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(k.name), timestamp_writes: ts });
         pass.set_pipeline(&pipe.pipeline);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(groups[0].max(1), groups[1].max(1), groups[2].max(1));
     }
-    if batch.count >= SUBMIT_EVERY {
+    if let Some(p) = prof {
+        // each dispatch alone: GPU timestamps around the pass when the
+        // adapter has them, else the wall time (launch overhead included)
+        if let Some(t) = timer {
+            let enc = c.encoder(&mut batch);
+            enc.resolve_query_set(&t.set, 0..2, &t.resolve, 0);
+            enc.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 16);
+        }
+        let t0 = std::time::Instant::now();
+        let idx = c.submit(&mut batch);
+        let _ = c.device.poll(wgpu::PollType::Wait { submission_index: idx, timeout: None });
+        let mut dt = t0.elapsed().as_secs_f64();
+        if let Some(t) = timer {
+            let slice = t.read.slice(..16);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            let _ = c.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            if let Ok(view) = slice.get_mapped_range() {
+                let (a, b) = view.split_at(8);
+                let ticks = u64::from_ne_bytes(b[..8].try_into().unwrap_or_default()).saturating_sub(u64::from_ne_bytes(a.try_into().unwrap_or_default()));
+                dt = ticks as f64 * t.period as f64 * 1e-9;
+            }
+            t.read.unmap();
+        }
+        if let Ok(mut m) = p.lock() {
+            let e = m.entry(k.name).or_insert((0, 0.0));
+            e.0 += 1;
+            e.1 += dt;
+        }
+    } else if batch.count >= SUBMIT_EVERY {
         c.submit(&mut batch);
     }
+}
+
+type Profile = Mutex<HashMap<&'static str, (u64, f64)>>;
+
+/// With `QBNEX_ML_GPU_PROFILE=1` every dispatch is run and timed on its own.
+fn profiler() -> Option<&'static Profile> {
+    static P: OnceLock<Option<Profile>> = OnceLock::new();
+    P.get_or_init(|| std::env::var("QBNEX_ML_GPU_PROFILE").is_ok_and(|v| v.trim() == "1").then(|| Mutex::new(HashMap::new()))).as_ref()
+}
+
+/// The kernels timed so far under `QBNEX_ML_GPU_PROFILE=1`, slowest first
+/// (name, dispatches, seconds); the table starts again empty.
+pub fn profile_take() -> Vec<(&'static str, u64, f64)> {
+    let Some(p) = profiler() else { return Vec::new() };
+    let mut v: Vec<_> = p.lock().map(|mut m| m.drain().map(|(k, (n, t))| (k, n, t)).collect()).unwrap_or_default();
+    v.sort_by(|a, b| b.2.total_cmp(&a.2));
+    v
 }
 
 impl Pool {

@@ -500,14 +500,7 @@ fn dropout(g: &mut Graph, x: usize, p: f32, training: bool) -> Result<usize> {
 
 /// Normalizes the last axis, then scales and shifts it.
 pub fn layer_norm_forward(g: &mut Graph, x: usize, gamma: usize, beta: usize, eps: f32) -> Result<usize> {
-    let m = g.mean_axis(x, -1, true)?;
-    let v = g.var_axis(x, -1, true)?;
-    let d = g.sub(x, m)?;
-    let ve = g.unary(v, Unary::AddS(eps))?;
-    let inv = g.unary(ve, Unary::PowS(-0.5))?;
-    let xh = g.mul(d, inv)?;
-    let y = g.mul(xh, gamma)?;
-    g.add(y, beta)
+    g.layer_norm(x, gamma, beta, eps)
 }
 
 /// `x w + b` with `w` [in, out] (GPT-2's Conv1D).
@@ -535,10 +528,8 @@ pub fn attention_forward(g: &mut Graph, a: &Attention, x: usize, training: bool)
         *part = g.reshape(one, &[n, h, t, d])?;
     }
     let [q, k, v] = qkv3;
-    let kt = g.transpose(k, -2, -1)?; // [N, H, D, T]
-    let att = g.matmul(q, kt)?; // [N, H, T, T]
-    let att = g.unary(att, Unary::MulS(1.0 / (d as f32).sqrt()))?;
-    let att = g.causal_softmax(att)?;
+    let att = g.matmul_bt(q, k)?; // [N, H, T, T]
+    let att = g.scaled_causal_softmax(att, 1.0 / (d as f32).sqrt())?;
     let att = dropout(g, att, a.dropout, training)?;
     let y = g.matmul(att, v)?; // [N, H, T, D]
     let y = g.permute(y, &[0, 2, 1, 3])?; // [N, T, H, D]

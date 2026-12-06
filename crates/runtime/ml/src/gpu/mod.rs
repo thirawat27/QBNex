@@ -19,12 +19,13 @@ mod device;
 #[cfg(not(all(feature = "gpu", not(target_arch = "wasm32"))))]
 #[path = "stub.rs"]
 mod device;
+mod gemm;
 pub mod kernels;
 mod shaders;
 #[cfg(test)]
 mod tests;
 
-pub use device::{Buf, adapter_name, available, empty_cache, max_elems, memory_cached, memory_in_use, synchronize};
+pub use device::{Buf, adapter_name, available, empty_cache, max_elems, memory_cached, memory_in_use, profile_take, synchronize};
 pub(crate) use device::{download, upload, upload_u32};
 
 /// Rows and columns of `C` one workgroup of the product kernel computes.

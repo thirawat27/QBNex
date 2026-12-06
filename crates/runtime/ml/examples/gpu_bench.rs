@@ -6,6 +6,9 @@
 //!   gpt  characters: vocabulary 65, context 128, 4 layers, 4 heads, 256 wide, batch 32
 //!
 //!   cargo run --release -p qb-ml --features gpu --example gpu_bench [mlp|cnn|gpt] [cpu|gpu]
+//!   cargo run --release -p qb-ml --features gpu --example gpu_bench matmul
+//!
+//! With `QBNEX_ML_GPU_PROFILE=1` each GPU run also prints the time per kernel.
 //!
 //! `gpu_bench.py` next to this file times the same steps in PyTorch.
 
@@ -113,7 +116,76 @@ fn time(job: &Job, dev: Device) -> f64 {
     gpu::synchronize();
     let ms = t0.elapsed().as_secs_f64() * 1000.0 / steps as f64;
     println!("{:4} {:3}: {:8.2} ms/step  (mean loss {mean:.4}, {steps} steps)", job.name, if dev == Device::Gpu { "gpu" } else { "cpu" }, ms);
+    print_profile(steps);
     ms
+}
+
+/// The per-kernel table `QBNEX_ML_GPU_PROFILE=1` collects (each dispatch run
+/// alone, so the total is larger than a normal step).
+fn print_profile(steps: usize) {
+    let p = gpu::profile_take();
+    if p.is_empty() {
+        return;
+    }
+    let total: f64 = p.iter().map(|e| e.2).sum();
+    println!("     kernel            calls/step  ms/step   share");
+    for (name, n, t) in p.iter().take(25) {
+        println!("     {name:18} {:9.1} {:8.3} {:6.1}%", *n as f64 / steps as f64, t * 1000.0 / steps as f64, 100.0 * t / total);
+    }
+}
+
+/// Achieved rate of the matrix product on shapes the models use.
+fn matmul_rates() {
+    // (label, batch, m, k, n, transpose a, transpose b)
+    let shapes: [(&str, usize, usize, usize, usize, bool, bool); 20] = [
+        ("square 1024", 1, 1024, 1024, 1024, false, false),
+        ("4096x1024x1024", 1, 4096, 1024, 1024, false, false),
+        ("square 2048", 1, 2048, 2048, 2048, false, false),
+        ("mlp fc1 x W^T", 1, 256, 784, 1024, false, true),
+        ("mlp fc2 x W^T", 1, 256, 1024, 1024, false, true),
+        ("mlp fc3 x W^T", 1, 256, 1024, 10, false, true),
+        ("mlp dX g W", 1, 256, 1024, 1024, false, false),
+        ("mlp dW g^T x", 1, 1024, 256, 1024, true, false),
+        ("mlp dW1 g^T x", 1, 1024, 256, 784, true, false),
+        ("cnn conv2 W cols", 1, 64, 288, 100_352, false, false),
+        ("cnn conv2 dW g cols^T", 1, 64, 100_352, 288, false, true),
+        ("cnn conv2 dcols W^T g", 1, 288, 64, 100_352, true, false),
+        ("cnn fc1 x W^T", 1, 128, 12_544, 128, false, true),
+        ("cnn fc1 dW g^T x", 1, 128, 128, 12_544, true, false),
+        ("gpt fc x W", 1, 4096, 256, 1024, false, false),
+        ("gpt proj x W", 1, 4096, 1024, 256, false, false),
+        ("gpt dW x^T g", 1, 256, 4096, 1024, true, false),
+        ("gpt head x E^T", 1, 4096, 256, 65, false, true),
+        ("gpt att q k^T", 128, 128, 64, 128, false, true),
+        ("gpt att p v", 128, 128, 128, 64, false, false),
+    ];
+    println!("matrix products on the GPU:");
+    for (label, batch, m, k, n, ta, tb) in shapes {
+        let sa = if ta { [batch, k, m] } else { [batch, m, k] };
+        let sb = if tb { [batch, n, k] } else { [batch, k, n] };
+        let a = Tensor::randn(&sa).to_device(Device::Gpu);
+        let b = Tensor::randn(&sb).to_device(Device::Gpu);
+        let (a, b) = if batch == 1 {
+            (a.reshape(&[sa[1] as isize, sa[2] as isize]).unwrap(), b.reshape(&[sb[1] as isize, sb[2] as isize]).unwrap())
+        } else {
+            (a, b)
+        };
+        let flop = 2.0 * (batch * m * k * n) as f64;
+        let reps = ((2e11 / flop) as usize).clamp(3, 200);
+        let _ = a.matmul_t(&b, ta, tb).unwrap().data()[0];
+        gpu::synchronize();
+        let t0 = Instant::now();
+        for i in 0..reps {
+            drop(a.matmul_t(&b, ta, tb).unwrap());
+            if i % 4 == 3 {
+                // a dropped result is reused only after a submit
+                gpu::synchronize();
+            }
+        }
+        gpu::synchronize();
+        let s = t0.elapsed().as_secs_f64() / reps as f64;
+        println!("  {label:24} {batch:4}x{m:5}x{k:6}x{n:6}  {:8.3} ms  {:6.2} TFLOPS", s * 1000.0, flop / s / 1e12);
+    }
 }
 
 fn main() {
@@ -126,6 +198,12 @@ fn main() {
         println!("no GPU adapter: only the CPU is timed");
     }
     rng::seed(0);
+    if args.iter().any(|a| a == "matmul") {
+        if gpu::available() {
+            matmul_rates();
+        }
+        return;
+    }
     let mut jobs = Vec::new();
     if want("mlp") {
         let x = Tensor::randn(&[60_000, 784]);
