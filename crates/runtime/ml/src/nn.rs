@@ -8,6 +8,8 @@
 //! are `i.weight`, `i.bias`, `i.running_mean`, `i.running_var`.
 
 use crate::autograd::{Graph, Unary};
+use crate::backend::Device;
+use crate::gpu::kernels as kern;
 use crate::tensor::{Tensor, fmt_shape};
 use crate::{MlError, Result, bail, rng};
 
@@ -337,6 +339,25 @@ impl Model {
         s
     }
 
+    /// Moves every tensor of the model (weights, running statistics and any
+    /// gradients) to `d`, like PyTorch's `model.to(device)`. Without a GPU,
+    /// `Gpu` leaves them on the CPU.
+    pub fn to(&self, g: &mut Graph, d: Device) -> Result<()> {
+        for (_, id, _) in self.state() {
+            let v = g.value(id)?.to_device(d);
+            g.set_value(id, v)?;
+            if let Some(gr) = g.grad(id)?.map(|t| t.to_device(d)) {
+                g.set_grad(id, Some(gr))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the model's weights live (the CPU for a model without any).
+    pub fn device(&self, g: &Graph) -> Device {
+        self.state().first().and_then(|s| g.value(s.1).ok()).map_or(Device::Cpu, Tensor::device)
+    }
+
     /// Frees the model's tensors.
     pub fn free(&self, g: &mut Graph) {
         for (_, id, _) in self.state() {
@@ -374,7 +395,8 @@ impl Model {
             if cur.shape() != t.shape() {
                 bail!("{}: \"{name}\" has shape {} in the file, the model needs {}", path.display(), fmt_shape(t.shape()), fmt_shape(cur.shape()));
             }
-            g.set_value(id, t.clone())?;
+            let d = cur.device();
+            g.set_value(id, t.to_device(d))?;
         }
         Ok(())
     }
@@ -385,8 +407,7 @@ fn layer_forward(g: &mut Graph, l: &Layer, x: usize, training: bool) -> Result<u
         Layer::Recurrent(ref r) => rnn::forward(g, r, x, training),
         Layer::LastStep => rnn::last_step(g, x),
         Layer::Linear { w, b } => {
-            let wt = g.transpose(w, 0, 1)?;
-            let y = g.matmul(x, wt)?;
+            let y = g.matmul_bt(x, w)?;
             match b {
                 Some(b) => g.add(y, b),
                 None => Ok(y),
@@ -438,10 +459,7 @@ fn layer_forward(g: &mut Graph, l: &Layer, x: usize, training: bool) -> Result<u
         }
         Layer::SelfAttention(a) => attention_forward(g, &a, x, training),
         Layer::TransformerBlock(b) => block_forward(g, &b, x, training),
-        Layer::TiedHead { w } => {
-            let wt = g.transpose(w, 0, 1)?;
-            g.matmul(x, wt)
-        }
+        Layer::TiedHead { w } => g.matmul_bt(x, w),
         Layer::Embedding { w } => {
             let ids = g.value(x)?.clone();
             let count = g.value(w)?.shape()[0];
@@ -476,8 +494,7 @@ fn dropout(g: &mut Graph, x: usize, p: f32, training: bool) -> Result<usize> {
     if p >= 1.0 {
         return g.mask(x, Tensor::zeros(&shape));
     }
-    let keep = 1.0 / (1.0 - p);
-    let mask = Tensor::rand(&shape).map(|u| if u >= p { keep } else { 0.0 });
+    let mask = Tensor::dropout_mask(&shape, p, g.value(x)?.is_gpu());
     g.mask(x, mask)
 }
 
@@ -679,6 +696,10 @@ impl Optimizer {
         for k in 0..self.params.len() {
             let id = self.params[k];
             let Some(grad) = g.grad(id)?.cloned() else { continue };
+            if let Some(new_w) = self.step_gpu(k, g.value(id)?, &grad) {
+                g.set_value(id, new_w)?;
+                continue;
+            }
             let w = g.value(id)?.clone();
             let mut grad = grad;
             let decoupled = matches!(self.kind, OptKind::Adam { decoupled: true, .. });
@@ -741,6 +762,49 @@ impl Optimizer {
         Ok(())
     }
 
+    /// The update of parameter `k` as one fused kernel, when the weight lives
+    /// on the GPU: the new weight (the state is updated here); `None` otherwise.
+    fn step_gpu(&mut self, k: usize, w: &Tensor, grad: &Tensor) -> Option<Tensor> {
+        if !w.is_gpu() || !Tensor::gpu_ok(&[w, grad]) || w.shape() != grad.shape() {
+            return None;
+        }
+        let (n, shape) = (w.numel(), w.shape().to_vec());
+        let zeros = || Tensor::full_on(&shape, 0.0, true);
+        let on = |t: Option<Tensor>| t.map_or_else(zeros, |t| if t.is_gpu() { t } else { t.to_device(Device::Gpu) });
+        let (lr, wd) = (self.lr, self.weight_decay);
+        let out = |b| Tensor::from_buf(&shape, b);
+        Some(match self.kind {
+            OptKind::Sgd { momentum, nesterov } if momentum != 0.0 => {
+                let m = on(self.m[k].take());
+                let (wo, mo) = kern::sgd_momentum(w.buf(), grad.buf(), m.buf(), n, lr, wd, momentum, nesterov);
+                self.m[k] = Some(out(mo));
+                out(wo)
+            }
+            OptKind::Sgd { .. } => out(kern::sgd(w.buf(), grad.buf(), n, lr, wd)),
+            OptKind::Adam { beta1, beta2, eps, decoupled } => {
+                let (m, v) = (on(self.m[k].take()), on(self.v[k].take()));
+                let hp = [lr, wd, beta1, beta2, eps, 1.0 - beta1.powi(self.t), 1.0 - beta2.powi(self.t)];
+                let (wo, mo, vo) = kern::adam(w.buf(), grad.buf(), m.buf(), v.buf(), n, hp, decoupled);
+                self.m[k] = Some(out(mo));
+                self.v[k] = Some(out(vo));
+                out(wo)
+            }
+            OptKind::RmsProp { alpha, eps } => {
+                let v = on(self.v[k].take());
+                let (wo, vo) = kern::rmsprop(w.buf(), grad.buf(), v.buf(), n, lr, wd, alpha, eps);
+                self.v[k] = Some(out(vo));
+                out(wo)
+            }
+        })
+    }
+
+    /// Moves the optimizer's state (momentum, moments) to `d`.
+    pub fn to(&mut self, d: Device) {
+        for s in self.m.iter_mut().chain(self.v.iter_mut()).flatten() {
+            *s = s.to_device(d);
+        }
+    }
+
     pub fn zero_grad(&self, g: &mut Graph) -> Result<()> {
         for &id in &self.params {
             if g.exists(id) {
@@ -753,6 +817,36 @@ impl Optimizer {
 
 /// Scales the gradients down so their joint length is at most `max`; returns the length before.
 pub fn clip_grad_norm(g: &mut Graph, params: &[usize], max: f32) -> Result<f32> {
+    clip_grad_norm_t(g, params, max)?.item()
+}
+
+/// [`clip_grad_norm`] with the length as a one-value tensor: when the
+/// gradients live on the GPU everything stays there and nothing waits for it.
+pub fn clip_grad_norm_t(g: &mut Graph, params: &[usize], max: f32) -> Result<Tensor> {
+    let mut on_gpu = false;
+    for &id in params {
+        on_gpu |= g.grad(id)?.is_some_and(Tensor::is_gpu);
+    }
+    if on_gpu {
+        let mut total: Option<Tensor> = None;
+        for &id in params {
+            if let Some(gr) = g.grad(id)? {
+                let s = gr.sum_all_scaled(kern::SUM_SQUARES, 1.0);
+                total = Some(match total {
+                    Some(t) => t.add(&s)?,
+                    None => s,
+                });
+            }
+        }
+        let Some(total) = total else { return Ok(Tensor::scalar(0.0)) };
+        let coef = total.clip_coef(max);
+        for &id in params {
+            if let Some(gr) = g.grad(id)?.cloned() {
+                g.set_grad(id, Some(gr.mul(&coef)?))?;
+            }
+        }
+        return Ok(total.unary(Unary::Sqrt));
+    }
     let mut sq = 0.0f64;
     for &id in params {
         if let Some(gr) = g.grad(id)? {
@@ -768,7 +862,7 @@ pub fn clip_grad_norm(g: &mut Graph, params: &[usize], max: f32) -> Result<f32> 
             }
         }
     }
-    Ok(norm)
+    Ok(Tensor::scalar(norm))
 }
 
 // ---------------------------------------------------------------- training
@@ -788,45 +882,69 @@ pub fn train_epoch(g: &mut Graph, model: &Model, opt: &mut Optimizer, x: &Tensor
         rng::with(|r| r.shuffle(&mut order));
     }
     let batch = batch.max(1);
+    let dev = model.device(g);
+    // On the GPU the losses are summed there and read once at the end, so the
+    // steps run back to back instead of waiting for each other.
     let mut total = 0.0f64;
+    let mut total_dev: Option<Tensor> = None;
     let was = g.set_grad_enabled(true);
     let result = (|| -> Result<()> {
         for idx in order.chunks(batch) {
             let mark = g.mark();
-            let step = (|| -> Result<f32> {
-                let xb = g.leaf(x.index_select(0, idx)?, false);
+            let step = (|| -> Result<Tensor> {
+                let xb = g.leaf_placed(x.index_select(0, idx)?.into_device(dev), false);
                 let yb = y.index_select(0, idx)?;
                 let out = model.forward_mode(g, xb, true)?;
                 let l = loss.apply(g, out, &yb)?;
-                let lv = g.value(l)?.item()?;
-                if !lv.is_finite() {
-                    bail!("the loss became {lv}; try a smaller learning rate or scale the inputs");
+                let lt = g.value(l)?.clone();
+                if !lt.is_gpu() {
+                    let lv = lt.item()?;
+                    if !lv.is_finite() {
+                        bail!("the loss became {lv}; try a smaller learning rate or scale the inputs");
+                    }
                 }
                 g.backward(l)?;
                 opt.step(g)?;
                 opt.zero_grad(g)?;
-                Ok(lv)
+                Ok(lt)
             })();
             g.collect(mark);
-            total += step? as f64 * idx.len() as f64;
+            let lt = step?;
+            let w = idx.len() as f32;
+            if lt.is_gpu() {
+                let part = lt.mul_scalar(w);
+                total_dev = Some(match total_dev.take() {
+                    Some(t) => t.add(&part)?,
+                    None => part,
+                });
+            } else {
+                total += lt.item()? as f64 * w as f64;
+            }
         }
         Ok(())
     })();
     g.set_grad_enabled(was);
     result?;
+    if let Some(t) = total_dev {
+        total += t.item()? as f64;
+        if !total.is_finite() {
+            bail!("the loss became {total}; try a smaller learning rate or scale the inputs");
+        }
+    }
     Ok((total / n as f64) as f32)
 }
 
 /// The model's outputs for every row of `x`, computed in batches without recording.
 pub fn predict(g: &mut Graph, model: &Model, x: &Tensor, batch: usize) -> Result<Tensor> {
     let n = x.shape().first().copied().unwrap_or(0);
+    let dev = model.device(g);
     let was = g.set_grad_enabled(false);
     let result = (|| -> Result<Tensor> {
         let mut parts = Vec::new();
         let idx: Vec<usize> = (0..n).collect();
         for chunk in idx.chunks(batch.max(1)) {
             let mark = g.mark();
-            let xb = g.leaf(x.index_select(0, chunk)?, false);
+            let xb = g.leaf_placed(x.index_select(0, chunk)?.into_device(dev), false);
             let out = model.forward_mode(g, xb, false).and_then(|o| g.value(o).cloned());
             g.collect(mark);
             parts.push(out?);

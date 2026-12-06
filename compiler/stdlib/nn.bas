@@ -40,6 +40,8 @@ DECLARE LIBRARY
     FUNCTION qb_ml_model_save& (BYVAL m AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
     FUNCTION qb_ml_model_load& (BYVAL m AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
     SUB qb_ml_model_free (BYVAL m AS LONG)
+    FUNCTION qb_ml_model_to& (BYVAL m AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
+    FUNCTION qb_ml_model_device&& (BYVAL m AS LONG)
     FUNCTION qb_ml_optimizer& (BYVAL m AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64, BYVAL lr AS DOUBLE, BYVAL decay AS DOUBLE)
     FUNCTION qb_ml_optimizer_for& (BYVAL hp AS _OFFSET, BYVAL hl AS _INTEGER64, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64, BYVAL lr AS DOUBLE, BYVAL decay AS DOUBLE)
     FUNCTION qb_ml_opt_step& (BYVAL o AS LONG)
@@ -230,6 +232,20 @@ SUB NN_Load (model AS LONG, fileName AS STRING)
     r = qb_ml_model_load&(model, _OFFSET(fileName), LEN(fileName))
     MLx_Sync
 END SUB
+
+' Moves the model's weights (and its optimizers' state) to "gpu" or "cpu",
+' like PyTorch's model.to(device). Training then runs where the weights are;
+' without a GPU "gpu" keeps them on the CPU.
+SUB NN_To (model AS LONG, dev AS STRING)
+    DIM r AS LONG
+    r = qb_ml_model_to&(model, _OFFSET(dev), LEN(dev))
+    MLx_Sync
+END SUB
+
+' "gpu" or "cpu": where the model's weights are.
+FUNCTION NN_DeviceOf$ (model AS LONG)
+    NN_DeviceOf$ = MLx_Text$(qb_ml_model_device&&(model))
+END FUNCTION
 
 SUB NN_Free (model AS LONG)
     qb_ml_model_free model

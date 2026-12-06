@@ -1,0 +1,277 @@
+//! Launches of the kernels in [`super::shaders`]: each takes GPU buffers and
+//! sizes, records its dispatches and returns the new buffers at once (the
+//! values exist when the GPU gets there; reading them waits for that).
+
+use std::sync::Arc;
+
+use super::device::{Buf, alloc, launch};
+use super::shaders as sh;
+
+fn groups(n: usize) -> [u32; 3] {
+    [n.div_ceil(256).clamp(1, 65535) as u32, 1, 1]
+}
+
+fn w(v: usize) -> u32 {
+    v as u32
+}
+
+fn fb(v: f32) -> u32 {
+    v.to_bits()
+}
+
+pub fn unary(x: &Buf, n: usize, op: u32, a: f32, b: f32) -> Arc<Buf> {
+    let o = alloc(n);
+    launch(&sh::UNARY, &[w(n), op, fb(a), fb(b)], &[x, &o], groups(n));
+    o
+}
+
+/// `g * f'(x)` for the unary function `op` (`y` = its output).
+pub fn unary_bwd(g: &Buf, x: &Buf, y: &Buf, n: usize, op: u32, a: f32, b: f32) -> Arc<Buf> {
+    let o = alloc(n);
+    launch(&sh::UNARY_BWD, &[w(n), op, fb(a), fb(b)], &[g, x, y, &o], groups(n));
+    o
+}
+
+/// Binary operation `op` over `n` outputs; `index` says how the inputs are read:
+/// `None` same shape, or (shape, strides of a, strides of b) with at most 6 axes.
+pub fn binary(a: &Buf, b: &Buf, n: usize, op: u32, s: f32, mode: u32, index: Option<(&[usize], &[usize], &[usize])>) -> Arc<Buf> {
+    let o = alloc(n);
+    let mut p = [0u32; 23];
+    p[0] = w(n);
+    p[1] = op;
+    p[2] = mode;
+    p[4] = fb(s);
+    if let Some((shape, sa, sb)) = index {
+        p[3] = w(shape.len());
+        for (k, ((&d, &x), &y)) in shape.iter().zip(sa).zip(sb).enumerate() {
+            p[5 + k] = w(d);
+            p[11 + k] = w(x);
+            p[17 + k] = w(y);
+        }
+    }
+    launch(&sh::BINARY, &p, &[a, b, &o], groups(n));
+    o
+}
+
+/// `out[i]` = `x` at the offset of `i`'s position in `shape` under `strides` (at most 6 axes).
+pub fn gather(x: &Buf, shape: &[usize], strides: &[usize]) -> Arc<Buf> {
+    let n: usize = shape.iter().product();
+    let o = alloc(n);
+    let mut p = [0u32; 14];
+    p[0] = w(n);
+    p[1] = w(shape.len());
+    for (k, (&d, &s)) in shape.iter().zip(strides).enumerate() {
+        p[2 + k] = w(d);
+        p[8 + k] = w(s);
+    }
+    launch(&sh::GATHER, &p, &[x, &o], groups(n));
+    o
+}
+
+pub const SUM: u32 = 0;
+pub const MAX: u32 = 1;
+pub const MIN: u32 = 2;
+pub const SUM_SQUARES: u32 = 3;
+
+/// Folds the middle axis of `x` viewed as (outer, n, inner) with `op`; sums
+/// are multiplied by `scale`. A long axis with few outputs is split among
+/// many threads first, then the parts are folded again.
+pub fn reduce(x: &Buf, outer: usize, n: usize, inner: usize, op: u32, scale: f32) -> Arc<Buf> {
+    const THREADS: usize = 16384;
+    let outs = (outer * inner).max(1);
+    let parts = if n >= 64 && outs < THREADS { (THREADS / outs).min(n / 32).max(1) } else { 1 };
+    let chunk = n.div_ceil(parts);
+    let count = outer * parts * inner;
+    let o = alloc(count);
+    let first_scale = if parts == 1 { scale } else { 1.0 };
+    launch(&sh::REDUCE, &[w(count), w(n), w(inner), op, fb(first_scale), w(parts), w(chunk)], &[x, &o], groups(count));
+    if parts == 1 {
+        return o;
+    }
+    let again = if op == SUM_SQUARES { SUM } else { op };
+    reduce(&o, outer, parts, inner, again, scale)
+}
+
+/// Softmax along the middle axis of (rows / inner, n, inner); `mode` 0 softmax,
+/// 1 log softmax, 2 causal softmax over the last axis (`tq` queries, `tk` keys).
+pub fn softmax(x: &Buf, rows: usize, n: usize, inner: usize, mode: u32, tq: usize, tk: usize) -> Arc<Buf> {
+    let o = alloc(rows * n);
+    launch(&sh::SOFTMAX, &[w(rows), w(n), w(inner), mode, w(tq), w(tk)], &[x, &o], groups(rows));
+    o
+}
+
+/// The input gradient of softmax (`mode` 0) or log softmax (1) from the output `y`.
+pub fn softmax_bwd(g: &Buf, y: &Buf, rows: usize, n: usize, inner: usize, mode: u32) -> Arc<Buf> {
+    let o = alloc(rows * n);
+    launch(&sh::SOFTMAX_BWD, &[w(rows), w(n), w(inner), mode], &[g, y, &o], groups(rows));
+    o
+}
+
+/// `batch` products `op(A) op(B)` of `m` x `k` by `k` x `n`; `sa`, `sb` are the
+/// batch strides (0: the same matrix for every batch).
+#[allow(clippy::too_many_arguments)]
+pub fn matmul(a: &Buf, b: &Buf, batch: usize, m: usize, k: usize, n: usize, ta: bool, tb: bool, sa: usize, sb: usize) -> Arc<Buf> {
+    let c = alloc(batch * m * n);
+    let (gx, gy) = (n.div_ceil(64) as u32, m.div_ceil(64) as u32);
+    let mut z0 = 0;
+    while z0 < batch {
+        let z = (batch - z0).min(65535);
+        launch(&sh::MATMUL, &[w(m), w(k), w(n), u32::from(ta), u32::from(tb), w(sa), w(sb), w(z0)], &[a, b, &c], [gx, gy, z as u32]);
+        z0 += z;
+    }
+    c
+}
+
+/// Rows `idx` of the middle axis of (outer, n, inner).
+pub fn index_select(x: &Buf, idx: &Buf, outer: usize, n: usize, inner: usize, len: usize) -> Arc<Buf> {
+    let count = outer * len * inner;
+    let o = alloc(count);
+    launch(&sh::INDEX_SELECT, &[w(count), w(n), w(inner), w(len)], &[x, idx, &o], groups(count));
+    o
+}
+
+/// The gradient of [`index_select`]: rows of `g` added back at their indices
+/// (`offs`, `list`: for each of the `n` rows, which rows of `g` point at it).
+#[allow(clippy::too_many_arguments)]
+pub fn scatter(g: &Buf, offs: &Buf, list: &Buf, outer: usize, n: usize, inner: usize, len: usize) -> Arc<Buf> {
+    let count = outer * n * inner;
+    let o = alloc(count);
+    launch(&sh::SCATTER, &[w(count), w(n), w(inner), w(len)], &[g, offs, list, &o], groups(count));
+    o
+}
+
+/// Joins parts (buffer, values per outer row) row by row.
+pub fn concat(parts: &[(&Buf, usize)], outer: usize) -> Arc<Buf> {
+    let total: usize = parts.iter().map(|p| p.1).sum();
+    let o = alloc(outer * total);
+    let mut at = 0;
+    for &(b, width) in parts {
+        let count = outer * width;
+        if count > 0 {
+            launch(&sh::CONCAT, &[w(count), w(width), w(total), w(at)], &[b, &o], groups(count));
+        }
+        at += width;
+    }
+    o
+}
+
+/// (n, c, h, w, kh, kw, stride, pad, oh, ow) of a convolution.
+pub type ConvDims = [usize; 10];
+
+fn conv_params(count: usize, d: ConvDims) -> [u32; 11] {
+    let [n, c, h, wd, kh, kw, stride, pad, oh, ow] = d;
+    [w(count), w(c), w(h), w(wd), w(kh), w(kw), w(stride), w(pad), w(n), w(oh), w(ow)]
+}
+
+pub fn im2col(x: &Buf, d: ConvDims) -> Arc<Buf> {
+    let [n, c, _, _, kh, kw, _, _, oh, ow] = d;
+    let count = c * kh * kw * n * oh * ow;
+    let o = alloc(count);
+    launch(&sh::IM2COL, &conv_params(count, d), &[x, &o], groups(count));
+    o
+}
+
+pub fn col2im(cols: &Buf, d: ConvDims) -> Arc<Buf> {
+    let [n, c, h, wd, ..] = d;
+    let count = n * c * h * wd;
+    let o = alloc(count);
+    launch(&sh::COL2IM, &conv_params(count, d), &[cols, &o], groups(count));
+    o
+}
+
+/// (planes, h, w, k, stride, oh, ow) of a pooling.
+pub type PoolDims = [usize; 7];
+
+/// Max pooling: the values and, per output, the flat index of the input that won.
+pub fn maxpool(x: &Buf, d: PoolDims) -> (Arc<Buf>, Arc<Buf>) {
+    let [p, h, wd, k, s, oh, ow] = d;
+    let count = p * oh * ow;
+    let o = alloc(count);
+    let arg = alloc(count);
+    launch(&sh::MAXPOOL, &[w(count), w(h), w(wd), w(k), w(s), w(oh), w(ow)], &[x, &o, &arg], groups(count));
+    (o, arg)
+}
+
+pub fn avgpool(x: &Buf, d: PoolDims) -> Arc<Buf> {
+    let [p, h, wd, k, s, oh, ow] = d;
+    let count = p * oh * ow;
+    let o = alloc(count);
+    launch(&sh::AVGPOOL, &[w(count), w(h), w(wd), w(k), w(s), w(oh), w(ow), fb(1.0 / (k * k) as f32)], &[x, &o], groups(count));
+    o
+}
+
+/// The input gradient of max pooling (`arg` given) or average pooling (`arg` None).
+pub fn pool_bwd(g: &Buf, arg: Option<&Buf>, d: PoolDims) -> Arc<Buf> {
+    let [p, h, wd, k, s, oh, ow] = d;
+    let count = p * h * wd;
+    let o = alloc(count);
+    let avg = arg.is_none();
+    let params = [w(count), w(h), w(wd), w(k), w(s), w(oh), w(ow), fb(1.0 / (k * k) as f32), u32::from(avg)];
+    launch(&sh::POOL_BWD, &params, &[g, arg.unwrap_or(g), &o], groups(count));
+    o
+}
+
+/// Softmax probabilities of `rows` rows of `c` scores and each row's loss against its class.
+pub fn ce_fwd(z: &Buf, cls: &Buf, rows: usize, c: usize) -> (Arc<Buf>, Arc<Buf>) {
+    let probs = alloc(rows * c);
+    let loss = alloc(rows);
+    launch(&sh::CE_FWD, &[w(rows), w(c)], &[z, cls, &probs, &loss], groups(rows));
+    (probs, loss)
+}
+
+/// `(probs - one_hot) * g[0] * scale`.
+pub fn ce_bwd(probs: &Buf, cls: &Buf, g: &Buf, rows: usize, c: usize, scale: f32) -> Arc<Buf> {
+    let count = rows * c;
+    let o = alloc(count);
+    launch(&sh::CE_BWD, &[w(count), w(c), fb(scale)], &[probs, cls, g, &o], groups(count));
+    o
+}
+
+/// A dropout mask: `keep` where the counter-based draw for the position is at least `p`, else 0.
+pub fn dropout(n: usize, seed: u64, p: f32, keep: f32) -> Arc<Buf> {
+    let o = alloc(n);
+    launch(&sh::DROPOUT, &[w(n), seed as u32, (seed >> 32) as u32, fb(p), fb(keep)], &[&o], groups(n));
+    o
+}
+
+pub fn fill(n: usize, v: f32) -> Arc<Buf> {
+    let o = alloc(n);
+    launch(&sh::FILL, &[w(n), fb(v)], &[&o], groups(n));
+    o
+}
+
+/// Plain SGD: the new weights.
+pub fn sgd(wt: &Buf, g: &Buf, n: usize, lr: f32, wd: f32) -> Arc<Buf> {
+    let o = alloc(n);
+    launch(&sh::SGD, &[w(n), fb(lr), fb(wd)], &[wt, g, &o], groups(n));
+    o
+}
+
+/// SGD with momentum: the new weights and momentum buffer.
+#[allow(clippy::too_many_arguments)]
+pub fn sgd_momentum(wt: &Buf, g: &Buf, m: &Buf, n: usize, lr: f32, wd: f32, momentum: f32, nesterov: bool) -> (Arc<Buf>, Arc<Buf>) {
+    let (wo, mo) = (alloc(n), alloc(n));
+    launch(&sh::SGD_MOMENTUM, &[w(n), fb(lr), fb(wd), fb(momentum), u32::from(nesterov)], &[wt, g, m, &wo, &mo], groups(n));
+    (wo, mo)
+}
+
+/// Adam / AdamW: the new weights and moments. `hp` = (lr, weight decay, beta1, beta2, eps, bias correction 1, 2).
+pub fn adam(wt: &Buf, g: &Buf, m: &Buf, v: &Buf, n: usize, hp: [f32; 7], decoupled: bool) -> (Arc<Buf>, Arc<Buf>, Arc<Buf>) {
+    let (wo, mo, vo) = (alloc(n), alloc(n), alloc(n));
+    let mut p = [0u32; 9];
+    p[0] = w(n);
+    for (i, &x) in hp.iter().enumerate() {
+        p[1 + i] = fb(x);
+    }
+    p[8] = u32::from(decoupled);
+    launch(&sh::ADAM, &p, &[wt, g, m, v, &wo, &mo, &vo], groups(n));
+    (wo, mo, vo)
+}
+
+/// RMSprop: the new weights and mean square.
+#[allow(clippy::too_many_arguments)]
+pub fn rmsprop(wt: &Buf, g: &Buf, v: &Buf, n: usize, lr: f32, wd: f32, alpha: f32, eps: f32) -> (Arc<Buf>, Arc<Buf>) {
+    let (wo, vo) = (alloc(n), alloc(n));
+    launch(&sh::RMSPROP, &[w(n), fb(lr), fb(wd), fb(alpha), fb(eps)], &[wt, g, v, &wo, &vo], groups(n));
+    (wo, vo)
+}

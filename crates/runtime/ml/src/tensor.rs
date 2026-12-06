@@ -3,13 +3,55 @@
 //! A tensor of shape `[]` is a scalar. Binary operations broadcast the way
 //! NumPy does: shapes are aligned on the right and a size of 1 stretches.
 //! Axes may be negative (`-1` is the last one).
+//!
+//! A tensor lives on the CPU or on the GPU ([`Tensor::to_device`]). Its values
+//! are kept in up to two copies, each made when first needed: a host copy
+//! (what [`Tensor::data`] returns; for a GPU tensor it is read back once and
+//! kept) and a GPU buffer (uploaded once when a GPU kernel needs it).
+//! [`Tensor::data_mut`] makes the host copy the only one. An operation runs on
+//! the GPU when one of its inputs is placed there and it has a kernel; its
+//! result is then a GPU tensor. Operations without a kernel read the values
+//! back and run on the CPU.
 
+use std::sync::{Arc, OnceLock};
+
+use crate::autograd::Unary;
+use crate::backend::Device;
+use crate::gpu::{self, Buf, kernels as k};
 use crate::{MlError, Result, bail, rng};
 
-#[derive(Clone, Debug, PartialEq)]
 pub struct Tensor {
     shape: Vec<usize>,
-    data: Vec<f32>,
+    host: OnceLock<Vec<f32>>,
+    dev: OnceLock<Arc<Buf>>,
+    /// Placed on the GPU: operations on it run there.
+    gpu: bool,
+}
+
+impl Clone for Tensor {
+    fn clone(&self) -> Self {
+        let host = OnceLock::new();
+        if let Some(h) = self.host.get() {
+            let _ = host.set(h.clone());
+        }
+        let dev = OnceLock::new();
+        if let Some(d) = self.dev.get() {
+            let _ = dev.set(d.clone());
+        }
+        Tensor { shape: self.shape.clone(), host, dev, gpu: self.gpu }
+    }
+}
+
+impl std::fmt::Debug for Tensor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tensor").field("shape", &self.shape).field("device", &self.device()).field("data", &self.data()).finish()
+    }
+}
+
+impl PartialEq for Tensor {
+    fn eq(&self, other: &Self) -> bool {
+        self.shape == other.shape && self.data() == other.data()
+    }
 }
 
 /// Row-major strides of `shape`.
@@ -88,30 +130,140 @@ fn transpose_into(src: &[f32], dst: &mut [f32], r: usize, c: usize) {
 }
 
 /// Splits `n` into the parts before, at and after `axis` of `shape`.
-fn split_axis(shape: &[usize], axis: usize) -> (usize, usize, usize) {
+pub(crate) fn split_axis(shape: &[usize], axis: usize) -> (usize, usize, usize) {
     (numel(&shape[..axis]), shape[axis], numel(&shape[axis + 1..]))
+}
+
+/// Joins neighbouring axes that a strided read walks as one (and drops axes of
+/// size 1): `(shape, strides)` of the same walk with as few axes as possible.
+fn collapse(shape: &[usize], st: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    let mut ds: Vec<usize> = Vec::new();
+    let mut ss: Vec<usize> = Vec::new();
+    for (&d, &s) in shape.iter().zip(st) {
+        if d == 1 {
+            continue;
+        }
+        match (ds.last_mut(), ss.last()) {
+            (Some(ld), Some(&ls)) if ls == s * d => {
+                *ld *= d;
+                *ss.last_mut().expect("same length") = s;
+            }
+            _ => {
+                ds.push(d);
+                ss.push(s);
+            }
+        }
+    }
+    (ds, ss)
+}
+
+/// Broadcast strides of `s` within an `n`-axis result (0 where it stretches).
+fn broadcast_strides(s: &[usize], n: usize) -> Vec<usize> {
+    let st = strides(s);
+    (0..n)
+        .map(|i| {
+            if i + s.len() < n {
+                0
+            } else {
+                let k = i + s.len() - n;
+                if s[k] == 1 { 0 } else { st[k] }
+            }
+        })
+        .collect()
+}
+
+/// Binary operations with a GPU kernel (the code is the kernel's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bin {
+    Add = 0,
+    Sub = 1,
+    Mul = 2,
+    Div = 3,
+    Pow = 4,
+    Max = 5,
+    Min = 6,
+    Eq = 7,
+}
+
+impl Bin {
+    fn apply(self, a: f32, b: f32) -> f32 {
+        match self {
+            Bin::Add => a + b,
+            Bin::Sub => a - b,
+            Bin::Mul => a * b,
+            Bin::Div => a / b,
+            Bin::Pow => a.powf(b),
+            Bin::Max => a.max(b),
+            Bin::Min => a.min(b),
+            Bin::Eq => {
+                if a == b {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+}
+
+/// The value dropout keeps or zeroes at position `i` for `seed`: a counter-based
+/// draw, so the CPU and the GPU make the same mask.
+fn dropout_draw(i: u32, seed: u64) -> f32 {
+    fn hash(x: u32) -> u32 {
+        let mut v = x;
+        v ^= v >> 16;
+        v = v.wrapping_mul(0x7feb_352d);
+        v ^= v >> 15;
+        v = v.wrapping_mul(0x846c_a68b);
+        v ^= v >> 16;
+        v
+    }
+    let h = hash(hash(i ^ seed as u32).wrapping_add((seed >> 32) as u32));
+    (h >> 8) as f32 * (1.0 / 16_777_216.0)
 }
 
 impl Tensor {
     // ------------------------------------------------------------------ making
 
+    fn cpu(shape: Vec<usize>, data: Vec<f32>) -> Tensor {
+        let host = OnceLock::new();
+        let _ = host.set(data);
+        Tensor { shape, host, dev: OnceLock::new(), gpu: false }
+    }
+
+    /// A GPU tensor holding `b`.
+    pub(crate) fn from_buf(shape: &[usize], b: Arc<Buf>) -> Tensor {
+        let dev = OnceLock::new();
+        let _ = dev.set(b);
+        Tensor { shape: shape.to_vec(), host: OnceLock::new(), dev, gpu: true }
+    }
+
     pub fn new(shape: &[usize], data: Vec<f32>) -> Result<Tensor> {
         if numel(shape) != data.len() {
             bail!("shape {} needs {} values, got {}", fmt_shape(shape), numel(shape), data.len());
         }
-        Ok(Tensor { shape: shape.to_vec(), data })
+        Ok(Tensor::cpu(shape.to_vec(), data))
     }
 
     pub fn scalar(v: f32) -> Tensor {
-        Tensor { shape: vec![], data: vec![v] }
+        Tensor::cpu(vec![], vec![v])
     }
 
     pub fn from_vec(data: Vec<f32>) -> Tensor {
-        Tensor { shape: vec![data.len()], data }
+        Tensor::cpu(vec![data.len()], data)
     }
 
     pub fn full(shape: &[usize], v: f32) -> Tensor {
-        Tensor { shape: shape.to_vec(), data: vec![v; numel(shape)] }
+        Tensor::cpu(shape.to_vec(), vec![v; numel(shape)])
+    }
+
+    /// [`Tensor::full`] made directly on the GPU when `on_gpu` (and there is one).
+    pub fn full_on(shape: &[usize], v: f32, on_gpu: bool) -> Tensor {
+        let n = numel(shape);
+        if on_gpu && n > 0 && n <= gpu::max_elems() && gpu::available() {
+            return Tensor::from_buf(shape, k::fill(n, v));
+        }
+        Tensor::full(shape, v)
     }
 
     pub fn zeros(shape: &[usize]) -> Tensor {
@@ -146,8 +298,9 @@ impl Tensor {
     /// The `n` x `n` identity matrix.
     pub fn eye(n: usize) -> Tensor {
         let mut t = Tensor::zeros(&[n, n]);
+        let d = t.data_mut();
         for i in 0..n {
-            t.data[i * n + i] = 1.0;
+            d[i * n + i] = 1.0;
         }
         t
     }
@@ -155,13 +308,13 @@ impl Tensor {
     /// Uniform values in [0, 1).
     pub fn rand(shape: &[usize]) -> Tensor {
         let data = rng::with(|r| (0..numel(shape)).map(|_| r.uniform()).collect());
-        Tensor { shape: shape.to_vec(), data }
+        Tensor::cpu(shape.to_vec(), data)
     }
 
     /// Standard normal values.
     pub fn randn(shape: &[usize]) -> Tensor {
         let data = rng::with(|r| (0..numel(shape)).map(|_| r.normal()).collect());
-        Tensor { shape: shape.to_vec(), data }
+        Tensor::cpu(shape.to_vec(), data)
     }
 
     /// Whole numbers in [low, high).
@@ -171,7 +324,7 @@ impl Tensor {
         }
         let span = (high - low) as usize;
         let data = rng::with(|r| (0..numel(shape)).map(|_| (low + r.below(span) as i64) as f32).collect());
-        Ok(Tensor { shape: shape.to_vec(), data })
+        Ok(Tensor::cpu(shape.to_vec(), data))
     }
 
     /// A random order of `0 .. n`.
@@ -179,6 +332,21 @@ impl Tensor {
         let mut idx: Vec<usize> = (0..n).collect();
         rng::with(|r| r.shuffle(&mut idx));
         Tensor::from_vec(idx.into_iter().map(|i| i as f32).collect())
+    }
+
+    /// An inverted-dropout mask: `1 / (1 - p)` where kept, 0 for a fraction `p`.
+    /// One number is drawn from this thread's generator (so `Tensor_Seed`
+    /// repeats it) and every position's draw comes from it and the position,
+    /// the same on the CPU and on the GPU (`on_gpu`).
+    pub fn dropout_mask(shape: &[usize], p: f32, on_gpu: bool) -> Tensor {
+        let seed = rng::with(|r| r.next_u64());
+        let keep = 1.0 / (1.0 - p);
+        let n = numel(shape);
+        if on_gpu && n > 0 && n <= gpu::max_elems() && gpu::available() {
+            return Tensor::from_buf(shape, k::dropout(n, seed, p, keep));
+        }
+        let data = (0..n).map(|i| if dropout_draw(i as u32, seed) >= p { keep } else { 0.0 }).collect();
+        Tensor::cpu(shape.to_vec(), data)
     }
 
     /// Reads a literal: `"[[1, 2], [3, 4]]"` (nested brackets give the shape),
@@ -262,26 +430,125 @@ impl Tensor {
         }
     }
 
+    // ---------------------------------------------------------------- devices
+
+    /// Where the tensor lives: [`Device::Gpu`] or [`Device::Cpu`].
+    pub fn device(&self) -> Device {
+        if self.gpu { Device::Gpu } else { Device::Cpu }
+    }
+
+    pub fn is_gpu(&self) -> bool {
+        self.gpu
+    }
+
+    /// The same values on `d` (like PyTorch's `.to(device)`). `Gpu` without a
+    /// GPU, and `Auto`, give a CPU tensor. Small tensors moved to the GPU keep
+    /// their host copy (index lists and targets are read on both sides).
+    pub fn to_device(&self, d: Device) -> Tensor {
+        match d {
+            Device::Gpu if gpu::available() => {
+                if self.gpu {
+                    return self.clone();
+                }
+                let mut t = self.clone();
+                t.gpu = true;
+                if t.numel() > 0 && t.numel() <= gpu::max_elems() {
+                    let _ = t.buf();
+                    if t.numel() > 1 << 16 {
+                        t.host = OnceLock::new();
+                    }
+                }
+                t
+            }
+            _ => {
+                if !self.gpu && self.host.get().is_some() {
+                    return self.clone();
+                }
+                Tensor::cpu(self.shape.clone(), self.data().to_vec())
+            }
+        }
+    }
+
+    /// [`Tensor::to_device`] that hands the tensor back untouched (no copy)
+    /// when it is already on `d`.
+    pub fn into_device(self, d: Device) -> Tensor {
+        let want_gpu = d == Device::Gpu && gpu::available();
+        if want_gpu == self.gpu && (self.gpu || self.host.get().is_some()) {
+            return self;
+        }
+        self.to_device(d)
+    }
+
+    /// Placed on the GPU without copying anything yet (the first GPU kernel
+    /// that reads it uploads it).
+    pub(crate) fn placed_on_gpu(mut self) -> Tensor {
+        if gpu::available() {
+            self.gpu = true;
+        }
+        self
+    }
+
+    /// The GPU copy, uploaded on first use.
+    pub(crate) fn buf(&self) -> &Arc<Buf> {
+        self.dev.get_or_init(|| gpu::upload(self.host.get().expect("a tensor holds its values on the CPU or the GPU")))
+    }
+
+    /// Whether an operation on `ts` runs on the GPU: one of them is placed there
+    /// and every one is non-empty and fits in a GPU buffer.
+    pub(crate) fn gpu_ok(ts: &[&Tensor]) -> bool {
+        ts.iter().any(|t| t.gpu) && ts.iter().all(|t| t.numel() > 0 && t.numel() <= gpu::max_elems())
+    }
+
+    /// Whether a GPU result of `n` values fits.
+    fn fits(n: usize) -> bool {
+        n > 0 && n <= gpu::max_elems()
+    }
+
+    /// The same storage under another shape (no copy on the GPU).
+    fn share(&self, shape: Vec<usize>) -> Tensor {
+        if let Some(d) = self.dev.get() {
+            let dev = OnceLock::new();
+            let _ = dev.set(d.clone());
+            let host = OnceLock::new();
+            if !self.gpu
+                && let Some(h) = self.host.get()
+            {
+                let _ = host.set(h.clone());
+            }
+            return Tensor { shape, host, dev, gpu: self.gpu };
+        }
+        let mut t = Tensor::cpu(shape, self.data().to_vec());
+        t.gpu = self.gpu;
+        t
+    }
+
     // ---------------------------------------------------------------- reading
 
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }
 
+    /// The values (read back from the GPU once, when the tensor lives there).
     pub fn data(&self) -> &[f32] {
-        &self.data
+        self.host.get_or_init(|| gpu::download(self.dev.get().expect("a tensor holds its values on the CPU or the GPU")))
     }
 
+    /// The values to change in place; the host copy becomes the only one (a
+    /// GPU tensor uploads it again when a kernel next needs it).
     pub fn data_mut(&mut self) -> &mut [f32] {
-        &mut self.data
+        self.data();
+        self.dev = OnceLock::new();
+        self.host.get_mut().expect("filled by data()")
     }
 
     pub fn into_data(self) -> Vec<f32> {
-        self.data
+        self.data();
+        let mut t = self;
+        t.host.take().expect("filled by data()")
     }
 
     pub fn numel(&self) -> usize {
-        self.data.len()
+        numel(&self.shape)
     }
 
     pub fn ndim(&self) -> usize {
@@ -290,10 +557,10 @@ impl Tensor {
 
     /// The value of a one-element tensor.
     pub fn item(&self) -> Result<f32> {
-        if self.data.len() != 1 {
-            bail!("item needs one value, the tensor has {} (shape {})", self.data.len(), fmt_shape(&self.shape));
+        if self.numel() != 1 {
+            bail!("item needs one value, the tensor has {} (shape {})", self.numel(), fmt_shape(&self.shape));
         }
-        Ok(self.data[0])
+        Ok(self.data()[0])
     }
 
     /// An axis number; negative counts from the end.
@@ -324,12 +591,12 @@ impl Tensor {
     }
 
     pub fn get(&self, index: &[isize]) -> Result<f32> {
-        Ok(self.data[self.offset(index)?])
+        Ok(self.data()[self.offset(index)?])
     }
 
     pub fn set(&mut self, index: &[isize], v: f32) -> Result<()> {
         let o = self.offset(index)?;
-        self.data[o] = v;
+        self.data_mut()[o] = v;
         Ok(())
     }
 
@@ -363,7 +630,7 @@ impl Tensor {
         if numel(&out) != self.numel() {
             bail!("cannot reshape shape {} ({} values) to {}", fmt_shape(&self.shape), self.numel(), fmt_shape(&out));
         }
-        Ok(Tensor { shape: out, data: self.data.clone() })
+        Ok(self.share(out))
     }
 
     pub fn reshape_dims(&self, shape: &[usize]) -> Result<Tensor> {
@@ -373,7 +640,7 @@ impl Tensor {
 
     /// One axis: `[2, 3, 4]` -> `[24]`.
     pub fn flatten(&self) -> Tensor {
-        Tensor { shape: vec![self.numel()], data: self.data.clone() }
+        self.share(vec![self.numel()])
     }
 
     /// Reorders the axes: `perm[i]` is the old axis that becomes axis `i`.
@@ -386,17 +653,27 @@ impl Tensor {
         let new_shape: Vec<usize> = perm.iter().map(|&p| self.shape[p]).collect();
         let old_st = strides(&self.shape);
         let src_st: Vec<usize> = perm.iter().map(|&p| old_st[p]).collect();
+        if Tensor::gpu_ok(&[self]) {
+            let (ds, ss) = collapse(&new_shape, &src_st);
+            if ds.len() <= 1 && ss.first().is_none_or(|&s| s == 1) {
+                return Ok(self.share(new_shape));
+            }
+            if ds.len() <= 6 {
+                return Ok(Tensor::from_buf(&new_shape, k::gather(self.buf(), &ds, &ss)));
+            }
+        }
+        let src = self.data();
         let mut data = Vec::with_capacity(self.numel());
         if n >= 2 && perm[n - 1] == n - 2 && perm[n - 2] == n - 1 && perm[..n - 2].iter().enumerate().all(|(i, &p)| i == p) {
             // a matrix transpose, or a stack of them (attention's keys): blocked, one matrix at a time
             let (r, c) = (self.shape[n - 2], self.shape[n - 1]);
             data.resize(self.numel(), 0.0);
             if r * c > 0 {
-                for (src, dst) in self.data.chunks(r * c).zip(data.chunks_mut(r * c)) {
-                    transpose_into(src, dst, r, c);
+                for (s, dst) in src.chunks(r * c).zip(data.chunks_mut(r * c)) {
+                    transpose_into(s, dst, r, c);
                 }
             }
-            return Ok(Tensor { shape: new_shape, data });
+            return Ok(Tensor::cpu(new_shape, data));
         }
         // trailing axes that stay in place (heads split from or joined to the
         // features, a convolution's channels) move as contiguous runs
@@ -407,7 +684,7 @@ impl Tensor {
             let mut idx = vec![0usize; lead];
             for _ in 0..self.numel() / run {
                 let off: usize = idx.iter().zip(&src_st[..lead]).map(|(i, s)| i * s).sum();
-                data.extend_from_slice(&self.data[off..off + run]);
+                data.extend_from_slice(&src[off..off + run]);
                 for k in (0..lead).rev() {
                     idx[k] += 1;
                     if idx[k] < new_shape[k] {
@@ -416,12 +693,12 @@ impl Tensor {
                     idx[k] = 0;
                 }
             }
-            return Ok(Tensor { shape: new_shape, data });
+            return Ok(Tensor::cpu(new_shape, data));
         }
         let mut idx = vec![0usize; n];
         for _ in 0..self.numel() {
             let off: usize = idx.iter().zip(&src_st).map(|(i, s)| i * s).sum();
-            data.push(self.data[off]);
+            data.push(src[off]);
             for k in (0..n).rev() {
                 idx[k] += 1;
                 if idx[k] < new_shape[k] {
@@ -430,7 +707,7 @@ impl Tensor {
                 idx[k] = 0;
             }
         }
-        Ok(Tensor { shape: new_shape, data })
+        Ok(Tensor::cpu(new_shape, data))
     }
 
     /// Swaps two axes.
@@ -455,7 +732,7 @@ impl Tensor {
         }
         let mut s = self.shape.clone();
         s.insert(ax as usize, 1);
-        Ok(Tensor { shape: s, data: self.data.clone() })
+        Ok(self.share(s))
     }
 
     /// Drops axes of size 1 (`None`: all of them).
@@ -471,13 +748,22 @@ impl Tensor {
             }
             None => self.shape.iter().copied().filter(|&d| d != 1).collect(),
         };
-        Ok(Tensor { shape: s, data: self.data.clone() })
+        Ok(self.share(s))
     }
 
     /// The values repeated to `shape` (broadcasting).
     pub fn broadcast_to(&self, shape: &[usize]) -> Result<Tensor> {
         if broadcast_shape(&self.shape, shape)? != shape {
             bail!("shape {} does not broadcast to {}", fmt_shape(&self.shape), fmt_shape(shape));
+        }
+        if self.shape == shape {
+            return Ok(self.clone());
+        }
+        if Tensor::gpu_ok(&[self]) && Tensor::fits(numel(shape)) {
+            let (ds, ss) = collapse(shape, &broadcast_strides(&self.shape, shape.len()));
+            if ds.len() <= 6 {
+                return Ok(Tensor::from_buf(shape, k::gather(self.buf(), &ds, &ss)));
+            }
         }
         let z = Tensor::zeros(shape);
         z.zip_with(self, |_, b| b)
@@ -489,6 +775,13 @@ impl Tensor {
             return Ok(self.clone());
         }
         let mut t = self.clone();
+        if Tensor::gpu_ok(&[self]) && t.ndim() > shape.len() {
+            // the extra leading axes as one, summed in one go
+            let lead = t.ndim() - shape.len();
+            let mut s = vec![numel(&t.shape[..lead])];
+            s.extend_from_slice(&t.shape[lead..]);
+            t = t.share(s).sum_axis(0, false)?;
+        }
         while t.ndim() > shape.len() {
             t = t.sum_axis(0, false)?;
         }
@@ -506,66 +799,42 @@ impl Tensor {
     // ----------------------------------------------------------- elementwise
 
     pub fn map(&self, f: impl Fn(f32) -> f32) -> Tensor {
-        Tensor { shape: self.shape.clone(), data: self.data.iter().map(|&x| f(x)).collect() }
+        Tensor::cpu(self.shape.clone(), self.data().iter().map(|&x| f(x)).collect())
+    }
+
+    /// An elementwise function (on the GPU for a GPU tensor).
+    pub fn unary(&self, u: Unary) -> Tensor {
+        if Tensor::gpu_ok(&[self]) {
+            let (op, a, b) = u.code();
+            return Tensor::from_buf(&self.shape, k::unary(self.buf(), self.numel(), op, a, b));
+        }
+        self.map(|x| u.apply(x))
     }
 
     /// `f(a, b)` over the broadcast shape of the two tensors.
     pub fn zip_with(&self, other: &Tensor, f: impl Fn(f32, f32) -> f32) -> Result<Tensor> {
+        let (sd, od) = (self.data(), other.data());
         if self.shape == other.shape {
-            let data = self.data.iter().zip(&other.data).map(|(&a, &b)| f(a, b)).collect();
-            return Ok(Tensor { shape: self.shape.clone(), data });
+            let data = sd.iter().zip(od).map(|(&a, &b)| f(a, b)).collect();
+            return Ok(Tensor::cpu(self.shape.clone(), data));
         }
         if other.numel() == 1 {
-            let b = other.data[0];
+            let b = od[0];
             let shape = broadcast_shape(&self.shape, &other.shape)?;
-            return Ok(Tensor { shape, data: self.data.iter().map(|&a| f(a, b)).collect() });
+            return Ok(Tensor::cpu(shape, sd.iter().map(|&a| f(a, b)).collect()));
         }
         if self.numel() == 1 {
-            let a = self.data[0];
+            let a = sd[0];
             let shape = broadcast_shape(&self.shape, &other.shape)?;
-            return Ok(Tensor { shape, data: other.data.iter().map(|&b| f(a, b)).collect() });
+            return Ok(Tensor::cpu(shape, od.iter().map(|&b| f(a, b)).collect()));
         }
         let shape = broadcast_shape(&self.shape, &other.shape)?;
-        let n = shape.len();
-        let bst = |s: &[usize]| -> Vec<usize> {
-            let st = strides(s);
-            (0..n)
-                .map(|i| {
-                    if i + s.len() < n {
-                        0
-                    } else {
-                        let k = i + s.len() - n;
-                        if s[k] == 1 { 0 } else { st[k] }
-                    }
-                })
-                .collect()
-        };
-        let (sa, sb) = (bst(&self.shape), bst(&other.shape));
         let total = numel(&shape);
         let mut data = Vec::with_capacity(total);
         if total == 0 {
-            return Ok(Tensor { shape, data });
+            return Ok(Tensor::cpu(shape, data));
         }
-        // Neighbouring axes that both sides walk the same way become one axis, so
-        // (N, C, H, W) + (1, C, 1, 1) runs as (N, C, H*W) with a long inner loop.
-        let (mut dims, mut ca, mut cb) = (vec![shape[n - 1]], vec![sa[n - 1]], vec![sb[n - 1]]);
-        for k in (0..n - 1).rev() {
-            let (d, a, b) = (shape[k], sa[k], sb[k]);
-            let (id, ia, ib) = (dims[0], ca[0], cb[0]);
-            let joins = |outer: usize, inner: usize| (outer == 0 && inner == 0) || (inner != 0 && outer == inner * id);
-            if d == 1 {
-                continue;
-            }
-            if id == 1 {
-                (dims[0], ca[0], cb[0]) = (d, a, b);
-            } else if joins(a, ia) && joins(b, ib) {
-                dims[0] = d * id;
-            } else {
-                dims.insert(0, d);
-                ca.insert(0, a);
-                cb.insert(0, b);
-            }
-        }
+        let (dims, ca, cb) = broadcast_plan(&self.shape, &other.shape, &shape);
         let m = dims.len();
         // the last axis runs as a tight loop
         let last = dims[m - 1];
@@ -580,18 +849,18 @@ impl Tensor {
                 ob += idx[k] * cb[k];
             }
             match (la, lb) {
-                (1, 1) => data.extend(self.data[oa..oa + last].iter().zip(&other.data[ob..ob + last]).map(|(&x, &y)| f(x, y))),
+                (1, 1) => data.extend(sd[oa..oa + last].iter().zip(&od[ob..ob + last]).map(|(&x, &y)| f(x, y))),
                 (1, 0) => {
-                    let y = other.data[ob];
-                    data.extend(self.data[oa..oa + last].iter().map(|&x| f(x, y)));
+                    let y = od[ob];
+                    data.extend(sd[oa..oa + last].iter().map(|&x| f(x, y)));
                 }
                 (0, 1) => {
-                    let x = self.data[oa];
-                    data.extend(other.data[ob..ob + last].iter().map(|&y| f(x, y)));
+                    let x = sd[oa];
+                    data.extend(od[ob..ob + last].iter().map(|&y| f(x, y)));
                 }
                 _ => {
                     for j in 0..last {
-                        data.push(f(self.data[oa + j * la], other.data[ob + j * lb]));
+                        data.push(f(sd[oa + j * la], od[ob + j * lb]));
                     }
                 }
             }
@@ -604,35 +873,69 @@ impl Tensor {
                 idx[k] = 0;
             }
         }
-        Ok(Tensor { shape, data })
+        Ok(Tensor::cpu(shape, data))
+    }
+
+    /// A binary operation: the GPU kernel when either side is on the GPU, else [`Tensor::zip_with`].
+    fn binary(&self, other: &Tensor, op: Bin) -> Result<Tensor> {
+        self.binary_s(other, op as u32, 0.0, move |a, b| op.apply(a, b))
+    }
+
+    /// The kernel's operation `code` (with its scalar `s`) or `f` on the CPU.
+    fn binary_s(&self, other: &Tensor, code: u32, s: f32, f: impl Fn(f32, f32) -> f32) -> Result<Tensor> {
+        if Tensor::gpu_ok(&[self, other]) {
+            let shape = broadcast_shape(&self.shape, &other.shape)?;
+            let n = numel(&shape);
+            if Tensor::fits(n) {
+                let (a, b) = (self.buf(), other.buf());
+                if self.shape == other.shape {
+                    return Ok(Tensor::from_buf(&shape, k::binary(a, b, n, code, s, 0, None)));
+                }
+                if other.numel() == 1 {
+                    return Ok(Tensor::from_buf(&shape, k::binary(a, b, n, code, s, 1, None)));
+                }
+                if self.numel() == 1 {
+                    return Ok(Tensor::from_buf(&shape, k::binary(a, b, n, code, s, 2, None)));
+                }
+                let (dims, ca, cb) = broadcast_plan(&self.shape, &other.shape, &shape);
+                if dims.len() <= 6 {
+                    return Ok(Tensor::from_buf(&shape, k::binary(a, b, n, code, s, 3, Some((&dims, &ca, &cb)))));
+                }
+            }
+        }
+        self.zip_with(other, f)
     }
 
     pub fn add(&self, o: &Tensor) -> Result<Tensor> {
-        self.zip_with(o, |a, b| a + b)
+        self.binary(o, Bin::Add)
     }
     pub fn sub(&self, o: &Tensor) -> Result<Tensor> {
-        self.zip_with(o, |a, b| a - b)
+        self.binary(o, Bin::Sub)
     }
     pub fn mul(&self, o: &Tensor) -> Result<Tensor> {
-        self.zip_with(o, |a, b| a * b)
+        self.binary(o, Bin::Mul)
     }
     pub fn div(&self, o: &Tensor) -> Result<Tensor> {
-        self.zip_with(o, |a, b| a / b)
+        self.binary(o, Bin::Div)
     }
     pub fn pow(&self, o: &Tensor) -> Result<Tensor> {
-        self.zip_with(o, f32::powf)
+        self.binary(o, Bin::Pow)
     }
     pub fn maximum(&self, o: &Tensor) -> Result<Tensor> {
-        self.zip_with(o, f32::max)
+        self.binary(o, Bin::Max)
     }
     pub fn minimum(&self, o: &Tensor) -> Result<Tensor> {
-        self.zip_with(o, f32::min)
+        self.binary(o, Bin::Min)
+    }
+    /// 1 where the values are equal, else 0.
+    pub fn eq_mask(&self, o: &Tensor) -> Result<Tensor> {
+        self.binary(o, Bin::Eq)
     }
     pub fn add_scalar(&self, s: f32) -> Tensor {
-        self.map(|a| a + s)
+        self.unary(Unary::AddS(s))
     }
     pub fn mul_scalar(&self, s: f32) -> Tensor {
-        self.map(|a| a * s)
+        self.unary(Unary::MulS(s))
     }
 
     /// In place `self += o * s` (same shape), for optimizers and gradients.
@@ -640,7 +943,14 @@ impl Tensor {
         if self.shape != o.shape {
             bail!("shapes {} and {} differ", fmt_shape(&self.shape), fmt_shape(&o.shape));
         }
-        for (a, &b) in self.data.iter_mut().zip(&o.data) {
+        if Tensor::gpu_ok(&[self, o]) {
+            let gpu = self.gpu;
+            *self = self.binary_s(o, 8, s, |a, b| a + b * s)?;
+            self.gpu |= gpu;
+            return Ok(());
+        }
+        let od = o.data().to_vec();
+        for (a, &b) in self.data_mut().iter_mut().zip(&od) {
             *a += b * s;
         }
         Ok(())
@@ -651,14 +961,14 @@ impl Tensor {
         let sel = cond.zip_with(a, |c, x| if c != 0.0 { x } else { f32::NAN })?;
         let shape = broadcast_shape(sel.shape(), b.shape())?;
         let sel = sel.broadcast_to(&shape)?;
-        let cb = cond.broadcast_to(&shape)?;
-        let bb = b.broadcast_to(&shape)?;
-        let data = sel.data.iter().zip(&cb.data).zip(&bb.data).map(|((&x, &c), &y)| if c != 0.0 { x } else { y }).collect();
-        Ok(Tensor { shape, data })
+        let cb = cond.to_device(Device::Cpu).broadcast_to(&shape)?;
+        let bb = b.to_device(Device::Cpu).broadcast_to(&shape)?;
+        let data = sel.data().iter().zip(cb.data()).zip(bb.data()).map(|((&x, &c), &y)| if c != 0.0 { x } else { y }).collect();
+        Ok(Tensor::cpu(shape, data))
     }
 
     pub fn clip(&self, lo: f32, hi: f32) -> Tensor {
-        self.map(|x| x.clamp(lo, hi))
+        self.unary(Unary::Clip(lo, hi))
     }
 
     // ------------------------------------------------------------- reductions
@@ -666,51 +976,104 @@ impl Tensor {
     /// Folds `axis` with `f`, starting from `init`.
     fn fold_axis(&self, axis: usize, keepdim: bool, init: f32, f: impl Fn(f32, f32) -> f32) -> Tensor {
         let (outer, n, inner) = split_axis(&self.shape, axis);
+        let src = self.data();
         let mut data = vec![init; outer * inner];
         for o in 0..outer {
             let dst = &mut data[o * inner..(o + 1) * inner];
             for i in 0..n {
-                let src = &self.data[(o * n + i) * inner..(o * n + i + 1) * inner];
-                for (d, &s) in dst.iter_mut().zip(src) {
+                let s = &src[(o * n + i) * inner..(o * n + i + 1) * inner];
+                for (d, &s) in dst.iter_mut().zip(s) {
                     *d = f(*d, s);
                 }
             }
         }
+        Tensor::cpu(self.reduced_shape(axis, keepdim), data)
+    }
+
+    fn reduced_shape(&self, axis: usize, keepdim: bool) -> Vec<usize> {
         let mut shape = self.shape.clone();
         if keepdim {
             shape[axis] = 1;
         } else {
             shape.remove(axis);
         }
-        Tensor { shape, data }
+        shape
+    }
+
+    /// The GPU fold of `axis` (`op` a reduce code of [`k`]), or `None` to use the CPU.
+    fn reduce_gpu(&self, axis: usize, keepdim: bool, op: u32, scale: f32) -> Option<Tensor> {
+        if !Tensor::gpu_ok(&[self]) {
+            return None;
+        }
+        let (outer, n, inner) = split_axis(&self.shape, axis);
+        let b = k::reduce(self.buf(), outer, n, inner, op, scale);
+        Some(Tensor::from_buf(&self.reduced_shape(axis, keepdim), b))
     }
 
     pub fn sum(&self) -> f32 {
         // pairwise-ish: sum in f64 to keep large sums accurate
-        self.data.iter().map(|&x| x as f64).sum::<f64>() as f32
+        self.data().iter().map(|&x| x as f64).sum::<f64>() as f32
+    }
+
+    /// The sum of every value as a one-value tensor (stays on the GPU for a GPU tensor).
+    pub fn sum_all(&self) -> Tensor {
+        self.sum_all_scaled(k::SUM, 1.0)
+    }
+
+    /// `scale` times the sum (`op` SUM) or the sum of squares (`op` SUM_SQUARES), as a tensor of shape [].
+    pub(crate) fn sum_all_scaled(&self, op: u32, scale: f32) -> Tensor {
+        if Tensor::gpu_ok(&[self]) {
+            return Tensor::from_buf(&[], k::reduce(self.buf(), 1, self.numel(), 1, op, scale));
+        }
+        let s: f64 = if op == k::SUM_SQUARES {
+            self.data().iter().map(|&x| (x * x) as f64).sum()
+        } else {
+            self.data().iter().map(|&x| x as f64).sum()
+        };
+        Tensor::scalar(s as f32 * scale)
+    }
+
+    /// From a sum of squares, the factor that scales the gradients down to a
+    /// length of at most `max` (1 when they are already short enough).
+    pub(crate) fn clip_coef(&self, max: f32) -> Tensor {
+        if Tensor::gpu_ok(&[self]) {
+            return Tensor::from_buf(&self.shape, k::unary(self.buf(), self.numel(), 19, max, 0.0));
+        }
+        self.map(|v| {
+            let r = v.sqrt();
+            if r > max && r > 0.0 { max / r } else { 1.0 }
+        })
     }
 
     pub fn mean(&self) -> f32 {
-        if self.data.is_empty() { f32::NAN } else { self.sum() / self.numel() as f32 }
+        if self.numel() == 0 { f32::NAN } else { self.sum() / self.numel() as f32 }
     }
 
     pub fn max(&self) -> f32 {
-        self.data.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+        self.data().iter().copied().fold(f32::NEG_INFINITY, f32::max)
     }
 
     pub fn min(&self) -> f32 {
-        self.data.iter().copied().fold(f32::INFINITY, f32::min)
+        self.data().iter().copied().fold(f32::INFINITY, f32::min)
     }
 
     pub fn sum_axis(&self, axis: usize, keepdim: bool) -> Result<Tensor> {
         if axis >= self.ndim() {
             bail!("axis {axis} is out of range for shape {}", fmt_shape(&self.shape));
         }
+        if let Some(t) = self.reduce_gpu(axis, keepdim, k::SUM, 1.0) {
+            return Ok(t);
+        }
         Ok(self.fold_axis(axis, keepdim, 0.0, |a, b| a + b))
     }
 
     pub fn mean_axis(&self, axis: usize, keepdim: bool) -> Result<Tensor> {
         let n = self.shape.get(axis).copied().unwrap_or(1).max(1) as f32;
+        if axis < self.ndim()
+            && let Some(t) = self.reduce_gpu(axis, keepdim, k::SUM, 1.0 / n)
+        {
+            return Ok(t);
+        }
         Ok(self.sum_axis(axis, keepdim)?.mul_scalar(1.0 / n))
     }
 
@@ -718,12 +1081,18 @@ impl Tensor {
         if axis >= self.ndim() {
             bail!("axis {axis} is out of range");
         }
+        if let Some(t) = self.reduce_gpu(axis, keepdim, k::MAX, 1.0) {
+            return Ok(t);
+        }
         Ok(self.fold_axis(axis, keepdim, f32::NEG_INFINITY, f32::max))
     }
 
     pub fn min_axis(&self, axis: usize, keepdim: bool) -> Result<Tensor> {
         if axis >= self.ndim() {
             bail!("axis {axis} is out of range");
+        }
+        if let Some(t) = self.reduce_gpu(axis, keepdim, k::MIN, 1.0) {
+            return Ok(t);
         }
         Ok(self.fold_axis(axis, keepdim, f32::INFINITY, f32::min))
     }
@@ -739,7 +1108,7 @@ impl Tensor {
 
     pub fn var(&self, ddof: usize) -> f32 {
         let m = self.mean();
-        let s: f64 = self.data.iter().map(|&x| ((x - m) as f64).powi(2)).sum();
+        let s: f64 = self.data().iter().map(|&x| ((x - m) as f64).powi(2)).sum();
         (s / (self.numel().saturating_sub(ddof)).max(1) as f64) as f32
     }
 
@@ -749,13 +1118,14 @@ impl Tensor {
             bail!("axis {axis} is out of range");
         }
         let (outer, n, inner) = split_axis(&self.shape, axis);
+        let src = self.data();
         let mut data = vec![0.0; outer * inner];
         for o in 0..outer {
             for j in 0..inner {
                 let mut best = 0;
-                let mut bv = self.data[o * n * inner + j];
+                let mut bv = src[o * n * inner + j];
                 for i in 1..n {
-                    let v = self.data[(o * n + i) * inner + j];
+                    let v = src[(o * n + i) * inner + j];
                     if (largest && v > bv) || (!largest && v < bv) {
                         bv = v;
                         best = i;
@@ -764,20 +1134,15 @@ impl Tensor {
                 data[o * inner + j] = best as f32;
             }
         }
-        let mut shape = self.shape.clone();
-        if keepdim {
-            shape[axis] = 1;
-        } else {
-            shape.remove(axis);
-        }
-        Ok(Tensor { shape, data })
+        Ok(Tensor::cpu(self.reduced_shape(axis, keepdim), data))
     }
 
     /// Flat index of the largest value.
     pub fn argmax(&self) -> usize {
+        let d = self.data();
         let mut best = 0;
-        for (i, &v) in self.data.iter().enumerate() {
-            if v > self.data[best] {
+        for (i, &v) in d.iter().enumerate() {
+            if v > d[best] {
                 best = i;
             }
         }
@@ -785,9 +1150,10 @@ impl Tensor {
     }
 
     pub fn argmin(&self) -> usize {
+        let d = self.data();
         let mut best = 0;
-        for (i, &v) in self.data.iter().enumerate() {
-            if v < self.data[best] {
+        for (i, &v) in d.iter().enumerate() {
+            if v < d[best] {
                 best = i;
             }
         }
@@ -800,12 +1166,13 @@ impl Tensor {
             bail!("axis {axis} is out of range");
         }
         let (outer, n, inner) = split_axis(&self.shape, axis);
-        let mut t = self.clone();
+        let mut t = Tensor::cpu(self.shape.clone(), self.data().to_vec());
+        let d = t.data_mut();
         for o in 0..outer {
             for i in 1..n {
                 for j in 0..inner {
-                    let prev = t.data[(o * n + i - 1) * inner + j];
-                    t.data[(o * n + i) * inner + j] += prev;
+                    let prev = d[(o * n + i - 1) * inner + j];
+                    d[(o * n + i) * inner + j] += prev;
                 }
             }
         }
@@ -814,6 +1181,11 @@ impl Tensor {
 
     /// Softmax along an axis (stable: the maximum is subtracted first).
     pub fn softmax(&self, axis: usize) -> Result<Tensor> {
+        if axis < self.ndim()
+            && let Some(t) = self.softmax_gpu(axis, 0)
+        {
+            return Ok(t);
+        }
         let m = self.max_axis(axis, true)?;
         let e = self.sub(&m)?.map(f32::exp);
         let s = e.sum_axis(axis, true)?;
@@ -821,10 +1193,58 @@ impl Tensor {
     }
 
     pub fn log_softmax(&self, axis: usize) -> Result<Tensor> {
+        if axis < self.ndim()
+            && let Some(t) = self.softmax_gpu(axis, 1)
+        {
+            return Ok(t);
+        }
         let m = self.max_axis(axis, true)?;
         let z = self.sub(&m)?;
         let lse = z.map(f32::exp).sum_axis(axis, true)?.map(f32::ln);
         z.sub(&lse)
+    }
+
+    fn softmax_gpu(&self, axis: usize, mode: u32) -> Option<Tensor> {
+        if !Tensor::gpu_ok(&[self]) {
+            return None;
+        }
+        let (outer, n, inner) = split_axis(&self.shape, axis);
+        Some(Tensor::from_buf(&self.shape, k::softmax(self.buf(), outer * inner, n, inner, mode, 0, 0)))
+    }
+
+    /// Softmax over the last axis with attention's causal mask: row `i` of the
+    /// last two axes (Tq, Tk) sees the positions `0 ..= i + Tk - Tq` only, the
+    /// others get 0.
+    pub fn causal_softmax(&self) -> Result<Tensor> {
+        let nd = self.ndim();
+        if nd < 2 {
+            bail!("causal softmax needs (.., queries, keys), got {}", fmt_shape(&self.shape));
+        }
+        let (tq, tk) = (self.shape[nd - 2], self.shape[nd - 1]);
+        if tk < tq {
+            bail!("causal softmax: {tq} queries but only {tk} keys");
+        }
+        if Tensor::gpu_ok(&[self]) {
+            return Ok(Tensor::from_buf(&self.shape, k::softmax(self.buf(), self.numel() / tk, tk, 1, 2, tq, tk)));
+        }
+        let mut data = self.data().to_vec();
+        if tk > 0 {
+            for (r, row) in data.chunks_mut(tk).enumerate() {
+                let seen = r % tq.max(1) + (tk - tq) + 1;
+                let (vis, hidden) = row.split_at_mut(seen.min(tk));
+                let m = vis.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let mut s = 0.0f32;
+                for v in vis.iter_mut() {
+                    *v = (*v - m).exp();
+                    s += *v;
+                }
+                for v in vis.iter_mut() {
+                    *v /= s;
+                }
+                hidden.fill(0.0);
+            }
+        }
+        Tensor::new(&self.shape, data)
     }
 
     // ------------------------------------------------------- matrix products
@@ -839,7 +1259,11 @@ impl Tensor {
                 if a.numel() != b.numel() {
                     bail!("dot of lengths {} and {}", a.numel(), b.numel());
                 }
-                let s: f64 = a.data.iter().zip(&b.data).map(|(&x, &y)| x as f64 * y as f64).sum();
+                if Tensor::gpu_ok(&[a, b]) {
+                    let r = a.reshape(&[1, -1])?.matmul(&b.reshape(&[-1, 1])?)?;
+                    return r.reshape(&[]);
+                }
+                let s: f64 = a.data().iter().zip(b.data()).map(|(&x, &y)| x as f64 * y as f64).sum();
                 Ok(Tensor::scalar(s as f32))
             }
             (1, _) => {
@@ -851,46 +1275,92 @@ impl Tensor {
                 let r = a.matmul(&b.unsqueeze(1)?)?;
                 r.squeeze(Some(-1))
             }
-            _ => {
-                let (m, k) = (a.shape[a.ndim() - 2], a.shape[a.ndim() - 1]);
-                let (k2, n) = (b.shape[b.ndim() - 2], b.shape[b.ndim() - 1]);
-                if k != k2 {
-                    bail!("matmul of {} and {}: inner sizes {k} and {k2} differ", fmt_shape(&a.shape), fmt_shape(&b.shape));
+            _ => self.matmul_t(other, false, false),
+        }
+    }
+
+    /// `op(self) op(other)` for tensors of at least two axes, where `op`
+    /// transposes the last two axes when its flag is set (the GPU reads the
+    /// matrices transposed instead of copying them).
+    pub fn matmul_t(&self, other: &Tensor, ta: bool, tb: bool) -> Result<Tensor> {
+        let (a, b) = (self, other);
+        if a.ndim() < 2 || b.ndim() < 2 {
+            bail!("matmul_t needs matrices, got {} and {}", fmt_shape(&a.shape), fmt_shape(&b.shape));
+        }
+        let (ar, ac) = (a.shape[a.ndim() - 2], a.shape[a.ndim() - 1]);
+        let (br, bc) = (b.shape[b.ndim() - 2], b.shape[b.ndim() - 1]);
+        let (m, k) = if ta { (ac, ar) } else { (ar, ac) };
+        let (k2, n) = if tb { (bc, br) } else { (br, bc) };
+        if k != k2 {
+            bail!("matmul of {} and {}: inner sizes {k} and {k2} differ", fmt_shape(&a.shape), fmt_shape(&b.shape));
+        }
+        if Tensor::gpu_ok(&[a, b]) && m.div_ceil(64) <= 65535 && n.div_ceil(64) <= 65535 {
+            if b.ndim() == 2 && !ta {
+                // [..., m, k] x [k, n]: the leading axes are more rows of one product
+                let rows = a.numel() / k.max(1);
+                let mut shape = a.shape.clone();
+                *shape.last_mut().expect("two axes") = n;
+                if Tensor::fits(rows * n) && rows.div_ceil(64) <= 65535 {
+                    return Ok(Tensor::from_buf(&shape, k::matmul(a.buf(), b.buf(), 1, rows, k, n, false, tb, 0, 0)));
                 }
-                if b.ndim() == 2 {
-                    // [..., m, k] x [k, n]: one big product
-                    let rows = a.numel() / k.max(1);
-                    let data = crate::backend::matmul(&a.data, &b.data, rows, k, n);
-                    let mut shape = a.shape.clone();
-                    *shape.last_mut().unwrap() = n;
-                    return Tensor::new(&shape, data);
-                }
+            } else {
                 let ba = &a.shape[..a.ndim() - 2];
                 let bb = &b.shape[..b.ndim() - 2];
                 let batch = broadcast_shape(ba, bb)?;
-                let mut sa = batch.clone();
-                sa.extend([m, k]);
-                let mut sb = batch.clone();
-                sb.extend([k, n]);
-                // stacks of one shape (attention's (N, H, T, D) products) are used in place
-                let a2 = if a.shape == sa { std::borrow::Cow::Borrowed(a) } else { std::borrow::Cow::Owned(a.broadcast_to(&sa)?) };
-                let b2 = if b.shape == sb { std::borrow::Cow::Borrowed(b) } else { std::borrow::Cow::Owned(b.broadcast_to(&sb)?) };
                 let nb = numel(&batch);
-                let mut data = Vec::with_capacity(nb * m * n);
-                for i in 0..nb {
-                    data.extend(crate::backend::matmul(
-                        &a2.data[i * m * k..(i + 1) * m * k],
-                        &b2.data[i * k * n..(i + 1) * k * n],
-                        m,
-                        k,
-                        n,
-                    ));
-                }
-                let mut shape = batch;
+                let side = |t: &Tensor, own: &[usize], r: usize, c: usize| -> Result<(Tensor, usize)> {
+                    if numel(own) == 1 {
+                        Ok((t.clone(), 0))
+                    } else if own == batch.as_slice() {
+                        Ok((t.clone(), r * c))
+                    } else {
+                        let mut s = batch.clone();
+                        s.extend([r, c]);
+                        Ok((t.broadcast_to(&s)?, r * c))
+                    }
+                };
+                let (a2, sa) = side(a, ba, ar, ac)?;
+                let (b2, sb) = side(b, bb, br, bc)?;
+                let mut shape = batch.clone();
                 shape.extend([m, n]);
-                Tensor::new(&shape, data)
+                if Tensor::fits(nb * m * n) {
+                    return Ok(Tensor::from_buf(&shape, k::matmul(a2.buf(), b2.buf(), nb, m, k, n, ta, tb, sa, sb)));
+                }
             }
         }
+        if ta || tb {
+            let a2 = if ta { a.t()? } else { a.clone() };
+            let b2 = if tb { b.t()? } else { b.clone() };
+            return a2.matmul_t(&b2, false, false);
+        }
+        let (ad, bd) = (a.data(), b.data());
+        if b.ndim() == 2 {
+            // [..., m, k] x [k, n]: one big product
+            let rows = a.numel() / k.max(1);
+            let data = crate::backend::matmul(ad, bd, rows, k, n);
+            let mut shape = a.shape.clone();
+            *shape.last_mut().expect("two axes") = n;
+            return Tensor::new(&shape, data);
+        }
+        let ba = &a.shape[..a.ndim() - 2];
+        let bb = &b.shape[..b.ndim() - 2];
+        let batch = broadcast_shape(ba, bb)?;
+        let mut sa = batch.clone();
+        sa.extend([m, k]);
+        let mut sb = batch.clone();
+        sb.extend([k, n]);
+        // stacks of one shape (attention's (N, H, T, D) products) are used in place
+        let a2 = if a.shape == sa { std::borrow::Cow::Borrowed(a) } else { std::borrow::Cow::Owned(a.broadcast_to(&sa)?) };
+        let b2 = if b.shape == sb { std::borrow::Cow::Borrowed(b) } else { std::borrow::Cow::Owned(b.broadcast_to(&sb)?) };
+        let (a2d, b2d) = (a2.data(), b2.data());
+        let nb = numel(&batch);
+        let mut data = Vec::with_capacity(nb * m * n);
+        for i in 0..nb {
+            data.extend(crate::backend::matmul(&a2d[i * m * k..(i + 1) * m * k], &b2d[i * k * n..(i + 1) * k * n], m, k, n));
+        }
+        let mut shape = batch;
+        shape.extend([m, n]);
+        Tensor::new(&shape, data)
     }
 
     // ------------------------------------------------------- slicing, joining
@@ -917,15 +1387,23 @@ impl Tensor {
         if let Some(&bad) = idx.iter().find(|&&i| i >= n) {
             bail!("index {bad} is out of range for axis {axis} of size {n}");
         }
+        let mut shape = self.shape.clone();
+        shape[axis] = idx.len();
+        if Tensor::gpu_ok(&[self]) && Tensor::fits(numel(&shape)) {
+            if outer == 1 && idx.len() == n && idx.iter().enumerate().all(|(i, &j)| i == j) {
+                return Ok(self.clone());
+            }
+            let ib = gpu::upload_u32(&idx.iter().map(|&i| i as u32).collect::<Vec<_>>());
+            return Ok(Tensor::from_buf(&shape, k::index_select(self.buf(), &ib, outer, n, inner, idx.len())));
+        }
+        let src = self.data();
         let mut data = Vec::with_capacity(outer * idx.len() * inner);
         for o in 0..outer {
             for &i in idx {
-                data.extend_from_slice(&self.data[(o * n + i) * inner..(o * n + i + 1) * inner]);
+                data.extend_from_slice(&src[(o * n + i) * inner..(o * n + i + 1) * inner]);
             }
         }
-        let mut shape = self.shape.clone();
-        shape[axis] = idx.len();
-        Ok(Tensor { shape, data })
+        Ok(Tensor::cpu(shape, data))
     }
 
     /// Joins tensors along an existing axis.
@@ -935,25 +1413,28 @@ impl Tensor {
             bail!("axis {axis} is out of range for concat");
         }
         for p in parts {
-            if p.ndim() != first.ndim()
-                || p.shape.iter().zip(&first.shape).enumerate().any(|(i, (a, b))| i != axis && a != b)
-            {
+            if p.ndim() != first.ndim() || p.shape.iter().zip(&first.shape).enumerate().any(|(i, (a, b))| i != axis && a != b) {
                 bail!("concat of shapes {} and {}", fmt_shape(&first.shape), fmt_shape(&p.shape));
             }
         }
         let outer = numel(&first.shape[..axis]);
         let inner = numel(&first.shape[axis + 1..]);
         let total: usize = parts.iter().map(|p| p.shape[axis]).sum();
+        let mut shape = first.shape.clone();
+        shape[axis] = total;
+        let nonempty: Vec<&Tensor> = parts.iter().copied().filter(|p| p.numel() > 0).collect();
+        if !nonempty.is_empty() && Tensor::gpu_ok(&nonempty) && Tensor::fits(numel(&shape)) {
+            let list: Vec<(&Buf, usize)> = nonempty.iter().map(|p| (&**p.buf(), p.shape[axis] * inner)).collect();
+            return Ok(Tensor::from_buf(&shape, k::concat(&list, outer)));
+        }
         let mut data = Vec::with_capacity(outer * total * inner);
         for o in 0..outer {
             for p in parts {
                 let w = p.shape[axis] * inner;
-                data.extend_from_slice(&p.data[o * w..(o + 1) * w]);
+                data.extend_from_slice(&p.data()[o * w..(o + 1) * w]);
             }
         }
-        let mut shape = first.shape.clone();
-        shape[axis] = total;
-        Ok(Tensor { shape, data })
+        Ok(Tensor::cpu(shape, data))
     }
 
     /// Joins tensors of one shape along a new axis.
@@ -966,12 +1447,13 @@ impl Tensor {
     /// One-hot rows: `[n]` class numbers -> `[n, classes]`.
     pub fn one_hot(&self, classes: usize) -> Result<Tensor> {
         let mut out = Tensor::zeros(&[self.numel(), classes]);
-        for (i, &c) in self.data.iter().enumerate() {
+        let od = out.data_mut();
+        for (i, &c) in self.data().iter().enumerate() {
             let c = c as isize;
             if c < 0 || c as usize >= classes {
                 bail!("class {c} is out of range for {classes} classes");
             }
-            out.data[i * classes + c as usize] = 1.0;
+            od[i * classes + c as usize] = 1.0;
         }
         Ok(out)
     }
@@ -982,7 +1464,7 @@ impl Tensor {
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         if self.ndim() == 0 {
-            out.push_str(&fmt_num(self.data[0]));
+            out.push_str(&fmt_num(self.data()[0]));
             return out;
         }
         let st = strides(&self.shape);
@@ -1009,7 +1491,7 @@ impl Tensor {
                 Some(i) => {
                     let o = off + i * st[axis];
                     if axis + 1 == self.ndim() {
-                        out.push_str(&fmt_num(self.data[o]));
+                        out.push_str(&fmt_num(self.data()[o]));
                     } else {
                         self.write_level(out, axis + 1, o, st, summarize);
                     }
@@ -1018,6 +1500,33 @@ impl Tensor {
         }
         out.push(']');
     }
+}
+
+/// How a broadcast binary operation walks its inputs: neighbouring axes that
+/// both sides walk the same way become one, so (N, C, H, W) + (1, C, 1, 1)
+/// runs as (N, C, H*W). Returns (sizes, strides of a, strides of b).
+fn broadcast_plan(a: &[usize], b: &[usize], shape: &[usize]) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+    let n = shape.len();
+    let (sa, sb) = (broadcast_strides(a, n), broadcast_strides(b, n));
+    let (mut dims, mut ca, mut cb) = (vec![shape[n - 1]], vec![sa[n - 1]], vec![sb[n - 1]]);
+    for k in (0..n - 1).rev() {
+        let (d, x, y) = (shape[k], sa[k], sb[k]);
+        let (id, ia, ib) = (dims[0], ca[0], cb[0]);
+        let joins = |outer: usize, inner: usize| (outer == 0 && inner == 0) || (inner != 0 && outer == inner * id);
+        if d == 1 {
+            continue;
+        }
+        if id == 1 {
+            (dims[0], ca[0], cb[0]) = (d, x, y);
+        } else if joins(x, ia) && joins(y, ib) {
+            dims[0] = d * id;
+        } else {
+            dims.insert(0, d);
+            ca.insert(0, x);
+            cb.insert(0, y);
+        }
+    }
+    (dims, ca, cb)
 }
 
 fn parse_num(s: &str) -> Result<f32> {

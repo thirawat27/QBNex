@@ -12,7 +12,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::tensor::{Tensor, fmt_shape, numel};
+use crate::backend::Device;
+use crate::gpu::{self, kernels as k};
+use crate::tensor::{Tensor, fmt_shape, numel, split_axis};
 use crate::{MlError, Result, bail};
 
 /// A recorded input: slot and the generation it had then.
@@ -83,6 +85,31 @@ impl Unary {
             Unary::MulS(s) => x * s,
             Unary::PowS(p) => x.powf(p),
             Unary::Clip(lo, hi) => x.clamp(lo, hi),
+        }
+    }
+
+    /// The GPU kernels' code for the function and its two parameters.
+    pub fn code(self) -> (u32, f32, f32) {
+        match self {
+            Unary::Neg => (0, 0.0, 0.0),
+            Unary::Exp => (1, 0.0, 0.0),
+            Unary::Log => (2, 0.0, 0.0),
+            Unary::Sqrt => (3, 0.0, 0.0),
+            Unary::Abs => (4, 0.0, 0.0),
+            Unary::Tanh => (5, 0.0, 0.0),
+            Unary::Sigmoid => (6, 0.0, 0.0),
+            Unary::Relu => (7, 0.0, 0.0),
+            Unary::LeakyRelu(a) => (8, a, 0.0),
+            Unary::Elu(a) => (9, a, 0.0),
+            Unary::Gelu => (10, 0.0, 0.0),
+            Unary::Silu => (11, 0.0, 0.0),
+            Unary::Softplus => (12, 0.0, 0.0),
+            Unary::Sin => (13, 0.0, 0.0),
+            Unary::Cos => (14, 0.0, 0.0),
+            Unary::AddS(s) => (15, s, 0.0),
+            Unary::MulS(s) => (16, s, 0.0),
+            Unary::PowS(p) => (17, p, 0.0),
+            Unary::Clip(lo, hi) => (18, lo, hi),
         }
     }
 
@@ -174,6 +201,8 @@ enum Op {
     Div(In, In),
     Unary(In, Unary),
     MatMul(In, In),
+    /// `a` times the transpose of the matrix `b` (linear layers).
+    MatMulBT(In, In),
     SumAll(In),
     SumAxis(In, usize, bool),
     MaxAxis(In, usize, bool),
@@ -184,7 +213,8 @@ enum Op {
     Select(In, usize, Vec<usize>),
     Concat(Vec<In>, usize),
     Conv2d { x: In, w: In, stride: usize, pad: usize, cols: Tensor },
-    MaxPool2d { x: In, argmax: Vec<usize> },
+    /// `argmax`: per output, the flat index of the input that won, as the bits of each value.
+    MaxPool2d { x: In, k: usize, stride: usize, argmax: Tensor },
     AvgPool2d { x: In, k: usize, stride: usize },
     Mask(In, Tensor),
     Mse(In, In),
@@ -195,8 +225,8 @@ enum Op {
 /// What a cross entropy compared against.
 #[derive(Clone, Debug)]
 enum CeTarget {
-    /// A class number per row.
-    Classes(Vec<usize>),
+    /// A class number per row, as the bits of each value (the GPU reads them as integers).
+    Classes(Tensor),
     /// A probability row per row.
     Probs(Tensor),
 }
@@ -204,7 +234,9 @@ enum CeTarget {
 impl Op {
     fn inputs(&self) -> Vec<In> {
         match self {
-            Op::Add(a, b) | Op::Sub(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::MatMul(a, b) | Op::Mse(a, b) => vec![*a, *b],
+            Op::Add(a, b) | Op::Sub(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::MatMul(a, b) | Op::MatMulBT(a, b) | Op::Mse(a, b) => {
+                vec![*a, *b]
+            }
             Op::Conv2d { x, w, .. } => vec![*x, *w],
             Op::Concat(v, _) => v.clone(),
             Op::Unary(a, _)
@@ -294,16 +326,27 @@ impl Graph {
 
     fn record(&mut self, value: Tensor, inputs: &[usize], op: Op) -> Result<usize> {
         let mut rg = false;
-        if self.grad_enabled {
-            for &i in inputs {
-                rg |= self.node(i)?.requires_grad;
-            }
+        let mut on_gpu = false;
+        for &i in inputs {
+            let n = self.node(i)?;
+            rg |= self.grad_enabled && n.requires_grad;
+            on_gpu |= n.value.is_gpu();
         }
+        // an operation without a GPU kernel ran on the CPU: its result still
+        // belongs with its inputs, so the next operation runs on the GPU again
+        let value = if on_gpu && !value.is_gpu() { value.placed_on_gpu() } else { value };
         Ok(self.push(value, if rg { Some(op) } else { None }, rg))
     }
 
-    /// A new tensor that operations start from.
+    /// A new tensor that operations start from. With `Tensor_Device "gpu"` it
+    /// is placed on the GPU.
     pub fn leaf(&mut self, value: Tensor, requires_grad: bool) -> usize {
+        let value = if crate::backend::device() == Device::Gpu && !value.is_gpu() { value.to_device(Device::Gpu) } else { value };
+        self.push(value, None, requires_grad)
+    }
+
+    /// [`Graph::leaf`] that keeps the tensor where it is, whatever `Tensor_Device` says.
+    pub fn leaf_placed(&mut self, value: Tensor, requires_grad: bool) -> usize {
         self.push(value, None, requires_grad)
     }
 
@@ -429,7 +472,7 @@ impl Graph {
     }
 
     pub fn unary(&mut self, x: usize, u: Unary) -> Result<usize> {
-        let v = self.value(x)?.map(|a| u.apply(a));
+        let v = self.value(x)?.unary(u);
         let op = Op::Unary(self.input(x)?, u);
         self.record(v, &[x], op)
     }
@@ -459,8 +502,20 @@ impl Graph {
         Ok(r)
     }
 
+    /// `a` times the transpose of the matrix `b` [n, k] (a linear layer's
+    /// `x W^T`), without copying the transpose.
+    pub fn matmul_bt(&mut self, a: usize, b: usize) -> Result<usize> {
+        if self.value(b)?.ndim() != 2 || self.value(a)?.ndim() < 2 {
+            let bt = self.transpose(b, 0, 1)?;
+            return self.matmul(a, bt);
+        }
+        let v = self.value(a)?.matmul_t(self.value(b)?, false, true)?;
+        let op = Op::MatMulBT(self.input(a)?, self.input(b)?);
+        self.record(v, &[a, b], op)
+    }
+
     pub fn sum(&mut self, x: usize) -> Result<usize> {
-        let v = Tensor::scalar(self.value(x)?.sum());
+        let v = self.value(x)?.sum_all();
         let op = Op::SumAll(self.input(x)?);
         self.record(v, &[x], op)
     }
@@ -534,31 +589,7 @@ impl Graph {
     pub fn causal_softmax(&mut self, x: usize) -> Result<usize> {
         let t = self.value(x)?;
         let nd = t.ndim();
-        if nd < 2 {
-            bail!("causal softmax needs (.., queries, keys), got {}", fmt_shape(t.shape()));
-        }
-        let (tq, tk) = (t.shape()[nd - 2], t.shape()[nd - 1]);
-        if tk < tq {
-            bail!("causal softmax: {tq} queries but only {tk} keys");
-        }
-        let mut data = t.data().to_vec();
-        if tk > 0 {
-            for (r, row) in data.chunks_mut(tk).enumerate() {
-                let seen = r % tq.max(1) + (tk - tq) + 1;
-                let (vis, hidden) = row.split_at_mut(seen.min(tk));
-                let m = vis.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                let mut s = 0.0f32;
-                for v in vis.iter_mut() {
-                    *v = (*v - m).exp();
-                    s += *v;
-                }
-                for v in vis.iter_mut() {
-                    *v /= s;
-                }
-                hidden.fill(0.0);
-            }
-        }
-        let v = Tensor::new(t.shape(), data)?;
+        let v = t.causal_softmax()?;
         let op = Op::Softmax(self.input(x)?, nd - 1);
         self.record(v, &[x], op)
     }
@@ -606,7 +637,7 @@ impl Graph {
 
     pub fn max_pool2d(&mut self, x: usize, k: usize, stride: usize) -> Result<usize> {
         let (out, argmax) = max_pool2d_forward(self.value(x)?, k, stride)?;
-        let op = Op::MaxPool2d { x: self.input(x)?, argmax };
+        let op = Op::MaxPool2d { x: self.input(x)?, k, stride, argmax };
         self.record(out, &[x], op)
     }
 
@@ -629,7 +660,7 @@ impl Graph {
     /// Mean squared error.
     pub fn mse(&mut self, pred: usize, target: usize) -> Result<usize> {
         let d = self.value(pred)?.sub(self.value(target)?)?;
-        let v = Tensor::scalar(d.data().iter().map(|&x| (x * x) as f64).sum::<f64>() as f32 / d.numel().max(1) as f32);
+        let v = d.sum_all_scaled(k::SUM_SQUARES, 1.0 / d.numel().max(1) as f32);
         let op = Op::Mse(self.input(pred)?, self.input(target)?);
         self.record(v, &[pred, target], op)
     }
@@ -664,39 +695,52 @@ impl Graph {
             bail!("cross entropy needs logits of shape (N, C), got {}", fmt_shape(z.shape()));
         }
         let (n, c) = (z.shape()[0], z.shape()[1]);
-        let ls = z.log_softmax(1)?;
-        let (loss, target) = if target.ndim() <= 1 {
+        let (loss, target, probs) = if target.ndim() <= 1 {
             if target.numel() != n {
                 bail!("cross entropy: {} targets for {} rows", target.numel(), n);
             }
             // class numbers stay numbers: one-hot rows of a 50,000-token vocabulary would be huge
-            let mut s = 0.0f64;
             let mut classes = Vec::with_capacity(n);
-            for (row, &k) in target.data().iter().enumerate() {
+            for &k in target.data() {
                 let k = k as isize;
                 if k < 0 || k as usize >= c {
                     bail!("class {k} is out of range for {c} classes");
                 }
-                s += ls.data()[row * c + k as usize] as f64;
-                classes.push(k as usize);
+                classes.push(k as u32);
             }
-            (-s / n.max(1) as f64, CeTarget::Classes(classes))
+            if Tensor::gpu_ok(&[z]) {
+                let cb = gpu::upload_u32(&classes);
+                let (probs, rows) = k::ce_fwd(z.buf(), &cb, n, c);
+                let loss = Tensor::from_buf(&[n], rows).sum_all_scaled(k::SUM, 1.0 / n.max(1) as f32);
+                (loss, CeTarget::Classes(Tensor::from_buf(&[n], cb)), Tensor::from_buf(&[n, c], probs))
+            } else {
+                let ls = z.log_softmax(1)?;
+                let s: f64 = classes.iter().enumerate().map(|(row, &k)| ls.data()[row * c + k as usize] as f64).sum();
+                let bits = Tensor::new(&[n], classes.iter().map(|&k| f32::from_bits(k)).collect())?;
+                (Tensor::scalar((-s / n.max(1) as f64) as f32), CeTarget::Classes(bits), ls.map(f32::exp))
+            }
         } else if target.shape() == z.shape() {
-            (-(ls.mul(target)?.sum() as f64) / n.max(1) as f64, CeTarget::Probs(target.clone()))
+            let ls = z.log_softmax(1)?;
+            let loss = ls.mul(target)?.sum_all_scaled(k::SUM, -1.0 / n.max(1) as f32);
+            (loss, CeTarget::Probs(target.clone()), ls.unary(Unary::Exp))
         } else {
             bail!("cross entropy target shape {} does not match logits {}", fmt_shape(target.shape()), fmt_shape(z.shape()));
         };
-        let probs = ls.map(f32::exp);
         let op = Op::CrossEntropy { logits: self.input(logits)?, target, probs };
-        self.record(Tensor::scalar(loss as f32), &[logits], op)
+        self.record(loss, &[logits], op)
     }
 
     /// Binary cross entropy of logits against 0/1 targets (sigmoid included).
     pub fn bce_with_logits(&mut self, logits: usize, target: &Tensor) -> Result<usize> {
         let x = self.value(logits)?;
         let t = target.broadcast_to(x.shape())?;
-        let s: f64 = x.data().iter().zip(t.data()).map(|(&x, &t)| (x.max(0.0) - x * t + (-x.abs()).exp().ln_1p()) as f64).sum();
-        let v = Tensor::scalar((s / x.numel().max(1) as f64) as f32);
+        let v = if Tensor::gpu_ok(&[x]) {
+            // softplus(x) - x t is the same as max(x, 0) - x t + log(1 + exp(-|x|))
+            x.unary(Unary::Softplus).sub(&x.mul(&t)?)?.sum_all_scaled(k::SUM, 1.0 / x.numel().max(1) as f32)
+        } else {
+            let s: f64 = x.data().iter().zip(t.data()).map(|(&x, &t)| (x.max(0.0) - x * t + (-x.abs()).exp().ln_1p()) as f64).sum();
+            Tensor::scalar((s / x.numel().max(1) as f64) as f32)
+        };
         let op = Op::BceLogits(self.input(logits)?, t);
         self.record(v, &[logits], op)
     }
@@ -710,7 +754,7 @@ impl Graph {
         if !rn.requires_grad {
             bail!("backward: this tensor was not computed from any tensor that requires a gradient");
         }
-        let seed = Tensor::ones(rn.value.shape());
+        let seed = Tensor::full_on(rn.value.shape(), 1.0, rn.value.is_gpu());
         // post-order: every input before the tensors made from it
         let mut order = Vec::new();
         let mut seen = HashSet::new();
@@ -790,6 +834,10 @@ impl Graph {
             }
             Op::Unary(a, u) => {
                 let x = self.val(*a)?;
+                if Tensor::gpu_ok(&[g, x, y]) {
+                    let (code, p, q) = u.code();
+                    return Ok(vec![(*a, Tensor::from_buf(x.shape(), k::unary_bwd(g.buf(), x.buf(), y.buf(), x.numel(), code, p, q)))]);
+                }
                 let data = g.data().iter().zip(x.data()).zip(y.data()).map(|((&g, &x), &y)| g * u.derivative(x, y)).collect();
                 vec![(*a, Tensor::new(x.shape(), data)?)]
             }
@@ -797,21 +845,42 @@ impl Graph {
                 let (va, vb) = (self.val(*a)?, self.val(*b)?);
                 let mut out = Vec::with_capacity(2);
                 if self.wants(*a) {
-                    out.push((*a, g.matmul(&vb.t()?)?.sum_to_shape(va.shape())?));
+                    out.push((*a, g.matmul_t(vb, false, true)?.sum_to_shape(va.shape())?));
                 }
                 if self.wants(*b) {
                     let gb = if vb.ndim() == 2 && va.ndim() > 2 {
                         let k = va.shape()[va.ndim() - 1];
                         let n = g.shape()[g.ndim() - 1];
-                        va.reshape(&[-1, k as isize])?.t()?.matmul(&g.reshape(&[-1, n as isize])?)?
+                        va.reshape(&[-1, k as isize])?.matmul_t(&g.reshape(&[-1, n as isize])?, true, false)?
                     } else {
-                        va.t()?.matmul(g)?.sum_to_shape(vb.shape())?
+                        va.matmul_t(g, true, false)?.sum_to_shape(vb.shape())?
                     };
                     out.push((*b, gb));
                 }
                 out
             }
-            Op::SumAll(a) => vec![(*a, Tensor::full(self.val(*a)?.shape(), g.item()?))],
+            Op::MatMulBT(a, b) => {
+                let (va, vb) = (self.val(*a)?, self.val(*b)?);
+                let mut out = Vec::with_capacity(2);
+                if self.wants(*a) {
+                    out.push((*a, g.matmul_t(vb, false, false)?));
+                }
+                if self.wants(*b) {
+                    let kk = va.shape()[va.ndim() - 1] as isize;
+                    let n = g.shape()[g.ndim() - 1] as isize;
+                    out.push((*b, g.reshape(&[-1, n])?.matmul_t(&va.reshape(&[-1, kk])?, true, false)?));
+                }
+                out
+            }
+            Op::SumAll(a) => {
+                let x = self.val(*a)?;
+                if x.is_gpu() || g.is_gpu() {
+                    let g = if g.is_gpu() { g.clone() } else { g.clone().placed_on_gpu() };
+                    vec![(*a, g.reshape(&[])?.broadcast_to(x.shape())?)]
+                } else {
+                    vec![(*a, Tensor::full(x.shape(), g.item()?))]
+                }
+            }
             Op::SumAxis(a, axis, keepdim) => {
                 let x = self.val(*a)?;
                 let gk = if *keepdim { g.clone() } else { g.unsqueeze(*axis as isize)? };
@@ -824,7 +893,7 @@ impl Graph {
                 } else {
                     (g.unsqueeze(*axis as isize)?, y.unsqueeze(*axis as isize)?)
                 };
-                let mask = x.zip_with(&mk, |v, m| if v == m { 1.0 } else { 0.0 })?;
+                let mask = x.eq_mask(&mk)?;
                 let count = mask.sum_axis(*axis, true)?;
                 vec![(*a, mask.mul(&gk)?.div(&count)?)]
             }
@@ -837,10 +906,18 @@ impl Graph {
                 vec![(*a, g.permute(&inv)?)]
             }
             Op::Softmax(a, axis) => {
+                if Tensor::gpu_ok(&[g, y]) {
+                    let (outer, n, inner) = split_axis(y.shape(), *axis);
+                    return Ok(vec![(*a, Tensor::from_buf(y.shape(), k::softmax_bwd(g.buf(), y.buf(), outer * inner, n, inner, 0)))]);
+                }
                 let s = g.mul(y)?.sum_axis(*axis, true)?;
                 vec![(*a, y.mul(&g.sub(&s)?)?)]
             }
             Op::LogSoftmax(a, axis) => {
+                if Tensor::gpu_ok(&[g, y]) {
+                    let (outer, n, inner) = split_axis(y.shape(), *axis);
+                    return Ok(vec![(*a, Tensor::from_buf(y.shape(), k::softmax_bwd(g.buf(), y.buf(), outer * inner, n, inner, 1)))]);
+                }
                 let sm = y.map(f32::exp);
                 let s = g.sum_axis(*axis, true)?;
                 vec![(*a, g.sub(&sm.mul(&s)?)?)]
@@ -865,11 +942,15 @@ impl Graph {
                 let (gx, gw) = conv2d_backward(vx.shape(), vw, cols, g, *stride, *pad, self.wants(*x), self.wants(*w))?;
                 gx.map(|t| (*x, t)).into_iter().chain(gw.map(|t| (*w, t))).collect()
             }
-            Op::MaxPool2d { x, argmax } => {
+            Op::MaxPool2d { x, k: kk, stride, argmax } => {
                 let vx = self.val(*x)?;
+                if Tensor::gpu_ok(&[g, argmax]) {
+                    let d = pool_dims(vx.shape(), *kk, *stride)?;
+                    return Ok(vec![(*x, Tensor::from_buf(vx.shape(), k::pool_bwd(g.buf(), Some(argmax.buf()), d)))]);
+                }
                 let mut gx = vec![0.0f32; vx.numel()];
-                for (o, &src) in argmax.iter().enumerate() {
-                    gx[src] += g.data()[o];
+                for (o, &src) in argmax.data().iter().enumerate() {
+                    gx[src.to_bits() as usize] += g.data()[o];
                 }
                 vec![(*x, Tensor::new(vx.shape(), gx)?)]
             }
@@ -881,33 +962,43 @@ impl Graph {
             Op::Mse(a, b) => {
                 let (va, vb) = (self.val(*a)?, self.val(*b)?);
                 let d = va.sub(vb)?;
-                let s = 2.0 * g.item()? / d.numel().max(1) as f32;
-                let gd = d.mul_scalar(s);
+                let n = d.numel().max(1) as f32;
+                let gd = if Tensor::gpu_ok(&[&d, g]) { d.mul(g)?.mul_scalar(2.0 / n) } else { d.mul_scalar(2.0 * g.item()? / n) };
                 vec![(*a, gd.sum_to_shape(va.shape())?), (*b, gd.mul_scalar(-1.0).sum_to_shape(vb.shape())?)]
             }
             Op::CrossEntropy { logits, target, probs } => {
-                let n = probs.shape()[0].max(1) as f32;
-                let s = g.item()? / n;
+                let rows = probs.shape()[0];
+                let n = rows.max(1) as f32;
                 let gz = match target {
                     // softmax - one-hot, per row
-                    CeTarget::Classes(k) => {
+                    CeTarget::Classes(cls) => {
                         let c = probs.shape()[1];
-                        let mut gz = probs.clone();
-                        for (row, &k) in k.iter().enumerate() {
-                            gz.data_mut()[row * c + k] -= 1.0;
+                        if Tensor::gpu_ok(&[probs, g]) {
+                            Tensor::from_buf(probs.shape(), k::ce_bwd(probs.buf(), cls.buf(), g.buf(), rows, c, 1.0 / n))
+                        } else {
+                            let s = g.item()? / n;
+                            let mut gz = probs.clone();
+                            let d = gz.data_mut();
+                            for (row, &kb) in cls.data().iter().enumerate() {
+                                d[row * c + kb.to_bits() as usize] -= 1.0;
+                            }
+                            gz.mul_scalar(s)
                         }
-                        gz.mul_scalar(s)
                     }
                     // softmax * sum(target) - target, per row
                     CeTarget::Probs(t) => {
                         let ts = t.sum_axis(1, true)?;
-                        probs.mul(&ts)?.sub(t)?.mul_scalar(s)
+                        probs.mul(&ts)?.sub(t)?.mul(g)?.mul_scalar(1.0 / n)
                     }
                 };
                 vec![(*logits, gz)]
             }
             Op::BceLogits(a, t) => {
                 let x = self.val(*a)?;
+                if Tensor::gpu_ok(&[x, g]) {
+                    let gx = x.unary(Unary::Sigmoid).sub(t)?.mul(g)?.mul_scalar(1.0 / x.numel().max(1) as f32);
+                    return Ok(vec![(*a, gx)]);
+                }
                 let s = g.item()? / x.numel().max(1) as f32;
                 let data = x.data().iter().zip(t.data()).map(|(&x, &t)| (sigmoid(x) - t) * s).collect();
                 vec![(*a, Tensor::new(x.shape(), data)?)]
@@ -921,6 +1012,25 @@ fn scatter_rows(shape: &[usize], axis: usize, idx: &[usize], g: &Tensor) -> Tens
     let outer = numel(&shape[..axis]);
     let n = shape[axis];
     let inner = numel(&shape[axis + 1..]);
+    if Tensor::gpu_ok(&[g]) && numel(shape) <= gpu::max_elems() && numel(shape) > 0 {
+        // for each target row, the rows of g that land on it (no atomics: one
+        // thread sums each output value)
+        let mut offs = vec![0u32; n + 1];
+        for &i in idx {
+            offs[i + 1] += 1;
+        }
+        for i in 0..n {
+            offs[i + 1] += offs[i];
+        }
+        let mut fill = offs.clone();
+        let mut list = vec![0u32; idx.len()];
+        for (kk, &i) in idx.iter().enumerate() {
+            list[fill[i] as usize] = kk as u32;
+            fill[i] += 1;
+        }
+        let (ob, lb) = (gpu::upload_u32(&offs), gpu::upload_u32(&list));
+        return Tensor::from_buf(shape, k::scatter(g.buf(), &ob, &lb, outer, n, inner, idx.len()));
+    }
     let mut out = vec![0.0f32; numel(shape)];
     let gd = g.data();
     for o in 0..outer {
@@ -958,7 +1068,12 @@ pub fn im2col(x: &Tensor, kh: usize, kw: usize, stride: usize, pad: usize) -> Re
     let [n, c, h, w] = dims4(x.shape(), "convolution")?;
     let (oh, ow) = (out_size(h, kh, stride, pad)?, out_size(w, kw, stride, pad)?);
     let ncols = n * oh * ow;
-    let mut cols = vec![0.0f32; c * kh * kw * ncols];
+    let total = c * kh * kw * ncols;
+    if Tensor::gpu_ok(&[x]) && total > 0 && total <= gpu::max_elems() {
+        let b = k::im2col(x.buf(), [n, c, h, w, kh, kw, stride, pad, oh, ow]);
+        return Ok((Tensor::from_buf(&[c * kh * kw, ncols], b), oh, ow));
+    }
+    let mut cols = vec![0.0f32; total];
     let xd = x.data();
     for ci in 0..c {
         for i in 0..kh {
@@ -993,7 +1108,11 @@ fn col2im(cols: &Tensor, shape: [usize; 4], kh: usize, kw: usize, stride: usize,
     let [n, c, h, w] = shape;
     let (oh, ow) = (out_size(h, kh, stride, pad)?, out_size(w, kw, stride, pad)?);
     let ncols = n * oh * ow;
-    let mut x = vec![0.0f32; n * c * h * w];
+    let total = n * c * h * w;
+    if Tensor::gpu_ok(&[cols]) && total > 0 && total <= gpu::max_elems() {
+        return Ok(Tensor::from_buf(&shape, k::col2im(cols.buf(), [n, c, h, w, kh, kw, stride, pad, oh, ow])));
+    }
+    let mut x = vec![0.0f32; total];
     let cd = cols.data();
     for ci in 0..c {
         for i in 0..kh {
@@ -1052,10 +1171,10 @@ fn conv2d_backward(
 ) -> Result<(Option<Tensor>, Option<Tensor>)> {
     let [o, c, kh, kw] = dims4(w.shape(), "conv2d weight")?;
     let g2 = g.permute(&[1, 0, 2, 3])?.reshape(&[o as isize, -1])?; // [O, N*OH*OW]
-    let gw = if want_w { Some(g2.matmul(&cols.t()?)?.reshape_dims(w.shape())?) } else { None };
+    let gw = if want_w { Some(g2.matmul_t(cols, false, true)?.reshape_dims(w.shape())?) } else { None };
     let gx = if want_x {
         let wf = w.reshape(&[o as isize, (c * kh * kw) as isize])?;
-        let gcols = wf.t()?.matmul(&g2)?;
+        let gcols = wf.matmul_t(&g2, true, false)?;
         Some(col2im(&gcols, dims4(xs, "conv2d input")?, kh, kw, stride, pad)?)
     } else {
         None
@@ -1063,9 +1182,20 @@ fn conv2d_backward(
     Ok((gx, gw))
 }
 
-fn max_pool2d_forward(x: &Tensor, k: usize, stride: usize) -> Result<(Tensor, Vec<usize>)> {
+/// (planes, h, w, k, stride, oh, ow) of a pooling over [N, C, H, W].
+fn pool_dims(xs: &[usize], k: usize, stride: usize) -> Result<[usize; 7]> {
+    let [n, c, h, w] = dims4(xs, "pooling")?;
+    Ok([n * c, h, w, k, stride, out_size(h, k, stride, 0)?, out_size(w, k, stride, 0)?])
+}
+
+/// The output and, per output, the flat index of the input that won (as the bits of each value).
+fn max_pool2d_forward(x: &Tensor, k: usize, stride: usize) -> Result<(Tensor, Tensor)> {
     let [n, c, h, w] = dims4(x.shape(), "max pooling")?;
     let (oh, ow) = (out_size(h, k, stride, 0)?, out_size(w, k, stride, 0)?);
+    if Tensor::gpu_ok(&[x]) && n * c * oh * ow > 0 {
+        let (o, arg) = crate::gpu::kernels::maxpool(x.buf(), pool_dims(x.shape(), k, stride)?);
+        return Ok((Tensor::from_buf(&[n, c, oh, ow], o), Tensor::from_buf(&[n, c, oh, ow], arg)));
+    }
     let mut out = Vec::with_capacity(n * c * oh * ow);
     let mut arg = Vec::with_capacity(n * c * oh * ow);
     let xd = x.data();
@@ -1083,16 +1213,19 @@ fn max_pool2d_forward(x: &Tensor, k: usize, stride: usize) -> Result<(Tensor, Ve
                     }
                 }
                 out.push(xd[best]);
-                arg.push(best);
+                arg.push(f32::from_bits(best as u32));
             }
         }
     }
-    Ok((Tensor::new(&[n, c, oh, ow], out)?, arg))
+    Ok((Tensor::new(&[n, c, oh, ow], out)?, Tensor::new(&[n, c, oh, ow], arg)?))
 }
 
 fn avg_pool2d_forward(x: &Tensor, k: usize, stride: usize) -> Result<Tensor> {
     let [n, c, h, w] = dims4(x.shape(), "average pooling")?;
     let (oh, ow) = (out_size(h, k, stride, 0)?, out_size(w, k, stride, 0)?);
+    if Tensor::gpu_ok(&[x]) && n * c * oh * ow > 0 {
+        return Ok(Tensor::from_buf(&[n, c, oh, ow], crate::gpu::kernels::avgpool(x.buf(), pool_dims(x.shape(), k, stride)?)));
+    }
     let inv = 1.0 / (k * k) as f32;
     let xd = x.data();
     let mut out = Vec::with_capacity(n * c * oh * ow);
@@ -1116,6 +1249,9 @@ fn avg_pool2d_forward(x: &Tensor, k: usize, stride: usize) -> Result<Tensor> {
 fn avg_pool2d_backward(xs: &[usize], g: &Tensor, k: usize, stride: usize) -> Result<Tensor> {
     let [n, c, h, w] = dims4(xs, "average pooling")?;
     let (oh, ow) = (out_size(h, k, stride, 0)?, out_size(w, k, stride, 0)?);
+    if Tensor::gpu_ok(&[g]) && n * c * h * w > 0 {
+        return Ok(Tensor::from_buf(xs, crate::gpu::kernels::pool_bwd(g.buf(), None, pool_dims(xs, k, stride)?)));
+    }
     let inv = 1.0 / (k * k) as f32;
     let mut gx = vec![0.0f32; n * c * h * w];
     let gd = g.data();

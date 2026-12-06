@@ -1446,62 +1446,107 @@ fn window(g: &Graph, model: &Model, context_len: usize) -> Result<usize> {
 #[allow(clippy::too_many_arguments)]
 pub fn train_text(g: &mut Graph, model: &Model, opt: &mut Optimizer, tokens: &Tensor, steps: usize, batch_size: usize, context_len: usize, clip: f32) -> Result<f32> {
     let ctx = window(g, model, context_len)?;
+    let dev = model.device(g);
     let was = g.set_grad_enabled(true);
-    let mut total = 0.0f64;
+    let mut total = LossSum::default();
     let r = (|| -> Result<()> {
         for _ in 0..steps.max(1) {
             let mark = g.mark();
-            let step = (|| -> Result<f32> {
+            let step = (|| -> Result<Tensor> {
                 let (x, y) = batch(tokens, batch_size, ctx)?;
-                let xi = g.leaf(x, false);
+                let xi = g.leaf_placed(x.into_device(dev), false);
                 let out = model.forward_mode(g, xi, true)?;
                 let l = Loss::CrossEntropy.apply(g, out, &y)?;
-                let lv = g.value(l)?.item()?;
-                if !lv.is_finite() {
-                    bail!("the loss became {lv}; try a smaller learning rate");
-                }
+                let lt = g.value(l)?.clone();
+                LossSum::check(&lt)?;
                 g.backward(l)?;
                 if clip > 0.0 {
-                    nn::clip_grad_norm(g, &opt.params, clip)?;
+                    nn::clip_grad_norm_t(g, &opt.params, clip)?;
                 }
                 opt.step(g)?;
                 opt.zero_grad(g)?;
-                Ok(lv)
+                Ok(lt)
             })();
             g.collect(mark);
-            total += step? as f64;
+            total.add(step?)?;
         }
         Ok(())
     })();
     g.set_grad_enabled(was);
     r?;
-    Ok((total / steps.max(1) as f64) as f32)
+    let sum = total.read()?;
+    if !sum.is_finite() {
+        bail!("the loss became {sum}; try a smaller learning rate");
+    }
+    Ok((sum / steps.max(1) as f64) as f32)
+}
+
+/// Losses added up where they were computed: a GPU loss is only read once,
+/// at the end, so the steps do not wait for each other.
+#[derive(Default)]
+struct LossSum {
+    host: f64,
+    dev: Option<Tensor>,
+}
+
+impl LossSum {
+    /// Fails on a CPU loss that is not finite (a GPU one is checked at the end).
+    fn check(t: &Tensor) -> Result<()> {
+        if !t.is_gpu() {
+            let v = t.item()?;
+            if !v.is_finite() {
+                bail!("the loss became {v}; try a smaller learning rate");
+            }
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, t: Tensor) -> Result<()> {
+        if t.is_gpu() {
+            self.dev = Some(match self.dev.take() {
+                Some(d) => d.add(&t)?,
+                None => t,
+            });
+        } else {
+            self.host += t.item()? as f64;
+        }
+        Ok(())
+    }
+
+    fn read(self) -> Result<f64> {
+        let mut s = self.host;
+        if let Some(d) = self.dev {
+            s += d.item()? as f64;
+        }
+        Ok(s)
+    }
 }
 
 /// The mean next-token loss over `steps` random batches, without training
 /// (evaluation mode, nothing recorded), like nanoGPT's `estimate_loss`.
 pub fn eval_text(g: &mut Graph, model: &Model, tokens: &Tensor, steps: usize, batch_size: usize, context_len: usize) -> Result<f32> {
     let ctx = window(g, model, context_len)?;
+    let dev = model.device(g);
     let was = g.set_grad_enabled(false);
-    let mut total = 0.0f64;
+    let mut total = LossSum::default();
     let r = (|| -> Result<()> {
         for _ in 0..steps.max(1) {
             let mark = g.mark();
-            let step = (|| -> Result<f32> {
+            let step = (|| -> Result<Tensor> {
                 let (x, y) = batch(tokens, batch_size, ctx)?;
-                let xi = g.leaf(x, false);
+                let xi = g.leaf_placed(x.into_device(dev), false);
                 let out = model.forward_mode(g, xi, false)?;
                 let l = Loss::CrossEntropy.apply(g, out, &y)?;
-                g.value(l)?.item()
+                g.value(l).cloned()
             })();
             g.collect(mark);
-            total += step? as f64;
+            total.add(step?)?;
         }
         Ok(())
     })();
     g.set_grad_enabled(was);
     r?;
-    Ok((total / steps.max(1) as f64) as f32)
+    Ok((total.read()? / steps.max(1) as f64) as f32)
 }
 
 #[cfg(test)]
