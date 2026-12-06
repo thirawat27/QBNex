@@ -1192,7 +1192,7 @@ impl Tensor {
             return Ok(Tensor::cpu(self.shape.clone(), crate::cpu::softmax_rows(self.data(), self.shape[axis], false)));
         }
         let m = self.max_axis(axis, true)?;
-        let e = self.sub(&m)?.map(f32::exp);
+        let e = self.sub(&m)?.par_map(f32::exp);
         let s = e.sum_axis(axis, true)?;
         e.div(&s)
     }
@@ -1418,13 +1418,19 @@ impl Tensor {
             let list: Vec<(&Buf, usize)> = nonempty.iter().map(|p| (&**p.buf(), p.shape[axis] * inner)).collect();
             return Ok(Tensor::from_buf(&shape, k::concat(&list, outer)));
         }
-        let mut data = Vec::with_capacity(outer * total * inner);
+        let mut data = crate::pool::dirty(outer * total * inner);
+        // each (outer row, part) is one run of the output; large runs are copied on all cores
+        let mut runs: Vec<(&mut [f32], &[f32])> = Vec::with_capacity(outer * parts.len());
+        let mut rest: &mut [f32] = &mut data;
         for o in 0..outer {
             for p in parts {
                 let w = p.shape[axis] * inner;
-                data.extend_from_slice(&p.data()[o * w..(o + 1) * w]);
+                let (head, tail) = std::mem::take(&mut rest).split_at_mut(w);
+                runs.push((head, &p.data()[o * w..(o + 1) * w]));
+                rest = tail;
             }
         }
+        crate::cpu::copy_runs(runs);
         Ok(Tensor::cpu(shape, data))
     }
 

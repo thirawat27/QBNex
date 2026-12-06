@@ -12,8 +12,12 @@
 //! their ONNX element type so integer division, comparisons and quantization
 //! ranges behave as ONNX says; integers are exact up to 2^24, which covers
 //! shapes, token ids, indices and 8-bit quantized values. Matrix products
-//! (MatMul, Gemm and the convolutions) go through [`crate::backend::matmul`],
-//! so large ones run on the GPU when one is available.
+//! (MatMul, Gemm, ConvTranspose) go through [`crate::backend::matmul`], so
+//! large ones run on the GPU when one is available; Conv has its own threaded
+//! CPU path and GPU kernel. With the device set to
+//! "gpu" the inputs are placed on the GPU, and the operators with GPU kernels
+//! (convolutions, element-wise math, pooling, Resize, shapes and joins) keep
+//! their results there; the others read the values back and run on the CPU.
 //!
 //! Control flow (`If`, `Loop`, `Scan`) runs subgraphs, which read values of
 //! the graphs around them by name.
@@ -22,6 +26,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::backend::Device;
 use crate::tensor::Tensor;
 use crate::{MlError, Result, bail};
 
@@ -202,6 +207,10 @@ impl Node {
     }
 }
 
+/// The attribute the loader sets on a `Conv` whose output it passes through
+/// SiLU (see `Graph::fuse_silu`); the NUL keeps it apart from any name a file uses.
+pub(crate) const FUSED_SILU: &str = "\u{0}silu";
+
 /// The operators this executor runs (default ONNX domain).
 pub const SUPPORTED_OPS: &[&str] = &[
     "Abs", "Acos", "Acosh", "Add", "AffineGrid", "And", "ArgMax", "ArgMin", "Asin", "Asinh", "Atan", "Atanh",
@@ -328,8 +337,67 @@ impl Graph {
         Ok(out)
     }
 
+    /// Folds `y = x * Sigmoid(x)` (SiLU, the activation of the YOLO and
+    /// EfficientNet families, which exporters write as two nodes) into the
+    /// `Conv` that makes `x`: the convolution then applies it while its results
+    /// are still in cache, instead of two more passes over a large tensor.
+    /// Only when nothing else reads `x` or the sigmoid.
+    fn fuse_silu(&mut self) {
+        let outputs: HashSet<&str> = self.outputs.iter().map(|p| p.name.as_str()).collect();
+        let mut readers: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            for name in n.inputs.iter().chain(&n.implicit) {
+                readers.entry(name.as_str()).or_default().push(i);
+            }
+        }
+        let only = |name: &str, want: &[usize]| -> bool {
+            let mut r = readers.get(name).cloned().unwrap_or_default();
+            r.sort_unstable();
+            r.dedup();
+            !outputs.contains(name) && r == want
+        };
+        let mut fold: Vec<(usize, usize, usize)> = Vec::new();
+        for (c, conv) in self.nodes.iter().enumerate() {
+            if conv.op != "Conv" || !conv.is_default_domain() || conv.outputs.len() != 1 || conv.has(FUSED_SILU) {
+                continue;
+            }
+            let x = conv.outputs[0].as_str();
+            let Some(r) = readers.get(x) else { continue };
+            let sig = r.iter().copied().find(|&i| {
+                let n = &self.nodes[i];
+                n.op == "Sigmoid" && n.is_default_domain() && n.inputs.len() == 1 && n.outputs.len() == 1
+            });
+            let Some(s) = sig else { continue };
+            let sname = self.nodes[s].outputs[0].as_str();
+            let mul = r.iter().copied().find(|&i| {
+                let n = &self.nodes[i];
+                let ins: Vec<&str> = n.inputs.iter().map(String::as_str).collect();
+                n.op == "Mul" && n.is_default_domain() && n.outputs.len() == 1 && (ins == [x, sname] || ins == [sname, x])
+            });
+            let Some(m) = mul else { continue };
+            let mut both = vec![s, m];
+            both.sort_unstable();
+            if only(x, &both) && only(sname, &[m]) {
+                fold.push((c, s, m));
+            }
+        }
+        let mut gone: HashSet<usize> = HashSet::new();
+        for &(c, s, m) in &fold {
+            let y = self.nodes[m].outputs[0].clone();
+            let conv = &mut self.nodes[c];
+            conv.outputs[0] = y;
+            conv.attrs.insert(FUSED_SILU.into(), Attr::Int(1));
+            gone.extend([s, m]);
+        }
+        if !gone.is_empty() {
+            let nodes = std::mem::take(&mut self.nodes);
+            self.nodes = nodes.into_iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, n)| n).collect();
+        }
+    }
+
     /// Work done once at load time instead of on every run.
     fn prepare(&mut self) {
+        self.fuse_silu();
         for i in 0..self.nodes.len() {
             // Gemm with transB = 1 (every exported Linear layer): keep the
             // weight transposed so a run multiplies without copying it first
@@ -486,6 +554,9 @@ impl Model {
             check_input(p, t)?;
             let kind = proto::kind_of(p.elem)?;
             let t = if kind == Kind::Float { (*t).clone() } else { t.map(f32::trunc) };
+            // with Tensor_Device "gpu" the run starts on the GPU, and the operators
+            // with GPU kernels keep their results there until the outputs are read
+            let t = if kind == Kind::Float && crate::backend::device() == Device::Gpu { t.into_device(Device::Gpu) } else { t };
             env.insert(p.name.clone(), Value { t, kind, elem: if p.elem == 0 { proto::dt::FLOAT } else { p.elem } });
         }
         for p in &self.inputs {

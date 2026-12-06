@@ -68,6 +68,10 @@ fn attr_float(name: &str, v: f32) -> Vec<u8> {
     o
 }
 
+fn attr_str(name: &str, v: &str) -> Vec<u8> {
+    [text(1, name), int_field(20, 3), text(4, v)].concat()
+}
+
 fn attr_ints(name: &str, v: &[i64]) -> Vec<u8> {
     let mut packed = Vec::new();
     for &x in v {
@@ -301,4 +305,174 @@ fn loop_without_iterations_and_unknown_subgraph_values() {
     g.extend(bytes_field(12, &text(1, "y")));
     let e = Model::from_bytes(&[int_field(1, 8), bytes_field(7, &g)].concat(), Path::new(".")).err().unwrap();
     assert!(e.0.contains("nowhere"), "{e}");
+}
+// ------------------------------------------------------------ fast convolutions
+
+fn conv_node(op: &str, attrs: &[(&str, Attr)]) -> Node {
+    Node {
+        op: op.into(),
+        domain: String::new(),
+        name: String::new(),
+        inputs: Vec::new(),
+        outputs: vec!["y".into()],
+        attrs: attrs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+        implicit: Vec::new(),
+    }
+}
+
+fn ints_attr(v: &[i64]) -> Attr {
+    Attr::Ints(v.to_vec())
+}
+
+fn pattern(shape: &[usize], seed: usize) -> Tensor {
+    let n: usize = shape.iter().product();
+    Tensor::new(shape, (0..n).map(|i| (((i * 7 + seed * 13) % 23) as f32 - 11.0) * 0.07).collect()).unwrap()
+}
+
+fn assert_close(got: &Tensor, want: &Tensor, what: &str) {
+    assert_eq!(got.shape(), want.shape(), "{what}");
+    let scale = want.data().iter().fold(1.0f32, |m, v| m.max(v.abs()));
+    let diff = got.data().iter().zip(want.data()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(diff <= 1e-5 * scale * 10.0, "{what}: max difference {diff} (largest value {scale})");
+}
+
+/// Input shape, weight shape, whether there is a bias, and the attributes.
+type ConvCase = (Vec<usize>, Vec<usize>, bool, Vec<(&'static str, Attr)>);
+
+/// Convolutions the fast paths take: padding on all sides and on some,
+/// strides, dilations, groups, 1-D.
+fn conv_cases() -> Vec<ConvCase> {
+    vec![
+        (vec![2, 3, 9, 8], vec![4, 3, 3, 3], true, vec![("pads", ints_attr(&[1, 1, 1, 1]))]),
+        (vec![2, 3, 9, 8], vec![4, 3, 3, 3], true, vec![("pads", ints_attr(&[1, 1, 1, 1])), ("strides", ints_attr(&[2, 2]))]),
+        (vec![1, 3, 10, 7], vec![5, 3, 3, 2], false, vec![("pads", ints_attr(&[0, 1, 2, 0])), ("strides", ints_attr(&[2, 1]))]),
+        (vec![1, 2, 11, 9], vec![3, 2, 3, 3], true, vec![("pads", ints_attr(&[2, 2, 2, 2])), ("dilations", ints_attr(&[2, 2]))]),
+        (vec![2, 4, 6, 6], vec![6, 2, 3, 3], true, vec![("pads", ints_attr(&[1, 1, 1, 1])), ("group", Attr::Int(2))]),
+        (vec![1, 4, 7, 7], vec![4, 1, 3, 3], false, vec![("pads", ints_attr(&[1, 1, 1, 1])), ("group", Attr::Int(4)), ("strides", ints_attr(&[2, 2]))]),
+        (vec![2, 3, 17], vec![4, 3, 5], true, vec![("pads", ints_attr(&[2, 2])), ("strides", ints_attr(&[2]))]),
+        (vec![1, 3, 12, 12], vec![2, 3, 1, 1], true, vec![]),
+        (vec![1, 3, 9, 9], vec![2, 3, 3, 3], true, vec![("auto_pad", Attr::Str("SAME_UPPER".into())), ("strides", ints_attr(&[2, 2]))]),
+        // enough work for the threaded split, several blocks of output positions
+        (vec![1, 16, 40, 40], vec![32, 16, 3, 3], true, vec![("pads", ints_attr(&[1, 1, 1, 1]))]),
+        (vec![2, 16, 21, 19], vec![24, 16, 3, 3], true, vec![("pads", ints_attr(&[1, 1, 1, 1])), ("strides", ints_attr(&[2, 2]))]),
+    ]
+}
+
+#[test]
+fn fast_convolution_matches_the_general_path() {
+    for (i, (xs, ws, bias, attrs)) in conv_cases().into_iter().enumerate() {
+        let (x, w) = (pattern(&xs, i), pattern(&ws, i + 5));
+        let b = bias.then(|| pattern(&[ws[0]], i + 9));
+        let n = conv_node("Conv", &attrs);
+        let want = spatial::conv_reference(&n, &x, &w, b.as_ref()).unwrap();
+        let got = spatial::conv(&n, &x, &w, b.as_ref()).unwrap();
+        assert_close(&got, &want, &format!("case {i}"));
+        // SiLU folded into the convolution
+        let mut fused = n.clone();
+        fused.attrs.insert(FUSED_SILU.into(), Attr::Int(1));
+        let want = want.mul(&want.map(ops::sigmoid)).unwrap();
+        assert_close(&spatial::conv(&fused, &x, &w, b.as_ref()).unwrap(), &want, &format!("case {i} with SiLU"));
+    }
+}
+
+#[test]
+fn sigmoid_times_input_folds_into_the_convolution() {
+    let (w, b) = (pattern(&[2, 1, 3, 3], 1), pattern(&[2], 2));
+    let raw = |name: &str, t: &Tensor| floats(name, &t.shape().iter().map(|&d| d as i64).collect::<Vec<_>>(), t.data());
+    let build = |extra_reader: bool| {
+        let mut nodes = vec![
+            node("Conv", &["x", "w", "b"], &["c"], &[attr_ints("pads", &[1, 1, 1, 1])]),
+            node("Sigmoid", &["c"], &["s"], &[]),
+            node("Mul", &["s", "c"], &["y"], &[]),
+        ];
+        let mut outs = vec!["y"];
+        if extra_reader {
+            // the convolution's output is read elsewhere too: nothing folds
+            nodes.push(node("Neg", &["c"], &["z"], &[]));
+            outs.push("z");
+        }
+        model(&nodes, &[raw("w", &w), raw("b", &b)], &[value_info("x", 1, &[1, 1, 5, 5])], &outs, 17)
+    };
+    let x = pattern(&[1, 1, 5, 5], 3);
+    let (folded, kept) = (build(false), build(true));
+    assert_eq!(folded.op_counts().get("Sigmoid"), None);
+    assert_eq!(kept.op_counts().get("Sigmoid"), Some(&1));
+    let a = Tensor::new(&[1, 2, 5, 5], output(&folded, &[("x", &x)], 0)).unwrap();
+    let b2 = Tensor::new(&[1, 2, 5, 5], output(&kept, &[("x", &x)], 0)).unwrap();
+    assert_close(&a, &b2, "folded SiLU");
+}
+
+#[test]
+fn nearest_resize_is_a_gather() {
+    let m = model(
+        &[node("Resize", &["x", "", "sc"], &["y"], &[attr_str("mode", "nearest")])],
+        &[floats("sc", &[4], &[1.0, 1.0, 2.0, 2.0])],
+        &[value_info("x", 1, &[1, 2, 3, 3])],
+        &["y"],
+        13,
+    );
+    let x = pattern(&[1, 2, 3, 3], 4);
+    let y = output(&m, &[("x", &x)], 0);
+    for c in 0..2 {
+        for i in 0..6 {
+            for j in 0..6 {
+                assert_eq!(y[(c * 6 + i) * 6 + j], x.data()[(c * 3 + i / 2) * 3 + j / 2]);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "gpu")]
+mod on_the_gpu {
+    use super::*;
+    use crate::backend::Device;
+
+    #[test]
+    fn gpu_convolution_matches_the_cpu() {
+        if !crate::gpu::available() {
+            return;
+        }
+        for (i, (xs, ws, bias, attrs)) in conv_cases().into_iter().enumerate() {
+            let (x, w) = (pattern(&xs, i), pattern(&ws, i + 5));
+            let b = bias.then(|| pattern(&[ws[0]], i + 9));
+            let mut n = conv_node("Conv", &attrs);
+            n.attrs.insert(FUSED_SILU.into(), Attr::Int(i64::from(i % 2 == 0)));
+            let cpu = spatial::conv(&n, &x, &w, b.as_ref()).unwrap();
+            let gpu = spatial::conv(&n, &x.to_device(Device::Gpu), &w, b.as_ref()).unwrap();
+            // the result stays on the GPU, whichever kernel made it
+            assert!(gpu.is_gpu(), "case {i}");
+            assert_close(&gpu.to_device(Device::Cpu), &cpu, &format!("case {i}"));
+        }
+    }
+
+    #[test]
+    fn gpu_max_pool_and_resize_match_the_cpu() {
+        if !crate::gpu::available() {
+            return;
+        }
+        let x = pattern(&[1, 3, 9, 8], 6);
+        for attrs in [
+            vec![("kernel_shape", ints_attr(&[5, 5])), ("pads", ints_attr(&[2, 2, 2, 2]))],
+            vec![("kernel_shape", ints_attr(&[3, 3])), ("strides", ints_attr(&[2, 2])), ("pads", ints_attr(&[0, 1, 1, 0]))],
+            vec![("kernel_shape", ints_attr(&[2, 2])), ("strides", ints_attr(&[2, 2]))],
+        ] {
+            let n = conv_node("MaxPool", &attrs);
+            let cpu = spatial::pool(&n, &x, true).unwrap().remove(0).t;
+            let gpu = spatial::pool(&n, &x.to_device(Device::Gpu), true).unwrap().remove(0).t;
+            assert!(gpu.is_gpu());
+            assert_eq!(gpu.to_device(Device::Cpu).data(), cpu.data(), "{attrs:?}");
+        }
+        let m = model(
+            &[node("Resize", &["x", "", "sc"], &["y"], &[attr_str("mode", "nearest")]), node("Sigmoid", &["y"], &["z"], &[])],
+            &[floats("sc", &[4], &[1.0, 1.0, 2.0, 2.0])],
+            &[value_info("x", 1, &[1, 3, 9, 8])],
+            &["z"],
+            13,
+        );
+        let cpu = m.run(&[("x", &x)]).unwrap().remove(0).1;
+        // an input on the GPU keeps the run there (as Tensor_Device "gpu" places it)
+        let gpu = m.run(&[("x", &x.to_device(Device::Gpu))]).unwrap().remove(0).1;
+        assert!(gpu.is_gpu());
+        assert_close(&gpu.to_device(Device::Cpu), &cpu, "Resize then Sigmoid");
+    }
 }

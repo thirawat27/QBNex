@@ -50,6 +50,22 @@ pub fn zip3(a: &[f32], b: &[f32], c: &[f32], f: impl Fn(f32, f32, f32) -> f32 + 
     out
 }
 
+/// Copies each source into its destination (the pairs have equal lengths), on
+/// all cores when there is enough to copy: the runs are cut into pieces of
+/// about the same size so a few large runs spread over the threads too.
+pub fn copy_runs(runs: Vec<(&mut [f32], &[f32])>) {
+    let total: usize = runs.iter().map(|r| r.1.len()).sum();
+    if total < PAR_MIN * 4 {
+        for (d, s) in runs {
+            d.copy_from_slice(s);
+        }
+        return;
+    }
+    let piece = CHUNK * 4;
+    let pieces: Vec<(&mut [f32], &[f32])> = runs.into_iter().flat_map(|(d, s)| d.chunks_mut(piece).zip(s.chunks(piece))).collect();
+    pieces.into_par_iter().for_each(|(d, s)| d.copy_from_slice(s));
+}
+
 // ------------------------------------------------------------------- GELU
 
 const GELU_C: f32 = 0.797_884_6; // sqrt(2 / pi)
@@ -473,7 +489,9 @@ fn with_scratch<R>(len: usize, f: impl FnOnce(&mut [f32]) -> R) -> R {
     })
 }
 
-/// Sizes of a convolution.
+/// Sizes of a convolution. Strides, padding and dilations are (rows, columns);
+/// the padding is what comes before the first row and column (the padding after
+/// the last ones only shows in the output size).
 #[derive(Clone, Copy)]
 struct Conv {
     n: usize,
@@ -483,8 +501,9 @@ struct Conv {
     o: usize,
     kh: usize,
     kw: usize,
-    stride: usize,
-    pad: usize,
+    s: [usize; 2],
+    p: [usize; 2],
+    d: [usize; 2],
     oh: usize,
     ow: usize,
 }
@@ -497,7 +516,7 @@ impl Conv {
             return None;
         }
         let (oh, ow) = ((h + 2 * pad - kh) / stride + 1, (w + 2 * pad - kw) / stride + 1);
-        Some(Conv { n, c, h, w, o, kh, kw, stride, pad, oh, ow })
+        Some(Conv { n, c, h, w, o, kh, kw, s: [stride; 2], p: [pad; 2], d: [1; 2], oh, ow })
     }
 
     fn ckk(&self) -> usize {
@@ -535,11 +554,18 @@ impl Conv {
     /// For kernel offset (`i`, `j`) and output row `oy`, the input row read,
     /// and the output columns `ox0..ox1` that read inside the input (the rest is padding).
     fn span(&self, i: usize, j: usize, oy: usize) -> Option<(usize, usize, usize)> {
-        let iy = (oy * self.stride + i).checked_sub(self.pad).filter(|&v| v < self.h)?;
-        // ox * stride + j - pad in 0..w
-        let lo = self.pad.saturating_sub(j).div_ceil(self.stride);
-        let hi = ((self.w + self.pad).saturating_sub(j)).div_ceil(self.stride).min(self.ow);
+        let iy = (oy * self.s[0] + i * self.d[0]).checked_sub(self.p[0]).filter(|&v| v < self.h)?;
+        // ox * stride + j * dilation - pad in 0..w
+        let (sw, off) = (self.s[1], j * self.d[1]);
+        let lo = self.p[1].saturating_sub(off).div_ceil(sw);
+        let hi = ((self.w + self.p[1]).saturating_sub(off)).div_ceil(sw).min(self.ow);
         Some((iy, lo.min(hi), hi))
+    }
+
+    /// The input column that output column `ox` reads for kernel column `j`
+    /// (only for `ox` inside the range [`Conv::span`] gives).
+    fn col(&self, ox: usize, j: usize) -> usize {
+        ox * self.s[1] + j * self.d[1] - self.p[1]
     }
 
     /// How many output positions (columns) of one image are made and
@@ -583,12 +609,12 @@ impl Conv {
                             continue;
                         }
                         let src = &plane[iy * self.w..(iy + 1) * self.w];
-                        if self.stride == 1 {
-                            let x0 = lo + j - self.pad;
+                        if self.s[1] == 1 {
+                            let x0 = self.col(lo, j);
                             d[lo - a..hi - a].copy_from_slice(&src[x0..x0 + hi - lo]);
                         } else {
                             for ox in lo..hi {
-                                d[ox - a] = src[ox * self.stride + j - self.pad];
+                                d[ox - a] = src[self.col(ox, j)];
                             }
                         }
                     }
@@ -611,7 +637,7 @@ impl Conv {
                         let s = &row[oy * self.ow + a - j0..oy * self.ow + b - j0];
                         let d = &mut plane[iy * self.w..(iy + 1) * self.w];
                         for ox in lo.clamp(a, b)..hi.clamp(a, b) {
-                            d[ox * self.stride + j - self.pad] += s[ox - a];
+                            d[self.col(ox, j)] += s[ox - a];
                         }
                     }
                 }
@@ -736,6 +762,106 @@ pub fn conv2d_backward(
     });
     let gx = want_x.then(|| Tensor::new(xs, gx));
     Some((|| Ok((gx.transpose()?, gw.transpose()?)))())
+}
+
+/// The geometry of a 2-D convolution for inference, beyond its tensors' shapes:
+/// strides, padding before the first row and column, dilations (each as rows,
+/// columns), the output size and the number of channel groups.
+#[derive(Clone, Copy, Debug)]
+pub struct ConvGeometry {
+    pub stride: [usize; 2],
+    pub pad: [usize; 2],
+    pub dilation: [usize; 2],
+    pub out: [usize; 2],
+    pub groups: usize,
+}
+
+simd_dispatch!(bias_silu_run, bias_silu_run_avx, (row: &mut [f32], bias: f32, silu: bool), {
+    if silu {
+        for v in row.iter_mut() {
+            let x = *v + bias;
+            *v = x / (1.0 + exp_fast(-x));
+        }
+    } else {
+        for v in row.iter_mut() {
+            *v += bias;
+        }
+    }
+});
+
+/// Where the convolution's output goes; each piece of work writes its own
+/// rectangle of it, so several threads write at once through this pointer.
+#[derive(Clone, Copy)]
+struct OutPtr(*mut f32);
+// SAFETY: the pieces of work write disjoint parts of the output (see conv2d_infer).
+unsafe impl Send for OutPtr {}
+unsafe impl Sync for OutPtr {}
+
+impl OutPtr {
+    /// Value `i` of the output (a method, so closures capture the whole
+    /// wrapper rather than the bare pointer inside it).
+    fn at(self, i: usize) -> *mut f32 {
+        self.0.wrapping_add(i)
+    }
+}
+
+/// A convolution for inference on the CPU: `x` [N, C, H, W] with `w`
+/// [O, C / groups, kh, kw], plus `bias` [O] and then SiLU (`x * sigmoid(x)`)
+/// when asked, all in one pass: [N, O, OH, OW] as a flat vector.
+///
+/// The work is cut into pieces of (image, group, block of output positions);
+/// each piece makes its columns in a buffer that stays in cache, multiplies
+/// them by the group's weights, adds the bias and applies the activation while
+/// the result is still in cache, and copies it into place. The pieces run on
+/// all cores, so even one large image keeps every core busy (one product per
+/// block on many threads would leave most of them idle: a block of a layer
+/// with few channels is not worth more than one).
+pub fn conv2d_infer(x: &[f32], xs: [usize; 4], w: &[f32], ws: [usize; 4], bias: Option<&[f32]>, geo: &ConvGeometry, silu: bool) -> Vec<f32> {
+    let ([n, c, h, wd], [o, cg, kh, kw]) = (xs, ws);
+    let groups = geo.groups.max(1);
+    let mg = o / groups;
+    assert!(cg * groups == c && mg * groups == o && x.len() >= n * c * h * wd && w.len() >= o * cg * kh * kw, "conv2d_infer: shapes do not fit");
+    let [oh, ow] = geo.out;
+    let cv = Conv { n, c: cg, h, w: wd, o: mg, kh, kw, s: geo.stride, p: geo.pad, d: geo.dilation, oh, ow };
+    let (ckk, ohw) = (cv.ckk(), cv.ohw());
+    let mut out = pool::dirty(n * o * ohw);
+    if out.is_empty() {
+        return out;
+    }
+    let chunk = cv.chunk();
+    let blocks = ohw.div_ceil(chunk);
+    let jobs = n * groups * blocks;
+    let threads = rayon::current_num_threads();
+    // threads per product: all of them when there are few pieces
+    let per = (threads / jobs).max(1);
+    let dst = OutPtr(out.as_mut_ptr());
+    let piece = |job: usize| {
+        let (img, blk) = (job / blocks, job % blocks);
+        let (b, g) = (img / groups, img % groups);
+        let (j0, j1) = (blk * chunk, ((blk + 1) * chunk).min(ohw));
+        let nj = j1 - j0;
+        let xg = &x[(b * c + g * cg) * h * wd..][..cg * h * wd];
+        let wg = &w[g * mg * ckk..][..mg * ckk];
+        with_scratch(ckk * chunk + mg * chunk, |buf| {
+            let (cols, res) = buf.split_at_mut(ckk * chunk);
+            let (cols, res) = (&mut cols[..ckk * nj], &mut res[..mg * nj]);
+            cv.im2col(xg, (j0, j1), cols);
+            gemm::gemm_ld(mg, ckk, nj, View::new(wg, mg, ckk, false), View::new(cols, ckk, nj, false), res, nj, per, false);
+            for (m, row) in res.chunks_mut(nj).enumerate() {
+                let oc = g * mg + m;
+                bias_silu_run(row, bias.map_or(0.0, |bv| bv[oc]), silu);
+                // SAFETY: the row lands at columns j0..j1 of output channel oc of image b,
+                // inside the output; no other piece has that (image, channel, block).
+                unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), dst.at((b * o + oc) * ohw + j0), nj) };
+            }
+        });
+    };
+    if jobs == 1 || n * o * ohw * ckk < 1 << 20 {
+        (0..jobs).for_each(piece);
+    } else {
+        (0..jobs).into_par_iter().for_each(piece);
+    }
+    out
 }
 
 #[cfg(test)]
