@@ -33,6 +33,78 @@ pub enum Layer {
     LayerNorm { gamma: usize, beta: usize, eps: f32 },
     /// Whole numbers in, vectors out: [..] -> [.., dim]; `w` [count, dim].
     Embedding { w: usize },
+    /// Learned positions added to a sequence: [N, T, C] + `w`[0..T]; `w` [context, C].
+    PosEmbedding { w: usize },
+    /// Causal multi-head self-attention over [N, T, C].
+    SelfAttention(Attention),
+    /// A GPT-2 (pre-norm) Transformer block over [N, T, C].
+    TransformerBlock(Block),
+    /// Scores over a vocabulary from the weight of an embedding layer of the same
+    /// model (tied weights, as in GPT-2): [.., C] -> [.., count]. It owns no tensor.
+    TiedHead { w: usize },
+}
+
+/// Causal multi-head self-attention, GPT-2's `attn`: one product makes the
+/// queries, keys and values (`c_attn`), one mixes the heads (`c_proj`).
+/// Weights are [in, out], the layout of GPT-2's `Conv1D`, so GPT-2 files load
+/// as they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Attention {
+    pub qkv_w: usize,
+    pub qkv_b: usize,
+    pub proj_w: usize,
+    pub proj_b: usize,
+    pub heads: usize,
+    /// On the attention weights and the output, while training.
+    pub dropout: f32,
+}
+
+/// A pre-norm Transformer block as GPT-2 has it:
+/// `x + attn(ln_1(x))`, then `x + mlp(ln_2(x))` with `mlp` = c_fc, GELU, c_proj
+/// (4 times the width inside). Weights [in, out] like [`Attention`]'s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Block {
+    pub ln1: (usize, usize),
+    pub attn: Attention,
+    pub ln2: (usize, usize),
+    pub fc_w: usize,
+    pub fc_b: usize,
+    pub proj_w: usize,
+    pub proj_b: usize,
+    pub eps: f32,
+}
+
+impl Attention {
+    fn tensors(&self, prefix: Prefix) -> Vec<(&'static str, usize, bool)> {
+        let names = match prefix {
+            Prefix::None => ["c_attn.weight", "c_attn.bias", "c_proj.weight", "c_proj.bias"],
+            Prefix::Attn => ["attn.c_attn.weight", "attn.c_attn.bias", "attn.c_proj.weight", "attn.c_proj.bias"],
+        };
+        vec![(names[0], self.qkv_w, true), (names[1], self.qkv_b, true), (names[2], self.proj_w, true), (names[3], self.proj_b, true)]
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Prefix {
+    None,
+    Attn,
+}
+
+impl Block {
+    /// The block's tensors with GPT-2's names (`h.{i}.` left out).
+    pub fn tensors(&self) -> Vec<(&'static str, usize, bool)> {
+        let mut v = vec![("ln_1.weight", self.ln1.0, true), ("ln_1.bias", self.ln1.1, true)];
+        v.extend(self.attn.tensors(Prefix::Attn));
+        v.extend([
+            ("ln_2.weight", self.ln2.0, true),
+            ("ln_2.bias", self.ln2.1, true),
+            ("mlp.c_fc.weight", self.fc_w, true),
+            ("mlp.c_fc.bias", self.fc_b, true),
+            ("mlp.c_proj.weight", self.proj_w, true),
+            ("mlp.c_proj.bias", self.proj_b, true),
+        ]);
+        v
+    }
 }
 
 impl Layer {
@@ -61,6 +133,10 @@ impl Layer {
             Layer::BatchNorm { .. } => "BatchNorm".into(),
             Layer::LayerNorm { .. } => "LayerNorm".into(),
             Layer::Embedding { .. } => "Embedding".into(),
+            Layer::PosEmbedding { .. } => "PosEmbedding".into(),
+            Layer::SelfAttention(_) => "SelfAttention".into(),
+            Layer::TransformerBlock(_) => "Transformer".into(),
+            Layer::TiedHead { .. } => "TiedHead".into(),
         }
     }
 
@@ -78,7 +154,11 @@ impl Layer {
                 vec![("weight", gamma, true), ("bias", beta, true), ("running_mean", mean, false), ("running_var", var, false)]
             }
             Layer::LayerNorm { gamma, beta, .. } => vec![("weight", gamma, true), ("bias", beta, true)],
-            Layer::Embedding { w } => vec![("weight", w, true)],
+            Layer::Embedding { w } | Layer::PosEmbedding { w } => vec![("weight", w, true)],
+            Layer::SelfAttention(a) => a.tensors(Prefix::None),
+            Layer::TransformerBlock(b) => b.tensors(),
+            // the embedding layer it shares the weight with saves and trains it
+            Layer::TiedHead { .. } => vec![],
             _ => vec![],
         }
     }
@@ -132,6 +212,53 @@ pub fn layer_norm(g: &mut Graph, features: usize) -> Layer {
 
 pub fn embedding(g: &mut Graph, count: usize, dim: usize) -> Layer {
     Layer::Embedding { w: param(g, Tensor::randn(&[count, dim]), true) }
+}
+
+/// GPT-2's initialization: normal values with standard deviation `std`.
+pub fn normal_init(shape: &[usize], std: f32) -> Tensor {
+    Tensor::randn(shape).mul_scalar(std)
+}
+
+/// Learned positions for sequences of up to `context` steps.
+pub fn pos_embedding(g: &mut Graph, context: usize, dim: usize) -> Result<Layer> {
+    if context == 0 || dim == 0 {
+        bail!("position embeddings need a context and a size of at least 1");
+    }
+    Ok(Layer::PosEmbedding { w: param(g, normal_init(&[context, dim], 0.02), true) })
+}
+
+/// Causal self-attention of `heads` heads over `dim` features (GPT-2's
+/// initialization; `proj_std` is the spread of the output weights, which GPT-2
+/// shrinks in deep stacks).
+pub fn attention(g: &mut Graph, dim: usize, heads: usize, dropout: f32, proj_std: f32) -> Result<Attention> {
+    if dim == 0 || heads == 0 || !dim.is_multiple_of(heads) {
+        bail!("attention over {dim} features needs a number of heads that divides it, got {heads}");
+    }
+    Ok(Attention {
+        qkv_w: param(g, normal_init(&[dim, 3 * dim], 0.02), true),
+        qkv_b: param(g, Tensor::zeros(&[3 * dim]), true),
+        proj_w: param(g, normal_init(&[dim, dim], proj_std), true),
+        proj_b: param(g, Tensor::zeros(&[dim]), true),
+        heads,
+        dropout,
+    })
+}
+
+/// A GPT-2 Transformer block; `depth` (the number of blocks in the model) sets
+/// the spread of the output weights to 0.02 / sqrt(2 * depth), as GPT-2 does.
+pub fn transformer_block(g: &mut Graph, dim: usize, heads: usize, dropout: f32, depth: usize) -> Result<Block> {
+    let proj_std = 0.02 / ((2 * depth.max(1)) as f32).sqrt();
+    let attn = attention(g, dim, heads, dropout, proj_std)?;
+    Ok(Block {
+        ln1: (param(g, Tensor::ones(&[dim]), true), param(g, Tensor::zeros(&[dim]), true)),
+        attn,
+        ln2: (param(g, Tensor::ones(&[dim]), true), param(g, Tensor::zeros(&[dim]), true)),
+        fc_w: param(g, normal_init(&[dim, 4 * dim], 0.02), true),
+        fc_b: param(g, Tensor::zeros(&[4 * dim]), true),
+        proj_w: param(g, normal_init(&[4 * dim, dim], proj_std), true),
+        proj_b: param(g, Tensor::zeros(&[dim]), true),
+        eps: 1e-5,
+    })
 }
 
 /// Layers applied in order.
@@ -282,29 +409,27 @@ fn layer_forward(g: &mut Graph, l: &Layer, x: usize, training: bool) -> Result<u
         Layer::Act(u) => g.unary(x, u),
         Layer::Softmax => g.softmax(x, -1),
         Layer::LogSoftmax => g.log_softmax(x, -1),
-        Layer::Dropout(p) => {
-            if !training || p <= 0.0 {
-                return Ok(x);
-            }
-            if p >= 1.0 {
-                let shape = g.value(x)?.shape().to_vec();
-                return g.mask(x, Tensor::zeros(&shape));
-            }
-            let shape = g.value(x)?.shape().to_vec();
-            let keep = 1.0 / (1.0 - p);
-            let mask = Tensor::rand(&shape).map(|u| if u >= p { keep } else { 0.0 });
-            g.mask(x, mask)
-        }
+        Layer::Dropout(p) => dropout(g, x, p, training),
         Layer::BatchNorm { gamma, beta, mean, var, momentum, eps } => batch_norm_forward(g, x, [gamma, beta, mean, var], momentum, eps, training),
-        Layer::LayerNorm { gamma, beta, eps } => {
-            let m = g.mean_axis(x, -1, true)?;
-            let v = g.var_axis(x, -1, true)?;
-            let d = g.sub(x, m)?;
-            let ve = g.unary(v, Unary::AddS(eps))?;
-            let inv = g.unary(ve, Unary::PowS(-0.5))?;
-            let xh = g.mul(d, inv)?;
-            let y = g.mul(xh, gamma)?;
-            g.add(y, beta)
+        Layer::LayerNorm { gamma, beta, eps } => layer_norm_forward(g, x, gamma, beta, eps),
+        Layer::PosEmbedding { w } => {
+            let s = g.value(x)?.shape().to_vec();
+            let ctx = g.value(w)?.shape()[0];
+            if s.len() < 2 {
+                bail!("position embeddings need (N, T, C), got {}", fmt_shape(&s));
+            }
+            let t = s[s.len() - 2];
+            if t > ctx {
+                bail!("a sequence of {t} steps is longer than the {ctx} positions the model has");
+            }
+            let pos = g.slice(w, 0, 0, t as isize, 1)?;
+            g.add(x, pos)
+        }
+        Layer::SelfAttention(a) => attention_forward(g, &a, x, training),
+        Layer::TransformerBlock(b) => block_forward(g, &b, x, training),
+        Layer::TiedHead { w } => {
+            let wt = g.transpose(w, 0, 1)?;
+            g.matmul(x, wt)
         }
         Layer::Embedding { w } => {
             let ids = g.value(x)?.clone();
@@ -328,6 +453,83 @@ fn layer_forward(g: &mut Graph, l: &Layer, x: usize, training: bool) -> Result<u
             g.reshape(rows, &shape)
         }
     }
+}
+
+/// Inverted dropout: while training, a fraction `p` of the values become 0 and
+/// the rest are scaled up so the expected sum stays.
+fn dropout(g: &mut Graph, x: usize, p: f32, training: bool) -> Result<usize> {
+    if !training || p <= 0.0 {
+        return Ok(x);
+    }
+    let shape = g.value(x)?.shape().to_vec();
+    if p >= 1.0 {
+        return g.mask(x, Tensor::zeros(&shape));
+    }
+    let keep = 1.0 / (1.0 - p);
+    let mask = Tensor::rand(&shape).map(|u| if u >= p { keep } else { 0.0 });
+    g.mask(x, mask)
+}
+
+/// Normalizes the last axis, then scales and shifts it.
+pub fn layer_norm_forward(g: &mut Graph, x: usize, gamma: usize, beta: usize, eps: f32) -> Result<usize> {
+    let m = g.mean_axis(x, -1, true)?;
+    let v = g.var_axis(x, -1, true)?;
+    let d = g.sub(x, m)?;
+    let ve = g.unary(v, Unary::AddS(eps))?;
+    let inv = g.unary(ve, Unary::PowS(-0.5))?;
+    let xh = g.mul(d, inv)?;
+    let y = g.mul(xh, gamma)?;
+    g.add(y, beta)
+}
+
+/// `x w + b` with `w` [in, out] (GPT-2's Conv1D).
+fn conv1d(g: &mut Graph, x: usize, w: usize, b: usize) -> Result<usize> {
+    let y = g.matmul(x, w)?;
+    g.add(y, b)
+}
+
+/// Causal multi-head self-attention: [N, T, C] -> [N, T, C].
+pub fn attention_forward(g: &mut Graph, a: &Attention, x: usize, training: bool) -> Result<usize> {
+    let s = g.value(x)?.shape().to_vec();
+    let &[n, t, c] = s.as_slice() else { bail!("attention needs (N, T, C), got {}", fmt_shape(&s)) };
+    let h = a.heads;
+    if h == 0 || !c.is_multiple_of(h) {
+        bail!("{h} heads do not divide {c} features");
+    }
+    let d = c / h;
+    let (n, t, h, d) = (n as isize, t as isize, h as isize, d as isize);
+    let qkv = conv1d(g, x, a.qkv_w, a.qkv_b)?; // [N, T, 3C]
+    let r = g.reshape(qkv, &[n, t, 3, h, d])?;
+    let p = g.permute(r, &[2, 0, 3, 1, 4])?; // [3, N, H, T, D]
+    let mut qkv3 = [0usize; 3];
+    for (i, part) in qkv3.iter_mut().enumerate() {
+        let one = g.select(p, 0, &[i])?;
+        *part = g.reshape(one, &[n, h, t, d])?;
+    }
+    let [q, k, v] = qkv3;
+    let kt = g.transpose(k, -2, -1)?; // [N, H, D, T]
+    let att = g.matmul(q, kt)?; // [N, H, T, T]
+    let att = g.unary(att, Unary::MulS(1.0 / (d as f32).sqrt()))?;
+    let att = g.causal_softmax(att)?;
+    let att = dropout(g, att, a.dropout, training)?;
+    let y = g.matmul(att, v)?; // [N, H, T, D]
+    let y = g.permute(y, &[0, 2, 1, 3])?; // [N, T, H, D]
+    let y = g.reshape(y, &[n, t, h * d])?;
+    let y = conv1d(g, y, a.proj_w, a.proj_b)?;
+    dropout(g, y, a.dropout, training)
+}
+
+/// GPT-2's block: `x + attn(ln_1(x))`, then `x + mlp(ln_2(x))`.
+pub fn block_forward(g: &mut Graph, b: &Block, x: usize, training: bool) -> Result<usize> {
+    let h = layer_norm_forward(g, x, b.ln1.0, b.ln1.1, b.eps)?;
+    let a = attention_forward(g, &b.attn, h, training)?;
+    let x = g.add(x, a)?;
+    let h = layer_norm_forward(g, x, b.ln2.0, b.ln2.1, b.eps)?;
+    let f = conv1d(g, h, b.fc_w, b.fc_b)?;
+    let f = g.unary(f, Unary::Gelu)?;
+    let f = conv1d(g, f, b.proj_w, b.proj_b)?;
+    let f = dropout(g, f, b.attn.dropout, training)?;
+    g.add(x, f)
 }
 
 fn batch_norm_forward(g: &mut Graph, x: usize, p: [usize; 4], momentum: f32, eps: f32, training: bool) -> Result<usize> {
@@ -645,6 +847,7 @@ pub fn accuracy(pred: &Tensor, y: &Tensor) -> Result<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tensor::numel;
 
     #[test]
     fn mlp_learns_xor() {
@@ -769,5 +972,130 @@ mod tests {
         assert!(mean.abs() < 1e-5);
         let bad = g.leaf(Tensor::from_vec(vec![10.0]), false);
         assert!(m.forward(&mut g, bad).is_err());
+    }
+
+    /// Compares backward's gradient of `loss` with central differences, for every
+    /// value of every tensor in `ids` (weights or an input that requires a gradient).
+    fn check_grads(g: &mut Graph, ids: &[usize], loss: impl Fn(&mut Graph) -> usize) {
+        let mark = g.mark();
+        let out = loss(g);
+        g.backward(out).unwrap();
+        let analytic: Vec<Tensor> = ids.iter().map(|&id| g.grad(id).unwrap().unwrap().clone()).collect();
+        for &id in ids {
+            g.set_grad(id, None).unwrap();
+        }
+        g.collect(mark);
+        let eps = 1e-2f32;
+        let eval = |g: &mut Graph, id: usize, i: usize, delta: f32| -> f64 {
+            g.value_mut(id).unwrap().data_mut()[i] += delta;
+            let mark = g.mark();
+            let o = loss(g);
+            let v = g.value(o).unwrap().item().unwrap() as f64;
+            g.collect(mark);
+            g.value_mut(id).unwrap().data_mut()[i] -= delta;
+            v
+        };
+        for (k, &id) in ids.iter().enumerate() {
+            for i in 0..g.value(id).unwrap().numel() {
+                let num = ((eval(g, id, i, eps) - eval(g, id, i, -eps)) / (2.0 * eps as f64)) as f32;
+                let a = analytic[k].data()[i];
+                let tol = 2e-2 * (1.0 + num.abs().max(a.abs()));
+                assert!((a - num).abs() <= tol, "tensor {k} value {i}: backward {a}, numeric {num}");
+            }
+        }
+    }
+
+    /// The sum of tanh of the layers' output: a loss that depends on every output value differently.
+    fn tanh_sum(g: &mut Graph, m: &Model, x: usize) -> usize {
+        let y = m.forward(g, x).unwrap();
+        let t = g.unary(y, Unary::Tanh).unwrap();
+        let shape = g.value(t).unwrap().shape().to_vec();
+        let weights = Tensor::linspace(-1.0, 1.0, numel(&shape)).reshape_dims(&shape).unwrap();
+        let w = g.leaf(weights, false);
+        let p = g.mul(t, w).unwrap();
+        g.sum(p).unwrap()
+    }
+
+    #[test]
+    fn grads_of_causal_self_attention() {
+        rng::seed(16);
+        let mut g = Graph::new();
+        let mut m = Model::new();
+        let a = attention(&mut g, 8, 2, 0.0, 0.5).unwrap();
+        // larger weights than GPT-2 starts with, so the attention is not almost uniform
+        for (_, id, _) in a.tensors(Prefix::None) {
+            let v = Tensor::randn(g.value(id).unwrap().shape()).mul_scalar(0.4);
+            g.set_value(id, v).unwrap();
+        }
+        m.add(Layer::SelfAttention(a));
+        let x = g.leaf(Tensor::randn(&[2, 3, 8]), true);
+        g.set_keep(x, true).unwrap();
+        let mut ids: Vec<usize> = m.params().into_iter().map(|p| p.1).collect();
+        ids.push(x);
+        check_grads(&mut g, &ids, |g| tanh_sum(g, &m, x));
+    }
+
+    #[test]
+    fn attention_is_causal() {
+        rng::seed(17);
+        let mut g = Graph::new();
+        let a = attention(&mut g, 8, 4, 0.0, 0.5).unwrap();
+        let x = Tensor::randn(&[1, 5, 8]);
+        let mut x2 = x.clone();
+        // changing the last step must leave the outputs of the steps before it alone
+        for v in &mut x2.data_mut()[4 * 8..] {
+            *v += 1.0;
+        }
+        let i1 = g.leaf(x, false);
+        let i2 = g.leaf(x2, false);
+        let y1 = attention_forward(&mut g, &a, i1, false).unwrap();
+        let y2 = attention_forward(&mut g, &a, i2, false).unwrap();
+        let (v1, v2) = (g.value(y1).unwrap().data().to_vec(), g.value(y2).unwrap().data().to_vec());
+        for i in 0..4 * 8 {
+            assert!((v1[i] - v2[i]).abs() < 1e-6, "step {} saw the future", i / 8);
+        }
+        assert!(v1[4 * 8..].iter().zip(&v2[4 * 8..]).any(|(a, b)| (a - b).abs() > 1e-4));
+    }
+
+    #[test]
+    fn grads_of_a_transformer_block_and_a_tiny_gpt() {
+        rng::seed(18);
+        let mut g = Graph::new();
+        let mut m = Model::new();
+        let b = transformer_block(&mut g, 8, 2, 0.0, 1).unwrap();
+        for (name, id, _) in b.tensors() {
+            let s = g.value(id).unwrap().shape().to_vec();
+            let v = Tensor::randn(&s).mul_scalar(0.4);
+            let v = if name.starts_with("ln_") && name.ends_with("weight") { v.add_scalar(1.0) } else { v };
+            g.set_value(id, v).unwrap();
+        }
+        m.add(Layer::TransformerBlock(b));
+        let x = g.leaf(Tensor::randn(&[2, 3, 8]), true);
+        g.set_keep(x, true).unwrap();
+        let mut ids: Vec<usize> = m.params().into_iter().map(|p| p.1).collect();
+        ids.push(x);
+        check_grads(&mut g, &ids, |g| tanh_sum(g, &m, x));
+
+        // token ids -> embeddings + positions -> block -> layer norm -> tied scores -> cross entropy
+        let mut gpt = Model::new();
+        let wte = param(&mut g, Tensor::randn(&[7, 8]).mul_scalar(0.5), true);
+        gpt.add(Layer::Embedding { w: wte });
+        gpt.add(pos_embedding(&mut g, 4, 8).unwrap());
+        gpt.add(Layer::TransformerBlock(transformer_block(&mut g, 8, 2, 0.0, 1).unwrap()));
+        gpt.add(layer_norm(&mut g, 8));
+        gpt.add(Layer::TiedHead { w: wte });
+        let names: Vec<String> = gpt.state().into_iter().map(|s| s.0).collect();
+        assert_eq!(names.iter().filter(|n| n.ends_with("weight") && n.starts_with("0.")).count(), 1, "the tied weight is listed once");
+        assert!(names.contains(&"2.attn.c_attn.weight".to_string()));
+        let ids_in = g.leaf(Tensor::parse("[[1, 2, 3, 4], [6, 5, 0, 0]]").unwrap(), false);
+        g.set_keep(ids_in, true).unwrap();
+        let target = Tensor::parse("[[2, 3, 4, 5], [5, 0, 0, 1]]").unwrap();
+        let out = gpt.forward(&mut g, ids_in).unwrap();
+        assert_eq!(g.value(out).unwrap().shape(), &[2, 4, 7]);
+        let params: Vec<usize> = gpt.params().into_iter().map(|p| p.1).collect();
+        check_grads(&mut g, &params, |g| {
+            let y = gpt.forward(g, ids_in).unwrap();
+            Loss::CrossEntropy.apply(g, y, &target).unwrap()
+        });
     }
 }

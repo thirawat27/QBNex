@@ -73,6 +73,20 @@ pub fn parse_dims(text: &str) -> Result<Vec<usize>> {
         .collect()
 }
 
+/// `dst` = the transpose of the `r` x `c` matrix `src`, in cache-sized blocks.
+fn transpose_into(src: &[f32], dst: &mut [f32], r: usize, c: usize) {
+    const B: usize = 32;
+    for i0 in (0..r).step_by(B) {
+        for j0 in (0..c).step_by(B) {
+            for i in i0..(i0 + B).min(r) {
+                for j in j0..(j0 + B).min(c) {
+                    dst[j * r + i] = src[i * c + j];
+                }
+            }
+        }
+    }
+}
+
 /// Splits `n` into the parts before, at and after `axis` of `shape`.
 fn split_axis(shape: &[usize], axis: usize) -> (usize, usize, usize) {
     (numel(&shape[..axis]), shape[axis], numel(&shape[axis + 1..]))
@@ -373,17 +387,31 @@ impl Tensor {
         let old_st = strides(&self.shape);
         let src_st: Vec<usize> = perm.iter().map(|&p| old_st[p]).collect();
         let mut data = Vec::with_capacity(self.numel());
-        if n == 2 && perm == [1, 0] {
-            let (r, c) = (self.shape[0], self.shape[1]);
-            data.resize(r * c, 0.0);
-            const B: usize = 32;
-            for i0 in (0..r).step_by(B) {
-                for j0 in (0..c).step_by(B) {
-                    for i in i0..(i0 + B).min(r) {
-                        for j in j0..(j0 + B).min(c) {
-                            data[j * r + i] = self.data[i * c + j];
-                        }
+        if n >= 2 && perm[n - 1] == n - 2 && perm[n - 2] == n - 1 && perm[..n - 2].iter().enumerate().all(|(i, &p)| i == p) {
+            // a matrix transpose, or a stack of them (attention's keys): blocked, one matrix at a time
+            let (r, c) = (self.shape[n - 2], self.shape[n - 1]);
+            data.resize(self.numel(), 0.0);
+            if r * c > 0 {
+                for (src, dst) in self.data.chunks(r * c).zip(data.chunks_mut(r * c)) {
+                    transpose_into(src, dst, r, c);
+                }
+            }
+            return Ok(Tensor { shape: new_shape, data });
+        }
+        if n > 1 && perm[n - 1] == n - 1 {
+            // the last axis stays (heads split from or joined to the features): whole rows move
+            let row = self.shape[n - 1];
+            let mut idx = vec![0usize; n - 1];
+            let rows = self.numel() / row.max(1);
+            for _ in 0..rows {
+                let off: usize = idx.iter().zip(&src_st).map(|(i, s)| i * s).sum();
+                data.extend_from_slice(&self.data[off..off + row]);
+                for k in (0..n - 1).rev() {
+                    idx[k] += 1;
+                    if idx[k] < new_shape[k] {
+                        break;
                     }
+                    idx[k] = 0;
                 }
             }
             return Ok(Tensor { shape: new_shape, data });
@@ -861,8 +889,9 @@ impl Tensor {
                 sa.extend([m, k]);
                 let mut sb = batch.clone();
                 sb.extend([k, n]);
-                let a2 = if a.shape == sa { a.clone() } else { a.broadcast_to(&sa)? };
-                let b2 = if b.shape == sb { b.clone() } else { b.broadcast_to(&sb)? };
+                // stacks of one shape (attention's (N, H, T, D) products) are used in place
+                let a2 = if a.shape == sa { std::borrow::Cow::Borrowed(a) } else { std::borrow::Cow::Owned(a.broadcast_to(&sa)?) };
+                let b2 = if b.shape == sb { std::borrow::Cow::Borrowed(b) } else { std::borrow::Cow::Owned(b.broadcast_to(&sb)?) };
                 let nb = numel(&batch);
                 let mut data = Vec::with_capacity(nb * m * n);
                 for i in 0..nb {
@@ -1163,5 +1192,30 @@ mod tests {
         assert_eq!(y.one_hot(3).unwrap().data(), &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
         let w = Tensor::where_(&t("[1, 0, 1]"), &t("[1, 2, 3]"), &Tensor::scalar(9.0)).unwrap();
         assert_eq!(w.data(), &[1.0, 9.0, 3.0]);
+    }
+
+    #[test]
+    fn permute_fast_paths_match_element_by_element() {
+        let x = Tensor::arange(0.0, 120.0, 1.0).unwrap().reshape(&[2, 3, 4, 5]).unwrap();
+        for perm in [[0, 1, 3, 2], [2, 0, 1, 3], [1, 0, 2, 3], [3, 2, 1, 0]] {
+            let y = x.permute(&perm).unwrap();
+            let mut idx = [0isize; 4];
+            for a in 0..2 {
+                for b in 0..3 {
+                    for c in 0..4 {
+                        for d in 0..5 {
+                            let old = [a, b, c, d];
+                            for (k, &p) in perm.iter().enumerate() {
+                                idx[k] = old[p] as isize;
+                            }
+                            let want = x.get(&old.map(|v| v as isize)).unwrap();
+                            assert_eq!(y.get(&idx).unwrap(), want, "perm {perm:?} at {old:?}");
+                        }
+                    }
+                }
+            }
+        }
+        let m = Tensor::arange(0.0, 6.0, 1.0).unwrap().reshape(&[2, 3]).unwrap();
+        assert_eq!(m.t().unwrap().data(), &[0.0, 3.0, 1.0, 4.0, 2.0, 5.0]);
     }
 }
