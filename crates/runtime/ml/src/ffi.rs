@@ -23,6 +23,7 @@ use crate::{MlError, Result, bail, classic, io, rng, vision};
 
 // The exports of the newer modules live in files of their own (ffi/<name>.rs);
 // build.rs finds them there. They share this file's state through `run`.
+pub mod device;
 pub mod frame;
 pub mod llm;
 pub mod onnx;
@@ -193,7 +194,9 @@ pub extern "C" fn qb_ml_seed(seed: i64) {
     rng::seed(seed as u64);
 }
 
-/// "auto", "cpu" or "gpu"; 1 = done.
+/// "auto", "cpu" or "gpu"; 1 = done. "gpu" places new tensors and models on
+/// the GPU; without one it is "auto", which then runs everything on the CPU
+/// with the same results.
 ///
 /// # Safety
 /// `p` readable for `l` bytes.
@@ -205,10 +208,11 @@ pub unsafe extern "C" fn qb_ml_device(p: *const u8, l: i64) -> i32 {
             "auto" | "" => Device::Auto,
             "cpu" => Device::Cpu,
             "gpu" | "cuda" => {
-                if !crate::gpu::available() {
-                    bail!("no GPU is available here; using the CPU (Tensor_Device \"auto\")");
+                if crate::gpu::available() {
+                    Device::Gpu
+                } else {
+                    Device::Auto
                 }
-                Device::Gpu
             }
             other => bail!("unknown device \"{other}\" (auto, cpu, gpu)"),
         };

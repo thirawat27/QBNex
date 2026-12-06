@@ -19,6 +19,8 @@
 '
 ' GPU: large matrix products and convolutions run on the GPU when one is
 ' available (Tensor_Device "auto", the default); "cpu" or "gpu" force one.
+' Tensor_To(t, "gpu") and NN_To model, "gpu" keep the values, and whole
+' training steps, on the GPU.
 '
 ' Errors stop the program with the reason, like an exception in Python.
 ' Tensor_Strict 0 makes failed calls return 0 and set LastError instead.
@@ -39,6 +41,10 @@ DECLARE LIBRARY
     FUNCTION qb_ml_device_name&& ()
     FUNCTION qb_ml_gpu_available& ()
     FUNCTION qb_ml_live& ()
+    FUNCTION qb_ml_to& (BYVAL h AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
+    FUNCTION qb_ml_device_of&& (BYVAL h AS LONG)
+    FUNCTION qb_ml_gpu_memory&& ()
+    SUB qb_ml_gpu_empty_cache ()
     FUNCTION qb_ml_mark&& ()
     FUNCTION qb_ml_release& (BYVAL mark AS _INTEGER64)
     FUNCTION qb_ml_grad_enabled& (BYVAL flag AS LONG)
@@ -170,7 +176,8 @@ SUB Tensor_Seed (seed AS _INTEGER64)
     qb_ml_seed seed
 END SUB
 
-' "auto" (the default: the GPU for large products when there is one), "cpu" or "gpu".
+' "auto" (the default: the GPU for large products when there is one), "cpu" or "gpu"
+' (new tensors and models are made on the GPU; without one this is "auto").
 SUB Tensor_Device (device AS STRING)
     DIM r AS LONG
     r = qb_ml_device&(_OFFSET(device), LEN(device))
@@ -186,6 +193,26 @@ END FUNCTION
 FUNCTION Tensor_HasGPU& ()
     Tensor_HasGPU& = (qb_ml_gpu_available& = 1)
 END FUNCTION
+
+' A copy of t on "gpu" or "cpu" (like PyTorch's t.to(device)); without a GPU, on the CPU.
+FUNCTION Tensor_To& (t AS LONG, dev AS STRING)
+    Tensor_To& = MLx_H&(qb_ml_to&(t, _OFFSET(dev), LEN(dev)))
+END FUNCTION
+
+' "gpu" or "cpu": where t's values are.
+FUNCTION Tensor_DeviceOf$ (t AS LONG)
+    Tensor_DeviceOf$ = MLx_Text$(qb_ml_device_of&&(t))
+END FUNCTION
+
+' Bytes of GPU memory that tensors hold now (0 without a GPU).
+FUNCTION Tensor_GPUMemory&& ()
+    Tensor_GPUMemory&& = qb_ml_gpu_memory&&
+END FUNCTION
+
+' Gives the GPU memory kept for reuse back to the driver.
+SUB Tensor_GPUEmptyCache ()
+    qb_ml_gpu_empty_cache
+END SUB
 
 ' Number of tensors that exist (to find leaks).
 FUNCTION Tensor_Count& ()

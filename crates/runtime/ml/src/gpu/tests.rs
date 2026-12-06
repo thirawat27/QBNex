@@ -1,0 +1,577 @@
+//! The GPU against the CPU: every kernel forward and backward on odd shapes,
+//! the optimizers, and whole training steps. Each test returns early (and says
+//! so) when there is no GPU adapter.
+
+use super::*;
+use crate::autograd::{Graph, Unary};
+use crate::backend::{Device, matmul_cpu};
+use crate::llm::{self, GptConfig};
+use crate::nn::{self, Layer, Loss, Model, OptKind, Optimizer};
+use crate::rng;
+use crate::tensor::Tensor;
+use crate::Result;
+
+/// Deterministic values in [-1, 1).
+fn values(len: usize, seed: u64) -> Vec<f32> {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..len)
+        .map(|_| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+        })
+        .collect()
+}
+
+fn gpu_or_skip() -> bool {
+    if available() {
+        eprintln!("qb-ml gpu tests on {}", adapter_name().unwrap_or_default());
+        true
+    } else {
+        eprintln!("qb-ml gpu tests: no GPU adapter here, nothing to check");
+        false
+    }
+}
+
+// ------------------------------------------------------------ the old product entry point
+
+/// The GPU product agrees with the CPU one to about 1e-3 of the result's
+/// largest value (the two add the terms in different orders).
+fn check(m: usize, k: usize, n: usize, cap: usize) {
+    let a = values(m * k, (m * 31 + k * 7 + n) as u64);
+    let b = values(k * n, (n * 17 + k * 3 + m) as u64);
+    let want = matmul_cpu(&a, &b, m, k, n);
+    let got = matmul_limited(&a, &b, m, k, n, cap).unwrap_or_else(|| panic!("GPU product {m}x{k}x{n} failed"));
+    assert_eq!(got.len(), want.len());
+    let scale = want.iter().fold(1.0f32, |s, v| s.max(v.abs()));
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert!((g - w).abs() <= 1e-3 * scale, "{m}x{k}x{n}: C[{}, {}] = {g}, CPU says {w}", i / n, i % n);
+    }
+}
+
+#[test]
+fn shapes_match_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for &(m, k, n) in &[(1, 1, 1), (17, 33, 9), (128, 64, 200), (300, 1, 5), (1, 300, 1), (64, 64, 64), (65, 15, 129), (3, 4097, 70), (96, 8192, 33)] {
+        check(m, k, n, usize::MAX);
+    }
+}
+
+#[test]
+fn chunks_of_rows_match_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    // 6400 values per buffer: 64 rows per chunk, five chunks
+    check(300, 64, 50, 6400);
+    // fewer than a tile of rows per chunk
+    check(37, 200, 30, 6000);
+}
+
+#[test]
+fn chunk_sizes() {
+    assert_eq!(rows_per_chunk(300, 64, 50, 6400, 65535), Some(64));
+    assert_eq!(rows_per_chunk(10, 64, 50, 6400, 65535), Some(10));
+    assert_eq!(rows_per_chunk(37, 200, 30, 6000, 65535), Some(30));
+    // B does not fit
+    assert_eq!(rows_per_chunk(4, 100, 100, 9999, 65535), None);
+    // too many columns for one dispatch
+    assert_eq!(rows_per_chunk(4, 1, 64 * 3 + 1, 1 << 20, 3), None);
+    // rows held to what a dispatch can take
+    assert_eq!(rows_per_chunk(1000, 1, 1, 1 << 20, 2), Some(128));
+}
+
+#[test]
+fn bad_input_is_none() {
+    assert!(matmul(&[], &[], 0, 3, 3).is_none());
+    assert!(matmul(&[1.0; 3], &[1.0; 3], 2, 3, 1).is_none());
+}
+
+#[test]
+fn repeated_calls_reuse_buffers() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for _ in 0..3 {
+        check(50, 40, 30, usize::MAX);
+        check(200, 100, 150, usize::MAX);
+    }
+}
+
+// ------------------------------------------------------------ kernels against the CPU
+
+fn rand_t(shape: &[usize], seed: u64) -> Tensor {
+    Tensor::new(shape, values(shape.iter().product(), seed)).unwrap()
+}
+
+/// Values away from 0 (for division, logarithms, square roots).
+fn positive(shape: &[usize], seed: u64) -> Tensor {
+    rand_t(shape, seed).map(|v| v.abs() + 0.5)
+}
+
+/// `got` equals `want` to `tol` of the larger of 1 and `want`'s largest value.
+fn close(what: &str, got: &Tensor, want: &Tensor, tol: f32) {
+    assert_eq!(got.shape(), want.shape(), "{what}: shapes differ");
+    let (g, w) = (got.to_device(Device::Cpu), want.to_device(Device::Cpu));
+    let scale = w.data().iter().fold(1.0f32, |s, v| s.max(v.abs()));
+    for (i, (a, b)) in g.data().iter().zip(w.data()).enumerate() {
+        assert!((a - b).abs() <= tol * scale || (a.is_nan() && b.is_nan()), "{what}: value {i} is {a} on the GPU, {b} on the CPU");
+    }
+}
+
+type Run = (Tensor, Vec<Option<Tensor>>);
+
+/// `f` on CPU leaves, then the gradients of `sum(f(..) * r)` for a fixed random
+/// `r`; on the GPU, every input and `r` live there and so must the output and
+/// the gradients.
+fn run(inputs: &[Tensor], on_gpu: bool, f: &dyn Fn(&mut Graph, &[usize]) -> Result<usize>) -> Run {
+    run_in(&mut Graph::new(), inputs, on_gpu, f)
+}
+
+/// [`run`] in a graph that already holds weights.
+fn run_in(g: &mut Graph, inputs: &[Tensor], on_gpu: bool, f: &dyn Fn(&mut Graph, &[usize]) -> Result<usize>) -> Run {
+    let place = |t: &Tensor| if on_gpu { t.to_device(Device::Gpu) } else { t.to_device(Device::Cpu) };
+    let ids: Vec<usize> = inputs.iter().map(|t| g.leaf_placed(place(t), true)).collect();
+    let out = f(g, &ids).unwrap();
+    let v = g.value(out).unwrap().clone();
+    assert_eq!(v.is_gpu(), on_gpu, "the output is not where the inputs are");
+    let r = g.leaf_placed(place(&rand_t(v.shape(), 991)), false);
+    let m = g.mul(out, r).unwrap();
+    let s = g.sum(m).unwrap();
+    g.backward(s).unwrap();
+    let grads = ids
+        .iter()
+        .map(|&id| {
+            g.grad(id).unwrap().cloned().inspect(|t| {
+                assert_eq!(t.is_gpu(), on_gpu, "a gradient is not where its tensor is");
+            })
+        })
+        .collect();
+    (v, grads)
+}
+
+fn parity_tol(what: &str, inputs: &[Tensor], tol: f32, f: impl Fn(&mut Graph, &[usize]) -> Result<usize>) {
+    let (cv, cg) = run(inputs, false, &f);
+    let (gv, gg) = run(inputs, true, &f);
+    close(&format!("{what} forward"), &gv, &cv, tol);
+    for (i, (a, b)) in gg.iter().zip(&cg).enumerate() {
+        match (a, b) {
+            (Some(a), Some(b)) => close(&format!("{what} gradient of input {i}"), a, b, tol),
+            (None, None) => {}
+            _ => panic!("{what}: input {i} has a gradient on one side only"),
+        }
+    }
+}
+
+fn parity(what: &str, inputs: &[Tensor], f: impl Fn(&mut Graph, &[usize]) -> Result<usize>) {
+    parity_tol(what, inputs, 2e-4, f);
+}
+
+#[test]
+fn unary_ops() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let x = rand_t(&[7, 13], 1).mul_scalar(2.0);
+    let p = positive(&[7, 13], 2);
+    let ops = [
+        Unary::Neg,
+        Unary::Exp,
+        Unary::Abs,
+        Unary::Tanh,
+        Unary::Sigmoid,
+        Unary::Relu,
+        Unary::LeakyRelu(0.1),
+        Unary::Elu(1.0),
+        Unary::Gelu,
+        Unary::Silu,
+        Unary::Softplus,
+        Unary::Sin,
+        Unary::Cos,
+        Unary::AddS(0.5),
+        Unary::MulS(-2.0),
+        Unary::PowS(2.0),
+        Unary::PowS(3.0),
+        Unary::Clip(-0.3, 0.4),
+    ];
+    for u in ops {
+        parity(&format!("{u:?}"), std::slice::from_ref(&x), |g, i| g.unary(i[0], u));
+    }
+    for u in [Unary::Log, Unary::Sqrt, Unary::PowS(1.5), Unary::PowS(-0.5)] {
+        parity(&format!("{u:?}"), std::slice::from_ref(&p), |g, i| g.unary(i[0], u));
+    }
+}
+
+#[test]
+fn binary_ops_broadcast() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let shapes: [(&[usize], &[usize]); 6] = [(&[6, 9], &[6, 9]), (&[5, 1, 7], &[3, 7]), (&[6, 9], &[9]), (&[1], &[4, 5]), (&[2, 3, 4, 5], &[3, 1, 5]), (&[3, 1], &[1, 7])];
+    for (i, (sa, sb)) in shapes.iter().enumerate() {
+        let a = rand_t(sa, 10 + i as u64);
+        let b = positive(sb, 20 + i as u64);
+        let ins = [a, b];
+        parity(&format!("add {sa:?} {sb:?}"), &ins, |g, i| g.add(i[0], i[1]));
+        parity(&format!("sub {sa:?} {sb:?}"), &ins, |g, i| g.sub(i[0], i[1]));
+        parity(&format!("mul {sa:?} {sb:?}"), &ins, |g, i| g.mul(i[0], i[1]));
+        parity(&format!("div {sa:?} {sb:?}"), &ins, |g, i| g.div(i[0], i[1]));
+    }
+}
+
+#[test]
+fn products() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let cases: [(&[usize], &[usize]); 6] = [(&[17, 33], &[33, 9]), (&[1, 5], &[5, 70]), (&[3, 5, 7], &[3, 7, 4]), (&[2, 3, 5, 7], &[7, 6]), (&[65, 130], &[130, 67]), (&[4, 9], &[2, 9, 3])];
+    for (i, (sa, sb)) in cases.iter().enumerate() {
+        let ins = [rand_t(sa, 30 + i as u64), rand_t(sb, 40 + i as u64)];
+        parity_tol(&format!("matmul {sa:?} {sb:?}"), &ins, 1e-3, |g, i| g.matmul(i[0], i[1]));
+    }
+    // x W^T, the linear layer's product
+    let ins = [rand_t(&[3, 11, 7], 50), rand_t(&[9, 7], 51)];
+    parity_tol("matmul_bt", &ins, 1e-3, |g, i| g.matmul_bt(i[0], i[1]));
+}
+
+#[test]
+fn reductions() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let x = rand_t(&[5, 7, 3], 60);
+    let xs = std::slice::from_ref(&x);
+    for axis in 0..3isize {
+        for keep in [false, true] {
+            parity(&format!("sum_axis {axis} {keep}"), xs, |g, i| g.sum_axis(i[0], axis, keep));
+            parity(&format!("mean_axis {axis} {keep}"), xs, |g, i| g.mean_axis(i[0], axis, keep));
+            parity(&format!("var_axis {axis} {keep}"), xs, |g, i| g.var_axis(i[0], axis, keep));
+            parity(&format!("max_axis {axis} {keep}"), xs, |g, i| g.max_axis(i[0], axis, keep));
+        }
+    }
+    parity("sum", xs, |g, i| g.sum(i[0]));
+    parity("mean", xs, |g, i| g.mean(i[0]));
+    // axes longer than one pass of the reduce kernel takes
+    let long = rand_t(&[3, 70001], 61);
+    parity_tol("long sum_axis", std::slice::from_ref(&long), 1e-3, |g, i| g.sum_axis(i[0], 1, false));
+    parity_tol("long max_axis", std::slice::from_ref(&long), 1e-3, |g, i| g.max_axis(i[0], 1, true));
+    parity_tol("long sum", std::slice::from_ref(&long), 1e-3, |g, i| g.sum(i[0]));
+    // a broadcast product's gradient folds back to the small shape (sum_to_shape)
+    let ins = [rand_t(&[4, 1, 6], 62), rand_t(&[5, 1], 63)];
+    parity("sum_to_shape", &ins, |g, i| g.mul(i[0], i[1]));
+}
+
+#[test]
+fn softmaxes() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let x = rand_t(&[6, 11, 5], 70).mul_scalar(3.0);
+    let xs = std::slice::from_ref(&x);
+    for axis in [-1isize, 0, 1] {
+        parity(&format!("softmax {axis}"), xs, |g, i| g.softmax(i[0], axis));
+        parity(&format!("log_softmax {axis}"), xs, |g, i| g.log_softmax(i[0], axis));
+    }
+    let att = rand_t(&[2, 3, 9, 9], 71);
+    parity("causal_softmax", std::slice::from_ref(&att), |g, i| g.causal_softmax(i[0]));
+    let wide = rand_t(&[3, 1000], 72);
+    parity("softmax 1000", std::slice::from_ref(&wide), |g, i| g.softmax(i[0], -1));
+}
+
+#[test]
+fn losses() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let z = rand_t(&[13, 10], 80).mul_scalar(2.0);
+    let classes = Tensor::from_vec((0..13).map(|i| ((i * 7) % 10) as f32).collect());
+    parity("cross_entropy classes", std::slice::from_ref(&z), |g, i| g.cross_entropy(i[0], &classes));
+    let probs = rand_t(&[13, 10], 81).softmax(1).unwrap();
+    parity("cross_entropy probabilities", std::slice::from_ref(&z), |g, i| g.cross_entropy(i[0], &probs));
+    let seq = rand_t(&[3, 5, 11], 82);
+    let ids = Tensor::new(&[3, 5], (0..15).map(|i| ((i * 4) % 11) as f32).collect()).unwrap();
+    parity("cross_entropy (N, T, V)", std::slice::from_ref(&seq), |g, i| g.cross_entropy(i[0], &ids));
+    let t01 = Tensor::new(&[13, 10], (0..130).map(|i| (i % 3 == 0) as u8 as f32).collect()).unwrap();
+    parity("bce_with_logits", std::slice::from_ref(&z), |g, i| g.bce_with_logits(i[0], &t01));
+    let ins = [z.clone(), rand_t(&[13, 10], 83)];
+    parity("mse", &ins, |g, i| g.mse(i[0], i[1]));
+    parity("l1", &ins, |g, i| g.l1(i[0], i[1]));
+}
+
+#[test]
+fn convolution_and_pooling() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let x = rand_t(&[2, 3, 9, 8], 90);
+    for (o, kk, stride, pad) in [(5, 3, 1, 1), (4, 2, 2, 0), (3, 3, 2, 1), (6, 1, 1, 0)] {
+        let ins = [x.clone(), rand_t(&[o, 3, kk, kk], 91 + o as u64)];
+        parity_tol(&format!("conv2d o{o} k{kk} s{stride} p{pad}"), &ins, 1e-3, |g, i| g.conv2d(i[0], i[1], stride, pad));
+    }
+    let p = rand_t(&[2, 3, 9, 7], 95);
+    let ps = std::slice::from_ref(&p);
+    for (kk, stride) in [(2, 2), (3, 2), (3, 1)] {
+        parity(&format!("max_pool2d k{kk} s{stride}"), ps, |g, i| g.max_pool2d(i[0], kk, stride));
+        parity(&format!("avg_pool2d k{kk} s{stride}"), ps, |g, i| g.avg_pool2d(i[0], kk, stride));
+    }
+}
+
+#[test]
+fn shapes_and_indexing() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let x = rand_t(&[2, 3, 4, 5], 100);
+    let xs = std::slice::from_ref(&x);
+    parity("permute", xs, |g, i| g.permute(i[0], &[2, 0, 3, 1]));
+    parity("transpose", xs, |g, i| g.transpose(i[0], -1, -2));
+    parity("reshape", xs, |g, i| g.reshape(i[0], &[6, -1]));
+    // repeated rows: the gradient adds them up (embedding's scatter-add)
+    parity("select rows", xs, |g, i| g.select(i[0], 0, &[1, 0, 1, 1]));
+    parity("select axis 2", xs, |g, i| g.select(i[0], 2, &[3, 3, 0, 2, 1, 3]));
+    parity("slice", xs, |g, i| g.slice(i[0], 3, 1, 5, 2));
+    let table = rand_t(&[17, 6], 101);
+    let tokens: Vec<usize> = (0..23).map(|i| (i * 5) % 17).collect();
+    parity("embedding", std::slice::from_ref(&table), |g, i| g.select(i[0], 0, &tokens));
+    let ins = [rand_t(&[2, 3, 4], 102), rand_t(&[2, 5, 4], 103), rand_t(&[2, 1, 4], 104)];
+    parity("concat axis 1", &ins, |g, i| g.concat(i, 1));
+    let ins = [rand_t(&[3, 4], 105), rand_t(&[2, 4], 106)];
+    parity("concat axis 0", &ins, |g, i| g.concat(i, 0));
+    let ins = [rand_t(&[3, 4], 107), rand_t(&[3, 7], 108)];
+    parity("concat axis -1", &ins, |g, i| g.concat(i, -1));
+}
+
+#[test]
+fn norms_and_dropout() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let x = rand_t(&[4, 6, 10], 110);
+    let ins = [x, positive(&[10], 111), rand_t(&[10], 112)];
+    parity("layer_norm", &ins, |g, i| nn::layer_norm_forward(g, i[0], i[1], i[2], 1e-5));
+
+    // the same seed gives the same mask on both sides
+    for (shape, p) in [(&[7usize, 13][..], 0.3f32), (&[2, 3, 5, 5][..], 0.5), (&[1000][..], 0.1)] {
+        rng::seed(5);
+        let cpu = Tensor::dropout_mask(shape, p, false);
+        rng::seed(5);
+        let gpu = Tensor::dropout_mask(shape, p, true);
+        assert!(gpu.is_gpu());
+        assert_eq!(gpu.to_device(Device::Cpu).data(), cpu.data(), "dropout mask {shape:?}");
+    }
+}
+
+#[test]
+fn batch_norm_layer() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for shape in [&[6usize, 5][..], &[3, 4, 5, 3][..]] {
+        let feats = shape[1];
+        let x = rand_t(shape, 120);
+        let mut results = Vec::new();
+        for on_gpu in [false, true] {
+            let mut g = Graph::new();
+            let mut m = Model::new();
+            m.add(nn::batch_norm(&mut g, feats));
+            if on_gpu {
+                m.to(&mut g, Device::Gpu).unwrap();
+            }
+            let res = run_in(&mut g, std::slice::from_ref(&x), on_gpu, &|g, i| m.forward_mode(g, i[0], true));
+            let stats: Vec<Tensor> = m.state().iter().map(|s| g.value(s.1).unwrap().to_device(Device::Cpu)).collect();
+            results.push((res, stats));
+        }
+        let (cpu, gpu) = (&results[0], &results[1]);
+        close("batch_norm forward", &gpu.0.0, &cpu.0.0, 2e-4);
+        close("batch_norm gradient", gpu.0.1[0].as_ref().unwrap(), cpu.0.1[0].as_ref().unwrap(), 2e-4);
+        for (a, b) in gpu.1.iter().zip(&cpu.1) {
+            close("batch_norm weights and statistics", a, b, 2e-4);
+        }
+    }
+}
+
+#[test]
+fn optimizers_and_clipping() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let kinds = [
+        ("sgd", 0.0),
+        ("sgd", 0.01),
+        ("momentum", 0.01),
+        ("nesterov", 0.0),
+        ("adam", 0.01),
+        ("adamw", 0.05),
+        ("rmsprop", 0.01),
+    ];
+    let shape = [7usize, 9];
+    for (kind, wd) in kinds {
+        let mut weights = Vec::new();
+        for on_gpu in [false, true] {
+            let mut g = Graph::new();
+            let w0 = rand_t(&shape, 130);
+            let w = g.leaf_placed(if on_gpu { w0.to_device(Device::Gpu) } else { w0 }, true);
+            let mut opt = Optimizer::new(vec![w], Optimizer::parse_kind(kind).unwrap(), 0.05, wd);
+            for step in 0..4u64 {
+                let gr = rand_t(&shape, 140 + step).mul_scalar(3.0);
+                g.set_grad(w, Some(if on_gpu { gr.to_device(Device::Gpu) } else { gr })).unwrap();
+                let norm = nn::clip_grad_norm(&mut g, &[w], 2.0).unwrap();
+                assert!(norm > 2.0);
+                opt.step(&mut g).unwrap();
+            }
+            let v = g.value(w).unwrap().clone();
+            assert_eq!(v.is_gpu(), on_gpu, "{kind}: the weight moved");
+            weights.push(v);
+        }
+        close(&format!("optimizer {kind} decay {wd}"), &weights[1], &weights[0], 1e-4);
+    }
+}
+
+// ------------------------------------------------------------ whole training steps
+
+fn weights(g: &Graph, m: &Model) -> Vec<(String, Tensor)> {
+    m.state().into_iter().map(|(n, id, _)| (n, g.value(id).unwrap().to_device(Device::Cpu))).collect()
+}
+
+fn same_models(what: &str, gpu: &[(String, Tensor)], cpu: &[(String, Tensor)], tol: f32) {
+    assert_eq!(gpu.len(), cpu.len());
+    for ((n, a), (_, b)) in gpu.iter().zip(cpu) {
+        close(&format!("{what} {n}"), a, b, tol);
+    }
+}
+
+/// Builds the same model twice (one moved to the GPU), trains both with the
+/// same random numbers and compares the losses and the weights.
+#[allow(clippy::too_many_arguments)]
+fn train_parity(what: &str, build: impl Fn(&mut Graph) -> Model, opt_kind: &str, x: &Tensor, y: &Tensor, loss: Loss, batch: usize, tol: f32) {
+    let mut out = Vec::new();
+    for on_gpu in [false, true] {
+        rng::seed(7);
+        let mut g = Graph::new();
+        let m = build(&mut g);
+        if on_gpu {
+            m.to(&mut g, Device::Gpu).unwrap();
+            assert_eq!(m.device(&g), Device::Gpu);
+        }
+        let ids: Vec<usize> = m.params().iter().map(|p| p.1).collect();
+        let mut opt = Optimizer::new(ids, Optimizer::parse_kind(opt_kind).unwrap(), 0.01, 0.0);
+        rng::seed(8);
+        let mut losses = Vec::new();
+        for _ in 0..3 {
+            losses.push(nn::train_epoch(&mut g, &m, &mut opt, x, y, loss, batch, true).unwrap());
+        }
+        let pred = nn::predict(&mut g, &m, x, batch).unwrap();
+        assert_eq!(pred.is_gpu(), on_gpu);
+        assert_eq!(m.device(&g), if on_gpu { Device::Gpu } else { Device::Cpu }, "{what}: the weights moved");
+        out.push((losses, weights(&g, &m), pred));
+    }
+    let (cpu, gpu) = (&out[0], &out[1]);
+    eprintln!("{what}: CPU losses {:?}, GPU losses {:?}", cpu.0, gpu.0);
+    for (a, b) in gpu.0.iter().zip(&cpu.0) {
+        assert!((a - b).abs() <= tol * b.abs().max(1.0), "{what}: loss {a} on the GPU, {b} on the CPU");
+    }
+    same_models(what, &gpu.1, &cpu.1, tol);
+    close(&format!("{what} predictions"), &gpu.2, &cpu.2, tol);
+}
+
+#[test]
+fn mlp_training_matches_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let x = rand_t(&[64, 20], 150);
+    let y = Tensor::from_vec((0..64).map(|i| ((i * 3) % 5) as f32).collect());
+    let build = |g: &mut Graph| {
+        let mut m = Model::new();
+        m.add(nn::linear(g, 20, 33, true).unwrap());
+        m.add(Layer::Act(Unary::Relu));
+        m.add(nn::linear(g, 33, 17, true).unwrap());
+        m.add(Layer::Act(Unary::Tanh));
+        m.add(nn::linear(g, 17, 5, true).unwrap());
+        m
+    };
+    train_parity("MLP", build, "adam", &x, &y, Loss::CrossEntropy, 16, 2e-3);
+    let yr = rand_t(&[64, 5], 151);
+    train_parity("MLP mse", build, "momentum", &x, &yr, Loss::Mse, 13, 2e-3);
+}
+
+#[test]
+fn cnn_training_matches_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let x = rand_t(&[16, 3, 10, 10], 160);
+    let y = Tensor::from_vec((0..16).map(|i| (i % 5) as f32).collect());
+    let build = |g: &mut Graph| {
+        let mut m = Model::new();
+        m.add(nn::conv2d(g, 3, 8, 3, 1, 1, true).unwrap());
+        m.add(nn::batch_norm(g, 8));
+        m.add(Layer::Act(Unary::Relu));
+        m.add(Layer::MaxPool2d { k: 2, stride: 2 });
+        m.add(Layer::Dropout(0.3));
+        m.add(nn::conv2d(g, 8, 6, 3, 1, 0, true).unwrap());
+        m.add(Layer::Act(Unary::Relu));
+        m.add(Layer::Flatten);
+        m.add(nn::linear(g, 54, 5, true).unwrap());
+        m
+    };
+    train_parity("CNN", build, "nesterov", &x, &y, Loss::CrossEntropy, 8, 2e-3);
+}
+
+#[test]
+fn gpt_training_matches_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let cfg = GptConfig { vocab: 13, context: 8, layers: 2, heads: 2, dim: 16, dropout: 0.1, eps: 1e-5 };
+    let tokens = Tensor::from_vec((0..300).map(|i| ((i * i + 3 * i) % 13) as f32).collect());
+    let mut out = Vec::new();
+    for on_gpu in [false, true] {
+        rng::seed(9);
+        let mut g = Graph::new();
+        let m = llm::gpt(&mut g, &cfg).unwrap();
+        if on_gpu {
+            m.to(&mut g, Device::Gpu).unwrap();
+        }
+        let ids: Vec<usize> = m.params().iter().map(|p| p.1).collect();
+        let mut opt = Optimizer::new(ids, OptKind::Adam { beta1: 0.9, beta2: 0.95, eps: 1e-8, decoupled: true }, 3e-3, 0.1);
+        rng::seed(10);
+        let train = llm::train_text(&mut g, &m, &mut opt, &tokens, 4, 4, 8, 1.0).unwrap();
+        let eval = llm::eval_text(&mut g, &m, &tokens, 2, 4, 8).unwrap();
+        assert_eq!(m.device(&g), if on_gpu { Device::Gpu } else { Device::Cpu });
+        out.push((train, eval, weights(&g, &m)));
+    }
+    let (cpu, gpu) = (&out[0], &out[1]);
+    eprintln!("GPT: CPU loss {} / {}, GPU loss {} / {}", cpu.0, cpu.1, gpu.0, gpu.1);
+    assert!((cpu.0 - gpu.0).abs() <= 2e-3 * cpu.0.abs().max(1.0), "GPT training loss {} vs {}", gpu.0, cpu.0);
+    assert!((cpu.1 - gpu.1).abs() <= 2e-3 * cpu.1.abs().max(1.0), "GPT evaluation loss {} vs {}", gpu.1, cpu.1);
+    same_models("GPT", &gpu.2, &cpu.2, 2e-3);
+}
+
+#[test]
+fn memory_is_given_back() {
+    if !gpu_or_skip() {
+        return;
+    }
+    // other tests run at the same time, so only this test's own buffer is measured loosely
+    let t = Tensor::new(&[1 << 20], vec![1.0; 1 << 20]).unwrap().to_device(Device::Gpu);
+    assert!(t.is_gpu());
+    assert!(memory_in_use() >= 4 << 20);
+    let back = t.to_device(Device::Cpu);
+    assert_eq!(back.data()[12345], 1.0);
+    drop(t);
+    synchronize();
+}
+
+#[test]
+fn without_a_gpu_tensors_stay_on_the_cpu() {
+    // runs everywhere: "gpu" falls back to the CPU when there is no adapter
+    let t = rand_t(&[3, 4], 170).to_device(Device::Gpu);
+    assert_eq!(t.is_gpu(), available());
+    let back = t.to_device(Device::Cpu);
+    assert!(!back.is_gpu());
+    assert_eq!(back.data(), rand_t(&[3, 4], 170).data());
+}
