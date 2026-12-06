@@ -89,7 +89,7 @@ fn source(t: Tile, mode: Mode, bias: Bias) -> String {
     let (sm, sn) = (tm / 4, tn / 4);
     let (la, lb) = (bm * bk / threads, bn * bk / threads);
     assert!(tm % 4 == 0 && tn % 4 == 0 && bm4 % 8 == 0 && bn4 % 8 == 0 && ty_n % 8 == 0 && tx_n % 8 == 0);
-    assert!(bm * bk % threads == 0 && bn * bk % threads == 0 && threads % bk == 0 && threads % bm.min(threads) == 0 && threads % bn == 0);
+    assert!(bm * bk % threads == 0 && bn * bk % threads == 0 && threads.is_multiple_of(bk) && threads.is_multiple_of(bm.min(threads)) && threads.is_multiple_of(bn));
     let conv = matches!(mode, Mode::ConvFwd | Mode::ConvWgrad);
     let (ta, tb) = match mode {
         Mode::Plain(ta, tb) => (ta, tb),
@@ -303,7 +303,8 @@ fn source(t: Tile, mode: Mode, bias: Bias) -> String {
 
 /// The kernel for (`t`, `mode`, `bias`), generated on first use.
 fn kernel(t: Tile, mode: Mode, bias: Bias) -> &'static Kernel {
-    static KERNELS: OnceLock<Mutex<HashMap<(Tile, Mode, Bias), &'static Kernel>>> = OnceLock::new();
+    type Cache = HashMap<(Tile, Mode, Bias), &'static Kernel>;
+    static KERNELS: OnceLock<Mutex<Cache>> = OnceLock::new();
     let mut all = KERNELS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     all.entry((t, mode, bias)).or_insert_with(|| {
         let m = match mode {
