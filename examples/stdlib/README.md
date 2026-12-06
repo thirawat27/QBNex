@@ -27,7 +27,7 @@ qb examples/stdlib/tour.bas -o tour
 | [`ai_gpu_matmul.bas`](ai_gpu_matmul.bas) | tensor | Matrix products timed on the CPU and the GPU |
 | [`ai_gpu_train.bas`](ai_gpu_train.bas) | nn | The same MLP, CNN and LSTM trained on the CPU, then on the GPU, with the same results |
 | [`ai_gpt2_hf.bas`](ai_gpt2_hf.bas) | llm | GPT-2 small from Hugging Face's files writes text, on the CPU or the GPU (`ai_gpt2_hf <folder> gpu`; needs the downloaded model) |
-| [`ai_selfcheck.bas`](ai_selfcheck.bas) | nn, llm, vision | Checks every AI part on the CPU and the GPU against each other and prints a report to send (see [AI_TESTING.md](AI_TESTING.md)) |
+| [`ai_selfcheck.bas`](ai_selfcheck.bas) | nn, llm, vision | Checks every AI part on the CPU and the GPU against each other and prints a report to send (see [the testing guide](../../docs/manual/en/ai-testing.md)) |
 | [`ai_yolo_detect.bas`](ai_yolo_detect.bas) | vision, onnx | Finds objects in a picture with a YOLO model exported to ONNX and saves it with boxes (`ai_yolo_detect yolov8n.onnx photo.jpg`) |
 
 The programs that write files create them in the current folder and delete
