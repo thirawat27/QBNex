@@ -1270,3 +1270,27 @@ bot.Say "สวัสดี แนะนำตัวหน่อย"
 `bot.Error` กับ `LastError` เก็บข้อความไว้ API key จะไม่ปรากฏใน error, `bot.Info` หรือ
 history บอตแต่ละตัวมีบทสนทนาของตัวเอง `DIM team(1 TO 2) AS AI` จึงได้บอตสองตัวที่คุยกันเองได้
 ใช้ไม่ได้ใน web build
+
+### ให้ AI เรียกโปรแกรมของเรา
+
+<!-- docs-test: skip needs an API key or a model download -->
+```basic
+bot.Tool "weather", "อากาศตอนนี้ของเมืองที่ระบุ", "city"
+a$ = bot.Ask("ที่เชียงใหม่ฝนตกไหม")
+DO WHILE bot.ToolCalled
+    IF bot.ToolName = "weather" THEN bot.ToolResult "ฝนตกเล็กน้อย 24 องศา"
+    a$ = bot.Continue
+LOOP
+PRINT a$
+```
+
+`bot.Tool name$, description$, params$` เสนอเครื่องมือให้ AI ใช้กับทุกคำถามต่อจากนี้
+`params$` เป็นชื่ออาร์กิวเมนต์คั่นด้วยจุลภาค (ทุกตัวเป็นสตริง) หรือ JSON schema เต็มที่ขึ้นต้นด้วย `{`
+หรือเว้นว่างถ้าไม่มีอาร์กิวเมนต์ เมื่อ AI ขอใช้เครื่องมือแทนการตอบ `bot.ToolCalled` จะเป็น -1
+`bot.ToolName`, `bot.ToolArg(name$)` และ `bot.ToolArgs` (JSON) บอกว่าขออะไร
+`bot.ToolResult t$` ส่งผลของเครื่องมือนั้น (ถ้าขอหลายตัว ตัวถัดไปจะแสดงแทน) แล้ว `bot.Continue`
+ส่งผลทั้งหมดกลับไปและรอคำตอบ ซึ่งอาจขอเครื่องมืออีกก็ได้ `bot.Say` ที่ได้คำขอเครื่องมือจะพิมพ์
+`[AI wants tool name]` ถ้าถามคำถามใหม่โดยไม่ส่งผล AI จะได้รับข้อความว่าโปรแกรมไม่ได้ส่งผลให้
+ใช้ได้กับ Anthropic, OpenAI (และบริการแบบเดียวกัน), Gemini และโมเดลในเครื่องที่ chat template
+รับ tools ได้ เช่น Qwen 2.5 และ Llama 3.1 ส่วนโมเดลอื่นตอบ `this model was not trained to call tools`
+ดูตัวอย่างเต็มใน [`ai_tools.bas`](../../../examples/stdlib/ai_tools.bas)

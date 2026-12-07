@@ -56,6 +56,13 @@ DECLARE LIBRARY
     FUNCTION qb_ext_chat_info&& (BYVAL h AS _INTEGER64)
     FUNCTION qb_ext_chat_free& (BYVAL h AS _INTEGER64)
     FUNCTION qb_ext_chat_services&& ()
+    FUNCTION qb_ext_chat_tool& (BYVAL h AS _INTEGER64, BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64, BYVAL dp AS _OFFSET, BYVAL dl AS _INTEGER64, BYVAL pp AS _OFFSET, BYVAL pl AS _INTEGER64)
+    FUNCTION qb_ext_chat_tool_called& (BYVAL h AS _INTEGER64)
+    FUNCTION qb_ext_chat_tool_name&& (BYVAL h AS _INTEGER64)
+    FUNCTION qb_ext_chat_tool_arg&& (BYVAL h AS _INTEGER64, BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64)
+    FUNCTION qb_ext_chat_tool_args&& (BYVAL h AS _INTEGER64)
+    FUNCTION qb_ext_chat_tool_result& (BYVAL h AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ext_chat_continue& (BYVAL h AS _INTEGER64)
     FUNCTION qb_ext_hub_start& (BYVAL rp AS _OFFSET, BYVAL rl AS _INTEGER64)
     FUNCTION qb_ext_hub_progress# ()
     FUNCTION qb_ext_hub_total&& ()
@@ -76,6 +83,13 @@ DECLARE LIBRARY
     FUNCTION qb_ml_llm_bot_last&& (BYVAL b AS _INTEGER64)
     FUNCTION qb_ml_llm_bot_tokens&& (BYVAL b AS _INTEGER64, BYVAL which AS LONG)
     SUB qb_ml_llm_bot_free (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_tool& (BYVAL b AS _INTEGER64, BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64, BYVAL dp AS _OFFSET, BYVAL dl AS _INTEGER64, BYVAL pp AS _OFFSET, BYVAL pl AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_tool_called& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_tool_name&& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_tool_arg&& (BYVAL b AS _INTEGER64, BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_tool_args&& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_tool_result& (BYVAL b AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_continue&& (BYVAL b AS _INTEGER64)
 END DECLARE
 
 CONST AIX_API = 1
@@ -429,8 +443,107 @@ SUB AI_Say (b AS AI, txt AS STRING)
         LOOP
         PRINT
     END IF
-    IF b.AiError <> "" THEN PRINT "[AI error] "; b.AiError
+    IF b.AiError <> "" THEN
+        PRINT "[AI error] "; b.AiError
+    ELSEIF AI_ToolCalled&(b) THEN
+        ' answering a tool takes the loop of bot.ToolCalled and bot.Continue
+        PRINT "[AI wants tool "; AI_ToolName$(b); "]"
+    END IF
 END SUB
+
+' ---------------------------------------------------------------- tools
+
+' Offers the AI a tool it may ask for instead of answering: its name, what it
+' does, and its arguments (names separated by commas, each a string, or a
+' whole JSON schema starting with "{"). Answer with the loop:
+'   a$ = bot.Ask("Does it rain in Chiang Mai?")
+'   DO WHILE bot.ToolCalled
+'       IF bot.ToolName = "weather" THEN bot.ToolResult "light rain"
+'       a$ = bot.Continue
+'   LOOP
+SUB AI_Tool (b AS AI, nm AS STRING, description AS STRING, OPTIONAL params AS STRING = "")
+    DIM r AS LONG
+    IF AIx_Ready&(b) = 0 THEN EXIT SUB
+    IF b.AiKind = AIX_API THEN
+        r = qb_ext_chat_tool&(b.AiHandle, _OFFSET(nm), LEN(nm), _OFFSET(description), LEN(description), _OFFSET(params), LEN(params))
+    ELSE
+        r = qb_ml_llm_bot_tool&(b.AiHandle, _OFFSET(nm), LEN(nm), _OFFSET(description), LEN(description), _OFFSET(params), LEN(params))
+    END IF
+    AIx_Check b
+END SUB
+
+' -1 when the last answer asks for a tool that has no result yet.
+FUNCTION AI_ToolCalled& (b AS AI)
+    DIM r AS LONG
+    IF b.AiHandle = 0 THEN EXIT FUNCTION
+    IF b.AiKind = AIX_API THEN
+        r = qb_ext_chat_tool_called&(b.AiHandle)
+    ELSE
+        r = qb_ml_llm_bot_tool_called&(b.AiHandle)
+    END IF
+    IF r = 1 THEN AI_ToolCalled& = -1
+END FUNCTION
+
+' The name of the tool the AI asks for.
+FUNCTION AI_ToolName$ (b AS AI)
+    IF b.AiHandle = 0 THEN EXIT FUNCTION
+    IF b.AiKind = AIX_API THEN
+        IF qb_ext_chat_tool_name&&(b.AiHandle) > 0 THEN AI_ToolName$ = Ext_Result$
+    ELSE
+        IF qb_ml_llm_bot_tool_name&&(b.AiHandle) > 0 THEN AI_ToolName$ = AIx_MlText$
+    END IF
+END FUNCTION
+
+' One argument of the tool the AI asks for ("" when it gave none).
+FUNCTION AI_ToolArg$ (b AS AI, nm AS STRING)
+    IF b.AiHandle = 0 THEN EXIT FUNCTION
+    IF b.AiKind = AIX_API THEN
+        IF qb_ext_chat_tool_arg&&(b.AiHandle, _OFFSET(nm), LEN(nm)) > 0 THEN AI_ToolArg$ = Ext_Result$
+    ELSE
+        IF qb_ml_llm_bot_tool_arg&&(b.AiHandle, _OFFSET(nm), LEN(nm)) > 0 THEN AI_ToolArg$ = AIx_MlText$
+    END IF
+END FUNCTION
+
+' All the arguments of the tool the AI asks for, as JSON.
+FUNCTION AI_ToolArgs$ (b AS AI)
+    IF b.AiHandle = 0 THEN EXIT FUNCTION
+    IF b.AiKind = AIX_API THEN
+        IF qb_ext_chat_tool_args&&(b.AiHandle) > 0 THEN AI_ToolArgs$ = Ext_Result$
+    ELSE
+        IF qb_ml_llm_bot_tool_args&&(b.AiHandle) > 0 THEN AI_ToolArgs$ = AIx_MlText$
+    END IF
+END FUNCTION
+
+' What the tool gave; the next tool the AI asked for (if any) is then the one shown.
+SUB AI_ToolResult (b AS AI, txt AS STRING)
+    DIM r AS LONG
+    IF b.AiHandle = 0 THEN
+        AIx_Set b, "no tool call is waiting for a result"
+        EXIT SUB
+    END IF
+    IF b.AiKind = AIX_API THEN
+        r = qb_ext_chat_tool_result&(b.AiHandle, _OFFSET(txt), LEN(txt))
+    ELSE
+        r = qb_ml_llm_bot_tool_result&(b.AiHandle, _OFFSET(txt), LEN(txt))
+    END IF
+    AIx_Check b
+END SUB
+
+' Sends the tool results and waits for the answer (which may ask for a tool again).
+FUNCTION AI_Continue$ (b AS AI)
+    DIM r AS _INTEGER64
+    IF b.AiHandle = 0 THEN
+        AIx_Set b, "no tool call is waiting: ask a question first"
+        EXIT FUNCTION
+    END IF
+    IF b.AiKind = AIX_API THEN
+        IF qb_ext_chat_continue&(b.AiHandle) = 0 THEN AI_Continue$ = Ext_Result$
+    ELSE
+        r = qb_ml_llm_bot_continue&&(b.AiHandle)
+        IF r >= 0 THEN AI_Continue$ = AIx_MlText$
+    END IF
+    AIx_Check b
+END FUNCTION
 
 ' The last whole answer.
 FUNCTION AI_Last$ (b AS AI)

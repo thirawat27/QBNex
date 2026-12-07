@@ -663,6 +663,73 @@ pub extern "C" fn qb_ml_llm_bot_tokens(b: i64, which: i32) -> i64 {
     run(-1, |_| with_bot(b, |bot| Ok(if which == 0 { bot.tokens().0 } else { bot.tokens().1 } as i64)))
 }
 
+/// Offers a tool with every later question: its name, what it does, and its
+/// arguments (names separated by commas, or a whole JSON schema); 1 = done.
+///
+/// # Safety
+/// Each pointer readable for its length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ml_llm_bot_tool(b: i64, np: *const u8, nl: i64, dp: *const u8, dl: i64, pp: *const u8, pl: i64) -> i32 {
+    let (name, desc, params) = unsafe { (text(np, nl), text(dp, dl), text(pp, pl)) };
+    run(0, |_| with_bot(b, |bot| bot.tool(&name, &desc, &params).map(|_| 1).map_err(chat_err)))
+}
+
+/// 1 when the last answer asked for a tool that has no result yet, else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ml_llm_bot_tool_called(b: i64) -> i32 {
+    run(-1, |_| with_bot(b, |bot| Ok(i32::from(bot.tool_waiting().is_some()))))
+}
+
+/// The name of the tool waiting for a result ("" when none), in the result buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ml_llm_bot_tool_name(b: i64) -> i64 {
+    run(-1, |st| {
+        let s = with_bot(b, |bot| Ok(bot.tool_waiting().map(|c| c.name.clone()).unwrap_or_default()))?;
+        Ok(st.text_result(s))
+    })
+}
+
+/// One argument of the tool waiting for a result, in the result buffer.
+///
+/// # Safety
+/// `np` readable for `nl` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ml_llm_bot_tool_arg(b: i64, np: *const u8, nl: i64) -> i64 {
+    let name = unsafe { text(np, nl) };
+    run(-1, |st| {
+        let s = with_bot(b, |bot| Ok(bot.tool_waiting().map(|c| crate::llm::bot::tool_arg(&c.args, &name)).unwrap_or_default()))?;
+        Ok(st.text_result(s))
+    })
+}
+
+/// All arguments of the tool waiting for a result (JSON), in the result buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ml_llm_bot_tool_args(b: i64) -> i64 {
+    run(-1, |st| {
+        let s = with_bot(b, |bot| Ok(bot.tool_waiting().map(|c| c.args.clone()).unwrap_or_default()))?;
+        Ok(st.text_result(s))
+    })
+}
+
+/// Gives the result of the tool waiting for one; 1 = done.
+///
+/// # Safety
+/// `p` readable for `l` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ml_llm_bot_tool_result(b: i64, p: *const u8, l: i64) -> i32 {
+    let t = unsafe { text(p, l) };
+    run(0, |_| with_bot(b, |bot| bot.tool_result(&t).map(|_| 1).map_err(chat_err)))
+}
+
+/// Adds the tool results and makes the next answer, in the result buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ml_llm_bot_continue(b: i64) -> i64 {
+    run(-1, |st| {
+        let answer = with_bot(b, |bot| bot.resume(&mut st.g).map_err(chat_err))?;
+        Ok(st.text_result(answer))
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn qb_ml_llm_bot_free(b: i64) {
     BOTS.with(|v| {

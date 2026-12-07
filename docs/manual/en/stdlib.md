@@ -1357,3 +1357,30 @@ Errors never stop the program: `Ask` returns `""`, `Say` prints
 key never appears in an error, `bot.Info` or the history. Each bot keeps its
 own conversation, so `DIM team(1 TO 2) AS AI` gives two bots that can talk to
 each other. Not available in the web build.
+
+### Letting the AI call your program
+
+<!-- docs-test: skip needs an API key or a model download -->
+```basic
+bot.Tool "weather", "The weather of a city now", "city"
+a$ = bot.Ask("Does it rain in Chiang Mai?")
+DO WHILE bot.ToolCalled
+    IF bot.ToolName = "weather" THEN bot.ToolResult "light rain, 24 C"
+    a$ = bot.Continue
+LOOP
+PRINT a$
+```
+
+`bot.Tool name$, description$, params$` offers a tool with every later
+question. `params$` is argument names separated by commas (each a string), a
+whole JSON schema starting with `{`, or empty for none. When the AI asks for a
+tool instead of answering, `bot.ToolCalled` is -1; `bot.ToolName`,
+`bot.ToolArg(name$)` and `bot.ToolArgs` (JSON) say what it wants.
+`bot.ToolResult t$` gives that tool's result (when it asked for several, the
+next one shows), and `bot.Continue` sends the results and waits for the answer,
+which may ask for a tool again. `bot.Say` prints `[AI wants tool name]` for a
+tool request. Asking a new question without giving results tells the AI that
+the program gave none. Works with Anthropic, OpenAI (and the services like
+it), Gemini, and local models whose chat template takes tools, such as Qwen 2.5
+and Llama 3.1; others answer `this model was not trained to call tools`. See
+[`ai_tools.bas`](../../../examples/stdlib/ai_tools.bas) for a whole program.

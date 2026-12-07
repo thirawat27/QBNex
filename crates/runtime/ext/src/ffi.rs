@@ -551,6 +551,70 @@ pub unsafe extern "C" fn qb_ext_chat_image(h: i64, p: *const u8, pl: i64) -> i32
     status(on_chat(h, |c| c.image(&p)))
 }
 
+/// Offers a tool with every later question: its name, what it does, and its
+/// arguments (names separated by commas, or a whole JSON schema). 0 or -1.
+///
+/// # Safety
+/// Pointer/length pairs valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_chat_tool(h: i64, name: *const u8, nl: i64, desc: *const u8, dl: i64, params: *const u8, pl: i64) -> i32 {
+    let (name, desc, params) = unsafe { (text(name, nl), text(desc, dl), text(params, pl)) };
+    status(on_chat(h, |c| c.tool(&name, &desc, &params)))
+}
+
+/// 1 when the last answer asked for a tool that has no result yet, 0 when
+/// not, -1 on a bad handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_tool_called(h: i64) -> i32 {
+    on_chat(h, |c| Ok(i32::from(c.tool_waiting().is_some()))).unwrap_or(-1)
+}
+
+/// Makes the name of the tool waiting for a result the result ("" when none); its length or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_tool_name(h: i64) -> i64 {
+    text_result(on_chat(h, |c| Ok(c.tool_waiting().map(|t| t.name.clone()).unwrap_or_default())))
+}
+
+/// Makes one argument of the tool waiting for a result the result (a string
+/// as it is, anything else as JSON, "" when missing); its length or -1.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_chat_tool_arg(h: i64, name: *const u8, nl: i64) -> i64 {
+    let name = unsafe { text(name, nl) };
+    text_result(on_chat(h, |c| Ok(c.tool_waiting().map(|t| chat::tool_arg(&t.args, &name)).unwrap_or_default())))
+}
+
+/// Makes all the arguments of the tool waiting for a result (JSON) the result; its length or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_tool_args(h: i64) -> i64 {
+    text_result(on_chat(h, |c| Ok(c.tool_waiting().map(|t| t.args.clone()).unwrap_or_default())))
+}
+
+/// Gives the result of the tool waiting for one; 0 or -1.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_chat_tool_result(h: i64, t: *const u8, tl: i64) -> i32 {
+    let t = unsafe { text(t, tl) };
+    status(on_chat(h, |c| c.tool_result(&t)))
+}
+
+/// Sends the tool results and waits for the next answer, which becomes the
+/// result. 0 or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_continue(h: i64) -> i32 {
+    match on_chat(h, chat::Chat::resume) {
+        Ok(r) => {
+            ok_result(r.text.into_bytes());
+            0
+        }
+        Err(()) => -1,
+    }
+}
+
 /// Adds a line to the history without sending it: role "user", or "ai" /
 /// "assistant" for an answer. 0 or -1.
 ///

@@ -20,12 +20,12 @@
 
 | สถานะ | Task |
 |---|---|
-| เสร็จและ commit แล้ว | A1–A13, B1–B4, C1, D1, D3, D7 |
-| ยังไม่เริ่ม | D2, D4, D5, D6, D8, D9, Z |
+| เสร็จและ commit แล้ว | A1–A13, B1–B4, C1, D1, D3, D6, D7 |
+| ยังไม่เริ่ม | D2, D4, D5, D8, D9, Z |
 
 ผลเทสต์: `cargo test -p qb-ml` ผ่านทั้งหมด (lib 220 ผ่าน, ข้าม 1 คือ `gpt2_small_speed_on_cpu_and_gpu` ที่ต้องใช้น้ำหนัก GPT-2 จริง), `--features gpu --lib llm::` ผ่าน 68, clippy qb-ml ทั้งสองแบบสะอาด, `cargo test -p qb-ext` ผ่าน 54 (ข้าม 2), `cargo check -p qb-ext --target wasm32-unknown-unknown` ผ่าน, clippy qb-ext สะอาด (แก้ `chat.rs:1204` แล้ว)
 
-conformance (หลัง `scripts\setup_win.cmd`): `--filter ai_` ผ่าน 3/3 และ `--filter ml_llm` ผ่าน 2/2 ยังไม่ได้รันการตรวจทั้ง workspace (อยู่ใน Task Z)
+conformance (หลัง `scripts\setup_win.cmd`): `--filter ai_` ผ่าน 4/4 และ `--filter ml_llm` ผ่าน 2/2 ยังไม่ได้รันการตรวจทั้ง workspace (อยู่ใน Task Z)
 
 commit แล้วบน branch `feat/llm-all-models` แบบรวมตามทาง (ไม่ได้แยกทีละ task เพราะไฟล์เดียวกันมีงานหลาย task): `4610bb89` ทาง A + D1 + D3 (qb-ml), `dbde5cb8` ทาง B + A13 + D7 (qb-ext), `7e041151` C1 + ตัวห่อ BASIC + เอกสาร + conformance ช่อง "Commit" ของ task ที่เสร็จจึงติ๊กแล้ว
 
@@ -1046,9 +1046,9 @@ PRINT a$
 - `bot.Say` เมื่อโมเดลขอเรียกเครื่องมือ: พิมพ์ `[AI wants tool weather]` แล้วจบ (ผู้ใช้ต้องใช้ลูปข้างบน)
 - API: Anthropic `tools` + บล็อก `tool_use`/`tool_result`, OpenAI `tools` (`type: function`) + `tool_calls`/role `tool`, Gemini `functionDeclarations` + `functionCall`/`functionResponse` (ตรวจรูปแบบกับเอกสารทางการของแต่ละเจ้าก่อนเขียน และเพิ่มลงหัวข้อแหล่งอ้างอิง) ระหว่าง stream ให้ประกอบ JSON อาร์กิวเมนต์จาก delta ให้ครบก่อนตั้ง `ToolCalled`
 - ในเครื่อง: ส่ง `tools` เข้าเทมเพลต (ตัวแปร `tools` ของ `apply_chat_template`) แล้วแยกคำตอบสองรูปแบบ: `<tool_call>{json}</tool_call>` (Qwen2.5/Qwen3 แบบ Hermes) และ JSON ล้วน `{"name": ..., "parameters": ...}` (Llama 3.1+) ผลเครื่องมือส่งกลับเป็น role `tool` (หรือ `ipython` ถ้าเทมเพลตใช้) โมเดลที่เทมเพลตไม่อ้าง `tools` เลย → `bot.Tool` ตั้ง error `"this model was not trained to call tools"` ตอนโหลด
-- [ ] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน:** Rust `tool_requests_and_results_round_trip` ทั้งสาม API (request ที่ส่งต้องมีรูปแบบถูก, reply แยกได้ชื่อ+อาร์กิวเมนต์, ส่งผลกลับแล้วได้ข้อความ) กับเซิร์ฟเวอร์จำลอง (ขยายให้ตอบคำขอเครื่องมือได้), `streamed_tool_arguments_are_joined`, `local_tool_calls_are_parsed` (สตริงตัวอย่างของทั้งสองรูปแบบ + template fixture ของ qwen25 ที่มี tools); conformance `ai_tools.bas` ตามโค้ดข้างบนกับเซิร์ฟเวอร์จำลอง
-- [ ] **ขั้น 2–4:** เขียนโค้ด, `gen-library.ps1`, เอกสาร (หัวข้อย่อย "ให้ AI เรียกโปรแกรมของเรา") และ `ai_tools.bas` (เครื่องคิดเลข + เวลาปัจจุบัน)
-- [ ] **ขั้น 5: Commit** `feat(ai): tool calls for API and local models`
+- [x] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน:** Rust `tool_requests_and_results_round_trip` ทั้งสาม API (request ที่ส่งต้องมีรูปแบบถูก, reply แยกได้ชื่อ+อาร์กิวเมนต์, ส่งผลกลับแล้วได้ข้อความ) กับเซิร์ฟเวอร์จำลอง (ขยายให้ตอบคำขอเครื่องมือได้), `streamed_tool_arguments_are_joined`, `local_tool_calls_are_parsed` (สตริงตัวอย่างของทั้งสองรูปแบบ + template fixture ของ qwen25 ที่มี tools); conformance `ai_tools.bas` ตามโค้ดข้างบนกับเซิร์ฟเวอร์จำลอง
+- [x] **ขั้น 2–4:** เขียนโค้ด, `gen-library.ps1`, เอกสาร (หัวข้อย่อย "ให้ AI เรียกโปรแกรมของเรา") และ `ai_tools.bas` (เครื่องคิดเลข + เวลาปัจจุบัน)
+- [x] **ขั้น 5: Commit** `feat(ai): tool calls for API and local models`
 
 ### Task D7: ส่งรูปภาพให้ AI (vision ผ่าน API)
 

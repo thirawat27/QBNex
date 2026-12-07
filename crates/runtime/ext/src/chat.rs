@@ -131,6 +131,85 @@ const DEFAULT_TIMEOUT_MS: i64 = 300_000;
 pub enum Role {
     User,
     Assistant,
+    /// The program's results for the tools the answer before asked for; the
+    /// text of the line is unused (the results are in [`Chat::results`]).
+    Tool,
+}
+
+/// A tool the program offers the model: its name, what it does and the JSON
+/// schema of its arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    pub schema: Value,
+}
+
+/// The model asking for a tool instead of (or after) answering.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    /// The arguments as JSON text (an object).
+    pub args: String,
+    /// Gemini's whole part, sent back unchanged: it may carry a thought
+    /// signature the service checks when the conversation goes on.
+    pub raw: Option<Value>,
+}
+
+/// The program's answer to one [`ToolCall`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolResult {
+    pub id: String,
+    pub name: String,
+    pub text: String,
+}
+
+/// What a result says when the program asked something new without giving
+/// it: every call needs a result before the conversation can go on.
+const NO_RESULT: &str = "the program gave no result for this tool";
+
+/// Checks a tool name: 1 to 64 letters, digits, `_` or `-` (what all three APIs accept).
+pub fn check_tool_name(name: &str) -> Result<(), String> {
+    let ok = !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if ok { Ok(()) } else { Err(format!("tool name \"{}\" must be 1 to 64 letters, digits, _ or -", clip(name, 80))) }
+}
+
+/// The argument schema of a tool from what the program wrote: "" for no
+/// arguments, names separated by commas (each a required string), or a whole
+/// JSON schema starting with "{".
+pub fn tool_schema(params: &str) -> Result<Value, String> {
+    let p = params.trim();
+    if p.starts_with('{') {
+        let v: Value = serde_json::from_str(p).map_err(|e| format!("the tool's JSON schema does not parse: {e}"))?;
+        if !v.is_object() {
+            return Err("the tool's JSON schema must be an object".into());
+        }
+        return Ok(v);
+    }
+    let mut props = serde_json::Map::new();
+    let mut required = Vec::new();
+    for name in p.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        check_tool_name(name).map_err(|_| format!("tool argument \"{}\" must be letters, digits, _ or -", clip(name, 80)))?;
+        props.insert(name.to_string(), json!({"type": "string"}));
+        required.push(name.to_string());
+    }
+    Ok(json!({"type": "object", "properties": props, "required": required}))
+}
+
+/// The arguments of a call as JSON (an empty object when they do not parse).
+fn args_value(args: &str) -> Value {
+    serde_json::from_str::<Value>(args).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
+}
+
+/// One argument of a call: a string as it is, anything else as JSON text,
+/// "" when it is missing.
+pub fn tool_arg(args: &str, name: &str) -> String {
+    match args_value(args).get(name.trim()) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+    }
 }
 
 /// One conversation with one service.
@@ -153,6 +232,15 @@ pub struct Chat {
     pub timeout_ms: i64,
     /// The last complete answer.
     pub last: Reply,
+    /// The tools offered with every question.
+    pub tools: Vec<Tool>,
+    /// The tool calls of an answer: (index in `history`, the calls).
+    pub calls: Vec<(usize, Vec<ToolCall>)>,
+    /// The results of a [`Role::Tool`] line: (index in `history`, the results).
+    pub results: Vec<(usize, Vec<ToolResult>)>,
+    /// The calls of the last answer, and the results given so far in order.
+    waiting: Vec<ToolCall>,
+    answers: Vec<String>,
     pending: Option<Pending>,
 }
 
@@ -172,6 +260,8 @@ pub struct Reply {
     pub stop: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// The tools the model asked for (none: the answer is complete).
+    pub calls: Vec<ToolCall>,
 }
 
 /// A streamed answer that has not been written into the history yet.
@@ -214,6 +304,11 @@ impl Chat {
             top_p: None,
             timeout_ms: DEFAULT_TIMEOUT_MS,
             last: Reply::default(),
+            tools: Vec::new(),
+            calls: Vec::new(),
+            results: Vec::new(),
+            waiting: Vec::new(),
+            answers: Vec::new(),
             pending: None,
         })
     }
@@ -290,6 +385,24 @@ impl Chat {
                 headers.push_str("anthropic-version: 2026-10-21\r\n");
                 let mut messages = Vec::with_capacity(self.history.len());
                 for (i, (r, t)) in self.history.iter().enumerate() {
+                    if *r == Role::Tool {
+                        let content: Vec<Value> =
+                            self.results_of(i).iter().map(|x| json!({"type": "tool_result", "tool_use_id": x.id, "content": x.text})).collect();
+                        messages.push(json!({"role": "user", "content": content}));
+                        continue;
+                    }
+                    let calls = self.calls_of(i);
+                    if !calls.is_empty() {
+                        let mut content = Vec::with_capacity(calls.len() + 1);
+                        if !t.is_empty() {
+                            content.push(json!({"type": "text", "text": t}));
+                        }
+                        for c in calls {
+                            content.push(json!({"type": "tool_use", "id": c.id, "name": c.name, "input": args_value(&c.args)}));
+                        }
+                        messages.push(json!({"role": "assistant", "content": content}));
+                        continue;
+                    }
                     let pics = self.images_of(i);
                     if pics.is_empty() {
                         messages.push(json!({"role": role(*r, "assistant"), "content": t}));
@@ -316,6 +429,9 @@ impl Chat {
                     b["system"] = json!(self.system);
                 }
                 b["messages"] = Value::Array(messages);
+                if !self.tools.is_empty() {
+                    b["tools"] = self.tools.iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.schema})).collect();
+                }
                 // no temperature or top_p: this API version answers 400 to them
                 if stream {
                     b["stream"] = json!(true);
@@ -331,6 +447,20 @@ impl Chat {
                     messages.push(json!({"role": "system", "content": self.system}));
                 }
                 for (i, (r, t)) in self.history.iter().enumerate() {
+                    if *r == Role::Tool {
+                        for x in self.results_of(i) {
+                            messages.push(json!({"role": "tool", "tool_call_id": x.id, "content": x.text}));
+                        }
+                        continue;
+                    }
+                    let calls = self.calls_of(i);
+                    if !calls.is_empty() {
+                        let list: Vec<Value> =
+                            calls.iter().map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.args}})).collect();
+                        let content = if t.is_empty() { Value::Null } else { json!(t) };
+                        messages.push(json!({"role": "assistant", "content": content, "tool_calls": list}));
+                        continue;
+                    }
                     let pics = self.images_of(i);
                     if pics.is_empty() {
                         messages.push(json!({"role": role(*r, "assistant"), "content": t}));
@@ -347,6 +477,13 @@ impl Chat {
                     messages.push(json!({"role": role(*r, "assistant"), "content": content}));
                 }
                 let mut b = json!({"model": self.model, "messages": messages});
+                if !self.tools.is_empty() {
+                    b["tools"] = self
+                        .tools
+                        .iter()
+                        .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.schema}}))
+                        .collect();
+                }
                 if self.max_tokens > 0 {
                     // OpenAI has deprecated max_tokens (o-series models refuse it); the
                     // other servers document max_tokens
@@ -375,6 +512,33 @@ impl Chat {
                 let model = self.model.strip_prefix("models/").unwrap_or(&self.model);
                 let mut contents = Vec::with_capacity(self.history.len());
                 for (i, (r, t)) in self.history.iter().enumerate() {
+                    if *r == Role::Tool {
+                        let parts: Vec<Value> = self
+                            .results_of(i)
+                            .iter()
+                            .map(|x| {
+                                let mut f = json!({"name": x.name, "response": {"result": x.text}});
+                                if !x.id.is_empty() {
+                                    f["id"] = json!(x.id);
+                                }
+                                json!({"functionResponse": f})
+                            })
+                            .collect();
+                        contents.push(json!({"role": "user", "parts": parts}));
+                        continue;
+                    }
+                    let calls = self.calls_of(i);
+                    if !calls.is_empty() {
+                        let mut parts = Vec::with_capacity(calls.len() + 1);
+                        if !t.is_empty() {
+                            parts.push(json!({"text": t}));
+                        }
+                        for c in calls {
+                            parts.push(c.raw.clone().unwrap_or_else(|| json!({"functionCall": {"name": c.name, "args": args_value(&c.args)}})));
+                        }
+                        contents.push(json!({"role": "model", "parts": parts}));
+                        continue;
+                    }
                     let mut parts = Vec::new();
                     for p in self.images_of(i) {
                         parts.push(match image_source(p)? {
@@ -391,6 +555,22 @@ impl Chat {
                     b["systemInstruction"] = json!({"parts": [{"text": self.system}]});
                 }
                 b["contents"] = Value::Array(contents);
+                if !self.tools.is_empty() {
+                    let decls: Vec<Value> = self
+                        .tools
+                        .iter()
+                        .map(|t| {
+                            let mut d = json!({"name": t.name, "description": t.description});
+                            // Gemini refuses an object schema without properties: a tool without
+                            // arguments leaves the schema out
+                            if t.schema.get("properties").and_then(Value::as_object).is_some_and(|p| !p.is_empty()) {
+                                d["parameters"] = t.schema.clone();
+                            }
+                            d
+                        })
+                        .collect();
+                    b["tools"] = json!([{"functionDeclarations": decls}]);
+                }
                 let mut config = serde_json::Map::new();
                 if self.max_tokens > 0 {
                     config.insert("maxOutputTokens".into(), json!(self.max_tokens));
@@ -433,6 +613,100 @@ impl Chat {
         self.images.iter().find(|(i, _)| *i == line).map_or(&[], |(_, v)| v.as_slice())
     }
 
+    fn calls_of(&self, line: usize) -> &[ToolCall] {
+        self.calls.iter().find(|(i, _)| *i == line).map_or(&[], |(_, v)| v.as_slice())
+    }
+
+    fn results_of(&self, line: usize) -> &[ToolResult] {
+        self.results.iter().find(|(i, _)| *i == line).map_or(&[], |(_, v)| v.as_slice())
+    }
+
+    /// Offers a tool with every later question (a tool of the same name is
+    /// replaced). `params`: see [`tool_schema`].
+    pub fn tool(&mut self, name: &str, description: &str, params: &str) -> Result<(), String> {
+        let name = name.trim();
+        check_tool_name(name)?;
+        let t = Tool { name: name.to_string(), description: description.trim().to_string(), schema: tool_schema(params)? };
+        match self.tools.iter_mut().find(|x| x.name == t.name) {
+            Some(x) => *x = t,
+            None => self.tools.push(t),
+        }
+        Ok(())
+    }
+
+    /// The first call of the last answer that has no result yet.
+    pub fn tool_waiting(&mut self) -> Option<&ToolCall> {
+        self.catch_up();
+        self.waiting.get(self.answers.len())
+    }
+
+    /// Gives the result of the call [`Chat::tool_waiting`] shows; the next call
+    /// then waits for its own.
+    pub fn tool_result(&mut self, text: &str) -> Result<(), String> {
+        if self.tool_waiting().is_none() {
+            return Err("no tool call is waiting for a result".into());
+        }
+        self.answers.push(text.to_string());
+        Ok(())
+    }
+
+    /// Sends the results of the tools the last answer asked for and waits for
+    /// the next answer (which may ask for tools again).
+    pub fn resume(&mut self) -> Result<Reply, String> {
+        self.settle();
+        if self.waiting.is_empty() {
+            return Err("no tool call is waiting: ask a question first".into());
+        }
+        if let Some(c) = self.waiting.get(self.answers.len()) {
+            return Err(format!("the result of tool {} is missing: give it with ToolResult first", c.name));
+        }
+        let (waiting, answers) = (std::mem::take(&mut self.waiting), std::mem::take(&mut self.answers));
+        self.push_results(&waiting, &answers);
+        match self.send() {
+            Ok(r) => {
+                self.record(r.clone());
+                Ok(r)
+            }
+            Err(e) => {
+                self.history.pop();
+                self.results.pop();
+                self.waiting = waiting;
+                self.answers = answers;
+                Err(self.clean(e))
+            }
+        }
+    }
+
+    fn push_results(&mut self, calls: &[ToolCall], answers: &[String]) {
+        self.history.push((Role::Tool, String::new()));
+        let at = self.history.len() - 1;
+        let list = calls.iter().zip(answers).map(|(c, a)| ToolResult { id: c.id.clone(), name: c.name.clone(), text: a.clone() }).collect();
+        self.results.push((at, list));
+    }
+
+    /// Before a new question: every call of the last answer needs a result in
+    /// the conversation, so the ones the program did not give say so.
+    fn close_tools(&mut self) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let waiting = std::mem::take(&mut self.waiting);
+        let mut answers = std::mem::take(&mut self.answers);
+        answers.resize(waiting.len(), NO_RESULT.to_string());
+        self.push_results(&waiting, &answers);
+    }
+
+    /// Adds a complete answer (and the calls it asks for) to the history.
+    fn record(&mut self, r: Reply) {
+        self.history.push((Role::Assistant, r.text.clone()));
+        if !r.calls.is_empty() {
+            self.calls.push((self.history.len() - 1, r.calls.clone()));
+        }
+        self.waiting = r.calls.clone();
+        self.answers.clear();
+        self.last = r;
+    }
+
     /// Attaches an image (a file, or an http(s) URL) to the next question. The
     /// file is checked now so a wrong path is reported at once, and read again
     /// when each request is built: the history keeps only the path.
@@ -472,13 +746,13 @@ impl Chat {
     /// the answer join the history; on failure the history is left as it was.
     pub fn ask(&mut self, text: &str) -> Result<Reply, String> {
         self.settle();
+        self.close_tools();
         self.history.push((Role::User, text.to_string()));
         self.take_images();
         let result = self.send();
         match result {
             Ok(r) => {
-                self.history.push((Role::Assistant, r.text.clone()));
-                self.last = r.clone();
+                self.record(r.clone());
                 Ok(r)
             }
             Err(e) => {
@@ -502,6 +776,7 @@ impl Chat {
     /// later question calls) writes the question and the answer into the history.
     pub fn start(&mut self, text: &str) -> Result<Stream, String> {
         self.settle();
+        self.close_tools();
         self.history.push((Role::User, text.to_string()));
         self.take_images();
         let req = self.request(true);
@@ -540,13 +815,14 @@ impl Chat {
             p.stream.shared.cancel.store(true, Ordering::Relaxed);
             return;
         }
-        if st.error.is_none() {
+        let reply = st.error.is_none().then(|| st.reply.clone());
+        drop(st);
+        if let Some(reply) = reply {
             self.history.push((Role::User, p.user));
             if !p.images.is_empty() {
                 self.images.push((self.history.len() - 1, p.images));
             }
-            self.history.push((Role::Assistant, st.reply.text.clone()));
-            self.last = st.reply.clone();
+            self.record(reply);
         }
     }
 
@@ -574,6 +850,10 @@ impl Chat {
         self.history.clear();
         self.images.clear();
         self.next_images.clear();
+        self.calls.clear();
+        self.results.clear();
+        self.waiting.clear();
+        self.answers.clear();
         self.last = Reply::default();
     }
 
@@ -586,11 +866,32 @@ impl Chat {
             v.push(json!({"role": "system", "content": self.system}));
         }
         for (i, (r, t)) in self.history.iter().enumerate() {
-            let mut m = json!({"role": if *r == Role::User { "user" } else { "assistant" }, "content": t});
+            let role = match r {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+                Role::Tool => "tool",
+            };
+            let mut m = json!({"role": role, "content": t});
             // the paths, never the image bytes: the file stays small
             let pics = self.images_of(i);
             if !pics.is_empty() {
                 m["images"] = json!(pics);
+            }
+            let calls = self.calls_of(i);
+            if !calls.is_empty() {
+                m["tool_calls"] = calls
+                    .iter()
+                    .map(|c| {
+                        let mut x = json!({"id": c.id, "name": c.name, "arguments": args_value(&c.args)});
+                        if let Some(raw) = &c.raw {
+                            x["raw"] = raw.clone();
+                        }
+                        x
+                    })
+                    .collect();
+            }
+            if *r == Role::Tool {
+                m["results"] = self.results_of(i).iter().map(|x| json!({"id": x.id, "name": x.name, "content": x.text})).collect();
             }
             v.push(m);
         }
@@ -606,6 +907,8 @@ impl Chat {
         let mut system = None;
         let mut history = Vec::with_capacity(items.len());
         let mut images = Vec::new();
+        let (mut calls, mut results) = (Vec::new(), Vec::new());
+        let text_of = |x: &Value, key: &str| x.get(key).and_then(Value::as_str).unwrap_or("").to_string();
         for (i, item) in items.iter().enumerate() {
             let role = item.get("role").and_then(Value::as_str).unwrap_or("");
             if let Some(list) = item.get("images").and_then(Value::as_array) {
@@ -614,17 +917,45 @@ impl Chat {
                     images.push((history.len(), pics));
                 }
             }
+            if let Some(list) = item.get("tool_calls").and_then(Value::as_array) {
+                let found: Vec<ToolCall> = list
+                    .iter()
+                    .map(|c| ToolCall {
+                        id: text_of(c, "id"),
+                        name: text_of(c, "name"),
+                        args: c.get("arguments").filter(|a| a.is_object()).map_or_else(|| "{}".to_string(), Value::to_string),
+                        raw: c.get("raw").cloned(),
+                    })
+                    .collect();
+                if !found.is_empty() {
+                    calls.push((history.len(), found));
+                }
+            }
             let content = item.get("content").and_then(Value::as_str).ok_or_else(|| format!("message {} of the conversation has no text \"content\"", i + 1))?;
             match role.to_ascii_lowercase().as_str() {
                 "system" => system = Some(content.to_string()),
                 "user" => history.push((Role::User, content.to_string())),
                 "assistant" | "ai" | "model" => history.push((Role::Assistant, content.to_string())),
-                _ => return Err(format!("message {} of the conversation has role \"{}\"; known: user, assistant, system", i + 1, clip(role, 40))),
+                "tool" => {
+                    let list = item.get("results").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+                    let found = list.iter().map(|x| ToolResult { id: text_of(x, "id"), name: text_of(x, "name"), text: text_of(x, "content") }).collect();
+                    results.push((history.len(), found));
+                    history.push((Role::Tool, String::new()));
+                }
+                _ => return Err(format!("message {} of the conversation has role \"{}\"; known: user, assistant, tool, system", i + 1, clip(role, 40))),
             }
         }
         self.settle();
+        // an answer whose calls have no results yet still waits for them
+        self.waiting = match calls.last() {
+            Some((at, c)) if at + 1 == history.len() => c.clone(),
+            _ => Vec::new(),
+        };
+        self.answers.clear();
         self.history = history;
         self.images = images;
+        self.calls = calls;
+        self.results = results;
         self.next_images.clear();
         if let Some(s) = system {
             self.system = s;
@@ -750,6 +1081,23 @@ fn gemini_text(v: &Value) -> String {
     text
 }
 
+/// The function calls of a Gemini candidate. Each keeps its whole part, which
+/// goes back unchanged in the next request.
+fn gemini_calls(v: &Value) -> Vec<ToolCall> {
+    let mut calls = Vec::new();
+    for p in v.pointer("/candidates/0/content/parts").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(f) = p.get("functionCall") {
+            calls.push(ToolCall {
+                id: str_at(f, "/id").to_string(),
+                name: str_at(f, "/name").to_string(),
+                args: f.get("args").filter(|a| a.is_object()).map_or_else(|| "{}".to_string(), Value::to_string),
+                raw: Some(p.clone()),
+            });
+        }
+    }
+    calls
+}
+
 /// An error when a Gemini answer was blocked.
 fn gemini_blocked(v: &Value) -> Result<(), String> {
     let reason = str_at(v, "/candidates/0/finishReason");
@@ -784,8 +1132,15 @@ pub fn parse_reply(api: Api, status: u16, body: &[u8]) -> Result<Reply, String> 
                 return Err("anthropic declined the request (refusal)".into());
             }
             for block in v.get("content").and_then(Value::as_array).into_iter().flatten() {
-                if block.get("type").and_then(Value::as_str) == Some("text") {
-                    r.text.push_str(str_at(block, "/text"));
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => r.text.push_str(str_at(block, "/text")),
+                    Some("tool_use") => r.calls.push(ToolCall {
+                        id: str_at(block, "/id").to_string(),
+                        name: str_at(block, "/name").to_string(),
+                        args: block.get("input").filter(|a| a.is_object()).map_or_else(|| "{}".to_string(), Value::to_string),
+                        raw: None,
+                    }),
+                    _ => {}
                 }
             }
             r.input_tokens = u64_at(&v, "/usage/input_tokens").unwrap_or(0);
@@ -797,6 +1152,15 @@ pub fn parse_reply(api: Api, status: u16, body: &[u8]) -> Result<Reply, String> 
             }
             // content is null when the model only called a tool
             r.text = str_at(&v, "/choices/0/message/content").to_string();
+            for c in v.pointer("/choices/0/message/tool_calls").and_then(Value::as_array).into_iter().flatten() {
+                let args = str_at(c, "/function/arguments");
+                r.calls.push(ToolCall {
+                    id: str_at(c, "/id").to_string(),
+                    name: str_at(c, "/function/name").to_string(),
+                    args: if args.trim().is_empty() { "{}".to_string() } else { args.to_string() },
+                    raw: None,
+                });
+            }
             r.stop = str_at(&v, "/choices/0/finish_reason").to_string();
             r.input_tokens = u64_at(&v, "/usage/prompt_tokens").unwrap_or(0);
             r.output_tokens = u64_at(&v, "/usage/completion_tokens").unwrap_or(0);
@@ -807,6 +1171,7 @@ pub fn parse_reply(api: Api, status: u16, body: &[u8]) -> Result<Reply, String> 
                 return Err(format!("{name}: the answer holds no candidates"));
             }
             r.text = gemini_text(&v);
+            r.calls = gemini_calls(&v);
             r.stop = str_at(&v, "/candidates/0/finishReason").to_string();
             // thinking tokens are not part of the answer
             r.input_tokens = u64_at(&v, "/usageMetadata/promptTokenCount").unwrap_or(0);
@@ -881,6 +1246,12 @@ pub enum StreamStep {
     Usage { input: Option<u64>, output: Option<u64> },
     Stop(String),
     Done,
+    /// A tool call begins. `index` names it for the [`StreamStep::ToolArgs`]
+    /// that follow (None: a whole call that nothing continues); a call already
+    /// begun under the same index is continued instead.
+    ToolStart { index: Option<usize>, id: String, name: String, args: String, raw: Option<Value> },
+    /// More of the JSON text of a call's arguments.
+    ToolArgs { index: usize, json: String },
 }
 
 /// What one event of a stream of `api` means: text to show, token counts, why
@@ -913,6 +1284,23 @@ pub fn stream_piece(api: Api, event: &str, data: &str) -> Result<Vec<StreamStep>
                     output: u64_at(&v, "/message/usage/output_tokens"),
                 }),
                 "content_block_delta" if str_at(&v, "/delta/type") == "text_delta" => text(&mut steps, str_at(&v, "/delta/text")),
+                "content_block_start" if str_at(&v, "/content_block/type") == "tool_use" => {
+                    // the input starts as {} and arrives in pieces; one given whole is kept
+                    let input = v.pointer("/content_block/input").filter(|i| i.as_object().is_some_and(|o| !o.is_empty()));
+                    steps.push(StreamStep::ToolStart {
+                        index: Some(u64_at(&v, "/index").unwrap_or(0) as usize),
+                        id: str_at(&v, "/content_block/id").to_string(),
+                        name: str_at(&v, "/content_block/name").to_string(),
+                        args: input.map_or_else(String::new, Value::to_string),
+                        raw: None,
+                    });
+                }
+                "content_block_delta" if str_at(&v, "/delta/type") == "input_json_delta" => {
+                    let json = str_at(&v, "/delta/partial_json");
+                    if !json.is_empty() {
+                        steps.push(StreamStep::ToolArgs { index: u64_at(&v, "/index").unwrap_or(0) as usize, json: json.to_string() });
+                    }
+                }
                 "message_delta" => {
                     let stop = str_at(&v, "/delta/stop_reason");
                     if stop == "refusal" {
@@ -932,6 +1320,15 @@ pub fn stream_piece(api: Api, event: &str, data: &str) -> Result<Vec<StreamStep>
         Api::OpenAi => {
             // the first piece only names the role; the last one (choices empty) holds the counts
             text(&mut steps, str_at(&v, "/choices/0/delta/content"));
+            for (pos, c) in v.pointer("/choices/0/delta/tool_calls").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                let index = u64_at(c, "/index").map_or(pos, |i| i as usize);
+                let (id, name, args) = (str_at(c, "/id"), str_at(c, "/function/name"), str_at(c, "/function/arguments"));
+                if !id.is_empty() || !name.is_empty() {
+                    steps.push(StreamStep::ToolStart { index: Some(index), id: id.into(), name: name.into(), args: args.into(), raw: None });
+                } else if !args.is_empty() {
+                    steps.push(StreamStep::ToolArgs { index, json: args.into() });
+                }
+            }
             let stop = str_at(&v, "/choices/0/finish_reason");
             if !stop.is_empty() {
                 steps.push(StreamStep::Stop(stop.to_string()));
@@ -945,6 +1342,9 @@ pub fn stream_piece(api: Api, event: &str, data: &str) -> Result<Vec<StreamStep>
             // finish reason is what says the answer is complete
             gemini_blocked(&v)?;
             text(&mut steps, &gemini_text(&v));
+            for c in gemini_calls(&v) {
+                steps.push(StreamStep::ToolStart { index: None, id: c.id, name: c.name, args: c.args, raw: c.raw });
+            }
             if v.get("usageMetadata").is_some() {
                 steps.push(StreamStep::Usage {
                     input: u64_at(&v, "/usageMetadata/promptTokenCount"),
@@ -1000,6 +1400,8 @@ impl StreamJob {
         let mut parser = SseParser::default();
         let (mut complete, mut failed, mut received) = (false, None::<String>, false);
         let mut raw = Vec::new();
+        // (index in the stream, position in reply.calls) of each call begun
+        let mut slots: Vec<(usize, usize)> = Vec::new();
         let shared = &self.shared;
         let result = crate::http::request_stream("POST", &self.req.url, &self.req.headers, self.req.body.as_bytes(), self.timeout_ms, &mut |bytes| {
             received = true;
@@ -1029,6 +1431,31 @@ impl StreamJob {
                         }
                         StreamStep::Stop(s) => st.reply.stop = s,
                         StreamStep::Done => complete = true,
+                        StreamStep::ToolStart { index, id, name, args, raw } => {
+                            match index.and_then(|i| slots.iter().find(|s| s.0 == i).map(|s| s.1)) {
+                                Some(k) => {
+                                    let c = &mut st.reply.calls[k];
+                                    if !id.is_empty() {
+                                        c.id = id;
+                                    }
+                                    if !name.is_empty() {
+                                        c.name = name;
+                                    }
+                                    c.args.push_str(&args);
+                                }
+                                None => {
+                                    if let Some(i) = index {
+                                        slots.push((i, st.reply.calls.len()));
+                                    }
+                                    st.reply.calls.push(ToolCall { id, name, args, raw });
+                                }
+                            }
+                        }
+                        StreamStep::ToolArgs { index, json } => {
+                            if let Some(&(_, k)) = slots.iter().find(|s| s.0 == index) {
+                                st.reply.calls[k].args.push_str(&json);
+                            }
+                        }
                     }
                 }
                 drop(st);
@@ -1050,6 +1477,12 @@ impl StreamJob {
             _ => Some(format!("the {name} stream ended before the answer was complete")),
         };
         let mut st = shared.lock();
+        // a call whose arguments never came has none
+        for c in &mut st.reply.calls {
+            if c.args.trim().is_empty() {
+                c.args = "{}".into();
+            }
+        }
         st.error = error.map(|e| tidy(e, self.preset, self.key.as_deref()));
         st.finished = true;
         drop(st);
@@ -1179,15 +1612,119 @@ pub mod testserver {
             .collect()
     }
 
+    /// The first tool a request offers: its name and argument names.
+    fn first_tool(api: Api, body: &Value) -> Option<(String, Vec<String>)> {
+        let (name, schema) = match api {
+            Api::Anthropic => (body.pointer("/tools/0/name")?, body.pointer("/tools/0/input_schema")),
+            Api::OpenAi => (body.pointer("/tools/0/function/name")?, body.pointer("/tools/0/function/parameters")),
+            Api::Gemini => (body.pointer("/tools/0/functionDeclarations/0/name")?, body.pointer("/tools/0/functionDeclarations/0/parameters")),
+        };
+        let args = schema.and_then(|s| s.get("properties")).and_then(Value::as_object).map(|p| p.keys().cloned().collect()).unwrap_or_default();
+        Some((name.as_str()?.to_string(), args))
+    }
+
+    /// The tool results a request ends with (None: it ends with something else).
+    fn results_sent(api: Api, body: &Value) -> Option<Vec<String>> {
+        let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+        let found: Vec<String> = match api {
+            Api::Anthropic => {
+                let last = body["messages"].as_array()?.last()?;
+                last["content"].as_array()?.iter().filter(|b| b["type"] == "tool_result").map(|b| s(&b["content"])).collect()
+            }
+            Api::OpenAi => {
+                let msgs = body["messages"].as_array()?;
+                let tail: Vec<&Value> = msgs.iter().rev().take_while(|m| m["role"] == "tool").collect();
+                tail.into_iter().rev().map(|m| s(&m["content"])).collect()
+            }
+            Api::Gemini => {
+                let last = body["contents"].as_array()?.last()?;
+                last["parts"].as_array()?.iter().filter_map(|p| p.get("functionResponse")).map(|f| s(&f["response"]["result"])).collect()
+            }
+        };
+        (!found.is_empty()).then_some(found)
+    }
+
+    /// Body of a whole answer that says "Checking." and asks for tool `name`.
+    pub fn tool_reply_body(api: Api, name: &str, args: &Value) -> String {
+        match api {
+            Api::Anthropic => json!({"id": "msg_test", "type": "message", "role": "assistant", "model": "test",
+                "content": [{"type": "text", "text": "Checking."}, {"type": "tool_use", "id": "toolu_test1", "name": name, "input": args}],
+                "stop_reason": "tool_use", "usage": {"input_tokens": 5, "output_tokens": 7}}),
+            Api::OpenAi => json!({"id": "chatcmpl-test", "object": "chat.completion",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "Checking.",
+                    "tool_calls": [{"id": "call_test1", "type": "function", "function": {"name": name, "arguments": args.to_string()}}]},
+                    "finish_reason": "tool_calls"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12}}),
+            Api::Gemini => json!({"candidates": [{"content": {"role": "model", "parts": [{"text": "Checking."},
+                    {"functionCall": {"name": name, "args": args}, "thoughtSignature": "sig-test"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 7}}),
+        }
+        .to_string()
+    }
+
+    /// The stream of an answer that asks for tool `name`, its arguments split
+    /// over two pieces where the API sends them in pieces.
+    pub fn tool_stream_body(api: Api, name: &str, args: &Value) -> Vec<Vec<u8>> {
+        let text = args.to_string();
+        let mut mid = text.len() / 2;
+        while !text.is_char_boundary(mid) {
+            mid -= 1;
+        }
+        let (a, b) = text.split_at(mid);
+        let ev = |n: &str, v: Value| format!("event: {n}\ndata: {v}\n\n");
+        let data = |v: Value| format!("data: {v}\n\n");
+        let pieces: Vec<String> = match api {
+            Api::Anthropic => vec![
+                ev("message_start", json!({"type": "message_start", "message": {"id": "msg_test", "type": "message", "role": "assistant",
+                    "content": [], "model": "test", "stop_reason": null, "usage": {"input_tokens": 5, "output_tokens": 1}}}))
+                    + &ev("content_block_start", json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_test1", "name": name, "input": {}}})),
+                ev("content_block_delta", json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": a}})),
+                ev("content_block_delta", json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": b}}))
+                    + &ev("content_block_stop", json!({"type": "content_block_stop", "index": 0}))
+                    + &ev("message_delta", json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null}, "usage": {"output_tokens": 7}}))
+                    + &ev("message_stop", json!({"type": "message_stop"})),
+            ],
+            Api::OpenAi => vec![
+                data(json!({"choices": [{"index": 0, "delta": {"role": "assistant", "content": null,
+                    "tool_calls": [{"index": 0, "id": "call_test1", "type": "function", "function": {"name": name, "arguments": ""}}]}, "finish_reason": null}]})),
+                data(json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": a}}]}, "finish_reason": null}]})),
+                data(json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": b}}]}, "finish_reason": null}]}))
+                    + &data(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}))
+                    + &data(json!({"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12}}))
+                    + "data: [DONE]\n\n",
+            ],
+            Api::Gemini => {
+                let v = json!({"candidates": [{"content": {"role": "model", "parts": [{"functionCall": {"name": name, "args": args}, "thoughtSignature": "sig-test"}]},
+                    "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 7}});
+                vec![format!("data: {v}\r\n\r\n")]
+            }
+        };
+        pieces.into_iter().map(String::into_bytes).collect()
+    }
+
     /// Serves `count` requests in the format of `api`, whole or streamed as the
     /// request asks, each answering `reply` with "{count}" replaced by the
-    /// number of messages the request carried (the system prompt not counted).
-    /// Streamed pieces are `gap` apart. Returns the base URL ("" when no port
-    /// can be bound).
+    /// number of messages the request carried (the system prompt not counted),
+    /// "{images}" by the images it carried and "{results}" by the tool results
+    /// it ends with (joined with " | "). A request that offers tools and ends
+    /// with a question gets a call of the first tool instead, each argument
+    /// set to "x-" and its name. Streamed pieces are `gap` apart. Returns the
+    /// base URL ("" when no port can be bound).
     pub fn start(api: Api, reply: &str, gap: std::time::Duration, count: usize) -> String {
         let reply = reply.to_string();
         let (base, _seen) = serve(count, move |seen| {
             let body: Value = serde_json::from_slice(&seen.body).unwrap_or(Value::Null);
+            let stream = body["stream"] == json!(true) || seen.path.contains(":streamGenerateContent");
+            let results = results_sent(api, &body);
+            if let (None, Some((name, names))) = (&results, first_tool(api, &body)) {
+                let args: serde_json::Map<String, Value> = names.iter().map(|n| (n.clone(), json!(format!("x-{n}")))).collect();
+                let args = Value::Object(args);
+                return if stream {
+                    Script { status: 200, content_type: "text/event-stream".into(), pieces: tool_stream_body(api, &name, &args), cut: false, gap }
+                } else {
+                    Script { status: 200, content_type: "application/json".into(), pieces: vec![tool_reply_body(api, &name, &args).into_bytes()], cut: false, gap }
+                };
+            }
             let messages = match api {
                 Api::Anthropic => body["messages"].as_array().map_or(0, Vec::len),
                 Api::OpenAi => body["messages"].as_array().map_or(0, |m| m.iter().filter(|m| m["role"] != "system").count()),
@@ -1201,8 +1738,10 @@ pub mod testserver {
                     kinds.push(t);
                 }
             }
-            let text = reply.replace("{count}", &messages.to_string()).replace("{images}", format!("{} {}", kinds.len(), kinds.join(",")).trim());
-            let stream = body["stream"] == json!(true) || seen.path.contains(":streamGenerateContent");
+            let text = reply
+                .replace("{count}", &messages.to_string())
+                .replace("{images}", format!("{} {}", kinds.len(), kinds.join(",")).trim())
+                .replace("{results}", &results.unwrap_or_default().join(" | "));
             if stream {
                 Script { status: 200, content_type: "text/event-stream".into(), pieces: stream_body(api, &text), cut: false, gap }
             } else {
@@ -1418,14 +1957,127 @@ mod tests {
         let a = br#"{"id":"m","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"x"},
             {"type":"text","text":"Hello "},{"type":"text","text":"there"}],"stop_reason":"end_turn","usage":{"input_tokens":12,"output_tokens":5}}"#;
         let r = parse_reply(Api::Anthropic, 200, a).unwrap();
-        assert_eq!(r, Reply { text: "Hello there".into(), stop: "end_turn".into(), input_tokens: 12, output_tokens: 5 });
+        assert_eq!(r, Reply { text: "Hello there".into(), stop: "end_turn".into(), input_tokens: 12, output_tokens: 5, ..Reply::default() });
         let o = br#"{"choices":[{"index":0,"message":{"role":"assistant","content":"Hi!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":3}}"#;
-        assert_eq!(parse_reply(Api::OpenAi, 200, o).unwrap(), Reply { text: "Hi!".into(), stop: "stop".into(), input_tokens: 9, output_tokens: 3 });
+        assert_eq!(parse_reply(Api::OpenAi, 200, o).unwrap(), Reply { text: "Hi!".into(), stop: "stop".into(), input_tokens: 9, output_tokens: 3, ..Reply::default() });
         let n = br#"{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[]},"finish_reason":"tool_calls"}]}"#;
         assert_eq!(parse_reply(Api::OpenAi, 200, n).unwrap(), Reply { text: "".into(), stop: "tool_calls".into(), ..Reply::default() });
         let g = br#"{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"let me think"},{"text":"Sawasdee"}]},"finishReason":"STOP"}],
             "usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"thoughtsTokenCount":30}}"#;
-        assert_eq!(parse_reply(Api::Gemini, 200, g).unwrap(), Reply { text: "Sawasdee".into(), stop: "STOP".into(), input_tokens: 4, output_tokens: 2 });
+        assert_eq!(parse_reply(Api::Gemini, 200, g).unwrap(), Reply { text: "Sawasdee".into(), stop: "STOP".into(), input_tokens: 4, output_tokens: 2, ..Reply::default() });
+    }
+
+    #[test]
+    fn tool_schemas_and_arguments() {
+        assert_eq!(
+            tool_schema("city, days").unwrap(),
+            json!({"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "string"}}, "required": ["city", "days"]})
+        );
+        assert_eq!(tool_schema("").unwrap(), json!({"type": "object", "properties": {}, "required": []}));
+        let full = r#"{"type":"object","properties":{"n":{"type":"integer"}}}"#;
+        assert_eq!(tool_schema(full).unwrap()["properties"]["n"]["type"], "integer");
+        assert!(tool_schema("{not json").unwrap_err().contains("does not parse"));
+        assert!(tool_schema("a b").is_err());
+        assert!(check_tool_name("get weather").is_err() && check_tool_name("").is_err() && check_tool_name("get_weather-2").is_ok());
+        let args = r#"{"city":"เชียงใหม่","n":3,"x":null}"#;
+        assert_eq!((tool_arg(args, "city"), tool_arg(args, "n"), tool_arg(args, "x"), tool_arg(args, "none")), ("เชียงใหม่".into(), "3".into(), "".into(), "".into()));
+        assert_eq!(tool_arg("not json", "a"), "");
+    }
+
+    #[test]
+    fn tool_requests_and_results_round_trip() {
+        for (svc, model) in [("anthropic", ""), ("openai", "gpt-x"), ("gemini", "gem-1")] {
+            let mut c = chat(svc, model);
+            let api = c.preset.api;
+            let base = testserver::start(api, "result: {results}", Duration::ZERO, 8);
+            c.set("base_url", &base).unwrap();
+            c.tool("weather", "The weather of a city now", "city").unwrap();
+            c.tool("clock", "The time now", "").unwrap();
+            // the request offers both tools in the API's own shape
+            c.history.push((User, "q".into()));
+            let b = body(&c.request(false).unwrap());
+            c.history.clear();
+            match api {
+                Api::Anthropic => {
+                    assert_eq!(b["tools"][0]["name"], "weather");
+                    assert_eq!(b["tools"][0]["input_schema"]["required"], json!(["city"]));
+                }
+                Api::OpenAi => {
+                    assert_eq!(b["tools"][0], json!({"type": "function", "function": {"name": "weather", "description": "The weather of a city now",
+                        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}));
+                }
+                Api::Gemini => {
+                    let d = &b["tools"][0]["functionDeclarations"];
+                    assert_eq!(d[0]["parameters"]["properties"]["city"]["type"], "string");
+                    assert!(d[1].get("parameters").is_none(), "{d}");
+                }
+            }
+            let r = c.ask("Does it rain in Chiang Mai?").unwrap();
+            assert_eq!(r.calls.len(), 1, "{svc}");
+            assert_eq!(r.calls[0].name, "weather");
+            assert_eq!(tool_arg(&r.calls[0].args, "city"), "x-city", "{svc}");
+            assert_eq!(r.text, "Checking.", "{svc}");
+            assert_eq!(c.tool_waiting().map(|t| t.name.clone()), Some("weather".into()));
+            let e = c.resume().unwrap_err();
+            assert!(e.contains("weather") && e.contains("ToolResult"), "{e}");
+            c.tool_result("light rain, 24 C").unwrap();
+            assert!(c.tool_waiting().is_none());
+            assert!(c.tool_result("again").is_err());
+            // what goes back: the call as the model made it and the result
+            let r2 = c.resume().unwrap();
+            assert_eq!(r2.text, "result: light rain, 24 C", "{svc}");
+            assert!(r2.calls.is_empty());
+            c.history.push((User, "next".into()));
+            let b = body(&c.request(false).unwrap());
+            c.history.pop();
+            match api {
+                Api::Anthropic => {
+                    assert_eq!(b["messages"][1]["content"][1], json!({"type": "tool_use", "id": "toolu_test1", "name": "weather", "input": {"city": "x-city"}}));
+                    assert_eq!(b["messages"][2], json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_test1", "content": "light rain, 24 C"}]}));
+                }
+                Api::OpenAi => {
+                    assert_eq!(b["messages"][1]["tool_calls"][0]["function"], json!({"name": "weather", "arguments": "{\"city\":\"x-city\"}"}));
+                    assert_eq!(b["messages"][2], json!({"role": "tool", "tool_call_id": "call_test1", "content": "light rain, 24 C"}));
+                }
+                Api::Gemini => {
+                    // the thought signature goes back with the call
+                    assert_eq!(b["contents"][1]["parts"][1]["thoughtSignature"], "sig-test");
+                    assert_eq!(b["contents"][2]["parts"][0], json!({"functionResponse": {"name": "weather", "response": {"result": "light rain, 24 C"}}}));
+                }
+            }
+            // a new question while a call waits: the call gets a result that says none was given
+            let r3 = c.ask("and tomorrow?").unwrap();
+            assert_eq!(r3.calls.len(), 1);
+            c.ask("never mind").unwrap();
+            assert_eq!(c.results.last().unwrap().1[0].text, NO_RESULT, "{svc}");
+            // the history keeps calls and results, and gives them back
+            let h = c.history_json();
+            let mut d = chat(svc, model);
+            d.restore(&h).unwrap();
+            assert_eq!((d.history.clone(), d.calls.clone(), d.results.clone()), (c.history.clone(), c.calls.clone(), c.results.clone()), "{svc}");
+            assert!(d.tool_waiting().is_some(), "{svc}: the last answer still waits for its tool");
+        }
+    }
+
+    #[test]
+    fn streamed_tool_arguments_are_joined() {
+        for (svc, model) in [("anthropic", ""), ("openai", "gpt-x"), ("gemini", "gem-1")] {
+            let mut c = chat(svc, model);
+            let base = testserver::start(c.preset.api, "done: {results}", Duration::from_millis(10), 4);
+            c.set("base_url", &base).unwrap();
+            c.tool("weather", "", "city, unit").unwrap();
+            let s = c.start("q").unwrap();
+            collect(&s);
+            assert_eq!(s.error(), None, "{svc}");
+            let call = c.tool_waiting().cloned().unwrap_or_else(|| panic!("{svc}: no call"));
+            assert_eq!(call.name, "weather");
+            assert_eq!(serde_json::from_str::<Value>(&call.args).unwrap(), json!({"city": "x-city", "unit": "x-unit"}), "{svc}");
+            c.tool_result("sunny").unwrap();
+            assert_eq!(c.resume().unwrap().text, "done: sunny", "{svc}");
+        }
+        // a call whose arguments never come has none
+        let steps = stream_piece(Api::Anthropic, "", r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t","name":"n","input":{}}}"#).unwrap();
+        assert_eq!(steps, vec![StreamStep::ToolStart { index: Some(1), id: "t".into(), name: "n".into(), args: String::new(), raw: None }]);
     }
 
     #[test]
