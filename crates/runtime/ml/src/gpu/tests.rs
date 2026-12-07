@@ -683,6 +683,120 @@ fn without_a_gpu_tensors_stay_on_the_cpu() {
     assert_eq!(back.data(), rand_t(&[3, 4], 170).data());
 }
 
+// ------------------------------------------------------------ decoder models on the GPU
+
+fn tiny_decoder(fam: &str, quant: Option<llm::WKind>) -> llm::Decoder {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm").join(format!("tiny_{fam}"));
+    llm::Decoder::from_hf(&dir, quant).unwrap_or_else(|e| panic!("{fam}: {e}"))
+}
+
+fn largest_gap(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+}
+
+/// The first `prompt` positions at once (every position's scores), then one token at a time.
+fn decoder_rows(d: &llm::Decoder, seq: &[u32], prompt: usize) -> Vec<f32> {
+    let mut cache = d.new_cache(seq.len());
+    let mut rows = d.infer(&seq[..prompt], &mut cache, true).unwrap();
+    for &t in &seq[prompt..] {
+        rows.extend(d.infer(&[t], &mut cache, false).unwrap());
+    }
+    rows
+}
+
+/// Tokens a second of greedy decoding after a four-token prompt, until the cache is full.
+fn decode_speed(d: &llm::Decoder) -> f64 {
+    let mut cache = d.new_cache(d.cfg.context);
+    let mut scores = d.infer(&[1, 2, 3, 4], &mut cache, false).unwrap();
+    let t0 = std::time::Instant::now();
+    let mut n = 0;
+    while cache.len < cache.cap {
+        let next = llm::sample(&scores, llm::Sampling { temperature: 0.0, ..Default::default() }).unwrap();
+        scores = d.infer(&[next], &mut cache, false).unwrap();
+        n += 1;
+    }
+    n as f64 / t0.elapsed().as_secs_f64()
+}
+
+#[test]
+fn decoder_inference_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for fam in ["llama", "mistral", "qwen2", "qwen3", "gemma", "phi3"] {
+        let cpu = tiny_decoder(fam, None);
+        let gpu = tiny_decoder(fam, None);
+        gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{fam}: {e}"));
+        assert!(gpu.on_gpu(), "{fam}: the weights should be on the GPU");
+        assert!(!cpu.on_gpu());
+        let seq: Vec<u32> = (0..12u32).map(|i| (i * 37 + 5) % cpu.cfg.vocab as u32).collect();
+        // the whole sequence at once, every position
+        let (mut cc, mut gc) = (cpu.new_cache(16), gpu.new_cache(16));
+        let want = cpu.infer(&seq, &mut cc, true).unwrap();
+        let got = gpu.infer(&seq, &mut gc, true).unwrap();
+        let diff = largest_gap(&got, &want);
+        assert!(diff <= 1e-3, "{fam}: one-shot logits differ by {diff}");
+        // only the last position of a prompt
+        let (mut cc, mut gc) = (cpu.new_cache(16), gpu.new_cache(16));
+        let diff = largest_gap(&gpu.infer(&seq, &mut gc, false).unwrap(), &cpu.infer(&seq, &mut cc, false).unwrap());
+        assert!(diff <= 1e-3, "{fam}: last-position logits differ by {diff}");
+        // a prompt of four, then token by token through the cache kept on the GPU
+        let diff = largest_gap(&decoder_rows(&gpu, &seq, 4), &decoder_rows(&cpu, &seq, 4));
+        assert!(diff <= 1e-3, "{fam}: token-by-token logits differ by {diff}");
+        // a model handle moves its decoder with it, and back
+        let m = llm::decoder::model(tiny_decoder(fam, None));
+        let mut g = Graph::new();
+        m.to(&mut g, Device::Gpu).unwrap();
+        let Layer::Decoder(d) = &m.layers[0] else { unreachable!() };
+        assert!(d.on_gpu(), "{fam}: Model::to should move the decoder");
+        assert_eq!(m.device(&g), Device::Gpu);
+        m.to(&mut g, Device::Cpu).unwrap();
+        assert!(!d.on_gpu());
+        let (c, gs) = (decode_speed(&cpu), decode_speed(&gpu));
+        eprintln!("tiny_{fam}: CPU {c:.0} tokens/s, GPU {gs:.0} tokens/s");
+    }
+}
+
+#[test]
+fn scaled_rope_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for kind in ["linear", "dynamic", "yarn", "longrope"] {
+        let fam = format!("llama_rope_{kind}");
+        let cpu = tiny_decoder(&fam, None);
+        let gpu = tiny_decoder(&fam, None);
+        gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(gpu.on_gpu(), "{kind}");
+        // past the trained 16 positions, where each scaling changes the rotation
+        let seq: Vec<u32> = (0..40u32).map(|i| (i * 37 + 5) % cpu.cfg.vocab as u32).collect();
+        let (mut cc, mut gc) = (cpu.new_cache(40), gpu.new_cache(40));
+        let diff = largest_gap(&gpu.infer(&seq, &mut gc, true).unwrap(), &cpu.infer(&seq, &mut cc, true).unwrap());
+        assert!(diff <= 1e-3, "{kind}: one-shot logits differ by {diff}");
+        let diff = largest_gap(&decoder_rows(&gpu, &seq, 4), &decoder_rows(&cpu, &seq, 4));
+        assert!(diff <= 1e-3, "{kind}: token-by-token logits differ by {diff}");
+    }
+}
+
+#[test]
+fn quantized_decoder_stays_on_the_cpu() {
+    // runs with or without an adapter: the refusal does not depend on one
+    let d = tiny_decoder("llama", Some(llm::WKind::Q8_0));
+    let e = d.to_device(Device::Gpu).unwrap_err();
+    assert!(e.0.contains("quantized weights run on the CPU only"), "{e}");
+    assert!(!d.on_gpu());
+    let mut cache = d.new_cache(8);
+    assert_eq!(d.infer(&[1, 2, 3], &mut cache, false).unwrap().len(), d.cfg.vocab);
+    let mut moe = tiny_decoder("llama", None);
+    moe.cfg.experts = Some((4, 2));
+    let e = moe.to_device(Device::Gpu).unwrap_err();
+    assert!(e.0.contains("mixture-of-experts models run on the CPU only"), "{e}");
+    assert!(!moe.on_gpu());
+    // the CPU is always a place it can go
+    d.to_device(Device::Cpu).unwrap();
+}
+
 // ------------------------------------------------------------ evaluation on the GPU
 
 /// Whole numbers in [0, n) with repeats, so ties are common.

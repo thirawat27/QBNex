@@ -192,6 +192,1314 @@ def bpe():
     print("bpe:", sorted(os.listdir(out)), len(json.load(open(vocab, encoding="utf-8"))), "tokens")
 
 
+# ------------------------------------------------------------------ decoders
+
+# Configs of real models, cut down to the keys the reader looks at (the values
+# are those of the published config.json files).
+REAL_CONFIGS = {
+    "llama31": {
+        "model_type": "llama", "vocab_size": 128256, "hidden_size": 4096, "intermediate_size": 14336,
+        "num_hidden_layers": 32, "num_attention_heads": 32, "num_key_value_heads": 8,
+        "max_position_embeddings": 131072, "rms_norm_eps": 1e-5, "hidden_act": "silu",
+        "rope_theta": 500000.0, "attention_bias": False, "tie_word_embeddings": False,
+        "rope_scaling": {"factor": 8.0, "low_freq_factor": 1.0, "high_freq_factor": 4.0,
+                         "original_max_position_embeddings": 8192, "rope_type": "llama3"},
+    },
+    "mistral": {
+        "model_type": "mistral", "vocab_size": 32000, "hidden_size": 4096, "intermediate_size": 14336,
+        "num_hidden_layers": 32, "num_attention_heads": 32, "num_key_value_heads": 8,
+        "max_position_embeddings": 32768, "rms_norm_eps": 1e-5, "hidden_act": "silu",
+        "rope_theta": 10000.0, "sliding_window": 4096, "tie_word_embeddings": False,
+    },
+    "mixtral": {
+        "model_type": "mixtral", "vocab_size": 32000, "hidden_size": 4096, "intermediate_size": 14336,
+        "num_hidden_layers": 32, "num_attention_heads": 32, "num_key_value_heads": 8,
+        "max_position_embeddings": 32768, "rms_norm_eps": 1e-5, "hidden_act": "silu",
+        "rope_theta": 1000000.0, "sliding_window": None, "tie_word_embeddings": False,
+        "num_local_experts": 8, "num_experts_per_tok": 2,
+    },
+    "qwen2": {
+        "model_type": "qwen2", "vocab_size": 151936, "hidden_size": 896, "intermediate_size": 4864,
+        "num_hidden_layers": 24, "num_attention_heads": 14, "num_key_value_heads": 2,
+        "max_position_embeddings": 32768, "rms_norm_eps": 1e-6, "hidden_act": "silu",
+        "rope_theta": 1000000.0, "sliding_window": 32768, "use_sliding_window": False,
+        "tie_word_embeddings": True,
+    },
+    "qwen3": {
+        "model_type": "qwen3", "vocab_size": 151936, "hidden_size": 1024, "intermediate_size": 3072,
+        "num_hidden_layers": 28, "num_attention_heads": 16, "num_key_value_heads": 8, "head_dim": 128,
+        "max_position_embeddings": 40960, "rms_norm_eps": 1e-6, "hidden_act": "silu",
+        "rope_theta": 1000000.0, "sliding_window": None, "use_sliding_window": False,
+        "attention_bias": False, "tie_word_embeddings": True,
+    },
+    "gemma": {
+        "model_type": "gemma", "vocab_size": 256000, "hidden_size": 2048, "intermediate_size": 16384,
+        "num_hidden_layers": 18, "num_attention_heads": 8, "num_key_value_heads": 1, "head_dim": 256,
+        "max_position_embeddings": 8192, "rms_norm_eps": 1e-6, "hidden_act": "gelu",
+        "hidden_activation": None, "rope_theta": 10000.0, "attention_bias": False,
+    },
+    "phi3": {
+        "model_type": "phi3", "vocab_size": 32064, "hidden_size": 3072, "intermediate_size": 8192,
+        "num_hidden_layers": 32, "num_attention_heads": 32, "num_key_value_heads": 32,
+        "max_position_embeddings": 4096, "original_max_position_embeddings": 4096, "rms_norm_eps": 1e-5,
+        "hidden_act": "silu", "rope_theta": 10000.0, "rope_scaling": None, "sliding_window": 2047,
+        "partial_rotary_factor": 0.5, "tie_word_embeddings": False,
+    },
+}
+
+
+def configs():
+    from transformers import LlamaConfig
+    from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+
+    out = os.path.join(HERE, "configs")
+    os.makedirs(out, exist_ok=True)
+    for name, cfg in REAL_CONFIGS.items():
+        with open(os.path.join(out, f"{name}.json"), "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=1)
+    c = REAL_CONFIGS["llama31"]
+    lc = LlamaConfig(
+        hidden_size=c["hidden_size"], num_attention_heads=c["num_attention_heads"],
+        num_key_value_heads=c["num_key_value_heads"], max_position_embeddings=c["max_position_embeddings"],
+        rope_theta=c["rope_theta"], rope_scaling=c["rope_scaling"],
+    )
+    inv_freq, attention_factor = ROPE_INIT_FUNCTIONS["llama3"](lc, None)
+    if attention_factor != 1.0:
+        raise SystemExit(f"llama3 rope gave attention_factor {attention_factor}, expected 1.0")
+    with open(os.path.join(out, "llama31_inv_freq.json"), "w", encoding="utf-8") as f:
+        json.dump([float(v) for v in inv_freq.float().tolist()], f)
+    print("configs:", sorted(os.listdir(out)))
+
+
+def quant():
+    """Random blocks of each GGUF weight type and what gguf-py makes of them."""
+    import numpy as np
+    from gguf import GGMLQuantizationType as Q
+    from gguf.constants import GGML_QUANT_SIZES
+    from gguf.quants import dequantize
+    from safetensors.numpy import save_file as save_np
+
+    out = os.path.join(HERE, "quant")
+    os.makedirs(out, exist_ok=True)
+    rng = np.random.default_rng(77)
+    # byte offsets of the f16 scales in a block, which must be ordinary numbers
+    scale_at = {"q8_0": [0], "q4_0": [0], "q4_k": [0, 2], "q5_k": [0, 2], "q6_k": [208]}
+    scale_at.update(LOWBIT_SCALE_AT)
+    # new kinds go after the old ones, so the old ones keep their random bytes;
+    # gguf-py has no dequantization for Q8_1 and Q8_K, so they are not here
+    kinds = {"q8_0": Q.Q8_0, "q4_0": Q.Q4_0, "q4_k": Q.Q4_K, "q5_k": Q.Q5_K, "q6_k": Q.Q6_K, "f16": Q.F16, "bf16": Q.BF16,
+             "q4_1": Q.Q4_1, "q5_0": Q.Q5_0, "q5_1": Q.Q5_1, "q2_k": Q.Q2_K, "q3_k": Q.Q3_K, "iq4_nl": Q.IQ4_NL,
+             "iq4_xs": Q.IQ4_XS, "iq3_xxs": Q.IQ3_XXS, "iq3_s": Q.IQ3_S, "iq2_xxs": Q.IQ2_XXS, "iq2_xs": Q.IQ2_XS,
+             "iq2_s": Q.IQ2_S, "iq1_s": Q.IQ1_S, "iq1_m": Q.IQ1_M}
+    tensors = {}
+    for name, qt in kinds.items():
+        values, size = GGML_QUANT_SIZES[qt]
+        if name in ("f16", "bf16"):
+            # 3 "blocks" of 32 values from ordinary numbers
+            v = (rng.standard_normal(96) * 2).astype(np.float32)
+            if name == "f16":
+                raw = v.astype(np.float16).view(np.uint8)
+            else:
+                raw = (v.view(np.uint32) >> 16).astype(np.uint16).view(np.uint8)
+        else:
+            blocks = rng.integers(0, 256, size=(3, size), dtype=np.uint8)
+            for b in range(3):
+                for at in scale_at[name]:
+                    d = np.float16(rng.uniform(0.01, 0.5) * rng.choice([-1, 1]))
+                    blocks[b, at:at + 2] = np.frombuffer(d.tobytes(), dtype=np.uint8)
+                if name == "iq1_m":
+                    iq1_m_scale(blocks[b], np.float16(rng.uniform(0.01, 0.5) * rng.choice([-1, 1])))
+            raw = blocks.reshape(-1)
+        want = dequantize(raw.copy(), qt).astype(np.float32).reshape(-1)
+        tensors[f"raw.{name}"] = np.ascontiguousarray(raw)
+        tensors[f"want.{name}"] = np.ascontiguousarray(want)
+    save_np(tensors, os.path.join(out, "blocks.safetensors"))
+    print("quant:", sorted(os.listdir(out)))
+
+
+# byte offsets of the f16 scales in the blocks of the low-bit types (IQ1_M has
+# none: its scale is spread over four bytes, see iq1_m_scale)
+LOWBIT_SCALE_AT = {"q4_1": [0, 2], "q5_0": [0], "q5_1": [0, 2], "q2_k": [80, 82], "q3_k": [108], "iq4_nl": [0],
+                   "iq4_xs": [0], "iq3_xxs": [0], "iq3_s": [0], "iq2_xxs": [0], "iq2_xs": [0], "iq2_s": [0],
+                   "iq1_s": [0], "iq1_m": []}
+
+
+def iq1_m_scale(block, d):
+    """Puts the f16 `d` into an IQ1_M block: its four nibbles are the top four
+    bits of the four little-endian u16 scale words at bytes 48..56."""
+    import numpy as np
+
+    h = int(np.frombuffer(d.tobytes(), dtype=np.uint16)[0])
+    for k in range(4):
+        at = 49 + 2 * k
+        block[at] = (int(block[at]) & 0x0F) | (((h >> (4 * k)) & 0xF) << 4)
+
+
+def q8_0_logits(model, batch):
+    """The logits once every weight matrix has gone through gguf-py's Q8_0 and back
+    (what loading with "q8_0" should give). The model is left as it was."""
+    import copy
+
+    import numpy as np
+    from gguf import GGMLQuantizationType as Q
+    from gguf.quants import dequantize, quantize
+
+    q = copy.deepcopy(model)
+    with torch.no_grad():
+        for _, w in q.named_parameters():
+            if w.dim() == 2 and w.shape[1] % 32 == 0:
+                a = w.numpy().astype(np.float32)
+                w.copy_(torch.from_numpy(dequantize(quantize(a, Q.Q8_0), Q.Q8_0).reshape(a.shape)))
+        return q(batch, use_cache=False).logits.float().contiguous()
+
+
+def tiny_decoders():
+    import transformers as tf
+
+    common = dict(
+        vocab_size=101, hidden_size=32, num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+        intermediate_size=48, max_position_embeddings=32, head_dim=8, rms_norm_eps=1e-6,
+        bos_token_id=1, eos_token_id=2, pad_token_id=0, attention_dropout=0.0,
+    )
+    families = {
+        "llama": (tf.LlamaConfig, tf.LlamaForCausalLM, dict(rope_scaling={
+            "rope_type": "llama3", "factor": 4.0, "low_freq_factor": 1.0, "high_freq_factor": 4.0,
+            "original_max_position_embeddings": 16})),
+        "mistral": (tf.MistralConfig, tf.MistralForCausalLM, dict(sliding_window=6)),
+        "qwen2": (tf.Qwen2Config, tf.Qwen2ForCausalLM, dict(tie_word_embeddings=True)),
+        "qwen3": (tf.Qwen3Config, tf.Qwen3ForCausalLM, dict()),
+        "gemma": (tf.GemmaConfig, tf.GemmaForCausalLM, dict()),
+        "phi3": (tf.Phi3Config, tf.Phi3ForCausalLM, dict(partial_rotary_factor=0.5, original_max_position_embeddings=32,
+                                                       resid_pdrop=0.0, embd_pdrop=0.0)),
+    }
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    for fam, (cfg_cls, model_cls, extra) in families.items():
+        out = os.path.join(HERE, f"tiny_{fam}")
+        os.makedirs(out, exist_ok=True)
+        torch.manual_seed(1234)
+        config = cfg_cls(**{**common, **extra})
+        config._attn_implementation = "eager"
+        model = model_cls(config).eval()
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                if name.endswith("norm.weight"):
+                    p.copy_(1.0 + 0.3 * torch.randn_like(p))
+                else:
+                    p.copy_(0.3 * torch.randn_like(p))
+        model.save_pretrained(out, safe_serialization=True)
+        path = os.path.join(out, "generation_config.json")
+        if os.path.exists(path):
+            os.remove(path)
+        with torch.no_grad():
+            logits = model(ids, use_cache=False).logits.float()
+            batch_logits = model(batch, use_cache=False).logits.float()
+            seq = ids.clone()
+            for _ in range(5):
+                nxt = model(seq, use_cache=False).logits[0, -1].argmax()
+                seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+        parity = {
+            "ids": ids.float().contiguous(),
+            "logits": logits.contiguous(),
+            "batch": batch.float().contiguous(),
+            "batch_logits": batch_logits.contiguous(),
+            "greedy": seq.float().contiguous(),
+        }
+        if fam == "llama":
+            parity["q8_0_batch_logits"] = q8_0_logits(model, batch)
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        print(f"tiny_{fam}:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist())
+
+
+# ------------------------------------------------------------------ tokenizers of the newer families
+
+# The split patterns, character for character as the published tokenizer.json files have them.
+LLAMA3_PATTERN = r"""(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
+QWEN2_PATTERN = r"""(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
+
+TOK_CORPUS = """The quick brown fox jumps over the lazy dog. It's 2026, and we've got 3.14159 reasons!
+Numbers 1234567890 9876543210 and 1st 2nd 3rd; 1,000,000 dollars. I'M SHOUTING, they'LL see.
+ภาษาไทย สวัสดีครับ ทดสอบ ตัวอักษร ภาษาไทย สวัสดีครับ emoji 🙂🚀 🙂 café naïve résumé
+line one
+line two
+
+  indented\tTab\r\nwindows\r\n\r\n
+QBasic PRINT "Hi"; FOR i = 1 TO 10: NEXT i!!
+"""
+
+TOK_TEXTS = [
+    "Hello world",
+    " Hello  world ",
+    "It's a test, isn't it? I'D say they'LL've done.",
+    "line one\nline two\n\n  indented\tTab",
+    "trailing spaces   ",
+    "   leading spaces",
+    "numbers 1234567890 and 3.14159 and 1st",
+    "ภาษาไทย สวัสดีครับ",
+    "emoji 🙂🚀 and café",
+    "Ⅻ ① x² ½",
+    "a\r\n\r\nb  \n  c\n\n\n",
+    "",
+    "unseen zebra xylophone 日本語 qwertyuiop",
+    "QBasic PRINT \"Hi\"; FOR i = 1 TO 10: NEXT i!!\n",
+]
+
+BYTE_TOKENS = [f"<0x{b:02X}>" for b in range(256)]
+
+
+def write_tok(out, tok, config, texts, extra=None):
+    """tokenizer.json, tokenizer_config.json and encodings.json (ids without and
+    with the special tokens the tokenizer adds, and the decoded text)."""
+    os.makedirs(out, exist_ok=True)
+    tok.save(os.path.join(out, "tokenizer.json"))
+    with open(os.path.join(out, "tokenizer_config.json"), "w", encoding="utf-8") as f:
+        json.dump(config, f, ensure_ascii=False, indent=1)
+    cases = []
+    for t in texts:
+        ids = tok.encode(t, add_special_tokens=False).ids
+        case = {"text": t, "ids": ids, "prompt_ids": tok.encode(t).ids,
+                "decoded": tok.decode(ids, skip_special_tokens=False)}
+        if extra:
+            case.update(extra(t))
+        cases.append(case)
+    with open(os.path.join(out, "encodings.json"), "w", encoding="utf-8") as f:
+        json.dump(cases, f, ensure_ascii=False, indent=1)
+    print(os.path.basename(out) + ":", sorted(os.listdir(out)), tok.get_vocab_size(), "tokens")
+
+
+def byte_level(pattern, specials, bos):
+    from tokenizers import Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers, processors, trainers
+
+    tok = Tokenizer(models.BPE())
+    if bos is None:
+        tok.normalizer = normalizers.NFC()  # as Qwen2's tokenizer.json has it
+    tok.pre_tokenizer = pre_tokenizers.Sequence([
+        pre_tokenizers.Split(Regex(pattern), behavior="isolated", invert=False),
+        pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+    ])
+    tok.decoder = decoders.ByteLevel()
+    trainer = trainers.BpeTrainer(vocab_size=400, special_tokens=specials, show_progress=False,
+                                  initial_alphabet=pre_tokenizers.ByteLevel.alphabet())
+    tok.train_from_iterator([TOK_CORPUS] * 3, trainer)
+    if bos is not None:
+        tok.post_processor = processors.TemplateProcessing(single=f"{bos} $A", special_tokens=[(bos, tok.token_to_id(bos))])
+    return tok
+
+
+def spm_bpe_json():
+    """A Llama 2 style tokenizer.json: BPE over characters with <0xNN> byte
+    tokens, spaces made "▁" by the normalizer, a "▁" put in front."""
+    from tokenizers import SentencePieceBPETokenizer, Tokenizer
+
+    sp = SentencePieceBPETokenizer()
+    sp.train_from_iterator([TOK_CORPUS] * 3, vocab_size=400, special_tokens=["<unk>", "<s>", "</s>"], show_progress=False)
+    j = json.loads(sp.to_str())
+    vocab = j["model"]["vocab"]
+    # byte tokens right after the special ones, as in Llama 2's vocabulary
+    order = sorted(vocab, key=vocab.get)
+    order = order[:3] + [b for b in BYTE_TOKENS if b not in vocab] + order[3:]
+    vocab = {t: i for i, t in enumerate(order)}
+    j["model"]["vocab"] = vocab
+    j["model"]["byte_fallback"] = True
+    j["model"]["fuse_unk"] = True
+    for a in j["added_tokens"]:
+        a["id"] = vocab[a["content"]]
+    j["normalizer"] = {"type": "Sequence", "normalizers": [
+        {"type": "Prepend", "prepend": "▁"},
+        {"type": "Replace", "pattern": {"String": " "}, "content": "▁"},
+    ]}
+    j["pre_tokenizer"] = None
+    j["decoder"] = {"type": "Sequence", "decoders": [
+        {"type": "Replace", "pattern": {"String": "▁"}, "content": " "},
+        {"type": "ByteFallback"}, {"type": "Fuse"},
+        {"type": "Strip", "content": " ", "start": 1, "stop": 0},
+    ]}
+    j["post_processor"] = {"type": "TemplateProcessing",
+                           "single": [{"SpecialToken": {"id": "<s>", "type_id": 0}}, {"Sequence": {"id": "A", "type_id": 0}}],
+                           "pair": [{"Sequence": {"id": "A", "type_id": 0}}, {"Sequence": {"id": "B", "type_id": 1}}],
+                           "special_tokens": {"<s>": {"id": "<s>", "ids": [vocab["<s>"]], "tokens": ["<s>"]}}}
+    tok = Tokenizer.from_str(json.dumps(j))
+    # the same model behind a Metaspace pre-tokenizer that splits at every "▁"
+    m = json.loads(json.dumps(j))
+    m["normalizer"] = None
+    m["pre_tokenizer"] = {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "first", "split": True}
+    m["decoder"] = {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "first", "split": True}
+    meta = Tokenizer.from_str(json.dumps(m))
+
+    def extra(t):
+        ids = meta.encode(t, add_special_tokens=False).ids
+        return {"metaspace_ids": ids, "metaspace_decoded": meta.decode(ids, skip_special_tokens=False)}
+
+    return tok, extra
+
+
+def spm_scores(out):
+    """A SentencePiece BPE model (scores, no merge list) as a GGUF file lists it."""
+    import sentencepiece as spm
+
+    os.makedirs(out, exist_ok=True)
+    tmp = os.path.join(out, "_train")
+    os.makedirs(tmp, exist_ok=True)
+    with open(os.path.join(tmp, "corpus.txt"), "w", encoding="utf-8") as f:
+        f.write(TOK_CORPUS * 3)
+    spm.SentencePieceTrainer.train(
+        input=os.path.join(tmp, "corpus.txt"), model_prefix=os.path.join(tmp, "m"), model_type="bpe",
+        vocab_size=400, hard_vocab_limit=False, byte_fallback=True, normalization_rule_name="identity",
+        remove_extra_whitespaces=False, split_digits=True, allow_whitespace_only_pieces=True,
+        character_coverage=1.0, num_threads=1, minloglevel=2)
+    sp = spm.SentencePieceProcessor(model_file=os.path.join(tmp, "m.model"))
+    tokens = []
+    for i in range(sp.get_piece_size()):
+        kind = 2 if sp.is_unknown(i) else 3 if sp.is_control(i) else 5 if sp.is_unused(i) else 6 if sp.is_byte(i) else 1
+        tokens.append([sp.id_to_piece(i), sp.get_score(i), kind])
+    with open(os.path.join(out, "tokens.json"), "w", encoding="utf-8") as f:
+        json.dump(tokens, f, ensure_ascii=False, indent=0)
+    cases = []
+    for t in TOK_TEXTS + ["1,000,000 dollars and more"]:
+        ids = sp.encode(t)
+        cases.append({"text": t, "ids": ids, "decoded": sp.decode(ids)})
+    with open(os.path.join(out, "encodings.json"), "w", encoding="utf-8") as f:
+        json.dump(cases, f, ensure_ascii=False, indent=1)
+    import shutil
+
+    shutil.rmtree(tmp)
+    print(os.path.basename(out) + ":", sorted(os.listdir(out)), len(tokens), "tokens")
+
+
+def tokenizers_newer():
+    llama3 = byte_level(LLAMA3_PATTERN, ["<|begin_of_text|>", "<|end_of_text|>"], "<|begin_of_text|>")
+    write_tok(os.path.join(HERE, "tok_llama3"), llama3,
+              {"bos_token": "<|begin_of_text|>", "eos_token": "<|end_of_text|>"},
+              TOK_TEXTS + ["<|begin_of_text|>Hi<|end_of_text|> next"])
+    qwen2 = byte_level(QWEN2_PATTERN, ["<|endoftext|>", "<|im_start|>", "<|im_end|>"], None)
+    write_tok(os.path.join(HERE, "tok_qwen2"), qwen2, {"bos_token": None, "eos_token": "<|im_end|>"},
+              TOK_TEXTS + ["<|im_start|>user\nHi<|im_end|>\n"])
+    tok, extra = spm_bpe_json()
+    write_tok(os.path.join(HERE, "tok_spm_bpe"), tok, {"bos_token": "<s>", "eos_token": "</s>", "add_bos_token": True},
+              TOK_TEXTS + ["<s>Hi</s> next"], extra)
+    spm_scores(os.path.join(HERE, "tok_spm_scores"))
+
+
+# ------------------------------------------------------------------ GGUF files
+
+# Qwen2.5's chat template, character for character as Qwen2.5-*-Instruct's
+# tokenizer_config.json has it (kept here once; every fixture that needs it reads this).
+QWEN25_TEMPLATE = r"""{%- if tools %}
+    {{- '<|im_start|>system\n' }}
+    {%- if messages[0]['role'] == 'system' %}
+        {{- messages[0]['content'] }}
+    {%- else %}
+        {{- 'You are Qwen, created by Alibaba Cloud. You are a helpful assistant.' }}
+    {%- endif %}
+    {{- "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>" }}
+    {%- for tool in tools %}
+        {{- "\n" }}
+        {{- tool | tojson }}
+    {%- endfor %}
+    {{- "\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n" }}
+{%- else %}
+    {%- if messages[0]['role'] == 'system' %}
+        {{- '<|im_start|>system\n' + messages[0]['content'] + '<|im_end|>\n' }}
+    {%- else %}
+        {{- '<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n' }}
+    {%- endif %}
+{%- endif %}
+{%- for message in messages %}
+    {%- if (message.role == "user") or (message.role == "system" and not loop.first) or (message.role == "assistant" and not message.tool_calls) %}
+        {{- '<|im_start|>' + message.role + '\n' + message.content + '<|im_end|>' + '\n' }}
+    {%- elif message.role == "assistant" %}
+        {{- '<|im_start|>' + message.role }}
+        {%- if message.content %}
+            {{- '\n' + message.content }}
+        {%- endif %}
+        {%- for tool_call in message.tool_calls %}
+            {%- if tool_call.function is defined %}
+                {%- set tool_call = tool_call.function %}
+            {%- endif %}
+            {{- '\n<tool_call>\n{"name": "' }}
+            {{- tool_call.name }}
+            {{- '", "arguments": ' }}
+            {{- tool_call.arguments | tojson }}
+            {{- '}\n</tool_call>' }}
+        {%- endfor %}
+        {{- '<|im_end|>\n' }}
+    {%- elif message.role == "tool" %}
+        {%- if (loop.index0 == 0) or (messages[loop.index0 - 1].role != "tool") %}
+            {{- '<|im_start|>user' }}
+        {%- endif %}
+        {{- '\n<tool_response>\n' }}
+        {{- message.content }}
+        {{- '\n</tool_response>' }}
+        {%- if loop.last or (messages[loop.index0 + 1].role != "tool") %}
+            {{- '<|im_end|>\n' }}
+        {%- endif %}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<|im_start|>assistant\n' }}
+{%- endif %}
+"""
+
+# HF parameter names (inside model.layers.{i}.) -> GGUF tensor names (inside blk.{i}.)
+GGUF_LAYER_NAMES = {
+    "input_layernorm.weight": "attn_norm.weight",
+    "post_attention_layernorm.weight": "ffn_norm.weight",
+    "self_attn.q_proj.weight": "attn_q.weight",
+    "self_attn.k_proj.weight": "attn_k.weight",
+    "self_attn.v_proj.weight": "attn_v.weight",
+    "self_attn.o_proj.weight": "attn_output.weight",
+    "self_attn.q_proj.bias": "attn_q.bias",
+    "self_attn.k_proj.bias": "attn_k.bias",
+    "self_attn.v_proj.bias": "attn_v.bias",
+    "mlp.gate_proj.weight": "ffn_gate.weight",
+    "mlp.up_proj.weight": "ffn_up.weight",
+    "mlp.down_proj.weight": "ffn_down.weight",
+}
+
+
+def gguf_permute(w, n_head, n_head_kv):
+    """convert_hf_to_gguf.py's LlamaModel.permute: rows of Q/K reordered so the
+    rotation pairs neighbouring values (llama.cpp's "llama" rope)."""
+    if n_head_kv is not None and n_head != n_head_kv:
+        n_head = n_head_kv
+    return w.reshape(n_head, 2, w.shape[0] // n_head // 2, *w.shape[1:]).swapaxes(1, 2).reshape(w.shape)
+
+
+def llama3_rope_factors(cfg):
+    """The rope_freqs tensor convert_hf_to_gguf.py writes for llama3 rope scaling
+    (each pair's rotation speed is divided by its factor)."""
+    import math
+
+    import numpy as np
+
+    p = cfg.rope_parameters
+    base, dim = p["rope_theta"], cfg.head_dim
+    freqs = 1.0 / (base ** (np.arange(0, dim, 2, dtype=np.float32) / dim))
+    factor, low, high, old = p["factor"], p["low_freq_factor"], p["high_freq_factor"], p["original_max_position_embeddings"]
+    low_wavelen, high_wavelen = old / low, old / high
+    out = []
+    for f in freqs:
+        wavelen = 2 * math.pi / f
+        if wavelen < high_wavelen:
+            out.append(1.0)
+        elif wavelen > low_wavelen:
+            out.append(factor)
+        else:
+            smooth = (old / wavelen - low) / (high - low)
+            out.append(1 / ((1 - smooth) / factor + smooth))
+    return np.array(out, dtype=np.float32)
+
+
+def gguf_files():
+    """tiny_llama as F32, Q8_0 and Q4_0 GGUF files and tiny_qwen2 as F16, with
+    their tokenizers, and the logits of the same models in transformers with
+    the weights each file really holds (quantized and back)."""
+    import copy
+
+    import gguf
+    import numpy as np
+    import transformers as tf
+    from gguf import GGMLQuantizationType as Q
+    from gguf.quants import dequantize, quantize
+
+    out = os.path.join(HERE, "gguf")
+    os.makedirs(out, exist_ok=True)
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+
+    with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
+        spm_tokens = json.load(f)
+    with open(os.path.join(HERE, "tok_qwen2", "tokenizer.json"), encoding="utf-8") as f:
+        qwen_tok = json.load(f)
+    qwen_vocab = qwen_tok["model"]["vocab"]
+    for a in qwen_tok["added_tokens"]:
+        qwen_vocab[a["content"]] = a["id"]
+    qwen_list = [None] * (max(qwen_vocab.values()) + 1)
+    for t, i in qwen_vocab.items():
+        qwen_list[i] = t
+    added = {a["content"] for a in qwen_tok["added_tokens"]}
+    qwen_types = [3 if t in added else 1 for t in qwen_list]
+    qwen_merges = [m if isinstance(m, str) else " ".join(m) for m in qwen_tok["model"]["merges"]]
+
+    def stored(w, qt):
+        """(array to write, raw dtype, what the file gives back as f32)."""
+        a = w.detach().numpy().astype(np.float32)
+        if a.ndim == 1:
+            return a, None, a  # norms and biases stay f32, as the converter keeps them
+        if qt == Q.F16:
+            h = a.astype(np.float16)
+            return h, None, h.astype(np.float32)
+        if qt in (Q.Q8_0, Q.Q4_0) and a.shape[1] % 32 == 0:
+            q = quantize(a, qt)
+            return q, qt, dequantize(q, qt).reshape(a.shape).astype(np.float32)
+        return a, None, a  # rows that are not whole blocks stay f32
+
+    def write(fam, suffix, qt, model, tokenizer):
+        cfg = model.config
+        path = os.path.join(out, f"tiny_{fam}_{suffix}.gguf")
+        w = gguf.GGUFWriter(path, fam)
+        w.add_name(f"tiny {fam}")
+        w.add_context_length(cfg.max_position_embeddings)
+        w.add_embedding_length(cfg.hidden_size)
+        w.add_block_count(cfg.num_hidden_layers)
+        w.add_feed_forward_length(cfg.intermediate_size)
+        w.add_head_count(cfg.num_attention_heads)
+        w.add_head_count_kv(cfg.num_key_value_heads)
+        w.add_layer_norm_rms_eps(cfg.rms_norm_eps)
+        w.add_key_length(cfg.head_dim)
+        w.add_value_length(cfg.head_dim)
+        w.add_rope_freq_base(cfg.rope_parameters["rope_theta"])
+        w.add_rope_dimension_count(cfg.head_dim)
+        w.add_vocab_size(cfg.vocab_size)
+        tokenizer(w)
+        ref = copy.deepcopy(model)
+        params = dict(ref.named_parameters())
+        tensors = []
+        with torch.no_grad():
+            for name, p in params.items():
+                if name == "lm_head.weight" and cfg.tie_word_embeddings:
+                    continue
+                if name == "model.embed_tokens.weight":
+                    gname = "token_embd.weight"
+                elif name == "model.norm.weight":
+                    gname = "output_norm.weight"
+                elif name == "lm_head.weight":
+                    gname = "output.weight"
+                else:
+                    i, rest = name[len("model.layers."):].split(".", 1)
+                    gname = f"blk.{i}.{GGUF_LAYER_NAMES[rest]}"
+                arr, raw, back = stored(p, qt)
+                p.copy_(torch.from_numpy(back))
+                if fam == "llama" and rest_is(name, ("self_attn.q_proj.weight", "self_attn.k_proj.weight")):
+                    kv = cfg.num_key_value_heads if "k_proj" in name else None
+                    arr = gguf_permute(arr, cfg.num_attention_heads, kv)
+                tensors.append((gname, np.ascontiguousarray(arr), raw))
+        if fam == "llama":
+            tensors.append(("rope_freqs.weight", llama3_rope_factors(cfg), None))
+        for gname, arr, raw in tensors:
+            w.add_tensor(gname, arr, raw_dtype=raw)
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        with torch.no_grad():
+            parity = {
+                "ids": ids.float().contiguous(),
+                "logits": ref(ids, use_cache=False).logits.float().contiguous(),
+                "batch": batch.float().contiguous(),
+                "batch_logits": ref(batch, use_cache=False).logits.float().contiguous(),
+            }
+        save_file(parity, os.path.join(out, f"parity_{fam}_{suffix}.safetensors"))
+
+    def rest_is(name, suffixes):
+        return any(name.endswith(s) for s in suffixes)
+
+    def spm_tokenizer(w):
+        w.add_tokenizer_model("llama")
+        w.add_token_list([t[0] for t in spm_tokens])
+        w.add_token_scores([float(t[1]) for t in spm_tokens])
+        w.add_token_types([int(t[2]) for t in spm_tokens])
+        w.add_bos_token_id(1)
+        w.add_eos_token_id(2)
+        w.add_add_bos_token(True)
+
+    def qwen_tokenizer(w):
+        w.add_tokenizer_model("gpt2")
+        w.add_tokenizer_pre("qwen2")
+        w.add_token_list(qwen_list)
+        w.add_token_types(qwen_types)
+        w.add_token_merges(qwen_merges)
+        w.add_eos_token_id(qwen_vocab["<|im_end|>"])
+        w.add_eot_token_id(qwen_vocab["<|im_end|>"])
+        w.add_add_bos_token(False)
+        w.add_chat_template(QWEN25_TEMPLATE)
+
+    def load(fam, cls):
+        m = cls.from_pretrained(os.path.join(HERE, f"tiny_{fam}"), attn_implementation="eager").eval()
+        # the tokenizers written with these files have 400 tokens: the model
+        # gets as many rows, or a chat through the file's own tokenizer makes
+        # token numbers the model cannot read
+        torch.manual_seed(400)
+        m.resize_token_embeddings(400, mean_resizing=False)
+        return m.float()
+
+    llama = load("llama", tf.LlamaForCausalLM)
+    for suffix, qt in (("f32", Q.F32), ("q8_0", Q.Q8_0), ("q4_0", Q.Q4_0)):
+        write("llama", suffix, qt, llama, spm_tokenizer)
+    write("qwen2", "f16", Q.F16, load("qwen2", tf.Qwen2ForCausalLM), qwen_tokenizer)
+    with open(os.path.join(out, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump({"tiny_qwen2_f16.gguf": {"general.architecture": "qwen2", "tokenizer.chat_template": QWEN25_TEMPLATE},
+                   "tiny_llama_f32.gguf": {"general.architecture": "llama"}}, f, ensure_ascii=False, indent=1)
+    print("gguf:", [(n, os.path.getsize(os.path.join(out, n))) for n in sorted(os.listdir(out))])
+
+
+# The chat templates five model families ship in tokenizer_config.json, copied verbatim
+
+LLAMA31_TEMPLATE = r"""{{- bos_token }}
+{%- if custom_tools is defined %}
+    {%- set tools = custom_tools %}
+{%- endif %}
+{%- if not tools_in_user_message is defined %}
+    {%- set tools_in_user_message = true %}
+{%- endif %}
+{%- if not date_string is defined %}
+    {%- set date_string = "26 Jul 2024" %}
+{%- endif %}
+{%- if not tools is defined %}
+    {%- set tools = none %}
+{%- endif %}
+
+{#- This block extracts the system message, so we can slot it into the right place. #}
+{%- if messages[0]['role'] == 'system' %}
+    {%- set system_message = messages[0]['content']|trim %}
+    {%- set messages = messages[1:] %}
+{%- else %}
+    {%- set system_message = "" %}
+{%- endif %}
+
+{#- System message + builtin tools #}
+{{- "<|start_header_id|>system<|end_header_id|>\n\n" }}
+{%- if builtin_tools is defined or tools is not none %}
+    {{- "Environment: ipython\n" }}
+{%- endif %}
+{%- if builtin_tools is defined %}
+    {{- "Tools: " + builtin_tools | reject('equalto', 'code_interpreter') | join(", ") + "\n\n"}}
+{%- endif %}
+{{- "Cutting Knowledge Date: December 2023\n" }}
+{{- "Today Date: " + date_string + "\n\n" }}
+{%- if tools is not none and not tools_in_user_message %}
+    {{- "You have access to the following functions. To call a function, please respond with JSON for a function call." }}
+    {{- 'Respond in the format {"name": function name, "parameters": dictionary of argument name and its value}.' }}
+    {{- "Do not use variables.\n\n" }}
+    {%- for t in tools %}
+        {{- t | tojson(indent=4) }}
+        {{- "\n\n" }}
+    {%- endfor %}
+{%- endif %}
+{{- system_message }}
+{{- "<|eot_id|>" }}
+
+{#- Custom tools are passed in a user message with some extra guidance #}
+{%- if tools_in_user_message and not tools is none %}
+    {#- Extract the first user message so we can plug it in here #}
+    {%- if messages | length != 0 %}
+        {%- set first_user_message = messages[0]['content']|trim %}
+        {%- set messages = messages[1:] %}
+    {%- else %}
+        {{- raise_exception("Cannot put tools in the first user message when there's no first user message!") }}
+{%- endif %}
+    {{- '<|start_header_id|>user<|end_header_id|>\n\n' -}}
+    {{- "Given the following functions, please respond with a JSON for a function call " }}
+    {{- "with its proper arguments that best answers the given prompt.\n\n" }}
+    {{- 'Respond in the format {"name": function name, "parameters": dictionary of argument name and its value}.' }}
+    {{- "Do not use variables.\n\n" }}
+    {%- for t in tools %}
+        {{- t | tojson(indent=4) }}
+        {{- "\n\n" }}
+    {%- endfor %}
+    {{- first_user_message + "<|eot_id|>"}}
+{%- endif %}
+
+{%- for message in messages %}
+    {%- if not (message.role == 'ipython' or message.role == 'tool' or 'tool_calls' in message) %}
+        {{- '<|start_header_id|>' + message['role'] + '<|end_header_id|>\n\n'+ message['content'] | trim + '<|eot_id|>' }}
+    {%- elif 'tool_calls' in message %}
+        {%- if not message.tool_calls|length == 1 %}
+            {{- raise_exception("This model only supports single tool-calls at once!") }}
+        {%- endif %}
+        {%- set tool_call = message.tool_calls[0].function %}
+        {%- if builtin_tools is defined and tool_call.name in builtin_tools %}
+            {{- '<|start_header_id|>assistant<|end_header_id|>\n\n' -}}
+            {{- "<|python_tag|>" + tool_call.name + ".call(" }}
+            {%- for arg_name, arg_val in tool_call.arguments | items %}
+                {{- arg_name + '="' + arg_val + '"' }}
+                {%- if not loop.last %}
+                    {{- ", " }}
+                {%- endif %}
+                {%- endfor %}
+            {{- ")" }}
+        {%- else  %}
+            {{- '<|start_header_id|>assistant<|end_header_id|>\n\n' -}}
+            {{- '{"name": "' + tool_call.name + '", ' }}
+            {{- '"parameters": ' }}
+            {{- tool_call.arguments | tojson }}
+            {{- "}" }}
+        {%- endif %}
+        {%- if builtin_tools is defined %}
+            {#- This means we're in ipython mode #}
+            {{- "<|eom_id|>" }}
+        {%- else %}
+            {{- "<|eot_id|>" }}
+        {%- endif %}
+    {%- elif message.role == "tool" or message.role == "ipython" %}
+        {{- "<|start_header_id|>ipython<|end_header_id|>\n\n" }}
+        {%- if message.content is mapping or message.content is iterable %}
+            {{- message.content | tojson }}
+        {%- else %}
+            {{- message.content }}
+        {%- endif %}
+        {{- "<|eot_id|>" }}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<|start_header_id|>assistant<|end_header_id|>\n\n' }}
+{%- endif %}
+"""
+
+MISTRAL_V03_TEMPLATE = r"""{%- if messages[0]["role"] == "system" %}
+    {%- set system_message = messages[0]["content"] %}
+    {%- set loop_messages = messages[1:] %}
+{%- else %}
+    {%- set loop_messages = messages %}
+{%- endif %}
+{%- if not tools is defined %}
+    {%- set tools = none %}
+{%- endif %}
+{%- set user_messages = loop_messages | selectattr("role", "equalto", "user") | list %}
+
+{#- This block checks for alternating user/assistant messages, skipping tool calling messages #}
+{%- set ns = namespace() %}
+{%- set ns.index = 0 %}
+{%- for message in loop_messages %}
+    {%- if not (message.role == "tool" or message.role == "tool_results" or (message.tool_calls is defined and message.tool_calls is not none)) %}
+        {%- if (message["role"] == "user") != (ns.index % 2 == 0) %}
+            {{- raise_exception("After the optional system message, conversation roles must alternate user/assistant/user/assistant/...") }}
+        {%- endif %}
+        {%- set ns.index = ns.index + 1 %}
+    {%- endif %}
+{%- endfor %}
+
+{{- bos_token }}
+{%- for message in loop_messages %}
+    {%- if message["role"] == "user" %}
+        {%- if tools is not none and (message == user_messages[-1]) %}
+            {{- "[AVAILABLE_TOOLS] [" }}
+            {%- for tool in tools %}
+                {%- set tool = tool.function %}
+                {{- '{"type": "function", "function": {' }}
+                {%- for key, val in tool.items() if key != "return" %}
+                    {%- if val is string %}
+                        {{- '"' + key + '": "' + val + '"' }}
+                    {%- else %}
+                        {{- '"' + key + '": ' + val|tojson }}
+                    {%- endif %}
+                    {%- if not loop.last %}
+                        {{- ", " }}
+                    {%- endif %}
+                {%- endfor %}
+                {{- "}}" }}
+                {%- if not loop.last %}
+                    {{- ", " }}
+                {%- else %}
+                    {{- "]" }}
+                {%- endif %}
+            {%- endfor %}
+            {{- "[/AVAILABLE_TOOLS]" }}
+            {%- endif %}
+        {%- if loop.last and system_message is defined %}
+            {{- "[INST] " + system_message + "\n\n" + message["content"] + "[/INST]" }}
+        {%- else %}
+            {{- "[INST] " + message["content"] + "[/INST]" }}
+        {%- endif %}
+    {%- elif message.tool_calls is defined and message.tool_calls is not none %}
+        {{- "[TOOL_CALLS] [" }}
+        {%- for tool_call in message.tool_calls %}
+            {%- set out = tool_call.function|tojson %}
+            {{- out[:-1] }}
+            {%- if not tool_call.id is defined or tool_call.id|length != 9 %}
+                {{- raise_exception("Tool call IDs should be alphanumeric strings with length 9!") }}
+            {%- endif %}
+            {{- ', "id": "' + tool_call.id + '"}' }}
+            {%- if not loop.last %}
+                {{- ", " }}
+            {%- else %}
+                {{- "]" + eos_token }}
+            {%- endif %}
+        {%- endfor %}
+    {%- elif message["role"] == "assistant" %}
+        {{- " " + message["content"]|trim + eos_token}}
+    {%- elif message["role"] == "tool_results" or message["role"] == "tool" %}
+        {%- if message.content is defined and message.content.content is defined %}
+            {%- set content = message.content.content %}
+        {%- else %}
+            {%- set content = message.content %}
+        {%- endif %}
+        {{- '[TOOL_RESULTS] {"content": ' + content|string + ", " }}
+        {%- if not message.tool_call_id is defined or message.tool_call_id|length != 9 %}
+            {{- raise_exception("Tool call IDs should be alphanumeric strings with length 9!") }}
+        {%- endif %}
+        {{- '"call_id": "' + message.tool_call_id + '"}[/TOOL_RESULTS]' }}
+    {%- else %}
+        {{- raise_exception("Only user and assistant roles are supported, with the exception of an initial optional system message!") }}
+    {%- endif %}
+{%- endfor %}
+"""
+
+GEMMA_TEMPLATE = r"""{{ bos_token }}{% if messages[0]['role'] == 'system' %}{{ raise_exception('System role not supported') }}{% endif %}{% for message in messages %}{% if (message['role'] == 'user') != (loop.index0 % 2 == 0) %}{{ raise_exception('Conversation roles must alternate user/assistant/user/assistant/...') }}{% endif %}{% if (message['role'] == 'assistant') %}{% set role = 'model' %}{% else %}{% set role = message['role'] %}{% endif %}{{ '<start_of_turn>' + role + '
+' + message['content'] | trim + '<end_of_turn>
+' }}{% endfor %}{% if add_generation_prompt %}{{'<start_of_turn>model
+'}}{% endif %}"""
+
+PHI3_TEMPLATE = r"""{% for message in messages %}{% if message['role'] == 'system' %}{{'<|system|>
+' + message['content'] + '<|end|>
+'}}{% elif message['role'] == 'user' %}{{'<|user|>
+' + message['content'] + '<|end|>
+'}}{% elif message['role'] == 'assistant' %}{{'<|assistant|>
+' + message['content'] + '<|end|>
+'}}{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '<|assistant|>
+' }}{% else %}{{ eos_token }}{% endif %}"""
+
+CHAT_CASES = [
+    [{"role": "user", "content": "Hello there!"}],
+    [{"role": "system", "content": "  Be brief.  "},
+     {"role": "user", "content": "What is 2 + 2?"}],
+    [{"role": "system", "content": "You answer in Thai."},
+     {"role": "user", "content": "Say hi."},
+     {"role": "assistant", "content": " สวัสดีครับ \n"},
+     {"role": "user", "content": "And \"bye\"?\nThanks."}],
+    [{"role": "user", "content": "Hi"},
+     {"role": "assistant", "content": "Hello!"},
+     {"role": "user", "content": "Bye"}],
+]
+
+
+def chat_templates():
+    """templates/<family>.json: a real chat template, its special tokens and what
+    transformers' apply_chat_template makes of a few conversations (or the error
+    the template raises, for conversations the family does not accept)."""
+    from transformers import PreTrainedTokenizerFast
+
+    out = os.path.join(HERE, "templates")
+    os.makedirs(out, exist_ok=True)
+    families = {
+        "qwen25": (QWEN25_TEMPLATE, None, "<|im_end|>", {}),
+        "llama31": (LLAMA31_TEMPLATE, "<|begin_of_text|>", "<|eot_id|>", {"date_string": "26 Jul 2024"}),
+        "mistral_v03": (MISTRAL_V03_TEMPLATE, "<s>", "</s>", {}),
+        "gemma": (GEMMA_TEMPLATE, "<bos>", "<eos>", {}),
+        "phi3": (PHI3_TEMPLATE, "<s>", "<|endoftext|>", {}),
+    }
+    for name, (template, bos, eos, extra) in families.items():
+        for var in extra:
+            assert var in template, f"{name} does not use {var}"
+        tok = PreTrainedTokenizerFast(tokenizer_file=os.path.join(HERE, "tok_qwen2", "tokenizer.json"),
+                                      bos_token=bos, eos_token=eos)
+        cases = []
+        for messages in CHAT_CASES:
+            for gen in (False, True):
+                case = {"messages": messages, "add_generation_prompt": gen}
+                try:
+                    case["want"] = tok.apply_chat_template(messages, chat_template=template, tokenize=False,
+                                                           add_generation_prompt=gen, **extra)
+                except Exception as e:  # the template's own raise_exception
+                    case["error"] = str(e)
+                cases.append(case)
+        doc = {"template": template, "bos_token": bos, "eos_token": eos, "extra": extra, "cases": cases}
+        with open(os.path.join(out, name + ".json"), "w", encoding="utf-8", newline="\n") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=1)
+        print("templates/" + name + ".json:", sum("want" in c for c in cases), "rendered,",
+              sum("error" in c for c in cases), "errors")
+
+
+def tiny_mixtral():
+    """A mixture of experts (4 experts, 2 per token) the size of the other tiny
+    decoders, as a Hugging Face folder and as an F32 GGUF file with the experts
+    stacked into 3-axis tensors, as llama.cpp's converter writes them."""
+    import gguf
+    import numpy as np
+    import transformers as tf
+
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    out = os.path.join(HERE, "tiny_mixtral")
+    os.makedirs(out, exist_ok=True)
+    torch.manual_seed(1234)
+    config = tf.MixtralConfig(
+        vocab_size=101, hidden_size=32, num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+        intermediate_size=48, max_position_embeddings=32, head_dim=8, rms_norm_eps=1e-6,
+        bos_token_id=1, eos_token_id=2, pad_token_id=0, attention_dropout=0.0,
+        num_local_experts=4, num_experts_per_tok=2, sliding_window=None, router_jitter_noise=0.0,
+    )
+    config._attn_implementation = "eager"
+    model = tf.MixtralForCausalLM(config).eval()
+    # the same weights as the other tiny decoders: norms near 1, the rest 0.3 * randn
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if name.endswith("norm.weight"):
+                p.copy_(1.0 + 0.3 * torch.randn_like(p))
+            else:
+                p.copy_(0.3 * torch.randn_like(p))
+    model.save_pretrained(out, safe_serialization=True)
+    path = os.path.join(out, "generation_config.json")
+    if os.path.exists(path):
+        os.remove(path)
+
+    def margin(x):
+        # how far the last chosen expert is from the first one left out, so a
+        # rounding difference cannot change which experts a token gets
+        logits = model(x, use_cache=False, output_router_logits=True).router_logits
+        gaps = []
+        for r in logits:
+            p = torch.softmax(r.float(), dim=-1).sort(dim=-1, descending=True).values
+            gaps.append((p[:, 1] - p[:, 2]).min().item())
+        return min(gaps)
+
+    with torch.no_grad():
+        logits = model(ids, use_cache=False).logits.float()
+        batch_logits = model(batch, use_cache=False).logits.float()
+        seq = ids.clone()
+        for _ in range(5):
+            nxt = model(seq, use_cache=False).logits[0, -1].argmax()
+            seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+        gap = min(margin(ids), margin(batch), margin(seq))
+    parity = {
+        "ids": ids.float().contiguous(),
+        "logits": logits.contiguous(),
+        "batch": batch.float().contiguous(),
+        "batch_logits": batch_logits.contiguous(),
+        "greedy": seq.float().contiguous(),
+    }
+    save_file(parity, os.path.join(out, "parity.safetensors"))
+    print("tiny_mixtral:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist(), f"smallest router margin {gap:.2e}")
+
+    # GGUF: llama.cpp keeps Mixtral under the "llama" architecture with expert counts
+    gdir = os.path.join(HERE, "gguf")
+    os.makedirs(gdir, exist_ok=True)
+    with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
+        spm_tokens = json.load(f)
+    gpath = os.path.join(gdir, "tiny_mixtral_f32.gguf")
+    w = gguf.GGUFWriter(gpath, "llama")
+    w.add_name("tiny mixtral")
+    w.add_context_length(config.max_position_embeddings)
+    w.add_embedding_length(config.hidden_size)
+    w.add_block_count(config.num_hidden_layers)
+    w.add_feed_forward_length(config.intermediate_size)
+    w.add_head_count(config.num_attention_heads)
+    w.add_head_count_kv(config.num_key_value_heads)
+    w.add_layer_norm_rms_eps(config.rms_norm_eps)
+    w.add_key_length(config.head_dim)
+    w.add_value_length(config.head_dim)
+    w.add_rope_freq_base(config.rope_parameters["rope_theta"])
+    w.add_rope_dimension_count(config.head_dim)
+    w.add_vocab_size(config.vocab_size)
+    w.add_expert_count(config.num_local_experts)
+    w.add_expert_used_count(config.num_experts_per_tok)
+    w.add_tokenizer_model("llama")
+    w.add_token_list([t[0] for t in spm_tokens])
+    w.add_token_scores([float(t[1]) for t in spm_tokens])
+    w.add_token_types([int(t[2]) for t in spm_tokens])
+    w.add_bos_token_id(1)
+    w.add_eos_token_id(2)
+    w.add_add_bos_token(True)
+    sd = {k: v.detach().float().numpy() for k, v in model.state_dict().items()}
+    ffn = config.intermediate_size
+    tensors = [("token_embd.weight", sd["model.embed_tokens.weight"])]
+    for i in range(config.num_hidden_layers):
+        p = f"model.layers.{i}."
+        b = f"blk.{i}."
+        tensors += [
+            (b + "attn_norm.weight", sd[p + "input_layernorm.weight"]),
+            (b + "attn_q.weight", gguf_permute(sd[p + "self_attn.q_proj.weight"], config.num_attention_heads, None)),
+            (b + "attn_k.weight", gguf_permute(sd[p + "self_attn.k_proj.weight"], config.num_attention_heads, config.num_key_value_heads)),
+            (b + "attn_v.weight", sd[p + "self_attn.v_proj.weight"]),
+            (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
+            (b + "ffn_norm.weight", sd[p + "post_attention_layernorm.weight"]),
+        ]
+        if p + "mlp.experts.gate_up_proj" in sd:
+            gate_up, down = sd[p + "mlp.experts.gate_up_proj"], sd[p + "mlp.experts.down_proj"]
+            gate, up = gate_up[:, :ffn], gate_up[:, ffn:]
+            router = sd[p + "mlp.gate.weight"]
+        else:
+            e = range(config.num_local_experts)
+            gate = np.stack([sd[p + f"block_sparse_moe.experts.{j}.w1.weight"] for j in e])
+            up = np.stack([sd[p + f"block_sparse_moe.experts.{j}.w3.weight"] for j in e])
+            down = np.stack([sd[p + f"block_sparse_moe.experts.{j}.w2.weight"] for j in e])
+            router = sd[p + "block_sparse_moe.gate.weight"]
+        tensors += [
+            (b + "ffn_gate_inp.weight", router),
+            (b + "ffn_gate_exps.weight", gate),
+            (b + "ffn_up_exps.weight", up),
+            (b + "ffn_down_exps.weight", down),
+        ]
+    tensors += [("output_norm.weight", sd["model.norm.weight"]), ("output.weight", sd["lm_head.weight"])]
+    for name, arr in tensors:
+        w.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    print("gguf/tiny_mixtral_f32.gguf:", os.path.getsize(gpath), "bytes; HF tensors:",
+          sorted(k for k in sd if k.startswith("model.layers.0.") and "attn" not in k and "norm" not in k))
+
+
+def rope_scaling():
+    """tiny_llama with each of transformers' other rope scalings (linear, dynamic,
+    yarn, longrope), trained context 16 and run at 40 so the stretching is in use.
+    Each folder's parity.safetensors holds the 40 ids, their logits in one pass,
+    the logits of a prompt of 4 then one token at a time through transformers'
+    cache (`cached_logits`; for dynamic and longrope transformers changes the
+    rotation of new positions once past 16 while the cached keys keep theirs, so
+    these differ from the one-pass logits), and a batch of two rows of 7.
+    Dynamic scaling stretches past max_position_embeddings (not
+    original_max_position_embeddings, which transformers ignores for it), so
+    that one has max_position_embeddings 16; the others 64."""
+    import transformers as tf
+
+    common = dict(
+        vocab_size=101, hidden_size=32, num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+        intermediate_size=48, head_dim=8, rms_norm_eps=1e-6, rope_theta=10000.0,
+        bos_token_id=1, eos_token_id=2, pad_token_id=0, attention_dropout=0.0,
+    )
+    variants = {
+        "linear": dict(max_position_embeddings=64, rope_scaling={"rope_type": "linear", "factor": 4.0}),
+        "dynamic": dict(max_position_embeddings=16, rope_scaling={"rope_type": "dynamic", "factor": 4.0}),
+        # mscale and mscale_all_dim as DeepSeek writes them, so the attention factor is their ratio
+        "yarn": dict(max_position_embeddings=64, rope_scaling={
+            "rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 16,
+            "mscale": 1.0, "mscale_all_dim": 0.5}),
+        # no factor: transformers takes max_position_embeddings / original (4)
+        "longrope": dict(max_position_embeddings=64, rope_scaling={
+            "rope_type": "longrope", "original_max_position_embeddings": 16,
+            "short_factor": [1.0, 1.1, 1.3, 1.6], "long_factor": [1.0, 2.0, 4.0, 8.0]}),
+    }
+    g = torch.Generator().manual_seed(4040)
+    ids = torch.randint(0, 101, (1, 40), generator=g)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    for name, extra in variants.items():
+        out = os.path.join(HERE, f"tiny_llama_rope_{name}")
+        os.makedirs(out, exist_ok=True)
+        torch.manual_seed(1234)
+        config = tf.LlamaConfig(**common, **extra)
+        config._attn_implementation = "eager"
+        model = tf.LlamaForCausalLM(config).eval()
+        with torch.no_grad():
+            for pname, p in model.named_parameters():
+                if pname.endswith("norm.weight"):
+                    p.copy_(1.0 + 0.3 * torch.randn_like(p))
+                else:
+                    p.copy_(0.3 * torch.randn_like(p))
+        model.save_pretrained(out, safe_serialization=True)
+        path = os.path.join(out, "generation_config.json")
+        if os.path.exists(path):
+            os.remove(path)
+        rot = model.model.rotary_emb
+
+        def fresh():
+            # dynamic scaling leaves the last stretched frequencies in place for the
+            # next call; every reference starts from the model as loaded
+            rot.register_buffer("inv_freq", rot.original_inv_freq.clone(), persistent=False)
+
+        with torch.no_grad():
+            fresh()
+            logits = model(ids, use_cache=False).logits.float()
+            fresh()
+            batch_logits = model(batch, use_cache=False).logits.float()
+            fresh()
+            o = model(ids[:, :4], use_cache=True)
+            rows, past = [o.logits[0]], o.past_key_values
+            for i in range(4, ids.shape[1]):
+                o = model(ids[:, i:i + 1], past_key_values=past, use_cache=True)
+                rows.append(o.logits[0])
+                past = o.past_key_values
+            cached = torch.cat(rows).float()
+        parity = {
+            "ids": ids.float().contiguous(),
+            "logits": logits.contiguous(),
+            "cached_logits": cached.contiguous(),
+            "batch": batch.float().contiguous(),
+            "batch_logits": batch_logits.contiguous(),
+        }
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        gap = (cached - logits[0]).abs().max().item()
+        print(f"tiny_llama_rope_{name}: attention factor {rot.attention_scaling}, "
+              f"one pass against token by token {gap:.2e}", sorted(os.listdir(out)))
+        if name in ("linear", "yarn"):
+            rope_gguf(name, model, config, rot.attention_scaling)
+
+
+def rope_gguf(name, model, config, attention_factor):
+    """The linear and yarn models as F32 GGUF files with the rope scaling keys
+    convert_hf_to_gguf.py writes (GGUF has no mscale keys, so the attention
+    factor transformers derives goes in yarn_attn_factor, as the converter
+    writes an explicit attention_factor)."""
+    import gguf
+    import numpy as np
+
+    gdir = os.path.join(HERE, "gguf")
+    os.makedirs(gdir, exist_ok=True)
+    gpath = os.path.join(gdir, f"tiny_llama_rope_{name}.gguf")
+    p = config.rope_parameters
+    w = gguf.GGUFWriter(gpath, "llama")
+    w.add_name(f"tiny llama rope {name}")
+    w.add_context_length(config.max_position_embeddings)
+    w.add_embedding_length(config.hidden_size)
+    w.add_block_count(config.num_hidden_layers)
+    w.add_feed_forward_length(config.intermediate_size)
+    w.add_head_count(config.num_attention_heads)
+    w.add_head_count_kv(config.num_key_value_heads)
+    w.add_layer_norm_rms_eps(config.rms_norm_eps)
+    w.add_key_length(config.head_dim)
+    w.add_value_length(config.head_dim)
+    w.add_rope_freq_base(p["rope_theta"])
+    w.add_rope_dimension_count(config.head_dim)
+    w.add_vocab_size(config.vocab_size)
+    if name == "linear":
+        w.add_rope_scaling_type(gguf.RopeScalingType.LINEAR)
+        w.add_rope_scaling_factor(p["factor"])
+    else:
+        w.add_rope_scaling_type(gguf.RopeScalingType.YARN)
+        w.add_rope_scaling_factor(p["factor"])
+        w.add_rope_scaling_orig_ctx_len(p["original_max_position_embeddings"])
+        w.add_rope_scaling_yarn_attn_factor(float(attention_factor))
+        w.add_rope_scaling_yarn_beta_fast(32.0)
+        w.add_rope_scaling_yarn_beta_slow(1.0)
+    sd = {k: v.detach().float().numpy() for k, v in model.state_dict().items()}
+    tensors = [("token_embd.weight", sd["model.embed_tokens.weight"])]
+    for i in range(config.num_hidden_layers):
+        hp, b = f"model.layers.{i}.", f"blk.{i}."
+        tensors += [
+            (b + "attn_norm.weight", sd[hp + "input_layernorm.weight"]),
+            (b + "attn_q.weight", gguf_permute(sd[hp + "self_attn.q_proj.weight"], config.num_attention_heads, None)),
+            (b + "attn_k.weight", gguf_permute(sd[hp + "self_attn.k_proj.weight"], config.num_attention_heads, config.num_key_value_heads)),
+            (b + "attn_v.weight", sd[hp + "self_attn.v_proj.weight"]),
+            (b + "attn_output.weight", sd[hp + "self_attn.o_proj.weight"]),
+            (b + "ffn_norm.weight", sd[hp + "post_attention_layernorm.weight"]),
+            (b + "ffn_gate.weight", sd[hp + "mlp.gate_proj.weight"]),
+            (b + "ffn_up.weight", sd[hp + "mlp.up_proj.weight"]),
+            (b + "ffn_down.weight", sd[hp + "mlp.down_proj.weight"]),
+        ]
+    tensors += [("output_norm.weight", sd["model.norm.weight"]), ("output.weight", sd["lm_head.weight"])]
+    for tname, arr in tensors:
+        w.add_tensor(tname, np.ascontiguousarray(arr, dtype=np.float32))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    print(f"gguf/tiny_llama_rope_{name}.gguf:", os.path.getsize(gpath), "bytes")
+
+
+def gguf_lowbit():
+    """A one-layer llama with 256-wide rows (the block of the K and i-quants)
+    as Q2_K and IQ4_XS GGUF files, every matrix of random well-formed blocks,
+    and the logits transformers gives with the weights gguf-py dequantizes from
+    them. gguf-py cannot quantize to these types, so the blocks are random."""
+    import gguf
+    import numpy as np
+    import transformers as tf
+    from gguf import GGMLQuantizationType as Q
+    from gguf.constants import GGML_QUANT_SIZES
+    from gguf.quants import dequantize
+
+    out = os.path.join(HERE, "gguf")
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
+        spm_tokens = json.load(f)
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    cfg = tf.LlamaConfig(vocab_size=101, hidden_size=256, intermediate_size=256, num_hidden_layers=1,
+                         num_attention_heads=4, num_key_value_heads=2, head_dim=64, max_position_embeddings=32,
+                         rms_norm_eps=1e-6, rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
+                         tie_word_embeddings=False, bos_token_id=1, eos_token_id=2, pad_token_id=0)
+    # (f16 offsets in a block, range of the scale): scales small enough that
+    # the weights come out about the size of a trained model's
+    kinds = {"q2_k": (Q.Q2_K, [80, 82], (0.002, 0.006)), "iq4_xs": (Q.IQ4_XS, [0], (2e-5, 6e-5))}
+
+    def unpermute(w, n_head, n_head_kv):
+        if n_head_kv is not None and n_head != n_head_kv:
+            n_head = n_head_kv
+        return w.reshape(n_head, w.shape[0] // n_head // 2, 2, *w.shape[1:]).swapaxes(1, 2).reshape(w.shape)
+
+    for suffix, (qt, scale_at, (lo, hi)) in kinds.items():
+        rng = np.random.default_rng(311 if suffix == "q2_k" else 313)
+        values, size = GGML_QUANT_SIZES[qt]
+
+        def random_matrix(rows, cols):
+            blocks = rng.integers(0, 256, size=(rows * cols // values, size), dtype=np.uint8)
+            for b in blocks:
+                for at in scale_at:
+                    d = np.float16(rng.uniform(lo, hi) * rng.choice([-1, 1]))
+                    b[at:at + 2] = np.frombuffer(d.tobytes(), dtype=np.uint8)
+            raw = blocks.reshape(rows, cols // values * size)
+            return raw, dequantize(raw, qt).reshape(rows, cols).astype(np.float32)
+
+        torch.manual_seed(5)
+        model = tf.LlamaForCausalLM(cfg).eval().float()
+        h, kv, nh = cfg.hidden_size, cfg.num_key_value_heads * cfg.head_dim, cfg.num_attention_heads
+        shapes = [("token_embd.weight", "model.embed_tokens.weight", (cfg.vocab_size, h), None),
+                  ("output.weight", "lm_head.weight", (cfg.vocab_size, h), None),
+                  ("blk.0.attn_q.weight", "model.layers.0.self_attn.q_proj.weight", (h, h), "q"),
+                  ("blk.0.attn_k.weight", "model.layers.0.self_attn.k_proj.weight", (kv, h), "k"),
+                  ("blk.0.attn_v.weight", "model.layers.0.self_attn.v_proj.weight", (kv, h), None),
+                  ("blk.0.attn_output.weight", "model.layers.0.self_attn.o_proj.weight", (h, h), None),
+                  ("blk.0.ffn_gate.weight", "model.layers.0.mlp.gate_proj.weight", (cfg.intermediate_size, h), None),
+                  ("blk.0.ffn_up.weight", "model.layers.0.mlp.up_proj.weight", (cfg.intermediate_size, h), None),
+                  ("blk.0.ffn_down.weight", "model.layers.0.mlp.down_proj.weight", (h, cfg.intermediate_size), None)]
+        params = dict(model.named_parameters())
+        tensors = []
+        with torch.no_grad():
+            for gname, hname, (rows, cols), perm in shapes:
+                raw, back = random_matrix(rows, cols)
+                if perm is not None:
+                    # the file holds Q and K in llama.cpp's row order
+                    back = unpermute(back, nh, cfg.num_key_value_heads if perm == "k" else None)
+                params[hname].copy_(torch.from_numpy(np.ascontiguousarray(back)))
+                tensors.append((gname, raw, qt))
+            for gname, hname in (("output_norm.weight", "model.norm.weight"),
+                                 ("blk.0.attn_norm.weight", "model.layers.0.input_layernorm.weight"),
+                                 ("blk.0.ffn_norm.weight", "model.layers.0.post_attention_layernorm.weight")):
+                v = (1.0 + 0.1 * rng.standard_normal(h)).astype(np.float32)
+                params[hname].copy_(torch.from_numpy(v))
+                tensors.append((gname, v, None))
+        path = os.path.join(out, f"tiny_llama_{suffix}.gguf")
+        w = gguf.GGUFWriter(path, "llama")
+        w.add_name(f"tiny llama {suffix}")
+        w.add_context_length(cfg.max_position_embeddings)
+        w.add_embedding_length(h)
+        w.add_block_count(cfg.num_hidden_layers)
+        w.add_feed_forward_length(cfg.intermediate_size)
+        w.add_head_count(nh)
+        w.add_head_count_kv(cfg.num_key_value_heads)
+        w.add_layer_norm_rms_eps(cfg.rms_norm_eps)
+        w.add_key_length(cfg.head_dim)
+        w.add_value_length(cfg.head_dim)
+        w.add_rope_freq_base(10000.0)
+        w.add_rope_dimension_count(cfg.head_dim)
+        w.add_vocab_size(cfg.vocab_size)
+        w.add_tokenizer_model("llama")
+        w.add_token_list([t[0] for t in spm_tokens])
+        w.add_token_scores([float(t[1]) for t in spm_tokens])
+        w.add_token_types([int(t[2]) for t in spm_tokens])
+        w.add_bos_token_id(1)
+        w.add_eos_token_id(2)
+        w.add_add_bos_token(True)
+        for gname, arr, raw in tensors:
+            w.add_tensor(gname, np.ascontiguousarray(arr), raw_dtype=raw)
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        with torch.no_grad():
+            parity = {
+                "ids": ids.float().contiguous(),
+                "logits": model(ids, use_cache=False).logits.float().contiguous(),
+                "batch": batch.float().contiguous(),
+                "batch_logits": model(batch, use_cache=False).logits.float().contiguous(),
+            }
+        save_file(parity, os.path.join(out, f"parity_llama_{suffix}.safetensors"))
+        print(f"gguf/tiny_llama_{suffix}.gguf:", os.path.getsize(path), "bytes")
+
+
+PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "decoders": tiny_decoders,
+         "tokenizers": tokenizers_newer, "gguf": gguf_files, "templates": chat_templates, "mixtral": tiny_mixtral,
+         "rope": rope_scaling, "gguf_lowbit": gguf_lowbit}
+
 if __name__ == "__main__":
-    tiny_gpt2()
-    bpe()
+    import sys
+
+    # with no names every part is made; name parts to remake only those
+    # (python make_fixtures.py configs quant decoders)
+    names = sys.argv[1:] or list(PARTS)
+    unknown = [n for n in names if n not in PARTS]
+    if unknown:
+        raise SystemExit(f"unknown part(s) {unknown}; choose from {list(PARTS)}")
+    for n in names:
+        PARTS[n]()

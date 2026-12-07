@@ -484,3 +484,54 @@ pub fn attend_cached(qkv: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, d: u
     launch(&sh::ATTEND_CACHED, &params, &[qkv, kc, vc, &o], row_groups(rows));
     o
 }
+/// RMSNorm of `rows` rows of `c` values: each row over its root mean square
+/// (plus `eps`) times `w`, or times `1 + w` when `plus_one`.
+pub fn rms_norm(x: &Buf, w_: &Buf, rows: usize, c: usize, eps: f32, plus_one: bool) -> Arc<Buf> {
+    let y = alloc(rows * c);
+    launch(&sh::RMS_NORM, &[w(rows), w(c), fb(eps), u32::from(plus_one)], &[x, w_, &y], row_groups(rows));
+    y
+}
+
+/// Rotary positions for `t` rows of `heads` heads of `head_dim` values: the
+/// first `rot_dims` values of each head turn by the angles of table row
+/// `past + i` (`cos`, `sin` [rows, rot_dims / 2]), in halves or in
+/// neighbouring pairs (`interleaved`); the rest are copied.
+#[allow(clippy::too_many_arguments)]
+pub fn rope(x: &Buf, t: usize, heads: usize, head_dim: usize, rot_dims: usize, past: usize, cos: &Buf, sin: &Buf, interleaved: bool) -> Arc<Buf> {
+    let count = t * heads * head_dim;
+    let o = alloc(count);
+    let params = [w(count), w(head_dim), w(rot_dims / 2), w(past), u32::from(interleaved), w(heads * head_dim)];
+    launch(&sh::ROPE, &params, &[x, cos, sin, &o], groups(count));
+    o
+}
+
+/// The gated activation of a feed-forward block: SiLU(`gate`) * `up`, or
+/// GELU (tanh form) when `gelu`; `n` values.
+pub fn swiglu(gate: &Buf, up: &Buf, n: usize, gelu: bool) -> Arc<Buf> {
+    let o = alloc(n);
+    launch(&sh::SWIGLU, &[w(n), u32::from(gelu)], &[gate, up, &o], groups(n));
+    o
+}
+
+/// Writes `t` rows of keys `k` and values `v` [t, kv_heads * d] into the
+/// caches `kc`, `vc` [kv_heads, cap, d] at positions `past ..`.
+#[allow(clippy::too_many_arguments)]
+pub fn kv_store(k: &Buf, v: &Buf, kc: &Buf, vc: &Buf, t: usize, kv_heads: usize, d: usize, cap: usize, past: usize) {
+    let kd = kv_heads * d;
+    let count = t * kd;
+    launch(&sh::KV_STORE, &[w(count), w(kd), w(d), w(cap), w(past)], &[k, v, kc, vc], groups(count));
+}
+
+/// Causal attention of the `t` queries `q` [t, heads * d] over the cached
+/// keys and values [kv_heads, cap, d], each group of `heads / kv_heads` query
+/// heads reading one key/value head. Query `i` sees positions up to
+/// `past + i`, and only the last `window` of them when `window` is not 0.
+/// `d` <= 256.
+#[allow(clippy::too_many_arguments)]
+pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv_heads: usize, d: usize, cap: usize, past: usize, scale: f32, window: u32) -> Arc<Buf> {
+    let rows = t * heads;
+    let o = alloc(rows * d);
+    let params = [w(rows), w(heads), w(d), w(heads / kv_heads.max(1)), w(cap), w(past), fb(scale), window];
+    launch(&sh::ATTEND_GQA, &params, &[q, kc, vc, &o], row_groups(rows));
+    o
+}

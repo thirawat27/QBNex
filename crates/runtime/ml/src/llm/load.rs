@@ -1,0 +1,277 @@
+//! Loading any supported model from one path: a Hugging Face folder (GPT-2 or
+//! one of the decoder families) or a GGUF file, with the tokenizer and chat
+//! template that come with it, on the device the options ask for, and a
+//! warning (never an error) when the model looks too big for the free memory.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::gguf::{self, GgufFile};
+use super::{Decoder, Tokenizer, WKind, decoder};
+use crate::autograd::Graph;
+use crate::backend::Device;
+use crate::nn::Model;
+use crate::{MlError, Result, bail};
+
+/// A loaded model, its tokenizer when its files have one, and a warning for the program.
+pub struct Loaded {
+    pub model: Model,
+    pub tokenizer: Option<Tokenizer>,
+    pub warning: Option<String>,
+}
+
+/// Where a model should run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Want {
+    Auto,
+    Cpu,
+    Gpu,
+}
+
+/// Positions of key/value cache counted in the memory estimate. A reply runs
+/// on a cache as long as the prompt and the reply, not the whole context of a
+/// long-context model, so a 128k context would only make a false alarm.
+const ESTIMATE_POSITIONS: usize = 4096;
+
+/// Reads the model at `path` with `options` (words: `q8_0`, `cpu`, `gpu`, `auto`).
+pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
+    let mut quant = None;
+    let mut want = Want::Auto;
+    for w in options.split([' ', ',', '\t']).map(str::trim).filter(|w| !w.is_empty()) {
+        match w.to_ascii_lowercase().as_str() {
+            "q8_0" | "q8" => quant = Some(WKind::Q8_0),
+            "cpu" => want = Want::Cpu,
+            "gpu" => want = Want::Gpu,
+            "auto" | "" => want = Want::Auto,
+            other => bail!("unknown option \"{other}\": use q8_0 (quantize while loading), cpu or gpu"),
+        }
+    }
+    if !path.exists() {
+        bail!("model file not found: {}", path.display());
+    }
+    let is_gguf = path.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+    let mut warning;
+    let (model, tokenizer) = if is_gguf {
+        if quant.is_some() {
+            bail!("q8_0 is for Hugging Face folders; a GGUF file keeps the type it was saved in (download a q8_0 file instead)");
+        }
+        let f = GgufFile::open(path)?;
+        warning = memory_warning(gguf_estimate(&f, path));
+        let mut tok = gguf::tokenizer_from_gguf(&f);
+        if let Ok(t) = &mut tok {
+            t.set_chat_template(gguf::chat_template_from_gguf(&f));
+        }
+        drop(f);
+        let d = Decoder::from_gguf(path)?;
+        let vocab = d.cfg.vocab;
+        let model = decoder::model(d);
+        (model, attach(fits(tok, vocab), &mut warning))
+    } else {
+        let dir: PathBuf = if path.is_dir() { path.to_path_buf() } else { path.parent().map_or_else(PathBuf::new, Path::to_path_buf) };
+        let cfg_file = dir.join("config.json");
+        let text = std::fs::read_to_string(&cfg_file).map_err(|e| MlError(format!("{}: {e} (a model folder needs config.json and model.safetensors)", cfg_file.display())))?;
+        let cfg: Value = serde_json::from_str(&text).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
+        let gpt2 = cfg.get("model_type").and_then(Value::as_str).is_none_or(|t| t == "gpt2");
+        if gpt2 && quant.is_some() {
+            bail!("q8_0 is not available for GPT-2 models (only for the decoder families)");
+        }
+        warning = memory_warning(hf_estimate(&cfg, &dir, quant.is_some(), gpt2));
+        let (model, vocab) = if gpt2 {
+            (super::load_gpt2(g, &dir)?, cfg.get("vocab_size").and_then(Value::as_u64).map(|v| v as usize))
+        } else {
+            let d = Decoder::from_hf(&dir, quant)?;
+            let v = d.cfg.vocab;
+            (decoder::model(d), Some(v))
+        };
+        let has_tok = ["tokenizer.json", "vocab.json"].iter().any(|f| dir.join(f).exists());
+        let tok = if has_tok { Some(fits(Tokenizer::load(&dir), vocab.unwrap_or(usize::MAX))) } else { None };
+        (model, tok.and_then(|t| attach(t, &mut warning)))
+    };
+    place(g, &model, want)?;
+    Ok(Loaded { model, tokenizer, warning })
+}
+
+/// A tokenizer with more tokens than the model has rows would make tokens the
+/// model cannot read, which fails only in the middle of a chat; it is refused
+/// here instead, so the loader's warning names the cause.
+fn fits(t: Result<Tokenizer>, vocab: usize) -> Result<Tokenizer> {
+    let t = t?;
+    if t.vocab_size() > vocab {
+        bail!("it has {} tokens but the model only {vocab}", t.vocab_size());
+    }
+    Ok(t)
+}
+
+/// The tokenizer, or nothing and a warning that says why it is missing.
+fn attach(t: Result<Tokenizer>, warning: &mut Option<String>) -> Option<Tokenizer> {
+    match t {
+        Ok(t) => Some(t),
+        Err(e) => {
+            let w = format!("the model's tokenizer could not be read ({e}): pass a tokenizer to the functions that take one");
+            *warning = Some(warning.take().map_or(w.clone(), |old| format!("{old}; {w}")));
+            None
+        }
+    }
+}
+
+/// Moves the model where `want` says. "auto" uses the GPU when there is one
+/// and the device setting allows it, and quietly stays on the CPU when the
+/// model cannot go there (quantized weights).
+fn place(g: &mut Graph, model: &Model, want: Want) -> Result<()> {
+    match want {
+        Want::Cpu => model.to(g, Device::Cpu),
+        Want::Gpu => {
+            if !crate::gpu::available() {
+                bail!("no GPU is available here (or this build has no GPU support): load without \"gpu\" to run on the CPU");
+            }
+            model.to(g, Device::Gpu)
+        }
+        Want::Auto => {
+            if crate::backend::device() != Device::Cpu && crate::gpu::available() && model.to(g, Device::Gpu).is_err() {
+                model.to(g, Device::Cpu)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Bytes a GGUF model needs: its file (the weights in the type they are
+/// stored in) and a key/value cache.
+fn gguf_estimate(f: &GgufFile, path: &Path) -> Option<u64> {
+    let weights = std::fs::metadata(path).ok()?.len();
+    let (cfg, _) = gguf::config_from_gguf(f).ok()?;
+    Some(weights + kv_bytes(cfg.layers, cfg.kv_heads * cfg.head_dim, cfg.context))
+}
+
+/// Bytes a Hugging Face model needs: the tensors as their safetensors
+/// headers describe them (Q8_0 when quantized while loading) and a key/value cache.
+fn hf_estimate(cfg: &Value, dir: &Path, q8: bool, gpt2: bool) -> Option<u64> {
+    let (bytes, elements) = safetensors_size(dir)?;
+    let weights = if q8 { elements * 34 / 32 } else { bytes };
+    let num = |k: &str| cfg.get(k).and_then(Value::as_u64).map(|v| v as usize);
+    let kv = if gpt2 {
+        kv_bytes(num("n_layer")?, num("n_embd")?, num("n_positions").or(num("n_ctx"))?)
+    } else {
+        let c = super::config_from_hf(cfg, &dir.join("config.json")).ok()?;
+        kv_bytes(c.layers, c.kv_heads * c.head_dim, c.context)
+    };
+    Some(weights + kv)
+}
+
+fn kv_bytes(layers: usize, width: usize, context: usize) -> u64 {
+    (2 * layers * width * context.min(ESTIMATE_POSITIONS) * 4) as u64
+}
+
+/// (bytes, values) of every tensor of a folder's safetensors files, from their headers alone.
+fn safetensors_size(dir: &Path) -> Option<(u64, u64)> {
+    let single = dir.join("model.safetensors");
+    let files: Vec<PathBuf> = if single.exists() {
+        vec![single]
+    } else {
+        let index: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("model.safetensors.index.json")).ok()?).ok()?;
+        let mut names: Vec<&str> = index["weight_map"].as_object()?.values().filter_map(Value::as_str).collect();
+        names.sort_unstable();
+        names.dedup();
+        names.into_iter().map(|n| dir.join(n)).collect()
+    };
+    let (mut bytes, mut values) = (0u64, 0u64);
+    for f in files {
+        use std::io::Read;
+        let mut file = std::fs::File::open(f).ok()?;
+        let mut len = [0u8; 8];
+        file.read_exact(&mut len).ok()?;
+        let n = u64::from_le_bytes(len);
+        if n > 100 << 20 {
+            return None;
+        }
+        let mut h = vec![0u8; n as usize];
+        file.read_exact(&mut h).ok()?;
+        let header: Value = serde_json::from_slice(&h).ok()?;
+        for (name, t) in header.as_object()? {
+            if name == "__metadata__" {
+                continue;
+            }
+            let off = t["data_offsets"].as_array()?;
+            bytes += off.get(1)?.as_u64()?.saturating_sub(off.first()?.as_u64()?);
+            values += t["shape"].as_array()?.iter().map(|d| d.as_u64().unwrap_or(0)).product::<u64>();
+        }
+    }
+    Some((bytes, values))
+}
+
+/// The warning for a model that needs more memory than is free; nothing when
+/// it fits or the free memory cannot be read.
+fn memory_warning(need: Option<u64>) -> Option<String> {
+    let need = need?;
+    let free = free_memory()?;
+    (need > free).then(|| format!("this model needs about {:.1} GB of memory, only {:.1} GB is free: try a smaller or a q4 model", need as f64 / 1e9, free as f64 / 1e9))
+}
+
+/// Physical memory the system can give a program now, in bytes.
+#[cfg(all(windows, not(target_arch = "wasm32")))]
+pub fn free_memory() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut s = MemoryStatusEx {
+        length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        memory_load: 0,
+        total_phys: 0,
+        avail_phys: 0,
+        total_page_file: 0,
+        avail_page_file: 0,
+        total_virtual: 0,
+        avail_virtual: 0,
+        avail_extended_virtual: 0,
+    };
+    // SAFETY: the buffer is a MEMORYSTATUSEX with its length set, as the call requires.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut s) };
+    (ok != 0 && s.avail_phys > 0).then_some(s.avail_phys)
+}
+
+/// Physical memory the system can give a program now, in bytes (`MemAvailable`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn free_memory() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+/// Free memory is not read on this system (macOS counts reclaimable pages in
+/// ways a single number misleads about), so the warning is skipped.
+#[cfg(not(any(all(windows, not(target_arch = "wasm32")), target_os = "linux", target_os = "android")))]
+pub fn free_memory() -> Option<u64> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_memory_is_read_or_skipped() {
+        if let Some(b) = free_memory() {
+            assert!(b > 1 << 20, "{b} bytes free");
+        }
+        assert_eq!(memory_warning(Some(0)), None);
+        if free_memory().is_some() {
+            let w = memory_warning(Some(u64::MAX / 2)).unwrap();
+            assert!(w.contains("try a smaller or a q4 model"), "{w}");
+        }
+    }
+}

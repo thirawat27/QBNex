@@ -139,6 +139,119 @@ pub fn parse_safetensors(bytes: &[u8]) -> Result<Vec<(String, Tensor)>> {
     Ok(out.into_iter().map(|(_, n, t)| (n, t)).collect())
 }
 
+/// One tensor of a safetensors file as its file has it: the dtype name
+/// (`F32`, `F16`, `BF16`, ...) and the little-endian bytes of its values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RawTensor {
+    pub name: String,
+    pub dtype: String,
+    pub shape: Vec<usize>,
+    pub bytes: Vec<u8>,
+}
+
+/// A header longer than this is not a real file: refusing it keeps a broken
+/// or hostile file from making us allocate gigabytes for its JSON.
+const MAX_HEADER: u64 = 100 << 20;
+
+fn element_size(dtype: &str) -> Option<usize> {
+    Some(match dtype {
+        "F64" | "I64" | "U64" => 8,
+        "F32" | "I32" | "U32" => 4,
+        "F16" | "BF16" | "I16" | "U16" => 2,
+        "I8" | "U8" | "BOOL" | "F8_E4M3" | "F8_E5M2" => 1,
+        _ => return None,
+    })
+}
+
+/// The tensors of one safetensors file, read one at a time: the header, then
+/// for each tensor (in the order of its data) a seek and a read of its bytes
+/// only, so at most one tensor is in memory besides what `f` keeps.
+fn for_each_in_file(path: &Path, f: &mut dyn FnMut(RawTensor) -> Result<()>) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let at = path.display();
+    let mut file = std::fs::File::open(path).map_err(|e| MlError(format!("cannot read {at}: {e}")))?;
+    let size = file.metadata().map_err(|e| MlError(format!("cannot read {at}: {e}")))?.len();
+    let mut len = [0u8; 8];
+    file.read_exact(&mut len).map_err(|_| MlError(format!("{at}: not a safetensors file (too short)")))?;
+    let hlen = u64::from_le_bytes(len);
+    if hlen > MAX_HEADER || hlen > size - 8 {
+        bail!("{at}: not a safetensors file (a header of {hlen} bytes in a file of {size})");
+    }
+    let mut h = vec![0u8; hlen as usize];
+    file.read_exact(&mut h).map_err(|e| MlError(format!("{at}: {e}")))?;
+    let header: serde_json::Value = serde_json::from_slice(&h).map_err(|e| MlError(format!("{at}: bad safetensors header: {e}")))?;
+    let obj = header.as_object().ok_or_else(|| MlError(format!("{at}: bad safetensors header: not an object")))?;
+    let data_start = 8 + hlen;
+    let data_len = size - data_start;
+    let mut list = Vec::with_capacity(obj.len());
+    // every entry is checked before anything is allocated for its data
+    for (name, info) in obj {
+        if name == "__metadata__" {
+            continue;
+        }
+        let dtype = info["dtype"].as_str().unwrap_or("");
+        let Some(esize) = element_size(dtype) else { bail!("{at}: tensor \"{name}\" has unsupported dtype {dtype}") };
+        let shape: Vec<usize> = info["shape"]
+            .as_array()
+            .and_then(|a| a.iter().map(|d| d.as_u64().map(|d| d as usize)).collect::<Option<_>>())
+            .ok_or_else(|| MlError(format!("{at}: tensor \"{name}\" has a bad shape")))?;
+        let off = info["data_offsets"].as_array();
+        let (s, e) = match off.map(|o| (o.first().and_then(|v| v.as_u64()), o.get(1).and_then(|v| v.as_u64()))) {
+            Some((Some(s), Some(e))) => (s, e),
+            _ => bail!("{at}: tensor \"{name}\" has bad data_offsets"),
+        };
+        if s > e || e > data_len {
+            bail!("{at}: tensor \"{name}\" lies at bytes {s}..{e}, past the end of the {data_len} bytes of data");
+        }
+        if checked_numel(&shape).and_then(|n| n.checked_mul(esize)) != Some((e - s) as usize) {
+            bail!("{at}: tensor \"{name}\": data_offsets do not match its shape and dtype");
+        }
+        list.push((s, e, name.clone(), dtype.to_string(), shape));
+    }
+    list.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
+    for (s, e, name, dtype, shape) in list {
+        file.seek(SeekFrom::Start(data_start + s)).map_err(|err| MlError(format!("{at}: {err}")))?;
+        let mut bytes = vec![0u8; (e - s) as usize];
+        file.read_exact(&mut bytes).map_err(|err| MlError(format!("{at}: tensor \"{name}\": {err}")))?;
+        f(RawTensor { name, dtype, shape, bytes })?;
+    }
+    Ok(())
+}
+
+/// Every tensor of a safetensors file, or of a Hugging Face folder (its
+/// `model.safetensors`, or the shards `model.safetensors.index.json` lists),
+/// handed to `f` one at a time with its dtype kept. Only the header is read
+/// whole; each tensor's bytes are read when its turn comes.
+pub fn for_each_safetensor(path: &Path, mut f: impl FnMut(RawTensor) -> Result<()>) -> Result<()> {
+    if !path.is_dir() {
+        return for_each_in_file(path, &mut f);
+    }
+    let single = path.join("model.safetensors");
+    if single.exists() {
+        return for_each_in_file(&single, &mut f);
+    }
+    let index = path.join("model.safetensors.index.json");
+    if !index.exists() {
+        bail!("{}: no model.safetensors or model.safetensors.index.json there", path.display());
+    }
+    let text = std::fs::read_to_string(&index).map_err(|e| MlError(format!("cannot read {}: {e}", index.display())))?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| MlError(format!("{}: {e}", index.display())))?;
+    let Some(map) = v["weight_map"].as_object() else { bail!("{}: no \"weight_map\"", index.display()) };
+    let mut files: Vec<&str> = map.values().filter_map(serde_json::Value::as_str).collect();
+    files.sort_unstable();
+    files.dedup();
+    for shard in files {
+        // a shard name is a file next to the index, never a path elsewhere
+        if shard.contains(['/', '\\']) || shard.contains("..") {
+            bail!("{}: shard \"{shard}\" is not a file name", index.display());
+        }
+        // a tensor listed under another shard is read there, not twice
+        let mut only_listed = |t: RawTensor| if map.get(&t.name).and_then(|s| s.as_str()) == Some(shard) || !map.contains_key(&t.name) { f(t) } else { Ok(()) };
+        for_each_in_file(&path.join(shard), &mut only_listed)?;
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------- .npy
 
 /// Writes one tensor as a NumPy `.npy` file (`<f4`, C order).
@@ -405,6 +518,95 @@ mod tests {
         assert!(t.data()[3].is_nan());
         assert!(parse_csv("1,2\n3\n", false, b',').is_err());
         assert!(parse_csv("a,b\n1,x\n", true, b',').unwrap_err().0.contains("row 2, column 2"));
+    }
+
+    fn raw_to_f32(t: &RawTensor) -> Vec<f32> {
+        let (size, dec) = decoder(&t.dtype).unwrap();
+        t.bytes.chunks_exact(size).map(dec).collect()
+    }
+
+    fn file_with(entries: &[(&str, &str, &[usize], Vec<u8>)]) -> Vec<u8> {
+        let mut header = serde_json::Map::new();
+        let mut data = Vec::new();
+        for (name, dtype, shape, bytes) in entries {
+            header.insert(name.to_string(), serde_json::json!({"dtype": dtype, "shape": shape, "data_offsets": [data.len(), data.len() + bytes.len()]}));
+            data.extend_from_slice(bytes);
+        }
+        let h = serde_json::Value::Object(header).to_string();
+        let mut out = (h.len() as u64).to_le_bytes().to_vec();
+        out.extend_from_slice(h.as_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
+    #[test]
+    fn raw_reader_keeps_dtype_and_matches_the_f32_reader() {
+        let halves: Vec<u8> = [0x3C00u16, 0xC000, 0x3555, 0x0001].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let bf: Vec<u8> = [0x3FC0u16, 0xBF80, 0x4049].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let fl: Vec<u8> = [1.5f32, -0.25, 3.0, 7.0, 8.0, 9.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let bytes = file_with(&[("h", "F16", &[2, 2], halves), ("b", "BF16", &[3], bf), ("f", "F32", &[2, 3], fl)]);
+        let p = tmp("raw.safetensors");
+        std::fs::write(&p, &bytes).unwrap();
+        let mut got = Vec::new();
+        let r = for_each_safetensor(&p, |t| {
+            got.push(t);
+            Ok(())
+        });
+        let want = load_safetensors(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        r.unwrap();
+        assert_eq!(got.iter().map(|t| (t.name.as_str(), t.dtype.as_str())).collect::<Vec<_>>(), [("h", "F16"), ("b", "BF16"), ("f", "F32")]);
+        assert_eq!(got[0].shape, [2, 2]);
+        for (t, (name, w)) in got.iter().zip(&want) {
+            assert_eq!(&t.name, name);
+            assert_eq!(raw_to_f32(t), w.data(), "{name}");
+        }
+    }
+
+    #[test]
+    fn raw_reader_reads_shards() {
+        let dir = tmp("shards");
+        std::fs::create_dir_all(&dir).unwrap();
+        let one = |v: f32| v.to_le_bytes().to_vec();
+        std::fs::write(dir.join("model-00001-of-00002.safetensors"), file_with(&[("a", "F32", &[1], one(1.0)), ("b", "F32", &[1], one(2.0))])).unwrap();
+        // "b" is in both shards; the index says the second one holds it
+        std::fs::write(dir.join("model-00002-of-00002.safetensors"), file_with(&[("c", "F32", &[1], one(3.0)), ("b", "F32", &[1], one(4.0))])).unwrap();
+        let index = serde_json::json!({"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors", "c": "model-00002-of-00002.safetensors"}});
+        std::fs::write(dir.join("model.safetensors.index.json"), index.to_string()).unwrap();
+        let mut got = Vec::new();
+        let r = for_each_safetensor(&dir, |t| {
+            got.push((t.name.clone(), raw_to_f32(&t)[0]));
+            Ok(())
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        r.unwrap();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(got, [("a".to_string(), 1.0), ("b".to_string(), 4.0), ("c".to_string(), 3.0)]);
+    }
+
+    #[test]
+    fn raw_reader_rejects_offsets_past_the_end() {
+        let header = br#"{"ok":{"dtype":"F32","shape":[1],"data_offsets":[0,4]},"huge":{"dtype":"F32","shape":[1000000000],"data_offsets":[4,4000000004]}}"#;
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(header);
+        bytes.extend_from_slice(&[0; 8]);
+        let p = tmp("past.safetensors");
+        std::fs::write(&p, &bytes).unwrap();
+        let mut seen = 0;
+        let r = for_each_safetensor(&p, |_| {
+            seen += 1;
+            Ok(())
+        });
+        // a header longer than the file is refused before it is read
+        let mut short = (u64::MAX / 2).to_le_bytes().to_vec();
+        short.extend_from_slice(b"{}");
+        std::fs::write(&p, &short).unwrap();
+        let r2 = for_each_safetensor(&p, |_| Ok(()));
+        let _ = std::fs::remove_file(&p);
+        let e = r.unwrap_err();
+        assert!(e.0.contains("huge"), "{e}");
+        assert_eq!(seen, 0, "nothing is handed out before every entry is checked");
+        assert!(r2.is_err());
     }
 
     #[test]

@@ -54,6 +54,10 @@ pub enum Layer {
     Recurrent(rnn::Rnn),
     /// [N, T, F] -> [N, F]: the last time step.
     LastStep,
+    /// A loaded decoder-only language model (Llama and its relatives): token
+    /// numbers (N, T) in, scores (N, T, vocab) out. Its weights live in the
+    /// decoder, not in the graph, and it is never trained.
+    Decoder(Arc<crate::llm::Decoder>),
 }
 
 /// Causal multi-head self-attention, GPT-2's `attn`: one product makes the
@@ -151,6 +155,7 @@ impl Layer {
             Layer::TiedHead { .. } => "TiedHead".into(),
             Layer::Recurrent(r) => r.name().into(),
             Layer::LastStep => "LastStep".into(),
+            Layer::Decoder(d) => d.name(),
         }
     }
 
@@ -320,9 +325,22 @@ impl Model {
         out
     }
 
-    /// Number of trainable values.
+    /// Number of trainable values, and the weights of any loaded decoder.
     pub fn param_count(&self, g: &Graph) -> usize {
-        self.params().iter().map(|(_, id)| g.value(*id).map_or(0, Tensor::numel)).sum()
+        self.params().iter().map(|(_, id)| g.value(*id).map_or(0, Tensor::numel)).sum::<usize>() + self.decoder_params()
+    }
+
+    fn decoder_params(&self) -> usize {
+        self.layers.iter().map(|l| if let Layer::Decoder(d) = l { d.params() } else { 0 }).sum()
+    }
+
+    /// An error when the model holds a loaded decoder, whose weights are not
+    /// in the graph and have no gradients: an optimizer would train nothing.
+    pub fn check_trainable(&self) -> Result<()> {
+        if self.layers.iter().any(|l| matches!(l, Layer::Decoder(_))) {
+            bail!("a loaded decoder model cannot be trained");
+        }
+        Ok(())
     }
 
     /// A table of the layers, like Keras's `model.summary()`.
@@ -334,7 +352,10 @@ impl Model {
         for (i, l) in self.layers.iter().enumerate() {
             let ts = l.tensors();
             let shapes: Vec<String> = ts.iter().filter(|t| t.2).map(|t| g.value(t.1).map_or("?".into(), |v| fmt_shape(v.shape()))).collect();
-            let n: usize = ts.iter().filter(|t| t.2).map(|t| g.value(t.1).map_or(0, Tensor::numel)).sum();
+            let mut n: usize = ts.iter().filter(|t| t.2).map(|t| g.value(t.1).map_or(0, Tensor::numel)).sum();
+            if let Layer::Decoder(d) = l {
+                n = d.params();
+            }
             total += n;
             s.push_str(&format!("{:<4} {:<14} {:<28} {:>10}\n", i, l.name(), shapes.join(" "), n));
         }
@@ -345,8 +366,13 @@ impl Model {
 
     /// Moves every tensor of the model (weights, running statistics and any
     /// gradients) to `d`, like PyTorch's `model.to(device)`. Without a GPU,
-    /// `Gpu` leaves them on the CPU.
+    /// `Gpu` leaves them on the CPU. A loaded decoder moves its own weights.
     pub fn to(&self, g: &mut Graph, d: Device) -> Result<()> {
+        for l in &self.layers {
+            if let Layer::Decoder(dec) = l {
+                dec.to_device(d)?;
+            }
+        }
         for (_, id, _) in self.state() {
             let v = g.value(id)?.to_device(d);
             g.set_value(id, v)?;
@@ -359,6 +385,9 @@ impl Model {
 
     /// Where the model's weights live (the CPU for a model without any).
     pub fn device(&self, g: &Graph) -> Device {
+        if self.layers.iter().any(|l| matches!(l, Layer::Decoder(d) if d.on_gpu())) {
+            return Device::Gpu;
+        }
         self.state().first().and_then(|s| g.value(s.1).ok()).map_or(Device::Cpu, Tensor::device)
     }
 
@@ -410,6 +439,10 @@ fn layer_forward(g: &mut Graph, l: &Layer, x: usize, training: bool) -> Result<u
     match *l {
         Layer::Recurrent(ref r) => rnn::forward(g, r, x, training),
         Layer::LastStep => rnn::last_step(g, x),
+        Layer::Decoder(ref d) => {
+            let y = d.logits(g.value(x)?)?;
+            Ok(g.leaf(y, false))
+        }
         Layer::Linear { w, b } => g.linear(x, w, b, true),
         Layer::Conv2d { w, b, stride, pad } => g.conv2d_bias(x, w, b, stride, pad),
         Layer::MaxPool2d { k, stride } => g.max_pool2d(x, k, stride),
