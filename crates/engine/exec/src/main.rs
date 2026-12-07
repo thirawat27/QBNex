@@ -270,8 +270,10 @@ fn main() {
             std::env::remove_var("QBNEX_STDERR_TERMINAL");
         }
     }
+    let t_read = qb_exec::timing::now();
     let exe = packed_exe.map_or_else(std::env::current_exe, Ok).map(|p| read_program_part(&p)).unwrap_or_default();
     let packaged = qb_exec::payload::find(&exe).map(|(p, _)| p);
+    qb_exec::timing::mark("read program", t_read);
     if packaged.is_none() && args.first().is_some_and(|a| a == "build") {
         build(&args[1..]);
     }
@@ -329,8 +331,10 @@ fn main() {
     // another handle, what went through a lock held from before was lost on Windows (the
     // BufWriter still sends the text in blocks)
     let mut out = Stdout(BufWriter::new(std::io::stdout()));
+    let t_run = qb_exec::timing::now();
     let result = qb_exec::run_program(&src, image.as_deref(), &mut out);
     let _ = out.flush();
+    qb_exec::timing::mark("load and run", t_run);
     finish(result)
 }
 

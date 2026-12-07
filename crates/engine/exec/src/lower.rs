@@ -383,9 +383,13 @@ struct FnCx<'a> {
     ret: Option<(Slot, Ty)>,
 }
 
+/// A label of a function: its index and the label's name, borrowed from the QIR
+/// (no string is made for every label and jump of a large program).
+type LabelKey<'a> = (u32, &'a str);
+
 /// The key of label `l` of function `k` in `Lw::labels`.
-fn label_key(k: usize, l: &str) -> String {
-    format!("{k}\u{1}{l}")
+fn label_key(k: usize, l: &str) -> LabelKey<'_> {
+    (k as u32, l)
 }
 
 /// The register macros of a lowering function: `$s` is the `Lw`, `$rg` the
@@ -479,8 +483,8 @@ struct Lw<'a> {
     m: Module,
     kstr: HashMap<Vec<u8>, u32>,
     /// label key -> pc
-    labels: HashMap<String, u32>,
-    fixups: Vec<(u32, String)>,
+    labels: HashMap<LabelKey<'a>, u32>,
+    fixups: Vec<(u32, LabelKey<'a>)>,
     barrier: u32,
     fidx: HashMap<&'a str, usize>,
     /// QIR functions by name (`ir::Module::func` searches the list)
@@ -518,11 +522,16 @@ type AppGs = (R, u32, Option<u32>);
 /// `STRING * n`, pointer arithmetic, GET/PUT of variables) are lowered in
 /// memory mode, where only the variables that need an address live in memory.
 pub fn compile(src: &ir::Module) -> Res<Module> {
+    let t = crate::timing::now();
     ir::validate(src).map_err(|e| e.to_string())?;
-    match compile_mode(src, false) {
+    crate::timing::mark("  validate QIR", t);
+    let t = crate::timing::now();
+    let r = match compile_mode(src, false) {
         Ok(m) => Ok(m),
         Err(e1) => compile_mode(src, true).map_err(|e2| format!("{e1}; memory mode: {e2}")),
-    }
+    };
+    crate::timing::mark("  generate bytecode", t);
+    r
 }
 
 fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
@@ -534,6 +543,7 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
     let mut order = vec![main_i];
     order.extend((0..src.funcs.len()).filter(|&i| i != main_i));
     let fidx: HashMap<&str, usize> = order.iter().enumerate().map(|(k, &i)| (src.funcs[i].name.as_str(), k)).collect();
+    let t_setup = crate::timing::now();
     let mut lw = Lw {
         ir: src,
         m: Module {
@@ -575,6 +585,7 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
             }
         }
     }
+    crate::timing::mark("    setup", t_setup);
     // module-level storage in frame 0: globals, then every function's statics
     for g in &src.globals {
         let v = lw.alloc_var(0, g, usize::MAX)?;
@@ -587,6 +598,7 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
             statics[k].insert(l.name.clone(), v);
         }
     }
+    let t_funcs = crate::timing::now();
     let mut funcs = Vec::new();
     let mut const_sets: Vec<FxHashSet<R>> = Vec::new();
     for (k, &fi) in order.iter().enumerate() {
@@ -608,8 +620,10 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
             ret,
         });
     }
+    crate::timing::mark("    functions", t_funcs);
+    let t_rest = crate::timing::now();
     for (pc, key) in std::mem::take(&mut lw.fixups) {
-        let t = *lw.labels.get(&key).ok_or_else(|| format!("unknown label {key}"))?;
+        let t = *lw.labels.get(&key).ok_or_else(|| format!("unknown label {}\u{1}{}", key.0, key.1))?;
         *lw.m.code[pc as usize].target_mut().expect("fixup on a jump") = t;
     }
     // callbacks: the argument places of their procedures, known now
@@ -640,7 +654,10 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
         m.calls.push(CallDesc { args: Vec::new(), dest: None });
         m.gl_sub = Some((f as u32, m.calls.len() as u32 - 1));
     }
+    crate::timing::mark("    labels and fusion", t_rest);
+    let t = crate::timing::now();
     m.validate().map_err(|e| format!("internal: {e}"))?;
+    crate::timing::mark("    check bytecode", t);
     Ok(m)
 }
 
@@ -1074,7 +1091,7 @@ impl<'a> Lw<'a> {
         let ins = &body[ii];
         let FnCx { rg, alias_var, .. } = cx;
         reg_macros!(self, rg, k);
-        let fkey = |l: &str| label_key(k, l);
+        let fkey = |l: &'a str| label_key(k, l);
         match ins {
             Inst::Line(n) => {
                 let pc = self.pc();
@@ -1516,9 +1533,9 @@ impl<'a> Lw<'a> {
         let ret = cx.ret;
         let FnCx { rg, ptrs, .. } = cx;
         reg_macros!(self, rg, k);
-        let fkey = |l: &str| label_key(k, l);
+        let fkey = |l: &'a str| label_key(k, l);
         match ins {
-            Inst::Jmp(l) => self.jump(Ins::Jmp { t: 0 }, &fkey(l)),
+            Inst::Jmp(l) => self.jump(Ins::Jmp { t: 0 }, fkey(l)),
             Inst::Jz { c, target } | Inst::Jnz { c, target } => {
                 let on_true = matches!(ins, Inst::Jnz { .. });
                 let r = nreg!(*c);
@@ -1537,7 +1554,7 @@ impl<'a> Lw<'a> {
                         j = b;
                     }
                 }
-                self.jump(j, &fkey(target));
+                self.jump(j, fkey(target));
             }
             Inst::Gosub(l) => {
                 let pc = self.emit(Ins::Gosub { t: 0 });
@@ -1759,28 +1776,28 @@ impl<'a> Lw<'a> {
                 }
                 Some(l) => {
                     let pc = self.emit(Ins::OnError { t: 0 });
-                    self.fixups.push((pc, format!("0\u{1}{l}")));
+                    self.fixups.push((pc, (0, l.as_str())));
                 }
             },
             Inst::OnTimer { slot, secs, target } => {
                 let (s, x) = (nreg!(*slot), nreg!(*secs));
                 let pc = self.emit(Ins::OnTimer { s, x, t: 0 });
-                self.fixups.push((pc, format!("0\u{1}{target}")));
+                self.fixups.push((pc, (0, target.as_str())));
             }
             Inst::OnKey { key, target } => {
                 let s = nreg!(*key);
                 let pc = self.emit(Ins::OnKey { s, t: 0 });
-                self.fixups.push((pc, format!("0\u{1}{target}")));
+                self.fixups.push((pc, (0, target.as_str())));
             }
             Inst::OnPlay { n, target } => {
                 let s = nreg!(*n);
                 let pc = self.emit(Ins::OnPlay { s, t: 0 });
-                self.fixups.push((pc, format!("0\u{1}{target}")));
+                self.fixups.push((pc, (0, target.as_str())));
             }
             Inst::OnStrig { n, ctl, target } => {
                 let (s, x) = (nreg!(*n), nreg!(*ctl));
                 let pc = self.emit(Ins::OnStrig { s, x, t: 0 });
-                self.fixups.push((pc, format!("0\u{1}{target}")));
+                self.fixups.push((pc, (0, target.as_str())));
             }
             Inst::Resume(r) => match r {
                 ResumeKind::Same => {
@@ -1791,7 +1808,7 @@ impl<'a> Lw<'a> {
                 }
                 ResumeKind::Label(l) => {
                     let pc = self.emit(Ins::Resume { k: ResumeK::Label, t: 0 });
-                    self.fixups.push((pc, format!("0\u{1}{l}")));
+                    self.fixups.push((pc, (0, l.as_str())));
                 }
             },
             Inst::Error(c) => {
@@ -2282,8 +2299,8 @@ impl<'a> Lw<'a> {
     }
 
     /// Emits a jump to `key`; backward jumps become event safe points.
-    fn jump(&mut self, ins: Ins, key: &str) {
-        match self.labels.get(key).copied() {
+    fn jump(&mut self, ins: Ins, key: LabelKey<'a>) {
+        match self.labels.get(&key).copied() {
             Some(t) if matches!(ins, Ins::Jmp { .. }) => {
                 self.emit(Ins::Loop { t });
             }
@@ -2296,7 +2313,7 @@ impl<'a> Lw<'a> {
             }
             None => {
                 let pc = self.emit(ins);
-                self.fixups.push((pc, key.to_string()));
+                self.fixups.push((pc, key));
             }
         }
     }

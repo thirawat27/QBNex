@@ -464,9 +464,27 @@ pub fn validate(m: &Module) -> Result<(), IrError> {
     }
     let main_labels = labels(main)?;
     let globals: HashMap<&str, &VarDecl> = m.globals.iter().map(|g| (g.name.as_str(), g)).collect();
-    for f in &m.funcs {
-        check_func(m, f, &funcs, &globals, &main_labels)?;
+    check_funcs(m, &funcs, &globals, &main_labels)
+}
+
+/// Checks every function; the error reported is the first function's, in module
+/// order. A large module is checked on several threads (each function on its own).
+fn check_funcs<'m>(m: &'m Module, funcs: &'m HashMap<&'m str, &'m Func>, globals: &'m HashMap<&'m str, &'m VarDecl>, main_labels: &HashSet<&str>) -> Result<(), IrError> {
+    let seq = |fs: &'m [Func]| fs.iter().try_for_each(|f| check_func(m, f, funcs, globals, main_labels));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let insts: usize = m.funcs.iter().map(|f| f.body.len()).sum();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        // below some 20 000 instructions starting threads costs more than it saves
+        if threads > 1 && insts >= 20_000 && m.funcs.len() >= threads {
+            let per = m.funcs.len().div_ceil(threads);
+            let results: Vec<Result<(), IrError>> = std::thread::scope(|s| {
+                let hs: Vec<_> = m.funcs.chunks(per).map(|c| s.spawn(move || seq(c))).collect();
+                hs.into_iter().map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+            });
+            return results.into_iter().collect();
+        }
     }
-    Ok(())
+    seq(&m.funcs)
 }
 

@@ -343,11 +343,96 @@ fn extfn(w: &[&str]) -> Option<ExtFn> {
 }
 
 /// Parses QIR text. Rejects a header version newer than [`VERSION`].
+///
+/// A large program (the compiler's own QIR is megabytes) is cut at `func` lines
+/// and the parts are parsed on several threads, then joined in order. If any part
+/// fails, the whole text is parsed again on one thread, so an error is reported
+/// with the same line and message either way.
 pub fn parse(src: &str) -> Result<Module, IrError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(m) = parse_parallel(src) {
+        return Ok(m);
+    }
+    parse_part(src, false).map(|(m, _)| m)
+}
+
+/// [`parse`] on one thread only: the reference the parallel parse is tested against.
+#[doc(hidden)]
+pub fn parse_one_thread(src: &str) -> Result<Module, IrError> {
+    parse_part(src, false).map(|(m, _)| m)
+}
+
+/// Below this size one thread is faster than starting others.
+#[cfg(not(target_arch = "wasm32"))]
+const PARALLEL_MIN: usize = 512 * 1024;
+
+/// `None`: the text is small, or a part did not parse on its own.
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_parallel(src: &str) -> Option<Module> {
+    if src.len() < PARALLEL_MIN {
+        return None;
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    if threads < 2 {
+        return None;
+    }
+    // part boundaries: the first `func` line at or after each equal share of the text
+    let mut cuts = vec![0];
+    for k in 1..threads {
+        let from = (src.len() * k / threads).max(*cuts.last()?);
+        let Some(at) = src[from..].find("\nfunc ") else { break };
+        let at = from + at + 1;
+        if at > *cuts.last()? {
+            cuts.push(at);
+        }
+    }
+    cuts.push(src.len());
+    if cuts.len() < 3 {
+        return None;
+    }
+    let parts: Vec<Option<(Module, Vec<u32>)>> = std::thread::scope(|s| {
+        let hs: Vec<_> = cuts
+            .windows(2)
+            .enumerate()
+            .map(|(k, w)| {
+                let text = &src[w[0]..w[1]];
+                s.spawn(move || parse_part(text, k > 0).ok())
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().ok().flatten()).collect()
+    });
     let mut m = Module::default();
+    for part in parts {
+        let (p, srcfile_ids) = part?;
+        // `srcfile <k>` must count up across the whole program
+        for (k, b) in srcfile_ids.into_iter().zip(p.srcfiles) {
+            if k as usize != m.srcfiles.len() {
+                return None;
+            }
+            m.srcfiles.push(b);
+        }
+        let base = m.data.len();
+        m.data_labels.extend(p.data_labels.into_iter().map(|(l, i)| (l, i + base)));
+        m.data.extend(p.data);
+        m.meta.extend(p.meta);
+        m.extfns.extend(p.extfns);
+        m.types.extend(p.types);
+        m.globals.extend(p.globals);
+        m.funcs.extend(p.funcs);
+    }
+    Some(m)
+}
+
+/// Parses QIR text, or with `after_header` a part of it that follows the
+/// header (line numbers in errors then count from the part's start). Also
+/// returns the `srcfile` indexes in order; in a part they are not checked here
+/// (they count across the whole program), the caller checks them.
+fn parse_part(src: &str, after_header: bool) -> Result<(Module, Vec<u32>), IrError> {
+    let mut m = Module::default();
+    let mut srcfile_ids = Vec::new();
     let mut func: Option<Func> = None;
     let mut udt: Option<UdtDef> = None;
-    let mut header = false;
+    let mut header = after_header;
     let mut toks: Vec<&str> = Vec::new();
     for (n, raw) in src.lines().enumerate() {
         let line = n as u32 + 1;
@@ -425,9 +510,10 @@ pub fn parse(src: &str) -> Result<Module, IrError> {
                 let k = p.u32()?;
                 let t = p.next()?;
                 p.done()?;
-                if k as usize != m.srcfiles.len() {
+                if !after_header && k as usize != m.srcfiles.len() {
                     return err(line, format!("srcfile {k}: expected index {}", m.srcfiles.len()));
                 }
+                srcfile_ids.push(k);
                 match t.strip_prefix('x').and_then(hex_bytes) {
                     Some(b) => m.srcfiles.push(b),
                     None => return err(line, format!("bad srcfile name `{t}`")),
@@ -480,5 +566,5 @@ pub fn parse(src: &str) -> Result<Module, IrError> {
     if udt.is_some() {
         return err(0, "missing `endtype`");
     }
-    Ok(m)
+    Ok((m, srcfile_ids))
 }

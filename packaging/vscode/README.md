@@ -1,118 +1,259 @@
 # QBNex BASIC for Visual Studio Code
 
-Language support for QBasic, QB64 and QBNex source files (`.bas`, `.bi`, `.bm`),
-built on the real QBNex tools: the `qb` compiler, the `qb-lsp` language server
-and the `qb-dap` debugger.
+Write, run and debug **QBasic, QuickBASIC, QB64 and QBNex** programs (`.bas`, `.bi`, `.bm`)
+in VS Code. The extension is a thin front end over the real QBNex tools, so what you see in
+the editor is exactly what the compiler does:
+
+| Tool | What it gives the editor |
+| --- | --- |
+| `qb` (compiler) | Run, Compile, errors and warnings in the *Problems* panel |
+| `qb-lsp` (language server) | live diagnostics, outline, go to definition, references, hover, completion, formatting |
+| `qb-dap` (debug adapter) | breakpoints, stepping, call stack, variables, watches |
 
 ![Highlighting and the outline of a QBasic program](https://github.com/thirawat27/QBNex/raw/HEAD/packaging/vscode/images/screenshots/editor.jpg)
 
-![Errors as you type, with keyword help on hover](https://github.com/thirawat27/QBNex/raw/HEAD/packaging/vscode/images/screenshots/diagnostics.jpg)
+## Contents
 
-![Debugging: breakpoints, call stack and arrays](https://github.com/thirawat27/QBNex/raw/HEAD/packaging/vscode/images/screenshots/debug.jpg)
+- [Quick start](#quick-start)
+- [Features at a glance](#features-at-a-glance)
+- [Running and compiling](#running-and-compiling)
+- [Editing: language server and formatting](#editing-language-server-and-formatting)
+- [Snippets](#snippets)
+- [Debugging](#debugging)
+- [Settings](#settings)
+- [How the extension finds the tools](#how-the-extension-finds-the-tools)
+- [Troubleshooting](#troubleshooting)
+- [Links](#links)
 
 ## Quick start
 
-1. Install QBNex 2.x from the
-   [QBNex releases](https://github.com/thirawat27/QBNex/releases) (the installer
-   puts `qb` on `PATH`; the release bundle also holds `qb-lsp` and `qb-dap`).
-2. Install this extension and open a `.bas` file.
-3. Press Ctrl+F5 to run it, F5 to debug it.
+1. **Install QBNex 2.x** from the [QBNex releases](https://github.com/thirawat27/QBNex/releases)
+   (Windows, Linux and macOS). The installer puts `qb` on `PATH`; the release bundle also
+   holds `qb-lsp` and `qb-dap`. Check it in a new terminal:
 
-## Features
+   ```
+   qb --version
+   ```
 
-- **Syntax highlighting**: a TextMate grammar generated from the same keyword
-  tables the QBNex tools use (language keywords plus every built-in statement
-  and function of the compiler). It knows comments (`'`, `REM`, `#`),
-  `$` metacommands and `'$INCLUDE`, line numbers, labels, `&H`/`&O`/`&B`
-  literals, type suffixes, and SUB/FUNCTION/TYPE names.
-- **Snippets**: `if`, `ifelse`, `for`, `do`, `dowhile`, `while`, `select`,
-  `sub`, `function`, `type`, `dimshared`, `openin`, `openout`, `onerror`,
-  `declib`, `gameloop`, `include`, and for the standard library `import`,
-  `list`, `dict`, `json` (in the method style: `DIM names AS List`,
-  `names.Add "x"`).
-- **Language server** (`qb-lsp`): diagnostics as you type (syntax errors,
-  unmatched blocks, include files that are missing), outline (SUB, FUNCTION,
-  TYPE and its fields, CONST, labels, line numbers that are jump targets),
-  go to definition and find references across the file and its `$INCLUDE`s,
-  hover help for built-in keywords and standard library procedures,
-  completion (after `names.` on a `DIM names AS List` it offers `Add`,
-  `Count`, ... and hover on `names.Add` shows `List_Add`), and formatting.
-- **Format on save** through `qb-lsp` (it uses `qb-fmt`): keyword case,
-  block indentation, spacing. Turned on by default for QBasic files; switch it
-  off with `"[qbasic]": { "editor.formatOnSave": false }`.
-- **Commands**:
-  - `QBNex: Run` (Ctrl+F5, or the play button in the editor title): saves, compiles
-    with `qb`, then starts the program in a terminal (like `qb run file.bas`
-    on the command line). Running again first closes the last run's terminal.
-  - `QBNex: Compile` (Ctrl+Shift+B): saves and runs `qb` with
-    `qbnex.compileArgs`; the compiler output goes to the *QBNex* output panel
-    and its errors and warnings to the *Problems* panel.
-  - `QBNex: Restart Language Server`.
+2. **Install this extension** from the Visual Studio Marketplace or Open VSX, then open a
+   folder with a `.bas` file (or create `hello.bas`):
+
+   ```basic
+   $CONSOLE:ONLY
+   INPUT "What is your name"; name$
+   PRINT "Hello, "; name$; "!"
+   ```
+
+3. **Press Ctrl+F5** to run it, **F5** to debug it, **Ctrl+Shift+B** to only compile it.
+
+That is all: no `tasks.json` or `launch.json` is needed.
+
+## Features at a glance
+
+- **Syntax highlighting** generated from the compiler's own keyword tables: every language
+  keyword and every built-in statement and function, comments (`'`, `REM`, `#`),
+  `$` metacommands and `'$INCLUDE`, line numbers, labels, `&H` / `&O` / `&B` literals,
+  type suffixes, and SUB / FUNCTION / TYPE names.
+- **Errors as you type**: syntax errors, unmatched blocks and missing include files are
+  underlined while you edit, before you compile.
+- **Navigation**: outline and breadcrumbs, go to definition and find references across the
+  file and its `$INCLUDE`s.
+- **Hover help and completion** for built-in keywords and the standard library, including
+  the method style (`names.Add "x"` on a `DIM names AS List`).
+- **Format on save** in the QBNex style: keyword case, block indentation, spacing.
+- **One-key Run and Compile** with compiler errors in the *Problems* panel.
+- **Source-level debugger** with breakpoints, stepping, call stack, variables, arrays and
+  TYPE fields.
+- **Snippets** for the common blocks and the standard library.
+
+![Errors as you type, with keyword help on hover](https://github.com/thirawat27/QBNex/raw/HEAD/packaging/vscode/images/screenshots/diagnostics.jpg)
+
+## Running and compiling
+
+| Command | Key | What it does |
+| --- | --- | --- |
+| `QBNex: Run` | Ctrl+F5, or the ▷ button in the editor title | Saves, compiles with `qb`, then starts the program in a terminal (like `qb run file.bas`). Running again first closes the last run's terminal. |
+| `QBNex: Compile` | Ctrl+Shift+B | Saves and runs `qb` with `qbnex.compileArgs`. The compiler output goes to the *QBNex* output panel, its errors and warnings to the *Problems* panel. |
+| `QBNex: Restart Language Server` | | Restarts `qb-lsp`, for example after updating QBNex. |
+
+All commands are in the Command Palette (Ctrl+Shift+P, type `QBNex`).
+
+By default the executable is written next to the source file. To change where it goes or
+to pass more compiler switches, set `qbnex.compileArgs`. Run starts the file named after
+`-o` / `--output`. For example, to build into a `bin` folder and show warnings:
+
+```jsonc
+// .vscode/settings.json
+{
+  "qbnex.compileArgs": [
+    "${file}", "-w",
+    "-o", "${workspaceFolder}/bin/${fileBasenameNoExtension}${exeExtension}"
+  ]
+}
+```
+
+`qb --help` lists every compiler switch.
+
+## Editing: language server and formatting
+
+The language server `qb-lsp` starts when you open a QBasic file and gives:
+
+- **Diagnostics** as you type: syntax errors, unmatched blocks (`IF` without `END IF`,
+  `FOR` without `NEXT`, ...), include files that are missing.
+- **Outline**: SUB, FUNCTION, TYPE and its fields, CONST, labels, and line numbers that are
+  jump targets (also in breadcrumbs and *Go to Symbol*, Ctrl+Shift+O).
+- **Go to definition** (F12) and **find references** (Shift+F12) across the file and its
+  `$INCLUDE`s.
+- **Hover** help for built-in keywords and standard library procedures.
+- **Completion**: after `names.` on a `DIM names AS List` it offers `Add`, `Count`, ...,
+  and hover on `names.Add` shows the procedure it calls, `List_Add`.
+- **Formatting** (Shift+Alt+F) through `qb-fmt`: keyword case, block indentation, spacing.
+
+Format on save is on by default for QBasic files. To turn it off:
+
+```jsonc
+{
+  "[qbasic]": { "editor.formatOnSave": false }
+}
+```
+
+Its messages are in the *QBNex Language Server* output panel. To work without the
+language server, set `"qbnex.lsp.enabled": false`; highlighting, snippets, Run, Compile
+and debugging keep working.
+
+## Snippets
+
+Type the prefix and press Tab.
+
+| Prefix | Inserts |
+| --- | --- |
+| `if`, `ifelse` | `IF ... END IF`, `IF ... ELSE ... END IF` |
+| `for` | `FOR ... NEXT` |
+| `do`, `dowhile`, `while` | `DO ... LOOP UNTIL/WHILE`, `DO WHILE ... LOOP`, `WHILE ... WEND` |
+| `select` | `SELECT CASE` with `CASE ELSE` |
+| `sub`, `function`, `type` | procedure and TYPE blocks |
+| `dimshared` | `DIM SHARED` |
+| `openin`, `openout` | read a text file line by line, write a text file (`FREEFILE`, `OPEN`, `CLOSE`) |
+| `onerror` | `ON ERROR GOTO` with a handler that prints `ERR` and `ERL` |
+| `declib` | `DECLARE LIBRARY` block |
+| `gameloop` | a 32-bit `_NEWIMAGE` screen and a frame loop with `_LIMIT` and `_DISPLAY`, Esc ends it |
+| `include` | `'$INCLUDE:` |
+| `import` | `'$IMPORT:` with a choice of standard library modules |
+| `list`, `dict`, `json` | a `List`, a `Dict`, parsing JSON with the standard library |
 
 ## Debugging
 
-F5 debugs the current `.bas` file with `qb-dap` (no `launch.json` needed;
-*Add Configuration* offers a *QBNex: Debug program* snippet). The program is
-compiled with `qb` and runs on the qb-exec VM (JIT off) with:
-breakpoints by line in the launched file, continue, pause, step over / into /
-out (per statement), the call stack of SUB/FUNCTION frames, variables of each
-frame and globals (numbers, strings, arrays, TYPE fields; arrays show up to
-1000 elements), and watch/hover expressions `name`, `name.field`,
-`name(i, j)`. Launch options: `program`, `qir` (skip compiling),
-`compiler`, `cwd`, `args` (what `COMMAND$` returns), `stopOnEntry`, `input` (file used as standard input;
-without it INPUT sees end of file). Program output goes to the Debug Console.
+![Debugging: breakpoints, call stack and arrays](https://github.com/thirawat27/QBNex/raw/HEAD/packaging/vscode/images/screenshots/debug.jpg)
 
-## Requirements
+Press **F5** in a `.bas` file. The extension compiles the program with `qb` and runs it
+under `qb-dap` on the qb-exec VM (JIT off). You get:
 
-- VS Code 1.91 or later, or an editor built on it that installs from Open VSX
-  (VSCodium, Cursor, Windsurf, ...).
-- The QBNex 2.x compiler `qb` (or `qbnex`) on `PATH`, or set `qbnex.compilerPath`.
-  QBNex 1.x does not have the language server or the debugger.
-  On Windows `qb.cmd` / `qbnex.cmd` are front ends: the extension starts the
-  `qb.exe` next to them, or set `qbnex.compilerPath` to `qb.exe` itself.
-- `qb-lsp` and `qb-dap`: set `qbnex.lsp.path` / `qbnex.dap.path`, or the
-  extension uses the copy bundled in it (see below), then the one on `PATH`,
-  then the one in the compiler's folder (the install folder; on Linux and
-  macOS the installer puts only `qb` and `qbnex` on `PATH`), then `qb lsp` /
-  `qb dap`. Build them from the repository with
-  `cargo build --release -p qb-lsp -p qb-dap`.
+- breakpoints by line in the launched file;
+- continue, pause, step over / into / out (per statement);
+- the call stack of SUB / FUNCTION frames;
+- variables of each frame and the globals: numbers, strings, arrays (up to 1000 elements
+  shown) and TYPE fields;
+- watch and hover expressions: `name`, `name.field`, `name(i, j)`.
+
+Program output goes to the Debug Console. A program that reads input needs an `input`
+file (below); without it `INPUT` sees end of file.
+
+To keep debug options, add a configuration (*Run and Debug* → *create a launch.json file*,
+or *Add Configuration* → *QBNex: Debug program*):
+
+```jsonc
+// .vscode/launch.json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "qbnex",
+      "request": "launch",
+      "name": "Debug QBNex program",
+      "program": "${file}",
+      "args": ["--verbose", "data.txt"],
+      "input": "${workspaceFolder}/test-input.txt",
+      "stopOnEntry": false
+    }
+  ]
+}
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `program` | `${file}` | The `.bas` file to debug. |
+| `qir` | | Use this QIR file instead of compiling the program. |
+| `compiler` | `qbnex.compilerPath` | Compiler command used to produce the QIR. |
+| `cwd` | the program's folder | Working directory of the program. |
+| `args` | `[]` | Arguments the program gets (`COMMAND$`): a list of strings, or one string that is one argument. |
+| `stopOnEntry` | `false` | Stop at the first statement. |
+| `input` | | File the program reads as standard input (`INPUT`, `LINE INPUT`). |
 
 ## Settings
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `qbnex.compilerPath` | `qb` | Compiler command or full path (on Windows a `.cmd` front end is replaced by the `qb.exe` next to it). |
-| `qbnex.compileArgs` | `["${file}", "-o", "${fileDirname}/${fileBasenameNoExtension}${exeExtension}"]` | Compiler arguments; Run starts the `-o` file, else the executable next to the source. Variables: `${file}`, `${fileDirname}`, `${fileBasename}`, `${fileBasenameNoExtension}`, `${fileExtname}`, `${exeExtension}`, `${workspaceFolder}`, `${userHome}`, `${env:NAME}`. |
-| `qbnex.lsp.path` | (empty) | Path of `qb-lsp`; empty means the bundled copy, then `PATH`, then the compiler's folder, then `qb lsp`. |
+| `qbnex.compilerPath` | `qb` | Compiler command or full path (`~` and the variables below are expanded). On Windows a `.cmd` front end is replaced by the `qb.exe` next to it. |
+| `qbnex.compileArgs` | `["${file}", "-o", "${fileDirname}/${fileBasenameNoExtension}${exeExtension}"]` | Compiler arguments for Compile and Run; Run starts the `-o` file, else the executable next to the source. |
 | `qbnex.lsp.enabled` | `true` | Start the language server. |
-| `qbnex.dap.path` | (empty) | Path of `qb-dap`; empty means the bundled copy, then `PATH`, then the compiler's folder, then `qb dap`. |
+| `qbnex.lsp.path` | (empty) | Path of `qb-lsp`; empty means it is looked up (next section). |
+| `qbnex.dap.path` | (empty) | Path of `qb-dap`; empty means it is looked up (next section). |
 
-## Building the extension
+Variables in `qbnex.compilerPath` and `qbnex.compileArgs`: `${file}`, `${fileDirname}`,
+`${fileBasename}`, `${fileBasenameNoExtension}`, `${fileExtname}`, `${exeExtension}`
+(`.exe` on Windows, empty elsewhere), `${workspaceFolder}`, `${userHome}`, `${env:NAME}`.
 
-From `packaging/vscode`:
+Example for a compiler that is not on `PATH`:
 
-```
-npm install
-npm test                 # compiles the TypeScript, tests the grammar and helpers
-npx vsce package         # writes qbnex-<version>.vsix (finds qb-lsp as in Requirements)
-```
-
-To ship the server inside the package (one package per platform):
-
-```
-cargo build --release -p qb-lsp -p qb-dap   # from the repository root
-npm run bundle-server -- --target win32-x64 # copies them to server/ (release builds only)
-npx vsce package --target win32-x64          # or linux-x64, darwin-arm64, ...
+```jsonc
+{
+  "qbnex.compilerPath": "C:/QBNex/qb.exe",   // Linux / macOS: "~/qbnex/qb"
+  "qbnex.lsp.path": "C:/QBNex/qb-lsp.exe"
+}
 ```
 
-Install a package with `code --install-extension qbnex-<version>.vsix`.
+## How the extension finds the tools
 
-The tools also run from the command line through the compiler, on every
-system: `qb fmt file.bas`, `qb lsp`, `qb dap`.
+**Compiler**: `qbnex.compilerPath`, by default `qb` on `PATH` (`qbnex` works too). On
+Windows `qb.cmd` / `qbnex.cmd` are front ends: the extension starts the `qb.exe` next to
+them.
 
-`syntaxes/qbasic.tmLanguage.json` is generated: after the keyword tables in
-`crates/compiler/syntax` change, run `npm run grammar`.
+**`qb-lsp` and `qb-dap`**, first match wins:
 
-Publishing to the Visual Studio Marketplace and Open VSX:
-see [PUBLISHING.md](https://github.com/thirawat27/QBNex/blob/main/packaging/vscode/PUBLISHING.md).
+1. `qbnex.lsp.path` / `qbnex.dap.path`, when set;
+2. the copy bundled in the extension (platform packages);
+3. `qb-lsp` / `qb-dap` on `PATH`;
+4. the one in the compiler's folder (the install folder; on Linux and macOS the installer
+   puts only `qb` and `qbnex` on `PATH`);
+5. `qb lsp` / `qb dap` through the compiler.
 
+In an untrusted workspace (restricted mode) the tool paths come only from your user
+settings, never from the workspace's `.vscode/settings.json`.
+
+The same tools run from the command line on every system: `qb fmt file.bas`, `qb lsp`,
+`qb dap`.
+
+## Requirements
+
+- VS Code 1.91 or later, or an editor built on it that installs from Open VSX
+  (VSCodium, Cursor, Windsurf, ...).
+- QBNex 2.x. QBNex 1.x has no language server and no debugger.
+
+## Troubleshooting
+
+| Problem | What to do |
+| --- | --- |
+| *compile failed (see the QBNex output)* | Open the *QBNex* output panel (View → Output) for the compiler's message; the errors are also in *Problems*. |
+| `qb` is not found | Open a new terminal and run `qb --version`. If it fails, reinstall QBNex or set `qbnex.compilerPath` to the full path. After installing, restart VS Code so it sees the new `PATH`. |
+| An old compiler runs (`qb --version` shows 1.x) | Another `qb` comes first on `PATH`. Set `qbnex.compilerPath` to the 2.x `qb` (on Windows the `qb.exe` itself). |
+| No errors underlined, no hover | The language server did not start: see the *QBNex Language Server* output panel, check `qbnex.lsp.path`, then run *QBNex: Restart Language Server*. |
+| *... was not written by this compile* | `qbnex.compileArgs` writes the executable elsewhere than Run expects: keep one `-o <file>` in it. |
+| The program waits for input while debugging | Give the configuration an `input` file. |
+
+## Links
+
+- [QBNex on GitHub](https://github.com/thirawat27/QBNex): the compiler, documentation and
+  standard library
+- [Releases](https://github.com/thirawat27/QBNex/releases)
+- [Report a problem](https://github.com/thirawat27/QBNex/issues)
+- [Changelog](https://github.com/thirawat27/QBNex/blob/main/packaging/vscode/CHANGELOG.md)

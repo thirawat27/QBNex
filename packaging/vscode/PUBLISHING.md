@@ -7,6 +7,27 @@ For maintainers. The extension goes to two stores:
 
 The commands below are for PowerShell. Run them from `packaging/vscode`.
 
+## Building the extension
+
+```
+npm install
+npm test                 # compiles the TypeScript, tests the grammar and helpers
+npx vsce package         # writes qbnex-<version>.vsix (finds qb-lsp as in the README's Requirements)
+```
+
+To ship the server inside the package (one package per platform):
+
+```
+cargo build --release -p qb-lsp -p qb-dap   # from the repository root
+npm run bundle-server -- --target win32-x64 # copies them to server/ (release builds only)
+npx vsce package --target win32-x64          # or linux-x64, darwin-arm64, ...
+```
+
+Install a package with `code --install-extension qbnex-<version>.vsix`.
+
+`syntaxes/qbasic.tmLanguage.json` is generated: after the keyword tables in
+`crates/compiler/syntax` change, run `npm run grammar`.
+
 ## Automatic: push a tag
 
 `.github/workflows/extension-publish.yml` publishes when a tag `extension-v<version>`

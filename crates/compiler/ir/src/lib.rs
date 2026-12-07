@@ -11,6 +11,8 @@ mod print;
 mod validate;
 
 pub use parse::parse;
+#[doc(hidden)]
+pub use parse::parse_one_thread;
 pub use print::print;
 pub use validate::validate;
 

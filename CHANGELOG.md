@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `QB_EXEC_TIMING=1` prints on stderr how long each start-up step of a program took: reading it, parsing the QIR, checking it, lowering it to bytecode, and running it. It shows where the time goes when `qb` or a large program starts slowly.
+
+### Changed
+
+- `qb` starts faster: loading the compiler before it compiles anything takes about 40% less time (about 52 ms instead of 86 ms on a 16-core laptop), so every `qb` command, `qb run` and the editor's Run and Compile finish sooner. Large programs (QIR over 512 KB) start faster the same way:
+  - the QIR text is parsed on several threads, cut at `func` lines (3 times faster for the compiler). An error is still reported with the same line and message as before.
+  - the QIR check runs on several threads, one function at a time.
+  - lowering to bytecode no longer builds a string for every label and jump.
+  - the parsed QIR is freed on another thread while the program starts.
+- VS Code extension: the publisher is `thirawat27` (extension id `thirawat27.qbnex`). The README is longer and written for people who use the extension: a first program, every command and key, the snippets, `settings.json` and `launch.json` examples, how the tools are found, and troubleshooting. How to build and publish the extension moved to `PUBLISHING.md`, which is not shipped in the package.
+
 ## [2.2.0] - 2026-12-06
 
 ### Added

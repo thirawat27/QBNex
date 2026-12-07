@@ -161,6 +161,7 @@ background and does not wait for it. No line and no check happen with `-q`, when
 | `QBNEX_HEADLESS` | Run graphics programs without a window (tests). |
 | `QB_JIT_THREADS=<n>` | Number of threads the JIT compiles with (default: all CPU threads). |
 | `QB_JIT_STATS=1` | Print JIT statistics, including compile times, on stderr. |
+| `QB_EXEC_TIMING=1` | Print how long each start-up step took (reading the program, parsing, checking and lowering the QIR, running) on stderr. |
 | `QB_PROFILE=<file>` | Write the hottest functions and source lines, with call counts and inclusive time, to the file when the program ends (a sample every millisecond; use it with `QB_JIT=off`). |
 | `QB_EXEC_DISASM=1` | Print the bytecode the runner made from the QIR on stderr. |
 | `QB_GPU_FALLBACK=1` | The program uses only the software adapter, for example WARP on Windows (offscreen rendering, and the window when that adapter can present to it). |

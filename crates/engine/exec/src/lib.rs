@@ -17,9 +17,11 @@
 //!
 //! Environment: `QB_JIT=off|eager|<threshold>`, `QB_EXEC_DISASM=1` prints the bytecode,
 //! `QB_PROFILE=<file>` writes the hottest functions and source lines (a sample every
-//! millisecond; use it with `QB_JIT=off`).
+//! millisecond; use it with `QB_JIT=off`), `QB_EXEC_TIMING=1` prints how long each
+//! start-up step took on stderr.
 
 mod byref;
+pub mod timing;
 pub mod bytecode;
 mod jit;
 include!(concat!(env!("OUT_DIR"), "/ext_symbols.rs"));
@@ -73,8 +75,18 @@ pub fn lower(m: &qb_ir::Module) -> Result<bytecode::Module, RunError> {
 
 /// Parses QIR text and lowers it to validated bytecode.
 pub fn compile(src: &str) -> Result<bytecode::Module, RunError> {
+    let t0 = timing::now();
     let m = qb_ir::parse(src).map_err(|e| RunError::load(e.to_string()))?;
+    timing::mark("parse QIR", t0);
+    let t1 = timing::now();
     let bc = lower(&m)?;
+    timing::mark("lower to bytecode", t1);
+    // the parsed module of a large program is hundreds of thousands of small
+    // allocations: free them on another thread, the program starts meanwhile
+    #[cfg(not(target_arch = "wasm32"))]
+    if src.len() >= 512 * 1024 {
+        let _ = std::thread::Builder::new().name("qb-free".into()).spawn(move || drop(m));
+    }
     if std::env::var_os("QB_EXEC_DISASM").is_some() {
         eprint!("{}", bc.disasm());
     }
@@ -148,7 +160,9 @@ pub fn run_ir_native(src: &str, image: &[u8], out: &mut dyn Write) -> Result<i32
 /// program does without a window. `image`: native image from [`build_native`].
 pub fn run_program(src: &str, image: Option<&[u8]>, out: &mut dyn Write) -> Result<i32, RunError> {
     let m = compile(src)?;
+    let t = timing::now();
     let mut vm = Vm::new(&m, out);
+    timing::mark("start the VM", t);
     if let Some(img) = image {
         vm.load_native(img).map_err(RunError::load)?;
     }
@@ -158,7 +172,10 @@ pub fn run_program(src: &str, image: Option<&[u8]>, out: &mut dyn Write) -> Resu
     if qb_runtime::error::end_prompt_wanted() {
         vm.set_end_prompt(Some(wait_end_key));
     }
-    vm.run_status()
+    let t = timing::now();
+    let r = vm.run_status();
+    timing::mark("run", t);
+    r
 }
 
 /// The key END waits for (console branch of sub_end).
