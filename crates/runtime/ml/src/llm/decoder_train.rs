@@ -90,11 +90,15 @@ fn frozen(w: &Matrix, x: &[f32], t: usize) -> Vec<f32> {
 /// `dx` [t, inputs] += `dy` [t, outputs] times the frozen `w` [outputs, inputs].
 fn frozen_back(w: &Matrix, dy: &[f32], t: usize, dx: &mut [f32]) {
     let (n, k) = (w.rows, w.cols);
-    let part = (0..n)
+    // one sum per thread over its share of the rows (each row unpacked once),
+    // then the sums added up a slice of dx at a time
+    let shares = rayon::current_num_threads().clamp(1, n.max(1));
+    let per = n.div_ceil(shares);
+    let parts: Vec<Vec<f32>> = (0..shares)
         .into_par_iter()
-        .fold(
-            || (vec![0.0f32; t * k], vec![0.0f32; k]),
-            |(mut acc, mut row), r| {
+        .map(|s| {
+            let (mut acc, mut row) = (vec![0.0f32; t * k], vec![0.0f32; k]);
+            for r in s * per..((s + 1) * per).min(n) {
                 w.row_into(r, &mut row);
                 for i in 0..t {
                     let g = dy[i * n + r];
@@ -102,15 +106,15 @@ fn frozen_back(w: &Matrix, dy: &[f32], t: usize, dx: &mut [f32]) {
                         acc[i * k..(i + 1) * k].iter_mut().zip(&row).for_each(|(a, &w)| *a += g * w);
                     }
                 }
-                (acc, row)
-            },
-        )
-        .map(|(acc, _)| acc)
-        .reduce(|| vec![0.0f32; t * k], |mut a, b| {
-            a.iter_mut().zip(&b).for_each(|(x, y)| *x += y);
-            a
-        });
-    dx.iter_mut().zip(&part).for_each(|(d, p)| *d += p);
+            }
+            acc
+        })
+        .collect();
+    dx.par_chunks_mut(k).enumerate().for_each(|(i, d)| {
+        for p in &parts {
+            d.iter_mut().zip(&p[i * k..(i + 1) * k]).for_each(|(x, &y)| *x += y);
+        }
+    });
 }
 
 /// The backward pass of RMSNorm: `dx` += the gradient of `x` for `dy`.

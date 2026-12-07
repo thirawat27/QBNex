@@ -690,7 +690,7 @@ SUB AI_Train (b AS AI, OPTIONAL epochs AS LONG = 3)
                 PRINT "training"; steps * epochs; "steps, about"; INT(took * steps * epochs + 0.5); "seconds"
             END IF
         NEXT
-        IF b.AiQuiet = 0 THEN PRINT "epoch"; e; "of"; epochs; " loss "; LTRIM$(STR$(INT(total / steps * 10000 + 0.5) / 10000))
+        IF b.AiQuiet = 0 THEN PRINT "epoch"; e; "of"; epochs; " loss "; LTRIM$(STR$(CSNG(INT(total / steps * 10000 + 0.5) / 10000)))
     NEXT
     AIx_Set b, ""
 END SUB
