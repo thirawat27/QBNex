@@ -26,6 +26,40 @@ pub fn request(_method: &str, _url: &str, _headers: &str, _body: &[u8], _timeout
     Err("HTTP is not available in a browser build".into())
 }
 
+/// Like [`request`], but hands the response body to `on_chunk` piece by piece
+/// as it arrives (`false` from `on_chunk` stops reading) and returns the status
+/// and the headers. `timeout_ms` bounds reaching the server and each wait for
+/// more data, not the whole answer, so a long stream is not cut off.
+#[cfg(target_arch = "wasm32")]
+pub fn request_stream(
+    _method: &str,
+    _url: &str,
+    _headers: &str,
+    _body: &[u8],
+    _timeout_ms: i64,
+    _on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<(u16, Vec<u8>), String> {
+    Err("HTTP is not available in a browser build".into())
+}
+
+/// Like [`request_stream`], but first hands the status and the headers to
+/// `on_head` (`false` leaves the body unread) and reads at most `limit` body
+/// bytes. For downloads larger than [`MAX_BODY`].
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+pub fn request_stream_head(
+    _method: &str,
+    _url: &str,
+    _headers: &str,
+    _body: &[u8],
+    _timeout_ms: i64,
+    _limit: u64,
+    _on_head: &mut dyn FnMut(u16, &[u8]) -> bool,
+    _on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<(u16, Vec<u8>), String> {
+    Err("HTTP is not available in a browser build".into())
+}
+
 /// TLS through rustls with the RustCrypto provider (pure Rust: no ring or
 /// aws-lc) and the Mozilla roots.
 #[cfg(not(target_arch = "wasm32"))]
@@ -68,6 +102,85 @@ pub fn request_with_roots(
     timeout_ms: i64,
     extra_roots: Option<&[u8]>,
 ) -> Result<Response, String> {
+    let mut resp = open(method, url, headers, body, timeout_ms, extra_roots, false)?;
+    let status = resp.status().as_u16();
+    let head = head_of(&resp);
+    let body = resp.body_mut().with_config().limit(MAX_BODY).read_to_vec().map_err(|e| e.to_string())?;
+    Ok(Response { status, headers: head, body })
+}
+
+/// See the browser variant above for the contract.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn request_stream(
+    method: &str,
+    url: &str,
+    headers: &str,
+    body: &[u8],
+    timeout_ms: i64,
+    on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<(u16, Vec<u8>), String> {
+    request_stream_head(method, url, headers, body, timeout_ms, MAX_BODY, &mut |_, _| true, on_chunk)
+}
+
+/// See the browser variant above for the contract.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+pub fn request_stream_head(
+    method: &str,
+    url: &str,
+    headers: &str,
+    body: &[u8],
+    timeout_ms: i64,
+    limit: u64,
+    on_head: &mut dyn FnMut(u16, &[u8]) -> bool,
+    on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<(u16, Vec<u8>), String> {
+    use std::io::Read;
+    let mut resp = open(method, url, headers, body, timeout_ms, None, true)?;
+    let status = resp.status().as_u16();
+    let head = head_of(&resp);
+    if !on_head(status, &head) {
+        return Ok((status, head));
+    }
+    let mut reader = resp.body_mut().with_config().limit(limit).reader();
+    let mut buf = vec![0u8; 16 * 1024];
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 || !on_chunk(&buf[..n]) {
+            break;
+        }
+    }
+    Ok((status, head))
+}
+
+/// The response headers as "Name: value" lines joined with CR LF.
+#[cfg(not(target_arch = "wasm32"))]
+fn head_of(resp: &ureq::http::Response<ureq::Body>) -> Vec<u8> {
+    let mut head: Vec<u8> = Vec::new();
+    for (k, v) in resp.headers() {
+        if !head.is_empty() {
+            head.extend_from_slice(b"\r\n");
+        }
+        head.extend_from_slice(k.as_str().as_bytes());
+        head.extend_from_slice(b": ");
+        head.extend_from_slice(v.as_bytes());
+    }
+    head
+}
+
+/// Sends the request and follows redirects; the body is left unread. With
+/// `streaming` the timeout covers connecting, the response head and each read
+/// rather than the whole exchange.
+#[cfg(not(target_arch = "wasm32"))]
+fn open(
+    method: &str,
+    url: &str,
+    headers: &str,
+    body: &[u8],
+    timeout_ms: i64,
+    extra_roots: Option<&[u8]>,
+    streaming: bool,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
     let timeout = Duration::from_millis(if timeout_ms <= 0 { 30_000 } else { timeout_ms as u64 });
     // the timeout is for the whole request: every redirect gets what is left of it
     let deadline = std::time::Instant::now() + timeout;
@@ -89,7 +202,17 @@ pub fn request_with_roots(
     // false once a redirect has left the server the caller named
     let mut same_origin = true;
     let mut body_dropped = false;
-    let mut resp = loop {
+    // a macro, not a closure: the request builders of the two body kinds are different types
+    macro_rules! timed {
+        ($c:expr, $left:expr) => {
+            if streaming {
+                $c.timeout_connect(Some($left)).timeout_recv_response(Some($left)).timeout_per_read(Some(timeout))
+            } else {
+                $c.timeout_global(Some($left))
+            }
+        };
+    }
+    let resp = loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
             return Err("timeout".into());
@@ -116,10 +239,10 @@ pub fn request_with_roots(
         }
         let resp = if body.is_empty() && !matches!(method.as_str(), "POST" | "PUT" | "PATCH") {
             let req = b.body(()).map_err(|e| e.to_string())?;
-            agent.run(agent.configure_request(req).timeout_global(Some(left)).build())
+            agent.run(timed!(agent.configure_request(req), left).build())
         } else {
             let req = b.body(body.clone()).map_err(|e| e.to_string())?;
-            agent.run(agent.configure_request(req).timeout_global(Some(left)).build())
+            agent.run(timed!(agent.configure_request(req), left).build())
         }
         .map_err(|e| e.to_string())?;
         let code = resp.status().as_u16();
@@ -148,18 +271,7 @@ pub fn request_with_roots(
             body_dropped = true;
         }
     };
-    let status = resp.status().as_u16();
-    let mut head: Vec<u8> = Vec::new();
-    for (k, v) in resp.headers() {
-        if !head.is_empty() {
-            head.extend_from_slice(b"\r\n");
-        }
-        head.extend_from_slice(k.as_str().as_bytes());
-        head.extend_from_slice(b": ");
-        head.extend_from_slice(v.as_bytes());
-    }
-    let body = resp.body_mut().with_config().limit(MAX_BODY).read_to_vec().map_err(|e| e.to_string())?;
-    Ok(Response { status, headers: head, body })
+    Ok(resp)
 }
 
 /// Headers that carry the caller's credentials.
@@ -297,6 +409,119 @@ pub mod testserver {
             }
         });
         format!("http://127.0.0.1:{port}")
+    }
+
+    /// A request as the scripted server received it (header names in lower case).
+    #[derive(Debug, Clone, Default)]
+    pub struct Seen {
+        pub method: String,
+        pub path: String,
+        pub headers: Vec<(String, String)>,
+        pub body: Vec<u8>,
+    }
+
+    impl Seen {
+        /// The value of header `name` (any case), if it was sent.
+        pub fn header(&self, name: &str) -> Option<&str> {
+            self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        }
+    }
+
+    /// One scripted answer: status, content type, body pieces (each written and
+    /// flushed on its own, `gap` apart) and whether to drop the connection after
+    /// the first piece although more was announced.
+    pub struct Script {
+        pub status: u16,
+        pub content_type: String,
+        pub pieces: Vec<Vec<u8>>,
+        pub cut: bool,
+        pub gap: std::time::Duration,
+    }
+
+    /// Answers the given replies in order, one per request, and sends every
+    /// request it received back through the channel. Returns the base URL
+    /// ("http://127.0.0.1:port"; empty when no port can be bound).
+    pub fn start_scripted(replies: Vec<(u16, String, Vec<Vec<u8>>, bool)>) -> (String, std::sync::mpsc::Receiver<Seen>) {
+        let count = replies.len();
+        let mut replies = replies.into_iter();
+        serve(count, move |_| {
+            let (status, content_type, pieces, cut) = replies.next().unwrap_or_default();
+            Script { status, content_type, pieces, cut, gap: std::time::Duration::ZERO }
+        })
+    }
+
+    /// Serves `count` requests in a thread, answering each with what `answer`
+    /// makes of it. Malformed requests are dropped without an answer; the thread
+    /// never panics (with panic=abort that would end the BASIC program).
+    pub fn serve(count: usize, mut answer: impl FnMut(&Seen) -> Script + Send + 'static) -> (String, std::sync::mpsc::Receiver<Seen>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let Ok(l) = TcpListener::bind("127.0.0.1:0") else { return (String::new(), rx) };
+        let Ok(port) = l.local_addr().map(|a| a.port()) else { return (String::new(), rx) };
+        std::thread::spawn(move || {
+            for _ in 0..count {
+                let Ok((s, _)) = l.accept() else { return };
+                let Some(seen) = read_request(&s) else { continue };
+                let script = answer(&seen);
+                let _ = tx.send(seen);
+                let _ = write_script(s, &script);
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), rx)
+    }
+
+    fn read_request(s: &std::net::TcpStream) -> Option<Seen> {
+        let mut r = BufReader::new(s.try_clone().ok()?);
+        let mut line = String::new();
+        r.read_line(&mut line).ok()?;
+        let mut parts = line.split_whitespace();
+        let mut seen = Seen { method: parts.next()?.to_string(), path: parts.next()?.to_string(), ..Seen::default() };
+        let mut len = 0usize;
+        loop {
+            let mut h = String::new();
+            if r.read_line(&mut h).ok()? == 0 {
+                return None;
+            }
+            let h = h.trim_end();
+            if h.is_empty() {
+                break;
+            }
+            let (k, v) = h.split_once(':').unwrap_or((h, ""));
+            if k.eq_ignore_ascii_case("content-length") {
+                len = v.trim().parse().unwrap_or(0);
+            }
+            seen.headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+        }
+        seen.body = vec![0; len.min(64 * 1024 * 1024)];
+        r.read_exact(&mut seen.body).ok()?;
+        Some(seen)
+    }
+
+    fn write_script(mut s: std::net::TcpStream, script: &Script) -> std::io::Result<()> {
+        let reason = match script.status {
+            200 => "OK",
+            400..=499 => "Client Error",
+            _ => "Server Error",
+        };
+        let total: usize = script.pieces.iter().map(Vec::len).sum();
+        // a cut answer announces more than it sends, so the client sees it end early
+        let announced = if script.cut { total + 1 } else { total };
+        let head = format!(
+            "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {announced}\r\nConnection: close\r\n\r\n",
+            script.status, script.content_type
+        );
+        s.write_all(head.as_bytes())?;
+        s.flush()?;
+        for (i, piece) in script.pieces.iter().enumerate() {
+            if i > 0 {
+                if script.cut {
+                    break;
+                }
+                std::thread::sleep(script.gap);
+            }
+            s.write_all(piece)?;
+            s.flush()?;
+        }
+        s.shutdown(std::net::Shutdown::Write)
     }
 }
 

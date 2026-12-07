@@ -14,10 +14,11 @@
 //! - Text arguments that must be UTF-8 (URLs, header lines, file paths,
 //!   zip member names) are decoded lossily.
 
-use crate::{codec, datetime, hash, http, re, utf8, ziparc};
+use crate::{chat, codec, datetime, hash, http, hub, re, utf8, ziparc};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Default)]
 struct State {
@@ -431,6 +432,415 @@ pub extern "C" fn qb_ext_http_headers() -> i64 {
     })
 }
 
+// ------------------------------------------------------------- chat
+
+/// A conversation behind a handle, with the error of its last call ("" = none).
+struct ChatSlot {
+    chat: chat::Chat,
+    error: String,
+}
+
+/// Conversations by handle - 1. Shared by all threads (a stream is filled from
+/// its own thread); a freed slot stays empty so an old handle never reaches a
+/// newer conversation. Each conversation has its own lock, so a question that
+/// waits on the network holds up no other conversation.
+static CHATS: Mutex<Vec<Option<Arc<Mutex<ChatSlot>>>>> = Mutex::new(Vec::new());
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn chat_slot(h: i64) -> Result<Arc<Mutex<ChatSlot>>, String> {
+    usize::try_from(h)
+        .ok()
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| lock(&CHATS).get(i).cloned().flatten())
+        .ok_or_else(|| format!("no chat handle {h}"))
+}
+
+/// Runs `f` on conversation `h`. Its error (without the key) becomes the error of the
+/// conversation and the last error; success clears both.
+fn on_chat<R>(h: i64, f: impl FnOnce(&mut chat::Chat) -> Result<R, String>) -> Result<R, ()> {
+    let slot = match chat_slot(h) {
+        Ok(s) => s,
+        Err(e) => {
+            fail(e);
+            return Err(());
+        }
+    };
+    let mut s = lock(&slot);
+    match f(&mut s.chat) {
+        Ok(r) => {
+            s.error.clear();
+            with(|st| st.error.clear());
+            Ok(r)
+        }
+        Err(e) => {
+            let e = s.chat.clean(e);
+            s.error.clone_from(&e);
+            fail(e);
+            Err(())
+        }
+    }
+}
+
+/// 0 on success, -1 on an error.
+fn status(r: Result<(), ()>) -> i32 {
+    if r.is_ok() { 0 } else { -1 }
+}
+
+/// The text as the result; its length, or -1 on an error.
+fn text_result(r: Result<String, ()>) -> i64 {
+    match r {
+        Ok(t) => ok_result(t.into_bytes()),
+        Err(()) => -1,
+    }
+}
+
+/// Opens a conversation. `spec` is "service" or "service:model", split at the
+/// first ':' (so "ollama:llama3.2:3b" is model "llama3.2:3b"). Returns a handle
+/// (> 0) or -1. Nothing is sent until the first question.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_chat_new(spec: *const u8, sl: i64) -> i64 {
+    let spec = unsafe { text(spec, sl) };
+    let (service, model) = spec.split_once(':').unwrap_or((&spec, ""));
+    match chat::Chat::new(service, model) {
+        Ok(c) => {
+            let mut chats = lock(&CHATS);
+            chats.push(Some(Arc::new(Mutex::new(ChatSlot { chat: c, error: String::new() }))));
+            with(|s| s.error.clear());
+            chats.len() as i64
+        }
+        Err(e) => fail(e),
+    }
+}
+
+/// Changes a setting of conversation `h` (see [`chat::Chat::set`]); 0 or -1.
+///
+/// # Safety
+/// Pointer/length pairs valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_chat_set(h: i64, name: *const u8, nl: i64, value: *const u8, vl: i64) -> i32 {
+    let (name, value) = unsafe { (text(name, nl), text(value, vl)) };
+    status(on_chat(h, |c| c.set(&name, &value)))
+}
+
+/// Sets the system prompt ("" = none); 0 or -1.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_chat_system(h: i64, t: *const u8, tl: i64) -> i32 {
+    let t = unsafe { text(t, tl) };
+    status(on_chat(h, |c| {
+        c.system = t;
+        Ok(())
+    }))
+}
+
+/// Attaches an image file (or an http(s) URL) to the next question; 0 or -1.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_chat_image(h: i64, p: *const u8, pl: i64) -> i32 {
+    let p = unsafe { text(p, pl) };
+    status(on_chat(h, |c| c.image(&p)))
+}
+
+/// Adds a line to the history without sending it: role "user", or "ai" /
+/// "assistant" for an answer. 0 or -1.
+///
+/// # Safety
+/// Pointer/length pairs valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_chat_add(h: i64, role: *const u8, rl: i64, t: *const u8, tl: i64) -> i32 {
+    let (role, t) = unsafe { (text(role, rl), text(t, tl)) };
+    status(on_chat(h, |c| {
+        let role = match role.trim().to_ascii_lowercase().as_str() {
+            "user" => chat::Role::User,
+            "ai" | "assistant" => chat::Role::Assistant,
+            other => return Err(format!("unknown role \"{other}\"; known: user, ai, assistant")),
+        };
+        c.settle();
+        c.history.push((role, t));
+        Ok(())
+    }))
+}
+
+/// Asks and waits for the whole answer, which becomes the result. 0 or -1.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_chat_ask(h: i64, t: *const u8, tl: i64) -> i32 {
+    let t = unsafe { text(t, tl) };
+    match on_chat(h, |c| c.ask(&t)) {
+        Ok(r) => {
+            ok_result(r.text.into_bytes());
+            0
+        }
+        Err(()) => -1,
+    }
+}
+
+/// Asks and returns at once; read the answer with [`qb_ext_chat_more`] and
+/// [`qb_ext_chat_piece`]. 0 or -1.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_chat_start(h: i64, t: *const u8, tl: i64) -> i32 {
+    let t = unsafe { text(t, tl) };
+    status(on_chat(h, |c| c.start(&t).map(drop)))
+}
+
+/// Waits (asleep) for the next piece of a started answer: 1 = a piece is
+/// waiting for [`qb_ext_chat_piece`], 0 = the answer is over (it then joins the
+/// history; an answer cut short sets the error), -1 = bad handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_more(h: i64) -> i32 {
+    let slot = match chat_slot(h) {
+        Ok(s) => s,
+        Err(e) => return fail(e) as i32,
+    };
+    // the conversation is not locked while waiting
+    let stream = lock(&slot).chat.running().cloned();
+    let Some(stream) = stream else { return 0 };
+    if stream.wait() {
+        return 1;
+    }
+    // an answer cut short still ends the loop; its error is left for the program
+    let _ = on_chat(h, |c| {
+        let e = stream.error();
+        c.settle();
+        e.map_or(Ok(()), Err)
+    });
+    0
+}
+
+/// Makes the next piece of a started answer the result (empty when none is
+/// waiting); returns its length or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_piece(h: i64) -> i64 {
+    match chat_slot(h) {
+        Ok(s) => ok_result(lock(&s).chat.running().and_then(chat::Stream::next).unwrap_or_default().into_bytes()),
+        Err(e) => fail(e),
+    }
+}
+
+/// Makes the last complete answer the result; its length or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_last(h: i64) -> i64 {
+    text_result(on_chat(h, |c| {
+        c.catch_up();
+        Ok(c.last.text.clone())
+    }))
+}
+
+/// Tokens of the last complete answer: `which` 0 = the question (input),
+/// 1 = the answer (output), 2 = both. -1 on a bad handle or `which`.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_tokens(h: i64, which: i32) -> i64 {
+    on_chat(h, |c| {
+        c.catch_up();
+        let (i, o) = (c.last.input_tokens, c.last.output_tokens);
+        match which {
+            0 => Ok(i),
+            1 => Ok(o),
+            2 => Ok(i + o),
+            _ => Err(format!("tokens: which must be 0 (input), 1 (output) or 2 (both), not {which}")),
+        }
+    })
+    .map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX))
+}
+
+/// Starts the conversation over (system prompt and settings stay); 0 or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_forget(h: i64) -> i32 {
+    status(on_chat(h, |c| {
+        c.forget();
+        Ok(())
+    }))
+}
+
+/// Makes the conversation (JSON array of {"role", "content"}) the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_history(h: i64) -> i64 {
+    text_result(on_chat(h, |c| Ok(c.history_json())))
+}
+
+/// Replaces the conversation with JSON from [`qb_ext_chat_history`]; 0 or -1.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_chat_restore(h: i64, json: *const u8, jl: i64) -> i32 {
+    let json = unsafe { text(json, jl) };
+    status(on_chat(h, |c| c.restore(&json)))
+}
+
+/// Makes the error of the last call on conversation `h` the result ("" = it
+/// succeeded); its length, or -1 on a bad handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_error(h: i64) -> i64 {
+    match chat_slot(h) {
+        Ok(s) => {
+            let e = lock(&s).error.clone();
+            with(|st| {
+                st.error.clear();
+                st.result = e.into_bytes();
+                st.result.len() as i64
+            })
+        }
+        Err(e) => fail(e),
+    }
+}
+
+/// Makes "service model" the result (never the key); its length or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_info(h: i64) -> i64 {
+    match chat_slot(h) {
+        Ok(s) => ok_result(lock(&s).chat.info().into_bytes()),
+        Err(e) => fail(e),
+    }
+}
+
+/// Closes conversation `h` (a running answer is abandoned); 0 or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_free(h: i64) -> i32 {
+    let taken = usize::try_from(h).ok().and_then(|i| i.checked_sub(1)).and_then(|i| lock(&CHATS).get_mut(i).and_then(Option::take));
+    match taken {
+        Some(s) => {
+            lock(&s).chat.settle();
+            with(|st| st.error.clear());
+            0
+        }
+        None => fail(format!("no chat handle {h}")) as i32,
+    }
+}
+
+/// Makes the names of the known services, one per line, the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_chat_services() -> i64 {
+    let names: Vec<&str> = chat::PRESETS.iter().map(|p| p.name).collect();
+    ok_result(names.join("\n").into_bytes())
+}
+
+// ------------------------------------------------------------- model downloads
+
+/// One model download. The counters are read without a lock; `end` is written
+/// once, when the download thread is done.
+struct HubJob {
+    progress: std::sync::atomic::AtomicU64,
+    total: std::sync::atomic::AtomicU64,
+    end: Mutex<Option<Result<PathBuf, String>>>,
+}
+
+/// The latest download; locked only to swap or clone it, never during I/O.
+static HUB_JOB: Mutex<Option<Arc<HubJob>>> = Mutex::new(None);
+
+fn hub_job() -> Option<Arc<HubJob>> {
+    lock(&HUB_JOB).clone()
+}
+
+/// The hf reference for a short name; anything else trimmed as it is.
+fn hub_resolve(name: &str) -> String {
+    hub::alias(name).map_or_else(|| name.trim().to_string(), str::to_string)
+}
+
+/// Starts getting a model: an `hf:` reference or a short name (see
+/// [`qb_ext_hub_aliases`]). A model complete in the cache is done at once with
+/// no network; otherwise it downloads in its own thread, followed with
+/// [`qb_ext_hub_progress`]. 0, or -1 for a reference that cannot be used.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_hub_start(r: *const u8, rl: i64) -> i32 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let name = hub_resolve(&unsafe { text(r, rl) });
+    let parsed = match hub::parse_ref(&name) {
+        Ok(p) => p,
+        Err(e) => return fail(e) as i32,
+    };
+    let job = Arc::new(HubJob { progress: AtomicU64::new(0), total: AtomicU64::new(0), end: Mutex::new(None) });
+    if let Some(p) = hub::cached(&parsed) {
+        let size = std::fs::metadata(&p).ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+        job.total.store(size, Ordering::Relaxed);
+        job.progress.store(size, Ordering::Relaxed);
+        *lock(&job.end) = Some(Ok(p));
+        *lock(&HUB_JOB) = Some(job);
+    } else {
+        *lock(&HUB_JOB) = Some(job.clone());
+        let spawned = std::thread::Builder::new().name("qb-hub".into()).spawn(move || {
+            let r = hub::fetch(&parsed, &job.progress, &job.total);
+            *lock(&job.end) = Some(r);
+        });
+        if let Err(e) = spawned {
+            return fail(format!("cannot start the download: {e}")) as i32;
+        }
+    }
+    with(|s| s.error.clear());
+    0
+}
+
+/// How far the started download is: 0..1, 1 = done (the path is ready),
+/// -1 = failed or nothing started (the message comes from [`qb_ext_hub_path`]).
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_hub_progress() -> f64 {
+    use std::sync::atomic::Ordering;
+    let Some(job) = hub_job() else { return -1.0 };
+    match &*lock(&job.end) {
+        Some(Ok(_)) => return 1.0,
+        Some(Err(_)) => return -1.0,
+        None => {}
+    }
+    let (p, t) = (job.progress.load(Ordering::Relaxed), job.total.load(Ordering::Relaxed));
+    // 1 means the file is ready, so a download still finishing stays below it
+    if t == 0 { 0.0 } else { (p as f64 / t as f64).min(0.999) }
+}
+
+/// Bytes the started download fetches in all (0 while unknown or nothing started).
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_hub_total() -> i64 {
+    hub_job().map_or(0, |j| i64::try_from(j.total.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(i64::MAX))
+}
+
+/// Makes the local path of the finished model (a file, or a folder for a
+/// whole repository) the result; "" while it is still downloading. -1 with the
+/// error set when the download failed or none was started.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_hub_path() -> i64 {
+    let Some(job) = hub_job() else { return fail("no model download was started") };
+    let end = lock(&job.end).clone();
+    match end {
+        Some(Ok(p)) => ok_result(p.to_string_lossy().into_owned().into_bytes()),
+        Some(Err(e)) => fail(e),
+        None => ok_result(Vec::new()),
+    }
+}
+
+/// Makes the hf reference of a short name the result (anything else as given);
+/// returns its length.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_hub_resolve(name: *const u8, nl: i64) -> i64 {
+    ok_result(hub_resolve(&unsafe { text(name, nl) }).into_bytes())
+}
+
+/// Makes the short model names the result, one "name - description" per line.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_hub_aliases() -> i64 {
+    let lines: Vec<String> = hub::aliases().iter().map(|(n, _, d)| format!("{n} - {d}")).collect();
+    ok_result(lines.join("\n").into_bytes())
+}
+
 // ------------------------------------------------------------- UTF-8, CP437
 
 /// Number of characters (invalid bytes count one each).
@@ -618,6 +1028,33 @@ pub extern "C" fn qb_ext_test_http_server(count: i32) -> i32 {
     base.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(-1)
 }
 
+/// Test hook: starts an in-process chat service speaking `api` (0 = Anthropic,
+/// 1 = OpenAI-compatible, 2 = Gemini) for 64 requests, whole or streamed as
+/// each request asks. Every answer is `reply` with "{count}" replaced by the
+/// number of messages the request carried. The base URL becomes the result;
+/// returns its length, or -1 unless `QBNEX_TEST_HOOKS=1`.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_test_chat_server(api: i32, reply: *const u8, rl: i64) -> i64 {
+    if std::env::var_os("QBNEX_TEST_HOOKS").is_none_or(|v| v != "1") {
+        return -1;
+    }
+    let api = match api {
+        0 => chat::Api::Anthropic,
+        1 => chat::Api::OpenAi,
+        2 => chat::Api::Gemini,
+        _ => return fail(format!("test chat server: api must be 0, 1 or 2, not {api}")),
+    };
+    let base = chat::testserver::start(api, &unsafe { text(reply, rl) }, std::time::Duration::ZERO, 64);
+    if base.is_empty() {
+        return fail("test chat server: no port to listen on");
+    }
+    ok_result(base.into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,5 +1145,178 @@ mod tests {
         assert_eq!(result(), b"POST /ffi x-test=1 body=hi");
         assert!(qb_ext_http_headers() > 0);
         assert!(String::from_utf8(result()).unwrap().contains("x-server: qb-test"));
+    }
+
+    fn new_chat(spec: &str) -> i64 {
+        unsafe { qb_ext_chat_new(spec.as_ptr(), spec.len() as i64) }
+    }
+    fn chat_set(h: i64, name: &str, value: &str) -> i32 {
+        unsafe { qb_ext_chat_set(h, name.as_ptr(), name.len() as i64, value.as_ptr(), value.len() as i64) }
+    }
+    fn text_of(n: i64) -> String {
+        assert!(n >= 0, "{}", error());
+        String::from_utf8(result()).unwrap()
+    }
+
+    #[test]
+    fn chat_ffi_round_trip() {
+        for (code, api, spec) in [(0, chat::Api::Anthropic, "anthropic"), (1, chat::Api::OpenAi, "openai:gpt-x"), (2, chat::Api::Gemini, "gemini:gem-1")] {
+            // the hook only answers when the test runner turns it on
+            let reply = b"seen {count}";
+            let hooked = unsafe { qb_ext_test_chat_server(code, reply.as_ptr(), reply.len() as i64) };
+            let base = if hooked >= 0 { String::from_utf8(result()).unwrap() } else { chat::testserver::start(api, "seen {count}", std::time::Duration::ZERO, 8) };
+            let h = new_chat(spec);
+            assert!(h > 0, "{}", error());
+            assert_eq!(chat_set(h, "base_url", &base), 0, "{}", error());
+            assert_eq!(chat_set(h, "key", "k-1"), 0);
+            let sys = "be brief";
+            unsafe {
+                assert_eq!(qb_ext_chat_system(h, sys.as_ptr(), sys.len() as i64), 0);
+                assert_eq!(qb_ext_chat_ask(h, b"hi".as_ptr(), 2), 0, "{spec}: {}", error());
+                assert_eq!(result(), b"seen 1");
+                assert_eq!(qb_ext_chat_ask(h, b"again".as_ptr(), 5), 0, "{}", error());
+                // the second question carries the first exchange: three messages
+                assert_eq!(result(), b"seen 3");
+                assert_eq!(qb_ext_chat_start(h, b"more".as_ptr(), 4), 0, "{}", error());
+            }
+            let mut streamed = String::new();
+            while qb_ext_chat_more(h) == 1 {
+                streamed += &text_of(qb_ext_chat_piece(h));
+            }
+            assert_eq!(streamed, "seen 5", "{spec}");
+            assert_eq!(text_of(qb_ext_chat_error(h)), "");
+            assert_eq!(text_of(qb_ext_chat_last(h)), "seen 5");
+            assert!(qb_ext_chat_tokens(h, 0) > 0 && qb_ext_chat_tokens(h, 1) > 0, "{spec}");
+            assert_eq!(qb_ext_chat_tokens(h, 2), qb_ext_chat_tokens(h, 0) + qb_ext_chat_tokens(h, 1));
+            let hist = text_of(qb_ext_chat_history(h));
+            let v: serde_json::Value = serde_json::from_str(&hist).unwrap();
+            assert_eq!(v.as_array().unwrap().len(), 7, "{hist}");
+            assert_eq!(v[0], serde_json::json!({"role": "system", "content": "be brief"}));
+            assert_eq!(v[6], serde_json::json!({"role": "assistant", "content": "seen 5"}));
+            assert_eq!(qb_ext_chat_forget(h), 0);
+            let left: serde_json::Value = serde_json::from_str(&text_of(qb_ext_chat_history(h))).unwrap();
+            assert_eq!(left, serde_json::json!([{"role": "system", "content": "be brief"}]));
+            unsafe {
+                assert_eq!(qb_ext_chat_restore(h, hist.as_ptr(), hist.len() as i64), 0, "{}", error());
+                assert_eq!(qb_ext_chat_restore(h, b"{".as_ptr(), 1), -1);
+                assert_eq!(qb_ext_chat_add(h, b"ai".as_ptr(), 2, b"ok".as_ptr(), 2), 0);
+                assert_eq!(qb_ext_chat_add(h, b"bot".as_ptr(), 3, b"x".as_ptr(), 1), -1);
+            }
+            assert!(text_of(qb_ext_chat_error(h)).contains("unknown role"));
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&text_of(qb_ext_chat_history(h))).unwrap().as_array().unwrap().len(), 8);
+            assert_eq!(qb_ext_chat_free(h), 0);
+            assert_eq!(qb_ext_chat_free(h), -1);
+            assert_eq!(qb_ext_chat_info(h), -1);
+            assert!(error().contains(&format!("no chat handle {h}")), "{}", error());
+            assert_eq!(qb_ext_chat_more(h), -1);
+        }
+        assert_eq!(text_of(qb_ext_chat_services()).lines().collect::<Vec<_>>()[..3], ["anthropic", "openai", "gemini"]);
+    }
+
+    #[test]
+    fn chat_more_blocks_without_spinning() {
+        let base = chat::testserver::start(chat::Api::OpenAi, "one two three", std::time::Duration::from_millis(200), 1);
+        let h = new_chat("ollama:m");
+        assert_eq!(chat_set(h, "base_url", &base), 0);
+        let t = std::time::Instant::now();
+        unsafe { assert_eq!(qb_ext_chat_start(h, b"hi".as_ptr(), 2), 0, "{}", error()) };
+        // the start returns before the answer: it does no network work itself
+        assert!(t.elapsed() < std::time::Duration::from_millis(150), "{:?}", t.elapsed());
+        let mut calls = Vec::new();
+        let mut text = String::new();
+        loop {
+            let r = qb_ext_chat_more(h);
+            calls.push(r);
+            if r != 1 {
+                break;
+            }
+            text += &text_of(qb_ext_chat_piece(h));
+        }
+        // every call waited for a piece instead of coming back empty-handed;
+        // thread CPU time cannot be read portably, so the count is the check
+        assert_eq!(calls, [1, 1, 1, 0]);
+        assert_eq!(text, "one two three");
+        assert!(t.elapsed() >= std::time::Duration::from_millis(400), "{:?}", t.elapsed());
+        assert_eq!(qb_ext_chat_free(h), 0);
+    }
+
+    #[test]
+    fn chat_spec_parsing() {
+        let h = new_chat("anthropic");
+        assert_eq!(text_of(qb_ext_chat_info(h)), "anthropic claude-opus-5-5");
+        let o = new_chat("ollama:llama3.2:3b");
+        assert_eq!(text_of(qb_ext_chat_info(o)), "ollama llama3.2:3b");
+        assert_eq!(new_chat("nope"), -1);
+        assert!(error().starts_with("unknown chat service \"nope\"; known: anthropic, openai, gemini"), "{}", error());
+        assert_eq!(new_chat("openai"), -1);
+        assert!(error().contains("model is required for openai"), "{}", error());
+        assert_eq!(new_chat("openai:"), -1);
+        assert_eq!(chat_set(h, "colour", "red"), -1);
+        assert!(text_of(qb_ext_chat_error(h)).contains("unknown chat setting"));
+        assert_eq!(chat_set(h, "max_tokens", "100"), 0);
+        assert_eq!(text_of(qb_ext_chat_error(h)), "");
+        assert_eq!(unsafe { qb_ext_chat_new(std::ptr::null(), 0) }, -1);
+        assert_eq!(qb_ext_chat_info(0), -1);
+        assert_eq!(qb_ext_chat_free(h), 0);
+        assert_eq!(qb_ext_chat_free(o), 0);
+    }
+
+    #[test]
+    fn info_never_shows_the_key() {
+        let h = new_chat("anthropic");
+        assert_eq!(chat_set(h, "key", "sk-secret-123"), 0);
+        let info = text_of(qb_ext_chat_info(h));
+        assert_eq!(info, "anthropic claude-opus-5-5");
+        // a model name that happens to hold the key still does not show it
+        assert_eq!(chat_set(h, "model", "m-sk-secret-123"), 0);
+        assert_eq!(text_of(qb_ext_chat_info(h)), "anthropic m-***");
+        // nor does a failed question, a bad setting or the history
+        assert_eq!(chat_set(h, "base_url", "http://127.0.0.1:1"), 0);
+        assert_eq!(chat_set(h, "timeout", "2"), 0);
+        unsafe { assert_eq!(qb_ext_chat_ask(h, b"sk-secret-123".as_ptr(), 13), -1) };
+        assert!(!error().contains("sk-secret-123"), "{}", error());
+        assert!(!text_of(qb_ext_chat_error(h)).contains("sk-secret-123"));
+        assert!(!text_of(qb_ext_chat_history(h)).contains("sk-secret"));
+        assert_eq!(qb_ext_chat_free(h), 0);
+    }
+
+    #[test]
+    fn hub_download_through_the_c_abi() {
+        let _g = hub::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let resolve = |s: &str| text_of(unsafe { qb_ext_hub_resolve(s.as_ptr(), s.len() as i64) });
+        assert_eq!(resolve("QWEN-0.5B"), hub::alias("qwen-0.5b").unwrap());
+        assert_eq!(resolve("hf:o/r/x.gguf"), "hf:o/r/x.gguf");
+        let list = text_of(qb_ext_hub_aliases());
+        assert_eq!(list.lines().count(), hub::aliases().len());
+        assert!(list.lines().all(|l| l.contains(" - ")), "{list}");
+        let bad = "hf:onlyowner";
+        assert_eq!(unsafe { qb_ext_hub_start(bad.as_ptr(), bad.len() as i64) }, -1);
+
+        let (url, rx) = http::testserver::start_scripted(vec![(200, "application/octet-stream".into(), vec![b"model!".to_vec()], false)]);
+        let dir = hub::test_env(&url, "ffi");
+        let r = "hf:o/r/m.gguf";
+        let start = || unsafe { qb_ext_hub_start(r.as_ptr(), r.len() as i64) };
+        let wait = || {
+            let t0 = std::time::Instant::now();
+            loop {
+                let p = qb_ext_hub_progress();
+                if p == 1.0 || p == -1.0 || t0.elapsed() > std::time::Duration::from_secs(10) {
+                    return p;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        assert_eq!(start(), 0);
+        assert_eq!(wait(), 1.0, "{}", error());
+        assert_eq!(qb_ext_hub_total(), 6);
+        let path = text_of(qb_ext_hub_path());
+        assert_eq!(std::fs::read(&path).unwrap(), b"model!");
+        assert!(rx.recv().is_ok());
+        // already in the cache: done at once, no request
+        assert_eq!(start(), 0);
+        assert_eq!(qb_ext_hub_progress(), 1.0);
+        assert_eq!(text_of(qb_ext_hub_path()), path);
+        assert!(rx.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
