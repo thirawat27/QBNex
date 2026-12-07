@@ -733,6 +733,58 @@ pub extern "C" fn qb_ml_llm_bot_continue(b: i64) -> i64 {
     })
 }
 
+/// Keeps an example for training: a question and the answer to learn; 1 = done.
+///
+/// # Safety
+/// `qp` readable for `ql` bytes, `ap` for `al`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ml_llm_bot_example(b: i64, qp: *const u8, ql: i64, ap: *const u8, al: i64) -> i32 {
+    let (q, a) = unsafe { (text(qp, ql), text(ap, al)) };
+    run(0, |_| {
+        with_bot(b, |bot| {
+            bot.example(&q, &a);
+            Ok(1)
+        })
+    })
+}
+
+/// Reads training examples from a JSON Lines file; how many were added, -1 on an error.
+///
+/// # Safety
+/// `p` readable for `l` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ml_llm_bot_examples_from(b: i64, p: *const u8, l: i64) -> i64 {
+    let path = unsafe { text(p, l) };
+    run(-1, |_| {
+        let body = std::fs::read_to_string(&path).map_err(|e| MlError(format!("{path}: {e}")))?;
+        with_bot(b, |bot| bot.examples_from(&body).map(|n| n as i64).map_err(|e| MlError(format!("{path}: {e}"))))
+    })
+}
+
+/// Steps of training in one pass over the examples (0 without examples).
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ml_llm_bot_train_steps(b: i64) -> i64 {
+    run(-1, |_| with_bot(b, |bot| Ok(bot.steps_per_epoch() as i64)))
+}
+
+/// One step of training on the chat's next examples: the step's loss (a
+/// pass over them all is `qb_ml_llm_bot_train_steps` steps); -1 on an error.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ml_llm_bot_train(b: i64) -> f64 {
+    run(-1.0, |_| with_bot(b, |bot| bot.train_step().map(|s| f64::from(s.loss)).map_err(chat_err)))
+}
+
+/// Writes the chat's adapter to folder `dp` (PEFT's files), naming the model
+/// `np`; 1 = done.
+///
+/// # Safety
+/// `dp` readable for `dl` bytes, `np` for `nl`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ml_llm_bot_save_lora(b: i64, dp: *const u8, dl: i64, np: *const u8, nl: i64) -> i32 {
+    let (dir, base) = unsafe { (text(dp, dl), text(np, nl)) };
+    run(0, |_| with_bot(b, |bot| bot.save_lora(std::path::Path::new(&dir), &base).map(|_| 1).map_err(chat_err)))
+}
+
 /// Starts serving with OpenAI's chat API at `port` on `listen` ("" = this
 /// computer only); with a key, requests need it. Returns the server's handle.
 ///

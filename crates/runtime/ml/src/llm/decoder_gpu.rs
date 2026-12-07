@@ -78,6 +78,9 @@ pub(super) fn refusal(d: &Decoder) -> Option<String> {
     if d.cfg.mla.is_some() {
         return Some("models with latent attention (DeepSeek) run on the CPU only".into());
     }
+    if d.lora().is_some() {
+        return Some("a model with an adapter runs on the CPU only".into());
+    }
     let mut all = vec![&d.embed];
     all.extend(&d.head);
     for l in &d.layers {

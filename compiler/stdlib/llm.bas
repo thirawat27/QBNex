@@ -132,8 +132,9 @@ END FUNCTION
 ' llama, mistral, qwen2, qwen3, gemma, phi3) or a .gguf file, with its
 ' tokenizer attached. options (words): "q8_0" quantizes a folder's weights
 ' while loading, "cpu" or "gpu" chooses the device (otherwise the GPU when
-' there is one and the weights can go there). A model that looks too big for
-' the free memory still loads; the warning is in LastError.
+' there is one and the weights can go there), and last "lora=folder" adds an
+' adapter trained before (a PEFT folder; its path may have spaces). A model
+' that looks too big for the free memory still loads; the warning is in LastError.
 FUNCTION LLM_Load& (path AS STRING, OPTIONAL options AS STRING = "")
     DIM m AS LONG, w AS STRING
     m = MLx_H&(qb_ml_llm_load&(_OFFSET(path), LEN(path), _OFFSET(options), LEN(options)))

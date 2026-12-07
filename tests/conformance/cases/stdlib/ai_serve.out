@@ -2,4 +2,4 @@ listen option: []
 online: only a model on this computer can be served: choose one with bot.Use, such as "qwen-0.5b"
 key option: []
 bad port: port 70000 is not between 0 and 65535
-unknown: unknown setting "colour"; known: temperature, max_tokens, top_k, top_p, key, base_url, timeout, device, quantize, progress, listen, api_key
+unknown: unknown setting "colour"; known: temperature, max_tokens, top_k, top_p, key, base_url, timeout, device, quantize, progress, listen, api_key, lora_rank, lora_alpha, lora_targets, learning_rate, batch

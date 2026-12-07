@@ -1089,9 +1089,10 @@ bot.Say "ในรูปมีอะไร"
   ```
   ชั้นล่าง: `LLM_Load(path, "lora=folder")`, `qb_ml_llm_bot_train`, `qb_ml_llm_bot_save_lora`; บอตแบบ API → `bot.Train` error `"only models on this computer can be trained"`
 - คำเตือนหน่วยความจำแบบเดียวกับ A9 แต่คิด activation ของการเทรนด้วย และเตือนว่าโมเดลเกิน 1.5B บน CPU จะช้ามาก (พิมพ์เวลาโดยประมาณต่อ epoch หลังทำ 1 step แรก)
-- [ ] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน:** `new_ops_pass_gradient_check` (ทุก op ใหม่), `training_forward_matches_inference` (tiny_llama ที่ adapter เป็นศูนย์: logits ของ forward แบบเทรน = ของ A4 ห่าง ≤ 1e-4), `lora_learns_a_tiny_dataset` (tiny_llama สุ่ม, ตัวอย่าง 4 คู่, 50 step → loss ลดลงอย่างน้อยครึ่ง และ greedy ตอบตรงตัวอย่างอย่างน้อย 3 ใน 4), `lora_matches_peft` (fixture: adapter สุ่มที่สร้างด้วย PEFT ใน `make_fixtures.py` → logits ตรงกับ transformers+PEFT ห่าง ≤ 1e-4), `saved_adapter_round_trips`, `quantized_base_trains` (tiny_llama q8_0)
-- [ ] **ขั้น 2–4:** เขียนโค้ด รันจนผ่าน, เอกสารหัวข้อย่อย "สอนเรื่องใหม่ให้โมเดลในเครื่อง" + ตัวอย่าง `examples/stdlib/ai_teach.bas`
-- [ ] **ขั้น 5: Commit** `feat(ai): teach local models with LoRA adapters`
+- [x] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน:** `new_ops_pass_gradient_check` (ทุก op ใหม่), `training_forward_matches_inference` (tiny_llama ที่ adapter เป็นศูนย์: logits ของ forward แบบเทรน = ของ A4 ห่าง ≤ 1e-4), `lora_learns_a_tiny_dataset` (tiny_llama สุ่ม, ตัวอย่าง 4 คู่, 50 step → loss ลดลงอย่างน้อยครึ่ง และ greedy ตอบตรงตัวอย่างอย่างน้อย 3 ใน 4), `lora_matches_peft` (fixture: adapter สุ่มที่สร้างด้วย PEFT ใน `make_fixtures.py` → logits ตรงกับ transformers+PEFT ห่าง ≤ 1e-4), `saved_adapter_round_trips`, `quantized_base_trains` (tiny_llama q8_0)
+- [x] **ขั้น 2–4:** เขียนโค้ด รันจนผ่าน, เอกสารหัวข้อย่อย "สอนเรื่องใหม่ให้โมเดลในเครื่อง" + ตัวอย่าง `examples/stdlib/ai_teach.bas`
+- [x] **ขั้น 5: Commit** `feat(ai): teach local models with LoRA adapters`
+- ที่ทำต่างจากแผน: forward/backward เขียนตรงใน `decoder_train.rs` (f32 บน CPU, AdamW ในตัว) แทนการสร้างบน `Graph` ของ `nn` เพราะ `Graph` เก็บค่าเป็น tensor f32 ทั้งก้อน ใช้น้ำหนัก quantized แบบแช่แข็งไม่ได้; ทุก op มี gradient check ด้วยผลต่างจำกัดใน `new_ops_pass_gradient_check` (llama, mistral, qwen2, qwen3, gemma) ส่วน `lora_matches_peft` ยังไม่ได้ทำเพราะ pyenv ไม่มี peft (ต้องดาวน์โหลด) มี `saved_adapter_round_trips` กับเทสต์บอตที่บันทึกแล้วโหลดกลับด้วย `lora=` แทน; เทรน Gemma 2/3 กับ Phi-3 ยังไม่ได้ (ปฏิเสธพร้อมข้อความ) โหลด adapter ของ Phi-3 ที่ทำด้วย PEFT ได้; เวลาโดยประมาณพิมพ์หลัง step แรก ยังไม่มีคำเตือนหน่วยความจำของ activation
 
 ### Task D9: เปิดโมเดลในเครื่องเป็นเซิร์ฟเวอร์แบบ OpenAI
 

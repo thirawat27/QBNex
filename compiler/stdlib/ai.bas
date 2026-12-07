@@ -94,6 +94,11 @@ DECLARE LIBRARY
     FUNCTION qb_ml_llm_serve_address&& (BYVAL s AS _INTEGER64)
     FUNCTION qb_ml_llm_serve_step&& (BYVAL s AS _INTEGER64, BYVAL b AS _INTEGER64, BYVAL wait_ms AS LONG)
     SUB qb_ml_llm_serve_close (BYVAL s AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_example& (BYVAL b AS _INTEGER64, BYVAL qp AS _OFFSET, BYVAL ql AS _INTEGER64, BYVAL ap AS _OFFSET, BYVAL al AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_examples_from&& (BYVAL b AS _INTEGER64, BYVAL pp AS _OFFSET, BYVAL pl AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_train_steps&& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_train# (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_save_lora& (BYVAL b AS _INTEGER64, BYVAL dp AS _OFFSET, BYVAL dl AS _INTEGER64, BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64)
 END DECLARE
 
 CONST AIX_API = 1
@@ -205,6 +210,10 @@ FUNCTION AIx_Apply& (b AS AI, nm AS STRING, value AS STRING)
     ELSEIF nm = "progress" THEN
         b.AiQuiet = (LCASE$(value) = "off")
         AIx_Apply& = -1
+    ELSEIF b.AiKind = AIX_API AND AIx_IsTeach&(nm) THEN
+        ' an online service is not trained here: bot.Train says so
+        AIx_Apply& = -1
+        EXIT FUNCTION
     ELSEIF b.AiKind = AIX_API THEN
         r = qb_ext_chat_set&(b.AiHandle, _OFFSET(nm), LEN(nm), _OFFSET(value), LEN(value))
         AIx_Apply& = (r = 0)
@@ -218,6 +227,14 @@ FUNCTION AIx_Apply& (b AS AI, nm AS STRING, value AS STRING)
         AIx_Apply& = (r = 1)
     END IF
     AIx_Check b
+END FUNCTION
+
+' Whether nm is one of the training settings.
+FUNCTION AIx_IsTeach& (nm AS STRING)
+    SELECT CASE nm
+        CASE "lora_rank", "lora_alpha", "lora_targets", "learning_rate", "batch"
+            AIx_IsTeach& = -1
+    END SELECT
 END FUNCTION
 
 ' A setting: kept for later when nothing is loaded yet, else sent now.
@@ -280,7 +297,7 @@ END FUNCTION
 ' Loads what Use chose (or the default) when it is not loaded yet. -1 = ready.
 FUNCTION AIx_Ready& (b AS AI)
     DIM spec AS STRING, h AS _INTEGER64, m AS LONG, pth AS STRING, opts AS STRING
-    DIM s AS STRING, p AS LONG, q AS LONG, item AS STRING, e AS LONG, ok AS LONG, saved AS LONG
+    DIM s AS STRING, p AS LONG, q AS LONG, item AS STRING, e AS LONG, ok AS LONG, saved AS LONG, adapter AS STRING
     IF b.AiHandle <> 0 THEN
         AIx_Ready& = -1
         EXIT FUNCTION
@@ -302,6 +319,12 @@ FUNCTION AIx_Ready& (b AS AI)
     ELSE
         m = b.AiModel
         IF m = 0 THEN
+            ' "model+folder": the model with the adapter (a skill) trained before
+            p = _INSTRREV(spec, "+")
+            IF p > 1 AND _FILEEXISTS(spec) = 0 AND _DIREXISTS(spec) = 0 THEN
+                adapter = MID$(spec, p + 1)
+                spec = LEFT$(spec, p - 1)
+            END IF
             pth = spec
             IF qb_ext_hub_resolve&&(_OFFSET(spec), LEN(spec)) > 0 THEN pth = Ext_Result$
             IF LCASE$(LEFT$(pth, 3)) = "hf:" THEN
@@ -310,6 +333,7 @@ FUNCTION AIx_Ready& (b AS AI)
             END IF
             IF LCASE$(AIx_Pending$(b, "quantize")) = "q8_0" THEN opts = "q8_0"
             IF LEN(AIx_Pending$(b, "device")) THEN opts = opts + " " + LCASE$(AIx_Pending$(b, "device"))
+            IF LEN(adapter) THEN opts = opts + " lora=" + adapter
             saved = MLx_Lenient
             MLx_Lenient = -1
             m = LLM_Load&(pth, opts)
@@ -605,6 +629,86 @@ SUB AI_Serve (b AS AI, OPTIONAL port AS LONG = 9931)
     LOOP UNTIL INKEY$ = CHR$(27)
     qb_ml_llm_serve_close s
 END SUB
+' ---------------------------------------------------------------- teaching
+
+' Keeps an example to learn: a question and the answer the model should give
+' (under the current System text). bot.Train learns them.
+SUB AI_Example (b AS AI, question AS STRING, answer AS STRING)
+    DIM r AS LONG
+    IF AIx_Ready&(b) = 0 THEN EXIT SUB
+    IF b.AiKind <> AIX_LOCAL THEN
+        AIx_Set b, "only models on this computer can be trained"
+        EXIT SUB
+    END IF
+    r = qb_ml_llm_bot_example&(b.AiHandle, _OFFSET(question), LEN(question), _OFFSET(answer), LEN(answer))
+    AIx_Check b
+END SUB
+
+' Reads examples from a file, one a line: {"q": "...", "a": "..."} or
+' {"messages": [...]} whose last message is the answer to learn.
+SUB AI_ExamplesFrom (b AS AI, pth AS STRING)
+    DIM n AS _INTEGER64
+    IF AIx_Ready&(b) = 0 THEN EXIT SUB
+    IF b.AiKind <> AIX_LOCAL THEN
+        AIx_Set b, "only models on this computer can be trained"
+        EXIT SUB
+    END IF
+    n = qb_ml_llm_bot_examples_from&&(b.AiHandle, _OFFSET(pth), LEN(pth))
+    AIx_Check b
+END SUB
+
+' Learns the examples, going over them epochs times, and prints the loss
+' after each pass (lower is better). The model keeps what it learned for the
+' rest of the program; bot.SaveSkill keeps it for later. Settings: Option
+' "lora_rank" (8), "lora_alpha" (16), "learning_rate" (0.0002), "batch" (4),
+' "lora_targets" (q_proj,k_proj,v_proj,o_proj).
+SUB AI_Train (b AS AI, OPTIONAL epochs AS LONG = 3)
+    DIM steps AS _INTEGER64, e AS LONG, s AS _INTEGER64, loss AS DOUBLE, total AS DOUBLE, t0 AS DOUBLE, took AS DOUBLE
+    IF AIx_Ready&(b) = 0 THEN EXIT SUB
+    IF b.AiKind <> AIX_LOCAL THEN
+        AIx_Set b, "only models on this computer can be trained"
+        EXIT SUB
+    END IF
+    steps = qb_ml_llm_bot_train_steps&&(b.AiHandle)
+    IF steps <= 0 THEN
+        AIx_Set b, "there is nothing to learn: add examples with bot.Example or bot.ExamplesFrom first"
+        EXIT SUB
+    END IF
+    FOR e = 1 TO epochs
+        total = 0
+        t0 = TIMER(0.001)
+        FOR s = 1 TO steps
+            loss = qb_ml_llm_bot_train#(b.AiHandle)
+            IF loss < 0 THEN
+                AIx_Set b, AIx_MlError$
+                EXIT SUB
+            END IF
+            total = total + loss
+            IF e = 1 AND s = 1 AND b.AiQuiet = 0 THEN
+                took = TIMER(0.001) - t0
+                IF took < 0 THEN took = took + 86400
+                PRINT "training"; steps * epochs; "steps, about"; INT(took * steps * epochs + 0.5); "seconds"
+            END IF
+        NEXT
+        IF b.AiQuiet = 0 THEN PRINT "epoch"; e; "of"; epochs; " loss "; LTRIM$(STR$(INT(total / steps * 10000 + 0.5) / 10000))
+    NEXT
+    AIx_Set b, ""
+END SUB
+
+' Writes what Train learned to a folder (PEFT's adapter files); later
+' bot.Use "model+folder" loads the model with it.
+SUB AI_SaveSkill (b AS AI, folder AS STRING)
+    DIM r AS LONG, nm AS STRING
+    IF AIx_Ready&(b) = 0 THEN EXIT SUB
+    IF b.AiKind <> AIX_LOCAL THEN
+        AIx_Set b, "only models on this computer can be trained"
+        EXIT SUB
+    END IF
+    nm = b.AiSpec
+    r = qb_ml_llm_bot_save_lora&(b.AiHandle, _OFFSET(folder), LEN(folder), _OFFSET(nm), LEN(nm))
+    AIx_Check b
+END SUB
+
 ' ---------------------------------------------------------------- settings
 
 ' What the AI should be or do, for the whole conversation ("" = nothing).
@@ -638,16 +742,17 @@ SUB AI_Timeout (b AS AI, seconds AS LONG)
 END SUB
 
 ' Any other setting: top_k, top_p, device (cpu/gpu), quantize (q8_0), progress (off),
-' and for bot.Serve: listen (the address, 0.0.0.0 for the network), api_key.
+' for bot.Serve: listen (the address, 0.0.0.0 for the network), api_key,
+' and for bot.Train: lora_rank, lora_alpha, lora_targets, learning_rate, batch.
 SUB AI_Option (b AS AI, nm AS STRING, value AS STRING)
     DIM n AS STRING
     n = LCASE$(LTRIM$(RTRIM$(nm)))
     ' a misspelled name is reported now, not at the first question
     SELECT CASE n
-        CASE "temperature", "max_tokens", "top_k", "top_p", "key", "base_url", "timeout", "device", "quantize", "progress", "listen", "api_key"
+        CASE "temperature", "max_tokens", "top_k", "top_p", "key", "base_url", "timeout", "device", "quantize", "progress", "listen", "api_key", "lora_rank", "lora_alpha", "lora_targets", "learning_rate", "batch"
             AIx_Setting b, n, value
         CASE ELSE
-            AIx_Set b, "unknown setting " + CHR$(34) + nm + CHR$(34) + "; known: temperature, max_tokens, top_k, top_p, key, base_url, timeout, device, quantize, progress, listen, api_key"
+            AIx_Set b, "unknown setting " + CHR$(34) + nm + CHR$(34) + "; known: temperature, max_tokens, top_k, top_p, key, base_url, timeout, device, quantize, progress, listen, api_key, lora_rank, lora_alpha, lora_targets, learning_rate, batch"
     END SELECT
 END SUB
 

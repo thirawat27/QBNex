@@ -1239,7 +1239,7 @@ pub fn model_info(g: &Graph, model: &Model) -> String {
 }
 
 /// The decoder of a model that is one loaded decoder and nothing else.
-fn decoder_of(model: &Model) -> Option<&Arc<Decoder>> {
+pub(crate) fn decoder_of(model: &Model) -> Option<&Arc<Decoder>> {
     match model.layers.as_slice() {
         [Layer::Decoder(d)] => Some(d),
         _ => None,

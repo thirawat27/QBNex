@@ -25,8 +25,12 @@ use crate::{MlError, Result, bail};
 
 #[path = "decoder_gpu.rs"]
 mod gpu;
+#[path = "lora.rs"]
+pub mod lora;
 #[path = "mla.rs"]
 mod mla;
+#[path = "decoder_train.rs"]
+pub mod train;
 
 /// One Transformer block: attention, then the gated feed-forward part.
 pub struct Layer {
@@ -114,6 +118,8 @@ pub struct Decoder {
     pub text_only: bool,
     /// A copy of the weights on the GPU, made by [`Decoder::to_device`].
     gpu: RwLock<Option<Arc<gpu::GpuWeights>>>,
+    /// The adapter added to the projections, if any ([`Decoder::set_lora`]).
+    lora: RwLock<Option<Arc<lora::Lora>>>,
 }
 
 /// Positions whose rotary angles are computed at load. Longer contexts work
@@ -204,6 +210,17 @@ struct Scratch {
     sin_local: Vec<f32>,
     moe: MoeScratch,
     mla: mla::MlaScratch,
+    /// An adapter's x·Aᵀ.
+    lora_u: Vec<f32>,
+}
+
+/// Adds adapter `w` of block `li` (if there is one) for the `t` rows `x` to `y`.
+fn add_lora(lora: Option<&lora::Lora>, li: usize, w: usize, x: &[f32], t: usize, y: &mut [f32], u: &mut Vec<f32>) {
+    if let Some(l) = lora
+        && let Some(p) = &l.layers[li][w]
+    {
+        p.add(x, t, l.rank, l.scale, y, u);
+    }
 }
 
 /// Buffers of a block of experts, kept between forward passes.
@@ -333,7 +350,7 @@ fn activate(act: Act, gate: &mut [f32], up: &[f32]) {
     }
 }
 
-/// /// The `k` experts a token's router scores choose (on a tie the lower
+/// The `k` experts a token's router scores choose (on a tie the lower
 /// number) and their weights, as `router` says: for Mixtral a softmax over
 /// all experts and the chosen probabilities scaled to sum to 1
 /// (`MixtralSparseMoeBlock`); for DeepSeek its group-limited choice.
@@ -1109,7 +1126,7 @@ impl Decoder {
         let rope = RopeTables::new(cfg.rope.inv_freq(), scale, positions);
         let rope_long = matches!(cfg.rope.scaling, RopeScaling::LongRope { .. }).then(|| RopeTables::new(cfg.rope.inv_freq_for(usize::MAX), scale, positions));
         let rope_local = cfg.rope_local.as_ref().map(|r| RopeTables::new(r.inv_freq(), r.attention_factor(), positions));
-        Decoder { cfg, embed, layers, norm, head, rope, rope_long, rope_local, text_only: false, gpu: RwLock::new(None) }
+        Decoder { cfg, embed, layers, norm, head, rope, rope_long, rope_local, text_only: false, gpu: RwLock::new(None), lora: RwLock::new(None) }
     }
 }
 
@@ -1216,6 +1233,27 @@ impl Decoder {
         }
     }
 
+    /// The adapter in use, if any.
+    pub fn lora(&self) -> Option<Arc<lora::Lora>> {
+        self.lora.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Adds an adapter to the projections (or takes it away with `None`). The
+    /// model must be on the CPU: adapters do not run on the GPU.
+    pub fn set_lora(&self, l: Option<lora::Lora>) -> Result<()> {
+        if let Some(l) = &l {
+            lora::check_model(self)?;
+            if l.layers.len() != self.cfg.layers {
+                bail!("the adapter has {} blocks, the model {}", l.layers.len(), self.cfg.layers);
+            }
+            if self.on_gpu() {
+                bail!("an adapter runs on the CPU: move the model there first");
+            }
+        }
+        *self.lora.write().unwrap_or_else(|e| e.into_inner()) = l.map(Arc::new);
+        Ok(())
+    }
+
     fn gpu_weights(&self) -> Option<Arc<gpu::GpuWeights>> {
         self.gpu.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -1301,16 +1339,21 @@ impl Decoder {
         let gate = fit(&mut s.gate, t * c.ffn);
         let up = fit(&mut s.up, t * c.ffn);
         let softcap = c.attn_softcap.unwrap_or(0.0);
+        let lora = self.lora();
+        let lora = lora.as_deref();
         for (li, l) in self.layers.iter().enumerate() {
             let heads = Heads { heads: c.heads, group: c.heads / c.kv_heads, hd, cap, past, window: c.window(li), scale: c.scale(), softcap };
             let (cos, sin) = if c.local_rope(li) { (cos_local, sin_local) } else { (cos, sin) };
             rms_norm(x, &l.attn_norm, c.eps, c.norm_plus_one, xn);
-                        if let (Some(w), Some(m)) = (&l.mla, &c.mla) {
+            if let (Some(w), Some(m)) = (&l.mla, &c.mla) {
                 mla::attention(w, &l.q, c, m, xn, t, past, cos, sin, &mut kcache[li], &mut s.mla, q, att);
             } else {
                 l.q.matmul_t_into(xn, t, q);
                 l.k.matmul_t_into(xn, t, k);
                 l.v.matmul_t_into(xn, t, v);
+                add_lora(lora, li, 0, xn, t, q, &mut s.lora_u);
+                add_lora(lora, li, 1, xn, t, k, &mut s.lora_u);
+                add_lora(lora, li, 2, xn, t, v, &mut s.lora_u);
                 for (y, b) in [(&mut *q, &l.q_bias), (&mut *k, &l.k_bias), (&mut *v, &l.v_bias)] {
                     if let Some(b) = b {
                         add_rows(y, b);
@@ -1346,6 +1389,7 @@ impl Decoder {
                 }
             }
             l.o.matmul_t_into(&att[..t * l.o.cols], t, o);
+            add_lora(lora, li, 3, &att[..t * l.o.cols], t, o, &mut s.lora_u);
             if let Some(b) = &l.o_bias {
                 add_rows(o, b);
             }
@@ -1360,8 +1404,11 @@ impl Decoder {
             } else {
                 l.gate.matmul_t_into(xn, t, gate);
                 l.up.matmul_t_into(xn, t, up);
+                add_lora(lora, li, 4, xn, t, gate, &mut s.lora_u);
+                add_lora(lora, li, 5, xn, t, up, &mut s.lora_u);
                 activate(c.act, gate, up);
                 l.down.matmul_t_into(gate, t, o);
+                add_lora(lora, li, 6, gate, t, o, &mut s.lora_u);
             }
             if let Some(w) = &l.post_ffn_norm {
                 rms_norm_in_place(o, w, c.eps, c.norm_plus_one);

@@ -34,17 +34,22 @@ enum Want {
 /// long-context model, so a 128k context would only make a false alarm.
 const ESTIMATE_POSITIONS: usize = 4096;
 
-/// Reads the model at `path` with `options` (words: `q8_0`, `cpu`, `gpu`, `auto`).
+/// Reads the model at `path` with `options` (words: `q8_0`, `cpu`, `gpu`,
+/// `auto`, and last `lora=folder`: an adapter to add, whose path may have spaces).
 pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
     let mut quant = None;
     let mut want = Want::Auto;
+    let (options, adapter) = match options.to_ascii_lowercase().find("lora=") {
+        Some(i) => (&options[..i], Some(PathBuf::from(options[i + 5..].trim()))),
+        None => (options, None),
+    };
     for w in options.split([' ', ',', '\t']).map(str::trim).filter(|w| !w.is_empty()) {
         match w.to_ascii_lowercase().as_str() {
             "q8_0" | "q8" => quant = Some(WKind::Q8_0),
             "cpu" => want = Want::Cpu,
             "gpu" => want = Want::Gpu,
             "auto" | "" => want = Want::Auto,
-            other => bail!("unknown option \"{other}\": use q8_0 (quantize while loading), cpu or gpu"),
+            other => bail!("unknown option \"{other}\": use q8_0 (quantize while loading), cpu, gpu or lora=folder"),
         }
     }
     if !path.exists() {
@@ -64,6 +69,7 @@ pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
         }
         drop(f);
         let d = Decoder::from_gguf(path)?;
+        add_adapter(&d, adapter.as_deref())?;
         let vocab = d.cfg.vocab;
         let model = decoder::model(d);
         (model, attach(fits(tok, vocab), &mut warning))
@@ -77,10 +83,14 @@ pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
             bail!("q8_0 is not available for GPT-2 models (only for the decoder families)");
         }
         warning = memory_warning(hf_estimate(&cfg, &dir, quant.is_some(), gpt2));
+        if gpt2 && adapter.is_some() {
+            bail!("adapters are for the decoder families, not GPT-2 models");
+        }
         let (model, vocab) = if gpt2 {
             (super::load_gpt2(g, &dir)?, cfg.get("vocab_size").and_then(Value::as_u64).map(|v| v as usize))
         } else {
             let d = Decoder::from_hf(&dir, quant)?;
+            add_adapter(&d, adapter.as_deref())?;
             let v = d.cfg.vocab;
             (decoder::model(d), Some(v))
         };
@@ -90,6 +100,15 @@ pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
     };
     place(g, &model, want)?;
     Ok(Loaded { model, tokenizer, warning })
+}
+
+/// Adds the adapter in folder `dir` (if one was asked for) to `d`.
+fn add_adapter(d: &Decoder, dir: Option<&Path>) -> Result<()> {
+    let Some(dir) = dir else { return Ok(()) };
+    if dir.as_os_str().is_empty() {
+        bail!("lora= needs the adapter's folder");
+    }
+    d.set_lora(Some(super::decoder::lora::Lora::load(dir, d)?))
 }
 
 /// A tokenizer with more tokens than the model has rows would make tokens the

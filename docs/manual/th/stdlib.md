@@ -1263,7 +1263,7 @@ bot.Say "สวัสดี แนะนำตัวหน่อย"
 | `bot.System t$` | บอกว่า AI ควรเป็นใครหรือทำอะไร ตลอดการสนทนา |
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = ตอบเหมือนเดิมทุกครั้ง; ความยาวคำตอบสูงสุด |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, ที่อยู่เซิร์ฟเวอร์, เวลารอเป็นวินาที |
-| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) และสำหรับ `bot.Serve`: `listen`, `api_key` |
+| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) สำหรับ `bot.Serve`: `listen`, `api_key` และสำหรับ `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
 | `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป ใช้ได้กับบริการออนไลน์เท่านั้น |
 | `bot.Add role$, t$` | เพิ่มบรรทัดตัวอย่าง (`user` หรือ `ai`) โดยไม่ถาม |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | เริ่มใหม่; เก็บบทสนทนาเป็น JSON แล้วใส่คืน |
@@ -1315,3 +1315,34 @@ bot.Serve 9931
 เครื่องนี้เท่านั้นที่ต่อได้ ตั้ง `bot.Option "listen", "0.0.0.0"` เพื่อเปิดให้เครื่องอื่นในเครือข่าย (จะมีคำเตือน)
 และ `bot.Option "api_key", k$` เพื่อบังคับให้ทุก request ส่ง `Authorization: Bearer k$`
 ใช้ได้กับโมเดลในเครื่องเท่านั้น
+
+### สอนเรื่องใหม่ให้โมเดลในเครื่อง
+
+<!-- docs-test: skip needs a model download and minutes of training -->
+```basic
+bot.Use "qwen-0.5b"
+bot.Example "ร้านเปิดกี่โมง", "เปิด 9 โมงถึง 2 ทุ่มทุกวันค่ะ"
+bot.ExamplesFrom "faq.jsonl"
+bot.Train 3
+bot.SaveSkill "shop_skill"
+' ครั้งหน้า: bot.Use "qwen-0.5b+shop_skill"
+```
+
+`bot.Example q$, a$` เก็บคำถามกับคำตอบที่อยากให้โมเดลเรียน (ใช้ข้อความ `bot.System` ตอนนั้นด้วย)
+`bot.ExamplesFrom path$` อ่านไฟล์ JSON Lines บรรทัดละหนึ่งตัวอย่าง: `{"q": "...", "a": "..."}`
+หรือ `{"messages": [...]}` ที่ข้อความสุดท้ายเป็นคำตอบ `bot.Train epochs&` (ถ้าไม่ใส่คือ 3) วนเรียนตัวอย่าง
+ทั้งหมดตามจำนวนรอบ หลัง step แรกจะพิมพ์เวลาโดยประมาณ และพิมพ์ loss ทุกรอบ (ยิ่งต่ำยิ่งดี) จากนั้นบอต
+ตอบด้วยสิ่งที่เรียนแล้ว โมเดลเรียนเฉพาะคำตอบ ส่วนคำถามเป็นสิ่งที่ให้ไว้ `bot.SaveSkill folder$` บันทึก
+สิ่งที่เรียนเป็น LoRA adapter (`adapter_model.safetensors` กับ `adapter_config.json` แบบเดียวกับที่
+PEFT และเครื่องมืออื่นอ่าน) แล้ว `bot.Use "model+folder"` โหลดโมเดลพร้อม adapter นั้น
+`LLM_Load(path$, "lora=folder")` ทำแบบเดียวกันสำหรับ `llm` (ใส่ `lora=` ไว้ท้ายสุด path ของโฟลเดอร์
+มีช่องว่างได้) adapter ที่เทรนที่อื่นด้วย PEFT ก็โหลดแบบนี้ได้
+
+น้ำหนักของโมเดลเองไม่เปลี่ยนและคงชนิดที่เก็บไว้ (GGUF แบบ q4 หรือ q8 เทรนได้ทั้งอย่างนั้น) ที่เรียนคือ
+เมทริกซ์เล็กๆ ที่เพิ่มบน projection ตั้งค่าได้ด้วย `bot.Option`: `lora_rank` (8), `lora_alpha` (16),
+`learning_rate` (0.0002; ถ้ามีตัวอย่างน้อย 0.001 ขึ้นไปจะเรียนเร็วกว่า), `batch` (4 ตัวอย่างต่อ step),
+`lora_targets` (`q_proj,k_proj,v_proj,o_proj`; เพิ่ม `gate_proj,up_proj,down_proj` เพื่อเรียนได้มากขึ้น)
+การเทรนทำบน CPU และโมเดลที่มี adapter ก็ตอบบน CPU ด้วย เทรนได้กับ Llama, Mistral, Qwen 2 และ 3
+และ Gemma ส่วน Gemma 2 และ 3, Phi-3, Mixtral และ DeepSeek ยังไม่ได้ โมเดลที่ใหญ่กว่าราว 1.5 พันล้าน
+พารามิเตอร์จะเทรนบน CPU ช้ามาก บริการออนไลน์ตอบ `only models on this computer can be trained`
+ดูตัวอย่างใน [`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas)

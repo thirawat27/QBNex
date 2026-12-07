@@ -12,7 +12,10 @@ use serde_json::{Map, Value, json};
 use super::template::{fallback_prompt, render_chat};
 use super::{GenSession, Sampling, Tokenizer};
 use crate::autograd::Graph;
+use crate::llm::decoder::lora::Lora;
+use crate::llm::decoder::train::{self, Example, Trainer};
 use crate::nn::Model;
+use crate::rng::Rng;
 
 /// Where the fallback format stops a reply: the model starting the user's next line.
 pub const FALLBACK_STOP: &str = "\nUser:";
@@ -88,6 +91,48 @@ pub struct LocalBot {
     session: Option<GenSession>,
     /// Text made and not yet handed out by [`LocalBot::piece`].
     pending: String,
+    /// Conversations to learn from, each ending with the answer to learn,
+    /// and the system text each was given with.
+    examples: Vec<(String, Vec<Msg>)>,
+    teach: Teach,
+    /// The training under way: kept between steps so a later Train goes on from it.
+    training: Option<Training>,
+}
+
+/// How an adapter is made and trained.
+#[derive(Clone, Debug)]
+struct Teach {
+    rank: usize,
+    alpha: f32,
+    lr: f32,
+    batch: usize,
+    targets: Vec<String>,
+}
+
+impl Default for Teach {
+    fn default() -> Teach {
+        Teach { rank: 8, alpha: 16.0, lr: 2e-4, batch: 4, targets: ["q_proj", "k_proj", "v_proj", "o_proj"].map(String::from).to_vec() }
+    }
+}
+
+struct Training {
+    trainer: Trainer,
+    /// The examples as token numbers, in this epoch's order.
+    data: Vec<Example>,
+    /// Where the next step starts in `data`.
+    at: usize,
+    rng: Rng,
+    /// How many examples the data was made from (more were added: made again).
+    from: usize,
+}
+
+/// What one step of training did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Step {
+    /// The mean loss of the step's answer tokens.
+    pub loss: f32,
+    /// The step finished a pass over every example.
+    pub epoch_end: bool,
 }
 
 impl LocalBot {
@@ -109,6 +154,9 @@ impl LocalBot {
             tokens_out: 0,
             session: None,
             pending: String::new(),
+            examples: Vec::new(),
+            teach: Teach::default(),
+            training: None,
         }
     }
 
@@ -124,7 +172,34 @@ impl LocalBot {
                 let p = num()?;
                 self.sampling.top_p = if p <= 0.0 { 1.0 } else { p.min(1.0) as f32 };
             }
-            _ => return Err(format!("unknown setting \"{name}\": use temperature, max_tokens, top_k or top_p")),
+            // a new shape of adapter starts the training over
+            "lora_rank" => {
+                self.teach.rank = num()?.clamp(1.0, 1024.0) as usize;
+                self.training = None;
+            }
+            "lora_alpha" => {
+                self.teach.alpha = num()?.max(0.0) as f32;
+                self.training = None;
+            }
+            "lora_targets" => {
+                let t: Vec<String> = value.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+                if let Some(bad) = t.iter().find(|n| !crate::llm::decoder::lora::TARGETS.contains(&n.as_str())) {
+                    return Err(format!("unknown target \"{bad}\"; these are: {}", crate::llm::decoder::lora::TARGETS.join(", ")));
+                }
+                if t.is_empty() {
+                    return Err("lora_targets needs at least one projection, such as q_proj,v_proj".into());
+                }
+                self.teach.targets = t;
+                self.training = None;
+            }
+            "learning_rate" => {
+                self.teach.lr = num()?.max(0.0) as f32;
+                if let Some(t) = &mut self.training {
+                    t.trainer.lr = self.teach.lr;
+                }
+            }
+            "batch" => self.teach.batch = num()?.clamp(1.0, 4096.0) as usize,
+            _ => return Err(format!("unknown setting \"{name}\": use temperature, max_tokens, top_k, top_p, lora_rank, lora_alpha, lora_targets, learning_rate or batch")),
         }
         Ok(())
     }
@@ -368,28 +443,171 @@ impl LocalBot {
 
     /// The messages the chat template sees: the system text (when there is one) and the conversation.
     pub fn messages_json(&self) -> Value {
-        let mut out = Vec::with_capacity(self.messages.len() + 1);
-        if !self.system.is_empty() {
-            out.push(json!({"role": Role::System.name(), "content": self.system}));
-        }
-        for m in &self.messages {
-            let mut v = json!({"role": m.role.name(), "content": m.content});
-            if !m.calls.is_empty() {
-                // the form chat templates read: arguments as an object
-                v["tool_calls"] = m
-                    .calls
-                    .iter()
-                    .map(|c| json!({"type": "function", "function": {"name": c.name, "arguments": serde_json::from_str::<Value>(&c.args).unwrap_or_else(|_| json!({}))}}))
-                    .collect();
-            }
-            if m.role == Role::Tool {
-                v["name"] = json!(m.name);
-            }
-            out.push(v);
-        }
-        Value::Array(out)
+        json_of(&self.system, &self.messages)
     }
 
+    /// Keeps an example to learn from: `question` answered with `answer`,
+    /// under the current system text.
+    pub fn example(&mut self, question: &str, answer: &str) {
+        self.examples.push((self.system.clone(), vec![Msg::new(Role::User, question), Msg::new(Role::Assistant, answer)]));
+    }
+
+    /// Reads examples from a JSON Lines file, one a line: `{"q": ..., "a": ...}`
+    /// or `{"messages": [...]}` (whose last message is the answer to learn).
+    /// Returns how many were added.
+    pub fn examples_from(&mut self, text: &str) -> Result<usize, String> {
+        let mut added = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim().trim_start_matches('\u{feff}');
+            if line.is_empty() {
+                continue;
+            }
+            let at = |e: String| format!("line {}: {e}", n + 1);
+            let v: Value = serde_json::from_str(line).map_err(|e| at(e.to_string()))?;
+            if let Some(list) = v["messages"].as_array() {
+                let (system, msgs) = parse_messages(list).map_err(at)?;
+                if msgs.last().is_none_or(|m| m.role != Role::Assistant) {
+                    return Err(at("the last message is the answer to learn, so it is the assistant's".into()));
+                }
+                added.push((if system.is_empty() { self.system.clone() } else { system }, msgs));
+            } else {
+                let field = |k: &[&str]| k.iter().find_map(|k| v[*k].as_str()).map(String::from);
+                let (Some(q), Some(a)) = (field(&["q", "question", "prompt"]), field(&["a", "answer", "completion"])) else {
+                    return Err(at("each line is {\"q\": \"...\", \"a\": \"...\"} or {\"messages\": [...]}".into()));
+                };
+                added.push((self.system.clone(), vec![Msg::new(Role::User, q), Msg::new(Role::Assistant, a)]));
+            }
+        }
+        let n = added.len();
+        self.examples.extend(added);
+        Ok(n)
+    }
+
+    /// Examples kept so far.
+    pub fn example_count(&self) -> usize {
+        self.examples.len()
+    }
+
+    /// The text of a conversation as the model reads it: with `open` for the
+    /// answer to start (the prompt), or with the whole last message.
+    fn render(&self, system: &str, msgs: &[Msg], open: bool) -> Result<String, String> {
+        let m = json_of(system, msgs);
+        match self.tok.chat_template() {
+            Some(t) => render_chat(t, &m, self.tok.bos_text(), self.tok.eos_text(), open, &Map::new()).map_err(|e| e.0),
+            // the plain format stops where the model starts the user's next line, so that is learned too
+            None => Ok(match msgs.split_last() {
+                Some((last, before)) if !open => format!("{} {}{FALLBACK_STOP}", fallback_prompt(&json_of(system, before)), last.content),
+                _ => fallback_prompt(&m),
+            }),
+        }
+    }
+
+    /// The examples as token numbers, each with where its answer starts.
+    fn tokenized(&self, context: usize) -> Result<Vec<Example>, String> {
+        let mut out = Vec::with_capacity(self.examples.len());
+        for (n, (system, msgs)) in self.examples.iter().enumerate() {
+            let at = |e: String| format!("example {}: {e}", n + 1);
+            let prompt = self.render(system, &msgs[..msgs.len() - 1], true).map_err(at)?;
+            let full = self.render(system, msgs, false).map_err(at)?;
+            let p = self.tok.encode_prompt(&prompt).map_err(|e| at(e.0))?;
+            let ids = self.tok.encode_prompt(&full).map_err(|e| at(e.0))?;
+            // the answer starts where the two first differ (a template may join the last prompt token to the answer)
+            let answer_from = p.iter().zip(&ids).take_while(|(a, b)| a == b).count().max(1);
+            if answer_from >= ids.len() {
+                return Err(at("the answer is empty".into()));
+            }
+            if ids.len() > context {
+                return Err(at(format!("{} tokens is longer than the model's context of {context}", ids.len())));
+            }
+            out.push(Example { ids, answer_from });
+        }
+        Ok(out)
+    }
+
+    /// Steps in one pass over the examples.
+    pub fn steps_per_epoch(&self) -> usize {
+        self.examples.len().div_ceil(self.teach.batch.max(1))
+    }
+
+    /// One step of training on the next `batch` examples. The adapter (new
+    /// at the first step) is in use from then on, for the chat too; a model
+    /// on the GPU moves to the CPU, where adapters and training run.
+    pub fn train_step(&mut self) -> Result<Step, String> {
+        let Some(d) = crate::llm::decoder_of(&self.model).cloned() else { return Err("only the decoder models (llama, qwen, mistral, gemma, ...) can be trained, not GPT-2 or models built here".into()) };
+        if self.examples.is_empty() {
+            return Err("there is nothing to learn: add examples with Example or ExamplesFrom first".into());
+        }
+        train::check(&d).map_err(|e| e.0)?;
+        d.to_device(crate::backend::Device::Cpu).map_err(|e| e.0)?;
+        self.session = None;
+        if self.training.as_ref().is_none_or(|t| t.from != self.examples.len()) {
+            let data = self.tokenized(d.cfg.context)?;
+            match &mut self.training {
+                // more examples: the same adapter goes on learning, with them too
+                Some(t) => {
+                    t.data = data;
+                    t.at = 0;
+                    t.from = self.examples.len();
+                }
+                None => {
+                    let lora = match d.lora() {
+                        // an adapter loaded with the model goes on learning
+                        Some(l) => (*l).clone(),
+                        None => Lora::new(&d, self.teach.rank, self.teach.alpha, &self.teach.targets, 0x5eed).map_err(|e| e.0)?,
+                    };
+                    self.training = Some(Training { trainer: Trainer::new(lora, self.teach.lr), data, at: 0, rng: Rng::new(0x5eed), from: self.examples.len() });
+                }
+            }
+        }
+        let batch = self.teach.batch.max(1);
+        let Some(t) = &mut self.training else { unreachable!() };
+        if t.at == 0 {
+            // a new pass goes over the examples in a new order
+            for i in (1..t.data.len()).rev() {
+                let j = (t.rng.uniform() * (i + 1) as f32) as usize % (i + 1);
+                t.data.swap(i, j);
+            }
+        }
+        let end = (t.at + batch).min(t.data.len());
+        let loss = t.trainer.step(&d, &t.data[t.at..end]).map_err(|e| e.0)?;
+        t.at = if end == t.data.len() { 0 } else { end };
+        d.set_lora(Some(t.trainer.lora.clone())).map_err(|e| e.0)?;
+        Ok(Step { loss, epoch_end: t.at == 0 })
+    }
+
+    /// Writes the adapter in use as a PEFT folder; `base` names the model.
+    pub fn save_lora(&self, dir: &std::path::Path, base: &str) -> Result<(), String> {
+        let Some(d) = crate::llm::decoder_of(&self.model) else { return Err("only the decoder models can have an adapter".into()) };
+        let Some(l) = d.lora() else { return Err("there is no adapter to save: train first".into()) };
+        l.save(dir, base).map_err(|e| e.0)
+    }
+}
+
+/// The messages a chat template sees: the system text (when there is one) and the conversation.
+fn json_of(system: &str, msgs: &[Msg]) -> Value {
+    let mut out = Vec::with_capacity(msgs.len() + 1);
+    if !system.is_empty() {
+        out.push(json!({"role": Role::System.name(), "content": system}));
+    }
+    for m in msgs {
+        let mut v = json!({"role": m.role.name(), "content": m.content});
+        if !m.calls.is_empty() {
+            // the form chat templates read: arguments as an object
+            v["tool_calls"] = m
+                .calls
+                .iter()
+                .map(|c| json!({"type": "function", "function": {"name": c.name, "arguments": serde_json::from_str::<Value>(&c.args).unwrap_or_else(|_| json!({}))}}))
+                .collect();
+        }
+        if m.role == Role::Tool {
+            v["name"] = json!(m.name);
+        }
+        out.push(v);
+    }
+    Value::Array(out)
+}
+
+impl LocalBot {
     /// The last finished reply.
     pub fn last(&self) -> &str {
         &self.last
@@ -718,6 +936,43 @@ pub(crate) mod tests {
         assert!(b.set("top_p", "abc").is_err());
     }
 
+    #[test]
+    fn bot_learns_examples_and_saves_them() {
+        // a tiny model with room for a whole example (and the plain format's "User:" after it)
+        let mut g = Graph::new();
+        let fresh = |g: &mut Graph, opts: &str| {
+            let m = load_model(g, &fixture("tiny_llama_rope_linear"), opts).unwrap().model;
+            let mut b = LocalBot::new(m, Rc::new(tok101()));
+            b.set("temperature", "0").unwrap();
+            b.set("max_tokens", "12").unwrap();
+            b
+        };
+        let mut b = fresh(&mut g, "cpu");
+        assert!(b.train_step().unwrap_err().contains("nothing to learn"));
+        b.example("a", "yes");
+        assert_eq!(b.examples_from("{\"q\": \"b\", \"a\": \"no\"}\n\n").unwrap(), 1);
+        assert!(b.examples_from("{\"x\": 1}").unwrap_err().starts_with("line 1"));
+        for (k, v) in [("learning_rate", "0.01"), ("batch", "2"), ("lora_targets", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")] {
+            b.set(k, v).unwrap();
+        }
+        assert!(b.set("lora_targets", "wings").is_err());
+        assert_eq!(b.steps_per_epoch(), 1);
+        let first = b.train_step().unwrap();
+        assert!(first.epoch_end);
+        let mut last = first.loss;
+        for _ in 0..79 {
+            last = b.train_step().unwrap().loss;
+        }
+        assert!(last < first.loss / 4.0, "loss {} to {last}", first.loss);
+        assert_eq!(b.ask(&mut g, "a").unwrap().trim(), "yes");
+        assert_eq!(b.ask(&mut g, "b").unwrap().trim(), "no");
+        let dir = std::env::temp_dir().join(format!("qb_bot_skill_{}", std::process::id()));
+        b.save_lora(&dir, "tiny_llama").unwrap();
+        let mut again = fresh(&mut g, &format!("cpu lora={}", dir.display()));
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(again.ask(&mut g, "a").unwrap().trim(), "yes");
+        assert!(load_model(&mut g, &fixture("tiny_llama"), "lora=").is_err());
+    }
     #[test]
     fn bot_stream_equals_ask() {
         let mut g = Graph::new();

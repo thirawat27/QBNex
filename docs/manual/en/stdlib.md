@@ -1349,7 +1349,7 @@ for gated models; `AI_Download$(name$)` downloads ahead of time.
 | `bot.System t$` | What the AI should be or do, for the whole conversation |
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = the same answer each time; the longest answer |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, server address, seconds to wait |
-| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`); for `bot.Serve`: `listen`, `api_key` |
+| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`); for `bot.Serve`: `listen`, `api_key`; for `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
 | `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. Online services only |
 | `bot.Add role$, t$` | Adds an example line (`user` or `ai`) without asking |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | Start over; keep the conversation as JSON and put it back |
@@ -1407,3 +1407,41 @@ the bot's own stays as it was. Another QBNex program reaches it with
 computer can connect; `bot.Option "listen", "0.0.0.0"` opens it to the network
 (with a warning), and `bot.Option "api_key", k$` makes every request send
 `Authorization: Bearer k$`. Local models only.
+
+### Teaching a local model something new
+
+<!-- docs-test: skip needs a model download and minutes of training -->
+```basic
+bot.Use "qwen-0.5b"
+bot.Example "When does the shop open?", "Every day from 9 am to 8 pm."
+bot.ExamplesFrom "faq.jsonl"
+bot.Train 3
+bot.SaveSkill "shop_skill"
+' next time: bot.Use "qwen-0.5b+shop_skill"
+```
+
+`bot.Example q$, a$` keeps a question and the answer the model should learn
+(with the current `bot.System` text); `bot.ExamplesFrom path$` reads a JSON
+Lines file, one example a line: `{"q": "...", "a": "..."}` or
+`{"messages": [...]}` whose last message is the answer. `bot.Train epochs&`
+(3 when left out) goes over the examples that many times, prints about how
+long it will take after the first step and the loss after each pass (lower
+is better), and from then on the bot answers with what it learned. Only the
+answers are learned; the questions are given. `bot.SaveSkill folder$` writes
+what was learned as a LoRA adapter (`adapter_model.safetensors` and
+`adapter_config.json`, the files PEFT and other tools read), and
+`bot.Use "model+folder"` loads the model with it; `LLM_Load(path$, "lora=folder")`
+does the same for `llm` (put `lora=` last; the folder's path may have spaces).
+Adapters made elsewhere with PEFT load the same way.
+
+The model's own weights do not change and stay in the kind they are stored in
+(a q4 or q8 GGUF trains as it is); only small added matrices on its
+projections learn. Settings with `bot.Option`: `lora_rank` (8), `lora_alpha`
+(16), `learning_rate` (0.0002; a few examples learn faster with 0.001 or
+more), `batch` (4 examples a step), `lora_targets` (`q_proj,k_proj,v_proj,o_proj`;
+add `gate_proj,up_proj,down_proj` to learn more). Training runs on the CPU, and
+a model with an adapter answers on the CPU too. Llama, Mistral, Qwen 2 and 3
+and Gemma train; Gemma 2 and 3, Phi-3, Mixtral and DeepSeek do not yet. Models
+over about 1.5 billion parameters train very slowly on a CPU. Online services
+answer `only models on this computer can be trained`. See
+[`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas).
