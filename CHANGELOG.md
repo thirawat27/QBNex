@@ -13,11 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `qb` starts faster: loading the compiler before it compiles anything takes about 40% less time (about 52 ms instead of 86 ms on a 16-core laptop), so every `qb` command, `qb run` and the editor's Run and Compile finish sooner. Large programs (QIR over 512 KB) start faster the same way:
+- `qb` starts faster: loading the compiler before it compiles anything takes about 40% less time (about 52 ms instead of 86 ms on a 16-core laptop), so every `qb` command, `qb run` and the editor's Run and Compile finish sooner: compiling `hello.bas` takes about 124 ms instead of 165 ms, the larger examples 10 to 20% less than with 2.1.2. Large programs (QIR over 512 KB) start faster the same way:
   - the QIR text is parsed on several threads, cut at `func` lines (3 times faster for the compiler). An error is still reported with the same line and message as before.
-  - the QIR check runs on several threads, one function at a time.
+  - the QIR check runs on several threads, in parts of about the same number of instructions.
+  - when a thread cannot be started (no memory left for its stack), that part is done on the main thread instead of stopping the program.
   - lowering to bytecode no longer builds a string for every label and jump.
   - the parsed QIR is freed on another thread while the program starts.
+- The compiler writes string constants and `DATA` items to the QIR without making a string for every byte, and splits `DATA` items a run of text at a time. The QIR it writes is the same as before.
+- `QB_PROFILE` names the `$INCLUDE` file and its line for a statement inside an included file (`utilities\parsing.bas line 1702`), instead of the line of the `$INCLUDE` in the main file.
 - VS Code extension: the publisher is `thirawat27` (extension id `thirawat27.qbnex`). The README is longer and written for people who use the extension: a first program, every command and key, the snippets, `settings.json` and `launch.json` examples, how the tools are found, and troubleshooting. How to build and publish the extension moved to `PUBLISHING.md`, which is not shipped in the package.
 
 ## [2.2.0] - 2026-12-06

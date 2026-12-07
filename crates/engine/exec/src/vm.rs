@@ -2047,9 +2047,9 @@ impl<'m, 'o> Vm<'m, 'o> {
         v.sort_by_key(|x| std::cmp::Reverse(x.1));
         let total: u64 = v.iter().map(|x| u64::from(x.1)).sum();
         let mut out = format!("{total} samples\n");
-        for ((f, line), n) in v.iter().take(400) {
+        for ((f, loc), n) in v.iter().take(400) {
             let name = self.m.funcs.get(*f as usize).map_or("?", |x| x.name.as_str());
-            out.push_str(&format!("{n:8} {name} line {line}\n"));
+            out.push_str(&format!("{n:8} {name} {}\n", self.prof_loc_text(*loc)));
         }
         // inclusive: time spent in a function or a line, callees included
         let mut v: Vec<_> = p.incl.into_iter().collect();
@@ -2074,11 +2074,30 @@ impl<'m, 'o> Vm<'m, 'o> {
             out.push_str(&format!("{n:10} {} -> {}\n", name(*a), name(*b)));
         }
         out.push_str("\ninclusive (lines)\n");
-        for ((f, line), n) in v.iter().filter(|x| x.0 .1 != u32::MAX).take(600) {
+        for ((f, loc), n) in v.iter().filter(|x| x.0 .1 != u32::MAX).take(600) {
             let name = self.m.funcs.get(*f as usize).map_or("?", |x| x.name.as_str());
-            out.push_str(&format!("{n:8} {name} line {line}\n"));
+            out.push_str(&format!("{n:8} {name} {}\n", self.prof_loc_text(*loc)));
         }
         let _ = std::fs::write(&p.path, out);
+    }
+
+    /// Source place of `pc` for the profile: the line in the main file, or for a statement
+    /// of an `$INCLUDE` file (index below 254) the file index + 1 in the top 8 bits and the
+    /// line in that file below them (`u32::MAX` stays free: it marks a whole function).
+    fn prof_loc(&self, pc: u32) -> u32 {
+        match self.incl_of(pc) {
+            Some((line, file)) if file < 254 && line < 1 << 24 => ((file + 1) << 24) | line,
+            _ => self.line_of(pc),
+        }
+    }
+
+    /// `line N` or `<include file> line N` for a place from [`Self::prof_loc`].
+    fn prof_loc_text(&self, loc: u32) -> String {
+        let (file, line) = (loc >> 24, loc & 0xFF_FFFF);
+        match file.checked_sub(1).and_then(|k| self.m.srcfiles.get(k as usize)) {
+            Some(name) => format!("{} line {line}", String::from_utf8_lossy(name)),
+            None => format!("line {loc}"),
+        }
     }
 
     /// Index in `stmts` of the statement containing `pc`: none before the
@@ -2284,13 +2303,13 @@ impl<'m, 'o> Vm<'m, 'o> {
     fn dispatch_events(&mut self, pc: u32) -> Option<u32> {
         let bits = self.ev.pending.swap(0, Ordering::AcqRel);
         if bits & (1 << PROFILE_EV) != 0 {
-            let at = (self.func_index(pc), self.line_of(pc));
+            let at = (self.func_index(pc), self.prof_loc(pc));
             // the line each frame is executing: the caller's is the CALL before its return pc
             let mut stack: Vec<(u32, u32)> = Vec::new();
             let mut cur = pc;
             for (k, fr) in self.frames.iter().enumerate().rev() {
                 let f = self.func_index(cur);
-                for key in [(f, self.line_of(cur)), (f, u32::MAX)] {
+                for key in [(f, self.prof_loc(cur)), (f, u32::MAX)] {
                     if !stack.contains(&key) {
                         stack.push(key);
                     }

@@ -156,7 +156,7 @@ qbnex update --pre            นับรุ่นทดลอง (pre-release)
 | `QB_JIT_THREADS=<n>` | จำนวน thread ที่ JIT ใช้คอมไพล์ (ค่าเริ่มต้น: ทุก thread ของ CPU) |
 | `QB_JIT_STATS=1` | พิมพ์สถิติของ JIT รวมถึงเวลาคอมไพล์ ออกทาง stderr |
 | `QB_EXEC_TIMING=1` | พิมพ์เวลาที่แต่ละขั้นตอนตอนเริ่มโปรแกรมใช้ (อ่านโปรแกรม, parse, ตรวจและแปลง QIR, รัน) ออกทาง stderr |
-| `QB_PROFILE=<file>` | เขียนฟังก์ชันและบรรทัดที่ใช้เวลามากที่สุด พร้อมจำนวนครั้งที่เรียกและเวลารวม ลงไฟล์เมื่อโปรแกรมจบ (สุ่มเก็บทุก 1 มิลลิวินาที ควรใช้คู่กับ `QB_JIT=off`) |
+| `QB_PROFILE=<file>` | เขียนฟังก์ชันและบรรทัดที่ใช้เวลามากที่สุด (บรรทัดในไฟล์ `$INCLUDE` จะบอกชื่อไฟล์ด้วย) พร้อมจำนวนครั้งที่เรียกและเวลารวม ลงไฟล์เมื่อโปรแกรมจบ (สุ่มเก็บทุก 1 มิลลิวินาที ควรใช้คู่กับ `QB_JIT=off`) |
 | `QB_EXEC_DISASM=1` | พิมพ์ bytecode ที่ runner แปลงจาก QIR ออกทาง stderr |
 | `QB_GPU_FALLBACK=1` | โปรแกรมใช้เฉพาะ adapter แบบ software เช่น WARP บน Windows (ทั้งการวาดแบบ offscreen และหน้าต่าง ถ้า adapter นั้นแสดงผลบนหน้าต่างได้) |
 | `QBNEX_NATIVE_KIT=<dir>` | โฟลเดอร์ native kit ที่ `qb-exec build --native-link` จะใช้แทน `native/` ข้าง runner ส่วน `qb` เองจะลิงก์แบบ native ก็ต่อเมื่อมี `native/kit.txt` อยู่ข้าง runner เท่านั้น |

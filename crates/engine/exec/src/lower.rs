@@ -2375,10 +2375,17 @@ impl LabelRefs {
                 Inst::OnError(Some(t)) | Inst::Resume(ResumeKind::Label(t)) | Inst::OnTimer { target: t, .. } | Inst::OnKey { target: t, .. } | Inst::OnPlay { target: t, .. } | Inst::OnStrig { target: t, .. } => (t, true),
                 _ => continue,
             };
-            let e = refs.entry(t.clone()).or_insert(LabelRef { first: k, last: k, special: false });
-            e.first = e.first.min(k);
-            e.last = e.last.max(k);
-            e.special |= special;
+            // the name is copied only for the first jump to a label
+            match refs.get_mut(t.as_str()) {
+                Some(e) => {
+                    e.first = e.first.min(k);
+                    e.last = e.last.max(k);
+                    e.special |= special;
+                }
+                None => {
+                    refs.insert(t.clone(), LabelRef { first: k, last: k, special });
+                }
+            }
         }
         LABEL_REFS.with(|c| *c.borrow_mut() = Some(LabelRefs { body: (body.as_ptr(), body.len()), refs }));
     }

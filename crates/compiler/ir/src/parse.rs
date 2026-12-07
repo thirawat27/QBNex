@@ -390,16 +390,18 @@ fn parse_parallel(src: &str) -> Option<Module> {
     if cuts.len() < 3 {
         return None;
     }
+    // a thread that cannot be started (no memory for its stack) leaves its part
+    // unparsed: the caller then parses the whole text on this thread
     let parts: Vec<Option<(Module, Vec<u32>)>> = std::thread::scope(|s| {
         let hs: Vec<_> = cuts
             .windows(2)
             .enumerate()
             .map(|(k, w)| {
                 let text = &src[w[0]..w[1]];
-                s.spawn(move || parse_part(text, k > 0).ok())
+                std::thread::Builder::new().spawn_scoped(s, move || parse_part(text, k > 0).ok()).ok()
             })
             .collect();
-        hs.into_iter().map(|h| h.join().ok().flatten()).collect()
+        hs.into_iter().map(|h| h.and_then(|h| h.join().ok().flatten())).collect()
     });
     let mut m = Module::default();
     for part in parts {

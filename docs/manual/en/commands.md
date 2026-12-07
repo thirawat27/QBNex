@@ -162,7 +162,7 @@ background and does not wait for it. No line and no check happen with `-q`, when
 | `QB_JIT_THREADS=<n>` | Number of threads the JIT compiles with (default: all CPU threads). |
 | `QB_JIT_STATS=1` | Print JIT statistics, including compile times, on stderr. |
 | `QB_EXEC_TIMING=1` | Print how long each start-up step took (reading the program, parsing, checking and lowering the QIR, running) on stderr. |
-| `QB_PROFILE=<file>` | Write the hottest functions and source lines, with call counts and inclusive time, to the file when the program ends (a sample every millisecond; use it with `QB_JIT=off`). |
+| `QB_PROFILE=<file>` | Write the hottest functions and source lines (a line of an `$INCLUDE` file with the file's name), with call counts and inclusive time, to the file when the program ends (a sample every millisecond; use it with `QB_JIT=off`). |
 | `QB_EXEC_DISASM=1` | Print the bytecode the runner made from the QIR on stderr. |
 | `QB_GPU_FALLBACK=1` | The program uses only the software adapter, for example WARP on Windows (offscreen rendering, and the window when that adapter can present to it). |
 | `QBNEX_NATIVE_KIT=<dir>` | Native kit folder used by `qb-exec build --native-link` instead of `native/` next to the runner. `qb` itself links natively only when `native/kit.txt` is next to the runner. |

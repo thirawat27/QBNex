@@ -477,10 +477,31 @@ fn check_funcs<'m>(m: &'m Module, funcs: &'m HashMap<&'m str, &'m Func>, globals
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
         // below some 20 000 instructions starting threads costs more than it saves
         if threads > 1 && insts >= 20_000 && m.funcs.len() >= threads {
-            let per = m.funcs.len().div_ceil(threads);
+            // parts of about the same number of instructions (one function can be a
+            // fifth of a program), in module order
+            let share = insts.div_ceil(threads);
+            let mut parts: Vec<&'m [Func]> = Vec::with_capacity(threads + 1);
+            let (mut start, mut size) = (0, 0);
+            for (k, f) in m.funcs.iter().enumerate() {
+                size += f.body.len();
+                if size >= share {
+                    parts.push(&m.funcs[start..=k]);
+                    (start, size) = (k + 1, 0);
+                }
+            }
+            if start < m.funcs.len() {
+                parts.push(&m.funcs[start..]);
+            }
+            // a part whose thread cannot be started (no memory for its stack) is
+            // checked on this thread
             let results: Vec<Result<(), IrError>> = std::thread::scope(|s| {
-                let hs: Vec<_> = m.funcs.chunks(per).map(|c| s.spawn(move || seq(c))).collect();
-                hs.into_iter().map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+                let hs: Vec<_> = parts.into_iter().map(|c| (c, std::thread::Builder::new().spawn_scoped(s, move || seq(c)).ok())).collect();
+                hs.into_iter()
+                    .map(|(c, h)| match h {
+                        Some(h) => h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                        None => seq(c),
+                    })
+                    .collect()
             });
             return results.into_iter().collect();
         }

@@ -152,12 +152,18 @@ FUNCTION IrNew& ()
 END FUNCTION
 
 FUNCTION IrHex$ (s$)
-    DIM i AS LONG, h$
-    h$ = SPACE$(LEN(s$) * 2)
-    FOR i = 1 TO LEN(s$)
-        MID$(h$, i * 2 - 1, 2) = RIGHT$("0" + HEX$(ASC(s$, i)), 2)
+    'x and two upper-case hex digits per byte, written in place: every string
+    'constant and DATA item goes through here, so no string is made per byte
+    DIM i AS LONG, n AS LONG, v AS LONG, d AS LONG, h$
+    n = LEN(s$)
+    h$ = SPACE$(n * 2 + 1)
+    ASC(h$, 1) = 120
+    FOR i = 1 TO n
+        v = ASC(s$, i)
+        d = v \ 16: IF d < 10 THEN ASC(h$, i * 2) = d + 48 ELSE ASC(h$, i * 2) = d + 55
+        d = v AND 15: IF d < 10 THEN ASC(h$, i * 2 + 1) = d + 48 ELSE ASC(h$, i * 2 + 1) = d + 55
     NEXT
-    IrHex$ = "x" + h$
+    IrHex$ = h$
 END FUNCTION
 
 FUNCTION IrFindFn& (nm$)
@@ -260,21 +266,24 @@ END SUB
 
 'DATA statement: raw text of the items
 SUB IrData (t$)
-    DIM i AS LONG, q AS LONG, c$, item$, started AS LONG
+    'items are split at commas outside quotes; the quotes are dropped. The text
+    'between quotes and commas is copied a run at a time, not a character at a time.
+    DIM i AS LONG, n AS LONG, c AS LONG, q AS LONG, runat AS LONG, item$, started AS LONG
+    n = LEN(t$)
     i = 1
     DO
-        item$ = "": q = 0: started = 0
-        DO WHILE i <= LEN(t$)
-            c$ = MID$(t$, i, 1)
-            IF c$ = CHR$(34) THEN
+        item$ = "": q = 0: started = 0: runat = i
+        DO WHILE i <= n
+            c = ASC(t$, i)
+            IF c = 34 THEN
+                item$ = item$ + MID$(t$, runat, i - runat): runat = i + 1
                 q = 1 - q: started = 1
-            ELSEIF c$ = "," AND q = 0 THEN
+            ELSEIF c = 44 AND q = 0 THEN
                 EXIT DO
-            ELSE
-                item$ = item$ + c$
             END IF
             i = i + 1
         LOOP
+        item$ = item$ + MID$(t$, runat, i - runat)
         IF started = 0 THEN item$ = LTRIM$(RTRIM$(item$))
         IrMod = IrMod + "data " + IrHex$(item$) + CHR$(10)
         IF i > LEN(t$) THEN EXIT DO
