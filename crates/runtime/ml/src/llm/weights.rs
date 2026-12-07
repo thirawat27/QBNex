@@ -812,6 +812,14 @@ impl Matrix {
     }
 
     /// Bytes the weights take in memory.
+    /// The weights as the file stores them, for every kind but f32.
+    pub(crate) fn packed(&self) -> Option<&[u8]> {
+        match &self.data {
+            Store::Bytes(b) => Some(b),
+            Store::F32(_) => None,
+        }
+    }
+
     pub fn bytes(&self) -> usize {
         match &self.data {
             Store::F32(v) => v.len() * 4,
@@ -825,7 +833,7 @@ impl Matrix {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::rng::Rng;
     use std::collections::HashMap;
@@ -870,7 +878,7 @@ mod tests {
 
     /// Well-formed random bytes of `rows` x `cols` of `kind`: random bits, and
     /// f16 scales that are ordinary numbers (not inf or NaN).
-    fn random(kind: WKind, rows: usize, cols: usize, r: &mut Rng) -> Vec<u8> {
+    pub(crate) fn random(kind: WKind, rows: usize, cols: usize, r: &mut Rng) -> Vec<u8> {
         let (n, size) = kind.block();
         let mut b: Vec<u8> = (0..rows * cols / n * size).map(|_| r.next_u64() as u8).collect();
         let half = |r: &mut Rng| f32_to_f16((r.uniform() * 0.5 + 0.01) * if r.uniform() < 0.5 { -1.0 } else { 1.0 }).to_le_bytes();

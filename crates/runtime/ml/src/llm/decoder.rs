@@ -1225,11 +1225,11 @@ impl Decoder {
         self.gpu.read().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
-    /// Moves inference to `d`. The GPU gets a copy of every weight as f32,
-    /// made once here; the CPU copy stays, so moving back frees only the GPU
-    /// one. Without a GPU adapter the model stays on the CPU, as tensors do.
-    /// Quantized weights and mixtures of experts are refused for the GPU and
-    /// stay on the CPU.
+    /// Moves inference to `d`. The GPU gets a copy of every weight, made
+    /// once here (f32 as f32, the kinds the GPU unpacks as stored); the CPU
+    /// copy stays, so moving back frees only the GPU one. Without a GPU adapter
+    /// the model stays on the CPU, as tensors do. Kinds of weights without a
+    /// GPU kernel and latent attention are refused for the GPU and stay on the CPU.
     pub fn to_device(&self, d: Device) -> Result<()> {
         if d != Device::Gpu {
             *self.gpu.write().unwrap_or_else(|e| e.into_inner()) = None;

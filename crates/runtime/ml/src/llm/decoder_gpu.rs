@@ -1,14 +1,20 @@
-//! [`Decoder::infer`] with the weights on the GPU. They go there once, as
-//! f32, when the model is moved; the keys and values of the cache live there
-//! too, so a new token costs a few dozen kernel launches and one read back,
-//! the scores of the last position. One-row products run as the split
-//! matrix-vector kernel the GPT path uses, which streams the weights at the
-//! memory's full speed.
+//! [`Decoder::infer`] with the weights on the GPU. They go there once, when
+//! the model is moved: f32 matrices as f32, the other kinds as the bytes the
+//! file stores (half the size for f16, a quarter or less for the quantized
+//! kinds), unpacked by the kernels where they are read. The keys and values of
+//! the cache live there too, so a new token costs a few dozen kernel launches
+//! and one read back, the scores of the last position. One-row products of f32
+//! matrices run as the split matrix-vector kernel the GPT path uses, which
+//! streams the weights at the memory's full speed.
+//!
+//! A mixture of experts chooses its experts on the CPU: each block's
+//! normalized rows are read back, the router (kept on the CPU) scores them,
+//! and the chosen experts run on the GPU one token at a time.
 
 use std::sync::Arc;
 
-use super::{Decoder, DecoderCache, Layer, RopeChoice, RopeTables};
-use crate::gpu::{Buf, download, kernels as k, upload, upload_u32};
+use super::{Decoder, DecoderCache, Layer, RopeChoice, RopeTables, route};
+use crate::gpu::{Buf, alloc_buf, copy_buf, download, kernels as k, upload, upload_u32};
 use crate::llm::weights::{Matrix, WKind};
 use crate::llm::{Act, RopeStyle};
 use crate::{Result, bail};
@@ -16,18 +22,30 @@ use crate::{Result, bail};
 /// The widest attention head [`k::attend_cached_gqa`] takes.
 const MAX_HEAD: usize = 256;
 
-/// One block's weights on the GPU. Projections are stored transposed,
-/// [inputs, outputs], the layout the one-row product reads fastest.
+/// A weight matrix on the GPU.
+pub(super) enum GpuMat {
+    /// f32, transposed to [inputs, outputs], the layout the one-row product reads fastest.
+    Turned(Arc<Buf>),
+    /// f32 in its own layout [rows, cols] (the embedding and the output layer).
+    Rows(Arc<Buf>),
+    /// The file's bytes, `row_bytes` a row, of a kind [`k::packed_kind`] numbers.
+    Packed { w: Arc<Buf>, kind: u32, row_bytes: usize },
+}
+
+/// One block's weights on the GPU.
 pub(super) struct GpuLayer {
     attn_norm: Arc<Buf>,
     ffn_norm: Arc<Buf>,
-    q: Arc<Buf>,
-    k: Arc<Buf>,
-    v: Arc<Buf>,
-    o: Arc<Buf>,
-    gate: Arc<Buf>,
-    up: Arc<Buf>,
-    down: Arc<Buf>,
+    q: GpuMat,
+    k: GpuMat,
+    v: GpuMat,
+    o: GpuMat,
+    gate: GpuMat,
+    up: GpuMat,
+    down: GpuMat,
+    /// Gate, up and down of each expert of a mixture, and of its shared part.
+    experts: Vec<[GpuMat; 3]>,
+    shared: Option<[GpuMat; 3]>,
     q_bias: Option<Arc<Buf>>,
     k_bias: Option<Arc<Buf>>,
     v_bias: Option<Arc<Buf>>,
@@ -41,9 +59,9 @@ pub(super) struct GpuLayer {
 /// Every weight of a decoder on the GPU, and the rotary tables.
 pub(super) struct GpuWeights {
     /// The token embedding [vocab, dim], also the output layer when tied.
-    embed: Arc<Buf>,
+    embed: GpuMat,
     /// The output layer [vocab, dim] when it is not the embedding.
-    head: Option<Arc<Buf>>,
+    head: Option<GpuMat>,
     norm: Arc<Buf>,
     layers: Vec<GpuLayer>,
     /// cos and sin of the model's rotation, and of LongRoPE's long one.
@@ -56,20 +74,20 @@ pub(super) struct GpuWeights {
 }
 
 /// Why the model cannot go to the GPU, or `None` when it can.
-pub(super) fn refusal(d: &Decoder) -> Option<&'static str> {
-    if d.cfg.experts.is_some() {
-        return Some("mixture-of-experts models run on the CPU only");
-    }
+pub(super) fn refusal(d: &Decoder) -> Option<String> {
     if d.cfg.mla.is_some() {
-        return Some("models with latent attention (DeepSeek) run on the CPU only");
+        return Some("models with latent attention (DeepSeek) run on the CPU only".into());
     }
-    let exact = |m: &Matrix| matches!(m.kind, WKind::F32 | WKind::F16 | WKind::Bf16);
     let mut all = vec![&d.embed];
     all.extend(&d.head);
     for l in &d.layers {
         all.extend([&l.q, &l.k, &l.v, &l.o, &l.gate, &l.up, &l.down]);
+        if let Some(m) = &l.moe {
+            all.extend(m.experts.iter().chain(&m.shared).flat_map(|e| [&e.gate, &e.up, &e.down]));
+        }
     }
-    (!all.into_iter().all(exact)).then_some("quantized weights run on the CPU only")
+    let kind = all.into_iter().map(|m| m.kind).find(|&kd| kd != WKind::F32 && k::packed_kind(kd.name()).is_none())?;
+    Some(format!("{} weights run on the CPU only", kind.name()))
 }
 
 fn checked(n: usize, what: &str) -> Result<()> {
@@ -88,8 +106,19 @@ fn rows_f32(m: &Matrix) -> Vec<f32> {
     out
 }
 
-/// `m` [rows, cols] uploaded transposed, [cols, rows].
-fn transposed(m: &Matrix, what: &str) -> Result<Arc<Buf>> {
+/// The file's bytes of `m` as whole words (the last one padded with zeros).
+fn packed(m: &Matrix, bytes: &[u8], what: &str) -> Result<GpuMat> {
+    let Some(kind) = k::packed_kind(m.kind.name()) else { bail!("{} weights run on the CPU only", m.kind.name()) };
+    let words: Vec<u32> = bytes.chunks(4).map(|c| c.iter().rev().fold(0u32, |a, &b| (a << 8) | b as u32)).collect();
+    checked(words.len(), what)?;
+    Ok(GpuMat::Packed { w: upload_u32(&words), kind, row_bytes: bytes.len() / m.rows.max(1) })
+}
+
+/// A projection: f32 transposed, any other kind as its bytes.
+fn turned(m: &Matrix, what: &str) -> Result<GpuMat> {
+    if let Some(b) = m.packed() {
+        return packed(m, b, what);
+    }
     checked(m.rows * m.cols, what)?;
     let mut row = vec![0.0f32; m.cols];
     let mut out = vec![0.0f32; m.rows * m.cols];
@@ -99,12 +128,16 @@ fn transposed(m: &Matrix, what: &str) -> Result<Arc<Buf>> {
             out[c * m.rows + r] = v;
         }
     }
-    Ok(upload(&out))
+    Ok(GpuMat::Turned(upload(&out)))
 }
 
-fn plain(m: &Matrix, what: &str) -> Result<Arc<Buf>> {
+/// The embedding or the output layer: f32 in its own layout, any other kind as its bytes.
+fn plain(m: &Matrix, what: &str) -> Result<GpuMat> {
+    if let Some(b) = m.packed() {
+        return packed(m, b, what);
+    }
     checked(m.rows * m.cols, what)?;
-    Ok(upload(&rows_f32(m)))
+    Ok(GpuMat::Rows(upload(&rows_f32(m))))
 }
 
 fn vector(v: &Option<Vec<f32>>) -> Option<Arc<Buf>> {
@@ -122,7 +155,7 @@ pub(super) fn rope_tables(r: &RopeTables) -> (Arc<Buf>, Arc<Buf>) {
     (table(c), table(s))
 }
 
-/// Copies every weight to the GPU as f32.
+/// Copies every weight to the GPU.
 pub(super) fn upload_weights(d: &Decoder) -> Result<GpuWeights> {
     let c = &d.cfg;
     if c.head_dim > MAX_HEAD {
@@ -130,16 +163,28 @@ pub(super) fn upload_weights(d: &Decoder) -> Result<GpuWeights> {
     }
     let layer = |i: usize, l: &Layer| -> Result<GpuLayer> {
         let n = |s: &str| format!("model.layers.{i}.{s}");
+        let expert = |e: &super::Expert, at: &str| -> Result<[GpuMat; 3]> {
+            Ok([turned(&e.gate, &n(&format!("{at}.gate")))?, turned(&e.up, &n(&format!("{at}.up")))?, turned(&e.down, &n(&format!("{at}.down")))?])
+        };
+        let (experts, shared) = match &l.moe {
+            None => (Vec::new(), None),
+            Some(m) => (
+                m.experts.iter().enumerate().map(|(j, e)| expert(e, &format!("experts.{j}"))).collect::<Result<Vec<_>>>()?,
+                m.shared.as_ref().map(|e| expert(e, "shared_experts")).transpose()?,
+            ),
+        };
         Ok(GpuLayer {
             attn_norm: upload(&l.attn_norm),
             ffn_norm: upload(&l.ffn_norm),
-            q: transposed(&l.q, &n("self_attn.q_proj.weight"))?,
-            k: transposed(&l.k, &n("self_attn.k_proj.weight"))?,
-            v: transposed(&l.v, &n("self_attn.v_proj.weight"))?,
-            o: transposed(&l.o, &n("self_attn.o_proj.weight"))?,
-            gate: transposed(&l.gate, &n("mlp.gate_proj.weight"))?,
-            up: transposed(&l.up, &n("mlp.up_proj.weight"))?,
-            down: transposed(&l.down, &n("mlp.down_proj.weight"))?,
+            q: turned(&l.q, &n("self_attn.q_proj.weight"))?,
+            k: turned(&l.k, &n("self_attn.k_proj.weight"))?,
+            v: turned(&l.v, &n("self_attn.v_proj.weight"))?,
+            o: turned(&l.o, &n("self_attn.o_proj.weight"))?,
+            gate: turned(&l.gate, &n("mlp.gate_proj.weight"))?,
+            up: turned(&l.up, &n("mlp.up_proj.weight"))?,
+            down: turned(&l.down, &n("mlp.down_proj.weight"))?,
+            experts,
+            shared,
             q_bias: vector(&l.q_bias),
             k_bias: vector(&l.k_bias),
             v_bias: vector(&l.v_bias),
@@ -151,7 +196,8 @@ pub(super) fn upload_weights(d: &Decoder) -> Result<GpuWeights> {
         })
     };
     let layers = d.layers.iter().enumerate().map(|(i, l)| layer(i, l)).collect::<Result<Vec<_>>>()?;
-    let widest = [c.dim, c.heads * c.head_dim, c.kv_heads * c.head_dim, c.ffn].into_iter().max().unwrap_or(1).max(1);
+    let shared_ffn = c.shared_experts * c.expert_ffn;
+    let widest = [c.dim, c.heads * c.head_dim, c.kv_heads * c.head_dim, c.ffn, c.expert_ffn, shared_ffn].into_iter().max().unwrap_or(1).max(1);
     Ok(GpuWeights {
         embed: plain(&d.embed, "model.embed_tokens.weight")?,
         head: d.head.as_ref().map(|h| plain(h, "lm_head.weight")).transpose()?,
@@ -167,20 +213,60 @@ pub(super) fn upload_weights(d: &Decoder) -> Result<GpuWeights> {
 /// Key and value buffers [kv heads, cap, head size] for each block.
 pub(super) fn cache(d: &Decoder, cap: usize) -> (Vec<Arc<Buf>>, Vec<Arc<Buf>>) {
     let size = (d.cfg.kv_heads * cap * d.cfg.head_dim).max(1);
-    (0..d.layers.len()).map(|_| (crate::gpu::alloc_buf(size), crate::gpu::alloc_buf(size))).unzip()
+    (0..d.layers.len()).map(|_| (alloc_buf(size), alloc_buf(size))).unzip()
 }
 
-/// `x` [m, kd] times `wt` [kd, n] plus `bias`, then `res` added.
+/// `x` [m, kd] times the projection `wt` (to `n` outputs) plus `bias`, then `res` added.
 #[allow(clippy::too_many_arguments)]
-fn linear(x: &Buf, m: usize, kd: usize, n: usize, wt: &Buf, bias: &Buf, res: Option<&Buf>) -> Arc<Buf> {
-    if m == 1 {
-        return k::gemv(x, wt, bias, kd, n, false, res);
+fn linear(x: &Buf, m: usize, kd: usize, n: usize, wt: &GpuMat, bias: &Buf, res: Option<&Buf>) -> Arc<Buf> {
+    match wt {
+        GpuMat::Packed { w, kind, row_bytes } => k::qmatvec(x, 0, m, kd, n, w, *kind, *row_bytes, Some(bias), res),
+        GpuMat::Turned(wt) | GpuMat::Rows(wt) => {
+            if m == 1 {
+                return k::gemv(x, wt, bias, kd, n, false, res);
+            }
+            let y = k::matmul_bias(x, wt, bias, m, kd, n, false);
+            match res {
+                Some(r) => k::binary(r, &y, m * n, 0, 1.0, 0, None),
+                None => y,
+            }
+        }
     }
-    let y = k::matmul_bias(x, wt, bias, m, kd, n, false);
-    match res {
-        Some(r) => k::binary(r, &y, m * n, 0, 1.0, 0, None),
-        None => y,
+}
+
+/// One expert (gate, up, down; `ffn` wide) on the row `x` [1, dim].
+fn expert(x: &Buf, e: &[GpuMat; 3], dim: usize, ffn: usize, gelu: bool, zeros: &Buf) -> Arc<Buf> {
+    let g = linear(x, 1, dim, ffn, &e[0], zeros, None);
+    let u = linear(x, 1, dim, ffn, &e[1], zeros, None);
+    linear(&k::swiglu(&g, &u, ffn, gelu), 1, ffn, dim, &e[2], zeros, None)
+}
+
+/// The feed-forward part of a block of experts for the `t` normalized rows `a`
+/// [t, dim]: the router scores them on the CPU, then each token's chosen
+/// experts (and the shared part) run on the GPU, their outputs weighted and
+/// summed into [t, dim].
+fn moe(d: &Decoder, li: usize, l: &GpuLayer, a: &Arc<Buf>, t: usize, zeros: &Buf) -> Arc<Buf> {
+    let c = &d.cfg;
+    let Some(m) = &d.layers[li].moe else { unreachable!("a block with experts on the GPU has them on the CPU too") };
+    let (dim, n) = (c.dim, m.experts.len());
+    let used = c.experts.map_or(1, |e| e.1).clamp(1, n.min(super::MAX_USED));
+    let gelu = c.act == Act::GeluTanh;
+    let logits = m.router.matmul_t(&download(a), t);
+    let out = alloc_buf(t * dim);
+    for (i, row) in logits.chunks_exact(n).enumerate() {
+        let x = alloc_buf(dim);
+        copy_buf(a, i * dim, &x, 0, dim);
+        let (idx, w) = route(row, used, &c.router, m.bias.as_deref());
+        let mut sum = k::fill(dim, 0.0);
+        for (&e, &w) in idx[..used].iter().zip(&w[..used]) {
+            sum = k::binary(&sum, &expert(&x, &l.experts[e], dim, c.expert_ffn, gelu, zeros), dim, 8, w, 0, None);
+        }
+        if let Some(s) = &l.shared {
+            sum = k::binary(&sum, &expert(&x, s, dim, c.shared_experts * c.expert_ffn, gelu, zeros), dim, 0, 1.0, 0, None);
+        }
+        copy_buf(&sum, 0, &out, i * dim, dim);
     }
+    out
 }
 
 /// [`Decoder::infer`] on the GPU; `ids` are already checked against the
@@ -192,7 +278,11 @@ pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut Decode
     let (qd, kd) = (c.heads * hd, c.kv_heads * hd);
     let (r, which) = d.rope_for(cache.rope.as_ref(), past + t);
     let half = r.inv_freq.len();
-    let mut h = k::embed(&upload_u32(ids), &w.embed, None, t, dim, 0);
+    let ids_buf = upload_u32(ids);
+    let mut h = match &w.embed {
+        GpuMat::Packed { w, kind, row_bytes } => k::embed_q(&ids_buf, w, *kind, *row_bytes, t, dim),
+        GpuMat::Rows(e) | GpuMat::Turned(e) => k::embed(&ids_buf, e, None, t, dim, 0),
+    };
     if let Some(s) = c.embed_scale {
         h = k::unary(&h, t * dim, 16, s, 0.0);
     }
@@ -256,6 +346,15 @@ pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut Decode
             None => linear(&y, t, qd, dim, &l.o, l.o_bias.as_deref().unwrap_or(zeros), Some(&h)),
         };
         let a = k::rms_norm(&h, &l.ffn_norm, t, dim, c.eps, c.norm_plus_one);
+        if !l.experts.is_empty() {
+            let o = moe(d, li, l, &a, t, zeros);
+            let o = match &l.post_ffn_norm {
+                Some(pn) => k::rms_norm(&o, pn, t, dim, c.eps, c.norm_plus_one),
+                None => o,
+            };
+            h = k::binary(&h, &o, t * dim, 0, 1.0, 0, None);
+            continue;
+        }
         let g = linear(&a, t, dim, c.ffn, &l.gate, zeros, None);
         let u = linear(&a, t, dim, c.ffn, &l.up, zeros, None);
         let f = k::swiglu(&g, &u, t * c.ffn, c.act == Act::GeluTanh);
@@ -269,8 +368,17 @@ pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut Decode
     }
     cache.len += t;
     let hn = k::rms_norm(&h, &w.norm, t, dim, c.eps, c.norm_plus_one);
-    let head = w.head.as_deref().unwrap_or(&w.embed);
-    let scores = if all && t > 1 { k::matmul(&hn, head, 1, t, dim, c.vocab, false, true, 0, 0) } else { k::gemv_t(&hn, (t - 1) * dim, head, None, dim, c.vocab) };
+    let (m, xoff) = if all && t > 1 { (t, 0) } else { (1, (t - 1) * dim) };
+    let scores = match w.head.as_ref().unwrap_or(&w.embed) {
+        GpuMat::Packed { w, kind, row_bytes } => k::qmatvec(&hn, xoff, m, dim, c.vocab, w, *kind, *row_bytes, None, None),
+        GpuMat::Rows(head) | GpuMat::Turned(head) => {
+            if m > 1 {
+                k::matmul(&hn, head, 1, t, dim, c.vocab, false, true, 0, 0)
+            } else {
+                k::gemv_t(&hn, xoff, head, None, dim, c.vocab)
+            }
+        }
+    };
     let mut out = download(&scores);
     super::softcap_scores(&mut out, c.final_softcap);
     out

@@ -1453,3 +1453,124 @@ fn body(i: u32) {
     v[i] = vv;
 }
 ");
+
+/// Reading weights kept as their file's bytes (`wq`, binding 2) where the
+/// kernel needs them, one value at a time: `deq(row, j)` is value `j` of the
+/// row starting at byte `row`, for the kind in parameter 2 (1 f16, 2 bf16,
+/// 3 q8_0, 4 q4_0, 5 q4_k, 6 q5_k, 7 q6_k), by the formulas of
+/// `dequantize_row_*` in ggml that the CPU path uses.
+const QUANT_SUM: &str = const_format_concat!(r"
+@group(0) @binding(2) var<storage, read> wq: array<u32>;
+fn byte(o: u32) -> u32 { return (wq[o >> 2u] >> ((o & 3u) * 8u)) & 0xffu; }
+// every 16-bit value of these kinds starts at an even byte, so it never spans two words
+fn h16(o: u32) -> u32 { return (wq[o >> 2u] >> ((o & 2u) * 8u)) & 0xffffu; }
+fn f16at(o: u32) -> f32 { return unpack2x16float(h16(o)).x; }
+fn i8at(o: u32) -> f32 { return f32(bitcast<i32>(byte(o) << 24u) >> 24u); }
+fn scale_min(sb: u32, j: u32) -> vec2<f32> {
+    if (j < 4u) { return vec2<f32>(f32(byte(sb + j) & 63u), f32(byte(sb + j + 4u) & 63u)); }
+    let a = byte(sb + j + 4u);
+    return vec2<f32>(f32((a & 15u) | ((byte(sb + j - 4u) >> 6u) << 4u)), f32((a >> 4u) | ((byte(sb + j) >> 6u) << 4u)));
+}
+fn deq(row: u32, j: u32) -> f32 {
+    switch pu(2u) {
+        case 1u: { return f16at(row + 2u * j); }
+        case 2u: { return bitcast<f32>(h16(row + 2u * j) << 16u); }
+        case 3u: {
+            let b = row + (j / 32u) * 34u;
+            return f16at(b) * i8at(b + 2u + j % 32u);
+        }
+        case 4u: {
+            let b = row + (j / 32u) * 18u;
+            let i = j % 32u;
+            let q = byte(b + 2u + i % 16u);
+            return f16at(b) * (f32(select(q & 15u, q >> 4u, i >= 16u)) - 8.0);
+        }
+        case 5u, 6u: {
+            let q5 = pu(2u) == 6u;
+            let b = row + (j / 256u) * select(144u, 176u, q5);
+            let i = j % 256u;
+            let g = i / 64u;
+            let hi = (i % 64u) / 32u;
+            let l = i % 32u;
+            let sm = scale_min(b + 4u, 2u * g + hi);
+            let q = byte(b + select(16u, 48u, q5) + 32u * g + l);
+            var v = select(q & 15u, q >> 4u, hi == 1u);
+            if (q5 && (byte(b + 16u + l) & (1u << (2u * g + hi))) != 0u) { v += 16u; }
+            return f16at(b) * sm.x * f32(v) - f16at(b + 2u) * sm.y;
+        }
+        case 7u: {
+            let b = row + (j / 256u) * 210u;
+            let i = j % 256u;
+            let n = i / 128u;
+            let quarter = (i % 128u) / 32u;
+            let l = i % 32u;
+            let ql = byte(b + 64u * n + l + 32u * (quarter & 1u));
+            let low = select(ql & 15u, ql >> 4u, quarter >= 2u);
+            let h = (byte(b + 128u + 32u * n + l) >> (2u * quarter)) & 3u;
+            let q = i32(low | (h << 4u)) - 32;
+            return f16at(b + 208u) * i8at(b + 192u + 8u * n + l / 16u + 2u * quarter) * f32(q);
+        }
+        default: { return 0.0; }
+    }
+}
+", ROW_SUM);
+
+/// Rows of `x` [m, K] (from value xoff) times each of the `N` rows of a
+/// matrix kept as its file's bytes (row_bytes a row), plus the bias (flags
+/// bit 1) and `res` (flags bit 0): [m, N]. A workgroup takes two rows of
+/// the matrix for one row of `x`.
+/// params: N, K, kind, row_bytes, xoff, flags, m
+pub static QMATVEC: Kernel = Kernel {
+    name: "qmatvec",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(3) var<storage, read> bias: array<f32>;
+@group(0) @binding(4) var<storage, read> res: array<f32>;
+@group(0) @binding(5) var<storage, read_write> o: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let n = pu(0u);
+    let k = pu(1u);
+    let rb = pu(3u);
+    let flags = pu(5u);
+    let m = pu(6u);
+    for (var i = wg.y; i < m; i += nw.y) {
+        let xb = pu(4u) + i * k;
+        for (var r = wg.x * 2u; r < n; r += nw.x * 2u) {
+            let r1 = min(r + 1u, n - 1u);
+            var s = vec2<f32>(0.0);
+            for (var j = lid; j < k; j += 64u) {
+                s = fma(vec2<f32>(x[xb + j]), vec2<f32>(deq(r * rb, j), deq(r1 * rb, j)), s);
+            }
+            s = row_sum(s, lid);
+            if (lid == 0u) {
+                if ((flags & 2u) != 0u) { s += vec2<f32>(bias[r], bias[r1]); }
+                if ((flags & 1u) != 0u) { s += vec2<f32>(res[i * n + r], res[i * n + r1]); }
+                o[i * n + r] = s.x;
+                o[i * n + r1] = s.y;
+            }
+        }
+    }
+}
+", QUANT_SUM),
+    trusted: false,
+};
+
+/// Rows of an embedding kept as its file's bytes for token numbers `ids`.
+/// params: count (T * C), C, kind, row_bytes
+pub static EMBED_Q: Kernel = Kernel {
+    name: "embed_q",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> ids: array<u32>;
+@group(0) @binding(3) var<storage, read_write> o: array<f32>;
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let count = pu(0u);
+    let c = pu(1u);
+    for (var e = gid.x; e < count; e += nw.x * 256u) {
+        o[e] = deq(ids[e / c] * pu(3u), e % c);
+    }
+}
+", QUANT_SUM),
+    trusted: false,
+};

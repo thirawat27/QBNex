@@ -780,19 +780,88 @@ fn scaled_rope_on_the_gpu_matches_the_cpu() {
 }
 
 #[test]
+fn quantized_matvec_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    use llm::WKind;
+    let mut r = rng::Rng::new(77);
+    let (rows, cols, m) = (7, 512, 3);
+    let x: Vec<f32> = (0..m * cols).map(|_| r.normal()).collect();
+    let xb = upload(&x);
+    for kind in [WKind::F16, WKind::Bf16, WKind::Q8_0, WKind::Q4_0, WKind::Q4K, WKind::Q5K, WKind::Q6K] {
+        let bytes = crate::llm::weights::tests::random(kind, rows, cols, &mut r);
+        let w = llm::weights::Matrix::new(kind, rows, cols, bytes.clone()).unwrap();
+        let want = w.matmul_t(&x, m);
+        let code = kernels::packed_kind(kind.name()).unwrap();
+        let words: Vec<u32> = bytes.chunks(4).map(|c| c.iter().rev().fold(0u32, |a, &b| (a << 8) | b as u32)).collect();
+        let wq = upload_u32(&words);
+        let got = download(&kernels::qmatvec(&xb, 0, m, cols, rows, &wq, code, bytes.len() / rows, None, None));
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g - w).abs() <= 1e-4 * w.abs().max(1.0), "{}: {g} against {w}", kind.name());
+        }
+        // one row of the input from an offset, and an embedding row
+        let one = download(&kernels::qmatvec(&xb, cols, 1, cols, rows, &wq, code, bytes.len() / rows, None, None));
+        assert!(largest_gap(&one, &want[rows..2 * rows]) <= 1e-4 * want.iter().fold(1.0f32, |a, v| a.max(v.abs())), "{}", kind.name());
+        let row = download(&kernels::embed_q(&upload_u32(&[4]), &wq, code, bytes.len() / rows, 1, cols));
+        assert_eq!(row, w.row(4), "{}", kind.name());
+    }
+}
+
+/// The tiny Llama of a GGUF file of the fixtures.
+fn tiny_gguf(name: &str) -> llm::Decoder {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm/gguf").join(name);
+    llm::Decoder::from_gguf(&p).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// The GPU's logits of `gpu` against the CPU's of `cpu`: all at once, and token by token.
+fn same_on_both(cpu: &llm::Decoder, gpu: &llm::Decoder, what: &str) {
+    gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(gpu.on_gpu(), "{what}: the weights should be on the GPU");
+    let seq: Vec<u32> = (0..12u32).map(|i| (i * 37 + 5) % cpu.cfg.vocab as u32).collect();
+    let (mut cc, mut gc) = (cpu.new_cache(16), gpu.new_cache(16));
+    let diff = largest_gap(&gpu.infer(&seq, &mut gc, true).unwrap(), &cpu.infer(&seq, &mut cc, true).unwrap());
+    assert!(diff <= 1e-3, "{what}: one-shot logits differ by {diff}");
+    let diff = largest_gap(&decoder_rows(gpu, &seq, 4), &decoder_rows(cpu, &seq, 4));
+    assert!(diff <= 1e-3, "{what}: token-by-token logits differ by {diff}");
+    let (c, g) = (decode_speed(cpu), decode_speed(gpu));
+    eprintln!("{what}: CPU {c:.0} tokens/s, GPU {g:.0} tokens/s");
+}
+
+#[test]
+fn quantized_decoder_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for name in ["tiny_llama_q8_0.gguf", "tiny_llama_q4_0.gguf", "tiny_qwen2_f16.gguf"] {
+        same_on_both(&tiny_gguf(name), &tiny_gguf(name), name);
+    }
+    // made q8_0 while loading a folder
+    same_on_both(&tiny_decoder("llama", Some(llm::WKind::Q8_0)), &tiny_decoder("llama", Some(llm::WKind::Q8_0)), "tiny_llama made q8_0");
+}
+
+#[test]
+fn mixtral_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    same_on_both(&tiny_decoder("mixtral", None), &tiny_decoder("mixtral", None), "tiny_mixtral");
+    same_on_both(&tiny_gguf("tiny_mixtral_f32.gguf"), &tiny_gguf("tiny_mixtral_f32.gguf"), "tiny_mixtral gguf");
+}
+
+#[test]
 fn quantized_decoder_stays_on_the_cpu() {
     // runs with or without an adapter: the refusal does not depend on one
-    let d = tiny_decoder("llama", Some(llm::WKind::Q8_0));
+    let d = tiny_gguf("tiny_llama_q2_k.gguf");
     let e = d.to_device(Device::Gpu).unwrap_err();
-    assert!(e.0.contains("quantized weights run on the CPU only"), "{e}");
+    assert!(e.0.contains("weights run on the CPU only"), "{e}");
     assert!(!d.on_gpu());
     let mut cache = d.new_cache(8);
     assert_eq!(d.infer(&[1, 2, 3], &mut cache, false).unwrap().len(), d.cfg.vocab);
-    let mut moe = tiny_decoder("llama", None);
-    moe.cfg.experts = Some((4, 2));
-    let e = moe.to_device(Device::Gpu).unwrap_err();
-    assert!(e.0.contains("mixture-of-experts models run on the CPU only"), "{e}");
-    assert!(!moe.on_gpu());
+    let ds = llm::Decoder::from_hf(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm/tiny_deepseek_v2"), None).unwrap();
+    let e = ds.to_device(Device::Gpu).unwrap_err();
+    assert!(e.0.contains("latent attention"), "{e}");
+    assert!(!ds.on_gpu());
     // the CPU is always a place it can go
     d.to_device(Device::Cpu).unwrap();
 }

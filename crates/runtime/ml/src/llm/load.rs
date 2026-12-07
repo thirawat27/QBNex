@@ -117,7 +117,7 @@ fn attach(t: Result<Tokenizer>, warning: &mut Option<String>) -> Option<Tokenize
 
 /// Moves the model where `want` says. "auto" uses the GPU when there is one
 /// and the device setting allows it, and quietly stays on the CPU when the
-/// model cannot go there (quantized weights).
+/// model cannot go there (a kind of weights the GPU does not unpack, or latent attention).
 fn place(g: &mut Graph, model: &Model, want: Want) -> Result<()> {
     match want {
         Want::Cpu => model.to(g, Device::Cpu),

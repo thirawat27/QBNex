@@ -536,3 +536,39 @@ pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv
     launch(&sh::ATTEND_GQA, &params, &[q, kc, vc, &o], row_groups(rows));
     o
 }
+
+/// The kinds of weights the GPU reads as their file's bytes, by the number
+/// the quantized kernels take.
+pub fn packed_kind(name: &str) -> Option<u32> {
+    Some(match name {
+        "f16" => 1,
+        "bf16" => 2,
+        "q8_0" => 3,
+        "q4_0" => 4,
+        "q4_k" => 5,
+        "q5_k" => 6,
+        "q6_k" => 7,
+        _ => return None,
+    })
+}
+
+/// Rows `x` [m, k] (from value `xoff`) times the `n` rows of `wq`, a matrix of
+/// `kind` ([`packed_kind`]) kept as its file's bytes, `row_bytes` a row; plus
+/// `bias` and then `res` when given: [m, n].
+#[allow(clippy::too_many_arguments)]
+pub fn qmatvec(x: &Buf, xoff: usize, m: usize, k: usize, n: usize, wq: &Buf, kind: u32, row_bytes: usize, bias: Option<&Buf>, res: Option<&Buf>) -> Arc<Buf> {
+    let o = alloc(m * n);
+    let flags = u32::from(res.is_some()) | (u32::from(bias.is_some()) << 1);
+    let params = [w(n), w(k), kind, w(row_bytes), w(xoff), flags, w(m)];
+    let any = bias.or(res).unwrap_or(x);
+    launch(&sh::QMATVEC, &params, &[x, wq, bias.unwrap_or(any), res.unwrap_or(any), &o], [n.div_ceil(2).clamp(1, 65535) as u32, m.clamp(1, 65535) as u32, 1]);
+    o
+}
+
+/// Rows of the embedding `wq` (as [`qmatvec`] keeps it, `c` values a row) for `ids` (`t` of them).
+pub fn embed_q(ids: &Buf, wq: &Buf, kind: u32, row_bytes: usize, t: usize, c: usize) -> Arc<Buf> {
+    let count = t * c;
+    let o = alloc(count);
+    launch(&sh::EMBED_Q, &[w(count), w(c), kind, w(row_bytes)], &[ids, wq, &o], groups(count));
+    o
+}

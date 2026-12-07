@@ -1286,7 +1286,7 @@ Models it loads:
 | GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
 | Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
 | Mistral | `mistral` | Mistral 7B |
-| Mixtral | `mixtral` (GGUF: `llama` with experts) | Mixtral 8x7B (CPU only) |
+| Mixtral | `mixtral` (GGUF: `llama` with experts) | Mixtral 8x7B |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
 | Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3 (its text part; the vision part is not loaded) |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
@@ -1295,6 +1295,8 @@ Models it loads:
 GGUF files may hold F32, F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K or Q6_K weights;
 they keep that type in memory. A folder's weights (F32, F16, BF16) become
 Q8_0 with the `q8_0` option, about a quarter of the size.
+On the GPU, F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K and Q6_K weights stay in
+their type too; a model with any other type runs on the CPU.
 
 <!-- docs-test: skip needs a model file -->
 ```basic

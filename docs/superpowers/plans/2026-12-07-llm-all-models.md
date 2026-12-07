@@ -20,8 +20,8 @@
 
 | สถานะ | Task |
 |---|---|
-| เสร็จและ commit แล้ว | A1–A13, B1–B4, C1, D1, D3, D4, D5, D6, D7, D9 |
-| ยังไม่เริ่ม | D2, D8, Z |
+| เสร็จและ commit แล้ว | A1–A13, B1–B4, C1, D1, D2, D3, D4, D5, D6, D7, D9 |
+| ยังไม่เริ่ม | D8, Z |
 
 ผลเทสต์: `cargo test -p qb-ml` ผ่านทั้งหมด (lib 220 ผ่าน, ข้าม 1 คือ `gpt2_small_speed_on_cpu_and_gpu` ที่ต้องใช้น้ำหนัก GPT-2 จริง), `--features gpu --lib llm::` ผ่าน 68, clippy qb-ml ทั้งสองแบบสะอาด, `cargo test -p qb-ext` ผ่าน 54 (ข้าม 2), `cargo check -p qb-ext --target wasm32-unknown-unknown` ผ่าน, clippy qb-ext สะอาด (แก้ `chat.rs:1204` แล้ว)
 
@@ -971,9 +971,9 @@ p$ = AI_Download("qwen-1.5b")          ' FUNCTION AI_Download$ (ref AS STRING)  
 - kernel ต่อชนิด: เริ่มที่ Q8_0, Q4_0, Q4_K, Q5_K, Q6_K (ชนิดที่ไฟล์ยอดนิยมใช้) ชนิดอื่นของ D1 ให้ทำเท่าที่เวลาเหลือ ชนิดที่ยังไม่มี kernel → `to_device(gpu)` error ว่า `"{type} weights run on the CPU only"` แล้วอยู่ CPU ตามเดิม
 - เลือกอุปกรณ์ให้เอง (ข้อ 10) เปลี่ยนเป็น: ขึ้น GPU ถ้ามี GPU และทุก Matrix มี kernel และหน่วยความจำ GPU พอ (อ่านจาก `wgpu::Limits::max_buffer_size`/`max_storage_buffer_binding_size` ถ้าน้ำหนักก้อนไหนใหญ่กว่า limit ให้แบ่ง buffer ตามแถว ถ้าแบ่งไม่ได้ให้อยู่ CPU)
 - MoE (A11) ขึ้น GPU ได้ใน task นี้: คำนวณ router บน CPU แล้วเรียก matvec ของ expert ที่ถูกเลือกบน GPU
-- [ ] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน** (ใช้ `gpu_or_skip()`): `quantized_matvec_on_the_gpu_matches_the_cpu` ทุกชนิดที่มี kernel (ห่าง ≤ 1e-4), `quantized_decoder_on_the_gpu_matches_the_cpu` (tiny_llama q8_0, q4_k), `mixtral_on_the_gpu_matches_the_cpu`, แล้วเปลี่ยนเทสต์ `quantized_decoder_stays_on_the_cpu` ของ A10 ให้ใช้ชนิดที่ยังไม่มี kernel
-- [ ] **ขั้น 2–4:** เขียน kernel รันจนผ่านทั้งแบบมีและไม่มีฟีเจอร์ `gpu` clippy ทั้งสองแบบสะอาด แล้ววัดความเร็ว token/วินาทีของ tiny model เทียบ CPU ใส่ใน commit message
-- [ ] **ขั้น 5: Commit** `feat(ml): quantized and f16 weights on the GPU`
+- [x] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน** (ใช้ `gpu_or_skip()`): `quantized_matvec_on_the_gpu_matches_the_cpu` ทุกชนิดที่มี kernel (ห่าง ≤ 1e-4), `quantized_decoder_on_the_gpu_matches_the_cpu` (tiny_llama q8_0, q4_k), `mixtral_on_the_gpu_matches_the_cpu`, แล้วเปลี่ยนเทสต์ `quantized_decoder_stays_on_the_cpu` ของ A10 ให้ใช้ชนิดที่ยังไม่มี kernel
+- [x] **ขั้น 2–4:** เขียน kernel รันจนผ่านทั้งแบบมีและไม่มีฟีเจอร์ `gpu` clippy ทั้งสองแบบสะอาด แล้ววัดความเร็ว token/วินาทีของ tiny model เทียบ CPU ใส่ใน commit message
+- [x] **ขั้น 5: Commit** `feat(ml): quantized and f16 weights on the GPU` ทำจริง: kernel เดียว (`qmatvec`) คลายค่าทีละตัวตามชนิด ใช้ทั้ง projection, embedding และชั้น output; ไม่มี fixture q4_k ของทั้งโมเดล จึงทดสอบ Q4_K/Q5_K/Q6_K ระดับ matvec และทดสอบทั้งโมเดลด้วย q8_0, q4_0, f16; ไม่ได้แบ่ง buffer ตามแถวเมื่อน้ำหนักก้อนเดียวใหญ่เกิน limit (ก้อนนั้นทำให้ `to_device` error แล้วอยู่ CPU); บนโมเดลจิ๋ว GPU ช้ากว่า CPU (เวลาเรียก kernel ครอบงำ) ยังไม่ได้วัดกับโมเดลจริง
 
 ### Task D3: rope แบบ YaRN, LongRoPE, linear และ dynamic
 

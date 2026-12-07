@@ -1201,7 +1201,7 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 | GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
 | Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
 | Mistral | `mistral` | Mistral 7B |
-| Mixtral | `mixtral` (GGUF: `llama` ที่มี experts) | Mixtral 8x7B (ใช้ CPU เท่านั้น) |
+| Mixtral | `mixtral` (GGUF: `llama` ที่มี experts) | Mixtral 8x7B |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
 | Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 (เฉพาะส่วนข้อความ ไม่โหลดส่วนที่ดูภาพ) |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
@@ -1210,6 +1210,8 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 ไฟล์ GGUF เก็บน้ำหนักเป็น F32, F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K หรือ Q6_K ได้ และคงชนิดนั้น
 ไว้ในหน่วยความจำ น้ำหนักของโฟลเดอร์ (F32, F16, BF16) เป็น Q8_0 ได้ด้วยตัวเลือก `q8_0`
 ซึ่งเล็กลงราวหนึ่งในสี่
+บน GPU น้ำหนัก F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K และ Q6_K ก็คงชนิดเดิมเช่นกัน
+ส่วนโมเดลที่มีน้ำหนักชนิดอื่นจะทำงานบน CPU
 
 <!-- docs-test: skip needs a model file -->
 ```basic
