@@ -1346,6 +1346,7 @@ for gated models; `AI_Download$(name$)` downloads ahead of time.
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = the same answer each time; the longest answer |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, server address, seconds to wait |
 | `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) |
+| `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. Online services only |
 | `bot.Add role$, t$` | Adds an example line (`user` or `ai`) without asking |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | Start over; keep the conversation as JSON and put it back |
 | `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | Who answers; tokens the last question and answer used |

@@ -1260,6 +1260,7 @@ bot.Say "สวัสดี แนะนำตัวหน่อย"
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = ตอบเหมือนเดิมทุกครั้ง; ความยาวคำตอบสูงสุด |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, ที่อยู่เซิร์ฟเวอร์, เวลารอเป็นวินาที |
 | `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) |
+| `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป ใช้ได้กับบริการออนไลน์เท่านั้น |
 | `bot.Add role$, t$` | เพิ่มบรรทัดตัวอย่าง (`user` หรือ `ai`) โดยไม่ถาม |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | เริ่มใหม่; เก็บบทสนทนาเป็น JSON แล้วใส่คืน |
 | `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | ใครตอบ; จำนวน token ของคำถามและคำตอบล่าสุด |

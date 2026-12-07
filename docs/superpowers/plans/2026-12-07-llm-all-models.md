@@ -20,13 +20,12 @@
 
 | สถานะ | Task |
 |---|---|
-| เสร็จ (ยังไม่ commit) | A1–A13, B1–B4, C1, D1, D3 |
-| ทำแล้วบางส่วน | D7: ขาดเอกสาร `bot.Image` ในหัวข้อ `## ai` (en/th) |
+| เสร็จและ commit แล้ว | A1–A13, B1–B4, C1, D1, D3, D7 |
 | ยังไม่เริ่ม | D2, D4, D5, D6, D8, D9, Z |
 
 ผลเทสต์: `cargo test -p qb-ml` ผ่านทั้งหมด (lib 220 ผ่าน, ข้าม 1 คือ `gpt2_small_speed_on_cpu_and_gpu` ที่ต้องใช้น้ำหนัก GPT-2 จริง), `--features gpu --lib llm::` ผ่าน 68, clippy qb-ml ทั้งสองแบบสะอาด, `cargo test -p qb-ext` ผ่าน 54 (ข้าม 2), `cargo check -p qb-ext --target wasm32-unknown-unknown` ผ่าน, clippy qb-ext สะอาด (แก้ `chat.rs:1204` แล้ว)
 
-ยังไม่ได้รันในรอบนี้: conformance (`ai_api`, `ai_easy`, `ai_image`, `ml_llm_chat` ต้อง `scripts\setup_win.cmd` ก่อน) และการตรวจทั้ง workspace (อยู่ใน Task Z)
+conformance (หลัง `scripts\setup_win.cmd`): `--filter ai_` ผ่าน 3/3 และ `--filter ml_llm` ผ่าน 2/2 ยังไม่ได้รันการตรวจทั้ง workspace (อยู่ใน Task Z)
 
 commit แล้วบน branch `feat/llm-all-models` แบบรวมตามทาง (ไม่ได้แยกทีละ task เพราะไฟล์เดียวกันมีงานหลาย task): `4610bb89` ทาง A + D1 + D3 (qb-ml), `dbde5cb8` ทาง B + A13 + D7 (qb-ext), `7e041151` C1 + ตัวห่อ BASIC + เอกสาร + conformance ช่อง "Commit" ของ task ที่เสร็จจึงติ๊กแล้ว
 
@@ -1066,8 +1065,8 @@ bot.Say "ในรูปมีอะไร"
 - `History` เก็บรูปเป็นพาธ ไม่ใส่ base64 ลง JSON (ไฟล์ประวัติจะได้ไม่ใหญ่)
 - บอตในเครื่อง: `bot.Image` → error `"this model cannot see images: use an API service such as anthropic"` (โมเดล vision ในเครื่องอยู่ใน "งานต่อยอด" ที่เหลือ)
 - [x] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน:** Rust `image_parts_per_api` (body ที่ประกอบตรงตามรูปแบบ, ตรวจชนิดสื่อจากไบต์), `too_large_image_is_refused`; conformance กับเซิร์ฟเวอร์จำลองที่ตอบชนิดสื่อและจำนวนรูปที่ได้รับ
-- [ ] **ขั้น 2–4:** เขียนโค้ด, เอกสาร, ตัวอย่างใน `## ai` — **ทำแล้วบางส่วน** (2026-12-07): โค้ด, export และ `AI_Image` เสร็จแล้ว ยังขาดเอกสาร `bot.Image` ในหัวข้อ `## ai` ทั้ง en/th
-- [ ] **ขั้น 5: Commit** `feat(ai): send images to API models`
+- [x] **ขั้น 2–4:** เขียนโค้ด, เอกสาร, ตัวอย่างใน `## ai` (เอกสาร `bot.Image` ในตารางคำสั่งของ `## ai` ทั้ง en/th)
+- [x] **ขั้น 5: Commit** `feat(ai): send images to API models` — โค้ดอยู่ใน `dbde5cb8` ส่วนเอกสารอยู่ใน commit แยก
 
 ### Task D8: สอนโมเดลในเครื่องเพิ่มด้วย LoRA
 
