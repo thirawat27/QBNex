@@ -14,6 +14,22 @@
 
 **สเปก:** ไม่มีไฟล์สเปกแยก ส่วน "การตัดสินใจออกแบบ" ด้านล่างคือสเปก
 
+## สถานะล่าสุด (2026-12-07)
+
+ตรวจจากโค้ดที่ stage ไว้ และรันเทสต์ผ่าน buildlock (`target\verify-llm\run.ps1`) แล้ว ช่องที่ติ๊กข้างล่างตรงกับตารางนี้
+
+| สถานะ | Task |
+|---|---|
+| เสร็จ (ยังไม่ commit) | A1–A13, B1–B4, C1, D1, D3 |
+| ทำแล้วบางส่วน | D7: ขาดเอกสาร `bot.Image` ในหัวข้อ `## ai` (en/th) |
+| ยังไม่เริ่ม | D2, D4, D5, D6, D8, D9, Z |
+
+ผลเทสต์: `cargo test -p qb-ml` ผ่านทั้งหมด (lib 220 ผ่าน, ข้าม 1 คือ `gpt2_small_speed_on_cpu_and_gpu` ที่ต้องใช้น้ำหนัก GPT-2 จริง), `--features gpu --lib llm::` ผ่าน 68, clippy qb-ml ทั้งสองแบบสะอาด, `cargo test -p qb-ext` ผ่าน 54 (ข้าม 2), `cargo check -p qb-ext --target wasm32-unknown-unknown` ผ่าน, clippy qb-ext สะอาด (แก้ `chat.rs:1204` แล้ว)
+
+ยังไม่ได้รันในรอบนี้: conformance (`ai_api`, `ai_easy`, `ai_image`, `ml_llm_chat` ต้อง `scripts\setup_win.cmd` ก่อน) และการตรวจทั้ง workspace (อยู่ใน Task Z)
+
+commit แล้วบน branch `feat/llm-all-models` แบบรวมตามทาง (ไม่ได้แยกทีละ task เพราะไฟล์เดียวกันมีงานหลาย task): `4610bb89` ทาง A + D1 + D3 (qb-ml), `dbde5cb8` ทาง B + A13 + D7 (qb-ext), `7e041151` C1 + ตัวห่อ BASIC + เอกสาร + conformance ช่อง "Commit" ของ task ที่เสร็จจึงติ๊กแล้ว
+
 ---
 
 ## กติกาทั้งโปรเจกต์ (บังคับทุก task)
@@ -190,7 +206,7 @@ impl Rope { pub fn inv_freq(&self) -> Vec<f32> }   // ยาว dims/2 ใช้
 
 สูตร Llama3 ของ `inv_freq` ให้ทำตาม `_compute_llama3_parameters(config, device=None, seq_len=None, layer_type=None) -> (inv_freq, attention_factor)` ใน `transformers/modeling_rope_utils.py` (เรียกผ่าน `ROPE_INIT_FUNCTIONS["llama3"]`) ในสคริปต์ fixture ให้เก็บแค่ `inv_freq` และตรวจว่า `attention_factor == 1.0`
 
-- [ ] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `arch.rs` `mod tests`
+- [x] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `arch.rs` `mod tests`
   - `hf_configs_of_every_family`: อ่าน config ใน `tests/llm/configs/` ทีละไฟล์ แล้วตรวจค่าที่ทำให้ตระกูลนั้นต่างจากตัวอื่น เช่น
     - qwen2 → `bias == Bias::Qkv`
     - gemma → `norm_plus_one && embed_scale == Some(sqrt(dim))`
@@ -199,11 +215,11 @@ impl Rope { pub fn inv_freq(&self) -> Vec<f32> }   // ยาว dims/2 ใช้
     - mistral → `sliding_window == Some(4096)`
   - `llama3_rope_matches_transformers`: `inv_freq()` ของ config Llama 3.1 (`factor 8, low 1, high 4, original 8192, theta 500000, head_dim 128`) ต้องเท่ากับค่าที่ fixture `configs/llama31_inv_freq.json` เก็บไว้ (ได้จาก `make_fixtures.py` ตัวเลขห่างไม่เกิน 1e-6 แบบสัมพัทธ์)
   - `unsupported_configs_name_what_is_missing`: `model_type: "gemma2"` → error มีคำว่า `gemma2` และ `rope_scaling: {"rope_type": "yarn"}` → error มีคำว่า `yarn`
-- [ ] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน** (สคริปต์ buildlock ชื่อ `llm-a1`: `cargo test -p qb-ml --lib llm::arch`) ต้องคอมไพล์ไม่ผ่านเพราะยังไม่มี `config_from_hf`
-- [ ] **ขั้น 3: เขียน `make_fixtures.py` ส่วน configs** ให้เขียนไฟล์ config ทั้งเจ็ดและ `llama31_inv_freq.json` (ใช้ `transformers.modeling_rope_utils.ROPE_INIT_FUNCTIONS["llama3"]`) แล้วรันสร้าง fixture
-- [ ] **ขั้น 4: เขียน `config_from_hf`, `Rope::inv_freq`**
-- [ ] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ของ qb-ml ต้องสะอาด
-- [ ] **ขั้น 6: Commit** `feat(ml): read decoder configs of Llama, Mistral, Qwen, Gemma and Phi-3`
+- [x] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน** (สคริปต์ buildlock ชื่อ `llm-a1`: `cargo test -p qb-ml --lib llm::arch`) ต้องคอมไพล์ไม่ผ่านเพราะยังไม่มี `config_from_hf`
+- [x] **ขั้น 3: เขียน `make_fixtures.py` ส่วน configs** ให้เขียนไฟล์ config ทั้งเจ็ดและ `llama31_inv_freq.json` (ใช้ `transformers.modeling_rope_utils.ROPE_INIT_FUNCTIONS["llama3"]`) แล้วรันสร้าง fixture
+- [x] **ขั้น 4: เขียน `config_from_hf`, `Rope::inv_freq`**
+- [x] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ของ qb-ml ต้องสะอาด
+- [x] **ขั้น 6: Commit** `feat(ml): read decoder configs of Llama, Mistral, Qwen, Gemma and Phi-3` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A2: `Matrix` — น้ำหนักหลายชนิด, dequant และการคูณ
 
@@ -237,16 +253,16 @@ pub fn kind_from_ggml(t: u32) -> Result<WKind>  // 0 F32, 1 F16, 30 BF16, 8 Q8_0
 
 ขนาดบล็อกและลำดับฟิลด์ข้างบนตรวจกับ `ggml-common.h` แล้ว ส่วนเลขชนิดตรวจกับ enum `ggml_type` ใน `ggml.h` (F32=0, F16=1, Q4_0=2, Q8_0=8, Q2_K=10, Q4_K=12, Q5_K=13, Q6_K=14, BF16=30) gguf-py ทำ `quantize` ได้แค่ Q8_0, Q4_0, BF16, F16 ส่วน Q4_K/Q5_K/Q6_K ทำได้แค่ `dequantize` fixture ของ K-quant จึงต้องสุ่มไบต์บล็อกเองแล้วให้ gguf-py dequant เป็นค่าอ้างอิง อัลกอริทึม K-quant ให้ทำตาม `dequantize_row_q4_K` / `q5_K` / `q6_K` และ `get_scale_min_k4` ใน `ggml-quants.c` ทุกจุด เทสต์ด้านล่างเป็นตัวตัดสินว่าถูก
 
-- [ ] **ขั้น 1: ขยาย `make_fixtures.py`** สุ่มบล็อกของแต่ละชนิด (ชนิดละ 3 บล็อก ให้ d/dmin เป็น f16 ปกติ ไม่ใช่ inf/nan) แล้วคำนวณค่าอ้างอิงด้วย `gguf.quants.dequantize(raw, GGMLQuantizationType.X)` เก็บเป็น `raw.<kind>` (U8) และ `want.<kind>` (F32) จากนั้นรันสร้าง fixture
-- [ ] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน**
+- [x] **ขั้น 1: ขยาย `make_fixtures.py`** สุ่มบล็อกของแต่ละชนิด (ชนิดละ 3 บล็อก ให้ d/dmin เป็น f16 ปกติ ไม่ใช่ inf/nan) แล้วคำนวณค่าอ้างอิงด้วย `gguf.quants.dequantize(raw, GGMLQuantizationType.X)` เก็บเป็น `raw.<kind>` (U8) และ `want.<kind>` (F32) จากนั้นรันสร้าง fixture
+- [x] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน**
   - `dequant_matches_gguf_py`: ทุกชนิดใน fixture `Matrix::new(kind, 1, n, raw).row(0)` ต้องเท่ากับ `want` แบบบิตต่อบิต (`assert_eq!` บน `to_bits()`) ยกเว้น K-quant ยอมให้ห่างได้ ≤ 1e-6
   - `matmul_t_matches_dequant_then_multiply`: แต่ละชนิด ตั้ง W 3×512 (ไบต์สุ่มที่ถูกรูป) กับ x 2×512 ผลของ `matmul_t` ต้องห่างจาก "dequant ทั้งแถวแล้วคูณแบบ f64" ไม่เกิน 1e-3
   - `q8_0_quantize_round_trip`: `quantize_q8_0` ของเวกเตอร์สุ่ม 64 ค่า แล้ว dequant กลับ ต้องห่างไม่เกิน `max|v|/127` ต่อค่า
   - `bad_sizes_are_errors`: ความยาวไบต์ไม่ตรง → `Err` และ `cols` ไม่ลงบล็อก (Q4_K กับ cols=100) → `Err`
-- [ ] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน** (`cargo test -p qb-ml --lib llm::weights`)
-- [ ] **ขั้น 4: เขียนโค้ด** โดยใช้ `io::f16_to_f32` เดิมสำหรับ f16 ส่วน bf16 ใช้ `(u16 as u32) << 16` และใน `matmul_t` ให้ dequant ครั้งละหนึ่งแถวของ W ลงบัฟเฟอร์ของเธรด แล้วคูณกับทุกแถวของ x
-- [ ] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
-- [ ] **ขั้น 6: Commit** `feat(ml): weight matrices in f16, bf16 and GGUF quantized formats`
+- [x] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน** (`cargo test -p qb-ml --lib llm::weights`)
+- [x] **ขั้น 4: เขียนโค้ด** โดยใช้ `io::f16_to_f32` เดิมสำหรับ f16 ส่วน bf16 ใช้ `(u16 as u32) << 16` และใน `matmul_t` ให้ dequant ครั้งละหนึ่งแถวของ W ลงบัฟเฟอร์ของเธรด แล้วคูณกับทุกแถวของ x
+- [x] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
+- [x] **ขั้น 6: Commit** `feat(ml): weight matrices in f16, bf16 and GGUF quantized formats` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A3: อ่าน safetensors ทีละ tensor โดยคงชนิดเดิม
 
@@ -261,14 +277,14 @@ pub struct RawTensor { pub name: String, pub dtype: String, pub shape: Vec<usize
 pub fn for_each_safetensor(path: &Path, f: impl FnMut(RawTensor) -> Result<()>) -> Result<()>
 ```
 
-- [ ] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `io.rs` `mod tests`
+- [x] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `io.rs` `mod tests`
   - `raw_reader_keeps_dtype_and_matches_the_f32_reader`: เขียนไฟล์ชั่วคราวที่มี tensor F16, BF16, F32 (ใช้ `save_safetensors` หรือเขียนไบต์เองแบบเทสต์ `f16_special_values` ที่มีอยู่) แล้วอ่านด้วย `for_each_safetensor` ต้องได้ `dtype` ตรงกับไฟล์ และเมื่อแปลงเป็น f32 ต้องเท่ากับ `load_safetensors`
   - `raw_reader_reads_shards`: โฟลเดอร์ที่มีสอง shard กับ index.json ต้องได้ tensor ครบทุกชื่อ ชื่อละครั้งเดียว
   - `raw_reader_rejects_offsets_past_the_end`: header อ้าง `data_offsets` เกินขนาดไฟล์ → `Err` ที่มีชื่อ tensor
-- [ ] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
-- [ ] **ขั้น 3: เขียน `for_each_safetensor`** ตรวจว่า header ยาวไม่เกิน 100 MB และ offset ทุกตัวอยู่ในขนาดไฟล์ก่อนจะจองหน่วยความจำ
-- [ ] **ขั้น 4: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
-- [ ] **ขั้น 5: Commit** `feat(ml): stream safetensors one tensor at a time`
+- [x] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
+- [x] **ขั้น 3: เขียน `for_each_safetensor`** ตรวจว่า header ยาวไม่เกิน 100 MB และ offset ทุกตัวอยู่ในขนาดไฟล์ก่อนจะจองหน่วยความจำ
+- [x] **ขั้น 4: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
+- [x] **ขั้น 5: Commit** `feat(ml): stream safetensors one tensor at a time` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A4: `Decoder` และ inference บน CPU
 
@@ -315,7 +331,7 @@ impl Decoder {
 - sliding window: ตำแหน่ง i มองเห็น j ได้เมื่อ `i - j < window`
 - Mixtral: ใน task นี้ให้ config ที่มี `experts: Some(..)` error ว่า `"mixture-of-experts layers are not supported yet"` แล้ว Task A11 จะมาเอาออก (router ทำ softmax บนคะแนนของทุก expert แล้วเลือก top-k จากนั้น normalize น้ำหนักที่เลือกให้รวมเป็น 1 ตาม `MixtralSparseMoeBlock`)
 
-- [ ] **ขั้น 1: ขยาย `make_fixtures.py`** สร้างโมเดลสุ่มขนาดเล็กของทั้งหกตระกูลด้วยคลาสจริงของ transformers (`LlamaForCausalLM`, `MistralForCausalLM`, `Qwen2ForCausalLM`, `Qwen3ForCausalLM`, `GemmaForCausalLM`, `Phi3ForCausalLM`)
+- [x] **ขั้น 1: ขยาย `make_fixtures.py`** สร้างโมเดลสุ่มขนาดเล็กของทั้งหกตระกูลด้วยคลาสจริงของ transformers (`LlamaForCausalLM`, `MistralForCausalLM`, `Qwen2ForCausalLM`, `Qwen3ForCausalLM`, `GemmaForCausalLM`, `Phi3ForCausalLM`)
   - ขนาด: vocab 101, hidden 32, 2 layers, 4 heads, kv_heads 2, intermediate 48, max_position 32
   - เพิ่มเติมตามตระกูล:
     - mistral: `sliding_window=6`
@@ -325,17 +341,17 @@ impl Decoder {
   - ใช้ seed และการขยายน้ำหนักแบบเดียวกับ `tiny_gpt2()` (norm weight = 1 + 0.3·randn, ตัวอื่น = 0.3·randn)
   - `parity.safetensors` เก็บ `ids` (1×12), `logits`, `batch` (2×7), `batch_logits` และ `greedy` (ต่อ 5 token)
   - ใช้ `attn_implementation="eager"`
-- [ ] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `decoder.rs`
+- [x] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `decoder.rs`
   - `every_family_matches_transformers`: แต่ละโฟลเดอร์ `from_hf(dir, None)` แล้วตรวจ
     - (a) `logits(batch)` ห่างจาก `batch_logits` ≤ 1e-4
     - (b) ป้อนทีละ token ผ่าน cache (4 ตัวแรกพร้อมกัน ที่เหลือทีละตัว) ห่างจาก `logits` ≤ 1e-4
   - `sliding_window_is_applied`: tiny_mistral ที่ T=12 > window 6 ต้องผ่าน (a) และเมื่อปิด window เองในโค้ดเทสต์ต้องห่าง > 1e-3 (แปลว่าเทสต์มีผลจริง)
   - `q8_0_load_stays_close`: tiny_llama `from_hf(dir, Some(WKind::Q8_0))` logits ห่างจากค่าอ้างอิง ≤ 0.05 และ `params()` เท่าเดิม
   - `decoder_is_a_model_layer`: ห่อเป็น `Model` แล้ว `forward_mode` ได้ shape (2, 7, 101), `summary` มีคำว่า `Decoder(llama` และ `Optimizer` บนโมเดลนี้ต้อง error ว่า "cannot be trained" (ใส่การตรวจนี้ที่จุดที่ `ffi::nn` สร้าง optimizer หรือที่ `Model::params()` ถ้าว่าง)
-- [ ] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน** (`cargo test -p qb-ml --lib llm::decoder`)
-- [ ] **ขั้น 4: เขียน `Decoder`** โหลดผ่าน `for_each_safetensor` (A3) และ `config_from_hf` (A1) แปลงแต่ละ tensor เป็น `Matrix` (A2) ตาม dtype ใน `infer` ใช้ `Matrix::matmul_t` ส่วน rope ใช้ตาราง cos/sin ที่คำนวณครั้งเดียวจาก `inv_freq()` ยาว `cfg.context`
-- [ ] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
-- [ ] **ขั้น 6: Commit** `feat(ml): Llama-family decoder models with CPU inference`
+- [x] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน** (`cargo test -p qb-ml --lib llm::decoder`)
+- [x] **ขั้น 4: เขียน `Decoder`** โหลดผ่าน `for_each_safetensor` (A3) และ `config_from_hf` (A1) แปลงแต่ละ tensor เป็น `Matrix` (A2) ตาม dtype ใน `infer` ใช้ `Matrix::matmul_t` ส่วน rope ใช้ตาราง cos/sin ที่คำนวณครั้งเดียวจาก `inv_freq()` ยาว `cfg.context`
+- [x] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
+- [x] **ขั้น 6: Commit** `feat(ml): Llama-family decoder models with CPU inference` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A5: `generate`/`logits` ใช้กับ decoder, หยุดได้หลาย token, BOS
 
@@ -357,15 +373,15 @@ impl Tokenizer {
 - `generation_config.json` → `eos_token_id` (เลขเดียวหรือ list) รวมเข้า `stop_ids`
 - ถ้าโมเดลเป็น `Layer::Decoder` ตัวเดียว ให้ `generate` ใช้ `DecoderCache` เมื่อหน้าต่างเต็ม ให้ล้าง cache แล้ว infer ใหม่จาก 3/4 ท้ายของลำดับ (วิธีเดียวกับ GPT)
 
-- [ ] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน**
+- [x] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน**
   - `decoder_greedy_generation_matches_transformers`: ทั้งหกตระกูล `generate(.., temperature 0, stop &[])` ได้ 5 token ตรงกับ `greedy`
   - `decoder_generation_past_the_context_keeps_going`: tiny_llama (context 32) prompt 30 token ขอ 20 token ต้องได้ 20 token ไม่ error
   - `generation_stops_at_any_stop_id`: ใช้ token ที่ greedy ตัวที่ 3 เป็น stop ต้องได้ 3 token และ token สุดท้ายคือ stop
   - แก้เทสต์ GPT-2 เดิมทุกจุดให้ส่ง `&[]` หรือ `&[id]` แทน `None`/`Some(id)`
-- [ ] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
-- [ ] **ขั้น 3: เขียนโค้ด**
-- [ ] **ขั้น 4: รันเทสต์ `llm::` ทั้งหมดให้ผ่าน** (รวมเทสต์ GPT-2 เดิม)
-- [ ] **ขั้น 5: Commit** `feat(ml): generate with decoder models, several stop tokens and BOS`
+- [x] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
+- [x] **ขั้น 3: เขียนโค้ด**
+- [x] **ขั้น 4: รันเทสต์ `llm::` ทั้งหมดให้ผ่าน** (รวมเทสต์ GPT-2 เดิม)
+- [x] **ขั้น 5: Commit** `feat(ml): generate with decoder models, several stop tokens and BOS` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A6: Tokenizer แบบ Llama 3/Qwen2 และแบบ SentencePiece
 
@@ -393,21 +409,21 @@ impl Tokenizer {
 - ตัวตัดข้อความ Llama3/Qwen2 ให้เขียนด้วยมือแบบเดียวกับ `gpt2_pieces` และใช้ตาราง `is_letter`/`is_number` เดิม ห้ามเพิ่ม crate regex
 - SPM แบบใช้คะแนน: เริ่มจากทีละอักขระ (UTF-8 ตัวที่ไม่มีใน vocab ให้แตกเป็น `<0xNN>`) แล้ว merge คู่ที่ผลรวมมีคะแนนสูงสุดซ้ำไปเรื่อยๆ (ทำตาม `llm_tokenizer_spm` ของ llama.cpp)
 
-- [ ] **ขั้น 1: ขยาย `make_fixtures.py`**
+- [x] **ขั้น 1: ขยาย `make_fixtures.py`**
   - เทรน tokenizer ขนาด vocab 400 จากข้อความทดสอบที่มีภาษาอังกฤษ ไทย ตัวเลขยาว อีโมจิ และขึ้นบรรทัดซ้อน ด้วย `tokenizers` สามแบบ ได้แก่ ByteLevel + regex ของ Llama 3, ByteLevel + regex ของ Qwen2 และ `SentencePieceBPETokenizer` ที่เปิด byte_fallback
   - เทรน `sentencepiece` (model_type=bpe, byte_fallback=True, vocab 400) แล้วเขียน `tokens.json` จาก `sp.id_to_piece`/`get_score`/ชนิด
   - `encodings.json` เก็บข้อความ 15 ข้อความ พร้อม ids และข้อความที่ decode แล้ว จากไลบรารีต้นฉบับ
-- [ ] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน**
+- [x] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน**
   - `llama3_and_qwen2_splits_match_tokenizers`
   - `spm_bpe_json_matches_tokenizers`
   - `spm_scores_match_sentencepiece`: ทุกข้อความต้อง encode ได้ ids ตรงกัน และ decode ได้ตรงกัน
   - `spm_round_trips_thai_and_emoji`: `"สวัสดีครับ 🙂\n\tx"` ใน `tok_spm_bpe` และ `tok_spm_scores` ต้อง decode กลับได้ข้อความเดิมทุกตัวอักษร
   - `unknown_split_pattern_is_an_error`: แก้ regex ใน tokenizer.json ชั่วคราว แล้วต้องได้ error ตามข้อความข้างบน
   - เทสต์ GPT-2 BPE เดิมต้องยังผ่าน
-- [ ] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน**
-- [ ] **ขั้น 4: เขียนโค้ด**
-- [ ] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
-- [ ] **ขั้น 6: Commit** `feat(ml): Llama 3, Qwen2 and SentencePiece tokenizers`
+- [x] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน**
+- [x] **ขั้น 4: เขียนโค้ด**
+- [x] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
+- [x] **ขั้น 6: Commit** `feat(ml): Llama 3, Qwen2 and SentencePiece tokenizers` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A7: อ่านไฟล์ GGUF (โมเดล + tokenizer)
 
@@ -459,17 +475,17 @@ tokenizer:
 - `"llama"` → `spm_from_scores`
 - ส่วนที่ใช้ร่วมกัน: `bos_token_id`, `eos_token_id`, `eot_token_id`, `add_bos_token`
 
-- [ ] **ขั้น 1: ขยาย `make_fixtures.py`** ใช้ `gguf.GGUFWriter` เขียน tiny_llama จาก A4 (เรียงแถวของ Q/K ใหม่ให้เข้ากับ rope แบบ interleaved ด้วยสูตร `permute` ของ `convert_hf_to_gguf.py` ส่วน `LlamaModel`) ในสามชนิด F32 / Q8_0 / Q4_0 (`gguf.quants.quantize`) และ tiny_qwen2 เป็น F16 ใส่ tokenizer จาก `tok_spm_scores` (สำหรับ llama) และ `tok_qwen2` (สำหรับ qwen2) และให้ `tokenizer.chat_template` ของ tiny_qwen2 เป็นเทมเพลต Qwen2.5 ตัวเดียวกับ `templates/qwen25.json` ของ A8 (สคริปต์เก็บสตริงนี้ไว้ที่เดียวแล้วใช้ทั้งสองที่) ค่า logits อ้างอิงของชนิดที่ quantize ให้คำนวณจากโมเดล HF ที่แทนน้ำหนักด้วยค่า dequant แล้ว (โมเดลเดียวกันแต่ใช้น้ำหนักที่ถูก quantize แล้ว)
-- [ ] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน**
+- [x] **ขั้น 1: ขยาย `make_fixtures.py`** ใช้ `gguf.GGUFWriter` เขียน tiny_llama จาก A4 (เรียงแถวของ Q/K ใหม่ให้เข้ากับ rope แบบ interleaved ด้วยสูตร `permute` ของ `convert_hf_to_gguf.py` ส่วน `LlamaModel`) ในสามชนิด F32 / Q8_0 / Q4_0 (`gguf.quants.quantize`) และ tiny_qwen2 เป็น F16 ใส่ tokenizer จาก `tok_spm_scores` (สำหรับ llama) และ `tok_qwen2` (สำหรับ qwen2) และให้ `tokenizer.chat_template` ของ tiny_qwen2 เป็นเทมเพลต Qwen2.5 ตัวเดียวกับ `templates/qwen25.json` ของ A8 (สคริปต์เก็บสตริงนี้ไว้ที่เดียวแล้วใช้ทั้งสองที่) ค่า logits อ้างอิงของชนิดที่ quantize ให้คำนวณจากโมเดล HF ที่แทนน้ำหนักด้วยค่า dequant แล้ว (โมเดลเดียวกันแต่ใช้น้ำหนักที่ถูก quantize แล้ว)
+- [x] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน**
   - `gguf_models_match_their_references`: ทั้งสี่ไฟล์ logits ห่าง ≤ 1e-4 ทั้งแบบป้อนครั้งเดียวและทีละ token
   - `gguf_tokenizers_match`: `tokenizer_from_gguf` encode ข้อความใน `encodings.json` ได้ตรงกับไฟล์ต้นทาง
   - `gguf_metadata_and_template`: `chat_template_from_gguf` คืนสตริงที่เขียนไว้ และ `meta["general.architecture"]` เป็น `"llama"`
   - `gguf_truncated_file_is_an_error`: ตัดไฟล์ให้เหลือ 70% → `open` หรือ `from_gguf` คืน `Err` (ห้าม panic) ส่วน string ที่ประกาศความยาว 2^40 → `Err` โดยไม่จองหน่วยความจำ (จำกัด string ไว้ที่ 16 MB และ array ไว้ที่ 2^28 ตัว)
   - `gguf_unknown_quant_type_names_it`: แก้ชนิดของ tensor หนึ่งเป็น 10 (Q2_K) → error มีคำว่า `Q2_K`
-- [ ] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน**
-- [ ] **ขั้น 4: เขียนโค้ด**
-- [ ] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
-- [ ] **ขั้น 6: Commit** `feat(ml): load GGUF models and tokenizers`
+- [x] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน**
+- [x] **ขั้น 4: เขียนโค้ด**
+- [x] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
+- [x] **ขั้น 6: Commit** `feat(ml): load GGUF models and tokenizers` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A8: Chat template ด้วย minijinja
 
@@ -487,14 +503,14 @@ impl Tokenizer { pub fn chat_template(&self) -> Option<&str>; pub fn bos_text(&s
 - ฟังก์ชันที่เทมเพลตจริงเรียกใช้ต้องมีให้: `raise_exception(msg)` คืน error ที่มีข้อความนั้น และ `strftime_now(fmt)` คืนวันที่ปัจจุบันตาม fmt (ใช้ `std::time` แปลงวันที่เอง หรือใช้ jiff ถ้ามีใน workspace) ตัวแปรที่ส่งเข้าไป: `messages`, `bos_token`, `eos_token`, `add_generation_prompt`
 - เทมเพลตที่อ่านแล้ว parse ไม่ผ่าน ต้องได้ error ที่ขึ้นต้นด้วย `"chat template: "`
 
-- [ ] **ขั้น 1: ขยาย `make_fixtures.py`** ใส่ chat template ของจริงจากห้าตระกูล (ตัดมาเป็นสตริง) แล้วเรนเดอร์ 3 กรณีต่อเทมเพลตด้วย `transformers` `apply_chat_template(tokenize=False)`: user อย่างเดียว / system+user / system+user+assistant+user ทั้งแบบมีและไม่มี generation prompt สำหรับ llama31 ให้ส่ง `date_string="26 Jul 2024"` เป็น kwarg เพิ่ม (`apply_chat_template` ส่ง `**kwargs` เข้าเทมเพลตตามเอกสาร ส่วนชื่อ `date_string` มาจากตัวเทมเพลตของ Llama 3.1 เอง ให้ตรวจว่าเทมเพลตที่ใส่ใน fixture อ้างตัวแปรนี้จริง ถ้าไม่มี ให้ใช้ชื่อที่เทมเพลตอ้าง) แล้ว `render_chat` ต้องรับตัวแปรเพิ่มแบบเดียวกันได้: เพิ่มพารามิเตอร์ `extra: &serde_json::Map<String, Value>` ต่อท้าย ซึ่งเทสต์ใช้ส่ง `date_string` และ FFI ส่ง map ว่าง
-- [ ] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน**
+- [x] **ขั้น 1: ขยาย `make_fixtures.py`** ใส่ chat template ของจริงจากห้าตระกูล (ตัดมาเป็นสตริง) แล้วเรนเดอร์ 3 กรณีต่อเทมเพลตด้วย `transformers` `apply_chat_template(tokenize=False)`: user อย่างเดียว / system+user / system+user+assistant+user ทั้งแบบมีและไม่มี generation prompt สำหรับ llama31 ให้ส่ง `date_string="26 Jul 2024"` เป็น kwarg เพิ่ม (`apply_chat_template` ส่ง `**kwargs` เข้าเทมเพลตตามเอกสาร ส่วนชื่อ `date_string` มาจากตัวเทมเพลตของ Llama 3.1 เอง ให้ตรวจว่าเทมเพลตที่ใส่ใน fixture อ้างตัวแปรนี้จริง ถ้าไม่มี ให้ใช้ชื่อที่เทมเพลตอ้าง) แล้ว `render_chat` ต้องรับตัวแปรเพิ่มแบบเดียวกันได้: เพิ่มพารามิเตอร์ `extra: &serde_json::Map<String, Value>` ต่อท้าย ซึ่งเทสต์ใช้ส่ง `date_string` และ FFI ส่ง map ว่าง
+- [x] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน**
   - `templates_match_transformers`: ทุกกรณีของทุกไฟล์ต้องได้สตริงตรงกันทุกไบต์
   - `template_errors_are_reported`: เทมเพลต `{{ raise_exception('no system') }}` → error มีคำว่า `no system` และเทมเพลต `{% for %}` → error ขึ้นต้นด้วย `chat template: `
-- [ ] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน**
-- [ ] **ขั้น 4: เขียนโค้ด**
-- [ ] **ขั้น 5: รันเทสต์ให้ผ่าน** และคอมไพล์ qb-ml สำหรับ wasm ให้ผ่าน (`cargo check -p qb-ml --target wasm32-unknown-unknown`) clippy ต้องสะอาด
-- [ ] **ขั้น 6: Commit** `feat(ml): render model chat templates with minijinja`
+- [x] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน**
+- [x] **ขั้น 4: เขียนโค้ด**
+- [x] **ขั้น 5: รันเทสต์ให้ผ่าน** และคอมไพล์ qb-ml สำหรับ wasm ให้ผ่าน (`cargo check -p qb-ml --target wasm32-unknown-unknown`) clippy ต้องสะอาด
+- [x] **ขั้น 6: Commit** `feat(ml): render model chat templates with minijinja` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A9: BASIC API, เอกสาร, ตัวอย่าง
 
@@ -538,20 +554,20 @@ export (`ffi/llm.rs`): `qb_ml_llm_bot_new(model) -> i64`, `_set(b, name, value)`
 - `LocalBot::ask` = เรนเดอร์เทมเพลต → encode (ไม่เติม BOS ซ้ำ เพราะเทมเพลตใส่ไว้แล้ว) → generate โดยหยุดที่ `stop_ids()` → decode โดยไม่รวม token หยุด
 - โมเดลที่ไม่มีเทมเพลตใช้รูปแบบสำรองตาม "การตัดสินใจออกแบบ" ข้อ 10 (ทำเป็น `fn fallback_prompt(messages: &Value) -> String` ใน `template.rs`) และเพิ่มข้อความ `"\nUser:"` เป็นตัวหยุดแบบข้อความ (ตัดคำตอบตรงที่เจอ)
 
-- [ ] **ขั้น 1: เขียนเทสต์ FFI ที่ยังไม่ผ่าน** ใน `ffi/llm.rs` `mod tests` (ใช้ฟังก์ชัน fixture ที่มีอยู่แล้วบรรทัด ~380)
+- [x] **ขั้น 1: เขียนเทสต์ FFI ที่ยังไม่ผ่าน** ใน `ffi/llm.rs` `mod tests` (ใช้ฟังก์ชัน fixture ที่มีอยู่แล้วบรรทัด ~380)
   - `load_any_model_through_ffi`: `qb_ml_llm_load` กับ tiny_gpt2, tiny_qwen2 และ `gguf/tiny_llama_q4_0.gguf` คืน handle > 0 ทั้งสามไฟล์ และ `info` ของตัวที่สองขึ้นต้นด้วย `"qwen2:"`
   - `loaded_models_carry_their_tokenizer`: หลัง `qb_ml_llm_load(tiny_qwen2)` แล้ว `qb_ml_llm_tokenizer(model) > 0` และ `generate` ที่ส่ง tok = 0 ได้ผลเท่ากับส่ง tokenizer ตรงๆ ส่วนโมเดลจาก `LLM_GPT` ที่ไม่ได้แนบ tokenizer → error ข้อความตามข้างบน
   - `chat_prompt_through_ffi`: โมเดล `gguf/tiny_qwen2_f16.gguf` กับข้อความ `[{"role":"user","content":"hi"}]` ต้องได้สตริงเดียวกับ `want` ของกรณี "user อย่างเดียว + generation prompt" ใน `templates/qwen25.json` (แทนข้อความ user ในกรณีนั้นด้วย `hi` ตอนสร้าง fixture)
   - `chat_without_template_uses_the_fallback`: tiny_gpt2 (ไม่มีเทมเพลต) กับ system `"Be brief."` และ user `"hi"` → `LLM_ChatPrompt$` ได้ `"Be brief.\n\nUser: hi\nAssistant:"` และ `LLM_Info$` มีคำว่า `fallback chat format`
   - `local_bot_remembers_the_conversation` (ใน `bot.rs`): tiny_llama, temperature 0, ถามสองครั้ง → `messages_json` มี 4 ข้อความเรียง user/assistant/user/assistant, `forget` แล้วเหลือแค่ system, `history` → `restore` ได้สถานะเดิม, `add("robot", ..)` → error, `set("colour", ..)` → error ที่มีคำว่า `temperature`
-- [ ] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
-- [ ] **ขั้น 3: เขียน export และตัวห่อใน `llm.bas`** (คอมเมนต์หัวไฟล์ต้องอัปเดตตัวอย่างให้ใช้ `LLM_Load`) แล้วรัน `gen-library.ps1`
-- [ ] **ขั้น 4: เขียนเอกสาร**
+- [x] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
+- [x] **ขั้น 3: เขียน export และตัวห่อใน `llm.bas`** (คอมเมนต์หัวไฟล์ต้องอัปเดตตัวอย่างให้ใช้ `LLM_Load`) แล้วรัน `gen-library.ps1`
+- [x] **ขั้น 4: เขียนเอกสาร**
   - หัวข้อ `## llm` ทั้งสองภาษา: เพิ่มย่อหน้า "โมเดลที่โหลดได้" (ตารางตระกูลแบบย่อ, GGUF และชนิด quantization, ตัวเลือก q8_0) และประโยค "อยากคุยกับโมเดล ใช้ `DIM bot AS AI` แล้ว `bot.UseModel m` (ดูหัวข้อ ai)" กับ `LLM_ChatPrompt$` แล้วแก้บรรทัด `LLM_LoadGPT2` ให้เป็น `LLM_Load`
   - ตัวอย่างโค้ดที่ต้องใช้ไฟล์โมเดลจริงให้ใส่ `<!-- docs-test: skip needs a model file -->`
-- [ ] **ขั้น 5: conformance** `ml_llm_chat.bas` โหลด `crates/runtime/ml/tests/llm/gguf/tiny_llama_q8_0.gguf` ด้วยพาธที่อิงจากโฟลเดอร์ของ case (ดูว่า case อื่นอ้างไฟล์อย่างไร ถ้า runner ไม่รองรับพาธ ให้ข้ามการโหลดแล้วทดสอบแค่ `LLM_ChatPrompt$` กับ `LLM_Info$` ของ tokenizer/โมเดลที่สร้างในโปรแกรม) พิมพ์ `LLM_Info$` และผล greedy 5 token ออกมา แล้วเขียน `.deviation` แบบเดียวกับ `ml_llm.deviation`
-- [ ] **ขั้น 6: ตรวจ** สคริปต์ buildlock `llm-a9`: `cargo test -p qb-ml`, `cargo clippy -p qb-ml --all-targets -- -D warnings`, `scripts\setup_win.cmd` (QBNEX_CI=1), `cargo run -p qbnex-conformance -- --qb D:\QBNex-Rust\qb.exe --filter ml_llm` แล้วรัน `D:\QBNex-Rust\qb.exe` คอมไพล์ `examples\stdlib\ai_gpt2_hf.bas` ให้ผ่าน (แค่คอมไพล์)
-- [ ] **ขั้น 7: Commit** `feat(llm): LLM_Load for every supported model, chat templates and a local chat bot`
+- [x] **ขั้น 5: conformance** `ml_llm_chat.bas` โหลด `crates/runtime/ml/tests/llm/gguf/tiny_llama_q8_0.gguf` ด้วยพาธที่อิงจากโฟลเดอร์ของ case (ดูว่า case อื่นอ้างไฟล์อย่างไร ถ้า runner ไม่รองรับพาธ ให้ข้ามการโหลดแล้วทดสอบแค่ `LLM_ChatPrompt$` กับ `LLM_Info$` ของ tokenizer/โมเดลที่สร้างในโปรแกรม) พิมพ์ `LLM_Info$` และผล greedy 5 token ออกมา แล้วเขียน `.deviation` แบบเดียวกับ `ml_llm.deviation`
+- [x] **ขั้น 6: ตรวจ** สคริปต์ buildlock `llm-a9`: `cargo test -p qb-ml`, `cargo clippy -p qb-ml --all-targets -- -D warnings`, `scripts\setup_win.cmd` (QBNEX_CI=1), `cargo run -p qbnex-conformance -- --qb D:\QBNex-Rust\qb.exe --filter ml_llm` แล้วรัน `D:\QBNex-Rust\qb.exe` คอมไพล์ `examples\stdlib\ai_gpt2_hf.bas` ให้ผ่าน (แค่คอมไพล์)
+- [x] **ขั้น 7: Commit** `feat(llm): LLM_Load for every supported model, chat templates and a local chat bot` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A12: stream คำตอบของโมเดลในเครื่องทีละชิ้น
 
@@ -580,15 +596,15 @@ export: `qb_ml_llm_bot_start`, `qb_ml_llm_bot_more`, `qb_ml_llm_bot_piece` (TYPE
 - `stop_text` (รูปแบบสำรอง `"\nUser:"`) ต้องไม่หลุดออกไปบนจอ: กักข้อความท้ายไว้ยาวเท่ากับ `stop_text` จนกว่าจะแน่ใจว่าไม่ใช่จุดเริ่มของมัน
 - `LocalBot::ask` (A9) ให้เขียนใหม่เป็น `start` แล้ววน `more`/`piece` จนจบ เพื่อให้มีทางเดียว
 
-- [ ] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน**
+- [x] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน**
   - `session_matches_generate`: ใช้ tiny_llama ที่ greedy ข้อความที่ต่อกันจาก `next_piece` ทุกชิ้นต้องเท่ากับ decode ของ `generate`
   - `stream_never_splits_a_character`: tokenizer `tok_qwen2` (ByteLevel) กับข้อความไทย `"ภาษาไทยสวัสดี"` แล้วจำลองการปล่อยทีละ token ของข้อความนี้ (ฟังก์ชันภายในที่รับ ids ตรงๆ) ทุกชิ้นต้องผ่าน `std::str::from_utf8` ได้และต่อกันได้ข้อความเดิม
   - `stop_text_is_not_shown`: ป้อน token ที่ decode เป็น `"ok\nUser: x"` → ข้อความที่ปล่อยออกรวมแล้วต้องเป็น `"ok"`
   - `bot_stream_equals_ask`: `LocalBot` สองตัวที่ตั้งเหมือนกัน (temperature 0) ตัวหนึ่ง `ask` อีกตัว `start` + `more`/`piece` จนจบ → ข้อความเท่ากันและประวัติเท่ากัน
-- [ ] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
-- [ ] **ขั้น 3: เขียนโค้ดและ export** (ไม่มีตัวห่อ BASIC ใน task นี้ Task C1 เป็นผู้ใช้)
-- [ ] **ขั้น 4: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
-- [ ] **ขั้น 5: Commit** `feat(llm): stream local model answers piece by piece`
+- [x] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
+- [x] **ขั้น 3: เขียนโค้ดและ export** (ไม่มีตัวห่อ BASIC ใน task นี้ Task C1 เป็นผู้ใช้)
+- [x] **ขั้น 4: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
+- [x] **ขั้น 5: Commit** `feat(llm): stream local model answers piece by piece` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A13: ดาวน์โหลดโมเดลจาก Hugging Face ให้อัตโนมัติ (`hf:`)
 
@@ -621,7 +637,7 @@ export: `qb_ext_hub_start(ref)` (เริ่มดาวน์โหลดใ�
 - ถ้าไฟล์ครบอยู่ใน cache แล้ว ไม่ต้องต่อเน็ตเลย (ใช้งานออฟไลน์ได้)
 - BASIC: `LLM_Load("hf:...")` และ `LLM_Load("qwen-0.5b")` ดาวน์โหลดแบบรอจนเสร็จโดยไม่แสดงอะไร (ชั้นล่าง) ส่วนการแสดงความคืบหน้าบนจออยู่ใน TYPE `AI` (Task C1) `llm.bas` ทำ `LLM_Load` ให้เรียก `qb_ext_hub_resolve` แล้วถ้าได้ `hf:` ให้ `qb_ext_hub_start` และรอด้วย `_LIMIT 20` จน progress เป็น 1 หรือ -1
 
-- [ ] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `hub.rs` ใช้ `testserver::start_scripted` (B2 ถ้ายังไม่มีให้ทำใน task นี้) และตั้ง env `QBNEX_HF_ENDPOINT` ให้ชี้ไปที่เซิร์ฟเวอร์จำลอง (ค่าเริ่มต้น `https://huggingface.co`) และ `QBNEX_MODELS` ให้ชี้ไปที่โฟลเดอร์ชั่วคราว
+- [x] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `hub.rs` ใช้ `testserver::start_scripted` (B2 ถ้ายังไม่มีให้ทำใน task นี้) และตั้ง env `QBNEX_HF_ENDPOINT` ให้ชี้ไปที่เซิร์ฟเวอร์จำลอง (ค่าเริ่มต้น `https://huggingface.co`) และ `QBNEX_MODELS` ให้ชี้ไปที่โฟลเดอร์ชั่วคราว
   - `parse_refs`: ทั้งสองรูปแบบ และ `@revision` และ `hf:onlyowner` → `Err`
   - `cache_dir_per_os`: ตรวจว่า `QBNEX_MODELS` มาก่อน (ส่วนแต่ละ OS ตรวจด้วย `cfg` เท่าที่รันบนเครื่องนั้นได้)
   - `file_is_downloaded_once`: เรียก `fetch` สองครั้ง → เซิร์ฟเวอร์ได้ request ครั้งเดียว
@@ -630,10 +646,10 @@ export: `qb_ext_hub_start(ref)` (เริ่มดาวน์โหลดใ�
   - `repo_download_takes_only_model_files`: รายชื่อไฟล์มี `README.md` กับ `onnx/model.onnx` ด้วย → ไม่ถูกดาวน์โหลด
   - `aliases_resolve`: `alias("Qwen-0.5B")` ได้ค่าเดียวกับ `alias("qwen-0.5b")`, ชื่อที่ไม่มี → `None`, ทุกแถวใน `aliases()` ผ่าน `parse_ref`
   - `aliases_exist_online` (`#[ignore]` เพราะต้องใช้เน็ต): ทุกไฟล์ในตารางตอบ 200 กับ HEAD (รันมือครั้งเดียวตอนทำ task นี้ แล้วรายงานผล)
-- [ ] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน** (`cargo test -p qb-ext --lib hub`)
-- [ ] **ขั้น 3: เขียนโค้ด, export, ตัวห่อ**, รัน `gen-library.ps1` และเขียนเอกสาร (ที่เก็บ cache, วิธีลบ, `HF_TOKEN`, `QBNEX_MODELS`, ขนาดไฟล์ที่ควรเริ่ม: โมเดล 0.5B–1.5B แบบ q4)
-- [ ] **ขั้น 4: รันเทสต์ให้ผ่าน**, clippy ของ qb-ext และ `cargo check -p qb-ext --target wasm32-unknown-unknown` (ใน wasm ให้ `fetch` คืน error แบบเดียวกับ HTTP)
-- [ ] **ขั้น 5: Commit** `feat(llm): download models from Hugging Face with hf: paths`
+- [x] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน** (`cargo test -p qb-ext --lib hub`)
+- [x] **ขั้น 3: เขียนโค้ด, export, ตัวห่อ**, รัน `gen-library.ps1` และเขียนเอกสาร (ที่เก็บ cache, วิธีลบ, `HF_TOKEN`, `QBNEX_MODELS`, ขนาดไฟล์ที่ควรเริ่ม: โมเดล 0.5B–1.5B แบบ q4)
+- [x] **ขั้น 4: รันเทสต์ให้ผ่าน**, clippy ของ qb-ext และ `cargo check -p qb-ext --target wasm32-unknown-unknown` (ใน wasm ให้ `fetch` คืน error แบบเดียวกับ HTTP)
+- [x] **ขั้น 5: Commit** `feat(llm): download models from Hugging Face with hf: paths` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A10: inference ของ decoder บน GPU
 
@@ -653,13 +669,13 @@ pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv
 - ขอบเขต: เฉพาะน้ำหนัก F32/F16/BF16 (ตอนอัปโหลดให้แปลงเป็น f32) ถ้ามี Matrix ที่ quantize อยู่แม้แต่ตัวเดียว `to_device(gpu)` ต้อง error ว่า `"quantized weights run on the CPU only"` แล้วทุกอย่างยังอยู่บน CPU
 - MoE ไม่ขึ้น GPU (error ข้อความเดียวกันแต่เปลี่ยนเหตุผลเป็น `"mixture-of-experts models run on the CPU only"`)
 
-- [ ] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `gpu/tests.rs` ทำแบบเดียวกับ `gpt2_inference_on_the_gpu_matches_transformers` (ใช้ `gpu_or_skip()`)
+- [x] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `gpu/tests.rs` ทำแบบเดียวกับ `gpt2_inference_on_the_gpu_matches_transformers` (ใช้ `gpu_or_skip()`)
   - `decoder_inference_on_the_gpu_matches_the_cpu`: ทั้งหกตระกูลของ A4 (ไม่รวม mixtral) ทั้งแบบป้อนครั้งเดียวและทีละ token ห่าง ≤ 1e-3
   - `quantized_decoder_stays_on_the_cpu`
-- [ ] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน** (`cargo test -p qb-ml --features gpu --lib gpu::tests::decoder`)
-- [ ] **ขั้น 3: เขียน kernel และ `decoder_gpu::infer`** (ตามแบบ `llm/gpu.rs` เดิม)
-- [ ] **ขั้น 4: รันเทสต์ให้ผ่าน** ทั้งแบบมีและไม่มีฟีเจอร์ `gpu` และ clippy ทั้งสองแบบต้องสะอาด
-- [ ] **ขั้น 5: Commit** `feat(ml): run decoder models on the GPU`
+- [x] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน** (`cargo test -p qb-ml --features gpu --lib gpu::tests::decoder`)
+- [x] **ขั้น 3: เขียน kernel และ `decoder_gpu::infer`** (ตามแบบ `llm/gpu.rs` เดิม)
+- [x] **ขั้น 4: รันเทสต์ให้ผ่าน** ทั้งแบบมีและไม่มีฟีเจอร์ `gpu` และ clippy ทั้งสองแบบต้องสะอาด
+- [x] **ขั้น 5: Commit** `feat(ml): run decoder models on the GPU` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task A11: Mixtral (MoE)
 
@@ -671,12 +687,12 @@ pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv
 
 ส่วนที่เหลือของตัวโหลดและ inference ของ MoE ต่อจาก A4 (ใน A4 ให้ `experts: Some(..)` error ว่า `"mixture-of-experts layers are not supported yet"` ก่อน แล้วค่อยเอาออกใน task นี้)
 
-- [ ] **ขั้น 1: ขยาย `make_fixtures.py`** สร้าง `MixtralForCausalLM` ตามขนาดใน A4 โดยตั้ง `num_local_experts=4`, `num_experts_per_tok=2` และเขียน GGUF ด้วย tensor `ffn_{gate,up,down}_exps` กับ `ffn_gate_inp`
-- [ ] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน** `mixtral_matches_transformers` (HF และ GGUF, ป้อนครั้งเดียวและทีละ token, ห่าง ≤ 1e-4) และ `mixtral_greedy_generation_matches_transformers`
-- [ ] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน**
-- [ ] **ขั้น 4: เขียนโค้ด** (คำนวณ expert ทีละ token แบบขนานด้วย rayon)
-- [ ] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
-- [ ] **ขั้น 6: Commit** `feat(ml): Mixtral mixture-of-experts models`
+- [x] **ขั้น 1: ขยาย `make_fixtures.py`** สร้าง `MixtralForCausalLM` ตามขนาดใน A4 โดยตั้ง `num_local_experts=4`, `num_experts_per_tok=2` และเขียน GGUF ด้วย tensor `ffn_{gate,up,down}_exps` กับ `ffn_gate_inp`
+- [x] **ขั้น 2: เขียนเทสต์ที่ยังไม่ผ่าน** `mixtral_matches_transformers` (HF และ GGUF, ป้อนครั้งเดียวและทีละ token, ห่าง ≤ 1e-4) และ `mixtral_greedy_generation_matches_transformers`
+- [x] **ขั้น 3: รันให้เห็นว่าไม่ผ่าน**
+- [x] **ขั้น 4: เขียนโค้ด** (คำนวณ expert ทีละ token แบบขนานด้วย rayon)
+- [x] **ขั้น 5: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
+- [x] **ขั้น 6: Commit** `feat(ml): Mixtral mixture-of-experts models` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ---
 
@@ -749,7 +765,7 @@ pub fn parse_reply(api: Api, status: u16, body: &[u8]) -> Result<Reply, String>
 - **Error (status ≥ 400):** `Err(format!("{api} {status}: {message}"))` message มาจาก `error.message` (Anthropic ใช้ `{"type":"error","error":{"type","message"}}` ส่วน OpenAI กับ Gemini ก็ใช้ object `error` ที่มี `message` แต่เอกสารที่อ่านไม่ได้แสดงตัวอย่าง body เต็มของสองเจ้านี้ ดังนั้นต้องอ่านแบบไม่บังคับ) ถ้าอ่านไม่ได้ ใช้ 200 ไบต์แรกของ body ถ้า body ไม่ใช่ JSON → `Err("{api}: the answer is not JSON")`
 - ถ้ามี header `Retry-After` ในคำตอบ 429/503 ให้ต่อท้าย error ว่า `" (retry after {n} s)"` แต่ไม่ต้อง retry เอง
 
-- [ ] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `chat.rs` `mod tests`
+- [x] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน** ใน `chat.rs` `mod tests`
   - `anthropic_request_shape`: system + 2 รอบ ต้องได้ URL, header สามตัว และ body ที่ parse แล้วเท่ากับ JSON ที่คาดไว้ (เทียบเป็น `serde_json::Value`) และเมื่อตั้ง temperature แล้ว body ต้องไม่มี key `temperature`
   - `openai_request_shape`: preset `openai` ใช้ `max_completion_tokens` แต่ preset `ollama` ใช้ `max_tokens` และไม่มี header `Authorization`
   - `gemini_request_shape`: assistant กลายเป็น role `model` และ system อยู่ใน `systemInstruction`
@@ -758,10 +774,10 @@ pub fn parse_reply(api: Api, status: u16, body: &[u8]) -> Result<Reply, String>
   - `deepseek_and_llamacpp_urls`: preset `deepseek` ได้ URL `https://api.deepseek.com/chat/completions` และ preset `llamacpp` ได้ `http://127.0.0.1:9931/v1/chat/completions`
   - `errors_and_refusals`: 401 ของแต่ละ API ให้ข้อความที่มี status กับ message; Anthropic ที่ `stop_reason: "refusal"` → `Err` และ body `"<html>"` → `Err` ว่าไม่ใช่ JSON
   - `missing_key_and_unknown_service`
-- [ ] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน** (`cargo test -p qb-ext --lib chat`)
-- [ ] **ขั้น 3: เขียนโค้ด**
-- [ ] **ขั้น 4: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
-- [ ] **ขั้น 5: Commit** `feat(ext): chat request and reply formats for Anthropic, OpenAI and Gemini`
+- [x] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน** (`cargo test -p qb-ext --lib chat`)
+- [x] **ขั้น 3: เขียนโค้ด**
+- [x] **ขั้น 4: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
+- [x] **ขั้น 5: Commit** `feat(ext): chat request and reply formats for Anthropic, OpenAI and Gemini` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task B2: ส่งจริงผ่าน HTTP + เซิร์ฟเวอร์จำลองสำหรับเทสต์
 
@@ -779,15 +795,15 @@ pub fn start_scripted(replies: Vec<(u16, String, Vec<Vec<u8>>, bool)>) -> (Strin
 impl Chat { pub fn ask(&mut self, text: &str) -> Result<Reply, String> }  // เพิ่ม user เข้า history, ส่ง, ถ้าสำเร็จเพิ่ม assistant ถ้าไม่สำเร็จเอา user ที่เพิ่งเพิ่มออก
 ```
 
-- [ ] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน**
+- [x] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน**
   - `ask_round_trip_against_a_local_server`: ทั้งสาม API ตั้ง `base_url` เป็นเซิร์ฟเวอร์จำลอง แล้ว `ask("hi")` ได้ข้อความที่ตอบ history ยาว 2 และ `Seen` มี path กับ header ถูกต้อง
   - `failed_ask_leaves_history_unchanged`: เซิร์ฟเวอร์ตอบ 500 → `Err` และ history ไม่เปลี่ยน
   - `errors_never_contain_the_key`: ตั้ง key `"sk-secret-123"` แล้วให้เซิร์ฟเวอร์ตอบ 401 พร้อม message ที่สะท้อน header กลับมา (body `{"error":{"message":"bad key sk-secret-123"}}`) ข้อความ error ต้องไม่มี `sk-secret-123` (ให้แทนด้วย `***` ทุกที่ก่อนคืน)
   - `refused_connection_names_the_service`: base_url ชี้ไปที่พอร์ตปิด → `Err` ขึ้นต้นด้วยชื่อ API
-- [ ] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
-- [ ] **ขั้น 3: เขียน `start_scripted` และ `Chat::ask`** (ใช้ `http::request` เดิม ใน wasm ให้คืน error แบบเดียวกับ http)
-- [ ] **ขั้น 4: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
-- [ ] **ขั้น 5: Commit** `feat(ext): send chat requests and keep the conversation`
+- [x] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
+- [x] **ขั้น 3: เขียน `start_scripted` และ `Chat::ask`** (ใช้ `http::request` เดิม ใน wasm ให้คืน error แบบเดียวกับ http)
+- [x] **ขั้น 4: รันเทสต์ให้ผ่าน** และ clippy ต้องสะอาด
+- [x] **ขั้น 5: Commit** `feat(ext): send chat requests and keep the conversation` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task B3: Streaming (SSE) แบบถามหาชิ้นข้อความ
 
@@ -815,14 +831,14 @@ impl Stream { pub fn next(&self) -> Option<String>; pub fn done(&self) -> bool; 
 
 ถ้าการเชื่อมต่อจบก่อนเจอ Done ให้ `error = "the {api} stream ended before the answer was complete"` และ `done = true`
 
-- [ ] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน**
+- [x] **ขั้น 1: เขียนเทสต์ที่ยังไม่ผ่าน**
   - `sse_parser_handles_split_chunks`: ป้อนข้อความ SSE ตัวอย่างของ Anthropic (ตามลำดับใน `curl/examples.md` ของ claude-api: `message_start` … `message_stop`) ที่หั่นทีละ 7 ไบต์ ต้องได้เหตุการณ์เท่ากับการป้อนทีเดียว
   - `stream_each_api_against_a_local_server`: เซิร์ฟเวอร์จำลองส่ง 3 ชิ้นแยกกัน วน `next()` จนกว่า `done()` ข้อความที่ต่อกันต้องเท่ากับคำตอบเต็ม และ history ได้รับ assistant
   - `stream_cut_short_ends_with_an_error`: เซิร์ฟเวอร์ตัดการเชื่อมต่อหลังชิ้นแรก → ภายใน 5 วินาที `done()` เป็นจริงและ `error()` มีคำว่า `ended before`
-- [ ] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
-- [ ] **ขั้น 3: เขียนโค้ด** ใน `request_stream` ให้ใช้ redirect/TLS/timeout ร่วมกับ `request_with_roots` (แยกเป็นฟังก์ชันภายในที่ใช้ร่วมกัน ไม่คัดลอกโค้ด)
-- [ ] **ขั้น 4: รันเทสต์ให้ผ่าน** และเทสต์ http เดิมต้องยังผ่าน clippy ต้องสะอาด
-- [ ] **ขั้น 5: Commit** `feat(ext): stream chat answers piece by piece`
+- [x] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
+- [x] **ขั้น 3: เขียนโค้ด** ใน `request_stream` ให้ใช้ redirect/TLS/timeout ร่วมกับ `request_with_roots` (แยกเป็นฟังก์ชันภายในที่ใช้ร่วมกัน ไม่คัดลอกโค้ด)
+- [x] **ขั้น 4: รันเทสต์ให้ผ่าน** และเทสต์ http เดิมต้องยังผ่าน clippy ต้องสะอาด
+- [x] **ขั้น 5: Commit** `feat(ext): stream chat answers piece by piece` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task B4: export ของ chat สำหรับ TYPE `AI` และเซิร์ฟเวอร์จำลอง
 
@@ -838,15 +854,15 @@ impl Stream { pub fn next(&self) -> Option<String>; pub fn done(&self) -> bool; 
 - ส่งข้อความกลับด้วยกลไก result buffer เดิมของ qb-ext (ทำแบบเดียวกับ `qb_ext_http` + `Ext_Result$`)
 - เพิ่ม export สำหรับเทสต์ `qb_ext_test_chat_server(api: i32, reply_p, reply_l) -> i64` ที่คืน base URL ผ่าน result buffer (ตามแบบ `qb_ext_test_http_server`) ให้ conformance ใช้โดยไม่ออก internet เซิร์ฟเวอร์นี้ตอบได้หลายครั้ง (อย่างน้อย 8 request) ทั้งแบบปกติและแบบ stream (ดูจาก `"stream": true` ใน body) ในรูปแบบของ API ที่เลือก ถ้า reply เป็นสตริง `"{count}"` ให้แทนด้วยจำนวน message ที่ได้รับใน request นั้น (Task C1 ใช้ตรวจว่าส่งประวัติครบ)
 
-- [ ] **ขั้น 1: เขียนเทสต์ FFI ที่ยังไม่ผ่าน** ใน `ffi.rs` `mod tests`
+- [x] **ขั้น 1: เขียนเทสต์ FFI ที่ยังไม่ผ่าน** ใน `ffi.rs` `mod tests`
   - `chat_ffi_round_trip`: ทั้งสาม API กับเซิร์ฟเวอร์จำลอง: new → set base_url/key → ask สองครั้ง (ครั้งที่สองเซิร์ฟเวอร์ตอบ `{count}` ต้องได้ `3`) → start + more/piece จนจบได้ข้อความเต็ม → tokens > 0 → free แล้ว handle เดิมต้อง error
   - `chat_more_blocks_without_spinning`: เซิร์ฟเวอร์ส่งชิ้นห่างกัน 200 ms → `more` คืน 1 สามครั้งแล้ว 0 และเวลา CPU ของเธรดเทสต์น้อยกว่าครึ่งของเวลาที่ผ่านไป (ถ้าวัดเวลา CPU ข้ามระบบไม่ได้ ให้ตรวจแค่จำนวนครั้งที่ `more` ถูกเรียกเท่ากับ 4)
   - `chat_spec_parsing`: `"anthropic"`, `"ollama:llama3.2:3b"` (โมเดลคือ `llama3.2:3b`), `"nope"` → error ที่ลิสต์ชื่อบริการ, `"openai"` เปล่า → `model is required for openai`
   - `info_never_shows_the_key`
-- [ ] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
-- [ ] **ขั้น 3: เขียน export** (ไม่มีไฟล์ `.bas` ใน task นี้)
-- [ ] **ขั้น 4: ตรวจ** สคริปต์ buildlock `chat-b4`: `cargo test -p qb-ext`, clippy ของ qb-ext, `cargo check -p qb-ext --target wasm32-unknown-unknown`
-- [ ] **ขั้น 5: Commit** `feat(ext): chat exports for Anthropic, OpenAI-compatible and Gemini APIs`
+- [x] **ขั้น 2: รันให้เห็นว่าไม่ผ่าน**
+- [x] **ขั้น 3: เขียน export** (ไม่มีไฟล์ `.bas` ใน task นี้)
+- [x] **ขั้น 4: ตรวจ** สคริปต์ buildlock `chat-b4`: `cargo test -p qb-ext`, clippy ของ qb-ext, `cargo check -p qb-ext --target wasm32-unknown-unknown`
+- [x] **ขั้น 5: Commit** `feat(ext): chat exports for Anthropic, OpenAI-compatible and Gemini APIs` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ---
 
@@ -910,20 +926,20 @@ p$ = AI_Download("qwen-1.5b")          ' FUNCTION AI_Download$ (ref AS STRING)  
 - `bot.Option` ส่งต่อไปที่ `set` ของชั้นล่าง ชื่อที่ไม่รู้จักให้ error ที่ลิสต์ชื่อที่ใช้ได้ ส่วน `progress=off` จัดการใน BASIC (ไม่พิมพ์ความคืบหน้าดาวน์โหลด)
 - ไม่ใช้ thread หรือ `_LIMIT` วนรอระหว่าง stream: `More` บล็อกใน Rust เอง (B4 ใช้ Condvar, A12 สร้าง token ในเธรดเดียวกัน)
 
-- [ ] **ขั้น 0: ตรวจ syntax ก่อนเขียนอะไร** เขียนโปรแกรมทดลองใน `target\ai-c1\probe.bas` ที่มี TYPE ชื่อ `AI` และ SUB `AI_System`, `AI_Say`, FUNCTION `AI_More&` แล้วเรียก `bot.System "x"`, `bot.Say "y"`, `DO WHILE bot.More ... LOOP`, `PRINT bot.Ask("z")`, `DIM team(1 TO 2) AS AI: team(1).Say "a"`, และ `SUB T (b AS AI): b.Say "q": END SUB` คอมไพล์ด้วย `D:\QBNex-Rust\qb.exe` ถ้า `bot.System` ใช้ไม่ได้ เปลี่ยนเป็น `Persona` ทั้งแผนตามข้อ 11 ถ้าอย่างอื่นใช้ไม่ได้ ให้หยุดและรายงานเจ้าของ (อย่าแก้คอมไพเลอร์ใน task นี้)
-- [ ] **ขั้น 1: เขียน conformance ที่ยังไม่ผ่าน**
+- [x] **ขั้น 0: ตรวจ syntax ก่อนเขียนอะไร** เขียนโปรแกรมทดลองใน `target\ai-c1\probe.bas` ที่มี TYPE ชื่อ `AI` และ SUB `AI_System`, `AI_Say`, FUNCTION `AI_More&` แล้วเรียก `bot.System "x"`, `bot.Say "y"`, `DO WHILE bot.More ... LOOP`, `PRINT bot.Ask("z")`, `DIM team(1 TO 2) AS AI: team(1).Say "a"`, และ `SUB T (b AS AI): b.Say "q": END SUB` คอมไพล์ด้วย `D:\QBNex-Rust\qb.exe` ถ้า `bot.System` ใช้ไม่ได้ เปลี่ยนเป็น `Persona` ทั้งแผนตามข้อ 11 ถ้าอย่างอื่นใช้ไม่ได้ ให้หยุดและรายงานเจ้าของ (อย่าแก้คอมไพเลอร์ใน task นี้)
+- [x] **ขั้น 1: เขียน conformance ที่ยังไม่ผ่าน**
   - `ai_api.bas` (เซิร์ฟเวอร์จำลองของ B2 ผ่าน `qb_ext_test_chat_server`): ทั้งสาม API: `bot.Use "openai:test-model"` → `bot.Server url$` → `bot.Key "x"` → `PRINT bot.Ask(...)` สองรอบ (รอบสองต้องได้ `3` จาก `{count}`) → `bot.Say` หนึ่งรอบ → ลูป `Start`/`More`/`Piece` → `bot.TokensIn > 0` → `bot.Forget` แล้วถามอีกรอบได้ `1` → `bot.History`/`Restore` แล้วถามได้ค่าต่อจากเดิม; ตั้ง `bot.Temperature` **ก่อน** `bot.Use` แล้วตรวจว่าค่าไปถึง request (เซิร์ฟเวอร์จำลองตอบ `{temperature}` ได้ เพิ่มตัวแทนนี้ใน B4 ถ้ายังไม่มี)
   - `ai_easy.bas`: `DIM bot AS AI` เปล่าๆ กับ env ที่ไม่มี key เลย (ตั้ง `QBNEX_AI=""` และลบ env key ในสคริปต์ runner ถ้า runner ตั้ง env ไม่ได้ ให้ย้ายกรณีนี้ไปเป็นเทสต์ Rust ที่เรียก `qb.exe`) → `bot.Say "hi"` ต้องพิมพ์ `[AI error] no AI service chosen: ...`; `bot.Use "nope:x"` → `bot.Error` บอกชื่อบริการที่มี; `bot.Option "colour", "red"` → error ที่ลิสต์ชื่อ; `PRINT AI_Models` มี `qwen-0.5b`; ส่วน local: ถ้า A9 ขั้น 5 พบว่า case อ้างไฟล์ fixture ได้ ให้ `bot.Use <tiny_llama_q8_0.gguf>` + `bot.Temperature 0` + `bot.Say` และ `bot.UseModel` กับโมเดลจาก `LLM_Load`
   - เขียน `.out` ด้วยมือ และ `.deviation` (ส่วนขยายของ QBNex ที่ QB64 ไม่มี)
-- [ ] **ขั้น 2: เขียน `ai.bas`** (คอมเมนต์หัวไฟล์ = ตัวอย่าง 3 บรรทัดจาก "การตัดสินใจออกแบบ" ข้อ 10) แล้วรัน `gen-library.ps1` และตรวจว่า completion ของ `bot.` เสนอ method ครบแต่ไม่เสนอ `AIx_*` หรือ field `Ai*`
-- [ ] **ขั้น 3: ตัวอย่างและเอกสาร**
+- [x] **ขั้น 2: เขียน `ai.bas`** (คอมเมนต์หัวไฟล์ = ตัวอย่าง 3 บรรทัดจาก "การตัดสินใจออกแบบ" ข้อ 10) แล้วรัน `gen-library.ps1` และตรวจว่า completion ของ `bot.` เสนอ method ครบแต่ไม่เสนอ `AIx_*` หรือ field `Ai*`
+- [x] **ขั้น 3: ตัวอย่างและเอกสาร**
   - `ai_hello.bas`: 3 บรรทัดตามข้อ 10
   - `ai_chatbot.bas`: บอตคุยในคอนโซล ถ้าผู้ใช้ส่ง `COMMAND$` มา ใช้เป็นสตริงของ `Use` ไม่งั้นพิมพ์ `AI_Models` ให้เลือก แล้ววน `LINE INPUT "> "; q$` → `bot.Say q$` จนพิมพ์ `exit` ตอนจบเซฟ `bot.History` ลง `chat_history.json` และตอนเริ่มถ้ามีไฟล์นี้ให้ `Restore`
   - `ai_two_bots.bas`: `DIM team(1 TO 2) AS AI` สองบอตที่ System ต่างกันคุยโต้กันเองสามรอบ (โชว์ว่าเป็นค่าธรรมดาของ BASIC)
   - หัวข้อ `## ai` สองภาษา เรียงจาก "เริ่มใน 3 บรรทัด" → "คุยต่อเนื่อง" → "เลือกโมเดล (`Use`)" พร้อมตารางสตริงที่ใช้ได้ → "ใช้โมเดลในเครื่อง (ดาวน์โหลดเอง, ไม่ต้องต่อเน็ตหลังดาวน์โหลด)" → "ตั้งค่า" → "stream เอง" → "เก็บบทสนทนา" → "ถ้าใช้ Python มาก่อน" (ตารางเทียบสั้นๆ: `bot = AI()` ↔ `DIM bot AS AI`, `bot.ask(x)` ↔ `bot.Ask(x)`, `bot.temperature = 0.2` ↔ `bot.Temperature 0.2`, `for p in bot.stream(x)` ↔ `bot.Start x: DO WHILE bot.More: PRINT bot.Piece;: LOOP`) → "เลือกโมเดลในเครื่องขนาดไหนดี" (RAM โดยประมาณของโมเดล 0.5B/1.5B/3B/7B แบบ q4 และ q8) → ลิงก์ไปหัวข้อ `llm` สำหรับคนที่อยากคุมเอง ตัวอย่างที่ต้องใช้เน็ตหรือ key ให้ใส่ `<!-- docs-test: skip needs an API key -->` หรือ `<!-- docs-test: skip needs a model file -->`
   - คู่มือภาษาไทยให้ใช้คำง่าย อธิบายคำว่า "โมเดล", "API key", "token" ครั้งแรกที่ใช้
-- [ ] **ขั้น 4: ตรวจ** สคริปต์ buildlock `ai-c1`: `scripts\setup_win.cmd` (QBNEX_CI=1), conformance `--filter ai_`, คอมไพล์ `examples\stdlib\ai_hello.bas`, `ai_chatbot.bas` และ `ai_two_bots.bas` ด้วย `D:\QBNex-Rust\qb.exe` ให้ผ่าน
-- [ ] **ขั้น 5: Commit** `feat(stdlib): ai module, one way to talk to local and online models`
+- [x] **ขั้น 4: ตรวจ** สคริปต์ buildlock `ai-c1`: `scripts\setup_win.cmd` (QBNEX_CI=1), conformance `--filter ai_`, คอมไพล์ `examples\stdlib\ai_hello.bas`, `ai_chatbot.bas` และ `ai_two_bots.bas` ด้วย `D:\QBNex-Rust\qb.exe` ให้ผ่าน
+- [x] **ขั้น 5: Commit** `feat(stdlib): ai module, one way to talk to local and online models` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ---
 
@@ -940,10 +956,10 @@ p$ = AI_Download("qwen-1.5b")          ' FUNCTION AI_Download$ (ref AS STRING)  
 - ชนิดที่เพิ่ม: `Q4_1`, `Q5_0`, `Q5_1`, `Q8_1` (บล็อก 32), `Q2_K`, `Q3_K`, `Q8_K` (บล็อก 256), `IQ4_NL` (บล็อก 32, ตาราง `kvalues_iq4nl` 16 ค่า), `IQ4_XS`, `IQ3_XXS`, `IQ3_S`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ1_S`, `IQ1_M` (บล็อก 256 ใช้ตาราง grid)
 - ขนาดไบต์ต่อบล็อกและลำดับฟิลด์ให้คัดจาก `ggml/src/ggml-common.h` (struct `block_*`) ห้ามเดา ตาราง grid (`iq2xxs_grid`, `iq2xs_grid`, `iq2s_grid`, `iq3xxs_grid`, `iq3s_grid`, `iq1s_grid`, `ksigns_iq2xs`, `kmask_iq2xs`) คัดลอกจาก `ggml-common.h` ลง `iq_tables.rs` พร้อมคอมเมนต์บอกแหล่งและสัญญาอนุญาต MIT ของ ggml (เพิ่มลงไฟล์ third-party notice ของ repo ถ้ามี)
 - สูตร dequant คัดจาก `dequantize_row_*` ใน `ggml/src/ggml-quants.c`
-- [ ] **ขั้น 1:** ขยาย `make_fixtures.py`: สำหรับแต่ละชนิด สร้างไบต์สุ่มของ 2 บล็อก (ตั้ง scale เป็น f16 ที่จำกัดค่าให้ไม่เป็น inf/nan) แล้วให้ `gguf.quants.dequantize` ของ gguf-py คำนวณค่าอ้างอิง (ถ้า gguf-py ไม่รองรับชนิดไหน ให้ข้ามชนิดนั้นในเทสต์ และเขียนเหตุผลใน README ของ fixture) และเพิ่ม `gguf/tiny_llama_q2_k.gguf`, `tiny_llama_iq4_xs.gguf` ที่น้ำหนักทุกก้อนเป็นชนิดนั้น
-- [ ] **ขั้น 2: เทสต์ที่ยังไม่ผ่าน** `dequant_matches_gguf_py_for_every_type` (ห่าง ≤ 1e-6 สัมพัทธ์), `matvec_matches_dequant_then_f32_for_every_type`, `gguf_q2_k_and_iq4_xs_models_load_and_generate` (logits ตรงกับการ dequant ทั้งก้อนแล้วรันแบบ f32 ห่าง ≤ 1e-4)
-- [ ] **ขั้น 3–4:** เขียนโค้ด รันจนผ่าน clippy สะอาด แล้วแก้ข้อความ error ของ A2 ให้ลิสต์ชนิดที่รองรับใหม่
-- [ ] **ขั้น 5: Commit** `feat(ml): every GGUF quantization type`
+- [x] **ขั้น 1:** ขยาย `make_fixtures.py`: สำหรับแต่ละชนิด สร้างไบต์สุ่มของ 2 บล็อก (ตั้ง scale เป็น f16 ที่จำกัดค่าให้ไม่เป็น inf/nan) แล้วให้ `gguf.quants.dequantize` ของ gguf-py คำนวณค่าอ้างอิง (ถ้า gguf-py ไม่รองรับชนิดไหน ให้ข้ามชนิดนั้นในเทสต์ และเขียนเหตุผลใน README ของ fixture) และเพิ่ม `gguf/tiny_llama_q2_k.gguf`, `tiny_llama_iq4_xs.gguf` ที่น้ำหนักทุกก้อนเป็นชนิดนั้น
+- [x] **ขั้น 2: เทสต์ที่ยังไม่ผ่าน** `dequant_matches_gguf_py_for_every_type` (ห่าง ≤ 1e-6 สัมพัทธ์), `matvec_matches_dequant_then_f32_for_every_type`, `gguf_q2_k_and_iq4_xs_models_load_and_generate` (logits ตรงกับการ dequant ทั้งก้อนแล้วรันแบบ f32 ห่าง ≤ 1e-4)
+- [x] **ขั้น 3–4:** เขียนโค้ด รันจนผ่าน clippy สะอาด แล้วแก้ข้อความ error ของ A2 ให้ลิสต์ชนิดที่รองรับใหม่
+- [x] **ขั้น 5: Commit** `feat(ml): every GGUF quantization type` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task D2: น้ำหนัก quantized และ f16 บน GPU
 
@@ -968,14 +984,15 @@ p$ = AI_Download("qwen-1.5b")          ' FUNCTION AI_Download$ (ref AS STRING)  
 
 - อ่าน `rope_scaling.type`/`rope_type` จาก `config.json` และ `{arch}.rope.scaling.*` จาก GGUF
 - `linear`: หาร position ด้วย `factor`
-- `dynamic` (NTK): ถ้าความยาวเกิน `original_max_position_embeddings` ปรับ base ตามสูตรใน `_compute_dynamic_ntk_parameters` แล้วสร้างตารางใหม่ (ทำครั้งเดียวต่อความยาวที่เกิน ไม่ใช่ทุก token)
+- `dynamic` (NTK): ถ้าความยาวเกิน `max_position_embeddings` (transformers ไม่ใช้ `original_max_position_embeddings` กับแบบนี้) ปรับ base ตามสูตรใน `_compute_dynamic_ntk_parameters` แล้วสร้างตารางใหม่ (ทำครั้งเดียวต่อความยาวที่เกิน ไม่ใช่ทุก token) — transformers คำนวณใหม่ทุก forward ตามความยาวขณะนั้น ส่วนเราสร้างตารางครั้งเดียวตอนสร้าง cache ตามความจุของ cache จึงตรงกับ transformers แบบป้อนครั้งเดียวทั้งลำดับ
 - `yarn`: ความถี่ต่อมิติผสมระหว่างแบบเดิมกับแบบหาร `factor` ตาม ramp ระหว่าง `beta_fast` (32) กับ `beta_slow` (1) และคูณ cos/sin ด้วย `mscale` ตาม `_compute_yarn_parameters` (รวม `mscale`/`mscale_all_dim` ที่ DeepSeek ใช้)
-- `longrope` (Phi-3/3.5 แบบ 128k): `short_factor`/`long_factor` ต่อมิติ เลือกชุดตามความยาวที่ใช้อยู่เทียบ `original_max_position_embeddings` และคูณ attention ด้วยตัวปรับตาม `_compute_longrope_parameters`
+- `longrope` (Phi-3/3.5 แบบ 128k): `short_factor`/`long_factor` ต่อมิติ เลือกชุดตามความยาวที่ใช้อยู่เทียบ `original_max_position_embeddings` (ตำแหน่งใหม่ใช้ชุดของความยาวที่ถึง key ที่ cache ไว้แล้วคงเดิม เหมือน transformers) และคูณ cos/sin (ไม่ใช่ attention score) ด้วยตัวปรับตาม `_compute_longrope_parameters`; ไม่มี `factor` ให้ใช้ `max_position_embeddings / original_max_position_embeddings` (yarn ก็เช่นกัน)
+- GGUF: llama.cpp รองรับแค่ `none`/`linear`/`yarn`/`longrope` (longrope ใช้ tensor `rope_factors_long/short`) ส่วน dynamic ไม่มี key ใน GGUF; ทำ linear และ yarn (`.factor`, `.original_context_length`, `.yarn_attn_factor`, `.yarn_beta_fast/slow`, `.yarn_truncate`)
 - อ้างอิง: `src/transformers/modeling_rope_utils.py` (สูตรทั้งหมด) และ `llama.cpp/src/llama-model.cpp` (ชื่อ key ใน GGUF)
-- [ ] **ขั้น 1:** fixture สี่ชุดใน `make_fixtures.py`: tiny_llama กับ rope_scaling แต่ละแบบ (ให้ context เดิมสั้น 16 แล้วทดสอบที่ความยาว 40 เพื่อให้เข้าโหมดยืด) ค่าอ้างอิงจาก transformers
-- [ ] **ขั้น 2: เทสต์ที่ยังไม่ผ่าน** `rope_scaling_matches_transformers` (ทั้งสี่แบบ, ป้อนครั้งเดียวและทีละ token, ห่าง ≤ 1e-4) และลบ error "ไม่รองรับ" ของแบบเหล่านี้ออกจาก A1
-- [ ] **ขั้น 3–4:** เขียนโค้ด รันจนผ่าน และ GPU ต้องตรงกับ CPU ด้วย
-- [ ] **ขั้น 5: Commit** `feat(ml): YaRN, LongRoPE, linear and dynamic rope scaling`
+- [x] **ขั้น 1:** fixture สี่ชุดใน `make_fixtures.py`: tiny_llama กับ rope_scaling แต่ละแบบ (ให้ context เดิมสั้น 16 แล้วทดสอบที่ความยาว 40 เพื่อให้เข้าโหมดยืด) ค่าอ้างอิงจาก transformers
+- [x] **ขั้น 2: เทสต์ที่ยังไม่ผ่าน** `rope_scaling_matches_transformers` (ทั้งสี่แบบ, ป้อนครั้งเดียวและทีละ token, ห่าง ≤ 1e-4) และลบ error "ไม่รองรับ" ของแบบเหล่านี้ออกจาก A1
+- [x] **ขั้น 3–4:** เขียนโค้ด รันจนผ่าน และ GPU ต้องตรงกับ CPU ด้วย
+- [x] **ขั้น 5: Commit** `feat(ml): YaRN, LongRoPE, linear and dynamic rope scaling` — commit รวมตามทาง (ดู "สถานะล่าสุด")
 
 ### Task D4: Gemma 2 และ Gemma 3 (ข้อความ)
 
@@ -1048,8 +1065,8 @@ bot.Say "ในรูปมีอะไร"
 - Anthropic: บล็อก `image` (`source.type` `base64` หรือ `url`), OpenAI: `content` เป็นอาร์เรย์ที่มี `image_url` (data URL), Gemini: `inline_data` (`mime_type`, `data`) — ตรวจกับเอกสารทางการก่อนเขียน รวมถึงขนาดไฟล์สูงสุด ถ้าเกินให้ error บอกขนาดที่รับได้ก่อนส่ง
 - `History` เก็บรูปเป็นพาธ ไม่ใส่ base64 ลง JSON (ไฟล์ประวัติจะได้ไม่ใหญ่)
 - บอตในเครื่อง: `bot.Image` → error `"this model cannot see images: use an API service such as anthropic"` (โมเดล vision ในเครื่องอยู่ใน "งานต่อยอด" ที่เหลือ)
-- [ ] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน:** Rust `image_parts_per_api` (body ที่ประกอบตรงตามรูปแบบ, ตรวจชนิดสื่อจากไบต์), `too_large_image_is_refused`; conformance กับเซิร์ฟเวอร์จำลองที่ตอบชนิดสื่อและจำนวนรูปที่ได้รับ
-- [ ] **ขั้น 2–4:** เขียนโค้ด, เอกสาร, ตัวอย่างใน `## ai`
+- [x] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน:** Rust `image_parts_per_api` (body ที่ประกอบตรงตามรูปแบบ, ตรวจชนิดสื่อจากไบต์), `too_large_image_is_refused`; conformance กับเซิร์ฟเวอร์จำลองที่ตอบชนิดสื่อและจำนวนรูปที่ได้รับ
+- [ ] **ขั้น 2–4:** เขียนโค้ด, เอกสาร, ตัวอย่างใน `## ai` — **ทำแล้วบางส่วน** (2026-12-07): โค้ด, export และ `AI_Image` เสร็จแล้ว ยังขาดเอกสาร `bot.Image` ในหัวข้อ `## ai` ทั้ง en/th
 - [ ] **ขั้น 5: Commit** `feat(ai): send images to API models`
 
 ### Task D8: สอนโมเดลในเครื่องเพิ่มด้วย LoRA
