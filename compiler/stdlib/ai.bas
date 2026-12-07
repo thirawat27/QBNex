@@ -1,0 +1,639 @@
+'===============================================================================
+' QBNex Standard Library - ai ('$IMPORT:'ai')
+'===============================================================================
+' Talk to an AI in three lines. One set of commands for a model on this
+' computer and for an online service (Anthropic, OpenAI, Gemini, Ollama, ...).
+'
+'   '$IMPORT:'ai'
+'   DIM bot AS AI
+'   bot.Say "Hello, introduce yourself"   ' the answer appears word by word
+'
+' Choose who answers with one string (nothing is loaded until the first question):
+'   bot.Use "anthropic"                  ' key from ANTHROPIC_API_KEY
+'   bot.Use "ollama:llama3.2:3b"         ' service:model, split at the first ":"
+'   bot.Use "qwen-0.5b"                  ' a small model, downloaded once, runs here
+'   bot.Use "C:\models\x.gguf"           ' a model file or Hugging Face folder
+' Without Use: the QBNEX_AI environment variable, else the first service
+' with a key in the environment (anthropic, openai with OPENAI_MODEL, gemini).
+'
+' Asking: bot.Say (prints), a$ = bot.Ask(q$) (waits), or stream it yourself:
+'   bot.Start "Tell a story": DO WHILE bot.More: PRINT bot.Piece;: LOOP
+' Settings (before or after Use): bot.System, bot.Temperature, bot.MaxTokens,
+' bot.Key, bot.Server, bot.Timeout, bot.Option name$, value$.
+' Errors never stop the program: Ask returns "", Say prints "[AI error] ...",
+' and bot.Error / LastError hold the message.
+'===============================================================================
+
+'$IMPORT:'llm'
+'$IMPORT:'ext'
+
+TYPE AI
+    AiKind AS LONG       ' 0 = not chosen, 1 = online service, 2 = model on this computer
+    AiHandle AS LONG     ' the conversation handle of the layer below
+    AiModel AS LONG      ' the llm model handle of a local bot
+    AiSpec AS STRING     ' the Use string, until it is loaded
+    AiPending AS STRING  ' settings given before loading: name=value, each ending in CHR$(0)
+    AiError AS STRING    ' "" = the last call worked
+    AiQuiet AS LONG      ' -1 = no download progress
+END TYPE
+
+DECLARE LIBRARY
+    FUNCTION qb_ext_chat_new&& (BYVAL spec AS _OFFSET, BYVAL sl AS _INTEGER64)
+    FUNCTION qb_ext_chat_set& (BYVAL h AS _INTEGER64, BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64, BYVAL vp AS _OFFSET, BYVAL vl AS _INTEGER64)
+    FUNCTION qb_ext_chat_system& (BYVAL h AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ext_chat_add& (BYVAL h AS _INTEGER64, BYVAL rp AS _OFFSET, BYVAL rl AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ext_chat_image& (BYVAL h AS _INTEGER64, BYVAL pp AS _OFFSET, BYVAL pl AS _INTEGER64)
+    FUNCTION qb_ext_chat_ask& (BYVAL h AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ext_chat_start& (BYVAL h AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ext_chat_more& (BYVAL h AS _INTEGER64)
+    FUNCTION qb_ext_chat_piece&& (BYVAL h AS _INTEGER64)
+    FUNCTION qb_ext_chat_last&& (BYVAL h AS _INTEGER64)
+    FUNCTION qb_ext_chat_tokens&& (BYVAL h AS _INTEGER64, BYVAL which AS LONG)
+    FUNCTION qb_ext_chat_forget& (BYVAL h AS _INTEGER64)
+    FUNCTION qb_ext_chat_history&& (BYVAL h AS _INTEGER64)
+    FUNCTION qb_ext_chat_restore& (BYVAL h AS _INTEGER64, BYVAL jp AS _OFFSET, BYVAL jl AS _INTEGER64)
+    FUNCTION qb_ext_chat_error&& (BYVAL h AS _INTEGER64)
+    FUNCTION qb_ext_chat_info&& (BYVAL h AS _INTEGER64)
+    FUNCTION qb_ext_chat_free& (BYVAL h AS _INTEGER64)
+    FUNCTION qb_ext_chat_services&& ()
+    FUNCTION qb_ext_hub_start& (BYVAL rp AS _OFFSET, BYVAL rl AS _INTEGER64)
+    FUNCTION qb_ext_hub_progress# ()
+    FUNCTION qb_ext_hub_total&& ()
+    FUNCTION qb_ext_hub_path&& ()
+    FUNCTION qb_ext_hub_resolve&& (BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64)
+    FUNCTION qb_ext_hub_aliases&& ()
+    FUNCTION qb_ml_llm_bot_new&& (BYVAL m AS LONG)
+    FUNCTION qb_ml_llm_bot_set& (BYVAL b AS _INTEGER64, BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64, BYVAL vp AS _OFFSET, BYVAL vl AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_system& (BYVAL b AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_add& (BYVAL b AS _INTEGER64, BYVAL rp AS _OFFSET, BYVAL rl AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_ask&& (BYVAL b AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_start& (BYVAL b AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_more& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_piece&& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_forget& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_history&& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_restore& (BYVAL b AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_last&& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_tokens&& (BYVAL b AS _INTEGER64, BYVAL which AS LONG)
+    SUB qb_ml_llm_bot_free (BYVAL b AS _INTEGER64)
+END DECLARE
+
+CONST AIX_API = 1
+CONST AIX_LOCAL = 2
+
+' ---------------------------------------------------------------- plumbing (hidden)
+
+' The text result of the last qb-ml call, and its error (without stopping the program).
+FUNCTION AIx_MlText$ ()
+    DIM n AS _INTEGER64, copied AS _INTEGER64, buffer AS STRING
+    n = qb_ml_result_len&&
+    IF n <= 0 THEN EXIT FUNCTION
+    buffer = SPACE$(n)
+    copied = qb_ml_result_copy&&(_OFFSET(buffer), n)
+    AIx_MlText$ = LEFT$(buffer, copied)
+END FUNCTION
+
+FUNCTION AIx_MlError$ ()
+    DIM n AS _INTEGER64, copied AS _INTEGER64, buffer AS STRING
+    n = qb_ml_error_len&&
+    IF n <= 0 THEN EXIT FUNCTION
+    buffer = SPACE$(n)
+    copied = qb_ml_error_copy&&(_OFFSET(buffer), n)
+    AIx_MlError$ = LEFT$(buffer, copied)
+END FUNCTION
+
+FUNCTION AIx_ExtError$ ()
+    DIM n AS _INTEGER64, copied AS _INTEGER64, buffer AS STRING
+    n = qb_ext_error_len&&
+    IF n <= 0 THEN EXIT FUNCTION
+    buffer = SPACE$(n)
+    copied = qb_ext_error_copy&&(_OFFSET(buffer), n)
+    AIx_ExtError$ = LEFT$(buffer, copied)
+END FUNCTION
+
+' Records the outcome of a call: e$ "" = it worked.
+SUB AIx_Set (b AS AI, e AS STRING)
+    b.AiError = e
+    Core_SetError e
+END SUB
+
+' The error of the last call on the layer below.
+SUB AIx_Check (b AS AI)
+    IF b.AiKind = AIX_API THEN
+        AIx_Set b, AIx_ExtError$
+    ELSE
+        AIx_Set b, AIx_MlError$
+    END IF
+END SUB
+
+' Lines joined with ", ".
+FUNCTION AIx_Lines$ (s AS STRING)
+    DIM i AS LONG, out AS STRING, c AS STRING
+    FOR i = 1 TO LEN(s)
+        c = MID$(s, i, 1)
+        IF c = CHR$(10) THEN out = out + ", " ELSE out = out + c
+    NEXT
+    AIx_Lines$ = out
+END FUNCTION
+
+' An environment variable that is set and not empty.
+FUNCTION AIx_Has& (nm AS STRING)
+    IF LEN(ENVIRON$(nm)) > 0 THEN AIx_Has& = -1
+END FUNCTION
+
+' The service to use when the program chose none ("" = none available).
+FUNCTION AIx_Default$ ()
+    DIM s AS STRING
+    s = ENVIRON$("QBNEX_AI")
+    IF LEN(s) > 0 THEN
+        AIx_Default$ = s
+    ELSEIF AIx_Has&("ANTHROPIC_API_KEY") THEN
+        AIx_Default$ = "anthropic"
+    ELSEIF AIx_Has&("OPENAI_API_KEY") AND AIx_Has&("OPENAI_MODEL") THEN
+        AIx_Default$ = "openai:" + ENVIRON$("OPENAI_MODEL")
+    ELSEIF AIx_Has&("GOOGLE_API_KEY") OR AIx_Has&("GEMINI_API_KEY") THEN
+        AIx_Default$ = "gemini"
+    END IF
+END FUNCTION
+
+' Whether spec names an online service ("anthropic", "ollama:x", ...).
+FUNCTION AIx_IsService& (spec AS STRING)
+    DIM svc AS STRING, names AS STRING, p AS LONG
+    p = INSTR(spec, ":")
+    IF p > 0 THEN svc = LEFT$(spec, p - 1) ELSE svc = spec
+    svc = LCASE$(LTRIM$(RTRIM$(svc)))
+    IF LEN(svc) < 2 OR svc = "hf" THEN EXIT FUNCTION
+    IF qb_ext_chat_services&& > 0 THEN names = Ext_Result$
+    names = CHR$(10) + names + CHR$(10)
+    IF INSTR(names, CHR$(10) + svc + CHR$(10)) > 0 THEN AIx_IsService& = -1
+END FUNCTION
+
+' One setting, sent to the layer below now (0 = refused, the error is set).
+FUNCTION AIx_Apply& (b AS AI, nm AS STRING, value AS STRING)
+    DIM r AS LONG
+    IF nm = "system" THEN
+        IF b.AiKind = AIX_API THEN
+            r = qb_ext_chat_system&(b.AiHandle, _OFFSET(value), LEN(value))
+            AIx_Apply& = (r = 0)
+        ELSE
+            r = qb_ml_llm_bot_system&(b.AiHandle, _OFFSET(value), LEN(value))
+            AIx_Apply& = (r = 1)
+        END IF
+    ELSEIF nm = "progress" THEN
+        b.AiQuiet = (LCASE$(value) = "off")
+        AIx_Apply& = -1
+    ELSEIF b.AiKind = AIX_API THEN
+        r = qb_ext_chat_set&(b.AiHandle, _OFFSET(nm), LEN(nm), _OFFSET(value), LEN(value))
+        AIx_Apply& = (r = 0)
+    ELSE
+        ' the device, quantization and server key settings only matter to some kinds
+        IF nm = "device" OR nm = "quantize" OR nm = "key" OR nm = "base_url" OR nm = "timeout" THEN
+            AIx_Apply& = -1
+            EXIT FUNCTION
+        END IF
+        r = qb_ml_llm_bot_set&(b.AiHandle, _OFFSET(nm), LEN(nm), _OFFSET(value), LEN(value))
+        AIx_Apply& = (r = 1)
+    END IF
+    AIx_Check b
+END FUNCTION
+
+' A setting: kept for later when nothing is loaded yet, else sent now.
+SUB AIx_Setting (b AS AI, nm AS STRING, value AS STRING)
+    DIM ok AS LONG
+    AIx_Set b, ""
+    IF b.AiHandle = 0 THEN
+        b.AiPending = b.AiPending + nm + "=" + value + CHR$(0)
+        IF nm = "progress" THEN b.AiQuiet = (LCASE$(value) = "off")
+        EXIT SUB
+    END IF
+    ok = AIx_Apply&(b, nm, value)
+END SUB
+
+' A value of the pending settings ("" when not set).
+FUNCTION AIx_Pending$ (b AS AI, nm AS STRING)
+    DIM p AS LONG, q AS LONG, s AS STRING, found AS STRING
+    s = b.AiPending
+    p = 1
+    DO WHILE p <= LEN(s)
+        q = INSTR(p, s, CHR$(0))
+        IF q = 0 THEN EXIT DO
+        IF LEFT$(MID$(s, p, q - p), LEN(nm) + 1) = nm + "=" THEN found = MID$(s, p + LEN(nm) + 1, q - p - LEN(nm) - 1)
+        p = q + 1
+    LOOP
+    AIx_Pending$ = found
+END FUNCTION
+
+' Downloads a hf: reference or a short model name; returns the local path ("" on error).
+FUNCTION AIx_Fetch$ (b AS AI, ref AS STRING)
+    DIM r AS LONG, done AS DOUBLE, shown AS LONG, total AS _INTEGER64, pth AS STRING, nm AS STRING, p AS LONG
+    r = qb_ext_hub_start&(_OFFSET(ref), LEN(ref))
+    IF r < 0 THEN
+        AIx_Set b, AIx_ExtError$
+        EXIT FUNCTION
+    END IF
+    nm = ref
+    p = _INSTRREV(nm, "/")
+    IF p > 0 THEN nm = MID$(nm, p + 1)
+    shown = -1
+    DO
+        done = qb_ext_hub_progress#
+        IF done < 0 OR done >= 1 THEN EXIT DO
+        IF qb_ext_hub_path&& > 0 THEN EXIT DO
+        IF b.AiQuiet = 0 AND INT(done * 10) > shown THEN
+            shown = INT(done * 10)
+            total = qb_ext_hub_total&&
+            IF total > 0 THEN PRINT "downloading "; nm; ":"; shown * 10; "% of"; INT(total / 1048576); "MB"
+        END IF
+        _LIMIT 20
+    LOOP
+    IF qb_ext_hub_path&& > 0 THEN pth = Ext_Result$
+    IF LEN(pth) = 0 THEN
+        AIx_Set b, AIx_ExtError$
+        IF b.AiError = "" THEN AIx_Set b, "the download did not finish"
+    END IF
+    AIx_Fetch$ = pth
+END FUNCTION
+
+' Loads what Use chose (or the default) when it is not loaded yet. -1 = ready.
+FUNCTION AIx_Ready& (b AS AI)
+    DIM spec AS STRING, h AS _INTEGER64, m AS LONG, pth AS STRING, opts AS STRING
+    DIM s AS STRING, p AS LONG, q AS LONG, item AS STRING, e AS LONG, ok AS LONG, saved AS LONG
+    IF b.AiHandle <> 0 THEN
+        AIx_Ready& = -1
+        EXIT FUNCTION
+    END IF
+    spec = b.AiSpec
+    IF LEN(spec) = 0 THEN spec = AIx_Default$
+    IF LEN(spec) = 0 AND b.AiModel = 0 THEN
+        AIx_Set b, "no AI service chosen: write bot.Use " + CHR$(34) + "qwen-0.5b" + CHR$(34) + " to run a small model on this computer, or set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY"
+        EXIT FUNCTION
+    END IF
+    IF b.AiModel = 0 AND AIx_IsService&(spec) THEN
+        h = qb_ext_chat_new&&(_OFFSET(spec), LEN(spec))
+        IF h <= 0 THEN
+            AIx_Set b, AIx_ExtError$
+            EXIT FUNCTION
+        END IF
+        b.AiKind = AIX_API
+        b.AiHandle = h
+    ELSE
+        m = b.AiModel
+        IF m = 0 THEN
+            pth = spec
+            IF qb_ext_hub_resolve&&(_OFFSET(spec), LEN(spec)) > 0 THEN pth = Ext_Result$
+            IF LCASE$(LEFT$(pth, 3)) = "hf:" THEN
+                pth = AIx_Fetch$(b, pth)
+                IF LEN(pth) = 0 THEN EXIT FUNCTION
+            END IF
+            IF LCASE$(AIx_Pending$(b, "quantize")) = "q8_0" THEN opts = "q8_0"
+            IF LEN(AIx_Pending$(b, "device")) THEN opts = opts + " " + LCASE$(AIx_Pending$(b, "device"))
+            saved = MLx_Lenient
+            MLx_Lenient = -1
+            m = LLM_Load&(pth, opts)
+            MLx_Lenient = saved
+            IF m <= 0 THEN
+                AIx_Set b, LastError$
+                EXIT FUNCTION
+            END IF
+            b.AiModel = m
+        END IF
+        h = qb_ml_llm_bot_new&&(m)
+        IF h <= 0 THEN
+            AIx_Set b, AIx_MlError$
+            EXIT FUNCTION
+        END IF
+        b.AiKind = AIX_LOCAL
+        b.AiHandle = h
+    END IF
+    ' the settings given before loading
+    s = b.AiPending
+    p = 1
+    DO WHILE p <= LEN(s)
+        q = INSTR(p, s, CHR$(0))
+        IF q = 0 THEN EXIT DO
+        item = MID$(s, p, q - p)
+        e = INSTR(item, "=")
+        IF e > 0 THEN
+            ok = AIx_Apply&(b, LEFT$(item, e - 1), MID$(item, e + 1))
+            IF ok = 0 THEN EXIT FUNCTION
+        END IF
+        p = q + 1
+    LOOP
+    AIx_Set b, ""
+    AIx_Ready& = -1
+END FUNCTION
+
+' ---------------------------------------------------------------- choosing
+
+' Who answers: "service", "service:model", "hf:owner/repo/file.gguf", a short
+' model name (AI_Models), or a model file or folder on this computer.
+' Loading waits for the first question (or bot.Load).
+SUB AI_Use (b AS AI, spec AS STRING)
+    DIM keep AS STRING, quiet AS LONG, names AS STRING
+    keep = b.AiPending
+    quiet = b.AiQuiet
+    AI_Free b
+    b.AiPending = keep
+    b.AiQuiet = quiet
+    b.AiSpec = LTRIM$(RTRIM$(spec))
+    IF INSTR(b.AiSpec, ":") > 2 AND LCASE$(LEFT$(b.AiSpec, 3)) <> "hf:" AND AIx_IsService&(b.AiSpec) = 0 THEN
+        ' "word:..." that is not a drive letter, hf: or a known service
+        IF INSTR(b.AiSpec, "\") = 0 AND INSTR(b.AiSpec, "/") = 0 THEN
+            IF qb_ext_chat_services&& > 0 THEN names = Ext_Result$
+            AIx_Set b, "unknown chat service " + CHR$(34) + LEFT$(b.AiSpec, INSTR(b.AiSpec, ":") - 1) + CHR$(34) + "; known: " + AIx_Lines$(names)
+            b.AiSpec = ""
+            EXIT SUB
+        END IF
+    END IF
+    AIx_Set b, ""
+END SUB
+
+' Uses a model already loaded or built with the llm module.
+SUB AI_UseModel (b AS AI, model AS LONG)
+    DIM keep AS STRING, quiet AS LONG
+    keep = b.AiPending
+    quiet = b.AiQuiet
+    AI_Free b
+    b.AiPending = keep
+    b.AiQuiet = quiet
+    b.AiModel = model
+    AIx_Set b, ""
+END SUB
+
+' Loads (and downloads) now instead of at the first question.
+SUB AI_Load (b AS AI)
+    DIM ok AS LONG
+    ok = AIx_Ready&(b)
+END SUB
+
+' ---------------------------------------------------------------- talking
+
+' Asks and waits for the whole answer ("" on an error: see bot.Error).
+FUNCTION AI_Ask$ (b AS AI, txt AS STRING)
+    DIM r AS _INTEGER64
+    IF AIx_Ready&(b) = 0 THEN EXIT FUNCTION
+    IF b.AiKind = AIX_API THEN
+        IF qb_ext_chat_ask&(b.AiHandle, _OFFSET(txt), LEN(txt)) = 0 THEN AI_Ask$ = Ext_Result$
+    ELSE
+        r = qb_ml_llm_bot_ask&&(b.AiHandle, _OFFSET(txt), LEN(txt))
+        IF r >= 0 THEN AI_Ask$ = AIx_MlText$
+    END IF
+    AIx_Check b
+END FUNCTION
+
+' Starts an answer; read it with bot.More and bot.Piece.
+SUB AI_Start (b AS AI, txt AS STRING)
+    DIM r AS LONG
+    IF AIx_Ready&(b) = 0 THEN EXIT SUB
+    IF b.AiKind = AIX_API THEN
+        r = qb_ext_chat_start&(b.AiHandle, _OFFSET(txt), LEN(txt))
+    ELSE
+        r = qb_ml_llm_bot_start&(b.AiHandle, _OFFSET(txt), LEN(txt))
+    END IF
+    AIx_Check b
+END SUB
+
+' -1 while a piece of the started answer is waiting (it waits for one
+' without using the processor), 0 when the answer is over.
+FUNCTION AI_More& (b AS AI)
+    DIM r AS LONG
+    IF b.AiHandle = 0 THEN EXIT FUNCTION
+    IF b.AiKind = AIX_API THEN
+        r = qb_ext_chat_more&(b.AiHandle)
+    ELSE
+        r = qb_ml_llm_bot_more&(b.AiHandle)
+    END IF
+    IF r = 1 THEN
+        AI_More& = -1
+    ELSE
+        AIx_Check b
+    END IF
+END FUNCTION
+
+' The next piece of the started answer.
+FUNCTION AI_Piece$ (b AS AI)
+    IF b.AiHandle = 0 THEN EXIT FUNCTION
+    IF b.AiKind = AIX_API THEN
+        IF qb_ext_chat_piece&&(b.AiHandle) > 0 THEN AI_Piece$ = Ext_Result$
+    ELSE
+        IF qb_ml_llm_bot_piece&&(b.AiHandle) > 0 THEN AI_Piece$ = AIx_MlText$
+    END IF
+END FUNCTION
+
+' Asks and prints the answer as it comes, then a new line.
+SUB AI_Say (b AS AI, txt AS STRING)
+    AI_Start b, txt
+    IF b.AiError = "" THEN
+        DO WHILE AI_More&(b)
+            PRINT AI_Piece$(b);
+        LOOP
+        PRINT
+    END IF
+    IF b.AiError <> "" THEN PRINT "[AI error] "; b.AiError
+END SUB
+
+' The last whole answer.
+FUNCTION AI_Last$ (b AS AI)
+    IF b.AiHandle = 0 THEN EXIT FUNCTION
+    IF b.AiKind = AIX_API THEN
+        IF qb_ext_chat_last&&(b.AiHandle) > 0 THEN AI_Last$ = Ext_Result$
+    ELSE
+        IF qb_ml_llm_bot_last&&(b.AiHandle) > 0 THEN AI_Last$ = AIx_MlText$
+    END IF
+END FUNCTION
+
+' ---------------------------------------------------------------- settings
+
+' What the AI should be or do, for the whole conversation ("" = nothing).
+SUB AI_System (b AS AI, txt AS STRING)
+    AIx_Setting b, "system", txt
+END SUB
+
+' How free the answers are: 0 = the same each time, 1 = varied.
+SUB AI_Temperature (b AS AI, v AS DOUBLE)
+    AIx_Setting b, "temperature", LTRIM$(STR$(v))
+END SUB
+
+' The longest answer, in tokens (pieces of words).
+SUB AI_MaxTokens (b AS AI, n AS LONG)
+    AIx_Setting b, "max_tokens", LTRIM$(STR$(n))
+END SUB
+
+' The API key, when it is not in the environment variable the service reads.
+SUB AI_Key (b AS AI, k AS STRING)
+    AIx_Setting b, "key", k
+END SUB
+
+' The address of the server, for a service on another port or computer.
+SUB AI_Server (b AS AI, url AS STRING)
+    AIx_Setting b, "base_url", url
+END SUB
+
+' How long to wait for an answer, in seconds.
+SUB AI_Timeout (b AS AI, seconds AS LONG)
+    AIx_Setting b, "timeout", LTRIM$(STR$(seconds))
+END SUB
+
+' Any other setting: top_k, top_p, device (cpu/gpu), quantize (q8_0), progress (off).
+SUB AI_Option (b AS AI, nm AS STRING, value AS STRING)
+    DIM n AS STRING
+    n = LCASE$(LTRIM$(RTRIM$(nm)))
+    ' a misspelled name is reported now, not at the first question
+    SELECT CASE n
+        CASE "temperature", "max_tokens", "top_k", "top_p", "key", "base_url", "timeout", "device", "quantize", "progress"
+            AIx_Setting b, n, value
+        CASE ELSE
+            AIx_Set b, "unknown setting " + CHR$(34) + nm + CHR$(34) + "; known: temperature, max_tokens, top_k, top_p, key, base_url, timeout, device, quantize, progress"
+    END SELECT
+END SUB
+
+' ---------------------------------------------------------------- the conversation
+
+' Attaches a picture (.png .jpg .gif .webp, or an http(s) URL) to the next
+' question; call it again for more. Online services only.
+SUB AI_Image (b AS AI, pth AS STRING)
+    DIM r AS LONG
+    IF AIx_Ready&(b) = 0 THEN EXIT SUB
+    IF b.AiKind = AIX_API THEN
+        r = qb_ext_chat_image&(b.AiHandle, _OFFSET(pth), LEN(pth))
+        AIx_Check b
+    ELSE
+        AIx_Set b, "this model cannot see images: use an API service such as anthropic"
+    END IF
+END SUB
+
+' Adds an example line without asking: role "user", or "ai" / "assistant".
+SUB AI_Add (b AS AI, role AS STRING, txt AS STRING)
+    DIM r AS LONG
+    IF AIx_Ready&(b) = 0 THEN EXIT SUB
+    IF b.AiKind = AIX_API THEN
+        r = qb_ext_chat_add&(b.AiHandle, _OFFSET(role), LEN(role), _OFFSET(txt), LEN(txt))
+    ELSE
+        r = qb_ml_llm_bot_add&(b.AiHandle, _OFFSET(role), LEN(role), _OFFSET(txt), LEN(txt))
+    END IF
+    AIx_Check b
+END SUB
+
+' Forgets the conversation (System and the settings stay).
+SUB AI_Forget (b AS AI)
+    DIM r AS LONG
+    IF b.AiHandle = 0 THEN EXIT SUB
+    IF b.AiKind = AIX_API THEN
+        r = qb_ext_chat_forget&(b.AiHandle)
+    ELSE
+        r = qb_ml_llm_bot_forget&(b.AiHandle)
+    END IF
+    AIx_Check b
+END SUB
+
+' The conversation as JSON, to keep in a file.
+FUNCTION AI_History$ (b AS AI)
+    IF AIx_Ready&(b) = 0 THEN EXIT FUNCTION
+    IF b.AiKind = AIX_API THEN
+        IF qb_ext_chat_history&&(b.AiHandle) >= 0 THEN AI_History$ = Ext_Result$
+    ELSE
+        IF qb_ml_llm_bot_history&&(b.AiHandle) >= 0 THEN AI_History$ = AIx_MlText$
+    END IF
+    AIx_Check b
+END FUNCTION
+
+' Puts back a conversation from bot.History.
+SUB AI_Restore (b AS AI, json AS STRING)
+    DIM r AS LONG
+    IF AIx_Ready&(b) = 0 THEN EXIT SUB
+    IF b.AiKind = AIX_API THEN
+        r = qb_ext_chat_restore&(b.AiHandle, _OFFSET(json), LEN(json))
+    ELSE
+        r = qb_ml_llm_bot_restore&(b.AiHandle, _OFFSET(json), LEN(json))
+    END IF
+    AIx_Check b
+END SUB
+
+' ---------------------------------------------------------------- about it
+
+' Who answers: "anthropic claude-opus-5-5", or the line about a local model.
+FUNCTION AI_Info$ (b AS AI)
+    IF b.AiHandle = 0 THEN
+        IF b.AiModel <> 0 THEN
+            AI_Info$ = AIx_ModelInfo$(b.AiModel)
+        ELSE
+            AI_Info$ = b.AiSpec
+        END IF
+        EXIT FUNCTION
+    END IF
+    IF b.AiKind = AIX_API THEN
+        IF qb_ext_chat_info&&(b.AiHandle) > 0 THEN AI_Info$ = Ext_Result$
+    ELSE
+        AI_Info$ = AIx_ModelInfo$(b.AiModel)
+    END IF
+END FUNCTION
+
+FUNCTION AIx_ModelInfo$ (m AS LONG)
+    IF qb_ml_llm_info&&(m) >= 0 THEN AIx_ModelInfo$ = AIx_MlText$
+END FUNCTION
+
+' Why the last call failed; "" when it worked.
+FUNCTION AI_Error$ (b AS AI)
+    AI_Error$ = b.AiError
+END FUNCTION
+
+' Tokens the last question used.
+FUNCTION AI_TokensIn& (b AS AI)
+    AI_TokensIn& = AIx_Tokens&(b, 0)
+END FUNCTION
+
+' Tokens the last answer used.
+FUNCTION AI_TokensOut& (b AS AI)
+    AI_TokensOut& = AIx_Tokens&(b, 1)
+END FUNCTION
+
+FUNCTION AIx_Tokens& (b AS AI, which AS LONG)
+    DIM n AS _INTEGER64
+    IF b.AiHandle = 0 THEN EXIT FUNCTION
+    IF b.AiKind = AIX_API THEN
+        n = qb_ext_chat_tokens&&(b.AiHandle, which)
+    ELSE
+        n = qb_ml_llm_bot_tokens&&(b.AiHandle, which)
+    END IF
+    IF n > 0 THEN AIx_Tokens& = n
+END FUNCTION
+
+' Lets go of the conversation (and a model Use loaded). bot.Use starts again.
+SUB AI_Free (b AS AI)
+    DIM r AS LONG
+    IF b.AiHandle <> 0 THEN
+        IF b.AiKind = AIX_API THEN
+            r = qb_ext_chat_free&(b.AiHandle)
+        ELSE
+            qb_ml_llm_bot_free b.AiHandle
+        END IF
+    END IF
+    b.AiKind = 0
+    b.AiHandle = 0
+    b.AiModel = 0
+    b.AiSpec = ""
+    b.AiPending = ""
+    b.AiError = ""
+END SUB
+
+' ---------------------------------------------------------------- not tied to a bot
+
+' The short names of models to download and the online services, one per line.
+FUNCTION AI_Models$ ()
+    DIM s AS STRING
+    IF qb_ext_hub_aliases&& > 0 THEN s = Ext_Result$
+    IF qb_ext_chat_services&& > 0 THEN s = s + CHR$(10) + Ext_Result$
+    AI_Models$ = s
+END FUNCTION
+
+' Downloads a model ahead of time, showing how far it got; returns its path.
+FUNCTION AI_Download$ (ref AS STRING)
+    DIM b AS AI, pth AS STRING
+    pth = ref
+    IF qb_ext_hub_resolve&&(_OFFSET(ref), LEN(ref)) > 0 THEN pth = Ext_Result$
+    IF LCASE$(LEFT$(pth, 3)) <> "hf:" THEN
+        Core_SetError "not a model to download: " + ref + " (see AI_Models)"
+        EXIT FUNCTION
+    END IF
+    AI_Download$ = AIx_Fetch$(b, pth)
+END FUNCTION

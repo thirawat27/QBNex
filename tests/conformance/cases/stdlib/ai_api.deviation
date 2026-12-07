@@ -1,0 +1,1 @@
+QBNex extension with no QB64 counterpart (the ai standard library). Golden from the current build, checked by hand: "seen N" is the number of messages the test server received, so it grows by two per question, falls back to 1 after Forget and continues after Restore, for the Anthropic, OpenAI and Gemini request formats.

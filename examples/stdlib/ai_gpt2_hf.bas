@@ -5,6 +5,8 @@
 ' https://huggingface.co/openai-community/gpt2 into one folder, then:
 '   ai_gpt2_hf <folder> [cpu|gpu]
 ' On the GPU the weights and the key/value cache stay on the graphics card.
+' LLM_Load reads the other families the same way (a Llama, Qwen, Gemma ...
+' folder, or a .gguf file), with the tokenizer that comes with them.
 $CONSOLE:ONLY
 '$IMPORT:'llm'
 DEFLNG A-Z
@@ -18,8 +20,9 @@ IF NOT _FILEEXISTS(folder$ + "/model.safetensors") THEN
 END IF
 Tensor_Device dev$
 t# = TIMER(0.001)
-model = LLM_LoadGPT2(folder$)
-tok = LLM_LoadTokenizer(folder$)
+IF dev$ = "auto" THEN model = LLM_Load(folder$) ELSE model = LLM_Load(folder$, dev$)
+tok = LLM_Tokenizer(model)
+PRINT LLM_Info$(model)
 PRINT USING "loaded in ##.## s   context #####   vocabulary #####   device \  \"; TIMER(0.001) - t#; LLM_Context(model); LLM_VocabSize(tok); dev$
 
 prompt$ = "The meaning of life is"

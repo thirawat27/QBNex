@@ -2,9 +2,11 @@
 ' QBNex Standard Library - llm ('$IMPORT:'llm')
 '===============================================================================
 ' Language models, like Hugging Face transformers and nanoGPT: tokenizers,
-' GPT models built from Transformer blocks, training on a text, GPT-2 weights
-' and text generation. A model is an nn model (NN_Optimizer, NN_Save, NN_Load,
-' NN_Summary, NN_Forward work on it); a tokenizer is a handle of its own.
+' GPT models built from Transformer blocks, training on a text, loading
+' GPT-2, Llama, Mistral, Qwen, Gemma and Phi-3 weights (Hugging Face folders
+' or GGUF files) and text generation. A model is an nn model (NN_Optimizer,
+' NN_Save, NN_Load, NN_Summary, NN_Forward work on it); a tokenizer is a
+' handle of its own. A loaded model brings its tokenizer: pass 0 for tok.
 '
 '   txt$ = LLM_ReadFile$("input.txt")
 '   tok = LLM_CharTokenizer(txt$): ids = LLM_Encode(tok, txt$)
@@ -13,12 +15,14 @@
 '   FOR i = 1 TO 2000: loss# = LLM_TrainText#(model, opt, ids): NEXT
 '   PRINT LLM_Generate$(model, tok, "ROMEO:", 200, 0.8, 40)
 '
-'   gpt2 = LLM_LoadGPT2("gpt2"): tok2 = LLM_LoadTokenizer("gpt2")
-'   PRINT LLM_Generate$(gpt2, tok2, "The meaning of life is", 40, 0.7, 50, 0.9)
+'   m = LLM_Load("qwen2.5-0.5b-instruct-q8_0.gguf")   ' or a Hugging Face folder
+'   PRINT LLM_Info$(m)
+'   PRINT LLM_Generate$(m, 0, "The meaning of life is", 40, 0.7, 50, 0.9)
 '
 ' Tokenizers: LLM_CharTokenizer (one token per character), LLM_TrainBPE
 ' (GPT-2's byte-level BPE learned from a text), LLM_LoadTokenizer (a folder
-' with vocab.json + merges.txt, or tokenizer.json). Token numbers are tensors.
+' with vocab.json + merges.txt or tokenizer.json, or a .gguf file). Token
+' numbers are tensors. To chat with a model, use the AI type (ai module).
 ' A GPT takes token numbers (N, T) and gives scores (N, T, vocab). Layers of
 ' your own: NN_Embedding, LLM_Positions, LLM_Block, NN_LayerNorm, LLM_TiedHead.
 '===============================================================================
@@ -38,7 +42,12 @@ DECLARE LIBRARY
     FUNCTION qb_ml_llm_token_id& (BYVAL tok AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
     SUB qb_ml_llm_tokenizer_free (BYVAL tok AS LONG)
     FUNCTION qb_ml_llm_gpt& (BYVAL vocab AS LONG, BYVAL context AS LONG, BYVAL layers AS LONG, BYVAL heads AS LONG, BYVAL dims AS LONG, BYVAL dropRate AS DOUBLE)
-    FUNCTION qb_ml_llm_load_gpt2& (BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
+    FUNCTION qb_ml_llm_load& (BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64, BYVAL op AS _OFFSET, BYVAL ol AS _INTEGER64)
+    FUNCTION qb_ml_llm_load_warning&& ()
+    FUNCTION qb_ml_llm_tokenizer& (BYVAL m AS LONG)
+    FUNCTION qb_ml_llm_set_tokenizer& (BYVAL m AS LONG, BYVAL tok AS LONG)
+    FUNCTION qb_ml_llm_info&& (BYVAL m AS LONG)
+    FUNCTION qb_ml_llm_chat_prompt&& (BYVAL m AS LONG, BYVAL sp AS _OFFSET, BYVAL sl AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
     FUNCTION qb_ml_llm_save_gpt2& (BYVAL m AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
     FUNCTION qb_ml_llm_context& (BYVAL m AS LONG)
     FUNCTION qb_ml_llm_add& (BYVAL m AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
@@ -71,7 +80,7 @@ FUNCTION LLM_TrainBPE& (txt AS STRING, vocabSize AS LONG, OPTIONAL minCount AS L
 END FUNCTION
 
 ' A tokenizer from a folder: vocab.json + merges.txt (GPT-2), tokenizer.json
-' (Hugging Face) or a folder written by LLM_SaveTokenizer.
+' (Hugging Face) or a folder written by LLM_SaveTokenizer; or a .gguf file.
 FUNCTION LLM_LoadTokenizer& (folder AS STRING)
     LLM_LoadTokenizer& = MLx_H&(qb_ml_llm_load_tokenizer&(_OFFSET(folder), LEN(folder)))
 END FUNCTION
@@ -119,10 +128,43 @@ FUNCTION LLM_GPT& (vocab AS LONG, context AS LONG, layers AS LONG, heads AS LONG
     LLM_GPT& = MLx_H&(qb_ml_llm_gpt&(vocab, context, layers, heads, dims, dropRate))
 END FUNCTION
 
-' A Hugging Face GPT-2 folder (config.json + model.safetensors): gpt2,
-' distilgpt2, gpt2-medium, ... It comes in evaluation mode.
-FUNCTION LLM_LoadGPT2& (folder AS STRING)
-    LLM_LoadGPT2& = MLx_H&(qb_ml_llm_load_gpt2&(_OFFSET(folder), LEN(folder)))
+' A model from a Hugging Face folder (config.json + model.safetensors: gpt2,
+' llama, mistral, qwen2, qwen3, gemma, phi3) or a .gguf file, with its
+' tokenizer attached. options (words): "q8_0" quantizes a folder's weights
+' while loading, "cpu" or "gpu" chooses the device (otherwise the GPU when
+' there is one and the weights can go there). A model that looks too big for
+' the free memory still loads; the warning is in LastError.
+FUNCTION LLM_Load& (path AS STRING, OPTIONAL options AS STRING = "")
+    DIM m AS LONG, w AS STRING
+    m = MLx_H&(qb_ml_llm_load&(_OFFSET(path), LEN(path), _OFFSET(options), LEN(options)))
+    IF m <> 0 THEN
+        w = MLx_Text$(qb_ml_llm_load_warning&&)
+        IF w <> "" THEN Core_SetError w
+    END IF
+    LLM_Load& = m
+END FUNCTION
+
+' The tokenizer that came with a model (0 when it has none).
+FUNCTION LLM_Tokenizer& (model AS LONG)
+    LLM_Tokenizer& = MLx_H&(qb_ml_llm_tokenizer&(model))
+END FUNCTION
+
+' Attaches a tokenizer to a model (one made with LLM_GPT, say); 0 detaches it.
+SUB LLM_SetTokenizer (model AS LONG, tok AS LONG)
+    DIM r AS LONG
+    r = MLx_H&(qb_ml_llm_set_tokenizer&(model, tok))
+END SUB
+
+' One line about a model: family, layers, heads, width, tokens, context,
+' weight type, size, device and chat format ("chat template" or "fallback chat format").
+FUNCTION LLM_Info$ (model AS LONG)
+    LLM_Info$ = MLx_Text$(qb_ml_llm_info&&(model))
+END FUNCTION
+
+' The prompt the model sees for a system text ("" for none) and one user
+' message, from its chat template (or "system" + "User: ..." + "Assistant:" without one).
+FUNCTION LLM_ChatPrompt$ (model AS LONG, systemText AS STRING, txt AS STRING)
+    LLM_ChatPrompt$ = MLx_Text$(qb_ml_llm_chat_prompt&&(model, _OFFSET(systemText), LEN(systemText), _OFFSET(txt), LEN(txt)))
 END FUNCTION
 
 ' Writes a GPT as a Hugging Face GPT-2 folder (GPT2LMHeadModel.from_pretrained reads it).
@@ -172,7 +214,8 @@ END FUNCTION
 ' The text that follows prompt, up to maxTokens tokens. temperature 0 always
 ' takes the most likely token; topK keeps the k most likely (0: all); topP
 ' keeps the most likely tokens that add up to that probability (1: all).
-' Tensor_Seed makes it repeatable. Stops after <|endoftext|>.
+' Tensor_Seed makes it repeatable. Stops at the model's end-of-text token.
+' tok 0 uses the model's own tokenizer.
 FUNCTION LLM_Generate$ (model AS LONG, tok AS LONG, prompt AS STRING, maxTokens AS LONG, OPTIONAL temperature AS DOUBLE = 1, OPTIONAL topK AS LONG = 0, OPTIONAL topP AS DOUBLE = 1)
     LLM_Generate$ = MLx_Text$(qb_ml_llm_generate&&(model, tok, _OFFSET(prompt), LEN(prompt), maxTokens, temperature, topK, topP))
 END FUNCTION
