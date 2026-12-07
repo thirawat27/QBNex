@@ -1,0 +1,1 @@
+QBNex extension with no QB64 counterpart (the ai standard library). Golden written by hand and checked against the build: bot.Serve refuses an online service and a port out of range before it listens, and the serving settings listen and api_key are accepted.

@@ -38,6 +38,7 @@ pub mod gguf;
 mod gpu;
 mod iq_tables;
 pub mod load;
+pub mod serve;
 mod spm;
 pub mod template;
 pub mod weights;

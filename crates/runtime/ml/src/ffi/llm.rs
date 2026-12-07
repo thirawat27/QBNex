@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::{put, run, text, user_path};
 use crate::llm::bot::LocalBot;
+use crate::llm::serve::Server;
 use crate::llm::gguf::{self, GgufFile};
 use crate::llm::template::{fallback_prompt, render_chat};
 use crate::llm::{self, GptConfig, Sampling, Tokenizer};
@@ -26,6 +27,8 @@ thread_local! {
     /// model handle -> (its tokenizer's handle, whether loading the model made that tokenizer)
     static MODEL_TOKENIZER: RefCell<HashMap<i32, (i32, bool)>> = RefCell::new(HashMap::new());
     static BOTS: RefCell<Vec<Option<LocalBot>>> = const { RefCell::new(Vec::new()) };
+    /// Chats served to other programs, numbered from 1.
+    static SERVERS: RefCell<Vec<Option<Server>>> = const { RefCell::new(Vec::new()) };
     /// The warning of the last load (too little memory, an unreadable tokenizer).
     static LOAD_WARNING: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -728,6 +731,59 @@ pub extern "C" fn qb_ml_llm_bot_continue(b: i64) -> i64 {
         let answer = with_bot(b, |bot| bot.resume(&mut st.g).map_err(chat_err))?;
         Ok(st.text_result(answer))
     })
+}
+
+/// Starts serving with OpenAI's chat API at `port` on `listen` ("" = this
+/// computer only); with a key, requests need it. Returns the server's handle.
+///
+/// # Safety
+/// Each pointer readable for its length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ml_llm_serve_open(port: i32, lp: *const u8, ll: i64, kp: *const u8, kl: i64, np: *const u8, nl: i64) -> i64 {
+    let (listen, key, name) = unsafe { (text(lp, ll), text(kp, kl), text(np, nl)) };
+    run(0, |_| {
+        let port = u16::try_from(port).map_err(|_| MlError(format!("port {port} is not between 0 and 65535")))?;
+        let s = Server::open(port, &listen, &key, &name).map_err(chat_err)?;
+        Ok(SERVERS.with(|v| put(&mut v.borrow_mut(), s)) as i64)
+    })
+}
+
+fn with_server<T>(s: i64, f: impl FnOnce(&mut Server) -> Result<T>) -> Result<T> {
+    SERVERS.with(|v| {
+        let mut v = v.borrow_mut();
+        let server = v.get_mut((s - 1).max(0) as usize).and_then(Option::as_mut).ok_or_else(|| MlError(format!("server handle {s} is not a server")))?;
+        f(server)
+    })
+}
+
+/// Where a server listens (host:port), in the result buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ml_llm_serve_address(s: i64) -> i64 {
+    run(-1, |st| {
+        let a = with_server(s, |server| Ok(server.address()))?;
+        Ok(st.text_result(a))
+    })
+}
+
+/// Waits up to `wait_ms` for one request and answers it with chat `b`; a line
+/// for the log ("" when nobody came) in the result buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ml_llm_serve_step(s: i64, b: i64, wait_ms: i32) -> i64 {
+    run(-1, |st| {
+        let wait = std::time::Duration::from_millis(wait_ms.max(0) as u64);
+        let line = with_server(s, |server| with_bot(b, |bot| Ok(server.step(bot, &mut st.g, wait))))?;
+        Ok(st.text_result(line))
+    })
+}
+
+/// Stops a server.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ml_llm_serve_close(s: i64) {
+    SERVERS.with(|v| {
+        if let Some(x) = v.borrow_mut().get_mut((s - 1).max(0) as usize) {
+            *x = None;
+        }
+    });
 }
 
 #[unsafe(no_mangle)]

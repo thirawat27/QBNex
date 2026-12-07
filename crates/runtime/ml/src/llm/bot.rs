@@ -355,29 +355,7 @@ impl LocalBot {
     pub fn restore(&mut self, text: &str) -> Result<(), String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("a conversation is a JSON list of messages: {e}"))?;
         let Some(list) = v.as_array() else { return Err("a conversation is a JSON list of {\"role\", \"content\"} messages".into()) };
-        let mut system = String::new();
-        let mut messages = Vec::with_capacity(list.len());
-        for m in list {
-            let content = m["content"].as_str().unwrap_or_default().to_string();
-            match m["role"].as_str().unwrap_or_default() {
-                "system" => system = content,
-                "user" => messages.push(Msg::new(Role::User, content)),
-                "assistant" | "ai" => {
-                    let mut msg = Msg::new(Role::Assistant, content);
-                    for c in m["tool_calls"].as_array().map(Vec::as_slice).unwrap_or_default() {
-                        let f = &c["function"];
-                        msg.calls.push(LocalCall { name: f["name"].as_str().unwrap_or_default().to_string(), args: f["arguments"].to_string() });
-                    }
-                    messages.push(msg);
-                }
-                "tool" => {
-                    let mut msg = Msg::new(Role::Tool, content);
-                    msg.name = m["name"].as_str().unwrap_or_default().to_string();
-                    messages.push(msg);
-                }
-                other => return Err(format!("unknown role \"{other}\" in the conversation: use system, user, assistant or tool")),
-            }
-        }
+        let (system, messages) = parse_messages(list)?;
         self.forget();
         self.system = system;
         // an answer whose calls have no results yet still waits for them
@@ -421,6 +399,169 @@ impl LocalBot {
     pub fn tokens(&self) -> (u64, u64) {
         (self.tokens_in, self.tokens_out)
     }
+
+    /// Answers one OpenAI-style chat request (`messages`, `tools`,
+    /// `temperature`, `top_p`, `max_completion_tokens` / `max_tokens`) on its
+    /// own: the bot's conversation, tools and settings are the same afterwards.
+    /// `emit` gets the text as it is made and returns false to stop early.
+    pub fn serve(&mut self, g: &mut Graph, req: &Value, emit: &mut dyn FnMut(&str) -> bool) -> Result<Served, String> {
+        let saved = Saved {
+            messages: std::mem::take(&mut self.messages),
+            tools: std::mem::take(&mut self.tools),
+            waiting: std::mem::take(&mut self.waiting),
+            answers: std::mem::take(&mut self.answers),
+            system: std::mem::take(&mut self.system),
+            sampling: self.sampling,
+            max_tokens: self.max_tokens,
+            last: std::mem::take(&mut self.last),
+        };
+        self.session = None;
+        self.pending.clear();
+        let r = self.serve_request(g, req, emit);
+        self.session = None;
+        self.pending.clear();
+        self.shown = 0;
+        self.messages = saved.messages;
+        self.tools = saved.tools;
+        self.waiting = saved.waiting;
+        self.answers = saved.answers;
+        self.system = saved.system;
+        self.sampling = saved.sampling;
+        self.max_tokens = saved.max_tokens;
+        self.last = saved.last;
+        r
+    }
+
+    fn serve_request(&mut self, g: &mut Graph, req: &Value, emit: &mut dyn FnMut(&str) -> bool) -> Result<Served, String> {
+        let Some(list) = req["messages"].as_array().filter(|l| !l.is_empty()) else { return Err("the request needs \"messages\": a list of {\"role\", \"content\"}".into()) };
+        let (system, messages) = parse_messages(list)?;
+        self.system = system;
+        self.messages = messages;
+        if let Some(tools) = req["tools"].as_array().filter(|t| !t.is_empty()) {
+            if !self.tok.chat_template().is_some_and(|t| t.contains("tools")) {
+                return Err("this model was not trained to call tools".into());
+            }
+            for t in tools {
+                let name = t["function"]["name"].as_str().unwrap_or_default();
+                check_tool_name(name)?;
+            }
+            self.tools.clone_from(tools);
+        }
+        let number = |key: &str| req.get(key).filter(|v| !v.is_null()).map(|v| v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("\"{key}\" must be a number"))).transpose();
+        if let Some(t) = number("temperature")? {
+            self.sampling.temperature = t.max(0.0) as f32;
+        }
+        if let Some(p) = number("top_p")? {
+            self.sampling.top_p = if p <= 0.0 { 1.0 } else { p.min(1.0) as f32 };
+        }
+        if let Some(n) = number("max_completion_tokens")?.or(number("max_tokens")?) {
+            self.max_tokens = n.max(1.0) as usize;
+        }
+        let (tin, tout) = (self.tokens_in, self.tokens_out);
+        self.open(g)?;
+        let mut stopped = false;
+        loop {
+            let more = self.more(g)?;
+            let p = self.piece();
+            if !p.is_empty() && !emit(&p) {
+                stopped = true;
+                break;
+            }
+            if !more {
+                break;
+            }
+        }
+        let made = self.tokens_out - tout;
+        if stopped {
+            // the finished part still counts
+            if let Some(s) = self.session.take() {
+                self.tokens_out += s.produced() as u64;
+            }
+        }
+        let calls = std::mem::take(&mut self.waiting);
+        let finish = if !calls.is_empty() {
+            "tool_calls"
+        } else if !stopped && made >= self.max_tokens as u64 {
+            "length"
+        } else {
+            "stop"
+        };
+        Ok(Served { text: std::mem::take(&mut self.last), calls, finish, tokens_in: self.tokens_in - tin, tokens_out: self.tokens_out - tout })
+    }
+}
+
+/// The answer to one served request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Served {
+    pub text: String,
+    pub calls: Vec<LocalCall>,
+    /// "stop", "length" or "tool_calls", as OpenAI's `finish_reason`.
+    pub finish: &'static str,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+}
+
+/// What [`LocalBot::serve`] puts back after a request.
+struct Saved {
+    messages: Vec<Msg>,
+    tools: Vec<Value>,
+    waiting: Vec<LocalCall>,
+    answers: Vec<String>,
+    system: String,
+    sampling: Sampling,
+    max_tokens: usize,
+    last: String,
+}
+
+/// A message's text: a string, or OpenAI's list of parts (the text parts joined).
+fn message_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect(),
+        _ => String::new(),
+    }
+}
+
+/// The system text and the conversation of a JSON list of messages.
+fn parse_messages(list: &[Value]) -> Result<(String, Vec<Msg>), String> {
+    let mut system = String::new();
+    let mut messages = Vec::with_capacity(list.len());
+    for m in list {
+        let content = message_text(&m["content"]);
+        match m["role"].as_str().unwrap_or_default() {
+            "system" | "developer" => system = content,
+            "user" => messages.push(Msg::new(Role::User, content)),
+            "assistant" | "ai" => {
+                let mut msg = Msg::new(Role::Assistant, content);
+                for c in m["tool_calls"].as_array().map(Vec::as_slice).unwrap_or_default() {
+                    let f = &c["function"];
+                    // OpenAI sends the arguments as JSON text, chat templates as an object
+                    let args = match &f["arguments"] {
+                        Value::String(s) => s.clone(),
+                        Value::Null => "{}".to_string(),
+                        v => v.to_string(),
+                    };
+                    msg.calls.push(LocalCall { name: f["name"].as_str().unwrap_or_default().to_string(), args });
+                }
+                messages.push(msg);
+            }
+            "tool" => {
+                let mut msg = Msg::new(Role::Tool, content);
+                msg.name = match m["name"].as_str() {
+                    Some(n) => n.to_string(),
+                    // OpenAI's results carry only the call's id: they answer the calls in order
+                    None => {
+                        let at = messages.iter().rposition(|x: &Msg| x.role != Role::Tool);
+                        let k = at.map_or(0, |a| messages.len() - a - 1);
+                        at.and_then(|a| messages[a].calls.get(k)).map(|c| c.name.clone()).unwrap_or_default()
+                    }
+                };
+                messages.push(msg);
+            }
+            other => return Err(format!("unknown role \"{other}\" in the conversation: use system, user, assistant or tool")),
+        }
+    }
+    Ok((system, messages))
 }
 
 /// Checks a tool name: 1 to 64 letters, digits, `_` or `-`.
@@ -543,7 +684,7 @@ pub(crate) mod tests {
         t
     }
 
-    fn bot(g: &mut Graph) -> LocalBot {
+    pub(crate) fn bot(g: &mut Graph) -> LocalBot {
         let m = load_model(g, &fixture("tiny_llama"), "cpu").unwrap().model;
         let mut b = LocalBot::new(m, Rc::new(tok101()));
         b.set("temperature", "0").unwrap();

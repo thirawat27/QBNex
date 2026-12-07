@@ -90,6 +90,10 @@ DECLARE LIBRARY
     FUNCTION qb_ml_llm_bot_tool_args&& (BYVAL b AS _INTEGER64)
     FUNCTION qb_ml_llm_bot_tool_result& (BYVAL b AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
     FUNCTION qb_ml_llm_bot_continue&& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_serve_open&& (BYVAL port AS LONG, BYVAL lp AS _OFFSET, BYVAL ll AS _INTEGER64, BYVAL kp AS _OFFSET, BYVAL kl AS _INTEGER64, BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64)
+    FUNCTION qb_ml_llm_serve_address&& (BYVAL s AS _INTEGER64)
+    FUNCTION qb_ml_llm_serve_step&& (BYVAL s AS _INTEGER64, BYVAL b AS _INTEGER64, BYVAL wait_ms AS LONG)
+    SUB qb_ml_llm_serve_close (BYVAL s AS _INTEGER64)
 END DECLARE
 
 CONST AIX_API = 1
@@ -185,6 +189,11 @@ END FUNCTION
 ' One setting, sent to the layer below now (0 = refused, the error is set).
 FUNCTION AIx_Apply& (b AS AI, nm AS STRING, value AS STRING)
     DIM r AS LONG
+    ' the serving settings stay in AiPending, where AI_Serve reads them
+    IF nm = "listen" OR nm = "api_key" THEN
+        AIx_Apply& = -1
+        EXIT FUNCTION
+    END IF
     IF nm = "system" THEN
         IF b.AiKind = AIX_API THEN
             r = qb_ext_chat_system&(b.AiHandle, _OFFSET(value), LEN(value))
@@ -215,7 +224,7 @@ END FUNCTION
 SUB AIx_Setting (b AS AI, nm AS STRING, value AS STRING)
     DIM ok AS LONG
     AIx_Set b, ""
-    IF b.AiHandle = 0 THEN
+    IF b.AiHandle = 0 OR nm = "listen" OR nm = "api_key" THEN
         b.AiPending = b.AiPending + nm + "=" + value + CHR$(0)
         IF nm = "progress" THEN b.AiQuiet = (LCASE$(value) = "off")
         EXIT SUB
@@ -555,6 +564,47 @@ FUNCTION AI_Last$ (b AS AI)
     END IF
 END FUNCTION
 
+' ---------------------------------------------------------------- serving
+
+' Lets other programs use this local model with OpenAI's chat API
+' (POST /v1/chat/completions, GET /v1/models) until ESC is pressed; prints a
+' line for each request. Only this computer can connect unless
+' bot.Option "listen", "0.0.0.0" is set; bot.Option "api_key" asks for a key.
+SUB AI_Serve (b AS AI, OPTIONAL port AS LONG = 9931)
+    DIM s AS _INTEGER64, lst AS STRING, k AS STRING, nm AS STRING, l AS STRING, addr AS STRING
+    IF AIx_Ready&(b) = 0 THEN EXIT SUB
+    IF b.AiKind <> AIX_LOCAL THEN
+        AIx_Set b, "only a model on this computer can be served: choose one with bot.Use, such as " + CHR$(34) + "qwen-0.5b" + CHR$(34)
+        EXIT SUB
+    END IF
+    lst = AIx_Pending$(b, "listen")
+    k = AIx_Pending$(b, "api_key")
+    nm = b.AiSpec
+    s = qb_ml_llm_serve_open&&(port, _OFFSET(lst), LEN(lst), _OFFSET(k), LEN(k), _OFFSET(nm), LEN(nm))
+    IF s <= 0 THEN
+        AIx_Set b, AIx_MlError$
+        EXIT SUB
+    END IF
+    IF qb_ml_llm_serve_address&&(s) > 0 THEN addr = AIx_MlText$
+    PRINT "Serving at http://"; addr; "/v1 (press ESC to stop)"
+    IF LEN(lst) > 0 AND lst <> "127.0.0.1" AND LCASE$(lst) <> "localhost" AND lst <> "::1" THEN
+        IF LEN(k) = 0 THEN
+            PRINT "Warning: anyone on your network can use this model; set bot.Option " + CHR$(34) + "api_key" + CHR$(34) + " to ask for a key"
+        ELSE
+            PRINT "Warning: anyone on your network who has the key can use this model"
+        END IF
+    END IF
+    AIx_Set b, ""
+    DO
+        IF qb_ml_llm_serve_step&&(s, b.AiHandle, 100) < 0 THEN
+            AIx_Set b, AIx_MlError$
+            EXIT DO
+        END IF
+        l = AIx_MlText$
+        IF LEN(l) > 0 THEN PRINT l
+    LOOP UNTIL INKEY$ = CHR$(27)
+    qb_ml_llm_serve_close s
+END SUB
 ' ---------------------------------------------------------------- settings
 
 ' What the AI should be or do, for the whole conversation ("" = nothing).
@@ -587,16 +637,17 @@ SUB AI_Timeout (b AS AI, seconds AS LONG)
     AIx_Setting b, "timeout", LTRIM$(STR$(seconds))
 END SUB
 
-' Any other setting: top_k, top_p, device (cpu/gpu), quantize (q8_0), progress (off).
+' Any other setting: top_k, top_p, device (cpu/gpu), quantize (q8_0), progress (off),
+' and for bot.Serve: listen (the address, 0.0.0.0 for the network), api_key.
 SUB AI_Option (b AS AI, nm AS STRING, value AS STRING)
     DIM n AS STRING
     n = LCASE$(LTRIM$(RTRIM$(nm)))
     ' a misspelled name is reported now, not at the first question
     SELECT CASE n
-        CASE "temperature", "max_tokens", "top_k", "top_p", "key", "base_url", "timeout", "device", "quantize", "progress"
+        CASE "temperature", "max_tokens", "top_k", "top_p", "key", "base_url", "timeout", "device", "quantize", "progress", "listen", "api_key"
             AIx_Setting b, n, value
         CASE ELSE
-            AIx_Set b, "unknown setting " + CHR$(34) + nm + CHR$(34) + "; known: temperature, max_tokens, top_k, top_p, key, base_url, timeout, device, quantize, progress"
+            AIx_Set b, "unknown setting " + CHR$(34) + nm + CHR$(34) + "; known: temperature, max_tokens, top_k, top_p, key, base_url, timeout, device, quantize, progress, listen, api_key"
     END SELECT
 END SUB
 

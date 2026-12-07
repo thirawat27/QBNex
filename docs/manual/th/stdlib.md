@@ -1259,7 +1259,7 @@ bot.Say "สวัสดี แนะนำตัวหน่อย"
 | `bot.System t$` | บอกว่า AI ควรเป็นใครหรือทำอะไร ตลอดการสนทนา |
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = ตอบเหมือนเดิมทุกครั้ง; ความยาวคำตอบสูงสุด |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, ที่อยู่เซิร์ฟเวอร์, เวลารอเป็นวินาที |
-| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) |
+| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) และสำหรับ `bot.Serve`: `listen`, `api_key` |
 | `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป ใช้ได้กับบริการออนไลน์เท่านั้น |
 | `bot.Add role$, t$` | เพิ่มบรรทัดตัวอย่าง (`user` หรือ `ai`) โดยไม่ถาม |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | เริ่มใหม่; เก็บบทสนทนาเป็น JSON แล้วใส่คืน |
@@ -1294,3 +1294,20 @@ PRINT a$
 ใช้ได้กับ Anthropic, OpenAI (และบริการแบบเดียวกัน), Gemini และโมเดลในเครื่องที่ chat template
 รับ tools ได้ เช่น Qwen 2.5 และ Llama 3.1 ส่วนโมเดลอื่นตอบ `this model was not trained to call tools`
 ดูตัวอย่างเต็มใน [`ai_tools.bas`](../../../examples/stdlib/ai_tools.bas)
+
+### เปิดโมเดลในเครื่องให้โปรแกรมอื่นใช้
+
+<!-- docs-test: skip waits for ESC and needs a model download -->
+```basic
+bot.Use "qwen-0.5b"
+bot.Serve 9931
+```
+
+`bot.Serve port&` (ถ้าไม่ใส่คือ 9931) ตอบตาม chat API ของ OpenAI ที่ `http://127.0.0.1:port/v1`
+จนกว่าจะกด ESC: `POST /v1/chat/completions` (รับ `stream`, `temperature`, `top_p`,
+`max_completion_tokens` หรือ `max_tokens` และ `tools` ถ้าโมเดลรับได้) กับ `GET /v1/models`
+พิมพ์หนึ่งบรรทัดต่อทุก request แต่ละ request มีบทสนทนาของตัวเอง บทสนทนาของบอตเองไม่เปลี่ยน
+โปรแกรม QBNex อื่นเรียกได้ด้วย `bot.Use "llamacpp"` (เพิ่ม `bot.Server` ถ้าใช้พอร์ตอื่นหรืออยู่คนละเครื่อง)
+เครื่องนี้เท่านั้นที่ต่อได้ ตั้ง `bot.Option "listen", "0.0.0.0"` เพื่อเปิดให้เครื่องอื่นในเครือข่าย (จะมีคำเตือน)
+และ `bot.Option "api_key", k$` เพื่อบังคับให้ทุก request ส่ง `Authorization: Bearer k$`
+ใช้ได้กับโมเดลในเครื่องเท่านั้น
