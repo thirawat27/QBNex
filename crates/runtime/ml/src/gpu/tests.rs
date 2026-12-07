@@ -724,7 +724,7 @@ fn decoder_inference_on_the_gpu_matches_the_cpu() {
     if !gpu_or_skip() {
         return;
     }
-    for fam in ["llama", "mistral", "qwen2", "qwen3", "gemma", "phi3"] {
+    for fam in ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3"] {
         let cpu = tiny_decoder(fam, None);
         let gpu = tiny_decoder(fam, None);
         gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{fam}: {e}"));

@@ -20,12 +20,12 @@
 
 | สถานะ | Task |
 |---|---|
-| เสร็จและ commit แล้ว | A1–A13, B1–B4, C1, D1, D3, D6, D7 |
-| ยังไม่เริ่ม | D2, D4, D5, D8, D9, Z |
+| เสร็จและ commit แล้ว | A1–A13, B1–B4, C1, D1, D3, D4, D5, D6, D7, D9 |
+| ยังไม่เริ่ม | D2, D8, Z |
 
 ผลเทสต์: `cargo test -p qb-ml` ผ่านทั้งหมด (lib 220 ผ่าน, ข้าม 1 คือ `gpt2_small_speed_on_cpu_and_gpu` ที่ต้องใช้น้ำหนัก GPT-2 จริง), `--features gpu --lib llm::` ผ่าน 68, clippy qb-ml ทั้งสองแบบสะอาด, `cargo test -p qb-ext` ผ่าน 54 (ข้าม 2), `cargo check -p qb-ext --target wasm32-unknown-unknown` ผ่าน, clippy qb-ext สะอาด (แก้ `chat.rs:1204` แล้ว)
 
-conformance (หลัง `scripts\setup_win.cmd`): `--filter ai_` ผ่าน 4/4 และ `--filter ml_llm` ผ่าน 2/2 ยังไม่ได้รันการตรวจทั้ง workspace (อยู่ใน Task Z)
+conformance (หลัง `scripts\setup_win.cmd`): `--filter ai_` ผ่าน 5/5 และ `--filter ml_llm` ผ่าน 2/2 ยังไม่ได้รันการตรวจทั้ง workspace (อยู่ใน Task Z)
 
 commit แล้วบน branch `feat/llm-all-models` แบบรวมตามทาง (ไม่ได้แยกทีละ task เพราะไฟล์เดียวกันมีงานหลาย task): `4610bb89` ทาง A + D1 + D3 (qb-ml), `dbde5cb8` ทาง B + A13 + D7 (qb-ext), `7e041151` C1 + ตัวห่อ BASIC + เอกสาร + conformance ช่อง "Commit" ของ task ที่เสร็จจึงติ๊กแล้ว
 
@@ -1003,10 +1003,10 @@ p$ = AI_Download("qwen-1.5b")          ' FUNCTION AI_Download$ (ref AS STRING)  
 - Gemma 3 (`gemma3_text`, GGUF `gemma3`): ไม่มี soft-capping แต่มี `q_norm`/`k_norm` แบบ Qwen3; ชั้น local:global ตาม `sliding_window_pattern` (หรือ `layer_types`) โดยชั้น local ใช้ `rope_local_base_freq` และชั้น global ใช้ `rope_theta` กับ `rope_scaling` (D3); โหลดได้เฉพาะส่วนข้อความ ถ้าโฟลเดอร์/GGUF มี vision tower ให้ข้ามน้ำหนักชุดนั้นโดยไม่ error และ `LLM_Info$` บอก `text only`
 - Chat template ของ Gemma ใช้ minijinja ได้ตามเดิม (ตรวจด้วย fixture template)
 - อ้างอิง: `models/gemma2/modeling_gemma2.py`, `models/gemma3/modeling_gemma3.py` ใน transformers
-- [ ] **ขั้น 1:** fixture tiny_gemma2 และ tiny_gemma3 (HF + GGUF f32) ขนาดตาม A4 แต่ 4 ชั้นเพื่อให้มีทั้งชั้น local และ global
-- [ ] **ขั้น 2: เทสต์ที่ยังไม่ผ่าน** `gemma2_matches_transformers`, `gemma3_matches_transformers` (ห่าง ≤ 1e-4 ทั้งป้อนครั้งเดียวและทีละ token ที่ความยาวเกิน sliding window), `gemma3_with_vision_weights_loads_text_only`
-- [ ] **ขั้น 3–4:** เขียนโค้ด รันจนผ่าน, GPU ตรงกับ CPU, ลบ Gemma 2/3 ออกจากรายการไม่รองรับในข้อ 1 และเพิ่มลงตาราง
-- [ ] **ขั้น 5: Commit** `feat(ml): Gemma 2 and Gemma 3 text models`
+- [x] **ขั้น 1:** fixture tiny_gemma2 และ tiny_gemma3 (HF + GGUF f32) ขนาดตาม A4 แต่ 4 ชั้นเพื่อให้มีทั้งชั้น local และ global
+- [x] **ขั้น 2: เทสต์ที่ยังไม่ผ่าน** `gemma2_matches_transformers`, `gemma3_matches_transformers` (ห่าง ≤ 1e-4 ทั้งป้อนครั้งเดียวและทีละ token ที่ความยาวเกิน sliding window), `gemma3_with_vision_weights_loads_text_only`
+- [x] **ขั้น 3–4:** เขียนโค้ด รันจนผ่าน, GPU ตรงกับ CPU, ลบ Gemma 2/3 ออกจากรายการไม่รองรับในข้อ 1 และเพิ่มลงตาราง
+- [x] **ขั้น 5: Commit** `feat(ml): Gemma 2 and Gemma 3 text models` (รวมกับ D5 ใน commit เดียว เพราะแก้ไฟล์เดียวกัน) ทำจริง: fixture ของ Gemma 2 มี 4 ชั้น Gemma 3 มี 6 ชั้น (ให้มีชั้น global ตาม pattern 6) ชื่อ arch ของ Gemma 3 เป็น `gemma3` ทั้งจาก HF และ GGUF
 
 ### Task D5: DeepSeek V2/V3 (MLA + MoE แบบมี shared experts)
 
@@ -1019,10 +1019,10 @@ p$ = AI_Download("qwen-1.5b")          ' FUNCTION AI_Download$ (ref AS STRING)  
 - MoE: `first_k_dense_replace` ชั้นแรกเป็น MLP ธรรมดา, ที่เหลือมี `n_shared_experts` (รวมผลทุก token) + routed experts top-k; V2 ใช้ softmax + group-limited greedy (`n_group`, `topk_group`), V3 ใช้ sigmoid + `e_score_correction_bias` + normalize top-k และคูณ `routed_scaling_factor`
 - อ้างอิง: `models/deepseek_v2/modeling_deepseek_v2.py`, `models/deepseek_v3/modeling_deepseek_v3.py` ใน transformers และ arch `deepseek2` ใน llama.cpp (GGUF เก็บ `kv_b_proj` แยกเป็น `attn_k_b`/`attn_v_b` ในไฟล์รุ่นใหม่ ต้องรองรับทั้งสองแบบ)
 - MLA บน GPU ไม่อยู่ใน task นี้ (error `"MLA models run on the CPU only"`)
-- [ ] **ขั้น 1:** fixture tiny_deepseek_v2 (ไม่มี q_lora) และ tiny_deepseek_v3 (มี q_lora, sigmoid router) HF + GGUF
-- [ ] **ขั้น 2: เทสต์ที่ยังไม่ผ่าน** `deepseek_v2_matches_transformers`, `deepseek_v3_matches_transformers` (ห่าง ≤ 1e-4), `mla_cache_holds_the_latent_only` (ขนาด cache ต่อ token = `kv_lora_rank + qk_rope_head_dim`)
-- [ ] **ขั้น 3–4:** เขียนโค้ด รันจนผ่าน, ลบ DeepSeek ออกจากรายการไม่รองรับ
-- [ ] **ขั้น 5: Commit** `feat(ml): DeepSeek V2 and V3 models`
+- [x] **ขั้น 1:** fixture tiny_deepseek_v2 (ไม่มี q_lora) และ tiny_deepseek_v3 (มี q_lora, sigmoid router) HF + GGUF
+- [x] **ขั้น 2: เทสต์ที่ยังไม่ผ่าน** `deepseek_v2_matches_transformers`, `deepseek_v3_matches_transformers` (ห่าง ≤ 1e-4), `mla_cache_holds_the_latent_only` (ขนาด cache ต่อ token = `kv_lora_rank + qk_rope_head_dim`)
+- [x] **ขั้น 3–4:** เขียนโค้ด รันจนผ่าน, ลบ DeepSeek ออกจากรายการไม่รองรับ
+- [x] **ขั้น 5: Commit** `feat(ml): DeepSeek V2 and V3 models` (รวมกับ D4) ทำจริง: attention ใช้แบบ absorb (คูณ query เข้าพื้นที่ latent) แทนการขยาย k/v ทุกตำแหน่ง เพราะเขียนได้สั้นกว่าและ cache เก็บแค่ latent อยู่แล้ว ผลตรงกับ transformers ≤ 1e-4; fixture มี 8 experts 4 กลุ่ม เลือก 2 กลุ่ม; transformers 5.8 มีบั๊กใน `group_limited_greedy` ของ V2 (อ่าน `num_experts` ที่ไม่เคยตั้ง) fixture จึงตั้งค่านี้เอง; ข้อจำกัดที่เหลือ: GGUF ของ V3 ที่ใช้ YaRN พร้อม `yarn_log_multiplier` ยังถูกปฏิเสธ (ความหมายต่างกันตามรุ่นของ converter) และ mscale ของ YaRN ทาง HF ยังไม่ได้ทดสอบกับโมเดลจริง
 
 ### Task D6: เรียกเครื่องมือ (tool use) ใน TYPE `AI`
 
@@ -1107,9 +1107,9 @@ bot.Serve 9931          ' SUB AI_Serve (b AS AI, OPTIONAL port& = 9931)  รั�
 ```
 - ฟังแค่ `127.0.0.1` เป็นค่าเริ่มต้น เปิดให้เครื่องอื่นต้องตั้ง `bot.Option "listen", "0.0.0.0"` และพิมพ์คำเตือนว่าใครในเครือข่ายก็ใช้ได้ ตั้ง `bot.Option "api_key", "..."` เพื่อบังคับ header `Authorization`
 - รองรับ `stream: true` (SSE แบบ OpenAI) และ `max_completion_tokens`/`max_tokens`, `temperature`, `top_p`
-- [ ] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน:** `served_model_answers_openai_requests` (เปิดเซิร์ฟเวอร์ด้วย tiny_llama แล้วใช้ `Chat` ของ B1–B3 preset `llamacpp` + base_url ชี้มา ทั้งแบบปกติและ stream ได้ข้อความเดียวกับ `LocalBot::ask` ที่ temperature 0), `serve_refuses_without_the_key_when_set`
-- [ ] **ขั้น 2–4:** เขียนโค้ด, `cargo check --target wasm32-unknown-unknown` (ใน wasm → error), เอกสาร
-- [ ] **ขั้น 5: Commit** `feat(ai): serve a local model with an OpenAI-compatible API`
+- [x] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน:** `served_model_answers_openai_requests` (เปิดเซิร์ฟเวอร์ด้วย tiny_llama แล้วใช้ `Chat` ของ B1–B3 preset `llamacpp` + base_url ชี้มา ทั้งแบบปกติและ stream ได้ข้อความเดียวกับ `LocalBot::ask` ที่ temperature 0), `serve_refuses_without_the_key_when_set`
+- [x] **ขั้น 2–4:** เขียนโค้ด, `cargo check --target wasm32-unknown-unknown` (ใน wasm → error), เอกสาร
+- [x] **ขั้น 5: Commit** `feat(ai): serve a local model with an OpenAI-compatible API` (conformance `ai_serve.bas` ตรวจเฉพาะการปฏิเสธก่อนเปิดพอร์ต เพราะ `bot.Serve` รอกด ESC ส่วนการตอบ request ตรวจในเทสต์ Rust)
 
 ---
 

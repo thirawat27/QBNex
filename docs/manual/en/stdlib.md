@@ -1286,9 +1286,11 @@ Models it loads:
 | GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
 | Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
 | Mistral | `mistral` | Mistral 7B |
+| Mixtral | `mixtral` (GGUF: `llama` with experts) | Mixtral 8x7B (CPU only) |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
-| Gemma | `gemma` | Gemma 2B, 7B |
+| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3 (its text part; the vision part is not loaded) |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
+| DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 (CPU only; GGUF files with YaRN scaling are refused) |
 
 GGUF files may hold F32, F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K or Q6_K weights;
 they keep that type in memory. A folder's weights (F32, F16, BF16) become

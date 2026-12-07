@@ -1122,7 +1122,7 @@ fn body(e: u32) {
 /// where each group of query heads reads one key/value head, and a query sees
 /// only the last `window` positions when window is not 0.
 /// params: T * heads, heads, head size, heads per key/value head, capacity,
-/// past, scale, window
+/// past, scale, window, soft cap of the scores (0 = none)
 pub static ATTEND_GQA: Kernel = Kernel {
     name: "attend_gqa",
     src: const_format_concat!(r"
@@ -1140,8 +1140,8 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
     let group = pu(3u);
     let cap = pu(4u);
     let scale = pf(6u);
-    let window = pu(7u);
-    for (var r = wg.x; r < rows; r += nw.x) {
+        let window = pu(7u);
+    let softcap = pf(8u); for (var r = wg.x; r < rows; r += nw.x) {
         let i = r / heads;
         let hh = r % heads;
         let kh = hh / group;
@@ -1160,8 +1160,8 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
                 let kb = (kh * cap + j0 + jj) * d;
                 var s = 0.0;
                 for (var t = 0u; t < d; t++) { s = fma(qs[t], kc[kb + t], s); }
-                s = s * scale;
-                sc[jj] = s;
+                                s = s * scale;
+                if (softcap != 0.0) { s = softcap * tanh(s / softcap); } sc[jj] = s;
                 lm = max(lm, s);
             }
             let nm = max(m, row_max(lm, lid));

@@ -526,12 +526,13 @@ pub fn kv_store(k: &Buf, v: &Buf, kc: &Buf, vc: &Buf, t: usize, kv_heads: usize,
 /// keys and values [kv_heads, cap, d], each group of `heads / kv_heads` query
 /// heads reading one key/value head. Query `i` sees positions up to
 /// `past + i`, and only the last `window` of them when `window` is not 0.
+/// Scores become `softcap * tanh(s / softcap)` when `softcap` is not 0.
 /// `d` <= 256.
 #[allow(clippy::too_many_arguments)]
-pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv_heads: usize, d: usize, cap: usize, past: usize, scale: f32, window: u32) -> Arc<Buf> {
+pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv_heads: usize, d: usize, cap: usize, past: usize, scale: f32, window: u32, softcap: f32) -> Arc<Buf> {
     let rows = t * heads;
     let o = alloc(rows * d);
-    let params = [w(rows), w(heads), w(d), w(heads / kv_heads.max(1)), w(cap), w(past), fb(scale), window];
+    let params = [w(rows), w(heads), w(d), w(heads / kv_heads.max(1)), w(cap), w(past), fb(scale), window, fb(softcap)];
     launch(&sh::ATTEND_GQA, &params, &[q, kc, vc, &o], row_groups(rows));
     o
 }

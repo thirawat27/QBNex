@@ -1201,9 +1201,11 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 | GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
 | Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
 | Mistral | `mistral` | Mistral 7B |
+| Mixtral | `mixtral` (GGUF: `llama` ที่มี experts) | Mixtral 8x7B (ใช้ CPU เท่านั้น) |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
-| Gemma | `gemma` | Gemma 2B, 7B |
+| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 (เฉพาะส่วนข้อความ ไม่โหลดส่วนที่ดูภาพ) |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
+| DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 (ใช้ CPU เท่านั้น ไฟล์ GGUF ที่ใช้ YaRN ยังไม่รองรับ) |
 
 ไฟล์ GGUF เก็บน้ำหนักเป็น F32, F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K หรือ Q6_K ได้ และคงชนิดนั้น
 ไว้ในหน่วยความจำ น้ำหนักของโฟลเดอร์ (F32, F16, BF16) เป็น Q8_0 ได้ด้วยตัวเลือก `q8_0`

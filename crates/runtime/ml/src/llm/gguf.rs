@@ -16,7 +16,7 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::arch::{Act, Bias, DecoderConfig, Rope, RopeScaling, RopeStyle, yarn_attention_factor};
+use super::arch::{Act, Bias, DecoderConfig, Mla, Rope, RopeScaling, RopeStyle, Router, gemma_local_layers, yarn_attention_factor};
 use super::weights::{Matrix, WKind, kind_from_ggml};
 use super::{Kind, Split, Tokenizer};
 use crate::{MlError, Result, bail};
@@ -399,16 +399,23 @@ impl GgufFile {
 /// rope scaling) when the file has one.
 pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Vec<f32>>)> {
     let Some(arch) = f.str("general.architecture") else { bail!("no \"general.architecture\" in the metadata") };
-    if !matches!(arch, "llama" | "mistral" | "qwen2" | "qwen3" | "gemma" | "phi3") {
-        bail!("\"{arch}\" models are not supported; these are: llama, mistral, qwen2, qwen3, gemma, phi3");
+    if !matches!(arch, "llama" | "mistral" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "phi3" | "deepseek2") {
+        bail!("\"{arch}\" models are not supported; these are: llama, mistral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek2");
     }
     let k = |s: &str| format!("{arch}.{s}");
+    let deepseek = arch == "deepseek2";
     let dim = f.need(&k("embedding_length"))?;
     let layers = f.need(&k("block_count"))?;
     let ffn = f.need(&k("feed_forward_length"))?;
     let heads = f.need(&k("attention.head_count"))?;
-    let kv_heads = f.whole(&k("attention.head_count_kv"))?.unwrap_or(heads);
-    let head_dim = f.whole(&k("attention.key_length"))?.unwrap_or(dim / heads);
+    // newer converters write the latent's sizes as key/value lengths and the heads' as *_mla
+    let (key_len, value_len) = if deepseek {
+        (f.whole(&k("attention.key_length_mla"))?.or(f.whole(&k("attention.key_length"))?), f.whole(&k("attention.value_length_mla"))?.or(f.whole(&k("attention.value_length"))?))
+    } else {
+        (f.whole(&k("attention.key_length"))?, None)
+    };
+    let kv_heads = if deepseek { heads } else { f.whole(&k("attention.head_count_kv"))?.unwrap_or(heads) };
+    let head_dim = key_len.unwrap_or(dim / heads);
     let context = f.need(&k("context_length"))?;
     if kv_heads == 0 || !heads.is_multiple_of(kv_heads) {
         bail!("{kv_heads} key/value heads do not divide {heads} heads");
@@ -463,7 +470,62 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         Some(n) if n > 0 => Some((n, f.need(&k("expert_used_count"))?)),
         _ => None,
     };
-    let gemma = arch == "gemma";
+    let mla = if deepseek {
+        let rope = rope_dims;
+        Some(Mla {
+            q_lora: f.whole(&k("attention.q_lora_rank"))?.filter(|&r| r > 0),
+            kv_lora: f.need(&k("attention.kv_lora_rank"))?,
+            nope: head_dim.checked_sub(rope).filter(|&n| n > 0).ok_or_else(|| MlError(format!("keys of {head_dim} values have no part that does not rotate")))?,
+            rope,
+            v: value_len.ok_or_else(|| MlError(format!("no \"{}\" in the metadata", k("attention.value_length"))))?,
+        })
+    } else {
+        None
+    };
+    let router = if deepseek {
+        // llama.cpp's gating function: 1 softmax, 2 sigmoid
+        let sigmoid = f.whole(&k("expert_gating_func"))? == Some(2);
+        let groups = f.whole(&k("expert_group_count"))?.filter(|&g| g > 0).unwrap_or(1);
+        let keep = f.whole(&k("expert_group_used_count"))?.filter(|&g| g > 0).unwrap_or(groups);
+        if let Some((n, _)) = experts
+            && (!n.is_multiple_of(groups) || keep > groups)
+        {
+            bail!("{n} experts do not split into {groups} groups of which {keep} are kept");
+        }
+        let norm = f.get(&k("expert_weights_norm")).and_then(MetaValue::as_bool).unwrap_or(false);
+        Router::Deepseek { sigmoid, groups, keep, norm, scale: real("expert_weights_scale").unwrap_or(1.0) as f32 }
+    } else {
+        Router::Softmax
+    };
+    let gemma = arch.starts_with("gemma");
+    let gemma23 = matches!(arch, "gemma2" | "gemma3");
+    let sliding_window = f.whole(&k("attention.sliding_window"))?.filter(|&w| w > 0);
+    // which blocks have the window: the file's list or pattern, else what llama.cpp assumes
+    let local_layers = match f.get(&k("attention.sliding_window_pattern")) {
+        Some(v) if v.as_array().is_some() => {
+            let a = v.as_array().unwrap_or_default();
+            if a.len() != layers {
+                bail!("\"{}\" lists {} blocks, the model has {layers}", k("attention.sliding_window_pattern"), a.len());
+            }
+            a.iter().map(|x| x.as_bool().unwrap_or(false)).collect()
+        }
+        Some(v) if gemma23 => gemma_local_layers(arch, layers, v.as_u64().map(|n| n as usize)),
+        _ if gemma23 => gemma_local_layers(arch, layers, None),
+        _ => Vec::new(),
+    };
+    // llama.cpp keeps no query_pre_attn_scalar: the 27B models use width / heads, the others the head size
+    let attn_scale = match real("attention.scale") {
+        Some(s) if s > 0.0 => Some(s as f32),
+        _ if gemma23 => {
+            let big = (arch == "gemma2" && layers == 46) || (arch == "gemma3" && layers == 62);
+            let q = if big { dim / heads } else { head_dim };
+            Some((q as f32).powf(-0.5))
+        }
+        _ => None,
+    };
+    let cap = |key: &str| real(key).filter(|&c| c > 0.0).map(|c| c as f32);
+    // Gemma 3's blocks with a window turn at their own, unscaled speed
+    let rope_local = (arch == "gemma3").then(|| Rope { theta: real("rope.freq_base_swa").unwrap_or(10000.0) as f32, dims: rope_dims, style: RopeStyle::Neox, scaling: RopeScaling::None });
     let bias = if f.has_tensor("blk.0.attn_output.bias") {
         Bias::All
     } else if arch == "qwen2" || f.has_tensor("blk.0.attn_q.bias") {
@@ -471,9 +533,9 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
     } else {
         Bias::None
     };
-    // llama.cpp rotates neighbouring values for these two (its converter reorders
-    // the rows of the query and key matrices to match) and halves for the others
-    let style = if matches!(arch, "llama" | "mistral") { RopeStyle::Interleaved } else { RopeStyle::Neox };
+    // llama.cpp rotates neighbouring values for these (its converter reorders the
+    // rows of Llama's query and key matrices to match; DeepSeek's already are) and halves for the others
+    let style = if matches!(arch, "llama" | "mistral" | "deepseek2") { RopeStyle::Interleaved } else { RopeStyle::Neox };
     let cfg = DecoderConfig {
         arch: arch.to_string(),
         vocab,
@@ -489,12 +551,23 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         norm_plus_one: false,
         act: if gemma { Act::GeluTanh } else { Act::Silu },
         embed_scale: gemma.then(|| (dim as f32).sqrt()),
-        qk_norm: arch == "qwen3",
+        qk_norm: matches!(arch, "qwen3" | "gemma3"),
         bias,
-        sliding_window: f.whole(&k("attention.sliding_window"))?.filter(|&w| w > 0),
+        sliding_window,
         tied: !f.has_tensor("output.weight"),
         rope: Rope { theta, dims: rope_dims, style, scaling },
         experts,
+        sandwich: gemma23,
+        attn_softcap: if gemma23 { cap("attn_logit_softcapping") } else { None },
+        final_softcap: if gemma23 { cap("final_logit_softcapping") } else { None },
+        attn_scale,
+        local_layers,
+        rope_local,
+        mla,
+        router,
+        dense_first: if deepseek { f.whole(&k("leading_dense_block_count"))?.unwrap_or(0) } else { 0 },
+        expert_ffn: if deepseek { f.need(&k("expert_feed_forward_length"))? } else { ffn },
+        shared_experts: if deepseek { f.whole(&k("expert_shared_count"))?.unwrap_or(0) } else { 0 },
     };
     Ok((cfg, factors))
 }

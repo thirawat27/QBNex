@@ -2810,7 +2810,7 @@ mod tests {
         assert_eq!(speeds[0].0, speeds[1].0, "the CPU and the GPU continue differently");
     }
 
-    const FAMILIES: [&str; 6] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "phi3"];
+    const FAMILIES: [&str; 8] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3"];
 
     fn decoder_model(fam: &str) -> (Model, HashMap<String, Tensor>) {
         let d = Decoder::from_hf(&fixture(&format!("tiny_{fam}")), None).unwrap();

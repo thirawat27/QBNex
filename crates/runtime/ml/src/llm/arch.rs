@@ -207,9 +207,93 @@ pub struct DecoderConfig {
     pub rope: Rope,
     /// (experts, experts used per token) of a mixture-of-experts model.
     pub experts: Option<(usize, usize)>,
+    /// Norms after the attention and after the feed-forward part too, before
+    /// each is added back (Gemma 2 and 3).
+    pub sandwich: bool,
+    /// Attention scores become `cap * tanh(s / cap)` (Gemma 2).
+    pub attn_softcap: Option<f32>,
+    /// The output scores become `cap * tanh(x / cap)` (Gemma 2).
+    pub final_softcap: Option<f32>,
+    /// What attention scores are multiplied by, when it is not `1 / sqrt(head_dim)`
+    /// (Gemma: `query_pre_attn_scalar ^ -0.5`).
+    pub attn_scale: Option<f32>,
+    /// Which blocks see only the sliding window; empty when every block does
+    /// (as long as there is a window).
+    pub local_layers: Vec<bool>,
+    /// The rotation of the blocks with a sliding window, when it differs from
+    /// the others' (Gemma 3).
+    pub rope_local: Option<Rope>,
+    /// Multi-head latent attention (DeepSeek V2 and V3).
+    pub mla: Option<Mla>,
+    /// How a block of experts picks its experts.
+    pub router: Router,
+    /// The blocks before this one have a dense feed-forward part (DeepSeek).
+    pub dense_first: usize,
+    /// Width inside each expert (`ffn` for Mixtral).
+    pub expert_ffn: usize,
+    /// Experts every token goes through besides the chosen ones, as one
+    /// feed-forward part of `shared_experts * expert_ffn` (DeepSeek).
+    pub shared_experts: usize,
 }
 
-const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, phi3 (and gpt2 through its own loader)";
+/// DeepSeek's multi-head latent attention: keys and values come from a small
+/// latent vector per position (what the cache keeps) and a key part that
+/// rotates, shared by every head.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mla {
+    /// The width queries are squeezed to first; `None` projects them directly (V2-Lite).
+    pub q_lora: Option<usize>,
+    pub kv_lora: usize,
+    /// The parts of a query or key head that do not rotate and that do.
+    pub nope: usize,
+    pub rope: usize,
+    /// The width of a value head.
+    pub v: usize,
+}
+
+/// How a token's router scores choose experts and weigh them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Router {
+    /// Softmax over all experts, the best `k`, their weights scaled to sum to 1 (Mixtral).
+    Softmax,
+    /// DeepSeek: softmax (V2) or sigmoid (V3) scores; the experts of the best
+    /// `keep` of `groups` groups compete (a group scores its best expert, or
+    /// with `sigmoid` its best two after the file's bias); the chosen weights
+    /// are scaled to sum to 1 when `norm` and then multiplied by `scale`.
+    Deepseek { sigmoid: bool, groups: usize, keep: usize, norm: bool, scale: f32 },
+}
+
+impl DecoderConfig {
+    /// The sliding window of block `layer`, if it has one.
+    pub fn window(&self, layer: usize) -> Option<usize> {
+        if self.local_layers.is_empty() || self.local_layers.get(layer) == Some(&true) { self.sliding_window } else { None }
+    }
+
+    /// Whether block `layer` uses [`DecoderConfig::rope_local`].
+    pub fn local_rope(&self, layer: usize) -> bool {
+        self.rope_local.is_some() && self.local_layers.get(layer) == Some(&true)
+    }
+
+    /// What attention scores are multiplied by.
+    pub fn scale(&self) -> f32 {
+        self.attn_scale.unwrap_or_else(|| 1.0 / (self.head_dim as f32).sqrt())
+    }
+}
+
+/// Which blocks of a Gemma model of `layers` blocks have a sliding window
+/// when the config does not list them: every second one from the first
+/// (Gemma 2), or all but every `pattern`-th (Gemma 3).
+pub fn gemma_local_layers(arch: &str, layers: usize, pattern: Option<usize>) -> Vec<bool> {
+    match arch {
+        "gemma2" => (0..layers).map(|i| i % 2 == 0).collect(),
+        _ => {
+            let p = pattern.filter(|&p| p > 0).unwrap_or(6);
+            (0..layers).map(|i| !(i + 1).is_multiple_of(p)).collect()
+        }
+    }
+}
+
+const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek_v2, deepseek_v3 (and gpt2 through its own loader)";
 
 fn num(cfg: &Value, key: &str) -> Option<f64> {
     cfg.get(key).and_then(Value::as_f64)
@@ -247,20 +331,70 @@ pub(crate) fn check_scaling(s: &RopeScaling, rope_dims: usize) -> Result<()> {
     Ok(())
 }
 
+/// The defaults of Gemma 3's text config, for the keys a multimodal
+/// checkpoint's `text_config` leaves out (transformers' `Gemma3TextConfig`).
+const GEMMA3_TEXT_DEFAULTS: &[(&str, f64)] = &[
+    ("vocab_size", 262208.0),
+    ("hidden_size", 2304.0),
+    ("intermediate_size", 9216.0),
+    ("num_hidden_layers", 26.0),
+    ("num_attention_heads", 8.0),
+    ("num_key_value_heads", 4.0),
+    ("head_dim", 256.0),
+    ("max_position_embeddings", 131072.0),
+    ("rms_norm_eps", 1e-6),
+    ("query_pre_attn_scalar", 256.0),
+    ("sliding_window", 4096.0),
+    ("rope_local_base_freq", 10000.0),
+    ("sliding_window_pattern", 6.0),
+];
+
 /// Reads a Hugging Face `config.json` (already parsed) of a supported family.
 /// `file` only names the file in messages.
 pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
     let at = file.display();
     let Some(arch) = cfg.get("model_type").and_then(Value::as_str) else { bail!("{at}: no \"model_type\"") };
-    if !matches!(arch, "llama" | "mistral" | "mixtral" | "qwen2" | "qwen3" | "gemma" | "phi3") {
+    if arch == "gemma3" {
+        // a model that also sees images: its language part, with the defaults filled in
+        let Some(text) = cfg.get("text_config").and_then(Value::as_object) else { bail!("{at}: a gemma3 config needs \"text_config\"") };
+        let mut text = text.clone();
+        for (k, v) in GEMMA3_TEXT_DEFAULTS {
+            if !text.contains_key(*k) {
+                let v = if v.fract() == 0.0 && *v >= 1.0 { Value::from(*v as u64) } else { Value::from(*v) };
+                text.insert((*k).to_string(), v);
+            }
+        }
+        if !text.contains_key("rope_theta") && !text.contains_key("rope_parameters") {
+            text.insert("rope_theta".into(), Value::from(1_000_000.0));
+        }
+        text.insert("model_type".into(), Value::from("gemma3_text"));
+        return config_from_hf(&Value::Object(text), file);
+    }
+    if !matches!(arch, "llama" | "mistral" | "mixtral" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3_text" | "phi3" | "deepseek_v2" | "deepseek_v3") {
         bail!("{at}: \"{arch}\" models are not supported; these are: {FAMILIES}");
     }
+    let deepseek = arch.starts_with("deepseek");
     let vocab = need(cfg, "vocab_size", file)?;
     let dim = need(cfg, "hidden_size", file)?;
     let layers = need(cfg, "num_hidden_layers", file)?;
     let heads = need(cfg, "num_attention_heads", file)?;
-    let kv_heads = whole(cfg, "num_key_value_heads").unwrap_or(heads);
-    let head_dim = whole(cfg, "head_dim").unwrap_or(dim / heads);
+    let mla = if deepseek {
+        Some(Mla {
+            q_lora: whole(cfg, "q_lora_rank").filter(|&r| r > 0),
+            kv_lora: need(cfg, "kv_lora_rank", file)?,
+            nope: need(cfg, "qk_nope_head_dim", file)?,
+            rope: need(cfg, "qk_rope_head_dim", file)?,
+            v: need(cfg, "v_head_dim", file)?,
+        })
+    } else {
+        None
+    };
+    // every head reads the one latent, so there are as many key/value heads as query heads
+    let kv_heads = if deepseek { heads } else { whole(cfg, "num_key_value_heads").unwrap_or(heads) };
+    let head_dim = match &mla {
+        Some(m) => m.nope + m.rope,
+        None => whole(cfg, "head_dim").unwrap_or(dim / heads),
+    };
     let ffn = need(cfg, "intermediate_size", file)?;
     let context = need(cfg, "max_position_embeddings", file)?;
     if kv_heads == 0 || !heads.is_multiple_of(kv_heads) {
@@ -281,13 +415,129 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         bail!("{at}: feed-forward biases (mlp_bias) are not supported");
     }
 
-    // transformers 5 writes rope_parameters (theta and scaling together); older files rope_scaling + rope_theta
+    // transformers 5 writes rope_parameters (theta and scaling together; Gemma 3
+    // one set per kind of block); older files rope_scaling + rope_theta
     let params = [cfg.get("rope_scaling"), cfg.get("rope_parameters")].into_iter().flatten().find(|v| v.is_object()).cloned().unwrap_or(Value::Null);
-    let theta = num(cfg, "rope_theta").or_else(|| num(&params, "rope_theta")).unwrap_or(10000.0) as f32;
+    let global = params.get("full_attention").filter(|v| v.is_object()).unwrap_or(&params);
+    let theta = num(cfg, "rope_theta").or_else(|| num(global, "rope_theta")).unwrap_or(10000.0) as f32;
     let partial = num(cfg, "partial_rotary_factor").or_else(|| num(&params, "partial_rotary_factor")).unwrap_or(1.0);
+    let rope_dims = match &mla {
+        Some(m) => m.rope,
+        None => (head_dim as f64 * partial) as usize,
+    };
+    if rope_dims == 0 || rope_dims > head_dim || !rope_dims.is_multiple_of(2) {
+        bail!("{at}: partial_rotary_factor {partial} gives {rope_dims} rotating values of a head of {head_dim}");
+    }
+    // DeepSeek rotates neighbouring values (V3's rope_interleave reorders them first, the same pairs)
+    let style = if deepseek { RopeStyle::Interleaved } else { RopeStyle::Neox };
+    let rope = Rope { theta, dims: rope_dims, style, scaling: rope_scaling(cfg, global, context, rope_dims, file)? };
+
+    let gemma = arch.starts_with("gemma");
+    let gemma23 = matches!(arch, "gemma2" | "gemma3_text");
+    let sliding_window = if cfg.get("use_sliding_window").and_then(Value::as_bool) == Some(false) { None } else { whole(cfg, "sliding_window").filter(|&w| w > 0) };
+    let local_layers = match cfg.get("layer_types").and_then(Value::as_array) {
+        Some(types) if sliding_window.is_some() => {
+            if types.len() != layers {
+                bail!("{at}: \"layer_types\" lists {} blocks, the model has {layers}", types.len());
+            }
+            types.iter().map(|t| t.as_str() == Some("sliding_attention")).collect()
+        }
+        _ if gemma23 => gemma_local_layers(arch, layers, whole(cfg, "sliding_window_pattern").or_else(|| whole(cfg, "_sliding_window_pattern"))),
+        _ => Vec::new(),
+    };
+    let rope_local = if arch == "gemma3_text" {
+        // the blocks with a window turn at their own speed, unscaled unless the file says otherwise
+        match params.get("sliding_attention").filter(|v| v.is_object()) {
+            Some(p) => Some(Rope { theta: num(p, "rope_theta").unwrap_or(10000.0) as f32, dims: rope_dims, style: RopeStyle::Neox, scaling: rope_scaling(cfg, p, context, rope_dims, file)? }),
+            None => Some(Rope { theta: num(cfg, "rope_local_base_freq").unwrap_or(10000.0) as f32, dims: rope_dims, style: RopeStyle::Neox, scaling: RopeScaling::None }),
+        }
+    } else {
+        None
+    };
+    let tied = cfg.get("tie_word_embeddings").and_then(Value::as_bool).unwrap_or(gemma) || gemma;
+    let bias = if arch == "qwen2" {
+        Bias::Qkv
+    } else if cfg.get("attention_bias").and_then(Value::as_bool) == Some(true) {
+        Bias::All
+    } else {
+        Bias::None
+    };
+    let experts = match arch {
+        "mixtral" => Some((need(cfg, "num_local_experts", file)?, need(cfg, "num_experts_per_tok", file)?)),
+        _ if deepseek => whole(cfg, "n_routed_experts").filter(|&n| n > 0).map(|n| (n, whole(cfg, "num_experts_per_tok").unwrap_or(1))),
+        _ => None,
+    };
+    let router = if deepseek {
+        let v3 = arch == "deepseek_v3";
+        // V2's "greedy" picks among all experts; transformers' V2 never rescales the chosen weights
+        let grouped = v3 || cfg.get("topk_method").and_then(Value::as_str) == Some("group_limited_greedy");
+        let groups = if grouped { whole(cfg, "n_group").filter(|&g| g > 0).unwrap_or(1) } else { 1 };
+        let keep = if grouped { whole(cfg, "topk_group").filter(|&g| g > 0).unwrap_or(groups) } else { 1 };
+        if let Some((n, _)) = experts
+            && (!n.is_multiple_of(groups) || keep > groups)
+        {
+            bail!("{at}: {n} experts do not split into {groups} groups of which {keep} are kept");
+        }
+        let norm = v3 && cfg.get("norm_topk_prob").and_then(Value::as_bool) == Some(true);
+        Router::Deepseek { sigmoid: v3, groups, keep, norm, scale: num(cfg, "routed_scaling_factor").unwrap_or(1.0) as f32 }
+    } else {
+        Router::Softmax
+    };
+    // DeepSeek V3 scales the scores by YaRN's mscale twice (transformers' DeepseekV3Attention)
+    let ds_scale = match (&mla, &rope.scaling) {
+        (Some(_), s) if arch == "deepseek_v3" && *s != RopeScaling::None => {
+            let all_dim = num(global, "mscale_all_dim").unwrap_or(0.0);
+            let factor = num(global, "factor").unwrap_or(1.0);
+            (all_dim != 0.0).then(|| {
+                let m = if factor <= 1.0 { 1.0 } else { 0.1 * all_dim * factor.ln() + 1.0 };
+                ((head_dim as f64).powf(-0.5) * m * m) as f32
+            })
+        }
+        _ => None,
+    };
+    let cap = |key: &str| num(cfg, key).filter(|&c| c > 0.0).map(|c| c as f32);
+    Ok(DecoderConfig {
+        // one name for Gemma 3 whether the file holds only its text part or not, as in GGUF
+        arch: if arch == "gemma3_text" { "gemma3".to_string() } else { arch.to_string() },
+        vocab,
+        dim,
+        layers,
+        heads,
+        kv_heads,
+        head_dim,
+        ffn,
+        context,
+        eps,
+        norm_plus_one: gemma,
+        act,
+        embed_scale: gemma.then(|| (dim as f32).sqrt()),
+        qk_norm: matches!(arch, "qwen3" | "gemma3_text"),
+        bias,
+        sliding_window,
+        tied,
+        rope,
+        experts,
+        sandwich: gemma23,
+        attn_softcap: if gemma23 { cap("attn_logit_softcapping") } else { None },
+        final_softcap: if gemma23 { cap("final_logit_softcapping") } else { None },
+        attn_scale: if gemma23 { num(cfg, "query_pre_attn_scalar").filter(|&s| s > 0.0).map(|s| s.powf(-0.5) as f32) } else { ds_scale },
+        local_layers,
+        rope_local,
+        mla,
+        router,
+        dense_first: if deepseek { whole(cfg, "first_k_dense_replace").unwrap_or(0) } else { 0 },
+        expert_ffn: if deepseek { need(cfg, "moe_intermediate_size", file)? } else { ffn },
+        shared_experts: if deepseek { whole(cfg, "n_shared_experts").unwrap_or(0) } else { 0 },
+    })
+}
+
+/// The scaling of a rotation described by `params` (`rope_scaling`, or one set
+/// of `rope_parameters`) for a model of `context` positions.
+fn rope_scaling(cfg: &Value, params: &Value, context: usize, rope_dims: usize, file: &Path) -> Result<RopeScaling> {
+    let at = file.display();
     let kind = params.get("rope_type").or_else(|| params.get("type")).and_then(Value::as_str).unwrap_or("default");
     let factor = || -> Result<f32> {
-        match num(&params, "factor") {
+        match num(params, "factor") {
             Some(f) if f > 0.0 => Ok(f as f32),
             _ => bail!("{at}: rope scaling \"{kind}\" needs a positive \"factor\""),
         }
@@ -296,12 +546,12 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         "default" => RopeScaling::None,
         "linear" => RopeScaling::Linear { factor: factor()? },
         "llama3" => {
-            let low = num(&params, "low_freq_factor").unwrap_or(1.0) as f32;
-            let high = num(&params, "high_freq_factor").unwrap_or(4.0) as f32;
+            let low = num(params, "low_freq_factor").unwrap_or(1.0) as f32;
+            let high = num(params, "high_freq_factor").unwrap_or(4.0) as f32;
             if high <= low {
                 bail!("{at}: llama3 rope scaling needs high_freq_factor above low_freq_factor");
             }
-            let original = whole(&params, "original_max_position_embeddings").unwrap_or(8192);
+            let original = whole(params, "original_max_position_embeddings").unwrap_or(8192);
             RopeScaling::Llama3 { factor: factor()?, low_freq_factor: low, high_freq_factor: high, original_context: original }
         }
         // dynamic stretches past max_position_embeddings itself (transformers ignores
@@ -309,27 +559,27 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         "dynamic" => RopeScaling::Dynamic { factor: factor()?, original_context: context },
         "yarn" | "longrope" => {
             // Phi-3 keeps the trained length outside the rope parameters, and that one wins
-            let original = whole(cfg, "original_max_position_embeddings").or_else(|| whole(&params, "original_max_position_embeddings")).unwrap_or(context);
+            let original = whole(cfg, "original_max_position_embeddings").or_else(|| whole(params, "original_max_position_embeddings")).unwrap_or(context);
             if original == 0 {
                 bail!("{at}: rope scaling \"{kind}\" has original_max_position_embeddings 0");
             }
             // without a factor both take how far the context was stretched
-            let factor = match num(&params, "factor") {
+            let factor = match num(params, "factor") {
                 Some(f) if f > 0.0 => f,
                 Some(_) => bail!("{at}: rope scaling \"{kind}\" needs a positive \"factor\""),
                 None => context as f64 / original as f64,
             };
-            let given = num(&params, "attention_factor");
+            let given = num(params, "attention_factor");
             if kind == "yarn" {
                 // 0 or a missing value means the default, as transformers' `or` does
-                let beta = |key: &str, default: f64| num(&params, key).filter(|&b| b != 0.0).unwrap_or(default) as f32;
+                let beta = |key: &str, default: f64| num(params, key).filter(|&b| b != 0.0).unwrap_or(default) as f32;
                 RopeScaling::Yarn {
                     factor: factor as f32,
                     original_context: original,
                     beta_fast: beta("beta_fast", 32.0),
                     beta_slow: beta("beta_slow", 1.0),
                     truncate: params.get("truncate").and_then(Value::as_bool).unwrap_or(true),
-                    attention_factor: given.unwrap_or_else(|| yarn_attention_factor(factor, num(&params, "mscale"), num(&params, "mscale_all_dim"))) as f32,
+                    attention_factor: given.unwrap_or_else(|| yarn_attention_factor(factor, num(params, "mscale"), num(params, "mscale_all_dim"))) as f32,
                 }
             } else {
                 let list = |key: &str| -> Result<Vec<f32>> {
@@ -344,44 +594,8 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         }
         t => bail!("{at}: rope scaling \"{t}\" is not supported; these are: linear, dynamic, llama3, yarn, longrope"),
     };
-    let rope_dims = (head_dim as f64 * partial) as usize;
-    if rope_dims == 0 || rope_dims > head_dim || !rope_dims.is_multiple_of(2) {
-        bail!("{at}: partial_rotary_factor {partial} gives {rope_dims} rotating values of a head of {head_dim}");
-    }
     check_scaling(&scaling, rope_dims).map_err(|e| MlError(format!("{at}: {e}")))?;
-
-    let sliding_window = if cfg.get("use_sliding_window").and_then(Value::as_bool) == Some(false) { None } else { whole(cfg, "sliding_window").filter(|&w| w > 0) };
-    let gemma = arch == "gemma";
-    let tied = cfg.get("tie_word_embeddings").and_then(Value::as_bool).unwrap_or(gemma) || gemma;
-    let bias = if arch == "qwen2" {
-        Bias::Qkv
-    } else if cfg.get("attention_bias").and_then(Value::as_bool) == Some(true) {
-        Bias::All
-    } else {
-        Bias::None
-    };
-    let experts = if arch == "mixtral" { Some((need(cfg, "num_local_experts", file)?, need(cfg, "num_experts_per_tok", file)?)) } else { None };
-    Ok(DecoderConfig {
-        arch: arch.to_string(),
-        vocab,
-        dim,
-        layers,
-        heads,
-        kv_heads,
-        head_dim,
-        ffn,
-        context,
-        eps,
-        norm_plus_one: gemma,
-        act,
-        embed_scale: gemma.then(|| (dim as f32).sqrt()),
-        qk_norm: arch == "qwen3",
-        bias,
-        sliding_window,
-        tied,
-        rope: Rope { theta, dims: rope_dims, style: RopeStyle::Neox, scaling },
-        experts,
-    })
+    Ok(scaling)
 }
 
 #[cfg(test)]
@@ -482,9 +696,9 @@ mod tests {
         });
         assert!(config_from_hf(&base, file).is_ok());
         let mut g2 = base.clone();
-        g2["model_type"] = "gemma2".into();
+        g2["model_type"] = "falcon".into();
         let e = config_from_hf(&g2, file).unwrap_err();
-        assert!(e.0.contains("gemma2"), "{e}");
+        assert!(e.0.contains("falcon") && e.0.contains("gemma3"), "{e}");
         let mut other = base.clone();
         other["rope_scaling"] = serde_json::json!({"rope_type": "proportional", "factor": 4.0});
         let e = config_from_hf(&other, file).unwrap_err();

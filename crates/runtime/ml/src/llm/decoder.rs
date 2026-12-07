@@ -13,7 +13,7 @@ use std::sync::{Arc, RwLock};
 use rayon::prelude::*;
 use serde_json::Value;
 
-use super::arch::{Act, Bias, DecoderConfig, RopeScaling, RopeStyle, config_from_hf};
+use super::arch::{Act, Bias, DecoderConfig, RopeScaling, RopeStyle, Router, config_from_hf};
 use super::gguf::{GgufFile, config_from_gguf};
 use super::weights::{Matrix, WKind, dot};
 use crate::backend::Device;
@@ -25,6 +25,8 @@ use crate::{MlError, Result, bail};
 
 #[path = "decoder_gpu.rs"]
 mod gpu;
+#[path = "mla.rs"]
+mod mla;
 
 /// One Transformer block: attention, then the gated feed-forward part.
 pub struct Layer {
@@ -40,11 +42,17 @@ pub struct Layer {
     q_norm: Option<Vec<f32>>,
     k_norm: Option<Vec<f32>>,
     ffn_norm: Vec<f32>,
+    /// Gemma 2 and 3: the norms of the attention's and the feed-forward part's outputs.
+    post_attn_norm: Option<Vec<f32>>,
+    post_ffn_norm: Option<Vec<f32>>,
     /// The dense feed-forward part; 0x0 in a block of experts (`moe`).
     gate: Matrix,
     up: Matrix,
     down: Matrix,
     moe: Option<Moe>,
+    /// DeepSeek's latent attention (then `q` is its direct query projection, or
+    /// 0x0, and `k` and `v` are 0x0).
+    mla: Option<mla::MlaWeights>,
 }
 
 /// One expert of a mixture: a gated feed-forward part of its own.
@@ -61,12 +69,16 @@ struct Moe {
     /// [experts, width]
     router: Matrix,
     experts: Vec<Expert>,
+    /// Added to the scores to choose experts, not to weigh them (DeepSeek V3).
+    bias: Option<Vec<f32>>,
+    /// The part every token goes through besides its chosen experts (DeepSeek).
+    shared: Option<Expert>,
 }
 
 impl Moe {
     /// The router and every expert's matrices.
     fn matrices(&self) -> impl Iterator<Item = &Matrix> {
-        std::iter::once(&self.router).chain(self.experts.iter().flat_map(|e| [&e.gate, &e.up, &e.down]))
+        std::iter::once(&self.router).chain(self.experts.iter().chain(&self.shared).flat_map(|e| [&e.gate, &e.up, &e.down]))
     }
 }
 
@@ -96,6 +108,10 @@ pub struct Decoder {
     rope: RopeTables,
     /// LongRoPE's rotation for sequences longer than the trained length.
     rope_long: Option<RopeTables>,
+    /// The rotation of the blocks with a sliding window, when theirs differs (Gemma 3).
+    rope_local: Option<RopeTables>,
+    /// The checkpoint also had a vision part, which was not loaded.
+    pub text_only: bool,
     /// A copy of the weights on the GPU, made by [`Decoder::to_device`].
     gpu: RwLock<Option<Arc<gpu::GpuWeights>>>,
 }
@@ -184,7 +200,10 @@ struct Scratch {
     up: Vec<f32>,
     cos: Vec<f32>,
     sin: Vec<f32>,
+    cos_local: Vec<f32>,
+    sin_local: Vec<f32>,
     moe: MoeScratch,
+    mla: mla::MlaScratch,
 }
 
 /// Buffers of a block of experts, kept between forward passes.
@@ -196,6 +215,8 @@ struct MoeScratch {
     routes: Vec<Vec<(u32, f32)>>,
     /// Per expert when they run side by side; the first serves them all otherwise.
     bufs: Vec<ExpertBuf>,
+    /// Every token with weight 1, the route of the shared experts.
+    all: Vec<(u32, f32)>,
 }
 
 #[derive(Default)]
@@ -245,6 +266,13 @@ fn rms_norm_in_place(x: &mut [f32], w: &[f32], eps: f32, plus_one: bool) {
         for (v, &g) in row.iter_mut().zip(w) {
             *v = *v * inv * if plus_one { 1.0 + g } else { g };
         }
+    }
+}
+
+/// Gemma 2's soft cap of the output scores: `cap * tanh(x / cap)`.
+pub(super) fn softcap_scores(x: &mut [f32], cap: Option<f32>) {
+    if let Some(cap) = cap {
+        x.iter_mut().for_each(|v| *v = cap * (*v / cap).tanh());
     }
 }
 
@@ -305,32 +333,109 @@ fn activate(act: Act, gate: &mut [f32], up: &[f32]) {
     }
 }
 
-/// The `k` experts a token's router scores choose and their weights:
-/// softmax over all experts, the `k` most likely (on a tie the lower
-/// number), their probabilities scaled to sum to 1 (`MixtralSparseMoeBlock`).
-fn route(logits: &[f32], k: usize) -> ([usize; MAX_USED], [f32; MAX_USED]) {
+/// /// The `k` experts a token's router scores choose (on a tie the lower
+/// number) and their weights, as `router` says: for Mixtral a softmax over
+/// all experts and the chosen probabilities scaled to sum to 1
+/// (`MixtralSparseMoeBlock`); for DeepSeek its group-limited choice.
+fn route(logits: &[f32], k: usize, router: &Router, bias: Option<&[f32]>) -> ([usize; MAX_USED], [f32; MAX_USED]) {
+    let n = logits.len();
     let mut probs = [0.0f32; MAX_EXPERTS];
-    let p = &mut probs[..logits.len()];
-    let m = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut sum = 0.0f32;
-    for (d, &l) in p.iter_mut().zip(logits) {
-        *d = (l - m).exp();
-        sum += *d;
+    let p = &mut probs[..n];
+    let sigmoid = matches!(router, Router::Deepseek { sigmoid: true, .. });
+    if sigmoid {
+        for (d, &l) in p.iter_mut().zip(logits) {
+            *d = 1.0 / (1.0 + (-l).exp());
+        }
+    } else {
+        let m = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mut sum = 0.0f32;
+        for (d, &l) in p.iter_mut().zip(logits) {
+            *d = (l - m).exp();
+            sum += *d;
+        }
+        p.iter_mut().for_each(|v| *v /= sum);
     }
-    let (mut idx, mut w) = ([0usize; MAX_USED], [f32::NEG_INFINITY; MAX_USED]);
-    for (e, &v) in p.iter().enumerate() {
-        let v = v / sum;
-        if v > w[k - 1] {
-            let mut j = k - 1;
-            while j > 0 && v > w[j - 1] {
-                (w[j], idx[j]) = (w[j - 1], idx[j - 1]);
-                j -= 1;
+    // what the choice compares: the scores, after V3's bias and outside the kept groups
+    let mut choice = [0.0f32; MAX_EXPERTS];
+    let ch = &mut choice[..n];
+    ch.copy_from_slice(p);
+    if let Some(b) = bias {
+        ch.iter_mut().zip(b).for_each(|(c, &b)| *c += b);
+    }
+    if let Router::Deepseek { groups, keep, .. } = *router
+        && groups > 1
+        && keep < groups
+    {
+        let size = n / groups;
+        let mut score = [0.0f32; MAX_EXPERTS];
+        for (g, s) in score[..groups].iter_mut().enumerate() {
+            let grp = &ch[g * size..(g + 1) * size];
+            *s = if sigmoid {
+                // the best two
+                let (mut a, mut b) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+                for &v in grp {
+                    if v > a {
+                        (a, b) = (v, a);
+                    } else if v > b {
+                        b = v;
+                    }
+                }
+                a + if size > 1 { b } else { 0.0 }
+            } else {
+                grp.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+            };
+        }
+        let mut kept = [false; MAX_EXPERTS];
+        for _ in 0..keep {
+            let mut best = None;
+            for g in 0..groups {
+                if !kept[g] && best.is_none_or(|b: usize| score[g] > score[b]) {
+                    best = Some(g);
+                }
             }
-            (w[j], idx[j]) = (v, e);
+            if let Some(g) = best {
+                kept[g] = true;
+            }
+        }
+        // transformers fills V2's left-out experts with 0 and V3's with minus infinity
+        let out = if sigmoid { f32::NEG_INFINITY } else { 0.0 };
+        for (e, c) in ch.iter_mut().enumerate() {
+            if !kept[e / size] {
+                *c = out;
+            }
         }
     }
-    let total: f32 = w[..k].iter().sum();
-    w[..k].iter_mut().for_each(|v| *v /= total);
+        // the best k, the lower number first on a tie (also when groups left out are all minus infinity)
+    let mut idx = [0usize; MAX_USED];
+    let mut taken = [false; MAX_EXPERTS];
+    for slot in idx[..k].iter_mut() {
+        let mut best: Option<usize> = None;
+        for e in 0..n {
+            if !taken[e] && best.is_none_or(|b| ch[e] > ch[b]) {
+                best = Some(e);
+            }
+        }
+        let e = best.unwrap_or(0);
+        taken[e] = true;
+        *slot = e;
+    }
+let mut w = [0.0f32; MAX_USED];
+    for (w, &e) in w[..k].iter_mut().zip(&idx[..k]) {
+        *w = p[e];
+    }
+    match *router {
+        Router::Softmax => {
+            let total: f32 = w[..k].iter().sum();
+            w[..k].iter_mut().for_each(|v| *v /= total);
+        }
+        Router::Deepseek { norm, scale, .. } => {
+            if norm {
+                let total = w[..k].iter().sum::<f32>() + 1e-20;
+                w[..k].iter_mut().for_each(|v| *v /= total);
+            }
+            w[..k].iter_mut().for_each(|v| *v *= scale);
+        }
+    }
     (idx, w)
 }
 
@@ -379,7 +484,7 @@ fn moe_forward(moe: &Moe, c: &DecoderConfig, xn: &[f32], t: usize, s: &mut MoeSc
     let routes = &mut s.routes[..n];
     routes.iter_mut().for_each(Vec::clear);
     for (i, row) in logits.chunks_exact(n).enumerate() {
-        let (idx, w) = route(row, used);
+        let (idx, w) = route(row, used, &c.router, moe.bias.as_deref());
         for (&e, &w) in idx[..used].iter().zip(&w[..used]) {
             routes[e].push((i as u32, w));
         }
@@ -399,6 +504,13 @@ fn moe_forward(moe: &Moe, c: &DecoderConfig, xn: &[f32], t: usize, s: &mut MoeSc
             run_expert(e, act, xn, dim, r, b);
             add_expert(o, &b.out, r, dim);
         }
+    }
+    if let Some(sh) = &moe.shared {
+        s.all.clear();
+        s.all.extend((0..t as u32).map(|i| (i, 1.0)));
+        let b = &mut s.bufs[0];
+        run_expert(sh, act, xn, dim, &s.all, b);
+        add_expert(o, &b.out, &s.all, dim);
     }
 }
 
@@ -422,12 +534,26 @@ struct Parts {
     q_norm: Option<Vec<f32>>,
     k_norm: Option<Vec<f32>>,
     ffn_norm: Option<Vec<f32>>,
+    post_attn_norm: Option<Vec<f32>>,
+    post_ffn_norm: Option<Vec<f32>>,
     gate: Option<Matrix>,
     up: Option<Matrix>,
     down: Option<Matrix>,
     router: Option<Matrix>,
     /// As many as the config has experts (none in a dense model).
     experts: Vec<ExpertParts>,
+    router_bias: Option<Vec<f32>>,
+    shared: ExpertParts,
+    // DeepSeek's latent attention
+    q_a: Option<Matrix>,
+    q_a_norm: Option<Vec<f32>>,
+    q_b: Option<Matrix>,
+    kv_a: Option<Matrix>,
+    kv_a_norm: Option<Vec<f32>>,
+    kv_b: Option<Matrix>,
+    /// GGUF splits kv_b per head into key rows (stored turned) and value rows.
+    k_b: Option<Vec<Matrix>>,
+    v_b: Option<Vec<Matrix>>,
 }
 
 fn kind_of(t: &RawTensor) -> Result<WKind> {
@@ -516,6 +642,8 @@ fn gguf_name(layer: Option<usize>, s: &str) -> String {
         "lm_head.weight" => "output.weight",
         "input_layernorm.weight" => "attn_norm.weight",
         "post_attention_layernorm.weight" => "ffn_norm.weight",
+        "pre_feedforward_layernorm.weight" => "ffn_norm.weight",
+        "post_feedforward_layernorm.weight" => "post_ffw_norm.weight",
         "self_attn.q_proj.weight" => "attn_q.weight",
         "self_attn.k_proj.weight" => "attn_k.weight",
         "self_attn.v_proj.weight" => "attn_v.weight",
@@ -529,6 +657,16 @@ fn gguf_name(layer: Option<usize>, s: &str) -> String {
         "mlp.gate_proj.weight" => "ffn_gate.weight",
         "mlp.up_proj.weight" => "ffn_up.weight",
         "mlp.down_proj.weight" => "ffn_down.weight",
+        "self_attn.q_a_proj.weight" => "attn_q_a.weight",
+        "self_attn.q_a_layernorm.weight" => "attn_q_a_norm.weight",
+        "self_attn.q_b_proj.weight" => "attn_q_b.weight",
+        "self_attn.kv_a_proj_with_mqa.weight" => "attn_kv_a_mqa.weight",
+        "self_attn.kv_a_layernorm.weight" => "attn_kv_a_norm.weight",
+        "self_attn.kv_b_proj.weight" => "attn_kv_b.weight",
+        "mlp.gate.e_score_correction_bias" => "exp_probs_b.bias",
+        "mlp.shared_experts.gate_proj.weight" => "ffn_gate_shexp.weight",
+        "mlp.shared_experts.up_proj.weight" => "ffn_up_shexp.weight",
+        "mlp.shared_experts.down_proj.weight" => "ffn_down_shexp.weight",
         other => other,
     };
     match layer {
@@ -577,9 +715,15 @@ impl Decoder {
         let ne = cfg.experts.map_or(0, |e| e.0);
         let mut parts: Vec<Parts> = (0..cfg.layers).map(|_| Parts { experts: (0..ne).map(|_| ExpertParts::default()).collect(), ..Parts::default() }).collect();
         let (mut embed, mut norm, mut head) = (None, None, None);
+        let mut text_only = false;
         for_each_safetensor(dir, |t| {
             let full = t.name.clone();
-            let name = full.strip_prefix("model.").unwrap_or(&full);
+            // a model that also sees images keeps its language part under language_model
+            let name = ["model.language_model.", "language_model.model.", "language_model.", "model."].iter().find_map(|p| full.strip_prefix(p)).unwrap_or(&full);
+            if name.starts_with("vision_tower.") || name.starts_with("multi_modal_projector.") {
+                text_only = true;
+                return Ok(());
+            }
             match name {
                 "embed_tokens.weight" => embed = Some(convert(matrix(t)?, quant)?),
                 "norm.weight" => norm = Some(vector(t)?),
@@ -590,7 +734,11 @@ impl Decoder {
                     let Some(p) = i.parse::<usize>().ok().and_then(|i| parts.get_mut(i)) else { return Ok(()) };
                     match what {
                         "input_layernorm.weight" => p.attn_norm = Some(vector(t)?),
+                        // Gemma 2 and 3 norm the attention's output with it, and the feed-forward input with the next
+                        "post_attention_layernorm.weight" if cfg.sandwich => p.post_attn_norm = Some(vector(t)?),
                         "post_attention_layernorm.weight" => p.ffn_norm = Some(vector(t)?),
+                        "pre_feedforward_layernorm.weight" if cfg.sandwich => p.ffn_norm = Some(vector(t)?),
+                        "post_feedforward_layernorm.weight" if cfg.sandwich => p.post_ffn_norm = Some(vector(t)?),
                         "self_attn.q_proj.weight" => p.q = Some(convert(matrix(t)?, quant)?),
                         "self_attn.k_proj.weight" => p.k = Some(convert(matrix(t)?, quant)?),
                         "self_attn.v_proj.weight" => p.v = Some(convert(matrix(t)?, quant)?),
@@ -614,6 +762,17 @@ impl Decoder {
                             p.k = Some(convert(m.rows_slice(qd, qd + kd), quant)?);
                             p.v = Some(convert(m.rows_slice(qd + kd, qd + 2 * kd), quant)?);
                         }
+                        "self_attn.q_a_proj.weight" => p.q_a = Some(convert(matrix(t)?, quant)?),
+                        "self_attn.q_a_layernorm.weight" => p.q_a_norm = Some(vector(t)?),
+                        "self_attn.q_b_proj.weight" => p.q_b = Some(convert(matrix(t)?, quant)?),
+                        "self_attn.kv_a_proj_with_mqa.weight" => p.kv_a = Some(convert(matrix(t)?, quant)?),
+                        "self_attn.kv_a_layernorm.weight" => p.kv_a_norm = Some(vector(t)?),
+                        // read at every step for every head, so it is kept as f32
+                        "self_attn.kv_b_proj.weight" => p.kv_b = Some(matrix(t)?),
+                        "mlp.gate.e_score_correction_bias" => p.router_bias = Some(vector(t)?),
+                        "mlp.shared_experts.gate_proj.weight" => p.shared[0] = Some(convert(matrix(t)?, quant)?),
+                        "mlp.shared_experts.up_proj.weight" => p.shared[1] = Some(convert(matrix(t)?, quant)?),
+                        "mlp.shared_experts.down_proj.weight" => p.shared[2] = Some(convert(matrix(t)?, quant)?),
                         "mlp.gate_up_proj.weight" => {
                             let m = matrix(t)?;
                             if m.rows != 2 * cfg.ffn {
@@ -627,11 +786,12 @@ impl Decoder {
                         // newer checkpoints stack the experts: gate and up in one [experts, 2 * ffn, width] tensor
                         "mlp.experts.gate_up_proj" if ne > 0 => {
                             let ms = stack(t)?;
-                            if ms.iter().any(|m| m.rows != 2 * cfg.ffn) {
-                                bail!("\"{full}\" does not hold rows of 2 x {} per expert", cfg.ffn);
+                            let ef = cfg.expert_ffn;
+                            if ms.iter().any(|m| m.rows != 2 * ef) {
+                                bail!("\"{full}\" does not hold rows of 2 x {ef} per expert");
                             }
-                            let gate = ms.iter().map(|m| convert(m.rows_slice(0, cfg.ffn), quant)).collect::<Result<Vec<_>>>()?;
-                            let up = ms.iter().map(|m| convert(m.rows_slice(cfg.ffn, 2 * cfg.ffn), quant)).collect::<Result<Vec<_>>>()?;
+                            let gate = ms.iter().map(|m| convert(m.rows_slice(0, ef), quant)).collect::<Result<Vec<_>>>()?;
+                            let up = ms.iter().map(|m| convert(m.rows_slice(ef, 2 * ef), quant)).collect::<Result<Vec<_>>>()?;
                             fill_experts(&mut p.experts, 0, gate, &full)?;
                             fill_experts(&mut p.experts, 1, up, &full)?;
                         }
@@ -640,11 +800,12 @@ impl Decoder {
                             fill_experts(&mut p.experts, 2, down, &full)?;
                         }
                         _ => {
-                            let Some((e, w)) = what.strip_prefix("block_sparse_moe.experts.").and_then(|r| r.split_once('.')) else { return Ok(()) };
+                            // Mixtral numbers its experts' matrices w1-w3, DeepSeek names them
+                            let Some((e, w)) = what.strip_prefix("block_sparse_moe.experts.").or_else(|| what.strip_prefix("mlp.experts.")).and_then(|r| r.split_once('.')) else { return Ok(()) };
                             let slot = match w {
-                                "w1.weight" => 0,
-                                "w3.weight" => 1,
-                                "w2.weight" => 2,
+                                "w1.weight" | "gate_proj.weight" => 0,
+                                "w3.weight" | "up_proj.weight" => 1,
+                                "w2.weight" | "down_proj.weight" => 2,
                                 _ => return Ok(()),
                             };
                             if let Some(x) = e.parse::<usize>().ok().and_then(|e| p.experts.get_mut(e)) {
@@ -656,7 +817,9 @@ impl Decoder {
             }
             Ok(())
         })?;
-        Decoder::build(cfg, embed, norm, head, parts, &hf_name)
+        let mut d = Decoder::build(cfg, embed, norm, head, parts, &hf_name)?;
+        d.text_only = text_only;
+        Ok(d)
     }
 
     /// Checks every part against the config and makes the model. `label`
@@ -676,24 +839,96 @@ impl Decoder {
         let mut layers = Vec::with_capacity(cfg.layers);
         for (i, mut p) in parts.into_iter().enumerate() {
             let n = |s: &str| label(Some(i), s);
+            let none = || Some(Matrix::from_f32(0, 0, Vec::new()));
             let moe = match cfg.experts {
-                None => None,
-                Some((ne, _)) => {
+                // DeepSeek's first blocks are dense
+                Some((ne, _)) if i >= cfg.dense_first => {
+                    let ef = cfg.expert_ffn;
                     let router = want(p.router.take(), &n("block_sparse_moe.gate.weight"))?;
                     check(&router, ne, cfg.dim, &n("block_sparse_moe.gate.weight"))?;
                     let mut experts = Vec::with_capacity(ne);
                     for (e, [gate, up, down]) in std::mem::take(&mut p.experts).into_iter().enumerate() {
                         let w = |s: &str| n(&format!("block_sparse_moe.experts.{e}.{s}"));
                         let x = Expert { gate: want(gate, &w("w1.weight"))?, up: want(up, &w("w3.weight"))?, down: want(down, &w("w2.weight"))? };
-                        check(&x.gate, cfg.ffn, cfg.dim, &w("w1.weight"))?;
-                        check(&x.up, cfg.ffn, cfg.dim, &w("w3.weight"))?;
-                        check(&x.down, cfg.dim, cfg.ffn, &w("w2.weight"))?;
+                        check(&x.gate, ef, cfg.dim, &w("w1.weight"))?;
+                        check(&x.up, ef, cfg.dim, &w("w3.weight"))?;
+                        check(&x.down, cfg.dim, ef, &w("w2.weight"))?;
                         experts.push(x);
                     }
+                    let shared = if cfg.shared_experts > 0 {
+                        let sf = cfg.shared_experts * ef;
+                        let [gate, up, down] = std::mem::take(&mut p.shared);
+                        let w = |s: &str| n(&format!("mlp.shared_experts.{s}"));
+                        let x = Expert { gate: want(gate, &w("gate_proj.weight"))?, up: want(up, &w("up_proj.weight"))?, down: want(down, &w("down_proj.weight"))? };
+                        check(&x.gate, sf, cfg.dim, &w("gate_proj.weight"))?;
+                        check(&x.up, sf, cfg.dim, &w("up_proj.weight"))?;
+                        check(&x.down, cfg.dim, sf, &w("down_proj.weight"))?;
+                        Some(x)
+                    } else {
+                        None
+                    };
+                    let bias = p.router_bias.take();
+                    if let Some(b) = &bias {
+                        check_len(b, ne, &n("mlp.gate.e_score_correction_bias"))?;
+                    }
                     // a block of experts has no dense part
-                    let none = || Some(Matrix::from_f32(0, 0, Vec::new()));
                     (p.gate, p.up, p.down) = (none(), none(), none());
-                    Some(Moe { router, experts })
+                    Some(Moe { router, experts, bias, shared })
+                }
+                _ => None,
+            };
+            let mla = match &cfg.mla {
+                None => None,
+                Some(m) => {
+                    let qk = m.nope + m.rope;
+                    let q_a = match m.q_lora {
+                        None => None,
+                        Some(r) => {
+                            let (a, an, b) = (want(p.q_a.take(), &n("self_attn.q_a_proj.weight"))?, want(p.q_a_norm.take(), &n("self_attn.q_a_layernorm.weight"))?, want(p.q_b.take(), &n("self_attn.q_b_proj.weight"))?);
+                            check(&a, r, cfg.dim, &n("self_attn.q_a_proj.weight"))?;
+                            check_len(&an, r, &n("self_attn.q_a_layernorm.weight"))?;
+                            check(&b, cfg.heads * qk, r, &n("self_attn.q_b_proj.weight"))?;
+                            p.q = none();
+                            Some((a, an, b))
+                        }
+                    };
+                    let kv_a = want(p.kv_a.take(), &n("self_attn.kv_a_proj_with_mqa.weight"))?;
+                    check(&kv_a, m.kv_lora + m.rope, cfg.dim, &n("self_attn.kv_a_proj_with_mqa.weight"))?;
+                    let kv_a_norm = want(p.kv_a_norm.take(), &n("self_attn.kv_a_layernorm.weight"))?;
+                    check_len(&kv_a_norm, m.kv_lora, &n("self_attn.kv_a_layernorm.weight"))?;
+                    let per = m.nope + m.v;
+                    let kv_b = match (p.kv_b.take(), p.k_b.take(), p.v_b.take()) {
+                        (Some(kb), _, _) => {
+                            check(&kb, cfg.heads * per, m.kv_lora, &n("self_attn.kv_b_proj.weight"))?;
+                            (0..kb.rows).flat_map(|r| kb.row(r)).collect()
+                        }
+                        (None, Some(k), Some(v)) => {
+                            let name = n("self_attn.kv_b_proj.weight");
+                            if k.len() != cfg.heads || v.len() != cfg.heads {
+                                bail!("\"{name}\" split per head has {} and {} heads, the model has {}", k.len(), v.len(), cfg.heads);
+                            }
+                            let mut out = Vec::with_capacity(cfg.heads * per * m.kv_lora);
+                            for (kh, vh) in k.iter().zip(&v) {
+                                check(kh, m.kv_lora, m.nope, &name)?;
+                                check(vh, m.v, m.kv_lora, &name)?;
+                                // the key rows are stored turned: [latent, nope]
+                                let kt: Vec<Vec<f32>> = (0..kh.rows).map(|r| kh.row(r)).collect();
+                                for c in 0..m.nope {
+                                    out.extend(kt.iter().map(|row| row[c]));
+                                }
+                                for r in 0..vh.rows {
+                                    out.extend(vh.row(r));
+                                }
+                            }
+                            out
+                        }
+                        _ => bail!("the model has no tensor \"{}\"", n("self_attn.kv_b_proj.weight")),
+                    };
+                    (p.k, p.v) = (none(), none());
+                    if q_a.is_none() {
+                        check(p.q.as_ref().ok_or_else(|| MlError(format!("the model has no tensor \"{}\"", n("self_attn.q_proj.weight"))))?, cfg.heads * qk, cfg.dim, &n("self_attn.q_proj.weight"))?;
+                    }
+                    Some(mla::MlaWeights { q_a, kv_a, kv_a_norm, kv_b })
                 }
             };
             let l = Layer {
@@ -708,18 +943,34 @@ impl Decoder {
                 o_bias: p.o_bias,
                 q_norm: p.q_norm,
                 k_norm: p.k_norm,
-                ffn_norm: want(p.ffn_norm, &n("post_attention_layernorm.weight"))?,
+                ffn_norm: want(p.ffn_norm, &n(if cfg.sandwich { "pre_feedforward_layernorm.weight" } else { "post_attention_layernorm.weight" }))?,
+                post_attn_norm: p.post_attn_norm,
+                post_ffn_norm: p.post_ffn_norm,
                 gate: want(p.gate, &n("mlp.gate_proj.weight"))?,
                 up: want(p.up, &n("mlp.up_proj.weight"))?,
                 down: want(p.down, &n("mlp.down_proj.weight"))?,
                 moe,
+                mla,
             };
             check_len(&l.attn_norm, cfg.dim, &n("input_layernorm.weight"))?;
-            check_len(&l.ffn_norm, cfg.dim, &n("post_attention_layernorm.weight"))?;
-            check(&l.q, qd, cfg.dim, &n("self_attn.q_proj.weight"))?;
-            check(&l.k, kd, cfg.dim, &n("self_attn.k_proj.weight"))?;
-            check(&l.v, kd, cfg.dim, &n("self_attn.v_proj.weight"))?;
-            check(&l.o, cfg.dim, qd, &n("self_attn.o_proj.weight"))?;
+            check_len(&l.ffn_norm, cfg.dim, &n(if cfg.sandwich { "pre_feedforward_layernorm.weight" } else { "post_attention_layernorm.weight" }))?;
+            if cfg.sandwich {
+                for (v, s) in [(&l.post_attn_norm, "post_attention_layernorm.weight"), (&l.post_ffn_norm, "post_feedforward_layernorm.weight")] {
+                    let name = n(s);
+                    match v {
+                        Some(v) => check_len(v, cfg.dim, &name)?,
+                        None => bail!("the model has no tensor \"{name}\""),
+                    }
+                }
+            }
+            if let Some(m) = &cfg.mla {
+                check(&l.o, cfg.dim, cfg.heads * m.v, &n("self_attn.o_proj.weight"))?;
+            } else {
+                check(&l.q, qd, cfg.dim, &n("self_attn.q_proj.weight"))?;
+                check(&l.k, kd, cfg.dim, &n("self_attn.k_proj.weight"))?;
+                check(&l.v, kd, cfg.dim, &n("self_attn.v_proj.weight"))?;
+                check(&l.o, cfg.dim, qd, &n("self_attn.o_proj.weight"))?;
+            }
             if l.moe.is_none() {
                 check(&l.gate, cfg.ffn, cfg.dim, &n("mlp.gate_proj.weight"))?;
                 check(&l.up, cfg.ffn, cfg.dim, &n("mlp.up_proj.weight"))?;
@@ -787,11 +1038,23 @@ impl Decoder {
                 q_norm: vec(&n("attn_q_norm.weight"))?,
                 k_norm: vec(&n("attn_k_norm.weight"))?,
                 ffn_norm: vec(&n("ffn_norm.weight"))?,
+                post_attn_norm: vec(&n("attn_post_norm.weight"))?,
+                post_ffn_norm: vec(&n("post_ffw_norm.weight"))?,
                 gate: mat(&n("ffn_gate.weight"))?,
                 up: mat(&n("ffn_up.weight"))?,
                 down: mat(&n("ffn_down.weight"))?,
                 router: None,
                 experts: Vec::new(),
+                router_bias: vec(&n("exp_probs_b.bias"))?,
+                shared: [mat(&n("ffn_gate_shexp.weight"))?, mat(&n("ffn_up_shexp.weight"))?, mat(&n("ffn_down_shexp.weight"))?],
+                q_a: mat(&n("attn_q_a.weight"))?,
+                q_a_norm: vec(&n("attn_q_a_norm.weight"))?,
+                q_b: mat(&n("attn_q_b.weight"))?,
+                kv_a: mat(&n("attn_kv_a_mqa.weight"))?,
+                kv_a_norm: vec(&n("attn_kv_a_norm.weight"))?,
+                kv_b: mat(&n("attn_kv_b.weight"))?,
+                k_b: f.tensor_stack(&n("attn_k_b.weight"))?,
+                v_b: f.tensor_stack(&n("attn_v_b.weight"))?,
             };
             if ne > 0 {
                 p.router = mat(&n("ffn_gate_inp.weight"))?;
@@ -800,6 +1063,13 @@ impl Decoder {
                     let name = n(&format!("ffn_{which}_exps.weight"));
                     if let Some(ms) = f.tensor_stack(&name)? {
                         fill_experts(&mut p.experts, slot, ms, &name)?;
+                    }
+                }
+            }
+            if cfg.sandwich {
+                for (v, s) in [(&p.post_attn_norm, "attn_post_norm.weight"), (&p.post_ffn_norm, "post_ffw_norm.weight")] {
+                    if v.is_none() {
+                        bail!("the model has no tensor \"{}\"", n(s));
                     }
                 }
             }
@@ -838,7 +1108,8 @@ impl Decoder {
         let scale = cfg.rope.attention_factor();
         let rope = RopeTables::new(cfg.rope.inv_freq(), scale, positions);
         let rope_long = matches!(cfg.rope.scaling, RopeScaling::LongRope { .. }).then(|| RopeTables::new(cfg.rope.inv_freq_for(usize::MAX), scale, positions));
-        Decoder { cfg, embed, layers, norm, head, rope, rope_long, gpu: RwLock::new(None) }
+        let rope_local = cfg.rope_local.as_ref().map(|r| RopeTables::new(r.inv_freq(), r.attention_factor(), positions));
+        Decoder { cfg, embed, layers, norm, head, rope, rope_long, rope_local, text_only: false, gpu: RwLock::new(None) }
     }
 }
 
@@ -861,6 +1132,8 @@ struct Heads {
     past: usize,
     window: Option<usize>,
     scale: f32,
+    /// Scores become `softcap * tanh(s / softcap)` when it is not 0.
+    softcap: f32,
 }
 
 /// Attention of query `c` (new position `c / heads`, head `c % heads`) over
@@ -879,6 +1152,9 @@ fn attend(c: usize, out: &mut [f32], q: &[f32], kc: &[f32], vc: &[f32], a: Heads
         for (j, v) in sc.iter_mut().enumerate() {
             let at = (base + start + j) * hd;
             *v = dot(qh, &kc[at..at + hd]) * a.scale;
+            if a.softcap != 0.0 {
+                *v = a.softcap * (*v / a.softcap).tanh();
+            }
             m = m.max(*v);
         }
         let mut sum = 0.0f32;
@@ -917,9 +1193,13 @@ impl Decoder {
             let grope = rope.as_ref().map(gpu::rope_tables);
             return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk, gv, rope, grope };
         }
-        let size = self.cfg.kv_heads * cap * self.cfg.head_dim;
+        // latent attention keeps one latent and one rotated key part a position, in `k`
+        let (ksize, vsize) = match &self.cfg.mla {
+            Some(m) => (cap * (m.kv_lora + m.rope), 0),
+            None => (self.cfg.kv_heads * cap * self.cfg.head_dim, self.cfg.kv_heads * cap * self.cfg.head_dim),
+        };
         let layers = self.layers.len();
-        DecoderCache { k: (0..layers).map(|_| vec![0.0; size]).collect(), v: (0..layers).map(|_| vec![0.0; size]).collect(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None }
+        DecoderCache { k: (0..layers).map(|_| vec![0.0; ksize]).collect(), v: (0..layers).map(|_| vec![0.0; vsize]).collect(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None }
     }
 
     /// Which rotation positions up to `end` (exclusive) get: the cache's own
@@ -1003,57 +1283,74 @@ impl Decoder {
             r.fill(past, fit(&mut s.cos, t * half), fit(&mut s.sin, t * half));
             (&s.cos[..t * half], &s.sin[..t * half])
         };
+        // Gemma 3's blocks with a window turn at their own speed
+        let (cos_local, sin_local): (&[f32], &[f32]) = match &self.rope_local {
+            None => (cos, sin),
+            Some(r) if past + t <= r.rows() => (&r.cos[past * half..(past + t) * half], &r.sin[past * half..(past + t) * half]),
+            Some(r) => {
+                r.fill(past, fit(&mut s.cos_local, t * half), fit(&mut s.sin_local, t * half));
+                (&s.cos_local[..t * half], &s.sin_local[..t * half])
+            }
+        };
         let xn = fit(&mut s.xn, t * dim);
         let q = fit(&mut s.q, t * qd);
         let k = fit(&mut s.k, t * kd);
         let v = fit(&mut s.v, t * kd);
-        let att = fit(&mut s.att, t * qd);
+        let att = fit(&mut s.att, t * qd.max(c.mla.as_ref().map_or(0, |m| c.heads * m.v)));
         let o = fit(&mut s.o, t * dim);
         let gate = fit(&mut s.gate, t * c.ffn);
         let up = fit(&mut s.up, t * c.ffn);
-        let heads = Heads { heads: c.heads, group: c.heads / c.kv_heads, hd, cap, past, window: c.sliding_window, scale: 1.0 / (hd as f32).sqrt() };
-
+        let softcap = c.attn_softcap.unwrap_or(0.0);
         for (li, l) in self.layers.iter().enumerate() {
+            let heads = Heads { heads: c.heads, group: c.heads / c.kv_heads, hd, cap, past, window: c.window(li), scale: c.scale(), softcap };
+            let (cos, sin) = if c.local_rope(li) { (cos_local, sin_local) } else { (cos, sin) };
             rms_norm(x, &l.attn_norm, c.eps, c.norm_plus_one, xn);
-            l.q.matmul_t_into(xn, t, q);
-            l.k.matmul_t_into(xn, t, k);
-            l.v.matmul_t_into(xn, t, v);
-            for (y, b) in [(&mut *q, &l.q_bias), (&mut *k, &l.k_bias), (&mut *v, &l.v_bias)] {
-                if let Some(b) = b {
-                    add_rows(y, b);
-                }
-            }
-            if let (Some(qn), Some(kn)) = (&l.q_norm, &l.k_norm) {
-                rms_norm_in_place(q, qn, c.eps, false);
-                rms_norm_in_place(k, kn, c.eps, false);
-            }
-            for i in 0..t {
-                let (cs, sn) = (&cos[i * half..(i + 1) * half], &sin[i * half..(i + 1) * half]);
-                for head in q[i * qd..(i + 1) * qd].chunks_exact_mut(hd) {
-                    rotate(head, cs, sn, c.rope.style);
-                }
-                for head in k[i * kd..(i + 1) * kd].chunks_exact_mut(hd) {
-                    rotate(head, cs, sn, c.rope.style);
-                }
-            }
-            let (kc, vc) = (&mut kcache[li], &mut vcache[li]);
-            for i in 0..t {
-                for h in 0..c.kv_heads {
-                    let dst = (h * cap + past + i) * hd;
-                    let src = i * kd + h * hd;
-                    kc[dst..dst + hd].copy_from_slice(&k[src..src + hd]);
-                    vc[dst..dst + hd].copy_from_slice(&v[src..src + hd]);
-                }
-            }
-            let (kc, vc, qr) = (&kc[..], &vc[..], &q[..]);
-            if t * c.heads * (past + t) * hd >= PARALLEL_ATTENTION {
-                att.par_chunks_mut(hd).enumerate().for_each(|(ci, out)| attend(ci, out, qr, kc, vc, heads));
+                        if let (Some(w), Some(m)) = (&l.mla, &c.mla) {
+                mla::attention(w, &l.q, c, m, xn, t, past, cos, sin, &mut kcache[li], &mut s.mla, q, att);
             } else {
-                att.chunks_mut(hd).enumerate().for_each(|(ci, out)| attend(ci, out, qr, kc, vc, heads));
+                l.q.matmul_t_into(xn, t, q);
+                l.k.matmul_t_into(xn, t, k);
+                l.v.matmul_t_into(xn, t, v);
+                for (y, b) in [(&mut *q, &l.q_bias), (&mut *k, &l.k_bias), (&mut *v, &l.v_bias)] {
+                    if let Some(b) = b {
+                        add_rows(y, b);
+                    }
+                }
+                if let (Some(qn), Some(kn)) = (&l.q_norm, &l.k_norm) {
+                    rms_norm_in_place(q, qn, c.eps, c.norm_plus_one);
+                    rms_norm_in_place(k, kn, c.eps, c.norm_plus_one);
+                }
+                for i in 0..t {
+                    let (cs, sn) = (&cos[i * half..(i + 1) * half], &sin[i * half..(i + 1) * half]);
+                    for head in q[i * qd..(i + 1) * qd].chunks_exact_mut(hd) {
+                        rotate(head, cs, sn, c.rope.style);
+                    }
+                    for head in k[i * kd..(i + 1) * kd].chunks_exact_mut(hd) {
+                        rotate(head, cs, sn, c.rope.style);
+                    }
+                }
+                let (kc, vc) = (&mut kcache[li], &mut vcache[li]);
+                for i in 0..t {
+                    for h in 0..c.kv_heads {
+                        let dst = (h * cap + past + i) * hd;
+                        let src = i * kd + h * hd;
+                        kc[dst..dst + hd].copy_from_slice(&k[src..src + hd]);
+                        vc[dst..dst + hd].copy_from_slice(&v[src..src + hd]);
+                    }
+                }
+                let (kc, vc, qr) = (&kc[..], &vc[..], &q[..]);
+                if t * c.heads * (past + t) * hd >= PARALLEL_ATTENTION {
+                    att.par_chunks_mut(hd).enumerate().for_each(|(ci, out)| attend(ci, out, qr, kc, vc, heads));
+                } else {
+                    att.chunks_mut(hd).enumerate().for_each(|(ci, out)| attend(ci, out, qr, kc, vc, heads));
+                }
             }
-            l.o.matmul_t_into(att, t, o);
+            l.o.matmul_t_into(&att[..t * l.o.cols], t, o);
             if let Some(b) = &l.o_bias {
                 add_rows(o, b);
+            }
+            if let Some(w) = &l.post_attn_norm {
+                rms_norm_in_place(o, w, c.eps, c.norm_plus_one);
             }
             x.iter_mut().zip(o.iter()).for_each(|(a, b)| *a += b);
 
@@ -1066,13 +1363,18 @@ impl Decoder {
                 activate(c.act, gate, up);
                 l.down.matmul_t_into(gate, t, o);
             }
+            if let Some(w) = &l.post_ffn_norm {
+                rms_norm_in_place(o, w, c.eps, c.norm_plus_one);
+            }
             x.iter_mut().zip(o.iter()).for_each(|(a, b)| *a += b);
         }
         cache.len += t;
         let (rows, n) = if all { (&x[..], t) } else { (&x[(t - 1) * dim..], 1) };
         let xn = &mut xn[..n * dim];
         rms_norm(rows, &self.norm, c.eps, c.norm_plus_one, xn);
-        Ok(self.head.as_ref().unwrap_or(&self.embed).matmul_t(xn, n))
+        let mut scores = self.head.as_ref().unwrap_or(&self.embed).matmul_t(xn, n);
+        softcap_scores(&mut scores, c.final_softcap);
+        Ok(scores)
     }
 
     /// Scores (N, T, vocab) for token numbers (N, T), every position.
@@ -1098,8 +1400,9 @@ impl Decoder {
         for l in &self.layers {
             n += [&l.q, &l.k, &l.v, &l.o, &l.gate, &l.up, &l.down].into_iter().map(m).sum::<usize>();
             n += l.attn_norm.len() + l.ffn_norm.len();
-            n += [&l.q_bias, &l.k_bias, &l.v_bias, &l.o_bias, &l.q_norm, &l.k_norm].into_iter().map(v).sum::<usize>();
-            n += l.moe.as_ref().map_or(0, |e| e.matrices().map(m).sum());
+            n += [&l.q_bias, &l.k_bias, &l.v_bias, &l.o_bias, &l.q_norm, &l.k_norm, &l.post_attn_norm, &l.post_ffn_norm].into_iter().map(v).sum::<usize>();
+            n += l.moe.as_ref().map_or(0, |e| e.matrices().map(m).sum::<usize>() + e.bias.as_ref().map_or(0, Vec::len));
+            n += l.mla.as_ref().map_or(0, mla::MlaWeights::params);
         }
         n
     }
@@ -1111,8 +1414,9 @@ impl Decoder {
         for l in &self.layers {
             n += [&l.q, &l.k, &l.v, &l.o, &l.gate, &l.up, &l.down].into_iter().map(Matrix::bytes).sum::<usize>();
             n += (l.attn_norm.len() + l.ffn_norm.len()) * 4;
-            n += [&l.q_bias, &l.k_bias, &l.v_bias, &l.o_bias, &l.q_norm, &l.k_norm].into_iter().map(f).sum::<usize>();
-            n += l.moe.as_ref().map_or(0, |e| e.matrices().map(Matrix::bytes).sum());
+            n += [&l.q_bias, &l.k_bias, &l.v_bias, &l.o_bias, &l.q_norm, &l.k_norm, &l.post_attn_norm, &l.post_ffn_norm].into_iter().map(f).sum::<usize>();
+            n += l.moe.as_ref().map_or(0, |e| e.matrices().map(Matrix::bytes).sum::<usize>() + e.bias.as_ref().map_or(0, |b| b.len() * 4));
+            n += l.mla.as_ref().map_or(0, mla::MlaWeights::bytes);
         }
         n
     }
@@ -1140,7 +1444,7 @@ impl Decoder {
             c.heads,
             c.kv_heads,
             c.context
-        )
+        ) + if self.text_only { ", text only" } else { "" }
     }
 }
 
@@ -1164,7 +1468,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    pub(crate) const FAMILIES: [&str; 6] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "phi3"];
+    pub(crate) const FAMILIES: [&str; 8] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3"];
 
     fn dir(fam: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm").join(format!("tiny_{fam}"))
@@ -1377,9 +1681,117 @@ mod tests {
         }
     }
 
+    /// Logits of the parity batch and of the ids fed token by token, against transformers.
+    fn assert_parity(d: &Decoder, fam: &str, what: &str) {
+        let p = parity(fam);
+        let got = d.logits(&p["batch"]).unwrap();
+        let diff = max_diff(got.data(), p["batch_logits"].data());
+        assert!(diff <= 1e-4, "{what}: batch logits differ by {diff}");
+        let seq = super::super::to_ids(p["ids"].data()).unwrap();
+        let diff = max_diff(&cached(d, &seq), p["logits"].data());
+        assert!(diff <= 1e-4, "{what}: cached logits differ by {diff}");
+    }
+
+    #[test]
+    fn gemma2_matches_transformers() {
+        let d = Decoder::from_hf(&dir("gemma2"), None).unwrap();
+        assert!(d.cfg.sandwich && d.cfg.attn_softcap == Some(2.0) && d.cfg.final_softcap == Some(3.0));
+        assert_eq!(d.cfg.local_layers, [true, false, true, false]);
+        assert_eq!((d.cfg.window(0), d.cfg.window(1)), (Some(4), None));
+        assert_eq!(d.cfg.scale(), 8f32.powf(-0.5));
+        assert_parity(&d, "gemma2", "gemma2");
+        // the prompt is longer than the window, so a block that ignored it would differ
+        let mut all = Decoder::from_hf(&dir("gemma2"), None).unwrap();
+        all.cfg.local_layers = vec![false; 4];
+        let p = parity("gemma2");
+        assert!(max_diff(all.logits(&p["batch"]).unwrap().data(), p["batch_logits"].data()) > 1e-3);
+        let g = Decoder::from_gguf(&dir("gemma2").with_file_name("gguf").join("tiny_gemma2_f32.gguf")).unwrap();
+        assert_eq!((g.cfg.local_layers.as_slice(), g.cfg.attn_softcap), (d.cfg.local_layers.as_slice(), Some(2.0)));
+        assert_parity(&g, "gemma2", "gemma2 gguf");
+    }
+
+    #[test]
+    fn gemma3_matches_transformers() {
+        let d = Decoder::from_hf(&dir("gemma3"), None).unwrap();
+        assert!(d.cfg.sandwich && d.cfg.qk_norm && d.cfg.attn_softcap.is_none());
+        assert_eq!(d.cfg.local_layers, [true, true, true, true, true, false]);
+        assert_eq!(d.cfg.rope_local.as_ref().map(|r| r.theta), Some(10000.0));
+        assert_eq!((d.cfg.rope.theta, &d.cfg.rope.scaling), (1_000_000.0, &RopeScaling::Linear { factor: 2.0 }));
+        assert_parity(&d, "gemma3", "gemma3");
+        let g = Decoder::from_gguf(&dir("gemma3").with_file_name("gguf").join("tiny_gemma3_f32.gguf")).unwrap();
+        assert_eq!(g.cfg.local_layers, d.cfg.local_layers);
+        assert_parity(&g, "gemma3", "gemma3 gguf");
+    }
+
+    #[test]
+    fn gemma3_with_vision_weights_loads_text_only() {
+        let d = Decoder::from_hf(&dir("gemma3_vision"), None).unwrap();
+        assert_eq!(d.cfg.arch, "gemma3");
+        assert!(d.text_only && d.summary().ends_with("text only"), "{}", d.summary());
+        // the older config (rope_local_base_freq, sliding_window_pattern) reads the same
+        assert_eq!(d.cfg.local_layers, [true, true, true, true, true, false]);
+        assert_parity(&d, "gemma3", "gemma3 inside a vision model");
+        assert!(!Decoder::from_hf(&dir("gemma3"), None).unwrap().text_only);
+    }
+
+    fn deepseek(fam: &str) -> (Decoder, Decoder) {
+        let hf = Decoder::from_hf(&dir(fam), None).unwrap_or_else(|e| panic!("{fam}: {e}"));
+        let gg = Decoder::from_gguf(&dir(fam).with_file_name("gguf").join(format!("tiny_{fam}_f32.gguf"))).unwrap_or_else(|e| panic!("{fam} gguf: {e}"));
+        assert_eq!(hf.cfg.mla, gg.cfg.mla, "{fam}");
+        assert_eq!(hf.cfg.router, gg.cfg.router, "{fam}");
+        assert_eq!((hf.cfg.experts, hf.cfg.dense_first, hf.cfg.expert_ffn, hf.cfg.shared_experts), (gg.cfg.experts, gg.cfg.dense_first, gg.cfg.expert_ffn, gg.cfg.shared_experts), "{fam}");
+        assert_eq!(hf.params(), gg.params(), "{fam}");
+        (hf, gg)
+    }
+
+    #[test]
+    fn deepseek_v2_matches_transformers() {
+        let (hf, gg) = deepseek("deepseek_v2");
+        let m = hf.cfg.mla.as_ref().unwrap();
+        assert_eq!((m.q_lora, m.kv_lora, m.nope, m.rope, m.v), (None, 16, 8, 4, 8));
+        assert_eq!(hf.cfg.router, Router::Deepseek { sigmoid: false, groups: 4, keep: 2, norm: false, scale: 1.5 });
+        assert_eq!((hf.cfg.experts, hf.cfg.dense_first), (Some((8, 2)), 1));
+        assert!(hf.layers[0].moe.is_none() && hf.layers[1].moe.as_ref().is_some_and(|e| e.shared.is_some() && e.bias.is_none()));
+        assert_parity(&hf, "deepseek_v2", "deepseek_v2");
+        assert_parity(&gg, "deepseek_v2", "deepseek_v2 gguf");
+    }
+
+    #[test]
+    fn deepseek_v3_matches_transformers() {
+        let (hf, gg) = deepseek("deepseek_v3");
+        let m = hf.cfg.mla.as_ref().unwrap();
+        assert_eq!(m.q_lora, Some(24));
+        assert_eq!(hf.cfg.router, Router::Deepseek { sigmoid: true, groups: 4, keep: 2, norm: true, scale: 2.5 });
+        assert!(hf.layers[1].moe.as_ref().is_some_and(|e| e.bias.is_some()));
+        assert_parity(&hf, "deepseek_v3", "deepseek_v3");
+        // its file splits kv_b per head into key and value parts, as newer converters do
+        assert_parity(&gg, "deepseek_v3", "deepseek_v3 gguf");
+        let p = parity("deepseek_v3");
+        let want = super::super::to_ids(p["greedy"].data()).unwrap();
+        let prompt = super::super::to_ids(p["ids"].data()).unwrap();
+        let mut cache = hf.new_cache(hf.cfg.context);
+        let mut scores = hf.infer(&prompt, &mut cache, false).unwrap();
+        let mut seq = prompt.clone();
+        while seq.len() < want.len() {
+            let next = super::super::sample(&scores, super::super::Sampling { temperature: 0.0, ..Default::default() }).unwrap();
+            seq.push(next);
+            scores = hf.infer(&[next], &mut cache, false).unwrap();
+        }
+        assert_eq!(seq, want);
+    }
+
+    #[test]
+    fn mla_cache_holds_the_latent_only() {
+        let (d, _) = deepseek("deepseek_v2");
+        let cache = d.new_cache(10);
+        // a latent of 16 and a rotated key part of 4 a position, nothing per head
+        assert!(cache.k.iter().all(|k| k.len() == 10 * 20) && cache.v.iter().all(Vec::is_empty));
+        assert!(gpu::refusal(&d).is_some());
+    }
+
     #[test]
     fn tiny_models_load_and_decode_fast() {
-        for fam in FAMILIES.into_iter().chain(["mixtral"]) {
+        for fam in FAMILIES.into_iter().chain(["mixtral", "deepseek_v2", "deepseek_v3"]) {
             let t0 = std::time::Instant::now();
             let d = Decoder::from_hf(&dir(fam), None).unwrap();
             let load = t0.elapsed();

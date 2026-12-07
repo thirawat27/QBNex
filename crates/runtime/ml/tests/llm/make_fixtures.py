@@ -1488,9 +1488,343 @@ def gguf_lowbit():
         print(f"gguf/tiny_llama_{suffix}.gguf:", os.path.getsize(path), "bytes")
 
 
+def tiny_gemma23():
+    """Gemma 2 (soft caps, norms around both halves of a block, every second
+    block with a sliding window) and Gemma 3 text (norms of the query and key
+    heads, a slower rotation for the blocks with a window, a scaled one for the
+    others) the size of the other tiny decoders, with more blocks so both kinds
+    of block appear, as Hugging Face folders and F32 GGUF files written the way
+    llama.cpp's converter writes them (1 added to every norm). A third folder
+    holds the Gemma 3 weights as a model that also sees images, with a small
+    made-up vision part, and the config written as older checkpoints have it."""
+    import gguf
+    import numpy as np
+    import transformers as tf
+
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    common = dict(
+        vocab_size=101, hidden_size=32, num_attention_heads=4, num_key_value_heads=2,
+        intermediate_size=48, max_position_embeddings=32, head_dim=8, rms_norm_eps=1e-6,
+        bos_token_id=1, eos_token_id=2, pad_token_id=0, attention_dropout=0.0,
+        sliding_window=4, query_pre_attn_scalar=8,
+    )
+    families = {
+        "gemma2": (tf.Gemma2Config, tf.Gemma2ForCausalLM, dict(num_hidden_layers=4, attn_logit_softcapping=2.0, final_logit_softcapping=3.0)),
+        "gemma3": (tf.Gemma3TextConfig, tf.Gemma3ForCausalLM, dict(num_hidden_layers=6, rope_parameters={
+            "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
+            "full_attention": {"rope_type": "linear", "factor": 2.0, "rope_theta": 1000000.0}})),
+    }
+    with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
+        spm_tokens = json.load(f)
+    for fam, (cfg_cls, model_cls, extra) in families.items():
+        out = os.path.join(HERE, f"tiny_{fam}")
+        os.makedirs(out, exist_ok=True)
+        torch.manual_seed(1234)
+        config = cfg_cls(**{**common, **extra})
+        config._attn_implementation = "eager"
+        model = model_cls(config).eval()
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                p.copy_(0.3 * torch.randn_like(p))
+        model.save_pretrained(out, safe_serialization=True)
+        path = os.path.join(out, "generation_config.json")
+        if os.path.exists(path):
+            os.remove(path)
+        with torch.no_grad():
+            logits = model(ids, use_cache=False).logits.float()
+            batch_logits = model(batch, use_cache=False).logits.float()
+            seq = ids.clone()
+            for _ in range(5):
+                nxt = model(seq, use_cache=False).logits[0, -1].argmax()
+                seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+        parity = {
+            "ids": ids.float().contiguous(),
+            "logits": logits.contiguous(),
+            "batch": batch.float().contiguous(),
+            "batch_logits": batch_logits.contiguous(),
+            "greedy": seq.float().contiguous(),
+        }
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        print(f"tiny_{fam}:", sorted(os.listdir(out)), config.layer_types, seq[0, ids.shape[1]:].tolist())
+
+        # GGUF, as convert_hf_to_gguf.py writes Gemma 2 and 3
+        sd = {k: v.detach().float().numpy() for k, v in model.state_dict().items()}
+        gpath = os.path.join(HERE, "gguf", f"tiny_{fam}_f32.gguf")
+        w = gguf.GGUFWriter(gpath, fam)
+        w.add_name(f"tiny {fam}")
+        w.add_context_length(config.max_position_embeddings)
+        w.add_embedding_length(config.hidden_size)
+        w.add_block_count(config.num_hidden_layers)
+        w.add_feed_forward_length(config.intermediate_size)
+        w.add_head_count(config.num_attention_heads)
+        w.add_head_count_kv(config.num_key_value_heads)
+        w.add_layer_norm_rms_eps(config.rms_norm_eps)
+        w.add_key_length(config.head_dim)
+        w.add_value_length(config.head_dim)
+        w.add_sliding_window(config.sliding_window)
+        if fam == "gemma2":
+            w.add_rope_freq_base(config.rope_parameters["rope_theta"])
+            w.add_float32(f"{fam}.attn_logit_softcapping", config.attn_logit_softcapping)
+            w.add_float32(f"{fam}.final_logit_softcapping", config.final_logit_softcapping)
+        else:
+            w.add_rope_freq_base(1000000.0)
+            w.add_rope_scaling_type(gguf.RopeScalingType.LINEAR)
+            w.add_rope_scaling_factor(2.0)
+        w.add_vocab_size(config.vocab_size)
+        w.add_tokenizer_model("llama")
+        w.add_token_list([t[0] for t in spm_tokens])
+        w.add_token_scores([float(t[1]) for t in spm_tokens])
+        w.add_token_types([int(t[2]) for t in spm_tokens])
+        w.add_bos_token_id(1)
+        w.add_eos_token_id(2)
+        w.add_add_bos_token(True)
+        norm = lambda a: a + 1.0  # noqa: E731
+        tensors = [("token_embd.weight", sd["model.embed_tokens.weight"])]
+        for i in range(config.num_hidden_layers):
+            p, b = f"model.layers.{i}.", f"blk.{i}."
+            tensors += [
+                (b + "attn_norm.weight", norm(sd[p + "input_layernorm.weight"])),
+                (b + "attn_q.weight", sd[p + "self_attn.q_proj.weight"]),
+                (b + "attn_k.weight", sd[p + "self_attn.k_proj.weight"]),
+                (b + "attn_v.weight", sd[p + "self_attn.v_proj.weight"]),
+                (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
+                (b + "attn_post_norm.weight", norm(sd[p + "post_attention_layernorm.weight"])),
+                (b + "ffn_norm.weight", norm(sd[p + "pre_feedforward_layernorm.weight"])),
+                (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
+                (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
+                (b + "ffn_down.weight", sd[p + "mlp.down_proj.weight"]),
+                (b + "post_ffw_norm.weight", norm(sd[p + "post_feedforward_layernorm.weight"])),
+            ]
+            if fam == "gemma3":
+                tensors += [(b + "attn_q_norm.weight", norm(sd[p + "self_attn.q_norm.weight"])),
+                            (b + "attn_k_norm.weight", norm(sd[p + "self_attn.k_norm.weight"]))]
+        tensors += [("output_norm.weight", norm(sd["model.norm.weight"]))]
+        for name, arr in tensors:
+            w.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        print(f"gguf/tiny_{fam}_f32.gguf:", os.path.getsize(gpath), "bytes")
+
+        if fam == "gemma3":
+            vout = os.path.join(HERE, "tiny_gemma3_vision")
+            os.makedirs(vout, exist_ok=True)
+            text = {k: v for k, v in config.to_dict().items() if k in (
+                "vocab_size", "hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads",
+                "num_key_value_heads", "head_dim", "max_position_embeddings", "rms_norm_eps",
+                "query_pre_attn_scalar", "sliding_window", "hidden_activation")}
+            text.update({"model_type": "gemma3_text", "rope_theta": 1000000.0, "rope_local_base_freq": 10000.0,
+                         "rope_scaling": {"rope_type": "linear", "factor": 2.0}, "sliding_window_pattern": 6})
+            cfg = {"model_type": "gemma3", "architectures": ["Gemma3ForConditionalGeneration"], "text_config": text,
+                   "vision_config": {"model_type": "siglip_vision_model", "hidden_size": 8, "patch_size": 4}}
+            with open(os.path.join(vout, "config.json"), "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=2)
+            g = torch.Generator().manual_seed(7)
+            vis = {"language_model.model." + k[len("model."):]: v.detach().clone().contiguous() for k, v in model.state_dict().items() if k.startswith("model.")}
+            vis["vision_tower.vision_model.embeddings.patch_embedding.weight"] = torch.randn(8, 3, 4, 4, generator=g)
+            vis["multi_modal_projector.mm_input_projection_weight"] = torch.randn(8, 32, generator=g)
+            save_file(vis, os.path.join(vout, "model.safetensors"))
+            print("tiny_gemma3_vision:", sorted(os.listdir(vout)))
+
+def tiny_deepseek():
+    """DeepSeek V2 (queries projected directly, experts chosen from the best
+    groups by a softmax) and V3 (queries through a smaller width, experts chosen
+    by a sigmoid plus a bias), both with latent attention, a dense first block
+    and a shared expert, as Hugging Face folders and F32 GGUF files written the
+    way llama.cpp's converter writes them: V2's kv_b whole, V3's split per head
+    into key and value parts as newer converters do."""
+    import gguf
+    import numpy as np
+    import transformers as tf
+
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    common = dict(
+        vocab_size=101, hidden_size=32, num_hidden_layers=3, num_attention_heads=4, num_key_value_heads=4,
+        intermediate_size=48, moe_intermediate_size=12, n_routed_experts=8, n_shared_experts=1,
+        num_experts_per_tok=2, first_k_dense_replace=1, n_group=4, topk_group=2,
+        kv_lora_rank=16, qk_nope_head_dim=8, qk_rope_head_dim=4, v_head_dim=8,
+        max_position_embeddings=32, rms_norm_eps=1e-6, bos_token_id=1, eos_token_id=2, pad_token_id=0,
+        attention_dropout=0.0, tie_word_embeddings=False,
+    )
+    families = {
+        "deepseek_v2": (tf.DeepseekV2Config, tf.DeepseekV2ForCausalLM,
+                        dict(q_lora_rank=None, topk_method="group_limited_greedy", routed_scaling_factor=1.5)),
+        "deepseek_v3": (tf.DeepseekV3Config, tf.DeepseekV3ForCausalLM,
+                        dict(q_lora_rank=24, norm_topk_prob=True, routed_scaling_factor=2.5)),
+    }
+    with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
+        spm_tokens = json.load(f)
+    for fam, (cfg_cls, model_cls, extra) in families.items():
+        v3 = fam == "deepseek_v3"
+        out = os.path.join(HERE, f"tiny_{fam}")
+        os.makedirs(out, exist_ok=True)
+        torch.manual_seed(1234)
+        config = cfg_cls(**{**common, **extra})
+        config._attn_implementation = "eager"
+        model = model_cls(config).eval()
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                if name.endswith("norm.weight"):
+                    p.copy_(1.0 + 0.3 * torch.randn_like(p))
+                else:
+                    p.copy_(0.3 * torch.randn_like(p))
+            for name, b in model.named_buffers():
+                if name.endswith("e_score_correction_bias"):
+                    b.copy_(0.05 * torch.randn_like(b))
+        model.save_pretrained(out, safe_serialization=True)
+        path = os.path.join(out, "generation_config.json")
+        if os.path.exists(path):
+            os.remove(path)
+
+        # how close each choice came to going the other way: the groups kept
+        # against the best left out, and the experts chosen against the next
+        gaps = []
+        def record(m):
+            orig = m.route_tokens_to_experts
+            def wrapped(logits):
+                x = logits.reshape(-1, config.n_routed_experts).float()
+                if v3:
+                    s = x.sigmoid() + m.gate.e_score_correction_bias
+                    g = s.view(-1, config.n_group, config.n_routed_experts // config.n_group).topk(2, dim=-1)[0].sum(-1)
+                else:
+                    s = x.softmax(-1)
+                    g = s.view(-1, config.n_group, config.n_routed_experts // config.n_group).max(-1).values
+                gs = g.sort(-1, descending=True).values
+                gaps.append((gs[:, config.topk_group - 1] - gs[:, config.topk_group]).min().item())
+                keep = g.topk(config.topk_group, dim=-1)[1]
+                mask = torch.zeros_like(g).scatter_(1, keep, 1).repeat_interleave(config.n_routed_experts // config.n_group, dim=1)
+                c = s.masked_fill(mask == 0, float("-inf")).sort(-1, descending=True).values
+                k = config.num_experts_per_tok
+                gaps.append((c[:, k - 1] - c[:, k]).min().item())
+                return orig(logits)
+            m.route_tokens_to_experts = wrapped
+        for layer in model.model.layers[config.first_k_dense_replace:]:
+            # transformers 5.8 reads num_experts in group_limited_greedy but never sets it
+            layer.mlp.num_experts = config.n_routed_experts
+            record(layer.mlp)
+
+        with torch.no_grad():
+            logits = model(ids, use_cache=False).logits.float()
+            batch_logits = model(batch, use_cache=False).logits.float()
+            seq = ids.clone()
+            for _ in range(5):
+                nxt = model(seq, use_cache=False).logits[0, -1].argmax()
+                seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+        parity = {
+            "ids": ids.float().contiguous(),
+            "logits": logits.contiguous(),
+            "batch": batch.float().contiguous(),
+            "batch_logits": batch_logits.contiguous(),
+            "greedy": seq.float().contiguous(),
+        }
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        print(f"tiny_{fam}:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist(), f"smallest router margin {min(gaps):.2e}")
+
+        sd = {k: v.detach().float().numpy() for k, v in model.state_dict().items()}
+        gpath = os.path.join(HERE, "gguf", f"tiny_{fam}_f32.gguf")
+        w = gguf.GGUFWriter(gpath, "deepseek2")
+        a = "deepseek2."
+        w.add_name(f"tiny {fam}")
+        w.add_context_length(config.max_position_embeddings)
+        w.add_embedding_length(config.hidden_size)
+        w.add_block_count(config.num_hidden_layers)
+        w.add_feed_forward_length(config.intermediate_size)
+        w.add_head_count(config.num_attention_heads)
+        w.add_head_count_kv(config.num_attention_heads)
+        w.add_layer_norm_rms_eps(config.rms_norm_eps)
+        w.add_rope_freq_base(10000.0)
+        w.add_rope_dimension_count(config.qk_rope_head_dim)
+        qk = config.qk_nope_head_dim + config.qk_rope_head_dim
+        if v3:
+            # newer converters: the latent's sizes as the key/value lengths, the heads' as *_mla
+            w.add_uint32(a + "attention.key_length", config.kv_lora_rank + config.qk_rope_head_dim)
+            w.add_uint32(a + "attention.value_length", config.kv_lora_rank)
+            w.add_uint32(a + "attention.key_length_mla", qk)
+            w.add_uint32(a + "attention.value_length_mla", config.v_head_dim)
+            w.add_uint32(a + "attention.q_lora_rank", config.q_lora_rank)
+        else:
+            w.add_uint32(a + "attention.key_length", qk)
+            w.add_uint32(a + "attention.value_length", config.v_head_dim)
+        w.add_uint32(a + "attention.kv_lora_rank", config.kv_lora_rank)
+        w.add_uint32(a + "leading_dense_block_count", config.first_k_dense_replace)
+        w.add_uint32(a + "expert_feed_forward_length", config.moe_intermediate_size)
+        w.add_uint32(a + "expert_count", config.n_routed_experts)
+        w.add_uint32(a + "expert_used_count", config.num_experts_per_tok)
+        w.add_uint32(a + "expert_shared_count", config.n_shared_experts)
+        w.add_float32(a + "expert_weights_scale", config.routed_scaling_factor)
+        w.add_bool(a + "expert_weights_norm", bool(v3 and config.norm_topk_prob))
+        w.add_uint32(a + "expert_gating_func", 2 if v3 else 1)
+        w.add_uint32(a + "expert_group_count", config.n_group)
+        w.add_uint32(a + "expert_group_used_count", config.topk_group)
+        w.add_vocab_size(config.vocab_size)
+        w.add_tokenizer_model("llama")
+        w.add_token_list([t[0] for t in spm_tokens])
+        w.add_token_scores([float(t[1]) for t in spm_tokens])
+        w.add_token_types([int(t[2]) for t in spm_tokens])
+        w.add_bos_token_id(1)
+        w.add_eos_token_id(2)
+        w.add_add_bos_token(True)
+        tensors = [("token_embd.weight", sd["model.embed_tokens.weight"])]
+        ef = config.moe_intermediate_size
+        for i in range(config.num_hidden_layers):
+            p, b = f"model.layers.{i}.", f"blk.{i}."
+            tensors += [
+                (b + "attn_norm.weight", sd[p + "input_layernorm.weight"]),
+                (b + "attn_kv_a_mqa.weight", sd[p + "self_attn.kv_a_proj_with_mqa.weight"]),
+                (b + "attn_kv_a_norm.weight", sd[p + "self_attn.kv_a_layernorm.weight"]),
+                (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
+                (b + "ffn_norm.weight", sd[p + "post_attention_layernorm.weight"]),
+            ]
+            if v3:
+                tensors += [
+                    (b + "attn_q_a.weight", sd[p + "self_attn.q_a_proj.weight"]),
+                    (b + "attn_q_a_norm.weight", sd[p + "self_attn.q_a_layernorm.weight"]),
+                    (b + "attn_q_b.weight", sd[p + "self_attn.q_b_proj.weight"]),
+                ]
+                kv_b = sd[p + "self_attn.kv_b_proj.weight"].reshape(config.num_attention_heads, config.qk_nope_head_dim + config.v_head_dim, -1)
+                tensors += [
+                    (b + "attn_k_b.weight", kv_b[:, :config.qk_nope_head_dim, :].transpose(0, 2, 1)),
+                    (b + "attn_v_b.weight", kv_b[:, config.qk_nope_head_dim:, :]),
+                ]
+            else:
+                tensors += [
+                    (b + "attn_q.weight", sd[p + "self_attn.q_proj.weight"]),
+                    (b + "attn_kv_b.weight", sd[p + "self_attn.kv_b_proj.weight"]),
+                ]
+            if i < config.first_k_dense_replace:
+                tensors += [
+                    (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
+                    (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
+                    (b + "ffn_down.weight", sd[p + "mlp.down_proj.weight"]),
+                ]
+                continue
+            gate_up = sd[p + "mlp.experts.gate_up_proj"]
+            tensors += [
+                (b + "ffn_gate_inp.weight", sd[p + "mlp.gate.weight"]),
+                (b + "ffn_gate_exps.weight", gate_up[:, :ef]),
+                (b + "ffn_up_exps.weight", gate_up[:, ef:]),
+                (b + "ffn_down_exps.weight", sd[p + "mlp.experts.down_proj"]),
+                (b + "ffn_gate_shexp.weight", sd[p + "mlp.shared_experts.gate_proj.weight"]),
+                (b + "ffn_up_shexp.weight", sd[p + "mlp.shared_experts.up_proj.weight"]),
+                (b + "ffn_down_shexp.weight", sd[p + "mlp.shared_experts.down_proj.weight"]),
+            ]
+            if v3:
+                tensors += [(b + "exp_probs_b.bias", sd[p + "mlp.gate.e_score_correction_bias"])]
+        tensors += [("output_norm.weight", sd["model.norm.weight"]), ("output.weight", sd["lm_head.weight"])]
+        for name, arr in tensors:
+            w.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        print(f"gguf/tiny_{fam}_f32.gguf:", os.path.getsize(gpath), "bytes")
+
 PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "decoders": tiny_decoders,
          "tokenizers": tokenizers_newer, "gguf": gguf_files, "templates": chat_templates, "mixtral": tiny_mixtral,
-         "rope": rope_scaling, "gguf_lowbit": gguf_lowbit}
+         "rope": rope_scaling, "gguf_lowbit": gguf_lowbit, "gemma23": tiny_gemma23, "deepseek": tiny_deepseek}
 
 if __name__ == "__main__":
     import sys
