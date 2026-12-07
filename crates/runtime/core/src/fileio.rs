@@ -701,6 +701,9 @@ fn line_input_character(t: &mut Table, i: i32, cx: &mut Ctx) -> Option<Vec<u8>> 
 
 /// `LINE INPUT #` on a BINARY file (reads 512-byte chunks via GET).
 fn line_input_binary(t: &mut Table, fileno: i32, i: i32, cx: &mut Ctx) -> Option<Vec<u8>> {
+    if let Some(line) = t.line_from_read_ahead(i) {
+        return Some(line);
+    }
     let start_byte = t.getpos(i) + 1; // SEEK(fileno) of a BINARY file
     let filelength = t.lof(i);
     if start_byte > filelength {
@@ -1458,6 +1461,24 @@ mod tests {
             assert_eq!(eof(f), (-1, 0));
             close(f);
         }
+        // many lines over the read-ahead blocks (lines taken from a block, lines across
+        // two blocks): the same lines, positions and end as reading them one by one
+        let mut data = Vec::new();
+        let mut want = Vec::new();
+        for k in 0..3000 {
+            let line = format!("line {k} {}", "x".repeat(k % 37)).into_bytes();
+            data.extend_from_slice(&line);
+            data.extend_from_slice(if k % 3 == 0 { b"\n" } else { b"\r\n" });
+            want.push(line);
+        }
+        std::fs::write(d.join("m.txt"), &data).unwrap();
+        assert_eq!(open(&p(&d, "m.txt"), 2, 0, 0, f, 0, false), 0);
+        for (k, w) in want.iter().enumerate() {
+            assert_eq!(li(), (Some(w.clone()), 0), "line {k}");
+        }
+        assert_eq!(eof(f), (-1, 0));
+        assert_eq!(seek_get(f), (data.len() as i64 + 1, 0));
+        close(f);
     }
 
     #[test]

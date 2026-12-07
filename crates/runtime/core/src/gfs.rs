@@ -758,6 +758,41 @@ impl Table {
         0
     }
 
+    /// `LINE INPUT #` of a BINARY file when the line ends inside the bytes read ahead,
+    /// with at least one byte of the file after its LF: the line (without the LF and a
+    /// CR before it), the position after the LF. The file goes on, so the end-of-file
+    /// tests of the general path (a LOF, a system call, per line) change nothing here.
+    /// `None`: the caller reads the line the general way.
+    pub(crate) fn line_from_read_ahead(&mut self, i: i32) -> Option<Vec<u8>> {
+        if !self.valid(i) || !self.slots[i as usize].buffered || self.f(i).read == 0 {
+            return None;
+        }
+        // bytes written and still pending are read from the file
+        if DIRTY.load(std::sync::atomic::Ordering::Acquire) && self.flush_same(i) != 0 {
+            return None;
+        }
+        let epoch = self.epoch;
+        let s = &mut self.slots[i as usize];
+        let pos = s.file.pos;
+        let end = s.ra.start + s.ra.data.len() as i64;
+        if s.ra.epoch != epoch || pos < s.ra.start || pos >= end {
+            return None;
+        }
+        let at = (pos - s.ra.start) as usize;
+        let nl = at + s.ra.data[at..].iter().position(|&b| b == b'\n')?;
+        if nl + 1 >= s.ra.data.len() {
+            return None; // the LF may be the file's last byte
+        }
+        let mut line = s.ra.data[at..nl].to_vec();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        s.file.pos = s.ra.start + nl as i64 + 1;
+        s.file.eof_passed = 0;
+        s.file.eof_reached = 0;
+        Some(line)
+    }
+
     /// Bytes transferred by the last [`Table::read`].
     pub(crate) fn read_bytes(&self) -> i64 {
         self.read_bytes

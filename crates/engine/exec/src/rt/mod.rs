@@ -43,7 +43,7 @@ pub(crate) enum V {
 }
 
 impl V {
-    fn i(&self) -> i64 {
+    pub(crate) fn i(&self) -> i64 {
         match self {
             V::I(v) => *v,
             V::F(f) => *f as i64,

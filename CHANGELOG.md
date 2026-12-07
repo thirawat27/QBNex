@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - lowering to bytecode no longer builds a string for every label and jump.
   - the parsed QIR is freed on another thread while the program starts.
 - The compiler writes string constants and `DATA` items to the QIR without making a string for every byte, and splits `DATA` items a run of text at a time. The QIR it writes is the same as before.
+- Programs run faster (the compiler compiling `compiler\qbnex.bas` uses about 5% less CPU time):
+  - a SUB or FUNCTION with many variables sets them up in one step when it is called.
+  - `LINE INPUT #` on a `BINARY` file takes a line from the bytes already read, without asking the system for the file's length on every line (about 4 times faster per line).
+  - `_FILEEXISTS` and `_DIREXISTS` on Windows ask the system for the file's attributes instead of opening it (about 4 times faster). Links, long paths and device names (`NUL`, `COM1`) are checked as before.
+  - `RTRIM$` and `_TRIM$` skip trailing spaces eight bytes at a time (a fixed-length string of 256 characters).
+  - `SPACE$`, `MKI$`, `MKL$`, `ASC(s$, i) = c` and `MID$(s$, i[, n]) = r$` write their result into the destination's buffer instead of making a new string.
 - `QB_PROFILE` names the `$INCLUDE` file and its line for a statement inside an included file (`utilities\parsing.bas line 1702`), instead of the line of the `$INCLUDE` in the main file.
 - VS Code extension: the publisher is `thirawat27` (extension id `thirawat27.qbnex`). The README is longer and written for people who use the extension: a first program, every command and key, the snippets, `settings.json` and `launch.json` examples, how the tools are found, and troubleshooting. How to build and publish the extension moved to `PUBLISHING.md`, which is not shipped in the package.
 

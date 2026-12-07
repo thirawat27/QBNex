@@ -406,20 +406,28 @@ pub(crate) fn mid_range(len: usize, start: i64, l: Option<i64>) -> (usize, usize
 }
 
 fn midset(t: &[u8], start: i64, len: Option<i64>, r: &[u8]) -> R<Vec<u8>> {
+    let mut out = Vec::new();
+    midset_into(t, start, len, r, &mut out).map_err(Stop::Err)?;
+    Ok(out)
+}
+
+/// `MID$(t, start[, len]) = r`: the new string into `dst`, reusing its buffer.
+pub(crate) fn midset_into(t: &[u8], start: i64, len: Option<i64>, r: &[u8], dst: &mut Vec<u8>) -> Result<(), i32> {
     if start < 1 || start as usize > t.len() {
-        return e(code::ILLEGAL_FUNCTION_CALL);
+        return Err(code::ILLEGAL_FUNCTION_CALL);
     }
-    let mut out = t.to_vec();
     let st = (start - 1) as usize;
     let mut n = r.len().min(t.len() - st);
     if let Some(l) = len {
         if l < 0 {
-            return e(code::ILLEGAL_FUNCTION_CALL);
+            return Err(code::ILLEGAL_FUNCTION_CALL);
         }
         n = n.min(l as usize);
     }
-    out[st..st + n].copy_from_slice(&r[..n]);
-    Ok(out)
+    dst.clear();
+    dst.extend_from_slice(t);
+    dst[st..st + n].copy_from_slice(&r[..n]);
+    Ok(())
 }
 
 fn trim_l(s: &[u8]) -> Vec<u8> {
@@ -428,8 +436,22 @@ fn trim_l(s: &[u8]) -> Vec<u8> {
 }
 
 fn trim_r(s: &[u8]) -> Vec<u8> {
-    let i = s.iter().rposition(|c| *c != b' ').map_or(0, |p| p + 1);
-    s[..i].to_vec()
+    s[..trimmed_end(s)].to_vec()
+}
+
+/// Length of `s` without its trailing spaces. Fixed-length strings end in long runs of
+/// them (RTRIM$ of a 256-byte field): eight bytes a step over the run, then byte by byte.
+fn trimmed_end(s: &[u8]) -> usize {
+    const SPACES: u64 = u64::from_ne_bytes([b' '; 8]);
+    let word = |k: usize| u64::from_ne_bytes(s[k..k + 8].try_into().unwrap());
+    let mut end = s.len();
+    while end >= 32 && (word(end - 32) ^ SPACES) | (word(end - 24) ^ SPACES) | (word(end - 16) ^ SPACES) | (word(end - 8) ^ SPACES) == 0 {
+        end -= 32;
+    }
+    while end >= 8 && word(end - 8) == SPACES {
+        end -= 8;
+    }
+    s[..end].iter().rposition(|c| *c != b' ').map_or(0, |p| p + 1)
 }
 
 fn fixed<const N: usize>(s: &[u8]) -> R<[u8; N]> {
@@ -531,7 +553,7 @@ pub(crate) fn pure(name: &str) -> Option<Pure> {
 /// (UCASE$ / LCASE$ keep all of it, the TRIMs cut spaces), `None` for the others.
 fn pure_str_range(p: Pure, s: &[u8]) -> Option<(usize, usize)> {
     let left = |s: &[u8], end: usize| s[..end].iter().position(|c| *c != b' ').unwrap_or(end);
-    let right = |s: &[u8]| s.iter().rposition(|c| *c != b' ').map_or(0, |p| p + 1);
+    let right = trimmed_end;
     Some(match p {
         Pure::UCase | Pure::LCase => (0, s.len()),
         Pure::LTrim => (left(s, s.len()), s.len()),
@@ -562,13 +584,29 @@ pub(crate) fn pure_str_into(p: Pure, s: &[u8], dst: &mut Vec<u8>) -> bool {
     true
 }
 
-/// STR$ of an integer `v` into `dst`, reusing its buffer; false (nothing written)
-/// for the other builtins and for floating-point STR$.
+/// STR$ of an integer `v`, SPACE$, MKI$ or MKL$ into `dst`, reusing its buffer; false
+/// (nothing written) for the other builtins and for floating-point STR$.
 pub(crate) fn pure_num_into(p: Pure, v: &V, dst: &mut Vec<u8>) -> bool {
     match p {
         Pure::StrNum(Ty::U64) => numfmt::str_u64_into(v.i() as u64, dst),
         Pure::StrNum(Ty::F32 | Ty::F64 | Ty::F80) => return false,
         Pure::StrNum(_) => numfmt::str_i64_into(v.i(), dst),
+        Pure::MkI => {
+            dst.clear();
+            dst.extend_from_slice(&(v.i() as i16).to_le_bytes());
+        }
+        Pure::MkL => {
+            dst.clear();
+            dst.extend_from_slice(&(v.i() as i32).to_le_bytes());
+        }
+        // SPACE$ of a short length; a long or bad one goes the general way, with its errors
+        Pure::Space => match count(v) {
+            Ok(n) if n <= 1 << 16 => {
+                dst.clear();
+                dst.resize(n, b' ');
+            }
+            _ => return false,
+        },
         _ => return false,
     }
     true
@@ -2622,6 +2660,39 @@ fn qb_instrrev(start: i32, s: &[u8], t: &[u8], passed: bool) -> i32 {
     // the last match that starts at or before `start` (matches may overlap)
     let end = (start + tlen - 1) as usize;
     memchr::memmem::rfind(&s[..end], t).map_or(0, |p| p as i32 + 1)
+}
+
+#[cfg(test)]
+mod string_tests {
+    use super::{midset_into, trimmed_end};
+
+    #[test]
+    fn trimmed_end_matches_a_byte_by_byte_scan() {
+        for len in 0..80 {
+            for keep in 0..=len {
+                let mut s = vec![b' '; len];
+                if keep > 0 {
+                    s[keep - 1] = b'x';
+                }
+                let want = s.iter().rposition(|c| *c != b' ').map_or(0, |p| p + 1);
+                assert_eq!(trimmed_end(&s), want, "len {len} keep {keep}");
+            }
+        }
+    }
+
+    #[test]
+    fn midset_into_reuses_the_buffer() {
+        let mut dst = b"old contents".to_vec();
+        assert_eq!(midset_into(b"abcdef", 2, None, b"XYZW", &mut dst), Ok(()));
+        assert_eq!(dst, b"aXYZWf");
+        assert_eq!(midset_into(b"abcdef", 5, None, b"XYZW", &mut dst), Ok(()));
+        assert_eq!(dst, b"abcdXY");
+        assert_eq!(midset_into(b"abcdef", 2, Some(1), b"XYZW", &mut dst), Ok(()));
+        assert_eq!(dst, b"aXcdef");
+        assert!(midset_into(b"abc", 0, None, b"X", &mut dst).is_err());
+        assert!(midset_into(b"abc", 4, None, b"X", &mut dst).is_err());
+        assert!(midset_into(b"abc", 1, Some(-1), b"X", &mut dst).is_err());
+    }
 }
 
 #[cfg(test)]

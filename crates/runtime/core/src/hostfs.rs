@@ -47,10 +47,68 @@ mod imp {
         std::env::current_dir().map(|p| crate::osstr::bytes_of(p.as_os_str())).unwrap_or_default()
     }
     pub fn is_file(p: &Path) -> bool {
-        p.is_file()
+        match kind(p) {
+            Some(k) => k == Kind::File,
+            None => p.is_file(),
+        }
     }
     pub fn is_dir(p: &Path) -> bool {
-        p.is_dir()
+        match kind(p) {
+            Some(k) => k == Kind::Dir,
+            None => p.is_dir(),
+        }
+    }
+
+    #[derive(PartialEq)]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    enum Kind {
+        File,
+        Dir,
+        Missing,
+    }
+
+    /// On Windows, what `GetFileAttributesW` says of `p`: `std::fs::metadata`
+    /// opens and closes the file for it, many times slower (the compiler asks
+    /// `_FILEEXISTS` for every `$INCLUDE` it looks for). `None`: ask `std::fs` (a
+    /// link or other reparse point, whose target counts; a long path; an error
+    /// other than "not found").
+    #[cfg(windows)]
+    fn kind(p: &Path) -> Option<Kind> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+        };
+        let w: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+        if w.len() >= 248 || w[..w.len() - 1].contains(&0) || is_device_name(p) {
+            return None;
+        }
+        // SAFETY: `w` is a NUL-terminated wide string that lives through the call
+        let a = unsafe { GetFileAttributesW(w.as_ptr()) };
+        if a == INVALID_FILE_ATTRIBUTES {
+            // SAFETY: no other call in between
+            let e = unsafe { GetLastError() };
+            return (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND).then_some(Kind::Missing);
+        }
+        if a & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+        }
+        Some(if a & FILE_ATTRIBUTE_DIRECTORY != 0 { Kind::Dir } else { Kind::File })
+    }
+    /// CON, NUL, COM1, ... (with any extension): devices in every folder, which
+    /// `GetFileAttributesW` reports as files and `std::fs` does not.
+    #[cfg(windows)]
+    fn is_device_name(p: &Path) -> bool {
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else { return false };
+        let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.len() == 4
+                && stem.as_bytes()[3].is_ascii_digit())
+    }
+    #[cfg(not(windows))]
+    fn kind(_: &Path) -> Option<Kind> {
+        None
     }
     pub fn read(p: &Path) -> std::io::Result<Vec<u8>> {
         std::fs::read(p)
@@ -123,3 +181,24 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{is_dir, is_file};
+
+    #[test]
+    fn file_and_folder_tests_agree_with_std() {
+        let d = crate::gfs::tests::tmp("hostfs");
+        std::fs::write(d.join("f.txt"), b"x").unwrap();
+        std::fs::create_dir(d.join("sub")).unwrap();
+        for (name, file, dir) in [("f.txt", true, false), ("sub", false, true), ("none", false, false), ("none/x", false, false)] {
+            let p = d.join(name);
+            assert_eq!((is_file(&p), is_dir(&p)), (file, dir), "{name}");
+            assert_eq!((is_file(&p), is_dir(&p)), (p.is_file(), p.is_dir()), "{name}");
+        }
+        for dev in ["NUL", "con.txt", "COM1"] {
+            let p = d.join(dev);
+            assert_eq!((is_file(&p), is_dir(&p)), (p.is_file(), p.is_dir()), "{dev}");
+        }
+    }
+}

@@ -1339,14 +1339,63 @@ impl<'m, 'o> Vm<'m, 'o> {
                     rt::builtins::pure_str_into(p, unsafe { &*src }, &mut self.strs[i])
                 }
             } => return Ok(None),
-            // STR$ of an integer: the digits into the destination's own buffer
-            (Some(p @ rt::builtins::Pure::StrNum(_)), &[(r, ty)])
+            // STR$ of an integer, SPACE$, MKI$, MKL$: into the destination's own buffer
+            (
+                Some(
+                    p @ (rt::builtins::Pure::StrNum(_)
+                    | rt::builtins::Pure::Space
+                    | rt::builtins::Pure::MkI
+                    | rt::builtins::Pure::MkL),
+                ),
+                &[(r, ty)],
+            )
                 if rty == Some(Ty::Str) && d != NONE && ty != Ty::Str && {
                     let v = self.rt_arg(r, ty);
                     rt::builtins::pure_num_into(p, &v, &mut self.strs[self.sb + d as usize])
                 } =>
             {
                 return Ok(None)
+            }
+            // ASC(s$, i) = c: the string with the byte replaced into the destination's own
+            // buffer (no argument vector, no new string)
+            (_, &[(r, Ty::Str), (pr, pt), (cr, ct)])
+                if d != NONE && self.ids.get(f as usize) == Some(&rt::ids::ASCSET) && pt != Ty::Str && ct != Ty::Str =>
+            {
+                let (p, c) = (self.rt_arg(pr, pt).i(), self.rt_arg(cr, ct).i());
+                let i = self.sb + d as usize;
+                let n = self.sget(r).len();
+                if p < 1 || p as usize > n {
+                    return Err(code::ILLEGAL_FUNCTION_CALL);
+                }
+                if r != d {
+                    let src: *const [u8] = self.sget(r);
+                    let dst = &mut self.strs[i];
+                    dst.clear();
+                    // SAFETY: r != d, so the argument is another buffer than the destination
+                    dst.extend_from_slice(unsafe { &*src });
+                }
+                self.strs[i][p as usize - 1] = c as u8;
+                return Ok(None);
+            }
+            // MID$(s$, p[, n]) = r$: the new string into the destination's own buffer
+            (_, &[(s, Ty::Str), (pr, pt), .., (r, Ty::Str)])
+                if d != NONE
+                    && s != d
+                    && r != d
+                    && pt != Ty::Str
+                    && matches!(
+                        (self.ids.get(f as usize).copied(), a.len()),
+                        (Some(rt::ids::MIDSET), 3) | (Some(rt::ids::MIDSET_N), 4)
+                    )
+                    && (a.len() == 3 || a[2].1 != Ty::Str) =>
+            {
+                let p = self.rt_arg(pr, pt).i();
+                let n = (a.len() == 4).then(|| self.rt_arg(a[2].0, a[2].1).i());
+                let (t, rs): (*const [u8], *const [u8]) = (self.sget(s), self.sget(r));
+                // SAFETY: s != d and r != d, so both arguments are other buffers than the
+                // destination
+                rt::builtins::midset_into(unsafe { &*t }, p, n, unsafe { &*rs }, &mut self.strs[self.sb + d as usize])?;
+                return Ok(None);
             }
             // one argument: no argument vector, no name dispatch
             (Some(p), &[(r, Ty::Str)]) => rt::builtins::pure_call(p, self.sget(r), &V::I(0)).map(Some),
@@ -2909,7 +2958,15 @@ impl<'m, 'o> Vm<'m, 'o> {
                 }
                 Ins::NewVA { d, g } => {
                     let p = self.new_frame(g);
-                    set!(d, p)
+                    set!(d, p);
+                    // the NewVO of the group's other variables follow: run them here, not
+                    // one dispatch each (a procedure of the compiler has a hundred of them)
+                    // SAFETY: a function ends with ret/end (Module::validate), so the
+                    // instruction after this one exists
+                    while let Ins::NewVO { d, off } = unsafe { *code.get_unchecked(pc as usize) } {
+                        set!(d, p.wrapping_add(u64::from(off)));
+                        pc += 1;
+                    }
                 }
                 Ins::NewVO { d, off } => set!(d, self.vbase.wrapping_add(u64::from(off))),
                 Ins::NewV { d, v } => {
