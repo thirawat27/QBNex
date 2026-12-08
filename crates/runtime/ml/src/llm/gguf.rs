@@ -597,6 +597,7 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         parallel: falcon,
         gated: !falcon,
         ssm: None,
+        rwkv: None,
     };
     Ok((cfg, factors))
 }

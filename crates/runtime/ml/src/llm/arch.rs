@@ -247,6 +247,9 @@ pub struct DecoderConfig {
     /// The blocks are state-space mixers instead of attention and a
     /// feed-forward part (Mamba); the cache keeps a state of fixed size.
     pub ssm: Option<Ssm>,
+    /// The blocks are RWKV-4's time mixing and channel mixing of this width
+    /// (`attention_hidden_size`), with LayerNorms; the cache keeps a state of fixed size.
+    pub rwkv: Option<usize>,
 }
 
 /// The shape of a Mamba block: `in_proj`, a causal convolution, the selective
@@ -347,6 +350,7 @@ pub(crate) fn ssm_config(arch: &str, vocab: usize, dim: usize, layers: usize, ep
         parallel: false,
         gated: true,
         ssm: Some(ssm),
+        rwkv: None,
     })
 }
 
@@ -411,7 +415,7 @@ pub fn gemma_local_layers(arch: &str, layers: usize, pattern: Option<usize>) -> 
     }
 }
 
-const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek_v2, deepseek_v3, falcon, mamba, falcon_mamba, mamba2 (and gpt2 through its own loader)";
+const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek_v2, deepseek_v3, falcon, mamba, falcon_mamba, mamba2, rwkv (and gpt2 through its own loader)";
 
 fn num(cfg: &Value, key: &str) -> Option<f64> {
     cfg.get(key).and_then(Value::as_f64)
@@ -493,6 +497,9 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
     }
     if matches!(arch, "mamba" | "falcon_mamba" | "mamba2") {
         return mamba_from_hf(arch, cfg, file);
+    }
+    if arch == "rwkv" {
+        return rwkv_from_hf(cfg, file);
     }
     if !matches!(arch, "llama" | "mistral" | "mixtral" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3_text" | "phi3" | "deepseek_v2" | "deepseek_v3") {
         bail!("{at}: \"{arch}\" models are not supported; these are: {FAMILIES}");
@@ -656,6 +663,7 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         parallel: false,
         gated: true,
         ssm: None,
+        rwkv: None,
     })
 }
 
@@ -697,6 +705,28 @@ fn mamba_from_hf(arch: &str, cfg: &Value, file: &Path) -> Result<DecoderConfig> 
     ssm_config(arch, vocab, dim, layers, eps, flag("tie_word_embeddings", !v2), ssm).map_err(|e| MlError(format!("{at}: {}", e.0)))
 }
 
+/// RWKV-4's `config.json` (transformers' `RwkvConfig` and its defaults). Its
+/// `rescale_every` only halves the weights and the stream every few blocks to
+/// keep float16 in range; in float32 the answer is the same without it.
+fn rwkv_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
+    let at = file.display();
+    let vocab = need(cfg, "vocab_size", file)?;
+    let dim = need(cfg, "hidden_size", file)?;
+    let layers = need(cfg, "num_hidden_layers", file)?;
+    let att = whole(cfg, "attention_hidden_size").filter(|&n| n > 0).unwrap_or(dim);
+    let ffn = whole(cfg, "intermediate_size").filter(|&n| n > 0).unwrap_or(4 * dim);
+    let eps = num(cfg, "layer_norm_epsilon").unwrap_or(1e-5) as f32;
+    let tied = cfg.get("tie_word_embeddings").and_then(Value::as_bool).unwrap_or(false);
+    if vocab == 0 || dim == 0 {
+        bail!("{at}: an RWKV model needs a vocabulary and a width");
+    }
+    let mut c = ssm_config("rwkv", vocab, dim, layers, eps, tied, Ssm { inner: 1, state: 1, conv: 1, dt_rank: 1, heads: 0, groups: 1, bcdt_eps: None, dt_limit: (0.0, f32::INFINITY) })?;
+    c.ssm = None;
+    c.rwkv = Some(att);
+    c.ffn = ffn;
+    c.layer_norm = true;
+    Ok(c)
+}
 /// Falcon's `config.json` (transformers' `FalconConfig` and its defaults; the
 /// older files' `n_head`, `n_layer` and `n_head_kv` too).
 fn falcon_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
@@ -767,6 +797,7 @@ fn falcon_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         parallel,
         gated: false,
         ssm: None,
+        rwkv: None,
     })
 }
 
@@ -935,9 +966,9 @@ mod tests {
         });
         assert!(config_from_hf(&base, file).is_ok());
         let mut g2 = base.clone();
-        g2["model_type"] = "rwkv".into();
+        g2["model_type"] = "bloom".into();
         let e = config_from_hf(&g2, file).unwrap_err();
-        assert!(e.0.contains("rwkv") && e.0.contains("gemma3") && e.0.contains("falcon"), "{e}");
+        assert!(e.0.contains("bloom") && e.0.contains("rwkv") && e.0.contains("gemma3") && e.0.contains("falcon"), "{e}");
         let mut other = base.clone();
         other["rope_scaling"] = serde_json::json!({"rope_type": "proportional", "factor": 4.0});
         let e = config_from_hf(&other, file).unwrap_err();

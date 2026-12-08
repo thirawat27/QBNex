@@ -1293,6 +1293,7 @@ Models it loads:
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
 | Falcon | `falcon` | Falcon 7B, 40B and 180B (not falcon-rw, whose ALiBi positions are not supported) |
 | Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 and 2, FalconMamba; on the CPU only, and they cannot be trained yet |
+| RWKV | `rwkv` | RWKV-4 (Hugging Face folders only; llama.cpp has no RWKV-4); on the CPU only, and they cannot be trained yet |
 | T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 and Flan-T5 with their SentencePiece Unigram tokenizer; the prompt is the bot's latest message alone (no chat format, no earlier turns); on the CPU only, and they cannot be trained or take an adapter yet |
 
 GGUF files may hold F32, F16, BF16, the Q4_0 to Q8_0 kinds, the K kinds (Q2_K to Q8_K) or the IQ kinds of weights;

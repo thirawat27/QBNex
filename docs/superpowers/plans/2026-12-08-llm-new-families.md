@@ -33,6 +33,7 @@ Mamba 1, Mamba 2 และ FalconMamba
 - ชั้น: time-mix (WKV) + channel-mix, token shift, สถานะต่อชั้น; RWKV-6 มี data-dependent decay ผ่าน LoRA ขนาดเล็ก; RWKV-7 ใช้ delta rule
 - tokenizer: RWKV World ใช้ trie แบบ greedy (GGUF `tokenizer.ggml.model = "rwkv"`) ต้องเขียนใหม่ RWKV-4 ใช้ GPT-NeoX BPE ที่มีอยู่
 - เทสต์: `rwkv4_matches_transformers`; RWKV-6/7 ต้องได้ค่าอ้างอิงจากที่อื่น (ดูคำถามข้อ 1)
+- สถานะ: เจ้าของเลือก RWKV-4 เทียบ transformers (คำถามข้อ 1 ข้อ ค) เสร็จบน CPU — fixture `tiny_rwkv` (ความกว้าง attention 24 ไม่เท่า stream 32, `rescale_every` 2 ซึ่งใน float32 ต่างแค่การปัดเศษ) ตรงกับ transformers ทั้งป้อนครั้งเดียว ทีละชิ้นที่ส่งสถานะต่อ และ greedy; สถานะในแคชคงที่ต่อชั้น; บน GPU ถูกปฏิเสธ (อัตโนมัติอยู่ CPU) และเทรนไม่ได้; llama.cpp ไม่มี RWKV-4 จึงไม่มี GGUF; RWKV-6/7 และ tokenizer แบบ World ยังไม่ทำ
 
 ## 4. T5 (ใหญ่ เป็น encoder-decoder ตัวแรก)
 

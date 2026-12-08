@@ -213,9 +213,9 @@ fn pattern(cfg: &Value, key: &str, name: &str) -> Option<f64> {
     })
 }
 
-/// Adapters sit on attention and feed-forward projections, which a Mamba model does not have.
+/// Adapters sit on attention and feed-forward projections, which Mamba and RWKV models do not have.
 fn untrainable(d: &Decoder) -> Result<()> {
-    if d.cfg.ssm.is_some() {
+    if d.cfg.ssm.is_some() || d.cfg.rwkv.is_some() {
         bail!("this kind of model ({}) cannot be trained yet", d.cfg.arch);
     }
     Ok(())

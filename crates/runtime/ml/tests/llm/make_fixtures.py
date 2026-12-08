@@ -2307,6 +2307,54 @@ def tiny_t5():
         save_file(parity, os.path.join(out, "parity.safetensors"))
         print(f"tiny_{fam}:", sorted(os.listdir(out)), seq[0, 1:].tolist())
 
+def tiny_rwkv():
+    """A random RWKV-4 (transformers' RwkvForCausalLM, on its CPU path) with the
+    same parity file as tiny_decoders: an attention width (24) that is not the
+    stream's (32), a feed-forward of 56, and rescale_every 2, so the third
+    block's output weights are halved and the stream halved after the second
+    block, as transformers does at inference; in float32 that changes nothing
+    but rounding, which the test checks. Saved before the first forward pass,
+    which is when transformers halves the weights in place."""
+    import transformers as tf
+
+    out = os.path.join(HERE, "tiny_rwkv")
+    os.makedirs(out, exist_ok=True)
+    torch.manual_seed(4321)
+    config = tf.RwkvConfig(vocab_size=101, context_length=64, hidden_size=32, num_hidden_layers=3, attention_hidden_size=24,
+                           intermediate_size=56, layer_norm_epsilon=1e-5, rescale_every=2, bos_token_id=0, eos_token_id=0,
+                           tie_word_embeddings=False)
+    model = tf.RwkvForCausalLM(config).eval()
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "time_mix" in name:
+                p.copy_(torch.rand_like(p))
+            elif name.endswith(("time_decay", "time_first")):
+                p.copy_(torch.randn_like(p))
+            elif "ln" in name and name.endswith(".weight"):
+                p.copy_(1.0 + 0.3 * torch.randn_like(p))
+            elif "ln" in name and name.endswith(".bias"):
+                p.copy_(0.1 * torch.randn_like(p))
+            else:
+                p.copy_(0.3 * torch.randn_like(p))
+    model.save_pretrained(out, safe_serialization=True)
+    path = os.path.join(out, "generation_config.json")
+    if os.path.exists(path):
+        os.remove(path)
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    with torch.no_grad():
+        logits = model(ids, use_cache=False).logits.float()
+        batch_logits = model(batch, use_cache=False).logits.float()
+        seq = ids.clone()
+        for _ in range(5):
+            nxt = model(seq, use_cache=False).logits[0, -1].argmax()
+            seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+    assert model.rwkv.layers_are_rescaled
+    parity = {"ids": ids.float().contiguous(), "logits": logits.contiguous(), "batch": batch.float().contiguous(),
+              "batch_logits": batch_logits.contiguous(), "greedy": seq.float().contiguous()}
+    save_file(parity, os.path.join(out, "parity.safetensors"))
+    print("tiny_rwkv:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist())
+
 
 def t5_gguf():
     """The tiny T5s as llama.cpp's converter writes them ("t5"): its tensor
@@ -2466,7 +2514,7 @@ PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "dec
          "gguf_k": lambda: gguf_lowbit({"q4_k", "q5_k", "q6_k"}),
          "lora_deepseek": lambda: lora_reference(["deepseek_v2", "deepseek_v3"]),
          "lora": lora_reference, "lora_experts": lora_experts, "falcon": tiny_falcon,
-         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "unigram": unigram}
+         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "rwkv": tiny_rwkv, "unigram": unigram}
 # made only when named: a real model, and parts of others that remake only what is new
 ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts", "lora_falcon"}
 

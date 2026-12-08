@@ -29,6 +29,8 @@ mod gpu;
 pub mod lora;
 #[path = "mla.rs"]
 mod mla;
+#[path = "rwkv.rs"]
+mod rwkv;
 #[path = "ssm.rs"]
 mod ssm;
 #[path = "decoder_train.rs"]
@@ -65,11 +67,14 @@ pub struct Layer {
     /// Mamba's mixer, in place of attention and the feed-forward part (whose
     /// matrices are then 0x0); `attn_norm` is the norm before it.
     ssm: Option<ssm::SsmWeights>,
+    /// RWKV-4's time and channel mixing, in place of attention and the
+    /// feed-forward part (whose matrices are then 0x0), with their own norms.
+    rwkv: Option<rwkv::RwkvWeights>,
 }
 
 impl Layer {
-    /// A Mamba block: its norm and mixer, every attention and feed-forward matrix 0x0.
-    fn mixer(attn_norm: Vec<f32>, w: ssm::SsmWeights) -> Layer {
+    /// A Mamba block (its norm and mixer) or an RWKV block, every attention and feed-forward matrix 0x0.
+    fn mixer(attn_norm: Vec<f32>, ssm: Option<ssm::SsmWeights>, rwkv: Option<rwkv::RwkvWeights>) -> Layer {
         let none = || Matrix::from_f32(0, 0, Vec::new());
         Layer {
             attn_norm,
@@ -93,7 +98,8 @@ impl Layer {
             down: none(),
             moe: None,
             mla: None,
-            ssm: Some(w),
+            ssm,
+            rwkv,
         }
     }
 }
@@ -242,6 +248,8 @@ pub struct DecoderCache {
     grope: Option<(Arc<Buf>, Arc<Buf>)>,
     /// Each block's state, for a Mamba model (then `k` and `v` are empty).
     ssm: Vec<ssm::SsmState>,
+    /// Each block's state, for an RWKV model (then `k` and `v` are empty).
+    rwkv: Vec<rwkv::RwkvState>,
 }
 
 impl DecoderCache {
@@ -271,6 +279,7 @@ struct Scratch {
     moe: MoeScratch,
     mla: mla::MlaScratch,
     ssm: ssm::SsmScratch,
+    rwkv: rwkv::RwkvScratch,
     /// An adapter's x·Aᵀ.
     lora_u: Vec<f32>,
 }
@@ -732,6 +741,7 @@ struct Parts {
     k_b: Option<Vec<Matrix>>,
     v_b: Option<Vec<Matrix>>,
     ssm: ssm::SsmParts,
+    rwkv: rwkv::RwkvParts,
 }
 
 fn kind_of(t: &RawTensor) -> Result<WKind> {
@@ -841,6 +851,21 @@ fn mamba_name(layer: Option<usize>, s: &str) -> String {
     match layer {
         Some(i) => format!("backbone.layers.{i}.{m}"),
         None => format!("backbone.{m}"),
+    }
+}
+
+/// A tensor's name in an RWKV checkpoint from the name the loader uses.
+fn rwkv_name(layer: Option<usize>, s: &str) -> String {
+    let m = match s {
+        "model.embed_tokens.weight" => "embeddings.weight",
+        "model.norm.weight" => "ln_out.weight",
+        "model.norm.bias" => "ln_out.bias",
+        "lm_head.weight" => return "head.weight".to_string(),
+        other => other,
+    };
+    match layer {
+        Some(i) => format!("rwkv.blocks.{i}.{m}"),
+        None => format!("rwkv.{m}"),
     }
 }
 
@@ -976,9 +1001,45 @@ impl Decoder {
         let mut text_only = false;
         for_each_safetensor(dir, |t| {
             let full = t.name.clone();
-            if cfg.ssm.is_some() {
+            if cfg.rwkv.is_some() {
                 match full.as_str() {
-                    "backbone.embeddings.weight" | "backbone.embedding.weight" => embed = Some(convert(matrix(t)?, quant)?),
+                    "rwkv.embeddings.weight" => embed = Some(convert(matrix(t)?, quant)?),
+                    "rwkv.ln_out.weight" => norm = Some(vector(t)?),
+                    "rwkv.ln_out.bias" => norm_b = Some(vector(t)?),
+                    "head.weight" if !cfg.tied => head = Some(convert(matrix(t)?, quant)?),
+                    name => {
+                        let Some((i, what)) = name.strip_prefix("rwkv.blocks.").and_then(|r| r.split_once('.')) else { return Ok(()) };
+                        let Some(p) = i.parse::<usize>().ok().and_then(|i| parts.get_mut(i)) else { return Ok(()) };
+                        let r = &mut p.rwkv;
+                        match what {
+                            "pre_ln.weight" => r.pre_ln[0] = Some(vector(t)?),
+                            "pre_ln.bias" => r.pre_ln[1] = Some(vector(t)?),
+                            "ln1.weight" => r.ln1[0] = Some(vector(t)?),
+                            "ln1.bias" => r.ln1[1] = Some(vector(t)?),
+                            "ln2.weight" => r.ln2[0] = Some(vector(t)?),
+                            "ln2.bias" => r.ln2[1] = Some(vector(t)?),
+                            "attention.time_decay" => r.decay = Some(flat(t)?),
+                            "attention.time_first" => r.first = Some(flat(t)?),
+                            "attention.time_mix_key" => r.att_mix[0] = Some(flat(t)?),
+                            "attention.time_mix_value" => r.att_mix[1] = Some(flat(t)?),
+                            "attention.time_mix_receptance" => r.att_mix[2] = Some(flat(t)?),
+                            "attention.key.weight" => r.att[0] = Some(convert(matrix(t)?, quant)?),
+                            "attention.value.weight" => r.att[1] = Some(convert(matrix(t)?, quant)?),
+                            "attention.receptance.weight" => r.att[2] = Some(convert(matrix(t)?, quant)?),
+                            "attention.output.weight" => r.att[3] = Some(convert(matrix(t)?, quant)?),
+                            "feed_forward.time_mix_key" => r.ffn_mix[0] = Some(flat(t)?),
+                            "feed_forward.time_mix_receptance" => r.ffn_mix[1] = Some(flat(t)?),
+                            "feed_forward.key.weight" => r.ffn[0] = Some(convert(matrix(t)?, quant)?),
+                            "feed_forward.receptance.weight" => r.ffn[1] = Some(convert(matrix(t)?, quant)?),
+                            "feed_forward.value.weight" => r.ffn[2] = Some(convert(matrix(t)?, quant)?),
+                            _ => {}
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            if cfg.ssm.is_some() {
+                match full.as_str() {                    "backbone.embeddings.weight" | "backbone.embedding.weight" => embed = Some(convert(matrix(t)?, quant)?),
                     "backbone.norm_f.weight" => norm = Some(vector(t)?),
                     "lm_head.weight" if !cfg.tied => head = Some(convert(matrix(t)?, quant)?),
                     name => {
@@ -1132,7 +1193,9 @@ impl Decoder {
             }
             Ok(())
         })?;
-        let label: &dyn Fn(Option<usize>, &str) -> String = if cfg.ssm.is_some() {
+        let label: &dyn Fn(Option<usize>, &str) -> String = if cfg.rwkv.is_some() {
+            &rwkv_name
+        } else if cfg.ssm.is_some() {
             &mamba_name
         } else if cfg.arch == "falcon" {
             &falcon_name
@@ -1174,10 +1237,13 @@ impl Decoder {
         for (i, mut p) in parts.into_iter().enumerate() {
             let n = |s: &str| label(Some(i), s);
             let none = || Some(Matrix::from_f32(0, 0, Vec::new()));
+            if let Some(att) = cfg.rwkv {
+                layers.push(Layer::mixer(Vec::new(), None, Some(p.rwkv.build(i, cfg.dim, att, cfg.ffn, &n)?)));
+                continue;
+            }
             if let Some(s) = &cfg.ssm {
-                let attn_norm = want(p.attn_norm, &n("input_layernorm.weight"))?;
-                check_len(&attn_norm, cfg.dim, &n("input_layernorm.weight"))?;
-                layers.push(Layer::mixer(attn_norm, p.ssm.build(s, cfg.dim, &n)?));
+                let attn_norm = want(p.attn_norm, &n("input_layernorm.weight"))?;                check_len(&attn_norm, cfg.dim, &n("input_layernorm.weight"))?;
+                layers.push(Layer::mixer(attn_norm, Some(p.ssm.build(s, cfg.dim, &n)?), None));
                 continue;
             }
             let moe = match cfg.experts {
@@ -1301,6 +1367,7 @@ impl Decoder {
                 moe,
                 mla,
                 ssm: None,
+                rwkv: None,
             };
             check_len(&l.attn_norm, cfg.dim, &n("input_layernorm.weight"))?;
             check_len(&l.ffn_norm, cfg.dim, &n(if cfg.sandwich { "pre_feedforward_layernorm.weight" } else { "post_attention_layernorm.weight" }))?;
@@ -1419,6 +1486,7 @@ impl Decoder {
                 k_b: f.tensor_stack(&n("attn_k_b.weight"))?,
                 v_b: f.tensor_stack(&n("attn_v_b.weight"))?,
                 ssm: ssm::SsmParts::default(),
+                rwkv: rwkv::RwkvParts::default(),
             };
             if cfg.ssm.is_some() {
                 // the converter stores A as -exp(A_log) already, and Mamba 2's per-head values as one column
@@ -1583,11 +1651,15 @@ impl Decoder {
         if self.on_gpu() {
             let (gk, gv) = gpu::cache(self, cap);
             let grope = rope.as_ref().map(gpu::rope_tables);
-            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk, gv, rope, grope, ssm: Vec::new() };
+            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk, gv, rope, grope, ssm: Vec::new(), rwkv: Vec::new() };
+        }
+        if let Some(att) = self.cfg.rwkv {
+            let rwkv = (0..self.layers.len()).map(|_| rwkv::RwkvState::new(self.cfg.dim, att)).collect();
+            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm: Vec::new(), rwkv };
         }
         if let Some(s) = &self.cfg.ssm {
             let ssm = (0..self.layers.len()).map(|_| ssm::SsmState::new(s)).collect();
-            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm };
+            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm, rwkv: Vec::new() };
         }
         // latent attention keeps one latent and one rotated key part a position, in `k`
         let (ksize, vsize) = match &self.cfg.mla {
@@ -1595,7 +1667,7 @@ impl Decoder {
             None => (self.cfg.kv_heads * cap * self.cfg.head_dim, self.cfg.kv_heads * cap * self.cfg.head_dim),
         };
         let layers = self.layers.len();
-        DecoderCache { k: (0..layers).map(|_| vec![0.0; ksize]).collect(), v: (0..layers).map(|_| vec![0.0; vsize]).collect(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm: Vec::new() }
+        DecoderCache { k: (0..layers).map(|_| vec![0.0; ksize]).collect(), v: (0..layers).map(|_| vec![0.0; vsize]).collect(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm: Vec::new(), rwkv: Vec::new() }
     }
 
     /// Which rotation positions up to `end` (exclusive) get: the cache's own
@@ -1718,6 +1790,9 @@ impl Decoder {
         if !cache.gk.is_empty() {
             let Some(w) = self.gpu_weights() else { bail!("the cache was made while the model was on the GPU; make a new one") };
             return Ok(gpu::infer(self, &w, ids, cache, all));
+        }
+        if c.rwkv.is_some() {
+            return Ok(self.infer_rwkv(ids, cache, all));
         }
         if c.ssm.is_some() {
             return Ok(self.infer_ssm(ids, cache, all));
@@ -1893,6 +1968,29 @@ impl Decoder {
         scores
     }
 
+    /// [`Decoder::infer_once`] of an RWKV model: each block's time and channel
+    /// mixing, carrying each block's state on in the cache.
+    fn infer_rwkv(&self, ids: &[u32], cache: &mut DecoderCache, all: bool) -> Vec<f32> {
+        let c = &self.cfg;
+        let (t, dim) = (ids.len(), c.dim);
+        let fresh = cache.len == 0;
+        let DecoderCache { s, rwkv: states, .. } = cache;
+        let x = fit(&mut s.x, t * dim);
+        for (row, &id) in x.chunks_exact_mut(dim).zip(ids) {
+            self.embed.row_into(id as usize, row);
+        }
+        for (l, st) in self.layers.iter().zip(states.iter_mut()) {
+            let Some(w) = &l.rwkv else { continue };
+            rwkv::forward(w, c.eps, x, t, st, fresh, &mut s.rwkv);
+        }
+        let (rows, n) = if all { (&x[..], t) } else { (&x[(t - 1) * dim..], 1) };
+        let xn = fit(&mut s.xn, n * dim);
+        norm_rows(c, rows, &self.norm, self.norm_b.as_deref(), xn);
+        let scores = self.head.as_ref().unwrap_or(&self.embed).matmul_t(xn, n);
+        cache.len += t;
+        scores
+    }
+
     /// Scores (N, T, vocab) for token numbers (N, T), every position.
     pub fn logits(&self, ids: &Tensor) -> Result<Tensor> {
         let &[n, t] = ids.shape() else { bail!("a decoder takes token numbers (N, T), got {}", crate::tensor::fmt_shape(ids.shape())) };
@@ -1924,6 +2022,7 @@ impl Decoder {
             n += l.moe.as_ref().map_or(0, |e| e.matrices().map(m).sum::<usize>() + e.bias.as_ref().map_or(0, Vec::len));
             n += l.mla.as_ref().map_or(0, mla::MlaWeights::params);
             n += l.ssm.as_ref().map_or(0, ssm::SsmWeights::params);
+            n += l.rwkv.as_ref().map_or(0, rwkv::RwkvWeights::params);
         }
         n
     }
@@ -1939,13 +2038,18 @@ impl Decoder {
             n += l.moe.as_ref().map_or(0, |e| e.matrices().map(Matrix::bytes).sum::<usize>() + e.bias.as_ref().map_or(0, |b| b.len() * 4));
             n += l.mla.as_ref().map_or(0, mla::MlaWeights::bytes);
             n += l.ssm.as_ref().map_or(0, ssm::SsmWeights::bytes);
+            n += l.rwkv.as_ref().map_or(0, rwkv::RwkvWeights::bytes);
         }
         n
     }
 
     /// The type most of the weights are stored in (that of the first block's projections).
     pub fn kind_name(&self) -> &'static str {
-        self.layers.first().map_or(self.embed.kind_name(), |l| l.ssm.as_ref().map_or(&l.q, |w| &w.in_proj).kind_name())
+        self.layers.first().map_or(self.embed.kind_name(), |l| match (&l.ssm, &l.rwkv) {
+            (Some(w), _) => w.in_proj.kind_name(),
+            (_, Some(w)) => w.key.kind_name(),
+            _ => l.q.kind_name(),
+        })
     }
 
     /// The layer's name in a model summary: `Decoder(llama, 2 layers, f32)`.
@@ -1956,6 +2060,9 @@ impl Decoder {
     /// One line about the model, for `LLM_Info$`.
     pub fn summary(&self) -> String {
         let c = &self.cfg;
+        if c.rwkv.is_some() {
+            return format!("{}: {} params, {:.1} MB, vocab {}, width {}, feed-forward {}", self.name(), self.params(), self.bytes() as f64 / 1e6, c.vocab, c.dim, c.ffn);
+        }
         if let Some(s) = &c.ssm {
             let what = if s.v2() { format!("{} heads", s.heads) } else { format!("{} channels", s.inner) };
             return format!("{}: {} params, {:.1} MB, vocab {}, width {}, state {} of {what}", self.name(), self.params(), self.bytes() as f64 / 1e6, c.vocab, c.dim, s.state);
@@ -2278,6 +2385,38 @@ mod tests {
             assert_eq!(gg.params(), hf.params(), "{fam}");
             assert_parity(&gg, fam, &format!("{fam} gguf"));
         }
+    }
+
+    /// RWKV-4 against transformers (whose rescaling every two blocks changes
+    /// only rounding): all at once, cached, in pieces that carry the state on,
+    /// and transformers' greedy answer; on the CPU only and not trained.
+    #[test]
+    fn rwkv_matches_transformers() {
+        let d = Decoder::from_hf(&dir("rwkv"), None).unwrap();
+        assert_eq!((d.cfg.arch.as_str(), d.cfg.rwkv, d.cfg.ffn), ("rwkv", Some(24), 56));
+        assert_parity(&d, "rwkv", "rwkv");
+        let p = parity("rwkv");
+        let seq = super::super::to_ids(p["ids"].data()).unwrap();
+        let mut cache = d.new_cache(seq.len() + 8);
+        let diff = max_diff(&d.prefill(&seq, &mut cache, 5).unwrap(), &p["logits"].data()[(seq.len() - 1) * d.cfg.vocab..]);
+        assert!(diff <= 1e-4, "a prompt in pieces differs by {diff}");
+        assert!(cache.k.is_empty() && cache.rwkv.len() == d.cfg.layers);
+        // greedy from the cache, one token at a time
+        let want = super::super::to_ids(p["greedy"].data()).unwrap();
+        let mut scores = d.infer(&seq, &mut d.new_cache(want.len()), false).unwrap();
+        let mut cache = d.new_cache(want.len());
+        d.infer(&seq, &mut cache, false).unwrap();
+        let mut got = seq.clone();
+        while got.len() < want.len() {
+            let next = scores.iter().enumerate().fold((0, f32::NEG_INFINITY), |b, (i, &s)| if s > b.1 { (i, s) } else { b }).0 as u32;
+            got.push(next);
+            scores = d.infer(&[next], &mut cache, false).unwrap();
+        }
+        assert_eq!(got, want);
+        assert!(d.summary().contains("feed-forward 56"), "{}", d.summary());
+        assert!(gpu::refusal(&d).is_some_and(|why| why.contains("CPU")));
+        let e = lora::Lora::new(&d, 4, 8.0, &["q_proj".to_string()], 1).unwrap_err();
+        assert!(e.0.contains("cannot be trained yet"), "{e}");
     }
 
     #[test]
