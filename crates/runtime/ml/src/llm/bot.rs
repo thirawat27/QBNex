@@ -91,6 +91,13 @@ pub struct LocalBot {
     session: Option<GenSession>,
     /// Text made and not yet handed out by [`LocalBot::piece`].
     pending: String,
+    /// While a request is served, the reasoning is kept apart instead of
+    /// dropped: what is not yet handed out, how many bytes of the reply were
+    /// handed out as reasoning, and all of it once the reply is finished.
+    keep_thought: bool,
+    thought: String,
+    thought_shown: usize,
+    reasoning: String,
     /// Conversations to learn from, each ending with the answer to learn,
     /// and the system text each was given with.
     examples: Vec<(String, Vec<Msg>)>,
@@ -157,6 +164,10 @@ impl LocalBot {
             tokens_out: 0,
             session: None,
             pending: String::new(),
+            keep_thought: false,
+            thought: String::new(),
+            thought_shown: 0,
+            reasoning: String::new(),
             examples: Vec::new(),
             teach: Teach::default(),
             training: None,
@@ -344,6 +355,9 @@ impl LocalBot {
         }
         self.tokens_in += ids.len() as u64;
         self.shown = 0;
+        self.thought_shown = 0;
+        self.thought.clear();
+        self.reasoning.clear();
         let s = GenSession::new(g, &self.model, Rc::clone(&self.tok), ids, self.max_tokens, self.sampling, self.tok.stop_ids(), stop_text).map_err(|e| e.0)?;
         self.session = Some(s);
         Ok(())
@@ -372,12 +386,26 @@ impl LocalBot {
                     // the reasoning and a call are not shown: text that may
                     // be the start of one waits
                     let full = s.text();
+                    let mut made = false;
+                    if self.keep_thought
+                        && let Some((rs, re)) = reasoning_span(&full)
+                    {
+                        let (from, re) = (self.thought_shown.max(rs), re.min(s.given()));
+                        if re > from {
+                            self.thought.push_str(&full[from..re]);
+                            self.thought_shown = re;
+                            made = true;
+                        }
+                    }
                     let (start, end) = visible(&full, !self.tools.is_empty());
                     let end = end.min(s.given());
                     self.shown = self.shown.max(start);
                     if end > self.shown {
                         self.pending.push_str(&full[self.shown..end]);
                         self.shown = end;
+                        made = true;
+                    }
+                    if made {
                         return Ok(true);
                     }
                 }
@@ -386,8 +414,27 @@ impl LocalBot {
                     let full = s.text();
                     self.tokens_out += s.produced() as u64;
                     self.session = None;
-                    // reasoning cut off by the token limit: its text is all there is
-                    let start = thinking_end(&full).unwrap_or_else(|| full.find(THINK_OPEN).map_or(0, |p| p + THINK_OPEN.len()));
+                    let finished = thinking_end(&full);
+                    if self.keep_thought {
+                        if let Some((rs, mut re)) = reasoning_span(&full) {
+                            if finished.is_none() {
+                                re = rs + full[rs..].trim_end().len();
+                            }
+                            let from = self.thought_shown.max(rs);
+                            if re > from {
+                                self.thought.push_str(&full[from..re]);
+                            }
+                            self.reasoning = full[rs..re].to_string();
+                        }
+                        self.thought_shown = 0;
+                    }
+                    // reasoning cut off by the token limit: its text is all
+                    // there is, unless it is kept apart
+                    let start = finished.unwrap_or_else(|| match full.find(THINK_OPEN) {
+                        Some(_) if self.keep_thought => full.len(),
+                        Some(p) => p + THINK_OPEN.len(),
+                        None => 0,
+                    });
                     let reply = full[start..].to_string();
                     let (content, calls) = if self.tools.is_empty() { (reply, Vec::new()) } else { parse_calls(&reply, &self.tools) };
                     // the text that was held back: the end of the answer, or
@@ -403,7 +450,7 @@ impl LocalBot {
                     self.waiting = calls;
                     self.answers.clear();
                     self.last = content;
-                    return Ok(!self.pending.is_empty());
+                    return Ok(!self.pending.is_empty() || !self.thought.is_empty());
                 }
                 Err(e) => {
                     self.session = None;
@@ -417,6 +464,11 @@ impl LocalBot {
     /// The text made since the last call.
     pub fn piece(&mut self) -> String {
         std::mem::take(&mut self.pending)
+    }
+
+    /// The reasoning made since the last call, while a request is served.
+    fn thought_piece(&mut self) -> String {
+        std::mem::take(&mut self.thought)
     }
 
     /// Forgets the conversation (the system text and the settings stay).
@@ -640,8 +692,9 @@ impl LocalBot {
     /// Answers one OpenAI-style chat request (`messages`, `tools`,
     /// `temperature`, `top_p`, `max_completion_tokens` / `max_tokens`) on its
     /// own: the bot's conversation, tools and settings are the same afterwards.
-    /// `emit` gets the text as it is made and returns false to stop early.
-    pub fn serve(&mut self, g: &mut Graph, req: &Value, emit: &mut dyn FnMut(&str) -> bool) -> Result<Served, String> {
+    /// `emit` gets the text, and apart from it the reasoning, as they are
+    /// made, and returns false to stop early.
+    pub fn serve(&mut self, g: &mut Graph, req: &Value, emit: &mut dyn FnMut(Part) -> bool) -> Result<Served, String> {
         let saved = Saved {
             messages: std::mem::take(&mut self.messages),
             tools: std::mem::take(&mut self.tools),
@@ -654,7 +707,12 @@ impl LocalBot {
         };
         self.session = None;
         self.pending.clear();
+        self.keep_thought = true;
         let r = self.serve_request(g, req, emit);
+        self.keep_thought = false;
+        self.thought.clear();
+        self.thought_shown = 0;
+        self.reasoning.clear();
         self.session = None;
         self.pending.clear();
         self.shown = 0;
@@ -669,7 +727,7 @@ impl LocalBot {
         r
     }
 
-    fn serve_request(&mut self, g: &mut Graph, req: &Value, emit: &mut dyn FnMut(&str) -> bool) -> Result<Served, String> {
+    fn serve_request(&mut self, g: &mut Graph, req: &Value, emit: &mut dyn FnMut(Part) -> bool) -> Result<Served, String> {
         let Some(list) = req["messages"].as_array().filter(|l| !l.is_empty()) else { return Err("the request needs \"messages\": a list of {\"role\", \"content\"}".into()) };
         let (system, messages) = parse_messages(list)?;
         self.system = system;
@@ -699,8 +757,9 @@ impl LocalBot {
         let mut stopped = false;
         loop {
             let more = self.more(g)?;
+            let t = self.thought_piece();
             let p = self.piece();
-            if !p.is_empty() && !emit(&p) {
+            if (!t.is_empty() && !emit(Part::Reasoning(&t))) || (!p.is_empty() && !emit(Part::Text(&p))) {
                 stopped = true;
                 break;
             }
@@ -723,14 +782,31 @@ impl LocalBot {
         } else {
             "stop"
         };
-        Ok(Served { text: std::mem::take(&mut self.last), calls, finish, tokens_in: self.tokens_in - tin, tokens_out: self.tokens_out - tout })
+        Ok(Served {
+            text: std::mem::take(&mut self.last),
+            reasoning: std::mem::take(&mut self.reasoning),
+            calls,
+            finish,
+            tokens_in: self.tokens_in - tin,
+            tokens_out: self.tokens_out - tout,
+        })
     }
+}
+
+/// A piece of a served answer as it is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part<'a> {
+    /// What a model such as Qwen 3 or DeepSeek-R1 thinks before it answers.
+    Reasoning(&'a str),
+    Text(&'a str),
 }
 
 /// The answer to one served request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Served {
     pub text: String,
+    /// The reasoning written before the answer ("" for none).
+    pub reasoning: String,
     pub calls: Vec<LocalCall>,
     /// "stop", "length" or "tool_calls", as OpenAI's `finish_reason`.
     pub finish: &'static str,
@@ -846,10 +922,24 @@ const THINK_CLOSE: &str = "</think>";
 fn thinking_end(text: &str) -> Option<usize> {
     let t = text.trim_start();
     if !t.starts_with(THINK_OPEN) {
-        return (t.is_empty() || !THINK_OPEN.starts_with(t)).then_some(0);
+        // spaces alone may come before the tag: wait for the first letter
+        return (!THINK_OPEN.starts_with(t)).then_some(0);
     }
     let close = text.find(THINK_CLOSE)? + THINK_CLOSE.len();
     Some(text.len() - text[close..].trim_start().len())
+}
+
+/// The reasoning in `<think>` tags at the start of a reply: where its text
+/// starts and how far it can be handed out yet, without the spaces around it
+/// and a closing tag that may be starting.
+fn reasoning_span(text: &str) -> Option<(usize, usize)> {
+    let body = text.trim_start().strip_prefix(THINK_OPEN)?;
+    let start = text.len() - body.trim_start().len();
+    let end = match text[start..].find(THINK_CLOSE) {
+        Some(p) => start + p,
+        None => (1..THINK_CLOSE.len()).rev().find(|&k| text.ends_with(&THINK_CLOSE[..k])).map_or(text.len(), |k| text.len() - k),
+    };
+    Some((start, start + text[start..end].trim_end().len()))
 }
 
 /// The part of a reply being made that can be shown: after the reasoning,
@@ -956,6 +1046,24 @@ pub(crate) mod tests {
         b
     }
 
+    /// A tiny bot taught to reason first, as Qwen 3 does: it answers "a" with
+    /// "<think>hm</think>ok", and its conversation is empty.
+    pub(crate) fn thinking_bot(g: &mut Graph) -> LocalBot {
+        let m = load_model(g, &fixture("tiny_llama_rope_linear"), "cpu").unwrap().model;
+        let mut b = LocalBot::new(m, Rc::new(tok101()));
+        for (k, v) in [("temperature", "0"), ("max_tokens", "40"), ("learning_rate", "0.01"), ("batch", "1"), ("lora_targets", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")] {
+            b.set(k, v).unwrap();
+        }
+        b.example("a", "<think>hm</think>ok");
+        for _ in 0..200 {
+            b.train_step().unwrap();
+        }
+        // nothing of the reasoning, not even the space before it, is shown
+        assert_eq!(b.ask(g, "a").unwrap(), "ok");
+        b.forget();
+        b
+    }
+
     #[test]
     fn local_bot_remembers_the_conversation() {
         let mut g = Graph::new();
@@ -1047,11 +1155,20 @@ pub(crate) mod tests {
         assert_eq!(&r[thinking_end(r).unwrap()..], "กรุงเทพมหานคร");
         assert_eq!(thinking_end("plain answer"), Some(0));
         assert_eq!(thinking_end("<thi"), None);
+        assert_eq!(thinking_end(" "), None);
+        assert_eq!(thinking_end(" <think>a</think>b"), Some(17));
         assert_eq!(thinking_end("<think>still going"), None);
         assert_eq!(thinking_end("a <think> in the middle"), Some(0));
         let (s, e) = visible("<think>x</think> Sure. <tool_call>{", true);
         assert_eq!(&"<think>x</think> Sure. <tool_call>{"[s..e], "Sure. ");
         assert_eq!(visible("<think>x", false), (0, 0));
+        // kept apart while served: no spaces around it, no closing tag that may be starting
+        let span = |t: &'static str| reasoning_span(t).map(|(s, e)| &t[s..e]);
+        assert_eq!(span("<think>\nhm, so\n</think>\n\nok"), Some("hm, so"));
+        assert_eq!(span("<think>\nhm </"), Some("hm"));
+        assert_eq!(span("<think>\n\n</think>ok"), Some(""));
+        assert_eq!(span("<think>\n"), Some(""));
+        assert_eq!(span("plain"), None);
     }
 
     #[test]

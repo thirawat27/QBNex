@@ -42,7 +42,7 @@
 ### ถ้าจะทำต่อ
 
 งานค้างที่ควรทำต่อก่อนเรื่องอื่น:
-- `bot.Serve` (`llm/serve.rs`) ยังไม่ได้ตรวจว่าส่งส่วนคิด `<think>...</think>` ของ Qwen 3 / DeepSeek-R1 ออกไปในคำตอบไหม ฝั่งบอตซ่อนแล้ว (`thinking_end`/`visible` ใน `llm/bot.rs`) ฝั่ง Serve ควรตัดแบบเดียวกันหรือส่งแยกเป็น `reasoning_content` แบบ llama.cpp
+- [x] `bot.Serve` (`llm/serve.rs`) ส่งส่วนคิด `<think>...</think>` ของ Qwen 3 / DeepSeek-R1 แยกเป็น `reasoning_content` แบบ llama.cpp ทั้งแบบปกติและ stream (`content` ไม่มีส่วนคิด, ส่วนคิดว่างจาก `/no_think` ไม่ส่ง field นี้) และแก้ช่องว่างก่อน `<think>` ที่เคยหลุดไปในคำตอบ เทสต์ `served_reasoning_goes_apart_from_the_answer` ลองกับ Qwen3-0.6B แล้ว stream ได้ตรงกับแบบปกติทุกตัวอักษร
 - push branch และเปิด PR เข้า `main` เมื่อเจ้าของสั่ง
 
 เริ่มงานใน session ใหม่:
@@ -51,7 +51,7 @@
 3. ลองกับโมเดลจริงได้โดยไม่ต้องดาวน์โหลด: `bot.Use "qwen-0.5b"` (มีในแคชแล้ว) หรือ `bot.Use "D:\FortInfer\Qwen3-0.6B-Q8_0.gguf"` ถ้าจะดาวน์โหลดโมเดลอื่น (`qwen-1.5b`, `llama-1b`, `llama-3b` หรือ `hf:`) ต้องถามเจ้าของก่อนทุกครั้ง
 
 ยังไม่ได้ทดสอบ (ทำได้เลยถ้าเจ้าของสั่งทดสอบต่อ):
-- `bot.Serve` กับ Qwen3 (ส่วนคิดหลุดไหม), `stream` กับ `tools` ผ่าน Serve, `bot.Option "api_key"` และ `"listen"`
+- `stream` กับ `tools` ผ่าน Serve, `bot.Option "api_key"` และ `"listen"`
 - `bot.Image` กับบอตในเครื่อง (ต้องได้ error ที่บอกให้ใช้บริการ API), `bot.History`/`Restore` ข้ามโปรแกรมกับ Qwen3
 - `LLM_Load` ด้วยโฟลเดอร์ Hugging Face จริง (ยังลองแค่ GGUF), ตัวเลือก `q8_0` ตอนโหลดโฟลเดอร์, `ai_gpt2_hf.bas` (ต้องมีไฟล์ GPT-2)
 - โมเดลใหญ่ขึ้นและความยาวคำถามใกล้ context, หน่วยความจำไม่พอ (คำเตือนตอนโหลด), ดาวน์โหลดขาดกลางทางแล้วต่อ
