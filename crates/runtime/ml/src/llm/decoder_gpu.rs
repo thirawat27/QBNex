@@ -30,6 +30,10 @@ use crate::llm::weights::{Matrix, WKind};
 use crate::llm::{Act, RopeStyle};
 use crate::{Result, bail};
 
+#[path = "decoder_gpu_mixer.rs"]
+mod mixer;
+use mixer::GpuMixer;
+
 /// The widest attention head [`k::attend_cached_gqa`] takes.
 const MAX_HEAD: usize = 256;
 /// The widest latent, key part without rotation and rotated part [`k::attend_mla`] takes.
@@ -38,7 +42,7 @@ const MAX_NOPE: usize = 256;
 const MAX_ROPE: usize = 128;
 
 /// A weight matrix on the GPU.
-pub(super) enum GpuMat {
+pub(in crate::llm) enum GpuMat {
     /// f32, transposed to [inputs, outputs], the layout the one-row product reads fastest.
     Turned(Arc<Buf>),
     /// f32 in its own layout [rows, cols] (the embedding and the output layer).
@@ -104,6 +108,8 @@ pub(super) struct GpuWeights {
     rope_local: Option<(Arc<Buf>, Arc<Buf>)>,
     /// Zeros as wide as the widest output, the bias of a projection without one.
     zeros: Arc<Buf>,
+    /// Mamba's or RWKV's blocks, in place of `layers`.
+    mixers: Vec<GpuMixer>,
 }
 
 /// An adapter of one projection on the GPU: A [r, inputs] and B [outputs, r]
@@ -154,12 +160,11 @@ fn adapt(y: Arc<Buf>, x: &Buf, t: usize, inputs: usize, outputs: usize, ad: Opti
 
 /// Why the model cannot go to the GPU, or `None` when it can.
 pub(super) fn refusal(d: &Decoder) -> Option<String> {
-    if d.cfg.ssm.is_some() || d.cfg.rwkv.is_some() {
-        return Some(format!("{} models run on the CPU only for now", d.cfg.arch));
-    }
     let mut all = vec![&d.embed];
     all.extend(&d.head);
     for l in &d.layers {
+        all.extend(l.ssm.iter().flat_map(|s| s.matrices()));
+        all.extend(l.rwkv.iter().flat_map(|r| r.matrices()));
         all.extend([&l.q, &l.k, &l.v, &l.o, &l.gate, &l.up, &l.down]);
         if let Some(m) = &l.mla {
             all.push(&m.kv_a);
@@ -198,7 +203,7 @@ fn packed(m: &Matrix, bytes: &[u8], what: &str) -> Result<GpuMat> {
 }
 
 /// A projection: f32 transposed, any other kind as its bytes.
-pub(super) fn turned(m: &Matrix, what: &str) -> Result<GpuMat> {
+pub(in crate::llm) fn turned(m: &Matrix, what: &str) -> Result<GpuMat> {
     if let Some(b) = m.packed() {
         return packed(m, b, what);
     }
@@ -215,7 +220,7 @@ pub(super) fn turned(m: &Matrix, what: &str) -> Result<GpuMat> {
 }
 
 /// The embedding or the output layer: f32 in its own layout, any other kind as its bytes.
-fn plain(m: &Matrix, what: &str) -> Result<GpuMat> {
+pub(in crate::llm) fn plain(m: &Matrix, what: &str) -> Result<GpuMat> {
     if let Some(b) = m.packed() {
         return packed(m, b, what);
     }
@@ -241,6 +246,9 @@ pub(super) fn rope_tables(r: &RopeTables) -> (Arc<Buf>, Arc<Buf>) {
 /// Copies every weight to the GPU.
 pub(super) fn upload_weights(d: &Decoder) -> Result<GpuWeights> {
     let c = &d.cfg;
+    if c.ssm.is_some() || c.rwkv.is_some() {
+        return mixer::upload_mixers(d);
+    }
     match &c.mla {
         Some(m) => {
             if m.kv_lora > MAX_LATENT || m.nope > MAX_NOPE || m.rope > MAX_ROPE {
@@ -318,6 +326,7 @@ pub(super) fn upload_weights(d: &Decoder) -> Result<GpuWeights> {
         rope_long: d.rope_long.as_ref().map(rope_tables),
         rope_local: d.rope_local.as_ref().map(rope_tables),
         zeros: upload(&vec![0.0; widest]),
+        mixers: Vec::new(),
     })
 }
 
@@ -413,6 +422,9 @@ pub(super) fn times_back(w: &GpuMat, dy: &[f32], t: usize, inputs: usize, output
 /// Key and value buffers [kv heads, cap, head size] for each block; for
 /// latent attention the keys hold [cap, latent + rope] and the values nothing.
 pub(super) fn cache(d: &Decoder, cap: usize) -> (Vec<Arc<Buf>>, Vec<Arc<Buf>>) {
+    if let Some(sizes) = mixer::state_sizes(&d.cfg) {
+        return (0..d.layers.len()).map(|_| (alloc_buf(sizes.0), alloc_buf(sizes.1))).unzip();
+    }
     let (ksize, vsize) = match &d.cfg.mla {
         Some(m) => (cap * (m.kv_lora + m.rope), 1),
         None => (d.cfg.kv_heads * cap * d.cfg.head_dim, d.cfg.kv_heads * cap * d.cfg.head_dim),
@@ -422,7 +434,7 @@ pub(super) fn cache(d: &Decoder, cap: usize) -> (Vec<Arc<Buf>>, Vec<Arc<Buf>>) {
 
 /// `x` [m, kd] times the projection `wt` (to `n` outputs) plus `bias`, then `res` added.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn linear(x: &Buf, m: usize, kd: usize, n: usize, wt: &GpuMat, bias: &Buf, res: Option<&Buf>) -> Arc<Buf> {
+pub(in crate::llm) fn linear(x: &Buf, m: usize, kd: usize, n: usize, wt: &GpuMat, bias: &Buf, res: Option<&Buf>) -> Arc<Buf> {
     if let Some(d) = unpacked(wt, m, kd, n) {
         let y = k::matmul_bias(x, &d, bias, m, kd, n, true);
         return match res {
@@ -495,6 +507,9 @@ fn norm(c: &crate::llm::arch::DecoderConfig, x: &Buf, w: &Buf, b: Option<&Buf>, 
 /// `pictures` puts each picture's tokens in its span of `ids`.
 pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut DecoderCache, all: bool, pictures: Option<Pictures>) -> Vec<f32> {
     let c = &d.cfg;
+    if !w.mixers.is_empty() {
+        return mixer::infer(d, w, ids, cache, all);
+    }
     let (t, past, cap) = (ids.len(), cache.len, cache.cap);
     let (dim, hd) = (c.dim, c.head_dim);
     let (qd, kd) = (c.heads * hd, c.kv_heads * hd);

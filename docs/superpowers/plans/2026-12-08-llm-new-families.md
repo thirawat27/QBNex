@@ -25,7 +25,7 @@ Mamba 1, Mamba 2 และ FalconMamba
 - tokenizer GPT-NeoX เป็น byte-level BPE ที่มีอยู่แล้ว
 - เทสต์: `mamba_matches_transformers`, `mamba2_matches_transformers`, `falcon_mamba_matches_transformers` (ใช้ทางคำนวณแบบช้าของ transformers บน CPU), ป้อนทีละ token = ป้อนครั้งเดียว, History/Restore ข้ามโปรแกรมได้
 - ไม่รวม: โมเดลลูกผสม (Jamba, Zamba, Granite 4, Nemotron-H, Falcon-H1) เก็บไว้ทำต่อ
-- สถานะ: เสร็จบน CPU — fixture `tiny_mamba`, `tiny_falcon_mamba`, `tiny_mamba2` (สอง group) ตรงกับ transformers ทั้งโฟลเดอร์และ GGUF ทั้งป้อนครั้งเดียว ทีละ token และเป็นชิ้น; สถานะในแคชไม่โตตามความยาว; ไม่ต้องแก้ `GenSession`/History เพราะแต่ละคำถามรันพรอมต์ใหม่ทั้งหมดอยู่แล้ว; บน GPU ถูกปฏิเสธ (โหลดแบบอัตโนมัติจะอยู่ CPU) และ `bot.Train` ตอบ `cannot be trained yet` ตามค่าเริ่มต้นของคำถามข้อ 2-3; gated norm ของ Mamba 2 แบ่งตาม group แบบ mamba_ssm และ llama.cpp (transformers norm รวมทั้งหมด ต่างกันเมื่อมีหลาย group)
+- สถานะ: เสร็จ — fixture `tiny_mamba`, `tiny_falcon_mamba`, `tiny_mamba2` (สอง group) ตรงกับ transformers ทั้งโฟลเดอร์และ GGUF ทั้งป้อนครั้งเดียว ทีละ token และเป็นชิ้น; สถานะในแคชไม่โตตามความยาว; ไม่ต้องแก้ `GenSession`/History เพราะแต่ละคำถามรันพรอมต์ใหม่ทั้งหมดอยู่แล้ว; บน GPU ตรงกับ CPU (convolution, scan ของ Mamba 1 และ 2 และ norm แยก group เป็น kernel หนึ่ง thread ต่อ channel เดินตามตำแหน่ง สถานะอยู่บน GPU ใน cache) และ `bot.Train` ตอบ `cannot be trained yet` ตามค่าเริ่มต้นของคำถามข้อ 2-3; gated norm ของ Mamba 2 แบ่งตาม group แบบ mamba_ssm และ llama.cpp (transformers norm รวมทั้งหมด ต่างกันเมื่อมีหลาย group)
 
 ## 3. RWKV (กลาง ใช้โครงสถานะจากข้อ 2)
 
@@ -33,7 +33,7 @@ Mamba 1, Mamba 2 และ FalconMamba
 - ชั้น: time-mix (WKV) + channel-mix, token shift, สถานะต่อชั้น; RWKV-6 มี data-dependent decay ผ่าน LoRA ขนาดเล็ก; RWKV-7 ใช้ delta rule
 - tokenizer: RWKV World ใช้ trie แบบ greedy (GGUF `tokenizer.ggml.model = "rwkv"`) ต้องเขียนใหม่ RWKV-4 ใช้ GPT-NeoX BPE ที่มีอยู่
 - เทสต์: `rwkv4_matches_transformers`; RWKV-6/7 ต้องได้ค่าอ้างอิงจากที่อื่น (ดูคำถามข้อ 1)
-- สถานะ: เจ้าของเลือก RWKV-4 เทียบ transformers (คำถามข้อ 1 ข้อ ค) เสร็จบน CPU — fixture `tiny_rwkv` (ความกว้าง attention 24 ไม่เท่า stream 32, `rescale_every` 2 ซึ่งใน float32 ต่างแค่การปัดเศษ) ตรงกับ transformers ทั้งป้อนครั้งเดียว ทีละชิ้นที่ส่งสถานะต่อ และ greedy; สถานะในแคชคงที่ต่อชั้น; บน GPU ถูกปฏิเสธ (อัตโนมัติอยู่ CPU) และเทรนไม่ได้; llama.cpp ไม่มี RWKV-4 จึงไม่มี GGUF; RWKV-6/7 และ tokenizer แบบ World ยังไม่ทำ
+- สถานะ: เจ้าของเลือก RWKV-4 เทียบ transformers (คำถามข้อ 1 ข้อ ค) เสร็จ — fixture `tiny_rwkv` (ความกว้าง attention 24 ไม่เท่า stream 32, `rescale_every` 2 ซึ่งใน float32 ต่างแค่การปัดเศษ) ตรงกับ transformers ทั้งป้อนครั้งเดียว ทีละชิ้นที่ส่งสถานะต่อ และ greedy; สถานะในแคชคงที่ต่อชั้น; บน GPU ตรงกับ CPU (token shift และ WKV เป็น kernel สถานะอยู่บน GPU) และเทรนไม่ได้; llama.cpp ไม่มี RWKV-4 จึงไม่มี GGUF; RWKV-6/7 และ tokenizer แบบ World ยังไม่ทำ
 
 ## 4. T5 (ใหญ่ เป็น encoder-decoder ตัวแรก)
 
@@ -43,7 +43,7 @@ T5 v1.0, v1.1, Flan-T5 (และ `t5encoder` สำหรับ embedding ถ�
 - tokenizer Unigram (SentencePiece unigram, Viterbi) ต้องเขียนใหม่ เทียบกับแพ็กเกจ `sentencepiece` ด้วยข้อความไทย/อังกฤษ/ตัวเลข/อีโมจิ
 - bot: `bot.Ask` ส่งข้อความเข้า encoder ไม่มี chat template; decoder เริ่มที่ `decoder_start_token_id`
 - เทสต์: `t5_matches_transformers`, `flan_t5_matches_transformers`, `unigram_matches_sentencepiece`, GGUF `t5`
-- สถานะ: เสร็จบน CPU — fixture `tiny_t5` (ReLU, output ผูก embedding และคูณ `d_model^-0.5`) และ `tiny_flan_t5` (gated-GELU, `d_kv` ไม่เท่า `d_model/heads`, lm_head ของตัวเอง) ตรงกับ transformers ทั้งป้อนครั้งเดียว ทีละ token และ greedy; GGUF `t5` ตรงกับโฟลเดอร์ (llama.cpp ตั้งระยะ bucket ไกลสุดตายตัว 128); tokenizer Unigram พร้อม precompiled charsmap ให้ token ตรงกับ `sentencepiece` ทั้งจาก `tokenizer.json` และ GGUF (ไทย, ตัวเต็มความกว้าง, อีโมจิ, ช่องว่างซ้อน, ตัวที่ไม่มีใน vocab รวมเป็น unk ตัวเดียว); `LLM_Load`/`LLM_Generate$`/bot ใช้ได้ โดย encoder อ่านพรอมต์ที่ต่อท้ายด้วย EOS และ bot ส่งเฉพาะข้อความล่าสุด; GPU ถูกปฏิเสธ (อัตโนมัติอยู่ CPU) เทรนและ adapter ถูกปฏิเสธ; `t5encoder` ยังไม่ทำ
+- สถานะ: เสร็จ — fixture `tiny_t5` (ReLU, output ผูก embedding และคูณ `d_model^-0.5`) และ `tiny_flan_t5` (gated-GELU, `d_kv` ไม่เท่า `d_model/heads`, lm_head ของตัวเอง) ตรงกับ transformers ทั้งป้อนครั้งเดียว ทีละ token และ greedy; GGUF `t5` ตรงกับโฟลเดอร์ (llama.cpp ตั้งระยะ bucket ไกลสุดตายตัว 128); tokenizer Unigram พร้อม precompiled charsmap ให้ token ตรงกับ `sentencepiece` ทั้งจาก `tokenizer.json` และ GGUF (ไทย, ตัวเต็มความกว้าง, อีโมจิ, ช่องว่างซ้อน, ตัวที่ไม่มีใน vocab รวมเป็น unk ตัวเดียว); `LLM_Load`/`LLM_Generate$`/bot ใช้ได้ โดย encoder อ่านพรอมต์ที่ต่อท้ายด้วย EOS และ bot ส่งเฉพาะข้อความล่าสุด; บน GPU ตรงกับ CPU ทั้งโฟลเดอร์และ GGUF (bias ตำแหน่งส่งให้ kernel attention เป็นตารางต่อ head ตามระยะ, key/value ของ cross-attention และของ decoder อยู่บน GPU) เทรนและ adapter ถูกปฏิเสธ; `t5encoder` ยังไม่ทำ
 
 ## 5. โมเดล vision ในเครื่อง (ใหญ่ที่สุด)
 

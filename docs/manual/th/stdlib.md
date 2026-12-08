@@ -1211,9 +1211,9 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
 | Falcon | `falcon` | Falcon 7B, 40B และ 180B, falcon-rw (ตำแหน่งแบบ ALiBi ยังเทรนไม่ได้) |
-| Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 และ 2, FalconMamba ทำงานบน CPU เท่านั้นและยังเทรนไม่ได้ |
-| RWKV | `rwkv` | RWKV-4 (โฟลเดอร์ Hugging Face เท่านั้น เพราะ llama.cpp ไม่มี RWKV-4) ทำงานบน CPU เท่านั้นและยังเทรนไม่ได้ |
-| T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 และ Flan-T5 พร้อม tokenizer แบบ Unigram ของ SentencePiece พรอมต์คือข้อความล่าสุดที่ส่งให้ bot เท่านั้น (ไม่มีรูปแบบแชตและไม่จำรอบก่อน) ทำงานบน CPU เท่านั้น ยังเทรนและใส่ adapter ไม่ได้ |
+| Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 และ 2, FalconMamba ยังเทรนไม่ได้ |
+| RWKV | `rwkv` | RWKV-4 (โฟลเดอร์ Hugging Face เท่านั้น เพราะ llama.cpp ไม่มี RWKV-4) ยังเทรนไม่ได้ |
+| T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 และ Flan-T5 พร้อม tokenizer แบบ Unigram ของ SentencePiece พรอมต์คือข้อความล่าสุดที่ส่งให้ bot เท่านั้น (ไม่มีรูปแบบแชตและไม่จำรอบก่อน) ยังเทรนและใส่ adapter ไม่ได้ |
 
 ไฟล์ GGUF เก็บน้ำหนักเป็น F32, F16, BF16, ชนิด Q4_0 ถึง Q8_0, ชนิด K (Q2_K ถึง Q8_K) หรือชนิด IQ ได้ และคงชนิดนั้น
 ไว้ในหน่วยความจำ น้ำหนักของโฟลเดอร์ (F32, F16, BF16) เป็น Q8_0 ได้ด้วยตัวเลือก `q8_0`

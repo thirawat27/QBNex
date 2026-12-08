@@ -1458,6 +1458,4 @@ pub(crate) mod tests {
         assert_eq!(b.tokens().0 - plain, plain + 2 * 17);
         std::fs::remove_dir_all(&dir).ok();
     }
-
-    // 
 }

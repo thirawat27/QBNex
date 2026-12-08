@@ -24,7 +24,7 @@ use crate::tensor::Tensor;
 use crate::{MlError, Result, bail};
 
 #[path = "decoder_gpu.rs"]
-mod gpu;
+pub(super) mod gpu;
 #[path = "lora.rs"]
 pub mod lora;
 #[path = "mla.rs"]
@@ -2615,7 +2615,7 @@ mod tests {
 
     /// RWKV-4 against transformers (whose rescaling every two blocks changes
     /// only rounding): all at once, cached, in pieces that carry the state on,
-    /// and transformers' greedy answer; on the CPU only and not trained.
+    /// and transformers' greedy answer; not trained.
     #[test]
     fn rwkv_matches_transformers() {
         let d = Decoder::from_hf(&dir("rwkv"), None).unwrap();
@@ -2640,15 +2640,15 @@ mod tests {
         }
         assert_eq!(got, want);
         assert!(d.summary().contains("feed-forward 56"), "{}", d.summary());
-        assert!(gpu::refusal(&d).is_some_and(|why| why.contains("CPU")));
+        assert!(gpu::refusal(&d).is_none());
         let e = lora::Lora::new(&d, 4, 8.0, &["q_proj".to_string()], 1).unwrap_err();
         assert!(e.0.contains("cannot be trained yet"), "{e}");
     }
 
     #[test]
-    fn mamba_stays_on_the_cpu_and_is_not_trained() {
+    fn mamba_goes_to_the_gpu_and_is_not_trained() {
         let d = Decoder::from_hf(&dir("mamba"), None).unwrap();
-        assert!(gpu::refusal(&d).is_some_and(|why| why.contains("CPU")));
+        assert!(gpu::refusal(&d).is_none());
         let e = lora::Lora::new(&d, 4, 8.0, &["q_proj".to_string()], 1).unwrap_err();
         assert!(e.0.contains("cannot be trained yet"), "{e}");
     }

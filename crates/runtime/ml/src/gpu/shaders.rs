@@ -1128,6 +1128,211 @@ fn body(e: u32) {
 }
 ");
 
+// Mamba's causal convolution per channel and SiLU: output (i, c) reads the
+// k inputs ending at position i, the first k - 1 positions from the state
+// [channels][k - 1] the earlier ones left, the rest from column x_at + c of
+// the input projection's rows.
+// params: count (T * channels), channels, k, row width, x_at, has bias
+grid_kernel!(SSM_CONV, "ssm_conv", r"
+@group(0) @binding(1) var<storage, read> proj: array<f32>;
+@group(0) @binding(2) var<storage, read> st: array<f32>;
+@group(0) @binding(3) var<storage, read> wc: array<f32>;
+@group(0) @binding(4) var<storage, read> bc: array<f32>;
+@group(0) @binding(5) var<storage, read_write> o: array<f32>;
+fn body(e: u32) {
+    let ch = pu(1u);
+    let k = pu(2u);
+    let keep = k - 1u;
+    let i = e / ch;
+    let c = e % ch;
+    var acc = 0.0;
+    if (pu(5u) == 1u) { acc = bc[c]; }
+    for (var j = 0u; j < k; j++) {
+        let p = i + j;
+        var x = 0.0;
+        if (p < keep) { x = st[c * keep + p]; } else { x = proj[(p - keep) * pu(3u) + pu(4u) + c]; }
+        acc += wc[c * k + j] * x;
+    }
+    o[e] = acc * sigm(acc);
+}
+");
+
+// The convolution's state after T positions: each channel's last k - 1 inputs.
+// params: count (channels * (k - 1)), k - 1, T, row width, x_at
+grid_kernel!(SSM_CONV_KEEP, "ssm_conv_keep", r"
+@group(0) @binding(1) var<storage, read> proj: array<f32>;
+@group(0) @binding(2) var<storage, read> st: array<f32>;
+@group(0) @binding(3) var<storage, read_write> o: array<f32>;
+fn body(e: u32) {
+    let keep = pu(1u);
+    let c = e / keep;
+    let p = pu(2u) + e % keep;
+    if (p < keep) { o[e] = st[c * keep + p]; } else { o[e] = proj[(p - keep) * pu(3u) + pu(4u) + c]; }
+}
+");
+
+// FalconMamba's RMS norm (no weight) of the step sizes' input, B and C in
+// each row [r | n | n] of x_proj's output, in place.
+// params: count (T * 3), r, n, row width, eps
+grid_kernel!(SSM_PART_RMS, "ssm_part_rms", r"
+@group(0) @binding(1) var<storage, read_write> x: array<f32>;
+fn body(e: u32) {
+    let r = pu(1u);
+    let n = pu(2u);
+    let part = e % 3u;
+    var at = (e / 3u) * pu(3u);
+    var len = r;
+    if (part == 1u) { at += r; len = n; }
+    if (part == 2u) { at += r + n; len = n; }
+    var ms = 0.0;
+    for (var j = 0u; j < len; j++) { ms += x[at + j] * x[at + j]; }
+    let s = 1.0 / sqrt(ms / f32(max(len, 1u)) + pf(4u));
+    for (var j = 0u; j < len; j++) { x[at + j] *= s; }
+}
+");
+
+// Mamba 1's selective scan, one channel each, over T positions: the state
+// [inner][n] decays by exp(A dt) and takes dt B x; y is C·state plus D x,
+// gated by SiLU of z. dt comes without its softplus.
+// params: count (inner), T, n, projection row width, z_at, convolution row
+// width, x_proj row width, r
+grid_kernel!(SSM_SCAN1, "ssm_scan1", r"
+@group(0) @binding(1) var<storage, read> proj: array<f32>;
+@group(0) @binding(2) var<storage, read> xc: array<f32>;
+@group(0) @binding(3) var<storage, read> dt: array<f32>;
+@group(0) @binding(4) var<storage, read> dbl: array<f32>;
+@group(0) @binding(5) var<storage, read> a: array<f32>;
+@group(0) @binding(6) var<storage, read> dd: array<f32>;
+@group(0) @binding(7) var<storage, read_write> h: array<f32>;
+@group(0) @binding(8) var<storage, read_write> y: array<f32>;
+fn body(c: u32) {
+    let inner = pu(0u);
+    let n = pu(2u);
+    let width = pu(6u);
+    let r = pu(7u);
+    for (var i = 0u; i < pu(1u); i++) {
+        let d = softplus_s(dt[i * inner + c]);
+        let xv = xc[i * pu(5u) + c];
+        let row = i * width;
+        var acc = 0.0;
+        for (var j = 0u; j < n; j++) {
+            let hv = exp(a[c * n + j] * d) * h[c * n + j] + d * dbl[row + r + j] * xv;
+            h[c * n + j] = hv;
+            acc += hv * dbl[row + r + n + j];
+        }
+        let z = proj[i * pu(3u) + pu(4u) + c];
+        y[i * inner + c] = (acc + dd[c] * xv) * (z * sigm(z));
+    }
+}
+");
+
+// Mamba 2's scan, one value of a head each, over T positions: the head's
+// step size from the projection, B and C of its group from the convolution's
+// output; y gated by SiLU of z (the norm comes after).
+// params: count (inner), T, n, projection row width, z_at, convolution row
+// width, dt_at, head size, heads per group, groups, dt min, dt max
+grid_kernel!(SSM_SCAN2, "ssm_scan2", r"
+@group(0) @binding(1) var<storage, read> proj: array<f32>;
+@group(0) @binding(2) var<storage, read> xc: array<f32>;
+@group(0) @binding(3) var<storage, read> dtb: array<f32>;
+@group(0) @binding(4) var<storage, read> a: array<f32>;
+@group(0) @binding(5) var<storage, read> dd: array<f32>;
+@group(0) @binding(6) var<storage, read_write> h: array<f32>;
+@group(0) @binding(7) var<storage, read_write> y: array<f32>;
+fn body(p: u32) {
+    let inner = pu(0u);
+    let n = pu(2u);
+    let rows = pu(3u);
+    let ch = pu(5u);
+    let hh = p / pu(7u);
+    let g = hh / pu(8u);
+    let b_at = inner + g * n;
+    let c_at = inner + pu(9u) * n + g * n;
+    for (var i = 0u; i < pu(1u); i++) {
+        let d = clamp(softplus_s(proj[i * rows + pu(6u) + hh] + dtb[hh]), pf(10u), pf(11u));
+        let da = exp(d * a[hh]);
+        let row = i * ch;
+        let xv = xc[row + p];
+        var acc = 0.0;
+        for (var j = 0u; j < n; j++) {
+            let hv = da * h[p * n + j] + d * xv * xc[row + b_at + j];
+            h[p * n + j] = hv;
+            acc += hv * xc[row + c_at + j];
+        }
+        let z = proj[i * rows + pu(4u) + p];
+        y[i * inner + p] = (acc + dd[hh] * xv) * (z * sigm(z));
+    }
+}
+");
+
+// RWKV's token shift: each row of xn mixed with the row before it (the first
+// with the state from offset `at`) by `mix` per channel.
+// params: count (T * d), d, at
+grid_kernel!(RWKV_MIX, "rwkv_mix", r"
+@group(0) @binding(1) var<storage, read> xn: array<f32>;
+@group(0) @binding(2) var<storage, read> st: array<f32>;
+@group(0) @binding(3) var<storage, read> mix: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o: array<f32>;
+fn body(e: u32) {
+    let d = pu(1u);
+    let c = e % d;
+    var before = 0.0;
+    if (e < d) { before = st[pu(2u) + c]; } else { before = xn[e - d]; }
+    o[e] = xn[e] * mix[c] + before * (1.0 - mix[c]);
+}
+");
+
+// RWKV-4's WKV recurrence, one channel each over T positions, times the
+// sigmoid of the receptance. The state [numerators | denominators |
+// exponents] carries on in place.
+// params: count (channels), T
+grid_kernel!(RWKV_WKV, "rwkv_wkv", r"
+@group(0) @binding(1) var<storage, read> k: array<f32>;
+@group(0) @binding(2) var<storage, read> v: array<f32>;
+@group(0) @binding(3) var<storage, read> r: array<f32>;
+@group(0) @binding(4) var<storage, read> first: array<f32>;
+@group(0) @binding(5) var<storage, read> decay: array<f32>;
+@group(0) @binding(6) var<storage, read_write> st: array<f32>;
+@group(0) @binding(7) var<storage, read_write> o: array<f32>;
+fn body(c: u32) {
+    let a = pu(0u);
+    var num = st[c];
+    var den = st[a + c];
+    var mx = st[2u * a + c];
+    for (var i = 0u; i < pu(1u); i++) {
+        let kc = k[i * a + c];
+        let vc = v[i * a + c];
+        let u = kc + first[c];
+        let out_max = max(mx, u);
+        var e1 = exp(mx - out_max);
+        var e2 = exp(u - out_max);
+        o[i * a + c] = sigm(r[i * a + c]) * (e1 * num + e2 * vc) / (e1 * den + e2);
+        let w = mx + decay[c];
+        let new_max = max(w, kc);
+        e1 = exp(w - new_max);
+        e2 = exp(kc - new_max);
+        num = e1 * num + e2 * vc;
+        den = e1 * den + e2;
+        mx = new_max;
+    }
+    st[c] = num;
+    st[a + c] = den;
+    st[2u * a + c] = mx;
+}
+");
+
+// x + sigmoid(r) * v, RWKV's channel mixing added back.
+// params: count
+grid_kernel!(RWKV_GATE_ADD, "rwkv_gate_add", r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> r: array<f32>;
+@group(0) @binding(3) var<storage, read> v: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o: array<f32>;
+fn body(e: u32) {
+    o[e] = x[e] + sigm(r[e]) * v[e];
+}
+");
+
 /// The latent attention's cache of T new positions: each row of `kv` [T,
 /// latent + rope] (its rope part already rotated) goes to cache row past + i,
 /// its latent part normalized (RMS, times `g`).
@@ -1262,10 +1467,14 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
 /// transformers keeps it) times the scale; with spans, from the span offset
 /// two values (start, end) for each query, a span of positions it sees:
 /// added to what it sees (mode 1, a picture's tokens seeing each other both
-/// ways), or all it sees (mode 2, the windows of a vision tower).
+/// ways), or all it sees (mode 2, the windows of a vision tower). In place
+/// of ALiBi (bias 2), a table of `width` values a head from 0: a key's score
+/// gains the head's value at the key's position minus the query's plus
+/// `center` (T5's buckets of the distance), not scaled.
 /// params: T * heads, heads, head size, heads per key/value head, capacity,
-/// past, scale, window, soft cap of the scores (0 = none), ALiBi (0 or 1),
-/// span mode (0 none, 1 added, 2 all), span offset
+/// past, scale, window, soft cap of the scores (0 = none), bias (0 none, 1
+/// ALiBi, 2 table), span mode (0 none, 1 added, 2 all), span offset, table
+/// width, table center
 pub static ATTEND_GQA: Kernel = Kernel {
     name: "attend_gqa",
     src: const_format_concat!(r"
@@ -1312,7 +1521,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
             }
         }
         var slope = 0.0;
-        if (alibi != 0u) { slope = ex[hh]; }
+        if (alibi == 1u) { slope = ex[hh]; }
         for (var t = lid; t < d; t += 64u) { qs[t] = qv[r * d + t]; }
         workgroupBarrier();
         var m = -inf();
@@ -1326,7 +1535,8 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
                 var s = 0.0;
                 for (var t = 0u; t < d; t++) { s = fma(qs[t], kc[kb + t], s); }
                 s = s * scale;
-                if (alibi != 0u) { s += bf16(slope * f32(j0 + jj)) * scale; }
+                if (alibi == 1u) { s += bf16(slope * f32(j0 + jj)) * scale; }
+                if (alibi == 2u) { s += ex[hh * pu(12u) + j0 + jj + pu(13u) - (pu(5u) + i)]; }
                 if (softcap != 0.0) { s = softcap * tanh(s / softcap); }
                 sc[jj] = s;
                 lm = max(lm, s);

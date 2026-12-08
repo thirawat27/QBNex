@@ -60,7 +60,7 @@ pub enum Layer {
     Decoder(Arc<crate::llm::Decoder>),
     /// A loaded encoder-decoder language model (T5): it answers an input
     /// through generation (the input goes to the encoder, the answer comes
-    /// from the decoder), runs on the CPU and is never trained.
+    /// from the decoder), runs on the CPU or the GPU and is never trained.
     Seq2Seq(Arc<crate::llm::t5::T5>),
 }
 
@@ -378,7 +378,7 @@ impl Model {
         for l in &self.layers {
             match l {
                 Layer::Decoder(dec) => dec.to_device(d)?,
-                Layer::Seq2Seq(_) if d == Device::Gpu && crate::gpu::available() => bail!("T5 models run on the CPU only for now"),
+                Layer::Seq2Seq(t) => t.to_device(d)?,
                 _ => {}
             }
         }
