@@ -6379,7 +6379,8 @@ END IF
 
 
 IF n >= 2 THEN
-    IF firstelement$ = "ERASE" THEN
+    'Erase = ... inside FUNCTION Erase assigns the function result
+    IF firstelement$ = "ERASE" AND getelement$(a$, 2) <> "=" THEN
         i = 2
         l$ = SCase$("Erase")
         erasenextarray:
@@ -7662,7 +7663,8 @@ END IF
 'note: ABSOLUTE cannot be used without CALL
 cispecial = 0
 IF n > 1 THEN
-    IF firstelement$ = "INTERRUPT" OR firstelement$ = "INTERRUPTX" THEN
+    'Interrupt = ... inside FUNCTION Interrupt assigns the function result
+    IF (firstelement$ = "INTERRUPT" OR firstelement$ = "INTERRUPTX") AND getelement$(a$, 2) <> "=" THEN
         a$ = "CALL" + sp + firstelement$ + sp + "(" + sp + getelements$(a$, 2, n) + sp + ")"
         ca$ = "CALL" + sp + firstelement$ + sp + "(" + sp + getelements$(ca$, 2, n) + sp + ")"
         n = n + 3

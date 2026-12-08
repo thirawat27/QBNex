@@ -57,6 +57,9 @@ SUB IrStmtEnd
     IF f$ = "" OR IrFnCur = 0 THEN EXIT SUB
     n = IrStmtN
     s2$ = UCASE$(IrEl$(2))
+    'an assignment to a function result whose name matches a statement (FUNCTION Name: Name = 1)
+    'is not that statement; no statement below has "=" as its second element
+    IF s2$ = "=" THEN EXIT SUB
     SELECT CASE f$
         CASE "MID$"
             j = IrMatch(IrStmt, 2, n)
