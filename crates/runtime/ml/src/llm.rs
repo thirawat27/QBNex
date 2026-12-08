@@ -36,7 +36,7 @@ pub mod bot;
 pub mod decoder;
 pub mod gguf;
 mod gpu;
-mod iq_tables;
+pub(crate) mod iq_tables;
 pub mod load;
 pub mod serve;
 mod spm;

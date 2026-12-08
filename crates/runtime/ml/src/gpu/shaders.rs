@@ -1583,7 +1583,9 @@ fn body(i: u32) {
 /// Reading weights kept as their file's bytes (`wq`, binding 2) where the
 /// kernel needs them, one value at a time: `deq(row, j)` is value `j` of the
 /// row starting at byte `row`, for the kind in parameter 2 (1 f16, 2 bf16,
-/// 3 q8_0, 4 q4_0, 5 q4_k, 6 q5_k, 7 q6_k, 8 q4_1, 9 q5_0, 10 q5_1), by the formulas of
+/// 3 q8_0, 4 q4_0, 5 q4_k, 6 q5_k, 7 q6_k, 8 q4_1, 9 q5_0, 10 q5_1, 11 q8_1,
+/// 12 q8_k, 13 q2_k, 14 q3_k, 15 iq4_nl, 16 iq4_xs, 17 iq2_xxs, 18 iq2_xs,
+/// 19 iq2_s, 20 iq3_xxs, 21 iq3_s, 22 iq1_s, 23 iq1_m), by the formulas of
 /// `dequantize_row_*` in ggml that the CPU path uses.
 const QUANT_SUM: &str = const_format_concat!(r"
 @group(0) @binding(2) var<storage, read> wq: array<u32>;
@@ -1648,6 +1650,130 @@ fn deq(row: u32, j: u32) -> f32 {
             if (kd != 8u && ((byte(b + select(2u, 4u, has_m) + i / 8u) >> (i % 8u)) & 1u) != 0u) { v += 16u; }
             if (has_m) { return f16at(b) * f32(v) + f16at(b + 2u); }
             return f16at(b) * (f32(v) - 16.0);
+        }
+        // q8_1: d, d times the sum (not needed), 32 bytes
+        case 11u: {
+            let b = row + (j / 32u) * 36u;
+            return f16at(b) * i8at(b + 4u + j % 32u);
+        }
+        // q8_k: an f32 d, 256 bytes, the sums (not needed); 292 bytes keep d on a word
+        case 12u: {
+            let b = row + (j / 256u) * 292u;
+            return bitcast<f32>(wq[b >> 2u]) * i8at(b + 4u + j % 256u);
+        }
+        // q2_k: 16 scale bytes (scale, min), 64 bytes of 2-bit quants, d, dmin
+        case 13u: {
+            let b = row + (j / 256u) * 84u;
+            let i = j % 256u;
+            let g = i / 16u;
+            let sc = byte(b + g);
+            let q = byte(b + 16u + 32u * (g / 8u) + 16u * (g % 2u) + i % 16u);
+            let s = 2u * ((g / 2u) % 4u);
+            return f16at(b + 80u) * f32(sc & 15u) * f32((q >> s) & 3u) - f16at(b + 82u) * f32(sc >> 4u);
+        }
+        // q3_k: 32 bytes of high bits, 64 of 2-bit quants, 12 of 6-bit scales, d
+        case 14u: {
+            let b = row + (j / 256u) * 110u;
+            let i = j % 256u;
+            let g = i / 16u;
+            let kq = g / 4u;
+            let lo = (byte(b + 96u + (kq % 2u) * 4u + g % 4u) >> (4u * (kq / 2u))) & 15u;
+            let hi = (byte(b + 104u + g % 4u) >> (2u * kq)) & 3u;
+            let off = 16u * (g % 2u);
+            let q = byte(b + 32u + 32u * (g / 8u) + off + i % 16u);
+            let h = byte(b + off + i % 16u);
+            let v = i32((q >> (2u * ((g / 2u) % 4u))) & 3u) - select(4, 0, (h & (1u << (g / 2u))) != 0u);
+            return f16at(b + 108u) * f32(i32(lo | (hi << 4u)) - 32) * f32(v);
+        }
+        case 15u: {
+            let b = row + (j / 32u) * 18u;
+            let i = j % 32u;
+            let q = byte(b + 2u + i % 16u);
+            return f16at(b) * kv4(select(q & 15u, q >> 4u, i >= 16u));
+        }
+        case 16u: {
+            let b = row + (j / 256u) * 136u;
+            let i = j % 256u;
+            let ib = i / 32u;
+            let l = i % 32u;
+            let ls = ((byte(b + 4u + ib / 2u) >> (4u * (ib % 2u))) & 15u) | (((h16(b + 2u) >> (2u * ib)) & 3u) << 4u);
+            let q = byte(b + 8u + 16u * ib + l % 16u);
+            return f16at(b) * f32(i32(ls) - 32) * kv4(select(q & 15u, q >> 4u, l >= 16u));
+        }
+        default: { return deq_grid(row, j); }
+    }
+}
+fn kv4(n: u32) -> f32 {
+    var t = array<f32, 16>(-127.0, -104.0, -83.0, -65.0, -49.0, -35.0, -22.0, -10.0, 1.0, 13.0, 25.0, 38.0, 53.0, 69.0, 89.0, 113.0);
+    return t[n];
+}
+fn u32at(o: u32) -> u32 { return h16(o) | (h16(o + 2u) << 16u); }
+fn sgn(v: f32, s: u32, j: u32) -> f32 { return select(v, -v, ((s >> j) & 1u) != 0u); }
+// The i-quants with grids. The tables come first in wq (packed_words): the
+// sign patterns at byte 0, the grids of IQ2_XXS at 128, IQ2_XS at 2176,
+// IQ2_S at 6272, IQ3_XXS at 14464, IQ3_S at 15488 and IQ1_S at 17536; the
+// matrix starts at 33920. Each block of 256 is 8 groups of 32 (ib), each
+// 4 runs of 8 (l), value jj of its run.
+fn deq_grid(row: u32, j: u32) -> f32 {
+    let i = j % 256u;
+    let ib = i / 32u;
+    let l = (i % 32u) / 8u;
+    let jj = i % 8u;
+    switch pu(2u) {
+        case 17u: {
+            let b = 33920u + row + (j / 256u) * 66u;
+            let at = b + 2u + 8u * ib;
+            let aux = u32at(at + 4u);
+            let db = f16at(b) * (0.5 + f32(aux >> 28u)) * 0.25;
+            return sgn(db * f32(byte(128u + 8u * byte(at + l) + jj)), byte((aux >> (7u * l)) & 127u), jj);
+        }
+        case 18u: {
+            let b = 33920u + row + (j / 256u) * 74u;
+            let sc = byte(b + 66u + ib);
+            let db = f16at(b) * (0.5 + f32(select(sc & 15u, sc >> 4u, l >= 2u))) * 0.25;
+            let q = h16(b + 2u + 2u * (4u * ib + l));
+            return sgn(db * f32(byte(2176u + 8u * (q & 511u) + jj)), byte(q >> 9u), jj);
+        }
+        case 19u: {
+            let b = 33920u + row + (j / 256u) * 82u;
+            let sc = byte(b + 74u + ib);
+            let db = f16at(b) * (0.5 + f32(select(sc & 15u, sc >> 4u, l >= 2u))) * 0.25;
+            let idx = byte(b + 2u + 4u * ib + l) | ((byte(b + 66u + ib) << (8u - 2u * l)) & 768u);
+            return sgn(db * f32(byte(6272u + 8u * idx + jj)), byte(b + 34u + 4u * ib + l), jj);
+        }
+        case 20u: {
+            let b = 33920u + row + (j / 256u) * 98u;
+            let aux = u32at(b + 66u + 4u * ib);
+            let db = f16at(b) * (0.5 + f32(aux >> 28u)) * 0.5;
+            let qi = byte(b + 2u + 8u * ib + 2u * l + jj / 4u);
+            return sgn(db * f32(byte(14464u + 4u * qi + jj % 4u)), byte((aux >> (7u * l)) & 127u), jj);
+        }
+        case 21u: {
+            let b = 33920u + row + (j / 256u) * 110u;
+            let sc = (byte(b + 106u + ib / 2u) >> (4u * (ib % 2u))) & 15u;
+            let db = f16at(b) * f32(1u + 2u * sc);
+            let hf = jj / 4u;
+            let qi = byte(b + 2u + 8u * ib + 2u * l + hf) | ((byte(b + 66u + ib) << (8u - 2u * l - hf)) & 256u);
+            return sgn(db * f32(byte(15488u + 4u * qi + jj % 4u)), byte(b + 74u + 4u * ib + l), jj);
+        }
+        case 22u: {
+            let b = 33920u + row + (j / 256u) * 50u;
+            let qh = h16(b + 34u + 2u * ib);
+            let dl = f16at(b) * f32(2u * ((qh >> 12u) & 7u) + 1u);
+            let delta = select(0.125, -0.125, (qh & 32768u) != 0u);
+            let gi = byte(b + 2u + 4u * ib + l) | (((qh >> (3u * l)) & 7u) << 8u);
+            return dl * (i8at(17536u + 8u * gi + jj) + delta);
+        }
+        case 23u: {
+            let b = 33920u + row + (j / 256u) * 56u;
+            // the block's f16 scale is spread over the top four bits of the four scale words
+            let bits = (h16(b + 48u) >> 12u) | ((h16(b + 50u) >> 8u) & 240u) | ((h16(b + 52u) >> 4u) & 3840u) | (h16(b + 54u) & 61440u);
+            let s = h16(b + 48u + 2u * (ib / 2u)) >> (6u * (ib % 2u));
+            let dl = unpack2x16float(bits).x * f32(2u * ((s >> (3u * (l / 2u))) & 7u) + 1u);
+            let hb = byte(b + 32u + 2u * ib + l / 2u) >> (4u * (l % 2u));
+            let gi = byte(b + 4u * ib + l) | ((hb & 7u) << 8u);
+            let delta = select(0.125, -0.125, (hb & 8u) != 0u);
+            return dl * (i8at(17536u + 8u * gi + jj) + delta);
         }
         default: { return 0.0; }
     }

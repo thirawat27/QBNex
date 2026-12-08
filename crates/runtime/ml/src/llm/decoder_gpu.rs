@@ -182,7 +182,7 @@ fn rows_f32(m: &Matrix) -> Vec<f32> {
 /// The file's bytes of `m` as whole words (the last one padded with zeros).
 fn packed(m: &Matrix, bytes: &[u8], what: &str) -> Result<GpuMat> {
     let Some(kind) = k::packed_kind(m.kind.name()) else { bail!("{} weights run on the CPU only", m.kind.name()) };
-    let words: Vec<u32> = bytes.chunks(4).map(|c| c.iter().rev().fold(0u32, |a, &b| (a << 8) | b as u32)).collect();
+    let words = k::packed_words(kind, bytes);
     checked(words.len(), what)?;
     Ok(GpuMat::Packed { w: upload_u32(&words), kind, row_bytes: bytes.len() / m.rows.max(1) })
 }

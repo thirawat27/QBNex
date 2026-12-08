@@ -577,8 +577,51 @@ pub fn packed_kind(name: &str) -> Option<u32> {
         "q4_1" => 8,
         "q5_0" => 9,
         "q5_1" => 10,
+        "q8_1" => 11,
+        "q8_k" => 12,
+        "q2_k" => 13,
+        "q3_k" => 14,
+        "iq4_nl" => 15,
+        "iq4_xs" => 16,
+        // these read the tables packed_words puts first
+        "iq2_xxs" => 17,
+        "iq2_xs" => 18,
+        "iq2_s" => 19,
+        "iq3_xxs" => 20,
+        "iq3_s" => 21,
+        "iq1_s" => 22,
+        "iq1_m" => 23,
         _ => return None,
     })
+}
+
+/// The words the GPU reads for a matrix of `kind` ([`packed_kind`]) kept as
+/// the file's `bytes` (the last word padded with zeros).
+/// The i-quants with grids (codes 17 and up) have the lookup tables first,
+/// where the shader finds them at fixed places ([`IQ_TABLES`] bytes).
+pub fn packed_words(kind: u32, bytes: &[u8]) -> Vec<u32> {
+    let mut all = if kind >= 17 { iq_tables() } else { Vec::new() };
+    all.extend_from_slice(bytes);
+    all.chunks(4).map(|c| c.iter().rev().fold(0u32, |a, &b| (a << 8) | b as u32)).collect()
+}
+
+/// The bytes of the i-quant tables ahead of a matrix: the sign patterns, then
+/// the grids of IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S and IQ1_S, at the
+/// places `QUANT_SUM` in the shaders reads them.
+pub const IQ_TABLES: usize = 33920;
+
+fn iq_tables() -> Vec<u8> {
+    use crate::llm::iq_tables::{IQ1S_GRID, IQ2S_GRID, IQ2XS_GRID, IQ2XXS_GRID, IQ3S_GRID, IQ3XXS_GRID, KSIGNS_IQ2XS};
+    let mut t = KSIGNS_IQ2XS.to_vec();
+    for g in [&IQ2XXS_GRID[..], &IQ2XS_GRID, &IQ2S_GRID] {
+        t.extend(g.iter().flat_map(|v| v.to_le_bytes()));
+    }
+    for g in [&IQ3XXS_GRID[..], &IQ3S_GRID] {
+        t.extend(g.iter().flat_map(|v| v.to_le_bytes()));
+    }
+    t.extend(IQ1S_GRID.iter().flat_map(|v| v.to_le_bytes()));
+    debug_assert_eq!(t.len(), IQ_TABLES);
+    t
 }
 
 /// Rows `x` [m, k] (from value `xoff`) times the `n` rows of `wq`, a matrix of
