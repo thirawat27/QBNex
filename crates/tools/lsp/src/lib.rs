@@ -5,10 +5,12 @@
 //! referenced line numbers), go-to-definition and references across a file
 //! and its `$INCLUDE`s, hover for built-in keywords, user symbols and library
 //! procedures, completion (members after `x.`: a variable of TYPE `List`
-//! offers `Add`, which method syntax turns into `List_Add`), and
-//! whole-document formatting through `qb-fmt`.
+//! offers `Add`, which method syntax turns into `List_Add`), rename,
+//! folding ranges, and whole-document formatting through `qb-fmt`.
 
 pub mod analysis;
+mod folding;
+mod rename;
 mod uri;
 
 use std::cell::RefCell;
@@ -253,6 +255,11 @@ pub fn capabilities() -> lt::ServerCapabilities {
         hover_provider: Some(lt::HoverProviderCapability::Simple(true)),
         completion_provider: Some(lt::CompletionOptions { trigger_characters: Some(vec![".".into()]), ..Default::default() }),
         document_formatting_provider: Some(lt::OneOf::Left(true)),
+        rename_provider: Some(lt::OneOf::Right(lt::RenameOptions {
+            prepare_provider: Some(true),
+            work_done_progress_options: Default::default(),
+        })),
+        folding_range_provider: Some(lt::FoldingRangeProviderCapability::Simple(true)),
         ..Default::default()
     }
 }
@@ -345,6 +352,19 @@ impl Server {
                     let p: lt::DocumentFormattingParams = params(req.params)?;
                     serde_json::to_value(self.formatting(p.text_document.uri.as_str(), &p.options))
                 }
+                "textDocument/prepareRename" => {
+                    let p: lt::TextDocumentPositionParams = params(req.params)?;
+                    serde_json::to_value(self.prepare_rename(p.text_document.uri.as_str(), p.position)?)
+                }
+                "textDocument/rename" => {
+                    let p: lt::RenameParams = params(req.params)?;
+                    let tp = p.text_document_position;
+                    serde_json::to_value(self.rename(tp.text_document.uri.as_str(), tp.position, &p.new_name)?)
+                }
+                "textDocument/foldingRange" => {
+                    let p: lt::FoldingRangeParams = params(req.params)?;
+                    serde_json::to_value(self.folding_ranges(p.text_document.uri.as_str()))
+                }
                 other => return Err(format!("unsupported method {other}")),
             }
             .map_err(|e| e.to_string())
@@ -354,6 +374,7 @@ impl Server {
             Err(e) if e.starts_with("unsupported method") => {
                 Response::new_err(id, lsp_server::ErrorCode::MethodNotFound as i32, e)
             }
+            Err(e) if e.starts_with(rename::REFUSED) => Response::new_err(id, lsp_server::ErrorCode::RequestFailed as i32, e),
             Err(e) => Response::new_err(id, lsp_server::ErrorCode::InvalidParams as i32, e),
         }
     }

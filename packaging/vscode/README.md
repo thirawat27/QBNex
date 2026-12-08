@@ -7,7 +7,7 @@ the editor is exactly what the compiler does:
 | Tool | What it gives the editor |
 | --- | --- |
 | `qb` (compiler) | Run, Compile, errors and warnings in the *Problems* panel |
-| `qb-lsp` (language server) | live diagnostics, outline, go to definition, references, hover, completion, formatting |
+| `qb-lsp` (language server) | live diagnostics, outline, go to definition, references, rename, hover, completion, folding, formatting |
 | `qb-dap` (debug adapter) | breakpoints, stepping, call stack, variables, watches |
 
 ![Highlighting and the outline of a QBasic program](https://github.com/thirawat27/QBNex/raw/HEAD/packaging/vscode/images/screenshots/editor.jpg)
@@ -18,6 +18,7 @@ the editor is exactly what the compiler does:
 - [Features at a glance](#features-at-a-glance)
 - [Running and compiling](#running-and-compiling)
 - [Editing: language server and formatting](#editing-language-server-and-formatting)
+- [Editor tools](#editor-tools)
 - [Snippets](#snippets)
 - [Debugging](#debugging)
 - [Settings](#settings)
@@ -56,8 +57,8 @@ That is all: no `tasks.json` or `launch.json` is needed.
   type suffixes, and SUB / FUNCTION / TYPE names.
 - **Errors as you type**: syntax errors, unmatched blocks and missing include files are
   underlined while you edit, before you compile.
-- **Navigation**: outline and breadcrumbs, go to definition and find references across the
-  file and its `$INCLUDE`s.
+- **Navigation**: outline and breadcrumbs, go to definition, find references and rename (F2)
+  across the file and its `$INCLUDE`s; Ctrl+click an `$INCLUDE` to open the file.
 - **Hover help and completion** for built-in keywords and the standard library, including
   the method style (`names.Add "x"` on a `DIM names AS List`).
 - **Format on save** in the QBNex style: keyword case, block indentation, spacing.
@@ -65,6 +66,8 @@ That is all: no `tasks.json` or `launch.json` is needed.
 - **Source-level debugger** with breakpoints, stepping, call stack, variables, arrays and
   TYPE fields.
 - **Snippets** for the common blocks and the standard library.
+- **Editor tools**: renumber or remove line numbers (jumps follow), code statistics, a
+  TODO view, and a CP437 character chart that inserts `CHR$(n)`.
 
 ![Errors as you type, with keyword help on hover](https://github.com/thirawat27/QBNex/raw/HEAD/packaging/vscode/images/screenshots/diagnostics.jpg)
 
@@ -94,6 +97,31 @@ to pass more compiler switches, set `qbnex.compileArgs`. Run starts the file nam
 
 `qb --help` lists every compiler switch.
 
+### Build tasks
+
+*Terminal → Run Task* offers **qbnex: Build current file**: `qb` with `qbnex.compileArgs`, its
+messages in the task terminal and the *Problems* panel. To pin the file or add switches, put a
+task in `.vscode/tasks.json`:
+
+```jsonc
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "type": "qbnex",
+      "file": "src/game.bas",
+      "args": ["-w"],
+      "group": { "kind": "build", "isDefault": true },
+      "label": "Build game"
+    }
+  ]
+}
+```
+
+For your own shell tasks that run `qb`, the problem matchers `$qbnex` (errors),
+`$qbnex-warning` and `$qbnex-lint` (`-w` warnings) read its messages; give `qb` the `-q`
+switch so no progress bar is mixed in.
+
 ## Editing: language server and formatting
 
 The language server `qb-lsp` starts when you open a QBasic file and gives:
@@ -104,6 +132,13 @@ The language server `qb-lsp` starts when you open a QBasic file and gives:
   jump targets (also in breadcrumbs and *Go to Symbol*, Ctrl+Shift+O).
 - **Go to definition** (F12) and **find references** (Shift+F12) across the file and its
   `$INCLUDE`s.
+- **Rename** (F2) of a SUB, FUNCTION, TYPE, field, CONST, label or variable. A parameter or
+  local changes only inside its procedure, a program-wide name skips procedures where a
+  local of the same name hides it, and each use keeps its type suffix (`n%`, `n`).
+  Built-in names, method calls (`x.Add`) and line numbers are not renamed.
+- **Folding** of every block (IF, FOR, DO, WHILE, SELECT CASE, SUB, FUNCTION, TYPE, ...), each
+  part on its own (`IF` to `ELSE`, `ELSE` to `END IF`), `' #region` ... `' #endregion`, and
+  runs of comment lines.
 - **Hover** help for built-in keywords and standard library procedures.
 - **Completion**: after `names.` on a `DIM names AS List` it offers `Add`, `Count`, ...,
   and hover on `names.Add` shows the procedure it calls, `List_Add`.
@@ -120,6 +155,20 @@ Format on save is on by default for QBasic files. To turn it off:
 Its messages are in the *QBNex Language Server* output panel. To work without the
 language server, set `"qbnex.lsp.enabled": false`; highlighting, snippets, Run, Compile
 and debugging keep working.
+
+## Editor tools
+
+| Command | What it does |
+| --- | --- |
+| `QBNex: Renumber Lines` | Gives the numbered lines new numbers (it asks for the start and step, offering `qbnex.lineNumbers.start` and `.step`) and changes every `GOTO`, `GOSUB`, `THEN`, `ELSE`, `RESTORE`, `RESUME`, `RETURN` and `RUN` to match. Lines without a number keep having none; `ON ERROR GOTO 0` stays. |
+| `QBNex: Remove Unused Line Numbers` | Removes the line numbers nothing jumps to; the ones a jump uses stay, so the program runs the same. |
+| `QBNex: Show Code Statistics` | Lines (code, comments, blank), SUBs, FUNCTIONs, TYPEs, line numbers and `$INCLUDE`s of the file. The status bar shows the SUB, FUNCTION and code line counts (`qbnex.codeStats.statusBar`); click it for the rest. |
+| `QBNex: Show ASCII Chart (CP437)` | The 256 characters as `PRINT CHR$(n)` shows them; click one to insert `CHR$(n)` at the cursor. |
+| `QBNex: Insert CHR$() Code` | The same from a list you can type in (`219`, `&HDB`). |
+
+The **QBNex TODOs** view in the Explorer lists `TODO`, `FIXME`, `BUG`, `HACK` and `NOTE`
+comments (in capitals, after `'` or `REM`) of the workspace's `.bas`, `.bi` and `.bm` files;
+click one to go there.
 
 ## Snippets
 
@@ -198,6 +247,9 @@ or *Add Configuration* → *QBNex: Debug program*):
 | `qbnex.lsp.enabled` | `true` | Start the language server. |
 | `qbnex.lsp.path` | (empty) | Path of `qb-lsp`; empty means it is looked up (next section). |
 | `qbnex.dap.path` | (empty) | Path of `qb-dap`; empty means it is looked up (next section). |
+| `qbnex.lineNumbers.start` | `10` | First number *Renumber Lines* offers. |
+| `qbnex.lineNumbers.step` | `10` | Step *Renumber Lines* offers. |
+| `qbnex.codeStats.statusBar` | `true` | SUB, FUNCTION and code line counts in the status bar. |
 
 Variables in `qbnex.compilerPath` and `qbnex.compileArgs`: `${file}`, `${fileDirname}`,
 `${fileBasename}`, `${fileBasenameNoExtension}`, `${fileExtname}`, `${exeExtension}`

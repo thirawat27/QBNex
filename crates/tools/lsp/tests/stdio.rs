@@ -121,7 +121,7 @@ fn full_session() {
     let mut c = Client::start();
     let init = c.request("initialize", json!({"processId": null, "rootUri": null, "capabilities": {}}));
     let caps = &init["capabilities"];
-    for cap in ["documentSymbolProvider", "definitionProvider", "referencesProvider", "hoverProvider", "completionProvider", "documentFormattingProvider"] {
+    for cap in ["documentSymbolProvider", "definitionProvider", "referencesProvider", "hoverProvider", "completionProvider", "documentFormattingProvider", "renameProvider", "foldingRangeProvider"] {
         assert!(!caps[cap].is_null(), "missing {cap}: {caps}");
     }
     assert_eq!(init["serverInfo"]["name"], "qb-lsp");

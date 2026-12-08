@@ -185,6 +185,31 @@
       {
         "command": "qbnex.restartServer",
         "title": "QBNex: Restart Language Server"
+      },
+      {
+        "command": "qbnex.renumberLines",
+        "title": "QBNex: Renumber Lines"
+      },
+      {
+        "command": "qbnex.removeLineNumbers",
+        "title": "QBNex: Remove Unused Line Numbers"
+      },
+      {
+        "command": "qbnex.showCodeStats",
+        "title": "QBNex: Show Code Statistics"
+      },
+      {
+        "command": "qbnex.showAsciiChart",
+        "title": "QBNex: Show ASCII Chart (CP437)"
+      },
+      {
+        "command": "qbnex.insertChr",
+        "title": "QBNex: Insert CHR$() Code"
+      },
+      {
+        "command": "qbnex.refreshTodos",
+        "title": "QBNex: Refresh TODOs",
+        "icon": "$(refresh)"
       }
     ],
     "menus": {
@@ -202,6 +227,29 @@
         {
           "command": "qbnex.compile",
           "when": "editorLangId == qbasic"
+        },
+        {
+          "command": "qbnex.renumberLines",
+          "when": "editorLangId == qbasic"
+        },
+        {
+          "command": "qbnex.removeLineNumbers",
+          "when": "editorLangId == qbasic"
+        },
+        {
+          "command": "qbnex.showCodeStats",
+          "when": "editorLangId == qbasic"
+        },
+        {
+          "command": "qbnex.insertChr",
+          "when": "editorLangId == qbasic"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "qbnex.refreshTodos",
+          "when": "view == qbnex.todos",
+          "group": "navigation"
         }
       ]
     },
@@ -256,6 +304,23 @@
           "type": "boolean",
           "default": true,
           "description": "Start the qb-lsp language server."
+        },
+        "qbnex.lineNumbers.start": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10,
+          "description": "First number QBNex: Renumber Lines offers."
+        },
+        "qbnex.lineNumbers.step": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10,
+          "description": "Step between numbers QBNex: Renumber Lines offers."
+        },
+        "qbnex.codeStats.statusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the SUB, FUNCTION and code line counts of the active file in the status bar."
         }
       }
     },
@@ -266,7 +331,104 @@
         "editor.insertSpaces": true,
         "editor.tabSize": 4
       }
-    }
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "qbnex.todos",
+          "name": "QBNex TODOs",
+          "when": "qbnex.hasSources"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "qbnex.todos",
+        "contents": "No TODO, FIXME, BUG, HACK or NOTE comments in the workspace's .bas, .bi and .bm files."
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "qbnex",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The .bas file to build, relative to the workspace folder. Default: the active editor's file."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "More compiler arguments, after qbnex.compileArgs (for example -w for warnings)."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "qbnex",
+        "owner": "qbnex",
+        "source": "qb",
+        "severity": "error",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": [
+          {
+            "regexp": "^\\[(?:!!|x)\\] QBNex :: .*?\\[([A-Z]+\\d+)\\]\\s+(.*)$",
+            "code": 1,
+            "message": 2
+          },
+          {
+            "regexp": "^\\s+\\[@\\]\\s+(.+)\\((\\d+)(?:,\\s*(\\d+))?\\)\\s*$",
+            "file": 1,
+            "line": 2,
+            "column": 3
+          }
+        ]
+      },
+      {
+        "name": "qbnex-warning",
+        "owner": "qbnex",
+        "source": "qb",
+        "severity": "warning",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": [
+          {
+            "regexp": "^\\[~\\] QBNex :: .*?\\[([A-Z]+\\d+)\\]\\s+(.*)$",
+            "code": 1,
+            "message": 2
+          },
+          {
+            "regexp": "^\\s+\\[@\\]\\s+(.+)\\((\\d+)(?:,\\s*(\\d+))?\\)\\s*$",
+            "file": 1,
+            "line": 2,
+            "column": 3
+          }
+        ]
+      },
+      {
+        "name": "qbnex-lint",
+        "owner": "qbnex",
+        "source": "qb",
+        "severity": "warning",
+        "fileLocation": [
+          "autoDetect",
+          "${fileDirname}"
+        ],
+        "pattern": {
+          "regexp": "^(\\S.*?\\.(?:bas|bi|bm|BAS|BI|BM)):(\\d+): warning: (.*)$",
+          "file": 1,
+          "line": 2,
+          "message": 3
+        }
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run compile && npm run bundle",

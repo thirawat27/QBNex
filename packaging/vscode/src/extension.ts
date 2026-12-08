@@ -11,6 +11,7 @@ import {
     completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, outputPath, parseDiagnostics,
     resolveCompiler, resolveTool, ToolCommand, writtenSince,
 } from './util';
+import { BuildCommand, registerFeatures } from './features';
 
 let client: LanguageClient | undefined;
 let output: vscode.OutputChannel;
@@ -88,6 +89,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }
         }),
     );
+    registerFeatures(context, buildCommand);
     await startServer(context);
 }
 
@@ -218,8 +220,12 @@ async function activeSource(): Promise<vscode.TextDocument | undefined> {
 
 /** Values for `${name}` in the settings; the file ones only when there is a file. */
 function variables(doc?: vscode.TextDocument): Record<string, string> {
+    return fileVariables(doc && !doc.isUntitled ? doc.uri.fsPath : undefined, doc?.uri);
+}
+
+/** As variables(), for a source file given by its path (a task's file). */
+function fileVariables(file: string | undefined, uri = file ? vscode.Uri.file(file) : undefined): Record<string, string> {
     const v: Record<string, string> = { exeExtension: exeExtension(process.platform), userHome: os.homedir() };
-    const file = doc && !doc.isUntitled ? doc.uri.fsPath : undefined;
     if (file) {
         v.file = file;
         v.fileDirname = path.dirname(file);
@@ -227,7 +233,7 @@ function variables(doc?: vscode.TextDocument): Record<string, string> {
         v.fileExtname = path.extname(file);
         v.fileBasenameNoExtension = path.basename(file, path.extname(file));
     }
-    const folder = (doc ? vscode.workspace.getWorkspaceFolder(doc.uri) : vscode.workspace.workspaceFolders?.[0])?.uri.fsPath
+    const folder = (uri ? vscode.workspace.getWorkspaceFolder(uri) : vscode.workspace.workspaceFolders?.[0])?.uri.fsPath
         ?? (file ? path.dirname(file) : undefined);
     if (folder) {
         v.workspaceFolder = folder;
@@ -241,6 +247,23 @@ function reportUnknown(setting: string, unknown: string[]): void {
         const names = [...new Set(unknown)].map((n) => '${' + n + '}').join(', ');
         output.appendLine(`QBNex: ${setting}: unknown variable(s) left as written: ${names}`);
     }
+}
+
+/** What a qbnex task runs for ile: the compiler with qbnex.compileArgs, quiet. */
+function buildCommand(file: string): BuildCommand {
+    const doc = vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && d.uri.fsPath === file);
+    const found = findCompiler(doc);
+    if ('error' in found) {
+        return found;
+    }
+    const unknown: string[] = [];
+    const args = expandArgs(config().get<string[]>('compileArgs', ['${file}']), fileVariables(file), process.env, unknown);
+    reportUnknown('qbnex.compileArgs', unknown);
+    // no banner or progress bar: the problem matchers read the messages line by line
+    if (!args.some((a) => a === '-q' || a === '--quiet' || /^-[a-zA-Z]*q[a-zA-Z]*$/.test(a))) {
+        args.push('-q');
+    }
+    return { command: found.path, args, cwd: path.dirname(file) };
 }
 
 interface CompileResult {

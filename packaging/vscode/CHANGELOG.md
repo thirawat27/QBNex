@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Rename (F2) through `qb-lsp`, with the scopes of parameters and locals; each
+  use keeps its type suffix.
+- Folding of every block and each of its parts, `' #region`, and comment runs.
+- `QBNex: Renumber Lines` and `QBNex: Remove Unused Line Numbers`: jumps follow
+  the new numbers, and numbers a jump uses are kept.
+- `QBNex: Show Code Statistics`, with SUB / FUNCTION / code line counts in the
+  status bar.
+- The QBNex TODOs view in the Explorer.
+- Ctrl+click on an `$INCLUDE` file name opens it.
+- `QBNex: Show ASCII Chart (CP437)` and `QBNex: Insert CHR$() Code`.
+- The `qbnex` task type (*Run Task → qbnex: Build current file*) and the
+  `$qbnex`, `$qbnex-warning` and `$qbnex-lint` problem matchers.
+
 ## 1.0.0
 
 First release on the Visual Studio Marketplace and Open VSX.
