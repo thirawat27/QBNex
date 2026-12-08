@@ -46,7 +46,7 @@ pub(crate) static LIBRARY: &[(&str, &str, bool, &str, &str)] = &[
     ("AI_Server", "ai", false, "SUB AI_Server (b AS AI, url AS STRING)", "The address of the server, for a service on another port or computer."),
     ("AI_Timeout", "ai", false, "SUB AI_Timeout (b AS AI, seconds AS LONG)", "How long to wait for an answer, in seconds."),
     ("AI_Option", "ai", false, "SUB AI_Option (b AS AI, nm AS STRING, value AS STRING)", "Any other setting: top_k, top_p, repetition_penalty (a model on this computer: 1 is off, 1.1 stops a small model saying the same thing over and over), device (cpu/gpu), quantize (q8_0), progress (off), for bot.Serve: listen (the address, 0.0.0.0 for the network), api_key, and for bot.Train: lora_ran..."),
-    ("AI_Image", "ai", false, "SUB AI_Image (b AS AI, pth AS STRING)", "Attaches a picture (.png .jpg .gif .webp, or an http(s) URL) to the next question; call it again for more. A model on this computer takes .png .jpg .bmp files, and only one that sees pictures (Gemma 3, 4B or larger)."),
+    ("AI_Image", "ai", false, "SUB AI_Image (b AS AI, pth AS STRING)", "Attaches a picture (.png .jpg .gif .webp, or an http(s) URL) to the next question; call it again for more. A model on this computer takes .png .jpg .bmp files, and only one that sees pictures (Gemma 3, 4B or larger, or LLaVA 1.5)."),
     ("AI_Add", "ai", false, "SUB AI_Add (b AS AI, role AS STRING, txt AS STRING)", "Adds an example line without asking: role \"user\", or \"ai\" / \"assistant\"."),
     ("AI_Forget", "ai", false, "SUB AI_Forget (b AS AI)", "Forgets the conversation (System and the settings stay)."),
     ("AI_History$", "ai", true, "FUNCTION AI_History$ (b AS AI)", "The conversation as JSON, to keep in a file."),

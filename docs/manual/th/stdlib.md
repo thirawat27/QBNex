@@ -1201,6 +1201,7 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 | --- | --- | --- |
 | GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
 | Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
+| LLaVA | `llava` | LLaVA 1.5 (7B, 13B) คือ Llama ที่เห็นภาพ (`bot.Image` ตอนนี้บน CPU เท่านั้น) ส่วน GGUF แยกส่วนดูภาพไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
 | Mistral | `mistral` | Mistral 7B |
 | Mixtral | `mixtral` (GGUF: `llama` ที่มี experts) | Mixtral 8x7B |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
@@ -1269,7 +1270,7 @@ bot.Say "สวัสดี แนะนำตัวหน่อย"
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = ตอบเหมือนเดิมทุกครั้ง; ความยาวคำตอบสูงสุด |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, ที่อยู่เซิร์ฟเวอร์, เวลารอเป็นวินาที |
 | `bot.Option name$, value$` | `top_k`, `top_p`, `repetition_penalty` (โมเดลในเครื่อง: 1 คือปิด, 1.1 ช่วยให้โมเดลเล็กเลิกพูดวน), `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) สำหรับ `bot.Serve`: `listen`, `api_key` และสำหรับ `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
-| `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป โมเดลในเครื่องรับไฟล์ PNG, JPEG หรือ BMP และต้องเป็นโมเดลที่เห็นภาพได้ (Gemma 3 ขนาด 4B ขึ้นไป) |
+| `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป โมเดลในเครื่องรับไฟล์ PNG, JPEG หรือ BMP และต้องเป็นโมเดลที่เห็นภาพได้ (Gemma 3 ขนาด 4B ขึ้นไป หรือ LLaVA 1.5) |
 | `bot.Add role$, t$` | เพิ่มบรรทัดตัวอย่าง (`user` หรือ `ai`) โดยไม่ถาม |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | เริ่มใหม่; เก็บบทสนทนาเป็น JSON แล้วใส่คืน |
 | `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | ใครตอบ; จำนวน token ของคำถามและคำตอบล่าสุด |

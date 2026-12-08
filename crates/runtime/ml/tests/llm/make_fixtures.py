@@ -2518,6 +2518,171 @@ def gemma3_vision_gguf():
     print("gguf/tiny_gemma3_vision_f32.gguf:", os.path.getsize(gpath), "bytes; gguf/tiny_gemma3_mmproj_f32.gguf:", os.path.getsize(mpath), "bytes")
 
 
+def tiny_llava():
+    """A random LLaVA 1.5 (transformers' LlavaForConditionalGeneration): a CLIP
+    tower of three blocks over 16x16 pictures in 4x4 patches with its class
+    token and the norm before the blocks, read after the second block
+    (vision_feature_layer -2) without the class token, the two-layer GELU
+    projector, and a small Llama. The prompt holds two pictures of 16 tokens;
+    their tokens attend causally, as LLaVA's do. Saved with the names of the
+    llava-hf checkpoints."""
+    import transformers as tf
+    from safetensors.torch import load
+
+    out = os.path.join(HERE, "tiny_llava")
+    os.makedirs(out, exist_ok=True)
+    torch.manual_seed(1515)
+    text = tf.LlamaConfig(vocab_size=101, hidden_size=32, intermediate_size=48, num_hidden_layers=2,
+                          num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=64,
+                          rms_norm_eps=1e-5, bos_token_id=1, eos_token_id=2, tie_word_embeddings=False)
+    vision = tf.CLIPVisionConfig(hidden_size=16, intermediate_size=24, num_hidden_layers=3, num_attention_heads=2,
+                                 image_size=16, patch_size=4, num_channels=3, layer_norm_eps=1e-5,
+                                 hidden_act="quick_gelu", projection_dim=16)
+    config = tf.LlavaConfig(text_config=text.to_dict(), vision_config=vision.to_dict(), image_token_index=100,
+                            projector_hidden_act="gelu", vision_feature_layer=-2,
+                            vision_feature_select_strategy="default", image_seq_length=16)
+    model = tf.LlavaForConditionalGeneration(config).eval()
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if ("norm" in name or "layrnorm" in name) and name.endswith(".weight") and p.dim() == 1:
+                p.copy_(1.0 + 0.3 * torch.randn_like(p))
+            elif ("norm" in name or "layrnorm" in name) and name.endswith(".bias"):
+                p.copy_(0.1 * torch.randn_like(p))
+            else:
+                p.copy_(0.3 * torch.randn_like(p))
+    model.save_pretrained(out, safe_serialization=True)
+    path = os.path.join(out, "model.safetensors")
+    with open(path, "rb") as f:
+        sd = load(f.read())
+    # llava-hf's names: the language model's own "model." and lm_head under language_model
+    def hf(k):
+        k = k.removeprefix("model.")
+        if k.startswith("vision_tower.") and not k.startswith("vision_tower.vision_model."):
+            k = "vision_tower.vision_model." + k[len("vision_tower."):]
+        if k.startswith("language_model.") and not k.startswith(("language_model.model.", "language_model.lm_head.")):
+            k = "language_model.model." + k[len("language_model."):]
+        return "language_model." + k if k.startswith("lm_head.") else k
+    save_file({hf(k): v.contiguous() for k, v in sd.items()}, path)
+    gen = os.path.join(out, "generation_config.json")
+    if os.path.exists(gen):
+        os.remove(gen)
+    pixels = torch.rand(2, 3, 16, 16) * 2.0 - 1.0
+    I = 100
+    ids = torch.tensor([[1, 5, 7] + [I] * 16 + [9, 11] + [I] * 16 + [13, 17, 19]], dtype=torch.long)
+    with torch.no_grad():
+        feats = model.get_image_features(pixel_values=pixels, vision_feature_layer=-2, vision_feature_select_strategy="default")
+        feats = getattr(feats, "pooler_output", feats)
+        feats = torch.stack(list(feats)) if isinstance(feats, (list, tuple)) else feats
+        logits = model(input_ids=ids, pixel_values=pixels, use_cache=False).logits.float()
+    parity = {"pixels": pixels.contiguous(), "ids": ids.float().contiguous(),
+              "image_tokens": feats.float().reshape(-1, 32).contiguous(), "logits": logits.contiguous()}
+    save_file(parity, os.path.join(out, "parity.safetensors"))
+    print("tiny_llava:", sorted(os.listdir(out)), tuple(feats.shape), sorted(k for k in load_file_keys(path))[:3])
+
+
+def llava_gguf():
+    """tiny_llava as llama.cpp keeps a LLaVA 1.5: the language part as a
+    "llama" GGUF (q and k permuted, no <image> token in its vocabulary) and
+    the picture part as a "clip" file with the mlp projector (mm.0 and mm.2),
+    the class token, the norm before the blocks and only the blocks that run:
+    llama.cpp's LLaVA files leave out the block after the one read."""
+    import gguf
+    import numpy as np
+    from safetensors.numpy import load_file
+
+    d = os.path.join(HERE, "tiny_llava")
+    cfg = json.load(open(os.path.join(d, "config.json")))
+    tc, vc = cfg["text_config"], cfg["vision_config"]
+    sd = load_file(os.path.join(d, "model.safetensors"))
+    with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
+        spm_tokens = json.load(f)
+    gpath = os.path.join(HERE, "gguf", "tiny_llava_f32.gguf")
+    w = gguf.GGUFWriter(gpath, "llama")
+    w.add_name("tiny llava")
+    w.add_context_length(tc["max_position_embeddings"])
+    w.add_embedding_length(tc["hidden_size"])
+    w.add_block_count(tc["num_hidden_layers"])
+    w.add_feed_forward_length(tc["intermediate_size"])
+    w.add_head_count(tc["num_attention_heads"])
+    w.add_head_count_kv(tc["num_key_value_heads"])
+    w.add_layer_norm_rms_eps(tc["rms_norm_eps"])
+    w.add_rope_freq_base(tc.get("rope_theta", 10000.0))
+    w.add_rope_dimension_count(tc["hidden_size"] // tc["num_attention_heads"])
+    w.add_vocab_size(tc["vocab_size"])
+    w.add_tokenizer_model("llama")
+    w.add_token_list([t[0] for t in spm_tokens])
+    w.add_token_scores([float(t[1]) for t in spm_tokens])
+    w.add_token_types([int(t[2]) for t in spm_tokens])
+    w.add_bos_token_id(1)
+    w.add_eos_token_id(2)
+    w.add_add_bos_token(True)
+    nh, kv = tc["num_attention_heads"], tc["num_key_value_heads"]
+    tensors = [("token_embd.weight", sd["language_model.model.embed_tokens.weight"])]
+    for i in range(tc["num_hidden_layers"]):
+        p, b = f"language_model.model.layers.{i}.", f"blk.{i}."
+        tensors += [
+            (b + "attn_norm.weight", sd[p + "input_layernorm.weight"]),
+            (b + "attn_q.weight", gguf_permute(sd[p + "self_attn.q_proj.weight"], nh, None)),
+            (b + "attn_k.weight", gguf_permute(sd[p + "self_attn.k_proj.weight"], nh, kv)),
+            (b + "attn_v.weight", sd[p + "self_attn.v_proj.weight"]),
+            (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
+            (b + "ffn_norm.weight", sd[p + "post_attention_layernorm.weight"]),
+            (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
+            (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
+            (b + "ffn_down.weight", sd[p + "mlp.down_proj.weight"]),
+        ]
+    tensors += [("output_norm.weight", sd["language_model.model.norm.weight"]), ("output.weight", sd["language_model.lm_head.weight"])]
+    for name, arr in tensors:
+        w.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+    run = vc["num_hidden_layers"] + 1 + cfg["vision_feature_layer"]
+    mpath = os.path.join(HERE, "gguf", "tiny_llava_mmproj_f32.gguf")
+    m = gguf.GGUFWriter(mpath, "clip")
+    K = gguf.Keys.ClipVision
+    m.add_bool(gguf.Keys.Clip.HAS_VISION_ENCODER, True)
+    m.add_string(gguf.Keys.Clip.PROJECTOR_TYPE, "mlp")  # the name clip.cpp reads; gguf-py has no constant for it
+    m.add_uint32(K.IMAGE_SIZE, vc["image_size"])
+    m.add_uint32(K.PATCH_SIZE, vc["patch_size"])
+    m.add_uint32(K.EMBEDDING_LENGTH, vc["hidden_size"])
+    m.add_uint32(K.FEED_FORWARD_LENGTH, vc["intermediate_size"])
+    m.add_uint32(K.BLOCK_COUNT, run)
+    m.add_uint32(K.Attention.HEAD_COUNT, vc["num_attention_heads"])
+    m.add_float32(K.Attention.LAYERNORM_EPS, vc["layer_norm_eps"])
+    m.add_array(K.IMAGE_MEAN, [0.48145466, 0.4578275, 0.40821073])
+    m.add_array(K.IMAGE_STD, [0.26862954, 0.26130258, 0.27577711])
+    names = gguf.get_tensor_name_map(gguf.MODEL_ARCH.MMPROJ, vc["num_hidden_layers"])
+    for k, arr in sd.items():
+        if k.startswith("multi_modal_projector."):
+            name = k.replace("multi_modal_projector.linear_1", "mm.0").replace("multi_modal_projector.linear_2", "mm.2")
+        elif k.startswith("vision_tower."):
+            if ".layers." in k and int(k.split(".layers.")[1].split(".")[0]) >= run:
+                continue
+            if "post_layernorm" in k:
+                continue
+            name = names.get_name(k, try_suffixes=(".weight", ".bias"))
+            if name is None and k.endswith("class_embedding"):
+                name = "v.class_embd"
+            assert name is not None, k
+        else:
+            continue
+        m.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    m.write_header_to_file()
+    m.write_kv_data_to_file()
+    m.write_tensors_to_file()
+    m.close()
+    print("gguf/tiny_llava_f32.gguf:", os.path.getsize(gpath), "bytes; gguf/tiny_llava_mmproj_f32.gguf:", os.path.getsize(mpath), "bytes")
+
+
+def load_file_keys(path):
+    from safetensors import safe_open
+    with safe_open(path, "pt") as f:
+        return list(f.keys())
+
+
 def t5_gguf():
     """The tiny T5s as llama.cpp's converter writes them ("t5"): its tensor
     names (token_embd, enc./dec.blk.N.attn_q/k/v/o, attn_rel_b in block 0,
@@ -2676,7 +2841,7 @@ PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "dec
          "gguf_k": lambda: gguf_lowbit({"q4_k", "q5_k", "q6_k"}),
          "lora_deepseek": lambda: lora_reference(["deepseek_v2", "deepseek_v3"]),
          "lora": lora_reference, "lora_experts": lora_experts, "falcon": tiny_falcon,
-         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "rwkv": tiny_rwkv, "unigram": unigram, "gemma3_vision": tiny_gemma3_vision, "gemma3_vision_gguf": gemma3_vision_gguf}
+         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "rwkv": tiny_rwkv, "unigram": unigram, "gemma3_vision": tiny_gemma3_vision, "gemma3_vision_gguf": gemma3_vision_gguf, "llava": tiny_llava, "llava_gguf": llava_gguf}
 # made only when named: a real model, and parts of others that remake only what is new
 ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts", "lora_falcon"}
 

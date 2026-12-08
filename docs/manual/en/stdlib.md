@@ -1286,6 +1286,7 @@ Models it loads:
 | --- | --- | --- |
 | GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
 | Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
+| LLaVA | `llava` | LLaVA 1.5 (7B, 13B): a Llama that sees pictures (`bot.Image`, on the CPU only for now); a GGUF keeps the picture part in its own `mmproj` file loaded with `mmproj=file` |
 | Mistral | `mistral` | Mistral 7B |
 | Mixtral | `mixtral` (GGUF: `llama` with experts) | Mixtral 8x7B |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
@@ -1356,7 +1357,7 @@ for gated models; `AI_Download$(name$)` downloads ahead of time.
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = the same answer each time; the longest answer |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, server address, seconds to wait |
 | `bot.Option name$, value$` | `top_k`, `top_p`, `repetition_penalty` (a model on this computer: 1 is off, 1.1 stops a small model repeating itself), `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`); for `bot.Serve`: `listen`, `api_key`; for `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
-| `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. A model on this computer takes PNG, JPEG or BMP files, and only one that sees pictures (Gemma 3, 4B or larger) |
+| `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. A model on this computer takes PNG, JPEG or BMP files, and only one that sees pictures (Gemma 3, 4B or larger, or LLaVA 1.5) |
 | `bot.Add role$, t$` | Adds an example line (`user` or `ai`) without asking |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | Start over; keep the conversation as JSON and put it back |
 | `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | Who answers; tokens the last question and answer used |

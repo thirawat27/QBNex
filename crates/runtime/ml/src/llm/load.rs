@@ -91,7 +91,7 @@ pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
             add_adapter(&d, adapter.as_deref())?;
             if let Some(p) = mmproj.as_deref() {
                 let Ok(t) = &tok else { bail!("the picture part needs the model's tokenizer, which could not be read") };
-                d.vision = Some(std::sync::Arc::new(super::decoder::siglip::Vision::from_gguf(p, t, d.cfg.dim)?));
+                d.vision = Some(std::sync::Arc::new(super::decoder::picture::Vision::from_gguf(p, t, d.cfg.dim, d.cfg.vocab)?));
             }
             let vocab = d.cfg.vocab;
             params = Some(d.params());
@@ -401,7 +401,7 @@ mod tests {
         let l = load_model(&mut g, &text, &opts).unwrap();
         let d = super::super::decoder_of(&l.model).unwrap();
         let v = d.vision.clone().expect("the picture part");
-        assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.eoi, v.cfg.dim), (4, 100, 98, 99, 16));
+        assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.eoi, v.cfg.dim), (4, 100, Some(98), Some(99), 16));
         let p: std::collections::HashMap<String, crate::Tensor> = crate::io::load_safetensors(&fixture("tiny_gemma3_vision/parity.safetensors")).unwrap().into_iter().collect();
         let pics: Vec<Vec<f32>> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.encode(x).unwrap()).collect();
         let diff = pics.concat().iter().zip(p["image_tokens"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
@@ -417,5 +417,25 @@ mod tests {
         assert!(e.0.contains("mmproj= is for GGUF files"), "{e}");
         let e = load_model(&mut g, &fixture("gguf/tiny_gemma3_f32.gguf"), &opts).err().unwrap();
         assert!(e.0.contains("no <image_soft_token>"), "{e}");
+    }
+
+    /// llama.cpp's LLaVA: the language part has no picture token, so the
+    /// pictures stand at the id just past its vocabulary.
+    #[test]
+    fn llava_gguf_sees_pictures_with_its_mmproj() {
+        let mut g = Graph::new();
+        let opts = format!("cpu mmproj={}", fixture("gguf/tiny_llava_mmproj_f32.gguf").display());
+        let l = load_model(&mut g, &fixture("gguf/tiny_llava_f32.gguf"), &opts).unwrap();
+        let d = super::super::decoder_of(&l.model).unwrap();
+        let v = d.vision.clone().expect("the picture part");
+        assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.layers, v.cfg.dim), (16, 101, None, 2, 16));
+        let p: std::collections::HashMap<String, crate::Tensor> = crate::io::load_safetensors(&fixture("tiny_llava/parity.safetensors")).unwrap().into_iter().collect();
+        let pics: Vec<Vec<f32>> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.encode(x).unwrap()).collect();
+        let diff = pics.concat().iter().zip(p["image_tokens"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(diff <= 1e-4, "picture tokens differ by {diff}");
+        let ids: Vec<u32> = super::super::to_ids(p["ids"].data()).unwrap().into_iter().map(|i| if i == 100 { 101 } else { i }).collect();
+        let got = d.infer_pictures(&ids, &pics, &mut d.new_cache(64), true).unwrap();
+        let diff = got.iter().zip(p["logits"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(diff <= 1e-4, "logits differ by {diff}");
     }
 }

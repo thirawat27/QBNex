@@ -415,7 +415,7 @@ pub fn gemma_local_layers(arch: &str, layers: usize, pattern: Option<usize>) -> 
     }
 }
 
-const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek_v2, deepseek_v3, falcon, mamba, falcon_mamba, mamba2, rwkv (and gpt2 through its own loader)";
+const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, llava, phi3, deepseek_v2, deepseek_v3, falcon, mamba, falcon_mamba, mamba2, rwkv (and gpt2 through its own loader)";
 
 fn num(cfg: &Value, key: &str) -> Option<f64> {
     cfg.get(key).and_then(Value::as_f64)
@@ -471,6 +471,19 @@ const GEMMA3_TEXT_DEFAULTS: &[(&str, f64)] = &[
     ("sliding_window_pattern", 6.0),
 ];
 
+/// The defaults of Llama's config, for the keys a LLaVA checkpoint's
+/// `text_config` leaves out (transformers' `LlamaConfig`).
+const LLAMA_TEXT_DEFAULTS: &[(&str, f64)] = &[
+    ("vocab_size", 32000.0),
+    ("hidden_size", 4096.0),
+    ("intermediate_size", 11008.0),
+    ("num_hidden_layers", 32.0),
+    ("num_attention_heads", 32.0),
+    ("max_position_embeddings", 2048.0),
+    ("rms_norm_eps", 1e-6),
+    ("rope_theta", 10000.0),
+];
+
 /// Reads a Hugging Face `config.json` (already parsed) of a supported family.
 /// `file` only names the file in messages.
 pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
@@ -490,6 +503,25 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
             text.insert("rope_theta".into(), Value::from(1_000_000.0));
         }
         text.insert("model_type".into(), Value::from("gemma3_text"));
+        return config_from_hf(&Value::Object(text), file);
+    }
+    if arch == "llava" {
+        // a Llama that also sees pictures: its language part, with Llama's defaults filled in
+        let Some(text) = cfg.get("text_config").and_then(Value::as_object) else { bail!("{at}: a llava config needs \"text_config\"") };
+        let mut text = text.clone();
+        let kind = text.get("model_type").and_then(Value::as_str).unwrap_or("llama").to_string();
+        if kind == "llama" {
+            for (k, v) in LLAMA_TEXT_DEFAULTS {
+                if !text.contains_key(*k) {
+                    let v = if v.fract() == 0.0 && *v >= 1.0 { Value::from(*v as u64) } else { Value::from(*v) };
+                    text.insert((*k).to_string(), v);
+                }
+            }
+        }
+        if !text.contains_key("tie_word_embeddings") {
+            text.insert("tie_word_embeddings".into(), cfg.get("tie_word_embeddings").cloned().unwrap_or(Value::Bool(false)));
+        }
+        text.insert("model_type".into(), Value::from(kind));
         return config_from_hf(&Value::Object(text), file);
     }
     if arch == "falcon" {

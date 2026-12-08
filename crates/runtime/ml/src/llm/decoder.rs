@@ -31,8 +31,8 @@ pub mod lora;
 mod mla;
 #[path = "rwkv.rs"]
 mod rwkv;
-#[path = "siglip.rs"]
-pub mod siglip;
+#[path = "picture.rs"]
+pub mod picture;
 #[path = "ssm.rs"]
 mod ssm;
 #[path = "decoder_train.rs"]
@@ -165,8 +165,8 @@ pub struct Decoder {
     rope_local: Option<RopeTables>,
     /// The checkpoint also had a vision part, which was not loaded.
     pub text_only: bool,
-    /// The picture encoder of a model that sees pictures (Gemma 3).
-    pub vision: Option<Arc<siglip::Vision>>,
+    /// The picture encoder of a model that sees pictures (Gemma 3, LLaVA).
+    pub vision: Option<Arc<picture::Vision>>,
     /// A copy of the weights on the GPU, made by [`Decoder::to_device`].
     gpu: RwLock<Option<Arc<gpu::GpuWeights>>>,
     /// The adapter added to the projections, if any ([`Decoder::set_lora`]).
@@ -994,21 +994,21 @@ impl Decoder {
             .map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
         let cfg = config_from_hf(&v, &cfg_file)?;
         check_experts(&cfg).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
-        // Gemma 3's picture side; other models that see pictures load as text only
+        // the picture side of Gemma 3 and LLaVA; other models that see pictures load as text only
         let vision = match (v["model_type"].as_str(), v.get("vision_config")) {
-            (Some("gemma3"), Some(_)) => Some(siglip::VisionConfig::from_hf(&v).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?),
+            (Some("gemma3" | "llava"), Some(_)) => Some(picture::VisionConfig::from_hf(&v).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?),
             _ => None,
         };
         Decoder::load(cfg, &dir, quant, vision).map_err(|e| MlError(format!("{}: {e}", dir.display())))
     }
 
-    fn load(cfg: DecoderConfig, dir: &Path, quant: Option<WKind>, vision: Option<siglip::VisionConfig>) -> Result<Decoder> {
+    fn load(cfg: DecoderConfig, dir: &Path, quant: Option<WKind>, vision: Option<picture::VisionConfig>) -> Result<Decoder> {
         let (qd, kd) = (cfg.heads * cfg.head_dim, cfg.kv_heads * cfg.head_dim);
         let ne = cfg.experts.map_or(0, |e| e.0);
         let mut parts: Vec<Parts> = (0..cfg.layers).map(|_| Parts { experts: (0..ne).map(|_| ExpertParts::default()).collect(), ..Parts::default() }).collect();
         let (mut embed, mut norm, mut norm_b, mut head) = (None, None, None, None);
         let mut text_only = false;
-        let mut seen = siglip::VisionParts::default();
+        let mut seen = picture::VisionParts::default();
         for_each_safetensor(dir, |t| {
             let full = t.name.clone();
             if cfg.rwkv.is_some() {
@@ -1220,7 +1220,7 @@ impl Decoder {
         d.set_norm_b(norm_b, &label(None, "model.norm.bias"))?;
         d.text_only = text_only;
         if let Some(vc) = vision.filter(|_| !seen.is_empty()) {
-            d.vision = Some(Arc::new(siglip::Vision::build(vc, seen, d.cfg.dim)?));
+            d.vision = Some(Arc::new(picture::Vision::build(vc, seen, d.cfg.dim)?));
         }
         Ok(d)
     }
@@ -1806,7 +1806,7 @@ impl Decoder {
     }
 
     /// Like [`Decoder::infer`] with pictures: `pictures` holds the tokens of
-    /// each picture ([`siglip::Vision::encode`]), in order, for the runs of the
+    /// each picture ([`picture::Vision::encode`]), in order, for the runs of the
     /// picture token in `ids`, which go through in one pass so that a picture's
     /// tokens see each other. Pictures run on the CPU only for now.
     pub fn infer_pictures(&self, ids: &[u32], pictures: &[Vec<f32>], cache: &mut DecoderCache, all: bool) -> Result<Vec<f32>> {
@@ -1848,7 +1848,9 @@ impl Decoder {
         if t == 0 || past + t > cache.cap {
             bail!("inference of {t} tokens after {past} with room for {}", cache.cap);
         }
-        if let Some(&id) = ids.iter().find(|&&id| id as usize >= c.vocab) {
+        // a picture token may be past the vocabulary (llama.cpp's LLaVA has none of its own)
+        let in_picture = |i: usize| pictures.is_some_and(|(sp, _)| sp.iter().any(|&(lo, hi)| (lo..hi).contains(&i)));
+        if let Some((_, &id)) = ids.iter().enumerate().find(|&(i, &id)| id as usize >= c.vocab && !in_picture(i)) {
             bail!("token {id} is out of range for a vocabulary of {}", c.vocab);
         }
         if !cache.gk.is_empty() {
@@ -1869,18 +1871,25 @@ impl Decoder {
         let cap = *cap;
 
         let x = fit(&mut s.x, t * dim);
-        for (row, &id) in x.chunks_exact_mut(dim).zip(ids) {
+        for (i, (row, &id)) in x.chunks_exact_mut(dim).zip(ids).enumerate() {
+            if in_picture(i) {
+                continue;
+            }
             self.embed.row_into(id as usize, row);
             if let Some(sc) = c.embed_scale {
                 row.iter_mut().for_each(|v| *v *= sc);
             }
         }
-        // a picture's tokens take the place of its ids' embeddings, unscaled
+        // a picture's tokens take the place of its ids' embeddings, unscaled;
+        // Gemma 3's see each other both ways, LLaVA's only the ones before
         let mut at_spans = Vec::new();
         if let Some((sp, pics)) = pictures {
+            let both_ways = self.vision.as_ref().is_some_and(|v| v.cfg.both_ways());
             for (&(lo, hi), p) in sp.iter().zip(pics) {
                 x[lo * dim..hi * dim].copy_from_slice(p);
-                at_spans.push((past + lo, past + hi));
+                if both_ways {
+                    at_spans.push((past + lo, past + hi));
+                }
             }
         }
         let spans = &at_spans[..];
@@ -2583,7 +2592,7 @@ mod tests {
         assert_eq!(d.cfg.local_layers, [true, true, true, true, true, false]);
         let p = parity("gemma3_vision");
         let v = d.vision.clone().unwrap();
-        assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.eoi), (4, 100, 98, 99));
+        assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.eoi), (4, 100, Some(98), Some(99)));
         let pics: Vec<Vec<f32>> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.encode(x).unwrap()).collect();
         let diff = max_diff(&pics.concat(), p["image_tokens"].data());
         assert!(diff <= 1e-4, "picture tokens differ by {diff}");
@@ -2607,6 +2616,31 @@ mod tests {
         let e = d.infer_pictures(&ids, &pics[..1], &mut d.new_cache(32), true).unwrap_err();
         assert!(e.0.contains("room for 2 pictures"), "{e}");
         assert!(Decoder::from_hf(&dir("gemma3"), None).unwrap().vision.is_none());
+    }
+
+    #[test]
+    fn llava_sees_pictures_as_transformers_does() {
+        let d = Decoder::from_hf(&dir("llava"), None).unwrap();
+        assert_eq!(d.cfg.arch, "llama");
+        assert!(d.summary().ends_with("sees pictures"), "{}", d.summary());
+        let p = parity("llava");
+        let v = d.vision.clone().unwrap();
+        // the patches come from the block before the last of three
+        assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.layers), (16, 100, None, 2));
+        assert!(!v.cfg.both_ways());
+        let pics: Vec<Vec<f32>> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.encode(x).unwrap()).collect();
+        let diff = max_diff(&pics.concat(), p["image_tokens"].data());
+        assert!(diff <= 1e-4, "picture tokens differ by {diff}");
+        let ids = super::super::to_ids(p["ids"].data()).unwrap();
+        let mut cache = d.new_cache(64);
+        let got = d.infer_pictures(&ids, &pics, &mut cache, true).unwrap();
+        let diff = max_diff(&got, p["logits"].data());
+        assert!(diff <= 1e-4, "logits with pictures differ by {diff}");
+        let n = ids.len();
+        let mut cache = d.new_cache(64);
+        d.infer_pictures(&ids[..n - 1], &pics, &mut cache, false).unwrap();
+        let diff = max_diff(&d.infer(&ids[n - 1..], &mut cache, true).unwrap(), &p["logits"].data()[(n - 1) * 101..]);
+        assert!(diff <= 1e-4, "logits after the pictures differ by {diff}");
     }
 
     fn deepseek(fam: &str) -> (Decoder, Decoder) {
