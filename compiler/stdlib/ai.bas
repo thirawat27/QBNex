@@ -827,8 +827,11 @@ FUNCTION AI_Info$ (b AS AI)
     IF b.AiHandle = 0 THEN
         IF b.AiModel <> 0 THEN
             AI_Info$ = AIx_ModelInfo$(b.AiModel)
-        ELSE
+        ELSEIF LEN(b.AiSpec) > 0 THEN
             AI_Info$ = b.AiSpec
+        ELSE
+            ' not chosen yet: the service the first question will use
+            AI_Info$ = AIx_Default$
         END IF
         EXIT FUNCTION
     END IF
