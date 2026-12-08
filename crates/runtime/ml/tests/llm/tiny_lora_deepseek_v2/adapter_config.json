@@ -1,0 +1,22 @@
+{
+  "peft_type": "LORA",
+  "task_type": "CAUSAL_LM",
+  "r": 4,
+  "lora_alpha": 8.0,
+  "rank_pattern": {
+    "o_proj": 2
+  },
+  "alpha_pattern": {
+    "o_proj": 6.0
+  },
+  "target_modules": [
+    "q_proj",
+    "kv_a_proj_with_mqa",
+    "kv_b_proj",
+    "o_proj"
+  ],
+  "lora_dropout": 0.0,
+  "bias": "none",
+  "use_rslora": false,
+  "base_model_name_or_path": "tiny_deepseek_v2"
+}

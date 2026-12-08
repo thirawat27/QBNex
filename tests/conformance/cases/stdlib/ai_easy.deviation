@@ -1,0 +1,1 @@
+QBNex extension with no QB64 counterpart (the ai standard library). Golden from the current build, checked by hand: errors print instead of stopping, the misspelled service and setting name the valid ones, and a GPT trained in the program answers the same through Ask and through Start/More/Piece. It runs on the CPU with a fixed seed, so it is the same on every host.

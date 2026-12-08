@@ -10,14 +10,19 @@
 //!   on it. The attention and block layers themselves live in [`nn`].
 //! - [`load_gpt2`] / [`save_gpt2`]: Hugging Face GPT-2 folders (`config.json` +
 //!   `model.safetensors`).
+//! - [`load::load_model`]: any supported model (a Hugging Face folder or a
+//!   GGUF file) with its tokenizer and chat template.
 //! - [`generate`]: greedy or sampled continuation (temperature, top-k, top-p),
-//!   computed without a gradient graph and with a key/value cache.
+//!   computed without a gradient graph and with a key/value cache;
+//!   [`GenSession`] gives the same tokens a piece of text at a time.
+//! - [`bot::LocalBot`]: a conversation with a local model.
 //! - [`train_text`] / [`eval_text`]: steps on random windows of a token sequence.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{Map, Value};
 
@@ -26,7 +31,21 @@ use crate::nn::{self, Block, Layer, Loss, Model, Optimizer};
 use crate::tensor::{Tensor, fmt_shape};
 use crate::{MlError, Result, bail, rng};
 
+mod arch;
+pub mod bot;
+pub mod decoder;
+pub mod gguf;
 mod gpu;
+mod iq_tables;
+pub mod load;
+pub mod serve;
+mod spm;
+pub mod template;
+pub mod weights;
+
+pub use arch::*;
+pub use decoder::{Decoder, DecoderCache};
+pub use weights::{Matrix, WKind, kind_from_ggml};
 
 use rayon::prelude::*;
 
@@ -171,6 +190,145 @@ pub fn gpt2_pieces(text: &str) -> Vec<&str> {
     out
 }
 
+/// Splits text the way Llama 3's pattern does, or Qwen2's when `single_digits`
+/// (`\p{N}` in place of `\p{N}{1,3}`):
+/// `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`.
+/// The pieces joined give the text back.
+pub fn llama3_pieces(text: &str, single_digits: bool) -> Vec<&str> {
+    let cs: Vec<(usize, char, Class)> = text.char_indices().map(|(i, c)| (i, c, class(c))).collect();
+    let n = cs.len();
+    let byte = |i: usize| if i < n { cs[i].0 } else { text.len() };
+    let newline = |i: usize| matches!(cs[i].1, '\r' | '\n');
+    let run = |from: usize, k: Class| {
+        let mut j = from;
+        while j < n && cs[j].2 == k {
+            j += 1;
+        }
+        j
+    };
+    let most_digits = if single_digits { 1 } else { 3 };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let (_, c, k) = cs[i];
+        let j = if let Some(len) = (c == '\'').then(|| contraction_any_case(&text[byte(i) + 1..])).flatten() {
+            i + 1 + len
+        } else if k == Class::Letter || (k != Class::Number && !newline(i) && i + 1 < n && cs[i + 1].2 == Class::Letter) {
+            // letters, with one character before them that is not a line break or a number
+            run(i + 1, Class::Letter)
+        } else if k == Class::Number {
+            let mut j = i + 1;
+            while j < n && j - i < most_digits && cs[j].2 == Class::Number {
+                j += 1;
+            }
+            j
+        } else if k == Class::Other || (c == ' ' && i + 1 < n && cs[i + 1].2 == Class::Other) {
+            // punctuation, a space before it allowed, and the line breaks after it
+            let mut j = run(i + 1, Class::Other);
+            while j < n && newline(j) {
+                j += 1;
+            }
+            j
+        } else {
+            let end = run(i + 1, Class::Space);
+            match (i..end).rev().find(|&p| newline(p)) {
+                // `\s*[\r\n]+`: up to the last line break of the run
+                Some(p) => p + 1,
+                // `\s+(?!\S)`: a run before a word leaves its last space to that word
+                None if end < n && end - i >= 2 => end - 1,
+                None => end,
+            }
+        };
+        out.push(&text[byte(i)..byte(j)]);
+        i = j;
+    }
+    out
+}
+
+/// Length of a contraction (`s`, `LL`, `re`, ...) in any case at the start of
+/// `rest`, the text after an apostrophe.
+fn contraction_any_case(rest: &str) -> Option<usize> {
+    let b = rest.as_bytes();
+    let at = |i: usize| b.get(i).map(u8::to_ascii_lowercase);
+    match (at(0)?, at(1)) {
+        (b's' | b't' | b'm' | b'd', _) => Some(1),
+        (b'r' | b'v', Some(b'e')) | (b'l', Some(b'l')) => Some(2),
+        _ => None,
+    }
+}
+
+/// The split patterns of the tokenizer.json files, character for character.
+const GPT2_PATTERN: &str = r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
+const LLAMA3_PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+const QWEN2_PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+/// The steps of a tokenizer.json part: the part itself, or the list of a `Sequence`.
+fn steps<'a>(v: &'a Value, list: &str) -> Vec<&'a Value> {
+    match v["type"].as_str() {
+        Some("Sequence") => v[list].as_array().map(|a| a.iter().collect()).unwrap_or_default(),
+        Some(_) => vec![v],
+        None => Vec::new(),
+    }
+}
+
+/// How a tokenizer.json cuts and prepares text: from its pre-tokenizer, its
+/// normalizer (SentencePiece's spaces as `▁`) and its decoder.
+fn read_split(v: &Value) -> Result<(Split, spm::Spm)> {
+    let mut sp = spm::Spm::default();
+    let mut meta = false;
+    for n in steps(&v["normalizer"], "normalizers") {
+        match n["type"].as_str() {
+            Some("Replace") if n["pattern"]["String"] == " " && n["content"] == "\u{2581}" => meta = true,
+            Some("Prepend") if n["prepend"] == "\u{2581}" => sp.prepend = spm::Prepend::Forced,
+            _ => {}
+        }
+    }
+    let mut split = None;
+    let mut byte_level_regex = None;
+    for p in steps(&v["pre_tokenizer"], "pretokenizers") {
+        match p["type"].as_str().unwrap_or("") {
+            "ByteLevel" => byte_level_regex = Some(p["use_regex"].as_bool().unwrap_or(true)),
+            "Split" => {
+                let pat = p["pattern"]["Regex"].as_str().or_else(|| p["pattern"]["String"].as_str()).unwrap_or("");
+                split = Some(match pat {
+                    LLAMA3_PATTERN => Split::Llama3,
+                    QWEN2_PATTERN => Split::Qwen2,
+                    GPT2_PATTERN => Split::Gpt2,
+                    _ => bail!("pre-tokenizer pattern is not supported: {}", pat.chars().take(60).collect::<String>()),
+                });
+            }
+            "Metaspace" => {
+                meta = true;
+                sp.prepend = match p["prepend_scheme"].as_str() {
+                    Some("first") => spm::Prepend::First,
+                    Some("never") => spm::Prepend::Never,
+                    Some(_) => spm::Prepend::Always,
+                    None if p["add_prefix_space"].as_bool().unwrap_or(true) => spm::Prepend::Always,
+                    None => spm::Prepend::Never,
+                };
+                sp.split_words = p["split"].as_bool().unwrap_or(true);
+            }
+            other => bail!("pre-tokenizer {other} is not supported"),
+        }
+    }
+    for d in steps(&v["decoder"], "decoders") {
+        match d["type"].as_str() {
+            Some("Strip") if d["content"] == " " && d["start"].as_u64().unwrap_or(0) > 0 => sp.strip_lead = true,
+            Some("Metaspace") => sp.strip_lead = d["prepend_scheme"].as_str().map_or(d["add_prefix_space"].as_bool().unwrap_or(true), |s| s != "never"),
+            _ => {}
+        }
+    }
+    if meta {
+        return Ok((Split::Metaspace, sp));
+    }
+    match (split, byte_level_regex) {
+        (Some(s), _) => Ok((s, sp)),
+        (None, Some(false)) => bail!("a ByteLevel pre-tokenizer without a split pattern is not supported"),
+        // GPT-2's own files, or no pre-tokenizer named
+        (None, _) => Ok((Split::Gpt2, sp)),
+    }
+}
+
 /// Length in characters of an English contraction (`'s`, `'ll`, ...) at the start of `s`.
 fn contraction(s: &str) -> Option<usize> {
     let rest = s.strip_prefix('\'')?;
@@ -206,6 +364,23 @@ pub enum Kind {
     Chars,
     /// GPT-2's byte-level byte-pair encoding.
     Bpe,
+    /// SentencePiece's byte-pair encoding: tokens are text with `▁` for a
+    /// space, and a character the vocabulary lacks becomes `<0xNN>` byte tokens
+    /// (a `tokenizer.json` with `byte_fallback`, or a GGUF "llama" vocabulary).
+    Spm,
+}
+
+/// How text is cut into pieces before byte-pair encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Split {
+    /// GPT-2's pattern.
+    Gpt2,
+    /// Llama 3's pattern (numbers in runs of up to three digits).
+    Llama3,
+    /// Qwen2's pattern (Llama 3's with every digit on its own).
+    Qwen2,
+    /// SentencePiece's: spaces become `▁` and the text is not cut.
+    Metaspace,
 }
 
 /// Text to token numbers and back.
@@ -226,7 +401,23 @@ pub struct Tokenizer {
     char_byte: HashMap<char, u8>,
     /// Pieces already encoded (text repeats words a lot).
     cache: RefCell<HashMap<String, Vec<u32>>>,
+    /// The token a model expects first, and whether a prompt gets it.
+    bos: Option<u32>,
+    add_bos: bool,
+    /// The end-of-text token named by the folder's files, when they name one.
+    eos_named: Option<u32>,
+    /// More tokens that end a reply (`generation_config.json`'s `eos_token_id`).
+    extra_stops: Vec<u32>,
+    /// How text is cut before BPE.
+    split: Split,
+    /// SentencePiece's settings (for [`Kind::Spm`]).
+    spm: spm::Spm,
+    /// The Jinja chat template the model's files carry, if any.
+    chat_template: Option<String>,
 }
+
+/// Tokens that end a turn of a chat in the families' templates.
+const END_OF_TURN: [&str; 6] = ["<|eot_id|>", "<|im_end|>", "<end_of_turn>", "<|end|>", "<|eot|>", "<|end_of_text|>"];
 
 /// Unused token numbers a vocabulary may skip (added tokens placed past the
 /// end); the table of tokens is as long as the largest number.
@@ -259,6 +450,13 @@ impl Tokenizer {
             byte_token,
             char_byte,
             cache: RefCell::new(HashMap::new()),
+            bos: None,
+            add_bos: false,
+            eos_named: None,
+            extra_stops: Vec::new(),
+            split: Split::Gpt2,
+            spm: spm::Spm::default(),
+            chat_template: None,
         })
     }
 
@@ -312,7 +510,9 @@ impl Tokenizer {
         let hf_file = dir.join("tokenizer.json");
         let named = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
         if (named == "tokenizer.json" || !vocab_file.exists()) && hf_file.exists() {
-            return Tokenizer::load_hf(&hf_file);
+            let mut t = Tokenizer::load_hf(&hf_file)?;
+            t.read_settings(&dir)?;
+            return Ok(t);
         }
         if !vocab_file.exists() {
             bail!("{}: no vocab.json or tokenizer.json there", dir.display());
@@ -329,15 +529,142 @@ impl Tokenizer {
             let Some((a, b)) = line.split_once(' ') else { bail!("{}: line {} is not two tokens", merges_file.display(), n + 1) };
             merges.push((a.to_string(), b.to_string()));
         }
-        Tokenizer::bpe(vocab, merges, &[])
+        let mut t = Tokenizer::bpe(vocab, merges, &[])?;
+        t.read_settings(&dir)?;
+        Ok(t)
+    }
+
+    /// BOS, EOS, the stop tokens and the chat template from the files beside
+    /// the vocabulary: `tokenizer_config.json` (`add_bos_token`, `bos_token`,
+    /// `eos_token`, `chat_template`), `tokenizer.json` (its post-processor adds
+    /// BOS when it names one), `generation_config.json` (`eos_token_id`, a
+    /// number or a list) and `chat_template.jinja` / `chat_template.json`
+    /// (where newer folders keep the template).
+    fn read_settings(&mut self, dir: &Path) -> Result<()> {
+        let json = |name: &str| -> Result<Option<Value>> {
+            let p = dir.join(name);
+            if !p.exists() {
+                return Ok(None);
+            }
+            serde_json::from_str(&read_text(&p)?).map(Some).map_err(|e| MlError(format!("{}: {e}", p.display())))
+        };
+        // a special token is written "text" or {"content": "text", ...}
+        let token = |v: &Value| v.as_str().or_else(|| v["content"].as_str()).and_then(|s| self.vocab.get(s).copied());
+        let cfg = json("tokenizer_config.json")?;
+        let hf = json("tokenizer.json")?;
+        if let Some(c) = &cfg {
+            self.bos = token(&c["bos_token"]);
+            self.eos_named = token(&c["eos_token"]);
+            self.chat_template = template_of(&c["chat_template"]);
+        }
+        if self.chat_template.is_none() {
+            let jinja = dir.join("chat_template.jinja");
+            if jinja.exists() {
+                self.chat_template = Some(read_text(&jinja)?);
+            } else if let Some(j) = json("chat_template.json")? {
+                self.chat_template = template_of(&j["chat_template"]);
+            }
+        }
+        let explicit = cfg.as_ref().and_then(|c| c["add_bos_token"].as_bool());
+        // the post-processor's "single" template lists what wraps one text
+        let post_bos = hf.as_ref().and_then(|h| {
+            let pp = &h["post_processor"];
+            let procs: Vec<&Value> = match pp["type"].as_str() {
+                Some("Sequence") => pp["processors"].as_array().map(|a| a.iter().collect()).unwrap_or_default(),
+                _ => vec![pp],
+            };
+            procs.iter().find_map(|p| {
+                let first = p["single"].as_array()?.first()?;
+                let id = first["SpecialToken"]["id"].as_str()?;
+                self.vocab.get(id).copied()
+            })
+        });
+        if self.bos.is_none() {
+            self.bos = post_bos;
+        }
+        self.add_bos = self.bos.is_some() && explicit.unwrap_or(post_bos.is_some());
+        if let Some(g) = json("generation_config.json")? {
+            let ids: Vec<u32> = match &g["eos_token_id"] {
+                Value::Array(a) => a.iter().filter_map(Value::as_u64).map(|v| v as u32).collect(),
+                v => v.as_u64().map(|v| v as u32).into_iter().collect(),
+            };
+            self.extra_stops = ids;
+        }
+        Ok(())
+    }
+
+    /// The token a model expects at the start, when the tokenizer names one.
+    pub fn bos(&self) -> Option<u32> {
+        self.bos
+    }
+
+    /// The model's chat template (Jinja), when its files carry one.
+    pub fn chat_template(&self) -> Option<&str> {
+        self.chat_template.as_deref()
+    }
+
+    /// Gives the tokenizer a chat template (a GGUF file keeps it beside the vocabulary).
+    pub fn set_chat_template(&mut self, template: Option<String>) {
+        self.chat_template = template.filter(|t| !t.is_empty());
+    }
+
+    /// The text of the BOS token ("" without one), as a chat template sees it.
+    pub fn bos_text(&self) -> &str {
+        self.bos.and_then(|i| self.tokens.get(i as usize)).map_or("", String::as_str)
+    }
+
+    /// The text of the end-of-text token ("" without one), as a chat template sees it.
+    pub fn eos_text(&self) -> &str {
+        self.eos().and_then(|i| self.tokens.get(i as usize)).map_or("", String::as_str)
+    }
+
+    /// Whether [`Tokenizer::encode_prompt`] puts BOS first.
+    pub fn add_bos(&self) -> bool {
+        self.add_bos
+    }
+
+    /// Tokens that end a reply: EOS, the ones `generation_config.json` lists
+    /// and the end-of-turn tokens of the chat formats, those the vocabulary has.
+    pub fn stop_ids(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = Vec::new();
+        let mut push = |i: u32| {
+            if !out.contains(&i) {
+                out.push(i);
+            }
+        };
+        if let Some(e) = self.eos() {
+            push(e);
+        }
+        for &i in &self.extra_stops {
+            push(i);
+        }
+        for s in END_OF_TURN {
+            if let Some(&i) = self.vocab.get(s) {
+                push(i);
+            }
+        }
+        out
+    }
+
+    /// A prompt's tokens, BOS first when the model wants it and the text does not already start with it.
+    pub fn encode_prompt(&self, text: &str) -> Result<Vec<u32>> {
+        let mut ids = self.encode(text)?;
+        if let Some(b) = self.bos
+            && self.add_bos
+            && ids.first() != Some(&b)
+        {
+            ids.insert(0, b);
+        }
+        Ok(ids)
     }
 
     fn load_hf(file: &Path) -> Result<Tokenizer> {
         let v: Value = serde_json::from_str(&read_text(file)?).map_err(|e| MlError(format!("{}: {e}", file.display())))?;
         let model = &v["model"];
         if model["type"].as_str().is_some_and(|t| t != "BPE") {
-            bail!("{}: a {} tokenizer; only byte-level BPE (GPT-2's kind) is supported", file.display(), model["type"]);
+            bail!("{}: a {} tokenizer; only BPE tokenizers (byte-level or SentencePiece) are supported", file.display(), model["type"]);
         }
+        let (split, mut sp) = read_split(&v)?;
         let mut vocab = read_vocab(&model["vocab"], file)?;
         let mut merges = Vec::new();
         for m in model["merges"].as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -355,7 +682,18 @@ impl Tokenizer {
                 specials.push(s.to_string());
             }
         }
-        Tokenizer::bpe(vocab, merges, &specials)
+        let mut t = Tokenizer::bpe(vocab, merges, &specials)?;
+        t.split = split;
+        if split == Split::Metaspace {
+            // SentencePiece's tokens are the text itself with `▁` for spaces, not
+            // GPT-2's byte characters, so bytes map to `<0xNN>` tokens instead
+            t.kind = Kind::Spm;
+            t.set_byte_tokens();
+            sp.byte_fallback = model["byte_fallback"].as_bool().unwrap_or(false);
+            sp.unk = model["unk_token"].as_str().and_then(|u| t.vocab.get(u).copied());
+            t.spm = sp;
+        }
+        Ok(t)
     }
 
     /// Writes `vocab.json` (and `merges.txt` for a BPE) into the folder `dir`.
@@ -386,14 +724,72 @@ impl Tokenizer {
         self.kind
     }
 
+    /// How text is cut before byte-pair encoding.
+    pub fn split(&self) -> Split {
+        self.split
+    }
+
+    /// SentencePiece's BPE from its pieces as a GGUF "llama" vocabulary lists
+    /// them: (text, score, type) with llama.cpp's types (1 normal, 2 unknown,
+    /// 3 control, 4 user-defined, 5 unused, 6 byte). Merges go by score; a
+    /// `▁` goes in front of the text; control, unknown and user-defined
+    /// tokens are matched whole in the text.
+    pub fn spm_from_scores(pieces: Vec<(String, f32, i32)>, bos: Option<u32>, eos: Option<u32>, add_bos: bool) -> Result<Tokenizer> {
+        if pieces.is_empty() {
+            bail!("a SentencePiece vocabulary needs at least one piece");
+        }
+        for (what, id) in [("BOS", bos), ("EOS", eos)] {
+            if let Some(i) = id.filter(|&i| i as usize >= pieces.len()) {
+                bail!("the {what} token {i} is not in the vocabulary of {} tokens", pieces.len());
+            }
+        }
+        let mut vocab = HashMap::with_capacity(pieces.len());
+        for (i, (p, _, _)) in pieces.iter().enumerate() {
+            vocab.entry(p.clone()).or_insert(i as u32);
+        }
+        let mut t = Tokenizer::base(Kind::Spm, vocab)?;
+        t.tokens = pieces.iter().map(|p| p.0.clone()).collect();
+        let mut sp = spm::Spm { prepend: spm::Prepend::Forced, strip_lead: true, ..spm::Spm::default() };
+        let mut specials = Vec::new();
+        for (i, (p, score, ty)) in pieces.iter().enumerate() {
+            let id = i as u32;
+            let mergeable = matches!(ty, 0 | 1 | 4);
+            sp.scores.push(if mergeable { *score } else { f32::NAN });
+            if matches!(ty, 2..=4) && !p.is_empty() && t.vocab.get(p) == Some(&id) {
+                specials.push((p.clone(), id));
+            }
+            if *ty == 2 && sp.unk.is_none() {
+                sp.unk = Some(id);
+            }
+        }
+        specials.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        t.specials = specials;
+        t.set_byte_tokens();
+        sp.byte_fallback = t.byte_token.iter().any(Option::is_some);
+        t.spm = sp;
+        t.split = Split::Metaspace;
+        t.bos = bos;
+        t.add_bos = add_bos && bos.is_some();
+        t.eos_named = eos;
+        Ok(t)
+    }
+
+    /// Points each byte at its `<0xNN>` token (SentencePiece's byte fallback).
+    fn set_byte_tokens(&mut self) {
+        for (b, slot) in self.byte_token.iter_mut().enumerate() {
+            *slot = self.vocab.get(&format!("<0x{b:02X}>")).copied();
+        }
+    }
+
     /// Number of token numbers (the largest one + 1).
     pub fn vocab_size(&self) -> usize {
         self.tokens.len()
     }
 
-    /// GPT-2's end-of-text token, when the vocabulary has it.
+    /// The end-of-text token: the one the folder's files name, else GPT-2's
+    /// `<|endoftext|>` when the vocabulary has it.
     pub fn eos(&self) -> Option<u32> {
-        self.vocab.get(END_OF_TEXT).copied()
+        self.eos_named.or_else(|| self.vocab.get(END_OF_TEXT).copied())
     }
 
     /// The token number of a piece of text that is one token, if it is one.
@@ -410,6 +806,7 @@ impl Tokenizer {
                 let t: String = piece.bytes().map(|b| map[b as usize]).collect();
                 self.vocab.get(&t).copied()
             }
+            Kind::Spm => self.vocab.get(&piece.replace(' ', "\u{2581}")).copied(),
         }
     }
 
@@ -425,12 +822,19 @@ impl Tokenizer {
                     }
                 }
             }
-            Kind::Bpe => {
-                for (part, special) in self.split_specials(text) {
+            Kind::Bpe | Kind::Spm => {
+                let mut buf = String::new();
+                for (k, (part, special)) in self.split_specials(text).into_iter().enumerate() {
                     match special {
                         Some(i) => out.push(i),
+                        None if self.kind == Kind::Spm => self.encode_spm(part, k == 0, &mut buf, &mut out)?,
                         None => {
-                            for piece in gpt2_pieces(part) {
+                            let pieces = match self.split {
+                                Split::Llama3 => llama3_pieces(part, false),
+                                Split::Qwen2 => llama3_pieces(part, true),
+                                Split::Gpt2 | Split::Metaspace => gpt2_pieces(part),
+                            };
+                            for piece in pieces {
                                 self.encode_piece(piece, &mut out)?;
                             }
                         }
@@ -475,62 +879,146 @@ impl Tokenizer {
                 None => bail!("the tokenizer has no token for the byte {b:#04x}"),
             }
         }
-        loop {
-            let mut best: Option<(u32, u32, u32, u32)> = None; // rank, left, right, merged
-            for w in syms.windows(2) {
-                if let Some(&(rank, m)) = self.merges.get(&(w[0], w[1]))
-                    && best.is_none_or(|b| rank < b.0)
-                {
-                    best = Some((rank, w[0], w[1], m));
-                }
-            }
-            let Some((_, a, b, m)) = best else { break };
-            let mut merged = Vec::with_capacity(syms.len());
-            let mut i = 0;
-            while i < syms.len() {
-                if i + 1 < syms.len() && syms[i] == a && syms[i + 1] == b {
-                    merged.push(m);
-                    i += 2;
-                } else {
-                    merged.push(syms[i]);
-                    i += 1;
-                }
-            }
-            syms = merged;
-        }
+        spm::rank_merge(&mut syms, &self.merges);
+        self.remember(piece, &syms);
+        out.extend_from_slice(&syms);
+        Ok(())
+    }
+
+    /// Keeps the tokens of a piece of text for the next time it comes (text
+    /// repeats words a lot); the table is emptied before it grows without bound.
+    fn remember(&self, piece: &str, ids: &[u32]) {
         let mut cache = self.cache.borrow_mut();
         if cache.len() > 200_000 {
             cache.clear();
         }
-        cache.insert(piece.to_string(), syms.clone());
-        out.extend_from_slice(&syms);
+        cache.insert(piece.to_string(), ids.to_vec());
+    }
+
+    /// A stretch of text between special tokens, SentencePiece's way: spaces as
+    /// `▁`, the prefix the tokenizer wants, then each word (or the whole stretch) merged.
+    fn encode_spm(&self, part: &str, first: bool, buf: &mut String, out: &mut Vec<u32>) -> Result<()> {
+        self.spm.normalize(part, first, buf);
+        if self.spm.split_words {
+            for w in spm::words(buf) {
+                self.encode_spm_word(w, out)?;
+            }
+        } else if !buf.is_empty() {
+            self.encode_spm_word(buf, out)?;
+        }
         Ok(())
+    }
+
+    fn encode_spm_word(&self, word: &str, out: &mut Vec<u32>) -> Result<()> {
+        if let Some(ids) = self.cache.borrow().get(word) {
+            out.extend_from_slice(ids);
+            return Ok(());
+        }
+        let mut ids = Vec::with_capacity(word.len());
+        if self.spm.scores.is_empty() {
+            // merges by rank start from the characters
+            let mut buf = [0u8; 4];
+            for c in word.chars() {
+                let s = c.encode_utf8(&mut buf);
+                match self.vocab.get(&*s) {
+                    Some(&i) => ids.push(i),
+                    None => self.spm_fallback(s, &mut ids)?,
+                }
+            }
+            spm::rank_merge(&mut ids, &self.merges);
+        } else {
+            let mut ranges = Vec::new();
+            spm::score_merge(word, &self.vocab, &self.spm.scores, &mut ranges);
+            for (s, l) in ranges {
+                let piece = &word[s..s + l];
+                match self.vocab.get(piece) {
+                    Some(&i) => ids.push(i),
+                    None => self.spm_fallback(piece, &mut ids)?,
+                }
+            }
+        }
+        self.remember(word, &ids);
+        out.extend_from_slice(&ids);
+        Ok(())
+    }
+
+    /// Text with no token of its own: its bytes as `<0xNN>` tokens when the
+    /// tokenizer has them, else the unknown token.
+    fn spm_fallback(&self, s: &str, out: &mut Vec<u32>) -> Result<()> {
+        if self.spm.byte_fallback && s.bytes().all(|b| self.byte_token[b as usize].is_some()) {
+            out.extend(s.bytes().filter_map(|b| self.byte_token[b as usize]));
+            return Ok(());
+        }
+        match self.spm.unk {
+            Some(u) => {
+                out.push(u);
+                Ok(())
+            }
+            None => bail!("the tokenizer has no token for {s:?}"),
+        }
+    }
+
+    /// The byte a `<0xNN>` token stands for.
+    fn byte_of(&self, id: u32, t: &str) -> Option<u8> {
+        let hex = t.strip_prefix("<0x")?.strip_suffix('>')?;
+        let b = u8::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 2)?;
+        (self.byte_token[b as usize] == Some(id)).then_some(b)
+    }
+
+    /// The bytes one token stands for, added to `bytes` (a token may hold part
+    /// of a character; the next ones complete it).
+    pub(crate) fn token_bytes(&self, i: u32, bytes: &mut Vec<u8>) -> Result<()> {
+        let Some(t) = self.tokens.get(i as usize).filter(|t| !t.is_empty()) else {
+            bail!("token {i} is not in the vocabulary of {} tokens", self.tokens.len());
+        };
+        match self.kind {
+            Kind::Chars => bytes.extend_from_slice(t.as_bytes()),
+            Kind::Spm => {
+                if let Some(b) = self.byte_of(i, t) {
+                    bytes.push(b);
+                } else if self.specials.iter().any(|s| s.1 == i) {
+                    bytes.extend_from_slice(t.as_bytes());
+                } else {
+                    for ch in t.chars() {
+                        let c = if ch == spm::SPACE { ' ' } else { ch };
+                        bytes.extend_from_slice(c.encode_utf8(&mut [0u8; 4]).as_bytes());
+                    }
+                }
+            }
+            Kind::Bpe => {
+                if self.specials.iter().any(|s| s.1 == i) {
+                    bytes.extend_from_slice(t.as_bytes());
+                    return Ok(());
+                }
+                for ch in t.chars() {
+                    match self.char_byte.get(&ch) {
+                        Some(&b) => bytes.push(b),
+                        None => bytes.extend_from_slice(ch.encode_utf8(&mut [0u8; 4]).as_bytes()),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether decoding drops one space at the start of the text (the one
+    /// SentencePiece's `▁` prefix put there).
+    pub(crate) fn strips_leading_space(&self) -> bool {
+        self.kind == Kind::Spm && self.spm.strip_lead
     }
 
     /// Token numbers back to text (bytes that do not make UTF-8 become U+FFFD).
     pub fn decode(&self, ids: &[u32]) -> Result<String> {
         let mut bytes = Vec::new();
         for &i in ids {
-            let Some(t) = self.tokens.get(i as usize).filter(|t| !t.is_empty()) else {
-                bail!("token {i} is not in the vocabulary of {} tokens", self.tokens.len());
-            };
-            match self.kind {
-                Kind::Chars => bytes.extend_from_slice(t.as_bytes()),
-                Kind::Bpe => {
-                    if self.specials.iter().any(|s| s.1 == i) {
-                        bytes.extend_from_slice(t.as_bytes());
-                        continue;
-                    }
-                    for ch in t.chars() {
-                        match self.char_byte.get(&ch) {
-                            Some(&b) => bytes.push(b),
-                            None => bytes.extend_from_slice(ch.encode_utf8(&mut [0u8; 4]).as_bytes()),
-                        }
-                    }
-                }
-            }
+            self.token_bytes(i, &mut bytes)?;
         }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        let mut text = String::from_utf8_lossy(&bytes).into_owned();
+        // the space the `▁` prefix added in front of the text comes off again
+        if self.strips_leading_space() && text.starts_with(' ') {
+            text.remove(0);
+        }
+        Ok(text)
     }
 
     /// Learns a byte-level BPE of `vocab_size` tokens from `text`: the 256 bytes,
@@ -627,6 +1115,15 @@ impl Tokenizer {
     }
 }
 
+/// A `chat_template` entry: the text, or of a list of named templates the one named "default".
+fn template_of(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Array(list) => list.iter().find(|t| t["name"] == "default").and_then(|t| t["template"].as_str()).map(str::to_string),
+        _ => None,
+    }
+}
+
 fn read_text(p: &Path) -> Result<String> {
     std::fs::read_to_string(p).map_err(|e| MlError(format!("{}: {e}", p.display())))
 }
@@ -696,12 +1193,57 @@ pub fn gpt(g: &mut Graph, c: &GptConfig) -> Result<Model> {
     Ok(m)
 }
 
-/// The number of positions of a model (its longest sequence), if it has position embeddings.
+/// The number of positions of a model (its longest sequence), if it has
+/// position embeddings or is a loaded decoder.
 pub fn context(g: &Graph, model: &Model) -> Option<usize> {
     model.layers.iter().find_map(|l| match *l {
         Layer::PosEmbedding { w } => g.value(w).ok().map(|t| t.shape()[0]),
+        Layer::Decoder(ref d) => Some(d.cfg.context),
         _ => None,
     })
+}
+
+/// One line about a language model, as `LLM_Info$` shows it:
+/// `"qwen2: 24 layers, 14 heads (2 kv), 896 wide, 151936 tokens, context 32768, weights q8_0, 494 M, gpu"`.
+pub fn model_info(g: &Graph, model: &Model) -> String {
+    let millions = |n: usize| match n {
+        10_000_000.. => format!("{} M", n / 1_000_000),
+        1_000_000.. => format!("{:.1} M", n as f64 / 1e6),
+        _ => format!("{:.1} k", n as f64 / 1e3),
+    };
+    let device = if model.device(g) == crate::backend::Device::Gpu { "gpu" } else { "cpu" };
+    if let Some(d) = decoder_of(model) {
+        let c = &d.cfg;
+        let kv = if c.kv_heads != c.heads { format!(" ({} kv)", c.kv_heads) } else { String::new() };
+        return format!(
+            "{}: {} layers, {} heads{kv}, {} wide, {} tokens, context {}, weights {}, {}, {device}",
+            c.arch,
+            c.layers,
+            c.heads,
+            c.dim,
+            c.vocab,
+            c.context,
+            d.kind_name(),
+            millions(d.params())
+        );
+    }
+    let params = model.param_count(g);
+    if let Some(v) = view(model)
+        && let Ok((width, vocab)) = v.check(g)
+    {
+        let heads = v.blocks.first().map_or(0, |b| b.attn.heads);
+        let ctx = context(g, model).map_or_else(String::new, |c| format!(", context {c}"));
+        return format!("gpt2: {} layers, {heads} heads, {width} wide, {vocab} tokens{ctx}, weights f32, {}, {device}", v.blocks.len(), millions(params));
+    }
+    format!("model: {} layers, {}, {device}", model.layers.len(), millions(params))
+}
+
+/// The decoder of a model that is one loaded decoder and nothing else.
+pub(crate) fn decoder_of(model: &Model) -> Option<&Arc<Decoder>> {
+    match model.layers.as_slice() {
+        [Layer::Decoder(d)] => Some(d),
+        _ => None,
+    }
 }
 
 /// Where scores over the vocabulary come from.
@@ -947,7 +1489,7 @@ pub fn load_gpt2(g: &mut Graph, path: &Path) -> Result<Model> {
 /// Writes a GPT as a Hugging Face GPT-2 folder (`config.json` + `model.safetensors`),
 /// which `GPT2LMHeadModel.from_pretrained` reads.
 pub fn save_gpt2(g: &Graph, model: &Model, dir: &Path) -> Result<()> {
-    let Some(v) = view(model) else { bail!("only a GPT (made by LLM_GPT or LLM_LoadGPT2) can be written in GPT-2's format") };
+    let Some(v) = view(model) else { bail!("only a GPT (made by LLM_GPT, or a GPT-2 read by LLM_Load) can be written in GPT-2's format") };
     let (dim, vocab) = v.check(g)?;
     let Some(wpe) = v.wpe else { bail!("GPT-2's format needs position embeddings") };
     let Some((lg, lb, eps)) = v.ln_f else { bail!("GPT-2's format needs a final layer norm") };
@@ -1245,6 +1787,9 @@ fn infer(g: &Graph, v: &GptView, dims: (usize, usize), ids: &[u32], cache: &mut 
 /// a gradient graph (the fast path generation uses). Models of other shapes go
 /// through their layers with recording off.
 pub fn logits(g: &mut Graph, model: &Model, ids: &Tensor) -> Result<Tensor> {
+    if let Some(d) = decoder_of(model) {
+        return d.logits(ids);
+    }
     let s = ids.shape().to_vec();
     if let Some(v) = view(model)
         && s.len() == 2
@@ -1363,12 +1908,12 @@ pub fn sample(scores: &[f32], s: Sampling) -> Result<u32> {
     Ok(idx[idx.len() - 1] as u32)
 }
 
-/// Continues `prompt` by up to `max_new` tokens (stopping after `stop`, when
-/// given) and returns the new tokens. A GPT runs on the key/value cache; when
-/// its window is full it starts again from the last three quarters of it.
-/// Other models that map (1, T) token numbers to (1, T, vocab) scores work too,
-/// one full pass per token.
-pub fn generate(g: &mut Graph, model: &Model, prompt: &[u32], max_new: usize, s: Sampling, stop: Option<u32>) -> Result<Vec<u32>> {
+/// Continues `prompt` by up to `max_new` tokens (stopping after any token of
+/// `stop`, which is the last one returned) and returns the new tokens. A GPT
+/// or a loaded decoder runs on a key/value cache; when its window is full it
+/// starts again from the last three quarters of it. Other models that map
+/// (1, T) token numbers to (1, T, vocab) scores work too, one full pass per token.
+pub fn generate(g: &mut Graph, model: &Model, prompt: &[u32], max_new: usize, s: Sampling, stop: &[u32]) -> Result<Vec<u32>> {
     if prompt.is_empty() {
         bail!("generation needs a prompt of at least one token");
     }
@@ -1377,60 +1922,309 @@ pub fn generate(g: &mut Graph, model: &Model, prompt: &[u32], max_new: usize, s:
     if max_new == 0 {
         return Ok(out);
     }
-    let ctx = context(g, model);
-    if let Some(v) = view(model) {
-        let dims = v.check(g)?;
-        let window = ctx.unwrap_or(prompt.len() + max_new).max(1);
-        let mut cache = Cache::new(g, &v, dims.0, window);
-        let start = seq.len().saturating_sub(window);
-        let mut scores = infer(g, &v, dims, &seq[start..], &mut cache, false)?;
-        loop {
-            let next = sample(&scores, s)?;
-            out.push(next);
-            seq.push(next);
-            if Some(next) == stop || out.len() == max_new {
-                break;
-            }
-            if cache.len == cache.cap {
-                cache.len = 0;
-                let keep = (window * 3 / 4).max(1);
-                scores = infer(g, &v, dims, &seq[seq.len() - keep..], &mut cache, false)?;
-            } else {
-                scores = infer(g, &v, dims, &[next], &mut cache, false)?;
-            }
+    let (mut stepper, mut scores) = Stepper::start(g, model, &seq, max_new)?;
+    loop {
+        let next = sample(&scores, s)?;
+        out.push(next);
+        seq.push(next);
+        if stop.contains(&next) || out.len() == max_new {
+            break;
         }
-        return Ok(out);
+        scores = stepper.step(g, model, &seq)?;
     }
-    let was = g.set_grad_enabled(false);
-    let r = (|| -> Result<()> {
-        while out.len() < max_new {
-            let start = ctx.map_or(0, |c| seq.len().saturating_sub(c));
-            let x = Tensor::new(&[1, seq.len() - start], seq[start..].iter().map(|&i| i as f32).collect())?;
-            let mark = g.mark();
-            let row = (|| -> Result<Vec<f32>> {
-                let xi = g.leaf(x, false);
-                let y = model.forward_mode(g, xi, false)?;
-                let yv = g.value(y)?;
-                let sh = yv.shape();
-                if sh.len() != 3 || sh[0] != 1 {
-                    bail!("generation needs a model that gives scores (1, T, vocab), this one gives {}", fmt_shape(sh));
-                }
-                let vsz = sh[2];
-                Ok(yv.data()[yv.numel() - vsz..].to_vec())
-            })();
-            g.collect(mark);
-            let next = sample(&row?, s)?;
-            out.push(next);
-            seq.push(next);
-            if Some(next) == stop {
-                break;
-            }
+    Ok(out)
+}
+
+/// How the scores of the next position are computed, kept between tokens:
+/// a loaded decoder or a GPT on its key/value cache (when the window is full
+/// it starts again from the last three quarters of it), any other model one
+/// full pass per token.
+enum Stepper {
+    Decoder(Arc<Decoder>, Box<DecoderCache>),
+    Gpt(Box<(GptView, (usize, usize), Cache)>),
+    Graph(Option<usize>),
+}
+
+impl Stepper {
+    /// Runs the prompt `seq` through the model (as much of its end as fits the
+    /// window) and returns the scores of the position after it.
+    fn start(g: &mut Graph, model: &Model, seq: &[u32], max_new: usize) -> Result<(Stepper, Vec<f32>)> {
+        if let Some(d) = decoder_of(model) {
+            let window = d.cfg.context.max(1);
+            // room for what this call can use, not the whole context of a long-context model
+            let mut cache = d.new_cache(window.min(seq.len() + max_new));
+            let start = seq.len().saturating_sub(cache.cap);
+            let scores = d.infer(&seq[start..], &mut cache, false)?;
+            return Ok((Stepper::Decoder(Arc::clone(d), Box::new(cache)), scores));
         }
-        Ok(())
+        let ctx = context(g, model);
+        if let Some(v) = view(model) {
+            let dims = v.check(g)?;
+            let window = ctx.unwrap_or(seq.len() + max_new).max(1);
+            let mut cache = Cache::new(g, &v, dims.0, window);
+            let start = seq.len().saturating_sub(window);
+            let scores = infer(g, &v, dims, &seq[start..], &mut cache, false)?;
+            return Ok((Stepper::Gpt(Box::new((v, dims, cache))), scores));
+        }
+        let scores = full_pass(g, model, seq, ctx)?;
+        Ok((Stepper::Graph(ctx), scores))
+    }
+
+    /// The scores after `seq`, whose last token is the one just picked.
+    fn step(&mut self, g: &mut Graph, model: &Model, seq: &[u32]) -> Result<Vec<f32>> {
+        match self {
+            Stepper::Decoder(d, cache) => {
+                if cache.len == cache.cap {
+                    cache.clear();
+                    let keep = (cache.cap * 3 / 4).max(1);
+                    d.infer(&seq[seq.len() - keep..], cache, false)
+                } else {
+                    d.infer(&seq[seq.len() - 1..], cache, false)
+                }
+            }
+            Stepper::Gpt(gpt) => {
+                let (v, dims, cache) = &mut **gpt;
+                if cache.len == cache.cap {
+                    cache.len = 0;
+                    let keep = (cache.cap * 3 / 4).max(1);
+                    infer(g, v, *dims, &seq[seq.len() - keep..], cache, false)
+                } else {
+                    infer(g, v, *dims, &seq[seq.len() - 1..], cache, false)
+                }
+            }
+            Stepper::Graph(ctx) => full_pass(g, model, seq, *ctx),
+        }
+    }
+}
+
+/// The scores after `seq` (its last `ctx` tokens) from one forward pass of
+/// any model that maps (1, T) token numbers to (1, T, vocab) scores.
+fn full_pass(g: &mut Graph, model: &Model, seq: &[u32], ctx: Option<usize>) -> Result<Vec<f32>> {
+    let was = g.set_grad_enabled(false);
+    let start = ctx.map_or(0, |c| seq.len().saturating_sub(c));
+    let r = (|| -> Result<Vec<f32>> {
+        let x = Tensor::new(&[1, seq.len() - start], seq[start..].iter().map(|&i| i as f32).collect())?;
+        let mark = g.mark();
+        let row = (|| -> Result<Vec<f32>> {
+            let xi = g.leaf(x, false);
+            let y = model.forward_mode(g, xi, false)?;
+            let yv = g.value(y)?;
+            let sh = yv.shape();
+            if sh.len() != 3 || sh[0] != 1 {
+                bail!("generation needs a model that gives scores (1, T, vocab), this one gives {}", fmt_shape(sh));
+            }
+            let vsz = sh[2];
+            Ok(yv.data()[yv.numel() - vsz..].to_vec())
+        })();
+        g.collect(mark);
+        row
     })();
     g.set_grad_enabled(was);
-    r?;
-    Ok(out)
+    r
+}
+
+// ---------------------------------------------------------------- streaming
+
+/// Token numbers to text a piece at a time, as they come: only whole UTF-8
+/// characters leave it (the bytes of a character cut across tokens wait for
+/// the next token), and when there is a stop text, the end that could be its
+/// start waits too, so the stop text itself never leaves.
+pub struct TextStream {
+    /// Bytes of a character not finished yet (at most three).
+    bytes: Vec<u8>,
+    /// Every whole character so far (cut at the stop text once it is seen).
+    text: String,
+    /// How much of `text` has been handed out.
+    shown: usize,
+    stop_text: Option<String>,
+    strip_lead: bool,
+    stopped: bool,
+    ended: bool,
+}
+
+impl TextStream {
+    pub fn new(tok: &Tokenizer, stop_text: Option<String>) -> TextStream {
+        TextStream {
+            bytes: Vec::with_capacity(8),
+            text: String::new(),
+            shown: 0,
+            stop_text: stop_text.filter(|s| !s.is_empty()),
+            strip_lead: tok.strips_leading_space(),
+            stopped: false,
+            ended: false,
+        }
+    }
+
+    /// Adds one token's bytes. Work and memory per token do not grow with the
+    /// length of the text: only the new bytes and a tail as long as the stop text are looked at.
+    pub fn push(&mut self, tok: &Tokenizer, id: u32) -> Result<()> {
+        if self.stopped || self.ended {
+            return Ok(());
+        }
+        let from = self.text.len();
+        tok.token_bytes(id, &mut self.bytes)?;
+        loop {
+            match std::str::from_utf8(&self.bytes) {
+                Ok(s) => {
+                    self.text.push_str(s);
+                    self.bytes.clear();
+                    break;
+                }
+                Err(e) => {
+                    let ok = e.valid_up_to();
+                    self.text.push_str(std::str::from_utf8(&self.bytes[..ok]).unwrap_or_default());
+                    match e.error_len() {
+                        // bytes that can never become a character
+                        Some(bad) => {
+                            self.text.push('\u{FFFD}');
+                            self.bytes.drain(..ok + bad);
+                        }
+                        // the start of a character: wait for the rest
+                        None => {
+                            self.bytes.drain(..ok);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if self.strip_lead && from == 0 && !self.text.is_empty() {
+            // only the first character of the reply can be that space
+            self.strip_lead = false;
+            if self.text.starts_with(' ') {
+                self.text.remove(0);
+            }
+        }
+        if let Some(stop) = &self.stop_text
+            && let Some(p) = self.text[self.shown..].find(stop.as_str())
+        {
+            self.text.truncate(self.shown + p);
+            self.stopped = true;
+        }
+        Ok(())
+    }
+
+    /// Whether the stop text has come (nothing more is taken after it).
+    pub fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// No more tokens will come: bytes of an unfinished character become U+FFFD
+    /// and the end held back for the stop text is let go.
+    pub fn end(&mut self) {
+        if !self.bytes.is_empty() && !self.stopped {
+            self.text.push('\u{FFFD}');
+        }
+        self.bytes.clear();
+        self.ended = true;
+    }
+
+    /// The text that is ready and not handed out yet.
+    pub fn take(&mut self) -> String {
+        let mut upto = self.text.len();
+        if !self.ended
+            && !self.stopped
+            && let Some(stop) = &self.stop_text
+        {
+            // the longest end of the text that is a start of the stop text waits
+            let tail = &self.text[self.shown..];
+            let mut hold = 0;
+            for (k, _) in stop.char_indices().skip(1) {
+                if k <= tail.len() && tail.ends_with(&stop[..k]) {
+                    hold = k;
+                }
+            }
+            upto -= hold;
+        }
+        let out = self.text[self.shown..upto].to_string();
+        self.shown = upto;
+        out
+    }
+
+    /// Everything so far (with what is still held back).
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// One reply being generated a token at a time, its key/value cache kept
+/// between tokens (the prompt is run once, in [`GenSession::new`]).
+pub struct GenSession {
+    model: Model,
+    tok: Rc<Tokenizer>,
+    stepper: Option<Stepper>,
+    seq: Vec<u32>,
+    scores: Vec<f32>,
+    /// The scores are those of the token before the last (the model has to run once more).
+    behind: bool,
+    produced: usize,
+    max_new: usize,
+    s: Sampling,
+    stop: Vec<u32>,
+    stream: TextStream,
+    finished: bool,
+    done: bool,
+}
+
+impl GenSession {
+    /// Runs the prompt through the model now; the tokens come from [`GenSession::next_piece`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(g: &mut Graph, model: &Model, tok: Rc<Tokenizer>, prompt_ids: Vec<u32>, max_new: usize, s: Sampling, stop: Vec<u32>, stop_text: Option<String>) -> Result<GenSession> {
+        if prompt_ids.is_empty() {
+            bail!("generation needs a prompt of at least one token");
+        }
+        let (stepper, scores) = if max_new == 0 { (None, Vec::new()) } else { Stepper::start(g, model, &prompt_ids, max_new).map(|(st, sc)| (Some(st), sc))? };
+        let stream = TextStream::new(&tok, stop_text);
+        Ok(GenSession { model: model.clone(), tok, stepper, seq: prompt_ids, scores, behind: false, produced: 0, max_new, s, stop, stream, finished: max_new == 0, done: false })
+    }
+
+    /// Makes the next token and returns the text that is now whole characters
+    /// ("" while a character is still cut); after the last piece, `None`.
+    pub fn next_piece(&mut self, g: &mut Graph) -> Result<Option<String>> {
+        if self.done {
+            return Ok(None);
+        }
+        if !self.finished {
+            if self.behind
+                && let Some(st) = &mut self.stepper
+            {
+                self.scores = st.step(g, &self.model, &self.seq)?;
+                self.behind = false;
+            }
+            let next = sample(&self.scores, self.s)?;
+            self.seq.push(next);
+            self.produced += 1;
+            self.behind = true;
+            if self.stop.contains(&next) {
+                self.finished = true;
+            } else {
+                self.stream.push(&self.tok, next)?;
+                self.finished = self.stream.stopped() || self.produced >= self.max_new;
+            }
+        }
+        if self.finished {
+            self.stream.end();
+            self.done = true;
+            self.stepper = None;
+        }
+        Ok(Some(self.stream.take()))
+    }
+
+    /// The text of the reply so far.
+    pub fn text(&self) -> String {
+        self.stream.text().to_string()
+    }
+
+    /// How much of [`GenSession::text`] the pieces have handed out (the rest
+    /// may be the start of the stop text).
+    pub fn given(&self) -> usize {
+        self.stream.shown
+    }
+
+    /// Tokens made so far (a stop token included).
+    pub fn produced(&self) -> usize {
+        self.produced
+    }
 }
 
 // ---------------------------------------------------------------- training
@@ -1655,6 +2449,97 @@ mod tests {
         assert_eq!(Tokenizer::base(Kind::Chars, vocab).unwrap().vocab_size(), 50_001);
     }
 
+    /// The pieces a [`TextStream`] gives for `ids` fed one at a time, then the end.
+    fn stream_pieces(tok: &Tokenizer, ids: &[u32], stop: Option<&str>) -> Vec<String> {
+        let mut s = TextStream::new(tok, stop.map(str::to_string));
+        let mut out = Vec::new();
+        for &i in ids {
+            s.push(tok, i).unwrap();
+            out.push(s.take());
+            if s.stopped() {
+                break;
+            }
+        }
+        s.end();
+        out.push(s.take());
+        out
+    }
+
+    #[test]
+    fn session_matches_generate() {
+        let mut g = Graph::new();
+        let m = decoder::model(Decoder::from_hf(&fixture("tiny_llama"), None).unwrap());
+        let tok = Rc::new(bot::tests::tok101());
+        let prompt = vec![5, 17, 3, 99, 42];
+        let greedy = Sampling { temperature: 0.0, top_k: 0, top_p: 1.0 };
+        let want = generate(&mut g, &m, &prompt, 20, greedy, &[]).unwrap();
+        let mut s = GenSession::new(&mut g, &m, Rc::clone(&tok), prompt, 20, greedy, Vec::new(), None).unwrap();
+        let mut got = String::new();
+        while let Some(p) = s.next_piece(&mut g).unwrap() {
+            got.push_str(&p);
+        }
+        assert_eq!(got, tok.decode(&want).unwrap());
+        assert_eq!(s.text(), got);
+        assert_eq!(s.produced(), 20);
+        // a stop token ends it and is not shown
+        let stop = want[6];
+        let cut = want.iter().position(|&t| t == stop).unwrap();
+        let mut s = GenSession::new(&mut g, &m, Rc::clone(&tok), vec![5, 17, 3, 99, 42], 20, greedy, vec![stop], None).unwrap();
+        while s.next_piece(&mut g).unwrap().is_some() {}
+        assert_eq!(s.text(), tok.decode(&want[..cut]).unwrap());
+    }
+
+    #[test]
+    fn stream_never_splits_a_character() {
+        let tok = Tokenizer::load(&fixture("tok_qwen2")).unwrap();
+        let text = "ภาษาไทยสวัสดี";
+        let ids = tok.encode(text).unwrap();
+        // each Thai character is three bytes; a byte-level BPE cuts some of them
+        let cut = ids.iter().any(|&i| std::str::from_utf8(&{
+            let mut b = Vec::new();
+            tok.token_bytes(i, &mut b).unwrap();
+            b
+        })
+        .is_err());
+        assert!(cut, "the test needs a token that holds part of a character");
+        let pieces = stream_pieces(&tok, &ids, None);
+        for p in &pieces {
+            assert!(std::str::from_utf8(p.as_bytes()).is_ok());
+            assert!(!p.contains('\u{FFFD}'), "{p:?}");
+        }
+        assert_eq!(pieces.concat(), text);
+        // bytes left over at the end become one U+FFFD
+        let first_cut = ids.iter().position(|&i| {
+            let mut b = Vec::new();
+            tok.token_bytes(i, &mut b).unwrap();
+            std::str::from_utf8(&b).is_err()
+        });
+        if let Some(k) = first_cut {
+            let mut b = Vec::new();
+            for &i in &ids[..=k] {
+                tok.token_bytes(i, &mut b).unwrap();
+            }
+            if std::str::from_utf8(&b).is_err() {
+                assert!(stream_pieces(&tok, &ids[..=k], None).concat().ends_with('\u{FFFD}'));
+            }
+        }
+    }
+
+    #[test]
+    fn stop_text_is_not_shown() {
+        let tok = Tokenizer::chars("ok\nUser: xabc").unwrap();
+        let ids: Vec<u32> = "ok\nUser: x".chars().map(|c| tok.id_of(&c.to_string()).unwrap()).collect();
+        let pieces = stream_pieces(&tok, &ids, Some("\nUser:"));
+        assert_eq!(pieces.concat(), "ok");
+        assert!(pieces.iter().all(|p| !p.contains('\n')));
+        // a start of the stop text that does not go on is shown after all
+        let ids: Vec<u32> = "ok\nUsa".chars().map(|c| tok.id_of(&c.to_string()).unwrap()).collect();
+        assert_eq!(stream_pieces(&tok, &ids, Some("\nUser:")).concat(), "ok\nUsa");
+        // and at the end of the reply too
+        let ids: Vec<u32> = "ok\nUs".chars().map(|c| tok.id_of(&c.to_string()).unwrap()).collect();
+        assert_eq!(stream_pieces(&tok, &ids, Some("\nUser:")).concat(), "ok\nUs");
+    }
+
     #[test]
     fn char_tokenizer_round_trip() {
         let tok = Tokenizer::chars("hello world").unwrap();
@@ -1731,17 +2616,17 @@ mod tests {
         let prompt = to_ids(p["ids"].data()).unwrap();
         let want = to_ids(p["greedy"].data()).unwrap();
         let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
-        let out = generate(&mut g, &m, &prompt, 5, greedy, None).unwrap();
+        let out = generate(&mut g, &m, &prompt, 5, greedy, &[]).unwrap();
         assert_eq!(out, want[prompt.len()..]);
         // top-k 1 and a tiny top-p are greedy too
-        assert_eq!(generate(&mut g, &m, &prompt, 5, Sampling { top_k: 1, ..Sampling::default() }, None).unwrap(), out);
-        assert_eq!(generate(&mut g, &m, &prompt, 5, Sampling { top_p: 1e-6, ..Sampling::default() }, None).unwrap(), out);
+        assert_eq!(generate(&mut g, &m, &prompt, 5, Sampling { top_k: 1, ..Sampling::default() }, &[]).unwrap(), out);
+        assert_eq!(generate(&mut g, &m, &prompt, 5, Sampling { top_p: 1e-6, ..Sampling::default() }, &[]).unwrap(), out);
         // past the 16 positions: the window slides and generation goes on
-        let long = generate(&mut g, &m, &prompt, 20, greedy, None).unwrap();
+        let long = generate(&mut g, &m, &prompt, 20, greedy, &[]).unwrap();
         assert_eq!(long.len(), 20);
         assert_eq!(long[..5], out[..]);
         // a stop token ends it (the stop token is the last one returned)
-        let stopped = generate(&mut g, &m, &prompt, 5, greedy, Some(out[1])).unwrap();
+        let stopped = generate(&mut g, &m, &prompt, 5, greedy, &[out[1]]).unwrap();
         let first = out.iter().position(|&t| t == out[1]).unwrap();
         assert_eq!(stopped, out[..=first]);
     }
@@ -1752,9 +2637,9 @@ mod tests {
         let m = load_gpt2(&mut g, &fixture("tiny_gpt2")).unwrap();
         let s = Sampling { temperature: 0.9, top_k: 20, top_p: 0.95 };
         rng::seed(5);
-        let a = generate(&mut g, &m, &[1, 2, 3], 12, s, None).unwrap();
+        let a = generate(&mut g, &m, &[1, 2, 3], 12, s, &[]).unwrap();
         rng::seed(5);
-        let b = generate(&mut g, &m, &[1, 2, 3], 12, s, None).unwrap();
+        let b = generate(&mut g, &m, &[1, 2, 3], 12, s, &[]).unwrap();
         assert_eq!(a, b);
         assert!(a.iter().all(|&t| t < 101));
         // top-k keeps the draws among the k best
@@ -1801,13 +2686,13 @@ mod tests {
         let prompt = tok.encode("hello").unwrap();
         let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
         // 13 tokens through a window of 8: the cache starts again on the way
-        let out = generate(&mut g, &m, &prompt, 8, greedy, None).unwrap();
+        let out = generate(&mut g, &m, &prompt, 8, greedy, &[]).unwrap();
         assert_eq!(tok.decode(&out).unwrap(), " world! ");
         // the cached path and a plain pass through the layers agree (inside one window)
         let mut plain = m.clone();
         plain.layers.push(Layer::Act(Unary::MulS(1.0)));
         assert!(view(&plain).is_none());
-        assert_eq!(generate(&mut g, &plain, &prompt, 3, greedy, None).unwrap(), out[..3]);
+        assert_eq!(generate(&mut g, &plain, &prompt, 3, greedy, &[]).unwrap(), out[..3]);
     }
 
     /// `got` within 1e-3 of the largest value of `want` (the GPU adds in another order).
@@ -1861,11 +2746,11 @@ mod tests {
         assert!(infer(&g, &v, dims, &[1000], &mut cache, false).is_err());
         let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
         let want = to_ids(p["greedy"].data()).unwrap();
-        assert_eq!(generate(&mut g, &m, &seq, 5, greedy, None).unwrap(), want[seq.len()..]);
+        assert_eq!(generate(&mut g, &m, &seq, 5, greedy, &[]).unwrap(), want[seq.len()..]);
         // past the 16 positions the window slides, as on the CPU
         let mut gc = Graph::new();
         let mc = load_gpt2(&mut gc, &fixture("tiny_gpt2")).unwrap();
-        assert_eq!(generate(&mut g, &m, &seq, 20, greedy, None).unwrap(), generate(&mut gc, &mc, &seq, 20, greedy, None).unwrap());
+        assert_eq!(generate(&mut g, &m, &seq, 20, greedy, &[]).unwrap(), generate(&mut gc, &mc, &seq, 20, greedy, &[]).unwrap());
     }
 
     /// Wider than the fixture: products split over many workgroups, heads of
@@ -1919,15 +2804,228 @@ mod tests {
                 assert!((a - b).abs() < 2e-2, "{dev:?}: scores {last:?}, PyTorch {torch_scores:?}");
             }
             // the first run compiles the kernels and fills the pools
-            let warm = generate(&mut g, &m, &prompt, 40, greedy, None).unwrap();
+            let warm = generate(&mut g, &m, &prompt, 40, greedy, &[]).unwrap();
             assert_eq!(warm[..torch_next.len()], torch_next, "{dev:?}");
             let t0 = std::time::Instant::now();
-            let out = generate(&mut g, &m, &prompt, 40, greedy, None).unwrap();
+            let out = generate(&mut g, &m, &prompt, 40, greedy, &[]).unwrap();
             let secs = t0.elapsed().as_secs_f64();
             assert_eq!(out, warm);
             eprintln!("{dev:?}: 40 tokens in {secs:.3} s = {:.1} tokens/s, scores {last:?}", 40.0 / secs);
             speeds.push((out, 40.0 / secs));
         }
         assert_eq!(speeds[0].0, speeds[1].0, "the CPU and the GPU continue differently");
+    }
+
+    const FAMILIES: [&str; 8] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3"];
+
+    fn decoder_model(fam: &str) -> (Model, HashMap<String, Tensor>) {
+        let d = Decoder::from_hf(&fixture(&format!("tiny_{fam}")), None).unwrap();
+        let p = crate::io::load_safetensors(&fixture(&format!("tiny_{fam}/parity.safetensors"))).unwrap().into_iter().collect();
+        (decoder::model(d), p)
+    }
+
+    #[test]
+    fn decoder_greedy_generation_matches_transformers() {
+        let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
+        for fam in FAMILIES {
+            let (m, p) = decoder_model(fam);
+            let mut g = Graph::new();
+            let prompt = to_ids(p["ids"].data()).unwrap();
+            let want = to_ids(p["greedy"].data()).unwrap();
+            let out = generate(&mut g, &m, &prompt, 5, greedy, &[]).unwrap();
+            assert_eq!(out, want[prompt.len()..], "{fam}");
+            // the scores through llm::logits are the decoder's
+            let all = logits(&mut g, &m, &p["batch"]).unwrap();
+            assert!(max_diff(all.data(), p["batch_logits"].data()) <= 1e-4, "{fam}");
+        }
+        assert_eq!(context(&Graph::new(), &decoder_model("llama").0), Some(32));
+    }
+
+    #[test]
+    fn decoder_generation_past_the_context_keeps_going() {
+        let (m, _) = decoder_model("llama");
+        let mut g = Graph::new();
+        let prompt: Vec<u32> = (0..30u32).map(|i| (i * 7 + 3) % 101).collect();
+        let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
+        let out = generate(&mut g, &m, &prompt, 20, greedy, &[]).unwrap();
+        assert_eq!(out.len(), 20);
+        // a prompt longer than the whole context is cut to its end
+        let long: Vec<u32> = (0..80u32).map(|i| i % 101).collect();
+        assert_eq!(generate(&mut g, &m, &long, 3, greedy, &[]).unwrap().len(), 3);
+        // sampled, too
+        rng::seed(4);
+        let s = Sampling { temperature: 0.8, top_k: 20, top_p: 0.9 };
+        assert_eq!(generate(&mut g, &m, &prompt, 20, s, &[]).unwrap().len(), 20);
+    }
+
+    #[test]
+    fn generation_stops_at_any_stop_id() {
+        let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
+        let (m, p) = decoder_model("qwen2");
+        let mut g = Graph::new();
+        let prompt = to_ids(p["ids"].data()).unwrap();
+        let want = to_ids(p["greedy"].data()).unwrap()[prompt.len()..].to_vec();
+        let third = want[2];
+        let first = want.iter().position(|&t| t == third).unwrap();
+        let out = generate(&mut g, &m, &prompt, 5, greedy, &[1000, third, 99_999]).unwrap();
+        assert_eq!(out, want[..=first]);
+        assert_eq!(out.last(), Some(&third));
+        // the same through a GPT-2
+        let gp = parity();
+        let gm = load_gpt2(&mut g, &fixture("tiny_gpt2")).unwrap();
+        let prompt = to_ids(gp["ids"].data()).unwrap();
+        let want = to_ids(gp["greedy"].data()).unwrap()[prompt.len()..].to_vec();
+        let out = generate(&mut g, &gm, &prompt, 5, greedy, &[want[2]]).unwrap();
+        assert_eq!(out.last(), Some(&want[2]));
+        assert!(out.len() <= 3);
+    }
+
+    #[test]
+    fn tokenizer_bos_and_stop_ids_come_from_the_folder() {
+        let dir = std::env::temp_dir().join(format!("qbml-tokcfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["vocab.json", "merges.txt"] {
+            std::fs::copy(fixture("bpe").join(f), dir.join(f)).unwrap();
+        }
+        let plain = Tokenizer::load(&dir).unwrap();
+        assert_eq!((plain.bos(), plain.add_bos()), (None, false));
+        assert_eq!(plain.stop_ids(), [0]);
+        assert_eq!(plain.encode_prompt("Hello").unwrap(), plain.encode("Hello").unwrap());
+        let cfg = serde_json::json!({"add_bos_token": true, "bos_token": {"content": "<|endoftext|>"}, "eos_token": "<|endoftext|>"});
+        std::fs::write(dir.join("tokenizer_config.json"), cfg.to_string()).unwrap();
+        std::fs::write(dir.join("generation_config.json"), r#"{"eos_token_id": [0, 7]}"#).unwrap();
+        let tok = Tokenizer::load(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((tok.bos(), tok.add_bos()), (Some(0), true));
+        let ids = tok.encode_prompt("Hello").unwrap();
+        assert_eq!(ids[0], 0);
+        assert_eq!(ids[1..], tok.encode("Hello").unwrap()[..]);
+        // a prompt that already starts with BOS does not get a second one
+        assert_eq!(tok.encode_prompt("<|endoftext|>Hello").unwrap(), ids);
+        assert_eq!(tok.stop_ids(), [0, 7]);
+    }
+
+    fn encodings(dir: &str) -> Vec<Value> {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(fixture(dir).join("encodings.json")).unwrap()).unwrap();
+        v.as_array().unwrap().clone()
+    }
+
+    fn ids_of(v: &Value) -> Vec<u32> {
+        v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect()
+    }
+
+    /// Checks every text of a folder's encodings.json against what the tokenizers
+    /// package gave (ids, ids of a prompt, decoded text); returns the time spent encoding.
+    fn check_hf(tok: &Tokenizer, dir: &str) -> std::time::Duration {
+        let cases = encodings(dir);
+        assert!(cases.len() >= 15, "{dir}: {} texts", cases.len());
+        let mut spent = std::time::Duration::ZERO;
+        for c in &cases {
+            let text = c["text"].as_str().unwrap();
+            let t0 = std::time::Instant::now();
+            let got = tok.encode(text).unwrap();
+            spent += t0.elapsed();
+            assert_eq!(got, ids_of(&c["ids"]), "{dir}: encoding {text:?}");
+            // the tokenizers package puts a second BOS before a text that starts with one; a prompt here gets one
+            let mut prompt = ids_of(&c["prompt_ids"]);
+            if prompt.len() > 1 && prompt[0] == prompt[1] && tok.bos() == Some(prompt[0]) {
+                prompt.remove(0);
+            }
+            assert_eq!(tok.encode_prompt(text).unwrap(), prompt, "{dir}: prompt {text:?}");
+            assert_eq!(tok.decode(&got).unwrap(), c["decoded"].as_str().unwrap(), "{dir}: decoding {text:?}");
+        }
+        println!("{dir}: {} texts encoded in {spent:?}", cases.len());
+        spent
+    }
+
+    #[test]
+    fn llama3_and_qwen2_splits_match_tokenizers() {
+        let llama = Tokenizer::load(&fixture("tok_llama3")).unwrap();
+        assert_eq!((llama.kind(), llama.split()), (Kind::Bpe, Split::Llama3));
+        check_hf(&llama, "tok_llama3");
+        assert_eq!(llama.bos(), llama.id_of("<|begin_of_text|>"));
+        let qwen = Tokenizer::load(&fixture("tok_qwen2")).unwrap();
+        assert_eq!((qwen.kind(), qwen.split()), (Kind::Bpe, Split::Qwen2));
+        check_hf(&qwen, "tok_qwen2");
+        assert_eq!((qwen.bos(), qwen.add_bos()), (None, false));
+        // the two patterns differ in how many digits go together
+        assert_ne!(llama.encode("1234567").unwrap().len(), 7);
+        assert_eq!(qwen.encode("1234567").unwrap().len(), 7);
+    }
+
+    #[test]
+    fn spm_bpe_json_matches_tokenizers() {
+        let tok = Tokenizer::load(&fixture("tok_spm_bpe")).unwrap();
+        assert_eq!((tok.kind(), tok.split()), (Kind::Spm, Split::Metaspace));
+        check_hf(&tok, "tok_spm_bpe");
+        assert_eq!((tok.bos(), tok.add_bos()), (Some(1), true));
+        assert_eq!(tok.eos(), Some(2));
+        // the same model behind a Metaspace pre-tokenizer ("first", split at every ▁)
+        let dir = std::env::temp_dir().join(format!("qbml-metaspace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut j: Value = serde_json::from_str(&std::fs::read_to_string(fixture("tok_spm_bpe/tokenizer.json")).unwrap()).unwrap();
+        j["normalizer"] = Value::Null;
+        j["pre_tokenizer"] = serde_json::json!({"type": "Metaspace", "replacement": "▁", "prepend_scheme": "first", "split": true});
+        std::fs::write(dir.join("tokenizer.json"), j.to_string()).unwrap();
+        let meta = Tokenizer::load(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(meta.split(), Split::Metaspace);
+        for c in encodings("tok_spm_bpe") {
+            let text = c["text"].as_str().unwrap();
+            assert_eq!(meta.encode(text).unwrap(), ids_of(&c["metaspace_ids"]), "metaspace: encoding {text:?}");
+        }
+    }
+
+    fn spm_scores_tokenizer() -> Tokenizer {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(fixture("tok_spm_scores/tokens.json")).unwrap()).unwrap();
+        let pieces = v.as_array().unwrap().iter().map(|p| (p[0].as_str().unwrap().to_string(), p[1].as_f64().unwrap() as f32, p[2].as_i64().unwrap() as i32)).collect();
+        Tokenizer::spm_from_scores(pieces, Some(1), Some(2), true).unwrap()
+    }
+
+    #[test]
+    fn spm_scores_match_sentencepiece() {
+        let tok = spm_scores_tokenizer();
+        assert_eq!((tok.kind(), tok.split()), (Kind::Spm, Split::Metaspace));
+        let cases = encodings("tok_spm_scores");
+        assert!(cases.len() >= 15);
+        let mut spent = std::time::Duration::ZERO;
+        for c in &cases {
+            let text = c["text"].as_str().unwrap();
+            let t0 = std::time::Instant::now();
+            let got = tok.encode(text).unwrap();
+            spent += t0.elapsed();
+            assert_eq!(got, ids_of(&c["ids"]), "encoding {text:?}");
+            assert_eq!(tok.decode(&got).unwrap(), c["decoded"].as_str().unwrap(), "decoding {text:?}");
+        }
+        println!("tok_spm_scores: {} texts encoded in {spent:?}", cases.len());
+        assert_eq!(tok.encode_prompt("Hello").unwrap()[0], 1);
+        assert_eq!(tok.stop_ids()[0], 2);
+    }
+
+    #[test]
+    fn spm_round_trips_thai_and_emoji() {
+        let text = "สวัสดีครับ 🙂\n\tx";
+        for tok in [Tokenizer::load(&fixture("tok_spm_bpe")).unwrap(), spm_scores_tokenizer()] {
+            let ids = tok.encode(text).unwrap();
+            assert_eq!(tok.decode(&ids).unwrap(), text);
+            // a character the vocabulary lacks goes as its bytes
+            let ids = tok.encode("ญ").unwrap();
+            assert_eq!(ids.len(), 4, "{ids:?}");
+            assert_eq!(tok.decode(&ids).unwrap(), "ญ");
+        }
+    }
+
+    #[test]
+    fn unknown_split_pattern_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("qbml-badsplit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut j: Value = serde_json::from_str(&std::fs::read_to_string(fixture("tok_llama3/tokenizer.json")).unwrap()).unwrap();
+        let re = j["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"].as_str().unwrap().replace(r"\p{N}{1,3}", r"\p{N}{1,4}");
+        j["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"] = Value::from(re.clone());
+        std::fs::write(dir.join("tokenizer.json"), j.to_string()).unwrap();
+        let e = Tokenizer::load(&dir).err().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let want: String = re.chars().take(60).collect();
+        assert_eq!(e.0, format!("pre-tokenizer pattern is not supported: {want}"));
     }
 }

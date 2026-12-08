@@ -35,7 +35,7 @@ pub fn device() -> Device {
     }
 }
 
-/// /// `C[m,n] = A[m,k] * B[k,n]`, row-major.
+/// `C[m,n] = A[m,k] * B[k,n]`, row-major.
 pub fn matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
     if wants_gpu(m, k, n)
         && let Some(c) = crate::gpu::matmul(a, b, m, k, n)

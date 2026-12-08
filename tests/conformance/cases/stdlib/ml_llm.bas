@@ -18,7 +18,7 @@ PRINT "loss fell: "; loss# < 0.5
 PRINT "greedy: "; LLM_Generate$(model, tok, "abc", 6, 0)
 PRINT "logits "; Tensor_Shape$(LLM_Logits(model, Tensor_From("[[0, 1, 2]]")))
 LLM_SaveGPT2 model, "ml_llm_gpt2"
-again = LLM_LoadGPT2("ml_llm_gpt2")
+again = LLM_Load("ml_llm_gpt2")
 PRINT "reloaded: "; LLM_Generate$(again, tok, "abc", 6, 0)
 KILL "ml_llm_gpt2/config.json"
 KILL "ml_llm_gpt2/model.safetensors"

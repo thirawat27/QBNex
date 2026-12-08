@@ -13,11 +13,13 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod chat;
 pub mod codec;
 pub mod datetime;
 pub mod ffi;
 pub mod hash;
 pub mod http;
+pub mod hub;
 pub mod re;
 pub mod utf8;
 pub mod ziparc;

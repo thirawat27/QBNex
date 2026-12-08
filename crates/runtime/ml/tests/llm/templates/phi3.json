@@ -1,0 +1,136 @@
+{
+ "template": "{% for message in messages %}{% if message['role'] == 'system' %}{{'<|system|>\n' + message['content'] + '<|end|>\n'}}{% elif message['role'] == 'user' %}{{'<|user|>\n' + message['content'] + '<|end|>\n'}}{% elif message['role'] == 'assistant' %}{{'<|assistant|>\n' + message['content'] + '<|end|>\n'}}{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '<|assistant|>\n' }}{% else %}{{ eos_token }}{% endif %}",
+ "bos_token": "<s>",
+ "eos_token": "<|endoftext|>",
+ "extra": {},
+ "cases": [
+  {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hello there!"
+    }
+   ],
+   "add_generation_prompt": false,
+   "want": "<|user|>\nHello there!<|end|>\n<|endoftext|>"
+  },
+  {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hello there!"
+    }
+   ],
+   "add_generation_prompt": true,
+   "want": "<|user|>\nHello there!<|end|>\n<|assistant|>\n"
+  },
+  {
+   "messages": [
+    {
+     "role": "system",
+     "content": "  Be brief.  "
+    },
+    {
+     "role": "user",
+     "content": "What is 2 + 2?"
+    }
+   ],
+   "add_generation_prompt": false,
+   "want": "<|system|>\n  Be brief.  <|end|>\n<|user|>\nWhat is 2 + 2?<|end|>\n<|endoftext|>"
+  },
+  {
+   "messages": [
+    {
+     "role": "system",
+     "content": "  Be brief.  "
+    },
+    {
+     "role": "user",
+     "content": "What is 2 + 2?"
+    }
+   ],
+   "add_generation_prompt": true,
+   "want": "<|system|>\n  Be brief.  <|end|>\n<|user|>\nWhat is 2 + 2?<|end|>\n<|assistant|>\n"
+  },
+  {
+   "messages": [
+    {
+     "role": "system",
+     "content": "You answer in Thai."
+    },
+    {
+     "role": "user",
+     "content": "Say hi."
+    },
+    {
+     "role": "assistant",
+     "content": " สวัสดีครับ \n"
+    },
+    {
+     "role": "user",
+     "content": "And \"bye\"?\nThanks."
+    }
+   ],
+   "add_generation_prompt": false,
+   "want": "<|system|>\nYou answer in Thai.<|end|>\n<|user|>\nSay hi.<|end|>\n<|assistant|>\n สวัสดีครับ \n<|end|>\n<|user|>\nAnd \"bye\"?\nThanks.<|end|>\n<|endoftext|>"
+  },
+  {
+   "messages": [
+    {
+     "role": "system",
+     "content": "You answer in Thai."
+    },
+    {
+     "role": "user",
+     "content": "Say hi."
+    },
+    {
+     "role": "assistant",
+     "content": " สวัสดีครับ \n"
+    },
+    {
+     "role": "user",
+     "content": "And \"bye\"?\nThanks."
+    }
+   ],
+   "add_generation_prompt": true,
+   "want": "<|system|>\nYou answer in Thai.<|end|>\n<|user|>\nSay hi.<|end|>\n<|assistant|>\n สวัสดีครับ \n<|end|>\n<|user|>\nAnd \"bye\"?\nThanks.<|end|>\n<|assistant|>\n"
+  },
+  {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello!"
+    },
+    {
+     "role": "user",
+     "content": "Bye"
+    }
+   ],
+   "add_generation_prompt": false,
+   "want": "<|user|>\nHi<|end|>\n<|assistant|>\nHello!<|end|>\n<|user|>\nBye<|end|>\n<|endoftext|>"
+  },
+  {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello!"
+    },
+    {
+     "role": "user",
+     "content": "Bye"
+    }
+   ],
+   "add_generation_prompt": true,
+   "want": "<|user|>\nHi<|end|>\n<|assistant|>\nHello!<|end|>\n<|user|>\nBye<|end|>\n<|assistant|>\n"
+  }
+ ]
+}

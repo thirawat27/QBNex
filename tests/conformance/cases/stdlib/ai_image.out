@@ -1,0 +1,13 @@
+anthropic: images 2 image/png,image/gif
+  next question: images 4 image/png,image/png,image/gif,image/gif
+  not an image: image ai_image_c.png is not a PNG, JPEG, GIF or WebP file
+  missing: -1 
+openai:test-model: images 2 image/png,image/gif
+  next question: images 4 image/png,image/png,image/gif,image/gif
+  not an image: image ai_image_c.png is not a PNG, JPEG, GIF or WebP file
+  missing: -1 
+gemini:test-model: images 2 image/png,image/gif
+  next question: images 4 image/png,image/png,image/gif,image/gif
+  not an image: image ai_image_c.png is not a PNG, JPEG, GIF or WebP file
+  missing: -1 
+local: this model cannot see images: use an API service such as anthropic

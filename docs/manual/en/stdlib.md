@@ -89,6 +89,7 @@ in [`examples/stdlib`](../../../examples/stdlib/README.md).
 | [`dataframe`](#dataframe) | Tables of named columns like pandas: CSV, filter, group by, merge, to tensors (native) |
 | [`onnx`](#onnx) | Run models exported from PyTorch, TensorFlow or scikit-learn as ONNX (native) |
 | [`llm`](#llm) | Language models: tokenizers, GPT training, GPT-2 weights, text generation (native) |
+| [`ai`](#ai) | `AI` TYPE: chat with a model on this computer or an online service (Anthropic, OpenAI, Gemini, Ollama, ...) in a few lines (native) |
 | `qbnex` | Every module in one import, except the AI modules (import those by name) |
 
 `ext` is the plumbing the native modules share, and `oop.class` /
@@ -1230,16 +1231,16 @@ cab
 ```
 
 Language models, like Hugging Face `transformers` and nanoGPT: tokenizers,
-GPT models built from Transformer blocks, training on a text, GPT-2 weights
-and text generation. A model is an `nn` model, so `NN_Optimizer`,
+GPT models built from Transformer blocks, training on a text, GPT-2, Llama,
+Mistral, Qwen, Gemma and Phi-3 weights and text generation. A model is an `nn` model, so `NN_Optimizer`,
 `NN_Save`, `NN_Load`, `NN_Forward` and `NN_Summary$` work on it. Token
 numbers are tensors.
 
 - Tokenizers: `LLM_CharTokenizer(txt$)` (one token per character),
   `LLM_TrainBPE(txt$, vocabSize[, minCount])` (GPT-2's byte-level BPE
   learned from a text), `LLM_LoadTokenizer(folder$)` (`vocab.json` +
-  `merges.txt`, or a Hugging Face `tokenizer.json`; a GPT-2 tokenizer gives
-  the same numbers as Python), `LLM_SaveTokenizer tok, folder$`,
+  `merges.txt`, a Hugging Face `tokenizer.json`, or a `.gguf` file; a GPT-2
+  tokenizer gives the same numbers as Python), `LLM_SaveTokenizer tok, folder$`,
   `LLM_Encode(tok, txt$)`, `LLM_Decode$(tok, ids)`, `LLM_VocabSize`,
   `LLM_TokenText$(tok, id)`, `LLM_TokenId(tok, piece$)` (-1 when it is not
   one token), `LLM_FreeTokenizer`. `LLM_ReadFile$(file$)` reads a text file.
@@ -1255,23 +1256,202 @@ numbers are tensors.
   context, x, y` gives windows for a loop of your own.
 - Generation: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP]]])`
   returns the text after the prompt (temperature 0 takes the most likely
-  token; it stops after `<|endoftext|>` and repeats with `Tensor_Seed`).
+  token; it stops at the model's end-of-text token and repeats with
+  `Tensor_Seed`; `tok` 0 uses the model's own tokenizer).
   Earlier tokens' keys and values are kept, so each new token costs one
   step. `LLM_GenerateIds` works on token tensors, `LLM_Logits(model, ids)`
   gives the scores.
-- GPT-2: `LLM_LoadGPT2(folder$)` reads a Hugging Face GPT-2 folder
-  (`config.json` + `model.safetensors`: gpt2, distilgpt2, gpt2-medium, ...);
-  load its tokenizer from the same folder. `LLM_SaveGPT2 model, folder$`
-  writes one that `GPT2LMHeadModel.from_pretrained` reads. The results
-  match PyTorch's `transformers`. With `Tensor_Device "gpu"` set before
-  loading (or after `NN_To gpt2, "gpu"`), generation runs on the GPU with
-  the weights and the key/value cache kept there.
+- Loading: `LLM_Load(path$[, options$])` reads a Hugging Face folder
+  (`config.json` + `model.safetensors`) or a `.gguf` file and attaches the
+  tokenizer that comes with it, so functions that take `tok` accept `0`
+  (`LLM_Tokenizer(model)` gives it; `LLM_SetTokenizer model, tok` attaches
+  one to a model you made). Options are words: `q8_0` quantizes a folder's
+  weights while loading, `cpu` or `gpu` chooses the device. A model that
+  looks too big for the free memory still loads, with the warning in
+  `LastError`. `LLM_SaveGPT2 model, folder$` writes a GPT that
+  `GPT2LMHeadModel.from_pretrained` reads. The results match PyTorch's
+  `transformers`.
+- `LLM_Info$(model)` describes a model in one line (family, layers, heads,
+  width, tokens, context, weight type, size, device, and `chat template` or
+  `fallback chat format`). `LLM_ChatPrompt$(model, system$, text$)` shows the
+  prompt the model's chat template makes of a system text and one message; a
+  model without a template uses `system`, a blank line, `User: text` and
+  `Assistant:`. To chat with a model, use `DIM bot AS AI` and
+  `bot.UseModel m` (see the ai section).
 
-<!-- docs-test: skip needs the GPT-2 files -->
+Models it loads:
+
+| Family | `model_type` / GGUF architecture | Examples |
+| --- | --- | --- |
+| GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
+| Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
+| Mistral | `mistral` | Mistral 7B |
+| Mixtral | `mixtral` (GGUF: `llama` with experts) | Mixtral 8x7B |
+| Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
+| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3 (its text part; the vision part is not loaded) |
+| Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
+| DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
+
+GGUF files may hold F32, F16, BF16, the Q4_0 to Q8_0 kinds, the K kinds (Q2_K to Q8_K) or the IQ kinds of weights;
+they keep that type in memory. A folder's weights (F32, F16, BF16) become
+Q8_0 with the `q8_0` option, about a quarter of the size.
+On the GPU, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K weights stay in
+their type too; a model with any other type runs on the CPU. Without `cpu`
+or `gpu`, a model of under about 4 million parameters stays on the CPU,
+which runs one that small faster than the GPU can.
+
+<!-- docs-test: skip needs a model file -->
 ```basic
 '$IMPORT:'llm'
-gpt2 = LLM_LoadGPT2("gpt2")       ' config.json, model.safetensors
-tok = LLM_LoadTokenizer("gpt2")   ' vocab.json, merges.txt
+m = LLM_Load("qwen2.5-0.5b-instruct-q8_0.gguf")   ' or a folder: LLM_Load("gpt2")
+PRINT LLM_Info$(m)
+PRINT LLM_ChatPrompt$(m, "Be brief.", "Hi!")
 Tensor_Seed 1
-PRINT LLM_Generate$(gpt2, tok, "The meaning of life is", 40, 0.7, 50, 0.9)
+PRINT LLM_Generate$(m, 0, "The meaning of life is", 40, 0.7, 50, 0.9)
 ```
+
+## ai
+
+<!-- docs-test: skip needs an API key or a model download -->
+```basic
+'$IMPORT:'ai'
+DIM bot AS AI
+bot.Say "Hello, introduce yourself"
+```
+
+One set of commands for every AI: a model on this computer or an online
+service. `bot.Say` asks and prints the answer word by word. Without
+`bot.Use`, the bot takes the `QBNEX_AI` environment variable, else the first
+service with a key in the environment (`ANTHROPIC_API_KEY`, then
+`OPENAI_API_KEY` with `OPENAI_MODEL`, then `GEMINI_API_KEY`/`GOOGLE_API_KEY`).
+Nothing loads or connects until the first question (or `bot.Load`).
+
+Choosing who answers, `bot.Use spec$`:
+
+| `spec$` | Who answers |
+| --- | --- |
+| `"anthropic"`, `"openai:gpt-x"`, `"gemini"` | An online service; `service:model`, split at the first `:` |
+| `"openrouter"`, `"groq"`, `"mistral"`, `"deepseek"` | More online services (OpenAI-compatible) |
+| `"ollama:llama3.2:3b"`, `"lmstudio"`, `"llamacpp"` | A server on this computer |
+| `"qwen-0.5b"`, `"qwen-1.5b"`, `"llama-1b"`, `"llama-3b"` | A small model, downloaded once, runs here (`AI_Models` lists them) |
+| `"hf:owner/repo/file.gguf"` | Any model file on Hugging Face, downloaded once |
+| `"C:\models\x.gguf"`, a folder | A model file or Hugging Face folder on disk |
+
+`bot.UseModel m` uses a model from `LLM_Load` or one you trained with `llm`.
+Downloads go to `QBNEX_MODELS` (default: a `qbnex/models` folder in the
+user's cache), show their progress, resume after a cut, and use `HF_TOKEN`
+for gated models; `AI_Download$(name$)` downloads ahead of time.
+
+| Command | What it does |
+| --- | --- |
+| `bot.Say q$` | Asks and prints the answer as it comes |
+| `a$ = bot.Ask(q$)` | Asks and waits for the whole answer |
+| `bot.Start q$` then `DO WHILE bot.More: PRINT bot.Piece;: LOOP` | The answer piece by piece, in your own loop |
+| `bot.Last` | The last whole answer |
+| `bot.System t$` | What the AI should be or do, for the whole conversation |
+| `bot.Temperature v#`, `bot.MaxTokens n` | 0 = the same answer each time; the longest answer |
+| `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, server address, seconds to wait |
+| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`); for `bot.Serve`: `listen`, `api_key`; for `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
+| `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. Online services only |
+| `bot.Add role$, t$` | Adds an example line (`user` or `ai`) without asking |
+| `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | Start over; keep the conversation as JSON and put it back |
+| `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | Who answers; tokens the last question and answer used |
+| `bot.Error`, `bot.Free` | Why the last call failed (`""` = it worked); let go |
+
+Errors never stop the program: `Ask` returns `""`, `Say` prints
+`[AI error] ...`, and `bot.Error` and `LastError` hold the message. The API
+key never appears in an error, `bot.Info` or the history. Each bot keeps its
+own conversation, so `DIM team(1 TO 2) AS AI` gives two bots that can talk to
+each other. Not available in the web build.
+
+### Letting the AI call your program
+
+<!-- docs-test: skip needs an API key or a model download -->
+```basic
+bot.Tool "weather", "The weather of a city now", "city"
+a$ = bot.Ask("Does it rain in Chiang Mai?")
+DO WHILE bot.ToolCalled
+    IF bot.ToolName = "weather" THEN bot.ToolResult "light rain, 24 C"
+    a$ = bot.Continue
+LOOP
+PRINT a$
+```
+
+`bot.Tool name$, description$, params$` offers a tool with every later
+question. `params$` is argument names separated by commas (each a string), a
+whole JSON schema starting with `{`, or empty for none. When the AI asks for a
+tool instead of answering, `bot.ToolCalled` is -1; `bot.ToolName`,
+`bot.ToolArg(name$)` and `bot.ToolArgs` (JSON) say what it wants.
+`bot.ToolResult t$` gives that tool's result (when it asked for several, the
+next one shows), and `bot.Continue` sends the results and waits for the answer,
+which may ask for a tool again. `bot.Say` prints `[AI wants tool name]` for a
+tool request. Asking a new question without giving results tells the AI that
+the program gave none. Works with Anthropic, OpenAI (and the services like
+it), Gemini, and local models whose chat template takes tools, such as Qwen 2.5
+and Llama 3.1; others answer `this model was not trained to call tools`. See
+[`ai_tools.bas`](../../../examples/stdlib/ai_tools.bas) for a whole program.
+
+### Serving a local model to other programs
+
+<!-- docs-test: skip waits for ESC and needs a model download -->
+```basic
+bot.Use "qwen-0.5b"
+bot.Serve 9931
+```
+
+`bot.Serve port&` (9931 when left out) answers OpenAI's chat API at
+`http://127.0.0.1:port/v1` until ESC is pressed: `POST /v1/chat/completions`
+(with `stream`, `temperature`, `top_p`, `max_completion_tokens` or
+`max_tokens`, and `tools` when the model takes them) and `GET /v1/models`. It
+prints one line for each request. Each request carries its own conversation;
+the bot's own stays as it was. Another QBNex program reaches it with
+`bot.Use "llamacpp"` (add `bot.Server` for another port or computer). Only this
+computer can connect; `bot.Option "listen", "0.0.0.0"` opens it to the network
+(with a warning), and `bot.Option "api_key", k$` makes every request send
+`Authorization: Bearer k$`. Local models only.
+
+### Teaching a local model something new
+
+<!-- docs-test: skip needs a model download and minutes of training -->
+```basic
+bot.Use "qwen-0.5b"
+bot.Example "When does the shop open?", "Every day from 9 am to 8 pm."
+bot.ExamplesFrom "faq.jsonl"
+bot.Train 3
+bot.SaveSkill "shop_skill"
+' next time: bot.Use "qwen-0.5b+shop_skill"
+```
+
+`bot.Example q$, a$` keeps a question and the answer the model should learn
+(with the current `bot.System` text); `bot.ExamplesFrom path$` reads a JSON
+Lines file, one example a line: `{"q": "...", "a": "..."}` or
+`{"messages": [...]}` whose last message is the answer. `bot.Train epochs&`
+(3 when left out) goes over the examples that many times, prints about how
+long it will take after the first step and the loss after each pass (lower
+is better), and from then on the bot answers with what it learned. Only the
+answers are learned; the questions are given. `bot.SaveSkill folder$` writes
+what was learned as a LoRA adapter (`adapter_model.safetensors` and
+`adapter_config.json`, the files PEFT and other tools read), and
+`bot.Use "model+folder"` loads the model with it; `LLM_Load(path$, "lora=folder")`
+does the same for `llm` (put `lora=` last; the folder's path may have spaces).
+Adapters made elsewhere with PEFT load the same way.
+
+The model's own weights do not change and stay in the kind they are stored in
+(a q4 or q8 GGUF trains as it is); only small added matrices on its
+projections learn. Settings with `bot.Option`: `lora_rank` (8), `lora_alpha`
+(16), `learning_rate` (0.0002; a few examples learn faster with 0.001 or
+more), `batch` (4 examples a step), `lora_targets` (every attention projection the
+model has: `q_proj,k_proj,v_proj,o_proj`, and for DeepSeek `q_a_proj,q_b_proj,kv_a_proj_with_mqa,kv_b_proj`
+in place of `q_proj,k_proj,v_proj`; add `gate_proj,up_proj,down_proj` to learn
+more). Training and answering with an adapter run where the model is: on
+the GPU when it was loaded there, otherwise on the CPU. Llama, Mistral,
+Mixtral, Qwen 2 and 3, Gemma 1 to 3, Phi-3 and DeepSeek V2 and V3 train. In a
+mixture of experts `gate_proj,up_proj,down_proj` put adapters on every
+expert (gate and up together, as one matrix holds them: choose both or
+neither) and on DeepSeek's shared experts, saved as PEFT's
+`target_parameters` writes them; Phi-3's are saved on its joined `qkv_proj`
+and `gate_up_proj`, as PEFT does. The first step
+warns when the training looks too big for the free memory, and for models
+over about 1.5 billion parameters, which train very slowly on a CPU. Online
+services answer `only models on this computer can be trained`. See
+[`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas).

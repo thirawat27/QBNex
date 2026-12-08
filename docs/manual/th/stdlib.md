@@ -82,6 +82,7 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 | [`dataframe`](#dataframe) | ตารางที่มีชื่อคอลัมน์แบบ pandas: CSV, กรอง, group by, merge, แปลงเป็น tensor (native) |
 | [`onnx`](#onnx) | รันโมเดลที่ export เป็น ONNX จาก PyTorch, TensorFlow หรือ scikit-learn (native) |
 | [`llm`](#llm) | โมเดลภาษา: tokenizer, เทรน GPT, น้ำหนัก GPT-2, สร้างข้อความ (native) |
+| [`ai`](#ai) | TYPE `AI`: คุยกับโมเดลในเครื่องหรือบริการออนไลน์ (Anthropic, OpenAI, Gemini, Ollama, ...) ในไม่กี่บรรทัด (native) |
 | `qbnex` | ทุกโมดูลใน import เดียว ยกเว้นโมดูล AI (import ด้วยชื่อ) |
 
 `ext` เป็นส่วนเชื่อมต่อที่โมดูล native ใช้ร่วมกัน และ `oop.class` /
@@ -1154,14 +1155,15 @@ cab
 ```
 
 โมเดลภาษาแบบ `transformers` ของ Hugging Face และ nanoGPT: tokenizer, โมเดล GPT ที่สร้างจาก
-Transformer block, การเทรนบนข้อความ, น้ำหนัก GPT-2 และการสร้างข้อความ โมเดลเป็นโมเดลของ
+Transformer block, การเทรนบนข้อความ, น้ำหนัก GPT-2, Llama, Mistral, Qwen, Gemma และ Phi-3
+และการสร้างข้อความ โมเดลเป็นโมเดลของ
 `nn` จึงใช้ `NN_Optimizer`, `NN_Save`, `NN_Load`, `NN_Forward` และ `NN_Summary$` ได้
 เลข token เป็น tensor
 
 - tokenizer: `LLM_CharTokenizer(txt$)` (อักขระละหนึ่ง token),
   `LLM_TrainBPE(txt$, vocabSize[, minCount])` (byte-level BPE แบบ GPT-2 ที่เรียนจากข้อความ),
-  `LLM_LoadTokenizer(folder$)` (`vocab.json` + `merges.txt` หรือ `tokenizer.json` ของ
-  Hugging Face; tokenizer ของ GPT-2 ให้เลขตรงกับ Python), `LLM_SaveTokenizer tok, folder$`,
+  `LLM_LoadTokenizer(folder$)` (`vocab.json` + `merges.txt`, `tokenizer.json` ของ
+  Hugging Face หรือไฟล์ `.gguf`; tokenizer ของ GPT-2 ให้เลขตรงกับ Python), `LLM_SaveTokenizer tok, folder$`,
   `LLM_Encode(tok, txt$)`, `LLM_Decode$(tok, ids)`, `LLM_VocabSize`,
   `LLM_TokenText$(tok, id)`, `LLM_TokenId(tok, piece$)` (-1 ถ้าไม่ใช่ token เดียว),
   `LLM_FreeTokenizer` และ `LLM_ReadFile$(file$)` อ่านไฟล์ข้อความทั้งไฟล์
@@ -1174,22 +1176,179 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
   `iters` รอบบนช่วงข้อความที่สุ่มจาก `ids` แล้วคืนค่า loss เฉลี่ย, `LLM_EvalText#` วัดโดยไม่เทรน,
   `LLM_Batch ids, batch, context, x, y` ให้ช่วงข้อความสำหรับลูปที่เขียนเอง
 - การสร้างข้อความ: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP]]])`
-  คืนข้อความที่ต่อจาก prompt (temperature 0 เลือก token ที่น่าจะเป็นที่สุด; หยุดหลัง
-  `<|endoftext|>` และได้ผลเดิมเมื่อใช้ `Tensor_Seed` เดิม) เก็บ key และ value ของ token
+  คืนข้อความที่ต่อจาก prompt (temperature 0 เลือก token ที่น่าจะเป็นที่สุด; หยุดที่ token
+  จบข้อความของโมเดล และได้ผลเดิมเมื่อใช้ `Tensor_Seed` เดิม; `tok` เป็น 0 = ใช้ tokenizer ของโมเดล) เก็บ key และ value ของ token
   ก่อนหน้าไว้ token ใหม่แต่ละตัวจึงคำนวณแค่ขั้นเดียว `LLM_GenerateIds` ทำงานกับ tensor ของ
   token และ `LLM_Logits(model, ids)` ให้คะแนน
-- GPT-2: `LLM_LoadGPT2(folder$)` อ่านโฟลเดอร์ GPT-2 ของ Hugging Face (`config.json` +
-  `model.safetensors` เช่น gpt2, distilgpt2, gpt2-medium) แล้วโหลด tokenizer จากโฟลเดอร์
-  เดียวกัน `LLM_SaveGPT2 model, folder$` เขียนโฟลเดอร์ที่ `GPT2LMHeadModel.from_pretrained`
-  อ่านได้ ผลที่ได้ตรงกับ `transformers` ของ PyTorch ถ้าสั่ง `Tensor_Device "gpu"` ก่อนโหลด
-  (หรือสั่ง `NN_To gpt2, "gpu"` ภายหลัง) การสร้างข้อความจะทำบน GPU โดยเก็บน้ำหนักและ cache
-  ของ key/value ไว้บน GPU
+- การโหลด: `LLM_Load(path$[, options$])` อ่านโฟลเดอร์ Hugging Face (`config.json` +
+  `model.safetensors`) หรือไฟล์ `.gguf` แล้วแนบ tokenizer ที่มากับโมเดลให้เอง ฟังก์ชันที่รับ
+  `tok` จึงส่ง `0` ได้ (`LLM_Tokenizer(model)` คืน tokenizer นั้น, `LLM_SetTokenizer model, tok`
+  แนบให้โมเดลที่สร้างเอง) options เป็นคำคั่นด้วยช่องว่าง: `q8_0` quantize น้ำหนักของโฟลเดอร์
+  ตอนโหลด, `cpu` หรือ `gpu` เลือกอุปกรณ์ โมเดลที่ดูใหญ่เกินหน่วยความจำว่างยังโหลดต่อ
+  โดยมีคำเตือนอยู่ใน `LastError` ส่วน `LLM_SaveGPT2 model, folder$` เขียน GPT เป็นโฟลเดอร์ที่
+  `GPT2LMHeadModel.from_pretrained` อ่านได้ ผลที่ได้ตรงกับ `transformers` ของ PyTorch
+- `LLM_Info$(model)` บอกข้อมูลโมเดลในบรรทัดเดียว (ตระกูล, จำนวนชั้น, head, ความกว้าง,
+  จำนวน token, context, ชนิดน้ำหนัก, ขนาด, อุปกรณ์ และ `chat template` หรือ
+  `fallback chat format`) `LLM_ChatPrompt$(model, system$, text$)` แสดงข้อความที่เทมเพลตแชต
+  ของโมเดลสร้างจาก system และข้อความหนึ่งข้อความ โมเดลที่ไม่มีเทมเพลตใช้รูปแบบสำรอง
+  `system` บรรทัดว่าง `User: text` แล้ว `Assistant:` อยากคุยกับโมเดล ใช้ `DIM bot AS AI`
+  แล้ว `bot.UseModel m` (ดูหัวข้อ ai)
 
-<!-- docs-test: skip needs the GPT-2 files -->
+โมเดลที่โหลดได้:
+
+| ตระกูล | `model_type` / สถาปัตยกรรมใน GGUF | ตัวอย่าง |
+| --- | --- | --- |
+| GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
+| Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
+| Mistral | `mistral` | Mistral 7B |
+| Mixtral | `mixtral` (GGUF: `llama` ที่มี experts) | Mixtral 8x7B |
+| Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
+| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 (เฉพาะส่วนข้อความ ไม่โหลดส่วนที่ดูภาพ) |
+| Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
+| DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
+
+ไฟล์ GGUF เก็บน้ำหนักเป็น F32, F16, BF16, ชนิด Q4_0 ถึง Q8_0, ชนิด K (Q2_K ถึง Q8_K) หรือชนิด IQ ได้ และคงชนิดนั้น
+ไว้ในหน่วยความจำ น้ำหนักของโฟลเดอร์ (F32, F16, BF16) เป็น Q8_0 ได้ด้วยตัวเลือก `q8_0`
+ซึ่งเล็กลงราวหนึ่งในสี่
+บน GPU น้ำหนัก F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K และ Q6_K ก็คงชนิดเดิมเช่นกัน
+ส่วนโมเดลที่มีน้ำหนักชนิดอื่นจะทำงานบน CPU ถ้าไม่ได้ระบุ `cpu` หรือ `gpu` โมเดลที่มีพารามิเตอร์ไม่ถึงราว
+4 ล้านตัวจะอยู่บน CPU เพราะ CPU ทำงานกับโมเดลเล็กขนาดนั้นได้เร็วกว่า GPU
+
+<!-- docs-test: skip needs a model file -->
 ```basic
 '$IMPORT:'llm'
-gpt2 = LLM_LoadGPT2("gpt2")       ' config.json, model.safetensors
-tok = LLM_LoadTokenizer("gpt2")   ' vocab.json, merges.txt
+m = LLM_Load("qwen2.5-0.5b-instruct-q8_0.gguf")   ' หรือโฟลเดอร์: LLM_Load("gpt2")
+PRINT LLM_Info$(m)
+PRINT LLM_ChatPrompt$(m, "Be brief.", "Hi!")
 Tensor_Seed 1
-PRINT LLM_Generate$(gpt2, tok, "The meaning of life is", 40, 0.7, 50, 0.9)
+PRINT LLM_Generate$(m, 0, "The meaning of life is", 40, 0.7, 50, 0.9)
 ```
+
+## ai
+
+<!-- docs-test: skip needs an API key or a model download -->
+```basic
+'$IMPORT:'ai'
+DIM bot AS AI
+bot.Say "สวัสดี แนะนำตัวหน่อย"
+```
+
+คำสั่งชุดเดียวใช้ได้กับ AI ทุกแบบ ทั้งโมเดลที่รันในเครื่องนี้และบริการออนไลน์ `bot.Say`
+ถามแล้วพิมพ์คำตอบออกมาทีละคำ ถ้าไม่ได้สั่ง `bot.Use` บอตจะใช้ตัวแปรสภาพแวดล้อม
+`QBNEX_AI` ถ้าไม่มีก็ใช้บริการแรกที่มี key ในสภาพแวดล้อม (`ANTHROPIC_API_KEY` ต่อด้วย
+`OPENAI_API_KEY` คู่กับ `OPENAI_MODEL` แล้วจึง `GEMINI_API_KEY`/`GOOGLE_API_KEY`)
+ไม่มีการโหลดหรือเชื่อมต่อใดๆ จนกว่าจะถามคำถามแรก (หรือสั่ง `bot.Load`)
+
+เลือกว่าใครตอบด้วย `bot.Use spec$`:
+
+| `spec$` | ใครตอบ |
+| --- | --- |
+| `"anthropic"`, `"openai:gpt-x"`, `"gemini"` | บริการออนไลน์ เขียน `บริการ:โมเดล` โดยแยกที่ `:` ตัวแรก |
+| `"openrouter"`, `"groq"`, `"mistral"`, `"deepseek"` | บริการออนไลน์อื่น (แบบเดียวกับ OpenAI) |
+| `"ollama:llama3.2:3b"`, `"lmstudio"`, `"llamacpp"` | เซิร์ฟเวอร์ในเครื่องนี้ |
+| `"qwen-0.5b"`, `"qwen-1.5b"`, `"llama-1b"`, `"llama-3b"` | โมเดลเล็ก ดาวน์โหลดครั้งเดียวแล้วรันในเครื่อง (`AI_Models` บอกรายชื่อ) |
+| `"hf:owner/repo/file.gguf"` | ไฟล์โมเดลใดก็ได้บน Hugging Face ดาวน์โหลดครั้งเดียว |
+| `"C:\models\x.gguf"` หรือโฟลเดอร์ | ไฟล์โมเดลหรือโฟลเดอร์แบบ Hugging Face ในเครื่อง |
+
+`bot.UseModel m` ใช้โมเดลจาก `LLM_Load` หรือโมเดลที่เทรนเองด้วย `llm` ไฟล์ที่ดาวน์โหลด
+เก็บใน `QBNEX_MODELS` (ค่าเริ่มต้นคือโฟลเดอร์ `qbnex/models` ใน cache ของผู้ใช้) แสดงความคืบหน้า
+โหลดต่อได้เมื่อขาดกลางทาง และใช้ `HF_TOKEN` กับโมเดลที่ต้องขอสิทธิ์ `AI_Download$(name$)`
+ดาวน์โหลดไว้ล่วงหน้า
+
+| คำสั่ง | ทำอะไร |
+| --- | --- |
+| `bot.Say q$` | ถามแล้วพิมพ์คำตอบตามที่ได้มา |
+| `a$ = bot.Ask(q$)` | ถามแล้วรอคำตอบทั้งหมด |
+| `bot.Start q$` แล้ว `DO WHILE bot.More: PRINT bot.Piece;: LOOP` | รับคำตอบทีละชิ้นในลูปของตัวเอง |
+| `bot.Last` | คำตอบเต็มล่าสุด |
+| `bot.System t$` | บอกว่า AI ควรเป็นใครหรือทำอะไร ตลอดการสนทนา |
+| `bot.Temperature v#`, `bot.MaxTokens n` | 0 = ตอบเหมือนเดิมทุกครั้ง; ความยาวคำตอบสูงสุด |
+| `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, ที่อยู่เซิร์ฟเวอร์, เวลารอเป็นวินาที |
+| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) สำหรับ `bot.Serve`: `listen`, `api_key` และสำหรับ `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
+| `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป ใช้ได้กับบริการออนไลน์เท่านั้น |
+| `bot.Add role$, t$` | เพิ่มบรรทัดตัวอย่าง (`user` หรือ `ai`) โดยไม่ถาม |
+| `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | เริ่มใหม่; เก็บบทสนทนาเป็น JSON แล้วใส่คืน |
+| `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | ใครตอบ; จำนวน token ของคำถามและคำตอบล่าสุด |
+| `bot.Error`, `bot.Free` | สาเหตุที่คำสั่งล่าสุดไม่สำเร็จ (`""` = สำเร็จ); ปล่อยทิ้ง |
+
+ข้อผิดพลาดไม่ทำให้โปรแกรมหยุด: `Ask` คืน `""`, `Say` พิมพ์ `[AI error] ...` และ
+`bot.Error` กับ `LastError` เก็บข้อความไว้ API key จะไม่ปรากฏใน error, `bot.Info` หรือ
+history บอตแต่ละตัวมีบทสนทนาของตัวเอง `DIM team(1 TO 2) AS AI` จึงได้บอตสองตัวที่คุยกันเองได้
+ใช้ไม่ได้ใน web build
+
+### ให้ AI เรียกโปรแกรมของเรา
+
+<!-- docs-test: skip needs an API key or a model download -->
+```basic
+bot.Tool "weather", "อากาศตอนนี้ของเมืองที่ระบุ", "city"
+a$ = bot.Ask("ที่เชียงใหม่ฝนตกไหม")
+DO WHILE bot.ToolCalled
+    IF bot.ToolName = "weather" THEN bot.ToolResult "ฝนตกเล็กน้อย 24 องศา"
+    a$ = bot.Continue
+LOOP
+PRINT a$
+```
+
+`bot.Tool name$, description$, params$` เสนอเครื่องมือให้ AI ใช้กับทุกคำถามต่อจากนี้
+`params$` เป็นชื่ออาร์กิวเมนต์คั่นด้วยจุลภาค (ทุกตัวเป็นสตริง) หรือ JSON schema เต็มที่ขึ้นต้นด้วย `{`
+หรือเว้นว่างถ้าไม่มีอาร์กิวเมนต์ เมื่อ AI ขอใช้เครื่องมือแทนการตอบ `bot.ToolCalled` จะเป็น -1
+`bot.ToolName`, `bot.ToolArg(name$)` และ `bot.ToolArgs` (JSON) บอกว่าขออะไร
+`bot.ToolResult t$` ส่งผลของเครื่องมือนั้น (ถ้าขอหลายตัว ตัวถัดไปจะแสดงแทน) แล้ว `bot.Continue`
+ส่งผลทั้งหมดกลับไปและรอคำตอบ ซึ่งอาจขอเครื่องมืออีกก็ได้ `bot.Say` ที่ได้คำขอเครื่องมือจะพิมพ์
+`[AI wants tool name]` ถ้าถามคำถามใหม่โดยไม่ส่งผล AI จะได้รับข้อความว่าโปรแกรมไม่ได้ส่งผลให้
+ใช้ได้กับ Anthropic, OpenAI (และบริการแบบเดียวกัน), Gemini และโมเดลในเครื่องที่ chat template
+รับ tools ได้ เช่น Qwen 2.5 และ Llama 3.1 ส่วนโมเดลอื่นตอบ `this model was not trained to call tools`
+ดูตัวอย่างเต็มใน [`ai_tools.bas`](../../../examples/stdlib/ai_tools.bas)
+
+### เปิดโมเดลในเครื่องให้โปรแกรมอื่นใช้
+
+<!-- docs-test: skip waits for ESC and needs a model download -->
+```basic
+bot.Use "qwen-0.5b"
+bot.Serve 9931
+```
+
+`bot.Serve port&` (ถ้าไม่ใส่คือ 9931) ตอบตาม chat API ของ OpenAI ที่ `http://127.0.0.1:port/v1`
+จนกว่าจะกด ESC: `POST /v1/chat/completions` (รับ `stream`, `temperature`, `top_p`,
+`max_completion_tokens` หรือ `max_tokens` และ `tools` ถ้าโมเดลรับได้) กับ `GET /v1/models`
+พิมพ์หนึ่งบรรทัดต่อทุก request แต่ละ request มีบทสนทนาของตัวเอง บทสนทนาของบอตเองไม่เปลี่ยน
+โปรแกรม QBNex อื่นเรียกได้ด้วย `bot.Use "llamacpp"` (เพิ่ม `bot.Server` ถ้าใช้พอร์ตอื่นหรืออยู่คนละเครื่อง)
+เครื่องนี้เท่านั้นที่ต่อได้ ตั้ง `bot.Option "listen", "0.0.0.0"` เพื่อเปิดให้เครื่องอื่นในเครือข่าย (จะมีคำเตือน)
+และ `bot.Option "api_key", k$` เพื่อบังคับให้ทุก request ส่ง `Authorization: Bearer k$`
+ใช้ได้กับโมเดลในเครื่องเท่านั้น
+
+### สอนเรื่องใหม่ให้โมเดลในเครื่อง
+
+<!-- docs-test: skip needs a model download and minutes of training -->
+```basic
+bot.Use "qwen-0.5b"
+bot.Example "ร้านเปิดกี่โมง", "เปิด 9 โมงถึง 2 ทุ่มทุกวันค่ะ"
+bot.ExamplesFrom "faq.jsonl"
+bot.Train 3
+bot.SaveSkill "shop_skill"
+' ครั้งหน้า: bot.Use "qwen-0.5b+shop_skill"
+```
+
+`bot.Example q$, a$` เก็บคำถามกับคำตอบที่อยากให้โมเดลเรียน (ใช้ข้อความ `bot.System` ตอนนั้นด้วย)
+`bot.ExamplesFrom path$` อ่านไฟล์ JSON Lines บรรทัดละหนึ่งตัวอย่าง: `{"q": "...", "a": "..."}`
+หรือ `{"messages": [...]}` ที่ข้อความสุดท้ายเป็นคำตอบ `bot.Train epochs&` (ถ้าไม่ใส่คือ 3) วนเรียนตัวอย่าง
+ทั้งหมดตามจำนวนรอบ หลัง step แรกจะพิมพ์เวลาโดยประมาณ และพิมพ์ loss ทุกรอบ (ยิ่งต่ำยิ่งดี) จากนั้นบอต
+ตอบด้วยสิ่งที่เรียนแล้ว โมเดลเรียนเฉพาะคำตอบ ส่วนคำถามเป็นสิ่งที่ให้ไว้ `bot.SaveSkill folder$` บันทึก
+สิ่งที่เรียนเป็น LoRA adapter (`adapter_model.safetensors` กับ `adapter_config.json` แบบเดียวกับที่
+PEFT และเครื่องมืออื่นอ่าน) แล้ว `bot.Use "model+folder"` โหลดโมเดลพร้อม adapter นั้น
+`LLM_Load(path$, "lora=folder")` ทำแบบเดียวกันสำหรับ `llm` (ใส่ `lora=` ไว้ท้ายสุด path ของโฟลเดอร์
+มีช่องว่างได้) adapter ที่เทรนที่อื่นด้วย PEFT ก็โหลดแบบนี้ได้
+
+น้ำหนักของโมเดลเองไม่เปลี่ยนและคงชนิดที่เก็บไว้ (GGUF แบบ q4 หรือ q8 เทรนได้ทั้งอย่างนั้น) ที่เรียนคือ
+เมทริกซ์เล็กๆ ที่เพิ่มบน projection ตั้งค่าได้ด้วย `bot.Option`: `lora_rank` (8), `lora_alpha` (16),
+`learning_rate` (0.0002; ถ้ามีตัวอย่างน้อย 0.001 ขึ้นไปจะเรียนเร็วกว่า), `batch` (4 ตัวอย่างต่อ step),
+`lora_targets` (ทุก projection ของ attention ที่โมเดลมี: `q_proj,k_proj,v_proj,o_proj` ส่วน DeepSeek ใช้
+`q_a_proj,q_b_proj,kv_a_proj_with_mqa,kv_b_proj` แทน `q_proj,k_proj,v_proj`; เพิ่ม `gate_proj,up_proj,down_proj`
+เพื่อเรียนได้มากขึ้น) การเทรนและการตอบด้วย adapter ทำที่เดียวกับที่โมเดลอยู่ คือบน GPU ถ้าโหลดไว้ที่นั่น
+ไม่อย่างนั้นก็บน CPU เทรนได้กับ Llama, Mistral, Mixtral, Qwen 2 และ 3, Gemma 1 ถึง 3, Phi-3 และ DeepSeek V2
+กับ V3 ในโมเดลแบบ mixture of experts `gate_proj,up_proj,down_proj` ใส่ adapter ให้ทุก expert (gate กับ up
+อยู่ในเมทริกซ์เดียวกันจึงต้องเลือกทั้งคู่หรือไม่เลือกเลย) และให้ shared expert ของ DeepSeek โดยบันทึกแบบที่
+`target_parameters` ของ PEFT เขียน ส่วน Phi-3 บันทึกบน `qkv_proj` กับ `gate_up_proj` ที่รวมกันอยู่ แบบเดียวกับ PEFT
+step แรกจะเตือนถ้าการเทรนดูจะใช้หน่วยความจำเกินที่ว่างอยู่ และเตือนโมเดลที่ใหญ่กว่าราว 1.5 พันล้าน
+พารามิเตอร์ซึ่งเทรนบน CPU ช้ามาก บริการออนไลน์ตอบ `only models on this computer can be trained`
+ดูตัวอย่างใน [`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas)

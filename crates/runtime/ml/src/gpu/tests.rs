@@ -683,6 +683,255 @@ fn without_a_gpu_tensors_stay_on_the_cpu() {
     assert_eq!(back.data(), rand_t(&[3, 4], 170).data());
 }
 
+// ------------------------------------------------------------ decoder models on the GPU
+
+fn tiny_decoder(fam: &str, quant: Option<llm::WKind>) -> llm::Decoder {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm").join(format!("tiny_{fam}"));
+    llm::Decoder::from_hf(&dir, quant).unwrap_or_else(|e| panic!("{fam}: {e}"))
+}
+
+fn largest_gap(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+}
+
+/// The first `prompt` positions at once (every position's scores), then one token at a time.
+fn decoder_rows(d: &llm::Decoder, seq: &[u32], prompt: usize) -> Vec<f32> {
+    let mut cache = d.new_cache(seq.len());
+    let mut rows = d.infer(&seq[..prompt], &mut cache, true).unwrap();
+    for &t in &seq[prompt..] {
+        rows.extend(d.infer(&[t], &mut cache, false).unwrap());
+    }
+    rows
+}
+
+/// Tokens a second of greedy decoding after a four-token prompt, until the cache is full.
+fn decode_speed(d: &llm::Decoder) -> f64 {
+    let mut cache = d.new_cache(d.cfg.context);
+    let mut scores = d.infer(&[1, 2, 3, 4], &mut cache, false).unwrap();
+    let t0 = std::time::Instant::now();
+    let mut n = 0;
+    while cache.len < cache.cap {
+        let next = llm::sample(&scores, llm::Sampling { temperature: 0.0, ..Default::default() }).unwrap();
+        scores = d.infer(&[next], &mut cache, false).unwrap();
+        n += 1;
+    }
+    n as f64 / t0.elapsed().as_secs_f64()
+}
+
+#[test]
+fn decoder_inference_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for fam in ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3"] {
+        let cpu = tiny_decoder(fam, None);
+        let gpu = tiny_decoder(fam, None);
+        gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{fam}: {e}"));
+        assert!(gpu.on_gpu(), "{fam}: the weights should be on the GPU");
+        assert!(!cpu.on_gpu());
+        let seq: Vec<u32> = (0..12u32).map(|i| (i * 37 + 5) % cpu.cfg.vocab as u32).collect();
+        // the whole sequence at once, every position
+        let (mut cc, mut gc) = (cpu.new_cache(16), gpu.new_cache(16));
+        let want = cpu.infer(&seq, &mut cc, true).unwrap();
+        let got = gpu.infer(&seq, &mut gc, true).unwrap();
+        let diff = largest_gap(&got, &want);
+        assert!(diff <= 1e-3, "{fam}: one-shot logits differ by {diff}");
+        // only the last position of a prompt
+        let (mut cc, mut gc) = (cpu.new_cache(16), gpu.new_cache(16));
+        let diff = largest_gap(&gpu.infer(&seq, &mut gc, false).unwrap(), &cpu.infer(&seq, &mut cc, false).unwrap());
+        assert!(diff <= 1e-3, "{fam}: last-position logits differ by {diff}");
+        // a prompt of four, then token by token through the cache kept on the GPU
+        let diff = largest_gap(&decoder_rows(&gpu, &seq, 4), &decoder_rows(&cpu, &seq, 4));
+        assert!(diff <= 1e-3, "{fam}: token-by-token logits differ by {diff}");
+        // a model handle moves its decoder with it, and back
+        let m = llm::decoder::model(tiny_decoder(fam, None));
+        let mut g = Graph::new();
+        m.to(&mut g, Device::Gpu).unwrap();
+        let Layer::Decoder(d) = &m.layers[0] else { unreachable!() };
+        assert!(d.on_gpu(), "{fam}: Model::to should move the decoder");
+        assert_eq!(m.device(&g), Device::Gpu);
+        m.to(&mut g, Device::Cpu).unwrap();
+        assert!(!d.on_gpu());
+        let (c, gs) = (decode_speed(&cpu), decode_speed(&gpu));
+        eprintln!("tiny_{fam}: CPU {c:.0} tokens/s, GPU {gs:.0} tokens/s");
+    }
+}
+
+#[test]
+fn scaled_rope_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for kind in ["linear", "dynamic", "yarn", "longrope"] {
+        let fam = format!("llama_rope_{kind}");
+        let cpu = tiny_decoder(&fam, None);
+        let gpu = tiny_decoder(&fam, None);
+        gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(gpu.on_gpu(), "{kind}");
+        // past the trained 16 positions, where each scaling changes the rotation
+        let seq: Vec<u32> = (0..40u32).map(|i| (i * 37 + 5) % cpu.cfg.vocab as u32).collect();
+        let (mut cc, mut gc) = (cpu.new_cache(40), gpu.new_cache(40));
+        let diff = largest_gap(&gpu.infer(&seq, &mut gc, true).unwrap(), &cpu.infer(&seq, &mut cc, true).unwrap());
+        assert!(diff <= 1e-3, "{kind}: one-shot logits differ by {diff}");
+        let diff = largest_gap(&decoder_rows(&gpu, &seq, 4), &decoder_rows(&cpu, &seq, 4));
+        assert!(diff <= 1e-3, "{kind}: token-by-token logits differ by {diff}");
+    }
+}
+
+#[test]
+fn quantized_matvec_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    use llm::WKind;
+    let mut r = rng::Rng::new(77);
+    let (rows, cols, m) = (7, 512, 3);
+    let x: Vec<f32> = (0..m * cols).map(|_| r.normal()).collect();
+    let xb = upload(&x);
+    for kind in [WKind::F16, WKind::Bf16, WKind::Q8_0, WKind::Q4_0, WKind::Q4K, WKind::Q5K, WKind::Q6K, WKind::Q4_1, WKind::Q5_0, WKind::Q5_1] {
+        let bytes = crate::llm::weights::tests::random(kind, rows, cols, &mut r);
+        let w = llm::weights::Matrix::new(kind, rows, cols, bytes.clone()).unwrap();
+        let want = w.matmul_t(&x, m);
+        let code = kernels::packed_kind(kind.name()).unwrap();
+        let words: Vec<u32> = bytes.chunks(4).map(|c| c.iter().rev().fold(0u32, |a, &b| (a << 8) | b as u32)).collect();
+        let wq = upload_u32(&words);
+        let got = download(&kernels::qmatvec(&xb, 0, m, cols, rows, &wq, code, bytes.len() / rows, None, None));
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g - w).abs() <= 1e-4 * w.abs().max(1.0), "{}: {g} against {w}", kind.name());
+        }
+        // one row of the input from an offset, and an embedding row
+        let one = download(&kernels::qmatvec(&xb, cols, 1, cols, rows, &wq, code, bytes.len() / rows, None, None));
+        assert!(largest_gap(&one, &want[rows..2 * rows]) <= 1e-4 * want.iter().fold(1.0f32, |a, v| a.max(v.abs())), "{}", kind.name());
+        let row = download(&kernels::embed_q(&upload_u32(&[4]), &wq, code, bytes.len() / rows, 1, cols));
+        assert_eq!(row, w.row(4), "{}", kind.name());
+    }
+}
+
+/// The tiny Llama of a GGUF file of the fixtures.
+fn tiny_gguf(name: &str) -> llm::Decoder {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm/gguf").join(name);
+    llm::Decoder::from_gguf(&p).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// The GPU's logits of `gpu` against the CPU's of `cpu`: all at once, and token by token.
+fn same_on_both(cpu: &llm::Decoder, gpu: &llm::Decoder, what: &str) {
+    gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(gpu.on_gpu(), "{what}: the weights should be on the GPU");
+    let seq: Vec<u32> = (0..12u32).map(|i| (i * 37 + 5) % cpu.cfg.vocab as u32).collect();
+    let (mut cc, mut gc) = (cpu.new_cache(16), gpu.new_cache(16));
+    let diff = largest_gap(&gpu.infer(&seq, &mut gc, true).unwrap(), &cpu.infer(&seq, &mut cc, true).unwrap());
+    assert!(diff <= 1e-3, "{what}: one-shot logits differ by {diff}");
+    let diff = largest_gap(&decoder_rows(gpu, &seq, 4), &decoder_rows(cpu, &seq, 4));
+    assert!(diff <= 1e-3, "{what}: token-by-token logits differ by {diff}");
+    let (c, g) = (decode_speed(cpu), decode_speed(gpu));
+    eprintln!("{what}: CPU {c:.0} tokens/s, GPU {g:.0} tokens/s");
+}
+
+#[test]
+fn quantized_decoder_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for name in ["tiny_llama_q8_0.gguf", "tiny_llama_q4_0.gguf", "tiny_qwen2_f16.gguf", "tiny_llama_q4_k.gguf", "tiny_llama_q5_k.gguf", "tiny_llama_q6_k.gguf"] {
+        same_on_both(&tiny_gguf(name), &tiny_gguf(name), name);
+    }
+    // made q8_0 while loading a folder
+    same_on_both(&tiny_decoder("llama", Some(llm::WKind::Q8_0)), &tiny_decoder("llama", Some(llm::WKind::Q8_0)), "tiny_llama made q8_0");
+}
+
+#[test]
+fn mixtral_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    same_on_both(&tiny_decoder("mixtral", None), &tiny_decoder("mixtral", None), "tiny_mixtral");
+    same_on_both(&tiny_gguf("tiny_mixtral_f32.gguf"), &tiny_gguf("tiny_mixtral_f32.gguf"), "tiny_mixtral gguf");
+}
+
+/// Latent attention, with and without a smaller query width, YaRN, and both
+/// ways GGUF files store kv_b_proj; their experts have a shared part.
+#[test]
+fn deepseek_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for fam in ["deepseek_v2", "deepseek_v3", "deepseek_v3_yarn"] {
+        same_on_both(&tiny_decoder(fam, None), &tiny_decoder(fam, None), fam);
+    }
+    for name in ["tiny_deepseek_v2_f32.gguf", "tiny_deepseek_v3_f32.gguf", "tiny_deepseek_v3_yarn_f32.gguf", "tiny_deepseek_v3_yarn_new_f32.gguf"] {
+        same_on_both(&tiny_gguf(name), &tiny_gguf(name), name);
+    }
+    // made q8_0 while loading: the latent projections are packed too
+    same_on_both(&tiny_decoder("deepseek_v3", Some(llm::WKind::Q8_0)), &tiny_decoder("deepseek_v3", Some(llm::WKind::Q8_0)), "tiny_deepseek_v3 made q8_0");
+}
+
+/// Training an adapter with the model on the GPU gives the CPU's loss and
+/// gradients, and the model runs with the adapter on the GPU as on the CPU:
+/// f32 weights, q8_0 and q4_k ones, a mixture of experts (adapters on the
+/// experts too), and latent attention.
+#[test]
+fn adapters_train_and_run_on_the_gpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    use llm::decoder::lora::Lora;
+    use llm::decoder::train::{Example, Grads, loss_and_grads};
+    let ex = Example { ids: vec![1, 17, 42, 9, 63, 5, 88, 23, 2], answer_from: 5 };
+    type Load = fn() -> llm::Decoder;
+    let models: Vec<(&str, Load)> = vec![
+        ("tiny_llama", || tiny_decoder("llama", None)),
+        ("tiny_llama q8_0", || tiny_gguf("tiny_llama_q8_0.gguf")),
+        ("tiny_llama q4_k", || tiny_gguf("tiny_llama_q4_k.gguf")),
+        ("tiny_mixtral", || tiny_decoder("mixtral", None)),
+        ("tiny_deepseek_v2", || tiny_decoder("deepseek_v2", None)),
+        ("tiny_deepseek_v3", || tiny_decoder("deepseek_v3", None)),
+    ];
+    for (what, load) in models {
+        let (cpu, gpu) = (load(), load());
+        gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(gpu.on_gpu(), "{what}");
+        // every projection, the experts' too
+        let mut targets = llm::decoder::lora::default_targets(&cpu);
+        targets.extend(["gate_proj", "up_proj", "down_proj"].map(String::from));
+        let mut l = Lora::new(&cpu, 4, 8.0, &targets, 3).unwrap();
+        let mut r = rng::Rng::new(4);
+        for p in l.layers.iter_mut().flatten().flatten().chain(l.experts.iter_mut().flatten().flatten().flatten()) {
+            p.b.iter_mut().for_each(|v| *v = (r.uniform() - 0.5) * 0.2);
+        }
+        let (mut gc, mut gg) = (Grads::zero(&l), Grads::zero(&l));
+        let (lc, _) = loss_and_grads(&cpu, &l, &ex, 1.0, Some(&mut gc)).unwrap();
+        let (lg, _) = loss_and_grads(&gpu, &l, &ex, 1.0, Some(&mut gg)).unwrap();
+        assert!((lc - lg).abs() <= 1e-3 * lc.abs().max(1.0), "{what}: loss {lc} on the CPU, {lg} on the GPU");
+        let flat = |g: &Grads| g.layers.iter().flatten().flatten().chain(g.experts.iter().flatten().flatten().flatten()).flat_map(|(a, b)| a.iter().chain(b)).copied().collect::<Vec<f32>>();
+        let (fc, fg) = (flat(&gc), flat(&gg));
+        let top = fc.iter().fold(1.0f32, |a, v| a.max(v.abs()));
+        let diff = largest_gap(&fg, &fc);
+        assert!(diff <= 1e-3 * top, "{what}: gradients differ by {diff} (largest {top})");
+        cpu.set_lora(Some(l.clone())).unwrap();
+        gpu.set_lora(Some(l)).unwrap();
+        let seq: Vec<u32> = (0..12u32).map(|i| (i * 37 + 5) % cpu.cfg.vocab as u32).collect();
+        let (mut cc, mut gc) = (cpu.new_cache(16), gpu.new_cache(16));
+        let diff = largest_gap(&gpu.infer(&seq, &mut gc, true).unwrap(), &cpu.infer(&seq, &mut cc, true).unwrap());
+        assert!(diff <= 1e-3, "{what}: logits with the adapter differ by {diff}");
+        let diff = largest_gap(&decoder_rows(&gpu, &seq, 4), &decoder_rows(&cpu, &seq, 4));
+        assert!(diff <= 1e-3, "{what}: token-by-token logits with the adapter differ by {diff}");
+    }
+}
+
+#[test]
+fn quantized_decoder_stays_on_the_cpu() {
+    // runs with or without an adapter: the refusal does not depend on one
+    let d = tiny_gguf("tiny_llama_q2_k.gguf");
+    let e = d.to_device(Device::Gpu).unwrap_err();
+    assert!(e.0.contains("weights run on the CPU only"), "{e}");
+    assert!(!d.on_gpu());
+    let mut cache = d.new_cache(8);
+    assert_eq!(d.infer(&[1, 2, 3], &mut cache, false).unwrap().len(), d.cfg.vocab);
+    // the CPU is always a place it can go
+    d.to_device(Device::Cpu).unwrap();
+}
+
 // ------------------------------------------------------------ evaluation on the GPU
 
 /// Whole numbers in [0, n) with repeats, so ties are common.

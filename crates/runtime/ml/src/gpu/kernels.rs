@@ -484,3 +484,127 @@ pub fn attend_cached(qkv: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, d: u
     launch(&sh::ATTEND_CACHED, &params, &[qkv, kc, vc, &o], row_groups(rows));
     o
 }
+/// RMSNorm of `rows` rows of `c` values: each row over its root mean square
+/// (plus `eps`) times `w`, or times `1 + w` when `plus_one`.
+pub fn rms_norm(x: &Buf, w_: &Buf, rows: usize, c: usize, eps: f32, plus_one: bool) -> Arc<Buf> {
+    let y = alloc(rows * c);
+    launch(&sh::RMS_NORM, &[w(rows), w(c), fb(eps), u32::from(plus_one)], &[x, w_, &y], row_groups(rows));
+    y
+}
+
+/// Rotary positions for `t` rows of `heads` heads of `head_dim` values: the
+/// first `rot_dims` values of each head turn by the angles of table row
+/// `past + i` (`cos`, `sin` [rows, rot_dims / 2]), in halves or in
+/// neighbouring pairs (`interleaved`); the rest are copied.
+#[allow(clippy::too_many_arguments)]
+pub fn rope(x: &Buf, t: usize, heads: usize, head_dim: usize, rot_dims: usize, past: usize, cos: &Buf, sin: &Buf, interleaved: bool) -> Arc<Buf> {
+    rope_at(x, t, heads, head_dim, 0, rot_dims, past, cos, sin, interleaved)
+}
+
+/// [`rope`] turning the `rot_dims` values of each head from value `start` on.
+#[allow(clippy::too_many_arguments)]
+pub fn rope_at(x: &Buf, t: usize, heads: usize, head_dim: usize, start: usize, rot_dims: usize, past: usize, cos: &Buf, sin: &Buf, interleaved: bool) -> Arc<Buf> {
+    let count = t * heads * head_dim;
+    let o = alloc(count);
+    let params = [w(count), w(head_dim), w(rot_dims / 2), w(past), u32::from(interleaved), w(heads * head_dim), w(start)];
+    launch(&sh::ROPE, &params, &[x, cos, sin, &o], groups(count));
+    o
+}
+
+/// The gated activation of a feed-forward block: SiLU(`gate`) * `up`, or
+/// GELU (tanh form) when `gelu`; `n` values.
+pub fn swiglu(gate: &Buf, up: &Buf, n: usize, gelu: bool) -> Arc<Buf> {
+    let o = alloc(n);
+    launch(&sh::SWIGLU, &[w(n), u32::from(gelu)], &[gate, up, &o], groups(n));
+    o
+}
+
+/// Writes `t` rows of keys `k` and values `v` [t, kv_heads * d] into the
+/// caches `kc`, `vc` [kv_heads, cap, d] at positions `past ..`.
+#[allow(clippy::too_many_arguments)]
+pub fn kv_store(k: &Buf, v: &Buf, kc: &Buf, vc: &Buf, t: usize, kv_heads: usize, d: usize, cap: usize, past: usize) {
+    let kd = kv_heads * d;
+    let count = t * kd;
+    launch(&sh::KV_STORE, &[w(count), w(kd), w(d), w(cap), w(past)], &[k, v, kc, vc], groups(count));
+}
+
+/// Causal attention of the `t` queries `q` [t, heads * d] over the cached
+/// keys and values [kv_heads, cap, d], each group of `heads / kv_heads` query
+/// heads reading one key/value head. Query `i` sees positions up to
+/// `past + i`, and only the last `window` of them when `window` is not 0.
+/// Scores become `softcap * tanh(s / softcap)` when `softcap` is not 0.
+/// `d` <= 256.
+#[allow(clippy::too_many_arguments)]
+pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv_heads: usize, d: usize, cap: usize, past: usize, scale: f32, window: u32, softcap: f32) -> Arc<Buf> {
+    let rows = t * heads;
+    let o = alloc(rows * d);
+    let params = [w(rows), w(heads), w(d), w(heads / kv_heads.max(1)), w(cap), w(past), fb(scale), window, fb(softcap)];
+    launch(&sh::ATTEND_GQA, &params, &[q, kc, vc, &o], row_groups(rows));
+    o
+}
+
+/// Writes the `t` rows of `kv` [t, lat + rope] (rope part already rotated)
+/// to the latent attention's cache [cap, lat + rope] from position `past`,
+/// the latent part normalized by RMS times `g`.
+#[allow(clippy::too_many_arguments)]
+pub fn mla_store(kv: &Buf, g: &Buf, cache: &Buf, t: usize, lat: usize, rope: usize, eps: f32, past: usize) {
+    launch(&sh::MLA_STORE, &[w(t), w(lat), w(lat + rope), fb(eps), w(past)], &[kv, g, cache], row_groups(t));
+}
+
+/// Latent attention of the `t` queries `q` [t, heads, nope + rope] over the
+/// cache [cap, lat + rope] through `kvb` [heads * (nope + v), lat]: [t, heads * v].
+/// lat <= 1024, nope <= 256, rope <= 128.
+#[allow(clippy::too_many_arguments)]
+pub fn attend_mla(q: &Buf, kvb: &Buf, cache: &Buf, t: usize, heads: usize, nope: usize, rope: usize, v: usize, lat: usize, past: usize, scale: f32) -> Arc<Buf> {
+    let rows = t * heads;
+    let o = alloc(rows * v);
+    let params = [w(rows), w(heads), w(nope), w(rope), w(v), w(lat), w(past), fb(scale)];
+    launch(&sh::ATTEND_MLA, &params, &[q, kvb, cache, &o], row_groups(rows));
+    o
+}
+
+/// The kinds of weights the GPU reads as their file's bytes, by the number
+/// the quantized kernels take.
+pub fn packed_kind(name: &str) -> Option<u32> {
+    Some(match name {
+        "f16" => 1,
+        "bf16" => 2,
+        "q8_0" => 3,
+        "q4_0" => 4,
+        "q4_k" => 5,
+        "q5_k" => 6,
+        "q6_k" => 7,
+        "q4_1" => 8,
+        "q5_0" => 9,
+        "q5_1" => 10,
+        _ => return None,
+    })
+}
+
+/// Rows `x` [m, k] (from value `xoff`) times the `n` rows of `wq`, a matrix of
+/// `kind` ([`packed_kind`]) kept as its file's bytes, `row_bytes` a row; plus
+/// `bias` and then `res` when given: [m, n].
+#[allow(clippy::too_many_arguments)]
+pub fn qmatvec(x: &Buf, xoff: usize, m: usize, k: usize, n: usize, wq: &Buf, kind: u32, row_bytes: usize, bias: Option<&Buf>, res: Option<&Buf>) -> Arc<Buf> {
+    let o = alloc(m * n);
+    let flags = u32::from(res.is_some()) | (u32::from(bias.is_some()) << 1);
+    let params = [w(n), w(k), kind, w(row_bytes), w(xoff), flags, w(m)];
+    let any = bias.or(res).unwrap_or(x);
+    launch(&sh::QMATVEC, &params, &[x, wq, bias.unwrap_or(any), res.unwrap_or(any), &o], [n.div_ceil(2).clamp(1, 65535) as u32, m.clamp(1, 65535) as u32, 1]);
+    o
+}
+
+/// Rows `dy` [m, n] times `wq` [n, k] (kept as [`qmatvec`] keeps it): [m, k].
+pub fn qmatvec_t(dy: &Buf, m: usize, k: usize, n: usize, wq: &Buf, kind: u32, row_bytes: usize) -> Arc<Buf> {
+    let o = alloc(m * k);
+    launch(&sh::QMATVEC_T, &[w(n), w(k), kind, w(row_bytes), w(m)], &[dy, wq, &o], [k.div_ceil(2).clamp(1, 65535) as u32, m.clamp(1, 65535) as u32, 1]);
+    o
+}
+
+/// Rows of the embedding `wq` (as [`qmatvec`] keeps it, `c` values a row) for `ids` (`t` of them).
+pub fn embed_q(ids: &Buf, wq: &Buf, kind: u32, row_bytes: usize, t: usize, c: usize) -> Arc<Buf> {
+    let count = t * c;
+    let o = alloc(count);
+    launch(&sh::EMBED_Q, &[w(count), w(c), kind, w(row_bytes)], &[ids, wq, &o], groups(count));
+    o
+}

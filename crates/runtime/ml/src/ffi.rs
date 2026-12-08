@@ -423,6 +423,7 @@ pub extern "C" fn qb_ml_keep(h: i32, on: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn qb_ml_reset() {
     STATE.with(|s| *s.borrow_mut() = State::default());
+    llm::reset();
 }
 
 // ------------------------------------------------------------ reading
@@ -1058,7 +1059,8 @@ pub extern "C" fn qb_ml_model_free(m: i32) {
             model.free(&mut st.g);
         }
         Ok(())
-    })
+    });
+    llm::model_freed(m);
 }
 
 /// An optimizer for a model's weights: sgd, momentum, nesterov, adam, adamw, rmsprop.
@@ -1069,7 +1071,9 @@ pub extern "C" fn qb_ml_model_free(m: i32) {
 pub unsafe extern "C" fn qb_ml_optimizer(m: i32, p: *const u8, l: i64, lr: f64, weight_decay: f64) -> i32 {
     let kind = unsafe { text(p, l) };
     run(0, |st| {
-        let params = st.model(m)?.params().into_iter().map(|p| p.1).collect();
+        let model = st.model(m)?;
+        model.check_trainable()?;
+        let params = model.params().into_iter().map(|p| p.1).collect();
         let o = Optimizer::new(params, Optimizer::parse_kind(&kind)?, lr as f32, weight_decay as f32);
         Ok(put(&mut st.opts, o))
     })

@@ -1019,6 +1019,304 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
     trusted: false,
 };
 
+// ------------------------------------------------------------ decoder models
+//
+// The pieces a Llama-style block needs beyond the GPT ones: RMSNorm, rotary
+// positions, the gated feed-forward activation, and attention where several
+// query heads share one cached key/value head, optionally over a window.
+
+/// RMSNorm over rows of D values, a workgroup per row: x / rms(x) times the
+/// weight (or 1 + the weight when plus_one is 1). params: rows, D, eps, plus_one
+pub static RMS_NORM: Kernel = Kernel {
+    name: "rms_norm",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> g: array<f32>;
+@group(0) @binding(3) var<storage, read_write> y: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let rows = pu(0u);
+    let d = pu(1u);
+    let one = select(0.0, 1.0, pu(3u) == 1u);
+    for (var r = wg.x; r < rows; r += nw.x) {
+        let base = r * d;
+        var s = 0.0;
+        for (var i = lid; i < d; i += 64u) { let v = x[base + i]; s = fma(v, v, s); }
+        let inv = 1.0 / sqrt(row_sum(vec2<f32>(s, 0.0), lid).x / f32(d) + pf(2u));
+        for (var i = lid; i < d; i += 64u) { y[base + i] = x[base + i] * inv * (one + g[i]); }
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
+
+// params: count (T * heads * head size), head size, pairs rotated, first
+// table row, interleaved, heads * head size, start; rows of T positions
+// rotated by the cos / sin table rows from `first table row` on, from value
+// `start` of each head (the other values are copied)
+grid_kernel!(ROPE, "rope", r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> cs: array<f32>;
+@group(0) @binding(3) var<storage, read> sn: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o: array<f32>;
+fn body(e: u32) {
+    let hd = pu(1u);
+    let half = pu(2u);
+    let i = e / pu(5u);
+    let at = e % hd;
+    var v = x[e];
+    if (at >= pu(6u) && at - pu(6u) < 2u * half) {
+        let r = at - pu(6u);
+        let tb = (pu(3u) + i) * half;
+        if (pu(4u) == 1u) {
+            let hb = e - r;
+            let p = r / 2u;
+            let a = x[hb + 2u * p];
+            let b = x[hb + 2u * p + 1u];
+            let c = cs[tb + p];
+            let s = sn[tb + p];
+            v = select(b * c + a * s, a * c - b * s, (r & 1u) == 0u);
+        } else if (r < half) {
+            let b = x[e + half];
+            v = v * cs[tb + r] - b * sn[tb + r];
+        } else {
+            let a = x[e - half];
+            v = v * cs[tb + r - half] + a * sn[tb + r - half];
+        }
+    }
+    o[e] = v;
+}
+");
+
+// params: n, gelu; the gated activation act(gate) * up, act SiLU or GELU (tanh)
+grid_kernel!(SWIGLU, "swiglu", r"
+@group(0) @binding(1) var<storage, read> gate: array<f32>;
+@group(0) @binding(2) var<storage, read> up: array<f32>;
+@group(0) @binding(3) var<storage, read_write> o: array<f32>;
+fn body(i: u32) {
+    let g = gate[i];
+    var a = g * sigm(g);
+    if (pu(1u) == 1u) { a = 0.5 * g * (1.0 + tanh_s(GELU_C * (g + 0.044715 * g * g * g))); }
+    o[i] = a * up[i];
+}
+");
+
+// params: count (T * key/value width), key/value width, head size, capacity,
+// past; T rows of keys and values into the caches [heads][capacity][head size]
+grid_kernel!(KV_STORE, "kv_store", r"
+@group(0) @binding(1) var<storage, read> k: array<f32>;
+@group(0) @binding(2) var<storage, read> v: array<f32>;
+@group(0) @binding(3) var<storage, read_write> kc: array<f32>;
+@group(0) @binding(4) var<storage, read_write> vc: array<f32>;
+fn body(e: u32) {
+    let kd = pu(1u);
+    let d = pu(2u);
+    let i = e / kd;
+    let r = e % kd;
+    let dst = ((r / d) * pu(3u) + pu(4u) + i) * d + r % d;
+    kc[dst] = k[e];
+    vc[dst] = v[e];
+}
+");
+
+/// The latent attention's cache of T new positions: each row of `kv` [T,
+/// latent + rope] (its rope part already rotated) goes to cache row past + i,
+/// its latent part normalized (RMS, times `g`).
+/// params: T, latent, row (latent + rope), eps, past
+pub static MLA_STORE: Kernel = Kernel {
+    name: "mla_store",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> kv: array<f32>;
+@group(0) @binding(2) var<storage, read> g: array<f32>;
+@group(0) @binding(3) var<storage, read_write> cache: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let rows = pu(0u);
+    let lat = pu(1u);
+    let row = pu(2u);
+    for (var r = wg.x; r < rows; r += nw.x) {
+        let base = r * row;
+        var s = 0.0;
+        for (var i = lid; i < lat; i += 64u) { let v = kv[base + i]; s = fma(v, v, s); }
+        let inv = 1.0 / sqrt(row_sum(vec2<f32>(s, 0.0), lid).x / f32(lat) + pf(3u));
+        let dst = (pu(4u) + r) * row;
+        for (var i = lid; i < row; i += 64u) {
+            var v = kv[base + i];
+            if (i < lat) { v = v * inv * g[i]; }
+            cache[dst + i] = v;
+        }
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
+
+/// Latent attention: query (i, h) of `q` [T, heads, nope + rope] moves its
+/// first `nope` values into the latent space through the head's key rows of
+/// `kvb` [heads * (nope + v), latent], scores every cached position it may see
+/// (cache [capacity, latent + rope]: the latent, then the rotated key part),
+/// and turns the weighted sum of latents into `v` values through the head's
+/// value rows. latent <= 1024, nope <= 256, rope <= 128.
+/// params: T * heads, heads, nope, rope, v, latent, past, scale
+pub static ATTEND_MLA: Kernel = Kernel {
+    name: "attend_mla",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> qv: array<f32>;
+@group(0) @binding(2) var<storage, read> kvb: array<f32>;
+@group(0) @binding(3) var<storage, read> cache: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o: array<f32>;
+var<workgroup> qn: array<f32, 256>;
+var<workgroup> qr: array<f32, 128>;
+var<workgroup> ql: array<f32, 1024>;
+var<workgroup> sc: array<f32, 256>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let rows = pu(0u);
+    let heads = pu(1u);
+    let nope = pu(2u);
+    let rope = pu(3u);
+    let vd = pu(4u);
+    let lat = pu(5u);
+    let scale = pf(7u);
+    let qk = nope + rope;
+    let row = lat + rope;
+    for (var r = wg.x; r < rows; r += nw.x) {
+        let i = r / heads;
+        let hh = r % heads;
+        let seen = pu(6u) + i + 1u;
+        let hb = hh * (nope + vd) * lat;
+        for (var t = lid; t < nope; t += 64u) { qn[t] = qv[r * qk + t]; }
+        for (var t = lid; t < rope; t += 64u) { qr[t] = qv[r * qk + nope + t]; }
+        workgroupBarrier();
+        for (var c = lid; c < lat; c += 64u) {
+            var s = 0.0;
+            for (var n = 0u; n < nope; n++) { s = fma(qn[n], kvb[hb + n * lat + c], s); }
+            ql[c] = s;
+        }
+        workgroupBarrier();
+        var m = -inf();
+        var l = 0.0;
+        var acc: array<f32, 16>;
+        for (var q = 0u; q < 16u; q++) { acc[q] = 0.0; }
+        for (var j0 = 0u; j0 < seen; j0 += 256u) {
+            let cnt = min(256u, seen - j0);
+            var lm = -inf();
+            for (var jj = lid; jj < cnt; jj += 64u) {
+                let kb = (j0 + jj) * row;
+                var s = 0.0;
+                for (var t = 0u; t < lat; t++) { s = fma(ql[t], cache[kb + t], s); }
+                for (var t = 0u; t < rope; t++) { s = fma(qr[t], cache[kb + lat + t], s); }
+                s = s * scale;
+                sc[jj] = s;
+                lm = max(lm, s);
+            }
+            let nm = max(m, row_max(lm, lid));
+            let f = exp(m - nm);
+            l = l * f;
+            for (var q = 0u; q < 16u; q++) { acc[q] = acc[q] * f; }
+            for (var jj = 0u; jj < cnt; jj++) {
+                let p = exp(sc[jj] - nm);
+                l += p;
+                let vb = (j0 + jj) * row;
+                for (var q = 0u; q < 16u; q++) {
+                    let t = lid + q * 64u;
+                    if (t < lat) { acc[q] = fma(p, cache[vb + t], acc[q]); }
+                }
+            }
+            m = nm;
+            workgroupBarrier();
+        }
+        for (var q = 0u; q < 16u; q++) {
+            let t = lid + q * 64u;
+            if (t < lat) { ql[t] = acc[q] / l; }
+        }
+        workgroupBarrier();
+        for (var c = lid; c < vd; c += 64u) {
+            let vb = hb + (nope + c) * lat;
+            var s = 0.0;
+            for (var t = 0u; t < lat; t++) { s = fma(kvb[vb + t], ql[t], s); }
+            o[r * vd + c] = s;
+        }
+        workgroupBarrier();
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
+
+/// [`ATTEND_CACHED`] for queries [T, heads * head size] apart from the keys,
+/// where each group of query heads reads one key/value head, and a query sees
+/// only the last `window` positions when window is not 0.
+/// params: T * heads, heads, head size, heads per key/value head, capacity,
+/// past, scale, window, soft cap of the scores (0 = none)
+pub static ATTEND_GQA: Kernel = Kernel {
+    name: "attend_gqa",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> qv: array<f32>;
+@group(0) @binding(2) var<storage, read> kc: array<f32>;
+@group(0) @binding(3) var<storage, read> vc: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o: array<f32>;
+var<workgroup> qs: array<f32, 256>;
+var<workgroup> sc: array<f32, 256>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let rows = pu(0u);
+    let heads = pu(1u);
+    let d = pu(2u);
+    let group = pu(3u);
+    let cap = pu(4u);
+    let scale = pf(6u);
+        let window = pu(7u);
+    let softcap = pf(8u); for (var r = wg.x; r < rows; r += nw.x) {
+        let i = r / heads;
+        let hh = r % heads;
+        let kh = hh / group;
+        let seen = pu(5u) + i + 1u;
+        var start = 0u;
+        if (window != 0u && seen > window) { start = seen - window; }
+        for (var t = lid; t < d; t += 64u) { qs[t] = qv[r * d + t]; }
+        workgroupBarrier();
+        var m = -inf();
+        var l = 0.0;
+        var acc = vec4<f32>(0.0);
+        for (var j0 = start; j0 < seen; j0 += 256u) {
+            let cnt = min(256u, seen - j0);
+            var lm = -inf();
+            for (var jj = lid; jj < cnt; jj += 64u) {
+                let kb = (kh * cap + j0 + jj) * d;
+                var s = 0.0;
+                for (var t = 0u; t < d; t++) { s = fma(qs[t], kc[kb + t], s); }
+                                s = s * scale;
+                if (softcap != 0.0) { s = softcap * tanh(s / softcap); } sc[jj] = s;
+                lm = max(lm, s);
+            }
+            let nm = max(m, row_max(lm, lid));
+            let f = exp(m - nm);
+            l = l * f;
+            acc = acc * f;
+            for (var jj = 0u; jj < cnt; jj++) {
+                let p = exp(sc[jj] - nm);
+                l += p;
+                let vb = (kh * cap + j0 + jj) * d;
+                for (var q = 0u; q < 4u; q++) {
+                    let t = lid + q * 64u;
+                    if (t < d) { acc[q] = fma(p, vc[vb + t], acc[q]); }
+                }
+            }
+            m = nm;
+            workgroupBarrier();
+        }
+        for (var q = 0u; q < 4u; q++) {
+            let t = lid + q * 64u;
+            if (t < d) { o[r * d + t] = acc[q] / l; }
+        }
+        workgroupBarrier();
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
+
 // ------------------------------------------------------------ training extras
 //
 // Kernels that let a training or evaluation loop stay on the GPU: picking
@@ -1281,3 +1579,171 @@ fn body(i: u32) {
     v[i] = vv;
 }
 ");
+
+/// Reading weights kept as their file's bytes (`wq`, binding 2) where the
+/// kernel needs them, one value at a time: `deq(row, j)` is value `j` of the
+/// row starting at byte `row`, for the kind in parameter 2 (1 f16, 2 bf16,
+/// 3 q8_0, 4 q4_0, 5 q4_k, 6 q5_k, 7 q6_k, 8 q4_1, 9 q5_0, 10 q5_1), by the formulas of
+/// `dequantize_row_*` in ggml that the CPU path uses.
+const QUANT_SUM: &str = const_format_concat!(r"
+@group(0) @binding(2) var<storage, read> wq: array<u32>;
+fn byte(o: u32) -> u32 { return (wq[o >> 2u] >> ((o & 3u) * 8u)) & 0xffu; }
+// every 16-bit value of these kinds starts at an even byte, so it never spans two words
+fn h16(o: u32) -> u32 { return (wq[o >> 2u] >> ((o & 2u) * 8u)) & 0xffffu; }
+fn f16at(o: u32) -> f32 { return unpack2x16float(h16(o)).x; }
+fn i8at(o: u32) -> f32 { return f32(bitcast<i32>(byte(o) << 24u) >> 24u); }
+fn scale_min(sb: u32, j: u32) -> vec2<f32> {
+    if (j < 4u) { return vec2<f32>(f32(byte(sb + j) & 63u), f32(byte(sb + j + 4u) & 63u)); }
+    let a = byte(sb + j + 4u);
+    return vec2<f32>(f32((a & 15u) | ((byte(sb + j - 4u) >> 6u) << 4u)), f32((a >> 4u) | ((byte(sb + j) >> 6u) << 4u)));
+}
+fn deq(row: u32, j: u32) -> f32 {
+    switch pu(2u) {
+        case 1u: { return f16at(row + 2u * j); }
+        case 2u: { return bitcast<f32>(h16(row + 2u * j) << 16u); }
+        case 3u: {
+            let b = row + (j / 32u) * 34u;
+            return f16at(b) * i8at(b + 2u + j % 32u);
+        }
+        case 4u: {
+            let b = row + (j / 32u) * 18u;
+            let i = j % 32u;
+            let q = byte(b + 2u + i % 16u);
+            return f16at(b) * (f32(select(q & 15u, q >> 4u, i >= 16u)) - 8.0);
+        }
+        case 5u, 6u: {
+            let q5 = pu(2u) == 6u;
+            let b = row + (j / 256u) * select(144u, 176u, q5);
+            let i = j % 256u;
+            let g = i / 64u;
+            let hi = (i % 64u) / 32u;
+            let l = i % 32u;
+            let sm = scale_min(b + 4u, 2u * g + hi);
+            let q = byte(b + select(16u, 48u, q5) + 32u * g + l);
+            var v = select(q & 15u, q >> 4u, hi == 1u);
+            if (q5 && (byte(b + 16u + l) & (1u << (2u * g + hi))) != 0u) { v += 16u; }
+            return f16at(b) * sm.x * f32(v) - f16at(b + 2u) * sm.y;
+        }
+        case 7u: {
+            let b = row + (j / 256u) * 210u;
+            let i = j % 256u;
+            let n = i / 128u;
+            let quarter = (i % 128u) / 32u;
+            let l = i % 32u;
+            let ql = byte(b + 64u * n + l + 32u * (quarter & 1u));
+            let low = select(ql & 15u, ql >> 4u, quarter >= 2u);
+            let h = (byte(b + 128u + 32u * n + l) >> (2u * quarter)) & 3u;
+            let q = i32(low | (h << 4u)) - 32;
+            return f16at(b + 208u) * i8at(b + 192u + 8u * n + l / 16u + 2u * quarter) * f32(q);
+        }
+        // blocks of 32: q4_1 is d, m, 16 bytes of nibbles; q5_0 is d, 4 bytes of
+        // fifth bits, the nibbles; q5_1 is d, m, the fifth bits, the nibbles
+        case 8u, 9u, 10u: {
+            let kd = pu(2u);
+            let has_m = kd != 9u;
+            let b = row + (j / 32u) * select(select(24u, 22u, kd == 9u), 20u, kd == 8u);
+            let i = j % 32u;
+            let q = byte(b + select(6u, select(8u, 4u, kd == 8u), has_m) + i % 16u);
+            var v = select(q & 15u, q >> 4u, i >= 16u);
+            if (kd != 8u && ((byte(b + select(2u, 4u, has_m) + i / 8u) >> (i % 8u)) & 1u) != 0u) { v += 16u; }
+            if (has_m) { return f16at(b) * f32(v) + f16at(b + 2u); }
+            return f16at(b) * (f32(v) - 16.0);
+        }
+        default: { return 0.0; }
+    }
+}
+", ROW_SUM);
+
+/// Rows of `x` [m, K] (from value xoff) times each of the `N` rows of a
+/// matrix kept as its file's bytes (row_bytes a row), plus the bias (flags
+/// bit 1) and `res` (flags bit 0): [m, N]. A workgroup takes two rows of
+/// the matrix for one row of `x`.
+/// params: N, K, kind, row_bytes, xoff, flags, m
+pub static QMATVEC: Kernel = Kernel {
+    name: "qmatvec",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(3) var<storage, read> bias: array<f32>;
+@group(0) @binding(4) var<storage, read> res: array<f32>;
+@group(0) @binding(5) var<storage, read_write> o: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let n = pu(0u);
+    let k = pu(1u);
+    let rb = pu(3u);
+    let flags = pu(5u);
+    let m = pu(6u);
+    for (var i = wg.y; i < m; i += nw.y) {
+        let xb = pu(4u) + i * k;
+        for (var r = wg.x * 2u; r < n; r += nw.x * 2u) {
+            let r1 = min(r + 1u, n - 1u);
+            var s = vec2<f32>(0.0);
+            for (var j = lid; j < k; j += 64u) {
+                s = fma(vec2<f32>(x[xb + j]), vec2<f32>(deq(r * rb, j), deq(r1 * rb, j)), s);
+            }
+            s = row_sum(s, lid);
+            if (lid == 0u) {
+                if ((flags & 2u) != 0u) { s += vec2<f32>(bias[r], bias[r1]); }
+                if ((flags & 1u) != 0u) { s += vec2<f32>(res[i * n + r], res[i * n + r1]); }
+                o[i * n + r] = s.x;
+                o[i * n + r1] = s.y;
+            }
+        }
+    }
+}
+", QUANT_SUM),
+    trusted: false,
+};
+
+/// Rows of `dy` [m, N] times a matrix kept as its file's bytes [N, K]
+/// (row_bytes a row): [m, K], the gradient of a product's input. A
+/// workgroup takes two columns of the matrix for one row of `dy`.
+/// params: N, K, kind, row_bytes, m
+pub static QMATVEC_T: Kernel = Kernel {
+    name: "qmatvec_t",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> dy: array<f32>;
+@group(0) @binding(3) var<storage, read_write> o: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let n = pu(0u);
+    let k = pu(1u);
+    let rb = pu(3u);
+    let m = pu(4u);
+    for (var i = wg.y; i < m; i += nw.y) {
+        for (var c = wg.x * 2u; c < k; c += nw.x * 2u) {
+            let c1 = min(c + 1u, k - 1u);
+            var s = vec2<f32>(0.0);
+            for (var r = lid; r < n; r += 64u) {
+                s = fma(vec2<f32>(dy[i * n + r]), vec2<f32>(deq(r * rb, c), deq(r * rb, c1)), s);
+            }
+            s = row_sum(s, lid);
+            if (lid == 0u) {
+                o[i * k + c] = s.x;
+                o[i * k + c1] = s.y;
+            }
+        }
+    }
+}
+", QUANT_SUM),
+    trusted: false,
+};
+
+/// Rows of an embedding kept as its file's bytes for token numbers `ids`.
+/// params: count (T * C), C, kind, row_bytes
+pub static EMBED_Q: Kernel = Kernel {
+    name: "embed_q",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> ids: array<u32>;
+@group(0) @binding(3) var<storage, read_write> o: array<f32>;
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let count = pu(0u);
+    let c = pu(1u);
+    for (var e = gid.x; e < count; e += nw.x * 256u) {
+        o[e] = deq(ids[e / c] * pu(3u), e % c);
+    }
+}
+", QUANT_SUM),
+    trusted: false,
+};
