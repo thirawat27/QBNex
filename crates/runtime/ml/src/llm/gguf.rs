@@ -16,7 +16,7 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::arch::{Act, Bias, DecoderConfig, Mla, Rope, RopeScaling, RopeStyle, Router, gemma_local_layers, yarn_attention_factor};
+use super::arch::{Act, Bias, DecoderConfig, Mla, Rope, RopeScaling, RopeStyle, Router, Ssm, gemma_local_layers, ssm_config, yarn_attention_factor};
 use super::weights::{Matrix, WKind, kind_from_ggml};
 use super::{Kind, Split, Tokenizer};
 use crate::{MlError, Result, bail};
@@ -399,10 +399,13 @@ impl GgufFile {
 /// rope scaling) when the file has one.
 pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Vec<f32>>)> {
     let Some(arch) = f.str("general.architecture") else { bail!("no \"general.architecture\" in the metadata") };
-    if !matches!(arch, "llama" | "mistral" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "phi3" | "deepseek2" | "falcon") {
-        bail!("\"{arch}\" models are not supported; these are: llama, mistral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek2, falcon");
+    if !matches!(arch, "llama" | "mistral" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "phi3" | "deepseek2" | "falcon" | "mamba" | "mamba2") {
+        bail!("\"{arch}\" models are not supported; these are: llama, mistral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek2, falcon, mamba, mamba2");
     }
     let k = |s: &str| format!("{arch}.{s}");
+    if arch.starts_with("mamba") {
+        return Ok((mamba_from_gguf(f, arch)?, None));
+    }
     let falcon = arch == "falcon";
     let deepseek = arch == "deepseek2";
     let dim = f.need(&k("embedding_length"))?;
@@ -592,8 +595,34 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         layer_norm: falcon,
         parallel: falcon,
         gated: !falcon,
+        ssm: None,
     };
     Ok((cfg, factors))
+}
+
+/// The shape of a Mamba (1 or 2) file, from the keys llama.cpp's converter
+/// writes. FalconMamba is "mamba" with `ssm.dt_b_c_rms`; llama.cpp norms B, C
+/// and the step sizes with the blocks' epsilon, and Mamba 2's heads are
+/// `ssm.time_step_rank`.
+fn mamba_from_gguf(f: &GgufFile, arch: &str) -> Result<DecoderConfig> {
+    let k = |s: &str| format!("{arch}.{s}");
+    let dim = f.need(&k("embedding_length"))?;
+    let layers = f.need(&k("block_count"))?;
+    let Some(vocab) = f.shape("token_embd.weight").map(|s| s[0]) else { bail!("the model has no tensor \"token_embd.weight\"") };
+    let eps = f.get(&k("attention.layer_norm_rms_epsilon")).and_then(MetaValue::as_f64).unwrap_or(1e-5) as f32;
+    let v2 = arch == "mamba2";
+    let rank = f.need(&k("ssm.time_step_rank"))?;
+    let ssm = Ssm {
+        inner: f.need(&k("ssm.inner_size"))?,
+        state: f.need(&k("ssm.state_size"))?,
+        conv: f.need(&k("ssm.conv_kernel"))?,
+        dt_rank: if v2 { 0 } else { rank },
+        heads: if v2 { rank } else { 0 },
+        groups: if v2 { f.whole(&k("ssm.group_count"))?.filter(|&g| g > 0).unwrap_or(1) } else { 1 },
+        bcdt_eps: f.get(&k("ssm.dt_b_c_rms")).and_then(MetaValue::as_bool).unwrap_or(false).then_some(eps),
+        dt_limit: (0.0, f32::INFINITY),
+    };
+    ssm_config(arch, vocab, dim, layers, eps, !f.has_tensor("output.weight"), ssm)
 }
 
 fn strings<'a>(f: &'a GgufFile, key: &str) -> Result<Option<Vec<&'a str>>> {

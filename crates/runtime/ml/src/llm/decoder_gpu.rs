@@ -151,6 +151,9 @@ fn adapt(y: Arc<Buf>, x: &Buf, t: usize, inputs: usize, outputs: usize, ad: Opti
 
 /// Why the model cannot go to the GPU, or `None` when it can.
 pub(super) fn refusal(d: &Decoder) -> Option<String> {
+    if d.cfg.ssm.is_some() {
+        return Some(format!("{} models run on the CPU only for now", d.cfg.arch));
+    }
     let mut all = vec![&d.embed];
     all.extend(&d.head);
     for l in &d.layers {

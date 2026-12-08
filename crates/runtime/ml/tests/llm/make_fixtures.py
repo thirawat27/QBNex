@@ -2115,6 +2115,137 @@ def tiny_falcon():
         print(f"  {os.path.basename(gpath)}")
 
 
+def tiny_mamba():
+    """Random Mambas of transformers' three state-space families, with the same
+    parity file as tiny_decoders, and each as llama.cpp's converter writes it to
+    an F32 GGUF file (A stored as -exp(A_log), the convolution squeezed to
+    [channels, kernel], Mamba 2's A and D as one column, its norm one row a group):
+
+    - tiny_mamba: Mamba 1;
+    - tiny_falcon_mamba: Mamba 1 with B, C and the step sizes' input RMS-normed
+      (mixer_rms_eps equal to the blocks' epsilon, which llama.cpp uses for both);
+    - tiny_mamba2: Mamba 2 with two groups and an untied output layer. The
+      reference Mamba 2 (mamba_ssm, and llama.cpp) norms each group's channels
+      in its gated RMSNorm; transformers' Mamba2 norms them all together, so its
+      norm is made per group here first."""
+    import gguf
+    import numpy as np
+    import torch.nn.functional as F
+    import transformers as tf
+    import transformers.models.mamba2.modeling_mamba2 as m2
+
+    def grouped(self, hidden_states, gate=None):
+        dtype = hidden_states.dtype
+        h = hidden_states.to(torch.float32)
+        if gate is not None:
+            h = h * F.silu(gate.to(torch.float32))
+        *lead, n = h.shape
+        g = getattr(self, "groups", 1)
+        h = h.view(*lead, g, n // g)
+        h = h * torch.rsqrt(h.pow(2).mean(-1, keepdim=True) + self.variance_epsilon)
+        return self.weight * h.view(*lead, n).to(dtype)
+
+    m2.MambaRMSNormGated.forward = grouped
+    common = dict(vocab_size=101, hidden_size=32, num_hidden_layers=2, layer_norm_epsilon=1e-5, conv_kernel=4, expand=2,
+                  bos_token_id=1, eos_token_id=2, pad_token_id=0)
+    shapes = {
+        "mamba": (tf.MambaConfig, tf.MambaForCausalLM, dict(state_size=8, time_step_rank=4)),
+        "falcon_mamba": (tf.FalconMambaConfig, tf.FalconMambaForCausalLM,
+                         dict(state_size=8, time_step_rank=4, mixer_rms_eps=1e-5)),
+        "mamba2": (tf.Mamba2Config, tf.Mamba2ForCausalLM,
+                   dict(state_size=16, num_heads=8, head_dim=8, n_groups=2, chunk_size=4, tie_word_embeddings=False)),
+    }
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    for fam, (Config, Model, extra) in shapes.items():
+        out = os.path.join(HERE, f"tiny_{fam}")
+        os.makedirs(out, exist_ok=True)
+        torch.manual_seed(4321)
+        config = Config(**{**common, **extra})
+        model = Model(config).eval()
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                if name.endswith(("A_log", "dt_bias", "dt_proj.bias", ".D")):
+                    p.add_(0.1 * torch.randn_like(p))  # near the init, which keeps the scan stable
+                elif name.endswith("norm.weight") or name.endswith("norm_f.weight"):
+                    p.copy_(1.0 + 0.3 * torch.randn_like(p))
+                else:
+                    p.copy_(0.3 * torch.randn_like(p))
+        for mod in model.modules():
+            if isinstance(mod, m2.MambaRMSNormGated):
+                mod.groups = config.n_groups
+        model.save_pretrained(out, safe_serialization=True)
+        path = os.path.join(out, "generation_config.json")
+        if os.path.exists(path):
+            os.remove(path)
+        with torch.no_grad():
+            logits = model(ids, use_cache=False).logits.float()
+            batch_logits = model(batch, use_cache=False).logits.float()
+            seq = ids.clone()
+            for _ in range(5):
+                nxt = model(seq, use_cache=False).logits[0, -1].argmax()
+                seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+        parity = {
+            "ids": ids.float().contiguous(),
+            "logits": logits.contiguous(),
+            "batch": batch.float().contiguous(),
+            "batch_logits": batch_logits.contiguous(),
+            "greedy": seq.float().contiguous(),
+        }
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        print(f"tiny_{fam}:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist())
+
+        v2 = fam == "mamba2"
+        arch = "mamba2" if v2 else "mamba"
+        gpath = os.path.join(HERE, "gguf", f"tiny_{fam}_f32.gguf")
+        w = gguf.GGUFWriter(gpath, arch)
+        w.add_name(f"tiny {fam}")
+        w.add_context_length(2 ** 20)
+        w.add_embedding_length(config.hidden_size)
+        w.add_block_count(config.num_hidden_layers)
+        w.add_ssm_conv_kernel(config.conv_kernel)
+        inner = config.expand * config.hidden_size
+        w.add_ssm_inner_size(inner)
+        w.add_ssm_state_size(config.state_size)
+        w.add_ssm_time_step_rank(config.num_heads if v2 else config.time_step_rank)
+        if v2:
+            w.add_ssm_group_count(config.n_groups)
+        w.add_layer_norm_rms_eps(config.layer_norm_epsilon)
+        if fam == "falcon_mamba":
+            w.add_ssm_dt_b_c_rms(True)
+        w.add_vocab_size(config.vocab_size)
+        names = {"backbone.embeddings.weight": "token_embd.weight", "backbone.norm_f.weight": "output_norm.weight",
+                 "lm_head.weight": "output.weight"}
+        layer_names = {"norm.weight": "attn_norm.weight", "mixer.in_proj.weight": "ssm_in.weight",
+                       "mixer.conv1d.weight": "ssm_conv1d.weight", "mixer.conv1d.bias": "ssm_conv1d.bias",
+                       "mixer.x_proj.weight": "ssm_x.weight", "mixer.dt_proj.weight": "ssm_dt.weight",
+                       "mixer.dt_proj.bias": "ssm_dt.bias", "mixer.dt_bias": "ssm_dt.bias", "mixer.A_log": "ssm_a",
+                       "mixer.D": "ssm_d", "mixer.norm.weight": "ssm_norm.weight", "mixer.out_proj.weight": "ssm_out.weight"}
+        for name, p in model.named_parameters():
+            if name == "lm_head.weight" and config.tie_word_embeddings:
+                continue
+            a = p.detach().float()
+            if name in names:
+                gname = names[name]
+            else:
+                i, rest = name[len("backbone.layers."):].split(".", 1)
+                gname = f"blk.{i}.{layer_names[rest]}"
+                if rest == "mixer.A_log":
+                    a = -torch.exp(a)
+                if rest == "mixer.conv1d.weight":
+                    a = a.squeeze(1)
+                elif v2 and rest in ("mixer.A_log", "mixer.D"):
+                    a = a.reshape(-1, 1)
+                elif v2 and rest == "mixer.norm.weight":
+                    a = a.reshape(config.n_groups, inner // config.n_groups)
+            w.add_tensor(gname, np.ascontiguousarray(a.numpy().astype(np.float32)))
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        print(f"  {os.path.basename(gpath)}")
+
+
 PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "decoders": tiny_decoders,
          "tokenizers": tokenizers_newer, "gguf": gguf_files, "templates": chat_templates, "mixtral": tiny_mixtral,
          "rope": rope_scaling, "gguf_lowbit": gguf_lowbit, "gemma23": tiny_gemma23, "deepseek": tiny_deepseek,
@@ -2123,7 +2254,7 @@ PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "dec
          "gguf_k": lambda: gguf_lowbit({"q4_k", "q5_k", "q6_k"}),
          "lora_deepseek": lambda: lora_reference(["deepseek_v2", "deepseek_v3"]),
          "lora": lora_reference, "lora_experts": lora_experts, "falcon": tiny_falcon,
-         "lora_falcon": lambda: lora_reference(["falcon_new"])}
+         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba}
 # made only when named: a real model, and parts of others that remake only what is new
 ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts", "lora_falcon"}
 

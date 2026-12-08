@@ -1292,6 +1292,7 @@ Models it loads:
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
 | Falcon | `falcon` | Falcon 7B, 40B and 180B (not falcon-rw, whose ALiBi positions are not supported) |
+| Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 and 2, FalconMamba; on the CPU only, and they cannot be trained yet |
 
 GGUF files may hold F32, F16, BF16, the Q4_0 to Q8_0 kinds, the K kinds (Q2_K to Q8_K) or the IQ kinds of weights;
 they keep that type in memory. A folder's weights (F32, F16, BF16) become

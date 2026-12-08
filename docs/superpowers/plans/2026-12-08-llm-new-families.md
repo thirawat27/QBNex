@@ -25,6 +25,7 @@ Mamba 1, Mamba 2 และ FalconMamba
 - tokenizer GPT-NeoX เป็น byte-level BPE ที่มีอยู่แล้ว
 - เทสต์: `mamba_matches_transformers`, `mamba2_matches_transformers`, `falcon_mamba_matches_transformers` (ใช้ทางคำนวณแบบช้าของ transformers บน CPU), ป้อนทีละ token = ป้อนครั้งเดียว, History/Restore ข้ามโปรแกรมได้
 - ไม่รวม: โมเดลลูกผสม (Jamba, Zamba, Granite 4, Nemotron-H, Falcon-H1) เก็บไว้ทำต่อ
+- สถานะ: เสร็จบน CPU — fixture `tiny_mamba`, `tiny_falcon_mamba`, `tiny_mamba2` (สอง group) ตรงกับ transformers ทั้งโฟลเดอร์และ GGUF ทั้งป้อนครั้งเดียว ทีละ token และเป็นชิ้น; สถานะในแคชไม่โตตามความยาว; ไม่ต้องแก้ `GenSession`/History เพราะแต่ละคำถามรันพรอมต์ใหม่ทั้งหมดอยู่แล้ว; บน GPU ถูกปฏิเสธ (โหลดแบบอัตโนมัติจะอยู่ CPU) และ `bot.Train` ตอบ `cannot be trained yet` ตามค่าเริ่มต้นของคำถามข้อ 2-3; gated norm ของ Mamba 2 แบ่งตาม group แบบ mamba_ssm และ llama.cpp (transformers norm รวมทั้งหมด ต่างกันเมื่อมีหลาย group)
 
 ## 3. RWKV (กลาง ใช้โครงสถานะจากข้อ 2)
 

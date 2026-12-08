@@ -244,7 +244,115 @@ pub struct DecoderConfig {
     /// The feed-forward part is `down(act(gate) * up)`; without a gate it is
     /// `down(act(up))`, and that one matrix is kept as `gate` (Falcon).
     pub gated: bool,
+    /// The blocks are state-space mixers instead of attention and a
+    /// feed-forward part (Mamba); the cache keeps a state of fixed size.
+    pub ssm: Option<Ssm>,
 }
+
+/// The shape of a Mamba block: `in_proj`, a causal convolution, the selective
+/// scan over a state per channel (Mamba 1) or per head (Mamba 2), `out_proj`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ssm {
+    /// The width inside the block.
+    pub inner: usize,
+    /// The state each channel (Mamba 1) or each value of a head (Mamba 2) keeps.
+    pub state: usize,
+    /// How many positions the convolution reads, the current one included.
+    pub conv: usize,
+    /// Mamba 1: the width the step sizes are made from.
+    pub dt_rank: usize,
+    /// Mamba 2: its heads (0 for Mamba 1) and the groups that share B and C.
+    pub heads: usize,
+    pub groups: usize,
+    /// FalconMamba: B, C and the step sizes' input are RMS-normed (without a
+    /// weight) with this epsilon.
+    pub bcdt_eps: Option<f32>,
+    /// Mamba 2: the range the step sizes are clamped to.
+    pub dt_limit: (f32, f32),
+}
+
+impl Ssm {
+    /// Whether this is Mamba 2 (a state per head, a gated norm before `out_proj`).
+    pub fn v2(&self) -> bool {
+        self.heads > 0
+    }
+
+    /// The channels the convolution runs over: the input (Mamba 1), or the
+    /// input with B and C (Mamba 2).
+    pub fn conv_channels(&self) -> usize {
+        if self.v2() { self.inner + 2 * self.groups * self.state } else { self.inner }
+    }
+
+    /// The rows of `in_proj`.
+    pub fn in_rows(&self) -> usize {
+        if self.v2() { 2 * self.inner + 2 * self.groups * self.state + self.heads } else { 2 * self.inner }
+    }
+
+    /// The values one block's state holds: the convolution's last inputs and the scan's state.
+    pub fn state_len(&self) -> (usize, usize) {
+        ((self.conv - 1) * self.conv_channels(), self.inner * self.state)
+    }
+
+    /// The sizes fit together: heads of whole values, groups of whole heads.
+    pub fn check(&self) -> Result<()> {
+        if self.inner == 0 || self.state == 0 || self.conv == 0 {
+            bail!("a Mamba block of width {}, state {} and convolution {} is empty", self.inner, self.state, self.conv);
+        }
+        if self.v2() && (!self.inner.is_multiple_of(self.heads) || self.groups == 0 || !self.heads.is_multiple_of(self.groups)) {
+            bail!("{} heads do not split a width of {} into {} groups", self.heads, self.inner, self.groups);
+        }
+        if !self.v2() && self.dt_rank == 0 {
+            bail!("a Mamba block needs a time_step_rank above 0");
+        }
+        Ok(())
+    }
+}
+
+/// A Mamba model's config: no attention, no rotation; `context` is only how
+/// long a cache may get.
+pub(crate) fn ssm_config(arch: &str, vocab: usize, dim: usize, layers: usize, eps: f32, tied: bool, ssm: Ssm) -> Result<DecoderConfig> {
+    ssm.check()?;
+    Ok(DecoderConfig {
+        arch: arch.to_string(),
+        vocab,
+        dim,
+        layers,
+        heads: 1,
+        kv_heads: 1,
+        head_dim: 1,
+        ffn: 0,
+        context: SSM_CONTEXT,
+        eps,
+        norm_plus_one: false,
+        act: Act::Silu,
+        embed_scale: None,
+        qk_norm: false,
+        bias: Bias::None,
+        sliding_window: None,
+        tied,
+        rope: Rope { theta: 10000.0, dims: 0, style: RopeStyle::Neox, scaling: RopeScaling::None },
+        experts: None,
+        sandwich: false,
+        attn_softcap: None,
+        final_softcap: None,
+        attn_scale: None,
+        local_layers: Vec::new(),
+        rope_local: None,
+        mla: None,
+        router: Router::Softmax,
+        dense_first: 0,
+        expert_ffn: 0,
+        shared_experts: 0,
+        layer_norm: false,
+        parallel: false,
+        gated: true,
+        ssm: Some(ssm),
+    })
+}
+
+/// How long a Mamba model's sequence may get: its state does not grow, so
+/// this only bounds a cache's position count (what llama.cpp's converter writes too).
+pub const SSM_CONTEXT: usize = 1 << 20;
 
 /// DeepSeek's multi-head latent attention: keys and values come from a small
 /// latent vector per position (what the cache keeps) and a key part that
@@ -303,7 +411,7 @@ pub fn gemma_local_layers(arch: &str, layers: usize, pattern: Option<usize>) -> 
     }
 }
 
-const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek_v2, deepseek_v3, falcon (and gpt2 through its own loader)";
+const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek_v2, deepseek_v3, falcon, mamba, falcon_mamba, mamba2 (and gpt2 through its own loader)";
 
 fn num(cfg: &Value, key: &str) -> Option<f64> {
     cfg.get(key).and_then(Value::as_f64)
@@ -382,6 +490,9 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
     }
     if arch == "falcon" {
         return falcon_from_hf(cfg, file);
+    }
+    if matches!(arch, "mamba" | "falcon_mamba" | "mamba2") {
+        return mamba_from_hf(arch, cfg, file);
     }
     if !matches!(arch, "llama" | "mistral" | "mixtral" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3_text" | "phi3" | "deepseek_v2" | "deepseek_v3") {
         bail!("{at}: \"{arch}\" models are not supported; these are: {FAMILIES}");
@@ -544,7 +655,46 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         layer_norm: false,
         parallel: false,
         gated: true,
+        ssm: None,
     })
+}
+
+/// Mamba's, FalconMamba's and Mamba 2's `config.json` (transformers'
+/// `MambaConfig`, `FalconMambaConfig` and `Mamba2Config` and their defaults).
+fn mamba_from_hf(arch: &str, cfg: &Value, file: &Path) -> Result<DecoderConfig> {
+    let at = file.display();
+    let flag = |key: &str, default: bool| cfg.get(key).and_then(Value::as_bool).unwrap_or(default);
+    let vocab = need(cfg, "vocab_size", file)?;
+    let dim = need(cfg, "hidden_size", file)?;
+    let layers = need(cfg, "num_hidden_layers", file)?;
+    let v2 = arch == "mamba2";
+    let inner = whole(cfg, "intermediate_size").filter(|&n| n > 0).unwrap_or(whole(cfg, "expand").unwrap_or(2) * dim);
+    let state = whole(cfg, "state_size").filter(|&n| n > 0).unwrap_or(if v2 { 128 } else { 16 });
+    let conv = whole(cfg, "conv_kernel").filter(|&n| n > 0).unwrap_or(4);
+    if cfg.get("hidden_act").and_then(Value::as_str).is_some_and(|a| !matches!(a, "silu" | "swish")) {
+        bail!("{at}: a Mamba activation other than silu is not supported");
+    }
+    let ssm = if v2 {
+        if !flag("rms_norm", true) {
+            bail!("{at}: Mamba 2 without its gated norm (rms_norm false) is not supported");
+        }
+        let heads = need(cfg, "num_heads", file)?;
+        let head_dim = whole(cfg, "head_dim").filter(|&n| n > 0).unwrap_or(64);
+        // transformers' mixer is expand x hidden_size wide, whatever the heads say
+        if heads * head_dim != inner {
+            bail!("{at}: {heads} heads of {head_dim} do not make a width of {inner}");
+        }
+        let limit = cfg.get("time_step_limit").and_then(Value::as_array);
+        let bound = |i: usize, default: f32| limit.and_then(|a| a.get(i)).and_then(Value::as_f64).map_or(default, |v| v as f32);
+        Ssm { inner, state, conv, dt_rank: 0, heads, groups: whole(cfg, "n_groups").filter(|&n| n > 0).unwrap_or(1), bcdt_eps: None, dt_limit: (bound(0, 0.0), bound(1, f32::INFINITY)) }
+    } else {
+        // "auto" (or nothing) is a sixteenth of the width, rounded up
+        let dt_rank = whole(cfg, "time_step_rank").unwrap_or(dim.div_ceil(16));
+        let bcdt_eps = (arch == "falcon_mamba").then(|| num(cfg, "mixer_rms_eps").unwrap_or(1e-6) as f32);
+        Ssm { inner, state, conv, dt_rank, heads: 0, groups: 1, bcdt_eps, dt_limit: (0.0, f32::INFINITY) }
+    };
+    let eps = num(cfg, "layer_norm_epsilon").unwrap_or(1e-5) as f32;
+    ssm_config(arch, vocab, dim, layers, eps, flag("tie_word_embeddings", !v2), ssm).map_err(|e| MlError(format!("{at}: {}", e.0)))
 }
 
 /// Falcon's `config.json` (transformers' `FalconConfig` and its defaults; the
@@ -616,6 +766,7 @@ fn falcon_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         layer_norm: true,
         parallel,
         gated: false,
+        ssm: None,
     })
 }
 

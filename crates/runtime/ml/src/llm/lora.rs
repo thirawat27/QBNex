@@ -213,11 +213,20 @@ fn pattern(cfg: &Value, key: &str, name: &str) -> Option<f64> {
     })
 }
 
+/// Adapters sit on attention and feed-forward projections, which a Mamba model does not have.
+fn untrainable(d: &Decoder) -> Result<()> {
+    if d.cfg.ssm.is_some() {
+        bail!("this kind of model ({}) cannot be trained yet", d.cfg.arch);
+    }
+    Ok(())
+}
+
 impl Lora {
     /// A new adapter of `rank` on `targets` (names of [`TARGETS`]) for every
     /// block of `d`: A random as PEFT starts it (uniform within ±1/√inputs, the
     /// Kaiming bound PEFT uses), B zero, so the model starts out unchanged.
     pub fn new(d: &Decoder, rank: usize, alpha: f32, targets: &[String], seed: u64) -> Result<Lora> {
+        untrainable(d)?;
         if rank == 0 {
             bail!("the adapter's rank must be at least 1");
         }
@@ -266,6 +275,7 @@ impl Lora {
 
     /// Reads a PEFT adapter folder for `d`.
     pub fn load(dir: &Path, d: &Decoder) -> Result<Lora> {
+        untrainable(d)?;
         let at = |e: String| MlError(format!("{}: {e}", dir.display()));
         let cfg_file = dir.join("adapter_config.json");
         let text = std::fs::read_to_string(&cfg_file).map_err(|e| at(format!("{e} (an adapter folder has adapter_config.json and adapter_model.safetensors)")))?;
