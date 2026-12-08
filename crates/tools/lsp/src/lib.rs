@@ -6,11 +6,15 @@
 //! and its `$INCLUDE`s, hover for built-in keywords, user symbols and library
 //! procedures, completion (members after `x.`: a variable of TYPE `List`
 //! offers `Add`, which method syntax turns into `List_Add`), rename,
-//! folding ranges, and whole-document formatting through `qb-fmt`.
+//! folding ranges, signature help, parameter-name inlay hints, highlights,
+//! workspace symbols, call-count code lenses, hints for procedures nothing
+//! calls, and whole-document formatting through `qb-fmt`.
 
 pub mod analysis;
 mod folding;
+mod nav;
 mod rename;
+mod signature;
 mod uri;
 
 use std::cell::RefCell;
@@ -260,6 +264,15 @@ pub fn capabilities() -> lt::ServerCapabilities {
             work_done_progress_options: Default::default(),
         })),
         folding_range_provider: Some(lt::FoldingRangeProviderCapability::Simple(true)),
+        signature_help_provider: Some(lt::SignatureHelpOptions {
+            trigger_characters: Some(vec!["(".into(), ",".into(), " ".into()]),
+            retrigger_characters: None,
+            work_done_progress_options: Default::default(),
+        }),
+        inlay_hint_provider: Some(lt::OneOf::Left(true)),
+        document_highlight_provider: Some(lt::OneOf::Left(true)),
+        workspace_symbol_provider: Some(lt::OneOf::Left(true)),
+        code_lens_provider: Some(lt::CodeLensOptions { resolve_provider: Some(false) }),
         ..Default::default()
     }
 }
@@ -360,6 +373,28 @@ impl Server {
                     let p: lt::RenameParams = params(req.params)?;
                     let tp = p.text_document_position;
                     serde_json::to_value(self.rename(tp.text_document.uri.as_str(), tp.position, &p.new_name)?)
+                }
+                "textDocument/signatureHelp" => {
+                    let p: lt::SignatureHelpParams = params(req.params)?;
+                    let tp = p.text_document_position_params;
+                    serde_json::to_value(self.signature_help(tp.text_document.uri.as_str(), tp.position))
+                }
+                "textDocument/inlayHint" => {
+                    let p: lt::InlayHintParams = params(req.params)?;
+                    serde_json::to_value(self.inlay_hints(p.text_document.uri.as_str(), p.range))
+                }
+                "textDocument/documentHighlight" => {
+                    let p: lt::DocumentHighlightParams = params(req.params)?;
+                    let tp = p.text_document_position_params;
+                    serde_json::to_value(self.highlights(tp.text_document.uri.as_str(), tp.position))
+                }
+                "workspace/symbol" => {
+                    let p: lt::WorkspaceSymbolParams = params(req.params)?;
+                    serde_json::to_value(self.workspace_symbols(&p.query))
+                }
+                "textDocument/codeLens" => {
+                    let p: lt::CodeLensParams = params(req.params)?;
+                    serde_json::to_value(self.code_lenses(p.text_document.uri.as_str()))
                 }
                 "textDocument/foldingRange" => {
                     let p: lt::FoldingRangeParams = params(req.params)?;
@@ -555,6 +590,7 @@ impl Server {
                     });
                 }
             }
+            diagnostics.extend(self.unused_procedures(doc));
         }
         let params = lt::PublishDiagnosticsParams {
             uri: uri.parse().unwrap_or_else(|_| "file:///".parse().unwrap()),

@@ -7,7 +7,7 @@ the editor is exactly what the compiler does:
 | Tool | What it gives the editor |
 | --- | --- |
 | `qb` (compiler) | Run, Compile, errors and warnings in the *Problems* panel |
-| `qb-lsp` (language server) | live diagnostics, outline, go to definition, references, rename, hover, completion, folding, formatting |
+| `qb-lsp` (language server) | live diagnostics, outline, go to definition, references, rename, hover, completion, signature help, inlay hints, call counts, folding, formatting |
 | `qb-dap` (debug adapter) | breakpoints, stepping, call stack, variables, watches |
 
 ![Highlighting and the outline of a QBasic program](https://github.com/thirawat27/QBNex/raw/HEAD/packaging/vscode/images/screenshots/editor.jpg)
@@ -139,6 +139,16 @@ The language server `qb-lsp` starts when you open a QBasic file and gives:
 - **Folding** of every block (IF, FOR, DO, WHILE, SELECT CASE, SUB, FUNCTION, TYPE, ...), each
   part on its own (`IF` to `ELSE`, `ELSE` to `END IF`), `' #region` ... `' #endregion`, and
   runs of comment lines.
+- **Signature help** while you type the arguments of a SUB or FUNCTION of the program, a
+  standard library procedure or a built-in (`LOCATE 3, ` shows `column%`; `_RGB32` shows
+  both of its forms).
+- **Parameter names** as inlay hints before the arguments of the program's own procedures
+  and library procedures with two or more parameters (not when the argument already has
+  the name). Turn them off with `"editor.inlayHints.enabled"` in `"[qbasic]"`.
+- **Call counts** above each SUB and FUNCTION; click one to list the calls. A SUB or
+  FUNCTION of a `.bas` file that nothing calls is shown faded.
+- **Highlighting** of the uses of the name under the cursor (with the scopes rename uses),
+  and **Go to Symbol in Workspace** (Ctrl+T) over the open files and the workspace's sources.
 - **Hover** help for built-in keywords and standard library procedures.
 - **Completion**: after `names.` on a `DIM names AS List` it offers `Add`, `Count`, ...,
   and hover on `names.Add` shows the procedure it calls, `List_Add`.
@@ -189,6 +199,15 @@ Type the prefix and press Tab.
 | `include` | `'$INCLUDE:` |
 | `import` | `'$IMPORT:` with a choice of standard library modules |
 | `list`, `dict`, `json` | a `List`, a `Dict`, parsing JSON with the standard library |
+| `newprogram`, `newgraphics`, `newclassic` | a console program with a main SUB, a 32-bit window, a classic `SCREEN 12` program |
+| `forstep`, `forrev`, `ifelseif`, `selectrange` | FOR with STEP, FOR counting down, IF with ELSEIF, SELECT CASE with `IS` and `TO` |
+| `doloopu`, `doloopw`, `dountil` | the other DO loop forms |
+| `functiont`, `dataread` | a FUNCTION with typed parameters, DATA with a READ loop |
+| `openappend`, `openbinary` | append to a text file, read a file's bytes |
+| `keycheck`, `mousecheck`, `waitkey`, `yesno`, `menu`, `timerdelay`, `random` | keyboard (arrows, Esc), mouse, waiting for a key, a Y/N question, a numbered menu, a timed wait, a random whole number |
+| `circlef`, `loadimage`, `doublebuffer`, `loadsound`, `loadfont`, `clipboard` | graphics, image, sound, font and clipboard helpers |
+| `deg2rad`, `rad2deg`, `clamp`, `lerp`, `distance2d`, `bubblesort` | small math FUNCTIONs and an array sort |
+| `$if` | `$IF WIN` ... `$ELSE` ... `$END IF` for code that differs per system |
 
 ## Debugging
 

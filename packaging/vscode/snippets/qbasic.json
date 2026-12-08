@@ -36,22 +36,22 @@
   },
   "SUB": {
     "prefix": "sub",
-    "body": ["SUB ${1:Name} (${2:arg AS INTEGER})", "    $0", "END SUB"],
+    "body": ["SUB ${1:DoWork} (${2:arg AS INTEGER})", "    $0", "END SUB"],
     "description": "SUB procedure"
   },
   "FUNCTION": {
     "prefix": "function",
-    "body": ["FUNCTION ${1:Name}${2|%,&,!,#,\\$|} (${3:arg})", "    $0", "    ${1:Name}${2} = ${4:result}", "END FUNCTION"],
+    "body": ["FUNCTION ${1:Compute}${2|%,&,!,#,\\$|} (${3:arg})", "    $0", "    ${1:Compute}${2} = ${4:result}", "END FUNCTION"],
     "description": "FUNCTION procedure"
   },
   "TYPE": {
     "prefix": "type",
-    "body": ["TYPE ${1:Name}", "    ${2:field} AS ${3|INTEGER,LONG,SINGLE,DOUBLE,STRING * 10,_INTEGER64,_UNSIGNED LONG|}", "END TYPE"],
+    "body": ["TYPE ${1:Record}", "    ${2:field} AS ${3|INTEGER,LONG,SINGLE,DOUBLE,STRING * 10,_INTEGER64,_UNSIGNED LONG|}", "END TYPE"],
     "description": "User-defined TYPE"
   },
   "DIM SHARED": {
     "prefix": "dimshared",
-    "body": ["DIM SHARED ${1:name} AS ${2|INTEGER,LONG,SINGLE,DOUBLE,STRING,_INTEGER64|}"],
+    "body": ["DIM SHARED ${1:total} AS ${2|INTEGER,LONG,SINGLE,DOUBLE,STRING,_INTEGER64|}"],
     "description": "Module-level variable visible in procedures"
   },
   "OPEN file for input": {
@@ -103,5 +103,175 @@
     "prefix": "json",
     "body": ["${1:root} = Json_Parse(${2:text\\$})", "IF ${1:root} = 0 THEN PRINT \"JSON error: \"; LastError: END", "PRINT Json_Str(${1:root}, \"${3:name}\")", "Json_Free ${1:root}"],
     "description": "Parse JSON and read a value ('$IMPORT:'json')"
+  },
+  "New program": {
+    "prefix": "newprogram",
+    "body": ["' ${1:Program description}", "$CONSOLE:ONLY", "OPTION _EXPLICIT", "", "Main", "END", "", "SUB Main", "    ${0:PRINT \"Hello, world!\"}", "END SUB"],
+    "description": "A console program with $CONSOLE:ONLY and a main SUB"
+  },
+  "New graphics program": {
+    "prefix": "newgraphics",
+    "body": ["SCREEN _NEWIMAGE(${1:800}, ${2:600}, 32)", "_TITLE \"${3:My program}\"", "_SCREENMOVE _MIDDLE", "", "$0"],
+    "description": "A 32-bit window with a title, centred on the screen"
+  },
+  "Classic program": {
+    "prefix": "newclassic",
+    "body": ["DEFINT A-Z", "SCREEN ${1:12}", "CLS", "", "$0", "", "PRINT \"Press any key...\"", "SLEEP", "END"],
+    "description": "A classic QBasic program: DEFINT, SCREEN 12, a key to end"
+  },
+  "FOR loop with STEP": {
+    "prefix": "forstep",
+    "body": ["FOR ${1:i} = ${2:0} TO ${3:100} STEP ${4:10}", "    $0", "NEXT ${1:i}"],
+    "description": "FOR ... NEXT with a STEP"
+  },
+  "FOR loop counting down": {
+    "prefix": "forrev",
+    "body": ["FOR ${1:i} = ${2:10} TO ${3:1} STEP -1", "    $0", "NEXT ${1:i}"],
+    "description": "FOR ... NEXT from high to low (STEP -1)"
+  },
+  "IF ELSEIF block": {
+    "prefix": "ifelseif",
+    "body": ["IF ${1:a > 0} THEN", "    $2", "ELSEIF ${3:a < 0} THEN", "    $4", "ELSE", "    $0", "END IF"],
+    "description": "IF ... ELSEIF ... ELSE ... END IF"
+  },
+  "SELECT CASE with ranges": {
+    "prefix": "selectrange",
+    "body": ["SELECT CASE ${1:score}", "    CASE IS >= ${2:90}", "        $3", "    CASE ${4:50} TO ${5:89}", "        $6", "    CASE ELSE", "        $0", "END SELECT"],
+    "description": "SELECT CASE with a TO range, CASE IS and CASE ELSE"
+  },
+  "DO LOOP UNTIL": {
+    "prefix": "doloopu",
+    "body": ["DO", "    $0", "LOOP UNTIL ${1:done}"],
+    "description": "DO ... LOOP UNTIL (the test is at the end: runs at least once)"
+  },
+  "DO LOOP WHILE": {
+    "prefix": "doloopw",
+    "body": ["DO", "    $0", "LOOP WHILE ${1:running}"],
+    "description": "DO ... LOOP WHILE (the test is at the end: runs at least once)"
+  },
+  "DO UNTIL loop": {
+    "prefix": "dountil",
+    "body": ["DO UNTIL ${1:done}", "    $0", "LOOP"],
+    "description": "DO UNTIL ... LOOP (the test is at the start)"
+  },
+  "Typed FUNCTION": {
+    "prefix": "functiont",
+    "body": ["FUNCTION ${1:Compute}${2|&,%,!,#,\\$|} (${3:value} AS ${4:LONG}, ${5:factor} AS ${6:DOUBLE})", "    ${1:Compute}${2} = ${0:${3:value} * ${5:factor}}", "END FUNCTION"],
+    "description": "FUNCTION with AS-typed parameters and a suffix for the result type"
+  },
+  "DATA and READ": {
+    "prefix": "dataread",
+    "body": ["RESTORE ${1:Items}", "READ ${2:count}", "FOR ${3:i} = 1 TO ${2:count}", "    READ ${4:item$}", "    ${0:PRINT ${4:item$}}", "NEXT ${3:i}", "END", "", "${1:Items}:", "DATA 3", "DATA \"red\", \"green\", \"blue\""],
+    "description": "A count, DATA lines and a loop that READs them"
+  },
+  "Append to a text file": {
+    "prefix": "openappend",
+    "body": ["${1:f} = FREEFILE", "OPEN \"${2:log.txt}\" FOR APPEND AS #${1:f}", "PRINT #${1:f}, ${0:\"text\"}", "CLOSE #${1:f}"],
+    "description": "Add lines to the end of a text file"
+  },
+  "Binary file": {
+    "prefix": "openbinary",
+    "body": ["${1:f} = FREEFILE", "OPEN \"${2:data.bin}\" FOR BINARY AS #${1:f}", "${3:bytes$} = SPACE$(LOF(${1:f}))", "GET #${1:f}, , ${3:bytes$}", "CLOSE #${1:f}", "$0"],
+    "description": "Read the bytes of a file with BINARY access"
+  },
+  "Filled circle": {
+    "prefix": "circlef",
+    "body": ["CIRCLE (${1:x}, ${2:y}), ${3:radius}, ${4:_RGB32(255, 255, 0)}", "PAINT (${1:x}, ${2:y}), ${4:_RGB32(255, 255, 0)}, ${4:_RGB32(255, 255, 0)}"],
+    "description": "A circle filled with PAINT"
+  },
+  "Load and show an image": {
+    "prefix": "loadimage",
+    "body": ["${1:img&} = _LOADIMAGE(\"${2:picture.png}\", 32)", "IF ${1:img&} < -1 THEN", "    _PUTIMAGE (${3:0}, ${4:0}), ${1:img&}", "    _FREEIMAGE ${1:img&}", "ELSE", "    PRINT \"Cannot load ${2:picture.png}\"", "END IF"],
+    "description": "_LOADIMAGE, check the handle, _PUTIMAGE, _FREEIMAGE"
+  },
+  "Keyboard check": {
+    "prefix": "keycheck",
+    "body": ["${1:k$} = INKEY$", "SELECT CASE ${1:k$}", "    CASE CHR$(27)", "        END", "    CASE CHR$(0) + \"H\"", "        ' up", "    CASE CHR$(0) + \"P\"", "        ' down", "    CASE CHR$(0) + \"K\"", "        ' left", "    CASE CHR$(0) + \"M\"", "        ' right", "    CASE \"\"", "        ' no key", "    CASE ELSE", "        $0", "END SELECT"],
+    "description": "Read a key with INKEY$ and act on arrows, Esc and others"
+  },
+  "Mouse check": {
+    "prefix": "mousecheck",
+    "body": ["DO WHILE _MOUSEINPUT", "LOOP", "${1:mx} = _MOUSEX", "${2:my} = _MOUSEY", "IF _MOUSEBUTTON(1) THEN", "    $0", "END IF"],
+    "description": "Read every waiting mouse event, then the position and left button"
+  },
+  "Wait seconds": {
+    "prefix": "timerdelay",
+    "body": ["${1:t0#} = TIMER(.001)", "DO", "    _LIMIT 100", "LOOP UNTIL (TIMER(.001) - ${1:t0#} + 86400) MOD 86400 >= ${2:1.5}"],
+    "description": "Wait with TIMER, also across midnight"
+  },
+  "Random number in a range": {
+    "prefix": "random",
+    "body": ["RANDOMIZE TIMER", "${1:n} = INT(RND * (${3:6} - ${2:1} + 1)) + ${2:1}"],
+    "description": "Whole random number from low to high (RANDOMIZE TIMER once)"
+  },
+  "Play a sound file": {
+    "prefix": "loadsound",
+    "body": ["${1:snd&} = _SNDOPEN(\"${2:sound.wav}\")", "IF ${1:snd&} THEN", "    _SNDPLAY ${1:snd&}", "ELSE", "    PRINT \"Cannot open ${2:sound.wav}\"", "END IF"],
+    "description": "_SNDOPEN, check the handle, _SNDPLAY"
+  },
+  "Load a font": {
+    "prefix": "loadfont",
+    "body": ["${1:fnt&} = _LOADFONT(\"${2:arial.ttf}\", ${3:24})", "IF ${1:fnt&} > 0 THEN _FONT ${1:fnt&}"],
+    "description": "_LOADFONT a TrueType font and use it with _FONT"
+  },
+  "Clipboard": {
+    "prefix": "clipboard",
+    "body": ["_CLIPBOARD$ = ${1:\"text\"}", "${2:clip$} = _CLIPBOARD$"],
+    "description": "Put text on the clipboard and read it back"
+  },
+  "Double buffer": {
+    "prefix": "doublebuffer",
+    "body": ["_DISPLAY", "DO", "    _LIMIT ${1:60}", "    CLS", "    $0", "    _DISPLAY", "LOOP UNTIL INKEY$ = CHR$(27)", "_AUTODISPLAY"],
+    "description": "Draw off screen and show the frame at _DISPLAY"
+  },
+  "Code per platform": {
+    "prefix": "$if",
+    "body": ["$IF WIN THEN", "    ${1:sep$ = \"\\\\\"}", "$ELSE", "    ${2:sep$ = \"/\"}", "$END IF"],
+    "description": "$IF WIN / MAC / LINUX for code that differs per system"
+  },
+  "Degrees to radians": {
+    "prefix": "deg2rad",
+    "body": ["FUNCTION DegToRad# (degrees#)", "    DegToRad# = degrees# * _PI / 180", "END FUNCTION"],
+    "description": "FUNCTION converting degrees to radians"
+  },
+  "Radians to degrees": {
+    "prefix": "rad2deg",
+    "body": ["FUNCTION RadToDeg# (radians#)", "    RadToDeg# = radians# * 180 / _PI", "END FUNCTION"],
+    "description": "FUNCTION converting radians to degrees"
+  },
+  "Clamp": {
+    "prefix": "clamp",
+    "body": ["FUNCTION Clamp# (value#, low#, high#)", "    IF value# < low# THEN", "        Clamp# = low#", "    ELSEIF value# > high# THEN", "        Clamp# = high#", "    ELSE", "        Clamp# = value#", "    END IF", "END FUNCTION"],
+    "description": "FUNCTION keeping a value between a low and a high limit"
+  },
+  "Linear interpolation": {
+    "prefix": "lerp",
+    "body": ["FUNCTION Lerp# (a#, b#, t#)", "    Lerp# = a# + (b# - a#) * t#", "END FUNCTION"],
+    "description": "FUNCTION for the value a fraction t of the way from a to b"
+  },
+  "Distance between points": {
+    "prefix": "distance2d",
+    "body": ["FUNCTION Distance# (x1#, y1#, x2#, y2#)", "    Distance# = SQR((x2# - x1#) ^ 2 + (y2# - y1#) ^ 2)", "END FUNCTION"],
+    "description": "FUNCTION for the distance between two points"
+  },
+  "Bubble sort": {
+    "prefix": "bubblesort",
+    "body": ["SUB SortArray (a() AS ${1:DOUBLE})", "    DIM i AS LONG, j AS LONG", "    FOR i = LBOUND(a) TO UBOUND(a) - 1", "        FOR j = LBOUND(a) TO UBOUND(a) - 1 - (i - LBOUND(a))", "            IF a(j) > a(j + 1) THEN SWAP a(j), a(j + 1)", "        NEXT j", "    NEXT i", "END SUB"],
+    "description": "SUB sorting a numeric array from low to high"
+  },
+  "Wait for a key": {
+    "prefix": "waitkey",
+    "body": ["PRINT \"${1:Press any key to continue...}\"", "DO: _LIMIT 30: LOOP WHILE INKEY$ = \"\""],
+    "description": "Print a prompt and wait for any key"
+  },
+  "Yes or no": {
+    "prefix": "yesno",
+    "body": ["PRINT \"${1:Continue} (Y/N)? \";", "DO", "    ${2:answer$} = UCASE$(INKEY$)", "    _LIMIT 30", "LOOP UNTIL ${2:answer$} = \"Y\" OR ${2:answer$} = \"N\"", "PRINT ${2:answer$}"],
+    "description": "Ask a Y/N question until one of the two is pressed"
+  },
+  "Menu": {
+    "prefix": "menu",
+    "body": ["DO", "    CLS", "    PRINT \"1) ${1:New game}\"", "    PRINT \"2) ${2:Options}\"", "    PRINT \"3) Quit\"", "    INPUT \"Choice\"; ${3:choice}", "    SELECT CASE ${3:choice}", "        CASE 1", "            $4", "        CASE 2", "            $0", "    END SELECT", "LOOP UNTIL ${3:choice} = 3"],
+    "description": "A numbered menu that runs until Quit is chosen"
   }
 }

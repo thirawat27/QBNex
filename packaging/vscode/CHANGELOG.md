@@ -5,6 +5,14 @@
 - Rename (F2) through `qb-lsp`, with the scopes of parameters and locals; each
   use keeps its type suffix.
 - Folding of every block and each of its parts, `' #region`, and comment runs.
+- Signature help for the program's procedures, the standard library and the
+  built-ins; parameter-name inlay hints; call counts over SUBs and FUNCTIONs;
+  faded SUBs and FUNCTIONs that nothing calls; highlighting of a name's uses;
+  Go to Symbol in Workspace.
+- 34 more snippets (program templates, loop and IF forms, input, graphics,
+  files, math helpers), each checked to compile with `qb`. The `sub`,
+  `function` and `dimshared` snippets no longer default to `Name`, which is a
+  keyword.
 - `QBNex: Renumber Lines` and `QBNex: Remove Unused Line Numbers`: jumps follow
   the new numbers, and numbers a jump uses are kept.
 - `QBNex: Show Code Statistics`, with SUB / FUNCTION / code line counts in the

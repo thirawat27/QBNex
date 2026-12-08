@@ -13,7 +13,17 @@ import {
 /** What a qbnex task runs; `error` when the compiler cannot be found. */
 export type BuildCommand = { command: string; args: string[]; cwd: string } | { error: string };
 
-const SOURCE_GLOB = '**/*.{bas,bi,bm,BAS,BI,BM}';
+interface LspPosition {
+    line: number;
+    character: number;
+}
+
+interface LspLocation {
+    uri: string;
+    range: { start: LspPosition; end: LspPosition };
+}
+
+const SOURCE_GLOB ='**/*.{bas,bi,bm,BAS,BI,BM}';
 
 function config(): vscode.WorkspaceConfiguration {
     return vscode.workspace.getConfiguration('qbnex');
@@ -448,6 +458,12 @@ export function registerFeatures(context: vscode.ExtensionContext, command: (fil
         vscode.commands.registerCommand('qbnex.showCodeStats', statsCommand),
         vscode.commands.registerCommand('qbnex.showAsciiChart', () => showChart(context)),
         vscode.commands.registerCommand('qbnex.insertChr', insertChrCommand),
+        // the language server's call-count lenses: (uri, position, locations) as JSON
+        vscode.commands.registerCommand('qbnex.showReferences', (uri: string, at: LspPosition, places: LspLocation[]) => {
+            const pos = (p: LspPosition): vscode.Position => new vscode.Position(p.line, p.character);
+            const locations = (places ?? []).map((l) => new vscode.Location(vscode.Uri.parse(l.uri), new vscode.Range(pos(l.range.start), pos(l.range.end))));
+            return vscode.commands.executeCommand('editor.action.showReferences', vscode.Uri.parse(uri), pos(at), locations);
+        }),
         vscode.languages.registerDocumentLinkProvider({ language: 'qbasic' }, new IncludeLinks()),
         vscode.window.onDidChangeActiveTextEditor((e) => {
             if (e?.document.languageId === 'qbasic') {

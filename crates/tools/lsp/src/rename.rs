@@ -32,12 +32,12 @@ enum Area {
 }
 
 /// What a rename would change: the name under the cursor and every use.
-struct Plan {
+pub(crate) struct Plan {
     /// The name at the cursor without its suffix, and its range.
-    at: Range<usize>,
-    word: String,
+    pub at: Range<usize>,
+    pub word: String,
     /// Byte ranges (suffix left out) of every use, per file.
-    uses: Vec<(Rc<Doc>, Range<usize>)>,
+    pub uses: Vec<(Rc<Doc>, Range<usize>)>,
 }
 
 /// A new name the program can use: a letter, then letters, digits and `_`,
@@ -77,7 +77,10 @@ fn suffix(name: &str) -> &str {
 
 impl Server {
     /// The uses a rename at `pos` would change, or why it cannot be done.
-    fn rename_plan(&self, uri: &str, pos: lt::Position) -> Result<Plan, String> {
+    /// `for_rename` false (highlighting) keeps the uses of a name that a
+    /// rename would refuse only because it could miss some (method syntax, a
+    /// field more than one TYPE has).
+    pub(crate) fn rename_plan(&self, uri: &str, pos: lt::Position, for_rename: bool) -> Result<Plan, String> {
         let Some(doc) = self.load(uri) else { return refuse("the file is not open") };
         let off = doc.offset(pos);
         let Some((kind, word, range, member)) = word_at(&doc.parse, off) else {
@@ -90,7 +93,7 @@ impl Server {
         }
         let files = self.file_set(uri);
         let at = (doc.as_ref(), off);
-        if member && self.method_of(&files, &Self::chain_at(&doc, pos).0, at).is_some() {
+        if for_rename && member && self.method_of(&files, &Self::chain_at(&doc, pos).0, at).is_some() {
             return refuse(format!("`.{word}` calls a procedure through method syntax; rename the SUB or FUNCTION itself"));
         }
         let defs = self.definitions_of(&files, &word, member, false, at);
@@ -111,10 +114,10 @@ impl Server {
             Area::In(doc.clone(), scope)
         } else {
             let fields: HashSet<_> = defs.iter().filter(|(_, s)| s.kind == SymbolKind::Field).map(|(d, s)| (uri_key(&d.uri), s.name_range.start)).collect();
-            if fields.len() > 1 {
+            if for_rename && fields.len() > 1 {
                 return refuse(format!("more than one TYPE has a field `{word}`; rename it by hand"));
             }
-            for (_, s) in defs.iter().filter(|(_, s)| matches!(s.kind, SymbolKind::Sub | SymbolKind::Function)) {
+            for (_, s) in defs.iter().filter(|(_, s)| for_rename && matches!(s.kind, SymbolKind::Sub | SymbolKind::Function)) {
                 let ty = s.name.split_once('_').map(|(t, _)| t);
                 if ty.is_some_and(|ty| Self::type_fields(&files, ty).is_some()) {
                     return refuse(format!("`{}` can be called through method syntax (`x.{}`), which a rename would miss", s.name, &s.name[s.name.find('_').unwrap_or(0) + 1..]));
@@ -177,7 +180,7 @@ impl Server {
 
     /// `textDocument/prepareRename`: the name under the cursor, or why it cannot be renamed.
     pub fn prepare_rename(&self, uri: &str, pos: lt::Position) -> Result<lt::PrepareRenameResponse, String> {
-        let plan = self.rename_plan(uri, pos)?;
+        let plan = self.rename_plan(uri, pos, true)?;
         let doc = self.load(uri).ok_or_else(|| format!("{REFUSED}the file is not open"))?;
         Ok(lt::PrepareRenameResponse::RangeWithPlaceholder { range: doc.range(&plan.at), placeholder: plan.word })
     }
@@ -188,7 +191,7 @@ impl Server {
     #[allow(clippy::mutable_key_type)]
     pub fn rename(&self, uri: &str, pos: lt::Position, new_name: &str) -> Result<lt::WorkspaceEdit, String> {
         check_new_name(new_name)?;
-        let plan = self.rename_plan(uri, pos)?;
+        let plan = self.rename_plan(uri, pos, true)?;
         let mut changes: HashMap<lt::Uri, Vec<lt::TextEdit>> = HashMap::new();
         for (d, r) in &plan.uses {
             let Ok(u) = d.uri.parse::<lt::Uri>() else { continue };
