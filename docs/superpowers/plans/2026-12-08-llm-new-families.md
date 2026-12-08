@@ -1,0 +1,60 @@
+# แผนย่อย: ตระกูลโมเดลใหม่ (Falcon, Mamba, RWKV, T5) และโมเดล vision ในเครื่อง
+
+ต่อจาก "งานต่อยอด" ท้าย `2026-12-07-llm-all-models.md` ยังไม่เริ่มทำ รอเจ้าของตอบคำถามท้ายไฟล์ก่อน
+
+## หลักที่ใช้ทุกงาน
+
+- TDD: เทสต์เทียบกับ transformers ด้วย fixture จิ๋วที่สุ่มน้ำหนัก (เพิ่มใน `crates/runtime/ml/tests/llm/make_fixtures.py` ไม่ดาวน์โหลดอะไร) ห่าง ≤ 1e-4 ทั้งป้อนครั้งเดียวและทีละ token และเทสต์ต้องล้มก่อนแก้
+- เครื่องนี้มี Python 3.12, torch 2.15 (CPU), transformers 5.8.1 ซึ่งมี `FalconForCausalLM`, `MambaForCausalLM`, `Mamba2ForCausalLM`, `FalconMambaForCausalLM`, `RwkvForCausalLM` (RWKV-4 เท่านั้น), `T5ForConditionalGeneration`, `LlavaForConditionalGeneration`, `Qwen2VLForConditionalGeneration`, `Gemma3ForConditionalGeneration`
+- โหลดได้ทั้งโฟลเดอร์ Hugging Face และ GGUF ของ llama.cpp (ชื่อ arch ใน GGUF: `falcon`, `mamba`, `mamba2`, `rwkv6`, `rwkv7`, `t5`) ตรวจชื่อ tensor และ key กับ `gguf-py` ของ llama.cpp ก่อนเขียน
+- GPU: ทำบน CPU ให้ถูกก่อน แล้วค่อยย้ายขึ้น GPU ในขั้นแยก ใช้ `same_on_both` เทียบ
+- หนึ่งตระกูลหนึ่งชุด commit; ทำตามลำดับด้านล่าง (ง่ายไปยาก) รายงานสั้น ๆ หลังจบแต่ละตระกูล
+
+## 1. Falcon (เล็ก ใช้โครง decoder เดิมได้)
+
+Falcon 7B/40B/180B และ falcon-rw (Falcon3 เป็นโครง Llama รองรับอยู่แล้ว)
+- ของที่ต้องเพิ่มใน decoder: attention กับ MLP ขนานกัน (`parallel_attn`), สถาปัตยกรรมใหม่ที่มี LayerNorm สองตัว (`ln_attn`, `ln_mlp`) ของ 40B/180B, multi-query (kv head เดียว), `query_key_value` ที่รวมไว้ก้อนเดียว, MLP แบบ GELU ไม่มี gate, LayerNorm มี bias, และ ALiBi ของ falcon-rw
+- เทสต์: `falcon_matches_transformers` (7B แบบ parallel + MQA), `falcon_new_arch_matches_transformers` (สอง norm + GQA), `falcon_alibi_matches_transformers`, GGUF ของ fixture เดียวกัน, บน GPU ตรงกับ CPU, LoRA เทรนได้ (target `query_key_value`, `dense`)
+
+## 2. Mamba (กลาง ต้องมี state แบบ recurrent)
+
+Mamba 1, Mamba 2 และ FalconMamba
+- โครงใหม่ที่ใช้ร่วมกับ RWKV: แทน KV cache ด้วย "สถานะ" ของแต่ละชั้น (conv state + ssm state) ขนาดคงที่ไม่โตตามความยาว ทุกที่ที่ใช้ cache (`GenSession`, `bot.History`/`Restore`, การใช้ prefix ซ้ำ, chunked prefill) ต้องรองรับ: ย้อนกลับไป prefix ไม่ได้ จึงเก็บสำเนาสถานะไว้หลังคำถามแต่ละรอบแทน
+- ชั้น: in_proj → conv1d แบบ causal → selective scan (Δ, A, B, C, D) → gate SiLU → out_proj; Mamba 2 ใช้ SSD แบบหลาย head และ group norm; FalconMamba เพิ่ม RMSNorm ที่ B, C, Δ
+- tokenizer GPT-NeoX เป็น byte-level BPE ที่มีอยู่แล้ว
+- เทสต์: `mamba_matches_transformers`, `mamba2_matches_transformers`, `falcon_mamba_matches_transformers` (ใช้ทางคำนวณแบบช้าของ transformers บน CPU), ป้อนทีละ token = ป้อนครั้งเดียว, History/Restore ข้ามโปรแกรมได้
+- ไม่รวม: โมเดลลูกผสม (Jamba, Zamba, Granite 4, Nemotron-H, Falcon-H1) เก็บไว้ทำต่อ
+
+## 3. RWKV (กลาง ใช้โครงสถานะจากข้อ 2)
+
+- transformers มีแค่ RWKV-4 ส่วนรุ่นที่คนใช้จริงคือ RWKV-6 (Finch) และ RWKV-7 (Goose) ซึ่งไม่มีใน transformers (มีแต่โค้ดแบบ `trust_remote_code` และแพ็กเกจ `rwkv`/`fla`)
+- ชั้น: time-mix (WKV) + channel-mix, token shift, สถานะต่อชั้น; RWKV-6 มี data-dependent decay ผ่าน LoRA ขนาดเล็ก; RWKV-7 ใช้ delta rule
+- tokenizer: RWKV World ใช้ trie แบบ greedy (GGUF `tokenizer.ggml.model = "rwkv"`) ต้องเขียนใหม่ RWKV-4 ใช้ GPT-NeoX BPE ที่มีอยู่
+- เทสต์: `rwkv4_matches_transformers`; RWKV-6/7 ต้องได้ค่าอ้างอิงจากที่อื่น (ดูคำถามข้อ 1)
+
+## 4. T5 (ใหญ่ เป็น encoder-decoder ตัวแรก)
+
+T5 v1.0, v1.1, Flan-T5 (และ `t5encoder` สำหรับ embedding ถ้าต้องการ)
+- ทางใหม่ทั้งหมด: encoder แบบสองทิศ, decoder ที่มี cross-attention, relative position bias แบบ bucket (เฉพาะชั้นแรก ใช้ร่วมทุกชั้น), T5LayerNorm (RMS ไม่มี bias), FFN แบบ ReLU (v1.0) หรือ gated-GELU (v1.1/Flan), embedding ที่ผูกกับ output คูณ `d_model^-0.5`
+- cache: KV ของ decoder self-attention + K/V ของ cross-attention คำนวณครั้งเดียวจาก encoder
+- tokenizer Unigram (SentencePiece unigram, Viterbi) ต้องเขียนใหม่ เทียบกับแพ็กเกจ `sentencepiece` ด้วยข้อความไทย/อังกฤษ/ตัวเลข/อีโมจิ
+- bot: `bot.Ask` ส่งข้อความเข้า encoder ไม่มี chat template; decoder เริ่มที่ `decoder_start_token_id`
+- เทสต์: `t5_matches_transformers`, `flan_t5_matches_transformers`, `unigram_matches_sentencepiece`, GGUF `t5`
+
+## 5. โมเดล vision ในเครื่อง (ใหญ่ที่สุด)
+
+ลำดับ: Gemma 3 (ภาพ) → LLaVA 1.5 → Qwen2-VL / Qwen2.5-VL
+- ของที่ใช้ร่วม: อ่านไฟล์ภาพ PNG/JPEG (ต้องเพิ่ม crate อ่านภาพ ข้อ 4 ของคำถาม), resize + normalize ตามแต่ละโมเดล, วาง token ภาพในตำแหน่งของ prompt, `bot.Image` บนบอตในเครื่องเลิก error สำหรับโมเดลที่มองเห็น
+- Gemma 3: SigLIP ViT ที่ 896×896 → avg pool เหลือ 256 token → projector; มี fixture `tiny_gemma3_vision` ที่ตอนนี้โหลดแค่ข้อความอยู่แล้ว
+- LLaVA 1.5: CLIP ViT-L/14 (ชั้นรองสุดท้าย) → MLP 2 ชั้น
+- Qwen2-VL: ViT ความละเอียดไม่คงที่ + rope 2 มิติ + รวม patch 2×2, M-RoPE (3 แกน) ในตัวภาษา; Qwen2.5-VL เพิ่ม window attention
+- GGUF: ส่วนภาพอยู่ในไฟล์ `mmproj` แยก (arch `clip`) โหลดด้วย `LLM_Load(path, "mmproj=file")`
+- เทสต์: เทียบ embedding ของภาพและ logits ทั้งชุดกับ transformers ด้วย ViT จิ๋ว และภาพทดสอบที่สร้างในสคริปต์
+
+## คำถามถึงเจ้าของ (ต้องตอบก่อนเริ่ม)
+
+1. RWKV-6/7 ไม่มีใน transformers จะเอาค่าอ้างอิงจากไหน: (ก) ติดตั้งแพ็กเกจ `rwkv` ของ BlinkDL ด้วย pip แล้วเทียบกับมัน (ข) เขียนสูตรอ้างอิงด้วย torch เองในสคริปต์ตามเอกสาร แล้วลองกับโมเดลจริงเล็ก ๆ (ค) ทำแค่ RWKV-4 ที่เทียบกับ transformers ได้
+2. การเทรน LoRA บน Mamba, RWKV, T5 ทำในรอบนี้เลย หรือให้ `bot.Train` บอก error "this kind of model cannot be trained yet" ไปก่อน (Falcon เทรนได้ในรอบนี้)
+3. GPU ของ Mamba/RWKV/T5/vision ทำในรอบนี้ หรือ CPU ก่อน (แผนนี้เสนอ CPU ก่อน)
+4. อ่านภาพสำหรับ vision: ใช้ crate `image` (ใหญ่ รองรับหลายรูปแบบ) หรือ `png` + `jpeg-decoder` (เล็กกว่า)
+5. ลองกับโมเดลจริงหลังผ่าน fixture ต้องดาวน์โหลด (จะขออนุญาตพร้อมชื่อไฟล์และขนาดตอนนั้น) เช่น mamba-130m, rwkv-4-169m, flan-t5-small (แต่ละตัวราว 0.3-0.5 GB), falcon-rw-1b (2.6 GB), mmproj ของ Gemma 3 4B
