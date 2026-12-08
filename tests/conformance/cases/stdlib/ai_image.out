@@ -10,4 +10,4 @@ gemini:test-model: images 2 image/png,image/gif
   next question: images 4 image/png,image/png,image/gif,image/gif
   not an image: image ai_image_c.png is not a PNG, JPEG, GIF or WebP file
   missing: -1 
-local: this model cannot see pictures: use one that can, such as Gemma 3 (4B or larger), LLaVA 1.5 or Qwen2-VL, or an API service
+local: this model cannot see pictures: use one that can, such as Gemma 3 (4B or larger), LLaVA 1.5, Qwen2-VL or Qwen2.5-VL, or an API service

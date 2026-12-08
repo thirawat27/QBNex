@@ -528,19 +528,143 @@ pub fn kv_store(k: &Buf, v: &Buf, kc: &Buf, vc: &Buf, t: usize, kv_heads: usize,
     launch(&sh::KV_STORE, &[w(count), w(kd), w(d), w(cap), w(past)], &[k, v, kc, vc], groups(count));
 }
 
+/// Mamba's causal convolution of `ch` channels over `t` positions, each
+/// reading `k` inputs, the first `k - 1` from the state `st` [ch, k - 1] and
+/// the rest from column `x_at` on of the rows of `proj` (`rows` wide), then
+/// SiLU: [t, ch]. Also returns the state after the `t` positions.
+#[allow(clippy::too_many_arguments)]
+pub fn ssm_conv(proj: &Buf, st: &Buf, wc: &Buf, bias: Option<&Buf>, t: usize, ch: usize, k: usize, rows: usize, x_at: usize) -> (Arc<Buf>, Arc<Buf>) {
+    let count = t * ch;
+    let o = alloc(count);
+    launch(&sh::SSM_CONV, &[w(count), w(ch), w(k), w(rows), w(x_at), u32::from(bias.is_some())], &[proj, st, wc, bias.unwrap_or(wc), &o], groups(count));
+    let keep = ch * (k - 1);
+    let next = alloc(keep.max(1));
+    if keep > 0 {
+        launch(&sh::SSM_CONV_KEEP, &[w(keep), w(k - 1), w(t), w(rows), w(x_at)], &[proj, st, &next], groups(keep));
+    }
+    (o, next)
+}
+
+/// FalconMamba's RMS norm (eps `eps`, no weight) of the three parts of
+/// each of the `t` rows [r | n | n] (`width` apart) of `x`, in place.
+pub fn ssm_part_rms(x: &Buf, t: usize, r: usize, n: usize, width: usize, eps: f32) {
+    launch(&sh::SSM_PART_RMS, &[w(t * 3), w(r), w(n), w(width), fb(eps)], &[x], groups(t * 3));
+}
+
+/// The sizes [`ssm_scan1`] and [`ssm_scan2`] read their inputs with: `t`
+/// positions, `n` state values, the projection's row width and where the
+/// gate starts in it, and the convolution's row width.
+pub struct ScanDims {
+    pub t: usize,
+    pub inner: usize,
+    pub n: usize,
+    pub rows: usize,
+    pub z_at: usize,
+    pub ch: usize,
+}
+
+/// Mamba 1's selective scan of `inner` channels; `dt` [t, inner] before
+/// its softplus, B and C at `r` and `r + n` of each `width`-wide row of
+/// `dbl`, the state `h` [inner, n] carried on in place: [t, inner].
+#[allow(clippy::too_many_arguments)]
+pub fn ssm_scan1(proj: &Buf, xc: &Buf, dt: &Buf, dbl: &Buf, a: &Buf, dd: &Buf, h: &Buf, s: &ScanDims, width: usize, r: usize) -> Arc<Buf> {
+    let y = alloc(s.t * s.inner);
+    let p = [w(s.inner), w(s.t), w(s.n), w(s.rows), w(s.z_at), w(s.ch), w(width), w(r)];
+    launch(&sh::SSM_SCAN1, &p, &[proj, xc, dt, dbl, a, dd, h, &y], groups(s.inner));
+    y
+}
+
+/// Mamba 2's scan of `inner` values in heads of `hd`; the step sizes at
+/// `dt_at` of each projection row (plus `dtb`, clamped to `limit`), `groups`
+/// groups of B and C after the input in each convolution row: [t, inner],
+/// gated by SiLU of z and not yet normed.
+#[allow(clippy::too_many_arguments)]
+pub fn ssm_scan2(proj: &Buf, xc: &Buf, dtb: &Buf, a: &Buf, dd: &Buf, h: &Buf, s: &ScanDims, dt_at: usize, hd: usize, per_group: usize, groups_: usize, limit: (f32, f32)) -> Arc<Buf> {
+    let y = alloc(s.t * s.inner);
+    let p = [w(s.inner), w(s.t), w(s.n), w(s.rows), w(s.z_at), w(s.ch), w(dt_at), w(hd), w(per_group), w(groups_), fb(limit.0), fb(limit.1)];
+    launch(&sh::SSM_SCAN2, &p, &[proj, xc, dtb, a, dd, h, &y], groups(s.inner));
+    y
+}
+
+/// RWKV's token shift of the `t` rows of `xn` [t, d]: each mixed by `mix`
+/// with the one before it, the first with `d` values of `st` from `at`.
+pub fn rwkv_mix(xn: &Buf, st: &Buf, mix: &Buf, t: usize, d: usize, at: usize) -> Arc<Buf> {
+    let count = t * d;
+    let o = alloc(count);
+    launch(&sh::RWKV_MIX, &[w(count), w(d), w(at)], &[xn, st, mix, &o], groups(count));
+    o
+}
+
+/// RWKV-4's WKV over `t` positions of `a` channels times the sigmoid of
+/// `r`, carrying the state `st` [3a] on in place: [t, a].
+#[allow(clippy::too_many_arguments)]
+pub fn rwkv_wkv(k: &Buf, v: &Buf, r: &Buf, first: &Buf, decay: &Buf, st: &Buf, t: usize, a: usize) -> Arc<Buf> {
+    let o = alloc(t * a);
+    launch(&sh::RWKV_WKV, &[w(a), w(t)], &[k, v, r, first, decay, st, &o], groups(a));
+    o
+}
+
+/// `x + sigmoid(r) * v` over `n` values.
+pub fn rwkv_gate_add(x: &Buf, r: &Buf, v: &Buf, n: usize) -> Arc<Buf> {
+    let o = alloc(n);
+    launch(&sh::RWKV_GATE_ADD, &[w(n)], &[x, r, v, &o], groups(n));
+    o
+}
+
 /// Causal attention of the `t` queries `q` [t, heads * d] over the cached
 /// keys and values [kv_heads, cap, d], each group of `heads / kv_heads` query
 /// heads reading one key/value head. Query `i` sees positions up to
 /// `past + i`, and only the last `window` of them when `window` is not 0.
 /// Scores become `softcap * tanh(s / softcap)` when `softcap` is not 0.
+/// `extra` holds ALiBi's slopes and each query's span ([`Extra`]).
 /// `d` <= 256.
 #[allow(clippy::too_many_arguments)]
-pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv_heads: usize, d: usize, cap: usize, past: usize, scale: f32, window: u32, softcap: f32) -> Arc<Buf> {
+pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv_heads: usize, d: usize, cap: usize, past: usize, scale: f32, window: u32, softcap: f32, extra: Option<&Extra>) -> Arc<Buf> {
     let rows = t * heads;
     let o = alloc(rows * d);
-    let params = [w(rows), w(heads), w(d), w(heads / kv_heads.max(1)), w(cap), w(past), fb(scale), window, fb(softcap)];
-    launch(&sh::ATTEND_GQA, &params, &[q, kc, vc, &o], row_groups(rows));
+    let (bias, spans, off, (tw, tc)) = extra.map_or((0, 0, 0, (0, 0)), |e| (e.bias, e.spans, e.span_at, e.table));
+    let params = [w(rows), w(heads), w(d), w(heads / kv_heads.max(1)), w(cap), w(past), fb(scale), window, fb(softcap), bias, spans, w(off), w(tw), w(tc)];
+    let ex = extra.map_or(q, |e| &e.values);
+    launch(&sh::ATTEND_GQA, &params, &[q, kc, vc, &o, ex], row_groups(rows));
     o
+}
+
+/// What [`attend_cached_gqa`] adds to plain causal attention: `values`
+/// holds each head's ALiBi slope from 0 (when `alibi`) and, from `span_at`,
+/// a start and an end for each query; `spans` is 1 when those widen what the
+/// query sees, 2 when they are all it sees, 0 without spans.
+pub struct Extra {
+    pub values: Arc<Buf>,
+    /// 0 none, 1 ALiBi's slopes, 2 a table of each head's bias by distance.
+    pub bias: u32,
+    pub spans: u32,
+    pub span_at: usize,
+    /// The table's width a head and the value of a key at the query's own position.
+    pub table: (usize, usize),
+}
+
+impl Extra {
+    /// The extras from ALiBi's slopes (empty without ALiBi) and each query's
+    /// span (`[start, end)`, empty without spans).
+    pub fn new(slopes: &[f32], spans: &[(usize, usize)], mode: u32) -> Extra {
+        let mut v: Vec<f32> = slopes.to_vec();
+        let span_at = v.len();
+        v.extend(spans.iter().flat_map(|&(lo, hi)| [lo as f32, hi as f32]));
+        if v.is_empty() {
+            v.push(0.0);
+        }
+        Extra { values: super::upload(&v), bias: u32::from(!slopes.is_empty()), spans: if spans.is_empty() { 0 } else { mode }, span_at, table: (0, 0) }
+    }
+
+    /// The extras of a table `bias` [heads, width] of each head's bias by
+    /// distance (a key at the query's position reads column `center`), and
+    /// each query's span as in [`Extra::new`].
+    pub fn table(bias: &[f32], width: usize, center: usize, spans: &[(usize, usize)], mode: u32) -> Extra {
+        let mut v = bias.to_vec();
+        let span_at = v.len();
+        v.extend(spans.iter().flat_map(|&(lo, hi)| [lo as f32, hi as f32]));
+        Extra { values: super::upload(&v), bias: 2, spans: if spans.is_empty() { 0 } else { mode }, span_at, table: (width, center) }
+    }
 }
 
 /// Writes the `t` rows of `kv` [t, lat + rope] (rope part already rotated)

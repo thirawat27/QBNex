@@ -370,14 +370,12 @@ impl LocalBot {
     }
 
     /// Adds a picture (a .png, .jpg or .bmp file) to the next question; call
-    /// it again for more. Only a model that sees pictures (Gemma 3, LLaVA, Qwen2-VL) takes them.
+    /// it again for more. Only a model that sees pictures (Gemma 3, LLaVA, Qwen2-VL, Qwen2.5-VL) takes them.
     pub fn picture(&mut self, path: &str) -> Result<(), String> {
         let Some(d) = crate::llm::decoder_of(&self.model).filter(|d| d.vision.is_some()) else {
-            return Err("this model cannot see pictures: use one that can, such as Gemma 3 (4B or larger), LLaVA 1.5 or Qwen2-VL, or an API service".into());
+            return Err("this model cannot see pictures: use one that can, such as Gemma 3 (4B or larger), LLaVA 1.5, Qwen2-VL or Qwen2.5-VL, or an API service".into());
         };
-        if d.on_gpu() {
-            return Err("pictures run on the CPU only for now: load the model with \"cpu\"".into());
-        }
+
         let Some(v) = d.vision.clone() else { return Err("this model cannot see pictures".into()) };
         let p = path.trim();
         if p.starts_with("http://") || p.starts_with("https://") {

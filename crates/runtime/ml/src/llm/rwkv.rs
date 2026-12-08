@@ -14,28 +14,28 @@ use crate::{MlError, Result};
 /// One block's weights.
 pub(super) struct RwkvWeights {
     /// The norm block 0 puts on the embedding first.
-    pre_ln: Option<(Vec<f32>, Vec<f32>)>,
-    ln1: (Vec<f32>, Vec<f32>),
-    ln2: (Vec<f32>, Vec<f32>),
+    pub pre_ln: Option<(Vec<f32>, Vec<f32>)>,
+    pub ln1: (Vec<f32>, Vec<f32>),
+    pub ln2: (Vec<f32>, Vec<f32>),
     /// -exp(time_decay): the log of how much the running sums keep each step.
-    decay: Vec<f32>,
+    pub decay: Vec<f32>,
     /// time_first: the bonus of the current position.
-    first: Vec<f32>,
+    pub first: Vec<f32>,
     /// How much of the current input the key, value and receptance take (the rest from the previous one).
-    att_mix: [Vec<f32>; 3],
+    pub att_mix: [Vec<f32>; 3],
     pub key: Matrix,
-    value: Matrix,
-    receptance: Matrix,
-    output: Matrix,
+    pub value: Matrix,
+    pub receptance: Matrix,
+    pub output: Matrix,
     /// The same for the key and receptance of the channel mixing.
-    ffn_mix: [Vec<f32>; 2],
-    ffn_key: Matrix,
-    ffn_receptance: Matrix,
-    ffn_value: Matrix,
+    pub ffn_mix: [Vec<f32>; 2],
+    pub ffn_key: Matrix,
+    pub ffn_receptance: Matrix,
+    pub ffn_value: Matrix,
 }
 
 impl RwkvWeights {
-    fn matrices(&self) -> [&Matrix; 7] {
+    pub fn matrices(&self) -> [&Matrix; 7] {
         [&self.key, &self.value, &self.receptance, &self.output, &self.ffn_key, &self.ffn_receptance, &self.ffn_value]
     }
 

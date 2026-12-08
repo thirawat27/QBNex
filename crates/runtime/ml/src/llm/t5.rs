@@ -18,8 +18,12 @@ use serde_json::Value;
 use super::decoder::{convert, matrix, vector};
 use super::gguf::{GgufFile, t5_from_gguf};
 use super::weights::{Matrix, WKind, dot};
+use crate::backend::Device;
 use crate::io::for_each_safetensor;
 use crate::{MlError, Result, bail, nn};
+
+#[path = "t5_gpu.rs"]
+mod gpu;
 
 /// The activation of the feed-forward part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +148,8 @@ pub struct T5 {
     enc_norm: Vec<f32>,
     dec_norm: Vec<f32>,
     head: Option<Matrix>,
+    /// The weights' copy on the GPU, when the model was moved there.
+    gpu: std::sync::RwLock<Option<Arc<gpu::GpuT5>>>,
 }
 
 /// One input's encoding and the decoder's positions so far: the cross-attention's
@@ -158,6 +164,9 @@ pub struct T5Cache {
     pub len: usize,
     /// Decoder positions there is room for.
     pub cap: usize,
+    /// The same on the GPU, when the model was there as the input was encoded
+    /// (then the vectors above are empty).
+    g: Option<gpu::GpuCache>,
 }
 
 /// The bucket of a key `rel` positions after the query (negative: before), as
@@ -341,7 +350,31 @@ impl T5 {
         let (enc_bias, dec_bias) = (bias("encoder")?, bias("decoder")?);
         let (enc_norm, dec_norm) = (norm("encoder.final_layer_norm.weight")?, norm("decoder.final_layer_norm.weight")?);
         let head = if cfg.tied { None } else { Some(take("lm_head.weight", cfg.vocab, dim)?) };
-        Ok(T5 { cfg, shared, enc, dec, enc_bias, dec_bias, enc_norm, dec_norm, head })
+        Ok(T5 { cfg, shared, enc, dec, enc_bias, dec_bias, enc_norm, dec_norm, head, gpu: std::sync::RwLock::new(None) })
+    }
+
+    fn gpu_weights(&self) -> Option<Arc<gpu::GpuT5>> {
+        self.gpu.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether the model runs on the GPU.
+    pub fn on_gpu(&self) -> bool {
+        self.gpu.read().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// Moves the model to `d`: the GPU gets a copy of every weight (the CPU
+    /// copy stays); without a GPU adapter the model stays on the CPU.
+    pub fn to_device(&self, d: Device) -> Result<()> {
+        if d != Device::Gpu {
+            *self.gpu.write().unwrap_or_else(|e| e.into_inner()) = None;
+            return Ok(());
+        }
+        if !crate::gpu::available() || self.on_gpu() {
+            return Ok(());
+        }
+        let w = gpu::upload_t5(self)?;
+        *self.gpu.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(w));
+        Ok(())
     }
 
     /// The embedding rows of `ids`.
@@ -381,6 +414,10 @@ impl T5 {
         let c = &self.cfg;
         let (t, dim, inner) = (ids.len(), c.dim, c.inner());
         let mut x = self.embed(ids)?;
+        if let Some(w) = self.gpu_weights() {
+            let g = gpu::encode(self, &w, ids, cap);
+            return Ok(T5Cache { enc_len: t, cross_k: Vec::new(), cross_v: Vec::new(), self_k: Vec::new(), self_v: Vec::new(), len: 0, cap, g: Some(g) });
+        }
         let mut xn = vec![0.0f32; t * dim];
         let mut att = vec![0.0f32; t * inner];
         // every block adds the same bias, from the first block's table
@@ -402,7 +439,7 @@ impl T5 {
             cross_v.push(a.v.matmul_t(&out, t));
         }
         let layers = self.dec.len();
-        Ok(T5Cache { enc_len: t, cross_k, cross_v, self_k: vec![vec![0.0; cap * inner]; layers], self_v: vec![vec![0.0; cap * inner]; layers], len: 0, cap })
+        Ok(T5Cache { enc_len: t, cross_k, cross_v, self_k: vec![vec![0.0; cap * inner]; layers], self_v: vec![vec![0.0; cap * inner]; layers], len: 0, cap, g: None })
     }
 
     /// Runs decoder tokens `ids` (the positions after those in `cache`) and
@@ -414,6 +451,12 @@ impl T5 {
             bail!("decoding {t} tokens after {past} with room for {}", cache.cap);
         }
         let mut x = self.embed(ids)?;
+        if let Some(g) = &cache.g {
+            let Some(w) = self.gpu_weights() else { bail!("the input was encoded while the model was on the GPU; encode it again") };
+            let scores = gpu::decode(self, &w, g, ids, past, cache.cap, cache.enc_len, all);
+            cache.len += t;
+            return Ok(scores);
+        }
         let mut xn = vec![0.0f32; t * dim];
         let mut att = vec![0.0f32; t * inner];
         let bias = |i: usize, j: usize, h: usize| self.dec_bias[bucket(j as i64 - (past + i) as i64, false, c.buckets, c.max_distance) * c.heads + h];
@@ -585,7 +628,7 @@ mod tests {
 
     /// LLM_Load reads a T5 folder and a T5 GGUF file; generation sends the
     /// prompt to the encoder and gives transformers' greedy answer; the model
-    /// stays on the CPU, cannot be trained and takes no adapter.
+    /// cannot be trained and takes no adapter.
     #[test]
     fn t5_loads_and_generates() {
         use crate::llm::{Sampling, generate, load::load_model, model_info};

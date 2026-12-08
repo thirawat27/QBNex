@@ -818,6 +818,13 @@ fn tiny_gguf(name: &str) -> llm::Decoder {
 
 /// The GPU's logits of `gpu` against the CPU's of `cpu`: all at once, and token by token.
 fn same_on_both(cpu: &llm::Decoder, gpu: &llm::Decoder, what: &str) {
+    same_scores(cpu, gpu, what);
+    let (c, g) = (decode_speed(cpu), decode_speed(gpu));
+    eprintln!("{what}: CPU {c:.0} tokens/s, GPU {g:.0} tokens/s");
+}
+
+/// Moves `gpu` there and checks its scores against `cpu`'s, at once and one token at a time.
+fn same_scores(cpu: &llm::Decoder, gpu: &llm::Decoder, what: &str) {
     gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{what}: {e}"));
     assert!(gpu.on_gpu(), "{what}: the weights should be on the GPU");
     let seq: Vec<u32> = (0..12u32).map(|i| (i * 37 + 5) % cpu.cfg.vocab as u32).collect();
@@ -826,8 +833,6 @@ fn same_on_both(cpu: &llm::Decoder, gpu: &llm::Decoder, what: &str) {
     assert!(diff <= 1e-3, "{what}: one-shot logits differ by {diff}");
     let diff = largest_gap(&decoder_rows(gpu, &seq, 4), &decoder_rows(cpu, &seq, 4));
     assert!(diff <= 1e-3, "{what}: token-by-token logits differ by {diff}");
-    let (c, g) = (decode_speed(cpu), decode_speed(gpu));
-    eprintln!("{what}: CPU {c:.0} tokens/s, GPU {g:.0} tokens/s");
 }
 
 #[test]
@@ -865,6 +870,133 @@ fn falcon_on_the_gpu_matches_the_cpu() {
         same_on_both(&tiny_gguf(name), &tiny_gguf(name), name);
     }
     same_on_both(&tiny_decoder("falcon_new", Some(llm::WKind::Q8_0)), &tiny_decoder("falcon_new", Some(llm::WKind::Q8_0)), "tiny_falcon_new made q8_0");
+}
+
+/// falcon-rw: ALiBi's slopes on the scores in place of the rotation, and the
+/// biases of its feed-forward part.
+#[test]
+fn falcon_rw_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    same_on_both(&tiny_decoder("falcon_rw", None), &tiny_decoder("falcon_rw", None), "tiny_falcon_rw");
+}
+
+/// Mamba (1, FalconMamba's normed step sizes, 2 with two groups) and
+/// RWKV-4 on the GPU: their convolution, scans and recurrence carry the state
+/// in the cache from pass to pass, as on the CPU, and a new sequence starts
+/// it again from nothing.
+#[test]
+fn mamba_and_rwkv_on_the_gpu_match_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for fam in ["mamba", "falcon_mamba", "mamba2", "rwkv"] {
+        let (cpu, gpu) = (tiny_decoder(fam, None), tiny_decoder(fam, None));
+        same_scores(&cpu, &gpu, fam);
+        // a prompt in pieces, then the same cache's state from the start again
+        let seq: Vec<u32> = (0..11u32).map(|i| (i * 29 + 3) % cpu.cfg.vocab as u32).collect();
+        let mut gc = gpu.new_cache(16);
+        let mut parts = Vec::new();
+        for p in seq.chunks(4) {
+            parts = gpu.infer(p, &mut gc, false).unwrap();
+        }
+        let whole = cpu.infer(&seq, &mut cpu.new_cache(16), false).unwrap();
+        let diff = largest_gap(&parts, &whole);
+        assert!(diff <= 1e-3, "{fam}: a prompt in pieces on the GPU differs by {diff}");
+        gc.len = 0;
+        let again = gpu.infer(&seq, &mut gc, false).unwrap();
+        let diff = largest_gap(&again, &whole);
+        assert!(diff <= 1e-3, "{fam}: a new sequence in a used cache differs by {diff}");
+    }
+    same_scores(&tiny_decoder("mamba", Some(llm::WKind::Q8_0)), &tiny_decoder("mamba", Some(llm::WKind::Q8_0)), "tiny_mamba made q8_0");
+    same_scores(&tiny_gguf("tiny_mamba2_f32.gguf"), &tiny_gguf("tiny_mamba2_f32.gguf"), "tiny_mamba2 gguf");
+}
+
+/// T5 (the original with its tied, scaled output; Flan-T5 gated with heads
+/// narrower than the width) on the GPU: the encoder's bias both ways, the
+/// decoder's own bias and its cross-attention give the CPU's scores at once
+/// and one token at a time, from a folder and from GGUF.
+#[test]
+fn t5_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    use crate::llm::t5::T5;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm");
+    for fam in ["t5", "flan_t5"] {
+        let dir = root.join(format!("tiny_{fam}"));
+        let gguf = dir.join(format!("tiny_{fam}.gguf"));
+        for (what, cpu, gpu) in [("folder", T5::from_hf(&dir, None).unwrap(), T5::from_hf(&dir, None).unwrap()), ("gguf", T5::from_gguf(&gguf).unwrap(), T5::from_gguf(&gguf).unwrap())] {
+            gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{fam} {what}: {e}"));
+            assert!(gpu.on_gpu() && !cpu.on_gpu());
+            let vocab = cpu.cfg.vocab as u32;
+            let input: Vec<u32> = (0..9u32).map(|i| (i * 31 + 2) % vocab).collect();
+            let dec: Vec<u32> = (0..6u32).map(|i| (i * 17 + 1) % vocab).collect();
+            let a = cpu.decode(&dec, &mut cpu.encode(&input, 8).unwrap(), true).unwrap();
+            let b = gpu.decode(&dec, &mut gpu.encode(&input, 8).unwrap(), true).unwrap();
+            let diff = largest_gap(&a, &b);
+            assert!(diff <= 1e-3, "{fam} {what}: logits at once differ by {diff}");
+            let (mut cc, mut gc) = (cpu.encode(&input, 8).unwrap(), gpu.encode(&input, 8).unwrap());
+            for &t in &dec {
+                let diff = largest_gap(&cpu.decode(&[t], &mut cc, false).unwrap(), &gpu.decode(&[t], &mut gc, false).unwrap());
+                assert!(diff <= 1e-3, "{fam} {what}: one token at a time differs by {diff}");
+            }
+        }
+    }
+}
+
+/// A picture of `h × w` pixels whose colors change across it.
+fn test_picture(h: usize, w: usize, seed: usize) -> crate::Tensor {
+    let v: Vec<f32> = (0..h * w * 3).map(|i| ((i * 7 + seed * 13) % 23) as f32 / 22.0).collect();
+    crate::Tensor::new(&[h, w, 3], v).unwrap()
+}
+
+/// Pictures on the GPU: each tower (Gemma 3's, LLaVA's, Qwen2-VL's and
+/// Qwen2.5-VL's with its windows) gives the CPU's tokens, and in the language
+/// model Gemma 3's tokens see each other both ways, LLaVA's do not, and
+/// Qwen2-VL's are placed by time, row and column (two pictures of different
+/// shapes), all at once and then one token at a time after them.
+#[test]
+fn pictures_on_the_gpu_match_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for fam in ["gemma3_vision", "llava", "qwen2_vl", "qwen2_5_vl"] {
+        let (cpu, gpu) = (tiny_decoder(fam, None), tiny_decoder(fam, None));
+        gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{fam}: {e}"));
+        let (v, vg) = (cpu.vision.clone().unwrap(), gpu.vision.clone().unwrap());
+        assert!(vg.on_gpu() && !v.on_gpu(), "{fam}: the picture part should go with the model");
+        // the tower on the GPU, against the CPU's
+        let shapes = [test_picture(32, 32, 1), test_picture(24, 40, 2)];
+        let pics: Vec<_> = shapes.iter().map(|i| v.see(i).unwrap()).collect();
+        for (i, p) in shapes.iter().zip(&pics) {
+            let g = vg.see(i).unwrap();
+            assert_eq!(g.grid, p.grid, "{fam}");
+            let diff = largest_gap(&g.tokens, &p.tokens);
+            assert!(diff <= 1e-3, "{fam}: picture tokens on the GPU differ by {diff}");
+        }
+        let mut ids = vec![1u32, 5];
+        for p in &pics {
+            ids.extend(v.cfg.picture_ids(&[], p.grid.0 * p.grid.1));
+            ids.extend([7, 9]);
+        }
+        ids.extend([11, 13]);
+        let n = ids.len();
+        let want = cpu.infer_pictures(&ids, &pics, &mut cpu.new_cache(n), true).unwrap();
+        let got = gpu.infer_pictures(&ids, &pics, &mut gpu.new_cache(n), true).unwrap();
+        let diff = largest_gap(&got, &want);
+        assert!(diff <= 1e-3, "{fam}: logits with pictures differ by {diff}");
+        let after = |d: &llm::Decoder| {
+            let mut cache = d.new_cache(n + 1);
+            d.infer_pictures(&ids[..n - 2], &pics, &mut cache, false).unwrap();
+            let mut rows = d.infer(&ids[n - 2..n - 1], &mut cache, true).unwrap();
+            rows.extend(d.infer(&ids[n - 1..], &mut cache, true).unwrap());
+            rows
+        };
+        let diff = largest_gap(&after(&gpu), &after(&cpu));
+        assert!(diff <= 1e-3, "{fam}: logits after the pictures differ by {diff}");
+    }
 }
 
 /// Latent attention, with and without a smaller query width, YaRN, and both

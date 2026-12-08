@@ -1286,18 +1286,19 @@ Models it loads:
 | --- | --- | --- |
 | GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
 | Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
-| LLaVA | `llava` | LLaVA 1.5 (7B, 13B): a Llama that sees pictures (`bot.Image`, on the CPU only for now); a GGUF keeps the picture part in its own `mmproj` file loaded with `mmproj=file` |
+| LLaVA | `llava` | LLaVA 1.5 (7B, 13B): a Llama that sees pictures (`bot.Image`); a GGUF keeps the picture part in its own `mmproj` file loaded with `mmproj=file` |
 | Mistral | `mistral` | Mistral 7B |
 | Mixtral | `mixtral` (GGUF: `llama` with experts) | Mixtral 8x7B |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
-| Qwen2-VL | `qwen2_vl` | Qwen2-VL (2B, 7B): sees pictures of any shape (`bot.Image`, on the CPU only for now); a GGUF keeps the picture part in its own `mmproj` file loaded with `mmproj=file` |
-| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3; Gemma 3 4B and larger also see pictures (`bot.Image`, on the CPU only for now): a folder holds that part itself, a GGUF keeps it in its own `mmproj` file loaded with `mmproj=file` |
+| Qwen2-VL | `qwen2_vl` | Qwen2-VL (2B, 7B): sees pictures of any shape (`bot.Image`); a GGUF keeps the picture part in its own `mmproj` file loaded with `mmproj=file` |
+| Qwen2.5-VL | `qwen2_5_vl` | Qwen2.5-VL (3B, 7B, 32B, 72B): sees pictures of any shape like Qwen2-VL, its picture part faster on big pictures (attention within small windows in most blocks); a GGUF (`qwen2vl`) keeps the picture part in its own `mmproj` file loaded with `mmproj=file` |
+| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3; Gemma 3 4B and larger also see pictures (`bot.Image`): a folder holds that part itself, a GGUF keeps it in its own `mmproj` file loaded with `mmproj=file` |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
-| Falcon | `falcon` | Falcon 7B, 40B and 180B, falcon-rw (its ALiBi positions on the CPU only for now) |
-| Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 and 2, FalconMamba; on the CPU only, and they cannot be trained yet |
-| RWKV | `rwkv` | RWKV-4 (Hugging Face folders only; llama.cpp has no RWKV-4); on the CPU only, and they cannot be trained yet |
-| T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 and Flan-T5 with their SentencePiece Unigram tokenizer; the prompt is the bot's latest message alone (no chat format, no earlier turns); on the CPU only, and they cannot be trained or take an adapter yet |
+| Falcon | `falcon` | Falcon 7B, 40B and 180B, falcon-rw (ALiBi positions; it cannot be trained yet) |
+| Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 and 2, FalconMamba; they cannot be trained yet |
+| RWKV | `rwkv` | RWKV-4 (Hugging Face folders only; llama.cpp has no RWKV-4); they cannot be trained yet |
+| T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 and Flan-T5 with their SentencePiece Unigram tokenizer; the prompt is the bot's latest message alone (no chat format, no earlier turns); they cannot be trained or take an adapter yet |
 
 GGUF files may hold F32, F16, BF16, the Q4_0 to Q8_0 kinds, the K kinds (Q2_K to Q8_K) or the IQ kinds of weights;
 they keep that type in memory. A folder's weights (F32, F16, BF16) become
@@ -1358,7 +1359,7 @@ for gated models; `AI_Download$(name$)` downloads ahead of time.
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = the same answer each time; the longest answer |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, server address, seconds to wait |
 | `bot.Option name$, value$` | `top_k`, `top_p`, `repetition_penalty` (a model on this computer: 1 is off, 1.1 stops a small model repeating itself), `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`); for `bot.Serve`: `listen`, `api_key`; for `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
-| `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. A model on this computer takes PNG, JPEG or BMP files, and only one that sees pictures (Gemma 3, 4B or larger, LLaVA 1.5 or Qwen2-VL) |
+| `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. A model on this computer takes PNG, JPEG or BMP files, and only one that sees pictures (Gemma 3, 4B or larger, LLaVA 1.5, Qwen2-VL or Qwen2.5-VL) |
 | `bot.Add role$, t$` | Adds an example line (`user` or `ai`) without asking |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | Start over; keep the conversation as JSON and put it back |
 | `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | Who answers; tokens the last question and answer used |
