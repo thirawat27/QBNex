@@ -29,10 +29,17 @@ jobs:
     outputs:
       packages: ${{ steps.changed.outputs.packages }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      # actions/checkout cannot fetch a SHA-256 repository (this one is), so git does it
+      - name: Get the repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q origin "+${GITHUB_REF}:refs/remotes/origin/pr" "+refs/heads/${BASE}:refs/remotes/origin/base"
+          git checkout -q origin/pr
+          git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
 
       - name: Get qbit
         env:
@@ -47,8 +54,7 @@ jobs:
       - name: What the pull request changes
         id: changed
         run: |
-          base="${{ github.event.pull_request.base.sha }}"
-          git diff --name-only --diff-filter=ACMR "$base" HEAD > changed.txt
+          git diff --name-only --diff-filter=ACMR origin/base...HEAD > changed.txt
           cat changed.txt
           # people write sources/ (and "yanked" in index/); everything else is the bot's
           bad=$(grep -v -E '^(sources/[a-z0-9][a-z0-9-]*\.txt|index/[a-z0-9][a-z0-9-]*\.json)$' changed.txt || true)
@@ -123,9 +129,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      - name: Get the repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q origin "+${GITHUB_REF}:refs/remotes/origin/pr"
+          git checkout -q origin/pr
+          git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
 
       - name: Get QBNex
         shell: bash
