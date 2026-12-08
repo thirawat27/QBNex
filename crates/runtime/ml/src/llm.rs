@@ -1840,12 +1840,39 @@ pub struct Sampling {
     pub top_k: usize,
     /// Only the most likely tokens whose probabilities add up to `top_p` (1: all).
     pub top_p: f32,
+    /// More than 1 makes the tokens already in the sequence less likely, so a
+    /// small model stops saying the same thing over and over (1: off).
+    pub repetition_penalty: f32,
 }
 
 impl Default for Sampling {
     fn default() -> Self {
-        Sampling { temperature: 1.0, top_k: 0, top_p: 1.0 }
+        Sampling { temperature: 1.0, top_k: 0, top_p: 1.0, repetition_penalty: 1.0 }
     }
+}
+
+/// Makes the tokens of `seq` less likely as Hugging Face's
+/// `RepetitionPenaltyLogitsProcessor` does: a score above 0 is divided by
+/// `penalty`, one below 0 multiplied by it.
+fn penalize(scores: &mut [f32], seq: &[u32], penalty: f32) {
+    let mut seen = vec![false; scores.len()];
+    for &t in seq {
+        if let Some(s) = seen.get_mut(t as usize).filter(|s| !**s) {
+            *s = true;
+            let v = &mut scores[t as usize];
+            *v = if *v > 0.0 { *v / penalty } else { *v * penalty };
+        }
+    }
+}
+
+/// [`sample`] after the repetition penalty on the tokens of `seq`.
+fn sample_after(scores: &[f32], seq: &[u32], s: Sampling) -> Result<u32> {
+    if s.repetition_penalty == 1.0 {
+        return sample(scores, s);
+    }
+    let mut scores = scores.to_vec();
+    penalize(&mut scores, seq, s.repetition_penalty);
+    sample(&scores, s)
 }
 
 fn argmax(x: &[f32]) -> usize {
@@ -1924,7 +1951,7 @@ pub fn generate(g: &mut Graph, model: &Model, prompt: &[u32], max_new: usize, s:
     }
     let (mut stepper, mut scores) = Stepper::start(g, model, &seq, max_new)?;
     loop {
-        let next = sample(&scores, s)?;
+        let next = sample_after(&scores, &seq, s)?;
         out.push(next);
         seq.push(next);
         if stop.contains(&next) || out.len() == max_new {
@@ -2191,7 +2218,7 @@ impl GenSession {
                 self.scores = st.step(g, &self.model, &self.seq)?;
                 self.behind = false;
             }
-            let next = sample(&self.scores, self.s)?;
+            let next = sample_after(&self.scores, &self.seq, self.s)?;
             self.seq.push(next);
             self.produced += 1;
             self.behind = true;
@@ -2471,7 +2498,7 @@ mod tests {
         let m = decoder::model(Decoder::from_hf(&fixture("tiny_llama"), None).unwrap());
         let tok = Rc::new(bot::tests::tok101());
         let prompt = vec![5, 17, 3, 99, 42];
-        let greedy = Sampling { temperature: 0.0, top_k: 0, top_p: 1.0 };
+        let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
         let want = generate(&mut g, &m, &prompt, 20, greedy, &[]).unwrap();
         let mut s = GenSession::new(&mut g, &m, Rc::clone(&tok), prompt, 20, greedy, Vec::new(), None).unwrap();
         let mut got = String::new();
@@ -2632,10 +2659,28 @@ mod tests {
     }
 
     #[test]
+    fn repetition_penalty_lowers_the_tokens_already_seen() {
+        let mut scores = vec![2.0, -1.0, 3.0, 0.5];
+        penalize(&mut scores, &[0, 1, 1], 2.0);
+        assert_eq!(scores, [1.0, -2.0, 3.0, 0.5]);
+        let mut g = Graph::new();
+        let m = load_gpt2(&mut g, &fixture("tiny_gpt2")).unwrap();
+        let greedy = Sampling { temperature: 0.0, ..Sampling::default() };
+        let prompt = [1, 2, 3];
+        let plain = generate(&mut g, &m, &prompt, 12, greedy, &[]).unwrap();
+        let mut seen: std::collections::HashSet<u32> = prompt.into_iter().collect();
+        assert!(!plain.iter().all(|&t| seen.insert(t)), "greedy does not repeat itself here: {plain:?}");
+        // a strong penalty picks a token not yet in the sequence every time
+        let strict = generate(&mut g, &m, &prompt, 12, Sampling { repetition_penalty: 1e9, ..greedy }, &[]).unwrap();
+        let mut seen: std::collections::HashSet<u32> = prompt.into_iter().collect();
+        assert!(strict.iter().all(|&t| seen.insert(t)), "{strict:?}");
+    }
+
+    #[test]
     fn sampling_is_repeatable_with_a_seed() {
         let mut g = Graph::new();
         let m = load_gpt2(&mut g, &fixture("tiny_gpt2")).unwrap();
-        let s = Sampling { temperature: 0.9, top_k: 20, top_p: 0.95 };
+        let s = Sampling { temperature: 0.9, top_k: 20, top_p: 0.95, ..Sampling::default() };
         rng::seed(5);
         let a = generate(&mut g, &m, &[1, 2, 3], 12, s, &[]).unwrap();
         rng::seed(5);
@@ -2645,7 +2690,7 @@ mod tests {
         // top-k keeps the draws among the k best
         let scores: Vec<f32> = (0..10).map(|i| i as f32).collect();
         for _ in 0..50 {
-            assert!(sample(&scores, Sampling { temperature: 5.0, top_k: 3, top_p: 1.0 }).unwrap() >= 7);
+            assert!(sample(&scores, Sampling { temperature: 5.0, top_k: 3, ..Sampling::default() }).unwrap() >= 7);
         }
     }
 
@@ -2854,7 +2899,7 @@ mod tests {
         assert_eq!(generate(&mut g, &m, &long, 3, greedy, &[]).unwrap().len(), 3);
         // sampled, too
         rng::seed(4);
-        let s = Sampling { temperature: 0.8, top_k: 20, top_p: 0.9 };
+        let s = Sampling { temperature: 0.8, top_k: 20, top_p: 0.9, ..Sampling::default() };
         assert_eq!(generate(&mut g, &m, &prompt, 20, s, &[]).unwrap().len(), 20);
     }
 

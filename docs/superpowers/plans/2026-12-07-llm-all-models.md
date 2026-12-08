@@ -43,6 +43,7 @@
 
 งานค้างที่ควรทำต่อก่อนเรื่องอื่น:
 - [x] `bot.Serve` (`llm/serve.rs`) ส่งส่วนคิด `<think>...</think>` ของ Qwen 3 / DeepSeek-R1 แยกเป็น `reasoning_content` แบบ llama.cpp ทั้งแบบปกติและ stream (`content` ไม่มีส่วนคิด, ส่วนคิดว่างจาก `/no_think` ไม่ส่ง field นี้) และแก้ช่องว่างก่อน `<think>` ที่เคยหลุดไปในคำตอบ เทสต์ `served_reasoning_goes_apart_from_the_answer` ลองกับ Qwen3-0.6B แล้ว stream ได้ตรงกับแบบปกติทุกตัวอักษร
+- [x] repetition penalty แบบ Hugging Face (คะแนนบวกหาร คะแนนลบคูณ ทุก token ที่อยู่ในลำดับแล้ว รวม prompt): `bot.Option "repetition_penalty"`, พารามิเตอร์ท้าย `LLM_Generate$`/`LLM_GenerateIds&`, และ `repetition_penalty`/`repeat_penalty` ใน request ของ `bot.Serve` ค่าเริ่มต้น 1 (ปิด) ผลเดิมไม่เปลี่ยน ลอง `qwen-0.5b` ที่ temperature 0 "Write a long list of fruits.": ค่า 1 วน Kiwi/Mango/Papaya/Guava ไม่จบ ค่า 1.2 ไม่วน ยังไม่ส่งค่านี้ไปบริการ API (ตั้งกับบอต API จะได้ error เหมือน `top_k`)
 - push branch และเปิด PR เข้า `main` เมื่อเจ้าของสั่ง
 
 เริ่มงานใน session ใหม่:

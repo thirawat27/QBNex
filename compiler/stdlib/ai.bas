@@ -748,7 +748,9 @@ SUB AI_Timeout (b AS AI, seconds AS LONG)
     AIx_Setting b, "timeout", LTRIM$(STR$(seconds))
 END SUB
 
-' Any other setting: top_k, top_p, device (cpu/gpu), quantize (q8_0), progress (off),
+' Any other setting: top_k, top_p, repetition_penalty (a model on this computer:
+' 1 is off, 1.1 stops a small model saying the same thing over and over),
+' device (cpu/gpu), quantize (q8_0), progress (off),
 ' for bot.Serve: listen (the address, 0.0.0.0 for the network), api_key,
 ' and for bot.Train: lora_rank, lora_alpha, lora_targets, learning_rate, batch.
 SUB AI_Option (b AS AI, nm AS STRING, value AS STRING)
@@ -756,10 +758,10 @@ SUB AI_Option (b AS AI, nm AS STRING, value AS STRING)
     n = LCASE$(LTRIM$(RTRIM$(nm)))
     ' a misspelled name is reported now, not at the first question
     SELECT CASE n
-        CASE "temperature", "max_tokens", "top_k", "top_p", "key", "base_url", "timeout", "device", "quantize", "progress", "listen", "api_key", "lora_rank", "lora_alpha", "lora_targets", "learning_rate", "batch"
+        CASE "temperature", "max_tokens", "top_k", "top_p", "repetition_penalty", "key", "base_url", "timeout", "device", "quantize", "progress", "listen", "api_key", "lora_rank", "lora_alpha", "lora_targets", "learning_rate", "batch"
             AIx_Setting b, n, value
         CASE ELSE
-            AIx_Set b, "unknown setting " + CHR$(34) + nm + CHR$(34) + "; known: temperature, max_tokens, top_k, top_p, key, base_url, timeout, device, quantize, progress, listen, api_key, lora_rank, lora_alpha, lora_targets, learning_rate, batch"
+            AIx_Set b, "unknown setting " + CHR$(34) + nm + CHR$(34) + "; known: temperature, max_tokens, top_k, top_p, repetition_penalty, key, base_url, timeout, device, quantize, progress, listen, api_key, lora_rank, lora_alpha, lora_targets, learning_rate, batch"
     END SELECT
 END SUB
 

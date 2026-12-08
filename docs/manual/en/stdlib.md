@@ -1254,7 +1254,7 @@ numbers are tensors.
   runs `iters` steps on random windows of `ids` and returns the mean loss;
   `LLM_EvalText#` measures without training; `LLM_Batch ids, batch,
   context, x, y` gives windows for a loop of your own.
-- Generation: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP]]])`
+- Generation: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP[, repeatPenalty]]]])`
   returns the text after the prompt (temperature 0 takes the most likely
   token; it stops at the model's end-of-text token and repeats with
   `Tensor_Seed`; `tok` 0 uses the model's own tokenizer).
@@ -1351,7 +1351,7 @@ for gated models; `AI_Download$(name$)` downloads ahead of time.
 | `bot.System t$` | What the AI should be or do, for the whole conversation |
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = the same answer each time; the longest answer |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, server address, seconds to wait |
-| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`); for `bot.Serve`: `listen`, `api_key`; for `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
+| `bot.Option name$, value$` | `top_k`, `top_p`, `repetition_penalty` (a model on this computer: 1 is off, 1.1 stops a small model repeating itself), `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`); for `bot.Serve`: `listen`, `api_key`; for `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
 | `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. Online services only |
 | `bot.Add role$, t$` | Adds an example line (`user` or `ai`) without asking |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | Start over; keep the conversation as JSON and put it back |
@@ -1401,8 +1401,9 @@ bot.Serve 9931
 
 `bot.Serve port&` (9931 when left out) answers OpenAI's chat API at
 `http://127.0.0.1:port/v1` until ESC is pressed: `POST /v1/chat/completions`
-(with `stream`, `temperature`, `top_p`, `max_completion_tokens` or
-`max_tokens`, and `tools` when the model takes them) and `GET /v1/models`. It
+(with `stream`, `temperature`, `top_p`, `repetition_penalty`, `max_completion_tokens` or
+`max_tokens`, and `tools` when the model takes them; the `<think>` reasoning of
+Qwen 3 or DeepSeek-R1 comes apart in `reasoning_content`, as llama.cpp sends it) and `GET /v1/models`. It
 prints one line for each request. Each request carries its own conversation;
 the bot's own stays as it was. Another QBNex program reaches it with
 `bot.Use "llamacpp"` (add `bot.Server` for another port or computer). Only this

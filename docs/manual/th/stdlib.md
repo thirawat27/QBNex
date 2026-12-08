@@ -1175,7 +1175,7 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 - การเทรน: `LLM_TrainText#(model, opt, ids[, iters[, batch[, context[, clip]]]])` เทรน
   `iters` รอบบนช่วงข้อความที่สุ่มจาก `ids` แล้วคืนค่า loss เฉลี่ย, `LLM_EvalText#` วัดโดยไม่เทรน,
   `LLM_Batch ids, batch, context, x, y` ให้ช่วงข้อความสำหรับลูปที่เขียนเอง
-- การสร้างข้อความ: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP]]])`
+- การสร้างข้อความ: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP[, repeatPenalty]]]])`
   คืนข้อความที่ต่อจาก prompt (temperature 0 เลือก token ที่น่าจะเป็นที่สุด; หยุดที่ token
   จบข้อความของโมเดล และได้ผลเดิมเมื่อใช้ `Tensor_Seed` เดิม; `tok` เป็น 0 = ใช้ tokenizer ของโมเดล) เก็บ key และ value ของ token
   ก่อนหน้าไว้ token ใหม่แต่ละตัวจึงคำนวณแค่ขั้นเดียว `LLM_GenerateIds` ทำงานกับ tensor ของ
@@ -1264,7 +1264,7 @@ bot.Say "สวัสดี แนะนำตัวหน่อย"
 | `bot.System t$` | บอกว่า AI ควรเป็นใครหรือทำอะไร ตลอดการสนทนา |
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = ตอบเหมือนเดิมทุกครั้ง; ความยาวคำตอบสูงสุด |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, ที่อยู่เซิร์ฟเวอร์, เวลารอเป็นวินาที |
-| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) สำหรับ `bot.Serve`: `listen`, `api_key` และสำหรับ `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
+| `bot.Option name$, value$` | `top_k`, `top_p`, `repetition_penalty` (โมเดลในเครื่อง: 1 คือปิด, 1.1 ช่วยให้โมเดลเล็กเลิกพูดวน), `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) สำหรับ `bot.Serve`: `listen`, `api_key` และสำหรับ `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
 | `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป ใช้ได้กับบริการออนไลน์เท่านั้น |
 | `bot.Add role$, t$` | เพิ่มบรรทัดตัวอย่าง (`user` หรือ `ai`) โดยไม่ถาม |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | เริ่มใหม่; เก็บบทสนทนาเป็น JSON แล้วใส่คืน |
@@ -1309,8 +1309,9 @@ bot.Serve 9931
 ```
 
 `bot.Serve port&` (ถ้าไม่ใส่คือ 9931) ตอบตาม chat API ของ OpenAI ที่ `http://127.0.0.1:port/v1`
-จนกว่าจะกด ESC: `POST /v1/chat/completions` (รับ `stream`, `temperature`, `top_p`,
-`max_completion_tokens` หรือ `max_tokens` และ `tools` ถ้าโมเดลรับได้) กับ `GET /v1/models`
+จนกว่าจะกด ESC: `POST /v1/chat/completions` (รับ `stream`, `temperature`, `top_p`, `repetition_penalty`,
+`max_completion_tokens` หรือ `max_tokens` และ `tools` ถ้าโมเดลรับได้ ส่วนคิด `<think>` ของ Qwen 3 หรือ DeepSeek-R1
+แยกไปอยู่ใน `reasoning_content` แบบที่ llama.cpp ส่ง) กับ `GET /v1/models`
 พิมพ์หนึ่งบรรทัดต่อทุก request แต่ละ request มีบทสนทนาของตัวเอง บทสนทนาของบอตเองไม่เปลี่ยน
 โปรแกรม QBNex อื่นเรียกได้ด้วย `bot.Use "llamacpp"` (เพิ่ม `bot.Server` ถ้าใช้พอร์ตอื่นหรืออยู่คนละเครื่อง)
 เครื่องนี้เท่านั้นที่ต่อได้ ตั้ง `bot.Option "listen", "0.0.0.0"` เพื่อเปิดให้เครื่องอื่นในเครือข่าย (จะมีคำเตือน)

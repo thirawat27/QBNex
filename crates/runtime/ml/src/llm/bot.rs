@@ -157,7 +157,7 @@ impl LocalBot {
             answers: Vec::new(),
             shown: 0,
             system: String::new(),
-            sampling: Sampling { temperature: 0.7, top_k: 40, top_p: 0.95 },
+            sampling: Sampling { temperature: 0.7, top_k: 40, top_p: 0.95, repetition_penalty: 1.0 },
             max_tokens: 512,
             last: String::new(),
             tokens_in: 0,
@@ -175,7 +175,8 @@ impl LocalBot {
         }
     }
 
-    /// One setting: temperature, max_tokens, top_k or top_p.
+    /// One setting: temperature, max_tokens, top_k, top_p, repetition_penalty
+    /// or one of the training.
     pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
         let key = name.trim().to_ascii_lowercase();
         let num = || -> Result<f64, String> { value.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("{name} must be a number, not \"{value}\"")) };
@@ -187,6 +188,7 @@ impl LocalBot {
                 let p = num()?;
                 self.sampling.top_p = if p <= 0.0 { 1.0 } else { p.min(1.0) as f32 };
             }
+            "repetition_penalty" | "repeat_penalty" => self.sampling.repetition_penalty = penalty(num()?)?,
             // a new shape of adapter starts the training over
             "lora_rank" => {
                 self.teach.rank = num()?.clamp(1.0, 1024.0) as usize;
@@ -214,7 +216,7 @@ impl LocalBot {
                 }
             }
             "batch" => self.teach.batch = num()?.clamp(1.0, 4096.0) as usize,
-            _ => return Err(format!("unknown setting \"{name}\": use temperature, max_tokens, top_k, top_p, lora_rank, lora_alpha, lora_targets, learning_rate or batch")),
+            _ => return Err(format!("unknown setting \"{name}\": use temperature, max_tokens, top_k, top_p, repetition_penalty, lora_rank, lora_alpha, lora_targets, learning_rate or batch")),
         }
         Ok(())
     }
@@ -654,6 +656,11 @@ impl LocalBot {
     }
 }
 
+/// A repetition penalty: 1 is off, more makes repeating less likely.
+fn penalty(p: f64) -> Result<f32, String> {
+    if p > 0.0 { Ok(p as f32) } else { Err(format!("repetition_penalty must be more than 0 (1 is off, 1.1 a light one), not {p}")) }
+}
+
 /// The messages a chat template sees: the system text (when there is one) and the conversation.
 fn json_of(system: &str, msgs: &[Msg]) -> Value {
     let mut out = Vec::with_capacity(msgs.len() + 1);
@@ -690,7 +697,8 @@ impl LocalBot {
     }
 
     /// Answers one OpenAI-style chat request (`messages`, `tools`,
-    /// `temperature`, `top_p`, `max_completion_tokens` / `max_tokens`) on its
+    /// `temperature`, `top_p`, `repetition_penalty` / `repeat_penalty`,
+    /// `max_completion_tokens` / `max_tokens`) on its
     /// own: the bot's conversation, tools and settings are the same afterwards.
     /// `emit` gets the text, and apart from it the reasoning, as they are
     /// made, and returns false to stop early.
@@ -748,6 +756,9 @@ impl LocalBot {
         }
         if let Some(p) = number("top_p")? {
             self.sampling.top_p = if p <= 0.0 { 1.0 } else { p.min(1.0) as f32 };
+        }
+        if let Some(p) = number("repetition_penalty")?.or(number("repeat_penalty")?) {
+            self.sampling.repetition_penalty = penalty(p)?;
         }
         if let Some(n) = number("max_completion_tokens")?.or(number("max_tokens")?) {
             self.max_tokens = n.max(1.0) as usize;
@@ -1062,6 +1073,28 @@ pub(crate) mod tests {
         assert_eq!(b.ask(g, "a").unwrap(), "ok");
         b.forget();
         b
+    }
+
+    #[test]
+    fn repetition_penalty_setting_changes_the_reply() {
+        let mut g = Graph::new();
+        let mut b = bot(&mut g);
+        b.set("max_tokens", "10").unwrap();
+        let plain = b.ask(&mut g, "hi").unwrap();
+        b.forget();
+        // 1 is off: the reply is the same as without the setting
+        b.set("repetition_penalty", "1").unwrap();
+        assert_eq!(b.ask(&mut g, "hi").unwrap(), plain);
+        b.forget();
+        b.set("repetition_penalty", "1e9").unwrap();
+        assert_ne!(b.ask(&mut g, "hi").unwrap(), plain);
+        assert!(b.set("repetition_penalty", "0").unwrap_err().contains("more than 0"));
+        // a served request may ask for one too, as llama.cpp and vLLM take it
+        b.forget();
+        b.set("repetition_penalty", "1").unwrap();
+        let req = json!({"messages": [{"role": "user", "content": "hi"}], "repeat_penalty": 1e9});
+        let served = b.serve(&mut g, &req, &mut |_| true).unwrap();
+        assert_ne!(served.text, plain);
     }
 
     #[test]
