@@ -62,6 +62,9 @@ pub struct Layer {
     gate: Matrix,
     up: Matrix,
     down: Matrix,
+    /// The feed-forward part's biases (falcon-rw): after `gate` and after `down`.
+    gate_bias: Option<Vec<f32>>,
+    down_bias: Option<Vec<f32>>,
     moe: Option<Moe>,
     /// DeepSeek's latent attention (then `q` is its direct query projection, or
     /// 0x0, and `k` and `v` are 0x0).
@@ -98,6 +101,8 @@ impl Layer {
             gate: none(),
             up: none(),
             down: none(),
+            gate_bias: None,
+            down_bias: None,
             moe: None,
             mla: None,
             ssm,
@@ -729,6 +734,8 @@ struct Parts {
     gate: Option<Matrix>,
     up: Option<Matrix>,
     down: Option<Matrix>,
+    gate_bias: Option<Vec<f32>>,
+    down_bias: Option<Vec<f32>>,
     router: Option<Matrix>,
     /// As many as the config has experts (none in a dense model).
     experts: Vec<ExpertParts>,
@@ -832,9 +839,13 @@ fn falcon_name(layer: Option<usize>, s: &str) -> String {
         "post_attention_layernorm.weight" => "ln_mlp.weight",
         "post_attention_layernorm.bias" => "ln_mlp.bias",
         "self_attn.q_proj.weight" | "self_attn.k_proj.weight" | "self_attn.v_proj.weight" => "self_attention.query_key_value.weight",
+        "self_attn.q_proj.bias" | "self_attn.k_proj.bias" | "self_attn.v_proj.bias" => "self_attention.query_key_value.bias",
         "self_attn.o_proj.weight" => "self_attention.dense.weight",
+        "self_attn.o_proj.bias" => "self_attention.dense.bias",
         "mlp.gate_proj.weight" => "mlp.dense_h_to_4h.weight",
+        "mlp.gate_proj.bias" => "mlp.dense_h_to_4h.bias",
         "mlp.down_proj.weight" => "mlp.dense_4h_to_h.weight",
+        "mlp.down_proj.bias" => "mlp.dense_4h_to_h.bias",
         other => other,
     };
     match layer {
@@ -1095,9 +1106,19 @@ impl Decoder {
                                 let (q, k, v) = falcon_qkv(&matrix(t)?, cfg.heads, cfg.kv_heads, cfg.head_dim).map_err(|e| MlError(format!("\"{full}\" {e}")))?;
                                 (p.q, p.k, p.v) = (Some(convert(q, quant)?), Some(convert(k, quant)?), Some(convert(v, quant)?));
                             }
+                            "self_attention.query_key_value.bias" => {
+                                // the same rows as the weight, one value each
+                                let b = vector(t)?;
+                                let (q, k, v) = falcon_qkv(&Matrix::from_f32(b.len(), 1, b), cfg.heads, cfg.kv_heads, cfg.head_dim).map_err(|e| MlError(format!("\"{full}\" {e}")))?;
+                                let col = |m: Matrix| (0..m.rows).map(|r| m.row(r)[0]).collect::<Vec<f32>>();
+                                (p.q_bias, p.k_bias, p.v_bias) = (Some(col(q)), Some(col(k)), Some(col(v)));
+                            }
                             "self_attention.dense.weight" => p.o = Some(convert(matrix(t)?, quant)?),
+                            "self_attention.dense.bias" => p.o_bias = Some(vector(t)?),
                             "mlp.dense_h_to_4h.weight" => p.gate = Some(convert(matrix(t)?, quant)?),
+                            "mlp.dense_h_to_4h.bias" => p.gate_bias = Some(vector(t)?),
                             "mlp.dense_4h_to_h.weight" => p.down = Some(convert(matrix(t)?, quant)?),
+                            "mlp.dense_4h_to_h.bias" => p.down_bias = Some(vector(t)?),
                             _ => {}
                         }
                     }
@@ -1381,6 +1402,8 @@ impl Decoder {
                 gate: want(p.gate, &n("mlp.gate_proj.weight"))?,
                 up: want(p.up, &n("mlp.up_proj.weight"))?,
                 down: want(p.down, &n("mlp.down_proj.weight"))?,
+                gate_bias: p.gate_bias,
+                down_bias: p.down_bias,
                 moe,
                 mla,
                 ssm: None,
@@ -1435,6 +1458,16 @@ impl Decoder {
                     None => {}
                 }
             }
+            // falcon-rw's feed-forward part has its biases with the others
+            let ffn_biases = cfg.arch == "falcon" && cfg.bias == Bias::All;
+            for (b, len, s) in [(&l.gate_bias, cfg.ffn, "mlp.gate_proj.bias"), (&l.down_bias, cfg.dim, "mlp.down_proj.bias")] {
+                let name = n(s);
+                match b {
+                    Some(b) => check_len(b, len, &name)?,
+                    None if ffn_biases => bail!("the model has no tensor \"{name}\""),
+                    None => {}
+                }
+            }
             if cfg.qk_norm {
                 check_len(l.q_norm.as_deref().ok_or_else(|| MlError(format!("the model has no tensor \"{}\"", n("self_attn.q_norm.weight"))))?, cfg.head_dim, &n("self_attn.q_norm.weight"))?;
                 check_len(l.k_norm.as_deref().ok_or_else(|| MlError(format!("the model has no tensor \"{}\"", n("self_attn.k_norm.weight"))))?, cfg.head_dim, &n("self_attn.k_norm.weight"))?;
@@ -1482,6 +1515,9 @@ impl Decoder {
                 k_bias: vec(&n("attn_k.bias"))?,
                 v_bias: vec(&n("attn_v.bias"))?,
                 o_bias: vec(&n("attn_output.bias"))?,
+                // no model llama.cpp runs has feed-forward biases (falcon-rw is not one of them)
+                gate_bias: None,
+                down_bias: None,
                 q_norm: vec(&n("attn_q_norm.weight"))?,
                 k_norm: vec(&n("attn_k_norm.weight"))?,
                 ffn_norm: vec(&n("ffn_norm.weight"))?,
@@ -1614,11 +1650,31 @@ struct Heads<'a> {
     /// The pictures' positions (`[start, end)`): a picture's tokens see each
     /// other both ways, past the window too.
     spans: &'a [(usize, usize)],
+    /// Each head's ALiBi slope (empty without ALiBi): the score of a key gains
+    /// the slope times the key's position, times `scale`.
+    alibi: &'a [f32],
 }
 
 /// Each picture's span of a pass's ids (`[start, end)`) and its tokens.
 type Pictures<'a> = (&'a [(usize, usize)], &'a [Vec<f32>]);
 
+/// `x` rounded to the nearest bfloat16 (ties to even).
+fn to_bf16(x: f32) -> f32 {
+    let b = x.to_bits();
+    f32::from_bits((b + 0x7fff + ((b >> 16) & 1)) & 0xffff_0000)
+}
+
+/// ALiBi's slope for each head, as BLOOM and Falcon make them: a geometric
+/// series from 2^(-8/n) for the largest power of two n within the heads, and
+/// the odd powers of the next series' ratio for the heads past it, each
+/// rounded to bfloat16 as transformers keeps them.
+fn alibi_slopes(heads: usize) -> Vec<f32> {
+    let n = 1usize << heads.max(1).ilog2();
+    let ratio = |n: usize| 2f64.powf(-8.0 / n as f64);
+    let mut s: Vec<f32> = (1..=n).map(|i| ratio(n).powi(i as i32) as f32).collect();
+    s.extend((0..(heads - n).min(n)).map(|i| ratio(2 * n).powi(2 * i as i32 + 1) as f32));
+    s.into_iter().map(to_bf16).collect()
+}
 /// Attention of query `c` (new position `c / heads`, head `c % heads`) over
 /// the cached keys and values it may see, into `out` (one head wide).
 fn attend(c: usize, out: &mut [f32], q: &[f32], kc: &[f32], vc: &[f32], a: Heads) {
@@ -1639,6 +1695,10 @@ fn attend(c: usize, out: &mut [f32], q: &[f32], kc: &[f32], vc: &[f32], a: Heads
         for (j, v) in sc.iter_mut().enumerate() {
             let at = (base + start + j) * hd;
             *v = dot(qh, &kc[at..at + hd]) * a.scale;
+            if let Some(&slope) = a.alibi.get(h) {
+                // transformers keeps slope times position in bfloat16
+                *v += to_bf16(slope * (start + j) as f32) * a.scale;
+            }
             if a.softcap != 0.0 {
                 *v = a.softcap * (*v / a.softcap).tanh();
             }
@@ -1919,10 +1979,11 @@ impl Decoder {
         let gate = fit(&mut s.gate, t * c.ffn);
         let up = fit(&mut s.up, if c.gated { t * c.ffn } else { 0 });
         let softcap = c.attn_softcap.unwrap_or(0.0);
+        let slopes: Vec<f32> = if c.alibi { alibi_slopes(c.heads) } else { Vec::new() };
         let used = self.in_use();
         let lora = used.as_ref().map(|u| &*u.lora);
         for (li, l) in self.layers.iter().enumerate() {
-            let heads = Heads { heads: c.heads, group: c.heads / c.kv_heads, hd, cap, past, window: c.window(li), scale: c.scale(), softcap, spans };
+            let heads = Heads { heads: c.heads, group: c.heads / c.kv_heads, hd, cap, past, window: c.window(li), scale: c.scale(), softcap, spans, alibi: &slopes };
             let (cos, sin) = if c.local_rope(li) { (cos_local, sin_local) } else { (cos, sin) };
             norm_rows(c, x, &l.attn_norm, l.attn_norm_b.as_deref(), xn);
             if let (Some(w), Some(m)) = (&l.mla, &c.mla) {
@@ -1946,7 +2007,7 @@ impl Decoder {
                     rms_norm_in_place(q, qn, c.eps, c.norm_plus_one);
                     rms_norm_in_place(k, kn, c.eps, c.norm_plus_one);
                 }
-                for i in 0..t {
+                for i in (0..t).filter(|_| !c.alibi) {
                     let (cs, sn) = (&cos[i * half..(i + 1) * half], &sin[i * half..(i + 1) * half]);
                     for head in q[i * qd..(i + 1) * qd].chunks_exact_mut(hd) {
                         rotate(head, cs, sn, c.rope.style);
@@ -1992,9 +2053,15 @@ impl Decoder {
             } else if !c.gated {
                 l.gate.matmul_t_into(xn, t, gate);
                 add_lora(lora, li, 4, xn, t, gate, &mut s.lora_u);
+                if let Some(b) = &l.gate_bias {
+                    add_rows(gate, b);
+                }
                 activate_alone(c.act, gate);
                 l.down.matmul_t_into(gate, t, o);
                 add_lora(lora, li, 6, gate, t, o, &mut s.lora_u);
+                if let Some(b) = &l.down_bias {
+                    add_rows(o, b);
+                }
             } else {
                 l.gate.matmul_t_into(xn, t, gate);
                 l.up.matmul_t_into(xn, t, up);
@@ -2509,18 +2576,21 @@ mod tests {
         assert!(e.0.contains("cannot be trained yet"), "{e}");
     }
 
+    /// falcon-rw: ALiBi in place of the rotation, over six heads (two slopes
+    /// past the largest power of two), and a bias on every projection; on the
+    /// CPU only and not trained.
     #[test]
-    fn falcon_with_alibi_is_refused() {
-        let tmp = std::env::temp_dir().join(format!("qbml-falcon-alibi-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
-        let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(dir("falcon_seq").join("config.json")).unwrap()).unwrap();
-        cfg["alibi"] = true.into();
-        std::fs::write(tmp.join("config.json"), cfg.to_string()).unwrap();
-        let e = Decoder::from_hf(&tmp, None).unwrap_err();
-        assert!(e.0.contains("ALiBi"), "{e}");
-        std::fs::remove_dir_all(&tmp).ok();
+    fn falcon_rw_matches_transformers() {
+        let d = Decoder::from_hf(&dir("falcon_rw"), None).unwrap();
+        assert!(d.cfg.alibi && d.cfg.bias == Bias::All && !d.cfg.parallel);
+        assert_parity(&d, "falcon_rw", "falcon_rw");
+        let s = alibi_slopes(6);
+        let want = [0.25, 0.0625, 0.015625, 0.00390625, 0.5, 0.125];
+        assert!(s.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-7), "{s:?}");
+        assert!(gpu::refusal(&d).is_some_and(|why| why.contains("ALiBi")));
+        let e = lora::Lora::new(&d, 4, 8.0, &["query_key_value".to_string()], 1).unwrap_err();
+        assert!(e.0.contains("cannot be trained yet"), "{e}");
     }
-
     #[test]
     fn mixtral_greedy_generation_matches_transformers() {
         let p = parity("mixtral");

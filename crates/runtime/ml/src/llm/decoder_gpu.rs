@@ -154,6 +154,9 @@ pub(super) fn refusal(d: &Decoder) -> Option<String> {
     if d.cfg.ssm.is_some() || d.cfg.rwkv.is_some() {
         return Some(format!("{} models run on the CPU only for now", d.cfg.arch));
     }
+    if d.cfg.alibi {
+        return Some("Falcon with ALiBi positions (falcon-rw) runs on the CPU only for now".into());
+    }
     let mut all = vec![&d.embed];
     all.extend(&d.head);
     for l in &d.layers {

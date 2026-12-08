@@ -15,7 +15,7 @@
 Falcon 7B/40B/180B และ falcon-rw (Falcon3 เป็นโครง Llama รองรับอยู่แล้ว)
 - ของที่ต้องเพิ่มใน decoder: attention กับ MLP ขนานกัน (`parallel_attn`), สถาปัตยกรรมใหม่ที่มี LayerNorm สองตัว (`ln_attn`, `ln_mlp`) ของ 40B/180B, multi-query (kv head เดียว), `query_key_value` ที่รวมไว้ก้อนเดียว, MLP แบบ GELU ไม่มี gate, LayerNorm มี bias, และ ALiBi ของ falcon-rw
 - เทสต์: `falcon_matches_transformers` (7B แบบ parallel + MQA), `falcon_new_arch_matches_transformers` (สอง norm + GQA), `falcon_alibi_matches_transformers`, GGUF ของ fixture เดียวกัน, บน GPU ตรงกับ CPU, LoRA เทรนได้ (target `query_key_value`, `dense`)
-- สถานะ: เสร็จยกเว้น ALiBi — fixture `tiny_falcon` (7B), `tiny_falcon_new` (สอง norm + GQA), `tiny_falcon_seq` (ไม่ขนาน) ตรงกับ transformers ทั้งโฟลเดอร์และ GGUF, บน GPU ตรงกับ CPU, LoRA ตรงกับ transformers และบันทึกบน `query_key_value` แบบ PEFT; falcon-rw (ALiBi) ยัง error ตอนโหลด รอเจ้าของตัดสินว่าจะทำหรือตัด
+- สถานะ: เสร็จ — fixture `tiny_falcon` (7B), `tiny_falcon_new` (สอง norm + GQA), `tiny_falcon_seq` (ไม่ขนาน) ตรงกับ transformers ทั้งโฟลเดอร์และ GGUF, บน GPU ตรงกับ CPU, LoRA ตรงกับ transformers และบันทึกบน `query_key_value` แบบ PEFT; falcon-rw: `tiny_falcon_rw` (ALiBi 6 head ให้มี slope เกินกำลังสอง, bias ทุก projection รวม MLP) ตรงกับ transformers ทาง SDPA ซึ่งบวก ALiBi ครั้งเดียว (ทาง eager ของ transformers 5.8 บวกซ้ำสองครั้ง ใน mask อีกรอบ จึงไม่ใช้เทียบ) และปัด slope กับ slope×ตำแหน่งเป็น bfloat16 แบบ transformers; บน CPU เท่านั้น (GPU ปฏิเสธพร้อมเหตุผล) เทรน adapter ใหม่ยังไม่ได้ แต่ใช้ adapter ที่มีอยู่ได้; llama.cpp ไม่มี falcon-rw จึงไม่มี GGUF
 
 ## 2. Mamba (กลาง ต้องมี state แบบ recurrent)
 

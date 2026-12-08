@@ -1993,7 +1993,9 @@ def tiny_falcon():
     - tiny_falcon_new: Falcon 40B/180B's new_decoder_architecture (a LayerNorm for
       each side, two key/value heads, queries, keys and values grouped by key head);
     - tiny_falcon_seq: attention then MLP, each after its own LayerNorm, a key and
-      value head per query head (falcon-rw's shape, without its ALiBi).
+      value head per query head (falcon-rw's shape, without its ALiBi);
+    - tiny_falcon_rw: that shape with falcon-rw's ALiBi and biases on every
+      projection, over six heads (the slopes past the largest power of two).
 
     The GGUF files hold query_key_value as convert_hf_to_gguf.py's FalconModel
     writes it (queries, then keys, then values) and ln_mlp as attn_norm, ln_attn
@@ -2009,6 +2011,8 @@ def tiny_falcon():
         "falcon": dict(multi_query=True, parallel_attn=True, new_decoder_architecture=False),
         "falcon_new": dict(new_decoder_architecture=True, num_kv_heads=2, parallel_attn=True),
         "falcon_seq": dict(multi_query=False, parallel_attn=False, new_decoder_architecture=False),
+        "falcon_rw": dict(multi_query=False, parallel_attn=False, new_decoder_architecture=False, alibi=True, bias=True,
+                          hidden_size=48, num_attention_heads=6),
     }
     ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
     batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
@@ -2017,7 +2021,8 @@ def tiny_falcon():
         os.makedirs(out, exist_ok=True)
         torch.manual_seed(4321)
         config = tf.FalconConfig(**{**common, **extra})
-        config._attn_implementation = "eager"
+        # transformers' eager path adds ALiBi twice (alone and again in the mask); SDPA adds it once
+        config._attn_implementation = "sdpa" if config.alibi else "eager"
         model = tf.FalconForCausalLM(config).eval()
         with torch.no_grad():
             for name, p in model.named_parameters():
@@ -2045,8 +2050,8 @@ def tiny_falcon():
         }
         save_file(parity, os.path.join(out, "parity.safetensors"))
         print(f"tiny_{fam}:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist())
-        if fam == "falcon_seq":
-            continue  # llama.cpp's Falcon is always side by side
+        if fam in ("falcon_seq", "falcon_rw"):
+            continue  # llama.cpp's Falcon is always side by side, and has no ALiBi
 
         heads, hd = config.num_attention_heads, config.hidden_size // config.num_attention_heads
         kv = config.num_kv_heads if config.new_decoder_architecture else 1

@@ -250,6 +250,9 @@ pub struct DecoderConfig {
     /// The blocks are RWKV-4's time mixing and channel mixing of this width
     /// (`attention_hidden_size`), with LayerNorms; the cache keeps a state of fixed size.
     pub rwkv: Option<usize>,
+    /// Positions come from a slope per head on the distance to each key
+    /// (ALiBi, falcon-rw) instead of the rotation.
+    pub alibi: bool,
 }
 
 /// The shape of a Mamba block: `in_proj`, a causal convolution, the selective
@@ -351,6 +354,7 @@ pub(crate) fn ssm_config(arch: &str, vocab: usize, dim: usize, layers: usize, ep
         gated: true,
         ssm: Some(ssm),
         rwkv: None,
+        alibi: false,
     })
 }
 
@@ -696,6 +700,7 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         gated: true,
         ssm: None,
         rwkv: None,
+        alibi: false,
     })
 }
 
@@ -764,12 +769,6 @@ fn rwkv_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
 fn falcon_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
     let at = file.display();
     let flag = |key: &str, default: bool| cfg.get(key).and_then(Value::as_bool).unwrap_or(default);
-    if flag("alibi", false) {
-        bail!("{at}: Falcon with ALiBi positions (falcon-rw) is not supported");
-    }
-    if flag("bias", false) {
-        bail!("{at}: Falcon with biases on its projections is not supported");
-    }
     let alias = |a: &str, b: &str| whole(cfg, a).or_else(|| whole(cfg, b));
     let vocab = need(cfg, "vocab_size", file)?;
     let dim = need(cfg, "hidden_size", file)?;
@@ -809,7 +808,8 @@ fn falcon_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         act,
         embed_scale: None,
         qk_norm: false,
-        bias: Bias::None,
+        // falcon-rw: every projection, the feed-forward part's too, has a bias
+        bias: if flag("bias", false) { Bias::All } else { Bias::None },
         sliding_window: None,
         tied: flag("tie_word_embeddings", true),
         rope,
@@ -830,6 +830,7 @@ fn falcon_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         gated: false,
         ssm: None,
         rwkv: None,
+        alibi: flag("alibi", false),
     })
 }
 

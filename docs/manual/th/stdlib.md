@@ -1208,7 +1208,7 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 | Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 โดย Gemma 3 ขนาด 4B ขึ้นไปเห็นภาพได้ด้วย (`bot.Image` ตอนนี้บน CPU เท่านั้น) โฟลเดอร์มีส่วนนี้อยู่ในตัว ส่วน GGUF แยกไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
-| Falcon | `falcon` | Falcon 7B, 40B และ 180B (ไม่รวม falcon-rw ซึ่งใช้ตำแหน่งแบบ ALiBi ที่ยังไม่รองรับ) |
+| Falcon | `falcon` | Falcon 7B, 40B และ 180B, falcon-rw (ตำแหน่งแบบ ALiBi ของมันตอนนี้บน CPU เท่านั้น) |
 | Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 และ 2, FalconMamba ทำงานบน CPU เท่านั้นและยังเทรนไม่ได้ |
 | RWKV | `rwkv` | RWKV-4 (โฟลเดอร์ Hugging Face เท่านั้น เพราะ llama.cpp ไม่มี RWKV-4) ทำงานบน CPU เท่านั้นและยังเทรนไม่ได้ |
 | T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 และ Flan-T5 พร้อม tokenizer แบบ Unigram ของ SentencePiece พรอมต์คือข้อความล่าสุดที่ส่งให้ bot เท่านั้น (ไม่มีรูปแบบแชตและไม่จำรอบก่อน) ทำงานบน CPU เท่านั้น ยังเทรนและใส่ adapter ไม่ได้ |
