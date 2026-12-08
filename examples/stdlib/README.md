@@ -33,7 +33,8 @@ qb examples/stdlib/tour.bas -o tour
 | [`ai_yolo_detect.bas`](ai_yolo_detect.bas) | vision, onnx | Finds objects in a picture with a YOLO model exported to ONNX and saves it with boxes (`ai_yolo_detect yolov8n.onnx photo.jpg`) |
 
 The programs that write files create them in the current folder and delete
-them before they end.
+them before they end. The `ai_` programs use the [package](../../docs/manual/en/packages.md)
+`ai`: install it once with `qbit install ai`.
 
-โปรแกรมทุกตัวคอมไพล์และรันได้ทันทีด้วย `qb` แต่ละไฟล์แสดงการใช้ standard library
+โปรแกรมทุกตัวคอมไพล์และรันได้ทันทีด้วย `qb` (โปรแกรม `ai_` ใช้ [package](../../docs/manual/th/packages.md) `ai` ติดตั้งครั้งเดียวด้วย `qbit install ai`) แต่ละไฟล์แสดงการใช้ standard library
 แบบที่โปรแกรมจริงใช้ เริ่มจาก `tour.bas` เพื่อดูทุกโมดูลในไฟล์เดียว

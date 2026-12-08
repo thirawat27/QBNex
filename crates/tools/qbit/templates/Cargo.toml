@@ -1,0 +1,19 @@
+[package]
+name = "qbnex-{{name}}"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "qb_{{lib}}"
+path = "src/lib.rs"
+# a library the QBNex runner opens at run time (DECLARE DYNAMIC LIBRARY "qb_{{lib}}")
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+strip = "symbols"
+
+# a package is built on its own, never as part of another workspace
+[workspace]

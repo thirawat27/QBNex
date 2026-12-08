@@ -1,0 +1,43 @@
+# Makes the package zip when a tag v<version> is pushed, and attaches it to the tag's
+# GitHub release. A package without native libraries has one zip for every platform:
+# {{name}}-<version>-any.zip.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag is the version in package.toml
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' package.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "the tag $GITHUB_REF_NAME is not v$version (package.toml)"; exit 1
+          fi
+
+      - name: Get qbit
+        run: |
+          gh release download --repo thirawat27/QBNex --pattern 'qbit-*-linux-x64.zip' --output qbit.zip
+          unzip -o qbit.zip qbit && chmod +x qbit && rm qbit.zip
+
+      - name: Pack
+        run: ./qbit pack . --platform any
+
+      - name: Attach to the release
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes ""
+          gh release upload "$GITHUB_REF_NAME" {{name}}-*-any.zip --clobber
+
+      # Nothing else to do: once sources/{{name}}.txt is merged in the registry
+      # (https://github.com/thirawat27/qbit-registry), its bot finds this release by itself,
+      # checks the zip and lists it, and `qbit install {{name}}` gets the new version.

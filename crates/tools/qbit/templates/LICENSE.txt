@@ -1,0 +1,4 @@
+Put the license text of the {{name}} package here.
+
+package.toml says license = "MIT". If you choose another license, change that
+line too, and the license line of Cargo.toml if the package has one.

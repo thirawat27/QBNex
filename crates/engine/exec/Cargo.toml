@@ -22,7 +22,7 @@ debug = []
 # GPU (wgpu) window presentation and the 3D layer (_DRAW3D, _LOADMODEL, _SHADER).
 # The setup scripts and release bundles turn it on; without an adapter the runner
 # keeps the software presenter and _GPU3D returns 0.
-gpu = ["qb-runtime/gpu", "qb-ml/gpu"]
+gpu = ["qb-runtime/gpu"]
 # Export the VM entry points native code calls under their AOT import names
 # (qb_host_<i>, qb_vm_op); used by the qb-native runtime library.
 native-syms = ["qb-jit/native-syms"]
@@ -41,9 +41,6 @@ qb-audio = { path = "../../runtime/audio" }
 # DECLARE LIBRARY: call thunks, and the extension library resolved in-process
 qb-ffi = { path = "../ffi" }
 qb-ext = { path = "../../runtime/ext" }
-# Tensors, neural networks, classic ML and vision (qb_ml_* functions) for the stdlib
-# modules tensor, nn, ml and vision; with the gpu feature, large products run on wgpu.
-qb-ml = { path = "../../runtime/ml" }
 # INSTR / _INSTRREV substring search
 memchr = "2.8"
 # builtin call arguments without an allocation per call

@@ -1,0 +1,1350 @@
+//! The commands of `qbit`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use qb_paint::{GOOD, LABEL, LINK, NOTE, WARN, c};
+use semver::Version;
+
+use crate::manifest::{Manifest, check_name};
+use crate::project::{self, LockEntry, Project};
+use crate::range::{Range, parse_version, precedence};
+use crate::registry::{self, FileEntry, Location, Registry, Source};
+use crate::resolve::{self, Candidate, Env, Req};
+use crate::store::{self, Record, Store, StoreLock};
+use crate::http::Web;
+use crate::{net, pack, platform, regbot, selfup};
+
+const OWN_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const USAGE: &str = "\
+usage: qbit <command> [options]
+
+commands:
+  install [package ...]    install packages and what they need; a package is
+                           name, name@range (ai@^2.1) or a .zip file or folder.
+                           With no package, install what the project's
+                           qbnex.lock lists (or resolve qbnex.toml and write it)
+  remove <name> ...        remove a package (name@version: one version)
+  list                     installed packages, and what the project pins
+  update [name]            newer versions (within qbnex.toml's ranges in a project)
+  search <word>            find packages in the registry
+  info <name>              versions and details of a package
+  init                     make a qbnex.toml for the project in this folder
+  pack <folder>            make a package zip and its registry entry
+  where                    print the folder that holds installed packages
+  new <name>               make a new package, ready to publish (--native: with a
+                           Rust library)
+  self update | check      update qbit itself, or see whether a newer one exists
+  registry check | refresh | verify
+                           the registry's bot (run on a checkout of the registry)
+
+options:
+  --store <dir>            the package store (default: this user's, or QBNEX_PACKAGES)
+  --registry <url|dir>     the registry (default: QBNEX_REGISTRY, else the QBNex registry)
+  --offline                use only what is installed and the saved registry copy
+  -q, --quiet              print only errors
+  -y, --yes                do not ask before removing
+  -h, --help               this text (qbit <command> --help for a command)
+  -V, --version            the version of qbit
+
+Packages live in one store per user; a project (a folder with qbnex.toml) pins
+exact versions in qbnex.lock, which the compiler reads.
+";
+
+const HELP_INSTALL: &str = "\
+usage: qbit install [package ...] [options]
+
+  name                     the newest version that fits this QBNex
+  name@range               a version range in npm's syntax: ^2.1, ~2.1.0, >=2 <3, 2.x, 2.1.0
+  path.zip, folder         a package from this computer (it must hold package.toml)
+
+What a package needs is installed with it. Each download is checked against the
+SHA-256 and size the registry gives. In a project (a folder with qbnex.toml, here
+or above), the package is added to [dependencies] and qbnex.lock is written.
+
+With no package: in a project, install exactly what qbnex.lock lists (checking every
+hash), or resolve qbnex.toml and write qbnex.lock when there is none.
+";
+
+const HELP_REMOVE: &str = "\
+usage: qbit remove <name>[@version] ... [options]
+
+  --force                  remove even when another installed package needs it
+  -y, --yes                do not ask
+
+Without @version every installed version goes. In a project the package is also
+dropped from qbnex.toml and qbnex.lock.
+";
+
+const HELP_LIST: &str = "\
+usage: qbit list
+
+Installed packages and their versions; the current one (used by a project without
+qbnex.lock) is marked. In a project, the versions qbnex.lock pins are shown too.
+";
+
+const HELP_UPDATE: &str = "\
+usage: qbit update [name] [options]
+
+In a project: the newest versions within qbnex.toml's ranges (all packages, or just
+name), installed and written to qbnex.lock. Elsewhere: the newest version of each
+installed package (or of name).
+";
+
+const HELP_SEARCH: &str = "\
+usage: qbit search <word>
+
+Packages of the registry whose name or description holds the word.
+";
+
+const HELP_INFO: &str = "\
+usage: qbit info <name>
+
+A package's description, versions (and which are installed), what its newest
+version needs and the platforms it has downloads for.
+";
+
+const HELP_INIT: &str = "\
+usage: qbit init
+
+Makes qbnex.toml in this folder, named after the folder. qbit install then records
+the packages the project uses, and qbnex.lock pins their versions.
+";
+
+const HELP_PACK: &str = "\
+usage: qbit pack <folder> [options]
+
+  -o, --output <file>      the zip to write (default: <name>-<version>-<platform>.zip here)
+  --platform <os-arch>     the platform of a package with native libraries
+                           (default: this computer's; any for a package without)
+  --url-base <url>         where the zip will be downloaded from (default: a release
+                           asset v<version> of the GitHub repository in package.toml)
+  --index <dir>            add the entry to a local checkout of the registry
+                           (index/<name>.json and packages.txt); nothing is pushed
+
+The package is checked and zipped the same way every time (same files, same bytes),
+and its SHA-256, size and registry entry are printed. Publishing is: attach the zips
+to a release, then open a pull request with the registry entry.
+";
+
+const HELP_WHERE: &str = "\
+usage: qbit where
+
+Prints the folder of the package store.
+";
+
+const HELP_NEW: &str = "\
+usage: qbit new <name> [options]
+
+  --native                 also a native library in Rust (Cargo.toml, src/lib.rs) with
+                           [libs] for Windows, Linux and macOS on x64 and arm64
+  --dir <folder>           where to make it (default: a new folder called <name>)
+
+Makes a package ready to publish: package.toml, bas/<name>.bas, examples/hello.bas,
+README.md, .gitignore, LICENSE.txt and .github/workflows/release.yml, which makes
+the release zips when a v<version> tag is pushed. README.md tells the rest.
+";
+
+const HELP_SELF: &str = "\
+usage: qbit self update [options]
+       qbit self check
+
+  update                   download the newest qbit, check its SHA-256 against the
+                           release's checksum list, and put it in place of this one
+  check                    print this version and the newest; exit code 0 = up to
+                           date, 10 = a newer qbit is available
+  --version <x.y.z>        (update) that version instead of the newest
+  --pre                    also consider pre-releases
+  -y, --yes                do not ask
+
+Once a day, after a command, qbit says when a newer qbit exists (not in CI, not into
+a pipe, not with --offline; QBIT_NO_UPDATE_CHECK=1 turns it off).
+";
+
+const HELP_REGISTRY: &str = "\
+usage: qbit registry check <sources/name.txt> ... [--report <file>]
+       qbit registry refresh [registry folder] [--name <name>] [--deep] [--report <file>]
+       qbit registry verify [registry folder] [--deep] [--report <file>]
+
+The registry's bot, run on a checkout of the registry repository.
+
+  check                    check a source file a pull request adds: every release zip of
+                           its repository is downloaded and opened. Exit code 0 = good,
+                           1 = problems (the report says which)
+  refresh                  add new release zips of every source to index/ and rewrite
+                           packages.txt; prints the commit message. Exit code 0 = done,
+                           3 = done but some zips were refused or have changed (tampering)
+  verify                   check the whole registry without downloading (--deep: download
+                           every zip too). Exit code 0 = good, 1 = problems
+  --report <file>          also write the report as Markdown (for a pull request comment)
+  --name <name>            refresh one package only
+
+GITHUB_TOKEN, when set, is sent to api.github.com to raise its request limit.
+";
+
+fn command_help(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "install" | "i" | "add" => HELP_INSTALL,
+        "remove" | "rm" | "uninstall" => HELP_REMOVE,
+        "list" | "ls" => HELP_LIST,
+        "update" | "upgrade" => HELP_UPDATE,
+        "search" => HELP_SEARCH,
+        "info" | "show" => HELP_INFO,
+        "init" => HELP_INIT,
+        "pack" => HELP_PACK,
+        "where" => HELP_WHERE,
+        "new" | "create" => HELP_NEW,
+        "self" => HELP_SELF,
+        "registry" => HELP_REGISTRY,
+        _ => return None,
+    })
+}
+
+#[derive(Default, Debug)]
+pub struct Opts {
+    pub store: Option<PathBuf>,
+    pub registry: Option<String>,
+    pub offline: bool,
+    pub quiet: bool,
+    pub yes: bool,
+    pub force: bool,
+    pub help: bool,
+    pub version: bool,
+    pub output: Option<PathBuf>,
+    pub platform: Option<String>,
+    pub index: Option<PathBuf>,
+    pub url_base: Option<String>,
+    pub native: bool,
+    pub dir: Option<PathBuf>,
+    pub name: Option<String>,
+    pub deep: bool,
+    pub report: Option<PathBuf>,
+    pub pre: bool,
+    pub refresh: bool,
+    /// qbit self update --version <x>
+    pub want_version: Option<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+}
+
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, String> {
+    let mut o = Opts::default();
+    let mut it = args.into_iter();
+    let mut rest_positional = false;
+    while let Some(s) = it.next() {
+        if rest_positional || !s.starts_with('-') || s == "-" {
+            if o.command.is_none() {
+                o.command = Some(s);
+            } else {
+                o.args.push(s);
+            }
+            continue;
+        }
+        let (name, inline) = match s.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n.to_string(), Some(v.to_string())),
+            _ => (s.clone(), None),
+        };
+        let mut need = |what: &str| inline.clone().or_else(|| it.next()).ok_or(format!("{name} needs {what}"));
+        match name.as_str() {
+            "--" => rest_positional = true,
+            "--store" => o.store = Some(PathBuf::from(need("a folder")?)),
+            "--registry" => o.registry = Some(need("an https:// address or a folder")?),
+            "--offline" => o.offline = true,
+            "-q" | "--quiet" => o.quiet = true,
+            "-y" | "--yes" => o.yes = true,
+            "-f" | "--force" => o.force = true,
+            "-h" | "--help" | "-?" => o.help = true,
+            // after self, --version names the version to install
+            "--version" if o.command.as_deref() == Some("self") => o.want_version = Some(need("a version, for example 1.3.0")?),
+            "-V" | "--version" => o.version = true,
+            "--native" => o.native = true,
+            "--dir" => o.dir = Some(PathBuf::from(need("a folder")?)),
+            "--name" => o.name = Some(need("a package name")?),
+            "--deep" => o.deep = true,
+            "--report" => o.report = Some(PathBuf::from(need("a file")?)),
+            "--pre" | "--prerelease" => o.pre = true,
+            "--refresh" => o.refresh = true,
+            "-o" | "--output" => o.output = Some(PathBuf::from(need("a file")?)),
+            "--platform" => o.platform = Some(need("a platform such as windows-x64")?),
+            "--index" => o.index = Some(PathBuf::from(need("a registry folder")?)),
+            "--url-base" => o.url_base = Some(need("an https:// address")?),
+            other => return Err(format!("unknown option: {other}")),
+        }
+    }
+    Ok(o)
+}
+
+/// Runs qbit with the command line `args` (without the program name).
+pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
+    if cfg!(windows)
+        && let Ok(exe) = std::env::current_exe()
+    {
+        selfup::remove_leftovers(&exe);
+    }
+    let o = match parse(args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{}\nRun qbit --help for the commands.", qb_paint::error_line("qbit", e));
+            return ExitCode::from(2);
+        }
+    };
+    if o.version {
+        println!("{}", qb_paint::title("qbit", OWN_VERSION));
+        return ExitCode::SUCCESS;
+    }
+    let Some(cmd) = o.command.clone() else {
+        print!("{}", qb_paint::help(USAGE));
+        return if o.help { ExitCode::SUCCESS } else { ExitCode::from(2) };
+    };
+    if cmd == "help" {
+        let text = o.args.first().and_then(|a| command_help(a)).unwrap_or(USAGE);
+        print!("{}", qb_paint::help(text));
+        return ExitCode::SUCCESS;
+    }
+    let Some(help) = command_help(&cmd) else {
+        eprintln!("{}\nRun qbit --help for the commands.", qb_paint::error_line("qbit", format!("unknown command: {cmd}")));
+        return ExitCode::from(2);
+    };
+    if o.help {
+        print!("{}", qb_paint::help(help));
+        return ExitCode::SUCCESS;
+    }
+        match cmd.as_str() {
+        "registry" => return registry_cmd(&o, help),
+        "new" | "create" => return finish(new_cmd(&o), help),
+        "self" => return self_cmd(&o, help),
+        _ => {}
+    }
+    let mut ctx = match Ctx::new(o) {
+        Ok(c) => c,
+        Err(e) => return finish(Err(e), help),
+    };
+    let code = finish(ctx.run(&cmd), help);
+    if !ctx.o.quiet {
+        selfup::after_command(&ctx.store.root, &ctx.qbnex, ctx.o.offline);
+    }
+    code
+}
+
+/// Prints a failure the way every command does: a one-line error (exit 1), or for a
+/// wrong command line the error and the command's help (exit 2).
+fn finish(result: Res<()>, help: &str) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Usage(e)) => {
+            eprintln!("{}\n\n{}", qb_paint::error_line("qbit", e), help.trim_end());
+            ExitCode::from(2)
+        }
+        Err(Failure::Error(e)) => {
+            eprintln!("{}", qb_paint::error_line("qbit", e));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn store_root(o: &Opts) -> Result<PathBuf, String> {
+    let root = match &o.store {
+        Some(s) => s.clone(),
+        None => platform::default_store()?,
+    };
+    Ok(if root.is_absolute() { root } else { std::env::current_dir().map_err(|e| e.to_string())?.join(root) })
+}
+
+fn new_cmd(o: &Opts) -> Res<()> {
+    let [name] = o.args.as_slice() else {
+        return usage("name the new package (lower-case letters, digits and -)");
+    };
+    check_name(name).map_err(Failure::Usage)?;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let dir = cwd.join(o.dir.clone().unwrap_or_else(|| PathBuf::from(name)));
+    let own = parse_version(OWN_VERSION)?;
+    let qbnex = format!(">={}.0.0", own.major);
+    let files = crate::new::scaffold(&dir, name, o.native, &qbnex)?;
+    if !o.quiet {
+        println!("{} {} in {}", c(GOOD, "Created the package"), c(LABEL, name), c(LINK, dir.display()));
+        for f in &files {
+            println!("  {f}");
+        }
+        println!("Next: edit package.toml and bas/{name}.bas; README.md tells how to try and publish it.");
+    }
+    Ok(())
+}
+
+/// Writes a report file for the bot when --report is given.
+fn write_report(o: &Opts, markdown: &str) -> Result<(), String> {
+    match &o.report {
+        Some(p) => store::write_atomic(p, markdown.as_bytes()),
+        None => Ok(()),
+    }
+}
+
+/// `qbit registry check | refresh | verify`. Exit codes: 0 fine, 1 problems found (check,
+/// verify) or the command failed, 2 wrong command line, 3 refresh done with problems.
+fn registry_cmd(o: &Opts, help: &str) -> ExitCode {
+    let sub = o.args.first().map(String::as_str).unwrap_or("");
+    let cwd = match std::env::current_dir() {
+        Ok(d) => d,
+        Err(e) => return finish(Err(Failure::Error(e.to_string())), help),
+    };
+    let web = Web;
+    let print = |r: &regbot::Report| {
+        for (level, line) in &r.items {
+            let paint = match level {
+                regbot::Level::Ok => GOOD,
+                regbot::Level::Warn => WARN,
+                regbot::Level::Error => qb_paint::BAD,
+            };
+            eprintln!("{}", qb_paint::e(paint, line));
+        }
+    };
+    match sub {
+        "check" => {
+            let files = &o.args[1..];
+            if files.is_empty() {
+                return finish(usage("name the sources/<name>.txt file(s) to check"), help);
+            }
+            let mut md = String::new();
+            let mut bad = false;
+            for f in files {
+                let r = regbot::check(&cwd.join(f), &web);
+                print(&r);
+                bad |= r.has_errors();
+                md += &r.markdown(&format!("qbit registry check {f}"));
+                md.push('\n');
+            }
+            if let Err(e) = write_report(o, &md) {
+                return finish(Err(Failure::Error(e)), help);
+            }
+            if bad { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+        }
+        "refresh" => {
+            let dir = cwd.join(o.args.get(1).map_or(".", String::as_str));
+            match regbot::refresh(&dir, o.name.as_deref(), &web, o.deep) {
+                Ok(out) => {
+                    print(&out.report);
+                    print!("{}", out.summary());
+                    if let Err(e) = write_report(o, &out.report.markdown("qbit registry refresh")) {
+                        return finish(Err(Failure::Error(e)), help);
+                    }
+                    if out.report.has_errors() { ExitCode::from(3) } else { ExitCode::SUCCESS }
+                }
+                Err(e) => finish(Err(Failure::Error(e)), help),
+            }
+        }
+        "verify" => {
+            let dir = cwd.join(o.args.get(1).map_or(".", String::as_str));
+            let r = regbot::verify(&dir, if o.deep { Some(&web) } else { None });
+            print(&r);
+            if let Err(e) = write_report(o, &r.markdown("qbit registry verify")) {
+                return finish(Err(Failure::Error(e)), help);
+            }
+            if r.has_errors() { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+        }
+        "" => finish(usage("name what to do: check, refresh or verify"), help),
+        other => finish(usage(format!("unknown registry command: {other}")), help),
+    }
+}
+
+/// `qbit self update | check`. `check` exits 0 when qbit is up to date, 10 when a newer
+/// one is available, 1 on an error.
+fn self_cmd(o: &Opts, help: &str) -> ExitCode {
+    let sub = o.args.first().map(String::as_str).unwrap_or("");
+    let own = parse_version(OWN_VERSION).expect("the crate version is semver");
+    let plat = platform::current();
+    let web = Web;
+    if sub == "check" && o.refresh {
+        if let Ok(root) = store_root(o) {
+            selfup::refresh(&web, &root, &own, &plat);
+        }
+        return ExitCode::SUCCESS;
+    }
+    let result: Result<u8, Failure> = (|| match sub {
+        "check" | "update" => {
+            let repo = selfup::repo();
+            let releases = crate::gh::releases(&web, &repo)?;
+            let wanted = o.want_version.as_deref().map(parse_version).transpose()?;
+            let found = selfup::pick(&releases, &plat, o.pre, wanted.as_ref());
+            if let Ok(root) = store_root(o)
+                && wanted.is_none()
+                && !o.pre
+            {
+                let mut cache = selfup::Cache { checked: selfup::now().to_string(), ..selfup::Cache::default() };
+                selfup::fill(&mut cache, &own, found.as_ref());
+                let _ = selfup::write_cache(&root, &cache);
+            }
+            println!("{}{}", c(LABEL, "Installed: "), c(GOOD, format!("qbit {own}")));
+            let Some(found) = found else {
+                return Err(Failure::Error(match &wanted {
+                    Some(w) => format!("no release of {repo} has qbit {w} for {plat}"),
+                    None => format!("no release of {repo} has a qbit for {plat}"),
+                }));
+            };
+            let newer = precedence(&found.version, &own).is_gt();
+            println!("{}{}", c(LABEL, "Newest:    "), c(if newer { WARN } else { GOOD }, format!("qbit {}", found.version)));
+            if !found.page.is_empty() {
+                println!("{}{}", c(LABEL, "Release:   "), c(LINK, &found.page));
+            }
+            if sub == "check" {
+                if newer {
+                    println!("{} {}", c(WARN, "A newer qbit is available. Run:"), c(LABEL, "qbit self update"));
+                    return Ok(selfup::UPDATE_AVAILABLE);
+                }
+                println!("{}", c(GOOD, "qbit is up to date."));
+                return Ok(0);
+            }
+            if wanted.is_none() && !newer {
+                println!("{}", c(GOOD, "qbit is up to date."));
+                return Ok(0);
+            }
+            if wanted.is_some() && precedence(&found.version, &own).is_eq() {
+                println!("{}", c(GOOD, "That version is installed already."));
+                return Ok(0);
+            }
+            let expected = selfup::expected_sum(&web, &found)?;
+            let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+            if !confirm(o.yes, &format!("Replace {} (qbit {own}) with qbit {}?", exe.display(), found.version))? {
+                println!("Nothing was changed.");
+                return Ok(0);
+            }
+            let mut shown = Progress::new(&found.asset.name, found.asset.size, o.quiet);
+            let program = selfup::fetch_program(&web, &found, &expected, &mut |d| shown.update(d))?;
+            shown.finish();
+            println!("{}", c(GOOD, "SHA-256 matches the release's checksum list"));
+            selfup::replace_exe(&exe, &program)?;
+            println!("{}", c(GOOD, format!("qbit is now {}.", found.version)));
+            Ok(0)
+        }
+        "" => usage("name what to do: update or check"),
+        other => usage(format!("unknown self command: {other}")),
+    })();
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => finish(Err(e), help),
+    }
+}
+
+/// Asks `question` [y/N]; yes with --yes. An error when there is no terminal to answer.
+fn confirm(yes: bool, question: &str) -> Result<bool, String> {
+    if yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(format!("nothing to answer \"{question}\": run it in a terminal, or add --yes"));
+    }
+    print!("{question} {} ", c(NOTE, "[y/N]"));
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line).unwrap_or(0);
+    Ok(read > 0 && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+enum Failure {
+    Usage(String),
+    Error(String),
+}
+
+impl From<String> for Failure {
+    fn from(e: String) -> Failure {
+        Failure::Error(e)
+    }
+}
+
+type Res<T> = Result<T, Failure>;
+
+fn usage<T>(msg: impl Into<String>) -> Res<T> {
+    Err(Failure::Usage(msg.into()))
+}
+
+struct Ctx {
+    o: Opts,
+    store: Store,
+    registry: Registry,
+    qbnex: Version,
+    platform: String,
+    cwd: PathBuf,
+    /// Set when the registry could not be read and installed versions were used instead.
+    registry_note: Option<String>,
+}
+
+/// What an install run puts in place: each package and the record of its copy.
+type Installed = BTreeMap<String, (Candidate, Record)>;
+
+impl Ctx {
+    fn new(o: Opts) -> Res<Ctx> {
+        let root = match &o.store {
+            Some(s) => s.clone(),
+            None => platform::default_store()?,
+        };
+        let root = if root.is_absolute() { root } else { std::env::current_dir().map_err(|e| e.to_string())?.join(root) };
+        let store = Store::new(root);
+        let reg_text = o.registry.clone().or_else(|| std::env::var("QBNEX_REGISTRY").ok().filter(|v| !v.trim().is_empty())).unwrap_or_else(|| registry::DEFAULT_REGISTRY.to_string());
+        let source = Source::parse(&reg_text)?;
+        let registry = Registry::new(source, Box::new(Web), &store.root.join(".cache").join("registry"), o.offline);
+        let qbnex = parse_version(OWN_VERSION).map_err(|e| format!("the version of this qbit: {e}"))?;
+        let cwd = std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?;
+        Ok(Ctx { o, store, registry, qbnex, platform: platform::current(), cwd, registry_note: None })
+    }
+
+    fn say(&self, line: impl AsRef<str>) {
+        if !self.o.quiet {
+            println!("{}", line.as_ref());
+        }
+    }
+
+    fn run(&mut self, cmd: &str) -> Res<()> {
+        let r = match cmd {
+            "install" | "i" | "add" => self.install(),
+            "remove" | "rm" | "uninstall" => self.remove(),
+            "list" | "ls" => self.list(),
+            "update" | "upgrade" => self.update(),
+            "search" => self.search(),
+            "info" | "show" => self.info(),
+            "init" => self.init(),
+            "pack" => self.pack(),
+            "where" => {
+                println!("{}", self.store.root.display());
+                Ok(())
+            }
+            _ => usage(format!("unknown command: {cmd}")),
+        };
+        if let Some(e) = self.registry.stale.borrow().as_ref()
+            && !self.o.quiet
+        {
+            eprintln!("{}", qb_paint::e(WARN, format!("note: the registry could not be reached ({e}); a saved copy was used")));
+        }
+        r
+    }
+
+    fn lock_store(&self) -> Res<StoreLock> {
+        let quiet = self.o.quiet;
+        Ok(self.store.lock(&mut |pid| {
+            if !quiet {
+                eprintln!("Waiting for another qbit (process {pid}) to finish ...");
+            }
+        })?)
+    }
+
+    fn project(&self) -> Res<Option<Project>> {
+        match project::find(&self.cwd) {
+            Some(dir) => Ok(Some(Project::open(&dir)?)),
+            None => Ok(None),
+        }
+    }
+
+    // ----- what can be installed -----
+
+    /// Versions of `name` from the store and the registry, as the resolver sees them.
+    fn candidates(&mut self, name: &str) -> Result<Vec<Candidate>, String> {
+        let installed = self.store.installed().remove(name).unwrap_or_default();
+        let mut out: Vec<Candidate> = Vec::new();
+        for v in &installed {
+            let m = self.store.manifest(name, v)?;
+            out.push(Candidate { version: v.clone(), dependencies: m.dependencies, qbnex: m.qbnex, abi: m.abi, yanked: false, installed: true, file: None });
+        }
+        match self.registry.package(name) {
+            Ok(Some(info)) => {
+                for r in info.releases {
+                    let file = r.file_for(&self.platform).cloned();
+                    if let Some(c) = out.iter_mut().find(|c| precedence(&c.version, &r.version).is_eq()) {
+                        c.file = file;
+                        c.yanked = r.yanked;
+                    } else {
+                        out.push(Candidate { version: r.version, dependencies: r.dependencies, qbnex: r.qbnex, abi: r.abi, yanked: r.yanked, installed: false, file });
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) if !installed.is_empty() => self.registry_note = Some(e),
+            Err(e) => return Err(e),
+        }
+        Ok(out)
+    }
+
+    fn resolve(&mut self, roots: &[Req], prefer: &BTreeMap<String, Version>) -> Result<BTreeMap<String, Candidate>, String> {
+        let qbnex = self.qbnex.clone();
+        let platform = self.platform.clone();
+        let env = Env { qbnex: &qbnex, platform: &platform, prefer };
+        let result = resolve::resolve(roots, &env, &mut |n| self.candidates(n));
+        if let Some(note) = self.registry_note.take() {
+            match &result {
+                Ok(_) => {
+                    if !self.o.quiet {
+                        eprintln!("{}", qb_paint::e(WARN, format!("note: {note}; installed versions were used")));
+                    }
+                }
+                Err(e) => return Err(format!("{e} ({note})")),
+            }
+        }
+        result
+    }
+
+    // ----- putting packages in the store -----
+
+    /// Downloads one zip into `.tmp`, checks its size and SHA-256, and installs it.
+    fn download_install(&self, name: &str, v: &Version, file: &FileEntry) -> Result<Record, String> {
+        let tmp = self.store.new_tmp("dl")?;
+        let result = (|| {
+            let zip_path = tmp.join("package.zip");
+            let mut out = std::fs::File::create(&zip_path).map_err(|e| format!("cannot create {}: {e}", zip_path.display()))?;
+            let label = format!("{name} {v}");
+            let mut shown = Progress::new(&label, file.size, self.o.quiet);
+            let (sha, size) = match &file.location {
+                Location::Https(u) => net::download(u, &mut out, file.size, &mut |d| shown.update(d)),
+                Location::Local(p) => {
+                    let mut f = std::fs::File::open(p).map_err(|e| format!("cannot open {}: {e}", p.display()))?;
+                    net::copy_hashed(&mut f, &mut out, file.size, &mut |d| shown.update(d))
+                }
+            }
+            .map_err(|e| format!("cannot download {name} {v}: {e}"))?;
+            shown.finish();
+            out.sync_all().map_err(|e| format!("cannot write {}: {e}", zip_path.display()))?;
+            drop(out);
+            if size != file.size {
+                return Err(format!("the download of {name} {v} is {size} bytes, but the registry says {}; nothing was installed", file.size));
+            }
+            if sha != file.sha256 {
+                return Err(format!("the download of {name} {v} does not match the registry: SHA-256 {sha}, expected {}; nothing was installed", file.sha256));
+            }
+            let (_, rec) = self.install_zip(&zip_path, Some((name, v)), &sha, "registry")?;
+            Ok(rec)
+        })();
+        let _ = std::fs::remove_dir_all(&tmp);
+        result
+    }
+
+    /// Unpacks a package zip, checks it and puts it in place.
+    fn install_zip(&self, zip_path: &Path, expect: Option<(&str, &Version)>, sha: &str, source: &str) -> Result<(Manifest, Record), String> {
+        let unz = self.store.new_tmp("unzip")?;
+        let result = (|| {
+            store::unzip(zip_path, &unz)?;
+            let root = store::package_root(&unz).map_err(|e| format!("{}: {e}", zip_path.display()))?;
+            let m = Manifest::read(&root).map_err(|e| e.replace(&root.display().to_string(), &zip_path.display().to_string()))?;
+            if let Some((n, v)) = expect
+                && (m.name != n || !precedence(&m.version, v).is_eq())
+            {
+                return Err(format!("the zip for {n} {v} holds {} {}; nothing was installed", m.name, m.version));
+            }
+            self.stage_and_commit(&root, &m, Some(sha), source).map(|rec| (m, rec))
+        })();
+        let _ = std::fs::remove_dir_all(&unz);
+        result
+    }
+
+    fn stage_and_commit(&self, src: &Path, m: &Manifest, sha: Option<&str>, source: &str) -> Result<Record, String> {
+        m.check_qbnex(&self.qbnex)?;
+        let stage = self.store.new_tmp("stage")?;
+        let result = pack::copy_package(src, &stage, m, &self.platform).and_then(|()| self.store.commit(&stage, m, &self.platform, sha, source));
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&stage);
+        }
+        result
+    }
+
+    /// Installs a package from a zip file or a folder of this computer.
+    fn install_local(&self, path: &Path) -> Result<(Manifest, Record), String> {
+        if path.is_dir() {
+            let m = Manifest::read(path)?;
+            let rec = self.stage_and_commit(path, &m, None, "local")?;
+            return Ok((m, rec));
+        }
+        let mut f = std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let (sha, _) = net::copy_hashed(&mut f, &mut std::io::sink(), u64::MAX, &mut |_| {})?;
+        self.install_zip(path, None, &sha, "local")
+    }
+
+    /// Makes sure every pick is in the store and sound; downloads what is missing.
+    /// `named` are the packages the user asked for (their "installed already" is said).
+    fn ensure(&self, picks: &BTreeMap<String, Candidate>, named: &BTreeSet<String>) -> Result<Installed, String> {
+        let mut out = BTreeMap::new();
+        for (name, cand) in picks {
+            let v = &cand.version;
+            let rec = if cand.installed {
+                match self.store.verify(name, v) {
+                    Ok(rec) => {
+                        if named.contains(name) {
+                            self.say(c(NOTE, format!("{name} {v} is installed already")));
+                        }
+                        rec
+                    }
+                    Err(e) => {
+                        let file = cand.file.as_ref().ok_or(format!("{e}; install it again from where it came from"))?;
+                        self.say(c(WARN, format!("{e}; installing it again")));
+                        let rec = self.download_install(name, v, file)?;
+                        self.say(format!("{} {}", c(GOOD, "Installed"), c(LABEL, format!("{name} {v}"))));
+                        rec
+                    }
+                }
+            } else {
+                let file = cand.file.as_ref().ok_or(format!("{name} {v} has no download for {}", self.platform))?;
+                let rec = self.download_install(name, v, file)?;
+                self.say(format!("{} {}", c(GOOD, "Installed"), c(LABEL, format!("{name} {v}"))));
+                rec
+            };
+            out.insert(name.clone(), (cand.clone(), rec));
+        }
+        Ok(out)
+    }
+
+    /// The lock entries of installed picks. Hashes of every platform's zip come from the
+    /// registry, so one lock serves Windows, Linux and macOS.
+    fn lock_entries(&self, installed: &Installed, old: Option<&BTreeMap<String, LockEntry>>) -> BTreeMap<String, LockEntry> {
+        let mut out = BTreeMap::new();
+        for (name, (cand, rec)) in installed {
+            let mut platforms = BTreeMap::new();
+            if rec.source == "registry" {
+                if let Ok(Some(info)) = self.registry.package(name)
+                    && let Some(r) = info.release(&cand.version)
+                    && r.files.keys().any(|k| k != "any")
+                {
+                    platforms = r.files.iter().filter(|(k, _)| *k != "any").map(|(k, f)| (k.clone(), f.sha256.clone())).collect();
+                } else if let Some(prev) = old.and_then(|o| o.get(name)).filter(|p| precedence(&p.version, &cand.version).is_eq()) {
+                    platforms = prev.platforms.clone();
+                }
+                if !platforms.is_empty() {
+                    platforms.insert(self.platform.clone(), rec.sha256.clone());
+                }
+            }
+            out.insert(
+                name.clone(),
+                LockEntry {
+                    name: name.clone(),
+                    version: cand.version.clone(),
+                    sha256: rec.sha256.clone(),
+                    source: if rec.source.is_empty() { "registry".into() } else { rec.source.clone() },
+                    platforms,
+                    dependencies: cand.dependencies.keys().cloned().collect(),
+                },
+            );
+        }
+        out
+    }
+
+    fn write_project_lock(&self, p: &Project, installed: &Installed, old: Option<&BTreeMap<String, LockEntry>>) -> Result<(), String> {
+        let entries = self.lock_entries(installed, old);
+        project::write_lock(&p.lock_path(), &entries)?;
+        self.say(format!("Wrote {} ({} package{})", c(LINK, p.lock_path().display()), entries.len(), if entries.len() == 1 { "" } else { "s" }));
+        Ok(())
+    }
+
+    // ----- install -----
+
+    fn install(&mut self) -> Res<()> {
+        let mut proj = self.project()?;
+        if self.o.args.is_empty() {
+            let Some(p) = proj.as_mut() else {
+                return usage("name a package to install, or run qbit install in a project folder (one with qbnex.toml; qbit init makes one)");
+            };
+            let _lock = self.lock_store()?;
+            return self.install_project(p);
+        }
+        let mut locals = Vec::new();
+        let mut specs: Vec<(String, Option<Range>)> = Vec::new();
+        for a in &self.o.args {
+            let p = Path::new(a);
+            let looks_like_path = p.exists() || a.ends_with(".zip") || a.contains('/') || a.contains('\\') || a.starts_with('.');
+            if looks_like_path {
+                if !p.exists() {
+                    return Err(Failure::Error(format!("there is no file or folder {a}")));
+                }
+                locals.push(self.cwd.join(p));
+                continue;
+            }
+            let (name, range) = match a.split_once('@') {
+                Some((n, r)) => (n.to_string(), Some(Range::parse(r).map_err(|e| format!("{a}: {e}"))?)),
+                None => (a.clone(), None),
+            };
+            check_name(&name).map_err(Failure::Usage)?;
+            specs.push((name, range));
+        }
+
+        let _lock = self.lock_store()?;
+        let mut named = BTreeSet::new();
+        let mut just_installed = BTreeSet::new();
+        let mut roots = Vec::new();
+        for path in &locals {
+            let (m, _) = self.install_local(path)?;
+            self.say(format!("{} {} from {}", c(GOOD, "Installed"), c(LABEL, format!("{} {}", m.name, m.version)), c(LINK, path.display())));
+            roots.push(Req { name: m.name.clone(), range: Range::exact(&m.version), by: path.display().to_string() });
+            named.insert(m.name.clone());
+            just_installed.insert(m.name.clone());
+        }
+        for (name, range) in &specs {
+            roots.push(Req { name: name.clone(), range: range.clone().unwrap_or_else(Range::any), by: "the command line".into() });
+            named.insert(name.clone());
+        }
+        let old_lock = match &proj {
+            Some(p) => project::read_lock(&p.lock_path())?,
+            None => None,
+        };
+        let mut prefer = BTreeMap::new();
+        if let Some(p) = &proj {
+            for (n, r) in p.dependencies()? {
+                if !named.contains(&n) {
+                    roots.push(Req { name: n, range: r, by: project::TOML.to_string() });
+                }
+            }
+            if let Some(l) = &old_lock {
+                prefer = l.iter().filter(|(n, _)| !named.contains(*n)).map(|(n, e)| (n.clone(), e.version.clone())).collect();
+            }
+        }
+        let picks = self.resolve(&roots, &prefer)?;
+        // a package installed from a path just now was reported already
+        let mention: BTreeSet<String> = named.difference(&just_installed).cloned().collect();
+        let installed = self.ensure(&picks, &mention)?;
+        self.store.write_current()?;
+        if let Some(p) = proj.as_mut() {
+            for root in roots.iter().filter(|r| named.contains(&r.name)) {
+                let v = &picks[&root.name].version;
+                let written = match specs.iter().find(|(n, _)| *n == root.name) {
+                    Some((_, Some(r))) => r.clone(),
+                    _ => Range::caret(v),
+                };
+                p.set_dependency(&root.name, &written)?;
+            }
+            p.save()?;
+            self.write_project_lock(p, &installed, old_lock.as_ref())?;
+        }
+        Ok(())
+    }
+
+    /// `qbit install` in a project: what qbnex.lock lists, or qbnex.toml resolved.
+    fn install_project(&mut self, p: &mut Project) -> Res<()> {
+        let deps = p.dependencies()?;
+        let lock = project::read_lock(&p.lock_path())?;
+        if let Some(lock) = &lock {
+            let fits = deps.iter().all(|(n, r)| lock.get(n).is_some_and(|e| r.matches(&e.version)))
+                && lock.values().all(|e| e.dependencies.iter().all(|d| lock.contains_key(d)));
+            if fits {
+                let used = project::reachable(lock, deps.keys().cloned());
+                for e in used.values() {
+                    self.install_locked(e)?;
+                }
+                self.store.write_current()?;
+                self.say(c(GOOD, format!("{} package{} match{} {}", used.len(), if used.len() == 1 { "" } else { "s" }, if used.len() == 1 { "es" } else { "" }, project::LOCK)));
+                if used.len() != lock.len() {
+                    project::write_lock(&p.lock_path(), &used)?;
+                }
+                return Ok(());
+            }
+            self.say(c(WARN, format!("{} changed since {} was written; choosing versions again", project::TOML, project::LOCK)));
+        }
+        let roots: Vec<Req> = deps.iter().map(|(n, r)| Req { name: n.clone(), range: r.clone(), by: project::TOML.into() }).collect();
+        let prefer: BTreeMap<String, Version> = lock.iter().flatten().map(|(n, e)| (n.clone(), e.version.clone())).collect();
+        let picks = self.resolve(&roots, &prefer)?;
+        let installed = self.ensure(&picks, &BTreeSet::new())?;
+        self.store.write_current()?;
+        self.write_project_lock(p, &installed, lock.as_ref())?;
+        Ok(())
+    }
+
+    /// Puts the exact copy a lock entry pins in the store (checking its hash).
+    fn install_locked(&self, e: &LockEntry) -> Result<(), String> {
+        let want = e.sha_for(&self.platform).to_string();
+        let (name, v) = (&e.name, &e.version);
+        if self.store.is_installed(name, v)
+            && let Ok(rec) = self.store.verify(name, v)
+            && (want.is_empty() || rec.sha256 == want)
+        {
+            return Ok(());
+        }
+        if e.source == "local" {
+            return Err(format!(
+                "{name} {v} in {} was installed from a file or folder of this computer and the store does not hold that copy; install it again with qbit install <path>",
+                project::LOCK
+            ));
+        }
+        let info = self.registry.package(name)?.ok_or(format!("{name} (in {}) is not in the registry", project::LOCK))?;
+        let r = info.release(v).ok_or(format!("the registry has no {name} {v} (pinned in {})", project::LOCK))?;
+        let file = r.file_for(&self.platform).ok_or(format!("{name} {v} has no download for {}", self.platform))?;
+        if !want.is_empty() && file.sha256 != want {
+            return Err(format!(
+                "the registry's {name} {v} for {} has SHA-256 {}, but {} pins {want}; it was changed after the lock was written (run qbit update {name} to accept it)",
+                self.platform,
+                file.sha256,
+                project::LOCK
+            ));
+        }
+        let rec = self.download_install(name, v, file)?;
+        self.say(format!("{} {}", c(GOOD, "Installed"), c(LABEL, format!("{name} {v}"))));
+        if !want.is_empty() && rec.sha256 != want {
+            return Err(format!("{name} {v} does not match {}", project::LOCK));
+        }
+        Ok(())
+    }
+
+    // ----- remove -----
+
+    fn remove(&mut self) -> Res<()> {
+        if self.o.args.is_empty() {
+            return usage("name the package to remove");
+        }
+        let mut targets: Vec<(String, Option<Version>)> = Vec::new();
+        for a in &self.o.args {
+            let (n, v) = match a.split_once('@') {
+                Some((n, v)) => (n.to_string(), Some(parse_version(v).map_err(|e| format!("{a}: {e}"))?)),
+                None => (a.clone(), None),
+            };
+            check_name(&n).map_err(Failure::Usage)?;
+            targets.push((n, v));
+        }
+        let mut proj = self.project()?;
+        let _lock = self.lock_store()?;
+        let installed = self.store.installed();
+
+        // which versions go
+        let mut gone: BTreeMap<String, Vec<Version>> = BTreeMap::new();
+        for (n, v) in &targets {
+            let have = installed.get(n).cloned().unwrap_or_default();
+            let list: Vec<Version> = match v {
+                Some(v) => have.iter().filter(|h| precedence(h, v).is_eq()).cloned().collect(),
+                None => have,
+            };
+            let in_project = proj.as_ref().is_some_and(|p| p.dependencies().is_ok_and(|d| d.contains_key(n)));
+            if list.is_empty() && !in_project {
+                return Err(Failure::Error(match v {
+                    Some(v) => format!("{n} {v} is not installed"),
+                    None => format!("{n} is not installed"),
+                }));
+            }
+            gone.entry(n.clone()).or_default().extend(list);
+        }
+
+        // who still needs them: the current version of every other package
+        let mut needed = Vec::new();
+        for (other, versions) in &installed {
+            let remaining: Vec<&Version> = versions.iter().filter(|v| !gone.get(other).is_some_and(|g| g.contains(v))).collect();
+            let Some(cur) = remaining.last() else { continue };
+            let Ok(m) = self.store.manifest(other, cur) else { continue };
+            for (dep, range) in &m.dependencies {
+                let Some(g) = gone.get(dep) else { continue };
+                let left = installed.get(dep).map(|vs| vs.iter().filter(|v| !g.contains(v) && range.matches(v)).count()).unwrap_or(0);
+                let had = installed.get(dep).is_some_and(|vs| vs.iter().any(|v| range.matches(v)));
+                if had && left == 0 {
+                    needed.push(format!("{other} {cur} needs {dep} {range}"));
+                }
+            }
+        }
+        if !needed.is_empty() && !self.o.force {
+            return Err(Failure::Error(format!("not removed: {}; remove that package first, or add --force", needed.join("; "))));
+        }
+
+        let list: Vec<String> = gone.iter().flat_map(|(n, vs)| vs.iter().map(move |v| format!("{n} {v}"))).collect();
+        if !list.is_empty() {
+            if !confirm(self.o.yes, &format!("Remove {} from {}?", list.join(", "), self.store.root.display()))? {
+                self.say("Nothing was removed.");
+                return Ok(());
+            }
+            for (n, vs) in &gone {
+                for v in vs {
+                    self.store.remove(n, v)?;
+                    self.say(format!("{} {}", c(GOOD, "Removed"), c(LABEL, format!("{n} {v}"))));
+                }
+            }
+            self.store.write_current()?;
+        }
+        if let Some(p) = proj.as_mut() {
+            let mut changed = false;
+            for (n, v) in &targets {
+                if v.is_none() && p.remove_dependency(n) {
+                    changed = true;
+                    self.say(format!("Dropped {n} from {}", project::TOML));
+                }
+            }
+            if changed {
+                p.save()?;
+                if let Some(lock) = project::read_lock(&p.lock_path())? {
+                    let kept = project::reachable(&lock, p.dependencies()?.into_keys());
+                    project::write_lock(&p.lock_path(), &kept)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ----- list, update, search, info -----
+
+    fn list(&mut self) -> Res<()> {
+        let installed = self.store.installed();
+        let proj = self.project()?;
+        let lock = match &proj {
+            Some(p) => project::read_lock(&p.lock_path())?,
+            None => None,
+        };
+        println!("{} {}", c(LABEL, "Store:"), c(LINK, self.store.root.display()));
+        if installed.is_empty() {
+            println!("No packages are installed. Find some with: {}", c(LABEL, "qbit search <word>"));
+        }
+        let width = installed.keys().map(String::len).max().unwrap_or(0).max(8);
+        for (name, versions) in &installed {
+            let cur = versions.last();
+            let shown: Vec<String> = versions.iter().map(|v| if Some(v) == cur { c(GOOD, format!("{v} (current)")) } else { c(NOTE, v) }).collect();
+            let pin = lock.as_ref().and_then(|l| l.get(name)).map(|e| format!("  {}", c(LABEL, format!("locked {}", e.version)))).unwrap_or_default();
+            println!("  {}{}{}{}", c(LABEL, name), " ".repeat(width - name.len() + 2), shown.join(", "), pin);
+        }
+        if let (Some(p), Some(l)) = (&proj, &lock) {
+            for e in l.values().filter(|e| !installed.get(&e.name).is_some_and(|vs| vs.iter().any(|v| precedence(v, &e.version).is_eq()))) {
+                println!("  {}{}{}", c(WARN, &e.name), " ".repeat(width.saturating_sub(e.name.len()) + 2), c(WARN, format!("{} pinned by {} is not installed: run qbit install", e.version, p.lock_path().display())));
+            }
+        }
+        Ok(())
+    }
+
+    fn update(&mut self) -> Res<()> {
+        if self.o.args.len() > 1 {
+            return usage("update takes one package name at most");
+        }
+        let only = self.o.args.first().cloned();
+        if let Some(n) = &only {
+            check_name(n).map_err(Failure::Usage)?;
+        }
+        let mut proj = self.project()?;
+        let _lock = self.lock_store()?;
+        if let Some(p) = proj.as_mut() {
+            let deps = p.dependencies()?;
+            let old = project::read_lock(&p.lock_path())?;
+            if let Some(n) = &only
+                && !deps.contains_key(n)
+                && !old.as_ref().is_some_and(|l| l.contains_key(n))
+            {
+                return Err(Failure::Error(format!("{n} is not a dependency of this project; add it with qbit install {n}")));
+            }
+            let roots: Vec<Req> = deps.iter().map(|(n, r)| Req { name: n.clone(), range: r.clone(), by: project::TOML.into() }).collect();
+            let prefer: BTreeMap<String, Version> = match &only {
+                Some(n) => old.iter().flatten().filter(|(k, _)| *k != n).map(|(k, e)| (k.clone(), e.version.clone())).collect(),
+                None => BTreeMap::new(),
+            };
+            let picks = self.resolve(&roots, &prefer)?;
+            let installed = self.ensure(&picks, &BTreeSet::new())?;
+            self.store.write_current()?;
+            self.report_changes(old.as_ref().map(|l| l.iter().map(|(n, e)| (n.clone(), e.version.clone())).collect()).unwrap_or_default(), &picks);
+            self.write_project_lock(p, &installed, old.as_ref())?;
+            return Ok(());
+        }
+        let current = self.store.current();
+        let names: Vec<String> = match &only {
+            Some(n) if current.contains_key(n) => vec![n.clone()],
+            Some(n) => return Err(Failure::Error(format!("{n} is not installed; install it with qbit install {n}"))),
+            None => current.keys().cloned().collect(),
+        };
+        if names.is_empty() {
+            self.say("No packages are installed.");
+            return Ok(());
+        }
+        let mut all = BTreeMap::new();
+        for n in &names {
+            let picks = self.resolve(&[Req { name: n.clone(), range: Range::any(), by: "qbit update".into() }], &BTreeMap::new())?;
+            self.ensure(&picks, &BTreeSet::new())?;
+            all.insert(n.clone(), picks[n].clone());
+        }
+        self.store.write_current()?;
+        self.report_changes(current.into_iter().filter(|(n, _)| names.contains(n)).collect(), &all);
+        Ok(())
+    }
+
+    fn report_changes(&self, before: BTreeMap<String, Version>, after: &BTreeMap<String, Candidate>) {
+        let mut any = false;
+        for (n, cand) in after {
+            match before.get(n) {
+                Some(old) if precedence(old, &cand.version).is_eq() => {}
+                Some(old) => {
+                    any = true;
+                    self.say(format!("{} {} -> {}", c(LABEL, n), c(NOTE, old), c(GOOD, &cand.version)));
+                }
+                None => {
+                    any = true;
+                    self.say(format!("{} {}", c(LABEL, n), c(GOOD, format!("{} (new)", cand.version))));
+                }
+            }
+        }
+        if !any {
+            self.say(c(GOOD, "Everything is up to date."));
+        }
+    }
+
+    fn search(&mut self) -> Res<()> {
+        let Some(word) = self.o.args.first().map(|w| w.to_lowercase()) else {
+            return usage("give a word to search for");
+        };
+        let list = self.registry.list()?;
+        let hits: Vec<_> = list.iter().filter(|l| l.name.contains(&word) || l.description.to_lowercase().contains(&word)).collect();
+        if hits.is_empty() {
+            println!("No package matches \"{word}\".");
+            return Ok(());
+        }
+        let width = hits.iter().map(|l| l.name.len()).max().unwrap_or(0);
+        let vwidth = hits.iter().map(|l| l.version.len()).max().unwrap_or(0);
+        for l in hits {
+            println!("  {}{}{}{}{}", c(LABEL, &l.name), " ".repeat(width - l.name.len() + 2), c(GOOD, &l.version), " ".repeat(vwidth - l.version.len() + 2), l.description);
+        }
+        Ok(())
+    }
+
+    fn info(&mut self) -> Res<()> {
+        let Some(name) = self.o.args.first().cloned() else {
+            return usage("name the package");
+        };
+        check_name(&name).map_err(Failure::Usage)?;
+        let info = self.registry.package(&name)?.ok_or(format!("there is no package {name} in the registry {}", self.registry.source))?;
+        let installed = self.store.installed().remove(&name).unwrap_or_default();
+        println!("{}", c(qb_paint::TITLE, &info.name));
+        if !info.description.is_empty() {
+            println!("{}", info.description);
+        }
+        let field = |k: &str, v: &str| {
+            if !v.is_empty() {
+                println!("{}{}", c(LABEL, format!("{k:<12}")), v);
+            }
+        };
+        field("License:", &info.license);
+        field("Homepage:", &info.homepage);
+        field("Repository:", &info.repository);
+        let versions: Vec<String> = info
+            .releases
+            .iter()
+            .map(|r| {
+                let mut s = r.version.to_string();
+                if r.yanked {
+                    s += " (yanked)";
+                }
+                if installed.iter().any(|v| precedence(v, &r.version).is_eq()) {
+                    c(GOOD, format!("{s} (installed)"))
+                } else {
+                    s
+                }
+            })
+            .collect();
+        field("Versions:", &versions.join(", "));
+        if let Some(r) = info.latest() {
+            field("Newest:", &r.version.to_string());
+            field("QBNex:", &r.qbnex.as_ref().map(ToString::to_string).unwrap_or_else(|| "any".into()));
+            let deps: Vec<String> = r.dependencies.iter().map(|(n, r)| format!("{n} {r}")).collect();
+            field("Needs:", &if deps.is_empty() { "nothing else".to_string() } else { deps.join(", ") });
+            let plats: Vec<&str> = r.files.keys().map(String::as_str).collect();
+            let here = if r.file_for(&self.platform).is_some() { c(GOOD, format!("(has {})", self.platform)) } else { c(WARN, format!("(none for {})", self.platform)) };
+            field("Platforms:", &format!("{} {here}", plats.join(", ")));
+        }
+        Ok(())
+    }
+
+    // ----- init, pack -----
+
+    fn init(&mut self) -> Res<()> {
+        let path = self.cwd.join(project::TOML);
+        if path.exists() {
+            return Err(Failure::Error(format!("{} exists already", path.display())));
+        }
+        let folder = self.cwd.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = project::name_from_folder(&folder);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        f.write_all(project::init_text(&name).as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        self.say(format!("{} {} for the project {}", c(GOOD, "Created"), c(LINK, path.display()), c(LABEL, &name)));
+        self.say(format!("Add packages with: {}", c(LABEL, "qbit install <name>")));
+        Ok(())
+    }
+
+    fn pack(&mut self) -> Res<()> {
+        let [folder] = self.o.args.as_slice() else {
+            return usage("name the one package folder to pack");
+        };
+        let dir = self.cwd.join(folder);
+        let packed = pack::pack(&dir, self.o.platform.as_deref())?;
+        let out = match &self.o.output {
+            Some(o) => self.cwd.join(o),
+            None => self.cwd.join(&packed.file_name),
+        };
+        store::write_atomic(&out, &packed.bytes)?;
+        let url = pack::download_url(&packed, self.o.url_base.as_deref());
+        let size = packed.bytes.len() as u64;
+        let m = &packed.manifest;
+        self.say(format!("{} {} {}", c(GOOD, "Packed"), c(LABEL, format!("{} {}", m.name, m.version)), c(NOTE, format!("for {}", packed.platform))));
+        self.say(format!("{}{}", c(LABEL, "File:    "), c(LINK, out.display())));
+        self.say(format!("{}{size} bytes", c(LABEL, "Size:    ")));
+        self.say(format!("{}{}", c(LABEL, "SHA-256: "), packed.sha256));
+        self.say(format!("{}{}", c(LABEL, "URL:     "), url));
+        if !url.starts_with("https://") && !self.o.quiet {
+            eprintln!("{}", qb_paint::e(WARN, "note: no https URL (give --url-base, or a GitHub repository in package.toml); a relative URL works only in a registry folder"));
+        }
+        match &self.o.index {
+            Some(reg) => {
+                let path = registry::add_to_registry(&self.cwd.join(reg), m, &packed.platform, &url, &packed.sha256, size)?;
+                self.say(format!("{} {}", c(GOOD, "Updated"), c(LINK, path.display())));
+            }
+            None => {
+                let entry = registry::version_entry(m, &packed.platform, &url, &packed.sha256, size);
+                self.say(format!("\nThe entry for {}/{}.json (\"versions\" list):", registry::INDEX_DIR, m.name));
+                self.say(serde_json::to_string_pretty(&entry).unwrap_or_default());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The progress line of a download: rewritten in place on a terminal, else nothing.
+struct Progress {
+    label: String,
+    total: u64,
+    on: bool,
+    last: u64,
+    drew: bool,
+}
+
+impl Progress {
+    fn new(label: &str, total: u64, quiet: bool) -> Progress {
+        Progress { label: label.to_string(), total, on: !quiet && std::io::stderr().is_terminal(), last: u64::MAX, drew: false }
+    }
+
+    fn update(&mut self, done: u64) {
+        if !self.on || self.total == 0 {
+            return;
+        }
+        let pct = done.min(self.total) * 100 / self.total;
+        if pct == self.last {
+            return;
+        }
+        self.last = pct;
+        eprint!("\rDownloading {} ... {pct:3}% ({:.1} of {:.1} MiB)", self.label, done as f64 / 1048576.0, self.total as f64 / 1048576.0);
+        self.drew = true;
+    }
+
+    fn finish(&mut self) {
+        if self.drew {
+            eprintln!();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Result<Opts, String> {
+        parse(list.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn options_and_positionals() {
+        let o = args(&["--store", "s", "install", "ai@^2", "-y", "--registry=r", "dataframe", "--offline"]).unwrap();
+        assert_eq!(o.command.as_deref(), Some("install"));
+        assert_eq!(o.args, vec!["ai@^2", "dataframe"]);
+        assert_eq!(o.store, Some(PathBuf::from("s")));
+        assert_eq!(o.registry.as_deref(), Some("r"));
+        assert!(o.yes && o.offline);
+        assert!(args(&["--store"]).is_err());
+        assert!(args(&["--bogus"]).is_err());
+        let o = args(&["pack", "dir", "-o", "x.zip", "--platform", "linux-x64", "--index", "reg", "--url-base", "https://h/d"]).unwrap();
+        assert_eq!(o.output, Some(PathBuf::from("x.zip")));
+        assert_eq!(o.platform.as_deref(), Some("linux-x64"));
+        let o = args(&["install", "--", "-odd-name"]).unwrap();
+        assert_eq!(o.args, vec!["-odd-name"]);
+    }
+
+    #[test]
+    fn every_command_has_help() {
+        for cmd in ["install", "remove", "list", "update", "search", "info", "init", "pack", "where", "new", "self", "registry"] {
+            assert!(command_help(cmd).is_some_and(|h| h.starts_with("usage: qbit")), "{cmd}");
+            assert!(USAGE.contains(&format!("  {cmd}")), "{cmd} is in the main help");
+        }
+    }
+}

@@ -1,0 +1,48 @@
+# Posts the report of check.yml on its pull request. It runs from the default branch
+# with permission to comment, and only reads the report file: no code of the pull
+# request runs here.
+name: comment
+
+on:
+  workflow_run:
+    workflows: [check]
+    types: [completed]
+
+permissions:
+  pull-requests: write
+  actions: read
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: check-report
+          path: out
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          pr=$(tr -cd '0-9' < out/pr.txt)
+          [ -n "$pr" ] || exit 0
+          if [ "$CONCLUSION" = "success" ]; then head="The package passed every check. A maintainer can merge it; the bot then adds it to the index."; else head="Some checks failed. Fix them in the package's release (or in this pull request) and push again."; fi
+          {
+            echo "<!-- qbit-registry-bot -->"
+            echo "**qbit registry bot**: $head"
+            echo
+            head -c 60000 out/report.md
+          } > body.md
+          id=$(gh api "repos/$REPO/issues/$pr/comments" --paginate --jq '.[] | select(.body | startswith("<!-- qbit-registry-bot -->")) | .id' | tail -n 1)
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -F body=@body.md > /dev/null
+          else
+            gh api --method POST "repos/$REPO/issues/$pr/comments" -F body=@body.md > /dev/null
+          fi

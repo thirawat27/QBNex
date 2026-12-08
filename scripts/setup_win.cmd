@@ -21,6 +21,7 @@ rem   QBNEX_STAGE1_ARGS   extra arguments for stage0 when building qb.exe
 rem   QBNEX_SKIP_SELFHOST 1 = stop after qb-stage0.exe
 rem   QBNEX_KEEP_STAGE0   1 = keep qb-stage0.exe
 rem   QBNEX_CI            1 = no pause at the end or after an error
+rem   QBNEX_SKIP_PACKAGES 1 = do not build qbit and the packages, nor install them
 
 setlocal enableextensions
 cd /d "%~dp0.."
@@ -172,11 +173,46 @@ if errorlevel 1 (
 )
 del /q "%TEMP%\qbnex_qir_smoke.bas" "%TEMP%\qbnex_qir_smoke.exe" >nul 2>nul
 
+rem The package manager qbit goes next to qb.exe, and the packages of this checkout
+rem (packages\ai, packages\dataframe) are installed into the user's package store, so
+rem their modules import as they will after  qbit install ai dataframe .
+if "%QBNEX_SKIP_PACKAGES%"=="1" goto packagesdone
+where cargo >nul 2>nul
+if errorlevel 1 (
+    echo Note: cargo was not found, so qbit and the packages were not built.
+    goto packagesdone
+)
+echo Building the package manager 'qbit' and the packages 'ai' and 'dataframe'
+cargo build --release --locked -p qb-qbit -p qb-ai -p qb-dataframe --target-dir target
+if errorlevel 1 (
+    echo Error: failed to build qbit or the packages.
+    goto fail
+)
+copy /y target\release\qbit.exe qbit.exe >nul
+if errorlevel 1 (
+    echo Error: cannot copy qbit.exe; it is probably still running.
+    goto fail
+)
+for %%p in (ai dataframe) do (
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stage_package.ps1 -Name %%p -CargoDir target\release -Out target\packages >nul
+    if errorlevel 1 (
+        echo Error: failed to stage the package %%p.
+        goto fail
+    )
+)
+.\qbit.exe install target\packages\ai target\packages\dataframe --quiet
+if errorlevel 1 (
+    echo Error: qbit could not install the packages.
+    goto fail
+)
+:packagesdone
+
 if not "%QBNEX_KEEP_STAGE0%"=="1" del /q qb-stage0.exe >nul 2>nul
 echo.
 echo QBNex CLI compiler is ready
 echo   qb yourfile.bas
 echo   qbnex yourfile.bas
+if not "%QBNEX_SKIP_PACKAGES%"=="1" echo   qbit install ^<package^>
 if not "%QBNEX_CI%"=="1" pause
 endlocal
 exit /b 0

@@ -50,6 +50,233 @@ FUNCTION StdLib_ImportPath$ (module$)
     NEXT
 
     StdLib_ImportPath$ = QBNexRoot$ + "compiler" + pathsep$ + "stdlib" + pathsep$ + relativeModulePath + ".bas"
+    IF _FILEEXISTS(QBNexRoot$ + "compiler" + pathsep$ + "stdlib" + pathsep$ + relativeModulePath + ".bas") THEN EXIT FUNCTION
+    'not in the standard library: a module of an installed package
+    relativeModulePath = StdLib_PackageModulePath$(normalizedKey)
+    IF LEN(relativeModulePath) THEN StdLib_ImportPath$ = relativeModulePath
+END FUNCTION
+
+'Installed packages (qbit, docs/superpowers/plans/2026-12-08-packages-and-qbit.md) live in one
+'store per user, each version in <store>/<name>/<version>/ with an index.txt that qbit writes
+'for this platform: "module<TAB>name<TAB>path" and "lib<TAB>path" lines, paths relative to
+'the version folder with / between folders. A project's qbnex.lock (in the source file's
+'folder or a folder above it) picks the versions; without one, <store>/current.txt does.
+FUNCTION StdLib_PackageStore$
+    DIM s$, h$
+    s$ = ENVIRON$("QBNEX_PACKAGES")
+    IF LEN(s$) = 0 THEN
+        IF os$ = "WIN" THEN
+            s$ = ENVIRON$("LOCALAPPDATA")
+            IF LEN(s$) THEN s$ = s$ + "\QBNex\packages"
+        ELSE
+            h$ = ENVIRON$("HOME")
+            IF MacOSX THEN
+                IF LEN(h$) THEN s$ = h$ + "/Library/Application Support/QBNex/packages"
+            ELSE
+                s$ = ENVIRON$("XDG_DATA_HOME")
+                IF LEN(s$) = 0 AND LEN(h$) THEN s$ = h$ + "/.local/share"
+                IF LEN(s$) THEN s$ = s$ + "/qbnex/packages"
+            END IF
+        END IF
+    END IF
+    IF LEN(s$) = 0 THEN EXIT FUNCTION
+    IF RIGHT$(s$, 1) <> pathsep$ THEN s$ = s$ + pathsep$
+    StdLib_PackageStore$ = s$
+END FUNCTION
+
+'The text of a file, its lines ended by CHR$(10) ("" when there is none).
+FUNCTION StdLib_ReadLines$ (f$)
+    DIM fh AS LONG, l$, all$
+    IF _FILEEXISTS(f$) = 0 THEN EXIT FUNCTION
+    fh = FREEFILE
+    OPEN f$ FOR INPUT AS #fh
+    DO WHILE EOF(fh) = 0
+        LINE INPUT #fh, l$
+        IF RIGHT$(l$, 1) = CHR$(13) THEN l$ = LEFT$(l$, LEN(l$) - 1)
+        IF LEN(l$) THEN all$ = all$ + l$ + CHR$(10)
+    LOOP
+    CLOSE #fh
+    StdLib_ReadLines$ = all$
+END FUNCTION
+
+'Field n (from 1) of a tab-separated line.
+FUNCTION StdLib_IndexField$ (l$, n AS LONG)
+    DIM p AS LONG, e AS LONG, k AS LONG
+    p = 1
+    FOR k = 1 TO n - 1
+        e = INSTR(p, l$, CHR$(9))
+        IF e = 0 THEN EXIT FUNCTION
+        p = e + 1
+    NEXT
+    e = INSTR(p, l$, CHR$(9))
+    IF e = 0 THEN e = LEN(l$) + 1
+    StdLib_IndexField$ = MID$(l$, p, e - p)
+END FUNCTION
+
+'The value of a `key = "value"` line of qbnex.lock ("" for another line).
+FUNCTION StdLib_LockValue$ (l$, key$)
+    DIM t$, q AS LONG
+    t$ = LTRIM$(RTRIM$(l$))
+    IF LEFT$(t$, LEN(key$)) <> key$ THEN EXIT FUNCTION
+    t$ = LTRIM$(MID$(t$, LEN(key$) + 1))
+    IF LEFT$(t$, 1) <> "=" THEN EXIT FUNCTION
+    t$ = LTRIM$(MID$(t$, 2))
+    IF LEFT$(t$, 1) <> CHR$(34) THEN EXIT FUNCTION
+    q = INSTR(2, t$, CHR$(34))
+    IF q = 0 THEN EXIT FUNCTION
+    StdLib_LockValue$ = MID$(t$, 2, q - 2)
+END FUNCTION
+
+'The packages this program can import, as "name<TAB>version" lines: those of the nearest
+'qbnex.lock, else those of current.txt. Worked out once per compile pass.
+FUNCTION StdLib_ActivePackages$
+    DIM d$, k AS LONG, all$, l$, p AS LONG, e AS LONG, nm$, v$, inPkg AS INTEGER, out$
+    IF stdlibPackagesReady THEN StdLib_ActivePackages$ = stdlibPackagesActive$: EXIT FUNCTION
+    stdlibPackagesReady = -1
+    stdlibPackagesActive$ = ""
+    stdlibPackageLock$ = ""
+    d$ = getfilepath$(sourcefile$)
+    DO WHILE LEN(d$)
+        IF _FILEEXISTS(d$ + "qbnex.lock") THEN stdlibPackageLock$ = d$ + "qbnex.lock": EXIT DO
+        IF RIGHT$(d$, 1) = "\" OR RIGHT$(d$, 1) = "/" THEN d$ = LEFT$(d$, LEN(d$) - 1)
+        k = _INSTRREV(d$, pathsep$)
+        IF os$ = "WIN" AND _INSTRREV(d$, "/") > k THEN k = _INSTRREV(d$, "/")
+        IF k = 0 THEN EXIT DO
+        d$ = LEFT$(d$, k)
+    LOOP
+    IF LEN(stdlibPackageLock$) THEN
+        all$ = StdLib_ReadLines$(stdlibPackageLock$)
+        p = 1
+        DO WHILE p <= LEN(all$)
+            e = INSTR(p, all$, CHR$(10))
+            l$ = MID$(all$, p, e - p)
+            p = e + 1
+            IF LTRIM$(RTRIM$(l$)) = "[[package]]" THEN
+                IF LEN(nm$) > 0 AND LEN(v$) > 0 THEN out$ = out$ + nm$ + CHR$(9) + v$ + CHR$(10)
+                nm$ = "": v$ = "": inPkg = -1
+            ELSEIF inPkg THEN
+                IF LEN(StdLib_LockValue$(l$, "name")) THEN nm$ = LCASE$(StdLib_LockValue$(l$, "name"))
+                IF LEN(StdLib_LockValue$(l$, "version")) THEN v$ = StdLib_LockValue$(l$, "version")
+            END IF
+        LOOP
+        IF LEN(nm$) > 0 AND LEN(v$) > 0 THEN out$ = out$ + nm$ + CHR$(9) + v$ + CHR$(10)
+    ELSE
+        IF LEN(StdLib_PackageStore$) THEN out$ = StdLib_ReadLines$(StdLib_PackageStore$ + "current.txt")
+    END IF
+    stdlibPackagesActive$ = out$
+    StdLib_ActivePackages$ = out$
+END FUNCTION
+
+'The folder of version v$ of package name$ in the store (with a separator at its end).
+FUNCTION StdLib_PackageDir$ (name$, v$)
+    StdLib_PackageDir$ = StdLib_PackageStore$ + name$ + pathsep$ + v$ + pathsep$
+END FUNCTION
+
+'The full path of rel$ (a path with / between folders) inside folder dir$.
+FUNCTION StdLib_PackageFile$ (dir$, rel$)
+    DIM r$, i AS LONG, c$
+    FOR i = 1 TO LEN(rel$)
+        c$ = MID$(rel$, i, 1)
+        IF c$ = "/" OR c$ = "\" THEN c$ = pathsep$
+        r$ = r$ + c$
+    NEXT
+    StdLib_PackageFile$ = dir$ + r$
+END FUNCTION
+
+'The file of module key$ in an active package ("" when none has it). The package is noted,
+'so its native libraries go next to the executable.
+FUNCTION StdLib_PackageModulePath$ (key$)
+    DIM act$, pl$, p AS LONG, e AS LONG, nm$, v$, dir$, idx$, l$, q AS LONG, f AS LONG, path$
+    act$ = StdLib_ActivePackages$
+    p = 1
+    DO WHILE p <= LEN(act$)
+        e = INSTR(p, act$, CHR$(10))
+        pl$ = MID$(act$, p, e - p)
+        p = e + 1
+        nm$ = StdLib_IndexField$(pl$, 1): v$ = StdLib_IndexField$(pl$, 2)
+        dir$ = StdLib_PackageDir$(nm$, v$)
+        idx$ = StdLib_ReadLines$(dir$ + "index.txt")
+        q = 1
+        DO WHILE q <= LEN(idx$)
+            f = INSTR(q, idx$, CHR$(10))
+            l$ = MID$(idx$, q, f - q)
+            q = f + 1
+            IF StdLib_IndexField$(l$, 1) = "module" AND LCASE$(StdLib_IndexField$(l$, 2)) = key$ THEN
+                path$ = StdLib_PackageFile$(dir$, StdLib_IndexField$(l$, 3))
+                IF _FILEEXISTS(path$) = 0 THEN EXIT FUNCTION
+                IF INSTR(stdlibPackagesUsed$, "@" + nm$ + CHR$(9) + v$ + "@") = 0 THEN
+                    IF LEN(stdlibPackagesUsed$) = 0 THEN stdlibPackagesUsed$ = "@"
+                    stdlibPackagesUsed$ = stdlibPackagesUsed$ + nm$ + CHR$(9) + v$ + "@"
+                END IF
+                StdLib_NotePackageFile path$, key$
+                StdLib_PackageModulePath$ = path$
+                EXIT FUNCTION
+            END IF
+        LOOP
+    LOOP
+END FUNCTION
+
+'A package module's file is a library module like those under compiler\stdlib (its
+'variables are hidden, its errors name the $IMPORT): remember which module it is.
+SUB StdLib_NotePackageFile (path$, key$)
+    DIM p$
+    p$ = Path_Normalize$(path$)
+    IF os$ = "WIN" THEN p$ = UCASE$(p$)
+    IF INSTR(stdlibPackageFiles$, CHR$(0) + p$ + CHR$(1)) THEN EXIT SUB
+    stdlibPackageFiles$ = stdlibPackageFiles$ + CHR$(0) + p$ + CHR$(1) + key$
+END SUB
+
+'The module key of a package module's file ("" when f$ is none).
+FUNCTION StdLib_PackageFileKey$ (f$)
+    DIM p$, k AS LONG, e AS LONG
+    IF LEN(stdlibPackageFiles$) = 0 THEN EXIT FUNCTION
+    p$ = Path_Normalize$(f$)
+    IF os$ = "WIN" THEN p$ = UCASE$(p$)
+    k = INSTR(stdlibPackageFiles$, CHR$(0) + p$ + CHR$(1))
+    IF k = 0 THEN EXIT FUNCTION
+    k = k + LEN(p$) + 2
+    e = INSTR(k, stdlibPackageFiles$, CHR$(0))
+    IF e = 0 THEN e = LEN(stdlibPackageFiles$) + 1
+    StdLib_PackageFileKey$ = MID$(stdlibPackageFiles$, k, e - k)
+END FUNCTION
+'The version the active packages give package name$ ("" when it is not one of them).
+FUNCTION StdLib_ActiveVersion$ (name$)
+    DIM act$, pl$, p AS LONG, e AS LONG
+    act$ = StdLib_ActivePackages$
+    p = 1
+    DO WHILE p <= LEN(act$)
+        e = INSTR(p, act$, CHR$(10))
+        pl$ = MID$(act$, p, e - p)
+        p = e + 1
+        IF StdLib_IndexField$(pl$, 1) = name$ THEN StdLib_ActiveVersion$ = StdLib_IndexField$(pl$, 2): EXIT FUNCTION
+    LOOP
+END FUNCTION
+
+'The package of QBNex's own that has module key$, for the message when it is not installed.
+FUNCTION StdLib_KnownPackage$ (key$)
+    SELECT CASE key$
+        CASE "tensor", "nn", "ml", "onnx", "vision", "llm", "ai", "dfai": StdLib_KnownPackage$ = "ai"
+        CASE "dataframe": StdLib_KnownPackage$ = "dataframe"
+    END SELECT
+END FUNCTION
+
+'What to do about an $IMPORT of key$ that neither the standard library nor an active
+'package has.
+FUNCTION StdLib_MissingModuleText$ (key$)
+    DIM pk$, v$
+    pk$ = StdLib_KnownPackage$(key$)
+    IF LEN(pk$) THEN
+        v$ = StdLib_ActiveVersion$(pk$)
+        IF LEN(stdlibPackageLock$) > 0 AND LEN(v$) > 0 THEN
+            StdLib_MissingModuleText$ = "Module '" + key$ + "' is in the '" + pk$ + "' package: " + stdlibPackageLock$ + " asks for version " + v$ + ", which is not installed (run  qbit install  in the project folder)"
+        ELSEIF LEN(stdlibPackageLock$) THEN
+            StdLib_MissingModuleText$ = "Module '" + key$ + "' is in the '" + pk$ + "' package, which " + stdlibPackageLock$ + " does not list: run  qbit install " + pk$ + "  in the project folder"
+        ELSE
+            StdLib_MissingModuleText$ = "Module '" + key$ + "' is in the '" + pk$ + "' package, which is not installed: run  qbit install " + pk$
+        END IF
+        EXIT FUNCTION
+    END IF
+    StdLib_MissingModuleText$ = "No standard library or package module named '" + key$ + "' (standard modules: core, collections, strings, json, url, path, csv, math, sys, result, regex, hash, zip, http, utf8, datetime, qbnex; qbit list shows the installed packages)"
 END FUNCTION
 
 FUNCTION StdLib_QueueImport$ (module$)
@@ -67,7 +294,7 @@ FUNCTION StdLib_QueueImport$ (module$)
     importedModules$ = importedModules$ + normalizedKey + "@"
     importPath = StdLib_ImportPath$(normalizedKey)
     IF _FILEEXISTS(importPath) = 0 THEN
-        Give_Error "No standard library module named '" + normalizedKey + "' (modules: core, collections, strings, json, url, path, csv, math, sys, result, regex, hash, zip, http, utf8, datetime, qbnex)"
+        Give_Error StdLib_MissingModuleText$(normalizedKey)
         EXIT FUNCTION
     END IF
     StdLib_QueueImport$ = importPath
@@ -369,6 +596,8 @@ SUB StdLib_PrepareHoistedImports
     stdlibImportOrigins$ = ""
     stdlibGlobalNames$ = ""
     stdlibReservedHit$ = ""
+    stdlibPackagesUsed$ = "": stdlibPackageFiles$ = ""
+    stdlibPackagesReady = 0
     'each pass (and a recompile) starts at the first line here: $INCLUDEONCE files are read again
     includeOnceFiles$ = ""
     syntaxExtUsesTry = 0
@@ -515,12 +744,13 @@ FUNCTION StdLib_ImportOriginOf$ (path$, modKey$)
     modKey$ = ""
     r = Path_Normalize$(QBNexRoot$ + "compiler" + pathsep$ + "stdlib" + pathsep$)
     rel = Path_Normalize$(path$)
-    IF os$ = "WIN" THEN
-        IF UCASE$(LEFT$(rel, LEN(r))) <> UCASE$(r) THEN EXIT FUNCTION
+    IF os$ = "WIN" THEN p = (UCASE$(LEFT$(rel, LEN(r))) = UCASE$(r)) ELSE p = (LEFT$(rel, LEN(r)) = r)
+    IF p THEN
+        modKey$ = StdLib_CanonicalImportKey$(MID$(rel, LEN(r) + 1))
     ELSE
-        IF LEFT$(rel, LEN(r)) <> r THEN EXIT FUNCTION
+        modKey$ = StdLib_PackageFileKey$(path$)
+        IF LEN(modKey$) = 0 THEN EXIT FUNCTION
     END IF
-    modKey$ = StdLib_CanonicalImportKey$(MID$(rel, LEN(r) + 1))
     p = INSTR(stdlibImportOrigins$, CHR$(0) + modKey$ + CHR$(1))
     IF p = 0 THEN modKey$ = "": EXIT FUNCTION
     p = p + LEN(modKey$) + 2
@@ -555,7 +785,7 @@ END FUNCTION
 ' module uses inside, the program's own names never meet it.
 '-------------------------------------------------------------------------------
 
-'A file of a standard library module (under the QBNex folder's compiler\stdlib).
+'A file of a standard library module (under the QBNex folder's compiler\stdlib) or of a package.
 FUNCTION StdLib_IsModuleFile% (f$)
     DIM r AS STRING, p AS STRING
 
@@ -566,7 +796,7 @@ FUNCTION StdLib_IsModuleFile% (f$)
     r = Path_Normalize$(QBNexRoot$ + "compiler" + pathsep$ + "stdlib" + pathsep$)
     p = Path_Normalize$(f$)
     IF os$ = "WIN" THEN p = UCASE$(p): r = UCASE$(r)
-    IF LEFT$(p, LEN(r)) = r THEN stdlibHideLastIs = -1
+    IF LEFT$(p, LEN(r)) = r THEN stdlibHideLastIs = -1 ELSE stdlibHideLastIs = (LEN(StdLib_PackageFileKey$(f$)) > 0)
     StdLib_IsModuleFile% = stdlibHideLastIs
 END FUNCTION
 

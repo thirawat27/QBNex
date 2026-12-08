@@ -23,9 +23,12 @@ members = [
     "crates/tools/web-pack",
     "crates/tools/setup",
     "crates/tools/update",
+    "crates/tools/qbit",
     "crates/tools/paint",
     "tests/conformance",
     "crates/compat/paste",
+    "packages/ai",
+    "packages/dataframe",
 ]
 
 [workspace.package]

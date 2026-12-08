@@ -1,0 +1,27 @@
+[package]
+name = "ai"
+version = "2.2.0"
+description = "Tensors, neural networks, classic machine learning, ONNX, image processing and language models (local and online), with GPU compute"
+license = "GPL-3.0-or-later"
+qbnex = ">=2.2.0"
+abi = 1
+homepage = "https://github.com/thirawat27/QBNex"
+repository = "https://github.com/thirawat27/QBNex"
+
+[modules]
+tensor = "bas/tensor.bas"
+nn = "bas/nn.bas"
+ml = "bas/ml.bas"
+onnx = "bas/onnx.bas"
+vision = "bas/vision.bas"
+llm = "bas/llm.bas"
+ai = "bas/ai.bas"
+dfai = "bas/dfai.bas"
+
+[libs]
+windows-x64 = ["lib/windows-x64/qb_ai.dll"]
+windows-arm64 = ["lib/windows-arm64/qb_ai.dll"]
+linux-x64 = ["lib/linux-x64/libqb_ai.so"]
+linux-arm64 = ["lib/linux-arm64/libqb_ai.so"]
+macos-x64 = ["lib/macos-x64/libqb_ai.dylib"]
+macos-arm64 = ["lib/macos-arm64/libqb_ai.dylib"]

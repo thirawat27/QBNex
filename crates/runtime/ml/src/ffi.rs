@@ -25,7 +25,6 @@ use crate::{MlError, Result, bail, classic, io, rng, vision};
 // build.rs finds them there. They share this file's state through `run`.
 pub mod detect;
 pub mod device;
-pub mod frame;
 pub mod llm;
 pub mod onnx;
 
@@ -463,6 +462,64 @@ pub extern "C" fn qb_ml_str(h: i32) -> i64 {
         let s = st.t(h)?.to_text();
         Ok(st.text_result(s))
     })
+}
+
+/// Every value with the shape, as text the `dataframe` package also reads and writes: the
+/// shape on the first line (`3, 2`), then one row of the last axis per line, values split by
+/// commas, `NaN` for a missing value. Unlike [`qb_ml_str`] nothing is left out, and a value
+/// reads back as the same number. The `dfai` module moves numbers between a tensor and a
+/// frame this way, since a handle of one library means nothing to the other.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ml_values_text(h: i32) -> i64 {
+    run(-1, |st| {
+        let s = values_text(st.t(h)?);
+        Ok(st.text_result(s))
+    })
+}
+
+/// A tensor from the text of [`qb_ml_values_text`].
+///
+/// # Safety
+/// `p` readable for `l` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ml_from_values_text(p: *const u8, l: i64) -> i32 {
+    let s = unsafe { text(p, l) };
+    run(0, |st| Ok(st.new_t(parse_values_text(&s)?)))
+}
+
+fn values_text(t: &Tensor) -> String {
+    let mut out = t.shape().iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+    out.push('\n');
+    let row = t.shape().last().copied().unwrap_or(1).max(1);
+    for chunk in t.data().chunks(row) {
+        // `{}` writes the shortest text that reads back as the same f32
+        let line: Vec<String> = chunk.iter().map(|v| if v.is_nan() { "NaN".to_string() } else { format!("{v}") }).collect();
+        out.push_str(&line.join(", "));
+        out.push('\n');
+    }
+    out
+}
+
+fn parse_values_text(s: &str) -> Result<Tensor> {
+    let s = s.trim_start_matches('\u{feff}');
+    let (head, rest) = s.split_once('\n').unwrap_or((s, ""));
+    let head = head.trim().trim_start_matches(['(', '[']).trim_end_matches([')', ']']);
+    let shape: Vec<usize> = head
+        .split(',')
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(|d| d.parse::<usize>().map_err(|_| MlError(format!("'{d}' is not a size in the shape line '{head}'"))))
+        .collect::<Result<_>>()?;
+    let data: Vec<f32> = rest
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|v| !v.is_empty())
+        .map(|v| v.parse::<f64>().map(|x| x as f32).map_err(|_| MlError(format!("'{v}' is not a number"))))
+        .collect::<Result<_>>()?;
+    match checked_numel(&shape) {
+        Some(n) if n == data.len() => Tensor::new(&shape, data),
+        Some(n) => bail!("the shape ({head}) needs {n} values, the text has {}", data.len()),
+        None => bail!("the shape ({head}) is too large"),
+    }
 }
 
 /// The value of a one-element tensor.
@@ -1649,6 +1706,40 @@ mod tests {
         }
         assert_eq!(unsafe { qb_ml_randint(0, 9, s.as_ptr(), s.len() as i64) }, 0);
         assert_eq!(qb_ml_range(2, 8589934592.0, 0.0, 0.0), 0);
+        assert!(qb_ml_error_len() > 0);
+    }
+
+    fn result() -> String {
+        let n = qb_ml_result_len();
+        let mut buf = vec![0u8; n as usize];
+        unsafe { qb_ml_result_copy(buf.as_mut_ptr(), n) };
+        String::from_utf8(buf).unwrap()
+    }
+
+    /// The values text keeps every value and the shape, and reads back to the same tensor.
+    #[test]
+    fn values_text_round_trip() {
+        let lit = "[[1, 2.5, -0.1], [0, 4, 6]]";
+        let t = unsafe { qb_ml_tensor(lit.as_ptr(), lit.len() as i64) };
+        assert!(qb_ml_values_text(t) > 0);
+        let s = result();
+        assert_eq!(s, "2, 3\n1, 2.5, -0.1\n0, 4, 6\n");
+        let back = unsafe { qb_ml_from_values_text(s.as_ptr(), s.len() as i64) };
+        assert!(back > 0);
+        STATE.with(|st| {
+            let st = st.borrow();
+            assert_eq!(st.t(back).unwrap().shape(), [2, 3]);
+            assert_eq!(st.t(back).unwrap().data(), st.t(t).unwrap().data());
+        });
+        // more values than qb_ml_str shows, and NaN, survive
+        let big = format!("1500\n{}NaN\n", "1, ".repeat(1499));
+        let b = unsafe { qb_ml_from_values_text(big.as_ptr(), big.len() as i64) };
+        assert!(b > 0);
+        assert!(qb_ml_values_text(b) > 0);
+        assert_eq!(result().matches(", ").count(), 1499);
+        assert!(result().ends_with("NaN\n"));
+        let bad = "2, 2\n1, 2, 3\n";
+        assert_eq!(unsafe { qb_ml_from_values_text(bad.as_ptr(), bad.len() as i64) }, 0);
         assert!(qb_ml_error_len() > 0);
     }
 }

@@ -12,7 +12,8 @@
 #
 # Variables: QBNEX_QB_EXEC (prebuilt runner), QBNEX_RUST_TARGET, QBNEX_BOOTSTRAP, QBNEX_QIR_PACK (ir|native),
 # QBNEX_STAGE1_ARGS, QBNEX_SKIP_SELFHOST=1, QBNEX_KEEP_STAGE0=1, QBNEX_GPU=0 (runner without the GPU feature),
-# QBNEX_PACK=0 (no packed runners: every program carries a copy of qb-exec).
+# QBNEX_PACK=0 (no packed runners: every program carries a copy of qb-exec),
+# QBNEX_SKIP_PACKAGES=1 (do not build qbit and the packages, nor install them).
 
 set -eu
 
@@ -113,6 +114,24 @@ echo 'PRINT "QBNex QIR OK"' > "$SMOKE/smoke.bas"
 "$SMOKE/smoke" | grep -q "QBNex QIR OK" || { echo "Error: the smoke test failed."; exit 1; }
 rm -rf "$SMOKE"
 
+# The package manager qbit goes next to qb, and the packages of this checkout
+# (packages/ai, packages/dataframe) are installed into the user's package store, so
+# their modules import as they will after `qbit install ai dataframe`.
+if [ "${QBNEX_SKIP_PACKAGES:-}" != "1" ]; then
+  if command -v cargo >/dev/null 2>&1; then
+    echo "Building the package manager 'qbit' and the packages 'ai' and 'dataframe'"
+    cargo build --release --locked -p qb-qbit -p qb-ai -p qb-dataframe --target-dir target
+    rm -f ./qbit
+    cp target/release/qbit ./qbit
+    for p in ai dataframe; do
+      sh scripts/stage_package.sh "$p" target/release target/packages >/dev/null
+    done
+    ./qbit install target/packages/ai target/packages/dataframe --quiet
+  else
+    echo "Note: cargo was not found, so qbit and the packages were not built."
+  fi
+fi
+
 [ "${QBNEX_KEEP_STAGE0:-}" = "1" ] || rm -f qb-stage0
 # Product-name front end: ./qbnex runs the compiler like ./qb, plus the
 # developer tools (qbnex fmt / lsp / dap; see scripts/qbnex-launcher.sh).
@@ -121,3 +140,4 @@ if cp scripts/qbnex-launcher.sh ./qbnex 2>/dev/null; then chmod +x ./qbnex; else
 echo "QBNex CLI compiler is ready"
 echo "  ./qb yourfile.bas"
 echo "  ./qbnex yourfile.bas"
+if [ -x ./qbit ]; then echo "  ./qbit install <package>"; fi

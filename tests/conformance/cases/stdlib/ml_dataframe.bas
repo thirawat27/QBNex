@@ -2,6 +2,7 @@
 ' one-hot, cells and tensors. Every value here is exact in double precision.
 $CONSOLE:ONLY
 '$IMPORT:'dataframe'
+'$IMPORT:'dfai'
 DEFLNG A-Z
 nl$ = CHR$(10)
 df = DF_ParseCSV("name,age,city,salary" + nl$ + "Ann,34,Bangkok,50000" + nl$ + "Bob,28,Phuket,42000" + nl$ + "Cat,,Bangkok,61000.5" + nl$ + "Dan,45,Bangkok," + nl$ + "Eve,28," + CHR$(34) + "Chiang Mai, North" + CHR$(34) + ",39000" + nl$)

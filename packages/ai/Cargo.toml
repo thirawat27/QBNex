@@ -1,0 +1,17 @@
+[package]
+name = "qb-ai"
+version = "2.2.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The `ai` package of QBNex: the qb_ai library behind the tensor, nn, ml, onnx, vision, llm and ai modules (qb-ml with GPU compute on wgpu)."
+publish = false
+
+[lib]
+name = "qb_ai"
+path = "src/lib.rs"
+# a library the QBNex runner opens at run time (DECLARE DYNAMIC LIBRARY "qb_ai")
+crate-type = ["cdylib"]
+
+[dependencies]
+qb-ml = { path = "../../crates/runtime/ml", features = ["gpu"] }

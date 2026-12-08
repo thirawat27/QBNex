@@ -28,7 +28,6 @@ pub mod classic;
 pub mod cpu;
 pub mod detect;
 pub mod ffi;
-pub mod frame;
 pub mod gemm;
 pub mod gpu;
 pub mod io;

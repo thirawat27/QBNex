@@ -1,0 +1,78 @@
+# Makes the package zips when a tag v<version> is pushed, and attaches them to the tag's
+# GitHub release: the native library is built for each platform, then one zip per
+# platform is packed, {{name}}-<version>-<os>-<arch>.zip.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { platform: windows-x64,   runner: windows-latest,   target: x86_64-pc-windows-msvc,    file: qb_{{lib}}.dll }
+          - { platform: windows-arm64, runner: windows-latest,   target: aarch64-pc-windows-msvc,   file: qb_{{lib}}.dll }
+          - { platform: linux-x64,     runner: ubuntu-latest,    target: x86_64-unknown-linux-gnu,  file: libqb_{{lib}}.so }
+          - { platform: linux-arm64,   runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, file: libqb_{{lib}}.so }
+          - { platform: macos-x64,     runner: macos-latest,     target: x86_64-apple-darwin,       file: libqb_{{lib}}.dylib }
+          - { platform: macos-arm64,   runner: macos-latest,     target: aarch64-apple-darwin,      file: libqb_{{lib}}.dylib }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the library
+        shell: bash
+        run: |
+          rustup target add ${{ matrix.target }}
+          cargo build --release --target ${{ matrix.target }}
+          mkdir -p lib/${{ matrix.platform }}
+          cp target/${{ matrix.target }}/release/${{ matrix.file }} lib/${{ matrix.platform }}/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lib-${{ matrix.platform }}
+          path: lib/${{ matrix.platform }}
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag is the version in package.toml
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' package.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "the tag $GITHUB_REF_NAME is not v$version (package.toml)"; exit 1
+          fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+
+      - name: Get qbit
+        run: |
+          gh release download --repo thirawat27/QBNex --pattern 'qbit-*-linux-x64.zip' --output qbit.zip
+          unzip -o qbit.zip qbit && chmod +x qbit && rm qbit.zip
+
+      - name: Pack one zip per platform
+        run: |
+          for p in windows-x64 windows-arm64 linux-x64 linux-arm64 macos-x64 macos-arm64; do
+            mkdir -p lib/$p && cp built/lib-$p/* lib/$p/
+            ./qbit pack . --platform $p
+          done
+
+      - name: Attach to the release
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes ""
+          gh release upload "$GITHUB_REF_NAME" {{name}}-*.zip --clobber
+
+      # Nothing else to do: once sources/{{name}}.txt is merged in the registry
+      # (https://github.com/thirawat27/qbit-registry), its bot finds this release by itself,
+      # checks every zip and lists them, and `qbit install {{name}}` gets the new version.
