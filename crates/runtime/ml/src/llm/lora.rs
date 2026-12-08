@@ -157,11 +157,33 @@ pub(crate) fn expert_shape(d: &Decoder, li: usize, k: usize) -> Option<(usize, u
 fn has(d: &Decoder, which: usize) -> bool {
     let c = &d.cfg;
     match (&c.mla, which) {
+        // a feed-forward part without a gate keeps its one input matrix as gate_proj
+        _ if which == 5 && !c.gated => false,
         _ if is_ffn(which) => true,
         (None, w) => w <= 3,
         (Some(m), 0) => m.q_lora.is_none(),
         (Some(m), 7 | 8) => m.q_lora.is_some(),
         (Some(_), w) => matches!(w, 3 | 9 | 10),
+    }
+}
+
+/// For each row of Falcon's fused `query_key_value`, its row among the
+/// queries, keys and values one after the other: the fused rows are groups of
+/// a key head's queries, its key and its value.
+fn falcon_rows(c: &DecoderConfig) -> Vec<usize> {
+    let (hd, kv) = (c.head_dim, c.kv_heads);
+    let g = c.heads / kv;
+    let (qd, kd) = (c.heads * hd, kv * hd);
+    (0..kv).flat_map(|i| (0..g * hd).map(move |j| i * g * hd + j).chain((0..hd).map(move |j| qd + i * hd + j)).chain((0..hd).map(move |j| qd + kd + i * hd + j))).collect()
+}
+
+/// Falcon's names of the projections ([`TARGETS`] places 0-2 together, 3, 4 and 6).
+fn falcon_target(which: usize) -> &'static str {
+    match which {
+        0..=2 => "self_attention.query_key_value",
+        3 => "self_attention.dense",
+        4 => "mlp.dense_h_to_4h",
+        _ => "mlp.dense_4h_to_h",
     }
 }
 
@@ -264,9 +286,12 @@ impl Lora {
         let mut experts: Vec<Vec<[Option<Pair>; 2]>> = (0..c.layers).map(|_| Vec::new()).collect();
         let mut a_of = std::collections::HashMap::new();
         let mut b_of = std::collections::HashMap::new();
+        let falcon = c.arch == "falcon";
         for (name, t) in tensors {
             // base_model.model.model.layers.{i}.{module path}.lora_{A,B}[.default].weight
-            let Some(rest) = name.split_once("layers.").map(|(_, r)| r) else { continue };
+            // (Falcon's: base_model.model.transformer.h.{i}.{module path}...)
+            let block = if falcon { name.split_once("transformer.h.") } else { name.split_once("layers.") };
+            let Some(rest) = block.map(|(_, r)| r) else { continue };
             let Some((i, rest)) = rest.split_once('.') else { continue };
             let Ok(i) = i.parse::<usize>() else { continue };
             let rest = rest.replace(".default", "");
@@ -285,7 +310,7 @@ impl Lora {
                 return Err(at(format!("the adapter has block {i}; the model has {}", c.layers)));
             }
             let (&[ar, ac], &[br, bc]) = (a.shape(), b.shape()) else { return Err(at(format!("block {i} {path}: lora_A and lora_B are matrices"))) };
-            let module = format!("model.layers.{i}.{path}");
+            let module = if falcon { format!("transformer.h.{i}.{path}") } else { format!("model.layers.{i}.{path}") };
             // PEFT nests the experts' two adapters (mlp.experts.base_layer and
             // mlp.experts, in the order of target_parameters): their shapes tell them apart
             if path == "mlp.experts" || path.starts_with("mlp.experts.") {
@@ -321,10 +346,24 @@ impl Lora {
             let alpha_m = pattern(&cfg, "alpha_pattern", &module).map_or(alpha, |a| a as f32);
             let scale_m = if rs { alpha_m / (r as f32).sqrt() } else { alpha_m / r as f32 };
             let fold = if scale == 0.0 { 1.0 } else { scale_m / scale };
+            // Falcon's fused rows put in the order of the queries, keys and values
+            let mut bd = b.data().to_vec();
+            if falcon && proj == "query_key_value" {
+                let order = falcon_rows(c);
+                if br != order.len() {
+                    return Err(at(format!("block {i} {proj}: lora_B has {br} rows, the model needs {}", order.len())));
+                }
+                for (fr, &to) in order.iter().enumerate() {
+                    bd[to * bc..(to + 1) * bc].copy_from_slice(&b.data()[fr * bc..(fr + 1) * bc]);
+                }
+            }
             // Phi-3 keeps queries, keys and values in one projection, and gate and up in another
             let pieces: Vec<(usize, usize, usize)> = match proj.as_str() {
-                "qkv_proj" => vec![(0, 0, qd), (1, qd, qd + kd), (2, qd + kd, qd + 2 * kd)],
+                "qkv_proj" | "query_key_value" => vec![(0, 0, qd), (1, qd, qd + kd), (2, qd + kd, qd + 2 * kd)],
                 "gate_up_proj" => vec![(4, 0, c.ffn), (5, c.ffn, 2 * c.ffn)],
+                "dense" if falcon => vec![(3, 0, br)],
+                "dense_h_to_4h" if falcon => vec![(4, 0, br)],
+                "dense_4h_to_h" if falcon => vec![(6, 0, br)],
                 p => match TARGETS.iter().position(|n| *n == p) {
                     Some(w) => vec![(w, 0, br)],
                     None => return Err(at(format!("block {i}: adapters on \"{p}\" are not supported; these are: {}", TARGETS.join(", ")))),
@@ -336,7 +375,7 @@ impl Lora {
                 if ac != inputs || r1 - r0 != outputs || r1 > br {
                     return Err(at(format!("block {i} {proj}: lora_A is {ar}x{ac} and lora_B {br}x{bc}, the model needs {r}x{inputs} and {outputs}x{r}")));
                 }
-                let b = b.data()[r0 * r..r1 * r].iter().map(|v| v * fold).collect();
+                let b = bd[r0 * r..r1 * r].iter().map(|v| v * fold).collect();
                 layers[i][w] = Some(Pair { a: a.data().to_vec(), b, inputs, outputs });
             }
         }
@@ -352,14 +391,18 @@ impl Lora {
     /// of those parts are written as one each: their A one above the other and
     /// their B side by side, which adds up to the same.
     pub fn save(&self, dir: &Path, base: &str, d: &Decoder) -> Result<()> {
+        let falcon = d.cfg.arch == "falcon";
         let joined = d.cfg.arch == "phi3";
+        let order = if falcon { falcon_rows(&d.cfg) } else { Vec::new() };
         std::fs::create_dir_all(dir).map_err(|e| MlError(format!("{}: {e}", dir.display())))?;
         let mut owned = Vec::new();
         // modules whose rank differs from `r`: PEFT reads theirs from rank_pattern,
         // with an alpha that keeps the scale
         let (mut ranks, mut alphas) = (serde_json::Map::new(), serde_json::Map::new());
         let mut names: Vec<&str> = Vec::new();
-        let groups: Vec<(&str, Vec<usize>)> = if joined {
+        let groups: Vec<(&str, Vec<usize>)> = if falcon {
+            vec![("query_key_value", vec![0, 1, 2]), ("dense", vec![3]), ("dense_h_to_4h", vec![4]), ("dense_4h_to_h", vec![6])]
+        } else if joined {
             vec![("qkv_proj", vec![0, 1, 2]), ("o_proj", vec![3]), ("gate_up_proj", vec![4, 5]), ("down_proj", vec![6])]
         } else {
             (0..N).map(|w| (TARGETS[w], vec![w])).collect()
@@ -386,15 +429,21 @@ impl Lora {
                         None => row += shape_at(d, i, w).map_or(0, |s| s.1),
                     }
                 }
+                // Falcon's fused rows go back in its own order
+                if falcon && parts.len() == 3 {
+                    let qkv = std::mem::take(&mut b);
+                    b = order.iter().flat_map(|&from| qkv[from * r..(from + 1) * r].iter().copied()).collect();
+                }
                 // a block of experts' feed-forward adapters are its shared expert's
                 let place = if is_ffn(parts[0]) && d.layers[i].moe.is_some() { "mlp.shared_experts" } else { part(parts[0]) };
-                let at = format!("{place}.{name}");
-                let n = |ab: &str| format!("base_model.model.model.layers.{i}.{at}.lora_{ab}.weight");
+                let at = if falcon { falcon_target(parts[0]).to_string() } else { format!("{place}.{name}") };
+                let blocks = if falcon { "transformer.h" } else { "model.layers" };
+                let n = |ab: &str| format!("base_model.model.{blocks}.{i}.{at}.lora_{ab}.weight");
                 owned.push((n("A"), Tensor::new(&[r, first.inputs], a)?));
                 owned.push((n("B"), Tensor::new(&[outputs, r], b)?));
                 if r != self.rank {
-                    ranks.insert(format!("model.layers.{i}.{at}"), json!(r));
-                    alphas.insert(format!("model.layers.{i}.{at}"), json!(self.scale * r as f32));
+                    ranks.insert(format!("{blocks}.{i}.{at}"), json!(r));
+                    alphas.insert(format!("{blocks}.{i}.{at}"), json!(self.scale * r as f32));
                 }
                 if !names.contains(name) {
                     names.push(name);

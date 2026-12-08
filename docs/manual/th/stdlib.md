@@ -1206,6 +1206,7 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 | Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 (เฉพาะส่วนข้อความ ไม่โหลดส่วนที่ดูภาพ) |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
+| Falcon | `falcon` | Falcon 7B, 40B และ 180B (ไม่รวม falcon-rw ซึ่งใช้ตำแหน่งแบบ ALiBi ที่ยังไม่รองรับ) |
 
 ไฟล์ GGUF เก็บน้ำหนักเป็น F32, F16, BF16, ชนิด Q4_0 ถึง Q8_0, ชนิด K (Q2_K ถึง Q8_K) หรือชนิด IQ ได้ และคงชนิดนั้น
 ไว้ในหน่วยความจำ น้ำหนักของโฟลเดอร์ (F32, F16, BF16) เป็น Q8_0 ได้ด้วยตัวเลือก `q8_0`
@@ -1345,10 +1346,11 @@ PEFT และเครื่องมืออื่นอ่าน) แล้�
 `lora_targets` (ทุก projection ของ attention ที่โมเดลมี: `q_proj,k_proj,v_proj,o_proj` ส่วน DeepSeek ใช้
 `q_a_proj,q_b_proj,kv_a_proj_with_mqa,kv_b_proj` แทน `q_proj,k_proj,v_proj`; เพิ่ม `gate_proj,up_proj,down_proj`
 เพื่อเรียนได้มากขึ้น) การเทรนและการตอบด้วย adapter ทำที่เดียวกับที่โมเดลอยู่ คือบน GPU ถ้าโหลดไว้ที่นั่น
-ไม่อย่างนั้นก็บน CPU เทรนได้กับ Llama, Mistral, Mixtral, Qwen 2 และ 3, Gemma 1 ถึง 3, Phi-3 และ DeepSeek V2
-กับ V3 ในโมเดลแบบ mixture of experts `gate_proj,up_proj,down_proj` ใส่ adapter ให้ทุก expert (gate กับ up
+ไม่อย่างนั้นก็บน CPU เทรนได้กับ Llama, Mistral, Mixtral, Qwen 2 และ 3, Gemma 1 ถึง 3, Phi-3, DeepSeek V2
+กับ V3 และ Falcon ในโมเดลแบบ mixture of experts `gate_proj,up_proj,down_proj` ใส่ adapter ให้ทุก expert (gate กับ up
 อยู่ในเมทริกซ์เดียวกันจึงต้องเลือกทั้งคู่หรือไม่เลือกเลย) และให้ shared expert ของ DeepSeek โดยบันทึกแบบที่
 `target_parameters` ของ PEFT เขียน ส่วน Phi-3 บันทึกบน `qkv_proj` กับ `gate_up_proj` ที่รวมกันอยู่ แบบเดียวกับ PEFT
+และ Falcon บันทึกบน `query_key_value`, `dense`, `dense_h_to_4h` และ `dense_4h_to_h` ของมันเอง (Falcon ไม่มี `up_proj`)
 step แรกจะเตือนถ้าการเทรนดูจะใช้หน่วยความจำเกินที่ว่างอยู่ และเตือนโมเดลที่ใหญ่กว่าราว 1.5 พันล้าน
 พารามิเตอร์ซึ่งเทรนบน CPU ช้ามาก บริการออนไลน์ตอบ `only models on this computer can be trained`
 ดูตัวอย่างใน [`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas)

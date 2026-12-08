@@ -16,6 +16,8 @@ pub enum Act {
     Silu,
     /// GELU with the tanh approximation (Gemma).
     GeluTanh,
+    /// GELU as `x * Φ(x)`, with the error function (Falcon).
+    Gelu,
 }
 
 /// Which attention projections carry a bias.
@@ -234,6 +236,14 @@ pub struct DecoderConfig {
     /// Experts every token goes through besides the chosen ones, as one
     /// feed-forward part of `shared_experts * expert_ffn` (DeepSeek).
     pub shared_experts: usize,
+    /// The norms are LayerNorms with a bias (Falcon), not RMSNorms.
+    pub layer_norm: bool,
+    /// Attention and the feed-forward part read the same input and both are
+    /// added to it (Falcon), instead of one after the other.
+    pub parallel: bool,
+    /// The feed-forward part is `down(act(gate) * up)`; without a gate it is
+    /// `down(act(up))`, and that one matrix is kept as `gate` (Falcon).
+    pub gated: bool,
 }
 
 /// DeepSeek's multi-head latent attention: keys and values come from a small
@@ -293,7 +303,7 @@ pub fn gemma_local_layers(arch: &str, layers: usize, pattern: Option<usize>) -> 
     }
 }
 
-const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek_v2, deepseek_v3 (and gpt2 through its own loader)";
+const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek_v2, deepseek_v3, falcon (and gpt2 through its own loader)";
 
 fn num(cfg: &Value, key: &str) -> Option<f64> {
     cfg.get(key).and_then(Value::as_f64)
@@ -369,6 +379,9 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         }
         text.insert("model_type".into(), Value::from("gemma3_text"));
         return config_from_hf(&Value::Object(text), file);
+    }
+    if arch == "falcon" {
+        return falcon_from_hf(cfg, file);
     }
     if !matches!(arch, "llama" | "mistral" | "mixtral" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3_text" | "phi3" | "deepseek_v2" | "deepseek_v3") {
         bail!("{at}: \"{arch}\" models are not supported; these are: {FAMILIES}");
@@ -528,6 +541,81 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         dense_first: if deepseek { whole(cfg, "first_k_dense_replace").unwrap_or(0) } else { 0 },
         expert_ffn: if deepseek { need(cfg, "moe_intermediate_size", file)? } else { ffn },
         shared_experts: if deepseek { whole(cfg, "n_shared_experts").unwrap_or(0) } else { 0 },
+        layer_norm: false,
+        parallel: false,
+        gated: true,
+    })
+}
+
+/// Falcon's `config.json` (transformers' `FalconConfig` and its defaults; the
+/// older files' `n_head`, `n_layer` and `n_head_kv` too).
+fn falcon_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
+    let at = file.display();
+    let flag = |key: &str, default: bool| cfg.get(key).and_then(Value::as_bool).unwrap_or(default);
+    if flag("alibi", false) {
+        bail!("{at}: Falcon with ALiBi positions (falcon-rw) is not supported");
+    }
+    if flag("bias", false) {
+        bail!("{at}: Falcon with biases on its projections is not supported");
+    }
+    let alias = |a: &str, b: &str| whole(cfg, a).or_else(|| whole(cfg, b));
+    let vocab = need(cfg, "vocab_size", file)?;
+    let dim = need(cfg, "hidden_size", file)?;
+    let Some(layers) = alias("num_hidden_layers", "n_layer").filter(|&n| n > 0) else { bail!("{at}: no \"num_hidden_layers\"") };
+    let Some(heads) = alias("num_attention_heads", "n_head").filter(|&n| n > 0) else { bail!("{at}: no \"num_attention_heads\"") };
+    let new_arch = flag("new_decoder_architecture", false);
+    let kv_heads = if new_arch || !flag("multi_query", true) { alias("num_kv_heads", "n_head_kv").unwrap_or(heads) } else { 1 };
+    if kv_heads == 0 || !heads.is_multiple_of(kv_heads) || !dim.is_multiple_of(heads) {
+        bail!("{at}: {kv_heads} key/value heads and a width of {dim} do not divide {heads} heads");
+    }
+    let parallel = flag("parallel_attn", true);
+    if new_arch && !parallel {
+        bail!("{at}: Falcon's new decoder architecture without parallel attention is not supported");
+    }
+    let act = match cfg.get("activation").and_then(Value::as_str).unwrap_or("gelu") {
+        "gelu" => Act::Gelu,
+        "gelu_pytorch_tanh" | "gelu_new" | "gelu_fast" => Act::GeluTanh,
+        other => bail!("{at}: activation \"{other}\" is not supported"),
+    };
+    let head_dim = dim / heads;
+    let context = whole(cfg, "max_position_embeddings").filter(|&n| n > 0).unwrap_or(2048);
+    let params = [cfg.get("rope_scaling"), cfg.get("rope_parameters")].into_iter().flatten().find(|v| v.is_object()).cloned().unwrap_or(Value::Null);
+    let theta = num(cfg, "rope_theta").or_else(|| num(&params, "rope_theta")).unwrap_or(10000.0) as f32;
+    let rope = Rope { theta, dims: head_dim, style: RopeStyle::Neox, scaling: rope_scaling(cfg, &params, context, head_dim, file)? };
+    Ok(DecoderConfig {
+        arch: "falcon".to_string(),
+        vocab,
+        dim,
+        layers,
+        heads,
+        kv_heads,
+        head_dim,
+        ffn: whole(cfg, "ffn_hidden_size").filter(|&n| n > 0).unwrap_or(4 * dim),
+        context,
+        eps: num(cfg, "layer_norm_epsilon").unwrap_or(1e-5) as f32,
+        norm_plus_one: false,
+        act,
+        embed_scale: None,
+        qk_norm: false,
+        bias: Bias::None,
+        sliding_window: None,
+        tied: flag("tie_word_embeddings", true),
+        rope,
+        experts: None,
+        sandwich: false,
+        attn_softcap: None,
+        final_softcap: None,
+        attn_scale: None,
+        local_layers: Vec::new(),
+        rope_local: None,
+        mla: None,
+        router: Router::Softmax,
+        dense_first: 0,
+        expert_ffn: 0,
+        shared_experts: 0,
+        layer_norm: true,
+        parallel,
+        gated: false,
     })
 }
 
@@ -696,9 +784,9 @@ mod tests {
         });
         assert!(config_from_hf(&base, file).is_ok());
         let mut g2 = base.clone();
-        g2["model_type"] = "falcon".into();
+        g2["model_type"] = "rwkv".into();
         let e = config_from_hf(&g2, file).unwrap_err();
-        assert!(e.0.contains("falcon") && e.0.contains("gemma3"), "{e}");
+        assert!(e.0.contains("rwkv") && e.0.contains("gemma3") && e.0.contains("falcon"), "{e}");
         let mut other = base.clone();
         other["rope_scaling"] = serde_json::json!({"rope_type": "proportional", "factor": 4.0});
         let e = config_from_hf(&other, file).unwrap_err();

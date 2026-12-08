@@ -399,10 +399,11 @@ impl GgufFile {
 /// rope scaling) when the file has one.
 pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Vec<f32>>)> {
     let Some(arch) = f.str("general.architecture") else { bail!("no \"general.architecture\" in the metadata") };
-    if !matches!(arch, "llama" | "mistral" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "phi3" | "deepseek2") {
-        bail!("\"{arch}\" models are not supported; these are: llama, mistral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek2");
+    if !matches!(arch, "llama" | "mistral" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "phi3" | "deepseek2" | "falcon") {
+        bail!("\"{arch}\" models are not supported; these are: llama, mistral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek2, falcon");
     }
     let k = |s: &str| format!("{arch}.{s}");
+    let falcon = arch == "falcon";
     let deepseek = arch == "deepseek2";
     let dim = f.need(&k("embedding_length"))?;
     let layers = f.need(&k("block_count"))?;
@@ -424,7 +425,8 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         bail!("the head size is 0");
     }
     let Some(vocab) = f.shape("token_embd.weight").map(|s| s[0]) else { bail!("the model has no tensor \"token_embd.weight\"") };
-    let eps = f.get(&k("attention.layer_norm_rms_epsilon")).and_then(MetaValue::as_f64).unwrap_or(1e-5) as f32;
+    let eps_key = if falcon { "attention.layer_norm_epsilon" } else { "attention.layer_norm_rms_epsilon" };
+    let eps = f.get(&k(eps_key)).and_then(MetaValue::as_f64).unwrap_or(1e-5) as f32;
     let theta = f.get(&k("rope.freq_base")).and_then(MetaValue::as_f64).unwrap_or(10000.0) as f32;
     let rope_dims = f.whole(&k("rope.dimension_count"))?.unwrap_or(head_dim);
     if rope_dims == 0 || rope_dims > head_dim || !rope_dims.is_multiple_of(2) {
@@ -561,7 +563,13 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         eps,
         // llama.cpp's converter has already added 1 to Gemma's norm weights
         norm_plus_one: false,
-        act: if gemma { Act::GeluTanh } else { Act::Silu },
+        act: if gemma {
+            Act::GeluTanh
+        } else if falcon {
+            Act::Gelu
+        } else {
+            Act::Silu
+        },
         embed_scale: gemma.then(|| (dim as f32).sqrt()),
         qk_norm: matches!(arch, "qwen3" | "gemma3"),
         bias,
@@ -580,6 +588,10 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         dense_first: if deepseek { f.whole(&k("leading_dense_block_count"))?.unwrap_or(0) } else { 0 },
         expert_ffn: if deepseek { f.need(&k("expert_feed_forward_length"))? } else { ffn },
         shared_experts: if deepseek { f.whole(&k("expert_shared_count"))?.unwrap_or(0) } else { 0 },
+        // llama.cpp's Falcon is always side by side, with LayerNorms and no gate
+        layer_norm: falcon,
+        parallel: falcon,
+        gated: !falcon,
     };
     Ok((cfg, factors))
 }

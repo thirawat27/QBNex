@@ -35,6 +35,9 @@ pub mod train;
 /// One Transformer block: attention, then the gated feed-forward part.
 pub struct Layer {
     attn_norm: Vec<f32>,
+    /// The biases of the two norms when they are LayerNorms (Falcon).
+    attn_norm_b: Option<Vec<f32>>,
+    ffn_norm_b: Option<Vec<f32>>,
     q: Matrix,
     k: Matrix,
     v: Matrix,
@@ -105,6 +108,8 @@ pub struct Decoder {
     embed: Matrix,
     layers: Vec<Layer>,
     norm: Vec<f32>,
+    /// The final norm's bias when it is a LayerNorm (Falcon).
+    norm_b: Option<Vec<f32>>,
     /// The output layer; `None` uses the token embedding (tied weights).
     head: Option<Matrix>,
     /// The rotation within the trained length (and past it, for the scalings
@@ -213,6 +218,8 @@ struct Scratch {
     v: Vec<f32>,
     att: Vec<f32>,
     o: Vec<f32>,
+    /// The attention's output, kept until the feed-forward part's joins it (Falcon).
+    side: Vec<f32>,
     gate: Vec<f32>,
     up: Vec<f32>,
     cos: Vec<f32>,
@@ -327,6 +334,53 @@ fn rms_norm(x: &[f32], w: &[f32], eps: f32, plus_one: bool, out: &mut [f32]) {
     }
 }
 
+/// LayerNorm of each row: `(x - mean) / sqrt(variance + eps) * w + b`.
+pub(super) fn layer_norm(x: &[f32], w: &[f32], b: Option<&[f32]>, eps: f32, out: &mut [f32]) {
+    let n = w.len();
+    for (row, dst) in x.chunks_exact(n).zip(out.chunks_exact_mut(n)) {
+        let mean = row.iter().sum::<f32>() / n as f32;
+        let var = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n as f32;
+        let inv = 1.0 / (var + eps).sqrt();
+        for (i, (d, &v)) in dst.iter_mut().zip(row).enumerate() {
+            *d = (v - mean) * inv * w[i] + b.map_or(0.0, |b| b[i]);
+        }
+    }
+}
+
+/// A model's norm of each row of `x`: RMSNorm, or LayerNorm with bias `b` for a model that has those.
+pub(super) fn norm_rows(c: &DecoderConfig, x: &[f32], w: &[f32], b: Option<&[f32]>, out: &mut [f32]) {
+    if c.layer_norm {
+        layer_norm(x, w, b, c.eps, out);
+    } else {
+        rms_norm(x, w, c.eps, c.norm_plus_one, out);
+    }
+}
+
+/// The error function to within 1.5e-7 (Abramowitz and Stegun 7.1.26).
+pub(super) fn erf(x: f32) -> f32 {
+    let (s, x) = (x.signum(), x.abs() as f64);
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let p = t * (0.254_829_592 + t * (-0.284_496_736 + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    s * (1.0 - p * (-x * x).exp()) as f32
+}
+
+/// GELU with the error function: `x * Φ(x)`.
+pub(super) fn gelu_erf(x: f32) -> f32 {
+    0.5 * x * (1.0 + erf(x * std::f32::consts::FRAC_1_SQRT_2))
+}
+
+/// The activation of each value of a feed-forward part without a gate.
+fn activate_alone(act: Act, x: &mut [f32]) {
+    match act {
+        Act::Gelu => x.iter_mut().for_each(|v| *v = gelu_erf(*v)),
+        Act::Silu => x.iter_mut().for_each(|v| *v /= 1.0 + (-*v).exp()),
+        Act::GeluTanh => {
+            const C: f32 = 0.797_884_6; // sqrt(2 / pi)
+            x.iter_mut().for_each(|v| *v = 0.5 * *v * (1.0 + (C * (*v + 0.044715 * *v * *v * *v)).tanh()));
+        }
+    }
+}
+
 fn rms_norm_in_place(x: &mut [f32], w: &[f32], eps: f32, plus_one: bool) {
     let n = w.len();
     for row in x.chunks_exact_mut(n) {
@@ -396,6 +450,11 @@ fn activate(act: Act, gate: &mut [f32], up: &[f32]) {
             for (g, &u) in gate.iter_mut().zip(up) {
                 let x = *g;
                 *g = 0.5 * x * (1.0 + (C * (x + 0.044715 * x * x * x)).tanh()) * u;
+            }
+        }
+        Act::Gelu => {
+            for (g, &u) in gate.iter_mut().zip(up) {
+                *g = gelu_erf(*g) * u;
             }
         }
     }
@@ -596,6 +655,8 @@ type ExpertParts = [Option<Matrix>; 3];
 #[derive(Default)]
 struct Parts {
     attn_norm: Option<Vec<f32>>,
+    attn_norm_b: Option<Vec<f32>>,
+    ffn_norm_b: Option<Vec<f32>>,
     q: Option<Matrix>,
     k: Option<Matrix>,
     v: Option<Matrix>,
@@ -701,6 +762,46 @@ fn hf_name(layer: Option<usize>, s: &str) -> String {
     }
 }
 
+/// A tensor's name in a Falcon checkpoint from the Llama name the loader uses.
+fn falcon_name(layer: Option<usize>, s: &str) -> String {
+    let f = match s {
+        "model.embed_tokens.weight" => "word_embeddings.weight",
+        "model.norm.weight" => "ln_f.weight",
+        "model.norm.bias" => "ln_f.bias",
+        "lm_head.weight" => return s.to_string(),
+        "input_layernorm.weight" => "input_layernorm.weight (or ln_attn.weight)",
+        "input_layernorm.bias" => "input_layernorm.bias (or ln_attn.bias)",
+        "post_attention_layernorm.weight" => "ln_mlp.weight",
+        "post_attention_layernorm.bias" => "ln_mlp.bias",
+        "self_attn.q_proj.weight" | "self_attn.k_proj.weight" | "self_attn.v_proj.weight" => "self_attention.query_key_value.weight",
+        "self_attn.o_proj.weight" => "self_attention.dense.weight",
+        "mlp.gate_proj.weight" => "mlp.dense_h_to_4h.weight",
+        "mlp.down_proj.weight" => "mlp.dense_4h_to_h.weight",
+        other => other,
+    };
+    match layer {
+        Some(i) => format!("transformer.h.{i}.{f}"),
+        None => format!("transformer.{f}"),
+    }
+}
+
+/// Falcon's fused `query_key_value` split into queries, keys and values. Its
+/// rows are `kv` groups, each the group's query heads then one key head and
+/// one value head (one group for Falcon 7B, a group per head without
+/// multi-query, which is the same layout); the query heads keep their order.
+fn falcon_qkv(m: &Matrix, heads: usize, kv: usize, hd: usize) -> Result<(Matrix, Matrix, Matrix)> {
+    let g = heads / kv;
+    let per = (g + 2) * hd;
+    if m.rows != kv * per {
+        bail!("has {} rows, the config says {}", m.rows, kv * per);
+    }
+    let pick = |off: usize, n: usize| {
+        let parts: Vec<Matrix> = (0..kv).map(|i| m.rows_slice(i * per + off, i * per + off + n)).collect();
+        Matrix::concat_rows(&parts).ok_or_else(|| MlError("cannot be split into queries, keys and values".into()))
+    };
+    Ok((pick(0, g * hd)?, pick(g * hd, hd)?, pick((g + 1) * hd, hd)?))
+}
+
 /// A tensor's name in a GGUF file from its Hugging Face name.
 fn gguf_name(layer: Option<usize>, s: &str) -> String {
     // the file stacks the experts' matrices into one tensor each
@@ -714,7 +815,10 @@ fn gguf_name(layer: Option<usize>, s: &str) -> String {
         "model.norm.weight" => "output_norm.weight",
         "lm_head.weight" => "output.weight",
         "input_layernorm.weight" => "attn_norm.weight",
+        "input_layernorm.bias" => "attn_norm.bias",
         "post_attention_layernorm.weight" => "ffn_norm.weight",
+        "post_attention_layernorm.bias" => "ffn_norm.bias",
+        "model.norm.bias" => "output_norm.bias",
         "pre_feedforward_layernorm.weight" => "ffn_norm.weight",
         "post_feedforward_layernorm.weight" => "post_ffw_norm.weight",
         "self_attn.q_proj.weight" => "attn_q.weight",
@@ -787,10 +891,38 @@ impl Decoder {
         let (qd, kd) = (cfg.heads * cfg.head_dim, cfg.kv_heads * cfg.head_dim);
         let ne = cfg.experts.map_or(0, |e| e.0);
         let mut parts: Vec<Parts> = (0..cfg.layers).map(|_| Parts { experts: (0..ne).map(|_| ExpertParts::default()).collect(), ..Parts::default() }).collect();
-        let (mut embed, mut norm, mut head) = (None, None, None);
+        let (mut embed, mut norm, mut norm_b, mut head) = (None, None, None, None);
         let mut text_only = false;
         for_each_safetensor(dir, |t| {
             let full = t.name.clone();
+            if cfg.arch == "falcon" {
+                match full.as_str() {
+                    "transformer.word_embeddings.weight" => embed = Some(convert(matrix(t)?, quant)?),
+                    "transformer.ln_f.weight" => norm = Some(vector(t)?),
+                    "transformer.ln_f.bias" => norm_b = Some(vector(t)?),
+                    "lm_head.weight" if !cfg.tied => head = Some(convert(matrix(t)?, quant)?),
+                    name => {
+                        let Some((i, what)) = name.strip_prefix("transformer.h.").and_then(|r| r.split_once('.')) else { return Ok(()) };
+                        let Some(p) = i.parse::<usize>().ok().and_then(|i| parts.get_mut(i)) else { return Ok(()) };
+                        // Falcon 7B's one norm serves both sides (copied at build); 40B has ln_attn and ln_mlp
+                        match what {
+                            "input_layernorm.weight" | "ln_attn.weight" => p.attn_norm = Some(vector(t)?),
+                            "input_layernorm.bias" | "ln_attn.bias" => p.attn_norm_b = Some(vector(t)?),
+                            "ln_mlp.weight" | "post_attention_layernorm.weight" => p.ffn_norm = Some(vector(t)?),
+                            "ln_mlp.bias" | "post_attention_layernorm.bias" => p.ffn_norm_b = Some(vector(t)?),
+                            "self_attention.query_key_value.weight" => {
+                                let (q, k, v) = falcon_qkv(&matrix(t)?, cfg.heads, cfg.kv_heads, cfg.head_dim).map_err(|e| MlError(format!("\"{full}\" {e}")))?;
+                                (p.q, p.k, p.v) = (Some(convert(q, quant)?), Some(convert(k, quant)?), Some(convert(v, quant)?));
+                            }
+                            "self_attention.dense.weight" => p.o = Some(convert(matrix(t)?, quant)?),
+                            "mlp.dense_h_to_4h.weight" => p.gate = Some(convert(matrix(t)?, quant)?),
+                            "mlp.dense_4h_to_h.weight" => p.down = Some(convert(matrix(t)?, quant)?),
+                            _ => {}
+                        }
+                    }
+                }
+                return Ok(());
+            }
             // a model that also sees images keeps its language part under language_model
             let name = ["model.language_model.", "language_model.model.", "language_model.", "model."].iter().find_map(|p| full.strip_prefix(p)).unwrap_or(&full);
             if name.starts_with("vision_tower.") || name.starts_with("multi_modal_projector.") {
@@ -890,9 +1022,23 @@ impl Decoder {
             }
             Ok(())
         })?;
-        let mut d = Decoder::build(cfg, embed, norm, head, parts, &hf_name)?;
+        let falcon = cfg.arch == "falcon";
+        let label: &dyn Fn(Option<usize>, &str) -> String = if falcon { &falcon_name } else { &hf_name };
+        let mut d = Decoder::build(cfg, embed, norm, head, parts, label)?;
+        d.set_norm_b(norm_b, &label(None, "model.norm.bias"))?;
         d.text_only = text_only;
         Ok(d)
+    }
+
+    /// The final norm's bias, which a model with LayerNorms must have.
+    fn set_norm_b(&mut self, b: Option<Vec<f32>>, name: &str) -> Result<()> {
+        match &b {
+            Some(b) => check_len(b, self.cfg.dim, name)?,
+            None if self.cfg.layer_norm => bail!("the model has no tensor \"{name}\""),
+            None => {}
+        }
+        self.norm_b = b;
+        Ok(())
     }
 
     /// Checks every part against the config and makes the model. `label`
@@ -1004,8 +1150,17 @@ impl Decoder {
                     Some(mla::MlaWeights { q_a, kv_a, kv_a_norm, kv_b })
                 }
             };
+            // side by side with one norm (Falcon 7B), the feed-forward part reads the attention's
+            if cfg.parallel && p.ffn_norm.is_none() {
+                (p.ffn_norm, p.ffn_norm_b) = (p.attn_norm.clone(), p.attn_norm_b.clone());
+            }
+            if !cfg.gated {
+                p.up = none();
+            }
             let l = Layer {
                 attn_norm: want(p.attn_norm, &n("input_layernorm.weight"))?,
+                attn_norm_b: p.attn_norm_b,
+                ffn_norm_b: p.ffn_norm_b,
                 q: want(p.q, &n("self_attn.q_proj.weight"))?,
                 k: want(p.k, &n("self_attn.k_proj.weight"))?,
                 v: want(p.v, &n("self_attn.v_proj.weight"))?,
@@ -1046,8 +1201,19 @@ impl Decoder {
             }
             if l.moe.is_none() {
                 check(&l.gate, cfg.ffn, cfg.dim, &n("mlp.gate_proj.weight"))?;
-                check(&l.up, cfg.ffn, cfg.dim, &n("mlp.up_proj.weight"))?;
+                if cfg.gated {
+                    check(&l.up, cfg.ffn, cfg.dim, &n("mlp.up_proj.weight"))?;
+                }
                 check(&l.down, cfg.dim, cfg.ffn, &n("mlp.down_proj.weight"))?;
+            }
+            if cfg.layer_norm {
+                for (b, s) in [(&l.attn_norm_b, "input_layernorm.bias"), (&l.ffn_norm_b, "post_attention_layernorm.bias")] {
+                    let name = n(s);
+                    match b {
+                        Some(b) => check_len(b, cfg.dim, &name)?,
+                        None => bail!("the model has no tensor \"{name}\""),
+                    }
+                }
             }
             let biases = [(&l.q_bias, qd, "q"), (&l.k_bias, kd, "k"), (&l.v_bias, kd, "v"), (&l.o_bias, cfg.dim, "o")];
             for (k, (b, len, which)) in biases.into_iter().enumerate() {
@@ -1100,6 +1266,8 @@ impl Decoder {
             let n = |s: &str| format!("blk.{i}.{s}");
             let mut p = Parts {
                 attn_norm: vec(&n("attn_norm.weight"))?,
+                attn_norm_b: vec(&n("attn_norm.bias"))?,
+                ffn_norm_b: vec(&n("ffn_norm.bias"))?,
                 q: mat(&n("attn_q.weight"))?,
                 k: mat(&n("attn_k.weight"))?,
                 v: mat(&n("attn_v.weight"))?,
@@ -1161,9 +1329,19 @@ impl Decoder {
                 p.gate = Some(m.rows_slice(0, cfg.ffn));
                 p.up = Some(m.rows_slice(cfg.ffn, 2 * cfg.ffn));
             }
+            // Falcon: attn_norm is the feed-forward side's norm when attn_norm_2 is the attention's (40B)
+            if cfg.arch == "falcon" {
+                if let Some(w) = vec(&n("attn_norm_2.weight"))? {
+                    (p.ffn_norm, p.ffn_norm_b) = (p.attn_norm.take(), p.attn_norm_b.take());
+                    (p.attn_norm, p.attn_norm_b) = (Some(w), vec(&n("attn_norm_2.bias"))?);
+                }
+                p.gate = p.up.take();
+            }
             parts.push(p);
         }
+        let norm_b = vec("output_norm.bias")?;
         let mut d = Decoder::build(cfg, embed, norm, head, parts, &gguf_name)?;
+        d.set_norm_b(norm_b, "output_norm.bias")?;
         if let Some(fs) = factors {
             // the file's per-pair divisors of the rotation speed (Llama 3.1's scaling)
             let mut inv_freq = std::mem::take(&mut d.rope.inv_freq);
@@ -1182,7 +1360,7 @@ impl Decoder {
         let rope = RopeTables::new(cfg.rope.inv_freq(), scale, positions);
         let rope_long = matches!(cfg.rope.scaling, RopeScaling::LongRope { .. }).then(|| RopeTables::new(cfg.rope.inv_freq_for(usize::MAX), scale, positions));
         let rope_local = cfg.rope_local.as_ref().map(|r| RopeTables::new(r.inv_freq(), r.attention_factor(), positions));
-        Decoder { cfg, embed, layers, norm, head, rope, rope_long, rope_local, text_only: false, gpu: RwLock::new(None), lora: RwLock::new(None) }
+        Decoder { cfg, embed, layers, norm, norm_b: None, head, rope, rope_long, rope_local, text_only: false, gpu: RwLock::new(None), lora: RwLock::new(None) }
     }
 }
 
@@ -1432,15 +1610,16 @@ impl Decoder {
         let v = fit(&mut s.v, t * kd);
         let att = fit(&mut s.att, t * qd.max(c.mla.as_ref().map_or(0, |m| c.heads * m.v)));
         let o = fit(&mut s.o, t * dim);
+        let side = fit(&mut s.side, if c.parallel { t * dim } else { 0 });
         let gate = fit(&mut s.gate, t * c.ffn);
-        let up = fit(&mut s.up, t * c.ffn);
+        let up = fit(&mut s.up, if c.gated { t * c.ffn } else { 0 });
         let softcap = c.attn_softcap.unwrap_or(0.0);
         let used = self.in_use();
         let lora = used.as_ref().map(|u| &*u.lora);
         for (li, l) in self.layers.iter().enumerate() {
             let heads = Heads { heads: c.heads, group: c.heads / c.kv_heads, hd, cap, past, window: c.window(li), scale: c.scale(), softcap };
             let (cos, sin) = if c.local_rope(li) { (cos_local, sin_local) } else { (cos, sin) };
-            rms_norm(x, &l.attn_norm, c.eps, c.norm_plus_one, xn);
+            norm_rows(c, x, &l.attn_norm, l.attn_norm_b.as_deref(), xn);
             if let (Some(w), Some(m)) = (&l.mla, &c.mla) {
                 let kv_b = used.as_ref().and_then(|u| u.kv_b[li].as_deref()).unwrap_or(&w.kv_b);
                 let ad = |which: usize| lora.and_then(|l: &lora::Lora| l.layers[li][which].as_ref().map(|p| (p, l.scale)));
@@ -1495,11 +1674,22 @@ impl Decoder {
             if let Some(w) = &l.post_attn_norm {
                 rms_norm_in_place(o, w, c.eps, c.norm_plus_one);
             }
-            x.iter_mut().zip(o.iter()).for_each(|(a, b)| *a += b);
+            if c.parallel {
+                // the feed-forward part reads the block's input too; both outputs join it at the end
+                side.copy_from_slice(o);
+            } else {
+                x.iter_mut().zip(o.iter()).for_each(|(a, b)| *a += b);
+            }
 
-            rms_norm(x, &l.ffn_norm, c.eps, c.norm_plus_one, xn);
+            norm_rows(c, x, &l.ffn_norm, l.ffn_norm_b.as_deref(), xn);
             if let Some(moe) = &l.moe {
                 moe_forward(moe, c, xn, t, &mut s.moe, o, lora, li);
+            } else if !c.gated {
+                l.gate.matmul_t_into(xn, t, gate);
+                add_lora(lora, li, 4, xn, t, gate, &mut s.lora_u);
+                activate_alone(c.act, gate);
+                l.down.matmul_t_into(gate, t, o);
+                add_lora(lora, li, 6, gate, t, o, &mut s.lora_u);
             } else {
                 l.gate.matmul_t_into(xn, t, gate);
                 l.up.matmul_t_into(xn, t, up);
@@ -1512,12 +1702,16 @@ impl Decoder {
             if let Some(w) = &l.post_ffn_norm {
                 rms_norm_in_place(o, w, c.eps, c.norm_plus_one);
             }
-            x.iter_mut().zip(o.iter()).for_each(|(a, b)| *a += b);
+            if c.parallel {
+                x.iter_mut().zip(side.iter().zip(o.iter())).for_each(|(a, (at, f))| *a += at + f);
+            } else {
+                x.iter_mut().zip(o.iter()).for_each(|(a, b)| *a += b);
+            }
         }
         cache.len += t;
         let (rows, n) = if all { (&x[..], t) } else { (&x[(t - 1) * dim..], 1) };
         let xn = &mut xn[..n * dim];
-        rms_norm(rows, &self.norm, c.eps, c.norm_plus_one, xn);
+        norm_rows(c, rows, &self.norm, self.norm_b.as_deref(), xn);
         let mut scores = self.head.as_ref().unwrap_or(&self.embed).matmul_t(xn, n);
         softcap_scores(&mut scores, c.final_softcap);
         Ok(scores)
@@ -1542,10 +1736,14 @@ impl Decoder {
     pub fn params(&self) -> usize {
         let m = |x: &Matrix| x.rows * x.cols;
         let v = |x: &Option<Vec<f32>>| x.as_ref().map_or(0, Vec::len);
-        let mut n = m(&self.embed) + self.norm.len() + self.head.as_ref().map_or(0, m);
+        let mut n = m(&self.embed) + self.norm.len() + v(&self.norm_b) + self.head.as_ref().map_or(0, m);
         for l in &self.layers {
             n += [&l.q, &l.k, &l.v, &l.o, &l.gate, &l.up, &l.down].into_iter().map(m).sum::<usize>();
-            n += l.attn_norm.len() + l.ffn_norm.len();
+            n += l.attn_norm.len() + v(&l.attn_norm_b);
+            // Falcon 7B's one norm, copied for the feed-forward side, counts once
+            if !(self.cfg.parallel && l.ffn_norm == l.attn_norm && l.ffn_norm_b == l.attn_norm_b) {
+                n += l.ffn_norm.len() + v(&l.ffn_norm_b);
+            }
             n += [&l.q_bias, &l.k_bias, &l.v_bias, &l.o_bias, &l.q_norm, &l.k_norm, &l.post_attn_norm, &l.post_ffn_norm].into_iter().map(v).sum::<usize>();
             n += l.moe.as_ref().map_or(0, |e| e.matrices().map(m).sum::<usize>() + e.bias.as_ref().map_or(0, Vec::len));
             n += l.mla.as_ref().map_or(0, mla::MlaWeights::params);
@@ -1556,10 +1754,10 @@ impl Decoder {
     /// Bytes the weights take in memory.
     pub fn bytes(&self) -> usize {
         let f = |x: &Option<Vec<f32>>| x.as_ref().map_or(0, |v| v.len() * 4);
-        let mut n = self.embed.bytes() + self.norm.len() * 4 + self.head.as_ref().map_or(0, Matrix::bytes);
+        let mut n = self.embed.bytes() + self.norm.len() * 4 + f(&self.norm_b) + self.head.as_ref().map_or(0, Matrix::bytes);
         for l in &self.layers {
             n += [&l.q, &l.k, &l.v, &l.o, &l.gate, &l.up, &l.down].into_iter().map(Matrix::bytes).sum::<usize>();
-            n += (l.attn_norm.len() + l.ffn_norm.len()) * 4;
+            n += (l.attn_norm.len() + l.ffn_norm.len()) * 4 + f(&l.attn_norm_b) + f(&l.ffn_norm_b);
             n += [&l.q_bias, &l.k_bias, &l.v_bias, &l.o_bias, &l.q_norm, &l.k_norm, &l.post_attn_norm, &l.post_ffn_norm].into_iter().map(f).sum::<usize>();
             n += l.moe.as_ref().map_or(0, |e| e.matrices().map(Matrix::bytes).sum::<usize>() + e.bias.as_ref().map_or(0, |b| b.len() * 4));
             n += l.mla.as_ref().map_or(0, mla::MlaWeights::bytes);
@@ -1614,7 +1812,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    pub(crate) const FAMILIES: [&str; 8] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3"];
+    pub(crate) const FAMILIES: [&str; 11] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3", "falcon", "falcon_new", "falcon_seq"];
 
     fn dir(fam: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm").join(format!("tiny_{fam}"))
@@ -1644,7 +1842,8 @@ mod tests {
         for fam in FAMILIES {
             let p = parity(fam);
             let d = Decoder::from_hf(&dir(fam), None).unwrap_or_else(|e| panic!("{fam}: {e}"));
-            assert_eq!(d.cfg.arch, fam);
+            // the Falcon fixtures are three shapes of one family
+            assert_eq!(d.cfg.arch, fam.split('_').next().unwrap());
             let got = d.logits(&p["batch"]).unwrap();
             assert_eq!(got.shape(), p["batch_logits"].shape(), "{fam}");
             let diff = max_diff(got.data(), p["batch_logits"].data());
@@ -1848,6 +2047,34 @@ mod tests {
             let diff = max_diff(&cached(d, &seq), p["logits"].data());
             assert!(diff <= 1e-4, "{what}: token-by-token logits differ by {diff}");
         }
+    }
+
+    #[test]
+    fn falcon_gguf_matches_transformers() {
+        for fam in ["falcon", "falcon_new"] {
+            let p = parity(fam);
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/llm/gguf/tiny_{fam}_f32.gguf"));
+            let gg = Decoder::from_gguf(&path).unwrap_or_else(|e| panic!("{fam}: {e}"));
+            let hf = Decoder::from_hf(&dir(fam), None).unwrap();
+            assert_eq!((gg.cfg.arch.as_str(), gg.cfg.kv_heads, gg.params()), ("falcon", hf.cfg.kv_heads, hf.params()), "{fam}");
+            let diff = max_diff(gg.logits(&p["batch"]).unwrap().data(), p["batch_logits"].data());
+            assert!(diff <= 1e-4, "{fam}: batch logits differ by {diff}");
+            let seq = super::super::to_ids(p["ids"].data()).unwrap();
+            let diff = max_diff(&cached(&gg, &seq), p["logits"].data());
+            assert!(diff <= 1e-4, "{fam}: token-by-token logits differ by {diff}");
+        }
+    }
+
+    #[test]
+    fn falcon_with_alibi_is_refused() {
+        let tmp = std::env::temp_dir().join(format!("qbml-falcon-alibi-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(dir("falcon_seq").join("config.json")).unwrap()).unwrap();
+        cfg["alibi"] = true.into();
+        std::fs::write(tmp.join("config.json"), cfg.to_string()).unwrap();
+        let e = Decoder::from_hf(&tmp, None).unwrap_err();
+        assert!(e.0.contains("ALiBi"), "{e}");
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]

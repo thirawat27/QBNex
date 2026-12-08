@@ -1906,10 +1906,16 @@ def lora_reference(only=None):
         # latent attention: V2 projects queries directly, V3 through a smaller width
         "deepseek_v2": ["q_proj", "kv_a_proj_with_mqa", "kv_b_proj", "o_proj"],
         "deepseek_v3": ["q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj", "o_proj"],
+        # Falcon's fused query_key_value, its output projection "dense" and its MLP
+        "falcon_new": ["query_key_value", "dense", "dense_h_to_4h", "dense_4h_to_h"],
     }
     for fam, targets in (families.items() if only is None else [(f, families[f]) for f in only]):
         model = AutoModelForCausalLM.from_pretrained(os.path.join(HERE, f"tiny_{fam}"), attn_implementation="eager").eval()
-        for layer in model.model.layers:
+        falcon = fam.startswith("falcon")
+        blocks, parts, prefix = ((model.transformer.h, ("self_attention", "mlp"), "transformer.h") if falcon
+                                 else (model.model.layers, ("self_attn", "mlp"), "model.layers"))
+        own = "dense" if falcon else "o_proj"
+        for layer in blocks:
             if hasattr(layer.mlp, "experts") and hasattr(model.config, "n_routed_experts"):
                 # transformers 5.8 reads num_experts in group_limited_greedy but never sets it
                 layer.mlp.num_experts = model.config.n_routed_experts
@@ -1917,17 +1923,17 @@ def lora_reference(only=None):
             p.requires_grad_(False)
         torch.manual_seed(77)
         tensors, hooks = {}, []
-        for i, layer in enumerate(model.model.layers):
-            for part in ("self_attn", "mlp"):
+        for i, layer in enumerate(blocks):
+            for part in parts:
                 block = getattr(layer, part)
                 for name in targets:
                     lin = getattr(block, name, None)
                     if not isinstance(lin, torch.nn.Linear):
                         continue
-                    r, a = (o_rank, o_alpha) if name == "o_proj" else (rank, alpha)
+                    r, a = (o_rank, o_alpha) if name == own else (rank, alpha)
                     A = (0.3 * torch.randn(r, lin.in_features)).requires_grad_(True)
                     B = (0.3 * torch.randn(lin.out_features, r)).requires_grad_(True)
-                    key = f"base_model.model.model.layers.{i}.{part}.{name}"
+                    key = f"base_model.model.{prefix}.{i}.{part}.{name}"
                     tensors[f"{key}.lora_A.weight"] = A
                     tensors[f"{key}.lora_B.weight"] = B
                     s = a / r
@@ -1942,7 +1948,7 @@ def lora_reference(only=None):
         save_file({k: v.detach().contiguous() for k, v in tensors.items()}, os.path.join(out, "adapter_model.safetensors"))
         config = {
             "peft_type": "LORA", "task_type": "CAUSAL_LM", "r": rank, "lora_alpha": alpha,
-            "rank_pattern": {"o_proj": o_rank}, "alpha_pattern": {"o_proj": o_alpha},
+            "rank_pattern": {own: o_rank}, "alpha_pattern": {own: o_alpha},
             "target_modules": targets, "lora_dropout": 0.0, "bias": "none", "use_rslora": False,
             "base_model_name_or_path": f"tiny_{fam}",
         }
@@ -1997,6 +2003,118 @@ def lora_experts():
         print(f"tiny_lora_{fam}_experts: {len(lora) // 2} adapters, loss {loss.item():.4f}")
 
 
+def tiny_falcon():
+    """Random Falcons of the three shapes transformers' FalconModel has, with the
+    same parity file as tiny_decoders, and the two llama.cpp reads as F32 GGUF:
+
+    - tiny_falcon: Falcon 7B's (attention and MLP side by side from one LayerNorm,
+      one key/value head);
+    - tiny_falcon_new: Falcon 40B/180B's new_decoder_architecture (a LayerNorm for
+      each side, two key/value heads, queries, keys and values grouped by key head);
+    - tiny_falcon_seq: attention then MLP, each after its own LayerNorm, a key and
+      value head per query head (falcon-rw's shape, without its ALiBi).
+
+    The GGUF files hold query_key_value as convert_hf_to_gguf.py's FalconModel
+    writes it (queries, then keys, then values) and ln_mlp as attn_norm, ln_attn
+    as attn_norm_2."""
+    import gguf
+    import numpy as np
+    import transformers as tf
+
+    common = dict(vocab_size=101, hidden_size=32, num_hidden_layers=2, num_attention_heads=4, ffn_hidden_size=48,
+                  max_position_embeddings=32, layer_norm_epsilon=1e-5, bos_token_id=1, eos_token_id=2,
+                  hidden_dropout=0.0, attention_dropout=0.0)
+    shapes = {
+        "falcon": dict(multi_query=True, parallel_attn=True, new_decoder_architecture=False),
+        "falcon_new": dict(new_decoder_architecture=True, num_kv_heads=2, parallel_attn=True),
+        "falcon_seq": dict(multi_query=False, parallel_attn=False, new_decoder_architecture=False),
+    }
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    for fam, extra in shapes.items():
+        out = os.path.join(HERE, f"tiny_{fam}")
+        os.makedirs(out, exist_ok=True)
+        torch.manual_seed(4321)
+        config = tf.FalconConfig(**{**common, **extra})
+        config._attn_implementation = "eager"
+        model = tf.FalconForCausalLM(config).eval()
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                if name.endswith(("layernorm.weight", "ln_attn.weight", "ln_mlp.weight", "ln_f.weight")):
+                    p.copy_(1.0 + 0.3 * torch.randn_like(p))
+                else:
+                    p.copy_(0.3 * torch.randn_like(p))
+        model.save_pretrained(out, safe_serialization=True)
+        path = os.path.join(out, "generation_config.json")
+        if os.path.exists(path):
+            os.remove(path)
+        with torch.no_grad():
+            logits = model(ids, use_cache=False).logits.float()
+            batch_logits = model(batch, use_cache=False).logits.float()
+            seq = ids.clone()
+            for _ in range(5):
+                nxt = model(seq, use_cache=False).logits[0, -1].argmax()
+                seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+        parity = {
+            "ids": ids.float().contiguous(),
+            "logits": logits.contiguous(),
+            "batch": batch.float().contiguous(),
+            "batch_logits": batch_logits.contiguous(),
+            "greedy": seq.float().contiguous(),
+        }
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        print(f"tiny_{fam}:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist())
+        if fam == "falcon_seq":
+            continue  # llama.cpp's Falcon is always side by side
+
+        heads, hd = config.num_attention_heads, config.hidden_size // config.num_attention_heads
+        kv = config.num_kv_heads if config.new_decoder_architecture else 1
+        gpath = os.path.join(HERE, "gguf", f"tiny_{fam}_f32.gguf")
+        w = gguf.GGUFWriter(gpath, "falcon")
+        w.add_name(f"tiny {fam}")
+        w.add_context_length(config.max_position_embeddings)
+        w.add_tensor_data_layout("jploski")
+        w.add_embedding_length(config.hidden_size)
+        w.add_feed_forward_length(config.ffn_hidden_size)
+        w.add_block_count(config.num_hidden_layers)
+        w.add_head_count(heads)
+        w.add_head_count_kv(kv)
+        w.add_layer_norm_eps(config.layer_norm_epsilon)
+        w.add_vocab_size(config.vocab_size)
+        names = {
+            "transformer.word_embeddings.weight": "token_embd.weight",
+            "transformer.ln_f.weight": "output_norm.weight",
+            "transformer.ln_f.bias": "output_norm.bias",
+        }
+        layer_names = {
+            "input_layernorm": "attn_norm", "ln_mlp": "attn_norm", "ln_attn": "attn_norm_2",
+            "self_attention.query_key_value": "attn_qkv", "self_attention.dense": "attn_output",
+            "mlp.dense_h_to_4h": "ffn_up", "mlp.dense_4h_to_h": "ffn_down",
+        }
+        for name, p in model.named_parameters():
+            if name == "lm_head.weight":
+                continue
+            a = p.detach().numpy().astype(np.float32)
+            if name in names:
+                gname = names[name]
+            else:
+                i, rest = name[len("transformer.h."):].split(".", 1)
+                base, kind = rest.rsplit(".", 1)
+                gname = f"blk.{i}.{layer_names[base]}.{kind}"
+                if base == "self_attention.query_key_value":
+                    qkv = a.reshape(kv, heads // kv + 2, hd, a.shape[1])
+                    a = np.concatenate([qkv[:, :-2].reshape(heads * hd, -1), qkv[:, -2].reshape(kv * hd, -1),
+                                        qkv[:, -1].reshape(kv * hd, -1)])
+            w.add_tensor(gname, np.ascontiguousarray(a))
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        save_file({k: parity[k] for k in ("ids", "logits", "batch", "batch_logits")},
+                  os.path.join(HERE, "gguf", f"parity_{fam}_f32.safetensors"))
+        print(f"  {os.path.basename(gpath)}")
+
+
 PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "decoders": tiny_decoders,
          "tokenizers": tokenizers_newer, "gguf": gguf_files, "templates": chat_templates, "mixtral": tiny_mixtral,
          "rope": rope_scaling, "gguf_lowbit": gguf_lowbit, "gemma23": tiny_gemma23, "deepseek": tiny_deepseek,
@@ -2004,9 +2122,10 @@ PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "dec
          "deepseek_yarn": lambda: tiny_deepseek({"deepseek_v3_yarn"}),
          "gguf_k": lambda: gguf_lowbit({"q4_k", "q5_k", "q6_k"}),
          "lora_deepseek": lambda: lora_reference(["deepseek_v2", "deepseek_v3"]),
-         "lora": lora_reference, "lora_experts": lora_experts}
+         "lora": lora_reference, "lora_experts": lora_experts, "falcon": tiny_falcon,
+         "lora_falcon": lambda: lora_reference(["falcon_new"])}
 # made only when named: a real model, and parts of others that remake only what is new
-ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts"}
+ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts", "lora_falcon"}
 
 if __name__ == "__main__":
     import sys

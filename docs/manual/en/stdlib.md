@@ -1291,6 +1291,7 @@ Models it loads:
 | Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3 (its text part; the vision part is not loaded) |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
+| Falcon | `falcon` | Falcon 7B, 40B and 180B (not falcon-rw, whose ALiBi positions are not supported) |
 
 GGUF files may hold F32, F16, BF16, the Q4_0 to Q8_0 kinds, the K kinds (Q2_K to Q8_K) or the IQ kinds of weights;
 they keep that type in memory. A folder's weights (F32, F16, BF16) become
@@ -1445,12 +1446,12 @@ model has: `q_proj,k_proj,v_proj,o_proj`, and for DeepSeek `q_a_proj,q_b_proj,kv
 in place of `q_proj,k_proj,v_proj`; add `gate_proj,up_proj,down_proj` to learn
 more). Training and answering with an adapter run where the model is: on
 the GPU when it was loaded there, otherwise on the CPU. Llama, Mistral,
-Mixtral, Qwen 2 and 3, Gemma 1 to 3, Phi-3 and DeepSeek V2 and V3 train. In a
+Mixtral, Qwen 2 and 3, Gemma 1 to 3, Phi-3, DeepSeek V2 and V3 and Falcon train. In a
 mixture of experts `gate_proj,up_proj,down_proj` put adapters on every
 expert (gate and up together, as one matrix holds them: choose both or
 neither) and on DeepSeek's shared experts, saved as PEFT's
 `target_parameters` writes them; Phi-3's are saved on its joined `qkv_proj`
-and `gate_up_proj`, as PEFT does. The first step
+and `gate_up_proj`, as PEFT does, and Falcon's on its joined `query_key_value`, `dense`, `dense_h_to_4h` and `dense_4h_to_h` (it has no `up_proj`). The first step
 warns when the training looks too big for the free memory, and for models
 over about 1.5 billion parameters, which train very slowly on a CPU. Online
 services answer `only models on this computer can be trained`. See

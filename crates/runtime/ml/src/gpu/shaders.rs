@@ -88,6 +88,13 @@ macro_rules! const_format_concat {
 grid_kernel!(UNARY, "unary", r"
 @group(0) @binding(1) var<storage, read> x: array<f32>;
 @group(0) @binding(2) var<storage, read_write> y: array<f32>;
+// the error function to within 1.5e-7 (Abramowitz and Stegun 7.1.26)
+fn erf_s(x: f32) -> f32 {
+    let z = abs(x);
+    let t = 1.0 / (1.0 + 0.3275911 * z);
+    let p = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    return sign(x) * (1.0 - p * exp(-z * z));
+}
 fn f(op: u32, v: f32, a: f32, b: f32) -> f32 {
     switch op {
         case 0u: { return -v; }
@@ -112,6 +119,8 @@ fn f(op: u32, v: f32, a: f32, b: f32) -> f32 {
         // the factor gradient clipping scales by, from a sum of squares
         case 19u: { let r = sqrt(v); return select(1.0, a / r, r > a && r > 0.0); }
         case 20u: { return v * v; }
+        // GELU with the error function (Falcon)
+        case 21u: { return 0.5 * v * (1.0 + erf_s(v * 0.70710678)); }
         default: { return v; }
     }
 }

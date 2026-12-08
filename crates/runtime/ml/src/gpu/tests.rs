@@ -851,6 +851,22 @@ fn mixtral_on_the_gpu_matches_the_cpu() {
     same_on_both(&tiny_gguf("tiny_mixtral_f32.gguf"), &tiny_gguf("tiny_mixtral_f32.gguf"), "tiny_mixtral gguf");
 }
 
+/// LayerNorm with a bias, attention and feed-forward side by side (or one after
+/// the other), and an ungated GELU feed-forward part.
+#[test]
+fn falcon_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for fam in ["falcon", "falcon_new", "falcon_seq"] {
+        same_on_both(&tiny_decoder(fam, None), &tiny_decoder(fam, None), fam);
+    }
+    for name in ["tiny_falcon_f32.gguf", "tiny_falcon_new_f32.gguf"] {
+        same_on_both(&tiny_gguf(name), &tiny_gguf(name), name);
+    }
+    same_on_both(&tiny_decoder("falcon_new", Some(llm::WKind::Q8_0)), &tiny_decoder("falcon_new", Some(llm::WKind::Q8_0)), "tiny_falcon_new made q8_0");
+}
+
 /// Latent attention, with and without a smaller query width, YaRN, and both
 /// ways GGUF files store kv_b_proj; their experts have a shared part.
 #[test]
