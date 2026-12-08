@@ -136,6 +136,8 @@ struct InUse {
 /// dozen sines next to millions of multiply-adds, while a table for a whole
 /// 128k context would cost tens of megabytes and a slower load.
 const ROPE_TABLE: usize = 8192;
+/// The most positions of a prompt that go through the model in one pass.
+const PREFILL_CHUNK: usize = 512;
 
 /// The rotation speed of each pair, and cos and sin of every (position, pair)
 /// up to [`ROPE_TABLE`] positions, multiplied by the attention factor.
@@ -1359,6 +1361,29 @@ impl Decoder {
     /// keeps their keys and values. Returns the scores over the vocabulary of
     /// every new position (`all`) or of the last one.
     pub fn infer(&self, ids: &[u32], cache: &mut DecoderCache, all: bool) -> Result<Vec<f32>> {
+        if all {
+            self.infer_once(ids, cache, true)
+        } else {
+            self.prefill(ids, cache, PREFILL_CHUNK)
+        }
+    }
+
+    /// The scores after `ids`, which go through `chunk` positions at a time:
+    /// one pass holds a few rows of the feed-forward width for every position
+    /// it takes, so a long prompt in one pass fills a small GPU.
+    fn prefill(&self, ids: &[u32], cache: &mut DecoderCache, chunk: usize) -> Result<Vec<f32>> {
+        if ids.len() <= chunk || cache.len + ids.len() > cache.cap {
+            // one pass, or refused whole as one pass would be
+            return self.infer_once(ids, cache, false);
+        }
+        let mut last = Vec::new();
+        for part in ids.chunks(chunk.max(1)) {
+            last = self.infer_once(part, cache, false)?;
+        }
+        Ok(last)
+    }
+
+    fn infer_once(&self, ids: &[u32], cache: &mut DecoderCache, all: bool) -> Result<Vec<f32>> {
         let c = &self.cfg;
         let (t, past) = (ids.len(), cache.len);
         if t == 0 || past + t > cache.cap {
@@ -1627,6 +1652,22 @@ mod tests {
             let seq = super::super::to_ids(p["ids"].data()).unwrap();
             let diff = max_diff(&cached(&d, &seq), p["logits"].data());
             assert!(diff <= 1e-4, "{fam}: cached logits differ by {diff}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_in_pieces_scores_as_one_pass() {
+        for fam in FAMILIES {
+            let p = parity(fam);
+            let d = Decoder::from_hf(&dir(fam), None).unwrap();
+            let seq = super::super::to_ids(p["ids"].data()).unwrap();
+            let last = &p["logits"].data()[(seq.len() - 1) * d.cfg.vocab..];
+            let mut cache = d.new_cache(d.cfg.context);
+            let diff = max_diff(&d.prefill(&seq, &mut cache, 3).unwrap(), last);
+            assert!(diff <= 1e-4, "{fam}: scores after a prompt in pieces differ by {diff}");
+            assert_eq!(cache.len, seq.len());
+            // the next token goes on from the cache the pieces filled
+            assert!(d.infer(&[1], &mut cache, false).is_ok());
         }
     }
 

@@ -44,6 +44,8 @@
 งานค้างที่ควรทำต่อก่อนเรื่องอื่น:
 - [x] `bot.Serve` (`llm/serve.rs`) ส่งส่วนคิด `<think>...</think>` ของ Qwen 3 / DeepSeek-R1 แยกเป็น `reasoning_content` แบบ llama.cpp ทั้งแบบปกติและ stream (`content` ไม่มีส่วนคิด, ส่วนคิดว่างจาก `/no_think` ไม่ส่ง field นี้) และแก้ช่องว่างก่อน `<think>` ที่เคยหลุดไปในคำตอบ เทสต์ `served_reasoning_goes_apart_from_the_answer` ลองกับ Qwen3-0.6B แล้ว stream ได้ตรงกับแบบปกติทุกตัวอักษร
 - [x] repetition penalty แบบ Hugging Face (คะแนนบวกหาร คะแนนลบคูณ ทุก token ที่อยู่ในลำดับแล้ว รวม prompt): `bot.Option "repetition_penalty"`, พารามิเตอร์ท้าย `LLM_Generate$`/`LLM_GenerateIds&`, และ `repetition_penalty`/`repeat_penalty` ใน request ของ `bot.Serve` ค่าเริ่มต้น 1 (ปิด) ผลเดิมไม่เปลี่ยน ลอง `qwen-0.5b` ที่ temperature 0 "Write a long list of fruits.": ค่า 1 วน Kiwi/Mango/Papaya/Guava ไม่จบ ค่า 1.2 ไม่วน ยังไม่ส่งค่านี้ไปบริการ API (ตั้งกับบอต API จะได้ error เหมือน `top_k`)
+- [x] ลองของจริงแล้ว (2026-12-08): `bot.Serve` กับ `qwen-0.5b` แบบ stream พร้อม `tools` (เรียก multiply ถูก ส่งผลกลับแล้วตอบ 7006652), `api_key` (ไม่มีหรือผิดได้ 401), `listen` `0.0.0.0` (ต่อผ่าน IP ในเครือข่ายได้ มีคำเตือน); `bot.Image` กับบอตในเครื่องได้ error ที่บอกให้ใช้บริการ API; `bot.History` บันทึกไฟล์แล้วอีกโปรแกรม `bot.Restore` กับ Qwen3 จำชื่อได้; คำถามยาว: เจอว่า prompt 15k token บน GPU 4 GB ทำโปรแกรมพัง (Out of Memory เพราะคำนวณทั้ง prompt ในรอบเดียว) → แก้ให้ป้อนทีละ 512 token (`Decoder::prefill`) หลังแก้ตอบถูก แต่ GPU ใช้ 214 วินาทีกับ 15k token ช้ากว่า CPU ต่อ token (ไปดูในงานประสิทธิภาพ); คำเตือนหน่วยความจำไม่พอมีแค่เทสต์หน่วย (ลองจริงต้องกิน RAM เครื่องจนเหลือไม่ถึงขนาดโมเดล) และยังไม่เช็กหน่วยความจำของ GPU
+- API จริงของ Anthropic/OpenAI/Gemini ยังไม่ได้ลอง (เครื่องนี้ไม่มี key) CI ของ thirawat27/QBNex#19 บน Linux x64/arm64 และ macOS arm64 ผ่านหมด
 - push branch และเปิด PR เข้า `main` เมื่อเจ้าของสั่ง
 
 เริ่มงานใน session ใหม่:
@@ -52,8 +54,6 @@
 3. ลองกับโมเดลจริงได้โดยไม่ต้องดาวน์โหลด: `bot.Use "qwen-0.5b"` (มีในแคชแล้ว) หรือ `bot.Use "D:\FortInfer\Qwen3-0.6B-Q8_0.gguf"` ถ้าจะดาวน์โหลดโมเดลอื่น (`qwen-1.5b`, `llama-1b`, `llama-3b` หรือ `hf:`) ต้องถามเจ้าของก่อนทุกครั้ง
 
 ยังไม่ได้ทดสอบ (ทำได้เลยถ้าเจ้าของสั่งทดสอบต่อ):
-- `stream` กับ `tools` ผ่าน Serve, `bot.Option "api_key"` และ `"listen"`
-- `bot.Image` กับบอตในเครื่อง (ต้องได้ error ที่บอกให้ใช้บริการ API), `bot.History`/`Restore` ข้ามโปรแกรมกับ Qwen3
 - `LLM_Load` ด้วยโฟลเดอร์ Hugging Face จริง (ยังลองแค่ GGUF), ตัวเลือก `q8_0` ตอนโหลดโฟลเดอร์, `ai_gpt2_hf.bas` (ต้องมีไฟล์ GPT-2)
 - โมเดลใหญ่ขึ้นและความยาวคำถามใกล้ context, หน่วยความจำไม่พอ (คำเตือนตอนโหลด), ดาวน์โหลดขาดกลางทางแล้วต่อ
 
