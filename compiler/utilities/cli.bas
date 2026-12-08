@@ -296,7 +296,7 @@ SUB ShowSettingsUsageAndExit (token$)
     HelpRow "-s:ignorewarnings=true/false", ""
     HelpRow "", "Hide warnings, even with -w or -Werror"
     HelpRow "-s:checkupdates=true/false", ""
-    HelpRow "", "Once a day, say when a newer release exists"
+    HelpRow "", "Check three times a day, say when a newer release exists"
     HelpRow "-s:debuginfo=true/false", ""
     HelpRow "", "Accepted for old scripts; no effect"
     SYSTEM 1
@@ -328,7 +328,7 @@ SUB HandleSettingsSwitch (token$)
         TuiDefault: PRINT SettingsFilePath$
         SettingRow "ignorewarnings", (IgnoreWarnings), "hide warnings, even with -w or -Werror"
         SettingRow "debuginfo", (compilerdebuginfo), "kept for old scripts; no effect"
-        SettingRow "checkupdates", CheckUpdatesEnabled%, "once a day, say when a newer release exists"
+        SettingRow "checkupdates", CheckUpdatesEnabled%, "check three times a day, say when a newer release exists"
         PRINT
         TuiColor 248: PRINT "Change one with -s:<name>=true or -s:<name>=false."
         TuiDefault
@@ -526,9 +526,9 @@ FUNCTION LocalMinutes&
 END FUNCTION
 
 'After a successful build: say when a newer release is known, from the file qb-update
-'wrote (no network here), and when that file is a day old start qb-update --refresh in the
-'background without waiting for it. Nothing is shown for -q, CI, output that is not a
-'terminal, qb run, or -s:checkupdates=false.
+'wrote (no network here), and when that file is eight hours old (three checks a day) start
+'qb-update --refresh in the background without waiting for it. Nothing is shown for -q,
+'CI, output that is not a terminal, qb run, or -s:checkupdates=false.
 SUB ShowUpdateNotice
     DIM f$, fh AS LONG, ln$, p AS LONG, k$, v$, exe$, c$, d$, j AS LONG
     DIM checked AS LONG, installed$, newest$, update AS LONG, now AS LONG, fresh AS LONG
@@ -556,7 +556,7 @@ SUB ShowUpdateNotice
         LOOP
         CLOSE #fh
         'a stamp of 0 (written by a check run by hand) or one from the future is old
-        fresh = (checked > 0 AND now >= checked AND now - checked < 1440)
+        fresh = (checked > 0 AND now >= checked AND now - checked < 480)
     END IF
     'the answer was worked out for this version: after an update it says nothing
     IF update AND LEN(newest$) AND installed$ = Version$ THEN

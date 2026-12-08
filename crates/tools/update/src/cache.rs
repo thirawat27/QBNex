@@ -1,5 +1,5 @@
 //! `<install>/target/update-check.txt`: what the last check found. `qb` reads it after a
-//! build (no network there) and starts `qb-update --refresh` when it is a day old.
+//! build (no network there) and starts `qb-update --refresh` when it is eight hours old (three checks a day).
 //!
 //! ```text
 //! checked=<stamp>      when, in the clock `qb` gave with --stamp (0 when it gave none)
