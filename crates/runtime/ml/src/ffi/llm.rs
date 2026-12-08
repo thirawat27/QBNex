@@ -587,6 +587,15 @@ pub unsafe extern "C" fn qb_ml_llm_bot_add(b: i64, rp: *const u8, rl: i64, tp: *
     run(0, |_| with_bot(b, |bot| bot.add(&role, &t).map(|_| 1).map_err(chat_err)))
 }
 
+/// Adds a picture file to the next question (a model that sees pictures); 1 = done.
+///
+/// # Safety
+/// `p` readable for `l` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ml_llm_bot_picture(b: i64, p: *const u8, l: i64) -> i32 {
+    let path = unsafe { text(p, l) };
+    run(0, |_| with_bot(b, |bot| bot.picture(&path).map(|_| 1).map_err(chat_err)))
+}
 /// Asks the chat and returns the whole answer in the result buffer.
 ///
 /// # Safety

@@ -1099,7 +1099,7 @@ bot.Say "ในรูปมีอะไร"
 - อ่านไฟล์แล้วเข้ารหัส base64 (ใช้ตัวเข้ารหัสที่ qb-ext มีอยู่ ถ้าไม่มีให้เขียนเองในโมดูลนั้น ห้ามเพิ่ม crate ที่มีโค้ด C) ชนิดสื่อดูจากไบต์หัวไฟล์ ไม่ดูนามสกุลอย่างเดียว
 - Anthropic: บล็อก `image` (`source.type` `base64` หรือ `url`), OpenAI: `content` เป็นอาร์เรย์ที่มี `image_url` (data URL), Gemini: `inline_data` (`mime_type`, `data`) — ตรวจกับเอกสารทางการก่อนเขียน รวมถึงขนาดไฟล์สูงสุด ถ้าเกินให้ error บอกขนาดที่รับได้ก่อนส่ง
 - `History` เก็บรูปเป็นพาธ ไม่ใส่ base64 ลง JSON (ไฟล์ประวัติจะได้ไม่ใหญ่)
-- บอตในเครื่อง: `bot.Image` → error `"this model cannot see images: use an API service such as anthropic"` (โมเดล vision ในเครื่องอยู่ใน "งานต่อยอด" ที่เหลือ)
+- บอตในเครื่อง: `bot.Image` แนบภาพให้ Gemma 3 ที่เห็นภาพ (โฟลเดอร์ หรือ GGUF + `mmproj=`) โมเดลอื่นได้ error `"this model cannot see pictures: use one that can, such as Gemma 3 (4B or larger), or an API service"`
 - [x] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน:** Rust `image_parts_per_api` (body ที่ประกอบตรงตามรูปแบบ, ตรวจชนิดสื่อจากไบต์), `too_large_image_is_refused`; conformance กับเซิร์ฟเวอร์จำลองที่ตอบชนิดสื่อและจำนวนรูปที่ได้รับ
 - [x] **ขั้น 2–4:** เขียนโค้ด, เอกสาร, ตัวอย่างใน `## ai` (เอกสาร `bot.Image` ในตารางคำสั่งของ `## ai` ทั้ง en/th)
 - [x] **ขั้น 5: Commit** `feat(ai): send images to API models` — โค้ดอยู่ใน `dbde5cb8` ส่วนเอกสารอยู่ใน commit แยก

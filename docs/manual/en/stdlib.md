@@ -1266,7 +1266,8 @@ numbers are tensors.
   tokenizer that comes with it, so functions that take `tok` accept `0`
   (`LLM_Tokenizer(model)` gives it; `LLM_SetTokenizer model, tok` attaches
   one to a model you made). Options are words: `q8_0` quantizes a folder's
-  weights while loading, `cpu` or `gpu` chooses the device. A model that
+  weights while loading, `cpu` or `gpu` chooses the device, and last
+  `mmproj=file` adds the picture part of a GGUF model kept in its own file. A model that
   looks too big for the free memory still loads, with the warning in
   `LastError`. `LLM_SaveGPT2 model, folder$` writes a GPT that
   `GPT2LMHeadModel.from_pretrained` reads. The results match PyTorch's
@@ -1288,7 +1289,7 @@ Models it loads:
 | Mistral | `mistral` | Mistral 7B |
 | Mixtral | `mixtral` (GGUF: `llama` with experts) | Mixtral 8x7B |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
-| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3 (its text part; the vision part is not loaded) |
+| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3; Gemma 3 4B and larger also see pictures (`bot.Image`, on the CPU only for now): a folder holds that part itself, a GGUF keeps it in its own `mmproj` file loaded with `mmproj=file` |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
 | Falcon | `falcon` | Falcon 7B, 40B and 180B (not falcon-rw, whose ALiBi positions are not supported) |
@@ -1355,7 +1356,7 @@ for gated models; `AI_Download$(name$)` downloads ahead of time.
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = the same answer each time; the longest answer |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, server address, seconds to wait |
 | `bot.Option name$, value$` | `top_k`, `top_p`, `repetition_penalty` (a model on this computer: 1 is off, 1.1 stops a small model repeating itself), `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`); for `bot.Serve`: `listen`, `api_key`; for `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
-| `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. Online services only |
+| `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. A model on this computer takes PNG, JPEG or BMP files, and only one that sees pictures (Gemma 3, 4B or larger) |
 | `bot.Add role$, t$` | Adds an example line (`user` or `ai`) without asking |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | Start over; keep the conversation as JSON and put it back |
 | `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | Who answers; tokens the last question and answer used |

@@ -31,6 +31,8 @@ pub mod lora;
 mod mla;
 #[path = "rwkv.rs"]
 mod rwkv;
+#[path = "siglip.rs"]
+pub mod siglip;
 #[path = "ssm.rs"]
 mod ssm;
 #[path = "decoder_train.rs"]
@@ -163,6 +165,8 @@ pub struct Decoder {
     rope_local: Option<RopeTables>,
     /// The checkpoint also had a vision part, which was not loaded.
     pub text_only: bool,
+    /// The picture encoder of a model that sees pictures (Gemma 3).
+    pub vision: Option<Arc<siglip::Vision>>,
     /// A copy of the weights on the GPU, made by [`Decoder::to_device`].
     gpu: RwLock<Option<Arc<gpu::GpuWeights>>>,
     /// The adapter added to the projections, if any ([`Decoder::set_lora`]).
@@ -990,15 +994,21 @@ impl Decoder {
             .map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
         let cfg = config_from_hf(&v, &cfg_file)?;
         check_experts(&cfg).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
-        Decoder::load(cfg, &dir, quant).map_err(|e| MlError(format!("{}: {e}", dir.display())))
+        // Gemma 3's picture side; other models that see pictures load as text only
+        let vision = match (v["model_type"].as_str(), v.get("vision_config")) {
+            (Some("gemma3"), Some(_)) => Some(siglip::VisionConfig::from_hf(&v).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?),
+            _ => None,
+        };
+        Decoder::load(cfg, &dir, quant, vision).map_err(|e| MlError(format!("{}: {e}", dir.display())))
     }
 
-    fn load(cfg: DecoderConfig, dir: &Path, quant: Option<WKind>) -> Result<Decoder> {
+    fn load(cfg: DecoderConfig, dir: &Path, quant: Option<WKind>, vision: Option<siglip::VisionConfig>) -> Result<Decoder> {
         let (qd, kd) = (cfg.heads * cfg.head_dim, cfg.kv_heads * cfg.head_dim);
         let ne = cfg.experts.map_or(0, |e| e.0);
         let mut parts: Vec<Parts> = (0..cfg.layers).map(|_| Parts { experts: (0..ne).map(|_| ExpertParts::default()).collect(), ..Parts::default() }).collect();
         let (mut embed, mut norm, mut norm_b, mut head) = (None, None, None, None);
         let mut text_only = false;
+        let mut seen = siglip::VisionParts::default();
         for_each_safetensor(dir, |t| {
             let full = t.name.clone();
             if cfg.rwkv.is_some() {
@@ -1097,7 +1107,11 @@ impl Decoder {
             // a model that also sees images keeps its language part under language_model
             let name = ["model.language_model.", "language_model.model.", "language_model.", "model."].iter().find_map(|p| full.strip_prefix(p)).unwrap_or(&full);
             if name.starts_with("vision_tower.") || name.starts_with("multi_modal_projector.") {
-                text_only = true;
+                if vision.is_some() {
+                    seen.take(RawTensor { name: name.to_string(), ..t })?;
+                } else {
+                    text_only = true;
+                }
                 return Ok(());
             }
             match name {
@@ -1205,6 +1219,9 @@ impl Decoder {
         let mut d = Decoder::build(cfg, embed, norm, head, parts, label)?;
         d.set_norm_b(norm_b, &label(None, "model.norm.bias"))?;
         d.text_only = text_only;
+        if let Some(vc) = vision.filter(|_| !seen.is_empty()) {
+            d.vision = Some(Arc::new(siglip::Vision::build(vc, seen, d.cfg.dim)?));
+        }
         Ok(d)
     }
 
@@ -1569,7 +1586,7 @@ impl Decoder {
         let rope = RopeTables::new(cfg.rope.inv_freq(), scale, positions);
         let rope_long = matches!(cfg.rope.scaling, RopeScaling::LongRope { .. }).then(|| RopeTables::new(cfg.rope.inv_freq_for(usize::MAX), scale, positions));
         let rope_local = cfg.rope_local.as_ref().map(|r| RopeTables::new(r.inv_freq(), r.attention_factor(), positions));
-        Decoder { cfg, embed, layers, norm, norm_b: None, head, rope, rope_long, rope_local, text_only: false, gpu: RwLock::new(None), lora: RwLock::new(None) }
+        Decoder { cfg, embed, layers, norm, norm_b: None, head, rope, rope_long, rope_local, text_only: false, vision: None, gpu: RwLock::new(None), lora: RwLock::new(None) }
     }
 }
 
@@ -1583,7 +1600,7 @@ pub(super) enum RopeChoice {
 
 /// What one query head needs to read the cache.
 #[derive(Clone, Copy)]
-struct Heads {
+struct Heads<'a> {
     heads: usize,
     /// Query heads per key/value head.
     group: usize,
@@ -1594,7 +1611,13 @@ struct Heads {
     scale: f32,
     /// Scores become `softcap * tanh(s / softcap)` when it is not 0.
     softcap: f32,
+    /// The pictures' positions (`[start, end)`): a picture's tokens see each
+    /// other both ways, past the window too.
+    spans: &'a [(usize, usize)],
 }
+
+/// Each picture's span of a pass's ids (`[start, end)`) and its tokens.
+type Pictures<'a> = (&'a [(usize, usize)], &'a [Vec<f32>]);
 
 /// Attention of query `c` (new position `c / heads`, head `c % heads`) over
 /// the cached keys and values it may see, into `out` (one head wide).
@@ -1602,12 +1625,16 @@ fn attend(c: usize, out: &mut [f32], q: &[f32], kc: &[f32], vc: &[f32], a: Heads
     let (i, h) = (c / a.heads, c % a.heads);
     let base = (h / a.group) * a.cap;
     let pos = a.past + i;
-    let start = a.window.map_or(0, |w| (pos + 1).saturating_sub(w));
+    let mut start = a.window.map_or(0, |w| (pos + 1).saturating_sub(w));
+    let mut end = pos + 1;
+    if let Some(&(lo, hi)) = a.spans.iter().find(|&&(lo, hi)| (lo..hi).contains(&pos)) {
+        (start, end) = (start.min(lo), end.max(hi));
+    }
     let qh = &q[c * a.hd..(c + 1) * a.hd];
     let hd = a.hd;
     SCORES.with(|s| {
         let mut s = s.borrow_mut();
-        let sc = fit(&mut s, pos + 1 - start);
+        let sc = fit(&mut s, end - start);
         let mut m = f32::NEG_INFINITY;
         for (j, v) in sc.iter_mut().enumerate() {
             let at = (base + start + j) * hd;
@@ -1757,7 +1784,7 @@ impl Decoder {
     /// every new position (`all`) or of the last one.
     pub fn infer(&self, ids: &[u32], cache: &mut DecoderCache, all: bool) -> Result<Vec<f32>> {
         if all {
-            self.infer_once(ids, cache, true)
+            self.infer_once(ids, cache, true, None)
         } else {
             self.prefill(ids, cache, PREFILL_CHUNK)
         }
@@ -1769,16 +1796,53 @@ impl Decoder {
     fn prefill(&self, ids: &[u32], cache: &mut DecoderCache, chunk: usize) -> Result<Vec<f32>> {
         if ids.len() <= chunk || cache.len + ids.len() > cache.cap {
             // one pass, or refused whole as one pass would be
-            return self.infer_once(ids, cache, false);
+            return self.infer_once(ids, cache, false, None);
         }
         let mut last = Vec::new();
         for part in ids.chunks(chunk.max(1)) {
-            last = self.infer_once(part, cache, false)?;
+            last = self.infer_once(part, cache, false, None)?;
         }
         Ok(last)
     }
 
-    fn infer_once(&self, ids: &[u32], cache: &mut DecoderCache, all: bool) -> Result<Vec<f32>> {
+    /// Like [`Decoder::infer`] with pictures: `pictures` holds the tokens of
+    /// each picture ([`siglip::Vision::encode`]), in order, for the runs of the
+    /// picture token in `ids`, which go through in one pass so that a picture's
+    /// tokens see each other. Pictures run on the CPU only for now.
+    pub fn infer_pictures(&self, ids: &[u32], pictures: &[Vec<f32>], cache: &mut DecoderCache, all: bool) -> Result<Vec<f32>> {
+        let Some(v) = &self.vision else { bail!("this model cannot see pictures") };
+        if !cache.gk.is_empty() {
+            bail!("pictures run on the CPU only for now: move the model to the CPU first");
+        }
+        let (tok, n) = (v.cfg.image_token, v.cfg.tokens);
+        let mut spans = Vec::new();
+        let mut i = 0;
+        while i < ids.len() {
+            if ids[i] == tok {
+                let lo = i;
+                while i < ids.len() && ids[i] == tok {
+                    i += 1;
+                }
+                // pictures side by side are one run of the token, cut at each picture's length
+                for at in (lo..i).step_by(n) {
+                    spans.push((at, (at + n).min(i)));
+                }
+            } else {
+                i += 1;
+            }
+        }
+        if spans.len() != pictures.len() || spans.iter().any(|&(lo, hi)| hi - lo != n) {
+            bail!("the prompt has room for {} pictures of {n} tokens, {} were given", spans.len(), pictures.len());
+        }
+        if let Some(p) = pictures.iter().find(|p| p.len() != n * self.cfg.dim) {
+            bail!("a picture of {} values is not {n} tokens of {}", p.len(), self.cfg.dim);
+        }
+        self.infer_once(ids, cache, all, Some((&spans, pictures)))
+    }
+
+    /// One pass; `pictures` puts each picture's tokens in its span of `ids`
+    /// (positions within `ids`).
+    fn infer_once(&self, ids: &[u32], cache: &mut DecoderCache, all: bool, pictures: Option<Pictures>) -> Result<Vec<f32>> {
         let c = &self.cfg;
         let (t, past) = (ids.len(), cache.len);
         if t == 0 || past + t > cache.cap {
@@ -1811,6 +1875,15 @@ impl Decoder {
                 row.iter_mut().for_each(|v| *v *= sc);
             }
         }
+        // a picture's tokens take the place of its ids' embeddings, unscaled
+        let mut at_spans = Vec::new();
+        if let Some((sp, pics)) = pictures {
+            for (&(lo, hi), p) in sp.iter().zip(pics) {
+                x[lo * dim..hi * dim].copy_from_slice(p);
+                at_spans.push((past + lo, past + hi));
+            }
+        }
+        let spans = &at_spans[..];
         // the rotation of each new position: from the table, or made now past its end
         let (cos, sin): (&[f32], &[f32]) = if past + t <= r.rows() {
             (&r.cos[past * half..(past + t) * half], &r.sin[past * half..(past + t) * half])
@@ -1840,7 +1913,7 @@ impl Decoder {
         let used = self.in_use();
         let lora = used.as_ref().map(|u| &*u.lora);
         for (li, l) in self.layers.iter().enumerate() {
-            let heads = Heads { heads: c.heads, group: c.heads / c.kv_heads, hd, cap, past, window: c.window(li), scale: c.scale(), softcap };
+            let heads = Heads { heads: c.heads, group: c.heads / c.kv_heads, hd, cap, past, window: c.window(li), scale: c.scale(), softcap, spans };
             let (cos, sin) = if c.local_rope(li) { (cos_local, sin_local) } else { (cos, sin) };
             norm_rows(c, x, &l.attn_norm, l.attn_norm_b.as_deref(), xn);
             if let (Some(w), Some(m)) = (&l.mla, &c.mla) {
@@ -2077,7 +2150,7 @@ impl Decoder {
             c.heads,
             c.kv_heads,
             c.context
-        ) + if self.text_only { ", text only" } else { "" }
+        ) + if self.text_only { ", text only" } else { "" } + if self.vision.is_some() { ", sees pictures" } else { "" }
     }
 }
 
@@ -2502,14 +2575,38 @@ mod tests {
     }
 
     #[test]
-    fn gemma3_with_vision_weights_loads_text_only() {
+    fn gemma3_sees_pictures_as_transformers_does() {
         let d = Decoder::from_hf(&dir("gemma3_vision"), None).unwrap();
         assert_eq!(d.cfg.arch, "gemma3");
-        assert!(d.text_only && d.summary().ends_with("text only"), "{}", d.summary());
+        assert!(!d.text_only && d.summary().ends_with("sees pictures"), "{}", d.summary());
         // the older config (rope_local_base_freq, sliding_window_pattern) reads the same
         assert_eq!(d.cfg.local_layers, [true, true, true, true, true, false]);
-        assert_parity(&d, "gemma3", "gemma3 inside a vision model");
-        assert!(!Decoder::from_hf(&dir("gemma3"), None).unwrap().text_only);
+        let p = parity("gemma3_vision");
+        let v = d.vision.clone().unwrap();
+        assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.eoi), (4, 100, 98, 99));
+        let pics: Vec<Vec<f32>> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.encode(x).unwrap()).collect();
+        let diff = max_diff(&pics.concat(), p["image_tokens"].data());
+        assert!(diff <= 1e-4, "picture tokens differ by {diff}");
+        let ids = super::super::to_ids(p["ids"].data()).unwrap();
+        let mut cache = d.new_cache(32);
+        let got = d.infer_pictures(&ids, &pics, &mut cache, true).unwrap();
+        let diff = max_diff(&got, p["logits"].data());
+        assert!(diff <= 1e-4, "logits with pictures differ by {diff}");
+        // the text after the pictures, one token at a time over the cache
+        let n = ids.len();
+        let mut cache = d.new_cache(32);
+        d.infer_pictures(&ids[..n - 2], &pics, &mut cache, false).unwrap();
+        let mut rows = d.infer(&ids[n - 2..n - 1], &mut cache, true).unwrap();
+        rows.extend(d.infer(&ids[n - 1..], &mut cache, true).unwrap());
+        let diff = max_diff(&rows, &p["logits"].data()[(n - 2) * 101..]);
+        assert!(diff <= 1e-4, "logits after the pictures differ by {diff}");
+        let text = super::super::to_ids(p["text_ids"].data()).unwrap();
+        let diff = max_diff(&cached(&d, &text), p["text_logits"].data());
+        assert!(diff <= 1e-4, "text logits differ by {diff}");
+        // a prompt and pictures that do not agree are refused
+        let e = d.infer_pictures(&ids, &pics[..1], &mut d.new_cache(32), true).unwrap_err();
+        assert!(e.0.contains("room for 2 pictures"), "{e}");
+        assert!(Decoder::from_hf(&dir("gemma3"), None).unwrap().vision.is_none());
     }
 
     fn deepseek(fam: &str) -> (Decoder, Decoder) {

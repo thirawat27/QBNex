@@ -55,11 +55,25 @@ struct Msg {
     content: String,
     calls: Vec<LocalCall>,
     name: String,
+    /// The pictures sent with a question, as the model's tokens.
+    pictures: Vec<Picture>,
 }
+
+/// A picture's tokens (one row of the model's width each), shared, not copied.
+#[derive(Clone, Debug)]
+struct Picture(std::sync::Arc<Vec<f32>>);
+
+impl PartialEq for Picture {
+    fn eq(&self, o: &Picture) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
+impl Eq for Picture {}
 
 impl Msg {
     fn new(role: Role, content: impl Into<String>) -> Msg {
-        Msg { role, content: content.into(), calls: Vec::new(), name: String::new() }
+        Msg { role, content: content.into(), calls: Vec::new(), name: String::new(), pictures: Vec::new() }
     }
 }
 
@@ -106,6 +120,8 @@ pub struct LocalBot {
     training: Option<Training>,
     /// Warnings about the training made when it started ("" for none).
     train_warning: String,
+    /// Pictures for the next question.
+    pictures: Vec<Picture>,
 }
 
 /// How an adapter is made and trained.
@@ -172,6 +188,7 @@ impl LocalBot {
             teach: Teach::default(),
             training: None,
             train_warning: String::new(),
+            pictures: Vec::new(),
         }
     }
 
@@ -341,17 +358,82 @@ impl LocalBot {
         }
         self.pending.clear();
         self.close_tools();
-        self.messages.push(Msg::new(Role::User, text));
+        let mut m = Msg::new(Role::User, text);
+        m.pictures = std::mem::take(&mut self.pictures);
+        self.messages.push(m);
         let r = self.open(g);
         if r.is_err() {
-            self.messages.pop();
+            // the pictures wait for the next try
+            self.pictures = self.messages.pop().map(|m| m.pictures).unwrap_or_default();
         }
         r
+    }
+
+    /// Adds a picture (a .png, .jpg or .bmp file) to the next question; call
+    /// it again for more. Only a model that sees pictures (Gemma 3) takes them.
+    pub fn picture(&mut self, path: &str) -> Result<(), String> {
+        let Some(d) = crate::llm::decoder_of(&self.model).filter(|d| d.vision.is_some()) else {
+            return Err("this model cannot see pictures: use one that can, such as Gemma 3 (4B or larger), or an API service".into());
+        };
+        if d.on_gpu() {
+            return Err("pictures run on the CPU only for now: load the model with \"cpu\"".into());
+        }
+        let Some(v) = d.vision.clone() else { return Err("this model cannot see pictures".into()) };
+        let p = path.trim();
+        if p.starts_with("http://") || p.starts_with("https://") {
+            return Err("a model on this computer reads pictures from files, not from the web".into());
+        }
+        let img = crate::vision::load(std::path::Path::new(p)).map_err(|e| e.0)?;
+        let tokens = v.encode(&v.pixels(&img).map_err(|e| e.0)?).map_err(|e| e.0)?;
+        self.pictures.push(Picture(std::sync::Arc::new(tokens)));
+        Ok(())
+    }
+
+    /// Puts each picture's tokens where its mark is in `ids`: the mark becomes
+    /// what Gemma 3's processor makes of it, a blank line, the mark, the
+    /// picture token once for each of the picture's tokens, the closing mark
+    /// and a blank line.
+    fn picture_ids(&self, ids: Vec<u32>, count: usize) -> Result<Vec<u32>, String> {
+        let Some(v) = crate::llm::decoder_of(&self.model).and_then(|d| d.vision.clone()) else { return Err("this model cannot see pictures".into()) };
+        let c = &v.cfg;
+        let gap = self.tok.encode("\n\n").map_err(|e| e.0)?;
+        let mut out = Vec::with_capacity(ids.len() + count * (c.tokens + 2 + 2 * gap.len()));
+        let mut seen = 0;
+        for id in ids {
+            if id == c.boi {
+                out.extend(&gap);
+                out.push(c.boi);
+                out.extend(std::iter::repeat_n(c.image_token, c.tokens));
+                out.push(c.eoi);
+                out.extend(&gap);
+                seen += 1;
+            } else {
+                out.push(id);
+            }
+        }
+        if seen != count {
+            return Err(format!("the chat format kept {seen} of the conversation's {count} pictures"));
+        }
+        Ok(out)
+    }
+
+    /// The text that stands for a picture in the prompt: the model's token that opens one.
+    fn picture_mark(&self) -> Result<String, String> {
+        let boi = crate::llm::decoder_of(&self.model).and_then(|d| d.vision.as_ref().map(|v| v.cfg.boi)).ok_or("this model cannot see pictures")?;
+        let mark = self.tok.decode(&[boi]).map_err(|e| e.0)?;
+        if mark.is_empty() || self.tok.encode(&mark).map_err(|e| e.0)? != [boi] {
+            return Err("the tokenizer has no text for the token that opens a picture".into());
+        }
+        Ok(mark)
     }
 
     fn open(&mut self, g: &mut Graph) -> Result<(), String> {
         let (prompt, stop_text) = self.prompt()?;
         let mut ids = self.tok.encode_prompt(&prompt).map_err(|e| e.0)?;
+        let pictures: Vec<Vec<f32>> = self.messages.iter().flat_map(|m| m.pictures.iter().map(|p| p.0.to_vec())).collect();
+        if !pictures.is_empty() {
+            ids = self.picture_ids(ids, pictures.len())?;
+        }
         if ids.is_empty() {
             ids.push(self.tok.bos().or(self.tok.eos()).unwrap_or(0));
         }
@@ -360,7 +442,7 @@ impl LocalBot {
         self.thought_shown = 0;
         self.thought.clear();
         self.reasoning.clear();
-        let s = GenSession::new(g, &self.model, Rc::clone(&self.tok), ids, self.max_tokens, self.sampling, self.tok.stop_ids(), stop_text).map_err(|e| e.0)?;
+        let s = GenSession::with_pictures(g, &self.model, Rc::clone(&self.tok), ids, self.max_tokens, self.sampling, self.tok.stop_ids(), stop_text, &pictures).map_err(|e| e.0)?;
         self.session = Some(s);
         Ok(())
     }
@@ -373,7 +455,14 @@ impl LocalBot {
             let last = self.messages.iter().rev().find(|m| m.role == Role::User).map_or("", |m| m.content.as_str());
             return Ok((last.to_string(), None));
         }
-        let messages = self.messages_json();
+        // a picture is its opening mark before the question's text
+        let messages = if self.messages.iter().any(|m| !m.pictures.is_empty()) {
+            let mark = self.picture_mark()?;
+            let marked: Vec<Msg> = self.messages.iter().map(|m| Msg { content: mark.repeat(m.pictures.len()) + &m.content, ..m.clone() }).collect();
+            json_of(&self.system, &marked)
+        } else {
+            self.messages_json()
+        };
         let mut extra = Map::new();
         if !self.tools.is_empty() {
             extra.insert("tools".into(), Value::Array(self.tools.clone()));
@@ -486,6 +575,7 @@ impl LocalBot {
         self.messages.clear();
         self.waiting.clear();
         self.answers.clear();
+        self.pictures.clear();
         self.shown = 0;
     }
 
@@ -1313,5 +1403,34 @@ pub(crate) mod tests {
         }
         let out = b.tokens().1;
         eprintln!("local bot on tiny_llama: first piece {:.3} ms, {:.0} tokens/s", first / 20.0 * 1e3, out as f64 / total);
+    }
+
+    #[test]
+    fn a_picture_goes_with_the_next_question() {
+        let mut g = Graph::new();
+        let m = load_model(&mut g, &fixture("tiny_gemma3_vision"), "cpu").unwrap().model;
+        // the character tokenizer's ids 98, 99 and 100 are the model's picture marks
+        let mut b = LocalBot::new(m, Rc::new(tok101()));
+        b.set("temperature", "0").unwrap();
+        b.set("max_tokens", "3").unwrap();
+        let dir = std::env::temp_dir().join(format!("qb_picture_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("dot.png");
+        let px: Vec<f32> = (0..20 * 20 * 3).map(|i| (i % 7) as f32 / 7.0).collect();
+        crate::vision::save(&file, &crate::Tensor::new(&[20, 20, 3], px).unwrap()).unwrap();
+        b.ask(&mut g, "hi").unwrap();
+        let plain = b.tokens().0;
+        b.forget();
+        b.picture(file.to_str().unwrap()).unwrap();
+        b.ask(&mut g, "hi").unwrap();
+        // the mark becomes a blank line, the mark, 4 picture tokens, the closing mark and a blank line
+        assert_eq!(b.tokens().0 - plain, plain + 1 + 9);
+        assert!(b.pictures.is_empty() && b.messages[0].pictures.len() == 1);
+        // the picture stays in the conversation for the next question
+        b.ask(&mut g, "and?").unwrap();
+        assert!(b.picture("https://example.com/a.png").unwrap_err().contains("from files"));
+        let mut text = bot(&mut g);
+        assert!(text.picture(file.to_str().unwrap()).unwrap_err().contains("cannot see pictures"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -1613,25 +1613,6 @@ def tiny_gemma23():
         w.close()
         print(f"gguf/tiny_{fam}_f32.gguf:", os.path.getsize(gpath), "bytes")
 
-        if fam == "gemma3":
-            vout = os.path.join(HERE, "tiny_gemma3_vision")
-            os.makedirs(vout, exist_ok=True)
-            text = {k: v for k, v in config.to_dict().items() if k in (
-                "vocab_size", "hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads",
-                "num_key_value_heads", "head_dim", "max_position_embeddings", "rms_norm_eps",
-                "query_pre_attn_scalar", "sliding_window", "hidden_activation")}
-            text.update({"model_type": "gemma3_text", "rope_theta": 1000000.0, "rope_local_base_freq": 10000.0,
-                         "rope_scaling": {"rope_type": "linear", "factor": 2.0}, "sliding_window_pattern": 6})
-            cfg = {"model_type": "gemma3", "architectures": ["Gemma3ForConditionalGeneration"], "text_config": text,
-                   "vision_config": {"model_type": "siglip_vision_model", "hidden_size": 8, "patch_size": 4}}
-            with open(os.path.join(vout, "config.json"), "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=2)
-            g = torch.Generator().manual_seed(7)
-            vis = {"language_model.model." + k[len("model."):]: v.detach().clone().contiguous() for k, v in model.state_dict().items() if k.startswith("model.")}
-            vis["vision_tower.vision_model.embeddings.patch_embedding.weight"] = torch.randn(8, 3, 4, 4, generator=g)
-            vis["multi_modal_projector.mm_input_projection_weight"] = torch.randn(8, 32, generator=g)
-            save_file(vis, os.path.join(vout, "model.safetensors"))
-            print("tiny_gemma3_vision:", sorted(os.listdir(vout)))
 
 def tiny_deepseek(only=None):
     """DeepSeek V2 (queries projected directly, experts chosen from the best
@@ -2356,6 +2337,187 @@ def tiny_rwkv():
     print("tiny_rwkv:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist())
 
 
+def tiny_gemma3_vision():
+    """A random Gemma 3 that sees images (transformers' Gemma3ForConditionalGeneration):
+    a SigLIP tower of two blocks over 16x16 pictures in 4x4 patches (16 of
+    them), pooled 2x2 into 4 tokens a picture, the projector, and the
+    language part of tiny_gemma3. The prompt holds two pictures, so the test
+    sees their tokens attend to each other both ways, the second picture not
+    to the first's, and the window of 4 widened over a picture. The parity
+    file keeps the pictures (pixel_values), the ids, the tower's projected
+    tokens and the scores."""
+    import transformers as tf
+
+    out = os.path.join(HERE, "tiny_gemma3_vision")
+    os.makedirs(out, exist_ok=True)
+    torch.manual_seed(5150)
+    text = tf.Gemma3TextConfig(vocab_size=101, hidden_size=32, intermediate_size=48, num_hidden_layers=6,
+                               num_attention_heads=4, num_key_value_heads=2, head_dim=8, max_position_embeddings=64,
+                               rms_norm_eps=1e-6, query_pre_attn_scalar=8, sliding_window=4,
+                               hidden_activation="gelu_pytorch_tanh",
+                               layer_types=["sliding_attention"] * 5 + ["full_attention"],
+                               rope_parameters={"full_attention": {"rope_type": "linear", "factor": 2.0, "rope_theta": 1000000.0},
+                                                "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0}})
+    vision = tf.SiglipVisionConfig(hidden_size=16, intermediate_size=24, num_hidden_layers=2, num_attention_heads=2,
+                                   image_size=16, patch_size=4, num_channels=3, layer_norm_eps=1e-6,
+                                   hidden_act="gelu_pytorch_tanh", vision_use_head=False)
+    config = tf.Gemma3Config(text_config=text.to_dict(), vision_config=vision.to_dict(), mm_tokens_per_image=4,
+                             boi_token_index=98, eoi_token_index=99, image_token_index=100)
+    config.text_config.bos_token_id, config.text_config.eos_token_id, config.text_config.pad_token_id = 2, 1, 0
+    model = tf.Gemma3ForConditionalGeneration(config).eval()
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "norm" in name and name.endswith(".weight") and "vision_tower" in name:
+                p.copy_(1.0 + 0.3 * torch.randn_like(p))
+            elif "norm" in name and name.endswith(".bias"):
+                p.copy_(0.1 * torch.randn_like(p))
+            elif "norm" in name:
+                p.copy_(0.3 * torch.randn_like(p))
+            else:
+                p.copy_(0.3 * torch.randn_like(p))
+    model.save_pretrained(out, safe_serialization=True)
+    # as Google's checkpoints name them: the tower under "vision_model."
+    from safetensors.torch import load
+    path = os.path.join(out, "model.safetensors")
+    with open(path, "rb") as f:
+        sd = load(f.read())
+    save_file({k.replace("vision_tower.", "vision_tower.vision_model.", 1): v.contiguous() for k, v in sd.items()}, path)
+        # the text keys as Google's checkpoints write them (rope_local_base_freq,
+    # sliding_window_pattern), which the loader must read as the newer ones
+    cpath = os.path.join(out, "config.json")
+    with open(cpath, encoding="utf-8") as f:
+        cfg = json.load(f)
+    tc = cfg["text_config"]
+    for k in ("layer_types", "rope_parameters"):
+        tc.pop(k, None)
+    tc.update({"rope_theta": 1000000.0, "rope_local_base_freq": 10000.0,
+               "rope_scaling": {"rope_type": "linear", "factor": 2.0}, "sliding_window_pattern": 6})
+    with open(cpath, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    for extra in ("generation_config.json",):
+        path = os.path.join(out, extra)
+        if os.path.exists(path):
+            os.remove(path)
+    pixels = torch.rand(2, 3, 16, 16) * 2.0 - 1.0
+    I = 100
+    ids = torch.tensor([[2, 5, 98, I, I, I, I, 99, 7, 98, I, I, I, I, 99, 11, 13]], dtype=torch.long)
+    types = (ids == I).long()
+    with torch.no_grad():
+        feats = model.get_image_features(pixels)
+        feats = getattr(feats, "pooler_output", feats)
+        logits = model(input_ids=ids, pixel_values=pixels, token_type_ids=types, use_cache=False).logits.float()
+        text_ids = torch.tensor([[2, 5, 7, 11, 13, 17]], dtype=torch.long)
+        text_logits = model(input_ids=text_ids, use_cache=False).logits.float()
+    parity = {"pixels": pixels.contiguous(), "ids": ids.float().contiguous(), "image_tokens": feats.float().reshape(-1, 32).contiguous(),
+              "logits": logits.contiguous(), "text_ids": text_ids.float().contiguous(), "text_logits": text_logits.contiguous()}
+    save_file(parity, os.path.join(out, "parity.safetensors"))
+    print("tiny_gemma3_vision:", sorted(os.listdir(out)), tuple(feats.shape) if hasattr(feats, "shape") else type(feats))
+
+
+def gemma3_vision_gguf():
+    """tiny_gemma3_vision as llama.cpp keeps a Gemma 3 that sees pictures: the
+    language part as a "gemma3" GGUF whose tokens 98, 99 and 100 are
+    <start_of_image>, <end_of_image> and <image_soft_token>, and the picture
+    part as a separate "clip" file (mmproj) with the gemma3 projector, named
+    by the gguf package's own map, the soft norm's weight plus 1 as the
+    converter writes it, and the pooling's square (2 here, 4 by default)."""
+    import gguf
+    import numpy as np
+    from safetensors.numpy import load_file
+
+    d = os.path.join(HERE, "tiny_gemma3_vision")
+    cfg = json.load(open(os.path.join(d, "config.json")))
+    tc, vc = cfg["text_config"], cfg["vision_config"]
+    sd = load_file(os.path.join(d, "model.safetensors"))
+    with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
+        spm_tokens = json.load(f)
+    for i, t in ((98, "<start_of_image>"), (99, "<end_of_image>"), (100, "<image_soft_token>")):
+        spm_tokens[i] = [t, 0.0, 3]
+    norm = lambda a: a + 1.0  # noqa: E731
+    gpath = os.path.join(HERE, "gguf", "tiny_gemma3_vision_f32.gguf")
+    w = gguf.GGUFWriter(gpath, "gemma3")
+    w.add_name("tiny gemma3 vision")
+    w.add_context_length(tc["max_position_embeddings"])
+    w.add_embedding_length(tc["hidden_size"])
+    w.add_block_count(tc["num_hidden_layers"])
+    w.add_feed_forward_length(tc["intermediate_size"])
+    w.add_head_count(tc["num_attention_heads"])
+    w.add_head_count_kv(tc["num_key_value_heads"])
+    w.add_layer_norm_rms_eps(tc["rms_norm_eps"])
+    w.add_key_length(tc["head_dim"])
+    w.add_value_length(tc["head_dim"])
+    w.add_sliding_window(tc["sliding_window"])
+    w.add_rope_freq_base(1000000.0)
+    w.add_rope_scaling_type(gguf.RopeScalingType.LINEAR)
+    w.add_rope_scaling_factor(2.0)
+    w.add_vocab_size(tc["vocab_size"])
+    w.add_tokenizer_model("llama")
+    w.add_token_list([t[0] for t in spm_tokens])
+    w.add_token_scores([float(t[1]) for t in spm_tokens])
+    w.add_token_types([int(t[2]) for t in spm_tokens])
+    w.add_bos_token_id(2)
+    w.add_eos_token_id(1)
+    w.add_add_bos_token(True)
+    tensors = [("token_embd.weight", sd["language_model.model.embed_tokens.weight"])]
+    for i in range(tc["num_hidden_layers"]):
+        p, b = f"language_model.model.layers.{i}.", f"blk.{i}."
+        tensors += [
+            (b + "attn_norm.weight", norm(sd[p + "input_layernorm.weight"])),
+            (b + "attn_q.weight", sd[p + "self_attn.q_proj.weight"]),
+            (b + "attn_k.weight", sd[p + "self_attn.k_proj.weight"]),
+            (b + "attn_v.weight", sd[p + "self_attn.v_proj.weight"]),
+            (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
+            (b + "post_attention_norm.weight", norm(sd[p + "post_attention_layernorm.weight"])),
+            (b + "ffn_norm.weight", norm(sd[p + "pre_feedforward_layernorm.weight"])),
+            (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
+            (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
+            (b + "ffn_down.weight", sd[p + "mlp.down_proj.weight"]),
+            (b + "post_ffw_norm.weight", norm(sd[p + "post_feedforward_layernorm.weight"])),
+            (b + "attn_q_norm.weight", norm(sd[p + "self_attn.q_norm.weight"])),
+            (b + "attn_k_norm.weight", norm(sd[p + "self_attn.k_norm.weight"])),
+        ]
+    tensors += [("output_norm.weight", norm(sd["language_model.model.norm.weight"]))]
+    for name, arr in tensors:
+        w.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+    mpath = os.path.join(HERE, "gguf", "tiny_gemma3_mmproj_f32.gguf")
+    m = gguf.GGUFWriter(mpath, "clip")
+    K = gguf.Keys.ClipVision
+    m.add_bool(gguf.Keys.Clip.HAS_VISION_ENCODER, True)
+    m.add_string(gguf.Keys.Clip.PROJECTOR_TYPE, gguf.VisionProjectorType.GEMMA3)
+    m.add_uint32(K.IMAGE_SIZE, vc["image_size"])
+    m.add_uint32(K.PATCH_SIZE, vc["patch_size"])
+    m.add_uint32(K.EMBEDDING_LENGTH, vc["hidden_size"])
+    m.add_uint32(K.FEED_FORWARD_LENGTH, vc["intermediate_size"])
+    m.add_uint32(K.BLOCK_COUNT, vc["num_hidden_layers"])
+    m.add_uint32(K.Attention.HEAD_COUNT, vc["num_attention_heads"])
+    m.add_float32(K.Attention.LAYERNORM_EPS, vc["layer_norm_eps"])
+    m.add_array(K.IMAGE_MEAN, [0.5, 0.5, 0.5])
+    m.add_array(K.IMAGE_STD, [0.5, 0.5, 0.5])
+    m.add_bool(K.USE_GELU, True)
+    side, per = vc["image_size"] // vc["patch_size"], int(cfg["mm_tokens_per_image"] ** 0.5)
+    m.add_uint32(K.Projector.SCALE_FACTOR, side // per)
+    names = gguf.get_tensor_name_map(gguf.MODEL_ARCH.MMPROJ, vc["num_hidden_layers"])
+    for k, arr in sd.items():
+        if not k.startswith(("vision_tower.", "multi_modal_projector.")):
+            continue
+        k = k.replace("mm_input_projection_weight", "mm_input_projection.weight")
+        name = names.get_name(k, try_suffixes=(".weight", ".bias"))
+        assert name is not None, k
+        if "soft_emb_norm" in name:
+            arr = arr + 1.0
+        m.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    m.write_header_to_file()
+    m.write_kv_data_to_file()
+    m.write_tensors_to_file()
+    m.close()
+    print("gguf/tiny_gemma3_vision_f32.gguf:", os.path.getsize(gpath), "bytes; gguf/tiny_gemma3_mmproj_f32.gguf:", os.path.getsize(mpath), "bytes")
+
+
 def t5_gguf():
     """The tiny T5s as llama.cpp's converter writes them ("t5"): its tensor
     names (token_embd, enc./dec.blk.N.attn_q/k/v/o, attn_rel_b in block 0,
@@ -2514,7 +2676,7 @@ PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "dec
          "gguf_k": lambda: gguf_lowbit({"q4_k", "q5_k", "q6_k"}),
          "lora_deepseek": lambda: lora_reference(["deepseek_v2", "deepseek_v3"]),
          "lora": lora_reference, "lora_experts": lora_experts, "falcon": tiny_falcon,
-         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "rwkv": tiny_rwkv, "unigram": unigram}
+         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "rwkv": tiny_rwkv, "unigram": unigram, "gemma3_vision": tiny_gemma3_vision, "gemma3_vision_gguf": gemma3_vision_gguf}
 # made only when named: a real model, and parts of others that remake only what is new
 ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts", "lora_falcon"}
 

@@ -54,6 +54,7 @@ T5 v1.0, v1.1, Flan-T5 (และ `t5encoder` สำหรับ embedding ถ�
 - Qwen2-VL: ViT ความละเอียดไม่คงที่ + rope 2 มิติ + รวม patch 2×2, M-RoPE (3 แกน) ในตัวภาษา; Qwen2.5-VL เพิ่ม window attention
 - GGUF: ส่วนภาพอยู่ในไฟล์ `mmproj` แยก (arch `clip`) โหลดด้วย `LLM_Load(path, "mmproj=file")`
 - เทสต์: เทียบ embedding ของภาพและ logits ทั้งชุดกับ transformers ด้วย ViT จิ๋ว และภาพทดสอบที่สร้างในสคริปต์
+- สถานะ Gemma 3: เสร็จบน CPU — fixture `tiny_gemma3_vision` เป็น `Gemma3ForConditionalGeneration` สุ่มจริง (SigLIP 2 ชั้น ภาพ 16×16 patch 4 รวมเป็น 4 token ต่อภาพ, ชื่อ tensor แบบ checkpoint ของ Google และ config ข้อความแบบเก่า) token ของภาพ, logits ของพรอมต์สองภาพ (token ในภาพเดียวกันเห็นกันสองทิศ เกิน window ได้ ภาพหลังไม่เห็นภาพแรกแบบย้อน), การต่อทีละ token หลังภาพ และข้อความล้วน ตรงกับ transformers ที่ 1e-4; GGUF ข้อความ + `mmproj` (arch `clip` projector `gemma3` ชื่อจาก map ของแพ็กเกจ gguf, soft norm +1, pool ตาม `projector.scale_factor`) โหลดด้วย `LLM_Load(path, `"mmproj=file`")` ให้ผลเท่าโฟลเดอร์; bot ในเครื่อง `bot.Image` แนบไฟล์ PNG/JPEG/BMP กับคำถามถัดไป ภาพอยู่ในบทสนทนาต่อ (พรอมต์ขยายเครื่องหมายภาพเป็น `\n\n<start_of_image>` + token ภาพ + `<end_of_image>\n\n` แบบ processor), resize แบบ bilinear ไม่ใช่ PIL antialias จึงต่างจาก processor เล็กน้อยกับภาพใหญ่; GPU ถูกปฏิเสธเมื่อมีภาพ; ยังไม่ได้ลองกับไฟล์จริง (mmproj ของ Gemma 3 4B ราว 0.8 GB ต้องขออนุญาตดาวน์โหลด)
 
 ## คำถามถึงเจ้าของ (ต้องตอบก่อนเริ่ม)
 

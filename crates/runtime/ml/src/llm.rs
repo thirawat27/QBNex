@@ -2068,7 +2068,7 @@ pub fn generate(g: &mut Graph, model: &Model, prompt: &[u32], max_new: usize, s:
     if max_new == 0 {
         return Ok(out);
     }
-    let (mut stepper, mut scores) = Stepper::start(g, model, &seq, max_new)?;
+    let (mut stepper, mut scores) = Stepper::start(g, model, &seq, max_new, &[])?;
     loop {
         let next = sample_after(&scores, &seq, s)?;
         out.push(next);
@@ -2098,15 +2098,25 @@ enum Stepper {
 
 impl Stepper {
     /// Runs the prompt `seq` through the model (as much of its end as fits the
-    /// window) and returns the scores of the position after it.
-    fn start(g: &mut Graph, model: &Model, seq: &[u32], max_new: usize) -> Result<(Stepper, Vec<f32>)> {
+    /// window) and returns the scores of the position after it. `pictures`:
+    /// the tokens of each picture of the prompt, in order (a model that sees them).
+    fn start(g: &mut Graph, model: &Model, seq: &[u32], max_new: usize, pictures: &[Vec<f32>]) -> Result<(Stepper, Vec<f32>)> {
         if let Some(d) = decoder_of(model) {
             let window = d.cfg.context.max(1);
             // room for what this call can use, not the whole context of a long-context model
             let mut cache = d.new_cache(window.min(seq.len() + max_new));
             let start = seq.len().saturating_sub(cache.cap);
-            let scores = d.infer(&seq[start..], &mut cache, false)?;
+            let scores = if pictures.is_empty() {
+                d.infer(&seq[start..], &mut cache, false)?
+            } else if start > 0 {
+                bail!("the conversation and its pictures are longer than the model's window of {window} tokens: forget some of it")
+            } else {
+                d.infer_pictures(seq, pictures, &mut cache, false)?
+            };
             return Ok((Stepper::Decoder(Arc::clone(d), Box::new(cache)), scores));
+        }
+        if !pictures.is_empty() {
+            bail!("this model cannot see pictures");
         }
         if let Some(t) = seq2seq_of(model) {
             // the encoder reads the prompt ended by EOS, as T5's tokenizer gives it;
@@ -2140,6 +2150,12 @@ impl Stepper {
                 if cache.len == cache.cap {
                     cache.clear();
                     let keep = (cache.cap * 3 / 4).max(1);
+                    // a picture's tokens cannot be run again from their ids
+                    if let Some(v) = &d.vision
+                        && seq[seq.len() - keep..].contains(&v.cfg.image_token)
+                    {
+                        bail!("the reply reached the end of the model's window while a picture is still in it");
+                    }
                     d.infer(&seq[seq.len() - keep..], cache, false)
                 } else {
                     d.infer(&seq[seq.len() - 1..], cache, false)
@@ -2334,10 +2350,17 @@ impl GenSession {
     /// Runs the prompt through the model now; the tokens come from [`GenSession::next_piece`].
     #[allow(clippy::too_many_arguments)]
     pub fn new(g: &mut Graph, model: &Model, tok: Rc<Tokenizer>, prompt_ids: Vec<u32>, max_new: usize, s: Sampling, stop: Vec<u32>, stop_text: Option<String>) -> Result<GenSession> {
+        GenSession::with_pictures(g, model, tok, prompt_ids, max_new, s, stop, stop_text, &[])
+    }
+
+    /// [`GenSession::new`] for a prompt with pictures: `pictures` holds each
+    /// one's tokens, in order, for the runs of the picture token in the prompt.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_pictures(g: &mut Graph, model: &Model, tok: Rc<Tokenizer>, prompt_ids: Vec<u32>, max_new: usize, s: Sampling, stop: Vec<u32>, stop_text: Option<String>, pictures: &[Vec<f32>]) -> Result<GenSession> {
         if prompt_ids.is_empty() {
             bail!("generation needs a prompt of at least one token");
         }
-        let (stepper, scores) = if max_new == 0 { (None, Vec::new()) } else { Stepper::start(g, model, &prompt_ids, max_new).map(|(st, sc)| (Some(st), sc))? };
+        let (stepper, scores) = if max_new == 0 { (None, Vec::new()) } else { Stepper::start(g, model, &prompt_ids, max_new, pictures).map(|(st, sc)| (Some(st), sc))? };
         let stream = TextStream::new(&tok, stop_text);
         Ok(GenSession { model: model.clone(), tok, stepper, seq: prompt_ids, scores, behind: false, produced: 0, max_new, s, stop, stream, finished: max_new == 0, done: false })
     }

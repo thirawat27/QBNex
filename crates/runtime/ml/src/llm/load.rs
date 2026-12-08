@@ -41,21 +41,20 @@ const ESTIMATE_POSITIONS: usize = 4096;
 const SMALL_MODEL_PARAMS: usize = 4_000_000;
 
 /// Reads the model at `path` with `options` (words: `q8_0`, `cpu`, `gpu`,
-/// `auto`, and last `lora=folder`: an adapter to add, whose path may have spaces).
+/// `auto`, and last `lora=folder`: an adapter to add, and `mmproj=file`: the
+/// picture part of a GGUF model kept in its own file; their paths may have spaces).
 pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
     let mut quant = None;
     let mut want = Want::Auto;
-    let (options, adapter) = match options.to_ascii_lowercase().find("lora=") {
-        Some(i) => (&options[..i], Some(PathBuf::from(options[i + 5..].trim()))),
-        None => (options, None),
-    };
+    let (options, paths) = path_options(options, &["lora=", "mmproj="]);
+    let [adapter, mmproj] = paths;
     for w in options.split([' ', ',', '\t']).map(str::trim).filter(|w| !w.is_empty()) {
         match w.to_ascii_lowercase().as_str() {
             "q8_0" | "q8" => quant = Some(WKind::Q8_0),
             "cpu" => want = Want::Cpu,
             "gpu" => want = Want::Gpu,
             "auto" | "" => want = Want::Auto,
-            other => bail!("unknown option \"{other}\": use q8_0 (quantize while loading), cpu, gpu or lora=folder"),
+            other => bail!("unknown option \"{other}\": use q8_0 (quantize while loading), cpu, gpu, lora=folder or mmproj=file"),
         }
     }
     if !path.exists() {
@@ -74,23 +73,35 @@ pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
         if let Ok(t) = &mut tok {
             t.set_chat_template(gguf::chat_template_from_gguf(&f));
         }
-        let is_t5 = f.meta.get("general.architecture").and_then(gguf::MetaValue::as_str) == Some("t5");
+        let arch = f.meta.get("general.architecture").and_then(gguf::MetaValue::as_str).unwrap_or_default().to_string();
+        if arch == "clip" {
+            bail!("{} is the picture part of a model (mmproj): load the model's own file with \"mmproj=\" and this file", path.display());
+        }
+        let is_t5 = arch == "t5";
         drop(f);
         if is_t5 {
             no_adapter(adapter.as_deref())?;
+            no_pictures(mmproj.as_deref())?;
             let t = T5::from_gguf(path)?;
             let (vocab, eos) = (t.cfg.vocab, t.cfg.eos);
             params = Some(t.params());
             (t5::model(t), attach(fits(tok, vocab), &mut warning).map(|t| with_eos(t, eos)))
         } else {
-            let d = Decoder::from_gguf(path)?;
+            let mut d = Decoder::from_gguf(path)?;
             add_adapter(&d, adapter.as_deref())?;
+            if let Some(p) = mmproj.as_deref() {
+                let Ok(t) = &tok else { bail!("the picture part needs the model's tokenizer, which could not be read") };
+                d.vision = Some(std::sync::Arc::new(super::decoder::siglip::Vision::from_gguf(p, t, d.cfg.dim)?));
+            }
             let vocab = d.cfg.vocab;
             params = Some(d.params());
             let model = decoder::model(d);
             (model, attach(fits(tok, vocab), &mut warning))
         }
     } else {
+        if mmproj.is_some() {
+            bail!("mmproj= is for GGUF files; a Hugging Face folder keeps its picture part in its own weights");
+        }
         let dir: PathBuf = if path.is_dir() { path.to_path_buf() } else { path.parent().map_or_else(PathBuf::new, Path::to_path_buf) };
         let cfg_file = dir.join("config.json");
         let text = std::fs::read_to_string(&cfg_file).map_err(|e| MlError(format!("{}: {e} (a model folder needs config.json and model.safetensors)", cfg_file.display())))?;
@@ -138,6 +149,28 @@ fn add_adapter(d: &Decoder, dir: Option<&Path>) -> Result<()> {
         bail!("lora= needs the adapter's folder");
     }
     d.set_lora(Some(super::decoder::lora::Lora::load(dir, d)?))
+}
+
+/// The options before the first of `keys` (`name=path`), and each key's path:
+/// what follows it up to the next key, so a path may hold spaces.
+fn path_options<'a, const N: usize>(options: &'a str, keys: &[&str; N]) -> (&'a str, [Option<PathBuf>; N]) {
+    let lower = options.to_ascii_lowercase();
+    let mut at: Vec<(usize, usize)> = keys.iter().enumerate().filter_map(|(k, key)| lower.find(key).map(|i| (i, k))).collect();
+    at.sort_unstable();
+    let mut out: [Option<PathBuf>; N] = std::array::from_fn(|_| None);
+    for (n, &(i, k)) in at.iter().enumerate() {
+        let end = at.get(n + 1).map_or(options.len(), |&(j, _)| j);
+        out[k] = Some(PathBuf::from(options[i + keys[k].len()..end].trim().trim_end_matches(',').trim()));
+    }
+    (&options[..at.first().map_or(options.len(), |&(i, _)| i)], out)
+}
+
+/// T5 sees no pictures.
+fn no_pictures(file: Option<&Path>) -> Result<()> {
+    if file.is_some() {
+        bail!("mmproj= is for models that see pictures, not T5 models");
+    }
+    Ok(())
 }
 
 /// T5 takes no adapter yet.
@@ -342,5 +375,47 @@ mod tests {
             let w = memory_warning(Some(u64::MAX / 2)).unwrap();
             assert!(w.contains("try a smaller or a q4 model"), "{w}");
         }
+    }
+
+    fn fixture(rel: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm").join(rel)
+    }
+
+    #[test]
+    fn options_take_paths_with_spaces() {
+        let (rest, [a, b]) = path_options("cpu, q8_0 lora=my adapter, mmproj=C:/a b/pic.gguf", &["lora=", "mmproj="]);
+        assert_eq!(rest, "cpu, q8_0 ");
+        assert_eq!((a.unwrap(), b.unwrap()), (PathBuf::from("my adapter"), PathBuf::from("C:/a b/pic.gguf")));
+        let (rest, [a, b]) = path_options("MMPROJ=x.gguf lora=y", &["lora=", "mmproj="]);
+        assert_eq!((rest, a.unwrap(), b.unwrap()), ("", PathBuf::from("y"), PathBuf::from("x.gguf")));
+        assert_eq!(path_options("gpu", &["lora="]), ("gpu", [None]));
+    }
+
+    /// The picture part from llama.cpp's mmproj file gives the same tokens
+    /// and scores as the Hugging Face folder, which matches transformers.
+    #[test]
+    fn gemma3_gguf_sees_pictures_with_its_mmproj() {
+        let mut g = Graph::new();
+        let (text, mm) = (fixture("gguf/tiny_gemma3_vision_f32.gguf"), fixture("gguf/tiny_gemma3_mmproj_f32.gguf"));
+        let opts = format!("cpu mmproj={}", mm.display());
+        let l = load_model(&mut g, &text, &opts).unwrap();
+        let d = super::super::decoder_of(&l.model).unwrap();
+        let v = d.vision.clone().expect("the picture part");
+        assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.eoi, v.cfg.dim), (4, 100, 98, 99, 16));
+        let p: std::collections::HashMap<String, crate::Tensor> = crate::io::load_safetensors(&fixture("tiny_gemma3_vision/parity.safetensors")).unwrap().into_iter().collect();
+        let pics: Vec<Vec<f32>> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.encode(x).unwrap()).collect();
+        let diff = pics.concat().iter().zip(p["image_tokens"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(diff <= 1e-4, "picture tokens differ by {diff}");
+        let ids = super::super::to_ids(p["ids"].data()).unwrap();
+        let got = d.infer_pictures(&ids, &pics, &mut d.new_cache(32), true).unwrap();
+        let diff = got.iter().zip(p["logits"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(diff <= 1e-4, "logits differ by {diff}");
+        // the picture part alone, or with a folder, is refused with the reason
+        let e = load_model(&mut g, &mm, "cpu").err().unwrap();
+        assert!(e.0.contains("picture part of a model (mmproj)"), "{e}");
+        let e = load_model(&mut g, &fixture("tiny_gemma3_vision"), &opts).err().unwrap();
+        assert!(e.0.contains("mmproj= is for GGUF files"), "{e}");
+        let e = load_model(&mut g, &fixture("gguf/tiny_gemma3_f32.gguf"), &opts).err().unwrap();
+        assert!(e.0.contains("no <image_soft_token>"), "{e}");
     }
 }

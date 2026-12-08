@@ -90,6 +90,7 @@ DECLARE LIBRARY
     FUNCTION qb_ml_llm_bot_tool_args&& (BYVAL b AS _INTEGER64)
     FUNCTION qb_ml_llm_bot_tool_result& (BYVAL b AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
     FUNCTION qb_ml_llm_bot_continue&& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_picture& (BYVAL b AS _INTEGER64, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
     FUNCTION qb_ml_llm_serve_open&& (BYVAL port AS LONG, BYVAL lp AS _OFFSET, BYVAL ll AS _INTEGER64, BYVAL kp AS _OFFSET, BYVAL kl AS _INTEGER64, BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64)
     FUNCTION qb_ml_llm_serve_address&& (BYVAL s AS _INTEGER64)
     FUNCTION qb_ml_llm_serve_step&& (BYVAL s AS _INTEGER64, BYVAL b AS _INTEGER64, BYVAL wait_ms AS LONG)
@@ -768,7 +769,8 @@ END SUB
 ' ---------------------------------------------------------------- the conversation
 
 ' Attaches a picture (.png .jpg .gif .webp, or an http(s) URL) to the next
-' question; call it again for more. Online services only.
+' question; call it again for more. A model on this computer takes .png .jpg
+' .bmp files, and only one that sees pictures (Gemma 3, 4B or larger).
 SUB AI_Image (b AS AI, pth AS STRING)
     DIM r AS LONG
     IF AIx_Ready&(b) = 0 THEN EXIT SUB
@@ -776,7 +778,8 @@ SUB AI_Image (b AS AI, pth AS STRING)
         r = qb_ext_chat_image&(b.AiHandle, _OFFSET(pth), LEN(pth))
         AIx_Check b
     ELSE
-        AIx_Set b, "this model cannot see images: use an API service such as anthropic"
+        r = qb_ml_llm_bot_picture&(b.AiHandle, _OFFSET(pth), LEN(pth))
+        AIx_Check b
     END IF
 END SUB
 
