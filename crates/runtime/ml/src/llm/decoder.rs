@@ -259,17 +259,25 @@ pub struct DecoderCache {
     ssm: Vec<ssm::SsmState>,
     /// Each block's state, for an RWKV model (then `k` and `v` are empty).
     rwkv: Vec<rwkv::RwkvState>,
+    /// What the next position turns by, less its place in the cache: after a
+    /// Qwen2-VL picture the text goes on from the picture's last row or
+    /// column, not from its token count.
+    shift: i64,
 }
 
 impl DecoderCache {
     /// Forgets every position (the buffers stay).
     pub fn clear(&mut self) {
         self.len = 0;
+        self.shift = 0;
     }
 }
 
 #[derive(Default)]
 struct Scratch {
+    /// Qwen2-VL's rotation of the pass's positions.
+    mcos: Vec<f32>,
+    msin: Vec<f32>,
     x: Vec<f32>,
     xn: Vec<f32>,
     q: Vec<f32>,
@@ -1005,11 +1013,17 @@ impl Decoder {
             .map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
         let cfg = config_from_hf(&v, &cfg_file)?;
         check_experts(&cfg).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
-        // the picture side of Gemma 3 and LLaVA; other models that see pictures load as text only
-        let vision = match (v["model_type"].as_str(), v.get("vision_config")) {
-            (Some("gemma3" | "llava"), Some(_)) => Some(picture::VisionConfig::from_hf(&v).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?),
+        // the picture side of Gemma 3, LLaVA and Qwen2-VL; other models that see pictures load as text only
+        let mut vision = match (v["model_type"].as_str(), v.get("vision_config")) {
+            (Some("gemma3" | "llava" | "qwen2_vl"), Some(_)) => Some(picture::VisionConfig::from_hf(&v).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?),
             _ => None,
         };
+        // Qwen2-VL's processor keeps its limits on a picture's size beside the model
+        if let (Some(vc), Ok(text)) = (vision.as_mut(), std::fs::read_to_string(dir.join("preprocessor_config.json")))
+            && let Ok(pre) = serde_json::from_str::<Value>(&text)
+        {
+            vc.set_area(&pre);
+        }
         Decoder::load(cfg, &dir, quant, vision).map_err(|e| MlError(format!("{}: {e}", dir.display())))
     }
 
@@ -1127,7 +1141,7 @@ impl Decoder {
             }
             // a model that also sees images keeps its language part under language_model
             let name = ["model.language_model.", "language_model.model.", "language_model.", "model."].iter().find_map(|p| full.strip_prefix(p)).unwrap_or(&full);
-            if name.starts_with("vision_tower.") || name.starts_with("multi_modal_projector.") {
+            if name.starts_with("vision_tower.") || name.starts_with("multi_modal_projector.") || name.starts_with("visual.") {
                 if vision.is_some() {
                     seen.take(RawTensor { name: name.to_string(), ..t })?;
                 } else {
@@ -1656,7 +1670,7 @@ struct Heads<'a> {
 }
 
 /// Each picture's span of a pass's ids (`[start, end)`) and its tokens.
-type Pictures<'a> = (&'a [(usize, usize)], &'a [Vec<f32>]);
+type Pictures<'a> = (&'a [(usize, usize)], &'a [picture::Seen]);
 
 /// `x` rounded to the nearest bfloat16 (ties to even).
 fn to_bf16(x: f32) -> f32 {
@@ -1738,15 +1752,15 @@ impl Decoder {
         if self.on_gpu() {
             let (gk, gv) = gpu::cache(self, cap);
             let grope = rope.as_ref().map(gpu::rope_tables);
-            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk, gv, rope, grope, ssm: Vec::new(), rwkv: Vec::new() };
+            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk, gv, rope, grope, ssm: Vec::new(), rwkv: Vec::new(), shift: 0 };
         }
         if let Some(att) = self.cfg.rwkv {
             let rwkv = (0..self.layers.len()).map(|_| rwkv::RwkvState::new(self.cfg.dim, att)).collect();
-            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm: Vec::new(), rwkv };
+            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm: Vec::new(), rwkv, shift: 0 };
         }
         if let Some(s) = &self.cfg.ssm {
             let ssm = (0..self.layers.len()).map(|_| ssm::SsmState::new(s)).collect();
-            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm, rwkv: Vec::new() };
+            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm, rwkv: Vec::new(), shift: 0 };
         }
         // latent attention keeps one latent and one rotated key part a position, in `k`
         let (ksize, vsize) = match &self.cfg.mla {
@@ -1754,7 +1768,7 @@ impl Decoder {
             None => (self.cfg.kv_heads * cap * self.cfg.head_dim, self.cfg.kv_heads * cap * self.cfg.head_dim),
         };
         let layers = self.layers.len();
-        DecoderCache { k: (0..layers).map(|_| vec![0.0; ksize]).collect(), v: (0..layers).map(|_| vec![0.0; vsize]).collect(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm: Vec::new(), rwkv: Vec::new() }
+        DecoderCache { k: (0..layers).map(|_| vec![0.0; ksize]).collect(), v: (0..layers).map(|_| vec![0.0; vsize]).collect(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm: Vec::new(), rwkv: Vec::new(), shift: 0 }
     }
 
     /// Which rotation positions up to `end` (exclusive) get: the cache's own
@@ -1865,41 +1879,49 @@ impl Decoder {
         Ok(last)
     }
 
-    /// Like [`Decoder::infer`] with pictures: `pictures` holds the tokens of
-    /// each picture ([`picture::Vision::encode`]), in order, for the runs of the
-    /// picture token in `ids`, which go through in one pass so that a picture's
-    /// tokens see each other. Pictures run on the CPU only for now.
-    pub fn infer_pictures(&self, ids: &[u32], pictures: &[Vec<f32>], cache: &mut DecoderCache, all: bool) -> Result<Vec<f32>> {
+    /// Like [`Decoder::infer`] with pictures: `pictures` holds each picture
+    /// as the language model takes it ([`picture::Vision::see`]), in order,
+    /// for the runs of the picture token in `ids`, which go through in one
+    /// pass so that a picture's tokens see each other. Pictures run on the CPU
+    /// only for now.
+    pub fn infer_pictures(&self, ids: &[u32], pictures: &[picture::Seen], cache: &mut DecoderCache, all: bool) -> Result<Vec<f32>> {
         let Some(v) = &self.vision else { bail!("this model cannot see pictures") };
         if !cache.gk.is_empty() {
             bail!("pictures run on the CPU only for now: move the model to the CPU first");
         }
-        let (tok, n) = (v.cfg.image_token, v.cfg.tokens);
+        let tok = v.cfg.image_token;
+        if let Some(p) = pictures.iter().find(|p| p.tokens.len() != p.grid.0 * p.grid.1 * self.cfg.dim) {
+            bail!("a picture of {} values is not {}×{} tokens of {}", p.tokens.len(), p.grid.0, p.grid.1, self.cfg.dim);
+        }
         let mut spans = Vec::new();
+        let mut runs = Vec::new();
         let mut i = 0;
+        let mut next = pictures.iter();
         while i < ids.len() {
-            if ids[i] == tok {
-                let lo = i;
-                while i < ids.len() && ids[i] == tok {
-                    i += 1;
-                }
-                // pictures side by side are one run of the token, cut at each picture's length
-                for at in (lo..i).step_by(n) {
-                    spans.push((at, (at + n).min(i)));
-                }
-            } else {
+            if ids[i] != tok {
+                i += 1;
+                continue;
+            }
+            // pictures side by side are one run of the token, cut at each picture's size
+            let lo = i;
+            while i < ids.len() && ids[i] == tok {
                 i += 1;
             }
+            runs.push(i - lo);
+            let mut at = lo;
+            while at < i {
+                let n = next.next().map_or(i - at, |p| p.grid.0 * p.grid.1);
+                spans.push((at, (at + n).min(i)));
+                at += n;
+            }
         }
-        if spans.len() != pictures.len() || spans.iter().any(|&(lo, hi)| hi - lo != n) {
-            bail!("the prompt has room for {} pictures of {n} tokens, {} were given", spans.len(), pictures.len());
-        }
-        if let Some(p) = pictures.iter().find(|p| p.len() != n * self.cfg.dim) {
-            bail!("a picture of {} values is not {n} tokens of {}", p.len(), self.cfg.dim);
+        let fits = spans.len() == pictures.len() && spans.iter().zip(pictures).all(|(&(lo, hi), p)| hi - lo == p.grid.0 * p.grid.1);
+        if !fits {
+            let want: Vec<usize> = pictures.iter().map(|p| p.grid.0 * p.grid.1).collect();
+            bail!("the prompt's picture tokens come in runs of {runs:?}, which {} pictures of {want:?} tokens do not fill", pictures.len());
         }
         self.infer_once(ids, cache, all, Some((&spans, pictures)))
     }
-
     /// One pass; `pictures` puts each picture's tokens in its span of `ids`
     /// (positions within `ids`).
     fn infer_once(&self, ids: &[u32], cache: &mut DecoderCache, all: bool, pictures: Option<Pictures>) -> Result<Vec<f32>> {
@@ -1926,7 +1948,7 @@ impl Decoder {
         let (dim, hd) = (c.dim, c.head_dim);
         let (qd, kd) = (c.heads * hd, c.kv_heads * hd);
         let half = self.rope.inv_freq.len();
-        let DecoderCache { k: kcache, v: vcache, cap, s, rope: own, .. } = cache;
+        let DecoderCache { k: kcache, v: vcache, cap, s, rope: own, shift, .. } = cache;
         let (r, _) = self.rope_for(own.as_ref(), past + t);
         let cap = *cap;
 
@@ -1946,7 +1968,7 @@ impl Decoder {
         if let Some((sp, pics)) = pictures {
             let both_ways = self.vision.as_ref().is_some_and(|v| v.cfg.both_ways());
             for (&(lo, hi), p) in sp.iter().zip(pics) {
-                x[lo * dim..hi * dim].copy_from_slice(p);
+                x[lo * dim..hi * dim].copy_from_slice(&p.tokens);
                 if both_ways {
                     at_spans.push((past + lo, past + hi));
                 }
@@ -1969,7 +1991,40 @@ impl Decoder {
                 (&s.cos_local[..t * half], &s.sin_local[..t * half])
             }
         };
-        let xn = fit(&mut s.xn, t * dim);
+        // Qwen2-VL: each new position's time, row and column, and its rotation from them
+        let mut new_shift = *shift;
+        let (cos, sin): (&[f32], &[f32]) = match c.mrope {
+            None => (cos, sin),
+            Some([s0, s1, _]) => {
+                let mut p = past as i64 + *shift;
+                let mut pos: Vec<[i64; 3]> = Vec::with_capacity(t);
+                let mut i = 0;
+                while i < t {
+                    let span = pictures.and_then(|(sp, pics)| sp.iter().zip(pics).find(|(r, _)| r.0 == i));
+                    if let Some((&(lo, hi), seen)) = span {
+                        // a picture's tokens row by row; the text after it goes on past its longer side
+                        let (rows, cols) = seen.grid;
+                        pos.extend((0..hi - lo).map(|k| [p, p + (k / cols) as i64, p + (k % cols) as i64]));
+                        p += rows.max(cols) as i64;
+                        i = hi;
+                    } else {
+                        pos.push([p; 3]);
+                        p += 1;
+                        i += 1;
+                    }
+                }
+                new_shift = p - (past + t) as i64;
+                let (mc, ms) = (fit(&mut s.mcos, t * half), fit(&mut s.msin, t * half));
+                for (i, at) in pos.iter().enumerate() {
+                    for (j, &f) in self.rope.inv_freq.iter().enumerate() {
+                        let axis = if j < s0 { 0 } else if j < s0 + s1 { 1 } else { 2 };
+                        let a = at[axis] as f32 * f;
+                        (mc[i * half + j], ms[i * half + j]) = (a.cos() * self.rope.scale, a.sin() * self.rope.scale);
+                    }
+                }
+                (&s.mcos[..t * half], &s.msin[..t * half])
+            }
+        };        let xn = fit(&mut s.xn, t * dim);
         let q = fit(&mut s.q, t * qd);
         let k = fit(&mut s.k, t * kd);
         let v = fit(&mut s.v, t * kd);
@@ -2081,6 +2136,7 @@ impl Decoder {
             }
         }
         cache.len += t;
+        cache.shift = new_shift;
         let (rows, n) = if all { (&x[..], t) } else { (&x[(t - 1) * dim..], 1) };
         let xn = &mut xn[..n * dim];
         norm_rows(c, rows, &self.norm, self.norm_b.as_deref(), xn);
@@ -2663,8 +2719,8 @@ mod tests {
         let p = parity("gemma3_vision");
         let v = d.vision.clone().unwrap();
         assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.eoi), (4, 100, Some(98), Some(99)));
-        let pics: Vec<Vec<f32>> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.encode(x).unwrap()).collect();
-        let diff = max_diff(&pics.concat(), p["image_tokens"].data());
+        let pics: Vec<crate::llm::decoder::picture::Seen> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.seen(x).unwrap()).collect();
+        let diff = max_diff(&pics.iter().flat_map(|p| p.tokens.iter().copied()).collect::<Vec<f32>>(), p["image_tokens"].data());
         assert!(diff <= 1e-4, "picture tokens differ by {diff}");
         let ids = super::super::to_ids(p["ids"].data()).unwrap();
         let mut cache = d.new_cache(32);
@@ -2684,8 +2740,60 @@ mod tests {
         assert!(diff <= 1e-4, "text logits differ by {diff}");
         // a prompt and pictures that do not agree are refused
         let e = d.infer_pictures(&ids, &pics[..1], &mut d.new_cache(32), true).unwrap_err();
-        assert!(e.0.contains("room for 2 pictures"), "{e}");
+        assert!(e.0.contains("runs of [4, 4], which 1 pictures of [4] tokens"), "{e}");
         assert!(Decoder::from_hf(&dir("gemma3"), None).unwrap().vision.is_none());
+    }
+
+    /// Qwen2-VL: the processor's patches from the pictures themselves, the
+    /// tower's tokens for two pictures of different shapes, the logits with
+    /// the text placed by time, row and column, the steps after the pictures
+    /// over the cache, transformers' greedy answer, and text alone.
+    #[test]
+    fn qwen2_vl_sees_pictures_as_transformers_does() {
+        use picture::Seen;
+        let d = Decoder::from_hf(&dir("qwen2_vl"), None).unwrap();
+        assert_eq!((d.cfg.arch.as_str(), d.cfg.mrope, d.cfg.bias), ("qwen2_vl", Some([2, 1, 1]), Bias::Qkv));
+        let p = parity("qwen2_vl");
+        let v = d.vision.clone().unwrap();
+        // preprocessor_config.json's limits (transformers 5 writes them as size)
+        assert_eq!((v.cfg.image_token, v.cfg.boi, v.cfg.eoi, v.cfg.area), (100, Some(98), Some(99), (64, 4096)));
+        let (a, b) = p["images"].data().split_at(32 * 32 * 3);
+        let imgs = [crate::Tensor::new(&[32, 32, 3], a.to_vec()).unwrap(), crate::Tensor::new(&[16, 32, 3], b.to_vec()).unwrap()];
+        let cut: Vec<(Vec<f32>, (usize, usize))> = imgs.iter().map(|i| v.patches(i).unwrap()).collect();
+        assert_eq!((cut[0].1, cut[1].1), ((8, 8), (4, 8)));
+        let all: Vec<f32> = cut.iter().flat_map(|c| c.0.iter().copied()).collect();
+        let diff = max_diff(&all, p["pixels"].data());
+        assert!(diff <= 1e-5, "patches differ from the processor's by {diff}");
+        let pics: Vec<Seen> = imgs.iter().map(|i| v.see(i).unwrap()).collect();
+        assert_eq!((pics[0].grid, pics[1].grid), ((4, 4), (2, 4)));
+        let diff = max_diff(&pics.iter().flat_map(|p| p.tokens.iter().copied()).collect::<Vec<f32>>(), p["image_tokens"].data());
+        assert!(diff <= 1e-4, "picture tokens differ by {diff}");
+        let ids = super::super::to_ids(p["ids"].data()).unwrap();
+        let got = d.infer_pictures(&ids, &pics, &mut d.new_cache(64), true).unwrap();
+        let diff = max_diff(&got, p["logits"].data());
+        assert!(diff <= 1e-4, "logits with pictures differ by {diff}");
+        // after the pictures, one token at a time: the text goes on past each picture's longer side
+        let n = ids.len();
+        let mut cache = d.new_cache(64);
+        d.infer_pictures(&ids[..n - 1], &pics, &mut cache, false).unwrap();
+        let diff = max_diff(&d.infer(&ids[n - 1..], &mut cache, true).unwrap(), &p["logits"].data()[(n - 1) * 101..]);
+        assert!(diff <= 1e-4, "logits after the pictures differ by {diff}");
+        let want = super::super::to_ids(p["greedy"].data()).unwrap();
+        let mut cache = d.new_cache(64);
+        let mut scores = d.infer_pictures(&ids, &pics, &mut cache, false).unwrap();
+        let mut seq = ids.clone();
+        while seq.len() < want.len() {
+            let next = scores.iter().enumerate().fold((0, f32::NEG_INFINITY), |b, (i, &s)| if s > b.1 { (i, s) } else { b }).0 as u32;
+            seq.push(next);
+            scores = d.infer(&[next], &mut cache, false).unwrap();
+        }
+        assert_eq!(seq, want);
+        let text = super::super::to_ids(p["text_ids"].data()).unwrap();
+        let diff = max_diff(&cached(&d, &text), p["text_logits"].data());
+        assert!(diff <= 1e-4, "text logits differ by {diff}");
+        // a picture whose size does not fit the prompt is refused
+        let e = d.infer_pictures(&ids, &[pics[1].clone(), pics[0].clone()], &mut d.new_cache(64), true).unwrap_err();
+        assert!(e.0.contains("runs of [16, 8], which 2 pictures of [8, 16] tokens"), "{e}");
     }
 
     #[test]
@@ -2698,8 +2806,8 @@ mod tests {
         // the patches come from the block before the last of three
         assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.layers), (16, 100, None, 2));
         assert!(!v.cfg.both_ways());
-        let pics: Vec<Vec<f32>> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.encode(x).unwrap()).collect();
-        let diff = max_diff(&pics.concat(), p["image_tokens"].data());
+        let pics: Vec<crate::llm::decoder::picture::Seen> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.seen(x).unwrap()).collect();
+        let diff = max_diff(&pics.iter().flat_map(|p| p.tokens.iter().copied()).collect::<Vec<f32>>(), p["image_tokens"].data());
         assert!(diff <= 1e-4, "picture tokens differ by {diff}");
         let ids = super::super::to_ids(p["ids"].data()).unwrap();
         let mut cache = d.new_cache(64);

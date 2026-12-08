@@ -403,8 +403,8 @@ mod tests {
         let v = d.vision.clone().expect("the picture part");
         assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.eoi, v.cfg.dim), (4, 100, Some(98), Some(99), 16));
         let p: std::collections::HashMap<String, crate::Tensor> = crate::io::load_safetensors(&fixture("tiny_gemma3_vision/parity.safetensors")).unwrap().into_iter().collect();
-        let pics: Vec<Vec<f32>> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.encode(x).unwrap()).collect();
-        let diff = pics.concat().iter().zip(p["image_tokens"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let pics: Vec<crate::llm::decoder::picture::Seen> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.seen(x).unwrap()).collect();
+        let diff = pics.iter().flat_map(|p| p.tokens.iter().copied()).collect::<Vec<f32>>().iter().zip(p["image_tokens"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(diff <= 1e-4, "picture tokens differ by {diff}");
         let ids = super::super::to_ids(p["ids"].data()).unwrap();
         let got = d.infer_pictures(&ids, &pics, &mut d.new_cache(32), true).unwrap();
@@ -419,6 +419,31 @@ mod tests {
         assert!(e.0.contains("no <image_soft_token>"), "{e}");
     }
 
+    /// llama.cpp's Qwen2-VL: the language part's rotation in parts from
+    /// rope.dimension_sections, the picture part put back together from the
+    /// split patch embedding and qkv, the same tokens and scores as the folder.
+    #[test]
+    fn qwen2_vl_gguf_sees_pictures_with_its_mmproj() {
+        use crate::llm::decoder::picture::Seen;
+        let mut g = Graph::new();
+        let opts = format!("cpu mmproj={}", fixture("gguf/tiny_qwen2_vl_mmproj_f32.gguf").display());
+        let l = load_model(&mut g, &fixture("gguf/tiny_qwen2_vl_f32.gguf"), &opts).unwrap();
+        let d = super::super::decoder_of(&l.model).unwrap();
+        assert_eq!((d.cfg.arch.as_str(), d.cfg.mrope), ("qwen2_vl", Some([2, 1, 1])));
+        let v = d.vision.clone().expect("the picture part");
+        assert_eq!((v.cfg.image_token, v.cfg.boi, v.cfg.eoi, v.cfg.ffn, v.cfg.merge, v.cfg.area), (100, Some(98), Some(99), 32, 2, (64, 4096)));
+        let p: std::collections::HashMap<String, crate::Tensor> = crate::io::load_safetensors(&fixture("tiny_qwen2_vl/parity.safetensors")).unwrap().into_iter().collect();
+        let (a, b) = p["pixels"].data().split_at(64 * 96);
+        let pics = [Seen { tokens: v.encode_grid(a, (8, 8)).unwrap(), grid: (4, 4) }, Seen { tokens: v.encode_grid(b, (4, 8)).unwrap(), grid: (2, 4) }];
+        let all: Vec<f32> = pics.iter().flat_map(|s| s.tokens.iter().copied()).collect();
+        let diff = all.iter().zip(p["image_tokens"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(diff <= 1e-4, "picture tokens differ by {diff}");
+        let ids = super::super::to_ids(p["ids"].data()).unwrap();
+        let got = d.infer_pictures(&ids, &pics, &mut d.new_cache(64), true).unwrap();
+        let diff = got.iter().zip(p["logits"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(diff <= 1e-4, "logits differ by {diff}");
+    }
+
     /// llama.cpp's LLaVA: the language part has no picture token, so the
     /// pictures stand at the id just past its vocabulary.
     #[test]
@@ -430,8 +455,8 @@ mod tests {
         let v = d.vision.clone().expect("the picture part");
         assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.layers, v.cfg.dim), (16, 101, None, 2, 16));
         let p: std::collections::HashMap<String, crate::Tensor> = crate::io::load_safetensors(&fixture("tiny_llava/parity.safetensors")).unwrap().into_iter().collect();
-        let pics: Vec<Vec<f32>> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.encode(x).unwrap()).collect();
-        let diff = pics.concat().iter().zip(p["image_tokens"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let pics: Vec<crate::llm::decoder::picture::Seen> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.seen(x).unwrap()).collect();
+        let diff = pics.iter().flat_map(|p| p.tokens.iter().copied()).collect::<Vec<f32>>().iter().zip(p["image_tokens"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         assert!(diff <= 1e-4, "picture tokens differ by {diff}");
         let ids: Vec<u32> = super::super::to_ids(p["ids"].data()).unwrap().into_iter().map(|i| if i == 100 { 101 } else { i }).collect();
         let got = d.infer_pictures(&ids, &pics, &mut d.new_cache(64), true).unwrap();

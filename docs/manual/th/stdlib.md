@@ -1205,6 +1205,7 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 | Mistral | `mistral` | Mistral 7B |
 | Mixtral | `mixtral` (GGUF: `llama` ที่มี experts) | Mixtral 8x7B |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
+| Qwen2-VL | `qwen2_vl` | Qwen2-VL (2B, 7B) เห็นภาพได้ทุกสัดส่วน (`bot.Image` ตอนนี้บน CPU เท่านั้น) ส่วน GGUF แยกส่วนดูภาพไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
 | Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 โดย Gemma 3 ขนาด 4B ขึ้นไปเห็นภาพได้ด้วย (`bot.Image` ตอนนี้บน CPU เท่านั้น) โฟลเดอร์มีส่วนนี้อยู่ในตัว ส่วน GGUF แยกไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
@@ -1270,7 +1271,7 @@ bot.Say "สวัสดี แนะนำตัวหน่อย"
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = ตอบเหมือนเดิมทุกครั้ง; ความยาวคำตอบสูงสุด |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, ที่อยู่เซิร์ฟเวอร์, เวลารอเป็นวินาที |
 | `bot.Option name$, value$` | `top_k`, `top_p`, `repetition_penalty` (โมเดลในเครื่อง: 1 คือปิด, 1.1 ช่วยให้โมเดลเล็กเลิกพูดวน), `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) สำหรับ `bot.Serve`: `listen`, `api_key` และสำหรับ `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
-| `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป โมเดลในเครื่องรับไฟล์ PNG, JPEG หรือ BMP และต้องเป็นโมเดลที่เห็นภาพได้ (Gemma 3 ขนาด 4B ขึ้นไป หรือ LLaVA 1.5) |
+| `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป โมเดลในเครื่องรับไฟล์ PNG, JPEG หรือ BMP และต้องเป็นโมเดลที่เห็นภาพได้ (Gemma 3 ขนาด 4B ขึ้นไป, LLaVA 1.5 หรือ Qwen2-VL) |
 | `bot.Add role$, t$` | เพิ่มบรรทัดตัวอย่าง (`user` หรือ `ai`) โดยไม่ถาม |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | เริ่มใหม่; เก็บบทสนทนาเป็น JSON แล้วใส่คืน |
 | `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | ใครตอบ; จำนวน token ของคำถามและคำตอบล่าสุด |

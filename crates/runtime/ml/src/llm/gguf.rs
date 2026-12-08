@@ -400,8 +400,8 @@ impl GgufFile {
 /// rope scaling) when the file has one.
 pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Vec<f32>>)> {
     let Some(arch) = f.str("general.architecture") else { bail!("no \"general.architecture\" in the metadata") };
-    if !matches!(arch, "llama" | "mistral" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "phi3" | "deepseek2" | "falcon" | "mamba" | "mamba2") {
-        bail!("\"{arch}\" models are not supported; these are: llama, mistral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek2, falcon, mamba, mamba2");
+    if !matches!(arch, "llama" | "mistral" | "qwen2" | "qwen2vl" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "phi3" | "deepseek2" | "falcon" | "mamba" | "mamba2") {
+        bail!("\"{arch}\" models are not supported; these are: llama, mistral, qwen2, qwen2vl, qwen3, gemma, gemma2, gemma3, phi3, deepseek2, falcon, mamba, mamba2");
     }
     let k = |s: &str| format!("{arch}.{s}");
     if arch.starts_with("mamba") {
@@ -546,7 +546,7 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
     let rope_local = (arch == "gemma3").then(|| Rope { theta: real("rope.freq_base_swa").unwrap_or(10000.0) as f32, dims: rope_dims, style: RopeStyle::Neox, scaling: RopeScaling::None });
     let bias = if f.has_tensor("blk.0.attn_output.bias") {
         Bias::All
-    } else if arch == "qwen2" || f.has_tensor("blk.0.attn_q.bias") {
+    } else if matches!(arch, "qwen2" | "qwen2vl") || f.has_tensor("blk.0.attn_q.bias") {
         Bias::Qkv
     } else {
         Bias::None
@@ -554,8 +554,19 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
     // llama.cpp rotates neighbouring values for these (its converter reorders the
     // rows of Llama's query and key matrices to match; DeepSeek's already are) and halves for the others
     let style = if matches!(arch, "llama" | "mistral" | "deepseek2") { RopeStyle::Interleaved } else { RopeStyle::Neox };
+    // Qwen2-VL's rotation in parts: time, row and column, then a fourth part llama.cpp keeps for others
+    let mrope = if arch == "qwen2vl" {
+        let parts: Vec<usize> = f.get(&k("rope.dimension_sections")).and_then(MetaValue::as_array).map(|a| a.iter().filter_map(MetaValue::as_u64).map(|n| n as usize).collect()).unwrap_or_default();
+        let [t, h, w] = parts.get(..3).and_then(|p| <[usize; 3]>::try_from(p).ok()).ok_or_else(|| MlError(format!("\"{}\" needs three numbers", k("rope.dimension_sections"))))?;
+        if t + h + w + parts.get(3).copied().unwrap_or(0) != rope_dims / 2 || parts.get(3).is_some_and(|&x| x != 0) {
+            bail!("rope sections {parts:?} do not split the {} rotating pairs of a head into time, row and column", rope_dims / 2);
+        }
+        Some([t, h, w])
+    } else {
+        None
+    };
     let cfg = DecoderConfig {
-        arch: arch.to_string(),
+        arch: if arch == "qwen2vl" { "qwen2_vl".to_string() } else { arch.to_string() },
         vocab,
         dim,
         layers,
@@ -599,6 +610,7 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         ssm: None,
         rwkv: None,
         alibi: false,
+        mrope,
     };
     Ok((cfg, factors))
 }

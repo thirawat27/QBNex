@@ -253,6 +253,11 @@ pub struct DecoderConfig {
     /// Positions come from a slope per head on the distance to each key
     /// (ALiBi, falcon-rw) instead of the rotation.
     pub alibi: bool,
+    /// Qwen2-VL's rotation in three parts (`mrope_section`): of each head's
+    /// rotating pairs, the first turn with a token's time, the next with its
+    /// row and the last with its column. Text tokens have all three the same,
+    /// so without pictures it is the usual rotation.
+    pub mrope: Option<[usize; 3]>,
 }
 
 /// The shape of a Mamba block: `in_proj`, a causal convolution, the selective
@@ -355,6 +360,7 @@ pub(crate) fn ssm_config(arch: &str, vocab: usize, dim: usize, layers: usize, ep
         ssm: Some(ssm),
         rwkv: None,
         alibi: false,
+        mrope: None,
     })
 }
 
@@ -419,7 +425,7 @@ pub fn gemma_local_layers(arch: &str, layers: usize, pattern: Option<usize>) -> 
     }
 }
 
-const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, llava, phi3, deepseek_v2, deepseek_v3, falcon, mamba, falcon_mamba, mamba2, rwkv (and gpt2 through its own loader)";
+const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, llava, qwen2_vl, phi3, deepseek_v2, deepseek_v3, falcon, mamba, falcon_mamba, mamba2, rwkv (and gpt2 through its own loader)";
 
 fn num(cfg: &Value, key: &str) -> Option<f64> {
     cfg.get(key).and_then(Value::as_f64)
@@ -527,6 +533,9 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         }
         text.insert("model_type".into(), Value::from(kind));
         return config_from_hf(&Value::Object(text), file);
+    }
+    if arch == "qwen2_vl" {
+        return qwen2_vl_from_hf(cfg, file);
     }
     if arch == "falcon" {
         return falcon_from_hf(cfg, file);
@@ -701,6 +710,7 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         ssm: None,
         rwkv: None,
         alibi: false,
+        mrope: None,
     })
 }
 
@@ -764,6 +774,32 @@ fn rwkv_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
     c.layer_norm = true;
     Ok(c)
 }
+/// Qwen2-VL's `config.json`: a Qwen2 whose rotation comes in three parts.
+/// Older files keep the language model's keys beside `vision_config`,
+/// transformers 5 under `text_config`.
+fn qwen2_vl_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
+    let at = file.display();
+    let Some(top) = cfg.as_object() else { bail!("{at}: the config is not an object") };
+    let mut text = top.clone();
+    text.remove("vision_config");
+    if let Some(inner) = cfg.get("text_config").and_then(Value::as_object) {
+        text.extend(inner.clone());
+    }
+    text.remove("text_config");
+    text.insert("model_type".into(), Value::from("qwen2"));
+    let text = Value::Object(text);
+    let mut c = config_from_hf(&text, file)?;
+    let params = [text.get("rope_scaling"), text.get("rope_parameters")].into_iter().flatten().find(|v| v.is_object()).cloned().unwrap_or(Value::Null);
+    let parts: Vec<usize> = params.get("mrope_section").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|n| n as usize).collect()).unwrap_or_default();
+    let &[t, h, w] = parts.as_slice() else { bail!("{at}: Qwen2-VL needs \"mrope_section\" of three numbers in its rope parameters") };
+    if t + h + w != c.rope.dims / 2 {
+        bail!("{at}: mrope_section {parts:?} does not add up to the {} rotating pairs of a head", c.rope.dims / 2);
+    }
+    c.arch = "qwen2_vl".into();
+    c.mrope = Some([t, h, w]);
+    Ok(c)
+}
+
 /// Falcon's `config.json` (transformers' `FalconConfig` and its defaults; the
 /// older files' `n_head`, `n_layer` and `n_head_kv` too).
 fn falcon_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
@@ -831,6 +867,7 @@ fn falcon_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         ssm: None,
         rwkv: None,
         alibi: flag("alibi", false),
+        mrope: None,
     })
 }
 
@@ -846,7 +883,8 @@ fn rope_scaling(cfg: &Value, params: &Value, context: usize, rope_dims: usize, f
         }
     };
     let scaling = match kind {
-        "default" => RopeScaling::None,
+        // Qwen2-VL's rotation in parts is the plain one per part
+        "default" | "mrope" => RopeScaling::None,
         "linear" => RopeScaling::Linear { factor: factor()? },
         "llama3" => {
             let low = num(params, "low_freq_factor").unwrap_or(1.0) as f32;

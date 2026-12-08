@@ -770,7 +770,7 @@ END SUB
 
 ' Attaches a picture (.png .jpg .gif .webp, or an http(s) URL) to the next
 ' question; call it again for more. A model on this computer takes .png .jpg
-' .bmp files, and only one that sees pictures (Gemma 3, 4B or larger, or LLaVA 1.5).
+' .bmp files, and only one that sees pictures (Gemma 3, 4B or larger, LLaVA 1.5 or Qwen2-VL).
 SUB AI_Image (b AS AI, pth AS STRING)
     DIM r AS LONG
     IF AIx_Ready&(b) = 0 THEN EXIT SUB

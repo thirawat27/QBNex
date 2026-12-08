@@ -2100,7 +2100,7 @@ impl Stepper {
     /// Runs the prompt `seq` through the model (as much of its end as fits the
     /// window) and returns the scores of the position after it. `pictures`:
     /// the tokens of each picture of the prompt, in order (a model that sees them).
-    fn start(g: &mut Graph, model: &Model, seq: &[u32], max_new: usize, pictures: &[Vec<f32>]) -> Result<(Stepper, Vec<f32>)> {
+    fn start(g: &mut Graph, model: &Model, seq: &[u32], max_new: usize, pictures: &[decoder::picture::Seen]) -> Result<(Stepper, Vec<f32>)> {
         if let Some(d) = decoder_of(model) {
             let window = d.cfg.context.max(1);
             // room for what this call can use, not the whole context of a long-context model
@@ -2356,7 +2356,7 @@ impl GenSession {
     /// [`GenSession::new`] for a prompt with pictures: `pictures` holds each
     /// one's tokens, in order, for the runs of the picture token in the prompt.
     #[allow(clippy::too_many_arguments)]
-    pub fn with_pictures(g: &mut Graph, model: &Model, tok: Rc<Tokenizer>, prompt_ids: Vec<u32>, max_new: usize, s: Sampling, stop: Vec<u32>, stop_text: Option<String>, pictures: &[Vec<f32>]) -> Result<GenSession> {
+    pub fn with_pictures(g: &mut Graph, model: &Model, tok: Rc<Tokenizer>, prompt_ids: Vec<u32>, max_new: usize, s: Sampling, stop: Vec<u32>, stop_text: Option<String>, pictures: &[decoder::picture::Seen]) -> Result<GenSession> {
         if prompt_ids.is_empty() {
             bail!("generation needs a prompt of at least one token");
         }
