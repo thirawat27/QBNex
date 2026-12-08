@@ -352,9 +352,27 @@ impl GpuWeights {
     }
 }
 
+/// Rows from which a packed matrix is unpacked once and multiplied in tiles, rather
+/// than unpacked again for every row (a training step or a prompt).
+const DENSE_ROWS: usize = 8;
+/// The most values a packed matrix unpacks to that way; a larger one (the output
+/// layer of a big vocabulary) stays packed, so it never needs that much memory.
+const DENSE_MAX: usize = 1 << 26;
+
+/// `w` unpacked to f32 [outputs, inputs] when `t` rows are worth it.
+fn unpacked(w: &GpuMat, t: usize, inputs: usize, outputs: usize) -> Option<Arc<Buf>> {
+    match w {
+        GpuMat::Packed { w, kind, row_bytes } if t >= DENSE_ROWS && inputs * outputs <= DENSE_MAX => Some(k::dequant(w, *kind, *row_bytes, outputs, inputs)),
+        _ => None,
+    }
+}
+
 /// `x` [t, inputs] times the GPU's matrix `w` [outputs, inputs]ᵀ: [t, outputs], read back.
 pub(super) fn times(w: &GpuMat, x: &[f32], t: usize, inputs: usize, outputs: usize) -> Vec<f32> {
     let xb = upload(x);
+    if let Some(d) = unpacked(w, t, inputs, outputs) {
+        return download(&k::matmul(&xb, &d, 1, t, inputs, outputs, false, true, 0, 0));
+    }
     let y = match w {
         GpuMat::Packed { w, kind, row_bytes } => k::qmatvec(&xb, 0, t, inputs, outputs, w, *kind, *row_bytes, None, None),
         GpuMat::Turned(wt) => k::matmul(&xb, wt, 1, t, inputs, outputs, false, false, 0, 0),
@@ -366,6 +384,9 @@ pub(super) fn times(w: &GpuMat, x: &[f32], t: usize, inputs: usize, outputs: usi
 /// `dy` [t, outputs] times the GPU's matrix `w` [outputs, inputs]: [t, inputs], read back.
 pub(super) fn times_back(w: &GpuMat, dy: &[f32], t: usize, inputs: usize, outputs: usize) -> Vec<f32> {
     let gb = upload(dy);
+    if let Some(d) = unpacked(w, t, inputs, outputs) {
+        return download(&k::matmul(&gb, &d, 1, t, outputs, inputs, false, false, 0, 0));
+    }
     let y = match w {
         GpuMat::Packed { w, kind, row_bytes } => k::qmatvec_t(&gb, t, inputs, outputs, w, *kind, *row_bytes),
         GpuMat::Turned(wt) => k::matmul(&gb, wt, 1, t, outputs, inputs, false, true, 0, 0),
@@ -387,6 +408,13 @@ pub(super) fn cache(d: &Decoder, cap: usize) -> (Vec<Arc<Buf>>, Vec<Arc<Buf>>) {
 /// `x` [m, kd] times the projection `wt` (to `n` outputs) plus `bias`, then `res` added.
 #[allow(clippy::too_many_arguments)]
 fn linear(x: &Buf, m: usize, kd: usize, n: usize, wt: &GpuMat, bias: &Buf, res: Option<&Buf>) -> Arc<Buf> {
+    if let Some(d) = unpacked(wt, m, kd, n) {
+        let y = k::matmul_bias(x, &d, bias, m, kd, n, true);
+        return match res {
+            Some(r) => k::binary(r, &y, m * n, 0, 1.0, 0, None),
+            None => y,
+        };
+    }
     match wt {
         GpuMat::Packed { w, kind, row_bytes } => k::qmatvec(x, 0, m, kd, n, w, *kind, *row_bytes, Some(bias), res),
         GpuMat::Turned(wt) | GpuMat::Rows(wt) => {

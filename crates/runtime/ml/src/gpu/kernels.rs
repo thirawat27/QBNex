@@ -651,3 +651,9 @@ pub fn embed_q(ids: &Buf, wq: &Buf, kind: u32, row_bytes: usize, t: usize, c: us
     launch(&sh::EMBED_Q, &[w(count), w(c), kind, w(row_bytes)], &[ids, wq, &o], groups(count));
     o
 }
+
+/// The whole of `wq` (as [`qmatvec`] keeps it) unpacked to f32 [rows, cols].
+pub fn dequant(wq: &Buf, kind: u32, row_bytes: usize, rows: usize, cols: usize) -> Arc<Buf> {
+    let ids: Vec<u32> = (0..rows as u32).collect();
+    embed_q(&super::device::upload_u32(&ids), wq, kind, row_bytes, rows, cols)
+}

@@ -803,6 +803,10 @@ fn quantized_matvec_on_the_gpu_matches_the_cpu() {
         assert!(largest_gap(&one, &want[rows..2 * rows]) <= 1e-4 * want.iter().fold(1.0f32, |a, v| a.max(v.abs())), "{}", kind.name());
         let row = download(&kernels::embed_q(&upload_u32(&[4]), &wq, code, bytes.len() / rows, 1, cols));
         assert_eq!(row, w.row(4), "{}", kind.name());
+        // the whole matrix unpacked, as many rows at once use it
+        let all = download(&kernels::dequant(&wq, code, bytes.len() / rows, rows, cols));
+        let want: Vec<f32> = (0..rows).flat_map(|i| w.row(i)).collect();
+        assert_eq!(all, want, "{}", kind.name());
     }
 }
 
