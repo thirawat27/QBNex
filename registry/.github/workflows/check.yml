@@ -46,7 +46,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/qbit"
-          gh release download --repo "$QBIT_REPO" --pattern 'qbit-*-linux-x64.zip' --dir "$RUNNER_TEMP/qbit"
+          if ! gh release download --repo "$QBIT_REPO" --pattern 'qbit-*-linux-x64.zip' --dir "$RUNNER_TEMP/qbit"; then
+            echo "::error::The newest $QBIT_REPO release has no qbit-*-linux-x64.zip, so packages cannot be checked yet"
+            exit 1
+          fi
           unzip -q "$RUNNER_TEMP"/qbit/qbit-*-linux-x64.zip -d "$RUNNER_TEMP/qbit"
           chmod +x "$RUNNER_TEMP/qbit/qbit"
           echo "$RUNNER_TEMP/qbit" >> "$GITHUB_PATH"
