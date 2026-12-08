@@ -1377,9 +1377,9 @@ def rope_gguf(name, model, config, attention_factor):
     print(f"gguf/tiny_llama_rope_{name}.gguf:", os.path.getsize(gpath), "bytes")
 
 
-def gguf_lowbit():
+def gguf_lowbit(only=None):
     """A one-layer llama with 256-wide rows (the block of the K and i-quants)
-    as Q2_K and IQ4_XS GGUF files, every matrix of random well-formed blocks,
+    as Q2_K, IQ4_XS, Q4_K, Q5_K and Q6_K GGUF files (`only` picks some), every matrix of random well-formed blocks,
     and the logits transformers gives with the weights gguf-py dequantizes from
     them. gguf-py cannot quantize to these types, so the blocks are random."""
     import gguf
@@ -1401,7 +1401,10 @@ def gguf_lowbit():
                          tie_word_embeddings=False, bos_token_id=1, eos_token_id=2, pad_token_id=0)
     # (f16 offsets in a block, range of the scale): scales small enough that
     # the weights come out about the size of a trained model's
-    kinds = {"q2_k": (Q.Q2_K, [80, 82], (0.002, 0.006)), "iq4_xs": (Q.IQ4_XS, [0], (2e-5, 6e-5))}
+    kinds = {"q2_k": (Q.Q2_K, [80, 82], (0.002, 0.006)), "iq4_xs": (Q.IQ4_XS, [0], (2e-5, 6e-5)),
+             "q4_k": (Q.Q4_K, [0, 2], (2e-5, 6e-5)), "q5_k": (Q.Q5_K, [0, 2], (1e-5, 3e-5)),
+             "q6_k": (Q.Q6_K, [208], (5e-6, 1.5e-5))}
+    seeds = {"q2_k": 311, "iq4_xs": 313, "q4_k": 317, "q5_k": 331, "q6_k": 337}
 
     def unpermute(w, n_head, n_head_kv):
         if n_head_kv is not None and n_head != n_head_kv:
@@ -1409,7 +1412,9 @@ def gguf_lowbit():
         return w.reshape(n_head, w.shape[0] // n_head // 2, 2, *w.shape[1:]).swapaxes(1, 2).reshape(w.shape)
 
     for suffix, (qt, scale_at, (lo, hi)) in kinds.items():
-        rng = np.random.default_rng(311 if suffix == "q2_k" else 313)
+        if only is not None and suffix not in only:
+            continue
+        rng = np.random.default_rng(seeds[suffix])
         values, size = GGML_QUANT_SIZES[qt]
 
         def random_matrix(rows, cols):
@@ -1628,7 +1633,7 @@ def tiny_gemma23():
             save_file(vis, os.path.join(vout, "model.safetensors"))
             print("tiny_gemma3_vision:", sorted(os.listdir(vout)))
 
-def tiny_deepseek():
+def tiny_deepseek(only=None):
     """DeepSeek V2 (queries projected directly, experts chosen from the best
     groups by a softmax) and V3 (queries through a smaller width, experts chosen
     by a sigmoid plus a bias), both with latent attention, a dense first block
@@ -1654,11 +1659,19 @@ def tiny_deepseek():
                         dict(q_lora_rank=None, topk_method="group_limited_greedy", routed_scaling_factor=1.5)),
         "deepseek_v3": (tf.DeepseekV3Config, tf.DeepseekV3ForCausalLM,
                         dict(q_lora_rank=24, norm_topk_prob=True, routed_scaling_factor=2.5)),
+        # V3 stretched by YaRN past a trained 8 positions, mscale equal to mscale_all_dim as
+        # in DeepSeek's own configs (GGUF keeps only the second)
+        "deepseek_v3_yarn": (tf.DeepseekV3Config, tf.DeepseekV3ForCausalLM,
+                             dict(q_lora_rank=24, norm_topk_prob=True, routed_scaling_factor=2.5,
+                                  rope_scaling={"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 8,
+                                                "mscale": 0.707, "mscale_all_dim": 0.707, "beta_fast": 32.0, "beta_slow": 1.0})),
     }
     with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
         spm_tokens = json.load(f)
     for fam, (cfg_cls, model_cls, extra) in families.items():
-        v3 = fam == "deepseek_v3"
+        if only is not None and fam not in only:
+            continue
+        v3 = fam.startswith("deepseek_v3")
         out = os.path.join(HERE, f"tiny_{fam}")
         os.makedirs(out, exist_ok=True)
         torch.manual_seed(1234)
@@ -1724,105 +1737,150 @@ def tiny_deepseek():
         print(f"tiny_{fam}:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist(), f"smallest router margin {min(gaps):.2e}")
 
         sd = {k: v.detach().float().numpy() for k, v in model.state_dict().items()}
-        gpath = os.path.join(HERE, "gguf", f"tiny_{fam}_f32.gguf")
-        w = gguf.GGUFWriter(gpath, "deepseek2")
-        a = "deepseek2."
-        w.add_name(f"tiny {fam}")
-        w.add_context_length(config.max_position_embeddings)
-        w.add_embedding_length(config.hidden_size)
-        w.add_block_count(config.num_hidden_layers)
-        w.add_feed_forward_length(config.intermediate_size)
-        w.add_head_count(config.num_attention_heads)
-        w.add_head_count_kv(config.num_attention_heads)
-        w.add_layer_norm_rms_eps(config.rms_norm_eps)
-        w.add_rope_freq_base(10000.0)
-        w.add_rope_dimension_count(config.qk_rope_head_dim)
-        qk = config.qk_nope_head_dim + config.qk_rope_head_dim
-        if v3:
-            # newer converters: the latent's sizes as the key/value lengths, the heads' as *_mla
-            w.add_uint32(a + "attention.key_length", config.kv_lora_rank + config.qk_rope_head_dim)
-            w.add_uint32(a + "attention.value_length", config.kv_lora_rank)
-            w.add_uint32(a + "attention.key_length_mla", qk)
-            w.add_uint32(a + "attention.value_length_mla", config.v_head_dim)
-            w.add_uint32(a + "attention.q_lora_rank", config.q_lora_rank)
-        else:
-            w.add_uint32(a + "attention.key_length", qk)
-            w.add_uint32(a + "attention.value_length", config.v_head_dim)
-        w.add_uint32(a + "attention.kv_lora_rank", config.kv_lora_rank)
-        w.add_uint32(a + "leading_dense_block_count", config.first_k_dense_replace)
-        w.add_uint32(a + "expert_feed_forward_length", config.moe_intermediate_size)
-        w.add_uint32(a + "expert_count", config.n_routed_experts)
-        w.add_uint32(a + "expert_used_count", config.num_experts_per_tok)
-        w.add_uint32(a + "expert_shared_count", config.n_shared_experts)
-        w.add_float32(a + "expert_weights_scale", config.routed_scaling_factor)
-        w.add_bool(a + "expert_weights_norm", bool(v3 and config.norm_topk_prob))
-        w.add_uint32(a + "expert_gating_func", 2 if v3 else 1)
-        w.add_uint32(a + "expert_group_count", config.n_group)
-        w.add_uint32(a + "expert_group_used_count", config.topk_group)
-        w.add_vocab_size(config.vocab_size)
-        w.add_tokenizer_model("llama")
-        w.add_token_list([t[0] for t in spm_tokens])
-        w.add_token_scores([float(t[1]) for t in spm_tokens])
-        w.add_token_types([int(t[2]) for t in spm_tokens])
-        w.add_bos_token_id(1)
-        w.add_eos_token_id(2)
-        w.add_add_bos_token(True)
-        tensors = [("token_embd.weight", sd["model.embed_tokens.weight"])]
-        ef = config.moe_intermediate_size
-        for i in range(config.num_hidden_layers):
-            p, b = f"model.layers.{i}.", f"blk.{i}."
-            tensors += [
-                (b + "attn_norm.weight", sd[p + "input_layernorm.weight"]),
-                (b + "attn_kv_a_mqa.weight", sd[p + "self_attn.kv_a_proj_with_mqa.weight"]),
-                (b + "attn_kv_a_norm.weight", sd[p + "self_attn.kv_a_layernorm.weight"]),
-                (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
-                (b + "ffn_norm.weight", sd[p + "post_attention_layernorm.weight"]),
-            ]
+        # a YaRN model twice: DeepSeek's mscale_all_dim as older converters write it
+        # (times 0.1) and as newer ones do (as it is)
+        scaling = config.rope_parameters if config.rope_parameters.get("rope_type") == "yarn" else None
+        outputs = [(f"tiny_{fam}_f32.gguf", None)]
+        if scaling is not None:
+            m = scaling["mscale_all_dim"]
+            outputs = [(f"tiny_{fam}_f32.gguf", 0.1 * m), (f"tiny_{fam}_new_f32.gguf", m)]
+        for gname, log_mul in outputs:
+            gpath = os.path.join(HERE, "gguf", gname)
+            w = gguf.GGUFWriter(gpath, "deepseek2")
+            a = "deepseek2."
+            w.add_name(f"tiny {fam}")
+            w.add_context_length(config.max_position_embeddings)
+            w.add_embedding_length(config.hidden_size)
+            w.add_block_count(config.num_hidden_layers)
+            w.add_feed_forward_length(config.intermediate_size)
+            w.add_head_count(config.num_attention_heads)
+            w.add_head_count_kv(config.num_attention_heads)
+            w.add_layer_norm_rms_eps(config.rms_norm_eps)
+            w.add_rope_freq_base(10000.0)
+            w.add_rope_dimension_count(config.qk_rope_head_dim)
+            if log_mul is not None:
+                w.add_rope_scaling_type(gguf.RopeScalingType.YARN)
+                w.add_rope_scaling_factor(scaling["factor"])
+                w.add_rope_scaling_orig_ctx_len(scaling["original_max_position_embeddings"])
+                w.add_float32(a + "rope.scaling.yarn_log_multiplier", log_mul)
+            qk = config.qk_nope_head_dim + config.qk_rope_head_dim
             if v3:
-                tensors += [
-                    (b + "attn_q_a.weight", sd[p + "self_attn.q_a_proj.weight"]),
-                    (b + "attn_q_a_norm.weight", sd[p + "self_attn.q_a_layernorm.weight"]),
-                    (b + "attn_q_b.weight", sd[p + "self_attn.q_b_proj.weight"]),
-                ]
-                kv_b = sd[p + "self_attn.kv_b_proj.weight"].reshape(config.num_attention_heads, config.qk_nope_head_dim + config.v_head_dim, -1)
-                tensors += [
-                    (b + "attn_k_b.weight", kv_b[:, :config.qk_nope_head_dim, :].transpose(0, 2, 1)),
-                    (b + "attn_v_b.weight", kv_b[:, config.qk_nope_head_dim:, :]),
-                ]
+                # newer converters: the latent's sizes as the key/value lengths, the heads' as *_mla
+                w.add_uint32(a + "attention.key_length", config.kv_lora_rank + config.qk_rope_head_dim)
+                w.add_uint32(a + "attention.value_length", config.kv_lora_rank)
+                w.add_uint32(a + "attention.key_length_mla", qk)
+                w.add_uint32(a + "attention.value_length_mla", config.v_head_dim)
+                w.add_uint32(a + "attention.q_lora_rank", config.q_lora_rank)
             else:
+                w.add_uint32(a + "attention.key_length", qk)
+                w.add_uint32(a + "attention.value_length", config.v_head_dim)
+            w.add_uint32(a + "attention.kv_lora_rank", config.kv_lora_rank)
+            w.add_uint32(a + "leading_dense_block_count", config.first_k_dense_replace)
+            w.add_uint32(a + "expert_feed_forward_length", config.moe_intermediate_size)
+            w.add_uint32(a + "expert_count", config.n_routed_experts)
+            w.add_uint32(a + "expert_used_count", config.num_experts_per_tok)
+            w.add_uint32(a + "expert_shared_count", config.n_shared_experts)
+            w.add_float32(a + "expert_weights_scale", config.routed_scaling_factor)
+            w.add_bool(a + "expert_weights_norm", bool(v3 and config.norm_topk_prob))
+            w.add_uint32(a + "expert_gating_func", 2 if v3 else 1)
+            w.add_uint32(a + "expert_group_count", config.n_group)
+            w.add_uint32(a + "expert_group_used_count", config.topk_group)
+            w.add_vocab_size(config.vocab_size)
+            w.add_tokenizer_model("llama")
+            w.add_token_list([t[0] for t in spm_tokens])
+            w.add_token_scores([float(t[1]) for t in spm_tokens])
+            w.add_token_types([int(t[2]) for t in spm_tokens])
+            w.add_bos_token_id(1)
+            w.add_eos_token_id(2)
+            w.add_add_bos_token(True)
+            tensors = [("token_embd.weight", sd["model.embed_tokens.weight"])]
+            ef = config.moe_intermediate_size
+            for i in range(config.num_hidden_layers):
+                p, b = f"model.layers.{i}.", f"blk.{i}."
                 tensors += [
-                    (b + "attn_q.weight", sd[p + "self_attn.q_proj.weight"]),
-                    (b + "attn_kv_b.weight", sd[p + "self_attn.kv_b_proj.weight"]),
+                    (b + "attn_norm.weight", sd[p + "input_layernorm.weight"]),
+                    (b + "attn_kv_a_mqa.weight", sd[p + "self_attn.kv_a_proj_with_mqa.weight"]),
+                    (b + "attn_kv_a_norm.weight", sd[p + "self_attn.kv_a_layernorm.weight"]),
+                    (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
+                    (b + "ffn_norm.weight", sd[p + "post_attention_layernorm.weight"]),
                 ]
-            if i < config.first_k_dense_replace:
+                if v3:
+                    tensors += [
+                        (b + "attn_q_a.weight", sd[p + "self_attn.q_a_proj.weight"]),
+                        (b + "attn_q_a_norm.weight", sd[p + "self_attn.q_a_layernorm.weight"]),
+                        (b + "attn_q_b.weight", sd[p + "self_attn.q_b_proj.weight"]),
+                    ]
+                    kv_b = sd[p + "self_attn.kv_b_proj.weight"].reshape(config.num_attention_heads, config.qk_nope_head_dim + config.v_head_dim, -1)
+                    tensors += [
+                        (b + "attn_k_b.weight", kv_b[:, :config.qk_nope_head_dim, :].transpose(0, 2, 1)),
+                        (b + "attn_v_b.weight", kv_b[:, config.qk_nope_head_dim:, :]),
+                    ]
+                else:
+                    tensors += [
+                        (b + "attn_q.weight", sd[p + "self_attn.q_proj.weight"]),
+                        (b + "attn_kv_b.weight", sd[p + "self_attn.kv_b_proj.weight"]),
+                    ]
+                if i < config.first_k_dense_replace:
+                    tensors += [
+                        (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
+                        (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
+                        (b + "ffn_down.weight", sd[p + "mlp.down_proj.weight"]),
+                    ]
+                    continue
+                gate_up = sd[p + "mlp.experts.gate_up_proj"]
                 tensors += [
-                    (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
-                    (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
-                    (b + "ffn_down.weight", sd[p + "mlp.down_proj.weight"]),
+                    (b + "ffn_gate_inp.weight", sd[p + "mlp.gate.weight"]),
+                    (b + "ffn_gate_exps.weight", gate_up[:, :ef]),
+                    (b + "ffn_up_exps.weight", gate_up[:, ef:]),
+                    (b + "ffn_down_exps.weight", sd[p + "mlp.experts.down_proj"]),
+                    (b + "ffn_gate_shexp.weight", sd[p + "mlp.shared_experts.gate_proj.weight"]),
+                    (b + "ffn_up_shexp.weight", sd[p + "mlp.shared_experts.up_proj.weight"]),
+                    (b + "ffn_down_shexp.weight", sd[p + "mlp.shared_experts.down_proj.weight"]),
                 ]
-                continue
-            gate_up = sd[p + "mlp.experts.gate_up_proj"]
-            tensors += [
-                (b + "ffn_gate_inp.weight", sd[p + "mlp.gate.weight"]),
-                (b + "ffn_gate_exps.weight", gate_up[:, :ef]),
-                (b + "ffn_up_exps.weight", gate_up[:, ef:]),
-                (b + "ffn_down_exps.weight", sd[p + "mlp.experts.down_proj"]),
-                (b + "ffn_gate_shexp.weight", sd[p + "mlp.shared_experts.gate_proj.weight"]),
-                (b + "ffn_up_shexp.weight", sd[p + "mlp.shared_experts.up_proj.weight"]),
-                (b + "ffn_down_shexp.weight", sd[p + "mlp.shared_experts.down_proj.weight"]),
-            ]
-            if v3:
-                tensors += [(b + "exp_probs_b.bias", sd[p + "mlp.gate.e_score_correction_bias"])]
-        tensors += [("output_norm.weight", sd["model.norm.weight"]), ("output.weight", sd["lm_head.weight"])]
-        for name, arr in tensors:
-            w.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
-        w.write_header_to_file()
-        w.write_kv_data_to_file()
-        w.write_tensors_to_file()
-        w.close()
-        print(f"gguf/tiny_{fam}_f32.gguf:", os.path.getsize(gpath), "bytes")
+                if v3:
+                    tensors += [(b + "exp_probs_b.bias", sd[p + "mlp.gate.e_score_correction_bias"])]
+            tensors += [("output_norm.weight", sd["model.norm.weight"]), ("output.weight", sd["lm_head.weight"])]
+            for name, arr in tensors:
+                w.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+            w.write_header_to_file()
+            w.write_kv_data_to_file()
+            w.write_tensors_to_file()
+            w.close()
+            print(f"gguf/{gname}:", os.path.getsize(gpath), "bytes")
 
-def lora_reference():
+def real_yarn():
+    """A real model with YaRN, for the ignored test that checks it: the GGUF
+    file named by QBNEX_REAL_GGUF (a Qwen3, say) loaded by transformers, saved
+    as a folder in QBNEX_REAL_OUT with YaRN added to its config (factor 4 past
+    a trained 32 positions, so the stretching is in use within the 96 ids), and
+    transformers' logits for those ids in parity.safetensors there. Nothing of
+    it is committed: the folder holds the whole model."""
+    import transformers as tf
+
+    src, out = os.environ["QBNEX_REAL_GGUF"], os.environ["QBNEX_REAL_OUT"]
+    model = tf.AutoModelForCausalLM.from_pretrained(os.path.dirname(src), gguf_file=os.path.basename(src), dtype=torch.float32)
+    model.save_pretrained(out, safe_serialization=True)
+    path = os.path.join(out, "config.json")
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    theta = (cfg.get("rope_parameters") or {}).get("rope_theta", cfg.get("rope_theta", 10000.0))
+    cfg["rope_parameters"] = {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 32, "rope_theta": theta}
+    cfg.pop("rope_scaling", None)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    g = torch.Generator().manual_seed(77)
+    ids = torch.randint(3, cfg["vocab_size"] - 1, (1, 96), generator=g)
+    with torch.no_grad():
+        plain = model(ids, use_cache=False).logits.float()
+        del model
+        yarn = tf.AutoModelForCausalLM.from_pretrained(out, dtype=torch.float32).eval()
+        logits = yarn(ids, use_cache=False).logits.float()
+    save_file({"ids": ids.float().contiguous(), "logits": logits.contiguous()}, os.path.join(out, "parity.safetensors"))
+    print(f"{out}: attention factor {yarn.model.rotary_emb.attention_scaling}, "
+          f"YaRN against none {(logits - plain).abs().max().item():.3f}")
+
+
+def lora_reference(only=None):
     """LoRA adapters on tiny models, written as PEFT writes them
     (adapter_model.safetensors with base_model.model.model.layers.{i}...lora_A/B
     names and adapter_config.json), and what transformers gives with them: the
@@ -1832,7 +1890,9 @@ def lora_reference():
     holds the token ids, the scores, and the gradients of the summed
     cross-entropy of the tokens after the first five (the answer) with respect
     to every A and B (named grad.<tensor name>). Phi-3 has its adapters on its
-    joined qkv_proj and gate_up_proj, as PEFT puts them there."""
+    joined qkv_proj and gate_up_proj, as PEFT puts them there. DeepSeek V2 and
+    V3 have theirs on the latent attention's q_a_proj, q_b_proj (or q_proj),
+    kv_a_proj_with_mqa, kv_b_proj and o_proj."""
     from transformers import AutoModelForCausalLM
 
     ids = torch.tensor([[1, 17, 42, 9, 63, 5, 88, 23, 2]], dtype=torch.long)
@@ -1843,9 +1903,16 @@ def lora_reference():
         "gemma2": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
         "phi3": ["qkv_proj", "o_proj", "gate_up_proj", "down_proj"],
         "mixtral": ["q_proj", "k_proj", "v_proj", "o_proj"],
+        # latent attention: V2 projects queries directly, V3 through a smaller width
+        "deepseek_v2": ["q_proj", "kv_a_proj_with_mqa", "kv_b_proj", "o_proj"],
+        "deepseek_v3": ["q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj", "o_proj"],
     }
-    for fam, targets in families.items():
+    for fam, targets in (families.items() if only is None else [(f, families[f]) for f in only]):
         model = AutoModelForCausalLM.from_pretrained(os.path.join(HERE, f"tiny_{fam}"), attn_implementation="eager").eval()
+        for layer in model.model.layers:
+            if hasattr(layer.mlp, "experts") and hasattr(model.config, "n_routed_experts"):
+                # transformers 5.8 reads num_experts in group_limited_greedy but never sets it
+                layer.mlp.num_experts = model.config.n_routed_experts
         for p in model.parameters():
             p.requires_grad_(False)
         torch.manual_seed(77)
@@ -1890,14 +1957,20 @@ def lora_reference():
 PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "decoders": tiny_decoders,
          "tokenizers": tokenizers_newer, "gguf": gguf_files, "templates": chat_templates, "mixtral": tiny_mixtral,
          "rope": rope_scaling, "gguf_lowbit": gguf_lowbit, "gemma23": tiny_gemma23, "deepseek": tiny_deepseek,
+         "real_yarn": real_yarn,
+         "deepseek_yarn": lambda: tiny_deepseek({"deepseek_v3_yarn"}),
+         "gguf_k": lambda: gguf_lowbit({"q4_k", "q5_k", "q6_k"}),
+         "lora_deepseek": lambda: lora_reference(["deepseek_v2", "deepseek_v3"]),
          "lora": lora_reference}
+# made only when named: a real model, and parts of others that remake only what is new
+ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek"}
 
 if __name__ == "__main__":
     import sys
 
-    # with no names every part is made; name parts to remake only those
-    # (python make_fixtures.py configs quant decoders)
-    names = sys.argv[1:] or list(PARTS)
+    # with no names every part but those ON_REQUEST is made; name parts to
+    # remake only those (python make_fixtures.py configs quant decoders)
+    names = sys.argv[1:] or [n for n in PARTS if n not in ON_REQUEST]
     unknown = [n for n in names if n not in PARTS]
     if unknown:
         raise SystemExit(f"unknown part(s) {unknown}; choose from {list(PARTS)}")

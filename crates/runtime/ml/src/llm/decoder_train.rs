@@ -13,9 +13,10 @@
 
 use rayon::prelude::*;
 
-use super::lora::{Lora, check_model};
-use super::{Decoder, Moe, rms_norm, rms_norm_in_place, rotate, route};
-use crate::llm::arch::{Act, Router};
+use super::lora::{KV_A, KV_B, Lora, N, Q_A, Q_B};
+use super::mla::MlaWeights;
+use super::{Decoder, Expert, Moe, rms_norm, rms_norm_in_place, rotate, route};
+use crate::llm::arch::{Act, Mla, Router};
 use crate::llm::weights::{Matrix, dot};
 use crate::{Result, bail};
 
@@ -25,15 +26,6 @@ use crate::{Result, bail};
 pub struct Example {
     pub ids: Vec<u32>,
     pub answer_from: usize,
-}
-
-/// Refuses the models this training does not cover.
-pub fn check(d: &Decoder) -> Result<()> {
-    check_model(d)?;
-    if d.cfg.experts.is_some() && !matches!(d.cfg.router, Router::Softmax) {
-        bail!("{} models cannot be trained here yet: their experts are chosen in groups (Mixtral's mixture can)", d.cfg.arch);
-    }
-    Ok(())
 }
 
 /// What the backward pass needs of one block.
@@ -64,13 +56,30 @@ struct Tape {
     u: Vec<f32>,
     h: Vec<f32>,
     /// Each adapter's x·Aᵀ.
-    xa: [Vec<f32>; 7],
+    xa: [Vec<f32>; N],
     /// The attention's and the feed-forward part's outputs before their own
     /// norm (Gemma 2 and 3).
     o_raw: Vec<f32>,
     f_raw: Vec<f32>,
     /// The experts' part of a block of experts.
     moe: Option<MoeTape>,
+    /// Latent attention's own steps (then `q` holds the rotated queries and
+    /// `p` and `att` the probabilities and the heads' outputs).
+    mla: Option<MlaTape>,
+}
+
+/// What the backward pass needs of latent attention: the small width of the
+/// queries before and after its norm, kv_a's output, the normalized latent,
+/// the rotated key part shared by the heads, and the latent times kv_b (each
+/// head's key part, then its values).
+#[derive(Default)]
+struct MlaTape {
+    qa_raw: Vec<f32>,
+    qa: Vec<f32>,
+    kv_raw: Vec<f32>,
+    lat: Vec<f32>,
+    kr: Vec<f32>,
+    kv: Vec<f32>,
 }
 
 /// What one expert did in a block of experts: the tokens routed to it, their
@@ -89,6 +98,10 @@ struct MoeTape {
     experts: Vec<ExpertTape>,
     /// Per token: each chosen expert, the token's row in its tape, and its weight.
     chosen: Vec<Vec<(usize, usize, f32)>>,
+    /// The router's scores [t, experts].
+    logits: Vec<f32>,
+    /// The part every token goes through (DeepSeek).
+    shared: Option<ExpertTape>,
 }
 
 /// The forward pass of one example.
@@ -115,13 +128,41 @@ fn rope_rows(r: &super::RopeTables, t: usize) -> (Vec<f32>, Vec<f32>) {
     }
 }
 
-/// The experts' part of a block for the normalized input `b` [t, dim]:
-/// Mixtral's mixture, its output and what its backward pass needs.
+/// One expert on the `m` rows `et.x`: its activations and outputs into `et`.
+fn expert_fwd(d: &Decoder, e: &Expert, et: &mut ExpertTape, m: usize) {
+    let a = d.cfg.act;
+    et.g = frozen(d, &e.gate, &et.x, m);
+    et.u = frozen(d, &e.up, &et.x, m);
+    et.h = et.g.iter().zip(&et.u).map(|(&g, &u)| act(a, g).0 * u).collect();
+    et.y = frozen(d, &e.down, &et.h, m);
+}
+
+/// The gradient of an expert's input rows for `dy`, a row per row of `et.x`.
+fn expert_back(d: &Decoder, e: &Expert, et: &ExpertTape, dy: &[f32], m: usize) -> Vec<f32> {
+    let a = d.cfg.act;
+    let f = e.gate.rows;
+    let mut dh = vec![0.0f32; m * f];
+    frozen_back(d, &e.down, dy, m, &mut dh);
+    let (mut dg, mut du) = (vec![0.0f32; m * f], vec![0.0f32; m * f]);
+    for j in 0..m * f {
+        let (v, slope) = act(a, et.g[j]);
+        dg[j] = dh[j] * et.u[j] * slope;
+        du[j] = dh[j] * v;
+    }
+    let mut dx = vec![0.0f32; et.x.len()];
+    frozen_back(d, &e.gate, &dg, m, &mut dx);
+    frozen_back(d, &e.up, &du, m, &mut dx);
+    dx
+}
+
+/// The experts' part of a block for the normalized input `b` [t, dim]: its
+/// output and what its backward pass needs. The router is Mixtral's or
+/// DeepSeek's, as [`route`] chooses; DeepSeek's shared expert sees every token.
 fn moe_fwd(moe: &Moe, d: &Decoder, b: &[f32], t: usize) -> (Vec<f32>, MoeTape) {
     let c = &d.cfg;
     let (dim, n) = (c.dim, moe.experts.len());
     let k = c.experts.map_or(1, |e| e.1);
-    let logits = frozen(&moe.router, b, t);
+    let logits = frozen(d, &moe.router, b, t);
     let mut experts: Vec<ExpertTape> = (0..n).map(|_| ExpertTape::default()).collect();
     let mut chosen = vec![Vec::with_capacity(k); t];
     for i in 0..t {
@@ -133,38 +174,77 @@ fn moe_fwd(moe: &Moe, d: &Decoder, b: &[f32], t: usize) -> (Vec<f32>, MoeTape) {
             e.x.extend_from_slice(&b[i * dim..(i + 1) * dim]);
         }
     }
-    for (e, et) in moe.experts.iter().zip(&mut experts) {
+    experts.par_iter_mut().zip(&moe.experts).filter(|(et, _)| !et.tokens.is_empty()).for_each(|(et, e)| {
         let m = et.tokens.len();
-        if m == 0 {
-            continue;
-        }
-        et.g = frozen(&e.gate, &et.x, m);
-        et.u = frozen(&e.up, &et.x, m);
-        et.h = et.g.iter().zip(&et.u).map(|(&g, &u)| act(c.act, g).0 * u).collect();
-        et.y = frozen(&e.down, &et.h, m);
-    }
+        expert_fwd(d, e, et, m);
+    });
     let mut f = vec![0.0f32; t * dim];
     for (i, ch) in chosen.iter().enumerate() {
         for &(e, row, w) in ch {
             f[i * dim..(i + 1) * dim].iter_mut().zip(&experts[e].y[row * dim..(row + 1) * dim]).for_each(|(o, &y)| *o += w * y);
         }
     }
-    (f, MoeTape { experts, chosen })
+    let shared = moe.shared.as_ref().map(|sh| {
+        let mut et = ExpertTape { tokens: (0..t).collect(), x: b.to_vec(), ..ExpertTape::default() };
+        expert_fwd(d, sh, &mut et, t);
+        f.iter_mut().zip(&et.y).for_each(|(o, &y)| *o += y);
+        et
+    });
+    (f, MoeTape { experts, chosen, logits, shared })
+}
+
+/// The gradient of the router's scores of one token for `dw`, the gradient
+/// of the chosen experts' weights `ch`, added to `dl` (the token's row).
+fn router_back(router: &Router, logits: &[f32], ch: &[(usize, usize, f32)], dw: &[f32], dl: &mut [f32]) {
+    match *router {
+        // a softmax over the chosen experts' scores
+        Router::Softmax => {
+            let mean: f32 = ch.iter().zip(dw).map(|(&(_, _, w), &g)| w * g).sum();
+            for (&(e, _, w), &g) in ch.iter().zip(dw) {
+                dl[e] += w * (g - mean);
+            }
+        }
+        // DeepSeek: each weight is scale·r (over the sum of the chosen r with
+        // norm), r a sigmoid of the score or a softmax over every expert's
+        Router::Deepseek { sigmoid, norm, scale, .. } => {
+            let r: Vec<f32> = if sigmoid {
+                logits.iter().map(|&l| 1.0 / (1.0 + (-l).exp())).collect()
+            } else {
+                let m = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let e: Vec<f32> = logits.iter().map(|&l| (l - m).exp()).collect();
+                let s: f32 = e.iter().sum();
+                e.iter().map(|v| v / s).collect()
+            };
+            let (total, mixed) = if norm {
+                (ch.iter().map(|&(e, _, _)| r[e]).sum::<f32>() + 1e-20, ch.iter().zip(dw).map(|(&(e, _, _), &g)| g * r[e]).sum::<f32>())
+            } else {
+                (1.0, 0.0)
+            };
+            let dr: Vec<f32> = dw.iter().map(|&g| scale * (g / total - mixed / (total * total))).collect();
+            if sigmoid {
+                for (&(e, _, _), &g) in ch.iter().zip(&dr) {
+                    dl[e] += g * r[e] * (1.0 - r[e]);
+                }
+            } else {
+                let through: f32 = ch.iter().zip(&dr).map(|(&(e, _, _), &g)| g * r[e]).sum();
+                for (&(e, _, _), &g) in ch.iter().zip(&dr) {
+                    dl[e] += g * r[e];
+                }
+                dl.iter_mut().zip(&r).for_each(|(d, &p)| *d -= p * through);
+            }
+        }
+    }
 }
 
 /// The backward pass of the experts' part: `db` += the gradient of its input for `df`.
 fn moe_back(moe: &Moe, d: &Decoder, tape: &MoeTape, df: &[f32], t: usize, db: &mut [f32]) {
     let c = &d.cfg;
     let (dim, n) = (c.dim, moe.experts.len());
-    // the weights are a softmax over the chosen experts' router scores
     let mut dlogits = vec![0.0f32; t * n];
     for (i, ch) in tape.chosen.iter().enumerate() {
         let dfi = &df[i * dim..(i + 1) * dim];
         let dw: Vec<f32> = ch.iter().map(|&(e, row, _)| dot(dfi, &tape.experts[e].y[row * dim..(row + 1) * dim])).collect();
-        let mean: f32 = ch.iter().zip(&dw).map(|(&(_, _, w), &g)| w * g).sum();
-        for (&(e, _, w), &g) in ch.iter().zip(&dw) {
-            dlogits[i * n + e] += w * (g - mean);
-        }
+        router_back(&c.router, &tape.logits[i * n..(i + 1) * n], ch, &dw, &mut dlogits[i * n..(i + 1) * n]);
     }
     let mut dy: Vec<Vec<f32>> = tape.experts.iter().map(|e| vec![0.0f32; e.tokens.len() * dim]).collect();
     for (i, ch) in tape.chosen.iter().enumerate() {
@@ -172,40 +252,234 @@ fn moe_back(moe: &Moe, d: &Decoder, tape: &MoeTape, df: &[f32], t: usize, db: &m
             dy[e][row * dim..(row + 1) * dim].iter_mut().zip(&df[i * dim..(i + 1) * dim]).for_each(|(a, &g)| *a += w * g);
         }
     }
-    for ((e, et), dye) in moe.experts.iter().zip(&tape.experts).zip(&dy) {
-        let m = et.tokens.len();
-        if m == 0 {
-            continue;
-        }
-        let f = e.gate.rows;
-        let mut dh = vec![0.0f32; m * f];
-        frozen_back(&e.down, dye, m, &mut dh);
-        let (mut dg, mut du) = (vec![0.0f32; m * f], vec![0.0f32; m * f]);
-        for j in 0..m * f {
-            let (a, slope) = act(c.act, et.g[j]);
-            dg[j] = dh[j] * et.u[j] * slope;
-            du[j] = dh[j] * a;
-        }
-        let mut dx = vec![0.0f32; m * dim];
-        frozen_back(&e.gate, &dg, m, &mut dx);
-        frozen_back(&e.up, &du, m, &mut dx);
+    let dxs: Vec<Option<Vec<f32>>> = moe
+        .experts
+        .par_iter()
+        .zip(&tape.experts)
+        .zip(&dy)
+        .map(|((e, et), dye)| (!et.tokens.is_empty()).then(|| expert_back(d, e, et, dye, et.tokens.len())))
+        .collect();
+    for (et, dx) in tape.experts.iter().zip(&dxs) {
+        let Some(dx) = dx else { continue };
         for (row, &i) in et.tokens.iter().enumerate() {
             db[i * dim..(i + 1) * dim].iter_mut().zip(&dx[row * dim..(row + 1) * dim]).for_each(|(a, &g)| *a += g);
         }
     }
-    frozen_back(&moe.router, &dlogits, t, db);
+    if let (Some(sh), Some(st)) = (&moe.shared, &tape.shared) {
+        let dx = expert_back(d, sh, st, df, t);
+        db.iter_mut().zip(&dx).for_each(|(a, &g)| *a += g);
+    }
+    frozen_back(d, &moe.router, &dlogits, t, db);
+}
+/// `x` [t, cols] times `w` [rows, cols] (f32, row-major)ᵀ: [t, rows].
+fn dense(w: &[f32], cols: usize, x: &[f32], t: usize) -> Vec<f32> {
+    let rows = w.len() / cols;
+    let mut y = vec![0.0f32; t * rows];
+    y.par_chunks_mut(rows).zip(x.par_chunks(cols)).for_each(|(yr, xr)| {
+        for (o, wr) in yr.iter_mut().zip(w.chunks_exact(cols)) {
+            *o = dot(xr, wr);
+        }
+    });
+    y
 }
 
-/// `x` [t, inputs] times the frozen `w` [outputs, inputs]ᵀ: [t, outputs].
-fn frozen(w: &Matrix, x: &[f32], t: usize) -> Vec<f32> {
+/// `dx` [t, cols] += `dy` [t, rows] times `w` [rows, cols].
+fn dense_back(w: &[f32], cols: usize, dy: &[f32], t: usize, dx: &mut [f32]) {
+    let rows = w.len() / cols;
+    dx[..t * cols].par_chunks_mut(cols).zip(dy.par_chunks(rows)).for_each(|(dr, gr)| {
+        for (&g, wr) in gr.iter().zip(w.chunks_exact(cols)) {
+            if g != 0.0 {
+                dr.iter_mut().zip(wr).for_each(|(d, &v)| *d += g * v);
+            }
+        }
+    });
+}
+
+/// DeepSeek's latent attention for the normalized rows `a` [t, dim]: the
+/// heads' outputs [t, heads * v], keeping what the backward pass needs in
+/// `tp`. Unlike inference, each head's keys and values are made from the
+/// latent (kv_b, plus its adapter), as transformers does.
+#[allow(clippy::too_many_arguments)]
+fn mla_fwd(d: &Decoder, lora: &Lora, li: usize, w: &MlaWeights, q_direct: &Matrix, m: &Mla, tp: &mut Tape, t: usize, cos: &[f32], sin: &[f32]) -> Vec<f32> {
+    let c = &d.cfg;
+    let (heads, qk, row, lat, half) = (c.heads, m.nope + m.rope, m.kv_lora + m.rope, m.kv_lora, m.rope / 2);
+    let per = m.nope + m.v;
+    let mut mt = MlaTape::default();
+    let mut q = match &w.q_a {
+        Some((qa_w, an, qb)) => {
+            let mut qa = frozen(d, qa_w, &tp.a, t);
+            lora_fwd(lora, li, Q_A, &tp.a, t, &mut qa, &mut tp.xa[Q_A]);
+            mt.qa_raw = qa.clone();
+            rms_norm_in_place(&mut qa, an, c.eps, false);
+            let mut q = frozen(d, qb, &qa, t);
+            lora_fwd(lora, li, Q_B, &qa, t, &mut q, &mut tp.xa[Q_B]);
+            mt.qa = qa;
+            q
+        }
+        None => {
+            let mut q = frozen(d, q_direct, &tp.a, t);
+            lora_fwd(lora, li, 0, &tp.a, t, &mut q, &mut tp.xa[0]);
+            q
+        }
+    };
+    let mut kv = frozen(d, &w.kv_a, &tp.a, t);
+    lora_fwd(lora, li, KV_A, &tp.a, t, &mut kv, &mut tp.xa[KV_A]);
+    mt.kv_raw = kv.clone();
+    mt.lat = vec![0.0f32; t * lat];
+    mt.kr = vec![0.0f32; t * m.rope];
+    for i in 0..t {
+        let (cs, sn) = (&cos[i * half..(i + 1) * half], &sin[i * half..(i + 1) * half]);
+        let l = &mut mt.lat[i * lat..(i + 1) * lat];
+        l.copy_from_slice(&kv[i * row..i * row + lat]);
+        rms_norm_in_place(l, &w.kv_a_norm, c.eps, false);
+        let kr = &mut mt.kr[i * m.rope..(i + 1) * m.rope];
+        kr.copy_from_slice(&kv[i * row + lat..(i + 1) * row]);
+        rotate(kr, cs, sn, c.rope.style);
+        for h in 0..heads {
+            let at = (i * heads + h) * qk + m.nope;
+            rotate(&mut q[at..at + m.rope], cs, sn, c.rope.style);
+        }
+    }
+    mt.kv = dense(&w.kv_b, lat, &mt.lat, t);
+    lora_fwd(lora, li, KV_B, &mt.lat, t, &mut mt.kv, &mut tp.xa[KV_B]);
+    let scale = c.scale();
+    let mut p = vec![0.0f32; heads * t * t];
+    let (qr, kv, kr) = (&q, &mt.kv, &mt.kr);
+    p.par_chunks_mut(t * t).zip(0..heads).for_each(|(ph, h)| {
+        for i in 0..t {
+            let qh = &qr[(i * heads + h) * qk..(i * heads + h + 1) * qk];
+            let row = &mut ph[i * t..(i + 1) * t];
+            let mut mx = f32::NEG_INFINITY;
+            for j in 0..=i {
+                let kn = &kv[j * heads * per + h * per..j * heads * per + h * per + m.nope];
+                row[j] = (dot(&qh[..m.nope], kn) + dot(&qh[m.nope..], &kr[j * m.rope..(j + 1) * m.rope])) * scale;
+                mx = mx.max(row[j]);
+            }
+            let mut sum = 0.0;
+            for v in &mut row[..=i] {
+                *v = (*v - mx).exp();
+                sum += *v;
+            }
+            row[..=i].iter_mut().for_each(|v| *v /= sum);
+        }
+    });
+    let mut att = vec![0.0f32; t * heads * m.v];
+    att.par_chunks_mut(m.v).enumerate().for_each(|(ci, out)| {
+        let (i, h) = (ci / heads, ci % heads);
+        for j in 0..=i {
+            let pj = p[h * t * t + i * t + j];
+            let at = j * heads * per + h * per + m.nope;
+            out.iter_mut().zip(&kv[at..at + m.v]).for_each(|(o, &x)| *o += pj * x);
+        }
+    });
+    tp.q = q;
+    tp.p = p;
+    tp.mla = Some(mt);
+    att
+}
+
+/// The backward pass of latent attention from `datt`, the gradient of the
+/// heads' outputs: adapter gradients into `gr`, the gradient of the
+/// normalized input added to `da`.
+#[allow(clippy::too_many_arguments)]
+fn mla_back(d: &Decoder, lora: &Lora, li: usize, w: &MlaWeights, q_direct: &Matrix, m: &Mla, tp: &Tape, datt: &[f32], t: usize, cos: &[f32], neg_sin: &[f32], gr: &mut Grads, da: &mut [f32]) {
+    let c = &d.cfg;
+    let Some(mt) = &tp.mla else { return };
+    let (heads, qk, row, lat, half) = (c.heads, m.nope + m.rope, m.kv_lora + m.rope, m.kv_lora, m.rope / 2);
+    let per = m.nope + m.v;
+    let scale = c.scale();
+    let (mut dq, mut dkv, mut dkr) = (vec![0.0f32; t * heads * qk], vec![0.0f32; t * heads * per], vec![0.0f32; t * m.rope]);
+    let mut dp = vec![0.0f32; t];
+    for h in 0..heads {
+        let ph = &tp.p[h * t * t..(h + 1) * t * t];
+        for i in 0..t {
+            let doh = &datt[(i * heads + h) * m.v..(i * heads + h + 1) * m.v];
+            let prow = &ph[i * t..(i + 1) * t];
+            let mut s = 0.0f32;
+            for j in 0..=i {
+                let vj = j * heads * per + h * per + m.nope;
+                dp[j] = dot(doh, &mt.kv[vj..vj + m.v]);
+                s += prow[j] * dp[j];
+                dkv[vj..vj + m.v].iter_mut().zip(doh).for_each(|(a, &b)| *a += prow[j] * b);
+            }
+            let qi = (i * heads + h) * qk;
+            for j in 0..=i {
+                let ds = prow[j] * (dp[j] - s) * scale;
+                if ds == 0.0 {
+                    continue;
+                }
+                let kj = j * heads * per + h * per;
+                let rj = j * m.rope;
+                for e in 0..m.nope {
+                    dq[qi + e] += ds * mt.kv[kj + e];
+                    dkv[kj + e] += ds * tp.q[qi + e];
+                }
+                for e in 0..m.rope {
+                    dq[qi + m.nope + e] += ds * mt.kr[rj + e];
+                    dkr[rj + e] += ds * tp.q[qi + m.nope + e];
+                }
+            }
+        }
+    }
+    // the latent: through kv_b and its adapter, then the latent's norm
+    let mut dlat = vec![0.0f32; t * lat];
+    dense_back(&w.kv_b, lat, &dkv, t, &mut dlat);
+    lora_back(lora, li, KV_B, &mt.lat, &tp.xa[KV_B], &dkv, t, gr, &mut dlat);
+    let mut dkv_raw = vec![0.0f32; t * row];
+    for i in 0..t {
+        let (cs, sn) = (&cos[i * half..(i + 1) * half], &neg_sin[i * half..(i + 1) * half]);
+        let r = &mut dkv_raw[i * row..(i + 1) * row];
+        rms_norm_back(&mt.kv_raw[i * row..i * row + lat], &w.kv_a_norm, c.eps, false, &dlat[i * lat..(i + 1) * lat], &mut r[..lat]);
+        r[lat..].copy_from_slice(&dkr[i * m.rope..(i + 1) * m.rope]);
+        rotate(&mut r[lat..], cs, sn, c.rope.style);
+        for h in 0..heads {
+            let at = (i * heads + h) * qk + m.nope;
+            rotate(&mut dq[at..at + m.rope], cs, sn, c.rope.style);
+        }
+    }
+    frozen_back(d, &w.kv_a, &dkv_raw, t, da);
+    lora_back(lora, li, KV_A, &tp.a, &tp.xa[KV_A], &dkv_raw, t, gr, da);
+    match &w.q_a {
+        Some((qa_w, an, qb)) => {
+            let mut dqa = vec![0.0f32; mt.qa.len()];
+            frozen_back(d, qb, &dq, t, &mut dqa);
+            lora_back(lora, li, Q_B, &mt.qa, &tp.xa[Q_B], &dq, t, gr, &mut dqa);
+            let mut dqa_raw = vec![0.0f32; dqa.len()];
+            rms_norm_back(&mt.qa_raw, an, c.eps, false, &dqa, &mut dqa_raw);
+            frozen_back(d, qa_w, &dqa_raw, t, da);
+            lora_back(lora, li, Q_A, &tp.a, &tp.xa[Q_A], &dqa_raw, t, gr, da);
+        }
+        None => {
+            frozen_back(d, q_direct, &dq, t, da);
+            lora_back(lora, li, 0, &tp.a, &tp.xa[0], &dq, t, gr, da);
+        }
+    }
+}
+
+/// `x` [t, inputs] times the frozen `w` [outputs, inputs]ᵀ: [t, outputs],
+/// on the GPU when the model is there.
+fn frozen(d: &Decoder, w: &Matrix, x: &[f32], t: usize) -> Vec<f32> {
+    if let Some(g) = d.gpu_weights()
+        && let Some(gm) = g.find(d, w)
+    {
+        return super::gpu::times(gm, x, t, w.cols, w.rows);
+    }
     let mut y = vec![0.0; t * w.rows];
     w.matmul_t_into(x, t, &mut y);
     y
 }
 
-/// `dx` [t, inputs] += `dy` [t, outputs] times the frozen `w` [outputs, inputs].
-fn frozen_back(w: &Matrix, dy: &[f32], t: usize, dx: &mut [f32]) {
+/// `dx` [t, inputs] += `dy` [t, outputs] times the frozen `w` [outputs, inputs],
+/// on the GPU when the model is there.
+fn frozen_back(d: &Decoder, w: &Matrix, dy: &[f32], t: usize, dx: &mut [f32]) {
     let (n, k) = (w.rows, w.cols);
+    if let Some(g) = d.gpu_weights()
+        && let Some(gm) = g.find(d, w)
+    {
+        let got = super::gpu::times_back(gm, dy, t, k, n);
+        dx[..t * k].iter_mut().zip(&got).for_each(|(a, &b)| *a += b);
+        return;
+    }
     // one sum per thread over its share of the rows (each row unpacked once),
     // then the sums added up a slice of dx at a time
     let shares = rayon::current_num_threads().clamp(1, n.max(1));
@@ -274,11 +548,12 @@ pub type PairGrads = Option<(Vec<f32>, Vec<f32>)>;
 
 /// Gradients of every adapter, shaped as the adapter.
 pub struct Grads {
-    pub layers: Vec<[PairGrads; 7]>,
+    pub layers: Vec<[PairGrads; N]>,
 }
 
 impl Grads {
-    fn zero(lora: &Lora) -> Grads {
+    /// Zeros shaped as `lora`.
+    pub fn zero(lora: &Lora) -> Grads {
         Grads { layers: lora.layers.iter().map(|l| std::array::from_fn(|w| l[w].as_ref().map(|p| (vec![0.0; p.a.len()], vec![0.0; p.b.len()])))).collect() }
     }
 }
@@ -340,74 +615,79 @@ fn forward(d: &Decoder, lora: &Lora, ids: &[u32]) -> Pass {
         let mut tp = Tape { x: x.clone(), ..Tape::default() };
         tp.a = vec![0.0; t * dim];
         rms_norm(&x, &l.attn_norm, c.eps, c.norm_plus_one, &mut tp.a);
-        let mut q = frozen(&l.q, &tp.a, t);
-        let mut k = frozen(&l.k, &tp.a, t);
-        let mut v = frozen(&l.v, &tp.a, t);
-        for (y, b) in [(&mut q, &l.q_bias), (&mut k, &l.k_bias), (&mut v, &l.v_bias)] {
-            if let Some(b) = b {
-                super::add_rows(y, b);
-            }
-        }
-        let [x0, x1, x2, x3, x4, x5, x6] = &mut tp.xa;
-        lora_fwd(lora, li, 0, &tp.a, t, &mut q, x0);
-        lora_fwd(lora, li, 1, &tp.a, t, &mut k, x1);
-        lora_fwd(lora, li, 2, &tp.a, t, &mut v, x2);
-        if let (Some(qn), Some(kn)) = (&l.q_norm, &l.k_norm) {
-            tp.q_pre = q.clone();
-            tp.k_pre = k.clone();
-            super::rms_norm_in_place(&mut q, qn, c.eps, c.norm_plus_one);
-            super::rms_norm_in_place(&mut k, kn, c.eps, c.norm_plus_one);
-        }
-        tp.q_mid = q.clone();
-        tp.k_mid = k.clone();
         let (cos, sin) = if c.local_rope(li) { (&cos_local, &sin_local) } else { (&cos, &sin) };
-        for i in 0..t {
-            let (cs, sn) = (&cos[i * half..(i + 1) * half], &sin[i * half..(i + 1) * half]);
-            q[i * qd..(i + 1) * qd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
-            k[i * kd..(i + 1) * kd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
-        }
-        let window = c.window(li);
-        let mut p = vec![0.0f32; heads * t * t];
-        let mut att = vec![0.0f32; t * qd];
-        p.par_chunks_mut(t * t).zip(0..heads).for_each(|(ph, h)| {
-            let g = h / group;
-            for i in 0..t {
-                let start = window.map_or(0, |w| (i + 1).saturating_sub(w));
-                let row = &mut ph[i * t..(i + 1) * t];
-                let qh = &q[i * qd + h * hd..i * qd + (h + 1) * hd];
-                let mut m = f32::NEG_INFINITY;
-                for j in start..=i {
-                    row[j] = dot(qh, &k[j * kd + g * hd..j * kd + (g + 1) * hd]) * scale;
-                    if let Some(cap) = softcap {
-                        row[j] = cap * (row[j] / cap).tanh();
-                    }
-                    m = m.max(row[j]);
-                }
-                let mut sum = 0.0;
-                for v in &mut row[start..=i] {
-                    *v = (*v - m).exp();
-                    sum += *v;
-                }
-                row[start..=i].iter_mut().for_each(|v| *v /= sum);
-            }
-        });
-        for h in 0..heads {
-            let g = h / group;
-            for i in 0..t {
-                let out = &mut att[i * qd + h * hd..i * qd + (h + 1) * hd];
-                for j in 0..=i {
-                    let pj = p[h * t * t + i * t + j];
-                    if pj != 0.0 {
-                        out.iter_mut().zip(&v[j * kd + g * hd..j * kd + (g + 1) * hd]).for_each(|(o, &x)| *o += pj * x);
-                    }
+        let att = if let (Some(w), Some(m)) = (&l.mla, &c.mla) {
+            mla_fwd(d, lora, li, w, &l.q, m, &mut tp, t, cos, sin)
+        } else {
+            let mut q = frozen(d, &l.q, &tp.a, t);
+            let mut k = frozen(d, &l.k, &tp.a, t);
+            let mut v = frozen(d, &l.v, &tp.a, t);
+            for (y, b) in [(&mut q, &l.q_bias), (&mut k, &l.k_bias), (&mut v, &l.v_bias)] {
+                if let Some(b) = b {
+                    super::add_rows(y, b);
                 }
             }
-        }
-        let mut o = frozen(&l.o, &att, t);
+            lora_fwd(lora, li, 0, &tp.a, t, &mut q, &mut tp.xa[0]);
+            lora_fwd(lora, li, 1, &tp.a, t, &mut k, &mut tp.xa[1]);
+            lora_fwd(lora, li, 2, &tp.a, t, &mut v, &mut tp.xa[2]);
+            if let (Some(qn), Some(kn)) = (&l.q_norm, &l.k_norm) {
+                tp.q_pre = q.clone();
+                tp.k_pre = k.clone();
+                super::rms_norm_in_place(&mut q, qn, c.eps, c.norm_plus_one);
+                super::rms_norm_in_place(&mut k, kn, c.eps, c.norm_plus_one);
+            }
+            tp.q_mid = q.clone();
+            tp.k_mid = k.clone();
+            for i in 0..t {
+                let (cs, sn) = (&cos[i * half..(i + 1) * half], &sin[i * half..(i + 1) * half]);
+                q[i * qd..(i + 1) * qd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
+                k[i * kd..(i + 1) * kd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
+            }
+            let window = c.window(li);
+            let mut p = vec![0.0f32; heads * t * t];
+            let mut att = vec![0.0f32; t * qd];
+            p.par_chunks_mut(t * t).zip(0..heads).for_each(|(ph, h)| {
+                let g = h / group;
+                for i in 0..t {
+                    let start = window.map_or(0, |w| (i + 1).saturating_sub(w));
+                    let row = &mut ph[i * t..(i + 1) * t];
+                    let qh = &q[i * qd + h * hd..i * qd + (h + 1) * hd];
+                    let mut m = f32::NEG_INFINITY;
+                    for j in start..=i {
+                        row[j] = dot(qh, &k[j * kd + g * hd..j * kd + (g + 1) * hd]) * scale;
+                        if let Some(cap) = softcap {
+                            row[j] = cap * (row[j] / cap).tanh();
+                        }
+                        m = m.max(row[j]);
+                    }
+                    let mut sum = 0.0;
+                    for v in &mut row[start..=i] {
+                        *v = (*v - m).exp();
+                        sum += *v;
+                    }
+                    row[start..=i].iter_mut().for_each(|v| *v /= sum);
+                }
+            });
+            for h in 0..heads {
+                let g = h / group;
+                for i in 0..t {
+                    let out = &mut att[i * qd + h * hd..i * qd + (h + 1) * hd];
+                    for j in 0..=i {
+                        let pj = p[h * t * t + i * t + j];
+                        if pj != 0.0 {
+                            out.iter_mut().zip(&v[j * kd + g * hd..j * kd + (g + 1) * hd]).for_each(|(o, &x)| *o += pj * x);
+                        }
+                    }
+                }
+            }
+            (tp.q, tp.k, tp.v, tp.p) = (q, k, v, p);
+            att
+        };
+        let mut o = frozen(d, &l.o, &att, t);
         if let Some(b) = &l.o_bias {
             super::add_rows(&mut o, b);
         }
-        lora_fwd(lora, li, 3, &att, t, &mut o, x3);
+        lora_fwd(lora, li, 3, &att, t, &mut o, &mut tp.xa[3]);
         if let Some(w) = &l.post_attn_norm {
             tp.o_raw = o.clone();
             rms_norm_in_place(&mut o, w, c.eps, c.norm_plus_one);
@@ -421,13 +701,13 @@ fn forward(d: &Decoder, lora: &Lora, ids: &[u32]) -> Pass {
             tp.moe = Some(mt);
             f
         } else {
-            let mut g = frozen(&l.gate, &tp.b, t);
-            let mut u = frozen(&l.up, &tp.b, t);
-            lora_fwd(lora, li, 4, &tp.b, t, &mut g, x4);
-            lora_fwd(lora, li, 5, &tp.b, t, &mut u, x5);
+            let mut g = frozen(d, &l.gate, &tp.b, t);
+            let mut u = frozen(d, &l.up, &tp.b, t);
+            lora_fwd(lora, li, 4, &tp.b, t, &mut g, &mut tp.xa[4]);
+            lora_fwd(lora, li, 5, &tp.b, t, &mut u, &mut tp.xa[5]);
             let h: Vec<f32> = g.iter().zip(&u).map(|(&g, &u)| act(c.act, g).0 * u).collect();
-            let mut f = frozen(&l.down, &h, t);
-            lora_fwd(lora, li, 6, &h, t, &mut f, x6);
+            let mut f = frozen(d, &l.down, &h, t);
+            lora_fwd(lora, li, 6, &h, t, &mut f, &mut tp.xa[6]);
             (tp.g, tp.u, tp.h) = (g, u, h);
             f
         };
@@ -436,7 +716,7 @@ fn forward(d: &Decoder, lora: &Lora, ids: &[u32]) -> Pass {
             rms_norm_in_place(&mut f, w, c.eps, c.norm_plus_one);
         }
         x.iter_mut().zip(&f).for_each(|(a, b)| *a += b);
-        (tp.q, tp.k, tp.v, tp.p, tp.att) = (q, k, v, p, att);
+        tp.att = att;
         tapes.push(tp);
     }
     Pass { tapes, last: x, cos, sin, cos_local, sin_local }
@@ -454,7 +734,7 @@ pub fn logits(d: &Decoder, lora: &Lora, ids: &[u32]) -> Vec<f32> {
     let p = forward(d, lora, ids);
     let mut n = vec![0.0; p.last.len()];
     rms_norm(&p.last, &d.norm, c.eps, c.norm_plus_one, &mut n);
-    let mut s = frozen(head(d), &n, ids.len());
+    let mut s = frozen(d, head(d), &n, ids.len());
     super::softcap_scores(&mut s, c.final_softcap);
     s
 }
@@ -477,7 +757,7 @@ pub fn loss_and_grads(d: &Decoder, lora: &Lora, ex: &Example, weight: f32, grads
     let mut n = vec![0.0; t * dim];
     rms_norm(&pass.last, &d.norm, c.eps, c.norm_plus_one, &mut n);
     let sel: Vec<f32> = rows.iter().flat_map(|&p| n[p * dim..(p + 1) * dim].iter().copied()).collect();
-    let mut scores = frozen(head(d), &sel, rows.len());
+    let mut scores = frozen(d, head(d), &sel, rows.len());
     super::softcap_scores(&mut scores, c.final_softcap);
     let v = c.vocab;
     let mut loss = 0.0f32;
@@ -525,7 +805,7 @@ fn backward(d: &Decoder, lora: &Lora, pass: &Pass, rows: &[usize], dscores: &[f3
         }
     };
     let mut dsel = vec![0.0f32; rows.len() * dim];
-    frozen_back(head(d), dscores, rows.len(), &mut dsel);
+    frozen_back(d, head(d), dscores, rows.len(), &mut dsel);
     let mut dn = vec![0.0f32; t * dim];
     for (k, &p) in rows.iter().enumerate() {
         dn[p * dim..(p + 1) * dim].copy_from_slice(&dsel[k * dim..(k + 1) * dim]);
@@ -541,7 +821,7 @@ fn backward(d: &Decoder, lora: &Lora, pass: &Pass, rows: &[usize], dscores: &[f3
         } else {
             let ffn = l.gate.rows;
             let mut dh = vec![0.0f32; t * ffn];
-            frozen_back(&l.down, &df, t, &mut dh);
+            frozen_back(d, &l.down, &df, t, &mut dh);
             lora_back(lora, li, 6, &tp.h, &tp.xa[6], &df, t, gr, &mut dh);
             let (mut dg, mut du) = (vec![0.0f32; t * ffn], vec![0.0f32; t * ffn]);
             for i in 0..t * ffn {
@@ -549,8 +829,8 @@ fn backward(d: &Decoder, lora: &Lora, pass: &Pass, rows: &[usize], dscores: &[f3
                 dg[i] = dh[i] * tp.u[i] * slope;
                 du[i] = dh[i] * f;
             }
-            frozen_back(&l.gate, &dg, t, &mut db);
-            frozen_back(&l.up, &du, t, &mut db);
+            frozen_back(d, &l.gate, &dg, t, &mut db);
+            frozen_back(d, &l.up, &du, t, &mut db);
             lora_back(lora, li, 4, &tp.b, &tp.xa[4], &dg, t, gr, &mut db);
             lora_back(lora, li, 5, &tp.b, &tp.xa[5], &du, t, gr, &mut db);
         }
@@ -558,67 +838,71 @@ fn backward(d: &Decoder, lora: &Lora, pass: &Pass, rows: &[usize], dscores: &[f3
         rms_norm_back(&tp.mid, &l.ffn_norm, c.eps, c.norm_plus_one, &db, &mut dmid);
         // the attention part
         let dout = through(&tp.o_raw, &l.post_attn_norm, &dmid);
-        let mut datt = vec![0.0f32; t * qd];
-        frozen_back(&l.o, &dout, t, &mut datt);
+        let mut datt = vec![0.0f32; tp.att.len()];
+        frozen_back(d, &l.o, &dout, t, &mut datt);
         lora_back(lora, li, 3, &tp.att, &tp.xa[3], &dout, t, gr, &mut datt);
-        let (mut dq, mut dk, mut dv) = (vec![0.0f32; t * qd], vec![0.0f32; t * kd], vec![0.0f32; t * kd]);
-        for h in 0..heads {
-            let g = h / group;
-            let ph = &tp.p[h * t * t..(h + 1) * t * t];
-            let mut dp = vec![0.0f32; t];
-            for i in 0..t {
-                let doh = &datt[i * qd + h * hd..i * qd + (h + 1) * hd];
-                let row = &ph[i * t..(i + 1) * t];
-                let mut s = 0.0f32;
-                for j in 0..=i {
-                    if row[j] == 0.0 {
-                        dp[j] = 0.0;
-                        continue;
+        let (cos, neg_sin) = if c.local_rope(li) { (&pass.cos_local, &neg_sin_local) } else { (&pass.cos, &neg_sin) };
+        let mut da = vec![0.0f32; t * dim];
+        if let (Some(w), Some(m)) = (&l.mla, &c.mla) {
+            mla_back(d, lora, li, w, &l.q, m, tp, &datt, t, cos, neg_sin, gr, &mut da);
+        } else {
+            let (mut dq, mut dk, mut dv) = (vec![0.0f32; t * qd], vec![0.0f32; t * kd], vec![0.0f32; t * kd]);
+            for h in 0..heads {
+                let g = h / group;
+                let ph = &tp.p[h * t * t..(h + 1) * t * t];
+                let mut dp = vec![0.0f32; t];
+                for i in 0..t {
+                    let doh = &datt[i * qd + h * hd..i * qd + (h + 1) * hd];
+                    let row = &ph[i * t..(i + 1) * t];
+                    let mut s = 0.0f32;
+                    for j in 0..=i {
+                        if row[j] == 0.0 {
+                            dp[j] = 0.0;
+                            continue;
+                        }
+                        let vj = j * kd + g * hd;
+                        dp[j] = dot(doh, &tp.v[vj..vj + hd]);
+                        s += row[j] * dp[j];
+                        dv[vj..vj + hd].iter_mut().zip(doh).for_each(|(a, &b)| *a += row[j] * b);
                     }
-                    let vj = j * kd + g * hd;
-                    dp[j] = dot(doh, &tp.v[vj..vj + hd]);
-                    s += row[j] * dp[j];
-                    dv[vj..vj + hd].iter_mut().zip(doh).for_each(|(a, &b)| *a += row[j] * b);
-                }
-                let qi = i * qd + h * hd;
-                for j in 0..=i {
-                    if row[j] == 0.0 {
-                        continue;
-                    }
-                    let kj = j * kd + g * hd;
-                    let mut ds = row[j] * (dp[j] - s) * scale;
-                    if let Some(cap) = softcap {
-                        // the slope of cap·tanh(x / cap) at this score, made again from q and k
-                        let th = (dot(&tp.q[qi..qi + hd], &tp.k[kj..kj + hd]) * scale / cap).tanh();
-                        ds *= 1.0 - th * th;
-                    }
-                    for e in 0..hd {
-                        dq[qi + e] += ds * tp.k[kj + e];
-                        dk[kj + e] += ds * tp.q[qi + e];
+                    let qi = i * qd + h * hd;
+                    for j in 0..=i {
+                        if row[j] == 0.0 {
+                            continue;
+                        }
+                        let kj = j * kd + g * hd;
+                        let mut ds = row[j] * (dp[j] - s) * scale;
+                        if let Some(cap) = softcap {
+                            // the slope of cap·tanh(x / cap) at this score, made again from q and k
+                            let th = (dot(&tp.q[qi..qi + hd], &tp.k[kj..kj + hd]) * scale / cap).tanh();
+                            ds *= 1.0 - th * th;
+                        }
+                        for e in 0..hd {
+                            dq[qi + e] += ds * tp.k[kj + e];
+                            dk[kj + e] += ds * tp.q[qi + e];
+                        }
                     }
                 }
             }
+            // undo the rotation: the same turn backwards (cos and sin carry any attention factor)
+            for i in 0..t {
+                let (cs, sn) = (&cos[i * half..(i + 1) * half], &neg_sin[i * half..(i + 1) * half]);
+                dq[i * qd..(i + 1) * qd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
+                dk[i * kd..(i + 1) * kd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
+            }
+            if let (Some(qn), Some(kn)) = (&l.q_norm, &l.k_norm) {
+                let (mut dq0, mut dk0) = (vec![0.0f32; dq.len()], vec![0.0f32; dk.len()]);
+                rms_norm_back(&tp.q_pre, qn, c.eps, c.norm_plus_one, &dq, &mut dq0);
+                rms_norm_back(&tp.k_pre, kn, c.eps, c.norm_plus_one, &dk, &mut dk0);
+                (dq, dk) = (dq0, dk0);
+            }
+            frozen_back(d, &l.q, &dq, t, &mut da);
+            frozen_back(d, &l.k, &dk, t, &mut da);
+            frozen_back(d, &l.v, &dv, t, &mut da);
+            lora_back(lora, li, 0, &tp.a, &tp.xa[0], &dq, t, gr, &mut da);
+            lora_back(lora, li, 1, &tp.a, &tp.xa[1], &dk, t, gr, &mut da);
+            lora_back(lora, li, 2, &tp.a, &tp.xa[2], &dv, t, gr, &mut da);
         }
-        // undo the rotation: the same turn backwards (cos and sin carry any attention factor)
-        let (cos, neg_sin) = if c.local_rope(li) { (&pass.cos_local, &neg_sin_local) } else { (&pass.cos, &neg_sin) };
-        for i in 0..t {
-            let (cs, sn) = (&cos[i * half..(i + 1) * half], &neg_sin[i * half..(i + 1) * half]);
-            dq[i * qd..(i + 1) * qd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
-            dk[i * kd..(i + 1) * kd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
-        }
-        if let (Some(qn), Some(kn)) = (&l.q_norm, &l.k_norm) {
-            let (mut dq0, mut dk0) = (vec![0.0f32; dq.len()], vec![0.0f32; dk.len()]);
-            rms_norm_back(&tp.q_pre, qn, c.eps, c.norm_plus_one, &dq, &mut dq0);
-            rms_norm_back(&tp.k_pre, kn, c.eps, c.norm_plus_one, &dk, &mut dk0);
-            (dq, dk) = (dq0, dk0);
-        }
-        let mut da = vec![0.0f32; t * dim];
-        frozen_back(&l.q, &dq, t, &mut da);
-        frozen_back(&l.k, &dk, t, &mut da);
-        frozen_back(&l.v, &dv, t, &mut da);
-        lora_back(lora, li, 0, &tp.a, &tp.xa[0], &dq, t, gr, &mut da);
-        lora_back(lora, li, 1, &tp.a, &tp.xa[1], &dk, t, gr, &mut da);
-        lora_back(lora, li, 2, &tp.a, &tp.xa[2], &dv, t, gr, &mut da);
         rms_norm_back(&tp.x, &l.attn_norm, c.eps, c.norm_plus_one, &da, &mut dmid);
         dx = dmid;
     }
@@ -630,8 +914,10 @@ fn backward(d: &Decoder, lora: &Lora, pass: &Pass, rows: &[usize], dscores: &[f3
 /// AdamW's two moments.
 pub fn memory_need(d: &Decoder, lora: &Lora, t: usize, answer: usize) -> u64 {
     let c = &d.cfg;
-    let (qd, kd) = (c.heads * c.head_dim, c.kv_heads * c.head_dim);
-    let ffn = c.ffn.max(c.expert_ffn * c.experts.map_or(0, |e| e.1));
+    let qd = c.heads * c.head_dim;
+    // latent attention keeps the latent, kv_a's output and every head's keys and values
+    let kd = c.mla.as_ref().map_or(c.kv_heads * c.head_dim, |m| c.heads * (m.nope + m.v) / 2 + m.kv_lora + m.rope);
+    let ffn = c.ffn.max(c.expert_ffn * (c.experts.map_or(0, |e| e.1) + c.shared_experts));
     let per_block = t * (6 * c.dim + 4 * qd + 5 * kd + 3 * ffn) + c.heads * t * t;
     let widest = c.dim.max(ffn).max(qd);
     let threads = rayon::current_num_threads();
@@ -680,7 +966,6 @@ impl Trainer {
     /// One step over `batch`: the mean loss of its answer tokens, and the
     /// adapter moved down its gradient.
     pub fn step(&mut self, d: &Decoder, batch: &[Example]) -> Result<f32> {
-        check(d)?;
         let total: usize = batch.iter().map(|e| e.ids.len().saturating_sub(e.answer_from)).sum();
         if total == 0 {
             bail!("the examples have no answer tokens to learn");
@@ -722,15 +1007,16 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm").join(format!("tiny_{fam}"))
     }
 
+    /// The usual block's projections.
     fn all() -> Vec<String> {
-        super::super::lora::TARGETS.iter().map(|s| s.to_string()).collect()
+        super::super::lora::TARGETS[..7].iter().map(|s| s.to_string()).collect()
     }
 
     /// Every projection an adapter can sit on in `d` (the attention's only in a mixture of experts).
     fn every(d: &Decoder) -> Vec<String> {
-        let mut t = all();
-        if d.cfg.experts.is_some() {
-            t.truncate(4);
+        let mut t = super::super::lora::default_targets(d);
+        if d.cfg.experts.is_none() {
+            t.extend(["gate_proj", "up_proj", "down_proj"].map(String::from));
         }
         t
     }
@@ -749,7 +1035,7 @@ mod tests {
         Example { ids: vec![1, 17, 42, 9, 63, 5, 88, 23, 2], answer_from: 5 }
     }
 
-    const TRAINABLE: [&str; 9] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3", "mixtral"];
+    const TRAINABLE: [&str; 12] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3", "mixtral", "deepseek_v2", "deepseek_v3", "deepseek_v3_yarn"];
 
     #[test]
     fn new_ops_pass_gradient_check() {
@@ -760,8 +1046,9 @@ mod tests {
             let mut g = Grads::zero(&l);
             loss_and_grads(&d, &l, &ex, 1.0, Some(&mut g)).unwrap();
             let mut r = Rng::new(3);
+            let (mut checked, mut jumps) = (0, 0);
             for li in 0..l.layers.len() {
-                for w in 0..7 {
+                for w in 0..N {
                     if l.layers[li][w].is_none() {
                         continue;
                     }
@@ -777,6 +1064,14 @@ mod tests {
                                 loss_and_grads(&d, &m, &ex, 1.0, None).unwrap().0 as f64
                             };
                             let num = (at(eps) - at(-eps)) / (2.0 * eps as f64);
+                            // a step that changes which experts a router chooses jumps: the
+                            // two step sizes disagree there, and that point proves nothing
+                            let half = (at(eps / 2.0) - at(-eps / 2.0)) / eps as f64;
+                            if (num - half).abs() > 1e-2 + 0.1 * num.abs().max(half.abs()) {
+                                jumps += 1;
+                                continue;
+                            }
+                            checked += 1;
                             let (ga, gb) = g.layers[li][w].as_ref().unwrap();
                             let ana = if which == 0 { ga[i] } else { gb[i] } as f64;
                             let err = (num - ana).abs();
@@ -785,6 +1080,7 @@ mod tests {
                     }
                 }
             }
+            assert!(jumps * 10 <= checked, "{fam}: {jumps} of {} points jumped", checked + jumps);
         }
     }
 
@@ -894,7 +1190,7 @@ mod tests {
     /// and the backward pass its gradients of every A and B.
     #[test]
     fn lora_matches_transformers() {
-        for fam in ["llama", "gemma2", "phi3", "mixtral"] {
+        for fam in ["llama", "gemma2", "phi3", "mixtral", "deepseek_v2", "deepseek_v3"] {
             let d = Decoder::from_hf(&dir(fam), None).unwrap();
             let folder = dir(&format!("lora_{fam}"));
             let p: std::collections::HashMap<String, crate::tensor::Tensor> = crate::io::load_safetensors(&folder.join("parity.safetensors")).unwrap().into_iter().collect();
@@ -920,7 +1216,7 @@ mod tests {
             for (li, layer) in g.layers.iter().enumerate() {
                 for (w, pg) in layer.iter().enumerate() {
                     let Some((ga, gb)) = pg else { continue };
-                    let name = format!("base_model.model.model.layers.{li}.{}.{}", if w < 4 { "self_attn" } else { "mlp" }, super::super::lora::TARGETS[w]);
+                    let name = format!("base_model.model.model.layers.{li}.{}.{}", if (4..7).contains(&w) { "mlp" } else { "self_attn" }, super::super::lora::TARGETS[w]);
                     // B was loaded multiplied by o_proj's own scale over the adapter's, so its gradient is divided by it
                     let fold = if w == 3 { (6.0 / 2.0) / (8.0 / 4.0) } else { 1.0 };
                     for (ab, ours, k) in [("A", ga, 1.0f32), ("B", gb, fold)] {
@@ -941,12 +1237,45 @@ mod tests {
         assert!(short > 0 && long > 2 * short, "{short} and {long} bytes");
         assert!(warnings(&d, &l, 8, 2).is_empty(), "a tiny model needs no warning");
     }
+
     #[test]
-    fn models_training_does_not_cover_are_refused() {
+    fn projections_a_model_lacks_are_refused() {
         let d = Decoder::from_hf(&dir("deepseek_v2"), None).unwrap();
-        assert!(Lora::new(&d, 4, 8.0, &all(), 1).unwrap_err().to_string().contains("latent attention"));
+        assert_eq!(super::super::lora::default_targets(&d), ["q_proj", "o_proj", "kv_a_proj_with_mqa", "kv_b_proj"]);
+        let e = Lora::new(&d, 4, 8.0, &["k_proj".into()], 1).unwrap_err().to_string();
+        assert!(e.contains("no k_proj") && e.contains("kv_b_proj"), "{e}");
+        let d = Decoder::from_hf(&dir("deepseek_v3"), None).unwrap();
+        assert_eq!(super::super::lora::default_targets(&d), ["o_proj", "q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj"]);
+        assert!(Lora::new(&d, 4, 8.0, &["q_proj".into()], 1).is_err());
         let d = Decoder::from_hf(&dir("mixtral"), None).unwrap();
         let e = Lora::new(&d, 4, 8.0, &all(), 1).unwrap_err().to_string();
         assert!(e.contains("mixture of experts"), "{e}");
+        let d = Decoder::from_hf(&dir("llama"), None).unwrap();
+        assert!(Lora::new(&d, 4, 8.0, &["kv_b_proj".into()], 1).is_err());
+    }
+
+    /// DeepSeek learns too: latent attention's adapters, its own router and the shared expert.
+    #[test]
+    fn deepseek_learns_a_tiny_dataset() {
+        for fam in ["deepseek_v2", "deepseek_v3"] {
+            let d = Decoder::from_hf(&dir(fam), None).unwrap();
+            let data = dataset();
+            let mut tr = Trainer::new(Lora::new(&d, 8, 16.0, &super::super::lora::default_targets(&d), 5).unwrap(), 1e-2);
+            let first = tr.step(&d, &data).unwrap();
+            let mut last = first;
+            for _ in 0..59 {
+                last = tr.step(&d, &data).unwrap();
+            }
+            assert!(last <= first / 2.0, "{fam}: the loss went from {first} to {last}");
+            d.set_lora(Some(tr.lora.clone())).unwrap();
+            let right = data.iter().filter(|e| greedy(&d, &e.ids[..e.answer_from], 2) == e.ids[e.answer_from..]).count();
+            d.set_lora(None).unwrap();
+            assert!(right >= 3, "{fam}: {right} of 4 answers learned (loss {first} to {last})");
+            let out = std::env::temp_dir().join(format!("qb_lora_{fam}_{}", std::process::id()));
+            tr.lora.save(&out, fam, &d).unwrap();
+            let back = Lora::load(&out, &d).unwrap();
+            std::fs::remove_dir_all(&out).ok();
+            assert_eq!(back, tr.lora, "{fam}");
+        }
     }
 }

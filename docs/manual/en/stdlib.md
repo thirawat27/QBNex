@@ -1290,13 +1290,15 @@ Models it loads:
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
 | Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3 (its text part; the vision part is not loaded) |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
-| DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 (CPU only; GGUF files with YaRN scaling are refused) |
+| DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 (CPU only) |
 
 GGUF files may hold F32, F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K or Q6_K weights;
 they keep that type in memory. A folder's weights (F32, F16, BF16) become
 Q8_0 with the `q8_0` option, about a quarter of the size.
 On the GPU, F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K and Q6_K weights stay in
-their type too; a model with any other type runs on the CPU.
+their type too; a model with any other type runs on the CPU. Without `cpu`
+or `gpu`, a model of under about 4 million parameters stays on the CPU,
+which runs one that small faster than the GPU can.
 
 <!-- docs-test: skip needs a model file -->
 ```basic
@@ -1438,12 +1440,14 @@ The model's own weights do not change and stay in the kind they are stored in
 (a q4 or q8 GGUF trains as it is); only small added matrices on its
 projections learn. Settings with `bot.Option`: `lora_rank` (8), `lora_alpha`
 (16), `learning_rate` (0.0002; a few examples learn faster with 0.001 or
-more), `batch` (4 examples a step), `lora_targets` (`q_proj,k_proj,v_proj,o_proj`;
-add `gate_proj,up_proj,down_proj` to learn more). Training runs on the CPU, and
-a model with an adapter answers on the CPU too. Llama, Mistral, Mixtral, Qwen 2
-and 3, Gemma 1 to 3 and Phi-3 train (Mixtral's adapters sit on the attention
-only; Phi-3's are saved on its joined `qkv_proj` and `gate_up_proj`, as PEFT
-does); DeepSeek's latent attention does not take adapters yet. The first step
+more), `batch` (4 examples a step), `lora_targets` (every attention projection the
+model has: `q_proj,k_proj,v_proj,o_proj`, and for DeepSeek `q_a_proj,q_b_proj,kv_a_proj_with_mqa,kv_b_proj`
+in place of `q_proj,k_proj,v_proj`; add `gate_proj,up_proj,down_proj` to learn
+more). Training and answering with an adapter run where the model is: on
+the GPU when it was loaded there, otherwise on the CPU. Llama, Mistral,
+Mixtral, Qwen 2 and 3, Gemma 1 to 3, Phi-3 and DeepSeek V2 and V3 train
+(adapters on a mixture of experts sit on the attention only; Phi-3's are
+saved on its joined `qkv_proj` and `gate_up_proj`, as PEFT does). The first step
 warns when the training looks too big for the free memory, and for models
 over about 1.5 billion parameters, which train very slowly on a CPU. Online
 services answer `only models on this computer can be trained`. See

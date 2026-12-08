@@ -565,6 +565,13 @@ pub fn qmatvec(x: &Buf, xoff: usize, m: usize, k: usize, n: usize, wq: &Buf, kin
     o
 }
 
+/// Rows `dy` [m, n] times `wq` [n, k] (kept as [`qmatvec`] keeps it): [m, k].
+pub fn qmatvec_t(dy: &Buf, m: usize, k: usize, n: usize, wq: &Buf, kind: u32, row_bytes: usize) -> Arc<Buf> {
+    let o = alloc(m * k);
+    launch(&sh::QMATVEC_T, &[w(n), w(k), kind, w(row_bytes), w(m)], &[dy, wq, &o], [k.div_ceil(2).clamp(1, 65535) as u32, m.clamp(1, 65535) as u32, 1]);
+    o
+}
+
 /// Rows of the embedding `wq` (as [`qmatvec`] keeps it, `c` values a row) for `ids` (`t` of them).
 pub fn embed_q(ids: &Buf, wq: &Buf, kind: u32, row_bytes: usize, t: usize, c: usize) -> Arc<Buf> {
     let count = t * c;

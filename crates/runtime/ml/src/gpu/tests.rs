@@ -833,7 +833,7 @@ fn quantized_decoder_on_the_gpu_matches_the_cpu() {
     if !gpu_or_skip() {
         return;
     }
-    for name in ["tiny_llama_q8_0.gguf", "tiny_llama_q4_0.gguf", "tiny_qwen2_f16.gguf"] {
+    for name in ["tiny_llama_q8_0.gguf", "tiny_llama_q4_0.gguf", "tiny_qwen2_f16.gguf", "tiny_llama_q4_k.gguf", "tiny_llama_q5_k.gguf", "tiny_llama_q6_k.gguf"] {
         same_on_both(&tiny_gguf(name), &tiny_gguf(name), name);
     }
     // made q8_0 while loading a folder
@@ -847,6 +847,57 @@ fn mixtral_on_the_gpu_matches_the_cpu() {
     }
     same_on_both(&tiny_decoder("mixtral", None), &tiny_decoder("mixtral", None), "tiny_mixtral");
     same_on_both(&tiny_gguf("tiny_mixtral_f32.gguf"), &tiny_gguf("tiny_mixtral_f32.gguf"), "tiny_mixtral gguf");
+}
+
+/// Training an adapter with the model on the GPU gives the CPU's loss and
+/// gradients, and the model runs with the adapter on the GPU as on the CPU:
+/// f32 weights, q8_0 and q4_k ones, and a mixture of experts.
+#[test]
+fn adapters_train_and_run_on_the_gpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    use llm::decoder::lora::Lora;
+    use llm::decoder::train::{Example, Grads, loss_and_grads};
+    let ex = Example { ids: vec![1, 17, 42, 9, 63, 5, 88, 23, 2], answer_from: 5 };
+    type Load = fn() -> llm::Decoder;
+    let models: Vec<(&str, Load)> = vec![
+        ("tiny_llama", || tiny_decoder("llama", None)),
+        ("tiny_llama q8_0", || tiny_gguf("tiny_llama_q8_0.gguf")),
+        ("tiny_llama q4_k", || tiny_gguf("tiny_llama_q4_k.gguf")),
+        ("tiny_mixtral", || tiny_decoder("mixtral", None)),
+    ];
+    for (what, load) in models {
+        let (cpu, gpu) = (load(), load());
+        gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(gpu.on_gpu(), "{what}");
+        let mut targets = llm::decoder::lora::default_targets(&cpu);
+        if cpu.cfg.experts.is_none() {
+            targets.extend(["gate_proj", "up_proj", "down_proj"].map(String::from));
+        }
+        let mut l = Lora::new(&cpu, 4, 8.0, &targets, 3).unwrap();
+        let mut r = rng::Rng::new(4);
+        for p in l.layers.iter_mut().flatten().flatten() {
+            p.b.iter_mut().for_each(|v| *v = (r.uniform() - 0.5) * 0.2);
+        }
+        let (mut gc, mut gg) = (Grads::zero(&l), Grads::zero(&l));
+        let (lc, _) = loss_and_grads(&cpu, &l, &ex, 1.0, Some(&mut gc)).unwrap();
+        let (lg, _) = loss_and_grads(&gpu, &l, &ex, 1.0, Some(&mut gg)).unwrap();
+        assert!((lc - lg).abs() <= 1e-3 * lc.abs().max(1.0), "{what}: loss {lc} on the CPU, {lg} on the GPU");
+        let flat = |g: &Grads| g.layers.iter().flatten().flatten().flat_map(|(a, b)| a.iter().chain(b)).copied().collect::<Vec<f32>>();
+        let (fc, fg) = (flat(&gc), flat(&gg));
+        let top = fc.iter().fold(1.0f32, |a, v| a.max(v.abs()));
+        let diff = largest_gap(&fg, &fc);
+        assert!(diff <= 1e-3 * top, "{what}: gradients differ by {diff} (largest {top})");
+        cpu.set_lora(Some(l.clone())).unwrap();
+        gpu.set_lora(Some(l)).unwrap();
+        let seq: Vec<u32> = (0..12u32).map(|i| (i * 37 + 5) % cpu.cfg.vocab as u32).collect();
+        let (mut cc, mut gc) = (cpu.new_cache(16), gpu.new_cache(16));
+        let diff = largest_gap(&gpu.infer(&seq, &mut gc, true).unwrap(), &cpu.infer(&seq, &mut cc, true).unwrap());
+        assert!(diff <= 1e-3, "{what}: logits with the adapter differ by {diff}");
+        let diff = largest_gap(&decoder_rows(&gpu, &seq, 4), &decoder_rows(&cpu, &seq, 4));
+        assert!(diff <= 1e-3, "{what}: token-by-token logits with the adapter differ by {diff}");
+    }
 }
 
 #[test]

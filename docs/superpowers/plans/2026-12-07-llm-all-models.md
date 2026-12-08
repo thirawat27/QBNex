@@ -1148,5 +1148,7 @@ bot.Serve 9931          ' SUB AI_Serve (b AS AI, OPTIONAL port& = 9931)  รั�
 รายการเดิมทั้งหมดย้ายเข้าทาง D แล้ว (D1–D9) ที่เหลือคือสิ่งที่เพิ่งเห็นระหว่างเขียนทาง D:
 - โมเดล vision ในเครื่อง (Qwen2-VL, LLaVA, Gemma 3 ส่วนภาพ)
 - MLA บน GPU และการ absorb น้ำหนักของ MLA
-- เทรน LoRA บน GPU, LoRA ของ MoE
+- LoRA บน expert ของ MoE (ตอนนี้ adapter ของ MoE อยู่ที่ attention เท่านั้น)
 - ตระกูล RWKV, Mamba, Falcon และ T5 (Unigram tokenizer)
+
+ทำแล้วหลังจบแผน (ตามคำสั่ง "ทำทั้งหมด"): adapter บน latent attention ของ DeepSeek (q_a/q_b/kv_a/kv_b/o เทียบ logits และ gradient กับ transformers), การเทรนและการตอบด้วย adapter บน GPU (ใช้ `qmatvec_t` สำหรับ backward ผ่านน้ำหนัก quantized; MLA ยังอยู่บน CPU), GGUF ของ DeepSeek V3 ที่ใช้ YaRN (แยก `yarn_log_multiplier` ของ converter รุ่นเก่า 0.1·mscale_all_dim กับรุ่นใหม่ด้วยเกณฑ์ 0.3), YaRN ทาง HF เทียบกับ Qwen3 จริง (เทสต์ ignored `real_model_with_yarn_matches_transformers`), fixture ทั้งโมเดลแบบ Q4_K/Q5_K/Q6_K บน GPU และ `auto` ให้โมเดลต่ำกว่า 4 ล้านพารามิเตอร์อยู่บน CPU

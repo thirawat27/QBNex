@@ -10,9 +10,15 @@
 //! A mixture of experts chooses its experts on the CPU: each block's
 //! normalized rows are read back, the router (kept on the CPU) scores them,
 //! and the chosen experts run on the GPU one token at a time.
+//!
+//! An adapter goes up too (A and B as f32, once per adapter) and is added
+//! to its projection's output. Training an adapter uses the weights here for
+//! its big products, the forward pass's x·Wᵀ and the backward pass's dy·W
+//! ([`times`] and [`times_back`]); the rest of a training step stays on the CPU.
 
 use std::sync::Arc;
 
+use super::lora::{self, Lora, Pair};
 use super::{Decoder, DecoderCache, Layer, RopeChoice, RopeTables, route};
 use crate::gpu::{Buf, alloc_buf, copy_buf, download, kernels as k, upload, upload_u32};
 use crate::llm::weights::{Matrix, WKind};
@@ -73,13 +79,36 @@ pub(super) struct GpuWeights {
     zeros: Arc<Buf>,
 }
 
+/// An adapter of one projection on the GPU: A [r, inputs] and B [outputs, r]
+/// as f32 in their own layout, and what B·A is multiplied by.
+pub(super) struct GpuAdapter {
+    a: Arc<Buf>,
+    b: Arc<Buf>,
+    rank: usize,
+    scale: f32,
+}
+
+/// Every adapter of a model on the GPU, per block in the order of [`lora::TARGETS`].
+pub(super) type GpuAdapters = Vec<[Option<GpuAdapter>; lora::N]>;
+
+/// Copies an adapter to the GPU.
+pub(super) fn upload_adapters(l: &Lora) -> GpuAdapters {
+    let one = |p: &Pair| GpuAdapter { a: upload(&p.a), b: upload(&p.b), rank: p.rank(), scale: l.scale };
+    l.layers.iter().map(|ps| std::array::from_fn(|w| ps[w].as_ref().map(one))).collect()
+}
+
+/// `y` [t, outputs] plus the adapter `ad` (if any) of the projection whose input is `x` [t, inputs].
+fn adapt(y: Arc<Buf>, x: &Buf, t: usize, inputs: usize, outputs: usize, ad: Option<&GpuAdapter>) -> Arc<Buf> {
+    let Some(a) = ad else { return y };
+    let u = k::matmul(x, &a.a, 1, t, inputs, a.rank, false, true, 0, 0);
+    let z = k::matmul(&u, &a.b, 1, t, a.rank, outputs, false, true, 0, 0);
+    k::binary(&y, &z, t * outputs, 8, a.scale, 0, None)
+}
+
 /// Why the model cannot go to the GPU, or `None` when it can.
 pub(super) fn refusal(d: &Decoder) -> Option<String> {
     if d.cfg.mla.is_some() {
         return Some("models with latent attention (DeepSeek) run on the CPU only".into());
-    }
-    if d.lora().is_some() {
-        return Some("a model with an adapter runs on the CPU only".into());
     }
     let mut all = vec![&d.embed];
     all.extend(&d.head);
@@ -213,6 +242,61 @@ pub(super) fn upload_weights(d: &Decoder) -> Result<GpuWeights> {
     })
 }
 
+impl GpuWeights {
+    /// The GPU's copy of the matrix `m` of `d` (a projection, an expert's, the
+    /// embedding or the output layer), or `None` for one kept on the CPU (a router).
+    pub(super) fn find(&self, d: &Decoder, m: &Matrix) -> Option<&GpuMat> {
+        let is = |a: &Matrix| std::ptr::eq(a, m);
+        if is(&d.embed) {
+            return Some(&self.embed);
+        }
+        if let (Some(h), Some(g)) = (&d.head, &self.head)
+            && is(h)
+        {
+            return Some(g);
+        }
+        for (l, g) in d.layers.iter().zip(&self.layers) {
+            for (a, b) in [(&l.q, &g.q), (&l.k, &g.k), (&l.v, &g.v), (&l.o, &g.o), (&l.gate, &g.gate), (&l.up, &g.up), (&l.down, &g.down)] {
+                if is(a) {
+                    return Some(b);
+                }
+            }
+            if let Some(moe) = &l.moe {
+                for (e, ge) in moe.experts.iter().chain(&moe.shared).zip(g.experts.iter().chain(&g.shared)) {
+                    for (a, b) in [&e.gate, &e.up, &e.down].into_iter().zip(ge) {
+                        if is(a) {
+                            return Some(b);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// `x` [t, inputs] times the GPU's matrix `w` [outputs, inputs]ᵀ: [t, outputs], read back.
+pub(super) fn times(w: &GpuMat, x: &[f32], t: usize, inputs: usize, outputs: usize) -> Vec<f32> {
+    let xb = upload(x);
+    let y = match w {
+        GpuMat::Packed { w, kind, row_bytes } => k::qmatvec(&xb, 0, t, inputs, outputs, w, *kind, *row_bytes, None, None),
+        GpuMat::Turned(wt) => k::matmul(&xb, wt, 1, t, inputs, outputs, false, false, 0, 0),
+        GpuMat::Rows(wr) => k::matmul(&xb, wr, 1, t, inputs, outputs, false, true, 0, 0),
+    };
+    download(&y)
+}
+
+/// `dy` [t, outputs] times the GPU's matrix `w` [outputs, inputs]: [t, inputs], read back.
+pub(super) fn times_back(w: &GpuMat, dy: &[f32], t: usize, inputs: usize, outputs: usize) -> Vec<f32> {
+    let gb = upload(dy);
+    let y = match w {
+        GpuMat::Packed { w, kind, row_bytes } => k::qmatvec_t(&gb, t, inputs, outputs, w, *kind, *row_bytes),
+        GpuMat::Turned(wt) => k::matmul(&gb, wt, 1, t, outputs, inputs, false, true, 0, 0),
+        GpuMat::Rows(wr) => k::matmul(&gb, wr, 1, t, outputs, inputs, false, false, 0, 0),
+    };
+    download(&y)
+}
+
 /// Key and value buffers [kv heads, cap, head size] for each block.
 pub(super) fn cache(d: &Decoder, cap: usize) -> (Vec<Arc<Buf>>, Vec<Arc<Buf>>) {
     let size = (d.cfg.kv_heads * cap * d.cfg.head_dim).max(1);
@@ -321,16 +405,19 @@ pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut Decode
     let scale = c.scale();
     let softcap = c.attn_softcap.unwrap_or(0.0);
     let zeros = &*w.zeros;
+    let used = d.in_use();
+    let adapters = used.as_ref().map(|u| u.gpu.get_or_init(|| upload_adapters(&u.lora)));
     for (li, l) in w.layers.iter().enumerate() {
+        let ad = |which: usize| adapters.and_then(|a| a[li][which].as_ref());
         let window = c.window(li).map_or(0, |v| v.min(u32::MAX as usize) as u32);
         let (cos, sin, first) = match &local {
             Some((cs, sn, f)) if c.local_rope(li) => (cs, sn, *f),
             _ => (&cos, &sin, first),
         };
         let a = k::rms_norm(&h, &l.attn_norm, t, dim, c.eps, c.norm_plus_one);
-        let mut q = linear(&a, t, dim, qd, &l.q, l.q_bias.as_deref().unwrap_or(zeros), None);
-        let mut kk = linear(&a, t, dim, kd, &l.k, l.k_bias.as_deref().unwrap_or(zeros), None);
-        let v = linear(&a, t, dim, kd, &l.v, l.v_bias.as_deref().unwrap_or(zeros), None);
+        let mut q = adapt(linear(&a, t, dim, qd, &l.q, l.q_bias.as_deref().unwrap_or(zeros), None), &a, t, dim, qd, ad(0));
+        let mut kk = adapt(linear(&a, t, dim, kd, &l.k, l.k_bias.as_deref().unwrap_or(zeros), None), &a, t, dim, kd, ad(1));
+        let v = adapt(linear(&a, t, dim, kd, &l.v, l.v_bias.as_deref().unwrap_or(zeros), None), &a, t, dim, kd, ad(2));
         if let (Some(qn), Some(kn)) = (&l.q_norm, &l.k_norm) {
             q = k::rms_norm(&q, qn, t * c.heads, hd, c.eps, c.norm_plus_one);
             kk = k::rms_norm(&kk, kn, t * c.kv_heads, hd, c.eps, c.norm_plus_one);
@@ -343,10 +430,10 @@ pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut Decode
         h = match &l.post_attn_norm {
             // Gemma 2 and 3 norm the output before adding it back
             Some(pn) => {
-                let o = linear(&y, t, qd, dim, &l.o, l.o_bias.as_deref().unwrap_or(zeros), None);
+                let o = adapt(linear(&y, t, qd, dim, &l.o, l.o_bias.as_deref().unwrap_or(zeros), None), &y, t, qd, dim, ad(3));
                 k::binary(&h, &k::rms_norm(&o, pn, t, dim, c.eps, c.norm_plus_one), t * dim, 0, 1.0, 0, None)
             }
-            None => linear(&y, t, qd, dim, &l.o, l.o_bias.as_deref().unwrap_or(zeros), Some(&h)),
+            None => adapt(linear(&y, t, qd, dim, &l.o, l.o_bias.as_deref().unwrap_or(zeros), Some(&h)), &y, t, qd, dim, ad(3)),
         };
         let a = k::rms_norm(&h, &l.ffn_norm, t, dim, c.eps, c.norm_plus_one);
         if !l.experts.is_empty() {
@@ -358,15 +445,15 @@ pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut Decode
             h = k::binary(&h, &o, t * dim, 0, 1.0, 0, None);
             continue;
         }
-        let g = linear(&a, t, dim, c.ffn, &l.gate, zeros, None);
-        let u = linear(&a, t, dim, c.ffn, &l.up, zeros, None);
+        let g = adapt(linear(&a, t, dim, c.ffn, &l.gate, zeros, None), &a, t, dim, c.ffn, ad(4));
+        let u = adapt(linear(&a, t, dim, c.ffn, &l.up, zeros, None), &a, t, dim, c.ffn, ad(5));
         let f = k::swiglu(&g, &u, t * c.ffn, c.act == Act::GeluTanh);
         h = match &l.post_ffn_norm {
             Some(pn) => {
-                let o = linear(&f, t, c.ffn, dim, &l.down, zeros, None);
+                let o = adapt(linear(&f, t, c.ffn, dim, &l.down, zeros, None), &f, t, c.ffn, dim, ad(6));
                 k::binary(&h, &k::rms_norm(&o, pn, t, dim, c.eps, c.norm_plus_one), t * dim, 0, 1.0, 0, None)
             }
-            None => linear(&f, t, c.ffn, dim, &l.down, zeros, Some(&h)),
+            None => adapt(linear(&f, t, c.ffn, dim, &l.down, zeros, Some(&h)), &f, t, c.ffn, dim, ad(6)),
         };
     }
     cache.len += t;

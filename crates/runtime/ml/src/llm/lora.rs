@@ -18,12 +18,29 @@ use crate::rng::Rng;
 use crate::tensor::Tensor;
 use crate::{MlError, Result, bail};
 
-/// The projections an adapter can sit on, in the order of [`Lora::layers`].
-pub const TARGETS: [&str; 7] = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"];
+/// How many projections an adapter can sit on.
+pub const N: usize = 11;
+
+/// The projections an adapter can sit on, in the order of [`Lora::layers`]:
+/// a block's usual ones, then those of DeepSeek's latent attention (whose
+/// queries go through `q_a_proj` and `q_b_proj`, or through `q_proj` alone,
+/// and whose keys and values come from `kv_a_proj_with_mqa` and `kv_b_proj`).
+pub const TARGETS: [&str; N] = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj", "q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj"];
+
+/// Where latent attention's projections are in [`TARGETS`].
+pub const Q_A: usize = 7;
+pub const Q_B: usize = 8;
+pub const KV_A: usize = 9;
+pub const KV_B: usize = 10;
+
+/// The feed-forward part's projections, by their place in [`TARGETS`].
+fn is_ffn(which: usize) -> bool {
+    (4..7).contains(&which)
+}
 
 /// Where each projection is in the checkpoint's names.
 fn part(which: usize) -> &'static str {
-    if which < 4 { "self_attn" } else { "mlp" }
+    if is_ffn(which) { "mlp" } else { "self_attn" }
 }
 
 /// One adapter: `a` [r, inputs] and `b` [outputs, r], row-major.
@@ -69,34 +86,54 @@ pub struct Lora {
     /// What B·A is multiplied by: alpha / rank (alpha / √rank with rsLoRA).
     pub scale: f32,
     /// Per block, an adapter per entry of [`TARGETS`] that has one.
-    pub layers: Vec<[Option<Pair>; 7]>,
+    pub layers: Vec<[Option<Pair>; N]>,
 }
 
 /// Inputs and outputs of projection `which` of a block of `c`.
-fn shape(c: &DecoderConfig, which: usize) -> (usize, usize) {
+pub(crate) fn shape(c: &DecoderConfig, which: usize) -> (usize, usize) {
     let (qd, kd) = (c.heads * c.head_dim, c.kv_heads * c.head_dim);
+    let mla = c.mla.as_ref();
     match which {
         0 => (c.dim, qd),
         1 | 2 => (c.dim, kd),
-        3 => (qd, c.dim),
+        // latent attention's heads give `v` values each, not a head's width
+        3 => (mla.map_or(qd, |m| c.heads * m.v), c.dim),
         4 | 5 => (c.dim, c.ffn),
-        _ => (c.ffn, c.dim),
+        6 => (c.ffn, c.dim),
+        7 => (c.dim, mla.and_then(|m| m.q_lora).unwrap_or(0)),
+        8 => (mla.and_then(|m| m.q_lora).unwrap_or(0), qd),
+        9 => (c.dim, mla.map_or(0, |m| m.kv_lora + m.rope)),
+        _ => (mla.map_or(0, |m| m.kv_lora), mla.map_or(0, |m| c.heads * (m.nope + m.v))),
     }
 }
 
-/// Refuses the models adapters are not made for here.
-pub(crate) fn check_model(d: &Decoder) -> Result<()> {
-    if d.cfg.mla.is_some() {
-        bail!("adapters do not fit the latent attention of {} models yet", d.cfg.arch);
+/// The projections model `d` has that an adapter can sit on: the attention's,
+/// and the feed-forward part's unless it is a mixture of experts.
+fn has(d: &Decoder, which: usize) -> bool {
+    let c = &d.cfg;
+    match (&c.mla, which) {
+        _ if is_ffn(which) => c.experts.is_none(),
+        (None, w) => w <= 3,
+        (Some(m), 0) => m.q_lora.is_none(),
+        (Some(m), 7 | 8) => m.q_lora.is_some(),
+        (Some(_), w) => matches!(w, 3 | 9 | 10),
     }
-    Ok(())
 }
 
-/// In a mixture of experts the feed-forward part is the experts, so adapters
-/// sit on the attention only.
+/// What a new adapter sits on unless told otherwise: every projection of the attention.
+pub fn default_targets(d: &Decoder) -> Vec<String> {
+    (0..N).filter(|&w| !is_ffn(w) && has(d, w)).map(|w| TARGETS[w].to_string()).collect()
+}
+
+/// Refuses a projection the model does not have: in a mixture of experts the
+/// feed-forward part is the experts, and latent attention has its own.
 fn check_target(d: &Decoder, which: usize) -> Result<()> {
-    if which >= 4 && d.cfg.experts.is_some() {
-        bail!("{} has a mixture of experts instead of {}: adapters sit on q_proj, k_proj, v_proj and o_proj", d.cfg.arch, TARGETS[which]);
+    if !has(d, which) {
+        let these = (0..N).filter(|&w| has(d, w)).map(|w| TARGETS[w]).collect::<Vec<_>>().join(", ");
+        if is_ffn(which) {
+            bail!("{} has a mixture of experts instead of {}: adapters sit on {these}", d.cfg.arch, TARGETS[which]);
+        }
+        bail!("{} models have no {}: adapters sit on {these}", d.cfg.arch, TARGETS[which]);
     }
     Ok(())
 }
@@ -115,11 +152,10 @@ impl Lora {
     /// block of `d`: A random as PEFT starts it (uniform within ±1/√inputs, the
     /// Kaiming bound PEFT uses), B zero, so the model starts out unchanged.
     pub fn new(d: &Decoder, rank: usize, alpha: f32, targets: &[String], seed: u64) -> Result<Lora> {
-        check_model(d)?;
         if rank == 0 {
             bail!("the adapter's rank must be at least 1");
         }
-        let mut on = [false; 7];
+        let mut on = [false; N];
         for t in targets {
             match TARGETS.iter().position(|n| n == t) {
                 Some(i) => {
@@ -146,12 +182,11 @@ impl Lora {
 
     /// The names of the projections that have an adapter.
     pub fn targets(&self) -> Vec<&'static str> {
-        (0..7).filter(|&w| self.layers.iter().any(|l| l[w].is_some())).map(|w| TARGETS[w]).collect()
+        (0..N).filter(|&w| self.layers.iter().any(|l| l[w].is_some())).map(|w| TARGETS[w]).collect()
     }
 
     /// Reads a PEFT adapter folder for `d`.
     pub fn load(dir: &Path, d: &Decoder) -> Result<Lora> {
-        check_model(d)?;
         let at = |e: String| MlError(format!("{}: {e}", dir.display()));
         let cfg_file = dir.join("adapter_config.json");
         let text = std::fs::read_to_string(&cfg_file).map_err(|e| at(format!("{e} (an adapter folder has adapter_config.json and adapter_model.safetensors)")))?;
@@ -168,7 +203,7 @@ impl Lora {
         let tensors = crate::io::load_safetensors(&dir.join("adapter_model.safetensors")).map_err(|e| at(e.0))?;
         let c = &d.cfg;
         let (qd, kd) = (c.heads * c.head_dim, c.kv_heads * c.head_dim);
-        let mut layers: Vec<[Option<Pair>; 7]> = (0..c.layers).map(|_| Default::default()).collect();
+        let mut layers: Vec<[Option<Pair>; N]> = (0..c.layers).map(|_| Default::default()).collect();
         let mut a_of = std::collections::HashMap::new();
         let mut b_of = std::collections::HashMap::new();
         for (name, t) in tensors {
@@ -242,7 +277,7 @@ impl Lora {
         let groups: Vec<(&str, Vec<usize>)> = if joined {
             vec![("qkv_proj", vec![0, 1, 2]), ("o_proj", vec![3]), ("gate_up_proj", vec![4, 5]), ("down_proj", vec![6])]
         } else {
-            (0..7).map(|w| (TARGETS[w], vec![w])).collect()
+            (0..N).map(|w| (TARGETS[w], vec![w])).collect()
         };
         for (i, l) in self.layers.iter().enumerate() {
             for (name, parts) in &groups {

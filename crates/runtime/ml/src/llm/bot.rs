@@ -108,12 +108,13 @@ struct Teach {
     alpha: f32,
     lr: f32,
     batch: usize,
-    targets: Vec<String>,
+    /// The projections a new adapter sits on; `None` for every one of the attention.
+    targets: Option<Vec<String>>,
 }
 
 impl Default for Teach {
     fn default() -> Teach {
-        Teach { rank: 8, alpha: 16.0, lr: 2e-4, batch: 4, targets: ["q_proj", "k_proj", "v_proj", "o_proj"].map(String::from).to_vec() }
+        Teach { rank: 8, alpha: 16.0, lr: 2e-4, batch: 4, targets: None }
     }
 }
 
@@ -192,7 +193,7 @@ impl LocalBot {
                 if t.is_empty() {
                     return Err("lora_targets needs at least one projection, such as q_proj,v_proj".into());
                 }
-                self.teach.targets = t;
+                self.teach.targets = Some(t);
                 self.training = None;
             }
             "learning_rate" => {
@@ -540,8 +541,6 @@ impl LocalBot {
         if self.examples.is_empty() {
             return Err("there is nothing to learn: add examples with Example or ExamplesFrom first".into());
         }
-        train::check(&d).map_err(|e| e.0)?;
-        d.to_device(crate::backend::Device::Cpu).map_err(|e| e.0)?;
         self.session = None;
         if self.training.as_ref().is_none_or(|t| t.from != self.examples.len()) {
             let data = self.tokenized(d.cfg.context)?;
@@ -556,7 +555,10 @@ impl LocalBot {
                     let lora = match d.lora() {
                         // an adapter loaded with the model goes on learning
                         Some(l) => (*l).clone(),
-                        None => Lora::new(&d, self.teach.rank, self.teach.alpha, &self.teach.targets, 0x5eed).map_err(|e| e.0)?,
+                        None => {
+                            let targets = self.teach.targets.clone().unwrap_or_else(|| crate::llm::decoder::lora::default_targets(&d));
+                            Lora::new(&d, self.teach.rank, self.teach.alpha, &targets, 0x5eed).map_err(|e| e.0)?
+                        }
                     };
                     self.training = Some(Training { trainer: Trainer::new(lora, self.teach.lr), data, at: 0, rng: Rng::new(0x5eed), from: self.examples.len() });
                 }

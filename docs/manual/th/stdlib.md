@@ -1205,13 +1205,14 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
 | Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 (เฉพาะส่วนข้อความ ไม่โหลดส่วนที่ดูภาพ) |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
-| DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 (ใช้ CPU เท่านั้น ไฟล์ GGUF ที่ใช้ YaRN ยังไม่รองรับ) |
+| DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 (ใช้ CPU เท่านั้น) |
 
 ไฟล์ GGUF เก็บน้ำหนักเป็น F32, F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K หรือ Q6_K ได้ และคงชนิดนั้น
 ไว้ในหน่วยความจำ น้ำหนักของโฟลเดอร์ (F32, F16, BF16) เป็น Q8_0 ได้ด้วยตัวเลือก `q8_0`
 ซึ่งเล็กลงราวหนึ่งในสี่
 บน GPU น้ำหนัก F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K และ Q6_K ก็คงชนิดเดิมเช่นกัน
-ส่วนโมเดลที่มีน้ำหนักชนิดอื่นจะทำงานบน CPU
+ส่วนโมเดลที่มีน้ำหนักชนิดอื่นจะทำงานบน CPU ถ้าไม่ได้ระบุ `cpu` หรือ `gpu` โมเดลที่มีพารามิเตอร์ไม่ถึงราว
+4 ล้านตัวจะอยู่บน CPU เพราะ CPU ทำงานกับโมเดลเล็กขนาดนั้นได้เร็วกว่า GPU
 
 <!-- docs-test: skip needs a model file -->
 ```basic
@@ -1341,10 +1342,12 @@ PEFT และเครื่องมืออื่นอ่าน) แล้�
 น้ำหนักของโมเดลเองไม่เปลี่ยนและคงชนิดที่เก็บไว้ (GGUF แบบ q4 หรือ q8 เทรนได้ทั้งอย่างนั้น) ที่เรียนคือ
 เมทริกซ์เล็กๆ ที่เพิ่มบน projection ตั้งค่าได้ด้วย `bot.Option`: `lora_rank` (8), `lora_alpha` (16),
 `learning_rate` (0.0002; ถ้ามีตัวอย่างน้อย 0.001 ขึ้นไปจะเรียนเร็วกว่า), `batch` (4 ตัวอย่างต่อ step),
-`lora_targets` (`q_proj,k_proj,v_proj,o_proj`; เพิ่ม `gate_proj,up_proj,down_proj` เพื่อเรียนได้มากขึ้น)
-การเทรนทำบน CPU และโมเดลที่มี adapter ก็ตอบบน CPU ด้วย เทรนได้กับ Llama, Mistral, Mixtral, Qwen 2
-และ 3, Gemma 1 ถึง 3 และ Phi-3 (Mixtral มี adapter ที่ attention เท่านั้น ส่วน Phi-3 บันทึกบน `qkv_proj`
-กับ `gate_up_proj` ที่รวมกันอยู่ แบบเดียวกับ PEFT) ส่วน latent attention ของ DeepSeek ยังใส่ adapter ไม่ได้
+`lora_targets` (ทุก projection ของ attention ที่โมเดลมี: `q_proj,k_proj,v_proj,o_proj` ส่วน DeepSeek ใช้
+`q_a_proj,q_b_proj,kv_a_proj_with_mqa,kv_b_proj` แทน `q_proj,k_proj,v_proj`; เพิ่ม `gate_proj,up_proj,down_proj`
+เพื่อเรียนได้มากขึ้น) การเทรนและการตอบด้วย adapter ทำที่เดียวกับที่โมเดลอยู่ คือบน GPU ถ้าโหลดไว้ที่นั่น
+ไม่อย่างนั้นก็บน CPU เทรนได้กับ Llama, Mistral, Mixtral, Qwen 2 และ 3, Gemma 1 ถึง 3, Phi-3 และ DeepSeek V2
+กับ V3 (โมเดลแบบ mixture of experts มี adapter ที่ attention เท่านั้น ส่วน Phi-3 บันทึกบน `qkv_proj`
+กับ `gate_up_proj` ที่รวมกันอยู่ แบบเดียวกับ PEFT)
 step แรกจะเตือนถ้าการเทรนดูจะใช้หน่วยความจำเกินที่ว่างอยู่ และเตือนโมเดลที่ใหญ่กว่าราว 1.5 พันล้าน
 พารามิเตอร์ซึ่งเทรนบน CPU ช้ามาก บริการออนไลน์ตอบ `only models on this computer can be trained`
 ดูตัวอย่างใน [`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas)

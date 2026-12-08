@@ -435,6 +435,8 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         Some(x) if x > 0.0 => Ok(x),
         _ => bail!("{kind} rope scaling needs a positive \"{}\"", k("rope.scaling.factor")),
     };
+    // DeepSeek's scores are scaled by the square of 1 + m ln(factor), m its mscale_all_dim times 0.1
+    let mut ds_mscale = None;
     // the keys llama.cpp's converter writes (gguf-py's Keys.Rope)
     let scaling = match f.str(&k("rope.scaling.type")) {
         None | Some("none") => RopeScaling::None,
@@ -442,12 +444,22 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         Some("yarn") => {
             let factor = factor("yarn")?;
             let original = f.whole(&k("rope.scaling.original_context_length"))?.filter(|&n| n > 0).unwrap_or(context);
-            // DeepSeek's mscale ratio is stored as a log multiplier whose meaning
-            // differs between converter versions; only an explicit factor is trusted
-            let attention_factor = match (real("rope.scaling.yarn_attn_factor"), real("rope.scaling.yarn_log_multiplier")) {
-                (Some(a), _) => a,
-                (None, Some(m)) if m != 0.0 => bail!("yarn rope scaling with \"{}\" and no \"{}\" is not supported", k("rope.scaling.yarn_log_multiplier"), k("rope.scaling.yarn_attn_factor")),
-                _ => yarn_attention_factor(factor, None, None),
+            let attention_factor = if deepseek {
+                // llama.cpp cancels YaRN's own factor on cos and sin for DeepSeek and scales
+                // the scores instead, as transformers does when mscale equals mscale_all_dim.
+                // Older converters store 0.1 mscale_all_dim, newer ones mscale_all_dim itself:
+                // DeepSeek's are 0.707 and 1, so a value under 0.3 is the older kind
+                if let Some(m) = real("rope.scaling.yarn_log_multiplier").filter(|&m| m != 0.0) {
+                    let m = if m.abs() < 0.3 { m } else { 0.1 * m };
+                    ds_mscale = Some(if factor <= 1.0 { 1.0 } else { 1.0 + m * factor.ln() });
+                }
+                real("rope.scaling.yarn_attn_factor").unwrap_or(1.0)
+            } else {
+                match (real("rope.scaling.yarn_attn_factor"), real("rope.scaling.yarn_log_multiplier")) {
+                    (Some(a), _) => a,
+                    (None, Some(m)) if m != 0.0 => bail!("yarn rope scaling with \"{}\" and no \"{}\" is not supported", k("rope.scaling.yarn_log_multiplier"), k("rope.scaling.yarn_attn_factor")),
+                    _ => yarn_attention_factor(factor, None, None),
+                }
             };
             let beta = |key: &str, default: f64| real(key).filter(|&b| b != 0.0).unwrap_or(default) as f32;
             RopeScaling::Yarn {
@@ -521,7 +533,7 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
             let q = if big { dim / heads } else { head_dim };
             Some((q as f32).powf(-0.5))
         }
-        _ => None,
+        _ => ds_mscale.map(|m| ((head_dim as f64).powf(-0.5) * m * m) as f32),
     };
     let cap = |key: &str| real(key).filter(|&c| c > 0.0).map(|c| c as f32);
     // Gemma 3's blocks with a window turn at their own, unscaled speed

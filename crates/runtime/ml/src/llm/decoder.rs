@@ -119,7 +119,16 @@ pub struct Decoder {
     /// A copy of the weights on the GPU, made by [`Decoder::to_device`].
     gpu: RwLock<Option<Arc<gpu::GpuWeights>>>,
     /// The adapter added to the projections, if any ([`Decoder::set_lora`]).
-    lora: RwLock<Option<Arc<lora::Lora>>>,
+    lora: RwLock<Option<Arc<InUse>>>,
+}
+
+/// An adapter in use, and each block's kv_b with its adapter added in:
+/// latent attention reads kv_b whole, so that adapter is folded in once. Its
+/// copy on the GPU is made the first time the GPU runs with it.
+struct InUse {
+    lora: Arc<lora::Lora>,
+    kv_b: Vec<Option<Vec<f32>>>,
+    gpu: std::sync::OnceLock<gpu::GpuAdapters>,
 }
 
 /// Positions whose rotary angles are computed at load. Longer contexts work
@@ -1235,22 +1244,39 @@ impl Decoder {
 
     /// The adapter in use, if any.
     pub fn lora(&self) -> Option<Arc<lora::Lora>> {
+        self.in_use().map(|u| u.lora.clone())
+    }
+
+    fn in_use(&self) -> Option<Arc<InUse>> {
         self.lora.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Adds an adapter to the projections (or takes it away with `None`). The
-    /// model must be on the CPU: adapters do not run on the GPU.
+    /// Adds an adapter to the projections (or takes it away with `None`), on
+    /// the CPU or the GPU, wherever the model is.
     pub fn set_lora(&self, l: Option<lora::Lora>) -> Result<()> {
-        if let Some(l) = &l {
-            lora::check_model(self)?;
-            if l.layers.len() != self.cfg.layers {
-                bail!("the adapter has {} blocks, the model {}", l.layers.len(), self.cfg.layers);
-            }
-            if self.on_gpu() {
-                bail!("an adapter runs on the CPU: move the model there first");
-            }
+        if let Some(l) = &l
+            && l.layers.len() != self.cfg.layers
+        {
+            bail!("the adapter has {} blocks, the model {}", l.layers.len(), self.cfg.layers);
         }
-        *self.lora.write().unwrap_or_else(|e| e.into_inner()) = l.map(Arc::new);
+        let used = l.map(|l| {
+            let kv_b = self.layers.iter().zip(&l.layers).map(|(layer, ad)| match (&layer.mla, &ad[lora::KV_B]) {
+                (Some(w), Some(p)) => {
+                    let (r, cols) = (p.rank(), p.inputs);
+                    let mut m = w.kv_b.clone();
+                    for (o, row) in m.chunks_exact_mut(cols).enumerate() {
+                        for k in 0..r {
+                            let b = l.scale * p.b[o * r + k];
+                            row.iter_mut().zip(&p.a[k * cols..(k + 1) * cols]).for_each(|(x, &a)| *x += b * a);
+                        }
+                    }
+                    Some(m)
+                }
+                _ => None,
+            });
+            Arc::new(InUse { kv_b: kv_b.collect(), lora: Arc::new(l), gpu: std::sync::OnceLock::new() })
+        });
+        *self.lora.write().unwrap_or_else(|e| e.into_inner()) = used;
         Ok(())
     }
 
@@ -1339,14 +1365,17 @@ impl Decoder {
         let gate = fit(&mut s.gate, t * c.ffn);
         let up = fit(&mut s.up, t * c.ffn);
         let softcap = c.attn_softcap.unwrap_or(0.0);
-        let lora = self.lora();
-        let lora = lora.as_deref();
+        let used = self.in_use();
+        let lora = used.as_ref().map(|u| &*u.lora);
         for (li, l) in self.layers.iter().enumerate() {
             let heads = Heads { heads: c.heads, group: c.heads / c.kv_heads, hd, cap, past, window: c.window(li), scale: c.scale(), softcap };
             let (cos, sin) = if c.local_rope(li) { (cos_local, sin_local) } else { (cos, sin) };
             rms_norm(x, &l.attn_norm, c.eps, c.norm_plus_one, xn);
             if let (Some(w), Some(m)) = (&l.mla, &c.mla) {
-                mla::attention(w, &l.q, c, m, xn, t, past, cos, sin, &mut kcache[li], &mut s.mla, q, att);
+                let kv_b = used.as_ref().and_then(|u| u.kv_b[li].as_deref()).unwrap_or(&w.kv_b);
+                let ad = |which: usize| lora.and_then(|l: &lora::Lora| l.layers[li][which].as_ref().map(|p| (p, l.scale)));
+                let adapters = mla::Adapters { q: ad(0), q_a: ad(lora::Q_A), q_b: ad(lora::Q_B), kv_a: ad(lora::KV_A) };
+                mla::attention(w, &l.q, c, m, xn, t, past, cos, sin, &mut kcache[li], &mut s.mla, q, att, kv_b, adapters);
             } else {
                 l.q.matmul_t_into(xn, t, q);
                 l.k.matmul_t_into(xn, t, k);
@@ -1680,6 +1709,33 @@ mod tests {
         }
     }
 
+    /// YaRN on a real model against transformers. It needs the folder
+    /// `make_fixtures.py real_yarn` writes (the whole model, so not in the
+    /// repository) named by QBNEX_REAL_YARN:
+    /// `cargo test -p qb-ml --release --lib real_model_with_yarn -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_model_with_yarn_matches_transformers() {
+        let dir = PathBuf::from(std::env::var("QBNEX_REAL_YARN").expect("QBNEX_REAL_YARN names the folder make_fixtures.py real_yarn writes"));
+        let d = Decoder::from_hf(&dir, None).unwrap();
+        assert!(matches!(d.cfg.rope.scaling, RopeScaling::Yarn { original_context: 32, .. }), "{:?}", d.cfg.rope.scaling);
+        let p: HashMap<String, Tensor> = crate::io::load_safetensors(&dir.join("parity.safetensors")).unwrap().into_iter().collect();
+        let seq = super::super::to_ids(p["ids"].data()).unwrap();
+        assert!(seq.len() > 32, "past the trained 32 positions, or the test proves nothing");
+        let want = p["logits"].data();
+        let top = want.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        let vocab = d.cfg.vocab;
+        let best = |rows: &[f32]| rows.chunks(vocab).map(|r| r.iter().enumerate().fold((0, f32::MIN), |b, (i, &v)| if v > b.1 { (i, v) } else { b }).0).collect::<Vec<_>>();
+        let ids = Tensor::new(&[1, seq.len()], p["ids"].data().to_vec()).unwrap();
+        let mut cache = d.new_cache(seq.len());
+        for (what, got) in [("one pass", d.logits(&ids).unwrap().data().to_vec()), ("token by token", stepped(&d, &seq, &mut cache))] {
+            let diff = max_diff(&got, want);
+            eprintln!("{what}: logits up to {top:.1} differ by {diff:.2e}");
+            assert!(diff <= 2e-3 * top, "{what}: logits differ by {diff}");
+            assert_eq!(best(&got), best(want), "{what}: the most likely tokens differ");
+        }
+    }
+
     /// How long loading and generating take on the tiny models: the time the
     /// code itself costs, as the weights are next to nothing.
     fn mixtral_gguf() -> PathBuf {
@@ -1825,6 +1881,21 @@ mod tests {
             scores = hf.infer(&[next], &mut cache, false).unwrap();
         }
         assert_eq!(seq, want);
+    }
+
+    #[test]
+    fn deepseek_v3_with_yarn_matches_transformers() {
+        let (hf, gg) = deepseek("deepseek_v3_yarn");
+        assert!(matches!(hf.cfg.rope.scaling, RopeScaling::Yarn { original_context: 8, .. }));
+        assert_eq!(hf.cfg.rope.scaling, gg.cfg.rope.scaling);
+        assert!(hf.cfg.attn_scale.is_some());
+        assert_parity(&hf, "deepseek_v3_yarn", "deepseek_v3_yarn");
+        // mscale_all_dim as older converters store it (times 0.1) and as newer ones do
+        assert_parity(&gg, "deepseek_v3_yarn", "deepseek_v3_yarn gguf");
+        let new = Decoder::from_gguf(&dir("deepseek_v3_yarn").with_file_name("gguf").join("tiny_deepseek_v3_yarn_new_f32.gguf")).unwrap();
+        let (a, b) = (new.cfg.attn_scale.unwrap(), hf.cfg.attn_scale.unwrap());
+        assert!((a - b).abs() <= 1e-6 && (gg.cfg.attn_scale.unwrap() - b).abs() <= 1e-6, "{a} {b} {:?}", gg.cfg.attn_scale);
+        assert_parity(&new, "deepseek_v3_yarn", "deepseek_v3_yarn gguf from a newer converter");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use rayon::prelude::*;
 
 use super::super::arch::{DecoderConfig, Mla};
+use super::lora::Pair;
 use super::super::weights::{Matrix, dot};
 use super::{PARALLEL_ATTENTION, fit, rms_norm_in_place, rotate};
 
@@ -44,6 +45,24 @@ impl MlaWeights {
 pub(super) struct MlaScratch {
     qa: Vec<f32>,
     kv: Vec<f32>,
+    /// An adapter's x·Aᵀ.
+    u: Vec<f32>,
+}
+
+/// The adapters on the projections before the attention, each with its scale
+/// (kv_b's is already folded into the kv_b handed over).
+#[derive(Clone, Copy, Default)]
+pub(super) struct Adapters<'a> {
+    pub(super) q: Option<(&'a Pair, f32)>,
+    pub(super) q_a: Option<(&'a Pair, f32)>,
+    pub(super) q_b: Option<(&'a Pair, f32)>,
+    pub(super) kv_a: Option<(&'a Pair, f32)>,
+}
+
+fn add(ad: Option<(&Pair, f32)>, x: &[f32], t: usize, y: &mut [f32], u: &mut Vec<f32>) {
+    if let Some((p, scale)) = ad {
+        p.add(x, t, scale, y, u);
+    }
 }
 
 thread_local! {
@@ -67,9 +86,10 @@ struct Shape {
 /// `past` positions: keeps each new position's latent and rotated key part in
 /// `cache` ([cap, kv_lora + rope]) and writes the heads' outputs to `att`
 /// ([t, heads * v]). `q` is the block's direct query projection, used when
-/// there is no `q_a`; `cos` and `sin` hold the new positions' rotation.
+/// there is no `q_a`; `cos` and `sin` hold the new positions' rotation;
+/// `kv_b` is the block's, or that with its adapter added in.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn attention(w: &MlaWeights, q_direct: &Matrix, c: &DecoderConfig, m: &Mla, xn: &[f32], t: usize, past: usize, cos: &[f32], sin: &[f32], cache: &mut [f32], s: &mut MlaScratch, q: &mut [f32], att: &mut [f32]) {
+pub(super) fn attention(w: &MlaWeights, q_direct: &Matrix, c: &DecoderConfig, m: &Mla, xn: &[f32], t: usize, past: usize, cos: &[f32], sin: &[f32], cache: &mut [f32], s: &mut MlaScratch, q: &mut [f32], att: &mut [f32], kv_b: &[f32], ad: Adapters) {
     let heads = c.heads;
     let qk = m.nope + m.rope;
     let row = m.kv_lora + m.rope;
@@ -79,13 +99,19 @@ pub(super) fn attention(w: &MlaWeights, q_direct: &Matrix, c: &DecoderConfig, m:
         Some((a, an, b)) => {
             let qa = fit(&mut s.qa, t * a.rows);
             a.matmul_t_into(xn, t, qa);
+            add(ad.q_a, xn, t, qa, &mut s.u);
             rms_norm_in_place(qa, an, c.eps, false);
             b.matmul_t_into(qa, t, q);
+            add(ad.q_b, qa, t, q, &mut s.u);
         }
-        None => q_direct.matmul_t_into(xn, t, q),
+        None => {
+            q_direct.matmul_t_into(xn, t, q);
+            add(ad.q, xn, t, q, &mut s.u);
+        }
     }
     let kv = fit(&mut s.kv, t * row);
     w.kv_a.matmul_t_into(xn, t, kv);
+    add(ad.kv_a, xn, t, kv, &mut s.u);
     for i in 0..t {
         let (cs, sn) = (&cos[i * half..(i + 1) * half], &sin[i * half..(i + 1) * half]);
         let r = &mut kv[i * row..(i + 1) * row];
@@ -98,7 +124,7 @@ pub(super) fn attention(w: &MlaWeights, q_direct: &Matrix, c: &DecoderConfig, m:
         }
     }
     let shape = Shape { heads, nope: m.nope, rope: m.rope, v: m.v, lat: m.kv_lora, past, scale: c.scale() };
-    let (q, cache, kv_b) = (&q[..], &cache[..], &w.kv_b[..]);
+    let (q, cache) = (&q[..], &cache[..]);
     let att = &mut att[..t * heads * m.v];
     if t * heads * (past + t) * row >= PARALLEL_ATTENTION {
         att.par_chunks_mut(m.v).enumerate().for_each(|(ci, out)| attend_one(ci, out, q, cache, kv_b, shape));

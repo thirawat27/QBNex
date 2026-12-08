@@ -1014,7 +1014,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gguf_q2_k_and_iq4_xs_models_load_and_generate() {
+    fn gguf_k_and_iq4_xs_models_load_and_generate() {
         use crate::llm::decoder::Decoder;
         use crate::tensor::Tensor;
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm/gguf");
@@ -1022,7 +1022,7 @@ pub(crate) mod tests {
             assert_eq!(a.len(), b.len());
             a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
         };
-        for kind in ["q2_k", "iq4_xs"] {
+        for kind in ["q2_k", "iq4_xs", "q4_k", "q5_k", "q6_k"] {
             let d = Decoder::from_gguf(&dir.join(format!("tiny_llama_{kind}.gguf"))).unwrap_or_else(|e| panic!("{kind}: {e}"));
             // the weights stay in the file's type
             assert_eq!(d.kind_name(), kind);

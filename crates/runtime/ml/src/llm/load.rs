@@ -34,6 +34,11 @@ enum Want {
 /// long-context model, so a 128k context would only make a false alarm.
 const ESTIMATE_POSITIONS: usize = 4096;
 
+/// Below this many parameters "auto" keeps a model on the CPU: each token on
+/// the GPU costs a fixed half millisecond of launches and copies, while the
+/// CPU reads a model this small in less, so the GPU would only slow it down.
+const SMALL_MODEL_PARAMS: usize = 4_000_000;
+
 /// Reads the model at `path` with `options` (words: `q8_0`, `cpu`, `gpu`,
 /// `auto`, and last `lora=folder`: an adapter to add, whose path may have spaces).
 pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
@@ -57,6 +62,7 @@ pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
     }
     let is_gguf = path.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
     let mut warning;
+    let mut params = None;
     let (model, tokenizer) = if is_gguf {
         if quant.is_some() {
             bail!("q8_0 is for Hugging Face folders; a GGUF file keeps the type it was saved in (download a q8_0 file instead)");
@@ -71,6 +77,7 @@ pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
         let d = Decoder::from_gguf(path)?;
         add_adapter(&d, adapter.as_deref())?;
         let vocab = d.cfg.vocab;
+        params = Some(d.params());
         let model = decoder::model(d);
         (model, attach(fits(tok, vocab), &mut warning))
     } else {
@@ -92,13 +99,14 @@ pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
             let d = Decoder::from_hf(&dir, quant)?;
             add_adapter(&d, adapter.as_deref())?;
             let v = d.cfg.vocab;
+            params = Some(d.params());
             (decoder::model(d), Some(v))
         };
         let has_tok = ["tokenizer.json", "vocab.json"].iter().any(|f| dir.join(f).exists());
         let tok = if has_tok { Some(fits(Tokenizer::load(&dir), vocab.unwrap_or(usize::MAX))) } else { None };
         (model, tok.and_then(|t| attach(t, &mut warning)))
     };
-    place(g, &model, want)?;
+    place(g, &model, want, params)?;
     Ok(Loaded { model, tokenizer, warning })
 }
 
@@ -136,8 +144,9 @@ fn attach(t: Result<Tokenizer>, warning: &mut Option<String>) -> Option<Tokenize
 
 /// Moves the model where `want` says. "auto" uses the GPU when there is one
 /// and the device setting allows it, and quietly stays on the CPU when the
-/// model cannot go there (a kind of weights the GPU does not unpack, or latent attention).
-fn place(g: &mut Graph, model: &Model, want: Want) -> Result<()> {
+/// model cannot go there (a kind of weights the GPU does not unpack, or latent
+/// attention) or is so small (`params` below [`SMALL_MODEL_PARAMS`]) that the CPU is faster.
+fn place(g: &mut Graph, model: &Model, want: Want, params: Option<usize>) -> Result<()> {
     match want {
         Want::Cpu => model.to(g, Device::Cpu),
         Want::Gpu => {
@@ -147,6 +156,9 @@ fn place(g: &mut Graph, model: &Model, want: Want) -> Result<()> {
             model.to(g, Device::Gpu)
         }
         Want::Auto => {
+            if params.is_some_and(|p| p < SMALL_MODEL_PARAMS) {
+                return Ok(());
+            }
             if crate::backend::device() != Device::Cpu && crate::gpu::available() && model.to(g, Device::Gpu).is_err() {
                 model.to(g, Device::Cpu)?;
             }

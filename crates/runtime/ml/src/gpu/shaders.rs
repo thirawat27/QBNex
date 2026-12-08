@@ -1556,6 +1556,40 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
     trusted: false,
 };
 
+/// Rows of `dy` [m, N] times a matrix kept as its file's bytes [N, K]
+/// (row_bytes a row): [m, K], the gradient of a product's input. A
+/// workgroup takes two columns of the matrix for one row of `dy`.
+/// params: N, K, kind, row_bytes, m
+pub static QMATVEC_T: Kernel = Kernel {
+    name: "qmatvec_t",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> dy: array<f32>;
+@group(0) @binding(3) var<storage, read_write> o: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let n = pu(0u);
+    let k = pu(1u);
+    let rb = pu(3u);
+    let m = pu(4u);
+    for (var i = wg.y; i < m; i += nw.y) {
+        for (var c = wg.x * 2u; c < k; c += nw.x * 2u) {
+            let c1 = min(c + 1u, k - 1u);
+            var s = vec2<f32>(0.0);
+            for (var r = lid; r < n; r += 64u) {
+                s = fma(vec2<f32>(dy[i * n + r]), vec2<f32>(deq(r * rb, c), deq(r * rb, c1)), s);
+            }
+            s = row_sum(s, lid);
+            if (lid == 0u) {
+                o[i * k + c] = s.x;
+                o[i * k + c1] = s.y;
+            }
+        }
+    }
+}
+", QUANT_SUM),
+    trusted: false,
+};
+
 /// Rows of an embedding kept as its file's bytes for token numbers `ids`.
 /// params: count (T * C), C, kind, row_bytes
 pub static EMBED_Q: Kernel = Kernel {
