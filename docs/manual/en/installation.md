@@ -98,7 +98,7 @@ against `SHA256SUMS.txt` first. A Scoop or Homebrew install is updated by that p
 `qb update` runs `scoop update qbnex` (in a window of its own once qb has exited) or
 `brew upgrade qbnex`. An AppImage is replaced by the release's AppImage, also checked against
 `SHA256SUMS.txt`. Each asks first unless given `--yes`.
-Once a day, after a build, `qb` says when a newer release exists; turn that off with
+After a build, `qb` says when a newer release exists (it checks up to three times a day); turn that off with
 `qb -s:checkupdates=false`. See [commands](commands.md#qbnex-update-new-releases).
 
 ## Building from source

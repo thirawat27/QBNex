@@ -96,7 +96,7 @@ container ทำงานใน `/project` ในชื่อผู้ใช้ 
 คือ `scoop update qbnex` (เปิดในหน้าต่างใหม่หลัง qb ปิดแล้ว) หรือ `brew upgrade qbnex`
 ส่วน AppImage จะถูกแทนด้วย AppImage ของรุ่นใหม่ ซึ่งตรวจกับ `SHA256SUMS.txt` เช่นกัน
 ทุกแบบจะถามก่อน ยกเว้นใส่ `--yes`
-วันละครั้งหลัง build `qb` จะแจ้งเมื่อมีรุ่นใหม่ ปิดได้ด้วย `qb -s:checkupdates=false`
+หลัง build `qb` จะแจ้งเมื่อมีรุ่นใหม่ (ตรวจไม่เกินวันละ 3 ครั้ง) ปิดได้ด้วย `qb -s:checkupdates=false`
 ดู[คำสั่ง](commands.md#qbnex-update-รุ่นใหม่)
 
 ## Build จาก source

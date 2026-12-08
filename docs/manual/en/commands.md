@@ -144,9 +144,9 @@ Installs under Scoop or Homebrew are not replaced: `qb update` prints `scoop upd
 or `brew upgrade qbnex` instead. A source checkout or an unpacked archive is not replaced
 either; `qb update` says so.
 
-Once a day, after a successful build in a terminal, `qb` reads the result of the last
+After a successful build in a terminal, `qb` reads the result of the last
 check (`target/update-check.txt` in the install folder) and prints one line when a newer
-release exists. When that file is a day old, `qb` starts `qb-update --refresh` in the
+release exists. When that file is eight hours old (so at most three checks a day), `qb` starts `qb-update --refresh` in the
 background and does not wait for it. No line and no check happen with `-q`, when the
 `CI` variable is set, when the output is not a terminal, or after
 `qb -s:checkupdates=false` (`qb -s:checkupdates=true` turns it back on).

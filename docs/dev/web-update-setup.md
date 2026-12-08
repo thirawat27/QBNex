@@ -9,7 +9,7 @@ Decisions made by the owner on 2026-12-05:
 - `qb web prog.bas` writes a folder by default. `-s` writes one HTML file. Short switches come first and each letter stands for its word (s = single, r = run, p = port, d = data, t = title, o = out).
 - The browser build reads and writes files, and it does so in the first release of this work.
 - `qb update` downloads the installer, checks it against `SHA256SUMS.txt`, and installs it.
-- `qb` checks for a new version at most once a day. A setting turns the check off.
+- `qb` checks for a new version at most three times a day. A setting turns the check off.
 - The setup window gets a better look and a smoother flow.
 
 ## Pieces and owners
@@ -197,10 +197,10 @@ qb update --version 2.x.x | --yes | --pre
   (`Cellar`), do not install. Print `scoop update qbnex` or `brew upgrade qbnex` instead.
 - HTTP: `ureq` with rustls and `rustls-rustcrypto` (the same stack as `crates/runtime/ext`),
   so there is no C or C++.
-- Daily notice: after a successful compile, `qb` reads the cache file
+- Update notice: after a successful compile, `qb` reads the cache file
   `<install>/target/update-check.txt`. The file holds the time of the last check and the
   newest version. If a newer version is known, `qb` prints one line. If the cache is older
-  than 24 hours, `qb` starts `qb-update --refresh` in the background, detached, and does
+  than 8 hours, `qb` starts `qb-update --refresh` in the background, detached, and does
   not wait for it. The notice is skipped when any of these is true: `--quiet`, the `CI`
   variable is set, output is not a terminal, or the setting `checkupdates` is `false`
   (`qb -s:checkupdates=false`).
