@@ -789,7 +789,7 @@ fn quantized_matvec_on_the_gpu_matches_the_cpu() {
     let (rows, cols, m) = (7, 512, 3);
     let x: Vec<f32> = (0..m * cols).map(|_| r.normal()).collect();
     let xb = upload(&x);
-    for kind in [WKind::F16, WKind::Bf16, WKind::Q8_0, WKind::Q4_0, WKind::Q4K, WKind::Q5K, WKind::Q6K] {
+    for kind in [WKind::F16, WKind::Bf16, WKind::Q8_0, WKind::Q4_0, WKind::Q4K, WKind::Q5K, WKind::Q6K, WKind::Q4_1, WKind::Q5_0, WKind::Q5_1] {
         let bytes = crate::llm::weights::tests::random(kind, rows, cols, &mut r);
         let w = llm::weights::Matrix::new(kind, rows, cols, bytes.clone()).unwrap();
         let want = w.matmul_t(&x, m);

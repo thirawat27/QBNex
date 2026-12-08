@@ -1583,7 +1583,7 @@ fn body(i: u32) {
 /// Reading weights kept as their file's bytes (`wq`, binding 2) where the
 /// kernel needs them, one value at a time: `deq(row, j)` is value `j` of the
 /// row starting at byte `row`, for the kind in parameter 2 (1 f16, 2 bf16,
-/// 3 q8_0, 4 q4_0, 5 q4_k, 6 q5_k, 7 q6_k), by the formulas of
+/// 3 q8_0, 4 q4_0, 5 q4_k, 6 q5_k, 7 q6_k, 8 q4_1, 9 q5_0, 10 q5_1), by the formulas of
 /// `dequantize_row_*` in ggml that the CPU path uses.
 const QUANT_SUM: &str = const_format_concat!(r"
 @group(0) @binding(2) var<storage, read> wq: array<u32>;
@@ -1635,6 +1635,19 @@ fn deq(row: u32, j: u32) -> f32 {
             let h = (byte(b + 128u + 32u * n + l) >> (2u * quarter)) & 3u;
             let q = i32(low | (h << 4u)) - 32;
             return f16at(b + 208u) * i8at(b + 192u + 8u * n + l / 16u + 2u * quarter) * f32(q);
+        }
+        // blocks of 32: q4_1 is d, m, 16 bytes of nibbles; q5_0 is d, 4 bytes of
+        // fifth bits, the nibbles; q5_1 is d, m, the fifth bits, the nibbles
+        case 8u, 9u, 10u: {
+            let kd = pu(2u);
+            let has_m = kd != 9u;
+            let b = row + (j / 32u) * select(select(24u, 22u, kd == 9u), 20u, kd == 8u);
+            let i = j % 32u;
+            let q = byte(b + select(6u, select(8u, 4u, kd == 8u), has_m) + i % 16u);
+            var v = select(q & 15u, q >> 4u, i >= 16u);
+            if (kd != 8u && ((byte(b + select(2u, 4u, has_m) + i / 8u) >> (i % 8u)) & 1u) != 0u) { v += 16u; }
+            if (has_m) { return f16at(b) * f32(v) + f16at(b + 2u); }
+            return f16at(b) * (f32(v) - 16.0);
         }
         default: { return 0.0; }
     }

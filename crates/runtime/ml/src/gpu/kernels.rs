@@ -574,6 +574,9 @@ pub fn packed_kind(name: &str) -> Option<u32> {
         "q4_k" => 5,
         "q5_k" => 6,
         "q6_k" => 7,
+        "q4_1" => 8,
+        "q5_0" => 9,
+        "q5_1" => 10,
         _ => return None,
     })
 }

@@ -853,9 +853,14 @@ fn visible_end(text: &str) -> usize {
 }
 
 /// A call written as JSON: `{"name": ..., "arguments" | "parameters": {...}}`
-/// (the arguments may also be a string holding JSON).
+/// (the arguments may also be a string holding JSON). Qwen 2.5's own template
+/// shows the call as `{{"name": ...}}`, and small models copy the doubled
+/// braces, so one extra pair around the call is taken off.
 fn call_from_json(text: &str) -> Option<LocalCall> {
-    let v: Value = serde_json::from_str(text.trim()).ok()?;
+    let t = text.trim();
+    let v: Value = serde_json::from_str(t)
+        .ok()
+        .or_else(|| serde_json::from_str(t.strip_prefix('{')?.strip_suffix('}')?).ok())?;
     let name = v.get("name")?.as_str()?.to_string();
     let args = match v.get("arguments").or_else(|| v.get("parameters")) {
         None | Some(Value::Null) => json!({}),
@@ -1021,6 +1026,9 @@ pub(crate) mod tests {
             LocalCall { name: "clock".into(), args: "{}".into() }
         ]);
         assert_eq!(tool_arg(&calls[0].args, "city"), "เชียงใหม่");
+        // the doubled braces Qwen 2.5's template shows, as qwen2.5-0.5b copies them
+        let doubled = "<tool_call>\n{{\"name\": \"weather\", \"arguments\": {\"city\": \"1234\"}}}\n</tool_call>";
+        assert_eq!(parse_calls(doubled, &tools).1, vec![LocalCall { name: "weather".into(), args: r#"{"city":"1234"}"#.into() }]);
         // Llama 3.1: the whole reply is one JSON call, with "parameters"
         let l = "<|python_tag|>{\"name\": \"weather\", \"parameters\": {\"city\": \"Bangkok\"}}";
         assert_eq!(parse_calls(l, &tools).1, vec![LocalCall { name: "weather".into(), args: r#"{"city":"Bangkok"}"#.into() }]);

@@ -68,8 +68,9 @@ pub const PRESETS: &[Preset] = &[
     p("deepseek", Api::OpenAi, "https://api.deepseek.com", &["DEEPSEEK_API_KEY"], true, None),
     p("ollama", Api::OpenAi, "http://localhost:11434/v1", &["OLLAMA_API_KEY"], false, None),
     p("lmstudio", Api::OpenAi, "http://localhost:1234/v1", &[], false, None),
-    // the default port of the llama.cpp server; the key is only checked when it was started with --api-key
-    p("llamacpp", Api::OpenAi, "http://127.0.0.1:9931/v1", &["LLAMA_API_KEY"], false, None),
+    // the default port of the llama.cpp server; the key is only checked when it was started with --api-key.
+    // It and bot.Serve answer with the one model they hold whatever the request names
+    p("llamacpp", Api::OpenAi, "http://127.0.0.1:9931/v1", &["LLAMA_API_KEY"], false, Some("local")),
 ];
 
 /// The preset called `name` (any case).
@@ -2094,6 +2095,8 @@ mod tests {
         let mut d = chat("deepseek", "deepseek-chat");
         d.history = hist(&[(User, "hi")]);
         assert_eq!(d.request(false).unwrap().url, "https://api.deepseek.com/chat/completions");
+        // bot.Use "llamacpp" needs no model: the server answers with the one it holds
+        assert!(Chat::new("llamacpp", "").is_ok());
         let mut l = chat("llamacpp", "local");
         l.history = hist(&[(User, "hi")]);
         assert_eq!(l.request(false).unwrap().url, "http://127.0.0.1:9931/v1/chat/completions");

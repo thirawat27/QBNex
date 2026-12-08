@@ -1292,10 +1292,10 @@ Models it loads:
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
 
-GGUF files may hold F32, F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K or Q6_K weights;
+GGUF files may hold F32, F16, BF16, the Q4_0 to Q8_0 kinds, the K kinds (Q2_K to Q8_K) or the IQ kinds of weights;
 they keep that type in memory. A folder's weights (F32, F16, BF16) become
 Q8_0 with the `q8_0` option, about a quarter of the size.
-On the GPU, F16, BF16, Q8_0, Q4_0, Q4_K, Q5_K and Q6_K weights stay in
+On the GPU, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K weights stay in
 their type too; a model with any other type runs on the CPU. Without `cpu`
 or `gpu`, a model of under about 4 million parameters stays on the CPU,
 which runs one that small faster than the GPU can.
