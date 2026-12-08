@@ -21,6 +21,10 @@
 #   <!-- docs-test: prepend NAME -->     prefix the block with the snippet NAME
 #                                        defined by <!-- docs-test: define NAME --> above
 #                                        another block in the same file
+#   <!-- docs-test: package NAME -->     the block imports a qbit package; it is
+#                                        checked when NAME is in the package store
+#                                        (QBNEX_PACKAGES or the default one) and
+#                                        skipped when it is not
 #
 # Programs run headless (QBNEX_HEADLESS=1, QBNEX_NO_ERROR_DIALOG=1, empty stdin,
 # 30 s timeout) in a scratch folder; `$CONSOLE:ONLY` is added when the block
@@ -59,7 +63,7 @@ foreach ($file in $Files) {
         # markers: comment lines directly above the fence
         $markers = @()
         for ($j = $start - 1; $j -ge 0 -and $lines[$j] -match '^\s*<!--\s*docs-test:\s*(.*?)\s*-->\s*$'; $j--) { $markers += $matches[1] }
-        $mode = 'compile'; $reason = ''; $prepend = $null; $define = $null; $unsupported = $null
+        $mode = 'compile'; $reason = ''; $prepend = $null; $define = $null; $unsupported = $null; $package = $null
         foreach ($m in $markers) {
             switch -Regex ($m) {
                 '^skip\b\s*(.*)$' { $mode = 'skip'; $reason = $matches[1] }
@@ -69,6 +73,7 @@ foreach ($file in $Files) {
                 '^prepend\s+(\S+)' { $prepend = $matches[1] }
                 '^define\s+(\S+)' { $define = $matches[1] }
                 '^unsupported\b\s*(.*)$' { $unsupported = $matches[1] }
+                '^package\s+(\S+)' { $package = $matches[1] }
             }
         }
         $expected = $null
@@ -91,7 +96,7 @@ foreach ($file in $Files) {
             if (-not $defines.ContainsKey($prepend)) { throw "${rel}:$($start + 1): prepend $prepend is not defined above" }
             $code = $defines[$prepend] + "`n" + $code
         }
-        $blocks.Add([pscustomobject]@{ File = $rel; Line = $start + 1; Mode = $mode; Reason = $reason; Code = $code; Expected = $expected; Unsupported = $unsupported })
+        $blocks.Add([pscustomobject]@{ File = $rel; Line = $start + 1; Mode = $mode; Reason = $reason; Code = $code; Expected = $expected; Unsupported = $unsupported; Package = $package })
     }
 }
 if ($Match) { $blocks = @($blocks | Where-Object { $_.Code -like "*$Match*" -or "$($_.File):$($_.Line)" -like "*$Match*" }) }
@@ -139,6 +144,19 @@ function Normalize([string]$s) {
     (($s -replace "`r`n", "`n" -replace "`r", "`n") -split "`n" | ForEach-Object { $_.TrimEnd() }) -join "`n" -replace "`n+$", ''
 }
 
+# The package store the compiler reads, found the same way it finds it.
+$store = $env:QBNEX_PACKAGES
+if (-not $store) {
+    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+        if ($env:LOCALAPPDATA) { $store = Join-Path $env:LOCALAPPDATA 'QBNex/packages' }
+    } elseif ($IsMacOS) {
+        if ($env:HOME) { $store = Join-Path $env:HOME 'Library/Application Support/QBNex/packages' }
+    } else {
+        $data = if ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } elseif ($env:HOME) { Join-Path $env:HOME '.local/share' }
+        if ($data) { $store = Join-Path $data 'qbnex/packages' }
+    }
+}
+
 $cache = @{}
 $results = [System.Collections.Generic.List[object]]::new()
 $n = 0
@@ -146,6 +164,9 @@ foreach ($b in $blocks) {
     $n++
     $tag = '{0}:{1}' -f $b.File, $b.Line
     if ($b.Mode -eq 'skip') { $results.Add([pscustomobject]@{ Tag = $tag; Status = 'SKIP'; Detail = $b.Reason }); continue }
+    if ($b.Package -and -not ($store -and (Test-Path (Join-Path $store $b.Package)))) {
+        $results.Add([pscustomobject]@{ Tag = $tag; Status = 'SKIP'; Detail = "needs the $($b.Package) package (qbit install $($b.Package))" }); continue
+    }
     $code = $b.Code
     if ($b.Mode -in 'run', 'output' -and $code -notmatch '(?im)^\s*\$CONSOLE') { $code = "`$CONSOLE:ONLY`n" + $code }
     # END in a console program waits at "Press any key" even without a console;

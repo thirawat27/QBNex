@@ -19,6 +19,7 @@ qbit install mlkit dataframe
 
 Then a program imports their modules the way it imports the standard library:
 
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'tensor'
 '$IMPORT:'dataframe'

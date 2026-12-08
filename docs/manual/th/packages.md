@@ -18,6 +18,7 @@ qbit install mlkit dataframe
 
 จากนั้นโปรแกรม import โมดูลของ package แบบเดียวกับไลบรารีมาตรฐาน:
 
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'tensor'
 '$IMPORT:'dataframe'

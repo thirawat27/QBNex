@@ -641,6 +641,7 @@ Tuesday 05 March 2024, 07:08
 อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'tensor'
 DEFLNG A-Z
@@ -769,6 +770,7 @@ Tensor_GPUEmptyCache
 อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'nn'
 DEFLNG A-Z
@@ -848,6 +850,7 @@ KILL "xor.safetensors"
 อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'ml'
 DEFLNG A-Z
@@ -899,6 +902,7 @@ accuracy 0.667 f1 0.656
 อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'vision'
 DEFLNG A-Z
@@ -1007,6 +1011,7 @@ Vision_Save Vision_DrawBoxes(img, det, Vision_CocoNames$), "out.png"
 อยู่ใน package `dataframe` ติดตั้งครั้งเดียวด้วย `qbit install dataframe`
 
 <!-- docs-test: output -->
+<!-- docs-test: package dataframe -->
 ```basic
 '$IMPORT:'dataframe'
 '$IMPORT:'dfai'
@@ -1159,6 +1164,7 @@ scikit-learn (`skl2onnx`) และ framework ส่วนใหญ่ใช้ 
 อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'llm'
 DEFLNG A-Z

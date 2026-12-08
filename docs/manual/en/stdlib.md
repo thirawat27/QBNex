@@ -661,6 +661,7 @@ weekday name, `%B`/`%b` month name, `%j` day of the year, `%V` ISO week, `%z`
 Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'tensor'
 DEFLNG A-Z
@@ -804,6 +805,7 @@ GPU. Other machines give other numbers.
 Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'nn'
 DEFLNG A-Z
@@ -892,6 +894,7 @@ A model is a stack of layers, like `torch.nn.Sequential` or a Keras
 Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'ml'
 DEFLNG A-Z
@@ -948,6 +951,7 @@ fitted model is a handle.
 Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'vision'
 DEFLNG A-Z
@@ -1073,6 +1077,7 @@ x2, y2, score, class. Indices and classes count from 0.
 Package `dataframe`: install it once with `qbit install dataframe`.
 
 <!-- docs-test: output -->
+<!-- docs-test: package dataframe -->
 ```basic
 '$IMPORT:'dataframe'
 '$IMPORT:'dfai'
@@ -1235,6 +1240,7 @@ outputs are read.
 Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'llm'
 DEFLNG A-Z

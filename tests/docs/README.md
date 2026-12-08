@@ -26,6 +26,7 @@ An HTML comment on the line(s) directly above a code fence:
 | `<!-- docs-test: compile-error -->` | Must not compile: planned syntax. Fails once the compiler accepts it, so the doc gets updated. |
 | `<!-- docs-test: unsupported <reason> -->` | Must not compile (or, for run blocks, must not run) yet: a feature the QIR back end does not have. Fails once it works, so the doc gets updated. |
 | `<!-- docs-test: skip <reason> -->` | Not compiled (fragments, wrong syntax shown on purpose, needs a file). |
+| `<!-- docs-test: package NAME -->` | The block imports a qbit package. It is checked like any other block when NAME is in the package store (`QBNEX_PACKAGES` or the default one), and skipped when it is not, as on CI. |
 | `<!-- docs-test: define NAME -->` / `<!-- docs-test: prepend NAME -->` | Reuse a block (for example the import lines) as the start of later fragments in the same file. |
 
 Programs run headless (`QBNEX_HEADLESS=1`, `QBNEX_NO_ERROR_DIALOG=1`, empty
