@@ -2860,6 +2860,181 @@ def qwen2_vl_gguf():
     print("gguf/tiny_qwen2_vl_f32.gguf:", os.path.getsize(gpath), "bytes; gguf/tiny_qwen2_vl_mmproj_f32.gguf:", os.path.getsize(mpath), "bytes")
 
 
+def tiny_qwen2_5_vl():
+    """A random Qwen2.5-VL (transformers' Qwen2_5_VLForConditionalGeneration):
+    a vision tower of three blocks with RMSNorms and a gated SiLU feed-forward
+    part, its attention kept within windows of 16 pixels (2x2 tokens) except in
+    block 1, over 4x4 patches of two copies in time merged 2x2 into tokens of
+    the same small Qwen2 as tiny_qwen2_vl. Two pictures, 32x32 and 24x40 pixels
+    (4x4 and 3x5 tokens, so the second's windows come out ragged), go through
+    the image processor, whose patches are kept with the pictures."""
+    import numpy as np
+    import transformers as tf
+    from safetensors.torch import load
+
+    out = os.path.join(HERE, "tiny_qwen2_5_vl")
+    os.makedirs(out, exist_ok=True)
+    torch.manual_seed(2525)
+    text = dict(vocab_size=101, hidden_size=32, intermediate_size=48, num_hidden_layers=2, num_attention_heads=4,
+                num_key_value_heads=2, max_position_embeddings=128, rms_norm_eps=1e-6, bos_token_id=1, eos_token_id=2,
+                rope_parameters={"rope_type": "default", "rope_theta": 10000.0, "mrope_section": [2, 1, 1]})
+    vision = dict(depth=3, hidden_size=16, intermediate_size=24, num_heads=2, out_hidden_size=32, patch_size=4,
+                  spatial_merge_size=2, temporal_patch_size=2, in_channels=3, hidden_act="silu", window_size=16,
+                  fullatt_block_indexes=[1])
+    config = tf.Qwen2_5_VLConfig(text_config=text, vision_config=vision, image_token_id=100, video_token_id=97,
+                                 vision_start_token_id=98, vision_end_token_id=99, tie_word_embeddings=False)
+    config._attn_implementation = "eager"
+    model = tf.Qwen2_5_VLForConditionalGeneration(config).eval()
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if ("norm" in name or "ln_q" in name) and name.endswith(".weight") and p.dim() == 1:
+                p.copy_(1.0 + 0.3 * torch.randn_like(p))
+            else:
+                p.copy_(0.3 * torch.randn_like(p))
+    model.save_pretrained(out, safe_serialization=True)
+    path = os.path.join(out, "model.safetensors")
+    with open(path, "rb") as f:
+        sd = load(f.read())
+
+    def qwen(k):
+        if k.startswith("model.language_model."):
+            return "model." + k[len("model.language_model."):]
+        if k.startswith("model.visual."):
+            return k[len("model."):]
+        return k
+    save_file({qwen(k): v.contiguous() for k, v in sd.items()}, path)
+    gen = os.path.join(out, "generation_config.json")
+    if os.path.exists(gen):
+        os.remove(gen)
+    proc = tf.Qwen2VLImageProcessor(min_pixels=8 * 8, max_pixels=64 * 64, patch_size=4, temporal_patch_size=2, merge_size=2)
+    proc.save_pretrained(out)
+    rng = np.random.default_rng(6)
+    images = [rng.integers(0, 256, (32, 32, 3), dtype=np.uint8), rng.integers(0, 256, (24, 40, 3), dtype=np.uint8)]
+    got = proc(images=images, return_tensors="pt")
+    pixels, grid = got["pixel_values"].float(), got["image_grid_thw"]
+    assert grid.tolist() == [[1, 8, 8], [1, 6, 10]], grid.tolist()
+    I, S, E = 100, 98, 99
+    ids = [1, 5, 7, S] + [I] * 16 + [E, 9, 11, S] + [I] * 15 + [E, 13, 17, 19]
+    ids = torch.tensor([ids], dtype=torch.long)
+    types = (ids == I).int()
+    with torch.no_grad():
+        feats = model.model.get_image_features(pixel_values=pixels, image_grid_thw=grid)
+        feats = getattr(feats, "pooler_output", feats)
+        feats = torch.cat(list(feats)) if isinstance(feats, (list, tuple)) else feats
+        logits = model(input_ids=ids, pixel_values=pixels, image_grid_thw=grid, mm_token_type_ids=types, use_cache=False).logits.float()
+        greedy = model.generate(input_ids=ids, pixel_values=pixels, image_grid_thw=grid, mm_token_type_ids=types,
+                                attention_mask=torch.ones_like(ids), max_new_tokens=5, do_sample=False)
+    parity = {"images": torch.tensor(np.concatenate([images[0].reshape(-1), images[1].reshape(-1)]), dtype=torch.float32) / 255.0,
+              "pixels": pixels.contiguous(), "ids": ids.float().contiguous(), "image_tokens": feats.float().contiguous(),
+              "logits": logits.contiguous(), "greedy": greedy.float().contiguous()}
+    save_file(parity, os.path.join(out, "parity.safetensors"))
+    print("tiny_qwen2_5_vl:", sorted(os.listdir(out)), tuple(pixels.shape), tuple(feats.shape), greedy[0, ids.shape[1]:].tolist())
+
+
+def qwen2_5_vl_gguf():
+    """tiny_qwen2_5_vl as llama.cpp keeps a Qwen2.5-VL: the language part as a
+    "qwen2vl" GGUF and the picture part as a "clip" file with the
+    qwen2.5vl_merger projector: norms without a bias, ffn_gate, n_wa_pattern 2
+    (block 1 sees the whole picture) and the window size."""
+    import gguf
+    import numpy as np
+    from safetensors.numpy import load_file
+
+    d = os.path.join(HERE, "tiny_qwen2_5_vl")
+    cfg = json.load(open(os.path.join(d, "config.json")))
+    tc, vc = cfg["text_config"], cfg["vision_config"]
+    sd = load_file(os.path.join(d, "model.safetensors"))
+    with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
+        spm_tokens = json.load(f)
+    for i, t in ((98, "<|vision_start|>"), (99, "<|vision_end|>"), (100, "<|image_pad|>")):
+        spm_tokens[i] = [t, 0.0, 3]
+    gpath = os.path.join(HERE, "gguf", "tiny_qwen2_5_vl_f32.gguf")
+    w = gguf.GGUFWriter(gpath, "qwen2vl")
+    w.add_name("tiny qwen2.5 vl")
+    w.add_context_length(tc["max_position_embeddings"])
+    w.add_embedding_length(tc["hidden_size"])
+    w.add_block_count(tc["num_hidden_layers"])
+    w.add_feed_forward_length(tc["intermediate_size"])
+    w.add_head_count(tc["num_attention_heads"])
+    w.add_head_count_kv(tc["num_key_value_heads"])
+    w.add_layer_norm_rms_eps(tc["rms_norm_eps"])
+    w.add_rope_freq_base(tc["rope_parameters"]["rope_theta"])
+    w.add_rope_dimension_sections(tc["rope_parameters"]["mrope_section"] + [0])
+    w.add_vocab_size(tc["vocab_size"])
+    w.add_tokenizer_model("llama")
+    w.add_token_list([t[0] for t in spm_tokens])
+    w.add_token_scores([float(t[1]) for t in spm_tokens])
+    w.add_token_types([int(t[2]) for t in spm_tokens])
+    w.add_bos_token_id(1)
+    w.add_eos_token_id(2)
+    w.add_add_bos_token(True)
+    tensors = [("token_embd.weight", sd["model.embed_tokens.weight"])]
+    for i in range(tc["num_hidden_layers"]):
+        p, b = f"model.layers.{i}.", f"blk.{i}."
+        tensors += [
+            (b + "attn_norm.weight", sd[p + "input_layernorm.weight"]),
+            (b + "attn_q.weight", sd[p + "self_attn.q_proj.weight"]),
+            (b + "attn_q.bias", sd[p + "self_attn.q_proj.bias"]),
+            (b + "attn_k.weight", sd[p + "self_attn.k_proj.weight"]),
+            (b + "attn_k.bias", sd[p + "self_attn.k_proj.bias"]),
+            (b + "attn_v.weight", sd[p + "self_attn.v_proj.weight"]),
+            (b + "attn_v.bias", sd[p + "self_attn.v_proj.bias"]),
+            (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
+            (b + "ffn_norm.weight", sd[p + "post_attention_layernorm.weight"]),
+            (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
+            (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
+            (b + "ffn_down.weight", sd[p + "mlp.down_proj.weight"]),
+        ]
+    tensors += [("output_norm.weight", sd["model.norm.weight"]), ("output.weight", sd["lm_head.weight"])]
+    for name, arr in tensors:
+        w.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+    mpath = os.path.join(HERE, "gguf", "tiny_qwen2_5_vl_mmproj_f32.gguf")
+    m = gguf.GGUFWriter(mpath, "clip")
+    K = gguf.Keys.ClipVision
+    m.add_bool(gguf.Keys.Clip.HAS_VISION_ENCODER, True)
+    m.add_string(gguf.Keys.Clip.PROJECTOR_TYPE, gguf.VisionProjectorType.QWEN25VL)
+    m.add_uint32(K.IMAGE_SIZE, 560)
+    m.add_uint32(K.PATCH_SIZE, vc["patch_size"])
+    m.add_uint32(K.EMBEDDING_LENGTH, vc["hidden_size"])
+    m.add_uint32(K.FEED_FORWARD_LENGTH, vc["intermediate_size"])
+    m.add_uint32(K.BLOCK_COUNT, vc["depth"])
+    m.add_uint32(K.Attention.HEAD_COUNT, vc["num_heads"])
+    m.add_float32(K.Attention.LAYERNORM_EPS, 1e-6)
+    m.add_bool(K.USE_SILU, True)
+    m.add_uint32(K.N_WA_PATTERN, vc["fullatt_block_indexes"][0] + 1)
+    m.add_uint32(K.WINDOW_SIZE, vc["window_size"])
+    m.add_uint32(K.IMAGE_MIN_PIXELS, 64)
+    m.add_uint32(K.IMAGE_MAX_PIXELS, 4096)
+    m.add_array(K.IMAGE_MEAN, [0.48145466, 0.4578275, 0.40821073])
+    m.add_array(K.IMAGE_STD, [0.26862954, 0.26130258, 0.27577711])
+    e = vc["hidden_size"]
+    vis = []
+    pe = sd["visual.patch_embed.proj.weight"]
+    vis += [("v.patch_embd.weight", pe[:, :, 0]), ("v.patch_embd.weight.1", pe[:, :, 1])]
+    for i in range(vc["depth"]):
+        p, b = f"visual.blocks.{i}.", f"v.blk.{i}."
+        qkv_w, qkv_b = sd[p + "attn.qkv.weight"], sd[p + "attn.qkv.bias"]
+        for j, x in enumerate(("attn_q", "attn_k", "attn_v")):
+            vis += [(b + x + ".weight", qkv_w[j * e:(j + 1) * e]), (b + x + ".bias", qkv_b[j * e:(j + 1) * e])]
+        vis += [(b + "ln1.weight", sd[p + "norm1.weight"]), (b + "ln2.weight", sd[p + "norm2.weight"])]
+        for hf, g in (("attn.proj", "attn_out"), ("mlp.gate_proj", "ffn_gate"), ("mlp.up_proj", "ffn_up"), ("mlp.down_proj", "ffn_down")):
+            vis += [(b + g + ".weight", sd[p + hf + ".weight"]), (b + g + ".bias", sd[p + hf + ".bias"])]
+    vis += [("v.post_ln.weight", sd["visual.merger.ln_q.weight"])]
+    for hf, g in (("visual.merger.mlp.0", "mm.0"), ("visual.merger.mlp.2", "mm.2")):
+        vis += [(g + ".weight", sd[hf + ".weight"]), (g + ".bias", sd[hf + ".bias"])]
+    for name, arr in vis:
+        m.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    m.write_header_to_file()
+    m.write_kv_data_to_file()
+    m.write_tensors_to_file()
+    m.close()
+    print("gguf/tiny_qwen2_5_vl_f32.gguf:", os.path.getsize(gpath), "bytes; gguf/tiny_qwen2_5_vl_mmproj_f32.gguf:", os.path.getsize(mpath), "bytes")
+
 def load_file_keys(path):
     from safetensors import safe_open
     with safe_open(path, "pt") as f:
@@ -3024,7 +3199,7 @@ PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "dec
          "gguf_k": lambda: gguf_lowbit({"q4_k", "q5_k", "q6_k"}),
          "lora_deepseek": lambda: lora_reference(["deepseek_v2", "deepseek_v3"]),
          "lora": lora_reference, "lora_experts": lora_experts, "falcon": tiny_falcon,
-         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "rwkv": tiny_rwkv, "unigram": unigram, "gemma3_vision": tiny_gemma3_vision, "gemma3_vision_gguf": gemma3_vision_gguf, "llava": tiny_llava, "llava_gguf": llava_gguf, "qwen2_vl": tiny_qwen2_vl, "qwen2_vl_gguf": qwen2_vl_gguf}
+         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "rwkv": tiny_rwkv, "unigram": unigram, "gemma3_vision": tiny_gemma3_vision, "gemma3_vision_gguf": gemma3_vision_gguf, "llava": tiny_llava, "llava_gguf": llava_gguf, "qwen2_vl": tiny_qwen2_vl, "qwen2_vl_gguf": qwen2_vl_gguf, "qwen2_5_vl": tiny_qwen2_5_vl, "qwen2_5_vl_gguf": qwen2_5_vl_gguf}
 # made only when named: a real model, and parts of others that remake only what is new
 ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts", "lora_falcon"}
 

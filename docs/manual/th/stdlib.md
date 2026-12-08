@@ -1201,15 +1201,16 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 | --- | --- | --- |
 | GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
 | Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
-| LLaVA | `llava` | LLaVA 1.5 (7B, 13B) คือ Llama ที่เห็นภาพ (`bot.Image` ตอนนี้บน CPU เท่านั้น) ส่วน GGUF แยกส่วนดูภาพไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
+| LLaVA | `llava` | LLaVA 1.5 (7B, 13B) คือ Llama ที่เห็นภาพ (`bot.Image`) ส่วน GGUF แยกส่วนดูภาพไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
 | Mistral | `mistral` | Mistral 7B |
 | Mixtral | `mixtral` (GGUF: `llama` ที่มี experts) | Mixtral 8x7B |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
-| Qwen2-VL | `qwen2_vl` | Qwen2-VL (2B, 7B) เห็นภาพได้ทุกสัดส่วน (`bot.Image` ตอนนี้บน CPU เท่านั้น) ส่วน GGUF แยกส่วนดูภาพไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
-| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 โดย Gemma 3 ขนาด 4B ขึ้นไปเห็นภาพได้ด้วย (`bot.Image` ตอนนี้บน CPU เท่านั้น) โฟลเดอร์มีส่วนนี้อยู่ในตัว ส่วน GGUF แยกไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
+| Qwen2-VL | `qwen2_vl` | Qwen2-VL (2B, 7B) เห็นภาพได้ทุกสัดส่วน (`bot.Image`) ส่วน GGUF แยกส่วนดูภาพไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
+| Qwen2.5-VL | `qwen2_5_vl` | Qwen2.5-VL (3B, 7B, 32B, 72B) เห็นภาพได้ทุกสัดส่วนแบบ Qwen2-VL แต่ส่วนดูภาพเร็วกว่าเมื่อภาพใหญ่ (บล็อกส่วนใหญ่ดูเฉพาะในหน้าต่างเล็ก ๆ) ส่วน GGUF (`qwen2vl`) แยกส่วนดูภาพไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
+| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 โดย Gemma 3 ขนาด 4B ขึ้นไปเห็นภาพได้ด้วย (`bot.Image`) โฟลเดอร์มีส่วนนี้อยู่ในตัว ส่วน GGUF แยกไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
-| Falcon | `falcon` | Falcon 7B, 40B และ 180B, falcon-rw (ตำแหน่งแบบ ALiBi ของมันตอนนี้บน CPU เท่านั้น) |
+| Falcon | `falcon` | Falcon 7B, 40B และ 180B, falcon-rw (ตำแหน่งแบบ ALiBi ยังเทรนไม่ได้) |
 | Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 และ 2, FalconMamba ทำงานบน CPU เท่านั้นและยังเทรนไม่ได้ |
 | RWKV | `rwkv` | RWKV-4 (โฟลเดอร์ Hugging Face เท่านั้น เพราะ llama.cpp ไม่มี RWKV-4) ทำงานบน CPU เท่านั้นและยังเทรนไม่ได้ |
 | T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 และ Flan-T5 พร้อม tokenizer แบบ Unigram ของ SentencePiece พรอมต์คือข้อความล่าสุดที่ส่งให้ bot เท่านั้น (ไม่มีรูปแบบแชตและไม่จำรอบก่อน) ทำงานบน CPU เท่านั้น ยังเทรนและใส่ adapter ไม่ได้ |
@@ -1271,7 +1272,7 @@ bot.Say "สวัสดี แนะนำตัวหน่อย"
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = ตอบเหมือนเดิมทุกครั้ง; ความยาวคำตอบสูงสุด |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, ที่อยู่เซิร์ฟเวอร์, เวลารอเป็นวินาที |
 | `bot.Option name$, value$` | `top_k`, `top_p`, `repetition_penalty` (โมเดลในเครื่อง: 1 คือปิด, 1.1 ช่วยให้โมเดลเล็กเลิกพูดวน), `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) สำหรับ `bot.Serve`: `listen`, `api_key` และสำหรับ `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
-| `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป โมเดลในเครื่องรับไฟล์ PNG, JPEG หรือ BMP และต้องเป็นโมเดลที่เห็นภาพได้ (Gemma 3 ขนาด 4B ขึ้นไป, LLaVA 1.5 หรือ Qwen2-VL) |
+| `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป โมเดลในเครื่องรับไฟล์ PNG, JPEG หรือ BMP และต้องเป็นโมเดลที่เห็นภาพได้ (Gemma 3 ขนาด 4B ขึ้นไป, LLaVA 1.5, Qwen2-VL หรือ Qwen2.5-VL) |
 | `bot.Add role$, t$` | เพิ่มบรรทัดตัวอย่าง (`user` หรือ `ai`) โดยไม่ถาม |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | เริ่มใหม่; เก็บบทสนทนาเป็น JSON แล้วใส่คืน |
 | `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | ใครตอบ; จำนวน token ของคำถามและคำตอบล่าสุด |

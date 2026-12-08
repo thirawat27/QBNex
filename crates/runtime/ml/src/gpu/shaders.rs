@@ -1256,8 +1256,16 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
 /// [`ATTEND_CACHED`] for queries [T, heads * head size] apart from the keys,
 /// where each group of query heads reads one key/value head, and a query sees
 /// only the last `window` positions when window is not 0.
+///
+/// `ex` holds the extras: with ALiBi, each head's slope from 0, and a key's
+/// score gains the slope times its position (rounded to bfloat16, as
+/// transformers keeps it) times the scale; with spans, from the span offset
+/// two values (start, end) for each query, a span of positions it sees:
+/// added to what it sees (mode 1, a picture's tokens seeing each other both
+/// ways), or all it sees (mode 2, the windows of a vision tower).
 /// params: T * heads, heads, head size, heads per key/value head, capacity,
-/// past, scale, window, soft cap of the scores (0 = none)
+/// past, scale, window, soft cap of the scores (0 = none), ALiBi (0 or 1),
+/// span mode (0 none, 1 added, 2 all), span offset
 pub static ATTEND_GQA: Kernel = Kernel {
     name: "attend_gqa",
     src: const_format_concat!(r"
@@ -1265,8 +1273,13 @@ pub static ATTEND_GQA: Kernel = Kernel {
 @group(0) @binding(2) var<storage, read> kc: array<f32>;
 @group(0) @binding(3) var<storage, read> vc: array<f32>;
 @group(0) @binding(4) var<storage, read_write> o: array<f32>;
+@group(0) @binding(5) var<storage, read> ex: array<f32>;
 var<workgroup> qs: array<f32, 256>;
 var<workgroup> sc: array<f32, 256>;
+fn bf16(x: f32) -> f32 {
+    let b = bitcast<u32>(x);
+    return bitcast<f32>((b + 0x7fffu + ((b >> 16u) & 1u)) & 0xffff0000u);
+}
 @compute @workgroup_size(64)
 fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     let rows = pu(0u);
@@ -1275,14 +1288,31 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
     let group = pu(3u);
     let cap = pu(4u);
     let scale = pf(6u);
-        let window = pu(7u);
-    let softcap = pf(8u); for (var r = wg.x; r < rows; r += nw.x) {
+    let window = pu(7u);
+    let softcap = pf(8u);
+    let alibi = pu(9u);
+    let spans = pu(10u);
+    let soff = pu(11u);
+    for (var r = wg.x; r < rows; r += nw.x) {
         let i = r / heads;
         let hh = r % heads;
         let kh = hh / group;
-        let seen = pu(5u) + i + 1u;
+        var seen = pu(5u) + i + 1u;
         var start = 0u;
         if (window != 0u && seen > window) { start = seen - window; }
+        if (spans != 0u) {
+            let lo = u32(ex[soff + 2u * i]);
+            let hi = u32(ex[soff + 2u * i + 1u]);
+            if (spans == 2u) {
+                start = lo;
+                seen = hi;
+            } else if (hi > lo) {
+                start = min(start, lo);
+                seen = max(seen, hi);
+            }
+        }
+        var slope = 0.0;
+        if (alibi != 0u) { slope = ex[hh]; }
         for (var t = lid; t < d; t += 64u) { qs[t] = qv[r * d + t]; }
         workgroupBarrier();
         var m = -inf();
@@ -1295,8 +1325,10 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
                 let kb = (kh * cap + j0 + jj) * d;
                 var s = 0.0;
                 for (var t = 0u; t < d; t++) { s = fma(qs[t], kc[kb + t], s); }
-                                s = s * scale;
-                if (softcap != 0.0) { s = softcap * tanh(s / softcap); } sc[jj] = s;
+                s = s * scale;
+                if (alibi != 0u) { s += bf16(slope * f32(j0 + jj)) * scale; }
+                if (softcap != 0.0) { s = softcap * tanh(s / softcap); }
+                sc[jj] = s;
                 lm = max(lm, s);
             }
             let nm = max(m, row_max(lm, lid));

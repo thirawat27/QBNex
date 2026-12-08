@@ -533,14 +533,42 @@ pub fn kv_store(k: &Buf, v: &Buf, kc: &Buf, vc: &Buf, t: usize, kv_heads: usize,
 /// heads reading one key/value head. Query `i` sees positions up to
 /// `past + i`, and only the last `window` of them when `window` is not 0.
 /// Scores become `softcap * tanh(s / softcap)` when `softcap` is not 0.
+/// `extra` holds ALiBi's slopes and each query's span ([`Extra`]).
 /// `d` <= 256.
 #[allow(clippy::too_many_arguments)]
-pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv_heads: usize, d: usize, cap: usize, past: usize, scale: f32, window: u32, softcap: f32) -> Arc<Buf> {
+pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv_heads: usize, d: usize, cap: usize, past: usize, scale: f32, window: u32, softcap: f32, extra: Option<&Extra>) -> Arc<Buf> {
     let rows = t * heads;
     let o = alloc(rows * d);
-    let params = [w(rows), w(heads), w(d), w(heads / kv_heads.max(1)), w(cap), w(past), fb(scale), window, fb(softcap)];
-    launch(&sh::ATTEND_GQA, &params, &[q, kc, vc, &o], row_groups(rows));
+    let (alibi, spans, off) = extra.map_or((0, 0, 0), |e| (u32::from(e.alibi), e.spans, e.span_at));
+    let params = [w(rows), w(heads), w(d), w(heads / kv_heads.max(1)), w(cap), w(past), fb(scale), window, fb(softcap), alibi, spans, w(off)];
+    let ex = extra.map_or(q, |e| &e.values);
+    launch(&sh::ATTEND_GQA, &params, &[q, kc, vc, &o, ex], row_groups(rows));
     o
+}
+
+/// What [`attend_cached_gqa`] adds to plain causal attention: `values`
+/// holds each head's ALiBi slope from 0 (when `alibi`) and, from `span_at`,
+/// a start and an end for each query; `spans` is 1 when those widen what the
+/// query sees, 2 when they are all it sees, 0 without spans.
+pub struct Extra {
+    pub values: Arc<Buf>,
+    pub alibi: bool,
+    pub spans: u32,
+    pub span_at: usize,
+}
+
+impl Extra {
+    /// The extras from ALiBi's slopes (empty without ALiBi) and each query's
+    /// span (`[start, end)`, empty without spans).
+    pub fn new(slopes: &[f32], spans: &[(usize, usize)], mode: u32) -> Extra {
+        let mut v: Vec<f32> = slopes.to_vec();
+        let span_at = v.len();
+        v.extend(spans.iter().flat_map(|&(lo, hi)| [lo as f32, hi as f32]));
+        if v.is_empty() {
+            v.push(0.0);
+        }
+        Extra { values: super::upload(&v), alibi: !slopes.is_empty(), spans: if spans.is_empty() { 0 } else { mode }, span_at }
+    }
 }
 
 /// Writes the `t` rows of `kv` [t, lat + rope] (rope part already rotated)

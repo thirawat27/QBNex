@@ -425,7 +425,7 @@ pub fn gemma_local_layers(arch: &str, layers: usize, pattern: Option<usize>) -> 
     }
 }
 
-const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, llava, qwen2_vl, phi3, deepseek_v2, deepseek_v3, falcon, mamba, falcon_mamba, mamba2, rwkv (and gpt2 through its own loader)";
+const FAMILIES: &str = "llama, mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3, llava, qwen2_vl, qwen2_5_vl, phi3, deepseek_v2, deepseek_v3, falcon, mamba, falcon_mamba, mamba2, rwkv (and gpt2 through its own loader)";
 
 fn num(cfg: &Value, key: &str) -> Option<f64> {
     cfg.get(key).and_then(Value::as_f64)
@@ -534,7 +534,7 @@ pub fn config_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
         text.insert("model_type".into(), Value::from(kind));
         return config_from_hf(&Value::Object(text), file);
     }
-    if arch == "qwen2_vl" {
+    if arch == "qwen2_vl" || arch == "qwen2_5_vl" {
         return qwen2_vl_from_hf(cfg, file);
     }
     if arch == "falcon" {
@@ -774,9 +774,9 @@ fn rwkv_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
     c.layer_norm = true;
     Ok(c)
 }
-/// Qwen2-VL's `config.json`: a Qwen2 whose rotation comes in three parts.
-/// Older files keep the language model's keys beside `vision_config`,
-/// transformers 5 under `text_config`.
+/// Qwen2-VL's and Qwen2.5-VL's `config.json`: a Qwen2 whose rotation comes
+/// in three parts. Older files keep the language model's keys beside
+/// `vision_config`, transformers 5 under `text_config`.
 fn qwen2_vl_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
     let at = file.display();
     let Some(top) = cfg.as_object() else { bail!("{at}: the config is not an object") };
@@ -795,7 +795,7 @@ fn qwen2_vl_from_hf(cfg: &Value, file: &Path) -> Result<DecoderConfig> {
     if t + h + w != c.rope.dims / 2 {
         bail!("{at}: mrope_section {parts:?} does not add up to the {} rotating pairs of a head", c.rope.dims / 2);
     }
-    c.arch = "qwen2_vl".into();
+    c.arch = cfg["model_type"].as_str().unwrap_or("qwen2_vl").into();
     c.mrope = Some([t, h, w]);
     Ok(c)
 }

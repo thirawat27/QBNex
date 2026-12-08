@@ -18,6 +18,12 @@
 //!   attention, the quick GELU; then each square of `merge × merge` patches,
 //!   normed, becomes one token through two layers with a GELU between. The
 //!   language model places the tokens by time, row and column (M-RoPE).
+//! - Qwen2.5-VL: Qwen2-VL's tower with RMSNorms, a gated feed-forward part
+//!   (SiLU) and attention kept within windows of `window` pixels in all but a
+//!   few blocks: the squares of patches are put window by window first, and
+//!   the picture's tokens back in their order at the end.
+
+use std::sync::{Arc, RwLock};
 
 use rayon::prelude::*;
 use serde_json::Value;
@@ -25,6 +31,9 @@ use serde_json::Value;
 use super::{Act, MlError, RawTensor, Result, activate_alone, add_rows, bail, gelu_erf, layer_norm};
 use crate::Tensor;
 use crate::llm::Matrix;
+
+#[path = "picture_gpu.rs"]
+mod gpu;
 
 /// Which kind of model the picture part belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +74,11 @@ pub struct VisionConfig {
     pub merge: usize,
     pub temporal: usize,
     pub area: (usize, usize),
+    /// Qwen2.5-VL: the side in pixels of the windows that most blocks'
+    /// attention keeps within (0 when every block sees the whole picture),
+    /// and the blocks that see it whole.
+    pub window: usize,
+    pub full: Vec<usize>,
 }
 
 /// A picture as the language model takes it: its tokens, rows of the
@@ -84,7 +98,7 @@ impl VisionConfig {
     pub fn from_hf(v: &Value) -> Result<VisionConfig> {
         let vc = &v["vision_config"];
         let n = |o: &Value, k: &str, d: usize| o.get(k).and_then(Value::as_u64).map_or(d, |x| x as usize);
-        if v["model_type"] == "qwen2_vl" {
+        if v["model_type"] == "qwen2_vl" || v["model_type"] == "qwen2_5_vl" {
             return Self::qwen2_vl(v);
         }
         let llava = v["model_type"] == "llava";
@@ -128,6 +142,8 @@ impl VisionConfig {
                 merge: 1,
                 temporal: 1,
                 area: (0, 0),
+                window: 0,
+                full: Vec::new(),
             }
         } else {
             VisionConfig {
@@ -148,32 +164,47 @@ impl VisionConfig {
                 merge: 1,
                 temporal: 1,
                 area: (0, 0),
+                window: 0,
+                full: Vec::new(),
             }
         };
         c.check()?;
         Ok(c)
     }
 
-    /// Qwen2-VL's `vision_config` (transformers' `Qwen2VLVisionConfig`) and
-    /// its picture ids. The processor's limits on a picture's pixels are its
-    /// own defaults until the folder's `preprocessor_config.json` says
-    /// otherwise ([`VisionConfig::set_area`]).
+    /// Qwen2-VL's `vision_config` (transformers' `Qwen2VLVisionConfig`) or
+    /// Qwen2.5-VL's (`Qwen2_5_VLVisionConfig`) and the picture ids. The
+    /// processor's limits on a picture's pixels are its own defaults until
+    /// the folder's `preprocessor_config.json` says otherwise
+    /// ([`VisionConfig::set_area`]).
     fn qwen2_vl(v: &Value) -> Result<VisionConfig> {
         let vc = &v["vision_config"];
         let n = |o: &Value, k: &str, d: usize| o.get(k).and_then(Value::as_u64).map_or(d, |x| x as usize);
-        if vc.get("hidden_act").and_then(Value::as_str).is_some_and(|a| a != "quick_gelu") {
-            bail!("only the quick_gelu in Qwen2-VL's vision tower is supported");
+        let newer = v["model_type"] == "qwen2_5_vl";
+        let act = if newer { "silu" } else { "quick_gelu" };
+        if vc.get("hidden_act").and_then(Value::as_str).is_some_and(|a| a != act) {
+            bail!("only the {act} in the vision tower of {} is supported", if newer { "Qwen2.5-VL" } else { "Qwen2-VL" });
         }
         if n(vc, "in_channels", n(vc, "in_chans", 3)) != 3 {
             bail!("Qwen2-VL's vision tower must take three channels");
         }
-        let dim = n(vc, "embed_dim", 1280);
-        let ratio = vc.get("mlp_ratio").and_then(Value::as_f64).unwrap_or(4.0);
+        // Qwen2-VL's hidden_size is the language model's width; Qwen2.5-VL's is the tower's
+        let (dim, ffn) = if newer {
+            (n(vc, "hidden_size", 1280), n(vc, "intermediate_size", 3420))
+        } else {
+            let dim = n(vc, "embed_dim", 1280);
+            (dim, (dim as f64 * vc.get("mlp_ratio").and_then(Value::as_f64).unwrap_or(4.0)) as usize)
+        };
+        let full = match vc.get("fullatt_block_indexes").and_then(Value::as_array) {
+            Some(a) => a.iter().filter_map(Value::as_u64).map(|i| i as usize).collect(),
+            None if newer => vec![7, 15, 23, 31],
+            None => Vec::new(),
+        };
         let text = v.get("text_config").unwrap_or(v);
         let c = VisionConfig {
             family: Family::Qwen2Vl,
             dim,
-            ffn: (dim as f64 * ratio) as usize,
+            ffn,
             layers: n(vc, "depth", 32),
             heads: n(vc, "num_heads", 16),
             image: 0,
@@ -187,7 +218,9 @@ impl VisionConfig {
             std: CLIP_STD,
             merge: n(vc, "spatial_merge_size", 2),
             temporal: n(vc, "temporal_patch_size", 2),
-            area: (56 * 56, 28 * 28 * 1280),
+            area: if newer { (56 * 56, 28 * 28 * 16384) } else { (56 * 56, 28 * 28 * 1280) },
+            window: if newer { n(vc, "window_size", 112) } else { 0 },
+            full,
         };
         c.check()?;
         Ok(c)
@@ -211,6 +244,9 @@ impl VisionConfig {
         if self.family == Family::Qwen2Vl {
             if self.patch == 0 || self.merge == 0 || self.temporal == 0 || self.heads == 0 || !self.dim.is_multiple_of(self.heads) || !(self.dim / self.heads).is_multiple_of(4) {
                 bail!("the vision part's sizes do not fit: width {} in {} heads (a multiple of 4 each), patches of {} merged {}×{}", self.dim, self.heads, self.patch, self.merge, self.merge);
+            }
+            if self.window != 0 && self.window < self.patch * self.merge {
+                bail!("windows of {} pixels are smaller than one token's {} pixels", self.window, self.patch * self.merge);
             }
             return Ok(());
         }
@@ -308,12 +344,16 @@ impl VisionConfig {
 
 /// One block of the tower.
 struct Block {
+    /// The norms' weights and biases; no bias makes them RMSNorms (Qwen2.5-VL).
     ln1: (Vec<f32>, Vec<f32>),
     ln2: (Vec<f32>, Vec<f32>),
     /// q, k, v and the output, each with its bias.
     att: [(Matrix, Vec<f32>); 4],
+    /// The feed-forward part: `fc2(act(fc1(x)))`, or with a gate (Qwen2.5-VL)
+    /// `fc2(silu(gate(x)) · fc1(x))`.
     fc1: (Matrix, Vec<f32>),
     fc2: (Matrix, Vec<f32>),
+    gate: Option<(Matrix, Vec<f32>)>,
 }
 
 /// A tensor of the vision part as stored: its axes (outermost first) and its
@@ -376,6 +416,8 @@ pub struct Vision {
     blocks: Vec<Block>,
     post_ln: Option<(Vec<f32>, Vec<f32>)>,
     proj: Projector,
+    /// The tower's copy on the GPU, when it is there.
+    gpu: RwLock<Option<Arc<gpu::GpuVision>>>,
 }
 
 impl std::fmt::Debug for Vision {
@@ -431,7 +473,7 @@ impl Vision {
             let att = [lin(m, "self_attn.q_proj", d, d)?, lin(m, "self_attn.k_proj", d, d)?, lin(m, "self_attn.v_proj", d, d)?, lin(m, "self_attn.out_proj", d, d)?];
             let fc1 = lin(m, "mlp.fc1", cfg.ffn, d)?;
             let fc2 = lin(m, "mlp.fc2", d, cfg.ffn)?;
-            blocks.push(Block { ln1, ln2, att, fc1, fc2 });
+            blocks.push(Block { ln1, ln2, att, fc1, fc2, gate: None });
         }
         let proj = if llava {
             let layer = |m: &mut Tensors, n: &str, rows: usize, cols: usize| -> Result<(Matrix, Option<Vec<f32>>)> {
@@ -461,7 +503,7 @@ impl Vision {
             }
             Projector::Gemma3 { soft_norm, proj: Matrix::from_f32(text_dim, d, turned) }
         };
-        Ok(Vision { cfg, patch, patch_b, class, pos, pre_ln, blocks, post_ln, proj })
+        Ok(Vision { cfg, patch, patch_b, class, pos, pre_ln, blocks, post_ln, proj, gpu: RwLock::new(None) })
     }
 
     /// The picture part kept apart by llama.cpp (an mmproj file, architecture
@@ -485,8 +527,8 @@ impl Vision {
         let family = match kind.as_str() {
             "gemma3" => Family::Gemma3,
             "mlp" => Family::Llava,
-            "qwen2vl_merger" => return Self::qwen_from_gguf(&f, tok, text_dim).map_err(|e| at(e.0)),
-            other => return Err(at(format!("a picture part for \"{other}\" models; Gemma 3's (gemma3), LLaVA's (mlp) and Qwen2-VL's (qwen2vl_merger) are supported"))),
+            "qwen2vl_merger" | "qwen2.5vl_merger" => return Self::qwen_from_gguf(&f, tok, text_dim, kind == "qwen2.5vl_merger").map_err(|e| at(e.0)),
+            other => return Err(at(format!("a picture part for \"{other}\" models; Gemma 3's (gemma3), LLaVA's (mlp), Qwen2-VL's (qwen2vl_merger) and Qwen2.5-VL's (qwen2.5vl_merger) are supported"))),
         };
         let n = |k: &str| f.meta.get(&format!("clip.vision.{k}")).and_then(MetaValue::as_u64).map(|v| v as usize).ok_or_else(|| at(format!("the file has no clip.vision.{k}")));
         let three = |k: &str, d: [f32; 3]| -> [f32; 3] {
@@ -524,6 +566,8 @@ impl Vision {
             merge: 1,
             temporal: 1,
             area: (0, 0),
+            window: 0,
+            full: Vec::new(),
         };
         cfg.check().map_err(|e| at(e.0))?;
         let mut parts = VisionParts { soft_plus_one: family == Family::Gemma3, ..VisionParts::default() };
@@ -536,9 +580,10 @@ impl Vision {
         Vision::build(cfg, parts, text_dim).map_err(|e| at(e.0))
     }
 
-    /// Qwen2-VL's tower from its tensors (`visual.…`): the patch embedding
-    /// (`[dim, 3, temporal, patch, patch]`, no bias), blocks with one fused
-    /// `qkv` and the merger.
+    /// Qwen2-VL's or Qwen2.5-VL's tower from its tensors (`visual.…`): the
+    /// patch embedding (`[dim, 3, temporal, patch, patch]`, no bias), blocks
+    /// with one fused `qkv` and the merger. Qwen2.5-VL's norms have no bias
+    /// and its feed-forward part a gate.
     fn build_qwen(cfg: VisionConfig, parts: VisionParts, text_dim: usize) -> Result<Vision> {
         let mut by_name: Tensors = parts.tensors.into_iter().collect();
         let m = &mut by_name;
@@ -556,23 +601,32 @@ impl Vision {
             }
             Ok((w.m, sized(take(m, &format!("{n}.bias"))?, rows, n)?))
         };
+        let gated = m.contains_key("visual.blocks.0.mlp.gate_proj.weight");
         let mut blocks = Vec::with_capacity(cfg.layers);
         for i in 0..cfg.layers {
             let p = format!("visual.blocks.{i}.");
-            let ln1 = ln(m, &format!("{p}norm1"), d)?;
-            let ln2 = ln(m, &format!("{p}norm2"), d)?;
+            let ln1 = norm(m, &format!("{p}norm1"), d)?;
+            let ln2 = norm(m, &format!("{p}norm2"), d)?;
             // queries, keys and values are one matrix of 3·dim rows, in that order
             let (qkv, b) = lin(m, &format!("{p}attn.qkv"), 3 * d, d)?;
             let att = [0, 1, 2].map(|k| (qkv.rows_slice(k * d, (k + 1) * d), b[k * d..(k + 1) * d].to_vec()));
             let [q, k, v] = att;
             let o = lin(m, &format!("{p}attn.proj"), d, d)?;
-            let fc1 = lin(m, &format!("{p}mlp.fc1"), cfg.ffn, d)?;
-            let fc2 = lin(m, &format!("{p}mlp.fc2"), d, cfg.ffn)?;
-            blocks.push(Block { ln1, ln2, att: [q, k, v, o], fc1, fc2 });
+            let block = if gated {
+                let gate = lin(m, &format!("{p}mlp.gate_proj"), cfg.ffn, d)?;
+                let fc1 = lin(m, &format!("{p}mlp.up_proj"), cfg.ffn, d)?;
+                let fc2 = lin(m, &format!("{p}mlp.down_proj"), d, cfg.ffn)?;
+                Block { ln1, ln2, att: [q, k, v, o], fc1, fc2, gate: Some(gate) }
+            } else {
+                let fc1 = lin(m, &format!("{p}mlp.fc1"), cfg.ffn, d)?;
+                let fc2 = lin(m, &format!("{p}mlp.fc2"), d, cfg.ffn)?;
+                Block { ln1, ln2, att: [q, k, v, o], fc1, fc2, gate: None }
+            };
+            blocks.push(block);
         }
         let wide = d * cfg.merge * cfg.merge;
-        let proj = Projector::Merger { ln: ln(m, "visual.merger.ln_q", d)?, l1: lin(m, "visual.merger.mlp.0", wide, wide)?, l2: lin(m, "visual.merger.mlp.2", text_dim, wide)? };
-        Ok(Vision { cfg, patch, patch_b: None, class: None, pos: Vec::new(), pre_ln: None, blocks, post_ln: None, proj })
+        let proj = Projector::Merger { ln: norm(m, "visual.merger.ln_q", d)?, l1: lin(m, "visual.merger.mlp.0", wide, wide)?, l2: lin(m, "visual.merger.mlp.2", text_dim, wide)? };
+        Ok(Vision { cfg, patch, patch_b: None, class: None, pos: Vec::new(), pre_ln: None, blocks, post_ln: None, proj, gpu: RwLock::new(None) })
     }
 
     /// [`Vision::encode`] with the tokens' layout (a square).
@@ -645,11 +699,159 @@ impl Vision {
         if n == 0 || !gh.is_multiple_of(mg) || !gw.is_multiple_of(mg) || patches.len() != n * self.patch.cols {
             bail!("{} values are not {gh}×{gw} patches of {} (in whole squares of {mg})", patches.len(), self.patch.cols);
         }
-        let mut h = self.patch.matmul_t(patches, n);
         // each patch turns by its row in the first half of every pair of a head's halves, by its column in the second
         let hd = d / c.heads;
+        let (cos, sin) = self.turns(gh, gw);
+        // Qwen2.5-VL: the squares window by window, and where each window's patches lie
+        let per = mg * mg;
+        let (order, spans) = if c.window == 0 { ((0..n / per).collect(), vec![(0, n / per)]) } else { windows(gh / mg, gw / mg, c.window / (c.patch * mg)) };
+        let regroup = |x: &[f32], w: usize| -> Vec<f32> { order.iter().flat_map(|&u| x[u * per * w..(u + 1) * per * w].iter().copied()).collect() };
+        let (patches, cos, sin) = (regroup(patches, self.patch.cols), regroup(&cos, hd / 2), regroup(&sin, hd / 2));
+        let spans: Vec<(usize, usize)> = spans.iter().map(|&(lo, hi)| (lo * per, hi * per)).collect();
+        let merged = match self.gpu_weights() {
+            Some(g) => gpu::encode_grid(self, &g, &patches, n, &cos, &sin, &spans),
+            None => self.tower_grid(&patches, n, &cos, &sin, &spans)?,
+        };
+        // the tokens back in the picture's order
+        let tokens = n / per;
+        let w = merged.len() / tokens.max(1);
+        let mut out = vec![0.0; merged.len()];
+        for (i, &u) in order.iter().enumerate() {
+            out[u * w..(u + 1) * w].copy_from_slice(&merged[i * w..(i + 1) * w]);
+        }
+        Ok(out)
+    }
+
+    /// Qwen2-VL's tower and merger on the CPU over `n` patches already put
+    /// window by window, with their rotation (`cos`, `sin`) and the windows'
+    /// spans of patches: the tokens, window by window.
+    fn tower_grid(&self, patches: &[f32], n: usize, cos: &[f32], sin: &[f32], spans: &[(usize, usize)]) -> Result<Vec<f32>> {
+        let c = &self.cfg;
+        let (d, per) = (c.dim, c.merge * c.merge);
+        let hd = d / c.heads;
+        let mut h = self.patch.matmul_t(patches, n);
+        let turn = |x: &mut [f32]| {
+            for (t, row) in x.chunks_exact_mut(d).enumerate() {
+                let (cs, sn) = (&cos[t * hd / 2..(t + 1) * hd / 2], &sin[t * hd / 2..(t + 1) * hd / 2]);
+                for head in row.chunks_exact_mut(hd) {
+                    let (a, b) = head.split_at_mut(hd / 2);
+                    for j in 0..hd / 2 {
+                        let (x1, x2) = (a[j], b[j]);
+                        a[j] = x1 * cs[j] - x2 * sn[j];
+                        b[j] = x2 * cs[j] + x1 * sn[j];
+                    }
+                }
+            }
+        };
+        let mut xn = vec![0.0; n * d];
+        for (i, b) in self.blocks.iter().enumerate() {
+            norm_rows(&h, &b.ln1, c.eps, &mut xn);
+            let [mut q, mut k, v] = [0, 1, 2].map(|i| {
+                let mut y = b.att[i].0.matmul_t(&xn, n);
+                add_rows(&mut y, &b.att[i].1);
+                y
+            });
+            turn(&mut q);
+            turn(&mut k);
+            let att = if c.window == 0 || c.full.contains(&i) {
+                attention(&q, &k, &v, n, c.heads, hd)
+            } else {
+                // the patches of a window see only each other
+                let mut att = vec![0.0; n * d];
+                for &(lo, hi) in spans {
+                    let r = lo * d..hi * d;
+                    att[r.clone()].copy_from_slice(&attention(&q[r.clone()], &k[r.clone()], &v[r], hi - lo, c.heads, hd));
+                }
+                att
+            };
+            let mut o = b.att[3].0.matmul_t(&att, n);
+            add_rows(&mut o, &b.att[3].1);
+            h.iter_mut().zip(&o).for_each(|(x, &y)| *x += y);
+            norm_rows(&h, &b.ln2, c.eps, &mut xn);
+            let mut f = b.fc1.0.matmul_t(&xn, n);
+            add_rows(&mut f, &b.fc1.1);
+            match &b.gate {
+                Some((gw, gb)) => {
+                    let mut g = gw.matmul_t(&xn, n);
+                    add_rows(&mut g, gb);
+                    f.iter_mut().zip(&g).for_each(|(u, &g)| *u *= g / (1.0 + (-g).exp()));
+                }
+                None => f.iter_mut().for_each(|v| *v /= 1.0 + (-1.702 * *v).exp()),
+            }
+            let mut y = b.fc2.0.matmul_t(&f, n);
+            add_rows(&mut y, &b.fc2.1);
+            h.iter_mut().zip(&y).for_each(|(x, &y)| *x += y);
+        }
+        let Projector::Merger { ln, l1, l2 } = &self.proj else { bail!("Qwen2-VL's tower has no merger") };
+        // the squares' patches follow each other, so a token is merge² rows side by side
+        norm_rows(&h, ln, 1e-6, &mut xn);
+        let tokens = n / per;
+        let mut y = l1.0.matmul_t(&xn, tokens);
+        add_rows(&mut y, &l1.1);
+        y.iter_mut().for_each(|v| *v = gelu_erf(*v));
+        let mut merged = l2.0.matmul_t(&y, tokens);
+        add_rows(&mut merged, &l2.1);
+        Ok(merged)
+    }
+
+    /// Gemma 3's patches after the last norm (`xn`) averaged in squares down
+    /// to the picture's tokens, then normed by the soft RMSNorm.
+    fn pooled(&self, xn: &[f32]) -> Vec<f32> {
+        let c = &self.cfg;
+        let (d, side) = (c.dim, c.side());
+        let Projector::Gemma3 { soft_norm, .. } = &self.proj else { return Vec::new() };
+        let per = (c.tokens as f64).sqrt() as usize;
+        let k = side / per;
+        let mut pooled = vec![0.0; c.tokens * d];
+        for (t, row) in pooled.chunks_exact_mut(d).enumerate() {
+            let (ty, tx) = (t / per * k, t % per * k);
+            for y in ty..ty + k {
+                for x in tx..tx + k {
+                    row.iter_mut().zip(&xn[(y * side + x) * d..(y * side + x + 1) * d]).for_each(|(o, &v)| *o += v);
+                }
+            }
+            let inv = 1.0 / (k * k) as f32;
+            row.iter_mut().for_each(|v| *v *= inv);
+        }
+        for row in pooled.chunks_exact_mut(d) {
+            let inv = 1.0 / (row.iter().map(|v| v * v).sum::<f32>() / d as f32 + c.eps).sqrt();
+            row.iter_mut().zip(soft_norm).for_each(|(v, &g)| *v *= inv * (1.0 + g));
+        }
+        pooled
+    }
+
+    /// Moves the tower to the GPU (`true`, when there is one) or back to the
+    /// CPU; the CPU's copy stays either way.
+    pub fn to_device(&self, on_gpu: bool) -> Result<()> {
+        if !on_gpu || !crate::gpu::available() {
+            *self.gpu.write().unwrap_or_else(|e| e.into_inner()) = None;
+            return Ok(());
+        }
+        if self.gpu_weights().is_none() {
+            let g = gpu::to_gpu(self)?;
+            *self.gpu.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(g));
+        }
+        Ok(())
+    }
+
+    /// Whether pictures go through the tower on the GPU.
+    pub fn on_gpu(&self) -> bool {
+        self.gpu_weights().is_some()
+    }
+
+    fn gpu_weights(&self) -> Option<Arc<gpu::GpuVision>> {
+        self.gpu.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The rotation inside Qwen2-VL's tower of each of a picture's `gh × gw`
+    /// patches in the processor's order: cos and sin of a head's half, its
+    /// first half by the patch's row, its second by its column.
+    fn turns(&self, gh: usize, gw: usize) -> (Vec<f32>, Vec<f32>) {
+        let c = &self.cfg;
+        let (hd, mg) = (c.dim / c.heads, c.merge);
         let q4 = hd / 4;
         let inv: Vec<f32> = (0..q4).map(|j| 1.0 / 10000f32.powf((2 * j) as f32 / (hd / 2) as f32)).collect();
+        let n = gh * gw;
         let mut cos = vec![0.0; n * hd / 2];
         let mut sin = vec![0.0; n * hd / 2];
         let mut i = 0;
@@ -668,60 +870,20 @@ impl Vision {
                 }
             }
         }
-        let turn = |x: &mut [f32]| {
-            for (t, row) in x.chunks_exact_mut(d).enumerate() {
-                let (cs, sn) = (&cos[t * hd / 2..(t + 1) * hd / 2], &sin[t * hd / 2..(t + 1) * hd / 2]);
-                for head in row.chunks_exact_mut(hd) {
-                    let (a, b) = head.split_at_mut(hd / 2);
-                    for j in 0..hd / 2 {
-                        let (x1, x2) = (a[j], b[j]);
-                        a[j] = x1 * cs[j] - x2 * sn[j];
-                        b[j] = x2 * cs[j] + x1 * sn[j];
-                    }
-                }
-            }
-        };
-        let mut xn = vec![0.0; n * d];
-        for b in &self.blocks {
-            layer_norm(&h, &b.ln1.0, Some(&b.ln1.1), c.eps, &mut xn);
-            let [mut q, mut k, v] = [0, 1, 2].map(|i| {
-                let mut y = b.att[i].0.matmul_t(&xn, n);
-                add_rows(&mut y, &b.att[i].1);
-                y
-            });
-            turn(&mut q);
-            turn(&mut k);
-            let att = attention(&q, &k, &v, n, c.heads, hd);
-            let mut o = b.att[3].0.matmul_t(&att, n);
-            add_rows(&mut o, &b.att[3].1);
-            h.iter_mut().zip(&o).for_each(|(x, &y)| *x += y);
-            layer_norm(&h, &b.ln2.0, Some(&b.ln2.1), c.eps, &mut xn);
-            let mut f = b.fc1.0.matmul_t(&xn, n);
-            add_rows(&mut f, &b.fc1.1);
-            f.iter_mut().for_each(|v| *v /= 1.0 + (-1.702 * *v).exp());
-            let mut y = b.fc2.0.matmul_t(&f, n);
-            add_rows(&mut y, &b.fc2.1);
-            h.iter_mut().zip(&y).for_each(|(x, &y)| *x += y);
-        }
-        let Projector::Merger { ln, l1, l2 } = &self.proj else { bail!("Qwen2-VL's tower has no merger") };
-        // the squares' patches follow each other, so a token is merge² rows side by side
-        layer_norm(&h, &ln.0, Some(&ln.1), 1e-6, &mut xn);
-        let tokens = n / (mg * mg);
-        let mut y = l1.0.matmul_t(&xn, tokens);
-        add_rows(&mut y, &l1.1);
-        y.iter_mut().for_each(|v| *v = gelu_erf(*v));
-        let mut out = l2.0.matmul_t(&y, tokens);
-        add_rows(&mut out, &l2.1);
-        Ok(out)
+        (cos, sin)
     }
+
     /// Qwen2-VL's mmproj file ("qwen2vl_merger"): llama.cpp splits the patch
     /// embedding into one per copy in time (`v.patch_embd.weight` and
     /// `.weight.1`) and `qkv` into `attn_q`, `attn_k` and `attn_v`; they are put
     /// back together here. Its `feed_forward_length` is the language model's
     /// width, so the feed-forward size comes from `ffn_up` (some files swap
     /// `ffn_up` and `ffn_down`). A picture's size is held to llama.cpp's 8 to
-    /// 4096 tokens unless the file says otherwise.
-    fn qwen_from_gguf(f: &crate::llm::gguf::GgufFile, tok: &crate::llm::Tokenizer, text_dim: usize) -> Result<Vision> {
+    /// 4096 tokens unless the file says otherwise. Qwen2.5-VL's
+    /// ("qwen2.5vl_merger", `newer`) has norms without a bias, `ffn_gate`, and
+    /// every `n_wa_pattern`th block seeing the whole picture, the others
+    /// windows of `window_size` pixels (112 unless the file says otherwise).
+    fn qwen_from_gguf(f: &crate::llm::gguf::GgufFile, tok: &crate::llm::Tokenizer, text_dim: usize, newer: bool) -> Result<Vision> {
         use crate::llm::gguf::MetaValue;
         let n = |k: &str| f.meta.get(&format!("clip.vision.{k}")).and_then(MetaValue::as_u64).map(|v| v as usize);
         let need = |k: &str| n(k).ok_or_else(|| MlError(format!("the file has no clip.vision.{k}")));
@@ -762,17 +924,35 @@ impl Vision {
             let bias: Vec<f32> = ["attn_q", "attn_k", "attn_v"].iter().map(|w| part(&format!("{g}{w}.bias")).map(|p| values(&p))).collect::<Result<Vec<_>>>()?.concat();
             put(format!("{h}attn.qkv.bias"), vec_part(bias));
             let (fc1, fc2) = if swapped { ("ffn_down", "ffn_up") } else { ("ffn_up", "ffn_down") };
-            for (from, to) in [("attn_out", "attn.proj"), ("ln1", "norm1"), ("ln2", "norm2"), (fc1, "mlp.fc1"), (fc2, "mlp.fc2")] {
+            let ffn: &[(&str, &str)] = if newer { &[("ffn_gate", "mlp.gate_proj"), (fc1, "mlp.up_proj"), (fc2, "mlp.down_proj")] } else { &[(fc1, "mlp.fc1"), (fc2, "mlp.fc2")] };
+            for &(from, to) in [("attn_out", "attn.proj"), ("ln1", "norm1"), ("ln2", "norm2")].iter().chain(ffn) {
                 for s in ["weight", "bias"] {
-                    put(format!("{h}{to}.{s}"), part(&format!("{g}{from}.{s}"))?);
+                    // Qwen2.5-VL's norms have no bias
+                    let name = format!("{g}{from}.{s}");
+                    if s == "bias" && newer && from.starts_with("ln") && !f.has_tensor(&name) {
+                        continue;
+                    }
+                    put(format!("{h}{to}.{s}"), part(&name)?);
                 }
             }
         }
         for (from, to) in [("v.post_ln", "visual.merger.ln_q"), ("mm.0", "visual.merger.mlp.0"), ("mm.2", "visual.merger.mlp.2")] {
             for s in ["weight", "bias"] {
-                put(format!("{to}.{s}"), part(&format!("{from}.{s}"))?);
+                let name = format!("{from}.{s}");
+                if s == "bias" && newer && from == "v.post_ln" && !f.has_tensor(&name) {
+                    continue;
+                }
+                put(format!("{to}.{s}"), part(&name)?);
             }
         }
+        // the blocks that see the whole picture: listed, or every n_wa_pattern-th
+        let full: Vec<usize> = match f.meta.get("clip.vision.wa_layer_indexes").and_then(MetaValue::as_array) {
+            Some(a) => a.iter().filter_map(MetaValue::as_u64).map(|i| i as usize).collect(),
+            None => match n("n_wa_pattern") {
+                Some(k) if k > 0 => (0..layers).filter(|i| (i + 1) % k == 0).collect(),
+                _ => Vec::new(),
+            },
+        };
         let cfg = VisionConfig {
             family: Family::Qwen2Vl,
             dim: d,
@@ -791,6 +971,8 @@ impl Vision {
             merge,
             temporal: 2,
             area: (n("image_min_pixels").unwrap_or(8 * side), n("image_max_pixels").unwrap_or(4096 * side)),
+            window: if newer && !full.is_empty() { n("window_size").filter(|&w| w > 0).unwrap_or(112) } else { 0 },
+            full,
         };
         cfg.check()?;
         Vision::build(cfg, parts, text_dim)
@@ -799,11 +981,18 @@ impl Vision {
     pub fn params(&self) -> usize {
         let m = |m: &Matrix| m.rows * m.cols;
         let d = self.cfg.dim;
-        let blocks: usize = self.blocks.iter().map(|b| b.att.iter().map(|(w, b)| m(w) + b.len()).sum::<usize>() + m(&b.fc1.0) + b.fc1.1.len() + m(&b.fc2.0) + b.fc2.1.len() + 4 * d).sum();
+        let blocks: usize = self
+            .blocks
+            .iter()
+            .map(|b| {
+                let gate = b.gate.as_ref().map_or(0, |(w, bias)| m(w) + bias.len());
+                b.att.iter().map(|(w, b)| m(w) + b.len()).sum::<usize>() + m(&b.fc1.0) + b.fc1.1.len() + m(&b.fc2.0) + b.fc2.1.len() + gate + b.ln1.0.len() + b.ln1.1.len() + b.ln2.0.len() + b.ln2.1.len()
+            })
+            .sum();
         let proj = match &self.proj {
             Projector::Gemma3 { soft_norm, proj } => soft_norm.len() + m(proj),
             Projector::Mlp { l1, l2 } => m(&l1.0) + m(&l2.0) + l1.1.as_ref().map_or(0, Vec::len) + l2.1.as_ref().map_or(0, Vec::len),
-            Projector::Merger { ln, l1, l2 } => 2 * ln.0.len() + m(&l1.0) + l1.1.len() + m(&l2.0) + l2.1.len(),
+            Projector::Merger { ln, l1, l2 } => ln.0.len() + ln.1.len() + m(&l1.0) + l1.1.len() + m(&l2.0) + l2.1.len(),
         };
         let norms = 2 * d * (usize::from(self.pre_ln.is_some()) + usize::from(self.post_ln.is_some()));
         m(&self.patch) + self.patch_b.as_ref().map_or(0, Vec::len) + self.class.as_ref().map_or(0, Vec::len) + self.pos.len() + blocks + norms + proj
@@ -861,6 +1050,9 @@ impl Vision {
                 }
             }
         }
+        if let Some(g) = self.gpu_weights() {
+            return Ok(gpu::encode(self, &g, &cut, n));
+        }
         let mut patches = self.patch.matmul_t(&cut, n);
         if let Some(b) = &self.patch_b {
             add_rows(&mut patches, b);
@@ -902,28 +1094,10 @@ impl Vision {
             h.iter_mut().zip(&y).for_each(|(x, &y)| *x += y);
         }
         match &self.proj {
-            Projector::Gemma3 { soft_norm, proj } => {
+            Projector::Gemma3 { proj, .. } => {
                 let Some((w, b)) = &self.post_ln else { bail!("Gemma 3's tower has no final norm") };
                 layer_norm(&h, w, Some(b), c.eps, &mut xn);
-                // average squares of patches down to the picture's tokens
-                let per = (c.tokens as f64).sqrt() as usize;
-                let k = side / per;
-                let mut pooled = vec![0.0; c.tokens * d];
-                for (t, row) in pooled.chunks_exact_mut(d).enumerate() {
-                    let (ty, tx) = (t / per * k, t % per * k);
-                    for y in ty..ty + k {
-                        for x in tx..tx + k {
-                            row.iter_mut().zip(&xn[(y * side + x) * d..(y * side + x + 1) * d]).for_each(|(o, &v)| *o += v);
-                        }
-                    }
-                    let inv = 1.0 / (k * k) as f32;
-                    row.iter_mut().for_each(|v| *v *= inv);
-                }
-                for row in pooled.chunks_exact_mut(d) {
-                    let inv = 1.0 / (row.iter().map(|v| v * v).sum::<f32>() / d as f32 + c.eps).sqrt();
-                    row.iter_mut().zip(soft_norm).for_each(|(v, &g)| *v *= inv * (1.0 + g));
-                }
-                Ok(proj.matmul_t(&pooled, c.tokens))
+                Ok(proj.matmul_t(&self.pooled(&xn), c.tokens))
             }
             Projector::Mlp { l1, l2 } => {
                 // the patches without the class token
@@ -967,6 +1141,45 @@ fn sized(p: Part, n: usize, what: &str) -> Result<Vec<f32>> {
 /// A LayerNorm's weight and bias, `d` each.
 fn ln(m: &mut Tensors, n: &str, d: usize) -> Result<(Vec<f32>, Vec<f32>)> {
     Ok((sized(take(m, &format!("{n}.weight"))?, d, n)?, sized(take(m, &format!("{n}.bias"))?, d, n)?))
+}
+
+/// A norm's weight and bias: a LayerNorm's, or an RMSNorm's weight and no bias.
+fn norm(m: &mut Tensors, n: &str, d: usize) -> Result<(Vec<f32>, Vec<f32>)> {
+    let w = sized(take(m, &format!("{n}.weight"))?, d, n)?;
+    let b = m.remove(&format!("{n}.bias")).map(|b| sized(b, d, n)).transpose()?.unwrap_or_default();
+    Ok((w, b))
+}
+
+/// `x`'s rows normed into `out`: a LayerNorm, or an RMSNorm when `b` is empty.
+fn norm_rows(x: &[f32], (w, b): &(Vec<f32>, Vec<f32>), eps: f32, out: &mut [f32]) {
+    if !b.is_empty() {
+        return layer_norm(x, w, Some(b), eps, out);
+    }
+    let d = w.len();
+    for (row, o) in x.chunks_exact(d).zip(out.chunks_exact_mut(d)) {
+        let inv = 1.0 / (row.iter().map(|v| v * v).sum::<f32>() / d as f32 + eps).sqrt();
+        o.iter_mut().zip(row.iter().zip(w)).for_each(|(o, (&v, &g))| *o = v * inv * g);
+    }
+}
+
+/// Qwen2.5-VL's windows over a picture of `rows × cols` squares (each a
+/// token), `side` squares a window: the squares window by window (windows
+/// row by row, the squares of each row by row), and each window's first and
+/// last square plus one in that order.
+pub fn windows(rows: usize, cols: usize, side: usize) -> (Vec<usize>, Vec<(usize, usize)>) {
+    let side = side.max(1);
+    let mut order = Vec::with_capacity(rows * cols);
+    let mut spans = Vec::new();
+    for wr in 0..rows.div_ceil(side) {
+        for wc in 0..cols.div_ceil(side) {
+            let start = order.len();
+            for r in wr * side..((wr + 1) * side).min(rows) {
+                order.extend((wc * side..((wc + 1) * side).min(cols)).map(|c| r * cols + c));
+            }
+            spans.push((start, order.len()));
+        }
+    }
+    (order, spans)
 }
 
 /// The Hugging Face name of a tensor of llama.cpp's picture part.

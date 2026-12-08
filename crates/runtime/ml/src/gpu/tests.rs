@@ -867,6 +867,69 @@ fn falcon_on_the_gpu_matches_the_cpu() {
     same_on_both(&tiny_decoder("falcon_new", Some(llm::WKind::Q8_0)), &tiny_decoder("falcon_new", Some(llm::WKind::Q8_0)), "tiny_falcon_new made q8_0");
 }
 
+/// falcon-rw: ALiBi's slopes on the scores in place of the rotation, and the
+/// biases of its feed-forward part.
+#[test]
+fn falcon_rw_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    same_on_both(&tiny_decoder("falcon_rw", None), &tiny_decoder("falcon_rw", None), "tiny_falcon_rw");
+}
+
+/// A picture of `h × w` pixels whose colors change across it.
+fn test_picture(h: usize, w: usize, seed: usize) -> crate::Tensor {
+    let v: Vec<f32> = (0..h * w * 3).map(|i| ((i * 7 + seed * 13) % 23) as f32 / 22.0).collect();
+    crate::Tensor::new(&[h, w, 3], v).unwrap()
+}
+
+/// Pictures on the GPU: each tower (Gemma 3's, LLaVA's, Qwen2-VL's and
+/// Qwen2.5-VL's with its windows) gives the CPU's tokens, and in the language
+/// model Gemma 3's tokens see each other both ways, LLaVA's do not, and
+/// Qwen2-VL's are placed by time, row and column (two pictures of different
+/// shapes), all at once and then one token at a time after them.
+#[test]
+fn pictures_on_the_gpu_match_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for fam in ["gemma3_vision", "llava", "qwen2_vl", "qwen2_5_vl"] {
+        let (cpu, gpu) = (tiny_decoder(fam, None), tiny_decoder(fam, None));
+        gpu.to_device(Device::Gpu).unwrap_or_else(|e| panic!("{fam}: {e}"));
+        let (v, vg) = (cpu.vision.clone().unwrap(), gpu.vision.clone().unwrap());
+        assert!(vg.on_gpu() && !v.on_gpu(), "{fam}: the picture part should go with the model");
+        // the tower on the GPU, against the CPU's
+        let shapes = [test_picture(32, 32, 1), test_picture(24, 40, 2)];
+        let pics: Vec<_> = shapes.iter().map(|i| v.see(i).unwrap()).collect();
+        for (i, p) in shapes.iter().zip(&pics) {
+            let g = vg.see(i).unwrap();
+            assert_eq!(g.grid, p.grid, "{fam}");
+            let diff = largest_gap(&g.tokens, &p.tokens);
+            assert!(diff <= 1e-3, "{fam}: picture tokens on the GPU differ by {diff}");
+        }
+        let mut ids = vec![1u32, 5];
+        for p in &pics {
+            ids.extend(v.cfg.picture_ids(&[], p.grid.0 * p.grid.1));
+            ids.extend([7, 9]);
+        }
+        ids.extend([11, 13]);
+        let n = ids.len();
+        let want = cpu.infer_pictures(&ids, &pics, &mut cpu.new_cache(n), true).unwrap();
+        let got = gpu.infer_pictures(&ids, &pics, &mut gpu.new_cache(n), true).unwrap();
+        let diff = largest_gap(&got, &want);
+        assert!(diff <= 1e-3, "{fam}: logits with pictures differ by {diff}");
+        let after = |d: &llm::Decoder| {
+            let mut cache = d.new_cache(n + 1);
+            d.infer_pictures(&ids[..n - 2], &pics, &mut cache, false).unwrap();
+            let mut rows = d.infer(&ids[n - 2..n - 1], &mut cache, true).unwrap();
+            rows.extend(d.infer(&ids[n - 1..], &mut cache, true).unwrap());
+            rows
+        };
+        let diff = largest_gap(&after(&gpu), &after(&cpu));
+        assert!(diff <= 1e-3, "{fam}: logits after the pictures differ by {diff}");
+    }
+}
+
 /// Latent attention, with and without a smaller query width, YaRN, and both
 /// ways GGUF files store kv_b_proj; their experts have a shared part.
 #[test]

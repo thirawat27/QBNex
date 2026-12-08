@@ -1015,7 +1015,7 @@ impl Decoder {
         check_experts(&cfg).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
         // the picture side of Gemma 3, LLaVA and Qwen2-VL; other models that see pictures load as text only
         let mut vision = match (v["model_type"].as_str(), v.get("vision_config")) {
-            (Some("gemma3" | "llava" | "qwen2_vl"), Some(_)) => Some(picture::VisionConfig::from_hf(&v).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?),
+            (Some("gemma3" | "llava" | "qwen2_vl" | "qwen2_5_vl"), Some(_)) => Some(picture::VisionConfig::from_hf(&v).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?),
             _ => None,
         };
         // Qwen2-VL's processor keeps its limits on a picture's size beside the model
@@ -1840,6 +1840,9 @@ impl Decoder {
     pub fn to_device(&self, d: Device) -> Result<()> {
         if d != Device::Gpu {
             *self.gpu.write().unwrap_or_else(|e| e.into_inner()) = None;
+            if let Some(v) = &self.vision {
+                v.to_device(false)?;
+            }
             return Ok(());
         }
         if let Some(why) = gpu::refusal(self) {
@@ -1849,6 +1852,10 @@ impl Decoder {
             return Ok(());
         }
         let w = gpu::upload_weights(self)?;
+        // the picture part goes with it
+        if let Some(v) = &self.vision {
+            v.to_device(true)?;
+        }
         *self.gpu.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(w));
         Ok(())
     }
@@ -1882,13 +1889,9 @@ impl Decoder {
     /// Like [`Decoder::infer`] with pictures: `pictures` holds each picture
     /// as the language model takes it ([`picture::Vision::see`]), in order,
     /// for the runs of the picture token in `ids`, which go through in one
-    /// pass so that a picture's tokens see each other. Pictures run on the CPU
-    /// only for now.
+    /// pass so that a picture's tokens see each other.
     pub fn infer_pictures(&self, ids: &[u32], pictures: &[picture::Seen], cache: &mut DecoderCache, all: bool) -> Result<Vec<f32>> {
         let Some(v) = &self.vision else { bail!("this model cannot see pictures") };
-        if !cache.gk.is_empty() {
-            bail!("pictures run on the CPU only for now: move the model to the CPU first");
-        }
         let tok = v.cfg.image_token;
         if let Some(p) = pictures.iter().find(|p| p.tokens.len() != p.grid.0 * p.grid.1 * self.cfg.dim) {
             bail!("a picture of {} values is not {}×{} tokens of {}", p.tokens.len(), p.grid.0, p.grid.1, self.cfg.dim);
@@ -1922,6 +1925,52 @@ impl Decoder {
         }
         self.infer_once(ids, cache, all, Some((&spans, pictures)))
     }
+    /// The spans of the pass's pictures (positions in the cache) whose
+    /// tokens see each other both ways (Gemma 3's; LLaVA's and Qwen2-VL's see
+    /// only the ones before).
+    fn both_ways(&self, past: usize, pictures: Option<Pictures>) -> Vec<(usize, usize)> {
+        match pictures {
+            Some((sp, _)) if self.vision.as_ref().is_some_and(|v| v.cfg.both_ways()) => sp.iter().map(|&(lo, hi)| (past + lo, past + hi)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Qwen2-VL's rotation of `t` new positions after `past` (and the
+    /// cache's `shift`): text goes on one position a token on all three
+    /// axes; a picture's tokens take its time and their row and column; the
+    /// text after a picture goes on past its longer side. The pairs of a head
+    /// split into `sections` turn by time, row and column. Fills `cos` and
+    /// `sin` (`t` rows of the rotation's pairs) and returns the shift after.
+    #[allow(clippy::too_many_arguments)]
+    fn mrope(&self, [s0, s1, _]: [usize; 3], past: usize, shift: i64, t: usize, pictures: Option<Pictures>, cos: &mut [f32], sin: &mut [f32]) -> i64 {
+        let half = self.rope.inv_freq.len();
+        let mut p = past as i64 + shift;
+        let mut pos: Vec<[i64; 3]> = Vec::with_capacity(t);
+        let mut i = 0;
+        while i < t {
+            let span = pictures.and_then(|(sp, pics)| sp.iter().zip(pics).find(|(r, _)| r.0 == i));
+            if let Some((&(lo, hi), seen)) = span {
+                // a picture's tokens row by row; the text after it goes on past its longer side
+                let (rows, cols) = seen.grid;
+                pos.extend((0..hi - lo).map(|k| [p, p + (k / cols) as i64, p + (k % cols) as i64]));
+                p += rows.max(cols) as i64;
+                i = hi;
+            } else {
+                pos.push([p; 3]);
+                p += 1;
+                i += 1;
+            }
+        }
+        for (i, at) in pos.iter().enumerate() {
+            for (j, &f) in self.rope.inv_freq.iter().enumerate() {
+                let axis = if j < s0 { 0 } else if j < s0 + s1 { 1 } else { 2 };
+                let a = at[axis] as f32 * f;
+                (cos[i * half + j], sin[i * half + j]) = (a.cos() * self.rope.scale, a.sin() * self.rope.scale);
+            }
+        }
+        p - (past + t) as i64
+    }
+
     /// One pass; `pictures` puts each picture's tokens in its span of `ids`
     /// (positions within `ids`).
     fn infer_once(&self, ids: &[u32], cache: &mut DecoderCache, all: bool, pictures: Option<Pictures>) -> Result<Vec<f32>> {
@@ -1937,7 +1986,7 @@ impl Decoder {
         }
         if !cache.gk.is_empty() {
             let Some(w) = self.gpu_weights() else { bail!("the cache was made while the model was on the GPU; make a new one") };
-            return Ok(gpu::infer(self, &w, ids, cache, all));
+            return Ok(gpu::infer(self, &w, ids, cache, all, pictures));
         }
         if c.rwkv.is_some() {
             return Ok(self.infer_rwkv(ids, cache, all));
@@ -1962,18 +2011,13 @@ impl Decoder {
                 row.iter_mut().for_each(|v| *v *= sc);
             }
         }
-        // a picture's tokens take the place of its ids' embeddings, unscaled;
-        // Gemma 3's see each other both ways, LLaVA's only the ones before
-        let mut at_spans = Vec::new();
+        // a picture's tokens take the place of its ids' embeddings, unscaled
         if let Some((sp, pics)) = pictures {
-            let both_ways = self.vision.as_ref().is_some_and(|v| v.cfg.both_ways());
             for (&(lo, hi), p) in sp.iter().zip(pics) {
                 x[lo * dim..hi * dim].copy_from_slice(&p.tokens);
-                if both_ways {
-                    at_spans.push((past + lo, past + hi));
-                }
             }
         }
+        let at_spans = self.both_ways(past, pictures);
         let spans = &at_spans[..];
         // the rotation of each new position: from the table, or made now past its end
         let (cos, sin): (&[f32], &[f32]) = if past + t <= r.rows() {
@@ -1995,36 +2039,13 @@ impl Decoder {
         let mut new_shift = *shift;
         let (cos, sin): (&[f32], &[f32]) = match c.mrope {
             None => (cos, sin),
-            Some([s0, s1, _]) => {
-                let mut p = past as i64 + *shift;
-                let mut pos: Vec<[i64; 3]> = Vec::with_capacity(t);
-                let mut i = 0;
-                while i < t {
-                    let span = pictures.and_then(|(sp, pics)| sp.iter().zip(pics).find(|(r, _)| r.0 == i));
-                    if let Some((&(lo, hi), seen)) = span {
-                        // a picture's tokens row by row; the text after it goes on past its longer side
-                        let (rows, cols) = seen.grid;
-                        pos.extend((0..hi - lo).map(|k| [p, p + (k / cols) as i64, p + (k % cols) as i64]));
-                        p += rows.max(cols) as i64;
-                        i = hi;
-                    } else {
-                        pos.push([p; 3]);
-                        p += 1;
-                        i += 1;
-                    }
-                }
-                new_shift = p - (past + t) as i64;
+            Some(sections) => {
                 let (mc, ms) = (fit(&mut s.mcos, t * half), fit(&mut s.msin, t * half));
-                for (i, at) in pos.iter().enumerate() {
-                    for (j, &f) in self.rope.inv_freq.iter().enumerate() {
-                        let axis = if j < s0 { 0 } else if j < s0 + s1 { 1 } else { 2 };
-                        let a = at[axis] as f32 * f;
-                        (mc[i * half + j], ms[i * half + j]) = (a.cos() * self.rope.scale, a.sin() * self.rope.scale);
-                    }
-                }
+                new_shift = self.mrope(sections, past, *shift, t, pictures, mc, ms);
                 (&s.mcos[..t * half], &s.msin[..t * half])
             }
-        };        let xn = fit(&mut s.xn, t * dim);
+        };
+        let xn = fit(&mut s.xn, t * dim);
         let q = fit(&mut s.q, t * qd);
         let k = fit(&mut s.k, t * kd);
         let v = fit(&mut s.v, t * kd);
@@ -2633,8 +2654,8 @@ mod tests {
     }
 
     /// falcon-rw: ALiBi in place of the rotation, over six heads (two slopes
-    /// past the largest power of two), and a bias on every projection; on the
-    /// CPU only and not trained.
+    /// past the largest power of two), and a bias on every projection; not
+    /// trained yet.
     #[test]
     fn falcon_rw_matches_transformers() {
         let d = Decoder::from_hf(&dir("falcon_rw"), None).unwrap();
@@ -2643,7 +2664,7 @@ mod tests {
         let s = alibi_slopes(6);
         let want = [0.25, 0.0625, 0.015625, 0.00390625, 0.5, 0.125];
         assert!(s.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-7), "{s:?}");
-        assert!(gpu::refusal(&d).is_some_and(|why| why.contains("ALiBi")));
+        assert!(gpu::refusal(&d).is_none());
         let e = lora::Lora::new(&d, 4, 8.0, &["query_key_value".to_string()], 1).unwrap_err();
         assert!(e.0.contains("cannot be trained yet"), "{e}");
     }
@@ -2794,6 +2815,47 @@ mod tests {
         // a picture whose size does not fit the prompt is refused
         let e = d.infer_pictures(&ids, &[pics[1].clone(), pics[0].clone()], &mut d.new_cache(64), true).unwrap_err();
         assert!(e.0.contains("runs of [16, 8], which 2 pictures of [8, 16] tokens"), "{e}");
+    }
+
+    /// Qwen2.5-VL: RMSNorms, the gated feed-forward part and attention within
+    /// windows of 2×2 tokens (ragged at the second picture's 3×5 edge) but in
+    /// block 1, the tokens back in the picture's order, then the language
+    /// model as Qwen2-VL's.
+    #[test]
+    fn qwen2_5_vl_sees_pictures_as_transformers_does() {
+        use picture::Seen;
+        let d = Decoder::from_hf(&dir("qwen2_5_vl"), None).unwrap();
+        assert_eq!((d.cfg.arch.as_str(), d.cfg.mrope), ("qwen2_5_vl", Some([2, 1, 1])));
+        let p = parity("qwen2_5_vl");
+        let v = d.vision.clone().unwrap();
+        assert_eq!((v.cfg.window, v.cfg.full.as_slice(), v.cfg.dim, v.cfg.ffn), (16, &[1][..], 16, 24));
+        let (a, b) = p["images"].data().split_at(32 * 32 * 3);
+        let imgs = [crate::Tensor::new(&[32, 32, 3], a.to_vec()).unwrap(), crate::Tensor::new(&[24, 40, 3], b.to_vec()).unwrap()];
+        let all: Vec<f32> = imgs.iter().flat_map(|i| v.patches(i).unwrap().0).collect();
+        let diff = max_diff(&all, p["pixels"].data());
+        assert!(diff <= 1e-5, "patches differ from the processor's by {diff}");
+        let pics: Vec<Seen> = imgs.iter().map(|i| v.see(i).unwrap()).collect();
+        assert_eq!((pics[0].grid, pics[1].grid), ((4, 4), (3, 5)));
+        let diff = max_diff(&pics.iter().flat_map(|p| p.tokens.iter().copied()).collect::<Vec<f32>>(), p["image_tokens"].data());
+        assert!(diff <= 1e-4, "picture tokens differ by {diff}");
+        let ids = super::super::to_ids(p["ids"].data()).unwrap();
+        let got = d.infer_pictures(&ids, &pics, &mut d.new_cache(64), true).unwrap();
+        let diff = max_diff(&got, p["logits"].data());
+        assert!(diff <= 1e-4, "logits with pictures differ by {diff}");
+        let want = super::super::to_ids(p["greedy"].data()).unwrap();
+        let mut cache = d.new_cache(64);
+        let mut scores = d.infer_pictures(&ids, &pics, &mut cache, false).unwrap();
+        let mut seq = ids.clone();
+        while seq.len() < want.len() {
+            let next = scores.iter().enumerate().fold((0, f32::NEG_INFINITY), |b, (i, &s)| if s > b.1 { (i, s) } else { b }).0 as u32;
+            seq.push(next);
+            scores = d.infer(&[next], &mut cache, false).unwrap();
+        }
+        assert_eq!(seq, want);
+        // the windows: 3×5 tokens in windows of 2×2, row by row
+        let (order, spans) = picture::windows(3, 5, 2);
+        assert_eq!(order, [0, 1, 5, 6, 2, 3, 7, 8, 4, 9, 10, 11, 12, 13, 14]);
+        assert_eq!(spans, [(0, 4), (4, 8), (8, 10), (10, 12), (12, 14), (14, 15)]);
     }
 
     #[test]

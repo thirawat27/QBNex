@@ -24,7 +24,7 @@
 use std::sync::Arc;
 
 use super::lora::{self, Lora, Pair};
-use super::{Decoder, DecoderCache, Layer, RopeChoice, RopeTables, route};
+use super::{Decoder, DecoderCache, Layer, Pictures, RopeChoice, RopeTables, alibi_slopes, route};
 use crate::gpu::{Buf, alloc_buf, copy_buf, download, kernels as k, upload, upload_u32};
 use crate::llm::weights::{Matrix, WKind};
 use crate::llm::{Act, RopeStyle};
@@ -65,6 +65,9 @@ pub(super) struct GpuLayer {
     k_bias: Option<Arc<Buf>>,
     v_bias: Option<Arc<Buf>>,
     o_bias: Option<Arc<Buf>>,
+    /// The ungated feed-forward part's biases (falcon-rw).
+    gate_bias: Option<Arc<Buf>>,
+    down_bias: Option<Arc<Buf>>,
     q_norm: Option<Arc<Buf>>,
     k_norm: Option<Arc<Buf>>,
     post_attn_norm: Option<Arc<Buf>>,
@@ -154,9 +157,6 @@ pub(super) fn refusal(d: &Decoder) -> Option<String> {
     if d.cfg.ssm.is_some() || d.cfg.rwkv.is_some() {
         return Some(format!("{} models run on the CPU only for now", d.cfg.arch));
     }
-    if d.cfg.alibi {
-        return Some("Falcon with ALiBi positions (falcon-rw) runs on the CPU only for now".into());
-    }
     let mut all = vec![&d.embed];
     all.extend(&d.head);
     for l in &d.layers {
@@ -198,7 +198,7 @@ fn packed(m: &Matrix, bytes: &[u8], what: &str) -> Result<GpuMat> {
 }
 
 /// A projection: f32 transposed, any other kind as its bytes.
-fn turned(m: &Matrix, what: &str) -> Result<GpuMat> {
+pub(super) fn turned(m: &Matrix, what: &str) -> Result<GpuMat> {
     if let Some(b) = m.packed() {
         return packed(m, b, what);
     }
@@ -293,6 +293,8 @@ pub(super) fn upload_weights(d: &Decoder) -> Result<GpuWeights> {
             k_bias: vector(&l.k_bias),
             v_bias: vector(&l.v_bias),
             o_bias: vector(&l.o_bias),
+            gate_bias: vector(&l.gate_bias),
+            down_bias: vector(&l.down_bias),
             q_norm: vector(&l.q_norm),
             k_norm: vector(&l.k_norm),
             post_attn_norm: vector(&l.post_attn_norm),
@@ -420,7 +422,7 @@ pub(super) fn cache(d: &Decoder, cap: usize) -> (Vec<Arc<Buf>>, Vec<Arc<Buf>>) {
 
 /// `x` [m, kd] times the projection `wt` (to `n` outputs) plus `bias`, then `res` added.
 #[allow(clippy::too_many_arguments)]
-fn linear(x: &Buf, m: usize, kd: usize, n: usize, wt: &GpuMat, bias: &Buf, res: Option<&Buf>) -> Arc<Buf> {
+pub(super) fn linear(x: &Buf, m: usize, kd: usize, n: usize, wt: &GpuMat, bias: &Buf, res: Option<&Buf>) -> Arc<Buf> {
     if let Some(d) = unpacked(wt, m, kd, n) {
         let y = k::matmul_bias(x, &d, bias, m, kd, n, true);
         return match res {
@@ -490,14 +492,22 @@ fn norm(c: &crate::llm::arch::DecoderConfig, x: &Buf, w: &Buf, b: Option<&Buf>, 
 
 /// [`Decoder::infer`] on the GPU; `ids` are already checked against the
 /// vocabulary and the room in `cache`, whose keys and values are on the GPU.
-pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut DecoderCache, all: bool) -> Vec<f32> {
+/// `pictures` puts each picture's tokens in its span of `ids`.
+pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut DecoderCache, all: bool, pictures: Option<Pictures>) -> Vec<f32> {
     let c = &d.cfg;
     let (t, past, cap) = (ids.len(), cache.len, cache.cap);
     let (dim, hd) = (c.dim, c.head_dim);
     let (qd, kd) = (c.heads * hd, c.kv_heads * hd);
     let (r, which) = d.rope_for(cache.rope.as_ref(), past + t);
     let half = r.inv_freq.len();
-    let ids_buf = upload_u32(ids);
+    // a picture's ids may be past the vocabulary; its tokens take their place below
+    let mut plain = ids.to_vec();
+    if let Some((sp, _)) = pictures {
+        for &(lo, hi) in sp {
+            plain[lo..hi].fill(0);
+        }
+    }
+    let ids_buf = upload_u32(&plain);
     let mut h = match &w.embed {
         GpuMat::Packed { w, kind, row_bytes } => k::embed_q(&ids_buf, w, *kind, *row_bytes, t, dim),
         GpuMat::Rows(e) | GpuMat::Turned(e) => k::embed(&ids_buf, e, None, t, dim, 0),
@@ -505,13 +515,36 @@ pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut Decode
     if let Some(s) = c.embed_scale {
         h = k::unary(&h, t * dim, 16, s, 0.0);
     }
+    // the pictures' tokens, unscaled
+    if let Some((sp, pics)) = pictures {
+        for (&(lo, hi), p) in sp.iter().zip(pics) {
+            copy_buf(&upload(&p.tokens), 0, &h, lo * dim, (hi - lo) * dim);
+        }
+    }
+    // ALiBi's slopes, and the spans where Gemma 3's picture tokens see each other both ways
+    let slopes = if c.alibi { alibi_slopes(c.heads) } else { Vec::new() };
+    let both = d.both_ways(past, pictures);
+    let mut spans = Vec::new();
+    if !both.is_empty() {
+        spans = (past..past + t).map(|p| both.iter().copied().find(|&(lo, hi)| (lo..hi).contains(&p)).unwrap_or((0, 0))).collect();
+    }
+    let extra = (!slopes.is_empty() || !spans.is_empty()).then(|| k::Extra::new(&slopes, &spans, 1));
     // the rotation of each new position: from the table, or made now past its end
     let tables = match which {
         RopeChoice::Model => Some(&w.rope),
         RopeChoice::Long => w.rope_long.as_ref(),
         RopeChoice::Cache => cache.grope.as_ref(),
     };
+    let mut new_shift = cache.shift;
     let (cos, sin, first) = match tables {
+        // Qwen2-VL: each position turns by its time, row and column
+        _ if c.mrope.is_some() => {
+            let (mut cs, mut sn) = (vec![0.0f32; (t * half).max(1)], vec![0.0f32; (t * half).max(1)]);
+            if let Some(sections) = c.mrope {
+                new_shift = d.mrope(sections, past, cache.shift, t, pictures, &mut cs, &mut sn);
+            }
+            (upload(&cs), upload(&sn), 0)
+        }
         Some((c, s)) if past + t <= r.rows() => (c.clone(), s.clone(), past),
         _ => {
             let (mut cs, mut sn) = (vec![0.0f32; (t * half).max(1)], vec![0.0f32; (t * half).max(1)]);
@@ -575,11 +608,14 @@ pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut Decode
                     q = k::rms_norm(&q, qn, t * c.heads, hd, c.eps, c.norm_plus_one);
                     kk = k::rms_norm(&kk, kn, t * c.kv_heads, hd, c.eps, c.norm_plus_one);
                 }
-                let q = k::rope(&q, t, c.heads, hd, 2 * half, first, cos, sin, interleaved);
-                let kk = k::rope(&kk, t, c.kv_heads, hd, 2 * half, first, cos, sin, interleaved);
+                // ALiBi places keys by a bias on the scores instead of turning them
+                if !c.alibi {
+                    q = k::rope(&q, t, c.heads, hd, 2 * half, first, cos, sin, interleaved);
+                    kk = k::rope(&kk, t, c.kv_heads, hd, 2 * half, first, cos, sin, interleaved);
+                }
                 let (kc, vc) = (&cache.gk[li], &cache.gv[li]);
                 k::kv_store(&kk, &v, kc, vc, t, c.kv_heads, hd, cap, past);
-                (k::attend_cached_gqa(&q, kc, vc, t, c.heads, c.kv_heads, hd, cap, past, scale, window, softcap), qd)
+                (k::attend_cached_gqa(&q, kc, vc, t, c.heads, c.kv_heads, hd, cap, past, scale, window, softcap, extra.as_ref()), qd)
             }
         };
         // side by side (Falcon) the attention's output waits for the feed-forward part's
@@ -609,7 +645,7 @@ pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut Decode
             h = k::binary(&h, &o, t * dim, 0, 1.0, 0, None);
             continue;
         }
-        let g = adapt(linear(&a, t, dim, c.ffn, &l.gate, zeros, None), &a, t, dim, c.ffn, ad(4));
+        let g = adapt(linear(&a, t, dim, c.ffn, &l.gate, l.gate_bias.as_deref().unwrap_or(zeros), None), &a, t, dim, c.ffn, ad(4));
         let f = if c.gated {
             let u = adapt(linear(&a, t, dim, c.ffn, &l.up, zeros, None), &a, t, dim, c.ffn, ad(5));
             k::swiglu(&g, &u, t * c.ffn, c.act == Act::GeluTanh)
@@ -622,15 +658,17 @@ pub(super) fn infer(d: &Decoder, w: &GpuWeights, ids: &[u32], cache: &mut Decode
             };
             k::unary(&g, t * c.ffn, op, 0.0, 0.0)
         };
+        let down_bias = l.down_bias.as_deref().unwrap_or(zeros);
         h = match &l.post_ffn_norm {
             Some(pn) => {
-                let o = adapt(linear(&f, t, c.ffn, dim, &l.down, zeros, None), &f, t, c.ffn, dim, ad(6));
+                let o = adapt(linear(&f, t, c.ffn, dim, &l.down, down_bias, None), &f, t, c.ffn, dim, ad(6));
                 k::binary(&h, &k::rms_norm(&o, pn, t, dim, c.eps, c.norm_plus_one), t * dim, 0, 1.0, 0, None)
             }
-            None => adapt(linear(&f, t, c.ffn, dim, &l.down, zeros, Some(&h)), &f, t, c.ffn, dim, ad(6)),
+            None => adapt(linear(&f, t, c.ffn, dim, &l.down, down_bias, Some(&h)), &f, t, c.ffn, dim, ad(6)),
         };
     }
     cache.len += t;
+    cache.shift = new_shift;
     let hn = norm(c, &h, &w.norm, w.norm_b.as_deref(), t, zeros);
     let (m, xoff) = if all && t > 1 { (t, 0) } else { (1, (t - 1) * dim) };
     let scores = match w.head.as_ref().unwrap_or(&w.embed) {

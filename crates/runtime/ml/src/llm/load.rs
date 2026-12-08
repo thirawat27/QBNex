@@ -444,6 +444,29 @@ mod tests {
         assert!(diff <= 1e-4, "logits differ by {diff}");
     }
 
+    /// llama.cpp's Qwen2.5-VL: norms without a bias, the gated feed-forward
+    /// part, and the windows from n_wa_pattern and window_size.
+    #[test]
+    fn qwen2_5_vl_gguf_sees_pictures_with_its_mmproj() {
+        use crate::llm::decoder::picture::Seen;
+        let mut g = Graph::new();
+        let opts = format!("cpu mmproj={}", fixture("gguf/tiny_qwen2_5_vl_mmproj_f32.gguf").display());
+        let l = load_model(&mut g, &fixture("gguf/tiny_qwen2_5_vl_f32.gguf"), &opts).unwrap();
+        let d = super::super::decoder_of(&l.model).unwrap();
+        let v = d.vision.clone().expect("the picture part");
+        assert_eq!((v.cfg.window, v.cfg.full.as_slice(), v.cfg.ffn, v.cfg.area), (16, &[1][..], 24, (64, 4096)));
+        let p: std::collections::HashMap<String, crate::Tensor> = crate::io::load_safetensors(&fixture("tiny_qwen2_5_vl/parity.safetensors")).unwrap().into_iter().collect();
+        let (a, b) = p["pixels"].data().split_at(64 * 96);
+        let pics = [Seen { tokens: v.encode_grid(a, (8, 8)).unwrap(), grid: (4, 4) }, Seen { tokens: v.encode_grid(b, (6, 10)).unwrap(), grid: (3, 5) }];
+        let all: Vec<f32> = pics.iter().flat_map(|s| s.tokens.iter().copied()).collect();
+        let diff = all.iter().zip(p["image_tokens"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(diff <= 1e-4, "picture tokens differ by {diff}");
+        let ids = super::super::to_ids(p["ids"].data()).unwrap();
+        let got = d.infer_pictures(&ids, &pics, &mut d.new_cache(64), true).unwrap();
+        let diff = got.iter().zip(p["logits"].data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(diff <= 1e-4, "logits differ by {diff}");
+    }
+
     /// llama.cpp's LLaVA: the language part has no picture token, so the
     /// pictures stand at the id just past its vocabulary.
     #[test]
