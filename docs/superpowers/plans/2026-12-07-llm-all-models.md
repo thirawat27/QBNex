@@ -29,7 +29,7 @@
 | `a8d8af01`, `6b279b2c`, `1bd98813` | D8 สอนโมเดลด้วย LoRA, backward เร็วขึ้น 4 เท่า, เทรน Gemma/Phi-3/Mixtral |
 | `2436d741`, `1d096b1e` | adapter บน latent attention, เทรนบน GPU, GGUF YaRN ของ V3; MLA บน GPU, LoRA บน expert ของ MoE |
 | `ad9b1b18`, `9c3a3e61`, `e0582c1d` | แก้จาก Task Z และจากการลองกับโมเดลจริง (ดูขั้น 1.5 ของ Task Z) |
-| (commit นี้) | ซ่อนส่วนคิด `<think>` ของ Qwen 3 / DeepSeek-R1 ทั้งตอน stream และในประวัติ, `bot.Use` ชื่อที่ไม่รู้จักบอกรายชื่อโมเดล, อัปเดตแผนนี้ |
+| `cf162667` | ซ่อนส่วนคิด `<think>` ของ Qwen 3 / DeepSeek-R1 ทั้งตอน stream และในประวัติ, `bot.Use` ชื่อที่ไม่รู้จักบอกรายชื่อโมเดล, อัปเดตแผนนี้ |
 
 **ผลตรวจล่าสุด** (ผ่าน buildlock):
 - ทั้ง workspace (`target\auditz\full.ps1`): clippy `-D warnings`, `cargo test --workspace`, selfhost fixpoint, conformance 253/253, smoke ทุกตัว, `cargo check -p qb-ml -p qb-ext` บน wasm32 และ x86_64-unknown-linux-gnu ผ่านหมด
@@ -44,6 +44,18 @@
 งานค้างที่ควรทำต่อก่อนเรื่องอื่น:
 - `bot.Serve` (`llm/serve.rs`) ยังไม่ได้ตรวจว่าส่งส่วนคิด `<think>...</think>` ของ Qwen 3 / DeepSeek-R1 ออกไปในคำตอบไหม ฝั่งบอตซ่อนแล้ว (`thinking_end`/`visible` ใน `llm/bot.rs`) ฝั่ง Serve ควรตัดแบบเดียวกันหรือส่งแยกเป็น `reasoning_content` แบบ llama.cpp
 - push branch และเปิด PR เข้า `main` เมื่อเจ้าของสั่ง
+
+เริ่มงานใน session ใหม่:
+1. `git log --oneline -3` ต้องเห็น `cf162667` (หรือใหม่กว่า) บน `feat/llm-all-models` ไฟล์ `examples/showcase/README.md` ที่แก้ค้างและ `examples/showcase/solarsystem_life.bas` เป็นงานของเจ้าของ ไม่ใช่ของแผนนี้ ห้าม commit ไปด้วย (ให้ `git add` เฉพาะไฟล์ที่แตะเอง)
+2. สคริปต์ตรวจที่ใช้แล้วอยู่ใน `target\auditz\`: `full.ps1` ตรวจทั้ง workspace (~25 นาที), `fix2.ps1` ชุดก่อน commit (clippy, test qb-ml + qb-ext, conformance `ai_`/`ml_llm`), `fix3.ps1` ชุดเล็กหลังแก้ `ai.bas` (gen-library, test `llm::`, clippy, qb-syntax, setup, conformance `ai_`) คัดลอกแล้วแก้ได้ รันผ่าน buildlock ตามกติกา
+3. ลองกับโมเดลจริงได้โดยไม่ต้องดาวน์โหลด: `bot.Use "qwen-0.5b"` (มีในแคชแล้ว) หรือ `bot.Use "D:\FortInfer\Qwen3-0.6B-Q8_0.gguf"` ถ้าจะดาวน์โหลดโมเดลอื่น (`qwen-1.5b`, `llama-1b`, `llama-3b` หรือ `hf:`) ต้องถามเจ้าของก่อนทุกครั้ง
+
+ยังไม่ได้ทดสอบ (ทำได้เลยถ้าเจ้าของสั่งทดสอบต่อ):
+- `bot.Serve` กับ Qwen3 (ส่วนคิดหลุดไหม), `stream` กับ `tools` ผ่าน Serve, `bot.Option "api_key"` และ `"listen"`
+- `bot.Image` กับบอตในเครื่อง (ต้องได้ error ที่บอกให้ใช้บริการ API), `bot.History`/`Restore` ข้ามโปรแกรมกับ Qwen3
+- `LLM_Load` ด้วยโฟลเดอร์ Hugging Face จริง (ยังลองแค่ GGUF), ตัวเลือก `q8_0` ตอนโหลดโฟลเดอร์, `ai_gpt2_hf.bas` (ต้องมีไฟล์ GPT-2)
+- โมเดลใหญ่ขึ้นและความยาวคำถามใกล้ context, หน่วยความจำไม่พอ (คำเตือนตอนโหลด), ดาวน์โหลดขาดกลางทางแล้วต่อ
+
 ข้อจำกัดที่รู้และยังไม่ได้ทำ (ไม่อยู่ในแผน ทำเมื่อเจ้าของสั่ง):
 - น้ำหนักบน GPU ยังไม่มี kernel สำหรับ Q2_K, Q3_K, Q8_K, Q8_1 และชนิด IQ ทั้งหมด โมเดลที่มีชนิดเหล่านี้อยู่ CPU (`auto`) หรือ error (สั่ง `device` = `gpu` ตรงๆ ไม่ถอยไป CPU ตามที่ออกแบบไว้)
 - ยังไม่ได้ลองกับน้ำหนักจริงของ Llama, Mistral, Mixtral, Gemma, Phi-3, DeepSeek (ทดสอบด้วย fixture จิ๋วที่เทียบกับ transformers เท่านั้น) และยังไม่ได้ลอง API จริงของ Anthropic/OpenAI/Gemini (ใช้เซิร์ฟเวอร์จำลอง) เพราะเครื่องนี้ไม่มี key
