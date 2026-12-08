@@ -97,6 +97,8 @@ pub struct LocalBot {
     teach: Teach,
     /// The training under way: kept between steps so a later Train goes on from it.
     training: Option<Training>,
+    /// Warnings about the training made when it started ("" for none).
+    train_warning: String,
 }
 
 /// How an adapter is made and trained.
@@ -157,6 +159,7 @@ impl LocalBot {
             examples: Vec::new(),
             teach: Teach::default(),
             training: None,
+            train_warning: String::new(),
         }
     }
 
@@ -561,6 +564,11 @@ impl LocalBot {
         }
         let batch = self.teach.batch.max(1);
         let Some(t) = &mut self.training else { unreachable!() };
+        if t.at == 0 && t.trainer.steps() == 0 {
+            let longest = t.data.iter().map(|e| e.ids.len()).max().unwrap_or(0);
+            let answer = t.data.iter().map(|e| e.ids.len() - e.answer_from).max().unwrap_or(0);
+            self.train_warning = train::warnings(&d, &t.trainer.lora, longest, answer).join("; ");
+        }
         if t.at == 0 {
             // a new pass goes over the examples in a new order
             for i in (1..t.data.len()).rev() {
@@ -575,11 +583,16 @@ impl LocalBot {
         Ok(Step { loss, epoch_end: t.at == 0 })
     }
 
+    /// Warnings about the training, made at its first step ("" for none).
+    pub fn train_warning(&self) -> &str {
+        &self.train_warning
+    }
+
     /// Writes the adapter in use as a PEFT folder; `base` names the model.
     pub fn save_lora(&self, dir: &std::path::Path, base: &str) -> Result<(), String> {
         let Some(d) = crate::llm::decoder_of(&self.model) else { return Err("only the decoder models can have an adapter".into()) };
         let Some(l) = d.lora() else { return Err("there is no adapter to save: train first".into()) };
-        l.save(dir, base).map_err(|e| e.0)
+        l.save(dir, base, d).map_err(|e| e.0)
     }
 }
 

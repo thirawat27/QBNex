@@ -1342,7 +1342,9 @@ PEFT และเครื่องมืออื่นอ่าน) แล้�
 เมทริกซ์เล็กๆ ที่เพิ่มบน projection ตั้งค่าได้ด้วย `bot.Option`: `lora_rank` (8), `lora_alpha` (16),
 `learning_rate` (0.0002; ถ้ามีตัวอย่างน้อย 0.001 ขึ้นไปจะเรียนเร็วกว่า), `batch` (4 ตัวอย่างต่อ step),
 `lora_targets` (`q_proj,k_proj,v_proj,o_proj`; เพิ่ม `gate_proj,up_proj,down_proj` เพื่อเรียนได้มากขึ้น)
-การเทรนทำบน CPU และโมเดลที่มี adapter ก็ตอบบน CPU ด้วย เทรนได้กับ Llama, Mistral, Qwen 2 และ 3
-และ Gemma ส่วน Gemma 2 และ 3, Phi-3, Mixtral และ DeepSeek ยังไม่ได้ โมเดลที่ใหญ่กว่าราว 1.5 พันล้าน
-พารามิเตอร์จะเทรนบน CPU ช้ามาก บริการออนไลน์ตอบ `only models on this computer can be trained`
+การเทรนทำบน CPU และโมเดลที่มี adapter ก็ตอบบน CPU ด้วย เทรนได้กับ Llama, Mistral, Mixtral, Qwen 2
+และ 3, Gemma 1 ถึง 3 และ Phi-3 (Mixtral มี adapter ที่ attention เท่านั้น ส่วน Phi-3 บันทึกบน `qkv_proj`
+กับ `gate_up_proj` ที่รวมกันอยู่ แบบเดียวกับ PEFT) ส่วน latent attention ของ DeepSeek ยังใส่ adapter ไม่ได้
+step แรกจะเตือนถ้าการเทรนดูจะใช้หน่วยความจำเกินที่ว่างอยู่ และเตือนโมเดลที่ใหญ่กว่าราว 1.5 พันล้าน
+พารามิเตอร์ซึ่งเทรนบน CPU ช้ามาก บริการออนไลน์ตอบ `only models on this computer can be trained`
 ดูตัวอย่างใน [`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas)

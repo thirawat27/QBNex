@@ -1822,9 +1822,75 @@ def tiny_deepseek():
         w.close()
         print(f"gguf/tiny_{fam}_f32.gguf:", os.path.getsize(gpath), "bytes")
 
+def lora_reference():
+    """LoRA adapters on tiny models, written as PEFT writes them
+    (adapter_model.safetensors with base_model.model.model.layers.{i}...lora_A/B
+    names and adapter_config.json), and what transformers gives with them: the
+    adapter added to each projection's output by a hook, scale·(x·Aᵀ)·Bᵀ, as
+    PEFT's LoRA layer computes it (PEFT itself is not needed). o_proj has a
+    rank and alpha of its own (rank_pattern, alpha_pattern). parity.safetensors
+    holds the token ids, the scores, and the gradients of the summed
+    cross-entropy of the tokens after the first five (the answer) with respect
+    to every A and B (named grad.<tensor name>). Phi-3 has its adapters on its
+    joined qkv_proj and gate_up_proj, as PEFT puts them there."""
+    from transformers import AutoModelForCausalLM
+
+    ids = torch.tensor([[1, 17, 42, 9, 63, 5, 88, 23, 2]], dtype=torch.long)
+    answer_from = 5
+    rank, alpha, o_rank, o_alpha = 4, 8.0, 2, 6.0
+    families = {
+        "llama": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        "gemma2": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        "phi3": ["qkv_proj", "o_proj", "gate_up_proj", "down_proj"],
+        "mixtral": ["q_proj", "k_proj", "v_proj", "o_proj"],
+    }
+    for fam, targets in families.items():
+        model = AutoModelForCausalLM.from_pretrained(os.path.join(HERE, f"tiny_{fam}"), attn_implementation="eager").eval()
+        for p in model.parameters():
+            p.requires_grad_(False)
+        torch.manual_seed(77)
+        tensors, hooks = {}, []
+        for i, layer in enumerate(model.model.layers):
+            for part in ("self_attn", "mlp"):
+                block = getattr(layer, part)
+                for name in targets:
+                    lin = getattr(block, name, None)
+                    if not isinstance(lin, torch.nn.Linear):
+                        continue
+                    r, a = (o_rank, o_alpha) if name == "o_proj" else (rank, alpha)
+                    A = (0.3 * torch.randn(r, lin.in_features)).requires_grad_(True)
+                    B = (0.3 * torch.randn(lin.out_features, r)).requires_grad_(True)
+                    key = f"base_model.model.model.layers.{i}.{part}.{name}"
+                    tensors[f"{key}.lora_A.weight"] = A
+                    tensors[f"{key}.lora_B.weight"] = B
+                    s = a / r
+                    hooks.append(lin.register_forward_hook(lambda m, inp, out, A=A, B=B, s=s: out + s * (inp[0] @ A.T) @ B.T))
+        logits = model(ids).logits[0]
+        loss = torch.nn.functional.cross_entropy(logits[answer_from - 1:-1], ids[0, answer_from:], reduction="sum")
+        loss.backward()
+        for h in hooks:
+            h.remove()
+        out = os.path.join(HERE, f"tiny_lora_{fam}")
+        os.makedirs(out, exist_ok=True)
+        save_file({k: v.detach().contiguous() for k, v in tensors.items()}, os.path.join(out, "adapter_model.safetensors"))
+        config = {
+            "peft_type": "LORA", "task_type": "CAUSAL_LM", "r": rank, "lora_alpha": alpha,
+            "rank_pattern": {"o_proj": o_rank}, "alpha_pattern": {"o_proj": o_alpha},
+            "target_modules": targets, "lora_dropout": 0.0, "bias": "none", "use_rslora": False,
+            "base_model_name_or_path": f"tiny_{fam}",
+        }
+        with open(os.path.join(out, "adapter_config.json"), "w", encoding="utf-8") as f:
+            json.dump(config, f, indent=2)
+        parity = {"ids": ids.float(), "logits": logits.detach().contiguous(), "loss": loss.detach().reshape(1)}
+        parity.update({f"grad.{k}": v.grad.contiguous() for k, v in tensors.items()})
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        print(f"tiny_lora_{fam}: {len(tensors) // 2} adapters, loss {loss.item():.4f}")
+
+
 PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "decoders": tiny_decoders,
          "tokenizers": tokenizers_newer, "gguf": gguf_files, "templates": chat_templates, "mixtral": tiny_mixtral,
-         "rope": rope_scaling, "gguf_lowbit": gguf_lowbit, "gemma23": tiny_gemma23, "deepseek": tiny_deepseek}
+         "rope": rope_scaling, "gguf_lowbit": gguf_lowbit, "gemma23": tiny_gemma23, "deepseek": tiny_deepseek,
+         "lora": lora_reference}
 
 if __name__ == "__main__":
     import sys

@@ -219,7 +219,7 @@ fn add_lora(lora: Option<&lora::Lora>, li: usize, w: usize, x: &[f32], t: usize,
     if let Some(l) = lora
         && let Some(p) = &l.layers[li][w]
     {
-        p.add(x, t, l.rank, l.scale, y, u);
+        p.add(x, t, l.scale, y, u);
     }
 }
 

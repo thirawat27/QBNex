@@ -98,6 +98,7 @@ DECLARE LIBRARY
     FUNCTION qb_ml_llm_bot_examples_from&& (BYVAL b AS _INTEGER64, BYVAL pp AS _OFFSET, BYVAL pl AS _INTEGER64)
     FUNCTION qb_ml_llm_bot_train_steps&& (BYVAL b AS _INTEGER64)
     FUNCTION qb_ml_llm_bot_train# (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_train_warning&& (BYVAL b AS _INTEGER64)
     FUNCTION qb_ml_llm_bot_save_lora& (BYVAL b AS _INTEGER64, BYVAL dp AS _OFFSET, BYVAL dl AS _INTEGER64, BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64)
 END DECLARE
 
@@ -685,6 +686,7 @@ SUB AI_Train (b AS AI, OPTIONAL epochs AS LONG = 3)
             END IF
             total = total + loss
             IF e = 1 AND s = 1 AND b.AiQuiet = 0 THEN
+                IF qb_ml_llm_bot_train_warning&&(b.AiHandle) > 0 THEN PRINT "Warning: "; AIx_MlText$
                 took = TIMER(0.001) - t0
                 IF took < 0 THEN took = took + 86400
                 PRINT "training"; steps * epochs; "steps, about"; INT(took * steps * epochs + 0.5); "seconds"

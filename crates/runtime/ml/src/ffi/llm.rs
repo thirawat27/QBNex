@@ -774,6 +774,16 @@ pub extern "C" fn qb_ml_llm_bot_train(b: i64) -> f64 {
     run(-1.0, |_| with_bot(b, |bot| bot.train_step().map(|s| f64::from(s.loss)).map_err(chat_err)))
 }
 
+/// Warnings about the chat's training (memory, a model too big for a CPU),
+/// made at its first step; "" for none. In the result buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ml_llm_bot_train_warning(b: i64) -> i64 {
+    run(-1, |st| {
+        let s = with_bot(b, |bot| Ok(bot.train_warning().to_string()))?;
+        Ok(st.text_result(s))
+    })
+}
+
 /// Writes the chat's adapter to folder `dp` (PEFT's files), naming the model
 /// `np`; 1 = done.
 ///

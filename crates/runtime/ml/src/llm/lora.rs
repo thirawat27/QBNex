@@ -36,9 +36,15 @@ pub struct Pair {
 }
 
 impl Pair {
+    /// The adapter's rank: the rows of A.
+    pub fn rank(&self) -> usize {
+        self.a.len() / self.inputs.max(1)
+    }
+
     /// `y` [t, outputs] += `scale`·(x·Aᵀ)·Bᵀ for the `t` rows `x` [t, inputs];
     /// `u` gets x·Aᵀ [t, r].
-    pub(crate) fn add(&self, x: &[f32], t: usize, r: usize, scale: f32, y: &mut [f32], u: &mut Vec<f32>) {
+    pub(crate) fn add(&self, x: &[f32], t: usize, scale: f32, y: &mut [f32], u: &mut Vec<f32>) {
+        let r = self.rank();
         u.clear();
         u.resize(t * r, 0.0);
         for (xr, ur) in x.chunks_exact(self.inputs).zip(u.chunks_exact_mut(r)) {
@@ -57,6 +63,7 @@ impl Pair {
 /// An adapter for every block of one model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lora {
+    /// The rank of the adapters made here (one loaded may have others per projection).
     pub rank: usize,
     pub alpha: f32,
     /// What B·A is multiplied by: alpha / rank (alpha / √rank with rsLoRA).
@@ -79,10 +86,28 @@ fn shape(c: &DecoderConfig, which: usize) -> (usize, usize) {
 
 /// Refuses the models adapters are not made for here.
 pub(crate) fn check_model(d: &Decoder) -> Result<()> {
-    if d.cfg.mla.is_some() || d.cfg.experts.is_some() {
-        bail!("adapters are for dense models; {} models are not one", d.cfg.arch);
+    if d.cfg.mla.is_some() {
+        bail!("adapters do not fit the latent attention of {} models yet", d.cfg.arch);
     }
     Ok(())
+}
+
+/// In a mixture of experts the feed-forward part is the experts, so adapters
+/// sit on the attention only.
+fn check_target(d: &Decoder, which: usize) -> Result<()> {
+    if which >= 4 && d.cfg.experts.is_some() {
+        bail!("{} has a mixture of experts instead of {}: adapters sit on q_proj, k_proj, v_proj and o_proj", d.cfg.arch, TARGETS[which]);
+    }
+    Ok(())
+}
+
+/// What PEFT's `rank_pattern` or `alpha_pattern` says for module `name`
+/// ("model.layers.3.self_attn.q_proj"): the value of a key the name ends with.
+fn pattern(cfg: &Value, key: &str, name: &str) -> Option<f64> {
+    cfg.get(key)?.as_object()?.iter().find_map(|(k, v)| {
+        let at = name.strip_suffix(k.as_str())?;
+        (at.is_empty() || at.ends_with('.')).then(|| v.as_f64()).flatten()
+    })
 }
 
 impl Lora {
@@ -97,7 +122,10 @@ impl Lora {
         let mut on = [false; 7];
         for t in targets {
             match TARGETS.iter().position(|n| n == t) {
-                Some(i) => on[i] = true,
+                Some(i) => {
+                    check_target(d, i)?;
+                    on[i] = true;
+                }
                 None => bail!("unknown target \"{t}\"; these are: {}", TARGETS.join(", ")),
             }
         }
@@ -164,9 +192,15 @@ impl Lora {
                 return Err(at(format!("the adapter has block {i}; the model has {}", c.layers)));
             }
             let (&[ar, ac], &[br, bc]) = (a.shape(), b.shape()) else { return Err(at(format!("block {i} {proj}: lora_A and lora_B are matrices"))) };
-            if ar != rank || bc != rank {
-                return Err(at(format!("block {i} {proj}: rank {ar} and {bc}, adapter_config.json says {rank}")));
+            let module = format!("model.layers.{i}.{}.{proj}", if proj.contains("proj") && (proj.starts_with("gate") || proj.starts_with("up") || proj.starts_with("down")) { "mlp" } else { "self_attn" });
+            let r = pattern(&cfg, "rank_pattern", &module).map_or(rank, |r| r as usize);
+            if ar != r || bc != r {
+                return Err(at(format!("block {i} {proj}: rank {ar} and {bc}, adapter_config.json says {r}")));
             }
+            // a projection with a rank or alpha of its own: its scale is folded into B
+            let alpha_m = pattern(&cfg, "alpha_pattern", &module).map_or(alpha, |a| a as f32);
+            let scale_m = if rs { alpha_m / (r as f32).sqrt() } else { alpha_m / r as f32 };
+            let fold = if scale == 0.0 { 1.0 } else { scale_m / scale };
             // Phi-3 keeps queries, keys and values in one projection, and gate and up in another
             let pieces: Vec<(usize, usize, usize)> = match proj.as_str() {
                 "qkv_proj" => vec![(0, 0, qd), (1, qd, qd + kd), (2, qd + kd, qd + 2 * kd)],
@@ -177,11 +211,13 @@ impl Lora {
                 },
             };
             for (w, r0, r1) in pieces {
+                check_target(d, w).map_err(|e| at(e.0))?;
                 let (inputs, outputs) = shape(c, w);
                 if ac != inputs || r1 - r0 != outputs || r1 > br {
-                    return Err(at(format!("block {i} {proj}: lora_A is {ar}x{ac} and lora_B {br}x{bc}, the model needs {rank}x{inputs} and {outputs}x{rank}")));
+                    return Err(at(format!("block {i} {proj}: lora_A is {ar}x{ac} and lora_B {br}x{bc}, the model needs {r}x{inputs} and {outputs}x{r}")));
                 }
-                layers[i][w] = Some(Pair { a: a.data().to_vec(), b: b.data()[r0 * rank..r1 * rank].to_vec(), inputs, outputs });
+                let b = b.data()[r0 * r..r1 * r].iter().map(|v| v * fold).collect();
+                layers[i][w] = Some(Pair { a: a.data().to_vec(), b, inputs, outputs });
             }
         }
         if let Some((i, p)) = b_of.into_keys().next() {
@@ -190,16 +226,57 @@ impl Lora {
         Ok(Lora { rank, alpha, scale, layers })
     }
 
-    /// Writes the adapter as a PEFT folder; `base` names the model it was trained on.
-    pub fn save(&self, dir: &Path, base: &str) -> Result<()> {
+    /// Writes the adapter of model `d` as a PEFT folder; `base` names the
+    /// model. Phi-3's checkpoints keep queries, keys and values in one
+    /// `qkv_proj` and gate and up in one `gate_up_proj`, so for it the adapters
+    /// of those parts are written as one each: their A one above the other and
+    /// their B side by side, which adds up to the same.
+    pub fn save(&self, dir: &Path, base: &str, d: &Decoder) -> Result<()> {
+        let joined = d.cfg.arch == "phi3";
         std::fs::create_dir_all(dir).map_err(|e| MlError(format!("{}: {e}", dir.display())))?;
         let mut owned = Vec::new();
+        // modules whose rank differs from `r`: PEFT reads theirs from rank_pattern,
+        // with an alpha that keeps the scale
+        let (mut ranks, mut alphas) = (serde_json::Map::new(), serde_json::Map::new());
+        let mut names: Vec<&str> = Vec::new();
+        let groups: Vec<(&str, Vec<usize>)> = if joined {
+            vec![("qkv_proj", vec![0, 1, 2]), ("o_proj", vec![3]), ("gate_up_proj", vec![4, 5]), ("down_proj", vec![6])]
+        } else {
+            (0..7).map(|w| (TARGETS[w], vec![w])).collect()
+        };
         for (i, l) in self.layers.iter().enumerate() {
-            for (w, p) in l.iter().enumerate() {
-                let Some(p) = p else { continue };
-                let n = |ab: &str| format!("base_model.model.model.layers.{i}.{}.{}.lora_{ab}.weight", part(w), TARGETS[w]);
-                owned.push((n("A"), Tensor::new(&[self.rank, p.inputs], p.a.clone())?));
-                owned.push((n("B"), Tensor::new(&[p.outputs, self.rank], p.b.clone())?));
+            for (name, parts) in &groups {
+                let present: Vec<&Pair> = parts.iter().filter_map(|&w| l[w].as_ref()).collect();
+                let Some(first) = present.first() else { continue };
+                let r: usize = present.iter().map(|p| p.rank()).sum();
+                let outputs: usize = parts.iter().map(|&w| shape(&d.cfg, w).1).sum();
+                let (mut a, mut b) = (Vec::with_capacity(r * first.inputs), vec![0.0f32; outputs * r]);
+                let (mut row, mut col) = (0, 0);
+                for &w in parts {
+                    match &l[w] {
+                        Some(p) => {
+                            a.extend_from_slice(&p.a);
+                            let pr = p.rank();
+                            for o in 0..p.outputs {
+                                b[(row + o) * r + col..(row + o) * r + col + pr].copy_from_slice(&p.b[o * pr..(o + 1) * pr]);
+                            }
+                            row += p.outputs;
+                            col += pr;
+                        }
+                        None => row += shape(&d.cfg, w).1,
+                    }
+                }
+                let at = format!("{}.{name}", part(parts[0]));
+                let n = |ab: &str| format!("base_model.model.model.layers.{i}.{at}.lora_{ab}.weight");
+                owned.push((n("A"), Tensor::new(&[r, first.inputs], a)?));
+                owned.push((n("B"), Tensor::new(&[outputs, r], b)?));
+                if r != self.rank {
+                    ranks.insert(format!("model.layers.{i}.{at}"), json!(r));
+                    alphas.insert(format!("model.layers.{i}.{at}"), json!(self.scale * r as f32));
+                }
+                if !names.contains(name) {
+                    names.push(name);
+                }
             }
         }
         let refs: Vec<(String, &Tensor)> = owned.iter().map(|(n, t)| (n.clone(), t)).collect();
@@ -209,11 +286,13 @@ impl Lora {
             "task_type": "CAUSAL_LM",
             "r": self.rank,
             "lora_alpha": self.alpha,
+            "rank_pattern": ranks,
+            "alpha_pattern": alphas,
             "lora_dropout": 0.0,
             "bias": "none",
             "fan_in_fan_out": false,
             "use_rslora": false,
-            "target_modules": self.targets(),
+            "target_modules": names,
             "base_model_name_or_path": base,
         });
         let text = serde_json::to_string_pretty(&cfg).map_err(|e| MlError(e.to_string()))?;

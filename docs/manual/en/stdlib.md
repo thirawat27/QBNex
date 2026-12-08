@@ -1440,8 +1440,11 @@ projections learn. Settings with `bot.Option`: `lora_rank` (8), `lora_alpha`
 (16), `learning_rate` (0.0002; a few examples learn faster with 0.001 or
 more), `batch` (4 examples a step), `lora_targets` (`q_proj,k_proj,v_proj,o_proj`;
 add `gate_proj,up_proj,down_proj` to learn more). Training runs on the CPU, and
-a model with an adapter answers on the CPU too. Llama, Mistral, Qwen 2 and 3
-and Gemma train; Gemma 2 and 3, Phi-3, Mixtral and DeepSeek do not yet. Models
-over about 1.5 billion parameters train very slowly on a CPU. Online services
-answer `only models on this computer can be trained`. See
+a model with an adapter answers on the CPU too. Llama, Mistral, Mixtral, Qwen 2
+and 3, Gemma 1 to 3 and Phi-3 train (Mixtral's adapters sit on the attention
+only; Phi-3's are saved on its joined `qkv_proj` and `gate_up_proj`, as PEFT
+does); DeepSeek's latent attention does not take adapters yet. The first step
+warns when the training looks too big for the free memory, and for models
+over about 1.5 billion parameters, which train very slowly on a CPU. Online
+services answer `only models on this computer can be trained`. See
 [`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas).
