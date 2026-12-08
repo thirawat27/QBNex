@@ -96,8 +96,14 @@ fn ids_tensor(ids: &[u32]) -> Tensor {
     Tensor::from_vec(ids.iter().map(|&i| i as f32).collect())
 }
 
-fn sampling(temperature: f64, top_k: i32, top_p: f64) -> Sampling {
-    Sampling { temperature: temperature as f32, top_k: top_k.max(0) as usize, top_p: if top_p <= 0.0 { 1.0 } else { top_p as f32 } }
+/// The sampling of LLM_Generate: a repetition penalty of 0 or less is off.
+fn sampling(temperature: f64, top_k: i32, top_p: f64, repetition_penalty: f64) -> Sampling {
+    Sampling {
+        temperature: temperature as f32,
+        top_k: top_k.max(0) as usize,
+        top_p: if top_p <= 0.0 { 1.0 } else { top_p as f32 },
+        repetition_penalty: if repetition_penalty > 0.0 && repetition_penalty.is_finite() { repetition_penalty as f32 } else { 1.0 },
+    }
 }
 
 // ------------------------------------------------------------ text files
@@ -439,14 +445,14 @@ pub unsafe extern "C" fn qb_ml_llm_add(m: i32, p: *const u8, l: i64) -> i32 {
 /// # Safety
 /// `p` readable for `l` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn qb_ml_llm_generate(m: i32, tok: i32, p: *const u8, l: i64, max_new: i32, temperature: f64, top_k: i32, top_p: f64) -> i64 {
+pub unsafe extern "C" fn qb_ml_llm_generate(m: i32, tok: i32, p: *const u8, l: i64, max_new: i32, temperature: f64, top_k: i32, top_p: f64, repetition_penalty: f64) -> i64 {
     let prompt = unsafe { text(p, l) };
     run(-1, |st| {
         let model = st.model(m)?.clone();
         let tok = tokenizer_for(m, tok)?;
         let (ids, first, stops) = with_tokenizer(tok, |t| Ok((t.encode_prompt(&prompt)?, t.bos().or(t.eos()), t.stop_ids())))?;
         let start = if ids.is_empty() { vec![first.unwrap_or(0)] } else { ids };
-        let mut new = llm::generate(&mut st.g, &model, &start, max_new.max(0) as usize, sampling(temperature, top_k, top_p), &stops)?;
+        let mut new = llm::generate(&mut st.g, &model, &start, max_new.max(0) as usize, sampling(temperature, top_k, top_p, repetition_penalty), &stops)?;
         if new.last().is_some_and(|t| stops.contains(t)) {
             new.pop();
         }
@@ -458,12 +464,12 @@ pub unsafe extern "C" fn qb_ml_llm_generate(m: i32, tok: i32, p: *const u8, l: i
 /// Continues a tensor of token numbers by up to `max_new` tokens (stopping
 /// after `stop` when it is 0 or more); returns the whole sequence as a tensor.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_ml_llm_generate_ids(m: i32, ids: i32, max_new: i32, temperature: f64, top_k: i32, top_p: f64, stop: i32) -> i32 {
+pub extern "C" fn qb_ml_llm_generate_ids(m: i32, ids: i32, max_new: i32, temperature: f64, top_k: i32, top_p: f64, repetition_penalty: f64, stop: i32) -> i32 {
     run(0, |st| {
         let model = st.model(m)?.clone();
         let mut seq = llm::to_ids(st.t(ids)?.data())?;
         let stop: Vec<u32> = (stop >= 0).then_some(stop as u32).into_iter().collect();
-        let new = llm::generate(&mut st.g, &model, &seq, max_new.max(0) as usize, sampling(temperature, top_k, top_p), &stop)?;
+        let new = llm::generate(&mut st.g, &model, &seq, max_new.max(0) as usize, sampling(temperature, top_k, top_p, repetition_penalty), &stop)?;
         seq.extend(new);
         Ok(st.new_t(ids_tensor(&seq)))
     })
@@ -581,6 +587,15 @@ pub unsafe extern "C" fn qb_ml_llm_bot_add(b: i64, rp: *const u8, rl: i64, tp: *
     run(0, |_| with_bot(b, |bot| bot.add(&role, &t).map(|_| 1).map_err(chat_err)))
 }
 
+/// Adds a picture file to the next question (a model that sees pictures); 1 = done.
+///
+/// # Safety
+/// `p` readable for `l` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ml_llm_bot_picture(b: i64, p: *const u8, l: i64) -> i32 {
+    let path = unsafe { text(p, l) };
+    run(0, |_| with_bot(b, |bot| bot.picture(&path).map(|_| 1).map_err(chat_err)))
+}
 /// Asks the chat and returns the whole answer in the result buffer.
 ///
 /// # Safety
@@ -911,12 +926,12 @@ mod tests {
         assert!(last.is_finite(), "{}", error());
         assert!(last < first * 0.5, "loss {first} -> {last}");
         let (pp, pl) = s("abc");
-        let n = unsafe { qb_ml_llm_generate(m, tok, pp, pl, 6, 0.0, 0, 1.0) };
+        let n = unsafe { qb_ml_llm_generate(m, tok, pp, pl, 6, 0.0, 0, 1.0, 1.0) };
         assert!(n >= 0, "{}", error());
         assert_eq!(result(), "abcabc");
         // the same through token tensors
         let ids = unsafe { qb_ml_llm_encode(tok, pp, pl) };
-        let all = qb_ml_llm_generate_ids(m, ids, 3, 0.0, 0, 1.0, -1);
+        let all = qb_ml_llm_generate_ids(m, ids, 3, 0.0, 0, 1.0, 1.0, -1);
         assert!(all > 0, "{}", error());
         assert!(qb_ml_llm_decode(tok, all) > 0);
         assert_eq!(result(), "abcabc");
@@ -952,7 +967,7 @@ mod tests {
         assert_eq!(result(), "<|endoftext|>");
         // an empty prompt starts from <|endoftext|> (token 0, inside the tiny model's 101)
         let (gp, gl) = s("");
-        let n = unsafe { qb_ml_llm_generate(m, tok, gp, gl, 4, 0.8, 10, 0.9) };
+        let n = unsafe { qb_ml_llm_generate(m, tok, gp, gl, 4, 0.8, 10, 0.9, 1.0) };
         assert!(n >= 0, "{}", error());
         let dir = std::env::temp_dir().join(format!("qbml-ffi-gpt2-{}", std::process::id()));
         let d = dir.to_string_lossy().into_owned();
@@ -1023,9 +1038,9 @@ mod tests {
         let tok = qb_ml_llm_tokenizer(m);
         assert!(tok > 0, "{}", error());
         let (pp, pl) = s("Hello");
-        assert!(unsafe { qb_ml_llm_generate(m, 0, pp, pl, 5, 0.0, 0, 1.0) } >= 0, "{}", error());
+        assert!(unsafe { qb_ml_llm_generate(m, 0, pp, pl, 5, 0.0, 0, 1.0, 1.0) } >= 0, "{}", error());
         let own = result();
-        assert!(unsafe { qb_ml_llm_generate(m, tok, pp, pl, 5, 0.0, 0, 1.0) } >= 0, "{}", error());
+        assert!(unsafe { qb_ml_llm_generate(m, tok, pp, pl, 5, 0.0, 0, 1.0, 1.0) } >= 0, "{}", error());
         assert_eq!(result(), own);
         // a folder with tokenizer files gets them too
         let dir = std::env::temp_dir().join(format!("qbml-ffi-tok-{}", std::process::id()));
@@ -1073,12 +1088,12 @@ mod tests {
         // a model made here has none until one is attached
         let gpt = qb_ml_llm_gpt(101, 8, 1, 2, 16, 0.0);
         assert_eq!(qb_ml_llm_tokenizer(gpt), 0);
-        assert_eq!(unsafe { qb_ml_llm_generate(gpt, 0, pp, pl, 3, 0.0, 0, 1.0) }, -1);
+        assert_eq!(unsafe { qb_ml_llm_generate(gpt, 0, pp, pl, 3, 0.0, 0, 1.0, 1.0) }, -1);
         assert_eq!(error(), NO_TOKENIZER);
         assert_eq!(qb_ml_llm_bot_new(gpt), 0);
         assert_eq!(qb_ml_llm_set_tokenizer(gpt, tok), 1);
         assert_eq!(qb_ml_llm_tokenizer(gpt), tok);
-        assert!(unsafe { qb_ml_llm_generate(gpt, 0, pp, pl, 3, 0.0, 0, 1.0) } >= 0, "{}", error());
+        assert!(unsafe { qb_ml_llm_generate(gpt, 0, pp, pl, 3, 0.0, 0, 1.0, 1.0) } >= 0, "{}", error());
         // freeing the model frees the tokenizer loading made
         super::super::qb_ml_model_free(m);
         assert_eq!(qb_ml_llm_vocab_size(tok), -1);

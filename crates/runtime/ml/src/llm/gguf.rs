@@ -16,9 +16,10 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::arch::{Act, Bias, DecoderConfig, Mla, Rope, RopeScaling, RopeStyle, Router, gemma_local_layers, yarn_attention_factor};
+use super::arch::{Act, Bias, DecoderConfig, Mla, Rope, RopeScaling, RopeStyle, Router, Ssm, gemma_local_layers, ssm_config, yarn_attention_factor};
+use super::t5::{FfAct, T5Config};
 use super::weights::{Matrix, WKind, kind_from_ggml};
-use super::{Kind, Split, Tokenizer};
+use super::{Kind, Split, Tokenizer, spm};
 use crate::{MlError, Result, bail};
 
 /// The longest string the metadata may hold (a chat template or a token is far shorter).
@@ -399,10 +400,14 @@ impl GgufFile {
 /// rope scaling) when the file has one.
 pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Vec<f32>>)> {
     let Some(arch) = f.str("general.architecture") else { bail!("no \"general.architecture\" in the metadata") };
-    if !matches!(arch, "llama" | "mistral" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "phi3" | "deepseek2") {
-        bail!("\"{arch}\" models are not supported; these are: llama, mistral, qwen2, qwen3, gemma, gemma2, gemma3, phi3, deepseek2");
+    if !matches!(arch, "llama" | "mistral" | "qwen2" | "qwen2vl" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "phi3" | "deepseek2" | "falcon" | "mamba" | "mamba2") {
+        bail!("\"{arch}\" models are not supported; these are: llama, mistral, qwen2, qwen2vl, qwen3, gemma, gemma2, gemma3, phi3, deepseek2, falcon, mamba, mamba2");
     }
     let k = |s: &str| format!("{arch}.{s}");
+    if arch.starts_with("mamba") {
+        return Ok((mamba_from_gguf(f, arch)?, None));
+    }
+    let falcon = arch == "falcon";
     let deepseek = arch == "deepseek2";
     let dim = f.need(&k("embedding_length"))?;
     let layers = f.need(&k("block_count"))?;
@@ -424,7 +429,8 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         bail!("the head size is 0");
     }
     let Some(vocab) = f.shape("token_embd.weight").map(|s| s[0]) else { bail!("the model has no tensor \"token_embd.weight\"") };
-    let eps = f.get(&k("attention.layer_norm_rms_epsilon")).and_then(MetaValue::as_f64).unwrap_or(1e-5) as f32;
+    let eps_key = if falcon { "attention.layer_norm_epsilon" } else { "attention.layer_norm_rms_epsilon" };
+    let eps = f.get(&k(eps_key)).and_then(MetaValue::as_f64).unwrap_or(1e-5) as f32;
     let theta = f.get(&k("rope.freq_base")).and_then(MetaValue::as_f64).unwrap_or(10000.0) as f32;
     let rope_dims = f.whole(&k("rope.dimension_count"))?.unwrap_or(head_dim);
     if rope_dims == 0 || rope_dims > head_dim || !rope_dims.is_multiple_of(2) {
@@ -540,7 +546,7 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
     let rope_local = (arch == "gemma3").then(|| Rope { theta: real("rope.freq_base_swa").unwrap_or(10000.0) as f32, dims: rope_dims, style: RopeStyle::Neox, scaling: RopeScaling::None });
     let bias = if f.has_tensor("blk.0.attn_output.bias") {
         Bias::All
-    } else if arch == "qwen2" || f.has_tensor("blk.0.attn_q.bias") {
+    } else if matches!(arch, "qwen2" | "qwen2vl") || f.has_tensor("blk.0.attn_q.bias") {
         Bias::Qkv
     } else {
         Bias::None
@@ -548,8 +554,19 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
     // llama.cpp rotates neighbouring values for these (its converter reorders the
     // rows of Llama's query and key matrices to match; DeepSeek's already are) and halves for the others
     let style = if matches!(arch, "llama" | "mistral" | "deepseek2") { RopeStyle::Interleaved } else { RopeStyle::Neox };
+    // Qwen2-VL's rotation in parts: time, row and column, then a fourth part llama.cpp keeps for others
+    let mrope = if arch == "qwen2vl" {
+        let parts: Vec<usize> = f.get(&k("rope.dimension_sections")).and_then(MetaValue::as_array).map(|a| a.iter().filter_map(MetaValue::as_u64).map(|n| n as usize).collect()).unwrap_or_default();
+        let [t, h, w] = parts.get(..3).and_then(|p| <[usize; 3]>::try_from(p).ok()).ok_or_else(|| MlError(format!("\"{}\" needs three numbers", k("rope.dimension_sections"))))?;
+        if t + h + w + parts.get(3).copied().unwrap_or(0) != rope_dims / 2 || parts.get(3).is_some_and(|&x| x != 0) {
+            bail!("rope sections {parts:?} do not split the {} rotating pairs of a head into time, row and column", rope_dims / 2);
+        }
+        Some([t, h, w])
+    } else {
+        None
+    };
     let cfg = DecoderConfig {
-        arch: arch.to_string(),
+        arch: if arch == "qwen2vl" { "qwen2_vl".to_string() } else { arch.to_string() },
         vocab,
         dim,
         layers,
@@ -561,7 +578,13 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         eps,
         // llama.cpp's converter has already added 1 to Gemma's norm weights
         norm_plus_one: false,
-        act: if gemma { Act::GeluTanh } else { Act::Silu },
+        act: if gemma {
+            Act::GeluTanh
+        } else if falcon {
+            Act::Gelu
+        } else {
+            Act::Silu
+        },
         embed_scale: gemma.then(|| (dim as f32).sqrt()),
         qk_norm: matches!(arch, "qwen3" | "gemma3"),
         bias,
@@ -580,8 +603,76 @@ pub(crate) fn config_from_gguf(f: &GgufFile) -> Result<(DecoderConfig, Option<Ve
         dense_first: if deepseek { f.whole(&k("leading_dense_block_count"))?.unwrap_or(0) } else { 0 },
         expert_ffn: if deepseek { f.need(&k("expert_feed_forward_length"))? } else { ffn },
         shared_experts: if deepseek { f.whole(&k("expert_shared_count"))?.unwrap_or(0) } else { 0 },
+        // llama.cpp's Falcon is always side by side, with LayerNorms and no gate
+        layer_norm: falcon,
+        parallel: falcon,
+        gated: !falcon,
+        ssm: None,
+        rwkv: None,
+        alibi: false,
+        mrope,
     };
     Ok((cfg, factors))
+}
+
+/// The shape of a Mamba (1 or 2) file, from the keys llama.cpp's converter
+/// writes. FalconMamba is "mamba" with `ssm.dt_b_c_rms`; llama.cpp norms B, C
+/// and the step sizes with the blocks' epsilon, and Mamba 2's heads are
+/// `ssm.time_step_rank`.
+fn mamba_from_gguf(f: &GgufFile, arch: &str) -> Result<DecoderConfig> {
+    let k = |s: &str| format!("{arch}.{s}");
+    let dim = f.need(&k("embedding_length"))?;
+    let layers = f.need(&k("block_count"))?;
+    let Some(vocab) = f.shape("token_embd.weight").map(|s| s[0]) else { bail!("the model has no tensor \"token_embd.weight\"") };
+    let eps = f.get(&k("attention.layer_norm_rms_epsilon")).and_then(MetaValue::as_f64).unwrap_or(1e-5) as f32;
+    let v2 = arch == "mamba2";
+    let rank = f.need(&k("ssm.time_step_rank"))?;
+    let ssm = Ssm {
+        inner: f.need(&k("ssm.inner_size"))?,
+        state: f.need(&k("ssm.state_size"))?,
+        conv: f.need(&k("ssm.conv_kernel"))?,
+        dt_rank: if v2 { 0 } else { rank },
+        heads: if v2 { rank } else { 0 },
+        groups: if v2 { f.whole(&k("ssm.group_count"))?.filter(|&g| g > 0).unwrap_or(1) } else { 1 },
+        bcdt_eps: f.get(&k("ssm.dt_b_c_rms")).and_then(MetaValue::as_bool).unwrap_or(false).then_some(eps),
+        dt_limit: (0.0, f32::INFINITY),
+    };
+    ssm_config(arch, vocab, dim, layers, eps, !f.has_tensor("output.weight"), ssm)
+}
+
+/// The shape of a T5 file (llama.cpp's "t5"): a gated feed-forward (Flan-T5,
+/// v1.1) is gelu_new and an ungated one ReLU, as llama.cpp runs them; the
+/// farthest distance of the position buckets is llama.cpp's fixed 128; no
+/// output layer means the original T5's tied, scaled one.
+pub(crate) fn t5_from_gguf(f: &GgufFile) -> Result<T5Config> {
+    let arch = f.str("general.architecture").unwrap_or("");
+    if arch != "t5" {
+        bail!("the file holds a \"{arch}\" model, not a T5");
+    }
+    let k = |s: &str| format!("t5.{s}");
+    let Some(vocab) = f.shape("token_embd.weight").map(|s| s[0]) else { bail!("the model has no tensor \"token_embd.weight\"") };
+    let dim = f.need(&k("embedding_length"))?;
+    let heads = f.need(&k("attention.head_count"))?;
+    let enc_layers = f.need(&k("block_count"))?;
+    let gated = f.has_tensor("enc.blk.0.ffn_gate.weight");
+    let eps = f.get(&k("attention.layer_norm_rms_epsilon")).or_else(|| f.get(&k("attention.layer_norm_epsilon"))).and_then(MetaValue::as_f64).unwrap_or(1e-6) as f32;
+    Ok(T5Config {
+        vocab,
+        dim,
+        head_dim: f.whole(&k("attention.key_length"))?.filter(|&d| d > 0).unwrap_or(dim / heads),
+        heads,
+        ffn: f.need(&k("feed_forward_length"))?,
+        enc_layers,
+        dec_layers: f.whole(&k("decoder_block_count"))?.filter(|&n| n > 0).unwrap_or(enc_layers),
+        buckets: f.whole(&k("attention.relative_buckets_count"))?.filter(|&n| n >= 4).unwrap_or(32),
+        max_distance: 128,
+        eps,
+        act: if gated { FfAct::GeluTanh } else { FfAct::Relu },
+        gated,
+        tied: !f.has_tensor("output.weight"),
+        start: f.whole(&k("decoder_start_token_id"))?.unwrap_or(0) as u32,
+        eos: f.token_id("tokenizer.ggml.eos_token_id", vocab)?.unwrap_or(1),
+    })
 }
 
 fn strings<'a>(f: &'a GgufFile, key: &str) -> Result<Option<Vec<&'a str>>> {
@@ -648,7 +739,27 @@ fn tokenizer(f: &GgufFile) -> Result<Tokenizer> {
             t.eos_named = eos;
             t
         }
-        m => bail!("tokenizer model \"{m}\" is not supported (\"llama\" and \"gpt2\" are)"),
+        // SentencePiece's Unigram, as T5 and its kin use it
+        "t5" => {
+            let scores = numbers(f, "tokenizer.ggml.scores", n)?.unwrap_or_else(|| vec![0.0; n]);
+            let pieces = tokens.iter().zip(scores).zip(&types).map(|((p, s), &ty)| (p.to_string(), s as f32, ty)).collect();
+            let flag = |k: &str, or: bool| f.get(k).and_then(MetaValue::as_bool).unwrap_or(or);
+            let mut sp = spm::Spm {
+                prepend: if flag("tokenizer.ggml.add_space_prefix", true) { spm::Prepend::Forced } else { spm::Prepend::Never },
+                split_words: true,
+                squeeze: flag("tokenizer.ggml.remove_extra_whitespaces", true),
+                ..spm::Spm::default()
+            };
+            if let Some(v) = f.get("tokenizer.ggml.precompiled_charsmap") {
+                let Some(a) = v.as_array() else { bail!("\"tokenizer.ggml.precompiled_charsmap\" is not an array") };
+                let bytes: Vec<u8> = a.iter().map(|x| x.as_f64().map(|b| b as i64 as u8)).collect::<Option<_>>().ok_or_else(|| MlError("\"tokenizer.ggml.precompiled_charsmap\" holds a value that is not a byte".into()))?;
+                if !bytes.is_empty() {
+                    sp.charsmap = Some(std::sync::Arc::new(spm::Charsmap::parse(&bytes).map_err(MlError)?));
+                }
+            }
+            Tokenizer::unigram_from_scores(pieces, sp, eos)?
+        }
+        m => bail!("tokenizer model \"{m}\" is not supported (\"llama\", \"gpt2\" and \"t5\" are)"),
     };
     debug_assert!(matches!(t.kind, Kind::Bpe | Kind::Spm));
     if let Some(e) = eot.filter(|&e| Some(e) != eos) {

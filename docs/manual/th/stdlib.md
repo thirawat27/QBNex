@@ -1175,7 +1175,7 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 - การเทรน: `LLM_TrainText#(model, opt, ids[, iters[, batch[, context[, clip]]]])` เทรน
   `iters` รอบบนช่วงข้อความที่สุ่มจาก `ids` แล้วคืนค่า loss เฉลี่ย, `LLM_EvalText#` วัดโดยไม่เทรน,
   `LLM_Batch ids, batch, context, x, y` ให้ช่วงข้อความสำหรับลูปที่เขียนเอง
-- การสร้างข้อความ: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP]]])`
+- การสร้างข้อความ: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP[, repeatPenalty]]]])`
   คืนข้อความที่ต่อจาก prompt (temperature 0 เลือก token ที่น่าจะเป็นที่สุด; หยุดที่ token
   จบข้อความของโมเดล และได้ผลเดิมเมื่อใช้ `Tensor_Seed` เดิม; `tok` เป็น 0 = ใช้ tokenizer ของโมเดล) เก็บ key และ value ของ token
   ก่อนหน้าไว้ token ใหม่แต่ละตัวจึงคำนวณแค่ขั้นเดียว `LLM_GenerateIds` ทำงานกับ tensor ของ
@@ -1184,7 +1184,8 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
   `model.safetensors`) หรือไฟล์ `.gguf` แล้วแนบ tokenizer ที่มากับโมเดลให้เอง ฟังก์ชันที่รับ
   `tok` จึงส่ง `0` ได้ (`LLM_Tokenizer(model)` คืน tokenizer นั้น, `LLM_SetTokenizer model, tok`
   แนบให้โมเดลที่สร้างเอง) options เป็นคำคั่นด้วยช่องว่าง: `q8_0` quantize น้ำหนักของโฟลเดอร์
-  ตอนโหลด, `cpu` หรือ `gpu` เลือกอุปกรณ์ โมเดลที่ดูใหญ่เกินหน่วยความจำว่างยังโหลดต่อ
+  ตอนโหลด, `cpu` หรือ `gpu` เลือกอุปกรณ์ และท้ายสุด `mmproj=file` เพิ่มส่วนดูภาพของโมเดล GGUF ที่แยกไว้ในไฟล์ของมัน
+  โมเดลที่ดูใหญ่เกินหน่วยความจำว่างยังโหลดต่อ
   โดยมีคำเตือนอยู่ใน `LastError` ส่วน `LLM_SaveGPT2 model, folder$` เขียน GPT เป็นโฟลเดอร์ที่
   `GPT2LMHeadModel.from_pretrained` อ่านได้ ผลที่ได้ตรงกับ `transformers` ของ PyTorch
 - `LLM_Info$(model)` บอกข้อมูลโมเดลในบรรทัดเดียว (ตระกูล, จำนวนชั้น, head, ความกว้าง,
@@ -1200,18 +1201,23 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 | --- | --- | --- |
 | GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
 | Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
+| LLaVA | `llava` | LLaVA 1.5 (7B, 13B) คือ Llama ที่เห็นภาพ (`bot.Image` ตอนนี้บน CPU เท่านั้น) ส่วน GGUF แยกส่วนดูภาพไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
 | Mistral | `mistral` | Mistral 7B |
 | Mixtral | `mixtral` (GGUF: `llama` ที่มี experts) | Mixtral 8x7B |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
-| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 (เฉพาะส่วนข้อความ ไม่โหลดส่วนที่ดูภาพ) |
+| Qwen2-VL | `qwen2_vl` | Qwen2-VL (2B, 7B) เห็นภาพได้ทุกสัดส่วน (`bot.Image` ตอนนี้บน CPU เท่านั้น) ส่วน GGUF แยกส่วนดูภาพไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
+| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 โดย Gemma 3 ขนาด 4B ขึ้นไปเห็นภาพได้ด้วย (`bot.Image` ตอนนี้บน CPU เท่านั้น) โฟลเดอร์มีส่วนนี้อยู่ในตัว ส่วน GGUF แยกไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
+| Falcon | `falcon` | Falcon 7B, 40B และ 180B, falcon-rw (ตำแหน่งแบบ ALiBi ของมันตอนนี้บน CPU เท่านั้น) |
+| Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 และ 2, FalconMamba ทำงานบน CPU เท่านั้นและยังเทรนไม่ได้ |
+| RWKV | `rwkv` | RWKV-4 (โฟลเดอร์ Hugging Face เท่านั้น เพราะ llama.cpp ไม่มี RWKV-4) ทำงานบน CPU เท่านั้นและยังเทรนไม่ได้ |
+| T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 และ Flan-T5 พร้อม tokenizer แบบ Unigram ของ SentencePiece พรอมต์คือข้อความล่าสุดที่ส่งให้ bot เท่านั้น (ไม่มีรูปแบบแชตและไม่จำรอบก่อน) ทำงานบน CPU เท่านั้น ยังเทรนและใส่ adapter ไม่ได้ |
 
 ไฟล์ GGUF เก็บน้ำหนักเป็น F32, F16, BF16, ชนิด Q4_0 ถึง Q8_0, ชนิด K (Q2_K ถึง Q8_K) หรือชนิด IQ ได้ และคงชนิดนั้น
 ไว้ในหน่วยความจำ น้ำหนักของโฟลเดอร์ (F32, F16, BF16) เป็น Q8_0 ได้ด้วยตัวเลือก `q8_0`
 ซึ่งเล็กลงราวหนึ่งในสี่
-บน GPU น้ำหนัก F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K และ Q6_K ก็คงชนิดเดิมเช่นกัน
-ส่วนโมเดลที่มีน้ำหนักชนิดอื่นจะทำงานบน CPU ถ้าไม่ได้ระบุ `cpu` หรือ `gpu` โมเดลที่มีพารามิเตอร์ไม่ถึงราว
+บน GPU น้ำหนักทุกชนิดข้างบนก็คงชนิดเดิมเช่นกัน ถ้าไม่ได้ระบุ `cpu` หรือ `gpu` โมเดลที่มีพารามิเตอร์ไม่ถึงราว
 4 ล้านตัวจะอยู่บน CPU เพราะ CPU ทำงานกับโมเดลเล็กขนาดนั้นได้เร็วกว่า GPU
 
 <!-- docs-test: skip needs a model file -->
@@ -1264,8 +1270,8 @@ bot.Say "สวัสดี แนะนำตัวหน่อย"
 | `bot.System t$` | บอกว่า AI ควรเป็นใครหรือทำอะไร ตลอดการสนทนา |
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = ตอบเหมือนเดิมทุกครั้ง; ความยาวคำตอบสูงสุด |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, ที่อยู่เซิร์ฟเวอร์, เวลารอเป็นวินาที |
-| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) สำหรับ `bot.Serve`: `listen`, `api_key` และสำหรับ `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
-| `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป ใช้ได้กับบริการออนไลน์เท่านั้น |
+| `bot.Option name$, value$` | `top_k`, `top_p`, `repetition_penalty` (โมเดลในเครื่อง: 1 คือปิด, 1.1 ช่วยให้โมเดลเล็กเลิกพูดวน), `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`) สำหรับ `bot.Serve`: `listen`, `api_key` และสำหรับ `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
+| `bot.Image path$` | แนบรูป (PNG, JPEG, GIF, WebP ไม่เกิน 7.5 MB หรือ URL `http(s)`) ไปกับคำถามถัดไป เรียกซ้ำเพื่อแนบหลายรูป โมเดลในเครื่องรับไฟล์ PNG, JPEG หรือ BMP และต้องเป็นโมเดลที่เห็นภาพได้ (Gemma 3 ขนาด 4B ขึ้นไป, LLaVA 1.5 หรือ Qwen2-VL) |
 | `bot.Add role$, t$` | เพิ่มบรรทัดตัวอย่าง (`user` หรือ `ai`) โดยไม่ถาม |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | เริ่มใหม่; เก็บบทสนทนาเป็น JSON แล้วใส่คืน |
 | `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | ใครตอบ; จำนวน token ของคำถามและคำตอบล่าสุด |
@@ -1309,8 +1315,9 @@ bot.Serve 9931
 ```
 
 `bot.Serve port&` (ถ้าไม่ใส่คือ 9931) ตอบตาม chat API ของ OpenAI ที่ `http://127.0.0.1:port/v1`
-จนกว่าจะกด ESC: `POST /v1/chat/completions` (รับ `stream`, `temperature`, `top_p`,
-`max_completion_tokens` หรือ `max_tokens` และ `tools` ถ้าโมเดลรับได้) กับ `GET /v1/models`
+จนกว่าจะกด ESC: `POST /v1/chat/completions` (รับ `stream`, `temperature`, `top_p`, `repetition_penalty`,
+`max_completion_tokens` หรือ `max_tokens` และ `tools` ถ้าโมเดลรับได้ ส่วนคิด `<think>` ของ Qwen 3 หรือ DeepSeek-R1
+แยกไปอยู่ใน `reasoning_content` แบบที่ llama.cpp ส่ง) กับ `GET /v1/models`
 พิมพ์หนึ่งบรรทัดต่อทุก request แต่ละ request มีบทสนทนาของตัวเอง บทสนทนาของบอตเองไม่เปลี่ยน
 โปรแกรม QBNex อื่นเรียกได้ด้วย `bot.Use "llamacpp"` (เพิ่ม `bot.Server` ถ้าใช้พอร์ตอื่นหรืออยู่คนละเครื่อง)
 เครื่องนี้เท่านั้นที่ต่อได้ ตั้ง `bot.Option "listen", "0.0.0.0"` เพื่อเปิดให้เครื่องอื่นในเครือข่าย (จะมีคำเตือน)
@@ -1345,10 +1352,11 @@ PEFT และเครื่องมืออื่นอ่าน) แล้�
 `lora_targets` (ทุก projection ของ attention ที่โมเดลมี: `q_proj,k_proj,v_proj,o_proj` ส่วน DeepSeek ใช้
 `q_a_proj,q_b_proj,kv_a_proj_with_mqa,kv_b_proj` แทน `q_proj,k_proj,v_proj`; เพิ่ม `gate_proj,up_proj,down_proj`
 เพื่อเรียนได้มากขึ้น) การเทรนและการตอบด้วย adapter ทำที่เดียวกับที่โมเดลอยู่ คือบน GPU ถ้าโหลดไว้ที่นั่น
-ไม่อย่างนั้นก็บน CPU เทรนได้กับ Llama, Mistral, Mixtral, Qwen 2 และ 3, Gemma 1 ถึง 3, Phi-3 และ DeepSeek V2
-กับ V3 ในโมเดลแบบ mixture of experts `gate_proj,up_proj,down_proj` ใส่ adapter ให้ทุก expert (gate กับ up
+ไม่อย่างนั้นก็บน CPU เทรนได้กับ Llama, Mistral, Mixtral, Qwen 2 และ 3, Gemma 1 ถึง 3, Phi-3, DeepSeek V2
+กับ V3 และ Falcon ในโมเดลแบบ mixture of experts `gate_proj,up_proj,down_proj` ใส่ adapter ให้ทุก expert (gate กับ up
 อยู่ในเมทริกซ์เดียวกันจึงต้องเลือกทั้งคู่หรือไม่เลือกเลย) และให้ shared expert ของ DeepSeek โดยบันทึกแบบที่
 `target_parameters` ของ PEFT เขียน ส่วน Phi-3 บันทึกบน `qkv_proj` กับ `gate_up_proj` ที่รวมกันอยู่ แบบเดียวกับ PEFT
+และ Falcon บันทึกบน `query_key_value`, `dense`, `dense_h_to_4h` และ `dense_4h_to_h` ของมันเอง (Falcon ไม่มี `up_proj`)
 step แรกจะเตือนถ้าการเทรนดูจะใช้หน่วยความจำเกินที่ว่างอยู่ และเตือนโมเดลที่ใหญ่กว่าราว 1.5 พันล้าน
 พารามิเตอร์ซึ่งเทรนบน CPU ช้ามาก บริการออนไลน์ตอบ `only models on this computer can be trained`
 ดูตัวอย่างใน [`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas)

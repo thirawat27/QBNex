@@ -1254,7 +1254,7 @@ numbers are tensors.
   runs `iters` steps on random windows of `ids` and returns the mean loss;
   `LLM_EvalText#` measures without training; `LLM_Batch ids, batch,
   context, x, y` gives windows for a loop of your own.
-- Generation: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP]]])`
+- Generation: `LLM_Generate$(model, tok, prompt$, maxTokens[, temperature[, topK[, topP[, repeatPenalty]]]])`
   returns the text after the prompt (temperature 0 takes the most likely
   token; it stops at the model's end-of-text token and repeats with
   `Tensor_Seed`; `tok` 0 uses the model's own tokenizer).
@@ -1266,7 +1266,8 @@ numbers are tensors.
   tokenizer that comes with it, so functions that take `tok` accept `0`
   (`LLM_Tokenizer(model)` gives it; `LLM_SetTokenizer model, tok` attaches
   one to a model you made). Options are words: `q8_0` quantizes a folder's
-  weights while loading, `cpu` or `gpu` chooses the device. A model that
+  weights while loading, `cpu` or `gpu` chooses the device, and last
+  `mmproj=file` adds the picture part of a GGUF model kept in its own file. A model that
   looks too big for the free memory still loads, with the warning in
   `LastError`. `LLM_SaveGPT2 model, folder$` writes a GPT that
   `GPT2LMHeadModel.from_pretrained` reads. The results match PyTorch's
@@ -1285,18 +1286,23 @@ Models it loads:
 | --- | --- | --- |
 | GPT-2 | `gpt2` | gpt2, distilgpt2, gpt2-medium |
 | Llama | `llama` | Llama 2, Llama 3.x, TinyLlama, SmolLM |
+| LLaVA | `llava` | LLaVA 1.5 (7B, 13B): a Llama that sees pictures (`bot.Image`, on the CPU only for now); a GGUF keeps the picture part in its own `mmproj` file loaded with `mmproj=file` |
 | Mistral | `mistral` | Mistral 7B |
 | Mixtral | `mixtral` (GGUF: `llama` with experts) | Mixtral 8x7B |
 | Qwen | `qwen2`, `qwen3` | Qwen2.5, Qwen3 |
-| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3 (its text part; the vision part is not loaded) |
+| Qwen2-VL | `qwen2_vl` | Qwen2-VL (2B, 7B): sees pictures of any shape (`bot.Image`, on the CPU only for now); a GGUF keeps the picture part in its own `mmproj` file loaded with `mmproj=file` |
+| Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3; Gemma 3 4B and larger also see pictures (`bot.Image`, on the CPU only for now): a folder holds that part itself, a GGUF keeps it in its own `mmproj` file loaded with `mmproj=file` |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
+| Falcon | `falcon` | Falcon 7B, 40B and 180B, falcon-rw (its ALiBi positions on the CPU only for now) |
+| Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 and 2, FalconMamba; on the CPU only, and they cannot be trained yet |
+| RWKV | `rwkv` | RWKV-4 (Hugging Face folders only; llama.cpp has no RWKV-4); on the CPU only, and they cannot be trained yet |
+| T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 and Flan-T5 with their SentencePiece Unigram tokenizer; the prompt is the bot's latest message alone (no chat format, no earlier turns); on the CPU only, and they cannot be trained or take an adapter yet |
 
 GGUF files may hold F32, F16, BF16, the Q4_0 to Q8_0 kinds, the K kinds (Q2_K to Q8_K) or the IQ kinds of weights;
 they keep that type in memory. A folder's weights (F32, F16, BF16) become
 Q8_0 with the `q8_0` option, about a quarter of the size.
-On the GPU, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K weights stay in
-their type too; a model with any other type runs on the CPU. Without `cpu`
+On the GPU, every one of these types stays in its type too. Without `cpu`
 or `gpu`, a model of under about 4 million parameters stays on the CPU,
 which runs one that small faster than the GPU can.
 
@@ -1351,8 +1357,8 @@ for gated models; `AI_Download$(name$)` downloads ahead of time.
 | `bot.System t$` | What the AI should be or do, for the whole conversation |
 | `bot.Temperature v#`, `bot.MaxTokens n` | 0 = the same answer each time; the longest answer |
 | `bot.Key k$`, `bot.Server url$`, `bot.Timeout s` | API key, server address, seconds to wait |
-| `bot.Option name$, value$` | `top_k`, `top_p`, `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`); for `bot.Serve`: `listen`, `api_key`; for `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
-| `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. Online services only |
+| `bot.Option name$, value$` | `top_k`, `top_p`, `repetition_penalty` (a model on this computer: 1 is off, 1.1 stops a small model repeating itself), `device` (`cpu`/`gpu`), `quantize` (`q8_0`), `progress` (`off`); for `bot.Serve`: `listen`, `api_key`; for `bot.Train`: `lora_rank`, `lora_alpha`, `lora_targets`, `learning_rate`, `batch` |
+| `bot.Image path$` | Attaches a picture (PNG, JPEG, GIF, WebP up to 7.5 MB, or an `http(s)` URL) to the next question; call again for more. A model on this computer takes PNG, JPEG or BMP files, and only one that sees pictures (Gemma 3, 4B or larger, LLaVA 1.5 or Qwen2-VL) |
 | `bot.Add role$, t$` | Adds an example line (`user` or `ai`) without asking |
 | `bot.Forget`, `h$ = bot.History`, `bot.Restore h$` | Start over; keep the conversation as JSON and put it back |
 | `bot.Info`, `bot.TokensIn`, `bot.TokensOut` | Who answers; tokens the last question and answer used |
@@ -1401,8 +1407,9 @@ bot.Serve 9931
 
 `bot.Serve port&` (9931 when left out) answers OpenAI's chat API at
 `http://127.0.0.1:port/v1` until ESC is pressed: `POST /v1/chat/completions`
-(with `stream`, `temperature`, `top_p`, `max_completion_tokens` or
-`max_tokens`, and `tools` when the model takes them) and `GET /v1/models`. It
+(with `stream`, `temperature`, `top_p`, `repetition_penalty`, `max_completion_tokens` or
+`max_tokens`, and `tools` when the model takes them; the `<think>` reasoning of
+Qwen 3 or DeepSeek-R1 comes apart in `reasoning_content`, as llama.cpp sends it) and `GET /v1/models`. It
 prints one line for each request. Each request carries its own conversation;
 the bot's own stays as it was. Another QBNex program reaches it with
 `bot.Use "llamacpp"` (add `bot.Server` for another port or computer). Only this
@@ -1445,12 +1452,12 @@ model has: `q_proj,k_proj,v_proj,o_proj`, and for DeepSeek `q_a_proj,q_b_proj,kv
 in place of `q_proj,k_proj,v_proj`; add `gate_proj,up_proj,down_proj` to learn
 more). Training and answering with an adapter run where the model is: on
 the GPU when it was loaded there, otherwise on the CPU. Llama, Mistral,
-Mixtral, Qwen 2 and 3, Gemma 1 to 3, Phi-3 and DeepSeek V2 and V3 train. In a
+Mixtral, Qwen 2 and 3, Gemma 1 to 3, Phi-3, DeepSeek V2 and V3 and Falcon train. In a
 mixture of experts `gate_proj,up_proj,down_proj` put adapters on every
 expert (gate and up together, as one matrix holds them: choose both or
 neither) and on DeepSeek's shared experts, saved as PEFT's
 `target_parameters` writes them; Phi-3's are saved on its joined `qkv_proj`
-and `gate_up_proj`, as PEFT does. The first step
+and `gate_up_proj`, as PEFT does, and Falcon's on its joined `query_key_value`, `dense`, `dense_h_to_4h` and `dense_4h_to_h` (it has no `up_proj`). The first step
 warns when the training looks too big for the free memory, and for models
 over about 1.5 billion parameters, which train very slowly on a CPU. Online
 services answer `only models on this computer can be trained`. See

@@ -55,11 +55,25 @@ struct Msg {
     content: String,
     calls: Vec<LocalCall>,
     name: String,
+    /// The pictures sent with a question, as the model's tokens.
+    pictures: Vec<Picture>,
 }
+
+/// A picture's tokens (one row of the model's width each), shared, not copied.
+#[derive(Clone, Debug)]
+struct Picture(std::sync::Arc<crate::llm::decoder::picture::Seen>);
+
+impl PartialEq for Picture {
+    fn eq(&self, o: &Picture) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
+impl Eq for Picture {}
 
 impl Msg {
     fn new(role: Role, content: impl Into<String>) -> Msg {
-        Msg { role, content: content.into(), calls: Vec::new(), name: String::new() }
+        Msg { role, content: content.into(), calls: Vec::new(), name: String::new(), pictures: Vec::new() }
     }
 }
 
@@ -91,6 +105,13 @@ pub struct LocalBot {
     session: Option<GenSession>,
     /// Text made and not yet handed out by [`LocalBot::piece`].
     pending: String,
+    /// While a request is served, the reasoning is kept apart instead of
+    /// dropped: what is not yet handed out, how many bytes of the reply were
+    /// handed out as reasoning, and all of it once the reply is finished.
+    keep_thought: bool,
+    thought: String,
+    thought_shown: usize,
+    reasoning: String,
     /// Conversations to learn from, each ending with the answer to learn,
     /// and the system text each was given with.
     examples: Vec<(String, Vec<Msg>)>,
@@ -99,6 +120,8 @@ pub struct LocalBot {
     training: Option<Training>,
     /// Warnings about the training made when it started ("" for none).
     train_warning: String,
+    /// Pictures for the next question.
+    pictures: Vec<Picture>,
 }
 
 /// How an adapter is made and trained.
@@ -150,21 +173,27 @@ impl LocalBot {
             answers: Vec::new(),
             shown: 0,
             system: String::new(),
-            sampling: Sampling { temperature: 0.7, top_k: 40, top_p: 0.95 },
+            sampling: Sampling { temperature: 0.7, top_k: 40, top_p: 0.95, repetition_penalty: 1.0 },
             max_tokens: 512,
             last: String::new(),
             tokens_in: 0,
             tokens_out: 0,
             session: None,
             pending: String::new(),
+            keep_thought: false,
+            thought: String::new(),
+            thought_shown: 0,
+            reasoning: String::new(),
             examples: Vec::new(),
             teach: Teach::default(),
             training: None,
             train_warning: String::new(),
+            pictures: Vec::new(),
         }
     }
 
-    /// One setting: temperature, max_tokens, top_k or top_p.
+    /// One setting: temperature, max_tokens, top_k, top_p, repetition_penalty
+    /// or one of the training.
     pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
         let key = name.trim().to_ascii_lowercase();
         let num = || -> Result<f64, String> { value.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("{name} must be a number, not \"{value}\"")) };
@@ -176,6 +205,7 @@ impl LocalBot {
                 let p = num()?;
                 self.sampling.top_p = if p <= 0.0 { 1.0 } else { p.min(1.0) as f32 };
             }
+            "repetition_penalty" | "repeat_penalty" => self.sampling.repetition_penalty = penalty(num()?)?,
             // a new shape of adapter starts the training over
             "lora_rank" => {
                 self.teach.rank = num()?.clamp(1.0, 1024.0) as usize;
@@ -203,7 +233,7 @@ impl LocalBot {
                 }
             }
             "batch" => self.teach.batch = num()?.clamp(1.0, 4096.0) as usize,
-            _ => return Err(format!("unknown setting \"{name}\": use temperature, max_tokens, top_k, top_p, lora_rank, lora_alpha, lora_targets, learning_rate or batch")),
+            _ => return Err(format!("unknown setting \"{name}\": use temperature, max_tokens, top_k, top_p, repetition_penalty, lora_rank, lora_alpha, lora_targets, learning_rate or batch")),
         }
         Ok(())
     }
@@ -328,30 +358,89 @@ impl LocalBot {
         }
         self.pending.clear();
         self.close_tools();
-        self.messages.push(Msg::new(Role::User, text));
+        let mut m = Msg::new(Role::User, text);
+        m.pictures = std::mem::take(&mut self.pictures);
+        self.messages.push(m);
         let r = self.open(g);
         if r.is_err() {
-            self.messages.pop();
+            // the pictures wait for the next try
+            self.pictures = self.messages.pop().map(|m| m.pictures).unwrap_or_default();
         }
         r
     }
 
+    /// Adds a picture (a .png, .jpg or .bmp file) to the next question; call
+    /// it again for more. Only a model that sees pictures (Gemma 3, LLaVA, Qwen2-VL) takes them.
+    pub fn picture(&mut self, path: &str) -> Result<(), String> {
+        let Some(d) = crate::llm::decoder_of(&self.model).filter(|d| d.vision.is_some()) else {
+            return Err("this model cannot see pictures: use one that can, such as Gemma 3 (4B or larger), LLaVA 1.5 or Qwen2-VL, or an API service".into());
+        };
+        if d.on_gpu() {
+            return Err("pictures run on the CPU only for now: load the model with \"cpu\"".into());
+        }
+        let Some(v) = d.vision.clone() else { return Err("this model cannot see pictures".into()) };
+        let p = path.trim();
+        if p.starts_with("http://") || p.starts_with("https://") {
+            return Err("a model on this computer reads pictures from files, not from the web".into());
+        }
+        let img = crate::vision::load(std::path::Path::new(p)).map_err(|e| e.0)?;
+        let seen = v.see(&img).map_err(|e| e.0)?;
+        self.pictures.push(Picture(std::sync::Arc::new(seen)));
+        Ok(())
+    }
+
+    /// The prompt's ids with each picture where its mark is in the text: the
+    /// text between marks is read as usual (BOS only before the first part),
+    /// and each mark becomes what the model's processor makes of it.
+    fn picture_prompt(&self, prompt: &str, pictures: &[crate::llm::decoder::picture::Seen]) -> Result<Vec<u32>, String> {
+        let count = pictures.len();
+        let Some(v) = crate::llm::decoder_of(&self.model).and_then(|d| d.vision.clone()) else { return Err("this model cannot see pictures".into()) };
+        let parts: Vec<&str> = prompt.split(v.cfg.mark()).collect();
+        if parts.len() - 1 != count {
+            return Err(format!("the chat format kept {} of the conversation's {count} pictures", parts.len() - 1));
+        }
+        let gap = self.tok.encode("\n\n").map_err(|e| e.0)?;
+        let mut ids = self.tok.encode_prompt(parts[0]).map_err(|e| e.0)?;
+        for (part, seen) in parts[1..].iter().zip(pictures) {
+            ids.extend(v.cfg.picture_ids(&gap, seen.grid.0 * seen.grid.1));
+            ids.extend(self.tok.encode(part).map_err(|e| e.0)?);
+        }
+        Ok(ids)
+    }
+
     fn open(&mut self, g: &mut Graph) -> Result<(), String> {
         let (prompt, stop_text) = self.prompt()?;
-        let mut ids = self.tok.encode_prompt(&prompt).map_err(|e| e.0)?;
+        let pictures: Vec<crate::llm::decoder::picture::Seen> = self.messages.iter().flat_map(|m| m.pictures.iter().map(|p| (*p.0).clone())).collect();
+        let mut ids = if pictures.is_empty() { self.tok.encode_prompt(&prompt).map_err(|e| e.0)? } else { self.picture_prompt(&prompt, &pictures)? };
         if ids.is_empty() {
             ids.push(self.tok.bos().or(self.tok.eos()).unwrap_or(0));
         }
         self.tokens_in += ids.len() as u64;
         self.shown = 0;
-        let s = GenSession::new(g, &self.model, Rc::clone(&self.tok), ids, self.max_tokens, self.sampling, self.tok.stop_ids(), stop_text).map_err(|e| e.0)?;
+        self.thought_shown = 0;
+        self.thought.clear();
+        self.reasoning.clear();
+        let s = GenSession::with_pictures(g, &self.model, Rc::clone(&self.tok), ids, self.max_tokens, self.sampling, self.tok.stop_ids(), stop_text, &pictures).map_err(|e| e.0)?;
         self.session = Some(s);
         Ok(())
     }
 
     /// The prompt text for the conversation and where the reply stops in text.
     fn prompt(&self) -> Result<(String, Option<String>), String> {
-        let messages = self.messages_json();
+        // an encoder-decoder (T5) reads one input and writes its answer: no
+        // chat format, no earlier turns
+        if crate::llm::seq2seq_of(&self.model).is_some() {
+            let last = self.messages.iter().rev().find(|m| m.role == Role::User).map_or("", |m| m.content.as_str());
+            return Ok((last.to_string(), None));
+        }
+        // a picture is its mark before the question's text, as the model's processor writes it
+        let messages = if self.messages.iter().any(|m| !m.pictures.is_empty()) {
+            let lead = crate::llm::decoder_of(&self.model).and_then(|d| d.vision.as_ref().map(|v| v.cfg.lead())).ok_or("this model cannot see pictures")?;
+            let marked: Vec<Msg> = self.messages.iter().map(|m| Msg { content: lead.repeat(m.pictures.len()) + &m.content, ..m.clone() }).collect();
+            json_of(&self.system, &marked)
+        } else {
+            self.messages_json()
+        };
         let mut extra = Map::new();
         if !self.tools.is_empty() {
             extra.insert("tools".into(), Value::Array(self.tools.clone()));
@@ -372,12 +461,26 @@ impl LocalBot {
                     // the reasoning and a call are not shown: text that may
                     // be the start of one waits
                     let full = s.text();
+                    let mut made = false;
+                    if self.keep_thought
+                        && let Some((rs, re)) = reasoning_span(&full)
+                    {
+                        let (from, re) = (self.thought_shown.max(rs), re.min(s.given()));
+                        if re > from {
+                            self.thought.push_str(&full[from..re]);
+                            self.thought_shown = re;
+                            made = true;
+                        }
+                    }
                     let (start, end) = visible(&full, !self.tools.is_empty());
                     let end = end.min(s.given());
                     self.shown = self.shown.max(start);
                     if end > self.shown {
                         self.pending.push_str(&full[self.shown..end]);
                         self.shown = end;
+                        made = true;
+                    }
+                    if made {
                         return Ok(true);
                     }
                 }
@@ -386,8 +489,27 @@ impl LocalBot {
                     let full = s.text();
                     self.tokens_out += s.produced() as u64;
                     self.session = None;
-                    // reasoning cut off by the token limit: its text is all there is
-                    let start = thinking_end(&full).unwrap_or_else(|| full.find(THINK_OPEN).map_or(0, |p| p + THINK_OPEN.len()));
+                    let finished = thinking_end(&full);
+                    if self.keep_thought {
+                        if let Some((rs, mut re)) = reasoning_span(&full) {
+                            if finished.is_none() {
+                                re = rs + full[rs..].trim_end().len();
+                            }
+                            let from = self.thought_shown.max(rs);
+                            if re > from {
+                                self.thought.push_str(&full[from..re]);
+                            }
+                            self.reasoning = full[rs..re].to_string();
+                        }
+                        self.thought_shown = 0;
+                    }
+                    // reasoning cut off by the token limit: its text is all
+                    // there is, unless it is kept apart
+                    let start = finished.unwrap_or_else(|| match full.find(THINK_OPEN) {
+                        Some(_) if self.keep_thought => full.len(),
+                        Some(p) => p + THINK_OPEN.len(),
+                        None => 0,
+                    });
                     let reply = full[start..].to_string();
                     let (content, calls) = if self.tools.is_empty() { (reply, Vec::new()) } else { parse_calls(&reply, &self.tools) };
                     // the text that was held back: the end of the answer, or
@@ -403,7 +525,7 @@ impl LocalBot {
                     self.waiting = calls;
                     self.answers.clear();
                     self.last = content;
-                    return Ok(!self.pending.is_empty());
+                    return Ok(!self.pending.is_empty() || !self.thought.is_empty());
                 }
                 Err(e) => {
                     self.session = None;
@@ -419,6 +541,11 @@ impl LocalBot {
         std::mem::take(&mut self.pending)
     }
 
+    /// The reasoning made since the last call, while a request is served.
+    fn thought_piece(&mut self) -> String {
+        std::mem::take(&mut self.thought)
+    }
+
     /// Forgets the conversation (the system text and the settings stay).
     pub fn forget(&mut self) {
         self.session = None;
@@ -426,6 +553,7 @@ impl LocalBot {
         self.messages.clear();
         self.waiting.clear();
         self.answers.clear();
+        self.pictures.clear();
         self.shown = 0;
     }
 
@@ -602,6 +730,11 @@ impl LocalBot {
     }
 }
 
+/// A repetition penalty: 1 is off, more makes repeating less likely.
+fn penalty(p: f64) -> Result<f32, String> {
+    if p > 0.0 { Ok(p as f32) } else { Err(format!("repetition_penalty must be more than 0 (1 is off, 1.1 a light one), not {p}")) }
+}
+
 /// The messages a chat template sees: the system text (when there is one) and the conversation.
 fn json_of(system: &str, msgs: &[Msg]) -> Value {
     let mut out = Vec::with_capacity(msgs.len() + 1);
@@ -638,10 +771,12 @@ impl LocalBot {
     }
 
     /// Answers one OpenAI-style chat request (`messages`, `tools`,
-    /// `temperature`, `top_p`, `max_completion_tokens` / `max_tokens`) on its
+    /// `temperature`, `top_p`, `repetition_penalty` / `repeat_penalty`,
+    /// `max_completion_tokens` / `max_tokens`) on its
     /// own: the bot's conversation, tools and settings are the same afterwards.
-    /// `emit` gets the text as it is made and returns false to stop early.
-    pub fn serve(&mut self, g: &mut Graph, req: &Value, emit: &mut dyn FnMut(&str) -> bool) -> Result<Served, String> {
+    /// `emit` gets the text, and apart from it the reasoning, as they are
+    /// made, and returns false to stop early.
+    pub fn serve(&mut self, g: &mut Graph, req: &Value, emit: &mut dyn FnMut(Part) -> bool) -> Result<Served, String> {
         let saved = Saved {
             messages: std::mem::take(&mut self.messages),
             tools: std::mem::take(&mut self.tools),
@@ -654,7 +789,12 @@ impl LocalBot {
         };
         self.session = None;
         self.pending.clear();
+        self.keep_thought = true;
         let r = self.serve_request(g, req, emit);
+        self.keep_thought = false;
+        self.thought.clear();
+        self.thought_shown = 0;
+        self.reasoning.clear();
         self.session = None;
         self.pending.clear();
         self.shown = 0;
@@ -669,7 +809,7 @@ impl LocalBot {
         r
     }
 
-    fn serve_request(&mut self, g: &mut Graph, req: &Value, emit: &mut dyn FnMut(&str) -> bool) -> Result<Served, String> {
+    fn serve_request(&mut self, g: &mut Graph, req: &Value, emit: &mut dyn FnMut(Part) -> bool) -> Result<Served, String> {
         let Some(list) = req["messages"].as_array().filter(|l| !l.is_empty()) else { return Err("the request needs \"messages\": a list of {\"role\", \"content\"}".into()) };
         let (system, messages) = parse_messages(list)?;
         self.system = system;
@@ -691,6 +831,9 @@ impl LocalBot {
         if let Some(p) = number("top_p")? {
             self.sampling.top_p = if p <= 0.0 { 1.0 } else { p.min(1.0) as f32 };
         }
+        if let Some(p) = number("repetition_penalty")?.or(number("repeat_penalty")?) {
+            self.sampling.repetition_penalty = penalty(p)?;
+        }
         if let Some(n) = number("max_completion_tokens")?.or(number("max_tokens")?) {
             self.max_tokens = n.max(1.0) as usize;
         }
@@ -699,8 +842,9 @@ impl LocalBot {
         let mut stopped = false;
         loop {
             let more = self.more(g)?;
+            let t = self.thought_piece();
             let p = self.piece();
-            if !p.is_empty() && !emit(&p) {
+            if (!t.is_empty() && !emit(Part::Reasoning(&t))) || (!p.is_empty() && !emit(Part::Text(&p))) {
                 stopped = true;
                 break;
             }
@@ -723,14 +867,31 @@ impl LocalBot {
         } else {
             "stop"
         };
-        Ok(Served { text: std::mem::take(&mut self.last), calls, finish, tokens_in: self.tokens_in - tin, tokens_out: self.tokens_out - tout })
+        Ok(Served {
+            text: std::mem::take(&mut self.last),
+            reasoning: std::mem::take(&mut self.reasoning),
+            calls,
+            finish,
+            tokens_in: self.tokens_in - tin,
+            tokens_out: self.tokens_out - tout,
+        })
     }
+}
+
+/// A piece of a served answer as it is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part<'a> {
+    /// What a model such as Qwen 3 or DeepSeek-R1 thinks before it answers.
+    Reasoning(&'a str),
+    Text(&'a str),
 }
 
 /// The answer to one served request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Served {
     pub text: String,
+    /// The reasoning written before the answer ("" for none).
+    pub reasoning: String,
     pub calls: Vec<LocalCall>,
     /// "stop", "length" or "tool_calls", as OpenAI's `finish_reason`.
     pub finish: &'static str,
@@ -846,10 +1007,24 @@ const THINK_CLOSE: &str = "</think>";
 fn thinking_end(text: &str) -> Option<usize> {
     let t = text.trim_start();
     if !t.starts_with(THINK_OPEN) {
-        return (t.is_empty() || !THINK_OPEN.starts_with(t)).then_some(0);
+        // spaces alone may come before the tag: wait for the first letter
+        return (!THINK_OPEN.starts_with(t)).then_some(0);
     }
     let close = text.find(THINK_CLOSE)? + THINK_CLOSE.len();
     Some(text.len() - text[close..].trim_start().len())
+}
+
+/// The reasoning in `<think>` tags at the start of a reply: where its text
+/// starts and how far it can be handed out yet, without the spaces around it
+/// and a closing tag that may be starting.
+fn reasoning_span(text: &str) -> Option<(usize, usize)> {
+    let body = text.trim_start().strip_prefix(THINK_OPEN)?;
+    let start = text.len() - body.trim_start().len();
+    let end = match text[start..].find(THINK_CLOSE) {
+        Some(p) => start + p,
+        None => (1..THINK_CLOSE.len()).rev().find(|&k| text.ends_with(&THINK_CLOSE[..k])).map_or(text.len(), |k| text.len() - k),
+    };
+    Some((start, start + text[start..end].trim_end().len()))
 }
 
 /// The part of a reply being made that can be shown: after the reasoning,
@@ -956,6 +1131,46 @@ pub(crate) mod tests {
         b
     }
 
+    /// A tiny bot taught to reason first, as Qwen 3 does: it answers "a" with
+    /// "<think>hm</think>ok", and its conversation is empty.
+    pub(crate) fn thinking_bot(g: &mut Graph) -> LocalBot {
+        let m = load_model(g, &fixture("tiny_llama_rope_linear"), "cpu").unwrap().model;
+        let mut b = LocalBot::new(m, Rc::new(tok101()));
+        for (k, v) in [("temperature", "0"), ("max_tokens", "40"), ("learning_rate", "0.01"), ("batch", "1"), ("lora_targets", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")] {
+            b.set(k, v).unwrap();
+        }
+        b.example("a", "<think>hm</think>ok");
+        for _ in 0..200 {
+            b.train_step().unwrap();
+        }
+        // nothing of the reasoning, not even the space before it, is shown
+        assert_eq!(b.ask(g, "a").unwrap(), "ok");
+        b.forget();
+        b
+    }
+
+    #[test]
+    fn repetition_penalty_setting_changes_the_reply() {
+        let mut g = Graph::new();
+        let mut b = bot(&mut g);
+        b.set("max_tokens", "10").unwrap();
+        let plain = b.ask(&mut g, "hi").unwrap();
+        b.forget();
+        // 1 is off: the reply is the same as without the setting
+        b.set("repetition_penalty", "1").unwrap();
+        assert_eq!(b.ask(&mut g, "hi").unwrap(), plain);
+        b.forget();
+        b.set("repetition_penalty", "1e9").unwrap();
+        assert_ne!(b.ask(&mut g, "hi").unwrap(), plain);
+        assert!(b.set("repetition_penalty", "0").unwrap_err().contains("more than 0"));
+        // a served request may ask for one too, as llama.cpp and vLLM take it
+        b.forget();
+        b.set("repetition_penalty", "1").unwrap();
+        let req = json!({"messages": [{"role": "user", "content": "hi"}], "repeat_penalty": 1e9});
+        let served = b.serve(&mut g, &req, &mut |_| true).unwrap();
+        assert_ne!(served.text, plain);
+    }
+
     #[test]
     fn local_bot_remembers_the_conversation() {
         let mut g = Graph::new();
@@ -1047,11 +1262,20 @@ pub(crate) mod tests {
         assert_eq!(&r[thinking_end(r).unwrap()..], "กรุงเทพมหานคร");
         assert_eq!(thinking_end("plain answer"), Some(0));
         assert_eq!(thinking_end("<thi"), None);
+        assert_eq!(thinking_end(" "), None);
+        assert_eq!(thinking_end(" <think>a</think>b"), Some(17));
         assert_eq!(thinking_end("<think>still going"), None);
         assert_eq!(thinking_end("a <think> in the middle"), Some(0));
         let (s, e) = visible("<think>x</think> Sure. <tool_call>{", true);
         assert_eq!(&"<think>x</think> Sure. <tool_call>{"[s..e], "Sure. ");
         assert_eq!(visible("<think>x", false), (0, 0));
+        // kept apart while served: no spaces around it, no closing tag that may be starting
+        let span = |t: &'static str| reasoning_span(t).map(|(s, e)| &t[s..e]);
+        assert_eq!(span("<think>\nhm, so\n</think>\n\nok"), Some("hm, so"));
+        assert_eq!(span("<think>\nhm </"), Some("hm"));
+        assert_eq!(span("<think>\n\n</think>ok"), Some(""));
+        assert_eq!(span("<think>\n"), Some(""));
+        assert_eq!(span("plain"), None);
     }
 
     #[test]
@@ -1157,5 +1381,83 @@ pub(crate) mod tests {
         }
         let out = b.tokens().1;
         eprintln!("local bot on tiny_llama: first piece {:.3} ms, {:.0} tokens/s", first / 20.0 * 1e3, out as f64 / total);
+    }
+
+    #[test]
+    fn a_picture_goes_with_the_next_question() {
+        let mut g = Graph::new();
+        let m = load_model(&mut g, &fixture("tiny_gemma3_vision"), "cpu").unwrap().model;
+        // the character tokenizer's ids 98, 99 and 100 are the model's picture marks
+        let mut b = LocalBot::new(m, Rc::new(tok101()));
+        b.set("temperature", "0").unwrap();
+        b.set("max_tokens", "3").unwrap();
+        let dir = std::env::temp_dir().join(format!("qb_picture_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("dot.png");
+        let px: Vec<f32> = (0..20 * 20 * 3).map(|i| (i % 7) as f32 / 7.0).collect();
+        crate::vision::save(&file, &crate::Tensor::new(&[20, 20, 3], px).unwrap()).unwrap();
+        b.ask(&mut g, "hi").unwrap();
+        let plain = b.tokens().0;
+        b.forget();
+        b.picture(file.to_str().unwrap()).unwrap();
+        b.ask(&mut g, "hi").unwrap();
+        // the mark becomes a blank line, the mark, 4 picture tokens, the closing mark and a blank line
+        assert_eq!(b.tokens().0 - plain, plain + 1 + 9);
+        assert!(b.pictures.is_empty() && b.messages[0].pictures.len() == 1);
+        // the picture stays in the conversation for the next question
+        b.ask(&mut g, "and?").unwrap();
+        assert!(b.picture("https://example.com/a.png").unwrap_err().contains("from files"));
+        let mut text = bot(&mut g);
+        assert!(text.picture(file.to_str().unwrap()).unwrap_err().contains("cannot see pictures"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn qwen2_vl_takes_a_picture_of_its_own_shape() {
+        let mut g = Graph::new();
+        let m = load_model(&mut g, &fixture("tiny_qwen2_vl"), "cpu").unwrap().model;
+        let mut b = LocalBot::new(m, Rc::new(tok101()));
+        b.set("temperature", "0").unwrap();
+        b.set("max_tokens", "3").unwrap();
+        let dir = std::env::temp_dir().join(format!("qb_qwen2_vl_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 20×30 becomes 16×32 (whole squares of 8 pixels): 2×4 tokens
+        let file = dir.join("wide.png");
+        let px: Vec<f32> = (0..20 * 30 * 3).map(|i| (i % 11) as f32 / 11.0).collect();
+        crate::vision::save(&file, &crate::Tensor::new(&[20, 30, 3], px).unwrap()).unwrap();
+        b.ask(&mut g, "hi").unwrap();
+        let plain = b.tokens().0;
+        b.forget();
+        b.picture(file.to_str().unwrap()).unwrap();
+        b.ask(&mut g, "hi").unwrap();
+        // the opening id, 8 picture tokens and the closing id
+        assert_eq!(b.tokens().0 - plain, plain + 10);
+        // the picture stays for the next question, which goes on from its place
+        b.ask(&mut g, "and?").unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn llava_reads_its_picture_before_the_question() {
+        let mut g = Graph::new();
+        let m = load_model(&mut g, &fixture("tiny_llava"), "cpu").unwrap().model;
+        let mut b = LocalBot::new(m, Rc::new(tok101()));
+        b.set("temperature", "0").unwrap();
+        b.set("max_tokens", "3").unwrap();
+        let dir = std::env::temp_dir().join(format!("qb_llava_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // not square: the shorter side is scaled to 16 and the middle cut out
+        let file = dir.join("wide.png");
+        let px: Vec<f32> = (0..20 * 30 * 3).map(|i| (i % 5) as f32 / 5.0).collect();
+        crate::vision::save(&file, &crate::Tensor::new(&[20, 30, 3], px).unwrap()).unwrap();
+        b.ask(&mut g, "hi").unwrap();
+        let plain = b.tokens().0;
+        b.forget();
+        b.picture(file.to_str().unwrap()).unwrap();
+        b.picture(file.to_str().unwrap()).unwrap();
+        b.ask(&mut g, "hi").unwrap();
+        // "<image>\n" twice: 16 picture tokens and a line break each
+        assert_eq!(b.tokens().0 - plain, plain + 2 * 17);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

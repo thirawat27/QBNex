@@ -42,7 +42,10 @@
 ### ถ้าจะทำต่อ
 
 งานค้างที่ควรทำต่อก่อนเรื่องอื่น:
-- `bot.Serve` (`llm/serve.rs`) ยังไม่ได้ตรวจว่าส่งส่วนคิด `<think>...</think>` ของ Qwen 3 / DeepSeek-R1 ออกไปในคำตอบไหม ฝั่งบอตซ่อนแล้ว (`thinking_end`/`visible` ใน `llm/bot.rs`) ฝั่ง Serve ควรตัดแบบเดียวกันหรือส่งแยกเป็น `reasoning_content` แบบ llama.cpp
+- [x] `bot.Serve` (`llm/serve.rs`) ส่งส่วนคิด `<think>...</think>` ของ Qwen 3 / DeepSeek-R1 แยกเป็น `reasoning_content` แบบ llama.cpp ทั้งแบบปกติและ stream (`content` ไม่มีส่วนคิด, ส่วนคิดว่างจาก `/no_think` ไม่ส่ง field นี้) และแก้ช่องว่างก่อน `<think>` ที่เคยหลุดไปในคำตอบ เทสต์ `served_reasoning_goes_apart_from_the_answer` ลองกับ Qwen3-0.6B แล้ว stream ได้ตรงกับแบบปกติทุกตัวอักษร
+- [x] repetition penalty แบบ Hugging Face (คะแนนบวกหาร คะแนนลบคูณ ทุก token ที่อยู่ในลำดับแล้ว รวม prompt): `bot.Option "repetition_penalty"`, พารามิเตอร์ท้าย `LLM_Generate$`/`LLM_GenerateIds&`, และ `repetition_penalty`/`repeat_penalty` ใน request ของ `bot.Serve` ค่าเริ่มต้น 1 (ปิด) ผลเดิมไม่เปลี่ยน ลอง `qwen-0.5b` ที่ temperature 0 "Write a long list of fruits.": ค่า 1 วน Kiwi/Mango/Papaya/Guava ไม่จบ ค่า 1.2 ไม่วน ยังไม่ส่งค่านี้ไปบริการ API (ตั้งกับบอต API จะได้ error เหมือน `top_k`)
+- [x] ลองของจริงแล้ว (2026-12-08): `bot.Serve` กับ `qwen-0.5b` แบบ stream พร้อม `tools` (เรียก multiply ถูก ส่งผลกลับแล้วตอบ 7006652), `api_key` (ไม่มีหรือผิดได้ 401), `listen` `0.0.0.0` (ต่อผ่าน IP ในเครือข่ายได้ มีคำเตือน); `bot.Image` กับบอตในเครื่องได้ error ที่บอกให้ใช้บริการ API; `bot.History` บันทึกไฟล์แล้วอีกโปรแกรม `bot.Restore` กับ Qwen3 จำชื่อได้; คำถามยาว: เจอว่า prompt 15k token บน GPU 4 GB ทำโปรแกรมพัง (Out of Memory เพราะคำนวณทั้ง prompt ในรอบเดียว) → แก้ให้ป้อนทีละ 512 token (`Decoder::prefill`) หลังแก้ตอบถูก แต่ GPU ใช้ 214 วินาทีกับ 15k token ช้ากว่า CPU ต่อ token (ไปดูในงานประสิทธิภาพ), ~29k token (ใกล้ context 32k ของ qwen-0.5b) บน CPU ตอบถูกใน 659 วินาที; คำเตือนหน่วยความจำไม่พอมีแค่เทสต์หน่วย (ลองจริงต้องกิน RAM เครื่องจนเหลือไม่ถึงขนาดโมเดล) และยังไม่เช็กหน่วยความจำของ GPU
+- API จริงของ Anthropic/OpenAI/Gemini ยังไม่ได้ลอง (เครื่องนี้ไม่มี key) CI ของ thirawat27/QBNex#19 บน Linux x64/arm64 และ macOS arm64 ผ่านหมด
 - push branch และเปิด PR เข้า `main` เมื่อเจ้าของสั่ง
 
 เริ่มงานใน session ใหม่:
@@ -51,17 +54,15 @@
 3. ลองกับโมเดลจริงได้โดยไม่ต้องดาวน์โหลด: `bot.Use "qwen-0.5b"` (มีในแคชแล้ว) หรือ `bot.Use "D:\FortInfer\Qwen3-0.6B-Q8_0.gguf"` ถ้าจะดาวน์โหลดโมเดลอื่น (`qwen-1.5b`, `llama-1b`, `llama-3b` หรือ `hf:`) ต้องถามเจ้าของก่อนทุกครั้ง
 
 ยังไม่ได้ทดสอบ (ทำได้เลยถ้าเจ้าของสั่งทดสอบต่อ):
-- `bot.Serve` กับ Qwen3 (ส่วนคิดหลุดไหม), `stream` กับ `tools` ผ่าน Serve, `bot.Option "api_key"` และ `"listen"`
-- `bot.Image` กับบอตในเครื่อง (ต้องได้ error ที่บอกให้ใช้บริการ API), `bot.History`/`Restore` ข้ามโปรแกรมกับ Qwen3
 - `LLM_Load` ด้วยโฟลเดอร์ Hugging Face จริง (ยังลองแค่ GGUF), ตัวเลือก `q8_0` ตอนโหลดโฟลเดอร์, `ai_gpt2_hf.bas` (ต้องมีไฟล์ GPT-2)
 - โมเดลใหญ่ขึ้นและความยาวคำถามใกล้ context, หน่วยความจำไม่พอ (คำเตือนตอนโหลด), ดาวน์โหลดขาดกลางทางแล้วต่อ
 
 ข้อจำกัดที่รู้และยังไม่ได้ทำ (ไม่อยู่ในแผน ทำเมื่อเจ้าของสั่ง):
-- น้ำหนักบน GPU ยังไม่มี kernel สำหรับ Q2_K, Q3_K, Q8_K, Q8_1 และชนิด IQ ทั้งหมด โมเดลที่มีชนิดเหล่านี้อยู่ CPU (`auto`) หรือ error (สั่ง `device` = `gpu` ตรงๆ ไม่ถอยไป CPU ตามที่ออกแบบไว้)
-- ยังไม่ได้ลองกับน้ำหนักจริงของ Llama, Mistral, Mixtral, Gemma, Phi-3, DeepSeek (ทดสอบด้วย fixture จิ๋วที่เทียบกับ transformers เท่านั้น) และยังไม่ได้ลอง API จริงของ Anthropic/OpenAI/Gemini (ใช้เซิร์ฟเวอร์จำลอง) เพราะเครื่องนี้ไม่มี key
-- Linux และ macOS ผ่านแค่ `cargo check` ยังไม่ได้รันจริง
-- เทรนบน GPU ยังช้า: Qwen 2.5 0.5B สามตัวอย่าง 12 epoch ใช้ 107 วินาที
-- โมเดลเล็ก (0.5B) ที่ temperature 0 พูดวนจนครบ `MaxTokens` และทำตาม system prompt ได้ไม่ดี เป็นขีดความสามารถของโมเดล ยังไม่มี repetition penalty
+- [x] น้ำหนักบน GPU มี kernel ครบทุกชนิดแล้ว: เพิ่ม Q2_K, Q3_K, Q8_K, Q8_1, IQ4_NL, IQ4_XS, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ1_S, IQ1_M (ตาราง grid วางไว้หน้าข้อมูลใน buffer ของแต่ละ matrix ที่เป็น IQ แบบมีตาราง 33,920 ไบต์) `quantized_matvec_on_the_gpu_matches_the_cpu` เทียบทุกชนิดกับ dequant ของ CPU ด้วยบล็อกสุ่ม และ tiny_llama Q2_K / IQ4_XS รันบน GPU ตรงกับ CPU ยังไม่ได้ลองกับไฟล์โมเดลจริงของชนิดเหล่านี้ (ในเครื่องไม่มี)
+- ลองกับน้ำหนักจริง (GGUF Q4_K_M บน CPU, temperature 0, ถาม "What is the capital of France? Answer in one short sentence."): Llama 3.2 1B Instruct ตอบ "The capital of France is Paris." (8 token), Phi-3.5 mini ตอบ "Paris is the capital of France." (9 token), Gemma 3 1B ตอบ "Paris is the capital of France." (8 token, 1.3 วินาทีรวมโหลด) หลังแก้ชื่อ tensor `post_attention_norm` ที่ทำให้ GGUF ของ Gemma 2/3 จริงทุกไฟล์โหลดไม่ได้, DeepSeek-R1-Distill-Qwen 1.5B คิดเป็นเหตุผลถูกทาง (Paris) จนครบ `max_tokens` 120 ก่อนจบ `</think>`; ยังไม่ได้ลอง Mistral, Mixtral, DeepSeek V2/V3 ตัวจริง (ใหญ่) และยังไม่ได้ลอง API จริงของ Anthropic/OpenAI/Gemini (ใช้เซิร์ฟเวอร์จำลอง) เพราะเครื่องนี้ไม่มี key
+- Linux และ macOS: CI ของ PR #19 ผ่านบน Linux x64/arm64 และ macOS arm64 (ยังไม่ได้ลองโมเดลจริงบนเครื่องจริง)
+- [x] เทรนบน GPU เร็วขึ้น: profile แล้วพบว่า 100% ของเวลา GPU อยู่ที่ `qmatvec_t`/`qmatvec` ที่คลายน้ำหนักซ้ำทุกแถว ตอนนี้เมื่อมีตั้งแต่ 8 แถว matrix ที่ packed จะถูกคลายเป็น f32 ครั้งเดียว (`kernels::dequant`) แล้วคูณด้วย gemm แบบ tile (ใช้กับ prefill ด้วย ยกเว้นชั้น output ที่ใหญ่เกิน 2^26 ค่า) Qwen 2.5 0.5B q4_k_m สามตัวอย่าง 12 step: 6.05 → 1.31 วินาทีต่อ step (รวม 72 → 16 วินาที) วัดด้วย `examples/train_bench.rs`
+- โมเดลเล็ก (0.5B) ที่ temperature 0 พูดวนจนครบ `MaxTokens` และทำตาม system prompt ได้ไม่ดี เป็นขีดความสามารถของโมเดล แก้ได้ด้วย `repetition_penalty`
 - งานต่อยอดท้ายไฟล์: โมเดล vision ในเครื่อง, ตระกูล RWKV/Mamba/Falcon/T5
 
 ---
@@ -1098,7 +1099,7 @@ bot.Say "ในรูปมีอะไร"
 - อ่านไฟล์แล้วเข้ารหัส base64 (ใช้ตัวเข้ารหัสที่ qb-ext มีอยู่ ถ้าไม่มีให้เขียนเองในโมดูลนั้น ห้ามเพิ่ม crate ที่มีโค้ด C) ชนิดสื่อดูจากไบต์หัวไฟล์ ไม่ดูนามสกุลอย่างเดียว
 - Anthropic: บล็อก `image` (`source.type` `base64` หรือ `url`), OpenAI: `content` เป็นอาร์เรย์ที่มี `image_url` (data URL), Gemini: `inline_data` (`mime_type`, `data`) — ตรวจกับเอกสารทางการก่อนเขียน รวมถึงขนาดไฟล์สูงสุด ถ้าเกินให้ error บอกขนาดที่รับได้ก่อนส่ง
 - `History` เก็บรูปเป็นพาธ ไม่ใส่ base64 ลง JSON (ไฟล์ประวัติจะได้ไม่ใหญ่)
-- บอตในเครื่อง: `bot.Image` → error `"this model cannot see images: use an API service such as anthropic"` (โมเดล vision ในเครื่องอยู่ใน "งานต่อยอด" ที่เหลือ)
+- บอตในเครื่อง: `bot.Image` แนบภาพให้ Gemma 3 ที่เห็นภาพ (โฟลเดอร์ หรือ GGUF + `mmproj=`) โมเดลอื่นได้ error `"this model cannot see pictures: use one that can, such as Gemma 3 (4B or larger), or an API service"`
 - [x] **ขั้น 1: เทสต์ที่ยังไม่ผ่าน:** Rust `image_parts_per_api` (body ที่ประกอบตรงตามรูปแบบ, ตรวจชนิดสื่อจากไบต์), `too_large_image_is_refused`; conformance กับเซิร์ฟเวอร์จำลองที่ตอบชนิดสื่อและจำนวนรูปที่ได้รับ
 - [x] **ขั้น 2–4:** เขียนโค้ด, เอกสาร, ตัวอย่างใน `## ai` (เอกสาร `bot.Image` ในตารางคำสั่งของ `## ai` ทั้ง en/th)
 - [x] **ขั้น 5: Commit** `feat(ai): send images to API models` — โค้ดอยู่ใน `dbde5cb8` ส่วนเอกสารอยู่ใน commit แยก

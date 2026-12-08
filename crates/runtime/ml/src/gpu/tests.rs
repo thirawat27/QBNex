@@ -784,18 +784,16 @@ fn quantized_matvec_on_the_gpu_matches_the_cpu() {
     if !gpu_or_skip() {
         return;
     }
-    use llm::WKind;
     let mut r = rng::Rng::new(77);
     let (rows, cols, m) = (7, 512, 3);
     let x: Vec<f32> = (0..m * cols).map(|_| r.normal()).collect();
     let xb = upload(&x);
-    for kind in [WKind::F16, WKind::Bf16, WKind::Q8_0, WKind::Q4_0, WKind::Q4K, WKind::Q5K, WKind::Q6K, WKind::Q4_1, WKind::Q5_0, WKind::Q5_1] {
+    for kind in ALL_KINDS {
         let bytes = crate::llm::weights::tests::random(kind, rows, cols, &mut r);
         let w = llm::weights::Matrix::new(kind, rows, cols, bytes.clone()).unwrap();
         let want = w.matmul_t(&x, m);
         let code = kernels::packed_kind(kind.name()).unwrap();
-        let words: Vec<u32> = bytes.chunks(4).map(|c| c.iter().rev().fold(0u32, |a, &b| (a << 8) | b as u32)).collect();
-        let wq = upload_u32(&words);
+        let wq = upload_u32(&kernels::packed_words(code, &bytes));
         let got = download(&kernels::qmatvec(&xb, 0, m, cols, rows, &wq, code, bytes.len() / rows, None, None));
         for (g, w) in got.iter().zip(&want) {
             assert!((g - w).abs() <= 1e-4 * w.abs().max(1.0), "{}: {g} against {w}", kind.name());
@@ -805,6 +803,10 @@ fn quantized_matvec_on_the_gpu_matches_the_cpu() {
         assert!(largest_gap(&one, &want[rows..2 * rows]) <= 1e-4 * want.iter().fold(1.0f32, |a, v| a.max(v.abs())), "{}", kind.name());
         let row = download(&kernels::embed_q(&upload_u32(&[4]), &wq, code, bytes.len() / rows, 1, cols));
         assert_eq!(row, w.row(4), "{}", kind.name());
+        // the whole matrix unpacked, as many rows at once use it
+        let all = download(&kernels::dequant(&wq, code, bytes.len() / rows, rows, cols));
+        let want: Vec<f32> = (0..rows).flat_map(|i| w.row(i)).collect();
+        assert_eq!(all, want, "{}", kind.name());
     }
 }
 
@@ -833,7 +835,7 @@ fn quantized_decoder_on_the_gpu_matches_the_cpu() {
     if !gpu_or_skip() {
         return;
     }
-    for name in ["tiny_llama_q8_0.gguf", "tiny_llama_q4_0.gguf", "tiny_qwen2_f16.gguf", "tiny_llama_q4_k.gguf", "tiny_llama_q5_k.gguf", "tiny_llama_q6_k.gguf"] {
+    for name in ["tiny_llama_q8_0.gguf", "tiny_llama_q4_0.gguf", "tiny_qwen2_f16.gguf", "tiny_llama_q4_k.gguf", "tiny_llama_q5_k.gguf", "tiny_llama_q6_k.gguf", "tiny_llama_q2_k.gguf", "tiny_llama_iq4_xs.gguf"] {
         same_on_both(&tiny_gguf(name), &tiny_gguf(name), name);
     }
     // made q8_0 while loading a folder
@@ -847,6 +849,22 @@ fn mixtral_on_the_gpu_matches_the_cpu() {
     }
     same_on_both(&tiny_decoder("mixtral", None), &tiny_decoder("mixtral", None), "tiny_mixtral");
     same_on_both(&tiny_gguf("tiny_mixtral_f32.gguf"), &tiny_gguf("tiny_mixtral_f32.gguf"), "tiny_mixtral gguf");
+}
+
+/// LayerNorm with a bias, attention and feed-forward side by side (or one after
+/// the other), and an ungated GELU feed-forward part.
+#[test]
+fn falcon_on_the_gpu_matches_the_cpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    for fam in ["falcon", "falcon_new", "falcon_seq"] {
+        same_on_both(&tiny_decoder(fam, None), &tiny_decoder(fam, None), fam);
+    }
+    for name in ["tiny_falcon_f32.gguf", "tiny_falcon_new_f32.gguf"] {
+        same_on_both(&tiny_gguf(name), &tiny_gguf(name), name);
+    }
+    same_on_both(&tiny_decoder("falcon_new", Some(llm::WKind::Q8_0)), &tiny_decoder("falcon_new", Some(llm::WKind::Q8_0)), "tiny_falcon_new made q8_0");
 }
 
 /// Latent attention, with and without a smaller query width, YaRN, and both
@@ -919,17 +937,17 @@ fn adapters_train_and_run_on_the_gpu() {
     }
 }
 
+/// Every kind of weight a GGUF file holds besides f32, which the GPU reads as f32.
+const ALL_KINDS: [llm::WKind; 23] = {
+    use llm::WKind::*;
+    [F16, Bf16, Q8_0, Q8_1, Q4_0, Q4_1, Q5_0, Q5_1, Q2K, Q3K, Q4K, Q5K, Q6K, Q8K, Iq4Nl, Iq4Xs, Iq3Xxs, Iq3S, Iq2Xxs, Iq2Xs, Iq2S, Iq1S, Iq1M]
+};
+
 #[test]
-fn quantized_decoder_stays_on_the_cpu() {
-    // runs with or without an adapter: the refusal does not depend on one
-    let d = tiny_gguf("tiny_llama_q2_k.gguf");
-    let e = d.to_device(Device::Gpu).unwrap_err();
-    assert!(e.0.contains("weights run on the CPU only"), "{e}");
-    assert!(!d.on_gpu());
-    let mut cache = d.new_cache(8);
-    assert_eq!(d.infer(&[1, 2, 3], &mut cache, false).unwrap().len(), d.cfg.vocab);
-    // the CPU is always a place it can go
-    d.to_device(Device::Cpu).unwrap();
+fn every_kind_of_weight_goes_on_the_gpu() {
+    for kind in ALL_KINDS {
+        assert!(kernels::packed_kind(kind.name()).is_some(), "{} weights would run on the CPU only", kind.name());
+    }
 }
 
 // ------------------------------------------------------------ evaluation on the GPU

@@ -1,0 +1,42 @@
+{
+  "architectures": null,
+  "output_hidden_states": false,
+  "return_dict": true,
+  "dtype": null,
+  "chunk_size_feed_forward": 0,
+  "is_encoder_decoder": true,
+  "id2label": {
+    "0": "LABEL_0",
+    "1": "LABEL_1"
+  },
+  "label2id": {
+    "LABEL_0": 0,
+    "LABEL_1": 1
+  },
+  "problem_type": null,
+  "vocab_size": 101,
+  "d_model": 32,
+  "d_kv": 6,
+  "d_ff": 40,
+  "num_layers": 2,
+  "num_decoder_layers": 3,
+  "num_heads": 4,
+  "relative_attention_num_buckets": 8,
+  "relative_attention_max_distance": 20,
+  "dropout_rate": 0.0,
+  "layer_norm_epsilon": 1e-06,
+  "initializer_factor": 1.0,
+  "feed_forward_proj": "gated-gelu",
+  "use_cache": true,
+  "pad_token_id": 0,
+  "eos_token_id": 1,
+  "classifier_dropout": 0.0,
+  "is_decoder": false,
+  "dense_act_fn": "gelu_new",
+  "is_gated_act": true,
+  "tie_word_embeddings": false,
+  "_name_or_path": "",
+  "decoder_start_token_id": 0,
+  "model_type": "t5",
+  "output_attentions": false
+}

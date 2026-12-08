@@ -1,6 +1,6 @@
 use: unknown chat service "nope"; known: anthropic, openai, gemini, openrouter, groq, mistral, deepseek, ollama, lmstudio, llamacpp
 [AI error] no AI service chosen: write bot.Use "qwen-0.5b" to run a small model on this computer, or set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY
-option: unknown setting "colour"; known: temperature, max_tokens, top_k, top_p, key, base_url, timeout, device, quantize, progress, listen, api_key, lora_rank, lora_alpha, lora_targets, learning_rate, batch
+option: unknown setting "colour"; known: temperature, max_tokens, top_k, top_p, repetition_penalty, key, base_url, timeout, device, quantize, progress, listen, api_key, lora_rank, lora_alpha, lora_targets, learning_rate, batch
 models: qwen-0.5b-1  anthropic-1 
 before load: qwen-0.5b []
 ask error: [] answered:-1 

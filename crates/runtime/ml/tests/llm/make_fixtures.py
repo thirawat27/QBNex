@@ -1594,7 +1594,7 @@ def tiny_gemma23():
                 (b + "attn_k.weight", sd[p + "self_attn.k_proj.weight"]),
                 (b + "attn_v.weight", sd[p + "self_attn.v_proj.weight"]),
                 (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
-                (b + "attn_post_norm.weight", norm(sd[p + "post_attention_layernorm.weight"])),
+                (b + "post_attention_norm.weight", norm(sd[p + "post_attention_layernorm.weight"])),
                 (b + "ffn_norm.weight", norm(sd[p + "pre_feedforward_layernorm.weight"])),
                 (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
                 (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
@@ -1613,25 +1613,6 @@ def tiny_gemma23():
         w.close()
         print(f"gguf/tiny_{fam}_f32.gguf:", os.path.getsize(gpath), "bytes")
 
-        if fam == "gemma3":
-            vout = os.path.join(HERE, "tiny_gemma3_vision")
-            os.makedirs(vout, exist_ok=True)
-            text = {k: v for k, v in config.to_dict().items() if k in (
-                "vocab_size", "hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads",
-                "num_key_value_heads", "head_dim", "max_position_embeddings", "rms_norm_eps",
-                "query_pre_attn_scalar", "sliding_window", "hidden_activation")}
-            text.update({"model_type": "gemma3_text", "rope_theta": 1000000.0, "rope_local_base_freq": 10000.0,
-                         "rope_scaling": {"rope_type": "linear", "factor": 2.0}, "sliding_window_pattern": 6})
-            cfg = {"model_type": "gemma3", "architectures": ["Gemma3ForConditionalGeneration"], "text_config": text,
-                   "vision_config": {"model_type": "siglip_vision_model", "hidden_size": 8, "patch_size": 4}}
-            with open(os.path.join(vout, "config.json"), "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=2)
-            g = torch.Generator().manual_seed(7)
-            vis = {"language_model.model." + k[len("model."):]: v.detach().clone().contiguous() for k, v in model.state_dict().items() if k.startswith("model.")}
-            vis["vision_tower.vision_model.embeddings.patch_embedding.weight"] = torch.randn(8, 3, 4, 4, generator=g)
-            vis["multi_modal_projector.mm_input_projection_weight"] = torch.randn(8, 32, generator=g)
-            save_file(vis, os.path.join(vout, "model.safetensors"))
-            print("tiny_gemma3_vision:", sorted(os.listdir(vout)))
 
 def tiny_deepseek(only=None):
     """DeepSeek V2 (queries projected directly, experts chosen from the best
@@ -1906,10 +1887,16 @@ def lora_reference(only=None):
         # latent attention: V2 projects queries directly, V3 through a smaller width
         "deepseek_v2": ["q_proj", "kv_a_proj_with_mqa", "kv_b_proj", "o_proj"],
         "deepseek_v3": ["q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj", "o_proj"],
+        # Falcon's fused query_key_value, its output projection "dense" and its MLP
+        "falcon_new": ["query_key_value", "dense", "dense_h_to_4h", "dense_4h_to_h"],
     }
     for fam, targets in (families.items() if only is None else [(f, families[f]) for f in only]):
         model = AutoModelForCausalLM.from_pretrained(os.path.join(HERE, f"tiny_{fam}"), attn_implementation="eager").eval()
-        for layer in model.model.layers:
+        falcon = fam.startswith("falcon")
+        blocks, parts, prefix = ((model.transformer.h, ("self_attention", "mlp"), "transformer.h") if falcon
+                                 else (model.model.layers, ("self_attn", "mlp"), "model.layers"))
+        own = "dense" if falcon else "o_proj"
+        for layer in blocks:
             if hasattr(layer.mlp, "experts") and hasattr(model.config, "n_routed_experts"):
                 # transformers 5.8 reads num_experts in group_limited_greedy but never sets it
                 layer.mlp.num_experts = model.config.n_routed_experts
@@ -1917,17 +1904,17 @@ def lora_reference(only=None):
             p.requires_grad_(False)
         torch.manual_seed(77)
         tensors, hooks = {}, []
-        for i, layer in enumerate(model.model.layers):
-            for part in ("self_attn", "mlp"):
+        for i, layer in enumerate(blocks):
+            for part in parts:
                 block = getattr(layer, part)
                 for name in targets:
                     lin = getattr(block, name, None)
                     if not isinstance(lin, torch.nn.Linear):
                         continue
-                    r, a = (o_rank, o_alpha) if name == "o_proj" else (rank, alpha)
+                    r, a = (o_rank, o_alpha) if name == own else (rank, alpha)
                     A = (0.3 * torch.randn(r, lin.in_features)).requires_grad_(True)
                     B = (0.3 * torch.randn(lin.out_features, r)).requires_grad_(True)
-                    key = f"base_model.model.model.layers.{i}.{part}.{name}"
+                    key = f"base_model.model.{prefix}.{i}.{part}.{name}"
                     tensors[f"{key}.lora_A.weight"] = A
                     tensors[f"{key}.lora_B.weight"] = B
                     s = a / r
@@ -1942,7 +1929,7 @@ def lora_reference(only=None):
         save_file({k: v.detach().contiguous() for k, v in tensors.items()}, os.path.join(out, "adapter_model.safetensors"))
         config = {
             "peft_type": "LORA", "task_type": "CAUSAL_LM", "r": rank, "lora_alpha": alpha,
-            "rank_pattern": {"o_proj": o_rank}, "alpha_pattern": {"o_proj": o_alpha},
+            "rank_pattern": {own: o_rank}, "alpha_pattern": {own: o_alpha},
             "target_modules": targets, "lora_dropout": 0.0, "bias": "none", "use_rslora": False,
             "base_model_name_or_path": f"tiny_{fam}",
         }
@@ -1997,6 +1984,1038 @@ def lora_experts():
         print(f"tiny_lora_{fam}_experts: {len(lora) // 2} adapters, loss {loss.item():.4f}")
 
 
+def tiny_falcon():
+    """Random Falcons of the three shapes transformers' FalconModel has, with the
+    same parity file as tiny_decoders, and the two llama.cpp reads as F32 GGUF:
+
+    - tiny_falcon: Falcon 7B's (attention and MLP side by side from one LayerNorm,
+      one key/value head);
+    - tiny_falcon_new: Falcon 40B/180B's new_decoder_architecture (a LayerNorm for
+      each side, two key/value heads, queries, keys and values grouped by key head);
+    - tiny_falcon_seq: attention then MLP, each after its own LayerNorm, a key and
+      value head per query head (falcon-rw's shape, without its ALiBi);
+    - tiny_falcon_rw: that shape with falcon-rw's ALiBi and biases on every
+      projection, over six heads (the slopes past the largest power of two).
+
+    The GGUF files hold query_key_value as convert_hf_to_gguf.py's FalconModel
+    writes it (queries, then keys, then values) and ln_mlp as attn_norm, ln_attn
+    as attn_norm_2."""
+    import gguf
+    import numpy as np
+    import transformers as tf
+
+    common = dict(vocab_size=101, hidden_size=32, num_hidden_layers=2, num_attention_heads=4, ffn_hidden_size=48,
+                  max_position_embeddings=32, layer_norm_epsilon=1e-5, bos_token_id=1, eos_token_id=2,
+                  hidden_dropout=0.0, attention_dropout=0.0)
+    shapes = {
+        "falcon": dict(multi_query=True, parallel_attn=True, new_decoder_architecture=False),
+        "falcon_new": dict(new_decoder_architecture=True, num_kv_heads=2, parallel_attn=True),
+        "falcon_seq": dict(multi_query=False, parallel_attn=False, new_decoder_architecture=False),
+        "falcon_rw": dict(multi_query=False, parallel_attn=False, new_decoder_architecture=False, alibi=True, bias=True,
+                          hidden_size=48, num_attention_heads=6),
+    }
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    for fam, extra in shapes.items():
+        out = os.path.join(HERE, f"tiny_{fam}")
+        os.makedirs(out, exist_ok=True)
+        torch.manual_seed(4321)
+        config = tf.FalconConfig(**{**common, **extra})
+        # transformers' eager path adds ALiBi twice (alone and again in the mask); SDPA adds it once
+        config._attn_implementation = "sdpa" if config.alibi else "eager"
+        model = tf.FalconForCausalLM(config).eval()
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                if name.endswith(("layernorm.weight", "ln_attn.weight", "ln_mlp.weight", "ln_f.weight")):
+                    p.copy_(1.0 + 0.3 * torch.randn_like(p))
+                else:
+                    p.copy_(0.3 * torch.randn_like(p))
+        model.save_pretrained(out, safe_serialization=True)
+        path = os.path.join(out, "generation_config.json")
+        if os.path.exists(path):
+            os.remove(path)
+        with torch.no_grad():
+            logits = model(ids, use_cache=False).logits.float()
+            batch_logits = model(batch, use_cache=False).logits.float()
+            seq = ids.clone()
+            for _ in range(5):
+                nxt = model(seq, use_cache=False).logits[0, -1].argmax()
+                seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+        parity = {
+            "ids": ids.float().contiguous(),
+            "logits": logits.contiguous(),
+            "batch": batch.float().contiguous(),
+            "batch_logits": batch_logits.contiguous(),
+            "greedy": seq.float().contiguous(),
+        }
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        print(f"tiny_{fam}:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist())
+        if fam in ("falcon_seq", "falcon_rw"):
+            continue  # llama.cpp's Falcon is always side by side, and has no ALiBi
+
+        heads, hd = config.num_attention_heads, config.hidden_size // config.num_attention_heads
+        kv = config.num_kv_heads if config.new_decoder_architecture else 1
+        gpath = os.path.join(HERE, "gguf", f"tiny_{fam}_f32.gguf")
+        w = gguf.GGUFWriter(gpath, "falcon")
+        w.add_name(f"tiny {fam}")
+        w.add_context_length(config.max_position_embeddings)
+        w.add_tensor_data_layout("jploski")
+        w.add_embedding_length(config.hidden_size)
+        w.add_feed_forward_length(config.ffn_hidden_size)
+        w.add_block_count(config.num_hidden_layers)
+        w.add_head_count(heads)
+        w.add_head_count_kv(kv)
+        w.add_layer_norm_eps(config.layer_norm_epsilon)
+        w.add_vocab_size(config.vocab_size)
+        names = {
+            "transformer.word_embeddings.weight": "token_embd.weight",
+            "transformer.ln_f.weight": "output_norm.weight",
+            "transformer.ln_f.bias": "output_norm.bias",
+        }
+        layer_names = {
+            "input_layernorm": "attn_norm", "ln_mlp": "attn_norm", "ln_attn": "attn_norm_2",
+            "self_attention.query_key_value": "attn_qkv", "self_attention.dense": "attn_output",
+            "mlp.dense_h_to_4h": "ffn_up", "mlp.dense_4h_to_h": "ffn_down",
+        }
+        for name, p in model.named_parameters():
+            if name == "lm_head.weight":
+                continue
+            a = p.detach().numpy().astype(np.float32)
+            if name in names:
+                gname = names[name]
+            else:
+                i, rest = name[len("transformer.h."):].split(".", 1)
+                base, kind = rest.rsplit(".", 1)
+                gname = f"blk.{i}.{layer_names[base]}.{kind}"
+                if base == "self_attention.query_key_value":
+                    qkv = a.reshape(kv, heads // kv + 2, hd, a.shape[1])
+                    a = np.concatenate([qkv[:, :-2].reshape(heads * hd, -1), qkv[:, -2].reshape(kv * hd, -1),
+                                        qkv[:, -1].reshape(kv * hd, -1)])
+            w.add_tensor(gname, np.ascontiguousarray(a))
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        save_file({k: parity[k] for k in ("ids", "logits", "batch", "batch_logits")},
+                  os.path.join(HERE, "gguf", f"parity_{fam}_f32.safetensors"))
+        print(f"  {os.path.basename(gpath)}")
+
+
+def tiny_mamba():
+    """Random Mambas of transformers' three state-space families, with the same
+    parity file as tiny_decoders, and each as llama.cpp's converter writes it to
+    an F32 GGUF file (A stored as -exp(A_log), the convolution squeezed to
+    [channels, kernel], Mamba 2's A and D as one column, its norm one row a group):
+
+    - tiny_mamba: Mamba 1;
+    - tiny_falcon_mamba: Mamba 1 with B, C and the step sizes' input RMS-normed
+      (mixer_rms_eps equal to the blocks' epsilon, which llama.cpp uses for both);
+    - tiny_mamba2: Mamba 2 with two groups and an untied output layer. The
+      reference Mamba 2 (mamba_ssm, and llama.cpp) norms each group's channels
+      in its gated RMSNorm; transformers' Mamba2 norms them all together, so its
+      norm is made per group here first."""
+    import gguf
+    import numpy as np
+    import torch.nn.functional as F
+    import transformers as tf
+    import transformers.models.mamba2.modeling_mamba2 as m2
+
+    def grouped(self, hidden_states, gate=None):
+        dtype = hidden_states.dtype
+        h = hidden_states.to(torch.float32)
+        if gate is not None:
+            h = h * F.silu(gate.to(torch.float32))
+        *lead, n = h.shape
+        g = getattr(self, "groups", 1)
+        h = h.view(*lead, g, n // g)
+        h = h * torch.rsqrt(h.pow(2).mean(-1, keepdim=True) + self.variance_epsilon)
+        return self.weight * h.view(*lead, n).to(dtype)
+
+    m2.MambaRMSNormGated.forward = grouped
+    common = dict(vocab_size=101, hidden_size=32, num_hidden_layers=2, layer_norm_epsilon=1e-5, conv_kernel=4, expand=2,
+                  bos_token_id=1, eos_token_id=2, pad_token_id=0)
+    shapes = {
+        "mamba": (tf.MambaConfig, tf.MambaForCausalLM, dict(state_size=8, time_step_rank=4)),
+        "falcon_mamba": (tf.FalconMambaConfig, tf.FalconMambaForCausalLM,
+                         dict(state_size=8, time_step_rank=4, mixer_rms_eps=1e-5)),
+        "mamba2": (tf.Mamba2Config, tf.Mamba2ForCausalLM,
+                   dict(state_size=16, num_heads=8, head_dim=8, n_groups=2, chunk_size=4, tie_word_embeddings=False)),
+    }
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    for fam, (Config, Model, extra) in shapes.items():
+        out = os.path.join(HERE, f"tiny_{fam}")
+        os.makedirs(out, exist_ok=True)
+        torch.manual_seed(4321)
+        config = Config(**{**common, **extra})
+        model = Model(config).eval()
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                if name.endswith(("A_log", "dt_bias", "dt_proj.bias", ".D")):
+                    p.add_(0.1 * torch.randn_like(p))  # near the init, which keeps the scan stable
+                elif name.endswith("norm.weight") or name.endswith("norm_f.weight"):
+                    p.copy_(1.0 + 0.3 * torch.randn_like(p))
+                else:
+                    p.copy_(0.3 * torch.randn_like(p))
+        for mod in model.modules():
+            if isinstance(mod, m2.MambaRMSNormGated):
+                mod.groups = config.n_groups
+        model.save_pretrained(out, safe_serialization=True)
+        path = os.path.join(out, "generation_config.json")
+        if os.path.exists(path):
+            os.remove(path)
+        with torch.no_grad():
+            logits = model(ids, use_cache=False).logits.float()
+            batch_logits = model(batch, use_cache=False).logits.float()
+            seq = ids.clone()
+            for _ in range(5):
+                nxt = model(seq, use_cache=False).logits[0, -1].argmax()
+                seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+        parity = {
+            "ids": ids.float().contiguous(),
+            "logits": logits.contiguous(),
+            "batch": batch.float().contiguous(),
+            "batch_logits": batch_logits.contiguous(),
+            "greedy": seq.float().contiguous(),
+        }
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        print(f"tiny_{fam}:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist())
+
+        v2 = fam == "mamba2"
+        arch = "mamba2" if v2 else "mamba"
+        gpath = os.path.join(HERE, "gguf", f"tiny_{fam}_f32.gguf")
+        w = gguf.GGUFWriter(gpath, arch)
+        w.add_name(f"tiny {fam}")
+        w.add_context_length(2 ** 20)
+        w.add_embedding_length(config.hidden_size)
+        w.add_block_count(config.num_hidden_layers)
+        w.add_ssm_conv_kernel(config.conv_kernel)
+        inner = config.expand * config.hidden_size
+        w.add_ssm_inner_size(inner)
+        w.add_ssm_state_size(config.state_size)
+        w.add_ssm_time_step_rank(config.num_heads if v2 else config.time_step_rank)
+        if v2:
+            w.add_ssm_group_count(config.n_groups)
+        w.add_layer_norm_rms_eps(config.layer_norm_epsilon)
+        if fam == "falcon_mamba":
+            w.add_ssm_dt_b_c_rms(True)
+        w.add_vocab_size(config.vocab_size)
+        names = {"backbone.embeddings.weight": "token_embd.weight", "backbone.norm_f.weight": "output_norm.weight",
+                 "lm_head.weight": "output.weight"}
+        layer_names = {"norm.weight": "attn_norm.weight", "mixer.in_proj.weight": "ssm_in.weight",
+                       "mixer.conv1d.weight": "ssm_conv1d.weight", "mixer.conv1d.bias": "ssm_conv1d.bias",
+                       "mixer.x_proj.weight": "ssm_x.weight", "mixer.dt_proj.weight": "ssm_dt.weight",
+                       "mixer.dt_proj.bias": "ssm_dt.bias", "mixer.dt_bias": "ssm_dt.bias", "mixer.A_log": "ssm_a",
+                       "mixer.D": "ssm_d", "mixer.norm.weight": "ssm_norm.weight", "mixer.out_proj.weight": "ssm_out.weight"}
+        for name, p in model.named_parameters():
+            if name == "lm_head.weight" and config.tie_word_embeddings:
+                continue
+            a = p.detach().float()
+            if name in names:
+                gname = names[name]
+            else:
+                i, rest = name[len("backbone.layers."):].split(".", 1)
+                gname = f"blk.{i}.{layer_names[rest]}"
+                if rest == "mixer.A_log":
+                    a = -torch.exp(a)
+                if rest == "mixer.conv1d.weight":
+                    a = a.squeeze(1)
+                elif v2 and rest in ("mixer.A_log", "mixer.D"):
+                    a = a.reshape(-1, 1)
+                elif v2 and rest == "mixer.norm.weight":
+                    a = a.reshape(config.n_groups, inner // config.n_groups)
+            w.add_tensor(gname, np.ascontiguousarray(a.numpy().astype(np.float32)))
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        print(f"  {os.path.basename(gpath)}")
+
+
+def tiny_t5():
+    """Random T5s (encoder-decoder) with a parity file of an input, the decoder's
+    input after decoder_start_token_id, its logits and five greedy tokens:
+
+    - tiny_t5: the original T5 (ReLU feed-forward, the output layer tied to the
+      embedding and its input scaled by d_model^-0.5);
+    - tiny_flan_t5: T5 v1.1 / Flan-T5 (gated GELU with tanh, heads of a d_kv that is
+      not d_model / heads, an output layer of its own, nothing scaled).
+
+    transformers 5 ties lm_head to the embedding even when the config says not to
+    (it only stops the scaling), while v1.1 checkpoints keep a separate lm_head;
+    here the v1.1 model gets one of its own before anything is computed, and the
+    files are written from its weights directly."""
+    import json
+    import transformers as tf
+
+    common = dict(vocab_size=101, d_model=32, num_layers=2, num_decoder_layers=3, relative_attention_num_buckets=8,
+                  relative_attention_max_distance=20, layer_norm_epsilon=1e-6, dropout_rate=0.0,
+                  decoder_start_token_id=0, eos_token_id=1, pad_token_id=0)
+    shapes = {
+        "t5": dict(num_heads=4, d_kv=8, d_ff=48, feed_forward_proj="relu", tie_word_embeddings=True),
+        "flan_t5": dict(num_heads=4, d_kv=6, d_ff=40, feed_forward_proj="gated-gelu", tie_word_embeddings=False),
+    }
+    enc = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31, 1]], dtype=torch.long)
+    dec = torch.tensor([[0, 12, 54, 3, 77, 9]], dtype=torch.long)
+    for fam, extra in shapes.items():
+        out = os.path.join(HERE, f"tiny_{fam}")
+        os.makedirs(out, exist_ok=True)
+        torch.manual_seed(4321)
+        config = tf.T5Config(**{**common, **extra})
+        model = tf.T5ForConditionalGeneration(config).eval()
+        with torch.no_grad():
+            if not extra["tie_word_embeddings"]:
+                model.lm_head.weight = torch.nn.Parameter(torch.empty_like(model.shared.weight))
+            for name, p in model.named_parameters():
+                if name.endswith("layer_norm.weight"):
+                    p.copy_(1.0 + 0.3 * torch.randn_like(p))
+                elif name.endswith("relative_attention_bias.weight"):
+                    p.copy_(torch.randn_like(p))
+                else:
+                    p.copy_(0.3 * torch.randn_like(p))
+        state = {k: v.detach().clone().contiguous() for k, v in model.state_dict().items()
+                 if not k.endswith("embed_tokens.weight") and (k != "lm_head.weight" or not extra["tie_word_embeddings"])}
+        save_file(state, os.path.join(out, "model.safetensors"))
+        cfg = config.to_dict()
+        cfg["tie_word_embeddings"] = extra["tie_word_embeddings"]
+        cfg.pop("scale_decoder_outputs", None)
+        cfg.pop("transformers_version", None)
+        with open(os.path.join(out, "config.json"), "w") as f:
+            json.dump(cfg, f, indent=2)
+        with torch.no_grad():
+            logits = model(input_ids=enc, decoder_input_ids=dec, use_cache=False).logits.float()
+            seq = torch.tensor([[config.decoder_start_token_id]])
+            for _ in range(5):
+                nxt = model(input_ids=enc, decoder_input_ids=seq, use_cache=False).logits[0, -1].argmax()
+                seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+        parity = {"enc": enc.float().contiguous(), "dec": dec.float().contiguous(), "logits": logits.contiguous(),
+                  "greedy": seq.float().contiguous()}
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        print(f"tiny_{fam}:", sorted(os.listdir(out)), seq[0, 1:].tolist())
+
+def tiny_rwkv():
+    """A random RWKV-4 (transformers' RwkvForCausalLM, on its CPU path) with the
+    same parity file as tiny_decoders: an attention width (24) that is not the
+    stream's (32), a feed-forward of 56, and rescale_every 2, so the third
+    block's output weights are halved and the stream halved after the second
+    block, as transformers does at inference; in float32 that changes nothing
+    but rounding, which the test checks. Saved before the first forward pass,
+    which is when transformers halves the weights in place."""
+    import transformers as tf
+
+    out = os.path.join(HERE, "tiny_rwkv")
+    os.makedirs(out, exist_ok=True)
+    torch.manual_seed(4321)
+    config = tf.RwkvConfig(vocab_size=101, context_length=64, hidden_size=32, num_hidden_layers=3, attention_hidden_size=24,
+                           intermediate_size=56, layer_norm_epsilon=1e-5, rescale_every=2, bos_token_id=0, eos_token_id=0,
+                           tie_word_embeddings=False)
+    model = tf.RwkvForCausalLM(config).eval()
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "time_mix" in name:
+                p.copy_(torch.rand_like(p))
+            elif name.endswith(("time_decay", "time_first")):
+                p.copy_(torch.randn_like(p))
+            elif "ln" in name and name.endswith(".weight"):
+                p.copy_(1.0 + 0.3 * torch.randn_like(p))
+            elif "ln" in name and name.endswith(".bias"):
+                p.copy_(0.1 * torch.randn_like(p))
+            else:
+                p.copy_(0.3 * torch.randn_like(p))
+    model.save_pretrained(out, safe_serialization=True)
+    path = os.path.join(out, "generation_config.json")
+    if os.path.exists(path):
+        os.remove(path)
+    ids = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31]], dtype=torch.long)
+    batch = torch.tensor([[1, 2, 3, 4, 5, 6, 7], [60, 50, 40, 30, 20, 10, 100]], dtype=torch.long)
+    with torch.no_grad():
+        logits = model(ids, use_cache=False).logits.float()
+        batch_logits = model(batch, use_cache=False).logits.float()
+        seq = ids.clone()
+        for _ in range(5):
+            nxt = model(seq, use_cache=False).logits[0, -1].argmax()
+            seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+    assert model.rwkv.layers_are_rescaled
+    parity = {"ids": ids.float().contiguous(), "logits": logits.contiguous(), "batch": batch.float().contiguous(),
+              "batch_logits": batch_logits.contiguous(), "greedy": seq.float().contiguous()}
+    save_file(parity, os.path.join(out, "parity.safetensors"))
+    print("tiny_rwkv:", sorted(os.listdir(out)), seq[0, ids.shape[1]:].tolist())
+
+
+def tiny_gemma3_vision():
+    """A random Gemma 3 that sees images (transformers' Gemma3ForConditionalGeneration):
+    a SigLIP tower of two blocks over 16x16 pictures in 4x4 patches (16 of
+    them), pooled 2x2 into 4 tokens a picture, the projector, and the
+    language part of tiny_gemma3. The prompt holds two pictures, so the test
+    sees their tokens attend to each other both ways, the second picture not
+    to the first's, and the window of 4 widened over a picture. The parity
+    file keeps the pictures (pixel_values), the ids, the tower's projected
+    tokens and the scores."""
+    import transformers as tf
+
+    out = os.path.join(HERE, "tiny_gemma3_vision")
+    os.makedirs(out, exist_ok=True)
+    torch.manual_seed(5150)
+    text = tf.Gemma3TextConfig(vocab_size=101, hidden_size=32, intermediate_size=48, num_hidden_layers=6,
+                               num_attention_heads=4, num_key_value_heads=2, head_dim=8, max_position_embeddings=64,
+                               rms_norm_eps=1e-6, query_pre_attn_scalar=8, sliding_window=4,
+                               hidden_activation="gelu_pytorch_tanh",
+                               layer_types=["sliding_attention"] * 5 + ["full_attention"],
+                               rope_parameters={"full_attention": {"rope_type": "linear", "factor": 2.0, "rope_theta": 1000000.0},
+                                                "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0}})
+    vision = tf.SiglipVisionConfig(hidden_size=16, intermediate_size=24, num_hidden_layers=2, num_attention_heads=2,
+                                   image_size=16, patch_size=4, num_channels=3, layer_norm_eps=1e-6,
+                                   hidden_act="gelu_pytorch_tanh", vision_use_head=False)
+    config = tf.Gemma3Config(text_config=text.to_dict(), vision_config=vision.to_dict(), mm_tokens_per_image=4,
+                             boi_token_index=98, eoi_token_index=99, image_token_index=100)
+    config.text_config.bos_token_id, config.text_config.eos_token_id, config.text_config.pad_token_id = 2, 1, 0
+    model = tf.Gemma3ForConditionalGeneration(config).eval()
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "norm" in name and name.endswith(".weight") and "vision_tower" in name:
+                p.copy_(1.0 + 0.3 * torch.randn_like(p))
+            elif "norm" in name and name.endswith(".bias"):
+                p.copy_(0.1 * torch.randn_like(p))
+            elif "norm" in name:
+                p.copy_(0.3 * torch.randn_like(p))
+            else:
+                p.copy_(0.3 * torch.randn_like(p))
+    model.save_pretrained(out, safe_serialization=True)
+    # as Google's checkpoints name them: the tower under "vision_model."
+    from safetensors.torch import load
+    path = os.path.join(out, "model.safetensors")
+    with open(path, "rb") as f:
+        sd = load(f.read())
+    save_file({k.replace("vision_tower.", "vision_tower.vision_model.", 1): v.contiguous() for k, v in sd.items()}, path)
+        # the text keys as Google's checkpoints write them (rope_local_base_freq,
+    # sliding_window_pattern), which the loader must read as the newer ones
+    cpath = os.path.join(out, "config.json")
+    with open(cpath, encoding="utf-8") as f:
+        cfg = json.load(f)
+    tc = cfg["text_config"]
+    for k in ("layer_types", "rope_parameters"):
+        tc.pop(k, None)
+    tc.update({"rope_theta": 1000000.0, "rope_local_base_freq": 10000.0,
+               "rope_scaling": {"rope_type": "linear", "factor": 2.0}, "sliding_window_pattern": 6})
+    with open(cpath, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    for extra in ("generation_config.json",):
+        path = os.path.join(out, extra)
+        if os.path.exists(path):
+            os.remove(path)
+    pixels = torch.rand(2, 3, 16, 16) * 2.0 - 1.0
+    I = 100
+    ids = torch.tensor([[2, 5, 98, I, I, I, I, 99, 7, 98, I, I, I, I, 99, 11, 13]], dtype=torch.long)
+    types = (ids == I).long()
+    with torch.no_grad():
+        feats = model.get_image_features(pixels)
+        feats = getattr(feats, "pooler_output", feats)
+        logits = model(input_ids=ids, pixel_values=pixels, token_type_ids=types, use_cache=False).logits.float()
+        text_ids = torch.tensor([[2, 5, 7, 11, 13, 17]], dtype=torch.long)
+        text_logits = model(input_ids=text_ids, use_cache=False).logits.float()
+    parity = {"pixels": pixels.contiguous(), "ids": ids.float().contiguous(), "image_tokens": feats.float().reshape(-1, 32).contiguous(),
+              "logits": logits.contiguous(), "text_ids": text_ids.float().contiguous(), "text_logits": text_logits.contiguous()}
+    save_file(parity, os.path.join(out, "parity.safetensors"))
+    print("tiny_gemma3_vision:", sorted(os.listdir(out)), tuple(feats.shape) if hasattr(feats, "shape") else type(feats))
+
+
+def gemma3_vision_gguf():
+    """tiny_gemma3_vision as llama.cpp keeps a Gemma 3 that sees pictures: the
+    language part as a "gemma3" GGUF whose tokens 98, 99 and 100 are
+    <start_of_image>, <end_of_image> and <image_soft_token>, and the picture
+    part as a separate "clip" file (mmproj) with the gemma3 projector, named
+    by the gguf package's own map, the soft norm's weight plus 1 as the
+    converter writes it, and the pooling's square (2 here, 4 by default)."""
+    import gguf
+    import numpy as np
+    from safetensors.numpy import load_file
+
+    d = os.path.join(HERE, "tiny_gemma3_vision")
+    cfg = json.load(open(os.path.join(d, "config.json")))
+    tc, vc = cfg["text_config"], cfg["vision_config"]
+    sd = load_file(os.path.join(d, "model.safetensors"))
+    with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
+        spm_tokens = json.load(f)
+    for i, t in ((98, "<start_of_image>"), (99, "<end_of_image>"), (100, "<image_soft_token>")):
+        spm_tokens[i] = [t, 0.0, 3]
+    norm = lambda a: a + 1.0  # noqa: E731
+    gpath = os.path.join(HERE, "gguf", "tiny_gemma3_vision_f32.gguf")
+    w = gguf.GGUFWriter(gpath, "gemma3")
+    w.add_name("tiny gemma3 vision")
+    w.add_context_length(tc["max_position_embeddings"])
+    w.add_embedding_length(tc["hidden_size"])
+    w.add_block_count(tc["num_hidden_layers"])
+    w.add_feed_forward_length(tc["intermediate_size"])
+    w.add_head_count(tc["num_attention_heads"])
+    w.add_head_count_kv(tc["num_key_value_heads"])
+    w.add_layer_norm_rms_eps(tc["rms_norm_eps"])
+    w.add_key_length(tc["head_dim"])
+    w.add_value_length(tc["head_dim"])
+    w.add_sliding_window(tc["sliding_window"])
+    w.add_rope_freq_base(1000000.0)
+    w.add_rope_scaling_type(gguf.RopeScalingType.LINEAR)
+    w.add_rope_scaling_factor(2.0)
+    w.add_vocab_size(tc["vocab_size"])
+    w.add_tokenizer_model("llama")
+    w.add_token_list([t[0] for t in spm_tokens])
+    w.add_token_scores([float(t[1]) for t in spm_tokens])
+    w.add_token_types([int(t[2]) for t in spm_tokens])
+    w.add_bos_token_id(2)
+    w.add_eos_token_id(1)
+    w.add_add_bos_token(True)
+    tensors = [("token_embd.weight", sd["language_model.model.embed_tokens.weight"])]
+    for i in range(tc["num_hidden_layers"]):
+        p, b = f"language_model.model.layers.{i}.", f"blk.{i}."
+        tensors += [
+            (b + "attn_norm.weight", norm(sd[p + "input_layernorm.weight"])),
+            (b + "attn_q.weight", sd[p + "self_attn.q_proj.weight"]),
+            (b + "attn_k.weight", sd[p + "self_attn.k_proj.weight"]),
+            (b + "attn_v.weight", sd[p + "self_attn.v_proj.weight"]),
+            (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
+            (b + "post_attention_norm.weight", norm(sd[p + "post_attention_layernorm.weight"])),
+            (b + "ffn_norm.weight", norm(sd[p + "pre_feedforward_layernorm.weight"])),
+            (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
+            (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
+            (b + "ffn_down.weight", sd[p + "mlp.down_proj.weight"]),
+            (b + "post_ffw_norm.weight", norm(sd[p + "post_feedforward_layernorm.weight"])),
+            (b + "attn_q_norm.weight", norm(sd[p + "self_attn.q_norm.weight"])),
+            (b + "attn_k_norm.weight", norm(sd[p + "self_attn.k_norm.weight"])),
+        ]
+    tensors += [("output_norm.weight", norm(sd["language_model.model.norm.weight"]))]
+    for name, arr in tensors:
+        w.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+    mpath = os.path.join(HERE, "gguf", "tiny_gemma3_mmproj_f32.gguf")
+    m = gguf.GGUFWriter(mpath, "clip")
+    K = gguf.Keys.ClipVision
+    m.add_bool(gguf.Keys.Clip.HAS_VISION_ENCODER, True)
+    m.add_string(gguf.Keys.Clip.PROJECTOR_TYPE, gguf.VisionProjectorType.GEMMA3)
+    m.add_uint32(K.IMAGE_SIZE, vc["image_size"])
+    m.add_uint32(K.PATCH_SIZE, vc["patch_size"])
+    m.add_uint32(K.EMBEDDING_LENGTH, vc["hidden_size"])
+    m.add_uint32(K.FEED_FORWARD_LENGTH, vc["intermediate_size"])
+    m.add_uint32(K.BLOCK_COUNT, vc["num_hidden_layers"])
+    m.add_uint32(K.Attention.HEAD_COUNT, vc["num_attention_heads"])
+    m.add_float32(K.Attention.LAYERNORM_EPS, vc["layer_norm_eps"])
+    m.add_array(K.IMAGE_MEAN, [0.5, 0.5, 0.5])
+    m.add_array(K.IMAGE_STD, [0.5, 0.5, 0.5])
+    m.add_bool(K.USE_GELU, True)
+    side, per = vc["image_size"] // vc["patch_size"], int(cfg["mm_tokens_per_image"] ** 0.5)
+    m.add_uint32(K.Projector.SCALE_FACTOR, side // per)
+    names = gguf.get_tensor_name_map(gguf.MODEL_ARCH.MMPROJ, vc["num_hidden_layers"])
+    for k, arr in sd.items():
+        if not k.startswith(("vision_tower.", "multi_modal_projector.")):
+            continue
+        k = k.replace("mm_input_projection_weight", "mm_input_projection.weight")
+        name = names.get_name(k, try_suffixes=(".weight", ".bias"))
+        assert name is not None, k
+        if "soft_emb_norm" in name:
+            arr = arr + 1.0
+        m.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    m.write_header_to_file()
+    m.write_kv_data_to_file()
+    m.write_tensors_to_file()
+    m.close()
+    print("gguf/tiny_gemma3_vision_f32.gguf:", os.path.getsize(gpath), "bytes; gguf/tiny_gemma3_mmproj_f32.gguf:", os.path.getsize(mpath), "bytes")
+
+
+def tiny_llava():
+    """A random LLaVA 1.5 (transformers' LlavaForConditionalGeneration): a CLIP
+    tower of three blocks over 16x16 pictures in 4x4 patches with its class
+    token and the norm before the blocks, read after the second block
+    (vision_feature_layer -2) without the class token, the two-layer GELU
+    projector, and a small Llama. The prompt holds two pictures of 16 tokens;
+    their tokens attend causally, as LLaVA's do. Saved with the names of the
+    llava-hf checkpoints."""
+    import transformers as tf
+    from safetensors.torch import load
+
+    out = os.path.join(HERE, "tiny_llava")
+    os.makedirs(out, exist_ok=True)
+    torch.manual_seed(1515)
+    text = tf.LlamaConfig(vocab_size=101, hidden_size=32, intermediate_size=48, num_hidden_layers=2,
+                          num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=64,
+                          rms_norm_eps=1e-5, bos_token_id=1, eos_token_id=2, tie_word_embeddings=False)
+    vision = tf.CLIPVisionConfig(hidden_size=16, intermediate_size=24, num_hidden_layers=3, num_attention_heads=2,
+                                 image_size=16, patch_size=4, num_channels=3, layer_norm_eps=1e-5,
+                                 hidden_act="quick_gelu", projection_dim=16)
+    config = tf.LlavaConfig(text_config=text.to_dict(), vision_config=vision.to_dict(), image_token_index=100,
+                            projector_hidden_act="gelu", vision_feature_layer=-2,
+                            vision_feature_select_strategy="default", image_seq_length=16)
+    model = tf.LlavaForConditionalGeneration(config).eval()
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if ("norm" in name or "layrnorm" in name) and name.endswith(".weight") and p.dim() == 1:
+                p.copy_(1.0 + 0.3 * torch.randn_like(p))
+            elif ("norm" in name or "layrnorm" in name) and name.endswith(".bias"):
+                p.copy_(0.1 * torch.randn_like(p))
+            else:
+                p.copy_(0.3 * torch.randn_like(p))
+    model.save_pretrained(out, safe_serialization=True)
+    path = os.path.join(out, "model.safetensors")
+    with open(path, "rb") as f:
+        sd = load(f.read())
+    # llava-hf's names: the language model's own "model." and lm_head under language_model
+    def hf(k):
+        k = k.removeprefix("model.")
+        if k.startswith("vision_tower.") and not k.startswith("vision_tower.vision_model."):
+            k = "vision_tower.vision_model." + k[len("vision_tower."):]
+        if k.startswith("language_model.") and not k.startswith(("language_model.model.", "language_model.lm_head.")):
+            k = "language_model.model." + k[len("language_model."):]
+        return "language_model." + k if k.startswith("lm_head.") else k
+    save_file({hf(k): v.contiguous() for k, v in sd.items()}, path)
+    gen = os.path.join(out, "generation_config.json")
+    if os.path.exists(gen):
+        os.remove(gen)
+    pixels = torch.rand(2, 3, 16, 16) * 2.0 - 1.0
+    I = 100
+    ids = torch.tensor([[1, 5, 7] + [I] * 16 + [9, 11] + [I] * 16 + [13, 17, 19]], dtype=torch.long)
+    with torch.no_grad():
+        feats = model.get_image_features(pixel_values=pixels, vision_feature_layer=-2, vision_feature_select_strategy="default")
+        feats = getattr(feats, "pooler_output", feats)
+        feats = torch.stack(list(feats)) if isinstance(feats, (list, tuple)) else feats
+        logits = model(input_ids=ids, pixel_values=pixels, use_cache=False).logits.float()
+    parity = {"pixels": pixels.contiguous(), "ids": ids.float().contiguous(),
+              "image_tokens": feats.float().reshape(-1, 32).contiguous(), "logits": logits.contiguous()}
+    save_file(parity, os.path.join(out, "parity.safetensors"))
+    print("tiny_llava:", sorted(os.listdir(out)), tuple(feats.shape), sorted(k for k in load_file_keys(path))[:3])
+
+
+def llava_gguf():
+    """tiny_llava as llama.cpp keeps a LLaVA 1.5: the language part as a
+    "llama" GGUF (q and k permuted, no <image> token in its vocabulary) and
+    the picture part as a "clip" file with the mlp projector (mm.0 and mm.2),
+    the class token, the norm before the blocks and only the blocks that run:
+    llama.cpp's LLaVA files leave out the block after the one read."""
+    import gguf
+    import numpy as np
+    from safetensors.numpy import load_file
+
+    d = os.path.join(HERE, "tiny_llava")
+    cfg = json.load(open(os.path.join(d, "config.json")))
+    tc, vc = cfg["text_config"], cfg["vision_config"]
+    sd = load_file(os.path.join(d, "model.safetensors"))
+    with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
+        spm_tokens = json.load(f)
+    gpath = os.path.join(HERE, "gguf", "tiny_llava_f32.gguf")
+    w = gguf.GGUFWriter(gpath, "llama")
+    w.add_name("tiny llava")
+    w.add_context_length(tc["max_position_embeddings"])
+    w.add_embedding_length(tc["hidden_size"])
+    w.add_block_count(tc["num_hidden_layers"])
+    w.add_feed_forward_length(tc["intermediate_size"])
+    w.add_head_count(tc["num_attention_heads"])
+    w.add_head_count_kv(tc["num_key_value_heads"])
+    w.add_layer_norm_rms_eps(tc["rms_norm_eps"])
+    w.add_rope_freq_base(tc.get("rope_theta", 10000.0))
+    w.add_rope_dimension_count(tc["hidden_size"] // tc["num_attention_heads"])
+    w.add_vocab_size(tc["vocab_size"])
+    w.add_tokenizer_model("llama")
+    w.add_token_list([t[0] for t in spm_tokens])
+    w.add_token_scores([float(t[1]) for t in spm_tokens])
+    w.add_token_types([int(t[2]) for t in spm_tokens])
+    w.add_bos_token_id(1)
+    w.add_eos_token_id(2)
+    w.add_add_bos_token(True)
+    nh, kv = tc["num_attention_heads"], tc["num_key_value_heads"]
+    tensors = [("token_embd.weight", sd["language_model.model.embed_tokens.weight"])]
+    for i in range(tc["num_hidden_layers"]):
+        p, b = f"language_model.model.layers.{i}.", f"blk.{i}."
+        tensors += [
+            (b + "attn_norm.weight", sd[p + "input_layernorm.weight"]),
+            (b + "attn_q.weight", gguf_permute(sd[p + "self_attn.q_proj.weight"], nh, None)),
+            (b + "attn_k.weight", gguf_permute(sd[p + "self_attn.k_proj.weight"], nh, kv)),
+            (b + "attn_v.weight", sd[p + "self_attn.v_proj.weight"]),
+            (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
+            (b + "ffn_norm.weight", sd[p + "post_attention_layernorm.weight"]),
+            (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
+            (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
+            (b + "ffn_down.weight", sd[p + "mlp.down_proj.weight"]),
+        ]
+    tensors += [("output_norm.weight", sd["language_model.model.norm.weight"]), ("output.weight", sd["language_model.lm_head.weight"])]
+    for name, arr in tensors:
+        w.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+    run = vc["num_hidden_layers"] + 1 + cfg["vision_feature_layer"]
+    mpath = os.path.join(HERE, "gguf", "tiny_llava_mmproj_f32.gguf")
+    m = gguf.GGUFWriter(mpath, "clip")
+    K = gguf.Keys.ClipVision
+    m.add_bool(gguf.Keys.Clip.HAS_VISION_ENCODER, True)
+    m.add_string(gguf.Keys.Clip.PROJECTOR_TYPE, "mlp")  # the name clip.cpp reads; gguf-py has no constant for it
+    m.add_uint32(K.IMAGE_SIZE, vc["image_size"])
+    m.add_uint32(K.PATCH_SIZE, vc["patch_size"])
+    m.add_uint32(K.EMBEDDING_LENGTH, vc["hidden_size"])
+    m.add_uint32(K.FEED_FORWARD_LENGTH, vc["intermediate_size"])
+    m.add_uint32(K.BLOCK_COUNT, run)
+    m.add_uint32(K.Attention.HEAD_COUNT, vc["num_attention_heads"])
+    m.add_float32(K.Attention.LAYERNORM_EPS, vc["layer_norm_eps"])
+    m.add_array(K.IMAGE_MEAN, [0.48145466, 0.4578275, 0.40821073])
+    m.add_array(K.IMAGE_STD, [0.26862954, 0.26130258, 0.27577711])
+    names = gguf.get_tensor_name_map(gguf.MODEL_ARCH.MMPROJ, vc["num_hidden_layers"])
+    for k, arr in sd.items():
+        if k.startswith("multi_modal_projector."):
+            name = k.replace("multi_modal_projector.linear_1", "mm.0").replace("multi_modal_projector.linear_2", "mm.2")
+        elif k.startswith("vision_tower."):
+            if ".layers." in k and int(k.split(".layers.")[1].split(".")[0]) >= run:
+                continue
+            if "post_layernorm" in k:
+                continue
+            name = names.get_name(k, try_suffixes=(".weight", ".bias"))
+            if name is None and k.endswith("class_embedding"):
+                name = "v.class_embd"
+            assert name is not None, k
+        else:
+            continue
+        m.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    m.write_header_to_file()
+    m.write_kv_data_to_file()
+    m.write_tensors_to_file()
+    m.close()
+    print("gguf/tiny_llava_f32.gguf:", os.path.getsize(gpath), "bytes; gguf/tiny_llava_mmproj_f32.gguf:", os.path.getsize(mpath), "bytes")
+
+
+def tiny_qwen2_vl():
+    """A random Qwen2-VL (transformers' Qwen2VLForConditionalGeneration): a
+    vision tower of two blocks over 4x4 patches of two copies in time, merged
+    2x2 into tokens of a small Qwen2 whose rotation comes in three parts
+    (mrope_section [2, 1, 1] of a head's 4 pairs). Two pictures of different
+    shapes (32x32 and 16x32 pixels, so 4x4 and 2x4 tokens) go through the
+    image processor, whose patches are kept with the pictures. Saved with
+    the names of Qwen's own checkpoints (model.layers, visual, lm_head)."""
+    import numpy as np
+    import transformers as tf
+    from safetensors.torch import load
+
+    out = os.path.join(HERE, "tiny_qwen2_vl")
+    os.makedirs(out, exist_ok=True)
+    torch.manual_seed(2727)
+    text = dict(vocab_size=101, hidden_size=32, intermediate_size=48, num_hidden_layers=2, num_attention_heads=4,
+                num_key_value_heads=2, max_position_embeddings=128, rms_norm_eps=1e-6, bos_token_id=1, eos_token_id=2,
+                rope_parameters={"rope_type": "default", "rope_theta": 10000.0, "mrope_section": [2, 1, 1]})
+    vision = dict(depth=2, embed_dim=16, hidden_size=32, num_heads=2, mlp_ratio=2, patch_size=4,
+                  spatial_merge_size=2, temporal_patch_size=2, in_channels=3, hidden_act="quick_gelu")
+    config = tf.Qwen2VLConfig(text_config=text, vision_config=vision, image_token_id=100, video_token_id=97,
+                              vision_start_token_id=98, vision_end_token_id=99, tie_word_embeddings=False)
+    config._attn_implementation = "eager"
+    model = tf.Qwen2VLForConditionalGeneration(config).eval()
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if ("norm" in name or "ln_q" in name) and name.endswith(".weight") and p.dim() == 1:
+                p.copy_(1.0 + 0.3 * torch.randn_like(p))
+            elif ("norm" in name or "ln_q" in name) and name.endswith(".bias"):
+                p.copy_(0.1 * torch.randn_like(p))
+            else:
+                p.copy_(0.3 * torch.randn_like(p))
+    model.save_pretrained(out, safe_serialization=True)
+    path = os.path.join(out, "model.safetensors")
+    with open(path, "rb") as f:
+        sd = load(f.read())
+
+    def qwen(k):
+        # transformers 5 may write either; Qwen's checkpoints say model.layers and visual
+        if k.startswith("model.language_model."):
+            return "model." + k[len("model.language_model."):]
+        if k.startswith("model.visual."):
+            return k[len("model."):]
+        return k
+    save_file({qwen(k): v.contiguous() for k, v in sd.items()}, path)
+    gen = os.path.join(out, "generation_config.json")
+    if os.path.exists(gen):
+        os.remove(gen)
+    proc = tf.Qwen2VLImageProcessor(min_pixels=8 * 8, max_pixels=64 * 64, patch_size=4, temporal_patch_size=2, merge_size=2)
+    proc.save_pretrained(out)
+    rng = np.random.default_rng(5)
+    images = [rng.integers(0, 256, (32, 32, 3), dtype=np.uint8), rng.integers(0, 256, (16, 32, 3), dtype=np.uint8)]
+    got = proc(images=images, return_tensors="pt")
+    pixels, grid = got["pixel_values"].float(), got["image_grid_thw"]
+    assert grid.tolist() == [[1, 8, 8], [1, 4, 8]], grid.tolist()
+    I, S, E = 100, 98, 99
+    ids = [1, 5, 7, S] + [I] * 16 + [E, 9, 11, S] + [I] * 8 + [E, 13, 17, 19]
+    ids = torch.tensor([ids], dtype=torch.long)
+    types = (ids == I).int()
+    with torch.no_grad():
+        feats = model.model.get_image_features(pixel_values=pixels, image_grid_thw=grid)
+        feats = getattr(feats, "pooler_output", feats)
+        feats = torch.cat(list(feats)) if isinstance(feats, (list, tuple)) else feats
+        logits = model(input_ids=ids, pixel_values=pixels, image_grid_thw=grid, mm_token_type_ids=types, use_cache=False).logits.float()
+        greedy = model.generate(input_ids=ids, pixel_values=pixels, image_grid_thw=grid, mm_token_type_ids=types,
+                                attention_mask=torch.ones_like(ids), max_new_tokens=5, do_sample=False)
+        text_ids = torch.tensor([[1, 5, 7, 9, 11, 13]], dtype=torch.long)
+        text_logits = model(input_ids=text_ids, use_cache=False).logits.float()
+    parity = {"images": torch.tensor(np.concatenate([images[0].reshape(-1), images[1].reshape(-1)]), dtype=torch.float32) / 255.0,
+              "pixels": pixels.contiguous(), "grid": grid.float().contiguous(), "ids": ids.float().contiguous(),
+              "image_tokens": feats.float().contiguous(), "logits": logits.contiguous(), "greedy": greedy.float().contiguous(),
+              "text_ids": text_ids.float().contiguous(), "text_logits": text_logits.contiguous()}
+    save_file(parity, os.path.join(out, "parity.safetensors"))
+    print("tiny_qwen2_vl:", sorted(os.listdir(out)), tuple(pixels.shape), tuple(feats.shape), greedy[0, ids.shape[1]:].tolist())
+
+
+def qwen2_vl_gguf():
+    """tiny_qwen2_vl as llama.cpp keeps a Qwen2-VL: the language part as a
+    "qwen2vl" GGUF (rope.dimension_sections [2, 1, 1, 0]; tokens 98, 99 and 100
+    are <|vision_start|>, <|vision_end|> and <|image_pad|>) and the picture
+    part as a "clip" file with the qwen2vl_merger projector, as its converter
+    writes it: the patch embedding split per copy in time, qkv split, the
+    language model's width as feed_forward_length, and no merge size."""
+    import gguf
+    import numpy as np
+    from safetensors.numpy import load_file
+
+    d = os.path.join(HERE, "tiny_qwen2_vl")
+    cfg = json.load(open(os.path.join(d, "config.json")))
+    tc, vc = cfg["text_config"], cfg["vision_config"]
+    sd = load_file(os.path.join(d, "model.safetensors"))
+    with open(os.path.join(HERE, "tok_spm_scores", "tokens.json"), encoding="utf-8") as f:
+        spm_tokens = json.load(f)
+    for i, t in ((98, "<|vision_start|>"), (99, "<|vision_end|>"), (100, "<|image_pad|>")):
+        spm_tokens[i] = [t, 0.0, 3]
+    gpath = os.path.join(HERE, "gguf", "tiny_qwen2_vl_f32.gguf")
+    w = gguf.GGUFWriter(gpath, "qwen2vl")
+    w.add_name("tiny qwen2 vl")
+    w.add_context_length(tc["max_position_embeddings"])
+    w.add_embedding_length(tc["hidden_size"])
+    w.add_block_count(tc["num_hidden_layers"])
+    w.add_feed_forward_length(tc["intermediate_size"])
+    w.add_head_count(tc["num_attention_heads"])
+    w.add_head_count_kv(tc["num_key_value_heads"])
+    w.add_layer_norm_rms_eps(tc["rms_norm_eps"])
+    w.add_rope_freq_base(tc["rope_parameters"]["rope_theta"])
+    w.add_rope_dimension_sections(tc["rope_parameters"]["mrope_section"] + [0])
+    w.add_vocab_size(tc["vocab_size"])
+    w.add_tokenizer_model("llama")
+    w.add_token_list([t[0] for t in spm_tokens])
+    w.add_token_scores([float(t[1]) for t in spm_tokens])
+    w.add_token_types([int(t[2]) for t in spm_tokens])
+    w.add_bos_token_id(1)
+    w.add_eos_token_id(2)
+    w.add_add_bos_token(True)
+    tensors = [("token_embd.weight", sd["model.embed_tokens.weight"])]
+    for i in range(tc["num_hidden_layers"]):
+        p, b = f"model.layers.{i}.", f"blk.{i}."
+        tensors += [
+            (b + "attn_norm.weight", sd[p + "input_layernorm.weight"]),
+            (b + "attn_q.weight", sd[p + "self_attn.q_proj.weight"]),
+            (b + "attn_q.bias", sd[p + "self_attn.q_proj.bias"]),
+            (b + "attn_k.weight", sd[p + "self_attn.k_proj.weight"]),
+            (b + "attn_k.bias", sd[p + "self_attn.k_proj.bias"]),
+            (b + "attn_v.weight", sd[p + "self_attn.v_proj.weight"]),
+            (b + "attn_v.bias", sd[p + "self_attn.v_proj.bias"]),
+            (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
+            (b + "ffn_norm.weight", sd[p + "post_attention_layernorm.weight"]),
+            (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
+            (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
+            (b + "ffn_down.weight", sd[p + "mlp.down_proj.weight"]),
+        ]
+    tensors += [("output_norm.weight", sd["model.norm.weight"]), ("output.weight", sd["lm_head.weight"])]
+    for name, arr in tensors:
+        w.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+    mpath = os.path.join(HERE, "gguf", "tiny_qwen2_vl_mmproj_f32.gguf")
+    m = gguf.GGUFWriter(mpath, "clip")
+    K = gguf.Keys.ClipVision
+    m.add_bool(gguf.Keys.Clip.HAS_VISION_ENCODER, True)
+    m.add_string(gguf.Keys.Clip.PROJECTOR_TYPE, gguf.VisionProjectorType.QWEN2VL)
+    m.add_uint32(K.IMAGE_SIZE, 560)
+    m.add_uint32(K.PATCH_SIZE, vc["patch_size"])
+    m.add_uint32(K.EMBEDDING_LENGTH, vc["embed_dim"])
+    m.add_uint32(K.FEED_FORWARD_LENGTH, vc["hidden_size"])  # as the converter writes it
+    m.add_uint32(K.BLOCK_COUNT, vc["depth"])
+    m.add_uint32(K.Attention.HEAD_COUNT, vc["num_heads"])
+    m.add_float32(K.Attention.LAYERNORM_EPS, 1e-6)
+    m.add_uint32(K.IMAGE_MIN_PIXELS, 64)
+    m.add_uint32(K.IMAGE_MAX_PIXELS, 4096)
+    m.add_array(K.IMAGE_MEAN, [0.48145466, 0.4578275, 0.40821073])
+    m.add_array(K.IMAGE_STD, [0.26862954, 0.26130258, 0.27577711])
+    e = vc["embed_dim"]
+    vis = []
+    pe = sd["visual.patch_embed.proj.weight"]
+    vis += [("v.patch_embd.weight", pe[:, :, 0]), ("v.patch_embd.weight.1", pe[:, :, 1])]
+    for i in range(vc["depth"]):
+        p, b = f"visual.blocks.{i}.", f"v.blk.{i}."
+        qkv_w, qkv_b = sd[p + "attn.qkv.weight"], sd[p + "attn.qkv.bias"]
+        for j, x in enumerate(("attn_q", "attn_k", "attn_v")):
+            vis += [(b + x + ".weight", qkv_w[j * e:(j + 1) * e]), (b + x + ".bias", qkv_b[j * e:(j + 1) * e])]
+        for hf, g in (("attn.proj", "attn_out"), ("norm1", "ln1"), ("norm2", "ln2"), ("mlp.fc1", "ffn_up"), ("mlp.fc2", "ffn_down")):
+            vis += [(b + g + ".weight", sd[p + hf + ".weight"]), (b + g + ".bias", sd[p + hf + ".bias"])]
+    for hf, g in (("visual.merger.ln_q", "v.post_ln"), ("visual.merger.mlp.0", "mm.0"), ("visual.merger.mlp.2", "mm.2")):
+        vis += [(g + ".weight", sd[hf + ".weight"]), (g + ".bias", sd[hf + ".bias"])]
+    for name, arr in vis:
+        m.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32))
+    m.write_header_to_file()
+    m.write_kv_data_to_file()
+    m.write_tensors_to_file()
+    m.close()
+    print("gguf/tiny_qwen2_vl_f32.gguf:", os.path.getsize(gpath), "bytes; gguf/tiny_qwen2_vl_mmproj_f32.gguf:", os.path.getsize(mpath), "bytes")
+
+
+def load_file_keys(path):
+    from safetensors import safe_open
+    with safe_open(path, "pt") as f:
+        return list(f.keys())
+
+
+def t5_gguf():
+    """The tiny T5s as llama.cpp's converter writes them ("t5"): its tensor
+    names (token_embd, enc./dec.blk.N.attn_q/k/v/o, attn_rel_b in block 0,
+    cross_attn_*, ffn_gate/up/down, the stacks' output_norm, output when the
+    output layer is not tied) and keys. llama.cpp fixes the farthest bucket
+    distance at 128, so the test compares with the folder read at 128."""
+    import json
+    import gguf
+    from safetensors.numpy import load_file
+
+    for fam in ("t5", "flan_t5"):
+        d = os.path.join(HERE, f"tiny_{fam}")
+        cfg = json.load(open(os.path.join(d, "config.json")))
+        st = load_file(os.path.join(d, "model.safetensors"))
+        gated = cfg["feed_forward_proj"].startswith("gated")
+        w = gguf.GGUFWriter(os.path.join(d, f"tiny_{fam}.gguf"), "t5")
+        w.add_context_length(512)
+        w.add_embedding_length(cfg["d_model"])
+        w.add_feed_forward_length(cfg["d_ff"])
+        w.add_block_count(cfg["num_layers"])
+        w.add_uint32("t5.decoder_block_count", cfg["num_decoder_layers"])
+        w.add_head_count(cfg["num_heads"])
+        w.add_key_length(cfg["d_kv"])
+        w.add_value_length(cfg["d_kv"])
+        w.add_layer_norm_eps(cfg["layer_norm_epsilon"])
+        w.add_layer_norm_rms_eps(cfg["layer_norm_epsilon"])
+        w.add_relative_attn_buckets_count(cfg["relative_attention_num_buckets"])
+        w.add_decoder_start_token_id(cfg["decoder_start_token_id"])
+        w.add_eos_token_id(cfg["eos_token_id"])
+        w.add_file_type(0)
+
+        def name(hf):
+            simple = {"shared.weight": "token_embd.weight", "lm_head.weight": "output.weight",
+                      "encoder.final_layer_norm.weight": "enc.output_norm.weight",
+                      "decoder.final_layer_norm.weight": "dec.output_norm.weight"}
+            if hf in simple:
+                return simple[hf]
+            stack, _, i, _, layer, part = hf[:-len(".weight")].split(".", 5)
+            s = "enc" if stack == "encoder" else "dec"
+            ff = "1" if s == "enc" else "2"
+            if layer == ff:
+                part = {"layer_norm": "ffn_norm", "DenseReluDense.wi_0": "ffn_gate", "DenseReluDense.wi_1": "ffn_up",
+                        "DenseReluDense.wi": "ffn_up", "DenseReluDense.wo": "ffn_down"}[part]
+            elif layer == "0":
+                part = {"layer_norm": "attn_norm", "SelfAttention.relative_attention_bias": "attn_rel_b"}.get(
+                    part, "attn_" + part.split(".")[-1])
+            else:
+                part = {"layer_norm": "cross_attn_norm"}.get(part, "cross_attn_" + part.split(".")[-1])
+            return f"{s}.blk.{i}.{part}.weight"
+
+        for hf, t in st.items():
+            w.add_tensor(name(hf), t.astype("float32"))
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        print(f"tiny_{fam}.gguf:", gated, len(st), "tensors")
+
+
+UNIGRAM_TEXTS = [
+    "Hello world, this is T5.",
+    "translate English to German: The house is wonderful.",
+    "สวัสดีครับ วันนี้อากาศดีมาก",
+    "ภาษาไทยไม่มีช่องว่างระหว่างคำ",
+    "Ｆｕｌｌ－ｗｉｄｔｈ ＡＢＣ １２３ and ① ② ﬁ ligature",
+    "numbers 3.14159 and 2026-12-08, emoji 😀🎉👍🏽",
+    "  leading and   many   spaces  ",
+    "café naïve résumé Ångström",
+    "unknown 漢字 and ☃ snowman",
+    "",
+]
+
+
+def unigram():
+    """A small SentencePiece Unigram model trained here (nmt_nfkc normalization,
+    whose precompiled charsmap tokenizer.json carries), as T5 and its kin use,
+    the same model as transformers' T5TokenizerFast writes it (tokenizer.json)
+    and as llama.cpp's converter keeps it in a GGUF file (vocab, scores, token
+    types and the charsmap), and the token numbers sentencepiece gives each of
+    UNIGRAM_TEXTS (no </s> added), which the fast tokenizer must agree with."""
+    import json
+    import gguf
+    import sentencepiece as spm
+    import transformers as tf
+
+    out = os.path.join(HERE, "tiny_unigram")
+    os.makedirs(out, exist_ok=True)
+    corpus = os.path.join(out, "corpus.txt")
+    lines = UNIGRAM_TEXTS[:-1] * 3 + [
+        "The quick brown fox jumps over the lazy dog.", "Machine learning in BASIC is fun.",
+        "ทดสอบการตัดคำภาษาไทยด้วยโมเดลขนาดเล็ก", "ตัวเลข ๑๒๓ และ 456", "summarize: a short text about models.",
+        "question: what is the capital of France? context: Paris is the capital.",
+    ] * 5
+    with open(corpus, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    prefix = os.path.join(out, "spiece")
+    spm.SentencePieceTrainer.train(input=corpus, model_prefix=prefix, vocab_size=150, model_type="unigram",
+                                   character_coverage=0.98, pad_id=0, eos_id=1, unk_id=2, bos_id=-1,
+                                   normalization_rule_name="nmt_nfkc", minloglevel=2)
+    os.remove(corpus)
+    os.remove(prefix + ".vocab")
+    sp = spm.SentencePieceProcessor(model_file=prefix + ".model")
+    # transformers' own converter from the sentencepiece model, as T5's
+    # tokenizer.json files on the Hub were made (no <extra_id_N> added here)
+    from transformers.convert_slow_tokenizer import T5Converter
+
+    class Slow:
+        vocab_file = prefix + ".model"
+        _extra_ids = 0
+
+        def convert_tokens_to_ids(self, token):
+            return sp.piece_to_id(token)
+
+    tok = T5Converter(Slow()).converted()
+    tok.save(os.path.join(out, "tokenizer.json"))
+    expected = []
+    for text in UNIGRAM_TEXTS:
+        ids = sp.encode(text)
+        fast = tok.encode(text, add_special_tokens=False).ids
+        assert ids == fast, (text, ids, fast)
+        expected.append({"text": text, "ids": ids, "decoded": sp.decode(ids)})
+    with open(os.path.join(out, "expected.json"), "w", encoding="utf-8") as f:
+        json.dump(expected, f, ensure_ascii=False, indent=1)
+
+    # llama.cpp's T5 vocabulary: tokenizer.ggml.model "t5", the pieces, their
+    # scores and types (1 normal, 2 unknown, 3 control, 6 byte), and the charsmap
+    proto = sp.serialized_model_proto()
+    from sentencepiece import sentencepiece_model_pb2 as pb
+    m = pb.ModelProto()
+    m.ParseFromString(proto)
+    w = gguf.GGUFWriter(os.path.join(out, "vocab.gguf"), "t5")
+    w.add_tokenizer_model("t5")
+    kinds = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6}
+    w.add_token_list([p.piece.encode("utf-8") for p in m.pieces])
+    w.add_token_scores([p.score for p in m.pieces])
+    w.add_token_types([kinds.get(p.type, 1) for p in m.pieces])
+    w.add_add_space_prefix(m.normalizer_spec.add_dummy_prefix)
+    w.add_remove_extra_whitespaces(m.normalizer_spec.remove_extra_whitespaces)
+    w.add_precompiled_charsmap(m.normalizer_spec.precompiled_charsmap)
+    w.add_unk_token_id(2)
+    w.add_eos_token_id(1)
+    w.add_pad_token_id(0)
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    os.remove(prefix + ".model")
+    print("tiny_unigram:", sorted(os.listdir(out)), len(m.pieces), "pieces")
+
+
 PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "decoders": tiny_decoders,
          "tokenizers": tokenizers_newer, "gguf": gguf_files, "templates": chat_templates, "mixtral": tiny_mixtral,
          "rope": rope_scaling, "gguf_lowbit": gguf_lowbit, "gemma23": tiny_gemma23, "deepseek": tiny_deepseek,
@@ -2004,9 +3023,10 @@ PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "dec
          "deepseek_yarn": lambda: tiny_deepseek({"deepseek_v3_yarn"}),
          "gguf_k": lambda: gguf_lowbit({"q4_k", "q5_k", "q6_k"}),
          "lora_deepseek": lambda: lora_reference(["deepseek_v2", "deepseek_v3"]),
-         "lora": lora_reference, "lora_experts": lora_experts}
+         "lora": lora_reference, "lora_experts": lora_experts, "falcon": tiny_falcon,
+         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "rwkv": tiny_rwkv, "unigram": unigram, "gemma3_vision": tiny_gemma3_vision, "gemma3_vision_gguf": gemma3_vision_gguf, "llava": tiny_llava, "llava_gguf": llava_gguf, "qwen2_vl": tiny_qwen2_vl, "qwen2_vl_gguf": qwen2_vl_gguf}
 # made only when named: a real model, and parts of others that remake only what is new
-ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts"}
+ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts", "lora_falcon"}
 
 if __name__ == "__main__":
     import sys

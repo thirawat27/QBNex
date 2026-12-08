@@ -90,6 +90,7 @@ DECLARE LIBRARY
     FUNCTION qb_ml_llm_bot_tool_args&& (BYVAL b AS _INTEGER64)
     FUNCTION qb_ml_llm_bot_tool_result& (BYVAL b AS _INTEGER64, BYVAL tp AS _OFFSET, BYVAL tl AS _INTEGER64)
     FUNCTION qb_ml_llm_bot_continue&& (BYVAL b AS _INTEGER64)
+    FUNCTION qb_ml_llm_bot_picture& (BYVAL b AS _INTEGER64, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
     FUNCTION qb_ml_llm_serve_open&& (BYVAL port AS LONG, BYVAL lp AS _OFFSET, BYVAL ll AS _INTEGER64, BYVAL kp AS _OFFSET, BYVAL kl AS _INTEGER64, BYVAL np AS _OFFSET, BYVAL nl AS _INTEGER64)
     FUNCTION qb_ml_llm_serve_address&& (BYVAL s AS _INTEGER64)
     FUNCTION qb_ml_llm_serve_step&& (BYVAL s AS _INTEGER64, BYVAL b AS _INTEGER64, BYVAL wait_ms AS LONG)
@@ -748,7 +749,9 @@ SUB AI_Timeout (b AS AI, seconds AS LONG)
     AIx_Setting b, "timeout", LTRIM$(STR$(seconds))
 END SUB
 
-' Any other setting: top_k, top_p, device (cpu/gpu), quantize (q8_0), progress (off),
+' Any other setting: top_k, top_p, repetition_penalty (a model on this computer:
+' 1 is off, 1.1 stops a small model saying the same thing over and over),
+' device (cpu/gpu), quantize (q8_0), progress (off),
 ' for bot.Serve: listen (the address, 0.0.0.0 for the network), api_key,
 ' and for bot.Train: lora_rank, lora_alpha, lora_targets, learning_rate, batch.
 SUB AI_Option (b AS AI, nm AS STRING, value AS STRING)
@@ -756,17 +759,18 @@ SUB AI_Option (b AS AI, nm AS STRING, value AS STRING)
     n = LCASE$(LTRIM$(RTRIM$(nm)))
     ' a misspelled name is reported now, not at the first question
     SELECT CASE n
-        CASE "temperature", "max_tokens", "top_k", "top_p", "key", "base_url", "timeout", "device", "quantize", "progress", "listen", "api_key", "lora_rank", "lora_alpha", "lora_targets", "learning_rate", "batch"
+        CASE "temperature", "max_tokens", "top_k", "top_p", "repetition_penalty", "key", "base_url", "timeout", "device", "quantize", "progress", "listen", "api_key", "lora_rank", "lora_alpha", "lora_targets", "learning_rate", "batch"
             AIx_Setting b, n, value
         CASE ELSE
-            AIx_Set b, "unknown setting " + CHR$(34) + nm + CHR$(34) + "; known: temperature, max_tokens, top_k, top_p, key, base_url, timeout, device, quantize, progress, listen, api_key, lora_rank, lora_alpha, lora_targets, learning_rate, batch"
+            AIx_Set b, "unknown setting " + CHR$(34) + nm + CHR$(34) + "; known: temperature, max_tokens, top_k, top_p, repetition_penalty, key, base_url, timeout, device, quantize, progress, listen, api_key, lora_rank, lora_alpha, lora_targets, learning_rate, batch"
     END SELECT
 END SUB
 
 ' ---------------------------------------------------------------- the conversation
 
 ' Attaches a picture (.png .jpg .gif .webp, or an http(s) URL) to the next
-' question; call it again for more. Online services only.
+' question; call it again for more. A model on this computer takes .png .jpg
+' .bmp files, and only one that sees pictures (Gemma 3, 4B or larger, LLaVA 1.5 or Qwen2-VL).
 SUB AI_Image (b AS AI, pth AS STRING)
     DIM r AS LONG
     IF AIx_Ready&(b) = 0 THEN EXIT SUB
@@ -774,7 +778,8 @@ SUB AI_Image (b AS AI, pth AS STRING)
         r = qb_ext_chat_image&(b.AiHandle, _OFFSET(pth), LEN(pth))
         AIx_Check b
     ELSE
-        AIx_Set b, "this model cannot see images: use an API service such as anthropic"
+        r = qb_ml_llm_bot_picture&(b.AiHandle, _OFFSET(pth), LEN(pth))
+        AIx_Check b
     END IF
 END SUB
 

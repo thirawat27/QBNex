@@ -51,8 +51,8 @@ DECLARE LIBRARY
     FUNCTION qb_ml_llm_save_gpt2& (BYVAL m AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
     FUNCTION qb_ml_llm_context& (BYVAL m AS LONG)
     FUNCTION qb_ml_llm_add& (BYVAL m AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64)
-    FUNCTION qb_ml_llm_generate&& (BYVAL m AS LONG, BYVAL tok AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64, BYVAL maxNew AS LONG, BYVAL temperature AS DOUBLE, BYVAL topK AS LONG, BYVAL topP AS DOUBLE)
-    FUNCTION qb_ml_llm_generate_ids& (BYVAL m AS LONG, BYVAL ids AS LONG, BYVAL maxNew AS LONG, BYVAL temperature AS DOUBLE, BYVAL topK AS LONG, BYVAL topP AS DOUBLE, BYVAL stopId AS LONG)
+    FUNCTION qb_ml_llm_generate&& (BYVAL m AS LONG, BYVAL tok AS LONG, BYVAL p AS _OFFSET, BYVAL l AS _INTEGER64, BYVAL maxNew AS LONG, BYVAL temperature AS DOUBLE, BYVAL topK AS LONG, BYVAL topP AS DOUBLE, BYVAL repeatPenalty AS DOUBLE)
+    FUNCTION qb_ml_llm_generate_ids& (BYVAL m AS LONG, BYVAL ids AS LONG, BYVAL maxNew AS LONG, BYVAL temperature AS DOUBLE, BYVAL topK AS LONG, BYVAL topP AS DOUBLE, BYVAL repeatPenalty AS DOUBLE, BYVAL stopId AS LONG)
     FUNCTION qb_ml_llm_train_text# (BYVAL m AS LONG, BYVAL o AS LONG, BYVAL ids AS LONG, BYVAL iters AS LONG, BYVAL batch AS LONG, BYVAL context AS LONG, BYVAL clip AS DOUBLE)
     FUNCTION qb_ml_llm_eval_text# (BYVAL m AS LONG, BYVAL ids AS LONG, BYVAL iters AS LONG, BYVAL batch AS LONG, BYVAL context AS LONG)
     FUNCTION qb_ml_llm_batch& (BYVAL ids AS LONG, BYVAL batch AS LONG, BYVAL context AS LONG)
@@ -214,16 +214,18 @@ END FUNCTION
 
 ' The text that follows prompt, up to maxTokens tokens. temperature 0 always
 ' takes the most likely token; topK keeps the k most likely (0: all); topP
-' keeps the most likely tokens that add up to that probability (1: all).
+' keeps the most likely tokens that add up to that probability (1: all);
+' repeatPenalty above 1 makes the tokens already written less likely, so a
+' small model stops saying the same thing over and over (1: off, 1.1 light).
 ' Tensor_Seed makes it repeatable. Stops at the model's end-of-text token.
 ' tok 0 uses the model's own tokenizer.
-FUNCTION LLM_Generate$ (model AS LONG, tok AS LONG, prompt AS STRING, maxTokens AS LONG, OPTIONAL temperature AS DOUBLE = 1, OPTIONAL topK AS LONG = 0, OPTIONAL topP AS DOUBLE = 1)
-    LLM_Generate$ = MLx_Text$(qb_ml_llm_generate&&(model, tok, _OFFSET(prompt), LEN(prompt), maxTokens, temperature, topK, topP))
+FUNCTION LLM_Generate$ (model AS LONG, tok AS LONG, prompt AS STRING, maxTokens AS LONG, OPTIONAL temperature AS DOUBLE = 1, OPTIONAL topK AS LONG = 0, OPTIONAL topP AS DOUBLE = 1, OPTIONAL repeatPenalty AS DOUBLE = 1)
+    LLM_Generate$ = MLx_Text$(qb_ml_llm_generate&&(model, tok, _OFFSET(prompt), LEN(prompt), maxTokens, temperature, topK, topP, repeatPenalty))
 END FUNCTION
 
 ' The token numbers ids followed by up to maxTokens more (stopping after stopId when it is 0 or more).
-FUNCTION LLM_GenerateIds& (model AS LONG, ids AS LONG, maxTokens AS LONG, OPTIONAL temperature AS DOUBLE = 1, OPTIONAL topK AS LONG = 0, OPTIONAL topP AS DOUBLE = 1, OPTIONAL stopId AS LONG = -1)
-    LLM_GenerateIds& = MLx_H&(qb_ml_llm_generate_ids&(model, ids, maxTokens, temperature, topK, topP, stopId))
+FUNCTION LLM_GenerateIds& (model AS LONG, ids AS LONG, maxTokens AS LONG, OPTIONAL temperature AS DOUBLE = 1, OPTIONAL topK AS LONG = 0, OPTIONAL topP AS DOUBLE = 1, OPTIONAL stopId AS LONG = -1, OPTIONAL repeatPenalty AS DOUBLE = 1)
+    LLM_GenerateIds& = MLx_H&(qb_ml_llm_generate_ids&(model, ids, maxTokens, temperature, topK, topP, repeatPenalty, stopId))
 END FUNCTION
 
 ' ---------------------------------------------------------------- training

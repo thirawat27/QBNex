@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use super::bot::{LocalBot, Served};
+use super::bot::{LocalBot, Part, Served};
 use crate::autograd::Graph;
 
 /// The largest request body taken (a long conversation fits easily).
@@ -128,6 +128,10 @@ impl Server {
             return match bot.serve(g, &body, &mut |_| true) {
                 Ok(s) => {
                     let mut message = json!({"role": "assistant", "content": s.text});
+                    if !s.reasoning.is_empty() {
+                        // where llama.cpp and DeepSeek's API put it
+                        message["reasoning_content"] = json!(s.reasoning);
+                    }
                     if !s.calls.is_empty() {
                         message["tool_calls"] = tool_calls(&s, false);
                     }
@@ -154,8 +158,12 @@ impl Server {
             true
         };
         let r = {
-            let mut emit = |piece: &str| {
-                let ok = start(out) && send_event(out, &chunk(json!({"content": piece}), Value::Null));
+            let mut emit = |part: Part| {
+                let delta = match part {
+                    Part::Reasoning(t) => json!({"reasoning_content": t}),
+                    Part::Text(t) => json!({"content": t}),
+                };
+                let ok = start(out) && send_event(out, &chunk(delta, Value::Null));
                 gone |= !ok;
                 ok
             };
@@ -291,7 +299,7 @@ fn read_request(r: &mut impl BufRead) -> Result<Request, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::bot::tests::bot;
+    use crate::llm::bot::tests::{bot, thinking_bot};
     use std::io::Read;
     use std::sync::mpsc;
 
@@ -378,6 +386,33 @@ mod tests {
         assert!(bad.starts_with("HTTP/1.1 400") && bad.contains("messages"), "{bad}");
         let missing = exchange(&mut server, &mut b, &mut g, "GET /nothing HTTP/1.1", "");
         assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+    }
+
+    #[test]
+    fn served_reasoning_goes_apart_from_the_answer() {
+        // what Qwen 3 and DeepSeek-R1 write in <think> tags is sent as
+        // reasoning_content, as llama.cpp does, and never in content
+        let mut g = Graph::new();
+        let mut b = thinking_bot(&mut g);
+        let mut server = Server::open(0, "", "", "").unwrap();
+        let ask = r#"{"messages":[{"role":"user","content":"a"}],"temperature":0,"max_tokens":40}"#;
+        let r = exchange(&mut server, &mut b, &mut g, "POST /v1/chat/completions HTTP/1.1", ask);
+        let v: Value = serde_json::from_str(body_of(&r)).unwrap();
+        let m = &v["choices"][0]["message"];
+        assert_eq!(m["content"], "ok", "{r}");
+        assert_eq!(m["reasoning_content"], "hm", "{r}");
+
+        let streamed = ask.replace("\"max_tokens\":40", "\"max_tokens\":40,\"stream\":true");
+        let r = exchange(&mut server, &mut b, &mut g, "POST /v1/chat/completions HTTP/1.1", &streamed);
+        let (mut text, mut thought) = (String::new(), String::new());
+        for data in body_of(&r).lines().filter_map(|l| l.strip_prefix("data: ")).filter(|d| *d != "[DONE]") {
+            let c: Value = serde_json::from_str(data).unwrap();
+            let d = &c["choices"][0]["delta"];
+            text.push_str(d["content"].as_str().unwrap_or_default());
+            thought.push_str(d["reasoning_content"].as_str().unwrap_or_default());
+        }
+        assert_eq!(text, "ok", "{r}");
+        assert_eq!(thought, "hm", "{r}");
     }
 
     #[test]

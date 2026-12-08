@@ -29,12 +29,21 @@ mod gpu;
 pub mod lora;
 #[path = "mla.rs"]
 mod mla;
+#[path = "rwkv.rs"]
+mod rwkv;
+#[path = "picture.rs"]
+pub mod picture;
+#[path = "ssm.rs"]
+mod ssm;
 #[path = "decoder_train.rs"]
 pub mod train;
 
 /// One Transformer block: attention, then the gated feed-forward part.
 pub struct Layer {
     attn_norm: Vec<f32>,
+    /// The biases of the two norms when they are LayerNorms (Falcon).
+    attn_norm_b: Option<Vec<f32>>,
+    ffn_norm_b: Option<Vec<f32>>,
     q: Matrix,
     k: Matrix,
     v: Matrix,
@@ -53,10 +62,53 @@ pub struct Layer {
     gate: Matrix,
     up: Matrix,
     down: Matrix,
+    /// The feed-forward part's biases (falcon-rw): after `gate` and after `down`.
+    gate_bias: Option<Vec<f32>>,
+    down_bias: Option<Vec<f32>>,
     moe: Option<Moe>,
     /// DeepSeek's latent attention (then `q` is its direct query projection, or
     /// 0x0, and `k` and `v` are 0x0).
     mla: Option<mla::MlaWeights>,
+    /// Mamba's mixer, in place of attention and the feed-forward part (whose
+    /// matrices are then 0x0); `attn_norm` is the norm before it.
+    ssm: Option<ssm::SsmWeights>,
+    /// RWKV-4's time and channel mixing, in place of attention and the
+    /// feed-forward part (whose matrices are then 0x0), with their own norms.
+    rwkv: Option<rwkv::RwkvWeights>,
+}
+
+impl Layer {
+    /// A Mamba block (its norm and mixer) or an RWKV block, every attention and feed-forward matrix 0x0.
+    fn mixer(attn_norm: Vec<f32>, ssm: Option<ssm::SsmWeights>, rwkv: Option<rwkv::RwkvWeights>) -> Layer {
+        let none = || Matrix::from_f32(0, 0, Vec::new());
+        Layer {
+            attn_norm,
+            attn_norm_b: None,
+            ffn_norm_b: None,
+            q: none(),
+            k: none(),
+            v: none(),
+            o: none(),
+            q_bias: None,
+            k_bias: None,
+            v_bias: None,
+            o_bias: None,
+            q_norm: None,
+            k_norm: None,
+            ffn_norm: Vec::new(),
+            post_attn_norm: None,
+            post_ffn_norm: None,
+            gate: none(),
+            up: none(),
+            down: none(),
+            gate_bias: None,
+            down_bias: None,
+            moe: None,
+            mla: None,
+            ssm,
+            rwkv,
+        }
+    }
 }
 
 /// One expert of a mixture: a gated feed-forward part of its own.
@@ -105,6 +157,8 @@ pub struct Decoder {
     embed: Matrix,
     layers: Vec<Layer>,
     norm: Vec<f32>,
+    /// The final norm's bias when it is a LayerNorm (Falcon).
+    norm_b: Option<Vec<f32>>,
     /// The output layer; `None` uses the token embedding (tied weights).
     head: Option<Matrix>,
     /// The rotation within the trained length (and past it, for the scalings
@@ -116,6 +170,8 @@ pub struct Decoder {
     rope_local: Option<RopeTables>,
     /// The checkpoint also had a vision part, which was not loaded.
     pub text_only: bool,
+    /// The picture encoder of a model that sees pictures (Gemma 3, LLaVA).
+    pub vision: Option<Arc<picture::Vision>>,
     /// A copy of the weights on the GPU, made by [`Decoder::to_device`].
     gpu: RwLock<Option<Arc<gpu::GpuWeights>>>,
     /// The adapter added to the projections, if any ([`Decoder::set_lora`]).
@@ -136,6 +192,8 @@ struct InUse {
 /// dozen sines next to millions of multiply-adds, while a table for a whole
 /// 128k context would cost tens of megabytes and a slower load.
 const ROPE_TABLE: usize = 8192;
+/// The most positions of a prompt that go through the model in one pass.
+const PREFILL_CHUNK: usize = 512;
 
 /// The rotation speed of each pair, and cos and sin of every (position, pair)
 /// up to [`ROPE_TABLE`] positions, multiplied by the attention factor.
@@ -149,6 +207,10 @@ pub(super) struct RopeTables {
 impl RopeTables {
     fn new(inv_freq: Vec<f32>, scale: f32, positions: usize) -> RopeTables {
         let half = inv_freq.len();
+        if half == 0 {
+            // nothing rotates (Mamba)
+            return RopeTables { inv_freq, scale, cos: Vec::new(), sin: Vec::new() };
+        }
         let (mut cos, mut sin) = (vec![0.0f32; positions * half], vec![0.0f32; positions * half]);
         for (p, (c, s)) in cos.chunks_exact_mut(half).zip(sin.chunks_exact_mut(half)).enumerate() {
             angles(&inv_freq, scale, p, c, s);
@@ -193,17 +255,29 @@ pub struct DecoderCache {
     /// the trained one, and its cos and sin tables on the GPU.
     rope: Option<RopeTables>,
     grope: Option<(Arc<Buf>, Arc<Buf>)>,
+    /// Each block's state, for a Mamba model (then `k` and `v` are empty).
+    ssm: Vec<ssm::SsmState>,
+    /// Each block's state, for an RWKV model (then `k` and `v` are empty).
+    rwkv: Vec<rwkv::RwkvState>,
+    /// What the next position turns by, less its place in the cache: after a
+    /// Qwen2-VL picture the text goes on from the picture's last row or
+    /// column, not from its token count.
+    shift: i64,
 }
 
 impl DecoderCache {
     /// Forgets every position (the buffers stay).
     pub fn clear(&mut self) {
         self.len = 0;
+        self.shift = 0;
     }
 }
 
 #[derive(Default)]
 struct Scratch {
+    /// Qwen2-VL's rotation of the pass's positions.
+    mcos: Vec<f32>,
+    msin: Vec<f32>,
     x: Vec<f32>,
     xn: Vec<f32>,
     q: Vec<f32>,
@@ -211,6 +285,8 @@ struct Scratch {
     v: Vec<f32>,
     att: Vec<f32>,
     o: Vec<f32>,
+    /// The attention's output, kept until the feed-forward part's joins it (Falcon).
+    side: Vec<f32>,
     gate: Vec<f32>,
     up: Vec<f32>,
     cos: Vec<f32>,
@@ -219,6 +295,8 @@ struct Scratch {
     sin_local: Vec<f32>,
     moe: MoeScratch,
     mla: mla::MlaScratch,
+    ssm: ssm::SsmScratch,
+    rwkv: rwkv::RwkvScratch,
     /// An adapter's x·Aᵀ.
     lora_u: Vec<f32>,
 }
@@ -325,6 +403,53 @@ fn rms_norm(x: &[f32], w: &[f32], eps: f32, plus_one: bool, out: &mut [f32]) {
     }
 }
 
+/// LayerNorm of each row: `(x - mean) / sqrt(variance + eps) * w + b`.
+pub(super) fn layer_norm(x: &[f32], w: &[f32], b: Option<&[f32]>, eps: f32, out: &mut [f32]) {
+    let n = w.len();
+    for (row, dst) in x.chunks_exact(n).zip(out.chunks_exact_mut(n)) {
+        let mean = row.iter().sum::<f32>() / n as f32;
+        let var = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n as f32;
+        let inv = 1.0 / (var + eps).sqrt();
+        for (i, (d, &v)) in dst.iter_mut().zip(row).enumerate() {
+            *d = (v - mean) * inv * w[i] + b.map_or(0.0, |b| b[i]);
+        }
+    }
+}
+
+/// A model's norm of each row of `x`: RMSNorm, or LayerNorm with bias `b` for a model that has those.
+pub(super) fn norm_rows(c: &DecoderConfig, x: &[f32], w: &[f32], b: Option<&[f32]>, out: &mut [f32]) {
+    if c.layer_norm {
+        layer_norm(x, w, b, c.eps, out);
+    } else {
+        rms_norm(x, w, c.eps, c.norm_plus_one, out);
+    }
+}
+
+/// The error function to within 1.5e-7 (Abramowitz and Stegun 7.1.26).
+pub(super) fn erf(x: f32) -> f32 {
+    let (s, x) = (x.signum(), x.abs() as f64);
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let p = t * (0.254_829_592 + t * (-0.284_496_736 + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    s * (1.0 - p * (-x * x).exp()) as f32
+}
+
+/// GELU with the error function: `x * Φ(x)`.
+pub(super) fn gelu_erf(x: f32) -> f32 {
+    0.5 * x * (1.0 + erf(x * std::f32::consts::FRAC_1_SQRT_2))
+}
+
+/// The activation of each value of a feed-forward part without a gate.
+fn activate_alone(act: Act, x: &mut [f32]) {
+    match act {
+        Act::Gelu => x.iter_mut().for_each(|v| *v = gelu_erf(*v)),
+        Act::Silu => x.iter_mut().for_each(|v| *v /= 1.0 + (-*v).exp()),
+        Act::GeluTanh => {
+            const C: f32 = 0.797_884_6; // sqrt(2 / pi)
+            x.iter_mut().for_each(|v| *v = 0.5 * *v * (1.0 + (C * (*v + 0.044715 * *v * *v * *v)).tanh()));
+        }
+    }
+}
+
 fn rms_norm_in_place(x: &mut [f32], w: &[f32], eps: f32, plus_one: bool) {
     let n = w.len();
     for row in x.chunks_exact_mut(n) {
@@ -394,6 +519,11 @@ fn activate(act: Act, gate: &mut [f32], up: &[f32]) {
             for (g, &u) in gate.iter_mut().zip(up) {
                 let x = *g;
                 *g = 0.5 * x * (1.0 + (C * (x + 0.044715 * x * x * x)).tanh()) * u;
+            }
+        }
+        Act::Gelu => {
+            for (g, &u) in gate.iter_mut().zip(up) {
+                *g = gelu_erf(*g) * u;
             }
         }
     }
@@ -594,6 +724,8 @@ type ExpertParts = [Option<Matrix>; 3];
 #[derive(Default)]
 struct Parts {
     attn_norm: Option<Vec<f32>>,
+    attn_norm_b: Option<Vec<f32>>,
+    ffn_norm_b: Option<Vec<f32>>,
     q: Option<Matrix>,
     k: Option<Matrix>,
     v: Option<Matrix>,
@@ -610,6 +742,8 @@ struct Parts {
     gate: Option<Matrix>,
     up: Option<Matrix>,
     down: Option<Matrix>,
+    gate_bias: Option<Vec<f32>>,
+    down_bias: Option<Vec<f32>>,
     router: Option<Matrix>,
     /// As many as the config has experts (none in a dense model).
     experts: Vec<ExpertParts>,
@@ -625,6 +759,8 @@ struct Parts {
     /// GGUF splits kv_b per head into key rows (stored turned) and value rows.
     k_b: Option<Vec<Matrix>>,
     v_b: Option<Vec<Matrix>>,
+    ssm: ssm::SsmParts,
+    rwkv: rwkv::RwkvParts,
 }
 
 fn kind_of(t: &RawTensor) -> Result<WKind> {
@@ -636,7 +772,7 @@ fn kind_of(t: &RawTensor) -> Result<WKind> {
     })
 }
 
-fn matrix(t: RawTensor) -> Result<Matrix> {
+pub(super) fn matrix(t: RawTensor) -> Result<Matrix> {
     let kind = kind_of(&t)?;
     let &[rows, cols] = t.shape.as_slice() else { bail!("tensor \"{}\" has {} axes, a weight matrix has 2", t.name, t.shape.len()) };
     Matrix::new(kind, rows, cols, t.bytes).map_err(|e| MlError(format!("tensor \"{}\": {e}", t.name)))
@@ -677,7 +813,7 @@ fn check_experts(cfg: &DecoderConfig) -> Result<()> {
     Ok(())
 }
 
-fn vector(t: RawTensor) -> Result<Vec<f32>> {
+pub(super) fn vector(t: RawTensor) -> Result<Vec<f32>> {
     let kind = kind_of(&t)?;
     let &[n] = t.shape.as_slice() else { bail!("tensor \"{}\" has {} axes, a norm or bias has 1", t.name, t.shape.len()) };
     Ok(Matrix::new(kind, 1, n, t.bytes)?.row(0))
@@ -685,7 +821,7 @@ fn vector(t: RawTensor) -> Result<Vec<f32>> {
 
 /// The matrix in the kind asked for at load (`quant`); rows that are not a
 /// whole number of blocks stay as they are.
-fn convert(m: Matrix, quant: Option<WKind>) -> Result<Matrix> {
+pub(super) fn convert(m: Matrix, quant: Option<WKind>) -> Result<Matrix> {
     match quant {
         Some(WKind::Q8_0) if m.cols.is_multiple_of(32) => m.to_q8_0(),
         _ => Ok(m),
@@ -697,6 +833,87 @@ fn hf_name(layer: Option<usize>, s: &str) -> String {
         Some(i) => format!("model.layers.{i}.{s}"),
         None => s.to_string(),
     }
+}
+
+/// A tensor's name in a Falcon checkpoint from the Llama name the loader uses.
+fn falcon_name(layer: Option<usize>, s: &str) -> String {
+    let f = match s {
+        "model.embed_tokens.weight" => "word_embeddings.weight",
+        "model.norm.weight" => "ln_f.weight",
+        "model.norm.bias" => "ln_f.bias",
+        "lm_head.weight" => return s.to_string(),
+        "input_layernorm.weight" => "input_layernorm.weight (or ln_attn.weight)",
+        "input_layernorm.bias" => "input_layernorm.bias (or ln_attn.bias)",
+        "post_attention_layernorm.weight" => "ln_mlp.weight",
+        "post_attention_layernorm.bias" => "ln_mlp.bias",
+        "self_attn.q_proj.weight" | "self_attn.k_proj.weight" | "self_attn.v_proj.weight" => "self_attention.query_key_value.weight",
+        "self_attn.q_proj.bias" | "self_attn.k_proj.bias" | "self_attn.v_proj.bias" => "self_attention.query_key_value.bias",
+        "self_attn.o_proj.weight" => "self_attention.dense.weight",
+        "self_attn.o_proj.bias" => "self_attention.dense.bias",
+        "mlp.gate_proj.weight" => "mlp.dense_h_to_4h.weight",
+        "mlp.gate_proj.bias" => "mlp.dense_h_to_4h.bias",
+        "mlp.down_proj.weight" => "mlp.dense_4h_to_h.weight",
+        "mlp.down_proj.bias" => "mlp.dense_4h_to_h.bias",
+        other => other,
+    };
+    match layer {
+        Some(i) => format!("transformer.h.{i}.{f}"),
+        None => format!("transformer.{f}"),
+    }
+}
+
+/// A tensor's name in a Mamba checkpoint from the name the loader uses.
+fn mamba_name(layer: Option<usize>, s: &str) -> String {
+    let m = match s {
+        "model.embed_tokens.weight" => "embeddings.weight",
+        "model.norm.weight" => "norm_f.weight",
+        "lm_head.weight" => return s.to_string(),
+        "input_layernorm.weight" => "norm.weight",
+        other => other,
+    };
+    match layer {
+        Some(i) => format!("backbone.layers.{i}.{m}"),
+        None => format!("backbone.{m}"),
+    }
+}
+
+/// A tensor's name in an RWKV checkpoint from the name the loader uses.
+fn rwkv_name(layer: Option<usize>, s: &str) -> String {
+    let m = match s {
+        "model.embed_tokens.weight" => "embeddings.weight",
+        "model.norm.weight" => "ln_out.weight",
+        "model.norm.bias" => "ln_out.bias",
+        "lm_head.weight" => return "head.weight".to_string(),
+        other => other,
+    };
+    match layer {
+        Some(i) => format!("rwkv.blocks.{i}.{m}"),
+        None => format!("rwkv.{m}"),
+    }
+}
+
+/// Every value of a tensor of any number of axes, in order.
+fn flat(t: RawTensor) -> Result<Vec<f32>> {
+    let kind = kind_of(&t)?;
+    let n = t.shape.iter().product::<usize>();
+    Ok(Matrix::new(kind, 1, n, t.bytes).map_err(|e| MlError(format!("tensor \"{}\": {e}", t.name)))?.row(0))
+}
+
+/// Falcon's fused `query_key_value` split into queries, keys and values. Its
+/// rows are `kv` groups, each the group's query heads then one key head and
+/// one value head (one group for Falcon 7B, a group per head without
+/// multi-query, which is the same layout); the query heads keep their order.
+fn falcon_qkv(m: &Matrix, heads: usize, kv: usize, hd: usize) -> Result<(Matrix, Matrix, Matrix)> {
+    let g = heads / kv;
+    let per = (g + 2) * hd;
+    if m.rows != kv * per {
+        bail!("has {} rows, the config says {}", m.rows, kv * per);
+    }
+    let pick = |off: usize, n: usize| {
+        let parts: Vec<Matrix> = (0..kv).map(|i| m.rows_slice(i * per + off, i * per + off + n)).collect();
+        Matrix::concat_rows(&parts).ok_or_else(|| MlError("cannot be split into queries, keys and values".into()))
+    };
+    Ok((pick(0, g * hd)?, pick(g * hd, hd)?, pick((g + 1) * hd, hd)?))
 }
 
 /// A tensor's name in a GGUF file from its Hugging Face name.
@@ -712,7 +929,10 @@ fn gguf_name(layer: Option<usize>, s: &str) -> String {
         "model.norm.weight" => "output_norm.weight",
         "lm_head.weight" => "output.weight",
         "input_layernorm.weight" => "attn_norm.weight",
+        "input_layernorm.bias" => "attn_norm.bias",
         "post_attention_layernorm.weight" => "ffn_norm.weight",
+        "post_attention_layernorm.bias" => "ffn_norm.bias",
+        "model.norm.bias" => "output_norm.bias",
         "pre_feedforward_layernorm.weight" => "ffn_norm.weight",
         "post_feedforward_layernorm.weight" => "post_ffw_norm.weight",
         "self_attn.q_proj.weight" => "attn_q.weight",
@@ -738,6 +958,18 @@ fn gguf_name(layer: Option<usize>, s: &str) -> String {
         "mlp.shared_experts.gate_proj.weight" => "ffn_gate_shexp.weight",
         "mlp.shared_experts.up_proj.weight" => "ffn_up_shexp.weight",
         "mlp.shared_experts.down_proj.weight" => "ffn_down_shexp.weight",
+        "mixer.in_proj.weight" => "ssm_in.weight",
+        "mixer.in_proj.bias" => "ssm_in.bias",
+        "mixer.conv1d.weight" => "ssm_conv1d.weight",
+        "mixer.conv1d.bias" => "ssm_conv1d.bias",
+        "mixer.x_proj.weight" => "ssm_x.weight",
+        "mixer.dt_proj.weight" => "ssm_dt.weight",
+        "mixer.dt_proj.bias" | "mixer.dt_bias" => "ssm_dt.bias",
+        "mixer.A_log" => "ssm_a",
+        "mixer.D" => "ssm_d",
+        "mixer.norm.weight" => "ssm_norm.weight",
+        "mixer.out_proj.weight" => "ssm_out.weight",
+        "mixer.out_proj.bias" => "ssm_out.bias",
         other => other,
     };
     match layer {
@@ -775,24 +1007,146 @@ impl Decoder {
         let dir: PathBuf = if dir.is_dir() { dir.to_path_buf() } else { dir.parent().map_or_else(PathBuf::new, Path::to_path_buf) };
         let cfg_file = dir.join("config.json");
         let text = std::fs::read_to_string(&cfg_file).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
-        let v: Value = serde_json::from_str(&text).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
+        // Python's json writes Infinity and NaN (Mamba 2's time_step_limit), which JSON has not
+        let v: Value = serde_json::from_str(&text)
+            .or_else(|e| serde_json::from_str(&text.replace("-Infinity", "-3.4e38").replace("Infinity", "3.4e38").replace("NaN", "null")).map_err(|_| e))
+            .map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
         let cfg = config_from_hf(&v, &cfg_file)?;
         check_experts(&cfg).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?;
-        Decoder::load(cfg, &dir, quant).map_err(|e| MlError(format!("{}: {e}", dir.display())))
+        // the picture side of Gemma 3, LLaVA and Qwen2-VL; other models that see pictures load as text only
+        let mut vision = match (v["model_type"].as_str(), v.get("vision_config")) {
+            (Some("gemma3" | "llava" | "qwen2_vl"), Some(_)) => Some(picture::VisionConfig::from_hf(&v).map_err(|e| MlError(format!("{}: {e}", cfg_file.display())))?),
+            _ => None,
+        };
+        // Qwen2-VL's processor keeps its limits on a picture's size beside the model
+        if let (Some(vc), Ok(text)) = (vision.as_mut(), std::fs::read_to_string(dir.join("preprocessor_config.json")))
+            && let Ok(pre) = serde_json::from_str::<Value>(&text)
+        {
+            vc.set_area(&pre);
+        }
+        Decoder::load(cfg, &dir, quant, vision).map_err(|e| MlError(format!("{}: {e}", dir.display())))
     }
 
-    fn load(cfg: DecoderConfig, dir: &Path, quant: Option<WKind>) -> Result<Decoder> {
+    fn load(cfg: DecoderConfig, dir: &Path, quant: Option<WKind>, vision: Option<picture::VisionConfig>) -> Result<Decoder> {
         let (qd, kd) = (cfg.heads * cfg.head_dim, cfg.kv_heads * cfg.head_dim);
         let ne = cfg.experts.map_or(0, |e| e.0);
         let mut parts: Vec<Parts> = (0..cfg.layers).map(|_| Parts { experts: (0..ne).map(|_| ExpertParts::default()).collect(), ..Parts::default() }).collect();
-        let (mut embed, mut norm, mut head) = (None, None, None);
+        let (mut embed, mut norm, mut norm_b, mut head) = (None, None, None, None);
         let mut text_only = false;
+        let mut seen = picture::VisionParts::default();
         for_each_safetensor(dir, |t| {
             let full = t.name.clone();
+            if cfg.rwkv.is_some() {
+                match full.as_str() {
+                    "rwkv.embeddings.weight" => embed = Some(convert(matrix(t)?, quant)?),
+                    "rwkv.ln_out.weight" => norm = Some(vector(t)?),
+                    "rwkv.ln_out.bias" => norm_b = Some(vector(t)?),
+                    "head.weight" if !cfg.tied => head = Some(convert(matrix(t)?, quant)?),
+                    name => {
+                        let Some((i, what)) = name.strip_prefix("rwkv.blocks.").and_then(|r| r.split_once('.')) else { return Ok(()) };
+                        let Some(p) = i.parse::<usize>().ok().and_then(|i| parts.get_mut(i)) else { return Ok(()) };
+                        let r = &mut p.rwkv;
+                        match what {
+                            "pre_ln.weight" => r.pre_ln[0] = Some(vector(t)?),
+                            "pre_ln.bias" => r.pre_ln[1] = Some(vector(t)?),
+                            "ln1.weight" => r.ln1[0] = Some(vector(t)?),
+                            "ln1.bias" => r.ln1[1] = Some(vector(t)?),
+                            "ln2.weight" => r.ln2[0] = Some(vector(t)?),
+                            "ln2.bias" => r.ln2[1] = Some(vector(t)?),
+                            "attention.time_decay" => r.decay = Some(flat(t)?),
+                            "attention.time_first" => r.first = Some(flat(t)?),
+                            "attention.time_mix_key" => r.att_mix[0] = Some(flat(t)?),
+                            "attention.time_mix_value" => r.att_mix[1] = Some(flat(t)?),
+                            "attention.time_mix_receptance" => r.att_mix[2] = Some(flat(t)?),
+                            "attention.key.weight" => r.att[0] = Some(convert(matrix(t)?, quant)?),
+                            "attention.value.weight" => r.att[1] = Some(convert(matrix(t)?, quant)?),
+                            "attention.receptance.weight" => r.att[2] = Some(convert(matrix(t)?, quant)?),
+                            "attention.output.weight" => r.att[3] = Some(convert(matrix(t)?, quant)?),
+                            "feed_forward.time_mix_key" => r.ffn_mix[0] = Some(flat(t)?),
+                            "feed_forward.time_mix_receptance" => r.ffn_mix[1] = Some(flat(t)?),
+                            "feed_forward.key.weight" => r.ffn[0] = Some(convert(matrix(t)?, quant)?),
+                            "feed_forward.receptance.weight" => r.ffn[1] = Some(convert(matrix(t)?, quant)?),
+                            "feed_forward.value.weight" => r.ffn[2] = Some(convert(matrix(t)?, quant)?),
+                            _ => {}
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            if cfg.ssm.is_some() {
+                match full.as_str() {                    "backbone.embeddings.weight" | "backbone.embedding.weight" => embed = Some(convert(matrix(t)?, quant)?),
+                    "backbone.norm_f.weight" => norm = Some(vector(t)?),
+                    "lm_head.weight" if !cfg.tied => head = Some(convert(matrix(t)?, quant)?),
+                    name => {
+                        let Some((i, what)) = name.strip_prefix("backbone.layers.").and_then(|r| r.split_once('.')) else { return Ok(()) };
+                        let Some(p) = i.parse::<usize>().ok().and_then(|i| parts.get_mut(i)) else { return Ok(()) };
+                        let m = &mut p.ssm;
+                        match what {
+                            "norm.weight" => p.attn_norm = Some(vector(t)?),
+                            "mixer.in_proj.weight" => m.in_proj = Some(convert(matrix(t)?, quant)?),
+                            "mixer.in_proj.bias" => m.in_b = Some(vector(t)?),
+                            "mixer.conv1d.weight" => m.conv = Some(flat(t)?),
+                            "mixer.conv1d.bias" => m.conv_b = Some(vector(t)?),
+                            "mixer.x_proj.weight" => m.x_proj = Some(convert(matrix(t)?, quant)?),
+                            "mixer.dt_proj.weight" => m.dt_proj = Some(matrix(t)?),
+                            "mixer.dt_proj.bias" | "mixer.dt_bias" => m.dt_b = Some(vector(t)?),
+                            "mixer.A_log" => m.a = Some(flat(t)?.into_iter().map(|v| -v.exp()).collect()),
+                            "mixer.D" => m.d = Some(vector(t)?),
+                            "mixer.norm.weight" => m.norm = Some(vector(t)?),
+                            "mixer.out_proj.weight" => m.out_proj = Some(convert(matrix(t)?, quant)?),
+                            "mixer.out_proj.bias" => m.out_b = Some(vector(t)?),
+                            _ => {}
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            if cfg.arch == "falcon" {
+                match full.as_str() {
+                    "transformer.word_embeddings.weight" => embed = Some(convert(matrix(t)?, quant)?),
+                    "transformer.ln_f.weight" => norm = Some(vector(t)?),
+                    "transformer.ln_f.bias" => norm_b = Some(vector(t)?),
+                    "lm_head.weight" if !cfg.tied => head = Some(convert(matrix(t)?, quant)?),
+                    name => {
+                        let Some((i, what)) = name.strip_prefix("transformer.h.").and_then(|r| r.split_once('.')) else { return Ok(()) };
+                        let Some(p) = i.parse::<usize>().ok().and_then(|i| parts.get_mut(i)) else { return Ok(()) };
+                        // Falcon 7B's one norm serves both sides (copied at build); 40B has ln_attn and ln_mlp
+                        match what {
+                            "input_layernorm.weight" | "ln_attn.weight" => p.attn_norm = Some(vector(t)?),
+                            "input_layernorm.bias" | "ln_attn.bias" => p.attn_norm_b = Some(vector(t)?),
+                            "ln_mlp.weight" | "post_attention_layernorm.weight" => p.ffn_norm = Some(vector(t)?),
+                            "ln_mlp.bias" | "post_attention_layernorm.bias" => p.ffn_norm_b = Some(vector(t)?),
+                            "self_attention.query_key_value.weight" => {
+                                let (q, k, v) = falcon_qkv(&matrix(t)?, cfg.heads, cfg.kv_heads, cfg.head_dim).map_err(|e| MlError(format!("\"{full}\" {e}")))?;
+                                (p.q, p.k, p.v) = (Some(convert(q, quant)?), Some(convert(k, quant)?), Some(convert(v, quant)?));
+                            }
+                            "self_attention.query_key_value.bias" => {
+                                // the same rows as the weight, one value each
+                                let b = vector(t)?;
+                                let (q, k, v) = falcon_qkv(&Matrix::from_f32(b.len(), 1, b), cfg.heads, cfg.kv_heads, cfg.head_dim).map_err(|e| MlError(format!("\"{full}\" {e}")))?;
+                                let col = |m: Matrix| (0..m.rows).map(|r| m.row(r)[0]).collect::<Vec<f32>>();
+                                (p.q_bias, p.k_bias, p.v_bias) = (Some(col(q)), Some(col(k)), Some(col(v)));
+                            }
+                            "self_attention.dense.weight" => p.o = Some(convert(matrix(t)?, quant)?),
+                            "self_attention.dense.bias" => p.o_bias = Some(vector(t)?),
+                            "mlp.dense_h_to_4h.weight" => p.gate = Some(convert(matrix(t)?, quant)?),
+                            "mlp.dense_h_to_4h.bias" => p.gate_bias = Some(vector(t)?),
+                            "mlp.dense_4h_to_h.weight" => p.down = Some(convert(matrix(t)?, quant)?),
+                            "mlp.dense_4h_to_h.bias" => p.down_bias = Some(vector(t)?),
+                            _ => {}
+                        }
+                    }
+                }
+                return Ok(());
+            }
             // a model that also sees images keeps its language part under language_model
             let name = ["model.language_model.", "language_model.model.", "language_model.", "model."].iter().find_map(|p| full.strip_prefix(p)).unwrap_or(&full);
-            if name.starts_with("vision_tower.") || name.starts_with("multi_modal_projector.") {
-                text_only = true;
+            if name.starts_with("vision_tower.") || name.starts_with("multi_modal_projector.") || name.starts_with("visual.") {
+                if vision.is_some() {
+                    seen.take(RawTensor { name: name.to_string(), ..t })?;
+                } else {
+                    text_only = true;
+                }
                 return Ok(());
             }
             match name {
@@ -888,9 +1242,33 @@ impl Decoder {
             }
             Ok(())
         })?;
-        let mut d = Decoder::build(cfg, embed, norm, head, parts, &hf_name)?;
+        let label: &dyn Fn(Option<usize>, &str) -> String = if cfg.rwkv.is_some() {
+            &rwkv_name
+        } else if cfg.ssm.is_some() {
+            &mamba_name
+        } else if cfg.arch == "falcon" {
+            &falcon_name
+        } else {
+            &hf_name
+        };
+        let mut d = Decoder::build(cfg, embed, norm, head, parts, label)?;
+        d.set_norm_b(norm_b, &label(None, "model.norm.bias"))?;
         d.text_only = text_only;
+        if let Some(vc) = vision.filter(|_| !seen.is_empty()) {
+            d.vision = Some(Arc::new(picture::Vision::build(vc, seen, d.cfg.dim)?));
+        }
         Ok(d)
+    }
+
+    /// The final norm's bias, which a model with LayerNorms must have.
+    fn set_norm_b(&mut self, b: Option<Vec<f32>>, name: &str) -> Result<()> {
+        match &b {
+            Some(b) => check_len(b, self.cfg.dim, name)?,
+            None if self.cfg.layer_norm => bail!("the model has no tensor \"{name}\""),
+            None => {}
+        }
+        self.norm_b = b;
+        Ok(())
     }
 
     /// Checks every part against the config and makes the model. `label`
@@ -911,6 +1289,15 @@ impl Decoder {
         for (i, mut p) in parts.into_iter().enumerate() {
             let n = |s: &str| label(Some(i), s);
             let none = || Some(Matrix::from_f32(0, 0, Vec::new()));
+            if let Some(att) = cfg.rwkv {
+                layers.push(Layer::mixer(Vec::new(), None, Some(p.rwkv.build(i, cfg.dim, att, cfg.ffn, &n)?)));
+                continue;
+            }
+            if let Some(s) = &cfg.ssm {
+                let attn_norm = want(p.attn_norm, &n("input_layernorm.weight"))?;                check_len(&attn_norm, cfg.dim, &n("input_layernorm.weight"))?;
+                layers.push(Layer::mixer(attn_norm, Some(p.ssm.build(s, cfg.dim, &n)?), None));
+                continue;
+            }
             let moe = match cfg.experts {
                 // DeepSeek's first blocks are dense
                 Some((ne, _)) if i >= cfg.dense_first => {
@@ -1002,8 +1389,17 @@ impl Decoder {
                     Some(mla::MlaWeights { q_a, kv_a, kv_a_norm, kv_b })
                 }
             };
+            // side by side with one norm (Falcon 7B), the feed-forward part reads the attention's
+            if cfg.parallel && p.ffn_norm.is_none() {
+                (p.ffn_norm, p.ffn_norm_b) = (p.attn_norm.clone(), p.attn_norm_b.clone());
+            }
+            if !cfg.gated {
+                p.up = none();
+            }
             let l = Layer {
                 attn_norm: want(p.attn_norm, &n("input_layernorm.weight"))?,
+                attn_norm_b: p.attn_norm_b,
+                ffn_norm_b: p.ffn_norm_b,
                 q: want(p.q, &n("self_attn.q_proj.weight"))?,
                 k: want(p.k, &n("self_attn.k_proj.weight"))?,
                 v: want(p.v, &n("self_attn.v_proj.weight"))?,
@@ -1020,8 +1416,12 @@ impl Decoder {
                 gate: want(p.gate, &n("mlp.gate_proj.weight"))?,
                 up: want(p.up, &n("mlp.up_proj.weight"))?,
                 down: want(p.down, &n("mlp.down_proj.weight"))?,
+                gate_bias: p.gate_bias,
+                down_bias: p.down_bias,
                 moe,
                 mla,
+                ssm: None,
+                rwkv: None,
             };
             check_len(&l.attn_norm, cfg.dim, &n("input_layernorm.weight"))?;
             check_len(&l.ffn_norm, cfg.dim, &n(if cfg.sandwich { "pre_feedforward_layernorm.weight" } else { "post_attention_layernorm.weight" }))?;
@@ -1044,8 +1444,19 @@ impl Decoder {
             }
             if l.moe.is_none() {
                 check(&l.gate, cfg.ffn, cfg.dim, &n("mlp.gate_proj.weight"))?;
-                check(&l.up, cfg.ffn, cfg.dim, &n("mlp.up_proj.weight"))?;
+                if cfg.gated {
+                    check(&l.up, cfg.ffn, cfg.dim, &n("mlp.up_proj.weight"))?;
+                }
                 check(&l.down, cfg.dim, cfg.ffn, &n("mlp.down_proj.weight"))?;
+            }
+            if cfg.layer_norm {
+                for (b, s) in [(&l.attn_norm_b, "input_layernorm.bias"), (&l.ffn_norm_b, "post_attention_layernorm.bias")] {
+                    let name = n(s);
+                    match b {
+                        Some(b) => check_len(b, cfg.dim, &name)?,
+                        None => bail!("the model has no tensor \"{name}\""),
+                    }
+                }
             }
             let biases = [(&l.q_bias, qd, "q"), (&l.k_bias, kd, "k"), (&l.v_bias, kd, "v"), (&l.o_bias, cfg.dim, "o")];
             for (k, (b, len, which)) in biases.into_iter().enumerate() {
@@ -1058,6 +1469,16 @@ impl Decoder {
                 match b {
                     Some(b) => check_len(b, len, &name)?,
                     None if needed => bail!("the model has no tensor \"{name}\""),
+                    None => {}
+                }
+            }
+            // falcon-rw's feed-forward part has its biases with the others
+            let ffn_biases = cfg.arch == "falcon" && cfg.bias == Bias::All;
+            for (b, len, s) in [(&l.gate_bias, cfg.ffn, "mlp.gate_proj.bias"), (&l.down_bias, cfg.dim, "mlp.down_proj.bias")] {
+                let name = n(s);
+                match b {
+                    Some(b) => check_len(b, len, &name)?,
+                    None if ffn_biases => bail!("the model has no tensor \"{name}\""),
                     None => {}
                 }
             }
@@ -1098,6 +1519,8 @@ impl Decoder {
             let n = |s: &str| format!("blk.{i}.{s}");
             let mut p = Parts {
                 attn_norm: vec(&n("attn_norm.weight"))?,
+                attn_norm_b: vec(&n("attn_norm.bias"))?,
+                ffn_norm_b: vec(&n("ffn_norm.bias"))?,
                 q: mat(&n("attn_q.weight"))?,
                 k: mat(&n("attn_k.weight"))?,
                 v: mat(&n("attn_v.weight"))?,
@@ -1106,10 +1529,13 @@ impl Decoder {
                 k_bias: vec(&n("attn_k.bias"))?,
                 v_bias: vec(&n("attn_v.bias"))?,
                 o_bias: vec(&n("attn_output.bias"))?,
+                // no model llama.cpp runs has feed-forward biases (falcon-rw is not one of them)
+                gate_bias: None,
+                down_bias: None,
                 q_norm: vec(&n("attn_q_norm.weight"))?,
                 k_norm: vec(&n("attn_k_norm.weight"))?,
                 ffn_norm: vec(&n("ffn_norm.weight"))?,
-                post_attn_norm: vec(&n("attn_post_norm.weight"))?,
+                post_attn_norm: vec(&n("post_attention_norm.weight"))?,
                 post_ffn_norm: vec(&n("post_ffw_norm.weight"))?,
                 gate: mat(&n("ffn_gate.weight"))?,
                 up: mat(&n("ffn_up.weight"))?,
@@ -1126,7 +1552,27 @@ impl Decoder {
                 kv_b: mat(&n("attn_kv_b.weight"))?,
                 k_b: f.tensor_stack(&n("attn_k_b.weight"))?,
                 v_b: f.tensor_stack(&n("attn_v_b.weight"))?,
+                ssm: ssm::SsmParts::default(),
+                rwkv: rwkv::RwkvParts::default(),
             };
+            if cfg.ssm.is_some() {
+                // the converter stores A as -exp(A_log) already, and Mamba 2's per-head values as one column
+                let all = |name: &str| -> Result<Option<Vec<f32>>> { Ok(f.tensor(name)?.map(|m| (0..m.rows).flat_map(|r| m.row(r)).collect())) };
+                p.ssm = ssm::SsmParts {
+                    in_proj: mat(&n("ssm_in.weight"))?,
+                    in_b: vec(&n("ssm_in.bias"))?,
+                    conv: all(&n("ssm_conv1d.weight"))?,
+                    conv_b: vec(&n("ssm_conv1d.bias"))?,
+                    x_proj: mat(&n("ssm_x.weight"))?,
+                    dt_proj: mat(&n("ssm_dt.weight"))?,
+                    dt_b: all(&n("ssm_dt.bias"))?,
+                    a: all(&n("ssm_a"))?,
+                    d: all(&n("ssm_d"))?,
+                    norm: all(&n("ssm_norm.weight"))?,
+                    out_proj: mat(&n("ssm_out.weight"))?,
+                    out_b: vec(&n("ssm_out.bias"))?,
+                };
+            }
             if ne > 0 {
                 p.router = mat(&n("ffn_gate_inp.weight"))?;
                 p.experts = (0..ne).map(|_| ExpertParts::default()).collect();
@@ -1138,7 +1584,7 @@ impl Decoder {
                 }
             }
             if cfg.sandwich {
-                for (v, s) in [(&p.post_attn_norm, "attn_post_norm.weight"), (&p.post_ffn_norm, "post_ffw_norm.weight")] {
+                for (v, s) in [(&p.post_attn_norm, "post_attention_norm.weight"), (&p.post_ffn_norm, "post_ffw_norm.weight")] {
                     if v.is_none() {
                         bail!("the model has no tensor \"{}\"", n(s));
                     }
@@ -1159,9 +1605,19 @@ impl Decoder {
                 p.gate = Some(m.rows_slice(0, cfg.ffn));
                 p.up = Some(m.rows_slice(cfg.ffn, 2 * cfg.ffn));
             }
+            // Falcon: attn_norm is the feed-forward side's norm when attn_norm_2 is the attention's (40B)
+            if cfg.arch == "falcon" {
+                if let Some(w) = vec(&n("attn_norm_2.weight"))? {
+                    (p.ffn_norm, p.ffn_norm_b) = (p.attn_norm.take(), p.attn_norm_b.take());
+                    (p.attn_norm, p.attn_norm_b) = (Some(w), vec(&n("attn_norm_2.bias"))?);
+                }
+                p.gate = p.up.take();
+            }
             parts.push(p);
         }
+        let norm_b = vec("output_norm.bias")?;
         let mut d = Decoder::build(cfg, embed, norm, head, parts, &gguf_name)?;
+        d.set_norm_b(norm_b, "output_norm.bias")?;
         if let Some(fs) = factors {
             // the file's per-pair divisors of the rotation speed (Llama 3.1's scaling)
             let mut inv_freq = std::mem::take(&mut d.rope.inv_freq);
@@ -1180,7 +1636,7 @@ impl Decoder {
         let rope = RopeTables::new(cfg.rope.inv_freq(), scale, positions);
         let rope_long = matches!(cfg.rope.scaling, RopeScaling::LongRope { .. }).then(|| RopeTables::new(cfg.rope.inv_freq_for(usize::MAX), scale, positions));
         let rope_local = cfg.rope_local.as_ref().map(|r| RopeTables::new(r.inv_freq(), r.attention_factor(), positions));
-        Decoder { cfg, embed, layers, norm, head, rope, rope_long, rope_local, text_only: false, gpu: RwLock::new(None), lora: RwLock::new(None) }
+        Decoder { cfg, embed, layers, norm, norm_b: None, head, rope, rope_long, rope_local, text_only: false, vision: None, gpu: RwLock::new(None), lora: RwLock::new(None) }
     }
 }
 
@@ -1194,7 +1650,7 @@ pub(super) enum RopeChoice {
 
 /// What one query head needs to read the cache.
 #[derive(Clone, Copy)]
-struct Heads {
+struct Heads<'a> {
     heads: usize,
     /// Query heads per key/value head.
     group: usize,
@@ -1205,24 +1661,58 @@ struct Heads {
     scale: f32,
     /// Scores become `softcap * tanh(s / softcap)` when it is not 0.
     softcap: f32,
+    /// The pictures' positions (`[start, end)`): a picture's tokens see each
+    /// other both ways, past the window too.
+    spans: &'a [(usize, usize)],
+    /// Each head's ALiBi slope (empty without ALiBi): the score of a key gains
+    /// the slope times the key's position, times `scale`.
+    alibi: &'a [f32],
 }
 
+/// Each picture's span of a pass's ids (`[start, end)`) and its tokens.
+type Pictures<'a> = (&'a [(usize, usize)], &'a [picture::Seen]);
+
+/// `x` rounded to the nearest bfloat16 (ties to even).
+fn to_bf16(x: f32) -> f32 {
+    let b = x.to_bits();
+    f32::from_bits((b + 0x7fff + ((b >> 16) & 1)) & 0xffff_0000)
+}
+
+/// ALiBi's slope for each head, as BLOOM and Falcon make them: a geometric
+/// series from 2^(-8/n) for the largest power of two n within the heads, and
+/// the odd powers of the next series' ratio for the heads past it, each
+/// rounded to bfloat16 as transformers keeps them.
+fn alibi_slopes(heads: usize) -> Vec<f32> {
+    let n = 1usize << heads.max(1).ilog2();
+    let ratio = |n: usize| 2f64.powf(-8.0 / n as f64);
+    let mut s: Vec<f32> = (1..=n).map(|i| ratio(n).powi(i as i32) as f32).collect();
+    s.extend((0..(heads - n).min(n)).map(|i| ratio(2 * n).powi(2 * i as i32 + 1) as f32));
+    s.into_iter().map(to_bf16).collect()
+}
 /// Attention of query `c` (new position `c / heads`, head `c % heads`) over
 /// the cached keys and values it may see, into `out` (one head wide).
 fn attend(c: usize, out: &mut [f32], q: &[f32], kc: &[f32], vc: &[f32], a: Heads) {
     let (i, h) = (c / a.heads, c % a.heads);
     let base = (h / a.group) * a.cap;
     let pos = a.past + i;
-    let start = a.window.map_or(0, |w| (pos + 1).saturating_sub(w));
+    let mut start = a.window.map_or(0, |w| (pos + 1).saturating_sub(w));
+    let mut end = pos + 1;
+    if let Some(&(lo, hi)) = a.spans.iter().find(|&&(lo, hi)| (lo..hi).contains(&pos)) {
+        (start, end) = (start.min(lo), end.max(hi));
+    }
     let qh = &q[c * a.hd..(c + 1) * a.hd];
     let hd = a.hd;
     SCORES.with(|s| {
         let mut s = s.borrow_mut();
-        let sc = fit(&mut s, pos + 1 - start);
+        let sc = fit(&mut s, end - start);
         let mut m = f32::NEG_INFINITY;
         for (j, v) in sc.iter_mut().enumerate() {
             let at = (base + start + j) * hd;
             *v = dot(qh, &kc[at..at + hd]) * a.scale;
+            if let Some(&slope) = a.alibi.get(h) {
+                // transformers keeps slope times position in bfloat16
+                *v += to_bf16(slope * (start + j) as f32) * a.scale;
+            }
             if a.softcap != 0.0 {
                 *v = a.softcap * (*v / a.softcap).tanh();
             }
@@ -1262,7 +1752,15 @@ impl Decoder {
         if self.on_gpu() {
             let (gk, gv) = gpu::cache(self, cap);
             let grope = rope.as_ref().map(gpu::rope_tables);
-            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk, gv, rope, grope };
+            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk, gv, rope, grope, ssm: Vec::new(), rwkv: Vec::new(), shift: 0 };
+        }
+        if let Some(att) = self.cfg.rwkv {
+            let rwkv = (0..self.layers.len()).map(|_| rwkv::RwkvState::new(self.cfg.dim, att)).collect();
+            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm: Vec::new(), rwkv, shift: 0 };
+        }
+        if let Some(s) = &self.cfg.ssm {
+            let ssm = (0..self.layers.len()).map(|_| ssm::SsmState::new(s)).collect();
+            return DecoderCache { k: Vec::new(), v: Vec::new(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm, rwkv: Vec::new(), shift: 0 };
         }
         // latent attention keeps one latent and one rotated key part a position, in `k`
         let (ksize, vsize) = match &self.cfg.mla {
@@ -1270,7 +1768,7 @@ impl Decoder {
             None => (self.cfg.kv_heads * cap * self.cfg.head_dim, self.cfg.kv_heads * cap * self.cfg.head_dim),
         };
         let layers = self.layers.len();
-        DecoderCache { k: (0..layers).map(|_| vec![0.0; ksize]).collect(), v: (0..layers).map(|_| vec![0.0; vsize]).collect(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None }
+        DecoderCache { k: (0..layers).map(|_| vec![0.0; ksize]).collect(), v: (0..layers).map(|_| vec![0.0; vsize]).collect(), len: 0, cap, s: Scratch::default(), gk: Vec::new(), gv: Vec::new(), rope, grope: None, ssm: Vec::new(), rwkv: Vec::new(), shift: 0 }
     }
 
     /// Which rotation positions up to `end` (exclusive) get: the cache's own
@@ -1359,32 +1857,124 @@ impl Decoder {
     /// keeps their keys and values. Returns the scores over the vocabulary of
     /// every new position (`all`) or of the last one.
     pub fn infer(&self, ids: &[u32], cache: &mut DecoderCache, all: bool) -> Result<Vec<f32>> {
+        if all {
+            self.infer_once(ids, cache, true, None)
+        } else {
+            self.prefill(ids, cache, PREFILL_CHUNK)
+        }
+    }
+
+    /// The scores after `ids`, which go through `chunk` positions at a time:
+    /// one pass holds a few rows of the feed-forward width for every position
+    /// it takes, so a long prompt in one pass fills a small GPU.
+    fn prefill(&self, ids: &[u32], cache: &mut DecoderCache, chunk: usize) -> Result<Vec<f32>> {
+        if ids.len() <= chunk || cache.len + ids.len() > cache.cap {
+            // one pass, or refused whole as one pass would be
+            return self.infer_once(ids, cache, false, None);
+        }
+        let mut last = Vec::new();
+        for part in ids.chunks(chunk.max(1)) {
+            last = self.infer_once(part, cache, false, None)?;
+        }
+        Ok(last)
+    }
+
+    /// Like [`Decoder::infer`] with pictures: `pictures` holds each picture
+    /// as the language model takes it ([`picture::Vision::see`]), in order,
+    /// for the runs of the picture token in `ids`, which go through in one
+    /// pass so that a picture's tokens see each other. Pictures run on the CPU
+    /// only for now.
+    pub fn infer_pictures(&self, ids: &[u32], pictures: &[picture::Seen], cache: &mut DecoderCache, all: bool) -> Result<Vec<f32>> {
+        let Some(v) = &self.vision else { bail!("this model cannot see pictures") };
+        if !cache.gk.is_empty() {
+            bail!("pictures run on the CPU only for now: move the model to the CPU first");
+        }
+        let tok = v.cfg.image_token;
+        if let Some(p) = pictures.iter().find(|p| p.tokens.len() != p.grid.0 * p.grid.1 * self.cfg.dim) {
+            bail!("a picture of {} values is not {}×{} tokens of {}", p.tokens.len(), p.grid.0, p.grid.1, self.cfg.dim);
+        }
+        let mut spans = Vec::new();
+        let mut runs = Vec::new();
+        let mut i = 0;
+        let mut next = pictures.iter();
+        while i < ids.len() {
+            if ids[i] != tok {
+                i += 1;
+                continue;
+            }
+            // pictures side by side are one run of the token, cut at each picture's size
+            let lo = i;
+            while i < ids.len() && ids[i] == tok {
+                i += 1;
+            }
+            runs.push(i - lo);
+            let mut at = lo;
+            while at < i {
+                let n = next.next().map_or(i - at, |p| p.grid.0 * p.grid.1);
+                spans.push((at, (at + n).min(i)));
+                at += n;
+            }
+        }
+        let fits = spans.len() == pictures.len() && spans.iter().zip(pictures).all(|(&(lo, hi), p)| hi - lo == p.grid.0 * p.grid.1);
+        if !fits {
+            let want: Vec<usize> = pictures.iter().map(|p| p.grid.0 * p.grid.1).collect();
+            bail!("the prompt's picture tokens come in runs of {runs:?}, which {} pictures of {want:?} tokens do not fill", pictures.len());
+        }
+        self.infer_once(ids, cache, all, Some((&spans, pictures)))
+    }
+    /// One pass; `pictures` puts each picture's tokens in its span of `ids`
+    /// (positions within `ids`).
+    fn infer_once(&self, ids: &[u32], cache: &mut DecoderCache, all: bool, pictures: Option<Pictures>) -> Result<Vec<f32>> {
         let c = &self.cfg;
         let (t, past) = (ids.len(), cache.len);
         if t == 0 || past + t > cache.cap {
             bail!("inference of {t} tokens after {past} with room for {}", cache.cap);
         }
-        if let Some(&id) = ids.iter().find(|&&id| id as usize >= c.vocab) {
+        // a picture token may be past the vocabulary (llama.cpp's LLaVA has none of its own)
+        let in_picture = |i: usize| pictures.is_some_and(|(sp, _)| sp.iter().any(|&(lo, hi)| (lo..hi).contains(&i)));
+        if let Some((_, &id)) = ids.iter().enumerate().find(|&(i, &id)| id as usize >= c.vocab && !in_picture(i)) {
             bail!("token {id} is out of range for a vocabulary of {}", c.vocab);
         }
         if !cache.gk.is_empty() {
             let Some(w) = self.gpu_weights() else { bail!("the cache was made while the model was on the GPU; make a new one") };
             return Ok(gpu::infer(self, &w, ids, cache, all));
         }
+        if c.rwkv.is_some() {
+            return Ok(self.infer_rwkv(ids, cache, all));
+        }
+        if c.ssm.is_some() {
+            return Ok(self.infer_ssm(ids, cache, all));
+        }
         let (dim, hd) = (c.dim, c.head_dim);
         let (qd, kd) = (c.heads * hd, c.kv_heads * hd);
         let half = self.rope.inv_freq.len();
-        let DecoderCache { k: kcache, v: vcache, cap, s, rope: own, .. } = cache;
+        let DecoderCache { k: kcache, v: vcache, cap, s, rope: own, shift, .. } = cache;
         let (r, _) = self.rope_for(own.as_ref(), past + t);
         let cap = *cap;
 
         let x = fit(&mut s.x, t * dim);
-        for (row, &id) in x.chunks_exact_mut(dim).zip(ids) {
+        for (i, (row, &id)) in x.chunks_exact_mut(dim).zip(ids).enumerate() {
+            if in_picture(i) {
+                continue;
+            }
             self.embed.row_into(id as usize, row);
             if let Some(sc) = c.embed_scale {
                 row.iter_mut().for_each(|v| *v *= sc);
             }
         }
+        // a picture's tokens take the place of its ids' embeddings, unscaled;
+        // Gemma 3's see each other both ways, LLaVA's only the ones before
+        let mut at_spans = Vec::new();
+        if let Some((sp, pics)) = pictures {
+            let both_ways = self.vision.as_ref().is_some_and(|v| v.cfg.both_ways());
+            for (&(lo, hi), p) in sp.iter().zip(pics) {
+                x[lo * dim..hi * dim].copy_from_slice(&p.tokens);
+                if both_ways {
+                    at_spans.push((past + lo, past + hi));
+                }
+            }
+        }
+        let spans = &at_spans[..];
         // the rotation of each new position: from the table, or made now past its end
         let (cos, sin): (&[f32], &[f32]) = if past + t <= r.rows() {
             (&r.cos[past * half..(past + t) * half], &r.sin[past * half..(past + t) * half])
@@ -1401,21 +1991,56 @@ impl Decoder {
                 (&s.cos_local[..t * half], &s.sin_local[..t * half])
             }
         };
-        let xn = fit(&mut s.xn, t * dim);
+        // Qwen2-VL: each new position's time, row and column, and its rotation from them
+        let mut new_shift = *shift;
+        let (cos, sin): (&[f32], &[f32]) = match c.mrope {
+            None => (cos, sin),
+            Some([s0, s1, _]) => {
+                let mut p = past as i64 + *shift;
+                let mut pos: Vec<[i64; 3]> = Vec::with_capacity(t);
+                let mut i = 0;
+                while i < t {
+                    let span = pictures.and_then(|(sp, pics)| sp.iter().zip(pics).find(|(r, _)| r.0 == i));
+                    if let Some((&(lo, hi), seen)) = span {
+                        // a picture's tokens row by row; the text after it goes on past its longer side
+                        let (rows, cols) = seen.grid;
+                        pos.extend((0..hi - lo).map(|k| [p, p + (k / cols) as i64, p + (k % cols) as i64]));
+                        p += rows.max(cols) as i64;
+                        i = hi;
+                    } else {
+                        pos.push([p; 3]);
+                        p += 1;
+                        i += 1;
+                    }
+                }
+                new_shift = p - (past + t) as i64;
+                let (mc, ms) = (fit(&mut s.mcos, t * half), fit(&mut s.msin, t * half));
+                for (i, at) in pos.iter().enumerate() {
+                    for (j, &f) in self.rope.inv_freq.iter().enumerate() {
+                        let axis = if j < s0 { 0 } else if j < s0 + s1 { 1 } else { 2 };
+                        let a = at[axis] as f32 * f;
+                        (mc[i * half + j], ms[i * half + j]) = (a.cos() * self.rope.scale, a.sin() * self.rope.scale);
+                    }
+                }
+                (&s.mcos[..t * half], &s.msin[..t * half])
+            }
+        };        let xn = fit(&mut s.xn, t * dim);
         let q = fit(&mut s.q, t * qd);
         let k = fit(&mut s.k, t * kd);
         let v = fit(&mut s.v, t * kd);
         let att = fit(&mut s.att, t * qd.max(c.mla.as_ref().map_or(0, |m| c.heads * m.v)));
         let o = fit(&mut s.o, t * dim);
+        let side = fit(&mut s.side, if c.parallel { t * dim } else { 0 });
         let gate = fit(&mut s.gate, t * c.ffn);
-        let up = fit(&mut s.up, t * c.ffn);
+        let up = fit(&mut s.up, if c.gated { t * c.ffn } else { 0 });
         let softcap = c.attn_softcap.unwrap_or(0.0);
+        let slopes: Vec<f32> = if c.alibi { alibi_slopes(c.heads) } else { Vec::new() };
         let used = self.in_use();
         let lora = used.as_ref().map(|u| &*u.lora);
         for (li, l) in self.layers.iter().enumerate() {
-            let heads = Heads { heads: c.heads, group: c.heads / c.kv_heads, hd, cap, past, window: c.window(li), scale: c.scale(), softcap };
+            let heads = Heads { heads: c.heads, group: c.heads / c.kv_heads, hd, cap, past, window: c.window(li), scale: c.scale(), softcap, spans, alibi: &slopes };
             let (cos, sin) = if c.local_rope(li) { (cos_local, sin_local) } else { (cos, sin) };
-            rms_norm(x, &l.attn_norm, c.eps, c.norm_plus_one, xn);
+            norm_rows(c, x, &l.attn_norm, l.attn_norm_b.as_deref(), xn);
             if let (Some(w), Some(m)) = (&l.mla, &c.mla) {
                 let kv_b = used.as_ref().and_then(|u| u.kv_b[li].as_deref()).unwrap_or(&w.kv_b);
                 let ad = |which: usize| lora.and_then(|l: &lora::Lora| l.layers[li][which].as_ref().map(|p| (p, l.scale)));
@@ -1437,7 +2062,7 @@ impl Decoder {
                     rms_norm_in_place(q, qn, c.eps, c.norm_plus_one);
                     rms_norm_in_place(k, kn, c.eps, c.norm_plus_one);
                 }
-                for i in 0..t {
+                for i in (0..t).filter(|_| !c.alibi) {
                     let (cs, sn) = (&cos[i * half..(i + 1) * half], &sin[i * half..(i + 1) * half]);
                     for head in q[i * qd..(i + 1) * qd].chunks_exact_mut(hd) {
                         rotate(head, cs, sn, c.rope.style);
@@ -1470,11 +2095,28 @@ impl Decoder {
             if let Some(w) = &l.post_attn_norm {
                 rms_norm_in_place(o, w, c.eps, c.norm_plus_one);
             }
-            x.iter_mut().zip(o.iter()).for_each(|(a, b)| *a += b);
+            if c.parallel {
+                // the feed-forward part reads the block's input too; both outputs join it at the end
+                side.copy_from_slice(o);
+            } else {
+                x.iter_mut().zip(o.iter()).for_each(|(a, b)| *a += b);
+            }
 
-            rms_norm(x, &l.ffn_norm, c.eps, c.norm_plus_one, xn);
+            norm_rows(c, x, &l.ffn_norm, l.ffn_norm_b.as_deref(), xn);
             if let Some(moe) = &l.moe {
                 moe_forward(moe, c, xn, t, &mut s.moe, o, lora, li);
+            } else if !c.gated {
+                l.gate.matmul_t_into(xn, t, gate);
+                add_lora(lora, li, 4, xn, t, gate, &mut s.lora_u);
+                if let Some(b) = &l.gate_bias {
+                    add_rows(gate, b);
+                }
+                activate_alone(c.act, gate);
+                l.down.matmul_t_into(gate, t, o);
+                add_lora(lora, li, 6, gate, t, o, &mut s.lora_u);
+                if let Some(b) = &l.down_bias {
+                    add_rows(o, b);
+                }
             } else {
                 l.gate.matmul_t_into(xn, t, gate);
                 l.up.matmul_t_into(xn, t, up);
@@ -1487,15 +2129,71 @@ impl Decoder {
             if let Some(w) = &l.post_ffn_norm {
                 rms_norm_in_place(o, w, c.eps, c.norm_plus_one);
             }
-            x.iter_mut().zip(o.iter()).for_each(|(a, b)| *a += b);
+            if c.parallel {
+                x.iter_mut().zip(side.iter().zip(o.iter())).for_each(|(a, (at, f))| *a += at + f);
+            } else {
+                x.iter_mut().zip(o.iter()).for_each(|(a, b)| *a += b);
+            }
         }
         cache.len += t;
+        cache.shift = new_shift;
         let (rows, n) = if all { (&x[..], t) } else { (&x[(t - 1) * dim..], 1) };
         let xn = &mut xn[..n * dim];
-        rms_norm(rows, &self.norm, c.eps, c.norm_plus_one, xn);
+        norm_rows(c, rows, &self.norm, self.norm_b.as_deref(), xn);
         let mut scores = self.head.as_ref().unwrap_or(&self.embed).matmul_t(xn, n);
         softcap_scores(&mut scores, c.final_softcap);
         Ok(scores)
+    }
+
+    /// [`Decoder::infer_once`] of a Mamba model: each block's norm and mixer,
+    /// added back, carrying each block's state on in the cache.
+    fn infer_ssm(&self, ids: &[u32], cache: &mut DecoderCache, all: bool) -> Vec<f32> {
+        let c = &self.cfg;
+        let (t, dim) = (ids.len(), c.dim);
+        let Some(sc) = &c.ssm else { return Vec::new() };
+        let fresh = cache.len == 0;
+        let DecoderCache { s, ssm: states, .. } = cache;
+        let x = fit(&mut s.x, t * dim);
+        for (row, &id) in x.chunks_exact_mut(dim).zip(ids) {
+            self.embed.row_into(id as usize, row);
+        }
+        let xn = fit(&mut s.xn, t * dim);
+        let o = fit(&mut s.o, t * dim);
+        for (l, st) in self.layers.iter().zip(states.iter_mut()) {
+            let Some(w) = &l.ssm else { continue };
+            norm_rows(c, x, &l.attn_norm, None, xn);
+            ssm::forward(w, sc, c.eps, xn, t, st, fresh, &mut s.ssm, o);
+            x.iter_mut().zip(o.iter()).for_each(|(a, b)| *a += b);
+        }
+        let (rows, n) = if all { (&x[..], t) } else { (&x[(t - 1) * dim..], 1) };
+        let xn = &mut xn[..n * dim];
+        norm_rows(c, rows, &self.norm, None, xn);
+        let scores = self.head.as_ref().unwrap_or(&self.embed).matmul_t(xn, n);
+        cache.len += t;
+        scores
+    }
+
+    /// [`Decoder::infer_once`] of an RWKV model: each block's time and channel
+    /// mixing, carrying each block's state on in the cache.
+    fn infer_rwkv(&self, ids: &[u32], cache: &mut DecoderCache, all: bool) -> Vec<f32> {
+        let c = &self.cfg;
+        let (t, dim) = (ids.len(), c.dim);
+        let fresh = cache.len == 0;
+        let DecoderCache { s, rwkv: states, .. } = cache;
+        let x = fit(&mut s.x, t * dim);
+        for (row, &id) in x.chunks_exact_mut(dim).zip(ids) {
+            self.embed.row_into(id as usize, row);
+        }
+        for (l, st) in self.layers.iter().zip(states.iter_mut()) {
+            let Some(w) = &l.rwkv else { continue };
+            rwkv::forward(w, c.eps, x, t, st, fresh, &mut s.rwkv);
+        }
+        let (rows, n) = if all { (&x[..], t) } else { (&x[(t - 1) * dim..], 1) };
+        let xn = fit(&mut s.xn, n * dim);
+        norm_rows(c, rows, &self.norm, self.norm_b.as_deref(), xn);
+        let scores = self.head.as_ref().unwrap_or(&self.embed).matmul_t(xn, n);
+        cache.len += t;
+        scores
     }
 
     /// Scores (N, T, vocab) for token numbers (N, T), every position.
@@ -1517,13 +2215,19 @@ impl Decoder {
     pub fn params(&self) -> usize {
         let m = |x: &Matrix| x.rows * x.cols;
         let v = |x: &Option<Vec<f32>>| x.as_ref().map_or(0, Vec::len);
-        let mut n = m(&self.embed) + self.norm.len() + self.head.as_ref().map_or(0, m);
+        let mut n = m(&self.embed) + self.norm.len() + v(&self.norm_b) + self.head.as_ref().map_or(0, m);
         for l in &self.layers {
             n += [&l.q, &l.k, &l.v, &l.o, &l.gate, &l.up, &l.down].into_iter().map(m).sum::<usize>();
-            n += l.attn_norm.len() + l.ffn_norm.len();
+            n += l.attn_norm.len() + v(&l.attn_norm_b);
+            // Falcon 7B's one norm, copied for the feed-forward side, counts once
+            if !(self.cfg.parallel && l.ffn_norm == l.attn_norm && l.ffn_norm_b == l.attn_norm_b) {
+                n += l.ffn_norm.len() + v(&l.ffn_norm_b);
+            }
             n += [&l.q_bias, &l.k_bias, &l.v_bias, &l.o_bias, &l.q_norm, &l.k_norm, &l.post_attn_norm, &l.post_ffn_norm].into_iter().map(v).sum::<usize>();
             n += l.moe.as_ref().map_or(0, |e| e.matrices().map(m).sum::<usize>() + e.bias.as_ref().map_or(0, Vec::len));
             n += l.mla.as_ref().map_or(0, mla::MlaWeights::params);
+            n += l.ssm.as_ref().map_or(0, ssm::SsmWeights::params);
+            n += l.rwkv.as_ref().map_or(0, rwkv::RwkvWeights::params);
         }
         n
     }
@@ -1531,20 +2235,26 @@ impl Decoder {
     /// Bytes the weights take in memory.
     pub fn bytes(&self) -> usize {
         let f = |x: &Option<Vec<f32>>| x.as_ref().map_or(0, |v| v.len() * 4);
-        let mut n = self.embed.bytes() + self.norm.len() * 4 + self.head.as_ref().map_or(0, Matrix::bytes);
+        let mut n = self.embed.bytes() + self.norm.len() * 4 + f(&self.norm_b) + self.head.as_ref().map_or(0, Matrix::bytes);
         for l in &self.layers {
             n += [&l.q, &l.k, &l.v, &l.o, &l.gate, &l.up, &l.down].into_iter().map(Matrix::bytes).sum::<usize>();
-            n += (l.attn_norm.len() + l.ffn_norm.len()) * 4;
+            n += (l.attn_norm.len() + l.ffn_norm.len()) * 4 + f(&l.attn_norm_b) + f(&l.ffn_norm_b);
             n += [&l.q_bias, &l.k_bias, &l.v_bias, &l.o_bias, &l.q_norm, &l.k_norm, &l.post_attn_norm, &l.post_ffn_norm].into_iter().map(f).sum::<usize>();
             n += l.moe.as_ref().map_or(0, |e| e.matrices().map(Matrix::bytes).sum::<usize>() + e.bias.as_ref().map_or(0, |b| b.len() * 4));
             n += l.mla.as_ref().map_or(0, mla::MlaWeights::bytes);
+            n += l.ssm.as_ref().map_or(0, ssm::SsmWeights::bytes);
+            n += l.rwkv.as_ref().map_or(0, rwkv::RwkvWeights::bytes);
         }
         n
     }
 
     /// The type most of the weights are stored in (that of the first block's projections).
     pub fn kind_name(&self) -> &'static str {
-        self.layers.first().map_or(self.embed.kind_name(), |l| l.q.kind_name())
+        self.layers.first().map_or(self.embed.kind_name(), |l| match (&l.ssm, &l.rwkv) {
+            (Some(w), _) => w.in_proj.kind_name(),
+            (_, Some(w)) => w.key.kind_name(),
+            _ => l.q.kind_name(),
+        })
     }
 
     /// The layer's name in a model summary: `Decoder(llama, 2 layers, f32)`.
@@ -1555,6 +2265,13 @@ impl Decoder {
     /// One line about the model, for `LLM_Info$`.
     pub fn summary(&self) -> String {
         let c = &self.cfg;
+        if c.rwkv.is_some() {
+            return format!("{}: {} params, {:.1} MB, vocab {}, width {}, feed-forward {}", self.name(), self.params(), self.bytes() as f64 / 1e6, c.vocab, c.dim, c.ffn);
+        }
+        if let Some(s) = &c.ssm {
+            let what = if s.v2() { format!("{} heads", s.heads) } else { format!("{} channels", s.inner) };
+            return format!("{}: {} params, {:.1} MB, vocab {}, width {}, state {} of {what}", self.name(), self.params(), self.bytes() as f64 / 1e6, c.vocab, c.dim, s.state);
+        }
         format!(
             "{}: {} params, {:.1} MB, vocab {}, width {}, {} heads ({} key/value), context {}",
             self.name(),
@@ -1565,7 +2282,7 @@ impl Decoder {
             c.heads,
             c.kv_heads,
             c.context
-        ) + if self.text_only { ", text only" } else { "" }
+        ) + if self.text_only { ", text only" } else { "" } + if self.vision.is_some() { ", sees pictures" } else { "" }
     }
 }
 
@@ -1589,7 +2306,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    pub(crate) const FAMILIES: [&str; 8] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3"];
+    pub(crate) const FAMILIES: [&str; 11] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3", "falcon", "falcon_new", "falcon_seq"];
 
     fn dir(fam: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/llm").join(format!("tiny_{fam}"))
@@ -1619,7 +2336,8 @@ mod tests {
         for fam in FAMILIES {
             let p = parity(fam);
             let d = Decoder::from_hf(&dir(fam), None).unwrap_or_else(|e| panic!("{fam}: {e}"));
-            assert_eq!(d.cfg.arch, fam);
+            // the Falcon fixtures are three shapes of one family
+            assert_eq!(d.cfg.arch, fam.split('_').next().unwrap());
             let got = d.logits(&p["batch"]).unwrap();
             assert_eq!(got.shape(), p["batch_logits"].shape(), "{fam}");
             let diff = max_diff(got.data(), p["batch_logits"].data());
@@ -1627,6 +2345,22 @@ mod tests {
             let seq = super::super::to_ids(p["ids"].data()).unwrap();
             let diff = max_diff(&cached(&d, &seq), p["logits"].data());
             assert!(diff <= 1e-4, "{fam}: cached logits differ by {diff}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_in_pieces_scores_as_one_pass() {
+        for fam in FAMILIES {
+            let p = parity(fam);
+            let d = Decoder::from_hf(&dir(fam), None).unwrap();
+            let seq = super::super::to_ids(p["ids"].data()).unwrap();
+            let last = &p["logits"].data()[(seq.len() - 1) * d.cfg.vocab..];
+            let mut cache = d.new_cache(d.cfg.context);
+            let diff = max_diff(&d.prefill(&seq, &mut cache, 3).unwrap(), last);
+            assert!(diff <= 1e-4, "{fam}: scores after a prompt in pieces differ by {diff}");
+            assert_eq!(cache.len, seq.len());
+            // the next token goes on from the cache the pieces filled
+            assert!(d.infer(&[1], &mut cache, false).is_ok());
         }
     }
 
@@ -1810,6 +2544,110 @@ mod tests {
     }
 
     #[test]
+    fn falcon_gguf_matches_transformers() {
+        for fam in ["falcon", "falcon_new"] {
+            let p = parity(fam);
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/llm/gguf/tiny_{fam}_f32.gguf"));
+            let gg = Decoder::from_gguf(&path).unwrap_or_else(|e| panic!("{fam}: {e}"));
+            let hf = Decoder::from_hf(&dir(fam), None).unwrap();
+            assert_eq!((gg.cfg.arch.as_str(), gg.cfg.kv_heads, gg.params()), ("falcon", hf.cfg.kv_heads, hf.params()), "{fam}");
+            let diff = max_diff(gg.logits(&p["batch"]).unwrap().data(), p["batch_logits"].data());
+            assert!(diff <= 1e-4, "{fam}: batch logits differ by {diff}");
+            let seq = super::super::to_ids(p["ids"].data()).unwrap();
+            let diff = max_diff(&cached(&gg, &seq), p["logits"].data());
+            assert!(diff <= 1e-4, "{fam}: token-by-token logits differ by {diff}");
+        }
+    }
+
+    /// Mamba 1, FalconMamba (B, C and the step sizes normed) and Mamba 2 (two
+    /// groups, whose gated norm is per group as in the reference Mamba 2).
+    const MAMBA: [&str; 3] = ["mamba", "falcon_mamba", "mamba2"];
+
+    #[test]
+    fn mamba_matches_transformers() {
+        for fam in MAMBA {
+            let d = Decoder::from_hf(&dir(fam), None).unwrap_or_else(|e| panic!("{fam}: {e}"));
+            assert_eq!(d.cfg.arch, fam);
+            assert_parity(&d, fam, fam);
+            // a prompt in pieces carries the state from piece to piece
+            let p = parity(fam);
+            let seq = super::super::to_ids(p["ids"].data()).unwrap();
+            let mut cache = d.new_cache(seq.len() + 1);
+            let diff = max_diff(&d.prefill(&seq, &mut cache, 5).unwrap(), &p["logits"].data()[(seq.len() - 1) * d.cfg.vocab..]);
+            assert!(diff <= 1e-4, "{fam}: a prompt in pieces differs by {diff}");
+            // the state does not grow with the sequence
+            assert!(cache.k.is_empty() && cache.ssm.len() == d.cfg.layers, "{fam}");
+            assert!(d.summary().contains("state"), "{}", d.summary());
+        }
+    }
+
+    #[test]
+    fn mamba_gguf_matches_transformers() {
+        for fam in MAMBA {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/llm/gguf/tiny_{fam}_f32.gguf"));
+            let gg = Decoder::from_gguf(&path).unwrap_or_else(|e| panic!("{fam}: {e}"));
+            let hf = Decoder::from_hf(&dir(fam), None).unwrap();
+            assert_eq!(gg.params(), hf.params(), "{fam}");
+            assert_parity(&gg, fam, &format!("{fam} gguf"));
+        }
+    }
+
+    /// RWKV-4 against transformers (whose rescaling every two blocks changes
+    /// only rounding): all at once, cached, in pieces that carry the state on,
+    /// and transformers' greedy answer; on the CPU only and not trained.
+    #[test]
+    fn rwkv_matches_transformers() {
+        let d = Decoder::from_hf(&dir("rwkv"), None).unwrap();
+        assert_eq!((d.cfg.arch.as_str(), d.cfg.rwkv, d.cfg.ffn), ("rwkv", Some(24), 56));
+        assert_parity(&d, "rwkv", "rwkv");
+        let p = parity("rwkv");
+        let seq = super::super::to_ids(p["ids"].data()).unwrap();
+        let mut cache = d.new_cache(seq.len() + 8);
+        let diff = max_diff(&d.prefill(&seq, &mut cache, 5).unwrap(), &p["logits"].data()[(seq.len() - 1) * d.cfg.vocab..]);
+        assert!(diff <= 1e-4, "a prompt in pieces differs by {diff}");
+        assert!(cache.k.is_empty() && cache.rwkv.len() == d.cfg.layers);
+        // greedy from the cache, one token at a time
+        let want = super::super::to_ids(p["greedy"].data()).unwrap();
+        let mut scores = d.infer(&seq, &mut d.new_cache(want.len()), false).unwrap();
+        let mut cache = d.new_cache(want.len());
+        d.infer(&seq, &mut cache, false).unwrap();
+        let mut got = seq.clone();
+        while got.len() < want.len() {
+            let next = scores.iter().enumerate().fold((0, f32::NEG_INFINITY), |b, (i, &s)| if s > b.1 { (i, s) } else { b }).0 as u32;
+            got.push(next);
+            scores = d.infer(&[next], &mut cache, false).unwrap();
+        }
+        assert_eq!(got, want);
+        assert!(d.summary().contains("feed-forward 56"), "{}", d.summary());
+        assert!(gpu::refusal(&d).is_some_and(|why| why.contains("CPU")));
+        let e = lora::Lora::new(&d, 4, 8.0, &["q_proj".to_string()], 1).unwrap_err();
+        assert!(e.0.contains("cannot be trained yet"), "{e}");
+    }
+
+    #[test]
+    fn mamba_stays_on_the_cpu_and_is_not_trained() {
+        let d = Decoder::from_hf(&dir("mamba"), None).unwrap();
+        assert!(gpu::refusal(&d).is_some_and(|why| why.contains("CPU")));
+        let e = lora::Lora::new(&d, 4, 8.0, &["q_proj".to_string()], 1).unwrap_err();
+        assert!(e.0.contains("cannot be trained yet"), "{e}");
+    }
+
+    /// falcon-rw: ALiBi in place of the rotation, over six heads (two slopes
+    /// past the largest power of two), and a bias on every projection; on the
+    /// CPU only and not trained.
+    #[test]
+    fn falcon_rw_matches_transformers() {
+        let d = Decoder::from_hf(&dir("falcon_rw"), None).unwrap();
+        assert!(d.cfg.alibi && d.cfg.bias == Bias::All && !d.cfg.parallel);
+        assert_parity(&d, "falcon_rw", "falcon_rw");
+        let s = alibi_slopes(6);
+        let want = [0.25, 0.0625, 0.015625, 0.00390625, 0.5, 0.125];
+        assert!(s.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-7), "{s:?}");
+        assert!(gpu::refusal(&d).is_some_and(|why| why.contains("ALiBi")));
+        let e = lora::Lora::new(&d, 4, 8.0, &["query_key_value".to_string()], 1).unwrap_err();
+        assert!(e.0.contains("cannot be trained yet"), "{e}");
+    }
+    #[test]
     fn mixtral_greedy_generation_matches_transformers() {
         let p = parity("mixtral");
         let want = super::super::to_ids(p["greedy"].data()).unwrap();
@@ -1872,14 +2710,115 @@ mod tests {
     }
 
     #[test]
-    fn gemma3_with_vision_weights_loads_text_only() {
+    fn gemma3_sees_pictures_as_transformers_does() {
         let d = Decoder::from_hf(&dir("gemma3_vision"), None).unwrap();
         assert_eq!(d.cfg.arch, "gemma3");
-        assert!(d.text_only && d.summary().ends_with("text only"), "{}", d.summary());
+        assert!(!d.text_only && d.summary().ends_with("sees pictures"), "{}", d.summary());
         // the older config (rope_local_base_freq, sliding_window_pattern) reads the same
         assert_eq!(d.cfg.local_layers, [true, true, true, true, true, false]);
-        assert_parity(&d, "gemma3", "gemma3 inside a vision model");
-        assert!(!Decoder::from_hf(&dir("gemma3"), None).unwrap().text_only);
+        let p = parity("gemma3_vision");
+        let v = d.vision.clone().unwrap();
+        assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.eoi), (4, 100, Some(98), Some(99)));
+        let pics: Vec<crate::llm::decoder::picture::Seen> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.seen(x).unwrap()).collect();
+        let diff = max_diff(&pics.iter().flat_map(|p| p.tokens.iter().copied()).collect::<Vec<f32>>(), p["image_tokens"].data());
+        assert!(diff <= 1e-4, "picture tokens differ by {diff}");
+        let ids = super::super::to_ids(p["ids"].data()).unwrap();
+        let mut cache = d.new_cache(32);
+        let got = d.infer_pictures(&ids, &pics, &mut cache, true).unwrap();
+        let diff = max_diff(&got, p["logits"].data());
+        assert!(diff <= 1e-4, "logits with pictures differ by {diff}");
+        // the text after the pictures, one token at a time over the cache
+        let n = ids.len();
+        let mut cache = d.new_cache(32);
+        d.infer_pictures(&ids[..n - 2], &pics, &mut cache, false).unwrap();
+        let mut rows = d.infer(&ids[n - 2..n - 1], &mut cache, true).unwrap();
+        rows.extend(d.infer(&ids[n - 1..], &mut cache, true).unwrap());
+        let diff = max_diff(&rows, &p["logits"].data()[(n - 2) * 101..]);
+        assert!(diff <= 1e-4, "logits after the pictures differ by {diff}");
+        let text = super::super::to_ids(p["text_ids"].data()).unwrap();
+        let diff = max_diff(&cached(&d, &text), p["text_logits"].data());
+        assert!(diff <= 1e-4, "text logits differ by {diff}");
+        // a prompt and pictures that do not agree are refused
+        let e = d.infer_pictures(&ids, &pics[..1], &mut d.new_cache(32), true).unwrap_err();
+        assert!(e.0.contains("runs of [4, 4], which 1 pictures of [4] tokens"), "{e}");
+        assert!(Decoder::from_hf(&dir("gemma3"), None).unwrap().vision.is_none());
+    }
+
+    /// Qwen2-VL: the processor's patches from the pictures themselves, the
+    /// tower's tokens for two pictures of different shapes, the logits with
+    /// the text placed by time, row and column, the steps after the pictures
+    /// over the cache, transformers' greedy answer, and text alone.
+    #[test]
+    fn qwen2_vl_sees_pictures_as_transformers_does() {
+        use picture::Seen;
+        let d = Decoder::from_hf(&dir("qwen2_vl"), None).unwrap();
+        assert_eq!((d.cfg.arch.as_str(), d.cfg.mrope, d.cfg.bias), ("qwen2_vl", Some([2, 1, 1]), Bias::Qkv));
+        let p = parity("qwen2_vl");
+        let v = d.vision.clone().unwrap();
+        // preprocessor_config.json's limits (transformers 5 writes them as size)
+        assert_eq!((v.cfg.image_token, v.cfg.boi, v.cfg.eoi, v.cfg.area), (100, Some(98), Some(99), (64, 4096)));
+        let (a, b) = p["images"].data().split_at(32 * 32 * 3);
+        let imgs = [crate::Tensor::new(&[32, 32, 3], a.to_vec()).unwrap(), crate::Tensor::new(&[16, 32, 3], b.to_vec()).unwrap()];
+        let cut: Vec<(Vec<f32>, (usize, usize))> = imgs.iter().map(|i| v.patches(i).unwrap()).collect();
+        assert_eq!((cut[0].1, cut[1].1), ((8, 8), (4, 8)));
+        let all: Vec<f32> = cut.iter().flat_map(|c| c.0.iter().copied()).collect();
+        let diff = max_diff(&all, p["pixels"].data());
+        assert!(diff <= 1e-5, "patches differ from the processor's by {diff}");
+        let pics: Vec<Seen> = imgs.iter().map(|i| v.see(i).unwrap()).collect();
+        assert_eq!((pics[0].grid, pics[1].grid), ((4, 4), (2, 4)));
+        let diff = max_diff(&pics.iter().flat_map(|p| p.tokens.iter().copied()).collect::<Vec<f32>>(), p["image_tokens"].data());
+        assert!(diff <= 1e-4, "picture tokens differ by {diff}");
+        let ids = super::super::to_ids(p["ids"].data()).unwrap();
+        let got = d.infer_pictures(&ids, &pics, &mut d.new_cache(64), true).unwrap();
+        let diff = max_diff(&got, p["logits"].data());
+        assert!(diff <= 1e-4, "logits with pictures differ by {diff}");
+        // after the pictures, one token at a time: the text goes on past each picture's longer side
+        let n = ids.len();
+        let mut cache = d.new_cache(64);
+        d.infer_pictures(&ids[..n - 1], &pics, &mut cache, false).unwrap();
+        let diff = max_diff(&d.infer(&ids[n - 1..], &mut cache, true).unwrap(), &p["logits"].data()[(n - 1) * 101..]);
+        assert!(diff <= 1e-4, "logits after the pictures differ by {diff}");
+        let want = super::super::to_ids(p["greedy"].data()).unwrap();
+        let mut cache = d.new_cache(64);
+        let mut scores = d.infer_pictures(&ids, &pics, &mut cache, false).unwrap();
+        let mut seq = ids.clone();
+        while seq.len() < want.len() {
+            let next = scores.iter().enumerate().fold((0, f32::NEG_INFINITY), |b, (i, &s)| if s > b.1 { (i, s) } else { b }).0 as u32;
+            seq.push(next);
+            scores = d.infer(&[next], &mut cache, false).unwrap();
+        }
+        assert_eq!(seq, want);
+        let text = super::super::to_ids(p["text_ids"].data()).unwrap();
+        let diff = max_diff(&cached(&d, &text), p["text_logits"].data());
+        assert!(diff <= 1e-4, "text logits differ by {diff}");
+        // a picture whose size does not fit the prompt is refused
+        let e = d.infer_pictures(&ids, &[pics[1].clone(), pics[0].clone()], &mut d.new_cache(64), true).unwrap_err();
+        assert!(e.0.contains("runs of [16, 8], which 2 pictures of [8, 16] tokens"), "{e}");
+    }
+
+    #[test]
+    fn llava_sees_pictures_as_transformers_does() {
+        let d = Decoder::from_hf(&dir("llava"), None).unwrap();
+        assert_eq!(d.cfg.arch, "llama");
+        assert!(d.summary().ends_with("sees pictures"), "{}", d.summary());
+        let p = parity("llava");
+        let v = d.vision.clone().unwrap();
+        // the patches come from the block before the last of three
+        assert_eq!((v.cfg.tokens, v.cfg.image_token, v.cfg.boi, v.cfg.layers), (16, 100, None, 2));
+        assert!(!v.cfg.both_ways());
+        let pics: Vec<crate::llm::decoder::picture::Seen> = p["pixels"].data().as_chunks::<{ 3 * 16 * 16 }>().0.iter().map(|x| v.seen(x).unwrap()).collect();
+        let diff = max_diff(&pics.iter().flat_map(|p| p.tokens.iter().copied()).collect::<Vec<f32>>(), p["image_tokens"].data());
+        assert!(diff <= 1e-4, "picture tokens differ by {diff}");
+        let ids = super::super::to_ids(p["ids"].data()).unwrap();
+        let mut cache = d.new_cache(64);
+        let got = d.infer_pictures(&ids, &pics, &mut cache, true).unwrap();
+        let diff = max_diff(&got, p["logits"].data());
+        assert!(diff <= 1e-4, "logits with pictures differ by {diff}");
+        let n = ids.len();
+        let mut cache = d.new_cache(64);
+        d.infer_pictures(&ids[..n - 1], &pics, &mut cache, false).unwrap();
+        let diff = max_diff(&d.infer(&ids[n - 1..], &mut cache, true).unwrap(), &p["logits"].data()[(n - 1) * 101..]);
+        assert!(diff <= 1e-4, "logits after the pictures differ by {diff}");
     }
 
     fn deepseek(fam: &str) -> (Decoder, Decoder) {
