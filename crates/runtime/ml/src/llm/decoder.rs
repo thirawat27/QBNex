@@ -1468,7 +1468,7 @@ impl Decoder {
                 q_norm: vec(&n("attn_q_norm.weight"))?,
                 k_norm: vec(&n("attn_k_norm.weight"))?,
                 ffn_norm: vec(&n("ffn_norm.weight"))?,
-                post_attn_norm: vec(&n("attn_post_norm.weight"))?,
+                post_attn_norm: vec(&n("post_attention_norm.weight"))?,
                 post_ffn_norm: vec(&n("post_ffw_norm.weight"))?,
                 gate: mat(&n("ffn_gate.weight"))?,
                 up: mat(&n("ffn_up.weight"))?,
@@ -1517,7 +1517,7 @@ impl Decoder {
                 }
             }
             if cfg.sandwich {
-                for (v, s) in [(&p.post_attn_norm, "attn_post_norm.weight"), (&p.post_ffn_norm, "post_ffw_norm.weight")] {
+                for (v, s) in [(&p.post_attn_norm, "post_attention_norm.weight"), (&p.post_ffn_norm, "post_ffw_norm.weight")] {
                     if v.is_none() {
                         bail!("the model has no tensor \"{}\"", n(s));
                     }

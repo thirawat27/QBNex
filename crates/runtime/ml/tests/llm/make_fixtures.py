@@ -1594,7 +1594,7 @@ def tiny_gemma23():
                 (b + "attn_k.weight", sd[p + "self_attn.k_proj.weight"]),
                 (b + "attn_v.weight", sd[p + "self_attn.v_proj.weight"]),
                 (b + "attn_output.weight", sd[p + "self_attn.o_proj.weight"]),
-                (b + "attn_post_norm.weight", norm(sd[p + "post_attention_layernorm.weight"])),
+                (b + "post_attention_norm.weight", norm(sd[p + "post_attention_layernorm.weight"])),
                 (b + "ffn_norm.weight", norm(sd[p + "pre_feedforward_layernorm.weight"])),
                 (b + "ffn_gate.weight", sd[p + "mlp.gate_proj.weight"]),
                 (b + "ffn_up.weight", sd[p + "mlp.up_proj.weight"]),
