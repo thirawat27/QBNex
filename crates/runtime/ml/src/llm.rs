@@ -2215,6 +2215,12 @@ impl GenSession {
         self.stream.text().to_string()
     }
 
+    /// How much of [`GenSession::text`] the pieces have handed out (the rest
+    /// may be the start of the stop text).
+    pub fn given(&self) -> usize {
+        self.stream.shown
+    }
+
     /// Tokens made so far (a stop token included).
     pub fn produced(&self) -> usize {
         self.produced

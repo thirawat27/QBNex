@@ -369,13 +369,12 @@ impl LocalBot {
         loop {
             match s.next_piece(g) {
                 Ok(Some(p)) if !p.is_empty() => {
-                    if self.tools.is_empty() {
-                        self.pending.push_str(&p);
-                        return Ok(true);
-                    }
-                    // a call is not shown: text that may be the start of one waits
+                    // the reasoning and a call are not shown: text that may
+                    // be the start of one waits
                     let full = s.text();
-                    let end = visible_end(&full);
+                    let (start, end) = visible(&full, !self.tools.is_empty());
+                    let end = end.min(s.given());
+                    self.shown = self.shown.max(start);
                     if end > self.shown {
                         self.pending.push_str(&full[self.shown..end]);
                         self.shown = end;
@@ -384,13 +383,18 @@ impl LocalBot {
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => {
-                    let reply = s.text();
+                    let full = s.text();
                     self.tokens_out += s.produced() as u64;
                     self.session = None;
+                    // reasoning cut off by the token limit: its text is all there is
+                    let start = thinking_end(&full).unwrap_or_else(|| full.find(THINK_OPEN).map_or(0, |p| p + THINK_OPEN.len()));
+                    let reply = full[start..].to_string();
                     let (content, calls) = if self.tools.is_empty() { (reply, Vec::new()) } else { parse_calls(&reply, &self.tools) };
-                    // the text that was held back and turned out not to be a call
-                    if !self.tools.is_empty() && content.len() > self.shown && content.is_char_boundary(self.shown) {
-                        self.pending.push_str(&content[self.shown..]);
+                    // the text that was held back: the end of the answer, or
+                    // what turned out not to be a call
+                    let shown = self.shown.max(start) - start;
+                    if content.len() > shown && content.is_char_boundary(shown) {
+                        self.pending.push_str(&content[shown..]);
                     }
                     self.shown = 0;
                     let mut m = Msg::new(Role::Assistant, content.clone());
@@ -833,6 +837,28 @@ pub fn tool_arg(args: &str, name: &str) -> String {
     }
 }
 
+const THINK_OPEN: &str = "<think>";
+const THINK_CLOSE: &str = "</think>";
+
+/// Where the answer starts after the reasoning a model such as Qwen 3 or
+/// DeepSeek-R1 writes first in `<think>` tags, which is not shown (0 when the
+/// reply has none); `None` while the reasoning is still being written.
+fn thinking_end(text: &str) -> Option<usize> {
+    let t = text.trim_start();
+    if !t.starts_with(THINK_OPEN) {
+        return (t.is_empty() || !THINK_OPEN.starts_with(t)).then_some(0);
+    }
+    let close = text.find(THINK_CLOSE)? + THINK_CLOSE.len();
+    Some(text.len() - text[close..].trim_start().len())
+}
+
+/// The part of a reply being made that can be shown: after the reasoning,
+/// and while tools are offered, before a call.
+fn visible(text: &str, tools: bool) -> (usize, usize) {
+    let Some(start) = thinking_end(text) else { return (0, 0) };
+    (start, if tools { start + visible_end(&text[start..]) } else { text.len() })
+}
+
 /// How much of a reply being made can be shown while tools are offered:
 /// everything before a call, and nothing of a tail that may become one.
 fn visible_end(text: &str) -> usize {
@@ -1012,6 +1038,20 @@ pub(crate) mod tests {
 
     fn weather() -> Vec<Value> {
         vec![json!({"type": "function", "function": {"name": "weather", "description": "", "parameters": tool_schema("city").unwrap()}})]
+    }
+
+    #[test]
+    fn reasoning_is_not_shown() {
+        // Qwen 3 writes <think>...</think> before the answer, empty with /no_think
+        let r = "<think>\n\n</think>\n\nกรุงเทพมหานคร";
+        assert_eq!(&r[thinking_end(r).unwrap()..], "กรุงเทพมหานคร");
+        assert_eq!(thinking_end("plain answer"), Some(0));
+        assert_eq!(thinking_end("<thi"), None);
+        assert_eq!(thinking_end("<think>still going"), None);
+        assert_eq!(thinking_end("a <think> in the middle"), Some(0));
+        let (s, e) = visible("<think>x</think> Sure. <tool_call>{", true);
+        assert_eq!(&"<think>x</think> Sure. <tool_call>{"[s..e], "Sure. ");
+        assert_eq!(visible("<think>x", false), (0, 0));
     }
 
     #[test]

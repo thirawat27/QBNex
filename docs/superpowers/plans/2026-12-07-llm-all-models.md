@@ -16,17 +16,41 @@
 
 ## สถานะล่าสุด (2026-12-08)
 
-ตรวจจากโค้ดที่ stage ไว้ และรันเทสต์ผ่าน buildlock (`target\verify-llm\run.ps1`) แล้ว ช่องที่ติ๊กข้างล่างตรงกับตารางนี้
+**แผนนี้ทำครบทุก task แล้ว** (A1–A13, B1–B4, C1, D1–D9, Z) ช่องที่ติ๊กข้างล่างตรงกับสถานะนี้ งานที่ทำหลังจบแผนอยู่ใน "ทำแล้วหลังจบแผน" ท้ายไฟล์ งานที่ยังเปิดอยู่ดู "ถ้าจะทำต่อ" ข้างล่าง
 
-| สถานะ | Task |
+**Branch และ commit:** ทั้งหมดอยู่บน `feat/llm-all-models` ยังไม่ได้ push และยังไม่มี PR commit รวมตามทาง (ไฟล์เดียวกันมีงานหลาย task จึงไม่ได้แยกทีละ task)
+
+| commit | เนื้อหา |
 |---|---|
-| เสร็จและ commit แล้ว | A1–A13, B1–B4, C1, D1–D9 (D8 ใน `a8d8af01` แล้วขยายต่อจนถึง `1d096b1e`), Z |
+| `4610bb89`, `dbde5cb8`, `7e041151` | ทาง A + D1 + D3 (qb-ml), ทาง B + A13 + D7 (qb-ext), C1 + ตัวห่อ BASIC + เอกสาร + conformance |
+| `ef1c0ca1`, `1ebfb1be` | บันทึกสถานะแผน, เอกสาร `bot.Image` |
+| `e4a3fae7`, `b2b8ae90` | D6 เรียกเครื่องมือ, D9 `bot.Serve` |
+| `5447488d`, `b4902910` | D4 Gemma 2/3, D5 DeepSeek V2/V3, D2 น้ำหนัก quantized และ f16 บน GPU |
+| `a8d8af01`, `6b279b2c`, `1bd98813` | D8 สอนโมเดลด้วย LoRA, backward เร็วขึ้น 4 เท่า, เทรน Gemma/Phi-3/Mixtral |
+| `2436d741`, `1d096b1e` | adapter บน latent attention, เทรนบน GPU, GGUF YaRN ของ V3; MLA บน GPU, LoRA บน expert ของ MoE |
+| `ad9b1b18`, `9c3a3e61`, `e0582c1d` | แก้จาก Task Z และจากการลองกับโมเดลจริง (ดูขั้น 1.5 ของ Task Z) |
+| (commit นี้) | ซ่อนส่วนคิด `<think>` ของ Qwen 3 / DeepSeek-R1 ทั้งตอน stream และในประวัติ, `bot.Use` ชื่อที่ไม่รู้จักบอกรายชื่อโมเดล, อัปเดตแผนนี้ |
 
-ผลเทสต์: `cargo test -p qb-ml` ผ่านทั้งหมด (lib 220 ผ่าน, ข้าม 1 คือ `gpt2_small_speed_on_cpu_and_gpu` ที่ต้องใช้น้ำหนัก GPT-2 จริง), `--features gpu --lib llm::` ผ่าน 68, clippy qb-ml ทั้งสองแบบสะอาด, `cargo test -p qb-ext` ผ่าน 54 (ข้าม 2), `cargo check -p qb-ext --target wasm32-unknown-unknown` ผ่าน, clippy qb-ext สะอาด (แก้ `chat.rs:1204` แล้ว)
+**ผลตรวจล่าสุด** (ผ่าน buildlock):
+- ทั้ง workspace (`target\auditz\full.ps1`): clippy `-D warnings`, `cargo test --workspace`, selfhost fixpoint, conformance 253/253, smoke ทุกตัว, `cargo check -p qb-ml -p qb-ext` บน wasm32 และ x86_64-unknown-linux-gnu ผ่านหมด
+- หลัง commit สุดท้าย: `cargo test -p qb-ml` lib ผ่าน 247 (ข้าม 2), `-p qb-ext` ผ่าน 57 (ข้าม 2), `--features gpu --lib gpu::tests::` ผ่าน 38, clippy qb-ml ทั้งแบบมีและไม่มี `gpu` และ qb-web บน wasm สะอาด, conformance `ai_` 6/6 และ `ml_llm` 2/2
+- เทสต์ที่ข้ามโดยตั้งใจ (`#[ignore]`): `gpt2_small_speed_on_cpu_and_gpu` (ต้องตั้ง `QBNEX_GPT2_DIR`), `real_model_with_yarn_matches_transformers` (ต้องตั้ง `QBNEX_REAL_YARN` เป็นโฟลเดอร์ที่ `make_fixtures.py real_yarn` สร้าง), `aliases_exist_online` และ `public_https` (ต้องใช้เน็ต)
+- รอบล่าสุด (ซ่อนส่วนคิด): `cargo test -p qb-ml --lib llm::` ผ่าน 91 (ข้าม 2), clippy qb-ml, qb-syntax 21, setup, conformance `ai_` 6/6 และลอง Qwen3-0.6B แล้วไม่มี `<think>` หลุด
 
-conformance (หลัง `scripts\setup_win.cmd`): `--filter ai_` ผ่าน 5/5 และ `--filter ml_llm` ผ่าน 2/2 ยังไม่ได้รันการตรวจทั้ง workspace (อยู่ใน Task Z)
+**ลองกับโมเดลจริงแล้ว (CPU และ GPU ของเครื่องนี้):** `qwen-0.5b` (qwen2.5-0.5b-instruct-q4_k_m.gguf ดาวน์โหลดไว้ที่ `%LOCALAPPDATA%\QBNex\models`) และ `D:\FortInfer\Qwen3-0.6B-Q8_0.gguf` ครอบคลุม: ดาวน์โหลดครั้งแรกและไม่โหลดซ้ำ, ตอบทีละ token (~21 token/วินาทีบน CPU, ~30 บน GPU), ภาษาไทย, GPU ตอบตรงกับ CPU ทุกตัวอักษร, เรียกเครื่องมือ, `bot.Serve` ทั้ง REST และ client QBNex, สอนภาษาไทยบน GPU แล้วบันทึกและโหลด skill กลับมา, `ai_teach.bas` (30 epoch 208 วินาที, รันครั้งที่สองโหลด skill ใน 2 วินาที), `ai_tools.bas`, `ai_selfcheck` 8/8, บอตสองตัวคุยกัน, error ห้าแบบที่ไม่ทำโปรแกรมพัง สูตรทดสอบ: เขียนโปรแกรม `.bas` สั้นๆ ในโฟลเดอร์ชั่วคราว คอมไพล์ด้วย `D:\QBNex-Rust\qb.exe x.bas -o x.exe` แล้วป้อนคำถามทาง stdin (ตัวอย่างที่มี `LINE INPUT` ใช้ `"q1`nq2`nbye" | .\x.exe` ได้)
 
-commit แล้วบน branch `feat/llm-all-models` แบบรวมตามทาง (ไม่ได้แยกทีละ task เพราะไฟล์เดียวกันมีงานหลาย task): `4610bb89` ทาง A + D1 + D3 (qb-ml), `dbde5cb8` ทาง B + A13 + D7 (qb-ext), `7e041151` C1 + ตัวห่อ BASIC + เอกสาร + conformance ช่อง "Commit" ของ task ที่เสร็จจึงติ๊กแล้ว
+### ถ้าจะทำต่อ
+
+งานค้างที่ควรทำต่อก่อนเรื่องอื่น:
+- `bot.Serve` (`llm/serve.rs`) ยังไม่ได้ตรวจว่าส่งส่วนคิด `<think>...</think>` ของ Qwen 3 / DeepSeek-R1 ออกไปในคำตอบไหม ฝั่งบอตซ่อนแล้ว (`thinking_end`/`visible` ใน `llm/bot.rs`) ฝั่ง Serve ควรตัดแบบเดียวกันหรือส่งแยกเป็น `reasoning_content` แบบ llama.cpp
+- push branch และเปิด PR เข้า `main` เมื่อเจ้าของสั่ง
+ข้อจำกัดที่รู้และยังไม่ได้ทำ (ไม่อยู่ในแผน ทำเมื่อเจ้าของสั่ง):
+- น้ำหนักบน GPU ยังไม่มี kernel สำหรับ Q2_K, Q3_K, Q8_K, Q8_1 และชนิด IQ ทั้งหมด โมเดลที่มีชนิดเหล่านี้อยู่ CPU (`auto`) หรือ error (สั่ง `device` = `gpu` ตรงๆ ไม่ถอยไป CPU ตามที่ออกแบบไว้)
+- ยังไม่ได้ลองกับน้ำหนักจริงของ Llama, Mistral, Mixtral, Gemma, Phi-3, DeepSeek (ทดสอบด้วย fixture จิ๋วที่เทียบกับ transformers เท่านั้น) และยังไม่ได้ลอง API จริงของ Anthropic/OpenAI/Gemini (ใช้เซิร์ฟเวอร์จำลอง) เพราะเครื่องนี้ไม่มี key
+- Linux และ macOS ผ่านแค่ `cargo check` ยังไม่ได้รันจริง
+- เทรนบน GPU ยังช้า: Qwen 2.5 0.5B สามตัวอย่าง 12 epoch ใช้ 107 วินาที
+- โมเดลเล็ก (0.5B) ที่ temperature 0 พูดวนจนครบ `MaxTokens` และทำตาม system prompt ได้ไม่ดี เป็นขีดความสามารถของโมเดล ยังไม่มี repetition penalty
+- งานต่อยอดท้ายไฟล์: โมเดล vision ในเครื่อง, ตระกูล RWKV/Mamba/Falcon/T5
 
 ---
 
@@ -1152,6 +1176,6 @@ bot.Serve 9931          ' SUB AI_Serve (b AS AI, OPTIONAL port& = 9931)  รั�
 - โมเดล vision ในเครื่อง (Qwen2-VL, LLaVA, Gemma 3 ส่วนภาพ)
 - ตระกูล RWKV, Mamba, Falcon และ T5 (Unigram tokenizer)
 
-ทำแล้วหลังจบแผน (ตามคำสั่ง "ทำทั้งหมด"): adapter บน latent attention ของ DeepSeek (q_a/q_b/kv_a/kv_b/o เทียบ logits และ gradient กับ transformers), การเทรนและการตอบด้วย adapter บน GPU (ใช้ `qmatvec_t` สำหรับ backward ผ่านน้ำหนัก quantized; MLA ยังอยู่บน CPU), GGUF ของ DeepSeek V3 ที่ใช้ YaRN (แยก `yarn_log_multiplier` ของ converter รุ่นเก่า 0.1·mscale_all_dim กับรุ่นใหม่ด้วยเกณฑ์ 0.3), YaRN ทาง HF เทียบกับ Qwen3 จริง (เทสต์ ignored `real_model_with_yarn_matches_transformers`), fixture ทั้งโมเดลแบบ Q4_K/Q5_K/Q6_K บน GPU และ `auto` ให้โมเดลต่ำกว่า 4 ล้านพารามิเตอร์อยู่บน CPU
+ทำแล้วหลังจบแผน (ตามคำสั่ง "ทำทั้งหมด"): adapter บน latent attention ของ DeepSeek (q_a/q_b/kv_a/kv_b/o เทียบ logits และ gradient กับ transformers), การเทรนและการตอบด้วย adapter บน GPU (ใช้ `qmatvec_t` สำหรับ backward ผ่านน้ำหนัก quantized; MLA ย้ายขึ้น GPU ในรอบถัดมา), GGUF ของ DeepSeek V3 ที่ใช้ YaRN (แยก `yarn_log_multiplier` ของ converter รุ่นเก่า 0.1·mscale_all_dim กับรุ่นใหม่ด้วยเกณฑ์ 0.3), YaRN ทาง HF เทียบกับ Qwen3 จริง (เทสต์ ignored `real_model_with_yarn_matches_transformers`), fixture ทั้งโมเดลแบบ Q4_K/Q5_K/Q6_K บน GPU และ `auto` ให้โมเดลต่ำกว่า 4 ล้านพารามิเตอร์อยู่บน CPU
 
 ทำต่อ (ตามคำสั่ง "ทำ MLA บน GPU ต่อ และงานค้าง"): MLA บน GPU ด้วย kernel `attend_mla` (ย้าย query เข้า latent, ให้คะแนน cache, แปลงผลรวม latent เป็นค่าของ head) และ `mla_store` (norm latent แล้วเก็บลง cache) ผลตรงกับ CPU ทั้ง HF, GGUF, YaRN และ q8_0 รวมถึงเทรนและตอบด้วย adapter บน GPU; LoRA บน expert แบบเดียวกับ `target_parameters` ของ PEFT 0.22 (A [r·E, in] เรียงทีละ expert, B [out, r·E] คอลัมน์สลับตาม expert, ซ้อนเป็น `mlp.experts.base_layer` เมื่อมีทั้งสองตัว) เทียบ logits และ gradient กับ PEFT จริง (fixture ส่วน `lora_experts`) บน Mixtral และ DeepSeek V2/V3 รวม shared expert

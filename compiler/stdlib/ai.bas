@@ -340,7 +340,12 @@ FUNCTION AIx_Ready& (b AS AI)
             m = LLM_Load&(pth, opts)
             MLx_Lenient = saved
             IF m <= 0 THEN
-                AIx_Set b, LastError$
+                ' a bare word that is no file was meant as a model name
+                IF pth = spec AND _DIREXISTS(spec) = 0 AND INSTR(spec, "/") = 0 AND INSTR(spec, "\") = 0 AND LCASE$(RIGHT$(spec, 5)) <> ".gguf" THEN
+                    AIx_Set b, "unknown model or service " + CHR$(34) + spec + CHR$(34) + ": AI_Models lists the names (" + AIx_ModelNames$ + "), or give a model file or folder"
+                ELSE
+                    AIx_Set b, LastError$
+                END IF
                 EXIT FUNCTION
             END IF
             b.AiModel = m
@@ -889,6 +894,23 @@ SUB AI_Free (b AS AI)
     b.AiPending = ""
     b.AiError = ""
 END SUB
+
+' The short model names AI_Models lists, separated by commas.
+FUNCTION AIx_ModelNames$ ()
+    DIM s AS STRING, out AS STRING, ln AS STRING, p AS LONG
+    IF qb_ext_hub_aliases&& > 0 THEN s = Ext_Result$ + CHR$(10)
+    DO WHILE LEN(s)
+        p = INSTR(s, CHR$(10))
+        ln = LEFT$(s, p - 1)
+        s = MID$(s, p + 1)
+        IF INSTR(ln, " ") THEN ln = LEFT$(ln, INSTR(ln, " ") - 1)
+        IF LEN(ln) THEN
+            IF LEN(out) THEN out = out + ", "
+            out = out + ln
+        END IF
+    LOOP
+    AIx_ModelNames$ = out
+END FUNCTION
 
 ' ---------------------------------------------------------------- not tied to a bot
 

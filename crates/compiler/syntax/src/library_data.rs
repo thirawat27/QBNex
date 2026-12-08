@@ -58,6 +58,7 @@ pub(crate) static LIBRARY: &[(&str, &str, bool, &str, &str)] = &[
     ("AI_TokensOut&", "ai", true, "FUNCTION AI_TokensOut& (b AS AI)", "Tokens the last answer used."),
     ("AIx_Tokens&", "ai", true, "FUNCTION AIx_Tokens& (b AS AI, which AS LONG)", ""),
     ("AI_Free", "ai", false, "SUB AI_Free (b AS AI)", "Lets go of the conversation (and a model Use loaded). bot.Use starts again."),
+    ("AIx_ModelNames$", "ai", true, "FUNCTION AIx_ModelNames$ ()", "The short model names AI_Models lists, separated by commas."),
     ("AI_Models$", "ai", true, "FUNCTION AI_Models$ ()", "The short names of models to download and the online services, one per line."),
     ("AI_Download$", "ai", true, "FUNCTION AI_Download$ (ref AS STRING)", "Downloads a model ahead of time, showing how far it got; returns its path."),
     ("List_Add", "collections", false, "SUB List_Add (l AS List, item AS STRING)", "Adds item at the end (Python append, JS push)."),
