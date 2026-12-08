@@ -1295,7 +1295,7 @@ Models it loads:
 | Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3; Gemma 3 4B and larger also see pictures (`bot.Image`): a folder holds that part itself, a GGUF keeps it in its own `mmproj` file loaded with `mmproj=file` |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
-| Falcon | `falcon` | Falcon 7B, 40B and 180B, falcon-rw (ALiBi positions; it cannot be trained yet) |
+| Falcon | `falcon` | Falcon 7B, 40B and 180B, falcon-rw (ALiBi positions) |
 | Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 and 2, FalconMamba; they cannot be trained yet |
 | RWKV | `rwkv` | RWKV-4 (Hugging Face folders only; llama.cpp has no RWKV-4); they cannot be trained yet |
 | T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 and Flan-T5 with their SentencePiece Unigram tokenizer; the prompt is the bot's latest message alone (no chat format, no earlier turns); they cannot be trained or take an adapter yet |

@@ -53,6 +53,8 @@ pub fn empty_cache() {}
 
 pub fn synchronize() {}
 
+pub fn flush() {}
+
 pub fn profile_take() -> Vec<(&'static str, u64, f64)> {
     Vec::new()
 }

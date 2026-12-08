@@ -706,6 +706,8 @@ fn forward(d: &Decoder, lora: &Lora, ids: &[u32]) -> Pass {
     let (cos, sin) = rope_rows(r, t);
     let (cos_local, sin_local) = d.rope_local.as_ref().map_or((Vec::new(), Vec::new()), |r| rope_rows(r, t));
     let softcap = c.attn_softcap;
+    // ALiBi (falcon-rw) places keys by a slope per head instead of turning them
+    let slopes = if c.alibi { super::alibi_slopes(heads) } else { Vec::new() };
     let mut x = vec![0.0f32; t * dim];
     for (row, &id) in x.chunks_exact_mut(dim).zip(ids) {
         d.embed.row_into(id as usize, row);
@@ -742,7 +744,7 @@ fn forward(d: &Decoder, lora: &Lora, ids: &[u32]) -> Pass {
             }
             tp.q_mid = q.clone();
             tp.k_mid = k.clone();
-            for i in 0..t {
+            for i in (0..t).filter(|_| !c.alibi) {
                 let (cs, sn) = (&cos[i * half..(i + 1) * half], &sin[i * half..(i + 1) * half]);
                 q[i * qd..(i + 1) * qd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
                 k[i * kd..(i + 1) * kd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
@@ -759,6 +761,10 @@ fn forward(d: &Decoder, lora: &Lora, ids: &[u32]) -> Pass {
                     let mut m = f32::NEG_INFINITY;
                     for j in start..=i {
                         row[j] = dot(qh, &k[j * kd + g * hd..j * kd + (g + 1) * hd]) * scale;
+                        if let Some(&s) = slopes.get(h) {
+                            // as inference: slope times position kept in bfloat16
+                            row[j] += super::to_bf16(s * j as f32) * scale;
+                        }
                         if let Some(cap) = softcap {
                             row[j] = cap * (row[j] / cap).tanh();
                         }
@@ -812,9 +818,16 @@ fn forward(d: &Decoder, lora: &Lora, ids: &[u32]) -> Pass {
             f
         } else if !c.gated {
             let mut g = frozen(d, &l.gate, &tp.b, t);
+            // falcon-rw's feed-forward part has biases
+            if let Some(b) = &l.gate_bias {
+                super::add_rows(&mut g, b);
+            }
             lora_fwd(lora, li, 4, &tp.b, t, &mut g, &mut tp.xa[4]);
             let h: Vec<f32> = g.iter().map(|&g| act(c.act, g).0).collect();
             let mut f = frozen(d, &l.down, &h, t);
+            if let Some(b) = &l.down_bias {
+                super::add_rows(&mut f, b);
+            }
             lora_fwd(lora, li, 6, &h, t, &mut f, &mut tp.xa[6]);
             (tp.g, tp.h) = (g, h);
             f
@@ -914,6 +927,7 @@ fn backward(d: &Decoder, lora: &Lora, pass: &Pass, rows: &[usize], dscores: &[f3
     let neg_sin_local: Vec<f32> = pass.sin_local.iter().map(|v| -v).collect();
     let scale = c.scale();
     let softcap = c.attn_softcap;
+    let slopes = if c.alibi { super::alibi_slopes(heads) } else { Vec::new() };
     // the gradient of a norm's input for `dy` when there is a norm, else `dy`
     let through = |raw: &[f32], w: &Option<Vec<f32>>, dy: &[f32]| -> Vec<f32> {
         match w {
@@ -1005,7 +1019,8 @@ fn backward(d: &Decoder, lora: &Lora, pass: &Pass, rows: &[usize], dscores: &[f3
                         let mut ds = row[j] * (dp[j] - s) * scale;
                         if let Some(cap) = softcap {
                             // the slope of cap·tanh(x / cap) at this score, made again from q and k
-                            let th = (dot(&tp.q[qi..qi + hd], &tp.k[kj..kj + hd]) * scale / cap).tanh();
+                            let alibi = slopes.get(h).map_or(0.0, |&s| super::to_bf16(s * j as f32) * scale);
+                            let th = ((dot(&tp.q[qi..qi + hd], &tp.k[kj..kj + hd]) * scale + alibi) / cap).tanh();
                             ds *= 1.0 - th * th;
                         }
                         for e in 0..hd {
@@ -1016,7 +1031,7 @@ fn backward(d: &Decoder, lora: &Lora, pass: &Pass, rows: &[usize], dscores: &[f3
                 }
             }
             // undo the rotation: the same turn backwards (cos and sin carry any attention factor)
-            for i in 0..t {
+            for i in (0..t).filter(|_| !c.alibi) {
                 let (cs, sn) = (&cos[i * half..(i + 1) * half], &neg_sin[i * half..(i + 1) * half]);
                 dq[i * qd..(i + 1) * qd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
                 dk[i * kd..(i + 1) * kd].chunks_exact_mut(hd).for_each(|h| rotate(h, cs, sn, c.rope.style));
@@ -1175,7 +1190,7 @@ mod tests {
         Example { ids: vec![1, 17, 42, 9, 63, 5, 88, 23, 2], answer_from: 5 }
     }
 
-    const TRAINABLE: [&str; 15] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3", "mixtral", "deepseek_v2", "deepseek_v3", "deepseek_v3_yarn", "falcon", "falcon_new", "falcon_seq"];
+    const TRAINABLE: [&str; 16] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3", "mixtral", "deepseek_v2", "deepseek_v3", "deepseek_v3_yarn", "falcon", "falcon_new", "falcon_seq", "falcon_rw"];
 
     /// An adapter of a block (by its place in TARGETS) or of an expert (expert, GATE_UP or DOWN).
     #[derive(Clone, Copy, Debug)]
@@ -1308,6 +1323,7 @@ mod tests {
     fn lora_learns_a_tiny_dataset() {
         learns(&Decoder::from_hf(&dir("llama"), None).unwrap());
         learns(&Decoder::from_hf(&dir("falcon_new"), None).unwrap());
+        learns(&Decoder::from_hf(&dir("falcon_rw"), None).unwrap());
     }
 
     /// A Falcon adapter on up_proj is refused: its feed-forward part has no gate.
@@ -1382,7 +1398,7 @@ mod tests {
     /// PEFT made on the experts of a mixture (and DeepSeek's shared experts).
     #[test]
     fn lora_matches_transformers() {
-        for (fam, adapter) in [("llama", "llama"), ("gemma2", "gemma2"), ("phi3", "phi3"), ("mixtral", "mixtral"), ("deepseek_v2", "deepseek_v2"), ("deepseek_v3", "deepseek_v3"), ("mixtral", "mixtral_experts"), ("deepseek_v2", "deepseek_v2_experts"), ("deepseek_v3", "deepseek_v3_experts"), ("falcon_new", "falcon_new")] {
+        for (fam, adapter) in [("llama", "llama"), ("gemma2", "gemma2"), ("phi3", "phi3"), ("mixtral", "mixtral"), ("deepseek_v2", "deepseek_v2"), ("deepseek_v3", "deepseek_v3"), ("mixtral", "mixtral_experts"), ("deepseek_v2", "deepseek_v2_experts"), ("deepseek_v3", "deepseek_v3_experts"), ("falcon_new", "falcon_new"), ("falcon_rw", "falcon_rw")] {
             let d = Decoder::from_hf(&dir(fam), None).unwrap();
             let folder = dir(&format!("lora_{adapter}"));
             let fam = adapter;

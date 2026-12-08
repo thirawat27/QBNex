@@ -1889,9 +1889,13 @@ def lora_reference(only=None):
         "deepseek_v3": ["q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj", "o_proj"],
         # Falcon's fused query_key_value, its output projection "dense" and its MLP
         "falcon_new": ["query_key_value", "dense", "dense_h_to_4h", "dense_4h_to_h"],
+        # falcon-rw: ALiBi and a bias on every projection
+        "falcon_rw": ["query_key_value", "dense", "dense_h_to_4h", "dense_4h_to_h"],
     }
     for fam, targets in (families.items() if only is None else [(f, families[f]) for f in only]):
-        model = AutoModelForCausalLM.from_pretrained(os.path.join(HERE, f"tiny_{fam}"), attn_implementation="eager").eval()
+        # transformers 5.8's eager Falcon adds ALiBi twice; SDPA adds it once
+        impl = "sdpa" if fam == "falcon_rw" else "eager"
+        model = AutoModelForCausalLM.from_pretrained(os.path.join(HERE, f"tiny_{fam}"), attn_implementation=impl).eval()
         falcon = fam.startswith("falcon")
         blocks, parts, prefix = ((model.transformer.h, ("self_attention", "mlp"), "transformer.h") if falcon
                                  else (model.model.layers, ("self_attn", "mlp"), "model.layers"))
@@ -3199,9 +3203,9 @@ PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "dec
          "gguf_k": lambda: gguf_lowbit({"q4_k", "q5_k", "q6_k"}),
          "lora_deepseek": lambda: lora_reference(["deepseek_v2", "deepseek_v3"]),
          "lora": lora_reference, "lora_experts": lora_experts, "falcon": tiny_falcon,
-         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "rwkv": tiny_rwkv, "unigram": unigram, "gemma3_vision": tiny_gemma3_vision, "gemma3_vision_gguf": gemma3_vision_gguf, "llava": tiny_llava, "llava_gguf": llava_gguf, "qwen2_vl": tiny_qwen2_vl, "qwen2_vl_gguf": qwen2_vl_gguf, "qwen2_5_vl": tiny_qwen2_5_vl, "qwen2_5_vl_gguf": qwen2_5_vl_gguf}
+         "lora_falcon": lambda: lora_reference(["falcon_new"]), "lora_falcon_rw": lambda: lora_reference(["falcon_rw"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "rwkv": tiny_rwkv, "unigram": unigram, "gemma3_vision": tiny_gemma3_vision, "gemma3_vision_gguf": gemma3_vision_gguf, "llava": tiny_llava, "llava_gguf": llava_gguf, "qwen2_vl": tiny_qwen2_vl, "qwen2_vl_gguf": qwen2_vl_gguf, "qwen2_5_vl": tiny_qwen2_5_vl, "qwen2_5_vl_gguf": qwen2_5_vl_gguf}
 # made only when named: a real model, and parts of others that remake only what is new
-ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts", "lora_falcon"}
+ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts", "lora_falcon", "lora_falcon_rw"}
 
 if __name__ == "__main__":
     import sys

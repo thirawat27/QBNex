@@ -406,6 +406,15 @@ pub fn empty_cache() {
     }
 }
 
+/// Sends what is recorded to the GPU without waiting, so the buffers dropped
+/// since go back to the pool for the next ones of their size.
+pub fn flush() {
+    let Some(c) = ctx() else { return };
+    if let Ok(mut b) = c.batch.lock() {
+        c.submit(&mut b);
+    }
+}
+
 /// Waits until the GPU has done everything recorded so far.
 pub fn synchronize() {
     let Some(c) = ctx() else { return };
@@ -443,15 +452,30 @@ pub fn alloc(len: usize) -> Arc<Buf> {
             c.cached.fetch_sub(bytes, Ordering::Relaxed);
             b
         }
-        None => c.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("qb-ml tensor"),
-            size: bytes,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }),
+        None => tensor_buffer(c, bytes),
     };
     c.in_use.fetch_add(bytes, Ordering::Relaxed);
     Arc::new(Buf { buffer: Some(buffer), bytes, len, offset: 0, arena: None })
+}
+
+/// A new buffer of `bytes`. When the card is full, the GPU is waited for (so
+/// the staging copies of uploads are freed), the pooled buffers of other sizes
+/// are given back to the driver and the buffer is asked for again.
+fn tensor_buffer(c: &Ctx, bytes: u64) -> wgpu::Buffer {
+    let desc = wgpu::BufferDescriptor {
+        label: Some("qb-ml tensor"),
+        size: bytes,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    };
+    let scope = c.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let buffer = c.device.create_buffer(&desc);
+    if pollster::block_on(scope.pop()).is_none() {
+        return buffer;
+    }
+    buffer.destroy();
+    empty_cache();
+    c.device.create_buffer(&desc)
 }
 
 /// `len` values of `arena` from value `at` on (a multiple of
@@ -475,21 +499,36 @@ pub fn copy(src: &Buf, from: usize, dst: &Buf, to: usize, len: usize) {
     enc.copy_buffer_to_buffer(src.raw(), src.offset + from as u64 * 4, dst.raw(), dst.offset + to as u64 * 4, len as u64 * 4);
 }
 
+/// Bytes written to the GPU whose staging copies may not be freed yet.
+static STAGED: AtomicU64 = AtomicU64::new(0);
+/// Staged bytes past which an upload waits for the GPU to take them, so
+/// loading a model of gigabytes never holds a second copy of it in staging.
+const STAGED_MAX: u64 = 256 << 20;
+
+/// Writes `bytes` into `b`, waiting first for earlier uploads past [`STAGED_MAX`].
+fn write(b: &Buf, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    let c = live();
+    c.queue.write_buffer(b.raw(), 0, bytes);
+    if STAGED.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64 > STAGED_MAX {
+        STAGED.store(0, Ordering::Relaxed);
+        synchronize();
+    }
+}
+
 /// Copies values to a new GPU buffer.
 pub fn upload(data: &[f32]) -> Arc<Buf> {
     let b = alloc(data.len());
-    if !data.is_empty() {
-        live().queue.write_buffer(b.raw(), 0, bytemuck::cast_slice(data));
-    }
+    write(&b, bytemuck::cast_slice(data));
     b
 }
 
 /// Copies whole numbers (indices) to a new GPU buffer.
 pub fn upload_u32(data: &[u32]) -> Arc<Buf> {
     let b = alloc(data.len());
-    if !data.is_empty() {
-        live().queue.write_buffer(b.raw(), 0, bytemuck::cast_slice(data));
-    }
+    write(&b, bytemuck::cast_slice(data));
     b
 }
 
@@ -645,7 +684,11 @@ impl Ctx {
     /// Submits what is recorded; the parameters go up first (a queue write
     /// runs before the commands of the submit that follows it).
     fn submit(&self, batch: &mut Batch) -> Option<wgpu::SubmissionIndex> {
-        let enc = batch.enc.take()?;
+        // with no kernels recorded an empty submit still sends the uploads,
+        // so their staging copies are freed (loading a model records none)
+        let Some(enc) = batch.enc.take() else {
+            return Some(self.queue.submit([]));
+        };
         if !batch.params.is_empty() {
             self.queue.write_buffer(&self.params, 0, &batch.params);
         }

@@ -227,10 +227,6 @@ impl Lora {
     /// Kaiming bound PEFT uses), B zero, so the model starts out unchanged.
     pub fn new(d: &Decoder, rank: usize, alpha: f32, targets: &[String], seed: u64) -> Result<Lora> {
         untrainable(d)?;
-        // an adapter made elsewhere runs with ALiBi; learning one here is not written yet
-        if d.cfg.alibi {
-            bail!("Falcon with ALiBi positions (falcon-rw) cannot be trained yet");
-        }
         if rank == 0 {
             bail!("the adapter's rank must be at least 1");
         }

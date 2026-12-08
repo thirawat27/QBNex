@@ -2654,8 +2654,7 @@ mod tests {
     }
 
     /// falcon-rw: ALiBi in place of the rotation, over six heads (two slopes
-    /// past the largest power of two), and a bias on every projection; not
-    /// trained yet.
+    /// past the largest power of two), and a bias on every projection.
     #[test]
     fn falcon_rw_matches_transformers() {
         let d = Decoder::from_hf(&dir("falcon_rw"), None).unwrap();
@@ -2665,8 +2664,6 @@ mod tests {
         let want = [0.25, 0.0625, 0.015625, 0.00390625, 0.5, 0.125];
         assert!(s.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-7), "{s:?}");
         assert!(gpu::refusal(&d).is_none());
-        let e = lora::Lora::new(&d, 4, 8.0, &["query_key_value".to_string()], 1).unwrap_err();
-        assert!(e.0.contains("cannot be trained yet"), "{e}");
     }
     #[test]
     fn mixtral_greedy_generation_matches_transformers() {

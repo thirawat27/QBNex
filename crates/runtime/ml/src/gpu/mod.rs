@@ -25,7 +25,7 @@ mod shaders;
 #[cfg(test)]
 mod tests;
 
-pub use device::{Buf, adapter_name, available, empty_cache, max_elems, memory_cached, memory_in_use, profile_take, synchronize};
+pub use device::{Buf, adapter_name, available, empty_cache, flush, max_elems, memory_cached, memory_in_use, profile_take, synchronize};
 pub(crate) use device::{VIEW_ALIGN, alloc as alloc_buf, copy as copy_buf, download, upload, upload_u32, view as view_buf};
 
 /// Rows and columns of `C` one workgroup of the product kernel computes.

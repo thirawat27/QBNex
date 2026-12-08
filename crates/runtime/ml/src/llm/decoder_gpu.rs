@@ -437,6 +437,10 @@ pub(super) fn cache(d: &Decoder, cap: usize) -> (Vec<Arc<Buf>>, Vec<Arc<Buf>>) {
 pub(in crate::llm) fn linear(x: &Buf, m: usize, kd: usize, n: usize, wt: &GpuMat, bias: &Buf, res: Option<&Buf>) -> Arc<Buf> {
     if let Some(d) = unpacked(wt, m, kd, n) {
         let y = k::matmul_bias(x, &d, bias, m, kd, n, true);
+        // only many rows at once (a prompt, a picture) unpack: send the work so
+        // the unpacked copy is back in the pool for the next matrix of its size
+        drop(d);
+        crate::gpu::flush();
         return match res {
             Some(r) => k::binary(r, &y, m * n, 0, 1.0, 0, None),
             None => y,
