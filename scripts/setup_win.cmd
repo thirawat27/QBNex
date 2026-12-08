@@ -173,19 +173,19 @@ if errorlevel 1 (
 )
 del /q "%TEMP%\qbnex_qir_smoke.bas" "%TEMP%\qbnex_qir_smoke.exe" >nul 2>nul
 
-rem The package manager qbit goes next to qb.exe, and the packages of this checkout
-rem (packages\ai, packages\dataframe) are installed into the user's package store, so
-rem their modules import as they will after  qbit install ai dataframe .
-if "%QBNEX_SKIP_PACKAGES%"=="1" goto packagesdone
+rem The package manager qbit goes next to qb.exe. The packages mlkit and dataframe live
+rem in their own repositories; qbit installs them from the registry when it can (a
+rem machine without internet gets a note). QBNEX_SKIP_PACKAGES=1 or QBNEX_CI=1 skips
+rem that step.
 where cargo >nul 2>nul
 if errorlevel 1 (
-    echo Note: cargo was not found, so qbit and the packages were not built.
+    echo Note: cargo was not found, so qbit was not built.
     goto packagesdone
 )
-echo Building the package manager 'qbit' and the packages 'ai' and 'dataframe'
-cargo build --release --locked -p qb-qbit -p qb-ai -p qb-dataframe --target-dir target
+echo Building the package manager 'qbit'
+cargo build --release --locked -p qb-qbit --target-dir target
 if errorlevel 1 (
-    echo Error: failed to build qbit or the packages.
+    echo Error: failed to build qbit.
     goto fail
 )
 copy /y target\release\qbit.exe qbit.exe >nul
@@ -193,18 +193,10 @@ if errorlevel 1 (
     echo Error: cannot copy qbit.exe; it is probably still running.
     goto fail
 )
-for %%p in (ai dataframe) do (
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stage_package.ps1 -Name %%p -CargoDir target\release -Out target\packages >nul
-    if errorlevel 1 (
-        echo Error: failed to stage the package %%p.
-        goto fail
-    )
-)
-.\qbit.exe install target\packages\ai target\packages\dataframe --quiet
-if errorlevel 1 (
-    echo Error: qbit could not install the packages.
-    goto fail
-)
+if "%QBNEX_SKIP_PACKAGES%"=="1" goto packagesdone
+if "%QBNEX_CI%"=="1" goto packagesdone
+.\qbit.exe install mlkit dataframe --quiet
+if errorlevel 1 echo Note: the packages mlkit and dataframe were not installed; run  qbit install mlkit dataframe  later.
 :packagesdone
 
 if not "%QBNEX_KEEP_STAGE0%"=="1" del /q qb-stage0.exe >nul 2>nul

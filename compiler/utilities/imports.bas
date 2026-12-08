@@ -255,7 +255,7 @@ END FUNCTION
 'The package of QBNex's own that has module key$, for the message when it is not installed.
 FUNCTION StdLib_KnownPackage$ (key$)
     SELECT CASE key$
-        CASE "tensor", "nn", "ml", "onnx", "vision", "llm", "ai", "dfai": StdLib_KnownPackage$ = "ai"
+        CASE "tensor", "nn", "ml", "onnx", "vision", "llm", "ai", "dfai": StdLib_KnownPackage$ = "mlkit"
         CASE "dataframe": StdLib_KnownPackage$ = "dataframe"
     END SELECT
 END FUNCTION

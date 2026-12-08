@@ -9,11 +9,11 @@ python) โมดูล AI และ `dataframe` เป็น package:
 
 | Package | โมดูล |
 | --- | --- |
-| `ai` | `tensor`, `nn`, `ml`, `onnx`, `vision`, `llm`, `ai`, `dfai` |
-| `dataframe` | `dataframe` |
+| [`mlkit`](https://github.com/thirawat27/mlkit) | `tensor`, `nn`, `ml`, `onnx`, `vision`, `llm`, `ai`, `dfai` |
+| [`dataframe`](https://github.com/thirawat27/dataframe) | `dataframe` |
 
 ```text
-qbit install ai dataframe
+qbit install mlkit dataframe
 ```
 
 จากนั้นโปรแกรม import โมดูลของ package แบบเดียวกับไลบรารีมาตรฐาน:
@@ -24,12 +24,12 @@ qbit install ai dataframe
 ```
 
 เมื่อโปรแกรม import โมดูลของ package แล้ว `qb` จะคัดลอกไลบรารีของ package
-(`qb_ai.dll`, `libqb_ai.so`, `libqb_ai.dylib`) ไปวางข้างโปรแกรมที่ build ต้องแจกไฟล์นี้
+(`qb_mlkit.dll`, `libqb_mlkit.so`, `libqb_mlkit.dylib`) ไปวางข้างโปรแกรมที่ build ต้องแจกไฟล์นี้
 ไปพร้อมโปรแกรมด้วย ถ้า import โมดูลของ package ที่ยังไม่ได้ติดตั้ง การ build จะหยุดและบอก
 คำสั่งที่ใช้ติดตั้ง:
 
 ```text
-Module 'tensor' is in the 'ai' package, which is not installed: run qbit install ai
+Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit install mlkit
 ```
 
 ## คำสั่ง
@@ -75,7 +75,7 @@ Module 'tensor' is in the 'ai' package, which is not installed: run qbit install
 
 ```text
 qbit init
-qbit install ai@^2.2
+qbit install mlkit@^2.2
 ```
 
 `qbnex.toml` บอกว่าโปรเจกต์ต้องใช้อะไร (แก้เองได้):

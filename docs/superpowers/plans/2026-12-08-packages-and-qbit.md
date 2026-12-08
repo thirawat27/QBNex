@@ -3,7 +3,7 @@
 เจ้าของตัดสินใจ (2026-12-08): ทำแบบ Python — ของเสริมออกจากแกนหลักเป็น package ติดตั้งแยก, ใช้คำว่า package (ไม่ใช่ plugin), ตัวจัดการชื่อ `qbit` หลักการแบบ pip/npm, เก็บที่เดียวแบบมีหลายเวอร์ชันในโฟลเดอร์ของผู้ใช้ + ล็อกเวอร์ชันต่อโปรเจกต์ได้ (แบบ Cargo/pnpm), แต่ละ package build แยกได้เพื่อย้ายไป repo ของตัวเองทีหลัง
 
 ## 
-สถานะ (2026-12-08): ทำครบแล้ว คอมไพเลอร์หาโมดูลและไลบรารีจาก store/lock, `qb-exec` ไม่ลิงก์ `qb-ml`, package `ai` และ `dataframe` (dataframe ไม่ผูก tensor อีก แลกตัวเลขกับ tensor เป็นข้อความผ่านโมดูล `dfai`), `qbit` (crates/tools/qbit) พร้อม registry บน GitHub (โฟลเดอร์ `registry/` คือเนื้อหาของ repo `thirawat27/qbit-registry` และบอตใน `.github/workflows`), `qbit new`, `qbit self update`, setup ติดตั้ง package ของ checkout ลง store, release ทำ zip ของ qbit และ package, คู่มือ `packages.md` ยังไม่ได้ทำ: backtracking ใน resolver, `qbit publish`สิ่งที่ออกจากแกนหลัก
+สถานะ (2026-12-08): ทำครบแล้ว คอมไพเลอร์หาโมดูลและไลบรารีจาก store/lock, `qb-exec` ไม่ลิงก์ `qb-ml`, package `ai` และ `dataframe` (dataframe ไม่ผูก tensor อีก แลกตัวเลขกับ tensor เป็นข้อความผ่านโมดูล `dfai`), `qbit` (crates/tools/qbit) พร้อม registry บน GitHub (โฟลเดอร์ `registry/` คือเนื้อหาของ repo `thirawat27/qbit-registry` และบอตใน `.github/workflows`), `qbit new`, `qbit self update`, setup ติดตั้ง package ของ checkout ลง store, release ทำ zip ของ qbit และ package, คู่มือ `packages.md` ต่อมา (วันเดียวกัน): package `ai` เปลี่ยนชื่อเป็น `mlkit` และแยก `mlkit` (รวม `qb-ml`) กับ `dataframe` ไปเป็น repo ของตัวเอง (`thirawat27/mlkit`, `thirawat27/dataframe`) พร้อม CI, release, เทสต์โปรแกรมและตัวอย่าง setup ติดตั้งจาก registry แทน ยังไม่ได้ทำ: backtracking ใน resolver, `qbit publish`สิ่งที่ออกจากแกนหลัก
 
 | package | เนื้อหา | ไลบรารี native |
 |---|---|---|

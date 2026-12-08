@@ -52,9 +52,9 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 
 โมดูล AI (`tensor`, `nn`, `ml`, `vision`, `onnx`, `llm`, `ai`, `dfai`) และ
 `dataframe` ไม่ได้อยู่ในตัวคอมไพเลอร์ แต่เป็น [package](packages.md) ชื่อ `ai` และ
-`dataframe` ติดตั้งครั้งเดียวด้วย `qbit install ai dataframe` แล้ว import แบบเดียวกัน
+`dataframe` ติดตั้งครั้งเดียวด้วย `qbit install mlkit dataframe` แล้ว import แบบเดียวกัน
 คำอธิบายยังอยู่ในหน้านี้ โปรแกรมที่ import โมดูลเหล่านี้จะได้ไฟล์ไลบรารีของ package
-(`qb_ai.dll`, `libqb_ai.so`, `libqb_ai.dylib`) คัดลอกไปวางข้างโปรแกรมที่ build
+(`qb_mlkit.dll`, `libqb_mlkit.so`, `libqb_mlkit.dylib`) คัดลอกไปวางข้างโปรแกรมที่ build
 
 ตัวอย่างโปรแกรมเต็มที่ใช้ทุกโมดูล (นับคำ, JSON, อ่าน log ด้วย regex, CSV, สำรองไฟล์เป็น zip
 พร้อม checksum, ปฏิทิน, HTTP, neural network, computer vision และอื่นๆ) อยู่ใน [`examples/stdlib`](../../../examples/stdlib/README.md)
@@ -79,15 +79,15 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 | [`http`](#http) | HTTP/HTTPS client (native) |
 | [`utf8`](#utf8) | ข้อความ UTF-8 แบบนับเป็นตัวอักษร, ตัวพิมพ์ใหญ่เล็ก, normalization, CP437 (native) |
 | [`datetime`](#datetime) | วันเวลาในรูปมิลลิวินาทีนับจากปี 1970: ISO 8601, จัดรูปแบบ, parse, แยกส่วน (native) |
-| [`tensor`](#tensor) | array หลายมิติแบบ NumPy พร้อม autograd แบบ PyTorch เทรนบน GPU ได้ (package `ai`) |
-| [`nn`](#nn) | neural network: layer (รวม RNN, LSTM, GRU), loss, optimizer, การเทรน, น้ำหนักแบบ safetensors (package `ai`) |
-| [`ml`](#ml) | machine learning แบบดั้งเดิมสไตล์ scikit-learn: โมเดล, แบ่งข้อมูล, ตัววัดผล (package `ai`) |
-| [`vision`](#vision) | ภาพและ computer vision แบบ OpenCV และ torchvision ตรวจจับวัตถุด้วย YOLO (package `ai`) |
+| [`tensor`](#tensor) | array หลายมิติแบบ NumPy พร้อม autograd แบบ PyTorch เทรนบน GPU ได้ (package `mlkit`) |
+| [`nn`](#nn) | neural network: layer (รวม RNN, LSTM, GRU), loss, optimizer, การเทรน, น้ำหนักแบบ safetensors (package `mlkit`) |
+| [`ml`](#ml) | machine learning แบบดั้งเดิมสไตล์ scikit-learn: โมเดล, แบ่งข้อมูล, ตัววัดผล (package `mlkit`) |
+| [`vision`](#vision) | ภาพและ computer vision แบบ OpenCV และ torchvision ตรวจจับวัตถุด้วย YOLO (package `mlkit`) |
 | [`dataframe`](#dataframe) | ตารางที่มีชื่อคอลัมน์แบบ pandas: CSV, กรอง, group by, merge, ตัวเลขในรูปข้อความ (package `dataframe`) |
-| [`onnx`](#onnx) | รันโมเดลที่ export เป็น ONNX จาก PyTorch, TensorFlow หรือ scikit-learn (package `ai`) |
-| [`llm`](#llm) | โมเดลภาษา: tokenizer, เทรน GPT, น้ำหนัก GPT-2, สร้างข้อความ (package `ai`) |
-| [`ai`](#ai) | TYPE `AI`: คุยกับโมเดลในเครื่องหรือบริการออนไลน์ (Anthropic, OpenAI, Gemini, Ollama, ...) ในไม่กี่บรรทัด (package `ai`) |
-| `dfai` | แปลง data frame กับ tensor ไปมา (package `ai` import `tensor` และ `dataframe` ให้) |
+| [`onnx`](#onnx) | รันโมเดลที่ export เป็น ONNX จาก PyTorch, TensorFlow หรือ scikit-learn (package `mlkit`) |
+| [`llm`](#llm) | โมเดลภาษา: tokenizer, เทรน GPT, น้ำหนัก GPT-2, สร้างข้อความ (package `mlkit`) |
+| [`ai`](#ai) | TYPE `AI`: คุยกับโมเดลในเครื่องหรือบริการออนไลน์ (Anthropic, OpenAI, Gemini, Ollama, ...) ในไม่กี่บรรทัด (package `mlkit`) |
+| `dfai` | แปลง data frame กับ tensor ไปมา (package `mlkit` import `tensor` และ `dataframe` ให้) |
 | `qbnex` | ทุกโมดูลของไลบรารีมาตรฐานใน import เดียว (package ต้อง import ด้วยชื่อ) |
 
 `ext` เป็นส่วนเชื่อมต่อที่โมดูล native ใช้ร่วมกัน และ `oop.class` /
@@ -638,7 +638,7 @@ Tuesday 05 March 2024, 07:08
 
 ## tensor
 
-อยู่ใน package `ai` ติดตั้งครั้งเดียวด้วย `qbit install ai`
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: output -->
 ```basic
@@ -755,7 +755,7 @@ Tensor_GPUEmptyCache
   ค่าเริ่มต้นคือ `%LOCALAPPDATA%\QBNex\gpu-cache` บน Windows,
   `~/Library/Caches/QBNex/gpu-cache` บน macOS และ `~/.cache/qbnex/gpu-cache`
   (หรือใต้ `$XDG_CACHE_HOME`) บน Linux `QBNEX_ML_GPU_PROFILE=1` จับเวลาการสั่งงาน GPU
-  ทีละครั้งให้โปรแกรม benchmark ใน `crates/runtime/ml/examples` ซึ่งทำให้ทุกการรันช้าลง
+  ทีละครั้งให้โปรแกรม benchmark ใน `ml/examples` ของ repo [mlkit](https://github.com/thirawat27/mlkit) ซึ่งทำให้ทุกการรันช้าลง
   จึงไม่ควรตั้งไว้ในเวลาปกติ `QBNEX_ML_GEMM=bm,bn,bk,tm,tn,splits` กำหนดขนาด tile
   ของการคูณเมทริกซ์บน GPU ทุกครั้ง ใช้สำหรับปรับจูนเท่านั้น
 
@@ -766,7 +766,7 @@ Tensor_GPUEmptyCache
 
 ## nn
 
-อยู่ใน package `ai` ติดตั้งครั้งเดียวด้วย `qbit install ai`
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: output -->
 ```basic
@@ -845,7 +845,7 @@ KILL "xor.safetensors"
 
 ## ml
 
-อยู่ใน package `ai` ติดตั้งครั้งเดียวด้วย `qbit install ai`
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: output -->
 ```basic
@@ -896,7 +896,7 @@ accuracy 0.667 f1 0.656
 
 ## vision
 
-อยู่ใน package `ai` ติดตั้งครั้งเดียวด้วย `qbit install ai`
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: output -->
 ```basic
@@ -1047,7 +1047,7 @@ Tensor_Print DF_ToTensor(DF_DropNA(df), "age, salary")
 
 data frame คือตารางที่แต่ละคอลัมน์มีชื่อ เหมือน `DataFrame` ของ pandas ใช้โหลดไฟล์ CSV
 ทำความสะอาดและสำรวจข้อมูล แล้วแปลงตัวเลขเป็น tensor ให้ `ml` และ `nn` (ด้วย module `dfai`
-ของ package `ai`) คอลัมน์หนึ่งเก็บตัวเลข
+ของ package `mlkit`) คอลัมน์หนึ่งเก็บตัวเลข
 (ค่าที่หายไปคือ NaN) หรือข้อความ (ค่าที่หายไปคือข้อความว่าง) frame เป็น handle ชนิด LONG
 ทุกฟังก์ชันคืน frame ใหม่โดยไม่แตะของเดิม มีเพียง `DF_Set` และ `DF_SetText` ที่แก้ช่องในที่เดิม
 frame ที่กรองหรือเรียงแล้วยังคงเลขแถวเดิมเหมือน pandas (`DF_ResetIndex` เริ่มนับ 0 ใหม่)
@@ -1089,14 +1089,14 @@ frame ที่กรองหรือเรียงแล้วยังค�
   `DF_SetText` (แถวเริ่มนับจาก 0)
 - `DF_Copy`, `DF_ResetIndex(df[, keep])`, `DF_Free` ข้อผิดพลาดหยุดโปรแกรม
   `DF_Strict 0` ทำให้ call ที่ล้มเหลวคืน 0 และตั้ง `LastError` แทน
-- tensor (module `dfai` ของ package `ai` ซึ่ง import ทั้ง `tensor` และ `dataframe`):
+- tensor (module `dfai` ของ package `mlkit` ซึ่ง import ทั้ง `tensor` และ `dataframe`):
   `DF_ToTensor(df[, cols$])`, `DF_FromTensor(t[, names$])`, `DF_Column(df, col$)`,
   `DF_SetColumn(df, col$, tensor)`, `DF_Where(df, maskTensor)` ตัวเลขส่งผ่านเป็นข้อความ
   จึงไม่มีค่าใดหาย
 
 ## onnx
 
-อยู่ใน package `ai` ติดตั้งครั้งเดียวด้วย `qbit install ai`
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 เทรนใน Python แล้วรันใน BASIC โดย export โมเดลจาก PyTorch:
 
@@ -1156,7 +1156,7 @@ scikit-learn (`skl2onnx`) และ framework ส่วนใหญ่ใช้ 
 
 ## llm
 
-อยู่ใน package `ai` ติดตั้งครั้งเดียวด้วย `qbit install ai`
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: output -->
 ```basic
@@ -1261,7 +1261,7 @@ PRINT LLM_Generate$(m, 0, "The meaning of life is", 40, 0.7, 50, 0.9)
 
 ## ai
 
-อยู่ใน package `ai` ติดตั้งครั้งเดียวด้วย `qbit install ai`
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: skip needs an API key or a model download -->
 ```basic
@@ -1335,7 +1335,7 @@ PRINT a$
 `[AI wants tool name]` ถ้าถามคำถามใหม่โดยไม่ส่งผล AI จะได้รับข้อความว่าโปรแกรมไม่ได้ส่งผลให้
 ใช้ได้กับ Anthropic, OpenAI (และบริการแบบเดียวกัน), Gemini และโมเดลในเครื่องที่ chat template
 รับ tools ได้ เช่น Qwen 2.5 และ Llama 3.1 ส่วนโมเดลอื่นตอบ `this model was not trained to call tools`
-ดูตัวอย่างเต็มใน [`ai_tools.bas`](../../../examples/stdlib/ai_tools.bas)
+ดูตัวอย่างเต็มใน [`ai_tools.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_tools.bas)
 
 ### เปิดโมเดลในเครื่องให้โปรแกรมอื่นใช้
 
@@ -1390,4 +1390,4 @@ PEFT และเครื่องมืออื่นอ่าน) แล้�
 และ Falcon บันทึกบน `query_key_value`, `dense`, `dense_h_to_4h` และ `dense_4h_to_h` ของมันเอง (Falcon ไม่มี `up_proj`)
 step แรกจะเตือนถ้าการเทรนดูจะใช้หน่วยความจำเกินที่ว่างอยู่ และเตือนโมเดลที่ใหญ่กว่าราว 1.5 พันล้าน
 พารามิเตอร์ซึ่งเทรนบน CPU ช้ามาก บริการออนไลน์ตอบ `only models on this computer can be trained`
-ดูตัวอย่างใน [`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas)
+ดูตัวอย่างใน [`ai_teach.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_teach.bas)

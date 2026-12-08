@@ -6,8 +6,12 @@ Windows ที่ใช้การ์ด NVIDIA หนึ่งเครื่�
 
 ## 1. รันโปรแกรมตรวจระบบ
 
+ติดตั้ง package ก่อน (`qbit install mlkit`) แล้วดาวน์โหลด
+[`ai_selfcheck.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_selfcheck.bas)
+จากตัวอย่างของ mlkit จากนั้น:
+
 ```bash
-qb examples/stdlib/ai_selfcheck.bas -o ai_selfcheck
+qb ai_selfcheck.bas -o ai_selfcheck
 ./ai_selfcheck
 ```
 
@@ -19,9 +23,9 @@ qb examples/stdlib/ai_selfcheck.bas -o ai_selfcheck
 
 | โปรแกรม | ต้องมี | ผลที่ควรเห็น |
 | --- | --- | --- |
-| [`ai_gpu_train.bas`](../../../examples/stdlib/ai_gpu_train.bas) | ไม่ต้องมีอะไรเพิ่ม | loss และ accuracy เท่ากันทั้ง `cpu` และ `gpu` |
-| [`ai_gpt2_hf.bas`](../../../examples/stdlib/ai_gpt2_hf.bas) | GPT-2 small จาก huggingface.co/openai-community/gpt2 | ข้อความขึ้นต้นว่า "The meaning of life is not the same as the meaning of death." |
-| [`ai_yolo_detect.bas`](../../../examples/stdlib/ai_yolo_detect.bas) | `yolov8n.onnx` (`pip install ultralytics` แล้ว `yolo export model=yolov8n.pt format=onnx`) และรูปถ่าย | เจอวัตถุเดียวกับ `yolo predict model=yolov8n.onnx source=photo.jpg` |
+| [`ai_gpu_train.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_gpu_train.bas) | ไม่ต้องมีอะไรเพิ่ม | loss และ accuracy เท่ากันทั้ง `cpu` และ `gpu` |
+| [`ai_gpt2_hf.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_gpt2_hf.bas) | GPT-2 small จาก huggingface.co/openai-community/gpt2 | ข้อความขึ้นต้นว่า "The meaning of life is not the same as the meaning of death." |
+| [`ai_yolo_detect.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_yolo_detect.bas) | `yolov8n.onnx` (`pip install ultralytics` แล้ว `yolo export model=yolov8n.pt format=onnx`) และรูปถ่าย | เจอวัตถุเดียวกับ `yolo predict model=yolov8n.onnx source=photo.jpg` |
 
 ## 3. ส่งผลกลับมา
 

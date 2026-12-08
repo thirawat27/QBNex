@@ -1,1 +1,0 @@
-QBNex extension with no QB64 counterpart (the llm standard library). Expected output checked by hand; it runs on the CPU with a model made and trained in the program (the runner starts cases in a scratch folder, so no model file is loaded), and the greedy text is that of a model trained to repeat "abc", so it is the same on every host.

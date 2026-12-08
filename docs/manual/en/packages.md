@@ -10,11 +10,11 @@ packages:
 
 | Package | Modules |
 | --- | --- |
-| `ai` | `tensor`, `nn`, `ml`, `onnx`, `vision`, `llm`, `ai`, `dfai` |
-| `dataframe` | `dataframe` |
+| [`mlkit`](https://github.com/thirawat27/mlkit) | `tensor`, `nn`, `ml`, `onnx`, `vision`, `llm`, `ai`, `dfai` |
+| [`dataframe`](https://github.com/thirawat27/dataframe) | `dataframe` |
 
 ```text
-qbit install ai dataframe
+qbit install mlkit dataframe
 ```
 
 Then a program imports their modules the way it imports the standard library:
@@ -25,12 +25,12 @@ Then a program imports their modules the way it imports the standard library:
 ```
 
 When a program imports a module of a package, `qb` copies the package's library
-(`qb_ai.dll`, `libqb_ai.so`, `libqb_ai.dylib`) next to the program it builds.
+(`qb_mlkit.dll`, `libqb_mlkit.so`, `libqb_mlkit.dylib`) next to the program it builds.
 Give that file along with the program. A module of a package that is not
 installed stops the build with the command that installs it:
 
 ```text
-Module 'tensor' is in the 'ai' package, which is not installed: run qbit install ai
+Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit install mlkit
 ```
 
 ## Commands
@@ -80,7 +80,7 @@ computer and every day:
 
 ```text
 qbit init
-qbit install ai@^2.2
+qbit install mlkit@^2.2
 ```
 
 `qbnex.toml` lists what the project needs (you may edit it):

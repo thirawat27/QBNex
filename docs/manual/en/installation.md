@@ -191,9 +191,9 @@ cargo build --release -p qb-fmt -p qb-lsp -p qb-dap
 ### Packages
 
 The setup script also builds `qbit`, the [package manager](packages.md), next to
-`qb`, and installs the packages of the checkout (`ai`, `dataframe`) into your
-package store; `QBNEX_SKIP_PACKAGES=1` skips that. A release has `qbit` next to `qb`:
-`qbit install ai` installs the AI modules.
+`qb`, and installs the packages `mlkit` and `dataframe` from the registry into your
+package store when it can; `QBNEX_SKIP_PACKAGES=1` skips that. A release has `qbit` next to `qb`:
+`qbit install mlkit` installs the AI modules.
 
 ### Docker
 

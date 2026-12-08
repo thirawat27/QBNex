@@ -57,9 +57,9 @@ native program; they are not available in the [web build](web.md). The BASIC mod
 The AI modules (`tensor`, `nn`, `ml`, `vision`, `onnx`, `llm`, `ai`,
 `dfai`) and `dataframe` are not part of the compiler: they are the
 [packages](packages.md) `ai` and `dataframe`, installed once with
-`qbit install ai dataframe` and then imported the same way. Their sections
+`qbit install mlkit dataframe` and then imported the same way. Their sections
 stay on this page. A program that imports one copies the package's library
-(`qb_ai.dll`, `libqb_ai.so`, `libqb_ai.dylib`) next to the program it builds.
+(`qb_mlkit.dll`, `libqb_mlkit.so`, `libqb_mlkit.dylib`) next to the program it builds.
 
 Complete programs that use every module (word counts, JSON, log scanning
 with regex, CSV, a zip backup with checksums, a calendar, HTTP, neural
@@ -86,15 +86,15 @@ in [`examples/stdlib`](../../../examples/stdlib/README.md).
 | [`http`](#http) | HTTP/HTTPS client (native) |
 | [`utf8`](#utf8) | UTF-8 text by character, case, normalization, CP437 (native) |
 | [`datetime`](#datetime) | Dates as milliseconds since 1970: ISO 8601, formatting, parsing, parts (native) |
-| [`tensor`](#tensor) | N-dimensional arrays like NumPy, with autograd like PyTorch; training on the GPU (package `ai`) |
-| [`nn`](#nn) | Neural networks: layers (also RNN, LSTM, GRU), losses, optimizers, training, safetensors weights (package `ai`) |
-| [`ml`](#ml) | Classic machine learning like scikit-learn: models, splits, metrics (package `ai`) |
-| [`vision`](#vision) | Images and computer vision like OpenCV and torchvision; YOLO object detection (package `ai`) |
+| [`tensor`](#tensor) | N-dimensional arrays like NumPy, with autograd like PyTorch; training on the GPU (package `mlkit`) |
+| [`nn`](#nn) | Neural networks: layers (also RNN, LSTM, GRU), losses, optimizers, training, safetensors weights (package `mlkit`) |
+| [`ml`](#ml) | Classic machine learning like scikit-learn: models, splits, metrics (package `mlkit`) |
+| [`vision`](#vision) | Images and computer vision like OpenCV and torchvision; YOLO object detection (package `mlkit`) |
 | [`dataframe`](#dataframe) | Tables of named columns like pandas: CSV, filter, group by, merge, numbers as text (package `dataframe`) |
-| [`onnx`](#onnx) | Run models exported from PyTorch, TensorFlow or scikit-learn as ONNX (package `ai`) |
-| [`llm`](#llm) | Language models: tokenizers, GPT training, GPT-2 weights, text generation (package `ai`) |
-| [`ai`](#ai) | `AI` TYPE: chat with a model on this computer or an online service (Anthropic, OpenAI, Gemini, Ollama, ...) in a few lines (package `ai`) |
-| `dfai` | Data frames to and from tensors (package `ai`, imports `tensor` and `dataframe`) |
+| [`onnx`](#onnx) | Run models exported from PyTorch, TensorFlow or scikit-learn as ONNX (package `mlkit`) |
+| [`llm`](#llm) | Language models: tokenizers, GPT training, GPT-2 weights, text generation (package `mlkit`) |
+| [`ai`](#ai) | `AI` TYPE: chat with a model on this computer or an online service (Anthropic, OpenAI, Gemini, Ollama, ...) in a few lines (package `mlkit`) |
+| `dfai` | Data frames to and from tensors (package `mlkit`, imports `tensor` and `dataframe`) |
 | `qbnex` | Every standard library module in one import (packages are imported by name) |
 
 `ext` is the plumbing the native modules share, and `oop.class` /
@@ -658,7 +658,7 @@ weekday name, `%B`/`%b` month name, `%j` day of the year, `%V` ISO week, `%z`
 
 ## tensor
 
-Package `ai`: install it once with `qbit install ai`.
+Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: output -->
 ```basic
@@ -789,7 +789,7 @@ Tensor_GPUEmptyCache
   `~/Library/Caches/QBNex/gpu-cache` on macOS and
   `~/.cache/qbnex/gpu-cache` (or under `$XDG_CACHE_HOME`) on Linux.
   `QBNEX_ML_GPU_PROFILE=1` times every GPU dispatch on its own for the
-  benchmark programs in `crates/runtime/ml/examples`; it slows every run,
+  benchmark programs in `ml/examples` of the [mlkit](https://github.com/thirawat27/mlkit) repository; it slows every run,
   so leave it unset otherwise. `QBNEX_ML_GEMM=bm,bn,bk,tm,tn,splits` fixes
   the tile of every GPU matrix product, for tuning only.
 
@@ -801,7 +801,7 @@ GPU. Other machines give other numbers.
 
 ## nn
 
-Package `ai`: install it once with `qbit install ai`.
+Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: output -->
 ```basic
@@ -889,7 +889,7 @@ A model is a stack of layers, like `torch.nn.Sequential` or a Keras
 
 ## ml
 
-Package `ai`: install it once with `qbit install ai`.
+Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: output -->
 ```basic
@@ -945,7 +945,7 @@ fitted model is a handle.
 
 ## vision
 
-Package `ai`: install it once with `qbit install ai`.
+Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: output -->
 ```basic
@@ -1113,7 +1113,7 @@ Tensor_Print DF_ToTensor(DF_DropNA(df), "age, salary")
 
 A data frame is a table of named columns, like a pandas `DataFrame`: load a
 CSV file, clean and explore it, and turn the numbers into tensors for `ml`
-and `nn` (with the `dfai` module of the `ai` package). A column holds
+and `nn` (with the `dfai` module of the `mlkit` package). A column holds
 numbers (missing values are NaN) or text (missing values are empty). A frame is a LONG handle. Every function returns a new
 frame and leaves its input alone; only `DF_Set` and `DF_SetText` change a
 cell in place. A filtered or sorted frame keeps its row numbers, as pandas
@@ -1160,7 +1160,7 @@ false (`<>` is true).
   `DF_Set df, row, col$, value`, `DF_SetText` (rows count from 0).
 - `DF_Copy`, `DF_ResetIndex(df[, keep])`, `DF_Free`. Errors stop the program;
   `DF_Strict 0` makes failed calls return 0 and set `LastError` instead.
-- Tensors (module `dfai` of the `ai` package, which imports `tensor` and
+- Tensors (module `dfai` of the `mlkit` package, which imports `tensor` and
   `dataframe`): `DF_ToTensor(df[, cols$])`, `DF_FromTensor(t[, names$])`,
   `DF_Column(df, col$)`, `DF_SetColumn(df, col$, tensor)`,
   `DF_Where(df, maskTensor)`. The numbers travel as text, so every value is
@@ -1168,7 +1168,7 @@ false (`<>` is true).
 
 ## onnx
 
-Package `ai`: install it once with `qbit install ai`.
+Package `mlkit`: install it once with `qbit install mlkit`.
 
 Train in Python, run in BASIC. Export the model from PyTorch:
 
@@ -1232,7 +1232,7 @@ outputs are read.
 
 ## llm
 
-Package `ai`: install it once with `qbit install ai`.
+Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: output -->
 ```basic
@@ -1347,7 +1347,7 @@ PRINT LLM_Generate$(m, 0, "The meaning of life is", 40, 0.7, 50, 0.9)
 
 ## ai
 
-Package `ai`: install it once with `qbit install ai`.
+Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: skip needs an API key or a model download -->
 ```basic
@@ -1426,7 +1426,7 @@ tool request. Asking a new question without giving results tells the AI that
 the program gave none. Works with Anthropic, OpenAI (and the services like
 it), Gemini, and local models whose chat template takes tools, such as Qwen 2.5
 and Llama 3.1; others answer `this model was not trained to call tools`. See
-[`ai_tools.bas`](../../../examples/stdlib/ai_tools.bas) for a whole program.
+[`ai_tools.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_tools.bas) for a whole program.
 
 ### Serving a local model to other programs
 
@@ -1492,4 +1492,4 @@ and `gate_up_proj`, as PEFT does, and Falcon's on its joined `query_key_value`, 
 warns when the training looks too big for the free memory, and for models
 over about 1.5 billion parameters, which train very slowly on a CPU. Online
 services answer `only models on this computer can be trained`. See
-[`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas).
+[`ai_teach.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_teach.bas).

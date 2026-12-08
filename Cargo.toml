@@ -17,7 +17,6 @@ members = [
     "crates/tools/fmt",
     "crates/tools/lsp",
     "crates/runtime/ext",
-    "crates/runtime/ml",
     "crates/web",
     "crates/tools/dap",
     "crates/tools/web-pack",
@@ -27,8 +26,6 @@ members = [
     "crates/tools/paint",
     "tests/conformance",
     "crates/compat/paste",
-    "packages/ai",
-    "packages/dataframe",
 ]
 
 [workspace.package]

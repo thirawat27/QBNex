@@ -396,9 +396,9 @@ jobs:
           Start-Sleep -Seconds 5
           if (Test-Path (Join-Path $dir 'qb.exe')) { throw 'uninstall left qb.exe behind' }
 
-      # qbit on its own (qbit self update reads these) and the packages of this checkout,
-      # one zip per system; the registry bot adds the package zips to the index.
-      - name: Make qbit and package zips
+      # qbit on its own, one zip per system: qbit self update reads these, and package
+      # repositories download qbit from here to pack their releases.
+      - name: Make qbit zip
         shell: bash
         env:
           QBIT_NO_UPDATE_CHECK: "1"
@@ -408,15 +408,10 @@ jobs:
           exe=qbit; [ "$RUNNER_OS" = "Windows" ] && exe=qbit.exe
           ver=$("target/release/$exe" --version | awk '{print $2}' | sed 's/^v//')
           py=python3; command -v python3 >/dev/null 2>&1 || py=python
-          mkdir -p dist/qbit-stage dist/packages
+          mkdir -p dist/qbit-stage
           cp "target/release/$exe" dist/qbit-stage/
           (cd dist/qbit-stage && "$py" -m zipfile -c "../qbit-$ver-$plat.zip" "$exe")
-          for p in ai dataframe; do
-            sh scripts/stage_package.sh "$p" target/release target/packages "$plat"
-            (cd dist/packages && "../../target/release/$exe" pack "../../target/packages/$p" --platform "$plat" \
-              --url-base "https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/")
-          done
-          ls -l dist/qbit-*.zip dist/packages
+          ls -l dist/qbit-*.zip
       - name: Upload packaged artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -425,7 +420,6 @@ jobs:
             ${{ github.workspace }}/dist/qbnex_${{ env.RELEASE_TAG }}_${{ matrix.artifact_suffix }}*
             ${{ github.workspace }}/dist/QBNex-*-x86_64.AppImage
             ${{ github.workspace }}/dist/qbit-*.zip
-            ${{ github.workspace }}/dist/packages/*.zip
           if-no-files-found: error
 
   publish-release:

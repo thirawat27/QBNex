@@ -114,22 +114,21 @@ echo 'PRINT "QBNex QIR OK"' > "$SMOKE/smoke.bas"
 "$SMOKE/smoke" | grep -q "QBNex QIR OK" || { echo "Error: the smoke test failed."; exit 1; }
 rm -rf "$SMOKE"
 
-# The package manager qbit goes next to qb, and the packages of this checkout
-# (packages/ai, packages/dataframe) are installed into the user's package store, so
-# their modules import as they will after `qbit install ai dataframe`.
-if [ "${QBNEX_SKIP_PACKAGES:-}" != "1" ]; then
-  if command -v cargo >/dev/null 2>&1; then
-    echo "Building the package manager 'qbit' and the packages 'ai' and 'dataframe'"
-    cargo build --release --locked -p qb-qbit -p qb-ai -p qb-dataframe --target-dir target
-    rm -f ./qbit
-    cp target/release/qbit ./qbit
-    for p in ai dataframe; do
-      sh scripts/stage_package.sh "$p" target/release target/packages >/dev/null
-    done
-    ./qbit install target/packages/ai target/packages/dataframe --quiet
-  else
-    echo "Note: cargo was not found, so qbit and the packages were not built."
+# The package manager qbit goes next to qb. The packages mlkit and dataframe live in
+# their own repositories; qbit installs them from the registry when it can (a machine
+# without internet gets a note). QBNEX_SKIP_PACKAGES=1 or QBNEX_CI=1 skips that step.
+if command -v cargo >/dev/null 2>&1; then
+  echo "Building the package manager 'qbit'"
+  cargo build --release --locked -p qb-qbit --target-dir target
+  rm -f ./qbit
+  cp target/release/qbit ./qbit
+  if [ "${QBNEX_SKIP_PACKAGES:-}" != "1" ] && [ "${QBNEX_CI:-}" != "1" ]; then
+    if ! ./qbit install mlkit dataframe --quiet; then
+      echo "Note: the packages mlkit and dataframe were not installed; run 'qbit install mlkit dataframe' later."
+    fi
   fi
+else
+  echo "Note: cargo was not found, so qbit was not built."
 fi
 
 [ "${QBNEX_KEEP_STAGE0:-}" = "1" ] || rm -f qb-stage0

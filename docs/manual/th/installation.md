@@ -187,7 +187,7 @@ cargo build --release -p qb-fmt -p qb-lsp -p qb-dap
 
 ### Package
 
-สคริปต์ setup build `qbit` [ตัวจัดการ package](packages.md) ไว้ข้าง `qb` ด้วย และติดตั้ง ของ checkout (`ai`, `dataframe`) ลงที่เก็บ package ของผู้ใช้ `QBNEX_SKIP_PACKAGES=1`้ามขั้นนี้ ส่วนรุ่น release มี `qbit` อยู่ข้าง `qb` แล้ว `qbit install ai` ติดตั้งโมดูล AI
+สคริปต์ setup build `qbit` [ตัวจัดการ package](packages.md) ไว้ข้าง `qb` ด้วย และติดตั้ง package `mlkit` กับ `dataframe` จาก registry ลงที่เก็บ package ของผู้ใช้เมื่อทำได้ `QBNEX_SKIP_PACKAGES=1` ข้ามขั้นนี้ ส่วนรุ่น release มี `qbit` อยู่ข้าง `qb` แล้ว `qbit install mlkit` ติดตั้งโมดูล AI
 
 ### Docker
 

@@ -1,1 +1,0 @@
-QBNex extension with no QB64 counterpart (the ai standard library). Golden written by hand and checked against the build: bot.Example, bot.Train and bot.SaveSkill refuse an online service, training without examples and a GPT model built here, and the training settings are checked when they are given.
