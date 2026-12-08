@@ -14,14 +14,14 @@
 
 **สเปก:** ไม่มีไฟล์สเปกแยก ส่วน "การตัดสินใจออกแบบ" ด้านล่างคือสเปก
 
-## สถานะล่าสุด (2026-12-07)
+## สถานะล่าสุด (2026-12-08)
 
 ตรวจจากโค้ดที่ stage ไว้ และรันเทสต์ผ่าน buildlock (`target\verify-llm\run.ps1`) แล้ว ช่องที่ติ๊กข้างล่างตรงกับตารางนี้
 
 | สถานะ | Task |
 |---|---|
-| เสร็จและ commit แล้ว | A1–A13, B1–B4, C1, D1, D2, D3, D4, D5, D6, D7, D9 |
-| ยังไม่เริ่ม | D8, Z |
+| เสร็จและ commit แล้ว | A1–A13, B1–B4, C1, D1–D9 (D8 ใน `a8d8af01` แล้วขยายต่อจนถึง `1d096b1e`) |
+| กำลังทำ | Z |
 
 ผลเทสต์: `cargo test -p qb-ml` ผ่านทั้งหมด (lib 220 ผ่าน, ข้าม 1 คือ `gpt2_small_speed_on_cpu_and_gpu` ที่ต้องใช้น้ำหนัก GPT-2 จริง), `--features gpu --lib llm::` ผ่าน 68, clippy qb-ml ทั้งสองแบบสะอาด, `cargo test -p qb-ext` ผ่าน 54 (ข้าม 2), `cargo check -p qb-ext --target wasm32-unknown-unknown` ผ่าน, clippy qb-ext สะอาด (แก้ `chat.rs:1204` แล้ว)
 
@@ -1116,10 +1116,12 @@ bot.Serve 9931          ' SUB AI_Serve (b AS AI, OPTIONAL port& = 9931)  รั�
 
 ### Task Z: ตรวจทั้งชุดครั้งเดียวก่อนส่ง
 
-- [ ] **ขั้น 1:** รันสคริปต์ตรวจเต็ม `target\audit\full.ps1` ผ่าน buildlock (ถ้าไม่มีไฟล์นี้ ให้เขียนสคริปต์ที่มี: `cargo clippy --workspace --all-targets -- -D warnings`, `cargo check --workspace --target wasm32-unknown-unknown` เฉพาะ crate ที่รองรับ wasm, `cargo check -p qb-ml -p qb-ext --target x86_64-unknown-linux-gnu` ถ้ามี target นี้ติดตั้งอยู่ (ถ้าไม่มี ให้บอกว่าข้าม), `scripts\setup_win.cmd`, `cargo test --workspace`, `cargo run -p qbnex-conformance -- --qb D:\QBNex-Rust\qb.exe`)
+- [x] **ขั้น 1:** รันสคริปต์ตรวจเต็ม `target\audit\full.ps1` ผ่าน buildlock (ถ้าไม่มีไฟล์นี้ ให้เขียนสคริปต์ที่มี: `cargo clippy --workspace --all-targets -- -D warnings`, `cargo check --workspace --target wasm32-unknown-unknown` เฉพาะ crate ที่รองรับ wasm, `cargo check -p qb-ml -p qb-ext --target x86_64-unknown-linux-gnu` ถ้ามี target นี้ติดตั้งอยู่ (ถ้าไม่มี ให้บอกว่าข้าม), `scripts\setup_win.cmd`, `cargo test --workspace`, `cargo run -p qbnex-conformance -- --qb D:\QBNex-Rust\qb.exe`)
   ต้องผ่านทั้งหมด หรือรายงานรายการที่ไม่ผ่านพร้อม output
+  ทำจริง (2026-12-08, `target\auditz\full.ps1`): clippy ทั้ง workspace, `cargo check -p qb-ml -p qb-ext` บน wasm32 และ x86_64-unknown-linux-gnu, setup, `cargo test --workspace`, selfhost fixpoint, conformance 253/253 และ smoke ทุกตัวผ่าน; clippy ของ qb-web บน wasm ฟ้อง `drop(f)` ที่ `hub.rs` (บน wasm `File` ไม่มี `Drop`) แก้เป็นบล็อกที่ปิดไฟล์ก่อน rename แล้วรันซ้ำผ่าน
 - [ ] **ขั้น 1.5: ลองแบบผู้ใช้จริง** (ต้องใช้เน็ตและ key ถ้าไม่มี key ให้ข้ามส่วน API แล้วบอกเจ้าของ) คอมไพล์และรัน `examples\stdlib\ai_hello.bas` กับ `ai_chatbot.bas` แบบ local ด้วยโมเดลเล็ก `hf:` จริงหนึ่งตัว ตรวจว่า: ดาวน์โหลดครั้งแรกแล้วครั้งที่สองไม่ดาวน์โหลดซ้ำ, ภาษาไทยไม่แตก, คำตอบไหลขึ้นจอทีละคำ, พิมพ์ `exit` แล้วจบ รายงานเวลาโหลดและความเร็ว (token/วินาที) ให้เจ้าของ
-- [ ] **ขั้น 2:** อ่านหัวข้อ `## ai` และ `## llm` ในเอกสารสองภาษาเทียบกับชื่อฟังก์ชันจริงใน `ai.bas`/`llm.bas` ต้องไม่มีชื่อเก่า (`LLM_LoadGPT2`) หลงเหลือ: ใช้ Grep ค้น `LLM_LoadGPT2` ทั้ง repo แล้วต้องไม่พบ
+- [x] **ขั้น 2:** อ่านหัวข้อ `## ai` และ `## llm` ในเอกสารสองภาษาเทียบกับชื่อฟังก์ชันจริงใน `ai.bas`/`llm.bas` ต้องไม่มีชื่อเก่า (`LLM_LoadGPT2`) หลงเหลือ: ใช้ Grep ค้น `LLM_LoadGPT2` ทั้ง repo แล้วต้องไม่พบ
+  ทำจริง: พบ `LLM_LoadGPT2` แค่ในแผนนี้; ทุก `LLM_*` และทุกเมธอดของ `AI` มีในเอกสารทั้งสองภาษา (`AI_Models$` กับ `AI_Download$` อยู่ในรูปฟังก์ชัน)
 - [ ] **ขั้น 3:** สรุปให้เจ้าของ: commit ที่เพิ่ม, เทสต์ที่ผ่าน/ข้าม, รายการ "งานต่อยอด" ด้านล่างที่ยังไม่ได้ทำ
 
 ---

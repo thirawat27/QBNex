@@ -432,14 +432,17 @@ fn download(
         if let Err(e) = result {
             return Err(format!("download of {repo}/{file} was interrupted ({e}); try again to resume it"));
         }
-        let Some(mut f) = out.into_inner() else {
+        let Some(f) = out.into_inner() else {
             return Err(format!("download of {repo}/{file} failed"));
         };
         if expected.is_some_and(|n| written < n) {
             return Err(format!("download of {repo}/{file} was interrupted; try again to resume it"));
         }
-        f.flush().and_then(|()| f.sync_all()).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
-        drop(f);
+        // the file closes at the end of this block: Windows cannot rename an open file
+        {
+            let mut f = f;
+            f.flush().and_then(|()| f.sync_all()).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+        }
         return fs::rename(&part, dest).map_err(|e| format!("cannot rename {} to {}: {e}", part.display(), dest.display()));
     }
     Err(format!("download of {repo}/{file} failed"))
