@@ -1,5 +1,5 @@
-//! Loading any supported model from one path: a Hugging Face folder (GPT-2 or
-//! one of the decoder families) or a GGUF file, with the tokenizer and chat
+//! Loading any supported model from one path: a Hugging Face folder (GPT-2,
+//! one of the decoder families or T5) or a GGUF file, with the tokenizer and chat
 //! template that come with it, on the device the options ask for, and a
 //! warning (never an error) when the model looks too big for the free memory.
 
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::gguf::{self, GgufFile};
+use super::t5::{self, T5};
 use super::{Decoder, Tokenizer, WKind, decoder};
 use crate::autograd::Graph;
 use crate::backend::Device;
@@ -73,13 +74,22 @@ pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
         if let Ok(t) = &mut tok {
             t.set_chat_template(gguf::chat_template_from_gguf(&f));
         }
+        let is_t5 = f.meta.get("general.architecture").and_then(gguf::MetaValue::as_str) == Some("t5");
         drop(f);
-        let d = Decoder::from_gguf(path)?;
-        add_adapter(&d, adapter.as_deref())?;
-        let vocab = d.cfg.vocab;
-        params = Some(d.params());
-        let model = decoder::model(d);
-        (model, attach(fits(tok, vocab), &mut warning))
+        if is_t5 {
+            no_adapter(adapter.as_deref())?;
+            let t = T5::from_gguf(path)?;
+            let (vocab, eos) = (t.cfg.vocab, t.cfg.eos);
+            params = Some(t.params());
+            (t5::model(t), attach(fits(tok, vocab), &mut warning).map(|t| with_eos(t, eos)))
+        } else {
+            let d = Decoder::from_gguf(path)?;
+            add_adapter(&d, adapter.as_deref())?;
+            let vocab = d.cfg.vocab;
+            params = Some(d.params());
+            let model = decoder::model(d);
+            (model, attach(fits(tok, vocab), &mut warning))
+        }
     } else {
         let dir: PathBuf = if path.is_dir() { path.to_path_buf() } else { path.parent().map_or_else(PathBuf::new, Path::to_path_buf) };
         let cfg_file = dir.join("config.json");
@@ -93,8 +103,16 @@ pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
         if gpt2 && adapter.is_some() {
             bail!("adapters are for the decoder families, not GPT-2 models");
         }
+        let mut eos = None;
         let (model, vocab) = if gpt2 {
             (super::load_gpt2(g, &dir)?, cfg.get("vocab_size").and_then(Value::as_u64).map(|v| v as usize))
+        } else if cfg.get("model_type").and_then(Value::as_str) == Some("t5") {
+            no_adapter(adapter.as_deref())?;
+            let t = T5::from_hf(&dir, quant)?;
+            let v = t.cfg.vocab;
+            eos = Some(t.cfg.eos);
+            params = Some(t.params());
+            (t5::model(t), Some(v))
         } else {
             let d = Decoder::from_hf(&dir, quant)?;
             add_adapter(&d, adapter.as_deref())?;
@@ -104,7 +122,10 @@ pub fn load_model(g: &mut Graph, path: &Path, options: &str) -> Result<Loaded> {
         };
         let has_tok = ["tokenizer.json", "vocab.json"].iter().any(|f| dir.join(f).exists());
         let tok = if has_tok { Some(fits(Tokenizer::load(&dir), vocab.unwrap_or(usize::MAX))) } else { None };
-        (model, tok.and_then(|t| attach(t, &mut warning)))
+        (model, tok.and_then(|t| attach(t, &mut warning)).map(|t| match eos {
+            Some(e) => with_eos(t, e),
+            None => t,
+        }))
     };
     place(g, &model, want, params)?;
     Ok(Loaded { model, tokenizer, warning })
@@ -117,6 +138,23 @@ fn add_adapter(d: &Decoder, dir: Option<&Path>) -> Result<()> {
         bail!("lora= needs the adapter's folder");
     }
     d.set_lora(Some(super::decoder::lora::Lora::load(dir, d)?))
+}
+
+/// T5 takes no adapter yet.
+fn no_adapter(dir: Option<&Path>) -> Result<()> {
+    if dir.is_some() {
+        bail!("adapters are for the decoder families, not T5 models");
+    }
+    Ok(())
+}
+
+/// A tokenizer whose files name no end-of-text token gets the model's, so an
+/// answer stops there.
+fn with_eos(mut t: Tokenizer, eos: u32) -> Tokenizer {
+    if t.eos().is_none() && (eos as usize) < t.vocab_size() {
+        t.eos_named = Some(eos);
+    }
+    t
 }
 
 /// A tokenizer with more tokens than the model has rows would make tokens the

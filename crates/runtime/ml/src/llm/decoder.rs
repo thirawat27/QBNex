@@ -743,7 +743,7 @@ fn kind_of(t: &RawTensor) -> Result<WKind> {
     })
 }
 
-fn matrix(t: RawTensor) -> Result<Matrix> {
+pub(super) fn matrix(t: RawTensor) -> Result<Matrix> {
     let kind = kind_of(&t)?;
     let &[rows, cols] = t.shape.as_slice() else { bail!("tensor \"{}\" has {} axes, a weight matrix has 2", t.name, t.shape.len()) };
     Matrix::new(kind, rows, cols, t.bytes).map_err(|e| MlError(format!("tensor \"{}\": {e}", t.name)))
@@ -784,7 +784,7 @@ fn check_experts(cfg: &DecoderConfig) -> Result<()> {
     Ok(())
 }
 
-fn vector(t: RawTensor) -> Result<Vec<f32>> {
+pub(super) fn vector(t: RawTensor) -> Result<Vec<f32>> {
     let kind = kind_of(&t)?;
     let &[n] = t.shape.as_slice() else { bail!("tensor \"{}\" has {} axes, a norm or bias has 1", t.name, t.shape.len()) };
     Ok(Matrix::new(kind, 1, n, t.bytes)?.row(0))
@@ -792,7 +792,7 @@ fn vector(t: RawTensor) -> Result<Vec<f32>> {
 
 /// The matrix in the kind asked for at load (`quant`); rows that are not a
 /// whole number of blocks stay as they are.
-fn convert(m: Matrix, quant: Option<WKind>) -> Result<Matrix> {
+pub(super) fn convert(m: Matrix, quant: Option<WKind>) -> Result<Matrix> {
     match quant {
         Some(WKind::Q8_0) if m.cols.is_multiple_of(32) => m.to_q8_0(),
         _ => Ok(m),

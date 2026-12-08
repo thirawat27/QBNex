@@ -58,6 +58,10 @@ pub enum Layer {
     /// numbers (N, T) in, scores (N, T, vocab) out. Its weights live in the
     /// decoder, not in the graph, and it is never trained.
     Decoder(Arc<crate::llm::Decoder>),
+    /// A loaded encoder-decoder language model (T5): it answers an input
+    /// through generation (the input goes to the encoder, the answer comes
+    /// from the decoder), runs on the CPU and is never trained.
+    Seq2Seq(Arc<crate::llm::t5::T5>),
 }
 
 /// Causal multi-head self-attention, GPT-2's `attn`: one product makes the
@@ -156,6 +160,7 @@ impl Layer {
             Layer::Recurrent(r) => r.name().into(),
             Layer::LastStep => "LastStep".into(),
             Layer::Decoder(d) => d.name(),
+            Layer::Seq2Seq(_) => "T5".into(),
         }
     }
 
@@ -331,13 +336,13 @@ impl Model {
     }
 
     fn decoder_params(&self) -> usize {
-        self.layers.iter().map(|l| if let Layer::Decoder(d) = l { d.params() } else { 0 }).sum()
+        self.layers.iter().map(|l| match l { Layer::Decoder(d) => d.params(), Layer::Seq2Seq(t) => t.params(), _ => 0 }).sum()
     }
 
     /// An error when the model holds a loaded decoder, whose weights are not
     /// in the graph and have no gradients: an optimizer would train nothing.
     pub fn check_trainable(&self) -> Result<()> {
-        if self.layers.iter().any(|l| matches!(l, Layer::Decoder(_))) {
+        if self.layers.iter().any(|l| matches!(l, Layer::Decoder(_) | Layer::Seq2Seq(_))) {
             bail!("a loaded decoder model cannot be trained");
         }
         Ok(())
@@ -353,8 +358,10 @@ impl Model {
             let ts = l.tensors();
             let shapes: Vec<String> = ts.iter().filter(|t| t.2).map(|t| g.value(t.1).map_or("?".into(), |v| fmt_shape(v.shape()))).collect();
             let mut n: usize = ts.iter().filter(|t| t.2).map(|t| g.value(t.1).map_or(0, Tensor::numel)).sum();
-            if let Layer::Decoder(d) = l {
-                n = d.params();
+            match l {
+                Layer::Decoder(d) => n = d.params(),
+                Layer::Seq2Seq(t) => n = t.params(),
+                _ => {}
             }
             total += n;
             s.push_str(&format!("{:<4} {:<14} {:<28} {:>10}\n", i, l.name(), shapes.join(" "), n));
@@ -369,8 +376,10 @@ impl Model {
     /// `Gpu` leaves them on the CPU. A loaded decoder moves its own weights.
     pub fn to(&self, g: &mut Graph, d: Device) -> Result<()> {
         for l in &self.layers {
-            if let Layer::Decoder(dec) = l {
-                dec.to_device(d)?;
+            match l {
+                Layer::Decoder(dec) => dec.to_device(d)?,
+                Layer::Seq2Seq(_) if d == Device::Gpu && crate::gpu::available() => bail!("T5 models run on the CPU only for now"),
+                _ => {}
             }
         }
         for (_, id, _) in self.state() {
@@ -443,6 +452,7 @@ fn layer_forward(g: &mut Graph, l: &Layer, x: usize, training: bool) -> Result<u
             let y = d.logits(g.value(x)?)?;
             Ok(g.leaf(y, false))
         }
+        Layer::Seq2Seq(_) => bail!("a T5 model answers an input through generation (LLM_Generate$ or a bot), not a forward pass"),
         Layer::Linear { w, b } => g.linear(x, w, b, true),
         Layer::Conv2d { w, b, stride, pad } => g.conv2d_bias(x, w, b, stride, pad),
         Layer::MaxPool2d { k, stride } => g.max_pool2d(x, k, stride),

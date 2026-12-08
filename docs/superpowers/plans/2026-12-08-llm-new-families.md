@@ -42,6 +42,7 @@ T5 v1.0, v1.1, Flan-T5 (และ `t5encoder` สำหรับ embedding ถ�
 - tokenizer Unigram (SentencePiece unigram, Viterbi) ต้องเขียนใหม่ เทียบกับแพ็กเกจ `sentencepiece` ด้วยข้อความไทย/อังกฤษ/ตัวเลข/อีโมจิ
 - bot: `bot.Ask` ส่งข้อความเข้า encoder ไม่มี chat template; decoder เริ่มที่ `decoder_start_token_id`
 - เทสต์: `t5_matches_transformers`, `flan_t5_matches_transformers`, `unigram_matches_sentencepiece`, GGUF `t5`
+- สถานะ: เสร็จบน CPU — fixture `tiny_t5` (ReLU, output ผูก embedding และคูณ `d_model^-0.5`) และ `tiny_flan_t5` (gated-GELU, `d_kv` ไม่เท่า `d_model/heads`, lm_head ของตัวเอง) ตรงกับ transformers ทั้งป้อนครั้งเดียว ทีละ token และ greedy; GGUF `t5` ตรงกับโฟลเดอร์ (llama.cpp ตั้งระยะ bucket ไกลสุดตายตัว 128); tokenizer Unigram พร้อม precompiled charsmap ให้ token ตรงกับ `sentencepiece` ทั้งจาก `tokenizer.json` และ GGUF (ไทย, ตัวเต็มความกว้าง, อีโมจิ, ช่องว่างซ้อน, ตัวที่ไม่มีใน vocab รวมเป็น unk ตัวเดียว); `LLM_Load`/`LLM_Generate$`/bot ใช้ได้ โดย encoder อ่านพรอมต์ที่ต่อท้ายด้วย EOS และ bot ส่งเฉพาะข้อความล่าสุด; GPU ถูกปฏิเสธ (อัตโนมัติอยู่ CPU) เทรนและ adapter ถูกปฏิเสธ; `t5encoder` ยังไม่ทำ
 
 ## 5. โมเดล vision ในเครื่อง (ใหญ่ที่สุด)
 

@@ -367,6 +367,12 @@ impl LocalBot {
 
     /// The prompt text for the conversation and where the reply stops in text.
     fn prompt(&self) -> Result<(String, Option<String>), String> {
+        // an encoder-decoder (T5) reads one input and writes its answer: no
+        // chat format, no earlier turns
+        if crate::llm::seq2seq_of(&self.model).is_some() {
+            let last = self.messages.iter().rev().find(|m| m.role == Role::User).map_or("", |m| m.content.as_str());
+            return Ok((last.to_string(), None));
+        }
         let messages = self.messages_json();
         let mut extra = Map::new();
         if !self.tools.is_empty() {

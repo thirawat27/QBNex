@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use super::arch::{Act, Bias, DecoderConfig, Mla, Rope, RopeScaling, RopeStyle, Router, Ssm, gemma_local_layers, ssm_config, yarn_attention_factor};
+use super::t5::{FfAct, T5Config};
 use super::weights::{Matrix, WKind, kind_from_ggml};
-use super::{Kind, Split, Tokenizer};
+use super::{Kind, Split, Tokenizer, spm};
 use crate::{MlError, Result, bail};
 
 /// The longest string the metadata may hold (a chat template or a token is far shorter).
@@ -625,6 +626,41 @@ fn mamba_from_gguf(f: &GgufFile, arch: &str) -> Result<DecoderConfig> {
     ssm_config(arch, vocab, dim, layers, eps, !f.has_tensor("output.weight"), ssm)
 }
 
+/// The shape of a T5 file (llama.cpp's "t5"): a gated feed-forward (Flan-T5,
+/// v1.1) is gelu_new and an ungated one ReLU, as llama.cpp runs them; the
+/// farthest distance of the position buckets is llama.cpp's fixed 128; no
+/// output layer means the original T5's tied, scaled one.
+pub(crate) fn t5_from_gguf(f: &GgufFile) -> Result<T5Config> {
+    let arch = f.str("general.architecture").unwrap_or("");
+    if arch != "t5" {
+        bail!("the file holds a \"{arch}\" model, not a T5");
+    }
+    let k = |s: &str| format!("t5.{s}");
+    let Some(vocab) = f.shape("token_embd.weight").map(|s| s[0]) else { bail!("the model has no tensor \"token_embd.weight\"") };
+    let dim = f.need(&k("embedding_length"))?;
+    let heads = f.need(&k("attention.head_count"))?;
+    let enc_layers = f.need(&k("block_count"))?;
+    let gated = f.has_tensor("enc.blk.0.ffn_gate.weight");
+    let eps = f.get(&k("attention.layer_norm_rms_epsilon")).or_else(|| f.get(&k("attention.layer_norm_epsilon"))).and_then(MetaValue::as_f64).unwrap_or(1e-6) as f32;
+    Ok(T5Config {
+        vocab,
+        dim,
+        head_dim: f.whole(&k("attention.key_length"))?.filter(|&d| d > 0).unwrap_or(dim / heads),
+        heads,
+        ffn: f.need(&k("feed_forward_length"))?,
+        enc_layers,
+        dec_layers: f.whole(&k("decoder_block_count"))?.filter(|&n| n > 0).unwrap_or(enc_layers),
+        buckets: f.whole(&k("attention.relative_buckets_count"))?.filter(|&n| n >= 4).unwrap_or(32),
+        max_distance: 128,
+        eps,
+        act: if gated { FfAct::GeluTanh } else { FfAct::Relu },
+        gated,
+        tied: !f.has_tensor("output.weight"),
+        start: f.whole(&k("decoder_start_token_id"))?.unwrap_or(0) as u32,
+        eos: f.token_id("tokenizer.ggml.eos_token_id", vocab)?.unwrap_or(1),
+    })
+}
+
 fn strings<'a>(f: &'a GgufFile, key: &str) -> Result<Option<Vec<&'a str>>> {
     let Some(v) = f.get(key) else { return Ok(None) };
     let Some(a) = v.as_array() else { bail!("\"{key}\" is not an array") };
@@ -689,7 +725,27 @@ fn tokenizer(f: &GgufFile) -> Result<Tokenizer> {
             t.eos_named = eos;
             t
         }
-        m => bail!("tokenizer model \"{m}\" is not supported (\"llama\" and \"gpt2\" are)"),
+        // SentencePiece's Unigram, as T5 and its kin use it
+        "t5" => {
+            let scores = numbers(f, "tokenizer.ggml.scores", n)?.unwrap_or_else(|| vec![0.0; n]);
+            let pieces = tokens.iter().zip(scores).zip(&types).map(|((p, s), &ty)| (p.to_string(), s as f32, ty)).collect();
+            let flag = |k: &str, or: bool| f.get(k).and_then(MetaValue::as_bool).unwrap_or(or);
+            let mut sp = spm::Spm {
+                prepend: if flag("tokenizer.ggml.add_space_prefix", true) { spm::Prepend::Forced } else { spm::Prepend::Never },
+                split_words: true,
+                squeeze: flag("tokenizer.ggml.remove_extra_whitespaces", true),
+                ..spm::Spm::default()
+            };
+            if let Some(v) = f.get("tokenizer.ggml.precompiled_charsmap") {
+                let Some(a) = v.as_array() else { bail!("\"tokenizer.ggml.precompiled_charsmap\" is not an array") };
+                let bytes: Vec<u8> = a.iter().map(|x| x.as_f64().map(|b| b as i64 as u8)).collect::<Option<_>>().ok_or_else(|| MlError("\"tokenizer.ggml.precompiled_charsmap\" holds a value that is not a byte".into()))?;
+                if !bytes.is_empty() {
+                    sp.charsmap = Some(std::sync::Arc::new(spm::Charsmap::parse(&bytes).map_err(MlError)?));
+                }
+            }
+            Tokenizer::unigram_from_scores(pieces, sp, eos)?
+        }
+        m => bail!("tokenizer model \"{m}\" is not supported (\"llama\", \"gpt2\" and \"t5\" are)"),
     };
     debug_assert!(matches!(t.kind, Kind::Bpe | Kind::Spm));
     if let Some(e) = eot.filter(|&e| Some(e) != eos) {

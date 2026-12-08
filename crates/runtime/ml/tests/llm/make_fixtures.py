@@ -2246,6 +2246,218 @@ def tiny_mamba():
         print(f"  {os.path.basename(gpath)}")
 
 
+def tiny_t5():
+    """Random T5s (encoder-decoder) with a parity file of an input, the decoder's
+    input after decoder_start_token_id, its logits and five greedy tokens:
+
+    - tiny_t5: the original T5 (ReLU feed-forward, the output layer tied to the
+      embedding and its input scaled by d_model^-0.5);
+    - tiny_flan_t5: T5 v1.1 / Flan-T5 (gated GELU with tanh, heads of a d_kv that is
+      not d_model / heads, an output layer of its own, nothing scaled).
+
+    transformers 5 ties lm_head to the embedding even when the config says not to
+    (it only stops the scaling), while v1.1 checkpoints keep a separate lm_head;
+    here the v1.1 model gets one of its own before anything is computed, and the
+    files are written from its weights directly."""
+    import json
+    import transformers as tf
+
+    common = dict(vocab_size=101, d_model=32, num_layers=2, num_decoder_layers=3, relative_attention_num_buckets=8,
+                  relative_attention_max_distance=20, layer_norm_epsilon=1e-6, dropout_rate=0.0,
+                  decoder_start_token_id=0, eos_token_id=1, pad_token_id=0)
+    shapes = {
+        "t5": dict(num_heads=4, d_kv=8, d_ff=48, feed_forward_proj="relu", tie_word_embeddings=True),
+        "flan_t5": dict(num_heads=4, d_kv=6, d_ff=40, feed_forward_proj="gated-gelu", tie_word_embeddings=False),
+    }
+    enc = torch.tensor([[5, 17, 3, 99, 42, 0, 7, 64, 23, 11, 88, 31, 1]], dtype=torch.long)
+    dec = torch.tensor([[0, 12, 54, 3, 77, 9]], dtype=torch.long)
+    for fam, extra in shapes.items():
+        out = os.path.join(HERE, f"tiny_{fam}")
+        os.makedirs(out, exist_ok=True)
+        torch.manual_seed(4321)
+        config = tf.T5Config(**{**common, **extra})
+        model = tf.T5ForConditionalGeneration(config).eval()
+        with torch.no_grad():
+            if not extra["tie_word_embeddings"]:
+                model.lm_head.weight = torch.nn.Parameter(torch.empty_like(model.shared.weight))
+            for name, p in model.named_parameters():
+                if name.endswith("layer_norm.weight"):
+                    p.copy_(1.0 + 0.3 * torch.randn_like(p))
+                elif name.endswith("relative_attention_bias.weight"):
+                    p.copy_(torch.randn_like(p))
+                else:
+                    p.copy_(0.3 * torch.randn_like(p))
+        state = {k: v.detach().clone().contiguous() for k, v in model.state_dict().items()
+                 if not k.endswith("embed_tokens.weight") and (k != "lm_head.weight" or not extra["tie_word_embeddings"])}
+        save_file(state, os.path.join(out, "model.safetensors"))
+        cfg = config.to_dict()
+        cfg["tie_word_embeddings"] = extra["tie_word_embeddings"]
+        cfg.pop("scale_decoder_outputs", None)
+        cfg.pop("transformers_version", None)
+        with open(os.path.join(out, "config.json"), "w") as f:
+            json.dump(cfg, f, indent=2)
+        with torch.no_grad():
+            logits = model(input_ids=enc, decoder_input_ids=dec, use_cache=False).logits.float()
+            seq = torch.tensor([[config.decoder_start_token_id]])
+            for _ in range(5):
+                nxt = model(input_ids=enc, decoder_input_ids=seq, use_cache=False).logits[0, -1].argmax()
+                seq = torch.cat([seq, nxt.view(1, 1)], dim=1)
+        parity = {"enc": enc.float().contiguous(), "dec": dec.float().contiguous(), "logits": logits.contiguous(),
+                  "greedy": seq.float().contiguous()}
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        print(f"tiny_{fam}:", sorted(os.listdir(out)), seq[0, 1:].tolist())
+
+
+def t5_gguf():
+    """The tiny T5s as llama.cpp's converter writes them ("t5"): its tensor
+    names (token_embd, enc./dec.blk.N.attn_q/k/v/o, attn_rel_b in block 0,
+    cross_attn_*, ffn_gate/up/down, the stacks' output_norm, output when the
+    output layer is not tied) and keys. llama.cpp fixes the farthest bucket
+    distance at 128, so the test compares with the folder read at 128."""
+    import json
+    import gguf
+    from safetensors.numpy import load_file
+
+    for fam in ("t5", "flan_t5"):
+        d = os.path.join(HERE, f"tiny_{fam}")
+        cfg = json.load(open(os.path.join(d, "config.json")))
+        st = load_file(os.path.join(d, "model.safetensors"))
+        gated = cfg["feed_forward_proj"].startswith("gated")
+        w = gguf.GGUFWriter(os.path.join(d, f"tiny_{fam}.gguf"), "t5")
+        w.add_context_length(512)
+        w.add_embedding_length(cfg["d_model"])
+        w.add_feed_forward_length(cfg["d_ff"])
+        w.add_block_count(cfg["num_layers"])
+        w.add_uint32("t5.decoder_block_count", cfg["num_decoder_layers"])
+        w.add_head_count(cfg["num_heads"])
+        w.add_key_length(cfg["d_kv"])
+        w.add_value_length(cfg["d_kv"])
+        w.add_layer_norm_eps(cfg["layer_norm_epsilon"])
+        w.add_layer_norm_rms_eps(cfg["layer_norm_epsilon"])
+        w.add_relative_attn_buckets_count(cfg["relative_attention_num_buckets"])
+        w.add_decoder_start_token_id(cfg["decoder_start_token_id"])
+        w.add_eos_token_id(cfg["eos_token_id"])
+        w.add_file_type(0)
+
+        def name(hf):
+            simple = {"shared.weight": "token_embd.weight", "lm_head.weight": "output.weight",
+                      "encoder.final_layer_norm.weight": "enc.output_norm.weight",
+                      "decoder.final_layer_norm.weight": "dec.output_norm.weight"}
+            if hf in simple:
+                return simple[hf]
+            stack, _, i, _, layer, part = hf[:-len(".weight")].split(".", 5)
+            s = "enc" if stack == "encoder" else "dec"
+            ff = "1" if s == "enc" else "2"
+            if layer == ff:
+                part = {"layer_norm": "ffn_norm", "DenseReluDense.wi_0": "ffn_gate", "DenseReluDense.wi_1": "ffn_up",
+                        "DenseReluDense.wi": "ffn_up", "DenseReluDense.wo": "ffn_down"}[part]
+            elif layer == "0":
+                part = {"layer_norm": "attn_norm", "SelfAttention.relative_attention_bias": "attn_rel_b"}.get(
+                    part, "attn_" + part.split(".")[-1])
+            else:
+                part = {"layer_norm": "cross_attn_norm"}.get(part, "cross_attn_" + part.split(".")[-1])
+            return f"{s}.blk.{i}.{part}.weight"
+
+        for hf, t in st.items():
+            w.add_tensor(name(hf), t.astype("float32"))
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        print(f"tiny_{fam}.gguf:", gated, len(st), "tensors")
+
+
+UNIGRAM_TEXTS = [
+    "Hello world, this is T5.",
+    "translate English to German: The house is wonderful.",
+    "สวัสดีครับ วันนี้อากาศดีมาก",
+    "ภาษาไทยไม่มีช่องว่างระหว่างคำ",
+    "Ｆｕｌｌ－ｗｉｄｔｈ ＡＢＣ １２３ and ① ② ﬁ ligature",
+    "numbers 3.14159 and 2026-12-08, emoji 😀🎉👍🏽",
+    "  leading and   many   spaces  ",
+    "café naïve résumé Ångström",
+    "unknown 漢字 and ☃ snowman",
+    "",
+]
+
+
+def unigram():
+    """A small SentencePiece Unigram model trained here (nmt_nfkc normalization,
+    whose precompiled charsmap tokenizer.json carries), as T5 and its kin use,
+    the same model as transformers' T5TokenizerFast writes it (tokenizer.json)
+    and as llama.cpp's converter keeps it in a GGUF file (vocab, scores, token
+    types and the charsmap), and the token numbers sentencepiece gives each of
+    UNIGRAM_TEXTS (no </s> added), which the fast tokenizer must agree with."""
+    import json
+    import gguf
+    import sentencepiece as spm
+    import transformers as tf
+
+    out = os.path.join(HERE, "tiny_unigram")
+    os.makedirs(out, exist_ok=True)
+    corpus = os.path.join(out, "corpus.txt")
+    lines = UNIGRAM_TEXTS[:-1] * 3 + [
+        "The quick brown fox jumps over the lazy dog.", "Machine learning in BASIC is fun.",
+        "ทดสอบการตัดคำภาษาไทยด้วยโมเดลขนาดเล็ก", "ตัวเลข ๑๒๓ และ 456", "summarize: a short text about models.",
+        "question: what is the capital of France? context: Paris is the capital.",
+    ] * 5
+    with open(corpus, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    prefix = os.path.join(out, "spiece")
+    spm.SentencePieceTrainer.train(input=corpus, model_prefix=prefix, vocab_size=150, model_type="unigram",
+                                   character_coverage=0.98, pad_id=0, eos_id=1, unk_id=2, bos_id=-1,
+                                   normalization_rule_name="nmt_nfkc", minloglevel=2)
+    os.remove(corpus)
+    os.remove(prefix + ".vocab")
+    sp = spm.SentencePieceProcessor(model_file=prefix + ".model")
+    # transformers' own converter from the sentencepiece model, as T5's
+    # tokenizer.json files on the Hub were made (no <extra_id_N> added here)
+    from transformers.convert_slow_tokenizer import T5Converter
+
+    class Slow:
+        vocab_file = prefix + ".model"
+        _extra_ids = 0
+
+        def convert_tokens_to_ids(self, token):
+            return sp.piece_to_id(token)
+
+    tok = T5Converter(Slow()).converted()
+    tok.save(os.path.join(out, "tokenizer.json"))
+    expected = []
+    for text in UNIGRAM_TEXTS:
+        ids = sp.encode(text)
+        fast = tok.encode(text, add_special_tokens=False).ids
+        assert ids == fast, (text, ids, fast)
+        expected.append({"text": text, "ids": ids, "decoded": sp.decode(ids)})
+    with open(os.path.join(out, "expected.json"), "w", encoding="utf-8") as f:
+        json.dump(expected, f, ensure_ascii=False, indent=1)
+
+    # llama.cpp's T5 vocabulary: tokenizer.ggml.model "t5", the pieces, their
+    # scores and types (1 normal, 2 unknown, 3 control, 6 byte), and the charsmap
+    proto = sp.serialized_model_proto()
+    from sentencepiece import sentencepiece_model_pb2 as pb
+    m = pb.ModelProto()
+    m.ParseFromString(proto)
+    w = gguf.GGUFWriter(os.path.join(out, "vocab.gguf"), "t5")
+    w.add_tokenizer_model("t5")
+    kinds = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6}
+    w.add_token_list([p.piece.encode("utf-8") for p in m.pieces])
+    w.add_token_scores([p.score for p in m.pieces])
+    w.add_token_types([kinds.get(p.type, 1) for p in m.pieces])
+    w.add_add_space_prefix(m.normalizer_spec.add_dummy_prefix)
+    w.add_remove_extra_whitespaces(m.normalizer_spec.remove_extra_whitespaces)
+    w.add_precompiled_charsmap(m.normalizer_spec.precompiled_charsmap)
+    w.add_unk_token_id(2)
+    w.add_eos_token_id(1)
+    w.add_pad_token_id(0)
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    os.remove(prefix + ".model")
+    print("tiny_unigram:", sorted(os.listdir(out)), len(m.pieces), "pieces")
+
+
 PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "decoders": tiny_decoders,
          "tokenizers": tokenizers_newer, "gguf": gguf_files, "templates": chat_templates, "mixtral": tiny_mixtral,
          "rope": rope_scaling, "gguf_lowbit": gguf_lowbit, "gemma23": tiny_gemma23, "deepseek": tiny_deepseek,
@@ -2254,7 +2466,7 @@ PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "dec
          "gguf_k": lambda: gguf_lowbit({"q4_k", "q5_k", "q6_k"}),
          "lora_deepseek": lambda: lora_reference(["deepseek_v2", "deepseek_v3"]),
          "lora": lora_reference, "lora_experts": lora_experts, "falcon": tiny_falcon,
-         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba}
+         "lora_falcon": lambda: lora_reference(["falcon_new"]), "mamba": tiny_mamba, "t5": tiny_t5, "t5_gguf": t5_gguf, "unigram": unigram}
 # made only when named: a real model, and parts of others that remake only what is new
 ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts", "lora_falcon"}
 

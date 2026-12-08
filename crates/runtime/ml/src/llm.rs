@@ -40,6 +40,7 @@ pub(crate) mod iq_tables;
 pub mod load;
 pub mod serve;
 mod spm;
+pub mod t5;
 pub mod template;
 pub mod weights;
 
@@ -280,6 +281,15 @@ fn read_split(v: &Value) -> Result<(Split, spm::Spm)> {
         match n["type"].as_str() {
             Some("Replace") if n["pattern"]["String"] == " " && n["content"] == "\u{2581}" => meta = true,
             Some("Prepend") if n["prepend"] == "\u{2581}" => sp.prepend = spm::Prepend::Forced,
+            // SentencePiece's own rules (T5's NFKC and the like)
+            Some("Precompiled") => {
+                let b = spm::base64(n["precompiled_charsmap"].as_str().unwrap_or("")).map_err(|e| MlError(format!("precompiled_charsmap: {e}")))?;
+                if !b.is_empty() {
+                    sp.charsmap = Some(Arc::new(spm::Charsmap::parse(&b).map_err(MlError)?));
+                }
+            }
+            // how converters write SentencePiece's removal of extra spaces
+            Some("Replace") if n["pattern"]["Regex"] == " {2,}" => sp.squeeze = true,
             _ => {}
         }
     }
@@ -287,6 +297,8 @@ fn read_split(v: &Value) -> Result<(Split, spm::Spm)> {
     let mut byte_level_regex = None;
     for p in steps(&v["pre_tokenizer"], "pretokenizers") {
         match p["type"].as_str().unwrap_or("") {
+            // cutting at whitespace (before the Metaspace step) drops spaces at the ends and squeezes runs of them
+            "WhitespaceSplit" => sp.squeeze = true,
             "ByteLevel" => byte_level_regex = Some(p["use_regex"].as_bool().unwrap_or(true)),
             "Split" => {
                 let pat = p["pattern"]["Regex"].as_str().or_else(|| p["pattern"]["String"].as_str()).unwrap_or("");
@@ -661,10 +673,13 @@ impl Tokenizer {
     fn load_hf(file: &Path) -> Result<Tokenizer> {
         let v: Value = serde_json::from_str(&read_text(file)?).map_err(|e| MlError(format!("{}: {e}", file.display())))?;
         let model = &v["model"];
-        if model["type"].as_str().is_some_and(|t| t != "BPE") {
-            bail!("{}: a {} tokenizer; only BPE tokenizers (byte-level or SentencePiece) are supported", file.display(), model["type"]);
-        }
         let (split, mut sp) = read_split(&v)?;
+        if model["type"] == "Unigram" {
+            return Tokenizer::load_unigram(&v, sp).map_err(|e| MlError(format!("{}: {e}", file.display())));
+        }
+        if model["type"].as_str().is_some_and(|t| t != "BPE") {
+            bail!("{}: a {} tokenizer; only BPE and Unigram tokenizers are supported", file.display(), model["type"]);
+        }
         let mut vocab = read_vocab(&model["vocab"], file)?;
         let mut merges = Vec::new();
         for m in model["merges"].as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -693,6 +708,35 @@ impl Tokenizer {
             sp.unk = model["unk_token"].as_str().and_then(|u| t.vocab.get(u).copied());
             t.spm = sp;
         }
+        Ok(t)
+    }
+
+    /// A `tokenizer.json` whose model is "Unigram": its vocabulary is a list of
+    /// [piece, score], `unk_id` names the unknown piece, and the added tokens
+    /// are matched whole in the text.
+    fn load_unigram(v: &Value, sp: spm::Spm) -> Result<Tokenizer> {
+        let model = &v["model"];
+        let Some(list) = model["vocab"].as_array() else { bail!("the Unigram vocabulary is not a list") };
+        let unk = model["unk_id"].as_u64();
+        let mut pieces = Vec::with_capacity(list.len());
+        for (i, e) in list.iter().enumerate() {
+            let (Some(p), Some(score)) = (e[0].as_str(), e[1].as_f64()) else { bail!("vocabulary entry {i} is not [piece, score]") };
+            let ty = if unk == Some(i as u64) { 2 } else { 1 };
+            pieces.push((p.to_string(), score as f32, ty));
+        }
+        for t in v["added_tokens"].as_array().map(Vec::as_slice).unwrap_or_default() {
+            if let (Some(s), Some(id)) = (t["content"].as_str(), t["id"].as_u64()) {
+                let id = id as usize;
+                if id >= pieces.len() {
+                    pieces.resize(id + 1, (String::new(), 0.0, 5));
+                }
+                if pieces[id].2 != 2 {
+                    pieces[id] = (s.to_string(), 0.0, 3);
+                }
+            }
+        }
+        let mut t = Tokenizer::unigram_from_scores(pieces, sp, None)?;
+        t.spm.byte_fallback = model["byte_fallback"].as_bool().unwrap_or(false) && t.byte_token.iter().any(Option::is_some);
         Ok(t)
     }
 
@@ -770,6 +814,57 @@ impl Tokenizer {
         t.split = Split::Metaspace;
         t.bos = bos;
         t.add_bos = add_bos && bos.is_some();
+        t.eos_named = eos;
+        Ok(t)
+    }
+
+    /// SentencePiece's Unigram (T5's tokenizer) from its pieces as (text,
+    /// score, type) with llama.cpp's types: normal and user-defined pieces
+    /// take part in the cut, control, unknown and user-defined ones are
+    /// matched whole in the text, and `sp` carries how the text is prepared
+    /// (the normalization rules, the `▁` in front, squeezed spaces).
+    pub(crate) fn unigram_from_scores(pieces: Vec<(String, f32, i32)>, mut sp: spm::Spm, eos: Option<u32>) -> Result<Tokenizer> {
+        if pieces.is_empty() {
+            bail!("a Unigram vocabulary needs at least one piece");
+        }
+        if let Some(i) = eos.filter(|&i| i as usize >= pieces.len()) {
+            bail!("the EOS token {i} is not in the vocabulary of {} tokens", pieces.len());
+        }
+        let mut vocab = HashMap::with_capacity(pieces.len());
+        for (i, (p, _, _)) in pieces.iter().enumerate() {
+            vocab.entry(p.clone()).or_insert(i as u32);
+        }
+        let mut t = Tokenizer::base(Kind::Spm, vocab)?;
+        t.tokens = pieces.iter().map(|p| p.0.clone()).collect();
+        let mut specials = Vec::new();
+        sp.scores.clear();
+        sp.max_piece = 0;
+        let mut lowest = f32::INFINITY;
+        for (i, (p, score, ty)) in pieces.iter().enumerate() {
+            let id = i as u32;
+            let cut = matches!(ty, 0 | 1 | 4) && score.is_finite();
+            sp.scores.push(if cut { *score } else { f32::NAN });
+            if cut {
+                lowest = lowest.min(*score);
+                sp.max_piece = sp.max_piece.max(p.len());
+            }
+            if matches!(ty, 2..=4) && !p.is_empty() && t.vocab.get(p) == Some(&id) {
+                specials.push((p.clone(), id));
+            }
+            if *ty == 2 && sp.unk.is_none() {
+                sp.unk = Some(id);
+            }
+        }
+        // SentencePiece's penalty for a character it has no piece for
+        sp.unk_score = if lowest.is_finite() { lowest - 10.0 } else { -10.0 };
+        sp.unigram = true;
+        sp.strip_lead = sp.prepend != spm::Prepend::Never;
+        specials.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        t.specials = specials;
+        t.set_byte_tokens();
+        sp.byte_fallback = pieces.iter().any(|p| p.2 == 6) && t.byte_token.iter().any(Option::is_some);
+        t.spm = sp;
+        t.split = Split::Metaspace;
         t.eos_named = eos;
         Ok(t)
     }
@@ -915,7 +1010,16 @@ impl Tokenizer {
             return Ok(());
         }
         let mut ids = Vec::with_capacity(word.len());
-        if self.spm.scores.is_empty() {
+        if self.spm.unigram {
+            let mut cut = Vec::new();
+            spm::unigram(word, &self.vocab, &self.spm.scores, self.spm.max_piece, self.spm.unk_score, &mut cut);
+            for (s, l, id) in cut {
+                match id {
+                    Some(i) => ids.push(i),
+                    None => self.spm_fallback(&word[s..s + l], &mut ids)?,
+                }
+            }
+        } else if self.spm.scores.is_empty() {
             // merges by rank start from the characters
             let mut buf = [0u8; 4];
             for c in word.chars() {
@@ -976,6 +1080,9 @@ impl Tokenizer {
             Kind::Spm => {
                 if let Some(b) = self.byte_of(i, t) {
                     bytes.push(b);
+                } else if self.spm.unigram && self.spm.unk == Some(i) {
+                    // SentencePiece writes the unknown token as " ⁇ "
+                    bytes.extend_from_slice(" \u{2047} ".as_bytes());
                 } else if self.specials.iter().any(|s| s.1 == i) {
                     bytes.extend_from_slice(t.as_bytes());
                 } else {
@@ -1203,6 +1310,14 @@ pub fn context(g: &Graph, model: &Model) -> Option<usize> {
     })
 }
 
+/// The T5 of a model that is one loaded encoder-decoder and nothing else.
+pub(crate) fn seq2seq_of(model: &Model) -> Option<&Arc<t5::T5>> {
+    match model.layers.as_slice() {
+        [Layer::Seq2Seq(t)] => Some(t),
+        _ => None,
+    }
+}
+
 /// One line about a language model, as `LLM_Info$` shows it:
 /// `"qwen2: 24 layers, 14 heads (2 kv), 896 wide, 151936 tokens, context 32768, weights q8_0, 494 M, gpu"`.
 pub fn model_info(g: &Graph, model: &Model) -> String {
@@ -1226,6 +1341,10 @@ pub fn model_info(g: &Graph, model: &Model) -> String {
             d.kind_name(),
             millions(d.params())
         );
+    }
+    if let Some(t) = seq2seq_of(model) {
+        let c = &t.cfg;
+        return format!("t5: {} + {} layers, {} heads, {} wide, {} tokens, weights {}, {}, {device}", c.enc_layers, c.dec_layers, c.heads, c.dim, c.vocab, t.kind_name(), millions(t.params()));
     }
     let params = model.param_count(g);
     if let Some(v) = view(model)
@@ -1962,12 +2081,17 @@ pub fn generate(g: &mut Graph, model: &Model, prompt: &[u32], max_new: usize, s:
     Ok(out)
 }
 
+/// The most decoder positions a T5 answer gets.
+const T5_ANSWER_ROOM: usize = 8192;
+
 /// How the scores of the next position are computed, kept between tokens:
 /// a loaded decoder or a GPT on its key/value cache (when the window is full
 /// it starts again from the last three quarters of it), any other model one
 /// full pass per token.
 enum Stepper {
     Decoder(Arc<Decoder>, Box<DecoderCache>),
+    /// A T5: the prompt went through the encoder once; the decoder writes the answer.
+    Seq2Seq(Arc<t5::T5>, Box<t5::T5Cache>),
     Gpt(Box<(GptView, (usize, usize), Cache)>),
     Graph(Option<usize>),
 }
@@ -1983,6 +2107,18 @@ impl Stepper {
             let start = seq.len().saturating_sub(cache.cap);
             let scores = d.infer(&seq[start..], &mut cache, false)?;
             return Ok((Stepper::Decoder(Arc::clone(d), Box::new(cache)), scores));
+        }
+        if let Some(t) = seq2seq_of(model) {
+            // the encoder reads the prompt ended by EOS, as T5's tokenizer gives it;
+            // the answer starts from the decoder's own first token
+            let mut input = seq.to_vec();
+            if input.last() != Some(&t.cfg.eos) {
+                input.push(t.cfg.eos);
+            }
+            // room for the answer, not an unbounded reservation for a huge max_new
+            let mut cache = t.encode(&input, (max_new + 1).min(T5_ANSWER_ROOM))?;
+            let scores = t.decode(&[t.cfg.start], &mut cache, false)?;
+            return Ok((Stepper::Seq2Seq(Arc::clone(t), Box::new(cache)), scores));
         }
         let ctx = context(g, model);
         if let Some(v) = view(model) {
@@ -2009,6 +2145,7 @@ impl Stepper {
                     d.infer(&seq[seq.len() - 1..], cache, false)
                 }
             }
+            Stepper::Seq2Seq(t, cache) => t.decode(&seq[seq.len() - 1..], cache, false),
             Stepper::Gpt(gpt) => {
                 let (v, dims, cache) = &mut **gpt;
                 if cache.len == cache.cap {
@@ -2410,6 +2547,27 @@ mod tests {
     fn max_diff(a: &[f32], b: &[f32]) -> f32 {
         assert_eq!(a.len(), b.len());
         a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+    }
+
+    /// T5's tokenizer (SentencePiece's Unigram with its NFKC rules), from a
+    /// `tokenizer.json` and from a GGUF file, gives sentencepiece's own token
+    /// numbers and text back for Thai, full-width forms, emoji, accents, runs of
+    /// spaces and characters it has no piece for.
+    #[test]
+    fn unigram_matches_sentencepiece() {
+        let expected: Value = serde_json::from_str(&read_text(&fixture("tiny_unigram/expected.json")).unwrap()).unwrap();
+        let hf = Tokenizer::load(&fixture("tiny_unigram/tokenizer.json")).unwrap();
+        let gguf = gguf::tokenizer_from_gguf(&gguf::GgufFile::open(&fixture("tiny_unigram/vocab.gguf")).unwrap()).unwrap();
+        for (name, t) in [("tokenizer.json", &hf), ("vocab.gguf", &gguf)] {
+            assert_eq!(t.vocab_size(), 150, "{name}");
+            for case in expected.as_array().unwrap() {
+                let text = case["text"].as_str().unwrap();
+                let want: Vec<u32> = case["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+                let ids = t.encode(text).unwrap();
+                assert_eq!(ids, want, "{name}: {text:?}");
+                assert_eq!(t.decode(&ids).unwrap(), case["decoded"].as_str().unwrap(), "{name}: {text:?}");
+            }
+        }
     }
 
     #[test]

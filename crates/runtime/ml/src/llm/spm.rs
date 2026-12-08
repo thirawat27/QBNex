@@ -6,6 +6,7 @@
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
+use std::sync::Arc;
 
 /// The character SentencePiece writes for a space.
 pub(crate) const SPACE: char = '\u{2581}';
@@ -39,6 +40,17 @@ pub(crate) struct Spm {
     /// Score of each token when merges go by score; NaN marks a token that is
     /// never the result of a merge (control, unused, byte). Empty: merges go by rank.
     pub scores: Vec<f32>,
+    /// The text is cut by Unigram (the cut whose pieces' scores add up highest)
+    /// rather than merged, as T5's SentencePiece models do.
+    pub unigram: bool,
+    /// Unigram's longest piece in bytes, and the score of a character it has no piece for.
+    pub max_piece: usize,
+    pub unk_score: f32,
+    /// The model's normalization rules (NFKC and the like), applied first.
+    pub charsmap: Option<Arc<Charsmap>>,
+    /// Spaces at either end go and runs of spaces become one (SentencePiece's
+    /// `remove_extra_whitespaces`).
+    pub squeeze: bool,
 }
 
 impl Spm {
@@ -46,6 +58,13 @@ impl Spm {
     /// `▁` in front when the tokenizer wants one. `first`: the stretch starts the text.
     pub fn normalize(&self, part: &str, first: bool, out: &mut String) {
         out.clear();
+        let cleaned;
+        let part = if self.charsmap.is_some() || self.squeeze {
+            cleaned = self.clean(part);
+            cleaned.as_str()
+        } else {
+            part
+        };
         if part.is_empty() {
             return;
         }
@@ -66,6 +85,180 @@ impl Spm {
             out.push_str(chunk);
         }
     }
+
+    /// The text through the normalization rules, longest rule first at each
+    /// place as SentencePiece applies them, then its spaces squeezed when the
+    /// tokenizer wants that.
+    fn clean(&self, part: &str) -> String {
+        let mut s = String::with_capacity(part.len());
+        match &self.charsmap {
+            Some(map) => {
+                let bytes = part.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    let rule = map.longest(&bytes[i..]).filter(|&(len, _)| part.is_char_boundary(i + len)).and_then(|(len, to)| std::str::from_utf8(to).ok().map(|t| (len, t)));
+                    match rule {
+                        Some((len, to)) => {
+                            s.push_str(to);
+                            i += len;
+                        }
+                        None => {
+                            let c = part[i..].chars().next().unwrap_or(' ');
+                            s.push(c);
+                            i += c.len_utf8();
+                        }
+                    }
+                }
+            }
+            None => s.push_str(part),
+        }
+        if !self.squeeze {
+            return s;
+        }
+        let mut out = String::with_capacity(s.len());
+        for word in s.split(' ').filter(|w| !w.is_empty()) {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+        out
+    }
+}
+
+/// SentencePiece's normalization rules as a model stores them
+/// (`precompiled_charsmap`): a double-array trie over the UTF-8 of the text
+/// they apply to, whose values point into a block of zero-ended replacements.
+#[derive(Debug)]
+pub(crate) struct Charsmap {
+    trie: Vec<u32>,
+    text: Vec<u8>,
+}
+
+impl Charsmap {
+    pub fn parse(b: &[u8]) -> Result<Charsmap, String> {
+        let bad = || "the normalization rules (precompiled_charsmap) are cut short or damaged".to_string();
+        let size = u32::from_le_bytes(b.get(..4).ok_or_else(bad)?.try_into().map_err(|_| bad())?) as usize;
+        if !size.is_multiple_of(4) || b.len() < 4 + size {
+            return Err(bad());
+        }
+        let trie = b[4..4 + size].as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
+        Ok(Charsmap { trie, text: b[4 + size..].to_vec() })
+    }
+
+    /// The longest rule that matches the start of `s`: the bytes it takes and
+    /// what they become.
+    fn longest(&self, s: &[u8]) -> Option<(usize, &[u8])> {
+        let units = &self.trie;
+        // a unit's next offset, its label and whether a value hangs off it
+        let offset = |u: u32| ((u >> 10) << ((u & (1 << 9)) >> 6)) as usize;
+        let mut pos = offset(*units.first()?);
+        let mut best = None;
+        for (i, &c) in s.iter().enumerate() {
+            if c == 0 {
+                break;
+            }
+            pos ^= c as usize;
+            let Some(&u) = units.get(pos) else { break };
+            if u & ((1 << 31) | 0xFF) != c as u32 {
+                break;
+            }
+            pos ^= offset(u);
+            if (u >> 8) & 1 == 1 {
+                let Some(&leaf) = units.get(pos) else { break };
+                best = Some((i + 1, (leaf & 0x7FFF_FFFF) as usize));
+            }
+        }
+        let (len, at) = best?;
+        let rest = self.text.get(at..)?;
+        let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+        Some((len, &rest[..end]))
+    }
+}
+
+/// Standard base64 (how a `tokenizer.json` writes the normalization rules).
+pub(crate) fn base64(s: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes().filter(|&c| c != b'=' && !c.is_ascii_whitespace()) {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return Err(format!("{:?} is not a base64 character", c as char)),
+        };
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
+/// Unigram's cut of `text`: of all the ways to cut it into pieces of the
+/// vocabulary, the one whose scores add up highest (on a tie, the one whose
+/// last piece starts first, as SentencePiece picks). A character no piece
+/// starts with is unknown at `unk_score`; a run of unknown characters stays
+/// one piece. Gives (start, length, token or None for unknown).
+pub(crate) fn unigram(text: &str, vocab: &HashMap<String, u32>, scores: &[f32], max_piece: usize, unk_score: f32, out: &mut Vec<(usize, usize, Option<u32>)>) {
+    out.clear();
+    let n = text.len();
+    if n == 0 {
+        return;
+    }
+    // best[end] = (score of the best cut of text[..end], where its last piece starts, that piece)
+    let mut best: Vec<(f32, usize, Option<u32>)> = vec![(f32::NEG_INFINITY, 0, None); n + 1];
+    best[0].0 = 0.0;
+    for (s, c) in text.char_indices() {
+        let base = best[s].0;
+        if base == f32::NEG_INFINITY {
+            continue;
+        }
+        let first_end = s + c.len_utf8();
+        let mut single = false;
+        let mut e = first_end;
+        loop {
+            if let Some(&id) = vocab.get(&text[s..e])
+                && let Some(&score) = scores.get(id as usize)
+                && !score.is_nan()
+            {
+                single |= e == first_end;
+                if base + score > best[e].0 {
+                    best[e] = (base + score, s, Some(id));
+                }
+            }
+            match text[e..].chars().next() {
+                Some(ch) if e + ch.len_utf8() - s <= max_piece => e += ch.len_utf8(),
+                _ => break,
+            }
+        }
+        if !single && base + unk_score > best[first_end].0 {
+            best[first_end] = (base + unk_score, s, None);
+        }
+    }
+    let mut end = n;
+    while end > 0 {
+        let (_, start, id) = best[end];
+        out.push((start, end - start, id));
+        end = start;
+    }
+    out.reverse();
+    // unknown characters next to each other make one unknown piece
+    let mut k = 0;
+    for i in 0..out.len() {
+        if k > 0 && out[i].2.is_none() && out[k - 1].2.is_none() {
+            out[k - 1].1 += out[i].1;
+        } else {
+            out[k] = out[i];
+            k += 1;
+        }
+    }
+    out.truncate(k);
 }
 
 /// The text cut before every `▁` (each `▁` starts the word after it).
