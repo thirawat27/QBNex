@@ -251,6 +251,46 @@ struct ExpertBuf {
     gate: Vec<f32>,
     up: Vec<f32>,
     out: Vec<f32>,
+    /// An adapter's x·Aᵀ.
+    u: Vec<f32>,
+}
+
+/// The adapters on one expert's projections (a routed expert's gate and up
+/// have one together, a shared expert's one each), and what they are multiplied by.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ExpertAd<'a> {
+    pub(super) gate_up: Option<&'a lora::Pair>,
+    pub(super) gate: Option<&'a lora::Pair>,
+    pub(super) up: Option<&'a lora::Pair>,
+    pub(super) down: Option<&'a lora::Pair>,
+    pub(super) scale: f32,
+}
+
+impl<'a> ExpertAd<'a> {
+    /// Those of expert `e` of block `li` in adapter `of`, or with `e` `None`
+    /// those of the block's shared expert.
+    pub(super) fn of(of: Option<&'a lora::Lora>, li: usize, e: Option<usize>) -> ExpertAd<'a> {
+        let Some(l) = of else { return ExpertAd::default() };
+        match e {
+            Some(e) => l.experts[li].get(e).map_or_else(ExpertAd::default, |p| ExpertAd { gate_up: p[lora::GATE_UP].as_ref(), down: p[lora::DOWN].as_ref(), scale: l.scale, ..ExpertAd::default() }),
+            None => ExpertAd { gate: l.layers[li][4].as_ref(), up: l.layers[li][5].as_ref(), down: l.layers[li][6].as_ref(), scale: l.scale, ..ExpertAd::default() },
+        }
+    }
+
+    /// Adds the adapters of gate and up for the `m` rows `x` to `gate` and `up` [m, ffn].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_gate_up(&self, x: &[f32], m: usize, ffn: usize, gate: &mut [f32], up: &mut [f32], u: &mut Vec<f32>) {
+        if let Some(p) = self.gate_up {
+            p.add_rows(x, m, self.scale, 0, ffn, gate, u);
+            p.add_rows(x, m, self.scale, ffn, 2 * ffn, up, u);
+        }
+        if let Some(p) = self.gate {
+            p.add(x, m, self.scale, gate, u);
+        }
+        if let Some(p) = self.up {
+            p.add(x, m, self.scale, up, u);
+        }
+    }
 }
 
 /// The first `n` values of `v`, which grows to hold them (and never shrinks).
@@ -445,7 +485,7 @@ fn route(logits: &[f32], k: usize, router: &Router, bias: Option<&[f32]>) -> ([u
         taken[e] = true;
         *slot = e;
     }
-let mut w = [0.0f32; MAX_USED];
+    let mut w = [0.0f32; MAX_USED];
     for (w, &e) in w[..k].iter_mut().zip(&idx[..k]) {
         *w = p[e];
     }
@@ -465,9 +505,9 @@ let mut w = [0.0f32; MAX_USED];
     (idx, w)
 }
 
-/// One expert on the tokens routed to it: `b.out` [tokens, width] holds
-/// each token's output already times its weight.
-fn run_expert(e: &Expert, act: Act, xn: &[f32], dim: usize, route: &[(u32, f32)], b: &mut ExpertBuf) {
+/// One expert (with its adapters `ad`) on the tokens routed to it: `b.out`
+/// [tokens, width] holds each token's output already times its weight.
+fn run_expert(e: &Expert, act: Act, xn: &[f32], dim: usize, route: &[(u32, f32)], b: &mut ExpertBuf, ad: ExpertAd) {
     let (m, ffn) = (route.len(), e.gate.rows);
     let x = fit(&mut b.x, m * dim);
     for (row, &(i, _)) in x.chunks_exact_mut(dim).zip(route) {
@@ -477,9 +517,13 @@ fn run_expert(e: &Expert, act: Act, xn: &[f32], dim: usize, route: &[(u32, f32)]
     let (gate, up) = (fit(&mut b.gate, m * ffn), fit(&mut b.up, m * ffn));
     e.gate.matmul_t_into(x, m, gate);
     e.up.matmul_t_into(x, m, up);
+    ad.add_gate_up(x, m, ffn, gate, up, &mut b.u);
     activate(act, gate, up);
     let out = fit(&mut b.out, m * dim);
     e.down.matmul_t_into(gate, m, out);
+    if let Some(p) = ad.down {
+        p.add(gate, m, ad.scale, out, &mut b.u);
+    }
     for (row, &(_, w)) in out.chunks_exact_mut(dim).zip(route) {
         row.iter_mut().for_each(|v| *v *= w);
     }
@@ -493,10 +537,11 @@ fn add_expert(o: &mut [f32], out: &[f32], route: &[(u32, f32)], dim: usize) {
     }
 }
 
-/// The feed-forward part of a block of experts for `t` normalized rows
-/// `xn`, into `o` [t, width]. Experts are added in their order, as
-/// transformers adds them.
-fn moe_forward(moe: &Moe, c: &DecoderConfig, xn: &[f32], t: usize, s: &mut MoeScratch, o: &mut [f32]) {
+/// The feed-forward part of block `li`, a block of experts, for `t`
+/// normalized rows `xn`, into `o` [t, width], with the experts' adapters in
+/// `lora`. Experts are added in their order, as transformers adds them.
+#[allow(clippy::too_many_arguments)]
+fn moe_forward(moe: &Moe, c: &DecoderConfig, xn: &[f32], t: usize, s: &mut MoeScratch, o: &mut [f32], lora: Option<&lora::Lora>, li: usize) {
     let (n, dim, act) = (moe.experts.len(), c.dim, c.act);
     let used = c.experts.map_or(1, |e| e.1).clamp(1, n.min(MAX_USED));
     let logits = fit(&mut s.logits, t * n);
@@ -520,14 +565,14 @@ fn moe_forward(moe: &Moe, c: &DecoderConfig, xn: &[f32], t: usize, s: &mut MoeSc
     let active = routes.iter().filter(|r| !r.is_empty()).count();
     let ffn = moe.experts[0].gate.rows;
     if active > 1 && t <= PARALLEL_EXPERT_TOKENS && t * used * 3 * ffn * dim >= PARALLEL_EXPERTS {
-        s.bufs[..n].par_iter_mut().zip(&moe.experts).zip(routes).filter(|(_, r)| !r.is_empty()).for_each(|((b, e), r)| run_expert(e, act, xn, dim, r, b));
+        s.bufs[..n].par_iter_mut().zip(&moe.experts).zip(routes).enumerate().filter(|(_, (_, r))| !r.is_empty()).for_each(|(j, ((b, e), r))| run_expert(e, act, xn, dim, r, b, ExpertAd::of(lora, li, Some(j))));
         for (b, r) in s.bufs.iter().zip(routes) {
             add_expert(o, &b.out, r, dim);
         }
     } else {
         let b = &mut s.bufs[0];
-        for (e, r) in moe.experts.iter().zip(routes).filter(|(_, r)| !r.is_empty()) {
-            run_expert(e, act, xn, dim, r, b);
+        for (j, (e, r)) in moe.experts.iter().zip(routes).enumerate().filter(|(_, (_, r))| !r.is_empty()) {
+            run_expert(e, act, xn, dim, r, b, ExpertAd::of(lora, li, Some(j)));
             add_expert(o, &b.out, r, dim);
         }
     }
@@ -535,7 +580,7 @@ fn moe_forward(moe: &Moe, c: &DecoderConfig, xn: &[f32], t: usize, s: &mut MoeSc
         s.all.clear();
         s.all.extend((0..t as u32).map(|i| (i, 1.0)));
         let b = &mut s.bufs[0];
-        run_expert(sh, act, xn, dim, &s.all, b);
+        run_expert(sh, act, xn, dim, &s.all, b, ExpertAd::of(lora, li, None));
         add_expert(o, &b.out, &s.all, dim);
     }
 }
@@ -1255,7 +1300,7 @@ impl Decoder {
     /// the CPU or the GPU, wherever the model is.
     pub fn set_lora(&self, l: Option<lora::Lora>) -> Result<()> {
         if let Some(l) = &l
-            && l.layers.len() != self.cfg.layers
+            && (l.layers.len() != self.cfg.layers || l.experts.len() != self.cfg.layers)
         {
             bail!("the adapter has {} blocks, the model {}", l.layers.len(), self.cfg.layers);
         }
@@ -1293,7 +1338,7 @@ impl Decoder {
     /// once here (f32 as f32, the kinds the GPU unpacks as stored); the CPU
     /// copy stays, so moving back frees only the GPU one. Without a GPU adapter
     /// the model stays on the CPU, as tensors do. Kinds of weights without a
-    /// GPU kernel and latent attention are refused for the GPU and stay on the CPU.
+    /// GPU kernel are refused for the GPU and stay on the CPU.
     pub fn to_device(&self, d: Device) -> Result<()> {
         if d != Device::Gpu {
             *self.gpu.write().unwrap_or_else(|e| e.into_inner()) = None;
@@ -1429,7 +1474,7 @@ impl Decoder {
 
             rms_norm(x, &l.ffn_norm, c.eps, c.norm_plus_one, xn);
             if let Some(moe) = &l.moe {
-                moe_forward(moe, c, xn, t, &mut s.moe, o);
+                moe_forward(moe, c, xn, t, &mut s.moe, o, lora, li);
             } else {
                 l.gate.matmul_t_into(xn, t, gate);
                 l.up.matmul_t_into(xn, t, up);
@@ -1904,7 +1949,8 @@ mod tests {
         let cache = d.new_cache(10);
         // a latent of 16 and a rotated key part of 4 a position, nothing per head
         assert!(cache.k.iter().all(|k| k.len() == 10 * 20) && cache.v.iter().all(Vec::is_empty));
-        assert!(gpu::refusal(&d).is_some());
+        // latent attention runs on the GPU too
+        assert!(gpu::refusal(&d).is_none());
     }
 
     #[test]

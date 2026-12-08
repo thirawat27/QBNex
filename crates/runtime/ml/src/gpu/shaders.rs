@@ -1051,9 +1051,9 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<
 };
 
 // params: count (T * heads * head size), head size, pairs rotated, first
-// table row, interleaved, heads * head size; rows of T positions rotated by
-// the cos / sin table rows from `first table row` on (the values past the
-// rotated pairs are copied)
+// table row, interleaved, heads * head size, start; rows of T positions
+// rotated by the cos / sin table rows from `first table row` on, from value
+// `start` of each head (the other values are copied)
 grid_kernel!(ROPE, "rope", r"
 @group(0) @binding(1) var<storage, read> x: array<f32>;
 @group(0) @binding(2) var<storage, read> cs: array<f32>;
@@ -1063,9 +1063,10 @@ fn body(e: u32) {
     let hd = pu(1u);
     let half = pu(2u);
     let i = e / pu(5u);
-    let r = e % hd;
+    let at = e % hd;
     var v = x[e];
-    if (r < 2u * half) {
+    if (at >= pu(6u) && at - pu(6u) < 2u * half) {
+        let r = at - pu(6u);
         let tb = (pu(3u) + i) * half;
         if (pu(4u) == 1u) {
             let hb = e - r;
@@ -1117,6 +1118,131 @@ fn body(e: u32) {
     vc[dst] = v[e];
 }
 ");
+
+/// The latent attention's cache of T new positions: each row of `kv` [T,
+/// latent + rope] (its rope part already rotated) goes to cache row past + i,
+/// its latent part normalized (RMS, times `g`).
+/// params: T, latent, row (latent + rope), eps, past
+pub static MLA_STORE: Kernel = Kernel {
+    name: "mla_store",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> kv: array<f32>;
+@group(0) @binding(2) var<storage, read> g: array<f32>;
+@group(0) @binding(3) var<storage, read_write> cache: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let rows = pu(0u);
+    let lat = pu(1u);
+    let row = pu(2u);
+    for (var r = wg.x; r < rows; r += nw.x) {
+        let base = r * row;
+        var s = 0.0;
+        for (var i = lid; i < lat; i += 64u) { let v = kv[base + i]; s = fma(v, v, s); }
+        let inv = 1.0 / sqrt(row_sum(vec2<f32>(s, 0.0), lid).x / f32(lat) + pf(3u));
+        let dst = (pu(4u) + r) * row;
+        for (var i = lid; i < row; i += 64u) {
+            var v = kv[base + i];
+            if (i < lat) { v = v * inv * g[i]; }
+            cache[dst + i] = v;
+        }
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
+
+/// Latent attention: query (i, h) of `q` [T, heads, nope + rope] moves its
+/// first `nope` values into the latent space through the head's key rows of
+/// `kvb` [heads * (nope + v), latent], scores every cached position it may see
+/// (cache [capacity, latent + rope]: the latent, then the rotated key part),
+/// and turns the weighted sum of latents into `v` values through the head's
+/// value rows. latent <= 1024, nope <= 256, rope <= 128.
+/// params: T * heads, heads, nope, rope, v, latent, past, scale
+pub static ATTEND_MLA: Kernel = Kernel {
+    name: "attend_mla",
+    src: const_format_concat!(r"
+@group(0) @binding(1) var<storage, read> qv: array<f32>;
+@group(0) @binding(2) var<storage, read> kvb: array<f32>;
+@group(0) @binding(3) var<storage, read> cache: array<f32>;
+@group(0) @binding(4) var<storage, read_write> o: array<f32>;
+var<workgroup> qn: array<f32, 256>;
+var<workgroup> qr: array<f32, 128>;
+var<workgroup> ql: array<f32, 1024>;
+var<workgroup> sc: array<f32, 256>;
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    let rows = pu(0u);
+    let heads = pu(1u);
+    let nope = pu(2u);
+    let rope = pu(3u);
+    let vd = pu(4u);
+    let lat = pu(5u);
+    let scale = pf(7u);
+    let qk = nope + rope;
+    let row = lat + rope;
+    for (var r = wg.x; r < rows; r += nw.x) {
+        let i = r / heads;
+        let hh = r % heads;
+        let seen = pu(6u) + i + 1u;
+        let hb = hh * (nope + vd) * lat;
+        for (var t = lid; t < nope; t += 64u) { qn[t] = qv[r * qk + t]; }
+        for (var t = lid; t < rope; t += 64u) { qr[t] = qv[r * qk + nope + t]; }
+        workgroupBarrier();
+        for (var c = lid; c < lat; c += 64u) {
+            var s = 0.0;
+            for (var n = 0u; n < nope; n++) { s = fma(qn[n], kvb[hb + n * lat + c], s); }
+            ql[c] = s;
+        }
+        workgroupBarrier();
+        var m = -inf();
+        var l = 0.0;
+        var acc: array<f32, 16>;
+        for (var q = 0u; q < 16u; q++) { acc[q] = 0.0; }
+        for (var j0 = 0u; j0 < seen; j0 += 256u) {
+            let cnt = min(256u, seen - j0);
+            var lm = -inf();
+            for (var jj = lid; jj < cnt; jj += 64u) {
+                let kb = (j0 + jj) * row;
+                var s = 0.0;
+                for (var t = 0u; t < lat; t++) { s = fma(ql[t], cache[kb + t], s); }
+                for (var t = 0u; t < rope; t++) { s = fma(qr[t], cache[kb + lat + t], s); }
+                s = s * scale;
+                sc[jj] = s;
+                lm = max(lm, s);
+            }
+            let nm = max(m, row_max(lm, lid));
+            let f = exp(m - nm);
+            l = l * f;
+            for (var q = 0u; q < 16u; q++) { acc[q] = acc[q] * f; }
+            for (var jj = 0u; jj < cnt; jj++) {
+                let p = exp(sc[jj] - nm);
+                l += p;
+                let vb = (j0 + jj) * row;
+                for (var q = 0u; q < 16u; q++) {
+                    let t = lid + q * 64u;
+                    if (t < lat) { acc[q] = fma(p, cache[vb + t], acc[q]); }
+                }
+            }
+            m = nm;
+            workgroupBarrier();
+        }
+        for (var q = 0u; q < 16u; q++) {
+            let t = lid + q * 64u;
+            if (t < lat) { ql[t] = acc[q] / l; }
+        }
+        workgroupBarrier();
+        for (var c = lid; c < vd; c += 64u) {
+            let vb = hb + (nope + c) * lat;
+            var s = 0.0;
+            for (var t = 0u; t < lat; t++) { s = fma(kvb[vb + t], ql[t], s); }
+            o[r * vd + c] = s;
+        }
+        workgroupBarrier();
+    }
+}
+", ROW_SUM),
+    trusted: false,
+};
 
 /// [`ATTEND_CACHED`] for queries [T, heads * head size] apart from the keys,
 /// where each group of query heads reads one key/value head, and a query sees

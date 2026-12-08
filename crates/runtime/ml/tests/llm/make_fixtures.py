@@ -1954,6 +1954,49 @@ def lora_reference(only=None):
         print(f"tiny_lora_{fam}: {len(tensors) // 2} adapters, loss {loss.item():.4f}")
 
 
+def lora_experts():
+    """Adapters on a mixture of experts made by PEFT itself (target_parameters
+    on the experts' joined gate_up_proj and their down_proj, which PEFT keeps
+    as one A [r·experts, inputs] and one B [outputs, r·experts] whose columns
+    take the experts in turn; target_modules on the attention, and on
+    DeepSeek's dense blocks and shared experts). parity.safetensors is as
+    lora_reference's, the gradients named after the saved tensors."""
+    from peft import LoraConfig, get_peft_model
+    from transformers import AutoModelForCausalLM
+
+    ids = torch.tensor([[1, 17, 42, 9, 63, 5, 88, 23, 2]], dtype=torch.long)
+    answer_from = 5
+    families = {
+        "mixtral": ["q_proj", "o_proj"],
+        "deepseek_v2": ["o_proj", "gate_proj", "up_proj", "down_proj"],
+        "deepseek_v3": ["o_proj", "gate_proj", "up_proj", "down_proj"],
+    }
+    for fam, modules in families.items():
+        model = AutoModelForCausalLM.from_pretrained(os.path.join(HERE, f"tiny_{fam}"), attn_implementation="eager").eval()
+        for layer in model.model.layers:
+            if hasattr(layer.mlp, "experts") and hasattr(model.config, "n_routed_experts"):
+                # transformers 5.8 reads num_experts in group_limited_greedy but never sets it
+                layer.mlp.num_experts = model.config.n_routed_experts
+        cfg = LoraConfig(r=4, lora_alpha=8, target_modules=modules, target_parameters=["mlp.experts.gate_up_proj", "mlp.experts.down_proj"])
+        model = get_peft_model(model, cfg).eval()
+        torch.manual_seed(78)
+        lora = {n: p for n, p in model.named_parameters() if "lora_" in n}
+        with torch.no_grad():
+            for p in lora.values():
+                p.copy_(0.3 * torch.randn_like(p))
+        logits = model(input_ids=ids).logits[0]
+        loss = torch.nn.functional.cross_entropy(logits[answer_from - 1:-1], ids[0, answer_from:], reduction="sum")
+        loss.backward()
+        out = os.path.join(HERE, f"tiny_lora_{fam}_experts")
+        model.save_pretrained(out)
+        # the model card PEFT writes says nothing the tests need
+        os.remove(os.path.join(out, "README.md"))
+        parity = {"ids": ids.float(), "logits": logits.detach().contiguous(), "loss": loss.detach().reshape(1)}
+        parity.update({f"grad.{n.replace('.default', '')}": p.grad.contiguous() for n, p in lora.items()})
+        save_file(parity, os.path.join(out, "parity.safetensors"))
+        print(f"tiny_lora_{fam}_experts: {len(lora) // 2} adapters, loss {loss.item():.4f}")
+
+
 PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "decoders": tiny_decoders,
          "tokenizers": tokenizers_newer, "gguf": gguf_files, "templates": chat_templates, "mixtral": tiny_mixtral,
          "rope": rope_scaling, "gguf_lowbit": gguf_lowbit, "gemma23": tiny_gemma23, "deepseek": tiny_deepseek,
@@ -1961,9 +2004,9 @@ PARTS = {"gpt2": tiny_gpt2, "bpe": bpe, "configs": configs, "quant": quant, "dec
          "deepseek_yarn": lambda: tiny_deepseek({"deepseek_v3_yarn"}),
          "gguf_k": lambda: gguf_lowbit({"q4_k", "q5_k", "q6_k"}),
          "lora_deepseek": lambda: lora_reference(["deepseek_v2", "deepseek_v3"]),
-         "lora": lora_reference}
+         "lora": lora_reference, "lora_experts": lora_experts}
 # made only when named: a real model, and parts of others that remake only what is new
-ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek"}
+ON_REQUEST = {"real_yarn", "deepseek_yarn", "gguf_k", "lora_deepseek", "lora_experts"}
 
 if __name__ == "__main__":
     import sys

@@ -13,9 +13,9 @@
 
 use rayon::prelude::*;
 
-use super::lora::{KV_A, KV_B, Lora, N, Q_A, Q_B};
+use super::lora::{KV_A, KV_B, Lora, N, Pair, Q_A, Q_B};
 use super::mla::MlaWeights;
-use super::{Decoder, Expert, Moe, rms_norm, rms_norm_in_place, rotate, route};
+use super::{Decoder, Expert, ExpertAd, Moe, rms_norm, rms_norm_in_place, rotate, route};
 use crate::llm::arch::{Act, Mla, Router};
 use crate::llm::weights::{Matrix, dot};
 use crate::{Result, bail};
@@ -92,6 +92,8 @@ struct ExpertTape {
     u: Vec<f32>,
     h: Vec<f32>,
     y: Vec<f32>,
+    /// x·Aᵀ of the adapters on gate (or gate and up together), up and down.
+    xa: [Vec<f32>; 3],
 }
 
 struct MoeTape {
@@ -128,21 +130,40 @@ fn rope_rows(r: &super::RopeTables, t: usize) -> (Vec<f32>, Vec<f32>) {
     }
 }
 
-/// One expert on the `m` rows `et.x`: its activations and outputs into `et`.
-fn expert_fwd(d: &Decoder, e: &Expert, et: &mut ExpertTape, m: usize) {
-    let a = d.cfg.act;
+/// One expert with its adapters `ad` on the `m` rows `et.x`: its activations
+/// and outputs into `et`.
+fn expert_fwd(d: &Decoder, e: &Expert, et: &mut ExpertTape, m: usize, ad: ExpertAd) {
+    let (a, f, s) = (d.cfg.act, e.gate.rows, ad.scale);
     et.g = frozen(d, &e.gate, &et.x, m);
     et.u = frozen(d, &e.up, &et.x, m);
+    if let Some(p) = ad.gate_up {
+        p.add_rows(&et.x, m, s, 0, f, &mut et.g, &mut et.xa[0]);
+        p.add_rows(&et.x, m, s, f, 2 * f, &mut et.u, &mut et.xa[0]);
+    }
+    if let Some(p) = ad.gate {
+        p.add(&et.x, m, s, &mut et.g, &mut et.xa[0]);
+    }
+    if let Some(p) = ad.up {
+        p.add(&et.x, m, s, &mut et.u, &mut et.xa[1]);
+    }
     et.h = et.g.iter().zip(&et.u).map(|(&g, &u)| act(a, g).0 * u).collect();
     et.y = frozen(d, &e.down, &et.h, m);
+    if let Some(p) = ad.down {
+        p.add(&et.h, m, s, &mut et.y, &mut et.xa[2]);
+    }
 }
 
-/// The gradient of an expert's input rows for `dy`, a row per row of `et.x`.
-fn expert_back(d: &Decoder, e: &Expert, et: &ExpertTape, dy: &[f32], m: usize) -> Vec<f32> {
-    let a = d.cfg.act;
-    let f = e.gate.rows;
+/// The gradient of an expert's input rows for `dy`, a row per row of `et.x`,
+/// and its adapters' gradients into `g`: those of gate (or gate and up
+/// together), up and down.
+fn expert_back(d: &Decoder, e: &Expert, et: &ExpertTape, dy: &[f32], m: usize, ad: ExpertAd, g: [Option<&mut (Vec<f32>, Vec<f32>)>; 3]) -> Vec<f32> {
+    let (a, f, s) = (d.cfg.act, e.gate.rows, ad.scale);
+    let [g_gate, g_up, g_down] = g;
     let mut dh = vec![0.0f32; m * f];
     frozen_back(d, &e.down, dy, m, &mut dh);
+    if let (Some(p), Some(gd)) = (ad.down, g_down) {
+        pair_back(p, s, &et.h, &et.xa[2], dy, m, gd, &mut dh);
+    }
     let (mut dg, mut du) = (vec![0.0f32; m * f], vec![0.0f32; m * f]);
     for j in 0..m * f {
         let (v, slope) = act(a, et.g[j]);
@@ -152,13 +173,30 @@ fn expert_back(d: &Decoder, e: &Expert, et: &ExpertTape, dy: &[f32], m: usize) -
     let mut dx = vec![0.0f32; et.x.len()];
     frozen_back(d, &e.gate, &dg, m, &mut dx);
     frozen_back(d, &e.up, &du, m, &mut dx);
+    match (ad.gate_up, g_gate) {
+        (Some(p), Some(gg)) => {
+            // gate's and up's gradients side by side, as the joined adapter's outputs
+            let dgu: Vec<f32> = dg.chunks_exact(f).zip(du.chunks_exact(f)).flat_map(|(a, b)| a.iter().chain(b)).copied().collect();
+            pair_back(p, s, &et.x, &et.xa[0], &dgu, m, gg, &mut dx);
+        }
+        (None, Some(gg)) => {
+            if let Some(p) = ad.gate {
+                pair_back(p, s, &et.x, &et.xa[0], &dg, m, gg, &mut dx);
+            }
+        }
+        _ => {}
+    }
+    if let (Some(p), Some(gu)) = (ad.up, g_up) {
+        pair_back(p, s, &et.x, &et.xa[1], &du, m, gu, &mut dx);
+    }
     dx
 }
 
-/// The experts' part of a block for the normalized input `b` [t, dim]: its
-/// output and what its backward pass needs. The router is Mixtral's or
-/// DeepSeek's, as [`route`] chooses; DeepSeek's shared expert sees every token.
-fn moe_fwd(moe: &Moe, d: &Decoder, b: &[f32], t: usize) -> (Vec<f32>, MoeTape) {
+/// The experts' part of block `li` for the normalized input `b` [t, dim],
+/// with the experts' adapters in `lora`: its output and what its backward
+/// pass needs. The router is Mixtral's or DeepSeek's, as [`route`] chooses;
+/// DeepSeek's shared expert sees every token.
+fn moe_fwd(moe: &Moe, d: &Decoder, b: &[f32], t: usize, lora: &Lora, li: usize) -> (Vec<f32>, MoeTape) {
     let c = &d.cfg;
     let (dim, n) = (c.dim, moe.experts.len());
     let k = c.experts.map_or(1, |e| e.1);
@@ -174,9 +212,9 @@ fn moe_fwd(moe: &Moe, d: &Decoder, b: &[f32], t: usize) -> (Vec<f32>, MoeTape) {
             e.x.extend_from_slice(&b[i * dim..(i + 1) * dim]);
         }
     }
-    experts.par_iter_mut().zip(&moe.experts).filter(|(et, _)| !et.tokens.is_empty()).for_each(|(et, e)| {
+    experts.par_iter_mut().zip(&moe.experts).enumerate().filter(|(_, (et, _))| !et.tokens.is_empty()).for_each(|(j, (et, e))| {
         let m = et.tokens.len();
-        expert_fwd(d, e, et, m);
+        expert_fwd(d, e, et, m, ExpertAd::of(Some(lora), li, Some(j)));
     });
     let mut f = vec![0.0f32; t * dim];
     for (i, ch) in chosen.iter().enumerate() {
@@ -186,7 +224,7 @@ fn moe_fwd(moe: &Moe, d: &Decoder, b: &[f32], t: usize) -> (Vec<f32>, MoeTape) {
     }
     let shared = moe.shared.as_ref().map(|sh| {
         let mut et = ExpertTape { tokens: (0..t).collect(), x: b.to_vec(), ..ExpertTape::default() };
-        expert_fwd(d, sh, &mut et, t);
+        expert_fwd(d, sh, &mut et, t, ExpertAd::of(Some(lora), li, None));
         f.iter_mut().zip(&et.y).for_each(|(o, &y)| *o += y);
         et
     });
@@ -236,8 +274,10 @@ fn router_back(router: &Router, logits: &[f32], ch: &[(usize, usize, f32)], dw: 
     }
 }
 
-/// The backward pass of the experts' part: `db` += the gradient of its input for `df`.
-fn moe_back(moe: &Moe, d: &Decoder, tape: &MoeTape, df: &[f32], t: usize, db: &mut [f32]) {
+/// The backward pass of the experts' part of block `li`: `db` += the
+/// gradient of its input for `df`, and the experts' adapters' gradients into `gr`.
+#[allow(clippy::too_many_arguments)]
+fn moe_back(moe: &Moe, d: &Decoder, tape: &MoeTape, df: &[f32], t: usize, db: &mut [f32], lora: &Lora, li: usize, gr: &mut Grads) {
     let c = &d.cfg;
     let (dim, n) = (c.dim, moe.experts.len());
     let mut dlogits = vec![0.0f32; t * n];
@@ -252,12 +292,25 @@ fn moe_back(moe: &Moe, d: &Decoder, tape: &MoeTape, df: &[f32], t: usize, db: &m
             dy[e][row * dim..(row + 1) * dim].iter_mut().zip(&df[i * dim..(i + 1) * dim]).for_each(|(a, &g)| *a += w * g);
         }
     }
+    // the experts' gradients, or nowhere to put them when they have no adapters
+    let mut none: Vec<[PairGrads; 2]> = Vec::new();
+    let eg = if gr.experts[li].len() == n {
+        &mut gr.experts[li]
+    } else {
+        none.resize_with(n, Default::default);
+        &mut none
+    };
     let dxs: Vec<Option<Vec<f32>>> = moe
         .experts
         .par_iter()
         .zip(&tape.experts)
         .zip(&dy)
-        .map(|((e, et), dye)| (!et.tokens.is_empty()).then(|| expert_back(d, e, et, dye, et.tokens.len())))
+        .zip(eg.par_iter_mut())
+        .enumerate()
+        .map(|(j, (((e, et), dye), g))| {
+            let [g_gate_up, g_down] = g;
+            (!et.tokens.is_empty()).then(|| expert_back(d, e, et, dye, et.tokens.len(), ExpertAd::of(Some(lora), li, Some(j)), [g_gate_up.as_mut(), None, g_down.as_mut()]))
+        })
         .collect();
     for (et, dx) in tape.experts.iter().zip(&dxs) {
         let Some(dx) = dx else { continue };
@@ -266,7 +319,8 @@ fn moe_back(moe: &Moe, d: &Decoder, tape: &MoeTape, df: &[f32], t: usize, db: &m
         }
     }
     if let (Some(sh), Some(st)) = (&moe.shared, &tape.shared) {
-        let dx = expert_back(d, sh, st, df, t);
+        let [_, _, _, _, g_gate, g_up, g_down, ..] = &mut gr.layers[li];
+        let dx = expert_back(d, sh, st, df, t, ExpertAd::of(Some(lora), li, None), [g_gate.as_mut(), g_up.as_mut(), g_down.as_mut()]);
         db.iter_mut().zip(&dx).for_each(|(a, &g)| *a += g);
     }
     frozen_back(d, &moe.router, &dlogits, t, db);
@@ -549,12 +603,18 @@ pub type PairGrads = Option<(Vec<f32>, Vec<f32>)>;
 /// Gradients of every adapter, shaped as the adapter.
 pub struct Grads {
     pub layers: Vec<[PairGrads; N]>,
+    /// Per block and expert, as [`Lora::experts`].
+    pub experts: Vec<Vec<[PairGrads; 2]>>,
 }
 
 impl Grads {
     /// Zeros shaped as `lora`.
     pub fn zero(lora: &Lora) -> Grads {
-        Grads { layers: lora.layers.iter().map(|l| std::array::from_fn(|w| l[w].as_ref().map(|p| (vec![0.0; p.a.len()], vec![0.0; p.b.len()])))).collect() }
+        let z = |p: &Option<Pair>| p.as_ref().map(|p| (vec![0.0; p.a.len()], vec![0.0; p.b.len()]));
+        Grads {
+            layers: lora.layers.iter().map(|l| std::array::from_fn(|w| z(&l[w]))).collect(),
+            experts: lora.experts.iter().map(|b| b.iter().map(|e| [z(&e[0]), z(&e[1])]).collect()).collect(),
+        }
     }
 }
 
@@ -562,8 +622,16 @@ impl Grads {
 /// and the gradient of its input `x` added to `dx`.
 #[allow(clippy::too_many_arguments)]
 fn lora_back(lora: &Lora, li: usize, w: usize, x: &[f32], xa: &[f32], dy: &[f32], t: usize, gr: &mut Grads, dx: &mut [f32]) {
-    let (Some(p), Some((ga, gb))) = (&lora.layers[li][w], &mut gr.layers[li][w]) else { return };
-    let (r, s) = (p.rank(), lora.scale);
+    let (Some(p), Some(g)) = (&lora.layers[li][w], &mut gr.layers[li][w]) else { return };
+    pair_back(p, lora.scale, x, xa, dy, t, g, dx);
+}
+
+/// The backward pass of the adapter `p` (times `s`) on the rows `x`, whose
+/// x·Aᵀ is `xa`: its gradients into `g`, and the gradient of `x` added to `dx`.
+#[allow(clippy::too_many_arguments)]
+fn pair_back(p: &Pair, s: f32, x: &[f32], xa: &[f32], dy: &[f32], t: usize, g: &mut (Vec<f32>, Vec<f32>), dx: &mut [f32]) {
+    let (ga, gb) = (&mut g.0, &mut g.1);
+    let r = p.rank();
     let mut du = vec![0.0f32; t * r];
     for i in 0..t {
         let (dyr, xar) = (&dy[i * p.outputs..(i + 1) * p.outputs], &xa[i * r..(i + 1) * r]);
@@ -697,7 +765,7 @@ fn forward(d: &Decoder, lora: &Lora, ids: &[u32]) -> Pass {
         tp.b = vec![0.0; t * dim];
         rms_norm(&x, &l.ffn_norm, c.eps, c.norm_plus_one, &mut tp.b);
         let mut f = if let Some(moe) = &l.moe {
-            let (f, mt) = moe_fwd(moe, d, &tp.b, t);
+            let (f, mt) = moe_fwd(moe, d, &tp.b, t, lora, li);
             tp.moe = Some(mt);
             f
         } else {
@@ -817,7 +885,7 @@ fn backward(d: &Decoder, lora: &Lora, pass: &Pass, rows: &[usize], dscores: &[f3
         let df = through(&tp.f_raw, &l.post_ffn_norm, &dx);
         let mut db = vec![0.0f32; t * dim];
         if let (Some(moe), Some(mt)) = (&l.moe, &tp.moe) {
-            moe_back(moe, d, mt, &df, t, &mut db);
+            moe_back(moe, d, mt, &df, t, &mut db, lora, li, gr);
         } else {
             let ffn = l.gate.rows;
             let mut dh = vec![0.0f32; t * ffn];
@@ -921,7 +989,7 @@ pub fn memory_need(d: &Decoder, lora: &Lora, t: usize, answer: usize) -> u64 {
     let per_block = t * (6 * c.dim + 4 * qd + 5 * kd + 3 * ffn) + c.heads * t * t;
     let widest = c.dim.max(ffn).max(qd);
     let threads = rayon::current_num_threads();
-    let adapter: usize = lora.layers.iter().flatten().flatten().map(|p| p.a.len() + p.b.len()).sum();
+    let adapter: usize = lora.layers.iter().flatten().flatten().chain(lora.experts.iter().flatten().flatten().flatten()).map(|p| p.a.len() + p.b.len()).sum();
     let floats = c.layers * per_block + threads * t * widest + 2 * answer * c.vocab + 4 * adapter;
     floats as u64 * 4
 }
@@ -979,15 +1047,25 @@ impl Trainer {
         let (b1, b2, eps) = (0.9f32, 0.999f32, 1e-8f32);
         let (c1, c2) = (1.0 - b1.powi(self.step), 1.0 - b2.powi(self.step));
         let lr = self.lr;
+        let adam = |p: &mut Option<Pair>, g: &PairGrads, m: &mut PairGrads, v: &mut PairGrads| {
+            let (Some(p), Some((ga, gb)), Some((ma, mb)), Some((va, vb))) = (p, g, m, v) else { return };
+            for (x, gx, mx, vx) in [(&mut p.a, ga, ma, va), (&mut p.b, gb, mb, vb)] {
+                for (((x, &gx), m), v) in x.iter_mut().zip(gx.iter()).zip(mx.iter_mut()).zip(vx.iter_mut()) {
+                    *m = b1 * *m + (1.0 - b1) * gx;
+                    *v = b2 * *v + (1.0 - b2) * gx * gx;
+                    *x -= lr * (*m / c1) / ((*v / c2).sqrt() + eps);
+                }
+            }
+        };
         for (li, l) in self.lora.layers.iter_mut().enumerate() {
             for (w, p) in l.iter_mut().enumerate() {
-                let (Some(p), Some((ga, gb)), Some((ma, mb)), Some((va, vb))) = (p, &g.layers[li][w], &mut self.m.layers[li][w], &mut self.v.layers[li][w]) else { continue };
-                for (x, gx, mx, vx) in [(&mut p.a, ga, ma, va), (&mut p.b, gb, mb, vb)] {
-                    for (((x, &gx), m), v) in x.iter_mut().zip(gx.iter()).zip(mx.iter_mut()).zip(vx.iter_mut()) {
-                        *m = b1 * *m + (1.0 - b1) * gx;
-                        *v = b2 * *v + (1.0 - b2) * gx * gx;
-                        *x -= lr * (*m / c1) / ((*v / c2).sqrt() + eps);
-                    }
+                adam(p, &g.layers[li][w], &mut self.m.layers[li][w], &mut self.v.layers[li][w]);
+            }
+        }
+        for (li, block) in self.lora.experts.iter_mut().enumerate() {
+            for (e, pairs) in block.iter_mut().enumerate() {
+                for (k, p) in pairs.iter_mut().enumerate() {
+                    adam(p, &g.experts[li][e][k], &mut self.m.experts[li][e][k], &mut self.v.experts[li][e][k]);
                 }
             }
         }
@@ -1012,12 +1090,11 @@ mod tests {
         super::super::lora::TARGETS[..7].iter().map(|s| s.to_string()).collect()
     }
 
-    /// Every projection an adapter can sit on in `d` (the attention's only in a mixture of experts).
+    /// Every projection an adapter can sit on in `d` (in a mixture of experts,
+    /// the experts' and the shared expert's feed-forward projections).
     fn every(d: &Decoder) -> Vec<String> {
         let mut t = super::super::lora::default_targets(d);
-        if d.cfg.experts.is_none() {
-            t.extend(["gate_proj", "up_proj", "down_proj"].map(String::from));
-        }
+        t.extend(["gate_proj", "up_proj", "down_proj"].map(String::from));
         t
     }
 
@@ -1025,7 +1102,7 @@ mod tests {
     fn busy(d: &Decoder, seed: u64) -> Lora {
         let mut l = Lora::new(d, 4, 8.0, &every(d), seed).unwrap();
         let mut r = Rng::new(seed + 1);
-        for p in l.layers.iter_mut().flatten().flatten() {
+        for p in l.layers.iter_mut().flatten().flatten().chain(l.experts.iter_mut().flatten().flatten().flatten()) {
             p.b.iter_mut().for_each(|v| *v = (r.uniform() - 0.5) * 0.2);
         }
         l
@@ -1037,6 +1114,27 @@ mod tests {
 
     const TRAINABLE: [&str; 12] = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "phi3", "mixtral", "deepseek_v2", "deepseek_v3", "deepseek_v3_yarn"];
 
+    /// An adapter of a block (by its place in TARGETS) or of an expert (expert, GATE_UP or DOWN).
+    #[derive(Clone, Copy, Debug)]
+    enum Spot {
+        Block(usize),
+        Expert(usize, usize),
+    }
+
+    fn pair_at(l: &mut Lora, li: usize, s: Spot) -> &mut Pair {
+        match s {
+            Spot::Block(w) => l.layers[li][w].as_mut().unwrap(),
+            Spot::Expert(e, k) => l.experts[li][e][k].as_mut().unwrap(),
+        }
+    }
+
+    fn grad_at(g: &Grads, li: usize, s: Spot) -> &(Vec<f32>, Vec<f32>) {
+        match s {
+            Spot::Block(w) => g.layers[li][w].as_ref().unwrap(),
+            Spot::Expert(e, k) => g.experts[li][e][k].as_ref().unwrap(),
+        }
+    }
+
     #[test]
     fn new_ops_pass_gradient_check() {
         let ex = example();
@@ -1047,43 +1145,50 @@ mod tests {
             loss_and_grads(&d, &l, &ex, 1.0, Some(&mut g)).unwrap();
             let mut r = Rng::new(3);
             let (mut checked, mut jumps) = (0, 0);
+            // every adapter of the blocks, and those of two experts of each block of experts
+            let mut spots: Vec<(usize, Spot)> = Vec::new();
             for li in 0..l.layers.len() {
-                for w in 0..N {
-                    if l.layers[li][w].is_none() {
-                        continue;
-                    }
-                    for which in 0..2 {
-                        let n = if which == 0 { l.layers[li][w].as_ref().unwrap().a.len() } else { l.layers[li][w].as_ref().unwrap().b.len() };
-                        for _ in 0..3 {
-                            let i = (r.uniform() * n as f32) as usize % n;
-                            let eps = 1e-2f32;
-                            let at = |delta: f32| {
-                                let mut m = l.clone();
-                                let p = m.layers[li][w].as_mut().unwrap();
-                                if which == 0 { p.a[i] += delta } else { p.b[i] += delta }
-                                loss_and_grads(&d, &m, &ex, 1.0, None).unwrap().0 as f64
-                            };
-                            let num = (at(eps) - at(-eps)) / (2.0 * eps as f64);
-                            // a step that changes which experts a router chooses jumps: the
-                            // two step sizes disagree there, and that point proves nothing
-                            let half = (at(eps / 2.0) - at(-eps / 2.0)) / eps as f64;
-                            if (num - half).abs() > 1e-2 + 0.1 * num.abs().max(half.abs()) {
-                                jumps += 1;
-                                continue;
-                            }
-                            checked += 1;
-                            let (ga, gb) = g.layers[li][w].as_ref().unwrap();
-                            let ana = if which == 0 { ga[i] } else { gb[i] } as f64;
-                            let err = (num - ana).abs();
-                            assert!(err <= 2e-3 + 2e-2 * num.abs().max(ana.abs()), "{fam} block {li} {} {}[{i}]: numeric {num}, backward {ana}", super::super::lora::TARGETS[w], if which == 0 { "A" } else { "B" });
+                spots.extend((0..N).filter(|&w| l.layers[li][w].is_some()).map(|w| (li, Spot::Block(w))));
+                let n = l.experts[li].len();
+                for e in [0, n / 2].into_iter().filter(|&e| e < n) {
+                    spots.extend((0..2).filter(|&k| l.experts[li][e][k].is_some()).map(|k| (li, Spot::Expert(e, k))));
+                }
+            }
+            for (li, spot) in spots {
+                for which in 0..2 {
+                    let mut probe = l.clone();
+                    let p = pair_at(&mut probe, li, spot);
+                    let n = if which == 0 { p.a.len() } else { p.b.len() };
+                    for _ in 0..3 {
+                        let i = (r.uniform() * n as f32) as usize % n;
+                        let eps = 1e-2f32;
+                        let at = |delta: f32| {
+                            let mut m = l.clone();
+                            let p = pair_at(&mut m, li, spot);
+                            if which == 0 { p.a[i] += delta } else { p.b[i] += delta }
+                            loss_and_grads(&d, &m, &ex, 1.0, None).unwrap().0 as f64
+                        };
+                        let num = (at(eps) - at(-eps)) / (2.0 * eps as f64);
+                        // a step that changes which experts a router chooses jumps: the
+                        // two step sizes disagree there, and that point proves nothing
+                        let half = (at(eps / 2.0) - at(-eps / 2.0)) / eps as f64;
+                        if (num - half).abs() > 1e-2 + 0.1 * num.abs().max(half.abs()) {
+                            jumps += 1;
+                            continue;
                         }
+                        checked += 1;
+                        let (ga, gb) = grad_at(&g, li, spot);
+                        let ana = if which == 0 { ga[i] } else { gb[i] } as f64;
+                        let err = (num - ana).abs();
+                        assert!(err <= 2e-3 + 2e-2 * num.abs().max(ana.abs()), "{fam} block {li} {spot:?} {}[{i}]: numeric {num}, backward {ana}", if which == 0 { "A" } else { "B" });
                     }
                 }
             }
-            assert!(jumps * 10 <= checked, "{fam}: {jumps} of {} points jumped", checked + jumps);
+            // DeepSeek V3's sigmoid router has near ties that the experts' wider
+            // gate_up adapters cross more often; most points must still be smooth
+            assert!(jumps * 4 <= checked, "{fam}: {jumps} of {} points jumped", checked + jumps);
         }
     }
-
     #[test]
     fn training_forward_matches_inference() {
         let ids = example().ids;
@@ -1148,15 +1253,22 @@ mod tests {
         learns(&d);
     }
 
+    /// Saved and read back, an adapter is the same; the experts' too, joined
+    /// and split again, with only gate and up or only down as well.
     #[test]
     fn saved_adapter_round_trips() {
-        let d = Decoder::from_hf(&dir("qwen3"), None).unwrap();
-        let l = busy(&d, 9);
-        let out = std::env::temp_dir().join(format!("qb_lora_round_trip_{}", std::process::id()));
-        l.save(&out, "tiny_qwen3", &d).unwrap();
-        let back = Lora::load(&out, &d).unwrap();
-        std::fs::remove_dir_all(&out).ok();
-        assert_eq!(back, l);
+        for (fam, targets) in [("qwen3", None), ("mixtral", None), ("deepseek_v2", None), ("mixtral", Some(["gate_proj", "up_proj"].as_slice())), ("deepseek_v3", Some(["down_proj"].as_slice()))] {
+            let d = Decoder::from_hf(&dir(fam), None).unwrap();
+            let mut l = busy(&d, 9);
+            if let Some(t) = targets {
+                l = Lora::new(&d, 4, 8.0, &t.iter().map(|s| s.to_string()).collect::<Vec<_>>(), 9).unwrap();
+            }
+            let out = std::env::temp_dir().join(format!("qb_lora_round_trip_{fam}_{}_{}", targets.map_or(0, <[&str]>::len), std::process::id()));
+            l.save(&out, fam, &d).unwrap();
+            let back = Lora::load(&out, &d).unwrap();
+            std::fs::remove_dir_all(&out).ok();
+            assert_eq!(back, l, "{fam} {targets:?}");
+        }
     }
 
     /// Phi-3's adapters are saved on its joined projections (with a rank of
@@ -1187,12 +1299,14 @@ mod tests {
 
     /// Adapters written as PEFT writes them (with a rank and alpha of o_proj's
     /// own, and Phi-3's on its joined projections) give transformers' scores,
-    /// and the backward pass its gradients of every A and B.
+    /// and the backward pass its gradients of every A and B; so do adapters
+    /// PEFT made on the experts of a mixture (and DeepSeek's shared experts).
     #[test]
     fn lora_matches_transformers() {
-        for fam in ["llama", "gemma2", "phi3", "mixtral", "deepseek_v2", "deepseek_v3"] {
+        for (fam, adapter) in [("llama", "llama"), ("gemma2", "gemma2"), ("phi3", "phi3"), ("mixtral", "mixtral"), ("deepseek_v2", "deepseek_v2"), ("deepseek_v3", "deepseek_v3"), ("mixtral", "mixtral_experts"), ("deepseek_v2", "deepseek_v2_experts"), ("deepseek_v3", "deepseek_v3_experts")] {
             let d = Decoder::from_hf(&dir(fam), None).unwrap();
-            let folder = dir(&format!("lora_{fam}"));
+            let folder = dir(&format!("lora_{adapter}"));
+            let fam = adapter;
             let p: std::collections::HashMap<String, crate::tensor::Tensor> = crate::io::load_safetensors(&folder.join("parity.safetensors")).unwrap().into_iter().collect();
             let l = Lora::load(&folder, &d).unwrap();
             let ids: Vec<u32> = p["ids"].data().iter().map(|&v| v as u32).collect();
@@ -1213,17 +1327,33 @@ mod tests {
                 // the joined adapters were split on loading; their gradients are checked by the gradient check
                 continue;
             }
+            let check = |name: &str, ab: &str, ours: &[f32], k: f32| {
+                let theirs = p[&format!("grad.{name}.lora_{ab}.weight")].data();
+                let worst = ours.iter().zip(theirs).map(|(&o, &t)| (o * k - t).abs() / (1e-3 + t.abs())).fold(0.0f32, f32::max);
+                assert!(worst <= 2e-2, "{fam} {name} {ab}: gradients differ (worst relative {worst})");
+            };
+            for (li, block) in g.experts.iter().enumerate() {
+                let both = block.iter().any(|e| e[0].is_some()) && block.iter().any(|e| e[1].is_some());
+                for k in 0..2 {
+                    let parts: Vec<(&[f32], &[f32])> = block.iter().filter_map(|e| e[k].as_ref()).map(|(a, b)| (&a[..], &b[..])).collect();
+                    let Some(pair) = l.experts[li].iter().find_map(|e| e[k].as_ref()) else { continue };
+                    let (a, b) = super::super::lora::join_experts(&parts, pair.rank(), pair.inputs, pair.outputs);
+                    let at = if k == 0 && both { "mlp.experts.base_layer" } else { "mlp.experts" };
+                    let name = format!("base_model.model.model.layers.{li}.{at}");
+                    check(&name, "A", &a, 1.0);
+                    check(&name, "B", &b, 1.0);
+                }
+            }
             for (li, layer) in g.layers.iter().enumerate() {
                 for (w, pg) in layer.iter().enumerate() {
                     let Some((ga, gb)) = pg else { continue };
-                    let name = format!("base_model.model.model.layers.{li}.{}.{}", if (4..7).contains(&w) { "mlp" } else { "self_attn" }, super::super::lora::TARGETS[w]);
-                    // B was loaded multiplied by o_proj's own scale over the adapter's, so its gradient is divided by it
-                    let fold = if w == 3 { (6.0 / 2.0) / (8.0 / 4.0) } else { 1.0 };
-                    for (ab, ours, k) in [("A", ga, 1.0f32), ("B", gb, fold)] {
-                        let theirs = p[&format!("grad.{name}.lora_{ab}.weight")].data();
-                        let worst = ours.iter().zip(theirs).map(|(&o, &t)| (o * k - t).abs() / (1e-3 + t.abs())).fold(0.0f32, f32::max);
-                        assert!(worst <= 2e-2, "{fam} {name} {ab}: gradients differ (worst relative {worst})");
-                    }
+                    let ffn = if d.layers[li].moe.is_some() { "mlp.shared_experts" } else { "mlp" };
+                    let name = format!("base_model.model.model.layers.{li}.{}.{}", if (4..7).contains(&w) { ffn } else { "self_attn" }, super::super::lora::TARGETS[w]);
+                    // B was loaded multiplied by o_proj's own scale over the adapter's, so its
+                    // gradient is divided by it (the PEFT-made adapters have no scale of o_proj's own)
+                    let fold = if w == 3 && !fam.ends_with("_experts") { (6.0 / 2.0) / (8.0 / 4.0) } else { 1.0 };
+                    check(&name, "A", ga, 1.0);
+                    check(&name, "B", gb, fold);
                 }
             }
         }
@@ -1247,9 +1377,12 @@ mod tests {
         let d = Decoder::from_hf(&dir("deepseek_v3"), None).unwrap();
         assert_eq!(super::super::lora::default_targets(&d), ["o_proj", "q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj"]);
         assert!(Lora::new(&d, 4, 8.0, &["q_proj".into()], 1).is_err());
+        // an expert's gate and up are one matrix with one adapter
         let d = Decoder::from_hf(&dir("mixtral"), None).unwrap();
-        let e = Lora::new(&d, 4, 8.0, &all(), 1).unwrap_err().to_string();
-        assert!(e.contains("mixture of experts"), "{e}");
+        let e = Lora::new(&d, 4, 8.0, &["gate_proj".into()], 1).unwrap_err().to_string();
+        assert!(e.contains("gate_proj and up_proj"), "{e}");
+        let l = Lora::new(&d, 4, 8.0, &all(), 1).unwrap();
+        assert!(l.layers.iter().all(|b| b[4].is_none()) && l.experts.iter().flatten().all(|e| e[0].is_some() && e[1].is_some()));
         let d = Decoder::from_hf(&dir("llama"), None).unwrap();
         assert!(Lora::new(&d, 4, 8.0, &["kv_b_proj".into()], 1).is_err());
     }

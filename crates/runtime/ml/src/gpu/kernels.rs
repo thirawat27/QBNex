@@ -498,9 +498,15 @@ pub fn rms_norm(x: &Buf, w_: &Buf, rows: usize, c: usize, eps: f32, plus_one: bo
 /// neighbouring pairs (`interleaved`); the rest are copied.
 #[allow(clippy::too_many_arguments)]
 pub fn rope(x: &Buf, t: usize, heads: usize, head_dim: usize, rot_dims: usize, past: usize, cos: &Buf, sin: &Buf, interleaved: bool) -> Arc<Buf> {
+    rope_at(x, t, heads, head_dim, 0, rot_dims, past, cos, sin, interleaved)
+}
+
+/// [`rope`] turning the `rot_dims` values of each head from value `start` on.
+#[allow(clippy::too_many_arguments)]
+pub fn rope_at(x: &Buf, t: usize, heads: usize, head_dim: usize, start: usize, rot_dims: usize, past: usize, cos: &Buf, sin: &Buf, interleaved: bool) -> Arc<Buf> {
     let count = t * heads * head_dim;
     let o = alloc(count);
-    let params = [w(count), w(head_dim), w(rot_dims / 2), w(past), u32::from(interleaved), w(heads * head_dim)];
+    let params = [w(count), w(head_dim), w(rot_dims / 2), w(past), u32::from(interleaved), w(heads * head_dim), w(start)];
     launch(&sh::ROPE, &params, &[x, cos, sin, &o], groups(count));
     o
 }
@@ -534,6 +540,26 @@ pub fn attend_cached_gqa(q: &Buf, kc: &Buf, vc: &Buf, t: usize, heads: usize, kv
     let o = alloc(rows * d);
     let params = [w(rows), w(heads), w(d), w(heads / kv_heads.max(1)), w(cap), w(past), fb(scale), window, fb(softcap)];
     launch(&sh::ATTEND_GQA, &params, &[q, kc, vc, &o], row_groups(rows));
+    o
+}
+
+/// Writes the `t` rows of `kv` [t, lat + rope] (rope part already rotated)
+/// to the latent attention's cache [cap, lat + rope] from position `past`,
+/// the latent part normalized by RMS times `g`.
+#[allow(clippy::too_many_arguments)]
+pub fn mla_store(kv: &Buf, g: &Buf, cache: &Buf, t: usize, lat: usize, rope: usize, eps: f32, past: usize) {
+    launch(&sh::MLA_STORE, &[w(t), w(lat), w(lat + rope), fb(eps), w(past)], &[kv, g, cache], row_groups(t));
+}
+
+/// Latent attention of the `t` queries `q` [t, heads, nope + rope] over the
+/// cache [cap, lat + rope] through `kvb` [heads * (nope + v), lat]: [t, heads * v].
+/// lat <= 1024, nope <= 256, rope <= 128.
+#[allow(clippy::too_many_arguments)]
+pub fn attend_mla(q: &Buf, kvb: &Buf, cache: &Buf, t: usize, heads: usize, nope: usize, rope: usize, v: usize, lat: usize, past: usize, scale: f32) -> Arc<Buf> {
+    let rows = t * heads;
+    let o = alloc(rows * v);
+    let params = [w(rows), w(heads), w(nope), w(rope), w(v), w(lat), w(past), fb(scale)];
+    launch(&sh::ATTEND_MLA, &params, &[q, kvb, cache, &o], row_groups(rows));
     o
 }
 
