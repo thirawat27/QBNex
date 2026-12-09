@@ -13,7 +13,8 @@ if (-not $Packages) {
     $store = if ($env:QBNEX_PACKAGES) { $env:QBNEX_PACKAGES }
              elseif ($IsWindows -or $env:OS -eq 'Windows_NT') { Join-Path $env:LOCALAPPDATA 'QBNex/packages' }
              elseif ($IsMacOS) { Join-Path $HOME 'Library/Application Support/QBNex/packages' }
-             elseif ($env:XDG_DATA_HOME) { Join-Path $env:XDG_DATA_HOME 'qbnex/packages' }
+             # a relative XDG_DATA_HOME is ignored, as the XDG rules say and as qbit does
+             elseif ($env:XDG_DATA_HOME -and $env:XDG_DATA_HOME.StartsWith('/')) { Join-Path $env:XDG_DATA_HOME 'qbnex/packages' }
              else { Join-Path $HOME '.local/share/qbnex/packages' }
     $current = Join-Path $store 'current.txt'
     $Packages = @()
