@@ -5,6 +5,11 @@
 #   /rerun               run the failed jobs of this pull request's latest runs again
 #   /label a, b          add labels that already exist in the repository
 #   /unlabel a, b        remove labels
+#   /relabel             set the bot's labels again from the current files or text
+#   /assign [@a @b]      assign people (yourself when nobody is named)
+#   /unassign [@a @b]    take people off (yourself when nobody is named)
+#   /close [not planned] close the issue or pull request
+#   /reopen              open it again
 #   /help                list the commands
 #
 #   pwsh .github/scripts/bot_command.ps1 -Repo owner/name -Number 24 -Author login
@@ -29,6 +34,11 @@ $Help = @'
 | `/rerun` | Runs the failed jobs of this pull request's latest workflow runs again. |
 | `/label a, b` | Adds labels. Each one must already exist in the repository. |
 | `/unlabel a, b` | Removes labels. |
+| `/relabel` | Sets the bot's labels again: `area:` and `size:` from a pull request's files, or `area:`, `os:` and the kind from an issue's text. |
+| `/assign @a @b` | Assigns people; yourself when nobody is named. |
+| `/unassign @a @b` | Takes people off; yourself when nobody is named. |
+| `/close` | Closes it. `/close not planned` closes an issue as not planned. |
+| `/reopen` | Opens it again. |
 | `/help` | Shows this list. |
 
 Only people who can write to the repository can use these commands.
@@ -50,6 +60,12 @@ function Add-Reaction([string]$Content) {
     Invoke-GhWrite -DryRun:$DryRun @('api', '--method', 'POST', "repos/$Repo/issues/comments/$CommentId/reactions", '-f', "content=$Content")
 }
 
+# "@a @b" or "a, b" to logins; the commenter when nobody is named.
+function Split-Logins([string]$Text) {
+    $logins = @($Text -split '[\s,]+' | ForEach-Object { $_.TrimStart('@') } | Where-Object { $_ -match '^[A-Za-z0-9-]+(\[bot\])?$' })
+    if ($logins) { $logins } else { @($Author) }
+}
+
 function Split-Labels([string]$Text) {
     @($Text -split ',' | ForEach-Object { $_.Trim().Trim('"', "'", '`') } | Where-Object { $_ })
 }
@@ -61,7 +77,7 @@ if (-not $line -or $line.Trim() -notmatch '^/(?<name>[a-z]+)(\s+(?<rest>.*))?$')
 }
 $command = $Matches.name.ToLowerInvariant()
 $rest = "$($Matches.rest)".Trim()
-if ($command -notin 'rerun', 'label', 'unlabel', 'help') {
+if ($command -notin 'rerun', 'label', 'unlabel', 'relabel', 'assign', 'unassign', 'close', 'reopen', 'help') {
     Write-Host "'/$command' is not a bot command."
     return
 }
@@ -125,6 +141,47 @@ switch ($command) {
         foreach ($label in $labels | Where-Object { $have -contains $_ }) {
             Invoke-GhWrite -DryRun:$DryRun @('api', '--method', 'DELETE', "repos/$Repo/issues/$Number/labels/$([uri]::EscapeDataString($label))")
         }
+        Add-Reaction '+1'
+    }
+
+    'relabel' {
+        if ($PullRequest) {
+            & "$PSScriptRoot/bot_label.ps1" -Repo $Repo -Number $Number -DryRun:$DryRun
+        } else {
+            & "$PSScriptRoot/bot_issue.ps1" -Repo $Repo -Number $Number -Action relabel -DryRun:$DryRun
+        }
+        Add-Reaction '+1'
+    }
+
+    { $_ -in 'assign', 'unassign' } {
+        $logins = Split-Logins $rest
+        $method = if ($command -eq 'assign') { 'POST' } else { 'DELETE' }
+        $fields = foreach ($login in $logins) { '-f'; "assignees[]=$login" }
+        Invoke-GhWrite -DryRun:$DryRun (@('api', '--method', $method, "repos/$Repo/issues/$Number/assignees") + $fields)
+        # GitHub skips people who cannot be assigned without an error; say who they were.
+        if ($command -eq 'assign' -and -not $DryRun) {
+            $now = @(Invoke-Gh @('api', "repos/$Repo/issues/$Number", '--jq', '.assignees[].login'))
+            $skipped = @($logins | Where-Object { $now -notcontains $_ })
+            if ($skipped) {
+                Add-Reaction 'confused'
+                $names = ($skipped | ForEach-Object { '@' + $_ }) -join ', '
+                Send-Reply "could not assign ${names}: only people who can work on this repository can be assigned."
+                return
+            }
+        }
+        Add-Reaction '+1'
+    }
+
+    'close' {
+        $reason = if (-not $PullRequest -and $rest -match '(?i)^not[ _-]?planned$') { 'not_planned' } else { 'completed' }
+        $fields = @('-f', 'state=closed')
+        if (-not $PullRequest) { $fields += @('-f', "state_reason=$reason") }
+        Invoke-GhWrite -DryRun:$DryRun (@('api', '--method', 'PATCH', "repos/$Repo/issues/$Number") + $fields)
+        Add-Reaction '+1'
+    }
+
+    'reopen' {
+        Invoke-GhWrite -DryRun:$DryRun @('api', '--method', 'PATCH', "repos/$Repo/issues/$Number", '-f', 'state=open')
         Add-Reaction '+1'
     }
 }

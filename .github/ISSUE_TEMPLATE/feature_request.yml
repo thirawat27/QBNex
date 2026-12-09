@@ -1,0 +1,41 @@
+name: Feature request
+description: Something QBNex could do that it does not do yet.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like
+      description: What you want to write or do, and what QBNex should do for it.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: The program or task this would help with.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Part of QBNex
+      options:
+        - Not sure
+        - Compiler
+        - Standard library
+        - Runtime (graphics, sound, input, files)
+        - GPU
+        - VM, JIT or native executables
+        - Web (WebAssembly)
+        - QB64 or QBasic compatibility
+        - Language server, debugger or formatter
+        - VS Code extension
+        - Installer or updater
+        - Docker image
+        - qbit packages
+        - Documentation
+  - type: textarea
+    id: example
+    attributes:
+      label: Example
+      description: A short program that would use it, if it is a language feature.
+      render: basic

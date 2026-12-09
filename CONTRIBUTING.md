@@ -99,7 +99,7 @@ QBNex is primarily written in **QBNex BASIC** itself (self-hosting compiler). Th
 - **`bootstrap/qbnex.qir`**: the compiler in QIR, used by the setup scripts
 - **`tests/`**: `smoke/` scripts, `fixtures/`, `conformance/` runner and cases, `docs/` documentation test
 - **`scripts/`**: setup, self-host fixpoint, native kit, benchmarks
-- **`.github/workflows/`**: `ci.yml`, `docs.yml`, `release.yml`; `bot.yml` labels pull requests by the files they change (`area:`) and by the lines they change (`size:`), turns on auto-merge for Dependabot, and runs the comment commands `/rerun`, `/label`, `/unlabel` and `/help` for people who can write to the repository
+- **`.github/workflows/`**: `ci.yml`, `docs.yml`, `release.yml`; `bot.yml` labels pull requests by the files they change (`area:`) and by the lines they change (`size:`), reminds a compiler change to refresh `bootstrap/qbnex.qir`, labels issues (`area:`, `os:`, kind) and asks a bug report for a missing version, system or program (`needs-info`), welcomes first-time contributors, turns on auto-merge for Dependabot, and runs the comment commands `/rerun`, `/label`, `/unlabel`, `/relabel`, `/assign`, `/unassign`, `/close`, `/reopen` and `/help` for people who can write to the repository
 
 #### Finding Work
 
