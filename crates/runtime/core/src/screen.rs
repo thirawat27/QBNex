@@ -664,7 +664,9 @@ mod platform {
             let x = xlib()?;
             // SAFETY: XOpenDisplay(NULL) reads DISPLAY; a null result is checked.
             let dpy = unsafe { (x.XOpenDisplay)(std::ptr::null()) };
-            (!dpy.is_null()).then_some(Conn { x, dpy })
+            // not then_some: that builds the Conn first, and dropping one with a null
+            // display would close it
+            if dpy.is_null() { None } else { Some(Conn { x, dpy }) }
         }
 
         pub fn screen_size(&self) -> (i32, i32) {

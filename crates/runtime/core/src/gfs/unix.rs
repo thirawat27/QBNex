@@ -354,37 +354,46 @@ pub(super) fn com_configure(fd: i32, f: &super::GfsFile) -> bool {
         if libc::tcgetattr(fd, &mut t) != 0 {
             return false;
         }
-        libc::cfmakeraw(&mut t);
+        com_termios(&mut t, f) && libc::tcsetattr(fd, libc::TCSANOW, &t) == 0
+    }
+}
+
+/// The settings of [`com_configure`] written into `t`; false when the system has no
+/// such setting.
+pub(super) fn com_termios(t: &mut libc::termios, f: &super::GfsFile) -> bool {
+    // SAFETY: termios helpers on a valid struct.
+    unsafe {
+        libc::cfmakeraw(t);
         let Some(sp) = speed(f.com_baud_rate) else { return false };
-        if libc::cfsetispeed(&mut t, sp) != 0 || libc::cfsetospeed(&mut t, sp) != 0 {
+        if libc::cfsetispeed(t, sp) != 0 || libc::cfsetospeed(t, sp) != 0 {
             return false;
         }
-        t.c_cflag &= !(libc::CSIZE | libc::PARENB | libc::PARODD | libc::CSTOPB);
-        t.c_cflag |= libc::CLOCAL | libc::CREAD;
-        t.c_cflag |= match f.com_data_bits_per_byte {
-            5 => libc::CS5,
-            6 => libc::CS6,
-            7 => libc::CS7,
-            _ => libc::CS8,
-        };
-        // 1.5 stop bits: the line has only 1 or 2, and 1.5 is meant for 5 data bits
-        if f.com_stop_bits >= 15 {
-            t.c_cflag |= libc::CSTOPB;
-        }
-        match f.com_parity {
-            0 => {}
-            1 => t.c_cflag |= libc::PARENB,
-            2 => t.c_cflag |= libc::PARENB | libc::PARODD,
-            #[cfg(target_os = "linux")]
-            3 => t.c_cflag |= libc::PARENB | libc::CMSPAR,
-            #[cfg(target_os = "linux")]
-            4 => t.c_cflag |= libc::PARENB | libc::CMSPAR | libc::PARODD,
-            _ => return false,
-        }
-        t.c_cc[libc::VMIN] = 0;
-        t.c_cc[libc::VTIME] = (f.com_ds_x.max(0) / 100).clamp(if f.com_ds_x > 0 { 1 } else { 0 }, 255) as libc::cc_t;
-        libc::tcsetattr(fd, libc::TCSANOW, &t) == 0
     }
+    t.c_cflag &= !(libc::CSIZE | libc::PARENB | libc::PARODD | libc::CSTOPB);
+    t.c_cflag |= libc::CLOCAL | libc::CREAD;
+    t.c_cflag |= match f.com_data_bits_per_byte {
+        5 => libc::CS5,
+        6 => libc::CS6,
+        7 => libc::CS7,
+        _ => libc::CS8,
+    };
+    // 1.5 stop bits: the line has only 1 or 2, and 1.5 is meant for 5 data bits
+    if f.com_stop_bits >= 15 {
+        t.c_cflag |= libc::CSTOPB;
+    }
+    match f.com_parity {
+        0 => {}
+        1 => t.c_cflag |= libc::PARENB,
+        2 => t.c_cflag |= libc::PARENB | libc::PARODD,
+        #[cfg(target_os = "linux")]
+        3 => t.c_cflag |= libc::PARENB | libc::CMSPAR,
+        #[cfg(target_os = "linux")]
+        4 => t.c_cflag |= libc::PARENB | libc::CMSPAR | libc::PARODD,
+        _ => return false,
+    }
+    t.c_cc[libc::VMIN] = 0;
+    t.c_cc[libc::VTIME] = (f.com_ds_x.max(0) / 100).clamp(if f.com_ds_x > 0 { 1 } else { 0 }, 255) as libc::cc_t;
+    true
 }
 
 /// `OPEN "COMn:..."`: the port's device, set up by [`com_configure`]; "Device

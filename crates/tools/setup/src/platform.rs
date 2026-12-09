@@ -202,7 +202,7 @@ mod imp {
             let p = wide(&key_path(path));
             // SAFETY: as above.
             let r = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, p.as_ptr(), 0, KEY_READ | KEY_WRITE, &mut h) };
-            (r == ERROR_SUCCESS).then_some(Key(h))
+            if r == ERROR_SUCCESS { Some(Key(h)) } else { None }
         }
 
         /// A key below HKLM, for reading only.
@@ -211,7 +211,7 @@ mod imp {
             let p = wide(path);
             // SAFETY: as above.
             let r = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, p.as_ptr(), 0, KEY_READ, &mut h) };
-            (r == ERROR_SUCCESS).then_some(Key(h))
+            if r == ERROR_SUCCESS { Some(Key(h)) } else { None }
         }
 
         /// Removes the key and everything below it; a missing key is not an error.

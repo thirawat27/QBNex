@@ -1507,8 +1507,26 @@ pub(crate) mod tests {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     #[test]
     fn com_ports_open_on_unix() {
-        use super::os::{com_configure, com_device};
+        use super::os::{com_configure, com_device, com_termios};
         assert_eq!(com_device(0), None);
+        // the settings asked for: a pseudo-terminal keeps only some of them (Linux
+        // forces 8 data bits and no parity on one), so they are checked here
+        let mut f = GfsFile::zeroed();
+        assert_eq!(open_com_syntax(b"COM1:9600,E,7,2,DS500\0", &mut f), 1);
+        // SAFETY: an all-zero termios is a valid value to fill in.
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        assert!(com_termios(&mut t, &f));
+        // SAFETY: reads a field of a valid struct.
+        assert_eq!(unsafe { libc::cfgetospeed(&t) }, libc::B9600);
+        assert_eq!(t.c_cflag & libc::CSIZE, libc::CS7);
+        assert_eq!(t.c_cflag & (libc::PARENB | libc::PARODD | libc::CSTOPB), libc::PARENB | libc::CSTOPB);
+        assert_eq!((t.c_cc[libc::VMIN], t.c_cc[libc::VTIME]), (0, 5));
+        assert_eq!(t.c_lflag & libc::ICANON, 0, "raw bytes");
+        // a speed the line has no setting for is refused
+        let mut odd = GfsFile::zeroed();
+        assert_eq!(open_com_syntax(b"COM1:9600,N,8,1\0", &mut odd), 1);
+        odd.com_baud_rate = 12345;
+        assert!(!com_termios(&mut t, &odd));
         #[cfg(target_os = "linux")]
         {
             assert_eq!(com_device(1).unwrap(), std::path::Path::new("/dev/ttyS0"));
@@ -1523,19 +1541,14 @@ pub(crate) mod tests {
             let name = std::ffi::CStr::from_ptr(libc::ptsname(master)).to_owned();
             let slave = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
             assert!(slave >= 0);
-            let mut f = GfsFile::zeroed();
-            assert_eq!(open_com_syntax(b"COM1:9600,E,7,2,DS500\0", &mut f), 1);
+            // a real line takes them: what every terminal keeps reads back
             assert!(com_configure(slave, &f));
             let mut t: libc::termios = std::mem::zeroed();
             assert_eq!(libc::tcgetattr(slave, &mut t), 0);
             assert_eq!(libc::cfgetospeed(&t), libc::B9600);
-            assert_eq!(t.c_cflag & libc::CSIZE, libc::CS7);
-            assert_eq!(t.c_cflag & (libc::PARENB | libc::PARODD | libc::CSTOPB), libc::PARENB | libc::CSTOPB);
             assert_eq!((t.c_cc[libc::VMIN], t.c_cc[libc::VTIME]), (0, 5));
             assert_eq!(t.c_lflag & libc::ICANON, 0, "raw bytes");
-            // a speed the line has no setting for is refused
-            f.com_baud_rate = 12345;
-            assert!(!com_configure(slave, &f));
+            assert!(!com_configure(slave, &odd));
             libc::close(slave);
             libc::close(master);
         }
