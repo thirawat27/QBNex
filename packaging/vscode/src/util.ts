@@ -190,6 +190,13 @@ export function outputPath(args: readonly string[], source: string, platform: st
     if (platform === 'win32' && p.extname(file).toLowerCase() !== '.exe') {
         file += '.exe';
     }
+    // macOS: an output name ending in .app is an app bundle; its program is
+    // name.app/Contents/MacOS/name
+    const bundle = file.replace(/\/+$/, '');
+    const base = p.basename(bundle);
+    if (platform === 'darwin' && base.length > 4 && base.toLowerCase().endsWith('.app')) {
+        return p.join(bundle, 'Contents', 'MacOS', base.slice(0, -4));
+    }
     return file;
 }
 
@@ -256,6 +263,35 @@ export function parseDiagnostics(text: string, sourceDir: string, platform: stri
         }
     }
     return out;
+}
+
+/**
+ * The `qbit install` a compiler message asks for: `{ pkg: 'mlkit' }` for "run  qbit install mlkit",
+ * `{}` for "run  qbit install  in the project folder" (what the project's lock lists), undefined
+ * when the message asks for none. The compiler puts two spaces around the command.
+ */
+export function qbitInstallRequest(message: string): { pkg?: string } | undefined {
+    const m = /qbit install(?: ([a-z0-9][a-z0-9_-]*))?(?= {2}|\)|$)/i.exec(message);
+    if (!m) {
+        return undefined;
+    }
+    return m[1] ? { pkg: m[1].toLowerCase() } : {};
+}
+
+/** The nearest folder from `start` upward that holds a qbnex.toml (a QBNex project), if any. */
+export function projectFolder(start: string, platform: string, exists: (p: string) => boolean): string | undefined {
+    const p = pathFor(platform);
+    let dir = p.resolve(start);
+    for (;;) {
+        if (exists(p.join(dir, 'qbnex.toml'))) {
+            return dir;
+        }
+        const up = p.dirname(dir);
+        if (up === dir) {
+            return undefined;
+        }
+        dir = up;
+    }
 }
 
 /** A launch configuration with defaults filled in (F5 without a launch.json). */

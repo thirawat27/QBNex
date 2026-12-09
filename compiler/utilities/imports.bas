@@ -82,6 +82,9 @@ FUNCTION StdLib_PackageStore$
         END IF
     END IF
     IF LEN(s$) = 0 THEN EXIT FUNCTION
+    'a relative QBNEX_PACKAGES is from the folder qb was started in, as for qbit (the
+    'compiler itself works from the QBNex folder)
+    IF IsAbsolutePath%(s$) = 0 THEN s$ = JoinPath$(_STARTDIR$, s$)
     IF RIGHT$(s$, 1) <> pathsep$ THEN s$ = s$ + pathsep$
     StdLib_PackageStore$ = s$
 END FUNCTION
@@ -201,18 +204,67 @@ SUB StdLib_AddActivePackage (pkgList$, pkgName$, pkgVersion$)
     pkgList$ = pkgList$ + pkgName$ + CHR$(9) + pkgVersion$ + CHR$(10)
 END SUB
 
+'Folder path d$ (ending in a separator) with its "." and ".." parts worked out, so that
+'walking up from it passes only the folders that really hold it.
+FUNCTION StdLib_CollapseDots$ (d$)
+    DIM parts$(1 TO 256), n AS LONG, s AS LONG, e AS LONG, c$, part$, head$, r$, i AS LONG, w$
+    w$ = d$
+    IF os$ = "WIN" THEN
+        FOR i = 1 TO LEN(w$)
+            IF MID$(w$, i, 1) = "/" THEN MID$(w$, i, 1) = "\"
+        NEXT
+    END IF
+    'the part that is not walked: a drive ("C:\"), a UNC share ("\\server\share\") or "/"
+    IF os$ = "WIN" AND LEFT$(w$, 2) = "\\" THEN
+        e = INSTR(3, w$, "\")
+        IF e THEN e = INSTR(e + 1, w$, "\")
+        IF e = 0 THEN StdLib_CollapseDots$ = d$: EXIT FUNCTION
+        head$ = LEFT$(w$, e)
+    ELSEIF os$ = "WIN" AND MID$(w$, 2, 2) = ":\" THEN
+        head$ = LEFT$(w$, 3)
+    ELSEIF LEFT$(w$, 1) = pathsep$ THEN
+        head$ = pathsep$
+    ELSE
+        StdLib_CollapseDots$ = d$: EXIT FUNCTION
+    END IF
+    s = LEN(head$) + 1
+    DO WHILE s <= LEN(w$)
+        e = INSTR(s, w$, pathsep$)
+        IF e = 0 THEN e = LEN(w$) + 1
+        part$ = MID$(w$, s, e - s)
+        IF part$ = ".." THEN
+            IF n > 0 THEN n = n - 1
+        ELSEIF LEN(part$) > 0 AND part$ <> "." THEN
+            IF n < 256 THEN n = n + 1: parts$(n) = part$
+        END IF
+        s = e + 1
+    LOOP
+    r$ = head$
+    FOR i = 1 TO n
+        r$ = r$ + parts$(i) + pathsep$
+    NEXT
+    StdLib_CollapseDots$ = r$
+END FUNCTION
+
 'The packages this program can import, as "name<TAB>version" lines: those of the nearest
-'qbnex.lock, else those of current.txt. Worked out once per compile pass.
+'qbnex.lock, else those of current.txt. Worked out once per compile pass. The walk up stops
+'at the first project folder (a qbnex.toml, as qbit finds the project): a project without a
+'lock yet uses current.txt, not the lock of a project around it.
 FUNCTION StdLib_ActivePackages$
     DIM d$, k AS LONG, all$, l$, p AS LONG, e AS LONG, nm$, v$, inPkg AS INTEGER, out$
     IF stdlibPackagesReady THEN StdLib_ActivePackages$ = stdlibPackagesActive$: EXIT FUNCTION
     stdlibPackagesReady = -1
     stdlibPackagesActive$ = ""
     stdlibPackageLock$ = ""
-    d$ = getfilepath$(sourcefile$)
+    d$ = StdLib_CollapseDots$(getfilepath$(sourcefile$))
     DO WHILE LEN(d$)
         IF _FILEEXISTS(d$ + "qbnex.lock") THEN stdlibPackageLock$ = d$ + "qbnex.lock": EXIT DO
+        IF _FILEEXISTS(d$ + "qbnex.toml") THEN EXIT DO
         IF RIGHT$(d$, 1) = "\" OR RIGHT$(d$, 1) = "/" THEN d$ = LEFT$(d$, LEN(d$) - 1)
+        'not above a UNC share (\\server\share)
+        IF os$ = "WIN" AND LEFT$(d$, 2) = "\\" THEN
+            IF INSTR(INSTR(3, d$, "\") + 1, d$, "\") = 0 THEN EXIT DO
+        END IF
         k = _INSTRREV(d$, pathsep$)
         IF os$ = "WIN" AND _INSTRREV(d$, "/") > k THEN k = _INSTRREV(d$, "/")
         IF k = 0 THEN EXIT DO
@@ -347,11 +399,14 @@ END FUNCTION
 'What to do about an $IMPORT of key$ that neither the standard library nor an active
 'package has.
 FUNCTION StdLib_MissingModuleText$ (key$)
-    DIM pk$, v$
+    DIM pk$, v$, act$, p AS LONG, e AS LONG, pl$, missing AS LONG
     pk$ = StdLib_KnownPackage$(key$)
     IF LEN(pk$) THEN
         v$ = StdLib_ActiveVersion$(pk$)
-        IF LEN(stdlibPackageLock$) > 0 AND LEN(v$) > 0 THEN
+        IF LEN(v$) > 0 AND _FILEEXISTS(StdLib_PackageDir$(pk$, v$) + "index.txt") THEN
+            'installed, but this version is older than the module
+            StdLib_MissingModuleText$ = "Module '" + key$ + "' is not in " + pk$ + " " + v$ + ", the version this program uses: a newer one has it (run  qbit update " + pk$ + ")"
+        ELSEIF LEN(stdlibPackageLock$) > 0 AND LEN(v$) > 0 THEN
             StdLib_MissingModuleText$ = "Module '" + key$ + "' is in the '" + pk$ + "' package: " + stdlibPackageLock$ + " asks for version " + v$ + ", which is not installed (run  qbit install  in the project folder)"
         ELSEIF LEN(stdlibPackageLock$) THEN
             StdLib_MissingModuleText$ = "Module '" + key$ + "' is in the '" + pk$ + "' package, which " + stdlibPackageLock$ + " does not list: run  qbit install " + pk$ + "  in the project folder"
@@ -360,7 +415,52 @@ FUNCTION StdLib_MissingModuleText$ (key$)
         END IF
         EXIT FUNCTION
     END IF
-    StdLib_MissingModuleText$ = "No standard library or package module named '" + key$ + "' (standard modules: core, collections, strings, json, url, path, csv, math, sys, result, regex, hash, zip, http, utf8, datetime, qbnex; qbit list shows the installed packages)"
+    'a lock whose packages are not all installed (a project just cloned) may be why
+    IF LEN(stdlibPackageLock$) THEN
+        act$ = StdLib_ActivePackages$
+        p = 1
+        DO WHILE p <= LEN(act$)
+            e = INSTR(p, act$, CHR$(10))
+            pl$ = MID$(act$, p, e - p)
+            p = e + 1
+            IF _FILEEXISTS(StdLib_PackageDir$(StdLib_IndexField$(pl$, 1), StdLib_IndexField$(pl$, 2)) + "index.txt") = 0 THEN missing = missing + 1
+        LOOP
+        IF missing THEN
+            StdLib_MissingModuleText$ = "No module named '" + key$ + "', and " + LTRIM$(STR$(missing)) + " package(s) of " + stdlibPackageLock$ + " are not installed: run  qbit install  in the project folder"
+            EXIT FUNCTION
+        END IF
+    END IF
+    StdLib_MissingModuleText$ = "No standard library or package module named '" + key$ + "' (standard modules: core, collections, strings, json, url, path, csv, math, sys, result, regex, hash, zip, http, utf8, datetime, qbnex; qbit list shows the installed packages, qbit search finds more)"
+END FUNCTION
+
+'"a and b" when module key$, found at importPath$, is in more than one active package (""
+'otherwise, and for a module of the standard library, which comes first): which one
+'a program gets must not depend on what else happens to be installed.
+FUNCTION StdLib_ModuleClash$ (key$, importPath$)
+    DIM act$, pl$, p AS LONG, e AS LONG, idx$, q AS LONG, f AS LONG, l$, nm$, hits$, n AS LONG
+    IF LEN(StdLib_PackageStore$) = 0 OR INSTR(importPath$, StdLib_PackageStore$) <> 1 THEN EXIT FUNCTION
+    act$ = StdLib_ActivePackages$
+    p = 1
+    DO WHILE p <= LEN(act$)
+        e = INSTR(p, act$, CHR$(10))
+        pl$ = MID$(act$, p, e - p)
+        p = e + 1
+        nm$ = StdLib_IndexField$(pl$, 1)
+        idx$ = StdLib_ReadLines$(StdLib_PackageDir$(nm$, StdLib_IndexField$(pl$, 2)) + "index.txt")
+        q = 1
+        DO WHILE q <= LEN(idx$)
+            f = INSTR(q, idx$, CHR$(10))
+            l$ = MID$(idx$, q, f - q)
+            q = f + 1
+            IF StdLib_IndexField$(l$, 1) = "module" AND LCASE$(StdLib_IndexField$(l$, 2)) = key$ THEN
+                n = n + 1
+                IF n > 1 THEN hits$ = hits$ + " and "
+                hits$ = hits$ + nm$
+                EXIT DO
+            END IF
+        LOOP
+    LOOP
+    IF n > 1 THEN StdLib_ModuleClash$ = hits$
 END FUNCTION
 
 FUNCTION StdLib_QueueImport$ (module$)
@@ -379,6 +479,10 @@ FUNCTION StdLib_QueueImport$ (module$)
     importPath = StdLib_ImportPath$(normalizedKey)
     IF _FILEEXISTS(importPath) = 0 THEN
         Give_Error StdLib_MissingModuleText$(normalizedKey)
+        EXIT FUNCTION
+    END IF
+    IF LEN(StdLib_ModuleClash$(normalizedKey, importPath)) THEN
+        Give_Error "Module '" + normalizedKey + "' is in the packages " + StdLib_ModuleClash$(normalizedKey, importPath) + ": a program can use only one of them (qbit remove <name> takes the other out)"
         EXIT FUNCTION
     END IF
     StdLib_QueueImport$ = importPath
@@ -708,6 +812,7 @@ SUB StdLib_HoistModule (module$, headText$, bodyText$)
     IF INSTR(stdlibHoisted$, "@" + moduleKey + "@") THEN EXIT SUB
     modulePath = StdLib_ImportPath$(moduleKey)
     IF _FILEEXISTS(modulePath) = 0 THEN EXIT SUB 'left to the in-place $IMPORT, which reports it
+    IF LEN(StdLib_ModuleClash$(moduleKey, modulePath)) THEN EXIT SUB 'reported there too
     stdlibHoisted$ = stdlibHoisted$ + moduleKey + "@"
     stdlibImportOrigins$ = stdlibImportOrigins$ + CHR$(0) + moduleKey + CHR$(1) + stdlibOriginNow$
     'the in-place $IMPORT lines (also inside modules) become no-ops

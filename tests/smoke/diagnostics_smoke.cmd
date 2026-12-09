@@ -111,6 +111,12 @@ findstr /L /C:"| x = l.Get(0)" "%OUT_METHOD%" >nul || (
     set "FAIL=1"
 )
 
+rem Package and keyword errors say what is wrong, without hints about other mistakes.
+set "QBNEX_PACKAGES=%ROOT%..\fixtures\package_store"
+call :says diagnostics_package_clash "is in the packages alpha and beta"
+call :says diagnostics_package_version "is not in mlkit 0.0.9"
+call :says diagnostics_keyword_name "is a QBasic keyword"
+
 if "%FAIL%"=="0" (
     echo DIAGNOSTICS_SMOKE_OK
     echo Source fixture: "%SRC%"
@@ -129,3 +135,20 @@ echo   Default: "%OUT_DEFAULT%"
 echo   Compact: "%OUT_COMPACT%"
 echo   Include: "%OUT_INCLUDE%"
 exit /b 1
+
+rem :says FIXTURE TEXT - compiling the fixture fails with TEXT and no misleading hint
+:says
+"%QB%" "%ROOT%..\fixtures\%~1.bas" -o "%TMPDIR%\%~1.exe" > "%TMPDIR%\%~1.txt" 2>&1
+if not errorlevel 1 (
+    echo [FAIL] %~1.bas should not compile.
+    set "FAIL=1"
+)
+findstr /L /C:"%~2" "%TMPDIR%\%~1.txt" >nul || (
+    echo [FAIL] The error of %~1.bas does not say: %~2
+    set "FAIL=1"
+)
+findstr /L /C:"Metacommands must start" /C:"earlier declaration" "%TMPDIR%\%~1.txt" >nul && (
+    echo [FAIL] The error of %~1.bas has a hint about another mistake.
+    set "FAIL=1"
+)
+exit /b 0

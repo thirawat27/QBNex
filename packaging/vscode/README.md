@@ -92,7 +92,12 @@ to pass more compiler switches, set `qbnex.compileArgs`. Run starts the file nam
 }
 ```
 
-`qb --help` lists every compiler switch.
+`qb --help` lists every compiler switch. On macOS, `-o Name.app` builds an app bundle and
+Run starts the program inside it.
+
+When `$IMPORT` names a module of a package that is not installed (for example `tensor`
+from `mlkit`), the error in the *Problems* panel has a quick fix (Ctrl+.) that runs
+`qbit install` in a terminal, in the project folder. It needs a trusted workspace.
 
 ## Editing: language server and formatting
 

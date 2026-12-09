@@ -115,6 +115,27 @@ grep -F "| x = l.Get(0)" "$OUT_METHOD" >/dev/null 2>&1 || {
   FAIL=1
 }
 
+# says FIXTURE TEXT: compiling the fixture fails with TEXT and no misleading hint.
+says() {
+  if "$QB" "tests/fixtures/$1.bas" -o "$SMOKE_TMP/$1" > "$SMOKE_TMP/$1.txt" 2>&1; then
+    echo "[FAIL] $1.bas should not compile."
+    FAIL=1
+  fi
+  grep -F "$2" "$SMOKE_TMP/$1.txt" >/dev/null 2>&1 || {
+    echo "[FAIL] The error of $1.bas does not say: $2"
+    FAIL=1
+  }
+  if grep -F -e "Metacommands must start" -e "earlier declaration" "$SMOKE_TMP/$1.txt" >/dev/null 2>&1; then
+    echo "[FAIL] The error of $1.bas has a hint about another mistake."
+    FAIL=1
+  fi
+}
+# Package and keyword errors say what is wrong. The relative QBNEX_PACKAGES is from here.
+export QBNEX_PACKAGES=tests/fixtures/package_store
+says diagnostics_package_clash "is in the packages alpha and beta"
+says diagnostics_package_version "is not in mlkit 0.0.9"
+says diagnostics_keyword_name "is a QBasic keyword"
+
 if [ "$FAIL" -eq 0 ]; then
   echo "DIAGNOSTICS_SMOKE_OK"
   echo "Source fixture: \"$SRC_REL\""

@@ -447,6 +447,9 @@ pub struct EventHandle(Arc<EvShared>);
 /// Largest buffer a returned frame's string register keeps (`Vm::str_top`).
 const SPARE_STR_MAX: usize = 1 << 14;
 
+/// Most arguments a builtin of the VM's fast path takes (LINE: 8).
+const FAST_ARGS: usize = 8;
+
 /// Event bit of the `QB_PROFILE` sampler.
 const PROFILE_EV: u32 = 31;
 
@@ -1401,6 +1404,11 @@ impl<'m, 'o> Vm<'m, 'o> {
             // one argument: no argument vector, no name dispatch
             (Some(p), &[(r, Ty::Str)]) => rt::builtins::pure_call(p, self.sget(r), &V::I(0)).map(Some),
             (Some(p), &[(r, ty)]) => rt::builtins::pure_call(p, b"", &self.rt_arg(r, ty)).map(Some),
+            // PSET, POINT, LINE, the 32-bit colors: called per pixel, so without the
+            // argument vector and the module chain
+            (None, list) if list.len() <= FAST_ARGS && self.ids.get(f as usize).is_some_and(|&id| rt::display::is_fast(id)) => {
+                self.rt_call_fast(f, args)
+            }
             _ => self.rt_call_dispatch(f, args),
         };
         match res {
@@ -1429,6 +1437,20 @@ impl<'m, 'o> Vm<'m, 'o> {
             }
             Err(Stop::Err(c)) => Err(c),
         }
+    }
+
+    /// A builtin of `rt::display::is_fast` with its arguments in an array on the
+    /// stack (at most [`FAST_ARGS`]). Out of `rt_call` for the same reason as
+    /// [`Self::rt_call_dispatch`].
+    #[inline(never)]
+    fn rt_call_fast(&mut self, f: u32, args: u32) -> Result<Option<V>, Stop> {
+        let m = self.m;
+        let list = &m.bargs[args as usize];
+        let mut v: [V; FAST_ARGS] = [const { V::I(0) }; FAST_ARGS];
+        for (slot, &(r, ty)) in v.iter_mut().zip(list) {
+            *slot = self.rt_arg(r, ty);
+        }
+        rt::display::call_fast(&mut self.rt, self.ids[f as usize], &v[..list.len()])
     }
 
     /// The builtins without a fast path: argument vector and name dispatch. Kept

@@ -413,6 +413,122 @@ fn search_info_and_help() {
     assert!(e.run(&["--version"]).stdout.starts_with("qbit v"));
 }
 
+/// `qbit update` outside a project says which installed packages the registry cannot
+/// update (gone from it, or newer than its newest) and leaves them installed.
+#[test]
+fn update_names_packages_the_registry_cannot_update() {
+    let e = env("update-gone");
+    e.publish(&e.package("geo", "1.0.0", ""));
+    assert_eq!(e.run(&["install", "geo"]).code, 0);
+    let newer = e.package("geo", "3.0.0", "");
+    let local = e.package("solo", "1.0.0", "");
+    for dir in [&newer, &local] {
+        let out = e.run(&["install", dir.to_str().unwrap()]);
+        assert_eq!(out.code, 0, "{}", out.all());
+    }
+    let out = e.run(&["update"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(out.all().contains("solo is not in the registry"), "{}", out.all());
+    assert!(out.all().contains("geo 3.0.0 is newer than 1.0.0"), "{}", out.all());
+    assert!(e.store.join("solo").join("1.0.0").is_dir() && e.store.join("geo").join("3.0.0").is_dir(), "both stay installed");
+}
+
+/// A bare name is the registry's package even with a folder of that name here (as
+/// `qbit new geo` leaves); `./geo` is the folder.
+#[test]
+fn a_bare_name_is_the_registry_package_even_beside_its_folder() {
+    let e = env("bare");
+    e.publish(&e.package("geo", "1.0.0", ""));
+    let here = e.root.join("work");
+    std::fs::create_dir_all(&here).unwrap();
+    let local = here.join("geo");
+    std::fs::create_dir_all(local.join("bas")).unwrap();
+    std::fs::write(local.join("package.toml"), "[package]\nname = \"geo\"\nversion = \"9.0.0\"\nabi = 1\n\n[modules]\ngeo = \"bas/geo.bas\"\n").unwrap();
+    std::fs::write(local.join("bas").join("geo.bas"), "' local\n").unwrap();
+    let out = e.run_in(&here, &["install", "geo"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(out.all().contains("./geo installs the folder"), "{}", out.all());
+    assert!(e.store.join("geo").join("1.0.0").is_dir() && !e.store.join("geo").join("9.0.0").exists());
+    let out = e.run_in(&here, &["install", "./geo"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(e.store.join("geo").join("9.0.0").is_dir());
+}
+
+/// Files a file manager leaves in a package folder (.DS_Store, Thumbs.db) do not make the
+/// installed copy look changed.
+#[test]
+fn file_manager_litter_in_the_store_is_not_a_change() {
+    let e = env("litter");
+    e.publish(&e.package("geo", "1.0.0", ""));
+    assert_eq!(e.run(&["install", "geo"]).code, 0);
+    let dir = e.store.join("geo").join("1.0.0");
+    std::fs::write(dir.join(".DS_Store"), "x").unwrap();
+    std::fs::write(dir.join("bas").join("Thumbs.db"), "x").unwrap();
+    let out = e.run(&["install", "geo"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(out.stdout.contains("installed already") && !out.all().contains("changed"), "{}", out.all());
+}
+
+/// `--offline` chooses among installed versions only, even when the registry copy lists a
+/// newer one.
+#[test]
+fn offline_uses_what_is_installed() {
+    let e = env("offline");
+    e.publish(&e.package("geo", "1.0.0", ""));
+    assert_eq!(e.run(&["install", "geo"]).code, 0);
+    e.publish(&e.package("geo", "1.1.0", ""));
+    let out = e.run(&["--offline", "install", "geo"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(out.stdout.contains("geo 1.0.0 is installed already"), "{}", out.all());
+    assert!(!e.store.join("geo").join("1.1.0").exists());
+}
+
+/// Trying a pre-release does not make it what programs without a lock use, and update
+/// leaves it as it is.
+#[test]
+fn a_pre_release_is_not_current_while_a_release_is_installed() {
+    let e = env("pre");
+    e.publish(&e.package("geo", "1.0.0", ""));
+    assert_eq!(e.run(&["install", "geo"]).code, 0);
+    let beta = e.package("geo", "2.0.0-beta.1", "");
+    assert_eq!(e.run(&["install", beta.to_str().unwrap()]).code, 0);
+    assert_eq!(read(&e.store.join("current.txt")), "geo\t1.0.0\n");
+    let list = e.run(&["list"]).stdout;
+    assert!(list.contains("1.0.0 (current)"), "{list}");
+}
+
+/// An installed version the registry took back: update installs the one to use instead and
+/// says how to switch, rather than reporting a change programs would not see.
+#[test]
+fn update_says_when_the_installed_version_was_yanked() {
+    let e = env("yanked");
+    for v in ["1.0.0", "1.1.0"] {
+        e.publish(&e.package("geo", v, ""));
+    }
+    assert_eq!(e.run(&["install", "geo"]).code, 0);
+    edit_index(&e, "geo", |j| {
+        for v in j["versions"].as_array_mut().unwrap() {
+            if v["version"] == "1.1.0" {
+                v["yanked"] = true.into();
+            }
+        }
+    });
+    let out = e.run(&["update"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(out.all().contains("qbit remove geo@1.1.0"), "{}", out.all());
+    assert_eq!(e.run(&["remove", "geo@1.1.0", "--yes"]).code, 0);
+    assert_eq!(read(&e.store.join("current.txt")), "geo\t1.0.0\n");
+}
+
+#[test]
+fn search_in_an_empty_registry_says_so() {
+    let e = env("search-empty");
+    std::fs::write(e.reg.join("packages.txt"), "").unwrap();
+    let out = e.run(&["search", "geo"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(out.stdout.contains("lists no packages yet"), "{}", out.stdout);
+}
+
 #[test]
 fn new_makes_a_package_that_installs() {
     let e = env("new");

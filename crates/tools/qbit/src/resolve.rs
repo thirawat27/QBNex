@@ -92,9 +92,13 @@ pub fn resolve(roots: &[Req], env: &Env, candidates: &mut dyn FnMut(&str) -> Res
             }
             let prefer = env.prefer.get(name);
             let is_preferred = |c: &Candidate| prefer.is_some_and(|p| precedence(p, &c.version).is_eq());
-            // a yanked version is used only where it is installed or pinned already
-            let matching: Vec<&Candidate> =
-                cands.iter().filter(|c| rs.iter().all(|(r, _)| r.matches(&c.version)) && (!c.yanked || c.installed || is_preferred(c))).collect();
+            // a yanked version is used where the lock pins it, and an installed one only when
+            // no version that is not yanked fits: being installed does not keep it chosen
+            let fits = |c: &&Candidate| rs.iter().all(|(r, _)| r.matches(&c.version));
+            let mut matching: Vec<&Candidate> = cands.iter().filter(|c| fits(c) && (!c.yanked || is_preferred(c))).collect();
+            if matching.is_empty() {
+                matching = cands.iter().filter(|c| fits(c) && c.installed).collect();
+            }
             if matching.is_empty() {
                 return Err(conflict(name, rs, cands));
             }
@@ -189,6 +193,23 @@ mod tests {
         assert_eq!(run(&[("base", "^1")], &[("base", "2.0.0")]).unwrap()["base"], "1.3.0");
         assert_eq!(run(&[("yank", "*")], &[]).unwrap()["yank"], "1.0.0");
         assert_eq!(run(&[("yank", "*")], &[("yank", "1.1.0")]).unwrap()["yank"], "1.1.0");
+    }
+
+    #[test]
+    fn an_installed_yanked_version_gives_way_to_one_that_is_not() {
+        let mut u = universe();
+        for c in u.get_mut("yank").unwrap() {
+            c.installed = c.yanked;
+        }
+        let qb = Version::new(2, 2, 0);
+        let none = BTreeMap::new();
+        let env = Env { qbnex: &qb, platform: "linux-x64", prefer: &none };
+        let pick = |range: &str| {
+            let roots = [Req { name: "yank".into(), range: Range::parse(range).unwrap(), by: "the command line".into() }];
+            resolve(&roots, &env, &mut |n| Ok(u.get(n).cloned().unwrap_or_default())).map(|p| p["yank"].version.to_string())
+        };
+        assert_eq!(pick("*").unwrap(), "1.0.0");
+        assert_eq!(pick("=1.1.0").unwrap(), "1.1.0", "kept when nothing else fits");
     }
 
     #[test]

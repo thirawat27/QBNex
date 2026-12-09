@@ -15,29 +15,41 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+      QBIT_NO_UPDATE_CHECK: "1"
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: The tag is the version in package.toml
         run: |
           version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' package.toml | head -n 1)
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "the tag $GITHUB_REF_NAME is not v$version (package.toml)"; exit 1
           fi
-
+      # qbit from the newest QBNex release, checked against the release's SHA256SUMS.txt
       - name: Get qbit
         run: |
-          gh release download --repo thirawat27/QBNex --pattern 'qbit-*-linux-x64.zip' --output qbit.zip
-          unzip -o qbit.zip qbit && chmod +x qbit && rm qbit.zip
-
+          gh release download --repo thirawat27/QBNex --pattern 'qbit-*-linux-x64.zip' --pattern SHA256SUMS.txt \
+            || { echo "the newest QBNex release has no qbit for linux-x64"; exit 1; }
+          grep -E '  qbit-[^ ]+-linux-x64\.zip$' SHA256SUMS.txt | sha256sum -c -
+          unzip -o qbit-*-linux-x64.zip qbit && chmod +x qbit && rm qbit-*-linux-x64.zip SHA256SUMS.txt
+          ./qbit --version
       - name: Pack
         run: ./qbit pack . --platform any
 
+      # A new release is made with its zips in one step, so the registry bot never sees it
+      # half uploaded. On a re-run a zip already attached is kept: the registry may list it
+      # by its SHA-256 already, and a rebuilt library is rarely the same bytes.
       - name: Attach to the release
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes ""
-          gh release upload "$GITHUB_REF_NAME" {{name}}-*-any.zip --clobber
-
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            have=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')
+            for z in {{name}}-*-any.zip; do
+              if printf '%s\n' "$have" | grep -qxF "$z"; then echo "$z is attached already; kept"; else gh release upload "$GITHUB_REF_NAME" "$z"; fi
+            done
+          else
+            gh release create "$GITHUB_REF_NAME" --title "{{name}} $GITHUB_REF_NAME" --generate-notes {{name}}-*-any.zip
+          fi
       # Nothing else to do: once sources/{{name}}.txt is merged in the registry
       # (https://github.com/thirawat27/qbit-registry), its bot finds this release by itself,
       # checks the zip and lists it, and `qbit install {{name}}` gets the new version.

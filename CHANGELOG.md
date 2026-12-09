@@ -12,9 +12,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Linux programs no longer link ALSA or udev. Sound loads `libasound.so.2` when the program starts: without it the program still starts and runs silently, where before it did not start at all. Game controllers are read straight from `/dev/input`, with the same button and axis numbers as on Windows and macOS. Building QBNex on Linux no longer needs `libasound2-dev` or `libudev-dev`.
 - `_LOADMODEL` reads glTF with QBNex's own reader. It reads the same files, now including sparse accessors, and gives a clear error for a damaged one.
 - `qb update` and `qbit` connect with TLS 1.3 only. HTTP from BASIC programs still allows TLS 1.2, for older servers.
+- `PSET`, `PRESET`, `POINT`, `LINE` and the `_RGB32`/`_RGBA32`/`_RED32`/`_GREEN32`/`_BLUE32`/`_ALPHA32` functions go into the runtime by a shorter path. A program that draws one pixel at a time runs about a quarter faster; `POINT` and `_RGB32` in a loop about a third faster.
+- `qbit update` outside a project names the installed packages it cannot update: one the registry no longer has, and one installed from a folder or zip that is newer than the newest in the registry. Both stay installed, where before it said "Everything is up to date."
+- `qbit search` says when the registry lists no packages yet, instead of "No package matches".
 
 ### Fixed
 
+- An `$IMPORT` of a module whose package is not installed no longer adds "Metacommands must start with $" and "incorrect syntax" to the message; the hint says to run the `qbit install` it names. An unknown module name points to `qbit search`.
+- A variable named like a statement or function of the language (`out = 1`, `name = ...`) says that the name is a keyword, instead of "already defined" with a hint to remove an earlier declaration that does not exist.
+- Packages and the compiler agree on the project:
+  - A relative `QBNEX_PACKAGES` is taken from the folder `qb` was started in, as `qbit` takes it; the compiler looked in the QBNex folder.
+  - `qb ..\other\prog.bas` looks for `qbnex.lock` in the folders that hold the program, not in the folder `qb` was started in.
+  - The search for `qbnex.lock` stops at the nearest `qbnex.toml`, as `qbit` does: a project without a lock yet no longer takes the lock of a project around it.
+  - A module that two installed packages give stops the build and names both, instead of using whichever was read first.
+  - A module missing from an installed package version says that version does not have it (`qbit update` gets a newer one), not that the package is not installed. A module not found while packages of `qbnex.lock` are not installed says to run `qbit install`.
+  - Building names a file next to the program that a package library replaces, and a package library that cannot be read or written stops with a clear message instead of an internal error.
+- `qbit`:
+  - Two `qbit install` runs in one project at the same time no longer lose one package from `qbnex.toml` and `qbnex.lock`.
+  - A version that was yanked after it was installed is no longer chosen over one that is not yanked. `qbit update` installs the version to use instead and names the `qbit remove` command that switches to it.
+  - `qbit install geo` installs the registry's `geo` even beside a folder named `geo` (as `qbit new geo` leaves); `./geo` installs the folder.
+  - `--offline` chooses among installed versions and downloads nothing.
+  - Installing a pre-release to try it does not make it the version programs without a lock use, and `qbit update` leaves it alone.
+  - `.DS_Store`, `Thumbs.db` and `desktop.ini` in an installed package no longer make it look changed.
+  - A version released in the last minutes is found: when nothing fits, the registry is read again instead of from the copy saved for ten minutes.
+  - When `install` or `update` fails partway, the packages already installed are still the current ones.
+  - A lock written on one system for a package installed from a folder or zip no longer fails on another system.
+  - A registry index written by a newer registry bot (new fields, new platforms) still reads.
+  - The release workflow of `qbit new` checks the qbit it downloads against `SHA256SUMS.txt`, never replaces a zip the registry may list already, attaches the zips when the release is made, builds Linux libraries on Ubuntu 22.04 and builds for the systems QBNex runs on. A new package asks for QBNex 2.3 or later, the first with packages.
 - `qbit self update` refuses a download whose program unpacks to more than 256 MiB.
 - On Linux without a sound card (WSL, a server, a container) a program no longer prints eight lines of `ALSA lib ...` errors when it starts; it runs silently as before.
 

@@ -427,6 +427,15 @@ FUNCTION IsSingleEditMatch% (source AS STRING, target AS STRING)
     END IF
 END FUNCTION
 
+'The keyword a "Name already in use" error is about, when the name is one of the language's
+'own statements or functions (OUT, NAME, TIMER...): used as a variable it clashes with it.
+FUNCTION RedefinedKeyword$ (message AS STRING)
+    DIM token AS STRING
+    token = UCASE$(ExtractDiagnosticToken$(message))
+    IF LEN(token) = 0 THEN EXIT FUNCTION
+    IF INSTR("|OUT|NAME|INPUT|OPEN|CLOSE|PRINT|LINE|SCREEN|COLOR|KEY|PLAY|SOUND|BEEP|WAIT|DATA|READ|WRITE|FILES|KILL|SHELL|SLEEP|TIMER|STOP|END|SWAP|LOCATE|VIEW|WINDOW|DRAW|PAINT|CIRCLE|PSET|PRESET|GET|PUT|FIELD|SEEK|LOCK|UNLOCK|POKE|PEEK|RUN|CHAIN|PCOPY|PALETTE|RESET|ERROR|ERASE|CLEAR|POS|CSRLIN|LEN|ABS|INT|FIX|SGN|SQR|LOG|EXP|SIN|COS|TAN|ATN|RND|VAL|ASC|INSTR|FREEFILE|EOF|LOF|LOC|ERL|ERR|INP|POINT|TAB|SPC|STRIG|STICK|PEN|RANDOMIZE|RESTORE|RETURN|SYSTEM|CLS|LET|CALL|GOTO|GOSUB|EXIT|OPTION|STATIC|SHARED|COMMON|DEF|TYPE|ON|AS|TO|STEP|NOT|AND|OR|XOR|MOD|EQV|IMP|", "|" + token + "|") THEN RedefinedKeyword$ = token
+END FUNCTION
+
 FUNCTION SuggestStatementKeyword$ (token AS STRING)
     DIM candidates AS STRING
     DIM startPos AS LONG
@@ -564,7 +573,9 @@ FUNCTION GetDiagnosticHeadline$ (errCode AS INTEGER, message AS STRING, context 
             GetDiagnosticHeadline$ = "A symbol is used before it is defined"
         END IF
     CASE ERR_REDEFINED_SYMBOL
-        IF token <> "" THEN
+        IF LEN(RedefinedKeyword$(message)) THEN
+            GetDiagnosticHeadline$ = "'" + token + "' is a QBasic keyword and cannot be a variable name"
+        ELSEIF token <> "" THEN
             GetDiagnosticHeadline$ = "'" + token + "' is already defined"
         ELSE
             GetDiagnosticHeadline$ = "A name is declared more than once in the same scope"
@@ -851,7 +862,13 @@ FUNCTION GetDetailedSuggestion$ (errCode AS INTEGER, message AS STRING, context 
 
     SELECT CASE errCode
     CASE ERR_INVALID_SYNTAX
-        IF INSTR(upperMessage, "$INCLUDE") > 0 THEN
+        IF (INSTR(upperMessage, "QBIT INSTALL") > 0 OR INSTR(upperMessage, "QBIT UPDATE") > 0) THEN
+            GetDetailedSuggestion$ = "Install the package with the qbit command above, then build again."
+        ELSEIF INSTR(upperMessage, "IS IN THE PACKAGES ") > 0 THEN
+            GetDetailedSuggestion$ = "Keep the package this program needs and take the other out, then build again."
+        ELSEIF INSTR(upperMessage, "NO STANDARD LIBRARY OR PACKAGE MODULE") > 0 THEN
+            GetDetailedSuggestion$ = "Check the module name; qbit search <word> finds a package that has it."
+        ELSEIF INSTR(upperMessage, "$INCLUDE") > 0 THEN
             GetDetailedSuggestion$ = "Use $INCLUDE:'relative-or-absolute-file' and keep the path inside single quotes."
         ELSEIF INSTR(upperMessage, "$IMPORT") > 0 THEN
             GetDetailedSuggestion$ = "Use $IMPORT:'module.name' and keep the module name inside single quotes."
@@ -921,7 +938,11 @@ FUNCTION GetDetailedSuggestion$ (errCode AS INTEGER, message AS STRING, context 
         END IF
 
     CASE ERR_REDEFINED_SYMBOL
-        GetDetailedSuggestion$ = "Rename the duplicate symbol or remove the earlier declaration in the same scope."
+        IF LEN(RedefinedKeyword$(message)) THEN
+            GetDetailedSuggestion$ = "Choose another name, for example " + LCASE$(RedefinedKeyword$(message)) + "Value."
+        ELSE
+            GetDetailedSuggestion$ = "Rename the duplicate symbol or remove the earlier declaration in the same scope."
+        END IF
 
     CASE ERR_UNDEFINED_SYMBOL
         GetDetailedSuggestion$ = "Declare the symbol before using it, or fix the spelling to match the existing declaration."
@@ -964,6 +985,12 @@ FUNCTION GetErrorCause$ (errCode AS INTEGER, message AS STRING, context AS STRIN
     CASE ERR_INVALID_SYNTAX
         IF INSTR(upperMessage, "EXPECTED )") > 0 OR INSTR(upperMessage, "MISSING )") > 0 THEN
             GetErrorCause$ = "A parenthesized expression was started but never closed."
+        ELSEIF (INSTR(upperMessage, "QBIT INSTALL") > 0 OR INSTR(upperMessage, "QBIT UPDATE") > 0) THEN
+            GetErrorCause$ = "The module belongs to a package that this program cannot use yet."
+        ELSEIF INSTR(upperMessage, "IS IN THE PACKAGES ") > 0 THEN
+            GetErrorCause$ = "Two installed packages have a module of that name."
+        ELSEIF INSTR(upperMessage, "NO STANDARD LIBRARY OR PACKAGE MODULE") > 0 THEN
+            GetErrorCause$ = "Neither the standard library nor an installed package has a module of that name."
         ELSEIF INSTR(upperMessage, "$INCLUDE") > 0 OR INSTR(upperMessage, "$IMPORT") > 0 THEN
             GetErrorCause$ = "A compiler metacommand was parsed, but its required quoted path or module name was missing."
         ELSE
@@ -985,7 +1012,11 @@ FUNCTION GetErrorCause$ (errCode AS INTEGER, message AS STRING, context AS STRIN
     CASE ERR_UNDEFINED_SYMBOL
         GetErrorCause$ = "A variable, function, or label was referenced that has not been defined."
     CASE ERR_REDEFINED_SYMBOL
-        GetErrorCause$ = "A variable, function, or type was defined more than once in the same scope."
+        IF LEN(RedefinedKeyword$(message)) THEN
+            GetErrorCause$ = "The name is a statement or function of the language, so it is in use before the program names anything."
+        ELSE
+            GetErrorCause$ = "A variable, function, or type was defined more than once in the same scope."
+        END IF
     CASE ERR_TYPE_MISMATCH
         GetErrorCause$ = "An operation was attempted between incompatible data types."
     CASE ERR_UNDECLARED_VARIABLE

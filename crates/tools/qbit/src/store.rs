@@ -113,11 +113,19 @@ pub fn content_hash(dir: &Path) -> Result<String, String> {
     Ok(hex(&h.finalize()))
 }
 
+/// A file Finder or Explorer writes by itself (`.DS_Store`, `._name`, `Thumbs.db`,
+/// `desktop.ini`): not part of a package.
+fn os_litter(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    name == ".DS_Store" || name.starts_with("._") || name.eq_ignore_ascii_case("Thumbs.db") || name.eq_ignore_ascii_case("desktop.ini")
+}
+
 /// The files of a package folder that its hash covers, sorted.
 fn package_files(dir: &Path) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
     pack::walk(dir, "", &mut files)?;
-    files.retain(|f| f != INDEX && f != RECORD);
+    // nor the files a file manager leaves in a folder it showed
+    files.retain(|f| f != INDEX && f != RECORD && !os_litter(f));
     files.sort();
     Ok(files)
 }
@@ -304,17 +312,20 @@ impl Store {
     /// The text of current.txt for what is installed now.
     pub fn current_text(&self) -> String {
         let mut out = String::new();
-        for (name, versions) in self.installed() {
-            if let Some(v) = versions.last() {
-                out += &format!("{name}\t{v}\n");
-            }
+        for (name, v) in self.current() {
+            out += &format!("{name}\t{v}\n");
         }
         out
     }
 
-    /// The version current.txt names for each package.
+    /// The version current.txt names for each package: the highest installed release, a
+    /// pre-release only when no release is installed (trying a beta does not make every
+    /// program without a lock use it).
     pub fn current(&self) -> BTreeMap<String, Version> {
-        self.installed().into_iter().filter_map(|(n, vs)| vs.last().cloned().map(|v| (n, v))).collect()
+        self.installed()
+            .into_iter()
+            .filter_map(|(n, vs)| vs.iter().rev().find(|v| v.pre.is_empty()).or(vs.last()).cloned().map(|v| (n, v)))
+            .collect()
     }
 
     /// Rewrites current.txt from the folders that are there.

@@ -32,11 +32,10 @@ pub fn prefix_of(name: &str) -> String {
 fn libs_section(lib: &str) -> String {
     let mut s = String::from("\n# the native library for each platform; qbit installs only the one of the computer\n[libs]\n");
     for (plat, file) in [
+        // the systems QBNex itself is built for (and the release workflow builds)
         ("windows-x64", format!("qb_{lib}.dll")),
-        ("windows-arm64", format!("qb_{lib}.dll")),
         ("linux-x64", format!("libqb_{lib}.so")),
         ("linux-arm64", format!("libqb_{lib}.so")),
-        ("macos-x64", format!("libqb_{lib}.dylib")),
         ("macos-arm64", format!("libqb_{lib}.dylib")),
     ] {
         s += &format!("{plat} = [\"lib/{plat}/{file}\"]\n");
@@ -144,7 +143,7 @@ mod tests {
         let d = temp("native");
         scaffold(&d, "fast-math", true, ">=2.0.0").unwrap();
         let m = Manifest::read(&d).unwrap();
-        assert_eq!(m.libs.len(), 6);
+        assert_eq!(m.libs.keys().collect::<Vec<_>>(), ["linux-arm64", "linux-x64", "macos-arm64", "windows-x64"]);
         assert_eq!(m.libs["linux-x64"], vec!["lib/linux-x64/libqb_fast_math.so".to_string()]);
         let cargo = std::fs::read_to_string(d.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("name = \"qb_fast_math\""));

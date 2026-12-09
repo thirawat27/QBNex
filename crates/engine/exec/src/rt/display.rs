@@ -1807,6 +1807,66 @@ fn gerr(d: &mut Display, err: i32) {
     }
 }
 
+/// The builtins a program calls for every pixel or point it draws: PSET, PRESET,
+/// POINT, LINE and the 32-bit color functions. The VM calls them through
+/// [`call_fast`] with the arguments on its stack, past the argument vector and the
+/// module chain of the other builtins.
+pub(crate) fn is_fast(id: super::ids::Id) -> bool {
+    use super::ids::*;
+    matches!(id, SUB_PSET | SUB_PRESET | FUNC_POINT | SUB_LINE | FUNC_RGB32 | FUNC_RGBA32 | FUNC_RED32 | FUNC_GREEN32 | FUNC_BLUE32 | FUNC_ALPHA32)
+}
+
+/// A builtin of [`is_fast`], with the same result as through [`call_id`] (which
+/// comes here for them too).
+pub(crate) fn call_fast(rt: &mut super::builtins::RtState<'_>, id: super::ids::Id, a: &[V]) -> R<Option<V>> {
+    use super::ids;
+    let i = |k: usize| a[k].i() as i32;
+    let u = |k: usize| a[k].i() as u32;
+    let f32_ = |k: usize| a[k].f() as f32;
+    if matches!(id, ids::SUB_PSET | ids::SUB_PRESET | ids::FUNC_POINT | ids::SUB_LINE) {
+        // triangles queued for the GPU are drawn before the image is drawn on or read
+        qb_runtime::maptri3d::flush();
+    }
+    let cmem = rt.cmem.as_mut_ptr();
+    let (console_on, console_only) = (rt.console_on, rt.console_only);
+    let d = &mut rt.display;
+    d.start(cmem, console_on, console_only);
+    let wp = d.wp();
+    let c = |k: usize| i(k).clamp(0, 255) as u32;
+    let mut out = None;
+    // SAFETY: the display is started, so the write and read pages are valid registry entries.
+    unsafe {
+        match id {
+            ids::SUB_PSET => gerr(d, gfx::point::qb_gfx_pset_stmt(wp, f32_(0), f32_(1), u(2), i(3))),
+            ids::SUB_PRESET => gerr(d, gfx::point::qb_gfx_preset_stmt(wp, f32_(0), f32_(1), u(2), i(3))),
+            ids::SUB_LINE => gerr(d, gfx::line::qb_gfx_line(wp, f32_(0), f32_(1), f32_(2), f32_(3), u(4), i(5), u(6), i(7))),
+            ids::FUNC_POINT => {
+                let mut err = 0;
+                let v = gfx::point::qb_gfx_point(wp, d.rp(), f32_(0), f32_(1), i(2), &mut err);
+                gerr(d, err);
+                out = Some(V::F(v));
+            }
+            // overloads by argument count: (i) (i,a) (r,g,b) (r,g,b,a); components clamp to 0..255
+            ids::FUNC_RGB32 => {
+                let v = match i(4) {
+                    1 => 0xFF00_0000 | (c(0) << 16) | (c(0) << 8) | c(0),
+                    2 => (c(1) << 24) | (c(0) << 16) | (c(0) << 8) | c(0),
+                    3 => 0xFF00_0000 | (c(0) << 16) | (c(1) << 8) | c(2),
+                    _ => (c(3) << 24) | (c(0) << 16) | (c(1) << 8) | c(2),
+                };
+                out = Some(V::I(i64::from(v)));
+            }
+            ids::FUNC_RGBA32 => out = Some(V::I(i64::from((c(3) << 24) | (c(0) << 16) | (c(1) << 8) | c(2)))),
+            ids::FUNC_RED32 => out = Some(V::I(i64::from((u(0) >> 16) & 255))),
+            ids::FUNC_GREEN32 => out = Some(V::I(i64::from((u(0) >> 8) & 255))),
+            ids::FUNC_BLUE32 => out = Some(V::I(i64::from(u(0) & 255))),
+            ids::FUNC_ALPHA32 => out = Some(V::I(i64::from(u(0) >> 24))),
+            _ => {}
+        }
+    }
+    chk(d).map(|_| out)
+}
+
 /// Handles graphics/console builtins (registry callnames); `None` otherwise.
 pub(crate) fn call(vm: &mut dyn VmIface<'_>, name: &str, a: &[V]) -> Option<R<Option<V>>> {
     call_id(vm, name, super::ids::of(name), a)
@@ -1825,6 +1885,9 @@ pub(crate) fn call_id(vm: &mut dyn VmIface<'_>, name: &str, id: super::ids::Id, 
         // SAFETY: the display is started (as for every drawing statement below).
         unsafe { maptriangle(d, a) };
         return Some(chk(d).map(|_| None));
+    }
+    if is_fast(id) {
+        return Some(call_fast(vm.rt(), id, a));
     }
     let i = |k: usize| a[k].i() as i32;
     let u = |k: usize| a[k].i() as u32;
@@ -1878,9 +1941,6 @@ pub(crate) fn call_id(vm: &mut dyn VmIface<'_>, name: &str, id: super::ids::Id, 
     unsafe {
         match id {
             ids::QBG_SCREEN => d.screen(cmem, i(0), i(1), i(2), i(3), i(4), i(5)),
-            ids::SUB_PSET => gerr(d, gfx::point::qb_gfx_pset_stmt(wp, f32_(0), f32_(1), u(2), i(3))),
-            ids::SUB_PRESET => gerr(d, gfx::point::qb_gfx_preset_stmt(wp, f32_(0), f32_(1), u(2), i(3))),
-            ids::SUB_LINE => gerr(d, gfx::line::qb_gfx_line(wp, f32_(0), f32_(1), f32_(2), f32_(3), u(4), i(5), u(6), i(7))),
             ids::SUB_CIRCLE => gerr(d, gfx::circle::qb_gfx_circle(wp, f(0), f(1), f(2), u(3), f(4), f(5), f(6), i(7))),
             ids::SUB_PAINT => gerr(d, gfx::paint::qb_gfx_paint(wp, f32_(0), f32_(1), u(2), u(3), i(5))),
             ids::SUB_PAINT_S => {
@@ -1914,12 +1974,6 @@ pub(crate) fn call_id(vm: &mut dyn VmIface<'_>, name: &str, id: super::ids::Id, 
                 let v = gfx::view::qb_gfx_pmap(wp, f32_(0), i(1), &mut err);
                 gerr(d, err);
                 out = Some(V::F(f64::from(v)));
-            }
-            ids::FUNC_POINT => {
-                let mut err = 0;
-                let v = gfx::point::qb_gfx_point(wp, d.rp(), f32_(0), f32_(1), i(2), &mut err);
-                gerr(d, err);
-                out = Some(V::F(v));
             }
             ids::SUB_PCOPY => d.pcopy(i(0), i(1)),
             ids::SUB_DRAW => {
@@ -2089,25 +2143,6 @@ pub(crate) fn call_id(vm: &mut dyn VmIface<'_>, name: &str, id: super::ids::Id, 
                 };
                 out = Some(V::I(v.into()));
             }
-            ids::FUNC_RGB32 => {
-                // overloads by argument count: (i) (i,a) (r,g,b) (r,g,b,a); components clamp to 0..255
-                let c = |k: usize| i(k).clamp(0, 255) as u32;
-                let v = match i(4) {
-                    1 => 0xFF00_0000 | (c(0) << 16) | (c(0) << 8) | c(0),
-                    2 => (c(1) << 24) | (c(0) << 16) | (c(0) << 8) | c(0),
-                    3 => 0xFF00_0000 | (c(0) << 16) | (c(1) << 8) | c(2),
-                    _ => (c(3) << 24) | (c(0) << 16) | (c(1) << 8) | c(2),
-                };
-                out = Some(V::I(i64::from(v)));
-            }
-            ids::FUNC_RGBA32 => {
-                let c = |k: usize| i(k).clamp(0, 255) as u32;
-                out = Some(V::I(i64::from((c(3) << 24) | (c(0) << 16) | (c(1) << 8) | c(2))));
-            }
-            ids::FUNC_RED32 => out = Some(V::I(i64::from((u(0) >> 16) & 255))),
-            ids::FUNC_GREEN32 => out = Some(V::I(i64::from((u(0) >> 8) & 255))),
-            ids::FUNC_BLUE32 => out = Some(V::I(i64::from(u(0) & 255))),
-            ids::FUNC_ALPHA32 => out = Some(V::I(i64::from(u(0) >> 24))),
             ids::FUNC_PALETTECOLOR => {
                 let idx = if i(2) != 0 { d.resolve(i(1)) } else { Some(d.write_index) };
                 let v = match idx {

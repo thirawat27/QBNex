@@ -52,11 +52,11 @@ jobs:
           d="$RUNNER_TEMP/qbit"
           code=0
           bash .github/scripts/get-release.sh "$QBIT_REPO" "$d" 'qbit-*-linux-x64.zip' || code=$?
-          # the QBNex releases carry qbit from the one after 2.2.0 on; until then there is nothing to do
+          # every QBNex release from 2.3.0 on carries qbit: one without it is a broken release,
+          # and a green run here would leave the index stale with nobody told
           if [ "$code" = "3" ]; then
-            echo "::notice::The newest release of $QBIT_REPO has no qbit yet; the index is left as it is."
-            echo "ready=0" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::error::The newest release of $QBIT_REPO has no qbit-*-linux-x64.zip; the index was not refreshed."
+            exit 1
           fi
           [ "$code" = "0" ] || exit 1
           zips=("$d"/qbit-*-linux-x64.zip)

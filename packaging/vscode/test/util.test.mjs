@@ -6,7 +6,7 @@ import { test } from 'node:test';
 const require = createRequire(import.meta.url);
 const {
     completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, findOnPath, outputPath, parseDiagnostics,
-    resolveCompiler, resolveTool, serialQueue, writtenSince,
+    projectFolder, qbitInstallRequest, resolveCompiler, resolveTool, serialQueue, writtenSince,
 } = require('../out/util.js');
 
 /** An `exists` that knows only these files (Windows names ignore case). */
@@ -86,6 +86,11 @@ test('outputPath follows -o and the platform suffix', () => {
     assert.equal(outputPath(['a.bas', '--output', 'bin/app'], 'C:\\p\\a.bas', 'win32'), 'C:\\p\\bin\\app.exe');
     assert.equal(outputPath(['a.bas', '-o', 'C:/out/App.EXE'], 'C:\\p\\a.bas', 'win32'), 'C:\\out\\App.EXE');
     assert.equal(outputPath(['a.bas', '-o', '/tmp/x'], '/p/a.bas', 'linux'), '/tmp/x');
+    // macOS app bundles: the program inside name.app
+    assert.equal(outputPath(['a.bas', '-o', 'Game.app'], '/p/a.bas', 'darwin'), '/p/Game.app/Contents/MacOS/Game');
+    assert.equal(outputPath(['a.bas', '-o', '/out/Game.APP/'], '/p/a.bas', 'darwin'), '/out/Game.APP/Contents/MacOS/Game');
+    assert.equal(outputPath(['a.bas', '-o', '.app'], '/p/a.bas', 'darwin'), '/p/.app');
+    assert.equal(outputPath(['a.bas', '-o', 'Game.app'], '/p/a.bas', 'linux'), '/p/Game.app');
 });
 
 test('writtenSince', () => {
@@ -151,4 +156,19 @@ test('settings that choose what runs are set per machine only', () => {
         assert.equal(props[key].scope, 'machine-overridable', key);
         assert.ok(pkg.capabilities.untrustedWorkspaces.restrictedConfigurations.includes(key), key);
     }
+});
+
+test('qbitInstallRequest reads the package a compiler message asks for', () => {
+    assert.deepEqual(qbitInstallRequest("Module 'tensor' is in the 'mlkit' package, which is not installed: run  qbit install mlkit"), { pkg: 'mlkit' });
+    assert.deepEqual(qbitInstallRequest("Module 'dataframe' is in the 'dataframe' package, which qbnex.lock does not list: run  qbit install dataframe  in the project folder"), { pkg: 'dataframe' });
+    assert.deepEqual(qbitInstallRequest("Module 'nn' is in the 'mlkit' package: qbnex.lock asks for version 0.1.0, which is not installed (run  qbit install  in the project folder)"), {});
+    assert.deepEqual(qbitInstallRequest('Package geo 1.0.0 is missing bas/geo.bas: run  qbit install geo  again'), { pkg: 'geo' });
+    assert.equal(qbitInstallRequest('Syntax error'), undefined);
+});
+
+test('projectFolder finds the nearest qbnex.toml upward', () => {
+    const has = (...files) => (p) => files.includes(p);
+    assert.equal(projectFolder('/w/game/src', 'linux', has('/w/game/qbnex.toml', '/w/qbnex.toml')), '/w/game');
+    assert.equal(projectFolder('/w/game/src', 'linux', has()), undefined);
+    assert.equal(projectFolder('C:\\w\\game\\src', 'win32', has('C:\\w\\qbnex.toml')), 'C:\\w');
 });

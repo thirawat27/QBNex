@@ -362,7 +362,8 @@ fn new_cmd(o: &Opts) -> Res<()> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let dir = cwd.join(o.dir.clone().unwrap_or_else(|| PathBuf::from(name)));
     let own = parse_version(OWN_VERSION)?;
-    let qbnex = format!(">={}.0.0", own.major);
+    // packages came with this minor version: an older QBNex of the same major has none
+    let qbnex = format!(">={}.{}.0", own.major, own.minor);
     let files = crate::new::scaffold(&dir, name, o.native, &qbnex)?;
     if !o.quiet {
         println!("{} {} in {}", c(GOOD, "Created the package"), c(LABEL, name), c(LINK, dir.display()));
@@ -658,7 +659,8 @@ impl Ctx {
         match self.registry.package(name) {
             Ok(Some(info)) => {
                 for r in info.releases {
-                    let file = r.file_for(&self.platform).cloned();
+                    // --offline downloads nothing: only what is installed can be chosen
+                    let file = if self.o.offline { None } else { r.file_for(&self.platform).cloned() };
                     if let Some(c) = out.iter_mut().find(|c| precedence(&c.version, &r.version).is_eq()) {
                         c.file = file;
                         c.yanked = r.yanked;
@@ -678,7 +680,13 @@ impl Ctx {
         let qbnex = self.qbnex.clone();
         let platform = self.platform.clone();
         let env = Env { qbnex: &qbnex, platform: &platform, prefer };
-        let result = resolve::resolve(roots, &env, &mut |n| self.candidates(n));
+        let mut result = resolve::resolve(roots, &env, &mut |n| self.candidates(n));
+        // the registry copy saved in the last minutes may be older than a release just
+        // published: read it again before saying no version fits
+        if result.is_err() && self.registry.refresh() {
+            self.registry_note = None;
+            result = resolve::resolve(roots, &env, &mut |n| self.candidates(n));
+        }
         if let Some(note) = self.registry_note.take() {
             match &result {
                 Ok(_) => {
@@ -825,6 +833,10 @@ impl Ctx {
                 if unknown || !platforms.is_empty() {
                     platforms.insert(self.platform.clone(), rec.sha256.clone());
                 }
+            } else {
+                // a folder or zip of this computer: its copy holds this platform's libraries
+                // only, so another platform's copy is never held to its hash
+                platforms.insert(self.platform.clone(), rec.sha256.clone());
             }
             out.insert(
                 name.clone(),
@@ -868,19 +880,28 @@ impl Ctx {
     // ----- install -----
 
     fn install(&mut self) -> Res<()> {
-        let mut proj = self.project()?;
         if self.o.args.is_empty() {
-            let Some(p) = proj.as_mut() else {
+            if project::find(&self.cwd).is_none() {
                 return usage("name a package to install, or run qbit install in a project folder (one with qbnex.toml; qbit init makes one)");
-            };
+            }
+            // the project is read under the store lock: another qbit may be writing it
             let _lock = self.lock_store()?;
+            let mut proj = self.project()?;
+            let Some(p) = proj.as_mut() else {
+                return usage("run qbit install in a project folder (one with qbnex.toml)");
+            };
             return self.install_project(p);
         }
         let mut locals = Vec::new();
         let mut specs: Vec<(String, Option<Range>)> = Vec::new();
         for a in &self.o.args {
             let p = Path::new(a);
-            let looks_like_path = p.exists() || a.ends_with(".zip") || a.contains('/') || a.contains('\\') || a.starts_with('.');
+            // a bare name is a registry package even when a folder of that name is here
+            // (qbit new makes one): ./name installs the folder
+            let looks_like_path = a.ends_with(".zip") || a.contains('/') || a.contains('\\') || a.starts_with('.');
+            if !looks_like_path && p.join(crate::manifest::FILE).is_file() {
+                self.say(c(NOTE, format!("installing {a} from the registry; ./{a} installs the folder here")));
+            }
             if looks_like_path {
                 if !p.exists() {
                     return Err(Failure::Error(format!("there is no file or folder {a}")));
@@ -897,6 +918,7 @@ impl Ctx {
         }
 
         let _lock = self.lock_store()?;
+        let mut proj = self.project()?;
         let mut named = BTreeSet::new();
         let mut just_installed = BTreeSet::new();
         let mut roots = Vec::new();
@@ -929,8 +951,10 @@ impl Ctx {
         let picks = self.resolve(&roots, &prefer)?;
         // a package installed from a path just now was reported already
         let mention: BTreeSet<String> = named.difference(&just_installed).cloned().collect();
-        let installed = self.ensure(&picks, &mention)?;
+        let installed = self.ensure(&picks, &mention);
+        // what was put in the store is current even when a later package failed
         self.store.write_current()?;
+        let installed = installed?;
         if let Some(p) = proj.as_mut() {
             // before qbnex.toml changes, so a refused set leaves the project as it was
             self.check_modules(&installed)?;
@@ -1028,8 +1052,8 @@ impl Ctx {
             check_name(&n).map_err(Failure::Usage)?;
             targets.push((n, v));
         }
-        let mut proj = self.project()?;
         let _lock = self.lock_store()?;
+        let mut proj = self.project()?;
         let installed = self.store.installed();
 
         // which versions go
@@ -1116,8 +1140,9 @@ impl Ctx {
             println!("No packages are installed. Find some with: {}", c(LABEL, "qbit search <word>"));
         }
         let width = installed.keys().map(String::len).max().unwrap_or(0).max(8);
+        let current = self.store.current();
         for (name, versions) in &installed {
-            let cur = versions.last();
+            let cur = current.get(name);
             let shown: Vec<String> = versions.iter().map(|v| if Some(v) == cur { c(GOOD, format!("{v} (current)")) } else { c(NOTE, v) }).collect();
             let pin = lock.as_ref().and_then(|l| l.get(name)).map(|e| format!("  {}", c(LABEL, format!("locked {}", e.version)))).unwrap_or_default();
             println!("  {}{}{}{}", c(LABEL, name), " ".repeat(width - name.len() + 2), shown.join(", "), pin);
@@ -1138,8 +1163,8 @@ impl Ctx {
         if let Some(n) = &only {
             check_name(n).map_err(Failure::Usage)?;
         }
-        let mut proj = self.project()?;
         let _lock = self.lock_store()?;
+        let mut proj = self.project()?;
         if let Some(p) = proj.as_mut() {
             let deps = p.dependencies()?;
             let old = project::read_lock(&p.lock_path())?;
@@ -1155,8 +1180,9 @@ impl Ctx {
                 None => BTreeMap::new(),
             };
             let picks = self.resolve(&roots, &prefer)?;
-            let installed = self.ensure(&picks, &BTreeSet::new())?;
+            let installed = self.ensure(&picks, &BTreeSet::new());
             self.store.write_current()?;
+            let installed = installed?;
             self.report_changes(old.as_ref().map(|l| l.iter().map(|(n, e)| (n.clone(), e.version.clone())).collect()).unwrap_or_default(), &picks);
             self.write_project_lock(p, &installed, old.as_ref())?;
             return Ok(());
@@ -1172,13 +1198,57 @@ impl Ctx {
             return Ok(());
         }
         let mut all = BTreeMap::new();
+        // installed packages the registry cannot update: said after the changes
+        let mut notes = Vec::new();
         for n in &names {
-            let picks = self.resolve(&[Req { name: n.clone(), range: Range::any(), by: "qbit update".into() }], &BTreeMap::new())?;
-            self.ensure(&picks, &BTreeSet::new())?;
-            all.insert(n.clone(), picks[n].clone());
+            match self.registry.package(n) {
+                Ok(None) => {
+                    notes.push(format!("{n} is not in the registry {} any more: it stays installed (qbit remove {n} takes it out)", self.registry.source));
+                    continue;
+                }
+                Ok(Some(info)) => {
+                    if let (Some(newest), Some(cur)) = (info.releases.first(), current.get(n))
+                        && precedence(cur, &newest.version).is_gt()
+                    {
+                        notes.push(format!("{n} {cur} is newer than {}, the newest in the registry: it stays as it is", newest.version));
+                        continue;
+                    }
+                }
+                // the resolve below reports a registry that cannot be read
+                Err(_) => {}
+            }
+            // a pre-release is tried on purpose: update does not move it to a release
+            if current.get(n).is_some_and(|v| !v.pre.is_empty()) {
+                notes.push(format!("{n} {} is a pre-release: qbit install {n}@<version> picks another", current[n]));
+                continue;
+            }
+            let step = self
+                .resolve(&[Req { name: n.clone(), range: Range::any(), by: "qbit update".into() }], &BTreeMap::new())
+                .and_then(|picks| self.ensure(&picks, &BTreeSet::new()).map(|_| picks));
+            match step {
+                // the installed version was yanked: the highest installed one is what
+                // programs use, so it has to go before the one to use instead counts
+                Ok(picks) if current.get(n).is_some_and(|v| precedence(v, &picks[n].version).is_gt()) => {
+                    let (cur, good) = (&current[n], &picks[n].version);
+                    notes.push(format!("{n} {cur} was taken back (yanked); {good} is installed: qbit remove {n}@{cur} makes it the one in use"));
+                }
+                Ok(picks) => {
+                    all.insert(n.clone(), picks[n].clone());
+                }
+                Err(e) => {
+                    // what was updated before stays current
+                    self.store.write_current()?;
+                    return Err(Failure::Error(e));
+                }
+            }
         }
         self.store.write_current()?;
-        self.report_changes(current.into_iter().filter(|(n, _)| names.contains(n)).collect(), &all);
+        if !all.is_empty() || notes.is_empty() {
+            self.report_changes(current.into_iter().filter(|(n, _)| all.contains_key(n)).collect(), &all);
+        }
+        for note in notes {
+            self.say(c(WARN, note));
+        }
         Ok(())
     }
 
@@ -1207,6 +1277,10 @@ impl Ctx {
             return usage("give a word to search for");
         };
         let list = self.registry.list()?;
+        if list.is_empty() {
+            println!("The registry {} lists no packages yet.", self.registry.source);
+            return Ok(());
+        }
         let hits: Vec<_> = list.iter().filter(|l| l.name.contains(&word) || l.description.to_lowercase().contains(&word)).collect();
         if hits.is_empty() {
             println!("No package matches \"{word}\".");

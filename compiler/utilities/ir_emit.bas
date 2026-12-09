@@ -3247,7 +3247,16 @@ SUB IrCopyPackageLibs (exe$)
                 SYSTEM 1
             END IF
             dst$ = out$ + MID$(src$, _INSTRREV(src$, pathsep$) + 1)
-            fh = FREEFILE: OPEN src$ FOR BINARY AS #fh: a$ = SPACE$(LOF(fh)): GET #fh, , a$: CLOSE #fh
+            ON ERROR GOTO qberror_test
+            E = 0
+            fh = FREEFILE: OPEN src$ FOR BINARY AS #fh
+            IF E = 0 THEN a$ = SPACE$(LOF(fh)): GET #fh, , a$: CLOSE #fh
+            ON ERROR GOTO qberror
+            IF E THEN
+                PRINT
+                PRINT "Cannot read " + src$ + " of package " + nm$ + " " + v$ + ": run  qbit install " + nm$ + "  again"
+                SYSTEM 1
+            END IF
             libKey$ = CHR$(0) + MID$(src$, _INSTRREV(src$, pathsep$) + 1) + CHR$(0)
             IF os$ = "WIN" THEN libKey$ = UCASE$(libKey$)
             dup = (INSTR(libNames$, libKey$) > 0)
@@ -3267,8 +3276,19 @@ SUB IrCopyPackageLibs (exe$)
                 PRINT "Two packages the program uses have different libraries named " + MID$(src$, _INSTRREV(src$, pathsep$) + 1) + " (the second is in " + nm$ + " " + v$ + "): only one can go next to the program"
                 SYSTEM 1
             END IF
+            'a different file of this name is replaced: say so, it may be one of the user's own
+            IF _FILEEXISTS(dst$) AND QuietMode = 0 THEN PRINT "Replaced " + dst$ + " with the library of " + nm$ + " " + v$
             IrPrepareOutput dst$
-            fh = FREEFILE: OPEN dst$ FOR BINARY AS #fh: PUT #fh, , a$: CLOSE #fh
+            ON ERROR GOTO qberror_test
+            E = 0
+            fh = FREEFILE: OPEN dst$ FOR BINARY AS #fh
+            IF E = 0 THEN PUT #fh, , a$: CLOSE #fh
+            ON ERROR GOTO qberror
+            IF E THEN
+                PRINT
+                PRINT "Cannot write " + dst$ + " (is the disk full?)"
+                SYSTEM 1
+            END IF
             n = n + 1
         LOOP
     LOOP

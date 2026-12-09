@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.1
+
+- When the compiler says a module is in a package that is not installed, the
+  error has a quick fix (Ctrl+.) that runs `qbit install` in a terminal, in the
+  project folder (the nearest `qbnex.toml`) or the file's folder. qbit is the
+  one next to the compiler, else the one on PATH. It does not run in an
+  untrusted workspace.
+- On macOS, `QBNex: Run` with `-o Name.app` in `qbnex.compileArgs` runs the
+  program inside the app bundle (`Name.app/Contents/MacOS/Name`) instead of
+  saying the program "was not written by this compile".
+- Pressing Run again while the file still compiles no longer starts a second
+  compile and loses track of the first program's terminal.
+- The qbit quick fix is offered only on files on disk, and a second use in
+  one project shows the install that still runs instead of starting another.
+
 ## 1.1.0
 
 - The publisher is `thirawat27`: the extension id is `thirawat27.qbnex`.

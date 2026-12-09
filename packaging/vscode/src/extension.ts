@@ -8,8 +8,8 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
 import {
-    completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, outputPath, parseDiagnostics,
-    resolveCompiler, resolveTool, serialQueue, ToolCommand, writtenSince,
+    completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, findOnPath, outputPath, parseDiagnostics,
+    projectFolder, qbitInstallRequest, resolveCompiler, resolveTool, serialQueue, ToolCommand, writtenSince,
 } from './util';
 
 let client: LanguageClient | undefined;
@@ -18,6 +18,10 @@ let serverLog: vscode.LogOutputChannel;
 let diagnostics: vscode.DiagnosticCollection;
 /** The terminal each source file's program runs in (keyed by the file's URI). */
 const runTerminals = new Map<string, vscode.Terminal>();
+/** Files whose Run is compiling now: a second Run of one waits for nothing and does not start. */
+const runsInFlight = new Set<string>();
+/** The qbit terminal of each project folder, reused while its install still runs. */
+const qbitTerminals = new Map<string, vscode.Terminal>();
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
     output = vscode.window.createOutputChannel('QBNex');
@@ -30,10 +34,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         vscode.commands.registerCommand('qbnex.compile', () => compileCommand()),
         vscode.commands.registerCommand('qbnex.run', () => runCommand()),
         vscode.commands.registerCommand('qbnex.restartServer', () => restartServer(context)),
+        vscode.commands.registerCommand('qbnex.qbitInstall', (uri?: vscode.Uri, pkg?: string) => qbitInstall(uri, pkg)),
+        // a message that asks for `qbit install` (a package that is not installed) gets a quick fix
+        vscode.languages.registerCodeActionsProvider({ scheme: 'file', language: 'qbasic' }, {
+            provideCodeActions: (doc, _range, ctx) => ctx.diagnostics.flatMap((d) => {
+                const req = qbitInstallRequest(d.message);
+                if (!req || doc.isUntitled) {
+                    return [];
+                }
+                const title = req.pkg ? `Install the package ${req.pkg} with qbit` : 'Install the packages of qbnex.lock with qbit';
+                const a = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+                a.diagnostics = [d];
+                a.isPreferred = true;
+                a.command = { command: 'qbnex.qbitInstall', title, arguments: [doc.uri, req.pkg] };
+                return [a];
+            }),
+        }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
         vscode.window.onDidCloseTerminal((t) => {
-            for (const [key, term] of runTerminals) {
-                if (term === t) {
-                    runTerminals.delete(key);
+            for (const terms of [runTerminals, qbitTerminals]) {
+                for (const [key, term] of terms) {
+                    if (term === t) {
+                        terms.delete(key);
+                    }
                 }
             }
         }),
@@ -153,6 +175,53 @@ function toolCommand(context: vscode.ExtensionContext, setting: string, tool: st
             `QBNex: qbnex.${setting} is "${r.missingConfigured}", which does not exist; using ${[r.command.command, ...r.command.args].join(' ')} instead.`);
     }
     return r.command;
+}
+
+/**
+ * Runs `qbit install [pkg]` in a terminal: in the project folder of the file (the nearest
+ * qbnex.toml), else the file's folder. qbit is the one next to the compiler, else on PATH.
+ * Installing runs code from the registry, so not in an untrusted workspace.
+ */
+function qbitInstall(uri: vscode.Uri | undefined, pkg: string | undefined): void {
+    if (!vscode.workspace.isTrusted) {
+        void vscode.window.showErrorMessage('QBNex: packages are installed only in a trusted workspace.');
+        return;
+    }
+    const target = uri ?? vscode.window.activeTextEditor?.document.uri;
+    if (!target || target.scheme !== 'file') {
+        return;
+    }
+    const file = target.fsPath;
+    const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file);
+    const found = findCompiler(doc);
+    const name = 'qbit' + exeExtension(process.platform);
+    let qbit: string | undefined;
+    if ('path' in found) {
+        let compiler = found.path;
+        try {
+            compiler = fs.realpathSync(compiler);
+        } catch {
+            // the path as found
+        }
+        const next = path.join(path.dirname(compiler), name);
+        qbit = isFile(next) ? next : undefined;
+    }
+    qbit ??= findOnPath('qbit', process.platform, process.env, isFile);
+    if (!qbit) {
+        void vscode.window.showErrorMessage('QBNex: qbit was not found next to the compiler or on PATH; it comes with QBNex 2.x.');
+        return;
+    }
+    const cwd = projectFolder(path.dirname(file), process.platform, isFile) ?? path.dirname(file);
+    const old = qbitTerminals.get(cwd);
+    if (old && old.exitStatus === undefined) {
+        // the last install in this folder still runs: show it rather than start a second
+        old.show();
+        return;
+    }
+    old?.dispose();
+    const term = vscode.window.createTerminal({ name: 'qbit', cwd, shellPath: qbit, shellArgs: pkg ? ['install', pkg] : ['install'] });
+    qbitTerminals.set(cwd, term);
+    term.show();
 }
 
 /** Starts, restarts and stops the server one at a time: two that overlap each started a server and one was never stopped. */
@@ -377,6 +446,18 @@ async function runCommand(): Promise<void> {
         return;
     }
     const key = doc.uri.toString();
+    if (runsInFlight.has(key)) {
+        return;
+    }
+    runsInFlight.add(key);
+    try {
+        await runCompiled(doc, key);
+    } finally {
+        runsInFlight.delete(key);
+    }
+}
+
+async function runCompiled(doc: vscode.TextDocument, key: string): Promise<void> {
     await closeRunTerminal(key);
     const r = await compile(doc);
     if (r.code !== 0) {

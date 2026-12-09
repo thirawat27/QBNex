@@ -39,7 +39,7 @@ Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit inst
 | Command | What |
 | --- | --- |
 | `qbit install <name>[@range] ...` | Install packages from the registry, with the packages they need. A range is like npm's: `mlkit@^2`, `mlkit@2.x.x`, `mlkit@>=2 <3`. |
-| `qbit install <file.zip or folder>` | Install a package from this computer. |
+| `qbit install <file.zip or folder>` | Install a package from this computer. Write a folder as a path (`./mylib`): a bare name is always the registry's package. |
 | `qbit install` | In a project: install exactly what `qbnex.lock` lists (or pick versions for `qbnex.toml` and write the lock). |
 | `qbit remove <name>[@version]` | Remove a package, or one version of it. It refuses while another installed package needs it (`--force`). |
 | `qbit list` | The installed packages, and what the project pins. |
@@ -72,7 +72,8 @@ project. No administrator rights are needed.
 
 `QBNEX_PACKAGES` (or `--store`) puts it somewhere else; `qb` reads the same
 variable. Without a project, `qb` uses the newest installed version of each
-package.
+package (a pre-release only when nothing else is installed). Two packages it uses
+may not give a module of the same name: the build stops and names both.
 
 ## Projects: qbnex.toml and qbnex.lock
 
@@ -99,7 +100,7 @@ mlkit = "^2"
 packages they need and the SHA-256 of each file. Keep both in version control.
 On another computer, `qbit install` in the project folder installs exactly what
 the lock lists. `qb` finds the lock in the source file's folder or a folder
-above it, and uses the versions it names. When a version the lock names is not
+above it, up to the first folder with a `qbnex.toml`, and uses the versions it names. When a version the lock names is not
 installed, the build stops and says so.
 
 ## The registry

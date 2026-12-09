@@ -316,8 +316,38 @@ pub fn parse_index_file(text: &str, name: &str) -> Result<IndexFile, String> {
     Ok(f)
 }
 
+/// An index file as a qbit that may be older than the registry bot reads it: fields it does
+/// not know are left out, and so are the zips of platforms it does not know (a version
+/// with no zip left goes too). Writers (the bot, pack --index) keep the strict check.
+fn for_this_qbit(text: &str, name: &str) -> Result<String, String> {
+    use serde_json::Value;
+    const TOP: [&str; 6] = ["name", "description", "license", "homepage", "repository", "versions"];
+    const VERSION: [&str; 6] = ["version", "qbnex", "abi", "dependencies", "yanked", "files"];
+    const FILE: [&str; 3] = ["url", "sha256", "size"];
+    let mut v: Value = serde_json::from_str(text).map_err(|e| format!("{INDEX_DIR}/{name}.json is not a valid package entry: {e}"))?;
+    if let Some(top) = v.as_object_mut() {
+        top.retain(|k, _| TOP.contains(&k.as_str()));
+        if let Some(versions) = top.get_mut("versions").and_then(Value::as_array_mut) {
+            for ver in versions.iter_mut() {
+                let Some(o) = ver.as_object_mut() else { continue };
+                o.retain(|k, _| VERSION.contains(&k.as_str()));
+                if let Some(files) = o.get_mut("files").and_then(Value::as_object_mut) {
+                    files.retain(|plat, _| plat == "any" || crate::platform::is_known(plat));
+                    for file in files.values_mut() {
+                        if let Some(fo) = file.as_object_mut() {
+                            fo.retain(|k, _| FILE.contains(&k.as_str()));
+                        }
+                    }
+                }
+            }
+            versions.retain(|ver| ver.get("files").and_then(Value::as_object).is_none_or(|f| !f.is_empty()));
+        }
+    }
+    Ok(v.to_string())
+}
+
 pub fn parse_package(text: &str, name: &str, source: &Source) -> Result<PackageInfo, String> {
-    let f = parse_index_file(text, name)?;
+    let f = parse_index_file(&for_this_qbit(text, name)?, name)?;
     let mut info = PackageInfo { name: f.name, description: f.description, license: f.license, homepage: f.homepage, repository: f.repository, releases: Vec::new() };
     for v in f.versions {
         // checked by parse_index_file
@@ -376,6 +406,10 @@ pub struct Registry {
     packages: RefCell<BTreeMap<String, Option<PackageInfo>>>,
     /// Set when a file came from the cache because the network failed.
     pub stale: RefCell<Option<String>>,
+    /// Set by `refresh`: saved copies are not used however new they are.
+    fresh: std::cell::Cell<bool>,
+    /// Whether a file this run read came from a saved copy that was new enough.
+    pub from_cache: std::cell::Cell<bool>,
 }
 
 impl Registry {
@@ -385,7 +419,16 @@ impl Registry {
             Source::Url(u) => Some(cache_root.join(&net::sha256_hex(u.as_bytes())[..16])),
             Source::Dir(_) => None,
         };
-        Registry { source, http, cache, offline, packages: RefCell::new(BTreeMap::new()), stale: RefCell::new(None) }
+        Registry {
+            source,
+            http,
+            cache,
+            offline,
+            packages: RefCell::new(BTreeMap::new()),
+            stale: RefCell::new(None),
+            fresh: std::cell::Cell::new(false),
+            from_cache: std::cell::Cell::new(false),
+        }
     }
 
     /// The text of `rel` (a `/` path in the registry), `None` when it does not exist.
@@ -410,9 +453,10 @@ impl Registry {
         let cached = self.cache.as_ref().map(|c| rel.split('/').fold(c.clone(), |p, part| p.join(part)));
         let age = cached.as_ref().and_then(|c| std::fs::metadata(c).ok()).and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok());
         if let Some(c) = &cached
-            && (self.offline || age.is_some_and(|a| a < CACHE_TTL))
+            && (self.offline || (!self.fresh.get() && age.is_some_and(|a| a < CACHE_TTL)))
             && let Ok(t) = std::fs::read_to_string(c)
         {
+            self.from_cache.set(true);
             return Ok(Some(t));
         }
         if self.offline {
@@ -443,6 +487,18 @@ impl Registry {
                 None => Err(format!("cannot read the package registry: {e}")),
             },
         }
+    }
+
+    /// Reads the registry again from the network, not from copies saved in the last
+    /// minutes: for a release published since. False when there is nothing to read again.
+    pub fn refresh(&self) -> bool {
+        if self.offline || self.cache.is_none() || !self.from_cache.get() {
+            return false;
+        }
+        self.fresh.set(true);
+        self.from_cache.set(false);
+        self.packages.borrow_mut().clear();
+        true
     }
 
     /// One package, or `None` when the registry has no such package.
@@ -566,6 +622,23 @@ mod tests {
         assert_eq!(r.dependencies["dataframe"].to_string(), "^2.0");
     }
 
+    /// What a newer registry bot may write: a field this qbit does not know, and a platform
+    /// it does not know. The package still installs; only the unknown platform's zips go.
+    #[test]
+    fn an_index_from_a_newer_bot_still_reads() {
+        let text = format!(
+            r#"{{"name":"ai","signed":"x","versions":[
+            {{"version":"1.0.0","files":{{"linux-riscv64":{{"url":"r.zip","sha256":"{SHA}","size":3}}}}}},
+            {{"version":"1.1.0","provenance":"y","files":{{"windows-x64":{{"url":"w.zip","sha256":"{SHA}","size":3,"mirror":"z"}},
+                "linux-riscv64":{{"url":"r.zip","sha256":"{SHA}","size":3}}}}}}]}}"#
+        );
+        let src = Source::parse("https://raw.example.com/o/reg/main").unwrap();
+        let ai = parse_package(&text, "ai", &src).unwrap();
+        assert_eq!(ai.releases.len(), 1, "a version with only unknown platforms is left out");
+        assert_eq!(ai.releases[0].files.keys().collect::<Vec<_>>(), ["windows-x64"]);
+        assert!(parse_index_file(&text, "ai").is_err(), "the bot's own check stays strict");
+    }
+
     #[test]
     fn a_folder_registry_resolves_relative_urls_to_files() {
         let src = Source::Dir(PathBuf::from("reg"));
@@ -578,11 +651,11 @@ mod tests {
     fn bad_entries_are_refused() {
         let src = Source::Url("https://x/".into());
         assert!(parse_package("{", "ai", &src).unwrap_err().contains("not a valid package entry"));
-        assert!(parse_package(&sample().replace("\"description\"", "\"descr\""), "ai", &src).unwrap_err().contains("unknown field"));
+        assert!(parse_index_file(&sample().replace("\"description\"", "\"descr\""), "ai").unwrap_err().contains("unknown field"));
         assert!(parse_package(&sample(), "nn", &src).unwrap_err().contains("for the package ai"));
         assert!(parse_package(&sample().replace(SHA, "abc"), "ai", &src).unwrap_err().contains("sha256"));
         assert!(parse_package(&sample().replace("zips/ai-2.0.0.zip", "http://x/a.zip"), "ai", &src).unwrap_err().contains("not https"));
-        assert!(parse_package(&sample().replace("linux-x64", "linux-x86"), "ai", &src).unwrap_err().contains("not a platform"));
+        assert!(parse_index_file(&sample().replace("linux-x64", "linux-x86"), "ai").unwrap_err().contains("not a platform"));
         for escape in ["../x.zip", "a/../../x.zip", "/../x.zip", "C:/x.zip", "a\\\\x.zip"] {
             let text = sample().replace("zips/ai-2.0.0.zip", escape);
             assert!(parse_package(&text, "ai", &src).unwrap_err().contains("outside the registry"), "{escape}");
