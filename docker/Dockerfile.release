@@ -22,11 +22,12 @@ ARG TARGETARCH
 COPY bundle-${TARGETARCH}/ /app/
 
 # Launchers on PATH that call /app/qb by its full path, so it finds its files.
-# `qbnex` is the product-name alias of `qb`.
+# `qbnex` is the product-name alias of `qb`; qbit is the package manager.
 RUN rm -f /app/qbnex && \
     printf '#!/bin/sh\nexec /app/qb "$@"\n' > /usr/local/bin/qb && \
     chmod +x /usr/local/bin/qb && \
-    ln -s qb /usr/local/bin/qbnex
+    ln -s qb /usr/local/bin/qbnex && \
+    ln -s /app/qbit /usr/local/bin/qbit
 
 # Run as a non-root user. The compiler writes /app/target (build folders,
 # qb-config.ini) next to itself, so that folder and /project belong to the user.

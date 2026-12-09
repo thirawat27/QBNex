@@ -280,10 +280,10 @@ jobs:
         shell: cmd
         run: call scripts\selfhost_fixpoint.cmd
 
-      # qb web needs its packer in the bundle (the release build makes all the tools)
-      - name: Build qb web packer
+      # the bundle holds every tool, as a release does
+      - name: Build developer tools
         shell: bash
-        run: cargo build --locked --release -p qb-web-pack
+        run: cargo build --locked --release -p qb-fmt -p qb-lsp -p qb-dap -p qb-web-pack -p qb-update -p qb-qbit
 
       - name: Stage portable bundle (Unix)
         if: runner.os != 'Windows'

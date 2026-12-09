@@ -6,7 +6,7 @@ import { test } from 'node:test';
 const require = createRequire(import.meta.url);
 const {
     completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, findOnPath, outputPath, parseDiagnostics,
-    resolveCompiler, resolveTool, writtenSince,
+    resolveCompiler, resolveTool, serialQueue, writtenSince,
 } = require('../out/util.js');
 
 /** An `exists` that knows only these files (Windows names ignore case). */
@@ -121,4 +121,23 @@ test('debug configuration defaults', () => {
     const c = completeDebugConfig({ type: 'qbnex', request: 'launch', name: 'x', program: 'b.bas', compiler: 'qbnex' }, 'a.bas', 'qb');
     assert.equal(c.program, 'b.bas');
     assert.equal(c.compiler, 'qbnex');
+});
+
+test('server starts and stops do not overlap', async () => {
+    const queue = serialQueue();
+    const log = [];
+    const task = (name, ms) => async () => {
+        log.push(`${name} begins`);
+        await new Promise((r) => setTimeout(r, ms));
+        log.push(`${name} ends`);
+    };
+    const first = queue(task('start', 20));
+    const failing = queue(async () => {
+        throw new Error('no server');
+    });
+    const last = queue(task('restart', 0));
+    await first;
+    await assert.rejects(failing);
+    await last;
+    assert.deepEqual(log, ['start begins', 'start ends', 'restart begins', 'restart ends']);
 });

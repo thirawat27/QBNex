@@ -37,27 +37,43 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git init -q --object-format=sha256 .
+          git init -q .
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git fetch -q origin "+refs/heads/main:refs/remotes/origin/main"
           git checkout -q -B main origin/main
 
+      # the zip is used only when its SHA-256 is the one the release's checksum list gives
       - name: Get qbit
         id: qbit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/qbit"
+          d="$RUNNER_TEMP/qbit"
+          mkdir -p "$d"
           # the QBNex releases carry qbit from the one after 2.2.0 on; until then there is nothing to do
-          if ! gh release download --repo "$QBIT_REPO" --pattern 'qbit-*-linux-x64.zip' --dir "$RUNNER_TEMP/qbit"; then
+          gh release download --repo "$QBIT_REPO" --pattern 'qbit-*-linux-x64.zip' --pattern 'SHA256SUMS.txt' --pattern 'qbit-*-SHA256SUMS.txt' --dir "$d" || true
+          cd "$d"
+          if ! compgen -G 'qbit-*-linux-x64.zip' > /dev/null; then
             echo "::notice::The newest release of $QBIT_REPO has no qbit yet; the index is left as it is."
             echo "ready=0" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          zips=(qbit-*-linux-x64.zip)
+          sums=(*SHA256SUMS.txt)
+          if [ "${#zips[@]}" -ne 1 ] || [ ! -f "${zips[0]}" ] || [ ! -f "${sums[0]}" ]; then
+            echo "::error::The newest $QBIT_REPO release needs one qbit-*-linux-x64.zip and its SHA256SUMS.txt"
+            exit 1
+          fi
+          want=$(awk -v f="${zips[0]}" '$2 == f || $2 == "*" f { print tolower($1) }' "${sums[@]}" | sort -u)
+          got=$(sha256sum "${zips[0]}" | cut -d' ' -f1)
+          if [ -z "$want" ] || [ "$want" != "$got" ]; then
+            echo "::error::${zips[0]} does not match the checksum list of its release; it is not used"
+            exit 1
+          fi
+          unzip -q "${zips[0]}" -d "$d"
+          chmod +x "$d/qbit"
+          echo "$d" >> "$GITHUB_PATH"
           echo "ready=1" >> "$GITHUB_OUTPUT"
-          unzip -q "$RUNNER_TEMP"/qbit/qbit-*-linux-x64.zip -d "$RUNNER_TEMP/qbit"
-          chmod +x "$RUNNER_TEMP/qbit/qbit"
-          echo "$RUNNER_TEMP/qbit" >> "$GITHUB_PATH"
 
       - name: Refresh the index
         id: refresh

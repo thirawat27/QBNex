@@ -38,7 +38,7 @@ Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit inst
 
 | Command | What |
 | --- | --- |
-| `qbit install <name>[@range] ...` | Install packages from the registry, with the packages they need. A range is like npm's: `ai@^2.2`, `ai@~2.2.1`, `ai@>=2.0 <3`, `ai@2.2.0`. |
+| `qbit install <name>[@range] ...` | Install packages from the registry, with the packages they need. A range is like npm's: `mlkit@^2`, `mlkit@2.x.x`, `mlkit@>=2 <3`. |
 | `qbit install <file.zip or folder>` | Install a package from this computer. |
 | `qbit install` | In a project: install exactly what `qbnex.lock` lists (or pick versions for `qbnex.toml` and write the lock). |
 | `qbit remove <name>[@version]` | Remove a package, or one version of it. It refuses while another installed package needs it (`--force`). |
@@ -81,7 +81,7 @@ computer and every day:
 
 ```text
 qbit init
-qbit install mlkit@^2.2
+qbit install mlkit@^2
 ```
 
 `qbnex.toml` lists what the project needs (you may edit it):
@@ -92,7 +92,7 @@ name = "mygame"
 version = "0.1.0"
 
 [dependencies]
-ai = "^2.2.0"
+mlkit = "^2"
 ```
 
 `qbnex.lock` is written by qbit: the exact version of every package, with the
@@ -131,7 +131,7 @@ name = "mylib"
 version = "0.1.0"
 description = "What it does"
 license = "MIT"
-qbnex = ">=2.2.0"
+qbnex = ">=2"
 abi = 1
 repository = "https://github.com/you/mylib"
 
@@ -139,7 +139,7 @@ repository = "https://github.com/you/mylib"
 mylib = "bas/mylib.bas"
 
 [dependencies]
-dataframe = "^2.2"
+dataframe = "^2"
 
 [libs]
 windows-x64 = ["lib/windows-x64/qb_mylib.dll"]

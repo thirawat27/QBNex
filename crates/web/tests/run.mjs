@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { QBNex, compileWasm, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE } from '../www/qbnex.js';
-import { normalizeBundle, loadBundle, mergeSaved, applyChanges, pathKey, decodeBase64, MemoryStore } from '../www/player.js';
+import { normalizeBundle, loadBundle, mergeSaved, applyChanges, pathKey, decodeBase64, MemoryStore, IdbStore, wasmModule } from '../www/player.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../../..');
@@ -304,6 +304,25 @@ const bytesOf = (s) => new TextEncoder().encode(s);
   check('compile once', (await compileWasm(mod)) === mod);
   const q = await QBNex.load(mod);
   check('load from module', q.run(fixture('hello')).status === 0);
+}
+
+// a failed load is not kept: "Try again" loads anew
+{
+  const rejects = (p) => p.then(() => false, () => true);
+  check('wasm failure', await rejects(wasmModule(new Uint8Array([1, 2, 3]))));
+  check('wasm retry', (await wasmModule(readFileSync(wasmPath))) instanceof WebAssembly.Module);
+  let opens = 0;
+  const idb = {
+    open() {
+      const rq = { error: new Error('blocked'), result: 'db' };
+      const ok = ++opens > 1;
+      queueMicrotask(() => (ok ? rq.onsuccess() : rq.onerror()));
+      return rq;
+    },
+  };
+  const store = new IdbStore('t', idb);
+  check('idb failure', await rejects(store.open()));
+  check('idb retry', (await store.open().catch(() => null)) === 'db' && opens === 2, opens);
 }
 
 // a frame that shows the same screen is not sent again

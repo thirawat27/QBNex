@@ -60,6 +60,16 @@ if [ ! -f "\$dest/.qbnex-appimage" ]; then
     [ "\$old" = "\$dest" ] || rm -rf "\$old"
   done
 fi
+# qb and the package manager qbit are both on PATH of what runs from here
+export PATH="\$dest:\$PATH"
+# qbit: \`QBNex.AppImage qbit ...\`, or a link to the AppImage named qbit
+case "\$(basename "\${ARGV0:-qb}")" in
+  qbit) exec "\$dest/qbit" "\$@" ;;
+esac
+if [ "\${1:-}" = qbit ]; then
+  shift
+  exec "\$dest/qbit" "\$@"
+fi
 exec "\$dest/qb" "\$@"
 EOF
 chmod +x "$app/AppRun"

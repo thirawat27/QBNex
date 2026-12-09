@@ -63,14 +63,16 @@ COPY --chown=qbnex:qbnex bootstrap/ ./bootstrap/
 COPY --chown=qbnex:qbnex compiler/ ./compiler/
 COPY --chown=qbnex:qbnex scripts/ ./scripts/
 
-# Build qb-exec, pack bootstrap/qbnex.qir into qb-stage0, self-host ./qb
-RUN sh ./scripts/setup_lnx.sh
+# Build qb-exec, pack bootstrap/qbnex.qir into qb-stage0, self-host ./qb, build ./qbit
+# (without installing packages: `qbit install` in the container does that)
+RUN QBNEX_SKIP_PACKAGES=1 sh ./scripts/setup_lnx.sh
 
 # Launchers on PATH that call /app/qb by its full path, so it finds /app/crates
 USER root
 RUN printf '#!/bin/sh\nexec /app/qb "$@"\n' > /usr/local/bin/qb && \
     chmod +x /usr/local/bin/qb && \
-    ln -sf qb /usr/local/bin/qbnex
+    ln -sf qb /usr/local/bin/qbnex && \
+    ln -sf /app/qbit /usr/local/bin/qbit
 USER qbnex
 
 # Set working directory for user projects

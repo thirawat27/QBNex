@@ -17,7 +17,7 @@ $Rules = @(
        Keywords = '\bbootstrap\b|qbnex\.qir|fixpoint|self-?host' }
     @{ Label = 'area: runtime';      Color = '0e8a16'; Description = 'The runtime library programs link against'; Paths = @('crates/runtime/*')
        Keywords = '\bruntime\b|graphics|_newimage|\bscreen\s+\d|\bsound\b|\baudio\b|keyboard|\bmouse\b|\bfont\b|\bwindow\b|\bON TIMER\b' }
-    @{ Label = 'area: gpu';          Color = '7057ff'; Description = 'GPU drawing and compute in the runtime'; Paths = @('crates/runtime/gpu/*', 'crates/runtime/ml/*')
+    @{ Label = 'area: gpu';          Color = '7057ff'; Description = 'GPU drawing and compute in the runtime'; Paths = @('crates/runtime/gpu/*')
        Keywords = '\bgpu\b|opengl|vulkan|\bmetal\b|wgpu|\bshader' }
     @{ Label = 'area: engine';       Color = '006b75'; Description = 'The VM, the JIT and native executables'; Paths = @('crates/engine/*')
        Keywords = '\bvm\b|\bjit\b|cranelift|native (exe|executable|build)|segfault|stack overflow|declare library' }

@@ -290,3 +290,12 @@ export function completeDebugConfig(cfg: DebugConfig, activeFile: string | undef
     }
     return out;
 }
+
+/** Runs tasks one at a time, in the order given; one that fails does not stop the next. */
+export function serialQueue(): (task: () => Promise<void>) => Promise<void> {
+    let last: Promise<void> = Promise.resolve();
+    return (task) => {
+        last = last.catch(() => undefined).then(task);
+        return last;
+    };
+}

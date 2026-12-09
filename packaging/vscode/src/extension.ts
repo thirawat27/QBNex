@@ -9,7 +9,7 @@ import * as vscode from 'vscode';
 import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
 import {
     completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, outputPath, parseDiagnostics,
-    resolveCompiler, resolveTool, ToolCommand, writtenSince,
+    resolveCompiler, resolveTool, serialQueue, ToolCommand, writtenSince,
 } from './util';
 
 let client: LanguageClient | undefined;
@@ -88,11 +88,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }
         }),
     );
-    await startServer(context);
+    // in the queue too: a setting changed while it starts restarts it afterwards
+    await serverTasks(() => startServer(context));
 }
 
 export async function deactivate(): Promise<void> {
-    await stopServer();
+    await serverTasks(stopServer);
 }
 
 function config(): vscode.WorkspaceConfiguration {
@@ -154,17 +155,14 @@ function toolCommand(context: vscode.ExtensionContext, setting: string, tool: st
     return r.command;
 }
 
-let restarting: Promise<void> = Promise.resolve();
+/** Starts, restarts and stops the server one at a time: two that overlap each started a server and one was never stopped. */
+const serverTasks = serialQueue();
 
-/** One restart at a time: two that overlap each started a server and one was never stopped. */
 function restartServer(context: vscode.ExtensionContext): Promise<void> {
-    restarting = restarting
-        .catch(() => undefined)
-        .then(async () => {
-            await stopServer();
-            await startServer(context);
-        });
-    return restarting;
+    return serverTasks(async () => {
+        await stopServer();
+        await startServer(context);
+    });
 }
 
 async function startServer(context: vscode.ExtensionContext): Promise<void> {

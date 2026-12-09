@@ -84,7 +84,10 @@ function start(source) {
   ready ||= QBNex.load(source(), hooks).then((q) => {
     qb = q;
     postMessage({ type: 'ready' });
-  }).catch((e) => postMessage({ type: 'fatal', message: String((e && e.message) || e) }));
+  }).catch((e) => {
+    ready = null; // a failure is not kept: the next run tries again
+    postMessage({ type: 'fatal', message: String((e && e.message) || e) });
+  });
   return ready;
 }
 

@@ -37,7 +37,7 @@ Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit inst
 
 | คำสั่ง | ทำอะไร |
 | --- | --- |
-| `qbit install <ชื่อ>[@ช่วงเวอร์ชัน] ...` | ติดตั้งจาก registry พร้อม package ที่ต้องใช้ด้วย ช่วงเวอร์ชันเขียนแบบ npm: `ai@^2.2`, `ai@~2.2.1`, `ai@>=2.0 <3`, `ai@2.2.0` |
+| `qbit install <ชื่อ>[@ช่วงเวอร์ชัน] ...` | ติดตั้งจาก registry พร้อม package ที่ต้องใช้ด้วย ช่วงเวอร์ชันเขียนแบบ npm: `mlkit@^2`, `mlkit@2.x.x`, `mlkit@>=2 <3` |
 | `qbit install <ไฟล์.zip หรือโฟลเดอร์>` | ติดตั้ง package จากเครื่องนี้ |
 | `qbit install` | ในโปรเจกต์: ติดตั้งตรงตามที่ `qbnex.lock` ระบุ (หรือเลือกเวอร์ชันตาม `qbnex.toml` แล้วเขียน lock) |
 | `qbit remove <ชื่อ>[@เวอร์ชัน]` | ถอน package หรือถอนเฉพาะเวอร์ชันนั้น จะไม่ยอมถ้า package อื่นที่ติดตั้งยังต้องใช้ (`--force`) |
@@ -76,7 +76,7 @@ Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit inst
 
 ```text
 qbit init
-qbit install mlkit@^2.2
+qbit install mlkit@^2
 ```
 
 `qbnex.toml` บอกว่าโปรเจกต์ต้องใช้อะไร (แก้เองได้):
@@ -87,7 +87,7 @@ name = "mygame"
 version = "0.1.0"
 
 [dependencies]
-ai = "^2.2.0"
+mlkit = "^2"
 ```
 
 `qbnex.lock` เขียนโดย qbit: เวอร์ชันที่แน่นอนของทุก package รวม package ที่มันต้องใช้
@@ -124,7 +124,7 @@ name = "mylib"
 version = "0.1.0"
 description = "ทำอะไร"
 license = "MIT"
-qbnex = ">=2.2.0"
+qbnex = ">=2"
 abi = 1
 repository = "https://github.com/you/mylib"
 
@@ -132,7 +132,7 @@ repository = "https://github.com/you/mylib"
 mylib = "bas/mylib.bas"
 
 [dependencies]
-dataframe = "^2.2"
+dataframe = "^2"
 
 [libs]
 windows-x64 = ["lib/windows-x64/qb_mylib.dll"]

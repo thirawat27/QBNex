@@ -41,6 +41,7 @@ run_web() {
 "$pkg" --yes --no-path --no-menu --dir "$dir"
 [ "$(cat "$dir/notes.txt")" = mine ] || { echo "install touched the user's file"; exit 1; }
 "$dir/qb" --version
+QBIT_NO_UPDATE_CHECK=1 "$dir/qbit" --version
 run_hello
 run_web
 echo "first install: ok"

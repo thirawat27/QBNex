@@ -59,7 +59,9 @@ jobs:
         run: docker build -f docker/Dockerfile -t qbnex:ci .
 
       - name: qb runs in the image
-        run: docker run --rm qbnex:ci qb --version
+        run: |
+          docker run --rm qbnex:ci qb --version
+          docker run --rm -e QBIT_NO_UPDATE_CHECK=1 qbnex:ci qbit --version
 
       # As in the README: compile into the mounted folder as the image's user (uid 1000).
       - name: Compile and run a program in the image
@@ -147,6 +149,7 @@ jobs:
             echo "::group::$platform"
             docker buildx build --platform "$platform" --load -t "qbnex:check-$arch" "$CONTEXT"
             docker run --rm --platform "$platform" "qbnex:check-$arch" qb --version
+            docker run --rm --platform "$platform" -e QBIT_NO_UPDATE_CHECK=1 "qbnex:check-$arch" qbit --version
             work="$RUNNER_TEMP/hello-$arch"
             mkdir -p "$work"
             printf '$CONSOLE:ONLY\nPRINT "hello from docker"\n' > "$work/hello.bas"

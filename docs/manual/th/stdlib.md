@@ -51,7 +51,7 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 [รุ่นเว็บ](web.md) ส่วนโมดูลที่เขียนด้วย BASIC ใช้ได้ทั้งในโปรแกรม native และในรุ่นเว็บ
 
 โมดูล AI (`tensor`, `nn`, `ml`, `vision`, `onnx`, `llm`, `ai`, `dfai`) และ
-`dataframe` ไม่ได้อยู่ในตัวคอมไพเลอร์ แต่เป็น [package](packages.md) ชื่อ `ai` และ
+`dataframe` ไม่ได้อยู่ในตัวคอมไพเลอร์ แต่เป็น [package](packages.md) ชื่อ `mlkit` และ
 `dataframe` ติดตั้งครั้งเดียวด้วย `qbit install mlkit dataframe` แล้ว import แบบเดียวกัน
 คำอธิบายยังอยู่ในหน้านี้ โปรแกรมที่ import โมดูลเหล่านี้จะได้ไฟล์ไลบรารีของ package
 (`qb_mlkit.dll`, `libqb_mlkit.so`, `libqb_mlkit.dylib`) คัดลอกไปวางข้างโปรแกรมที่ build

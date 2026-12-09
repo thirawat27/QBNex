@@ -168,7 +168,10 @@ export class IdbStore {
       const rq = this.idb.open(this.name, 1);
       rq.onupgradeneeded = () => rq.result.createObjectStore('files');
       rq.onsuccess = () => resolve(rq.result);
-      rq.onerror = () => reject(rq.error);
+      rq.onerror = () => {
+        this.db = null; // a failure is not kept: the next call tries again
+        reject(rq.error);
+      };
     });
     return this.db;
   }
@@ -206,10 +209,15 @@ export class IdbStore {
 // the names `qb_web.wasm` and `worker.js`: the runtime files are named exactly so here,
 // relative to the page (no URLs computed from import.meta.url).
 const modules = new Map();
-/** qb_web.wasm compiled once per page and source. */
-function wasmModule(source) {
+/** qb_web.wasm compiled once per page and source; a failed load is tried again next time. */
+export function wasmModule(source) {
   const key = typeof source === 'string' ? source : 'inline';
-  if (!modules.has(key)) modules.set(key, compileWasm(typeof source === 'string' ? fetch(source) : source));
+  if (!modules.has(key)) {
+    modules.set(key, compileWasm(typeof source === 'string' ? fetch(source) : source).catch((e) => {
+      modules.delete(key);
+      throw e;
+    }));
+  }
   return modules.get(key);
 }
 

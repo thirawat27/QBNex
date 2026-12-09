@@ -125,6 +125,7 @@ Developer reference (QIR format, deviations from QB64, `DECLARE LIBRARY` and `_F
   - [Homebrew (macOS and Linux)](#homebrew-macos-and-linux)
   - [Build from Source](#build-from-source)
   - [Docker](#docker)
+- [Packages](#packages)
 - [Quick Start](#quick-start)
 - [Usage Guide](#usage-guide)
   - [Basic Compilation](#basic-compilation)
@@ -338,6 +339,22 @@ docker run --rm -v "$(pwd)":/project ghcr.io/thirawat27/qbnex qb yourfile.bas -o
 To build the image from source instead: `docker build -f docker/Dockerfile -t qbnex .`
 
 See the [Docker Guide](#docker-guide) below.
+
+---
+
+## Packages
+
+`qbit`, the package manager, comes with the release bundles, the installer and the Docker
+image, next to `qb`. The AI modules and `dataframe` are packages:
+
+```text
+qbit install mlkit dataframe
+```
+
+A program then imports them like the standard library (`'$IMPORT:'tensor'`). A project
+can pin its versions in `qbnex.toml` and `qbnex.lock`. Commands, the registry and how to
+publish a package: [packages manual](docs/manual/en/packages.md)
+([ไทย](docs/manual/th/packages.md)).
 
 ---
 
@@ -2237,7 +2254,7 @@ QBNex/
 - **`docs.yml`** (pushes and pull requests that change `README.md`, `docs/` or `tests/docs/`): runs `tests/docs/check_docs.ps1`, so every BASIC block of the README and the manual still compiles and prints what it shows. `ci.yml` skips pushes that only change prose.
 - **`extension.yml`** (changes to `packaging/vscode/` or `crates/compiler/syntax/`): `npm ci`, `npm audit`, `npm test` of the VS Code extension, and a check that `syntaxes/qbasic.tmLanguage.json` is what `npm run grammar` generates.
 - **`extension-publish.yml`** (tags `extension-v*`): tests and packages the VS Code extension once and publishes that `.vsix` to the Visual Studio Marketplace and Open VSX (secrets `VSCE_PAT`, `OVSX_PAT`; see `packaging/vscode/PUBLISHING.md`). It makes no GitHub Release, so `qb update` keeps finding the compiler releases.
-- **`docker.yml`** (changes to `docker/`): validates `docker/docker-compose.yml`, builds `docker/Dockerfile`, runs `qb --version` in the image and compiles and runs a hello program as the image's user (uid 1000).
+- **`docker.yml`** (changes to `docker/`): validates `docker/docker-compose.yml`, builds `docker/Dockerfile`, runs `qb --version` and `qbit --version` in the image and compiles and runs a hello program as the image's user (uid 1000).
 
 There are no 32-bit Windows builds.
 
@@ -2254,7 +2271,7 @@ Or let the release script do all of it: double-click `scripts/release.bat` on Wi
 
 ```bash
 scripts\release.bat
-scripts\release.bat -QBNex 2.2.0 -Extension 1.0.1 -DryRun
+scripts\release.bat -QBNex <version> -Extension <version> -DryRun
 ```
 
 ---

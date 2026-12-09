@@ -37,6 +37,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `QB_PROFILE` names the `$INCLUDE` file and its line for a statement inside an included file (`utilities\parsing.bas line 1702`), instead of the line of the `$INCLUDE` in the main file.
 - VS Code extension: the publisher is `thirawat27` (extension id `thirawat27.qbnex`). The README is longer and written for people who use the extension: a first program, every command and key, the snippets, `settings.json` and `launch.json` examples, how the tools are found, and troubleshooting. How to build and publish the extension moved to `PUBLISHING.md`, which is not shipped in the package.
 
+### Fixed
+
+- Debugger: a large array no longer shows its elements twice in the Variables view, and one byte that is not UTF-8 in a program's output no longer garbles the Thai text around it in the Debug Console.
+- Language server: Find All References keeps to the scope of a variable and to the member of a record type, as Go to Definition does; a long line with many errors no longer stalls it; internal helpers of the AI packages are gone from completion and hover.
+- VS Code extension: changing a setting while the language server starts no longer leaves two servers running.
+- Web player: "Try again" works after a failed load, and Ctrl+R and Ctrl+W reach the browser in the demo page.
+- The AppImage (`QBNex.AppImage qbit ...`) and the Docker images have `qbit`, and the `qbit` download zips carry the license and third-party notices.
+- Third-party notices include the Chromium license of the accessibility crates (`licenses/license_chromium.txt`).
+
 ## [2.2.0] - 2026-12-06
 
 ### Added

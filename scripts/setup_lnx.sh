@@ -13,7 +13,7 @@
 # Variables: QBNEX_QB_EXEC (prebuilt runner), QBNEX_RUST_TARGET, QBNEX_BOOTSTRAP, QBNEX_QIR_PACK (ir|native),
 # QBNEX_STAGE1_ARGS, QBNEX_SKIP_SELFHOST=1, QBNEX_KEEP_STAGE0=1, QBNEX_GPU=0 (runner without the GPU feature),
 # QBNEX_PACK=0 (no packed runners: every program carries a copy of qb-exec),
-# QBNEX_SKIP_PACKAGES=1 (do not build qbit and the packages, nor install them).
+# QBNEX_SKIP_PACKAGES=1 (do not install the packages mlkit and dataframe; qbit is built either way).
 
 set -eu
 
@@ -116,7 +116,7 @@ rm -rf "$SMOKE"
 
 # The package manager qbit goes next to qb. The packages mlkit and dataframe live in
 # their own repositories; qbit installs them from the registry when it can (a machine
-# without internet gets a note). QBNEX_SKIP_PACKAGES=1 or QBNEX_CI=1 skips that step.
+# without internet gets a note). QBNEX_SKIP_PACKAGES=1 or QBNEX_CI=1 skips the install.
 if command -v cargo >/dev/null 2>&1; then
   echo "Building the package manager 'qbit'"
   cargo build --release --locked -p qb-qbit --target-dir target

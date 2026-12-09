@@ -45,9 +45,10 @@ WORKDIR /app
 # Copy source code (build context is the repository root, see docker-compose.yml)
 COPY . .
 
-# Build QBNex compiler
+# Build QBNex compiler and qbit. Packages are not installed: this stage's package
+# store does not go into the image.
 RUN chmod +x scripts/setup_lnx.sh && \
-    ./scripts/setup_lnx.sh
+    QBNEX_SKIP_PACKAGES=1 ./scripts/setup_lnx.sh
 
 # Runtime stage
 FROM ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b03b66881c AS runtime
@@ -67,15 +68,18 @@ RUN apt-get update && apt-get install -y \
 # Copy the compiler from the base stage. It looks for crates/ (the QIR runner)
 # next to itself and reads the standard library from compiler/.
 COPY --from=base /app/qb /app/qb
+COPY --from=base /app/qbit /app/qbit
 COPY --from=base /app/crates/engine/exec/bin /app/crates/engine/exec/bin
 COPY --from=base /app/compiler /app/compiler
 COPY --from=base /app/LICENSE /app/LICENSE
+COPY --from=base /app/LICENSE-EXCEPTION.txt /app/NOTICE.txt /app/
 COPY --from=base /app/licenses /app/licenses
 # Launchers on PATH that call /app/qb by its full path, so it finds /app/crates.
-# `qbnex` is the product-name alias of `qb`.
+# `qbnex` is the product-name alias of `qb`; qbit is the package manager.
 RUN printf '#!/bin/sh\nexec /app/qb "$@"\n' > /usr/local/bin/qb && \
     chmod +x /usr/local/bin/qb && \
-    ln -s qb /usr/local/bin/qbnex
+    ln -s qb /usr/local/bin/qbnex && \
+    ln -s /app/qbit /usr/local/bin/qbit
 
 # Run as a non-root user. The compiler writes /app/target (build folders,
 # qb-config.ini) next to itself, so that folder and /project belong to the user.

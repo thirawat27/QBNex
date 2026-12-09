@@ -3,6 +3,7 @@ builds or links, grouped by license: the runtime (qb-runtime, qb-audio), the QIR
 (qb-exec), the launcher in front of every compiled program (qb-stub), the tools (qb-fmt,
 qb-lsp, qb-dap, qb-update, qb-web-pack), the package manager (qbit) and the installer (qb-setup).
 The packages mlkit and dataframe list their own in their repositories.
+Forks kept in crates/compat are listed with the notice of the project they come from.
 
 Usage (from the repository root): python scripts/third_party_licenses.py
 Needs cargo on PATH; reads Cargo.lock through `cargo metadata --locked`.
@@ -17,6 +18,10 @@ from pathlib import Path
 ROOTS = ("qb-runtime", "qb-audio", "qb-exec", "qb-stub", "qb-fmt", "qb-lsp", "qb-dap", "qb-setup",
          "qb-update", "qb-web-pack", "qb-qbit")
 
+# Workspace members that are other people's code: name -> where it comes from. Their
+# LICENSE files go into the list in full.
+FORKS = {"nexframe": "fork of sctk-adwaita 0.10.1 (https://github.com/PolyMeilex/sctk-adwaita)"}
+
 
 def main() -> int:
     repo = Path(__file__).resolve().parent.parent
@@ -26,6 +31,13 @@ def main() -> int:
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     workspace = set(meta["workspace_members"])
+    forks = {i for i in packages if packages[i]["name"] in FORKS}
+    # our own crates; the forks among the members are third-party code
+    own = workspace - forks
+    # the other crates of crates/compat are our own few lines that stand in for a crate
+    compat = repo / "crates" / "compat"
+    own |= {i for i, p in packages.items()
+            if i not in forks and compat in Path(p["manifest_path"]).resolve().parents}
 
     seen, stack = set(), [i for i in workspace if packages[i]["name"] in ROOTS]
     while stack:
@@ -38,7 +50,7 @@ def main() -> int:
                 stack.append(dep["pkg"])
 
     by_license = collections.defaultdict(list)
-    for pid in seen - workspace:
+    for pid in seen - own - forks:
         p = packages[pid]
         by_license[p["license"] or "see crate"].append(f'{p["name"]} {p["version"]}')
 
@@ -52,14 +64,25 @@ def main() -> int:
         "(https://crates.io/crates/<name>); Apache-2.0: license_apache_2_0.txt, MPL-2.0: license_mpl_2_0.txt.",
         "Where a crate offers a choice (\"A OR B\"), QBNex uses it under the most permissive option",
         "(MIT where offered).",
+        "Parts of the accesskit crates derive from Chromium (and, on iOS, the Flutter engine) under a",
+        "BSD-style license: license_chromium.txt.",
         "",
-        f"{len(seen - workspace)} crates.",
+        f"{len(seen - own)} crates.",
     ]
     for lic, crates in sorted(by_license.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         lines += ["", f"License: {lic}", "  " + ", ".join(sorted(crates))]
+    for pid in sorted(seen & forks, key=lambda i: packages[i]["name"]):
+        p = packages[pid]
+        # a crate may ship LICENSE, or LICENSE-MIT and LICENSE-APACHE: take every one
+        files = sorted(Path(p["manifest_path"]).parent.glob("LICENSE*"))
+        if not files:
+            sys.exit(f'{p["name"]} {p["version"]} has no LICENSE file to copy')
+        notice = "\n\n".join(f.read_text(encoding="utf-8").strip() for f in files)
+        lines += ["", f'{p["name"]} {p["version"]}: {FORKS[p["name"]]}, license {p["license"]}', ""]
+        lines += ["  " + line if line else "" for line in notice.strip().splitlines()]
     out = repo / "licenses" / "THIRD_PARTY.TXT"
     out.write_bytes(("\r\n".join(lines) + "\r\n").encode("utf-8"))
-    print(f"wrote {out} ({len(seen - workspace)} crates, {len(by_license)} licenses)")
+    print(f"wrote {out} ({len(seen - own)} crates, {len(by_license)} licenses)")
     return 0
 
 

@@ -56,7 +56,7 @@ native program; they are not available in the [web build](web.md). The BASIC mod
 
 The AI modules (`tensor`, `nn`, `ml`, `vision`, `onnx`, `llm`, `ai`,
 `dfai`) and `dataframe` are not part of the compiler: they are the
-[packages](packages.md) `ai` and `dataframe`, installed once with
+[packages](packages.md) `mlkit` and `dataframe`, installed once with
 `qbit install mlkit dataframe` and then imported the same way. Their sections
 stay on this page. A program that imports one copies the package's library
 (`qb_mlkit.dll`, `libqb_mlkit.so`, `libqb_mlkit.dylib`) next to the program it builds.

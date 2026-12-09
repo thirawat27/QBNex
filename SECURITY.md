@@ -5,7 +5,7 @@
 | Version | Supported          |
 | ------- | ------------------ |
 | 2.x.x | :white_check_mark: |
-| < 2.0.0 | :x:                |
+| 1.x.x | :x:                |
 
 ## Reporting a Vulnerability
 
@@ -50,7 +50,7 @@ QBNex compiles BASIC source code into native binaries. Consider the following:
 
 - **Source Code Validation**: The compiler performs syntax validation but does not scan for malicious payloads in source code
 - **Generated Binaries**: Compiled binaries execute with the permissions of the user running them
-- **System Access**: QBNex programs can access files, network sockets, and system memory via PEEK/POKE
+- **System Access**: QBNex programs can access files and network sockets, run commands and call native libraries
 
 ### File I/O Security
 
@@ -77,14 +77,10 @@ TCP/IP networking support enables:
 
 ### Memory Operations
 
-Low-level memory access features:
-
-- `PEEK` / `POKE`: Direct memory access
-- `DEF SEG`: Memory segment control
-- `VARPTR`, `VARSEG`: Variable address exposure
-- `CALL ABSOLUTE`: Execute machine code at specified addresses
-
-**Warning**: These features can cause system instability or security breaches if misused. Use with extreme caution.
+`PEEK`, `POKE`, `DEF SEG`, `VARPTR` and `VARSEG` work on an emulated DOS memory,
+and `CALL ABSOLUTE` runs its code in a small 16-bit interpreter; they do not reach
+the memory of the computer. `DECLARE LIBRARY` and `DECLARE DYNAMIC LIBRARY` do call
+native code, which can do anything the user running the program can do.
 
 ### Command Execution
 
@@ -93,9 +89,17 @@ Low-level memory access features:
 
 These features provide OS-level access and should be used carefully with untrusted input.
 
+### Packages
+
+`qbit` installs packages over HTTPS and refuses a file whose size or SHA-256 differs
+from the registry index. That proves the file is the one the registry lists, not that
+it is safe: a package may hold a native library, which runs with your permissions.
+Install packages from authors you trust, and commit `qbnex.lock` so a project keeps
+the exact files it was tested with.
+
 ### External Dependencies
 
-Since 2.0 the runner and runtime are Rust crates. The main third-party crates are:
+The runner and runtime are Rust crates. The main third-party crates are:
 
 - **winit, softbuffer**: window and software presentation
 - **wgpu**: optional GPU presentation and 3D
@@ -141,16 +145,16 @@ The QBNex compiler itself:
 ## Known Limitations
 
 - No built-in encryption for network communications
-- No sandboxing or sandboxing support for compiled programs
-- Direct memory access can bypass safety mechanisms
+- No sandboxing for compiled programs
+- Native libraries (`DECLARE LIBRARY`, packages) are not restricted
 - File operations use OS-level permissions only
 
 ## Security Updates
 
 Security updates will be released as:
 
-- **Patch releases** for critical vulnerabilities (e.g., `2.0.1`)
-- **Minor releases** for security feature additions (e.g., `2.1.0`)
+- **Patch releases** (`2.x.x`) for critical vulnerabilities
+- **Minor releases** (`2.x`) for security feature additions
 
 All security-related changes will be documented in [CHANGELOG.md](CHANGELOG.md).
 
@@ -160,6 +164,6 @@ We appreciate responsible disclosure from the security community and will credit
 
 ---
 
-**Last Updated**: November 13, 2026
+**Last Updated**: December 9, 2026
 
 **Contact**: For security concerns, contact the project maintainer through GitHub Issues (for non-sensitive matters) or email for sensitive vulnerabilities.

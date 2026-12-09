@@ -1,6 +1,7 @@
 # Posts the report of check.yml on its pull request. It runs from the default branch
 # with permission to comment, and only reads the report file: no code of the pull
-# request runs here.
+# request runs here. The pull request is the open one whose head is the commit check.yml
+# ran on (from GitHub's own record of that run); nothing in the artifact can choose it.
 name: comment
 
 on:
@@ -18,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: check-report
           path: out
@@ -30,9 +31,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
-          pr=$(tr -cd '0-9' < out/pr.txt)
-          [ -n "$pr" ] || exit 0
+          # the open pull request from that repository whose head is that commit; none, or
+          # more than one, and nothing is posted
+          prs=$(gh api "repos/$REPO/pulls?state=open&per_page=100" --paginate \
+            --jq '.[] | select(.head.sha == env.HEAD_SHA and .head.repo.full_name == env.HEAD_REPO) | .number')
+          if [ "$(printf '%s\n' "$prs" | grep -c '^[0-9][0-9]*$')" != "1" ]; then
+            echo "No single open pull request has the head $HEAD_SHA; nothing is posted."
+            exit 0
+          fi
+          pr=$(printf '%s\n' "$prs" | grep -m1 '^[0-9][0-9]*$')
           if [ "$CONCLUSION" = "success" ]; then head="The package passed every check. A maintainer can merge it; the bot then adds it to the index."; else head="Some checks failed. Fix them in the package's release (or in this pull request) and push again."; fi
           {
             echo "<!-- qbit-registry-bot -->"
@@ -40,7 +50,7 @@ jobs:
             echo
             head -c 60000 out/report.md
           } > body.md
-          id=$(gh api "repos/$REPO/issues/$pr/comments" --paginate --jq '.[] | select(.body | startswith("<!-- qbit-registry-bot -->")) | .id' | tail -n 1)
+          id=$(gh api "repos/$REPO/issues/$pr/comments" --paginate --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- qbit-registry-bot -->"))) | .id' | tail -n 1)
           if [ -n "$id" ]; then
             gh api --method PATCH "repos/$REPO/issues/comments/$id" -F body=@body.md > /dev/null
           else

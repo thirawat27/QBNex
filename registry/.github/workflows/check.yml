@@ -2,6 +2,10 @@
 # that changes index/ (taking a version back with "yanked"). No code of the pull
 # request runs here with write access: this workflow can only read. The report is
 # saved as an artifact, and comment.yml posts it on the pull request.
+#
+# File names and file contents come from the pull request: they reach the scripts below
+# through environment variables only (never pasted into a script), and are checked
+# before use.
 name: check
 
 on:
@@ -35,51 +39,115 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.base_ref }}
         run: |
-          git init -q --object-format=sha256 .
+          git init -q .
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git fetch -q origin "+${GITHUB_REF}:refs/remotes/origin/pr" "+refs/heads/${BASE}:refs/remotes/origin/base"
           git checkout -q origin/pr
           git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
 
+      # the zip is used only when its SHA-256 is the one the release's checksum list gives
       - name: Get qbit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/qbit"
-          if ! gh release download --repo "$QBIT_REPO" --pattern 'qbit-*-linux-x64.zip' --dir "$RUNNER_TEMP/qbit"; then
+          d="$RUNNER_TEMP/qbit"
+          mkdir -p "$d"
+          if ! gh release download --repo "$QBIT_REPO" --pattern 'qbit-*-linux-x64.zip' --pattern 'SHA256SUMS.txt' --pattern 'qbit-*-SHA256SUMS.txt' --dir "$d"; then
             echo "::error::The newest $QBIT_REPO release has no qbit-*-linux-x64.zip, so packages cannot be checked yet"
             exit 1
           fi
-          unzip -q "$RUNNER_TEMP"/qbit/qbit-*-linux-x64.zip -d "$RUNNER_TEMP/qbit"
-          chmod +x "$RUNNER_TEMP/qbit/qbit"
-          echo "$RUNNER_TEMP/qbit" >> "$GITHUB_PATH"
+          cd "$d"
+          zips=(qbit-*-linux-x64.zip)
+          sums=(*SHA256SUMS.txt)
+          if [ "${#zips[@]}" -ne 1 ] || [ ! -f "${zips[0]}" ] || [ ! -f "${sums[0]}" ]; then
+            echo "::error::The newest $QBIT_REPO release needs one qbit-*-linux-x64.zip and its SHA256SUMS.txt"
+            exit 1
+          fi
+          want=$(awk -v f="${zips[0]}" '$2 == f || $2 == "*" f { print tolower($1) }' "${sums[@]}" | sort -u)
+          got=$(sha256sum "${zips[0]}" | cut -d' ' -f1)
+          if [ -z "$want" ] || [ "$want" != "$got" ]; then
+            echo "::error::${zips[0]} does not match the checksum list of its release; it is not used"
+            exit 1
+          fi
+          unzip -q "${zips[0]}" -d "$d"
+          chmod +x "$d/qbit"
+          echo "$d" >> "$GITHUB_PATH"
 
       - name: What the pull request changes
         id: changed
         run: |
-          git diff --name-only --diff-filter=ACMR origin/base...HEAD > changed.txt
+          base=$(git merge-base origin/base HEAD)
+          git diff --name-only --no-renames "$base" HEAD > changed.txt
           cat changed.txt
-          # people write sources/ (and "yanked" in index/); everything else is the bot's
-          bad=$(grep -v -E '^(sources/[a-z0-9][a-z0-9-]*\.txt|index/[a-z0-9][a-z0-9-]*\.json)$' changed.txt || true)
-          if [ -n "$bad" ]; then
+          name_ok() { printf '%s' "$1" | grep -Eqx '[a-z]([a-z0-9-]{0,62}[a-z0-9])?'; }
+          fail=0
+          packages=""
+          : > problems.txt
+          problem() { printf -- '- %s\n' "$1" >> problems.txt; fail=1; }
+          while IFS= read -r f; do
+            case "$f" in
+              sources/*.txt)
+                name=${f#sources/}
+                name=${name%.txt}
+                if ! name_ok "$name"; then
+                  problem "$f: the file name is not a package name (lower-case letters, digits and -)"
+                elif [ -f "$f" ]; then
+                  packages="$packages $name"
+                fi
+                ;;
+              index/*.json)
+                # people write only "yanked" there; everything else is the bot's
+                name=${f#index/}
+                name=${name%.json}
+                if ! name_ok "$name"; then
+                  problem "$f: the file name is not a package name"
+                elif [ ! -f "$f" ]; then
+                  problem "$f is deleted; index files are kept by the bot"
+                elif ! git cat-file -e "$base:$f" 2>/dev/null; then
+                  problem "$f is new; index files are written by the bot"
+                else
+                  without_yanked='del(.versions[]?.yanked)'
+                  before=$(git show "$base:$f" | jq -S "$without_yanked" 2>/dev/null || true)
+                  after=$(jq -S "$without_yanked" "$f" 2>/dev/null || true)
+                  if [ -z "$after" ] || [ "$before" != "$after" ]; then
+                    problem "$f: only \"yanked\" may be changed by hand"
+                  elif ! jq -e '[.versions[] | select(has("yanked")) | (.yanked | type) == "boolean"] | all' "$f" > /dev/null; then
+                    problem "$f: \"yanked\" must be true or false"
+                  fi
+                fi
+                ;;
+              *)
+                problem "$f is written by the bot only"
+                ;;
+            esac
+          done < changed.txt
+          if [ "$fail" = "1" ]; then
             {
-              echo "### Files a pull request may not change"
+              echo "### Changes a pull request may not make"
               echo
               echo "Only \`sources/<name>.txt\` (and \`yanked\` in \`index/<name>.json\`) are written by hand:"
-              echo "$bad" | sed 's/^/- /'
+              cat problems.txt
+              echo
             } >> report.md
-            echo "fail=1" >> "$GITHUB_OUTPUT"
           fi
-          packages=$(grep -E '^sources/' changed.txt | sed -E 's#^sources/(.*)\.txt$#\1#' | tr '\n' ' ')
-          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          echo "fail=$fail" >> "$GITHUB_OUTPUT"
+          echo "packages=${packages# }" >> "$GITHUB_OUTPUT"
 
       - name: Check the packages
         id: check
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          PACKAGES: ${{ steps.changed.outputs.packages }}
+          FAIL: ${{ steps.changed.outputs.fail }}
         run: |
           status=0
-          for name in ${{ steps.changed.outputs.packages }}; do
+          read -r -a names <<< "$PACKAGES"
+          for name in "${names[@]}"; do
+            if ! printf '%s' "$name" | grep -Eqx '[a-z]([a-z0-9-]{0,62}[a-z0-9])?'; then
+              echo "::error::not a package name"
+              status=1
+              continue
+            fi
             echo "::group::$name"
             qbit registry check "sources/$name.txt" --report "report-$name.md" || status=1
             cat "report-$name.md" >> report.md
@@ -91,25 +159,27 @@ jobs:
             status=1
             { echo "### qbit registry verify"; echo; echo '```text'; cat verify.txt; echo '```'; } >> report.md
           fi
-          [ "${{ steps.changed.outputs.fail }}" = "1" ] && status=1
+          [ "$FAIL" = "1" ] && status=1
           echo "status=$status" >> "$GITHUB_OUTPUT"
           cat report.md >> "$GITHUB_STEP_SUMMARY"
 
+      # comment.yml finds the pull request from this run itself, not from the artifact
       - name: Save the report for comment.yml
         if: always()
         run: |
           mkdir -p out
-          echo "${{ github.event.pull_request.number }}" > out/pr.txt
-          [ -f report.md ] && cp report.md out/report.md || echo "No report was written." > out/report.md
+          if [ -f report.md ]; then cp report.md out/report.md; else echo "No report was written." > out/report.md; fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: check-report
           path: out/
 
       - name: Result
-        run: exit ${{ steps.check.outputs.status }}
+        env:
+          STATUS: ${{ steps.check.outputs.status }}
+        run: exit "${STATUS:-1}"
 
   # Each new package is installed on every system and a program that imports it is
   # compiled and started, with the QBNex of the newest release.
@@ -137,20 +207,36 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git init -q --object-format=sha256 .
+          git init -q .
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git fetch -q origin "+${GITHUB_REF}:refs/remotes/origin/pr"
           git checkout -q origin/pr
           git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
 
+      # the bundle (with its qb and qbit) is used only when its SHA-256 is the one the
+      # release's checksum list gives
       - name: Get QBNex
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ matrix.bundle }}
         run: |
-          mkdir -p "$RUNNER_TEMP/qbnex"
-          gh release download --repo "$QBIT_REPO" --pattern '${{ matrix.bundle }}' --dir "$RUNNER_TEMP/dl"
-          f=$(ls "$RUNNER_TEMP"/dl/*)
+          dl="$RUNNER_TEMP/dl"
+          mkdir -p "$RUNNER_TEMP/qbnex" "$dl"
+          gh release download --repo "$QBIT_REPO" --pattern "$BUNDLE" --pattern 'SHA256SUMS.txt' --dir "$dl"
+          cd "$dl"
+          bundles=($BUNDLE)
+          if [ "${#bundles[@]}" -ne 1 ] || [ ! -f "${bundles[0]}" ] || [ ! -f SHA256SUMS.txt ]; then
+            echo "::error::The newest $QBIT_REPO release needs one $BUNDLE and SHA256SUMS.txt"
+            exit 1
+          fi
+          f="${bundles[0]}"
+          want=$(awk -v f="$f" '$2 == f || $2 == "*" f { print tolower($1) }' SHA256SUMS.txt | sort -u)
+          if command -v sha256sum > /dev/null; then got=$(sha256sum "$f" | cut -d' ' -f1); else got=$(shasum -a 256 "$f" | cut -d' ' -f1); fi
+          if [ -z "$want" ] || [ "$want" != "$got" ]; then
+            echo "::error::$f does not match the checksum list of its release; it is not used"
+            exit 1
+          fi
           case "$f" in
             *.zip) unzip -q "$f" -d "$RUNNER_TEMP/qbnex" ;;
             *) tar -xzf "$f" -C "$RUNNER_TEMP/qbnex" ;;
@@ -163,13 +249,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           QBNEX_PACKAGES: ${{ runner.temp }}/store
           QBIT_NO_UPDATE_CHECK: "1"
+          PACKAGES: ${{ needs.check.outputs.packages }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
           set -e
-          for name in ${{ needs.check.outputs.packages }}; do
-            repo=$(grep -v '^#' "sources/$name.txt" | grep -m1 . | tr -d '[:space:]')
+          read -r -a names <<< "$PACKAGES"
+          for name in "${names[@]}"; do
+            if ! printf '%s' "$name" | grep -Eqx '[a-z]([a-z0-9-]{0,62}[a-z0-9])?'; then
+              echo "::error::not a package name"
+              exit 1
+            fi
+            # the same reading of the file as qbit's: one owner/repo line, comments start with #
+            repo=$(grep -v '^[[:space:]]*#' "sources/$name.txt" | grep -m1 '[^[:space:]]' | tr -d '[:space:]')
+            repo=${repo#https://github.com/}
+            repo=${repo%/}
+            repo=${repo%.git}
+            if ! printf '%s' "$repo" | grep -Eqx '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'; then
+              echo "::error::sources/$name.txt does not name a repository as owner/repo"
+              exit 1
+            fi
             rm -rf dl && mkdir dl
             # one zip for this system, or the one for every system
-            gh release download --repo "$repo" --pattern "$name-*-${{ matrix.platform }}.zip" --dir dl ||
+            gh release download --repo "$repo" --pattern "$name-*-$PLATFORM.zip" --dir dl ||
               gh release download --repo "$repo" --pattern "$name-*-any.zip" --dir dl
             # dependencies come from this pull request's registry
             qbit --registry . install dl/*.zip
@@ -178,5 +279,5 @@ jobs:
             printf "'\$IMPORT:'%s'\nPRINT \"imported %s\"\n" "$module" "$module" > try.bas
             qb try.bas -o try -q
             ./try | grep -q "imported $module"
-            echo "$name: imported $module on ${{ matrix.platform }}"
+            echo "$name: imported $module on $PLATFORM"
           done

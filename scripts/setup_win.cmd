@@ -21,7 +21,7 @@ rem   QBNEX_STAGE1_ARGS   extra arguments for stage0 when building qb.exe
 rem   QBNEX_SKIP_SELFHOST 1 = stop after qb-stage0.exe
 rem   QBNEX_KEEP_STAGE0   1 = keep qb-stage0.exe
 rem   QBNEX_CI            1 = no pause at the end or after an error
-rem   QBNEX_SKIP_PACKAGES 1 = do not build qbit and the packages, nor install them
+rem   QBNEX_SKIP_PACKAGES 1 = do not install the packages (qbit is built either way)
 
 setlocal enableextensions
 cd /d "%~dp0.."
@@ -176,7 +176,7 @@ del /q "%TEMP%\qbnex_qir_smoke.bas" "%TEMP%\qbnex_qir_smoke.exe" >nul 2>nul
 rem The package manager qbit goes next to qb.exe. The packages mlkit and dataframe live
 rem in their own repositories; qbit installs them from the registry when it can (a
 rem machine without internet gets a note). QBNEX_SKIP_PACKAGES=1 or QBNEX_CI=1 skips
-rem that step.
+rem the install.
 where cargo >nul 2>nul
 if errorlevel 1 (
     echo Note: cargo was not found, so qbit was not built.
@@ -204,7 +204,7 @@ echo.
 echo QBNex CLI compiler is ready
 echo   qb yourfile.bas
 echo   qbnex yourfile.bas
-if not "%QBNEX_SKIP_PACKAGES%"=="1" echo   qbit install ^<package^>
+if exist qbit.exe echo   qbit install ^<package^>
 if not "%QBNEX_CI%"=="1" pause
 endlocal
 exit /b 0

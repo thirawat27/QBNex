@@ -80,6 +80,9 @@ if ($LASTEXITCODE) { throw 'install failed' }
 Assert-Notes
 & (Join-Path $dir 'qb.exe') --version
 if ($LASTEXITCODE) { throw 'qb --version failed' }
+$env:QBIT_NO_UPDATE_CHECK = '1'
+& (Join-Path $dir 'qbit.exe') --version
+if ($LASTEXITCODE) { throw 'qbit --version failed' }
 Invoke-Hello
 Invoke-Web
 Write-Host 'first install: ok'

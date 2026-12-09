@@ -99,8 +99,14 @@ function send(e) {
   Atomics.notify(ring, 0); // ends the worker's sleep
 }
 
-canvas.addEventListener('keydown', (e) => { if (busy) { e.preventDefault(); send(keyEvent(e, true)); } });
-canvas.addEventListener('keyup', (e) => { if (busy) { e.preventDefault(); send(keyEvent(e, false)); } });
+function key(e, pressed) {
+  // leave the browser's own shortcuts alone (reload, devtools, tab switching)
+  if (!busy || ((e.ctrlKey || e.metaKey) && /^(r|R|t|T|w|W|Tab)$/.test(e.key))) return;
+  e.preventDefault();
+  send(keyEvent(e, pressed));
+}
+canvas.addEventListener('keydown', (e) => key(e, true));
+canvas.addEventListener('keyup', (e) => key(e, false));
 function at(e) {
   const r = canvas.getBoundingClientRect();
   return [Math.floor((e.clientX - r.left) * canvas.width / r.width), Math.floor((e.clientY - r.top) * canvas.height / r.height)];

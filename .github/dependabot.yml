@@ -1,5 +1,6 @@
-# The workflows pin every action to a commit hash. Dependabot keeps those pins
-# current with one grouped pull request a month.
+# The workflows pin every action to a commit hash. Dependabot keeps those pins, the
+# crates of the cargo workspace and the npm packages of the VS Code extension current,
+# with one grouped pull request a month for each.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -8,4 +9,18 @@ updates:
       interval: monthly
     groups:
       actions:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      crates:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /packaging/vscode
+    schedule:
+      interval: monthly
+    groups:
+      npm:
         patterns: ["*"]
