@@ -1,7 +1,7 @@
 name: Bot
 
 # The repository bot. It labels pull requests by the parts of the repository they
-# change, turns on auto-merge for Dependabot's pull requests, and runs the slash
+# change and by the size of the change, turns on auto-merge for Dependabot's pull requests, and runs the slash
 # commands people write in comments (/rerun, /label, /unlabel, /help).
 #
 # pull_request_target and issue_comment run this file and the scripts from the

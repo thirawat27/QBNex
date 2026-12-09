@@ -1,40 +1,57 @@
-# Labels a pull request by the parts of the repository it changes. It reads the
-# list of changed files through the API and never checks out the pull request.
+# Labels a pull request by the parts of the repository it changes and by how big
+# the change is. It reads the list of changed files through the API and never
+# checks out the pull request.
 #
-# The bot owns every label that starts with "area: ". On each push it makes them
-# match the files the pull request changes now, so a label goes away when the
+# The bot owns every label that starts with "area: " or "size: ". On each push it
+# makes them match the pull request as it is now, so a label goes away when the
 # change that earned it is reverted. Any other label is left as people set it.
 #
 #   pwsh .github/scripts/bot_label.ps1 -Repo owner/name -Number 24 [-DryRun]
-#   pwsh .github/scripts/bot_label.ps1 -Files a.rs,docs/x.md   (prints the labels only)
+#   pwsh .github/scripts/bot_label.ps1 -Files a.rs,docs/x.md [-Lines 120]   (prints the labels only)
 
 param(
     [string]$Repo,
     [int]$Number,
     [string[]]$Files,
+    [int]$Lines = -1,
     [switch]$DryRun
 )
 
 . "$PSScriptRoot/bot_common.ps1"
 
-$AreaPrefix = 'area: '
+$OwnedPrefixes = @('area: ', 'size: ')
 
 # Paths are -like wildcards, where * also matches "/". A file can earn several
 # labels; Exclude takes a path back out of one rule.
 $Rules = @(
-    @{ Label = 'area: compiler';  Color = 'd93f0b'; Description = 'The self-hosted compiler and its Rust crates'; Paths = @('compiler/*', 'crates/compiler/*') }
-    @{ Label = 'area: bootstrap'; Color = 'b60205'; Description = 'bootstrap/qbnex.qir, the seed build of the compiler'; Paths = @('bootstrap/*') }
-    @{ Label = 'area: runtime';   Color = '0e8a16'; Description = 'The runtime library programs link against'; Paths = @('crates/runtime/*') }
-    @{ Label = 'area: engine';    Color = '006b75'; Description = 'The VM and native code engine'; Paths = @('crates/engine/*') }
-    @{ Label = 'area: web';       Color = '5319e7'; Description = 'The WebAssembly runtime and web packer'; Paths = @('crates/web/*') }
-    @{ Label = 'area: compat';    Color = 'c5def5'; Description = 'QB64 and QBasic compatibility'; Paths = @('crates/compat/*') }
-    @{ Label = 'area: tools';     Color = 'bfdadc'; Description = 'Developer tools and build scripts'; Paths = @('crates/tools/*', 'scripts/*') }
-    @{ Label = 'area: extension'; Color = '1d76db'; Description = 'The VS Code extension'; Paths = @('packaging/vscode/*', 'crates/compiler/syntax/*') }
-    @{ Label = 'area: packaging'; Color = 'fbca04'; Description = 'Installers, Docker images and release bundles'; Paths = @('packaging/*', 'docker/*', 'dist/*'); Exclude = @('packaging/vscode/*') }
-    @{ Label = 'area: ci';        Color = '000000'; Description = 'GitHub workflows and the repository bot'; Paths = @('.github/*') }
-    @{ Label = 'area: tests';     Color = 'e4e669'; Description = 'Conformance, smoke and documentation tests'; Paths = @('tests/*') }
-    @{ Label = 'area: examples';  Color = 'f9d0c4'; Description = 'Example programs'; Paths = @('examples/*') }
-    @{ Label = 'area: docs';      Color = '0075ca'; Description = 'The manual, README files and the changelog'; Paths = @('docs/*', '*.md') }
+    @{ Label = 'area: compiler';     Color = 'd93f0b'; Description = 'The self-hosted compiler and its Rust crates'; Paths = @('compiler/*', 'crates/compiler/*') }
+    @{ Label = 'area: bootstrap';    Color = 'b60205'; Description = 'bootstrap/qbnex.qir, the seed build of the compiler'; Paths = @('bootstrap/*') }
+    @{ Label = 'area: runtime';      Color = '0e8a16'; Description = 'The runtime library programs link against'; Paths = @('crates/runtime/*') }
+    @{ Label = 'area: engine';       Color = '006b75'; Description = 'The VM and native code engine'; Paths = @('crates/engine/*') }
+    @{ Label = 'area: web';          Color = '5319e7'; Description = 'The WebAssembly runtime and web packer'; Paths = @('crates/web/*', 'crates/tools/web-pack/*') }
+    @{ Label = 'area: compat';       Color = 'c5def5'; Description = 'QB64 and QBasic compatibility'; Paths = @('crates/compat/*') }
+    @{ Label = 'area: tools';        Color = 'bfdadc'; Description = 'Developer tools, build scripts and repository settings'; Paths = @('crates/tools/*', 'scripts/*', 'qb.cmd', 'qbnex.cmd', '.gitignore', '.gitattributes', '.editorconfig') }
+    @{ Label = 'area: extension';    Color = '1d76db'; Description = 'The VS Code extension'; Paths = @('packaging/vscode/*', 'crates/compiler/syntax/*') }
+    @{ Label = 'area: packaging';    Color = 'fbca04'; Description = 'Installers, Docker images and release bundles'; Paths = @('packaging/*', 'docker/*', 'dist/*', '.dockerignore'); Exclude = @('packaging/vscode/*') }
+    @{ Label = 'area: ci';           Color = '000000'; Description = 'GitHub workflows and the repository bot'; Paths = @('.github/*'); Exclude = @('.github/dependabot.yml') }
+    @{ Label = 'area: tests';        Color = 'e4e669'; Description = 'Conformance, smoke and documentation tests'; Paths = @('tests/*') }
+    @{ Label = 'area: examples';     Color = 'f9d0c4'; Description = 'Example programs'; Paths = @('examples/*') }
+    @{ Label = 'area: assets';       Color = 'fef2c0'; Description = 'Logos, icons and screenshots'; Paths = @('assets/*') }
+    @{ Label = 'area: dependencies'; Color = '0366d6'; Description = 'Rust crates, npm packages, the toolchain and Dependabot'
+       Paths = @('Cargo.toml', '*/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/*', '*package.json', '*package-lock.json', '.github/dependabot.yml') }
+    @{ Label = 'area: legal';        Color = 'd4c5f9'; Description = 'Licenses, notices and contributor terms'
+       Paths = @('LICENSE*', 'NOTICE*', 'CLA.md', 'TRADEMARKS.md', 'licenses/*') }
+    @{ Label = 'area: docs';         Color = '0075ca'; Description = 'The manual, README files and the changelog'; Paths = @('docs/*', '*.md'); Exclude = @('CLA.md', 'TRADEMARKS.md') }
+)
+
+# Changed lines, not counting files that tools write, decide the size label.
+$Generated = @('bootstrap/*', '*.qir', '*Cargo.lock', '*package-lock.json')
+$Sizes = @(
+    @{ Label = 'size: XS'; Below = 10;   Color = '3cbf00' }
+    @{ Label = 'size: S';  Below = 50;   Color = '5d9801' }
+    @{ Label = 'size: M';  Below = 250;  Color = 'ebb800' }
+    @{ Label = 'size: L';  Below = 1000; Color = 'ff823f' }
+    @{ Label = 'size: XL'; Below = [int]::MaxValue; Color = 'e11d21' }
 )
 
 function Get-AreaLabels {
@@ -50,25 +67,52 @@ function Get-AreaLabels {
     return @($labels)
 }
 
+function Get-SizeRule([int]$Count) {
+    $Sizes | Where-Object { $Count -lt $_.Below } | Select-Object -First 1
+}
+
+function Test-Generated([string]$Path) {
+    [bool]($Generated | Where-Object { $Path -like $_ })
+}
+
 if ($Files) {
     Get-AreaLabels $Files
+    $unmatched = @($Files | Where-Object { -not (Get-AreaLabels @($_)) })
+    if ($unmatched) { Write-Host "No area for: $($unmatched -join ', ')" }
+    if ($Lines -ge 0) { (Get-SizeRule $Lines).Label }
     return
 }
 if (-not $Repo -or $Number -le 0) {
     throw 'Give -Repo and -Number, or -Files to only print the labels.'
 }
 
-$changed = @(Invoke-Gh @('api', "repos/$Repo/pulls/$Number/files", '--paginate', '--jq', '.[].filename'))
-$want = @(Get-AreaLabels $changed)
+# A renamed file counts for both its old and its new place.
+$rows = @(Invoke-Gh @('api', "repos/$Repo/pulls/$Number/files", '--paginate', '--jq',
+    '.[] | "\(.filename)\t\(.previous_filename // "")\t\(.additions + .deletions)"'))
+$paths = [System.Collections.Generic.List[string]]::new()
+$lines = 0
+foreach ($row in $rows) {
+    $name, $previous, $count = $row -split "`t"
+    $paths.Add($name)
+    if ($previous) { $paths.Add($previous) }
+    if (-not (Test-Generated $name)) { $lines += [int]$count }
+}
+
+$size = Get-SizeRule $lines
+$want = @(Get-AreaLabels $paths) + $size.Label
+$unmatched = @($paths | Where-Object { -not (Get-AreaLabels @($_)) } | Sort-Object -Unique)
+Write-Host "Pull request #$Number changes $($rows.Count) files and $lines lines: $($want -join ', ')"
+if ($unmatched) { Write-Host "No area for: $($unmatched -join ', ')" }
+
 $have = @(Invoke-Gh @('api', "repos/$Repo/issues/$Number/labels", '--paginate', '--jq', '.[].name')) |
-    Where-Object { $_ -like "$AreaPrefix*" }
-Write-Host "Pull request #$Number changes $($changed.Count) files: $(if ($want) { $want -join ', ' } else { 'no area' })"
+    Where-Object { $label = $_; $OwnedPrefixes | Where-Object { $label.StartsWith($_) } }
 
 $existing = @(Invoke-Gh @('api', "repos/$Repo/labels", '--paginate', '--jq', '.[].name'))
-foreach ($rule in $Rules | Where-Object { $want -contains $_.Label -and $existing -notcontains $_.Label }) {
-    Write-Host "Creating label '$($rule.Label)'"
+$definitions = @($Rules) + @($Sizes | ForEach-Object { @{ Label = $_.Label; Color = $_.Color; Description = "Changes $(if ($_.Below -eq [int]::MaxValue) { '1000 or more' } else { "fewer than $($_.Below)" }) lines, not counting generated files" } })
+foreach ($def in $definitions | Where-Object { $want -contains $_.Label -and $existing -notcontains $_.Label }) {
+    Write-Host "Creating label '$($def.Label)'"
     Invoke-GhWrite -DryRun:$DryRun @('api', '--method', 'POST', "repos/$Repo/labels",
-        '-f', "name=$($rule.Label)", '-f', "color=$($rule.Color)", '-f', "description=$($rule.Description)")
+        '-f', "name=$($def.Label)", '-f', "color=$($def.Color)", '-f', "description=$($def.Description)")
 }
 
 $add = @($want | Where-Object { $have -notcontains $_ })
