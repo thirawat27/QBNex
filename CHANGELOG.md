@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-10
+
 ### Changed
 
 - Linux programs no longer link ALSA or udev. Sound loads `libasound.so.2` when the program starts: without it the program still starts and runs silently, where before it did not start at all. Game controllers are read straight from `/dev/input`, with the same button and axis numbers as on Windows and macOS. Building QBNex on Linux no longer needs `libasound2-dev` or `libudev-dev`.
@@ -823,7 +825,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.3.1...HEAD
+[2.3.1]: https://github.com/thirawat27/QBNex/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/thirawat27/QBNex/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/thirawat27/QBNex/compare/v2.1.2...v2.2.0
 [2.1.2]: https://github.com/thirawat27/QBNex/compare/v2.1.1...v2.1.2

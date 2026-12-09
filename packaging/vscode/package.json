@@ -2,7 +2,7 @@
   "name": "qbnex",
   "displayName": "QBNex BASIC",
   "description": "QBasic, QuickBASIC and QB64 for the QBNex compiler: highlighting, snippets, live diagnostics, go to definition, hover, formatting, debugging, and one-key Run / Compile.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "publisher": "thirawat27",
   "license": "GPL-3.0-or-later",
   "icon": "images/icon.png",
