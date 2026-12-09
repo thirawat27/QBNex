@@ -240,9 +240,7 @@ impl PackageInfo {
     }
 }
 
-pub fn is_sha256(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
+pub use qb_net::is_sha256;
 
 /// The origin of an https URL (`https://host`).
 fn origin(url: &str) -> &str {

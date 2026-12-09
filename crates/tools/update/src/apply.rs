@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::place::MANIFEST;
+use qb_net::place::MANIFEST;
 
 #[derive(Clone, Debug)]
 pub struct Job {

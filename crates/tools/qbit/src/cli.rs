@@ -1,10 +1,11 @@
 //! The commands of `qbit`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use qb_net::{Progress, confirm};
 use qb_paint::{GOOD, LABEL, LINK, NOTE, WARN, c};
 use semver::Version;
 
@@ -505,12 +506,12 @@ fn self_cmd(o: &Opts, help: &str) -> ExitCode {
             }
             let expected = selfup::expected_sum(&web, &found)?;
             let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
-            if !confirm(o.yes, &format!("Replace {} (qbit {own}) with qbit {}?", exe.display(), found.version))? {
+            if !confirm(o.yes, &format!("Replace {} (qbit {own}) with qbit {}?", exe.display(), found.version), false)? {
                 println!("Nothing was changed.");
                 return Ok(0);
             }
-            let mut shown = Progress::new(&found.asset.name, found.asset.size, o.quiet);
-            let program = selfup::fetch_program(&web, &found, &expected, &mut |d| shown.update(d))?;
+            let mut shown = Progress::new(&found.asset.name, Some(found.asset.size), o.quiet);
+            let program = selfup::fetch_program(&web, &found, &expected, &mut |d| shown.update(d, None))?;
             shown.finish();
             println!("{}", c(GOOD, "SHA-256 matches the release's checksum list"));
             selfup::replace_exe(&exe, &program)?;
@@ -526,20 +527,6 @@ fn self_cmd(o: &Opts, help: &str) -> ExitCode {
     }
 }
 
-/// Asks `question` [y/N]; yes with --yes. An error when there is no terminal to answer.
-fn confirm(yes: bool, question: &str) -> Result<bool, String> {
-    if yes {
-        return Ok(true);
-    }
-    if !std::io::stdin().is_terminal() {
-        return Err(format!("nothing to answer \"{question}\": run it in a terminal, or add --yes"));
-    }
-    print!("{question} {} ", c(NOTE, "[y/N]"));
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let read = std::io::stdin().lock().read_line(&mut line).unwrap_or(0);
-    Ok(read > 0 && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
-}
 enum Failure {
     Usage(String),
     Error(String),
@@ -689,12 +676,12 @@ impl Ctx {
             let zip_path = tmp.join("package.zip");
             let mut out = std::fs::File::create(&zip_path).map_err(|e| format!("cannot create {}: {e}", zip_path.display()))?;
             let label = format!("{name} {v}");
-            let mut shown = Progress::new(&label, file.size, self.o.quiet);
+            let mut shown = Progress::new(&label, Some(file.size), self.o.quiet);
             let (sha, size) = match &file.location {
-                Location::Https(u) => net::download(u, &mut out, file.size, &mut |d| shown.update(d)),
+                Location::Https(u) => net::download(u, &mut out, file.size, &mut |d| shown.update(d, None)),
                 Location::Local(p) => {
                     let mut f = std::fs::File::open(p).map_err(|e| format!("cannot open {}: {e}", p.display()))?;
-                    net::copy_hashed(&mut f, &mut out, file.size, &mut |d| shown.update(d))
+                    net::copy_hashed(&mut f, &mut out, file.size, &mut |d| shown.update(d, None))
                 }
             }
             .map_err(|e| format!("cannot download {name} {v}: {e}"))?;
@@ -788,21 +775,29 @@ impl Ctx {
     }
 
     /// The lock entries of installed picks. Hashes of every platform's zip come from the
-    /// registry, so one lock serves Windows, Linux and macOS.
+    /// registry, so one lock serves Windows, Linux and macOS. A package with one zip for
+    /// every platform needs no per-platform hash: `sha256` pins it everywhere.
     fn lock_entries(&self, installed: &Installed, old: Option<&BTreeMap<String, LockEntry>>) -> BTreeMap<String, LockEntry> {
         let mut out = BTreeMap::new();
         for (name, (cand, rec)) in installed {
             let mut platforms = BTreeMap::new();
             if rec.source == "registry" {
-                if let Ok(Some(info)) = self.registry.package(name)
-                    && let Some(r) = info.release(&cand.version)
-                    && r.files.keys().any(|k| k != "any")
-                {
-                    platforms = r.files.iter().filter(|(k, _)| *k != "any").map(|(k, f)| (k.clone(), f.sha256.clone())).collect();
-                } else if let Some(prev) = old.and_then(|o| o.get(name)).filter(|p| precedence(&p.version, &cand.version).is_eq()) {
-                    platforms = prev.platforms.clone();
+                let listed = match self.registry.package(name) {
+                    Ok(Some(info)) => info.release(&cand.version).map(|r| r.files.iter().map(|(k, f)| (k.clone(), f.sha256.clone())).collect::<BTreeMap<_, _>>()),
+                    _ => None,
+                };
+                let previous = old.and_then(|o| o.get(name)).filter(|p| precedence(&p.version, &cand.version).is_eq());
+                // nothing tells whether the package has a zip per platform: the copy here is
+                // pinned under this platform's name only, so another platform's zip is never
+                // compared with it
+                let unknown = listed.is_none() && previous.is_none();
+                match (listed, previous) {
+                    // the `any` zip stays listed too: platforms without their own zip use it
+                    (Some(files), _) if files.keys().any(|k| k != "any") => platforms = files,
+                    (None, Some(prev)) => platforms = prev.platforms.clone(),
+                    _ => {}
                 }
-                if !platforms.is_empty() {
+                if unknown || !platforms.is_empty() {
                     platforms.insert(self.platform.clone(), rec.sha256.clone());
                 }
             }
@@ -821,7 +816,24 @@ impl Ctx {
         out
     }
 
+    /// Refuses a set of packages in which two give a module of the same name: the compiler
+    /// would take whichever it reads first.
+    fn check_modules(&self, installed: &Installed) -> Result<(), String> {
+        let mut owner: BTreeMap<String, String> = BTreeMap::new();
+        for (name, (cand, _)) in installed {
+            let m = self.store.manifest(name, &cand.version)?;
+            let here = format!("{name} {}", cand.version);
+            for module in m.modules.keys() {
+                if let Some(first) = owner.insert(module.clone(), here.clone()) {
+                    return Err(format!("{first} and {here} both give the module {module}; a project can use only one of them (nothing was written to {})", project::LOCK));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn write_project_lock(&self, p: &Project, installed: &Installed, old: Option<&BTreeMap<String, LockEntry>>) -> Result<(), String> {
+        self.check_modules(installed)?;
         let entries = self.lock_entries(installed, old);
         project::write_lock(&p.lock_path(), &entries)?;
         self.say(format!("Wrote {} ({} package{})", c(LINK, p.lock_path().display()), entries.len(), if entries.len() == 1 { "" } else { "s" }));
@@ -895,6 +907,8 @@ impl Ctx {
         let installed = self.ensure(&picks, &mention)?;
         self.store.write_current()?;
         if let Some(p) = proj.as_mut() {
+            // before qbnex.toml changes, so a refused set leaves the project as it was
+            self.check_modules(&installed)?;
             for root in roots.iter().filter(|r| named.contains(&r.name)) {
                 let v = &picks[&root.name].version;
                 let written = match specs.iter().find(|(n, _)| *n == root.name) {
@@ -1032,7 +1046,7 @@ impl Ctx {
 
         let list: Vec<String> = gone.iter().flat_map(|(n, vs)| vs.iter().map(move |v| format!("{n} {v}"))).collect();
         if !list.is_empty() {
-            if !confirm(self.o.yes, &format!("Remove {} from {}?", list.join(", "), self.store.root.display()))? {
+            if !confirm(self.o.yes, &format!("Remove {} from {}?", list.join(", "), self.store.root.display()), false)? {
                 self.say("Nothing was removed.");
                 return Ok(());
             }
@@ -1278,40 +1292,6 @@ impl Ctx {
             }
         }
         Ok(())
-    }
-}
-
-/// The progress line of a download: rewritten in place on a terminal, else nothing.
-struct Progress {
-    label: String,
-    total: u64,
-    on: bool,
-    last: u64,
-    drew: bool,
-}
-
-impl Progress {
-    fn new(label: &str, total: u64, quiet: bool) -> Progress {
-        Progress { label: label.to_string(), total, on: !quiet && std::io::stderr().is_terminal(), last: u64::MAX, drew: false }
-    }
-
-    fn update(&mut self, done: u64) {
-        if !self.on || self.total == 0 {
-            return;
-        }
-        let pct = done.min(self.total) * 100 / self.total;
-        if pct == self.last {
-            return;
-        }
-        self.last = pct;
-        eprint!("\rDownloading {} ... {pct:3}% ({:.1} of {:.1} MiB)", self.label, done as f64 / 1048576.0, self.total as f64 / 1048576.0);
-        self.drew = true;
-    }
-
-    fn finish(&mut self) {
-        if self.drew {
-            eprintln!();
-        }
     }
 }
 

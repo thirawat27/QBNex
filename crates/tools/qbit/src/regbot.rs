@@ -198,8 +198,9 @@ fn read_index(registry: &Path, name: &str) -> Result<Option<IndexFile>, String> 
 /// Whether a listed zip still matches its release asset, as far as GitHub's answer tells
 /// (its digest, else its size); `deep` downloads it to be sure.
 fn tampered(http: &dyn Http, listed: &FileJson, asset: &Asset, deep: bool) -> Option<String> {
+    // a listed zip never moves: the same bytes at another address were still re-published
     if asset.url != listed.url {
-        return None;
+        return Some(format!("it is now at {}, the index has {}", asset.url, listed.url));
     }
     if let Some(d) = &asset.sha256
         && *d != listed.sha256
@@ -218,6 +219,26 @@ fn tampered(http: &dyn Http, listed: &FileJson, asset: &Asset, deep: bool) -> Op
         }
     }
     None
+}
+
+/// The `owner/repo` an index file's zips come from: its `repository`, else the GitHub
+/// repository of its first zip.
+fn listed_repo(f: &IndexFile) -> Option<String> {
+    let from_url = |u: &str| {
+        let rest = u.strip_prefix("https://github.com/")?;
+        let mut parts = rest.splitn(3, '/');
+        let (owner, repo) = (parts.next()?, parts.next()?);
+        (!owner.is_empty() && !repo.is_empty()).then(|| format!("{owner}/{repo}"))
+    };
+    from_url(&format!("{}/", f.repository.trim_end_matches('/')))
+        .or_else(|| f.versions.iter().flat_map(|v| v.files.values()).find_map(|file| from_url(&file.url)))
+}
+
+/// The error for a source that names another repository than the one a listed package's
+/// zips come from; GitHub repository names ignore case.
+fn moved_repo(name: &str, f: Option<&IndexFile>, repo: &str) -> Option<String> {
+    let old = listed_repo(f?)?;
+    (!old.eq_ignore_ascii_case(repo)).then(|| format!("{name} is listed from the repository {old}; its source cannot move to {repo} (a package keeps its repository)"))
 }
 
 /// `qbit registry check <sources/name.txt>`: checks a source a pull request adds or
@@ -244,6 +265,10 @@ pub fn check(source_file: &Path, http: &dyn Http) -> Report {
             None
         }
     };
+    if let Some(e) = moved_repo(&name, existing.as_ref(), &repo) {
+        r.error(e);
+        return r;
+    }
     let releases = match gh::releases(http, &repo) {
         Ok(x) => x,
         Err(e) => {
@@ -378,6 +403,10 @@ pub fn refresh(registry: &Path, only: Option<&str>, http: &dyn Http, deep: bool)
                 continue;
             }
         };
+        if let Some(e) = moved_repo(&name, Some(&file), &repo) {
+            report.error(format!("{e}; {name} is left as it is"));
+            continue;
+        }
         let before = file.clone();
         let releases = match gh::releases(http, &repo) {
             Ok(x) => x,
@@ -451,6 +480,16 @@ fn source_files(registry: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     Ok(out)
 }
 
+/// Whether `url` is the zip `<name>-<version>-<plat>.zip` of a release of `repo` whose tag
+/// is that version, the only place refresh takes a zip from. GitHub repository names
+/// ignore case.
+fn is_release_asset(url: &str, repo: &str, name: &str, version: &str, plat: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://github.com/") else { return false };
+    let Some((owner_repo, rest)) = rest.split_at_checked(repo.len()) else { return false };
+    let Some((tag, file)) = rest.strip_prefix("/releases/download/").and_then(|r| r.split_once('/')) else { return false };
+    owner_repo.eq_ignore_ascii_case(repo) && file == format!("{name}-{version}-{plat}.zip") && tag_version(tag).is_some_and(|v| v.to_string() == version)
+}
+
 /// `qbit registry verify`: the whole registry is well formed; with `deep` (an Http
 /// given) every zip is downloaded and its size and SHA-256 compared.
 pub fn verify(registry: &Path, deep: Option<&dyn Http>) -> Report {
@@ -462,9 +501,13 @@ pub fn verify(registry: &Path, deep: Option<&dyn Http>) -> Report {
             return r;
         }
     };
+    let mut repos = BTreeMap::new();
     for (_, path) in &sources {
-        if let Err(e) = read_source(path) {
-            r.error(e);
+        match read_source(path) {
+            Ok((name, repo)) => {
+                repos.insert(name, repo);
+            }
+            Err(e) => r.error(e),
         }
     }
     let indexes = match registry::index_files(registry) {
@@ -514,8 +557,13 @@ pub fn verify(registry: &Path, deep: Option<&dyn Http>) -> Report {
                 if !file.url.starts_with("https://") {
                     r.error(format!("{name} {pv} {plat}: the url is not https: {}", file.url));
                 }
-                if !file.url.ends_with(&format!("/{name}-{pv}-{plat}.zip")) {
-                    r.warn(format!("{name} {pv} {plat}: the url does not end with {name}-{pv}-{plat}.zip"));
+                if let Some(repo) = repos.get(name)
+                    && !is_release_asset(&file.url, repo, name, &pv, plat)
+                {
+                    r.error(format!(
+                        "{name} {pv} {plat}: the url is not https://github.com/{repo}/releases/download/<tag v{pv}>/{name}-{pv}-{plat}.zip: {}",
+                        file.url
+                    ));
                 }
                 if let Some(http) = deep {
                     let mut sink = std::io::sink();
@@ -695,6 +743,63 @@ mod tests {
         assert!(out.added.is_empty());
         assert_eq!(out.summary(), "No new package releases\n");
         assert!(refresh(&d, Some("nope"), &fake, false).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Lists geo 1.0.0 (any) from o/r, as refresh writes it.
+    fn listed_geo(d: &Path) -> Vec<u8> {
+        std::fs::write(d.join(SOURCES_DIR).join("geo.txt"), "o/r\n").unwrap();
+        let v1 = zip_of(&[("package.toml", &manifest("geo", "1.0.0", "")), ("bas/geo.bas", "' one\n")]);
+        let mut fake = Fake::default();
+        put_releases(&mut fake, "o/r", &[("v1.0.0", &[("geo-1.0.0-any.zip", &v1)])]);
+        let out = refresh(d, None, &fake, false).unwrap();
+        assert!(!out.report.has_errors(), "{}", out.report.text());
+        v1
+    }
+
+    /// The same zip served from another address is a change to a listed file.
+    #[test]
+    fn a_listed_zip_at_another_address_is_tampering() {
+        let d = registry_dir();
+        let v1 = listed_geo(&d);
+        let mut fake = Fake::default();
+        let url = "https://github.com/o/r/releases/download/v1.0.0-moved/geo-1.0.0-any.zip";
+        fake.put(
+            "https://api.github.com/repos/o/r/releases?per_page=100",
+            format!(r#"[{{"tag_name":"v1.0.0","assets":[{{"name":"geo-1.0.0-any.zip","browser_download_url":"{url}","size":{}}}]}}]"#, v1.len()),
+        );
+        fake.put(url, v1.clone());
+        let out = refresh(&d, None, &fake, false).unwrap();
+        assert!(out.report.text().contains("TAMPERING: geo 1.0.0 any"), "{}", out.report.text());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Every listed zip must be a release asset of the repository the source file names.
+    #[test]
+    fn verify_wants_the_sources_repository() {
+        let d = registry_dir();
+        listed_geo(&d);
+        assert!(!verify(&d, None).has_errors(), "{}", verify(&d, None).text());
+        let path = d.join(INDEX_DIR).join("geo.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        for evil in ["https://evil.example/geo-1.0.0-any.zip", "https://github.com/x/y/releases/download/v1.0.0/geo-1.0.0-any.zip", "https://github.com/o/r/raw/main/geo-1.0.0-any.zip"] {
+            std::fs::write(&path, text.replace("https://github.com/o/r/releases/download/v1.0.0/geo-1.0.0-any.zip", evil)).unwrap();
+            let r = verify(&d, None);
+            assert!(r.has_errors(), "{evil}: {}", r.text());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A listed package keeps its repository: a pull request cannot point it elsewhere.
+    #[test]
+    fn check_refuses_a_new_repository_for_a_listed_package() {
+        let d = registry_dir();
+        listed_geo(&d);
+        std::fs::write(d.join(SOURCES_DIR).join("geo.txt"), "x/y\n").unwrap();
+        let mut fake = Fake::default();
+        put_releases(&mut fake, "x/y", &[]);
+        let r = check(&d.join(SOURCES_DIR).join("geo.txt"), &fake);
+        assert!(r.has_errors() && r.text().contains("o/r"), "{}", r.text());
         let _ = std::fs::remove_dir_all(&d);
     }
 

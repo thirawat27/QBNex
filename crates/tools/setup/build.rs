@@ -26,7 +26,10 @@ const DESCRIPTION: &str = "QBNex Setup";
 const COPYRIGHT: &str = "Copyright (C) 2026 Thirawat Sinlapasomsak";
 
 fn main() {
-    let ico_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/icons/windows/QBNex.ico");
+    // read when the script runs: `env!` would keep the folder of the checkout that
+    // compiled this script, which a target folder shared by several checkouts reuses
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+    let ico_path = Path::new(&manifest_dir).join("../../../assets/icons/windows/QBNex.ico");
     println!("cargo:rerun-if-changed={}", ico_path.display());
     println!("cargo:rerun-if-changed=build.rs");
     // the GNU linker does not read .res files; the releases are `*-windows-msvc` builds

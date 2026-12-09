@@ -1,6 +1,5 @@
-//! What the GitHub releases API says: releases, their assets, and `SHA256SUMS.txt`.
-
-use std::collections::HashMap;
+//! What the GitHub releases API says: releases and their assets (`SHA256SUMS.txt` is read
+//! with `qb_net::parse_sums`).
 
 use serde_json::Value;
 
@@ -96,20 +95,6 @@ pub fn setup_asset<'a>(release: &'a Release, suffix: &str, windows: bool) -> Opt
     release.assets.iter().find(|a| a.name.starts_with("qbnex_") && a.name.ends_with(&tail))
 }
 
-/// `sha256sum` output: `<64 hex digits>  <name>` (`*` before the name marks binary mode).
-pub fn parse_sums(text: &str) -> HashMap<String, String> {
-    let mut sums = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        let Some((hash, name)) = line.split_once(char::is_whitespace) else { continue };
-        let name = name.trim_start().trim_start_matches('*');
-        if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty() {
-            sums.insert(name.to_string(), hash.to_ascii_lowercase());
-        }
-    }
-    sums
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,16 +159,5 @@ mod tests {
         assert_eq!(platform_suffix("macos", "aarch64"), Some("osx"));
         assert_eq!(platform_suffix("linux", "aarch64"), Some("lnx-arm64"));
         assert_eq!(platform_suffix("windows", "aarch64"), None);
-    }
-
-    #[test]
-    fn reads_sha256sum_output() {
-        let h1 = "a".repeat(64);
-        let h2 = "B".repeat(64);
-        let text = format!("{h1}  qbnex_v2.0.1_lnx-setup\n{h2} *qbnex_v2.0.1_osx-setup\n\nshort  x\n{h1}\n");
-        let sums = parse_sums(&text);
-        assert_eq!(sums.len(), 2);
-        assert_eq!(sums["qbnex_v2.0.1_lnx-setup"], h1);
-        assert_eq!(sums["qbnex_v2.0.1_osx-setup"], "b".repeat(64), "digits are lower-cased");
     }
 }

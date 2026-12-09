@@ -23,6 +23,7 @@ members = [
     "crates/tools/setup",
     "crates/tools/update",
     "crates/tools/qbit",
+    "crates/tools/net",
     "crates/tools/paint",
     "tests/conformance",
     "crates/compat/paste",

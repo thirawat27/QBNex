@@ -1,0 +1,20 @@
+[package]
+name = "qb-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "What qbit and qb-update share: HTTPS downloads checked by SHA-256, checksum lists, the progress line, yes/no questions and where this copy of QBNex lives."
+publish = false
+
+[lib]
+name = "qb_net"
+path = "src/lib.rs"
+
+[dependencies]
+qb-paint = { path = "../paint" }
+sha2 = "0.11.1"
+# HTTPS is rustls with the pure-Rust RustCrypto provider: no C or C++.
+ureq = { version = "3.5.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging"] }
+rustls-rustcrypto = "0.1.0-pre.0"

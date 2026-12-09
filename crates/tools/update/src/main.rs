@@ -21,23 +21,31 @@
 mod apply;
 mod cache;
 mod net;
-mod place;
 mod release;
 mod version;
 
-use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use cache::Cache;
 use net::NetError;
-use place::{Kind, Place};
+use qb_net::place::{self, Kind, Place};
 use release::{REPO_API, Release};
 use version::Version;
 
 const UPDATE_AVAILABLE: u8 = 10;
 const OWN_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// How long the detached helper waits for qb to exit before it runs the installer.
+const FINISH_WAIT: Duration = Duration::from_secs(120);
+/// The once-a-day check runs while qb builds, so it must not hold it up.
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Reading the release list when someone asked for it.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Reading SHA256SUMS.txt.
+const SUMS_TIMEOUT: Duration = Duration::from_secs(60);
+/// Download folders of earlier updates older than this are deleted.
+const OLD_DOWNLOAD: Duration = Duration::from_secs(24 * 3600);
 
 const USAGE: &str = "\
 Usage: qb update [options]
@@ -108,7 +116,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if let Some(job) = &args.finish {
-        let code = apply::finish(job, Duration::from_secs(120));
+        let code = apply::finish(job, FINISH_WAIT);
         return ExitCode::from(code.clamp(0, 255) as u8);
     }
     let place = match std::env::current_exe() {
@@ -172,7 +180,7 @@ fn refresh(args: &Args, place: &Place) {
     let old = cache::read(&place.root);
     let mut now = Cache { checked: args.stamp.clone().unwrap_or_else(|| "0".into()), installed: installed.clone(), ..Cache::default() };
     let plain = Args { pre: false, version: None, ..Args::default() };
-    match fetch(&plain, Duration::from_secs(5)) {
+    match fetch(&plain, REFRESH_TIMEOUT) {
         Ok(rel) => fill(&mut now, &installed, &rel),
         // no answer: keep what was known, and still move the time on so the next build
         // does not try again at once
@@ -197,7 +205,7 @@ fn fill(c: &mut Cache, installed: &str, rel: &Release) {
 fn run(args: &Args, place: &Place) -> Result<u8, String> {
     let installed_s = installed_text(place);
     let installed = Version::parse(&installed_s).ok_or(format!("the installed version \"{installed_s}\" is not a version"))?;
-    let rel = fetch(args, Duration::from_secs(30))?;
+    let rel = fetch(args, FETCH_TIMEOUT)?;
 
     use qb_paint::{GOOD, LABEL, LINK, NOTE, WARN, c};
     let newer = rel.version > installed;
@@ -286,32 +294,17 @@ fn install(args: &Args, place: &Place, installed: &Version, rel: &Release) -> Re
     Ok(())
 }
 
-/// Asks `question` [Y/n]; true with --yes. An error when there is no terminal to answer.
+/// Asks `question` [Y/n]: Enter alone is yes; true with --yes. An error when there is no
+/// terminal to answer.
 fn confirm(args: &Args, question: &str) -> Result<bool, String> {
-    if args.yes {
-        return Ok(true);
-    }
-    if !std::io::stdin().is_terminal() {
-        return Err(format!("nothing to answer the question \"{question}\": run it in a terminal, or add --yes"));
-    }
-    print!("{question} {} ", qb_paint::c(qb_paint::NOTE, "[Y/n]"));
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    // the input closed (Ctrl+Z, Ctrl+D) is no answer at all: nothing is installed
-    let read = std::io::stdin().lock().read_line(&mut line).unwrap_or(0);
-    Ok(read > 0 && is_yes(&line))
-}
-
-/// Enter alone is yes; so is `y` or `yes`. Anything else is no.
-fn is_yes(answer: &str) -> bool {
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
+    qb_net::confirm(args.yes, question, true)
 }
 
 /// The SHA-256 the release's `SHA256SUMS.txt` gives for `name`: no entry, no install.
 fn expected_sum(rel: &Release, name: &str) -> Result<String, String> {
     let sums_asset = rel.asset(release::SUMS_ASSET).ok_or(format!("release {} has no {}; not installing a file that cannot be verified", rel.tag, release::SUMS_ASSET))?;
-    let sums = net::get_text(&sums_asset.url, Duration::from_secs(60)).map_err(|e| format!("cannot read {}: {e}", release::SUMS_ASSET))?;
-    release::parse_sums(&sums)
+    let sums = net::get_text(&sums_asset.url, SUMS_TIMEOUT).map_err(|e| format!("cannot read {}: {e}", release::SUMS_ASSET))?;
+    qb_net::parse_sums(&sums)
         .remove(name)
         .ok_or(format!("{} has no checksum for {name}; not installing a file that cannot be verified", release::SUMS_ASSET))
 }
@@ -369,8 +362,8 @@ fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, re
     let part = image.with_file_name(format!(".{name}.part"));
     let result = (|| {
         let mut file = std::fs::File::create(&part).map_err(|e| format!("cannot create {}: {e}", part.display()))?;
-        let mut shown = Progress::new(&name);
-        let got = net::download(&asset.url, &mut file, &mut |done, total| shown.update(done, total.or((asset.size > 0).then_some(asset.size))))
+        let mut shown = progress(&name, asset.size);
+        let got = net::download(&asset.url, &mut file, &mut |done, total| shown.update(done, total))
             .map_err(|e| format!("download failed: {e}"))?;
         shown.finish();
         drop(file);
@@ -396,8 +389,8 @@ fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, re
 fn download_and_start(asset: &release::Asset, expected: &str, place: &Place, workdir: &std::path::Path) -> Result<PathBuf, String> {
     let setup = workdir.join(&asset.name);
     let mut file = std::fs::File::create(&setup).map_err(|e| format!("cannot create {}: {e}", setup.display()))?;
-    let mut shown = Progress::new(&asset.name);
-    let got = net::download(&asset.url, &mut file, &mut |done, total| shown.update(done, total.or((asset.size > 0).then_some(asset.size))))
+    let mut shown = progress(&asset.name, asset.size);
+    let got = net::download(&asset.url, &mut file, &mut |done, total| shown.update(done, total))
         .map_err(|e| format!("download failed: {e}"))?;
     shown.finish();
     drop(file);
@@ -465,7 +458,7 @@ fn sweep_old_downloads() {
         if !name.starts_with("qbnex-update-") {
             continue;
         }
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(24 * 3600));
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > OLD_DOWNLOAD);
         if old {
             let p = e.path();
             let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
@@ -474,46 +467,8 @@ fn sweep_old_downloads() {
 }
 
 /// The progress line: rewritten in place on a terminal, a line per 10 % otherwise.
-struct Progress {
-    name: String,
-    tty: bool,
-    last: u64,
-    drew: bool,
-}
-
-impl Progress {
-    fn new(name: &str) -> Progress {
-        Progress { name: name.to_string(), tty: std::io::stderr().is_terminal(), last: u64::MAX, drew: false }
-    }
-
-    fn update(&mut self, done: u64, total: Option<u64>) {
-        let Some(total) = total.filter(|t| *t > 0) else {
-            if self.tty && done / (1 << 20) != self.last {
-                self.last = done / (1 << 20);
-                eprint!("\rDownloading {} ... {} ", self.name, mib(done));
-                self.drew = true;
-            }
-            return;
-        };
-        let pct = done.min(total) * 100 / total;
-        let step = if self.tty { pct } else { pct / 10 * 10 };
-        if step == self.last {
-            return;
-        }
-        self.last = step;
-        if self.tty {
-            eprint!("\rDownloading {} ... {pct:3}% ({} of {})", self.name, mib(done), mib(total));
-            self.drew = true;
-        } else {
-            eprintln!("Downloading {} ... {step}%", self.name);
-        }
-    }
-
-    fn finish(&mut self) {
-        if self.drew {
-            eprintln!();
-        }
-    }
+fn progress(name: &str, size: u64) -> qb_net::Progress {
+    qb_net::Progress::new(name, Some(size), false).piped_lines(true)
 }
 
 #[cfg(test)]
@@ -572,11 +527,8 @@ mod tests {
 
     #[test]
     fn enter_alone_means_yes() {
-        for yes in ["\n", "\r\n", "y\n", "Y", " yes \n"] {
-            assert!(is_yes(yes), "{yes:?}");
-        }
-        for no in ["n\n", "N", "no", "nope", "q\n"] {
-            assert!(!is_yes(no), "{no:?}");
-        }
+        // qb update asks [Y/n]
+        assert!(qb_net::is_yes("\n", true));
+        assert!(!qb_net::is_yes("n\n", true));
     }
 }

@@ -50,9 +50,8 @@ pub fn store_for(os: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> Result<Path
     let home = || env("HOME").ok_or_else(|| "HOME is not set; set QBNEX_PACKAGES to the folder for packages".to_string());
     match os {
         "windows" => {
-            let base = env("LOCALAPPDATA")
-                .or_else(|| env("USERPROFILE").map(|u| u.join("AppData").join("Local")))
-                .ok_or("LOCALAPPDATA is not set; set QBNEX_PACKAGES to the folder for packages")?;
+            // LOCALAPPDATA only: the compiler looks for packages there and nowhere else
+            let base = env("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set; set QBNEX_PACKAGES to the folder for packages")?;
             Ok(base.join("QBNex").join("packages"))
         }
         "macos" => Ok(home()?.join("Library").join("Application Support").join("QBNex").join("packages")),
@@ -87,6 +86,9 @@ mod tests {
         let m = store_for("macos", &env(&[("HOME", "/Users/a")])).unwrap();
         assert_eq!(m, PathBuf::from("/Users/a/Library/Application Support/QBNex/packages"));
         assert!(store_for("linux", &env(&[])).is_err());
+        // the compiler reads LOCALAPPDATA only: a store found another way would be one it
+        // never looks in
+        assert!(store_for("windows", &env(&[("USERPROFILE", "C:/Users/a")])).is_err());
     }
 
     #[test]

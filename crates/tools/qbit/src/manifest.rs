@@ -41,7 +41,25 @@ pub fn check_name(name: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(format!("\"{name}\" is not a package name (lower-case letters, digits and -, starting with a letter)")) }
 }
 
-/// A path inside a package: relative, `/`-separated, no `..`, no drive, nothing odd.
+/// Characters Windows does not allow in a file name (`\`, `/` and `:` are refused before).
+const NOT_IN_NAMES: [char; 6] = ['<', '>', '"', '|', '?', '*'];
+
+/// A name Windows takes for a device (`CON`, `NUL`, `COM1`, ...), with any extension:
+/// such a file cannot be made there, and opening the name opens the device.
+fn is_device_name(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ').to_ascii_uppercase();
+    match stem.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
+        _ => stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| matches!(n, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}")),
+    }
+}
+
+/// A path inside a package: relative, `/`-separated, no `..`, no drive, nothing odd, and
+/// nothing Windows cannot hold (a device name, a part ending in `.` or a space, or a
+/// character it refuses), so a package unpacks the same on every system.
 pub fn check_rel_path(p: &str) -> Result<(), String> {
     let bad = |why: &str| Err(format!("the path \"{p}\" {why}"));
     if p.is_empty() {
@@ -56,9 +74,18 @@ pub fn check_rel_path(p: &str) -> Result<(), String> {
     if p.chars().any(|ch| ch.is_control()) {
         return bad("has a control character");
     }
+    if let Some(ch) = p.chars().find(|ch| NOT_IN_NAMES.contains(ch)) {
+        return bad(&format!("has {ch}, which Windows does not allow in a file name"));
+    }
     for part in p.split('/') {
         if part.is_empty() || part == "." || part == ".." {
             return bad("leaves the package folder or has an empty part");
+        }
+        if part.ends_with('.') || part.ends_with(' ') {
+            return bad("has a part ending in a dot or a space, which Windows drops");
+        }
+        if is_device_name(part) {
+            return bad(&format!("has {part}, a device name on Windows"));
         }
     }
     Ok(())
@@ -295,6 +322,18 @@ dataframe = "^2.0"
         for (src, want) in cases {
             let e = Manifest::parse(&src).expect_err(want);
             assert!(e.contains(want), "{want}: got {e}");
+        }
+    }
+
+    /// Paths Windows cannot create (or turns into a device) are refused on every system, so
+    /// a package unpacks the same everywhere.
+    #[test]
+    fn paths_windows_cannot_hold_are_refused() {
+        for p in ["con", "bas/CON.bas", "lib/aux", "nul.txt", "bas/Com1.bas", "lpt9", "bas/x.bas.", "bas/x.bas ", "dir./x.bas", "a|b.bas", "a?.bas", "a*.bas", "a<b", "a>b", "a\"b"] {
+            assert!(check_rel_path(p).is_err(), "{p}");
+        }
+        for p in ["bas/console.bas", "bas/con_x.bas", "lib/auxiliary.dll", "bas/com10.bas", "bas/.hidden", "a.b.c/x.bas"] {
+            assert!(check_rel_path(p).is_ok(), "{p}");
         }
     }
 

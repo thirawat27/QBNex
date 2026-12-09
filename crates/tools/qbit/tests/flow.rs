@@ -333,6 +333,43 @@ fn local_folders_and_zips_install_and_lock() {
     assert_eq!(out.code, 1, "{}", out.all());
 }
 
+/// Two packages a project uses must not both give the same module: the compiler would take
+/// whichever it reads first.
+#[test]
+fn two_packages_with_one_module_name_are_refused_in_a_project() {
+    let e = env("clash");
+    e.publish(&e.package("geo", "1.0.0", ""));
+    let other = e.package("maps", "1.0.0", "");
+    let toml = read(&other.join("package.toml")).replace("maps = \"bas/maps.bas\"", "GEO = \"bas/maps.bas\"");
+    std::fs::write(other.join("package.toml"), toml).unwrap();
+    e.publish(&other);
+    let proj = e.root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert_eq!(e.run_in(&proj, &["init"]).code, 0);
+    let out = e.run_in(&proj, &["install", "geo", "maps"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(out.stderr.contains("module geo") && out.stderr.contains("geo 1.0.0") && out.stderr.contains("maps 1.0.0"), "{}", out.stderr);
+    assert!(!proj.join("qbnex.lock").exists(), "no lock that the compiler would read wrongly");
+    assert!(!read(&proj.join("qbnex.toml")).contains("maps"), "qbnex.toml is left as it was");
+}
+
+/// With the registry out of reach, the lock pins this platform's zip under this platform's
+/// name, so another platform's zip is not taken for a changed one.
+#[test]
+fn a_lock_written_without_the_registry_names_its_platform() {
+    let e = env("nolookup");
+    e.publish(&e.package("geo", "1.0.0", ""));
+    assert_eq!(e.run(&["install", "geo"]).code, 0);
+    std::fs::remove_dir_all(&e.reg).unwrap();
+    let proj = e.root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert_eq!(e.run_in(&proj, &["init"]).code, 0);
+    let out = e.run_in(&proj, &["install", "geo"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    let lock = read(&proj.join("qbnex.lock"));
+    assert!(lock.contains(&format!("sha256-{} = ", qb_qbit::platform::current())), "{lock}");
+}
+
 #[test]
 fn pack_is_the_same_bytes_every_time() {
     let e = env("pack");

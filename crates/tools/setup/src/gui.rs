@@ -779,7 +779,7 @@ impl App {
             pending.store(true, Ordering::Relaxed);
             drive.pictured = true;
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |picture: Arc<egui::ColorImage>| {
-                let [width, height] = picture.size;
+                let [width, height] = picture.resolution();
                 let _ = image::save_buffer(path, picture.as_raw(), width as u32, height as u32, image::ColorType::Rgba8);
                 pending.store(false, Ordering::Relaxed);
             })));

@@ -120,9 +120,16 @@ pub struct LockEntry {
 }
 
 impl LockEntry {
-    /// The hash this platform's copy must have.
+    /// The hash this platform's copy must have, or "" when the lock does not know it.
+    /// `sha256` is the copy of the computer that wrote the lock: it pins every platform
+    /// only when the package has one zip for all of them (no per-platform hashes listed).
+    /// With per-platform hashes, a platform without one falls back to the `any` zip, and
+    /// else is not pinned, so another platform's zip is never taken for a changed one.
     pub fn sha_for(&self, platform: &str) -> &str {
-        self.platforms.get(platform).map_or(self.sha256.as_str(), String::as_str)
+        if let Some(h) = self.platforms.get(platform).or_else(|| self.platforms.get("any")) {
+            return h;
+        }
+        if self.platforms.is_empty() { &self.sha256 } else { "" }
     }
 }
 
@@ -227,7 +234,27 @@ mod tests {
         let back = parse_lock(&text).unwrap();
         assert_eq!(back, m);
         assert_eq!(back["ai"].sha_for("linux-x64"), "bb");
-        assert_eq!(back["ai"].sha_for("windows-x64"), "aa");
+        assert_eq!(back["ai"].sha_for("windows-x64"), "", "only linux-x64's hash is known");
+    }
+
+    /// A platform the lock has no hash for is not pinned to another platform's zip: its
+    /// hash was not known when the lock was written.
+    #[test]
+    fn a_platform_without_a_hash_is_not_pinned_to_another() {
+        let e = |platforms: &[(&str, &str)]| LockEntry {
+            name: "ai".into(),
+            version: Version::new(1, 0, 0),
+            sha256: "win".into(),
+            source: "registry".into(),
+            platforms: platforms.iter().map(|(p, h)| (p.to_string(), h.to_string())).collect(),
+            dependencies: Vec::new(),
+        };
+        let only_here = e(&[("windows-x64", "win")]);
+        assert_eq!(only_here.sha_for("windows-x64"), "win");
+        assert_eq!(only_here.sha_for("linux-x64"), "", "not known when the lock was written");
+        let with_any = e(&[("windows-x64", "win"), ("any", "all")]);
+        assert_eq!(with_any.sha_for("linux-x64"), "all", "the zip for every platform");
+        assert_eq!(e(&[]).sha_for("macos-arm64"), "win", "one zip for every platform: one hash");
     }
 
     #[test]

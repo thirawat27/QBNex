@@ -703,7 +703,7 @@ mod imp {
     use super::{Caution, Options, existing_ancestor, first_on_path, sandbox};
 
     /// Commands linked into `~/.local/bin`.
-    const COMMANDS: [&str; 2] = ["qb", "qbnex"];
+    const COMMANDS: [&str; 3] = ["qb", "qbnex", "qbit"];
     const ICON: &str = "qbnex.png";
     const TERMINAL_NAME: &str = "QBNex Terminal";
     /// Menu entry that opens a terminal with `qb` on PATH.

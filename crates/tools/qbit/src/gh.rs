@@ -1,7 +1,5 @@
 //! What the GitHub releases API says about a repository: its releases and their assets.
 
-use std::collections::HashMap;
-
 use serde_json::Value;
 
 use crate::http::Http;
@@ -72,19 +70,8 @@ pub fn releases(http: &dyn Http, repo: &str) -> Result<Vec<Release>, String> {
     parse_releases(&text).map_err(|e| format!("{repo}: {e}"))
 }
 
-/// `sha256sum` output: `<64 hex digits>  <name>` (`*` before the name marks binary mode).
-pub fn parse_sums(text: &str) -> HashMap<String, String> {
-    let mut sums = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        let Some((hash, name)) = line.split_once(char::is_whitespace) else { continue };
-        let name = name.trim_start().trim_start_matches('*');
-        if crate::registry::is_sha256(hash) && !name.is_empty() {
-            sums.insert(name.to_string(), hash.to_ascii_lowercase());
-        }
-    }
-    sums
-}
+/// `sha256sum` output, as qb-update reads it.
+pub use qb_net::parse_sums;
 
 #[cfg(test)]
 mod tests {
@@ -117,15 +104,5 @@ mod tests {
         assert!(check_repo("../x").is_err());
         assert!(check_repo("noslash").is_err());
         assert!(check_repo("o/r?x=1").is_err());
-    }
-
-    #[test]
-    fn reads_sha256sum_output() {
-        let h1 = "a".repeat(64);
-        let text = format!("{h1}  qbit-1.0.0-linux-x64.zip\n{} *b.zip\nshort  x\n", "B".repeat(64));
-        let sums = parse_sums(&text);
-        assert_eq!(sums.len(), 2);
-        assert_eq!(sums["qbit-1.0.0-linux-x64.zip"], h1);
-        assert_eq!(sums["b.zip"], "b".repeat(64));
     }
 }

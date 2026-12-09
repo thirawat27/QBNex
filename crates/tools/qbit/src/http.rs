@@ -18,9 +18,12 @@ pub trait Http {
 /// `GITHUB_TOKEN` when it is set (only there: downloads never carry it).
 pub struct Web;
 
+/// The longest a registry file or a release list may take to arrive.
+const TEXT_TIMEOUT: Duration = Duration::from_secs(60);
+
 impl Http for Web {
     fn text(&self, url: &str) -> Result<Option<String>, String> {
-        net::get_text(url, Duration::from_secs(60))
+        net::get_text(url, TEXT_TIMEOUT)
     }
     fn download(&self, url: &str, out: &mut dyn Write, limit: u64, progress: &mut dyn FnMut(u64)) -> Result<(String, u64), String> {
         net::download(url, out, limit, progress)

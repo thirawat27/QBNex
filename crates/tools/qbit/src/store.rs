@@ -36,7 +36,8 @@ pub const RECORD: &str = ".qbit";
 const LOCK: &str = ".qbit.lock";
 const TMP: &str = ".tmp";
 
-/// A lock older than this is from a qbit that was killed: it is taken over.
+/// A lock file with no pid in it and older than this is from a qbit killed while making
+/// it: it is taken over.
 const LOCK_STALE: Duration = Duration::from_secs(10 * 60);
 /// How long a qbit waits for another one to finish.
 const LOCK_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -231,9 +232,14 @@ impl Store {
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied) => {
                     let owner = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<u32>().ok());
                     let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-                    let dead = owner.is_some_and(|p| !process_alive(p));
-                    // a lock with no pid yet may be one being written this moment: only age clears it
-                    if dead || age.is_some_and(|a| a > LOCK_STALE) {
+                    // a running owner keeps its lock however long it works: taking it over would
+                    // let clean_tmp delete the downloads it is still writing. A lock with no pid
+                    // yet may be one being written this moment: only age clears it
+                    let free = match owner {
+                        Some(p) => !process_alive(p),
+                        None => age.is_some_and(|a| a > LOCK_STALE),
+                    };
+                    if free {
                         let _ = std::fs::remove_file(&path);
                         continue;
                     }
@@ -396,10 +402,15 @@ fn in_use(name: &str, v: &Version, dir: &Path, verb: &str, e: std::io::Error) ->
 }
 
 /// Unpacks a package zip into `dir`, refusing anything that could write outside it:
-/// absolute paths, `..`, drive letters, `\`, links, and the same name twice.
+/// absolute paths, `..`, drive letters, `\`, links, and the same name twice. A zip that
+/// unpacks to far more than it holds (a zip bomb) is refused too.
 pub fn unzip(zip_path: &Path, dir: &Path) -> Result<(), String> {
     const MAX_FILES: usize = 100_000;
     const MAX_BYTES: u64 = 8 << 30;
+    // Deflate packs source text and libraries some 2 to 20 times; a file a hundred times
+    // smaller packed is filler. Files up to 1 MiB unpacked are always fine.
+    const MAX_RATIO: u64 = 100;
+    const SMALL: u64 = 1 << 20;
     let file = std::fs::File::open(zip_path).map_err(|e| format!("cannot open {}: {e}", zip_path.display()))?;
     let bad = |why: String| format!("{} is not a usable package zip: {why}", zip_path.display());
     let mut archive = zip::ZipArchive::new(file).map_err(|e| bad(e.to_string()))?;
@@ -434,8 +445,13 @@ pub fn unzip(zip_path: &Path, dir: &Path) -> Result<(), String> {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
         let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        let limit = MAX_BYTES.saturating_sub(total);
+        // the bytes that come out are counted, not the size the zip claims
+        let entry_limit = f.compressed_size().saturating_mul(MAX_RATIO).max(SMALL);
+        let limit = MAX_BYTES.saturating_sub(total).min(entry_limit);
         let n = std::io::copy(&mut (&mut f).take_bytes(limit + 1), &mut out).map_err(|e| bad(format!("{name}: {e}")))?;
+        if n > entry_limit {
+            return Err(bad(format!("{name} unpacks to more than {MAX_RATIO} times its packed size")));
+        }
         total += n;
         if total > MAX_BYTES {
             return Err(bad("it unpacks to more than 8 GiB".into()));
@@ -491,5 +507,61 @@ mod tests {
     #[test]
     fn this_process_is_alive() {
         assert!(process_alive(std::process::id()));
+    }
+
+    fn temp_store(what: &str) -> Store {
+        let root = std::env::temp_dir().join(format!("qbit-store-{what}-{}", unique()));
+        std::fs::create_dir_all(&root).unwrap();
+        Store::new(root)
+    }
+
+    /// A lock held by a running qbit is never taken over, however old its file looks, and
+    /// the work in `.tmp` of that qbit is left alone.
+    #[test]
+    fn a_held_lock_is_never_taken_over() {
+        let store = temp_store("lock");
+        let first = store.lock(&mut |_| {}).unwrap();
+        let work = store.new_tmp("dl").unwrap();
+        std::fs::write(work.join("part"), b"half a download").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(store.root.join(LOCK)) {
+            let _ = f.set_modified(old);
+        }
+        let root = store.root.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let second = Store::new(root);
+            let got = second.lock(&mut |_| {}).map(|_| ());
+            let _ = tx.send(got);
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(1500)).is_err(), "the second qbit must wait while the first holds the lock");
+        assert!(work.join("part").is_file(), "the first qbit's work stays");
+        drop(first);
+        let got = rx.recv_timeout(Duration::from_secs(20)).expect("the lock is free once the first qbit is done");
+        assert!(got.is_ok(), "{got:?}");
+        waiter.join().unwrap();
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    fn zip_with(path: &Path, files: &[(&str, &[u8])]) {
+        let mut w = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (n, data) in files {
+            w.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(data).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    /// A small zip that unpacks to far more than it could hold in real files is refused.
+    #[test]
+    fn a_zip_bomb_is_refused() {
+        let store = temp_store("bomb");
+        let zip = store.root.join("bomb.zip");
+        zip_with(&zip, &[("package.toml", b"x"), ("big.bin", &vec![0u8; 40 << 20])]);
+        let out = store.root.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let e = unzip(&zip, &out).unwrap_err();
+        assert!(e.contains("unpacks to"), "{e}");
+        let _ = std::fs::remove_dir_all(&store.root);
     }
 }
