@@ -81,8 +81,12 @@ $OsRules = @(
 
 # The kind of an issue, checked on the title first and then on the text. These
 # labels already exist in the repository.
+#
+# The first rule wins, so a title that opens as a request ("Feature: ...",
+# "Add ...") stays one even when it names an error code.
 $TypeRules = @(
-    @{ Label = 'bug';         Keywords = "\bcrash|\berror\b|exception|\bpanic|\bfail(s|ed|ing|ure)?\b|\bbroken\b|doesn'?t work|not work|\bwrong\b|incorrect|\bbug\b|regression|\bE\d{4}\b|\bhang(s|ing)?\b|freez" }
+    @{ Label = 'enhancement'; Keywords = '^\s*\[?(feature|feat|request|proposal|idea)\b|^\s*(please\s+)?(add|support|allow)\b' }
+    @{ Label = 'bug';         Keywords = "\bcrash|\berror\b|exception|\bpanic|\bfail(s|ed|ing|ure)?\b|\bbroken\b|doesn'?t work|not work|\bwrong\b|incorrect|\bbug\b|regression|\bE\d{4}\b|\bhang(s|ing)?\b|freez|\bissues? (in|with|on)\b|\binstead of\b|\bunexpected|(?m)^\s*fix:|\bfixed (it|them) locally\b" }
     @{ Label = 'enhancement'; Keywords = '\bfeature\b|support for|please add|would be (nice|great|useful)|\brequest\b|\bproposal\b|\bsuggest|\benhancement\b|\badd (a|an|support)\b|\bimprove' }
     @{ Label = 'question';    Keywords = '^\s*(how|what|why|where|which|can i|is there|does)\b|\?\s*$' }
 )
