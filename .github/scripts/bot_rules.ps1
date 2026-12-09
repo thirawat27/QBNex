@@ -57,7 +57,10 @@ $Rules = @(
        Keywords = 'cargo\.(toml|lock)|rust-toolchain|dependabot|\bcrate version\b' }
     @{ Label = 'area: legal';        Color = 'd4c5f9'; Description = 'Licenses, notices and contributor terms'
        Paths = @('LICENSE*', 'NOTICE*', 'CLA.md', 'TRADEMARKS.md', 'licenses/*')
-       Keywords = '\blicen[cs]e\b|trademark|\bCLA\b' }
+       # Text that is about licensing, not one that only mentions a license in
+       # passing ("use them under the project's license").
+       Keywords = '\blicen[cs]ing\b|\brelicens|\blicen[cs]e (file|terms|text|header|notice|compatib\w*|violation|question|change|conflict)|\b(LICENSE|NOTICE)(-EXCEPTION)?\.(txt|md)\b|\bspdx\b|copyright (notice|header|holder)|\btrademark|\bCLA\b|contributor license agreement|\b(L?GPL|AGPL)(-?v?\d(\.\d)?)?\b|\bMIT licen[cs]e|\bapache[- ](licen[cs]e|2)|\bBSD licen[cs]e'
+       TitleKeywords = '\blicen[cs]e|\btrademark|\bCLA\b' }
     @{ Label = 'area: docs';         Color = '0075ca'; Description = 'The manual, README files and the changelog'; Paths = @('docs/*', '*.md', '.github/workflows/docs.yml'); Exclude = @('CLA.md', 'TRADEMARKS.md')
        Keywords = '\bdocumentation\b|\bdocs?\b|\bmanual\b|\breadme\b|\btypo\b' }
 )
