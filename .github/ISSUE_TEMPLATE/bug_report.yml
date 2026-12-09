@@ -1,0 +1,67 @@
+name: Bug report
+description: A program compiles or runs differently from what you expect, or a tool fails.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The smaller the program that shows the bug, the faster it gets fixed.
+  - type: input
+    id: version
+    attributes:
+      label: QBNex version
+      description: The output of `qb --version`.
+      placeholder: "2.x.x"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      multiple: true
+      options:
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Part of QBNex
+      options:
+        - Not sure
+        - Compiler
+        - Standard library
+        - Runtime (graphics, sound, input, files)
+        - GPU
+        - VM, JIT or native executables
+        - Web (WebAssembly)
+        - QB64 or QBasic compatibility
+        - Language server, debugger or formatter
+        - VS Code extension
+        - Installer or updater
+        - Docker image
+        - qbit packages
+        - Documentation
+  - type: textarea
+    id: program
+    attributes:
+      label: Program that shows the bug
+      description: The smallest program you can make that still shows it.
+      render: basic
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The output, the error message or a screenshot.
+    validations:
+      required: true

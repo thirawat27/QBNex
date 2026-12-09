@@ -1,0 +1,177 @@
+name: Bot
+
+# The repository bot.
+# - Pull requests: area: and size: labels from the changed files, a reminder when
+#   the compiler source changes without bootstrap/qbnex.qir, and auto-merge for
+#   Dependabot's updates.
+# - Issues: area:, os: and kind labels from the issue form or the text, and one
+#   request for what a bug report still needs (needs-info).
+# - First issue or pull request of a new contributor: a welcome, with the CLA line.
+# - Comments: slash commands for people who can write to the repository
+#   (/rerun, /label, /unlabel, /relabel, /assign, /unassign, /close, /reopen, /help).
+#
+# pull_request_target, issues and issue_comment run this file and the scripts from
+# the default branch, with a token that can write. No job checks out or runs code
+# from a pull request: the bot reads files, issues and comments through the API.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  issues:
+    types: [opened, reopened, edited]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  label:
+    name: Label by changed files
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: bot-label-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Set the labels and the bootstrap reminder
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: ./.github/scripts/bot_label.ps1 -Repo $env:REPO -Number $env:NUMBER
+
+  dependabot:
+    name: Auto-merge Dependabot updates
+    # Dependabot opens its branches in this repository. GitHub merges the pull
+    # request by itself once every required check passes, and never before.
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Turn on auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr merge "$NUMBER" --repo "$REPO" --auto --merge
+
+  issue:
+    name: Triage the issue
+    if: github.event_name == 'issues'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: bot-issue-${{ github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Set the labels and ask for what is missing
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          ACTION: ${{ github.event.action }}
+        run: ./.github/scripts/bot_issue.ps1 -Repo $env:REPO -Number $env:NUMBER -Action $env:ACTION
+
+  welcome:
+    name: Welcome a new contributor
+    if: >-
+      (github.event_name == 'issues' || github.event_name == 'pull_request_target') &&
+      github.event.action == 'opened'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Welcome on the first issue or pull request
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: ./.github/scripts/bot_welcome.ps1 -Repo $env:REPO -Number $env:NUMBER
+
+  reply:
+    name: Author replied
+    # The author answered the bot's request for details, so the issue goes back to
+    # the maintainers. A maintainer can put needs-info back with /label.
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request == null &&
+      github.event.comment.user.login == github.event.issue.user.login &&
+      contains(github.event.issue.labels.*.name, 'needs-info') &&
+      !startsWith(github.event.comment.body, '/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Take needs-info off
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: gh api --method DELETE "repos/$REPO/issues/$NUMBER/labels/needs-info" > /dev/null
+
+  command:
+    name: Comment command
+    if: >-
+      github.event_name == 'issue_comment' &&
+      startsWith(github.event.comment.body, '/') &&
+      github.event.comment.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Run the command
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          IS_PULL_REQUEST: ${{ github.event.issue.pull_request != null }}
+        run: |
+          ./.github/scripts/bot_command.ps1 -Repo $env:REPO -Number $env:NUMBER -Author $env:AUTHOR `
+            -CommentId $env:COMMENT_ID -PullRequest:($env:IS_PULL_REQUEST -eq 'true')

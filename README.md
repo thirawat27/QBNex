@@ -2147,8 +2147,8 @@ The compiler is BASIC and compiles itself:
 ```
 QBNex/
 ├── .github/
-│   ├── scripts/                # Release bundle and release-notes helpers
-│   ├── workflows/              # ci.yml, release.yml, docs.yml, extension.yml, docker.yml
+│   ├── scripts/                # Release bundle, release-notes and repository bot helpers
+│   ├── workflows/              # ci.yml, release.yml, docs.yml, extension.yml, docker.yml, bot.yml
 │   └── dependabot.yml
 ├── assets/                     # Logo, platform icons, showcase screenshots
 ├── bootstrap/
