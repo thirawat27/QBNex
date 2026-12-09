@@ -300,9 +300,9 @@ sh scripts/setup_osx.command   # macOS
 Linux packages:
 
 ```bash
-sudo apt-get install gcc libasound2-dev libudev-dev libxkbcommon-dev libx11-dev pkg-config  # Debian/Ubuntu
-sudo dnf install gcc alsa-lib-devel systemd-devel libxkbcommon-devel libX11-devel pkgconf-pkg-config  # Fedora/RHEL
-sudo pacman -S gcc alsa-lib systemd-libs libxkbcommon libx11 pkgconf  # Arch Linux
+sudo apt-get install gcc libxkbcommon-dev libx11-dev pkg-config  # Debian/Ubuntu
+sudo dnf install gcc libxkbcommon-devel libX11-devel pkgconf-pkg-config  # Fedora/RHEL
+sudo pacman -S gcc libxkbcommon libx11 pkgconf  # Arch Linux
 ```
 
 The setup script:

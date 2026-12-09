@@ -31,6 +31,8 @@ mod kx;
 #[cfg(test)]
 mod tests;
 mod verify;
+#[cfg(test)]
+mod wycheproof;
 
 /// The provider for a rustls client.
 pub fn provider() -> CryptoProvider {
@@ -41,6 +43,14 @@ pub fn provider() -> CryptoProvider {
         secure_random: &Provider,
         key_provider: &Provider,
     }
+}
+
+/// The provider with TLS 1.3 only, for the tools' own downloads (updates, packages,
+/// the registry), whose hosts all speak it: a server that offers only TLS 1.2 is
+/// refused instead of being met with the older protocol. (rustls offers a version
+/// only when the provider has a cipher suite for it.)
+pub fn provider_tls13() -> CryptoProvider {
+    CryptoProvider { cipher_suites: ALL_CIPHER_SUITES.iter().copied().filter(|s| matches!(s, SupportedCipherSuite::Tls13(_))).collect(), ..provider() }
 }
 
 #[derive(Debug)]

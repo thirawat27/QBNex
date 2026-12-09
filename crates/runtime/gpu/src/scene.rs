@@ -248,75 +248,25 @@ impl Model {
 
     /// `_LOADMODEL`: glTF 2.0, `.glb` or `.gltf` with embedded (data URI) buffers.
     pub fn from_gltf(gpu: &Gpu, bytes: &[u8]) -> Result<Model, LoadError> {
-        let (doc, buffers, images) = gltf::import_slice(bytes).map_err(|e| LoadError(e.to_string()))?;
-        Model::from_gltf_parts(gpu, &doc, &buffers, &images)
-    }
-
-    fn from_gltf_parts(gpu: &Gpu, doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[gltf::image::Data]) -> Result<Model, LoadError> {
-        let imgs = images.iter().map(to_rgba).collect::<Result<Vec<Image>, LoadError>>()?;
+        let file = crate::gltf::read(bytes).map_err(LoadError)?;
         let mut data = Vec::new();
-        for (node, m) in scene_nodes(doc) {
-            if let Some(mesh) = node.mesh() {
-                for prim in mesh.primitives() {
-                    if prim.mode() != gltf::mesh::Mode::Triangles {
-                        continue;
-                    }
-                    let r = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
-                    let Some(pos) = r.read_positions() else { continue };
-                    let pos: Vec<[f32; 3]> = pos.collect();
-                    let idx: Vec<u32> = match r.read_indices() {
-                        Some(i) => i.into_u32().collect(),
-                        None => (0..pos.len() as u32).collect(),
-                    };
-                    let nrm: Vec<[f32; 3]> = match r.read_normals() {
-                        Some(n) => n.collect(),
-                        None => compute_normals(&pos, &idx),
-                    };
-                    let uv: Vec<[f32; 2]> = match r.read_tex_coords(0) {
-                        Some(t) => t.into_f32().collect(),
-                        None => vec![[0.0; 2]; pos.len()],
-                    };
-                    if nrm.len() != pos.len() || uv.len() != pos.len() || idx.iter().any(|&i| i as usize >= pos.len()) {
-                        return Err(LoadError("inconsistent primitive".into()));
-                    }
-                    let pbr = prim.material().pbr_metallic_roughness();
-                    let texture = pbr.base_color_texture().map(|t| t.texture().source().index()).filter(|&i| i < imgs.len());
-                    let material = Material { base_color: pbr.base_color_factor(), texture };
-                    let verts = Vec::from_fn(pos.len(), |i| MeshVertex { pos: pos[i], normal: nrm[i], uv: uv[i] });
-                    data.push(PartData { verts, idx, material, local: m });
-                }
+        for p in file.primitives {
+            let pos = p.pos;
+            let idx = p.indices.unwrap_or_else(|| (0..pos.len() as u32).collect());
+            let nrm = p.normals.unwrap_or_else(|| compute_normals(&pos, &idx));
+            let uv = p.uv.unwrap_or_else(|| vec![[0.0; 2]; pos.len()]);
+            if nrm.len() != pos.len() || uv.len() != pos.len() || idx.iter().any(|&i| i as usize >= pos.len()) {
+                return Err(LoadError("inconsistent primitive".into()));
             }
+            let material = Material { base_color: p.base_color, texture: p.image.filter(|&i| i < file.images.len()) };
+            let verts = Vec::from_fn(pos.len(), |i| MeshVertex { pos: pos[i], normal: nrm[i], uv: uv[i] });
+            data.push(PartData { verts, idx, material, local: p.world });
         }
         if data.is_empty() {
             return Err(LoadError("no triangle meshes".into()));
         }
-        Ok(Model::build(gpu, data, imgs))
+        Ok(Model::build(gpu, data, file.images))
     }
-}
-
-/// Nodes of the default scene (or of the file) with their world matrices.
-/// A node reached twice, e.g. through a cycle in a malformed file, is visited
-/// once (previously the walk looped forever and grew its stack without bound).
-fn scene_nodes(doc: &gltf::Document) -> Vec<(gltf::Node<'_>, Mat4)> {
-    let scene = doc.default_scene().or_else(|| doc.scenes().next());
-    let roots: Vec<gltf::Node> = match scene {
-        Some(s) => s.nodes().collect(),
-        None => doc.nodes().collect(),
-    };
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    let mut stack: Vec<(gltf::Node, Mat4)> = roots.into_iter().map(|n| (n, Mat4::IDENTITY)).collect();
-    while let Some((node, parent)) = stack.pop() {
-        if !seen.insert(node.index()) {
-            continue;
-        }
-        let m = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
-        for c in node.children() {
-            stack.push((c, m));
-        }
-        out.push((node, m));
-    }
-    out
 }
 
 /// The per-frame uniform: camera and the first [`MAX_LIGHTS`] lights.
@@ -340,27 +290,6 @@ fn frame_uniform(view_proj: Mat4, lighting: &Lighting) -> FrameUniform {
         };
     }
     fu
-}
-
-/// Most pixels a model's texture may have (1 GiB of RGBA): a larger one is
-/// refused rather than its size overflowing or exhausting memory.
-const MAX_IMAGE_PIXELS: u64 = 1 << 28;
-
-fn to_rgba(d: &gltf::image::Data) -> Result<Image, LoadError> {
-    use gltf::image::Format as F;
-    let n = u64::from(d.width) * u64::from(d.height);
-    if n > MAX_IMAGE_PIXELS {
-        return Err(LoadError(format!("texture of {} x {} pixels is too large", d.width, d.height)));
-    }
-    let n = n as usize;
-    let rgba = match d.format {
-        F::R8G8B8A8 => d.pixels.clone(),
-        F::R8G8B8 => d.pixels.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
-        F::R8 => d.pixels.iter().flat_map(|&c| [c, c, c, 255]).collect(),
-        F::R8G8 => d.pixels.as_chunks::<2>().0.iter().flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
-        _ => vec![255; n * 4],
-    };
-    Ok(Image { width: d.width, height: d.height, rgba })
 }
 
 fn upload(gpu: &Gpu, img: &Image) -> wgpu::TextureView {
@@ -889,39 +818,5 @@ impl SceneRenderer {
         }
         gpu.queue.submit([enc.finish()]);
         self.last_draw_calls = calls;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A cycle in the node hierarchy of a malformed file must not hang
-    /// the loader.
-    #[test]
-    fn cyclic_node_hierarchy_terminates() {
-        let json = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
-            "nodes":[{"children":[1]},{"children":[0,1]}]}"#;
-        let Ok(doc) = gltf::Gltf::from_slice_without_validation(json) else { return };
-        let nodes = scene_nodes(&doc.document);
-        assert_eq!(nodes.len(), 2);
-    }
-}
-
-
-#[cfg(test)]
-mod size_tests {
-    use super::*;
-
-    /// A texture whose width times height overflows 32 bits (or is merely
-    /// huge) is refused, not wrapped to a small size or allocated.
-    #[test]
-    fn oversized_textures_are_refused() {
-        let data = |width, height, format| gltf::image::Data { pixels: vec![1, 2, 3, 4], format, width, height };
-        assert!(to_rgba(&data(65_536, 65_536, gltf::image::Format::R16)).is_err());
-        assert!(to_rgba(&data(1 << 20, 1 << 9, gltf::image::Format::R8G8B8A8)).is_err());
-        let ok = to_rgba(&data(1, 1, gltf::image::Format::R8G8B8A8)).unwrap();
-        assert_eq!((ok.width, ok.height, ok.rgba), (1, 1, vec![1, 2, 3, 4]));
-        assert_eq!(to_rgba(&data(2, 1, gltf::image::Format::R16)).unwrap().rgba, vec![255; 8]);
     }
 }

@@ -596,4 +596,33 @@ mod tests {
         assert!(e.contains("unpacks to"), "{e}");
         let _ = std::fs::remove_dir_all(&store.root);
     }
+
+    /// Entries that would write outside the package folder (zip slip), over each other,
+    /// or through a link are refused, and nothing lands outside the folder.
+    #[test]
+    fn unzip_keeps_every_entry_inside_the_folder() {
+        let store = temp_store("slip");
+        let zip = store.root.join("slip.zip");
+        let out = store.root.join("out").join("pkg");
+        let fresh = || {
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::create_dir_all(&out).unwrap();
+        };
+        for name in ["../escape.txt", "../../escape.txt", "a/../../escape.txt", "/escape.txt", "C:/escape.txt", "..\\escape.txt", "a\\..\\..\\escape.txt", "./../escape.txt"] {
+            fresh();
+            zip_with(&zip, &[("package.toml", b"x"), (name, b"evil")]);
+            assert!(unzip(&zip, &out).is_err(), "{name} was unpacked");
+            assert!(!store.root.join("out").join("escape.txt").exists() && !store.root.join("escape.txt").exists(), "{name} escaped");
+        }
+        fresh();
+        zip_with(&zip, &[("package.toml", b"x"), ("Lib.bas", b"1"), ("lib.bas", b"2")]);
+        assert!(unzip(&zip, &out).unwrap_err().contains("twice"));
+        fresh();
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        w.add_symlink("lib", "../../..", zip::write::SimpleFileOptions::default()).unwrap();
+        w.finish().unwrap();
+        assert!(unzip(&zip, &out).unwrap_err().contains("is a link"));
+        assert!(!out.join("lib").exists());
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
 }

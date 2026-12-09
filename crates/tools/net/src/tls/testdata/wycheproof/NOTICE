@@ -1,0 +1,9 @@
+The JSON files in this folder are test vectors from Project Wycheproof
+(https://github.com/C2SP/wycheproof, directory testvectors_v1), licensed under the
+Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+
+Copyright Google LLC and the Wycheproof authors.
+
+Changed for QBNex: each file keeps only the fields its tests read (the public key, the
+message, signature, key share or AEAD inputs, the expected result and the flags), and is
+written without whitespace.

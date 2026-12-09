@@ -118,19 +118,22 @@ scripts\setup_win.cmd
 ### Linux
 
 ```bash
-# Debian/Ubuntu: libraries for sound, gamepads and the window
-sudo apt-get install gcc libasound2-dev libudev-dev libxkbcommon-dev libx11-dev pkg-config
+# Debian/Ubuntu: the linker and the window libraries
+sudo apt-get install gcc libxkbcommon-dev libx11-dev pkg-config
 sh scripts/setup_lnx.sh
 ```
 
-Fedora: `gcc alsa-lib-devel systemd-devel libxkbcommon-devel libX11-devel
-pkgconf-pkg-config`; Arch: `gcc alsa-lib systemd-libs libxkbcommon libx11
+Fedora: `gcc libxkbcommon-devel libX11-devel
+pkgconf-pkg-config`; Arch: `gcc libxkbcommon libx11
 pkgconf`. The `gcc` package provides the system linker on Linux.
 
 Programs that open a window also need the X11 keyboard library at run time:
 `libxkbcommon-x11-0` on Debian/Ubuntu, `libxkbcommon-x11` on Fedora and Arch
 (desktop systems have it). Without it a program runs without a window and
-says which library is missing.
+says which library is missing. Sound plays through ALSA's `libasound.so.2`
+(`libasound2` on Debian/Ubuntu, `alsa-lib` on Fedora and Arch), loaded when a
+program starts: without it the program runs silently. Game controllers are read
+from `/dev/input`, which needs no library.
 
 ### macOS
 
@@ -163,7 +166,7 @@ See the header of `scripts/setup_win.cmd` and `scripts/setup_lnx.sh`.
 `scripts/native-kit.sh` builds the native kit (`qb-native` plus the Rust
 toolchain's `rust-lld`) in `target/release/native` (or the folder given as
 the first argument). `native-kit.sh` needs the system library development files
-(`libc6-dev`) and the libasound and libudev development files on Linux, and
+(`libc6-dev`) on Linux, and
 the Xcode command line tools on macOS. The kit has GPU 3D like the runner
 (`QBNEX_GPU=0` builds it without). Copied to `crates/engine/exec/bin/<os>/native/`, it makes
 the compiler link ordinary executables instead of appending QIR to the runner

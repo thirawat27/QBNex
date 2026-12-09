@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Linux programs no longer link ALSA or udev. Sound loads `libasound.so.2` when the program starts: without it the program still starts and runs silently, where before it did not start at all. Game controllers are read straight from `/dev/input`, with the same button and axis numbers as on Windows and macOS. Building QBNex on Linux no longer needs `libasound2-dev` or `libudev-dev`.
+- `_LOADMODEL` reads glTF with QBNex's own reader. It reads the same files, now including sparse accessors, and gives a clear error for a damaged one.
+- `qb update` and `qbit` connect with TLS 1.3 only. HTTP from BASIC programs still allows TLS 1.2, for older servers.
+
+### Fixed
+
+- `qbit self update` refuses a download whose program unpacks to more than 256 MiB.
+
 ## [2.3.0] - 2026-12-09
 
 ### Added

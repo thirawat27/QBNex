@@ -19,6 +19,7 @@
 //! unchanged (offscreen targets use a non-sRGB format, so values round-trip).
 
 pub mod blit;
+mod gltf;
 pub mod maptri;
 pub mod scene;
 pub mod three;

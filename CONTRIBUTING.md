@@ -38,10 +38,10 @@ Before contributing, familiarize yourself with:
 **All platforms:** Git and the Rust toolchain (`cargo`, from https://rustup.rs).
 
 **For Linux:** a system linker (the `gcc` package) and the development packages for
-ALSA, udev, xkbcommon and X11 with `pkg-config`:
+xkbcommon and X11 with `pkg-config` (sound and game controllers need no development files):
 
 ```bash
-sudo apt-get install gcc libasound2-dev libudev-dev libxkbcommon-dev libx11-dev pkg-config
+sudo apt-get install gcc libxkbcommon-dev libx11-dev pkg-config
 ```
 
 **For macOS:** nothing beyond Rust.

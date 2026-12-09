@@ -17,7 +17,9 @@ pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.34", features = ["bytemuck"] }
 winit = "0.30"
-# _LOADMODEL (glTF 2.0 .gltf/.glb, embedded PNG/JPEG textures)
-gltf = "1"
+# _LOADMODEL: glTF 2.0 .gltf/.glb read by src/gltf.rs, with embedded PNG/JPEG textures
+serde_json = "1"
+png = "0.18"
+zune-jpeg = "0.5.15"
 # _SHADER compiles user WGSL with naga (same version as wgpu's) for clean error messages
 naga = { version = "31", features = ["wgsl-in"] }

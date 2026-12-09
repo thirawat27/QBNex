@@ -10,9 +10,7 @@ FROM ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b
 # package) on Linux.
 RUN apt-get update && apt-get install -y \
     gcc \
-    libasound2-dev \
     libxkbcommon-dev \
-    libudev-dev \
     pkg-config \
     libx11-dev \
     libxext-dev \
@@ -56,7 +54,6 @@ FROM ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b
 # Install runtime dependencies
 RUN apt-get update && apt-get install -y \
     libasound2 \
-    libudev1 \
     libx11-6 \
     libxext6 \
     libxrandr2 \

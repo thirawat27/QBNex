@@ -387,6 +387,26 @@ fn an_untrusted_server_is_refused() {
     assert!(matches!(pump(&mut client, &mut server), Err(rustls::Error::InvalidCertificate(_))), "another name");
 }
 
+/// The tools' own provider meets a TLS 1.3 server and refuses one that offers only TLS 1.2.
+#[test]
+fn the_tls13_provider_refuses_tls12() {
+    let config = |trust| {
+        let mut roots = RootCertStore::empty();
+        if trust {
+            roots.add(cert(include_bytes!("testdata/ca.cert.der"))).unwrap();
+        }
+        Arc::new(ClientConfig::builder_with_provider(Arc::new(provider_tls13())).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth())
+    };
+    let mut client = ClientConnection::new(config(true), ServerName::try_from("localhost").unwrap()).unwrap();
+    let mut server = ServerConnection::new(server_config(TLS13_AES_128_GCM_SHA256, &kx::X25519, false)).unwrap();
+    pump(&mut client, &mut server).unwrap();
+    assert_eq!(client.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+    let mut client = ClientConnection::new(config(true), ServerName::try_from("localhost").unwrap()).unwrap();
+    let mut server = ServerConnection::new(server_config(TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, &kx::X25519, false)).unwrap();
+    assert!(pump(&mut client, &mut server).is_err(), "a TLS 1.2 handshake went through");
+    assert!(provider_tls13().cipher_suites.iter().all(|s| matches!(s, SupportedCipherSuite::Tls13(_))));
+}
+
 #[test]
 fn a_changed_record_is_refused() {
     use std::io::Write;

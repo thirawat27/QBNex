@@ -210,4 +210,30 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("compiler/stdlib/a.bas")).unwrap(), b"PRINT 1");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// A damaged bundle whose names leave the install folder is refused by both the
+    /// listing and the extraction, before anything is written.
+    #[test]
+    fn names_that_leave_the_folder_are_refused() {
+        let dir = std::env::temp_dir().join(format!("qbnex-setup-slip-{}", std::process::id()));
+        let zip_of = |name: &str| {
+            let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+            w.start_file(name, SimpleFileOptions::default()).unwrap();
+            w.write_all(b"x").unwrap();
+            w.finish().unwrap().into_inner()
+        };
+        for name in ["../escape.txt", "a/../../escape.txt", "a/b/../../../escape.txt"] {
+            let zip = zip_of(name);
+            assert!(names(&zip).unwrap_err().contains("unsafe path"), "{name}");
+            let mut files = Vec::new();
+            assert!(extract(&zip, &dir.join("in"), &mut files, &mut |_, _| true).unwrap_err().contains("unsafe path"), "{name}");
+            assert!(files.is_empty() && !dir.join("escape.txt").exists() && !dir.join("in").join("escape.txt").exists(), "{name}");
+        }
+        // a leading / is dropped: the file lands inside the folder
+        let zip = zip_of("/inside.txt");
+        assert_eq!(names(&zip).unwrap(), ["inside.txt"]);
+        extract(&zip, &dir.join("in"), &mut Vec::new(), &mut |_, _| true).unwrap();
+        assert!(dir.join("in").join("inside.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

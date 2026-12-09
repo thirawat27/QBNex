@@ -861,6 +861,112 @@ mod tests {
         std::fs::remove_file(p).ok();
     }
 
+    /// A small ProTracker module: one 32-byte sample played once by one pattern.
+    fn tiny_mod() -> Vec<u8> {
+        let mut v = b"qbnex test".to_vec();
+        v.resize(20, 0);
+        for s in 0..31 {
+            let mut h = [0u8; 30];
+            if s == 0 {
+                h[22..24].copy_from_slice(&16u16.to_be_bytes()); // length in words
+                h[25] = 64; // volume
+                h[28..30].copy_from_slice(&1u16.to_be_bytes()); // a loop of one word: none
+            }
+            v.extend(h);
+        }
+        v.extend([1, 127]); // song length, restart
+        v.extend([0u8; 128]); // the order: pattern 0
+        v.extend(b"M.K.");
+        let mut pattern = [0u8; 64 * 4 * 4];
+        // row 0, channel 0: sample 1 at period 428 (C-2)
+        pattern[..4].copy_from_slice(&[0x01, 0xAC, 0x10, 0x00]);
+        v.extend(pattern);
+        v.extend((0..32u8).map(|i| (i * 8) ^ 0x80));
+        v
+    }
+
+    /// A small FastTracker 2 module: one instrument with one 32-byte sample, one pattern
+    /// of four rows on two channels.
+    fn tiny_xm() -> Vec<u8> {
+        let mut v = b"Extended Module: ".to_vec();
+        v.extend(format!("{:<20}", "qbnex test").as_bytes());
+        v.push(0x1A);
+        v.extend(format!("{:<20}", "qbnex").as_bytes());
+        v.extend(0x0104u16.to_le_bytes());
+        v.extend(276u32.to_le_bytes()); // header size, counted from this field
+        // song length, restart, channels, patterns, instruments, flags (linear), tempo, bpm
+        for x in [1u16, 0, 2, 1, 1, 1, 6, 125] {
+            v.extend(x.to_le_bytes());
+        }
+        v.extend([0u8; 256]); // the order: pattern 0
+        // pattern 0: C-4 with instrument 1 in the first cell, the other 7 cells empty
+        let mut cells = vec![49u8, 1, 0, 0, 0];
+        cells.extend([0x80u8; 7]);
+        v.extend(9u32.to_le_bytes());
+        v.push(0);
+        v.extend(4u16.to_le_bytes());
+        v.extend((cells.len() as u16).to_le_bytes());
+        v.extend(cells);
+        // instrument 1
+        v.extend(263u32.to_le_bytes());
+        v.extend([0u8; 22]);
+        v.push(0);
+        v.extend(1u16.to_le_bytes());
+        v.extend(40u32.to_le_bytes());
+        v.extend([0u8; 96 + 48 + 48 + 14 + 2 + 22]); // key map, envelopes, settings, fade-out, reserved
+        // its sample: 32 bytes, no loop, full volume, centred, 8-bit, delta coded
+        for x in [32u32, 0, 0] {
+            v.extend(x.to_le_bytes());
+        }
+        v.extend([64, 0, 0, 128, 0, 0]);
+        v.extend([0u8; 22]);
+        v.extend([0x80u8].into_iter().chain(std::iter::repeat_n(8, 31)));
+        v
+    }
+
+    /// Valid modules load, and damaged copies of them (which get past the header into
+    /// the patterns, instruments and samples) are refused or played, never a panic.
+    #[test]
+    fn tracker_modules_load_and_damaged_ones_never_panic() {
+        let mut seed: u64 = 0x5EED_0000_0D01_0001;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let runs = if cfg!(debug_assertions) { 150 } else { 600 };
+        let mut bad = Vec::new();
+        for (ext, module) in [("mod", tiny_mod()), ("xm", tiny_xm())] {
+            let p = tmp(&format!("tiny.{ext}"), &module);
+            let pcm = load_file(&p, 8000);
+            std::fs::remove_file(&p).ok();
+            assert!(pcm.is_some_and(|pcm| pcm.frames > 0), "the {ext} module did not load");
+            for k in 0..runs {
+                let mut v = module.clone();
+                for _ in 0..1 + next() % 3 {
+                    let i = (next() % v.len() as u64) as usize;
+                    match next() % 5 {
+                        0 => v[i] ^= 1 << (next() % 8),
+                        1 => v[i] = [0, 0xFF, 0x7F, 0x80, 0x01][(next() % 5) as usize],
+                        2 if next() % 4 == 0 => v.truncate(i.max(1)),
+                        _ if i + 4 <= v.len() => v[i..i + 4].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0x7F]),
+                        _ => {}
+                    }
+                }
+                let p = tmp(&format!("modfuzz{k}.{ext}"), &v);
+                let r = std::panic::catch_unwind(|| {
+                    let _ = load_file(&p, 8000);
+                });
+                std::fs::remove_file(&p).ok();
+                if r.is_err() {
+                    bad.push(format!("{ext} {k}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} panics: {:?}", bad.len(), &bad[..bad.len().min(10)]);
+    }
+
     /// `_SNDOPEN` of a damaged or foreign file must fail (handle 0), never panic: a
     /// panic aborts the program instead of letting it go on without the sound.
     #[test]

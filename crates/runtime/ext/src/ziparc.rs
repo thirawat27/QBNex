@@ -209,6 +209,22 @@ mod tests {
         b.finish().unwrap();
         assert!(extract(&zp, &d.join("out")).unwrap_err().contains("unsafe"));
         assert!(!d.join("escape.txt").exists());
+        // more ways out of the folder: each is refused or stays inside it
+        for name in ["a/../../escape.txt", "/escape.txt", "..\\escape.txt", "a\\..\\..\\escape.txt"] {
+            let mut b = Builder::create(&zp).unwrap();
+            b.add_data(name, b"x").unwrap();
+            b.finish().unwrap();
+            let _ = extract(&zp, &d.join("out"));
+            assert!(!d.join("escape.txt").exists(), "{name} escaped");
+        }
+        // a link member is written as a plain file holding its target, never as a link
+        let mut w = ZipWriter::new(File::create(&zp).unwrap());
+        w.add_symlink("link", "../../..", options()).unwrap();
+        w.finish().unwrap();
+        let out = d.join("links");
+        assert_eq!(extract(&zp, &out).unwrap(), 1);
+        assert!(!fs::symlink_metadata(out.join("link")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(out.join("link")).unwrap(), b"../../..");
         fs::write(d.join("not.zip"), b"not a zip").unwrap();
         assert!(list(&d.join("not.zip")).is_err());
         assert!(list(&d.join("missing.zip")).is_err());

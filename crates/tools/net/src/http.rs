@@ -48,7 +48,7 @@ pub fn check_url(url: &str) -> Result<(), String> {
 
 fn tls_config() -> ureq::tls::TlsConfig {
     static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
-    let provider = PROVIDER.get_or_init(|| Arc::new(crate::tls::provider()));
+    let provider = PROVIDER.get_or_init(|| Arc::new(crate::tls::provider_tls13()));
     ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .root_certs(ureq::tls::RootCerts::WebPki)

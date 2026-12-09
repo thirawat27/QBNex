@@ -255,8 +255,16 @@ pub fn fetch_program(http: &dyn Http, found: &Found, expected: &str, progress: &
     program_from_zip(&zip_bytes, exe_name())
 }
 
+/// The most a qbit program may unpack to: many times qbit's size, far below what a zip
+/// bomb would fill memory with.
+const MAX_PROGRAM: u64 = 256 << 20;
+
 /// The file called `exe` in a zip: at its top, or the only one of that name.
 pub fn program_from_zip(bytes: &[u8], exe: &str) -> Result<Vec<u8>, String> {
+    program_from_zip_within(bytes, exe, MAX_PROGRAM)
+}
+
+fn program_from_zip_within(bytes: &[u8], exe: &str, limit: u64) -> Result<Vec<u8>, String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("the qbit download is not a zip: {e}"))?;
     let mut found = None;
     for i in 0..archive.len() {
@@ -274,9 +282,13 @@ pub fn program_from_zip(bytes: &[u8], exe: &str) -> Result<Vec<u8>, String> {
         }
     }
     let i = found.ok_or(format!("the qbit download has no {exe}"))?;
-    let mut f = archive.by_index(i).map_err(|e| e.to_string())?;
+    let f = archive.by_index(i).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    f.read_to_end(&mut out).map_err(|e| format!("cannot unpack {exe}: {e}"))?;
+    // the bytes that come out are counted, not the size the zip claims
+    f.take(limit + 1).read_to_end(&mut out).map_err(|e| format!("cannot unpack {exe}: {e}"))?;
+    if out.len() as u64 > limit {
+        return Err(format!("{exe} in the qbit download unpacks to more than {} MiB", limit >> 20));
+    }
     Ok(out)
 }
 
@@ -461,6 +473,11 @@ mod tests {
         assert!(e.contains("not signed by the QBNex release key"), "{e}");
         assert!(program_from_zip(&zip_with("other", b"x"), exe_name()).unwrap_err().contains("has no"));
         assert_eq!(program_from_zip(&zip_with(&format!("dir/{}", exe_name()), b"y"), exe_name()).unwrap(), b"y");
+        // a small zip that unpacks to more than the limit (a zip bomb) is refused
+        let bomb = zip_with(exe_name(), &vec![0u8; 3 << 20]);
+        assert!(bomb.len() < 64 << 10);
+        assert!(program_from_zip_within(&bomb, exe_name(), 2 << 20).unwrap_err().contains("more than 2 MiB"));
+        assert_eq!(program_from_zip_within(&bomb, exe_name(), 3 << 20).unwrap().len(), 3 << 20);
     }
 
     #[test]

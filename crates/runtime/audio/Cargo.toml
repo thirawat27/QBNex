@@ -22,5 +22,11 @@ xmrs = { version = "0.15", default-features = false, features = ["std", "import_
 xmrsplayer = { version = "0.15", default-features = false, features = ["std", "import_mod", "import_xm", "import_s3m", "import_it"] }
 
 # Audio output; a browser build hands PCM to the page instead (src/device.rs).
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# cpal on Windows and macOS (and Android) ...
+[target.'cfg(all(not(target_arch = "wasm32"), not(all(unix, not(target_vendor = "apple"), not(target_os = "android")))))'.dependencies]
 cpal = "0.18"
+
+# ... and ALSA on Linux and the BSDs, with libasound loaded at run time (src/device/alsa.rs):
+# cpal links it, and a program linked to it does not start where it is missing.
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
+libloading = "0.8"

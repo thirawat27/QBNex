@@ -1,7 +1,8 @@
-//! Audio output through cpal.
+//! Audio output: cpal on Windows and macOS, ALSA (libasound loaded at run time,
+//! src/device/alsa.rs) on Linux and the BSDs.
 //!
-//! The cpal stream is created, played and dropped on a dedicated thread
-//! because streams are not `Send` on every platform. The callback renders
+//! The output is created, played and dropped on a dedicated thread
+//! because cpal streams are not `Send` on every platform. The callback renders
 //! stereo f32 through a caller-supplied function (the engine mixer, which
 //! takes the engine lock) and maps it to the device's channel count and
 //! sample format.
@@ -86,6 +87,9 @@ mod web {
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{Device, RateConverter, NULL_RATE, STALL_MS};
 
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+mod alsa;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
 use super::RenderFn;
@@ -101,12 +105,17 @@ pub const NULL_RATE: u32 = 44_100;
 /// that was unplugged without reporting an error): [`Device::alive`] turns false.
 pub const STALL_MS: u64 = 2000;
 
+#[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
 use cpal::{FromSample, SizedSample};
+
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+use super::alsa::run;
 
 /// What the device thread and its callbacks report back: an error that ended
 /// the stream, and when the callback last asked for frames.
-struct Health {
+pub(super) struct Health {
     failed: AtomicBool,
     start: Instant,
     /// Milliseconds after `start` of the last callback.
@@ -118,11 +127,11 @@ impl Health {
         Arc::new(Health { failed: AtomicBool::new(false), start: Instant::now(), last_ms: AtomicU64::new(0) })
     }
 
-    fn beat(&self) {
+    pub(super) fn beat(&self) {
         self.last_ms.store(self.start.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
 
-    fn fail(&self) {
+    pub(super) fn fail(&self) {
         self.failed.store(true, Ordering::Relaxed);
     }
 
@@ -161,20 +170,7 @@ impl Device {
         let h = health.clone();
         let thread = std::thread::Builder::new()
             .name("qb-audio".into())
-            .spawn(move || {
-                let stream = match build(render, mix_rate, h) {
-                    Some((s, rate)) => {
-                        let _ = ready_tx.send(Some(rate));
-                        s
-                    }
-                    None => {
-                        let _ = ready_tx.send(None);
-                        return;
-                    }
-                };
-                let _ = stop_rx.recv();
-                drop(stream);
-            })
+            .spawn(move || run(render, mix_rate, h, ready_tx, stop_rx))
             .ok()?;
         match ready_rx.recv() {
             Ok(Some(rate)) => {
@@ -252,9 +248,23 @@ impl Device {
     }
 }
 
+/// Opens the default device for a mix at `mix_rate` (else at the device's rate),
+/// sends `ready` the rate or None, then plays until `stop`.
+#[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+fn run(render: RenderFn, mix_rate: Option<u32>, health: Arc<Health>, ready: mpsc::Sender<Option<u32>>, stop: mpsc::Receiver<()>) {
+    let Some((stream, rate)) = build(render, mix_rate, health) else {
+        let _ = ready.send(None);
+        return;
+    };
+    let _ = ready.send(Some(rate));
+    let _ = stop.recv();
+    drop(stream);
+}
+
 /// The default device's stream: at `mix_rate` when one of its configurations
 /// (same sample format and channels as its default) takes that rate, else at
 /// its default rate. Returns the stream and the rate the mix is rendered at.
+#[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
 fn build(render: RenderFn, mix_rate: Option<u32>, health: Arc<Health>) -> Option<(cpal::Stream, u32)> {
     let host = cpal::default_host();
     let device = host.default_output_device()?;
@@ -287,10 +297,12 @@ fn build(render: RenderFn, mix_rate: Option<u32>, health: Arc<Health>) -> Option
 }
 
 /// Errors after which the stream still plays; any other ends it.
+#[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
 fn stream_survives(e: &cpal::Error) -> bool {
     matches!(e.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied)
 }
 
+#[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
 fn stream<T>(device: &cpal::Device, config: &cpal::StreamConfig, mix_rate: u32, render: RenderFn, health: Arc<Health>) -> Option<cpal::Stream>
 where
     T: SizedSample + FromSample<f32>,
@@ -412,6 +424,26 @@ mod tests {
         // pulled up to the last 10 ms tick, never ahead of the clock
         assert!((n as f64) <= expect, "{n} frames in {elapsed} s");
         assert!((n as f64) >= 0.2 * f64::from(NULL_RATE), "{n} frames in {elapsed} s");
+    }
+
+    /// The default output, where the machine has one, pulls the mix and closes
+    /// without waiting on the card (a machine without one has nothing to check).
+    #[test]
+    fn an_opened_device_pulls_the_mix_and_closes() {
+        let frames = Arc::new(AtomicU64::new(0));
+        let f = frames.clone();
+        let Some(dev) = Device::open(Arc::new(move |buf: &mut [f32]| {
+            buf.fill(0.0);
+            f.fetch_add(buf.len() as u64 / 2, Ordering::Relaxed);
+        })) else {
+            return;
+        };
+        assert!(dev.rate > 0);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let t = std::time::Instant::now();
+        dev.close();
+        assert!(t.elapsed() < std::time::Duration::from_secs(1), "close waited {:?}", t.elapsed());
+        assert!(frames.load(Ordering::Relaxed) > 0, "the device pulled no frames");
     }
 
     /// A device that reported a fatal error (unplugged) is no longer alive; a

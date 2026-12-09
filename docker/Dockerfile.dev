@@ -14,8 +14,6 @@ ARG QBNEX_GID=1000
 # Build dependencies: Rust, plus a system linker (the gcc package) on Linux.
 RUN apt-get update && apt-get install -y \
     gcc \
-    libasound2-dev \
-    libudev-dev \
     libxkbcommon-dev \
     pkg-config \
     libx11-dev \

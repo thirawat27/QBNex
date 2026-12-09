@@ -116,19 +116,21 @@ scripts\setup_win.cmd
 ### Linux
 
 ```bash
-# Debian/Ubuntu: ไลบรารีสำหรับเสียง จอยเกม และหน้าต่าง
-sudo apt-get install gcc libasound2-dev libudev-dev libxkbcommon-dev libx11-dev pkg-config
+# Debian/Ubuntu: linker และไลบรารีสำหรับหน้าต่าง
+sudo apt-get install gcc libxkbcommon-dev libx11-dev pkg-config
 sh scripts/setup_lnx.sh
 ```
 
-Fedora ใช้ `gcc alsa-lib-devel systemd-devel libxkbcommon-devel libX11-devel
-pkgconf-pkg-config` ส่วน Arch ใช้ `gcc alsa-lib systemd-libs libxkbcommon
+Fedora ใช้ `gcc libxkbcommon-devel libX11-devel
+pkgconf-pkg-config` ส่วน Arch ใช้ `gcc libxkbcommon
 libx11 pkgconf` โดยแพ็กเกจ `gcc` เป็นตัวที่ให้ linker ของระบบบน Linux
 
 โปรแกรมที่เปิดหน้าต่างต้องมีไลบรารีคีย์บอร์ดของ X11 ตอนรันด้วย คือ
 `libxkbcommon-x11-0` บน Debian/Ubuntu และ `libxkbcommon-x11` บน Fedora กับ Arch
 (เครื่องที่มี desktop มักมีอยู่แล้ว) ถ้าไม่มี โปรแกรมจะรันโดยไม่มีหน้าต่าง
-และแจ้งว่าขาดไลบรารีตัวไหน
+และแจ้งว่าขาดไลบรารีตัวไหน เสียงเล่นผ่าน `libasound.so.2` ของ ALSA
+(`libasound2` บน Debian/Ubuntu และ `alsa-lib` บน Fedora กับ Arch) ซึ่งโหลดตอนโปรแกรมเริ่ม
+ถ้าไม่มี โปรแกรมจะรันได้แต่ไม่มีเสียง ส่วนจอยเกมอ่านจาก `/dev/input` โดยไม่ต้องใช้ไลบรารีเพิ่ม
 
 ### macOS
 
@@ -159,8 +161,7 @@ sh scripts/setup_osx.command
 **executable แบบ native (ทดลอง):** `scripts/native-kit.ps1` (Windows) หรือ
 `scripts/native-kit.sh` จะ build native kit (`qb-native` กับ `rust-lld` ของ
 toolchain Rust) ไว้ที่ `target/release/native` (หรือโฟลเดอร์ที่ส่งเป็น argument แรก)
-`native-kit.sh` ต้องมีไฟล์สำหรับพัฒนาของไลบรารีระบบ (`libc6-dev`) และของ libasound
-กับ libudev บน Linux และต้องมี Xcode command line tools บน macOS
+`native-kit.sh` ต้องมีไฟล์สำหรับพัฒนาของไลบรารีระบบ (`libc6-dev`) บน Linux และต้องมี Xcode command line tools บน macOS
 kit นี้มี 3D บน GPU เหมือน runner (ตั้ง `QBNEX_GPU=0` เพื่อ build แบบไม่มี)
 ถ้าคัดลอกไปไว้ที่ `crates/engine/exec/bin/<os>/native/`
 คอมไพเลอร์จะลิงก์ executable ปกติแทนการต่อ QIR ท้าย runner

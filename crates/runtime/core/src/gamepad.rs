@@ -1,16 +1,20 @@
 //! Game controllers for `_DEVICES`/`_DEVICEINPUT`/`STRIG`.
 //!
-//! Backend: gilrs. Buttons and axes use gilrs' standard layout with fixed
-//! indices ([`button_index`], [`axis_index`]); legacy reported the raw driver
-//! order, which differed per OS and device (documented deviation).
-//! Y axes are negated so that down/right stay positive as with the legacy
-//! Windows multimedia joystick API.
+//! Backend: the kernel's event devices on Linux (src/gamepad/evdev.rs, no
+//! libudev), gilrs elsewhere. Buttons and axes use one standard layout with fixed
+//! indices on every OS; legacy reported the raw driver order, which differed per
+//! OS and device (documented deviation). Down and right are positive, as with
+//! the legacy Windows multimedia joystick API.
 //!
-//! All calls happen on the thread that calls [`qb_gamepad_poll`]; the gilrs
-//! context is created lazily on that thread.
+//! All calls happen on the thread that calls [`qb_gamepad_poll`]; the backend
+//! is set up lazily on that thread.
 
+#[cfg(target_os = "linux")]
+mod evdev;
+#[cfg(not(target_os = "linux"))]
 use std::cell::RefCell;
 
+#[cfg(not(target_os = "linux"))]
 use gilrs::{Axis, Button, EventType, Gilrs};
 
 /// Number of buttons / axes reported for every controller.
@@ -18,6 +22,7 @@ pub const BUTTONS: i32 = 19;
 pub const AXES: i32 = 8;
 
 /// Fixed 0-based button index for a gilrs button.
+#[cfg(not(target_os = "linux"))]
 pub fn button_index(b: Button) -> Option<i32> {
     Some(match b {
         Button::South => 0,
@@ -44,6 +49,7 @@ pub fn button_index(b: Button) -> Option<i32> {
 }
 
 /// Fixed 0-based axis index and sign for a gilrs axis.
+#[cfg(not(target_os = "linux"))]
 pub fn axis_index(a: Axis) -> Option<(i32, f32)> {
     Some(match a {
         Axis::LeftStickX => (0, 1.0),
@@ -71,11 +77,13 @@ pub struct Callbacks {
     pub axis: Option<fn(u32, i32, f32)>,
 }
 
+#[cfg(not(target_os = "linux"))]
 thread_local! {
     static GILRS: RefCell<Option<Gilrs>> = const { RefCell::new(None) };
     static STARTED: RefCell<bool> = const { RefCell::new(false) };
 }
 
+#[cfg(not(target_os = "linux"))]
 fn attach(cb: &Callbacks, g: &Gilrs, id: gilrs::GamepadId) {
     let pad = g.gamepad(id);
     let (vendor, product) = (
@@ -128,6 +136,14 @@ fn scripted(cb: &Callbacks) {
 /// Processes pending controller events.
 pub fn qb_gamepad_poll(cb: &Callbacks) {
     scripted(cb);
+    #[cfg(target_os = "linux")]
+    evdev::poll(cb);
+    #[cfg(not(target_os = "linux"))]
+    gilrs_poll(cb);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn gilrs_poll(cb: &Callbacks) {
     GILRS.with(|cell| {
         let mut slot = cell.borrow_mut();
         if slot.is_none() {
@@ -172,7 +188,7 @@ pub fn qb_gamepad_poll(cb: &Callbacks) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "linux")))]
 mod tests {
     use super::*;
 

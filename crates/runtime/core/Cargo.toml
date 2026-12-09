@@ -67,10 +67,14 @@ softbuffer = "0.4"
 # SUB _GL / _gl*: an OpenGL context on the program window; pure Rust
 # (WGL on Windows, EGL/GLX through dlopen on Linux, CGL on macOS)
 glutin = "0.32"
-gilrs = { version = "0.11", default-features = false, features = ["xinput"] }
 # Present the window frame through the GPU (wgpu) when the feature is on;
 # softbuffer stays the default and the fallback when no adapter/surface is available.
 qb-gpu = { path = "../gpu", optional = true }
+
+# Game controllers on Windows, macOS and the BSDs; Linux reads the kernel's event
+# devices itself (src/gamepad/evdev.rs) instead of gilrs, which links libudev there.
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "linux")))'.dependencies]
+gilrs = { version = "0.11", default-features = false, features = ["xinput"] }
 
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
 # winit loads libxkbcommon(-x11) with dlopen and aborts when it is missing; it is checked first.
