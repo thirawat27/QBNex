@@ -131,7 +131,6 @@ impl Display {
         im(self.display_index)
     }
     /// The page the screen shows (`_DISPLAY`).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn display_page(&self) -> *mut ImgStruct {
         self.dp()
     }

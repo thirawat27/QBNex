@@ -2881,9 +2881,6 @@ pub(crate) fn start_dir() -> &'static [u8] {
     START_DIR.get_or_init(qb_runtime::hostfs::current_dir)
 }
 
-/// TIMER's reference, taken at the first TIMER call: the millisecond tick count and the
-/// local time of day in milliseconds at that moment (`qb_runtime::timer` adds the ticks
-/// that passed since). The time of day includes the offset `TIME$ =` / `DATE$ =` set.
 /// BIOS data area bytes that follow the machine, brought up to date before a
 /// PEEK of address `at` (linear): the video mode `&H449`, the text columns
 /// `&H44A` (a word) and the rows minus one `&H484` of the visible screen, and
@@ -2934,7 +2931,7 @@ fn bios_video(d: &super::display::Display) -> (u8, u16, u8) {
     (mode, p.width / 8, u8::try_from(p.height / fh).unwrap_or(u8::MAX))
 }
 
-/// TIMER now at ccuracy (None: plain TIMER), from the 64-bit tick count:
+/// TIMER now at `accuracy` (None: plain TIMER), from the 64-bit tick count:
 /// no jump when a 32-bit count would wrap (49.7 days).
 fn timer_now(accuracy: Option<f64>) -> Result<f64, i32> {
     let (first, day) = timer_origin();
@@ -2942,6 +2939,9 @@ fn timer_now(accuracy: Option<f64>) -> Result<f64, i32> {
     qb_runtime::timer::timer_ms(elapsed, day, accuracy)
 }
 
+/// TIMER's reference, taken at the first TIMER call: the millisecond tick count and the
+/// local time of day in milliseconds at that moment (`qb_runtime::timer` adds the ticks
+/// that passed since). The time of day includes the offset `TIME$ =` / `DATE$ =` set.
 fn timer_origin() -> (i64, u32) {
     static ORIGIN: std::sync::OnceLock<(i64, u32)> = std::sync::OnceLock::new();
     let (first, day) = *ORIGIN.get_or_init(|| {

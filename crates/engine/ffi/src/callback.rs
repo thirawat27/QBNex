@@ -132,7 +132,7 @@ pub(crate) struct CbFrame {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    // the four blocks of 256 slots ll_slots! lays out
+    // the four blocks of 256 slots `all_slots!` lays out
     assert!(CALLBACK_SLOTS == 4 * 256);
     assert!(core::mem::offset_of!(CbFrame, stack) == 64);
     assert!(core::mem::offset_of!(CbFrame, ret_gpr) == 72);

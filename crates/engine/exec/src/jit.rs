@@ -524,7 +524,7 @@ impl Lower<'_> {
         }
     }
 
-    /// _FLOAT result of host  into the pair at d: the significand it
+    /// _FLOAT result of host `f` into the pair at d: the significand it
     /// returns, then the sign and exponent from jit_xhi.
     fn x_result(&mut self, d: u32, f: u32, args: Vec<u32>) {
         let dm = self.dst(d, Class::Int);
