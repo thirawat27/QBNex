@@ -1,9 +1,6 @@
 //! The BIOS keyboard buffer behind INKEY$ (a 15-key ring at `cmem` 0x41E,
-//! head/tail words at 0x41A/0x41C, as on a PC) and INPUT$ from the keyboard.
+//! head/tail words at 0x41A/0x41C, as on a PC).
 //! Functions take the BIOS data area base (`cmem+0x400`).
-
-use crate::error::code;
-use super::Host;
 
 /// `_KEYCLEAR 1` / start-up: empties the ring.
 pub unsafe fn clear(bios: *mut u8) {
@@ -43,31 +40,4 @@ pub unsafe fn pop(bios: *mut u8) -> Option<Vec<u8>> {
     }
     *bios.add(0x1a) = next;
     Some(if c0 != 0 || c1 == 0 { vec![c0] } else { vec![0, c1] })
-}
-
-/// INPUT$(n) from the keyboard: waits for `n` keys. An extended key gives only
-/// its CHR$(0). Error 52 for n < 0. When the program is stopped the rest of the
-/// result stays 0.
-pub unsafe fn input_n(h: &mut dyn Host, n: i32) -> Vec<u8> {
-    if n < 0 {
-        h.error(code::BAD_FILE_NAME_OR_NUMBER);
-        return Vec::new();
-    }
-    let mut out = vec![0u8; n as usize];
-    let mut x = 0usize;
-    while x < n as usize {
-        let b = h.bios();
-        if let Some(k) = pop(b) {
-            out[x] = k[0];
-            x += 1;
-        }
-        if h.stop_program() {
-            return out;
-        }
-        if x < n as usize {
-            h.events();
-            h.sleep(10);
-        }
-    }
-    out
 }

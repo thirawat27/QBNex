@@ -99,7 +99,7 @@ findstr /L /C:"Triggered while compiling an included module." "%OUT_INCLUDE%" >n
     echo [FAIL] Include-chain diagnostics are missing the location note.
     set "FAIL=1"
 )
-for /f %%C in ('findstr /L /C:"File diagnostics_include_chain_missing.bas not found" "%OUT_INCLUDE%" ^| find /c /v ""') do set "COUNT_INCLUDE=%%C"
+for /f %%C in ('findstr /L /C:"File diagnostics_include_chain_missing.bas not found" "%OUT_INCLUDE%" ^| "%SystemRoot%\System32\find.exe" /c /v ""') do set "COUNT_INCLUDE=%%C"
 if not "%COUNT_INCLUDE%"=="1" (
     echo [FAIL] Include-chain diagnostics should render the blocking error once.
     set "FAIL=1"

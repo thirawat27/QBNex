@@ -447,7 +447,6 @@ struct Gen<'a, M: cranelift_module::Module> {
     v_globals: Variable,
     v_evp: Variable,
     v_evm: Variable,
-    v_line: Variable,
     v_pc: Variable,
     v_base: Variable,
     err_blk: CBlock,
@@ -474,9 +473,6 @@ struct Gen<'a, M: cranelift_module::Module> {
 enum AddrKey {
     /// `Inst::MAddr`: descriptor, subscripts
     Mem(Value, Value, Option<Value>),
-    /// `Inst::ALoad` / `Inst::AStore`: array, element size, first two subscripts,
-    /// how many subscripts
-    Arr(Value, u32, Value, Option<Value>, usize),
     /// `Inst::VAElem`: table, index, view offset, element size, subscripts
     View(u32, u32, u32, u32, Value, Option<Value>),
 }
@@ -541,7 +537,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             v_globals: Variable::from_u32(0),
             v_evp: Variable::from_u32(0),
             v_evm: Variable::from_u32(0),
-            v_line: Variable::from_u32(0),
             v_pc: Variable::from_u32(0),
             v_base: Variable::from_u32(0),
             err_blk: dummy,
@@ -726,7 +721,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         self.b.def_var(self.v_frame, p[1]);
         let entry_pc = p[2];
 
-        self.v_line = self.b.declare_var(types::I32);
         self.v_pc = self.b.declare_var(types::I32);
         self.v_base = self.b.declare_var(types::I32);
         for r in 0..self.f.slots.len() as u32 {
@@ -759,7 +753,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             }
         }
         let zero = self.b.ins().iconst(types::I32, 0);
-        self.b.def_var(self.v_line, zero);
         let is_call = self.b.ins().icmp_imm_s(IntCC::Equal, entry_pc, i64::from(ENTRY_CALL));
         let pc0 = self.b.ins().select(is_call, zero, entry_pc);
         self.b.def_var(self.v_pc, pc0);
@@ -808,7 +801,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             let blk = &self.f.blocks[i];
             self.addrs.clear();
             for inst in &blk.insts {
-                if matches!(inst, Inst::Call { .. } | Inst::Host { .. } | Inst::VmOp { .. } | Inst::Raise { .. }) {
+                if matches!(inst, Inst::Call { .. } | Inst::Host { .. } | Inst::VmOp { .. }) {
                     self.addrs.clear();
                 }
                 self.inst(inst);
@@ -828,7 +821,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             let pcv = self.b.ins().iconst(types::I32, i64::from(pc));
             self.b.ins().brif(ev, self.event_blk, &[pcv.into()], target, &[]);
         }
-        // err(code): set err, err_line, exit_pc.
+        // err(code): set err, exit_pc.
         self.to(self.err_blk);
         let code = self.b.block_params(self.err_blk)[0];
         self.ctx_store(code, OFF_ERR);
@@ -836,8 +829,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
 
         // host_err: err already set.
         self.to(self.host_err_blk);
-        let l = self.b.use_var(self.v_line);
-        self.ctx_store(l, OFF_ERR_LINE);
         let pc = self.b.use_var(self.v_pc);
         self.ctx_store(pc, OFF_EXIT_PC);
         let st = self.b.ins().iconst(types::I32, i64::from(status::ERROR));
@@ -889,32 +880,9 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 let st = self.b.ins().iconst(types::I32, i64::from(status::OK));
                 self.b.ins().return_(&[st]);
             }
-            Term::Dispatch { val, cases } => {
-                let v = self.get(*val);
-                let v32 = match self.ty(*val) {
-                    Ty::I16 => self.b.ins().sextend(types::I32, v),
-                    Ty::I32 => v,
-                    _ => self.b.ins().ireduce(types::I32, v),
-                };
-                let mut sw = Switch::new();
-                for (c, t) in cases {
-                    sw.set_entry(u128::from(*c), self.blocks[*t as usize]);
-                }
-                let other = self.b.create_block();
-                self.b.set_cold_block(other);
-                sw.emit(&mut self.b, v32, other);
-                self.to(other);
-                self.b.ins().jump(self.deopt_blk, &[v32.into()]);
-            }
             Term::Exit { pc } => {
                 let pcv = self.b.ins().iconst(types::I32, i64::from(*pc));
                 self.b.ins().jump(self.deopt_blk, &[pcv.into()]);
-            }
-            Term::End => {
-                let z = self.b.ins().iconst(types::I32, 0);
-                self.ctx_store(z, OFF_EXIT_PC);
-                let st = self.b.ins().iconst(types::I32, i64::from(status::END));
-                self.b.ins().jump(self.exit_blk, &[st.into()]);
             }
             Term::Gosub { target, ret_pc, .. } => {
                 let len = self.ctx_load(types::I32, OFF_GOSUB_LEN);
@@ -997,16 +965,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
 
     fn inst(&mut self, i: &Inst) {
         match i {
-            Inst::Line { line, pc } => {
-                let l = self.b.ins().iconst(types::I32, i64::from(*line));
-                self.b.def_var(self.v_line, l);
-                let p = self.b.ins().iconst(types::I32, i64::from(*pc));
-                self.b.def_var(self.v_pc, p);
-                let ev = self.event_word();
-                let cont = self.b.create_block();
-                self.b.ins().brif(ev, self.event_blk, &[p.into()], cont, &[]);
-                self.to(cont);
-            }
             Inst::Const { dst, imm } => {
                 let t = self.ty(*dst);
                 let v = match (*imm, t) {
@@ -1098,33 +1056,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 let a = self.b.ins().iadd_imm_s(fr, i64::from(*slot) * 8);
                 self.set(*dst, a);
             }
-            Inst::GAddrOf { dst, slot } => {
-                let g = self.gl();
-                let a = self.b.ins().iadd_imm_s(g, i64::from(*slot) * 8);
-                self.set(*dst, a);
-            }
-            Inst::LoadPtr { dst, ptr } => {
-                let p = self.get(*ptr);
-                let v = self.mem_load(self.ty(*dst), p, 0);
-                self.set(*dst, v);
-            }
-            Inst::StorePtr { ptr, src } => {
-                let p = self.get(*ptr);
-                let v = self.get(*src);
-                self.mem_store(self.ty(*src), v, p, 0);
-            }
-            Inst::ALoad { dst, arr, idx } => {
-                let t = self.ty(*dst);
-                let a = self.elem_addr(*arr, idx, t);
-                let v = self.mem_load(t, a, 0);
-                self.set(*dst, v);
-            }
-            Inst::AStore { arr, idx, src } => {
-                let t = self.ty(*src);
-                let a = self.elem_addr(*arr, idx, t);
-                let v = self.get(*src);
-                self.mem_store(t, v, a, 0);
-            }
             Inst::Call { func, args, dst, pc, back } => self.call(*func, args, *dst, *pc, back),
             Inst::Host { f, args, dst } => {
                 let h = &self.m.hosts[*f as usize];
@@ -1162,62 +1093,9 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 let r = self.b.ins().bitcast(to, MemFlagsData::new(), v);
                 self.set(*dst, r);
             }
-            Inst::ConvWrap { dst, src } => {
-                let (from, to) = (self.ty(*src), self.ty(*dst));
-                let v = self.get(*src);
-                let r = if from.is_float() && !to.is_float() && to != Ty::I64 && to != Ty::Ptr {
-                    let q = self.conv(from, Ty::I64, v);
-                    self.b.ins().ireduce(clif_ty(to), q)
-                } else {
-                    self.conv(from, to, v)
-                };
-                self.set(*dst, r);
-            }
-            Inst::Trunc { dst, src } => {
-                let to = self.ty(*dst);
-                let v = self.get(*src);
-                let d = if self.ty(*src) == Ty::F32 { self.b.ins().fpromote(types::F64, v) } else { v };
-                let r = match to {
-                    Ty::I16 => {
-                        let i = self.b.ins().fcvt_to_sint_sat(types::I32, d);
-                        let lo = self.b.ins().iconst(types::I32, -32768);
-                        let hi = self.b.ins().iconst(types::I32, 32767);
-                        let c = self.b.ins().smax(i, lo);
-                        let c = self.b.ins().smin(c, hi);
-                        self.b.ins().ireduce(types::I16, c)
-                    }
-                    t => self.b.ins().fcvt_to_sint_sat(clif_ty(t), d),
-                };
-                self.set(*dst, r);
-            }
             Inst::Math { op, dst, src } => {
                 let v = self.get(*src);
-                let st = self.ty(*src);
-                let dt = clif_ty(self.ty(*dst));
                 let r = match op {
-                    MathOp::Abs if st.is_float() => self.b.ins().fabs(v),
-                    MathOp::Abs => self.b.ins().iabs(v),
-                    MathOp::Sgn => {
-                        let (gt, lt) = if st.is_float() {
-                            let z = if st == Ty::F32 { self.b.ins().f32const(0.0) } else { self.b.ins().f64const(0.0) };
-                            (self.b.ins().fcmp(FloatCC::GreaterThan, v, z), self.b.ins().fcmp(FloatCC::LessThan, v, z))
-                        } else {
-                            (self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, v, 0), self.b.ins().icmp_imm_s(IntCC::SignedLessThan, v, 0))
-                        };
-                        let one = self.b.ins().iconst(dt, 1);
-                        let m1 = self.b.ins().iconst(dt, -1);
-                        let z = self.b.ins().iconst(dt, 0);
-                        let n = self.b.ins().select(lt, m1, z);
-                        self.b.ins().select(gt, one, n)
-                    }
-                    MathOp::Floor => self.b.ins().floor(v),
-                    MathOp::Fix => self.b.ins().trunc(v),
-                    MathOp::Sqrt => {
-                        let z = if st == Ty::F32 { self.b.ins().f32const(0.0) } else { self.b.ins().f64const(0.0) };
-                        let neg = self.b.ins().fcmp(FloatCC::LessThan, v, z);
-                        self.guard(neg, qberr::ILLEGAL_CALL);
-                        self.b.ins().sqrt(v)
-                    }
                     MathOp::RoundF32 => {
                         let f = self.b.ins().fdemote(types::F32, v);
                         self.b.ins().fpromote(types::F64, f)
@@ -1312,18 +1190,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 }
             }
             Inst::MAddr { dst, desc, idx, idx2, slow } => self.maddr(*dst, *desc, *idx, *idx2, *slow),
-            Inst::Raise { code } => {
-                let v = self.get(*code);
-                let c = match self.ty(*code) {
-                    Ty::I16 => self.b.ins().sextend(types::I32, v),
-                    Ty::I32 => v,
-                    _ => self.b.ins().ireduce(types::I32, v),
-                };
-                self.b.ins().jump(self.err_blk, &[c.into()]);
-                // Unreachable continuation for any following instructions.
-                let dead = self.b.create_block();
-                self.to(dead);
-            }
         }
     }
 
@@ -1447,12 +1313,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 Add => self.b.ins().fadd(x, y),
                 Sub => self.b.ins().fsub(x, y),
                 Mul => self.b.ins().fmul(x, y),
-                Div => {
-                    let z = if t == Ty::F32 { self.b.ins().f32const(0.0) } else { self.b.ins().f64const(0.0) };
-                    let isz = self.b.ins().fcmp(FloatCC::Equal, y, z);
-                    self.guard(isz, qberr::DIV_ZERO);
-                    self.b.ins().fdiv(x, y)
-                }
                 FDiv => self.b.ins().fdiv(x, y),
                 Pow => {
                     let (addr, ct) =
@@ -1469,14 +1329,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             And => self.b.ins().band(x, y),
             Or => self.b.ins().bor(x, y),
             Xor => self.b.ins().bxor(x, y),
-            Eqv => {
-                let v = self.b.ins().bxor(x, y);
-                self.b.ins().bnot(v)
-            }
-            Imp => {
-                let n = self.b.ins().bnot(x);
-                self.b.ins().bor(n, y)
-            }
             IDiv | Mod if (t == Ty::I64 || t == Ty::I32) && self.const_int(y).is_some_and(|c| c != 0 && c != -1) => {
                 // A constant divisor needs neither guard, and Cranelift turns the
                 // division into a multiply and shifts only when it sees the constant.
@@ -1513,7 +1365,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                     self.b.ins().ireduce(ct, r)
                 }
             }
-            Div | FDiv | Pow => unreachable!("validated"),
+            FDiv | Pow => unreachable!("validated"),
         }
     }
 
@@ -1720,68 +1572,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         }
     }
 
-    /// Bounds-checked element address.
-    fn elem_addr(&mut self, arr: Reg, idx: &[Reg], t: Ty) -> Value {
-        let d = self.get(arr);
-        let key = if idx.len() <= 2 {
-            let i0 = self.val(idx[0]);
-            let i1 = idx.get(1).map(|r| self.val(*r));
-            let d = self.b.func.dfg.resolve_aliases(d);
-            Some(AddrKey::Arr(d, t.size(), i0, i1, idx.len()))
-        } else {
-            None
-        };
-        if let Some(key) = key
-            && let Some(&(_, a)) = self.addrs.iter().find(|(k, _)| *k == key)
-        {
-            return a;
-        }
-        let a = self.elem_addr_uncached(d, idx, t);
-        if let Some(key) = key {
-            self.addrs.push((key, a));
-        }
-        a
-    }
-
-    fn elem_addr_uncached(&mut self, d: Value, idx: &[Reg], t: Ty) -> Value {
-        let null = self.b.ins().icmp_imm_s(IntCC::Equal, d, 0);
-        self.guard(null, qberr::SUBSCRIPT);
-        let data = self.b.ins().load(types::I64, MemFlagsData::trusted(), d, OFF_DESC_DATA);
-        let nd = self.b.ins().load(types::I32, MemFlagsData::trusted(), d, OFF_DESC_NDIMS);
-        let dnull = self.b.ins().icmp_imm_s(IntCC::Equal, data, 0);
-        let badn = self.b.ins().icmp_imm_s(IntCC::NotEqual, nd, idx.len() as i64);
-        let bad = self.b.ins().bor(dnull, badn);
-        self.guard(bad, qberr::SUBSCRIPT);
-        let mut off: Option<Value> = None;
-        for (k, r) in idx.iter().enumerate() {
-            let iv = self.get(*r);
-            let i64v = match self.ty(*r) {
-                Ty::I16 | Ty::I32 => self.b.ins().sextend(types::I64, iv),
-                _ => iv,
-            };
-            let base = OFF_DESC_DIMS + k as i32 * DIM_SIZE;
-            let lb = self.b.ins().load(types::I64, MemFlagsData::trusted(), d, base + OFF_DIM_LB);
-            let cnt = self.b.ins().load(types::I64, MemFlagsData::trusted(), d, base + OFF_DIM_COUNT);
-            let rel = self.b.ins().isub(i64v, lb);
-            let oob = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, rel, cnt);
-            self.guard(oob, qberr::SUBSCRIPT);
-            let term = if k == 0 {
-                rel
-            } else {
-                let st = self.b.ins().load(types::I64, MemFlagsData::trusted(), d, base + OFF_DIM_STRIDE);
-                self.b.ins().imul(rel, st)
-            };
-            off = Some(match off {
-                None => term,
-                Some(o) => self.b.ins().iadd(o, term),
-            });
-        }
-        let off = off.expect("at least one index");
-        let shift = t.size().trailing_zeros();
-        let bytes = self.b.ins().ishl_imm_s(off, i64::from(shift));
-        self.b.ins().iadd(data, bytes)
-    }
-
     fn call(&mut self, func: FuncId, args: &[Arg], dst: Option<Reg>, call_pc: u32, back: &[(Reg, Reg)]) {
         let callee = &self.m.funcs[func as usize];
         let need = callee.slots.len() as i64;
@@ -1868,9 +1658,9 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
 /// Which slots go to the frame at every write (`Gen::set`). Every frame slot does,
 /// except a temporary (see `Func::temps_from`) that only its own block reads,
 /// after writing it, with nothing in between that can leave to the VM in the
-/// middle of the statement: an event check (`Line`), a call (deopt at the call),
-/// a `VmOp`. Exits at statement starts and errors (which resume at a statement
-/// start) cannot see such a slot. Constants (`Const` into a frame slot) are always
+/// middle of the statement: a call (deopt at the call), a `VmOp`. Exits at
+/// statement starts and errors (which resume at a statement start) cannot see
+/// such a slot. Constants (`Const` into a frame slot) are always
 /// written: the VM reads them anywhere.
 fn store_through(f: &Func, nf: usize) -> Vec<bool> {
     let mut thru: Vec<bool> = Vec::from_fn(f.slots.len(), |r| r < nf);
@@ -1887,7 +1677,6 @@ fn store_through(f: &Func, nf: usize) -> Vec<bool> {
             let mut defs: Vec<Reg> = Vec::new();
             let mut barrier = false;
             match i {
-                Inst::Line { .. } => barrier = true,
                 Inst::At { .. } => {}
                 Inst::Const { dst, .. } => {
                     if temp(*dst) {
@@ -1899,8 +1688,6 @@ fn store_through(f: &Func, nf: usize) -> Vec<bool> {
                 | Inst::Conv { dst, src }
                 | Inst::Neg { dst, src }
                 | Inst::Not { dst, src }
-                | Inst::ConvWrap { dst, src }
-                | Inst::Trunc { dst, src }
                 | Inst::Math { dst, src, .. } => {
                     uses.push(*src);
                     defs.push(*dst);
@@ -1913,25 +1700,11 @@ fn store_through(f: &Func, nf: usize) -> Vec<bool> {
                     uses.extend([*cond, *a, *b]);
                     defs.push(*dst);
                 }
-                Inst::GLoad { dst, .. } | Inst::GAddrOf { dst, .. } => defs.push(*dst),
-                Inst::GStore { src, .. } | Inst::Raise { code: src } => uses.push(*src),
+                Inst::GLoad { dst, .. } => defs.push(*dst),
+                Inst::GStore { src, .. } => uses.push(*src),
                 Inst::AddrOf { dst, slot } => {
                     uses.push(*slot);
                     defs.push(*dst);
-                }
-                Inst::LoadPtr { dst, ptr } => {
-                    uses.push(*ptr);
-                    defs.push(*dst);
-                }
-                Inst::StorePtr { ptr, src } => uses.extend([*ptr, *src]),
-                Inst::ALoad { dst, arr, idx } => {
-                    uses.push(*arr);
-                    uses.extend(idx);
-                    defs.push(*dst);
-                }
-                Inst::AStore { arr, idx, src } => {
-                    uses.extend([*arr, *src]);
-                    uses.extend(idx);
                 }
                 Inst::Call { args, dst, back, .. } => {
                     // the VM makes the call again after a deopt: its arguments are read
@@ -1990,7 +1763,7 @@ fn store_through(f: &Func, nf: usize) -> Vec<bool> {
                 }
             }
         }
-        if let Term::Br { cond: u, .. } | Term::BrNoPoll { cond: u, .. } | Term::Dispatch { val: u, .. } = &blk.term
+        if let Term::Br { cond: u, .. } | Term::BrNoPoll { cond: u, .. } = &blk.term
             && temp(*u)
             && !fresh.contains(u)
         {

@@ -119,6 +119,19 @@ impl W {
             W::U64 => v,
         }
     }
+    /// A `_FLOAT` value as an integer of this width: QB rounding (toward zero when
+    /// `trunc`), wrapped; `_UNSIGNED _INTEGER64` takes the unsigned cast. The VM and
+    /// native code convert through this one function so they cannot disagree.
+    pub fn of_f80(self, x: qb_float80::F80, trunc: bool) -> i64 {
+        let n = if self == W::U64 {
+            x.to_u64_cast() as i64
+        } else if trunc {
+            x.to_i64(qb_float80::Round::Zero)
+        } else {
+            qb_float80::qb::qbr(x)
+        };
+        self.wrap(n)
+    }
     pub fn bits(self) -> u32 {
         match self {
             W::W8 | W::U8 => 8,
@@ -196,6 +209,25 @@ impl Cmp {
             Cmp::Nge => (Cmp::Ge, true),
             c => (c, false),
         }
+    }
+    /// This comparison on operands whose order is `o` (None: unordered, an operand
+    /// is NaN), with the NaN rules of [`Cmp::test`]. `_FLOAT` values compare this
+    /// way in the VM and in native code.
+    pub fn test_ordering(self, o: Option<std::cmp::Ordering>) -> bool {
+        use std::cmp::Ordering::*;
+        let (c, negated) = self.plain();
+        negated
+            ^ match (c, o) {
+                (Cmp::Ne, None) => true,
+                (_, None) => false,
+                (Cmp::Eq, Some(o)) => o == Equal,
+                (Cmp::Ne, Some(o)) => o != Equal,
+                (Cmp::Lt, Some(o)) => o == Less,
+                (Cmp::Le, Some(o)) => o != Greater,
+                (Cmp::Gt, Some(o)) => o == Greater,
+                (Cmp::Ge, Some(o)) => o != Less,
+                (Cmp::Nlt | Cmp::Nle | Cmp::Ngt | Cmp::Nge, _) => unreachable!("plain() returns one of the six"),
+            }
     }
     #[inline(always)]
     #[allow(clippy::neg_cmp_op_on_partial_ord)] // NaN is the point of the last four
@@ -733,8 +765,6 @@ pub enum CbBind {
     N(R),
     /// string register
     S(R),
-    /// register mode, BYREF parameter: the reference register (to a cell the VM adds)
-    R(R),
     /// memory mode, BYREF parameter: a new variable `Module::mvars[v]` of type `t`
     /// holds the value, the register its address
     M { r: R, v: u32, t: MTy },
@@ -1517,7 +1547,6 @@ impl Module {
                         let ok = cb.binds.iter().zip(&cb.args).all(|(b, &t)| match *b {
                             CbBind::N(r) => r + u32::from(t == XTy::F80) < g.n_num(),
                             CbBind::S(r) => r < g.n_str,
-                            CbBind::R(r) => r < g.n_num(),
                             CbBind::M { r, v, .. } => r < g.n_num() && (v as usize) < self.mvars.len(),
                         });
                         if !ok || self.calls.get(cb.desc as usize).is_none_or(|d| !d.args.is_empty() || d.dest.is_some()) {

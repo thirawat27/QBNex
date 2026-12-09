@@ -5,7 +5,7 @@
 //! frame encoding, frame arena, GOSUB stack, deopt chain and exit protocol,
 //! so the observable state after a run can be compared field by field.
 
-use qb_jit::ctx::{qberr, status, ArrDesc, ChainRec, Ctx, NO_DST};
+use qb_jit::ctx::{qberr, status, ChainRec, Ctx, NO_DST};
 use qb_jit::mir::*;
 use super::thunk::Thunks;
 
@@ -46,7 +46,7 @@ unsafe fn read(p: *const u8, t: Ty) -> V {
     }
 }
 
-/// Writes memory of natural size (array elements, BYREF targets).
+/// Writes memory of natural size (embedder array elements).
 ///
 /// # Safety
 /// `p` must be valid for the type's size.
@@ -116,57 +116,13 @@ fn conv(from: Ty, to: Ty, v: V) -> Result<V, i32> {
     })
 }
 
-fn conv_wrap(from: Ty, to: Ty, v: V) -> V {
-    if from.is_float() && !to.is_float() {
-        V::I(wrap(to, qb_runtime::round::qb_qbr_f64(as_f64(v))))
-    } else {
-        conv(from, to, v).expect("non-checking conversion")
-    }
-}
-
-fn trunc(to: Ty, v: V) -> V {
-    let x = as_f64(v);
-    V::I(match to {
-        Ty::I16 => i64::from(x as i16),
-        Ty::I32 => i64::from(x as i32),
-        _ => x as i64,
-    })
-}
-
-fn math(op: MathOp, t: Ty, v: V) -> Result<V, i32> {
-    Ok(match (op, v) {
-        (MathOp::Abs, V::I(x)) => V::I(wrap(t, x.wrapping_abs())),
-        (MathOp::Abs, V::F32(x)) => V::F32(x.abs()),
-        (MathOp::Abs, V::F64(x)) => V::F64(x.abs()),
-        (MathOp::Sgn, V::I(x)) => V::I(x.signum()),
-        (MathOp::Sgn, f) => {
-            let x = as_f64(f);
-            V::I(if x > 0.0 {
-                1
-            } else if x < 0.0 {
-                -1
-            } else {
-                0
-            })
-        }
-        (MathOp::Floor, V::F32(x)) => V::F32(x.floor()),
-        (MathOp::Floor, V::F64(x)) => V::F64(x.floor()),
-        (MathOp::Fix, V::F32(x)) => V::F32(x.trunc()),
-        (MathOp::Fix, V::F64(x)) => V::F64(x.trunc()),
-        (MathOp::Sqrt, f) => {
-            if as_f64(f) < 0.0 {
-                return Err(qberr::ILLEGAL_CALL);
-            }
-            match f {
-                V::F32(x) => V::F32(x.sqrt()),
-                _ => V::F64(as_f64(f).sqrt()),
-            }
-        }
+fn math(op: MathOp, v: V) -> V {
+    match (op, v) {
         (MathOp::RoundF32, V::F64(x)) => V::F64(f64::from(x as f32)),
         (MathOp::Wrap16, V::I(x)) => V::I(i64::from(x as i16)),
         (MathOp::Wrap32, V::I(x)) => V::I(i64::from(x as i32)),
         _ => unreachable!("validated"),
-    })
+    }
 }
 
 fn bin(op: BinOp, t: Ty, a: V, b: V) -> Result<V, i32> {
@@ -191,21 +147,13 @@ fn bin(op: BinOp, t: Ty, a: V, b: V) -> Result<V, i32> {
                 And => x & y,
                 Or => x | y,
                 Xor => x ^ y,
-                Eqv => !(x ^ y),
-                Imp => !x | y,
-                Div | FDiv | Pow => unreachable!("validated"),
+                FDiv | Pow => unreachable!("validated"),
             },
         )),
         (V::F64(x), V::F64(y)) => V::F64(match op {
             Add => x + y,
             Sub => x - y,
             Mul => x * y,
-            Div => {
-                if y == 0.0 {
-                    return Err(qberr::DIV_ZERO);
-                }
-                x / y
-            }
             Pow => qb_jit::ctx::pow_f64(x, y),
             FDiv => x / y,
             _ => unreachable!("validated"),
@@ -214,12 +162,6 @@ fn bin(op: BinOp, t: Ty, a: V, b: V) -> Result<V, i32> {
             Add => x + y,
             Sub => x - y,
             Mul => x * y,
-            Div => {
-                if y == 0.0 {
-                    return Err(qberr::DIV_ZERO);
-                }
-                x / y
-            }
             Pow => qb_jit::ctx::pow_f32(x, y),
             FDiv => x / y,
             _ => unreachable!("validated"),
@@ -270,7 +212,6 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
             }
         }
     };
-    let mut line = 0u32;
     let ty = |r: Reg| f.slots[r as usize];
     // SAFETY (all slot accesses below): validated slot indices into `frame`.
     let nf = f.frame_len();
@@ -291,7 +232,6 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
     macro_rules! fail {
         ($code:expr) => {{
             ctx.err = $code;
-            ctx.err_line = line;
             ctx.exit_pc = pc;
             return status::ERROR;
         }};
@@ -308,14 +248,6 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
         let b = &f.blocks[bi];
         for inst in &b.insts {
             match inst {
-                Inst::Line { line: l, pc: p } => {
-                    line = *l;
-                    pc = *p;
-                    if ctx.event_pending() {
-                        ctx.exit_pc = pc;
-                        return status::EVENT;
-                    }
-                }
                 Inst::Const { dst, imm } => set(
                     *dst,
                     match (*imm, ty(*dst)) {
@@ -349,34 +281,6 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                 Inst::GLoad { dst, slot: s } => set(*dst, unsafe { read(gslot(*s) as *const u8, ty(*dst)) }),
                 Inst::GStore { slot: s, src } => unsafe { write_slot(gslot(*s), ty(*src), get(*src)) },
                 Inst::AddrOf { dst, slot: s } => set(*dst, V::I(slot(*s) as i64)),
-                Inst::GAddrOf { dst, slot: s } => set(*dst, V::I(gslot(*s) as i64)),
-                Inst::LoadPtr { dst, ptr } => {
-                    let p = get(*ptr).i() as *const u8;
-                    set(*dst, unsafe { read(p, ty(*dst)) })
-                }
-                Inst::StorePtr { ptr, src } => {
-                    let p = get(*ptr).i() as *mut u8;
-                    unsafe { write_mem(p, ty(*src), get(*src)) }
-                }
-                Inst::ALoad { dst, arr, idx } | Inst::AStore { arr, idx, src: dst } => {
-                    let d = get(*arr).i() as *const ArrDesc;
-                    let ix: Vec<i64> = idx.iter().map(|r| get(*r).i()).collect();
-                    let off = if d.is_null() {
-                        Err(qberr::SUBSCRIPT)
-                    } else {
-                        // SAFETY: a non-null array slot holds a live descriptor.
-                        unsafe { (*d).offset(&ix) }
-                    };
-                    let off = tryq!(off);
-                    let t = ty(*dst);
-                    // SAFETY: offset checked against the descriptor bounds.
-                    let p = unsafe { (*d).data.add(off * t.size() as usize) };
-                    if matches!(inst, Inst::ALoad { .. }) {
-                        set(*dst, unsafe { read(p, t) })
-                    } else {
-                        unsafe { write_mem(p, t, get(*dst)) }
-                    }
-                }
                 Inst::Call { func: cf, args, dst, pc: call_pc, back } => {
                     let callee = &m.funcs[*cf as usize];
                     let need = callee.slots.len() as u64;
@@ -428,12 +332,10 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                         set(*d, v);
                     }
                     if hf.sig.may_error && ctx.err != 0 {
-                        ctx.err_line = line;
                         ctx.exit_pc = pc;
                         return status::ERROR;
                     }
                 }
-                Inst::Raise { code } => fail!(get(*code).i() as i32),
                 Inst::MAddr { dst, desc, idx, idx2, slow } => {
                     let d = get(*desc).i();
                     let i = get(*idx).i();
@@ -461,8 +363,7 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                             let r = unsafe { thunks.call(*slow, ctx, &args) };
                             set(*dst, V::I(r as i64));
                             if ctx.err != 0 {
-                                ctx.err_line = line;
-                                ctx.exit_pc = pc;
+                                        ctx.exit_pc = pc;
                                 return status::ERROR;
                             }
                         }
@@ -551,14 +452,12 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                                 unsafe { *slot(*reg) = ret };
                             }
                             if ctx.err != 0 {
-                                ctx.err_line = line;
-                                ctx.exit_pc = pc;
+                                        ctx.exit_pc = pc;
                                 return status::ERROR;
                             }
                         }
                     }
                 }
-                Inst::ConvWrap { dst, src } => set(*dst, conv_wrap(ty(*src), ty(*dst), get(*src))),
                 Inst::At { pc: p } => pc = *p,
                 Inst::Bitcast { dst, src } => set(
                     *dst,
@@ -568,11 +467,7 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                         _ => unreachable!("validated"),
                     },
                 ),
-                Inst::Trunc { dst, src } => set(*dst, trunc(ty(*dst), get(*src))),
-                Inst::Math { op, dst, src } => {
-                    let v = tryq!(math(*op, ty(*dst), get(*src)));
-                    set(*dst, v)
-                }
+                Inst::Math { op, dst, src } => set(*dst, math(*op, get(*src))),
                 Inst::VmOp { op, .. } => {
                     // SAFETY: validated non-zero callback with the documented signature.
                     let cb: VmOpFn = unsafe { core::mem::transmute::<usize, VmOpFn>(m.vm_op) };
@@ -615,26 +510,9 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                 }
             }
             Term::Ret => return status::OK,
-            Term::Dispatch { val, cases } => {
-                let v = get(*val).i() as u32;
-                match cases.iter().find(|(c, _)| *c == v) {
-                    Some((_, t)) => {
-                        bi = *t as usize;
-                        continue;
-                    }
-                    None => {
-                        ctx.exit_pc = v;
-                        return status::DEOPT;
-                    }
-                }
-            }
             Term::Exit { pc: p } => {
                 ctx.exit_pc = *p;
                 return status::DEOPT;
-            }
-            Term::End => {
-                ctx.exit_pc = 0;
-                return status::END;
             }
             Term::Gosub { target, ret_pc, .. } => {
                 if ctx.gosub_len >= ctx.gosub_cap {

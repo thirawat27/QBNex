@@ -6,8 +6,8 @@
 //!
 //! 1. [`begin`] opens the default printer, starts a document and a page and
 //!    returns the printable size;
-//! 2. the caller scales the image to that size (32-bit, top-down);
-//! 3. [`finish`] sends the rows and closes the page and document, or
+//! 2. the caller scales the image to that size (32-bit, top-down), row by row;
+//! 3. [`finish_rows`] sends the rows and closes the page and document, or
 //!    [`abort`] closes them when the caller could not make the image.
 
 /// The GDI calls the printer code makes, in order.
@@ -45,14 +45,9 @@ pub fn begin(d: &mut impl Device) -> Option<(i32, i32)> {
     Some(d.page_size())
 }
 
-/// Sends a `width` x `height` top-down image and ends the page and document.
-pub fn finish(d: &mut impl Device, width: i32, height: i32, pixels: &[u32]) {
-    let w = width.max(0) as usize;
-    finish_rows(d, width, height, |y, row| row.copy_from_slice(&pixels[y as usize * w..][..w]));
-}
-
-/// As [`finish`], with each row drawn by `row(y, pixels)` just before it is sent, so a
-/// page-sized image is never held in memory.
+/// Sends a `width` x `height` top-down image and ends the page and document. Each
+/// row is drawn by `row(y, pixels)` just before it is sent, so a page-sized image
+/// is never held in memory.
 pub fn finish_rows(d: &mut impl Device, width: i32, height: i32, mut row: impl FnMut(i32, &mut [u32])) {
     let mut buf = vec![0u32; width.max(0) as usize];
     for y in 0..height.max(0) {
@@ -224,7 +219,7 @@ mod tests {
         if let Some((w, h)) = begin(&mut t) {
             assert_eq!((w, h), (3, 2));
             if image_ok {
-                finish(&mut t, w, h, &[0; 6]);
+                finish_rows(&mut t, w, h, |_, _| {});
             } else {
                 abort(&mut t);
             }

@@ -206,52 +206,6 @@ pub fn version_resource(info: &VersionInfo) -> Vec<u8> {
     block("VS_VERSION_INFO", &fixed, fixed.len() as u16, false, &[string_info, var_info])
 }
 
-/// The text fields of a VS_VERSIONINFO resource (key, value), for checks.
-pub fn version_strings(res: &[u8]) -> Vec<(String, String)> {
-    // a block: u16 length, u16 value length, u16 type, key (UTF-16, 0-ended), padding
-    fn key_end(b: &[u8], at: usize) -> Option<(String, usize)> {
-        let mut units = Vec::new();
-        let mut p = at + 6;
-        loop {
-            let u = u16_at(b, p)?;
-            p += 2;
-            if u == 0 {
-                break;
-            }
-            units.push(u);
-        }
-        Some((String::from_utf16_lossy(&units), align(p, 4)))
-    }
-    fn walk(b: &[u8], at: usize, end: usize, depth: u32, out: &mut Vec<(String, String)>) -> Option<()> {
-        let mut p = at;
-        while p + 6 <= end {
-            let len = usize::from(u16_at(b, p)?);
-            if len == 0 {
-                break;
-            }
-            let value_len = usize::from(u16_at(b, p + 2)?);
-            let text = u16_at(b, p + 4)? == 1;
-            let (key, value_at) = key_end(b, p)?;
-            let next = (p + len).min(end);
-            if depth == 3 && text {
-                let units: Vec<u16> = (0..value_len).filter_map(|i| u16_at(b, value_at + 2 * i)).take_while(|&u| u != 0).collect();
-                out.push((key, String::from_utf16_lossy(&units)));
-            } else if depth == 1 && key == "StringFileInfo" || depth == 2 {
-                walk(b, value_at, next, depth + 1, out)?;
-            }
-            p = align(next, 4);
-        }
-        Some(())
-    }
-    let mut out = Vec::new();
-    if let Some((_, value_at)) = key_end(res, 0) {
-        let fixed = usize::from(u16_at(res, 2).unwrap_or(0));
-        let end = usize::from(u16_at(res, 0).unwrap_or(0)).min(res.len());
-        let _ = walk(res, align(value_at + fixed, 4), end, 1, &mut out);
-    }
-    out
-}
-
 /// Where the parts of a PE file are.
 struct Pe {
     /// Offset of the optional header.
@@ -627,6 +581,53 @@ pub fn set_resources(exe: &[u8], add: &[Resource]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The text fields of a VS_VERSIONINFO resource (key, value): reads back what
+    /// `version_resource` wrote.
+    fn version_strings(res: &[u8]) -> Vec<(String, String)> {
+        // a block: u16 length, u16 value length, u16 type, key (UTF-16, 0-ended), padding
+        fn key_end(b: &[u8], at: usize) -> Option<(String, usize)> {
+            let mut units = Vec::new();
+            let mut p = at + 6;
+            loop {
+                let u = u16_at(b, p)?;
+                p += 2;
+                if u == 0 {
+                    break;
+                }
+                units.push(u);
+            }
+            Some((String::from_utf16_lossy(&units), align(p, 4)))
+        }
+        fn walk(b: &[u8], at: usize, end: usize, depth: u32, out: &mut Vec<(String, String)>) -> Option<()> {
+            let mut p = at;
+            while p + 6 <= end {
+                let len = usize::from(u16_at(b, p)?);
+                if len == 0 {
+                    break;
+                }
+                let value_len = usize::from(u16_at(b, p + 2)?);
+                let text = u16_at(b, p + 4)? == 1;
+                let (key, value_at) = key_end(b, p)?;
+                let next = (p + len).min(end);
+                if depth == 3 && text {
+                    let units: Vec<u16> = (0..value_len).filter_map(|i| u16_at(b, value_at + 2 * i)).take_while(|&u| u != 0).collect();
+                    out.push((key, String::from_utf16_lossy(&units)));
+                } else if depth == 1 && key == "StringFileInfo" || depth == 2 {
+                    walk(b, value_at, next, depth + 1, out)?;
+                }
+                p = align(next, 4);
+            }
+            Some(())
+        }
+        let mut out = Vec::new();
+        if let Some((_, value_at)) = key_end(res, 0) {
+            let fixed = usize::from(u16_at(res, 2).unwrap_or(0));
+            let end = usize::from(u16_at(res, 0).unwrap_or(0)).min(res.len());
+            let _ = walk(res, align(value_at + fixed, 4), end, 1, &mut out);
+        }
+        out
+    }
 
     /// A small PE32+ file: headers, one code section, then `overlay`.
     fn tiny_pe(overlay: &[u8]) -> Vec<u8> {

@@ -824,7 +824,8 @@ impl<'a> Lw<'a> {
                 }
                 let r = self.frames[k].new_n(0);
                 params.push(Slot::R(r));
-                binds.push(Some((CbBind::R(r), None)));
+                // (no callback in register mode: see `Inst::FnAddr`)
+                binds.push(None);
                 vars.insert(p.name.as_str(), Var::R(r, t));
                 continue;
             }
@@ -1566,6 +1567,11 @@ impl<'a> Lw<'a> {
             Inst::GRetL(l) => {
                 let pc = self.emit(Ins::ReturnL { t: 0 });
                 self.fixups.push((pc, fkey(l)));
+            }
+            Inst::FnAddr { func, .. } if !self.mem => {
+                // library code is the only caller of the pointer, and DECLARE LIBRARY
+                // calls are made in memory mode only: a callback never runs here
+                return Err(format!("_OFFSET({func}) (memory mode)"));
             }
             Inst::FnAddr { dst, func } => {
                 let d = nreg!(*dst);

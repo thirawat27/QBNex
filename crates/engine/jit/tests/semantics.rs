@@ -16,7 +16,7 @@ fn loop_mod(n: i64) -> Module {
     let body = f.block(None);
     let exit = f.block(None);
     f.at(0);
-    f.line(1, 1);
+    f.pc(1);
     f.ci(i, 1);
     f.ci(lim, n);
     f.ci(one, 1);
@@ -26,20 +26,20 @@ fn loop_mod(n: i64) -> Module {
     f.i(Inst::Cmp { cc: Cc::Le, dst: c, a: i, b: lim });
     f.t(Term::Br { cond: c, then: body, els: exit });
     f.at(body);
-    f.line(2, 20);
+    f.pc(20);
     f.bin(BinOp::Mod, t, i, seven);
     f.bin(BinOp::Add, s, s, t);
     f.bin(BinOp::Add, i, i, one);
     f.t(Term::Jmp(head));
     f.at(exit);
-    f.t(Term::End);
+    f.t(Term::Ret);
     module(vec![f.f], vec![])
 }
 
 #[test]
 fn for_loop_sum() {
     let o = both(&loop_mod(1000), 0, &Setup::default());
-    assert_eq!(o.status, status::END);
+    assert_eq!(o.status, status::OK);
     let expect: i64 = (1..=1000).map(|i| i % 7).sum();
     assert_eq!(o.frame[1] as i64, expect);
 }
@@ -119,7 +119,7 @@ fn float_to_int_rounds_half_even() {
     let mut outs = vec![];
     for (k, v) in [2.5, 3.5, -2.5, -0.5, 1.4999999999999998, 32767.4].iter().enumerate() {
         let d = f.slot(Ty::I16);
-        f.line(k as u32 + 1, k as u32 + 1);
+        f.pc(k as u32 + 1);
         f.cf(src, *v);
         f.i(Inst::Conv { dst: d, src });
         outs.push(d);
@@ -144,14 +144,14 @@ fn float_to_int_rounds_half_even() {
 }
 
 #[test]
-fn overflow_on_store_raises_6_with_line_and_pc() {
+fn overflow_on_store_raises_6_at_the_statement_pc() {
     let mut f = Fb::new("o");
     let (src, d) = (f.slot(Ty::F64), f.slot(Ty::I16));
-    f.line(7, 70);
+    f.pc(70);
     f.cf(src, 32767.5);
     f.i(Inst::Conv { dst: d, src });
     let o = both(&module(vec![f.f], vec![]), 0, &Setup::default());
-    assert_eq!((o.status, o.err, o.err_line, o.exit_pc), (status::ERROR, 6, 7, 70));
+    assert_eq!((o.status, o.err, o.exit_pc), (status::ERROR, 6, 70));
     // the frame was written back: src holds 32767.5
     assert_eq!(f64s(o.frame[0]), 32767.5);
 }
@@ -169,16 +169,15 @@ fn nan_to_int_overflows() {
 
 #[test]
 fn division_by_zero_is_error_11() {
-    for float in [false, true] {
+    for op in [BinOp::IDiv, BinOp::Mod] {
         let mut f = Fb::new("z");
-        let t = if float { Ty::F64 } else { Ty::I32 };
-        let (a, b, r) = (f.slot(t), f.slot(t), f.slot(t));
-        f.line(3, 30);
+        let (a, b, r) = (f.slot(Ty::I32), f.slot(Ty::I32), f.slot(Ty::I32));
+        f.pc(30);
         f.ci(a, 5);
         f.ci(b, 0);
-        f.bin(if float { BinOp::Div } else { BinOp::IDiv }, r, a, b);
+        f.bin(op, r, a, b);
         let o = both(&module(vec![f.f], vec![]), 0, &Setup::default());
-        assert_eq!((o.status, o.err, o.err_line, o.exit_pc), (status::ERROR, 11, 3, 30));
+        assert_eq!((o.status, o.err, o.exit_pc), (status::ERROR, 11, 30));
     }
 }
 
@@ -204,7 +203,7 @@ fn compare_gives_minus_one_and_logic_ops() {
     let outs: Vec<Reg> = (0..6).map(|_| f.slot(Ty::I16)).collect();
     let (x, y) = (f.slot(Ty::F64), f.slot(Ty::F64));
     let fne = f.slot(Ty::I16);
-    let (eqv, imp, not) = (f.slot(Ty::I32), f.slot(Ty::I32), f.slot(Ty::I32));
+    let not = f.slot(Ty::I32);
     f.ci(a, 3);
     f.ci(b, 5);
     for (k, cc) in [Cc::Eq, Cc::Ne, Cc::Lt, Cc::Le, Cc::Gt, Cc::Ge].into_iter().enumerate() {
@@ -213,15 +212,11 @@ fn compare_gives_minus_one_and_logic_ops() {
     f.cf(x, f64::NAN);
     f.cf(y, f64::NAN);
     f.i(Inst::Cmp { cc: Cc::Ne, dst: fne, a: x, b: y });
-    f.bin(BinOp::Eqv, eqv, a, b);
-    f.bin(BinOp::Imp, imp, a, b);
     f.i(Inst::Not { dst: not, src: a });
     let o = both(&module(vec![f.f], vec![]), 0, &Setup::default());
     let got: Vec<i64> = outs.iter().map(|r| o.frame[*r as usize] as i64).collect();
     assert_eq!(got, vec![0, -1, -1, -1, 0, 0]);
     assert_eq!(o.frame[fne as usize] as i64, -1);
-    assert_eq!(o.frame[eqv as usize] as i64, !(3 ^ 5));
-    assert_eq!(o.frame[imp as usize] as i64, !3 | 5);
     assert_eq!(o.frame[not as usize] as i64, -4);
 }
 
@@ -233,7 +228,7 @@ fn gosub_mod(bad_return: bool) -> Module {
     let r2 = f.block(Some(12));
     let sub = f.block(Some(50));
     f.at(0);
-    f.line(1, 1);
+    f.pc(1);
     f.ci(one, 1);
     if bad_return {
         f.t(Term::Jmp(sub));
@@ -243,9 +238,9 @@ fn gosub_mod(bad_return: bool) -> Module {
     f.at(r1);
     f.t(Term::Gosub { target: sub, ret: r2, ret_pc: 12 });
     f.at(r2);
-    f.t(Term::End);
+    f.t(Term::Ret);
     f.at(sub);
-    f.line(5, 50);
+    f.pc(50);
     f.i(Inst::GLoad { dst: g, slot: 0 });
     f.bin(BinOp::Add, g, g, one);
     f.i(Inst::GStore { slot: 0, src: g });
@@ -256,7 +251,7 @@ fn gosub_mod(bad_return: bool) -> Module {
 #[test]
 fn gosub_return() {
     let o = both(&gosub_mod(false), 0, &Setup::default());
-    assert_eq!(o.status, status::END);
+    assert_eq!(o.status, status::OK);
     assert_eq!(o.globals[0], 2);
     assert!(o.gosub.is_empty());
 }
@@ -264,7 +259,7 @@ fn gosub_return() {
 #[test]
 fn return_without_gosub_is_error_3() {
     let o = both(&gosub_mod(true), 0, &Setup::default());
-    assert_eq!((o.status, o.err, o.err_line, o.exit_pc), (status::ERROR, 3, 5, 50));
+    assert_eq!((o.status, o.err, o.exit_pc), (status::ERROR, 3, 50));
 }
 
 #[test]
@@ -287,10 +282,8 @@ fn return_to_vm_only_site_deopts() {
 }
 
 #[test]
-fn event_at_line_exits_and_osr_resumes() {
+fn osr_entry_resumes_a_half_done_loop() {
     let m = loop_mod(100);
-    let o = both(&m, 0, &Setup { event: 1, ..Setup::default() });
-    assert_eq!((o.status, o.exit_pc), (status::EVENT, 1));
     // Resume at the loop header with a half-done frame: same result as a full run.
     let full = both(&m, 0, &Setup::default());
     let mut part = vec![0u64; 7];
@@ -300,13 +293,13 @@ fn event_at_line_exits_and_osr_resumes() {
     part[3] = 1;
     part[4] = 7;
     let o = both(&m, 0, &Setup { frame: &part, entry: 10, ..Setup::default() });
-    assert_eq!(o.status, status::END);
+    assert_eq!(o.status, status::OK);
     assert_eq!(o.frame[1], full.frame[1]);
 }
 
 #[test]
 fn event_at_back_edge() {
-    // Loop whose body has no LINE: the back-edge to the resumable header polls.
+    // The back-edge to the resumable loop header polls.
     let mut f = Fb::new("spin");
     let (i, one) = (f.slot(Ty::I32), f.slot(Ty::I32));
     let head = f.block(Some(10));
@@ -336,7 +329,7 @@ fn fact_func() -> Func {
     let base = f.block(None);
     let rec = f.block(None);
     f.at(0);
-    f.line(20, 200);
+    f.pc(200);
     f.ci(one, 1);
     f.i(Inst::Cmp { cc: Cc::Le, dst: c, a: n, b: one });
     f.t(Term::Br { cond: c, then: base, els: rec });
@@ -358,7 +351,7 @@ fn recursive_function_call() {
     f.ci(n, 10);
     f.i(Inst::Call { func: 1, args: vec![Arg::Val(n)], dst: Some(r), pc: 5, back: vec![] });
     let o = both(&module(vec![f.f, fact_func()], vec![]), 0, &Setup::default());
-    assert_eq!(o.status, status::END);
+    assert_eq!(o.status, status::OK);
     assert_eq!(o.frame[1], 3628800);
     assert!(o.chain.is_empty());
 }
@@ -372,7 +365,7 @@ fn error_in_callee_builds_deopt_chain() {
     let rec = g.block(None);
     let die = g.block(None);
     g.at(0);
-    g.line(30, 300);
+    g.pc(300);
     g.ci(one, 1);
     g.i(Inst::Cmp { cc: Cc::Le, dst: c, a: n, b: one });
     g.t(Term::Br { cond: c, then: die, els: rec });
@@ -381,7 +374,7 @@ fn error_in_callee_builds_deopt_chain() {
     g.i(Inst::Call { func: 1, args: vec![Arg::Val(m1)], dst: None, pc: 301, back: vec![] });
     g.t(Term::Ret);
     g.at(die);
-    g.line(31, 310);
+    g.pc(310);
     g.bin(BinOp::IDiv, q, n, z);
     g.t(Term::Ret);
     let mut f = Fb::new("main");
@@ -389,7 +382,7 @@ fn error_in_callee_builds_deopt_chain() {
     f.ci(n0, 3);
     f.i(Inst::Call { func: 1, args: vec![Arg::Val(n0)], dst: None, pc: 9, back: vec![] });
     let o = both(&module(vec![f.f, g.f], vec![]), 0, &Setup::default());
-    assert_eq!((o.status, o.err, o.err_line, o.exit_pc), (status::ERROR, 11, 31, 310));
+    assert_eq!((o.status, o.err, o.exit_pc), (status::ERROR, 11, 310));
     // innermost first: boom(1) called from boom(2) at 301, boom(2) from boom(3) at 301, boom(3) from main at 9
     let rp: Vec<(u32, u32, u64)> = o.chain.iter().map(|c| (c.0, c.1, c.3[0])).collect();
     assert_eq!(rp, vec![(1, 301, 1), (1, 301, 2), (1, 9, 3)]);
@@ -400,76 +393,19 @@ fn byref_parameter() {
     // SUB inc(x&): x& = x& + 1
     let mut g = Fb::new("inc");
     let p = g.param(Ty::Ptr);
-    let (v, one) = (g.slot(Ty::I32), g.slot(Ty::I32));
-    g.i(Inst::LoadPtr { dst: v, ptr: p });
+    let (v, one) = (g.slot(Ty::I64), g.slot(Ty::I64));
+    g.i(Inst::MLoad { dst: v, ptr: p, off: 0, mem: MemTy::I64 });
     g.ci(one, 1);
     g.bin(BinOp::Add, v, v, one);
-    g.i(Inst::StorePtr { ptr: p, src: v });
+    g.i(Inst::MStore { ptr: p, off: 0, mem: MemTy::I64, src: v });
     g.t(Term::Ret);
     let mut f = Fb::new("main");
-    let x = f.slot(Ty::I32);
+    let x = f.slot(Ty::I64);
     f.ci(x, 41);
     f.i(Inst::Call { func: 1, args: vec![Arg::Ref(x)], dst: None, pc: 1, back: vec![] });
     f.i(Inst::Call { func: 1, args: vec![Arg::Ref(x)], dst: None, pc: 2, back: vec![] });
     let o = both(&module(vec![f.f, g.f], vec![]), 0, &Setup::default());
     assert_eq!(o.frame[0], 43);
-}
-
-#[test]
-fn arrays_two_dims_and_bounds() {
-    let mut f = Fb::new("arr");
-    let (a, el, lb, ub, i, j, v, lim, one, c) = (
-        f.slot(Ty::Ptr),
-        f.slot(Ty::I32),
-        f.slot(Ty::I64),
-        f.slot(Ty::I64),
-        f.slot(Ty::I16),
-        f.slot(Ty::I16),
-        f.slot(Ty::F64),
-        f.slot(Ty::I16),
-        f.slot(Ty::I16),
-        f.slot(Ty::I16),
-    );
-    let sum = f.slot(Ty::F64);
-    let head = f.block(None);
-    let body = f.block(None);
-    let after = f.block(None);
-    f.at(0);
-    f.line(1, 1);
-    f.ci(el, 8);
-    f.ci(lb, 1);
-    f.ci(ub, 5);
-    f.i(Inst::Host { f: id::ARR_NEW2, args: vec![el, lb, ub, lb, ub], dst: Some(a) });
-    f.ci(i, 1);
-    f.ci(lim, 5);
-    f.ci(one, 1);
-    f.t(Term::Jmp(head));
-    f.at(head);
-    f.i(Inst::Cmp { cc: Cc::Le, dst: c, a: i, b: lim });
-    f.t(Term::Br { cond: c, then: body, els: after });
-    f.at(body);
-    f.i(Inst::Conv { dst: v, src: i });
-    f.i(Inst::AStore { arr: a, idx: vec![i, i], src: v });
-    f.i(Inst::ALoad { dst: v, arr: a, idx: vec![i, i] });
-    f.bin(BinOp::Add, sum, sum, v);
-    f.bin(BinOp::Add, i, i, one);
-    f.t(Term::Jmp(head));
-    f.at(after);
-    f.line(2, 2);
-    f.ci(j, 6);
-    f.i(Inst::ALoad { dst: v, arr: a, idx: vec![one, j] });
-    let o = both(&module(vec![f.f], vec![]), 0, &Setup::default());
-    assert_eq!((o.status, o.err, o.err_line), (status::ERROR, 9, 2));
-    assert_eq!(f64s(o.frame[sum as usize]), 15.0);
-}
-
-#[test]
-fn unallocated_array_is_error_9() {
-    let mut f = Fb::new("u");
-    let (a, i, v) = (f.slot(Ty::Ptr), f.slot(Ty::I32), f.slot(Ty::I16));
-    f.i(Inst::ALoad { dst: v, arr: a, idx: vec![i] });
-    let o = both(&module(vec![f.f], vec![]), 0, &Setup::default());
-    assert_eq!((o.status, o.err), (status::ERROR, 9));
 }
 
 #[test]
@@ -495,12 +431,12 @@ fn strings_through_host_calls() {
     for r in [a, b, c, s] {
         f.i(Inst::Host { f: id::STR_FREE, args: vec![r], dst: None });
     }
-    f.line(4, 40);
+    f.pc(40);
     f.ci(l, 300);
     f.i(Inst::Host { f: id::STR_CHR, args: vec![l], dst: Some(a) });
     let o = both(&module(vec![f.f], vec![]), 0, &Setup::default());
     assert_eq!(o.out, "Hello, world .3333333\n");
-    assert_eq!((o.status, o.err, o.err_line, o.exit_pc), (status::ERROR, 5, 4, 40));
+    assert_eq!((o.status, o.err, o.exit_pc), (status::ERROR, 5, 40));
     let _ = rt::bytes(0);
 }
 
@@ -533,17 +469,6 @@ fn hosts_sharing_an_address_keep_their_signatures() {
 }
 
 #[test]
-fn raise_error_n() {
-    let mut f = Fb::new("e");
-    let c = f.slot(Ty::I16);
-    f.line(9, 90);
-    f.ci(c, 53);
-    f.i(Inst::Raise { code: c });
-    let o = both(&module(vec![f.f], vec![]), 0, &Setup::default());
-    assert_eq!((o.status, o.err, o.err_line, o.exit_pc), (status::ERROR, 53, 9, 90));
-}
-
-#[test]
 fn cross_targets_compile() {
     let m = module(vec![loop_mod(10).funcs.remove(0), fact_func()], vec![]);
     for t in [qb_jit::Target::X86_64, qb_jit::Target::Aarch64] {
@@ -568,19 +493,22 @@ fn statement_temporaries_stay_in_registers_inside_their_block() {
     let mut f = Fb::new("t");
     let (v, t, u, w) = (f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64), f.slot(Ty::I64));
     f.f.temps_from = Some(1);
-    f.line(10, 0);
+    let next = f.block(None);
+    f.at(0);
+    f.pc(0);
     f.ci(v, 5);
     f.bin(BinOp::Add, t, v, v); // read in this block only: never stored
     f.bin(BinOp::Add, v, t, t);
-    f.bin(BinOp::Add, u, v, v); // read after an event check: stored
-    f.line(11, 5);
+    f.bin(BinOp::Add, u, v, v); // read in another block: stored
+    f.t(Term::Goto(next));
+    f.at(next);
+    f.pc(5);
     f.bin(BinOp::Add, w, u, v); // never read: never stored
-    f.t(Term::End);
     let m = module(vec![f.f], vec![]);
     assert_eq!(run_one(&m, 0, &Setup::default(), Engine::Interp).frame, vec![20, 10, 40, 60]);
     for e in [Engine::Jit, Engine::Aot] {
         let o = run_one(&m, 0, &Setup::default(), e);
-        assert_eq!(o.status, status::END);
+        assert_eq!(o.status, status::OK);
         assert_eq!(o.frame, vec![20, 0, 40, 0]);
     }
 }
@@ -638,7 +566,7 @@ fn embedder_array_elements_fast_and_slow_paths() {
     f.i(va(true, y, 2, Ty::F32, i, hl));
     f.ci(i, 9); // out of bounds: slow path returns 1000*0 + 9
     f.i(va(true, out2, 0, Ty::I16, i, hl));
-    f.line(5, 50);
+    f.pc(50);
     f.ci(i, 99);
     f.i(va(true, v, 0, Ty::I16, i, hl));
     m.funcs.push(f.f);
@@ -647,7 +575,7 @@ fn embedder_array_elements_fast_and_slow_paths() {
         // SAFETY: the view points into `data`; go through it so no reference aliases native writes.
         unsafe { core::ptr::write_bytes(a.view.data, 0, 8) };
         let o = run_with_tables(&m, &s, e, [table.as_mut_ptr(), core::ptr::null_mut()]);
-        assert_eq!((o.status, o.err, o.err_line), (qb_jit::status::ERROR, 9, 5));
+        assert_eq!((o.status, o.err, o.exit_pc), (qb_jit::status::ERROR, 9, 50));
         assert_eq!(o.frame[2] as i64, 70000i64 as i16 as i64);
         assert_eq!(o.frame[3] as i64, 9);
         assert_eq!(f64s(o.frame[5]), f64::from(0.1f32));
@@ -695,14 +623,14 @@ fn embedder_2d_array_elements() {
     f.ci(i, 0); // first subscript below its lower bound
     f.ci(j, 1);
     f.i(va(true, out3, i, j, hl));
-    f.line(4, 40);
+    f.pc(40);
     f.ci(i, 99);
     f.i(va(true, v, i, j, hl));
     m.funcs.push(f.f);
     for (e, name) in [(Engine::Interp, "interp"), (Engine::Jit, "jit")] {
         unsafe { core::ptr::write_bytes(a.view.data, 0, 48) };
         let o = run_with_tables(&m, &Setup::default(), e, [table.as_mut_ptr(), core::ptr::null_mut()]);
-        assert_eq!((o.status, o.err, o.err_line), (qb_jit::status::ERROR, 9, 4), "{name}");
+        assert_eq!((o.status, o.err, o.exit_pc), (qb_jit::status::ERROR, 9, 40), "{name}");
         assert_eq!(o.frame[out as usize] as i64, 77, "{name}");
         assert_eq!(o.frame[out2 as usize] as i64, -304, "{name}");
         assert_eq!(o.frame[out3 as usize] as i64, -1, "{name}");
@@ -761,14 +689,14 @@ fn memory_array_addresses() {
     f.i(a2(outs[4], d1)); // a 1-D view used with two subscripts: slow
     f.ci(i, 6);
     f.i(a1(outs[5], d1)); // past the upper bound: slow
-    f.line(3, 30);
+    f.pc(30);
     f.ci(i, 99);
     f.i(a1(dn, d1)); // (not compared: the error leaves before the result is kept)
     m.funcs.push(f.f);
     let s = Setup { mviews: &views, ..Setup::default() };
     for (e, name) in [(Engine::Interp, "interp"), (Engine::Jit, "jit")] {
         let o = run_with_tables(&m, &s, e, [core::ptr::null_mut(); 2]);
-        assert_eq!((o.status, o.err, o.err_line), (qb_jit::status::ERROR, 9, 3), "{name}");
+        assert_eq!((o.status, o.err, o.exit_pc), (qb_jit::status::ERROR, 9, 30), "{name}");
         let got: Vec<i64> = outs.iter().map(|r| o.frame[*r as usize] as i64).collect();
         assert_eq!(got, vec![10_024, 2_000_302, 50_020, 1_000_002, 2_000_202, 1_000_006], "{name}");
     }
@@ -800,14 +728,14 @@ fn memory_loads_and_stores_every_type() {
     f.i(ld(MemTy::F32, 34, f32o));
     f.i(st(MemTy::F64, 41, fv));
     f.i(ld(MemTy::F64, 41, f64o));
-    f.line(7, 70);
+    f.pc(70);
     f.ci(p, 0);
     f.i(ld(MemTy::I32, 0, outs[8]));
     let m = module(vec![f.f], vec![]);
     for (e, name) in [(Engine::Interp, "interp"), (Engine::Jit, "jit"), (Engine::Aot, "aot")] {
         buf.fill(0);
         let o = run_with_tables(&m, &Setup::default(), e, [core::ptr::null_mut(); 2]);
-        assert_eq!((o.status, o.err, o.err_line), (qb_jit::status::ERROR, 5, 7), "{name}");
+        assert_eq!((o.status, o.err, o.exit_pc), (qb_jit::status::ERROR, 5, 70), "{name}");
         let got: Vec<i64> = outs[..7].iter().map(|r| o.frame[*r as usize] as i64).collect();
         assert_eq!(got, vec![-2, 0xFE, -2, 0xFFFE, -2, 0xFFFF_FFFE, -2], "{name}");
         assert_eq!(f64s(o.frame[f32o as usize]), f64::from(0.1f32), "{name}");
@@ -939,7 +867,7 @@ fn deep_recursion() {
     assert_eq!(o.chain.len(), qb_jit::ctx::DEFAULT_CALL_BUDGET as usize);
     let small = module(vec![{ let mut f = Fb::new("main"); let (k, out) = (f.slot(Ty::I32), f.slot(Ty::I32)); f.ci(k, 500); f.i(Inst::Call { func: 1, args: vec![Arg::Val(k)], dst: Some(out), pc: 3, back: vec![] }); f.f }, m.funcs[1].clone()], vec![]);
     let o = both(&small, 0, &Setup::default());
-    assert_eq!((o.status, o.frame[1]), (status::END, 500));
+    assert_eq!((o.status, o.frame[1]), (status::OK, 500));
 }
 
 #[test]

@@ -1603,19 +1603,8 @@ extern "C" fn jit_xhi(_: *mut Ctx) -> i64 {
 /// (a negated comparison is true on NaN), as the VM's `XCmp`.
 #[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_15"))]
 extern "C" fn jit_xcmp(_: *mut Ctx, code: i64, am: i64, ae: i64, bm: i64, be: i64) -> i64 {
-    use std::cmp::Ordering::*;
     let o = x_of(am, ae).compare(x_of(bm, be));
-    let v = (code & 8 != 0)
-        ^ match (cmp_of(code & 7), o) {
-            (Cmp::Ne, None) => true,
-            (_, None) => false,
-            (Cmp::Eq, Some(o)) => o == Equal,
-            (Cmp::Ne, Some(o)) => o != Equal,
-            (Cmp::Lt, Some(o)) => o == Less,
-            (Cmp::Le, Some(o)) => o != Greater,
-            (Cmp::Gt, Some(o)) => o == Greater,
-            (_, Some(o)) => o != Less,
-        };
+    let v = (code & 8 != 0) ^ cmp_of(code & 7).test_ordering(o);
     if v { -1 } else { 0 }
 }
 
@@ -1640,16 +1629,7 @@ extern "C" fn jit_xtof(_: *mut Ctx, m: i64, se: i64, f32: i64) -> i64 {
 /// To an integer of width `X_WIDTHS[w]`, rounded as QB (or toward zero), wrapped.
 #[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_19"))]
 extern "C" fn jit_xtoi(_: *mut Ctx, m: i64, se: i64, w: i64, trunc: i64) -> i64 {
-    let x = x_of(m, se);
-    let w = X_WIDTHS[w as usize & 7];
-    let n = if w == W::U64 {
-        x.to_u64_cast() as i64
-    } else if trunc != 0 {
-        x.to_i64(qb_float80::Round::Zero)
-    } else {
-        qb_float80::qb::qbr(x)
-    };
-    w.wrap(n)
+    X_WIDTHS[w as usize & 7].of_f80(x_of(m, se), trunc != 0)
 }
 
 fn host_table(h: &Hosts) -> Vec<mir::HostFn> {

@@ -66,7 +66,7 @@ fn gen_program(seed: u64) -> Module {
     let body = f.block(Some(200));
     let exit = f.block(None);
     f.at(0);
-    f.line(1, 1);
+    f.pc(1);
     for (t, regs) in by_ty.clone() {
         for reg in regs {
             if t.is_float() {
@@ -86,7 +86,7 @@ fn gen_program(seed: u64) -> Module {
     let n = 5 + r.below(30);
     for k in 0..n {
         if r.below(6) == 0 {
-            f.line(10 + k as u32, 1000 + k as u32);
+            f.pc(1000 + k as u32);
         }
         let t = r.pick(&TYS);
         let regs = slots(t, &by_ty);
@@ -94,7 +94,7 @@ fn gen_program(seed: u64) -> Module {
         match r.below(10) {
             0..=3 => {
                 let ops: &[BinOp] = if t.is_float() {
-                    &[BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::FDiv, BinOp::Pow]
+                    &[BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::FDiv, BinOp::Pow]
                 } else {
                     &[
                         BinOp::Add,
@@ -105,8 +105,6 @@ fn gen_program(seed: u64) -> Module {
                         BinOp::And,
                         BinOp::Or,
                         BinOp::Xor,
-                        BinOp::Eqv,
-                        BinOp::Imp,
                     ]
                 };
                 f.bin(r.pick(ops), d, a, b);
@@ -120,30 +118,17 @@ fn gen_program(seed: u64) -> Module {
             5 | 6 => {
                 let dt = r.pick(&TYS);
                 let dst = r.pick(&slots(dt, &by_ty));
-                match r.below(3) {
-                    0 => f.i(Inst::Conv { dst, src: a }),
-                    1 => f.i(Inst::ConvWrap { dst, src: a }),
-                    _ => {
-                        if t.is_float() && !dt.is_float() {
-                            f.i(Inst::Trunc { dst, src: a })
-                        } else {
-                            f.i(Inst::Conv { dst, src: a })
-                        }
-                    }
-                }
+                f.i(Inst::Conv { dst, src: a });
             }
             7 => {
-                if t.is_float() {
-                    let op = r.pick(&[MathOp::Abs, MathOp::Floor, MathOp::Fix, MathOp::Sqrt]);
-                    f.i(Inst::Math { op, dst: d, src: a });
-                    if t == Ty::F64 && r.below(2) == 0 {
-                        f.i(Inst::Math { op: MathOp::RoundF32, dst: d, src: a });
+                // each math operation takes one slot type
+                match t {
+                    Ty::F64 => f.i(Inst::Math { op: MathOp::RoundF32, dst: d, src: a }),
+                    Ty::I64 => {
+                        let op = r.pick(&[MathOp::Wrap16, MathOp::Wrap32]);
+                        f.i(Inst::Math { op, dst: d, src: a });
                     }
-                } else {
-                    f.i(Inst::Math { op: MathOp::Abs, dst: d, src: a });
-                    let st = r.pick(&TYS);
-                    let src = r.pick(&slots(st, &by_ty));
-                    f.i(Inst::Math { op: MathOp::Sgn, dst: d, src });
+                    _ => f.i(Inst::Neg { dst: d, src: a }),
                 }
             }
             8 => {
@@ -161,7 +146,7 @@ fn gen_program(seed: u64) -> Module {
     f.bin(BinOp::Add, ctr, ctr, one);
     f.t(Term::Jmp(head));
     f.at(exit);
-    f.t(Term::End);
+    f.t(Term::Ret);
     module(vec![f.f], vec![])
 }
 
@@ -181,7 +166,7 @@ fn random_programs_match() {
         if a != b {
             panic!("seed {seed}: interp vs jit differ\ninterp: {a:?}\njit:    {b:?}\nprogram: {:#?}", m.funcs[0]);
         }
-        if a.status == qb_jit::status::END {
+        if a.status == qb_jit::status::OK {
             ended += 1;
         } else {
             errored += 1;

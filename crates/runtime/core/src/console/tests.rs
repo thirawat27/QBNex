@@ -29,7 +29,6 @@ pub struct Mock {
     pub keyredraw: i32,
     pub lprint_pages: i32,
     pub autodisplay: i32,
-    pub key_script: VecDeque<(u8, u8)>,
 }
 
 impl Mock {
@@ -52,7 +51,6 @@ impl Mock {
             keyredraw: 0,
             lprint_pages: 0,
             autodisplay: 1,
-            key_script: VecDeque::new(),
         }
     }
     fn add(&mut self, mut im: ImgStruct, bytes: usize) -> usize {
@@ -247,13 +245,6 @@ impl Host for Mock {
         false
     }
     fn bios(&mut self) -> *mut u8 {
-        // feed one scripted key whenever the buffer is empty
-        if self.bios[0x1a] == self.bios[0x1c]
-            && let Some((a, b)) = self.key_script.pop_front()
-        {
-            let p = self.bios.as_mut_ptr();
-            unsafe { keyboard::push(p, a, b) };
-        }
         self.bios.as_mut_ptr()
     }
     fn stdin_byte(&mut self) -> Option<u8> {
@@ -552,18 +543,6 @@ fn inkey_ring_buffer() {
         }
         assert_eq!(n, 15);
     }
-}
-
-#[test]
-fn input_dollar_from_keyboard() {
-    let _g = lock();
-    let mut m = Mock::new(2200);
-    m.text(10, 3);
-    for (a, b) in [(b'x', 0x2d), (0, 0x48), (b'y', 0x15)] {
-        m.key_script.push_back((a, b));
-    }
-    let r = unsafe { keyboard::input_n(&mut m, 3) };
-    assert_eq!(r, vec![b'x', 0, b'y']);
 }
 
 #[test]

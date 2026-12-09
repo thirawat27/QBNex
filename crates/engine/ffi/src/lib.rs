@@ -45,7 +45,7 @@ mod abi;
 mod callback;
 mod loader;
 
-pub use callback::{CALLBACK_SLOTS, CallbackError, CallbackFn, callback_in_use, free_callback, make_callback};
+pub use callback::{CALLBACK_SLOTS, CallbackError, CallbackFn, free_callback, make_callback};
 pub use loader::{Library, LibraryError, Os, default_modules, find_default_symbol, find_header, header_error, library_candidates, program_dir, set_program_dir};
 pub use qb_float80::F80;
 
@@ -314,25 +314,6 @@ pub unsafe fn call(func: *const c_void, sig: &Signature, args: &[Value]) -> Resu
     // SAFETY: forwarded caller contract.
     let (gpr, fpr) = unsafe { abi::invoke(func, &slots, variadic_from, abi::mty(abi::NATIVE, sig.ret)) };
     Ok(ret_value(sig.ret, gpr, fpr))
-}
-
-/// A resolved function with its signature (what a QIR `DECLARE` entry turns into).
-#[derive(Clone, Debug)]
-pub struct Function {
-    pub ptr: *const c_void,
-    pub sig: Signature,
-}
-
-impl Function {
-    /// # Errors
-    /// As [`call`].
-    ///
-    /// # Safety
-    /// See [`call`].
-    pub unsafe fn call(&self, args: &[Value]) -> Result<Value, CallError> {
-        // SAFETY: forwarded caller contract.
-        unsafe { call(self.ptr, &self.sig, args) }
-    }
 }
 
 #[cfg(test)]

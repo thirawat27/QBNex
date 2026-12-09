@@ -1,5 +1,4 @@
-//! Host functions of the tests: strings, console output and arrays over
-//! `qb-runtime`.
+//! Host functions of the tests: strings and console output over `qb-runtime`.
 //!
 //! The VM registers its own table (its string representation); these
 //! follow the same calling contract: `extern "C" fn(*mut Ctx, args...) -> ret`,
@@ -8,7 +7,7 @@
 //! Strings are handles: 0 = empty string, otherwise `Box<Vec<u8>>` raw pointer.
 //! Every function returning a string returns a new handle the caller owns.
 
-use qb_jit::ctx::{qberr, ArrDesc, Ctx};
+use qb_jit::ctx::{qberr, Ctx};
 use qb_jit::mir::{HostFn, HostSig, Ty};
 
 /// Host state reached through `Ctx::user`.
@@ -120,27 +119,6 @@ extern "C" fn print_str(c: *mut Ctx, s: u64) {
 extern "C" fn print_nl(c: *mut Ctx) {
     rt(c).out.extend_from_slice(b"\n");
 }
-extern "C" fn arr_new1(c: *mut Ctx, elem: i32, lb: i64, ub: i64) -> u64 {
-    if ub < lb - 1 {
-        fail(c, qberr::SUBSCRIPT);
-        return 0;
-    }
-    Box::into_raw(ArrDesc::new(elem as u32, &[(lb, ub)])) as u64
-}
-extern "C" fn arr_new2(c: *mut Ctx, elem: i32, lb1: i64, ub1: i64, lb2: i64, ub2: i64) -> u64 {
-    if ub1 < lb1 - 1 || ub2 < lb2 - 1 {
-        fail(c, qberr::SUBSCRIPT);
-        return 0;
-    }
-    Box::into_raw(ArrDesc::new(elem as u32, &[(lb1, ub1), (lb2, ub2)])) as u64
-}
-extern "C" fn arr_free(_c: *mut Ctx, a: u64) {
-    if a != 0 {
-        // SAFETY: created by `arr_new*`.
-        drop(unsafe { Box::from_raw(a as *mut ArrDesc) });
-    }
-}
-
 /// Host ids of [`host_table`].
 pub mod id {
     pub const STR_LIT: u32 = 0;
@@ -158,9 +136,6 @@ pub mod id {
     pub const STR_F32: u32 = 12;
     pub const PRINT_STR: u32 = 13;
     pub const PRINT_NL: u32 = 14;
-    pub const ARR_NEW1: u32 = 15;
-    pub const ARR_NEW2: u32 = 16;
-    pub const ARR_FREE: u32 = 17;
 }
 
 fn h(name: &str, params: &[Ty], ret: Option<Ty>, may_error: bool, addr: usize) -> HostFn {
@@ -186,8 +161,5 @@ pub fn host_table() -> Vec<HostFn> {
         h("str_f32", &[F32], Some(Ptr), false, str_f32 as *const () as usize),
         h("print_str", &[Ptr], None, false, print_str as *const () as usize),
         h("print_nl", &[], None, false, print_nl as *const () as usize),
-        h("arr_new1", &[I32, I64, I64], Some(Ptr), true, arr_new1 as *const () as usize),
-        h("arr_new2", &[I32, I64, I64, I64, I64], Some(Ptr), true, arr_new2 as *const () as usize),
-        h("arr_free", &[Ptr], None, false, arr_free as *const () as usize),
     ]
 }

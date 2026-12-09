@@ -2,7 +2,7 @@
 //! pointer (a `qb_ffi` trampoline) that library code can call during a
 //! DECLARE LIBRARY call of the VM; the procedure then runs in this VM.
 
-use super::{Frame, REF_TABLE, RefT, Vm};
+use super::{Frame, Vm};
 use crate::bytecode::{CbBind, MTy, Slot, Ty, XTy};
 use std::cell::Cell;
 use std::sync::Mutex;
@@ -195,20 +195,6 @@ impl Vm<'_, '_> {
                 }
                 // a `char *`: the text up to its zero byte
                 CbBind::S(r) => self.strs[sb + r as usize] = text(),
-                // a reference parameter refers to a cell after the window (dropped with it)
-                CbBind::R(r) if t == XTy::Str => {
-                    let i = self.str_top;
-                    self.push_strs(1);
-                    self.strs[i] = text();
-                    self.refs.push(RefT::S(i));
-                    self.nums[nb + r as usize] = (self.refs.len() - 1) as u64 | REF_TABLE;
-                }
-                CbBind::R(r) => {
-                    let i = self.nums.len();
-                    self.nums.push(lo);
-                    self.nums.push(hi);
-                    self.nums[nb + r as usize] = i as u64;
-                }
                 // memory mode: a variable owned by the callback's frame
                 CbBind::M { r, v, t: mt } => {
                     let (p, id) = self.mem.new_var(&m.mvars[v as usize]);

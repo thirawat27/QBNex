@@ -29,7 +29,7 @@ impl Fb {
                 slots: vec![],
                 params: vec![],
                 ret: None,
-                blocks: vec![Block { pc: Some(0), insts: vec![], term: Term::End }],
+                blocks: vec![Block { pc: Some(0), insts: vec![], term: Term::Ret }],
                 frame_len: None,
                 temps_from: None,
             },
@@ -47,7 +47,7 @@ impl Fb {
     }
     /// New block with a VM pc (resumable).
     pub fn block(&mut self, pc: Option<u32>) -> BlockId {
-        self.f.blocks.push(Block { pc, insts: vec![], term: Term::End });
+        self.f.blocks.push(Block { pc, insts: vec![], term: Term::Ret });
         (self.f.blocks.len() - 1) as BlockId
     }
     pub fn at(&mut self, b: BlockId) {
@@ -59,8 +59,9 @@ impl Fb {
     pub fn t(&mut self, t: Term) {
         self.f.blocks[self.cur].term = t;
     }
-    pub fn line(&mut self, line: u32, pc: u32) {
-        self.i(Inst::Line { line, pc });
+    /// Statement start: the pc errors report.
+    pub fn pc(&mut self, pc: u32) {
+        self.i(Inst::At { pc });
     }
     pub fn ci(&mut self, dst: Reg, v: i64) {
         self.i(Inst::Const { dst, imm: Imm::I(v) });
@@ -81,7 +82,6 @@ pub fn module(funcs: Vec<Func>, globals: Vec<Ty>) -> Module {
 pub struct Outcome {
     pub status: u32,
     pub err: i32,
-    pub err_line: u32,
     pub exit_pc: u32,
     pub frame: Vec<u64>,
     pub globals: Vec<u64>,
@@ -123,7 +123,6 @@ fn outcome(m: &Module, func: FuncId, st: u32, ctx: &Ctx, frame: Vec<u64>, global
     Outcome {
         status: st,
         err: ctx.err,
-        err_line: ctx.err_line,
         exit_pc: ctx.exit_pc,
         frame: mask(&m.funcs[func as usize].slots, frame),
         globals: mask(&m.globals, globals),

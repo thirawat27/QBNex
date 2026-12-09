@@ -11,7 +11,7 @@
 //!
 //! Semantics (the same as the qb-exec VM):
 //! * `+ - *` on integers wrap in the operand width (truncating cast);
-//! * `\` and `MOD` by zero raise error 11, `/` by 0.0 raises error 11;
+//! * `\` and `MOD` by zero raise error 11;
 //! * float -> integer conversion rounds half to even exactly like
 //!   `qb_runtime::round::qb_qbr_f64` and raises error 6 when the result does
 //!   not fit an INTEGER/LONG target;
@@ -99,8 +99,6 @@ pub enum BinOp {
     Add,
     Sub,
     Mul,
-    /// Float only; divisor 0 raises error 11 (`/` in the VM).
-    Div,
     /// Float only; IEEE division (QIR `div`).
     FDiv,
     /// Float only.
@@ -112,22 +110,10 @@ pub enum BinOp {
     And,
     Or,
     Xor,
-    Eqv,
-    Imp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MathOp {
-    /// Same type in/out (int: wrapping).
-    Abs,
-    /// Result: any int type (-1/0/1).
-    Sgn,
-    /// INT(): floor, float in/out.
-    Floor,
-    /// FIX(): truncate, float in/out.
-    Fix,
-    /// SQR: float; negative raises error 5.
-    Sqrt,
     /// F64 -> F64 rounded through f32 (store into SINGLE held as double).
     RoundF32,
     /// I64 -> I64 wrapped to 16 / 32 bits and sign-extended back.
@@ -156,8 +142,6 @@ pub enum Arg {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Inst {
-    /// Statement start: records line/pc for errors and polls events.
-    Line { line: u32, pc: u32 },
     /// Records the pc reported by the next error (no event poll).
     At { pc: u32 },
     /// Reinterprets the bits of an I64 slot as F64 or back.
@@ -180,15 +164,6 @@ pub enum Inst {
     GStore { slot: u32, src: Reg },
     /// Address of a frame slot (makes the slot memory-resident).
     AddrOf { dst: Reg, slot: Reg },
-    /// Address of a global slot.
-    GAddrOf { dst: Reg, slot: u32 },
-    /// Load through a pointer slot; type = type of `dst`.
-    LoadPtr { dst: Reg, ptr: Reg },
-    /// Store through a pointer slot; type = type of `src`.
-    StorePtr { ptr: Reg, src: Reg },
-    /// Array element load; `arr` holds a `*mut ArrDesc`, element type = type of `dst`.
-    ALoad { dst: Reg, arr: Reg, idx: Vec<Reg> },
-    AStore { arr: Reg, idx: Vec<Reg>, src: Reg },
     /// Call another function of the same module. `pc` = VM pc of the call:
     /// recorded in the deopt chain when the callee leaves abnormally, and
     /// where native code leaves (DEOPT) when the call cannot be made natively
@@ -197,13 +172,6 @@ pub enum Inst {
     Call { func: FuncId, args: Vec<Arg>, dst: Option<Reg>, pc: u32, back: Vec<(Reg, Reg)> },
     /// Call a host (runtime) function: `extern "C" fn(*mut Ctx, args...) -> ret`.
     Host { f: HostId, args: Vec<Reg>, dst: Option<Reg> },
-    /// Raise QB error `code` (ERROR n).
-    Raise { code: Reg },
-    /// Float -> integer: QB rounding then a truncating cast to the target width (no
-    /// overflow check; QIR `cvt`). Int sources: same as `Conv`.
-    ConvWrap { dst: Reg, src: Reg },
-    /// Float -> integer truncating toward zero, saturating (QIR `trunc`).
-    Trunc { dst: Reg, src: Reg },
     /// Unary math; types per [`MathOp`].
     Math { op: MathOp, dst: Reg, src: Reg },
     /// Let the VM execute its instruction `op` on this frame (anything the
@@ -255,14 +223,8 @@ pub enum Term {
     Gosub { target: BlockId, ret: BlockId, ret_pc: u32 },
     /// `RETURN`; `pc` = VM pc of the RETURN (deopt point if the return pc is unknown).
     Return { pc: u32 },
-    /// END / SYSTEM.
-    End,
     /// Leave native code: the VM continues at `pc` (status DEOPT).
     Exit { pc: u32 },
-    /// Continue at the block whose case value equals `val` (an integer
-    /// slot); any other value leaves native code with the VM continuing at
-    /// pc `val` (status DEOPT). Never polls events.
-    Dispatch { val: Reg, cases: Vec<(u32, BlockId)> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -290,8 +252,8 @@ pub struct Func {
     /// Frame slots from here on (below `frame_len`) are the VM's statement
     /// temporaries: the VM reads one only inside the statement that wrote it, and
     /// every `Term::Exit` hands over to the VM at a statement start. A
-    /// temporary written and read inside one block, with no `Line`, `Call` or
-    /// `VmOp` between, is then kept in a register only. `None` = every frame slot
+    /// temporary written and read inside one block, with no `Call` or `VmOp`
+    /// between, is then kept in a register only. `None` = every frame slot
     /// goes to memory at every write.
     pub temps_from: Option<u32>,
 }
@@ -359,7 +321,7 @@ impl Module {
             for (bi, b) in f.blocks.iter().enumerate() {
                 for i in &b.insts {
                     match i {
-                        Inst::Line { .. } | Inst::At { .. } => {}
+                        Inst::At { .. } => {}
                         Inst::Bitcast { dst, src } => {
                             let ok = matches!((ty(*dst)?, ty(*src)?), (Ty::I64, Ty::F64) | (Ty::F64, Ty::I64));
                             if !ok {
@@ -386,7 +348,7 @@ impl Module {
                             if ty(*a)? != t || ty(*b)? != t || t == Ty::Ptr {
                                 return Err(e(format!("block {bi}: Bin operand types")));
                             }
-                            let float_only = matches!(op, BinOp::Div | BinOp::FDiv | BinOp::Pow);
+                            let float_only = matches!(op, BinOp::FDiv | BinOp::Pow);
                             let int_only = !float_only && !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul);
                             if (float_only && !t.is_float()) || (int_only && t.is_float()) {
                                 return Err(e(format!("block {bi}: {op:?} on {t:?}")));
@@ -426,28 +388,6 @@ impl Module {
                             ty(*slot)?;
                             if ty(*dst)? != Ty::Ptr {
                                 return Err(e("AddrOf dst must be Ptr".into()));
-                            }
-                        }
-                        Inst::GAddrOf { dst, slot } => {
-                            if *slot as usize >= self.globals.len() || ty(*dst)? != Ty::Ptr {
-                                return Err(e("GAddrOf".into()));
-                            }
-                        }
-                        Inst::LoadPtr { dst, ptr } | Inst::StorePtr { ptr, src: dst } => {
-                            ty(*dst)?;
-                            if ty(*ptr)? != Ty::Ptr {
-                                return Err(e("pointer slot must be Ptr".into()));
-                            }
-                        }
-                        Inst::ALoad { dst: v, arr, idx } | Inst::AStore { arr, idx, src: v } => {
-                            ty(*v)?;
-                            if ty(*arr)? != Ty::Ptr || idx.is_empty() || idx.len() > crate::ctx::MAX_DIMS {
-                                return Err(e("array access".into()));
-                            }
-                            for r in idx {
-                                if !ty(*r)?.is_int() {
-                                    return Err(e("array index must be integer".into()));
-                                }
                             }
                         }
                         Inst::Call { func, args, dst, back, .. } => {
@@ -498,19 +438,9 @@ impl Module {
                                 _ => {}
                             }
                         }
-                        Inst::ConvWrap { dst, src } | Inst::Trunc { dst, src } => {
-                            ty(*dst)?;
-                            ty(*src)?;
-                            if matches!(i, Inst::Trunc { .. }) && !(ty(*src)?.is_float() && ty(*dst)? != Ty::Ptr && !ty(*dst)?.is_float()) {
-                                return Err(e("Trunc is float -> int".into()));
-                            }
-                        }
                         Inst::Math { op, dst, src } => {
                             let (d, s) = (ty(*dst)?, ty(*src)?);
                             let ok = match op {
-                                MathOp::Abs => d == s && d != Ty::Ptr,
-                                MathOp::Sgn => d.is_int() && d != Ty::Ptr && s != Ty::Ptr,
-                                MathOp::Floor | MathOp::Fix | MathOp::Sqrt => d == s && d.is_float(),
                                 MathOp::RoundF32 => d == Ty::F64 && s == Ty::F64,
                                 MathOp::Wrap16 | MathOp::Wrap32 => d == Ty::I64 && s == Ty::I64,
                             };
@@ -561,11 +491,6 @@ impl Module {
                                 return Err(e(format!("block {bi}: MAddr")));
                             }
                         }
-                        Inst::Raise { code } => {
-                            if !ty(*code)?.is_int() {
-                                return Err(e("Raise code must be int".into()));
-                            }
-                        }
                     }
                 }
                 let chk = |t: BlockId| if t < nb { Ok(()) } else { Err(e(format!("block {bi}: bad target {t}"))) };
@@ -589,19 +514,7 @@ impl Module {
                         chk(*target)?;
                         chk(*ret)?;
                     }
-                    Term::Ret | Term::Return { .. } | Term::End | Term::Exit { .. } => {}
-                    Term::Dispatch { val, cases } => {
-                        if !ty(*val)?.is_int() {
-                            return Err(e("Dispatch on float".into()));
-                        }
-                        let mut seen = std::collections::HashSet::new();
-                        for (v, t) in cases {
-                            chk(*t)?;
-                            if !seen.insert(*v) {
-                                return Err(e(format!("block {bi}: duplicate Dispatch case {v}")));
-                            }
-                        }
-                    }
+                    Term::Ret | Term::Return { .. } | Term::Exit { .. } => {}
                 }
             }
         }

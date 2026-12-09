@@ -28,7 +28,7 @@ pub mod mir;
 pub mod tier;
 
 pub use codegen::{compile, func_symbol, host_supported, symbols, LIBCALL_SYMBOLS, CompileError, Compiled, NativeFn, Target};
-pub use ctx::{status, ArrDesc, ChainRec, Ctx};
+pub use ctx::{status, ChainRec, Ctx};
 
 impl Compiled {
     /// Runs function `func` on `frame`, entered at `entry` (`mir::ENTRY_CALL` or a block pc).

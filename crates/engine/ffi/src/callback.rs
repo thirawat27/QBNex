@@ -117,12 +117,6 @@ pub fn free_callback(p: *const c_void) {
     }
 }
 
-/// Number of callbacks that exist now.
-#[must_use]
-pub fn callback_in_use() -> usize {
-    TABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|e| e.is_some()).count()
-}
-
 /// What the common handler saves (see the assembly below for the offsets).
 #[repr(C)]
 pub(crate) struct CbFrame {

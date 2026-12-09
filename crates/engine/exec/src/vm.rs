@@ -2933,22 +2933,8 @@ impl<'m, 'o> Vm<'m, 'o> {
                     self.xset(d, -x);
                 }
                 Ins::XCmp { c, d, a, b: y } => {
-                    use std::cmp::Ordering::*;
                     let o = self.xget(a).compare(self.xget(y));
-                    // (only a float branch carries a negated comparison)
-                    let (c, negated) = c.plain();
-                    let v = negated ^ match (c, o) {
-                        (Cmp::Ne, None) => true,
-                        (_, None) => false,
-                        (Cmp::Eq, Some(o)) => o == Equal,
-                        (Cmp::Ne, Some(o)) => o != Equal,
-                        (Cmp::Lt, Some(o)) => o == Less,
-                        (Cmp::Le, Some(o)) => o != Greater,
-                        (Cmp::Gt, Some(o)) => o == Greater,
-                        (Cmp::Ge, Some(o)) => o != Less,
-                        (Cmp::Nlt | Cmp::Nle | Cmp::Ngt | Cmp::Nge, _) => unreachable!("plain() returns one of the six"),
-                    };
-                    set!(d, b(v))
+                    set!(d, b(c.test_ordering(o)))
                 }
                 Ins::XFromI { d, s, u } => {
                     let v = if u { qb_float80::F80::from_u64(r!(s)) } else { qb_float80::F80::from_i64(ri!(s)) };
@@ -2964,14 +2950,7 @@ impl<'m, 'o> Vm<'m, 'o> {
                 }
                 Ins::XToI { d, s, w, trunc } => {
                     let x = self.xget(s);
-                    let n = if w == W::U64 {
-                        x.to_u64_cast() as i64
-                    } else if trunc {
-                        x.to_i64(qb_float80::Round::Zero)
-                    } else {
-                        qb_float80::qb::qbr(x)
-                    };
-                    seti!(d, w.wrap(n))
+                    seti!(d, w.of_f80(x, trunc))
                 }
                 Ins::NewVA { d, g } => {
                     let p = self.new_frame(g);

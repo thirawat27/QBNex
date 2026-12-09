@@ -13,7 +13,7 @@ pub mod status {
     pub const OK: u32 = 0;
     /// END / SYSTEM.
     pub const END: u32 = 1;
-    /// QB error: `Ctx::err`, `Ctx::err_line`, `Ctx::exit_pc` (pc of the failing statement).
+    /// QB error: `Ctx::err`, `Ctx::exit_pc` (pc of the failing statement).
     pub const ERROR: u32 = 2;
     /// Event pending at a poll point: VM continues at `Ctx::exit_pc`.
     pub const EVENT: u32 = 3;
@@ -31,92 +31,6 @@ pub mod qberr {
     pub const SUBSCRIPT: i32 = 9;
     pub const DIV_ZERO: i32 = 11;
     pub const OUT_OF_STACK: i32 = 28;
-}
-
-pub const MAX_DIMS: usize = 8;
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Dim {
-    pub lbound: i64,
-    pub count: i64,
-    /// Elements between consecutive indices of this dimension.
-    pub stride: i64,
-}
-
-/// Array descriptor. The first index varies fastest (QB64 layout).
-#[repr(C)]
-#[derive(Debug)]
-pub struct ArrDesc {
-    /// Null = not DIMensioned (access raises error 9).
-    pub data: *mut u8,
-    pub ndims: u32,
-    pub elem: u32,
-    pub dims: [Dim; MAX_DIMS],
-}
-
-impl ArrDesc {
-    /// Allocates a zeroed array with `bounds[d] = (lbound, ubound)`.
-    pub fn new(elem: u32, bounds: &[(i64, i64)]) -> Box<ArrDesc> {
-        assert!(!bounds.is_empty() && bounds.len() <= MAX_DIMS);
-        let mut dims = [Dim::default(); MAX_DIMS];
-        let mut stride = 1i64;
-        let mut fits = true;
-        for (d, &(lb, ub)) in bounds.iter().enumerate() {
-            let count = ub.checked_sub(lb).and_then(|n| n.checked_add(1)).unwrap_or(i64::MAX).max(0);
-            dims[d] = Dim { lbound: lb, count, stride };
-            match stride.checked_mul(count) {
-                Some(s) => stride = s,
-                None => fits = false,
-            }
-        }
-        // A size that does not fit (wrapped, it gave a small buffer under dimensions
-        // that accept every subscript): an array without elements instead.
-        if !fits || usize::try_from(stride).ok().and_then(|n| n.checked_mul(elem as usize)).is_none_or(|n| n > isize::MAX as usize) {
-            stride = 0;
-            for d in dims.iter_mut().take(bounds.len()) {
-                d.count = 0;
-            }
-        }
-        let bytes = (stride as usize) * elem as usize;
-        let data = Box::into_raw(vec![0u8; bytes.max(1)].into_boxed_slice()) as *mut u8;
-        Box::new(ArrDesc { data, ndims: bounds.len() as u32, elem, dims })
-    }
-
-    pub fn len(&self) -> usize {
-        (0..self.ndims as usize).map(|d| self.dims[d].count as usize).product()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Element offset (in elements) or error 9.
-    pub fn offset(&self, idx: &[i64]) -> Result<usize, i32> {
-        if self.data.is_null() || idx.len() != self.ndims as usize {
-            return Err(qberr::SUBSCRIPT);
-        }
-        let mut off = 0i64;
-        for (d, &i) in idx.iter().enumerate() {
-            let dim = self.dims[d];
-            let k = i.wrapping_sub(dim.lbound);
-            if (k as u64) >= (dim.count as u64) {
-                return Err(qberr::SUBSCRIPT);
-            }
-            off += k * dim.stride;
-        }
-        Ok(off as usize)
-    }
-}
-
-impl Drop for ArrDesc {
-    fn drop(&mut self) {
-        if !self.data.is_null() {
-            let bytes = (self.len() * self.elem as usize).max(1);
-            // SAFETY: allocated in `new` as a boxed slice of exactly `bytes` bytes.
-            unsafe { drop(Box::from_raw(core::ptr::slice_from_raw_parts_mut(self.data, bytes))) };
-        }
-    }
 }
 
 /// A JIT frame left behind by an abnormal exit (innermost first). The VM
@@ -138,7 +52,6 @@ pub struct Ctx {
     /// Non-zero = an event (ON TIMER/KEY, Ctrl+Break, ...) is pending.
     pub event: AtomicU32,
     pub err: i32,
-    pub err_line: u32,
     pub exit_pc: u32,
     pub globals: *mut u64,
     /// Shared GOSUB return stack (VM pcs).
@@ -255,7 +168,6 @@ impl ArrView {
     }
 }
 pub(crate) const OFF_ERR: i32 = offset_of!(Ctx, err) as i32;
-pub(crate) const OFF_ERR_LINE: i32 = offset_of!(Ctx, err_line) as i32;
 pub(crate) const OFF_EXIT_PC: i32 = offset_of!(Ctx, exit_pc) as i32;
 pub(crate) const OFF_GLOBALS: i32 = offset_of!(Ctx, globals) as i32;
 pub(crate) const OFF_GOSUB: i32 = offset_of!(Ctx, gosub) as i32;
@@ -265,14 +177,6 @@ pub(crate) const OFF_GOSUB_BASE: i32 = offset_of!(Ctx, gosub_base) as i32;
 pub(crate) const OFF_ARENA: i32 = offset_of!(Ctx, arena) as i32;
 pub(crate) const OFF_ARENA_TOP: i32 = offset_of!(Ctx, arena_top) as i32;
 pub(crate) const OFF_ARENA_CAP: i32 = offset_of!(Ctx, arena_cap) as i32;
-
-pub(crate) const OFF_DESC_DATA: i32 = offset_of!(ArrDesc, data) as i32;
-pub(crate) const OFF_DESC_NDIMS: i32 = offset_of!(ArrDesc, ndims) as i32;
-pub(crate) const OFF_DESC_DIMS: i32 = offset_of!(ArrDesc, dims) as i32;
-pub(crate) const DIM_SIZE: i32 = core::mem::size_of::<Dim>() as i32;
-pub(crate) const OFF_DIM_LB: i32 = offset_of!(Dim, lbound) as i32;
-pub(crate) const OFF_DIM_COUNT: i32 = offset_of!(Dim, count) as i32;
-pub(crate) const OFF_DIM_STRIDE: i32 = offset_of!(Dim, stride) as i32;
 
 impl Ctx {
     /// New context over `globals` (must outlive the context's use).
@@ -286,7 +190,6 @@ impl Ctx {
         let mut c = Box::new(Ctx {
             event: AtomicU32::new(0),
             err: 0,
-            err_line: 0,
             exit_pc: 0,
             globals,
             gosub: gosub_buf.as_mut_ptr(),
@@ -329,7 +232,6 @@ impl Ctx {
     /// Clears error/exit state and the deopt chain (frames in the arena are released).
     pub fn reset_exit(&mut self) {
         self.err = 0;
-        self.err_line = 0;
         self.exit_pc = 0;
         self.chain.clear();
         self.arena_top = 0;

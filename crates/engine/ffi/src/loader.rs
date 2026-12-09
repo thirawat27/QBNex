@@ -382,15 +382,6 @@ unsafe impl Send for Library {}
 unsafe impl Sync for Library {}
 
 impl Library {
-    /// Loads a library file (or a name the OS loader searches for).
-    ///
-    /// # Errors
-    /// The loader's message when the file cannot be loaded.
-    pub fn open_path(path: &str) -> Result<Library, String> {
-        let h = sys::open(path)?;
-        Ok(Library { handle: h, path: path.to_string(), owned: true })
-    }
-
     /// `DECLARE DYNAMIC LIBRARY "spec"`: tries [`library_candidates`] that
     /// exist, then the plain file name through the system loader's search
     /// (without the current directory).
