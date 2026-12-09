@@ -780,6 +780,12 @@ fn run_script(cmds: Vec<script::Cmd>) {
     for c in cmds {
         match c {
             S::Wait(ms) => std::thread::sleep(Duration::from_millis(ms)),
+            S::WaitFile(path) => {
+                let until = std::time::Instant::now() + Duration::from_secs(30);
+                while !std::path::Path::new(&path).exists() && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
             S::KeyDown(k) | S::KeyUp(k) => {
                 let pressed = matches!(c, S::KeyDown(_));
                 match k {

@@ -328,25 +328,27 @@ fn joystick_button_traps_and_alt_enter() {
     let dir = tmpdir("wtraps");
     let press = |pad: u32, button: u32| format!("pad {pad} {button} 1\nwait 60\npad {pad} {button} 0\nwait 60\n");
     let alt_enter = "keydown lalt\nwait 60\nkey enter\nwait 60\nkeyup lalt\nwait 200\n";
+    // each step waits for the file the program makes when it starts waiting for the step's
+    // key: a fixed wait broke on a slow CI machine, where presses came a step too early
     let script = [
-        "wait 1500\n",
+        "waitfile want_a.txt\n",
         // joystick A button 1 twice, its button 2, joystick B button 1
         &press(0, 0),
         &press(0, 0),
         &press(0, 1),
         &press(1, 0),
-        "wait 300\nkey a\nwait 300\n",
+        "wait 300\nkey a\nwaitfile want_b.txt\n",
         &press(0, 0),
         &press(0, 0),
-        "wait 300\nkey b\nwait 900\n",
+        "wait 300\nkey b\nwaitfile want_c.txt\n",
         &press(0, 0),
-        "wait 300\nkey c\nwait 300\n",
+        "wait 300\nkey c\nwaitfile want_d.txt\n",
         alt_enter,
-        "key d\nwait 300\n",
+        "key d\nwaitfile want_e.txt\n",
         alt_enter,
-        "key e\nwait 300\n",
+        "key e\nwaitfile want_f.txt\n",
         alt_enter,
-        "key f\nwait 300\n",
+        "key f\nwaitfile want_g.txt\n",
         alt_enter,
         "key g\n",
     ]

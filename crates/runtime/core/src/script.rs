@@ -6,6 +6,8 @@
 //!
 //! ```text
 //! wait 100            # milliseconds
+//! waitfile ready.txt  # until the program makes this file (30 s at most): a step that
+//!                     #   must not run before the program gets somewhere, on any machine
 //! key a               # press and release (also: enter esc tab backspace delete
 //! keydown lshift      #   insert home end pgup pgdn left right up down space
 //! keyup lshift        #   pause f1..f12 lshift rshift lctrl rctrl lalt ralt)
@@ -30,6 +32,8 @@ use crate::keymap::Key;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
     Wait(u64),
+    /// waits until a file exists (the program made it), 30 seconds at most
+    WaitFile(String),
     KeyDown(Key),
     KeyUp(Key),
     MouseMove(i32, i32),
@@ -147,6 +151,12 @@ pub fn parse(text: &str) -> Result<Vec<Cmd>, String> {
                 let v = nums(3)?;
                 out.push(Cmd::Pad(v[0].clamp(0, 255) as u32, v[1] as i32, v[2] != 0));
             }
+            "waitfile" => {
+                if rest.trim().is_empty() {
+                    return Err(err("missing path"));
+                }
+                out.push(Cmd::WaitFile(rest.trim().to_string()));
+            }
             "drop" => {
                 if rest.trim().is_empty() {
                     return Err(err("missing path"));
@@ -186,7 +196,7 @@ mod tests {
     #[test]
     fn parses_commands() {
         let s = "# demo\nwait 10\nkey a\ntype Hi\nkeydown lshift\nkeyup lshift\n\
-                 mousemove 3 4\nclick 2\nwheel -1\nresize 800 600\nfocus 0\ndrop C:\\a b.txt\nsnapshot\npixel 5 6\nclose\n";
+                 mousemove 3 4\nclick 2\nwheel -1\nresize 800 600\nfocus 0\ndrop C:\\a b.txt\nwaitfile step a.txt\nsnapshot\npixel 5 6\nclose\n";
         let c = parse(s).unwrap();
         assert_eq!(
             c,
@@ -207,6 +217,7 @@ mod tests {
                 Cmd::Resize(800, 600),
                 Cmd::Focus(false),
                 Cmd::Drop("C:\\a b.txt".into()),
+                Cmd::WaitFile("step a.txt".into()),
                 Cmd::Snapshot,
                 Cmd::Pixel(5, 6),
                 Cmd::Close,

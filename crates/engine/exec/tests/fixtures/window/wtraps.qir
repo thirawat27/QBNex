@@ -1,5 +1,6 @@
 QIR 1
 global $__LONG_NOTED i32
+global $~EVA1 i32
 global $__STRING_WANT str
 global $__SINGLE_FIRED f32
 global $__SINGLE_SECONDS f32
@@ -10,7 +11,6 @@ global $__STRING_K str
 datalabel L_FIRE
 datalabel L_SECOND
 func main
-local $~T2 i32
 line 3
 line 4
 const.i32 %0 13
@@ -37,15 +37,15 @@ onstrig %12 %13 L_SECOND
 line 8
 const.i32 %14 0
 const.i32 %15 2
-jmp ~EVS1
-label ~EV1
 const.i32 %16 7
-store.i32 $~T2 %16
-addr %17 $~T2
+store.i32 $~EVA1 %16
+jmp ~EVS2
+label ~EV2
+addr %17 $~EVA1
 call SUB_NOTE %17
 gret
-label ~EVS1
-onstrig %14 %15 ~EV1
+label ~EVS2
+onstrig %14 %15 ~EV2
 line 9
 const.i32 %18 0
 const.i32 %19 0
@@ -243,74 +243,87 @@ rt CLOSE %115
 line 37
 system
 label L_WAITKEY
-line 40
-rt %116 TIMER
-cvt.f32.f64 %117 %116
-store.f32 $__SINGLE_T %117
-line 41
-label ~W10.T
 line 42
-rt %118 INKEY$
-store.str $__STRING_K %118
+const.str %116 x77616E745F
+load.str %117 $__STRING_WANT
+const.str %118 x2E747874
+concat %119 %116 %117
+concat %120 %119 %118
+const.i32 %121 2
+const.i32 %122 0
+const.i32 %123 2
+rt OPEN %120 %123 %121 %122
+line 42
+const.i32 %124 2
+rt CLOSE %124
+line 43
+rt %125 TIMER
+cvt.f32.f64 %126 %125
+store.f32 $__SINGLE_T %126
 line 44
-rt %119 func__keyhit
-const.i32 %120 13
-eq.i32 %121 %119 %120
-jz %121 ~I3.1
-line 44
-load.f32 %122 $__SINGLE_ENTERS
-const.i32 %123 1
-cvt.f32.i32 %124 %123
-add.f32 %125 %122 %124
-store.f32 $__SINGLE_ENTERS %125
-line 44
+label ~W10.T
+line 45
+rt %127 INKEY$
+store.str $__STRING_K %127
+line 47
+rt %128 func__keyhit
+const.i32 %129 13
+eq.i32 %130 %128 %129
+jz %130 ~I3.1
+line 47
+load.f32 %131 $__SINGLE_ENTERS
+const.i32 %132 1
+cvt.f32.i32 %133 %132
+add.f32 %134 %131 %133
+store.f32 $__SINGLE_ENTERS %134
+line 47
 label ~I3.1
 label ~I3.E
-line 45
-const.i32 %126 200
-cvt.f64.i32 %127 %126
-rt sub__limit %127
-line 46
-label ~W10.C
-load.str %128 $__STRING_K
-load.str %129 $__STRING_WANT
-eq.str %130 %128 %129
-rt %131 TIMER
-load.f32 %132 $__SINGLE_T
-cvt.f64.f32 %133 %132
-sub.f64 %134 %131 %133
-const.i32 %135 10
+line 48
+const.i32 %135 200
 cvt.f64.i32 %136 %135
-gt.f64 %137 %134 %136
-or.i32 %138 %130 %137
-jz %138 ~W10.T
+rt sub__limit %136
+line 49
+label ~W10.C
+load.str %137 $__STRING_K
+load.str %138 $__STRING_WANT
+eq.str %139 %137 %138
+rt %140 TIMER
+load.f32 %141 $__SINGLE_T
+cvt.f64.f32 %142 %141
+sub.f64 %143 %140 %142
+const.i32 %144 10
+cvt.f64.i32 %145 %144
+gt.f64 %146 %143 %145
+or.i32 %147 %139 %146
+jz %147 ~W10.T
 label ~W10.X
-line 47
+line 50
 gret
 label L_FIRE
-line 50
-load.f32 %139 $__SINGLE_FIRED
-const.i32 %140 1
-cvt.f32.i32 %141 %140
-add.f32 %142 %139 %141
-store.f32 $__SINGLE_FIRED %142
-line 51
+line 53
+load.f32 %148 $__SINGLE_FIRED
+const.i32 %149 1
+cvt.f32.i32 %150 %149
+add.f32 %151 %148 %150
+store.f32 $__SINGLE_FIRED %151
+line 54
 gret
 label L_SECOND
-line 54
-load.f32 %143 $__SINGLE_SECONDS
-const.i32 %144 1
-cvt.f32.i32 %145 %144
-add.f32 %146 %143 %145
-store.f32 $__SINGLE_SECONDS %146
-line 55
+line 57
+load.f32 %152 $__SINGLE_SECONDS
+const.i32 %153 1
+cvt.f32.i32 %154 %153
+add.f32 %155 %152 %154
+store.f32 $__SINGLE_SECONDS %155
+line 58
 gret
 call SUB_QBNEX_TOPLEVEL_RUNTIME0
 end
 endfunc
 func SUB_NOTE
 param $_SUB_NOTE_LONG_N i32 byref
-line 58
+line 61
 load.i32 %0 $__LONG_NOTED
 load.i32 %1 $_SUB_NOTE_LONG_N
 add.i32 %2 %0 %1

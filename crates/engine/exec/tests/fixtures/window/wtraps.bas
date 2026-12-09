@@ -37,6 +37,9 @@ CLOSE #1
 SYSTEM
 
 waitkey:
+' the script waits for this file before the presses of the step: on a slow machine they
+' could otherwise come before the program gets here
+OPEN "want_" + want$ + ".txt" FOR OUTPUT AS #2: CLOSE #2
 t! = TIMER
 DO
     k$ = INKEY$
