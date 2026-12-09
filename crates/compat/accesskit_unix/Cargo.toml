@@ -1,0 +1,18 @@
+# Stands in for accesskit_unix 0.24, which accesskit_winit asks for by name, and hands it
+# QBNex's fork nexaccess-unix (AccessKit and atspi on zbus 6) through [patch.crates-io]
+# in the workspace Cargo.toml. zbus 5 carries RUSTSEC-2026-0370, 0371 and 0372.
+# Remove both when accesskit_winit moves to an accesskit_unix on zbus 6.
+[package]
+name = "accesskit_unix"
+version = "0.24.2"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))'.dependencies]
+nexaccess-unix = { version = "0.1", default-features = false }
+
+[features]
+default = ["async-io"]
+async-io = ["nexaccess-unix/async-io"]
+tokio = ["nexaccess-unix/tokio"]

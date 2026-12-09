@@ -26,6 +26,8 @@ members = [
     "crates/tools/paint",
     "tests/conformance",
     "crates/compat/paste",
+    "crates/compat/sctk-adwaita",
+    "crates/compat/accesskit_unix",
 ]
 
 [workspace.package]
@@ -38,6 +40,10 @@ rust-version = "1.100"
 # without it: crates/compat/paste forwards to its maintained fork `pastey`.
 [patch.crates-io]
 paste = { path = "crates/compat/paste" }
+# winit's title bar without the unmaintained ttf-parser (RUSTSEC-2026-0192).
+sctk-adwaita = { path = "crates/compat/sctk-adwaita" }
+# AccessKit's Linux adapter on zbus 6 (zbus 5: RUSTSEC-2026-0370, 0371, 0372).
+accesskit_unix = { path = "crates/compat/accesskit_unix" }
 
 [profile.release]
 opt-level = 3

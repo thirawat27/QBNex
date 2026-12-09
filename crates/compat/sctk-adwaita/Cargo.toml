@@ -1,0 +1,18 @@
+# Stands in for sctk-adwaita 0.10, which winit asks for by name, and hands it
+# QBNex's fork nexframe through [patch.crates-io] in the workspace Cargo.toml.
+# Remove both when winit moves to a sctk-adwaita without ttf-parser.
+[package]
+name = "sctk-adwaita"
+version = "0.10.1"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))'.dependencies]
+nexframe = { version = "0.1", default-features = false }
+
+[features]
+default = ["ab_glyph"]
+# winit's names for "draw the title text"; nexframe draws it with skrifa either way
+ab_glyph = ["nexframe/title"]
+crossfont = ["nexframe/title"]
