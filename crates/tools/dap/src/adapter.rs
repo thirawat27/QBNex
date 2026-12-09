@@ -65,6 +65,14 @@ const NOT_OURS: &str = "breakpoints work in the launched program and its $INCLUD
 const NOT_LAUNCHED: &str = "the program is not launched yet";
 const NO_STATEMENT: &str = "no statement at or after this line";
 
+/// What a `variablesReference` stands for.
+struct Children {
+    /// array elements, which DAP calls indexed; scopes and TYPE fields are named
+    indexed: bool,
+    /// (display name, value)
+    items: Vec<(String, Val)>,
+}
+
 struct Adapter {
     seq: i64,
     out: Box<dyn Write>,
@@ -84,8 +92,8 @@ struct Adapter {
     conn: Option<TcpStream>,
     child: Option<Arc<Mutex<Child>>>,
     snapshot: Option<Snapshot>,
-    /// variablesReference - 1 -> (display name, value)
-    refs: Vec<Vec<(String, Val)>>,
+    /// variablesReference - 1 -> its children
+    refs: Vec<Children>,
     temp: Option<PathBuf>,
     /// a `terminated` event went out (the client gets one only)
     terminated: bool,
@@ -514,13 +522,17 @@ impl Adapter {
             }
             "threads" => self.respond(&req, json!({"threads": [{"id": 1, "name": "main"}]})),
             "stackTrace" => {
-                let frames: Vec<Value> = self
-                    .snapshot
-                    .as_ref()
-                    .map(|s| s.frames.as_slice())
-                    .unwrap_or_default()
+                let all = self.snapshot.as_ref().map(|s| s.frames.as_slice()).unwrap_or_default();
+                let n = all.len();
+                let number = |key: &str| args[key].as_u64().map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+                // levels 0 (or none) asks for all frames from startFrame on; a
+                // frame keeps its place in the whole stack as its id
+                let levels = number("levels").filter(|&l| l > 0).unwrap_or(usize::MAX);
+                let frames: Vec<Value> = all
                     .iter()
                     .enumerate()
+                    .skip(number("startFrame").unwrap_or(0))
+                    .take(levels)
                     .map(|(i, f)| {
                         // a statement of an $INCLUDE file is shown in that file, at its line there
                         let path = self.source_path(f.file);
@@ -531,7 +543,6 @@ impl Adapter {
                         })
                     })
                     .collect();
-                let n = frames.len();
                 self.respond(&req, json!({"stackFrames": frames, "totalFrames": n}));
             }
             "scopes" => {
@@ -541,8 +552,8 @@ impl Adapter {
                 let locals: Vec<(String, Val)> = f.locals.iter().map(|v| (var_name(&v.qir, &f.func, &self.casing), v.val.clone())).collect();
                 let globals: Vec<(String, Val)> = s.globals.iter().map(|v| (var_name(&v.qir, "main", &self.casing), v.val.clone())).collect();
                 let (nl, ng) = (locals.len(), globals.len());
-                let lref = self.new_ref(locals);
-                let gref = self.new_ref(globals);
+                let lref = self.new_ref(false, locals);
+                let gref = self.new_ref(false, globals);
                 let local_name = if f.func == "main" { "Module" } else { "Locals" };
                 self.respond(
                     &req,
@@ -554,9 +565,20 @@ impl Adapter {
             }
             "variables" => {
                 let r = args["variablesReference"].as_u64().unwrap_or(0) as usize;
-                let Some(items) = r.checked_sub(1).and_then(|i| self.refs.get(i)).cloned() else {
+                let Some(c) = r.checked_sub(1).and_then(|i| self.refs.get(i)) else {
                     return self.fail_ret(&req, "unknown variablesReference");
                 };
+                // A client that was told `indexedVariables` asks for the named
+                // children and then for the elements in slices.
+                let wanted = match args["filter"].as_str() {
+                    Some("indexed") => c.indexed,
+                    Some("named") => !c.indexed,
+                    _ => true,
+                };
+                let number = |key: &str| args[key].as_u64().map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+                // a count of 0 asks for all of them
+                let count = number("count").filter(|&n| n > 0).unwrap_or(usize::MAX);
+                let items: Vec<(String, Val)> = if wanted { c.items.iter().skip(number("start").unwrap_or(0)).take(count).cloned().collect() } else { Vec::new() };
                 let vars: Vec<Value> = items.into_iter().map(|(name, v)| self.var_json(name, &v)).collect();
                 self.respond(&req, json!({"variables": vars}));
             }
@@ -678,8 +700,8 @@ impl Adapter {
         true
     }
 
-    fn new_ref(&mut self, items: Vec<(String, Val)>) -> usize {
-        self.refs.push(items);
+    fn new_ref(&mut self, indexed: bool, items: Vec<(String, Val)>) -> usize {
+        self.refs.push(Children { indexed, items });
         self.refs.len()
     }
 
@@ -692,14 +714,15 @@ impl Adapter {
             .into_iter()
             .map(|(n, c)| (if n.starts_with('(') { n } else { self.casing.spell(&n) }, c))
             .collect();
-        self.new_ref(kids)
+        self.new_ref(matches!(v, Val::Array { .. }), kids)
     }
 
     fn var_json(&mut self, name: String, v: &Val) -> Value {
         let r = self.child_ref(v);
         let mut j = json!({"name": name, "value": v.display(), "type": v.type_name(), "variablesReference": r});
-        if let Val::Array { total, .. } = v {
-            j["indexedVariables"] = json!(total);
+        // (the elements there are: a huge array's snapshot holds only the first)
+        if let Val::Array { elems, .. } = v {
+            j["indexedVariables"] = json!(elems.len());
         }
         j
     }
@@ -716,7 +739,7 @@ impl Adapter {
             .map(|v| (var_name(&v.qir, &f.func, &self.casing), &v.val))
             .chain(s.globals.iter().map(|v| (var_name(&v.qir, "main", &self.casing), &v.val)))
             .collect();
-        let strip = |n: &str| n.trim_end_matches(['%', '&', '!', '#', '$', '~', '`']).to_ascii_uppercase();
+        let strip = |n: &str| qb_syntax::strip_suffix(n).to_ascii_uppercase();
         let mut val = candidates
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(head))
@@ -846,15 +869,12 @@ impl Adapter {
             std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 // A read can end inside a multi-byte character (Thai is 3 bytes): the
-                // incomplete tail waits for the next read, or `text` would take the
-                // whole chunk for a legacy code page.
+                // incomplete tail waits for the next read, or `text` would take its
+                // bytes for legacy code page characters.
                 let mut pend: Vec<u8> = Vec::new();
                 while let Ok(n) = pipe.read(&mut buf) {
                     pend.extend_from_slice(&buf[..n]);
-                    let cut = match std::str::from_utf8(&pend) {
-                        Err(e) if e.error_len().is_none() && n != 0 => e.valid_up_to(),
-                        _ => pend.len(),
-                    };
+                    let cut = if n == 0 { pend.len() } else { complete_len(&pend) };
                     let rest = pend.split_off(cut);
                     if (!pend.is_empty() && tx.send(In::Output(cat, text(&pend))).is_err()) || n == 0 {
                         break;
@@ -889,6 +909,16 @@ impl Adapter {
         }
         watch_end(child, l.exit_file.clone(), self.tx.clone());
         Ok(())
+    }
+}
+
+/// How much of `bytes` can be decoded now: all but a UTF-8 sequence cut off at
+/// the end (bytes before it that are not UTF-8 change nothing).
+fn complete_len(bytes: &[u8]) -> usize {
+    let tail = bytes.utf8_chunks().last().map_or(&[][..], |c| c.invalid());
+    match std::str::from_utf8(tail) {
+        Err(e) if e.error_len().is_none() => bytes.len() - tail.len(),
+        _ => bytes.len(),
     }
 }
 
@@ -1161,6 +1191,69 @@ mod tests {
         let r = out.take();
         assert_eq!(events(&r, "exited")[0]["body"]["exitCode"], 7);
         assert_eq!(events(&r, "terminated").len(), 1);
+    }
+
+    /// An array's elements are handed out once: in the slices asked for, and
+    /// not again with its (no) named children.
+    #[test]
+    fn variables_honour_filter_start_and_count() {
+        let (mut a, out) = adapter();
+        let elems: Vec<Value> = (0..250).map(|i| json!({"k": "Int", "v": i})).collect();
+        let stop = json!({"t": "stopped", "reason": "breakpoint", "line": 1,
+            "frames": [{"func": "main", "line": 1, "locals": []}],
+            "globals": [{"qir": "$a", "scope": "global", "val": {"k": "Array", "v": {"dims": [[1, 5000]], "elems": elems, "total": 5000}}}]});
+        a.handle(In::Child(stop));
+        out.take();
+        request(&mut a, 1, "scopes", json!({"frameId": 0}));
+        let globals = response(&out.take(), "scopes")["body"]["scopes"][1]["variablesReference"].clone();
+        let mut ask = |seq: i64, args: Value| {
+            request(&mut a, seq, "variables", args);
+            response(&out.take(), "variables")["body"]["variables"].as_array().unwrap().clone()
+        };
+        let array = ask(2, json!({"variablesReference": globals}))[0].clone();
+        // only what the stop holds is announced
+        assert_eq!(array["indexedVariables"], 250);
+        let r = array["variablesReference"].clone();
+        assert!(ask(3, json!({"variablesReference": r, "filter": "named"})).is_empty());
+        let slice = ask(4, json!({"variablesReference": r, "filter": "indexed", "start": 100, "count": 100}));
+        assert_eq!((slice.len(), slice[0]["name"].clone(), slice[99]["name"].clone()), (100, json!("(101)"), json!("(200)")));
+        assert_eq!(ask(5, json!({"variablesReference": r, "filter": "indexed", "start": 200, "count": 100})).len(), 50);
+        assert_eq!(ask(6, json!({"variablesReference": r, "start": 0, "count": 0})).len(), 250);
+        assert!(ask(7, json!({"variablesReference": globals, "filter": "indexed"})).is_empty());
+        assert_eq!(ask(8, json!({"variablesReference": globals, "filter": "named"})).len(), 1);
+    }
+
+    /// A stack is handed out in the pages asked for, with the frame ids and the
+    /// total of the whole stack.
+    #[test]
+    fn stack_trace_honours_start_frame_and_levels() {
+        let (mut a, out) = adapter();
+        let frames: Vec<Value> = (0..5).map(|i| json!({"func": "main", "line": i + 1, "locals": []})).collect();
+        a.handle(In::Child(json!({"t": "stopped", "reason": "breakpoint", "line": 1, "frames": frames, "globals": []})));
+        out.take();
+        let mut ask = |seq: i64, args: Value| {
+            request(&mut a, seq, "stackTrace", args);
+            response(&out.take(), "stackTrace")["body"].clone()
+        };
+        let page = ask(1, json!({"threadId": 1, "startFrame": 1, "levels": 2}));
+        assert_eq!(page["totalFrames"], 5);
+        let ids: Vec<Value> = page["stackFrames"].as_array().unwrap().iter().map(|f| f["id"].clone()).collect();
+        assert_eq!(ids, vec![json!(1), json!(2)]);
+        assert_eq!(page["stackFrames"][0]["line"], 2);
+        assert_eq!(ask(2, json!({"threadId": 1, "startFrame": 3, "levels": 0}))["stackFrames"].as_array().unwrap().len(), 2);
+        assert_eq!(ask(3, json!({"threadId": 1}))["stackFrames"].as_array().unwrap().len(), 5);
+        assert!(ask(4, json!({"threadId": 1, "startFrame": 9}))["stackFrames"].as_array().unwrap().is_empty());
+    }
+
+    /// Output is cut only inside a character, also after a byte that is not
+    /// UTF-8.
+    #[test]
+    fn output_is_split_between_characters() {
+        let thai = "ก".as_bytes();
+        assert_eq!(complete_len(b"abc"), 3);
+        assert_eq!(complete_len(&thai[..2]), 0);
+        assert_eq!(complete_len(&[0xDB, b' ', thai[0], thai[1]]), 2);
+        assert_eq!(complete_len(&[b'a', 0xB0]), 2);
     }
 
     /// A message that is not JSON, or not a DAP message, is reported and the

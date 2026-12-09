@@ -54,3 +54,13 @@ fn same_error_as_one_thread() {
         assert_eq!(par, one, "{what}");
     }
 }
+
+#[test]
+fn text_that_is_not_ascii_parses_as_on_one_thread() {
+    // notes in Thai between the functions: the equal shares of the text end inside
+    // a character, where cutting the text panicked
+    let src = big_program(800).replace("\nfunc F", &format!("\nmeta note {}\nfunc F", "ไทย".repeat(30)));
+    let one = parse_one_thread(&src).expect("one thread");
+    let par = parse(&src).expect("parallel");
+    assert_eq!(par, one);
+}

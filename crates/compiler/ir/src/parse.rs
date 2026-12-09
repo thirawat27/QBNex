@@ -376,20 +376,7 @@ fn parse_parallel(src: &str) -> Option<Module> {
     if threads < 2 {
         return None;
     }
-    // part boundaries: the first `func` line at or after each equal share of the text
-    let mut cuts = vec![0];
-    for k in 1..threads {
-        let from = (src.len() * k / threads).max(*cuts.last()?);
-        let Some(at) = src[from..].find("\nfunc ") else { break };
-        let at = from + at + 1;
-        if at > *cuts.last()? {
-            cuts.push(at);
-        }
-    }
-    cuts.push(src.len());
-    if cuts.len() < 3 {
-        return None;
-    }
+    let cuts = part_starts(src, threads)?;
     // a thread that cannot be started (no memory for its stack) leaves its part
     // unparsed: the caller then parses the whole text on this thread
     let parts: Vec<Option<(Module, Vec<u32>)>> = std::thread::scope(|s| {
@@ -423,6 +410,28 @@ fn parse_parallel(src: &str) -> Option<Module> {
         m.funcs.extend(p.funcs);
     }
     Some(m)
+}
+
+/// Where the parts of [`parse_parallel`] start, and the end of the text: the first
+/// `func` line at or after each equal share of the text. `None`: fewer than two parts.
+#[cfg(not(target_arch = "wasm32"))]
+fn part_starts(src: &str, threads: usize) -> Option<Vec<usize>> {
+    let mut cuts = vec![0];
+    for k in 1..threads {
+        let mut from = (src.len() * k / threads).max(*cuts.last()?);
+        // a share can end inside a character of a name or a note that is not ASCII:
+        // the search starts at the next character (slicing there panicked)
+        while !src.is_char_boundary(from) {
+            from += 1;
+        }
+        let Some(at) = src[from..].find("\nfunc ") else { break };
+        let at = from + at + 1;
+        if at > *cuts.last()? {
+            cuts.push(at);
+        }
+    }
+    cuts.push(src.len());
+    (cuts.len() >= 3).then_some(cuts)
 }
 
 /// Parses QIR text, or with `after_header` a part of it that follows the
@@ -569,4 +578,29 @@ fn parse_part(src: &str, after_header: bool) -> Result<(Module, Vec<u32>), IrErr
         return err(0, "missing `endtype`");
     }
     Ok((m, srcfile_ids))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::part_starts;
+
+    /// The shares of a text full of characters that are not ASCII end inside one:
+    /// every cut still lands at the start of a `func` line.
+    #[test]
+    fn parts_start_at_func_lines_in_text_that_is_not_ascii() {
+        let note = "ไทย".repeat(400);
+        for shift in 0..3 {
+            let mut src = format!("QIR 1\n{}\n", "x".repeat(shift));
+            for k in 0..40 {
+                src.push_str(&format!("meta note {note}\nfunc F{k}\nret\nendfunc\n"));
+            }
+            for threads in 2..=8 {
+                let cuts = part_starts(&src, threads).expect("parts");
+                assert_eq!(*cuts.last().unwrap(), src.len());
+                for &c in &cuts[1..cuts.len() - 1] {
+                    assert!(src[c..].starts_with("func "), "shift {shift}, {threads} threads: cut at {c}");
+                }
+            }
+        }
+    }
 }

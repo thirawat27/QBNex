@@ -12,6 +12,7 @@
 mod builtins_data;
 pub mod cst;
 pub mod encoding;
+pub mod framing;
 pub mod keywords;
 pub mod lexer;
 pub mod library;
@@ -20,7 +21,7 @@ mod line_index;
 
 pub use cst::{BlockKind, Diagnostic, Element, Node, NodeKind, Parse, Role, Severity, parse};
 pub use encoding::Encoding;
-pub use lexer::{Token, TokenKind, lex};
+pub use lexer::{Token, TokenKind, lex, strip_suffix};
 pub use line_index::LineIndex;
 
 /// Decodes bytes (CP437 or UTF-8) and parses them.

@@ -85,13 +85,8 @@ pub struct Snapshot {
     pub globals: Vec<Var>,
 }
 
-/// Text of a string value: UTF-8 when valid, else CP437.
-pub fn text(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => s.to_string(),
-        Err(_) => qb_syntax::encoding::decode_cp437(bytes),
-    }
-}
+/// Text of a string value or of program output: UTF-8 sequences as UTF-8, other bytes as CP437.
+pub use qb_syntax::encoding::decode_mixed as text;
 
 fn float(f: f64) -> String {
     if f.is_finite() && f == f.trunc() && f.abs() < 1e15 { format!("{f:.0}") } else { format!("{f}") }

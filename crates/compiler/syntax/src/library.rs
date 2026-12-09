@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use crate::lexer::strip_suffix;
 use crate::library_data::LIBRARY;
 
 #[derive(Clone, Debug)]
@@ -22,7 +23,7 @@ pub struct LibraryProc {
 }
 
 fn base(name: &str) -> String {
-    name.trim_end_matches(['%', '&', '!', '#', '$', '~', '`']).to_ascii_uppercase()
+    strip_suffix(name).to_ascii_uppercase()
 }
 
 static TABLE: LazyLock<HashMap<String, LibraryProc>> = LazyLock::new(|| {
@@ -57,7 +58,7 @@ mod tests {
 
     #[test]
     fn skips_internal_helpers() {
-        for name in ["Coll_NewHandle", "Ext_Text$", "Core_SetError", "JsonAllocValue%", "UrlSchemeEnd&", "Path_Join2$", "Date_Part&"] {
+        for name in ["Coll_NewHandle", "Ext_Text$", "Core_SetError", "JsonAllocValue%", "UrlSchemeEnd&", "Path_Join2$", "Date_Part&", "AIx_Set", "DFAIx_Tensor&", "NNx_Recurrent$"] {
             assert!(lookup(name).is_none(), "{name}");
         }
         assert!(lookup("Date_Parse#").is_some());

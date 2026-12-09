@@ -48,6 +48,18 @@ pub fn decode_cp437(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Text of program output, which can mix both: every valid UTF-8 sequence is
+/// UTF-8 and any other byte is one CP437 character (as `decodeText` of the web
+/// player). Not for source files, which are one encoding throughout.
+pub fn decode_mixed(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.push_str(&decode_cp437(chunk.invalid()));
+    }
+    out
+}
+
 /// Encodes text back to bytes. For [`Encoding::Cp437`], characters with no
 /// CP437 byte become `?`.
 pub fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
@@ -79,6 +91,17 @@ mod tests {
         let (text, enc) = decode(&all);
         assert_eq!(enc, Encoding::Cp437);
         assert_eq!(encode(&text, enc), all);
+    }
+
+    /// One box-drawing byte does not turn the Thai around it into CP437.
+    #[test]
+    fn mixed_output_is_decoded_per_sequence() {
+        let mut bytes = "ไทย ".as_bytes().to_vec();
+        bytes.push(0xDB);
+        bytes.extend_from_slice(" ดี".as_bytes());
+        assert_eq!(decode_mixed(&bytes), "ไทย █ ดี");
+        // a cut sequence is its bytes
+        assert_eq!(decode_mixed(&[b'a', 0xE0, 0xB8]), "aα╕");
     }
 
     #[test]

@@ -64,8 +64,7 @@ pub struct Analysis {
 
 /// Upper-case name with any type suffix removed.
 pub fn base_name(name: &str) -> String {
-    let n = if name.contains('`') { name.trim_end_matches(|c: char| c.is_ascii_digit()) } else { name };
-    n.trim_end_matches(['%', '&', '!', '#', '$', '~', '`']).to_ascii_uppercase()
+    qb_syntax::strip_suffix(name).to_ascii_uppercase()
 }
 
 fn first_line(text: &str) -> String {
@@ -197,7 +196,7 @@ fn collect_defs(p: &Parse, node: &Node, out: &mut Vec<Symbol>, in_library: bool,
                     }
                 }
                 if kind == BlockKind::Type && let Some(mut s) = mk(SymbolKind::Type, 1) {
-                    for (stmt, _) in statements_of(child) {
+                    for stmt in statements_of(child) {
                         let f = sig_tokens(p, stmt);
                         if f.len() >= 2 && is_name(f[0].0) && f[1].2.eq_ignore_ascii_case("AS") {
                             s.children.push(Symbol {
@@ -277,16 +276,8 @@ fn params(sig: &[(TokenKind, Range<usize>, String)]) -> Vec<(usize, Option<Strin
     out
 }
 
-fn statements_of(block: &Node) -> Vec<(&Node, ())> {
-    let mut v = Vec::new();
-    for b in block.child_nodes().filter(|n| n.kind == NodeKind::Body) {
-        for s in b.child_nodes() {
-            if matches!(s.kind, NodeKind::Statement(_)) {
-                v.push((s, ()));
-            }
-        }
-    }
-    v
+fn statements_of(block: &Node) -> impl Iterator<Item = &Node> {
+    block.child_nodes().filter(|n| n.kind == NodeKind::Body).flat_map(Node::child_nodes).filter(|s| matches!(s.kind, NodeKind::Statement(_)))
 }
 
 fn statement_defs(p: &Parse, stmt: &Node, out: &mut Vec<Symbol>, in_library: bool, scope: Option<&Range<usize>>) {

@@ -4,6 +4,11 @@
 #[derive(Clone, Debug)]
 pub struct LineIndex {
     starts: Vec<usize>,
+    /// For every non-ASCII character: the offset after it, and by how much the
+    /// bytes up to there outnumber their UTF-16 units. A column is then found
+    /// without reading its line again: a long line with many diagnostics took
+    /// time with the square of its length.
+    wide: Vec<(usize, usize)>,
 }
 
 impl LineIndex {
@@ -20,7 +25,21 @@ impl LineIndex {
             }
             i += 1;
         }
-        LineIndex { starts }
+        let mut wide = Vec::new();
+        let mut extra = 0;
+        for (i, ch) in text.char_indices().filter(|(_, c)| !c.is_ascii()) {
+            extra += ch.len_utf8() - ch.len_utf16();
+            wide.push((i + ch.len_utf8(), extra));
+        }
+        LineIndex { starts, wide }
+    }
+
+    /// Bytes minus UTF-16 units before `offset` (a character boundary).
+    fn extra_before(&self, offset: usize) -> usize {
+        match self.wide.partition_point(|&(end, _)| end <= offset) {
+            0 => 0,
+            n => self.wide[n - 1].1,
+        }
     }
 
     pub fn line_count(&self) -> usize {
@@ -34,7 +53,8 @@ impl LineIndex {
             offset -= 1;
         }
         let line = self.starts.partition_point(|&s| s <= offset) - 1;
-        let col: usize = text[self.starts[line]..offset].chars().map(char::len_utf16).sum();
+        let start = self.starts[line];
+        let col = offset - start - (self.extra_before(offset) - self.extra_before(start));
         (line as u32, col as u32)
     }
 
@@ -67,5 +87,32 @@ mod tests {
         assert_eq!(li.offset(t, 1, 2), 8);
         assert_eq!(li.offset(t, 2, 0), t.len() - 1);
         assert_eq!(li.offset(t, 0, 99), 2);
+    }
+
+    #[test]
+    fn columns_match_a_count_of_the_line() {
+        let t = "a😀ก b\r\nไทย = \"é€\"\n\nx😀\ry";
+        let li = LineIndex::new(t);
+        let (mut line, mut col) = (0, 0);
+        let mut chars = t.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            assert_eq!(li.position(t, i), (line, col), "at {i}");
+            if c == '\n' || (c == '\r' && chars.peek().is_none_or(|n| n.1 != '\n')) {
+                (line, col) = (line + 1, 0);
+            } else {
+                col += c.len_utf16() as u32;
+            }
+        }
+        assert_eq!(li.position(t, t.len()), (line, col));
+    }
+
+    /// Every position of one long line, as for its diagnostics.
+    #[test]
+    fn many_positions_on_a_long_line() {
+        let t = "é\x01".repeat(200_000);
+        let li = LineIndex::new(&t);
+        for k in 0..200_000u32 {
+            assert_eq!(li.position(&t, k as usize * 3), (0, k * 2));
+        }
     }
 }

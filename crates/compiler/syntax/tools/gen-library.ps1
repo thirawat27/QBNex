@@ -28,10 +28,10 @@ foreach ($r in $roots) { if (-not (Test-Path $r)) { throw "no folder $r" } }
 $out = 'crates/compiler/syntax/src/library_data.rs'
 # Internal helpers stay out of the table so completion only offers the public
 # API. They are recognised by naming convention: the qb_ native bindings, the
-# Coll_/Ext_/Core_/MLx_/DFx_ plumbing, the Json and Url helpers written without an
+# Coll_/Ext_/Core_/MLx_/DFx_/AIx_/DFAIx_/NNx_ plumbing, the Json and Url helpers written without an
 # underscore after the prefix (JsonAllocValue%, UrlSchemeEnd&), and a few
 # named helpers in otherwise public modules. Names compare without suffix.
-$internalPrefix = '^(?i)(qb_|Coll_|Ext_|Core_|MLx_|DFx_|Json[^_]|Url[^_])'
+$internalPrefix = '^(?i)(qb_|Coll_|Ext_|Core_|MLx_|DFx_|AIx_|DFAIx_|NNx_|Json[^_]|Url[^_])'
 $internalNames = @('HASH_DIGEST', 'HASH_CODEC', 'DATE_FLAG', 'DATE_PART', 'PATH_JOIN2', 'PATH_LASTSEP', 'CSV_DOUBLED')
 $rows = [System.Collections.Generic.List[string]]::new()
 $seen = @{}

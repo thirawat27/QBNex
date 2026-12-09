@@ -14,7 +14,7 @@ pub enum TokenKind {
     Newline,
     /// A `_` that continues the statement on the next line.
     LineContinuation,
-    /// `' text`, `REM text`, or (QBNex) `# text` at the start of a statement.
+    /// `' text`, `REM text`, or (QBNex) `# text` at the start of a line.
     Comment,
     /// A comment holding a metacommand: `'$INCLUDE: 'x.bi'`, `REM $DYNAMIC`.
     MetaComment,
@@ -99,6 +99,14 @@ impl Token {
     }
 }
 
+/// `name` without its type suffix (`Http_Get$` -> `Http_Get`, ``flags`3`` -> `flags`).
+pub fn strip_suffix(name: &str) -> &str {
+    // only a bit suffix has digits after it
+    let digitless = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let name = if digitless.ends_with('`') { digitless } else { name };
+    name.trim_end_matches(['%', '&', '!', '#', '$', '~', '`'])
+}
+
 fn is_ident_start(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_'
 }
@@ -147,8 +155,6 @@ struct Lexer<'a> {
     tokens: Vec<Token>,
     /// Only whitespace since the last newline (line numbers, labels).
     line_start: bool,
-    /// At the start of a statement (metacommands, `#` comments).
-    stmt_start: bool,
     /// The last line end found: (offset it was looked for from, the end).
     /// Every offset between the two has the same line end, so a line with
     /// many string literals (each asks for it) is scanned once, not once per
@@ -159,7 +165,7 @@ struct Lexer<'a> {
 /// Splits `src` into tokens. Never fails: unknown input becomes
 /// [`TokenKind::Error`] tokens.
 pub fn lex(src: &str) -> Vec<Token> {
-    let mut lx = Lexer { src, pos: 0, tokens: Vec::new(), line_start: true, stmt_start: true, eol: Cell::new((usize::MAX, 0)) };
+    let mut lx = Lexer { src, pos: 0, tokens: Vec::new(), line_start: true, eol: Cell::new((usize::MAX, 0)) };
     while lx.pos < src.len() {
         lx.step();
     }
@@ -212,7 +218,6 @@ impl<'a> Lexer<'a> {
             self.push(TokenKind::Newline, start + len);
             // A continued line does not start a new line for line numbers/labels.
             self.line_start = !continued;
-            self.stmt_start = !continued;
             return;
         }
         if is_hspace(c) {
@@ -221,9 +226,7 @@ impl<'a> Lexer<'a> {
             return;
         }
         let line_start = self.line_start;
-        let stmt_start = self.stmt_start;
         self.line_start = false;
-        self.stmt_start = false;
 
         match c {
             '\'' => {
@@ -270,9 +273,6 @@ impl<'a> Lexer<'a> {
                     TokenKind::Number
                 };
                 self.push(kind, end);
-                if kind == TokenKind::LineNumber {
-                    self.stmt_start = true;
-                }
             }
             '.' if self.peek_at(1).is_some_and(|n| n.is_ascii_digit()) => {
                 let end = self.scan_number(start);
@@ -299,11 +299,10 @@ impl<'a> Lexer<'a> {
             }
             '_' if self.is_continuation(start) => {
                 self.push(TokenKind::LineContinuation, start + 1);
-                self.stmt_start = stmt_start;
                 self.line_start = line_start;
             }
-            c if is_ident_start(c) => self.word(start, line_start, stmt_start),
-            _ => self.punct(start, c, stmt_start),
+            c if is_ident_start(c) => self.word(start, line_start),
+            _ => self.punct(start, c),
         }
     }
 
@@ -365,7 +364,7 @@ impl<'a> Lexer<'a> {
         i
     }
 
-    fn word(&mut self, start: usize, line_start: bool, stmt_start: bool) {
+    fn word(&mut self, start: usize, line_start: bool) {
         let mut len = self.rest().find(|ch: char| !is_ident_char(ch)).unwrap_or(self.rest().len());
         // a last `_` that ends the line is the line continuation, not part of the name
         if len > 1 && self.src.as_bytes()[start + len - 1] == b'_' && self.is_continuation(start + len - 1) {
@@ -392,7 +391,6 @@ impl<'a> Lexer<'a> {
         // Label at the start of a line.
         if line_start && end == word_end && self.src[end..].starts_with(':') && !keywords::is_keyword(word) && !word.contains('.') {
             self.push(TokenKind::Label, end);
-            self.stmt_start = true;
             return;
         }
         let kw = !word.contains('.') && (keywords::is_keyword(full) || (end == word_end && keywords::is_keyword(word)));
@@ -401,7 +399,6 @@ impl<'a> Lexer<'a> {
         if kw && upper == "DATA" && end == word_end {
             self.data_text();
         }
-        let _ = stmt_start;
     }
 
     /// After `DATA`: the raw items up to `:` (outside quotes) or the end of the line.
@@ -430,7 +427,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn punct(&mut self, start: usize, c: char, _stmt_start: bool) {
+    fn punct(&mut self, start: usize, c: char) {
         use TokenKind::*;
         let op2 = ["<=", ">=", "<>", "=<", "=>", "><", "+=", "-=", "*=", "/=", "\\=", "^="];
         if op2.iter().any(|op| self.rest().starts_with(op)) {
@@ -456,13 +453,6 @@ impl<'a> Lexer<'a> {
             '&' => Ampersand,
             _ => Error,
         };
-        if kind == Colon {
-            self.stmt_start = true;
-        }
-        if kind == Question {
-            // `?` is PRINT: what follows is not at statement start.
-            self.stmt_start = false;
-        }
         self.push(kind, start + c.len_utf8());
     }
 }
@@ -554,7 +544,7 @@ mod tests {
     #[test]
     fn line_end_matches_a_fresh_search() {
         let src = "a \"x\" _\r\n\"y\" 'c\rb_ \"z\n\n_";
-        let lx = Lexer { src, pos: 0, tokens: Vec::new(), line_start: true, stmt_start: true, eol: Cell::new((usize::MAX, 0)) };
+        let lx = Lexer { src, pos: 0, tokens: Vec::new(), line_start: true, eol: Cell::new((usize::MAX, 0)) };
         // forwards, backwards and again: the cache never gives a stale end
         let order: Vec<usize> = (0..=src.len()).chain((0..=src.len()).rev()).chain(0..=src.len()).collect();
         for at in order {
@@ -571,6 +561,13 @@ mod tests {
         assert_eq!(kinds("x = _y")[2], (Ident, "_y"));
         assert_eq!(kinds("PRINT \"a\"; \"b")[1..4], [(String, "\"a\""), (Semicolon, ";"), (UnterminatedString, "\"b")]);
         assert_eq!(kinds("PRINT \"a\r\"b\"")[1..4], [(UnterminatedString, "\"a"), (Newline, "\r"), (String, "\"b\"")]);
+    }
+
+    #[test]
+    fn strips_type_suffixes() {
+        for (name, bare) in [("a$", "a"), ("x~&&", "x"), ("n%%", "n"), ("f`", "f"), ("flags`12", "flags"), ("v2", "v2"), ("List_Add", "List_Add")] {
+            assert_eq!(strip_suffix(name), bare, "{name}");
+        }
     }
 
     #[test]

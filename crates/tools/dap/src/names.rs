@@ -36,7 +36,7 @@ impl Casing {
         for t in qb_syntax::lex(source) {
             if matches!(t.kind, qb_syntax::TokenKind::Ident | qb_syntax::TokenKind::Label) {
                 for part in t.text(source).split('.') {
-                    let base = part.trim_end_matches(['%', '&', '!', '#', '$', '~', '`']);
+                    let base = qb_syntax::strip_suffix(part);
                     map.entry(base.to_ascii_uppercase()).or_insert_with(|| base.to_string());
                 }
             }

@@ -22,7 +22,7 @@ use std::time::SystemTime;
 use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
 use lsp_types as lt;
 use qb_syntax::keywords::{self, KeywordKind};
-use qb_syntax::{LineIndex, Parse, Severity, TokenKind};
+use qb_syntax::{LineIndex, Parse, Severity, TokenKind, strip_suffix};
 
 use crate::analysis::{Analysis, Symbol, SymbolKind, analyze, base_name, dotted_before, dotted_span, word_at};
 pub use crate::uri::{path_to_uri, uri_key, uri_to_path};
@@ -73,6 +73,38 @@ enum Method {
     Library(&'static qb_syntax::library::LibraryProc),
 }
 
+/// What a name stands for (see `Server::meaning`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Key {
+    /// A definition: its file and the offset of its name.
+    Def(String, usize),
+    /// A standard library procedure.
+    Library(String),
+    /// A name nothing declares: the procedure it is local to (file and
+    /// offset; none for the main module), and the name itself (upper case,
+    /// no suffix; after a dot also its receiver, `.B.X`). Two such names
+    /// share a key only when they are one variable.
+    Free(Option<(String, usize)>, String),
+}
+
+/// Where the SUBs and FUNCTIONs of a file are, in order; with `def_fn` also
+/// the `DEF FN` blocks. A `DEF FN` shares the module's variables, but its
+/// parameters are its own, so a name can mean two things in the module.
+fn procedures(d: &Doc, def_fn: bool) -> Vec<Range<usize>> {
+    d.analysis
+        .symbols
+        .iter()
+        .filter(|s| matches!(s.kind, SymbolKind::Sub | SymbolKind::Function) && (def_fn || !s.detail.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("DEF "))))
+        .map(|s| s.range.clone())
+        .collect()
+}
+
+/// The start of the procedure around `offset`.
+fn procedure_at(procs: &[Range<usize>], offset: usize) -> Option<usize> {
+    let before = procs.partition_point(|r| r.start <= offset);
+    procs[..before].last().filter(|r| r.contains(&offset)).map(|r| r.start)
+}
+
 /// Modification time and length of a file on disk.
 type Stamp = (SystemTime, u64);
 
@@ -92,47 +124,12 @@ impl Default for Server {
     }
 }
 
-/// Largest message body accepted. A client-supplied `Content-Length` is not trusted
-/// with an allocation: `Connection::stdio` reserved whatever the header said and
-/// aborted the server on a wrong one.
-pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+// The framing is read here, not by `Connection::stdio`, which reserved whatever
+// `Content-Length` said and aborted the server on a wrong one.
+pub use qb_syntax::framing::{MAX_MESSAGE, read_frame};
 
 /// Largest source file read from disk (an `$INCLUDE` the editor does not have open).
 const MAX_SOURCE: u64 = 16 * 1024 * 1024;
-
-
-/// Reads the body of one message without parsing it; `Ok(None)` at end of
-/// input. An error here means the header framing is broken (the next message
-/// cannot be found); a body that is not a message is answered by the caller.
-pub fn read_frame(r: &mut impl std::io::BufRead) -> std::io::Result<Option<Vec<u8>>> {
-    use std::io::{Error, ErrorKind};
-    let mut len: Option<usize> = None;
-    loop {
-        let mut line = String::new();
-        if r.read_line(&mut line)? == 0 {
-            return Ok(None);
-        }
-        let line = line.trim_end_matches(['\r', '\n']);
-        if line.is_empty() {
-            if len.is_some() {
-                break;
-            }
-            continue;
-        }
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("Content-Length")
-        {
-            len = Some(v.trim().parse().map_err(|_| Error::new(ErrorKind::InvalidData, format!("bad Content-Length `{}`", v.trim())))?);
-        }
-    }
-    let len = len.unwrap_or(0);
-    if len > MAX_MESSAGE {
-        return Err(Error::new(ErrorKind::InvalidData, format!("LSP message of {len} bytes is too large")));
-    }
-    let mut buf = vec![0; len];
-    r.read_exact(&mut buf)?;
-    Ok(Some(buf))
-}
 
 /// Parses a message body. One that is not a request, notification or
 /// response gives instead the JSON-RPC error response to send back: -32700
@@ -679,8 +676,8 @@ impl Server {
         }
     }
 
-    /// What the cursor is on: (name, is member after a dot, is line-number reference/definition, token kind).
-    fn target(doc: &Doc, pos: lt::Position) -> Option<(String, bool, bool, TokenKind)> {
+    /// What the cursor is on: (name, its range, is member after a dot, is line-number reference/definition, token kind).
+    fn target(doc: &Doc, pos: lt::Position) -> Option<(String, Range<usize>, bool, bool, TokenKind)> {
         let off = doc.offset(pos);
         let (kind, word, range, member) = word_at(&doc.parse, off)?;
         let is_line = match kind {
@@ -689,12 +686,12 @@ impl Server {
             TokenKind::Ident | TokenKind::Label | TokenKind::Keyword => false,
             _ => return None,
         };
-        Some((word, member, is_line, kind))
+        Some((word, range, member, is_line, kind))
     }
 
     pub fn definition(&self, uri: &str, pos: lt::Position) -> Vec<lt::Location> {
         let Some(doc) = self.load(uri) else { return vec![] };
-        let Some((name, member, is_line, _)) = Self::target(&doc, pos) else { return vec![] };
+        let Some((name, _, member, is_line, _)) = Self::target(&doc, pos) else { return vec![] };
         let files = self.file_set(uri);
         let at = (doc.as_ref(), doc.offset(pos));
         if member && let Some(m) = self.method_of(&files, &Self::chain_at(&doc, pos).0, at) {
@@ -709,29 +706,116 @@ impl Server {
             .collect()
     }
 
+    /// What the name at `range` of `doc` stands for, by the rules of
+    /// go-to-definition: occurrences of one thing share a key. `procedure` is
+    /// the one around it, `member` that it follows a dot.
+    fn meaning(&self, files: &[Rc<Doc>], (doc, procedure): (&Doc, Option<usize>), seg: &str, range: &Range<usize>, member: bool, is_line: bool) -> Vec<Key> {
+        let def = |d: &Doc, s: &Symbol| Key::Def(uri_key(&d.uri), s.name_range.start);
+        // a field where it is declared
+        if let Some(f) = doc.analysis.symbols.iter().flat_map(|s| &s.children).find(|f| f.name_range == *range) {
+            return vec![def(doc, f)];
+        }
+        let at = (doc, range.start);
+        if member {
+            let chain = dotted_span(&doc.parse.text, range.end).map(|(_, parts)| parts).unwrap_or_default();
+            match self.method_of(files, &chain, at) {
+                Some(Method::User(d, s)) => return vec![def(&d, &s)],
+                Some(Method::Library(p)) => return vec![Key::Library(base_name(p.name))],
+                None => {}
+            }
+            let receiver = &chain[..chain.len().saturating_sub(1)];
+            if let Some(ty) = Self::receiver_type(files, receiver, at) {
+                let base = base_name(seg);
+                let field = files.iter().find_map(|d| {
+                    let t = d.analysis.symbols.iter().find(|s| s.kind == SymbolKind::Type && s.name.eq_ignore_ascii_case(&ty))?;
+                    t.children.iter().find(|f| base_name(&f.name) == base).map(|f| def(d, f))
+                });
+                if let Some(field) = field {
+                    return vec![field];
+                }
+            }
+            // an unknown receiver: any field of the name, else a dotted variable name
+            let fields: Vec<Key> = self.definitions_of(files, seg, true, false, at).iter().map(|(d, s)| def(d, s)).collect();
+            return if fields.is_empty() { vec![Key::Free(None, format!(".{}.{}", receiver.join(".").to_ascii_uppercase(), base_name(seg)))] } else { fields };
+        }
+        let defs = self.definitions_of(files, seg, false, is_line, at);
+        // `SHARED x` in a procedure is the main module's x
+        if defs.iter().any(|(_, s)| s.scope.is_some() && s.detail.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("SHARED"))) {
+            let base = base_name(seg);
+            let module: Vec<Key> = files
+                .iter()
+                .flat_map(|d| d.analysis.symbols.iter().filter(|s| s.scope.is_none() && s.kind == SymbolKind::Variable && base_name(&s.name) == base).map(|s| def(d, s)))
+                .collect();
+            return if module.is_empty() { vec![Key::Free(None, base)] } else { module };
+        }
+        if defs.is_empty() {
+            if let Some(p) = qb_syntax::library::lookup(seg) {
+                return vec![Key::Library(base_name(p.name))];
+            }
+            // never declared: local to the procedure it is used in
+            return vec![Key::Free(procedure.map(|start| (uri_key(&doc.uri), start)), base_name(seg))];
+        }
+        defs.iter().map(|(d, s)| def(d, s)).collect()
+    }
+
     pub fn references(&self, uri: &str, pos: lt::Position, include_declaration: bool) -> Vec<lt::Location> {
         let Some(doc) = self.load(uri) else { return vec![] };
-        let Some((name, _, is_line, _)) = Self::target(&doc, pos) else { return vec![] };
+        let Some((name, name_range, member, is_line, _)) = Self::target(&doc, pos) else { return vec![] };
         let files = self.file_set(uri);
-        let up = name.to_ascii_uppercase();
-        let base = base_name(&name);
-        let has_suffix = base != up;
+        let target = self.meaning(&files, (&doc, procedure_at(&procedures(&doc, false), name_range.start)), &name, &name_range, member, is_line);
+        // The names it goes by: the one asked about; for a procedure also its
+        // own (`Box_Add`) and what method syntax calls it (`b.Add`).
+        let mut names = vec![name.to_ascii_uppercase()];
+        for key in &target {
+            match key {
+                Key::Def(file, at) => names.extend(
+                    files
+                        .iter()
+                        .filter(|d| uri_key(&d.uri) == *file)
+                        .flat_map(|d| d.analysis.symbols.iter())
+                        .filter(|s| s.name_range.start == *at && matches!(s.kind, SymbolKind::Sub | SymbolKind::Function))
+                        .map(|s| s.name.to_ascii_uppercase()),
+                ),
+                Key::Library(n) => names.push(n.clone()),
+                Key::Free(..) => {}
+            }
+        }
+        let methods: HashSet<String> = names.iter().flat_map(|n| n.match_indices('_').map(|(i, _)| base_name(&n[i + 1..]))).collect();
+        let named = |seg: &str| {
+            let su = seg.to_ascii_uppercase();
+            let sb = base_name(seg);
+            names.iter().any(|up| {
+                let base = base_name(up);
+                su == *up || (sb == base && !is_line && (base == *up || sb == su))
+            })
+        };
         let mut out = Vec::new();
         for d in &files {
+            let procs = procedures(d, false);
+            let blocks = procedures(d, true);
+            let declared: HashSet<usize> = d.analysis.symbols.iter().flat_map(|s| std::iter::once(s).chain(&s.children)).map(|s| s.name_range.start).collect();
+            // One answer per name and block, as a name can occur thousands of
+            // times; a `DEF FN` is a block of its own there for its parameters.
+            let mut known: HashMap<(Option<usize>, String), Vec<Key>> = HashMap::new();
             for r in &d.analysis.refs {
                 if r.is_line_number != is_line {
                     continue;
                 }
                 // Match each dotted segment.
-                for (seg, seg_range) in segments(&r.name, r.range.start) {
-                    let su = seg.to_ascii_uppercase();
-                    let sb = base_name(seg);
-                    let same = su == up || (sb == base && !is_line && (!has_suffix || sb == su));
-                    if !same {
+                for (i, (seg, seg_range)) in segments(&r.name, r.range.start).into_iter().enumerate() {
+                    // after a dot, or after an index: `a(1).x`
+                    let member = i > 0 || d.parse.text[..seg_range.start].ends_with(").");
+                    if !(named(seg) || (member && methods.contains(&base_name(seg)))) {
                         continue;
                     }
-                    let is_decl = d.analysis.symbols.iter().any(|s| s.name_range == seg_range);
-                    if is_decl && !include_declaration {
+                    let procedure = procedure_at(&procs, seg_range.start);
+                    let meaning = || self.meaning(&files, (d, procedure), seg, &seg_range, member, is_line);
+                    let keys = if member || declared.contains(&seg_range.start) {
+                        meaning()
+                    } else {
+                        known.entry((procedure_at(&blocks, seg_range.start), seg.to_ascii_uppercase())).or_insert_with(meaning).clone()
+                    };
+                    if !keys.iter().any(|k| target.contains(k)) || (!include_declaration && declared.contains(&seg_range.start)) {
                         continue;
                     }
                     if let Some(l) = d.location(&seg_range) {
@@ -746,7 +830,7 @@ impl Server {
 
     pub fn hover(&self, uri: &str, pos: lt::Position) -> Option<lt::Hover> {
         let doc = self.load(uri)?;
-        let (name, member, is_line, kind) = Self::target(&doc, pos)?;
+        let (name, _, member, is_line, kind) = Self::target(&doc, pos)?;
         let files = self.file_set(uri);
         let at = (doc.as_ref(), doc.offset(pos));
         let (chain, call) = Self::chain_at(&doc, pos);
@@ -824,7 +908,7 @@ impl Server {
         }
         let prefix = format!("{}_", ty.to_ascii_uppercase());
         // A call needs no type suffix, and the library docs write none.
-        let method_label = |name: &str| bare_name(&name[prefix.len()..]).to_string();
+        let method_label = |name: &str| strip_suffix(&name[prefix.len()..]).to_string();
         let is_method = |name: &str| name.len() > prefix.len() && name.to_ascii_uppercase().starts_with(&prefix);
         for d in files {
             for s in d.analysis.symbols.iter().filter(|s| matches!(s.kind, SymbolKind::Sub | SymbolKind::Function)) {
@@ -896,7 +980,7 @@ impl Server {
         let mut libs: Vec<_> = qb_syntax::library::all().collect();
         libs.sort_by(|a, b| a.name.cmp(b.name));
         for p in libs {
-            let label = bare_name(p.name);
+            let label = strip_suffix(p.name);
             if !seen.insert(label.to_ascii_uppercase()) {
                 continue;
             }
@@ -985,11 +1069,6 @@ fn segments(name: &str, start: usize) -> Vec<(&str, Range<usize>)> {
         pos += seg.len() + 1;
     }
     v
-}
-
-/// A procedure name without its type suffix (`Http_Get$` -> `Http_Get`), as a call may write it.
-fn bare_name(name: &str) -> &str {
-    name.trim_end_matches(['%', '&', '!', '#', '$', '~', '`'])
 }
 
 /// Whether two loaded documents are the same file.
@@ -1199,6 +1278,82 @@ mod tests {
         assert_eq!(roots, vec![uri_to_path(&b).unwrap(), uri_to_path(&a).unwrap()]);
         assert!(workspace_roots(&serde_json::json!({"rootUri": null})).is_empty());
         assert_eq!(workspace_roots(&serde_json::json!({"rootPath": "/x"})), vec![PathBuf::from("/x")]);
+    }
+
+    /// References follow the rules of go-to-definition: a parameter or local is
+    /// not the module's name, and a TYPE field is not a variable of its name.
+    #[test]
+    fn references_keep_to_scope_and_members() {
+        let src = "TYPE P\n  x AS LONG\nEND TYPE\nTYPE Q\n  x AS LONG\nEND TYPE\nDIM SHARED n AS LONG\nDIM p AS P, q AS Q, x AS LONG\nx = 1: p.x = 2: q.x = 3: n = 4\nCALL s(x)\nSUB s (n AS LONG)\n  n = n + p.x\n  k = 1\nEND SUB\nSUB t\n  SHARED x\n  k = x + n\nEND SUB\nTYPE Box\n  w AS LONG\nEND TYPE\nSUB Box_Grow (b AS Box)\nEND SUB\nDIM b AS Box\nb.Grow\nCALL Box_Grow(b)\n";
+        let mut server = Server::new();
+        let uri = "untitled:refs";
+        server.notification(Notification::new("textDocument/didOpen".into(), serde_json::json!({"textDocument": {"uri": uri, "languageId": "qbasic", "version": 1, "text": src}})));
+        // (line, column) of each reference to what is at a position
+        let refs = |line: u32, character: u32| -> Vec<(u32, u32)> {
+            let mut v: Vec<(u32, u32)> = server.references(uri, lt::Position { line, character }, true).iter().map(|l| (l.range.start.line, l.range.start.character)).collect();
+            v.sort_unstable();
+            v
+        };
+        // the variable x: not P.x or Q.x; the SHARED x of t is it
+        let variable = vec![(7, 20), (8, 0), (9, 7), (15, 9), (16, 6)];
+        assert_eq!(refs(8, 0), variable);
+        assert_eq!(refs(16, 6), variable);
+        // the field P.x, from a use and from its declaration
+        let field = vec![(1, 2), (8, 9), (11, 12)];
+        assert_eq!(refs(8, 9), field);
+        assert_eq!(refs(1, 2), field);
+        assert_eq!(refs(4, 2), vec![(4, 2), (8, 18)]);
+        // the module's n and the parameter n of s
+        assert_eq!(refs(8, 25), vec![(6, 11), (8, 25), (16, 10)]);
+        assert_eq!(refs(11, 2), vec![(10, 7), (11, 2), (11, 6)]);
+        // an undeclared name is local to its procedure
+        assert_eq!(refs(12, 2), vec![(12, 2)]);
+        assert_eq!(refs(16, 2), vec![(16, 2)]);
+        // a procedure and its method calls
+        let grow = vec![(21, 4), (24, 2), (25, 5)];
+        assert_eq!(refs(21, 4), grow);
+        assert_eq!(refs(24, 2), grow);
+    }
+
+    /// (line, column) of each reference to what is at a position of `src`.
+    fn refs_in(src: &str, line: u32, character: u32) -> Vec<(u32, u32)> {
+        let mut server = Server::new();
+        let uri = "untitled:refs";
+        server.notification(Notification::new("textDocument/didOpen".into(), serde_json::json!({"textDocument": {"uri": uri, "languageId": "qbasic", "version": 1, "text": src}})));
+        let mut v: Vec<(u32, u32)> = server.references(uri, lt::Position { line, character }, true).iter().map(|l| (l.range.start.line, l.range.start.character)).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// A parameter of a `DEF FN` block is not the module's variable of its
+    /// name, though the block shares the module's other variables.
+    #[test]
+    fn references_keep_def_fn_parameters_apart() {
+        let src = "DEF FNsq (x)\n  FNsq = x * x\nEND DEF\nx = 3\nPRINT FNsq(x)\n";
+        let module = vec![(3, 0), (4, 11)];
+        assert_eq!(refs_in(src, 3, 0), module);
+        assert_eq!(refs_in(src, 4, 11), module);
+        let parameter = vec![(0, 10), (1, 9), (1, 13)];
+        assert_eq!(refs_in(src, 0, 10), parameter);
+        assert_eq!(refs_in(src, 1, 13), parameter);
+    }
+
+    /// Members of a receiver nothing declares are told apart by name, also
+    /// when one name ends like a method of the other (`my_x` and `x`).
+    #[test]
+    fn references_of_undeclared_members_keep_their_name() {
+        let src = "b.my_x = 1\nb.x = 2\nPRINT b.my_x\n";
+        assert_eq!(refs_in(src, 0, 2), vec![(0, 2), (2, 8)]);
+        assert_eq!(refs_in(src, 1, 2), vec![(1, 2)]);
+    }
+
+    /// Diagnostics of a long line with an error every few bytes.
+    #[test]
+    fn many_errors_on_one_line() {
+        let mut server = Server::new();
+        let text = "é = 1 : \x01 : ".repeat(20_000);
+        let out = server.notification(Notification::new("textDocument/didOpen".into(), serde_json::json!({"textDocument": {"uri": "untitled:long", "languageId": "qbasic", "version": 1, "text": text}})));
+        assert!(out[0].params["diagnostics"].as_array().unwrap().len() >= 20_000);
     }
 
     #[test]

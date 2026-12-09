@@ -187,16 +187,6 @@ impl Parse {
         self.tokens[idx as usize].text(&self.text)
     }
 
-    /// Texts of the meaningful tokens of a statement node.
-    pub fn statement_words(&self, stmt: &Node) -> Vec<(TokenKind, &str)> {
-        stmt.token_indices()
-            .into_iter()
-            .map(|i| &self.tokens[i as usize])
-            .filter(|t| !t.kind.is_trivia())
-            .map(|t| (t.kind, t.text(&self.text)))
-            .collect()
-    }
-
     /// Every statement node with its block depth, in source order.
     pub fn statements(&self) -> Vec<(&Node, usize)> {
         fn walk<'a>(n: &'a Node, depth: usize, out: &mut Vec<(&'a Node, usize)>) {
