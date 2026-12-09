@@ -162,10 +162,16 @@ pub fn store(image: i32, cell: i32, character: u32, span: i32) {
     })
 }
 
+/// Most bytes one cell keeps. A real cluster (a base letter with its marks) is far
+/// shorter; without a limit a loop printing a zero-width joiner grew one cell
+/// for as long as the program ran.
+pub const CLUSTER_MAX: usize = 64;
+
 /// `qb_append_text_cell_utf8`: attaches a zero-width code point to the
 /// cluster that `cell` belongs to. `raw` is the cell's byte in the character
 /// plane (used when the cell has no UTF-8 content yet). Returns false when
-/// there is no side table or the cell is out of range.
+/// there is no side table or the cell is out of range. A mark that would take
+/// the cluster past [`CLUSTER_MAX`] is dropped (still true: it takes no cell).
 pub fn append(image: i32, cell: i32, character: u32, raw: impl FnOnce(usize) -> u8) -> bool {
     with(|v| {
         let Some(t) = table(v, image) else { return false };
@@ -184,7 +190,11 @@ pub fn append(image: i32, cell: i32, character: u32, raw: impl FnOnce(usize) -> 
             }
             t.state[i] = 1;
         }
-        push_utf8(&mut t.cells[i], character);
+        let mut mark = Vec::with_capacity(4);
+        push_utf8(&mut mark, character);
+        if t.cells[i].len() + mark.len() <= CLUSTER_MAX {
+            t.cells[i].extend_from_slice(&mark);
+        }
         true
     })
 }

@@ -19,7 +19,9 @@
 //! ([`crate::stream`]) is decoded while it plays and has no limit.
 
 use std::fs::File;
+use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use symphonia::core::audio::GenericAudioBufferRef;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -49,24 +51,78 @@ impl SampleFormat {
     }
 }
 
+/// The sample bytes of a decoded sound. `_MEMSOUND` hands the program their
+/// address and `_MEMPUT` may write there while the mixer reads the same bytes on
+/// the device thread, through an `Arc` that other copies of the sound share.
+/// Plain bytes behind a shared reference must never change, so each byte is an
+/// atomic: memory that may be changed behind a shared reference, read here with
+/// relaxed loads (plain loads on every target) that never tear a byte.
+pub struct SampleBytes(Box<[AtomicU8]>);
+
+impl SampleBytes {
+    pub fn new(v: Vec<u8>) -> Self {
+        let raw = Box::into_raw(v.into_boxed_slice()) as *mut [AtomicU8];
+        // SAFETY: AtomicU8 has the size, alignment and bit validity of u8, and the
+        // box is rebuilt with the length and allocation it came from.
+        SampleBytes(unsafe { Box::from_raw(raw) })
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Byte `i` as it is now.
+    pub fn get(&self, i: usize) -> u8 {
+        self.0[i].load(Ordering::Relaxed)
+    }
+
+    /// The address of the first byte, for `_MEMSOUND`: writes through it are allowed.
+    pub fn as_mut_ptr(&self) -> *mut u8 {
+        self.0.as_ptr() as *mut u8
+    }
+
+    pub fn to_vec(&self) -> Vec<u8> {
+        self.0.iter().map(|b| b.load(Ordering::Relaxed)).collect()
+    }
+}
+
+impl std::fmt::Debug for SampleBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SampleBytes({} bytes)", self.len())
+    }
+}
+
 /// Decoded PCM: interleaved, native sample format, at the device rate.
 #[derive(Debug)]
 pub struct Pcm {
     pub format: SampleFormat,
     pub channels: u16,
     pub frames: usize,
-    pub data: Vec<u8>,
+    pub data: SampleBytes,
 }
 
 impl Pcm {
+    pub fn new(format: SampleFormat, channels: u16, frames: usize, data: Vec<u8>) -> Pcm {
+        Pcm { format, channels, frames, data: SampleBytes::new(data) }
+    }
+
     pub fn from_f32(format: SampleFormat, channels: u16, samples: &[f32]) -> Pcm {
         let mut data = Vec::with_capacity(samples.len() * format.bytes());
         encode_samples(format, samples, &mut data);
-        Pcm { format, channels, frames: samples.len() / channels.max(1) as usize, data }
+        Pcm::new(format, channels, samples.len() / channels.max(1) as usize, data)
     }
 
     pub fn sample(&self, index: usize) -> f32 {
-        sample_at(self.format, &self.data, index)
+        let n = self.format.bytes();
+        let mut b = [0u8; 4];
+        for (k, x) in b[..n].iter_mut().enumerate() {
+            *x = self.data.get(index * n + k);
+        }
+        sample_at(self.format, &b[..n], 0)
     }
 
     /// Frame `i` as stereo (mono is duplicated, extra channels are dropped).
@@ -535,32 +591,60 @@ fn decode_symphonia(path: &Path, device_rate: u32) -> Option<Pcm> {
         c.push_f32(&out)?;
     }
     let channels = d.channels;
-    Some(Pcm { format, channels, frames: c.data.len() / (format.bytes() * channels as usize), data: c.data })
+    Some(Pcm::new(format, channels, c.data.len() / (format.bytes() * channels as usize), c.data))
 }
 
 const MODULE_EXTENSIONS: [&str; 4] = ["mod", "xm", "s3m", "it"];
 const MODULE_MAX_SECONDS: usize = 30 * 60;
+/// The largest tracker module file read: the biggest real ones are a few tens of
+/// MB, and the whole file is held in memory while it is rendered.
+const MODULE_MAX_FILE_BYTES: u64 = 128 << 20;
+
+/// The bytes of `path` when it holds at most `max` of them, read with a fallible
+/// allocation: a huge file fails to open instead of aborting the program.
+fn read_at_most(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len > max {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(usize::try_from(len).ok()?).ok()?;
+    // the file may grow after the size was read: never past the limit
+    f.take(max + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= max).then_some(bytes)
+}
 
 fn decode_module(path: &Path, device_rate: u32) -> Option<Pcm> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if !MODULE_EXTENSIONS.contains(&ext.as_str()) || device_rate == 0 {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = read_at_most(path, MODULE_MAX_FILE_BYTES)?;
     let module = xmrs::prelude::Module::load(&bytes).ok()?;
+    drop(bytes);
     let mut player = xmrsplayer::prelude::XmrsPlayer::new(&module, device_rate, 0);
     player.set_max_loop_count(1);
     let cap = MODULE_MAX_SECONDS * device_rate as usize * 2;
-    let mut data = Vec::new();
-    for s in player.by_ref().take(cap) {
-        data.extend_from_slice(&s.to_le_bytes());
+    // up to 30 minutes at the device rate is hundreds of MB: grown with fallible
+    // allocations, so a machine short of memory gets -1 from _SNDOPEN, not an abort
+    let mut c = Collector::new(SampleFormat::S16, 2, device_rate);
+    let mut block = Vec::with_capacity(1 << 16);
+    let mut samples = player.by_ref().take(cap).peekable();
+    while samples.peek().is_some() {
+        block.clear();
+        for s in samples.by_ref().take(1 << 15) {
+            block.extend_from_slice(&s.to_le_bytes());
+        }
+        c.push_native(&block)?;
     }
+    let mut data = c.data;
     if data.len() < 4 {
         return None;
     }
     let frames = data.len() / 4;
     data.truncate(frames * 4);
-    Some(Pcm { format: SampleFormat::S16, channels: 2, frames, data })
+    Some(Pcm::new(SampleFormat::S16, 2, frames, data))
 }
 
 /// Loads a sound file and converts it to `device_rate`. None = unsupported or unreadable.
@@ -610,7 +694,7 @@ mod tests {
         assert_eq!(pcm.format, SampleFormat::S16);
         assert_eq!(pcm.channels, 2);
         assert_eq!(pcm.frames, 2);
-        assert_eq!(pcm.data, samples);
+        assert_eq!(pcm.data.to_vec(), samples);
         assert_eq!(pcm.stereo(1), (-1000.0 / 32768.0, 32767.0 / 32768.0));
         std::fs::remove_file(p).ok();
     }
@@ -624,6 +708,32 @@ mod tests {
         assert_eq!(pcm.frames, 8);
         assert_eq!(pcm.stereo(0).0, pcm.stereo(0).1);
         std::fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn module_files_are_read_up_to_a_limit() {
+        let p = tmp("big.xm", &[7u8; 100]);
+        assert_eq!(read_at_most(&p, 100).unwrap().len(), 100);
+        assert!(read_at_most(&p, 99).is_none());
+        std::fs::remove_file(p).ok();
+        assert!(read_at_most(Path::new("definitely_missing_qb_runtime.xm"), 100).is_none());
+    }
+
+    #[test]
+    fn sample_bytes_change_through_the_memsound_address() {
+        let pcm = Pcm::new(SampleFormat::S16, 1, 2, vec![0, 0, 0, 0]);
+        let shared = std::sync::Arc::new(pcm);
+        let reader = shared.clone();
+        let at = shared.data.as_mut_ptr() as usize;
+        // what _MEMPUT does: a write through the address while another holder reads
+        let writer = std::thread::spawn(move || {
+            // SAFETY: `at` is the start of 4 live sample bytes, kept alive by `shared`.
+            unsafe { std::ptr::copy_nonoverlapping(0x4000i16.to_le_bytes().as_ptr(), (at + 2) as *mut u8, 2) };
+            drop(shared);
+        });
+        writer.join().unwrap();
+        assert_eq!(reader.sample(1), 0.5);
+        assert_eq!(reader.data.to_vec(), [0, 0, 0, 0x40]);
     }
 
     #[test]

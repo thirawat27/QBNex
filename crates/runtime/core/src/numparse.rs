@@ -417,7 +417,9 @@ fn convert(v: NumValue, typ: i32, hex: bool) -> Option<NumValue> {
         if bits >= 64 {
             return Some(v);
         }
-        if v.to_f64() > 3.402823466E+38 {
+        // Both signs, as QBasic and the compiler's CONST check do: testing only the top
+        // let DATA -4E38 into a SINGLE as -infinity instead of Overflow.
+        if v.to_f64().abs() > 3.402823466E+38 {
             return None;
         }
         return Some(v);
@@ -553,6 +555,14 @@ mod tests {
         assert_eq!(read_float(d, &mut o, SINGLE), Ok(NumValue::Float(0.25)));
         assert_eq!(o, d.len());
         assert_eq!(read_float(d, &mut o, SINGLE), Err(4));
+    }
+
+    #[test]
+    fn single_overflows_on_both_signs() {
+        assert_eq!(rf("4E38", SINGLE), (Err(6), 0));
+        assert_eq!(rf("-4E38", SINGLE), (Err(6), 0));
+        assert_eq!(rf("-3E38", SINGLE).0, Ok(NumValue::Float(-3e38)));
+        assert_eq!(rf("-4E38", DOUBLE).0, Ok(NumValue::Float(-4e38)));
     }
 
     #[test]

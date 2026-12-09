@@ -912,13 +912,17 @@ impl Chat {
         let text_of = |x: &Value, key: &str| x.get(key).and_then(Value::as_str).unwrap_or("").to_string();
         for (i, item) in items.iter().enumerate() {
             let role = item.get("role").and_then(Value::as_str).unwrap_or("");
-            if let Some(list) = item.get("images").and_then(Value::as_array) {
+            let content = item.get("content").and_then(Value::as_str).ok_or_else(|| format!("message {} of the conversation has no text \"content\"", i + 1))?;
+            // the system prompt is not a line of the history: images or calls on it
+            // would otherwise land on the message after it
+            let is_system = role.eq_ignore_ascii_case("system");
+            if !is_system && let Some(list) = item.get("images").and_then(Value::as_array) {
                 let pics: Vec<String> = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
                 if !pics.is_empty() {
                     images.push((history.len(), pics));
                 }
             }
-            if let Some(list) = item.get("tool_calls").and_then(Value::as_array) {
+            if !is_system && let Some(list) = item.get("tool_calls").and_then(Value::as_array) {
                 let found: Vec<ToolCall> = list
                     .iter()
                     .map(|c| ToolCall {
@@ -932,7 +936,6 @@ impl Chat {
                     calls.push((history.len(), found));
                 }
             }
-            let content = item.get("content").and_then(Value::as_str).ok_or_else(|| format!("message {} of the conversation has no text \"content\"", i + 1))?;
             match role.to_ascii_lowercase().as_str() {
                 "system" => system = Some(content.to_string()),
                 "user" => history.push((Role::User, content.to_string())),
@@ -1190,6 +1193,9 @@ pub struct SseParser {
     event: String,
     data: String,
     has_data: bool,
+    /// How much of `buf` is known to hold no line end: a long line arriving in
+    /// many reads is searched once, not again from its start on every read.
+    scanned: usize,
 }
 
 impl SseParser {
@@ -1199,9 +1205,12 @@ impl SseParser {
         self.buf.extend_from_slice(bytes);
         let mut out = Vec::new();
         let mut start = 0;
-        while let Some(n) = self.buf[start..].iter().position(|&b| b == b'\n') {
-            let mut line = &self.buf[start..start + n];
-            start += n + 1;
+        let mut from = self.scanned;
+        while let Some(n) = self.buf[from..].iter().position(|&b| b == b'\n') {
+            let end = from + n;
+            let mut line = &self.buf[start..end];
+            start = end + 1;
+            from = start;
             if let [rest @ .., b'\r'] = line {
                 line = rest;
             }
@@ -1236,6 +1245,7 @@ impl SseParser {
             }
         }
         self.buf.drain(..start);
+        self.scanned = self.buf.len();
         out
     }
 }
@@ -1849,6 +1859,17 @@ mod tests {
     }
 
     #[test]
+    fn restore_ignores_images_and_calls_on_the_system_prompt() {
+        let text = r#"[{"role":"system","content":"s","images":["a.png"],"tool_calls":[{"id":"1","name":"t"}]},
+            {"role":"user","content":"u","images":["b.png"]},{"role":"assistant","content":"x"}]"#;
+        let mut c = chat("anthropic", "");
+        c.restore(text).unwrap();
+        assert_eq!(c.system, "s");
+        assert_eq!(c.images, vec![(0, vec!["b.png".to_string()])]);
+        assert!(c.calls.is_empty() && c.waiting.is_empty());
+    }
+
+    #[test]
     fn too_large_image_is_refused() {
         let mut c = chat("anthropic", "");
         let big = picture("big.png", "png", MAX_IMAGE_BYTES as usize + 1);
@@ -2251,6 +2272,18 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             split.extend(p.feed(c));
         }
         assert_eq!(split, whole);
+        let mut p = SseParser::default();
+        let by_byte: Vec<_> = ANTHROPIC_SSE.as_bytes().chunks(1).flat_map(|c| p.feed(c)).collect();
+        assert_eq!(by_byte, whole);
+        // a long line in many reads: what was searched is not searched again
+        let mut p = SseParser::default();
+        assert!(p.feed(b"data: ").is_empty());
+        for _ in 0..100 {
+            assert!(p.feed(&[b'x'; 1000]).is_empty());
+        }
+        assert_eq!(p.scanned, 100_006);
+        assert_eq!(p.feed(b"\n\nda"), vec![("message".to_string(), "x".repeat(100_000))]);
+        assert_eq!(p.scanned, 2);
         // CR LF line ends, data over several lines, comments, no event name
         let mut p = SseParser::default();
         let ev = p.feed(b": comment\r\ndata: a\r\ndata:b\r\n\r\ndata: [DONE]\r\n\r\ndata: partial");

@@ -272,17 +272,31 @@ fn rasterize_mono(path: &[El], x0: f32, y0: f32, w: usize, h: usize) -> Vec<u8> 
     });
     let mut out = vec![0u8; w * h];
     let mut xs: Vec<(f32, i32)> = Vec::new();
+    // Only the lines that span the current row are tested (an active list): testing
+    // every line on every row took rows x lines steps, so a crafted font with a huge
+    // outline at the largest size held `_LOADFONT` or PRINT for a very long time.
+    // Rows go down (yc falls), so a line joins once yc is below its top and leaves
+    // for good once yc is below its bottom.
+    // (bottom, top, one end, other end)
+    type Edge = (f32, f32, (f32, f32), (f32, f32));
+    let mut edges: Vec<Edge> = lines
+        .iter()
+        .filter(|(a, b)| a.1 != b.1 && !a.1.is_nan() && !b.1.is_nan())
+        .map(|&(a, b)| (a.1.min(b.1), a.1.max(b.1), a, b))
+        .collect();
+    edges.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut next = 0;
+    let mut active: Vec<usize> = Vec::new();
     for row in 0..h {
         let yc = y0 - (row as f32 + 0.5);
+        while next < edges.len() && yc < edges[next].1 {
+            active.push(next);
+            next += 1;
+        }
+        active.retain(|&k| yc >= edges[k].0);
         xs.clear();
-        for &((xa, ya), (xb, yb)) in &lines {
-            if ya == yb {
-                continue;
-            }
-            let (lo, hi) = if ya < yb { (ya, yb) } else { (yb, ya) };
-            if yc < lo || yc >= hi {
-                continue;
-            }
+        for &k in &active {
+            let (_, _, (xa, ya), (xb, yb)) = edges[k];
             let x = xa + (yc - ya) * (xb - xa) / (yb - ya);
             xs.push((x, if yb > ya { 1 } else { -1 }));
         }
@@ -967,6 +981,23 @@ mod tests {
             }
             free(h);
         }
+    }
+
+    #[test]
+    fn mono_rows_test_only_the_lines_that_cross_them() {
+        // 200 000 short lines at the foot of a 32 767-row glyph: every line on every
+        // row was ~6.5e9 steps; with the active list each row sees only its own lines
+        let mut path = vec![El::Move(0.0, 0.0)];
+        for i in 0..200_000 {
+            path.push(El::Line((i % 2) as f32, (i % 2) as f32 * 0.25));
+        }
+        path.push(El::Line(2.0, 32767.0));
+        path.push(El::Line(0.0, 32767.0));
+        let out = rasterize_mono(&path, 0.0, 32767.0, 2, 32767);
+        assert_eq!(out.len(), 2 * 32767);
+        // a plain square still fills its pixels
+        let sq = [El::Move(0.0, 0.0), El::Line(4.0, 0.0), El::Line(4.0, 4.0), El::Line(0.0, 4.0)];
+        assert!(rasterize_mono(&sq, 0.0, 4.0, 4, 4).iter().all(|&p| p == 255));
     }
 
     #[test]

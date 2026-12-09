@@ -258,7 +258,11 @@ pub unsafe fn print(h: &mut dyn Host, s: &[u8], finish_on_new_line: bool) {
                 character = cp;
                 i += used as i32 - 1;
             } else {
-                character = utf8::cp437(s[i as usize]);
+                // ASCII stays itself, as `decode` leaves it on the UTF-8 path: mapped through
+                // code page 437 first, CHR$(13) became U+266A and never reached `control`,
+                // so a string with one high byte lost its new lines, tabs and beeps.
+                let b = s[i as usize];
+                character = if b < 0x80 { u32::from(b) } else { utf8::cp437(b) };
             }
         } else if h.font_flags((*w).font) & 32 != 0 {
             if i > len - 4 {

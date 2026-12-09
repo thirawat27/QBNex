@@ -362,6 +362,38 @@ fn comma_zones_and_control_characters() {
 }
 
 #[test]
+fn control_characters_work_in_code_page_437_text() {
+    let _g = lock();
+    let mut m = Mock::new(1350);
+    let t = m.text(20, 5);
+    // CHR$(200) makes the string invalid UTF-8, so its bytes are code page 437
+    unsafe { text::print(&mut m, b"\xc8\rx\ty", false) };
+    assert_eq!(m.s[t].buf[0], 0xc8);
+    assert_eq!(&m.row(t, 2)[..9], "x       y");
+    assert_eq!((m.w().cursor_x, m.w().cursor_y), (10, 2));
+    // with _CONTROLCHR OFF the byte is printed as it is
+    unsafe {
+        no_control_characters2 = 1;
+        text::print(&mut m, b"\xc8\n", false);
+        no_control_characters2 = 0;
+    }
+    assert_eq!(m.s[t].buf[(20 + 10) * 2], 10);
+}
+
+#[test]
+fn zero_width_marks_on_one_cell_stop_growing() {
+    let _g = lock();
+    let mut m = Mock::new(1360);
+    let t = m.text(4, 2);
+    unsafe { text::print(&mut m, b"a", false) };
+    for _ in 0..10_000 {
+        unsafe { text::print(&mut m, "\u{200d}".as_bytes(), false) };
+    }
+    assert_eq!(m.w().cursor_x, 2);
+    assert!(cells::content(1360 + t as i32, 0).len() <= cells::CLUSTER_MAX);
+}
+
+#[test]
 fn wide_and_zero_width_characters() {
     let _g = lock();
     let mut m = Mock::new(1400);

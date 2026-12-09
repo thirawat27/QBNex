@@ -140,7 +140,10 @@ pub fn screen_region(screen_w: i32, screen_h: i32, x1: i32, y1: i32, x2: i32, y2
     }
     let (x1, y1) = (x1.max(0), y1.max(0));
     let (x2, y2) = (x2.min(screen_w - 1), y2.min(screen_h - 1));
-    (x1, y1, x2 - x1 + 1, y2 - y1 + 1)
+    // In i64: a far edge near i32::MIN wrapped to a huge positive size, which the
+    // callers' "size <= 0" check let through to a capture of gigabytes.
+    let size = |lo: i32, hi: i32| (i64::from(hi) - i64::from(lo) + 1).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    (x1, y1, size(x1, x2), size(y1, y2))
 }
 
 /// `_SCREENCLICK x, y[, button]` on Windows.
@@ -982,6 +985,9 @@ mod tests {
         assert_eq!(screen_region(800, 600, -5, -5, 2000, 2000, true), (0, 0, 800, 600));
         assert_eq!(screen_region(800, 600, 100, 100, 50, 50, true), (100, 100, -49, -49));
         assert_eq!(screen_region(800, 600, 900, 0, 1000, 0, true), (900, 0, -100, 1));
+        // a far edge at i32::MIN is an empty region, not a wrapped huge one
+        let (_, _, w, h) = screen_region(800, 600, 5, 5, i32::MIN, i32::MIN, true);
+        assert!(w <= 0 && h <= 0, "{w} x {h}");
     }
 
     #[test]

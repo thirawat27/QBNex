@@ -52,9 +52,14 @@ pub fn split(s: &[u8]) -> (&[u8], &[u8]) {
     (s, &[])
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
 unsafe extern "C" {
     fn system(cmd: *const std::ffi::c_char) -> i32;
+}
+
+#[cfg(windows)]
+unsafe extern "C" {
+    fn _wsystem(cmd: *const u16) -> i32;
 }
 
 /// Browser build: there is no command processor; `system()`
@@ -64,8 +69,18 @@ fn c_system(_cmd: &[u8]) -> i32 {
     -1
 }
 
+/// `system()` with the command as UTF-16. The byte `system()` read the text in the
+/// ANSI code page, so `SHELL "type ไทย.txt"` from a console program named a file
+/// that does not exist; the other SHELL paths already pass UTF-16.
+#[cfg(windows)]
+fn c_system(cmd: &[u8]) -> i32 {
+    let w = crate::win32::wide_name(cmd);
+    // SAFETY: NUL-terminated UTF-16 command line.
+    unsafe { _wsystem(w.as_ptr()) }
+}
+
 /// `system()` with a NUL-terminated copy of `cmd`.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
 fn c_system(cmd: &[u8]) -> i32 {
     let mut z = cmd.to_vec();
     z.push(0);
@@ -308,6 +323,21 @@ mod tests {
         std::fs::write(&f, b"@exit /b 6\r\n").unwrap();
         let cmd = format!("\"{}\"", f.display());
         assert_eq!(run(cmd.as_bytes(), Mode { show: false, wait: true, use_console: false }), 6);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_shell_reads_the_command_as_utf8() {
+        // the console path went through the byte system(), which read the command
+        // in the ANSI code page and wrote a file with a garbled name
+        let d = std::env::temp_dir().join(format!("qb_test_{}_shell_console", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("ไทย.txt");
+        let cmd = format!("echo x> \"{}\"", f.display());
+        assert_eq!(run(cmd.as_bytes(), Mode { show: true, wait: true, use_console: true }), 0);
+        assert!(f.exists(), "{:?}", std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&d);
     }
 

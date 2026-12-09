@@ -319,7 +319,8 @@ fn join_url(base: &str, location: &str) -> String {
         return format!("{}{location}", &base[..keep]);
     }
     let scheme_end = base.find("://").map_or(0, |p| p + 3);
-    let path_start = base[scheme_end..].find('/').map_or(base.len(), |p| p + scheme_end);
+    // the host ends at the path, or at a query or fragment when there is no path
+    let path_start = base[scheme_end..].find(['/', '?', '#']).map_or(base.len(), |p| p + scheme_end);
     if let Some(rest) = location.strip_prefix("//") {
         return format!("{}{rest}", &base[..scheme_end]);
     }
@@ -712,5 +713,9 @@ mod redirect_tests {
         assert_eq!(join_url("http://h/a/b?x=1", "?page=2"), "http://h/a/b?page=2");
         assert_eq!(join_url("http://h/a/b?x=1#top", "#end"), "http://h/a/b?x=1#end");
         assert_eq!(join_url("http://h", "?q"), "http://h?q");
+        // a base with a query or fragment but no path: the host ends there
+        assert_eq!(join_url("http://h?x=1", "c"), "http://h/c");
+        assert_eq!(join_url("http://h#f", "/c"), "http://h/c");
+        assert_eq!(join_url("http://h:8?x=/y", "c"), "http://h:8/c");
     }
 }

@@ -171,6 +171,28 @@ pub fn terminal_key(b: &[u8]) -> (usize, Vec<u8>) {
     }
 }
 
+/// True when `b` is the start of a longer key whose other bytes may still be on the
+/// way: terminal input is read in chunks, so a pasted character or an arrow-key
+/// sequence can be cut in two. Taken as it stands, half a Thai letter turned into
+/// code page 437 bytes and the tail of a cut sequence arrived as letter keys.
+pub fn terminal_key_incomplete(b: &[u8]) -> bool {
+    // no terminal sends a longer sequence; past this it is taken as it stands
+    const LONGEST: usize = 16;
+    match b {
+        [27] | [27, b'O'] => true,
+        [27, b'[', rest @ ..] => b.len() < LONGEST && !rest.iter().any(|c| (0x40..=0x7E).contains(c)),
+        [lead @ 0xC2..=0xF4, rest @ ..] => {
+            let need = match lead {
+                0xC2..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                _ => 4,
+            };
+            b.len() < need && rest.iter().all(|c| c & 0xC0 == 0x80)
+        }
+        _ => false,
+    }
+}
+
 /// The next key typed on the console, or None when none waits (`wait` false) or stdin is
 /// no console or terminal (redirected from a file or pipe).
 pub fn read_key(wait: bool) -> Option<Vec<u8>> {
@@ -330,7 +352,21 @@ mod unix {
             return None;
         }
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        // the rest of a cut key follows within a few milliseconds; a lone Esc waits this long
+        const REST_MS: libc::c_int = 30;
         loop {
+            if super::terminal_key_incomplete(&pending) {
+                let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+                let mut buf = [0u8; 64];
+                // SAFETY: one valid pollfd; `buf` holds 64 bytes.
+                let n = unsafe {
+                    if libc::poll(&mut p, 1, REST_MS) > 0 { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) } else { 0 }
+                };
+                if n > 0 {
+                    pending.extend_from_slice(&buf[..n as usize]);
+                    continue;
+                }
+            }
             let (used, key) = super::terminal_key(&pending);
             if used > 0 {
                 pending.drain(..used);
@@ -440,5 +476,25 @@ mod tests {
         assert_eq!(terminal_key(b"\x1b[24~"), (5, vec![0, 134]));
         assert_eq!(terminal_key(b"\x1b"), (1, vec![27]));
         assert_eq!(terminal_key("ไ!".as_bytes()), (3, "ไ".as_bytes().to_vec()));
+    }
+
+    #[test]
+    fn cut_terminal_keys_wait_for_their_rest() {
+        let thai = "ไ".as_bytes();
+        assert!(terminal_key_incomplete(&thai[..1]));
+        assert!(terminal_key_incomplete(&thai[..2]));
+        assert!(!terminal_key_incomplete(thai));
+        assert!(terminal_key_incomplete(b"\x1b[1;5"));
+        assert!(terminal_key_incomplete(b"\x1bO"));
+        assert!(terminal_key_incomplete(b"\x1b"));
+        assert!(!terminal_key_incomplete(b"\x1b[A"));
+        assert!(!terminal_key_incomplete(b"a"));
+        assert!(!terminal_key_incomplete(&[0xE0, b'a']));
+        assert!(!terminal_key_incomplete(&[0x80]));
+        assert!(!terminal_key_incomplete(&[&b"\x1b["[..], &[b'1'; 20]].concat()));
+        // joined, the halves read as one key
+        let mut both = b"\x1b[1;5".to_vec();
+        both.push(b'D');
+        assert_eq!(terminal_key(&both), (6, vec![0, 75]));
     }
 }

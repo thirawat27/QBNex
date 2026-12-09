@@ -16,7 +16,7 @@
 
 use crate::{chat, codec, datetime, hash, http, hub, re, utf8, ziparc};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -26,9 +26,13 @@ struct State {
     error: Vec<u8>,
     parts: Vec<Vec<u8>>,
     http_headers: Vec<u8>,
-    zips: HashMap<i32, ziparc::Builder>,
-    next_zip: i32,
 }
+
+/// Archives being written, by handle, with the last handle given out. Kept for the
+/// whole process rather than per thread, so [`finish_open_zips`] can reach them
+/// from whichever thread ends the program.
+static ZIPS: Mutex<(BTreeMap<i32, ziparc::Builder>, i32)> = Mutex::new((BTreeMap::new(), 0));
+
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
@@ -349,13 +353,17 @@ pub unsafe extern "C" fn qb_ext_zip_extract(path: *const u8, pl: i64, dest: *con
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qb_ext_zip_create(path: *const u8, pl: i64) -> i32 {
     match ziparc::Builder::create(&unsafe { path_arg(path, pl) }) {
-        Ok(b) => with(|s| {
-            s.error.clear();
-            s.next_zip += 1;
-            let h = s.next_zip;
-            s.zips.insert(h, b);
+        Ok(b) => {
+            let h = {
+                let mut z = lock(&ZIPS);
+                z.1 += 1;
+                let h = z.1;
+                z.0.insert(h, b);
+                h
+            };
+            with(|s| s.error.clear());
             h
-        }),
+        }
         Err(e) => fail(e) as i32,
     }
 }
@@ -370,15 +378,16 @@ pub unsafe extern "C" fn qb_ext_zip_create(path: *const u8, pl: i64) -> i32 {
 pub unsafe extern "C" fn qb_ext_zip_add(h: i32, name: *const u8, nl: i64, data: *const u8, dl: i64, kind: i32) -> i32 {
     let name = unsafe { text(name, nl) };
     let data = unsafe { bytes(data, dl) };
-    let r = with(|s| match s.zips.get_mut(&h) {
+    let file = (kind == 1).then(|| user_path(data));
+    let r = match lock(&ZIPS).0.get_mut(&h) {
         None => Err(format!("no open zip handle {h}")),
-        Some(b) => match kind {
-            0 => b.add_data(&name, data),
-            1 => b.add_file(&name, &user_path(data)),
-            2 => b.add_dir(&name),
+        Some(b) => match (kind, &file) {
+            (0, _) => b.add_data(&name, data),
+            (1, Some(f)) => b.add_file(&name, f),
+            (2, _) => b.add_dir(&name),
             _ => Err(format!("unknown member kind {kind}")),
         },
-    });
+    };
     match r {
         Ok(()) => {
             with(|s| s.error.clear());
@@ -391,7 +400,8 @@ pub unsafe extern "C" fn qb_ext_zip_add(h: i32, name: *const u8, nl: i64, data: 
 /// Finishes archive `h`; returns 0 or -1.
 #[unsafe(no_mangle)]
 pub extern "C" fn qb_ext_zip_close(h: i32) -> i32 {
-    match with(|s| s.zips.remove(&h)) {
+    let taken = lock(&ZIPS).0.remove(&h);
+    match taken {
         None => fail(format!("no open zip handle {h}")) as i32,
         Some(b) => match b.finish() {
             Ok(()) => {
@@ -401,6 +411,20 @@ pub extern "C" fn qb_ext_zip_close(h: i32) -> i32 {
             Err(e) => fail(e) as i32,
         },
     }
+}
+
+/// Finishes every archive the program left open and returns how many there were.
+/// The runner calls it when the program ends: it leaves through `process::exit`,
+/// which runs no destructors, so an archive never closed would otherwise lack its
+/// central directory and no tool could open it.
+pub fn finish_open_zips() -> usize {
+    let open = std::mem::take(&mut lock(&ZIPS).0);
+    let n = open.len();
+    for b in open.into_values() {
+        // nobody is left to report a failure to
+        let _ = b.finish();
+    }
+    n
 }
 
 // ------------------------------------------------------------- http
@@ -562,7 +586,16 @@ pub unsafe extern "C" fn qb_ext_chat_system(h: i64, t: *const u8, tl: i64) -> i3
 /// Pointer/length pair valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qb_ext_chat_image(h: i64, p: *const u8, pl: i64) -> i32 {
-    let p = unsafe { text(p, pl) };
+    let raw = unsafe { bytes(p, pl) };
+    let given = String::from_utf8_lossy(raw);
+    let trimmed = given.trim();
+    // a file name is read as OPEN reads one ("pics\cat.png" on Linux and macOS
+    // too); a URL is passed on as it is
+    let p = if trimmed.is_empty() || trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        user_path(raw.trim_ascii()).to_string_lossy().into_owned()
+    };
     status(on_chat(h, |c| c.image(&p)))
 }
 
@@ -814,6 +847,8 @@ pub extern "C" fn qb_ext_chat_services() -> i64 {
 /// One model download. The counters are read without a lock; `end` is written
 /// once, when the download thread is done.
 struct HubJob {
+    /// What is being fetched: starting the same model again follows this job.
+    r: hub::HubRef,
     progress: std::sync::atomic::AtomicU64,
     total: std::sync::atomic::AtomicU64,
     end: Mutex<Option<Result<PathBuf, String>>>,
@@ -846,7 +881,13 @@ pub unsafe extern "C" fn qb_ext_hub_start(r: *const u8, rl: i64) -> i32 {
         Ok(p) => p,
         Err(e) => return fail(e) as i32,
     };
-    let job = Arc::new(HubJob { progress: AtomicU64::new(0), total: AtomicU64::new(0), end: Mutex::new(None) });
+    // the same model still downloading: follow that download. A new job would fail at
+    // once (the running thread holds the file) and hide the real progress.
+    if hub_job().is_some_and(|j| j.r == parsed && lock(&j.end).is_none()) {
+        with(|s| s.error.clear());
+        return 0;
+    }
+    let job = Arc::new(HubJob { r: parsed.clone(), progress: AtomicU64::new(0), total: AtomicU64::new(0), end: Mutex::new(None) });
     if let Some(p) = hub::cached(&parsed) {
         let size = std::fs::metadata(&p).ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
         job.total.store(size, Ordering::Relaxed);
@@ -855,12 +896,16 @@ pub unsafe extern "C" fn qb_ext_hub_start(r: *const u8, rl: i64) -> i32 {
         *lock(&HUB_JOB) = Some(job);
     } else {
         *lock(&HUB_JOB) = Some(job.clone());
+        let worker = job.clone();
         let spawned = std::thread::Builder::new().name("qb-hub".into()).spawn(move || {
-            let r = hub::fetch(&parsed, &job.progress, &job.total);
-            *lock(&job.end) = Some(r);
+            let r = hub::fetch(&worker.r, &worker.progress, &worker.total);
+            *lock(&worker.end) = Some(r);
         });
         if let Err(e) = spawned {
-            return fail(format!("cannot start the download: {e}")) as i32;
+            // the job ends here, or a program waiting on its progress would wait forever
+            let msg = format!("cannot start the download: {e}");
+            *lock(&job.end) = Some(Err(msg.clone()));
+            return fail(msg) as i32;
         }
     }
     with(|s| s.error.clear());
@@ -1194,8 +1239,73 @@ mod tests {
         }
     }
 
+    /// Serializes the tests that open archives: [`finish_open_zips`] takes every one.
+    static ZIP_TESTS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn unclosed_zip_is_finished_at_the_end() {
+        let _g = lock(&ZIP_TESTS);
+        let dir = std::env::temp_dir().join(format!("qb_ext_ffi_end_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let zp = dir.join("left.zip").to_string_lossy().into_owned();
+        unsafe {
+            let h = qb_ext_zip_create(zp.as_ptr(), zp.len() as i64);
+            assert!(h > 0, "{}", error());
+            assert_eq!(qb_ext_zip_add(h, b"a.txt".as_ptr(), 5, b"AAA".as_ptr(), 3, 0), 0);
+            // another thread ends the program, as a window program's does
+            assert_eq!(std::thread::spawn(finish_open_zips).join().unwrap(), 1);
+            assert_eq!(qb_ext_zip_close(h), -1);
+            assert_eq!(qb_ext_zip_list(zp.as_ptr(), zp.len() as i64), 1, "{}", error());
+        }
+        assert_eq!(finish_open_zips(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_image_path_is_read_as_open_reads_it() {
+        let dir = std::env::temp_dir().join(format!("qb_ext_ffi_img_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pics")).unwrap();
+        std::fs::write(dir.join("pics").join("cat.png"), b"\x89PNG\r\n\x1a\n0000").unwrap();
+        // a DOS-style name works on every system, as it does for OPEN
+        let p = format!(" {}\\pics\\cat.png ", dir.display());
+        let h = new_chat("anthropic");
+        unsafe { assert_eq!(qb_ext_chat_image(h, p.as_ptr(), p.len() as i64), 0, "{}", error()) };
+        let url = "https://example.com/a/b.png";
+        unsafe { assert_eq!(qb_ext_chat_image(h, url.as_ptr(), url.len() as i64), 0, "{}", error()) };
+        assert_eq!(qb_ext_chat_free(h), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn starting_the_same_model_again_follows_the_running_download() {
+        let _g = hub::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = hub::test_env("http://127.0.0.1:1", "again");
+        let r = "hf:o/r/again.gguf";
+        let running = Arc::new(HubJob {
+            r: hub::parse_ref(r).unwrap(),
+            progress: std::sync::atomic::AtomicU64::new(5),
+            total: std::sync::atomic::AtomicU64::new(10),
+            end: Mutex::new(None),
+        });
+        *lock(&HUB_JOB) = Some(running.clone());
+        assert_eq!(unsafe { qb_ext_hub_start(r.as_ptr(), r.len() as i64) }, 0, "{}", error());
+        assert!(Arc::ptr_eq(&hub_job().unwrap(), &running));
+        assert_eq!(qb_ext_hub_progress(), 0.5);
+        // a finished job is not followed: the model is fetched anew
+        *lock(&running.end) = Some(Err("old".into()));
+        assert_eq!(unsafe { qb_ext_hub_start(r.as_ptr(), r.len() as i64) }, 0);
+        assert!(!Arc::ptr_eq(&hub_job().unwrap(), &running));
+        let t0 = std::time::Instant::now();
+        while qb_ext_hub_progress() != -1.0 && t0.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        *lock(&HUB_JOB) = None;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn zip_and_http_through_the_c_abi() {
+        let _g = lock(&ZIP_TESTS);
         let dir = std::env::temp_dir().join(format!("qb_ext_ffi_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let zp = dir.join("t.zip").to_string_lossy().into_owned();

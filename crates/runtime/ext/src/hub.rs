@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -95,10 +95,28 @@ pub fn parse_ref(s: &str) -> Result<HubRef, String> {
     if file.is_empty() || file == [""] {
         return Ok(HubRef::Repo { repo, revision });
     }
-    if file.iter().any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains(['\\', ':'])) {
+    let file = file.join("/");
+    if !safe_file_path(&file) {
         return Err(bad("the file path has an empty, '.', '..' or ':' part"));
     }
-    Ok(HubRef::File { repo, file: file.join("/"), revision })
+    Ok(HubRef::File { repo, file, revision })
+}
+
+/// True for a file path inside a repository (parts separated by `/`) that stays
+/// below the folder it is joined to on every system: no empty, `.` or `..` part,
+/// no `\` (a separator on Windows), no `:` (a drive or stream on Windows), and
+/// each part one plain name to the path parser too. The Hub's file list is
+/// checked with it as well as the program's references: a server could name a
+/// file `..\..\x.safetensors` or `C:\x.safetensors`.
+fn safe_file_path(file: &str) -> bool {
+    !file.is_empty()
+        && file.split('/').all(|p| {
+            !p.is_empty()
+                && p != "."
+                && p != ".."
+                && !p.contains(['\\', ':', '\0'])
+                && matches!(Path::new(p).components().collect::<Vec<_>>()[..], [Component::Normal(_)])
+        })
 }
 
 /// Where downloaded models are kept: `QBNEX_MODELS` when set; otherwise
@@ -141,9 +159,13 @@ fn repo_dir(repo: &str, revision: &str) -> PathBuf {
     cache_dir().join(repo.replacen('/', "--", 1)).join(revision)
 }
 
-/// `file` (with `/`) under `dir`.
-fn under(dir: &Path, file: &str) -> PathBuf {
-    file.split('/').fold(dir.to_path_buf(), |p, s| p.join(s))
+/// `file` (with `/`) under `dir`; checked again here because a path that leaves
+/// `dir` must never be written, whoever built the reference.
+fn under(dir: &Path, file: &str) -> Result<PathBuf, String> {
+    if !safe_file_path(file) {
+        return Err(format!("unsafe file name from Hugging Face: {file:?}"));
+    }
+    Ok(file.split('/').fold(dir.to_path_buf(), |p, s| p.join(s)))
 }
 
 /// Marks a repository whose model files are all downloaded.
@@ -152,7 +174,7 @@ const COMPLETE: &str = ".complete";
 /// The local path of `r` when it is already complete in the cache (no network).
 pub fn cached(r: &HubRef) -> Option<PathBuf> {
     match r {
-        HubRef::File { repo, file, revision } => Some(under(&repo_dir(repo, revision), file)).filter(|p| p.is_file()),
+        HubRef::File { repo, file, revision } => under(&repo_dir(repo, revision), file).ok().filter(|p| p.is_file()),
         HubRef::Repo { repo, revision } => {
             let dir = repo_dir(repo, revision);
             dir.join(COMPLETE).is_file().then_some(dir)
@@ -190,7 +212,7 @@ fn download_ref(r: &HubRef, progress: &AtomicU64, total: &AtomicU64) -> Result<P
     let ep = endpoint();
     match r {
         HubRef::File { repo, file, revision } => {
-            let dest = under(&repo_dir(repo, revision), file);
+            let dest = under(&repo_dir(repo, revision), file)?;
             download(&file_url(&ep, repo, revision, file), &dest, repo, file, progress, total, None)?;
             Ok(dest)
         }
@@ -209,7 +231,7 @@ fn is_model_file(name: &str) -> bool {
         "merges.txt",
         "model.safetensors.index.json",
     ];
-    !name.contains('/') && (NAMES.contains(&name) || name.ends_with(".safetensors"))
+    !name.contains('/') && safe_file_path(name) && (NAMES.contains(&name) || name.ends_with(".safetensors"))
 }
 
 fn fetch_repo(ep: &str, repo: &str, revision: &str, progress: &AtomicU64, total: &AtomicU64) -> Result<PathBuf, String> {
@@ -234,7 +256,7 @@ fn fetch_repo(ep: &str, repo: &str, revision: &str, progress: &AtomicU64, total:
     let dir = repo_dir(repo, revision);
     total.store(files.iter().filter_map(|(_, s)| *s).sum(), Ordering::Relaxed);
     for (name, size) in &files {
-        let dest = under(&dir, name);
+        let dest = under(&dir, name)?;
         if let Ok(m) = fs::metadata(&dest) {
             if size.is_none() {
                 total.fetch_add(m.len(), Ordering::Relaxed);
@@ -609,6 +631,53 @@ mod tests {
         // complete now: no network the second time
         let (p, t) = counters();
         assert_eq!(fetch(&r, &p, &t).unwrap(), got);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn file_names_that_leave_the_folder_are_refused() {
+        for bad in [
+            "..\\..\\x.safetensors",
+            "C:\\x.safetensors",
+            "C:x.safetensors",
+            "\\\\server\\share\\x.safetensors",
+            "\\x.safetensors",
+            "../x.safetensors",
+            "/x.safetensors",
+            "a/../../x.safetensors",
+            "./x.safetensors",
+            "a//x.safetensors",
+            "x.safetensors:stream",
+            "",
+        ] {
+            assert!(!safe_file_path(bad), "{bad}");
+            assert!(!is_model_file(bad), "{bad}");
+            assert!(under(Path::new("cache"), bad).is_err(), "{bad}");
+        }
+        for good in ["model.safetensors", "sub/model.safetensors", "a..b.safetensors", ".hidden"] {
+            assert!(safe_file_path(good), "{good}");
+        }
+        assert!(parse_ref("hf:o/r/..\\x.gguf").is_err());
+        assert!(parse_ref("hf:o/r/C:x.gguf").is_err());
+    }
+
+    #[test]
+    fn repo_listing_cannot_write_outside_the_cache() {
+        let _g = env_lock();
+        let list = br#"{"siblings":[{"rfilename":"..\\..\\evil.safetensors","size":1},{"rfilename":"C:\\evil.safetensors","size":1},
+            {"rfilename":"model.safetensors","size":3}]}"#;
+        let (url, rx) = start_scripted(vec![
+            (200, "application/json".into(), vec![list.to_vec()], false),
+            (200, "application/octet-stream".into(), vec![b"abc".to_vec()], false),
+        ]);
+        let dir = test_env(&url, "evil");
+        let (p, t) = counters();
+        let got = fetch(&parse_ref("hf:o/r").unwrap(), &p, &t).unwrap();
+        let paths: Vec<String> = rx.try_iter().map(|s| s.path).collect();
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        assert_eq!(paths[1], "/o/r/resolve/main/model.safetensors");
+        assert_eq!(fs::read(got.join("model.safetensors")).unwrap(), b"abc");
+        assert!(!dir.join("evil.safetensors").exists() && !dir.join("o--r").join("evil.safetensors").exists());
         let _ = fs::remove_dir_all(dir);
     }
 

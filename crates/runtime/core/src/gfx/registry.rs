@@ -268,9 +268,10 @@ pub unsafe fn qb_imgframe(o: *mut u8, x: i32, y: i32, bpp: i32, err: *mut i32) -
         qb_img_alloc_palette(i);
         slot(i).flags |= IMG_FREEPAL;
     }
-    // An unknown mode returns 0 after the size and defaults were stored; the
-    // slot stays allocated (marked valid), as in legacy.
+    // An unknown mode gives the slot back: legacy left it marked valid with
+    // nothing pointing at it, so every failed call lost one for good.
     if !setup_new_image(slot(i), x as u16, y as u16, bpp as u16) {
+        qb_img_free(i as u32);
         return 0;
     }
     i
@@ -397,6 +398,19 @@ mod tests {
         assert_eq!(slot(p as u32).flags, 4);
         assert_eq!(unsafe { qb_imgnew(0, 3, 32, &mut e) }, 0);
         assert_eq!(unsafe { qb_imgnew(3, 3, 5, &mut e) }, 0);
+    }
+
+    #[test]
+    fn unknown_modes_give_their_slot_back() {
+        let _g = LOCK.lock().unwrap();
+        init();
+        let mut e = 0;
+        assert_eq!(unsafe { qb_imgnew(3, 3, 5, &mut e) }, 0);
+        let (next, free) = (unsafe { nextimg }, storage().free.len());
+        for _ in 0..100 {
+            assert_eq!(unsafe { qb_imgnew(3, 3, 5, &mut e) }, 0);
+        }
+        assert_eq!((unsafe { nextimg }, storage().free.len()), (next, free));
     }
 
     #[test]

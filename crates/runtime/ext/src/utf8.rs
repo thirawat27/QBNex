@@ -7,38 +7,42 @@
 
 use unicode_normalization::UnicodeNormalization;
 
-/// Byte ranges of the characters of `s` (see the module docs).
-pub fn char_ranges(s: &[u8]) -> Vec<(usize, usize)> {
-    let mut out = Vec::with_capacity(s.len());
+/// Byte ranges of the characters of `s` (see the module docs), produced as they
+/// are walked: a list of them would take 16 bytes per byte of text, and the
+/// callers stop at the character they need.
+pub fn char_ranges(s: &[u8]) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut pos = 0;
-    for chunk in s.utf8_chunks() {
-        for (i, c) in chunk.valid().char_indices() {
-            out.push((pos + i, pos + i + c.len_utf8()));
-        }
-        pos += chunk.valid().len();
-        for _ in chunk.invalid() {
-            out.push((pos, pos + 1));
-            pos += 1;
-        }
-    }
-    out
+    s.utf8_chunks().flat_map(move |chunk| {
+        let base = pos;
+        let valid = chunk.valid().len();
+        let invalid = chunk.invalid().len();
+        pos += valid + invalid;
+        let chars = chunk.valid().char_indices().map(move |(i, c)| (base + i, base + i + c.len_utf8()));
+        chars.chain((base + valid..base + valid + invalid).map(|p| (p, p + 1)))
+    })
 }
 
 /// Number of characters.
 pub fn len(s: &[u8]) -> usize {
-    char_ranges(s).len()
+    s.utf8_chunks().map(|c| c.valid().chars().count() + c.invalid().len()).sum()
 }
 
 /// `MID$` by character: `start` is 1-based, `count` < 0 means "to the end".
 pub fn mid(s: &[u8], start: i64, count: i64) -> Vec<u8> {
-    let r = char_ranges(s);
     // `as usize` would wrap a large start or count on a 32-bit target (wasm32)
     let first = usize::try_from(start.max(1) - 1).unwrap_or(usize::MAX);
-    if first >= r.len() || count == 0 {
+    if count == 0 {
         return Vec::new();
     }
-    let last = if count < 0 { r.len() } else { first.saturating_add(usize::try_from(count).unwrap_or(usize::MAX)).min(r.len()) };
-    s[r[first].0..r[last - 1].1].to_vec()
+    let mut chars = char_ranges(s).skip(first);
+    let Some((a, b)) = chars.next() else { return Vec::new() };
+    let end = if count < 0 {
+        s.len()
+    } else {
+        let more = usize::try_from(count).unwrap_or(usize::MAX) - 1;
+        chars.take(more).last().map_or(b, |(_, e)| e)
+    };
+    s[a..end].to_vec()
 }
 
 /// `LEFT$` by character.
@@ -117,8 +121,7 @@ pub fn is_valid(s: &[u8]) -> bool {
 /// Unicode code point of the `index`-th (1-based) character; -1 if there is
 /// none, the byte value for a byte of an invalid sequence.
 pub fn codepoint(s: &[u8], index: i64) -> i64 {
-    let r = char_ranges(s);
-    let Some(&(a, b)) = index.checked_sub(1).and_then(|i| usize::try_from(i).ok()).and_then(|i| r.get(i)) else { return -1 };
+    let Some((a, b)) = index.checked_sub(1).and_then(|i| usize::try_from(i).ok()).and_then(|i| char_ranges(s).nth(i)) else { return -1 };
     match std::str::from_utf8(&s[a..b]) {
         Ok(t) => t.chars().next().map_or(-1, |c| i64::from(u32::from(c))),
         Err(_) => i64::from(s[a]),
@@ -213,6 +216,51 @@ mod tests {
         assert_eq!(mid(&bad, 2, 2), [0xFF, 0xC3]);
         assert!(!is_valid(&bad));
         assert_eq!(codepoint(&bad, 2), 0xFF);
+    }
+
+    /// Every character's range listed up front: what the walking code must agree with.
+    fn listed(s: &[u8]) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut pos = 0;
+        for chunk in s.utf8_chunks() {
+            for (i, c) in chunk.valid().char_indices() {
+                out.push((pos + i, pos + i + c.len_utf8()));
+            }
+            pos += chunk.valid().len();
+            for _ in chunk.invalid() {
+                out.push((pos, pos + 1));
+                pos += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn walking_agrees_with_the_full_list() {
+        let texts: [&[u8]; 5] = [b"", "aé€😀b".as_bytes(), &[0xE2, 0x82, b'x', 0xF0, 0x9F, 0x98], &[0xFF, 0xFE, b'a'], "กข\u{301}".as_bytes()];
+        for s in texts {
+            let r = listed(s);
+            assert_eq!(char_ranges(s).collect::<Vec<_>>(), r);
+            assert_eq!(len(s), r.len());
+            for start in -1..=r.len() as i64 + 2 {
+                for count in -2..=r.len() as i64 + 2 {
+                    let first = (start.max(1) - 1) as usize;
+                    let want = if first >= r.len() || count == 0 {
+                        Vec::new()
+                    } else {
+                        let last = if count < 0 { r.len() } else { (first + count as usize).min(r.len()) };
+                        s[r[first].0..r[last - 1].1].to_vec()
+                    };
+                    assert_eq!(mid(s, start, count), want, "{s:?} {start} {count}");
+                }
+                assert_eq!(codepoint(s, start), r.get((start - 1).max(-1) as usize).map_or(-1, |&(a, b)| match std::str::from_utf8(&s[a..b]) {
+                    Ok(t) => i64::from(u32::from(t.chars().next().unwrap())),
+                    Err(_) => i64::from(s[a]),
+                }));
+            }
+            assert_eq!(mid(s, i64::MAX, i64::MAX), b"");
+            assert_eq!(mid(s, 1, i64::MAX), s);
+        }
     }
 
     #[test]

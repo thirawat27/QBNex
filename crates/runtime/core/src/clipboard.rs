@@ -20,6 +20,13 @@ pub struct Image {
 
 pub use platform::{get_image, get_text, set_image, set_text};
 
+/// Clipboard text up to its first NUL, or the whole block when it has none.
+#[cfg(any(windows, test))]
+fn until_nul<T: Copy + Default + PartialEq>(block: &[T]) -> &[T] {
+    let end = block.iter().position(|&c| c == T::default()).unwrap_or(block.len());
+    &block[..end]
+}
+
 #[cfg(windows)]
 mod platform {
     use super::Image;
@@ -116,20 +123,20 @@ mod platform {
                 if !h.is_null() {
                     let p = GlobalLock(h).cast::<u16>();
                     if !p.is_null() {
-                        let mut n = 0;
-                        while *p.add(n) != 0 {
-                            n += 1;
-                        }
-                        out = String::from_utf16_lossy(std::slice::from_raw_parts(p, n)).into_bytes();
+                        // the scan stops at the end of the block: another program may
+                        // put text there without the NUL, and reading on ran past it
+                        let block = std::slice::from_raw_parts(p, GlobalSize(h) / 2);
+                        out = String::from_utf16_lossy(super::until_nul(block)).into_bytes();
                         GlobalUnlock(h);
                     }
                 }
             } else if IsClipboardFormatAvailable(u32::from(CF_TEXT)) != 0 {
                 let h = GetClipboardData(u32::from(CF_TEXT));
                 if !h.is_null() {
-                    let p = GlobalLock(h).cast::<std::ffi::c_char>();
+                    let p = GlobalLock(h).cast::<u8>();
                     if !p.is_null() {
-                        out = std::ffi::CStr::from_ptr(p).to_bytes().to_vec();
+                        let block = std::slice::from_raw_parts(p, GlobalSize(h));
+                        out = super::until_nul(block).to_vec();
                         GlobalUnlock(h);
                     }
                 }
@@ -341,6 +348,14 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_text_stops_at_the_end_of_its_block() {
+        assert_eq!(until_nul(b"ab\0cd"), b"ab");
+        assert_eq!(until_nul(b"abc"), b"abc", "no NUL: the block's size ends it");
+        assert_eq!(until_nul::<u16>(&[0x41, 0x42]), &[0x41, 0x42]);
+        assert_eq!(until_nul::<u8>(&[]), b"");
+    }
 
     /// One test touches the real clipboard so nothing runs concurrently with
     /// it. The user's text is put back afterwards. Without a desktop session

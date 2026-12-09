@@ -56,7 +56,7 @@ impl Playback {
     }
 
     fn streamed(stream: Stream) -> Self {
-        let empty = Pcm { format: SampleFormat::F32, channels: 2, frames: 0, data: Vec::new() };
+        let empty = Pcm::new(SampleFormat::F32, 2, 0, Vec::new());
         let mut p = Playback::new(Arc::new(empty));
         p.stream = Some(Box::new(stream));
         p
@@ -713,7 +713,8 @@ impl Engine {
             mem_type |= 2;
         }
         Some(MemSound {
-            offset: pcm.data.as_ptr() as usize,
+            // the program may write here (_MEMPUT): the bytes allow changes behind the shared Arc
+            offset: pcm.data.as_mut_ptr() as usize,
             size: pcm.frames * pcm.bytes_per_frame(),
             element_size: pcm.bytes_per_frame(),
             mem_type,

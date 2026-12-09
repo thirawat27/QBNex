@@ -893,11 +893,52 @@ pub fn wait_key(timeout_ms: Option<u64>) -> bool {
 }
 
 /// `_CONSOLEINPUT`: waits for one console input event; 1 = key, 2 = mouse, 0 = other.
+/// On Linux and macOS the event is a key typed in the terminal (a terminal reports no
+/// key releases, and no mouse unless asked to); without a terminal, 1 at once, as on
+/// Windows without a console, so `DO: LOOP UNTIL _CONSOLEINPUT = 1` ends.
 pub fn console_input() -> i32 {
     #[cfg(windows)]
     return console_input_on(win::std(win::STD_INPUT_HANDLE));
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        if let Some(key) = super::keys::read_key(true) {
+            CONSOLE_KEY.store(key_scan_code(&key), std::sync::atomic::Ordering::Relaxed);
+        }
+        1
+    }
+    #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
     0
+}
+
+/// PC scan code of an INKEY$ value (US layout) for `_CINP`: `CHR$(0) + code` is the code
+/// itself; a character that no US key types gives 0.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn key_scan_code(key: &[u8]) -> i32 {
+    const ROWS: [(&[u8], &[u8], u8); 4] = [
+        (b"1234567890-=", b"!@#$%^&*()_+", 2),
+        (b"qwertyuiop[]", b"QWERTYUIOP{}", 16),
+        (b"asdfghjkl;'`", b"ASDFGHJKL:\"~", 30),
+        (b"\\zxcvbnm,./", b"|ZXCVBNM<>?", 43),
+    ];
+    let c = match key {
+        [0, code] => return i32::from(*code),
+        [c] => *c,
+        _ => return 0,
+    };
+    let c = match c {
+        27 => return 1,
+        8 => return 14,
+        9 => return 15,
+        13 => return 28,
+        b' ' => return 57,
+        1..=26 => b'a' + c - 1, // Ctrl + letter
+        _ => c,
+    };
+    ROWS.iter()
+        .find_map(|(plain, shifted, first)| {
+            plain.iter().chain(shifted.iter()).position(|&k| k == c).map(|i| i32::from(*first) + (i % plain.len()) as i32)
+        })
+        .unwrap_or(0)
 }
 
 /// [`console_input`] on handle `h`. When `h` is not a console (stdin redirected from a file
@@ -935,9 +976,6 @@ pub fn console_input_on(h: windows_sys::Win32::Foundation::HANDLE) -> i32 {
 
 /// `_CINP[(toggle)]`: last console key scan code (negative = released), then 0.
 pub fn cinp(mut toggle: i32, passed: i32) -> i32 {
-    if !cfg!(windows) {
-        return 0;
-    }
     let temp = CONSOLE_KEY.swap(0, std::sync::atomic::Ordering::Relaxed);
     if passed == 0 {
         toggle = 1;
@@ -947,6 +985,21 @@ pub fn cinp(mut toggle: i32, passed: i32) -> i32 {
     } else {
         -temp + 128
     }
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_keys_give_pc_scan_codes() {
+    assert_eq!(key_scan_code(b"a"), 0x1E);
+    assert_eq!(key_scan_code(b"A"), 0x1E);
+    assert_eq!(key_scan_code(b"1"), 2);
+    assert_eq!(key_scan_code(b"!"), 2);
+    assert_eq!(key_scan_code(b"/"), 53);
+    assert_eq!(key_scan_code(&[13]), 28);
+    assert_eq!(key_scan_code(&[27]), 1);
+    assert_eq!(key_scan_code(&[3]), 0x2E); // Ctrl+C
+    assert_eq!(key_scan_code(&[0, 72]), 72);
+    assert_eq!(key_scan_code("ก".as_bytes()), 0);
 }
 
 #[cfg(all(test, windows))]

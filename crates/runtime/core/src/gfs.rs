@@ -1949,8 +1949,11 @@ mod os {
     pub fn write_raw(s: &mut Slot, data: &[u8]) -> i32 {
         let Handle(Some(d), pos) = &mut s.os else { return -7 };
         let mut f = vfs::data(d);
-        let at = *pos as usize;
-        let end = at + data.len();
+        // usize is 32 bits here: a SEEK past 4 GiB cut to a small offset wrote over the start
+        // of the file, and an end past usize::MAX wrapped and panicked on the slice below.
+        let Some((at, end)) = usize::try_from(*pos).ok().and_then(|at| Some((at, at.checked_add(data.len())?))) else {
+            return -13; // "Disk full": no in-memory file is that large
+        };
         let len = f.bytes.len();
         if len < end {
             if f.bytes.try_reserve(end - len).is_err() {
@@ -1968,7 +1971,8 @@ mod os {
     fn take(s: &mut Slot, buf: &mut [u8]) -> Option<usize> {
         let Handle(Some(d), pos) = &mut s.os else { return None };
         let f = vfs::data(d);
-        let at = (*pos as usize).min(f.bytes.len());
+        // an offset past usize (SEEK beyond 4 GiB) is past the end, not cut to a small one
+        let at = usize::try_from(*pos).unwrap_or(usize::MAX).min(f.bytes.len());
         let n = buf.len().min(f.bytes.len() - at);
         buf[..n].copy_from_slice(&f.bytes[at..at + n]);
         *pos += n as u64;

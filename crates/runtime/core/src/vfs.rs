@@ -101,6 +101,15 @@ fn within(key: &str, dir: &str) -> bool {
     dir.is_empty() || key == dir || (key.len() > dir.len() && key.starts_with(dir) && key.as_bytes()[dir.len()] == b'/')
 }
 
+/// What `path` holds below its first `depth` folders, with the leading `/`; "" when
+/// it has no more than `depth` parts.
+fn below(path: &str, depth: usize) -> &str {
+    match depth.checked_sub(1) {
+        None => path,
+        Some(n) => path.match_indices('/').nth(n).map_or("", |(i, _)| &path[i..]),
+    }
+}
+
 impl Fs {
     pub const fn new() -> Fs {
         Fs { entries: BTreeMap::new(), cwd: String::new(), removed: BTreeSet::new() }
@@ -246,10 +255,13 @@ impl Fs {
             }
         }
         let moved: Vec<String> = self.entries.keys().filter(|k| within(k, &fkey)).cloned().collect();
-        let fpath_len = self.entries[&fkey].path.len();
+        // What follows the renamed folder is cut by folder count, not by byte length: an
+        // entry may spell the folder differently (KELVIN SIGN for "k" is 3 bytes, its key
+        // 1), and cutting at the byte length split a character and panicked.
+        let depth = fkey.split('/').count();
         for k in moved {
             let mut e = self.entries.remove(&k).expect("listed");
-            let new_path = format!("{tpath}{}", &e.path[fpath_len..]);
+            let new_path = format!("{tpath}{}", below(&e.path, depth));
             let old = std::mem::replace(&mut e.path, new_path);
             match &e.kind {
                 Kind::File(d) => {
@@ -266,7 +278,7 @@ impl Fs {
             self.entries.insert(nk, e);
         }
         if within(&key_of(&self.cwd), &fkey) {
-            let rest = self.cwd[fpath_len.min(self.cwd.len())..].to_string();
+            let rest = below(&self.cwd, depth).to_string();
             self.cwd = tpath + &rest;
         }
         Ok(())
@@ -454,6 +466,18 @@ mod tests {
         fs.put("DATA/Level1.dat", b"L1").unwrap();
         fs.put("readme.txt", b"hi").unwrap();
         fs
+    }
+
+    #[test]
+    fn rename_keeps_children_spelled_with_other_byte_lengths() {
+        let mut fs = Fs::new();
+        fs.mkdir(b"k").unwrap();
+        // KELVIN SIGN lowers to "k": the same folder, three bytes instead of one
+        fs.open("\u{212A}\\x.txt".as_bytes(), true, false).unwrap();
+        fs.chdir("\u{212A}".as_bytes()).unwrap();
+        fs.rename(b"\\k", b"\\z").unwrap();
+        assert!(fs.read(b"\\z\\x.txt").is_ok());
+        assert_eq!(fs.cwd(), "/z");
     }
 
     #[test]
