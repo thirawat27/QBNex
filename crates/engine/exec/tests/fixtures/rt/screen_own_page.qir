@@ -1,0 +1,83 @@
+QIR 1
+meta console
+global $__LONG_H i32
+global $__LONG_N i32
+global $__SINGLE_E f32
+datalabel L_EH
+func main
+line 2
+onerror L_EH
+line 3
+const.i32 %0 7
+const.i32 %1 0
+const.i32 %2 1
+const.i32 %3 0
+const.i32 %4 0
+const.i32 %5 13
+rt qbg_screen %0 %1 %2 %3 %4 %5
+line 4
+rt %6 func__dest
+store.i32 $__LONG_H %6
+line 5
+load.i32 %7 $__LONG_H
+const.i32 %8 0
+const.i32 %9 0
+const.i32 %10 0
+const.i32 %11 0
+const.i32 %12 1
+rt qbg_screen %7 %8 %9 %10 %11 %12
+line 6
+const.i32 %13 10
+const.i32 %14 10
+const.i32 %15 32
+const.i32 %16 1
+rt %17 func__newimage %13 %14 %15 %16
+store.i32 $__LONG_N %17
+line 7
+rt %18 func__console
+const.i32 %19 0
+rt sub__dest %18 %19
+line 8
+const.str %20 x657272
+const.i32 %21 0
+rt PRINTS %21 %20
+load.f32 %22 $__SINGLE_E
+rt %23 STR$.f32 %22
+const.str %24 x20
+concat %25 %23 %24
+const.i32 %26 0
+rt PRINTS %26 %25
+const.str %27 x73616D65
+const.i32 %28 0
+rt PRINTS %28 %27
+load.i32 %29 $__LONG_N
+load.i32 %30 $__LONG_H
+eq.i32 %31 %29 %30
+cvt.i64.i32 %32 %31
+rt %33 STR$.i64 %32
+const.str %34 x20
+concat %35 %33 %34
+const.i32 %36 0
+rt PRINTS %36 %35
+const.i32 %37 0
+rt PRINTNL %37
+line 9
+system
+label L_EH
+line 11
+rt %38 ERR
+cvt.f32.i32 %39 %38
+store.f32 $__SINGLE_E %39
+line 12
+resume next
+call SUB_QBNEX_TOPLEVEL_RUNTIME0
+end
+endfunc
+func SUB_QBNEX_TOPLEVEL_RUNTIME0
+label ~EXIT
+ret
+endfunc
+func SUB_VWATCH
+label ~EXIT
+ret
+endfunc

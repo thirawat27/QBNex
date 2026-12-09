@@ -995,9 +995,15 @@ impl Ins {
                 }
             }
             Raise { s } => f(O::N(s)),
-            MovS { d, s } | TakeS { d, s } => {
+            MovS { d, s } => {
                 f(O::S(d));
                 f(O::SK(s))
+            }
+            // the VM swaps two frame registers: the source is a register too (no
+            // constant or memory string), and it is left empty
+            TakeS { d, s } => {
+                f(O::S(d));
+                f(O::S(s))
             }
             GetGS { d, g } => {
                 f(O::S(d));
@@ -1440,7 +1446,9 @@ impl Module {
                         // values between them without looking)
                         let ok = match (a, p) {
                             (Arg::N(r), Slot::N(_)) => *r < f.n_num(),
-                            (Arg::S(r), Slot::S(_)) => self.sk_ok(f, *r),
+                            // a register or a constant: the VM reads it without the memory
+                            // form a string operand elsewhere may have
+                            (Arg::S(r), Slot::S(_)) => if r & K != 0 { ((r & !K) as usize) < self.kstr.len() } else { *r < f.n_str },
                             (Arg::SMove(r), Slot::S(_)) => *r < f.n_str,
                             (Arg::Ref(pl), s) => match (self.places.get(*pl as usize).map(|p| (p, p.ty())), s) {
                                 (Some((Place::A(_), _)), Slot::A(_)) => true,

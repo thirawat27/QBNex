@@ -405,9 +405,22 @@ impl Input {
     /// `_MOUSEPIPEOPEN`: a new queue that gets the mouse messages before the
     /// queues opened earlier; its handle.
     pub(crate) fn pipe_open(&mut self) -> i32 {
-        self.queues.push(MouseQueue::new(Some(self.first)));
-        self.first = self.queues.len() - 1;
-        self.queues.len() as i32
+        let q = MouseQueue::new(Some(self.first));
+        // the slot of a closed pipe is used again (nothing points at it any more:
+        // closing it moved the queues behind it): opening and closing pipes in a
+        // loop kept every closed one
+        let k = match self.queues.iter().position(|o| !o.open) {
+            Some(k) => {
+                self.queues[k] = q;
+                k
+            }
+            None => {
+                self.queues.push(q);
+                self.queues.len() - 1
+            }
+        };
+        self.first = k;
+        k as i32 + 1
     }
 
     /// `_MOUSEINPUTPIPE`: hands the current message of pipe `q` on to the queue behind it.
@@ -875,6 +888,28 @@ mod pads {
 #[cfg(test)]
 mod tests {
     use super::{cb_button, cb_key, cb_move, Ev, EVENTS, EVENT_BACKLOG, MOVE_BACKLOG};
+
+    #[test]
+    fn closed_mouse_pipes_are_reused() {
+        let mut inp = super::Input::default();
+        for _ in 0..1000 {
+            let h = inp.pipe_open();
+            assert_eq!(h, 2);
+            assert_eq!(inp.queue(i64::from(h), true).ok(), Some(1));
+            assert!(inp.pipe_close(1).is_ok());
+            assert!(inp.queue(i64::from(h), true).is_err());
+        }
+        assert_eq!(inp.queues.len(), 2);
+        // two pipes: closing the older one gives its slot to the next open
+        let (a, b) = (inp.pipe_open(), inp.pipe_open());
+        assert_eq!((a, b), (2, 3));
+        assert!(inp.pipe_close(1).is_ok());
+        assert_eq!(inp.pipe_open(), 2);
+        assert_eq!(inp.first, 1);
+        // the newest pipe passes its messages to the one opened before it
+        assert_eq!(inp.queues[1].child, Some(2));
+        assert_eq!(inp.queues[2].child, Some(0));
+    }
 
     #[test]
     fn unread_mouse_moves_are_merged_past_the_backlog() {

@@ -1,0 +1,19 @@
+QIR 1
+func main
+line 1
+const.i32 %0 986
+const.i32 %1 0
+const.i32 %2 0
+const.i32 %3 0
+rt sub_wait %0 %1 %2 %3
+call SUB_QBNEX_TOPLEVEL_RUNTIME0
+end
+endfunc
+func SUB_QBNEX_TOPLEVEL_RUNTIME0
+label ~EXIT
+ret
+endfunc
+func SUB_VWATCH
+label ~EXIT
+ret
+endfunc

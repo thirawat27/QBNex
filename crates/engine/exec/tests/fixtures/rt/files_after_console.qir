@@ -1,0 +1,110 @@
+QIR 1
+meta console only
+global $__STRING_A str
+global $__STRING_B str
+global $__STRING_C str
+global $__STRING_D str
+global $__STRING_E str
+global $__STRING_F str
+func main
+line 2
+const.i32 %0 0
+const.str %1 x
+const.str %2 x737472
+rt INPUTPROMPT.t %1 %0 %2
+rt %3 INPUTITEM.s %0
+store.str $__STRING_A %3
+line 3
+const.str %4 x7274696E2E747874
+const.i32 %5 1
+const.i32 %6 0
+const.i32 %7 2
+rt OPEN %4 %7 %5 %6
+line 4
+const.i32 %8 1
+const.str %9 x66726F6D66696C65
+rt PRINTS %8 %9
+rt PRINTNL %8
+line 5
+const.i32 %10 1
+const.str %11 x6C696E6532
+rt PRINTS %10 %11
+rt PRINTNL %10
+line 6
+const.i32 %12 1
+const.str %13 x78797A
+rt PRINTS %12 %13
+rt PRINTNL %12
+line 7
+const.i32 %14 1
+rt CLOSE %14
+line 8
+const.str %15 x7274696E2E747874
+const.i32 %16 1
+const.i32 %17 0
+const.i32 %18 1
+rt OPEN %15 %18 %16 %17
+line 9
+const.i32 %19 1
+rt %20 INPUTITEM.s %19
+store.str $__STRING_B %20
+line 10
+const.i32 %21 0
+const.str %22 x
+rt INPUTPROMPT %22 %21
+rt %23 LINEINPUT %21
+store.str $__STRING_C %23
+line 11
+const.i32 %24 1
+rt %25 LINEINPUT %24
+store.str $__STRING_D %25
+line 12
+const.i32 %26 1
+const.i32 %27 0
+rt %28 INPUT$ %26 %27
+store.str $__STRING_E %28
+line 13
+const.i32 %29 1
+const.i32 %30 1
+rt %31 INPUT$ %29 %30
+store.str $__STRING_F %31
+line 14
+const.i32 %32 1
+rt CLOSE %32
+line 15
+const.str %33 x5B
+const.i32 %34 0
+rt PRINTS %34 %33
+load.str %35 $__STRING_B
+const.i32 %36 0
+rt PRINTS %36 %35
+const.str %37 x5D5B
+const.i32 %38 0
+rt PRINTS %38 %37
+load.str %39 $__STRING_D
+const.i32 %40 0
+rt PRINTS %40 %39
+const.str %41 x5D5B
+const.i32 %42 0
+rt PRINTS %42 %41
+load.str %43 $__STRING_F
+const.i32 %44 0
+rt PRINTS %44 %43
+const.str %45 x5D
+const.i32 %46 0
+rt PRINTS %46 %45
+const.i32 %47 0
+rt PRINTNL %47
+line 16
+system
+call SUB_QBNEX_TOPLEVEL_RUNTIME0
+end
+endfunc
+func SUB_QBNEX_TOPLEVEL_RUNTIME0
+label ~EXIT
+ret
+endfunc
+func SUB_VWATCH
+label ~EXIT
+ret
+endfunc

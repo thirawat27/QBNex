@@ -397,7 +397,7 @@ pub(crate) fn present(d: &Display) {
     let frame = FRAME.fetch_add(1, Ordering::Relaxed);
     // SAFETY: the display page of a started screen is a live registry entry.
     let p = unsafe { &*d.display_page() };
-    let Some((mut px, w, h)) = compose(p, &d.fontwidth, &d.fontheight, frame & 8 != 0) else { return };
+    let Some((mut px, w, h)) = compose(p, d.display_index as i32, &d.fontwidth, &d.fontheight, frame & 8 != 0) else { return };
     // the _DRAW3D layer shown by _DISPLAY goes over the screen (a no-op without a GPU or a layer)
     qb_runtime::scene3d::compose(&mut px, w as u32, h as u32);
     frame_size(w, h);
@@ -414,7 +414,7 @@ pub(crate) fn pixels(d: &Display) -> Option<(Vec<u32>, usize, usize)> {
     let frame = FRAME.fetch_add(1, Ordering::Relaxed);
     // SAFETY: the display page of a started screen is a live registry entry.
     let p = unsafe { &*d.display_page() };
-    let r = compose(p, &d.fontwidth, &d.fontheight, frame & 8 != 0)?;
+    let r = compose(p, d.display_index as i32, &d.fontwidth, &d.fontheight, frame & 8 != 0)?;
     frame_size(r.1, r.2);
     Some(r)
 }
@@ -437,7 +437,7 @@ pub(crate) fn set_title(t: &[u8]) {
 
 /// The pixels a page shows: `(argb, width, height)`.
 /// `phase`: blink/cursor phase (`frame & 8`).
-pub(crate) fn compose(p: &ImgStruct, fontwidth: &[i32], fontheight: &[i32], phase: bool) -> Option<(Vec<u32>, usize, usize)> {
+pub(crate) fn compose(p: &ImgStruct, index: i32, fontwidth: &[i32], fontheight: &[i32], phase: bool) -> Option<(Vec<u32>, usize, usize)> {
     if p.offset.is_null() || p.width == 0 || p.height == 0 {
         return None;
     }
@@ -467,8 +467,10 @@ pub(crate) fn compose(p: &ImgStruct, fontwidth: &[i32], fontheight: &[i32], phas
     }
     // text page: builtin fonts 8/14/16 (+1 = double width); `_LOADFONT` fonts are drawn with 8x16
     let f = p.font as usize;
+    // (a `_LOADFONT` font's own size would only grow the frame: its glyphs are not
+    // drawn here, and a large one made every frame ask for gigabytes)
     let (fw, fh) = match (fontwidth.get(f), fontheight.get(f)) {
-        (Some(&x), Some(&y)) if x > 0 && y > 0 => (x as usize, y as usize),
+        (Some(&x), Some(&y)) if f < 32 && x > 0 && y > 0 => (x as usize, y as usize),
         _ => (8, 16),
     };
     let (glyphs, row0, grows): (&[u8], usize, usize) = match f {
@@ -514,7 +516,125 @@ pub(crate) fn compose(p: &ImgStruct, fontwidth: &[i32], fontheight: &[i32], phas
             }
         }
     }
+    // characters code page 437 cannot show (Thai, CJK, emoji) are byte 0 in the
+    // character plane and UTF-8 in the page's side table: drawn over their cells
+    // with a system font
+    if index >= 0 && qb_runtime::console::cells::has_content(index) {
+        for k in 0..w * h {
+            let span = qb_runtime::console::cells::span(index, k as i32);
+            if span == 0 {
+                // the second half of a wide character: the first half draws it
+                continue;
+            }
+            let text = qb_runtime::console::cells::content(index, k as i32);
+            if text.is_empty() {
+                continue;
+            }
+            let col = cells[2 * k + 1];
+            if blink && col & 128 != 0 && phase {
+                // the blink phase that shows only the background
+                continue;
+            }
+            let fg = pal(usize::from(col & 15));
+            let bg = pal(if blink { usize::from((col >> 4) & 7) } else { usize::from(col >> 4) });
+            let (x0, y0) = ((k % w) * fw, (k / w) * fh);
+            let cell_w = (fw * span.max(1) as usize).min(fw_ - x0);
+            // a base letter of code page 437 with a mark appended keeps its byte in
+            // the plane: the cluster replaces the glyph drawn from it
+            for y in 0..fh {
+                px[(y0 + y) * fw_ + x0..][..cell_w].fill(bg);
+            }
+            draw_unicode(&mut px, fw_, x0, y0, cell_w, fh, &String::from_utf8_lossy(&text), fg);
+        }
+    }
     Some((px, fw_, fh_))
+}
+
+/// System fonts with Thai, CJK and other scripts code page 437 lacks, in the
+/// order they are tried, loaded once per pixel height (`qb_runtime::font`
+/// handles; fonts that are not on this system are left out).
+fn unicode_fonts(height: usize) -> Vec<i32> {
+    static FONTS: Mutex<Vec<(usize, Vec<i32>)>> = Mutex::new(Vec::new());
+    let mut all = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, f)) = all.iter().find(|(h, _)| *h == height) {
+        return f.clone();
+    }
+    let files: Vec<std::path::PathBuf> = if cfg!(windows) {
+        let dir = std::env::var_os("WINDIR").map_or_else(|| std::path::PathBuf::from("C:\\Windows"), std::path::PathBuf::from).join("Fonts");
+        ["tahoma.ttf", "LeelawUI.ttf", "msgothic.ttc", "msyh.ttc", "malgun.ttf", "seguisym.ttf"].iter().map(|f| dir.join(f)).collect()
+    } else if cfg!(target_os = "macos") {
+        [
+            "/System/Library/Fonts/Supplemental/Tahoma.ttf",
+            "/System/Library/Fonts/Thonburi.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "/Library/Fonts/Arial Unicode.ttf",
+        ]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect()
+    } else {
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSansThai-Regular.ttf",
+            "/usr/share/fonts/truetype/tlwg/Garuda.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+            "/usr/share/fonts/truetype/unifont/unifont.ttf",
+        ]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect()
+    };
+    let px_height = i32::try_from(height).unwrap_or(16);
+    let fonts: Vec<i32> = files.iter().filter_map(|f| std::fs::read(f).ok()).map(|data| qb_runtime::font::load(&data, px_height, 0, 0)).filter(|&h| h > 0).collect();
+    all.push((height, fonts.clone()));
+    fonts
+}
+
+/// Whether font `f` has a glyph for `cp`: its bitmap differs from the one of a
+/// noncharacter (the font's "missing glyph" box). Kept per font and character.
+fn has_glyph(f: i32, cp: u32) -> bool {
+    static SEEN: Mutex<Option<std::collections::HashMap<(i32, u32), bool>>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = seen.get_or_insert_with(Default::default);
+    if let Some(&b) = seen.get(&(f, cp)) {
+        return b;
+    }
+    let missing = qb_runtime::font::render(f, &[0xFFFF], 1);
+    let b = match qb_runtime::font::render(f, &[cp], 1) {
+        Some(r) => missing.as_ref() != Some(&r) && r.data.iter().any(|&c| c != 0),
+        None => false,
+    };
+    seen.insert((f, cp), b);
+    b
+}
+
+/// Draws `text` (one cell's character with its combining marks) in colour `fg`
+/// into the `cw` x `ch` cell at (`x0`, `y0`) of the `stride`-wide frame `px`.
+#[allow(clippy::too_many_arguments)]
+fn draw_unicode(px: &mut [u32], stride: usize, x0: usize, y0: usize, cw: usize, ch: usize, text: &str, fg: u32) {
+    let cps: Vec<u32> = text.chars().map(u32::from).collect();
+    let Some(&base) = cps.first() else { return };
+    let fonts = unicode_fonts(ch);
+    let Some(&f) = fonts.iter().find(|&&f| has_glyph(f, base)) else { return };
+    let Some(r) = qb_runtime::font::render(f, &cps, 1) else { return };
+    let (rw, rh) = (r.w.max(0) as usize, r.h.max(0) as usize);
+    // centred in the cell, clipped to it
+    let dx = cw.saturating_sub(rw) / 2;
+    let sx = rw.saturating_sub(cw) / 2;
+    for y in 0..rh.min(ch) {
+        for x in 0..rw.min(cw) {
+            if r.data[y * rw + x + sx] != 0 {
+                px[(y0 + y) * stride + x0 + dx + x] = fg;
+            }
+        }
+    }
 }
 
 /// Scanlines of the text cursor (`LOCATE , , , start, stop`), with QB64's rules.
@@ -588,7 +708,7 @@ mod tests {
         p.cursor_firstvalue = 4;
         p.cursor_lastvalue = 4;
         let (w, h) = widths();
-        let (px, fw, fh) = compose(&p, &w, &h, true).unwrap();
+        let (px, fw, fh) = compose(&p, -1, &w, &h, true).unwrap();
         assert_eq!((fw, fh), (16, 16));
         // 'A' in 8x16: background row 0, some foreground pixels in the middle rows
         assert_eq!(px[0], 0xFF00_0001);
@@ -598,8 +718,51 @@ mod tests {
         assert!(px[14 * 16 + 8..14 * 16 + 16].iter().all(|&c| c == 0xFF00_0007));
         assert!(px[13 * 16 + 8..13 * 16 + 16].iter().all(|&c| c == 0xFF00_0000));
         // other phase: no cursor
-        let (px, ..) = compose(&p, &w, &h, false).unwrap();
+        let (px, ..) = compose(&p, -1, &w, &h, false).unwrap();
         assert!(px[14 * 16 + 8..14 * 16 + 16].iter().all(|&c| c == 0xFF00_0000));
+    }
+
+    #[test]
+    fn text_page_with_a_loaded_font_is_drawn_in_8x16_cells() {
+        let mut cells = vec![b'A', 0x07, b'B', 0x07];
+        let mut pal: Vec<u32> = (0..256).map(|i| 0xFF00_0000 | i as u32).collect();
+        let p = ImgStruct { width: 2, height: 1, font: 32, offset: cells.as_mut_ptr(), pal: pal.as_mut_ptr(), ..Default::default() };
+        let (mut w, mut h) = widths();
+        // a monospace _LOADFONT font of 1024x2048 pixels
+        w[32] = 1024;
+        h[32] = 2048;
+        let (px, fw, fh) = compose(&p, -1, &w, &h, false).unwrap();
+        assert_eq!((fw, fh, px.len()), (16, 16, 256));
+    }
+
+    /// Thai and CJK on a text page are byte 0 in the character plane with the
+    /// text in the page's side table: the frame shows them (where the system
+    /// has a font for them).
+    #[test]
+    fn text_page_draws_characters_of_the_side_table() {
+        use qb_runtime::console::cells;
+        if unicode_fonts(16).is_empty() {
+            eprintln!("no system font for Thai or CJK here, skipped");
+            return;
+        }
+        // an image number no other test uses
+        let index = 7001;
+        cells::init(index, 3);
+        cells::store(index, 0, 0x0E01, 1); // THAI CHARACTER KO KAI
+        cells::store(index, 1, 0x4E00, 2); // CJK "one", two cells wide
+        let mut plane = vec![0u8, 0x07, 0, 0x07, 0, 0x07];
+        let mut pal: Vec<u32> = (0..256).map(|i| 0xFF00_0000 | i as u32).collect();
+        let p = ImgStruct { width: 3, height: 1, font: 16, offset: plane.as_mut_ptr(), pal: pal.as_mut_ptr(), ..Default::default() };
+        let (w, h) = widths();
+        let (plain, ..) = compose(&p, -1, &w, &h, false).unwrap();
+        assert!(plain.iter().all(|&c| c == 0xFF00_0000));
+        let (px, fw, _) = compose(&p, index, &w, &h, false).unwrap();
+        let fg_in = |from: usize, to: usize| (0..16).any(|y| px[y * fw + from..y * fw + to].contains(&0xFF00_0007));
+        let thai = unicode_fonts(16).iter().any(|&f| has_glyph(f, 0x0E01));
+        let cjk = unicode_fonts(16).iter().any(|&f| has_glyph(f, 0x4E00));
+        assert_eq!(fg_in(0, 8), thai);
+        assert_eq!(fg_in(8, 24), cjk);
+        cells::release(index);
     }
 
     #[test]
@@ -608,12 +771,12 @@ mod tests {
         let mut pal: Vec<u32> = (0..256).map(|i| 0xFF00_0000 | (i as u32) << 8).collect();
         let p = ImgStruct { width: 2, height: 2, compatible_mode: 13, bytes_per_pixel: 1, offset: data.as_mut_ptr(), pal: pal.as_mut_ptr(), ..Default::default() };
         let (w, h) = widths();
-        let (px, fw, fh) = compose(&p, &w, &h, false).unwrap();
+        let (px, fw, fh) = compose(&p, -1, &w, &h, false).unwrap();
         assert_eq!((fw, fh), (2, 2));
         assert_eq!(px, vec![0xFF00_0100, 0xFF00_0200, 0xFF00_0300, 0xFF00_0000]);
         let mut d32 = vec![0x1122_3344u32, 5, 6, 7];
         let p = ImgStruct { width: 2, height: 2, compatible_mode: 32, bytes_per_pixel: 4, offset: d32.as_mut_ptr() as *mut u8, ..Default::default() };
-        assert_eq!(compose(&p, &w, &h, false).unwrap().0, d32);
+        assert_eq!(compose(&p, -1, &w, &h, false).unwrap().0, d32);
     }
 
     #[test]

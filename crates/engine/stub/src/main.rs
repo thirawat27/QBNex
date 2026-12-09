@@ -16,6 +16,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
+use std::time::Duration;
 
 use qb_payload::PackedRunner;
 
@@ -134,7 +135,16 @@ fn store(dir: &Path, name: &str, runner: &[u8]) -> std::io::Result<PathBuf> {
     // on the disk before it gets its name: later starts check the cached runner by
     // its size and first bytes only, and a power cut after the rename could leave a
     // file of the right size whose bytes were never written
-    let written = o.open(&tmp).and_then(|mut w| {
+    // A file of this name is left over from a killed start whose process id the system
+    // has since given to this one (no live process shares it): it goes.
+    let file = match o.open(&tmp) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&tmp);
+            o.open(&tmp)
+        }
+        r => r,
+    };
+    let written = file.and_then(|mut w| {
         w.write_all(runner)?;
         w.sync_all()
     });
@@ -150,6 +160,65 @@ fn store(dir: &Path, name: &str, runner: &[u8]) -> std::io::Result<PathBuf> {
             // replace a runner that is running)
             if cached_runner_ok(&path, runner.len() as u64) { Ok(path) } else { Err(e) }
         }
+    }
+}
+
+/// A runner build that has not been written for this long is taken out of the cache
+/// when another build is unpacked there. A program that still needs it unpacks it again.
+const STALE_RUNNER: Duration = Duration::from_secs(30 * 24 * 3600);
+/// A half-written runner (`<name>.<pid>.tmp`) left by a start that was killed. A start
+/// writing one now is seconds old.
+const STALE_TMP: Duration = Duration::from_secs(3600);
+
+/// The runner build id in a cache entry name: `qb-exec-<16 hex>[-gui]` followed by
+/// `suffix` (the executable suffix, or `.d` for a folder of named links).
+fn runner_id_of<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
+    let rest = name.strip_prefix("qb-exec-")?.strip_suffix(suffix)?;
+    let (id, kind) = rest.split_at_checked(16)?;
+    (id.bytes().all(|b| b.is_ascii_hexdigit()) && matches!(kind, "" | "-gui")).then_some(id)
+}
+
+/// Clears the cache of what nobody will use: half-written runners left by a killed
+/// start, and runners of other builds (with their folders of named links) unused for
+/// [`STALE_RUNNER`]. Without this every QBNex update leaves megabytes behind for good.
+/// Runs only after a new runner was unpacked, which is rare. A file that cannot be
+/// removed (Windows refuses one that is running) is left for a later sweep; on Linux and
+/// macOS a running runner keeps its bytes after its name is gone.
+fn sweep(dir: &Path, keep: &str, now: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut folders = Vec::new();
+    for e in entries.flatten() {
+        let Ok(name) = e.file_name().into_string() else { continue };
+        let Ok(meta) = e.metadata() else { continue };
+        let age = meta.modified().ok().and_then(|m| now.duration_since(m).ok()).unwrap_or(Duration::ZERO);
+        if meta.is_dir() {
+            if runner_id_of(&name, ".d").is_some_and(|id| id != keep) {
+                folders.push(name);
+            }
+        } else if !meta.is_file() {
+            continue;
+        } else if name.starts_with("qb-exec-") && name.ends_with(".tmp") {
+            if age >= STALE_TMP {
+                let _ = std::fs::remove_file(e.path());
+            }
+        } else if runner_id_of(&name, std::env::consts::EXE_SUFFIX).is_some_and(|id| id != keep) && age >= STALE_RUNNER {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    // a folder of links goes once its runner is gone
+    for name in folders {
+        let base = &name[..name.len() - 2];
+        if dir.join(format!("{base}{}", std::env::consts::EXE_SUFFIX)).exists() {
+            continue;
+        }
+        let d = dir.join(&name);
+        if let Ok(links) = std::fs::read_dir(&d) {
+            for l in links.flatten() {
+                let _ = std::fs::remove_file(l.path());
+            }
+        }
+        // fails while a link is still running (Windows): kept until a later sweep
+        let _ = std::fs::remove_dir(&d);
     }
 }
 
@@ -224,7 +293,12 @@ fn main() {
         None => {
             let bytes = unpack(&mut f, &packed, subsystem).unwrap_or_else(|e| fail(gui, &e));
             match cache_root().map(|d| store(&d, &name, &bytes)) {
-                Some(Ok(p)) => p,
+                Some(Ok(p)) => {
+                    if let Some(d) = p.parent() {
+                        sweep(d, &format!("{:016x}", packed.id), std::time::SystemTime::now());
+                    }
+                    p
+                }
                 // no writable cache: a folder of this run only
                 _ => {
                     let dir = private_dir().unwrap_or_else(|| fail(gui, "cannot write the runner to a cache or temporary folder"));
@@ -315,7 +389,82 @@ fn launch(runner: &Path, me: &Path, gui: bool, private: Option<&Path>) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::{cached_runner_ok, executable_header, store};
+    use super::{cached_runner_ok, executable_header, runner_id_of, store, sweep, STALE_RUNNER};
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn runner_names() {
+        let exe = std::env::consts::EXE_SUFFIX;
+        assert_eq!(runner_id_of(&format!("qb-exec-0123456789abcdef{exe}"), exe), Some("0123456789abcdef"));
+        assert_eq!(runner_id_of(&format!("qb-exec-0123456789abcdef-gui{exe}"), exe), Some("0123456789abcdef"));
+        assert_eq!(runner_id_of("qb-exec-0123456789abcdef-gui.d", ".d"), Some("0123456789abcdef"));
+        assert_eq!(runner_id_of(&format!("qb-exec-0123456789abcdeX{exe}"), exe), None);
+        assert_eq!(runner_id_of(&format!("qb-exec-0123{exe}"), exe), None);
+        assert_eq!(runner_id_of(&format!("qb-exec-0123456789abcdef-x{exe}"), exe), None);
+        assert_eq!(runner_id_of("notes.txt", exe), None);
+    }
+
+    /// Old builds and leftovers go; the current build, recent builds, a start writing
+    /// now and files that are not the cache's stay.
+    #[test]
+    fn sweep_clears_only_what_nobody_uses() {
+        let d = std::env::temp_dir().join(format!("qb_stub_sweep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let exe = std::env::consts::EXE_SUFFIX;
+        let cur = "1111111111111111";
+        let (old, recent) = ("2222222222222222", "3333333333333333");
+        let write = |name: &str, age: Duration| {
+            let p = d.join(name);
+            std::fs::write(&p, b"x").unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+            f.set_modified(SystemTime::now() - age).unwrap();
+        };
+        let ancient = STALE_RUNNER + Duration::from_secs(3600);
+        write(&format!("qb-exec-{cur}{exe}"), ancient);
+        write(&format!("qb-exec-{cur}-gui{exe}"), ancient);
+        write(&format!("qb-exec-{old}{exe}"), ancient);
+        write(&format!("qb-exec-{old}-gui{exe}"), ancient);
+        write(&format!("qb-exec-{recent}{exe}"), Duration::from_secs(60));
+        write(&format!("qb-exec-{cur}{exe}.77.tmp"), Duration::from_secs(5 * 3600));
+        write(&format!("qb-exec-{cur}{exe}.78.tmp"), Duration::from_secs(1));
+        write("unrelated.dat", ancient);
+        std::fs::create_dir_all(d.join(format!("qb-exec-{old}.d"))).unwrap();
+        std::fs::write(d.join(format!("qb-exec-{old}.d")).join(format!("game{exe}")), b"x").unwrap();
+        std::fs::create_dir_all(d.join(format!("qb-exec-{recent}.d"))).unwrap();
+        std::fs::create_dir_all(d.join(format!("qb-exec-{cur}.d"))).unwrap();
+
+        sweep(&d, cur, SystemTime::now());
+        let mut left: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        let mut want = vec![
+            format!("qb-exec-{cur}{exe}"),
+            format!("qb-exec-{cur}-gui{exe}"),
+            format!("qb-exec-{recent}{exe}"),
+            format!("qb-exec-{cur}{exe}.78.tmp"),
+            "unrelated.dat".to_string(),
+            format!("qb-exec-{recent}.d"),
+            format!("qb-exec-{cur}.d"),
+        ];
+        want.sort();
+        assert_eq!(left, want);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A leftover temporary file under this process id does not stop the runner
+    /// from going into the cache.
+    #[test]
+    fn store_replaces_a_leftover_of_the_same_process_id() {
+        let d = std::env::temp_dir().join(format!("qb_stub_tmp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(format!("r.{}.tmp", std::process::id())), b"half").unwrap();
+        let mut runner = b"MZ".to_vec();
+        runner.resize(100, 1);
+        let p = store(&d, "r", &runner).unwrap();
+        assert!(cached_runner_ok(&p, 100));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn executable_headers_of_every_system() {

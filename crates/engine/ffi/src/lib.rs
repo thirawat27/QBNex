@@ -174,14 +174,37 @@ impl std::error::Error for CallError {}
 /// Converts an argument to the 64-bit register image of its declared type
 /// (`F80`: use [`encode`]).
 fn arg_bits(ty: Ty, v: Value, i: usize) -> Result<u64, CallError> {
+    // QB passes the value converted to the parameter type; accept it. A float goes
+    // straight to the parameter's own type (rounded, held to its range): through i64
+    // first, 2^63 and up given to an unsigned 64-bit parameter stuck at i64::MAX, and a
+    // negative one given to a narrow unsigned parameter wrapped around to a large number.
+    let rounded = match v {
+        Value::F32(x) => Some(f64::from(x).round_ties_even()),
+        Value::F64(x) => Some(x.round_ties_even()),
+        Value::F80(x) => Some(x.to_f64().round_ties_even()),
+        Value::I(_) | Value::U(_) | Value::Ptr(_) | Value::Void => None,
+    };
+    if let Some(r) = rounded {
+        return Ok(match ty {
+            Ty::Void => return Err(CallError::VoidArgument(i)),
+            Ty::I8 => r as i8 as i64 as u64,
+            Ty::U8 => u64::from(r as u8),
+            Ty::I16 => r as i16 as i64 as u64,
+            Ty::U16 => u64::from(r as u16),
+            Ty::I32 => r as i32 as i64 as u64,
+            Ty::U32 => u64::from(r as u32),
+            Ty::I64 | Ty::Ptr => r as i64 as u64,
+            Ty::U64 => r as u64,
+            // a float parameter keeps the value as it is, not rounded
+            Ty::F32 => (float(v, i)? as f32).to_bits() as u64,
+            Ty::F64 | Ty::F80 => float(v, i)?.to_bits(),
+        });
+    }
+    // integers keep C's conversion: the low bits of the value
     let int = |v: Value| -> Result<u64, CallError> {
         match v {
             Value::I(_) | Value::U(_) | Value::Ptr(_) => Ok(v.bits()),
-            // QB passes the value converted to the parameter type; accept it.
-            Value::F32(x) => Ok((x as f64).round_ties_even() as i64 as u64),
-            Value::F64(x) => Ok(x.round_ties_even() as i64 as u64),
-            Value::F80(x) => Ok(x.to_f64().round_ties_even() as i64 as u64),
-            Value::Void => Err(CallError::Mismatch(i)),
+            _ => Err(CallError::Mismatch(i)),
         }
     };
     Ok(match ty {
@@ -326,6 +349,24 @@ mod tests {
         assert_eq!(arg_bits(Ty::F32, Value::I(3), 0).unwrap(), 3.0f32.to_bits() as u64);
         assert_eq!(arg_bits(Ty::F64, Value::Ptr(1), 0), Err(CallError::Mismatch(0)));
         assert_eq!(arg_bits(Ty::Void, Value::I(1), 4), Err(CallError::VoidArgument(4)));
+    }
+
+    #[test]
+    fn float_arguments_convert_to_the_parameter_type() {
+        // 2^63 and above fit an unsigned 64-bit parameter
+        assert_eq!(arg_bits(Ty::U64, Value::F64(1.5 * 2f64.powi(63)), 0).unwrap(), 3 << 62);
+        assert_eq!(arg_bits(Ty::U64, Value::F64(2f64.powi(64)), 0).unwrap(), u64::MAX);
+        // below the range of an unsigned parameter is 0, not a wrapped large number
+        assert_eq!(arg_bits(Ty::U8, Value::F64(-1.0), 0).unwrap(), 0);
+        assert_eq!(arg_bits(Ty::U32, Value::F32(-5.0), 0).unwrap(), 0);
+        assert_eq!(arg_bits(Ty::U16, Value::F64(70000.0), 0).unwrap(), 0xFFFF);
+        assert_eq!(arg_bits(Ty::I8, Value::F64(-300.0), 0).unwrap(), (-128i64) as u64);
+        assert_eq!(arg_bits(Ty::I64, Value::F64(-2.5), 0).unwrap(), (-2i64) as u64);
+        assert_eq!(arg_bits(Ty::U64, Value::F64(f64::NAN), 0).unwrap(), 0);
+        // a float parameter is not rounded
+        assert_eq!(arg_bits(Ty::F64, Value::F64(2.5), 0).unwrap(), 2.5f64.to_bits());
+        assert_eq!(arg_bits(Ty::U8, Value::Void, 2), Err(CallError::Mismatch(2)));
+        assert_eq!(arg_bits(Ty::F64, Value::Void, 2), Err(CallError::Mismatch(2)));
     }
 
     #[test]

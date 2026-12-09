@@ -3059,7 +3059,8 @@ impl<'m, 'o> Vm<'m, 'o> {
                 }
                 Ins::BoundM { d, a, dim, upper } => {
                     let v = tryc!(self.mem.bound(r!(a), ri!(dim), upper));
-                    seti!(d, v)
+                    // LBOUND/UBOUND are LONG (a 32-bit QIR register), as in register mode
+                    seti!(d, v as i32 as i64)
                 }
                 Ins::EraseM { a } => {
                     self.mem.keep_freed = self.frames.len() > 1;

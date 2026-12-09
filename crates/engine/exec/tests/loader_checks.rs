@@ -40,3 +40,41 @@ fn memory_variable_index_is_validated() {
     }
     assert!(m.validate().unwrap_err().contains("memory variable"));
 }
+
+const SUBS: &str = include_str!("fixtures/corpus/control_subs_functions.qir");
+
+/// `take.s` swaps two frame registers: a module-level or memory string as its
+/// source is refused before running, not a panic of the VM.
+#[test]
+fn take_s_needs_a_register_source() {
+    use qb_exec::bytecode::{GS, M};
+    let mut m = qb_exec::compile(SUBS).unwrap();
+    assert!(m.funcs[0].n_str >= 1);
+    let main = m.funcs[0].entry as usize;
+    for s in [GS, M] {
+        m.code[main] = Ins::TakeS { d: 0, s };
+        assert!(m.validate().is_err(), "take.s with source {s:#x} accepted");
+    }
+}
+
+/// A BYVAL string argument is read as a register or a constant only.
+#[test]
+fn string_argument_needs_a_register_or_constant() {
+    use qb_exec::bytecode::{Arg, M, Slot};
+    let mut m = qb_exec::compile(SUBS).unwrap();
+    let (c, j) = m
+        .calls
+        .iter()
+        .enumerate()
+        .find_map(|(c, d)| {
+            let f = m.code.iter().find_map(|i| match *i {
+                Ins::Call { f, desc } if desc as usize == c => Some(f),
+                _ => None,
+            })?;
+            let j = m.funcs[f as usize].params.iter().position(|p| matches!(p, Slot::S(_)))?;
+            (j < d.args.len()).then_some((c, j))
+        })
+        .expect("a call with a string parameter");
+    m.calls[c].args[j] = Arg::S(M);
+    assert!(m.validate().is_err());
+}

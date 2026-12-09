@@ -1,0 +1,11 @@
+$CONSOLE:ONLY
+DIM a(3) AS INTEGER
+x = PEEK(0)
+a(1) = 5
+DEF SEG = VARSEG(a(1))
+p = VARPTR(a(1))
+a(1) = 7
+PRINT PEEK(p)
+POKE p, 9
+PRINT a(1)
+SYSTEM

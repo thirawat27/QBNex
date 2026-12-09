@@ -1,0 +1,62 @@
+QIR 1
+meta console only
+global $__LONG_H i32
+global $__LONG_H2 i32
+func main
+line 2
+const.str %0 x72746E65742E747874
+const.i32 %1 1
+const.i32 %2 0
+const.i32 %3 2
+rt OPEN %0 %3 %1 %2
+line 3
+const.i32 %4 1
+rt CLOSE %4
+line 4
+const.str %5 x5443502F49503A3437333231
+rt %6 _OPENHOST %5
+store.i32 $__LONG_H %6
+line 5
+load.i32 %7 $__LONG_H
+const.i32 %8 0
+ne.i32 %9 %7 %8
+cvt.i64.i32 %10 %9
+rt %11 STR$.i64 %10
+const.str %12 x20
+concat %13 %11 %12
+const.i32 %14 0
+rt PRINTS %14 %13
+const.i32 %15 0
+rt PRINTNL %15
+line 6
+load.i32 %16 $__LONG_H
+rt CLOSE %16
+line 7
+const.str %17 x5443502F49503A3437333231
+rt %18 _OPENHOST %17
+store.i32 $__LONG_H2 %18
+line 8
+load.i32 %19 $__LONG_H2
+const.i32 %20 0
+ne.i32 %21 %19 %20
+cvt.i64.i32 %22 %21
+rt %23 STR$.i64 %22
+const.str %24 x20
+concat %25 %23 %24
+const.i32 %26 0
+rt PRINTS %26 %25
+const.i32 %27 0
+rt PRINTNL %27
+line 9
+system
+call SUB_QBNEX_TOPLEVEL_RUNTIME0
+end
+endfunc
+func SUB_QBNEX_TOPLEVEL_RUNTIME0
+label ~EXIT
+ret
+endfunc
+func SUB_VWATCH
+label ~EXIT
+ret
+endfunc

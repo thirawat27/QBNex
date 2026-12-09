@@ -250,16 +250,23 @@ fn num(t: IT, bits: u64) -> Value {
     }
 }
 
+/// The first [`MAX_ELEMS`] elements of row-major `v` in column-major order.
+fn pick<T>(v: &[T], dims: &[(i64, i64)], f: impl Fn(&T) -> Value) -> Vec<Value> {
+    (0..v.len().min(MAX_ELEMS)).map(|p| f(&v[super::row_major(dims, p)])).collect()
+}
+
 fn reg_array(a: &Arr) -> Value {
     let total: u64 = a.dims.iter().map(|(lo, hi)| (hi - lo + 1) as u64).product();
-    let take = |n: usize| n.min(MAX_ELEMS);
+    // `Value::Array` lists the first subscript fastest (as memory mode stores
+    // arrays); register arrays are row-major, so each position is mapped
+    let dims = &a.dims;
     let elems: Vec<Value> = match &a.data {
-        ArrData::I16(v) => v[..take(v.len())].iter().map(|&x| Value::Int(i64::from(x))).collect(),
-        ArrData::I32(v) => v[..take(v.len())].iter().map(|&x| Value::Int(i64::from(x))).collect(),
-        ArrData::I64(v) => v[..take(v.len())].iter().map(|&x| Value::Int(x)).collect(),
-        ArrData::F32(v) => v[..take(v.len())].iter().map(|&x| Value::Single(x)).collect(),
-        ArrData::F64(v) => v[..take(v.len())].iter().map(|&x| Value::Double(x)).collect(),
-        ArrData::Str(v) => v[..take(v.len())].iter().map(|x| Value::Str(x.clone())).collect(),
+        ArrData::I16(v) => pick(v, dims, |&x| Value::Int(i64::from(x))),
+        ArrData::I32(v) => pick(v, dims, |&x| Value::Int(i64::from(x))),
+        ArrData::I64(v) => pick(v, dims, |&x| Value::Int(x)),
+        ArrData::F32(v) => pick(v, dims, |&x| Value::Single(x)),
+        ArrData::F64(v) => pick(v, dims, |&x| Value::Double(x)),
+        ArrData::Str(v) => pick(v, dims, |x| Value::Str(x.clone())),
     };
     Value::Array { dims: a.dims.clone(), elems, total }
 }
@@ -511,5 +518,16 @@ mod tests {
         assert_eq!((dims.as_slice(), *total), (&[(0, 2)][..], 3));
         let Value::Udt { fields: p1, .. } = &elems[1] else { panic!() };
         assert_eq!(p1[0].1, Value::Int(42));
+    }
+
+    /// A register-mode `DIM a(1, 2)` lists its elements first subscript fastest,
+    /// like a memory-mode array, though it stores them row-major.
+    #[test]
+    fn register_array_elements_first_subscript_fastest() {
+        // a(i, j) = 10 * i + j, row-major
+        let a = Arr::with_data(vec![(0, 1), (0, 2)], ArrData::I16(vec![0, 1, 2, 10, 11, 12]));
+        let Value::Array { elems, total, .. } = reg_array(&a) else { panic!() };
+        assert_eq!(total, 6);
+        assert_eq!(elems, [0, 10, 1, 11, 2, 12].map(Value::Int).to_vec());
     }
 }

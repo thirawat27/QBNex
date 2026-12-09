@@ -47,7 +47,12 @@ pub(crate) struct Mem {
     pub(crate) keep_freed: bool,
     /// `OPTION BASE`: lower bound of an array used without DIM
     pub(crate) option_base: i64,
-    retired: Vec<Vec<u8>>,
+    /// Bytes of arrays freed while a SUB/FUNCTION was active (see `keep_freed`), and
+    /// whether they hold string handles. Those handles stay allocated until the
+    /// bytes are dropped: a parameter that points into the bytes is a string slot
+    /// of its own, and a handle given back early went to the next new string, so
+    /// storing through the parameter overwrote that other string.
+    retired: Vec<(Vec<u8>, bool)>,
     /// Storage of freed variables, by size (`VAR_POOL_MAX` bytes at most): `new_var`
     /// takes it zeroed instead of a new allocation. Every SUB/FUNCTION call creates
     /// the memory-backed variables of its frame (BYREF arguments, TYPE locals) and
@@ -79,6 +84,21 @@ const VAR_POOL_PER_SIZE: usize = 64;
 pub(crate) const ARR_TAG: u64 = 1 << 63;
 
 type R<T> = Result<T, i32>;
+
+/// `n` (> 0) zero bytes, or None when the system has not the room: `vec![0; n]`
+/// ends the process instead, so DIM of a large array on a small machine could not
+/// be caught with ON ERROR. Zeroed allocation keeps the pages untouched until used.
+fn zeroed(n: usize) -> Option<Vec<u8>> {
+    let layout = std::alloc::Layout::array::<u8>(n).ok().filter(|l| l.size() > 0)?;
+    // SAFETY: the layout has a nonzero size
+    let p = unsafe { std::alloc::alloc_zeroed(layout) };
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: `p` comes from the global allocator with the layout of `n` bytes of
+    // alignment 1, and all `n` bytes are initialized (zero)
+    Some(unsafe { Vec::from_raw_parts(p, n, n) })
+}
 
 impl Mem {
     pub(crate) fn new() -> Mem {
@@ -182,22 +202,27 @@ impl Mem {
             && let Some(Block::Bytes { data, strs }) = self.blocks.get_mut(i as usize)
         {
             let (bytes, strs) = (std::mem::take(data), *strs);
-            if strs {
-                for c in bytes.as_chunks::<8>().0 {
-                    self.free_str(u64::from_le_bytes(*c));
-                }
-            }
             self.blocks[i as usize] = Block::Free;
             self.free_blocks.push(i);
-            self.retire(bytes);
+            self.retire(bytes, strs);
             return;
         }
         self.free(i);
     }
 
-    fn retire(&mut self, bytes: Vec<u8>) {
+    /// Keeps the bytes of a freed array while a SUB/FUNCTION is active (with the
+    /// string handles in them, see `retired`); otherwise frees them now.
+    fn retire(&mut self, bytes: Vec<u8>, strs: bool) {
         if self.keep_freed && !bytes.is_empty() {
-            self.retired.push(bytes);
+            self.retired.push((bytes, strs));
+        } else if strs {
+            self.free_handles(&bytes);
+        }
+    }
+
+    fn free_handles(&mut self, bytes: &[u8]) {
+        for c in bytes.as_chunks::<8>().0 {
+            self.free_str(u64::from_le_bytes(*c));
         }
     }
 
@@ -206,12 +231,17 @@ impl Mem {
     }
 
     /// Frees the retired array bytes for which `live(first address, end address)`
-    /// is false.
+    /// is false, with the strings they hold.
     pub(crate) fn prune_retired(&mut self, live: impl Fn(u64, u64) -> bool) {
-        self.retired.retain(|b| {
+        let all = std::mem::take(&mut self.retired);
+        for (b, strs) in all {
             let lo = b.as_ptr() as u64;
-            live(lo, lo + b.len() as u64)
-        });
+            if live(lo, lo + b.len() as u64) {
+                self.retired.push((b, strs));
+            } else if strs {
+                self.free_handles(&b);
+            }
+        }
     }
 
     fn free_str(&mut self, h: u64) {
@@ -469,31 +499,31 @@ impl Mem {
             (a.esize, a.strs, a.data.take(), std::mem::take(&mut a.dims))
         };
         let total = n.saturating_mul(u64::from(esize));
-        if total > (1 << 31) {
+        // at least one byte: element addresses of an array of a 0-byte TYPE point
+        // into a real block (an empty Vec has none, only a dangling address)
+        let data = if total > (1 << 31) { None } else { zeroed((total as usize).max(1)) };
+        let Some(mut data) = data else {
             if let Ok(a) = self.arr(desc) {
                 a.data = old;
                 a.dims = olddims;
             }
             return Err(code::OUT_OF_MEMORY);
-        }
-        // at least one byte: element addresses of an array of a 0-byte TYPE point
-        // into a real block (an empty Vec has none, only a dangling address)
-        let mut data = vec![0; (total as usize).max(1)];
+        };
         if kind == DimMode::RedimPreserve {
             if let Some(ob) = old {
-                let od = match std::mem::replace(&mut self.blocks[ob as usize], Block::Bytes { data: vec![], strs: false }) {
+                let mut od = match std::mem::replace(&mut self.blocks[ob as usize], Block::Bytes { data: vec![], strs: false }) {
                     Block::Bytes { data, .. } => data,
                     _ => vec![],
                 };
                 let k = od.len().min(data.len());
                 data[..k].copy_from_slice(&od[..k]);
                 if strs {
-                    for c in od[k..].as_chunks::<8>().0 {
-                        self.free_str(u64::from_le_bytes(*c));
-                    }
+                    // the kept strings belong to the new array now; the old bytes keep
+                    // only the handles of the elements cut off
+                    od[..k].fill(0);
                 }
                 self.free(ob);
-                self.retire(od);
+                self.retire(od, strs);
             }
         } else if let Some(ob) = old {
             self.free_data(ob);
@@ -671,5 +701,32 @@ mod tests {
             m.new_str(b"y");
         }
         assert_eq!(m.kept_str_bytes, 0);
+    }
+
+    /// Storage the system cannot give is None (error 7 for DIM), not the end of the process.
+    #[test]
+    fn zeroed_storage_reports_failure() {
+        assert_eq!(zeroed(16), Some(vec![0; 16]));
+        assert_eq!(zeroed(isize::MAX as usize), None);
+    }
+
+    /// Retired string bytes keep their handles until they are pruned, then give them back.
+    #[test]
+    fn retired_string_handles_are_freed_when_pruned() {
+        let mut m = Mem::new();
+        let (desc, _) = m.new_var(&MVar { size: 8, strs: true, array: true });
+        m.dim(desc, DimMode::Redim, vec![(0, 3)]).unwrap();
+        let p = m.aaddr(desc, &[3]).unwrap();
+        m.st_str(p, b"old").unwrap();
+        m.keep_freed = true;
+        m.dim(desc, DimMode::RedimPreserve, vec![(0, 1)]).unwrap();
+        // the cut-off element still has its own string, which a new one does not take
+        let q = m.aaddr(desc, &[0]).unwrap();
+        m.st_str(q, b"new").unwrap();
+        assert_eq!(m.ld_str(p).unwrap(), b"old");
+        m.keep_freed = false;
+        let before = m.free_strs.len();
+        m.prune_retired(|_, _| false);
+        assert_eq!(m.free_strs.len(), before + 1);
     }
 }

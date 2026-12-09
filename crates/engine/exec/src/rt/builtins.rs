@@ -748,22 +748,38 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &'static str, a: Vec<V>) -> 
 /// Stage of [`call_from`] after the modules: `call_main` and the cases before it.
 const STAGE_MAIN: u8 = 9;
 
+/// The first module of [`call_from`] that takes builtin `name` for some arguments
+/// or states only and leaves it to a later module otherwise: a file number or the
+/// console (INPUT, LINE INPUT, INPUT$), a TCP/IP handle or a file number (CLOSE,
+/// PUT, GET, EOF), PEEK/POKE once a VARPTR mirror exists. A later module that
+/// answered such a name once must not make the VM skip this one at the next call.
+fn guarded_stage(name: &str) -> Option<u8> {
+    match name {
+        "PEEK" | "POKE" => Some(1),
+        "CLOSE" | "PUTSTR" | "PUTREC" | "GETSTR" | "GETREC" | "PUTARR" | "GETARR" | "PUTSTRARR" | "GETSTRARR" | "EOF" => Some(6),
+        "LINEINPUT" | "INPUTITEM.s" | "INPUTITEM.x" | "INPUTITEM.i" | "INPUTITEM.n" | "INPUT$" => Some(7),
+        _ => None,
+    }
+}
+
 /// [`call`] that starts at module `stage` of the chain and sets it to the module that
-/// answered. Each module takes or leaves a builtin by its name alone, so the modules
+/// answered. Most modules take or leave a builtin by its name alone, so the modules
 /// before the one that answered once never answer it: the VM keeps the stage per
 /// builtin and skips their string matches (hundreds of names) at every later call.
-/// The PRINT cases depend on where output goes, so they are never skipped.
+/// The PRINT cases depend on where output goes, so they are never skipped; the
+/// names of [`guarded_stage`] keep their first guarded module.
 pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::Id, a: Args, stage: &mut u8) -> R<Option<V>> {
     flush_triangles(name);
     let from = *stage;
     let keep = !is_print(name);
+    let cap = guarded_stage(name).unwrap_or(STAGE_MAIN);
     macro_rules! stage {
         ($k:expr, $e:expr) => {
             if from <= $k
                 && let Some(r) = $e
             {
                 if keep {
-                    *stage = $k;
+                    *stage = cap.min($k);
                 }
                 return r;
             }
@@ -779,7 +795,7 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
     stage!(7, super::files::call(vm, name, &a));
     stage!(8, super::memx::call(vm, name, &a));
     if keep {
-        *stage = STAGE_MAIN;
+        *stage = cap;
     }
     if (name == "POS" || name == "CSRLIN") && screen_out(vm) {
         return super::display::call(vm, if name == "POS" { "func_pos" } else { "func_csrlin" }, &[]).unwrap();
@@ -1561,8 +1577,12 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
         }
         ids::ENVIRON_S_N => {
             let k = i(0);
+            // entries count from 1: QB64 raises "Illegal function call" for 0 and below
+            if k < 1 {
+                return e(code::ILLEGAL_FUNCTION_CALL);
+            }
             // vars() panics on a variable that is not Unicode
-            let v = std::env::vars_os().nth((k - 1).max(0) as usize).map(|(a, b)| {
+            let v = std::env::vars_os().nth((k - 1) as usize).map(|(a, b)| {
                 let mut t = qb_runtime::osstr::bytes_of(&a);
                 t.push(b'=');
                 t.extend_from_slice(&qb_runtime::osstr::bytes_of(&b));
@@ -1855,6 +1875,8 @@ pub(crate) fn close_exit(rt: &mut RtState<'_>) -> ! {
     super::dosx::chain_cleanup(&mut rt.dos);
     rt.display.capture(qb_runtime::gfx::capture::KIND_END);
     qb_runtime::fileio::close_all();
+    // zip archives the program left open are written out: exit runs no destructors
+    qb_ext::ffi::finish_open_zips();
     std::process::exit(0)
 }
 /// Console input: reads stdin until `rt.stdin` holds a whole line from its
@@ -2822,6 +2844,40 @@ mod route_tests {
             assert!(!chain.contains(&lit), "{n} is handled before call_main");
             assert!(me[main_at..].contains(&lit) || has_id_case(&me[main_at..], n), "{n} is not a case of call_main");
         }
+    }
+
+    /// Every case of a module that takes a builtin only under a condition
+    /// (`"NAME" if ...` or `"A" | "B" if ...`) is a name whose cached stage never
+    /// skips that module: a call answered by a later module once would otherwise
+    /// bypass it for good.
+    #[test]
+    fn guarded_cases_are_never_skipped() {
+        let modules = [
+            (0, include_str!("display.rs")),
+            (1, include_str!("dosx.rs")),
+            (2, include_str!("winx.rs")),
+            (4, include_str!("audiox.rs")),
+            (5, include_str!("scene3d.rs")),
+            (6, include_str!("netx.rs")),
+            (7, include_str!("files.rs")),
+            (8, include_str!("memx.rs")),
+        ];
+        let mut found = 0;
+        for (k, src) in modules {
+            for line in src.lines() {
+                let t = line.trim_start();
+                let Some(arm) = t.split(" => ").next().filter(|_| t.starts_with('"') && t.contains(" => ")) else { continue };
+                let Some((pats, _)) = arm.split_once(" if ") else { continue };
+                for p in pats.split('|') {
+                    let n = p.trim().trim_matches('"');
+                    let stage = super::guarded_stage(n);
+                    assert!(stage.is_some_and(|s| s <= k), "{n} is taken by module {k} only under a condition but its stage can skip it");
+                    found += 1;
+                }
+            }
+        }
+        // the scan sees the known cases (files, netx, dosx)
+        assert!(found >= 18, "{found}");
     }
 
     /// `src` matches builtin `n` by its number (`ids::<CONST>`, a whole identifier).

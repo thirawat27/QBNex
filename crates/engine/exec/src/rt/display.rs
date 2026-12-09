@@ -715,6 +715,11 @@ impl Display {
                 return w;
             }
             let tmp = self.newimage(65535, fh, 32, 1);
+            // no image (out of memory): -1 would name the SCREEN 0 page, which the
+            // text would then be printed on and freed
+            if tmp > -2 {
+                return 0;
+            }
             let Some(t) = self.resolve(tmp) else { return 0 };
             let (ow, or) = (self.write_index, self.read_index);
             self.write_index = t;
@@ -740,7 +745,7 @@ impl Display {
 
     /// The width the image method of [`Self::printwidth`] finds for `text` in
     /// the proportional font `f`, from the glyph widths alone, when it is sure
-    /// to be the same: no control characters, no Unicode font, every glyph
+    /// to be the same: no control characters, every glyph
     /// one with rows, and no wrap at the image's 65535 pixels. In such an
     /// image (32-bit, `_FILLBACKGROUND`, opaque black background) every pixel
     /// of a character cell is non-zero, so the method finds the end of the
@@ -748,12 +753,19 @@ impl Display {
     /// PRINT item) a 65535-pixel-wide image per call.
     fn measure_printable(&self, f: u32, fh: i32, text: &[u8]) -> Option<i32> {
         let flags = *self.fontflags.get(f as usize)?;
-        if fh <= 0 || flags & 32 != 0 || text.iter().any(|&c| c < 32) {
+        // a Unicode font takes the text as UTF-32, four bytes a character (a cut
+        // last one is not printed), as PRINT does with it
+        let chars: Vec<u32> = if flags & 32 != 0 {
+            text.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).collect()
+        } else {
+            text.iter().map(|&c| u32::from(c)).collect()
+        };
+        if fh <= 0 || chars.iter().any(|&c| c < 32) {
             return None;
         }
         let mut x = 0i32;
-        for &c in text {
-            let r = self.render(f, u32::from(c), flags & 8 != 0)?;
+        for c in chars {
+            let r = self.render(f, c, flags & 8 != 0)?;
             if r.h <= 0 && r.w > 0 {
                 return None;
             }
@@ -907,6 +919,12 @@ impl Display {
                 // SAFETY: registry read.
                 if i3 >= nextimg() || unsafe { (*im(i3 as u32)).valid } == 0 {
                     self.err(code::INVALID_HANDLE);
+                    return;
+                }
+                // another page of the current screen: the mode change below frees
+                // every page but page 0, so the screen would become a freed slot
+                if self.page.iter().skip(1).any(|&p| p == i3) {
+                    self.err(code::ILLEGAL_FUNCTION_CALL);
                     return;
                 }
                 if i3 != i2 {
@@ -1245,15 +1263,35 @@ impl Display {
                 if width == pw && height == ph {
                     return;
                 }
+                let bytes = (i64::from(width) * i64::from(height) * bpp) as isize;
+                let owned = (*self.wp()).flags & gfx::IMG_FREEMEM != 0;
+                // the new buffer is reserved before anything changes: when memory
+                // runs out the page keeps its size and pixels and the error is 7
+                if owned && Vec::<u8>::new().try_reserve_exact(bytes as usize).is_err() {
+                    self.err(code::OUT_OF_MEMORY);
+                    return;
+                }
                 self.width_drop_pages();
                 let w = self.wp();
                 let (col, col2) = ((*w).color, (*w).background_color);
                 (*w).width = width as _;
                 (*w).height = height as _;
-                let bytes = (i64::from(width) * i64::from(height) * bpp) as isize;
-                if (*w).flags & gfx::IMG_FREEMEM != 0 {
+                if owned {
                     reg::qb_img_release_pixels(self.write_index as i32);
                     reg::qb_img_alloc_pixels(self.write_index as i32, bytes);
+                    if (*w).offset.is_null() {
+                        // the allocation failed after all: back to the old size, whose
+                        // buffer this page had (its contents are cleared, as a WIDTH does)
+                        (*w).width = pw as _;
+                        (*w).height = ph as _;
+                        reg::qb_img_alloc_pixels(self.write_index as i32, (i64::from(pw) * i64::from(ph) * bpp) as isize);
+                        reg::qb_imgrevert(self.write_index as i32);
+                        (*w).color = col;
+                        (*w).background_color = col2;
+                        self.selectfont(font, w);
+                        self.err(code::OUT_OF_MEMORY);
+                        return;
+                    }
                 } else {
                     core::ptr::write_bytes((*w).offset, 0, bytes as usize);
                 }

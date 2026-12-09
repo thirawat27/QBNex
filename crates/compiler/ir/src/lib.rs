@@ -422,5 +422,85 @@ fn f80_bits_to_f64(h: &str) -> Option<f64> {
     if m == 0 {
         return Some(sign * 0.0);
     }
-    Some(sign * (m as f64) * 2f64.powi(e - 16383 - 63))
+    Some(sign * scale_u64(m, e - 16383 - 63))
+}
+
+/// `m * 2^shift` rounded once to the nearest f64 (ties to even). Not `m as f64 *
+/// 2f64.powi(shift)`: the power alone underflows to zero long before the product does, so a
+/// tiny but representable value came out as 0.
+fn scale_u64(m: u64, shift: i32) -> f64 {
+    // 2^k for a k in the normal range, built from its bits so it is exact
+    let pow2 = |k: i32| f64::from_bits(((k + 1023) as u64) << 52);
+    let bits = 64 - m.leading_zeros() as i32; // m < 2^bits
+    if bits + shift > 1024 {
+        return f64::INFINITY;
+    }
+    if bits + shift <= -1021 {
+        // The result is subnormal (or rounds up to the smallest normal): its unit is 2^-1074,
+        // so round m * 2^(shift + 1074) to an integer here, once, and scale that exactly.
+        let s = -1074 - shift; // how far m moves right to land on the 2^-1074 grid
+        if s <= 0 {
+            // already on the grid: m << -s stays below 2^53, so nothing is rounded
+            return (m << -s) as f64 * f64::from_bits(1);
+        }
+        if s >= 66 {
+            return 0.0;
+        }
+        let wide = u128::from(m);
+        let q = wide >> s;
+        let rest = wide & ((1u128 << s) - 1);
+        let half = 1u128 << (s - 1);
+        let q = if rest > half || (rest == half && q & 1 == 1) { q + 1 } else { q };
+        // q <= 2^53, so it converts exactly; 2^-1074 is the smallest subnormal
+        return q as f64 * f64::from_bits(1);
+    }
+    // Normal result: `m as f64` is the one rounding; the two power-of-two steps are exact
+    // except for overflow to infinity, which is the right answer then.
+    let a = shift / 2;
+    m as f64 * pow2(a) * pow2(shift - a)
+}
+
+#[cfg(test)]
+mod f80_tests {
+    use super::float_value;
+
+    fn lit(se: u16, m: u64) -> String {
+        format!("0x{se:04x}{m:016x}")
+    }
+
+    /// The f80 literal that holds `x` exactly.
+    fn f80_of(x: f64) -> String {
+        let b = x.to_bits();
+        let sign = if b >> 63 == 1 { 0x8000 } else { 0 };
+        let e = ((b >> 52) & 0x7FF) as u16;
+        let frac = b & ((1 << 52) - 1);
+        if e == 0 {
+            let lz = frac.leading_zeros() as u16;
+            lit(sign | (15372 - lz), frac << lz)
+        } else {
+            lit(sign | (e + 16383 - 1023), (1 << 63) | (frac << 11))
+        }
+    }
+
+    #[test]
+    fn tiny_and_huge_values_survive() {
+        for x in [1.5, -2.25, 1e-300, f64::MIN_POSITIVE, 1e-310, -1e-320, 5e-324, f64::MAX, 1e300] {
+            assert_eq!(float_value(&f80_of(x)), Some(x), "{x:e}");
+        }
+    }
+
+    #[test]
+    fn subnormal_results_round_once_to_even() {
+        let tiny = f64::from_bits(1);
+        // 2^-1075 is halfway between 0 and the smallest subnormal: ties go to 0
+        assert_eq!(float_value(&lit(15308, 1 << 63)), Some(0.0));
+        // a hair above halfway rounds up
+        assert_eq!(float_value(&lit(15308, (1 << 63) | 1)), Some(tiny));
+        // 1.5 units ties to 2 units
+        assert_eq!(float_value(&lit(15309, 3 << 62)), Some(2.0 * tiny));
+        // far below everything
+        assert_eq!(float_value(&lit(1, 1 << 63)), Some(0.0));
+        // far above everything
+        assert_eq!(float_value(&lit(0x7FFE, 1 << 63)), Some(f64::INFINITY));
+    }
 }

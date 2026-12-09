@@ -373,6 +373,9 @@ fn main() {
 
 /// Exit status of a finished program (the error report goes to stderr).
 fn finish(result: Result<i32, qb_exec::RunError>) -> ! {
+    // process::exit skips destructors: zip archives the program left open would
+    // lose their central directory
+    qb_ext::ffi::finish_open_zips();
     match result {
         Ok(code) => std::process::exit(code),
         Err(e) => {

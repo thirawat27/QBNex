@@ -146,17 +146,29 @@ fn entry_sig(cc: CallConv) -> Signature {
     s
 }
 
+const SYM_QBR_F64: &str = "qb_jit_qbr_f64";
+const SYM_POW_F32: &str = "qb_jit_pow_f32";
+const SYM_POW_F64: &str = "qb_jit_pow_f64";
+const SYM_ZERO_SLOTS: &str = "qb_jit_zero_slots";
+const SYM_CHAIN_PUSH: &str = "qb_jit_chain_push";
+const SYM_VM_OP: &str = "qb_vm_op";
+
+/// Import name of host function `i` of a module.
+fn host_symbol(i: u32) -> String {
+    format!("qb_host_{i}")
+}
+
 /// Every external function native code calls, by stable name: runtime
 /// helpers, the module's host functions (`qb_host_<index>`) and the VM
 /// callback (`qb_vm_op`). JIT code resolves them to these addresses; AOT
 /// objects carry relocations against the names.
 pub fn symbols(m: &Module) -> Vec<(String, usize)> {
     let mut v: Vec<(String, usize)> = vec![
-        ("qb_jit_qbr_f64".into(), qbr_f64 as *const () as usize),
-        ("qb_jit_pow_f32".into(), pow_f32 as *const () as usize),
-        ("qb_jit_pow_f64".into(), pow_f64 as *const () as usize),
-        ("qb_jit_zero_slots".into(), zero_slots as *const () as usize),
-        ("qb_jit_chain_push".into(), chain_push as *const () as usize),
+        (SYM_QBR_F64.into(), qbr_f64 as *const () as usize),
+        (SYM_POW_F32.into(), pow_f32 as *const () as usize),
+        (SYM_POW_F64.into(), pow_f64 as *const () as usize),
+        (SYM_ZERO_SLOTS.into(), zero_slots as *const () as usize),
+        (SYM_CHAIN_PUSH.into(), chain_push as *const () as usize),
         // Cranelift's libcalls for a baseline CPU (no SSE4.1 / FMA): code built ahead
         // of time calls these by name, and a native image has no libm to find them in
         ("floor".into(), lc_floor as *const () as usize),
@@ -171,10 +183,10 @@ pub fn symbols(m: &Module) -> Vec<(String, usize)> {
         ("fmaf".into(), lc_fmaf as *const () as usize),
     ];
     for (i, h) in m.hosts.iter().enumerate() {
-        v.push((format!("qb_host_{i}"), h.addr));
+        v.push((host_symbol(i as u32), h.addr));
     }
     if m.vm_op != 0 {
-        v.push(("qb_vm_op".into(), m.vm_op));
+        v.push((SYM_VM_OP.into(), m.vm_op));
     }
     v
 }
@@ -236,10 +248,6 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
     let ids: Vec<CFuncId> = (0..m.funcs.len())
         .map(|i| module.declare_function(&func_symbol(i), linkage, &sig).map_err(|e| CompileError(e.to_string())))
         .collect::<Result<_, _>>()?;
-    let mut syms = HashMap::new();
-    for (name, addr) in symbols(m) {
-        syms.entry(addr).or_insert(name);
-    }
     let stats = std::env::var_os("QB_JIT_STATS").is_some();
     let n = m.funcs.len();
     let t0 = std::time::Instant::now();
@@ -279,7 +287,7 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
             func.signature = sig.clone();
             {
                 let b = FunctionBuilder::new(&mut func, &mut fctx);
-                let mut g = Gen::new(m, &m.funcs[i], b, cc, frontend, module, &syms);
+                let mut g = Gen::new(m, &m.funcs[i], b, cc, frontend, module);
                 // callees are declared in this function when a call to them is emitted: declaring
                 // every function in every function made a module of N functions cost N * N
                 g.fids = &ids[..];
@@ -420,9 +428,8 @@ pub fn compile(m: &Module, target: Target) -> Result<Compiled, CompileError> {
 
 struct Gen<'a, M: cranelift_module::Module> {
     module: &'a mut M,
-    /// address -> import name (see [`symbols`])
-    syms: &'a HashMap<usize, String>,
-    imported: HashMap<String, ir::FuncRef>,
+    /// imports declared in this function: name -> (signature, reference)
+    imported: HashMap<String, Vec<(Signature, ir::FuncRef)>>,
     m: &'a Module,
     f: &'a Func,
     b: FunctionBuilder<'a>,
@@ -495,7 +502,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         cc: CallConv,
         frontend: cranelift_codegen::isa::TargetFrontendConfig,
         module: &'a mut M,
-        syms: &'a HashMap<usize, String>,
     ) -> Gen<'a, M> {
         let n = f.slots.len();
         let nf = f.frame_len();
@@ -520,7 +526,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let z = Value::from_u32(0);
         Gen {
             module,
-            syms,
             imported: HashMap::new(),
             m,
             f,
@@ -1134,7 +1139,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 if let Some(t) = h.sig.ret {
                     sig.returns.push(abi(t));
                 }
-                let fref = self.import(h.addr, sig);
+                let fref = self.import(&host_symbol(*f), sig);
                 let call = self.b.ins().call(fref, &vals);
                 if let Some(d) = dst {
                     let r = self.b.inst_results(call)[0];
@@ -1241,7 +1246,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 let (ctx, fr) = (self.ctx, self.fr());
                 let opv = self.b.ins().iconst(types::I32, i64::from(*op));
                 let st = self
-                    .helper_call(self.m.vm_op, &[types::I64, types::I64, types::I32], Some(types::I32), &[ctx, fr, opv])
+                    .helper_call(SYM_VM_OP, &[types::I64, types::I64, types::I32], Some(types::I32), &[ctx, fr, opv])
                     .expect("status");
                 // The VM may have moved its register file (calls).
                 let fr = self.ctx_load(types::I64, OFF_FRAME);
@@ -1322,7 +1327,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         }
     }
 
-    fn helper_call(&mut self, addr: usize, params: &[ir::Type], ret: Option<ir::Type>, args: &[Value]) -> Option<Value> {
+    fn helper_call(&mut self, name: &str, params: &[ir::Type], ret: Option<ir::Type>, args: &[Value]) -> Option<Value> {
         let mut sig = Signature::new(self.cc);
         for p in params {
             sig.params.push(AbiParam::new(*p));
@@ -1330,20 +1335,25 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         if let Some(r) = ret {
             sig.returns.push(AbiParam::new(r));
         }
-        let fref = self.import(addr, sig);
+        let fref = self.import(name, sig);
         let c = self.b.ins().call(fref, args);
         self.b.inst_results(c).first().copied()
     }
 
-    /// Function reference for the external function at `addr` (by its symbol name).
-    fn import(&mut self, addr: usize, sig: Signature) -> ir::FuncRef {
-        let name = self.syms.get(&addr).expect("every called address has a symbol").clone();
-        if let Some(f) = self.imported.get(&name) {
-            return *f;
+    /// Function reference for the external function `name` (one of [`symbols`]).
+    ///
+    /// By name, never by address: two host entries may share one address (a linker
+    /// folds functions with identical code, or an embedder reuses one function) while
+    /// their signatures differ, and keyed by address the second call got the first
+    /// one's declaration. Every name has one signature, and the cache key holds both,
+    /// so a reference is only reused for exactly the same declaration.
+    fn import(&mut self, name: &str, sig: Signature) -> ir::FuncRef {
+        if let Some(f) = self.imported.get(name).and_then(|v| v.iter().find(|(s, _)| *s == sig)) {
+            return f.1;
         }
-        let id = self.module.declare_function(&name, Linkage::Import, &sig).expect("consistent import signature");
+        let id = self.module.declare_function(name, Linkage::Import, &sig).expect("one signature per import name");
         let f = self.module.declare_func_in_func(id, self.b.func);
-        self.imported.insert(name, f);
+        self.imported.entry(name.to_string()).or_default().push((sig, f));
         f
     }
 
@@ -1407,7 +1417,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 self.b.ins().jump(join, &[i.into()]);
                 self.to(slow);
                 let s = self
-                    .helper_call(qbr_f64 as *const () as usize, &[types::F64], Some(types::I64), &[d])
+                    .helper_call(SYM_QBR_F64, &[types::F64], Some(types::I64), &[d])
                     .expect("result");
                 self.b.ins().jump(join, &[s.into()]);
                 self.to(join);
@@ -1446,7 +1456,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 FDiv => self.b.ins().fdiv(x, y),
                 Pow => {
                     let (addr, ct) =
-                        if t == Ty::F32 { (pow_f32 as *const () as usize, types::F32) } else { (pow_f64 as *const () as usize, types::F64) };
+                        if t == Ty::F32 { (SYM_POW_F32, types::F32) } else { (SYM_POW_F64, types::F64) };
                     self.helper_call(addr, &[ct, ct], Some(ct), &[x, y]).expect("result")
                 }
                 _ => unreachable!("validated"),
@@ -1563,11 +1573,11 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         self.b.ins().jump(join, &[a.into()]);
         // slow: the embedder's full semantics
         self.to(slowb);
-        let addr = self.m.hosts[slow as usize].addr;
+        let name = host_symbol(slow);
         let mut args = vec![self.ctx, d, i];
         args.extend(j);
         let params = vec![types::I64; args.len()];
-        let r = self.helper_call(addr, &params, Some(types::I64), &args).expect("result");
+        let r = self.helper_call(&name, &params, Some(types::I64), &args).expect("result");
         let e = self.ctx_load(types::I32, OFF_ERR);
         let cont = self.b.create_block();
         self.b.ins().brif(e, self.host_err_blk, &[], cont, &[]);
@@ -1676,8 +1686,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         }
         // slow: the embedder's full semantics
         self.to(slowb);
-        let h = &self.m.hosts[slow as usize];
-        let addr = h.addr;
+        let name = host_symbol(slow);
         let ctx = self.ctx;
         let ix = self.b.ins().iconst(types::I64, i64::from(index));
         let mut args = vec![ctx, ix, i];
@@ -1692,7 +1701,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             args.push(bits);
             params.push(types::I64);
         }
-        let r = self.helper_call(addr, &params, load.then_some(types::I64), &args);
+        let r = self.helper_call(&name, &params, load.then_some(types::I64), &args);
         let e = self.ctx_load(types::I32, OFF_ERR);
         let cont = self.b.create_block();
         self.b.ins().brif(e, self.host_err_blk, &[], cont, &[]);
@@ -1805,7 +1814,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             }
         } else {
             let n = self.b.ins().iconst(types::I64, need);
-            self.helper_call(zero_slots as *const () as usize, &[types::I64, types::I64], None, &[cf, n]);
+            self.helper_call(SYM_ZERO_SLOTS, &[types::I64, types::I64], None, &[cf, n]);
         }
         for (a, p) in args.iter().zip(&callee.params) {
             let pt = callee.slots[*p as usize];
@@ -1832,7 +1841,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let rpc = self.b.ins().iconst(types::I32, i64::from(call_pc));
         let dv = self.b.ins().iconst(types::I32, i64::from(dst.unwrap_or(NO_DST)));
         self.helper_call(
-            chain_push as *const () as usize,
+            SYM_CHAIN_PUSH,
             &[types::I64, types::I32, types::I64, types::I32, types::I32],
             None,
             &[ctx, fid, cf, rpc, dv],

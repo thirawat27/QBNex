@@ -504,6 +504,34 @@ fn strings_through_host_calls() {
     let _ = rt::bytes(0);
 }
 
+/// Two host entries at one address with different signatures (a linker that folds
+/// identical functions, or an embedder that reuses one function): each call keeps its own
+/// signature, in the same native function and across functions.
+#[test]
+fn hosts_sharing_an_address_keep_their_signatures() {
+    let mut m = module(vec![], vec![]);
+    let nl = m.hosts[id::PRINT_NL as usize].addr;
+    // print_nl ignores an extra argument in every calling convention the JIT targets
+    m.hosts.push(qb_jit::mir::HostFn { sig: HostSig { name: "print_nl_arg".into(), params: vec![Ty::I64], ret: None, may_error: false }, addr: nl });
+    let extra = (m.hosts.len() - 1) as u32;
+    let mut f = Fb::new("a");
+    let x = f.slot(Ty::I64);
+    f.ci(x, 7);
+    f.i(Inst::Host { f: id::PRINT_NL, args: vec![], dst: None });
+    f.i(Inst::Host { f: extra, args: vec![x], dst: None });
+    let mut g = Fb::new("b");
+    let y = g.slot(Ty::I64);
+    g.ci(y, 8);
+    g.i(Inst::Host { f: extra, args: vec![y], dst: None });
+    m.funcs = vec![f.f, g.f];
+    for e in [Engine::Jit, Engine::Aot] {
+        let o = run_one(&m, 0, &Setup::default(), e);
+        assert_eq!(o.out, "\n\n");
+    }
+    let o = run_one(&m, 1, &Setup::default(), Engine::Jit);
+    assert_eq!(o.out, "\n");
+}
+
 #[test]
 fn raise_error_n() {
     let mut f = Fb::new("e");

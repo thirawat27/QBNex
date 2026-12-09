@@ -573,20 +573,35 @@ fn run_program(vm: &mut dyn Host<'_>, cmd: &str, exe: &str) -> R<()> {
 /// the first word gets `.exe` and the rest are its arguments (as QB64's `sub_chain`).
 fn chain_command(f: &str) -> (String, String) {
     let up = f.to_ascii_uppercase();
-    // the extension of the file name, not a "." of a folder (..\next.bas, C:\john.smith\x.bas)
+    // the extension of the file name, not a "." of a folder (..\next.bas, C:\john.smith\x.bas);
+    // it ends the name (at the end or a space): "next.basic.bas" is next.basic
     let name_end = up.find(' ').unwrap_or(up.len());
     let name_start = up[..name_end].rfind(['/', '\\', ':']).map_or(0, |i| i + 1);
-    let dot = up[name_start..].match_indices('.').map(|(i, _)| i + name_start).find(|&i| up[i + 1..].starts_with("BAS") || up[i + 1..].starts_with("EXE"));
+    let ends_name = |i: usize| (up[i + 1..].starts_with("BAS") || up[i + 1..].starts_with("EXE")) && up[i + 4..].chars().next().is_none_or(|c| c == ' ');
+    let dot = up[name_start..].match_indices('.').map(|(i, _)| i + name_start).find(|&i| ends_name(i));
     if let Some(p) = dot {
-        let ext = &up[p + 1..];
-        if ext.starts_with("BAS") || ext.starts_with("EXE") {
-            let exe = format!("{}{}", &f[..p], if cfg!(windows) { ".exe" } else { "" });
-            return (format!("{}{}", quoted_program(&exe), &f[p + 4..]), exe);
-        }
+        let exe = sys_path(&format!("{}{}", &f[..p], if cfg!(windows) { ".exe" } else { "" }));
+        return (format!("{}{}", quoted_program(&exe), &f[p + 4..]), exe);
     }
     let (name, args) = split_program(f);
-    let exe = format!("{name}{}", if cfg!(windows) { ".exe" } else { "" });
+    let exe = sys_path(&format!("{name}{}", if cfg!(windows) { ".exe" } else { "" }));
     (program_command(&exe, args), exe)
+}
+
+/// RUN file$: the command line and the program, as CHAIN without the extension change.
+fn run_file_command(f: &str) -> (String, String) {
+    let (exe, args) = split_program(f);
+    let exe = sys_path(exe);
+    (program_command(&exe, args), exe)
+}
+
+/// A program name as the program wrote it (`\` or `/`, any OS) with the system's
+/// separators, as OPEN takes a file name: `sh` and the existence check of
+/// [`run_program`] took "sub\next" for one file name on Linux and macOS.
+fn sys_path(exe: &str) -> String {
+    let mut v = exe.as_bytes().to_vec();
+    qb_runtime::gfs::fixdir(&mut v);
+    String::from_utf8(v).unwrap_or_else(|_| exe.to_string())
 }
 
 /// RUN / CHAIN text as (program, arguments): the program is a quoted name, else the
@@ -724,6 +739,9 @@ pub(crate) fn call(vm: &mut dyn Host<'_>, name: &str, a: &[V]) -> Option<R<Optio
                 return Some(e(code::OVERFLOW));
             }
             loop {
+                // the VM looks at the window only between statements: a closed
+                // window has to end the program from inside this wait
+                super::builtins::idle_frame(vm.rt());
                 match inp(vm, port) {
                     Err(x) => return Some(Err(x)),
                     // an unsupported port does not block the program
@@ -765,9 +783,7 @@ pub(crate) fn call(vm: &mut dyn Host<'_>, name: &str, a: &[V]) -> Option<R<Optio
         "RUNFILE" => {
             let f = String::from_utf8_lossy(a[0].s()).into_owned();
             // as CHAIN: a name without a directory is the program in the current directory
-            let (exe, args) = split_program(&f);
-            let exe = exe.to_string();
-            let cmd = program_command(&exe, args);
+            let (cmd, exe) = run_file_command(&f);
             // RUN passes no COMMON variables
             vm.rt().dos.chain_out.clear();
             run_program(vm, &cmd, &exe).map(|_| None)
@@ -877,11 +893,27 @@ mod tests {
             assert_eq!(quoted_program("my$app"), "'./my$app'");
             assert_eq!(quoted_program("it's"), "'./it'\\''s'");
         }
-        // a "." in a folder name is not the extension
-        assert_eq!(chain_command("../next.bas").1, format!("../next{x}"));
-        assert_eq!(chain_command("v1.2/next.bas").1, format!("v1.2/next{x}"));
-        assert_eq!(chain_command("C:\\john.smith\\next.bas").1, format!("C:\\john.smith\\next{x}"));
+        // a "." in a folder name is not the extension (the separator becomes the system's)
+        let s = if cfg!(windows) { "\\" } else { "/" };
+        assert_eq!(chain_command("../next.bas").1, format!("..{s}next{x}"));
+        assert_eq!(chain_command("v1.2/next.bas").1, format!("v1.2{s}next{x}"));
+        assert_eq!(chain_command("C:\\john.smith\\next.bas").1, format!("C:{s}john.smith{s}next{x}"));
         assert_eq!(chain_command("next.v2.bas").1, format!("next.v2{x}"));
+        // the extension ends the name: ".basic" is part of it
+        assert_eq!(chain_command("next.basic.bas").1, format!("next.basic{x}"));
+        assert_eq!(chain_command("next.exe2.exe a").1, format!("next.exe2{x}"));
+    }
+
+    /// A `\` (or `/`) in a RUN or CHAIN name is the system's separator, as for OPEN.
+    #[test]
+    fn program_names_use_the_system_separator() {
+        use super::run_file_command;
+        let (sep, x) = if cfg!(windows) { ("\\", ".exe") } else { ("/", "") };
+        assert_eq!(chain_command("sub\\next.bas").1, format!("sub{sep}next{x}"));
+        assert_eq!(chain_command("sub/next").1, format!("sub{sep}next{x}"));
+        assert_eq!(run_file_command("sub\\next a\\b").1, format!("sub{sep}next"));
+        // the arguments stay as written
+        assert!(run_file_command("sub\\next a\\b").0.ends_with(" a\\b"));
     }
 
     #[test]

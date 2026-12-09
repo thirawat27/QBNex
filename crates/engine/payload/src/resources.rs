@@ -136,9 +136,18 @@ fn block(key: &str, value: &[u8], value_len: u16, text: bool, children: &[Vec<u8
         pad4(&mut b);
         b.extend_from_slice(c);
     }
-    let len = b.len() as u16;
+    // A length that does not fit is written as the largest one, never wrapped around to a
+    // small number: the outermost length then differs from the size of the resource,
+    // which `set_resources` refuses (see `version_fits`).
+    let len = u16::try_from(b.len()).unwrap_or(u16::MAX);
     b[..2].copy_from_slice(&len.to_le_bytes());
     b
+}
+
+/// True when every length in a VS_VERSIONINFO block fits its 16-bit field. Each block
+/// holds the ones inside it, so the outermost length matches the size exactly then.
+fn version_fits(res: &[u8]) -> bool {
+    u16_at(res, 0).is_some_and(|len| usize::from(len) == res.len())
 }
 
 fn dotted(v: [u16; 4]) -> String {
@@ -147,6 +156,8 @@ fn dotted(v: [u16; 4]) -> String {
 
 /// The VS_VERSIONINFO resource. A missing numeric version is 0.0.0.0; a missing
 /// FileVersion or ProductVersion text is the numeric version, when that is given.
+/// The format counts every block in 16 bits, so all of it must stay under 64 KB;
+/// [`set_resources`] refuses one that does not.
 pub fn version_resource(info: &VersionInfo) -> Vec<u8> {
     let file = info.file_version.unwrap_or_default();
     let product = info.product_version.unwrap_or_default();
@@ -184,7 +195,7 @@ pub fn version_resource(info: &VersionInfo) -> Vec<u8> {
         .iter()
         .map(|(k, v)| {
             let w = wide(v);
-            block(k, &w, (w.len() / 2) as u16, true, &[])
+            block(k, &w, u16::try_from(w.len() / 2).unwrap_or(u16::MAX), true, &[])
         })
         .collect();
     let table = block(&format!("{LANG_EN_US:04X}{CODEPAGE_UNICODE:04X}"), &[], 0, true, &strings);
@@ -321,6 +332,9 @@ struct Section {
 
 const DIR_RESOURCE: usize = 2;
 const DIR_SECURITY: usize = 4;
+/// Directory entries [`read_resources`] walks at most, over all levels. A program's
+/// resources (an icon in a few sizes, the version) need a few dozen.
+const MAX_RESOURCE_ENTRIES: usize = 65_536;
 
 /// The resources of a PE file (none when it has no resource section).
 pub fn read_resources(exe: &[u8]) -> Result<Vec<Resource>, String> {
@@ -345,11 +359,21 @@ pub fn read_resources(exe: &[u8]) -> Result<Vec<Resource>, String> {
         let units: Vec<u16> = (0..len).map(|i| u16_at(exe, at + 2 + 2 * i)).collect::<Option<_>>()?;
         Some(ResId::Name(String::from_utf16_lossy(&units)))
     };
+    // A damaged or hostile file can point many entries at one directory or one block of
+    // data, so the work and the copies would multiply level by level. Real resource
+    // trees are small and never share data: cap the entries walked in all, and the bytes
+    // copied at the size of the file itself.
+    let walked = std::cell::Cell::new(0usize);
+    let mut copied = 0usize;
     // (entry offset, child offset relative to the section, is a directory)
     let entries = |dir: usize| -> Option<Vec<(usize, usize, bool)>> {
         let at = base + dir;
         let n = usize::from(u16_at(exe, at + 12)?) + usize::from(u16_at(exe, at + 14)?);
-        (0..n.min(4096))
+        walked.set(walked.get() + n);
+        if walked.get() > MAX_RESOURCE_ENTRIES {
+            return None;
+        }
+        (0..n)
             .map(|i| {
                 let e = at + 16 + 8 * i;
                 let child = u32_at(exe, e + 4)?;
@@ -376,7 +400,11 @@ pub fn read_resources(exe: &[u8]) -> Result<Vec<Resource>, String> {
                 let d = base + data;
                 let (drva, dsize) = (u32_at(exe, d).ok_or_else(damaged)? as usize, u32_at(exe, d + 4).ok_or_else(damaged)? as usize);
                 let at = to_file(drva).ok_or_else(damaged)?;
-                let bytes = exe.get(at..at + dsize).ok_or_else(damaged)?;
+                let bytes = exe.get(at..at.checked_add(dsize).ok_or_else(damaged)?).ok_or_else(damaged)?;
+                copied += dsize;
+                if copied > exe.len() {
+                    return Err(damaged());
+                }
                 out.push(Resource { kind: kind.clone(), name: name.clone(), lang, data: bytes.to_vec() });
             }
         }
@@ -516,6 +544,9 @@ pub fn set_resources(exe: &[u8], add: &[Resource]) -> Result<Vec<u8>, String> {
     let (sec_rva, sec_size) = pe.dir(exe, DIR_SECURITY);
     if sec_rva != 0 || sec_size != 0 {
         return Err("the executable is signed; a signature would no longer match".into());
+    }
+    if add.iter().any(|r| r.kind == ResId::Id(RT_VERSION) && !version_fits(&r.data)) {
+        return Err("the version information is too long (a version resource holds at most 65535 bytes; shorten its text fields)".into());
     }
     let mut res: Vec<Resource> =
         read_resources(exe)?.into_iter().filter(|r| !add.iter().any(|a| a.kind == r.kind && a.name == r.name)).collect();
@@ -705,6 +736,67 @@ mod tests {
         let out = set_resources(&tiny_pe(b""), &res).unwrap();
         let back = read_resources(&out).unwrap();
         assert_eq!(back, res);
+    }
+
+    #[test]
+    fn version_text_too_long_for_16_bit_lengths_is_refused() {
+        let mut info = sample_version();
+        info.strings.push(("Comments".into(), "x".repeat(40_000)));
+        let data = version_resource(&info);
+        assert!(!version_fits(&data));
+        let v = Resource { kind: ResId::Id(RT_VERSION), name: ResId::Id(1), lang: LANG_EN_US, data };
+        let e = set_resources(&tiny_pe(b""), &[v]).unwrap_err();
+        assert!(e.contains("too long"), "{e}");
+        // just under the limit is fine
+        let mut info = sample_version();
+        info.strings.push(("Comments".into(), "x".repeat(30_000)));
+        assert!(version_fits(&version_resource(&info)));
+    }
+
+    /// Entries that all point at one directory or one block of data cannot make the
+    /// reader walk or copy without end.
+    #[test]
+    fn shared_resource_entries_are_bounded() {
+        // one type -> one name -> one language -> 4 KB of data, then every directory
+        // widened to 4096 entries that all point to the same child
+        let res = vec![Resource { kind: ResId::Id(10), name: ResId::Id(1), lang: 0, data: vec![7; 4096] }];
+        let mut exe = set_resources(&tiny_pe(b""), &res).unwrap();
+        let pe = Pe::parse(&exe).unwrap();
+        let rsrc = pe.section(&exe, 1);
+        let (base, va, old_len) = (rsrc.raw_ptr, rsrc.va, rsrc.raw_size);
+        // the one data entry (type -> name -> language -> data), each child in the
+        // directory's first entry
+        let child = |exe: &[u8], d: usize| (u32_at(exe, base + d + 20).unwrap() & 0x7FFF_FFFF) as usize;
+        let old_entry = child(&exe, child(&exe, child(&exe, 0)));
+        let entry: Vec<u8> = exe[base + old_entry..base + old_entry + 16].to_vec();
+        // a new tree after the old one: three directories of 4096 entries, each entry
+        // pointing at the next directory, the last ones all at the same data entry
+        let n = 4096usize;
+        let dir_len = 16 + 8 * n;
+        let size = 3 * dir_len + 16;
+        exe.extend(std::iter::repeat_n(0u8, size));
+        let tree = base + old_len;
+        for level in 0..3 {
+            let d = tree + level * dir_len;
+            put_u16(&mut exe, d + 14, n as u16);
+            for i in 0..n {
+                let e = d + 16 + 8 * i;
+                put_u32(&mut exe, e, 1);
+                // offsets are from the start of the tree the data directory names
+                let to = if level < 2 { 0x8000_0000 | ((level + 1) * dir_len) as u32 } else { (3 * dir_len) as u32 };
+                put_u32(&mut exe, e + 4, to);
+            }
+        }
+        exe[tree + 3 * dir_len..tree + 3 * dir_len + 16].copy_from_slice(&entry);
+        // the section grows to hold the tree, and the data directory points at it
+        let s = pe.sections + 40;
+        for at in [s + 8, s + 16] {
+            put_u32(&mut exe, at, (old_len + size) as u32);
+        }
+        put_u32(&mut exe, pe.dirs + 8 * DIR_RESOURCE, (va + old_len) as u32);
+        let t = std::time::Instant::now();
+        assert!(read_resources(&exe).is_err());
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
