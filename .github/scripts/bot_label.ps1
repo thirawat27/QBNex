@@ -37,8 +37,11 @@ $Rules = @(
     @{ Label = 'area: tests';        Color = 'e4e669'; Description = 'Conformance, smoke and documentation tests'; Paths = @('tests/*') }
     @{ Label = 'area: examples';     Color = 'f9d0c4'; Description = 'Example programs'; Paths = @('examples/*') }
     @{ Label = 'area: assets';       Color = 'fef2c0'; Description = 'Logos, icons and screenshots'; Paths = @('assets/*') }
+    @{ Label = 'area: packages';     Color = 'a2eeef'; Description = 'The qbit package manager and the package registry'; Paths = @('registry/*', 'crates/tools/qbit/*') }
+    # The qbit templates hold a Cargo.toml for new packages, not one QBNex builds with.
     @{ Label = 'area: dependencies'; Color = '0366d6'; Description = 'Rust crates, npm packages, the toolchain and Dependabot'
-       Paths = @('Cargo.toml', '*/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/*', '*package.json', '*package-lock.json', '.github/dependabot.yml') }
+       Paths = @('Cargo.toml', '*/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/*', '*package.json', '*package-lock.json', '.github/dependabot.yml')
+       Exclude = @('crates/tools/qbit/templates/*') }
     @{ Label = 'area: legal';        Color = 'd4c5f9'; Description = 'Licenses, notices and contributor terms'
        Paths = @('LICENSE*', 'NOTICE*', 'CLA.md', 'TRADEMARKS.md', 'licenses/*') }
     @{ Label = 'area: docs';         Color = '0075ca'; Description = 'The manual, README files and the changelog'; Paths = @('docs/*', '*.md'); Exclude = @('CLA.md', 'TRADEMARKS.md') }
