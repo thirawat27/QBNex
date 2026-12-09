@@ -17,6 +17,17 @@ updates:
     groups:
       crates:
         patterns: ["*"]
+    # These follow the versions winit, eframe and cranelift use: a newer one here
+    # builds a second copy of the crate and gains nothing. Patch releases still come.
+    ignore:
+      - dependency-name: windows
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: windows-sys
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: object
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: skrifa
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: npm
     directory: /packaging/vscode
     schedule:
@@ -24,3 +35,8 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    # @types/vscode must match engines.vscode in package.json (the oldest VS Code the
+    # extension supports): newer types let the code call API that version lacks.
+    # Raise both together by hand.
+    ignore:
+      - dependency-name: "@types/vscode"
