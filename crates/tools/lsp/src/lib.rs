@@ -17,7 +17,7 @@ use std::error::Error;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
 use lsp_types as lt;
@@ -116,6 +116,21 @@ pub struct Server {
     disk: RefCell<HashMap<String, (Stamp, Rc<Doc>)>>,
     /// Workspace folders: the last place an `$INCLUDE` is looked for.
     roots: Vec<PathBuf>,
+    /// Recent include path checks ([`Server::probe`]); emptied when a document is
+    /// opened, saved or closed, the moments a file is most likely to appear or move.
+    probes: RefCell<HashMap<PathBuf, (Instant, Probe)>>,
+}
+
+/// How long a disk check of an include path is trusted: long enough to cover a burst of
+/// keystrokes and requests, short enough that a file made outside the editor shows up.
+const PROBE_FRESH: Duration = Duration::from_secs(2);
+
+#[derive(Clone)]
+struct Probe {
+    /// a file is at exactly this path
+    exact: bool,
+    /// off Windows: the file under a name in another letter case
+    other_case: Option<PathBuf>,
 }
 
 impl Default for Server {
@@ -299,7 +314,7 @@ fn is_unc_like(written: &str) -> bool {
 
 impl Server {
     pub fn new() -> Self {
-        Server { docs: HashMap::new(), disk: RefCell::new(HashMap::new()), roots: Vec::new() }
+        Server { docs: HashMap::new(), disk: RefCell::new(HashMap::new()), roots: Vec::new(), probes: RefCell::new(HashMap::new()) }
     }
 
     /// Sets the workspace folders (searched for `$INCLUDE` files after the
@@ -357,6 +372,9 @@ impl Server {
 
     /// Handles a notification; returns notifications to send (diagnostics).
     pub fn notification(&mut self, n: Notification) -> Vec<Notification> {
+        if matches!(n.method.as_str(), "textDocument/didOpen" | "textDocument/didSave" | "textDocument/didClose") {
+            self.probes.get_mut().clear();
+        }
         match n.method.as_str() {
             "textDocument/didOpen" => {
                 let Ok(p) = params::<lt::DidOpenTextDocumentParams>(n.params) else { return vec![] };
@@ -463,7 +481,11 @@ impl Server {
     fn find_include(&self, p: &Path) -> Option<String> {
         let uri = path_to_uri(p);
         let key = uri_key(&uri);
-        if self.docs.contains_key(&key) || p.is_file() {
+        if self.docs.contains_key(&key) {
+            return Some(uri);
+        }
+        let probe = self.probe(p);
+        if probe.exact {
             return Some(uri);
         }
         if cfg!(not(windows)) {
@@ -471,11 +493,34 @@ impl Server {
             if let Some(d) = self.docs.iter().find(|(k, _)| k.to_lowercase() == lower).map(|(_, d)| d.uri.clone()) {
                 return Some(d);
             }
-            if let Some(found) = resolve_case(p) {
+            if let Some(found) = probe.other_case {
                 return Some(path_to_uri(&found));
             }
         }
         None
+    }
+
+    /// What the disk says about an include path, reused for a short while. Diagnostics are
+    /// rebuilt on every keystroke and hover, definition and completion each walk the include
+    /// set again; without this every one of them repeats the file checks, and a missing
+    /// include off Windows lists every folder on its path each time.
+    fn probe(&self, p: &Path) -> Probe {
+        let now = Instant::now();
+        if let Some((at, probe)) = self.probes.borrow().get(p)
+            && now.duration_since(*at) < PROBE_FRESH
+        {
+            return probe.clone();
+        }
+        let exact = p.is_file();
+        let other_case = if exact || cfg!(windows) { None } else { resolve_case(p) };
+        let probe = Probe { exact, other_case };
+        let mut probes = self.probes.borrow_mut();
+        // a long session with many include names cannot grow this without end
+        if probes.len() >= 4096 {
+            probes.retain(|_, (at, _)| now.duration_since(*at) < PROBE_FRESH);
+        }
+        probes.insert(p.to_path_buf(), (now, probe.clone()));
+        probe
     }
 
     /// The document plus every file it includes, transitively (depth <= 100).
@@ -1202,6 +1247,27 @@ mod tests {
         let def = server.definition(&main_uri, lt::Position { line: 1, character: 1 });
         assert_eq!(def.len(), 1, "{def:?}");
         assert_eq!(uri_key(def[0].uri.as_str()), uri_key(&inc_uri));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A disk check is reused between keystrokes and dropped when a document is saved.
+    #[test]
+    fn include_checks_are_reused_until_a_save() {
+        let dir = temp_dir("probe");
+        let main_uri = path_to_uri(&dir.join("main.bas"));
+        let mut server = Server::new();
+        let note = |m: &str, p: serde_json::Value| Notification::new(m.into(), p);
+        let out = server.notification(note("textDocument/didOpen", serde_json::json!({"textDocument": {"uri": main_uri, "languageId": "qbasic", "version": 1, "text": "'$INCLUDE: 'late.bi'\n"}})));
+        assert_eq!(out[0].params["diagnostics"].as_array().unwrap().len(), 1);
+        assert_eq!(server.probes.borrow().len(), 1);
+        std::fs::write(dir.join("late.bi"), "").unwrap();
+        // a keystroke right after reuses the check (the file made meanwhile is not seen yet)
+        let change = serde_json::json!({"textDocument": {"uri": main_uri, "version": 2}, "contentChanges": [{"text": "'$INCLUDE: 'late.bi'\n\n"}]});
+        let out = server.notification(note("textDocument/didChange", change));
+        assert_eq!(out[0].params["diagnostics"].as_array().unwrap().len(), 1);
+        // a save looks again
+        let out = server.notification(note("textDocument/didSave", serde_json::json!({"textDocument": {"uri": main_uri}})));
+        assert!(out[0].params["diagnostics"].as_array().unwrap().is_empty(), "{:?}", out[0].params);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

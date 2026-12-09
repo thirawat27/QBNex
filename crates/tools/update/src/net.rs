@@ -20,15 +20,28 @@ pub fn get_text(url: &str, timeout: Duration) -> Result<String, NetError> {
     client().get_text(url, timeout, TEXT_LIMIT, None)
 }
 
-/// Downloads `url` into `out`; returns the SHA-256 of what was written (lower-case hex).
-/// `progress(done, total)` is called as data arrives.
-pub fn download(url: &str, out: &mut dyn Write, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<String, NetError> {
-    client().download(url, out, None, progress).map(|(sha, _)| sha)
+/// The most bytes a download of an asset of `size` bytes may write: its size, when the
+/// release says it (GitHub gives 0 when it does not know). A mirror that sends more is
+/// stopped there, before it fills the disk, not after when the hash fails.
+fn limit_for(size: u64) -> Option<u64> {
+    (size > 0).then_some(size)
+}
+
+/// Downloads `url`, an asset of `size` bytes, into `out`; returns the SHA-256 of what was
+/// written (lower-case hex). `progress(done, total)` is called as data arrives.
+pub fn download(url: &str, size: u64, out: &mut dyn Write, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<String, NetError> {
+    client().download(url, out, limit_for(size), progress).map(|(sha, _)| sha)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_is_held_to_the_size_the_release_gives() {
+        assert_eq!(limit_for(1234), Some(1234));
+        assert_eq!(limit_for(0), None, "an unknown size sets no limit");
+    }
 
     #[test]
     fn only_https_is_fetched() {

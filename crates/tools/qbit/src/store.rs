@@ -17,7 +17,7 @@
 //! failure or Ctrl-C never leaves half a package where the compiler looks.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
@@ -36,9 +36,6 @@ pub const RECORD: &str = ".qbit";
 const LOCK: &str = ".qbit.lock";
 const TMP: &str = ".tmp";
 
-/// A lock file with no pid in it and older than this is from a qbit killed while making
-/// it: it is taken over.
-const LOCK_STALE: Duration = Duration::from_secs(10 * 60);
 /// How long a qbit waits for another one to finish.
 const LOCK_WAIT: Duration = Duration::from_secs(10 * 60);
 
@@ -135,66 +132,20 @@ pub fn index_text(m: &Manifest, platform: &str) -> Result<String, String> {
 }
 
 /// Held while this qbit changes the store; dropped, it lets the next one in.
+///
+/// The lock is the system's lock on the open file, not the file being there: the system
+/// lets it go when the process ends, however it ends, so a dead qbit never leaves a lock
+/// that a live one has to judge and break, and two of them can never both hold it. The
+/// file itself stays: deleting it would let a qbit that opened it before the delete
+/// lock a file no other qbit can find any more.
 pub struct StoreLock {
-    path: PathBuf,
+    _file: std::fs::File,
 }
 
-impl Drop for StoreLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-fn process_alive(pid: u32) -> bool {
-    if pid == std::process::id() {
-        return true;
-    }
-    alive::check(pid)
-}
-
-#[cfg(windows)]
-mod alive {
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    const STILL_ACTIVE: u32 = 259;
-    unsafe extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
-        fn GetExitCodeProcess(handle: *mut core::ffi::c_void, code: *mut u32) -> i32;
-        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
-    }
-    pub fn check(pid: u32) -> bool {
-        // SAFETY: plain calls with a pid and a valid out pointer; the handle is closed
-        unsafe {
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if h.is_null() {
-                return false;
-            }
-            let mut code = 0u32;
-            let ok = GetExitCodeProcess(h, &mut code) != 0;
-            CloseHandle(h);
-            !ok || code == STILL_ACTIVE
-        }
-    }
-}
-
-#[cfg(unix)]
-mod alive {
-    unsafe extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    pub fn check(pid: u32) -> bool {
-        let Ok(pid) = i32::try_from(pid) else { return false };
-        // SAFETY: signal 0 only asks whether the process exists; nothing is sent
-        let r = unsafe { kill(pid, 0) };
-        // EPERM: it exists but belongs to someone else
-        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1)
-    }
-}
-
-#[cfg(not(any(windows, unix)))]
-mod alive {
-    pub fn check(_pid: u32) -> bool {
-        true
-    }
+/// The pid written in the lock file by the qbit that holds it, when it can be read (on
+/// Windows the locked bytes cannot be).
+fn lock_owner(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok().and_then(|t| t.trim().parse::<u32>().ok())
 }
 
 pub struct Store {
@@ -219,42 +170,39 @@ impl Store {
     pub fn lock(&self, waiting: &mut dyn FnMut(u32)) -> Result<StoreLock, String> {
         std::fs::create_dir_all(&self.root).map_err(|e| format!("cannot create the store {}: {e}", self.root.display()))?;
         let path = self.root.join(LOCK);
+        // opened without truncating: the pid in it is the holder's until it is locked
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("cannot open the store's lock {}: {e}", path.display()))?;
         let start = std::time::Instant::now();
         let mut told = false;
         loop {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut f) => {
-                    let _ = writeln!(f, "{}", std::process::id());
-                    let lock = StoreLock { path };
-                    self.clean_tmp();
-                    return Ok(lock);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied) => {
-                    let owner = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<u32>().ok());
-                    let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-                    // a running owner keeps its lock however long it works: taking it over would
-                    // let clean_tmp delete the downloads it is still writing. A lock with no pid
-                    // yet may be one being written this moment: only age clears it
-                    let free = match owner {
-                        Some(p) => !process_alive(p),
-                        None => age.is_some_and(|a| a > LOCK_STALE),
-                    };
-                    if free {
-                        let _ = std::fs::remove_file(&path);
-                        continue;
-                    }
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    // a running qbit keeps the lock however long it works: taking it over
+                    // would let clean_tmp delete the downloads it is still writing
                     if start.elapsed() > LOCK_WAIT {
-                        return Err(format!("another qbit has been changing the store for over 10 minutes; if none is running, delete {}", path.display()));
+                        return Err(format!("another qbit has been changing the store {} for over 10 minutes", self.root.display()));
                     }
                     if !told {
-                        waiting(owner.unwrap_or(0));
+                        waiting(lock_owner(&path).unwrap_or(0));
                         told = true;
                     }
                     std::thread::sleep(Duration::from_millis(200));
                 }
-                Err(e) => return Err(format!("cannot lock the store {}: {e}", path.display())),
+                Err(std::fs::TryLockError::Error(e)) => return Err(format!("cannot lock the store {}: {e}", path.display())),
             }
         }
+        // who holds it, for the message of a qbit that waits (best effort)
+        let _ = file.set_len(0).and_then(|()| file.rewind()).and_then(|()| writeln!(file, "{}", std::process::id())).and_then(|()| file.flush());
+        let lock = StoreLock { _file: file };
+        self.clean_tmp();
+        Ok(lock)
     }
 
     /// Removes what an interrupted qbit left in `.tmp` (only called with the lock held).
@@ -504,11 +452,6 @@ mod tests {
         assert!(index_text(&m, "windows-x64").is_err());
     }
 
-    #[test]
-    fn this_process_is_alive() {
-        assert!(process_alive(std::process::id()));
-    }
-
     fn temp_store(what: &str) -> Store {
         let root = std::env::temp_dir().join(format!("qbit-store-{what}-{}", unique()));
         std::fs::create_dir_all(&root).unwrap();
@@ -540,6 +483,40 @@ mod tests {
         let got = rx.recv_timeout(Duration::from_secs(20)).expect("the lock is free once the first qbit is done");
         assert!(got.is_ok(), "{got:?}");
         waiter.join().unwrap();
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    /// The lock file a qbit that died left behind, with a pid no process has, is no lock:
+    /// the next qbit gets the store at once. Many qbits that find it at the same moment
+    /// never hold the store together.
+    #[test]
+    fn a_dead_qbits_lock_file_lets_exactly_one_in_at_a_time() {
+        let store = temp_store("stale");
+        std::fs::write(store.root.join(LOCK), "4294967294\n").unwrap();
+        let root = store.root.clone();
+        let inside = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let most = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let workers: Vec<_> = (0..6)
+            .map(|_| {
+                let (root, inside, most) = (root.clone(), inside.clone(), most.clone());
+                std::thread::spawn(move || {
+                    let lock = Store::new(root).lock(&mut |_| {}).unwrap();
+                    let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
+                    most.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(30));
+                    inside.fetch_sub(1, Ordering::SeqCst);
+                    drop(lock);
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        assert_eq!(most.load(Ordering::SeqCst), 1, "two qbits held the store at once");
+        // the next one is not kept waiting by a file that is still there
+        let t = std::time::Instant::now();
+        drop(store.lock(&mut |_| panic!("nobody holds the lock")).unwrap());
+        assert!(t.elapsed() < Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&store.root);
     }
 

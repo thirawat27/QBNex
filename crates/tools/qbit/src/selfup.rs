@@ -88,39 +88,8 @@ pub fn pick(releases: &[Release], platform: &str, pre: bool, wanted: Option<&Ver
 
 // ----- the cache of the daily check -----
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Cache {
-    pub checked: String,
-    pub installed: String,
-    pub newest: String,
-    pub update: bool,
-    pub url: String,
-}
-
-impl Cache {
-    pub fn parse(text: &str) -> Cache {
-        let mut c = Cache::default();
-        for line in text.lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
-            let v = v.trim().to_string();
-            match k.trim() {
-                "checked" => c.checked = v,
-                "installed" => c.installed = v,
-                "newest" => c.newest = v,
-                "update" => c.update = v == "1",
-                "url" => c.url = v,
-                _ => {}
-            }
-        }
-        c
-    }
-
-    pub fn render(&self) -> String {
-        // one line per field: nothing in a value can start another line
-        let one = |s: &str| s.replace(['\r', '\n'], " ");
-        format!("checked={}\ninstalled={}\nnewest={}\nupdate={}\nurl={}\n", one(&self.checked), one(&self.installed), one(&self.newest), u8::from(self.update), one(&self.url))
-    }
-}
+/// The same file qb-update keeps for its own check.
+pub use qb_net::cache::Cache;
 
 pub fn cache_path(store_root: &Path) -> PathBuf {
     store_root.join(".cache").join("qbit-update.txt")

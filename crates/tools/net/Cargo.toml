@@ -11,10 +11,16 @@ publish = false
 name = "qb_net"
 path = "src/lib.rs"
 
+[features]
+default = ["http"]
+# The HTTPS client. The installer leaves it out: it shares only the plain-file helpers
+# (where an install lives, its manifest, the update-check cache) and never goes online.
+http = ["dep:ureq", "dep:rustls", "dep:rustls-rustcrypto"]
+
 [dependencies]
 qb-paint = { path = "../paint" }
 sha2 = "0.11.1"
 # HTTPS is rustls with the pure-Rust RustCrypto provider: no C or C++.
-ureq = { version = "3.5.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
-rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging"] }
-rustls-rustcrypto = "0.1.0-pre.0"
+ureq = { version = "3.5.1", optional = true, default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23.46", optional = true, default-features = false, features = ["std", "tls12", "logging"] }
+rustls-rustcrypto = { version = "0.1.0-pre.0", optional = true }

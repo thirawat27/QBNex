@@ -18,6 +18,8 @@ gui = ["dep:eframe", "dep:image", "dep:rfd", "dep:xkbcommon-dl"]
 
 [dependencies]
 qb-paint = { path = "../paint" }
+# the manifest and folder helpers qb-update shares, without its HTTPS client
+qb-net = { path = "../net", default-features = false }
 zip = { version = "9.5.0", default-features = false, features = ["deflate"] }
 eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "accesskit", "clipboard", "x11", "wayland"] }
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }

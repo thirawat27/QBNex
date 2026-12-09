@@ -154,7 +154,7 @@ worker.onmessage = ({ data }) => {
   } else if (data.type === 'frame') {
     draw(data.frame);
   } else if (data.type === 'stdout') {
-    $('stdout').textContent = data.text;
+    $('stdout').append(data.text); // only the new text: a new node, not the whole pane again
   } else if (data.type === 'audio') {
     play(data.pcm, data.rate);
   } else if (data.type === 'files') {

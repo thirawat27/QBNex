@@ -91,6 +91,17 @@ pub fn check_rel_path(p: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The modules of compiler/stdlib. The compiler looks there before it looks in the
+/// packages, so a package module of the same name would never be imported.
+const STDLIB_MODULES: [&str; 18] = [
+    "collections", "core", "csv", "datetime", "ext", "hash", "http", "json", "math", "path", "qbnex", "regex",
+    "result", "strings", "sys", "url", "utf8", "zip",
+];
+
+fn is_stdlib_module(m: &str) -> bool {
+    STDLIB_MODULES.iter().any(|s| s.eq_ignore_ascii_case(m))
+}
+
 fn module_name_ok(m: &str) -> bool {
     m.starts_with(|ch: char| ch.is_ascii_alphabetic()) && m.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && m.len() <= 64
 }
@@ -150,6 +161,9 @@ impl Manifest {
             for (m, path) in t.iter() {
                 if !module_name_ok(m) {
                     return Err(format!("{w}: \"{m}\" is not a module name (letters, digits and _, starting with a letter)"));
+                }
+                if is_stdlib_module(m) {
+                    return Err(format!("{w}: \"{m}\" is a module of the standard library, which $IMPORT finds first; give the module another name"));
                 }
                 let path = text(path, m, &format!("{w} [modules]"))?;
                 check_rel_path(&path).map_err(|e| format!("{w}: module {m}: {e}"))?;
@@ -341,5 +355,23 @@ dataframe = "^2.0"
     fn abi_and_qbnex_mismatch() {
         let m = Manifest::parse(&GOOD.replace("abi = 1", "abi = 2")).unwrap();
         assert!(m.check_qbnex(&Version::new(2, 2, 0)).unwrap_err().contains("abi 2"));
+    }
+
+    /// The list of standard library modules is the files in compiler/stdlib.
+    #[test]
+    fn stdlib_module_names_follow_compiler_stdlib() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../compiler/stdlib");
+        let mut found: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| {
+                let p = e.unwrap().path();
+                (p.extension().is_some_and(|x| x.eq_ignore_ascii_case("bas")))
+                    .then(|| p.file_stem().unwrap().to_string_lossy().to_ascii_lowercase())
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, STDLIB_MODULES);
+        let e = Manifest::parse(&GOOD.replace("nn = ", "json = ")).unwrap_err();
+        assert!(e.contains("standard library"), "{e}");
     }
 }

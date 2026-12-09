@@ -13,13 +13,13 @@
 //                                 files: [{ path, data: Uint8Array }] put into the file
 //                                 system first; saveEvery: ms between 'files' messages
 // Messages to the page:
-//   ready, fatal { message }, frame { frame }, stdout { text }, audio { pcm, rate },
+//   ready, fatal { message }, frame { frame }, stdout { text } (console text written since
+//   the last stdout message: append it), audio { pcm, rate },
 //   files { changes: [{ path, data|null }] }, done { result, changes }
 import { QBNex, RING } from './qbnex.js';
 
 let qb = null;
 let ring = null;
-let lastOut = '';
 let lastStdout = 0;
 let saveEvery = 0;
 let lastSave = 0;
@@ -39,11 +39,8 @@ function postStdout(force) {
   const now = performance.now();
   if (!force && now - lastStdout < 50) return;
   lastStdout = now;
-  const out = qb.stdoutSoFar();
-  if (out !== lastOut) {
-    lastOut = out;
-    postMessage({ type: 'stdout', text: out });
-  }
+  const text = qb.stdoutNew();
+  if (text) postMessage({ type: 'stdout', text });
 }
 
 function postFiles() {
@@ -107,7 +104,6 @@ onmessage = async (ev) => {
   await start(() => fetch('qb_web.wasm'));
   if (!qb) return;
   if (ring) Atomics.store(ring, 1, Atomics.load(ring, 0)); // drop keys typed before the run
-  lastOut = '';
   saveEvery = m.saveEvery || 0;
   lastSave = performance.now();
   const t0 = performance.now();

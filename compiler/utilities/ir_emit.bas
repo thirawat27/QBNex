@@ -3011,7 +3011,7 @@ END SUB
 'the same is left alone; one in use (the program still running) stops the build.
 SUB IrCopyPackageLibs (exe$)
     DIM used$, p AS LONG, e AS LONG, pv$, nm$, v$, dir$, idx$, l$, q AS LONG, f AS LONG
-    DIM src$, dst$, out$, a$, b$, fh AS LONG, n AS LONG
+    DIM src$, dst$, out$, a$, b$, fh AS LONG, n AS LONG, libKey$, libNames$, same AS LONG, dup AS LONG
     IF LEN(stdlibPackagesUsed$) < 2 THEN EXIT SUB
     out$ = getfilepath$(exe$)
     used$ = MID$(stdlibPackagesUsed$, 2)
@@ -3030,6 +3030,12 @@ SUB IrCopyPackageLibs (exe$)
             l$ = MID$(idx$, q, f - q)
             q = f + 1
             IF StdLib_IndexField$(l$, 1) <> "lib" THEN _CONTINUE
+            'only a file inside the package folder is copied next to the program
+            IF StdLib_PackagePathOk%(StdLib_IndexField$(l$, 2)) = 0 THEN
+                PRINT
+                PRINT "Package " + nm$ + " " + v$ + " has a damaged index.txt (library path " + StdLib_IndexField$(l$, 2) + "): run  qbit install " + nm$ + "  again"
+                SYSTEM 1
+            END IF
             src$ = StdLib_PackageFile$(dir$, StdLib_IndexField$(l$, 2))
             IF _FILEEXISTS(src$) = 0 THEN
                 PRINT
@@ -3038,9 +3044,24 @@ SUB IrCopyPackageLibs (exe$)
             END IF
             dst$ = out$ + MID$(src$, _INSTRREV(src$, pathsep$) + 1)
             fh = FREEFILE: OPEN src$ FOR BINARY AS #fh: a$ = SPACE$(LOF(fh)): GET #fh, , a$: CLOSE #fh
+            libKey$ = CHR$(0) + MID$(src$, _INSTRREV(src$, pathsep$) + 1) + CHR$(0)
+            IF os$ = "WIN" THEN libKey$ = UCASE$(libKey$)
+            dup = (INSTR(libNames$, libKey$) > 0)
+            libNames$ = libNames$ + libKey$
             IF _FILEEXISTS(dst$) THEN
-                fh = FREEFILE: OPEN dst$ FOR BINARY AS #fh: b$ = SPACE$(LOF(fh)): GET #fh, , b$: CLOSE #fh
-                IF a$ = b$ THEN _CONTINUE
+                'a file of another size differs: no need to read it
+                same = 0
+                fh = FREEFILE: OPEN dst$ FOR BINARY AS #fh
+                IF LOF(fh) = LEN(a$) THEN b$ = SPACE$(LOF(fh)): GET #fh, , b$: same = (a$ = b$)
+                CLOSE #fh
+                b$ = ""
+                IF same THEN _CONTINUE
+            END IF
+            'another package the program uses put a different library of this name there
+            IF dup THEN
+                PRINT
+                PRINT "Two packages the program uses have different libraries named " + MID$(src$, _INSTRREV(src$, pathsep$) + 1) + " (the second is in " + nm$ + " " + v$ + "): only one can go next to the program"
+                SYSTEM 1
             END IF
             IrPrepareOutput dst$
             fh = FREEFILE: OPEN dst$ FOR BINARY AS #fh: PUT #fh, , a$: CLOSE #fh

@@ -88,7 +88,27 @@ function Compare-Version([string]$A, [string]$B) {
     if ($x.Pre -eq $y.Pre) { return 0 }
     if (-not $x.Pre) { return 1 }
     if (-not $y.Pre) { return -1 }
-    [Math]::Sign([string]::CompareOrdinal($x.Pre, $y.Pre))
+    # semver: dot-separated parts left to right, numbers by value (so rc.10 comes after
+    # rc.9) and before words, words by their characters; more parts win a tie
+    $xs = $x.Pre.Split('.')
+    $ys = $y.Pre.Split('.')
+    for ($i = 0; $i -lt [Math]::Min($xs.Count, $ys.Count); $i++) {
+        $a = $xs[$i]
+        $b = $ys[$i]
+        $an = $a -match '^[0-9]+$'
+        $bn = $b -match '^[0-9]+$'
+        if ($an -and $bn) {
+            $c = [System.Numerics.BigInteger]::Parse($a).CompareTo([System.Numerics.BigInteger]::Parse($b))
+        } elseif ($an) {
+            $c = -1
+        } elseif ($bn) {
+            $c = 1
+        } else {
+            $c = [string]::CompareOrdinal($a, $b)
+        }
+        if ($c -ne 0) { return [Math]::Sign($c) }
+    }
+    [Math]::Sign($xs.Count - $ys.Count)
 }
 
 # ---------------------------------------------------------------- text edits

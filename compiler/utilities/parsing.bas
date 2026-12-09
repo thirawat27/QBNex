@@ -1879,6 +1879,11 @@ DO
         NEXT
         x = xx
         xx = INSTR(x + 1, c$, "'")
+        'a generated import file names a package's file by its full path, which may have a '
+        'in it (C:\Users\O'Neil\...): there the name ends at the last ' of the line
+        IF xx > 0 AND inclevel > 0 THEN
+            IF StdLib_IsGeneratedFile%(incname$(inclevel)) THEN xx = _INSTRREV(c$, "'")
+        END IF
         IF xx = 0 THEN Give_Error "Expected $INCLUDE:'filename'": EXIT FUNCTION
         addmetainclude$ = MID$(nocasec$, x + 1, xx - x - 1)
         IF addmetainclude$ = "" THEN Give_Error "Expected $INCLUDE:'filename'": EXIT FUNCTION

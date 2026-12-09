@@ -56,6 +56,14 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// The address the browser opens for a page served on `port`. The page name is a file name
+/// the user chose, so it is percent-encoded: `#`, `?` and `%` would otherwise cut or change
+/// the path `resolve` sees, and `&` or quotes must never reach a shell as text.
+pub fn page_url(port: u16, page: &str) -> String {
+    let page = if page == "index.html" { String::new() } else { crate::bundle::url_path(page) };
+    format!("http://127.0.0.1:{port}/{page}")
+}
+
 /// Maps a request target to a file inside `root`. `None` for anything that could leave it.
 pub fn resolve(root: &Path, index: &str, target: &str) -> Option<PathBuf> {
     let path = target.split(['?', '#']).next().unwrap_or("");
@@ -198,6 +206,25 @@ mod tests {
         assert_eq!(percent_decode("a%20b").as_deref(), Some("a b"));
         assert_eq!(percent_decode("%zz"), None);
         assert_eq!(percent_decode("%2"), None);
+    }
+
+    #[test]
+    fn page_urls_are_encoded_and_resolve() {
+        assert_eq!(page_url(80, "index.html"), "http://127.0.0.1:80/");
+        let url = page_url(8080, "x&calc&.html");
+        assert_eq!(url, "http://127.0.0.1:8080/x%26calc%26.html");
+        assert!(!url.contains('&'));
+
+        let t = tempfile::tempdir().unwrap();
+        let canon = fs::canonicalize(t.path()).unwrap();
+        for name in ["x&calc&.html", "a#b.html", "q?x.html", "100%.html", "two words.html", "\u{e01}.html"] {
+            if fs::write(t.path().join(name), "x").is_err() {
+                continue; // '?' is not a legal file name on Windows
+            }
+            let url = page_url(1, name);
+            let target = &url["http://127.0.0.1:1".len()..];
+            assert_eq!(resolve(t.path(), name, target), Some(canon.join(name)), "{name}");
+        }
     }
 
     #[test]

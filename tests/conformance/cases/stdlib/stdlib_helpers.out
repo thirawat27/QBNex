@@ -25,11 +25,7 @@ starting: export: saving: disk full
 v 0  0 []
  1 []
 [keep] [  keep  ]
-ERROR: Maximum class limit exceeded
-ERROR: Maximum class limit exceeded
-ERROR: Maximum class limit exceeded
-ERROR: Maximum class limit exceeded
-classes 256  last id 0  find C256 256  C257 0 
+classes 256  last id 0  find C256 256  C257 0 [Maximum class limit exceeded (256 classes): C260] long 0 [Class name longer than 64 characters: LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL]
 math-3  2  10  12.5  180 -1 
 sys -1 dflt 0  0 [none]-1 
 done

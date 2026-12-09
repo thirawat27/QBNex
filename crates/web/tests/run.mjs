@@ -341,5 +341,23 @@ const bytesOf = (s) => new TextEncoder().encode(s);
   check('frames sent once', r.status === 0 && presents >= 50 && shown <= 2, [presents, shown]);
 }
 
+// console text polled during the run comes in pieces that add up to the output, each
+// handed out once
+{
+  const pieces = [];
+  let q = null;
+  q = await QBNex.load(readFileSync(wasmPath), {
+    onTick() {
+      const t = q.stdoutNew();
+      if (t) pieces.push(t);
+    },
+  });
+  const r = q.run(fixture('stream'));
+  const live = pieces.join('');
+  check('stdout pieces', r.status === 0 && pieces.length >= 2, pieces);
+  check('stdout pieces add up', live.length > 0 && r.stdout.startsWith(live) && live.includes('line 2'), [live, r.stdout]);
+  check('stdout utf8 whole', r.stdout.includes('สวัสดี') && !live.includes('�'), r.stdout);
+}
+
 console.log(`qb-web: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

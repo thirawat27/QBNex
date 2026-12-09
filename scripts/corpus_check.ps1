@@ -125,4 +125,6 @@ $slow = $results | Sort-Object compile_ms -Descending | Select-Object -First 5
 Write-Host ''
 Write-Host 'slowest compiles:'
 $slow | ForEach-Object { Write-Host ("  {0,7} ms  {1}" -f $_.compile_ms, $_.program) }
-exit @($results | Where-Object { if ($Strict) { $_.result -ne 'ok' } else { $_.result -eq 'crash' } }).Count
+$failed = @($results | Where-Object { if ($Strict) { $_.result -ne 'ok' } else { $_.result -eq 'crash' } }).Count
+# Linux and macOS keep only the low 8 bits of an exit code: 256 failures would exit 0
+exit [Math]::Min($failed, 255)

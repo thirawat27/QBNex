@@ -18,6 +18,8 @@ FUNCTION QBNEX_FindInterface& (interfaceName AS STRING)
     DIM lookupName AS STRING
 
     lookupName = UCASE$(RTRIM$(interfaceName))
+    'no registered name is longer (and a cut one would match another interface)
+    IF LEN(lookupName) > 64 THEN QBNEX_FindInterface = 0: EXIT FUNCTION
     FOR i = 1 TO QBNEX_InterfaceCount
         IF UCASE$(RTRIM$(QBNEX_InterfaceRegistry(i).InterfaceName)) = lookupName THEN
             QBNEX_FindInterface = i
@@ -36,8 +38,13 @@ FUNCTION QBNEX_RegisterInterfaceName& (interfaceName AS STRING)
         EXIT FUNCTION
     END IF
 
+    IF LEN(RTRIM$(interfaceName)) > 64 THEN
+        Core_SetError "Interface name longer than 64 characters: " + RTRIM$(interfaceName)
+        QBNEX_RegisterInterfaceName = 0
+        EXIT FUNCTION
+    END IF
     IF QBNEX_InterfaceCount >= 256 THEN
-        PRINT "ERROR: Maximum interface limit exceeded"
+        Core_SetError "Maximum interface limit exceeded (256 interfaces): " + RTRIM$(interfaceName)
         QBNEX_RegisterInterfaceName = 0
         EXIT FUNCTION
     END IF
@@ -63,6 +70,7 @@ SUB QBNEX_RegisterInterface (classID AS LONG, interfaceName AS STRING)
     IF classID < 1 OR classID > QBNEX_ClassCount THEN EXIT SUB
 
     interfaceID = QBNEX_RegisterInterfaceName(interfaceName)
+    IF interfaceID = 0 THEN EXIT SUB
     count = QBNEX_ClassInterfaceCount(classID)
 
     FOR index = 1 TO count
@@ -71,7 +79,7 @@ SUB QBNEX_RegisterInterface (classID AS LONG, interfaceName AS STRING)
 
     count = count + 1
     IF count > 32 THEN
-        PRINT "ERROR: Maximum interface limit exceeded"
+        Core_SetError "Maximum interface limit exceeded (32 interfaces) for class " + QBNEX_ClassName$(classID)
         EXIT SUB
     END IF
 

@@ -154,54 +154,60 @@ fn c(op: Op, v: Version) -> Comparator {
     Comparator { op, v }
 }
 
+/// `n + 1`, refused when `n` is the largest number a version part can hold: wrapping to 0
+/// would turn a bound like `>18446744073709551615` into one every version passes.
+fn next(n: u64, whole: &str) -> Result<u64, String> {
+    n.checked_add(1).ok_or_else(|| format!("\"{whole}\" has a version number too large to go above ({n})"))
+}
+
 /// Upper bound for an x-range: `1` -> `<2.0.0-0`, `1.2` -> `<1.3.0-0`.
-fn x_upper(p: &Partial) -> Option<Version> {
-    match (p.major, p.minor, p.patch) {
+fn x_upper(p: &Partial, whole: &str) -> Result<Option<Version>, String> {
+    Ok(match (p.major, p.minor, p.patch) {
         (None, _, _) => None,
-        (Some(m), None, _) => Some(floor(m + 1, 0, 0)),
-        (Some(m), Some(n), None) => Some(floor(m, n + 1, 0)),
+        (Some(m), None, _) => Some(floor(next(m, whole)?, 0, 0)),
+        (Some(m), Some(n), None) => Some(floor(m, next(n, whole)?, 0)),
         _ => None,
-    }
+    })
 }
 
 /// One comparator as written (`^1.2`, `>=2`, `1.x`) into the plain comparators it means.
-fn desugar(op: &str, p: &Partial) -> Vec<Comparator> {
+fn desugar(op: &str, p: &Partial, whole: &str) -> Result<Vec<Comparator>, String> {
     let wildcard = p.major.is_none();
-    match op {
-        "" | "=" => match (p.full(), x_upper(p)) {
+    Ok(match op {
+        "" | "=" => match (p.full(), x_upper(p, whole)?) {
             (Some(v), _) => vec![c(Op::Eq, v)],
             (None, Some(up)) => vec![c(Op::Ge, p.low()), c(Op::Lt, up)],
             (None, None) => any(),
         },
         "^" => {
             if wildcard {
-                return any();
+                return Ok(any());
             }
             let (m, n, pa) = (p.major.unwrap_or(0), p.minor, p.patch);
             let up = match (m, n, pa) {
-                (0, Some(0), Some(pa)) => floor(0, 0, pa + 1),
-                (0, Some(n), _) => floor(0, n + 1, 0),
+                (0, Some(0), Some(pa)) => floor(0, 0, next(pa, whole)?),
+                (0, Some(n), _) => floor(0, next(n, whole)?, 0),
                 (0, None, _) => floor(1, 0, 0),
-                (m, _, _) => floor(m + 1, 0, 0),
+                (m, _, _) => floor(next(m, whole)?, 0, 0),
             };
             vec![c(Op::Ge, p.low()), c(Op::Lt, up)]
         }
         "~" | "~>" => {
             if wildcard {
-                return any();
+                return Ok(any());
             }
             let m = p.major.unwrap_or(0);
             let up = match p.minor {
-                None => floor(m + 1, 0, 0),
-                Some(n) => floor(m, n + 1, 0),
+                None => floor(next(m, whole)?, 0, 0),
+                Some(n) => floor(m, next(n, whole)?, 0),
             };
             vec![c(Op::Ge, p.low()), c(Op::Lt, up)]
         }
         ">" => match (p.full(), p.major, p.minor) {
             (Some(v), _, _) => vec![c(Op::Gt, v)],
             (None, None, _) => none(),
-            (None, Some(m), None) => vec![c(Op::Ge, ver(m + 1, 0, 0))],
-            (None, Some(m), Some(n)) => vec![c(Op::Ge, ver(m, n + 1, 0))],
+            (None, Some(m), None) => vec![c(Op::Ge, ver(next(m, whole)?, 0, 0))],
+            (None, Some(m), Some(n)) => vec![c(Op::Ge, ver(m, next(n, whole)?, 0))],
         },
         ">=" => {
             if wildcard {
@@ -215,13 +221,13 @@ fn desugar(op: &str, p: &Partial) -> Vec<Comparator> {
             None if wildcard => none(),
             None => vec![c(Op::Lt, floor(p.major.unwrap_or(0), p.minor.unwrap_or(0), 0))],
         },
-        "<=" => match (p.full(), x_upper(p)) {
+        "<=" => match (p.full(), x_upper(p, whole)?) {
             (Some(v), _) => vec![c(Op::Le, v)],
             (None, Some(up)) => vec![c(Op::Lt, up)],
             (None, None) => any(),
         },
         _ => unreachable!("only known operators reach here"),
-    }
+    })
 }
 
 fn split_op(tok: &str) -> (&str, &str) {
@@ -243,7 +249,7 @@ fn parse_set(text: &str, whole: &str) -> Result<Vec<Comparator>, String> {
         if lo.major.is_some() {
             out.push(c(Op::Ge, lo.low()));
         }
-        match (hi.full(), x_upper(&hi)) {
+        match (hi.full(), x_upper(&hi, whole)?) {
             (Some(v), _) => out.push(c(Op::Le, v)),
             (None, Some(up)) => out.push(c(Op::Lt, up)),
             (None, None) => {}
@@ -265,7 +271,7 @@ fn parse_set(text: &str, whole: &str) -> Result<Vec<Comparator>, String> {
         }
         let (op, rest) = split_op(&tok);
         let p = parse_partial(rest, whole)?;
-        out.extend(desugar(op, &p));
+        out.extend(desugar(op, &p, whole)?);
         i += 1;
     }
     Ok(out)
@@ -417,6 +423,20 @@ mod tests {
         for r in ["abc", "1.2.3.4", "^", ">= ", "1.x.3", "01.2.3", "1.2.3 -", "^1.0 ||", "1.2-beta", "- 1.0", "=>1.0"] {
             assert!(Range::parse(r).is_err(), "{r} should be refused");
         }
+    }
+
+    /// A bound one above the largest version number cannot be written: it is refused, not
+    /// wrapped round to a bound that every version passes.
+    #[test]
+    fn a_bound_above_the_largest_number_is_refused() {
+        let max = u64::MAX;
+        for r in [format!(">{max}"), format!("^{max}"), format!("~{max}"), format!("{max}"), format!("<={max}"), format!(">1.{max}"), format!("^0.{max}"), format!("^0.0.{max}"), format!("~1.{max}"), format!("1.0.0 - {max}")] {
+            let e = Range::parse(&r).unwrap_err();
+            assert!(e.contains("too large"), "{r}: {e}");
+        }
+        // a full version needs no bound above it
+        assert!(m(&format!(">={max}.0.0"), &format!("{max}.0.0")));
+        assert!(!m(&format!(">{max}.0.0"), "1.0.0"));
     }
 
     #[test]

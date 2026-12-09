@@ -74,6 +74,8 @@ FUNCTION StdLib_PackageStore$
                 IF LEN(h$) THEN s$ = h$ + "/Library/Application Support/QBNex/packages"
             ELSE
                 s$ = ENVIRON$("XDG_DATA_HOME")
+                'the XDG rule, as qbit follows it: a relative XDG_DATA_HOME is ignored
+                IF LEFT$(s$, 1) <> "/" THEN s$ = ""
                 IF LEN(s$) = 0 AND LEN(h$) THEN s$ = h$ + "/.local/share"
                 IF LEN(s$) THEN s$ = s$ + "/qbnex/packages"
             END IF
@@ -127,6 +129,78 @@ FUNCTION StdLib_LockValue$ (l$, key$)
     StdLib_LockValue$ = MID$(t$, 2, q - 2)
 END FUNCTION
 
+'qbnex.lock is looked for in every folder above the program, and current.txt and index.txt
+'are plain files: what they name is taken only when qbit itself could have written it, so
+'no name, version or path in them leads out of the package store. The rules are those of
+'qbit (crates/tools/qbit/src/manifest.rs check_name and check_rel_path).
+
+'A package name: lower-case letters, digits and -, starting with a letter, not ending in -.
+FUNCTION StdLib_PackageNameOk% (pkgName$)
+    DIM i AS LONG, c AS LONG
+    IF LEN(pkgName$) = 0 OR LEN(pkgName$) > 64 THEN EXIT FUNCTION
+    c = ASC(pkgName$, 1)
+    IF c < 97 OR c > 122 THEN EXIT FUNCTION
+    IF RIGHT$(pkgName$, 1) = "-" THEN EXIT FUNCTION
+    FOR i = 2 TO LEN(pkgName$)
+        c = ASC(pkgName$, i)
+        IF (c < 97 OR c > 122) AND (c < 48 OR c > 57) AND c <> 45 THEN EXIT FUNCTION
+    NEXT
+    StdLib_PackageNameOk% = -1
+END FUNCTION
+
+'A version as qbit writes it (semver): a digit first, then digits, letters, ".", "+" and "-".
+FUNCTION StdLib_PackageVersionOk% (pkgVersion$)
+    DIM i AS LONG, c AS LONG
+    IF LEN(pkgVersion$) = 0 OR LEN(pkgVersion$) > 128 THEN EXIT FUNCTION
+    c = ASC(pkgVersion$, 1)
+    IF c < 48 OR c > 57 THEN EXIT FUNCTION
+    IF INSTR(pkgVersion$, "..") THEN EXIT FUNCTION
+    FOR i = 2 TO LEN(pkgVersion$)
+        c = ASC(pkgVersion$, i)
+        IF (c < 48 OR c > 57) AND (c < 65 OR c > 90) AND (c < 97 OR c > 122) AND c <> 46 AND c <> 43 AND c <> 45 THEN EXIT FUNCTION
+    NEXT
+    StdLib_PackageVersionOk% = -1
+END FUNCTION
+
+'A path inside a package folder: relative, / between folders, no empty, . or .. part, no
+'drive, and nothing Windows cannot hold (a device name, a part ending in a dot or a space,
+'a control character or one of \ : < > " | ? *).
+FUNCTION StdLib_PackagePathOk% (pkgPath$)
+    DIM i AS LONG, c AS LONG, s AS LONG, e AS LONG, k AS LONG, pkgPart$, pkgStem$
+    IF LEN(pkgPath$) = 0 OR LEFT$(pkgPath$, 1) = "/" THEN EXIT FUNCTION
+    FOR i = 1 TO LEN(pkgPath$)
+        c = ASC(pkgPath$, i)
+        IF c < 32 OR c = 127 THEN EXIT FUNCTION
+        IF INSTR("\:<>|?*" + CHR$(34), CHR$(c)) THEN EXIT FUNCTION
+    NEXT
+    s = 1
+    DO
+        e = INSTR(s, pkgPath$, "/")
+        IF e = 0 THEN e = LEN(pkgPath$) + 1
+        pkgPart$ = MID$(pkgPath$, s, e - s)
+        IF LEN(pkgPart$) = 0 OR pkgPart$ = "." OR pkgPart$ = ".." THEN EXIT FUNCTION
+        IF RIGHT$(pkgPart$, 1) = "." OR RIGHT$(pkgPart$, 1) = " " THEN EXIT FUNCTION
+        k = INSTR(pkgPart$, ".")
+        IF k THEN pkgStem$ = LEFT$(pkgPart$, k - 1) ELSE pkgStem$ = pkgPart$
+        pkgStem$ = UCASE$(RTRIM$(pkgStem$))
+        SELECT CASE pkgStem$
+            CASE "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$": EXIT FUNCTION
+        END SELECT
+        IF LEN(pkgStem$) = 4 AND (LEFT$(pkgStem$, 3) = "COM" OR LEFT$(pkgStem$, 3) = "LPT") THEN
+            IF INSTR("0123456789", RIGHT$(pkgStem$, 1)) THEN EXIT FUNCTION
+        END IF
+        IF e > LEN(pkgPath$) THEN EXIT DO
+        s = e + 1
+    LOOP
+    StdLib_PackagePathOk% = -1
+END FUNCTION
+
+'Adds "name<TAB>version" to the active packages pkgList$ when both are ones qbit could write.
+SUB StdLib_AddActivePackage (pkgList$, pkgName$, pkgVersion$)
+    IF StdLib_PackageNameOk%(pkgName$) = 0 OR StdLib_PackageVersionOk%(pkgVersion$) = 0 THEN EXIT SUB
+    pkgList$ = pkgList$ + pkgName$ + CHR$(9) + pkgVersion$ + CHR$(10)
+END SUB
+
 'The packages this program can import, as "name<TAB>version" lines: those of the nearest
 'qbnex.lock, else those of current.txt. Worked out once per compile pass.
 FUNCTION StdLib_ActivePackages$
@@ -152,16 +226,23 @@ FUNCTION StdLib_ActivePackages$
             l$ = MID$(all$, p, e - p)
             p = e + 1
             IF LTRIM$(RTRIM$(l$)) = "[[package]]" THEN
-                IF LEN(nm$) > 0 AND LEN(v$) > 0 THEN out$ = out$ + nm$ + CHR$(9) + v$ + CHR$(10)
+                StdLib_AddActivePackage out$, nm$, v$
                 nm$ = "": v$ = "": inPkg = -1
             ELSEIF inPkg THEN
                 IF LEN(StdLib_LockValue$(l$, "name")) THEN nm$ = LCASE$(StdLib_LockValue$(l$, "name"))
                 IF LEN(StdLib_LockValue$(l$, "version")) THEN v$ = StdLib_LockValue$(l$, "version")
             END IF
         LOOP
-        IF LEN(nm$) > 0 AND LEN(v$) > 0 THEN out$ = out$ + nm$ + CHR$(9) + v$ + CHR$(10)
-    ELSE
-        IF LEN(StdLib_PackageStore$) THEN out$ = StdLib_ReadLines$(StdLib_PackageStore$ + "current.txt")
+        StdLib_AddActivePackage out$, nm$, v$
+    ELSEIF LEN(StdLib_PackageStore$) THEN
+        all$ = StdLib_ReadLines$(StdLib_PackageStore$ + "current.txt")
+        p = 1
+        DO WHILE p <= LEN(all$)
+            e = INSTR(p, all$, CHR$(10))
+            l$ = MID$(all$, p, e - p)
+            p = e + 1
+            StdLib_AddActivePackage out$, StdLib_IndexField$(l$, 1), StdLib_IndexField$(l$, 2)
+        LOOP
     END IF
     stdlibPackagesActive$ = out$
     StdLib_ActivePackages$ = out$
@@ -202,8 +283,11 @@ FUNCTION StdLib_PackageModulePath$ (key$)
             l$ = MID$(idx$, q, f - q)
             q = f + 1
             IF StdLib_IndexField$(l$, 1) = "module" AND LCASE$(StdLib_IndexField$(l$, 2)) = key$ THEN
+                'a path qbit could not have written is no module of this package
+                IF StdLib_PackagePathOk%(StdLib_IndexField$(l$, 3)) = 0 THEN _CONTINUE
                 path$ = StdLib_PackageFile$(dir$, StdLib_IndexField$(l$, 3))
-                IF _FILEEXISTS(path$) = 0 THEN EXIT FUNCTION
+                'a package missing its file does not hide the same module in the next one
+                IF _FILEEXISTS(path$) = 0 THEN _CONTINUE
                 IF INSTR(stdlibPackagesUsed$, "@" + nm$ + CHR$(9) + v$ + "@") = 0 THEN
                     IF LEN(stdlibPackagesUsed$) = 0 THEN stdlibPackagesUsed$ = "@"
                     stdlibPackagesUsed$ = stdlibPackagesUsed$ + nm$ + CHR$(9) + v$ + "@"
@@ -309,17 +393,35 @@ END FUNCTION
 ' import is not "after a SUB" (the top-level runtime lowering).
 '-------------------------------------------------------------------------------
 
+'t$ without the spaces and tabs at its ends (a CR at the end goes too).
+FUNCTION StdLib_TrimBlank$ (t$)
+    DIM a AS LONG, b AS LONG, c AS LONG
+    a = 1: b = LEN(t$)
+    DO WHILE a <= b
+        c = ASC(t$, a)
+        IF c <> 32 AND c <> 9 THEN EXIT DO
+        a = a + 1
+    LOOP
+    DO WHILE b >= a
+        c = ASC(t$, b)
+        IF c <> 32 AND c <> 9 AND c <> 13 THEN EXIT DO
+        b = b - 1
+    LOOP
+    StdLib_TrimBlank$ = MID$(t$, a, b - a + 1)
+END FUNCTION
+
 FUNCTION StdLib_MetaArgFromLine$ (rawLine$, meta$)
     DIM t AS STRING
     DIM p AS LONG
     DIM q1 AS LONG
     DIM q2 AS LONG
 
-    t = LTRIM$(RTRIM$(rawLine$))
+    'a line indented with tabs is a meta command too, as the parser reads it
+    t = StdLib_TrimBlank$(rawLine$)
     DO WHILE LEFT$(t, 1) = "'"
-        t = LTRIM$(MID$(t, 2))
+        t = StdLib_TrimBlank$(MID$(t, 2))
     LOOP
-    IF UCASE$(LEFT$(t, 4)) = "REM " THEN t = LTRIM$(MID$(t, 5))
+    IF UCASE$(LEFT$(t, 4)) = "REM " OR UCASE$(LEFT$(t, 4)) = "REM" + CHR$(9) THEN t = StdLib_TrimBlank$(MID$(t, 5))
     IF UCASE$(LEFT$(t, LEN(meta$))) <> meta$ THEN EXIT FUNCTION
     'the meta command itself, not one that begins with its name ($INCLUDEONCE)
     p = INSTR(" :" + CHR$(9), MID$(t, LEN(meta$) + 1, 1))
@@ -470,22 +572,47 @@ FUNCTION IncludeOnce_Seen% (f$)
     IF INSTR(includeOnceFiles$, IncludeOnce_Key$(f$)) THEN IncludeOnce_Seen% = -1
 END FUNCTION
 
+'The include managers skip file f$ (a line range up to rangeTo when that is not 0): a file
+'with $INCLUDEONCE already read is skipped, except for a range the generated import files
+'ask for. There a module is read as two ranges, its declarations and then its procedures,
+'and the first range marks the file as read; StdLib_HoistFile already takes each
+'$INCLUDEONCE file once.
+FUNCTION IncludeOnce_Skip% (f$, rangeTo AS LONG)
+    IF rangeTo > 0 AND inclevel > 0 THEN
+        IF StdLib_IsGeneratedFile%(incname$(inclevel)) THEN EXIT FUNCTION
+    END IF
+    IncludeOnce_Skip% = IncludeOnce_Seen%(f$)
+END FUNCTION
+
 SUB StdLib_SplitIncludeRange (spec$, fromLine AS LONG, toLine AS LONG)
     'an include written as 'file|from|to' reads only that line range of the file (hoisted imports);
     'the reader keeps the real file name and line numbers for diagnostics
+    'read from the right: the file name itself may have a | in it (Linux, macOS)
     DIM p AS LONG
     DIM q AS LONG
 
     fromLine = 0
     toLine = 0
-    p = INSTR(spec$, "|")
+    q = _INSTRREV(spec$, "|")
+    IF q < 2 THEN EXIT SUB
+    p = _INSTRREV(q - 1, spec$, "|")
     IF p = 0 THEN EXIT SUB
-    q = INSTR(p + 1, spec$, "|")
-    IF q = 0 THEN EXIT SUB
+    IF StdLib_AllDigits%(MID$(spec$, p + 1, q - p - 1)) = 0 OR StdLib_AllDigits%(MID$(spec$, q + 1)) = 0 THEN EXIT SUB
     fromLine = VAL(MID$(spec$, p + 1, q - p - 1))
     toLine = VAL(MID$(spec$, q + 1))
     spec$ = LEFT$(spec$, p - 1)
 END SUB
+
+'Digits only, at least one.
+FUNCTION StdLib_AllDigits% (t$)
+    DIM i AS LONG, c AS LONG
+    IF LEN(t$) = 0 OR LEN(t$) > 9 THEN EXIT FUNCTION
+    FOR i = 1 TO LEN(t$)
+        c = ASC(t$, i)
+        IF c < 48 OR c > 57 THEN EXIT FUNCTION
+    NEXT
+    StdLib_AllDigits% = -1
+END FUNCTION
 
 SUB StdLib_EmitRange (path$, fromLine AS LONG, toLine AS LONG, inBody AS INTEGER, headText$, bodyText$)
     DIM directive AS STRING
@@ -512,6 +639,8 @@ SUB StdLib_HoistFile (path$, headText$, bodyText$, depth AS LONG)
     DIM p AS LONG
     DIM nl AS LONG
     DIM fromFolder AS LONG
+    DIM pkgKey AS STRING
+    DIM onceKey AS STRING
 
     text = StdLib_ReadText$(path$)
     segStart = 1
@@ -537,7 +666,18 @@ SUB StdLib_HoistFile (path$, headText$, bodyText$, depth AS LONG)
         END IF
         IF LEN(incPath) THEN
             StdLib_EmitRange path$, segStart, lineNo - 1, inBody, headText$, bodyText$
-            StdLib_HoistFile incPath, headText$, bodyText$, depth + 1
+            'a file a package module includes is part of that package module: its variables
+            'are hidden and its errors name the $IMPORT, as for the module's own file
+            pkgKey = StdLib_PackageFileKey$(path$)
+            IF LEN(pkgKey) THEN StdLib_NotePackageFile incPath, pkgKey
+            'a file with $INCLUDEONCE is split here the first time only (the include
+            'managers read every range the generated files ask for, see IncludeOnce_Skip%)
+            onceKey = ""
+            IF INSTR(UCASE$(StdLib_ReadText$(incPath)), "$INCLUDEONCE") THEN onceKey = IncludeOnce_Key$(incPath)
+            IF LEN(onceKey) = 0 OR INSTR(stdlibHoistedOnce$, onceKey) = 0 THEN
+                stdlibHoistedOnce$ = stdlibHoistedOnce$ + onceKey
+                StdLib_HoistFile incPath, headText$, bodyText$, depth + 1
+            END IF
             segStart = lineNo + 1
         ELSEIF inBody = 0 THEN
             upperText = UCASE$(LTRIM$(lineText))
@@ -596,7 +736,7 @@ SUB StdLib_PrepareHoistedImports
     stdlibImportOrigins$ = ""
     stdlibGlobalNames$ = ""
     stdlibReservedHit$ = ""
-    stdlibPackagesUsed$ = "": stdlibPackageFiles$ = ""
+    stdlibPackagesUsed$ = "": stdlibPackageFiles$ = "": stdlibHoistedOnce$ = ""
     stdlibPackagesReady = 0
     'each pass (and a recompile) starts at the first line here: $INCLUDEONCE files are read again
     includeOnceFiles$ = ""

@@ -266,6 +266,12 @@ impl Wizard {
     }
 }
 
+/// True for qbit's package store: a folder `packages` that holds files only qbit makes
+/// there (its list of current versions, its lock, its work folder).
+fn is_package_store(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == "packages") && path.is_dir() && ["current.txt", ".qbit.lock", ".tmp"].iter().any(|f| path.join(f).exists())
+}
+
 /// The machine the installer runs on.
 pub struct ThisMachine;
 
@@ -283,7 +289,10 @@ impl Machine for ThisMachine {
     }
 
     fn has_content(&self, dir: &Path) -> bool {
-        std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+        // qbit's package store on Linux is `packages` in this same folder (both follow
+        // the XDG data folder); it stays when QBNex is removed, since the packages are
+        // the user's, and is no reason to ask about installing there again
+        std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| !is_package_store(&e.path())))
     }
 
     fn can_write(&self, dir: &Path) -> Result<(), String> {
@@ -305,6 +314,24 @@ impl Machine for ThisMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After an uninstall on Linux the folder still holds qbit's packages; installing
+    /// there again is no install over somebody's files.
+    #[test]
+    fn the_package_store_left_in_the_folder_is_not_content() {
+        let dir = std::env::temp_dir().join(format!("qbnex-wizard-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("packages").join("ai").join("1.0.0")).unwrap();
+        std::fs::write(dir.join("packages").join("current.txt"), "ai\t1.0.0\n").unwrap();
+        assert!(!ThisMachine.has_content(&dir));
+        // a folder of the user's that is only called packages is content
+        std::fs::remove_file(dir.join("packages").join("current.txt")).unwrap();
+        assert!(ThisMachine.has_content(&dir));
+        std::fs::write(dir.join("packages").join(".qbit.lock"), "").unwrap();
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        assert!(ThisMachine.has_content(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     struct Fake {
         free: Option<u64>,

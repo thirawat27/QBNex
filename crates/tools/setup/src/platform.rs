@@ -795,20 +795,57 @@ mod imp {
         true
     }
 
-    /// `p` with symlinks resolved; when it does not exist, without `.` and trailing slashes.
+    /// `p` with symlinks resolved. Of a path that does not exist (a file an uninstall
+    /// just removed) the part that exists is resolved and the rest kept, without `.`,
+    /// `..` and trailing slashes.
     fn canon(p: &Path) -> PathBuf {
-        p.canonicalize().unwrap_or_else(|_| p.components().collect())
+        if let Ok(c) = p.canonicalize() {
+            return c;
+        }
+        let plain = lexical(p);
+        let mut base = plain.as_path();
+        let mut rest = Vec::new();
+        while let Some(parent) = base.parent() {
+            if let Some(name) = base.file_name() {
+                rest.push(name.to_os_string());
+            }
+            base = parent;
+            if let Ok(c) = base.canonicalize() {
+                return rest.iter().rev().fold(c, |p, name| p.join(name));
+            }
+        }
+        plain
     }
 
-    /// True when `link` is a symlink whose target lies in `dir` (or no longer exists).
-    /// A relative target is relative to the link's folder, not to the current one, and
-    /// the two paths may spell the same folder differently (a symlinked home, a
-    /// trailing slash).
+    /// `p` without `.` and with each `..` taking off the name before it, by the text alone.
+    fn lexical(p: &Path) -> PathBuf {
+        use std::path::Component;
+        let mut out = PathBuf::new();
+        for c in p.components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if !out.pop() {
+                        out.push("..");
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    /// True when `link` is a symlink whose target lies in `dir`, whether that target is
+    /// still there or not (an uninstall removes the files before the links). A link that
+    /// leads anywhere else is not QBNex's, even when what it leads to is gone (a drive
+    /// that is not mounted). A relative target is relative to the link's folder, not to
+    /// the current one, and the two paths may spell the same folder differently (a
+    /// symlinked home, a trailing slash, `..`).
     fn ours(link: &Path, dir: &Path) -> bool {
         match std::fs::read_link(link) {
             Ok(t) => {
                 let t = if t.is_absolute() { t } else { link.parent().unwrap_or(Path::new(".")).join(t) };
-                t.starts_with(dir) || canon(&t).starts_with(canon(dir)) || !t.exists()
+                lexical(&t).starts_with(lexical(dir)) || canon(&t).starts_with(canon(dir))
             }
             Err(_) => false,
         }
@@ -1172,6 +1209,34 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// A link of QBNex's is told by where it leads, also once its file is removed; a
+        /// dangling link that leads elsewhere is someone else's and stays.
+        #[test]
+        fn only_links_into_the_install_folder_are_ours() {
+            let base = std::env::temp_dir().join(format!("qbnex-setup-ours-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            let (dir, bin) = (base.join("qbnex"), base.join("bin"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(dir.join("qb"), "x").unwrap();
+            let link = |name: &str, to: &Path| {
+                let l = bin.join(name);
+                std::os::unix::fs::symlink(to, &l).unwrap();
+                l
+            };
+            let mine = link("qb", &dir.join("qb"));
+            let mine_gone = link("qbnex", &dir.join("qbnex"));
+            let relative = link("qbit", Path::new("../qbnex/qbit"));
+            let elsewhere = link("other", Path::new("/no-such-drive/tools/qb"));
+            let elsewhere_rel = link("other2", Path::new("../somewhere/qb"));
+            assert!(ours(&mine, &dir));
+            assert!(ours(&mine_gone, &dir), "a link whose file an uninstall removed");
+            assert!(ours(&relative, &dir));
+            assert!(!ours(&elsewhere, &dir), "a dangling link to another place");
+            assert!(!ours(&elsewhere_rel, &dir));
+            let _ = std::fs::remove_dir_all(&base);
+        }
 
         #[test]
         fn desktop_entries_quote_the_install_folder() {

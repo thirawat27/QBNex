@@ -14,8 +14,12 @@ use crate::{payload, platform};
 
 /// Lists every file the installer wrote, relative to the install folder, so an upgrade
 /// or uninstall removes exactly those (and leaves files the user added). Lines that
-/// start with `#` are notes; the first one names the installed version.
-pub const MANIFEST: &str = ".qbnex-install";
+/// start with `#` are notes: the first one names the installed version (qb-update reads
+/// it too, hence the name shared with it), the second what the user chose ([`OPTIONS`]).
+pub use qb_net::place::MANIFEST;
+/// Starts the note in the manifest that lists what the user chose to make QBNex
+/// reachable (`# options path menu`), so an upgrade that is not told keeps it.
+const OPTIONS: &str = "# options";
 /// Holds the files of the previous version while a new one is written. An install
 /// starts only when it is gone, so what is in it belongs to one install.
 const BACKUP: &str = ".qbnex-backup";
@@ -83,6 +87,45 @@ impl Options {
     pub fn new(dir: PathBuf) -> Options {
         Options { dir, add_path: true, menu: true, desktop: false, associate: false }
     }
+
+    /// The manifest note of what is chosen: the names of the tasks that are on.
+    fn note(&self) -> String {
+        let on = [(self.add_path, "path"), (self.menu, "menu"), (self.desktop, "desktop"), (self.associate, "associate")];
+        on.iter().filter(|(yes, _)| *yes).fold(OPTIONS.to_string(), |s, (_, name)| s + " " + name)
+    }
+}
+
+/// What an earlier install was told to make reachable, as its manifest notes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Saved {
+    pub add_path: bool,
+    pub menu: bool,
+    pub desktop: bool,
+    pub associate: bool,
+}
+
+impl Saved {
+    pub fn apply(self, o: &mut Options) {
+        o.add_path = self.add_path;
+        o.menu = self.menu;
+        o.desktop = self.desktop;
+        o.associate = self.associate;
+    }
+}
+
+/// What the install in `dir` was told to make reachable; None when there is no install
+/// or its setup did not note it (it was then the defaults or the switches of that run,
+/// which cannot be told apart any more).
+pub fn saved_options(dir: &Path) -> Option<Saved> {
+    // an upgrade killed half way left the manifest in the backup folder; this run puts
+    // it back before it installs
+    let text = std::fs::read_to_string(dir.join(MANIFEST)).or_else(|_| std::fs::read_to_string(dir.join(BACKUP).join(MANIFEST))).ok()?;
+    let words = text.lines().take_while(|l| l.starts_with('#')).find_map(|l| {
+        let rest = l.strip_prefix(OPTIONS)?;
+        (rest.is_empty() || rest.starts_with(' ')).then_some(rest)
+    })?;
+    let has = |name: &str| words.split_whitespace().any(|w| w == name);
+    Some(Saved { add_path: has("path"), menu: has("menu"), desktop: has("desktop"), associate: has("associate") })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -164,9 +207,7 @@ fn listed(dir: &Path) -> Vec<String> {
 
 /// The version installed in `dir`: `Some("")` for an install that did not record it.
 pub fn installed_version(dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join(MANIFEST)).ok()?;
-    let first = text.lines().next().unwrap_or("");
-    Some(first.strip_prefix("# QBNex ").unwrap_or("").trim().to_string())
+    std::fs::read_to_string(dir.join(MANIFEST)).ok().map(|text| qb_net::place::manifest_version(&text))
 }
 
 fn is_link(p: &Path) -> bool {
@@ -563,19 +604,37 @@ fn check_work_folder(dir: &Path) -> Result<(), String> {
 
 /// Installs the bundle as `o` says and makes it reachable.
 pub fn install(o: &Options, bundle: &Bundle, progress: &mut dyn Progress) -> Result<Report, String> {
-    let upgrade = o.dir.join(MANIFEST).is_file();
-    let result = install_with(o, bundle, progress, &mut |o, size_kb| platform::register(o, VERSION, size_kb));
-    if result.is_err() && !upgrade {
-        // registering may have stopped half way
-        let _ = platform::unregister(&o.dir);
-    }
-    let mut report = result?;
+    let mut report = install_registered(o, bundle, progress, &mut |o, size_kb| platform::register(o, VERSION, size_kb), &mut |dir| {
+        let _ = platform::unregister(dir);
+    })?;
     if o.add_path
         && let Some(warning) = platform::shadowing(&o.dir)
     {
         report.warnings.push(warning);
     }
     Ok(report)
+}
+
+/// [`install`] with registering and unregistering passed in. A failed first install
+/// unregisters what it may have registered half way; a failed upgrade leaves the
+/// registration of the version it puts back alone.
+fn install_registered(
+    o: &Options, bundle: &Bundle, progress: &mut dyn Progress, register: &mut dyn FnMut(&Options, u64) -> Result<(), String>,
+    unregister: &mut dyn FnMut(&Path),
+) -> Result<Report, String> {
+    // An upgrade killed half way left the old manifest in the backup folder: it comes
+    // back first, or this run would take the folder for a first install and, failing,
+    // unregister the version it then puts back.
+    if o.dir.is_dir() {
+        recover_interrupted(&o.dir);
+    }
+    let upgrade = o.dir.join(MANIFEST).is_file();
+    let result = install_with(o, bundle, progress, register);
+    if result.is_err() && !upgrade {
+        // registering may have stopped half way
+        unregister(&o.dir);
+    }
+    result
 }
 
 /// [`install`] with the step that touches the user's settings passed in.
@@ -651,7 +710,8 @@ fn write_files(o: &Options, bundle: &Bundle, progress: &mut dyn Progress, tx: &m
     let mut manifest = tx.written.clone();
     manifest.sort();
     manifest.dedup();
-    let text: String = std::iter::once(format!("# QBNex {VERSION}\n")).chain(manifest.iter().map(|f| format!("{f}\n"))).collect();
+    let head = [format!("# QBNex {VERSION}\n"), format!("{}\n", o.note())];
+    let text: String = head.into_iter().chain(manifest.iter().map(|f| format!("{f}\n"))).collect();
     tx.written.push(MANIFEST.to_string());
     write_file(&dir.join(MANIFEST), text.as_bytes(), false)
 }
@@ -1042,6 +1102,66 @@ mod tests {
         std::fs::write(dir.join("qb"), "half").unwrap();
         recover_interrupted(&dir);
         assert_eq!(tree(&dir), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An upgrade was killed with the manifest already in the backup folder; the next
+    /// run fails too. What it puts back is still the installed version, so its PATH
+    /// entry, links and menu entries must stay.
+    #[test]
+    fn a_failed_retry_of_a_killed_upgrade_keeps_the_old_version_registered() {
+        let dir = temp("killedretry");
+        let o = Options::new(dir.clone());
+        let v1 = bundle(&[("qb", "one"), ("compiler/stdlib/a.bas", "a1")]);
+        install_with(&o, &v1, &mut Recorder::default(), &mut |_, _| Ok(())).unwrap();
+        let before = tree(&dir);
+        std::fs::create_dir_all(dir.join(BACKUP).join("compiler/stdlib")).unwrap();
+        std::fs::write(dir.join(BACKUP).join(BACKUP_ID), "1-2").unwrap();
+        for rel in ["qb", "compiler/stdlib/a.bas", MANIFEST] {
+            std::fs::rename(dir.join(rel), dir.join(BACKUP).join(rel)).unwrap();
+        }
+        let v2 = bundle(&[("qb", "two"), ("compiler/stdlib/a.bas", "a2")]);
+        let mut unregistered = false;
+        let failed = install_registered(&o, &v2, &mut Recorder::default(), &mut |_, _| Err("no registry".into()), &mut |_| unregistered = true);
+        assert_eq!(failed, Err("no registry".to_string()));
+        assert_eq!(tree(&dir), before, "the previous version is back");
+        assert!(!unregistered, "the previous version stays reachable");
+
+        // a first install that fails does unregister what it may have done half way
+        let fresh = temp("firstfail");
+        let mut unregistered = false;
+        let o = Options::new(fresh.clone());
+        assert!(install_registered(&o, &v1, &mut Recorder::default(), &mut |_, _| Err("no".into()), &mut |_| unregistered = true).is_err());
+        assert!(unregistered);
+        let _ = std::fs::remove_dir_all(&fresh);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The manifest notes what the user chose, so an upgrade that is not told (the
+    /// one `qb update` runs with `--yes --dir` only) keeps it.
+    #[test]
+    fn the_manifest_keeps_what_the_user_chose() {
+        let dir = temp("choices");
+        let o = Options { add_path: false, menu: false, desktop: true, ..Options::new(dir.clone()) };
+        install_with(&o, &bundle(&[("qb", "one")]), &mut Recorder::default(), &mut |_, _| Ok(())).unwrap();
+        assert_eq!(saved_options(&dir), Some(Saved { add_path: false, menu: false, desktop: true, associate: false }));
+        assert_eq!(installed_version(&dir).as_deref(), Some(VERSION));
+        assert!(!listed(&dir).iter().any(|f| f.starts_with('#')));
+        let mut back = Options::new(dir.clone());
+        saved_options(&dir).unwrap().apply(&mut back);
+        assert_eq!(back, o);
+
+        // nothing chosen at all is a choice too
+        let none = Options { add_path: false, menu: false, desktop: false, associate: false, ..Options::new(dir.clone()) };
+        install_with(&none, &bundle(&[("qb", "two")]), &mut Recorder::default(), &mut |_, _| Ok(())).unwrap();
+        assert_eq!(saved_options(&dir), Some(Saved { add_path: false, menu: false, desktop: false, associate: false }));
+
+        // a manifest of a setup that did not note it: nothing is known
+        std::fs::write(dir.join(MANIFEST), "# QBNex 2.0.1\nqb\n").unwrap();
+        assert_eq!(saved_options(&dir), None);
+        // another note that starts the same is not it
+        std::fs::write(dir.join(MANIFEST), "# QBNex 2.0.1\n# optionsx path\nqb\n").unwrap();
+        assert_eq!(saved_options(&dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

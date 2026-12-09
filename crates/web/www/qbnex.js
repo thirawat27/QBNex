@@ -185,6 +185,7 @@ export class QBNex {
     this.module = module;
     this.hooks = hooks;
     this.x = null;
+    this.stdoutPos = 0; // console bytes stdoutNew has handed out in this run
   }
 
   /**
@@ -302,9 +303,15 @@ export class QBNex {
     return { width, height, rgba };
   }
 
-  /** Console output so far (call from onFrame for a live console). */
-  stdoutSoFar() {
-    return decodeText(this.buf(this.x.qb_web_poll_stdout()));
+  /**
+   * Console output written since the last call in this run (call from onFrame or onPresent
+   * for a live console; append it). Only the new bytes cross over, so a long run that polls
+   * often does not copy and decode its whole output again each time.
+   */
+  stdoutNew() {
+    const n = this.x.qb_web_poll_stdout(this.stdoutPos);
+    this.stdoutPos += n;
+    return n ? decodeText(this.buf(n)) : '';
   }
 
   put(bytes) {
@@ -361,6 +368,7 @@ export class QBNex {
   run(qir, stdin = '', options = {}) {
     if (this.used) this.instantiate();
     this.used = true;
+    this.stdoutPos = 0;
     for (const f of options.files || []) this.fsPut(f.path, f.data);
     const enc = new TextEncoder();
     const src = enc.encode(qir);

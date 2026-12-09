@@ -363,7 +363,7 @@ fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, re
     let result = (|| {
         let mut file = std::fs::File::create(&part).map_err(|e| format!("cannot create {}: {e}", part.display()))?;
         let mut shown = progress(&name, asset.size);
-        let got = net::download(&asset.url, &mut file, &mut |done, total| shown.update(done, total))
+        let got = net::download(&asset.url, asset.size, &mut file, &mut |done, total| shown.update(done, total))
             .map_err(|e| format!("download failed: {e}"))?;
         shown.finish();
         drop(file);
@@ -390,10 +390,14 @@ fn download_and_start(asset: &release::Asset, expected: &str, place: &Place, wor
     let setup = workdir.join(&asset.name);
     let mut file = std::fs::File::create(&setup).map_err(|e| format!("cannot create {}: {e}", setup.display()))?;
     let mut shown = progress(&asset.name, asset.size);
-    let got = net::download(&asset.url, &mut file, &mut |done, total| shown.update(done, total))
-        .map_err(|e| format!("download failed: {e}"))?;
+    let got = net::download(&asset.url, asset.size, &mut file, &mut |done, total| shown.update(done, total));
     shown.finish();
     drop(file);
+    let got = got.map_err(|e| {
+        // a download stopped half way (too large, cut off) is no use to anybody
+        let _ = std::fs::remove_file(&setup);
+        format!("download failed: {e}")
+    })?;
     if got != expected {
         let _ = std::fs::remove_file(&setup);
         return Err(format!(

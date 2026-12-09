@@ -32,6 +32,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use engine::{Bundle, Event, Options, Progress, VERSION};
+// `\\?\C:\x` as `C:\x`: Windows shortcuts and PATH entries do not take the `\\?\` form
+// that canonical paths have
+use qb_net::place::plain_path;
 
 #[derive(Default)]
 struct Args {
@@ -99,21 +102,14 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     Ok(Some(a))
 }
 
-/// `\\?\C:\x` as `C:\x` and `\\?\UNC\server\share` as `\\server\share`: Windows
-/// shortcuts and PATH entries do not take the `\\?\` form that canonical paths have.
-fn plain_path(p: PathBuf) -> PathBuf {
-    let Some(s) = p.to_str() else { return p };
-    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{unc}"));
-    }
-    match s.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
-        _ => p,
-    }
-}
-
 impl Args {
-    /// What to install where, from the switches.
+    /// True when no switch says what to make reachable.
+    fn no_task_switches(&self) -> bool {
+        !(self.no_path || self.no_menu || self.desktop || self.associate)
+    }
+
+    /// What to install where, from the switches. An upgrade without switches (the one
+    /// `qb update` runs) keeps what the user chose for the install it replaces.
     fn options(&self) -> Result<Options, String> {
         let dir = match &self.dir {
             Some(d) => d.clone(),
@@ -122,7 +118,14 @@ impl Args {
         // PATH entries and links must not depend on the folder setup was started from
         let dir = std::path::absolute(&dir).map_err(|e| format!("bad install folder {}: {e}", dir.display()))?;
         let dir = plain_path(dir);
-        Ok(Options { dir, add_path: !self.no_path, menu: !self.no_menu, desktop: self.desktop, associate: self.associate && platform::can_associate() })
+        let mut o = Options { dir, add_path: !self.no_path, menu: !self.no_menu, desktop: self.desktop, associate: self.associate };
+        if self.no_task_switches()
+            && let Some(saved) = engine::saved_options(&o.dir)
+        {
+            saved.apply(&mut o);
+        }
+        o.associate &= platform::can_associate();
+        Ok(o)
     }
 
     /// True when the questions are asked in the setup window.
@@ -329,5 +332,25 @@ mod tests {
         for silent in [&["--console"][..], &["--gui", "--yes"], &["--pack", "d", "--out", "f", "--gui"]] {
             assert!(!args(silent).unwrap().unwrap().wants_window(), "{silent:?}");
         }
+    }
+
+    /// `qb update` runs the new installer with `--yes --dir` only: what the user turned
+    /// down at the first install stays off. A switch given now wins.
+    #[test]
+    fn an_upgrade_without_switches_keeps_what_the_user_chose() {
+        let dir = std::env::temp_dir().join(format!("qbnex-setup-args-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(engine::MANIFEST), "# QBNex 2.3.0\n# options desktop\nqb\n").unwrap();
+        let d = dir.display().to_string();
+        let o = args(&["--yes", "--dir", &d]).unwrap().unwrap().options().unwrap();
+        assert!(!o.add_path && !o.menu && o.desktop && !o.associate, "{o:?}");
+        let o = args(&["--yes", "--dir", &d, "--no-menu"]).unwrap().unwrap().options().unwrap();
+        assert!(o.add_path && !o.menu && !o.desktop, "{o:?}");
+        // an install whose setup did not note it gets the defaults, as before
+        std::fs::write(dir.join(engine::MANIFEST), "# QBNex 2.0.1\nqb\n").unwrap();
+        let o = args(&["--yes", "--dir", &d]).unwrap().unwrap().options().unwrap();
+        assert!(o.add_path && o.menu && !o.desktop, "{o:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

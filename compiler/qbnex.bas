@@ -743,7 +743,7 @@ DIM SHARED stdlibHideAtFile AS STRING, stdlibHideAtFrom AS LONG, stdlibHideAtTo 
 DIM SHARED stdlibReservedHit AS STRING, stdlibGlobalNames AS STRING
 'installed packages (imports.bas): the ones the program imports (@name<TAB>version@...), the
 'ones it can import (name<TAB>version lines, worked out once a pass) and the qbnex.lock used
-DIM SHARED stdlibPackagesUsed AS STRING, stdlibPackagesActive AS STRING, stdlibPackageLock AS STRING, stdlibPackageFiles AS STRING
+DIM SHARED stdlibPackagesUsed AS STRING, stdlibPackagesActive AS STRING, stdlibPackageLock AS STRING, stdlibPackageFiles AS STRING, stdlibHoistedOnce AS STRING
 DIM SHARED stdlibPackagesReady AS INTEGER
 DIM SHARED includeOnceFiles AS STRING 'imports.bas: the files that have $INCLUDEONCE, included once
 DIM SHARED defFnBodyText AS STRING 'FUNCTIONs made from single-line DEF FN (deffn.bas)
@@ -2402,7 +2402,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                                     f$ = ResolveIncludeFile$(a$, incFolder$, incSearchMode&, incFoundIn&)
                                     IF LEN(f$) = 0 THEN a$ = IncludeNotFoundText$(a$, incFolder$, incSearchMode&): GOTO errmes
                                     'a file with $INCLUDEONCE in it is read the first time only
-                                    IF IncludeOnce_Seen%(f$) = 0 THEN
+                                    IF IncludeOnce_Skip%(f$, incRangeTo) = 0 THEN
                                         qberrorhappened = -3
                                         'We're using the faster LINE INPUT, which requires a BINARY open.
                                         OPEN f$ FOR BINARY AS #fh
@@ -9123,7 +9123,7 @@ IF LEN(addmetainclude$) THEN
     f$ = ResolveIncludeFile$(a$, incFolder$, incSearchMode&, incFoundIn&)
     IF LEN(f$) = 0 THEN a$ = IncludeNotFoundText$(a$, incFolder$, incSearchMode&): GOTO errmes
     'a file with $INCLUDEONCE in it is read the first time only
-    IF IncludeOnce_Seen%(f$) = 0 THEN
+    IF IncludeOnce_Skip%(f$, incRangeTo) = 0 THEN
         qberrorhappened = -2 '***
         OPEN f$ FOR BINARY AS #fh
         qberrorhappened2: '***

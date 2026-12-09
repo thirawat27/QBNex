@@ -85,7 +85,7 @@ PRINT "["; Str_Trim$(msg$); "] ["; msg$; "]"
 FOR i& = 1 TO 260
     id& = QBNEX_RegisterClass&("C" + LTRIM$(STR$(i&)), 0)
 NEXT
-PRINT "classes"; QBNEX_ClassCount; " last id"; id&; " find C256"; QBNEX_FindClass&("C256"); " C257"; QBNEX_FindClass&("C257")
+PRINT "classes"; QBNEX_ClassCount; " last id"; id&; " find C256"; QBNEX_FindClass&("C256"); " C257"; QBNEX_FindClass&("C257"); "["; LastError$; "] long"; QBNEX_RegisterClass&(STRING$(65, "L"), 0); "["; LastError$; "]"
 PRINT "math"; Math_Min#(2, -3); Math_Max#(2, -3); Math_Clamp#(15, 0, 10); Math_Lerp#(10, 20, 0.25); INT(Math_Degrees#(Math_Pi#) + 0.5); Math_Radians#(180) = Math_Pi#
 PRINT "sys "; Sys_Platform$ <> "unknown"; Sys_Env$("QBNEX_NO_SUCH_VARIABLE", "dflt"); Sys_HasEnv&("QBNEX_NO_SUCH_VARIABLE"); Sys_ArgCount&; "["; Sys_Arg$(3, "none"); "]"; LEN(Sys_Home$) > 0
 PRINT "done"

@@ -246,12 +246,38 @@ pub extern "C" fn qb_web_frame_height() -> u32 {
     lock(&FRAME_SIZE).1
 }
 
-/// Console output written so far, while the program runs (for a live
-/// console pane; the final text is in [`qb_web_text`] 0).
+/// Console output written since byte `from` while the program runs (for a live
+/// console pane; the final text is in [`qb_web_text`] 0). The page passes the
+/// total it has taken so far, so each poll copies only what is new instead of
+/// everything from the start. A character whose UTF-8 bytes are not all
+/// written yet is held back for the next poll, so every piece decodes on its own.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_web_poll_stdout() -> usize {
-    let v = lock(&OUT).clone();
+pub extern "C" fn qb_web_poll_stdout(from: usize) -> usize {
+    let v = stdout_since(&lock(&OUT), from);
     publish(v)
+}
+
+fn stdout_since(out: &[u8], from: usize) -> Vec<u8> {
+    let Some(new) = out.get(from..) else { return Vec::new() };
+    new[..new.len() - incomplete_utf8_tail(new)].to_vec()
+}
+
+/// Length of a UTF-8 sequence cut off at the end of `b` (0 when the end is whole).
+fn incomplete_utf8_tail(b: &[u8]) -> usize {
+    for back in 1..=b.len().min(3) {
+        let c = b[b.len() - back];
+        if c & 0xC0 == 0x80 {
+            continue; // a continuation byte: look further back for its lead
+        }
+        let need = match c {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => return 0, // ASCII or a byte that is not UTF-8 at all (shown as CP437)
+        };
+        return if need > back { back } else { 0 };
+    }
+    0
 }
 
 // --- file system (the run's in-memory tree) ------------------------------------
@@ -315,4 +341,32 @@ pub extern "C" fn qb_web_audio(frames: usize) -> u32 {
     }
     publish(pcm.iter().flat_map(|x| x.to_le_bytes()).collect());
     qb_audio::device::WEB_RATE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{incomplete_utf8_tail, stdout_since};
+
+    #[test]
+    fn poll_returns_only_new_bytes() {
+        assert_eq!(stdout_since(b"hello", 0), b"hello");
+        assert_eq!(stdout_since(b"hello", 3), b"lo");
+        assert_eq!(stdout_since(b"hello", 5), b"");
+        assert_eq!(stdout_since(b"hello", 9), b"");
+    }
+
+    #[test]
+    fn a_cut_character_waits_for_its_last_byte() {
+        let thai = "ก".as_bytes(); // three bytes
+        let mut out = b"ab".to_vec();
+        out.extend_from_slice(&thai[..2]);
+        assert_eq!(stdout_since(&out, 0), b"ab");
+        out.push(thai[2]);
+        assert_eq!(stdout_since(&out, 2), thai);
+        assert_eq!(incomplete_utf8_tail("😀".as_bytes().split_last().unwrap().1), 3);
+        assert_eq!(incomplete_utf8_tail("😀".as_bytes()), 0);
+        // a CP437 byte that cannot start UTF-8 is never held
+        assert_eq!(incomplete_utf8_tail(&[b'x', 0xB0]), 0);
+        assert_eq!(incomplete_utf8_tail(&[0xFF]), 0);
+    }
 }

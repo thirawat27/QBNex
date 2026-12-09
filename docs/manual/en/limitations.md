@@ -247,12 +247,16 @@ Compiled, but different:
   the size of the target or padded with spaces, left aligned by `LSET` and right
   aligned by `RSET`. A TYPE with a variable-length STRING field is a compile
   error.
-- `_CONSOLE ON|OFF`, `_CONSOLEFONT`, `_CONSOLECURSOR`, `_CONSOLEINPUT`, `_CINP`,
-  `_CONSOLETITLE`, `_WINDOWHANDLE` and setting `_CAPSLOCK`, `_NUMLOCK` or
-  `_SCROLLLOCK` work on Windows only. On Linux `_SCREENIMAGE`, `_SCREENCLICK` and
+- `_CONSOLE ON|OFF`, `_CONSOLEFONT`, `_CONSOLECURSOR`, `_CONSOLETITLE`,
+  `_WINDOWHANDLE` and setting `_CAPSLOCK`, `_NUMLOCK` or `_SCROLLLOCK` work on
+  Windows only. Off Windows `_CONSOLEINPUT` and `_CINP` read keys from the terminal
+  (a terminal sends no key releases or mouse events, so `_CONSOLEINPUT` never
+  returns 2). On Linux `_SCREENIMAGE`, `_SCREENCLICK` and
   `_SCREENPRINT` need an X server (X11 or XWayland, with libX11 and libXtst); without
   one `_SCREENIMAGE` gives a blank image and the other two do nothing, and under
-  Wayland they see and reach only XWayland windows. `_DIR$` returns `./` off Windows.
+  Wayland they see and reach only XWayland windows. Off Windows `_DIR$` gives the
+  XDG folders (`~/.config/user-dirs.dirs`) on Linux and the usual home folders on
+  macOS.
 - `_PRINTSTRING STEP(x, y)` moves on from the position of the last
   `_PRINTSTRING` (QB64 reads `STEP` and then ignores it).
 - `_MOUSEPIPECLOSE` removes the pipe (QB64 leaves it in place).

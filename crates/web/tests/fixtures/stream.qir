@@ -1,0 +1,82 @@
+QIR 1
+meta console only
+global $__SINGLE_I f32
+func main
+local $~T1 f64
+local $~T2 f64
+local $~T3 f64
+line 3
+const.i32 %0 1
+cvt.f64.i32 %1 %0
+store.f64 $~T1 %1
+const.i32 %2 3
+cvt.f64.i32 %3 %2
+store.f64 $~T2 %3
+const.i32 %4 1
+cvt.f64.i32 %5 %4
+store.f64 $~T3 %5
+jmp ~F1.E
+label ~F1.T
+load.f32 %6 $__SINGLE_I
+cvt.f64.f32 %7 %6
+load.f64 %8 $~T3
+add.f64 %9 %8 %7
+store.f64 $~T1 %9
+label ~F1.E
+load.f64 %10 $~T1
+cvt.f32.f64 %11 %10
+store.f32 $__SINGLE_I %11
+load.f64 %12 $~T3
+const.f64 %13 0
+lt.f64 %14 %12 %13
+jz %14 ~F1.P
+load.f64 %15 $~T2
+lt.f64 %16 %10 %15
+jnz %16 ~F1.X
+jmp ~F1.B
+label ~F1.P
+load.f64 %17 $~T2
+gt.f64 %18 %10 %17
+jnz %18 ~F1.X
+label ~F1.B
+line 4
+const.str %19 x6C696E65
+const.i32 %20 0
+rt PRINTS %20 %19
+load.f32 %21 $__SINGLE_I
+rt %22 STR$.f32 %21
+const.str %23 x20
+concat %24 %22 %23
+const.i32 %25 0
+rt PRINTS %25 %24
+const.i32 %26 0
+rt PRINTNL %26
+line 5
+const.f64 %28 0.05E+0
+rt %27 DELAYBEGIN %28
+label ~Y4
+rt %29 DELAYSTEP %27
+jz %29 ~Y4.E
+jmp ~Y4
+label ~Y4.E
+line 6
+label ~F1.C
+jmp ~F1.T
+label ~F1.X
+line 7
+const.str %30 xE0B8AAE0B8A7E0B8B1E0B8AAE0B894E0B8B5
+const.i32 %31 0
+rt PRINTS %31 %30
+const.i32 %32 0
+rt PRINTNL %32
+call SUB_QBNEX_TOPLEVEL_RUNTIME0
+end
+endfunc
+func SUB_QBNEX_TOPLEVEL_RUNTIME0
+label ~EXIT
+ret
+endfunc
+func SUB_VWATCH
+label ~EXIT
+ret
+endfunc

@@ -38,6 +38,12 @@ pub fn check_repo(repo: &str) -> Result<(), String> {
 
 /// The body of `/releases`: every published release (drafts are left out).
 pub fn parse_releases(text: &str) -> Result<Vec<Release>, String> {
+    parse_page(text).map(|(releases, _)| releases)
+}
+
+/// One page of `/releases`: its published releases, and how many entries it had with
+/// the drafts (a full page means there may be another).
+fn parse_page(text: &str) -> Result<(Vec<Release>, usize), String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("the release list is not JSON: {e}"))?;
     let list = v.as_array().ok_or("the release list is not a list")?;
     let mut out = Vec::new();
@@ -59,15 +65,37 @@ pub fn parse_releases(text: &str) -> Result<Vec<Release>, String> {
             assets,
         });
     }
-    Ok(out)
+    Ok((out, list.len()))
 }
 
-/// The releases of `owner/repo` (the newest 100).
+/// Releases GitHub gives per page at most.
+const PER_PAGE: usize = 100;
+/// Pages read at most: a repository with more releases than this is refused rather than
+/// read in part, since the registry checks must see every release.
+const MAX_PAGES: usize = 100;
+
+/// Every release of `owner/repo`, newest first, page after page.
 pub fn releases(http: &dyn Http, repo: &str) -> Result<Vec<Release>, String> {
     check_repo(repo)?;
-    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=100");
-    let text = http.text(&url).map_err(|e| format!("cannot read the releases of {repo}: {e}"))?.ok_or(format!("GitHub has no repository {repo} (or it is private)"))?;
-    parse_releases(&text).map_err(|e| format!("{repo}: {e}"))
+    let mut all = Vec::new();
+    for page in 1..=MAX_PAGES {
+        let mut url = format!("https://api.github.com/repos/{repo}/releases?per_page={PER_PAGE}");
+        if page > 1 {
+            url += &format!("&page={page}");
+        }
+        let text = match http.text(&url).map_err(|e| format!("cannot read the releases of {repo}: {e}"))? {
+            Some(t) => t,
+            None if page == 1 => return Err(format!("GitHub has no repository {repo} (or it is private)")),
+            // the page after a full last one
+            None => return Ok(all),
+        };
+        let (releases, entries) = parse_page(&text).map_err(|e| format!("{repo}: {e}"))?;
+        all.extend(releases);
+        if entries < PER_PAGE {
+            return Ok(all);
+        }
+    }
+    Err(format!("{repo} has more than {} releases; qbit reads at most that many", PER_PAGE * MAX_PAGES))
 }
 
 /// `sha256sum` output, as qb-update reads it.
@@ -95,6 +123,31 @@ mod tests {
         assert_eq!(r[0].assets[1].sha256, None);
         assert!(r[1].prerelease);
         assert!(parse_releases("{}").is_err());
+    }
+
+    fn page_of(first: usize, n: usize) -> String {
+        let items: Vec<String> = (first..first + n).map(|i| format!(r#"{{"tag_name":"v{i}.0.0","assets":[]}}"#)).collect();
+        format!("[{}]", items.join(","))
+    }
+
+    /// A repository with more releases than one page holds: the older ones on the next
+    /// pages are read too, so the registry checks see every release.
+    #[test]
+    fn every_page_of_releases_is_read() {
+        let base = "https://api.github.com/repos/o/r/releases?per_page=100";
+        let mut fake = crate::http::Fake::default();
+        fake.put(base, page_of(0, 100));
+        fake.put(&format!("{base}&page=2"), page_of(100, 100));
+        fake.put(&format!("{base}&page=3"), page_of(200, 7));
+        let all = releases(&fake, "o/r").unwrap();
+        assert_eq!(all.len(), 207);
+        assert_eq!(all.last().unwrap().tag, "v206.0.0");
+
+        // a last page that is exactly full: the next one is not there
+        let mut fake = crate::http::Fake::default();
+        fake.put(base, page_of(0, 100));
+        assert_eq!(releases(&fake, "o/r").unwrap().len(), 100);
+        assert!(releases(&crate::http::Fake::default(), "o/r").unwrap_err().contains("no repository"));
     }
 
     #[test]

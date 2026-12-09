@@ -57,7 +57,9 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<DataFile>) -> Result<(), String>
 /// their files at the top. Later folders win over earlier ones; the returned warnings
 /// say which files were replaced.
 pub fn collect(dirs: &[PathBuf], program_dir: &Path) -> Result<(Vec<DataFile>, Vec<String>), String> {
-    let mut all: Vec<DataFile> = Vec::new();
+    // keyed by the lower-case path, so a later file replaces an earlier one in one lookup
+    // instead of a scan of everything collected so far
+    let mut all: std::collections::HashMap<String, DataFile> = std::collections::HashMap::new();
     let mut warnings = Vec::new();
     let prog_dir = fs::canonicalize(program_dir).ok();
     for dir in dirs {
@@ -75,13 +77,13 @@ pub fn collect(dirs: &[PathBuf], program_dir: &Path) -> Result<(Vec<DataFile>, V
         walk(dir, &prefix, &mut found)?;
         for f in found {
             let key = f.path.to_ascii_lowercase();
-            if let Some(at) = all.iter().position(|o| o.path.to_ascii_lowercase() == key) {
-                warnings.push(format!("{} is in two --data folders; the later one is used", f.path));
-                all.remove(at);
+            let path = f.path.clone();
+            if all.insert(key, f).is_some() {
+                warnings.push(format!("{path} is in two --data folders; the later one is used"));
             }
-            all.push(f);
         }
     }
+    let mut all: Vec<DataFile> = all.into_values().collect();
     all.sort_by(|a, b| a.path.cmp(&b.path));
     Ok((all, warnings))
 }

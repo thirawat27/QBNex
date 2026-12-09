@@ -5,7 +5,12 @@
 ' This keeps the model explicit and compatible with classic BASIC TYPEs.
 ' Native CLASS ... END CLASS syntax in the compiler lowers into these runtime
 ' primitives and a generated TYPE-compatible object layout.
+' Class and method names are at most 64 characters (the registry's fixed-length
+' fields); a longer name, or a class or method past the limits, is refused with
+' LastError set.
 ' ============================================================================
+
+'$IMPORT:'core'
 
 TYPE QBNex_ObjectHeader
     ClassID AS LONG
@@ -32,6 +37,8 @@ FUNCTION QBNEX_FindClass& (className AS STRING)
     DIM lookupName AS STRING
 
     lookupName = UCASE$(RTRIM$(className))
+    'no registered name is longer (and a cut one would match another class)
+    IF LEN(lookupName) > 64 THEN QBNEX_FindClass = 0: EXIT FUNCTION
     FOR i = 1 TO QBNEX_ClassCount
         IF UCASE$(RTRIM$(QBNEX_ClassRegistry(i).ClassName)) = lookupName THEN
             QBNEX_FindClass = i
@@ -60,8 +67,13 @@ FUNCTION QBNEX_RegisterClass& (className AS STRING, baseClassID AS LONG)
         EXIT FUNCTION
     END IF
 
+    IF LEN(RTRIM$(className)) > 64 THEN
+        Core_SetError "Class name longer than 64 characters: " + RTRIM$(className)
+        QBNEX_RegisterClass = 0
+        EXIT FUNCTION
+    END IF
     IF QBNEX_ClassCount >= 256 THEN
-        PRINT "ERROR: Maximum class limit exceeded"
+        Core_SetError "Maximum class limit exceeded (256 classes): " + RTRIM$(className)
         QBNEX_RegisterClass = 0
         EXIT FUNCTION
     END IF
@@ -81,6 +93,10 @@ SUB QBNEX_RegisterMethod (classID AS LONG, methodName AS STRING, methodSlot AS L
     IF classID < 1 OR classID > QBNEX_ClassCount THEN EXIT SUB
 
     lookupName = UCASE$(RTRIM$(methodName))
+    IF LEN(lookupName) > 64 THEN
+        Core_SetError "Method name longer than 64 characters: " + RTRIM$(methodName)
+        EXIT SUB
+    END IF
     count = QBNEX_ClassRegistry(classID).MethodCount
 
     FOR index = 1 TO count
@@ -92,7 +108,7 @@ SUB QBNEX_RegisterMethod (classID AS LONG, methodName AS STRING, methodSlot AS L
 
     count = count + 1
     IF count > 64 THEN
-        PRINT "ERROR: Maximum method limit exceeded for class "; RTRIM$(QBNEX_ClassRegistry(classID).ClassName)
+        Core_SetError "Maximum method limit exceeded (64 methods) for class " + RTRIM$(QBNEX_ClassRegistry(classID).ClassName)
         EXIT SUB
     END IF
 
@@ -108,6 +124,7 @@ FUNCTION QBNEX_FindMethodSlot& (classID AS LONG, methodName AS STRING)
 
     currentID = classID
     lookupName = UCASE$(RTRIM$(methodName))
+    IF LEN(lookupName) > 64 THEN QBNEX_FindMethodSlot = 0: EXIT FUNCTION
 
     DO WHILE currentID > 0 AND currentID <= QBNEX_ClassCount
         FOR index = 1 TO QBNEX_ClassRegistry(currentID).MethodCount

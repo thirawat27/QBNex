@@ -945,7 +945,11 @@ FUNCTION JsonStep% (v AS INTEGER, part AS STRING)
             FOR i& = 1 TO LEN(part)
                 IF INSTR("0123456789", MID$(part, i&, 1)) = 0 THEN EXIT FUNCTION
             NEXT
-            IF LEN(part) < 6 THEN JsonStep% = JsonArrayGet%(v, VAL(part))
+            'an index past 32767 is past any array (the pool holds no more values) and would
+            'not fit the INTEGER index
+            IF LEN(part) < 6 THEN
+                IF VAL(part) <= 32767 THEN JsonStep% = JsonArrayGet%(v, VAL(part))
+            END IF
     END SELECT
 END FUNCTION
 

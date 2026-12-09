@@ -31,7 +31,7 @@ TYPE Url
     hash AS STRING
     host AS STRING
     origin AS STRING
-    queryCount AS INTEGER
+    queryCount AS LONG
     queryData AS STRING
     hasAuthority AS INTEGER ' -1 when the text had "//" (file:///x has one, with no host)
 END TYPE
@@ -100,7 +100,7 @@ SUB Url_Parse (urlParseParts AS Url, urlParseText AS STRING)
             hostPort = rest
             rest = ""
         END IF
-        p& = UrlInstrRev%(hostPort, "@")
+        p& = UrlInstrRev&(hostPort, "@")
         IF p& > 0 THEN
             auth = LEFT$(hostPort, p& - 1)
             hostPort = MID$(hostPort, p& + 1)
@@ -112,7 +112,7 @@ SUB Url_Parse (urlParseParts AS Url, urlParseText AS STRING)
                 urlParseParts.username = auth
             END IF
         END IF
-        c& = UrlInstrRev%(hostPort, ":")
+        c& = UrlInstrRev&(hostPort, ":")
         IF c& > 0 AND INSTR(MID$(hostPort, c& + 1), "]") = 0 THEN
             urlParseParts.hostname = LCASE$(LEFT$(hostPort, c& - 1))
             portValue& = UrlPortValue&(MID$(hostPort, c& + 1))
@@ -158,7 +158,7 @@ END FUNCTION
 
 SUB UrlParseQueryString (urlQueryText AS STRING, urlQueryParts AS Url)
     DIM item AS STRING, rest AS STRING, qd AS STRING
-    DIM p&, n%
+    DIM p&, n&
     rest = urlQueryText
     DO WHILE LEN(rest) > 0
         p& = INSTR(rest, "&")
@@ -170,13 +170,13 @@ SUB UrlParseQueryString (urlQueryText AS STRING, urlQueryParts AS Url)
             rest = ""
         END IF
         IF LEN(item) > 0 THEN
-            IF n% > 0 THEN qd = qd + CHR$(10)
+            IF n& > 0 THEN qd = qd + CHR$(10)
             qd = qd + item
-            n% = n% + 1
+            n& = n& + 1
         END IF
     LOOP
     urlQueryParts.queryData = qd
-    urlQueryParts.queryCount = n%
+    urlQueryParts.queryCount = n&
 END SUB
 
 ' Percent-encodes everything except the RFC 3986 unreserved characters
@@ -235,7 +235,7 @@ END FUNCTION
 ' Sets query parameter urlSetKey (replaces it, or adds it at the end).
 SUB Url_SetQuery (urlSetParts AS Url, urlSetKey AS STRING, urlSetValue AS STRING)
     DIM lines$, item$, qd$, encoded$
-    DIM p&, eq&, found%, n%
+    DIM p&, eq&, found%, n&
     encoded$ = Url_Encode$(urlSetKey) + "=" + Url_Encode$(urlSetValue)
     lines$ = urlSetParts.queryData
     DO WHILE LEN(lines$) > 0
@@ -254,18 +254,18 @@ SUB Url_SetQuery (urlSetParts AS Url, urlSetKey AS STRING, urlSetValue AS STRING
             found% = -1
         END IF
         IF LEN(item$) THEN
-            IF n% > 0 THEN qd$ = qd$ + CHR$(10)
+            IF n& > 0 THEN qd$ = qd$ + CHR$(10)
             qd$ = qd$ + item$
-            n% = n% + 1
+            n& = n& + 1
         END IF
     LOOP
     IF NOT found% THEN
-        IF n% > 0 THEN qd$ = qd$ + CHR$(10)
+        IF n& > 0 THEN qd$ = qd$ + CHR$(10)
         qd$ = qd$ + encoded$
-        n% = n% + 1
+        n& = n& + 1
     END IF
     urlSetParts.queryData = qd$
-    urlSetParts.queryCount = n%
+    urlSetParts.queryCount = n&
     urlSetParts.search = "?" + UrlLines$(qd$, "&")
     urlSetParts.href = Url_Format$(urlSetParts)
 END SUB
@@ -356,7 +356,7 @@ FUNCTION Url_Resolve$ (urlResolveBase AS STRING, urlResolveRelative AS STRING)
     ELSEIF LEN(authority$) > 0 AND basePath$ = "" THEN
         path$ = UrlNormalizePath$("/" + r$)
     ELSE
-        p& = UrlInstrRev%(basePath$, "/")
+        p& = UrlInstrRev&(basePath$, "/")
         path$ = UrlNormalizePath$(LEFT$(basePath$, p&) + r$)
     END IF
     Url_Resolve$ = b.protocol + authority$ + path$ + query$ + frag$
@@ -394,12 +394,12 @@ FUNCTION Url_FromPath$ (urlFilePath AS STRING)
     Url_FromPath$ = "file:///" + r$
 END FUNCTION
 
-FUNCTION UrlInstrRev% (urlInstrText AS STRING, urlInstrNeedle AS STRING)
+FUNCTION UrlInstrRev& (urlInstrText AS STRING, urlInstrNeedle AS STRING)
     DIM i&
     IF LEN(urlInstrNeedle) = 0 THEN EXIT FUNCTION
     FOR i& = LEN(urlInstrText) - LEN(urlInstrNeedle) + 1 TO 1 STEP -1
         IF MID$(urlInstrText, i&, LEN(urlInstrNeedle)) = urlInstrNeedle THEN
-            UrlInstrRev% = i&
+            UrlInstrRev& = i&
             EXIT FUNCTION
         END IF
     NEXT
@@ -421,7 +421,7 @@ FUNCTION UrlNormalizePath$ (urlNormalizeValue AS STRING)
             inp$ = "/"
         ELSEIF LEFT$(inp$, 4) = "/../" OR inp$ = "/.." THEN
             IF inp$ = "/.." THEN inp$ = "/" ELSE inp$ = MID$(inp$, 4)
-            p& = UrlInstrRev%(out$, "/")
+            p& = UrlInstrRev&(out$, "/")
             IF p& > 0 THEN out$ = LEFT$(out$, p& - 1) ELSE out$ = ""
         ELSEIF inp$ = "." OR inp$ = ".." THEN
             inp$ = ""

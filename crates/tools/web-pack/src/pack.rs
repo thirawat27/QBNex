@@ -56,19 +56,16 @@ pub fn find_qb(explicit: Option<&Path>, exe_dir: Option<&Path>, cwd: Option<&Pat
     Err(format!("{name} was not found next to qb-web-pack or on the PATH"))
 }
 
-fn scratch_dir() -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!("qb-web-pack-{}-{nanos}", std::process::id()))
-}
-
 /// Compiles `source` to QIR text with `qb --emit-ir`.
 pub fn compile(qb: &Path, source: &Path) -> Result<String, String> {
-    let dir = scratch_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("cannot make a work folder: {e}"))?;
-    let out = dir.join("prog.qir");
+    // A random name made with create-new semantics (owner-only on Unix): in a shared /tmp a
+    // guessable name could be a folder or link another user put there first, and the
+    // compiler output and the cleanup below would then land in it.
+    let dir = tempfile::Builder::new()
+        .prefix("qb-web-pack-")
+        .tempdir()
+        .map_err(|e| format!("cannot make a work folder: {e}"))?;
+    let out = dir.path().join("prog.qir");
     let status = Command::new(qb)
         .arg(source)
         .arg("--emit-ir")
@@ -85,7 +82,7 @@ pub fn compile(qb: &Path, source: &Path) -> Result<String, String> {
             .map_err(|e| format!("the compiler wrote no QIR: {e}"))
             .and_then(|b| String::from_utf8(b).map_err(|_| "the QIR is not text".to_string())),
     };
-    let _ = fs::remove_dir_all(&dir);
+    drop(dir); // removes the folder
     let qir = result?;
     if qir.trim().is_empty() {
         return Err("the compiler wrote an empty QIR".into());

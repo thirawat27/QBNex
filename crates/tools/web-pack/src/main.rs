@@ -14,9 +14,13 @@ fn open_browser(url: &str) -> bool {
         return false;
     }
     let mut c = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        // the empty title keeps `start` from taking the URL for one
-        c.args(["/c", "start", ""]);
+        // Not `cmd /c start`: cmd reads `&`, `|` and `^` in the URL as its own syntax, so a
+        // page name could run a command. url.dll hands the URL straight to the shell's
+        // protocol handler with no command parsing on the way.
+        // the full path keeps a rundll32.exe in the current folder from being picked up
+        let exe = std::env::var_os("SystemRoot").map_or_else(|| "rundll32".into(), |r| std::path::Path::new(&r).join("System32").join("rundll32.exe"));
+        let mut c = Command::new(exe);
+        c.arg("url.dll,FileProtocolHandler");
         c
     } else if cfg!(target_os = "macos") {
         Command::new("open")
@@ -90,8 +94,7 @@ fn main() -> ExitCode {
     };
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
     let note = if want != 0 && port != want { format!(" (port {want} is in use)") } else { String::new() };
-    let page = if out.serve_index == "index.html" { String::new() } else { out.serve_index.clone() };
-    let url = format!("http://127.0.0.1:{port}/{page}");
+    let url = serve::page_url(port, &out.serve_index);
     // Not println!: once whoever reads the output has stopped (`qb web -r | head`, a test
     // that has the port), a write fails, and println! would panic and take the server down.
     let say = |line: String| {

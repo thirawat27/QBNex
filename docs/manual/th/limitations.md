@@ -214,12 +214,14 @@ JIT คอมไพล์โค้ดที่ใช้ `_FLOAT` ได้ แ�
   `LSET record1 = record2` ของ QBasic ส่วน QB64 ไม่รับทั้งสองคำสั่ง): คัดลอก byte ของต้นทาง
   ตัดให้เท่าขนาดของปลายทางหรือเติมช่องว่าง ชิดซ้ายเมื่อใช้ `LSET` และชิดขวาเมื่อใช้ `RSET`
   ส่วน TYPE ที่มี field เป็น STRING ความยาวไม่คงที่จะเป็น compile error
-- `_CONSOLE ON|OFF`, `_CONSOLEFONT`, `_CONSOLECURSOR`, `_CONSOLEINPUT`, `_CINP`,
-  `_CONSOLETITLE`, `_WINDOWHANDLE` และการตั้ง `_CAPSLOCK`, `_NUMLOCK`, `_SCROLLLOCK`
-  ใช้ได้บน Windows เท่านั้น บน Linux `_SCREENIMAGE`, `_SCREENCLICK` และ `_SCREENPRINT`
+- `_CONSOLE ON|OFF`, `_CONSOLEFONT`, `_CONSOLECURSOR`, `_CONSOLETITLE`, `_WINDOWHANDLE`
+  และการตั้ง `_CAPSLOCK`, `_NUMLOCK`, `_SCROLLLOCK` ใช้ได้บน Windows เท่านั้น บนระบบอื่น
+  `_CONSOLEINPUT` และ `_CINP` อ่านปุ่มจาก terminal (terminal ไม่ส่งการปล่อยปุ่มหรือเหตุการณ์เมาส์
+  `_CONSOLEINPUT` จึงไม่คืน 2) บน Linux `_SCREENIMAGE`, `_SCREENCLICK` และ `_SCREENPRINT`
   ต้องมี X server (X11 หรือ XWayland พร้อม libX11 และ libXtst) ถ้าไม่มี `_SCREENIMAGE`
   ได้ภาพว่างและอีกสองคำสั่งไม่ทำอะไร บน Wayland เห็นและส่งถึงได้เฉพาะหน้าต่าง XWayland
-  และ `_DIR$` คืน `./` บนระบบที่ไม่ใช่ Windows
+  ส่วน `_DIR$` บน Linux ให้โฟลเดอร์ตาม XDG (`~/.config/user-dirs.dirs`) และบน macOS
+  ให้โฟลเดอร์มาตรฐานในโฟลเดอร์ home
 - `_PRINTSTRING STEP(x, y)` นับต่อจากตำแหน่งของ `_PRINTSTRING` ครั้งก่อน (QB64 อ่าน `STEP`
   แล้วไม่ใช้)
 - `_MOUSEPIPECLOSE` ลบ pipe ออก (QB64 ปล่อยไว้)
