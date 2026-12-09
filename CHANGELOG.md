@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `qbit self update` refuses a download whose program unpacks to more than 256 MiB.
+- On Linux without a sound card (WSL, a server, a container) a program no longer prints eight lines of `ALSA lib ...` errors when it starts; it runs silently as before.
 
 ## [2.3.0] - 2026-12-09
 

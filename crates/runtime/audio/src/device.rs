@@ -123,7 +123,7 @@ pub(super) struct Health {
 }
 
 impl Health {
-    fn new() -> Arc<Health> {
+    pub(super) fn new() -> Arc<Health> {
         Arc::new(Health { failed: AtomicBool::new(false), start: Instant::now(), last_ms: AtomicU64::new(0) })
     }
 

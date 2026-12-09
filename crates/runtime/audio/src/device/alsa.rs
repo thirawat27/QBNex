@@ -29,8 +29,19 @@ const WAIT_MS: c_int = 100;
 
 type Pcm = c_void;
 
+/// libasound's per-thread error handler (`snd_local_error_handler_t`); the last
+/// argument is a `va_list`, which the handler here never reads.
+type LocalHandler = unsafe extern "C" fn(*const c_char, c_int, *const c_char, c_int, *const c_char, *mut c_void);
+
+/// Takes libasound's error messages and drops them. Without it a machine with no
+/// sound card (WSL, a server, a container) prints eight lines of "ALSA lib ..." to
+/// the program's terminal; such a machine simply gets the silent device.
+unsafe extern "C" fn quiet(_file: *const c_char, _line: c_int, _function: *const c_char, _err: c_int, _fmt: *const c_char, _args: *mut c_void) {}
+
 /// The libasound functions the output uses, with the library they come from.
 struct Api {
+    /// `snd_lib_error_set_local` (libasound 1.1.6 and later; None before).
+    set_local_error: Option<unsafe extern "C" fn(Option<LocalHandler>) -> Option<LocalHandler>>,
     open: unsafe extern "C" fn(*mut *mut Pcm, *const c_char, c_int, c_int) -> c_int,
     set_params: unsafe extern "C" fn(*mut Pcm, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int,
     get_params: unsafe extern "C" fn(*mut Pcm, *mut c_ulong, *mut c_ulong) -> c_int,
@@ -61,7 +72,8 @@ impl Api {
             let recover = *lib.get(b"snd_pcm_recover\0").ok()?;
             let drop = *lib.get(b"snd_pcm_drop\0").ok()?;
             let close = *lib.get(b"snd_pcm_close\0").ok()?;
-            Some(Api { open, set_params, get_params, wait, avail_update, writei, recover, drop, close, _lib: lib })
+            let set_local_error = lib.get(b"snd_lib_error_set_local\0").ok().map(|f| *f);
+            Some(Api { set_local_error, open, set_params, get_params, wait, avail_update, writei, recover, drop, close, _lib: lib })
         }
     }
 }
@@ -182,7 +194,13 @@ impl Drop for Output {
 /// `ready` the rate or None (no libasound, no device), then plays until `stop`.
 pub(super) fn run(render: RenderFn, mix_rate: Option<u32>, health: Arc<Health>, ready: mpsc::Sender<Option<u32>>, stop: mpsc::Receiver<()>) {
     let rate = mix_rate.unwrap_or(DEFAULT_RATE).max(1);
-    let Some(out) = api().and_then(|api| Output::open(api, rate)) else {
+    let api = api();
+    if let Some(set_local) = api.and_then(|a| a.set_local_error) {
+        // SAFETY: `quiet` has the handler's C signature; the setting belongs to this
+        // thread, which opens and feeds the PCM.
+        unsafe { set_local(Some(quiet)) };
+    }
+    let Some(out) = api.and_then(|api| Output::open(api, rate)) else {
         let _ = ready.send(None);
         return;
     };
@@ -198,6 +216,34 @@ mod tests {
     #[test]
     fn a_missing_library_is_no_device() {
         assert!(Api::load(&["libasound-that-does-not-exist.so.2"]).is_none());
+    }
+
+    /// Opening the device prints nothing of libasound's own, also on a machine
+    /// without a sound card. The test runs itself as a child process so that the
+    /// child's stderr can be read.
+    #[test]
+    fn opening_prints_no_alsa_messages() {
+        if std::env::var_os("QB_ALSA_OPEN_CHILD").is_some() {
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let (stop_tx, stop_rx) = mpsc::channel();
+            let render: RenderFn = Arc::new(|buf: &mut [f32]| buf.fill(0.0));
+            let player = std::thread::spawn(move || run(render, None, Health::new(), ready_tx, stop_rx));
+            let _ = ready_rx.recv();
+            let _ = stop_tx.send(());
+            let _ = player.join();
+            return;
+        }
+        if api().is_none() {
+            return; // no libasound: nothing to print
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "device::alsa::tests::opening_prints_no_alsa_messages", "--nocapture", "--test-threads", "1"])
+            .env("QB_ALSA_OPEN_CHILD", "1")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert!(!err.contains("ALSA lib"), "libasound printed: {err}");
     }
 
     /// Where libasound is installed every function the output uses is found.
