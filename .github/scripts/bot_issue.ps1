@@ -65,8 +65,12 @@ function Get-IssueTriage([string]$Title, [string]$Body) {
     if ($formArea -and $FormAreas.ContainsKey($formArea)) {
         [void]$areas.Add($FormAreas[$formArea])
     } else {
-        foreach ($rule in $Rules | Where-Object { $_.Keywords }) {
-            if ($text -match "(?i)$($rule.Keywords)") { [void]$areas.Add($rule.Label) }
+        # TitleKeywords catch a topic the title names in a word the text would also
+        # use in passing.
+        foreach ($rule in $Rules | Where-Object { $_.Keywords -or $_.TitleKeywords }) {
+            $inText = $rule.Keywords -and $text -match "(?i)$($rule.Keywords)"
+            $inTitle = $rule.TitleKeywords -and "$Title" -match "(?i)$($rule.TitleKeywords)"
+            if ($inText -or $inTitle) { [void]$areas.Add($rule.Label) }
         }
     }
     $paths = [regex]::Matches($text, '(?<![\w/])((?:compiler|crates|bootstrap|docs|tests|examples|scripts|packaging|docker|registry|assets|\.github)/[\w./-]+)') |
