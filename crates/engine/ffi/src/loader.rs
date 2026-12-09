@@ -186,7 +186,11 @@ fn candidates_for(spec: &str, source_dir: Option<&Path>, os: Os, env: &SearchEnv
             let sys = env.system_root.trim_end_matches(['\\', '/']);
             if !p.is_empty() {
                 out.push(format!("{p}{x}.dll"));
-                out.push(format!("{sys}\\System32\\{p}{x}.dll"));
+                // (a folder under System32 only for a relative path: `C:\libs\` there
+                // gave the impossible System32\C:\libs\...)
+                if !absolute_dir(p, os) {
+                    out.push(format!("{sys}\\System32\\{p}{x}.dll"));
+                }
             }
             // the order LoadLibrary searches (program folder, System32, Windows,
             // PATH) without the current directory
@@ -203,7 +207,12 @@ fn candidates_for(spec: &str, source_dir: Option<&Path>, os: Os, env: &SearchEnv
             let mac = os == Os::MacOs;
             let mut blocks: Vec<Vec<String>> = Vec::new();
             if !p.is_empty() {
-                blocks.push(vec![p.clone(), format!("/usr/lib64/{p}"), format!("/usr/lib/{p}")]);
+                // (the system folders only for a relative path, as on Windows)
+                if absolute_dir(p, os) {
+                    blocks.push(vec![p.clone()]);
+                } else {
+                    blocks.push(vec![p.clone(), format!("/usr/lib64/{p}"), format!("/usr/lib/{p}")]);
+                }
             }
             let mut bare: Vec<String> = pd.iter().cloned().collect();
             bare.push("/usr/lib64/".into());
@@ -541,7 +550,27 @@ mod sys {
         fn GetLastError() -> u32;
     }
 
+    /// A library file. With a full path (`C:\...`, `\\server\...`) the libraries it
+    /// needs are looked for in its own folder, then the executable's folder and
+    /// System32: LoadLibraryW looked in the current directory (where a planted DLL
+    /// loaded) and not in the library's folder (where a package keeps them, so the
+    /// load failed). Any other name keeps LoadLibraryW's search, as before.
     pub fn open(path: &str) -> Result<*mut c_void, String> {
+        if std::path::Path::new(path).is_absolute() {
+            // (the loader takes only `\` in a path whose folder it searches)
+            let path = path.replace('/', "\\");
+            return load_ex(&path, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS).or_else(|e| {
+                // The safe folders leave out PATH. A library built with MinGW needs its
+                // runtime (libgcc_s_seh-1.dll, libstdc++-6.dll) from the MinGW folder on
+                // PATH, so when a library it needs was not found, look again with the
+                // library's own folder first and then the usual search, PATH included.
+                if e == format!("Windows error {ERROR_MOD_NOT_FOUND}") {
+                    load_ex(&path, LOAD_WITH_ALTERED_SEARCH_PATH)
+                } else {
+                    Err(e)
+                }
+            });
+        }
         let w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
         // SAFETY: NUL-terminated wide string.
         let h = unsafe { LoadLibraryW(w.as_ptr()) };
@@ -552,8 +581,12 @@ mod sys {
         Ok(h)
     }
 
+    const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+    const ERROR_MOD_NOT_FOUND: u32 = 126;
+    const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
     const LOAD_LIBRARY_SEARCH_APPLICATION_DIR: u32 = 0x0000_0200;
     const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+    const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
 
     fn load_ex(name: &str, flags: u32) -> Result<*mut c_void, String> {
         let w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
@@ -774,6 +807,34 @@ mod tests {
         let b = s(&candidates_for("user32", None, Os::Windows, &win_env()));
         assert_eq!(b, ["C:\\Games\\prog\\user32.dll", "C:\\Windows\\System32\\user32.dll", "C:\\Windows\\user32.dll", "C:\\Tools\\bin\\user32.dll"]);
         assert_eq!(search_names("user32", Os::Windows), ["user32.dll"]);
+    }
+
+    /// A full path is not put under the system folders (System32\C:\libs\... cannot exist).
+    #[test]
+    fn a_full_path_is_not_looked_for_under_system_folders() {
+        let w = s(&candidates_for("C:\\libs\\foo", None, Os::Windows, &win_env()));
+        assert_eq!(w[0], "C:\\libs\\foo.dll");
+        assert!(w.iter().all(|c| !c.contains("System32\\C:") && c.matches(':').count() == 1), "{w:?}");
+        assert!(w.contains(&"C:\\Windows\\System32\\foo.dll".to_string()));
+        let l = s(&candidates_for("/opt/libs/foo", None, Os::Linux, &unix_env()));
+        assert_eq!(l[0], "/opt/libs/libfoo.so");
+        assert!(l.iter().all(|c| !c.contains("//") && !c.starts_with("/usr/lib64/opt")), "{l:?}");
+    }
+
+    /// A library loaded by its full path (LoadLibraryExW with its own folder searched
+    /// for what it needs on Windows) and a system library by name both load.
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[test]
+    fn a_library_loads_by_full_path_and_by_name() {
+        let root = std::env::var("SYSTEMROOT").unwrap_or_else(|_| "C:\\Windows".into());
+        for full in [format!("{root}\\System32\\version.dll"), format!("{root}/System32/version.dll")] {
+            let h = sys::open(&full).unwrap_or_else(|e| panic!("{full}: {e}"));
+            assert!(sys::symbol(h, "GetFileVersionInfoSizeW").is_some());
+            sys::close(h);
+        }
+        let h = sys::open("version.dll").expect("by name");
+        sys::close(h);
+        assert!(sys::open(&format!("{root}\\System32\\qb_no_such_module.dll")).is_err());
     }
 
     #[test]

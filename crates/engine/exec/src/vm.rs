@@ -608,8 +608,9 @@ pub struct Vm<'m, 'o> {
     poll_thread: bool,
     /// DECLARE LIBRARY: resolved function addresses (per `Module::xfns`) and loaded libraries
     xptrs: Vec<usize>,
-    /// (library spec, the library or None when it could not be opened): each opened once
-    xlibs: Vec<(String, Option<qb_ffi::Library>)>,
+    /// (library spec, the library or why it could not be opened): each opened once.
+    /// The reason is `None` once it has been reported.
+    xlibs: Vec<(String, Result<qb_ffi::Library, Option<String>>)>,
     /// SUB/FUNCTIONs passed to library code with `_OFFSET(name)`
     cb: callback::State,
     /// unhandled errors continue after the statement (the program executable, headless)
@@ -2523,21 +2524,37 @@ impl<'m, 'o> Vm<'m, 'o> {
             return Err(270);
         }
         let mut p = crate::ext_symbol(&xf.name).map(|p| p as usize);
+        if p.is_some() {
+            // the library reads file names (zip) as OPEN does, pending writes flushed first
+            qb_ext::ffi::set_user_path(qb_runtime::gfs::user_path);
+        }
+        let mut lib = None;
         if p.is_none() && !xf.lib.is_empty() {
             // a library is opened once per run (a failed open too), not at every lookup
             let k = match self.xlibs.iter().position(|(n, _)| *n == xf.lib) {
                 Some(k) => k,
                 None => {
-                    self.xlibs.push((xf.lib.clone(), qb_ffi::Library::open_dynamic(&xf.lib, None).ok()));
+                    let l = qb_ffi::Library::open_dynamic(&xf.lib, None).map_err(|e| Some(e.to_string()));
+                    self.xlibs.push((xf.lib.clone(), l));
                     self.xlibs.len() - 1
                 }
             };
-            p = self.xlibs[k].1.as_ref().and_then(|l| l.symbol(&xf.name)).map(|p| p as usize);
+            p = self.xlibs[k].1.as_ref().ok().and_then(|l| l.symbol(&xf.name)).map(|p| p as usize);
+            lib = Some(k);
         }
         if p.is_none() {
             p = qb_ffi::find_default_symbol(&xf.name).map(|p| p as usize);
         }
-        let p = p.ok_or(453)?;
+        let Some(p) = p else {
+            // error 453 alone did not say why: the library's own reason (the files
+            // tried, the system's message: a missing DLL it needs, a 32-bit DLL), once
+            if let Some(Err(why)) = lib.map(|k| &mut self.xlibs[k].1)
+                && let Some(why) = why.take()
+            {
+                eprintln!("qb-exec: {why}");
+            }
+            return Err(453);
+        };
         self.xptrs[i] = p;
         Ok(p)
     }

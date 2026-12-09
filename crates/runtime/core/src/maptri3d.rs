@@ -273,6 +273,7 @@ mod imp {
                         format: wgpu::TextureFormat::Bgra8Unorm,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     });
                     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
                     let depth = DepthBuffer::new(&g.gpu, w, h);

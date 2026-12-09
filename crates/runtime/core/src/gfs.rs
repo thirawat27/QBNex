@@ -137,8 +137,14 @@ static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 /// Gives every file's written bytes to the system. Must not be called while the
 /// file table is locked (the lock is not re-entrant).
 pub fn flush_pending() {
-    if DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel) {
-        table().flush_all();
+    if DIRTY.load(std::sync::atomic::Ordering::Acquire) {
+        // the flag is cleared only while the table is held: readers test it under the
+        // lock, and a flag cleared before the bytes were written let a reader on another
+        // file number skip bytes that were still waiting
+        let mut t = table();
+        if DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            t.flush_all();
+        }
     }
 }
 
@@ -227,8 +233,9 @@ pub(crate) fn table() -> std::sync::MutexGuard<'static, Table> {
     TABLE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Files may have been changed outside the file table (SHELL, BSAVE, KILL,
-/// NAME): bytes read ahead are read again from the file.
+/// Files may have been changed outside the file table (SHELL, and BSAVE, KILL and
+/// NAME through [`crate::hostfs`]): bytes read ahead are read again from the file.
+/// Must not be called while the file table is locked.
 pub fn invalidate_read_ahead() {
     table().epoch += 1;
 }
@@ -509,6 +516,23 @@ impl Table {
         0
     }
 
+    /// The SEEK statement: [`Table::setpos`] that never serves the next bytes from a
+    /// block read before. A program that goes back to read a file again (a status
+    /// file another program rewrites) gets what the file holds now; a small file
+    /// fits in one block, so the old bytes came back for as long as the file
+    /// stayed open. (INPUT # stepping back one byte keeps the block: it uses
+    /// `setpos`.)
+    pub(crate) fn seek(&mut self, i: i32, position: i64) -> i32 {
+        if !self.valid(i) {
+            return -2;
+        }
+        let e = self.sync_ra(i);
+        if e != 0 {
+            return e;
+        }
+        self.setpos(i, position)
+    }
+
     /// `gfs_getpos`.
     pub(crate) fn getpos(&mut self, i: i32) -> i64 {
         if !self.valid(i) {
@@ -712,7 +736,10 @@ impl Table {
             let epoch = self.epoch;
             let s = &mut self.slots[i as usize];
             let end = s.ra.start + s.ra.data.len() as i64;
-            if !(s.ra.epoch == epoch && position >= s.ra.start && position < end) {
+            // a GET forward (the next records) is served from the block; a GET back to
+            // bytes read before reads the file again, which another program may have
+            // changed since
+            if !(s.ra.epoch == epoch && position >= s.file.pos && position >= s.ra.start && position < end) {
                 // outside the block: drop it and go there (the OS offset is then the position)
                 s.ra.data.clear();
                 let x = os::setpos(s, position);
@@ -2411,5 +2438,90 @@ pub(crate) mod tests {
             lof_cache: -1,
         };
         assert_eq!(os::setpos(&mut s, 5), -3);
+    }
+
+    /// Overwrites the start of a file as another program would (no truncation, so
+    /// the file stays open in the table on every system).
+    fn overwrite(path: &std::path::Path, bytes: &[u8]) {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.write_all(bytes).unwrap();
+    }
+
+    /// SEEK back, and a GET back to bytes read before, read the file again: a small
+    /// file sits in one read-ahead block, and a program polling it saw the bytes of
+    /// the first read for as long as the file stayed open.
+    #[test]
+    fn seek_back_and_get_back_read_what_the_file_holds_now() {
+        let d = tmp("reread");
+        let path = d.join("s.txt");
+        std::fs::write(&path, b"AAAA\nBBBB\n").unwrap();
+        let name = p(&d, "s.txt");
+        let mut t = table();
+        let i = t.open(&name, 1, 0, 0);
+        assert!(i >= 0 && t.slots[i as usize].buffered);
+        assert_eq!(t.read_byte(i), Ok(b'A'));
+        assert_eq!(t.read_byte(i), Ok(b'A'));
+        overwrite(&path, b"CCCC\n");
+        assert_eq!(t.seek(i, 0), 0);
+        assert_eq!(t.read_byte(i), Ok(b'C'));
+        // INPUT # stepping back one byte still uses the block
+        assert_eq!(t.setpos(i, 0), 0);
+        assert_eq!(t.read_byte(i), Ok(b'C'));
+        t.close(i);
+
+        let b = t.open(&name, 3, 0, 0);
+        assert!(b >= 0);
+        let mut four = [0u8; 4];
+        assert_eq!(t.read(b, 0, &mut four), 0);
+        assert_eq!(&four, b"CCCC");
+        overwrite(&path, b"DDDD\nEEEE\n");
+        // forward GETs are served from the block...
+        assert_eq!(t.read(b, 5, &mut four), 0);
+        assert_eq!(&four, b"BBBB");
+        // ...a GET back reads the file again
+        assert_eq!(t.read(b, 0, &mut four), 0);
+        assert_eq!(&four, b"DDDD");
+        assert_eq!(t.read(b, 5, &mut four), 0);
+        assert_eq!(&four, b"EEEE");
+        t.close(b);
+    }
+
+    /// SHELL, KILL, NAME and BSAVE change files outside the table: what was read
+    /// ahead before is read again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_saved_by_name_is_read_again() {
+        let d = tmp("bsave");
+        let path = d.join("b.txt");
+        std::fs::write(&path, b"1111\n2222\n").unwrap();
+        let name = p(&d, "b.txt");
+        let i = table().open(&name, 1, 0, 0);
+        assert!(i >= 0);
+        assert_eq!(table().read_byte(i), Ok(b'1'));
+        // (as BSAVE) same length, so the open file keeps its size everywhere
+        crate::hostfs::write(&path, b"3333\n4444\n").unwrap();
+        let mut t = table();
+        for &want in b"333\n4" {
+            assert_eq!(t.read_byte(i), Ok(want));
+        }
+        t.close(i);
+    }
+
+    /// The flag that says bytes wait is cleared only by the holder of the table:
+    /// a flusher that cleared it before taking the lock let a reader on another
+    /// file number (holding the lock meanwhile) skip bytes still waiting.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_pending_flag_is_cleared_under_the_table_lock() {
+        use std::sync::atomic::Ordering;
+        let t = table();
+        DIRTY.store(true, Ordering::Release);
+        let flusher = std::thread::spawn(flush_pending);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        // the flusher waits for the lock with the flag still set
+        assert!(DIRTY.load(Ordering::Acquire));
+        drop(t);
+        flusher.join().unwrap();
     }
 }

@@ -4,7 +4,7 @@
 //! Functions that can raise a BASIC error return the error number (0 = none).
 //! Strings are byte slices and may contain NUL bytes.
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use crate::decode::load_file;
@@ -148,35 +148,9 @@ pub fn qb_snd_rate() -> i32 {
     engine().rate as i32
 }
 
-fn path_from(name: &[u8]) -> PathBuf {
-    // QB64 handed a NUL-terminated string to its decoder: stop at the first NUL.
-    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    // the separators of this system, as OPEN does (gfs::fixdir): "sfx\boom.wav"
-    // was not found on Linux and macOS
-    let mut v = name[..end].to_vec();
-    for c in &mut v {
-        if cfg!(windows) && *c == b'/' {
-            *c = b'\\';
-        } else if !cfg!(windows) && *c == b'\\' {
-            *c = b'/';
-        }
-    }
-    os_path(&v)
-}
-
-/// The file name's bytes as a path: byte for byte on Unix (a name that is
-/// not UTF-8 used to become U+FFFD and name another file), UTF-8 elsewhere.
-#[cfg(unix)]
-fn os_path(b: &[u8]) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
-    PathBuf::from(std::ffi::OsStr::from_bytes(b))
-}
-#[cfg(not(unix))]
-fn os_path(b: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(b).into_owned())
-}
-
-fn open(name: &[u8], flags: u32) -> i32 {
+/// `path`: the program's file name as the runner reads one (`gfs::user_path`: this
+/// system's separators and bytes, with the program's pending writes in the file).
+fn open(path: &Path, flags: u32) -> i32 {
     let rate = {
         let e = engine();
         if !e.initialized {
@@ -184,22 +158,21 @@ fn open(name: &[u8], flags: u32) -> i32 {
         }
         e.rate
     };
-    if name.is_empty() {
+    if path.as_os_str().is_empty() {
         return INVALID_SOUND_HANDLE;
     }
     // Decode without holding the lock so playback continues meanwhile. A
     // streamed sound reads only the start of the file here, the rest while it
     // plays; one that cannot be streamed (a tracker module) is decoded whole.
-    let path = path_from(name);
     if flags & FLAG_STREAM != 0
-        && let Some(st) = Stream::open(&path, rate) {
+        && let Some(st) = Stream::open(path, rate) {
             return engine().open_stream(st, flags);
         }
-    let pcm = load_file(&path, rate);
+    let pcm = load_file(path, rate);
     engine().open_decoded(pcm, flags)
 }
 
-pub fn qb_snd_open(name: &[u8], req: &[u8], passed: i32) -> i32 {
+pub fn qb_snd_open(path: &Path, req: &[u8], passed: i32) -> i32 {
     let flags = if passed != 0 && !req.is_empty() {
         let up: Vec<u8> = req.to_ascii_uppercase();
         // VOL, SYNC, LEN, PAUSE ... are accepted as in QB64; only STREAM changes how
@@ -212,7 +185,7 @@ pub fn qb_snd_open(name: &[u8], req: &[u8], passed: i32) -> i32 {
     } else {
         FLAG_DECODE
     };
-    open(name, flags)
+    open(path, flags)
 }
 
 pub fn qb_snd_close(h: i32) {
@@ -241,8 +214,8 @@ pub fn qb_snd_play_copy(h: i32, volume: f64, passed: i32) {
     engine().play_copy(h, volume, passed)
 }
 
-pub fn qb_snd_play_file(name: &[u8], _sync: i32, volume: f64, passed: i32) {
-    let h = open(name, FLAG_STREAM);
+pub fn qb_snd_play_file(path: &Path, _sync: i32, volume: f64, passed: i32) {
+    let h = open(path, FLAG_STREAM);
     engine().play_file(h, volume, passed)
 }
 

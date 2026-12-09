@@ -190,7 +190,7 @@ impl Gpu {
             .formats
             .iter()
             .copied()
-            .find(|f| !f.is_srgb())
+            .find(|f| f.remove_srgb_suffix() == *f)
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| GpuError("surface has no format".into()))?;
         let config = wgpu::SurfaceConfiguration {
@@ -276,6 +276,7 @@ impl Target {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         Target::Offscreen { texture, width, height, format }
     }
@@ -457,6 +458,7 @@ pub(crate) fn depth_texture(gpu: &Gpu, label: &str, width: u32, height: u32) -> 
         format: DEPTH_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -473,6 +475,7 @@ pub(crate) fn rgba_texture(gpu: &Gpu, label: &str, width: u32, height: u32, rgba
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     gpu.queue.write_texture(
         wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },

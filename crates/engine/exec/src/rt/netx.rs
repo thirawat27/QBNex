@@ -58,18 +58,32 @@ impl Net {
     }
 }
 
-/// `stream_update`: everything the socket has received so far.
-fn update(h: &mut Handle) {
-    if h.rbuf.is_empty() {
-        h.rbuf = vec![0u8; 65536];
+/// Bytes received and not yet taken by a GET that [`update`] holds at most (more when
+/// one GET asks for more): past this the rest stays with the system, whose full
+/// receive buffer makes the peer wait (TCP flow control). A peer that sent faster
+/// than the program reads made this buffer grow until memory ran out.
+const MAX_BUFFERED: usize = 4 << 20;
+
+/// `stream_update`: what the socket has received so far, up to [`MAX_BUFFERED`] or
+/// `need` (the size the GET asks for), whichever is larger.
+fn update(h: &mut Handle, need: usize) {
+    let conn = &mut h.conn;
+    fill(&mut h.inbuf, &mut h.rbuf, need, |buf| conn.recv(buf));
+}
+
+/// [`update`] with the socket's read as `recv` (0 = nothing more now).
+fn fill(inbuf: &mut Vec<u8>, rbuf: &mut Vec<u8>, need: usize, mut recv: impl FnMut(&mut [u8]) -> usize) {
+    let cap = need.max(MAX_BUFFERED);
+    if rbuf.is_empty() {
+        *rbuf = vec![0u8; 65536];
     }
-    loop {
-        let n = h.conn.recv(&mut h.rbuf);
+    while inbuf.len() < cap {
+        let n = recv(rbuf);
         if n == 0 {
             break;
         }
-        h.inbuf.extend_from_slice(&h.rbuf[..n]);
-        if n < h.rbuf.len() {
+        inbuf.extend_from_slice(&rbuf[..n]);
+        if n < rbuf.len() {
             break;
         }
     }
@@ -145,7 +159,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
             if h.ctype == qnet::CONN_HOST {
                 return e(code::BAD_FILE_NAME_OR_NUMBER);
             }
-            update(h);
+            update(h, 0);
             h.eof = h.inbuf.is_empty();
             Ok(Some(V::S(std::mem::take(&mut h.inbuf))))
         })(),
@@ -155,7 +169,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
             if h.ctype == qnet::CONN_HOST {
                 return e(code::BAD_FILE_NAME_OR_NUMBER);
             }
-            update(h);
+            update(h, n);
             h.eof = h.inbuf.len() < n;
             if h.eof {
                 return Ok(None);
@@ -180,7 +194,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 h.conn.send(&data);
                 return Ok(None);
             }
-            update(h);
+            update(h, n);
             h.eof = h.inbuf.len() < n;
             if h.eof {
                 return Ok(None);
@@ -210,7 +224,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 return Ok(None);
             }
             let n: usize = cur.iter().map(Vec::len).sum();
-            update(h);
+            update(h, n);
             h.eof = h.inbuf.len() < n;
             if h.eof {
                 return Ok(None);
@@ -236,4 +250,42 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
         (x, _) => x,
     };
     Some(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fill, MAX_BUFFERED};
+
+    /// A peer that sends without end: the bytes held stop near the cap, so the rest
+    /// waits in the system and TCP slows the peer down.
+    #[test]
+    fn receiving_stops_at_the_cap() {
+        let (mut inbuf, mut rbuf) = (Vec::new(), Vec::new());
+        let mut calls = 0usize;
+        fill(&mut inbuf, &mut rbuf, 0, |b| {
+            calls += 1;
+            assert!(calls < 10_000, "reading never stopped");
+            b.len()
+        });
+        assert!(inbuf.len() >= MAX_BUFFERED && inbuf.len() < MAX_BUFFERED + 65536, "{}", inbuf.len());
+        // nothing more is read while the program has not taken what is held
+        fill(&mut inbuf, &mut rbuf, 0, |_| panic!("read past the cap"));
+        // a GET of more than the cap still gets its bytes
+        let want = MAX_BUFFERED * 2;
+        fill(&mut inbuf, &mut rbuf, want, |b| b.len());
+        assert!(inbuf.len() >= want);
+    }
+
+    #[test]
+    fn a_short_read_ends_the_update() {
+        let (mut inbuf, mut rbuf) = (Vec::new(), Vec::new());
+        let mut left = 3;
+        fill(&mut inbuf, &mut rbuf, 0, |b| {
+            let n = left.min(b.len());
+            b[..n].fill(7);
+            left -= n;
+            n
+        });
+        assert_eq!(inbuf, [7, 7, 7]);
+    }
 }

@@ -5,6 +5,14 @@ use super::{Stop, R, V};
 use qb_audio::ffi as snd;
 use qb_runtime::mem::{self, MemBlock};
 
+/// The file of `_SNDOPEN` / `_SNDPLAYFILE` as OPEN reads a name (`gfs::user_path`:
+/// this system's separators and bytes, and the program's pending writes in the file
+/// first). QB64 handed a NUL-terminated string to its decoder: the name stops at
+/// the first NUL.
+fn sound_path(name: &[u8]) -> std::path::PathBuf {
+    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    qb_runtime::gfs::user_path(&name[..end])
+}
 fn raise(err: i32) -> R<Option<V>> {
     if err != 0 {
         return Err(Stop::Err(err));
@@ -125,7 +133,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
         "_WAVE" => Some(raise(snd::qb_snd_wave(s(0), i(1), i(2)))),
         "_SNDRATE" => some(V::I(snd::qb_snd_rate().into())),
         "_SNDOPEN" => {
-            some(V::I(snd::qb_snd_open(s(0), s(1), i(2)).into()))
+            some(V::I(snd::qb_snd_open(&sound_path(s(0)), s(1), i(2)).into()))
         }
         "_SNDCLOSE" => {
             snd::qb_snd_close(i(0));
@@ -142,7 +150,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
             none
         }
         "_SNDPLAYFILE" => {
-            snd::qb_snd_play_file(s(0), i(1), f(2), i(3));
+            snd::qb_snd_play_file(&sound_path(s(0)), i(1), f(2), i(3));
             none
         }
         "_SNDPAUSE" => {

@@ -145,13 +145,23 @@ impl FaceMetrics {
     }
 }
 
-/// `fonts[i].baseline = qbr((m_up / m_height) * m_h)`, all in `float`.
+/// `fonts[i].baseline = qbr((m_up / m_height) * m_h)`, all in `float`. A font whose
+/// line height is tiny next to its ascender gave a value past `i32` that wrapped
+/// (and then overflowed the cell arithmetic of `render_font`): the baseline is kept
+/// within [`GLYPH_MAX_OFFSET`]. A zero line height (no finite value) gives 0, as the
+/// wrapped indefinite integer did.
 pub fn baseline(size: &SizeMetrics, pixel_height: i32) -> i32 {
     let m_height = (size.height as f32 as f64 / 64.0) as f32;
     let m_up = (size.ascender as f32 as f64 / 64.0) as f32;
     let m_h = pixel_height as f32;
     let v = (m_up / m_height) * m_h;
-    crate::round::qbr(crate::round::f80_from_f64(v as f64)) as i32
+    if !v.is_finite() {
+        return 0;
+    }
+    // clamped before rounding: a value past i64 would round to the indefinite integer
+    // (i64::MIN) and come out at the wrong end of the range
+    let limit = GLYPH_MAX_OFFSET as f64;
+    crate::round::qbr(crate::round::f80_from_f64((v as f64).clamp(-limit, limit))) as i32
 }
 
 // ------------------------------------------------------------- glyphs ---
@@ -498,6 +508,9 @@ const GLYPH_MAX_AREA: usize = 64 << 20;
 const GLYPH_MAX_OFFSET: i64 = 1 << 20;
 /// Largest rendered string (pixels); larger strings fail like a bad handle.
 const STRING_MAX_AREA: usize = 256 << 20;
+/// Largest font height [`load`] takes: the sizes are set in whole pixels up to this
+/// (`FaceMetrics::size` clamps there), and `_LOADFONT` stops at 2048 before it.
+pub const FONT_MAX_HEIGHT: i32 = 0xFFFF;
 /// Outline coordinates are clamped to this (26.6) magnitude so the control
 /// box arithmetic below cannot overflow (real glyphs stay far inside).
 const GLYPH_MAX_COORD: i64 = 1 << 40;
@@ -600,7 +613,13 @@ fn table() -> std::sync::MutexGuard<'static, Vec<Option<Font>>> {
 
 /// `FontLoad`: returns a handle >= 1, or 0 on failure.
 /// `options`: 16 = monospace (the caller handles the other bits).
+/// `default_pixel_height` is 1 to [`FONT_MAX_HEIGHT`]; a larger height made the cell
+/// arithmetic of `render_font` (row times width, baseline minus glyph top) overflow
+/// `i32`, so it fails here.
 pub fn load(content: &[u8], default_pixel_height: i32, which_font: i32, options: i32) -> i32 {
+    if !(1..=FONT_MAX_HEIGHT).contains(&default_pixel_height) {
+        return 0;
+    }
     let which_font = if which_font == -1 { 0 } else { which_font };
     let mut fonts = table();
     if fonts.is_empty() {
@@ -872,6 +891,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A line height tiny next to the ascender put the baseline past `i32`, where it
+    /// wrapped; a height out of range fails to load instead of overflowing later.
+    #[test]
+    fn extreme_heights_do_not_overflow() {
+        let s = SizeMetrics { ppem: 2048, x_scale: 0, y_scale: 0, ascender: 4_000_000 * 64, height: 64 };
+        assert_eq!(baseline(&s, 2048), GLYPH_MAX_OFFSET as i32);
+        assert_eq!(baseline(&s, i32::MAX), GLYPH_MAX_OFFSET as i32);
+        let flat = SizeMetrics { height: 0, ..s };
+        assert_eq!(baseline(&flat, 16), 0);
+        let data = font_file("NotoSans-Subset.ttf");
+        assert_eq!(load(&data, i32::MAX, -1, 0), 0);
+        assert_eq!(load(&data, FONT_MAX_HEIGHT + 1, -1, 0), 0);
+        assert_eq!(load(&data, 0, -1, 0), 0);
     }
 
     /// NotoSansSymbols2 (TrueType bytecode hinted) against FreeType:

@@ -182,6 +182,32 @@ mod imp {
 
 pub use imp::*;
 
+// The statements that change a file by its name (KILL, NAME, BSAVE) change it
+// outside the file table: bytes a file number of the same file read ahead are
+// read again, not served from before the change. (These names shadow the ones
+// `imp::*` brings in.)
+
+/// Deletes a file (KILL).
+pub fn remove_file(p: &Path) -> bool {
+    let ok = imp::remove_file(p);
+    crate::gfs::invalidate_read_ahead();
+    ok
+}
+
+/// Renames a file or folder (NAME).
+pub fn rename(a: &Path, b: &Path) -> bool {
+    let ok = imp::rename(a, b);
+    crate::gfs::invalidate_read_ahead();
+    ok
+}
+
+/// Replaces or makes a file (BSAVE).
+pub fn write(p: &Path, data: &[u8]) -> std::io::Result<()> {
+    let r = imp::write(p, data);
+    crate::gfs::invalidate_read_ahead();
+    r
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{is_dir, is_file};

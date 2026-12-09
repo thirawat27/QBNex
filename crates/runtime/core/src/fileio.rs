@@ -1056,7 +1056,7 @@ pub fn seek_set(i: i32, mut pos: i64) -> i32 {
         return 63;
     }
     pos -= 1;
-    let e = t.setpos(x, pos);
+    let e = t.seek(x, pos);
     if e < 0 {
         return map(e);
     }

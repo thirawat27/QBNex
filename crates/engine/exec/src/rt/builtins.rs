@@ -1596,6 +1596,8 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
         ids::SHELL => {
             rt.flush();
             let st = shell_command(s(0)).status();
+            // the command may have changed files this program has read ahead
+            qb_runtime::gfs::invalidate_read_ahead();
             return ok(V::I(st.ok().and_then(|s| s.code()).unwrap_or(-1).into()));
         }
         ids::DATE_S => return ok(V::S(qb_runtime::systime::date_string().into_bytes())),

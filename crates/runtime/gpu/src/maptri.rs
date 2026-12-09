@@ -310,6 +310,7 @@ impl MapTriangle3d {
             format: wgpu::TextureFormat::Bgra8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         if width > 0 && height > 0 {
             gpu.queue.write_texture(

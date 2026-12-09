@@ -53,18 +53,33 @@ unsafe fn text(p: *const u8, len: i64) -> String {
     String::from_utf8_lossy(unsafe { bytes(p, len) }).into_owned()
 }
 
-/// A file name the program gave, as OPEN reads one (gfs::user_path): this system's
-/// separators ("data\a.zip" was not found on Linux and macOS), and on Unix the bytes
-/// themselves.
+/// How the runner reads a program's file name, given by [`set_user_path`]: the one
+/// OPEN uses (`qb_runtime::gfs::user_path`), which also gives the system the bytes the
+/// program wrote through a file number and has not flushed yet, so a zip it has just
+/// written is read whole.
+static USER_PATH: std::sync::OnceLock<fn(&[u8]) -> PathBuf> = std::sync::OnceLock::new();
+
+/// Sets the reading of file names (the runner does it when a program first calls a
+/// function of this library). This crate sits below the runtime and cannot call it.
+pub fn set_user_path(f: fn(&[u8]) -> PathBuf) {
+    let _ = USER_PATH.set(f);
+}
+
+/// A file name the program gave, as OPEN reads one. Without a runner (this crate's
+/// own tests, or a call before the runner set it) the name still gets this system's
+/// separators ("data\a.zip" must be found on Linux and macOS) and, on Unix, its bytes.
 fn user_path(b: &[u8]) -> PathBuf {
-    let mut v = b.to_vec();
-    for c in &mut v {
-        if cfg!(windows) && *c == b'/' {
-            *c = b'\\';
-        } else if !cfg!(windows) && *c == b'\\' {
-            *c = b'/';
-        }
+    if let Some(f) = USER_PATH.get() {
+        return f(b);
     }
+    let v: Vec<u8> = b
+        .iter()
+        .map(|&c| match c {
+            b'/' if cfg!(windows) => b'\\',
+            b'\\' if !cfg!(windows) => b'/',
+            c => c,
+        })
+        .collect();
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

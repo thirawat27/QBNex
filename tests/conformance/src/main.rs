@@ -140,14 +140,16 @@ fn parse_args() -> Result<Options, String> {
             other => return Err(format!("unknown argument `{other}`\n{}", usage())),
         }
     }
-    // A bare `--qb qb.exe` must mean the file in the current directory. Windows
-    // process creation does not search the current directory when
-    // NoDefaultCurrentDirectoryInExePath is set, so it would silently pick another
-    // qb.exe from PATH (e.g. an installed QBNex release).
-    if opts.qb.is_relative()
-        && let Ok(cwd) = env::current_dir() {
-            opts.qb = cwd.join(&opts.qb);
+    // Paths given are taken from the current directory, but the compiler runs in
+    // the repository root, where a relative case would not be found. A bare
+    // `--qb qb.exe` must also mean the file here: Windows process creation does not
+    // search the current directory when NoDefaultCurrentDirectoryInExePath is set,
+    // so it would silently pick another qb.exe from PATH (e.g. an installed release).
+    for path in [&mut opts.qb, &mut opts.cases] {
+        if let Ok(full) = std::path::absolute(&*path) {
+            *path = full;
         }
+    }
     if !opts.qb.exists() {
         return Err(format!("qb compiler not found: {}", opts.qb.display()));
     }

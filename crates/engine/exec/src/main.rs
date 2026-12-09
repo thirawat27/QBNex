@@ -212,26 +212,50 @@ fn windows_gui_subsystem(exe: &mut [u8]) {
     }
 }
 
-/// The program an executable carries: its bytes from where the program starts to the
-/// end of the file, trailer included (the layout is the same, only the front is left
-/// out). The runner or launcher in front of it, megabytes, is not read. Empty when the
-/// file carries no program.
-fn read_program_part(path: &std::path::Path) -> Vec<u8> {
+/// What an executable carries after its runner or launcher.
+enum Carried {
+    /// No program: this is the runner itself (`qb-exec prog.qir`, `qb-exec build ...`).
+    Nothing,
+    /// The program's bytes from where it starts to the end of the file, trailer
+    /// included (the layout is the same, only the front is left out).
+    Program(Vec<u8>),
+    /// The file ends with a program's mark but the program cannot be read: a damaged
+    /// or cut-off download.
+    Damaged,
+}
+
+/// The program an executable carries. The runner or launcher in front of it,
+/// megabytes, is not read.
+fn read_program_part(path: &std::path::Path) -> Carried {
     use std::io::{Read, Seek, SeekFrom};
-    let read = || -> std::io::Result<Vec<u8>> {
-        let mut f = std::fs::File::open(path)?;
-        let n = f.metadata()?.len();
-        let t = n.min(qb_payload::PROGRAM_TRAILER_MAX as u64);
-        let mut tail = vec![0u8; t as usize];
-        f.seek(SeekFrom::Start(n - t))?;
-        f.read_exact(&mut tail)?;
-        let Some(span) = qb_payload::program_span(&tail, n) else { return Ok(Vec::new()) };
-        f.seek(SeekFrom::Start(span.start()))?;
-        let mut v = Vec::with_capacity(usize::try_from(n - span.start()).unwrap_or(0));
-        f.read_to_end(&mut v)?;
-        Ok(v)
+    let Ok(mut f) = std::fs::File::open(path) else { return Carried::Nothing };
+    let n = match f.metadata() {
+        Ok(m) => m.len(),
+        Err(_) => return Carried::Nothing,
     };
-    read().unwrap_or_default()
+    let t = n.min(qb_payload::PROGRAM_TRAILER_MAX as u64);
+    let mut tail = vec![0u8; t as usize];
+    if f.seek(SeekFrom::Start(n - t)).and_then(|_| f.read_exact(&mut tail)).is_err() {
+        return Carried::Nothing;
+    }
+    let marked = [qb_payload::MAGIC_IR, qb_payload::MAGIC_IR_ZLIB, qb_payload::MAGIC_NATIVE].iter().any(|m| tail.ends_with(*m));
+    if !marked {
+        return Carried::Nothing;
+    }
+    let Some(span) = qb_payload::program_span(&tail, n) else { return Carried::Damaged };
+    let mut v = Vec::with_capacity(usize::try_from(n - span.start()).unwrap_or(0));
+    match f.seek(SeekFrom::Start(span.start())).and_then(|_| f.read_to_end(&mut v)) {
+        Ok(_) => Carried::Program(v),
+        Err(_) => Carried::Damaged,
+    }
+}
+
+/// Ends a program file whose program cannot be read. Its arguments are the user's,
+/// never commands of the runner: they were taken as `build`, `resources` and the
+/// like, which write the file they name.
+fn damaged(path: &std::path::Path) -> ! {
+    eprintln!("qb-exec: {}: the program in this file is damaged; build it again", path.to_string_lossy());
+    std::process::exit(2)
 }
 
 fn main() {
@@ -271,8 +295,17 @@ fn main() {
         }
     }
     let t_read = qb_exec::timing::now();
-    let exe = packed_exe.map_or_else(std::env::current_exe, Ok).map(|p| read_program_part(&p)).unwrap_or_default();
+    let program_file = packed_exe.map_or_else(std::env::current_exe, Ok).ok();
+    let exe = match program_file.as_deref().map_or(Carried::Nothing, read_program_part) {
+        Carried::Nothing => Vec::new(),
+        Carried::Program(v) => v,
+        Carried::Damaged => damaged(program_file.as_deref().unwrap_or(std::path::Path::new("qb-exec"))),
+    };
     let packaged = qb_exec::payload::find(&exe).map(|(p, _)| p);
+    if packaged.is_none() && !exe.is_empty() {
+        // marked as a program, yet its parts do not fit or do not unpack
+        damaged(program_file.as_deref().unwrap_or(std::path::Path::new("qb-exec")));
+    }
     qb_exec::timing::mark("read program", t_read);
     if packaged.is_none() && args.first().is_some_and(|a| a == "build") {
         build(&args[1..]);

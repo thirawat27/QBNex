@@ -75,10 +75,17 @@ fn c_system(cmd: &[u8]) -> i32 {
 
 /// Runs `cmd` (non-empty). Returns the exit code when waiting; 1 when every
 /// launch attempt failed; 0 for started-but-not-waited processes.
-#[cfg(windows)]
 pub fn run(cmd: &[u8], mode: Mode) -> i64 {
-    // the other program may read files this one wrote through a file number
+    // the other program may read files this one wrote through a file number,
+    // and may change files this one has read ahead
     crate::gfs::flush_pending();
+    let rc = run_os(cmd, mode);
+    crate::gfs::invalidate_read_ahead();
+    rc
+}
+
+#[cfg(windows)]
+fn run_os(cmd: &[u8], mode: Mode) -> i64 {
     use crate::win32::*;
     use std::ptr::{null, null_mut};
 
@@ -179,9 +186,7 @@ pub fn run(cmd: &[u8], mode: Mode) -> i64 {
 
 /// Unix: `system()` (waiting: exit status) or a detached `sh -c`.
 #[cfg(not(windows))]
-pub fn run(cmd: &[u8], mode: Mode) -> i64 {
-    // the other program may read files this one wrote through a file number
-    crate::gfs::flush_pending();
+fn run_os(cmd: &[u8], mode: Mode) -> i64 {
     if mode.wait {
         let r = c_system(cmd);
         if r == -1 {
@@ -233,6 +238,13 @@ pub fn cmd_ok() -> bool {
 /// (allocated for the call when the program has none). Windows only.
 pub fn interactive(use_console: bool) -> i64 {
     crate::gfs::flush_pending();
+    let rc = interactive_os(use_console);
+    // the user may have changed files this program has read ahead
+    crate::gfs::invalidate_read_ahead();
+    rc
+}
+
+fn interactive_os(use_console: bool) -> i64 {
     #[cfg(windows)]
     {
         unsafe extern "system" {

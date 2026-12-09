@@ -131,7 +131,13 @@ fn store(dir: &Path, name: &str, runner: &[u8]) -> std::io::Result<PathBuf> {
     o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o755);
-    let written = o.open(&tmp).and_then(|mut w| w.write_all(runner));
+    // on the disk before it gets its name: later starts check the cached runner by
+    // its size and first bytes only, and a power cut after the rename could leave a
+    // file of the right size whose bytes were never written
+    let written = o.open(&tmp).and_then(|mut w| {
+        w.write_all(runner)?;
+        w.sync_all()
+    });
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -142,9 +148,32 @@ fn store(dir: &Path, name: &str, runner: &[u8]) -> std::io::Result<PathBuf> {
             let _ = std::fs::remove_file(&tmp);
             // another program put the same runner there first (Windows refuses to
             // replace a runner that is running)
-            if std::fs::metadata(&path).is_ok_and(|m| m.len() == runner.len() as u64) { Ok(path) } else { Err(e) }
+            if cached_runner_ok(&path, runner.len() as u64) { Ok(path) } else { Err(e) }
         }
     }
+}
+
+/// A cached runner is used when it has the size the program's trailer gives and
+/// starts as an executable does (PE, ELF or Mach-O). Hashing the whole runner
+/// (megabytes) at every start would cost more than the start of a small program;
+/// the size and the first bytes catch a file cut short or never written (zeros),
+/// and [`store`] puts a runner on the disk before it gets its name. A runner
+/// changed on purpose by the same user is not guarded against: that user can
+/// change the program file as well.
+fn cached_runner_ok(p: &Path, len: u64) -> bool {
+    if !std::fs::metadata(p).is_ok_and(|m| m.len() == len) {
+        return false;
+    }
+    let mut first = [0u8; 4];
+    File::open(p).and_then(|mut f| f.read_exact(&mut first)).is_ok() && executable_header(&first)
+}
+
+/// The first bytes of a Windows (`MZ`), Linux (ELF) or macOS (Mach-O, thin or
+/// universal) executable.
+fn executable_header(b: &[u8; 4]) -> bool {
+    b[..2] == *b"MZ"
+        || *b == *b"\x7fELF"
+        || matches!(b, [0xCF | 0xCE, 0xFA, 0xED, 0xFE] | [0xFE, 0xED, 0xFA, 0xCF | 0xCE] | [0xCA, 0xFE, 0xBA, 0xBE] | [0xBE, 0xBA, 0xFE, 0xCA])
 }
 
 /// The runner `runner` (`len` bytes) under the program's own name, so the task
@@ -157,10 +186,12 @@ fn named(runner: &Path, base: &str, me: &Path, len: u64) -> PathBuf {
     let mut file = stem.to_os_string();
     file.push(std::env::consts::EXE_SUFFIX);
     let path = cache.join(format!("{base}.d")).join(file);
-    let ready = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() == len);
+    let ready = |p: &Path| cached_runner_ok(p, len);
     if ready(&path) {
         return path;
     }
+    // (a link to a damaged runner that was since unpacked again goes)
+    let _ = std::fs::remove_file(&path);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -186,7 +217,7 @@ fn main() {
     // is a GUI executable, so no console window opens next to it)
     let base = format!("qb-exec-{:016x}{}", packed.id, if gui { "-gui" } else { "" });
     let name = format!("{base}{}", std::env::consts::EXE_SUFFIX);
-    let cached = cache_root().map(|d| d.join(&name)).filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == packed.runner_len));
+    let cached = cache_root().map(|d| d.join(&name)).filter(|p| cached_runner_ok(p, packed.runner_len));
     let mut private = None;
     let runner = match cached {
         Some(p) => p,
@@ -279,5 +310,40 @@ fn launch(runner: &Path, me: &Path, gui: bool, private: Option<&Path>) -> ! {
     match status {
         Ok(s) => exit(s.code().unwrap_or(1)),
         Err(e) => fail(gui, &format!("lost the program: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cached_runner_ok, executable_header, store};
+
+    #[test]
+    fn executable_headers_of_every_system() {
+        for h in [*b"MZ\x90\0", *b"\x7fELF", [0xCF, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE]] {
+            assert!(executable_header(&h), "{h:?}");
+        }
+        for h in [[0u8; 4], *b"QBNE", [0xFF; 4]] {
+            assert!(!executable_header(&h), "{h:?}");
+        }
+    }
+
+    /// A cached runner of the right size that was never written (zeros) or is
+    /// shorter is not run; a stored one is.
+    #[test]
+    fn a_cached_runner_is_checked_by_size_and_header() {
+        let d = std::env::temp_dir().join(format!("qb_stub_cache_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut runner = b"\x7fELF".to_vec();
+        runner.resize(4096, 7);
+        let p = store(&d, "r", &runner).unwrap();
+        assert!(cached_runner_ok(&p, 4096));
+        assert!(!cached_runner_ok(&p, 4095));
+        std::fs::write(&p, vec![0u8; 4096]).unwrap();
+        assert!(!cached_runner_ok(&p, 4096));
+        assert!(!cached_runner_ok(&d.join("missing"), 4096));
+        // stored again over the damaged one
+        let p = store(&d, "r", &runner).unwrap();
+        assert!(cached_runner_ok(&p, 4096));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
