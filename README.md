@@ -2185,6 +2185,8 @@ QBNex/
 │   ├── tools/lsp/              # qb-lsp: language server (qbnex lsp)
 │   ├── tools/dap/              # qb-dap: debug adapter (qbnex dap)
 │   ├── tools/setup/            # qb-setup: the one-file installer qbnex-setup
+│   ├── tools/qbit/             # qb-qbit: the package manager qbit (packages such as
+│   │                           #   mlkit and dataframe live in their own repositories)
 │   └── web/                    # qb-web: WebAssembly build of the runner
 ├── docker/                     # Dockerfile, Dockerfile.dev, docker-compose.yml
 ├── docs/
@@ -2194,6 +2196,7 @@ QBNex/
 ├── licenses/                   # License texts of QB64 and the third-party components
 ├── packaging/
 │   └── vscode/                 # VS Code extension
+├── registry/                   # README, CONTRIBUTING and bot workflows of thirawat27/qbit-registry
 ├── scripts/                    # setup_win.cmd, setup_lnx.sh, setup_osx.command, selfhost_fixpoint.*,
 │                               # native-kit.*, qir_pack.ps1, reset.cmd, qbnex-launcher.sh,
 │                               # third_party_licenses.py, bench/

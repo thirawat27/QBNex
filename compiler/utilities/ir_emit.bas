@@ -1360,6 +1360,8 @@ FUNCTION IrSharedLibFound% (libpath$, x$, libver$)
     IF LEN(libpath$) THEN
         IF _FILEEXISTS(libpath$ + x$ + ".dll") OR _FILEEXISTS(sys$ + libpath$ + x$ + ".dll") THEN IrSharedLibFound% = -1: EXIT FUNCTION
     END IF
+    'a package's library: copied next to the program when it is built
+    IF IrPackageLibFound%(x$) THEN IrSharedLibFound% = -1: EXIT FUNCTION
     pd$ = IrProgramDir$
     IF LEN(pd$) THEN
         IF _FILEEXISTS(pd$ + x$ + ".dll") THEN IrSharedLibFound% = -1: EXIT FUNCTION
@@ -1385,6 +1387,33 @@ FUNCTION IrSharedLibFound% (libpath$, x$, libver$)
     LOOP
 END FUNCTION
 
+'Does a package the program imports carry the library x$ (x.dll, libx.so, libx.dylib)?
+'IrCopyPackageLibs puts it next to the program, where the runner looks first.
+FUNCTION IrPackageLibFound% (x$)
+    DIM used$, p AS LONG, e AS LONG, pv$, dir$, idx$, l$, q AS LONG, f AS LONG, b$, k AS LONG
+    IF LEN(stdlibPackagesUsed$) < 2 THEN EXIT FUNCTION
+    used$ = MID$(stdlibPackagesUsed$, 2)
+    p = 1
+    DO WHILE p <= LEN(used$)
+        e = INSTR(p, used$, "@")
+        IF e = 0 THEN EXIT DO
+        pv$ = MID$(used$, p, e - p)
+        p = e + 1
+        dir$ = StdLib_PackageDir$(StdLib_IndexField$(pv$, 1), StdLib_IndexField$(pv$, 2))
+        idx$ = StdLib_ReadLines$(dir$ + "index.txt")
+        q = 1
+        DO WHILE q <= LEN(idx$)
+            f = INSTR(q, idx$, CHR$(10))
+            l$ = MID$(idx$, q, f - q)
+            q = f + 1
+            IF StdLib_IndexField$(l$, 1) <> "lib" THEN _CONTINUE
+            b$ = LCASE$(StdLib_IndexField$(l$, 2))
+            k = _INSTRREV(b$, "/")
+            IF k THEN b$ = MID$(b$, k + 1)
+            IF b$ = LCASE$(x$) + ".dll" OR b$ = "lib" + LCASE$(x$) + ".so" OR b$ = "lib" + LCASE$(x$) + ".dylib" THEN IrPackageLibFound% = -1: EXIT FUNCTION
+        LOOP
+    LOOP
+END FUNCTION
 'Is there a library (or a header) named x$ in folder$, which ends in a separator? The
 'names DECLARE [DYNAMIC] LIBRARY looks for: x.dll, libx.so[.ver], libx[.ver].dylib, the
 'static ones and the headers, or x$ itself when it names the file.
@@ -2889,6 +2918,7 @@ SUB IrFinish (src$, outExe$)
         rc = _SHELLHIDE(c$)
         IF rc = 0 AND _FILEEXISTS(outPath$) THEN
             IrExeResources runner$, outPath$
+            IrCopyPackageLibs outPath$
             IF QuietMode = 0 THEN PRINT "QIR: linked " + outPath$: ShowRunHint outPath$
             ShowWarningSummary
             IrRunAfterBuild outPath$
@@ -2922,6 +2952,7 @@ SUB IrFinish (src$, outExe$)
     PUT #fh, , l$
     CLOSE #fh
     IrExeResources runner$, outPath$
+    IrCopyPackageLibs outPath$
     IF os$ <> "WIN" THEN SHELL _HIDE "chmod +x " + QuotedFilename$(outPath$)
     IF QuietMode = 0 THEN ShowBuildComplete outPath$ ELSE ShowWarningSummary
     IF HasErrors% = 0 AND compfailed = 0 THEN IrRunAfterBuild outPath$
@@ -2972,6 +3003,51 @@ SUB IrExeResources (runner$, exe$)
     PRINT "Cannot give " + exe$ + " its icon and version information: " + m$
     IF _FILEEXISTS(exe$) THEN KILL exe$
     SYSTEM 1
+END SUB
+
+'The native libraries of the installed packages the program imports go next to exe$: a
+'DECLARE DYNAMIC LIBRARY of a package module is looked for in the executable's folder first,
+'so the program runs there and can be handed on as that folder. A library already there and
+'the same is left alone; one in use (the program still running) stops the build.
+SUB IrCopyPackageLibs (exe$)
+    DIM used$, p AS LONG, e AS LONG, pv$, nm$, v$, dir$, idx$, l$, q AS LONG, f AS LONG
+    DIM src$, dst$, out$, a$, b$, fh AS LONG, n AS LONG
+    IF LEN(stdlibPackagesUsed$) < 2 THEN EXIT SUB
+    out$ = getfilepath$(exe$)
+    used$ = MID$(stdlibPackagesUsed$, 2)
+    p = 1
+    DO WHILE p <= LEN(used$)
+        e = INSTR(p, used$, "@")
+        IF e = 0 THEN EXIT DO
+        pv$ = MID$(used$, p, e - p)
+        p = e + 1
+        nm$ = StdLib_IndexField$(pv$, 1): v$ = StdLib_IndexField$(pv$, 2)
+        dir$ = StdLib_PackageDir$(nm$, v$)
+        idx$ = StdLib_ReadLines$(dir$ + "index.txt")
+        q = 1
+        DO WHILE q <= LEN(idx$)
+            f = INSTR(q, idx$, CHR$(10))
+            l$ = MID$(idx$, q, f - q)
+            q = f + 1
+            IF StdLib_IndexField$(l$, 1) <> "lib" THEN _CONTINUE
+            src$ = StdLib_PackageFile$(dir$, StdLib_IndexField$(l$, 2))
+            IF _FILEEXISTS(src$) = 0 THEN
+                PRINT
+                PRINT "Package " + nm$ + " " + v$ + " is missing " + src$ + ": run  qbit install " + nm$ + "  again"
+                SYSTEM 1
+            END IF
+            dst$ = out$ + MID$(src$, _INSTRREV(src$, pathsep$) + 1)
+            fh = FREEFILE: OPEN src$ FOR BINARY AS #fh: a$ = SPACE$(LOF(fh)): GET #fh, , a$: CLOSE #fh
+            IF _FILEEXISTS(dst$) THEN
+                fh = FREEFILE: OPEN dst$ FOR BINARY AS #fh: b$ = SPACE$(LOF(fh)): GET #fh, , b$: CLOSE #fh
+                IF a$ = b$ THEN _CONTINUE
+            END IF
+            IrPrepareOutput dst$
+            fh = FREEFILE: OPEN dst$ FOR BINARY AS #fh: PUT #fh, , a$: CLOSE #fh
+            n = n + 1
+        LOOP
+    LOOP
+    IF n > 0 AND QuietMode = 0 THEN PRINT "Copied the libraries of the packages it uses next to it"
 END SUB
 
 '--run: start the executable just built, from the folder qb was started in, and leave with
@@ -3034,8 +3110,6 @@ END SUB
 'start, so a new keyword of the same family is found too.
 FUNCTION IrUsesGpu% (q$)
     DIM l$, n$, p AS LONG, e AS LONG
-    'the tensor modules compute on the GPU (wgpu) even in a console program
-    IF INSTR(q$, "qb_ml_") THEN IrUsesGpu% = -1: EXIT FUNCTION
     l$ = "mesh draw3d camera ambient light clear3d gpu3d shader loadmodel maptriangle depthbuffer freemesh freelight freeshader "
     p = 1
     DO

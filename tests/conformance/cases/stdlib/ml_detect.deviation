@@ -1,1 +1,0 @@
-QBNex extension with no QB64 counterpart (the tensor/nn/ml/vision standard library). Expected output checked by hand; it runs on the CPU and prints training results as pass/fail so it is the same on every host.

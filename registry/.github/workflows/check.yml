@@ -1,0 +1,182 @@
+# Checks a pull request that adds or changes sources/<name>.txt (a new package), or
+# that changes index/ (taking a version back with "yanked"). No code of the pull
+# request runs here with write access: this workflow can only read. The report is
+# saved as an artifact, and comment.yml posts it on the pull request.
+name: check
+
+on:
+  pull_request:
+    paths:
+      - "sources/**"
+      - "index/**"
+      - "packages.txt"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  # qbit comes from the QBNex releases
+  QBIT_REPO: thirawat27/QBNex
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      packages: ${{ steps.changed.outputs.packages }}
+    steps:
+      # actions/checkout cannot fetch a SHA-256 repository (this one is), so git does it
+      - name: Get the repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q origin "+${GITHUB_REF}:refs/remotes/origin/pr" "+refs/heads/${BASE}:refs/remotes/origin/base"
+          git checkout -q origin/pr
+          git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+
+      - name: Get qbit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/qbit"
+          if ! gh release download --repo "$QBIT_REPO" --pattern 'qbit-*-linux-x64.zip' --dir "$RUNNER_TEMP/qbit"; then
+            echo "::error::The newest $QBIT_REPO release has no qbit-*-linux-x64.zip, so packages cannot be checked yet"
+            exit 1
+          fi
+          unzip -q "$RUNNER_TEMP"/qbit/qbit-*-linux-x64.zip -d "$RUNNER_TEMP/qbit"
+          chmod +x "$RUNNER_TEMP/qbit/qbit"
+          echo "$RUNNER_TEMP/qbit" >> "$GITHUB_PATH"
+
+      - name: What the pull request changes
+        id: changed
+        run: |
+          git diff --name-only --diff-filter=ACMR origin/base...HEAD > changed.txt
+          cat changed.txt
+          # people write sources/ (and "yanked" in index/); everything else is the bot's
+          bad=$(grep -v -E '^(sources/[a-z0-9][a-z0-9-]*\.txt|index/[a-z0-9][a-z0-9-]*\.json)$' changed.txt || true)
+          if [ -n "$bad" ]; then
+            {
+              echo "### Files a pull request may not change"
+              echo
+              echo "Only \`sources/<name>.txt\` (and \`yanked\` in \`index/<name>.json\`) are written by hand:"
+              echo "$bad" | sed 's/^/- /'
+            } >> report.md
+            echo "fail=1" >> "$GITHUB_OUTPUT"
+          fi
+          packages=$(grep -E '^sources/' changed.txt | sed -E 's#^sources/(.*)\.txt$#\1#' | tr '\n' ' ')
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+
+      - name: Check the packages
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          for name in ${{ steps.changed.outputs.packages }}; do
+            echo "::group::$name"
+            qbit registry check "sources/$name.txt" --report "report-$name.md" || status=1
+            cat "report-$name.md" >> report.md
+            echo >> report.md
+            echo "::endgroup::"
+          done
+          # a hand change in index/ (yanked) must still give a sound registry
+          if ! qbit registry verify . > verify.txt 2>&1; then
+            status=1
+            { echo "### qbit registry verify"; echo; echo '```text'; cat verify.txt; echo '```'; } >> report.md
+          fi
+          [ "${{ steps.changed.outputs.fail }}" = "1" ] && status=1
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the report for comment.yml
+        if: always()
+        run: |
+          mkdir -p out
+          echo "${{ github.event.pull_request.number }}" > out/pr.txt
+          [ -f report.md ] && cp report.md out/report.md || echo "No report was written." > out/report.md
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check-report
+          path: out/
+
+      - name: Result
+        run: exit ${{ steps.check.outputs.status }}
+
+  # Each new package is installed on every system and a program that imports it is
+  # compiled and started, with the QBNex of the newest release.
+  try:
+    needs: check
+    if: needs.check.outputs.packages != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+            bundle: "qbnex_*_lnx.tar.gz"
+          - os: macos-latest
+            platform: macos-arm64
+            bundle: "qbnex_*_osx.tar.gz"
+          - os: windows-latest
+            platform: windows-x64
+            bundle: "qbnex_*_win-x64.zip"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Get the repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q origin "+${GITHUB_REF}:refs/remotes/origin/pr"
+          git checkout -q origin/pr
+          git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+
+      - name: Get QBNex
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/qbnex"
+          gh release download --repo "$QBIT_REPO" --pattern '${{ matrix.bundle }}' --dir "$RUNNER_TEMP/dl"
+          f=$(ls "$RUNNER_TEMP"/dl/*)
+          case "$f" in
+            *.zip) unzip -q "$f" -d "$RUNNER_TEMP/qbnex" ;;
+            *) tar -xzf "$f" -C "$RUNNER_TEMP/qbnex" ;;
+          esac
+          echo "$RUNNER_TEMP/qbnex/qbnex" >> "$GITHUB_PATH"
+
+      - name: Install and use each package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QBNEX_PACKAGES: ${{ runner.temp }}/store
+          QBIT_NO_UPDATE_CHECK: "1"
+        run: |
+          set -e
+          for name in ${{ needs.check.outputs.packages }}; do
+            repo=$(grep -v '^#' "sources/$name.txt" | grep -m1 . | tr -d '[:space:]')
+            rm -rf dl && mkdir dl
+            # one zip for this system, or the one for every system
+            gh release download --repo "$repo" --pattern "$name-*-${{ matrix.platform }}.zip" --dir dl ||
+              gh release download --repo "$repo" --pattern "$name-*-any.zip" --dir dl
+            # dependencies come from this pull request's registry
+            qbit --registry . install dl/*.zip
+            dir=$(dirname "$(ls "$QBNEX_PACKAGES/$name"/*/index.txt | sort | tail -n 1)")
+            module=$(grep -m1 '^module' "$dir/index.txt" | cut -f2)
+            printf "'\$IMPORT:'%s'\nPRINT \"imported %s\"\n" "$module" "$module" > try.bas
+            qb try.bas -o try -q
+            ./try | grep -q "imported $module"
+            echo "$name: imported $module on ${{ matrix.platform }}"
+          done

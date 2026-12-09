@@ -11,6 +11,3 @@ tests/conformance/cases/**/*.fb text eol=lf
 *.command text eol=lf
 *.cmd text eol=crlf
 *.bat text eol=crlf
-# Test data of the AI library is read byte for byte (a quoted CSV field keeps its
-# own line break); core.autocrlf must not turn it into CRLF.
-crates/runtime/ml/tests/** -text

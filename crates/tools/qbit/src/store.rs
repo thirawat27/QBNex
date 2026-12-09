@@ -1,0 +1,495 @@
+//! The store: one folder per user that holds every installed version of every package.
+//!
+//! ```text
+//! <store>/current.txt            name<TAB>version per line: the highest installed version,
+//!                                used by a project that has no qbnex.lock
+//! <store>/<name>/<version>/      the package: package.toml, bas/, lib/<os>-<arch>/
+//!                     index.txt  written by qbit for this computer's platform:
+//!                                module<TAB><module, lower case><TAB><path with />
+//!                                lib<TAB><path with />
+//!                     .qbit      what qbit knows of the copy (its hashes, where it came from)
+//! <store>/.qbit.lock             held while a qbit changes the store
+//! <store>/.tmp/                  downloads and half-made folders; cleared by the next qbit
+//! ```
+//!
+//! The compiler (written in BASIC) reads current.txt, index.txt and qbnex.lock, so those are
+//! plain UTF-8 with LF line ends and no BOM. A package folder appears by one rename, so a
+//! failure or Ctrl-C never leaves half a package where the compiler looks.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime};
+
+use semver::Version;
+use sha2::{Digest, Sha256};
+
+use crate::manifest::{self, Manifest, check_name};
+use crate::net::hex;
+use crate::pack;
+use crate::range::{parse_version, precedence};
+
+pub const CURRENT: &str = "current.txt";
+pub const INDEX: &str = "index.txt";
+pub const RECORD: &str = ".qbit";
+const LOCK: &str = ".qbit.lock";
+const TMP: &str = ".tmp";
+
+/// A lock older than this is from a qbit that was killed: it is taken over.
+const LOCK_STALE: Duration = Duration::from_secs(10 * 60);
+/// How long a qbit waits for another one to finish.
+const LOCK_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// Writes `path` by writing a file next to it and renaming it over the old one, so a reader
+/// sees the old text or the new, never half of it.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_file_name(format!(".{}.{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"), unique()));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {e}", path.display()));
+    }
+    Ok(())
+}
+
+/// A name no other folder of this process or another one uses.
+pub fn unique() -> String {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    format!("{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// What qbit knows of an installed copy (the `.qbit` file in its folder).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Record {
+    /// The hash a lock file pins: of the zip for a download or a zip file, of the content
+    /// for a folder.
+    pub sha256: String,
+    /// Hash of the files of the installed folder (see `content_hash`).
+    pub content: String,
+    /// `registry` or `local`
+    pub source: String,
+    /// The platform whose libraries were installed.
+    pub platform: String,
+}
+
+impl Record {
+    fn to_text(&self) -> String {
+        format!("sha256\t{}\ncontent\t{}\nsource\t{}\nplatform\t{}\n", self.sha256, self.content, self.source, self.platform)
+    }
+    fn parse(text: &str) -> Record {
+        let mut r = Record::default();
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('\t') {
+                let v = v.trim().to_string();
+                match k {
+                    "sha256" => r.sha256 = v,
+                    "content" => r.content = v,
+                    "source" => r.source = v,
+                    "platform" => r.platform = v,
+                    _ => {}
+                }
+            }
+        }
+        r
+    }
+}
+
+/// Hash of a package folder: every file (but the two qbit writes) in sorted order, each
+/// as its `/` path, a zero byte, its length and its bytes. Same files, same hash, on any
+/// system and whatever the file times.
+pub fn content_hash(dir: &Path) -> Result<String, String> {
+    let mut files = Vec::new();
+    pack::walk(dir, "", &mut files)?;
+    files.retain(|f| f != INDEX && f != RECORD);
+    files.sort();
+    let mut h = Sha256::new();
+    for rel in &files {
+        let data = std::fs::read(dir.join(rel)).map_err(|e| format!("cannot read {}: {e}", dir.join(rel).display()))?;
+        h.update(rel.as_bytes());
+        h.update([0u8]);
+        h.update((data.len() as u64).to_le_bytes());
+        h.update(&data);
+    }
+    Ok(hex(&h.finalize()))
+}
+
+/// The lines of index.txt for a package on `platform`.
+pub fn index_text(m: &Manifest, platform: &str) -> Result<String, String> {
+    let mut out = String::new();
+    for (module, path) in &m.modules {
+        out += &format!("module\t{module}\t{path}\n");
+    }
+    for lib in m.libs_for(platform)? {
+        out += &format!("lib\t{lib}\n");
+    }
+    Ok(out)
+}
+
+/// Held while this qbit changes the store; dropped, it lets the next one in.
+pub struct StoreLock {
+    path: PathBuf,
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn process_alive(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    alive::check(pid)
+}
+
+#[cfg(windows)]
+mod alive {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+        fn GetExitCodeProcess(handle: *mut core::ffi::c_void, code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+    }
+    pub fn check(pid: u32) -> bool {
+        // SAFETY: plain calls with a pid and a valid out pointer; the handle is closed
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return false;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(h, &mut code) != 0;
+            CloseHandle(h);
+            !ok || code == STILL_ACTIVE
+        }
+    }
+}
+
+#[cfg(unix)]
+mod alive {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    pub fn check(pid: u32) -> bool {
+        let Ok(pid) = i32::try_from(pid) else { return false };
+        // SAFETY: signal 0 only asks whether the process exists; nothing is sent
+        let r = unsafe { kill(pid, 0) };
+        // EPERM: it exists but belongs to someone else
+        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1)
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+mod alive {
+    pub fn check(_pid: u32) -> bool {
+        true
+    }
+}
+
+pub struct Store {
+    pub root: PathBuf,
+}
+
+impl Store {
+    pub fn new(root: PathBuf) -> Store {
+        Store { root }
+    }
+
+    pub fn tmp(&self) -> PathBuf {
+        self.root.join(TMP)
+    }
+
+    pub fn dir(&self, name: &str, v: &Version) -> PathBuf {
+        self.root.join(name).join(v.to_string())
+    }
+
+    /// Takes the store's lock, waiting while another qbit holds it. `waiting` is called
+    /// once if it has to wait.
+    pub fn lock(&self, waiting: &mut dyn FnMut(u32)) -> Result<StoreLock, String> {
+        std::fs::create_dir_all(&self.root).map_err(|e| format!("cannot create the store {}: {e}", self.root.display()))?;
+        let path = self.root.join(LOCK);
+        let start = std::time::Instant::now();
+        let mut told = false;
+        loop {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut f) => {
+                    let _ = writeln!(f, "{}", std::process::id());
+                    let lock = StoreLock { path };
+                    self.clean_tmp();
+                    return Ok(lock);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied) => {
+                    let owner = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<u32>().ok());
+                    let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+                    let dead = owner.is_some_and(|p| !process_alive(p));
+                    // a lock with no pid yet may be one being written this moment: only age clears it
+                    if dead || age.is_some_and(|a| a > LOCK_STALE) {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    }
+                    if start.elapsed() > LOCK_WAIT {
+                        return Err(format!("another qbit has been changing the store for over 10 minutes; if none is running, delete {}", path.display()));
+                    }
+                    if !told {
+                        waiting(owner.unwrap_or(0));
+                        told = true;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(e) => return Err(format!("cannot lock the store {}: {e}", path.display())),
+            }
+        }
+    }
+
+    /// Removes what an interrupted qbit left in `.tmp` (only called with the lock held).
+    fn clean_tmp(&self) {
+        let _ = std::fs::remove_dir_all(self.tmp());
+    }
+
+    /// A new empty folder in `.tmp`.
+    pub fn new_tmp(&self, what: &str) -> Result<PathBuf, String> {
+        let dir = self.tmp().join(format!("{what}-{}", unique()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        Ok(dir)
+    }
+
+    /// Every installed package and its versions, lowest first.
+    pub fn installed(&self) -> BTreeMap<String, Vec<Version>> {
+        let mut out = BTreeMap::new();
+        let Ok(names) = std::fs::read_dir(&self.root) else { return out };
+        for n in names.flatten() {
+            let name = n.file_name().to_string_lossy().to_string();
+            if check_name(&name).is_err() || !n.path().is_dir() {
+                continue;
+            }
+            let mut versions = Vec::new();
+            if let Ok(vs) = std::fs::read_dir(n.path()) {
+                for v in vs.flatten() {
+                    let text = v.file_name().to_string_lossy().to_string();
+                    if let Ok(ver) = parse_version(&text)
+                        && ver.to_string() == text
+                        && v.path().join(manifest::FILE).is_file()
+                    {
+                        versions.push(ver);
+                    }
+                }
+            }
+            if !versions.is_empty() {
+                versions.sort_by(precedence);
+                out.insert(name, versions);
+            }
+        }
+        out
+    }
+
+    pub fn is_installed(&self, name: &str, v: &Version) -> bool {
+        self.dir(name, v).join(manifest::FILE).is_file()
+    }
+
+    pub fn manifest(&self, name: &str, v: &Version) -> Result<Manifest, String> {
+        Manifest::read(&self.dir(name, v))
+    }
+
+    pub fn record(&self, name: &str, v: &Version) -> Record {
+        std::fs::read_to_string(self.dir(name, v).join(RECORD)).map(|t| Record::parse(&t)).unwrap_or_default()
+    }
+
+    /// Checks an installed copy against its record: the files are those qbit put there.
+    pub fn verify(&self, name: &str, v: &Version) -> Result<Record, String> {
+        let dir = self.dir(name, v);
+        let rec = self.record(name, v);
+        if rec.content.is_empty() {
+            return Err(format!("{name} {v} in the store has no record of what was installed"));
+        }
+        if content_hash(&dir)? != rec.content {
+            return Err(format!("the files of {name} {v} in the store were changed since it was installed"));
+        }
+        if !dir.join(INDEX).is_file() {
+            return Err(format!("{name} {v} in the store has no {INDEX}"));
+        }
+        Ok(rec)
+    }
+
+    /// The text of current.txt for what is installed now.
+    pub fn current_text(&self) -> String {
+        let mut out = String::new();
+        for (name, versions) in self.installed() {
+            if let Some(v) = versions.last() {
+                out += &format!("{name}\t{v}\n");
+            }
+        }
+        out
+    }
+
+    /// The version current.txt names for each package.
+    pub fn current(&self) -> BTreeMap<String, Version> {
+        self.installed().into_iter().filter_map(|(n, vs)| vs.last().cloned().map(|v| (n, v))).collect()
+    }
+
+    /// Rewrites current.txt from the folders that are there.
+    pub fn write_current(&self) -> Result<(), String> {
+        std::fs::create_dir_all(&self.root).map_err(|e| format!("cannot create {}: {e}", self.root.display()))?;
+        write_atomic(&self.root.join(CURRENT), self.current_text().as_bytes())
+    }
+
+    /// Finishes a package staged in `stage` (its files copied there already): checks it,
+    /// writes index.txt and the record, and renames it into place in one step.
+    pub fn commit(&self, stage: &Path, m: &Manifest, platform: &str, sha256: Option<&str>, source: &str) -> Result<Record, String> {
+        m.check_files(stage, platform)?;
+        let content = content_hash(stage)?;
+        std::fs::write(stage.join(INDEX), index_text(m, platform)?).map_err(|e| format!("cannot write {INDEX}: {e}"))?;
+        let rec = Record { sha256: sha256.map_or_else(|| content.clone(), str::to_string), content, source: source.into(), platform: platform.into() };
+        std::fs::write(stage.join(RECORD), rec.to_text()).map_err(|e| format!("cannot write {RECORD}: {e}"))?;
+        let target = self.dir(&m.name, &m.version);
+        std::fs::create_dir_all(self.root.join(&m.name)).map_err(|e| format!("cannot create {}: {e}", self.root.join(&m.name).display()))?;
+        if target.exists() {
+            let old = self.tmp().join(format!("old-{}", unique()));
+            std::fs::rename(&target, &old).map_err(|e| in_use(&m.name, &m.version, &target, "replace", e))?;
+            if let Err(e) = std::fs::rename(stage, &target) {
+                let _ = std::fs::rename(&old, &target);
+                return Err(format!("cannot put {} {} in place: {e}", m.name, m.version));
+            }
+            let _ = std::fs::remove_dir_all(&old);
+        } else {
+            std::fs::rename(stage, &target).map_err(|e| format!("cannot put {} {} in place: {e}", m.name, m.version))?;
+        }
+        Ok(rec)
+    }
+
+    /// Removes one installed version (moved out of the way first, so it is gone in one step).
+    pub fn remove(&self, name: &str, v: &Version) -> Result<(), String> {
+        let dir = self.dir(name, v);
+        if !dir.exists() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(self.tmp()).map_err(|e| format!("cannot create {}: {e}", self.tmp().display()))?;
+        let gone = self.tmp().join(format!("del-{}", unique()));
+        std::fs::rename(&dir, &gone).map_err(|e| in_use(name, v, &dir, "remove", e))?;
+        let _ = std::fs::remove_dir_all(&gone);
+        let parent = self.root.join(name);
+        if std::fs::read_dir(&parent).map(|mut d| d.next().is_none()).unwrap_or(false) {
+            let _ = std::fs::remove_dir(&parent);
+        }
+        Ok(())
+    }
+}
+
+/// The error for a folder that cannot be moved: on Windows that is a library a running
+/// program has loaded.
+fn in_use(name: &str, v: &Version, dir: &Path, verb: &str, e: std::io::Error) -> String {
+    let locked = e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(5 | 32 | 33));
+    if cfg!(windows) && locked {
+        format!("cannot {verb} {name} {v}: a running program is using its files ({}); close programs that use {name} and try again", dir.display())
+    } else {
+        format!("cannot {verb} {name} {v} ({}): {e}", dir.display())
+    }
+}
+
+/// Unpacks a package zip into `dir`, refusing anything that could write outside it:
+/// absolute paths, `..`, drive letters, `\`, links, and the same name twice.
+pub fn unzip(zip_path: &Path, dir: &Path) -> Result<(), String> {
+    const MAX_FILES: usize = 100_000;
+    const MAX_BYTES: u64 = 8 << 30;
+    let file = std::fs::File::open(zip_path).map_err(|e| format!("cannot open {}: {e}", zip_path.display()))?;
+    let bad = |why: String| format!("{} is not a usable package zip: {why}", zip_path.display());
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| bad(e.to_string()))?;
+    if archive.len() > MAX_FILES {
+        return Err(bad(format!("it has more than {MAX_FILES} entries")));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0u64;
+    for i in 0..archive.len() {
+        let mut f = archive.by_index(i).map_err(|e| bad(e.to_string()))?;
+        let raw = f.name().map_err(|e| bad(e.to_string()))?.into_owned();
+        if f.is_symlink() {
+            return Err(bad(format!("{raw} is a link")));
+        }
+        let name = raw.trim_end_matches('/');
+        if name.is_empty() {
+            continue;
+        }
+        manifest::check_rel_path(name).map_err(|e| bad(e.replace("the path", "the entry")))?;
+        if f.enclosed_name().is_none() {
+            return Err(bad(format!("the entry {raw} leaves the package folder")));
+        }
+        if !seen.insert(name.to_lowercase()) {
+            return Err(bad(format!("{name} is in it twice")));
+        }
+        let path = name.split('/').fold(dir.to_path_buf(), |p, part| p.join(part));
+        if f.is_dir() {
+            std::fs::create_dir_all(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        let limit = MAX_BYTES.saturating_sub(total);
+        let n = std::io::copy(&mut (&mut f).take_bytes(limit + 1), &mut out).map_err(|e| bad(format!("{name}: {e}")))?;
+        total += n;
+        if total > MAX_BYTES {
+            return Err(bad("it unpacks to more than 8 GiB".into()));
+        }
+    }
+    Ok(())
+}
+
+/// `Read::take` on a borrowed reader, named so the call above reads plainly.
+trait TakeBytes: std::io::Read + Sized {
+    fn take_bytes(self, n: u64) -> std::io::Take<Self> {
+        self.take(n)
+    }
+}
+impl<R: std::io::Read> TakeBytes for R {}
+
+/// The folder in an unpacked zip that holds package.toml: the top, or its one sub-folder
+/// (a zip made of the package folder itself).
+pub fn package_root(unpacked: &Path) -> Result<PathBuf, String> {
+    if unpacked.join(manifest::FILE).is_file() {
+        return Ok(unpacked.to_path_buf());
+    }
+    let entries: Vec<_> = std::fs::read_dir(unpacked).map_err(|e| format!("cannot read {}: {e}", unpacked.display()))?.flatten().collect();
+    if let [one] = entries.as_slice()
+        && one.path().is_dir()
+        && one.path().join(manifest::FILE).is_file()
+    {
+        return Ok(one.path());
+    }
+    Err("the zip has no package.toml at its top".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_round_trip() {
+        let r = Record { sha256: "a".into(), content: "b".into(), source: "local".into(), platform: "linux-x64".into() };
+        assert_eq!(Record::parse(&r.to_text()), r);
+    }
+
+    #[test]
+    fn index_lines() {
+        let m = Manifest::parse(
+            "[package]\nname=\"ai\"\nversion=\"1.0.0\"\nabi=1\n[modules]\nTensor=\"bas/tensor.bas\"\nnn=\"bas/nn.bas\"\n[libs]\nlinux-x64=[\"lib/linux-x64/libqb_ai.so\"]\n",
+        )
+        .unwrap();
+        assert_eq!(index_text(&m, "linux-x64").unwrap(), "module\tnn\tbas/nn.bas\nmodule\ttensor\tbas/tensor.bas\nlib\tlib/linux-x64/libqb_ai.so\n");
+        assert!(index_text(&m, "windows-x64").is_err());
+    }
+
+    #[test]
+    fn this_process_is_alive() {
+        assert!(process_alive(std::process::id()));
+    }
+}

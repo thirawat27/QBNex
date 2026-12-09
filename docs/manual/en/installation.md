@@ -188,6 +188,13 @@ cargo build --release -p qb-fmt -p qb-lsp -p qb-dap
 `qbnex fmt|lsp|dap` finds them next to the script, then in
 `target/release` or `target/debug` of the checkout, then on `PATH`.
 
+### Packages
+
+The setup script also builds `qbit`, the [package manager](packages.md), next to
+`qb`, and installs the packages `mlkit` and `dataframe` from the registry into your
+package store when it can; `QBNEX_SKIP_PACKAGES=1` skips that. A release has `qbit` next to `qb`:
+`qbit install mlkit` installs the AI modules.
+
 ### Docker
 
 ```bash

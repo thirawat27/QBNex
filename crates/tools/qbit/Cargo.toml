@@ -1,0 +1,30 @@
+[package]
+name = "qb-qbit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "`qbit`: the package manager of QBNex (install, remove, update, pack packages)."
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "qbit"
+path = "src/main.rs"
+
+[dependencies]
+qb-paint = { path = "../paint" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+semver = "1.0.28"
+# package.toml, qbnex.toml and qbnex.lock: toml_edit keeps the comments and layout of a
+# qbnex.toml it changes
+toml_edit = "0.25"
+zip = { version = "9.5.0", default-features = false, features = ["deflate"] }
+# HTTPS is rustls with the pure-Rust RustCrypto provider (the stack of qb-update): no C or C++.
+ureq = { version = "3.5.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging"] }
+rustls-rustcrypto = "0.1.0-pre.0"

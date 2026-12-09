@@ -1,0 +1,259 @@
+//! A project: a folder with `qbnex.toml` (the ranges it wants) and `qbnex.lock` (the exact
+//! versions qbit chose, written by qbit).
+//!
+//! qbnex.lock is read by the compiler (BASIC), which takes the `name = "..."` and
+//! `version = "..."` lines inside each `[[package]]`, so its shape is fixed:
+//!
+//! ```text
+//! # qbnex.lock, written by qbit. Do not edit.
+//! version = 1
+//!
+//! [[package]]
+//! name = "ai"
+//! version = "2.1.0"
+//! sha256 = "<the zip this computer installed, or the folder hash of a local install>"
+//! source = "registry"
+//! sha256-linux-x64 = "<zip of each platform the registry lists, when the package has native code>"
+//! sha256-windows-x64 = "..."
+//! dependencies = ["dataframe"]
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use semver::Version;
+use toml_edit::{DocumentMut, Item};
+
+use crate::manifest::{check_name, toml_error};
+use crate::range::{Range, parse_version};
+use crate::store::write_atomic;
+
+pub const TOML: &str = "qbnex.toml";
+pub const LOCK: &str = "qbnex.lock";
+
+/// The folder with qbnex.toml: `start` or the nearest of its parents.
+pub fn find(start: &Path) -> Option<PathBuf> {
+    start.ancestors().find(|d| d.join(TOML).is_file()).map(Path::to_path_buf)
+}
+
+pub struct Project {
+    pub dir: PathBuf,
+    doc: DocumentMut,
+    src: String,
+}
+
+impl Project {
+    pub fn open(dir: &Path) -> Result<Project, String> {
+        let path = dir.join(TOML);
+        let src = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let doc: DocumentMut = src.parse().map_err(|e| toml_error(&path.display().to_string(), &src, &e))?;
+        let p = Project { dir: dir.to_path_buf(), doc, src };
+        p.dependencies()?;
+        Ok(p)
+    }
+
+    /// `[dependencies]`: name -> range.
+    pub fn dependencies(&self) -> Result<BTreeMap<String, Range>, String> {
+        let mut out = BTreeMap::new();
+        let Some(t) = self.doc.get("dependencies") else { return Ok(out) };
+        let t = t.as_table_like().ok_or(format!("{TOML}: [dependencies] must be a table"))?;
+        for (name, r) in t.iter() {
+            check_name(name).map_err(|e| format!("{TOML}: {e}"))?;
+            let text = r.as_str().ok_or(format!("{TOML}: the range of {name} must be text in quotes, such as \"^2.1\""))?;
+            out.insert(name.to_string(), Range::parse(text).map_err(|e| format!("{TOML}: {name}: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_dependency(&mut self, name: &str, range: &Range) -> Result<(), String> {
+        let deps = self.doc.entry("dependencies").or_insert(toml_edit::table());
+        let deps = deps.as_table_like_mut().ok_or(format!("{TOML}: [dependencies] must be a table"))?;
+        deps.insert(name, toml_edit::value(range.to_string()));
+        Ok(())
+    }
+
+    pub fn remove_dependency(&mut self, name: &str) -> bool {
+        self.doc.get_mut("dependencies").and_then(Item::as_table_like_mut).is_some_and(|t| t.remove(name).is_some())
+    }
+
+    /// Writes qbnex.toml back when it changed; the rest of the file stays as it was.
+    pub fn save(&mut self) -> Result<(), String> {
+        let text = self.doc.to_string();
+        if text != self.src {
+            write_atomic(&self.dir.join(TOML), text.as_bytes())?;
+            self.src = text;
+        }
+        Ok(())
+    }
+
+    pub fn lock_path(&self) -> PathBuf {
+        self.dir.join(LOCK)
+    }
+}
+
+/// The text of a new qbnex.toml for a project called `name`.
+pub fn init_text(name: &str) -> String {
+    format!("[project]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n")
+}
+
+/// A project name made from a folder name: lower case, `-` for anything else.
+pub fn name_from_folder(folder: &str) -> String {
+    let mut s: String = folder.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '-' }).collect();
+    while s.contains("--") {
+        s = s.replace("--", "-");
+    }
+    let s = s.trim_matches('-').to_string();
+    let s = if s.starts_with(|ch: char| ch.is_ascii_lowercase()) { s } else { format!("app-{s}").trim_end_matches('-').to_string() };
+    s.chars().take(64).collect::<String>().trim_end_matches('-').to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockEntry {
+    pub name: String,
+    pub version: Version,
+    pub sha256: String,
+    /// `registry` or `local`
+    pub source: String,
+    /// platform -> sha256 of its zip (only for packages with a zip per platform)
+    pub platforms: BTreeMap<String, String>,
+    pub dependencies: Vec<String>,
+}
+
+impl LockEntry {
+    /// The hash this platform's copy must have.
+    pub fn sha_for(&self, platform: &str) -> &str {
+        self.platforms.get(platform).map_or(self.sha256.as_str(), String::as_str)
+    }
+}
+
+pub fn lock_text(entries: &BTreeMap<String, LockEntry>) -> String {
+    let mut out = String::from("# qbnex.lock, written by qbit. Do not edit.\nversion = 1\n");
+    for e in entries.values() {
+        out += "\n[[package]]\n";
+        out += &format!("name = \"{}\"\n", e.name);
+        out += &format!("version = \"{}\"\n", e.version);
+        out += &format!("sha256 = \"{}\"\n", e.sha256);
+        out += &format!("source = \"{}\"\n", e.source);
+        for (p, h) in &e.platforms {
+            out += &format!("sha256-{p} = \"{h}\"\n");
+        }
+        let deps: Vec<String> = e.dependencies.iter().map(|d| format!("\"{d}\"")).collect();
+        out += &format!("dependencies = [{}]\n", deps.join(", "));
+    }
+    out
+}
+
+pub fn write_lock(path: &Path, entries: &BTreeMap<String, LockEntry>) -> Result<(), String> {
+    write_atomic(path, lock_text(entries).as_bytes())
+}
+
+pub fn parse_lock(src: &str) -> Result<BTreeMap<String, LockEntry>, String> {
+    let doc: DocumentMut = src.parse().map_err(|e| toml_error(LOCK, src, &e))?;
+    if let Some(v) = doc.get("version").and_then(Item::as_integer)
+        && v > 1
+    {
+        return Err(format!("{LOCK} is version {v}; this qbit reads version 1 (update QBNex with qb update)"));
+    }
+    let mut out = BTreeMap::new();
+    let Some(list) = doc.get("package") else { return Ok(out) };
+    let list = list.as_array_of_tables().ok_or(format!("{LOCK}: package must be [[package]] entries"))?;
+    for t in list.iter() {
+        let s = |k: &str| t.get(k).and_then(Item::as_str).map(str::to_string);
+        let name = s("name").ok_or(format!("{LOCK}: a [[package]] has no name"))?;
+        check_name(&name).map_err(|e| format!("{LOCK}: {e}"))?;
+        let version = parse_version(&s("version").ok_or(format!("{LOCK}: {name} has no version"))?).map_err(|e| format!("{LOCK}: {name}: {e}"))?;
+        let mut platforms = BTreeMap::new();
+        for (k, v) in t.iter() {
+            if let (Some(p), Some(h)) = (k.strip_prefix("sha256-"), v.as_str()) {
+                platforms.insert(p.to_string(), h.to_string());
+            }
+        }
+        let dependencies = t.get("dependencies").and_then(Item::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let e = LockEntry { name: name.clone(), version, sha256: s("sha256").unwrap_or_default(), source: s("source").unwrap_or_else(|| "registry".into()), platforms, dependencies };
+        if out.insert(name.clone(), e).is_some() {
+            return Err(format!("{LOCK} lists {name} twice"));
+        }
+    }
+    Ok(out)
+}
+
+pub fn read_lock(path: &Path) -> Result<Option<BTreeMap<String, LockEntry>>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(src) => parse_lock(&src).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+/// The entries of `lock` that `roots` reach through their dependencies.
+pub fn reachable(lock: &BTreeMap<String, LockEntry>, roots: impl IntoIterator<Item = String>) -> BTreeMap<String, LockEntry> {
+    let mut out = BTreeMap::new();
+    let mut todo: Vec<String> = roots.into_iter().collect();
+    while let Some(n) = todo.pop() {
+        if out.contains_key(&n) {
+            continue;
+        }
+        if let Some(e) = lock.get(&n) {
+            todo.extend(e.dependencies.iter().cloned());
+            out.insert(n, e.clone());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_round_trip_and_shape() {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "ai".to_string(),
+            LockEntry {
+                name: "ai".into(),
+                version: Version::new(2, 1, 0),
+                sha256: "aa".into(),
+                source: "registry".into(),
+                platforms: [("linux-x64".to_string(), "bb".to_string())].into(),
+                dependencies: vec!["dataframe".into()],
+            },
+        );
+        let text = lock_text(&m);
+        assert_eq!(
+            text,
+            "# qbnex.lock, written by qbit. Do not edit.\nversion = 1\n\n[[package]]\nname = \"ai\"\nversion = \"2.1.0\"\nsha256 = \"aa\"\nsource = \"registry\"\nsha256-linux-x64 = \"bb\"\ndependencies = [\"dataframe\"]\n"
+        );
+        let back = parse_lock(&text).unwrap();
+        assert_eq!(back, m);
+        assert_eq!(back["ai"].sha_for("linux-x64"), "bb");
+        assert_eq!(back["ai"].sha_for("windows-x64"), "aa");
+    }
+
+    #[test]
+    fn editing_keeps_the_rest_of_the_file() {
+        let dir = std::env::temp_dir().join(format!("qbit-proj-{}", crate::store::unique()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = "# my project\n[project]\nname = \"demo\" # the name\n\n[dependencies]\nai = \"^2.0\"\n";
+        std::fs::write(dir.join(TOML), src).unwrap();
+        let mut p = Project::open(&dir).unwrap();
+        p.set_dependency("dataframe", &Range::parse("^2.1").unwrap()).unwrap();
+        p.save().unwrap();
+        let text = std::fs::read_to_string(dir.join(TOML)).unwrap();
+        assert!(text.starts_with("# my project\n[project]\nname = \"demo\" # the name\n"), "{text}");
+        assert!(text.contains("ai = \"^2.0\"\ndataframe = \"^2.1\"\n"), "{text}");
+        let mut p = Project::open(&dir).unwrap();
+        assert!(p.remove_dependency("ai"));
+        p.save().unwrap();
+        assert_eq!(Project::open(&dir).unwrap().dependencies().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_from_folders() {
+        assert_eq!(name_from_folder("My Game 2"), "my-game-2");
+        assert_eq!(name_from_folder("2048"), "app-2048");
+        assert_eq!(name_from_folder("___"), "app");
+        assert!(check_name(&name_from_folder("Ünïcode Stuff")).is_ok());
+    }
+}

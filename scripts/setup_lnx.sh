@@ -12,7 +12,8 @@
 #
 # Variables: QBNEX_QB_EXEC (prebuilt runner), QBNEX_RUST_TARGET, QBNEX_BOOTSTRAP, QBNEX_QIR_PACK (ir|native),
 # QBNEX_STAGE1_ARGS, QBNEX_SKIP_SELFHOST=1, QBNEX_KEEP_STAGE0=1, QBNEX_GPU=0 (runner without the GPU feature),
-# QBNEX_PACK=0 (no packed runners: every program carries a copy of qb-exec).
+# QBNEX_PACK=0 (no packed runners: every program carries a copy of qb-exec),
+# QBNEX_SKIP_PACKAGES=1 (do not build qbit and the packages, nor install them).
 
 set -eu
 
@@ -113,6 +114,23 @@ echo 'PRINT "QBNex QIR OK"' > "$SMOKE/smoke.bas"
 "$SMOKE/smoke" | grep -q "QBNex QIR OK" || { echo "Error: the smoke test failed."; exit 1; }
 rm -rf "$SMOKE"
 
+# The package manager qbit goes next to qb. The packages mlkit and dataframe live in
+# their own repositories; qbit installs them from the registry when it can (a machine
+# without internet gets a note). QBNEX_SKIP_PACKAGES=1 or QBNEX_CI=1 skips that step.
+if command -v cargo >/dev/null 2>&1; then
+  echo "Building the package manager 'qbit'"
+  cargo build --release --locked -p qb-qbit --target-dir target
+  rm -f ./qbit
+  cp target/release/qbit ./qbit
+  if [ "${QBNEX_SKIP_PACKAGES:-}" != "1" ] && [ "${QBNEX_CI:-}" != "1" ]; then
+    if ! ./qbit install mlkit dataframe --quiet; then
+      echo "Note: the packages mlkit and dataframe were not installed; run 'qbit install mlkit dataframe' later."
+    fi
+  fi
+else
+  echo "Note: cargo was not found, so qbit was not built."
+fi
+
 [ "${QBNEX_KEEP_STAGE0:-}" = "1" ] || rm -f qb-stage0
 # Product-name front end: ./qbnex runs the compiler like ./qb, plus the
 # developer tools (qbnex fmt / lsp / dap; see scripts/qbnex-launcher.sh).
@@ -121,3 +139,4 @@ if cp scripts/qbnex-launcher.sh ./qbnex 2>/dev/null; then chmod +x ./qbnex; else
 echo "QBNex CLI compiler is ready"
 echo "  ./qb yourfile.bas"
 echo "  ./qbnex yourfile.bas"
+if [ -x ./qbit ]; then echo "  ./qbit install <package>"; fi

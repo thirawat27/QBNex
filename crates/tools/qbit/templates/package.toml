@@ -1,0 +1,14 @@
+[package]
+name = "{{name}}"
+version = "0.1.0"
+description = "{{description}}"
+license = "MIT"
+# the GitHub repository whose releases carry the package zips
+repository = "https://github.com/your-name/{{name}}"
+qbnex = "{{qbnex}}"
+abi = 1
+
+[modules]
+# $IMPORT:'{{module}}' finds this file
+{{module}} = "bas/{{name}}.bas"
+{{libs}}

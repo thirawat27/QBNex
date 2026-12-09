@@ -51,7 +51,7 @@ jobs:
 
       # Keeps the token in .git/config: the next step fetches the tag, which in a
       # private repository needs it (the step would pass without checking).
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Tag matches the workspace version
         shell: bash
@@ -89,7 +89,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -148,21 +148,25 @@ jobs:
           - target: linux
             runs_on: ubuntu-22.04
             artifact_suffix: lnx
+            platform: linux-x64
             artifact_path: qb
             build_command: bash ./scripts/setup_lnx.sh
           - target: linux-arm64
             runs_on: ubuntu-22.04-arm
             artifact_suffix: lnx-arm64
+            platform: linux-arm64
             artifact_path: qb
             build_command: bash ./scripts/setup_lnx.sh
           - target: macos
             runs_on: macos-latest
             artifact_suffix: osx
+            platform: macos-arm64
             artifact_path: qb
             build_command: bash ./scripts/setup_osx.command
           - target: windows-x64
             runs_on: windows-latest
             artifact_suffix: win-x64
+            platform: windows-x64
             artifact_path: qb.exe
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
@@ -171,7 +175,7 @@ jobs:
       # the wasm of the web-wasm job; portable_bundle.* puts it in the bundle's web/ folder
       QBNEX_WEB_WASM: ${{ github.workspace }}/dist/web-runtime/qb_web.wasm
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -221,11 +225,11 @@ jobs:
       # The tools behind `qbnex fmt|lsp|dap|web` go into the bundle; qbnex-setup builds the installer.
       - name: Build developer tools and installer
         shell: bash
-        run: cargo build --locked --release -p qb-fmt -p qb-lsp -p qb-dap -p qb-web-pack -p qb-update -p qb-setup
+        run: cargo build --locked --release -p qb-fmt -p qb-lsp -p qb-dap -p qb-web-pack -p qb-update -p qb-qbit -p qb-setup
 
       # Code signing runs only when the repository has the signing secrets; without them
       # it prints a notice and the release is built unsigned. Only qb-fmt, qb-lsp,
-      # qb-dap and qb-web-pack are signed: qb, the runner copies (every compiled program) and the
+      # qb-dap, qb-web-pack, qb-update and qbit are signed: qb, the runner copies (every compiled program) and the
       # one-file installers carry data appended after the executable and are found by a
       # trailer at the end of the file, which a signature would break (Windows) or which
       # codesign refuses (macOS). The secrets and their format are in CONTRIBUTING.md.
@@ -243,7 +247,7 @@ jobs:
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
           if (-not $signtool) { throw 'signtool.exe was not found in the Windows SDK' }
-          $files = @('qb-fmt', 'qb-lsp', 'qb-dap', 'qb-web-pack', 'qb-update') | ForEach-Object { "target/release/$_.exe" }
+          $files = @('qb-fmt', 'qb-lsp', 'qb-dap', 'qb-web-pack', 'qb-update', 'qbit') | ForEach-Object { "target/release/$_.exe" }
           $pfx = Join-Path $env:RUNNER_TEMP 'qbnex-sign.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
           try {
@@ -271,7 +275,7 @@ jobs:
               exit 0
             fi
           done
-          files="target/release/qb-fmt target/release/qb-lsp target/release/qb-dap target/release/qb-web-pack target/release/qb-update"
+          files="target/release/qb-fmt target/release/qb-lsp target/release/qb-dap target/release/qb-web-pack target/release/qb-update target/release/qbit"
           keychain="$RUNNER_TEMP/qbnex-sign.keychain-db"
           p12="$RUNNER_TEMP/qbnex-sign.p12"
           stage="$RUNNER_TEMP/qbnex-notarize"
@@ -392,6 +396,22 @@ jobs:
           Start-Sleep -Seconds 5
           if (Test-Path (Join-Path $dir 'qb.exe')) { throw 'uninstall left qb.exe behind' }
 
+      # qbit on its own, one zip per system: qbit self update reads these, and package
+      # repositories download qbit from here to pack their releases.
+      - name: Make qbit zip
+        shell: bash
+        env:
+          QBIT_NO_UPDATE_CHECK: "1"
+        run: |
+          set -e
+          plat="${{ matrix.platform }}"
+          exe=qbit; [ "$RUNNER_OS" = "Windows" ] && exe=qbit.exe
+          ver=$("target/release/$exe" --version | awk '{print $2}' | sed 's/^v//')
+          py=python3; command -v python3 >/dev/null 2>&1 || py=python
+          mkdir -p dist/qbit-stage
+          cp "target/release/$exe" dist/qbit-stage/
+          (cd dist/qbit-stage && "$py" -m zipfile -c "../qbit-$ver-$plat.zip" "$exe")
+          ls -l dist/qbit-*.zip
       - name: Upload packaged artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -399,6 +419,7 @@ jobs:
           path: |
             ${{ github.workspace }}/dist/qbnex_${{ env.RELEASE_TAG }}_${{ matrix.artifact_suffix }}*
             ${{ github.workspace }}/dist/QBNex-*-x86_64.AppImage
+            ${{ github.workspace }}/dist/qbit-*.zip
           if-no-files-found: error
 
   publish-release:
@@ -412,7 +433,7 @@ jobs:
       RELEASE_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.release_name || '' }}
       RELEASE_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 

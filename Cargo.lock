@@ -1235,25 +1235,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crossbeam-deque"
-version = "0.8.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
-dependencies = [
- "crossbeam-epoch",
- "crossbeam-utils",
-]
-
-[[package]]
-name = "crossbeam-epoch"
-version = "0.9.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2813,24 +2794,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "minijinja"
-version = "3.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "509eeb2603a84eccabb4d75f6ec8ba23b46bbf441aaeb863d6b83a5887fd51e4"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "minijinja-contrib"
-version = "3.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64b62a39daf92d02b89f7888ab57f08d15d22dab862e5c95353253f91e9344f0"
-dependencies = [
- "minijinja",
-]
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3904,7 +3867,6 @@ dependencies = [
  "qb-ir",
  "qb-jit",
  "qb-link",
- "qb-ml",
  "qb-payload",
  "qb-runtime",
  "rustc-hash 2.1.4",
@@ -4010,21 +3972,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qb-ml"
-version = "2.2.0"
-dependencies = [
- "bytemuck",
- "minijinja",
- "minijinja-contrib",
- "png",
- "pollster",
- "rayon",
- "serde_json",
- "wgpu",
- "zune-jpeg",
-]
-
-[[package]]
 name = "qb-native"
 version = "2.2.0"
 dependencies = [
@@ -4039,6 +3986,22 @@ version = "2.2.0"
 [[package]]
 name = "qb-payload"
 version = "2.2.0"
+
+[[package]]
+name = "qb-qbit"
+version = "2.2.0"
+dependencies = [
+ "qb-paint",
+ "rustls",
+ "rustls-rustcrypto",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml_edit",
+ "ureq",
+ "zip",
+]
 
 [[package]]
 name = "qb-runtime"
@@ -4222,26 +4185,6 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
-]
-
-[[package]]
-name = "rayon"
-version = "1.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
-dependencies = [
- "either",
- "rayon-core",
-]
-
-[[package]]
-name = "rayon-core"
-version = "1.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
-dependencies = [
- "crossbeam-deque",
- "crossbeam-utils",
 ]
 
 [[package]]
@@ -5325,6 +5268,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -5336,6 +5280,12 @@ checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tracing"

@@ -6,6 +6,7 @@ Game/
 /qb
 /qbnex
 /qb-stage0
+/qbit
 *.exe
 /crates/engine/exec/bin/
 

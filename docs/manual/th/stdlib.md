@@ -11,9 +11,8 @@
 
 วางบรรทัด import ตรงไหนของไฟล์หลักก็ได้ (ดู[ส่วนขยายของภาษา](language.md#โมดูลไลบรารีมาตรฐาน-importname))
 แต่ละโมดูลถูกโหลดเพียงครั้งเดียว จะ import ในลำดับใดก็ได้ และแม้โมดูลอื่นจะ
-import โมดูลนั้นซ้ำก็ไม่เป็นไร `'$IMPORT:'qbnex'` import ทุกโมดูลในครั้งเดียว
-(ยกเว้นโมดูล AI คือ `tensor`, `nn`, `ml`, `vision`, `dataframe`, `onnx` และ `llm`
-ซึ่งต้อง import ด้วยชื่อ)
+import โมดูลนั้นซ้ำก็ไม่เป็นไร `'$IMPORT:'qbnex'` import ทุกโมดูลของไลบรารีมาตรฐานในครั้งเดียว
+(โมดูลของ [package](packages.md) ต้อง import ด้วยชื่อ)
 
 <!-- docs-test: output -->
 ```basic
@@ -49,8 +48,13 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 สถานะ: ทุกโมดูลในหน้านี้ **ใช้ได้แล้ว** โมดูล native (`regex`, `hash`, `zip`,
 `http`, `utf8`, `datetime`) เรียกไลบรารี Rust `crates/runtime/ext` (Rust ล้วน
 ไม่ใช้ OpenSSL) ซึ่งถูกลิงก์เข้าไปในโปรแกรม native ทุกตัว โมดูลกลุ่มนี้ใช้ไม่ได้ใน
-[รุ่นเว็บ](web.md) โมดูล AI (`tensor`, `nn`, `ml`, `vision`, `dataframe`, `onnx`, `llm`) เรียก `crates/runtime/ml`
-ในแบบเดียวกัน ส่วนโมดูลที่เขียนด้วย BASIC ใช้ได้ทั้งในโปรแกรม native และในรุ่นเว็บ
+[รุ่นเว็บ](web.md) ส่วนโมดูลที่เขียนด้วย BASIC ใช้ได้ทั้งในโปรแกรม native และในรุ่นเว็บ
+
+โมดูล AI (`tensor`, `nn`, `ml`, `vision`, `onnx`, `llm`, `ai`, `dfai`) และ
+`dataframe` ไม่ได้อยู่ในตัวคอมไพเลอร์ แต่เป็น [package](packages.md) ชื่อ `ai` และ
+`dataframe` ติดตั้งครั้งเดียวด้วย `qbit install mlkit dataframe` แล้ว import แบบเดียวกัน
+คำอธิบายยังอยู่ในหน้านี้ โปรแกรมที่ import โมดูลเหล่านี้จะได้ไฟล์ไลบรารีของ package
+(`qb_mlkit.dll`, `libqb_mlkit.so`, `libqb_mlkit.dylib`) คัดลอกไปวางข้างโปรแกรมที่ build
 
 ตัวอย่างโปรแกรมเต็มที่ใช้ทุกโมดูล (นับคำ, JSON, อ่าน log ด้วย regex, CSV, สำรองไฟล์เป็น zip
 พร้อม checksum, ปฏิทิน, HTTP, neural network, computer vision และอื่นๆ) อยู่ใน [`examples/stdlib`](../../../examples/stdlib/README.md)
@@ -75,15 +79,16 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 | [`http`](#http) | HTTP/HTTPS client (native) |
 | [`utf8`](#utf8) | ข้อความ UTF-8 แบบนับเป็นตัวอักษร, ตัวพิมพ์ใหญ่เล็ก, normalization, CP437 (native) |
 | [`datetime`](#datetime) | วันเวลาในรูปมิลลิวินาทีนับจากปี 1970: ISO 8601, จัดรูปแบบ, parse, แยกส่วน (native) |
-| [`tensor`](#tensor) | array หลายมิติแบบ NumPy พร้อม autograd แบบ PyTorch เทรนบน GPU ได้ (native) |
-| [`nn`](#nn) | neural network: layer (รวม RNN, LSTM, GRU), loss, optimizer, การเทรน, น้ำหนักแบบ safetensors (native) |
-| [`ml`](#ml) | machine learning แบบดั้งเดิมสไตล์ scikit-learn: โมเดล, แบ่งข้อมูล, ตัววัดผล (native) |
-| [`vision`](#vision) | ภาพและ computer vision แบบ OpenCV และ torchvision ตรวจจับวัตถุด้วย YOLO (native) |
-| [`dataframe`](#dataframe) | ตารางที่มีชื่อคอลัมน์แบบ pandas: CSV, กรอง, group by, merge, แปลงเป็น tensor (native) |
-| [`onnx`](#onnx) | รันโมเดลที่ export เป็น ONNX จาก PyTorch, TensorFlow หรือ scikit-learn (native) |
-| [`llm`](#llm) | โมเดลภาษา: tokenizer, เทรน GPT, น้ำหนัก GPT-2, สร้างข้อความ (native) |
-| [`ai`](#ai) | TYPE `AI`: คุยกับโมเดลในเครื่องหรือบริการออนไลน์ (Anthropic, OpenAI, Gemini, Ollama, ...) ในไม่กี่บรรทัด (native) |
-| `qbnex` | ทุกโมดูลใน import เดียว ยกเว้นโมดูล AI (import ด้วยชื่อ) |
+| [`tensor`](#tensor) | array หลายมิติแบบ NumPy พร้อม autograd แบบ PyTorch เทรนบน GPU ได้ (package `mlkit`) |
+| [`nn`](#nn) | neural network: layer (รวม RNN, LSTM, GRU), loss, optimizer, การเทรน, น้ำหนักแบบ safetensors (package `mlkit`) |
+| [`ml`](#ml) | machine learning แบบดั้งเดิมสไตล์ scikit-learn: โมเดล, แบ่งข้อมูล, ตัววัดผล (package `mlkit`) |
+| [`vision`](#vision) | ภาพและ computer vision แบบ OpenCV และ torchvision ตรวจจับวัตถุด้วย YOLO (package `mlkit`) |
+| [`dataframe`](#dataframe) | ตารางที่มีชื่อคอลัมน์แบบ pandas: CSV, กรอง, group by, merge, ตัวเลขในรูปข้อความ (package `dataframe`) |
+| [`onnx`](#onnx) | รันโมเดลที่ export เป็น ONNX จาก PyTorch, TensorFlow หรือ scikit-learn (package `mlkit`) |
+| [`llm`](#llm) | โมเดลภาษา: tokenizer, เทรน GPT, น้ำหนัก GPT-2, สร้างข้อความ (package `mlkit`) |
+| [`ai`](#ai) | TYPE `AI`: คุยกับโมเดลในเครื่องหรือบริการออนไลน์ (Anthropic, OpenAI, Gemini, Ollama, ...) ในไม่กี่บรรทัด (package `mlkit`) |
+| `dfai` | แปลง data frame กับ tensor ไปมา (package `mlkit` import `tensor` และ `dataframe` ให้) |
+| `qbnex` | ทุกโมดูลของไลบรารีมาตรฐานใน import เดียว (package ต้อง import ด้วยชื่อ) |
 
 `ext` เป็นส่วนเชื่อมต่อที่โมดูล native ใช้ร่วมกัน และ `oop.class` /
 `oop.interface` เป็น runtime ที่ [CLASS](language.md) ใช้ โปรแกรมไม่ต้องเรียกโมดูลเหล่านี้โดยตรง
@@ -633,7 +638,10 @@ Tuesday 05 March 2024, 07:08
 
 ## tensor
 
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
+
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'tensor'
 DEFLNG A-Z
@@ -748,7 +756,7 @@ Tensor_GPUEmptyCache
   ค่าเริ่มต้นคือ `%LOCALAPPDATA%\QBNex\gpu-cache` บน Windows,
   `~/Library/Caches/QBNex/gpu-cache` บน macOS และ `~/.cache/qbnex/gpu-cache`
   (หรือใต้ `$XDG_CACHE_HOME`) บน Linux `QBNEX_ML_GPU_PROFILE=1` จับเวลาการสั่งงาน GPU
-  ทีละครั้งให้โปรแกรม benchmark ใน `crates/runtime/ml/examples` ซึ่งทำให้ทุกการรันช้าลง
+  ทีละครั้งให้โปรแกรม benchmark ใน `ml/examples` ของ repo [mlkit](https://github.com/thirawat27/mlkit) ซึ่งทำให้ทุกการรันช้าลง
   จึงไม่ควรตั้งไว้ในเวลาปกติ `QBNEX_ML_GEMM=bm,bn,bk,tm,tn,splits` กำหนดขนาด tile
   ของการคูณเมทริกซ์บน GPU ทุกครั้ง ใช้สำหรับปรับจูนเท่านั้น
 
@@ -759,7 +767,10 @@ Tensor_GPUEmptyCache
 
 ## nn
 
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
+
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'nn'
 DEFLNG A-Z
@@ -836,7 +847,10 @@ KILL "xor.safetensors"
 
 ## ml
 
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
+
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'ml'
 DEFLNG A-Z
@@ -885,7 +899,10 @@ accuracy 0.667 f1 0.656
 
 ## vision
 
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
+
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'vision'
 DEFLNG A-Z
@@ -991,9 +1008,13 @@ Vision_Save Vision_DrawBoxes(img, det, Vision_CocoNames$), "out.png"
 
 ## dataframe
 
+อยู่ใน package `dataframe` ติดตั้งครั้งเดียวด้วย `qbit install dataframe`
+
 <!-- docs-test: output -->
+<!-- docs-test: package dataframe -->
 ```basic
 '$IMPORT:'dataframe'
+'$IMPORT:'dfai'
 DEFLNG A-Z
 nl$ = CHR$(10)
 df = DF_ParseCSV("name,age,city,salary" + nl$ + "Ann,34,Bangkok,50000" + nl$ + "Bob,28,Phuket,42000" + nl$ + "Cat,,Bangkok,61000.5" + nl$ + "Dan,45,Bangkok," + nl$)
@@ -1030,7 +1051,8 @@ Tensor_Print DF_ToTensor(DF_DropNA(df), "age, salary")
 ```
 
 data frame คือตารางที่แต่ละคอลัมน์มีชื่อ เหมือน `DataFrame` ของ pandas ใช้โหลดไฟล์ CSV
-ทำความสะอาดและสำรวจข้อมูล แล้วแปลงตัวเลขเป็น tensor ให้ `ml` และ `nn` คอลัมน์หนึ่งเก็บตัวเลข
+ทำความสะอาดและสำรวจข้อมูล แล้วแปลงตัวเลขเป็น tensor ให้ `ml` และ `nn` (ด้วย module `dfai`
+ของ package `mlkit`) คอลัมน์หนึ่งเก็บตัวเลข
 (ค่าที่หายไปคือ NaN) หรือข้อความ (ค่าที่หายไปคือข้อความว่าง) frame เป็น handle ชนิด LONG
 ทุกฟังก์ชันคืน frame ใหม่โดยไม่แตะของเดิม มีเพียง `DF_Set` และ `DF_SetText` ที่แก้ช่องในที่เดิม
 frame ที่กรองหรือเรียงแล้วยังคงเลขแถวเดิมเหมือน pandas (`DF_ResetIndex` เริ่มนับ 0 ใหม่)
@@ -1051,7 +1073,7 @@ frame ที่กรองหรือเรียงแล้วยังค�
   `DF_Unique$(df, col$)` (บรรทัดละค่า), `DF_ValueCounts`, `DF_Describe` (count, mean,
   std, min, ควอไทล์, max คำนวณแบบเดียวกับ pandas)
 - คอลัมน์และแถว: `DF_Select(df, cols$)`, `DF_Drop`, `DF_Rename(df, old$, new$)`,
-  `DF_Filter(df, condition$)`, `DF_Where(df, maskTensor)`,
+  `DF_Filter(df, condition$)`, `DF_WhereValues(df, mask$)`,
   `DF_Sort(df, "dept, age desc"[, descending])` (ค่าที่หายไปอยู่ท้าย ค่าเท่ากันคงลำดับเดิม),
   `DF_DropDuplicates`
 - สถิติ: `DF_GroupBy(df, keys$, aggs$)` เขียนเป็น `"col:func"` (`sum mean count size min max
@@ -1060,17 +1082,26 @@ frame ที่กรองหรือเรียงแล้วยังค�
 - ค่าที่หายไปและชนิด: `DF_FillNA(df, how$[, cols$])` (`"mean"`, `"median"`, `"mode"`
   หรือค่าที่ต้องการ), `DF_DropNA(df[, cols$])`,
   `DF_AsType(df, col$, "number" | "text" | "coerce")`
-- คอลัมน์ใหม่และ tensor: `DF_Compute(df, newCol$, expr$)`, `DF_SetColumn(df, col$, tensor)`,
-  `DF_Column(df, col$)`, `DF_ToTensor(df[, cols$])`, `DF_FromTensor(t[, names$])`,
+- คอลัมน์ใหม่และตัวเลขเป็นข้อความ: `DF_Compute(df, newCol$, expr$)`,
+  `DF_SetColumnValues(df, col$, values$)`, `DF_ColumnValues$(df, col$)`,
+  `DF_Values$(df[, cols$])`, `DF_FromValues(values$[, names$])` (บรรทัดแรกคือ shape
+  เช่น `"20, 3"` ตามด้วยแถวละบรรทัด ค่าคั่นด้วยจุลภาค ค่าที่หายไปคือ `NaN`),
   `DF_GetDummies(df[, cols$[, dropFirst]])` (one-hot ชื่อ `col_value`),
   `DF_LabelEncode(df, col$)` (ชื่อคลาสได้จาก `DF_Classes$`)
 - รวมตาราง: `DF_Merge(a, b, on$[, how$])` (`"inner"`, `"left"`, `"outer"`; key ที่หายไป
   ไม่จับคู่กับอะไร), `DF_Concat(a, b)`
 - ช่อง: `DF_Get#(df, row, col$)`, `DF_GetText$`, `DF_IsNA`, `DF_Set df, row, col$, value`,
   `DF_SetText` (แถวเริ่มนับจาก 0)
-- `DF_Copy`, `DF_ResetIndex(df[, keep])`, `DF_Free`
+- `DF_Copy`, `DF_ResetIndex(df[, keep])`, `DF_Free` ข้อผิดพลาดหยุดโปรแกรม
+  `DF_Strict 0` ทำให้ call ที่ล้มเหลวคืน 0 และตั้ง `LastError` แทน
+- tensor (module `dfai` ของ package `mlkit` ซึ่ง import ทั้ง `tensor` และ `dataframe`):
+  `DF_ToTensor(df[, cols$])`, `DF_FromTensor(t[, names$])`, `DF_Column(df, col$)`,
+  `DF_SetColumn(df, col$, tensor)`, `DF_Where(df, maskTensor)` ตัวเลขส่งผ่านเป็นข้อความ
+  จึงไม่มีค่าใดหาย
 
 ## onnx
+
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 เทรนใน Python แล้วรันใน BASIC โดย export โมเดลจาก PyTorch:
 
@@ -1130,7 +1161,10 @@ scikit-learn (`skl2onnx`) และ framework ส่วนใหญ่ใช้ 
 
 ## llm
 
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
+
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'llm'
 DEFLNG A-Z
@@ -1210,7 +1244,7 @@ Transformer block, การเทรนบนข้อความ, น้ำ�
 | Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B และ 7B, Gemma 2, Gemma 3 โดย Gemma 3 ขนาด 4B ขึ้นไปเห็นภาพได้ด้วย (`bot.Image`) โฟลเดอร์มีส่วนนี้อยู่ในตัว ส่วน GGUF แยกไว้ในไฟล์ `mmproj` ที่โหลดด้วย `mmproj=file` |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
-| Falcon | `falcon` | Falcon 7B, 40B และ 180B, falcon-rw (ตำแหน่งแบบ ALiBi ยังเทรนไม่ได้) |
+| Falcon | `falcon` | Falcon 7B, 40B และ 180B, falcon-rw (ตำแหน่งแบบ ALiBi) |
 | Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 และ 2, FalconMamba ยังเทรนไม่ได้ |
 | RWKV | `rwkv` | RWKV-4 (โฟลเดอร์ Hugging Face เท่านั้น เพราะ llama.cpp ไม่มี RWKV-4) ยังเทรนไม่ได้ |
 | T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 และ Flan-T5 พร้อม tokenizer แบบ Unigram ของ SentencePiece พรอมต์คือข้อความล่าสุดที่ส่งให้ bot เท่านั้น (ไม่มีรูปแบบแชตและไม่จำรอบก่อน) ยังเทรนและใส่ adapter ไม่ได้ |
@@ -1232,6 +1266,8 @@ PRINT LLM_Generate$(m, 0, "The meaning of life is", 40, 0.7, 50, 0.9)
 ```
 
 ## ai
+
+อยู่ใน package `mlkit` ติดตั้งครั้งเดียวด้วย `qbit install mlkit`
 
 <!-- docs-test: skip needs an API key or a model download -->
 ```basic
@@ -1305,7 +1341,7 @@ PRINT a$
 `[AI wants tool name]` ถ้าถามคำถามใหม่โดยไม่ส่งผล AI จะได้รับข้อความว่าโปรแกรมไม่ได้ส่งผลให้
 ใช้ได้กับ Anthropic, OpenAI (และบริการแบบเดียวกัน), Gemini และโมเดลในเครื่องที่ chat template
 รับ tools ได้ เช่น Qwen 2.5 และ Llama 3.1 ส่วนโมเดลอื่นตอบ `this model was not trained to call tools`
-ดูตัวอย่างเต็มใน [`ai_tools.bas`](../../../examples/stdlib/ai_tools.bas)
+ดูตัวอย่างเต็มใน [`ai_tools.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_tools.bas)
 
 ### เปิดโมเดลในเครื่องให้โปรแกรมอื่นใช้
 
@@ -1360,4 +1396,4 @@ PEFT และเครื่องมืออื่นอ่าน) แล้�
 และ Falcon บันทึกบน `query_key_value`, `dense`, `dense_h_to_4h` และ `dense_4h_to_h` ของมันเอง (Falcon ไม่มี `up_proj`)
 step แรกจะเตือนถ้าการเทรนดูจะใช้หน่วยความจำเกินที่ว่างอยู่ และเตือนโมเดลที่ใหญ่กว่าราว 1.5 พันล้าน
 พารามิเตอร์ซึ่งเทรนบน CPU ช้ามาก บริการออนไลน์ตอบ `only models on this computer can be trained`
-ดูตัวอย่างใน [`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas)
+ดูตัวอย่างใน [`ai_teach.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_teach.bas)

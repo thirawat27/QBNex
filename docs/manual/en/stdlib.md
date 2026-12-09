@@ -13,9 +13,8 @@ module by its short name:
 The import line can be anywhere in the main file (see
 [language](language.md#standard-library-modules-importname)). Each module is
 loaded once, whatever the order, even when another module imports it too.
-`'$IMPORT:'qbnex'` imports every module at once (except the AI modules
-`tensor`, `nn`, `ml`, `vision`, `dataframe`, `onnx` and `llm`, which are
-imported by name):
+`'$IMPORT:'qbnex'` imports every module of the standard library at once (the
+modules of [packages](packages.md) are imported by name):
 
 <!-- docs-test: output -->
 ```basic
@@ -53,9 +52,14 @@ the error says which module has it.
 Status: all modules on this page are **Available**. The native modules
 (`regex`, `hash`, `zip`, `http`, `utf8`, `datetime`) call the Rust library
 `crates/runtime/ext` (pure Rust, no OpenSSL), which is linked into every
-native program; they are not available in the [web build](web.md). The AI
-modules (`tensor`, `nn`, `ml`, `vision`, `dataframe`, `onnx`, `llm`) call
-`crates/runtime/ml` the same way. The BASIC modules work in native programs and in the web build.
+native program; they are not available in the [web build](web.md). The BASIC modules work in native programs and in the web build.
+
+The AI modules (`tensor`, `nn`, `ml`, `vision`, `onnx`, `llm`, `ai`,
+`dfai`) and `dataframe` are not part of the compiler: they are the
+[packages](packages.md) `ai` and `dataframe`, installed once with
+`qbit install mlkit dataframe` and then imported the same way. Their sections
+stay on this page. A program that imports one copies the package's library
+(`qb_mlkit.dll`, `libqb_mlkit.so`, `libqb_mlkit.dylib`) next to the program it builds.
 
 Complete programs that use every module (word counts, JSON, log scanning
 with regex, CSV, a zip backup with checksums, a calendar, HTTP, neural
@@ -82,15 +86,16 @@ in [`examples/stdlib`](../../../examples/stdlib/README.md).
 | [`http`](#http) | HTTP/HTTPS client (native) |
 | [`utf8`](#utf8) | UTF-8 text by character, case, normalization, CP437 (native) |
 | [`datetime`](#datetime) | Dates as milliseconds since 1970: ISO 8601, formatting, parsing, parts (native) |
-| [`tensor`](#tensor) | N-dimensional arrays like NumPy, with autograd like PyTorch; training on the GPU (native) |
-| [`nn`](#nn) | Neural networks: layers (also RNN, LSTM, GRU), losses, optimizers, training, safetensors weights (native) |
-| [`ml`](#ml) | Classic machine learning like scikit-learn: models, splits, metrics (native) |
-| [`vision`](#vision) | Images and computer vision like OpenCV and torchvision; YOLO object detection (native) |
-| [`dataframe`](#dataframe) | Tables of named columns like pandas: CSV, filter, group by, merge, to tensors (native) |
-| [`onnx`](#onnx) | Run models exported from PyTorch, TensorFlow or scikit-learn as ONNX (native) |
-| [`llm`](#llm) | Language models: tokenizers, GPT training, GPT-2 weights, text generation (native) |
-| [`ai`](#ai) | `AI` TYPE: chat with a model on this computer or an online service (Anthropic, OpenAI, Gemini, Ollama, ...) in a few lines (native) |
-| `qbnex` | Every module in one import, except the AI modules (import those by name) |
+| [`tensor`](#tensor) | N-dimensional arrays like NumPy, with autograd like PyTorch; training on the GPU (package `mlkit`) |
+| [`nn`](#nn) | Neural networks: layers (also RNN, LSTM, GRU), losses, optimizers, training, safetensors weights (package `mlkit`) |
+| [`ml`](#ml) | Classic machine learning like scikit-learn: models, splits, metrics (package `mlkit`) |
+| [`vision`](#vision) | Images and computer vision like OpenCV and torchvision; YOLO object detection (package `mlkit`) |
+| [`dataframe`](#dataframe) | Tables of named columns like pandas: CSV, filter, group by, merge, numbers as text (package `dataframe`) |
+| [`onnx`](#onnx) | Run models exported from PyTorch, TensorFlow or scikit-learn as ONNX (package `mlkit`) |
+| [`llm`](#llm) | Language models: tokenizers, GPT training, GPT-2 weights, text generation (package `mlkit`) |
+| [`ai`](#ai) | `AI` TYPE: chat with a model on this computer or an online service (Anthropic, OpenAI, Gemini, Ollama, ...) in a few lines (package `mlkit`) |
+| `dfai` | Data frames to and from tensors (package `mlkit`, imports `tensor` and `dataframe`) |
+| `qbnex` | Every standard library module in one import (packages are imported by name) |
 
 `ext` is the plumbing the native modules share, and `oop.class` /
 `oop.interface` are the runtime used by [CLASS](language.md); programs do not
@@ -653,7 +658,10 @@ weekday name, `%B`/`%b` month name, `%j` day of the year, `%V` ISO week, `%z`
 
 ## tensor
 
+Package `mlkit`: install it once with `qbit install mlkit`.
+
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'tensor'
 DEFLNG A-Z
@@ -782,7 +790,7 @@ Tensor_GPUEmptyCache
   `~/Library/Caches/QBNex/gpu-cache` on macOS and
   `~/.cache/qbnex/gpu-cache` (or under `$XDG_CACHE_HOME`) on Linux.
   `QBNEX_ML_GPU_PROFILE=1` times every GPU dispatch on its own for the
-  benchmark programs in `crates/runtime/ml/examples`; it slows every run,
+  benchmark programs in `ml/examples` of the [mlkit](https://github.com/thirawat27/mlkit) repository; it slows every run,
   so leave it unset otherwise. `QBNEX_ML_GEMM=bm,bn,bk,tm,tn,splits` fixes
   the tile of every GPU matrix product, for tuning only.
 
@@ -794,7 +802,10 @@ GPU. Other machines give other numbers.
 
 ## nn
 
+Package `mlkit`: install it once with `qbit install mlkit`.
+
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'nn'
 DEFLNG A-Z
@@ -880,7 +891,10 @@ A model is a stack of layers, like `torch.nn.Sequential` or a Keras
 
 ## ml
 
+Package `mlkit`: install it once with `qbit install mlkit`.
+
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'ml'
 DEFLNG A-Z
@@ -934,7 +948,10 @@ fitted model is a handle.
 
 ## vision
 
+Package `mlkit`: install it once with `qbit install mlkit`.
+
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'vision'
 DEFLNG A-Z
@@ -1057,9 +1074,13 @@ x2, y2, score, class. Indices and classes count from 0.
 
 ## dataframe
 
+Package `dataframe`: install it once with `qbit install dataframe`.
+
 <!-- docs-test: output -->
+<!-- docs-test: package dataframe -->
 ```basic
 '$IMPORT:'dataframe'
+'$IMPORT:'dfai'
 DEFLNG A-Z
 nl$ = CHR$(10)
 df = DF_ParseCSV("name,age,city,salary" + nl$ + "Ann,34,Bangkok,50000" + nl$ + "Bob,28,Phuket,42000" + nl$ + "Cat,,Bangkok,61000.5" + nl$ + "Dan,45,Bangkok," + nl$)
@@ -1097,8 +1118,8 @@ Tensor_Print DF_ToTensor(DF_DropNA(df), "age, salary")
 
 A data frame is a table of named columns, like a pandas `DataFrame`: load a
 CSV file, clean and explore it, and turn the numbers into tensors for `ml`
-and `nn`. A column holds numbers (missing values are NaN) or text (missing
-values are empty). A frame is a LONG handle. Every function returns a new
+and `nn` (with the `dfai` module of the `mlkit` package). A column holds
+numbers (missing values are NaN) or text (missing values are empty). A frame is a LONG handle. Every function returns a new
 frame and leaves its input alone; only `DF_Set` and `DF_SetText` change a
 cell in place. A filtered or sorted frame keeps its row numbers, as pandas
 does (`DF_ResetIndex` starts again at 0). A column of whole numbers prints
@@ -1123,7 +1144,7 @@ false (`<>` is true).
   pandas computes them).
 - Columns and rows: `DF_Select(df, cols$)`, `DF_Drop`,
   `DF_Rename(df, old$, new$)`, `DF_Filter(df, condition$)`,
-  `DF_Where(df, maskTensor)`, `DF_Sort(df, "dept, age desc"[, descending])`
+  `DF_WhereValues(df, mask$)`, `DF_Sort(df, "dept, age desc"[, descending])`
   (missing values last, ties keep their order), `DF_DropDuplicates`.
 - Statistics: `DF_GroupBy(df, keys$, aggs$)` with `"col:func"` items (`sum
   mean count size min max std median first nunique`; columns named
@@ -1131,18 +1152,28 @@ false (`<>` is true).
 - Missing values and types: `DF_FillNA(df, how$[, cols$])` (`"mean"`,
   `"median"`, `"mode"` or a value), `DF_DropNA(df[, cols$])`,
   `DF_AsType(df, col$, "number" | "text" | "coerce")`.
-- New columns and tensors: `DF_Compute(df, newCol$, expr$)`,
-  `DF_SetColumn(df, col$, tensor)`, `DF_Column(df, col$)`,
-  `DF_ToTensor(df[, cols$])`, `DF_FromTensor(t[, names$])`,
+- New columns and numbers as text: `DF_Compute(df, newCol$, expr$)`,
+  `DF_SetColumnValues(df, col$, values$)`, `DF_ColumnValues$(df, col$)`,
+  `DF_Values$(df[, cols$])`, `DF_FromValues(values$[, names$])` (the shape on
+  the first line, `"20, 3"`, then one row per line, values split by commas,
+  `NaN` for a missing value),
   `DF_GetDummies(df[, cols$[, dropFirst]])` (one-hot `col_value`),
   `DF_LabelEncode(df, col$)` (class names from `DF_Classes$`).
 - Combine: `DF_Merge(a, b, on$[, how$])` (`"inner"`, `"left"`, `"outer"`;
   missing keys never match), `DF_Concat(a, b)`.
 - Cells: `DF_Get#(df, row, col$)`, `DF_GetText$`, `DF_IsNA`,
   `DF_Set df, row, col$, value`, `DF_SetText` (rows count from 0).
-- `DF_Copy`, `DF_ResetIndex(df[, keep])`, `DF_Free`.
+- `DF_Copy`, `DF_ResetIndex(df[, keep])`, `DF_Free`. Errors stop the program;
+  `DF_Strict 0` makes failed calls return 0 and set `LastError` instead.
+- Tensors (module `dfai` of the `mlkit` package, which imports `tensor` and
+  `dataframe`): `DF_ToTensor(df[, cols$])`, `DF_FromTensor(t[, names$])`,
+  `DF_Column(df, col$)`, `DF_SetColumn(df, col$, tensor)`,
+  `DF_Where(df, maskTensor)`. The numbers travel as text, so every value is
+  kept.
 
 ## onnx
+
+Package `mlkit`: install it once with `qbit install mlkit`.
 
 Train in Python, run in BASIC. Export the model from PyTorch:
 
@@ -1206,7 +1237,10 @@ outputs are read.
 
 ## llm
 
+Package `mlkit`: install it once with `qbit install mlkit`.
+
 <!-- docs-test: output -->
+<!-- docs-test: package mlkit -->
 ```basic
 '$IMPORT:'llm'
 DEFLNG A-Z
@@ -1295,7 +1329,7 @@ Models it loads:
 | Gemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text` | Gemma 2B and 7B, Gemma 2, Gemma 3; Gemma 3 4B and larger also see pictures (`bot.Image`): a folder holds that part itself, a GGUF keeps it in its own `mmproj` file loaded with `mmproj=file` |
 | Phi-3 | `phi3` | Phi-3, Phi-3.5 mini |
 | DeepSeek | `deepseek_v2`, `deepseek_v3` (GGUF: `deepseek2`) | DeepSeek-V2-Lite, DeepSeek-V3 |
-| Falcon | `falcon` | Falcon 7B, 40B and 180B, falcon-rw (ALiBi positions; it cannot be trained yet) |
+| Falcon | `falcon` | Falcon 7B, 40B and 180B, falcon-rw (ALiBi positions) |
 | Mamba | `mamba`, `falcon_mamba`, `mamba2` (GGUF: `mamba`, `mamba2`) | Mamba 1 and 2, FalconMamba; they cannot be trained yet |
 | RWKV | `rwkv` | RWKV-4 (Hugging Face folders only; llama.cpp has no RWKV-4); they cannot be trained yet |
 | T5 | `t5` (GGUF: `t5`) | T5, T5 v1.1 and Flan-T5 with their SentencePiece Unigram tokenizer; the prompt is the bot's latest message alone (no chat format, no earlier turns); they cannot be trained or take an adapter yet |
@@ -1318,6 +1352,8 @@ PRINT LLM_Generate$(m, 0, "The meaning of life is", 40, 0.7, 50, 0.9)
 ```
 
 ## ai
+
+Package `mlkit`: install it once with `qbit install mlkit`.
 
 <!-- docs-test: skip needs an API key or a model download -->
 ```basic
@@ -1396,7 +1432,7 @@ tool request. Asking a new question without giving results tells the AI that
 the program gave none. Works with Anthropic, OpenAI (and the services like
 it), Gemini, and local models whose chat template takes tools, such as Qwen 2.5
 and Llama 3.1; others answer `this model was not trained to call tools`. See
-[`ai_tools.bas`](../../../examples/stdlib/ai_tools.bas) for a whole program.
+[`ai_tools.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_tools.bas) for a whole program.
 
 ### Serving a local model to other programs
 
@@ -1462,4 +1498,4 @@ and `gate_up_proj`, as PEFT does, and Falcon's on its joined `query_key_value`, 
 warns when the training looks too big for the free memory, and for models
 over about 1.5 billion parameters, which train very slowly on a CPU. Online
 services answer `only models on this computer can be trained`. See
-[`ai_teach.bas`](../../../examples/stdlib/ai_teach.bas).
+[`ai_teach.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_teach.bas).

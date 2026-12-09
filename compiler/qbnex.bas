@@ -741,6 +741,10 @@ DIM SHARED stdlibImportOrigins AS STRING, stdlibOriginNow AS STRING 'imports.bas
 DIM SHARED stdlibHideLastFile AS STRING, stdlibHideLastIs AS INTEGER, stdlibHideScanned AS STRING, stdlibHideProcs AS STRING
 DIM SHARED stdlibHideAtFile AS STRING, stdlibHideAtFrom AS LONG, stdlibHideAtTo AS LONG, stdlibHideAtNames AS STRING
 DIM SHARED stdlibReservedHit AS STRING, stdlibGlobalNames AS STRING
+'installed packages (imports.bas): the ones the program imports (@name<TAB>version@...), the
+'ones it can import (name<TAB>version lines, worked out once a pass) and the qbnex.lock used
+DIM SHARED stdlibPackagesUsed AS STRING, stdlibPackagesActive AS STRING, stdlibPackageLock AS STRING, stdlibPackageFiles AS STRING
+DIM SHARED stdlibPackagesReady AS INTEGER
 DIM SHARED includeOnceFiles AS STRING 'imports.bas: the files that have $INCLUDEONCE, included once
 DIM SHARED defFnBodyText AS STRING 'FUNCTIONs made from single-line DEF FN (deffn.bas)
 DIM SHARED defFnDimTypes AS STRING 'deffn.bas: |NAME=TYPE| of the module's DIM name AS type

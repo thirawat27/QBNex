@@ -21,6 +21,7 @@ rem   QBNEX_STAGE1_ARGS   extra arguments for stage0 when building qb.exe
 rem   QBNEX_SKIP_SELFHOST 1 = stop after qb-stage0.exe
 rem   QBNEX_KEEP_STAGE0   1 = keep qb-stage0.exe
 rem   QBNEX_CI            1 = no pause at the end or after an error
+rem   QBNEX_SKIP_PACKAGES 1 = do not build qbit and the packages, nor install them
 
 setlocal enableextensions
 cd /d "%~dp0.."
@@ -172,11 +173,38 @@ if errorlevel 1 (
 )
 del /q "%TEMP%\qbnex_qir_smoke.bas" "%TEMP%\qbnex_qir_smoke.exe" >nul 2>nul
 
+rem The package manager qbit goes next to qb.exe. The packages mlkit and dataframe live
+rem in their own repositories; qbit installs them from the registry when it can (a
+rem machine without internet gets a note). QBNEX_SKIP_PACKAGES=1 or QBNEX_CI=1 skips
+rem that step.
+where cargo >nul 2>nul
+if errorlevel 1 (
+    echo Note: cargo was not found, so qbit was not built.
+    goto packagesdone
+)
+echo Building the package manager 'qbit'
+cargo build --release --locked -p qb-qbit --target-dir target
+if errorlevel 1 (
+    echo Error: failed to build qbit.
+    goto fail
+)
+copy /y target\release\qbit.exe qbit.exe >nul
+if errorlevel 1 (
+    echo Error: cannot copy qbit.exe; it is probably still running.
+    goto fail
+)
+if "%QBNEX_SKIP_PACKAGES%"=="1" goto packagesdone
+if "%QBNEX_CI%"=="1" goto packagesdone
+.\qbit.exe install mlkit dataframe --quiet
+if errorlevel 1 echo Note: the packages mlkit and dataframe were not installed; run  qbit install mlkit dataframe  later.
+:packagesdone
+
 if not "%QBNEX_KEEP_STAGE0%"=="1" del /q qb-stage0.exe >nul 2>nul
 echo.
 echo QBNex CLI compiler is ready
 echo   qb yourfile.bas
 echo   qbnex yourfile.bas
+if not "%QBNEX_SKIP_PACKAGES%"=="1" echo   qbit install ^<package^>
 if not "%QBNEX_CI%"=="1" pause
 endlocal
 exit /b 0

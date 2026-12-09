@@ -1,0 +1,100 @@
+# Adds the new releases of every package to index/ and rewrites packages.txt: after
+# a merge, every few hours, and by hand. The index only grows: a version already in
+# it never changes, and a release file that changed afterwards is reported.
+name: refresh
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sources/**"
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "Only this package (empty: all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+env:
+  QBIT_REPO: thirawat27/QBNex
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # actions/checkout cannot fetch a SHA-256 repository (this one is), so git does it
+      - name: Get the repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q origin "+refs/heads/main:refs/remotes/origin/main"
+          git checkout -q -B main origin/main
+
+      - name: Get qbit
+        id: qbit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/qbit"
+          # the QBNex releases carry qbit from the one after 2.2.0 on; until then there is nothing to do
+          if ! gh release download --repo "$QBIT_REPO" --pattern 'qbit-*-linux-x64.zip' --dir "$RUNNER_TEMP/qbit"; then
+            echo "::notice::The newest release of $QBIT_REPO has no qbit yet; the index is left as it is."
+            echo "ready=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=1" >> "$GITHUB_OUTPUT"
+          unzip -q "$RUNNER_TEMP"/qbit/qbit-*-linux-x64.zip -d "$RUNNER_TEMP/qbit"
+          chmod +x "$RUNNER_TEMP/qbit/qbit"
+          echo "$RUNNER_TEMP/qbit" >> "$GITHUB_PATH"
+
+      - name: Refresh the index
+        id: refresh
+        if: steps.qbit.outputs.ready == '1'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NAME: ${{ inputs.name }}
+        run: |
+          set +e
+          if [ -n "$NAME" ]; then
+            qbit registry refresh . --name "$NAME" --report report.md > commit-msg.txt
+          else
+            qbit registry refresh . --report report.md > commit-msg.txt
+          fi
+          code=$?
+          set -e
+          cat report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          # 3: done, but some release files were refused or changed after they were indexed
+          if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then exit "$code"; fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          qbit registry verify .
+
+      - name: Commit
+        if: steps.qbit.outputs.ready == '1'
+        run: |
+          if [ -z "$(git status --porcelain -- index packages.txt)" ]; then
+            echo "Nothing new."
+            exit 0
+          fi
+          git config user.name "qbit-registry-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index packages.txt
+          git commit -F commit-msg.txt
+          git push origin main
+
+      - name: Warn about refused or changed release files
+        if: steps.refresh.outputs.code == '3'
+        run: |
+          echo "::warning::Some release files were refused or changed after they were indexed; see the job summary."
+          exit 1

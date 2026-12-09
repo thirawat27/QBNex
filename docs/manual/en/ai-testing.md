@@ -7,8 +7,12 @@ whether it works everywhere.
 
 ## 1. Run the self-check
 
+Install the package (`qbit install mlkit`), download
+[`ai_selfcheck.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_selfcheck.bas)
+from the examples of mlkit, then:
+
 ```bash
-qb examples/stdlib/ai_selfcheck.bas -o ai_selfcheck
+qb ai_selfcheck.bas -o ai_selfcheck
 ./ai_selfcheck
 ```
 
@@ -21,9 +25,9 @@ expected; what matters is PASS or FAIL.
 
 | Program | Needs | Look for |
 | --- | --- | --- |
-| [`ai_gpu_train.bas`](../../../examples/stdlib/ai_gpu_train.bas) | nothing | the same loss and accuracy on `cpu` and `gpu` |
-| [`ai_gpt2_hf.bas`](../../../examples/stdlib/ai_gpt2_hf.bas) | GPT-2 small from huggingface.co/openai-community/gpt2 | the text starts "The meaning of life is not the same as the meaning of death." |
-| [`ai_yolo_detect.bas`](../../../examples/stdlib/ai_yolo_detect.bas) | `yolov8n.onnx` (`pip install ultralytics`, then `yolo export model=yolov8n.pt format=onnx`) and a photo | the same objects `yolo predict model=yolov8n.onnx source=photo.jpg` finds |
+| [`ai_gpu_train.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_gpu_train.bas) | nothing | the same loss and accuracy on `cpu` and `gpu` |
+| [`ai_gpt2_hf.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_gpt2_hf.bas) | GPT-2 small from huggingface.co/openai-community/gpt2 | the text starts "The meaning of life is not the same as the meaning of death." |
+| [`ai_yolo_detect.bas`](https://github.com/thirawat27/mlkit/blob/main/examples/ai_yolo_detect.bas) | `yolov8n.onnx` (`pip install ultralytics`, then `yolo export model=yolov8n.pt format=onnx`) and a photo | the same objects `yolo predict model=yolov8n.onnx source=photo.jpg` finds |
 
 ## 3. Send the result
 

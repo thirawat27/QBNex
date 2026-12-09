@@ -17,6 +17,7 @@ installed one. คู่มือนี้อธิบาย QBNex รุ่น�
 | [The `qb` / `qbnex` commands](en/commands.md) | [คำสั่ง `qb` / `qbnex`](th/commands.md) |
 | [Language extensions](en/language.md) | [ส่วนขยายของภาษา](th/language.md) |
 | [Standard library](en/stdlib.md) | [ไลบรารีมาตรฐาน](th/stdlib.md) |
+| [Packages and qbit](en/packages.md) | [Package และ qbit](th/packages.md) |
 | [Helping test the AI library](en/ai-testing.md) | [ช่วยทดสอบไลบรารี AI](th/ai-testing.md) |
 | [Graphics and 3D](en/graphics-3d.md) | [กราฟิกและ 3 มิติ](th/graphics-3d.md) |
 | [Web (WebAssembly) build](en/web.md) | [รันบนเว็บ (WebAssembly)](th/web.md) |

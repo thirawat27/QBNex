@@ -1,9 +1,0 @@
- 3  120  cab b
-context 8 
-loss fell: -1 
-greedy: abcabc
-logits (1, 3, 3)
-reloaded: abcabc
-bpe vocab 269 
-tokens 3  round trip: -1 
-end token 268  not one token-1 
