@@ -23,17 +23,29 @@ $OwnedPrefixes = @('area: ', 'size: ')
 
 # Paths are -like wildcards, where * also matches "/". A file can earn several
 # labels; Exclude takes a path back out of one rule.
+#
+# A broad label (compiler, runtime, tools, ci) says which layer a change is in; a
+# narrow one (stdlib, gpu, lsp, installer, docker, release, bot) names the part
+# inside it, so a reviewer can filter for the piece they own.
 $Rules = @(
     @{ Label = 'area: compiler';     Color = 'd93f0b'; Description = 'The self-hosted compiler and its Rust crates'; Paths = @('compiler/*', 'crates/compiler/*') }
+    @{ Label = 'area: stdlib';       Color = 'f29513'; Description = 'The standard library modules the compiler ships'; Paths = @('compiler/stdlib/*') }
     @{ Label = 'area: bootstrap';    Color = 'b60205'; Description = 'bootstrap/qbnex.qir, the seed build of the compiler'; Paths = @('bootstrap/*') }
     @{ Label = 'area: runtime';      Color = '0e8a16'; Description = 'The runtime library programs link against'; Paths = @('crates/runtime/*') }
-    @{ Label = 'area: engine';       Color = '006b75'; Description = 'The VM and native code engine'; Paths = @('crates/engine/*') }
-    @{ Label = 'area: web';          Color = '5319e7'; Description = 'The WebAssembly runtime and web packer'; Paths = @('crates/web/*', 'crates/tools/web-pack/*') }
+    @{ Label = 'area: gpu';          Color = '7057ff'; Description = 'GPU drawing and compute in the runtime'; Paths = @('crates/runtime/gpu/*', 'crates/runtime/ml/*') }
+    @{ Label = 'area: engine';       Color = '006b75'; Description = 'The VM, the JIT and native executables'; Paths = @('crates/engine/*') }
+    @{ Label = 'area: web';          Color = '5319e7'; Description = 'The WebAssembly runtime and web packer'; Paths = @('crates/web/*', 'crates/tools/web-pack/*', '.github/scripts/build_web_wasm.sh') }
     @{ Label = 'area: compat';       Color = 'c5def5'; Description = 'QB64 and QBasic compatibility'; Paths = @('crates/compat/*') }
     @{ Label = 'area: tools';        Color = 'bfdadc'; Description = 'Developer tools, build scripts and repository settings'; Paths = @('crates/tools/*', 'scripts/*', 'qb.cmd', 'qbnex.cmd', '.gitignore', '.gitattributes', '.editorconfig') }
-    @{ Label = 'area: extension';    Color = '1d76db'; Description = 'The VS Code extension'; Paths = @('packaging/vscode/*', 'crates/compiler/syntax/*') }
-    @{ Label = 'area: packaging';    Color = 'fbca04'; Description = 'Installers, Docker images and release bundles'; Paths = @('packaging/*', 'docker/*', 'dist/*', '.dockerignore'); Exclude = @('packaging/vscode/*') }
+    @{ Label = 'area: lsp';          Color = 'bfd4f2'; Description = 'The language server, debug adapter and formatter'; Paths = @('crates/tools/lsp/*', 'crates/tools/dap/*', 'crates/tools/fmt/*') }
+    @{ Label = 'area: installer';    Color = 'fef2c0'; Description = 'The installer and the self-updater'; Paths = @('crates/tools/setup/*', 'crates/tools/update/*', '.github/scripts/installer_check*') }
+    @{ Label = 'area: extension';    Color = '1d76db'; Description = 'The VS Code extension'; Paths = @('packaging/vscode/*', 'crates/compiler/syntax/*', '.github/workflows/extension*') }
+    @{ Label = 'area: docker';       Color = '0db7ed'; Description = 'Docker images and their workflow'; Paths = @('docker/*', '*Dockerfile*', '*docker-compose*', '.dockerignore', '.github/workflows/docker.yml') }
+    @{ Label = 'area: release';      Color = 'fbca04'; Description = 'Release builds, bundles, AppImage and release notes'
+       Paths = @('packaging/*', 'dist/*', 'CHANGELOG.md', '.github/workflows/release.yml', '.github/scripts/appimage*', '.github/scripts/portable_bundle*', '.github/scripts/release_notes*')
+       Exclude = @('packaging/vscode/*') }
     @{ Label = 'area: ci';           Color = '000000'; Description = 'GitHub workflows and the repository bot'; Paths = @('.github/*'); Exclude = @('.github/dependabot.yml') }
+    @{ Label = 'area: bot';          Color = 'ededed'; Description = 'The repository bot'; Paths = @('.github/workflows/bot.yml', '.github/scripts/bot_*') }
     @{ Label = 'area: tests';        Color = 'e4e669'; Description = 'Conformance, smoke and documentation tests'; Paths = @('tests/*') }
     @{ Label = 'area: examples';     Color = 'f9d0c4'; Description = 'Example programs'; Paths = @('examples/*') }
     @{ Label = 'area: assets';       Color = 'fef2c0'; Description = 'Logos, icons and screenshots'; Paths = @('assets/*') }
@@ -44,7 +56,7 @@ $Rules = @(
        Exclude = @('crates/tools/qbit/templates/*') }
     @{ Label = 'area: legal';        Color = 'd4c5f9'; Description = 'Licenses, notices and contributor terms'
        Paths = @('LICENSE*', 'NOTICE*', 'CLA.md', 'TRADEMARKS.md', 'licenses/*') }
-    @{ Label = 'area: docs';         Color = '0075ca'; Description = 'The manual, README files and the changelog'; Paths = @('docs/*', '*.md'); Exclude = @('CLA.md', 'TRADEMARKS.md') }
+    @{ Label = 'area: docs';         Color = '0075ca'; Description = 'The manual, README files and the changelog'; Paths = @('docs/*', '*.md', '.github/workflows/docs.yml'); Exclude = @('CLA.md', 'TRADEMARKS.md') }
 )
 
 # Changed lines, not counting files that tools write, decide the size label.
