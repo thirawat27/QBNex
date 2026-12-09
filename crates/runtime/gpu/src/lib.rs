@@ -114,6 +114,14 @@ fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue, Arc<Ato
             eprintln!("qb-gpu: {}", what.trim_end());
         }
     }));
+    // A lost device (driver reset or crash, GPU removed, the device destroyed)
+    // runs nothing more: the holder falls back to software as for an error.
+    let lost = failed.clone();
+    device.set_device_lost_callback(move |reason, message| {
+        if !lost.swap(true, Ordering::SeqCst) && reason != wgpu::DeviceLostReason::Destroyed {
+            eprintln!("qb-gpu: device lost: {}", message.trim_end());
+        }
+    });
     Ok((device, queue, failed))
 }
 

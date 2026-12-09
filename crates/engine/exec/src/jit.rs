@@ -459,6 +459,9 @@ struct Lower<'a> {
     konst: Vec<bool>,
     /// register classes of every function (callees' parameters)
     all_cls: &'a [Vec<Class>],
+    /// A broken assumption of the lowering (see [`Lower::fail`]): the module is not
+    /// compiled and the VM runs everything, instead of the whole process aborting.
+    fail: Option<String>,
 }
 
 fn ty_of(c: Class) -> Ty {
@@ -469,6 +472,11 @@ fn ty_of(c: Class) -> Ty {
 }
 
 impl Lower<'_> {
+    /// Records that `what` broke an assumption of the lowering (the first one wins).
+    fn fail(&mut self, pc: u32, what: &str) {
+        self.fail.get_or_insert_with(|| format!("pc {pc}: {what}"));
+    }
+
     fn tmp(&mut self, c: Class) -> u32 {
         self.cls.push(c);
         self.slots.push(ty_of(c));
@@ -673,13 +681,17 @@ impl Lower<'_> {
                 bc::Slot::R(_) => {
                     // a reference to SHARED variable g is the number g (`vm.rs` REF_TABLE);
                     // main keeps g in a register: it goes to memory for the call, and back
-                    let bc::Arg::Ref(p) = *a else { unreachable!("checked by call_args_native") };
-                    let g = match self.m.places[p as usize] {
-                        bc::Place::NG(g, _) => g,
-                        // (main's own registers are the module-level variables)
-                        bc::Place::N(r, _) if self.is_main() => r,
-                        _ => unreachable!("checked by call_args_native"),
+                    let g = match *a {
+                        bc::Arg::Ref(p) => match self.m.places[p as usize] {
+                            bc::Place::NG(g, _) => Some(g),
+                            // (main's own registers are the module-level variables)
+                            bc::Place::N(r, _) if self.is_main() => Some(r),
+                            _ => None,
+                        },
+                        _ => None,
                     };
+                    // `call_args_native` let only these through
+                    let Some(g) = g else { return self.fail(pc, "BYREF argument of a native call") };
                     if self.is_main() {
                         self.insts.push(Inst::GStore { slot: g, src: g });
                         after.push(Inst::GLoad { dst: g, slot: g });
@@ -687,7 +699,7 @@ impl Lower<'_> {
                     args.push(mir::Arg::Val(self.konst_i(i64::from(g))));
                     continue;
                 }
-                _ => unreachable!("numeric callee"),
+                _ => return self.fail(pc, "parameter of a native callee"),
             };
             let pc_cls = ccls[ps as usize];
             match *a {
@@ -718,15 +730,16 @@ impl Lower<'_> {
                         back.push((ps, d));
                         let v = self.get(d, gc);
                         // `get` emitted its bitcast now; it must run after the call.
-                        if v != d {
-                            let bc_inst = self.insts.pop().expect("bitcast");
+                        if v != d
+                            && let Some(bc_inst) = self.insts.pop()
+                        {
                             after.push(bc_inst);
                         }
                         after.push(Inst::GStore { slot: g, src: v });
                     }
-                    _ => unreachable!("checked by call_args_native"),
+                    _ => return self.fail(pc, "argument of a native call"),
                 },
-                _ => unreachable!("checked by call_args_native"),
+                _ => return self.fail(pc, "argument of a native call"),
             }
         }
         let dst = match (cd.dest, callee.ret) {
@@ -740,7 +753,7 @@ impl Lower<'_> {
             }
             _ => None,
         };
-        let func = self.natcall[f as usize].expect("native callee");
+        let Some(func) = self.natcall[f as usize] else { return self.fail(pc, "callee has no native version") };
         self.insts.push(Inst::Call { func, args, dst, pc, back });
         self.insts.extend(after);
     }
@@ -893,9 +906,8 @@ impl Lower<'_> {
                 }
                 self.put(d, dd);
             }
-            LdE1 { d, a, i } | StE1 { a, i, s: d } if self.elem_ty(a).is_some() => {
+            LdE1 { d, a, i } | StE1 { a, i, s: d } if let Some(et) = self.elem_ty(a) => {
                 let load = matches!(ins, LdE1 { .. });
-                let et = self.elem_ty(a).expect("numeric");
                 let c = if et.is_float() { Class::Float } else { Class::Int };
                 self.insts.push(Inst::At { pc });
                 let ir = self.get(i, Class::Int);
@@ -940,9 +952,8 @@ impl Lower<'_> {
                 self.insts.push(Inst::MAddr { dst: dd, desc, idx, idx2, slow });
                 self.put(d, dd);
             }
-            LdE { d, a, i, n: 2 } | StE { a, i, n: 2, s: d } if self.elem_ty(a).is_some() => {
+            LdE { d, a, i, n: 2 } | StE { a, i, n: 2, s: d } if let Some(et) = self.elem_ty(a) => {
                 let load = matches!(ins, LdE { .. });
-                let et = self.elem_ty(a).expect("numeric");
                 let c = if et.is_float() { Class::Float } else { Class::Int };
                 self.insts.push(Inst::At { pc });
                 let (ir, jr) = (self.get(i, Class::Int), self.get(i + 1, Class::Int));
@@ -1118,10 +1129,10 @@ fn main_shared(m: &bc::Module) -> Vec<u32> {
 }
 
 /// MIR of the whole program with the VM's host table.
-pub(crate) fn lower_full(m: &bc::Module, hosts: &Hosts) -> mir::Module {
-    let mut mm = lower(m, hosts.vm_op as *const () as usize, hosts.view_off);
-    mm.hosts = host_table(hosts);
-    mm
+pub(crate) fn lower_full(m: &bc::Module, hosts: &Hosts) -> Result<mir::Module, String> {
+    let mut mm = lower(m, hosts.vm_op as *const () as usize, hosts.view_off)?;
+    mm.hosts = host_rows();
+    Ok(mm)
 }
 
 /// Native image of program `m` for this executable (AOT).
@@ -1129,7 +1140,7 @@ pub(crate) fn build_image(m: &bc::Module, hosts: &Hosts) -> Result<Vec<u8>, Stri
     if !qb_jit::host_supported() {
         return Err("no native code generator for this machine".into());
     }
-    let mir = lower_full(m, hosts);
+    let mir = lower_full(m, hosts)?;
     let obj = qb_jit::aot::compile_object(&mir, qb_jit::Target::Host).map_err(|e| e.0)?;
     let img = qb_link::link(&obj).map_err(|e| e.to_string())?;
     let mut out = fingerprint(m, hosts).to_le_bytes().to_vec();
@@ -1143,47 +1154,22 @@ pub(crate) fn build_object(m: &bc::Module, src: &[u8], hosts: &Hosts) -> Result<
     if !qb_jit::host_supported() {
         return Err("no native code generator for this machine".into());
     }
-    let mir = lower_full(m, hosts);
+    let mir = lower_full(m, hosts)?;
     let names: Vec<String> = qb_jit::symbols(&mir).into_iter().map(|(n, _)| n).collect();
     for n in &names {
         // (the math libcalls come from libm, not from qb-native)
-        if !NATIVE_IMPORTS.contains(&n.as_str()) && !qb_jit::LIBCALL_SYMBOLS.contains(&n.as_str()) {
+        if !native_import(n) && !qb_jit::LIBCALL_SYMBOLS.contains(&n.as_str()) {
             return Err(format!("runtime symbol {n} is not exported by qb-native"));
         }
     }
     qb_jit::aot::compile_native_object(&mir, qb_jit::Target::Host, src, fingerprint(m, hosts)).map_err(|e| e.0)
 }
 
-/// Every runtime symbol native code may import; `native-syms` exports each
-/// (qb-jit `ctx.rs`, `vm.rs`). `qb_host_<i>` = index `i` of [`host_table`].
-pub(crate) const NATIVE_IMPORTS: &[&str] = &[
-    "qb_jit_qbr_f64",
-    "qb_jit_pow_f32",
-    "qb_jit_pow_f64",
-    "qb_jit_zero_slots",
-    "qb_jit_chain_push",
-    "qb_host_0",
-    "qb_host_1",
-    "qb_host_2",
-    "qb_host_3",
-    "qb_host_4",
-    "qb_host_5",
-    "qb_host_6",
-    "qb_host_7",
-    "qb_host_8",
-    "qb_host_9",
-    "qb_host_10",
-    "qb_host_11",
-    "qb_host_12",
-    "qb_host_13",
-    "qb_host_14",
-    "qb_host_15",
-    "qb_host_16",
-    "qb_host_17",
-    "qb_host_18",
-    "qb_host_19",
-    "qb_vm_op",
-];
+/// Whether `name` is a runtime symbol native code may import; `native-syms`
+/// exports each (qb-jit `ctx.rs`, `host_abi!`, `vm.rs`).
+fn native_import(name: &str) -> bool {
+    qb_jit::ctx::runtime_symbols().iter().any(|&(n, _)| n == name) || HOST_SYMBOLS.contains(&name) || name == qb_jit::ctx::SYM_VM_OP
+}
 
 /// Identifies the program and the runner layout an image was built for
 /// (addresses are not part of it: they are resolved by name at load time).
@@ -1205,11 +1191,15 @@ fn fingerprint(m: &bc::Module, hosts: &Hosts) -> u64 {
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
     env!("CARGO_PKG_VERSION").hash(&mut h);
     hosts.view_off.hash(&mut h);
+    // the context layout native code reads, and the host functions it calls by index
+    qb_jit::ctx::LAYOUT.hash(&mut h);
+    for f in host_rows() {
+        (f.sig.name, f.sig.params.len(), f.sig.ret.is_some(), f.sig.may_error).hash(&mut h);
+    }
     m.hash(&mut h);
     h.finish()
 }
 
-/// Lowers every function of `m`. `vm_op` = address of the VM step callback.
 /// Arguments a native call can pass: numbers and BYREF numeric variables; a
 /// reference parameter (`Slot::R`) only a module-level variable (`main`: the
 /// caller is the main module, whose registers are those variables).
@@ -1265,7 +1255,15 @@ fn native_callees(m: &bc::Module) -> Vec<bool> {
     }
 }
 
-pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> mir::Module {
+/// Registers of the parameters of `f` when they are all numeric (value or BYREF).
+fn num_params(f: &bc::Func) -> Option<Vec<u32>> {
+    f.params.iter().map(|p| if let bc::Slot::N(r) | bc::Slot::R(r) = *p { Some(r) } else { None }).collect()
+}
+
+/// MIR of every function of `m`; `vm_op` = address of the VM step callback.
+/// `Err`: the lowering met something it cannot
+/// express, and the VM runs the whole program.
+pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> Result<mir::Module, String> {
     let all_cls: Vec<Vec<Class>> = m.funcs.iter().map(|f| classes(m, f)).collect();
     let gcls = all_cls[0].clone();
     let simple = native_callees(m);
@@ -1318,10 +1316,12 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> mir::Module 
             natcall: &natcall,
             konst: constant_regs(m, fi),
             all_cls: &all_cls,
+            fail: None,
         };
         let mut blocks = Vec::new();
         if callver {
-            let params: Vec<u32> = f.params.iter().map(|p| if let bc::Slot::N(r) | bc::Slot::R(r) = *p { r } else { unreachable!() }).collect();
+            // (`native_callees` admits numeric parameters only)
+            let Some(params) = num_params(f) else { return Err(format!("{}: parameter of a native callee", f.name)) };
             for (r, &bits) in f.num_init.iter().enumerate() {
                 if bits != 0 && !params.contains(&(r as u32)) {
                     lw.raw_const(r as u32, bits);
@@ -1439,7 +1439,7 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> mir::Module 
         }
         let (params, ret) = if callver {
             (
-                f.params.iter().map(|p| if let bc::Slot::N(r) | bc::Slot::R(r) = *p { r } else { unreachable!() }).collect(),
+                num_params(f).ok_or_else(|| format!("{}: parameter of a native callee", f.name))?,
                 match f.ret {
                     Some((bc::Slot::N(r), _)) => Some(r),
                     _ => None,
@@ -1457,6 +1457,9 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> mir::Module 
                 || m.stmts.binary_search_by_key(&pc, |s| s.0).is_ok()
                 || m.code.get(pc as usize).is_some_and(exits)
         };
+        if let Some(e) = lw.fail {
+            return Err(format!("{}: {e}", f.name));
+        }
         let temps_from = blocks.iter().all(|b| !matches!(b.term, Term::Exit { pc } if !stmt(pc))).then_some(f.n_vars);
         funcs.push(mir::Func {
             name: if callver { format!("{}.call", f.name) } else { f.name.clone() },
@@ -1469,7 +1472,7 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> mir::Module 
         });
     }
     let globals = gcls.iter().map(|c| ty_of(*c)).collect();
-    mir::Module { funcs, hosts: vec![], globals, vm_op }
+    Ok(mir::Module { funcs, hosts: vec![], globals, vm_op })
 }
 
 // ---------------------------------------------------------------- tier state
@@ -1485,46 +1488,88 @@ pub(crate) const GOSUB_CAP: u32 = 1 << 14;
 /// Bottom marker: the VM still has GOSUB entries of this frame it must return through itself.
 pub(crate) const GOSUB_VM_BELOW: u32 = u32::MAX - 1;
 
-/// VM entry points native code calls.
+/// What native code needs from the VM besides the host functions of `host_abi!`.
 pub(crate) struct Hosts {
     pub vm_op: VmOpFn,
-    pub lde1: usize,
-    pub ste1: usize,
-    pub lde2: usize,
-    pub ste2: usize,
-    pub lde1g: usize,
-    pub cmps: usize,
-    pub ste1g: usize,
-    pub ldr: usize,
-    pub str_: usize,
-    pub aaddr1: usize,
-    pub aaddr2: usize,
-    pub lde2g: usize,
-    pub ste2g: usize,
     /// offset of the `ArrView` inside the VM's array object
     pub view_off: u32,
 }
 
-const H_LDE1: u32 = 0;
-const H_STE1: u32 = 1;
-const H_LDE2: u32 = 2;
-const H_STE2: u32 = 3;
-const H_LDE1G: u32 = 4;
-const H_STE1G: u32 = 5;
-const H_CMPS: u32 = 6;
-const H_LDR: u32 = 7;
-const H_STR: u32 = 8;
-const H_AADDR1: u32 = 9;
-const H_AADDR2: u32 = 10;
-const H_LDE2G: u32 = 11;
-const H_STE2G: u32 = 12;
-const H_XBIN: u32 = 13;
-const H_XHI: u32 = 14;
-const H_XCMP: u32 = 15;
-const H_XFROMI: u32 = 16;
-const H_XFROMF: u32 = 17;
-const H_XTOF: u32 = 18;
-const H_XTOI: u32 = 19;
+/// The host functions native code calls, written once. Each row gives the
+/// function's index (its place in `mir::Module::hosts`, checked against the row's
+/// position), the `H_` constant the lowering uses, the name, the `i64` parameters
+/// after the context, whether it returns an `i64`, whether it can raise an error,
+/// and the function. From the rows come the `H_` constants, `host_rows`, the
+/// import names [`HOST_SYMBOLS`] and, with feature `native-syms`, an exported
+/// `qb_host_<index>` for each, so the index, the import name and the export
+/// cannot drift apart.
+macro_rules! host_abi {
+    ($($idx:literal $h:ident $name:literal ($($p:ident),*) $(-> $ret:ident)?, may_error: $err:literal => $f:path;)*) => {
+        $(const $h: u32 = $idx;)*
+
+        // a row moved without renumbering would miswire every call after it
+        const _: () = {
+            let mut i = 0;
+            $(
+                assert!($idx == i, "host_abi rows must be numbered 0, 1, 2, ... in order");
+                i += 1;
+            )*
+            let _ = i;
+        };
+
+        /// `mir::Module::hosts` of every lowered module (index = host id).
+        fn host_rows() -> Vec<mir::HostFn> {
+            vec![$(mir::HostFn {
+                sig: mir::HostSig {
+                    name: $name.into(),
+                    params: vec![Ty::I64; <[&str]>::len(&[$(stringify!($p)),*])],
+                    ret: host_abi!(@ret $($ret)?),
+                    may_error: $err,
+                },
+                addr: $f as *const () as usize,
+            }),*]
+        }
+
+        /// Import name of every host function, by index.
+        pub(crate) const HOST_SYMBOLS: &[&str] = &[$(qb_jit::host_symbol!($idx)),*];
+
+        $(
+            #[cfg(feature = "native-syms")]
+            const _: () = {
+                #[unsafe(export_name = qb_jit::host_symbol!($idx))]
+                extern "C" fn host(ctx: *mut Ctx, $($p: i64),*) $(-> $ret)? {
+                    $f(ctx, $($p),*)
+                }
+            };
+        )*
+    };
+    (@ret i64) => { Some(Ty::I64) };
+    (@ret) => { None };
+}
+
+host_abi! {
+    0 H_LDE1 "lde1" (a, i) -> i64, may_error: true => crate::vm::jit_lde1;
+    1 H_STE1 "ste1" (a, i, v), may_error: true => crate::vm::jit_ste1;
+    2 H_LDE2 "lde2" (a, i, j) -> i64, may_error: true => crate::vm::jit_lde2;
+    3 H_STE2 "ste2" (a, i, j, v), may_error: true => crate::vm::jit_ste2;
+    4 H_LDE1G "lde1g" (a, i) -> i64, may_error: true => crate::vm::jit_lde1g;
+    5 H_STE1G "ste1g" (a, i, v), may_error: true => crate::vm::jit_ste1g;
+    6 H_CMPS "cmps" (c, a, b) -> i64, may_error: false => crate::vm::jit_cmps;
+    7 H_LDR "ldr" (t) -> i64, may_error: true => crate::vm::jit_ldr;
+    8 H_STR "str" (t, v), may_error: true => crate::vm::jit_str;
+    9 H_AADDR1 "aaddr1" (a, i) -> i64, may_error: true => crate::vm::jit_aaddr1;
+    10 H_AADDR2 "aaddr2" (a, i, j) -> i64, may_error: true => crate::vm::jit_aaddr2;
+    11 H_LDE2G "lde2g" (a, i, j) -> i64, may_error: true => crate::vm::jit_lde2g;
+    12 H_STE2G "ste2g" (a, i, j, v), may_error: true => crate::vm::jit_ste2g;
+    // _FLOAT arithmetic: only `^` can fail
+    13 H_XBIN "xbin" (op, am, ae, bm, be) -> i64, may_error: true => jit_xbin;
+    14 H_XHI "xhi" () -> i64, may_error: false => jit_xhi;
+    15 H_XCMP "xcmp" (code, am, ae, bm, be) -> i64, may_error: false => jit_xcmp;
+    16 H_XFROMI "xfromi" (v, unsigned) -> i64, may_error: false => jit_xfromi;
+    17 H_XFROMF "xfromf" (bits) -> i64, may_error: false => jit_xfromf;
+    18 H_XTOF "xtof" (m, se, f32) -> i64, may_error: false => jit_xtof;
+    19 H_XTOI "xtoi" (m, se, w, trunc) -> i64, may_error: false => jit_xtoi;
+}
 
 /// `Cmp` as the integer `jit_cmps` receives.
 pub(crate) fn cmp_code(c: Cmp) -> i64 {
@@ -1569,11 +1614,19 @@ fn x_out(x: qb_float80::F80) -> i64 {
 const X_WIDTHS: [W; 8] = [W::W16, W::W32, W::W64, W::W8, W::U8, W::U16, W::U32, W::U64];
 
 fn x_width_code(w: W) -> i64 {
-    X_WIDTHS.iter().position(|&x| x == w).expect("every width") as i64
+    match w {
+        W::W16 => 0,
+        W::W32 => 1,
+        W::W64 => 2,
+        W::W8 => 3,
+        W::U8 => 4,
+        W::U16 => 5,
+        W::U32 => 6,
+        W::U64 => 7,
+    }
 }
 
 /// `a op b` (op: Add, Sub, Mul, Div, Pow in that order); `^` can raise error 5.
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_13"))]
 extern "C" fn jit_xbin(ctx: *mut Ctx, op: i64, am: i64, ae: i64, bm: i64, be: i64) -> i64 {
     let (x, z) = (x_of(am, ae), x_of(bm, be));
     let v = match op {
@@ -1594,32 +1647,27 @@ extern "C" fn jit_xbin(ctx: *mut Ctx, op: i64, am: i64, ae: i64, bm: i64, be: i6
 }
 
 /// Sign and exponent of the last `_FLOAT` result.
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_14"))]
 extern "C" fn jit_xhi(_: *mut Ctx) -> i64 {
     X_HI.with(core::cell::Cell::get) as i64
 }
 
 /// `a c b` -> -1 / 0; `code` = `cmp_code` of the plain comparison, plus 8 when negated
 /// (a negated comparison is true on NaN), as the VM's `XCmp`.
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_15"))]
 extern "C" fn jit_xcmp(_: *mut Ctx, code: i64, am: i64, ae: i64, bm: i64, be: i64) -> i64 {
     let o = x_of(am, ae).compare(x_of(bm, be));
     let v = (code & 8 != 0) ^ cmp_of(code & 7).test_ordering(o);
     if v { -1 } else { 0 }
 }
 
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_16"))]
 extern "C" fn jit_xfromi(_: *mut Ctx, v: i64, unsigned: i64) -> i64 {
     x_out(if unsigned != 0 { qb_float80::F80::from_u64(v as u64) } else { qb_float80::F80::from_i64(v) })
 }
 
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_17"))]
 extern "C" fn jit_xfromf(_: *mut Ctx, bits: i64) -> i64 {
     x_out(qb_float80::F80::from_f64(f64::from_bits(bits as u64)))
 }
 
 /// To DOUBLE bits (SINGLE precision when `f32` is non-zero).
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_18"))]
 extern "C" fn jit_xtof(_: *mut Ctx, m: i64, se: i64, f32: i64) -> i64 {
     let x = x_of(m, se);
     let v = if f32 != 0 { f64::from(x.to_f32()) } else { x.to_f64() };
@@ -1627,46 +1675,8 @@ extern "C" fn jit_xtof(_: *mut Ctx, m: i64, se: i64, f32: i64) -> i64 {
 }
 
 /// To an integer of width `X_WIDTHS[w]`, rounded as QB (or toward zero), wrapped.
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_19"))]
 extern "C" fn jit_xtoi(_: *mut Ctx, m: i64, se: i64, w: i64, trunc: i64) -> i64 {
     X_WIDTHS[w as usize & 7].of_f80(x_of(m, se), trunc != 0)
-}
-
-fn host_table(h: &Hosts) -> Vec<mir::HostFn> {
-    let f = |name: &str, n: usize, ret: bool, addr: usize| mir::HostFn {
-        sig: mir::HostSig { name: name.into(), params: vec![Ty::I64; n], ret: ret.then_some(Ty::I64), may_error: true },
-        addr,
-    };
-    let pure = |name: &str, n: usize, addr: usize| mir::HostFn {
-        sig: mir::HostSig { name: name.into(), params: vec![Ty::I64; n], ret: Some(Ty::I64), may_error: false },
-        addr,
-    };
-    vec![
-        f("lde1", 2, true, h.lde1),
-        f("ste1", 3, false, h.ste1),
-        f("lde2", 3, true, h.lde2),
-        f("ste2", 4, false, h.ste2),
-        f("lde1g", 2, true, h.lde1g),
-        f("ste1g", 3, false, h.ste1g),
-        mir::HostFn {
-            sig: mir::HostSig { name: "cmps".into(), params: vec![Ty::I64; 3], ret: Some(Ty::I64), may_error: false },
-            addr: h.cmps,
-        },
-        f("ldr", 1, true, h.ldr),
-        f("str", 2, false, h.str_),
-        f("aaddr1", 2, true, h.aaddr1),
-        f("aaddr2", 3, true, h.aaddr2),
-        f("lde2g", 3, true, h.lde2g),
-        f("ste2g", 4, false, h.ste2g),
-        // _FLOAT arithmetic (jit_x*): only `^` can fail
-        f("xbin", 5, true, jit_xbin as *const () as usize),
-        pure("xhi", 0, jit_xhi as *const () as usize),
-        pure("xcmp", 5, jit_xcmp as *const () as usize),
-        pure("xfromi", 2, jit_xfromi as *const () as usize),
-        pure("xfromf", 1, jit_xfromf as *const () as usize),
-        pure("xtof", 3, jit_xtof as *const () as usize),
-        pure("xtoi", 4, jit_xtoi as *const () as usize),
-    ]
 }
 
 /// JIT state owned by a VM.
@@ -1713,10 +1723,11 @@ impl JitState {
     /// State running code compiled ahead of time (see [`build_image`]).
     pub(crate) fn from_image(m: &bc::Module, image: &[u8], hosts: &Hosts) -> Result<Box<JitState>, String> {
         let (fp, image) = image.split_at_checked(8).ok_or("truncated native image")?;
-        if u64::from_le_bytes(fp.try_into().expect("8 bytes")) != fingerprint(m, hosts) {
+        let fp: [u8; 8] = fp.try_into().map_err(|_| "truncated native image")?;
+        if u64::from_le_bytes(fp) != fingerprint(m, hosts) {
             return Err("native image was built for another program or runner".into());
         }
-        let mir = lower_full(m, hosts);
+        let mir = lower_full(m, hosts)?;
         let img = qb_link::Image::from_bytes(image).map_err(|e| e.to_string())?;
         let syms: std::collections::HashMap<String, usize> = qb_jit::symbols(&mir).into_iter().collect();
         let loaded = qb_link::load(&img, &|n| syms.get(n).copied()).map_err(|e| e.to_string())?;
@@ -1728,7 +1739,7 @@ impl JitState {
         }
         // SAFETY: as above; `loaded` owns the code memory.
         let code = unsafe { qb_jit::Compiled::from_loaded(fns, Box::new(loaded)) };
-        let mut st = JitState::new(m, Mode::Hot, 1).expect("hot mode");
+        let mut st = JitState::new(m, Mode::Hot, 1).ok_or("no native code generator for this machine")?;
         st.tier.preload(code);
         st.mir = Some(mir);
         Ok(st)
@@ -1746,14 +1757,14 @@ impl JitState {
         if fingerprint_of_object != fingerprint(m, hosts) {
             return Err("native code was built for another program or runtime".into());
         }
-        let mir = lower_full(m, hosts);
+        let mir = lower_full(m, hosts)?;
         if mir.funcs.len() != fns.len() {
             return Err("native code does not match this program".into());
         }
         // SAFETY: the functions were compiled from this program's MIR (same
         // fingerprint) and are part of this executable's code.
         let code = unsafe { qb_jit::Compiled::from_loaded(fns.to_vec(), Box::new(())) };
-        let mut st = JitState::new(m, Mode::Hot, 1).expect("hot mode");
+        let mut st = JitState::new(m, Mode::Hot, 1).ok_or("no native code generator for this machine")?;
         st.tier.preload(code);
         st.mir = Some(mir);
         Ok(st)
@@ -1789,12 +1800,12 @@ impl JitState {
     /// # Safety
     /// `np` is the VM's current window of the function containing `pc`,
     /// `globals` its module frame, `user` the VM that `cb` expects.
-    #[allow(clippy::too_many_arguments)]
     ///
     /// Takes the state as a raw pointer: native code calls back into the VM
     /// (`vm_op`), which reaches this state again (nested entries, the GOSUB
     /// stack), so no reference to it, to its context or to the compiled code
     /// is held while native code runs.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn enter(
         this: *mut JitState,
         pc: u32,
@@ -1811,15 +1822,18 @@ impl JitState {
             // SAFETY: caller contract (`this` is the VM's live state); this borrow ends
             // before native code runs
             let st = unsafe { &mut *this };
-            if st.mir.is_none() {
+            if st.mir.is_none() && st.tier.failure().is_none() {
                 // SAFETY: the bytecode module outlives the VM that owns this state.
-                st.mir = Some(lower_full(unsafe { &*st.bc }, hosts));
+                match lower_full(unsafe { &*st.bc }, hosts) {
+                    Ok(mir) => st.mir = Some(mir),
+                    Err(e) => st.tier.give_up(e),
+                }
             }
             if st.skip[pc as usize] {
                 return None;
             }
             let func = st.func_of(pc);
-            let mir = st.mir.as_ref().expect("lowered");
+            let mir = st.mir.as_ref()?;
             // (the compiled code stays until the state is dropped)
             let f = st.tier.tick(mir, func, pc)?.fns[func as usize];
             let ctx = &mut *st.ctx;
@@ -1844,7 +1858,9 @@ impl JitState {
             status::EVENT => Ok((ctx.exit_pc, true)),
             status::ERROR => Err((ctx.err, ctx.exit_pc)),
             status::END => Ok((u32::MAX, false)),
-            other => unreachable!("native status {other} from VM-lowered code"),
+            // no other status comes out of VM-lowered code; should a code generator bug
+            // make one, the program stops with an error instead of the process aborting
+            _ => Err((qb_runtime::error::code::INTERNAL_ERROR, ctx.exit_pc)),
         })
     }
 
@@ -1878,8 +1894,12 @@ impl JitState {
     /// Native call frames left behind by the last exit, outermost first:
     /// (VM function, its registers, pc of the CALL in the parent).
     pub(crate) fn take_frames(&mut self, vm_funcs: usize) -> Vec<(u32, Vec<u64>, u32)> {
-        let mir = self.mir.as_ref().expect("lowered");
         let ctx = &mut *self.ctx;
+        // (native code ran, so the module was lowered)
+        let Some(mir) = self.mir.as_ref() else {
+            ctx.chain.clear();
+            return Vec::new();
+        };
         if ctx.chain.is_empty() {
             return Vec::new();
         }

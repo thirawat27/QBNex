@@ -141,3 +141,14 @@ test('server starts and stops do not overlap', async () => {
     await last;
     assert.deepEqual(log, ['start begins', 'start ends', 'restart begins', 'restart ends']);
 });
+
+// A workspace's own settings must not pick the programs run or their arguments: a
+// repository someone clones could otherwise run anything on opening a file.
+test('settings that choose what runs are set per machine only', () => {
+    const pkg = require('../package.json');
+    const props = pkg.contributes.configuration.properties;
+    for (const key of ['qbnex.compilerPath', 'qbnex.compileArgs', 'qbnex.lsp.path', 'qbnex.dap.path']) {
+        assert.equal(props[key].scope, 'machine-overridable', key);
+        assert.ok(pkg.capabilities.untrustedWorkspaces.restrictedConfigurations.includes(key), key);
+    }
+});

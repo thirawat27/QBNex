@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "What qbit and qb-update share: HTTPS downloads checked by SHA-256, checksum lists, the progress line, yes/no questions and where this copy of QBNex lives."
+description = "What qbit and qb-update share: HTTPS downloads checked by SHA-256, signed checksum lists, release data, versions, the progress line, yes/no questions and where this copy of QBNex lives."
 publish = false
 
 [lib]
@@ -15,7 +15,10 @@ path = "src/lib.rs"
 default = ["http"]
 # The HTTPS client. The installer leaves it out: it shares only the plain-file helpers
 # (where an install lives, its manifest, the update-check cache) and never goes online.
-http = ["dep:ureq", "dep:rustls", "dep:rustls-rustcrypto"]
+http = ["tls", "dep:ureq"]
+# The TLS provider (src/tls): rustls on RustCrypto's pure-Rust crates. qb-ext uses it
+# without the client (default-features = false, features = ["tls"]).
+tls = ["dep:rustls", "dep:aes-gcm", "dep:chacha20poly1305", "dep:p256", "dep:p384", "dep:x25519-dalek", "dep:rsa", "dep:hmac", "dep:getrandom"]
 
 [dependencies]
 qb-paint = { path = "../paint" }
@@ -23,4 +26,21 @@ sha2 = "0.11.1"
 # HTTPS is rustls with the pure-Rust RustCrypto provider: no C or C++.
 ureq = { version = "3.5.1", optional = true, default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23.46", optional = true, default-features = false, features = ["std", "tls12", "logging"] }
-rustls-rustcrypto = { version = "0.1.0-pre.0", optional = true }
+# The TLS provider's cryptography (src/tls): all pure Rust, all stable releases.
+aes-gcm = { version = "0.11.1", optional = true, default-features = false, features = ["aes"] }
+chacha20poly1305 = { version = "0.11.0", optional = true, default-features = false }
+p256 = { version = "0.14.0", optional = true, default-features = false, features = ["alloc", "ecdsa", "ecdh", "pkcs8"] }
+p384 = { version = "0.14.0", optional = true, default-features = false, features = ["alloc", "ecdsa", "ecdh", "pkcs8"] }
+x25519-dalek = { version = "3.0.0", optional = true, default-features = false, features = ["zeroize"] }
+rsa = { version = "0.10.0", optional = true, default-features = false, features = ["encoding", "pkcs1v15"] }
+hmac = { version = "0.13.0", optional = true }
+getrandom = { version = "0.4.4", optional = true, features = ["sys_rng"] }
+# Ed25519: the release signature (src/sign.rs, always) and TLS's Ed25519 certificates.
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
+semver = "1.0.28"
+serde_json = "1.0.154"
+
+[dev-dependencies]
+# examples/release_signing.rs: the key pair's random seed (the TLS provider's own source
+# of randomness too).
+getrandom = "0.4.4"

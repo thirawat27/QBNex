@@ -626,11 +626,7 @@ mod imp {
         // the same folder however it is spelled (--dir ., another letter case)
         let inside = me.as_ref().and_then(|m| m.parent()).is_some_and(|p| p == dir || (p.canonicalize().ok().is_some() && p.canonicalize().ok() == dir.canonicalize().ok()));
         if let (true, Some(me)) = (inside, me) {
-            let cmd = format!(
-                "/c ping 127.0.0.1 -n 3 >nul & del /f /q {} & rmdir {}",
-                cmd_quoted(&me.to_string_lossy()),
-                cmd_quoted(&dir.to_string_lossy())
-            );
+            let cmd = remove_after_exit_command(&cmd_quoted(&me.to_string_lossy()), &cmd_quoted(&dir.to_string_lossy()));
             // the setup window has no console: the helper must not inherit its handles
             let null = std::process::Stdio::null;
             let _ = std::process::Command::new("cmd").raw_arg(cmd).creation_flags(CREATE_NO_WINDOW).stdin(null()).stdout(null()).stderr(null()).spawn();
@@ -639,9 +635,37 @@ mod imp {
         }
     }
 
+    /// How many seconds the helper keeps trying to delete the uninstaller, which Windows
+    /// frees once this process has exited (usually within the first second).
+    const REMOVE_TRIES: u32 = 10;
+
+    /// The `cmd /c` line that deletes `exe` (quoted) once it is free, then the folder
+    /// `dir` (quoted) when it is empty. `ping -n 2` is the pause of one second a
+    /// console-less `cmd` has (`timeout` needs a console); the loop stops trying as soon
+    /// as the file is gone.
+    fn remove_after_exit_command(exe: &str, dir: &str) -> String {
+        format!("/c (for /l %i in (1,1,{REMOVE_TRIES}) do @(if exist {exe} (ping 127.0.0.1 -n 2 >nul & del /f /q {exe} 2>nul))) & rmdir {dir}")
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// The helper waits for the file only while it is there, and deletes the folder
+        /// only after the loop.
+        #[test]
+        fn the_removal_helper_waits_for_the_uninstaller_to_exit() {
+            let dir = std::env::temp_dir().join(format!("qbnex-setup-rm-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let exe = dir.join("uninstall.exe");
+            std::fs::write(&exe, b"x").unwrap();
+            let line = remove_after_exit_command(&cmd_quoted(&exe.to_string_lossy()), &cmd_quoted(&dir.to_string_lossy()));
+            assert!(line.contains("(1,1,10)"), "{line}");
+            let status = std::process::Command::new("cmd").raw_arg(line).status().unwrap();
+            assert!(status.success() || !dir.exists());
+            assert!(!exe.exists(), "the file is deleted");
+            assert!(!dir.exists(), "the empty folder is removed");
+        }
 
         #[test]
         fn a_missing_value_is_none_and_an_unreadable_one_is_an_error() {

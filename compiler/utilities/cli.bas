@@ -101,7 +101,8 @@ SUB ShowCommandLineHelp
     HelpHead "Options:"
     HelpRow "<file>", "Source file to compile; without -o the executable"
     HelpRow "", "   is written next to it"
-    HelpRow "-o, --output <file>", "Write output executable to <file>"
+    HelpRow "-o, --output <file>", "Write output executable to <file> (on macOS a name"
+    HelpRow "", "   ending in .app makes an app bundle)"
     HelpRow "--run", "Run the program after a successful build (qb then"
     HelpRow "", "   exits with the program's exit code)"
     HelpRow "-- <arguments>", "Arguments for the program (COMMAND$); also runs it"
@@ -121,6 +122,8 @@ SUB ShowCommandLineHelp
     HelpRow "-s[:switch=true/false]", "View/edit compiler settings (-s lists them)"
     HelpRow "--emit-ir", "Write the program's QIR text instead of an executable"
     HelpRow "", "   (also when -o names a .qir file; for qb-web)"
+    HelpRow "--desktop-file", "Linux: also write <name>.desktop (and the $EXEICON"
+    HelpRow "", "   as <name>.png) next to the program"
     PRINT
     TuiColor 248: PRINT "One-letter switches can be run together: -wq is -w -q."
     TuiDefault
@@ -392,6 +395,7 @@ FUNCTION NormalizeCommandToken$ (token$)
     IF normalized = "--settings" THEN normalized = "-s"
     IF normalized = "--ir" THEN normalized = "-ir"
     IF normalized = "--emit-ir" THEN normalized = "-irtext"
+    IF normalized = "--desktop-file" THEN normalized = "-desktop"
 
     NormalizeCommandToken$ = normalized
 END FUNCTION
@@ -412,8 +416,13 @@ FUNCTION ActiveOptionsText$ (sep$)
     ActiveOptionsText$ = MID$(r$, LEN(sep$) + 1)
 END FUNCTION
 
-'one program argument for the shell: "..." on Windows (the quoting rules the tools'
-'C runtime and Rust read), '...' elsewhere
+'one program argument for the shell: "..." on Windows (the quoting rules the Rust
+'programs qb starts read), '...' elsewhere.
+'SHELL on Windows goes through cmd /c, which ends a quoted part at every " it sees and
+'ignores the \ before it: an argument a"&calc written as "a\"&calc" ran calc. A quote in
+'the argument is written as "" instead (Rust and the C runtime read "" inside quotes as
+'one "), so cmd sees the quote close and open again and the rest of the argument stays
+'between quotes, where & | < > ^ ( ) are plain characters.
 FUNCTION ShellArg$ (a$)
     DIM r$, k AS LONG, bs AS LONG, c$
     IF os$ <> "WIN" THEN ShellArg$ = QuotedFilename$(a$): EXIT FUNCTION
@@ -423,8 +432,8 @@ FUNCTION ShellArg$ (a$)
         IF c$ = "\" THEN
             bs = bs + 1
         ELSEIF c$ = CHR$(34) THEN
-            'backslashes before a quote are doubled, and the quote is escaped
-            r$ = r$ + STRING$(bs * 2 + 1, "\") + c$: bs = 0
+            'backslashes before a quote are doubled, and the quote is doubled
+            r$ = r$ + STRING$(bs * 2, "\") + c$ + c$: bs = 0
         ELSE
             r$ = r$ + STRING$(bs, "\") + c$: bs = 0
         END IF
@@ -460,31 +469,10 @@ END SUB
 'QBNex folder here (VerifyInternalFolderOrExit): the tool is looked up next to qb, then
 'in a cargo build of this checkout, then on the PATH.
 SUB RunToolSubcommand (sc$)
-    DIM tool$, pkg$, exe$, c$, d$, k AS LONG, rc AS LONG
+    DIM pkg$, exe$, c$, k AS LONG, rc AS LONG
     pkg$ = "qb-" + sc$
     IF sc$ = "web" THEN pkg$ = "qb-web-pack"
-    tool$ = pkg$
-    IF os$ = "WIN" THEN tool$ = tool$ + ".exe"
-    exe$ = ""
-    FOR k = 1 TO 3
-        SELECT CASE k
-        CASE 1: d$ = ""
-        CASE 2: d$ = "target" + pathsep$ + "release" + pathsep$
-        CASE 3: d$ = "target" + pathsep$ + "debug" + pathsep$
-        END SELECT
-        IF _FILEEXISTS(d$ + tool$) THEN exe$ = QBNexRoot$ + d$ + tool$: EXIT FOR
-    NEXT
-    'a checkout whose cargo builds into another folder (CARGO_TARGET_DIR): its tools are
-    'newer than an installed qb-fmt on the PATH
-    IF LEN(exe$) = 0 AND LEN(ENVIRON$("CARGO_TARGET_DIR")) THEN
-        d$ = ENVIRON$("CARGO_TARGET_DIR")
-        IF RIGHT$(d$, 1) <> pathsep$ AND RIGHT$(d$, 1) <> "/" THEN d$ = d$ + pathsep$
-        IF _FILEEXISTS(d$ + "release" + pathsep$ + tool$) THEN
-            exe$ = d$ + "release" + pathsep$ + tool$
-        ELSEIF _FILEEXISTS(d$ + "debug" + pathsep$ + tool$) THEN
-            exe$ = d$ + "debug" + pathsep$ + tool$
-        END IF
-    END IF
+    exe$ = FindTool$(pkg$)
     IF LEN(exe$) THEN c$ = ShellArg$(exe$) ELSE c$ = ShellArg$(pkg$)
     FOR k = 2 TO _COMMANDCOUNT
         c$ = c$ + " " + ShellArg$(COMMAND$(k))
@@ -504,6 +492,32 @@ SUB RunToolSubcommand (sc$)
     END IF
     SYSTEM rc
 END SUB
+
+'the full name of tool pkg$ (qb-fmt, qb-update, ...; .exe added on Windows): next to qb,
+'then in a cargo build of this checkout (target/release, target/debug, then
+'CARGO_TARGET_DIR, whose tools are newer than an installed one on the PATH); "" when it
+'is in none of them. The current directory is the QBNex folder (VerifyInternalFolderOrExit).
+FUNCTION FindTool$ (pkg$)
+    DIM tool$, d$, k AS LONG
+    tool$ = pkg$
+    IF os$ = "WIN" THEN tool$ = tool$ + ".exe"
+    FOR k = 1 TO 3
+        SELECT CASE k
+        CASE 1: d$ = ""
+        CASE 2: d$ = "target" + pathsep$ + "release" + pathsep$
+        CASE 3: d$ = "target" + pathsep$ + "debug" + pathsep$
+        END SELECT
+        IF _FILEEXISTS(d$ + tool$) THEN FindTool$ = QBNexRoot$ + d$ + tool$: EXIT FUNCTION
+    NEXT
+    d$ = ENVIRON$("CARGO_TARGET_DIR")
+    IF LEN(d$) = 0 THEN EXIT FUNCTION
+    IF RIGHT$(d$, 1) <> pathsep$ AND RIGHT$(d$, 1) <> "/" THEN d$ = d$ + pathsep$
+    IF _FILEEXISTS(d$ + "release" + pathsep$ + tool$) THEN
+        FindTool$ = d$ + "release" + pathsep$ + tool$
+    ELSEIF _FILEEXISTS(d$ + "debug" + pathsep$ + tool$) THEN
+        FindTool$ = d$ + "debug" + pathsep$ + tool$
+    END IF
+END FUNCTION
 
 'the checkupdates setting: true unless the settings file says false (a missing value is
 'true, and reading it writes nothing)
@@ -530,7 +544,7 @@ END FUNCTION
 'qb-update --refresh in the background without waiting for it. Nothing is shown for -q,
 'CI, output that is not a terminal, qb run, or -s:checkupdates=false.
 SUB ShowUpdateNotice
-    DIM f$, fh AS LONG, ln$, p AS LONG, k$, v$, exe$, c$, d$, j AS LONG
+    DIM f$, fh AS LONG, ln$, p AS LONG, k$, v$, exe$, c$
     DIM checked AS LONG, installed$, newest$, update AS LONG, now AS LONG, fresh AS LONG
     IF QuietMode OR RunAfterBuild THEN EXIT SUB
     IF LEN(ENVIRON$("CI")) THEN EXIT SUB
@@ -571,16 +585,7 @@ SUB ShowUpdateNotice
     END IF
     IF fresh THEN EXIT SUB
     'qb-update is next to qb, or in a cargo build of this checkout
-    exe$ = ""
-    FOR j = 1 TO 3
-        SELECT CASE j
-        CASE 1: d$ = ""
-        CASE 2: d$ = "target" + pathsep$ + "release" + pathsep$
-        CASE 3: d$ = "target" + pathsep$ + "debug" + pathsep$
-        END SELECT
-        IF os$ = "WIN" THEN k$ = "qb-update.exe" ELSE k$ = "qb-update"
-        IF _FILEEXISTS(d$ + k$) THEN exe$ = QBNexRoot$ + d$ + k$: EXIT FOR
-    NEXT
+    exe$ = FindTool$("qb-update")
     IF LEN(exe$) = 0 THEN EXIT SUB
     c$ = ShellArg$(exe$) + " --refresh --root " + ShellArg$(QBNexRoot$) + " --stamp " + LTRIM$(STR$(now))
     IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)
@@ -634,7 +639,7 @@ SUB ReportUnknownSwitch (raw$)
     CliError "Unknown switch: " + raw$
     'one-letter switches are too short to guess from
     IF LEN(raw$) > 2 THEN
-        s$ = ClosestWord$(raw$, "--help --version --info --examples --output --run --warnings -Werror --warnings-as-errors --quiet --no-color --verbose-errors --compact-errors --explicit --settings --emit-ir")
+        s$ = ClosestWord$(raw$, "--help --version --info --examples --output --run --warnings -Werror --warnings-as-errors --quiet --no-color --verbose-errors --compact-errors --explicit --settings --emit-ir --desktop-file")
         IF LEN(s$) THEN CliHint "Did you mean ", s$, "?"
     END IF
     CliHint "Run ", "qb --help", " for usage."
@@ -645,7 +650,7 @@ END SUB
 'or the ones that are in that folder. isFolder: f$ is a folder (qb sub), so its own
 '.bas files are listed.
 SUB ReportMissingSource (f$, isFolder AS LONG)
-    DIM typed$, dir$, nm$, lst$, c$, listing$, e$, best$, names$, fh AS LONG, p AS LONG, q AS LONG, n AS LONG, rc AS LONG
+    DIM typed$, dir$, nm$, listing$, e$, best$, names$, p AS LONG, q AS LONG, n AS LONG
     DIM d AS LONG, bestd AS LONG, allowed AS LONG
     _DEST _CONSOLE
     IF isFolder THEN
@@ -669,22 +674,11 @@ SUB ReportMissingSource (f$, isFolder AS LONG)
         CliError "The folder does not exist: " + typed$
         SYSTEM 1
     END IF
-    'the shell lists the folder's .bas files (the runtime has no function that does)
-    lst$ = tmpdir$ + "basfiles.txt"
+    'the folder's .bas files (dir's *.bas matches every letter case on Windows)
     IF os$ = "WIN" THEN
-        'SHELL keeps the quotes of the line as written (the runtime adds the pair cmd /c
-        'takes away); ShellArg$ keeps a % in a folder name from being expanded
-        c$ = "dir /b /a-d " + ShellArg$(dir$ + "*.bas") + " > " + ShellArg$(lst$) + " 2> nul"
+        listing$ = FolderListing$(dir$, "*.bas", -1)
     ELSE
-        c$ = "(cd -- " + QuotedFilename$(dir$) + " 2>/dev/null && for f in *.bas *.BAS *.Bas; do [ -f " + CHR$(34) + "$f" + CHR$(34) + " ] && printf '%s\n' " + CHR$(34) + "$f" + CHR$(34) + "; done) > " + QuotedFilename$(lst$) + " 2>/dev/null"
-    END IF
-    rc = _SHELLHIDE(c$)
-    IF _FILEEXISTS(lst$) THEN
-        fh = FREEFILE
-        OPEN lst$ FOR BINARY AS #fh
-        IF LOF(fh) THEN listing$ = SPACE$(LOF(fh)): GET #fh, , listing$
-        CLOSE #fh
-        KILL lst$
+        listing$ = FolderListing$(dir$, "*.bas *.BAS *.Bas", -1)
     END IF
     p = 1
     DO WHILE p <= LEN(listing$)
@@ -784,11 +778,15 @@ FUNCTION ParseCMDLineArgs$ ()
         sw$ = LCASE$(LEFT$(token$, 2))
         IF LEN(token$) > 2 AND LEFT$(token$, 1) = "-" THEN
             IF token$ <> "-ir" AND token$ <> "-irtext" AND sw$ <> "-s" THEN sw$ = ""
-            IF token$ = "-werror" OR token$ = "-run" THEN sw$ = token$
+            IF token$ = "-werror" OR token$ = "-run" OR token$ = "-desktop" THEN sw$ = token$
         END IF
         SELECT CASE sw$
         CASE "-run"
             RunAfterBuild = -1
+            cmdlineswitch = -1
+        CASE "-desktop"
+            'only Linux desktops read .desktop files; elsewhere a note says it did nothing
+            IF os$ = "LNX" AND MacOSX = 0 THEN DesktopFileWanted = -1 ELSE desktopIgnored = -1
             cmdlineswitch = -1
         CASE "-?"
             ShowCommandLineHelp
@@ -877,6 +875,11 @@ FUNCTION ParseCMDLineArgs$ ()
     IF LEN(noEffect$) AND QuietMode = 0 THEN
         'a note in the gray of the help's notes
         TuiColor 248: PRINT "Note: QB64 switch(es)" + noEffect$ + " have no effect in qb (it always builds an executable)."
+        TuiDefault
+    END IF
+
+    IF desktopIgnored AND QuietMode = 0 THEN
+        TuiColor 248: PRINT "Note: --desktop-file writes a Linux .desktop file; it has no effect on this system."
         TuiDefault
     END IF
 

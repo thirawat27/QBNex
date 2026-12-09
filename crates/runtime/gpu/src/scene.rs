@@ -253,7 +253,7 @@ impl Model {
     }
 
     fn from_gltf_parts(gpu: &Gpu, doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[gltf::image::Data]) -> Result<Model, LoadError> {
-        let imgs: Vec<Image> = images.iter().map(to_rgba).collect();
+        let imgs = images.iter().map(to_rgba).collect::<Result<Vec<Image>, LoadError>>()?;
         let mut data = Vec::new();
         for (node, m) in scene_nodes(doc) {
             if let Some(mesh) = node.mesh() {
@@ -319,9 +319,40 @@ fn scene_nodes(doc: &gltf::Document) -> Vec<(gltf::Node<'_>, Mat4)> {
     out
 }
 
-fn to_rgba(d: &gltf::image::Data) -> Image {
+/// The per-frame uniform: camera and the first [`MAX_LIGHTS`] lights.
+fn frame_uniform(view_proj: Mat4, lighting: &Lighting) -> FrameUniform {
+    let mut fu = FrameUniform {
+        view_proj: view_proj.to_cols_array(),
+        ambient: [lighting.ambient[0], lighting.ambient[1], lighting.ambient[2], 0.0],
+        count: [lighting.lights.len().min(MAX_LIGHTS) as u32, 0, 0, 0],
+        lights: [GpuLight::zeroed(); MAX_LIGHTS],
+    };
+    for (slot, l) in fu.lights.iter_mut().zip(&lighting.lights) {
+        *slot = match *l {
+            Light::Directional { direction, color, intensity } => GpuLight {
+                pos: [direction.x, direction.y, direction.z, 0.0],
+                color: [color[0] * intensity, color[1] * intensity, color[2] * intensity, 0.0],
+            },
+            Light::Point { position, color, intensity, range } => GpuLight {
+                pos: [position.x, position.y, position.z, 1.0],
+                color: [color[0] * intensity, color[1] * intensity, color[2] * intensity, range],
+            },
+        };
+    }
+    fu
+}
+
+/// Most pixels a model's texture may have (1 GiB of RGBA): a larger one is
+/// refused rather than its size overflowing or exhausting memory.
+const MAX_IMAGE_PIXELS: u64 = 1 << 28;
+
+fn to_rgba(d: &gltf::image::Data) -> Result<Image, LoadError> {
     use gltf::image::Format as F;
-    let n = (d.width * d.height) as usize;
+    let n = u64::from(d.width) * u64::from(d.height);
+    if n > MAX_IMAGE_PIXELS {
+        return Err(LoadError(format!("texture of {} x {} pixels is too large", d.width, d.height)));
+    }
+    let n = n as usize;
     let rgba = match d.format {
         F::R8G8B8A8 => d.pixels.clone(),
         F::R8G8B8 => d.pixels.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
@@ -329,7 +360,7 @@ fn to_rgba(d: &gltf::image::Data) -> Image {
         F::R8G8 => d.pixels.as_chunks::<2>().0.iter().flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
         _ => vec![255; n * 4],
     };
-    Image { width: d.width, height: d.height, rgba }
+    Ok(Image { width: d.width, height: d.height, rgba })
 }
 
 fn upload(gpu: &Gpu, img: &Image) -> wgpu::TextureView {
@@ -712,30 +743,9 @@ impl SceneRenderer {
         }
     }
 
-    /// Draws `instances` into `frame` (`clear`: colour to clear to first; depth is always cleared).
-    pub fn render(&mut self, gpu: &Gpu, frame: &Frame, camera: &Camera, lighting: &Lighting, clear: Option<wgpu::Color>, instances: &[Instance]) {
-        let aspect = frame.width.max(1) as f32 / frame.height.max(1) as f32;
-        let mut fu = FrameUniform {
-            view_proj: camera.view_proj(aspect).to_cols_array(),
-            ambient: [lighting.ambient[0], lighting.ambient[1], lighting.ambient[2], 0.0],
-            count: [lighting.lights.len().min(MAX_LIGHTS) as u32, 0, 0, 0],
-            lights: [GpuLight::zeroed(); MAX_LIGHTS],
-        };
-        for (slot, l) in fu.lights.iter_mut().zip(&lighting.lights) {
-            *slot = match *l {
-                Light::Directional { direction, color, intensity } => GpuLight {
-                    pos: [direction.x, direction.y, direction.z, 0.0],
-                    color: [color[0] * intensity, color[1] * intensity, color[2] * intensity, 0.0],
-                },
-                Light::Point { position, color, intensity, range } => GpuLight {
-                    pos: [position.x, position.y, position.z, 1.0],
-                    color: [color[0] * intensity, color[1] * intensity, color[2] * intensity, range],
-                },
-            };
-        }
-        // pipelines of every shader used this frame
+    /// Pipelines of the default shader and of every shader `instances` use.
+    fn ensure_pipelines(&mut self, gpu: &Gpu, instances: &[Instance]) {
         let default = Shader { id: self.default_shader.id, source: String::new() };
-        let default_id = default.id;
         let mut shaders: Vec<Arc<Shader>> = Vec::new();
         for inst in instances {
             if let Some((s, _)) = &inst.model.shader
@@ -750,6 +760,14 @@ impl SceneRenderer {
         for s in &shaders {
             self.ensure_pipeline(gpu, s);
         }
+    }
+
+    /// Draws `instances` into `frame` (`clear`: colour to clear to first; depth is always cleared).
+    pub fn render(&mut self, gpu: &Gpu, frame: &Frame, camera: &Camera, lighting: &Lighting, clear: Option<wgpu::Color>, instances: &[Instance]) {
+        let aspect = frame.width.max(1) as f32 / frame.height.max(1) as f32;
+        let fu = frame_uniform(camera.view_proj(aspect), lighting);
+        let default_id = self.default_shader.id;
+        self.ensure_pipelines(gpu, instances);
         self.depth_view(gpu, frame.width, frame.height);
         // all per-draw uniforms in one buffer (dynamic offsets)
         let d = &gpu.device;
@@ -887,5 +905,23 @@ mod tests {
         let Ok(doc) = gltf::Gltf::from_slice_without_validation(json) else { return };
         let nodes = scene_nodes(&doc.document);
         assert_eq!(nodes.len(), 2);
+    }
+}
+
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    /// A texture whose width times height overflows 32 bits (or is merely
+    /// huge) is refused, not wrapped to a small size or allocated.
+    #[test]
+    fn oversized_textures_are_refused() {
+        let data = |width, height, format| gltf::image::Data { pixels: vec![1, 2, 3, 4], format, width, height };
+        assert!(to_rgba(&data(65_536, 65_536, gltf::image::Format::R16)).is_err());
+        assert!(to_rgba(&data(1 << 20, 1 << 9, gltf::image::Format::R8G8B8A8)).is_err());
+        let ok = to_rgba(&data(1, 1, gltf::image::Format::R8G8B8A8)).unwrap();
+        assert_eq!((ok.width, ok.height, ok.rgba), (1, 1, vec![1, 2, 3, 4]));
+        assert_eq!(to_rgba(&data(2, 1, gltf::image::Format::R16)).unwrap().rgba, vec![255; 8]);
     }
 }

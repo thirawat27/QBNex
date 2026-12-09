@@ -86,6 +86,15 @@ impl Tiering {
         self.failed.as_deref()
     }
 
+    /// Gives up on native code (the embedder could not prepare the module):
+    /// from now on everything stays in the VM, as after a failed compile.
+    pub fn give_up(&mut self, reason: String) {
+        if self.compiled.is_none() {
+            self.failed.get_or_insert(reason);
+            self.pending = None;
+        }
+    }
+
     fn ensure(&mut self, m: &Module) -> Option<&Compiled> {
         if self.compiled.is_none() && self.failed.is_none() {
             match compile(m, Target::Host) {
@@ -105,6 +114,10 @@ impl Tiering {
                     Ok(Ok(Ready(c))) => self.compiled = Some(c),
                     Ok(Err(e)) => self.failed = Some(e),
                     Err(TryRecvError::Empty) => return None,
+                    // (the thread always sends; this only guards the channel: a panic on
+                    // it ends the whole process, as the workspace builds with
+                    // `panic = "abort"`, which is why `compile` reports every failure
+                    // it can foresee as a `CompileError` instead of panicking)
                     Err(TryRecvError::Disconnected) => self.failed = Some("JIT compiler thread stopped".into()),
                 },
                 None if size(m) <= BACKGROUND_INSTS => return self.ensure(m),

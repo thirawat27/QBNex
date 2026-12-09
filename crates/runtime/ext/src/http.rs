@@ -60,13 +60,13 @@ pub fn request_stream_head(
     Err("HTTP is not available in a browser build".into())
 }
 
-/// TLS through rustls with the RustCrypto provider (pure Rust: no ring or
+/// TLS through rustls with qb-net's provider (RustCrypto, pure Rust: no ring or
 /// aws-lc) and the Mozilla roots.
 #[cfg(not(target_arch = "wasm32"))]
 fn tls_config(extra_roots: Option<&[u8]>) -> ureq::tls::TlsConfig {
     use std::sync::{Arc, OnceLock};
     static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
-    let provider = PROVIDER.get_or_init(|| Arc::new(rustls_rustcrypto::provider()));
+    let provider = PROVIDER.get_or_init(|| Arc::new(qb_net::tls::provider()));
     ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .root_certs(match extra_roots {
@@ -217,26 +217,8 @@ fn open(
         if left.is_zero() {
             return Err("timeout".into());
         }
-        let mut b = ureq::http::Request::builder().method(method.as_str()).uri(url.as_str());
-        for line in headers.split('\n') {
-            let line = line.trim_end_matches('\r');
-            if line.trim().is_empty() {
-                continue;
-            }
-            let Some((k, v)) = line.split_once(':') else {
-                return Err(format!("bad header line: {line}"));
-            };
-            // the caller's credentials are for the server it named, not for one a
-            // redirect leads to
-            if !same_origin && is_credential_header(k.trim()) {
-                continue;
-            }
-            // the body was dropped by a redirect, and with it what described it
-            if body_dropped && k.trim().get(..8).is_some_and(|p| p.eq_ignore_ascii_case("content-")) {
-                continue;
-            }
-            b = b.header(k.trim(), v.trim());
-        }
+        let b = ureq::http::Request::builder().method(method.as_str()).uri(url.as_str());
+        let b = with_headers(b, headers, same_origin, body_dropped)?;
         let resp = if body.is_empty() && !matches!(method.as_str(), "POST" | "PUT" | "PATCH") {
             let req = b.body(()).map_err(|e| e.to_string())?;
             agent.run(timed!(agent.configure_request(req), left).build())
@@ -272,6 +254,33 @@ fn open(
         }
     };
     Ok(resp)
+}
+
+/// Adds the caller's `headers` (lines of `Name: value`) to a request: without
+/// its credentials once a redirect left the server it named (`same_origin`
+/// false), and without the `Content-*` lines once a redirect dropped the body.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_headers(mut b: ureq::http::request::Builder, headers: &str, same_origin: bool, body_dropped: bool) -> Result<ureq::http::request::Builder, String> {
+    for line in headers.split('\n') {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            return Err(format!("bad header line: {line}"));
+        };
+        // the caller's credentials are for the server it named, not for one a
+        // redirect leads to
+        if !same_origin && is_credential_header(k.trim()) {
+            continue;
+        }
+        // the body was dropped by a redirect, and with it what described it
+        if body_dropped && k.trim().get(..8).is_some_and(|p| p.eq_ignore_ascii_case("content-")) {
+            continue;
+        }
+        b = b.header(k.trim(), v.trim());
+    }
+    Ok(b)
 }
 
 /// Headers that carry the caller's credentials.
@@ -575,10 +584,53 @@ mod tests {
         assert!(request("GET", "not a url", "", b"", 2000).is_err());
     }
 
-    /// HTTPS end to end with the pure-Rust RustCrypto provider on both sides
-    /// (self-signed P-256 certificate for 127.0.0.1 in tests_data/).
+    /// The test server's key: qb-net's provider verifies only, so the server signs with
+    /// the P-256 key of tests_data/ here.
+    #[derive(Debug)]
+    struct ServerKeys;
+
+    #[derive(Clone, Debug)]
+    struct ServerKey(p256::ecdsa::SigningKey);
+
+    impl rustls::crypto::KeyProvider for ServerKeys {
+        fn load_private_key(
+            &self,
+            key: rustls::pki_types::PrivateKeyDer<'static>,
+        ) -> Result<std::sync::Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+            use p256::pkcs8::DecodePrivateKey;
+            let k = p256::ecdsa::SigningKey::from_pkcs8_der(key.secret_der()).map_err(|e| rustls::Error::General(e.to_string()))?;
+            Ok(std::sync::Arc::new(ServerKey(k)))
+        }
+    }
+
+    impl rustls::sign::SigningKey for ServerKey {
+        fn choose_scheme(&self, offered: &[rustls::SignatureScheme]) -> Option<Box<dyn rustls::sign::Signer>> {
+            offered
+                .contains(&rustls::SignatureScheme::ECDSA_NISTP256_SHA256)
+                .then(|| Box::new(self.clone()) as Box<dyn rustls::sign::Signer>)
+        }
+
+        fn algorithm(&self) -> rustls::SignatureAlgorithm {
+            rustls::SignatureAlgorithm::ECDSA
+        }
+    }
+
+    impl rustls::sign::Signer for ServerKey {
+        fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+            use p256::ecdsa::signature::Signer as _;
+            let sig: p256::ecdsa::Signature = self.0.sign(message);
+            Ok(sig.to_der().as_bytes().to_vec())
+        }
+
+        fn scheme(&self) -> rustls::SignatureScheme {
+            rustls::SignatureScheme::ECDSA_NISTP256_SHA256
+        }
+    }
+
+    /// HTTPS end to end with qb-net's provider on both sides (self-signed P-256
+    /// certificate for 127.0.0.1 in tests_data/).
     #[test]
-    fn https_with_rustcrypto_provider() {
+    fn https_with_qb_net_provider() {
         use rustls::pki_types::pem::PemObject;
         use rustls::pki_types::{CertificateDer, PrivateKeyDer};
         use std::io::{Read, Write};
@@ -588,7 +640,8 @@ mod tests {
         let key_pem = include_bytes!("../tests_data/key.pem");
         let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem).map(Result::unwrap).collect();
         let key = PrivateKeyDer::from_pem_slice(key_pem).unwrap();
-        let provider = Arc::new(rustls_rustcrypto::provider());
+        static SERVER_KEYS: ServerKeys = ServerKeys;
+        let provider = Arc::new(rustls::crypto::CryptoProvider { key_provider: &SERVER_KEYS, ..qb_net::tls::provider() });
         let config = Arc::new(
             rustls::ServerConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()

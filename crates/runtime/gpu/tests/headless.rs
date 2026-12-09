@@ -193,3 +193,14 @@ fn device_errors_set_a_flag_instead_of_panicking() {
     let Some(h) = gpu() else { return };
     assert!(!h.failed());
 }
+
+/// A lost device (here destroyed) marks the GPU failed, as an error does, so
+/// its holder falls back to software instead of drawing into nothing.
+#[test]
+fn lost_device_marks_the_gpu_failed() {
+    let Some(g) = gpu() else { return };
+    assert!(!g.failed());
+    g.device.destroy();
+    let _ = g.device.poll(qb_gpu::wgpu::PollType::wait_indefinitely());
+    assert!(g.failed());
+}

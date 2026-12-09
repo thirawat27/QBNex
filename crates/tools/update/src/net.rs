@@ -21,16 +21,17 @@ pub fn get_text(url: &str, timeout: Duration) -> Result<String, NetError> {
 }
 
 /// The most bytes a download of an asset of `size` bytes may write: its size, when the
-/// release says it (GitHub gives 0 when it does not know). A mirror that sends more is
-/// stopped there, before it fills the disk, not after when the hash fails.
-fn limit_for(size: u64) -> Option<u64> {
-    (size > 0).then_some(size)
+/// release says it, else `qb_net::DOWNLOAD_CAP` (GitHub gives 0 when it does not know).
+/// A mirror that sends more is stopped there, before it fills the disk, not after when
+/// the hash fails.
+fn limit_for(size: u64) -> u64 {
+    if size > 0 { size } else { qb_net::DOWNLOAD_CAP }
 }
 
 /// Downloads `url`, an asset of `size` bytes, into `out`; returns the SHA-256 of what was
 /// written (lower-case hex). `progress(done, total)` is called as data arrives.
 pub fn download(url: &str, size: u64, out: &mut dyn Write, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<String, NetError> {
-    client().download(url, out, limit_for(size), progress).map(|(sha, _)| sha)
+    client().download(url, out, Some(limit_for(size)), progress).map(|(sha, _)| sha)
 }
 
 #[cfg(test)]
@@ -39,8 +40,8 @@ mod tests {
 
     #[test]
     fn a_download_is_held_to_the_size_the_release_gives() {
-        assert_eq!(limit_for(1234), Some(1234));
-        assert_eq!(limit_for(0), None, "an unknown size sets no limit");
+        assert_eq!(limit_for(1234), 1234);
+        assert_eq!(limit_for(0), qb_net::DOWNLOAD_CAP, "an unknown size still has a cap");
     }
 
     #[test]

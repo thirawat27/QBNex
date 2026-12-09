@@ -32,11 +32,6 @@ impl F80 {
         F80::from_i64(v as i64)
     }
 
-    #[must_use]
-    pub fn from_i16(v: i16) -> F80 {
-        F80::from_i64(v as i64)
-    }
-
     /// Exact (what the legacy build emitted: `fild` plus 2^64 when the top bit is set).
     #[must_use]
     pub fn from_u64(v: u64) -> F80 {

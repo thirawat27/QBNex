@@ -14,10 +14,10 @@
 //! - [`call`] calls any function pointer with a [`Signature`] of QB types on
 //!   Win64, `SysV` x86-64 and `AArch64` (AAPCS64, including Apple's variant).
 //!
-//! `DECLARE LIBRARY "name"` where QB64 would find a
-//! header (`name.h` / `name.hpp`) is rejected at compile time with
-//! [`header_error`] (documented deviation): header files are not compiled, and
-//! the macros and inline functions they may hold are not library symbols.
+//! `DECLARE LIBRARY "name"` where QB64 would find a header (`name.h` /
+//! `name.hpp`) is rejected by the BASIC compiler (`compiler/qbnex.bas`, a
+//! documented deviation): header files are not compiled, and the macros and
+//! inline functions they may hold are not library symbols.
 //!
 //! See `docs/dev/ffi-float80.md` for the API contract used by the
 //! emitter and the VM.
@@ -46,7 +46,7 @@ mod callback;
 mod loader;
 
 pub use callback::{CALLBACK_SLOTS, CallbackError, CallbackFn, free_callback, make_callback};
-pub use loader::{Library, LibraryError, Os, default_modules, find_default_symbol, find_header, header_error, library_candidates, program_dir, set_program_dir};
+pub use loader::{Library, LibraryError, Os, default_modules, find_default_symbol, library_candidates, program_dir, set_program_dir};
 pub use qb_float80::F80;
 
 use std::ffi::c_void;

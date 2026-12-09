@@ -176,7 +176,8 @@ fn valid_port(port: i64) -> Option<u16> {
     u16::try_from(port).ok()
 }
 
-/// Opens a listening socket on every local IPv4 address.
+/// Opens a listening socket on every local IPv4 address (`0.0.0.0`, as QB64 does):
+/// other computers on the network can connect unless a firewall stops them.
 pub fn host_open(port: i64) -> Option<Box<Conn>> {
     let port16 = valid_port(port)?;
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port16)).ok()?;
@@ -465,12 +466,24 @@ pub fn fetch_ip(host: &str, port: u16, timeout: Duration) -> Vec<u8> {
 /// an address and is dropped instead of accumulated.
 pub const MAX_IP_REPLY: usize = 4096;
 
-/// `WHATISMYIP()`: public IPv4 address from api.ipify.org, or empty. Asked
+/// `WHATISMYIP()`: public IPv4 or IPv6 address from api.ipify.org (waiting at most
+/// 5 s), or empty. Asked
 /// once per process; later calls reuse the answer (also an empty one, so an
 /// unreachable server does not cost the timeout on every call).
 pub fn whatismyip() -> Vec<u8> {
     static IP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    IP.get_or_init(fetch_public_ip).clone()
+    IP.get_or_init(|| ip_address_text(&fetch_public_ip())).clone()
+}
+
+/// The reply of the address service when it is an IPv4 or IPv6 address (spaces and
+/// line ends around it removed), else empty: an error page, a captive-portal login
+/// page or anything else a proxy answers with is no address for the program.
+fn ip_address_text(reply: &[u8]) -> Vec<u8> {
+    let text = reply.trim_ascii();
+    match std::str::from_utf8(text).ok().map(str::parse::<std::net::IpAddr>) {
+        Some(Ok(_)) => text.to_vec(),
+        _ => Vec::new(),
+    }
 }
 
 /// The public address over HTTPS (the reply cannot be changed on the way).
@@ -775,6 +788,15 @@ mod tests {
         let start = Instant::now();
         let _ = resolve("localhost", 80, Duration::from_secs(2));
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn only_an_address_is_taken_as_the_public_address() {
+        assert_eq!(ip_address_text(b"10.9.8.7\n"), b"10.9.8.7");
+        assert_eq!(ip_address_text(b" 2001:db8::1\r\n"), b"2001:db8::1");
+        for bad in [&b""[..], b"<html>login</html>", b"10.9.8", b"1.2.3.4 evil", b"999.1.1.1", b"\xff"] {
+            assert_eq!(ip_address_text(bad), b"", "{:?}", String::from_utf8_lossy(bad));
+        }
     }
 
     #[test]

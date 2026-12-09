@@ -47,18 +47,12 @@ pub fn host_supported() -> bool {
 
 /// Runtime symbols native code would call (kept for API parity).
 pub fn symbols(m: &Module) -> Vec<(String, usize)> {
-    let mut v: Vec<(String, usize)> = vec![
-        ("qb_jit_qbr_f64".into(), qbr_f64 as *const () as usize),
-        ("qb_jit_pow_f32".into(), pow_f32 as *const () as usize),
-        ("qb_jit_pow_f64".into(), pow_f64 as *const () as usize),
-        ("qb_jit_zero_slots".into(), zero_slots as *const () as usize),
-        ("qb_jit_chain_push".into(), chain_push as *const () as usize),
-    ];
+    let mut v: Vec<(String, usize)> = runtime_symbols().iter().map(|&(n, a)| (n.to_string(), a)).collect();
     for (i, h) in m.hosts.iter().enumerate() {
-        v.push((format!("qb_host_{i}"), h.addr));
+        v.push((host_symbol(i as u32), h.addr));
     }
     if m.vm_op != 0 {
-        v.push(("qb_vm_op".into(), m.vm_op));
+        v.push((SYM_VM_OP.into(), m.vm_op));
     }
     v
 }

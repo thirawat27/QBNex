@@ -586,16 +586,22 @@ END FUNCTION
 'its optional argument) and returns like a GOSUB handler; head$ is IrOnKeyHead$ /
 'IrOnStrigHead$ / IrOnTimerHead$
 SUB IrOnEventSub (head$, idn AS LONG, arg$)
-    DIM u$, x$, here AS LONG
+    DIM u$, x$, here AS LONG, g$
+    'the argument is worked out when the ON statement runs, as QB64 does, and kept in a
+    'hidden module variable that the handler passes: the handler runs at module level,
+    'where the variables of a SUB or FUNCTION holding the ON statement are out of reach
+    IF LEN(arg$) THEN g$ = IrOnEventArg$(idn, arg$)
     'events run as module-level GOSUBs: the stub that calls the SUB goes into main, also
     'when the ON statement is inside a SUB or FUNCTION
     here = IrFnCur
-    IF here <> 1 AND LEN(arg$) THEN IrNotSup "ON TIMER with a SUB argument inside a SUB or FUNCTION": EXIT SUB
     IrFnCur = 1
     u$ = str2$(IrNew)
     IrE "jmp ~EVS" + u$
     IrE "label ~EV" + u$
-    IF LEN(arg$) THEN
+    IF LEN(g$) THEN
+        IrE "call " + LTRIM$(RTRIM$(removecast$(RTRIM$(ids(idn).callname)))) + " " + IrAddr$(g$)
+    ELSEIF LEN(arg$) THEN
+        'a SUB that does not take exactly one argument: the call reports it
         IrArgs(1) = fixoperationorder$(arg$)
         x$ = IrUserCall$(idn, 1)
     ELSE
@@ -606,6 +612,27 @@ SUB IrOnEventSub (head$, idn AS LONG, arg$)
     IrFnCur = here
     IrE head$ + " ~EV" + u$
 END SUB
+
+'ON ... sub argument: evaluates arg$ here into a new hidden module variable of the type
+'of the only parameter of SUB idn and returns its place; "" when the SUB does not take
+'exactly one plain (not array, not user type, not DECLARE LIBRARY) parameter
+FUNCTION IrOnEventArg$ (idn AS LONG, arg$)
+    DIM pt AS LONG, ps AS LONG, st$, g$, p$, r$
+    IF ids(idn).args <> 1 OR ids(idn).ccall <> 0 THEN EXIT FUNCTION
+    pt = CVL(MID$(ids(idn).arg, 1, 4))
+    ps = CVL(MID$(ids(idn).argsize, 1, 4))
+    IF pt AND ISARRAY THEN EXIT FUNCTION
+    st$ = IrSTy$(pt, ps)
+    IF LEFT$(st$, 4) = "udt:" THEN EXIT FUNCTION
+    g$ = "$~EVA" + str2$(IrNew)
+    IrModDecls = IrModDecls + g$ + "|"
+    IrMod = IrMod + "global " + g$ + " " + st$ + CHR$(10)
+    p$ = "V" + CHR$(2) + g$ + CHR$(2) + st$
+    r$ = IrEvalTo$(fixoperationorder$(arg$), pt)
+    IF pt AND ISOFFSETINBITS THEN r$ = IrBitWrap$(r$, pt)
+    IrStore p$, r$
+    IrOnEventArg$ = p$
+END FUNCTION
 
 'CALL ABSOLUTE([args,] offset): numeric arguments are copied into DBLOCK slots (variables
 'are copied back after the call), then the x86 code at DEF SEG:offset runs (rt/cpu.rs)

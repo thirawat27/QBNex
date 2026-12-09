@@ -115,8 +115,20 @@ pub fn toml_error(file: &str, src: &str, e: &toml_edit::TomlError) -> String {
     }
 }
 
+/// A text value of one line. Control characters are refused: qbit prints these values,
+/// and an escape sequence in a package's text could rewrite the user's terminal.
 fn text(item: &Item, key: &str, what: &str) -> Result<String, String> {
-    item.as_str().map(str::to_string).ok_or_else(|| format!("{what}: {key} must be text in quotes"))
+    let s = item.as_str().ok_or_else(|| format!("{what}: {key} must be text in quotes"))?;
+    if s.chars().any(char::is_control) {
+        return Err(format!("{what}: {key} has a control character (a line end, a tab or an escape); write it on one line"));
+    }
+    Ok(s.to_string())
+}
+
+/// `s` without control characters, for printing text that came from a package or a
+/// registry: an index built by another tool may still hold them.
+pub fn printable(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
 }
 
 impl Manifest {
@@ -332,6 +344,9 @@ dataframe = "^2.0"
             (GOOD.replace("nn = \"bas/nn.bas\"", "TENSOR = \"bas/nn.bas\""), "twice"),
             ("[package]\nname = \"x\"\nversion = \"1.0.0\"\nabi = 1\n".to_string(), "no module"),
             ("not toml [".to_string(), "not valid TOML"),
+            (GOOD.replace("Tensors", "Ten\\u001b[2Jsors"), "control character"),
+            (GOOD.replace("Tensors", "two\\nlines"), "control character"),
+            (GOOD.replace("license = \"MIT\"", "license = \"MIT\\u0007\""), "control character"),
         ];
         for (src, want) in cases {
             let e = Manifest::parse(&src).expect_err(want);
@@ -349,6 +364,12 @@ dataframe = "^2.0"
         for p in ["bas/console.bas", "bas/con_x.bas", "lib/auxiliary.dll", "bas/com10.bas", "bas/.hidden", "a.b.c/x.bas"] {
             assert!(check_rel_path(p).is_ok(), "{p}");
         }
+    }
+
+    #[test]
+    fn printing_drops_control_characters() {
+        assert_eq!(printable("a\u{1b}[31mb\r\nc\u{9b}d"), "a[31mbcd");
+        assert_eq!(printable("ภาษาไทย ok"), "ภาษาไทย ok");
     }
 
     #[test]

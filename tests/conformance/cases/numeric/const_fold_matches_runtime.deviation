@@ -1,0 +1,1 @@
+Hand-written golden: QB64 folds CONST _R2G/_G2R with the factors swapped and _D2R/_R2D/_D2G with 8-10 digit factors, and rejects CONST 5 \ 0.6 as a division by zero although the divisor rounds to 1. QBNex folds them with the runtime's own factors and rounding.

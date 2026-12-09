@@ -371,27 +371,68 @@ FUNCTION Url_ToPath$ (urlFileUrl AS STRING)
         ' file:///C:/x -> C:/x, file:///usr/x -> /usr/x
         IF NOT (LEN(t$) >= 2 AND MID$(t$, 2, 1) = ":") THEN t$ = "/" + t$
         Url_ToPath$ = Url_Decode$(t$)
+    ELSEIF LEFT$(LCASE$(t$), 7) = "file://" THEN
+        ' file://server/share/x -> //server/share/x (a network path)
+        Url_ToPath$ = Url_Decode$("//" + MID$(t$, 8))
     ELSE
         Url_ToPath$ = urlFileUrl
     END IF
 END FUNCTION
 
-' The file:/// URL of a file path.
+' The file:/// URL of a file path. A relative path is taken from the current
+' folder (_CWD$); \\server\share\x becomes file://server/share/x. Every byte
+' that is not allowed in a URL path (RFC 3986 pchar or "/"), non-ASCII bytes
+' included, is written as %XX.
 FUNCTION Url_FromPath$ (urlFilePath AS STRING)
-    DIM t$, i&, c%, r$
-    t$ = urlFilePath
-    FOR i& = 1 TO LEN(t$)
-        IF ASC(t$, i&) = 92 THEN MID$(t$, i&, 1) = "/"
+    DIM t$, i&, host$
+    t$ = UrlSlashes$(urlFilePath)
+    IF LEFT$(t$, 2) = "//" THEN
+        'a network path: the server is the host
+        t$ = MID$(t$, 3)
+        i& = INSTR(t$, "/")
+        IF i& = 0 THEN i& = LEN(t$) + 1
+        host$ = LEFT$(t$, i& - 1)
+        t$ = MID$(t$, i&)
+    ELSEIF NOT UrlIsAbsolutePath%(t$) THEN
+        t$ = UrlSlashes$(_CWD$) + "/" + t$
+    END IF
+    IF LEFT$(t$, 1) <> "/" THEN t$ = "/" + t$
+    t$ = UrlNormalizePath$(t$)
+    Url_FromPath$ = "file://" + UrlEncodePath$(host$) + UrlEncodePath$(t$)
+END FUNCTION
+
+' text with every "\" turned into "/".
+FUNCTION UrlSlashes$ (t AS STRING)
+    DIM r$, i&
+    r$ = t
+    FOR i& = 1 TO LEN(r$)
+        IF ASC(r$, i&) = 92 THEN MID$(r$, i&, 1) = "/"
     NEXT
-    IF LEFT$(t$, 1) = "/" THEN t$ = MID$(t$, 2)
-    FOR i& = 1 TO LEN(t$)
-        c% = ASC(t$, i&)
+    UrlSlashes$ = r$
+END FUNCTION
+
+' True for "/x" and for a drive path "C:/x" or "C:" (slashes already turned).
+FUNCTION UrlIsAbsolutePath% (t AS STRING)
+    IF LEFT$(t, 1) = "/" THEN UrlIsAbsolutePath% = -1: EXIT FUNCTION
+    IF LEN(t) >= 2 THEN
+        IF MID$(t, 2, 1) = ":" AND INSTR("ABCDEFGHIJKLMNOPQRSTUVWXYZ", UCASE$(LEFT$(t, 1))) > 0 THEN UrlIsAbsolutePath% = -1
+    END IF
+END FUNCTION
+
+' A path with every byte outside RFC 3986 pchar and "/" percent-encoded.
+FUNCTION UrlEncodePath$ (t AS STRING)
+    DIM i&, c%, r$
+    FOR i& = 1 TO LEN(t)
+        c% = ASC(t, i&)
         SELECT CASE c%
-            CASE 32, 35, 37, 63: r$ = r$ + "%" + RIGHT$("0" + HEX$(c%), 2)
-            CASE ELSE: r$ = r$ + CHR$(c%)
+            'unreserved, sub-delims, ":", "@" and "/"
+            CASE 65 TO 90, 97 TO 122, 48 TO 57, 45, 46, 95, 126, 33, 36, 38 TO 44, 59, 61, 58, 64, 47
+                r$ = r$ + CHR$(c%)
+            CASE ELSE
+                r$ = r$ + "%" + RIGHT$("0" + HEX$(c%), 2)
         END SELECT
     NEXT
-    Url_FromPath$ = "file:///" + r$
+    UrlEncodePath$ = r$
 END FUNCTION
 
 FUNCTION UrlInstrRev& (urlInstrText AS STRING, urlInstrNeedle AS STRING)

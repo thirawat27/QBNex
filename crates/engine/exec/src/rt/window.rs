@@ -550,16 +550,31 @@ pub(crate) fn compose(p: &ImgStruct, index: i32, fontwidth: &[i32], fontheight: 
     Some((px, fw_, fh_))
 }
 
+/// Font heights the overlay keeps fonts for at once (a program uses one or two
+/// text fonts; each height holds a dozen loaded system fonts).
+const OVERLAY_HEIGHTS: usize = 4;
+/// Rendered cells and glyph answers the overlay keeps before it starts over.
+const OVERLAY_ENTRIES: usize = 4096;
+
+/// What the unicode overlay of text pages keeps between frames, all bounded:
+/// the system fonts per cell height, which font has which character, each
+/// font's "missing glyph" box, and the bitmap of each cell text drawn.
+#[derive(Default)]
+struct Overlay {
+    /// (cell height, font handles), least recently used first
+    fonts: Vec<(usize, Vec<i32>)>,
+    has: std::collections::HashMap<(i32, u32), bool>,
+    missing: std::collections::HashMap<i32, Option<qb_runtime::font::Rendered>>,
+    /// (cell height, text) -> its bitmap (`None`: no font has it)
+    cells: std::collections::HashMap<(usize, String), Option<qb_runtime::font::Rendered>>,
+}
+
+static OVERLAY: Mutex<Option<Overlay>> = Mutex::new(None);
+
 /// System fonts with Thai, CJK and other scripts code page 437 lacks, in the
-/// order they are tried, loaded once per pixel height (`qb_runtime::font`
-/// handles; fonts that are not on this system are left out).
-fn unicode_fonts(height: usize) -> Vec<i32> {
-    static FONTS: Mutex<Vec<(usize, Vec<i32>)>> = Mutex::new(Vec::new());
-    let mut all = FONTS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, f)) = all.iter().find(|(h, _)| *h == height) {
-        return f.clone();
-    }
-    let files: Vec<std::path::PathBuf> = if cfg!(windows) {
+/// order they are tried.
+fn unicode_font_files() -> Vec<std::path::PathBuf> {
+    if cfg!(windows) {
         let dir = std::env::var_os("WINDIR").map_or_else(|| std::path::PathBuf::from("C:\\Windows"), std::path::PathBuf::from).join("Fonts");
         ["tahoma.ttf", "LeelawUI.ttf", "msgothic.ttc", "msyh.ttc", "malgun.ttf", "seguisym.ttf"].iter().map(|f| dir.join(f)).collect()
     } else if cfg!(target_os = "macos") {
@@ -590,40 +605,87 @@ fn unicode_fonts(height: usize) -> Vec<i32> {
         .iter()
         .map(std::path::PathBuf::from)
         .collect()
-    };
-    let px_height = i32::try_from(height).unwrap_or(16);
-    let fonts: Vec<i32> = files.iter().filter_map(|f| std::fs::read(f).ok()).map(|data| qb_runtime::font::load(&data, px_height, 0, 0)).filter(|&h| h > 0).collect();
-    all.push((height, fonts.clone()));
-    fonts
+    }
 }
 
-/// Whether font `f` has a glyph for `cp`: its bitmap differs from the one of a
-/// noncharacter (the font's "missing glyph" box). Kept per font and character.
-fn has_glyph(f: i32, cp: u32) -> bool {
-    static SEEN: Mutex<Option<std::collections::HashMap<(i32, u32), bool>>> = Mutex::new(None);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let seen = seen.get_or_insert_with(Default::default);
-    if let Some(&b) = seen.get(&(f, cp)) {
-        return b;
+impl Overlay {
+    /// The fonts for cells `height` pixels high (`qb_runtime::font` handles; fonts
+    /// that are not on this system are left out), loaded at the first use of the
+    /// height. Past [`OVERLAY_HEIGHTS`] heights the least recently used one is
+    /// freed, with every answer that named its fonts (a freed handle number can
+    /// come back for another font).
+    fn fonts(&mut self, height: usize) -> Vec<i32> {
+        if let Some(i) = self.fonts.iter().position(|(h, _)| *h == height) {
+            let e = self.fonts.remove(i);
+            let f = e.1.clone();
+            self.fonts.push(e);
+            return f;
+        }
+        if self.fonts.len() >= OVERLAY_HEIGHTS {
+            let (_, old) = self.fonts.remove(0);
+            for f in old {
+                qb_runtime::font::free(f);
+            }
+            self.has.clear();
+            self.missing.clear();
+            self.cells.clear();
+        }
+        let px_height = i32::try_from(height).unwrap_or(16);
+        let fonts: Vec<i32> = unicode_font_files()
+            .iter()
+            .filter_map(|f| std::fs::read(f).ok())
+            .map(|data| qb_runtime::font::load(&data, px_height, 0, 0))
+            .filter(|&h| h > 0)
+            .collect();
+        self.fonts.push((height, fonts.clone()));
+        fonts
     }
-    let missing = qb_runtime::font::render(f, &[0xFFFF], 1);
-    let b = match qb_runtime::font::render(f, &[cp], 1) {
-        Some(r) => missing.as_ref() != Some(&r) && r.data.iter().any(|&c| c != 0),
-        None => false,
-    };
-    seen.insert((f, cp), b);
-    b
+
+    /// Whether font `f` has a glyph for `cp`: its bitmap differs from the one of a
+    /// noncharacter (the font's "missing glyph" box, rendered once per font).
+    fn has_glyph(&mut self, f: i32, cp: u32) -> bool {
+        if let Some(&b) = self.has.get(&(f, cp)) {
+            return b;
+        }
+        let missing = self.missing.entry(f).or_insert_with(|| qb_runtime::font::render(f, &[0xFFFF], 1));
+        let b = match qb_runtime::font::render(f, &[cp], 1) {
+            Some(r) => missing.as_ref() != Some(&r) && r.data.iter().any(|&c| c != 0),
+            None => false,
+        };
+        if self.has.len() >= OVERLAY_ENTRIES {
+            self.has.clear();
+        }
+        self.has.insert((f, cp), b);
+        b
+    }
+
+    /// The bitmap of `text` (one cell's character with its combining marks) for
+    /// cells `height` pixels high, rendered once.
+    fn cell(&mut self, height: usize, text: &str) -> Option<qb_runtime::font::Rendered> {
+        if let Some(r) = self.cells.get(&(height, text.to_owned())) {
+            return r.clone();
+        }
+        let cps: Vec<u32> = text.chars().map(u32::from).collect();
+        let base = *cps.first()?;
+        let fonts = self.fonts(height);
+        let r = fonts.iter().copied().find(|&f| self.has_glyph(f, base)).and_then(|f| qb_runtime::font::render(f, &cps, 1));
+        if self.cells.len() >= OVERLAY_ENTRIES {
+            self.cells.clear();
+        }
+        self.cells.insert((height, text.to_owned()), r.clone());
+        r
+    }
 }
 
 /// Draws `text` (one cell's character with its combining marks) in colour `fg`
 /// into the `cw` x `ch` cell at (`x0`, `y0`) of the `stride`-wide frame `px`.
 #[allow(clippy::too_many_arguments)]
 fn draw_unicode(px: &mut [u32], stride: usize, x0: usize, y0: usize, cw: usize, ch: usize, text: &str, fg: u32) {
-    let cps: Vec<u32> = text.chars().map(u32::from).collect();
-    let Some(&base) = cps.first() else { return };
-    let fonts = unicode_fonts(ch);
-    let Some(&f) = fonts.iter().find(|&&f| has_glyph(f, base)) else { return };
-    let Some(r) = qb_runtime::font::render(f, &cps, 1) else { return };
+    let r = {
+        let mut o = OVERLAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        o.get_or_insert_with(Overlay::default).cell(ch, text)
+    };
+    let Some(r) = r else { return };
     let (rw, rh) = (r.w.max(0) as usize, r.h.max(0) as usize);
     // centred in the cell, clipped to it
     let dx = cw.saturating_sub(rw) / 2;
@@ -693,6 +755,27 @@ mod tests {
         (w, h)
     }
 
+    /// The unicode overlay keeps fonts for a bounded number of cell heights and
+    /// renders each cell text once (a frame redraws the same Thai and CJK cells).
+    #[test]
+    fn unicode_overlay_caches_are_bounded() {
+        let mut o = Overlay::default();
+        for h in [8, 14, 16, 18, 20, 22] {
+            o.fonts(h);
+            assert!(o.fonts.len() <= OVERLAY_HEIGHTS);
+        }
+        // the most recent heights stay
+        assert_eq!(o.fonts.last().map(|e| e.0), Some(22));
+        let a = o.cell(16, "\u{0E01}");
+        assert_eq!(o.cells.len(), 1);
+        assert_eq!(o.cell(16, "\u{0E01}"), a, "the second frame draws the same bitmap");
+        assert_eq!(o.cells.len(), 1, "rendered once");
+        for k in 0..OVERLAY_ENTRIES as u32 + 10 {
+            o.cell(16, &char::from_u32(0x4E00 + k).unwrap().to_string());
+            assert!(o.cells.len() <= OVERLAY_ENTRIES && o.has.len() <= OVERLAY_ENTRIES);
+        }
+    }
+
     #[test]
     fn text_page_draws_glyphs_attributes_and_cursor() {
         let mut cells = vec![0u8; 2 * 2]; // 2 cells x (char, attribute)
@@ -741,7 +824,9 @@ mod tests {
     #[test]
     fn text_page_draws_characters_of_the_side_table() {
         use qb_runtime::console::cells;
-        if unicode_fonts(16).is_empty() {
+        let mut o = Overlay::default();
+        let fonts = o.fonts(16);
+        if fonts.is_empty() {
             eprintln!("no system font for Thai or CJK here, skipped");
             return;
         }
@@ -758,8 +843,8 @@ mod tests {
         assert!(plain.iter().all(|&c| c == 0xFF00_0000));
         let (px, fw, _) = compose(&p, index, &w, &h, false).unwrap();
         let fg_in = |from: usize, to: usize| (0..16).any(|y| px[y * fw + from..y * fw + to].contains(&0xFF00_0007));
-        let thai = unicode_fonts(16).iter().any(|&f| has_glyph(f, 0x0E01));
-        let cjk = unicode_fonts(16).iter().any(|&f| has_glyph(f, 0x4E00));
+        let thai = fonts.iter().any(|&f| o.has_glyph(f, 0x0E01));
+        let cjk = fonts.iter().any(|&f| o.has_glyph(f, 0x4E00));
         assert_eq!(fg_in(0, 8), thai);
         assert_eq!(fg_in(8, 24), cjk);
         cells::release(index);

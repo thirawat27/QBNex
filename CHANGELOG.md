@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-09
+
 ### Added
 
 - `QB_EXEC_TIMING=1` prints on stderr how long each start-up step of a program took: reading it, parsing the QIR, checking it, lowering it to bytecode, and running it. It shows where the time goes when `qb` or a large program starts slowly.
@@ -17,6 +19,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `qbit new <name> [--native]` makes a new package with an example module, a README and a release workflow.
   - `qbit self update` and `qbit self check` update qbit itself, and qbit says once a day when a newer one is out.
   - Importing a module of a package that is not installed stops with the command that installs it (`qbit install mlkit`).
+- Releases are signed: `SHA256SUMS.txt.sig` is an Ed25519 signature of the checksums. `qb update`, `qbit self update` and the registry bot check it and refuse an unsigned release newer than 2.3.0.
+- Commands that worked on only some systems now work on Windows, Linux and macOS:
+  - `SHELL` with no command opens your shell on Linux and macOS.
+  - COM ports open on Linux (`COM1`–`COM32` are `/dev/ttyS*`, `COM33`–`COM64` `/dev/ttyUSB*`, then `/dev/ttyACM*`) and macOS (the `/dev/cu.*` devices in order).
+  - `_CONSOLETITLE` and `_CONSOLECURSOR` work in Linux and macOS terminals.
+  - `_CAPSLOCK`, `_NUMLOCK` and `_SCROLLLOCK` can be read and set on Linux (X11 and the text console) and macOS (which has no Scroll Lock).
+  - `_DESKTOPWIDTH`, `_DESKTOPHEIGHT` and `_WINDOWHANDLE` work on Linux and macOS.
+  - `_SCREENIMAGE`, `_SCREENCLICK` and `_SCREENPRINT` work on Linux Wayland desktops without an X server, through the desktop portal (the desktop asks once whether to allow it). Without a portal they behave as before.
+- `CALL ABSOLUTE` runs the whole 8086 integer instruction set, with the common 186 and 386 forms, and `INT 21h`, `INT 10h`, `INT 16h`, `INT 20h` and `INT 33h` work from it as from `CALL INTERRUPT` and `CALL INTERRUPTX`. A routine that runs too long stops with an error instead of hanging.
+- `PEEK` of the BIOS screen mode, screen size and tick count (`&H449`, `&H44A`, `&H484`, `&H46C`) works, and so do the timer ports (`&H40`–`&H43`), the speaker (`&H61`) and the joystick port (`&H201`).
+- Up to 1024 FFI callbacks.
+- `ON TIMER` and the other `ON` events with a SUB argument work inside a SUB or FUNCTION (the argument is taken when the `ON` statement runs), and `VARPTR$` takes a string expression.
+- On macOS `-o name.app` builds an app bundle with an `Info.plist` from `$VERSIONINFO` and an icon converted from the `$EXEICON` file. On Linux `--desktop-file` writes `name.desktop` and `name.png` next to the program.
+- `Path_Drive$` gives the drive letter or UNC share of a path.
 
 ### Changed
 
@@ -36,6 +52,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `SPACE$`, `MKI$`, `MKL$`, `ASC(s$, i) = c` and `MID$(s$, i[, n]) = r$` write their result into the destination's buffer instead of making a new string.
 - `QB_PROFILE` names the `$INCLUDE` file and its line for a statement inside an included file (`utilities\parsing.bas line 1702`), instead of the line of the `$INCLUDE` in the main file.
 - VS Code extension: the publisher is `thirawat27` (extension id `thirawat27.qbnex`). The README is longer and written for people who use the extension: a first program, every command and key, the snippets, `settings.json` and `launch.json` examples, how the tools are found, and troubleshooting. How to build and publish the extension moved to `PUBLISHING.md`, which is not shipped in the package.
+- HTTPS uses QBNex's own pure-Rust TLS provider built on stable RustCrypto crates. The pre-release `rustls-rustcrypto` is gone, together with two of its bugs (a wrong traffic-secret kind and a crash on a short ChaCha20 record under TLS 1.2).
+- `_FLOAT` `EXP`, `LOG` and `^` on processors other than x86 match the x87 unit more often: 97 to 98% of inputs, never more than one unit in the last place off.
+- `qbit self update` leaves the update to Scoop, Homebrew, the AppImage or the installer when qbit came from one of them.
+- `_CONSOLEFONT` on Linux and macOS stops with error 73 (feature unavailable), since a program cannot set a terminal's font.
+- VS Code extension: `qbnex.compileArgs` can be set per machine only, not by a workspace.
+- Standard library:
+  - `csv` follows RFC 4180 (a quote starts a quoted field only at the start of a cell) and takes separators of more than one character.
+  - `collections` finds keys through a hash index and refuses a handle used after `Free`.
+  - `json` finds members through a hash, writes infinities as `null` and invalid UTF-8 as `�`.
+  - `Path_Join2` joins like Python's `os.path.join`.
+  - `Url_FromPath$` takes relative and UNC paths and percent-encodes non-ASCII characters, and `Url_ToPath$` takes `file://host/...`.
 
 ### Fixed
 
@@ -45,6 +72,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web player: "Try again" works after a failed load, and Ctrl+R and Ctrl+W reach the browser in the demo page.
 - The AppImage (`QBNex.AppImage qbit ...`) and the Docker images have `qbit`, and the `qbit` download zips carry the license and third-party notices.
 - Third-party notices include the Chromium license of the accessibility crates (`licenses/license_chromium.txt`).
+- `CONST` folding of `_R2G` and `_G2R` used each other's factor, and `_D2R`, `_R2D` and `_D2G` were less precise than at run time; they now give the run-time value. `\` and `MOD` by a value that rounds to 0 are folded as at run time.
+- `EXP` of a `_FLOAT` keeps the 80-bit precision.
+- A `DIM`, `REDIM` or `COMMON` line split by tabs only (`DIM SHARED<tab>x<tab>AS<tab>T`) no longer hangs the compiler.
+- Security: on Windows an argument with a quote in it can no longer slip `&`, `|`, `<` or `>` to `cmd.exe` when `qb` runs a program or tool.
+- `-o` naming the source file in other letter case is refused on macOS too, as on Windows.
+- `TIMER` stays right after weeks of running; it used to go wrong after about 49 days.
+- A program waiting for a key no longer spins at full CPU after its terminal is closed, and Ctrl+Z then `fg` keeps key input working.
+- A `SHELL` command killed by a signal no longer reports success.
+- `FILES "folder/"` works on Windows.
+- A huge image on the clipboard no longer crashes the program.
+- `_CONNECTIONADDRESS` ignores replies that are not an address.
+- Sound keeps playing after headphones are unplugged or the output device changes: QBNex moves to the new default device, or a silent one, at the next sound statement.
+- A `PLAY` string asking for hours of sound fails with "Out of memory" instead of using up memory, and an `X`+`VARPTR$` string that expands without end fails with "Illegal function call".
+- Streamed sounds no longer keep a thread after they finish, and opening one no longer reads the whole file to find its length.
+- Writing a `_MEMSOUND` block with `_MEMFILL`, `_MEMCOPY` or the string forms of `_MEMPUT` and `_MEMGET` while it plays is safe.
+- A 3D model with an absurdly large texture is refused instead of crashing, and a lost GPU device falls back to software drawing.
+- A JIT failure falls back to the bytecode VM instead of stopping the program.
+- Native images refuse writable data sections with a clear message.
+- qbit: control characters in package text are refused, a registry entry cannot point outside the registry folder, `qbnex.lock` is checked and written safely, and checking the store is faster.
+- Hugging Face references with `--` in the owner or repository name are refused, because they could share a cache folder.
 
 ## [2.2.0] - 2026-12-06
 
@@ -741,7 +788,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/thirawat27/QBNex/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/thirawat27/QBNex/compare/v2.1.2...v2.2.0
 [2.1.2]: https://github.com/thirawat27/QBNex/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/thirawat27/QBNex/compare/v2.1.0...v2.1.1

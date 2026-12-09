@@ -141,6 +141,9 @@ The QBNex compiler itself:
 - Does not require elevated privileges
 - Generates self-contained binaries: a copy of the runner with the program's QIR appended
 - Does not sign its output; signing a compiled program would break the appended QIR
+- Releases carry `SHA256SUMS.txt` and its Ed25519 signature `SHA256SUMS.txt.sig`; `qb update`
+  and `qbit self update` check both against the public key built into them and refuse a
+  release from 2.3.0 on that is not signed
 
 ## Known Limitations
 

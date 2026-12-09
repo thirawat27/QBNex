@@ -65,7 +65,7 @@ impl Playback {
     /// Length in frames (of a streamed file: as its headers tell, 0 when unknown).
     pub fn frames(&self) -> usize {
         match &self.stream {
-            Some(s) => s.frames,
+            Some(s) => s.frames(),
             None => self.data.frames,
         }
     }
@@ -174,6 +174,14 @@ impl Sink for VoiceSink<'_> {
             q.mark_note_ends(ends);
         }
     }
+    fn send_vec(&mut self, voice: usize, frames: Vec<i16>) {
+        if let Some(q) = self.0.get_mut(voice) {
+            q.push_i16_vec(frames);
+        }
+    }
+    fn held_frames(&self, voice: usize) -> usize {
+        self.0.get(voice).map_or(0, RawQueue::held_frames)
+    }
     fn send_note(&mut self, voice: usize, note: NoteGen) {
         if let Some(q) = self.0.get_mut(voice) {
             q.push_note(note);
@@ -184,7 +192,24 @@ impl Sink for VoiceSink<'_> {
 /// What SOUND or PLAY rendered from a copy of the synth state, without the
 /// engine lock (the device callback needs it), for [`Engine::queue_rendered`].
 #[derive(Default)]
-pub struct Rendered(Vec<RenderedPart>);
+pub struct Rendered {
+    parts: Vec<RenderedPart>,
+    /// Frames each voice held queued when the job was taken, plus those sent since.
+    held: [usize; VOICE_COUNT],
+}
+
+impl Rendered {
+    /// Rendering for voices that hold `held` frames queued ([`Engine::held_frames`]).
+    pub fn after(held: [usize; VOICE_COUNT]) -> Self {
+        Rendered { parts: Vec::new(), held }
+    }
+
+    fn add_held(&mut self, voice: usize, frames: usize) {
+        if let Some(h) = self.held.get_mut(voice) {
+            *h = h.saturating_add(frames);
+        }
+    }
+}
 
 enum RenderedPart {
     Frames(usize, Vec<i16>),
@@ -194,13 +219,20 @@ enum RenderedPart {
 
 impl Sink for Rendered {
     fn send(&mut self, voice: usize, frames: &[i16]) {
-        self.0.push(RenderedPart::Frames(voice, frames.to_vec()));
+        self.send_vec(voice, frames.to_vec());
+    }
+    fn send_vec(&mut self, voice: usize, frames: Vec<i16>) {
+        self.add_held(voice, frames.len() / 2);
+        self.parts.push(RenderedPart::Frames(voice, frames));
+    }
+    fn held_frames(&self, voice: usize) -> usize {
+        self.held.get(voice).copied().unwrap_or(0)
     }
     fn note_ends(&mut self, voice: usize, ends: &[usize]) {
-        self.0.push(RenderedPart::Ends(voice, ends.to_vec()));
+        self.parts.push(RenderedPart::Ends(voice, ends.to_vec()));
     }
     fn send_note(&mut self, voice: usize, note: NoteGen) {
-        self.0.push(RenderedPart::Note(voice, note));
+        self.parts.push(RenderedPart::Note(voice, note));
     }
 }
 
@@ -364,13 +396,19 @@ impl Engine {
         (self.synth.clone(), self.rate, self.initialized)
     }
 
+    /// Frames each synth voice holds queued (what a PLAY rendered without the
+    /// lock adds to, see [`Rendered::after`]).
+    pub fn held_frames(&self) -> [usize; VOICE_COUNT] {
+        std::array::from_fn(|v| self.voices.get(v).map_or(0, RawQueue::held_frames))
+    }
+
     /// Takes back the synth state of [`Self::synth_job`] and queues what it rendered.
     pub fn queue_rendered(&mut self, synth: Synth, out: Rendered) {
         self.synth = synth;
         let mut sink = VoiceSink(&mut self.voices);
-        for part in out.0 {
+        for part in out.parts {
             match part {
-                RenderedPart::Frames(v, f) => sink.send(v, &f),
+                RenderedPart::Frames(v, f) => sink.send_vec(v, f),
                 RenderedPart::Ends(v, e) => sink.note_ends(v, &e),
                 RenderedPart::Note(v, n) => sink.send_note(v, n),
             }

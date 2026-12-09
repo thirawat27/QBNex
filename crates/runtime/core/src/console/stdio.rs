@@ -233,16 +233,13 @@ pub fn getc() -> Option<u8> {
 #[cfg(windows)]
 mod win {
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Globalization::{GetACP, MultiByteToWideChar, CP_UTF8, MB_ERR_INVALID_CHARS};
+    use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_UTF8, MB_ERR_INVALID_CHARS};
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::{CreateFileA, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
     pub use windows_sys::Win32::System::Console::*;
 
-    pub struct State {
-        pub utf8_initialized: bool,
-        pub original_output_cp: u32,
-    }
-    pub static mut STATE: State = State { utf8_initialized: false, original_output_cp: 0 };
+    /// The console was switched to UTF-8 (once per program).
+    static UTF8_INITIALIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     pub fn std(h: STD_HANDLE) -> HANDLE {
         // SAFETY: no preconditions.
@@ -259,19 +256,13 @@ mod win {
     }
 
     /// `qb_init_windows_console_utf8`.
+    ///
+    /// # Safety
+    /// Plain console calls; no preconditions beyond running on Windows.
     pub unsafe fn init_utf8() {
-        let st = &mut *core::ptr::addr_of_mut!(STATE);
-        if st.utf8_initialized {
+        if UTF8_INITIALIZED.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return;
         }
-        st.utf8_initialized = true;
-        let mut out_cp = GetConsoleOutputCP();
-        let in_cp = GetConsoleCP();
-        let _ = in_cp;
-        if out_cp == 0 {
-            out_cp = GetACP();
-        }
-        st.original_output_cp = out_cp;
         let out = std(STD_OUTPUT_HANDLE);
         if is_console(out) {
             SetConsoleOutputCP(CP_UTF8);
@@ -669,8 +660,9 @@ pub fn flush_input() {
     }
 }
 
-/// `_CONSOLETITLE`: the title of the Windows console window (bytes up to the
-/// first NUL). Other systems have no console window of the program's own.
+/// `_CONSOLETITLE`: the title of the Windows console window, or of the terminal
+/// window on Linux and macOS (bytes up to the first NUL). Output that is no console
+/// or terminal is left alone.
 pub fn console_title(title: &[u8]) {
     #[cfg(windows)]
     {
@@ -681,8 +673,60 @@ pub fn console_title(title: &[u8]) {
         // SAFETY: NUL-terminated UTF-16 string.
         unsafe { win::SetConsoleTitleW(w.as_ptr()) };
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    terminal_escape(&title_sequence(title));
+    #[cfg(target_arch = "wasm32")]
     let _ = title;
+}
+
+/// The terminal's "set window title" sequence (OSC 0) for `_CONSOLETITLE`. Control
+/// characters are dropped: one of them would end the sequence early and let the
+/// rest of the title act as terminal commands.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn title_sequence(title: &[u8]) -> Vec<u8> {
+    let title = title.split(|&b| b == 0).next().unwrap_or_default();
+    let mut s = b"\x1b]0;".to_vec();
+    s.extend(title.iter().filter(|&&b| b >= 0x20 && b != 0x7F));
+    s.push(0x07);
+    s
+}
+
+/// The terminal sequences of `_CONSOLECURSOR`: show (DECTCEM `?25h`) or hide (`?25l`),
+/// and the shape for a size given in percent of the cell, as the Windows console
+/// takes it: half a cell or more is a block (DECSCUSR 2), less an underline (4).
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn cursor_sequence(visible: i32, size: i32, passed: i32) -> Vec<u8> {
+    let mut s = Vec::new();
+    match visible {
+        1 => s.extend_from_slice(b"\x1b[?25h"),
+        2 => s.extend_from_slice(b"\x1b[?25l"),
+        _ => {}
+    }
+    if passed != 0 && (1..=100).contains(&size) {
+        s.extend_from_slice(if size >= 50 { b"\x1b[2 q" } else { b"\x1b[4 q" });
+    }
+    s
+}
+
+/// Writes a terminal control sequence when standard output is a terminal (not a
+/// file or pipe, which would get the bytes as text).
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn terminal_escape(seq: &[u8]) {
+    use std::io::{IsTerminal, Write};
+    let out = std::io::stdout();
+    if seq.is_empty() || !out.is_terminal() {
+        return;
+    }
+    let mut out = out.lock();
+    let _ = out.write_all(seq);
+    let _ = out.flush();
+}
+
+/// `_CONSOLEFONT` can be carried out: a Windows console can change its font, a Linux
+/// or macOS terminal cannot (the terminal program sets it). The caller raises
+/// "Feature unavailable" when this is false.
+pub fn console_font_available() -> bool {
+    cfg!(windows)
 }
 
 /// `_CONSOLEFONT name$, size`: font of the Windows console window; an empty
@@ -764,7 +808,8 @@ pub fn console_opened_for_program() -> bool {
 }
 
 /// `_CONSOLE ON|OFF`: shows or hides the program's own console window. A
-/// console that belongs to a shell is left alone.
+/// console that belongs to a shell is left alone; on Linux and macOS the terminal
+/// always belongs to the shell or desktop that opened it, so it is left alone too.
 pub fn console_show(show: bool) {
     #[cfg(windows)]
     if console_is_own() {
@@ -776,7 +821,8 @@ pub fn console_show(show: bool) {
     let _ = show;
 }
 
-/// `_CONSOLECURSOR [_SHOW|_HIDE][, size]` (1 = show, 2 = hide).
+/// `_CONSOLECURSOR [_SHOW|_HIDE][, size]` (1 = show, 2 = hide; size in percent of the
+/// cell), on the Windows console or a Linux or macOS terminal.
 pub fn console_cursor(visible: i32, size: i32, passed: i32) {
     #[cfg(windows)]
     // SAFETY: Win32 calls.
@@ -795,7 +841,9 @@ pub fn console_cursor(visible: i32, size: i32, passed: i32) {
         }
         win::SetConsoleCursorInfo(h, &info);
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    terminal_escape(&cursor_sequence(visible, size, passed));
+    #[cfg(target_arch = "wasm32")]
     let _ = (visible, size, passed);
 }
 
@@ -985,6 +1033,20 @@ pub fn cinp(mut toggle: i32, passed: i32) -> i32 {
     } else {
         -temp + 128
     }
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_title_and_cursor_sequences() {
+    assert_eq!(title_sequence(b"My game"), b"\x1b]0;My game\x07");
+    // up to the first NUL; control characters cannot end the sequence early
+    assert_eq!(title_sequence("ไทย\x07\x1b[2J\0rest".as_bytes()), "\x1b]0;ไทย[2J\x07".as_bytes());
+    assert_eq!(cursor_sequence(1, 0, 0), b"\x1b[?25h");
+    assert_eq!(cursor_sequence(2, 0, 0), b"\x1b[?25l");
+    assert_eq!(cursor_sequence(0, 100, 1), b"\x1b[2 q");
+    assert_eq!(cursor_sequence(1, 25, 1), b"\x1b[?25h\x1b[4 q");
+    assert_eq!(cursor_sequence(0, 101, 1), b"");
+    assert_eq!(console_font_available(), cfg!(windows));
 }
 
 #[cfg(test)]

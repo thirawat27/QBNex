@@ -1,0 +1,6 @@
+-1 -1 
+-1 
+file:///a%20b/%C3%A9%23%3F%25%5B%5D'.txt
+-1 -1 
+file://srv/share/x%20y //srv/share/x y
+file:///C:/dir/f.txt /usr/a b

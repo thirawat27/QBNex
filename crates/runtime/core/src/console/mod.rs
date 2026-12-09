@@ -47,8 +47,6 @@ pub trait Host {
     fn chrwidth_custom(&mut self, ch: u32) -> i32;
     /// `_PRINTWIDTH(text)` on `write_page`.
     fn printwidth(&mut self, text: &[u8]) -> i32;
-    /// Sends the LPRINT page image to the printer (`sub__printimage(lprint_image)`).
-    fn lprint_print_page(&mut self);
     /// Redraw the KEY ON bar (`key_display_redraw=1; key_update()`).
     fn key_redraw(&mut self);
     /// Reads and clears the "first LOCATE below row 25 switches to 80x50" flag.
@@ -84,27 +82,22 @@ pub trait Host {
     fn ticks(&mut self) -> i64;
 }
 
-// --- LPRINT and _CONTROLCHR state (program thread) ---
-// Lower-case names: they are the BASIC-level names of this state.
+// --- _CONTROLCHR state (program thread) ---
+// LPRINT does not print through these surfaces: the runner keeps its own printer page
+// and column (LPOS), so no LPRINT state lives here.
 
-/// Set to 1 while LPRINT prints to its page image.
-#[allow(non_upper_case_globals)]
-pub static mut lprint: i32 = 0;
-/// LPOS: column of the printer head.
-#[allow(non_upper_case_globals)]
-pub static mut lpos: i32 = 1;
-/// `WIDTH LPRINT`.
-#[allow(non_upper_case_globals)]
-pub static mut width_lprint: i32 = 80;
-/// Content is waiting on the LPRINT page.
-#[allow(non_upper_case_globals)]
-pub static mut lprint_buffered: i32 = 0;
-/// Control characters are printed as glyphs (internal use).
-#[allow(non_upper_case_globals)]
-pub static mut no_control_characters: i32 = 0;
-/// `_CONTROLCHR OFF`.
-#[allow(non_upper_case_globals)]
-pub static mut no_control_characters2: i32 = 0;
+/// `_CONTROLCHR OFF`: control characters are printed as glyphs.
+static CONTROL_CHARS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `_CONTROLCHR`: true while it is OFF (control characters print as glyphs).
+pub fn control_chars_off() -> bool {
+    CONTROL_CHARS_OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `_CONTROLCHR OFF` (`true`) or `ON`.
+pub fn set_control_chars_off(off: bool) {
+    CONTROL_CHARS_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
+}
 
 #[cfg(test)]
 mod tests;

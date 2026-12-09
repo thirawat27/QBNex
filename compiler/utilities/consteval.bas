@@ -304,6 +304,26 @@ FUNCTION Eval_NumText$ (v AS _FLOAT)
     Eval_NumText$ = t
 END FUNCTION
 
+FUNCTION Eval_AngleConvert# (fname$, v AS DOUBLE)
+    'The angle conversions as the runtime computes them (rt/builtins.rs math_call): the
+    'argument as a DOUBLE times the same DOUBLE factor, so a folded CONST _R2G(1) is the
+    'value _R2G(1) gives at run time. Keep the factors identical to the runtime's.
+    SELECT CASE fname$
+        CASE "_D2R": Eval_AngleConvert# = v * 0.017453292519943295#
+        CASE "_R2D": Eval_AngleConvert# = v * 57.29577951308232#
+        CASE "_D2G": Eval_AngleConvert# = v * 1.111111111111111#
+        CASE "_G2D": Eval_AngleConvert# = v * 0.9#
+        CASE "_R2G": Eval_AngleConvert# = v * 63.66197723675816#
+        CASE "_G2R": Eval_AngleConvert# = v * 0.01570796326794896#
+    END SELECT
+END FUNCTION
+
+FUNCTION Eval_RoundsToZero% (v AS _FLOAT)
+    'True when the divisor of \ or MOD is 0 once rounded to an integer the way the
+    'operation rounds it (half to even, as CINT): 0.5 rounds to 0, 0.6 to 1.
+    Eval_RoundsToZero% = ABS(v) <= 0.5
+END FUNCTION
+
 FUNCTION EvaluateNumbers$ (p, num() AS STRING)
     DIM n1 AS _FLOAT, n2 AS _FLOAT, n3 AS _FLOAT
     DIM convUnsignedOffset AS _UNSIGNED _OFFSET
@@ -530,12 +550,8 @@ FUNCTION EvaluateNumbers$ (p, num() AS STRING)
     CASE "LOG": n1 = LOG(VAL(num(2)))
     CASE "EXP": n1 = EXP(VAL(num(2)))
     CASE "ATN": n1 = ATN(VAL(num(2)))
-    CASE "_D2R": n1 = 0.0174532925 * (VAL(num(2)))
-    CASE "_D2G": n1 = 1.1111111111 * (VAL(num(2)))
-    CASE "_R2D": n1 = 57.2957795 * (VAL(num(2)))
-    CASE "_R2G": n1 = 0.015707963 * (VAL(num(2)))
-    CASE "_G2D": n1 = 0.9 * (VAL(num(2)))
-    CASE "_G2R": n1 = 63.661977237 * (VAL(num(2)))
+    CASE "_D2R", "_D2G", "_R2D", "_R2G", "_G2D", "_G2R"
+        n1 = Eval_AngleConvert#(OName$(p), VAL(num(2)))
     CASE "ABS": n1 = ABS(VAL(num(2)))
     CASE "SGN": n1 = SGN(VAL(num(2)))
     CASE "INT": n1 = INT(VAL(num(2)))
@@ -566,14 +582,14 @@ CASE 20 TO 60 'Math Operators
             EXIT FUNCTION
         END IF
     CASE "\"
-        IF FIX(VAL(num(2))) = 0 THEN
+        IF Eval_RoundsToZero%(VAL(num(2))) THEN
             EvaluateNumbers$ = "ERROR - Division By Zero"
             EXIT FUNCTION
         END IF
 
         n1 = VAL(num(1)) \ VAL(num(2))
     CASE "MOD"
-        IF FIX(VAL(num(2))) = 0 THEN
+        IF Eval_RoundsToZero%(VAL(num(2))) THEN
             EvaluateNumbers$ = "ERROR - Division By Zero"
             EXIT FUNCTION
         END IF

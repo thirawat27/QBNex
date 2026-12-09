@@ -11,18 +11,13 @@ FUNCTION HashValue& (a$)
     HashValue& = h
 END FUNCTION
 SUB HashAdd (a$, flags, reference)
-    IF HashListFreeLast > 0 THEN
-        i = HashListFree(HashListFreeLast)
-        HashListFreeLast = HashListFreeLast - 1
-    ELSE
-        IF HashListNext > HashListSize THEN
-            HashListSize = HashListSize * 2
-            REDIM _PRESERVE HashList(1 TO HashListSize) AS HashListItem
-            REDIM _PRESERVE HashListName(1 TO HashListSize) AS STRING
-        END IF
-        i = HashListNext
-        HashListNext = HashListNext + 1
+    IF HashListNext > HashListSize THEN
+        HashListSize = HashListSize * 2
+        REDIM _PRESERVE HashList(1 TO HashListSize) AS HashListItem
+        REDIM _PRESERVE HashListName(1 TO HashListSize) AS STRING
     END IF
+    i = HashListNext
+    HashListNext = HashListNext + 1
 
     x = HashValue(a$) AND HASH_TABLE_MASK
     i2 = HashTable(x)
@@ -152,13 +147,9 @@ END FUNCTION
 
 SUB HashClear
     DIM usedItems AS LONG
-    DIM clearLimit AS LONG
 
     usedItems = HashListNext - 1
     IF usedItems < 0 THEN usedItems = 0
-
-    clearLimit = HashListFreeLast
-    IF clearLimit > HashListFreeSize THEN clearLimit = HashListFreeSize
 
     FOR i = 1 TO usedItems
         HashList(i).Flags = 0
@@ -169,16 +160,11 @@ SUB HashClear
         HashListName(i) = ""
     NEXT
 
-    FOR i = 1 TO clearLimit
-        HashListFree(i) = 0
-    NEXT
-
     FOR i = 0 TO HASH_TABLE_MASK
         HashTable(i) = 0
     NEXT
 
     HashListNext = 1
-    HashListFreeLast = 0
 
     HashFind_NextListItem = 0
     HashFind_Reverse = 0

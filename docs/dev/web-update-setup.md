@@ -195,7 +195,7 @@ qb update --version 2.x.x | --yes | --pre
   version and brings it back if the install fails.
 - Package managers: when the install path is under Scoop (`scoop\apps`) or Homebrew
   (`Cellar`), do not install. Print `scoop update qbnex` or `brew upgrade qbnex` instead.
-- HTTP: `ureq` with rustls and `rustls-rustcrypto` (the same stack as `crates/runtime/ext`),
+- HTTP: `ureq` with rustls and the qb-net TLS provider (`crates/tools/net/src/tls`, also used by `crates/runtime/ext`),
   so there is no C or C++.
 - Update notice: after a successful compile, `qb` reads the cache file
   `<install>/target/update-check.txt`. The file holds the time of the last check and the

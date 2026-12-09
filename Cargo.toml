@@ -26,21 +26,17 @@ members = [
     "crates/tools/net",
     "crates/tools/paint",
     "tests/conformance",
-    "crates/compat/paste",
     "crates/compat/sctk-adwaita",
     "crates/compat/accesskit_unix",
 ]
 
 [workspace.package]
-version = "2.2.0"
+version = "2.3.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.100"
 
-# `paste` is archived (RUSTSEC-2024-0436) and rustls-rustcrypto has no release
-# without it: crates/compat/paste forwards to its maintained fork `pastey`.
 [patch.crates-io]
-paste = { path = "crates/compat/paste" }
 # winit's title bar without the unmaintained ttf-parser (RUSTSEC-2026-0192).
 sctk-adwaita = { path = "crates/compat/sctk-adwaita" }
 # AccessKit's Linux adapter on zbus 6 (zbus 5: RUSTSEC-2026-0370, 0371, 0372).

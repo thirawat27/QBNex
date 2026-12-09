@@ -124,6 +124,7 @@ pub static TABLE: &[Builtin] = &[
     b!("LOG", [F64], F64),
     b!("EXP", [F64], F64),
     b!("EXP.s", [F64], F64),
+    b!("EXP.f80", [F80], F80),
     // raises the error of the numeric READ just stored (READ assigns 0, then errors)
     b!("READCHK", []),
     // ASC(s$, position) = code: s$ with that byte replaced (error 5 outside 1..LEN)

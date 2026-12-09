@@ -850,14 +850,14 @@ impl<'m, 'o> Vm<'m, 'o> {
         }
     }
 
-    /// Uses native code compiled ahead of time (an image made by
-    /// [`crate::build_native`] for this program); no JIT compilation happens.
     /// Uses native functions linked into this executable (qb-native).
     pub fn load_linked(&mut self, fns: &[qb_jit::NativeFn], fingerprint: u64) -> Result<(), String> {
         self.jit = Some(crate::jit::JitState::from_linked(self.m, fns, fingerprint, &vm_hosts())?);
         Ok(())
     }
 
+    /// Uses native code compiled ahead of time (an image made by
+    /// [`crate::build_native`] for this program); no JIT compilation happens.
     pub fn load_native(&mut self, image: &[u8]) -> Result<(), String> {
         let st = crate::jit::JitState::from_image(self.m, image, &vm_hosts())?;
         self.jit = Some(st);
@@ -2428,19 +2428,21 @@ impl<'m, 'o> Vm<'m, 'o> {
             rt.input.pump(&mut rt.cmem);
             // SAFETY: program thread only.
             if unsafe { qb_runtime::events::onkey_inprogress } == 0 {
-                for (i, k) in qb_runtime::events::onkeys().iter_mut().enumerate() {
-                    if k.id != 0 && k.active == 1 && k.state > 0 {
+                let hit = qb_runtime::events::with_onkeys(|keys| {
+                    keys.iter_mut().enumerate().find(|(_, k)| k.id != 0 && k.active == 1 && k.state > 0).map(|(i, k)| {
                         k.state -= 1;
-                        let id = k.id;
-                        // SAFETY: as above.
-                        unsafe { qb_runtime::events::onkey_inprogress = 1 };
-                        self.gosub.push(Gs { ev: KEY_EV - i as i32, ret: pc, depth: self.frames.len(), view: self.view });
-                        self.handler_enter();
-                        if self.view != 0 {
-                            self.set_view(0);
-                        }
-                        return Some(id - 1);
+                        (i, k.id)
+                    })
+                });
+                if let Some((i, id)) = hit {
+                    // SAFETY: as above.
+                    unsafe { qb_runtime::events::onkey_inprogress = 1 };
+                    self.gosub.push(Gs { ev: KEY_EV - i as i32, ret: pc, depth: self.frames.len(), view: self.view });
+                    self.handler_enter();
+                    if self.view != 0 {
+                        self.set_view(0);
                     }
+                    return Some(id - 1);
                 }
             }
         }
@@ -2450,21 +2452,24 @@ impl<'m, 'o> Vm<'m, 'o> {
             rt.input.pump(&mut rt.cmem);
             // SAFETY: program thread only.
             if unsafe { qb_runtime::events::onstrig_inprogress } == 0 {
-                let slots = qb_runtime::events::onstrigs();
-                for &s in &self.strig_slots {
-                    let k = &mut slots[s];
-                    if k.id != 0 && k.active == 1 && k.state > 0 {
-                        k.state -= 1;
-                        let id = k.id;
-                        // SAFETY: as above.
-                        unsafe { qb_runtime::events::onstrig_inprogress = 1 };
-                        self.gosub.push(Gs { ev: STRIG_EV, ret: pc, depth: self.frames.len(), view: self.view });
-                        self.handler_enter();
-                        if self.view != 0 {
-                            self.set_view(0);
-                        }
-                        return Some(id - 1);
+                let hit = qb_runtime::events::with_onstrigs(|slots| {
+                    self.strig_slots.iter().find_map(|&s| {
+                        let k = &mut slots[s];
+                        (k.id != 0 && k.active == 1 && k.state > 0).then(|| {
+                            k.state -= 1;
+                            k.id
+                        })
+                    })
+                });
+                if let Some(id) = hit {
+                    // SAFETY: as above.
+                    unsafe { qb_runtime::events::onstrig_inprogress = 1 };
+                    self.gosub.push(Gs { ev: STRIG_EV, ret: pc, depth: self.frames.len(), view: self.view });
+                    self.handler_enter();
+                    if self.view != 0 {
+                        self.set_view(0);
                     }
+                    return Some(id - 1);
                 }
             }
         }
@@ -3207,13 +3212,14 @@ impl<'m, 'o> Vm<'m, 'o> {
                     self.start_timer_thread();
                 }
                 Ins::OnKey { s, t } => {
-                    tryc!(qb_runtime::events::onkey_setup(qb_runtime::events::onkeys(), ri!(s) as i32, t + 1, 0));
+                    let k = ri!(s) as i32;
+                    tryc!(qb_runtime::events::with_onkeys(|keys| qb_runtime::events::onkey_setup(keys, k, t + 1, 0)));
                     self.start_key_poll();
                 }
                 Ins::OnStrig { s, x, t } => {
                     let (n, ctl) = (ri!(s) as i32, ri!(x) as i32);
                     let given = ctl != qb_ir::NO_CONTROLLER;
-                    let slot = tryc!(qb_runtime::events::onstrig_setup(qb_runtime::events::onstrigs(), n, if given { ctl } else { 0 }, given, t + 1, 0));
+                    let slot = tryc!(qb_runtime::events::with_onstrigs(|slots| qb_runtime::events::onstrig_setup(slots, n, if given { ctl } else { 0 }, given, t + 1, 0)));
                     if let Some(slot) = slot {
                         if !self.strig_slots.contains(&slot) {
                             self.strig_slots.push(slot);
@@ -3437,7 +3443,7 @@ impl<'m, 'o> Vm<'m, 'o> {
 
 /// VmOp callback for native code: executes the VM instruction `pc` on the
 /// window `frame` (which is the VM's current one).
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_vm_op"))]
+#[cfg_attr(feature = "native-syms", unsafe(export_name = qb_jit::vm_op_symbol!()))]
 extern "C" fn vm_op(ctx: *mut qb_jit::Ctx, frame: *mut u64, pc: u32) -> u32 {
     // The VM runs code that may enter native code again and reuse the context:
     // the context is only reached through `ctx` before and after that, no
@@ -3514,8 +3520,7 @@ fn host_vm<'a>(ctx: *mut qb_jit::Ctx) -> (&'a mut qb_jit::Ctx, &'a mut Vm<'stati
 }
 
 /// Native `ld_e1` (numeric element of a 1-D array) as register bits.
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_0"))]
-extern "C" fn jit_lde1(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 {
+pub(crate) extern "C" fn jit_lde1(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 {
     let (ctx, vm) = host_vm(ctx);
     match vm.arr(a as R, 1).and_then(|arr| arr.off1(i).map(|o| arr.get(o))) {
         Ok(v) => v as i64,
@@ -3526,16 +3531,14 @@ extern "C" fn jit_lde1(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 {
     }
 }
 
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_1"))]
-extern "C" fn jit_ste1(ctx: *mut qb_jit::Ctx, a: i64, i: i64, v: i64) {
+pub(crate) extern "C" fn jit_ste1(ctx: *mut qb_jit::Ctx, a: i64, i: i64, v: i64) {
     let (ctx, vm) = host_vm(ctx);
     if let Err(c) = vm.arr(a as R, 1).and_then(|arr| arr.off1(i).map(|o| arr.set(o, v as u64))) {
         ctx.err = c;
     }
 }
 
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_2"))]
-extern "C" fn jit_lde2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) -> i64 {
+pub(crate) extern "C" fn jit_lde2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) -> i64 {
     let (ctx, vm) = host_vm(ctx);
     match vm.arr(a as R, 2).and_then(|arr| arr.off([i, j].into_iter(), 2).map(|o| arr.get(o))) {
         Ok(v) => v as i64,
@@ -3546,31 +3549,26 @@ extern "C" fn jit_lde2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) -> i64 {
     }
 }
 
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_3"))]
-extern "C" fn jit_ste2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64, v: i64) {
+pub(crate) extern "C" fn jit_ste2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64, v: i64) {
     let (ctx, vm) = host_vm(ctx);
     if let Err(c) = vm.arr(a as R, 2).and_then(|arr| arr.off([i, j].into_iter(), 2).map(|o| arr.set(o, v as u64))) {
         ctx.err = c;
     }
 }
 
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_4"))]
-extern "C" fn jit_lde1g(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 {
+pub(crate) extern "C" fn jit_lde1g(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 {
     jit_lde1(ctx, a | G as i64, i)
 }
 
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_5"))]
-extern "C" fn jit_ste1g(ctx: *mut qb_jit::Ctx, a: i64, i: i64, v: i64) {
+pub(crate) extern "C" fn jit_ste1g(ctx: *mut qb_jit::Ctx, a: i64, i: i64, v: i64) {
     jit_ste1(ctx, a | G as i64, i, v)
 }
 
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_11"))]
-extern "C" fn jit_lde2g(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) -> i64 {
+pub(crate) extern "C" fn jit_lde2g(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) -> i64 {
     jit_lde2(ctx, a | G as i64, i, j)
 }
 
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_12"))]
-extern "C" fn jit_ste2g(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64, v: i64) {
+pub(crate) extern "C" fn jit_ste2g(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64, v: i64) {
     jit_ste2(ctx, a | G as i64, i, j, v)
 }
 
@@ -3582,29 +3580,12 @@ const _: () = assert!(core::mem::size_of::<Option<ArrBox>>() == 8);
 /// The VM entry points native code calls (same addresses for JIT and AOT code
 /// of this executable).
 pub(crate) fn vm_hosts() -> crate::jit::Hosts {
-    crate::jit::Hosts {
-        vm_op,
-        lde1: jit_lde1 as *const () as usize,
-        ste1: jit_ste1 as *const () as usize,
-        lde2: jit_lde2 as *const () as usize,
-        ste2: jit_ste2 as *const () as usize,
-        lde1g: jit_lde1g as *const () as usize,
-        cmps: jit_cmps as *const () as usize,
-        ste1g: jit_ste1g as *const () as usize,
-        ldr: jit_ldr as *const () as usize,
-        str_: jit_str as *const () as usize,
-        aaddr1: jit_aaddr1 as *const () as usize,
-        aaddr2: jit_aaddr2 as *const () as usize,
-        lde2g: jit_lde2g as *const () as usize,
-        ste2g: jit_ste2g as *const () as usize,
-        view_off: core::mem::offset_of!(Arr, view) as u32,
-    }
+    crate::jit::Hosts { vm_op, view_off: core::mem::offset_of!(Arr, view) as u32 }
 }
 
 /// Native string compare: `a c b` on the current frame's string operands
 /// (constants allowed), -1 / 0 like `Ins::CmpS`.
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_6"))]
-extern "C" fn jit_cmps(ctx: *mut qb_jit::Ctx, c: i64, a: i64, b: i64) -> i64 {
+pub(crate) extern "C" fn jit_cmps(ctx: *mut qb_jit::Ctx, c: i64, a: i64, b: i64) -> i64 {
     let (_, vm) = host_vm(ctx);
     let t = crate::jit::cmp_of(c).test(vm.sget(a as R), vm.sget(b as R));
     if t {
@@ -3616,8 +3597,7 @@ extern "C" fn jit_cmps(ctx: *mut qb_jit::Ctx, c: i64, a: i64, b: i64) -> i64 {
 
 /// Native `ld.ref`: what reference `t` (a reference register's value, see
 /// [`REF_TABLE`]) refers to, as register bits.
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_7"))]
-extern "C" fn jit_ldr(ctx: *mut qb_jit::Ctx, t: i64) -> i64 {
+pub(crate) extern "C" fn jit_ldr(ctx: *mut qb_jit::Ctx, t: i64) -> i64 {
     let (ctx, vm) = host_vm(ctx);
     match vm.ref_of(t as u64).and_then(|x| vm.ref_ld(x)) {
         Ok(v) => v as i64,
@@ -3629,8 +3609,7 @@ extern "C" fn jit_ldr(ctx: *mut qb_jit::Ctx, t: i64) -> i64 {
 }
 
 /// Native `st.ref`.
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_8"))]
-extern "C" fn jit_str(ctx: *mut qb_jit::Ctx, t: i64, v: i64) {
+pub(crate) extern "C" fn jit_str(ctx: *mut qb_jit::Ctx, t: i64, v: i64) {
     let (ctx, vm) = host_vm(ctx);
     if let Err(c) = vm.ref_of(t as u64).and_then(|x| vm.ref_st(x, v as u64)) {
         ctx.err = c;
@@ -3639,8 +3618,7 @@ extern "C" fn jit_str(ctx: *mut qb_jit::Ctx, t: i64, v: i64) {
 
 /// Native `aaddr` with one subscript: the address of an element of an array in
 /// addressable memory (`a` = its descriptor reference), as `Ins::AAddrM`.
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_9"))]
-extern "C" fn jit_aaddr1(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 {
+pub(crate) extern "C" fn jit_aaddr1(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 {
     let (ctx, vm) = host_vm(ctx);
     match vm.mem.aaddr(a as u64, &[i]) {
         Ok(p) => p as i64,
@@ -3652,8 +3630,7 @@ extern "C" fn jit_aaddr1(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 {
 }
 
 /// Native `aaddr` with two subscripts.
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_host_10"))]
-extern "C" fn jit_aaddr2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) -> i64 {
+pub(crate) extern "C" fn jit_aaddr2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) -> i64 {
     let (ctx, vm) = host_vm(ctx);
     match vm.mem.aaddr(a as u64, &[i, j]) {
         Ok(p) => p as i64,

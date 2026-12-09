@@ -425,15 +425,11 @@ pub(crate) fn call(vm: &mut dyn Host<'_>, name: &str, a: &[V]) -> Option<R<Optio
             if !(0..=65535).contains(&unicode) || !(0..=255).contains(&ascii) {
                 return Some(e(code::ILLEGAL_FUNCTION_CALL));
             }
-            // SAFETY: one element of the table, read and written on the program thread only.
-            unsafe {
-                let slot = core::ptr::addr_of_mut!(qb_runtime::console::utf8::codepage437_to_unicode16).cast::<u16>().add(ascii as usize);
-                if set {
-                    slot.write(unicode as u16);
-                    none
-                } else {
-                    int(i32::from(slot.read()))
-                }
+            if set {
+                qb_runtime::console::utf8::map_cp437(ascii as u8, unicode as u16);
+                none
+            } else {
+                int(qb_runtime::console::utf8::cp437(ascii as u8) as i32)
             }
         }
         "func__cinp" => int(qb_runtime::console::stdio::cinp(i(0) as i32, i(1) as i32)),
@@ -446,6 +442,10 @@ pub(crate) fn call(vm: &mut dyn Host<'_>, name: &str, a: &[V]) -> Option<R<Optio
             none
         }
         "sub__consolefont" => {
+            // a Linux or macOS terminal sets its own font
+            if !qb_runtime::console::stdio::console_font_available() {
+                return Some(e(code::FEATURE_UNAVAILABLE));
+            }
             if vm.rt().console_on {
                 qb_runtime::console::stdio::console_font(a[0].s(), i(1) as i32);
             }

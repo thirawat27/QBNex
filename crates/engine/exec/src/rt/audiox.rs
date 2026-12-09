@@ -81,6 +81,14 @@ fn hold_queue(rt: &mut super::builtins::RtState<'_>) {
         if (queued <= limit && notes <= MUSIC_BUFFER_NOTES) || background <= 0 {
             break;
         }
+        // An output device that has gone (unplugged headphones, a stopped sound
+        // server) plays nothing: waiting for its queue would stall every SOUND and
+        // PLAY for `STALL_MS`. The audio runtime brings a replacement up on its
+        // own; until then the statement returns at once.
+        #[cfg(not(target_arch = "wasm32"))]
+        if snd::qb_snd_device_alive() == 0 {
+            break;
+        }
         let now = qb_runtime::systime::ticks();
         if queued < last {
             last = queued;
@@ -95,6 +103,24 @@ fn hold_queue(rt: &mut super::builtins::RtState<'_>) {
         qb_runtime::systime::sleep_ms(5);
     }
     let _ = rt;
+}
+
+/// Longest tone (in 18.2 Hz ticks) the speaker plays without a new OUT: a
+/// program that leaves the speaker on keeps sounding for this long.
+const SPEAKER_TICKS: f64 = 18.2 * 2.0;
+
+/// The PC speaker as OUT to ports &H42, &H43 and &H61 drives it: `hz` > 0
+/// plays that tone, 0 stops it. Like QBasic's own SOUND, the speaker shares the
+/// one sound queue: what SOUND and PLAY queued stops.
+pub(crate) fn speaker(rt: &mut super::builtins::RtState<'_>, hz: f64) {
+    if !rt.snd_started {
+        start_audio(rt);
+        rt.snd_started = true;
+    }
+    snd::qb_snd_sound(0.0, 0.0);
+    if hz > 0.0 {
+        snd::qb_snd_sound(hz, SPEAKER_TICKS);
+    }
 }
 
 /// Handles `name` if it is a sound builtin; `None` otherwise.

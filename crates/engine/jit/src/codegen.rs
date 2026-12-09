@@ -42,14 +42,8 @@ pub enum Target {
 }
 
 #[doc(hidden)] // (the tests' host-call trampolines)
-pub fn make_isa(t: Target) -> OwnedTargetIsa {
-    make_isa_pic(t, false)
-}
-
-/// `pic`: position-independent code (calls and data through the GOT), for
-/// objects a system linker links into a PIE (ELF) or any Mach-O executable.
-pub(crate) fn make_isa_pic(t: Target, pic: bool) -> OwnedTargetIsa {
-    make_isa_for(t, pic, true)
+pub fn make_isa(t: Target) -> Result<OwnedTargetIsa, CompileError> {
+    make_isa_for(t, false, true)
 }
 
 /// False on a machine Cranelift has no back end for (only x86-64 and AArch64 are
@@ -63,22 +57,36 @@ pub fn host_supported() -> bool {
 /// FMA, ...). Right for code that runs here and now (the JIT); code built ahead of
 /// time runs on other machines and gets the baseline of the architecture, or a
 /// program built on a new CPU stops with an illegal instruction on an older one.
-pub(crate) fn make_isa_for(t: Target, pic: bool, this_cpu: bool) -> OwnedTargetIsa {
+///
+/// `pic`: position-independent code (calls and data through the GOT), for
+/// objects a system linker links into a PIE (ELF) or any Mach-O executable.
+pub(crate) fn make_isa_for(t: Target, pic: bool, this_cpu: bool) -> Result<OwnedTargetIsa, CompileError> {
+    let err = |what: &str, e: &dyn std::fmt::Display| CompileError(format!("{what}: {e}"));
     let mut fb = settings::builder();
-    fb.set("opt_level", "speed").expect("flag");
-    // the IR verifier only checks this crate's own output: debug builds keep it
-    fb.set("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }).expect("flag");
-    fb.set("is_pic", if pic { "true" } else { "false" }).expect("flag");
-    fb.set("use_colocated_libcalls", "false").expect("flag");
+    let opts = [
+        ("opt_level", "speed"),
+        // the IR verifier only checks this crate's own output: debug builds keep it
+        ("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }),
+        ("is_pic", if pic { "true" } else { "false" }),
+        ("use_colocated_libcalls", "false"),
+    ];
+    for (k, v) in opts {
+        fb.set(k, v).map_err(|e| err(k, &e))?;
+    }
     let flags = settings::Flags::new(fb);
-    let triple = match t {
-        Target::Host => return cranelift_native::builder_with_options(this_cpu).expect("host ISA").finish(flags).expect("isa"),
-        Target::X86_64 => "x86_64-unknown-linux-gnu",
-        Target::Aarch64 => "aarch64-unknown-linux-gnu",
-        Target::X86_64Darwin => "x86_64-apple-darwin",
-        Target::Aarch64Darwin => "aarch64-apple-darwin",
+    let builder = match t {
+        Target::Host => cranelift_native::builder_with_options(this_cpu).map_err(|e| err("this processor", &e))?,
+        _ => {
+            let triple = match t {
+                Target::X86_64 => "x86_64-unknown-linux-gnu",
+                Target::Aarch64 => "aarch64-unknown-linux-gnu",
+                Target::X86_64Darwin => "x86_64-apple-darwin",
+                _ => "aarch64-apple-darwin",
+            };
+            cranelift_codegen::isa::lookup_by_name(triple).map_err(|e| err(triple, &e))?
+        }
     };
-    cranelift_codegen::isa::lookup_by_name(triple).expect(triple).finish(flags).expect("isa")
+    builder.finish(flags).map_err(|e| err("target", &e))
 }
 
 /// Cranelift parameter of a MIR type (narrow integers sign-extended, as the
@@ -146,29 +154,13 @@ fn entry_sig(cc: CallConv) -> Signature {
     s
 }
 
-const SYM_QBR_F64: &str = "qb_jit_qbr_f64";
-const SYM_POW_F32: &str = "qb_jit_pow_f32";
-const SYM_POW_F64: &str = "qb_jit_pow_f64";
-const SYM_ZERO_SLOTS: &str = "qb_jit_zero_slots";
-const SYM_CHAIN_PUSH: &str = "qb_jit_chain_push";
-const SYM_VM_OP: &str = "qb_vm_op";
-
-/// Import name of host function `i` of a module.
-fn host_symbol(i: u32) -> String {
-    format!("qb_host_{i}")
-}
-
 /// Every external function native code calls, by stable name: runtime
 /// helpers, the module's host functions (`qb_host_<index>`) and the VM
 /// callback (`qb_vm_op`). JIT code resolves them to these addresses; AOT
 /// objects carry relocations against the names.
 pub fn symbols(m: &Module) -> Vec<(String, usize)> {
-    let mut v: Vec<(String, usize)> = vec![
-        (SYM_QBR_F64.into(), qbr_f64 as *const () as usize),
-        (SYM_POW_F32.into(), pow_f32 as *const () as usize),
-        (SYM_POW_F64.into(), pow_f64 as *const () as usize),
-        (SYM_ZERO_SLOTS.into(), zero_slots as *const () as usize),
-        (SYM_CHAIN_PUSH.into(), chain_push as *const () as usize),
+    let mut v: Vec<(String, usize)> = runtime_symbols().iter().map(|&(n, a)| (n.to_string(), a)).collect();
+    v.extend([
         // Cranelift's libcalls for a baseline CPU (no SSE4.1 / FMA): code built ahead
         // of time calls these by name, and a native image has no libm to find them in
         ("floor".into(), lc_floor as *const () as usize),
@@ -181,7 +173,7 @@ pub fn symbols(m: &Module) -> Vec<(String, usize)> {
         ("nearbyintf".into(), lc_nearbyintf as *const () as usize),
         ("fma".into(), lc_fma as *const () as usize),
         ("fmaf".into(), lc_fmaf as *const () as usize),
-    ];
+    ]);
     for (i, h) in m.hosts.iter().enumerate() {
         v.push((host_symbol(i as u32), h.addr));
     }
@@ -253,8 +245,8 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
     let t0 = std::time::Instant::now();
     // Owned copies of the target for the compiler threads (the module stays borrowed
     // by the IR builder); a function bigger than `BIG_FUNC` gets no optimization pass.
-    let fast = variant(module.isa(), None);
-    let cheap = variant(module.isa(), Some("none"));
+    let fast = variant(module.isa(), None)?;
+    let cheap = variant(module.isa(), Some("none"))?;
     let big = BIG_FUNC;
     // biggest first: the longest compile starts at once and the small ones fill the gaps
     let mut order: Vec<usize> = (0..n).collect();
@@ -273,6 +265,7 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
     let k = threads(n);
     let mut tb = vec![std::time::Duration::ZERO; n];
     let mut t1 = t0;
+    let mut emit_err = None;
     std::thread::scope(|s| {
         for _ in 1..k {
             // a thread that cannot start leaves its share to the others
@@ -285,31 +278,34 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
             let start = std::time::Instant::now();
             let mut func = ir::Function::new();
             func.signature = sig.clone();
-            {
-                let b = FunctionBuilder::new(&mut func, &mut fctx);
-                let mut g = Gen::new(m, &m.funcs[i], b, cc, frontend, module);
-                // callees are declared in this function when a call to them is emitted: declaring
-                // every function in every function made a module of N functions cost N * N
-                g.fids = &ids[..];
-                g.frefs = vec![None; ids.len()];
-                g.emit();
+            let b = FunctionBuilder::new(&mut func, &mut fctx);
+            let mut g = Gen::new(m, &m.funcs[i], b, cc, frontend, module);
+            // callees are declared in this function when a call to them is emitted: declaring
+            // every function in every function made a module of N functions cost N * N
+            g.fids = &ids[..];
+            g.frefs = vec![None; ids.len()];
+            if let Err(e) = g.emit() {
+                emit_err = Some(CompileError(format!("{}: {}", m.funcs[i].name, e.0)));
+                break;
             }
             tb[i] = start.elapsed();
-            tx.send((i, func)).expect("the receiver lives in this function");
+            // the receiver lives until this scope ends
+            let _ = tx.send((i, func));
         }
         drop(tx);
         t1 = std::time::Instant::now();
         work();
     });
+    if let Some(e) = emit_err {
+        return Err(e);
+    }
     let t2 = std::time::Instant::now();
     let codes: Vec<Code> = done
         .into_iter()
         .enumerate()
-        .map(|(i, d)| {
-            d.into_inner()
-                .unwrap_or_else(|p| p.into_inner())
-                .expect("every function compiled")
-                .map_err(|e| CompileError(format!("{}: {e}", m.funcs[i].name)))
+        .map(|(i, d)| match d.into_inner().unwrap_or_else(|p| p.into_inner()) {
+            Some(r) => r.map_err(|e| CompileError(format!("{}: {e}", m.funcs[i].name))),
+            None => Err(CompileError(format!("{}: not compiled", m.funcs[i].name))),
         })
         .collect::<Result<_, _>>()?;
     for (i, c) in codes.iter().enumerate() {
@@ -373,19 +369,19 @@ fn threads(n: usize) -> usize {
 }
 
 /// An owned copy of `isa`, with optimization level `opt` when given.
-fn variant(isa: &dyn TargetIsa, opt: Option<&str>) -> OwnedTargetIsa {
+fn variant(isa: &dyn TargetIsa, opt: Option<&str>) -> Result<OwnedTargetIsa, CompileError> {
     let mut fb = settings::builder();
     for v in isa.flags().iter() {
         let _ = fb.set(v.name, &v.value_string());
     }
     if let Some(o) = opt {
-        fb.set("opt_level", o).expect("flag");
+        fb.set("opt_level", o).map_err(|e| CompileError(format!("opt_level: {e}")))?;
     }
-    let mut ib = cranelift_codegen::isa::lookup(isa.triple().clone()).expect("same target");
+    let mut ib = cranelift_codegen::isa::lookup(isa.triple().clone()).map_err(|e| CompileError(format!("{}: {e}", isa.triple())))?;
     for v in isa.isa_flags() {
         let _ = ib.set(v.name, &v.value_string());
     }
-    ib.finish(settings::Flags::new(fb)).expect("isa")
+    ib.finish(settings::Flags::new(fb)).map_err(|e| CompileError(format!("target: {e}")))
 }
 
 fn compile_one(isa: &dyn TargetIsa, func: ir::Function, id: CFuncId) -> Result<Code, String> {
@@ -396,7 +392,7 @@ fn compile_one(isa: &dyn TargetIsa, func: ir::Function, id: CFuncId) -> Result<C
     let dump = std::env::var_os("QB_JIT_DUMP").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
     ctx.set_disasm(dump.is_some());
     let align = ctx.compile(isa, &mut ControlPlane::default()).map_err(|e| format!("{:?}", e.inner))?.buffer.min_alignment;
-    let code = ctx.compiled_code().expect("compiled");
+    let Some(code) = ctx.compiled_code() else { return Err("no machine code".into()) };
     if let Some(dir) = dump {
         let text = format!("{}\n{}", ctx.func.display(), code.vcode.as_deref().unwrap_or(""));
         let _ = std::fs::create_dir_all(&dir);
@@ -407,7 +403,7 @@ fn compile_one(isa: &dyn TargetIsa, func: ir::Function, id: CFuncId) -> Result<C
 }
 
 pub fn compile(m: &Module, target: Target) -> Result<Compiled, CompileError> {
-    let isa = make_isa(target);
+    let isa = make_isa(target)?;
     let mut jb = JITBuilder::with_isa(isa, default_libcall_names());
     for (name, addr) in symbols(m) {
         jb.symbol(name, addr as *const u8);
@@ -466,6 +462,10 @@ struct Gen<'a, M: cranelift_module::Module> {
     /// once. Emptied at every block start and at every instruction that can run
     /// other code (a call, a host function, a VM operation), which could REDIM.
     addrs: Vec<(AddrKey, Value)>,
+    /// The first thing that went wrong while emitting (an import whose signature
+    /// clashes): [`Gen::emit`] returns it, so the module is not compiled and the VM
+    /// keeps interpreting.
+    fail: Option<String>,
 }
 
 /// What an element address was computed from (see `Gen::addrs`).
@@ -550,6 +550,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             polls: Vec::new(),
             sites: None,
             addrs: Vec::new(),
+            fail: None,
         }
     }
 
@@ -711,7 +712,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
 
     // ---------------------------------------------------------- function
 
-    fn emit(mut self) {
+    fn emit(mut self) -> Result<(), CompileError> {
         let entry = self.b.create_block();
         self.b.append_block_params_for_function_params(entry);
         self.to(entry);
@@ -812,6 +813,10 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         self.emit_exits();
         self.b.seal_all_blocks();
         self.b.finalize(self.frontend);
+        match self.fail {
+            Some(e) => Err(CompileError(e)),
+            None => Ok(()),
+        }
     }
 
     fn emit_exits(&mut self) {
@@ -1123,9 +1128,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 }
                 let (ctx, fr) = (self.ctx, self.fr());
                 let opv = self.b.ins().iconst(types::I32, i64::from(*op));
-                let st = self
-                    .helper_call(SYM_VM_OP, &[types::I64, types::I64, types::I32], Some(types::I32), &[ctx, fr, opv])
-                    .expect("status");
+                let st = self.helper_value(SYM_VM_OP, &[types::I64, types::I64, types::I32], types::I32, &[ctx, fr, opv]);
                 // The VM may have moved its register file (calls).
                 let fr = self.ctx_load(types::I64, OFF_FRAME);
                 self.b.def_var(self.v_frame, fr);
@@ -1206,6 +1209,16 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         self.b.inst_results(c).first().copied()
     }
 
+    /// [`Gen::helper_call`] of a helper that returns a value of type `ret`.
+    fn helper_value(&mut self, name: &str, params: &[ir::Type], ret: ir::Type, args: &[Value]) -> Value {
+        let mut sig = Signature::new(self.cc);
+        sig.params.extend(params.iter().map(|p| AbiParam::new(*p)));
+        sig.returns.push(AbiParam::new(ret));
+        let fref = self.import(name, sig);
+        let c = self.b.ins().call(fref, args);
+        self.b.inst_results(c)[0]
+    }
+
     /// Function reference for the external function `name` (one of [`symbols`]).
     ///
     /// By name, never by address: two host entries may share one address (a linker
@@ -1217,7 +1230,29 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         if let Some(f) = self.imported.get(name).and_then(|v| v.iter().find(|(s, _)| *s == sig)) {
             return f.1;
         }
-        let id = self.module.declare_function(name, Linkage::Import, &sig).expect("one signature per import name");
+        let id = match self.module.declare_function(name, Linkage::Import, &sig) {
+            Ok(id) => id,
+            Err(e) => {
+                // A second signature for one name. The function is never finished (see
+                // `Gen::fail`); the call goes to a name of its own so emitting can go on.
+                self.fail.get_or_insert_with(|| format!("{name}: {e}"));
+                let alt = format!("{name}.clash{}", self.imported.values().map(Vec::len).sum::<usize>());
+                match self.module.declare_function(&alt, Linkage::Import, &sig) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        self.fail.get_or_insert_with(|| format!("{alt}: {e}"));
+                        // any reference will do: the code is thrown away
+                        let sig = self.b.import_signature(sig);
+                        return self.b.import_function(ir::ExtFuncData {
+                            name: ir::ExternalName::testcase("clash"),
+                            signature: sig,
+                            colocated: false,
+                            patchable: false,
+                        });
+                    }
+                }
+            }
+        };
         let f = self.module.declare_func_in_func(id, self.b.func);
         self.imported.entry(name.to_string()).or_default().push((sig, f));
         f
@@ -1282,9 +1317,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 let i = self.b.ins().fcvt_to_sint_sat(types::I64, r);
                 self.b.ins().jump(join, &[i.into()]);
                 self.to(slow);
-                let s = self
-                    .helper_call(SYM_QBR_F64, &[types::F64], Some(types::I64), &[d])
-                    .expect("result");
+                let s = self.helper_value(SYM_QBR_F64, &[types::F64], types::I64, &[d]);
                 self.b.ins().jump(join, &[s.into()]);
                 self.to(join);
                 self.b.block_params(join)[0]
@@ -1314,12 +1347,18 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 Sub => self.b.ins().fsub(x, y),
                 Mul => self.b.ins().fmul(x, y),
                 FDiv => self.b.ins().fdiv(x, y),
-                Pow => {
-                    let (addr, ct) =
-                        if t == Ty::F32 { (SYM_POW_F32, types::F32) } else { (SYM_POW_F64, types::F64) };
-                    self.helper_call(addr, &[ct, ct], Some(ct), &[x, y]).expect("result")
+                // SINGLE goes through the DOUBLE helper: one runtime function for both
+                Pow if t == Ty::F32 => {
+                    let (x, y) = (self.b.ins().fpromote(types::F64, x), self.b.ins().fpromote(types::F64, y));
+                    let r = self.helper_value(SYM_POW_F64, &[types::F64, types::F64], types::F64, &[x, y]);
+                    self.b.ins().fdemote(types::F32, r)
                 }
-                _ => unreachable!("validated"),
+                Pow => self.helper_value(SYM_POW_F64, &[types::F64, types::F64], types::F64, &[x, y]),
+                // integer operators on a float: `Module::validate` rejects them first
+                And | Or | Xor | IDiv | Mod => {
+                    self.fail.get_or_insert_with(|| format!("{op:?} on {t:?}"));
+                    x
+                }
             };
         }
         match op {
@@ -1329,10 +1368,9 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             And => self.b.ins().band(x, y),
             Or => self.b.ins().bor(x, y),
             Xor => self.b.ins().bxor(x, y),
-            IDiv | Mod if (t == Ty::I64 || t == Ty::I32) && self.const_int(y).is_some_and(|c| c != 0 && c != -1) => {
+            IDiv | Mod if let Some(c) = self.const_int(y).filter(|&c| (t == Ty::I64 || t == Ty::I32) && c != 0 && c != -1) => {
                 // A constant divisor needs neither guard, and Cranelift turns the
                 // division into a multiply and shifts only when it sees the constant.
-                let c = self.const_int(y).expect("constant");
                 let c = if t == Ty::I32 { i64::from(c as u32) } else { c }; // the immediate in the type's width
                 let y = self.b.ins().iconst(clif_ty(t), c);
                 if op == IDiv { self.b.ins().sdiv(x, y) } else { self.b.ins().srem(x, y) }
@@ -1365,7 +1403,11 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                     self.b.ins().ireduce(ct, r)
                 }
             }
-            FDiv | Pow => unreachable!("validated"),
+            // float operators on an integer: `Module::validate` rejects them first
+            FDiv | Pow => {
+                self.fail.get_or_insert_with(|| format!("{op:?} on {t:?}"));
+                x
+            }
         }
     }
 
@@ -1429,7 +1471,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let mut args = vec![self.ctx, d, i];
         args.extend(j);
         let params = vec![types::I64; args.len()];
-        let r = self.helper_call(&name, &params, Some(types::I64), &args).expect("result");
+        let r = self.helper_value(&name, &params, types::I64, &args);
         let e = self.ctx_load(types::I32, OFF_ERR);
         let cont = self.b.create_block();
         self.b.ins().brif(e, self.host_err_blk, &[], cont, &[]);
@@ -1558,8 +1600,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let cont = self.b.create_block();
         self.b.ins().brif(e, self.host_err_blk, &[], cont, &[]);
         self.to(cont);
-        if load {
-            let bits = r.expect("result");
+        if let Some(bits) = r {
             let v = if rt == types::F64 { self.b.ins().bitcast(types::F64, MemFlagsData::new(), bits) } else { bits };
             self.b.ins().jump(join, &[v.into()]);
         } else {

@@ -84,9 +84,12 @@ fn build(args: &[std::ffi::OsString]) -> ! {
         std::process::exit(2)
     };
     let qir = read(input);
+    // the program text, decoded once for every step below
+    let text = String::from_utf8_lossy(&qir);
     let mut force_link = args.iter().any(|a| a == "--native-link");
     let mut payload_only = args.iter().any(|a| a == "--payload");
-    if qb_exec::wants_window(&String::from_utf8_lossy(&qir)) {
+    let window = qb_exec::wants_window(&text);
+    if window {
         // native executables are console-only: a GUI program (no $CONSOLE)
         // needs the runner, which opens its window
         if force_link {
@@ -101,7 +104,7 @@ fn build(args: &[std::ffi::OsString]) -> ! {
         std::process::exit(2)
     }
     if let Some(kit) = kit {
-        let obj = qb_exec::build_native_object(&String::from_utf8_lossy(&qir)).unwrap_or_else(|e| {
+        let obj = qb_exec::build_native_object(&text).unwrap_or_else(|e| {
             eprintln!("qb-exec: cannot build: {}", e.msg);
             std::process::exit(1)
         });
@@ -114,7 +117,7 @@ fn build(args: &[std::ffi::OsString]) -> ! {
             Err(e) => eprintln!("qb-exec: {e}; writing the runner with the program instead"),
         }
     }
-    let image = qb_exec::build_native(&String::from_utf8_lossy(&qir)).unwrap_or_else(|e| {
+    let image = qb_exec::build_native(&text).unwrap_or_else(|e| {
         eprintln!("qb-exec: cannot build: {}", e.msg);
         std::process::exit(1)
     });
@@ -122,8 +125,7 @@ fn build(args: &[std::ffi::OsString]) -> ! {
     // Building from an already packaged runner: strip its payload.
     let base = qb_payload::program(&me).map_or(&me[..], |(_, at)| &me[..at]);
     let mut exe = base.to_vec();
-    let text = String::from_utf8_lossy(&qir);
-    if qb_exec::wants_window(&text) && !qb_exec::wants_console(&text) {
+    if window && !qb_exec::wants_console(&text) {
         windows_gui_subsystem(&mut exe);
     }
     exe.extend_from_slice(&qir);

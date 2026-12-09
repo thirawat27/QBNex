@@ -11,7 +11,6 @@
 #![allow(non_upper_case_globals)]
 
 use crate::error::code;
-use core::ptr::addr_of_mut;
 use std::sync::{Mutex, MutexGuard};
 
 /// One ON TIMER slot (index 0 is `ON TIMER(n)`, others come from `_FREETIMER`).
@@ -86,8 +85,13 @@ impl TimerTable {
         i
     }
 
-    /// `freetimer`.
+    /// `freetimer`. Slot 0 (`ON TIMER(n)`), an index never handed out and a slot already
+    /// free are left alone: a negative index grew the table to the size of the address
+    /// space, and a slot freed twice was handed out twice.
     pub fn free(&mut self, i: i32) {
+        if i <= 0 || i >= self.nextfree || !self.slot(i).allocated {
+            return;
+        }
         let t = self.slot(i);
         t.allocated = false;
         t.id = 0;
@@ -327,8 +331,30 @@ const ONSTRIG0: OnStrig = OnStrig { id: 0, pass: 0, active: 0, state: 0 };
 /// 256 controllers x 256 buttons.
 pub const ONSTRIG_SLOTS: usize = 65_536;
 
-static mut ONKEY_STORAGE: [OnKey; 32] = [ONKEY0; 32];
-static mut ONSTRIG_STORAGE: [OnStrig; ONSTRIG_SLOTS] = [ONSTRIG0; ONSTRIG_SLOTS];
+/// Event slots behind a lock: [`Slots::with`] gives one `&mut` at a time.
+struct Slots<T, const N: usize> {
+    lock: Mutex<()>,
+    cell: core::cell::UnsafeCell<[T; N]>,
+}
+
+// SAFETY: the slots are only reached through `with` (under `lock`) or through the
+// `unsafe` accessors whose callers promise no other reference is live.
+unsafe impl<T: Send, const N: usize> Sync for Slots<T, N> {}
+
+impl<T, const N: usize> Slots<T, N> {
+    const fn new(init: [T; N]) -> Self {
+        Slots { lock: Mutex::new(()), cell: core::cell::UnsafeCell::new(init) }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut [T]) -> R) -> R {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the lock is held for as long as `f` has the reference.
+        f(unsafe { &mut *self.cell.get() })
+    }
+}
+
+static ONKEY_STORAGE: Slots<OnKey, 32> = Slots::new([ONKEY0; 32]);
+static ONSTRIG_STORAGE: Slots<OnStrig, ONSTRIG_SLOTS> = Slots::new([ONSTRIG0; ONSTRIG_SLOTS]);
 
 /// 1 while an ON KEY handler runs.
 pub static mut onkey_inprogress: i32 = 0;
@@ -468,16 +494,16 @@ pub fn strig_statement(slots: &mut [OnStrig], i: i32, controller: i32, option: i
     Ok(ev)
 }
 
-/// The 32 ON KEY slots, 0..31 (1-31 used); program thread only.
-pub fn onkeys() -> &'static mut [OnKey] {
-    // SAFETY: only the program thread touches the storage.
-    unsafe { &mut *addr_of_mut!(ONKEY_STORAGE) }
+/// Runs `f` with the 32 ON KEY slots, 0..31 (1-31 used). `f` must not call
+/// [`with_onkeys`] again (the slots are locked while it runs).
+pub fn with_onkeys<R>(f: impl FnOnce(&mut [OnKey]) -> R) -> R {
+    ONKEY_STORAGE.with(f)
 }
 
-/// The ON STRIG slots (`(controller-1)*256 + button-1`); program thread only.
-pub fn onstrigs() -> &'static mut [OnStrig] {
-    // SAFETY: only the program thread touches the storage.
-    unsafe { &mut *addr_of_mut!(ONSTRIG_STORAGE) }
+/// Runs `f` with the ON STRIG slots (`(controller-1)*256 + button-1`). `f` must not
+/// call [`with_onstrigs`] again (the slots are locked while it runs).
+pub fn with_onstrigs<R>(f: impl FnOnce(&mut [OnStrig]) -> R) -> R {
+    ONSTRIG_STORAGE.with(f)
 }
 
 #[cfg(test)]
@@ -500,6 +526,22 @@ mod tests {
         assert_eq!(t.setup(-1, 1.0, 1, 0), Err(5));
         t.free(3);
         assert_eq!(t.setup(3, 1.0, 1, 0), Err(5));
+        // bad and repeated frees change nothing
+        let before = (t.slots.clone(), t.freelist.clone(), t.nextfree);
+        for i in [-1, i32::MIN, 0, 3, 99] {
+            t.free(i);
+        }
+        assert_eq!((t.slots.clone(), t.freelist.clone(), t.nextfree), before);
+        assert_eq!(t.alloc(), 3);
+        assert_eq!(t.alloc(), 5, "slot 3 was handed out once");
+    }
+
+    #[test]
+    fn key_and_strig_slots_are_reached_one_borrow_at_a_time() {
+        with_onkeys(|k| k[7].pass = 77);
+        assert_eq!(with_onkeys(|k| k[7].pass), 77);
+        with_onkeys(|k| k[7].pass = 0);
+        assert_eq!(with_onstrigs(|s| s.len()), ONSTRIG_SLOTS);
     }
 
     /// The clock counts from the start of the program: ON TIMER(1) set then fires

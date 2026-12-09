@@ -30,8 +30,13 @@ zip = { version = "9.5.0", default-features = false, features = ["deflate"] }
 jiff = { version = "1.0.2", default-features = false, features = ["tzdb-bundle-platform"] }
 
 # HTTP(S) needs sockets; a browser build reports HTTP as unavailable.
-# TLS is rustls with the pure-Rust RustCrypto provider: no ring/aws-lc.
+# TLS is rustls with qb-net's provider, built on RustCrypto's pure-Rust crates (stable
+# releases only): no ring/aws-lc. qb-net's own HTTPS client stays out (no "http").
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "3.5.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging"] }
-rustls-rustcrypto = "0.1.0-pre.0"
+qb-net = { path = "../../tools/net", default-features = false, features = ["tls"] }
+
+# The HTTPS test server signs with its P-256 key; qb-net's provider only verifies.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }

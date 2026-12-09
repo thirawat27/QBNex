@@ -38,6 +38,7 @@ pub mod net;
 pub mod numfmt;
 pub mod numparse;
 pub mod osstr;
+mod portal;
 pub mod printer;
 pub mod rnd;
 pub mod round;

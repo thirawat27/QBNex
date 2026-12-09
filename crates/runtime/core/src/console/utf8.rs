@@ -2,9 +2,18 @@
 //! fallback, the code page 437 <-> Unicode table (`_MAPUNICODE` changes it at
 //! run time), and the width classes used to lay out SCREEN 0 cells.
 
-/// Code page 437 -> Unicode (BMP); `_MAPUNICODE` changes it (program thread).
-#[allow(non_upper_case_globals)]
-pub static mut codepage437_to_unicode16: [u16; 256] = CP437_DEFAULT;
+/// Code page 437 -> Unicode (BMP); `_MAPUNICODE` changes it ([`map_cp437`]).
+static CP437_MAP: [AtomicU16; 256] = {
+    let mut t = [const { AtomicU16::new(0) }; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = AtomicU16::new(CP437_DEFAULT[i]);
+        i += 1;
+    }
+    t
+};
+
+use core::sync::atomic::{AtomicU16, Ordering};
 
 const CP437_DEFAULT: [u16; 256] = [
     0x0020, 0x263A, 0x263B, 0x2665, 0x2666, 0x2663, 0x2660, 0x2022, 0x25D8, 0x25CB, 0x25D9, 0x2642, 0x2640, 0x266A,
@@ -31,9 +40,12 @@ const CP437_DEFAULT: [u16; 256] = [
 /// Current mapping of code page 437 byte `b`.
 #[inline]
 pub fn cp437(b: u8) -> u32 {
-    // SAFETY: plain read of a u16 element; writers (`_MAPUNICODE`) run on the
-    // program thread, as in legacy.
-    unsafe { core::ptr::addr_of!(codepage437_to_unicode16).cast::<u16>().add(b as usize).read() as u32 }
+    u32::from(CP437_MAP[usize::from(b)].load(Ordering::Relaxed))
+}
+
+/// `_MAPUNICODE unicode TO b`: code page 437 byte `b` stands for `unicode` from now on.
+pub fn map_cp437(b: u8, unicode: u16) {
+    CP437_MAP[usize::from(b)].store(unicode, Ordering::Relaxed);
 }
 
 /// `unicode_to_cp437`: first byte that maps to `x`, 0 if none (so U+0020 maps to 0).

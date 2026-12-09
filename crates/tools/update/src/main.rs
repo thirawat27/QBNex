@@ -11,8 +11,10 @@
 //! ```
 //!
 //! The installer (`qbnex_v<ver>_<suffix>-setup`) is checked against the release's
-//! `SHA256SUMS.txt` before it runs, and it runs with `--yes --dir <install folder>` after
-//! `qb` has exited. See `apply.rs` for how that is arranged.
+//! `SHA256SUMS.txt` before it runs, and that list against its Ed25519 signature
+//! (`SHA256SUMS.txt.sig`, see `qb_net::sign`): a release from 2.3.0 on without a valid
+//! signature is refused. It runs with `--yes --dir <install folder>` after `qb` has
+//! exited. See `apply.rs` for how that is arranged.
 //!
 //! A copy that Scoop or Homebrew installed is updated by running that package manager;
 //! the copy an AppImage runs is updated by replacing the `.AppImage` file with the
@@ -22,7 +24,6 @@ mod apply;
 mod cache;
 mod net;
 mod release;
-mod version;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -31,12 +32,13 @@ use std::time::Duration;
 use cache::Cache;
 use net::NetError;
 use qb_net::place::{self, Kind, Place};
+use qb_net::version::{Version, parse_tag};
 use release::{REPO_API, Release};
-use version::Version;
 
 const UPDATE_AVAILABLE: u8 = 10;
 const OWN_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// How long the detached helper waits for qb to exit before it runs the installer.
+/// How long the detached helper (and, for Scoop, the window that runs it) waits for qb
+/// to exit before it goes on.
 const FINISH_WAIT: Duration = Duration::from_secs(120);
 /// The once-a-day check runs while qb builds, so it must not hold it up.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -151,27 +153,50 @@ fn installed_text(place: &Place) -> String {
     }
 }
 
-fn fetch(args: &Args, timeout: Duration) -> Result<Release, String> {
+/// A release with the version of its tag and its page.
+struct Found {
+    version: Version,
+    page: String,
+    release: Release,
+}
+
+impl std::ops::Deref for Found {
+    type Target = Release;
+    fn deref(&self) -> &Release {
+        &self.release
+    }
+}
+
+impl Found {
+    fn new(release: Release) -> Result<Found, String> {
+        let version = release.version().ok_or(format!("the release tag {} is not a version", release.tag))?;
+        Ok(Found { version, page: release::page(&release), release })
+    }
+}
+
+fn fetch(args: &Args, timeout: Duration) -> Result<Found, String> {
     let get = |path: &str| net::get_text(&format!("{REPO_API}{path}"), timeout);
     let fail = |e: NetError| format!("cannot read the release list from GitHub: {e}");
     if let Some(wanted) = &args.version {
-        let v = Version::parse(wanted).ok_or(format!("{wanted} is not a version (use for example 2.1.0)"))?;
+        let v = parse_tag(wanted).ok_or(format!("{wanted} is not a version (use for example 2.1.0)"))?;
         let plain = v.to_string();
-        return match get(&format!("/releases/tags/v{plain}")) {
-            Ok(text) => release::parse_release(&text),
+        let text = match get(&format!("/releases/tags/v{plain}")) {
+            Ok(text) => text,
             Err(NetError::Status(404)) => match get(&format!("/releases/tags/{plain}")) {
-                Ok(text) => release::parse_release(&text),
-                Err(NetError::Status(404)) => Err(format!("there is no release {plain}")),
-                Err(e) => Err(fail(e)),
+                Ok(text) => text,
+                Err(NetError::Status(404)) => return Err(format!("there is no release {plain}")),
+                Err(e) => return Err(fail(e)),
             },
-            Err(e) => Err(fail(e)),
+            Err(e) => return Err(fail(e)),
         };
+        return Found::new(release::parse_release(&text)?);
     }
     if args.pre {
-        let list = release::parse_releases(&get("/releases?per_page=30").map_err(fail)?)?;
-        return release::newest(list, true).ok_or_else(|| "GitHub lists no release".to_string());
+        let (list, _) = release::parse_page(&get("/releases?per_page=30").map_err(fail)?)?;
+        let (_, rel) = release::newest(list, true).ok_or_else(|| "GitHub lists no release".to_string())?;
+        return Found::new(rel);
     }
-    release::parse_release(&get("/releases/latest").map_err(fail)?)
+    Found::new(release::parse_release(&get("/releases/latest").map_err(fail)?)?)
 }
 
 /// What the daily check does: answers into the cache file and says nothing, whatever happens.
@@ -195,16 +220,16 @@ fn refresh(args: &Args, place: &Place) {
     let _ = cache::write(&place.root, &now);
 }
 
-fn fill(c: &mut Cache, installed: &str, rel: &Release) {
+fn fill(c: &mut Cache, installed: &str, rel: &Found) {
     c.installed = installed.to_string();
     c.newest = rel.version.to_string();
     c.url = rel.page.clone();
-    c.update = Version::parse(installed).is_some_and(|i| rel.version > i);
+    c.update = parse_tag(installed).is_some_and(|i| rel.version > i);
 }
 
 fn run(args: &Args, place: &Place) -> Result<u8, String> {
     let installed_s = installed_text(place);
-    let installed = Version::parse(&installed_s).ok_or(format!("the installed version \"{installed_s}\" is not a version"))?;
+    let installed = parse_tag(&installed_s).ok_or(format!("the installed version \"{installed_s}\" is not a version"))?;
     let rel = fetch(args, FETCH_TIMEOUT)?;
 
     use qb_paint::{GOOD, LABEL, LINK, NOTE, WARN, c};
@@ -265,11 +290,14 @@ fn run(args: &Args, place: &Place) -> Result<u8, String> {
     }
 }
 
-fn install(args: &Args, place: &Place, installed: &Version, rel: &Release) -> Result<(), String> {
+fn install(args: &Args, place: &Place, installed: &Version, rel: &Found) -> Result<(), String> {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     let suffix = release::platform_suffix(os, arch).ok_or(format!("there is no installer for {os} on {arch}; see {}", rel.page))?;
     let asset = release::setup_asset(rel, suffix, cfg!(windows)).ok_or(format!("release {} has no installer for {suffix}; see {}", rel.tag, rel.page))?;
+    // an install this user cannot change fails in the installer, after the download: say
+    // so before anything is fetched
+    check_writable(&place.root)?;
     // the checksum list is needed before anything is downloaded: no entry, no install
     let expected = expected_sum(rel, &asset.name)?;
 
@@ -300,13 +328,45 @@ fn confirm(args: &Args, question: &str) -> Result<bool, String> {
     qb_net::confirm(args.yes, question, true)
 }
 
-/// The SHA-256 the release's `SHA256SUMS.txt` gives for `name`: no entry, no install.
-fn expected_sum(rel: &Release, name: &str) -> Result<String, String> {
-    let sums_asset = rel.asset(release::SUMS_ASSET).ok_or(format!("release {} has no {}; not installing a file that cannot be verified", rel.tag, release::SUMS_ASSET))?;
-    let sums = net::get_text(&sums_asset.url, SUMS_TIMEOUT).map_err(|e| format!("cannot read {}: {e}", release::SUMS_ASSET))?;
-    qb_net::parse_sums(&sums)
-        .remove(name)
-        .ok_or(format!("{} has no checksum for {name}; not installing a file that cannot be verified", release::SUMS_ASSET))
+/// The SHA-256 the release's `SHA256SUMS.txt` gives for `name`, once the list's signature
+/// is checked: no entry (or a release from 2.3.0 on without a valid signature), no install.
+fn expected_sum(rel: &Found, name: &str) -> Result<String, String> {
+    let sums_name = release::SUMS_ASSET;
+    let sums_asset = rel.asset(sums_name).ok_or(format!("release {} has no {sums_name}; not installing a file that cannot be verified", rel.tag))?;
+    let sums = net::get_text(&sums_asset.url, SUMS_TIMEOUT).map_err(|e| format!("cannot read {sums_name}: {e}"))?;
+    let sig_name = qb_net::sign::signature_name(sums_name);
+    let signature = match rel.asset(&sig_name) {
+        Some(a) => Some(net::get_text(&a.url, SUMS_TIMEOUT).map_err(|e| format!("cannot read {sig_name}: {e}"))?),
+        None => None,
+    };
+    let (mut sums, signed) = qb_net::release::checked_sums(&rel.version, &rel.tag, sums_name, &sums, signature.as_deref())?;
+    if signed {
+        println!("{}", qb_paint::c(qb_paint::GOOD, format!("{sums_name} is signed by the QBNex release key")));
+    } else {
+        println!("{}", qb_paint::c(qb_paint::WARN, format!("Note: {}", qb_net::sign::unsigned_note(&rel.version))));
+    }
+    sums.remove(name).ok_or(format!("{sums_name} has no checksum for {name}; not installing a file that cannot be verified"))
+}
+
+/// Refuses an install folder this user cannot write to, with what to do instead: the
+/// installer would fail there only after the download.
+fn check_writable(dir: &std::path::Path) -> Result<(), String> {
+    let probe = dir.join(format!(".qb-update-probe-{}", qb_net::file::unique()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) => {
+            let how = if cfg!(windows) {
+                "open a terminal with \"Run as administrator\" and run qb update there"
+            } else {
+                "run sudo qb update, or update as the user who installed QBNex"
+            };
+            Err(format!("cannot write to the install folder {} ({e}); {how}. Nothing was downloaded.", dir.display()))
+        }
+    }
 }
 
 /// Runs the package manager's update. Homebrew replaces files a running program holds,
@@ -318,8 +378,11 @@ fn package_update(cmd: &str, place: &Place) -> Result<u8, String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
         let qb = place.root.join("qb.exe").display().to_string().replace('\'', "''");
+        // the same wait as the installer helper's: FINISH_WAIT in steps of apply::POLL
+        let tries = FINISH_WAIT.as_millis() / apply::POLL.as_millis();
+        let pause = apply::POLL.as_millis();
         let script = format!(
-            "$f = '{qb}'; for ($i = 0; $i -lt 240; $i++) {{ try {{ [IO.File]::Open($f, 'Open', 'ReadWrite', 'None').Close(); break }} catch {{ Start-Sleep -Milliseconds 250 }} }}; \
+            "$f = '{qb}'; for ($i = 0; $i -lt {tries}; $i++) {{ try {{ [IO.File]::Open($f, 'Open', 'ReadWrite', 'None').Close(); break }} catch {{ Start-Sleep -Milliseconds {pause} }} }}; \
              {cmd}; Write-Host; Read-Host 'Press Enter to close this window'"
         );
         std::process::Command::new("powershell")
@@ -342,7 +405,7 @@ fn package_update(cmd: &str, place: &Place) -> Result<u8, String> {
 
 /// Replaces the `.AppImage` file with the release's, checked against `SHA256SUMS.txt`.
 /// The running image keeps working: the new file takes the old one's name by a rename.
-fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, rel: &Release) -> Result<(), String> {
+fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, rel: &Found) -> Result<(), String> {
     let name = release::appimage_name(&rel.version);
     if image.as_os_str().is_empty() || !image.is_file() {
         println!("\nThis copy of QBNex comes from an AppImage whose file is not known here. Download\n{name} from {}\nand use it in place of the old one.", rel.page);
@@ -502,7 +565,7 @@ mod tests {
 
     #[test]
     fn what_the_notice_cache_says() {
-        let rel = release::parse_release(r#"{"tag_name":"v2.1.0","html_url":"https://x/r","assets":[]}"#).unwrap();
+        let rel = Found::new(release::parse_release(r#"{"tag_name":"v2.1.0","html_url":"https://x/r","assets":[]}"#).unwrap()).unwrap();
         let mut c = Cache::default();
         fill(&mut c, "2.0.1", &rel);
         assert!(c.update);
@@ -521,6 +584,29 @@ mod tests {
         assert_eq!(installed_text(&p), "2.0.1");
         let q = Place { root: PathBuf::from("."), kind: Kind::Installed(String::new()) };
         assert_eq!(installed_text(&q), OWN_VERSION);
+    }
+
+    #[test]
+    fn an_install_folder_that_cannot_be_written_is_refused_before_the_download() {
+        let d = std::env::temp_dir().join(format!("qb-update-writable-{}", qb_net::file::unique()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(check_writable(&d).is_ok());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "the probe is removed");
+        let e = check_writable(&d.join("missing")).unwrap_err();
+        assert!(e.contains("Nothing was downloaded"), "{e}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = d.join("ro");
+            std::fs::create_dir(&ro).unwrap();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+            // root writes anywhere: the check is only meaningful for another user
+            if std::fs::File::create(ro.join("x")).is_err() {
+                assert!(check_writable(&ro).unwrap_err().contains("sudo"));
+            }
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

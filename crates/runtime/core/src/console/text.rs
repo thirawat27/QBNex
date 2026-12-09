@@ -5,7 +5,6 @@
 
 use crate::error::code;
 use super::{cells, stdio, utf8, Host};
-use super::{lpos, lprint, lprint_buffered, no_control_characters, no_control_characters2, width_lprint};
 use crate::gfx::data::{charset8x16, charset8x8};
 use crate::gfx::ImgStruct;
 use crate::gfx::{line::qb_gfx_boxfill, line::qb_gfx_fast_boxfill};
@@ -77,12 +76,6 @@ pub unsafe fn newline(h: &mut dyn Host) {
     set_cy(w, (*w).cursor_y as i32 + 1);
     (*w).cursor_x = 1;
     if (*w).cursor_y <= (*w).bottom_row {
-        return;
-    }
-    if lprint != 0 {
-        h.lprint_print_page();
-        cls(h, 0, 15, 2);
-        lprint_buffered = 0;
         return;
     }
     let width = (*w).width as usize;
@@ -272,12 +265,9 @@ pub unsafe fn print(h: &mut dyn Host, s: &[u8], finish_on_new_line: bool) {
             character = u32::from_le_bytes([s[k], s[k + 1], s[k + 2], s[k + 3]]);
             i += 3;
         }
-        if lprint != 0 {
-            lprint_buffered = 1;
-        }
         entered_new_line = false;
 
-        if no_control_characters == 0 && no_control_characters2 == 0 {
+        if !super::control_chars_off() {
             match control(h, character, &mut i, &mut entered_new_line) {
                 Ctl::Done => {
                     i += 1;
@@ -323,16 +313,6 @@ pub unsafe fn print(h: &mut dyn Host, s: &[u8], finish_on_new_line: bool) {
             }
         }
         printchr(h, character, cell_span);
-        if lprint != 0 {
-            lpos += 1;
-            if lpos > width_lprint {
-                newline(h);
-                entered_new_line = true;
-                lpos = 1;
-                i += 1;
-                continue;
-            }
-        }
         let w = wp(h);
         if fixed {
             set_cx(w, (*w).cursor_x as i32 + cell_span);
@@ -371,9 +351,6 @@ pub unsafe fn print(h: &mut dyn Host, s: &[u8], finish_on_new_line: bool) {
     if finish_on_new_line && !entered_new_line {
         newline(h);
     }
-    if lprint != 0 && finish_on_new_line {
-        lpos = 1;
-    }
 }
 
 enum Ctl {
@@ -401,9 +378,6 @@ unsafe fn control(h: &mut dyn Host, character: u32, i: &mut i32, entered_new_lin
     };
     match character {
         28 => {
-            if lprint != 0 && lpos < width_lprint {
-                lpos += 1;
-            }
             let c = cols(h, w);
             if (*w).cursor_y >= (*w).bottom_row && (*w).cursor_x as i32 >= c {
                 return Ctl::Done;
@@ -416,9 +390,6 @@ unsafe fn control(h: &mut dyn Host, character: u32, i: &mut i32, entered_new_lin
             Ctl::Done
         }
         29 => {
-            if lprint != 0 && lpos > 1 {
-                lpos -= 1;
-            }
             if ((*w).cursor_y == (*w).top_row || (*w).cursor_y > (*w).bottom_row) && (*w).cursor_x == 1 {
                 return Ctl::Done;
             }
@@ -443,22 +414,12 @@ unsafe fn control(h: &mut dyn Host, character: u32, i: &mut i32, entered_new_lin
             Ctl::Done
         }
         12 => {
-            if lprint != 0 {
-                h.lprint_print_page();
-                lprint_buffered = 0;
-            }
             cls(h, 0, 0, 0);
-            if lprint != 0 {
-                lpos = 1;
-            }
             Ctl::Done
         }
         11 => {
             (*w).cursor_x = 1;
             (*w).cursor_y = (*w).top_row;
-            if lprint != 0 {
-                lpos = 1;
-            }
             Ctl::Done
         }
         9 => {
@@ -491,9 +452,6 @@ unsafe fn control(h: &mut dyn Host, character: u32, i: &mut i32, entered_new_lin
         }
         10 | 13 => {
             newline(h);
-            if lprint != 0 {
-                lpos = 1;
-            }
             Ctl::Done
         }
         _ => Ctl::Print(character),

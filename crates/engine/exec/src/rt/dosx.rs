@@ -61,6 +61,98 @@ pub(crate) struct Dos {
     chain_out: Vec<u8>,
     /// COMMON values from the program that CHAINed here (read at the first CHAINGET)
     chain_in: Option<std::io::Cursor<Vec<u8>>>,
+    /// the 8253 timer (ports &H40-&H43) and the speaker gate (&H61)
+    pub(crate) pit: Pit,
+    /// joystick port &H201: when OUT last fired its one-shots
+    joy_fired: Option<Instant>,
+}
+
+/// The programmable interval timer as programs reach it through ports: three
+/// counters counting down at 1193182 Hz from their reload values, read and
+/// written low byte then high byte; counter 2 drives the speaker when port
+/// &H61 has bits 0 and 1 set.
+#[derive(Default)]
+pub(crate) struct Pit {
+    /// reload value of each counter (0 = 65536)
+    reload: [u16; 3],
+    /// the next write / read of the counter is its high byte
+    write_hi: [bool; 3],
+    read_hi: [bool; 3],
+    /// value latched by a counter-latch command, read before the live count
+    latch: [Option<u16>; 3],
+    /// when each counter was last loaded
+    loaded: [Option<Instant>; 3],
+    /// port &H61 as last written (bit 0: counter 2 gate, bit 1: speaker on)
+    port61: u8,
+    /// the tone the speaker plays (Hz), when it is on
+    tone: Option<f64>,
+}
+
+/// Input clock of the PC's timer.
+const PIT_HZ: f64 = 1_193_182.0;
+
+impl Pit {
+    fn count(&mut self, k: usize) -> u16 {
+        let reload = if self.reload[k] == 0 { 65536.0 } else { f64::from(self.reload[k]) };
+        let t0 = *self.loaded[k].get_or_insert_with(Instant::now);
+        let ticks = (t0.elapsed().as_secs_f64() * PIT_HZ) % reload;
+        (reload - ticks) as u32 as u16
+    }
+
+    /// OUT to port p (&H40-&H43); Some: the speaker's new tone (0 = off).
+    fn out(&mut self, p: u16, v: u8) -> Option<f64> {
+        if p == 0x43 {
+            let k = usize::from(v >> 6);
+            if k < 3 {
+                if v & 0x30 == 0 {
+                    // counter latch command
+                    self.latch[k] = Some(self.count(k));
+                } else {
+                    self.write_hi[k] = false;
+                    self.read_hi[k] = false;
+                }
+            }
+            return None;
+        }
+        let k = usize::from(p - 0x40);
+        let r = &mut self.reload[k];
+        if self.write_hi[k] {
+            *r = *r & 0xFF | u16::from(v) << 8;
+            self.loaded[k] = Some(Instant::now());
+        } else {
+            *r = *r & 0xFF00 | u16::from(v);
+        }
+        self.write_hi[k] = !self.write_hi[k];
+        (k == 2 && !self.write_hi[k]).then(|| self.speaker_tone()).flatten()
+    }
+
+    fn inp(&mut self, p: u16) -> u8 {
+        let k = usize::from(p - 0x40);
+        let v = match self.latch[k] {
+            Some(v) => v,
+            None => self.count(k),
+        };
+        let hi = self.read_hi[k];
+        self.read_hi[k] = !hi;
+        if hi {
+            self.latch[k] = None;
+            (v >> 8) as u8
+        } else {
+            v as u8
+        }
+    }
+
+    /// The tone port &H61 and counter 2 give now, when it changed: Some(0.0) = off.
+    fn speaker_tone(&mut self) -> Option<f64> {
+        let on = self.port61 & 3 == 3;
+        let div = if self.reload[2] == 0 { 65536.0 } else { f64::from(self.reload[2]) };
+        let tone = on.then_some(PIT_HZ / div).filter(|&f| (37.0..=32767.0).contains(&f));
+        if tone == self.tone {
+            return None;
+        }
+        self.tone = tone;
+        Some(tone.unwrap_or(0.0))
+    }
 }
 
 /// One COMMON value: kind (1 = bytes, 2 = STRING, 3 = array of fixed-size
@@ -332,7 +424,7 @@ fn pal_entry(vm: &mut dyn Host<'_>, i: u8) -> Option<*mut u32> {
 }
 
 /// INP; `None` = a port the runtime does not emulate.
-fn inp(vm: &mut dyn Host<'_>, port: i64) -> R<Option<i64>> {
+pub(crate) fn inp(vm: &mut dyn Host<'_>, port: i64) -> R<Option<i64>> {
     if !(-65536..=65535).contains(&port) {
         return e(code::OVERFLOW);
     }
@@ -373,11 +465,23 @@ fn inp(vm: &mut dyn Host<'_>, port: i64) -> R<Option<i64>> {
             rt.input.pump(&mut rt.cmem);
             Ok(Some(i64::from(rt.input.port60())))
         }
+        p @ 0x40..=0x42 => Ok(Some(i64::from(vm.rt().dos.pit.inp(p as u16)))),
+        0x61 => {
+            // bit 4 toggles with the memory refresh (every 15 microseconds), bit 5 is
+            // counter 2's output
+            let d = &mut vm.rt().dos;
+            let t0 = *d.retrace_t0.get_or_insert_with(Instant::now);
+            let us = t0.elapsed().as_micros();
+            let refresh = if (us / 15) % 2 == 1 { 0x10 } else { 0 };
+            let out2 = if d.pit.count(2) > d.pit.reload[2] / 2 { 0x20 } else { 0 };
+            Ok(Some(i64::from(d.pit.port61 & 0x0F | refresh | out2)))
+        }
+        0x201 => Ok(Some(i64::from(joystick_port(vm)))),
         _ => Ok(None),
     }
 }
 
-fn out(vm: &mut dyn Host<'_>, port: i64, data: i64) {
+pub(crate) fn out(vm: &mut dyn Host<'_>, port: i64, data: i64) {
     let data = (data & 255) as u8;
     let d = &mut vm.rt().dos;
     match port & 0xFFFF {
@@ -405,8 +509,48 @@ fn out(vm: &mut dyn Host<'_>, port: i64, data: i64) {
         }
         // attribute controller: bit 3 switches blinking (see `_BLINK`)
         0x3C0 => super::display::BLINK.store(data & 8 != 0, std::sync::atomic::Ordering::Relaxed),
+        p @ 0x40..=0x43 => {
+            if let Some(f) = d.pit.out(p as u16, data) {
+                super::audiox::speaker(vm.rt(), f);
+            }
+        }
+        0x61 => {
+            d.pit.port61 = data;
+            if let Some(f) = d.pit.speaker_tone() {
+                super::audiox::speaker(vm.rt(), f);
+            }
+        }
+        // starts the joystick's one-shots (see `joystick_port`)
+        0x201 => d.joy_fired = Some(Instant::now()),
         _ => {}
     }
+}
+
+/// INP(&H201): bits 0-3 are 1 while the one-shot of joystick A x, A y, B x, B y
+/// is still running since the last OUT &H201 (for a time that grows with the
+/// stick position, as STICK reads it: 128 when there is no such stick), bits
+/// 4-7 are 0 while button 1 of A, 2 of A, 1 of B, 2 of B is down (as STRIG).
+fn joystick_port(vm: &mut dyn Host<'_>) -> u8 {
+    /// one-shot time per STICK step
+    const MICROS_PER_STEP: u128 = 10;
+    let rt = vm.rt();
+    rt.input.devices.controllers = true;
+    rt.input.pump(&mut rt.cmem);
+    let since = rt.dos.joy_fired.map_or(u128::MAX, |t| t.elapsed().as_micros());
+    let d = &mut rt.input.devices;
+    let mut v = 0u8;
+    for k in 0..4 {
+        if since < d.stick(k, 1) as u128 * MICROS_PER_STEP {
+            v |= 1 << k;
+        }
+    }
+    // STRIG(1), (5), (3), (7): button 1 / 2 of joystick A / B down now
+    for (bit, n) in [(4, 1), (5, 5), (6, 3), (7, 7)] {
+        if d.strig(n, None) == 0 {
+            v |= 1 << bit;
+        }
+    }
+    v
 }
 
 fn bload(vm: &mut dyn Host<'_>, file: &[u8], offset: i64, passed: bool) -> R<()> {
@@ -761,6 +905,7 @@ pub(crate) fn call(vm: &mut dyn Host<'_>, name: &str, a: &[V]) -> Option<R<Optio
         "VARPTR.n" => varptr(vm, a[0].p(), a[1].p(), i(2).max(0) as usize).map(|v| Some(V::I(v))),
         "PEEK" | "POKE" if !vm.rt().dos.mirrors.is_empty() => {
             let at = seg_at(vm, i(0));
+            super::builtins::refresh_bios(vm.rt(), at);
             if name == "POKE" {
                 vm.rt().cmem[at] = i(1) as u8;
                 sync_out(vm, at, at + 1).map(|_| None)
@@ -832,8 +977,8 @@ pub(crate) fn call(vm: &mut dyn Host<'_>, name: &str, a: &[V]) -> Option<R<Optio
         }
         // STRIG[(n[, controller])] ON|OFF|STOP (+ passed)
         "sub_strig" => {
-            let ev = qb_runtime::events::onstrigs();
-            qb_runtime::events::strig_statement(ev, i(0) as i32, i(1) as i32, i(2) as i32, i(3) as i32).map_or_else(e, |_| Ok(None))
+            let (n, ctl, opt, passed) = (i(0) as i32, i(1) as i32, i(2) as i32, i(3) as i32);
+            qb_runtime::events::with_onstrigs(|ev| qb_runtime::events::strig_statement(ev, n, ctl, opt, passed)).map_or_else(e, |_| Ok(None))
         }
         "sub_files" => files(vm, a[0].s(), i(1) != 0).map(|_| None),
         _ => return None,
@@ -842,7 +987,28 @@ pub(crate) fn call(vm: &mut dyn Host<'_>, name: &str, a: &[V]) -> Option<R<Optio
 
 #[cfg(test)]
 mod tests {
-    use super::{chain_command, quoted_program};
+    use super::{chain_command, quoted_program, Pit};
+
+    /// The speaker sounds at 1193182 / divisor Hz once &H61 opens its gate, and
+    /// stops when the gate closes; counters read back low byte, high byte.
+    #[test]
+    fn timer_ports_drive_the_speaker() {
+        let mut p = Pit::default();
+        // counter 2, low then high byte, square wave; divisor 1193 (1000 Hz)
+        assert_eq!(p.out(0x43, 0xB6), None);
+        assert_eq!(p.out(0x42, (1193 & 255) as u8), None);
+        assert_eq!(p.out(0x42, (1193 >> 8) as u8), None, "the gate is still closed");
+        p.port61 = 3;
+        let f = p.speaker_tone().expect("on");
+        assert!((f - 1000.15).abs() < 0.1, "{f}");
+        assert_eq!(p.speaker_tone(), None, "no change");
+        p.port61 = 0;
+        assert_eq!(p.speaker_tone(), Some(0.0));
+        // latch and read counter 2: a value below the reload
+        assert_eq!(p.out(0x43, 0x80), None);
+        let v = u16::from(p.inp(0x42)) | u16::from(p.inp(0x42)) << 8;
+        assert!(v <= 1193, "{v}");
+    }
 
     #[test]
     fn common_values_come_back_in_order_and_mismatches_are_skipped() {

@@ -1,9 +1,11 @@
 //! The three x87 transcendental primitives the legacy `expl`/`exp2l`/`log2l` use.
 //!
-//! Their hardware results are not always the correctly rounded value (about 3% of
-//! random inputs are one unit in the last place off on the reference machine, and
-//! the pattern differs between CPU generations), so no software algorithm can
-//! reproduce them in general. On `x86/x86_64` they therefore run on the x87 unit,
+//! Their hardware results are not always the correctly rounded value: near a
+//! rounding tie (within about 1/16 of a unit in the last place) the result
+//! follows the CPU's own approximation error, which differs between CPU models,
+//! so no software algorithm reproduces every CPU. The software versions match an
+//! AMD Zen 4 on about 97% (`f2xm1`), 98.5% (`fyl2x`) and 97.5% (`fyl2xp1`) of
+//! random inputs and are one unit in the last place off on the rest. On `x86/x86_64` they therefore run on the x87 unit,
 //! with the control word forced to the legacy `0x037F` around the instruction;
 //! everything else around them is software. Elsewhere (or with the feature
 //! `soft-transcendentals`) the software versions in [`crate::soft`] are used

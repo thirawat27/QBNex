@@ -83,8 +83,10 @@ pub fn parse_ref(s: &str) -> Result<HubRef, String> {
         Some((n, r)) => (n, r),
         None => (name, "main"),
     };
-    if !plain_name(owner) || !plain_name(name) {
-        return Err(bad("owner and repository are letters, digits, '-', '_' and '.'"));
+    // (no "--" either: the cache folder of owner/repo is owner--repo, so a--b/c
+    // and a/b--c would share one; the Hub does not allow "--" in these names)
+    if !plain_name(owner) || !plain_name(name) || owner.contains("--") || name.contains("--") {
+        return Err(bad("owner and repository are letters, digits, '-', '_' and '.', without \"--\""));
     }
     if !plain_name(revision) {
         return Err(bad("the revision after '@' is letters, digits, '-', '_' and '.'"));
@@ -395,42 +397,33 @@ fn download(
             &[],
             30_000,
             u64::MAX,
-            &mut |status, head| {
-                let length = header(head, "content-length").and_then(|v| v.parse::<u64>().ok());
-                let opened = match status {
-                    206 if have > 0 => {
-                        expected = length;
-                        fs::OpenOptions::new().append(true).open(&part)
+            &mut |status, head| match open_part(status, head, have, &part, repo, file) {
+                PartStart::Write { file: f, start, length } => {
+                    expected = length;
+                    if known.is_none()
+                        && let Some(n) = length
+                    {
+                        total.fetch_add(start + n, Ordering::Relaxed);
                     }
-                    200..=299 => {
-                        expected = length;
-                        fs::File::create(&part)
+                    progress.store(base + start, Ordering::Relaxed);
+                    match f {
+                        Ok(f) => {
+                            *out.borrow_mut() = Some(f);
+                            true
+                        }
+                        Err(e) => {
+                            *failure.borrow_mut() = Some(e);
+                            false
+                        }
                     }
-                    416 if have > 0 => {
-                        retry = true;
-                        return false;
-                    }
-                    _ => {
-                        *failure.borrow_mut() = Some(status_error(status, head, repo, Some(file)));
-                        return false;
-                    }
-                };
-                let start = if status == 206 { have } else { 0 };
-                if known.is_none()
-                    && let Some(n) = length
-                {
-                    total.fetch_add(start + n, Ordering::Relaxed);
                 }
-                progress.store(base + start, Ordering::Relaxed);
-                match opened {
-                    Ok(f) => {
-                        *out.borrow_mut() = Some(f);
-                        true
-                    }
-                    Err(e) => {
-                        *failure.borrow_mut() = Some(format!("cannot write {}: {e}", part.display()));
-                        false
-                    }
+                PartStart::Restart => {
+                    retry = true;
+                    false
+                }
+                PartStart::Fail(e) => {
+                    *failure.borrow_mut() = Some(e);
+                    false
                 }
             },
             &mut |chunk| {
@@ -460,14 +453,43 @@ fn download(
         if expected.is_some_and(|n| written < n) {
             return Err(format!("download of {repo}/{file} was interrupted; try again to resume it"));
         }
-        // the file closes at the end of this block: Windows cannot rename an open file
-        {
-            let mut f = f;
-            f.flush().and_then(|()| f.sync_all()).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
-        }
-        return fs::rename(&part, dest).map_err(|e| format!("cannot rename {} to {}: {e}", part.display(), dest.display()));
+        return finish_part(f, &part, dest);
     }
     Err(format!("download of {repo}/{file} failed"))
+}
+
+/// What the head of a download's response means for its `.part` file.
+enum PartStart {
+    /// Write the body to the file (opened, or why not), from byte `start`;
+    /// `length` is the body's size when the server says.
+    Write { file: Result<fs::File, String>, start: u64, length: Option<u64> },
+    /// The server cannot serve the rest of the `.part`: start it again.
+    Restart,
+    Fail(String),
+}
+
+/// Opens `part` for a response with `status`: appended to for the rest of
+/// `have` bytes already there (206), written afresh for any other success.
+fn open_part(status: u16, head: &[u8], have: u64, part: &Path, repo: &str, file: &str) -> PartStart {
+    let length = header(head, "content-length").and_then(|v| v.parse::<u64>().ok());
+    let (opened, start) = match status {
+        206 if have > 0 => (fs::OpenOptions::new().append(true).open(part), have),
+        200..=299 => (fs::File::create(part), 0),
+        416 if have > 0 => return PartStart::Restart,
+        _ => return PartStart::Fail(status_error(status, head, repo, Some(file))),
+    };
+    let file = opened.map_err(|e| format!("cannot write {}: {e}", part.display()));
+    PartStart::Write { file, start, length }
+}
+
+/// Flushes the downloaded `.part` to disk and gives it its final name.
+fn finish_part(f: fs::File, part: &Path, dest: &Path) -> Result<(), String> {
+    // the file closes at the end of this block: Windows cannot rename an open file
+    {
+        let mut f = f;
+        f.flush().and_then(|()| f.sync_all()).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+    }
+    fs::rename(part, dest).map_err(|e| format!("cannot rename {} to {}: {e}", part.display(), dest.display()))
 }
 
 /// Serializes tests that change process-wide environment variables.
@@ -515,9 +537,12 @@ mod tests {
             parse_ref("hf:owner/repo@dev/m.gguf"),
             Ok(HubRef::File { repo: "owner/repo".into(), file: "m.gguf".into(), revision: "dev".into() })
         );
-        for bad in ["hf:onlyowner", "hf:", "owner/repo", "hf:/repo", "hf:owner/repo/../x", "hf:owner/repo@/f", "hf:o/r//f"] {
+        for bad in ["hf:onlyowner", "hf:", "owner/repo", "hf:/repo", "hf:owner/repo/../x", "hf:owner/repo@/f", "hf:o/r//f", "hf:a--b/c", "hf:a/b--c"] {
             assert!(parse_ref(bad).is_err(), "{bad}");
         }
+        // one "-" is fine, and repositories that differ get different folders
+        assert!(parse_ref("hf:a-b/c-d").is_ok());
+        assert_ne!(repo_dir("a-b/c", "main"), repo_dir("a/b-c", "main"));
     }
 
     #[test]

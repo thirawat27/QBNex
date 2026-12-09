@@ -87,12 +87,24 @@ pub fn link(obj: &[u8]) -> Result<Image, LinkError> {
     // Section placement (only sections loaded at run time).
     let mut place: HashMap<object::SectionIndex, u64> = HashMap::new();
     for sec in file.sections() {
-        let keep = matches!(
-            sec.kind(),
-            SectionKind::Text | SectionKind::ReadOnlyData | SectionKind::ReadOnlyString | SectionKind::Data
-        );
-        if !keep || sec.size() == 0 {
+        if sec.size() == 0 {
             continue;
+        }
+        match sec.kind() {
+            // relocations are applied before the block becomes read-only, so data
+            // with relocations is read-only data here too
+            SectionKind::Text | SectionKind::ReadOnlyData | SectionKind::ReadOnlyString | SectionKind::ReadOnlyDataWithRel => {}
+            // The image is mapped read and execute only: a variable there would make
+            // the program fault at its first store. Native program code keeps its
+            // state in the runtime's context, so such a section means a compiler bug.
+            SectionKind::Data
+            | SectionKind::UninitializedData
+            | SectionKind::Tls
+            | SectionKind::UninitializedTls
+            | SectionKind::TlsVariables => {
+                return err(format!("writable section {} in native code is not supported", sec.name().unwrap_or("?")));
+            }
+            _ => continue,
         }
         let align = sec.align().max(16);
         let at = (img.code.len() as u64).div_ceil(align) * align;
@@ -445,5 +457,31 @@ mod tests {
         assert!(Image::from_bytes(&i.to_bytes()).is_err());
         #[cfg(not(target_arch = "wasm32"))]
         assert!(load(&i, &|_| None).is_err());
+    }
+
+    /// An object with a writable data section is refused: the image is mapped
+    /// read and execute only, and a store into it would crash the program.
+    #[test]
+    fn writable_data_is_refused() {
+        use object::write::{Object as WObject, Symbol, SymbolSection};
+        use object::{Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope};
+        let mut o = WObject::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+        let text = o.section_id(object::write::StandardSection::Text);
+        let off = o.append_section_data(text, &[0xC3], 16);
+        o.add_symbol(Symbol {
+            name: b"f".to_vec(),
+            value: off,
+            size: 1,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+        assert!(link(&o.write().unwrap()).is_ok(), "code only");
+        let data = o.section_id(object::write::StandardSection::Data);
+        o.append_section_data(data, &[1, 2, 3, 4], 4);
+        let e = link(&o.write().unwrap()).unwrap_err();
+        assert!(e.0.contains("writable"), "{e}");
     }
 }

@@ -42,17 +42,31 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
+/// The `len` bytes at `p` that a program passed (a string's characters).
+/// `len <= 0` or a null `p` give an empty slice, and so does a `len` this
+/// system cannot address (over `isize::MAX`): those are checked here.
+///
 /// # Safety
-/// `p` readable for `len` bytes when `len > 0`.
+/// When `len > 0` and `p` is not null:
+/// - `p .. p + len` must be one live allocation, readable and initialised,
+///   with `len <= isize::MAX` and not wrapping the address space;
+/// - nothing may write those bytes while the returned slice is in use, and the
+///   caller must not keep the slice (the lifetime `'a` is chosen by the caller,
+///   so it ends with the call the bytes were passed to).
 unsafe fn bytes<'a>(p: *const u8, len: i64) -> &'a [u8] {
-    if len <= 0 || p.is_null() {
-        &[]
-    } else {
-        // SAFETY: caller contract.
-        unsafe { std::slice::from_raw_parts(p, len as usize) }
+    let Ok(n) = usize::try_from(len) else { return &[] };
+    if n == 0 || p.is_null() || n > isize::MAX as usize || (p as usize).checked_add(n).is_none() {
+        return &[];
     }
+    // SAFETY: the caller guarantees `p` is readable for `n` bytes that nothing
+    // writes meanwhile; `n` fits in isize and the range does not wrap (checked).
+    unsafe { std::slice::from_raw_parts(p, n) }
 }
 
+/// The bytes at `p` as text (invalid UTF-8 replaced).
+///
+/// # Safety
+/// As [`bytes`].
 unsafe fn text(p: *const u8, len: i64) -> String {
     String::from_utf8_lossy(unsafe { bytes(p, len) }).into_owned()
 }
@@ -1198,6 +1212,20 @@ mod tests {
     fn part(i: i32) -> Vec<u8> {
         assert!(qb_ext_part(i) >= 0);
         result()
+    }
+
+    /// Lengths that cannot describe memory give an empty slice, not UB.
+    #[test]
+    fn bytes_rejects_impossible_lengths() {
+        let b = b"abc";
+        // SAFETY: each call either reads the 3 bytes of `b` or nothing.
+        unsafe {
+            assert_eq!(bytes(b.as_ptr(), 3), b"abc");
+            assert!(bytes(b.as_ptr(), 0).is_empty());
+            assert!(bytes(b.as_ptr(), -5).is_empty());
+            assert!(bytes(std::ptr::null(), 3).is_empty());
+            assert!(bytes(usize::MAX as *const u8, 2).is_empty());
+        }
     }
 
     #[test]

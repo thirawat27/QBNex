@@ -460,6 +460,27 @@ jobs:
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      # qb update and qbit self update refuse a release from 2.3.0 on whose checksum list
+      # is not signed by the key pinned in crates/tools/net/release-signing.pub. The
+      # secret is the text of qbnex-release.key (see examples/release_signing.rs); the
+      # example checks the new signature against the pinned key before anything is
+      # published, so a wrong secret stops the release here.
+      - name: Install Rust toolchain
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Sign checksums
+        shell: bash
+        env:
+          QBNEX_RELEASE_SIGNING_KEY: ${{ secrets.QBNEX_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "${QBNEX_RELEASE_SIGNING_KEY}" ]; then
+            echo "::error::The secret QBNEX_RELEASE_SIGNING_KEY is not set: the release cannot be signed, and qb update refuses unsigned releases"
+            exit 1
+          fi
+          cargo run --locked --release -p qb-net --no-default-features --example release_signing -- sign release-assets/SHA256SUMS.txt "$RELEASE_TAG"
+          test -s release-assets/SHA256SUMS.txt.sig
+
       - name: Generate release notes from changelog
         shell: bash
         run: bash ./.github/scripts/release_notes.sh CHANGELOG.md "$RELEASE_TAG" release-notes.md

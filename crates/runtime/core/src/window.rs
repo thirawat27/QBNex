@@ -608,18 +608,19 @@ fn cursor_icon(style: i32) -> CursorIcon {
     }
 }
 
-#[cfg(windows)]
+/// `_WINDOWHANDLE`: the system's handle of the program window, as other libraries
+/// take it: the `HWND` on Windows, the `NSView` on macOS, the X window id under X11,
+/// the `wl_surface` under Wayland.
 fn native_handle(w: &Window) -> *mut c_void {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match w.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as *mut c_void,
+        Ok(RawWindowHandle::AppKit(h)) => h.ns_view.as_ptr(),
+        Ok(RawWindowHandle::Xlib(h)) => h.window as usize as *mut c_void,
+        Ok(RawWindowHandle::Xcb(h)) => h.window.get() as usize as *mut c_void,
+        Ok(RawWindowHandle::Wayland(h)) => h.surface.as_ptr(),
         _ => std::ptr::null_mut(),
     }
-}
-
-#[cfg(not(windows))]
-fn native_handle(_w: &Window) -> *mut c_void {
-    std::ptr::null_mut()
 }
 
 impl ApplicationHandler for App {

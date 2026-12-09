@@ -274,7 +274,8 @@ itself).
   replaces its value; adding a value that already belongs to an array or
   object adds a copy.
 - **Write**: `Json_Stringify(v)`; `Json_Stringify(v, 2)` indents by 2.
-  Parsed numbers are written back exactly as they were.
+  Parsed numbers are written back exactly as they were; NaN and infinities are
+  written as `null`, and a byte that is not valid UTF-8 as `\ufffd`.
 - **Memory**: up to 32767 values exist at a time. `Json_Free v` gives back a
   value and everything in it (first removing it from its parent);
   `Json_FreeAll` gives back every value. When the pool is full,
@@ -319,7 +320,8 @@ A port that is not a number from 0 to 65535 is an error: `port` stays 0 and
 (JavaScript `encodeURIComponent`), `Url_Decode` decodes `%XX`,
 `Url_Resolve(base$, ref$)` resolves a reference (RFC 3986 section 5.2,
 Python `urljoin`), and `Url_FromPath` / `Url_ToPath` convert between file
-paths and `file:///` URLs.
+paths and `file:///` URLs (a relative path starts at the current folder, a byte
+a URL path may not hold is written `%XX`, and `\\server\share` is `file://server/share`).
 
 ## path
 
@@ -343,7 +345,9 @@ stdlib.md stdlib .md
 
 `/` and `\` are both accepted; results use the separator of the computer
 (`Path_Sep`: `\` on Windows, `/` elsewhere). `Path_Join` takes 2 to 4
-parts. Also `Path_Normalize` (the computer's separator, no doubled
+parts; as in Python's `os.path.join`, a part that starts at the root (`/x`) replaces
+the parts before it (keeping a Windows drive), and on Windows so does a part with
+another drive (`D:x`). Also `Path_Normalize` (the computer's separator, no doubled
 separators) and `Path_Exists` (-1 for a file or a folder).
 
 ## csv
@@ -371,7 +375,9 @@ x/y/z
 `Csv_Row(row[, sep$])` writes the items of a `List` as one line (a cell
 with a separator, quote or line break is quoted), `Csv_Parse row, text$[,
 sep$]` replaces the items with the fields of one line, and `Csv_Quote`
-quotes one cell. Importing `csv` imports `collections`.
+quotes one cell. As RFC 4180 says, only a quote at the start of a field opens a
+quoted field; `sep$` may be more than one character, and an empty one is error 5.
+Importing `csv` imports `collections`.
 
 ## math
 

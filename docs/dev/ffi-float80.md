@@ -20,8 +20,7 @@ legacy build (FPU control word `0x037F`).
 | `a ^ b` (**every** numeric type: legacy promotes to 80 bits) | `qb::pow2(a, b) -> Result<F80, i32>` | `pow2` -> `powl` |
 | `EXP(x##)` | `qb::exp_float` | `func_exp_float` -> `expl` |
 | `FIX(x##)`, `INT(x##)` | `qb::fix_float`, `qb::int_float` | `ceill`/`floorl` |
-| `SIN/COS/TAN/ATN(x##)` | `qb::sin` ... (through `f64`, like legacy) | generated code called the double `sin` |
-| `LOG`, `SQR` | `qb::log`, `qb::sqr` (error 5) | `func_log`, `func_sqr` |
+| `SIN/COS/TAN/ATN/LOG/SQR(x##)` | the `DOUBLE` functions on `x.to_f64()` (like legacy) | generated code called the double `sin`, `func_log`, `func_sqr` |
 | `CINT`/`CLNG`/assignment to integers | `qb::qbr(x) -> i64` | `qbr` |
 | truncating casts to integer types | `x.to_i16/to_i32/to_i64(Round::Zero)`, `x.to_u64_cast()` | `fisttp` |
 | widen/narrow | `F80::from_i64/from_u64/from_f32/from_f64`, `x.to_f32()/to_f64()` | `fild`, `fld`, `fst` |
@@ -45,8 +44,9 @@ and `scale` are public too.
   they run on the x87 unit (`x87::HARDWARE`), which makes `EXP` and `^` with a
   non-integer exponent identical to the legacy build on the same machine.
   On other targets (or with feature `soft-transcendentals`) a 120-bit software
-  version is used, an intentional deviation (identical to the hardware for ~97% of
-  inputs, never more than one ulp off; measured by the former `diff_float80` differential test). Integer
+  version is used, an intentional deviation (identical to the hardware for 97-98.5% of
+  inputs per primitive on an AMD Zen 4, never more than one ulp off; `soft::tests::hardware_rounding_experiment`,
+  ignored by default, measures it on the machine it runs on). Integer
   exponents (`x ^ 2`) never use these primitives and are exact everywhere.
 
 Evidence: a former differential test against the legacy build's hardware
@@ -56,20 +56,18 @@ Evidence: a former differential test against the legacy build's hardware
 ## `crates/engine/ffi` — `DECLARE LIBRARY`
 
 ```rust
-use qb_ffi::{Library, Signature, Ty, Value, call, find_default_symbol, find_header, header_error};
+use qb_ffi::{Library, Signature, Ty, Value, call, find_default_symbol};
 ```
 
 ### Emitter: what to check at compile time
 
 - `DECLARE LIBRARY "spec"` (and `CUSTOMTYPE`/`STATIC`) that names a
   header file is a compile error (an intentional deviation). The BASIC compiler
-  (`compiler/qbnex.bas`) looks for the header itself, with the file names of
-  `find_header(spec, Some(source_dir))` (`name.h`, `name.hpp`, next to the
-  path, then bare, and in `/usr/include` on Linux/macOS), and reports:
+  (`compiler/qbnex.bas`) looks for the header itself (`name.h`, `name.hpp`,
+  next to the path, then bare, and in `/usr/include` on Linux/macOS), and reports:
 
   > DECLARE LIBRARY "spec" names the header file *path*: header files are not supported. Build the functions into a DLL (.so, .dylib) and declare that library
 
-  `find_header` and `header_error` are the same check for Rust callers.
 - Otherwise emit, per declared function, the library spec (empty for a bare
   `DECLARE LIBRARY`), the symbol name (ALIAS or the BASIC name) and a `Signature`.
   Types: `_BYTE` I8, `_UNSIGNED _BYTE` U8, `INTEGER` I16, `_UNSIGNED INTEGER` U16,

@@ -133,6 +133,8 @@ pub(crate) struct RtState<'a> {
     pub(crate) cmem_sdata: HashMap<u64, (usize, usize)>,
     /// CALL ABSOLUTE argument offsets being collected (ABSARG.*)
     pub(crate) abs_args: Vec<u16>,
+    /// a key INT 16h function 1 looked at and left for the next read
+    pub(crate) bios_key: Option<u16>,
     /// `cmem_next` before the first argument of the CALL ABSOLUTE being collected
     pub(crate) abs_mark: Option<usize>,
     /// error of the last numeric READ, raised by READCHK after the store
@@ -190,6 +192,7 @@ impl<'a> RtState<'a> {
             read_err: 0,
             cmem_sdata: HashMap::new(),
             abs_args: Vec::new(),
+            bios_key: None,
             abs_mark: None,
             input: super::input::Input::default(),
             limit_last: None,
@@ -694,7 +697,7 @@ pub(crate) type Args = smallvec::SmallVec<[V; 8]>;
 /// [`call`] of a builtin in [`DIRECT`]: the same result without the modules' name dispatch.
 pub(crate) fn call_direct<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::Id, a: Args) -> R<Option<V>> {
     flush_triangles(name);
-    if let Some(r) = print_on_screen(vm, name, &a) {
+    if let Some(r) = print_on_screen(vm, name, id, &a) {
         return r;
     }
     call_main_id(vm, name, id, &a)
@@ -714,31 +717,34 @@ fn flush_triangles(name: &str) {
     }
 }
 
-/// PRINT to the console while a screen page is the destination: drawn on it.
-fn is_print(name: &str) -> bool {
-    matches!(name, "PRINTS" | "PRINTZONE" | "PRINTNL" | "PRINTTAB" | "PRINTSPC") || name.starts_with("PRINTN.")
+/// Whether builtin `id` is one of the PRINT statements (its output depends on
+/// where output goes, see [`print_on_screen`]).
+fn is_print(id: super::ids::Id) -> bool {
+    use super::ids::*;
+    matches!(id, PRINTS | PRINTZONE | PRINTNL | PRINTTAB | PRINTSPC | PRINTN_I64 | PRINTN_U64 | PRINTN_F32 | PRINTN_F64 | PRINTN_F80)
 }
 
-fn print_on_screen<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<Option<V>>> {
-    if is_print(name) && a.first().is_some_and(|c| c.i() == 0) && screen_out(vm) {
-        let r = match name {
-            "PRINTS" => Some(super::display::call(vm, "SCREENPRINT", &a[1..])),
-            "PRINTZONE" => Some(super::display::call(vm, "SCREENZONE", &[])),
-            "PRINTNL" => Some(super::display::call(vm, "SCREENNL", &[])),
-            "PRINTTAB" => Some(super::display::call(vm, "SCREENTAB", &a[1..])),
-            "PRINTSPC" => Some(super::display::call(vm, "SCREENSPC", &a[1..])),
-            n if n.starts_with("PRINTN.") => {
-                let mut b = str_num(suffix_ty(n), &a[1]);
-                b.push(b' ');
-                Some(super::display::call(vm, "SCREENPRINT", &[V::S(b)]))
-            }
-            _ => None,
-        };
-        if let Some(Some(r)) = r {
-            return Some(r);
+/// PRINT to the console while a screen page is the destination: drawn on it.
+/// By number only: PRINT is the hottest builtin, and its screen form reaches the
+/// display's case for it without a name lookup.
+fn print_on_screen<'a>(vm: &mut dyn Host<'a>, name: &str, id: super::ids::Id, a: &[V]) -> Option<R<Option<V>>> {
+    use super::display::call_id;
+    use super::ids::*;
+    if !is_print(id) || a.first().is_none_or(|c| c.i() != 0) || !screen_out(vm) {
+        return None;
+    }
+    match id {
+        PRINTS => call_id(vm, "SCREENPRINT", SCREENPRINT, &a[1..]),
+        PRINTZONE => call_id(vm, "SCREENZONE", SCREENZONE, &[]),
+        PRINTNL => call_id(vm, "SCREENNL", SCREENNL, &[]),
+        PRINTTAB => call_id(vm, "SCREENTAB", SCREENTAB, &a[1..]),
+        PRINTSPC => call_id(vm, "SCREENSPC", SCREENSPC, &a[1..]),
+        _ => {
+            let mut b = str_num(suffix_ty(name), &a[1]);
+            b.push(b' ');
+            call_id(vm, "SCREENPRINT", SCREENPRINT, &[V::S(b)])
         }
     }
-    None
 }
 
 pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &'static str, a: Vec<V>) -> R<Option<V>> {
@@ -771,7 +777,7 @@ fn guarded_stage(name: &str) -> Option<u8> {
 pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::Id, a: Args, stage: &mut u8) -> R<Option<V>> {
     flush_triangles(name);
     let from = *stage;
-    let keep = !is_print(name);
+    let keep = !is_print(id);
     let cap = guarded_stage(name).unwrap_or(STAGE_MAIN);
     macro_rules! stage {
         ($k:expr, $e:expr) => {
@@ -788,7 +794,7 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
     stage!(0, super::display::call_id(vm, name, id, &a));
     stage!(1, super::dosx::call(vm, name, &a));
     stage!(2, super::winx::call(vm, name, &a));
-    stage!(3, print_on_screen(vm, name, &a));
+    stage!(3, print_on_screen(vm, name, id, &a));
     stage!(4, super::audiox::call(vm, name, &a));
     stage!(5, super::scene3d::call(vm, name, &a));
     stage!(6, super::netx::call(vm, name, &a));
@@ -798,7 +804,8 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
         *stage = cap;
     }
     if (name == "POS" || name == "CSRLIN") && screen_out(vm) {
-        return super::display::call(vm, if name == "POS" { "func_pos" } else { "func_csrlin" }, &[]).unwrap();
+        let (n, id) = if name == "POS" { ("func_pos", super::ids::FUNC_POS) } else { ("func_csrlin", super::ids::FUNC_CSRLIN) };
+        return super::display::call_id(vm, n, id, &[]).unwrap();
     }
     if let Some(r) = input_call(vm, name, &a) {
         return r;
@@ -1028,20 +1035,26 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
     }
     if name == "INTERRUPT" {
         // CALL INTERRUPT[X]: the INTEGER registers ax, bx, cx, dx, bp, si, di, flags
-        // (INTERRUPTX: + ds, es); outregs gets them as the interrupt leaves them
-        let size = if a[3].i() != 0 { 20 } else { 16 };
+        // (INTERRUPTX: + ds, es; -1 = the program's data segment); outregs gets them
+        // as the interrupt leaves them
+        let x = a[3].i() != 0;
+        let size = if x { 20 } else { 16 };
         let mut regs = vm.bytes(a[1].p(), size)?.to_vec();
-        let w = |k: usize| u32::from(u16::from_le_bytes([regs[2 * k], regs[2 * k + 1]]));
-        // the emulator's order: AX CX DX BX SP BP SI DI
-        let mut r = [w(0), w(2), w(3), w(1), 0, w(4), w(5), w(6)];
-        if a[0].i() & 0xFF == 0x33 {
-            let rt = vm.rt();
-            rt.input.pump(&mut rt.cmem[..]);
-            let mouse = rt.input.latest_mouse();
-            let page = rt.display.mouse_page();
-            int33(&mut r, mouse, page);
+        let w = |k: usize| u16::from_le_bytes([regs[2 * k], regs[2 * k + 1]]);
+        let data = (DBLOCK >> 4) as u16;
+        let mut c = super::cpu::Machine::absolute(&mut [], 0, data, 0, &[]);
+        c.r = [w(0), w(2), w(3), w(1), 0, w(4), w(5), w(6)].map(u32::from);
+        c.flags = w(7);
+        if x {
+            let seg = |v: u16| if v == 0xFFFF { data } else { v };
+            (c.s[super::cpu::DS], c.s[super::cpu::ES]) = (seg(w(8)), seg(w(9)));
         }
-        for (k, v) in [(0, r[0]), (1, r[3]), (2, r[1]), (3, r[2]), (4, r[5]), (5, r[6]), (6, r[7])] {
+        bios_int(vm, (a[0].i() & 0xFF) as u8, &mut c)?;
+        let mut out = vec![c.r[0], c.r[3], c.r[1], c.r[2], c.r[5], c.r[6], c.r[7], u32::from(c.flags)];
+        if x {
+            out.extend([u32::from(c.s[super::cpu::DS]), u32::from(c.s[super::cpu::ES])]);
+        }
+        for (k, v) in out.into_iter().enumerate() {
             regs[2 * k..2 * k + 2].copy_from_slice(&(v as u16).to_le_bytes());
         }
         vm.bytes(a[2].p(), size)?.copy_from_slice(&regs);
@@ -1052,19 +1065,14 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
         let rt = vm.rt();
         let args = std::mem::take(&mut rt.abs_args);
         let seg = rt.def_seg.unwrap_or(DBLOCK);
-        rt.input.pump(&mut rt.cmem[..]);
-        let mouse = rt.input.latest_mouse();
-        let page = rt.display.mouse_page();
-        let r = super::cpu::call_absolute(&mut rt.cmem, seg, (DBLOCK >> 4) as u16, a[0].i() as u16, &args, &mut |n, reg| {
-            if n == 0x33 {
-                int33(reg, mouse, page);
-            }
-        });
+        let mut c = super::cpu::Machine::absolute(&mut rt.cmem, seg, (DBLOCK >> 4) as u16, a[0].i() as u16, &args);
+        let r = run_machine(vm, &mut c);
         // the argument slots are free again, whether the call worked or not (ABSGET reads them next)
+        let rt = vm.rt();
         if let Some(m) = rt.abs_mark.take() {
             rt.cmem_next = m;
         }
-        r.or_else(e)?;
+        r?;
         return Ok(None);
     }
     call_main_id(vm, name, id, &a)
@@ -1085,7 +1093,7 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
     let rt = vm.rt();
     match id {
         ids::PRINTS => rt.write(i(0) as i32, s(1))?,
-        _ if name.starts_with("PRINTN.") => {
+        ids::PRINTN_I64 | ids::PRINTN_U64 | ids::PRINTN_F32 | ids::PRINTN_F64 | ids::PRINTN_F80 => {
             let mut b = str_num(suffix_ty(n), &a[1]);
             b.push(b' ');
             rt.write(i(0) as i32, &b)?
@@ -1141,7 +1149,8 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
             b.push(b'"');
             rt.write(i(0) as i32, &b)?
         }
-        _ if name.starts_with("WRITEN.") => rt.write(i(0) as i32, &write_num(suffix_ty(n), &a[1]))?,
+        // (names without a number: the integer test spares the others the string test)
+        _ if id == ids::NONE && name.starts_with("WRITEN.") => rt.write(i(0) as i32, &write_num(suffix_ty(n), &a[1]))?,
         ids::WRITESEP => rt.write(i(0) as i32, b",")?,
         ids::USINGBEGIN => {
             if s(1).is_empty() {
@@ -1150,8 +1159,8 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
             rt.using = Some(super::using::Using { ch: i(0) as i32, fmt: s(1).to_vec(), pos: 0, used: false })
         }
         ids::USINGS | ids::USINGEND => return super::using::using(vm, name, a),
-        _ if name.starts_with("USINGN.") => return super::using::using(vm, name, a),
-        _ if name.starts_with("STR$.") => return ok(V::S(str_num(suffix_ty(n), &a[0]))),
+        _ if id == ids::NONE && name.starts_with("USINGN.") => return super::using::using(vm, name, a),
+        _ if id == ids::NONE && name.starts_with("STR$.") => return ok(V::S(str_num(suffix_ty(n), &a[0]))),
         ids::VAL => return ok(V::F(val(s(0)))),
         ids::VAL_F80 => {
             let b = qb_runtime::val::val(s(0)).map_err(Stop::Err)?;
@@ -1298,6 +1307,11 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
             Ok(v) => ok(V::F(v)),
             Err(c) => e(c),
         },
+        // EXP of a _FLOAT keeps the 80-bit precision (QB64's func_exp_float: expl).
+        ids::EXP_F80 => return match qb_float80::qb::exp_float(a[0].x()) {
+            Ok(v) => ok(V::X(v)),
+            Err(c) => e(c),
+        },
         ids::EXP => {
             let r = f(0).exp();
             if r.is_infinite() {
@@ -1311,8 +1325,7 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
         ids::RANDOMIZE => rt.rnd.randomize(f(0)),
         ids::RANDOMIZEUSING => rt.rnd.randomize_using(f(0)),
         ids::TIMER_N => {
-            let (first, day) = timer_origin();
-            return match qb_runtime::timer::timer(qb_runtime::systime::ticks() as u32, first, day, Some(f(0))) {
+            return match timer_now(Some(f(0))) {
                 Ok(v) => ok(V::F(v)),
                 Err(c) => e(c),
             };
@@ -1320,8 +1333,7 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
         ids::TIMER => {
             // 18.2 steps per second as a SINGLE, like QBasic and QB64: programs that time
             // a short loop with plain TIMER depend on it.
-            let (first, day) = timer_origin();
-            let v = qb_runtime::timer::timer(qb_runtime::systime::ticks() as u32, first, day, None).unwrap_or(0.0);
+            let v = timer_now(None).unwrap_or(0.0);
             return ok(V::F(v));
         }
         ids::ERR => return ok(V::I(err.into())),
@@ -1665,6 +1677,7 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
         ids::PEEK | ids::POKE => {
             let at = rt.def_seg.unwrap_or(DBLOCK) + (i(0) as u16 as usize);
             let at = at % rt.cmem.len();
+            refresh_bios(rt, at);
             if name == "POKE" {
                 rt.cmem[at] = i(1) as u8;
             } else {
@@ -1715,12 +1728,12 @@ fn echo_input(vm: &mut dyn Host<'_>, mut start: usize, mut line: bool) -> R<()> 
     }
     for (k, seg) in text.split(|&c| c == b'\n').enumerate() {
         if k > 0
-            && let Some(r) = super::display::call(vm, "SCREENNL", &[]) {
+            && let Some(r) = super::display::call_id(vm, "SCREENNL", super::ids::SCREENNL, &[]) {
                 r?;
             }
         let seg: Vec<u8> = seg.iter().copied().filter(|&c| c != b'\r').collect();
         if !seg.is_empty()
-            && let Some(r) = super::display::call(vm, "SCREENPRINT", &[V::S(seg)]) {
+            && let Some(r) = super::display::call_id(vm, "SCREENPRINT", super::ids::SCREENPRINT, &[V::S(seg)]) {
                 r?;
             }
     }
@@ -1744,7 +1757,7 @@ fn web_type_line(vm: &mut dyn Host<'_>, numeric: bool, input: bool) -> R<()> {
     let types = if input { vm.rt().input_types.clone() } else { None };
     let draw = |vm: &mut dyn Host<'_>, b: &[u8]| -> R<()> {
         if screen_out(vm)
-            && let Some(r) = super::display::call(vm, "SCREENPRINT", &[V::S(b.to_vec())]) {
+            && let Some(r) = super::display::call_id(vm, "SCREENPRINT", super::ids::SCREENPRINT, &[V::S(b.to_vec())]) {
                 r?;
             }
         Ok(())
@@ -1778,7 +1791,7 @@ fn web_type_line(vm: &mut dyn Host<'_>, numeric: bool, input: bool) -> R<()> {
         }
     }
     if screen_out(vm)
-        && let Some(r) = super::display::call(vm, "SCREENNL", &[]) {
+        && let Some(r) = super::display::call_id(vm, "SCREENNL", super::ids::SCREENNL, &[]) {
             r?;
         }
     if numeric && line.is_empty() {
@@ -1973,11 +1986,11 @@ fn more_input(rt: &mut RtState<'_>) -> bool {
 /// Prints INPUT's prompt or message where PRINT goes (`newline`: and ends the line).
 fn input_text(vm: &mut dyn Host<'_>, text: &[u8], newline: bool) -> R<()> {
     if vm.rt().screen_console() && screen_out(vm) {
-        if let Some(r) = super::display::call(vm, "SCREENPRINT", &[V::S(text.to_vec())]) {
+        if let Some(r) = super::display::call_id(vm, "SCREENPRINT", super::ids::SCREENPRINT, &[V::S(text.to_vec())]) {
             r?;
         }
         if newline
-            && let Some(r) = super::display::call(vm, "SCREENNL", &[]) {
+            && let Some(r) = super::display::call_id(vm, "SCREENNL", super::ids::SCREENNL, &[]) {
                 r?;
             }
         return Ok(());
@@ -2216,6 +2229,267 @@ fn read_item(f: &mut Reader, numeric: bool) -> R<Vec<u8>> {
     Ok(item)
 }
 
+/// Runs CALL ABSOLUTE's machine `c` to its end: interrupts go to [`bios_int`],
+/// IN and OUT to the ports of INP and OUT, and a closed window ends the program.
+fn run_machine(vm: &mut dyn Host<'_>, c: &mut super::cpu::Machine) -> R<()> {
+    use super::cpu::{Exit, AX};
+    loop {
+        match c.run(&mut vm.rt().cmem).map_err(Stop::Err)? {
+            Exit::Return => return Ok(()),
+            Exit::Int(n) => {
+                if bios_int(vm, n, c)? {
+                    return Ok(());
+                }
+            }
+            Exit::In { port, size } => {
+                let lo = super::dosx::inp(vm, i64::from(port))?.unwrap_or(0xFF) as u32 & 255;
+                let v = if size == 8 { lo } else { lo | (super::dosx::inp(vm, i64::from(port) + 1)?.unwrap_or(0xFF) as u32 & 255) << 8 };
+                let keep = if size == 8 { !0xFF } else { !0xFFFF };
+                c.r[AX] = c.r[AX] & keep | v;
+            }
+            Exit::Out { port, value, size } => {
+                super::dosx::out(vm, i64::from(port), i64::from(value & 255));
+                if size > 8 {
+                    super::dosx::out(vm, i64::from(port) + 1, i64::from(value >> 8 & 255));
+                }
+            }
+            Exit::Yield => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if super::window::closed() {
+                    close_exit(vm.rt());
+                }
+            }
+        }
+    }
+}
+
+/// Text written by a BIOS or DOS output function: printed as PRINT prints it.
+fn bios_print(vm: &mut dyn Host<'_>, text: &[u8]) -> R<()> {
+    call(vm, "PRINTS", vec![V::I(0), V::S(text.to_vec())]).map(|_| ())
+}
+
+/// The BIOS key code (scan code high, character low) of what INKEY$ returned.
+fn bios_key_code(k: &[u8]) -> u16 {
+    match k {
+        [0, scan, ..] => u16::from(*scan) << 8,
+        [c, ..] => {
+            const ROWS: [(&[u8], &[u8], u8); 4] = [
+                (b"1234567890-=", b"!@#$%^&*()_+", 0x02),
+                (b"qwertyuiop[]", b"QWERTYUIOP{}", 0x10),
+                (b"asdfghjkl;'`", b"ASDFGHJKL:\"~", 0x1E),
+                (b"\\zxcvbnm,./", b"|ZXCVBNM<>?", 0x2B),
+            ];
+            let scan = match c {
+                27 => 0x01,
+                8 => 0x0E,
+                9 => 0x0F,
+                13 => 0x1C,
+                b' ' => 0x39,
+                _ => ROWS
+                    .iter()
+                    .find_map(|(plain, shifted, first)| plain.iter().chain(shifted.iter()).position(|x| x == c).map(|p| first + (p % plain.len()) as u8))
+                    .unwrap_or(0),
+            };
+            u16::from(scan) << 8 | u16::from(*c)
+        }
+        [] => 0,
+    }
+}
+
+/// The next key for INT 16h / INT 21h: `wait` until there is one; `remove`
+/// takes it, otherwise it stays for the next read.
+fn bios_read_key(vm: &mut dyn Host<'_>, wait: bool, remove: bool) -> R<Option<u16>> {
+    loop {
+        if let Some(k) = vm.rt().bios_key {
+            if remove {
+                vm.rt().bios_key = None;
+            }
+            return Ok(Some(k));
+        }
+        let k = match call(vm, "INKEY$", vec![])? {
+            Some(V::S(s)) if !s.is_empty() => Some(bios_key_code(&s)),
+            _ => None,
+        };
+        if let Some(k) = k {
+            if !remove {
+                vm.rt().bios_key = Some(k);
+            }
+            return Ok(Some(k));
+        }
+        if !wait {
+            return Ok(None);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if super::window::closed() {
+            close_exit(vm.rt());
+        }
+        qb_runtime::systime::sleep_ms(5);
+    }
+}
+
+/// Answers software interrupt `n` of CALL ABSOLUTE or CALL INTERRUPT[X] on the
+/// registers of `c`: the mouse (INT 33h, functions 0 and 3), DOS character
+/// output, keyboard, date, time, version and exit (INT 21h functions 01h, 02h,
+/// 06h, 07h, 08h, 09h, 0Bh, 2Ah, 2Ch, 30h, 4Ch), video mode, cursor and
+/// character output (INT 10h functions 00h, 02h, 03h, 09h, 0Ah, 0Eh, 0Fh) and
+/// the keyboard (INT 16h functions 00h-02h, 10h-12h). Others leave the registers
+/// as they are. `true`: the routine ends (INT 20h, INT 21h function 4Ch).
+fn bios_int(vm: &mut dyn Host<'_>, n: u8, c: &mut super::cpu::Machine) -> R<bool> {
+    use super::cpu::{AX, BX, CX, DS, DX, ZF};
+    let ah = c.r[AX] >> 8 & 255;
+    let (al, dl) = (c.r[AX] & 255, c.r[DX] & 255);
+    let set8 = |c: &mut super::cpu::Machine, k: usize, high: bool, v: u32| {
+        c.r[k] = if high { c.r[k] & !0xFF00 | (v & 255) << 8 } else { c.r[k] & !0xFF | (v & 255) };
+    };
+    let set16 = |c: &mut super::cpu::Machine, k: usize, v: u32| c.r[k] = c.r[k] & !0xFFFF | (v & 0xFFFF);
+    match (n, ah) {
+        (0x33, _) => {
+            let rt = vm.rt();
+            rt.input.pump(&mut rt.cmem[..]);
+            let mouse = rt.input.latest_mouse();
+            let page = rt.display.mouse_page();
+            int33(&mut c.r, mouse, page);
+        }
+        (0x20, _) | (0x21, 0x4C) => return Ok(true),
+        (0x21, 0x02) => {
+            bios_print(vm, &[dl as u8])?;
+            set8(c, AX, false, dl);
+        }
+        (0x21, 0x06) if dl != 0xFF => {
+            bios_print(vm, &[dl as u8])?;
+            set8(c, AX, false, dl);
+        }
+        (0x21, 0x01 | 0x06 | 0x07 | 0x08) => {
+            // 06h with DL = FFh: a key if there is one (ZF clear), else ZF set
+            let wait = ah != 0x06;
+            let k = bios_read_key(vm, wait, true)?;
+            let ch = k.map_or(0, |k| u32::from(k & 255));
+            set8(c, AX, false, ch);
+            c.flags = if k.is_some() { c.flags & !ZF } else { c.flags | ZF };
+            if ah == 0x01 && k.is_some() {
+                bios_print(vm, &[ch as u8])?;
+            }
+        }
+        (0x21, 0x09) => {
+            // the text at DS:DX up to "$"
+            let rt = vm.rt();
+            let base = usize::from(c.s[DS]) * 16;
+            let mut text = Vec::new();
+            for k in 0..0x10000usize {
+                let b = rt.cmem.get(base + ((c.r[DX] as usize + k) & 0xFFFF)).copied().unwrap_or(b'$');
+                if b == b'$' {
+                    break;
+                }
+                text.push(b);
+            }
+            bios_print(vm, &text)?;
+            set8(c, AX, false, u32::from(b'$'));
+        }
+        (0x21, 0x0B) => {
+            let k = bios_read_key(vm, false, false)?;
+            set8(c, AX, false, if k.is_some() { 0xFF } else { 0 });
+        }
+        (0x21, 0x2A) => {
+            // DATE$ is "mm-dd-yyyy" (the program's clock, as DATE$ shows it)
+            let d = qb_runtime::systime::date_string();
+            let num = |r: std::ops::Range<usize>| d.get(r).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+            let (m, day, y) = (num(0..2), num(3..5), num(6..10));
+            // weekday (0 = Sunday), Sakamoto's method
+            const T: [u32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+            let yy = if m < 3 { y.saturating_sub(1) } else { y };
+            let wd = (yy + yy / 4 - yy / 100 + yy / 400 + T[(m.clamp(1, 12) - 1) as usize] + day) % 7;
+            set16(c, CX, y);
+            set8(c, DX, true, m);
+            set8(c, DX, false, day);
+            set8(c, AX, false, wd);
+        }
+        (0x21, 0x2C) => {
+            // TIME$ is "hh:mm:ss"; hundredths from TIMER
+            let t = qb_runtime::systime::time_string();
+            let num = |r: std::ops::Range<usize>| t.get(r).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+            let secs = timer_now(Some(0.01)).unwrap_or(0.0);
+            set8(c, CX, true, num(0..2));
+            set8(c, CX, false, num(3..5));
+            set8(c, DX, true, num(6..8));
+            set8(c, DX, false, ((secs.fract() * 100.0) as u32).min(99));
+        }
+        (0x21, 0x30) => {
+            // MS-DOS 5.0, as QBasic's
+            set16(c, AX, 0x0005);
+            set16(c, BX, 0);
+            set16(c, CX, 0);
+        }
+        (0x10, 0x00) => {
+            // the SCREEN a BIOS mode stands for; a console program has no screen to switch
+            let mode = match al & 0x7F {
+                0..=3 | 7 => Some(0),
+                4 | 5 => Some(1),
+                6 => Some(2),
+                0x0D => Some(7),
+                0x0E => Some(8),
+                0x0F => Some(10),
+                0x10 => Some(9),
+                0x11 => Some(11),
+                0x12 => Some(12),
+                0x13 => Some(13),
+                _ => None,
+            };
+            if let Some(m) = mode
+                && !vm.rt().console_only
+            {
+                call(vm, "qbg_screen", [m, 0, 0, 0, 0, 1].into_iter().map(V::I).collect())?;
+            }
+        }
+        (0x10, 0x02) => {
+            let (row, col) = (c.r[DX] >> 8 & 255, dl);
+            call(vm, "qbg_sub_locate", [i64::from(row) + 1, i64::from(col) + 1, 0, 0, 0, 3].into_iter().map(V::I).collect())?;
+        }
+        (0x10, 0x03) => {
+            let row = call(vm, "CSRLIN", vec![])?.map_or(1, |v| v.i());
+            let col = call(vm, "POS", vec![V::I(0)])?.map_or(1, |v| v.i());
+            set8(c, DX, true, (row - 1).clamp(0, 255) as u32);
+            set8(c, DX, false, (col - 1).clamp(0, 255) as u32);
+            // the standard underline cursor
+            set16(c, CX, 0x0607);
+        }
+        (0x10, 0x09 | 0x0A) => {
+            // AL written CX times from the cursor, which stays where it was
+            let row = call(vm, "CSRLIN", vec![])?.map_or(1, |v| v.i());
+            let col = call(vm, "POS", vec![V::I(0)])?.map_or(1, |v| v.i());
+            let times = (c.r[CX] & 0xFFFF) as usize;
+            bios_print(vm, &vec![al as u8; times])?;
+            call(vm, "qbg_sub_locate", [row, col, 0, 0, 0, 3].into_iter().map(V::I).collect())?;
+        }
+        (0x10, 0x0E) => bios_print(vm, &[al as u8])?,
+        (0x10, 0x0F) => {
+            let (mode, cols, _) = bios_video(&vm.rt().display);
+            set8(c, AX, false, u32::from(mode));
+            set8(c, AX, true, u32::from(cols));
+            set8(c, BX, true, 0);
+        }
+        (0x16, 0x00 | 0x10) => {
+            let k = bios_read_key(vm, true, true)?.unwrap_or(0);
+            set16(c, AX, u32::from(k));
+        }
+        (0x16, 0x01 | 0x11) => {
+            let k = bios_read_key(vm, false, false)?;
+            if let Some(k) = k {
+                set16(c, AX, u32::from(k));
+                c.flags &= !ZF;
+            } else {
+                c.flags |= ZF;
+            }
+        }
+        (0x16, 0x02 | 0x12) => {
+            let rt = vm.rt();
+            rt.input.pump(&mut rt.cmem[..]);
+            let flags = u32::from(rt.cmem[0x417]);
+            set8(c, AX, false, flags);
+        }
+        _ => {}
+    }
+    Ok(false)
+}
 /// INT 33h of CALL ABSOLUTE: a minimal DOS mouse driver (AX 0 reset:
 /// AX=-1, BX=2 buttons; 3 status: BX buttons, CX/DX position; 1, 2, 7, 8 and
 /// the rest do nothing). `mouse`: latest (x, y, buttons) in page pixels;
@@ -2408,7 +2682,8 @@ fn input_call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<Option
             if !(0..=31).contains(&k) {
                 return Some(e(code::ILLEGAL_FUNCTION_CALL));
             }
-            if let Err(c) = qb_runtime::events::key_statement(qb_runtime::events::onkeys(), k as i32, a[1].i() as i32) {
+            let option = a[1].i() as i32;
+            if let Err(c) = qb_runtime::events::with_onkeys(|keys| qb_runtime::events::key_statement(keys, k as i32, option)) {
                 return Some(e(c));
             }
             return Some(Ok(None));
@@ -2609,14 +2884,72 @@ pub(crate) fn start_dir() -> &'static [u8] {
 /// TIMER's reference, taken at the first TIMER call: the millisecond tick count and the
 /// local time of day in milliseconds at that moment (`qb_runtime::timer` adds the ticks
 /// that passed since). The time of day includes the offset `TIME$ =` / `DATE$ =` set.
-fn timer_origin() -> (u32, u32) {
-    static ORIGIN: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+/// BIOS data area bytes that follow the machine, brought up to date before a
+/// PEEK of address `at` (linear): the video mode `&H449`, the text columns
+/// `&H44A` (a word) and the rows minus one `&H484` of the visible screen, and
+/// the timer tick count `&H46C` (a dword, ticks since midnight in the steps of
+/// plain TIMER, so `PEEK` and `TIMER` agree) with the midnight flag `&H470`.
+pub(crate) fn refresh_bios(rt: &mut RtState<'_>, at: usize) {
+    match at {
+        0x449..=0x44B | 0x484 => {
+            let (mode, cols, rows) = bios_video(&rt.display);
+            rt.cmem[0x449] = mode;
+            rt.cmem[0x44A..0x44C].copy_from_slice(&cols.to_le_bytes());
+            rt.cmem[0x484] = rows.saturating_sub(1);
+        }
+        0x46C..=0x470 => {
+            let t = timer_now(None).unwrap_or(0.0);
+            let ticks = (t * 18.2).round() as u32;
+            rt.cmem[0x46C..0x470].copy_from_slice(&ticks.to_le_bytes());
+            rt.cmem[0x470] = 0;
+        }
+        _ => {}
+    }
+}
+
+/// BIOS video mode, text columns and text rows of the screen `d` shows. Screens
+/// without a BIOS mode (`_NEWIMAGE` 256-colour and 32-bit) read as mode `&H13`.
+fn bios_video(d: &super::display::Display) -> (u8, u16, u8) {
+    if !d.started {
+        return (3, 80, 25);
+    }
+    // SAFETY: the display page of a started screen is a live registry entry.
+    let p = unsafe { &*d.display_page() };
+    let mode = match p.compatible_mode {
+        0 => 3,
+        1 => 4,
+        2 => 6,
+        7 => 0x0D,
+        8 => 0x0E,
+        9 => 0x10,
+        10 => 0x0F,
+        11 => 0x11,
+        12 => 0x12,
+        _ => 0x13,
+    };
+    if p.compatible_mode == 0 {
+        return (mode, p.width, u8::try_from(p.height).unwrap_or(u8::MAX));
+    }
+    let fh = if matches!(p.font, 8 | 14 | 16) { p.font as u16 } else { 16 };
+    (mode, p.width / 8, u8::try_from(p.height / fh).unwrap_or(u8::MAX))
+}
+
+/// TIMER now at ccuracy (None: plain TIMER), from the 64-bit tick count:
+/// no jump when a 32-bit count would wrap (49.7 days).
+fn timer_now(accuracy: Option<f64>) -> Result<f64, i32> {
+    let (first, day) = timer_origin();
+    let elapsed = qb_runtime::systime::ticks().saturating_sub(first).max(0) as u64;
+    qb_runtime::timer::timer_ms(elapsed, day, accuracy)
+}
+
+fn timer_origin() -> (i64, u32) {
+    static ORIGIN: std::sync::OnceLock<(i64, u32)> = std::sync::OnceLock::new();
     let (first, day) = *ORIGIN.get_or_init(|| {
         use qb_runtime::systime;
         let now = systime::unix_time();
         let secs = now.floor();
         let day = systime::day_ms(systime::local_hms(secs as i64)) + ((now - secs) * 1000.0) as u32;
-        (systime::ticks() as u32, day)
+        (systime::ticks(), day)
     });
     let day = (i64::from(day) + qb_runtime::systime::clock_offset_ms()).rem_euclid(86_400_000) as u32;
     (first, day)
@@ -2813,43 +3146,123 @@ mod shell_tests {
 
 #[cfg(test)]
 mod route_tests {
-    use super::{pure, Pure, DIRECT};
+    use super::super::ids;
+    use super::{pure, Pure, Stop, DIRECT, R, V};
 
-    /// The numeric builtins of [`Pure::Num`] are cases of `call_main` only, so
-    /// running them through `pure_call` skips no module that would handle them.
+    /// A VM to call builtins on (a program that does nothing).
+    fn with_vm(f: impl FnOnce(&mut crate::vm::Vm<'_, '_>)) -> Vec<u8> {
+        let src = qb_ir::parse("QIR 1\nmeta console only\nfunc main\nline 1\nend\nendfunc\n").unwrap();
+        let m = crate::lower(&src).unwrap();
+        let mut out = Vec::new();
+        {
+            let mut vm = crate::vm::Vm::new(&m, &mut out);
+            f(&mut vm);
+        }
+        out
+    }
+
+    /// The module of `call_from`'s chain (or `input_call`) that answers builtin `n`
+    /// called with `a`, if any. These are the modules a VM skips for a builtin of
+    /// [`DIRECT`] and for the numeric builtins `pure_call` runs.
+    fn answered_by(vm: &mut crate::vm::Vm<'_, '_>, n: &'static str, a: &[V]) -> Option<&'static str> {
+        let id = ids::of(n);
+        let probes: [(&str, Option<R<Option<V>>>); 10] = [
+            ("display", super::super::display::call_id(vm, n, id, a)),
+            ("dosx", super::super::dosx::call(vm, n, a)),
+            ("winx", super::super::winx::call(vm, n, a)),
+            ("audiox", super::super::audiox::call(vm, n, a)),
+            ("scene3d", super::super::scene3d::call(vm, n, a)),
+            ("netx", super::super::netx::call(vm, n, a)),
+            ("files", super::super::files::call(vm, n, a)),
+            ("memx", super::super::memx::call(vm, n, a)),
+            ("input", super::input_call(vm, n, a)),
+            ("print_on_screen", super::print_on_screen(vm, n, id, a)),
+        ];
+        probes.into_iter().find_map(|(m, r)| r.map(|_| m))
+    }
+
+    fn arg_sets() -> Vec<Vec<V>> {
+        vec![
+            vec![],
+            vec![V::I(0), V::S(b"text".to_vec()), V::I(2), V::I(3)],
+            vec![V::S(b"text".to_vec()), V::I(2), V::I(3)],
+            vec![V::F(2.5), V::F(1.5)],
+            vec![V::I(65), V::I(66)],
+        ]
+    }
+
+    fn plain(r: R<Option<V>>) -> Result<Option<V>, i32> {
+        r.map_err(|Stop::Err(c)| c)
+    }
+
+    /// The numeric builtins of [`Pure::Num`] are answered by no module before
+    /// `call_main`, so running them through `pure_call` skips nothing; and the
+    /// chain gives the same result as `call_main` alone.
     #[test]
     fn pure_numeric_names_are_only_in_call_main() {
-        let modules = [
-            include_str!("display.rs"),
-            include_str!("dosx.rs"),
-            include_str!("winx.rs"),
-            include_str!("audiox.rs"),
-            include_str!("scene3d.rs"),
-            include_str!("netx.rs"),
-            include_str!("files.rs"),
-            include_str!("memx.rs"),
-            include_str!("input.rs"),
-        ];
-        let me = include_str!("builtins.rs");
-        let main_at = me.find("fn call_main").unwrap();
-        let chain = &me[me.find("pub(crate) fn call<'a>").unwrap()..main_at];
         let names = [
             "ABS.i64", "ABS.f32", "ABS.f64", "SGN.i64", "SGN.f64", "INT.f32", "INT.f64", "FIX.f32", "FIX.f64", "SQR", "SIN", "COS",
             "TAN", "ATN", "LOG", "EXP.s", "EXP",
         ];
-        for n in names {
-            assert!(matches!(pure(n), Some(Pure::Num(_))), "{n} is not a pure numeric builtin");
-            let lit = format!("\"{n}\"");
-            assert!(modules.iter().all(|m| !m.contains(&lit) && !has_id_case(m, n)), "{n} is handled by an rt module");
-            assert!(!chain.contains(&lit), "{n} is handled before call_main");
-            assert!(me[main_at..].contains(&lit) || has_id_case(&me[main_at..], n), "{n} is not a case of call_main");
+        with_vm(|vm| {
+            for n in names {
+                assert!(matches!(pure(n), Some(Pure::Num(_))), "{n} is not a pure numeric builtin");
+                for a in [vec![V::F(2.5)], vec![V::I(-3)], vec![V::F(0.0)]] {
+                    assert_eq!(answered_by(vm, n, &a), None, "{n} is answered by an rt module");
+                    let chain = plain(super::call_from(vm, n, ids::of(n), a.clone().into(), &mut 0));
+                    let main = plain(super::call_main_id(vm, n, ids::of(n), &a));
+                    assert_ne!(main, Err(73), "{n} is not a case of call_main");
+                    assert_eq!(chain, main, "{n}({a:?}) differs between the chain and call_main");
+                }
+            }
+        });
+    }
+
+    /// Every name of [`DIRECT`] is answered by no module that `call_from` asks
+    /// before `call_main` (other than the PRINT-to-screen case `call_direct` keeps),
+    /// whatever its arguments; and the functions among them give through the chain
+    /// what `call_direct` gives.
+    #[test]
+    fn rt_names_are_not_handled_by_modules() {
+        with_vm(|vm| {
+            for &n in DIRECT {
+                for a in arg_sets() {
+                    let by = answered_by(vm, n, &a);
+                    assert!(by.is_none(), "{n} is answered by rt module {}", by.unwrap_or_default());
+                }
+            }
+            // results of the side-effect-free ones (PRINT, RND, TIMER and INPUT excluded)
+            for n in ["MID$", "LEFT$", "RIGHT$", "INSTR", "CHR$", "ASC", "STRING$", "HEX$", "OCT$", "LEN"] {
+                for a in arg_sets().into_iter().skip(1) {
+                    let chain = plain(super::call_from(vm, n, ids::of(n), a.clone().into(), &mut 0));
+                    let direct = plain(super::call_direct(vm, n, ids::of(n), a.clone().into()));
+                    assert_ne!(direct, Err(73), "{n} is not a case of call_main");
+                    assert_eq!(chain, direct, "{n}({a:?}) differs between the chain and call_direct");
+                }
+            }
+        });
+        // PRINT through the chain and directly writes the same bytes
+        for n in ["PRINTS", "PRINTZONE", "PRINTNL", "PRINTTAB", "PRINTSPC", "PRINTN.i64", "PRINTN.f64"] {
+            let a = vec![V::I(0), V::S(b"ab".to_vec())];
+            let a2 = if n.starts_with("PRINTN.") { vec![V::I(0), V::I(42)] } else { a };
+            let via_chain = with_vm(|vm| {
+                let _ = super::call_from(vm, n, ids::of(n), a2.clone().into(), &mut 0);
+                let _ = super::call_from(vm, "PRINTNL", ids::PRINTNL, vec![V::I(0)].into(), &mut 0);
+            });
+            let direct = with_vm(|vm| {
+                let _ = super::call_direct(vm, n, ids::of(n), a2.clone().into());
+                let _ = super::call_direct(vm, "PRINTNL", ids::PRINTNL, vec![V::I(0)].into());
+            });
+            assert_eq!(via_chain, direct, "{n}");
+            assert!(!direct.is_empty(), "{n} printed nothing");
         }
     }
 
     /// Every case of a module that takes a builtin only under a condition
     /// (`"NAME" if ...` or `"A" | "B" if ...`) is a name whose cached stage never
     /// skips that module: a call answered by a later module once would otherwise
-    /// bypass it for good.
+    /// bypass it for good. (This one reads the sources: the condition depends on
+    /// program state, such as an open file number, that a probe cannot cover.)
     #[test]
     fn guarded_cases_are_never_skipped() {
         let modules = [
@@ -2880,56 +3293,36 @@ mod route_tests {
         assert!(found >= 18, "{found}");
     }
 
-    /// `src` matches builtin `n` by its number (`ids::<CONST>`, a whole identifier).
-    fn has_id_case(src: &str, n: &str) -> bool {
-        let id = super::super::ids::of(n);
-        if id == super::super::ids::NONE {
-            return false;
-        }
-        let pat = format!("ids::{}", super::super::ids::CONSTS[id as usize]);
-        src.match_indices(&pat).any(|(at, _)| !src[at + pat.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+    /// PEEK of the BIOS video mode and timer tick: text mode 3 for a console
+    /// program, and the tick count of plain TIMER (18.2 per second since midnight).
+    #[test]
+    fn bios_video_mode_and_timer_tick() {
+        with_vm(|vm| {
+            let peek = |vm: &mut crate::vm::Vm<'_, '_>, at: i64| match plain(super::call(vm, "PEEK", vec![V::I(at)])) {
+                Ok(Some(v)) => v.i(),
+                r => panic!("PEEK {at:#x}: {r:?}"),
+            };
+            assert!(plain(super::call(vm, "DEFSEG", vec![V::I(0)])).is_ok());
+            assert_eq!(peek(vm, 0x449), 3);
+            assert_eq!(peek(vm, 0x44A) + 256 * peek(vm, 0x44B), 80);
+            assert_eq!(peek(vm, 0x484), 24);
+            let timer = match plain(super::call(vm, "TIMER", vec![])) {
+                Ok(Some(v)) => v.f(),
+                r => panic!("TIMER: {r:?}"),
+            };
+            let tick = (0..4).map(|k| peek(vm, 0x46C + k) << (8 * k)).sum::<i64>();
+            // (a tick may pass between the two reads, or midnight)
+            let want = (timer * 18.2).round() as i64;
+            assert!((tick - want).abs() <= 2 || tick < 2, "tick {tick}, TIMER {timer}");
+        });
     }
 
-    /// Every name of [`DIRECT`] is a case of `call_main` and of no module that
-    /// `call` asks first (by its sources: a module's case is `"NAME" =>`,
-    /// `"NAME" |`, `| "NAME"` or `"NAME" if`).
+    /// PRINT is recognised by number, and every PRINT name has one.
     #[test]
-    fn rt_names_are_not_handled_by_modules() {
-        let modules = [
-            include_str!("display.rs"),
-            include_str!("dosx.rs"),
-            include_str!("winx.rs"),
-            include_str!("audiox.rs"),
-            include_str!("scene3d.rs"),
-            include_str!("netx.rs"),
-            include_str!("files.rs"),
-            include_str!("memx.rs"),
-            include_str!("input.rs"),
-        ];
-        // a Windows checkout may have CRLF line ends
-        let me = include_str!("builtins.rs").replace("\r\n", "\n");
-        let me = me.as_str();
-        let main_at = me.find("fn call_main").unwrap();
-        let main = &me[main_at..];
-        let main = &main[..main.find("\n}\n").unwrap()];
-        let chain = &me[me.find("pub(crate) fn call<'a>").unwrap()..main_at];
-        let input = &me[me.find("fn input_call").unwrap()..];
-        let input = &input[..input.find("\n}\n").unwrap()];
-        for n in DIRECT {
-            let lit = format!("\"{n}\"");
-            for m in modules {
-                for case in [format!("{lit} =>"), format!("{lit} |"), format!("| {lit}"), format!("{lit} if")] {
-                    assert!(!m.contains(&case), "{n} is a case of an rt module");
-                }
-                assert!(!has_id_case(m, n), "{n} is a case of an rt module");
-            }
-            assert!(!chain.contains(&lit) && !input.contains(&lit), "{n} is handled before call_main");
-            if n.starts_with("PRINTN.") {
-                assert!(main.contains("starts_with(\"PRINTN.\")"));
-                assert!(modules.iter().all(|m| !m.contains("\"PRINTN.")));
-            } else {
-                assert!(main.contains(&lit) || has_id_case(main, n), "{n} is not a case of call_main");
-            }
+    fn print_names_have_numbers() {
+        for n in ["PRINTS", "PRINTZONE", "PRINTNL", "PRINTTAB", "PRINTSPC", "PRINTN.i64", "PRINTN.u64", "PRINTN.f32", "PRINTN.f64", "PRINTN.f80"] {
+            assert!(super::is_print(ids::of(n)), "{n}");
         }
+        assert!(!super::is_print(ids::of("WRITES")));
     }
 }

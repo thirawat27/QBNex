@@ -146,10 +146,12 @@ fn run_os(cmd: &[u8], mode: Mode) -> i64 {
                 shi.hProcess
             }
         };
-        if !mode.wait {
+        // no process handle: the file was handed to a program that was already running
+        // (a document opened through DDE), so there is nothing to wait for
+        if !mode.wait || process.is_null() {
             return Some(0);
         }
-        // SAFETY: the process handle SEE_MASK_NOCLOSEPROCESS asked for.
+        // SAFETY: the non-null process handle SEE_MASK_NOCLOSEPROCESS asked for.
         unsafe {
             WaitForSingleObject(process, INFINITE);
             let mut code: DWORD = 0;
@@ -199,28 +201,79 @@ fn run_os(cmd: &[u8], mode: Mode) -> i64 {
     0
 }
 
+/// The exit code of a `wait` status, as a shell reports it: the program's own code, or
+/// 128 + the signal number for a program a signal ended (`kill -9` gives 137), so a
+/// crashed or killed program never reads as success.
+#[cfg(unix)]
+fn exit_code(status: i32) -> i64 {
+    if libc::WIFEXITED(status) {
+        i64::from(libc::WEXITSTATUS(status))
+    } else if libc::WIFSIGNALED(status) {
+        128 + i64::from(libc::WTERMSIG(status))
+    } else {
+        1
+    }
+}
+
 /// Unix: `system()` (waiting: exit status) or a detached `sh -c`.
 #[cfg(not(windows))]
 fn run_os(cmd: &[u8], mode: Mode) -> i64 {
+    // the other program gets the terminal in line mode, with echo
+    crate::console::keys::key_mode_off();
     if mode.wait {
         let r = c_system(cmd);
         if r == -1 {
             return -1;
         }
-        return i64::from((r >> 8) & 0xFF); // WEXITSTATUS
+        #[cfg(unix)]
+        return exit_code(r);
+        #[cfg(not(unix))]
+        return i64::from(r);
     }
     // the command bytes as given (not re-encoded as UTF-8)
     #[cfg(unix)]
     let arg = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(cmd).to_os_string();
     #[cfg(not(unix))]
     let arg = std::ffi::OsString::from(String::from_utf8_lossy(cmd).into_owned());
-    if let Ok(mut child) = std::process::Command::new("sh").arg("-c").arg(arg).spawn() {
-        // reap it in the background so every _DONTWAIT does not leave a zombie
-        let _ = std::thread::Builder::new().spawn(move || {
-            let _ = child.wait();
-        });
+    if let Ok(child) = std::process::Command::new("sh").arg("-c").arg(arg).spawn() {
+        reap(child);
     }
     0
+}
+
+/// Waits for a `_DONTWAIT` child in the background so it does not stay a zombie. One
+/// thread reaps every such child (a thread per child piled up in a program that starts
+/// many).
+#[cfg(not(windows))]
+fn reap(child: std::process::Child) {
+    use std::sync::OnceLock;
+    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+    use std::time::Duration;
+    static REAPER: OnceLock<Option<Sender<std::process::Child>>> = OnceLock::new();
+    let tx = REAPER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<std::process::Child>();
+        let started = std::thread::Builder::new().name("qb-shell-reaper".into()).spawn(move || {
+            let mut running: Vec<std::process::Child> = Vec::new();
+            loop {
+                // children still running are checked again every so often
+                let next = if running.is_empty() {
+                    rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                } else {
+                    rx.recv_timeout(Duration::from_millis(100))
+                };
+                match next {
+                    Ok(c) => running.push(c),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+                running.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+            }
+        });
+        started.ok().map(|_| tx)
+    });
+    if let Some(tx) = tx {
+        let _ = tx.send(child);
+    }
 }
 
 /// `cmd_ok`: can `cmd.exe /c ver` be started? Checked once.
@@ -250,7 +303,8 @@ pub fn cmd_ok() -> bool {
 }
 
 /// `SHELL` without a command: an interactive `cmd` in the program's console
-/// (allocated for the call when the program has none). Windows only.
+/// (allocated for the call when the program has none) on Windows; the user's
+/// `$SHELL` (or `/bin/sh`) on the program's terminal on Linux and macOS.
 pub fn interactive(use_console: bool) -> i64 {
     crate::gfs::flush_pending();
     let rc = interactive_os(use_console);
@@ -278,10 +332,57 @@ fn interactive_os(use_console: bool) -> i64 {
             i64::from(rc)
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
         let _ = use_console;
-        0
+        interactive_unix(&user_shell(std::env::var_os("SHELL")))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        // a browser has no command processor: SHELL fails as SHELL "text" does
+        let _ = use_console;
+        -1
+    }
+}
+
+/// The shell a bare `SHELL` opens on Linux and macOS: `$SHELL`, else `/bin/sh`.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn user_shell(var: Option<std::ffi::OsString>) -> std::ffi::OsString {
+    var.filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())
+}
+
+/// Runs `shell` in the foreground on the program's terminal and returns its exit code.
+/// The terminal is put back in line mode with echo first; the next INKEY$ takes it out
+/// of line mode again. As `system()` does, this program ignores Ctrl+C and Ctrl+\ while
+/// the shell runs (they are meant for the shell and what it runs), and the shell gets
+/// them back as this program found them.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn interactive_unix(shell: &std::ffi::OsStr) -> i64 {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    crate::console::keys::key_mode_off();
+    // SAFETY: signal() with constant dispositions.
+    let (int, quit) = unsafe { (libc::signal(libc::SIGINT, libc::SIG_IGN), libc::signal(libc::SIGQUIT, libc::SIG_IGN)) };
+    // a handler of this program does not survive exec: the shell gets the default
+    let child_int = if int == libc::SIG_IGN { libc::SIG_IGN } else { libc::SIG_DFL };
+    let child_quit = if quit == libc::SIG_IGN { libc::SIG_IGN } else { libc::SIG_DFL };
+    let mut cmd = std::process::Command::new(shell);
+    // SAFETY: only async-signal-safe signal() calls run between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::signal(libc::SIGINT, child_int);
+            libc::signal(libc::SIGQUIT, child_quit);
+            Ok(())
+        });
+    }
+    let status = cmd.status();
+    // SAFETY: the dispositions saved above.
+    unsafe {
+        libc::signal(libc::SIGINT, int);
+        libc::signal(libc::SIGQUIT, quit);
+    }
+    match status {
+        Ok(s) => exit_code(s.into_raw()),
+        Err(_) => 1,
     }
 }
 
@@ -339,6 +440,36 @@ mod tests {
         assert_eq!(run(cmd.as_bytes(), Mode { show: true, wait: true, use_console: true }), 0);
         assert!(f.exists(), "{:?}", std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_program_is_no_success() {
+        // the shell kills itself: system() reports a signal, not an exit code of 0
+        let wait_hidden = Mode { show: false, wait: true, use_console: false };
+        assert_eq!(run(b"kill -9 $$", wait_hidden), 128 + 9);
+        assert_eq!(exit_code(0), 0);
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[test]
+    fn bare_shell_runs_the_users_shell() {
+        assert_eq!(user_shell(None), "/bin/sh");
+        assert_eq!(user_shell(Some("".into())), "/bin/sh");
+        assert_eq!(user_shell(Some("/bin/zsh".into())), "/bin/zsh");
+        // `true` and `false` stand in for a shell the user leaves with `exit 0` / `exit 1`
+        assert_eq!(interactive_unix("true".as_ref()), 0);
+        assert_eq!(interactive_unix("false".as_ref()), 1);
+        assert_eq!(interactive_unix("/no/such/shell".as_ref()), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn many_dontwait_children_share_one_reaper() {
+        let quick = Mode { show: false, wait: false, use_console: false };
+        for _ in 0..20 {
+            assert_eq!(run(b"true", quick), 0);
+        }
     }
 
     #[cfg(unix)]

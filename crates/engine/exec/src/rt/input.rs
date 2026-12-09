@@ -657,31 +657,32 @@ impl Input {
     /// ON KEY(1..14, 30, 31): F1-F10, the arrows (also on the keypad), F11, F12
     /// (checked before the key reaches the buffer). Marks the slot; true = the key was trapped.
     fn onkey_trap(x: u32, x2: u32) -> bool {
-        let keys = qb_runtime::events::onkeys();
-        for (i, k) in keys.iter_mut().enumerate() {
-            if k.active == 0 || k.id == 0 {
-                continue;
-            }
-            let (code, alt) = match i {
-                1..=10 => ((58 + i as u32) << 8, 0),
-                11 => (72 << 8, VK + KP0 + 8),
-                12 => (75 << 8, VK + KP0 + 4),
-                13 => (77 << 8, VK + KP0 + 6),
-                14 => (80 << 8, VK + KP0 + 2),
-                30 => (133 << 8, 0),
-                31 => (134 << 8, 0),
-                _ => continue,
-            };
-            if x2 == code || (alt != 0 && x == alt) {
-                if k.active == 1 {
-                    k.state = k.state.saturating_add(1);
-                } else {
-                    k.state = 1;
+        qb_runtime::events::with_onkeys(|keys| {
+            for (i, k) in keys.iter_mut().enumerate() {
+                if k.active == 0 || k.id == 0 {
+                    continue;
                 }
-                return true;
+                let (code, alt) = match i {
+                    1..=10 => ((58 + i as u32) << 8, 0),
+                    11 => (72 << 8, VK + KP0 + 8),
+                    12 => (75 << 8, VK + KP0 + 4),
+                    13 => (77 << 8, VK + KP0 + 6),
+                    14 => (80 << 8, VK + KP0 + 2),
+                    30 => (133 << 8, 0),
+                    31 => (134 << 8, 0),
+                    _ => continue,
+                };
+                if x2 == code || (alt != 0 && x == alt) {
+                    if k.active == 1 {
+                        k.state = k.state.saturating_add(1);
+                    } else {
+                        k.state = 1;
+                    }
+                    return true;
+                }
             }
-        }
-        false
+            false
+        })
     }
 
     fn keydown(&mut self, cmem: &mut [u8], mut x: u32) {

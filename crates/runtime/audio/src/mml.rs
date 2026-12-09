@@ -10,12 +10,33 @@ use crate::synth::{apply_wave_spec, frames_for, generate_waveform, LegacyRand, N
 
 /// QBasic "Illegal function call".
 pub const ERR_ILLEGAL: i32 = 5;
+/// QBasic "Out of memory".
+pub const ERR_OUT_OF_MEMORY: i32 = 7;
+
+/// Seconds of rendered sound a voice may hold queued (a PLAY statement that
+/// would hold more fails with error 7: `PLAY "T32L1" + STRING$(100000, "P")`
+/// asks for days of sound). Long SOUND notes are generated as they play and
+/// do not count.
+pub const MAX_HELD_SECONDS: usize = 10 * 60;
+
+/// Most bytes `X` + VARPTR$ may expand a PLAY string by (strings that run
+/// each other can grow it exponentially).
+pub const MAX_X_EXPANSION: usize = 1 << 20;
 
 /// Receives rendered 16-bit stereo frames for a synth voice.
 pub trait Sink {
     fn send(&mut self, voice: usize, frames: &[i16]);
     /// Where the notes of the next `send` end, in frames from its start.
     fn note_ends(&mut self, _voice: usize, _ends: &[usize]) {}
+    /// [`Sink::send`] of frames the caller gives away.
+    fn send_vec(&mut self, voice: usize, frames: Vec<i16>) {
+        self.send(voice, &frames);
+    }
+    /// Frames queued on `voice` and held in memory (not counting long notes
+    /// generated as they play).
+    fn held_frames(&self, _voice: usize) -> usize {
+        0
+    }
     /// A long note, generated as it plays; by default all at once.
     fn send_note(&mut self, voice: usize, mut note: NoteGen) {
         let mut frames = vec![0i16; note.remaining() * 2];
@@ -41,16 +62,30 @@ pub trait VarReader {
 
 /// `X` + VARPTR$(s$) runs the commands in s$: the string is put in its place,
 /// so the parser below sees one command string (substrings may use X again).
-fn expand_x(s: &[u8], vars: &dyn VarReader, depth: u32) -> Result<Vec<u8>, i32> {
-    if !s.iter().any(|&c| c == b'X' || c == b'x') {
-        return Ok(s.to_vec());
-    }
-    if depth > 16 {
+/// Error 5 for a string that runs itself or grows past [`MAX_X_EXPANSION`].
+fn expand_x(s: &[u8], vars: &dyn VarReader) -> Result<Vec<u8>, i32> {
+    let mut out = Vec::with_capacity(s.len());
+    expand_into(s, vars, 0, s.len().saturating_add(MAX_X_EXPANSION), &mut out)?;
+    Ok(out)
+}
+
+fn expand_into(s: &[u8], vars: &dyn VarReader, depth: u32, limit: usize, out: &mut Vec<u8>) -> Result<(), i32> {
+    let has_x = s.iter().any(|&c| c == b'X' || c == b'x');
+    if has_x && depth > 16 {
         return Err(ERR_ILLEGAL); // a string that runs itself
     }
-    let mut out = Vec::with_capacity(s.len());
+    if out.len().saturating_add(s.len()) > limit && !has_x {
+        return Err(ERR_ILLEGAL);
+    }
+    if !has_x {
+        out.extend_from_slice(s);
+        return Ok(());
+    }
     let mut i = 0;
     while i < s.len() {
+        if out.len() >= limit {
+            return Err(ERR_ILLEGAL);
+        }
         match s[i] {
             // = + VARPTR$: three bytes of binary data that may hold any value
             b'=' => {
@@ -67,7 +102,7 @@ fn expand_x(s: &[u8], vars: &dyn VarReader, depth: u32) -> Result<Vec<u8>, i32> 
                 let d = vars.read(desc);
                 let (len, at) = (u16::from_le_bytes([d[0], d[1]]), u16::from_le_bytes([d[2], d[3]]));
                 let sub = vars.read_bytes(at, usize::from(len));
-                out.extend_from_slice(&expand_x(&sub, vars, depth + 1)?);
+                expand_into(&sub, vars, depth + 1, limit, out)?;
                 i += 4;
             }
             c => {
@@ -76,7 +111,7 @@ fn expand_x(s: &[u8], vars: &dyn VarReader, depth: u32) -> Result<Vec<u8>, i32> 
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// No DBLOCK available (tests, or VARPTR$ unsupported): reads zeros.
@@ -285,71 +320,59 @@ impl Synth {
     ///
     /// A transcription of the legacy `goto` state machine: `continue` is
     /// `goto next_byte`, `break 'parse` is `goto done`. Buffer sizes are in
-    /// i16 units (legacy used bytes, always a multiple of 4).
+    /// i16 units (legacy used bytes, always a multiple of 4). What the
+    /// statement renders and what its voice has queued may hold at most
+    /// [`MAX_HELD_SECONDS`] of sound together: past that, error 7.
     pub fn play(&mut self, rate: u32, initialized: bool, s: &[u8], vars: &dyn VarReader, sink: &mut dyn Sink) -> Result<(), i32> {
         if !initialized {
             return Ok(());
         }
-        let expanded = expand_x(s, vars, 0)?;
+        let expanded = expand_x(s, vars)?;
         let s = &expanded[..];
         let voice = self.playback_voice();
         let st = &mut self.play;
         // dots counted by a statement that ended in an error do not belong to this one
         st.fullstops = 0;
 
+        let mut out = Rendering::new(MAX_HELD_SECONDS.saturating_mul(rate as usize).saturating_mul(2));
         let mut pos = 0usize;
         let mut bytes_left = s.len() as i64;
-        let mut wave: Option<Vec<i16>> = None;
-        let mut wave_base = 0usize;
-        // end of every note and pause in `wave`, in frames (the ON PLAY(n) count)
-        let mut ends: Vec<usize> = Vec::new();
         let mut n_changed = false;
         let mut n: i32 = 0;
         let mut rest = false;
-        let mut number_entered = 0;
+        let mut number_from = Number::None;
         let mut number: i64 = 0;
-        let mut followup = 0;
-        let mut length = 1.0 / (st.tempo / 60.0) * (4.0 / st.note_length);
+        let mut pending = Pending::None;
+        let mut length = note_seconds(st.tempo, st.note_length);
         let mut playit = false;
-        let mut a: i32 = 0;
-        let mut i: i32;
-
-        // realloc + the legacy memset of (new - old) bytes starting at wave_base.
-        // The legacy tail past that range was uninitialised; here it is zero.
-        fn grow(w: &mut Vec<i16>, base: usize, add: usize) {
-            if base + add > w.len() {
-                let old = w.len();
-                w.resize(base + add, 0);
-                let clear = base + add - old;
-                for x in &mut w[base..base + clear] {
-                    *x = 0;
-                }
-            }
-        }
+        // the command letter read last (upper case) and the byte read last
+        let mut a: u8 = 0;
+        let mut i: u8;
 
         'parse: loop {
             let more = bytes_left != 0;
             bytes_left -= 1;
-            if !(more || followup != 0) {
+            if !(more || pending != Pending::None) {
                 break 'parse;
             }
 
             if bytes_left < 0 {
-                i = 32;
+                // the end of the string finishes the last command like a space
+                i = b' ';
             } else {
-                i = s[pos] as i32;
+                i = s[pos];
                 pos += 1;
-                if i == 32 {
+                if i == b' ' {
                     continue;
                 }
-                a = if (97..=122).contains(&i) { i - 32 } else { i };
+                a = i.to_ascii_uppercase();
 
-                if i == 61 {
+                if i == b'=' {
                     // '=' + VARPTR$
-                    if st.fullstops != 0 || number_entered != 0 {
+                    if st.fullstops != 0 || number_from != Number::None {
                         return Err(ERR_ILLEGAL);
                     }
-                    number_entered = 2;
+                    number_from = Number::Variable;
                     if bytes_left < 3 {
                         return Err(ERR_ILLEGAL);
                     }
@@ -366,20 +389,20 @@ impl Synth {
                     continue;
                 }
 
-                if (48..=57).contains(&i) {
-                    if st.fullstops != 0 || number_entered == 2 {
+                if i.is_ascii_digit() {
+                    if st.fullstops != 0 || number_from == Number::Variable {
                         return Err(ERR_ILLEGAL);
                     }
-                    if number_entered == 0 {
+                    if number_from == Number::None {
                         number = 0;
-                        number_entered = 1;
+                        number_from = Number::Digits;
                     }
-                    number = number.wrapping_mul(10).wrapping_add((i - 48) as i64);
+                    number = number.wrapping_mul(10).wrapping_add(i64::from(i - b'0'));
                     continue;
                 }
 
-                if i == 46 {
-                    if followup != 7 && followup != 1 && followup != 4 {
+                if i == b'.' {
+                    if !matches!(pending, Pending::Pause | Pending::Note | Pending::NoteNumber) {
                         return Err(ERR_ILLEGAL);
                     }
                     st.fullstops += 1;
@@ -387,240 +410,162 @@ impl Synth {
                 }
             }
 
-            // follow_up:
-            if followup == 8 {
-                // V
-                if number_entered == 0 {
-                    return Err(ERR_ILLEGAL);
+            // follow_up: the next command (or the end) finishes the pending one
+            let chord = i == b',';
+            let mut note_from_number = false;
+            match pending {
+                Pending::None => {}
+                Pending::Volume => {
+                    take_number(&mut number_from)?;
+                    // (a value from a variable can be negative)
+                    if !(0..=100).contains(&number) {
+                        return Err(ERR_ILLEGAL);
+                    }
+                    st.volume = number as f64;
+                    pending = Pending::None;
+                    if bytes_left < 0 {
+                        break 'parse;
+                    }
                 }
-                number_entered = 0;
-                // (a value from a variable can be negative)
-                if !(0..=100).contains(&number) {
-                    return Err(ERR_ILLEGAL);
+                Pending::Pause => {
+                    let len = if number_from != Number::None {
+                        number_from = Number::None;
+                        if !(1..=64).contains(&number) {
+                            return Err(ERR_ILLEGAL);
+                        }
+                        note_seconds(st.tempo, number as f64)
+                    } else {
+                        length
+                    };
+                    let len = dotted(len, st.fullstops);
+                    st.fullstops = 0;
+                    let sw = frames_for(rate, len) * 2;
+                    out.rest(sink.held_frames(voice), sw)?;
+                    out.advance(sw, chord);
+                    playit = true;
+                    pending = Pending::None;
+                    if chord {
+                        continue;
+                    }
+                    if bytes_left < 0 {
+                        break 'parse;
+                    }
                 }
-                st.volume = number as f64;
-                followup = 0;
-                if bytes_left < 0 {
-                    break 'parse;
+                Pending::Tempo => {
+                    take_number(&mut number_from)?;
+                    if !(32..=255).contains(&number) {
+                        number = 120;
+                    }
+                    st.tempo = number as f64;
+                    length = note_seconds(st.tempo, st.note_length);
+                    pending = Pending::None;
+                    if bytes_left < 0 {
+                        break 'parse;
+                    }
                 }
-            }
-
-            if followup == 7 {
-                // P
-                let mut length2;
-                if number_entered != 0 {
-                    number_entered = 0;
+                Pending::Music => {
+                    if number_from != Number::None {
+                        return Err(ERR_ILLEGAL);
+                    }
+                    match a {
+                        b'L' => st.pause = 0.0,
+                        b'N' => st.pause = 1.0 / 8.0,
+                        b'S' => st.pause = 1.0 / 4.0,
+                        b'B' => {
+                            if st.mb == 0.0 {
+                                st.mb = 1.0;
+                                // what was rendered so far plays from here on
+                                out.flush(sink, voice, playit);
+                                playit = false;
+                            }
+                        }
+                        b'F' => {
+                            if st.mb != 0.0 {
+                                st.mb = 0.0;
+                            }
+                        }
+                        _ => return Err(ERR_ILLEGAL),
+                    }
+                    pending = Pending::None;
+                    continue;
+                }
+                Pending::NoteNumber => {
+                    take_number(&mut number_from)?;
+                    if !(0..=84).contains(&number) {
+                        return Err(ERR_ILLEGAL);
+                    }
+                    // N1 is O0 C (as C of octave 0 is n = -33 above), N84 is O6 B; N0 is a rest
+                    n = (-34i64).wrapping_add(number) as i32;
+                    rest = number == 0;
+                    note_from_number = true;
+                }
+                Pending::Octave => {
+                    take_number(&mut number_from)?;
+                    if !(0..=6).contains(&number) {
+                        return Err(ERR_ILLEGAL);
+                    }
+                    st.octave = number as i32;
+                    pending = Pending::None;
+                    if bytes_left < 0 {
+                        break 'parse;
+                    }
+                }
+                Pending::Length => {
+                    take_number(&mut number_from)?;
                     if !(1..=64).contains(&number) {
                         return Err(ERR_ILLEGAL);
                     }
-                    length2 = 1.0 / (st.tempo / 60.0) * (4.0 / (number as f64));
-                } else {
-                    length2 = length;
-                }
-                let mut d = length2;
-                for _ in 0..st.fullstops.max(0) {
-                    d /= 2.0;
-                    length2 += d;
-                }
-                st.fullstops = 0;
-
-                let sw = frames_for(rate, length2) * 2;
-                match wave.as_mut() {
-                    None => {
-                        wave = Some(vec![0; sw]);
-                        wave_base = 0;
+                    st.note_length = number as f64;
+                    length = note_seconds(st.tempo, st.note_length);
+                    pending = Pending::None;
+                    if bytes_left < 0 {
+                        break 'parse;
                     }
-                    Some(w) => grow(w, wave_base, sw),
                 }
-                if i != 44 {
-                    wave_base += sw;
-                    ends.push(wave_base / 2);
-                }
-                playit = true;
-                followup = 0;
-                if i == 44 {
-                    continue;
-                }
-                if bytes_left < 0 {
-                    break 'parse;
-                }
-            }
-
-            if followup == 6 {
-                // T
-                if number_entered == 0 {
-                    return Err(ERR_ILLEGAL);
-                }
-                number_entered = 0;
-                if !(32..=255).contains(&number) {
-                    number = 120;
-                }
-                st.tempo = number as f64;
-                length = 1.0 / (st.tempo / 60.0) * (4.0 / st.note_length);
-                followup = 0;
-                if bytes_left < 0 {
-                    break 'parse;
-                }
-            }
-
-            if followup == 5 {
-                // M
-                if number_entered != 0 {
-                    return Err(ERR_ILLEGAL);
-                }
-                match a {
-                    76 => st.pause = 0.0,
-                    78 => st.pause = 1.0 / 8.0,
-                    83 => st.pause = 1.0 / 4.0,
-                    66 => {
-                        if st.mb == 0.0 {
-                            st.mb = 1.0;
-                            if playit {
-                                playit = false;
-                                if let Some(w) = &wave {
-                                    sink.note_ends(voice, &ends);
-                                    sink.send(voice, w);
-                                }
-                            }
-                            wave = None;
-                            ends.clear();
-                        }
-                    }
-                    70 => {
-                        if st.mb != 0.0 {
-                            st.mb = 0.0;
-                        }
-                    }
-                    _ => return Err(ERR_ILLEGAL),
-                }
-                followup = 0;
-                continue;
-            }
-
-            let mut to_followup1 = false;
-            if followup == 4 {
-                // N
-                if number_entered == 0 {
-                    return Err(ERR_ILLEGAL);
-                }
-                number_entered = 0;
-                if !(0..=84).contains(&number) {
-                    return Err(ERR_ILLEGAL);
-                }
-                // N1 is O0 C (as C of octave 0 is n = -33 above), N84 is O6 B; N0 is a rest
-                n = (-34i64).wrapping_add(number) as i32;
-                rest = number == 0;
-                to_followup1 = true;
-            }
-
-            if !to_followup1 && followup == 3 {
-                // O
-                if number_entered == 0 {
-                    return Err(ERR_ILLEGAL);
-                }
-                number_entered = 0;
-                if !(0..=6).contains(&number) {
-                    return Err(ERR_ILLEGAL);
-                }
-                st.octave = number as i32;
-                followup = 0;
-                if bytes_left < 0 {
-                    break 'parse;
-                }
-            }
-
-            if !to_followup1 && followup == 2 {
-                // L
-                if number_entered == 0 {
-                    return Err(ERR_ILLEGAL);
-                }
-                number_entered = 0;
-                if !(1..=64).contains(&number) {
-                    return Err(ERR_ILLEGAL);
-                }
-                st.note_length = number as f64;
-                length = 1.0 / (st.tempo / 60.0) * (4.0 / st.note_length);
-                followup = 0;
-                if bytes_left < 0 {
-                    break 'parse;
-                }
-            }
-
-            if to_followup1 || followup == 1 {
-                // A-G
-                if !to_followup1 {
-                    if i == 45 {
-                        if n_changed || number_entered != 0 {
+                Pending::Note => {
+                    if matches!(i, b'-' | b'+' | b'#') {
+                        if n_changed || number_from != Number::None {
                             return Err(ERR_ILLEGAL);
                         }
                         n_changed = true;
-                        n -= 1;
+                        n += if i == b'-' { -1 } else { 1 };
                         continue;
                     }
-                    if i == 43 || i == 35 {
-                        if n_changed || number_entered != 0 {
-                            return Err(ERR_ILLEGAL);
-                        }
-                        n_changed = true;
-                        n += 1;
-                        continue;
-                    }
+                    note_from_number = true;
                 }
-                // followup1:
-                let mut length2;
-                if number_entered != 0 {
-                    number_entered = 0;
+            }
+
+            if note_from_number {
+                // followup1: the note (A-G or N) is complete
+                let len = if number_from != Number::None {
+                    number_from = Number::None;
                     if !(0..=64).contains(&number) {
                         return Err(ERR_ILLEGAL);
                     }
-                    length2 = if number == 0 { length } else { 1.0 / (st.tempo / 60.0) * (4.0 / (number as f64)) };
+                    if number == 0 { length } else { note_seconds(st.tempo, number as f64) }
                 } else {
-                    length2 = length;
-                }
-                let mut d = length2;
-                for _ in 0..st.fullstops.max(0) {
-                    d /= 2.0;
-                    length2 += d;
-                }
+                    length
+                };
+                let len = dotted(len, st.fullstops);
                 st.fullstops = 0;
                 st.frequency = 2f64.powf(n as f64 / 12.0) * 440.0;
 
-                let mut wave2 = generate_waveform(&mut self.voices[voice], &mut self.rng, rate, st.frequency, length2 * (1.0 - st.pause), st.volume / 100.0);
+                let mut wave = generate_waveform(&mut self.voices[voice], &mut self.rng, rate, st.frequency, len * (1.0 - st.pause), st.volume / 100.0);
                 if rest {
-                    wave2.fill(0);
+                    wave.fill(0);
                     rest = false;
                 }
                 if st.pause > 0.0 {
-                    let extra = frames_for(rate, length2 * st.pause) * 2;
-                    wave2.resize(wave2.len() + extra, 0);
+                    let extra = frames_for(rate, len * st.pause) * 2;
+                    wave.resize(wave.len() + extra, 0);
                 }
-                let sw = wave2.len();
-                match wave.as_mut() {
-                    None => {
-                        wave = Some(wave2);
-                        wave_base = 0;
-                    }
-                    Some(w) => {
-                        let mix = wave_base != w.len();
-                        grow(w, wave_base, sw);
-                        if mix {
-                            for (dst, &src) in w[wave_base..wave_base + sw].iter_mut().zip(&wave2) {
-                                let x = (*dst as i32 + src as i32).clamp(-32767, 32767);
-                                *dst = x as i16;
-                            }
-                        } else {
-                            w[wave_base..wave_base + sw].copy_from_slice(&wave2);
-                        }
-                    }
-                }
-                if i != 44 {
-                    wave_base += sw;
-                    ends.push(wave_base / 2);
-                }
+                let sw = wave.len();
+                out.note(sink.held_frames(voice), wave)?;
+                out.advance(sw, chord);
                 playit = true;
                 n_changed = false;
-                followup = 0;
-                if i == 44 {
+                pending = Pending::None;
+                if chord {
                     continue;
                 }
                 if bytes_left < 0 {
@@ -628,54 +573,213 @@ impl Synth {
                 }
             }
 
-            if (65..=71).contains(&a) {
-                n = match a {
-                    65 => 9,
-                    66 => 11,
-                    67 => 0,
-                    68 => 2,
-                    69 => 4,
-                    70 => 5,
-                    _ => 7,
-                };
-                n = n + (st.octave - 2) * 12 - 9;
-                followup = 1;
-                continue;
-            }
-            match a {
-                76 => followup = 2,
-                77 => followup = 5,
-                78 => followup = 4,
-                79 => followup = 3,
-                84 => followup = 6,
-                60 => {
-                    st.octave -= 1;
-                    if st.octave < 0 {
-                        st.octave = 0;
-                    }
+            pending = match a {
+                b'A'..=b'G' => {
+                    n = semitone(a) + (st.octave - 2) * 12 - 9;
+                    Pending::Note
                 }
-                62 => {
-                    st.octave += 1;
-                    if st.octave > 6 {
-                        st.octave = 6;
-                    }
+                b'L' => Pending::Length,
+                b'M' => Pending::Music,
+                b'N' => Pending::NoteNumber,
+                b'O' => Pending::Octave,
+                b'T' => Pending::Tempo,
+                b'P' => Pending::Pause,
+                b'V' => Pending::Volume,
+                b'<' => {
+                    st.octave = (st.octave - 1).max(0);
+                    pending
                 }
-                80 => followup = 7,
-                86 => followup = 8,
+                b'>' => {
+                    st.octave = (st.octave + 1).min(6);
+                    pending
+                }
                 _ => return Err(ERR_ILLEGAL),
-            }
+            };
         }
 
         // done:
-        if number_entered != 0 || followup != 0 {
+        if number_from != Number::None || pending != Pending::None {
             return Err(ERR_ILLEGAL);
         }
-        if playit
-            && let Some(w) = &wave {
-                sink.note_ends(voice, &ends);
-                sink.send(voice, w);
-            }
+        if playit {
+            out.flush(sink, voice, true);
+        }
         Ok(())
+    }
+}
+
+/// The command whose number, modifiers or letter PLAY is still reading: the
+/// next command (or the end of the string) finishes it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pending {
+    None,
+    /// A-G: a note, which may still get #, + or -, a length and dots.
+    Note,
+    /// L
+    Length,
+    /// O
+    Octave,
+    /// N: a note by number (then finished as a note).
+    NoteNumber,
+    /// M: its letter follows.
+    Music,
+    /// T
+    Tempo,
+    /// P
+    Pause,
+    /// V
+    Volume,
+}
+
+/// Where the number of the pending command came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Number {
+    None,
+    Digits,
+    /// `"=" + VARPTR$(v)`
+    Variable,
+}
+
+/// A command that needs a number got one (error 5 otherwise); it is used up.
+fn take_number(from: &mut Number) -> Result<(), i32> {
+    if *from == Number::None {
+        return Err(ERR_ILLEGAL);
+    }
+    *from = Number::None;
+    Ok(())
+}
+
+/// Seconds of a 1/`n` note at `tempo` quarter notes a minute.
+fn note_seconds(tempo: f64, n: f64) -> f64 {
+    1.0 / (tempo / 60.0) * (4.0 / n)
+}
+
+/// `length` with `dots` dots: each adds half of what the one before added.
+fn dotted(mut length: f64, dots: i32) -> f64 {
+    let mut d = length;
+    for _ in 0..dots.max(0) {
+        d /= 2.0;
+        length += d;
+    }
+    length
+}
+
+/// Semitones of note letter `a` (upper case A-G) above C.
+fn semitone(a: u8) -> i32 {
+    match a {
+        b'A' => 9,
+        b'B' => 11,
+        b'C' => 0,
+        b'D' => 2,
+        b'E' => 4,
+        b'F' => 5,
+        _ => 7,
+    }
+}
+
+/// What a PLAY statement rendered and has not sent yet.
+struct Rendering {
+    wave: Option<Vec<i16>>,
+    /// Where the next note or pause goes (i16 units); a chord (`,`) keeps it.
+    base: usize,
+    /// End of every note and pause in `wave`, in frames (the ON PLAY(n) count).
+    ends: Vec<usize>,
+    /// Most i16 values `wave` and its voice's queue may hold together.
+    cap: usize,
+}
+
+impl Rendering {
+    fn new(cap: usize) -> Self {
+        Rendering { wave: None, base: 0, ends: Vec::new(), cap }
+    }
+
+    /// Error 7 when `wave` would grow past the cap to take `add` values at `base`
+    /// (with `held` frames queued on the voice).
+    fn check(&self, held: usize, add: usize) -> Result<(), i32> {
+        let len = match &self.wave {
+            Some(w) => w.len().max(self.base + add),
+            None => add,
+        };
+        if held.saturating_mul(2).saturating_add(len) > self.cap {
+            return Err(ERR_OUT_OF_MEMORY);
+        }
+        Ok(())
+    }
+
+    /// realloc + the legacy memset of (new - old) bytes starting at `base`.
+    /// The legacy tail past that range was uninitialised; here it is zero.
+    fn grow(&mut self, add: usize) {
+        let Some(w) = self.wave.as_mut() else { return };
+        let (base, need) = (self.base, self.base + add);
+        if need <= w.len() {
+            return;
+        }
+        if need > w.capacity() {
+            // doubling, but never past the cap (which `check` keeps `need` under)
+            let target = (w.capacity() * 2).min(self.cap).max(need);
+            w.reserve_exact(target - w.len());
+        }
+        let old = w.len();
+        w.resize(need, 0);
+        let clear = need - old;
+        for x in &mut w[base..base + clear] {
+            *x = 0;
+        }
+    }
+
+    /// A pause (`P`) of `sw` values.
+    fn rest(&mut self, held: usize, sw: usize) -> Result<(), i32> {
+        self.check(held, sw)?;
+        match self.wave {
+            None => {
+                self.wave = Some(vec![0; sw]);
+                self.base = 0;
+            }
+            Some(_) => self.grow(sw),
+        }
+        Ok(())
+    }
+
+    /// A note: put at `base`, mixed with what a chord left there.
+    fn note(&mut self, held: usize, note: Vec<i16>) -> Result<(), i32> {
+        self.check(held, note.len())?;
+        let sw = note.len();
+        let base = self.base;
+        let Some(w) = self.wave.as_ref() else {
+            self.wave = Some(note);
+            self.base = 0;
+            return Ok(());
+        };
+        let mix = base != w.len();
+        self.grow(sw);
+        let Some(w) = self.wave.as_mut() else { return Ok(()) };
+        if mix {
+            for (dst, &src) in w[base..base + sw].iter_mut().zip(&note) {
+                *dst = (*dst as i32 + src as i32).clamp(-32767, 32767) as i16;
+            }
+        } else {
+            w[base..base + sw].copy_from_slice(&note);
+        }
+        Ok(())
+    }
+
+    /// After a note or pause of `sw` values: the next one follows it, unless
+    /// it is part of a chord.
+    fn advance(&mut self, sw: usize, chord: bool) {
+        if !chord {
+            self.base += sw;
+            self.ends.push(self.base / 2);
+        }
+    }
+
+    /// Sends what was rendered when `play`, and starts over empty.
+    fn flush(&mut self, sink: &mut dyn Sink, voice: usize, play: bool) {
+        if play && let Some(w) = self.wave.take() {
+            sink.note_ends(voice, &self.ends);
+            sink.send_vec(voice, w);
+        }
+        self.wave = None;
+        self.ends.clear();
     }
 }
 
@@ -831,10 +935,49 @@ mod tests {
         }
         let mut m = vec![4, 0, 8, 0, 0, 0, 0, 0];
         m.extend_from_slice(b"L16C");
-        assert_eq!(expand_x(b"T120X\x03\x00\x00D", &Mem(m.clone()), 0).unwrap(), b"T120L16CD");
+        assert_eq!(expand_x(b"T120X\x03\x00\x00D", &Mem(m.clone())).unwrap(), b"T120L16CD");
         // the bytes after = are data, not commands
-        assert_eq!(expand_x(b"O=\x01X\x00", &Mem(m), 0).unwrap(), b"O=\x01X\x00");
-        assert_eq!(expand_x(b"X\x03", &NoVars, 0), Err(ERR_ILLEGAL));
+        assert_eq!(expand_x(b"O=\x01X\x00", &Mem(m.clone())).unwrap(), b"O=\x01X\x00");
+        assert_eq!(expand_x(b"X\x03", &NoVars), Err(ERR_ILLEGAL));
+        // a string run itself: error, not a stack overflow
+        let mut selfref = vec![4, 0, 8, 0, 0, 0, 0, 0];
+        selfref.extend_from_slice(b"X\x03\x00\x00");
+        assert_eq!(expand_x(b"X\x03\x00\x00", &Mem(selfref)), Err(ERR_ILLEGAL));
+        // a string run many times grows past the cap: error 5, not gigabytes
+        let mut big = vec![0xff, 0xff, 8, 0, 0, 0, 0, 0];
+        big.resize(8 + 0xffff, b'P');
+        let many: Vec<u8> = b"X\x03\x00\x00".repeat(100);
+        assert_eq!(expand_x(&many, &Mem(big.clone())), Err(ERR_ILLEGAL));
+        assert_eq!(expand_x(&many[..4 * 16], &Mem(big)).map(|v| v.len()), Ok(16 * 0xffff));
+    }
+
+    /// A PLAY string asking for days of sound fails with error 7 at once
+    /// instead of rendering it (or running out of memory).
+    #[test]
+    fn play_too_long_is_out_of_memory() {
+        let mut s = Synth::default();
+        let mut mml = b"T32L1".to_vec();
+        mml.extend(std::iter::repeat_n(b'P', 100_000));
+        let (r, b) = play(&mut s, std::str::from_utf8(&mml).unwrap());
+        assert_eq!(r, Err(ERR_OUT_OF_MEMORY));
+        assert!(b.sent.is_empty());
+        // just under the cap plays: 79 whole pauses at T32 are 592.5 s
+        let mut s = Synth::default();
+        let mut mml = b"T32L1".to_vec();
+        mml.extend(std::iter::repeat_n(b'P', 79));
+        let (r, b) = play(&mut s, std::str::from_utf8(&mml).unwrap());
+        assert_eq!(r, Ok(()));
+        assert_eq!(frames(&b), 79 * 60_000);
+        // what the voice holds queued already counts
+        struct Full;
+        impl Sink for Full {
+            fn send(&mut self, _voice: usize, _frames: &[i16]) {}
+            fn held_frames(&self, _voice: usize) -> usize {
+                MAX_HELD_SECONDS * RATE as usize
+            }
+        }
+        let mut s = Synth::default();
+        assert_eq!(s.play(RATE, true, b"C", &NoVars, &mut Full), Err(ERR_OUT_OF_MEMORY));
     }
 
     #[test]
@@ -982,6 +1125,54 @@ mod tests {
         assert_eq!(varptr_value(64 + 4, &r), Some(15.0));
         assert_eq!(varptr_value(64 + 57, &r), None);
     }
+
+    /// What PLAY renders for many random command strings, hashed: a refactor of
+    /// the parser must keep it (the value was taken before one).
+    #[test]
+    fn play_output_is_unchanged() {
+        fn mix(h: &mut u64, x: u64) {
+            *h = (*h ^ x).wrapping_mul(0x100_0000_01b3);
+        }
+        let mut seed: u64 = 0x00DD_BA11_5EED_0042;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let alphabet = b"ABCDEFGOLTNPMBFSN<>#+-.,0123456789 V";
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut s = Synth::default();
+        for k in 0..3000 {
+            if k % 50 == 0 {
+                s = Synth::default();
+            }
+            let n = (next() % 16) as usize;
+            let text: Vec<u8> = (0..n).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let mut b = Buf::default();
+            let r = s.play(2000, true, &text, &NoVars, &mut b);
+            mix(&mut h, match r {
+                Ok(()) => 0,
+                Err(e) => e as u64 + 1,
+            });
+            for (v, f) in &b.sent {
+                mix(&mut h, *v as u64);
+                mix(&mut h, f.len() as u64);
+                for &x in f {
+                    mix(&mut h, x as u16 as u64);
+                }
+            }
+            for &e in &b.ends {
+                mix(&mut h, e as u64);
+            }
+            let p = &s.play;
+            for x in [p.octave as f64, p.tempo, p.note_length, p.pause, p.mb, p.volume, p.fullstops as f64, p.frequency] {
+                mix(&mut h, x.to_bits());
+            }
+        }
+        assert_eq!(h, PLAY_DIGEST, "digest {h:#x}");
+    }
+    const PLAY_DIGEST: u64 = 0x6f14_dbd4_f2fb_7b14;
 
     /// Arbitrary PLAY / SOUND / _WAVE / _ADSR input never panics.
     #[test]

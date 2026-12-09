@@ -97,12 +97,49 @@ FUNCTION ResolvePathCase$ (path$)
     LOOP
 END FUNCTION
 
+''' The names in folder dir$ that match the space-separated patterns globs$ ("*.bas"), one per
+''' line (LF or CRLF); only files when filesOnly. The shell lists the folder: the runtime has
+''' no function that does. Windows: dir /b; elsewhere a sh loop, which prints the names
+''' without the quoting ls may add.
+FUNCTION FolderListing$ (dir$, globs$, filesOnly AS LONG)
+    DIM lst$, c$, d$, g$, test$, listing$, fh AS LONG, p AS LONG, q AS LONG, rc AS LONG
+    lst$ = tmpdir$ + "listing.txt"
+    IF os$ = "WIN" THEN
+        d$ = dir$
+        IF RIGHT$(d$, 1) <> "\" AND RIGHT$(d$, 1) <> "/" THEN d$ = d$ + "\"
+        c$ = "dir /b"
+        IF filesOnly THEN c$ = c$ + " /a-d"
+        p = 1
+        DO WHILE p <= LEN(globs$)
+            q = INSTR(p, globs$, " "): IF q = 0 THEN q = LEN(globs$) + 1
+            g$ = MID$(globs$, p, q - p)
+            IF LEN(g$) THEN c$ = c$ + " " + ShellArg$(d$ + g$)
+            p = q + 1
+        LOOP
+        'SHELL keeps the quotes of the line as written (the runtime adds the pair cmd /c
+        'takes away); ShellArg$ keeps a % in a folder name from being expanded
+        c$ = c$ + " > " + ShellArg$(lst$) + " 2> nul"
+    ELSE
+        IF filesOnly THEN test$ = "-f" ELSE test$ = "-e"
+        c$ = "(cd -- " + QuotedFilename$(dir$) + " 2>/dev/null && for f in " + globs$ + "; do [ " + test$ + " " + CHR$(34) + "$f" + CHR$(34) + " ] && printf '%s\n' " + CHR$(34) + "$f" + CHR$(34) + "; done) > " + QuotedFilename$(lst$) + " 2>/dev/null"
+    END IF
+    rc = _SHELLHIDE(c$)
+    IF _FILEEXISTS(lst$) THEN
+        fh = FREEFILE
+        OPEN lst$ FOR BINARY AS #fh
+        IF LOF(fh) THEN listing$ = SPACE$(LOF(fh)): GET #fh, , listing$
+        CLOSE #fh
+        KILL lst$
+    END IF
+    FolderListing$ = listing$
+END FUNCTION
+
 ''' The entry of folder$ ("" is the current folder; else it ends in /) whose name is name$
 ''' in another letter case, a folder when wantDir, else a file. Returns: folder$ + the name,
 ''' or "" when there is none.
 FUNCTION PathCaseMatch$ (folder$, name$, wantDir AS LONG)
     DIM listing AS STRING, dirKey AS STRING, entry AS STRING, best AS STRING, un AS STRING
-    DIM p AS LONG, q AS LONG, fh AS LONG, lst AS STRING, x AS STRING
+    DIM p AS LONG, q AS LONG, x AS STRING
 
     dirKey = CHR$(0) + folder$ + CHR$(1)
     p = INSTR(pathCaseListings, dirKey)
@@ -114,16 +151,8 @@ FUNCTION PathCaseMatch$ (folder$, name$, wantDir AS LONG)
     ELSE
         'the shell lists the folder (the runtime has no function that does): its names, one
         'per line, without the quoting ls may add
-        lst = tmpdir$ + "pathcase.txt"
         x = folder$: IF LEN(x) = 0 THEN x = "."
-        SHELL _HIDE "(cd -- " + QuotedFilename$(x) + " 2>/dev/null && for f in .* *; do printf '%s\n' " + CHR$(34) + "$f" + CHR$(34) + "; done) > " + QuotedFilename$(lst) + " 2>/dev/null"
-        IF _FILEEXISTS(lst) THEN
-            fh = FREEFILE
-            OPEN lst FOR BINARY AS #fh
-            IF LOF(fh) THEN listing = SPACE$(LOF(fh)): GET #fh, , listing
-            CLOSE #fh
-            KILL lst
-        END IF
+        listing = FolderListing$(x, ".* *", 0)
         pathCaseListings = pathCaseListings + dirKey + listing
     END IF
 

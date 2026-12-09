@@ -93,35 +93,50 @@ pub fn clear_range(image: i32, first: i32, count: i32) {
 /// bottom row is cleared (`newline`).
 pub fn scroll_up(image: i32, width: i32, top_row: i32, bottom_row: i32) {
     with(|v| {
-        let Some(t) = table(v, image) else { return };
-        if t.cells.is_empty() {
-            return;
-        }
-        // Rows outside the table (VIEW PRINT ranges, a WIDTH change before
-        // the table was resized) are skipped instead of indexing out of range.
-        let len = t.cells.len() as i64;
-        let (width, top, bottom) = (i64::from(width), i64::from(top_row), i64::from(bottom_row));
-        if width <= 0 || top < 1 || bottom < top {
-            return;
-        }
-        let dst = (top - 1) * width;
-        let src = top * width;
-        let moved = (bottom - top) * width;
-        for c in 0..moved {
-            let (d, s) = (dst + c, src + c);
-            if s >= len {
-                break;
-            }
-            t.cells[d as usize] = t.cells[s as usize].clone();
-            t.state[d as usize] = t.state[s as usize];
-        }
-        let first = ((bottom - 1) * width).max(0);
-        let end = (first + width).min(len);
-        for i in first..end {
-            t.cells[i as usize].clear();
-            t.state[i as usize] = 0;
+        if let Some(t) = table(v, image) {
+            scroll_table(t, width, top_row, bottom_row);
         }
     })
+}
+
+/// [`scroll_up`] on one table. The rows move with a rotation, so the cells' text is
+/// moved, not copied (a copy per cell per line made every scrolled line allocate).
+fn scroll_table(t: &mut Table, width: i32, top_row: i32, bottom_row: i32) {
+    if t.cells.is_empty() {
+        return;
+    }
+    // Rows outside the table (VIEW PRINT ranges, a WIDTH change before
+    // the table was resized) are skipped instead of indexing out of range.
+    let len = t.cells.len() as i64;
+    let (width, top, bottom) = (i64::from(width), i64::from(top_row), i64::from(bottom_row));
+    if width <= 0 || top < 1 || bottom < top {
+        return;
+    }
+    let dst = (top - 1) * width;
+    let src = top * width;
+    let moved = (bottom - top) * width;
+    let first = ((bottom - 1) * width).max(0);
+    let end = (first + width).min(len);
+    if src + moved <= len {
+        // every row is in the table: the top row goes to the bottom, where it is cleared
+        let (d, e, w) = (dst as usize, (src + moved) as usize, width as usize);
+        t.cells[d..e].rotate_left(w);
+        t.state[d..e].rotate_left(w);
+    } else {
+        // rows past the end of the table: copy what is there, as many cells as fit
+        for c in 0..moved {
+            let (d, s) = ((dst + c) as usize, (src + c) as usize);
+            if s as i64 >= len {
+                break;
+            }
+            t.cells[d] = t.cells[s].clone();
+            t.state[d] = t.state[s];
+        }
+    }
+    for i in first..end {
+        t.cells[i as usize].clear();
+        t.state[i as usize] = 0;
+    }
 }
 
 fn normalize(t: &mut Table, i: usize) {
@@ -274,6 +289,48 @@ mod tests {
         release(im);
         assert!(!append(im, 1, 0x301, |_| 0));
         assert_eq!(span(im, 1), 1);
+    }
+
+    /// The rotation gives what the copy loop it replaced gave, for every range,
+    /// including rows past the end of the table.
+    #[test]
+    fn scroll_moves_cells_as_the_copy_loop_did() {
+        fn reference(t: &mut Table, width: i64, top: i64, bottom: i64) {
+            let len = t.cells.len() as i64;
+            if t.cells.is_empty() || width <= 0 || top < 1 || bottom < top {
+                return;
+            }
+            let (dst, src) = ((top - 1) * width, top * width);
+            for c in 0..(bottom - top) * width {
+                let (d, s) = (dst + c, src + c);
+                if s >= len {
+                    break;
+                }
+                t.cells[d as usize] = t.cells[s as usize].clone();
+                t.state[d as usize] = t.state[s as usize];
+            }
+            let first = ((bottom - 1) * width).max(0);
+            for i in first..(first + width).min(len) {
+                t.cells[i as usize].clear();
+                t.state[i as usize] = 0;
+            }
+        }
+        for len in [0usize, 1, 7, 12, 25] {
+            for width in -1..6 {
+                for top in -1..6 {
+                    for bottom in -1..8 {
+                        let fresh = Table {
+                            cells: (0..len).map(|i| vec![b'a' + i as u8]).collect(),
+                            state: (0..len).map(|i| (i % 4) as u8).collect(),
+                        };
+                        let (mut a, mut b) = (fresh.clone(), fresh);
+                        scroll_table(&mut a, width, top, bottom);
+                        reference(&mut b, i64::from(width), i64::from(top), i64::from(bottom));
+                        assert_eq!((a.cells, a.state), (b.cells, b.state), "len {len} width {width} rows {top}..{bottom}");
+                    }
+                }
+            }
+        }
     }
 
     /// Scroll and clear with rows/counts outside the table must not

@@ -20,6 +20,24 @@ pub struct Image {
 
 pub use platform::{get_image, get_text, set_image, set_text};
 
+/// A zeroed pixel buffer for a clipboard image of `w` x `h` read from another program,
+/// or None when no image surface can be that size (a side over
+/// [`IMG_MAX_SIDE`](crate::gfx::registry::IMG_MAX_SIDE), more than `i32::MAX` bytes) or
+/// memory is short. The size comes from outside the program: an infallible allocation
+/// of a huge or corrupt size aborted the whole program.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn pixel_buffer(w: i64, h: i64) -> Option<Vec<u32>> {
+    let side = i64::from(crate::gfx::registry::IMG_MAX_SIDE);
+    if !(1..=side).contains(&w) || !(1..=side).contains(&h) || w * h * 4 > i64::from(i32::MAX) {
+        return None;
+    }
+    let n = (w * h) as usize;
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).ok()?;
+    v.resize(n, 0);
+    Some(v)
+}
+
 /// Clipboard text up to its first NUL, or the whole block when it has none.
 #[cfg(any(windows, test))]
 fn until_nul<T: Copy + Default + PartialEq>(block: &[T]) -> &[T] {
@@ -216,8 +234,7 @@ mod platform {
                 let mut info: BITMAP = zeroed();
                 GetObjectW(bitmap, size_of::<BITMAP>() as i32, (&mut info as *mut BITMAP).cast());
                 let (w, h) = (info.bmWidth, info.bmHeight);
-                if w > 0 && h > 0 {
-                    let mut px = vec![0u32; w as usize * h as usize];
+                if let Some(mut px) = super::pixel_buffer(i64::from(w), i64::from(h)) {
                     let mut bi = header(w, -h);
                     let hdc = GetDC(null_mut());
                     GetDIBits(hdc, bitmap, 0, h as u32, px.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS);
@@ -298,14 +315,13 @@ mod platform {
         with(|b| match b {
             Backend::System(c) => {
                 let data = c.get_image().ok()?;
-                let pixels = data
-                    .bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|p| 0xFF00_0000 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
-                    .collect();
-                Some(Image { width: data.width as i32, height: data.height as i32, pixels })
+                // `as i32` of a size past 2^31 from another program wrapped negative
+                let (w, h) = (i64::try_from(data.width).ok()?, i64::try_from(data.height).ok()?);
+                let mut pixels = super::pixel_buffer(w, h)?;
+                for (out, p) in pixels.iter_mut().zip(data.bytes.as_chunks::<4>().0) {
+                    *out = 0xFF00_0000 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
+                }
+                Some(Image { width: w as i32, height: h as i32, pixels })
             }
             Backend::Private { image, .. } => image.clone().map(|mut i| {
                 i.pixels.iter_mut().for_each(|p| *p |= 0xFF00_0000);
@@ -355,6 +371,15 @@ mod tests {
         assert_eq!(until_nul(b"abc"), b"abc", "no NUL: the block's size ends it");
         assert_eq!(until_nul::<u16>(&[0x41, 0x42]), &[0x41, 0x42]);
         assert_eq!(until_nul::<u8>(&[]), b"");
+    }
+
+    #[test]
+    fn foreign_image_sizes_are_checked_before_allocating() {
+        assert_eq!(pixel_buffer(4, 3).map(|v| v.len()), Some(12));
+        assert_eq!(pixel_buffer(65535, 1).map(|v| v.len()), Some(65535));
+        for (w, h) in [(0, 5), (5, 0), (-1, 5), (65536, 1), (1, 1 << 31), (65535, 65535), (i64::MAX, i64::MAX)] {
+            assert!(pixel_buffer(w, h).is_none(), "{w} x {h}");
+        }
     }
 
     /// One test touches the real clipboard so nothing runs concurrently with

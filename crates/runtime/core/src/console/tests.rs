@@ -27,7 +27,6 @@ pub struct Mock {
     pub switch8050: bool,
     pub switched: bool,
     pub keyredraw: i32,
-    pub lprint_pages: i32,
     pub autodisplay: i32,
 }
 
@@ -49,7 +48,6 @@ impl Mock {
             switch8050: false,
             switched: false,
             keyredraw: 0,
-            lprint_pages: 0,
             autodisplay: 1,
         }
     }
@@ -181,9 +179,6 @@ impl Host for Mock {
     }
     fn printwidth(&mut self, text: &[u8]) -> i32 {
         text.len() as i32 * 7
-    }
-    fn lprint_print_page(&mut self) {
-        self.lprint_pages += 1
     }
     fn key_redraw(&mut self) {
         self.keyredraw += 1
@@ -341,11 +336,9 @@ fn comma_zones_and_control_characters() {
     unsafe { text::print(&mut m, b"x\ty", false) };
     assert_eq!(m.w().cursor_x, 10);
     assert_eq!(&m.row(t, 1)[..9], "x       y");
-    unsafe {
-        no_control_characters2 = 1;
-        text::print(&mut m, b"\x0d", false);
-        no_control_characters2 = 0;
-    }
+    set_control_chars_off(true);
+    unsafe { text::print(&mut m, b"\x0d", false) };
+    set_control_chars_off(false);
     assert_eq!(m.s[t].buf[9 * 2], 13);
     unsafe { text::print(&mut m, b"\x0c", false) };
     assert_eq!(m.row(t, 1), " ".repeat(80));
@@ -363,11 +356,9 @@ fn control_characters_work_in_code_page_437_text() {
     assert_eq!(&m.row(t, 2)[..9], "x       y");
     assert_eq!((m.w().cursor_x, m.w().cursor_y), (10, 2));
     // with _CONTROLCHR OFF the byte is printed as it is
-    unsafe {
-        no_control_characters2 = 1;
-        text::print(&mut m, b"\xc8\n", false);
-        no_control_characters2 = 0;
-    }
+    set_control_chars_off(true);
+    unsafe { text::print(&mut m, b"\xc8\n", false) };
+    set_control_chars_off(false);
     assert_eq!(m.s[t].buf[(20 + 10) * 2], 10);
 }
 

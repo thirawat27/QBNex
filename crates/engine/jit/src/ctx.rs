@@ -178,6 +178,46 @@ pub(crate) const OFF_ARENA: i32 = offset_of!(Ctx, arena) as i32;
 pub(crate) const OFF_ARENA_TOP: i32 = offset_of!(Ctx, arena_top) as i32;
 pub(crate) const OFF_ARENA_CAP: i32 = offset_of!(Ctx, arena_cap) as i32;
 
+/// Every offset and size native code is compiled against, in one list: code
+/// built ahead of time carries a hash of it (see the embedder's image
+/// fingerprint), so a runner whose `Ctx` or views changed refuses old code
+/// instead of running it against the wrong fields.
+pub const LAYOUT: [i32; 33] = [
+    OFF_EV_PTR,
+    OFF_EV_MASK,
+    OFF_TABLES,
+    OFF_FRAME,
+    OFF_CALL_BUDGET,
+    OFF_VIEW_DATA,
+    OFF_VIEW_LB,
+    OFF_VIEW_COUNT,
+    OFF_MVIEWS,
+    OFF_MVIEWS_LEN,
+    OFF_MV_DATA,
+    OFF_MV_ESIZE,
+    OFF_MV_NDIM,
+    OFF_MV_LB,
+    OFF_MV_LEN,
+    OFF_VIEW_LB2,
+    OFF_VIEW_LEN2,
+    OFF_ERR,
+    OFF_EXIT_PC,
+    OFF_GLOBALS,
+    OFF_GOSUB,
+    OFF_GOSUB_LEN,
+    OFF_GOSUB_CAP,
+    OFF_GOSUB_BASE,
+    OFF_ARENA,
+    OFF_ARENA_TOP,
+    OFF_ARENA_CAP,
+    size_of::<Ctx>() as i32,
+    size_of::<ArrView>() as i32,
+    size_of::<MemView>() as i32,
+    size_of::<ChainRec>() as i32,
+    MEM_VIEW_SHIFT as i32,
+    DEFAULT_CALL_BUDGET as i32,
+];
+
 impl Ctx {
     /// New context over `globals` (must outlive the context's use).
     pub fn new(globals: *mut u64) -> Box<Ctx> {
@@ -238,8 +278,72 @@ impl Ctx {
     }
 }
 
+// Import name of each runtime helper below, written once: the constant native code
+// imports it by and the `export_name` of the helper (feature `native-syms`) both
+// expand the same macro.
+macro_rules! sym_qbr_f64 {
+    () => {
+        "qb_jit_qbr_f64"
+    };
+}
+macro_rules! sym_pow_f64 {
+    () => {
+        "qb_jit_pow_f64"
+    };
+}
+macro_rules! sym_zero_slots {
+    () => {
+        "qb_jit_zero_slots"
+    };
+}
+macro_rules! sym_chain_push {
+    () => {
+        "qb_jit_chain_push"
+    };
+}
+pub const SYM_QBR_F64: &str = sym_qbr_f64!();
+pub const SYM_POW_F64: &str = sym_pow_f64!();
+pub const SYM_ZERO_SLOTS: &str = sym_zero_slots!();
+pub const SYM_CHAIN_PUSH: &str = sym_chain_push!();
+
+/// Import name of the VM callback (`mir::Module::vm_op`), for the embedder's
+/// `export_name` (feature `native-syms`).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! vm_op_symbol {
+    () => {
+        "qb_vm_op"
+    };
+}
+pub const SYM_VM_OP: &str = vm_op_symbol!();
+
+/// Import name of host function `$i` of a module (`concat!` of a literal), for
+/// the embedder's `export_name` (feature `native-syms`).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! host_symbol {
+    ($i:literal) => {
+        concat!("qb_host_", $i)
+    };
+}
+
+/// Import name of host function `i` of a module (same as [`host_symbol!`]).
+pub fn host_symbol(i: u32) -> String {
+    format!("{}{i}", host_symbol!(""))
+}
+
+/// Every runtime helper native code may call: (import name, address).
+pub fn runtime_symbols() -> [(&'static str, usize); 4] {
+    [
+        (SYM_QBR_F64, qbr_f64 as *const () as usize),
+        (SYM_POW_F64, pow_f64 as *const () as usize),
+        (SYM_ZERO_SLOTS, zero_slots as *const () as usize),
+        (SYM_CHAIN_PUSH, chain_push as *const () as usize),
+    ]
+}
+
 /// Called by native code when a callee left abnormally.
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_jit_chain_push"))]
+#[cfg_attr(feature = "native-syms", unsafe(export_name = sym_chain_push!()))]
 pub(crate) extern "C" fn chain_push(ctx: *mut Ctx, func: u32, frame: *mut u64, ret_pc: u32, dst: u32) {
     // SAFETY: native code passes the context it was entered with.
     let ctx = unsafe { &mut *ctx };
@@ -247,24 +351,19 @@ pub(crate) extern "C" fn chain_push(ctx: *mut Ctx, func: u32, frame: *mut u64, r
 }
 
 /// Zeroes `n` slots (fresh callee frame).
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_jit_zero_slots"))]
+#[cfg_attr(feature = "native-syms", unsafe(export_name = sym_zero_slots!()))]
 pub(crate) extern "C" fn zero_slots(p: *mut u64, n: u64) {
     // SAFETY: native code passes a frame inside the arena with `n` slots.
     unsafe { core::ptr::write_bytes(p, 0, n as usize) };
 }
 
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_jit_pow_f64"))]
+#[cfg_attr(feature = "native-syms", unsafe(export_name = sym_pow_f64!()))]
 pub extern "C" fn pow_f64(a: f64, b: f64) -> f64 {
     a.powf(b)
 }
 
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_jit_pow_f32"))]
-pub extern "C" fn pow_f32(a: f32, b: f32) -> f32 {
-    a.powf(b)
-}
-
 /// `qb_runtime::round::qb_qbr_f64` (exact QB rounding to INTEGER64).
-#[cfg_attr(feature = "native-syms", unsafe(export_name = "qb_jit_qbr_f64"))]
+#[cfg_attr(feature = "native-syms", unsafe(export_name = sym_qbr_f64!()))]
 pub(crate) extern "C" fn qbr_f64(v: f64) -> i64 {
     qb_runtime::round::qb_qbr_f64(v)
 }

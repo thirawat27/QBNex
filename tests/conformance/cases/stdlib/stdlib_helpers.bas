@@ -38,11 +38,11 @@ PRINT Str_StartsWith&("hello", "he"); Str_EndsWith&("hello", "lo"); Str_Has&("he
 t$ = "  a-b-c " + CHR$(9)
 PRINT "["; Str_Replace$(t$, "-", "+"); "] ["; Str_Trim$(t$); "] ["; Str_Replace$("aaa", "aa", "b"); "] ["; Str_Replace$("x", "", "y"); "] kept"; LEN(t$)
 
-a$ = "dir//sub/": b$ = "/f.txt"
+a$ = "dir//sub/": b$ = "f.txt"
 j$ = Path_Join$(a$, b$)
 sep$ = Path_Sep$
 ok1% = (j$ = "dir" + sep$ + "sub" + sep$ + "f.txt")
-ok2% = (a$ = "dir//sub/" AND b$ = "/f.txt")
+ok2% = (a$ = "dir//sub/" AND b$ = "f.txt")
 ok4% = (Path_Join$("a", "b", "c", "d.txt") = "a" + sep$ + "b" + sep$ + "c" + sep$ + "d.txt")
 PRINT "join ok"; ok1%; " args kept"; ok2%; " four parts"; ok4%
 ok3% = (Path_Dir$("/x") = sep$)

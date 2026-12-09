@@ -17,3 +17,6 @@ object = { version = "0.40", default-features = false, features = ["read_core", 
 # No executable memory in a browser build: load reports an error there.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 region = "4"
+# tests write small object files
+[dev-dependencies]
+object = { version = "0.40", default-features = false, features = ["write", "elf", "std"] }

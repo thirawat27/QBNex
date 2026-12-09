@@ -1482,6 +1482,13 @@ IF id2.args <> 0 THEN
 
             '*special case
             IF RTRIM$(id2.n) = "VARPTR" THEN
+                'VARPTR$ of a string expression: the back end stores the value and points at it,
+                'so DRAW "X" + VARPTR$(a$ + "...") and PLAY "X" + VARPTR$(...) work
+                IF RTRIM$(id2.musthave) = "$" AND (sourcetyp AND ISREFERENCE) = 0 AND (sourcetyp AND ISSTRING) <> 0 THEN
+                    r$ = "@"
+                    typ& = ISSTRING
+                    GOTO evalfuncspecial
+                END IF
                 IF (sourcetyp AND ISREFERENCE) = 0 THEN
                     Give_Error "Expected reference to a variable/array": EXIT FUNCTION
                 END IF

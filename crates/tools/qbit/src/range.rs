@@ -57,17 +57,9 @@ impl fmt::Display for Range {
     }
 }
 
-/// Semver precedence: major, minor, patch, then pre-release; build metadata ignored.
-pub fn precedence(a: &Version, b: &Version) -> Ordering {
-    (a.major, a.minor, a.patch).cmp(&(b.major, b.minor, b.patch)).then_with(|| a.pre.cmp(&b.pre))
-}
-
-/// A version as written in a package.toml, an index or a command line (`v` in front allowed).
-pub fn parse_version(s: &str) -> Result<Version, String> {
-    let t = s.trim();
-    let t = t.strip_prefix('v').or_else(|| t.strip_prefix('V')).unwrap_or(t);
-    Version::parse(t).map_err(|_| format!("\"{s}\" is not a version (use three numbers, for example 2.1.0)"))
-}
+/// Semver precedence (build metadata ignored) and a version as written in a package.toml,
+/// an index or a command line: one implementation, shared with qb-update.
+pub use qb_net::version::{parse_version, precedence};
 
 fn ver(major: u64, minor: u64, patch: u64) -> Version {
     Version::new(major, minor, patch)

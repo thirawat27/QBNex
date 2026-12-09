@@ -34,8 +34,10 @@ qb.cmd
 qbnex.cmd
 packaging/
 
-# Assets (not needed at runtime)
-assets/
+# Assets (not needed at runtime), but for the icon qb-setup builds in (include_bytes!
+# in crates/tools/setup): without it a workspace build in the image fails
+assets/**
+!assets/icons/linux/QBNex.png
 
 # Rust build output
 target/

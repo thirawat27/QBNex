@@ -44,7 +44,7 @@ fn new_module(target: Target) -> Result<ObjectModule, CompileError> {
 
 fn new_module_pic(target: Target, pic: bool) -> Result<ObjectModule, CompileError> {
     // not this CPU's extensions: the object runs wherever the executable is copied to
-    let isa = make_isa_for(target, pic, false);
+    let isa = make_isa_for(target, pic, false)?;
     let ob = ObjectBuilder::new(isa, "qbnex_program", default_libcall_names()).map_err(|e| CompileError(e.to_string()))?;
     Ok(ObjectModule::new(ob))
 }

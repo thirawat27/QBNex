@@ -1551,26 +1551,23 @@ FUNCTION ClassSyntax_FirstIdentifier$ (text$)
     ClassSyntax_FirstIdentifier$ = text$
 END FUNCTION
 
-SUB ClassSyntax_RegisterTypedList (leftText$, typeText$)
-    DIM remainingText AS STRING
-    DIM nextComma AS LONG
-    DIM nextPart AS STRING
-    DIM varName AS STRING
-
-    remainingText$ = leftText$
-    DO WHILE LEN(remainingText$)
-        nextComma = INSTR(remainingText$, ",")
-        IF nextComma = 0 THEN
-            nextPart$ = remainingText$
-            remainingText$ = ""
+'text$ without blanks at either end, and each run of spaces and tabs outside a string
+'literal turned into one space
+FUNCTION ClassSyntax_SingleSpaced$ (text$)
+    DIM r$, c$, i AS LONG, inString AS LONG, blank AS LONG
+    FOR i = 1 TO LEN(text$)
+        c$ = MID$(text$, i, 1)
+        IF c$ = CHR$(34) THEN inString = NOT inString
+        IF inString = 0 AND (c$ = " " OR c$ = CHR$(9)) THEN
+            blank = -1
         ELSE
-            nextPart$ = LEFT$(remainingText$, nextComma - 1)
-            remainingText$ = MID$(remainingText$, nextComma + 1)
+            IF blank AND LEN(r$) > 0 THEN r$ = r$ + " "
+            blank = 0
+            r$ = r$ + c$
         END IF
-        varName$ = ClassSyntax_FirstIdentifier$(nextPart$)
-        IF LEN(varName$) THEN ClassSyntax_RegisterScopeVar varName$, typeText$
-    LOOP
-END SUB
+    NEXT
+    ClassSyntax_SingleSpaced$ = r$
+END FUNCTION
 
 SUB ClassSyntax_RegisterDeclarationLine (rawLine$)
     'DIM / REDIM / STATIC: "a AS T, b(9) AS U" and "AS T a, b"; the first statement of the line
@@ -1587,7 +1584,8 @@ SUB ClassSyntax_RegisterDeclarationLine (rawLine$)
     DIM c AS STRING
     DIM partStart AS LONG
 
-    trimmedLine = LTRIM$(RTRIM$(rawLine$))
+    'tabs and runs of blanks between the words are one space: DIM<tab>x AS T is a DIM
+    trimmedLine = ClassSyntax_SingleSpaced$(rawLine$)
     upperLine = UCASE$(trimmedLine)
 
     IF LEFT$(upperLine, 11) = "DIM SHARED " THEN

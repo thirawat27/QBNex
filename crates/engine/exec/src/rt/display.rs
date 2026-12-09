@@ -1572,7 +1572,6 @@ impl Host for VmHost<'_> {
         let cmem = self.cmem;
         self.d.printwidth(cmem, text, 0, 0)
     }
-    fn lprint_print_page(&mut self) {}
     fn key_redraw(&mut self) {}
     fn take_width8050switch(&mut self) -> bool {
         std::mem::replace(&mut self.d.width8050switch, false)
@@ -2191,8 +2190,8 @@ pub(crate) fn call_id(vm: &mut dyn VmIface<'_>, name: &str, id: super::ids::Id, 
             ids::SUB_BLINK => BLINK.store(i(0) == 1, Ordering::Relaxed),
             ids::FUNC_BLINK => out = Some(V::I(-i64::from(BLINK.load(Ordering::Relaxed)))),
             // _CONTROLCHR OFF: PRINT shows characters 0-31 as glyphs instead of acting on them
-            ids::SUB_CONTROLCHR => console::no_control_characters2 = i32::from(i(0) == 2),
-            ids::FUNC_CONTROLCHR => out = Some(V::I(-i64::from(console::no_control_characters2))),
+            ids::SUB_CONTROLCHR => console::set_control_chars_off(i(0) == 2),
+            ids::FUNC_CONTROLCHR => out = Some(V::I(-i64::from(console::control_chars_off()))),
             // _CLIPBOARDIMAGE: a new 32-bit image of the clipboard's picture, -1 without one
             ids::FUNC_CLIPBOARDIMAGE => {
                 let h = match qb_runtime::clipboard::get_image() {

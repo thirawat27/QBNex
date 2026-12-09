@@ -133,9 +133,37 @@ impl LockEntry {
     }
 }
 
-pub fn lock_text(entries: &BTreeMap<String, LockEntry>) -> String {
+/// What an entry may hold. The compiler (BASIC) reads the lock line by line without a
+/// TOML parser, so every value is from a fixed alphabet: a name, a version, hex digits, a
+/// known word. A value outside it is refused when written and when read; nothing has to
+/// be escaped.
+fn check_entry(e: &LockEntry) -> Result<(), String> {
+    let n = &e.name;
+    check_name(n)?;
+    if !(e.sha256.is_empty() || qb_net::is_sha256(&e.sha256)) {
+        return Err(format!("{n}: sha256 is not 64 hex digits"));
+    }
+    if !matches!(e.source.as_str(), "registry" | "local") {
+        return Err(format!("{n}: source must be registry or local, not \"{}\"", crate::manifest::printable(&e.source)));
+    }
+    for (p, h) in &e.platforms {
+        if p != "any" && !crate::platform::is_known(p) {
+            return Err(format!("{n}: sha256-{} names no platform", crate::manifest::printable(p)));
+        }
+        if !qb_net::is_sha256(h) {
+            return Err(format!("{n}: sha256-{p} is not 64 hex digits"));
+        }
+    }
+    for d in &e.dependencies {
+        check_name(d).map_err(|err| format!("{n}: dependency {err}"))?;
+    }
+    Ok(())
+}
+
+pub fn lock_text(entries: &BTreeMap<String, LockEntry>) -> Result<String, String> {
     let mut out = String::from("# qbnex.lock, written by qbit. Do not edit.\nversion = 1\n");
     for e in entries.values() {
+        check_entry(e).map_err(|err| format!("not writing {LOCK}: {err}"))?;
         out += "\n[[package]]\n";
         out += &format!("name = \"{}\"\n", e.name);
         out += &format!("version = \"{}\"\n", e.version);
@@ -147,11 +175,11 @@ pub fn lock_text(entries: &BTreeMap<String, LockEntry>) -> String {
         let deps: Vec<String> = e.dependencies.iter().map(|d| format!("\"{d}\"")).collect();
         out += &format!("dependencies = [{}]\n", deps.join(", "));
     }
-    out
+    Ok(out)
 }
 
 pub fn write_lock(path: &Path, entries: &BTreeMap<String, LockEntry>) -> Result<(), String> {
-    write_atomic(path, lock_text(entries).as_bytes())
+    write_atomic(path, lock_text(entries)?.as_bytes())
 }
 
 pub fn parse_lock(src: &str) -> Result<BTreeMap<String, LockEntry>, String> {
@@ -171,12 +199,27 @@ pub fn parse_lock(src: &str) -> Result<BTreeMap<String, LockEntry>, String> {
         let version = parse_version(&s("version").ok_or(format!("{LOCK}: {name} has no version"))?).map_err(|e| format!("{LOCK}: {name}: {e}"))?;
         let mut platforms = BTreeMap::new();
         for (k, v) in t.iter() {
-            if let (Some(p), Some(h)) = (k.strip_prefix("sha256-"), v.as_str()) {
-                platforms.insert(p.to_string(), h.to_string());
+            if let Some(p) = k.strip_prefix("sha256-") {
+                let h = v.as_str().ok_or(format!("{LOCK}: {name}: {k} must be text in quotes"))?;
+                platforms.insert(p.to_string(), h.to_ascii_lowercase());
             }
         }
-        let dependencies = t.get("dependencies").and_then(Item::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
-        let e = LockEntry { name: name.clone(), version, sha256: s("sha256").unwrap_or_default(), source: s("source").unwrap_or_else(|| "registry".into()), platforms, dependencies };
+        let dependencies = match t.get("dependencies") {
+            None => Vec::new(),
+            Some(d) => {
+                let a = d.as_array().ok_or(format!("{LOCK}: {name}: dependencies must be a list of names"))?;
+                a.iter().map(|v| v.as_str().map(str::to_string).ok_or(format!("{LOCK}: {name}: dependencies must be a list of names"))).collect::<Result<_, _>>()?
+            }
+        };
+        let e = LockEntry {
+            name: name.clone(),
+            version,
+            sha256: s("sha256").unwrap_or_default().to_ascii_lowercase(),
+            source: s("source").unwrap_or_else(|| "registry".into()),
+            platforms,
+            dependencies,
+        };
+        check_entry(&e).map_err(|err| format!("{LOCK}: {err}"))?;
         if out.insert(name.clone(), e).is_some() {
             return Err(format!("{LOCK} lists {name} twice"));
         }
@@ -220,21 +263,53 @@ mod tests {
             LockEntry {
                 name: "ai".into(),
                 version: Version::new(2, 1, 0),
-                sha256: "aa".into(),
+                sha256: "a".repeat(64),
                 source: "registry".into(),
-                platforms: [("linux-x64".to_string(), "bb".to_string())].into(),
+                platforms: [("linux-x64".to_string(), "b".repeat(64))].into(),
                 dependencies: vec!["dataframe".into()],
             },
         );
-        let text = lock_text(&m);
+        let text = lock_text(&m).unwrap();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
         assert_eq!(
             text,
-            "# qbnex.lock, written by qbit. Do not edit.\nversion = 1\n\n[[package]]\nname = \"ai\"\nversion = \"2.1.0\"\nsha256 = \"aa\"\nsource = \"registry\"\nsha256-linux-x64 = \"bb\"\ndependencies = [\"dataframe\"]\n"
+            format!("# qbnex.lock, written by qbit. Do not edit.\nversion = 1\n\n[[package]]\nname = \"ai\"\nversion = \"2.1.0\"\nsha256 = \"{a}\"\nsource = \"registry\"\nsha256-linux-x64 = \"{b}\"\ndependencies = [\"dataframe\"]\n")
         );
         let back = parse_lock(&text).unwrap();
         assert_eq!(back, m);
-        assert_eq!(back["ai"].sha_for("linux-x64"), "bb");
+        assert_eq!(back["ai"].sha_for("linux-x64"), b);
         assert_eq!(back["ai"].sha_for("windows-x64"), "", "only linux-x64's hash is known");
+    }
+
+    /// A value the compiler's line reader would misread is refused both ways.
+    #[test]
+    fn odd_lock_values_are_refused() {
+        let good = LockEntry { name: "ai".into(), version: Version::new(1, 0, 0), sha256: String::new(), source: "local".into(), platforms: BTreeMap::new(), dependencies: Vec::new() };
+        let one = |e: LockEntry| [(e.name.clone(), e)].into_iter().collect::<BTreeMap<_, _>>();
+        assert!(lock_text(&one(good.clone())).is_ok());
+        let bad = [
+            LockEntry { sha256: "x\"\nname = \"evil".into(), ..good.clone() },
+            LockEntry { source: "registry\"\n[[package]]".into(), ..good.clone() },
+            LockEntry { platforms: [("linux-x64\"".to_string(), "a".repeat(64))].into(), ..good.clone() },
+            LockEntry { platforms: [("linux-x64".to_string(), "zz".into())].into(), ..good.clone() },
+            LockEntry { dependencies: vec!["a\", \"b".into()], ..good.clone() },
+        ];
+        for e in bad {
+            assert!(lock_text(&one(e.clone())).is_err(), "{e:?}");
+        }
+        let head = "version = 1\n[[package]]\nname = \"ai\"\nversion = \"1.0.0\"\n";
+        for (extra, why) in [
+            ("sha256 = \"nope\"\n", "sha256"),
+            ("source = \"web\"\n", "source"),
+            ("sha256-mars-x64 = \"{a}\"\n", "names no platform"),
+            ("sha256-linux-x64 = 5\n", "text in quotes"),
+            ("dependencies = [\"Bad Name\"]\n", "dependency"),
+            ("dependencies = \"ai\"\n", "list of names"),
+        ] {
+            let text = format!("{head}{}", extra.replace("{a}", &"a".repeat(64)));
+            let e = parse_lock(&text).unwrap_err();
+            assert!(e.contains(why), "{extra}: {e}");
+        }
     }
 
     /// A platform the lock has no hash for is not pinned to another platform's zip: its

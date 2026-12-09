@@ -1,75 +1,24 @@
-//! What the GitHub releases API says: releases and their assets (`SHA256SUMS.txt` is read
-//! with `qb_net::parse_sums`).
+//! The QBNex releases on GitHub (read with `qb_net::release`): which one is newest, and
+//! which of its assets is this system's installer.
 
-use serde_json::Value;
-
-use crate::version::Version;
+pub use qb_net::release::{Asset, Release, SUMS_ASSET, parse_page, parse_release};
+use qb_net::version::{Version, precedence};
 
 pub const REPO_API: &str = "https://api.github.com/repos/thirawat27/QBNex";
-pub const SUMS_ASSET: &str = "SHA256SUMS.txt";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Asset {
-    pub name: String,
-    pub url: String,
-    pub size: u64,
+/// The release page, also when the API gave none.
+pub fn page(rel: &Release) -> String {
+    if rel.page.is_empty() { format!("https://github.com/thirawat27/QBNex/releases/tag/{}", rel.tag) } else { rel.page.clone() }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Release {
-    pub tag: String,
-    pub version: Version,
-    pub page: String,
-    pub assets: Vec<Asset>,
-}
-
-impl Release {
-    pub fn asset(&self, name: &str) -> Option<&Asset> {
-        self.assets.iter().find(|a| a.name == name)
-    }
-}
-
-/// One release object of the API. `None` for a draft or a tag that is no version.
-fn release_from(v: &Value) -> Option<Release> {
-    if v.get("draft").and_then(Value::as_bool).unwrap_or(false) {
-        return None;
-    }
-    let tag = v.get("tag_name")?.as_str()?.to_string();
-    let version = Version::parse(&tag)?;
-    let page = v
-        .get("html_url")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("https://github.com/thirawat27/QBNex/releases/tag/{tag}"));
-    let mut assets = Vec::new();
-    for a in v.get("assets").and_then(Value::as_array).into_iter().flatten() {
-        let (Some(name), Some(url)) = (
-            a.get("name").and_then(Value::as_str),
-            a.get("browser_download_url").and_then(Value::as_str),
-        ) else {
-            continue;
-        };
-        assets.push(Asset { name: name.to_string(), url: url.to_string(), size: a.get("size").and_then(Value::as_u64).unwrap_or(0) });
-    }
-    Some(Release { tag, version, page, assets })
-}
-
-/// The body of `/releases/latest` or `/releases/tags/<tag>`.
-pub fn parse_release(text: &str) -> Result<Release, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("the release data is not JSON: {e}"))?;
-    release_from(&v).ok_or_else(|| "the release data has no usable version tag".to_string())
-}
-
-/// The body of `/releases`: every published release that has a version tag.
-pub fn parse_releases(text: &str) -> Result<Vec<Release>, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("the release list is not JSON: {e}"))?;
-    let list = v.as_array().ok_or("the release list is not a list")?;
-    Ok(list.iter().filter_map(release_from).collect())
+/// A release whose tag is a version, with that version.
+pub fn versioned(rel: Release) -> Option<(Version, Release)> {
+    rel.version().map(|v| (v, rel))
 }
 
 /// The highest version in the list; pre-releases only when `with_pre`.
-pub fn newest(releases: Vec<Release>, with_pre: bool) -> Option<Release> {
-    releases.into_iter().filter(|r| with_pre || !r.version.is_pre()).max_by(|a, b| a.version.cmp(&b.version))
+pub fn newest(releases: Vec<Release>, with_pre: bool) -> Option<(Version, Release)> {
+    releases.into_iter().filter_map(versioned).filter(|(v, _)| with_pre || v.pre.is_empty()).max_by(|a, b| precedence(&a.0, &b.0))
 }
 
 /// The asset-name part for a platform, as in `release.yml`: `qbnex_v<ver>_<suffix>-setup`.
@@ -112,36 +61,24 @@ mod tests {
       {"tag_name":"v2.1.0","draft":false,"prerelease":false,"assets":[]}
     ]"#;
 
-    #[test]
-    fn the_list_skips_drafts_and_tags_that_are_no_version() {
-        let all = parse_releases(LIST).unwrap();
-        let tags: Vec<_> = all.iter().map(|r| r.tag.as_str()).collect();
-        assert_eq!(tags, ["v2.1.0-preview.1", "v2.0.1", "v2.1.0"]);
-        assert_eq!(all[1].assets.len(), 4,"an asset without a url is dropped");
-        assert_eq!(all[2].page, "https://github.com/thirawat27/QBNex/releases/tag/v2.1.0");
+    fn list(text: &str) -> Vec<Release> {
+        parse_page(text).unwrap().0
     }
 
     #[test]
     fn newest_with_and_without_pre_releases() {
-        assert_eq!(newest(parse_releases(LIST).unwrap(), false).unwrap().tag, "v2.1.0");
+        let (v, rel) = newest(list(LIST), false).unwrap();
+        assert_eq!((v.to_string(), rel.tag.as_str()), ("2.1.0".to_string(), "v2.1.0"));
+        assert_eq!(page(&rel), "https://github.com/thirawat27/QBNex/releases/tag/v2.1.0");
         let only_pre = r#"[{"tag_name":"v2.2.0-rc.1","assets":[]},{"tag_name":"v2.1.0","assets":[]}]"#;
-        assert_eq!(newest(parse_releases(only_pre).unwrap(), true).unwrap().tag, "v2.2.0-rc.1");
-        assert_eq!(newest(parse_releases(only_pre).unwrap(), false).unwrap().tag, "v2.1.0");
+        assert_eq!(newest(list(only_pre), true).unwrap().1.tag, "v2.2.0-rc.1");
+        assert_eq!(newest(list(only_pre), false).unwrap().1.tag, "v2.1.0");
         assert!(newest(Vec::new(), true).is_none());
     }
 
     #[test]
-    fn one_release_and_bad_data() {
-        let one = r#"{"tag_name":"v2.0.1","html_url":"u","assets":[]}"#;
-        assert_eq!(parse_release(one).unwrap().version.to_string(), "2.0.1");
-        assert!(parse_release("{\"message\":\"Not Found\"}").is_err());
-        assert!(parse_release("not json").is_err());
-        assert!(parse_releases("{}").is_err());
-    }
-
-    #[test]
     fn finds_the_installer_for_a_platform() {
-        let rel = &parse_releases(LIST).unwrap()[1];
+        let rel = &list(LIST)[1];
         let win = setup_asset(rel, "win-x64", true).unwrap();
         assert_eq!(win.name, "qbnex_v2.0.1_win-x64-setup.exe");
         assert_eq!(win.size, 1234);

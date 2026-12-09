@@ -9,12 +9,8 @@
 //! | `a ^ b` (every numeric type) | `pow2`: error 5 for `a < 0` and fractional `b`, else `powl` | [`pow2`] |
 //! | `FIX(x##)` | `func_fix_float`: `ceill`/`floorl` | [`fix_float`] |
 //! | `INT(x##)` | `floorl` | [`int_float`] |
-//! | `SIN`/`COS`/`TAN`/`ATN` | the **double** library functions (the 80-bit versions were never selected) | [`sin`] .. [`atn`] |
-//! | `LOG`, `SQR` | `func_log(double)`, `func_sqr(double)` | [`log`], [`sqr`] |
+//! | `SIN`/`COS`/`TAN`/`ATN`, `LOG`, `SQR` | the **double** library functions and `func_log`/`func_sqr` (the 80-bit versions were never selected) | the runtime's `DOUBLE` versions on the value converted to `DOUBLE` |
 //! | `STR$`/`PRINT` of `_FLOAT` | `qbs_str` of the value converted to `DOUBLE` | `qb-runtime` `numfmt::str_f80` |
-//!
-//! The double functions use the platform `libm` through Rust `f64` methods; on
-//! Windows that is the same system math library the legacy build linked.
 
 use crate::libm::{ceill, expl, floorl, powl};
 use crate::{Round, F80};
@@ -78,50 +74,6 @@ pub fn qbr(x: F80) -> i64 {
     x.to_i64(Round::Nearest)
 }
 
-fn via_f64(x: F80, f: fn(f64) -> f64) -> F80 {
-    F80::from_f64(f(x.to_f64()))
-}
-
-pub fn sin(x: F80) -> F80 {
-    via_f64(x, f64::sin)
-}
-
-pub fn cos(x: F80) -> F80 {
-    via_f64(x, f64::cos)
-}
-
-pub fn tan(x: F80) -> F80 {
-    via_f64(x, f64::tan)
-}
-
-pub fn atn(x: F80) -> F80 {
-    via_f64(x, f64::atan)
-}
-
-/// `func_log(double)`.
-///
-/// # Errors
-/// 5 for values `<= 0`.
-pub fn log(x: F80) -> Result<F80, i32> {
-    let v = x.to_f64();
-    if v <= 0.0 {
-        return Err(ERR_ILLEGAL_FUNCTION_CALL);
-    }
-    Ok(F80::from_f64(v.ln()))
-}
-
-/// `func_sqr(double)`.
-///
-/// # Errors
-/// 5 for negative values.
-pub fn sqr(x: F80) -> Result<F80, i32> {
-    let v = x.to_f64();
-    if v < 0.0 {
-        return Err(ERR_ILLEGAL_FUNCTION_CALL);
-    }
-    Ok(F80::from_f64(v.sqrt()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,9 +90,6 @@ mod tests {
         assert_eq!(pow2(f(-8.0), f(0.5)), Err(5));
         assert_eq!(pow2(f(-2.0), f(3.0)), Ok(f(-8.0)));
         assert_eq!(pow2(f(-2.0), F80::NAN), Err(5));
-        assert_eq!(log(f(0.0)), Err(5));
-        assert_eq!(sqr(f(-1.0)), Err(5));
-        assert_eq!(sqr(f(16.0)), Ok(f(4.0)));
     }
 
     #[test]

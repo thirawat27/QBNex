@@ -10,3 +10,7 @@ publish = false
 [lib]
 name = "qb_payload"
 path = "src/lib.rs"
+
+[dependencies]
+# the id of a runner build (its cache name, checked when it is unpacked)
+sha2 = "0.11.1"

@@ -347,6 +347,18 @@ pub unsafe fn memfill(blk: &MemBlock, doff: isize, dbytes: isize, src: *const u8
     if !in_range(blk, doff, dbytes) {
         return 300;
     }
+    if blk.sound != 0 {
+        // the mixer reads a _MEMSOUND block while the program writes it: byte by
+        // byte with atomic stores, the pattern repeated as memfill_nochecks does
+        let n = sbytes.max(1) as usize;
+        // SAFETY: src is readable for the pattern (caller contract).
+        let pat = unsafe { std::slice::from_raw_parts(src, n) };
+        for d in 0..dbytes as usize {
+            // SAFETY: the range was checked against the live block.
+            unsafe { qb_audio::decode::store_relaxed((doff as *mut u8).add(d), &pat[d % n..d % n + 1]) };
+        }
+        return 0;
+    }
     // SAFETY: range checked against the block.
     unsafe { memfill_nochecks(doff, dbytes, src, sbytes) };
     0
@@ -387,8 +399,15 @@ pub unsafe fn memcopy(s: &MemBlock, soff: isize, bytes: isize, d: &MemBlock, dof
         }
         return 303;
     }
-    // SAFETY: both ranges checked against live blocks.
-    unsafe { std::ptr::copy(soff as *const u8, doff as *mut u8, bytes as usize) };
+    // SAFETY: both ranges checked against live blocks; a _MEMSOUND block on either
+    // side is read by the mixer meanwhile, so it is copied with atomic accesses.
+    unsafe {
+        if s.sound != 0 || d.sound != 0 {
+            qb_audio::decode::copy_relaxed(soff as *const u8, doff as *mut u8, bytes as usize);
+        } else {
+            std::ptr::copy(soff as *const u8, doff as *mut u8, bytes as usize);
+        }
+    }
     0
 }
 
@@ -498,6 +517,30 @@ mod tests {
         assert_eq!((n.offset, n.size, n.type_, e), (0, 0, MEMNEW_TYPE, 5));
         let (x, e) = memnew(10, true);
         assert_eq!((x.offset, x.size, x.type_, e), (0, 0, 0, 0));
+    }
+
+    /// A block marked as `_MEMSOUND` takes the atomic path of _MEMFILL and
+    /// _MEMCOPY, with the same bytes as the plain path.
+    #[test]
+    fn sound_blocks_fill_and_copy_like_others() {
+        let (mut s, _) = memnew(10, false);
+        let (mut d, _) = memnew(10, false);
+        unsafe {
+            for sound in [0, 1] {
+                (s.sound, d.sound) = (sound, sound);
+                assert_eq!(memfill(&s, s.offset, 10, b"abc".as_ptr(), 3), 0);
+                assert_eq!(bytes_of(&s), b"abcabcabca");
+                assert_eq!(memcopy(&s, s.offset + 1, 6, &d, d.offset + 2), 0);
+                assert_eq!(&bytes_of(&d)[2..8], b"bcabca");
+                // overlapping, within one block
+                assert_eq!(memcopy(&s, s.offset, 8, &s, s.offset + 2), 0);
+                assert_eq!(bytes_of(&s), b"ababcabcab");
+                assert_eq!(memfill(&d, d.offset, 10, [0u8].as_ptr(), 1), 0);
+            }
+            (s.sound, d.sound) = (0, 0);
+            memfree(&mut s);
+            memfree(&mut d);
+        }
     }
 
     #[test]

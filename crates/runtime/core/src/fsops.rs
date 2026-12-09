@@ -230,7 +230,9 @@ pub fn files(spec: Option<&[u8]>) -> (i32, Vec<Vec<u8>>) {
     use crate::win32::*;
     let mut strz: Vec<u8> = spec.map(|s| s.to_vec()).unwrap_or_default();
     strz.push(0);
-    let add_star = strz.len() < 2 || strz[strz.len() - 2] == b'\\';
+    // a folder ends in `\` or `/` (both separate folders here, as in Linux and macOS
+    // FILES); with `/` alone the folder itself was searched for, so "sub/" was not found
+    let add_star = strz.len() < 2 || matches!(strz[strz.len() - 2], b'\\' | b'/');
     if add_star {
         let last = strz.len() - 1;
         strz[last] = b'*';
@@ -477,6 +479,12 @@ mod tests {
         assert!(lines.last().unwrap().ends_with(b" Bytes free"));
         let (e, lines) = files(Some(&p(&d, "*.none")));
         assert_eq!((e, lines.len()), (53, 1));
+        // a folder written with `/`, as Linux and macOS accept it, lists the folder too
+        let mut spec = p(&d, "");
+        spec.push(b'/');
+        let (e, lines) = files(Some(&spec));
+        assert_eq!(e, 0, "{:?}", lines);
+        assert!(lines.contains(&b"AB      .TXT      ".to_vec()), "{:?}", lines);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

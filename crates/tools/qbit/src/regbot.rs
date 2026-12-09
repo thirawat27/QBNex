@@ -25,8 +25,8 @@ use crate::range::{parse_version, precedence};
 use crate::registry::{self, FileJson, INDEX_DIR, IndexFile, PACKAGES_FILE, SOURCES_DIR};
 use crate::store;
 
-/// The largest package zip the bot downloads.
-const MAX_ZIP: u64 = 1 << 30;
+/// The largest package zip the bot downloads (to a file): the cap every download shares.
+const MAX_ZIP: u64 = qb_net::DOWNLOAD_CAP;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -71,20 +71,42 @@ impl Report {
             .collect()
     }
 
-    /// The report as a pull-request comment.
+    /// The report as a pull-request comment. The lines hold what a pull request and the
+    /// package's repository chose (names, asset names, a package.toml's text), so every
+    /// character Markdown or HTML gives a meaning is escaped: no link, image, mention,
+    /// heading or tag can be planted in the bot's comment.
     pub fn markdown(&self, title: &str) -> String {
         let verdict = if self.has_errors() { format!("**{} problem(s) found.**", self.errors()) } else { "**All checks passed.**".to_string() };
-        let mut out = format!("### {title}\n\n{verdict}\n\n");
+        let mut out = format!("### {}\n\n{verdict}\n\n", md_escape(title));
         for (l, s) in &self.items {
             let tag = match l {
                 Level::Ok => "ok",
                 Level::Warn => "warning",
                 Level::Error => "**error**",
             };
-            out += &format!("- {tag}: {}\n", s.replace('\n', " "));
+            out += &format!("- {tag}: {}\n", md_escape(s));
         }
         out
     }
+}
+
+/// `s` as plain text in Markdown: on one line, control characters dropped, and each ASCII
+/// punctuation character Markdown or HTML reads (`@` and `:` included, against mentions
+/// and autolinks) escaped with a backslash.
+pub fn md_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\n' | '\r' | '\t' => out.push(' '),
+            c if c.is_control() => {}
+            c if c.is_ascii_punctuation() => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// `sources/<name>.txt`: the package name (from the file name) and `owner/repo`.
@@ -103,10 +125,6 @@ pub fn read_source(path: &Path) -> Result<(String, String), String> {
     Ok((name.to_string(), repo))
 }
 
-/// The version of a release tag: `v1.2.0` or `1.2.0`.
-pub fn tag_version(tag: &str) -> Option<Version> {
-    parse_version(tag).ok()
-}
 
 /// What an asset of a package's release is: `Some(Ok(platform))` for
 /// `<name>-<version>-<platform>.zip`, `Some(Err(why))` for a zip of this package that is
@@ -278,7 +296,7 @@ pub fn check(source_file: &Path, http: &dyn Http) -> Report {
     };
     let mut good = 0;
     for rel in &releases {
-        let Some(version) = tag_version(&rel.tag) else {
+        let Some(version) = parse_version(&rel.tag).ok() else {
             if rel.assets.iter().any(|a| a.name.starts_with(&format!("{name}-"))) {
                 r.warn(format!("the release tag {} is not a version (use v1.2.3); its assets are skipped", rel.tag));
             }
@@ -417,7 +435,7 @@ pub fn refresh(registry: &Path, only: Option<&str>, http: &dyn Http, deep: bool)
         };
         let mut new_here: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for rel in &releases {
-            let Some(version) = tag_version(&rel.tag) else { continue };
+            let Some(version) = parse_version(&rel.tag).ok() else { continue };
             for asset in &rel.assets {
                 let plat = match asset_platform(&name, &version, &asset.name) {
                     None => continue,
@@ -487,7 +505,7 @@ fn is_release_asset(url: &str, repo: &str, name: &str, version: &str, plat: &str
     let Some(rest) = url.strip_prefix("https://github.com/") else { return false };
     let Some((owner_repo, rest)) = rest.split_at_checked(repo.len()) else { return false };
     let Some((tag, file)) = rest.strip_prefix("/releases/download/").and_then(|r| r.split_once('/')) else { return false };
-    owner_repo.eq_ignore_ascii_case(repo) && file == format!("{name}-{version}-{plat}.zip") && tag_version(tag).is_some_and(|v| v.to_string() == version)
+    owner_repo.eq_ignore_ascii_case(repo) && file == format!("{name}-{version}-{plat}.zip") && parse_version(tag).is_ok_and(|v| v.to_string() == version)
 }
 
 /// `qbit registry verify`: the whole registry is well formed; with `deep` (an Http
@@ -651,8 +669,23 @@ mod tests {
         assert!(matches!(asset_platform("ai", &v, "ai-1.2.0-windows-x86.zip"), Some(Err(_))));
         assert_eq!(asset_platform("ai", &v, "ai-tools-1.2.0-any.zip"), None, "another package's zip");
         assert_eq!(asset_platform("ai", &v, "SHA256SUMS.txt"), None);
-        assert_eq!(tag_version("v1.2.0"), Some(v));
-        assert_eq!(tag_version("nightly"), None);
+        assert_eq!(parse_version("v1.2.0").ok(), Some(v));
+        assert!(parse_version("nightly").is_err());
+    }
+
+    #[test]
+    fn report_lines_cannot_plant_markdown() {
+        let mut r = Report::default();
+        r.error("x](https://evil.example) ![i](u) <img src=x> @owner `code` # head\nline2\u{1b}[31m");
+        let md = r.markdown("check [t](u)");
+        assert!(md.starts_with("### check \\[t\\]\\(u\\)\n"), "{md}");
+        let line = md.lines().find(|l| l.starts_with("- **error**: ")).unwrap();
+        for raw in ["](", " <img", " @owner", " `code`", "![", " # head"] {
+            assert!(!line.contains(raw), "{raw} stays plain text: {line}");
+        }
+        assert!(line.contains("line2"), "a line end becomes a space: {line}");
+        assert!(!md.contains('\u{1b}'), "control characters are dropped");
+        assert_eq!(md_escape("a-b_c"), "a\\-b\\_c");
     }
 
     #[test]

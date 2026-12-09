@@ -20,8 +20,13 @@ struct Block {
 /// generated a block at a time, and the frames queued behind it.
 enum Later {
     Note(Box<NoteGen>),
-    Frames(Vec<i16>),
+    /// 16-bit frames and how many of them were moved into blocks already.
+    Frames(Vec<i16>, usize),
 }
+
+/// A push of more frames than this many blocks is kept as 16-bit frames and
+/// turned into blocks as it plays (half the memory of the blocks).
+const LATER_BLOCKS: usize = 16;
 
 pub struct RawQueue {
     block_frames: usize,
@@ -37,13 +42,15 @@ pub struct RawQueue {
     pushed: u64,
     /// Frame positions (counted like `pushed`) where PLAY notes end.
     note_ends: VecDeque<u64>,
+    /// Frames of `queued` that long notes generate as they play (not held in memory).
+    note_frames: usize,
     pub volume: f32,
     pub pan: f32,
 }
 
 impl RawQueue {
     pub fn new(rate: u32) -> Self {
-        RawQueue { block_frames: ((rate >> 4) as usize).max(1), blocks: VecDeque::new(), later: VecDeque::new(), scratch: Vec::new(), read: 0, queued: 0, pushed: 0, note_ends: VecDeque::new(), volume: 1.0, pan: 0.0 }
+        RawQueue { block_frames: ((rate >> 4) as usize).max(1), blocks: VecDeque::new(), later: VecDeque::new(), scratch: Vec::new(), read: 0, queued: 0, pushed: 0, note_ends: VecDeque::new(), note_frames: 0, volume: 1.0, pan: 0.0 }
     }
 
     pub fn block_frames(&self) -> usize {
@@ -87,20 +94,27 @@ impl RawQueue {
     /// Pushes 16-bit stereo frames (legacy `SendWaveformToQueue`) and forces
     /// the last block so a short sound plays without waiting for more data.
     pub fn push_i16(&mut self, frames: &[i16]) {
-        if !self.later.is_empty() {
-            let n = frames.len() / 2;
-            if n == 0 {
-                return;
+        if self.later.is_empty() && frames.len() <= LATER_BLOCKS * self.block_frames * 2 {
+            for f in frames.as_chunks::<2>().0 {
+                self.push(f[0] as f32 / 32768.0, f[1] as f32 / 32768.0);
             }
-            self.later.push_back(Later::Frames(frames[..n * 2].to_vec()));
-            self.queued += n;
-            self.pushed += n as u64;
+            self.force_last();
+        } else {
+            self.push_i16_vec(frames[..frames.len() / 2 * 2].to_vec());
+        }
+    }
+
+    /// [`Self::push_i16`] of frames the caller gives away: they stay 16-bit
+    /// until they play, after what is queued already.
+    pub fn push_i16_vec(&mut self, mut frames: Vec<i16>) {
+        let n = frames.len() / 2;
+        if n == 0 {
             return;
         }
-        for f in frames.as_chunks::<2>().0 {
-            self.push(f[0] as f32 / 32768.0, f[1] as f32 / 32768.0);
-        }
-        self.force_last();
+        frames.truncate(n * 2);
+        self.later.push_back(Later::Frames(frames, 0));
+        self.queued += n;
+        self.pushed += n as u64;
     }
 
     /// Queues a long note: it is generated a block at a time as it plays.
@@ -109,6 +123,12 @@ impl RawQueue {
         self.later.push_back(Later::Note(Box::new(note)));
         self.queued += n;
         self.pushed += n as u64;
+        self.note_frames += n;
+    }
+
+    /// Frames queued and held in memory (long notes are generated as they play).
+    pub fn held_frames(&self) -> usize {
+        self.queued - self.note_frames
     }
 
     /// The blocks ran out: the next block comes from `later`.
@@ -118,6 +138,7 @@ impl RawQueue {
             Later::Note(g) => {
                 self.scratch.resize(self.block_frames * 2, 0);
                 let n = g.fill(&mut self.scratch);
+                self.note_frames = self.note_frames.saturating_sub(n);
                 if g.remaining() == 0 {
                     self.later.pop_front();
                 }
@@ -127,10 +148,27 @@ impl RawQueue {
                 }
                 self.scratch = scratch;
             }
-            Later::Frames(_) => {
-                let Some(Later::Frames(v)) = self.later.pop_front() else { return };
-                for f in v.as_chunks::<2>().0 {
-                    self.push_block(f[0] as f32 / 32768.0, f[1] as f32 / 32768.0);
+            Later::Frames(v, done) => {
+                let end = (*done + self.block_frames).min(v.len() / 2);
+                for f in v[*done * 2..end * 2].as_chunks::<2>().0 {
+                    let (l, r) = (f[0] as f32 / 32768.0, f[1] as f32 / 32768.0);
+                    // push_block without borrowing `self` twice
+                    match self.blocks.back_mut() {
+                        Some(b) if b.samples.len() < self.block_frames * 2 => {
+                            b.samples.push(l);
+                            b.samples.push(r);
+                        }
+                        _ => {
+                            let mut samples = Vec::with_capacity(self.block_frames * 2);
+                            samples.push(l);
+                            samples.push(r);
+                            self.blocks.push_back(Block { samples, force: false });
+                        }
+                    }
+                }
+                *done = end;
+                if end * 2 >= v.len() {
+                    self.later.pop_front();
                 }
             }
         }
@@ -246,6 +284,39 @@ mod tests {
         assert_eq!(&out[2..2 + 128], &note[..]);
         assert_eq!(out[130], -1000.0 / 32768.0);
         assert_eq!((q.frames_remaining(), q.notes_remaining()), (0, 0));
+    }
+
+    /// A long push is held as 16-bit frames and turned into blocks as it
+    /// plays, in order with what was pushed before and after it.
+    #[test]
+    fn long_pushes_stay_16_bit_until_they_play() {
+        let mut q = RawQueue::new(160); // 10 frames per block
+        q.push_i16(&[100, 100]);
+        let long: Vec<i16> = (0..2 * 500).map(|k| (k / 2) as i16).collect();
+        q.push_i16(&long);
+        q.push_i16_vec(vec![-7, -7, 1]);
+        assert_eq!(q.block_count(), 1);
+        assert_eq!((q.frames_remaining(), q.held_frames()), (502, 502));
+        let out = q.drain(10_000);
+        assert_eq!(out.len(), 2 * 502);
+        assert_eq!(out[0], 100.0 / 32768.0);
+        for k in 0..500 {
+            assert_eq!(out[2 + 2 * k], k as f32 / 32768.0);
+        }
+        assert_eq!(out[2 * 501], -7.0 / 32768.0);
+        assert_eq!(q.frames_remaining(), 0);
+    }
+
+    /// Frames a long note generates as it plays are not counted as held.
+    #[test]
+    fn notes_are_not_held_frames() {
+        use crate::synth::{LegacyRand, NoteGen, Voice};
+        let mut q = RawQueue::new(160);
+        q.push_i16(&[0; 8]);
+        q.push_note(NoteGen::new(Voice::default(), LegacyRand::default(), 160, 50.0, 0.4, 1.0));
+        assert_eq!((q.frames_remaining(), q.held_frames()), (4 + 64, 4));
+        q.drain(1000);
+        assert_eq!((q.frames_remaining(), q.held_frames()), (0, 0));
     }
 
     #[test]

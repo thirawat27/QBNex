@@ -33,9 +33,14 @@ pub use ctx::{status, ChainRec, Ctx};
 impl Compiled {
     /// Runs function `func` on `frame`, entered at `entry` (`mir::ENTRY_CALL` or a block pc).
     ///
+    /// Only the differential tests (`tests/`) enter code this way; the runner
+    /// calls the function pointers (`Compiled::fns`) itself. Integration tests see
+    /// the library as any user does, so this cannot be `cfg(test)`.
+    ///
     /// # Safety
     /// `frame` must hold the function's slots, `ctx.globals` the module's
     /// globals, and slot contents must be valid for their types (handles/pointers).
+    #[doc(hidden)]
     pub unsafe fn run(&self, ctx: &mut Ctx, func: mir::FuncId, frame: *mut u64, entry: u32) -> u32 {
         // SAFETY: caller contract.
         unsafe { (self.fns[func as usize])(ctx, frame, entry) }

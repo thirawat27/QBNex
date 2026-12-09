@@ -13,7 +13,9 @@
 '   PRINT Json_Stringify(o)                 Json_Stringify(o, 2) indents
 '   Json_Free root                           gives a document back
 '
-' Strings are bytes: \uXXXX escapes (with surrogate pairs) become UTF-8.
+' Strings are bytes: \uXXXX escapes (with surrogate pairs) become UTF-8, and
+' Json_Stringify writes a byte that is not valid UTF-8 as U+FFFD (the
+' replacement character). NaN and infinite numbers are written as null.
 ' Parsed numbers are written back exactly as they were. Objects keep member
 ' order; setting a key that is there replaces its value. Adding a value that
 ' already belongs to an array or object adds a copy. Up to 32767 values exist
@@ -61,12 +63,74 @@ DIM SHARED JsonErrMsg$
 DIM SHARED JsonErrPos&
 DIM SHARED JsonDepth%
 
+' Members of objects are also in a hash table on (object, name), so a member is
+' found without walking the members before it: JsonMemberHead% heads the chains,
+' JsonMemberNext% links them (per value).
+CONST JSON_MEMBER_MASK = 8191
+DIM SHARED JsonMemberHead%()
+DIM SHARED JsonMemberNext%()
+DIM SHARED JsonMembersReady AS _BYTE
+
+' The element an index reached last: reading an array in order (items[0],
+' items[1], ...) walks one step from there instead of from the first element.
+' Any change to the children of a value forgets it.
+DIM SHARED JsonCursorParent%
+DIM SHARED JsonCursorIndex%
+DIM SHARED JsonCursorChild%
+
 
 ' Gives every JSON value back (every handle is then invalid).
 SUB Json_FreeAll ()
     JsonValuePoolSize% = 0
     JsonFreeValue% = 0
+    JsonCursorParent% = 0
+    IF JsonMembersReady THEN REDIM JsonMemberHead%(0 TO JSON_MEMBER_MASK)
 END SUB
+
+' Chain of the member memberName of object objectIndex.
+FUNCTION JsonMemberChain% (objectIndex AS INTEGER, memberName AS STRING)
+    DIM v&, i&
+    v& = objectIndex
+    FOR i& = 1 TO LEN(memberName)
+        v& = (v& * 31 + ASC(memberName, i&)) AND &HFFFFFF
+    NEXT
+    JsonMemberChain% = v& AND JSON_MEMBER_MASK
+END FUNCTION
+
+' Enters child c (its key and parent object already set) in the member table.
+SUB JsonMemberAdd (c AS INTEGER)
+    DIM b%
+    IF NOT JsonMembersReady THEN
+        REDIM JsonMemberHead%(0 TO JSON_MEMBER_MASK)
+        JsonMembersReady = -1
+    END IF
+    b% = JsonMemberChain%(JsonParent%(c), JsonKey$(c))
+    JsonMemberNext%(c) = JsonMemberHead%(b%)
+    JsonMemberHead%(b%) = c
+END SUB
+
+' Takes child c of an object out of the member table.
+SUB JsonMemberDrop (c AS INTEGER)
+    DIM b%, s%, prev%
+    IF NOT JsonMembersReady THEN EXIT SUB
+    b% = JsonMemberChain%(JsonParent%(c), JsonKey$(c))
+    s% = JsonMemberHead%(b%)
+    DO WHILE s% > 0
+        IF s% = c THEN
+            IF prev% > 0 THEN JsonMemberNext%(prev%) = JsonMemberNext%(s%) ELSE JsonMemberHead%(b%) = JsonMemberNext%(s%)
+            EXIT SUB
+        END IF
+        prev% = s%
+        s% = JsonMemberNext%(s%)
+    LOOP
+END SUB
+
+' True when value c is a member of an object (so it is in the member table).
+FUNCTION JsonIsMember% (c AS INTEGER)
+    DIM p%
+    p% = JsonParent%(c)
+    IF p% >= 1 AND p% <= JsonValuePoolSize% THEN JsonIsMember% = (JsonValueType%(p%) = JSON_TYPE_OBJECT)
+END FUNCTION
 
 FUNCTION JsonAllocValue% ()
     DIM n%, c&
@@ -90,6 +154,7 @@ FUNCTION JsonAllocValue% ()
             REDIM _PRESERVE JsonLastChild%(1 TO c&)
             REDIM _PRESERVE JsonNextSibling%(1 TO c&)
             REDIM _PRESERVE JsonChildCount%(1 TO c&)
+            REDIM _PRESERVE JsonMemberNext%(1 TO c&)
             JsonPoolCapacity% = c&
         END IF
         JsonValuePoolSize% = n%
@@ -112,6 +177,7 @@ FUNCTION JsonAllocValue% ()
     JsonLastChild%(n%) = 0
     JsonNextSibling%(n%) = 0
     JsonChildCount%(n%) = 0
+    JsonMemberNext%(n%) = 0
     JsonAllocValue% = n%
 END FUNCTION
 
@@ -126,6 +192,7 @@ SUB Json_Free (valueIndex AS INTEGER)
     DIM p%, c%, prev%
     IF NOT JsonValid%(valueIndex) THEN EXIT SUB
     p% = JsonParent%(valueIndex)
+    JsonCursorParent% = 0
     IF JsonValid%(p%) THEN
         c% = JsonFirstChild%(p%)
         DO WHILE c% > 0
@@ -154,6 +221,8 @@ SUB JsonFreeTree (valueIndex AS INTEGER)
 END SUB
 
 SUB JsonFreeOne (valueIndex AS INTEGER)
+    IF JsonIsMember%(valueIndex) THEN JsonMemberDrop valueIndex
+    JsonCursorParent% = 0
     JsonValueType%(valueIndex) = JSON_TYPE_FREE
     JsonStrValue$(valueIndex) = ""
     JsonKey$(valueIndex) = ""
@@ -246,6 +315,7 @@ SUB JsonLinkChild (parentIndex AS INTEGER, childIndex AS INTEGER)
     END IF
     JsonLastChild%(parentIndex) = childIndex
     JsonChildCount%(parentIndex) = JsonChildCount%(parentIndex) + 1
+    IF JsonValueType%(parentIndex) = JSON_TYPE_OBJECT THEN JsonMemberAdd childIndex
 END SUB
 
 ' A child that is free to link: the value itself, or a copy when it already
@@ -288,43 +358,45 @@ SUB JsonObjectSet (objectIndex AS INTEGER, memberName AS STRING, valueIndex AS I
     c% = JsonAdoptable%(objectIndex, valueIndex)
     IF c% = 0 THEN EXIT SUB
     JsonKey$(c%) = memberName
-    ' replace an existing member in place
-    p% = 0
-    old% = JsonFirstChild%(objectIndex)
-    DO WHILE old% > 0
-        IF JsonKey$(old%) = memberName THEN
-            JsonParent%(c%) = objectIndex
-            JsonNextSibling%(c%) = JsonNextSibling%(old%)
-            IF p% > 0 THEN JsonNextSibling%(p%) = c% ELSE JsonFirstChild%(objectIndex) = c%
-            IF JsonLastChild%(objectIndex) = old% THEN JsonLastChild%(objectIndex) = c%
-            ' the object owned the value it replaces: give it back, or every update of
-            ' a key would keep one more value until the pool of 32767 runs out
-            JsonFreeTree old%
-            EXIT SUB
-        END IF
-        p% = old%
-        old% = JsonNextSibling%(old%)
-    LOOP
-    JsonLinkChild objectIndex, c%
+    old% = JsonObjectGet%(objectIndex, memberName)
+    IF old% = 0 THEN
+        JsonLinkChild objectIndex, c%
+        EXIT SUB
+    END IF
+    ' replace the existing member in place
+    p% = JsonPrevSibling%(objectIndex, old%)
+    JsonParent%(c%) = objectIndex
+    JsonNextSibling%(c%) = JsonNextSibling%(old%)
+    IF p% > 0 THEN JsonNextSibling%(p%) = c% ELSE JsonFirstChild%(objectIndex) = c%
+    IF JsonLastChild%(objectIndex) = old% THEN JsonLastChild%(objectIndex) = c%
+    JsonMemberAdd c%
+    JsonCursorParent% = 0
+    ' the object owned the value it replaces: give it back, or every update of
+    ' a key would keep one more value until the pool of 32767 runs out
+    JsonFreeTree old%
 END SUB
+
+' The child before child c of v (0 when c is the first).
+FUNCTION JsonPrevSibling% (v AS INTEGER, c AS INTEGER)
+    DIM s%, p%
+    s% = JsonFirstChild%(v)
+    DO WHILE s% > 0 AND s% <> c
+        p% = s%
+        s% = JsonNextSibling%(s%)
+    LOOP
+    JsonPrevSibling% = p%
+END FUNCTION
 
 SUB JsonObjectRemove (objectIndex AS INTEGER, memberName AS STRING)
     DIM p%, c%
-    IF NOT JsonValid%(objectIndex) THEN EXIT SUB
-    IF JsonValueType%(objectIndex) <> JSON_TYPE_OBJECT THEN EXIT SUB
-    c% = JsonFirstChild%(objectIndex)
-    DO WHILE c% > 0
-        IF JsonKey$(c%) = memberName THEN
-            IF p% > 0 THEN JsonNextSibling%(p%) = JsonNextSibling%(c%) ELSE JsonFirstChild%(objectIndex) = JsonNextSibling%(c%)
-            IF JsonLastChild%(objectIndex) = c% THEN JsonLastChild%(objectIndex) = p%
-            JsonChildCount%(objectIndex) = JsonChildCount%(objectIndex) - 1
-            ' the removed value (and all in it) is given back, as Json_Free does
-            JsonFreeTree c%
-            EXIT SUB
-        END IF
-        p% = c%
-        c% = JsonNextSibling%(c%)
-    LOOP
+    c% = JsonObjectGet%(objectIndex, memberName)
+    IF c% = 0 THEN EXIT SUB
+    p% = JsonPrevSibling%(objectIndex, c%)
+    IF p% > 0 THEN JsonNextSibling%(p%) = JsonNextSibling%(c%) ELSE JsonFirstChild%(objectIndex) = JsonNextSibling%(c%)
+    IF JsonLastChild%(objectIndex) = c% THEN JsonLastChild%(objectIndex) = p%
+    JsonChildCount%(objectIndex) = JsonChildCount%(objectIndex) - 1
+    ' the removed value (and all in it) is given back, as Json_Free does
+    JsonFreeTree c%
 END SUB
 
 '------------------------------------------------------------------- queries
@@ -361,11 +433,23 @@ END FUNCTION
 FUNCTION JsonArrayGet% (arrayIndex AS INTEGER, index AS INTEGER)
     DIM c%, i%
     IF NOT JsonValid%(arrayIndex) OR index < 0 THEN EXIT FUNCTION
-    c% = JsonFirstChild%(arrayIndex)
+    IF index >= JsonChildCount%(arrayIndex) THEN EXIT FUNCTION
+    IF JsonCursorParent% = arrayIndex AND JsonCursorIndex% <= index THEN
+        'on from the element reached last (a loop over the array steps once per element)
+        c% = JsonCursorChild%
+        i% = JsonCursorIndex%
+    ELSE
+        c% = JsonFirstChild%(arrayIndex)
+    END IF
     DO WHILE c% > 0 AND i% < index
         c% = JsonNextSibling%(c%)
         i% = i% + 1
     LOOP
+    IF c% > 0 THEN
+        JsonCursorParent% = arrayIndex
+        JsonCursorIndex% = i%
+        JsonCursorChild% = c%
+    END IF
     JsonArrayGet% = c%
 END FUNCTION
 
@@ -373,13 +457,16 @@ FUNCTION JsonObjectGet% (objectIndex AS INTEGER, memberName AS STRING)
     DIM c%
     IF NOT JsonValid%(objectIndex) THEN EXIT FUNCTION
     IF JsonValueType%(objectIndex) <> JSON_TYPE_OBJECT THEN EXIT FUNCTION
-    c% = JsonFirstChild%(objectIndex)
+    IF NOT JsonMembersReady THEN EXIT FUNCTION
+    c% = JsonMemberHead%(JsonMemberChain%(objectIndex, memberName))
     DO WHILE c% > 0
-        IF JsonKey$(c%) = memberName THEN
-            JsonObjectGet% = c%
-            EXIT FUNCTION
+        IF JsonParent%(c%) = objectIndex THEN
+            IF JsonKey$(c%) = memberName THEN
+                JsonObjectGet% = c%
+                EXIT FUNCTION
+            END IF
         END IF
-        c% = JsonNextSibling%(c%)
+        c% = JsonMemberNext%(c%)
     LOOP
 END FUNCTION
 
@@ -413,8 +500,8 @@ END FUNCTION
 ' JSON text for a DOUBLE: STR$ digits with a leading 0 and an E exponent.
 FUNCTION JsonNumberText$ (value AS DOUBLE)
     DIM s$, p%
-    IF value <> value THEN
-        JsonNumberText$ = "null" ' NaN has no JSON form
+    IF value <> value OR value - value <> 0 THEN
+        JsonNumberText$ = "null" ' NaN and the infinities have no JSON form (inf - inf is NaN)
         EXIT FUNCTION
     END IF
     s$ = LTRIM$(STR$(value))
@@ -472,9 +559,14 @@ FUNCTION JsonStringifyValue$ (valueIndex AS INTEGER, indent AS INTEGER)
     JsonStringifyValue$ = r$
 END FUNCTION
 
+' A string as the text between the quotes of a JSON string. JSON text is UTF-8:
+' a valid UTF-8 sequence is copied, and every byte that is not part of one is
+' written as the escape \ufffd (U+FFFD, the replacement character), as Python's
+' errors="replace" does, so the output is always valid JSON.
 FUNCTION JsonEscapeString$ (s AS STRING)
-    DIM i&, c%, r$
-    FOR i& = 1 TO LEN(s)
+    DIM i&, c%, r$, n%
+    i& = 1
+    DO WHILE i& <= LEN(s)
         c% = ASC(s, i&)
         SELECT CASE c%
             CASE 34: r$ = r$ + "\" + CHR$(34)
@@ -485,10 +577,45 @@ FUNCTION JsonEscapeString$ (s AS STRING)
             CASE 12: r$ = r$ + "\f"
             CASE 13: r$ = r$ + "\r"
             CASE IS < 32: r$ = r$ + "\u00" + RIGHT$("0" + LCASE$(HEX$(c%)), 2)
-            CASE ELSE: r$ = r$ + CHR$(c%)
+            CASE IS < 128: r$ = r$ + CHR$(c%)
+            CASE ELSE
+                n% = JsonUtf8Len%(s, i&)
+                IF n% THEN
+                    r$ = r$ + MID$(s, i&, n%)
+                    i& = i& + n% - 1
+                ELSE
+                    r$ = r$ + "\ufffd"
+                END IF
         END SELECT
-    NEXT
+        i& = i& + 1
+    LOOP
     JsonEscapeString$ = r$
+END FUNCTION
+
+' Length of the valid UTF-8 sequence that starts at byte i of s (lead byte >= 128);
+' 0 when it is not one (a stray continuation byte, an overlong form, a surrogate,
+' a code point past U+10FFFF or a sequence cut short).
+FUNCTION JsonUtf8Len% (s AS STRING, i AS LONG)
+    DIM c%, n%, k%, lo%, hi%, b%
+    c% = ASC(s, i)
+    lo% = 128: hi% = 191
+    SELECT CASE c%
+        CASE 194 TO 223: n% = 2
+        CASE 224: n% = 3: lo% = 160
+        CASE 225 TO 236, 238, 239: n% = 3
+        CASE 237: n% = 3: hi% = 159
+        CASE 240: n% = 4: lo% = 144
+        CASE 241 TO 243: n% = 4
+        CASE 244: n% = 4: hi% = 143
+        CASE ELSE: EXIT FUNCTION
+    END SELECT
+    IF i + n% - 1 > LEN(s) THEN EXIT FUNCTION
+    FOR k% = 1 TO n% - 1
+        b% = ASC(s, i + k%)
+        IF k% > 1 THEN lo% = 128: hi% = 191
+        IF b% < lo% OR b% > hi% THEN EXIT FUNCTION
+    NEXT
+    JsonUtf8Len% = n%
 END FUNCTION
 
 FUNCTION JsonNewLine$ ()

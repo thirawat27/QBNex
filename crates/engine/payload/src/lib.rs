@@ -231,14 +231,15 @@ pub fn runner_trailer(packed_len: u64, runner_len: u64, id: u64, filter: Filter)
     t
 }
 
-/// FNV-1a over the runner's bytes: the cache name of one runner build.
+/// The first 64 bits of the SHA-256 of the runner's bytes: the cache name of one
+/// runner build, and the check of the runner unpacked from a program. (A weak
+/// hash let two builds share one cache name, and a damaged unpack pass.)
 pub fn runner_id(runner: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in runner {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
+    use sha2::Digest;
+    let d = sha2::Sha256::digest(runner);
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&d[..8]);
+    u64::from_le_bytes(b)
 }
 
 /// Windows subsystem values of the PE optional header.
@@ -272,6 +273,13 @@ pub fn set_pe_subsystem(exe: &mut [u8], subsystem: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The runner id is the start of the SHA-256 of its bytes (FIPS 180-2 "abc").
+    #[test]
+    fn runner_id_is_sha256() {
+        assert_eq!(runner_id(b"abc"), u64::from_le_bytes([0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea]));
+        assert_ne!(runner_id(b"abc"), runner_id(b"abd"));
+    }
 
     fn with(front: &[u8], body: &[&[u8]], fields: &[u64], magic: &[u8; 8]) -> Vec<u8> {
         let mut v = front.to_vec();

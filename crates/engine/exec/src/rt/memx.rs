@@ -112,7 +112,11 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 // SAFETY: memget checks the range.
                 let (q, err) = unsafe { mem::memget(&b, i(1) as isize, s.len() as isize) };
                 chk(err)?;
-                if !s.is_empty() {
+                if b.sound != 0 {
+                    // the mixer reads a _MEMSOUND block meanwhile: atomic stores
+                    // SAFETY: memget checked the range against the live block.
+                    unsafe { qb_audio::decode::store_relaxed(q.cast::<u8>(), &s) };
+                } else if !s.is_empty() {
                     vm.bytes(q as u64, s.len())?.copy_from_slice(&s);
                 }
             }
@@ -124,7 +128,15 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 let (q, err) = unsafe { mem::memget(&b, i(1) as isize, n as isize) };
                 chk(err)?;
                 if n > 0 {
-                    let s = vm.bytes(q as u64, n)?.to_vec();
+                    let s = if b.sound != 0 {
+                        // the mixer may write a _MEMSOUND block meanwhile: atomic loads
+                        let mut s = vec![0u8; n];
+                        // SAFETY: memget checked the range against the live block.
+                        unsafe { qb_audio::decode::load_relaxed(q.cast::<u8>(), &mut s) };
+                        s
+                    } else {
+                        vm.bytes(q as u64, n)?.to_vec()
+                    };
                     vm.store_str(p(2), &s)?;
                 }
             }

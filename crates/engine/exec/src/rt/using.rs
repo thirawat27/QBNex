@@ -74,7 +74,7 @@ pub(crate) fn using<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> R<Option<
 /// PRINT USING text: the screen page when it is the destination (as PRINT), else stdout or the file.
 fn using_out(vm: &mut dyn Host<'_>, ch: i32, out: Vec<u8>) -> R<()> {
     if ch == 0 && screen_out(vm)
-        && let Some(r) = super::display::call(vm, "SCREENPRINT", &[V::S(out.clone())]) {
+        && let Some(r) = super::display::call_id(vm, "SCREENPRINT", super::ids::SCREENPRINT, &[V::S(out.clone())]) {
             return r.map(|_| ());
         }
     vm.rt().write(ch, &out)

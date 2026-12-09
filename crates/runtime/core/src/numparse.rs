@@ -1,7 +1,7 @@
 //! READ/DATA and the "universal number representation".
 //!
 //! QB64's `n_inputnumberfromdata`, `n_float`, `n_int64`, `n_uint64`,
-//! `n_roundincrement`, `sub_read_string`, `func_read_float`,
+//! `n_roundincrement`, `func_read_float`,
 //! `func_read_int64`, `func_read_uint64` and the conversion half of
 //! `func_file_input_float/int64/uint64`.
 //!
@@ -13,6 +13,7 @@
 
 use crate::error::code;
 pub use crate::fileio::NumRepr;
+use crate::fileio::{DecimalScan, Scan};
 use crate::round::{f80_from_f64, qbr};
 
 /// `ISFLOAT` / `ISUNSIGNED` type flags (as in the legacy runtime).
@@ -59,14 +60,7 @@ fn is_type_suffix(c: u8) -> bool {
 /// The offset is left where the legacy parser left it; callers restore it.
 pub fn number_from_data(data: &[u8], offset: &mut usize, n: &mut NumRepr) -> Result<(), i32> {
     let size = data.len();
-    let mut step = 0;
-    let mut negate_exponent = false;
-    let mut exponent_value: i64 = 0;
-    let mut exponent_digits = 0;
-    n.digits = 0;
-    n.exp = 0;
-    n.neg = 0;
-    n.hex = 0;
+    n.clear();
     if *offset >= size {
         return Err(code::OUT_OF_DATA);
     }
@@ -88,6 +82,7 @@ pub fn number_from_data(data: &[u8], offset: &mut usize, n: &mut NumRepr) -> Res
             b'B' | b'b' => (3, |c| c == b'0' || c == b'1'),
             _ => return Err(code::SYNTAX_ERROR),
         };
+        let mut suffixed = false;
         loop {
             *offset += 1;
             if *offset >= size {
@@ -99,130 +94,45 @@ pub fn number_from_data(data: &[u8], offset: &mut usize, n: &mut NumRepr) -> Res
                 break;
             }
             if valid(c) {
-                if step == 5 {
+                if suffixed {
                     return Err(code::SYNTAX_ERROR);
                 }
-                if n.digits == 256 {
+                if !n.push(c) {
                     return Err(code::OVERFLOW);
                 }
-                n.digit[n.digits as usize] = c;
-                n.digits += 1;
                 n.hex = kind;
                 continue;
             }
-            if is_type_suffix(c) && step <= 5 {
-                step = 5;
+            if is_type_suffix(c) {
+                suffixed = true;
                 continue;
             }
             return Err(code::SYNTAX_ERROR);
         }
-    } else {
-        loop {
-            // readnextchr
-            if c == b',' {
-                *offset += 1;
-                break;
-            }
-            match c {
-                b'-' => {
-                    if step == 0 {
-                        n.neg = 1;
-                        step = 1;
-                    } else if step == 3 {
-                        negate_exponent = true;
-                        step = 4;
-                    } else {
-                        return Err(code::SYNTAX_ERROR);
-                    }
-                }
-                b'+' => {
-                    if step == 0 {
-                        step = 1;
-                    } else if step == 3 {
-                        step = 4;
-                    } else {
-                        return Err(code::SYNTAX_ERROR);
-                    }
-                }
-                b'0'..=b'9' => {
-                    if step == 5 {
-                        return Err(code::SYNTAX_ERROR);
-                    }
-                    if step <= 1 {
-                        step = 1;
-                        if n.digits != 0 || c > b'0' {
-                            if n.digits != 0 {
-                                n.exp += 1;
-                            }
-                            if n.digits == 256 {
-                                return Err(code::OVERFLOW);
-                            }
-                            n.digit[n.digits as usize] = c;
-                            n.digits += 1;
-                        }
-                    }
-                    if step == 2 {
-                        if n.digits == 0 && c == b'0' {
-                            n.exp -= 1;
-                        }
-                        if n.digits != 0 || c > b'0' {
-                            if n.digits == 256 {
-                                return Err(code::OVERFLOW);
-                            }
-                            n.digit[n.digits as usize] = c;
-                            n.digits += 1;
-                        }
-                    }
-                    if step >= 3 {
-                        step = 4;
-                        if exponent_digits != 0 || c > b'0' {
-                            if exponent_digits == 18 {
-                                return Err(code::OVERFLOW);
-                            }
-                            exponent_value = exponent_value * 10 + i64::from(c - b'0');
-                            exponent_digits += 1;
-                        }
-                    }
-                }
-                b'.' => {
-                    if step > 1 {
-                        return Err(code::SYNTAX_ERROR);
-                    }
-                    if n.digits == 0 {
-                        n.exp = -1;
-                    }
-                    step = 2;
-                }
-                b'D' | b'E' | b'd' | b'e' => {
-                    if step > 2 {
-                        return Err(code::SYNTAX_ERROR);
-                    }
-                    step = 3;
-                }
-                _ if is_type_suffix(c) && step <= 5 => step = 5,
-                _ => return Err(code::SYNTAX_ERROR),
-            }
-            // nextchr
+        // `n.exp` and `n.neg` stay 0 for these digits
+        return Ok(());
+    }
+    let mut scan = DecimalScan::default();
+    loop {
+        if c == b',' {
             *offset += 1;
-            if *offset >= size {
-                break;
-            }
-            c = data[*offset];
+            break;
         }
+        match scan.feed(n, c) {
+            Scan::Took => {}
+            Scan::Overflow => return Err(code::OVERFLOW),
+            Scan::NotNumber if is_type_suffix(c) => scan.suffix(),
+            Scan::NotNumber => return Err(code::SYNTAX_ERROR),
+        }
+        *offset += 1;
+        if *offset >= size {
+            break;
+        }
+        c = data[*offset];
     }
-    // gotnumber
-    if negate_exponent {
-        n.exp -= exponent_value;
-    } else {
-        n.exp += exponent_value;
-    }
-    if n.digits == 0 {
-        n.exp = 0;
-        n.neg = 0;
-    }
+    scan.finish(n);
     Ok(())
 }
-
 /// Accumulates hex/oct/bin digits exactly like the legacy loops (wrapping,
 /// unrecognised characters are OR-ed in raw).
 fn radix_value(n: &NumRepr) -> Option<u64> {
@@ -283,8 +193,8 @@ fn round_increment(n: &NumRepr) -> bool {
     false
 }
 
-/// Compares the leading digits against a range limit. `Some(true)` =
-/// overflow, `Some(false)` = below, `None` = equal over the scanned prefix.
+/// Compares the leading digits against a range limit: true when they are above it
+/// (overflow), false when they are below it or equal over the first `scan` digits.
 fn cmp_prefix(digits: &[u8], max: &[u8], scan: usize) -> bool {
     for i in 0..scan.min(digits.len()) {
         if digits[i] > max[i] {
@@ -477,46 +387,6 @@ pub fn read_uint64(data: &[u8], offset: &mut usize) -> Result<u64, i32> {
     read_with(data, offset, n_uint64)
 }
 
-/// `sub_read_string`: READ into a string variable. The string is always
-/// assigned (empty on error); the error is 4 ("Out of DATA"), also for the
-/// malformed `"abc"x` form.
-pub fn read_string(data: &[u8], offset: &mut usize) -> (Vec<u8>, i32) {
-    let size = data.len();
-    let mut s = Vec::new();
-    if *offset >= size {
-        return (s, 4);
-    }
-    let mut inspeechmarks = 0;
-    let mut c = data[*offset];
-    loop {
-        if c == b',' && inspeechmarks != 1 {
-            *offset += 1;
-            return (s, 0);
-        }
-        if inspeechmarks == 2 {
-            return (Vec::new(), 4);
-        }
-        let mut skip = false;
-        if c == b'"' {
-            if inspeechmarks != 0 {
-                inspeechmarks = 2;
-                skip = true;
-            } else if s.is_empty() {
-                inspeechmarks = 1;
-                skip = true;
-            }
-        }
-        if !skip {
-            s.push(c);
-        }
-        *offset += 1;
-        if *offset >= size {
-            return (s, 0);
-        }
-        c = data[*offset];
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,18 +492,6 @@ mod tests {
         assert_eq!(read_uint64(b"-0.4", &mut o), Ok(0));
         o = 0;
         assert_eq!(read_int64(b"0.001", &mut o), Ok(0));
-    }
-
-    #[test]
-    fn strings_quotes_and_errors() {
-        let d = br#"abc,"x,y",  sp ,"q"r"#;
-        let mut o = 0;
-        assert_eq!(read_string(d, &mut o), (b"abc".to_vec(), 0));
-        assert_eq!(read_string(d, &mut o), (b"x,y".to_vec(), 0));
-        assert_eq!(read_string(d, &mut o), (b"  sp ".to_vec(), 0));
-        assert_eq!(read_string(d, &mut o), (Vec::new(), 4));
-        let mut o = 3;
-        assert_eq!(read_string(b"abc", &mut o), (Vec::new(), 4));
     }
 
     #[test]

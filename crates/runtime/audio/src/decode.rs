@@ -90,6 +90,56 @@ impl SampleBytes {
     }
 }
 
+/// Writes `src` to `dst` byte by byte with relaxed atomic stores: the way
+/// `_MEMPUT`, `_MEMFILL` and `_MEMCOPY` must write into a `_MEMSOUND` block,
+/// whose bytes the mixer reads at the same time (a plain copy there is a data
+/// race). Usable for any memory; just slower than a plain copy.
+///
+/// # Safety
+/// `dst` must be valid for writes of `src.len()` bytes for the whole call, and
+/// any other thread that accesses those bytes meanwhile must do so atomically
+/// (as [`SampleBytes`] does). `src` must not overlap `dst`.
+pub unsafe fn store_relaxed(dst: *mut u8, src: &[u8]) {
+    for (k, &b) in src.iter().enumerate() {
+        // SAFETY: the caller keeps dst..dst + src.len() valid and accessed only
+        // atomically; AtomicU8 has the size and alignment of u8.
+        unsafe { AtomicU8::from_ptr(dst.add(k)) }.store(b, Ordering::Relaxed);
+    }
+}
+
+/// Reads `dst.len()` bytes at `src` with relaxed atomic loads (`_MEMGET` and
+/// the source side of `_MEMCOPY` on a `_MEMSOUND` block).
+///
+/// # Safety
+/// As [`store_relaxed`], for reads of `dst.len()` bytes at `src`.
+pub unsafe fn load_relaxed(src: *const u8, dst: &mut [u8]) {
+    for (k, d) in dst.iter_mut().enumerate() {
+        // SAFETY: as in store_relaxed; the byte is only loaded.
+        *d = unsafe { AtomicU8::from_ptr(src.add(k) as *mut u8) }.load(Ordering::Relaxed);
+    }
+}
+
+/// Copies `len` bytes from `src` to `dst` with relaxed atomic loads and
+/// stores, as `memmove` (the ranges may overlap): `_MEMCOPY` where either
+/// side is a `_MEMSOUND` block.
+///
+/// # Safety
+/// `src` valid for reads and `dst` for writes of `len` bytes, other threads
+/// accessing them only atomically meanwhile.
+pub unsafe fn copy_relaxed(src: *const u8, dst: *mut u8, len: usize) {
+    let step = |k: usize| {
+        // SAFETY: k < len; see the function's contract.
+        let b = unsafe { AtomicU8::from_ptr(src.add(k) as *mut u8) }.load(Ordering::Relaxed);
+        // SAFETY: as above.
+        unsafe { AtomicU8::from_ptr(dst.add(k)) }.store(b, Ordering::Relaxed);
+    };
+    if (dst as usize) > (src as usize) {
+        (0..len).rev().for_each(step);
+    } else {
+        (0..len).for_each(step);
+    }
+}
+
 impl std::fmt::Debug for SampleBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "SampleBytes({} bytes)", self.len())
@@ -375,6 +425,29 @@ pub(crate) struct SymDecoder {
     skip: u64,
     /// Time base of the track's timestamps (numerator, denominator), if not 1 / rate.
     time_base: Option<(u64, u64)>,
+    /// Kept from packet to packet so decoding does not allocate per packet.
+    scratch: Scratch,
+}
+
+#[derive(Default)]
+struct Scratch {
+    i16: Vec<i16>,
+    i32: Vec<i32>,
+    f32: Vec<f32>,
+}
+
+/// Appends the samples of `buf`, interleaved and converted to `S` through
+/// `scratch`, to `out` (cleared first) as bytes `put` writes for each.
+fn interleave<S>(buf: &GenericAudioBufferRef<'_>, scratch: &mut Vec<S>, out: &mut Vec<u8>, put: impl Fn(&mut Vec<u8>, S))
+where
+    S: symphonia::core::audio::conv::ConvertibleSample + Copy,
+{
+    buf.copy_to_vec_interleaved(scratch);
+    out.clear();
+    out.reserve(scratch.len() * size_of::<S>());
+    for &x in scratch.iter() {
+        put(out, x);
+    }
 }
 
 /// Timestamp units of `tb` (seconds per unit) to frames at `rate`, and back.
@@ -424,7 +497,7 @@ impl SymDecoder {
             .get_audio_decoder(params.codec)
             .map(|d| d.codec.info.short_name.starts_with("pcm"))
             .unwrap_or(false);
-        Some(SymDecoder { reader, decoder, track_id, is_pcm, format: None, channels: 0, rate: params.sample_rate.unwrap_or(0), num_frames, pkt: Vec::new(), skip: 0, time_base })
+        Some(SymDecoder { reader, decoder, track_id, is_pcm, format: None, channels: 0, rate: params.sample_rate.unwrap_or(0), num_frames, pkt: Vec::new(), skip: 0, time_base, scratch: Scratch::default() })
     }
 
     /// Decodes the next packet into `pkt`. False at the end of the track, at
@@ -460,42 +533,14 @@ impl SymDecoder {
                 return false;
             }
             let Some(fmt) = self.format else { return false };
-            self.pkt.clear();
-            let native = &mut self.pkt;
+            let s = &mut self.scratch;
             match fmt {
-                SampleFormat::U8 => {
-                    let mut v: Vec<u8> = Vec::new();
-                    buf.copy_to_vec_interleaved(&mut v);
-                    native.extend_from_slice(&v);
-                }
-                SampleFormat::S16 => {
-                    let mut v: Vec<i16> = Vec::new();
-                    buf.copy_to_vec_interleaved(&mut v);
-                    for s in &v {
-                        native.extend_from_slice(&s.to_le_bytes());
-                    }
-                }
-                SampleFormat::S24 => {
-                    let mut v: Vec<i32> = Vec::new();
-                    buf.copy_to_vec_interleaved(&mut v);
-                    for s in &v {
-                        native.extend_from_slice(&s.to_le_bytes()[1..4]);
-                    }
-                }
-                SampleFormat::S32 => {
-                    let mut v: Vec<i32> = Vec::new();
-                    buf.copy_to_vec_interleaved(&mut v);
-                    for s in &v {
-                        native.extend_from_slice(&s.to_le_bytes());
-                    }
-                }
-                SampleFormat::F32 => {
-                    let mut v: Vec<f32> = Vec::new();
-                    buf.copy_to_vec_interleaved(&mut v);
-                    for s in &v {
-                        native.extend_from_slice(&s.to_le_bytes());
-                    }
-                }
+                // u8 samples are their own bytes
+                SampleFormat::U8 => buf.copy_to_vec_interleaved(&mut self.pkt),
+                SampleFormat::S16 => interleave(&buf, &mut s.i16, &mut self.pkt, |o, x| o.extend_from_slice(&x.to_le_bytes())),
+                SampleFormat::S24 => interleave(&buf, &mut s.i32, &mut self.pkt, |o, x| o.extend_from_slice(&x.to_le_bytes()[1..4])),
+                SampleFormat::S32 => interleave(&buf, &mut s.i32, &mut self.pkt, |o, x| o.extend_from_slice(&x.to_le_bytes())),
+                SampleFormat::F32 => interleave(&buf, &mut s.f32, &mut self.pkt, |o, x| o.extend_from_slice(&x.to_le_bytes())),
             }
             if self.skip > 0 {
                 let frame = fmt.bytes() * self.channels.max(1) as usize;
@@ -719,21 +764,43 @@ mod tests {
         assert!(read_at_most(Path::new("definitely_missing_qb_runtime.xm"), 100).is_none());
     }
 
+    /// `_MEMPUT` / `_MEMGET` / `_MEMCOPY` on a sound's bytes while the mixer
+    /// reads them on another thread: every access atomic, so no data race.
     #[test]
     fn sample_bytes_change_through_the_memsound_address() {
-        let pcm = Pcm::new(SampleFormat::S16, 1, 2, vec![0, 0, 0, 0]);
+        let pcm = Pcm::new(SampleFormat::S16, 1, 4, vec![0; 8]);
         let shared = std::sync::Arc::new(pcm);
         let reader = shared.clone();
         let at = shared.data.as_mut_ptr() as usize;
-        // what _MEMPUT does: a write through the address while another holder reads
         let writer = std::thread::spawn(move || {
-            // SAFETY: `at` is the start of 4 live sample bytes, kept alive by `shared`.
-            unsafe { std::ptr::copy_nonoverlapping(0x4000i16.to_le_bytes().as_ptr(), (at + 2) as *mut u8, 2) };
+            for _ in 0..1000 {
+                // SAFETY: `at` is the start of 8 live sample bytes, kept alive by
+                // `shared`, which the reader only loads atomically.
+                unsafe { store_relaxed((at + 2) as *mut u8, &0x4000i16.to_le_bytes()) };
+            }
+            // SAFETY: as above; the ranges are inside the 8 bytes.
+            unsafe { copy_relaxed((at + 2) as *const u8, (at + 4) as *mut u8, 4) };
             drop(shared);
         });
+        while !writer.is_finished() {
+            let s = reader.sample(1);
+            assert!(s == 0.0 || s == 0.5);
+        }
         writer.join().unwrap();
         assert_eq!(reader.sample(1), 0.5);
-        assert_eq!(reader.data.to_vec(), [0, 0, 0, 0x40]);
+        assert_eq!(reader.data.to_vec(), [0, 0, 0, 0x40, 0, 0x40, 0, 0]);
+        let mut got = [0u8; 4];
+        // SAFETY: 4 live bytes inside the sound, accessed atomically elsewhere.
+        unsafe { load_relaxed(reader.data.as_mut_ptr().add(2) as *const u8, &mut got) };
+        assert_eq!(got, [0, 0x40, 0, 0x40]);
+        // overlapping copies behave as memmove both ways
+        let mut v = *b"abcdef";
+        // SAFETY: inside `v`.
+        unsafe { copy_relaxed(v.as_ptr(), v.as_mut_ptr().add(1), 4) };
+        assert_eq!(&v, b"aabcdf");
+        // SAFETY: inside `v`.
+        unsafe { copy_relaxed(v.as_ptr().add(2), v.as_mut_ptr(), 4) };
+        assert_eq!(&v, b"bcdfdf");
     }
 
     #[test]

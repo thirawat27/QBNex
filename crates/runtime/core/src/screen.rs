@@ -307,10 +307,11 @@ pub const XK_SHIFT_L: u32 = 0xFFE1;
 pub const XK_CONTROL_L: u32 = 0xFFE3;
 pub const XK_DELETE: u32 = 0xFFFF;
 
-/// One XTest key event (`XTestFakeKeyEvent`) by keycode.
+/// One key event: an XTest keycode (`XTestFakeKeyEvent`), or a keysym for the
+/// desktop portal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct XKey {
-    pub code: u8,
+pub struct XKey<K = u8> {
+    pub code: K,
     pub down: bool,
 }
 
@@ -332,11 +333,11 @@ pub fn x11_screenclick(button: i32, passed: bool) -> Option<u32> {
 /// `_SCREENPRINT text$` on X11, with the same keys as on Windows. `lookup`
 /// gives the keycode that types a keysym and whether SHIFT is needed for it
 /// on the current keyboard layout; keys it cannot find are left out.
-pub fn x11_screenprint(txt: &[u8], lookup: impl Fn(u32) -> Option<(u8, bool)>) -> Vec<XKey> {
+pub fn x11_screenprint<K: Copy>(txt: &[u8], lookup: impl Fn(u32) -> Option<(K, bool)>) -> Vec<XKey<K>> {
     let mut ev = Vec::new();
     let code = |sym| lookup(sym).map(|(c, _)| c);
-    let tap = |ev: &mut Vec<XKey>, code: u8| ev.extend([XKey { code, down: true }, XKey { code, down: false }]);
-    let held = |ev: &mut Vec<XKey>, modifier: Option<u8>, key: Option<u8>| {
+    let tap = |ev: &mut Vec<XKey<K>>, code: K| ev.extend([XKey { code, down: true }, XKey { code, down: false }]);
+    let held = |ev: &mut Vec<XKey<K>>, modifier: Option<K>, key: Option<K>| {
         if let (Some(m), Some(k)) = (modifier, key) {
             ev.push(XKey { code: m, down: true });
             tap(ev, k);
@@ -734,6 +735,36 @@ mod platform {
             }
         }
 
+        /// Whether the keyboard indicator `name` ("Caps Lock", "Num Lock", "Scroll Lock")
+        /// is lit; None when the server has no such indicator.
+        pub fn indicator(&self, name: &std::ffi::CStr) -> Option<bool> {
+            // SAFETY: `dpy` is open; the out pointer is a local, the others may be null.
+            unsafe {
+                let atom = (self.x.XInternAtom)(self.dpy, name.as_ptr(), 1);
+                if atom == 0 {
+                    return None;
+                }
+                let mut on: c_int = 0;
+                let null = std::ptr::null_mut();
+                ((self.x.XkbGetNamedIndicator)(self.dpy, atom, null, &mut on, null.cast(), null) != 0).then_some(on != 0)
+            }
+        }
+
+        /// Presses and releases the key that types `sym` (a lock key changes its lock).
+        pub fn tap(&self, sym: u32) {
+            let Some(t) = xtest() else { return };
+            // SAFETY: `dpy` is open.
+            unsafe {
+                let code = (self.x.XKeysymToKeycode)(self.dpy, c_ulong::from(sym));
+                if code == 0 {
+                    return;
+                }
+                (t.XTestFakeKeyEvent)(self.dpy, u32::from(code), 1, CURRENT_TIME);
+                (t.XTestFakeKeyEvent)(self.dpy, u32::from(code), 0, CURRENT_TIME);
+                (self.x.XSync)(self.dpy, 0);
+            }
+        }
+
         pub fn keys(&self, events: &[XKey]) {
             let Some(t) = xtest() else { return };
             // SAFETY: `dpy` is open.
@@ -775,9 +806,120 @@ impl LockKey {
     }
 }
 
-/// State of a lock key as `_CAPSLOCK` returns it: the negated `GetKeyState`
-/// value, so -1 when the lock is on and the key is up, 0 when it is off.
-/// Always 0 off Windows, as in QB64.
+#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+impl LockKey {
+    /// The X keyboard indicator and the keysym of the key.
+    fn x11(self) -> (&'static std::ffi::CStr, u32) {
+        match self {
+            LockKey::Caps => (c"Caps Lock", 0xFFE5),
+            LockKey::Num => (c"Num Lock", 0xFF7F),
+            LockKey::Scroll => (c"Scroll Lock", 0xFF14),
+        }
+    }
+
+    /// The lock's flag on the Linux text console (`KDGKBLED` / `KDSKBLED`).
+    fn console_flag(self) -> u8 {
+        match self {
+            LockKey::Scroll => 1,
+            LockKey::Num => 2,
+            LockKey::Caps => 4,
+        }
+    }
+}
+
+/// The lock flags of the Linux text console (not an X or Wayland desktop): the
+/// keyboard of the virtual terminal on standard input, where it is one.
+#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+mod console_leds {
+    const KDGKBLED: libc::c_ulong = 0x4B64;
+    const KDSKBLED: libc::c_ulong = 0x4B65;
+
+    /// The flags byte: the current locks in bits 0-2, the defaults in bits 4-6.
+    pub fn get() -> Option<u8> {
+        let mut flags: libc::c_char = 0;
+        // SAFETY: KDGKBLED writes one char; another descriptor than a console fails.
+        (unsafe { libc::ioctl(0, KDGKBLED as _, &mut flags) } == 0).then_some(flags as u8)
+    }
+
+    pub fn set(flags: u8) -> bool {
+        // SAFETY: KDSKBLED takes the flags as its argument.
+        unsafe { libc::ioctl(0, KDSKBLED as _, libc::c_ulong::from(flags)) == 0 }
+    }
+}
+
+/// The modifier locks of macOS (IOKit's HID system): Caps Lock, and Num Lock on a
+/// keyboard that has it. Scroll Lock does not exist there.
+#[cfg(target_os = "macos")]
+mod hid_locks {
+    use std::ffi::{c_char, c_void};
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOServiceMatching(name: *const c_char) -> *mut c_void;
+        fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> u32;
+        fn IOServiceOpen(service: u32, owning_task: u32, kind: u32, connect: *mut u32) -> i32;
+        fn IOServiceClose(connect: u32) -> i32;
+        fn IOObjectRelease(object: u32) -> i32;
+        fn IOHIDGetModifierLockState(connect: u32, selector: i32, state: *mut bool) -> i32;
+        fn IOHIDSetModifierLockState(connect: u32, selector: i32, state: bool) -> i32;
+    }
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+    }
+
+    /// `kIOHIDParamConnectType`.
+    const PARAM_CONNECT: u32 = 1;
+
+    /// Runs `f` on a connection to the HID system; None when it cannot be opened.
+    fn with<R>(f: impl FnOnce(u32) -> R) -> Option<R> {
+        // SAFETY: IOKit calls with valid arguments; the service and the connection
+        // are released here (IOServiceGetMatchingService takes the matching dictionary).
+        unsafe {
+            let service = IOServiceGetMatchingService(0, IOServiceMatching(c"IOHIDSystem".as_ptr()));
+            if service == 0 {
+                return None;
+            }
+            let mut connect = 0;
+            let opened = IOServiceOpen(service, mach_task_self_, PARAM_CONNECT, &mut connect) == 0;
+            IOObjectRelease(service);
+            if !opened {
+                return None;
+            }
+            let r = f(connect);
+            IOServiceClose(connect);
+            Some(r)
+        }
+    }
+
+    /// `kIOHIDCapsLockState` / `kIOHIDNumLockState`.
+    pub fn selector(key: super::LockKey) -> Option<i32> {
+        match key {
+            super::LockKey::Caps => Some(1),
+            super::LockKey::Num => Some(2),
+            super::LockKey::Scroll => None,
+        }
+    }
+
+    pub fn get(selector: i32) -> Option<bool> {
+        with(|c| {
+            let mut on = false;
+            // SAFETY: an open connection; one bool written.
+            (unsafe { IOHIDGetModifierLockState(c, selector, &mut on) } == 0).then_some(on)
+        })
+        .flatten()
+    }
+
+    pub fn set(selector: i32, on: bool) {
+        // SAFETY: an open connection.
+        with(|c| unsafe { IOHIDSetModifierLockState(c, selector, on) });
+    }
+}
+
+/// State of a lock key as `_CAPSLOCK` returns it: -1 when the lock is on, 0 when it
+/// is off (on Windows the negated `GetKeyState` value). Linux reads the X keyboard
+/// indicators, or the text console's flags without X; macOS the HID system's locks.
+/// 0 where the keyboard cannot be reached (a headless run, Wayland without XWayland,
+/// Scroll Lock on macOS).
 pub fn lock_key_state(key: LockKey) -> i32 {
     #[cfg(windows)]
     {
@@ -786,7 +928,20 @@ pub fn lock_key_state(key: LockKey) -> i32 {
         // bit 0 is the lock; the high bit only says the key is held down right now
         -i32::from(state & 1)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        -i32::from(hid_locks::selector(key).and_then(hid_locks::get).unwrap_or(false))
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    {
+        let x = (crate::window::qb_window_headless() == 0).then(platform::Conn::open).flatten();
+        let on = match x.and_then(|c| c.indicator(key.x11().0)) {
+            Some(on) => on,
+            None => console_leds::get().is_some_and(|f| f & key.console_flag() != 0),
+        };
+        -i32::from(on)
+    }
+    #[cfg(target_arch = "wasm32")]
     {
         let _ = key;
         0
@@ -821,11 +976,11 @@ impl LockChange {
     }
 }
 
-/// `_CAPSLOCK ON | OFF | _TOGGLE` and its siblings: presses the key when the
-/// lock is not in the wanted state. Does nothing off Windows, as in QB64.
+/// `_CAPSLOCK ON | OFF | _TOGGLE` and its siblings: changes the lock when it is not in
+/// the wanted state. Windows and Linux under X press the key (X through XTest); the
+/// Linux text console sets its flags; macOS sets the HID system's lock. Nothing
+/// happens where the keyboard cannot be reached (see [`lock_key_state`]).
 pub fn set_lock_key(key: LockKey, change: LockChange) {
-    #[cfg(not(windows))]
-    let _ = (key, change);
     #[cfg(windows)]
     if change.needs_press(lock_key_state(key)) {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, keybd_event};
@@ -836,16 +991,51 @@ pub fn set_lock_key(key: LockKey, change: LockChange) {
             keybd_event(key.vk() as u8, SCAN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some(sel) = hid_locks::selector(key)
+        && let Some(on) = hid_locks::get(sel)
+        && change.needs_press(-i32::from(on))
+    {
+        hid_locks::set(sel, !on);
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    {
+        let x = (crate::window::qb_window_headless() == 0).then(platform::Conn::open).flatten();
+        let (indicator, sym) = key.x11();
+        if let Some(conn) = x
+            && let Some(on) = conn.indicator(indicator)
+        {
+            if change.needs_press(-i32::from(on)) {
+                conn.tap(sym);
+            }
+        } else if let Some(flags) = console_leds::get() {
+            let bit = key.console_flag();
+            if change.needs_press(-i32::from(flags & bit != 0)) {
+                console_leds::set(flags ^ bit);
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (key, change);
 }
 
-/// Size of the desktop in pixels (`_DESKTOPWIDTH`, `_DESKTOPHEIGHT`); (0, 0) where
-/// it cannot be measured without a window.
+/// Size of the desktop in pixels (`_DESKTOPWIDTH`, `_DESKTOPHEIGHT`) without a window:
+/// the Windows desktop, the main macOS display (in points), the X screen on Linux;
+/// (0, 0) where it cannot be measured (a headless run, Wayland without XWayland, the
+/// browser).
 pub fn desktop() -> (i32, i32) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         platform::desktop_size()
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    {
+        if crate::window::qb_window_headless() != 0 {
+            return (0, 0);
+        }
+        platform::Conn::open().map_or((0, 0), |c| c.screen_size())
+    }
+    #[cfg(target_arch = "wasm32")]
     {
         (0, 0)
     }
@@ -886,7 +1076,15 @@ pub fn qb_screenimage(x1: i32, y1: i32, x2: i32, y2: i32, passed: i32) -> (i32, 
         if crate::window::qb_window_headless() != 0 {
             return (1, 1, None);
         }
-        let Some(conn) = platform::Conn::open() else { return (1, 1, None) };
+        let Some(conn) = platform::Conn::open() else {
+            // Wayland with no X server: the desktop portal, or a blank image
+            let Some((sw, sh, px)) = crate::portal::screenshot() else { return (1, 1, None) };
+            let (x, y, cw, ch) = screen_region(sw, sh, x1, y1, x2, y2, passed != 0);
+            if cw <= 0 || ch <= 0 {
+                return (cw, ch, None);
+            }
+            return (cw, ch, Some(crate::portal::crop(&px, sw, sh, x, y, cw, ch)));
+        };
         let (sw, sh) = conn.screen_size();
         let (x, y, cw, ch) = screen_region(sw, sh, x1, y1, x2, y2, passed != 0);
         if cw <= 0 || ch <= 0 {
@@ -917,8 +1115,11 @@ pub fn qb_screenclick(x: i32, y: i32, button: i32, passed: i32) {
         platform::send_clicks(&mac_screenclick(x, y));
     }
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
-    if crate::window::qb_window_headless() == 0 && let Some(conn) = platform::Conn::open() {
-        conn.click(x, y, x11_screenclick(button, passed != 0));
+    if crate::window::qb_window_headless() == 0 {
+        match platform::Conn::open() {
+            Some(conn) => conn.click(x, y, x11_screenclick(button, passed != 0)),
+            None => crate::portal::remote_click(x, y, x11_screenclick(button, passed != 0)),
+        }
     }
     #[cfg(not(any(windows, target_os = "macos", all(unix, not(target_arch = "wasm32")))))]
     let _ = (x, y, button, passed);
@@ -931,8 +1132,12 @@ pub fn qb_screenprint(txt: &[u8]) {
     #[cfg(target_os = "macos")]
     platform::send_keys(&mac_screenprint(txt));
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
-    if crate::window::qb_window_headless() == 0 && let Some(conn) = platform::Conn::open() {
-        conn.keys(&x11_screenprint(txt, |sym| conn.lookup(sym)));
+    if crate::window::qb_window_headless() == 0 {
+        match platform::Conn::open() {
+            Some(conn) => conn.keys(&x11_screenprint(txt, |sym| conn.lookup(sym))),
+            // the desktop finds the keys (and the SHIFT) for a keysym itself
+            None => crate::portal::remote_keys(&x11_screenprint(txt, |sym| Some((sym, false)))),
+        }
     }
     #[cfg(not(any(windows, target_os = "macos", all(unix, not(target_arch = "wasm32")))))]
     let _ = txt;
@@ -950,8 +1155,12 @@ mod tests {
         assert!(!LockChange::On.needs_press(-1) && LockChange::On.needs_press(0));
         assert!(!LockChange::Off.needs_press(0) && LockChange::Off.needs_press(-1));
         assert!(LockChange::Toggle.needs_press(0) && LockChange::Toggle.needs_press(-1));
-        // reading the state never changes it
-        assert_eq!(lock_key_state(LockKey::Caps), lock_key_state(LockKey::Caps));
+        // reading the state never changes it, on every system
+        for key in [LockKey::Caps, LockKey::Num, LockKey::Scroll] {
+            let s = lock_key_state(key);
+            assert!(s == 0 || s == -1, "{key:?} {s}");
+            assert_eq!(lock_key_state(key), s);
+        }
     }
 
     fn k(vk: u16, up: bool) -> WinKey {

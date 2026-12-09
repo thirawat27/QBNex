@@ -143,20 +143,31 @@ or linked into the program, so:
   that library call has returned is not run (the library gets 0) and the
   program stops with error 5 at its next library call. An error or END
   inside the callback takes effect when the library call returns. At
-  most 128 different procedures can be passed this way.
+  most 1024 different procedures can be passed this way.
 
 ## CALL ABSOLUTE
 
-`CALL ABSOLUTE` runs the machine code in a small emulator of a 16-bit x86
-in real mode, as QB64's runtime did. It covers what typical QBasic
-routines use to pass values: MOV, PUSH, POP, segment prefixes, the 32-bit
-operand and address prefixes, `INT` and RETF. Any other instruction
-(arithmetic, compare, jump, loop, string instructions) stops with error 86.
+`CALL ABSOLUTE` runs the machine code in an emulator of a 16-bit x86 in
+real mode. It runs the whole 8086 integer instruction set and the common
+186 and 386 forms (the 32-bit operand and address prefixes, `PUSHA`,
+`ENTER`, `IMUL` with an immediate, `MOVZX`, near conditional jumps, `FS`
+and `GS`). x87 instructions stop with error 86, and so does a routine that
+runs more than 500 million instructions. `IN` and `OUT` reach the ports
+below.
 
-Only `INT 33h` (mouse) is answered, for functions 0 (reset) and 3
-(position and buttons). Other interrupts, such as `INT 21h` and
-`INT 10h`, do nothing. `CALL INTERRUPT` and `CALL INTERRUPTX` answer the
-same way; for other interrupts the output registers get the input registers.
+`CALL ABSOLUTE`, `CALL INTERRUPT` and `CALL INTERRUPTX` answer these
+interrupts:
+
+| Interrupt | Functions |
+| --- | --- |
+| `INT 21h` | 01, 02, 06, 07, 08, 09, 0B, 2A, 2C, 30, 4C |
+| `INT 10h` | 00, 02, 03, 09, 0A, 0E, 0F |
+| `INT 16h` | 00-02, 10-12 |
+| `INT 20h` | end the program |
+| `INT 33h` | 0 (reset), 3 (position and buttons) |
+
+For other interrupts and functions the output registers get the input
+registers.
 
 ## PEEK, POKE and DEF SEG
 
@@ -168,8 +179,9 @@ Conventional memory is 1 MB plus 64 KB. These areas behave as on a PC:
 | `&H41A`, `&H41C`, `&H41E`... | keyboard buffer (head, tail, keys) |
 | `&HA0000` | SCREEN 13 pixels (320x200) |
 | `&HB8000` | SCREEN 0 text pages (character, attribute) |
+| `&H449`, `&H44A`, `&H484` | video mode, screen columns, screen rows - 1 |
+| `&H46C` | timer tick (18.2 per second since midnight) |
 
-Not emulated: the video mode byte `&H449` and the timer tick at `&H46C`.
 Other BIOS bytes read 0 unless the program POKEs them.
 
 BASIC variables do not live in conventional memory. `VARPTR` copies a
@@ -185,9 +197,11 @@ a scalar variable.
 | `&H3C9` | palette R, G, B of the read index | palette R, G, B (6-bit values) |
 | `&H3DA` | bit 3 set once per 60 Hz frame (retrace) | - |
 | `&H60` | keyboard scan codes | - |
+| `&H40`-`&H43` | timer counters (latched, low then high byte) | timer mode and counters |
+| `&H61` | speaker gate and enable bits | speaker on and off (plays the tone of timer 2) |
+| `&H201` | joystick axes (one-shot timing from `STICK`) and buttons (from `STRIG`) | starts the one-shot timing |
 
-Every other port reads 0, and OUT to it does nothing. This includes the
-timer (`&H40`-`&H43`), the speaker (`&H61`) and the joystick (`&H201`).
+Every other port reads 0, and OUT to it does nothing.
 `WAIT` polls INP: `WAIT &H3DA, 8` waits for the next frame; on other ports
 it returns at once. Without a game controller `STICK` returns 128 and `STRIG` 0.
 
@@ -196,17 +210,13 @@ it returns at once. Without a game controller `STICK` returns 128 and `STRIG` 0.
 `_FLOAT` is an 80-bit x87 extended float computed in software, bit for bit
 equal to the x87 unit. `EXP`, `LOG` and `^` with a non-integer exponent
 use the x87 unit on x86/x86-64. On other CPUs they use a software version
-that differs from the x87 unit on about 3% of inputs, by at most 1 unit
-in the last place. Code using `_FLOAT` is JIT-compiled, but each `_FLOAT`
+that gives the same result as the x87 unit on 97 to 98% of inputs and is
+otherwise at most 1 unit in the last place off. The rest cannot match
+every x86 CPU, since Intel and AMD round those inputs differently. Code using `_FLOAT` is JIT-compiled, but each `_FLOAT`
 operation is still a call to the software routines, so it runs much slower
 than SINGLE and DOUBLE code.
 
 ## Statements that are not supported, or behave differently
-
-The build stops with `QIR: unsupported: line N: ...` on:
-
-- `ON TIMER(n) sub argument` (a SUB with an argument) inside a SUB or FUNCTION;
-- `VARPTR$` of a string expression that is not a variable.
 
 `_MEM` of an array of variable-length STRINGs, or of one of its elements, stops
 the build with a compile error, as in QB64: its elements are not stored together
@@ -247,14 +257,22 @@ Compiled, but different:
   the size of the target or padded with spaces, left aligned by `LSET` and right
   aligned by `RSET`. A TYPE with a variable-length STRING field is a compile
   error.
-- `_CONSOLE ON|OFF`, `_CONSOLEFONT`, `_CONSOLECURSOR`, `_CONSOLETITLE`,
-  `_WINDOWHANDLE` and setting `_CAPSLOCK`, `_NUMLOCK` or `_SCROLLLOCK` work on
-  Windows only. Off Windows `_CONSOLEINPUT` and `_CINP` read keys from the terminal
+- Off Windows, `_CONSOLETITLE` and `_CONSOLECURSOR` send the terminal's own
+  escape sequences, `_WINDOWHANDLE` is the X11 window id, the Wayland
+  `wl_surface` or the macOS `NSView`, and `_CAPSLOCK`, `_NUMLOCK` and
+  `_SCROLLLOCK` are read and set through X11 or the Linux text console, and
+  on macOS through IOKit (a Mac has no Scroll Lock). `_CONSOLE ON|OFF` does
+  nothing there, because the terminal always belongs to the shell, and
+  `_CONSOLEFONT` stops with error 73, because a program cannot set a
+  terminal's font. `_CONSOLEINPUT` and `_CINP` read keys from the terminal
   (a terminal sends no key releases or mouse events, so `_CONSOLEINPUT` never
   returns 2). On Linux `_SCREENIMAGE`, `_SCREENCLICK` and
-  `_SCREENPRINT` need an X server (X11 or XWayland, with libX11 and libXtst); without
-  one `_SCREENIMAGE` gives a blank image and the other two do nothing, and under
-  Wayland they see and reach only XWayland windows. Off Windows `_DIR$` gives the
+  `_SCREENPRINT` use the X server when there is one (X11 or XWayland, with libX11
+  and libXtst; under Wayland they then see and reach only XWayland windows).
+  Without one, on Wayland, they go through the desktop portal
+  (`xdg-desktop-portal` Screenshot and RemoteDesktop): the desktop asks once
+  whether to allow it, and clicks are placed on the one screen chosen then.
+  Without either, `_SCREENIMAGE` gives a blank image and the other two do nothing. Off Windows `_DIR$` gives the
   XDG folders (`~/.config/user-dirs.dirs`) on Linux and the usual home folders on
   macOS.
 - `_PRINTSTRING STEP(x, y)` moves on from the position of the last
@@ -295,8 +313,12 @@ Compiled, but different:
   that program's exit code. Each program opens its own window.
 - `$EXEICON` and `$VERSIONINFO` go into a Windows executable: Explorer shows the
   icon, and the Details tab of its properties shows the version information.
-  Linux and macOS executables have no place for either (macOS shows an icon only
-  for an `.app` bundle), so there both are checked and change nothing.
+  On macOS they go into an app bundle when the output is named `-o name.app`
+  (an `Info.plist` and an `.icns` icon); on Linux `--desktop-file` writes
+  `name.desktop` and `name.png` next to the program. Otherwise Linux and macOS
+  executables have no place for either, so both are checked and change nothing.
+- `ON TIMER(n) sub argument` and the other `ON` events with an argument take
+  the argument's value when the `ON` statement runs, not when the event fires.
   `$CHECKING:OFF` is accepted and changes nothing; the checks stay on.
 - Sounds opened without `"STREAM"` are decoded into memory and limited to
   4 hours / 4 GiB of samples (a longer file fails to open: use `"STREAM"`);

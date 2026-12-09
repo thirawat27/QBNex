@@ -27,16 +27,12 @@ pub fn read(root: &Path) -> Option<Cache> {
 
 /// Writes through a temporary file, so a `qb` reading at that moment sees the old file
 /// or the new one, never half of it.
-pub fn write(root: &Path, cache: &Cache) -> std::io::Result<()> {
+pub fn write(root: &Path, cache: &Cache) -> Result<(), String> {
     let file = path(root);
     if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, cache.render())?;
-    std::fs::rename(&tmp, &file).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    qb_net::file::write_atomic(&file, cache.render().as_bytes())
 }
 
 #[cfg(test)]

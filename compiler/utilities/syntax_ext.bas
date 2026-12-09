@@ -325,6 +325,21 @@ FUNCTION SyntaxExt_IsWord% (upperText$, word$)
     END SELECT
 END FUNCTION
 
+FUNCTION SyntaxExt_AfterWord$ (text$)
+    'text$ without its first word and the spaces or tabs after it ("" for one word)
+    DIM i AS LONG
+    i = 1
+    DO WHILE i <= LEN(text$)
+        IF MID$(text$, i, 1) = " " OR MID$(text$, i, 1) = CHR$(9) THEN EXIT DO
+        i = i + 1
+    LOOP
+    DO WHILE i <= LEN(text$)
+        IF MID$(text$, i, 1) <> " " AND MID$(text$, i, 1) <> CHR$(9) THEN EXIT DO
+        i = i + 1
+    LOOP
+    SyntaxExt_AfterWord$ = MID$(text$, i)
+END FUNCTION
+
 SUB SyntaxExt_PushLine (outLines$, line$)
     IF LEN(outLines$) THEN outLines$ = outLines$ + CHR$(10)
     outLines$ = outLines$ + line$
@@ -640,11 +655,11 @@ SUB SyntaxExt_RecordArrays (codeText$)
         s = LTRIM$(RTRIM$(stmts(k)))
         su = UCASE$(s)
         IF SyntaxExt_IsWord%(su, "DIM") OR SyntaxExt_IsWord%(su, "REDIM") OR SyntaxExt_IsWord%(su, "STATIC") OR SyntaxExt_IsWord%(su, "COMMON") THEN
-            s = LTRIM$(MID$(s, INSTR(s, " ") + 1))
+            s = SyntaxExt_AfterWord$(s)
             DO
                 su = UCASE$(s)
                 IF SyntaxExt_IsWord%(su, "SHARED") OR SyntaxExt_IsWord%(su, "_PRESERVE") OR SyntaxExt_IsWord%(su, "PRESERVE") THEN
-                    s = LTRIM$(MID$(s, INSTR(s, " ") + 1))
+                    s = SyntaxExt_AfterWord$(s)
                 ELSE
                     EXIT DO
                 END IF

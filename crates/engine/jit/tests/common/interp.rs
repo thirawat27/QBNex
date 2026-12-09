@@ -162,7 +162,7 @@ fn bin(op: BinOp, t: Ty, a: V, b: V) -> Result<V, i32> {
             Add => x + y,
             Sub => x - y,
             Mul => x * y,
-            Pow => qb_jit::ctx::pow_f32(x, y),
+            Pow => qb_jit::ctx::pow_f64(f64::from(x), f64::from(y)) as f32,
             FDiv => x / y,
             _ => unreachable!("validated"),
         }),

@@ -9,7 +9,7 @@ use qb_net::{Progress, confirm};
 use qb_paint::{GOOD, LABEL, LINK, NOTE, WARN, c};
 use semver::Version;
 
-use crate::manifest::{Manifest, check_name};
+use crate::manifest::{Manifest, check_name, printable};
 use crate::project::{self, LockEntry, Project};
 use crate::range::{Range, parse_version, precedence};
 use crate::registry::{self, FileEntry, Location, Registry, Source};
@@ -465,8 +465,20 @@ fn self_cmd(o: &Opts, help: &str) -> ExitCode {
     let result: Result<u8, Failure> = (|| match sub {
         "check" | "update" => {
             let repo = selfup::repo();
-            let releases = crate::gh::releases(&web, &repo)?;
+            let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+            let redirect = selfup::updated_by(&qb_net::place::locate(&exe, None).kind);
+            if sub == "update"
+                && let Some(line) = &redirect
+            {
+                return Err(Failure::Error(format!("{line}. qbit was not changed.")));
+            }
             let wanted = o.want_version.as_deref().map(parse_version).transpose()?;
+            // one request unless a given version may be in any release
+            let releases = match (&wanted, o.pre) {
+                (Some(_), _) => crate::gh::releases(&web, &repo)?,
+                (None, true) => crate::gh::recent(&web, &repo)?,
+                (None, false) => crate::gh::latest(&web, &repo)?,
+            };
             let found = selfup::pick(&releases, &plat, o.pre, wanted.as_ref());
             if let Ok(root) = store_root(o)
                 && wanted.is_none()
@@ -490,7 +502,10 @@ fn self_cmd(o: &Opts, help: &str) -> ExitCode {
             }
             if sub == "check" {
                 if newer {
-                    println!("{} {}", c(WARN, "A newer qbit is available. Run:"), c(LABEL, "qbit self update"));
+                    match &redirect {
+                        Some(line) => println!("{} {}", c(WARN, "A newer qbit is available."), line),
+                        None => println!("{} {}", c(WARN, "A newer qbit is available. Run:"), c(LABEL, "qbit self update")),
+                    }
                     return Ok(selfup::UPDATE_AVAILABLE);
                 }
                 println!("{}", c(GOOD, "qbit is up to date."));
@@ -504,8 +519,12 @@ fn self_cmd(o: &Opts, help: &str) -> ExitCode {
                 println!("{}", c(GOOD, "That version is installed already."));
                 return Ok(0);
             }
-            let expected = selfup::expected_sum(&web, &found)?;
-            let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+            let (expected, signed) = selfup::expected_sum(&web, &found)?;
+            if signed {
+                println!("{}", c(GOOD, "The checksum list is signed by the QBNex release key"));
+            } else if let Some(v) = qb_net::version::parse_tag(&found.tag) {
+                println!("{}", c(WARN, format!("Note: {}", qb_net::sign::unsigned_note(&v))));
+            }
             if !confirm(o.yes, &format!("Replace {} (qbit {own}) with qbit {}?", exe.display(), found.version), false)? {
                 println!("Nothing was changed.");
                 return Ok(0);
@@ -569,7 +588,13 @@ impl Ctx {
         let reg_text = o.registry.clone().or_else(|| std::env::var("QBNEX_REGISTRY").ok().filter(|v| !v.trim().is_empty())).unwrap_or_else(|| registry::DEFAULT_REGISTRY.to_string());
         let source = Source::parse(&reg_text)?;
         let registry = Registry::new(source, Box::new(Web), &store.root.join(".cache").join("registry"), o.offline);
-        let qbnex = parse_version(OWN_VERSION).map_err(|e| format!("the version of this qbit: {e}"))?;
+        let own = parse_version(OWN_VERSION).map_err(|e| format!("the version of this qbit: {e}"))?;
+        // the QBNex the packages are checked against: the install's own version, which a
+        // qbit updated on its own may be ahead of
+        let qbnex = match std::env::current_exe() {
+            Ok(exe) => selfup::qbnex_version(&qb_net::place::locate(&exe, None).kind, &own),
+            Err(_) => own,
+        };
         let cwd = std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?;
         Ok(Ctx { o, store, registry, qbnex, platform: platform::current(), cwd, registry_note: None })
     }
@@ -1187,10 +1212,12 @@ impl Ctx {
             println!("No package matches \"{word}\".");
             return Ok(());
         }
-        let width = hits.iter().map(|l| l.name.len()).max().unwrap_or(0);
-        let vwidth = hits.iter().map(|l| l.version.len()).max().unwrap_or(0);
-        for l in hits {
-            println!("  {}{}{}{}{}", c(LABEL, &l.name), " ".repeat(width - l.name.len() + 2), c(GOOD, &l.version), " ".repeat(vwidth - l.version.len() + 2), l.description);
+        // packages.txt is the registry's text: printed without its control characters
+        let shown: Vec<(&str, String, String)> = hits.iter().map(|l| (l.name.as_str(), printable(&l.version), printable(&l.description))).collect();
+        let width = shown.iter().map(|(n, _, _)| n.len()).max().unwrap_or(0);
+        let vwidth = shown.iter().map(|(_, v, _)| v.chars().count()).max().unwrap_or(0);
+        for (name, version, description) in &shown {
+            println!("  {}{}{}{}{}", c(LABEL, name), " ".repeat(width - name.len() + 2), c(GOOD, version), " ".repeat(vwidth - version.chars().count() + 2), description);
         }
         Ok(())
     }
@@ -1204,11 +1231,11 @@ impl Ctx {
         let installed = self.store.installed().remove(&name).unwrap_or_default();
         println!("{}", c(qb_paint::TITLE, &info.name));
         if !info.description.is_empty() {
-            println!("{}", info.description);
+            println!("{}", printable(&info.description));
         }
         let field = |k: &str, v: &str| {
             if !v.is_empty() {
-                println!("{}{}", c(LABEL, format!("{k:<12}")), v);
+                println!("{}{}", c(LABEL, format!("{k:<12}")), printable(v));
             }
         };
         field("License:", &info.license);

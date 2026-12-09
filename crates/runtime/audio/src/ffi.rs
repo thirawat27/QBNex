@@ -5,6 +5,7 @@
 //! Strings are byte slices and may contain NUL bytes.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use crate::decode::load_file;
@@ -57,10 +58,11 @@ pub fn qb_snd_init() {
         }
     }
     let choice = std::env::var("QB_AUDIO_DEVICE").unwrap_or_default();
-    let render: crate::device::RenderFn = Arc::new(|buf: &mut [f32]| engine().render(buf));
+    let render = mixer();
     let dev = if choice.eq_ignore_ascii_case("none") {
         None
     } else if choice.eq_ignore_ascii_case("null") {
+        NULL_CHOSEN.store(true, Ordering::Relaxed);
         Device::open_null(render)
     } else {
         Device::open(render.clone()).or_else(|| Device::open_null(render))
@@ -72,6 +74,68 @@ pub fn qb_snd_init() {
         }
         None => engine().init_failed = true,
     }
+}
+
+/// The device callback: the engine's mix.
+fn mixer() -> crate::device::RenderFn {
+    Arc::new(|buf: &mut [f32]| engine().render(buf))
+}
+
+/// `QB_AUDIO_DEVICE=null` chose the silent device: a replacement is silent too.
+static NULL_CHOSEN: AtomicBool = AtomicBool::new(false);
+
+/// When the last replacement of a dead device was tried (at most one try per
+/// [`crate::device::STALL_MS`], so a device that fails at once is not reopened
+/// in a loop).
+#[cfg(not(target_arch = "wasm32"))]
+static LAST_REPLACEMENT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Closes `dead` and opens the default output device for the same mix rate,
+/// else the silent device at that rate. The engine keeps its rate, so the voice
+/// queues and the open sounds play on unchanged (at the new device's rate they
+/// are converted on the way).
+#[cfg(not(target_arch = "wasm32"))]
+fn replace_device(dead: Device, render: crate::device::RenderFn, null_only: bool) -> Option<Device> {
+    let rate = dead.rate;
+    dead.close();
+    let real = if null_only { None } else { Device::open_at(render.clone(), rate) };
+    real.or_else(|| Device::open_null_at(render, rate))
+}
+
+/// Replaces the output device when it has gone (headphones unplugged, the
+/// device invalidated by the system, its callback no longer running): the next
+/// sound statement, and any wait on the music queue, would otherwise stall
+/// forever. Cheap while the device is alive. Must be called without the engine
+/// lock (closing the device waits for its callback, which takes it). The
+/// browser build has nothing to replace (the page pulls the mix).
+pub fn qb_snd_check_device() {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut slot = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_none_or(Device::alive) {
+            return;
+        }
+        {
+            let mut last = LAST_REPLACEMENT.lock().unwrap_or_else(|e| e.into_inner());
+            let wait = std::time::Duration::from_millis(crate::device::STALL_MS);
+            if last.is_some_and(|t| t.elapsed() < wait) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        let Some(dead) = slot.take() else { return };
+        *slot = replace_device(dead, mixer(), NULL_CHOSEN.load(Ordering::Relaxed));
+    }
+}
+
+/// 1 while sound plays through a working device (or the silent one), 0 when
+/// there is no engine or the device has gone and could not be replaced yet.
+/// [`qb_snd_play_count`] and [`qb_snd_play_notes`] already replace a dead
+/// device; a caller that waits for the queue to play down can use this to stop
+/// waiting while 0.
+pub fn qb_snd_device_alive() -> i32 {
+    qb_snd_check_device();
+    i32::from(DEVICE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(Device::alive))
 }
 
 /// `snd_un_init`: stops the device and the engine.
@@ -106,14 +170,18 @@ pub fn qb_snd_sound(frequency: f64, ticks: f64) -> i32 {
 
 /// `PLAY s$`; `dblock` is the program's DBLOCK (for `"=" + VARPTR$(v)`).
 pub fn qb_snd_play(s: &[u8], dblock: &[u8]) -> i32 {
-    let (mut synth, rate, init) = engine().synth_job();
-    let mut out = Rendered::default();
+    let ((mut synth, rate, init), held) = {
+        let e = engine();
+        (e.synth_job(), e.held_frames())
+    };
+    let mut out = Rendered::after(held);
     let r = synth.play(rate, init, s, &DBlock(dblock), &mut out);
     engine().queue_rendered(synth, out);
     err(r)
 }
 
 pub fn qb_snd_play_count() -> i32 {
+    qb_snd_check_device();
     engine().play_remaining()
 }
 
@@ -127,6 +195,7 @@ pub fn qb_snd_foreground() -> i32 {
 
 /// Notes in the background music queue (the `ON PLAY(n)` event count).
 pub fn qb_snd_play_notes() -> i32 {
+    qb_snd_check_device();
     engine().play_notes_remaining()
 }
 
@@ -197,6 +266,8 @@ pub fn qb_snd_close(h: i32) {
 pub fn qb_snd_take_released_locks() -> Vec<usize> {
     // The runner calls this before every sound statement: the one place closed and
     // one-shot sounds that finished are freed (nothing else ran `housekeeping`).
+    // It is also where a device that went away is replaced.
+    qb_snd_check_device();
     let mut e = engine();
     e.housekeeping();
     std::mem::take(&mut e.released_locks)
@@ -299,4 +370,32 @@ pub fn qb_snd_memsound(h: i32, target_channel: i32) -> Option<QbMemSound> {
 
 pub fn qb_snd_memsound_set_lock(h: i32, lock_offset: usize, lock_id: i64) {
     engine().set_mem_lock(h, lock_offset, lock_id)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    /// A device that went away is replaced by one at the same mix rate, which
+    /// goes on pulling the mix (here the silent one: the test machine may have
+    /// no speakers, and the result must not depend on it).
+    #[test]
+    fn dead_device_is_replaced_at_the_same_rate() {
+        let frames = Arc::new(AtomicU64::new(0));
+        let f = frames.clone();
+        let render: crate::device::RenderFn = Arc::new(move |buf: &mut [f32]| {
+            f.fetch_add(buf.len() as u64 / 2, Ordering::Relaxed);
+        });
+        let dev = Device::open_null_at(render.clone(), 32_000).expect("null device");
+        dev.simulate_failure();
+        assert!(!dev.alive());
+        let new = replace_device(dev, render, true).expect("replacement");
+        assert!(new.alive());
+        assert_eq!(new.rate, 32_000);
+        let before = frames.load(Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(frames.load(Ordering::Relaxed) > before, "the replacement pulls the mix");
+        new.close();
+    }
 }

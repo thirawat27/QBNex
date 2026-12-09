@@ -6,15 +6,16 @@
 
 use crate::error::code;
 /// Milliseconds in a day; TIMER wraps at midnight.
-const DAY_MS: u32 = 86_400_000;
+const DAY_MS: u64 = 86_400_000;
 
-
-/// `ticks`: current millisecond tick count; `clock_first`: tick count at
-/// program start; `day_first`: milliseconds since midnight at program start.
-/// `accuracy`: `None` for plain `TIMER` (18.2 Hz, returned as SINGLE).
-pub fn timer(ticks: u32, clock_first: u32, day_first: u32, accuracy: Option<f64>) -> Result<f64, i32> {
-    let ms = ticks.wrapping_sub(clock_first).wrapping_add(day_first) % DAY_MS;
-    let seconds = f64::from(ms) / 1000.0;
+/// TIMER from the milliseconds since program start (`elapsed_ms`) and the time of day
+/// at program start (`day_first`, milliseconds since midnight).
+///
+/// The sum is taken in 64 bits: in 32 bits the elapsed time plus the start time of day
+/// passed `u32::MAX` after about 48.7 days, and TIMER was then hours off.
+pub fn timer_ms(elapsed_ms: u64, day_first: u32, accuracy: Option<f64>) -> Result<f64, i32> {
+    let ms = (elapsed_ms % DAY_MS + u64::from(day_first) % DAY_MS) % DAY_MS;
+    let seconds = ms as f64 / 1000.0;
     let steps_per_second = match accuracy {
         None => 18.2,
         Some(a) if a <= 0.0 || a.is_nan() => return Err(code::ILLEGAL_FUNCTION_CALL),
@@ -28,6 +29,12 @@ pub fn timer(ticks: u32, clock_first: u32, day_first: u32, accuracy: Option<f64>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TIMER from a 32-bit tick count `ticks` and the count at start, as the
+    /// runner once computed it (the cases below date from then).
+    fn timer(ticks: u32, clock_first: u32, day_first: u32, accuracy: Option<f64>) -> Result<f64, i32> {
+        timer_ms(u64::from(ticks.wrapping_sub(clock_first)), day_first, accuracy)
+    }
 
     #[test]
     fn millisecond_accuracy_is_exact_seconds() {
@@ -53,11 +60,25 @@ mod tests {
     #[test]
     fn counts_from_start_time_and_wraps_at_midnight() {
         // Started at 23:59:59.000 (day_first) when the tick counter read 5_000.
-        let start = DAY_MS - 1_000;
+        let start = (DAY_MS - 1_000) as u32;
         assert_eq!(timer(5_000, 5_000, start, Some(0.001)), Ok(86_399.0));
         assert_eq!(timer(6_500, 5_000, start, Some(0.001)), Ok(0.5));
         // Tick counter overflow (u32 wraps after ~49.7 days) still measures elapsed time.
         assert_eq!(timer(100, u32::MAX - 899, 0, Some(0.001)), Ok(1.0));
+    }
+
+    #[test]
+    fn keeps_time_past_seven_weeks() {
+        // started at 12:00:00.000; 49 days, 1 hour and 2.5 s later it is 13:00:02.5
+        let start = 12 * 3_600_000u32;
+        let later = 49 * DAY_MS + 3_600_000 + 2_500;
+        assert_eq!(timer_ms(later, start, Some(0.001)), Ok(13.0 * 3600.0 + 2.5));
+        assert_eq!(timer_ms(60 * DAY_MS, start, Some(0.001)), Ok(12.0 * 3600.0));
+        // 32-bit ticks: elapsed + start of day passed u32::MAX here, and TIMER was
+        // about 17 hours off
+        let ticks = 4_260_000_000u32;
+        let want = (u64::from(ticks) + u64::from(start)) % DAY_MS;
+        assert_eq!(timer(ticks, 0, start, Some(0.001)), Ok(want as f64 / 1000.0));
     }
 
     #[test]

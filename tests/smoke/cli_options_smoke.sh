@@ -99,6 +99,11 @@ run run_sub 0 run "$T/clean.bas" -q
 has run_sub "CLEAN_OK"
 run run_args 0 run "$T/args.bas" -q -- one two
 has run_args "ARGS=[one two]"
+# quotes, ; and & inside an argument stay in it: the shell qb starts the program with
+# runs no second command (it runs in $T, the folder qb was started in)
+( cd "$T" && "$QB" run "$T/args.bas" -q -- "a'\"&mkdir INJECTED;'" < /dev/null > "$T/run_quote.txt" 2>&1 ) || true
+has run_quote "mkdir INJECTED"
+if [ -e "$T/INJECTED" ]; then echo "[FAIL] an argument with quotes and & ran a second command"; FAIL=1; fi
 # qb run: qb's own messages go to stderr, so stdout holds the program's output alone
 "$QB" run "$T/clean.bas" < /dev/null > "$T/run_out.txt" 2> "$T/run_msg.txt" || { echo "[FAIL] qb run clean.bas failed"; FAIL=1; }
 has run_out "CLEAN_OK"

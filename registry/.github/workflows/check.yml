@@ -33,7 +33,7 @@ jobs:
     outputs:
       packages: ${{ steps.changed.outputs.packages }}
     steps:
-      # actions/checkout cannot fetch a SHA-256 repository (this one is), so git does it
+      # git fetches the repository itself (actions/checkout cannot fetch a SHA-256 one)
       - name: Get the repository
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,28 +45,22 @@ jobs:
           git checkout -q origin/pr
           git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
 
-      # the zip is used only when its SHA-256 is the one the release's checksum list gives
+      # the zip is used only when the release's checksum list is signed by the QBNex
+      # release key and gives the zip's SHA-256 (scripts/get-release.sh)
       - name: Get qbit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           d="$RUNNER_TEMP/qbit"
-          mkdir -p "$d"
-          if ! gh release download --repo "$QBIT_REPO" --pattern 'qbit-*-linux-x64.zip' --pattern 'SHA256SUMS.txt' --pattern 'qbit-*-SHA256SUMS.txt' --dir "$d"; then
+          code=0
+          bash .github/scripts/get-release.sh "$QBIT_REPO" "$d" 'qbit-*-linux-x64.zip' || code=$?
+          if [ "$code" = "3" ]; then
             echo "::error::The newest $QBIT_REPO release has no qbit-*-linux-x64.zip, so packages cannot be checked yet"
-            exit 1
           fi
-          cd "$d"
-          zips=(qbit-*-linux-x64.zip)
-          sums=(*SHA256SUMS.txt)
-          if [ "${#zips[@]}" -ne 1 ] || [ ! -f "${zips[0]}" ] || [ ! -f "${sums[0]}" ]; then
-            echo "::error::The newest $QBIT_REPO release needs one qbit-*-linux-x64.zip and its SHA256SUMS.txt"
-            exit 1
-          fi
-          want=$(awk -v f="${zips[0]}" '$2 == f || $2 == "*" f { print tolower($1) }' "${sums[@]}" | sort -u)
-          got=$(sha256sum "${zips[0]}" | cut -d' ' -f1)
-          if [ -z "$want" ] || [ "$want" != "$got" ]; then
-            echo "::error::${zips[0]} does not match the checksum list of its release; it is not used"
+          [ "$code" = "0" ] || exit 1
+          zips=("$d"/qbit-*-linux-x64.zip)
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "::error::The newest $QBIT_REPO release needs one qbit-*-linux-x64.zip"
             exit 1
           fi
           unzip -q "${zips[0]}" -d "$d"
@@ -213,8 +207,8 @@ jobs:
           git checkout -q origin/pr
           git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
 
-      # the bundle (with its qb and qbit) is used only when its SHA-256 is the one the
-      # release's checksum list gives
+      # the bundle (with its qb and qbit) is used only when the release's checksum list is
+      # signed by the QBNex release key and gives the bundle's SHA-256
       - name: Get QBNex
         shell: bash
         env:
@@ -222,33 +216,26 @@ jobs:
           BUNDLE: ${{ matrix.bundle }}
         run: |
           dl="$RUNNER_TEMP/dl"
-          mkdir -p "$RUNNER_TEMP/qbnex" "$dl"
-          gh release download --repo "$QBIT_REPO" --pattern "$BUNDLE" --pattern 'SHA256SUMS.txt' --dir "$dl"
+          mkdir -p "$RUNNER_TEMP/qbnex"
+          bash .github/scripts/get-release.sh "$QBIT_REPO" "$dl" "$BUNDLE"
           cd "$dl"
           bundles=($BUNDLE)
-          if [ "${#bundles[@]}" -ne 1 ] || [ ! -f "${bundles[0]}" ] || [ ! -f SHA256SUMS.txt ]; then
-            echo "::error::The newest $QBIT_REPO release needs one $BUNDLE and SHA256SUMS.txt"
+          if [ "${#bundles[@]}" -ne 1 ] || [ ! -f "${bundles[0]}" ]; then
+            echo "::error::The newest $QBIT_REPO release needs one $BUNDLE"
             exit 1
           fi
           f="${bundles[0]}"
-          want=$(awk -v f="$f" '$2 == f || $2 == "*" f { print tolower($1) }' SHA256SUMS.txt | sort -u)
-          if command -v sha256sum > /dev/null; then got=$(sha256sum "$f" | cut -d' ' -f1); else got=$(shasum -a 256 "$f" | cut -d' ' -f1); fi
-          if [ -z "$want" ] || [ "$want" != "$got" ]; then
-            echo "::error::$f does not match the checksum list of its release; it is not used"
-            exit 1
-          fi
           case "$f" in
             *.zip) unzip -q "$f" -d "$RUNNER_TEMP/qbnex" ;;
             *) tar -xzf "$f" -C "$RUNNER_TEMP/qbnex" ;;
           esac
           echo "$RUNNER_TEMP/qbnex/qbnex" >> "$GITHUB_PATH"
 
-      - name: Install and use each package
+      # the downloads need the token; the step that runs the packages' code has none
+      - name: Download each package
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          QBNEX_PACKAGES: ${{ runner.temp }}/store
-          QBIT_NO_UPDATE_CHECK: "1"
           PACKAGES: ${{ needs.check.outputs.packages }}
           PLATFORM: ${{ matrix.platform }}
         run: |
@@ -268,12 +255,28 @@ jobs:
               echo "::error::sources/$name.txt does not name a repository as owner/repo"
               exit 1
             fi
-            rm -rf dl && mkdir dl
+            rm -rf "dl/$name" && mkdir -p "dl/$name"
             # one zip for this system, or the one for every system
-            gh release download --repo "$repo" --pattern "$name-*-$PLATFORM.zip" --dir dl ||
-              gh release download --repo "$repo" --pattern "$name-*-any.zip" --dir dl
+            gh release download --repo "$repo" --pattern "$name-*-$PLATFORM.zip" --dir "dl/$name" ||
+              gh release download --repo "$repo" --pattern "$name-*-any.zip" --dir "dl/$name"
+          done
+      - name: Install and use each package
+        shell: bash
+        env:
+          QBNEX_PACKAGES: ${{ runner.temp }}/store
+          QBIT_NO_UPDATE_CHECK: "1"
+          PACKAGES: ${{ needs.check.outputs.packages }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -e
+          read -r -a names <<< "$PACKAGES"
+          for name in "${names[@]}"; do
+            if ! printf '%s' "$name" | grep -Eqx '[a-z]([a-z0-9-]{0,62}[a-z0-9])?'; then
+              echo "::error::not a package name"
+              exit 1
+            fi
             # dependencies come from this pull request's registry
-            qbit --registry . install dl/*.zip
+            qbit --registry . install "dl/$name"/*.zip
             dir=$(dirname "$(ls "$QBNEX_PACKAGES/$name"/*/index.txt | sort | tail -n 1)")
             module=$(grep -m1 '^module' "$dir/index.txt" | cut -f2)
             printf "'\$IMPORT:'%s'\nPRINT \"imported %s\"\n" "$module" "$module" > try.bas

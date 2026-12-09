@@ -46,15 +46,51 @@ FUNCTION Path_Join$ (a AS STRING, b AS STRING, OPTIONAL c AS STRING = "", OPTION
     Path_Join$ = Path_Join2$(Path_Join2$(Path_Join2$(a, b), c), d)
 END FUNCTION
 
+' Two parts joined as os.path.join does: a part that starts at the root ("/x")
+' replaces what came before (keeping the drive on Windows), and on Windows a part
+' with another drive ("D:x", "D:\x", \\server\share) replaces it too.
 FUNCTION Path_Join2$ (a AS STRING, b AS STRING)
-    DIM x AS STRING, y AS STRING, sep AS STRING
+    DIM x AS STRING, y AS STRING, sep AS STRING, dx AS STRING, dy AS STRING
     sep = Path_Sep$
     x = Path_Normalize$(a)
     y = Path_Normalize$(b)
     IF LEN(x) = 0 THEN Path_Join2$ = y: EXIT FUNCTION
     IF LEN(y) = 0 THEN Path_Join2$ = x: EXIT FUNCTION
-    IF LEFT$(y, 1) = sep THEN y = MID$(y, 2)
-    IF RIGHT$(x, 1) = sep THEN Path_Join2$ = x + y ELSE Path_Join2$ = x + sep + y
+    dx = Path_Drive$(x)
+    dy = Path_Drive$(y)
+    IF LEN(dy) THEN
+        IF UCASE$(dy) <> UCASE$(dx) THEN Path_Join2$ = y: EXIT FUNCTION
+        y = MID$(y, LEN(dy) + 1)
+        IF LEFT$(y, 1) = sep THEN Path_Join2$ = dx + y: EXIT FUNCTION
+        IF LEN(y) = 0 THEN Path_Join2$ = x: EXIT FUNCTION
+    ELSEIF LEFT$(y, 1) = sep THEN
+        Path_Join2$ = dx + y
+        EXIT FUNCTION
+    END IF
+    'a bare drive ("C:") joins without a separator, as "C:x" is relative to that drive
+    IF RIGHT$(x, 1) = sep OR x = dx THEN Path_Join2$ = x + y ELSE Path_Join2$ = x + sep + y
+END FUNCTION
+
+' The drive of a normalized path on Windows: "C:" or "\\server\share"; "" elsewhere
+' and for a path without one.
+FUNCTION Path_Drive$ (p AS STRING)
+    DIM i AS LONG, n AS LONG
+    IF Path_Sep$ <> "\" THEN EXIT FUNCTION
+    IF LEN(p) >= 2 THEN
+        IF MID$(p, 2, 1) = ":" AND INSTR("ABCDEFGHIJKLMNOPQRSTUVWXYZ", UCASE$(LEFT$(p, 1))) > 0 THEN
+            Path_Drive$ = LEFT$(p, 2)
+            EXIT FUNCTION
+        END IF
+    END IF
+    IF LEFT$(p, 2) <> "\\" THEN EXIT FUNCTION
+    'a network path: the drive is \\server\share
+    FOR i = 3 TO LEN(p)
+        IF MID$(p, i, 1) = "\" THEN
+            n = n + 1
+            IF n = 2 THEN Path_Drive$ = LEFT$(p, i - 1): EXIT FUNCTION
+        END IF
+    NEXT
+    Path_Drive$ = p
 END FUNCTION
 
 ' Position of the last separator in p (0 when there is none).

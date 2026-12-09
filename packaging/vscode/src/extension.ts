@@ -169,21 +169,25 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
     if (!config().get<boolean>('lsp.enabled', true)) {
         return;
     }
-    const { command, args } = toolCommand(context, 'lsp.path', 'qb-lsp', 'lsp');
-    const serverOptions: ServerOptions = { run: { command, args }, debug: { command, args } };
-    const clientOptions: LanguageClientOptions = {
-        documentSelector: [
-            { scheme: 'file', language: 'qbasic' },
-            { scheme: 'untitled', language: 'qbasic' },
-        ],
-        outputChannel: serverLog,
-    };
-    client = new LanguageClient('qbnex', 'QBNex Language Server', serverOptions, clientOptions);
+    // finding the server reads settings and the file system: a failure there is told
+    // like a server that does not start, not left to reject the activation
+    let shown = 'qb-lsp';
     try {
+        const { command, args } = toolCommand(context, 'lsp.path', 'qb-lsp', 'lsp');
+        shown = [command, ...args].join(' ');
+        const serverOptions: ServerOptions = { run: { command, args }, debug: { command, args } };
+        const clientOptions: LanguageClientOptions = {
+            documentSelector: [
+                { scheme: 'file', language: 'qbasic' },
+                { scheme: 'untitled', language: 'qbasic' },
+            ],
+            outputChannel: serverLog,
+        };
+        client = new LanguageClient('qbnex', 'QBNex Language Server', serverOptions, clientOptions);
         await client.start();
     } catch (err) {
         client = undefined;
-        const msg = `QBNex: could not start the language server "${[command, ...args].join(' ')}": ${String(err)}. ` +
+        const msg = `QBNex: could not start the language server "${shown}": ${String(err)}. ` +
             'Set qbnex.lsp.path or qbnex.compilerPath.';
         void vscode.window.showWarningMessage(msg);
     }

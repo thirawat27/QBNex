@@ -1,7 +1,11 @@
 //! Software versions of `f2xm1`, `fyl2x`, `fyl2xp1`: about 120 correct bits,
-//! then rounded to nearest even. They give the correctly rounded result except in
-//! rare near-tie cases; the x87 unit itself is not correctly rounded, so on
-//! x86 the hardware is used instead (see [`crate::x87`]).
+//! then rounded to nearest even (`fyl2x`, `fyl2xp1`: to 68 bits first, as the
+//! hardware seems to). The x87 unit itself is not correctly rounded: its
+//! results differ from these only for values within about 1/16 of a unit in
+//! the last place of a tie (where its own approximation error decides), on
+//! about 3% / 1.5% / 2.5% of random inputs. Which way it goes there depends on
+//! the CPU's microcode, so no software reproduces every CPU; on x86 the
+//! hardware is used instead (see [`crate::x87`]).
 
 use crate::arith::{fin_norm, pick_nan, quiet, round_pack, zero};
 use crate::{Class, F80};
@@ -113,7 +117,34 @@ impl W {
     fn magnitude_below(self, bits: i32) -> bool {
         self.m == 0 || self.exp + 128 < bits
     }
+
+    /// Rounded to nearest even at `bits` significant bits (then [`W::to_f80`]
+    /// rounds again to 64).
+    fn round_to(self, bits: u32) -> W {
+        if self.m == 0 || bits >= 128 {
+            return self;
+        }
+        let drop = 128 - bits;
+        let mask = (1u128 << drop) - 1;
+        let low = self.m & mask;
+        let m = self.m & !mask;
+        let half = 1u128 << (drop - 1);
+        if low > half || (low == half && (m >> drop) & 1 == 1) {
+            return match m.overflowing_add(1u128 << drop) {
+                (s, false) => W { m: s, ..self },
+                (_, true) => W { exp: self.exp + 1, m: 1u128 << 127, ..self },
+            };
+        }
+        W { m, ..self }
+    }
 }
+
+/// Significant bits the x87 unit computes `fyl2x` and `fyl2xp1` to before it
+/// rounds to 64: rounding the exact value to 68 bits first and then to 64
+/// matches the hardware (AMD Zen 4) on 98.5% / 97.5% of inputs instead of
+/// 96.9% / 96.4% for a single rounding. `f2xm1` gains nothing from it.
+/// Measured with the ignored test `hardware_rounding_experiment`.
+const LOG_BITS: u32 = 68;
 
 fn mul_128(a: u128, b: u128) -> (u128, u128) {
     let (a1, a0) = (a >> 64, a & u64::MAX as u128);
@@ -237,7 +268,7 @@ pub fn fyl2x(x: F80, y: F80) -> F80 {
     if yzero {
         return zero(y.sign() != below);
     }
-    log2_w(x).mul(W::from_f80(y)).to_f80()
+    log2_w(x).mul(W::from_f80(y)).round_to(LOG_BITS).to_f80()
 }
 
 #[must_use]
@@ -261,7 +292,7 @@ pub fn fyl2xp1(x: F80, y: F80) -> F80 {
     // ln(1+x) = 2 atanh(x / (2 + x)).
     let wx = W::from_f80(x);
     let z = wx.div(W::int(2).add(wx));
-    two_atanh(z).mul(log2e()).mul(W::from_f80(y)).to_f80()
+    two_atanh(z).mul(log2e()).mul(W::from_f80(y)).round_to(LOG_BITS).to_f80()
 }
 
 fn nan2(x: F80, y: F80) -> Option<F80> {
@@ -328,7 +359,7 @@ mod tests {
             s ^= s << 17;
             s
         };
-        let (mut exact, n) = (0, 20_000);
+        let (mut exact, mut each, n) = (0, [0u32; 3], 20_000);
         for i in 0..n {
             let r = next();
             let x = F80::from_parts(r & 1 == 1, 0x3FFE - (i % 40) as u16, next() | (1 << 63));
@@ -344,7 +375,87 @@ mod tests {
             let g = hw::fyl2xp1(q, F80::ONE);
             assert!(ulps(e, g) <= 1, "fyl2xp1 {q:?}: {e:?} vs {g:?}");
             exact += (a == b) as u32 + (c == d) as u32 + (e == g) as u32;
+            for (k, same) in [a == b, c == d, e == g].into_iter().enumerate() {
+                each[k] += u32::from(same);
+            }
         }
+        // (the rates depend on the CPU: see LOG_BITS)
+        println!("identical to the x87 unit: f2xm1 {}, fyl2x {}, fyl2xp1 {} of {n}", each[0], each[1], each[2]);
         assert!(exact as f64 / (3 * n) as f64 > 0.9, "exact {exact}/{}", 3 * n);
+    }
+
+    /// Measures how the hardware rounds: the exact value (120 bits) rounded
+    /// once, or first to 64 + k bits (nearest or chopped) and then to 64.
+    /// Prints match rates; run with --ignored --nocapture.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    #[ignore]
+    fn hardware_rounding_experiment() {
+        use crate::x87::hw;
+        let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        fn round_to(w: W, bits: u32, chop: bool) -> W {
+            if w.m == 0 {
+                return w;
+            }
+            let drop = 128 - bits;
+            let mask = (1u128 << drop) - 1;
+            let low = w.m & mask;
+            let mut m = w.m & !mask;
+            let half = 1u128 << (drop - 1);
+            if !chop && (low > half || (low == half && (m >> drop) & 1 == 1)) {
+                let (s, o) = m.overflowing_add(1u128 << drop);
+                if o {
+                    return W { neg: w.neg, exp: w.exp + 1, m: 1u128 << 127 };
+                }
+                m = s;
+            }
+            W { m, ..w }
+        }
+        let names = ["f2xm1", "fyl2x", "fyl2xp1"];
+        let n = 200_000;
+        let mut tot = [[0u32; 2 * 16 + 1]; 3];
+        let mut hist = [[0u32; 16]; 3];
+        for i in 0..n {
+            let r = next();
+            let x = F80::from_parts(r & 1 == 1, 0x3FFE - (i % 40) as u16, next() | (1 << 63));
+            let p = F80::from_parts(false, 0x3FFF - 40 + (r % 80) as u16, next() | (1 << 63));
+            let q = F80::from_parts(r & 2 == 2, 0x3FFD - (i % 50) as u16, next() | (1 << 63));
+            let cases = [
+                (expm1(W::from_f80(x).mul(LN2)), hw::f2xm1(x)),
+                (log2_w(p), hw::fyl2x(p, F80::ONE)),
+                ({
+                    let wx = W::from_f80(q);
+                    two_atanh(wx.div(W::int(2).add(wx))).mul(log2e())
+                }, hw::fyl2xp1(q, F80::ONE)),
+            ];
+            for (f, (w, h)) in cases.into_iter().enumerate() {
+                if w.to_f80() == h {
+                    tot[f][0] += 1;
+                } else {
+                    // where the exact value lies between two 64-bit values: the
+                    // top bits of what rounding drops (8 = halfway)
+                    let frac = (w.m >> 60) & 0xF;
+                    hist[f][frac as usize] += 1;
+                }
+                for k in 1..=16u32 {
+                    tot[f][k as usize] += u32::from(round_to(w, 64 + k, false).to_f80() == h);
+                    tot[f][16 + k as usize] += u32::from(round_to(w, 64 + k, true).to_f80() == h);
+                }
+            }
+        }
+        for f in 0..3 {
+            let pct = |c: u32| 100.0 * f64::from(c) / f64::from(n);
+            println!("{}: direct {:.3}%", names[f], pct(tot[f][0]));
+            for k in 1..=16 {
+                println!("  64+{k}: nearest {:.3}%  chopped {:.3}%", pct(tot[f][k]), pct(tot[f][16 + k]));
+            }
+            println!("  mismatches by dropped top nibble: {:?}", hist[f]);
+        }
     }
 }

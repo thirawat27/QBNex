@@ -13,17 +13,17 @@ $JIT:OFF
 
 $EXEICON:'./qbnex.ico'
 
-$VERSIONINFO:FILEVERSION#=2,2,0,0
-$VERSIONINFO:PRODUCTVERSION#=2,2,0,0
+$VERSIONINFO:FILEVERSION#=2,3,0,0
+$VERSIONINFO:PRODUCTVERSION#=2,3,0,0
 $VERSIONINFO:CompanyName=thirawat27
 $VERSIONINFO:FileDescription=QBNex CLI Compiler
-$VERSIONINFO:FileVersion=2.2.0
+$VERSIONINFO:FileVersion=2.3.0
 $VERSIONINFO:InternalName=qb.exe
 $VERSIONINFO:LegalCopyright=Copyright (c) 2026 thirawat27
 $VERSIONINFO:LegalTrademarks=QBNex
 $VERSIONINFO:OriginalFilename=qb.exe
 $VERSIONINFO:ProductName=QBNex
-$VERSIONINFO:ProductVersion=2.2.0
+$VERSIONINFO:ProductVersion=2.3.0
 $VERSIONINFO:Comments=QBNex IS a modern extended BASIC programming language that retains QB4.5/QBasic compatibility AND compiles native binaries FOR Windows, Linux AND macOS.
 $VERSIONINFO:Web=https://github.com/thirawat27/QBNex
 
@@ -279,8 +279,8 @@ FUNCTION getpid& ()
             IF _DIREXISTS(".\target\qb-temp" + str2$(i)) = 0 THEN MKDIR ".\target\qb-temp" + str2$(i)
             'a folder that cannot be made: target is read-only, the next numbers fail too
             IF _DIREXISTS(".\target\qb-temp" + str2$(i)) = 0 THEN ReportNoBuildFolder
-            IF os$ = "WIN" THEN tmpdir$ = ".\target\qb-temp" + str2$(i) + "\"
-            IF os$ = "LNX" THEN tmpdir$ = "./target/qb-temp" + str2$(i) + "/"
+            'this branch is Windows only (Linux and macOS take the one above)
+            tmpdir$ = ".\target\qb-temp" + str2$(i) + "\"
             E = 0
             OPEN tmpdir$ + "temp.bin" FOR OUTPUT LOCK WRITE AS #26
         LOOP
@@ -359,8 +359,6 @@ FUNCTION getpid& ()
     DIM SHARED HashFind_Name AS STRING
     DIM SHARED HashListSize AS LONG
     DIM SHARED HashListNext AS LONG
-    DIM SHARED HashListFreeSize AS LONG
-    DIM SHARED HashListFreeLast AS LONG
     'hash lookup tables
     DIM SHARED hash1char(255) AS INTEGER
     DIM SHARED hash2char(65535) AS INTEGER
@@ -390,11 +388,8 @@ FUNCTION getpid& ()
     CONST HASH_TABLE_MASK = 65535 'For fast modulo using AND
     HashListSize = 65536
     HashListNext = 1
-    HashListFreeSize = 1024
-    HashListFreeLast = 0
     DIM SHARED HashList(1 TO HashListSize) AS HashListItem
     DIM SHARED HashListName(1 TO HashListSize) AS STRING
-    DIM SHARED HashListFree(1 TO HashListFreeSize) AS LONG
     DIM SHARED HashTable(0 TO HASH_TABLE_MASK) AS LONG '256KB lookup table with chaining for collisions
 
     CONST HASHFLAG_LABEL = 2
@@ -10852,6 +10847,7 @@ END FUNCTION
 '$INCLUDE:'utilities\ir_stmt.bas'
 '$INCLUDE:'utilities\ir_mem.bas'
 '$INCLUDE:'utilities\ir_ext.bas'
+'$INCLUDE:'utilities\icon.bas'
 
 SUB manageVariableList (__name$, __cname$, localIndex AS LONG, action AS _BYTE)
     DIM findItem AS LONG, cname$, i AS LONG, j AS LONG, name$, temp$, vlHash AS LONG

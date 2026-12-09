@@ -37,6 +37,7 @@ pub mod code {
     pub const TOO_MANY_FILES: i32 = 67;
     pub const DEVICE_UNAVAILABLE: i32 = 68;
     pub const PERMISSION_DENIED: i32 = 70;
+    pub const FEATURE_UNAVAILABLE: i32 = 73;
     pub const PATH_FILE_ACCESS_ERROR: i32 = 75;
     pub const PATH_NOT_FOUND: i32 = 76;
     pub const INVALID_HANDLE: i32 = 258;

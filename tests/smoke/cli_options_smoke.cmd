@@ -104,6 +104,17 @@ call :hasnot plain_msg "Build complete"
 rem qb.cmd passes & ( ) inside quotes of any argument through to qb.exe
 call "%ROOT%..\..\qb.cmd" run "%T%\args.bas" -q -- "--x=a&b" "f(2)" > "%T%\cmd_amp.txt" 2>&1
 call :has cmd_amp "ARGS=[--x=a&b f(2)]"
+rem a quote inside an argument does not end the quoting cmd /c sees: the & after it is
+rem part of the argument, not a second command. The carets give qb.exe the raw argument
+rem a"&mkdir INJECTED& (cmd runs qb's SHELL line in %T%, the folder qb was started in)
+pushd "%T%"
+"%QB%" run "%T%\args.bas" -q -- ^"a\^"^&mkdir INJECTED^&^" < NUL > "%T%\run_quote.txt" 2>&1
+popd
+call :has run_quote "mkdir INJECTED"
+if exist "%T%\INJECTED" (
+    echo [FAIL] an argument with a quote and ^& ran a second command
+    set "FAIL=1"
+)
 call :run joined 0 "%T%\warn.bas" -wq -o "%T%\joined.exe"
 call :has joined "warning: unused variable"
 call :hasnot joined "Build complete"

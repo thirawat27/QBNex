@@ -255,12 +255,26 @@ fn locate(url: &str, source: &Source) -> Result<Location, String> {
     if url.contains("://") || url.is_empty() {
         return Err(format!("the registry lists a download that is not https: {url}"));
     }
+    // a relative url stays inside the registry: no `..`, no drive, no `\` (a folder
+    // registry joins it onto its folder)
+    let checked = |rel: &str| crate::manifest::check_rel_path(rel).map_err(|e| format!("the registry lists a download outside the registry: {e}"));
     match source {
         Source::Url(base) => Ok(Location::Https(match url.strip_prefix('/') {
-            Some(rest) => format!("{}/{rest}", origin(base)),
-            None => format!("{base}{url}"),
+            Some(rest) => {
+                checked(rest)?;
+                format!("{}/{rest}", origin(base))
+            }
+            None => {
+                checked(url)?;
+                format!("{base}{url}")
+            }
         })),
-        Source::Dir(dir) => Ok(Location::Local(url.split('/').fold(dir.clone(), |p, part| p.join(part)))),
+        Source::Dir(dir) => {
+            // `/x` is from the registry's root here too
+            let rel = url.strip_prefix('/').unwrap_or(url);
+            checked(rel)?;
+            Ok(Location::Local(rel.split('/').fold(dir.clone(), |p, part| p.join(part))))
+        }
     }
 }
 
@@ -270,6 +284,12 @@ pub fn parse_index_file(text: &str, name: &str) -> Result<IndexFile, String> {
     let f: IndexFile = serde_json::from_str(text).map_err(|e| format!("{where_} is not a valid package entry: {e}"))?;
     if f.name != name {
         return Err(format!("{where_} is for the package {}", f.name));
+    }
+    // qbit prints these; an escape sequence in them could rewrite the user's terminal
+    for (key, value) in [("description", &f.description), ("license", &f.license), ("homepage", &f.homepage), ("repository", &f.repository)] {
+        if value.chars().any(char::is_control) {
+            return Err(format!("{where_}: {key} has a control character"));
+        }
     }
     for v in &f.versions {
         let bad = |what: String| format!("{where_}: {}: {what}", v.version);
@@ -342,7 +362,8 @@ pub fn parse_list(text: &str) -> Vec<Listed> {
 pub fn list_text(items: &[Listed]) -> String {
     let mut sorted = items.to_vec();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
-    let one = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+    // one line per package: tabs and line ends become spaces, other control characters go
+    let one = |s: &str| crate::manifest::printable(&s.replace(['\t', '\n', '\r'], " "));
     sorted.iter().map(|l| format!("{}\t{}\t{}\n", l.name, one(&l.version), one(&l.description))).collect()
 }
 
@@ -562,6 +583,12 @@ mod tests {
         assert!(parse_package(&sample().replace(SHA, "abc"), "ai", &src).unwrap_err().contains("sha256"));
         assert!(parse_package(&sample().replace("zips/ai-2.0.0.zip", "http://x/a.zip"), "ai", &src).unwrap_err().contains("not https"));
         assert!(parse_package(&sample().replace("linux-x64", "linux-x86"), "ai", &src).unwrap_err().contains("not a platform"));
+        for escape in ["../x.zip", "a/../../x.zip", "/../x.zip", "C:/x.zip", "a\\\\x.zip"] {
+            let text = sample().replace("zips/ai-2.0.0.zip", escape);
+            assert!(parse_package(&text, "ai", &src).unwrap_err().contains("outside the registry"), "{escape}");
+            assert!(parse_package(&text, "ai", &Source::Dir(PathBuf::from("reg"))).unwrap_err().contains("outside the registry"), "{escape}");
+        }
+        assert!(parse_package(&sample().replace("\"d\"", "\"d\\u001b[2J\""), "ai", &src).unwrap_err().contains("control character"));
         assert!(Source::parse("http://x/").is_err());
         assert_eq!(Source::parse("https://x/r").unwrap(), Source::Url("https://x/r/".into()));
     }
@@ -573,6 +600,8 @@ mod tests {
         assert_eq!(l[0], Listed { name: "ai".into(), version: "2.1.0".into(), description: "Tensors".into() });
         assert_eq!(l[1].description, "Tables");
         assert_eq!(list_text(&l), "ai\t2.1.0\tTensors\ndataframe\t\tTables\n");
+        let odd = [Listed { name: "x".into(), version: "1".into(), description: "a\u{1b}[31mb\tc".into() }];
+        assert_eq!(list_text(&odd), "x\t1\ta[31mb c\n");
     }
 
     #[test]

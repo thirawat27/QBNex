@@ -12,6 +12,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use crate::decode::{native_to_f32, stored, Resampler, SampleFormat, SymDecoder};
@@ -52,11 +53,17 @@ struct State {
     ended: bool,
     /// The sound was freed: the thread ends.
     closed: bool,
+    /// The decoder of a sound whose thread ended at the end of the file: a
+    /// seek or a loop starts a thread for it again ([`spawn`]).
+    idle: Option<Feeder>,
 }
 
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
+    /// Length in device frames, 0 while unknown (the decoder thread counts
+    /// the packets of a file whose headers do not tell).
+    frames: AtomicUsize,
 }
 
 impl Shared {
@@ -65,11 +72,11 @@ impl Shared {
     }
 }
 
-/// A streamed sound. Dropping it ends its decoder thread.
+/// A streamed sound. Its decoder thread runs while there is something to
+/// decode: it ends at the end of the file (a seek or a loop starts another)
+/// and when the sound is dropped.
 pub struct Stream {
     shared: Arc<Shared>,
-    /// Length in device frames (0 when the file does not tell).
-    pub frames: usize,
 }
 
 /// What the mixer got from [`Stream::read`].
@@ -99,11 +106,24 @@ struct Feeder {
     /// starting it again forever.
     produced: u64,
     from_start: bool,
+    /// The length was not in the headers and is still to be counted.
+    count_length: bool,
     f: Vec<f32>,
     out: Vec<f32>,
 }
 
 impl Feeder {
+    /// Device frames of a file the headers did not give a length for, by
+    /// reading its packets (not decoding them); 0 if that fails.
+    fn counted_length(&self) -> usize {
+        let file_frames = SymDecoder::length(&self.path).unwrap_or(0);
+        let frames = match &self.resampler {
+            Some(r) => r.frames_out(file_frames),
+            None => file_frames,
+        };
+        usize::try_from(frames).unwrap_or(usize::MAX)
+    }
+
     /// The next chunk of stereo frames; None at the end of the file.
     fn produce(&mut self) -> Option<Chunk> {
         loop {
@@ -190,13 +210,17 @@ impl Stream {
             return None;
         }
         let resampler = if dec.rate == device_rate { None } else { Some(Resampler::new(channels, dec.rate, device_rate)?) };
-        let file_frames = dec.num_frames.or_else(|| SymDecoder::length(path)).unwrap_or(0);
+        // (a file without a frame count in its headers is counted later, on the
+        // decoder thread: counting reads the whole file)
+        let count_length = dec.num_frames.is_none();
+        let file_frames = dec.num_frames.unwrap_or(0);
         let frames = match &resampler {
             Some(r) => r.frames_out(file_frames),
             None => file_frames,
         };
-        let mut feeder = Feeder { path: path.to_path_buf(), dec, format, channels, device_rate, resampler, pos: 0, pending: true, produced: 0, from_start: true, f: Vec::new(), out: Vec::new() };
-        let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new() });
+        let mut feeder = Feeder { path: path.to_path_buf(), dec, format, channels, device_rate, resampler, pos: 0, pending: true, produced: 0, from_start: true, count_length, f: Vec::new(), out: Vec::new() };
+        let frames = AtomicUsize::new(usize::try_from(frames).unwrap_or(usize::MAX));
+        let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new(), frames });
         {
             let mut st = shared.lock();
             while st.buffered < prefill_frames(device_rate) {
@@ -212,13 +236,31 @@ impl Stream {
                 }
             }
         }
-        let s2 = shared.clone();
-        std::thread::Builder::new()
-            .name("qb-audio-stream".into())
-            .stack_size(256 * 1024)
-            .spawn(move || run(&s2, feeder))
-            .ok()?;
-        Some(Stream { shared, frames: usize::try_from(frames).unwrap_or(usize::MAX) })
+        if !spawn(&shared, feeder) {
+            return None;
+        }
+        Some(Stream { shared })
+    }
+
+    /// Length in device frames (0 while it is not known).
+    pub fn frames(&self) -> usize {
+        self.shared.frames.load(Ordering::Relaxed)
+    }
+
+    /// The decoder thread runs (tests).
+    #[cfg(test)]
+    fn decoding(&self) -> bool {
+        self.shared.lock().idle.is_none()
+    }
+
+    /// A decoder whose thread ended at the end of the file gets one again.
+    fn wake_decoder(&self, st: &mut State) {
+        if let Some(feeder) = st.idle.take()
+            && !spawn(&self.shared, feeder)
+        {
+            st.ended = true;
+        }
+        self.shared.wake.notify_one();
     }
 
     /// Copies up to `out.len() / 2` frames into `out` (stereo).
@@ -258,7 +300,7 @@ impl Stream {
         st.seek = Some(at);
         st.ended = false;
         st.read_lap = st.lap;
-        self.shared.wake.notify_one();
+        self.wake_decoder(&mut st);
     }
 
     /// `_SNDLOOP` and its end: at the end of the file the decoder starts it again.
@@ -281,7 +323,7 @@ impl Stream {
             st.lap = lap;
             st.generation += 1;
         }
-        self.shared.wake.notify_one();
+        self.wake_decoder(&mut st);
     }
 }
 
@@ -297,6 +339,16 @@ impl Drop for Stream {
         self.shared.lock().closed = true;
         self.shared.wake.notify_one();
     }
+}
+
+/// Starts the decoder thread of `shared`; false if no thread could be made.
+fn spawn(shared: &Arc<Shared>, feeder: Feeder) -> bool {
+    let s2 = shared.clone();
+    std::thread::Builder::new()
+        .name("qb-audio-stream".into())
+        .stack_size(256 * 1024)
+        .spawn(move || run(&s2, feeder))
+        .is_ok()
 }
 
 fn run(shared: &Shared, mut feeder: Feeder) {
@@ -325,6 +377,20 @@ fn run(shared: &Shared, mut feeder: Feeder) {
                 if !st.ended && st.buffered < cap {
                     generation = st.generation;
                     break;
+                }
+                if feeder.count_length {
+                    // the buffer is full: time to count the file's length
+                    drop(st);
+                    feeder.count_length = false;
+                    shared.frames.store(feeder.counted_length(), Ordering::Relaxed);
+                    st = shared.lock();
+                    continue;
+                }
+                if st.ended {
+                    // nothing to decode until a seek or a loop: the thread ends
+                    // and leaves the decoder for the next one
+                    st.idle = Some(feeder);
+                    return;
                 }
                 st = shared.wake.wait(st).unwrap_or_else(|e| e.into_inner());
             }
@@ -414,12 +480,34 @@ mod tests {
         for rate in [8000, 11025, 44100] {
             let s = Stream::open(&p, rate).unwrap();
             let whole = decoded_stereo(&p, rate);
-            assert_eq!(s.frames, whole.len() / 2, "{rate}");
+            assert_eq!(s.frames(), whole.len() / 2, "{rate}");
             let (got, ended) = read_frames(&s, usize::MAX);
             assert!(ended);
             assert_eq!(got.len(), whole.len(), "{rate}");
             assert!(got == whole, "{rate}");
         }
+        std::fs::remove_file(p).ok();
+    }
+
+    /// The decoder thread ends once the file is decoded (not when the program
+    /// next uses sound), and a seek after that plays again.
+    #[test]
+    fn decoder_thread_ends_at_the_end_of_the_file() {
+        let p = tmp("ends.wav", &wav(8000, 1, &samples(3000)));
+        let whole = decoded_stereo(&p, 8000);
+        let s = Stream::open(&p, 8000).unwrap();
+        let (got, ended) = read_frames(&s, usize::MAX);
+        assert!(ended);
+        assert_eq!(got, whole);
+        let t = std::time::Instant::now();
+        while s.decoding() {
+            assert!(t.elapsed().as_secs() < 10, "the decoder thread did not end");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        s.seek(1000);
+        let (got, ended) = read_frames(&s, usize::MAX);
+        assert!(ended);
+        assert_eq!(got, whole[2 * 1000..]);
         std::fs::remove_file(p).ok();
     }
 

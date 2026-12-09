@@ -157,7 +157,7 @@ fn val_never_panics() {
 
 #[test]
 fn data_and_input_parsing_never_panics() {
-    use crate::numparse::{read_float, read_int64, read_string, read_uint64};
+    use crate::numparse::{read_float, read_int64, read_uint64};
     let mut rng = Rng(7);
     let mut failures = Vec::new();
     let alphabet = b"0123456789+-.eEdD&HhOoBb ,\"\0\tFf";
@@ -177,10 +177,6 @@ fn data_and_input_parsing_never_panics() {
         let mut off = rng.below(n + 2);
         check(&format!("read_uint64 {k}"), &mut failures, || {
             let _ = read_uint64(&data, &mut off);
-        });
-        let mut off = rng.below(n + 2);
-        check(&format!("read_string {k}"), &mut failures, || {
-            let _ = read_string(&data, &mut off);
         });
     }
     report(failures);

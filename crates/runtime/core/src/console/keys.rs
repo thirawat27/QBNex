@@ -282,9 +282,14 @@ mod unix {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
-    /// The terminal's line-mode settings while keys are read one at a time.
+    /// The terminal's line-mode settings while keys are read one at a time. A plain
+    /// static, not a lock: the signal handlers read it.
     static mut SAVED: core::mem::MaybeUninit<libc::termios> = core::mem::MaybeUninit::uninit();
+    /// The key-at-a-time settings, put back when the program is resumed after Ctrl+Z.
+    static mut RAW: core::mem::MaybeUninit<libc::termios> = core::mem::MaybeUninit::uninit();
     static ACTIVE: AtomicBool = AtomicBool::new(false);
+    /// The terminal hung up (its window was closed): no key comes any more.
+    static GONE: AtomicBool = AtomicBool::new(false);
     /// Bytes read from the terminal and not yet given out as keys.
     static PENDING: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
@@ -300,6 +305,46 @@ mod unix {
             libc::signal(sig, libc::SIG_DFL);
             libc::raise(sig);
         }
+    }
+
+    /// Ctrl+Z while keys are read: the shell gets the terminal back with echo, and when
+    /// the program is resumed (`fg`) keys are read one at a time again.
+    extern "C" fn on_stop(_sig: libc::c_int) {
+        let was = ACTIVE.load(Ordering::Acquire);
+        off();
+        // SAFETY: async-signal-safe calls; RAW was written before ACTIVE was set.
+        unsafe {
+            libc::signal(libc::SIGTSTP, libc::SIG_DFL);
+            let mut set: libc::sigset_t = core::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGTSTP);
+            // the handler runs with SIGTSTP blocked; the stop must reach the process now
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, core::ptr::null_mut());
+            libc::raise(libc::SIGTSTP);
+            // stopped here until SIGCONT
+            libc::signal(libc::SIGTSTP, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+            // resumed with `bg`: a terminal change from the background would stop the
+            // program again (SIGTTOU); the next key read switches the mode back instead
+            if was && foreground() && libc::tcsetattr(0, libc::TCSANOW, (*core::ptr::addr_of!(RAW)).as_ptr()) == 0 {
+                ACTIVE.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// Resumed after a stop this program did not see coming (SIGSTOP): the shell had the
+    /// terminal meanwhile and may have put it back in line mode, so the key-at-a-time
+    /// settings are applied again.
+    extern "C" fn on_cont(_sig: libc::c_int) {
+        if ACTIVE.load(Ordering::Acquire) && foreground() {
+            // SAFETY: async-signal-safe; RAW was written before ACTIVE was set.
+            unsafe { libc::tcsetattr(0, libc::TCSANOW, (*core::ptr::addr_of!(RAW)).as_ptr()) };
+        }
+    }
+
+    /// This program's process group owns the terminal (async-signal-safe).
+    fn foreground() -> bool {
+        // SAFETY: plain calls without pointers.
+        unsafe { libc::tcgetpgrp(0) == libc::getpgrp() }
     }
 
     /// Keys without Enter and without echo; output and Ctrl+C stay as they were.
@@ -320,6 +365,7 @@ mod unix {
             t.c_lflag &= !(libc::ICANON | libc::ECHO);
             t.c_cc[libc::VMIN] = 0;
             t.c_cc[libc::VTIME] = 0;
+            (*core::ptr::addr_of_mut!(RAW)).write(t);
             if libc::tcsetattr(0, libc::TCSANOW, &t) != 0 {
                 return false;
             }
@@ -328,8 +374,17 @@ mod unix {
             HOOKS.call_once(|| {
                 libc::atexit(at_exit);
                 let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-                for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
-                    let before = libc::signal(sig, handler);
+                let stop = on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                let cont = on_cont as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                for (sig, h) in [
+                    (libc::SIGINT, handler),
+                    (libc::SIGTERM, handler),
+                    (libc::SIGHUP, handler),
+                    (libc::SIGQUIT, handler),
+                    (libc::SIGTSTP, stop),
+                    (libc::SIGCONT, cont),
+                ] {
+                    let before = libc::signal(sig, h);
                     if before != libc::SIG_DFL {
                         // ignored (nohup) or handled by someone else: left as it was
                         libc::signal(sig, before);
@@ -347,8 +402,56 @@ mod unix {
         }
     }
 
+    /// What one [`fill`] got.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Fill {
+        /// Bytes were added.
+        Bytes,
+        /// Interrupted by a signal: wait again.
+        Again,
+        /// Nothing typed (not waiting), or an error that may pass.
+        Empty,
+        /// The other end hung up: nothing will ever come.
+        Gone,
+    }
+
+    /// Reads what `fd` has into `pending`, first waiting for it when `wait`. After a hang-up
+    /// poll reports the descriptor ready and read gives 0 bytes at once, every time: taken
+    /// as "nothing typed yet", INKEY$ in a loop and INPUT$ used a whole core forever.
+    pub(super) fn fill(fd: libc::c_int, pending: &mut Vec<u8>, wait: bool) -> Fill {
+        let interrupted = || std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
+        if wait {
+            let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd.
+            if unsafe { libc::poll(&mut p, 1, -1) } < 0 {
+                return if interrupted() { Fill::Again } else { Fill::Empty };
+            }
+            if p.revents & libc::POLLIN == 0 && p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                return Fill::Gone;
+            }
+        }
+        let mut buf = [0u8; 64];
+        // SAFETY: `buf` holds 64 bytes.
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        match n {
+            1.. => {
+                pending.extend_from_slice(&buf[..n as usize]);
+                Fill::Bytes
+            }
+            // ready but empty: end of input
+            0 if wait => Fill::Gone,
+            0 => Fill::Empty,
+            _ if interrupted() => {
+                if wait { Fill::Again } else { Fill::Empty }
+            }
+            // EIO: the terminal is no longer this program's
+            _ if wait => Fill::Gone,
+            _ => Fill::Empty,
+        }
+    }
+
     pub fn read_key(wait: bool) -> Option<Vec<u8>> {
-        if !on() {
+        if GONE.load(Ordering::Relaxed) || !on() {
             return None;
         }
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -375,24 +478,13 @@ mod unix {
                 }
                 continue;
             }
-            if wait {
-                let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
-                // SAFETY: one valid pollfd.
-                if unsafe { libc::poll(&mut p, 1, -1) } < 0 {
-                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                        continue;
-                    }
+            match fill(0, &mut pending, wait) {
+                Fill::Bytes | Fill::Again => {}
+                Fill::Empty => return None,
+                Fill::Gone => {
+                    GONE.store(true, Ordering::Relaxed);
                     return None;
                 }
-            }
-            let mut buf = [0u8; 64];
-            // SAFETY: `buf` holds 64 bytes.
-            let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
-            if n > 0 {
-                pending.extend_from_slice(&buf[..n as usize]);
-            } else if !wait || (n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted) {
-                // nothing typed, or the terminal is gone
-                return None;
             }
         }
     }
@@ -476,6 +568,28 @@ mod tests {
         assert_eq!(terminal_key(b"\x1b[24~"), (5, vec![0, 134]));
         assert_eq!(terminal_key(b"\x1b"), (1, vec![27]));
         assert_eq!(terminal_key("ไ!".as_bytes()), (3, "ไ".as_bytes().to_vec()));
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[test]
+    fn a_hung_up_input_is_gone_not_empty() {
+        use super::unix::{fill, Fill};
+        let mut fds = [0; 2];
+        // SAFETY: a two-element buffer for pipe().
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: the write end just made; one byte from a valid buffer.
+        unsafe {
+            assert_eq!(libc::write(fds[1], b"a".as_ptr().cast(), 1), 1);
+            libc::close(fds[1]);
+        }
+        let mut pending = Vec::new();
+        assert_eq!(fill(fds[0], &mut pending, true), Fill::Bytes);
+        assert_eq!(pending, b"a");
+        // the other end is closed: waiting must not spin on empty reads
+        assert_eq!(fill(fds[0], &mut pending, true), Fill::Gone);
+        assert_eq!(fill(fds[0], &mut pending, false), Fill::Empty);
+        // SAFETY: the read end made above.
+        unsafe { libc::close(fds[0]) };
     }
 
     #[test]

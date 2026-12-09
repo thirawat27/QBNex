@@ -20,7 +20,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 /// How many different callbacks can exist at the same time.
-pub const CALLBACK_SLOTS: usize = 128;
+pub const CALLBACK_SLOTS: usize = 1024;
 
 /// Code run by a callback: `data` as given to [`make_callback`], the
 /// arguments decoded with the callback's signature. The result is converted
@@ -132,6 +132,8 @@ pub(crate) struct CbFrame {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
+    // the four blocks of 256 slots ll_slots! lays out
+    assert!(CALLBACK_SLOTS == 4 * 256);
     assert!(core::mem::offset_of!(CbFrame, stack) == 64);
     assert!(core::mem::offset_of!(CbFrame, ret_gpr) == 72);
     assert!(core::mem::offset_of!(CbFrame, ret_x87) == 80);
@@ -148,7 +150,9 @@ extern "C" fn dispatch(slot: usize, frame: *mut CbFrame) {
     frame.ret_gpr = 0;
     frame.ret_fpr = 0;
     frame.ret_x87 = 0;
-    let entry = TABLE.lock().ok().and_then(|t| t.get(slot).cloned().flatten());
+    // a poisoned table is still consistent (every change is one assignment), as in
+    // `make_callback` and `free_callback`
+    let entry = TABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(slot).cloned().flatten();
     let Some(e) = entry else { return };
     let stack = frame.stack;
     let read = |off: usize, size: usize| {
@@ -159,8 +163,10 @@ extern "C" fn dispatch(slot: usize, frame: *mut CbFrame) {
     };
     let imgs = abi::read_args(abi::NATIVE, &e.tys, &frame.gpr, &frame.fpr, &read);
     let args: Vec<Value> = e.sig.args.iter().zip(&e.tys).zip(imgs).map(|((&t, &m), b)| crate::decode(t, m, b)).collect();
-    // a panic must not unwind into the library's frames
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (e.f)(e.data, &args))).unwrap_or(Value::Void);
+    // No unwinding here: the workspace builds with `panic = "abort"`, and a panic
+    // leaving an `extern "C"` function aborts anyway, so it never reaches the
+    // library's frames. A `CallbackFn` reports failure through its result.
+    let r = (e.f)(e.data, &args);
     let ret = e.sig.ret;
     if ret == Ty::Void {
         return;
@@ -189,30 +195,39 @@ macro_rules! slots_name {
     };
 }
 
-/// x86-64 slot `k`: `mov eax, k` / `jmp` to the common handler, 16 bytes apart
-/// (EAX is free at entry: not an argument register of a fixed-argument call).
+/// x86-64 slots `hi * 256 + k`: `mov eax, <slot>` / `jmp` to the common handler,
+/// 16 bytes apart (EAX is free at entry: not an argument register of a
+/// fixed-argument call).
 #[cfg(target_arch = "x86_64")]
 macro_rules! cb_slots {
-    ($($k:literal)*) => {
-        concat!($(".balign 16\n", "mov eax, ", stringify!($k), "\n", "jmp 3f\n",)*)
+    ($hi:literal; $($k:literal)*) => {
+        concat!($(".balign 16\n", "mov eax, ", stringify!($hi), "*256+", stringify!($k), "\n", "jmp 3f\n",)*)
     };
 }
 
-/// AArch64 slot `k`: `mov x16, #k` / `b` to the common handler, 8 bytes apart
-/// (X16 is the intra-procedure-call scratch register).
+/// AArch64 slots `hi * 256 + k`: `mov x16, #<slot>` / `b` to the common handler,
+/// 8 bytes apart (X16 is the intra-procedure-call scratch register).
 #[cfg(target_arch = "aarch64")]
 macro_rules! cb_slots {
-    ($($k:literal)*) => {
-        concat!($(".balign 8\n", "mov x16, #", stringify!($k), "\n", "b 3f\n",)*)
+    ($hi:literal; $($k:literal)*) => {
+        concat!($(".balign 8\n", "mov x16, #(", stringify!($hi), "*256+", stringify!($k), ")\n", "b 3f\n",)*)
     };
 }
 
+/// The `CALLBACK_SLOTS` slots: four blocks of 256 (the slot number is an
+/// assembler expression, so no number needs a leading zero).
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! all_slots {
     () => {
-        cb_slots!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127)
+        concat!(
+            cb_slots!(0; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159 160 161 162 163 164 165 166 167 168 169 170 171 172 173 174 175 176 177 178 179 180 181 182 183 184 185 186 187 188 189 190 191 192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214 215 216 217 218 219 220 221 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255),
+            cb_slots!(1; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159 160 161 162 163 164 165 166 167 168 169 170 171 172 173 174 175 176 177 178 179 180 181 182 183 184 185 186 187 188 189 190 191 192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214 215 216 217 218 219 220 221 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255),
+            cb_slots!(2; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159 160 161 162 163 164 165 166 167 168 169 170 171 172 173 174 175 176 177 178 179 180 181 182 183 184 185 186 187 188 189 190 191 192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214 215 216 217 218 219 220 221 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255),
+            cb_slots!(3; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159 160 161 162 163 164 165 166 167 168 169 170 171 172 173 174 175 176 177 178 179 180 181 182 183 184 185 186 187 188 189 190 191 192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214 215 216 217 218 219 220 221 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255),
+        )
     };
 }
+
 
 // Win64: register arguments RCX RDX R8 R9 / XMM0-3, stack arguments after the
 // return address and 32 bytes of shadow space.
@@ -320,3 +335,39 @@ core::arch::global_asm!(
     "ret",
     d = sym dispatch,
 );
+
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod tests {
+    use super::*;
+
+    fn plus(data: usize, args: &[Value]) -> Value {
+        match args {
+            [Value::I(v)] => Value::I(v + data as i64),
+            _ => Value::Void,
+        }
+    }
+
+    /// Every block of slots dispatches to its own number, up to the last one
+    /// (the numbers are assembler expressions `hi * 256 + k`).
+    #[test]
+    fn high_slots_dispatch_to_their_own_entry() {
+        let base = slots_base().unwrap();
+        let sig = Signature::new(vec![Ty::I64], Ty::I64);
+        let tys: Vec<Mty> = sig.args.iter().map(|&t| abi::mty(abi::NATIVE, t)).collect();
+        for k in [255, 256, 300, 513, 800, CALLBACK_SLOTS - 1] {
+            {
+                let mut t = TABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if t.is_empty() {
+                    t.resize_with(CALLBACK_SLOTS, || None);
+                }
+                // (slots this high are free: the other tests use a handful)
+                assert!(t[k].is_none(), "slot {k} in use");
+                t[k] = Some(Arc::new(Entry { sig: sig.clone(), tys: tys.clone(), f: plus, data: k }));
+            }
+            // SAFETY: slot `k` takes one 64-bit integer and returns one (`sig`).
+            let f: extern "C" fn(i64) -> i64 = unsafe { core::mem::transmute(base + k * SLOT) };
+            assert_eq!(f(1000), 1000 + k as i64, "slot {k}");
+            free_callback((base + k * SLOT) as *const c_void);
+        }
+    }
+}

@@ -1817,7 +1817,14 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
             END IF
             x$ = IrEval$(sv(1), t)
             sx$ = IrT
-            IF sx$ = "str" THEN IrNotSup "VARPTR$ of a string": r$ = IrConstStr$(""): IrT = "str": GOTO irfdone
+            IF sx$ = "str" THEN
+                'a string expression (or a fixed-length STRING): its value goes into a
+                'temporary STRING, whose descriptor is used, as QBasic does
+                z$ = IrTemp$("str")
+                IrE "store.str " + z$ + " " + x$
+                r$ = IrRt$("VARPTR$.s", " " + IrAddr$("V" + CHR$(2) + z$ + CHR$(2) + "str"), "str")
+                GOTO irfdone
+            END IF
             k = 0
             IF t AND ISUNSIGNED THEN k = k + 128
             IF t AND ISOFFSETINBITS THEN
@@ -1894,7 +1901,12 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
             typ = t
         CASE "SQR", "SIN", "COS", "TAN", "ATN", "LOG", "EXP"
             x$ = IrEval$(sv(1), t)
-            sx$ = IrT
+            IF nm$ = "EXP" AND (t AND ISFLOAT) <> 0 AND (t AND 511) = 256 THEN
+                'func_exp_float: a _FLOAT keeps its 80 bits (expl), not a DOUBLE's exp
+                x$ = IrCvt$(x$, IrT, "f80")
+                r$ = IrRt$("EXP.f80", " " + x$, "f80"): IrT = "f80": typ = t
+                GOTO irfdone
+            END IF
             x$ = IrCvt$(x$, IrT, "f64")
             sx$ = nm$
             IF nm$ = "EXP" AND (t AND ISOFFSETINBITS) = 0 THEN
@@ -2177,11 +2189,12 @@ SUB IrAssign (lhs$, rhs$)
 END SUB
 
 'paths a$ and b$ name the same file (a relative one is relative to the folder the
-'compiler was started from; Windows file names ignore case)
+'compiler was started from). File names ignore case on Windows and on macOS (APFS and
+'HFS+ are case-insensitive by default), so -o PROG.BAS is prog.bas there.
 FUNCTION IrSamePath% (a$, b$)
     DIM x$, y$
     x$ = IrFullPath$(a$): y$ = IrFullPath$(b$)
-    IF os$ = "WIN" THEN x$ = UCASE$(x$): y$ = UCASE$(y$)
+    IF os$ = "WIN" OR MacOSX THEN x$ = UCASE$(x$): y$ = UCASE$(y$)
     IrSamePath% = (LEN(x$) <> 0 AND x$ = y$)
 END FUNCTION
 
@@ -2838,6 +2851,8 @@ SUB IrFinish (src$, outExe$)
     'a relative -o is relative to the folder the compiler was started from (the folder
     'check below looked in the compiler's own folder)
     IF outPath$ <> "" AND IsAbsolutePath%(outPath$) = 0 THEN outPath$ = JoinPath$(_STARTDIR$, outPath$)
+    'macOS: -o name.app builds an app bundle, the executable in name.app/Contents/MacOS
+    IF MacOSX AND IrEmitText = 0 THEN outPath$ = IrAppBundleExe$(outPath$)
     IF outPath$ <> "" THEN
         IF _DIREXISTS(outPath$) THEN
             PRINT
@@ -2959,12 +2974,46 @@ SUB IrFinish (src$, outExe$)
     ExitCompilerProcess
 END SUB
 
+'macOS: for an output path that ends in .app (with or without a slash), makes the bundle's
+'folders and returns the path of its executable, name.app/Contents/MacOS/name; AppBundle$ is
+'then the bundle. Any other path is returned as it is.
+FUNCTION IrAppBundleExe$ (p$)
+    DIM b$, nm$, d$
+    IrAppBundleExe$ = p$
+    b$ = p$
+    IF RIGHT$(b$, 1) = "/" THEN b$ = LEFT$(b$, LEN(b$) - 1)
+    IF LCASE$(RIGHT$(b$, 4)) <> ".app" OR LEN(b$) <= 4 THEN EXIT FUNCTION
+    nm$ = MID$(b$, _INSTRREV(b$, "/") + 1)
+    nm$ = LEFT$(nm$, LEN(nm$) - 4)
+    IF LEN(nm$) = 0 THEN EXIT FUNCTION
+    'the bundle goes into a folder that is there (the check of -o's folder says so otherwise)
+    d$ = getfilepath$(b$)
+    IF LEN(d$) THEN
+        IF _DIREXISTS(d$) = 0 THEN EXIT FUNCTION
+    END IF
+    IF _FILEEXISTS(b$) THEN EXIT FUNCTION
+    ON ERROR GOTO qberror_test
+    E = 0
+    IF _DIREXISTS(b$) = 0 THEN MKDIR b$
+    IF E = 0 AND _DIREXISTS(b$ + "/Contents") = 0 THEN MKDIR b$ + "/Contents"
+    IF E = 0 AND _DIREXISTS(b$ + "/Contents/MacOS") = 0 THEN MKDIR b$ + "/Contents/MacOS"
+    ON ERROR GOTO qberror
+    IF E THEN
+        PRINT
+        PRINT "Cannot make the app bundle " + b$ + ": its folder is read-only"
+        SYSTEM 1
+    END IF
+    AppBundle$ = b$
+    IrAppBundleExe$ = b$ + "/Contents/MacOS/" + nm$
+END FUNCTION
+
 '$EXEICON and $VERSIONINFO: the runner writes the icon and the version information into the
 'Windows executable as its resource section; the packed runner and the program after it stay
-'as they are. Linux and macOS executables have no place for either, so they get neither.
+'as they are. A Linux or macOS executable has no place for either: an app bundle and a
+'.desktop file carry them instead (IrUnixResources).
 SUB IrExeResources (runner$, exe$)
     DIM fh AS LONG, spec$, errf$, c$, rc AS LONG, m$
-    IF os$ <> "WIN" THEN EXIT SUB
+    IF os$ <> "WIN" THEN IrUnixResources exe$: EXIT SUB
     IF ExeIconSet = 0 AND VersionInfoSet = 0 THEN EXIT SUB
     spec$ = tmpdir$ + "resources.txt"
     errf$ = tmpdir$ + "resources.err"
@@ -3004,6 +3053,161 @@ SUB IrExeResources (runner$, exe$)
     IF _FILEEXISTS(exe$) THEN KILL exe$
     SYSTEM 1
 END SUB
+
+'$EXEICON and $VERSIONINFO on macOS and Linux. macOS, -o name.app: the bundle gets
+'Contents/Info.plist (name, identifier, versions and copyright from $VERSIONINFO) and the
+'icon as Contents/Resources/name.icns. Linux, --desktop-file: name.desktop next to the
+'program (Name, Comment, Exec, Icon), with the icon as name.png. Otherwise nothing.
+SUB IrUnixResources (exe$)
+    DIM nm$, ico$, icon$, fh AS LONG, d$, lf$, ver$, short$, id$, title$
+    lf$ = CHR$(10)
+    nm$ = MID$(exe$, _INSTRREV(exe$, "/") + 1)
+    IF ExeIconSet THEN
+        fh = FREEFILE: OPEN ExeIconPath$ FOR BINARY AS #fh: ico$ = SPACE$(LOF(fh)): GET #fh, , ico$: CLOSE #fh
+    END IF
+    title$ = viProductName$
+    IF LEN(title$) = 0 THEN title$ = viFileDescription$
+    IF LEN(title$) = 0 THEN title$ = nm$
+    IF LEN(AppBundle$) THEN
+        IF LEN(ico$) THEN
+            icon$ = IconIcns$(ico$)
+            IF LEN(icon$) THEN
+                IF _DIREXISTS(AppBundle$ + "/Contents/Resources") = 0 THEN MKDIR AppBundle$ + "/Contents/Resources"
+                IrWriteFile AppBundle$ + "/Contents/Resources/" + nm$ + ".icns", icon$
+            ELSEIF QuietMode = 0 THEN
+                PRINT "Note: the $EXEICON file has no image of a size macOS uses (16, 32, 64, 128, 256, 512 or 1024 pixels); the app gets no icon"
+            END IF
+        END IF
+        'version numbers: macOS wants up to three numbers (FILEVERSION# 2,3,0,0 is 2.3.0)
+        short$ = IrVersionTriple$(viProductVersionNum$)
+        IF LEN(short$) = 0 THEN short$ = IrVersionTriple$(viFileVersionNum$)
+        IF LEN(short$) = 0 THEN short$ = "1.0"
+        ver$ = IrVersionTriple$(viFileVersionNum$)
+        IF LEN(ver$) = 0 THEN ver$ = short$
+        id$ = IrBundleIdPart$(viCompanyName$)
+        IF LEN(id$) = 0 THEN id$ = "org.qbnex.app" ELSE id$ = "com." + id$
+        id$ = id$ + "." + IrBundleIdPart$(nm$)
+        d$ = "<?xml version=" + CHR$(34) + "1.0" + CHR$(34) + " encoding=" + CHR$(34) + "UTF-8" + CHR$(34) + "?>" + lf$
+        d$ = d$ + "<!DOCTYPE plist PUBLIC " + CHR$(34) + "-//Apple//DTD PLIST 1.0//EN" + CHR$(34) + " " + CHR$(34) + "http://www.apple.com/DTDs/PropertyList-1.0.dtd" + CHR$(34) + ">" + lf$
+        d$ = d$ + "<plist version=" + CHR$(34) + "1.0" + CHR$(34) + ">" + lf$ + "<dict>" + lf$
+        d$ = d$ + IrPlistKey$("CFBundleDevelopmentRegion", "en")
+        d$ = d$ + IrPlistKey$("CFBundleExecutable", nm$)
+        d$ = d$ + IrPlistKey$("CFBundleIdentifier", id$)
+        d$ = d$ + IrPlistKey$("CFBundleInfoDictionaryVersion", "6.0")
+        d$ = d$ + IrPlistKey$("CFBundleName", title$)
+        d$ = d$ + IrPlistKey$("CFBundleDisplayName", title$)
+        d$ = d$ + IrPlistKey$("CFBundlePackageType", "APPL")
+        d$ = d$ + IrPlistKey$("CFBundleShortVersionString", short$)
+        d$ = d$ + IrPlistKey$("CFBundleVersion", ver$)
+        IF LEN(icon$) THEN d$ = d$ + IrPlistKey$("CFBundleIconFile", nm$ + ".icns")
+        IF LEN(viLegalCopyright$) THEN d$ = d$ + IrPlistKey$("NSHumanReadableCopyright", viLegalCopyright$)
+        IF LEN(viComments$) THEN d$ = d$ + IrPlistKey$("CFBundleGetInfoString", viComments$)
+        d$ = d$ + "  <key>NSHighResolutionCapable</key>" + lf$ + "  <true/>" + lf$
+        d$ = d$ + "</dict>" + lf$ + "</plist>" + lf$
+        IrWriteFile AppBundle$ + "/Contents/Info.plist", d$
+        EXIT SUB
+    END IF
+    IF DesktopFileWanted = 0 THEN EXIT SUB
+    IF LEN(ico$) THEN
+        icon$ = IconBestPng$(ico$)
+        IF LEN(icon$) THEN IrWriteFile exe$ + ".png", icon$
+    END IF
+    d$ = "[Desktop Entry]" + lf$ + "Type=Application" + lf$
+    d$ = d$ + "Name=" + IrDesktopValue$(title$) + lf$
+    IF LEN(viFileDescription$) AND viFileDescription$ <> title$ THEN d$ = d$ + "Comment=" + IrDesktopValue$(viFileDescription$) + lf$
+    IF LEN(viProductVersion$) THEN d$ = d$ + "X-Version=" + IrDesktopValue$(viProductVersion$) + lf$
+    d$ = d$ + "Exec=" + IrDesktopExec$(exe$) + lf$
+    IF LEN(icon$) THEN d$ = d$ + "Icon=" + IrDesktopValue$(exe$ + ".png") + lf$
+    'a console program opens in a terminal
+    IF DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) OR Console THEN d$ = d$ + "Terminal=true" + lf$ ELSE d$ = d$ + "Terminal=false" + lf$
+    IrWriteFile exe$ + ".desktop", d$
+    SHELL _HIDE "chmod +x " + QuotedFilename$(exe$ + ".desktop")
+    IF QuietMode = 0 THEN PRINT "Desktop file: " + exe$ + ".desktop"
+END SUB
+
+'writes the bytes d$ as file f$ (replacing it)
+SUB IrWriteFile (f$, d$)
+    DIM fh AS LONG
+    IrPrepareOutput f$
+    fh = FREEFILE
+    OPEN f$ FOR BINARY AS #fh
+    PUT #fh, , d$
+    CLOSE #fh
+END SUB
+
+'"2,3,0,0" ($VERSIONINFO:FILEVERSION#) as "2.3.0"; "" when it has no number
+FUNCTION IrVersionTriple$ (v$)
+    DIM r$, p AS LONG, q AS LONG, n AS LONG, part$
+    p = 1
+    DO WHILE p <= LEN(v$) AND n < 3
+        q = INSTR(p, v$, ","): IF q = 0 THEN q = LEN(v$) + 1
+        part$ = LTRIM$(RTRIM$(MID$(v$, p, q - p)))
+        IF LEN(part$) = 0 THEN EXIT DO
+        IF n THEN r$ = r$ + "."
+        r$ = r$ + LTRIM$(STR$(VAL(part$)))
+        n = n + 1
+        p = q + 1
+    LOOP
+    IrVersionTriple$ = r$
+END FUNCTION
+
+'a part of a bundle identifier: letters, digits and - only (other characters become -),
+'in lower case
+FUNCTION IrBundleIdPart$ (s$)
+    DIM r$, i AS LONG, c$
+    FOR i = 1 TO LEN(s$)
+        c$ = LCASE$(MID$(s$, i, 1))
+        IF (c$ >= "a" AND c$ <= "z") OR (c$ >= "0" AND c$ <= "9") THEN r$ = r$ + c$ ELSE r$ = r$ + "-"
+    NEXT
+    IrBundleIdPart$ = r$
+END FUNCTION
+
+'one <key>/<string> pair of Info.plist, the text with & < > escaped
+FUNCTION IrPlistKey$ (k$, v$)
+    DIM r$, i AS LONG, c$
+    FOR i = 1 TO LEN(v$)
+        c$ = MID$(v$, i, 1)
+        SELECT CASE c$
+            CASE "&": r$ = r$ + "&amp;"
+            CASE "<": r$ = r$ + "&lt;"
+            CASE ">": r$ = r$ + "&gt;"
+            CASE ELSE: r$ = r$ + c$
+        END SELECT
+    NEXT
+    IrPlistKey$ = "  <key>" + k$ + "</key>" + CHR$(10) + "  <string>" + r$ + "</string>" + CHR$(10)
+END FUNCTION
+
+'a .desktop value: one line, with \ written \\
+FUNCTION IrDesktopValue$ (v$)
+    DIM r$, i AS LONG, c$
+    FOR i = 1 TO LEN(v$)
+        c$ = MID$(v$, i, 1)
+        IF c$ = "\" THEN
+            r$ = r$ + "\\"
+        ELSEIF c$ = CHR$(10) OR c$ = CHR$(13) THEN
+            r$ = r$ + " "
+        ELSE
+            r$ = r$ + c$
+        END IF
+    NEXT
+    IrDesktopValue$ = r$
+END FUNCTION
+
+'the Exec= value for program path p$: quoted, with " ` $ \ escaped and % doubled, as the
+'Desktop Entry specification says
+FUNCTION IrDesktopExec$ (p$)
+    DIM r$, i AS LONG, c$
+    FOR i = 1 TO LEN(p$)
+        c$ = MID$(p$, i, 1)
+        SELECT CASE c$
+            CASE CHR$(34), "`", "$", "\": r$ = r$ + "\" + c$
+            CASE "%": r$ = r$ + "%%"
+            CASE ELSE: r$ = r$ + c$
+        END SELECT
+    NEXT
+    'a backslash in a .desktop value is itself escaped once more
+    IrDesktopExec$ = IrDesktopValue$(CHR$(34) + r$ + CHR$(34))
+END FUNCTION
 
 'The native libraries of the installed packages the program imports go next to exe$: a
 'DECLARE DYNAMIC LIBRARY of a package module is looked for in the executable's folder first,

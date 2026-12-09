@@ -19,6 +19,10 @@ DIM SHARED RunAfterBuild AS _BYTE
 DIM SHARED RunArgs$
 'the same arguments as typed, for the "Running" line
 DIM SHARED RunArgsShown$
+'--desktop-file: on Linux, also write <program>.desktop (and the $EXEICON as a .png)
+DIM SHARED DesktopFileWanted AS _BYTE
+'macOS, -o name.app: the bundle folder the executable goes into ("" otherwise)
+DIM SHARED AppBundle$
 DIM SHARED compilerBannerShown AS _BYTE
 DIM SHARED compilerProgressVisible AS _BYTE
 DIM SHARED compilerProgressHidden AS _BYTE

@@ -22,29 +22,10 @@ pub struct Job {
     pub workdir: PathBuf,
 }
 
-#[cfg(windows)]
-mod flags {
-    use std::os::windows::process::CommandExt;
-    pub const DETACHED_PROCESS: u32 = 0x0000_0008;
-    pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    pub fn detach(c: &mut std::process::Command) {
-        c.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
-    pub fn hide(c: &mut std::process::Command) {
-        c.creation_flags(CREATE_NO_WINDOW);
-    }
-}
-
-#[cfg(unix)]
-mod flags {
-    use std::os::unix::process::CommandExt;
-    /// A group of its own: the terminal's Ctrl-C and hang-up do not reach it.
-    pub fn detach(c: &mut std::process::Command) {
-        c.process_group(0);
-    }
-    pub fn hide(_: &mut std::process::Command) {}
-}
+/// How often the helper looks whether the install's programs are free.
+pub const POLL: Duration = Duration::from_millis(250);
+/// `qb` exits right after it starts the updater; this much more lets its process end.
+const SETTLE: Duration = Duration::from_millis(300);
 
 /// Starts the detached helper. Returns once it is running; it outlives this process.
 pub fn launch(job: &Job) -> Result<(), String> {
@@ -54,7 +35,7 @@ pub fn launch(job: &Job) -> Result<(), String> {
     let mut cmd = Command::new(&helper);
     cmd.arg("--finish").arg(&job.setup).arg(&job.dir).arg(&job.log).arg(&job.workdir);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    flags::detach(&mut cmd);
+    qb_net::file::detach(&mut cmd);
     cmd.spawn().map(|_| ()).map_err(|e| format!("cannot start the installer helper: {e}"))
 }
 
@@ -99,7 +80,7 @@ pub fn wait_until_free(dir: &Path, limit: Duration) -> bool {
         if start.elapsed() >= limit {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(POLL);
     }
 }
 
@@ -112,8 +93,7 @@ pub fn finish(job: &Job, wait: Duration) -> i32 {
     // made by `qb update` (create_log); opening, not creating, keeps a link planted in
     // the shared temp folder from being followed
     let Ok(mut log) = OpenOptions::new().append(true).open(&job.log) else { return 1 };
-    // `qb` exits right after it starts the updater; a moment more lets its process end
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(SETTLE);
     if !wait_until_free(&job.dir, wait) {
         note(&mut log, "A QBNex program in the install folder is still running; trying the installer anyway.");
     }
@@ -123,7 +103,7 @@ pub fn finish(job: &Job, wait: Duration) -> i32 {
     let (Ok(out), Ok(err)) = (out, err) else { return 1 };
     let mut cmd = Command::new(&job.setup);
     cmd.arg("--yes").arg("--dir").arg(&job.dir).stdin(Stdio::null()).stdout(out).stderr(err);
-    flags::hide(&mut cmd);
+    qb_net::file::hide(&mut cmd);
     let code = match cmd.status() {
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {

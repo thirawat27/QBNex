@@ -17,9 +17,8 @@
 //! failure or Ctrl-C never leaves half a package where the compiler looks.
 
 use std::collections::BTreeMap;
-use std::io::{Seek, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use semver::Version;
@@ -39,30 +38,9 @@ const TMP: &str = ".tmp";
 /// How long a qbit waits for another one to finish.
 const LOCK_WAIT: Duration = Duration::from_secs(10 * 60);
 
-/// Writes `path` by writing a file next to it and renaming it over the old one, so a reader
-/// sees the old text or the new, never half of it.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_file_name(format!(".{}.{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"), unique()));
-    let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("cannot write {}: {e}", path.display()));
-    }
-    Ok(())
-}
-
-/// A name no other folder of this process or another one uses.
-pub fn unique() -> String {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    format!("{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
-}
+/// Writing a file whole (temporary file and rename), and names no other file uses: the
+/// same helpers qb-update uses.
+pub use qb_net::file::{unique, write_atomic};
 
 /// What qbit knows of an installed copy (the `.qbit` file in its folder).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -76,11 +54,14 @@ pub struct Record {
     pub source: String,
     /// The platform whose libraries were installed.
     pub platform: String,
+    /// The names, sizes and change times of the files when `content` was worked out (see
+    /// `stamp`): while they are the same, the files are not read again.
+    pub stamp: String,
 }
 
 impl Record {
     fn to_text(&self) -> String {
-        format!("sha256\t{}\ncontent\t{}\nsource\t{}\nplatform\t{}\n", self.sha256, self.content, self.source, self.platform)
+        format!("sha256\t{}\ncontent\t{}\nsource\t{}\nplatform\t{}\nstamp\t{}\n", self.sha256, self.content, self.source, self.platform, self.stamp)
     }
     fn parse(text: &str) -> Record {
         let mut r = Record::default();
@@ -92,6 +73,7 @@ impl Record {
                     "content" => r.content = v,
                     "source" => r.source = v,
                     "platform" => r.platform = v,
+                    "stamp" => r.stamp = v,
                     _ => {}
                 }
             }
@@ -104,17 +86,60 @@ impl Record {
 /// as its `/` path, a zero byte, its length and its bytes. Same files, same hash, on any
 /// system and whatever the file times.
 pub fn content_hash(dir: &Path) -> Result<String, String> {
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    for rel in package_files(dir)? {
+        let path = dir.join(&rel);
+        let fail = |e: std::io::Error| format!("cannot read {}: {e}", path.display());
+        let mut f = std::fs::File::open(&path).map_err(fail)?;
+        let len = f.metadata().map_err(fail)?.len();
+        h.update(rel.as_bytes());
+        h.update([0u8]);
+        h.update(len.to_le_bytes());
+        // read in pieces: a package with large native libraries is not held in memory
+        let mut seen = 0u64;
+        loop {
+            let n = f.read(&mut buf).map_err(fail)?;
+            if n == 0 {
+                break;
+            }
+            seen += n as u64;
+            h.update(&buf[..n]);
+        }
+        if seen != len {
+            return Err(format!("{} changed while it was read", path.display()));
+        }
+    }
+    Ok(hex(&h.finalize()))
+}
+
+/// The files of a package folder that its hash covers, sorted.
+fn package_files(dir: &Path) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
     pack::walk(dir, "", &mut files)?;
     files.retain(|f| f != INDEX && f != RECORD);
     files.sort();
+    Ok(files)
+}
+
+/// What the files of a package folder look like from outside: each name, size and change
+/// time, hashed. Reading it costs no file's bytes.
+///
+/// The record holding `content` lives in the same folder, so anyone who can change the
+/// files can change the record too: the check guards against changes made by mistake (an
+/// edit, a half copy, a tool that rewrote a file), and every such change moves a size or
+/// a change time. While the stamp is the same, the files are taken as unchanged; when it
+/// differs, they are read and hashed in full.
+pub fn stamp(dir: &Path) -> Result<String, String> {
     let mut h = Sha256::new();
-    for rel in &files {
-        let data = std::fs::read(dir.join(rel)).map_err(|e| format!("cannot read {}: {e}", dir.join(rel).display()))?;
+    for rel in package_files(dir)? {
+        let path = dir.join(&rel);
+        let meta = std::fs::metadata(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let changed = meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
         h.update(rel.as_bytes());
         h.update([0u8]);
-        h.update((data.len() as u64).to_le_bytes());
-        h.update(&data);
+        h.update(meta.len().to_le_bytes());
+        h.update(changed.to_le_bytes());
     }
     Ok(hex(&h.finalize()))
 }
@@ -265,7 +290,9 @@ impl Store {
         if rec.content.is_empty() {
             return Err(format!("{name} {v} in the store has no record of what was installed"));
         }
-        if content_hash(&dir)? != rec.content {
+        // the same names, sizes and times as when the copy was hashed: not read again
+        let unchanged = !rec.stamp.is_empty() && stamp(&dir)? == rec.stamp;
+        if !unchanged && content_hash(&dir)? != rec.content {
             return Err(format!("the files of {name} {v} in the store were changed since it was installed"));
         }
         if !dir.join(INDEX).is_file() {
@@ -301,8 +328,10 @@ impl Store {
     pub fn commit(&self, stage: &Path, m: &Manifest, platform: &str, sha256: Option<&str>, source: &str) -> Result<Record, String> {
         m.check_files(stage, platform)?;
         let content = content_hash(stage)?;
+        // the rename into place keeps the files' sizes and times, so the stamp holds there
+        let stamp = stamp(stage)?;
         std::fs::write(stage.join(INDEX), index_text(m, platform)?).map_err(|e| format!("cannot write {INDEX}: {e}"))?;
-        let rec = Record { sha256: sha256.map_or_else(|| content.clone(), str::to_string), content, source: source.into(), platform: platform.into() };
+        let rec = Record { sha256: sha256.map_or_else(|| content.clone(), str::to_string), content, source: source.into(), platform: platform.into(), stamp };
         std::fs::write(stage.join(RECORD), rec.to_text()).map_err(|e| format!("cannot write {RECORD}: {e}"))?;
         let target = self.dir(&m.name, &m.version);
         std::fs::create_dir_all(self.root.join(&m.name)).map_err(|e| format!("cannot create {}: {e}", self.root.join(&m.name).display()))?;
@@ -435,10 +464,36 @@ pub fn package_root(unpacked: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// The stamp skips the reading while nothing moved, and a change of size or time
+    /// brings the full hash back, which finds the change.
+    #[test]
+    fn an_unchanged_copy_is_not_read_again_and_a_changed_one_is_caught() {
+        let store = temp_store("stamp");
+        let m = Manifest::parse("[package]\nname=\"geo\"\nversion=\"1.0.0\"\nabi=1\n[modules]\ngeo=\"bas/geo.bas\"\n").unwrap();
+        let stage = store.root.join("stage");
+        std::fs::create_dir_all(stage.join("bas")).unwrap();
+        std::fs::write(stage.join("bas").join("geo.bas"), "' one\n").unwrap();
+        let rec = store.commit(&stage, &m, "linux-x64", None, "local").unwrap();
+        assert!(!rec.stamp.is_empty());
+        let v = Version::new(1, 0, 0);
+        assert_eq!(store.verify("geo", &v).unwrap().content, rec.content);
+        let file = store.dir("geo", &v).join("bas").join("geo.bas");
+        // the same size, a new time: read again, and the new bytes do not match
+        std::fs::write(&file, "' two\n").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(5);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        assert!(store.verify("geo", &v).unwrap_err().contains("were changed"));
+        // a stamp of another copy (a record copied from elsewhere): the full hash decides
+        std::fs::write(&file, "' one\n").unwrap();
+        assert!(store.verify("geo", &v).is_ok(), "the same bytes again pass on their hash");
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
 
     #[test]
     fn record_round_trip() {
-        let r = Record { sha256: "a".into(), content: "b".into(), source: "local".into(), platform: "linux-x64".into() };
+        let r = Record { sha256: "a".into(), content: "b".into(), source: "local".into(), platform: "linux-x64".into(), stamp: "c".into() };
         assert_eq!(Record::parse(&r.to_text()), r);
     }
 

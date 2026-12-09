@@ -12,7 +12,7 @@
 
 ' "windows", "linux", "macos" (or "unknown").
 FUNCTION Sys_Platform$ ()
-    'macOS first: its _OS$ names LINUX too ("[MACOSX][64BIT][LINUX]")
+    'MAC before LINUX: the _OS$ of macOS names LINUX too ("[MACOSX][64BIT][LINUX]")
     IF INSTR(_OS$, "WIN") THEN
         Sys_Platform$ = "windows"
     ELSEIF INSTR(_OS$, "MAC") THEN

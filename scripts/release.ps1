@@ -323,7 +323,7 @@ function Invoke-Release {
     $newQ = if ($wantQ) { Get-Release 'QBNex' 'v' $curQ $wantQ $true } else { $null }
     $newE = if ($wantE) { Get-Release 'VS Code extension' 'extension-v' $curE $wantE $false } else { $null }
 
-    $today = (Get-Date).ToString('yyyy-MM-dd')
+    $today = (Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
     $edits = @{}
     if ($newQ -and $newQ -ne $curQ) {
         $files = @{}

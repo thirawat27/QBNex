@@ -368,6 +368,142 @@ impl Default for NumRepr {
     }
 }
 
+impl NumRepr {
+    /// Empties the number for the next item.
+    pub(crate) fn clear(&mut self) {
+        self.digits = 0;
+        self.exp = 0;
+        self.neg = 0;
+        self.hex = 0;
+    }
+
+    /// Adds a digit; false (Overflow) when the 256 places are full.
+    pub(crate) fn push(&mut self, c: u8) -> bool {
+        if self.digits == 256 {
+            return false;
+        }
+        self.digit[self.digits as usize] = c;
+        self.digits += 1;
+        true
+    }
+}
+
+/// What [`DecimalScan::feed`] did with a character.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Scan {
+    /// Part of the number.
+    Took,
+    /// Too many digits (Overflow).
+    Overflow,
+    /// No part of a number here (the item ends, or a syntax error).
+    NotNumber,
+}
+
+/// The decimal number reader shared by INPUT # ([`input_number`]) and READ
+/// ([`crate::numparse::number_from_data`]): sign, digits, `.`, and a `D`/`E` exponent
+/// with its own sign, one character at a time. QB64 had this state machine twice.
+#[derive(Default)]
+pub(crate) struct DecimalScan {
+    /// 0 start, 1 integer digits, 2 fraction digits, 3 after `E`, 4 exponent digits,
+    /// [`Self::SUFFIX`] after a type suffix.
+    step: u8,
+    negate_exponent: bool,
+    exponent_value: i64,
+    exponent_digits: u8,
+}
+
+impl DecimalScan {
+    const SUFFIX: u8 = 5;
+
+    pub(crate) fn feed(&mut self, n: &mut NumRepr, c: u8) -> Scan {
+        match c {
+            b'-' | b'+' => match self.step {
+                0 => {
+                    if c == b'-' {
+                        n.neg = 1;
+                    }
+                    self.step = 1;
+                }
+                3 => {
+                    self.negate_exponent = c == b'-';
+                    self.step = 4;
+                }
+                _ => return Scan::NotNumber,
+            },
+            b'0'..=b'9' => {
+                if self.step == Self::SUFFIX {
+                    return Scan::NotNumber;
+                }
+                if self.step <= 1 {
+                    self.step = 1;
+                    if n.digits != 0 || c > b'0' {
+                        if n.digits != 0 {
+                            n.exp += 1;
+                        }
+                        if !n.push(c) {
+                            return Scan::Overflow;
+                        }
+                    }
+                }
+                if self.step == 2 {
+                    if n.digits == 0 && c == b'0' {
+                        n.exp -= 1;
+                    }
+                    if (n.digits != 0 || c > b'0') && !n.push(c) {
+                        return Scan::Overflow;
+                    }
+                }
+                if self.step >= 3 {
+                    self.step = 4;
+                    if self.exponent_digits != 0 || c > b'0' {
+                        if self.exponent_digits == 18 {
+                            return Scan::Overflow;
+                        }
+                        self.exponent_value = self.exponent_value * 10 + i64::from(c - b'0');
+                        self.exponent_digits += 1;
+                    }
+                }
+            }
+            b'.' => {
+                if self.step > 1 {
+                    return Scan::NotNumber;
+                }
+                if n.digits == 0 {
+                    n.exp = -1;
+                }
+                self.step = 2;
+            }
+            b'D' | b'E' | b'd' | b'e' => {
+                if self.step > 2 {
+                    return Scan::NotNumber;
+                }
+                self.step = 3;
+            }
+            _ => return Scan::NotNumber,
+        }
+        Scan::Took
+    }
+
+    /// A type suffix (`!`, `#`, ...) after the number, as READ allows: nothing but more
+    /// suffixes may follow.
+    pub(crate) fn suffix(&mut self) {
+        self.step = Self::SUFFIX;
+    }
+
+    /// The number is complete: the exponent is applied, and no digits means 0.
+    pub(crate) fn finish(self, n: &mut NumRepr) {
+        if self.negate_exponent {
+            n.exp -= self.exponent_value;
+        } else {
+            n.exp += self.exponent_value;
+        }
+        if n.digits == 0 {
+            n.exp = 0;
+            n.neg = 0;
+        }
+    }
+}
+
 /// `n_inputnumberfromfile`: reads one number item. Returns 0 success,
 /// 1 overflow, 2 end of file, 3 failed (an error was raised, see `cx`).
 fn input_number(t: &mut Table, fileno: i32, n: &mut NumRepr, cx: &mut Ctx) -> i32 {
@@ -381,15 +517,8 @@ fn input_number(t: &mut Table, fileno: i32, n: &mut NumRepr, cx: &mut Ctx) -> i3
             }
         }
     }
-    let mut return_value = 1;
-    let mut step = 0;
-    let mut negate_exponent = false;
-    let mut exponent_value: i64 = 0;
-    let mut exponent_digits = 0;
-    n.digits = 0;
-    n.exp = 0;
-    n.neg = 0;
-    n.hex = 0;
+    n.clear();
+    let mut scan = DecimalScan::default();
 
     macro_rules! chr {
         () => {{
@@ -405,9 +534,8 @@ fn input_number(t: &mut Table, fileno: i32, n: &mut NumRepr, cx: &mut Ctx) -> i3
     loop {
         c = chr!();
         if c == -1 {
-            return_value = 2;
             nextitem(t, i, c, cx);
-            return return_value;
+            return 2;
         }
         if c != 32 {
             break;
@@ -432,11 +560,9 @@ fn input_number(t: &mut Table, fileno: i32, n: &mut NumRepr, cx: &mut Ctx) -> i3
                 if !ok(c) {
                     break 'parse false;
                 }
-                if n.digits == 256 {
+                if !n.push(c as u8) {
                     break 'parse true;
                 }
-                n.digit[n.digits as usize] = c as u8;
-                n.digits += 1;
                 n.hex = kind;
             }
         }
@@ -444,99 +570,22 @@ fn input_number(t: &mut Table, fileno: i32, n: &mut NumRepr, cx: &mut Ctx) -> i3
             if c == -1 {
                 break 'parse false;
             }
-            match c {
-                45 | 43 => {
-                    // - +
-                    if step == 0 {
-                        if c == 45 {
-                            n.neg = 1;
-                        }
-                        step = 1;
-                    } else if step == 3 {
-                        if c == 45 {
-                            negate_exponent = true;
-                        }
-                        step = 4;
-                    } else {
-                        break 'parse false;
-                    }
-                }
-                48..=57 => {
-                    if step <= 1 {
-                        step = 1;
-                        if n.digits != 0 || c > 48 {
-                            if n.digits != 0 {
-                                n.exp += 1;
-                            }
-                            if n.digits == 256 {
-                                break 'parse true;
-                            }
-                            n.digit[n.digits as usize] = c as u8;
-                            n.digits += 1;
-                        }
-                    }
-                    if step == 2 {
-                        if n.digits == 0 && c == 48 {
-                            n.exp -= 1;
-                        }
-                        if n.digits != 0 || c > 48 {
-                            if n.digits == 256 {
-                                break 'parse true;
-                            }
-                            n.digit[n.digits as usize] = c as u8;
-                            n.digits += 1;
-                        }
-                    }
-                    if step >= 3 {
-                        step = 4;
-                        if exponent_digits != 0 || c > 48 {
-                            if exponent_digits == 18 {
-                                break 'parse true;
-                            }
-                            exponent_value = exponent_value * 10 + i64::from(c - 48);
-                            exponent_digits += 1;
-                        }
-                    }
-                }
-                46 => {
-                    // .
-                    if step > 1 {
-                        break 'parse false;
-                    }
-                    if n.digits == 0 {
-                        n.exp = -1;
-                    }
-                    step = 2;
-                }
-                68 | 69 | 100 | 101 => {
-                    // D E d e
-                    if step > 2 {
-                        break 'parse false;
-                    }
-                    step = 3;
-                }
-                _ => break 'parse false,
+            match scan.feed(n, c as u8) {
+                Scan::Took => {}
+                Scan::Overflow => break 'parse true,
+                Scan::NotNumber => break 'parse false,
             }
             c = chr!();
         }
     };
     if overflow {
         nextitem(t, i, c, cx);
-        return return_value;
+        return 1;
     }
-    if negate_exponent {
-        n.exp -= exponent_value;
-    } else {
-        n.exp += exponent_value;
-    }
-    if n.digits == 0 {
-        n.exp = 0;
-        n.neg = 0;
-    }
+    scan.finish(n);
     nextitem(t, i, c, cx);
     0
 }
-
 /// `sub_file_input_string`. Returns the error and, when legacy assigned the
 /// destination, the new string.
 fn input_string(t: &mut Table, fileno: i32, cx: &mut Ctx) -> Option<Vec<u8>> {
@@ -1121,7 +1170,7 @@ pub fn loc(i: i32) -> (i64, i32) {
     if t.f(x).scrn != 0 {
         return (0, 5);
     }
-    if cfg!(windows) && t.f(x).com_port != 0 {
+    if t.f(x).com_port != 0 {
         return (t.com_in_queue(x), 0);
     }
     let p = t.getpos(x);
@@ -1367,6 +1416,43 @@ mod tests {
         assert_eq!(eof(f), (-1, 0)); // CHR$(26) ends the file
         assert_eq!(read(&mut n).0, 2);
         close(f);
+    }
+
+    /// INPUT # and READ split a number into the same digits, exponent and sign (they
+    /// share one decimal reader).
+    #[test]
+    fn file_and_data_readers_split_numbers_alike() {
+        let items = [
+            "0", "-0", "12.5e1", ".05", "-3.25D-2", "+7", "1e+18", "1E0018", "000123.4500", "9.", "-.5E3", "&HFF",
+            "&O17", "&B101", "1e99999999999999999999", "0.000",
+        ];
+        let d = tmp("numsame");
+        std::fs::write(d.join("n.txt"), items.join("\r\n")).unwrap();
+        let f = fresh(190);
+        assert_eq!(open(&p(&d, "n.txt"), 3, 0, 0, f, 0, false), 0);
+        let key = |n: &NumRepr| (n.digit[..n.digits as usize].to_vec(), n.exp, n.neg, n.hex);
+        for s in items {
+            let mut a = NumRepr::default();
+            let mut cx = Ctx::default();
+            let file = input_number(&mut table(), f, &mut a, &mut cx);
+            let mut b = NumRepr::default();
+            let data = crate::numparse::number_from_data(s.as_bytes(), &mut 0, &mut b);
+            let overflow = s.starts_with("1e9");
+            assert_eq!((file, data), if overflow { (1, Err(code::OVERFLOW)) } else { (0, Ok(())) }, "{s}");
+            if !overflow {
+                assert_eq!(key(&a), key(&b), "{s}");
+            }
+        }
+        close(f);
+        let mut n = NumRepr::default();
+        crate::numparse::number_from_data(b"-3.25D-2", &mut 0, &mut n).unwrap();
+        assert_eq!(key(&n), (b"325".to_vec(), -2, 1, 0));
+        crate::numparse::number_from_data(b"000123.4500#", &mut 0, &mut n).unwrap();
+        assert_eq!(key(&n), (b"1234500".to_vec(), 2, 0, 0));
+        crate::numparse::number_from_data(b"-0", &mut 0, &mut n).unwrap();
+        assert_eq!(key(&n), (Vec::new(), 0, 0, 0));
+        crate::numparse::number_from_data(b".05", &mut 0, &mut n).unwrap();
+        assert_eq!(key(&n), (b"5".to_vec(), -2, 0, 0));
     }
 
     #[test]

@@ -153,8 +153,9 @@ fn ir_flag_rejects_unsupported_statement_with_line() {
     install_runner();
     let dir = tmpdir("unsupported");
     let src = dir.join("bad.bas");
-    // nearly everything is supported on QIR; ON TIMER with a SUB argument inside a SUB is not
-    std::fs::write(&src, "PRINT 1\nCALL s\nSUB s\nPRINT 2\nON TIMER(1) t 5\nEND SUB\nSUB t (n AS LONG)\nEND SUB\n").unwrap();
+    // nearly everything is supported on QIR; _MEM of a variable-length STRING array is not
+    // (its elements are not stored together), and the message points at the source line
+    std::fs::write(&src, "PRINT 1\nCALL s\nSUB s\nDIM a(3) AS STRING, m AS _MEM\nm = _MEM(a())\nEND SUB\n").unwrap();
     let _guard = compiler_lock();
     let out = Command::new(&qb)
         .current_dir(repo_root())
@@ -166,7 +167,8 @@ fn ir_flag_rejects_unsupported_statement_with_line() {
         .unwrap();
     let text = normalize(&out.stdout) + &normalize(&out.stderr);
     assert!(!out.status.success(), "should fail: {text}");
-    assert!(text.contains("line 5"), "message should name the line: {text}");
+    assert!(text.contains("bad.bas(5)"), "message should name the line: {text}");
+    assert!(text.contains("variable-length STRING array"), "message should name the construct: {text}");
 }
 
 /// Headers are never compiled: `DECLARE LIBRARY` naming a header file with no library

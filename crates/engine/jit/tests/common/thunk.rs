@@ -31,7 +31,7 @@ impl Drop for Thunks {
 
 impl Thunks {
     pub fn new(m: &Module) -> Thunks {
-        let isa = make_isa(Target::Host);
+        let isa = make_isa(Target::Host).expect("host target");
         let cc = isa.default_call_conv();
         let frontend = isa.frontend_config();
         let mut jit = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));

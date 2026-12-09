@@ -48,7 +48,8 @@ Golden files depend on these.
 - `STR$` of infinity or NaN is ` 0`.
 - Graphics code keeps legacy float handling: `qbr_float_to_long` on SINGLE coordinates, `cvttsd2si` saturation to `INT_MIN`, and integer wrap-around in CIRCLE/LINE arithmetic.
 - `_CONNECTIONADDRESS` of an accepted connection shows the remote port with its two bytes swapped on little-endian CPUs (legacy read the network-order field as a native `uint16`).
-- `_CONNECTIONADDRESS` of a host asks `api.ipify.org` for the public address (sending `GET api.ipify.org HTTP/1.1`, as legacy did) and waits up to 5 s; it falls back to `127.0.0.1`.
+- `_CONNECTIONADDRESS` of a host asks the third-party service `api.ipify.org` for the public address (over HTTPS; plain `GET api.ipify.org HTTP/1.1`, as legacy sent, in a build without the HTTP client), once per run, waiting up to 5 s; a reply that is not an IPv4 or IPv6 address is ignored, and it falls back to `127.0.0.1`.
+- `_OPENHOST` listens on every local IPv4 address (`0.0.0.0`), as QB64 does, so other computers on the network can connect unless a firewall stops them.
 - `_SCREENCLICK` always presses the left button once before the requested button; `_SCREENPRINT` sends SHIFT + key 255 for characters the keyboard layout cannot type.
 - TIMER's start-up waits for the wall clock's second to tick over (up to one second at program start).
 
@@ -68,8 +69,8 @@ Golden files depend on these.
 | Game controller buttons/axes use gilrs' standard layout (fixed indices, 19 buttons, 8 axes, Y axes down-positive); legacy reported raw driver order. |  |
 | Attaching more controllers than `device_max` no longer overflows the heap (legacy assigned `realloc` to a local). |  |
 | The process is per-monitor DPI aware (winit), so a 640x480 SCREEN is 640x480 physical pixels; legacy was DPI-unaware and got scaled by Windows. A non-ASCII key no longer emits a stray ANSI keyup on release. |  |
-| `DECLARE LIBRARY "x"` where QB64 finds `x.h`/`x.hpp` is a compile error in QBNex (message: `qb_ffi::header_error`). | Header files can hold macros and inline code, which QBNex does not compile. |
-| Off x86 (or with `soft-transcendentals`), `f2xm1`/`fyl2x`/`fyl2xp1` inside `EXP` and `^` with a fractional exponent are computed in software: up to one ulp from the x87 result for about 3% of inputs. | The x87 results are not correctly rounded and differ between CPU models. |
+| `DECLARE LIBRARY "x"` where QB64 finds `x.h`/`x.hpp` is a compile error in QBNex ("names the header file ...: header files are not supported"). | Header files can hold macros and inline code, which QBNex does not compile. |
+| Off x86 (or with `soft-transcendentals`), `f2xm1`/`fyl2x`/`fyl2xp1` inside `EXP` and `^` with a fractional exponent are computed in software: the same as the x87 result for 97 to 98% of inputs (Zen 4), otherwise one ulp off. | The x87 results are not correctly rounded and differ between CPU models. |
 | `_FLOAT` parameters or results in `DECLARE LIBRARY` are the platform's C `long double`; on Windows that is `double` (MSVC), where QB64 (MinGW) passes the 80-bit value by reference. | The runner calls DLLs without a C compiler and follows the Windows platform ABI; a MinGW `long double` parameter can be declared BYREF `AS _FLOAT`. |
 | A last `...` parameter of a `DECLARE LIBRARY` FUNCTION (C varargs) and `_OFFSET(name)` of a SUB/FUNCTION (a C callback) are accepted. | Extensions: QB64 has neither. |
 | INPUT of `&H`/`&O`/`&B` into an `_INTEGER64` variable compares with the "largest value" left by an earlier `INTEGER`/`LONG` argument of the same INPUT, or with 2^64-1 when there is none. Legacy read an uninitialised local in that case. | Undefined in legacy. |
@@ -116,6 +117,9 @@ Golden files depend on these.
 | `$IF`/`$ELSE`/`$END IF` nesting is kept apart from the block structure: QB64's `$END IF` popped the innermost block whatever it was, so a block opened in a `$IF` branch and closed after `$END IF` (or the reverse) failed to compile. | QBasic behaviour of the selected lines; case `syntax/preif_blocks`. |
 | A leading unary plus is accepted (`x = +5`, `2 * +3`); QB64 said "Expected variable/value before '+'". | QBasic accepts it; case `syntax/unary_plus`. |
 | CONST evaluation no longer re-reads evaluated bracket results as text: `1 + NOT 0` is accepted and `17714 AND 17714 OR 0 XOR 0` is 17714 (QB64 gave 2). A typed CONST whose value does not fit its type is "Overflow". | Same result as the expression at run time; case `syntax/const_typed_range`. |
+| CONST folding of `_R2G`/`_G2R` (QB64 had the two factors swapped), `_D2R`/`_R2D`/`_D2G` (8-10 digit factors) gives what the same expression gives at run time; `CONST a = 5 \ 0.6` is 5 (the divisor rounds to 1 before the zero test; QB64 said "Division By Zero"). | Same result as at run time; case `numeric/const_fold_matches_runtime`. |
+| `ON TIMER`/`ON KEY`/`ON STRIG` with a SUB argument also works inside a SUB or FUNCTION; the argument is worked out when the ON statement runs. `VARPTR$` of a string expression that is not a variable uses a temporary STRING, as QBasic does. | QBasic semantics; cases `events/on_event_sub_arg_in_sub`, `graphics/draw_x_expression`. |
+| `$EXEICON` and `$VERSIONINFO` on macOS: `-o name.app` builds an app bundle (Info.plist from `$VERSIONINFO`, the icon as `.icns`); on Linux `--desktop-file` writes `name.desktop` and the icon as `name.png`. QB64 ignored both outside Windows. | The closest place each system has for them; case `source/icon_convert`. |
 | On Linux and macOS an `$INCLUDE` name that differs from the file only in letter case is resolved folder by folder ignoring case (an exact match wins). | DOS and Windows behaviour; case `source/include_case`. |
 | `DECLARE LIBRARY "name"` without a path is not searched in the current directory (QB64 tried it first): the program's folder, then the system folders. | A file planted in the folder a program is started from could be loaded instead (library planting). |
 | `_SNDLIMIT` counts from the sound's `_SNDPLAY`/`_SNDLOOP` (QB64 used absolute engine time, so a sound played later in a program stopped at once). | Matches the documented meaning. |

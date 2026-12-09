@@ -7,8 +7,8 @@
 //! must refresh cached page pointers afterwards (compare `nimg` before and
 //! after each call).
 //!
-//! The registry is only touched from the program thread (as in legacy; the
-//! display thread reads `img`/pixels without locking, unchanged).
+//! The registry is only touched from the program thread, which also reads
+//! `img` and the pixels without locking.
 
 #![allow(non_upper_case_globals)]
 
@@ -16,6 +16,7 @@ use crate::error::code;
 use super::image::{imgrevert, setup_new_image};
 use super::{ImgStruct, IMG_FREEMEM, IMG_FREEPAL};
 use std::cell::UnsafeCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Initial number of slots (legacy `IMG_BUFFERSIZE`).
 pub const IMG_BUFFERSIZE: i32 = 4096;
@@ -51,14 +52,24 @@ struct Storage {
 }
 
 struct Global(UnsafeCell<Option<Storage>>);
-// SAFETY: single-threaded use by contract (see module docs).
+// SAFETY: single-threaded use by contract (see module docs); [`with_storage`] hands
+// out one reference at a time.
 unsafe impl Sync for Global {}
 static STORAGE: Global = Global(UnsafeCell::new(None));
+/// Set while [`with_storage`] has the storage out.
+static BUSY: AtomicBool = AtomicBool::new(false);
 
-fn storage() -> &'static mut Storage {
-    // SAFETY: single-threaded use by contract; never re-entered while borrowed.
+/// Runs `f` with the registry storage (made on first use). The only way to the
+/// storage: a plain function that returned `&'static mut Storage` let two references
+/// live at once (`qb_img_new` held one while `qb_img_grow` made another). A second
+/// use while one is out is a bug here and stops the program instead of aliasing.
+fn with_storage<R>(f: impl FnOnce(&mut Storage) -> R) -> R {
+    assert!(!BUSY.swap(true, Ordering::Acquire), "image registry used re-entrantly");
+    let _done = core::mem::DropGuard::new((), |()| BUSY.store(false, Ordering::Release));
+    // SAFETY: program thread only (module docs), and BUSY makes this the only
+    // reference to the storage while `f` runs.
     let s = unsafe { &mut *STORAGE.0.get() };
-    s.get_or_insert_with(|| {
+    let st = s.get_or_insert_with(|| {
         let n = IMG_BUFFERSIZE as usize;
         let mut st = Storage {
             structs: vec![ImgStruct::default(); n],
@@ -72,13 +83,16 @@ fn storage() -> &'static mut Storage {
             nimg = IMG_BUFFERSIZE;
         }
         st
-    })
+    });
+    f(st)
 }
 
-#[inline]
-fn slot(i: i32) -> &'static mut ImgStruct {
-    let st = storage();
-    &mut st.structs[i as usize]
+/// Runs `f` on slot `i`; None (nothing done) for an index outside the registry.
+fn with_slot<R>(i: i32, f: impl FnOnce(&mut Storage, usize) -> R) -> Option<R> {
+    with_storage(|st| {
+        let k = usize::try_from(i).ok().filter(|&k| k < st.structs.len())?;
+        Some(f(st, k))
+    })
 }
 
 /// Growth policy of `next_img_capacity`.
@@ -96,12 +110,15 @@ pub fn next_capacity(current: i32, required: i32) -> i32 {
 
 /// `qb_img_init`: allocates the initial registry (idempotent).
 pub fn qb_img_init() {
-    storage();
+    with_storage(|_| {});
 }
 
 /// `grow_img_registry`: 0 on success, 502 when out of memory.
 pub fn qb_img_grow(required: i32) -> i32 {
-    let st = storage();
+    with_storage(|st| grow(st, required))
+}
+
+fn grow(st: &mut Storage, required: i32) -> i32 {
     let current = st.structs.len() as i32;
     if required <= current {
         return 0;
@@ -131,97 +148,111 @@ pub fn qb_img_grow(required: i32) -> i32 {
 /// # Safety
 /// `err` must be writable or null.
 pub unsafe fn qb_img_new(err: *mut i32) -> u32 {
-    let st = storage();
-    let i = if let Some(i) = st.free.pop() {
-        i
-    } else {
-        // SAFETY: single-threaded globals.
-        let next = unsafe { nextimg };
-        if next >= st.structs.len() as i32 {
-            let e = qb_img_grow(next + 1);
-            if e != 0 {
-                if !err.is_null() {
-                    // SAFETY: guaranteed by the caller.
-                    unsafe { *err = e };
+    let got = with_storage(|st| {
+        let i = if let Some(i) = st.free.pop() {
+            i
+        } else {
+            // SAFETY: single-threaded globals.
+            let next = unsafe { nextimg };
+            if next >= st.structs.len() as i32 {
+                let e = grow(st, next + 1);
+                if e != 0 {
+                    return Err(e);
                 }
-                return 0;
             }
+            // SAFETY: single-threaded globals.
+            unsafe { nextimg += 1 };
+            next as u32
+        };
+        st.structs[i as usize].valid = 1;
+        Ok(i)
+    });
+    match got {
+        Ok(i) => i,
+        Err(e) => {
+            // SAFETY: guaranteed by the caller.
+            unsafe { set_err(err, e) };
+            0
         }
-        // SAFETY: single-threaded globals.
-        unsafe { nextimg += 1 };
-        next as u32
-    };
-    slot(i as i32).valid = 1;
-    i
+    }
 }
 
 /// Releases a slot: frees its buffers, zeroes the struct and recycles the
-/// index. The caller has already checked `valid` and handled its side
-/// tables (memory lock, text cells, page list).
+/// index. The caller has already handled its side tables (memory lock, text
+/// cells, page list). An index outside the registry, or a slot that is already
+/// free, is left alone: freed twice, it was handed out twice.
 pub fn qb_img_free(i: u32) {
-    let st = storage();
-    let k = i as usize;
-    st.pixels[k] = Vec::new();
-    st.palettes[k] = Vec::new();
-    st.structs[k] = ImgStruct::default();
-    st.free.push(i);
+    let Ok(i) = i32::try_from(i) else { return };
+    with_slot(i, |st, k| {
+        if st.structs[k].valid == 0 {
+            return;
+        }
+        st.pixels[k] = Vec::new();
+        st.palettes[k] = Vec::new();
+        st.structs[k] = ImgStruct::default();
+        st.free.push(k as u32);
+    });
 }
 
 /// Gives slot `i` a zero-filled pixel buffer of `bytes` bytes. When the
 /// allocation fails the slot is left without pixels (`offset` null).
 pub fn qb_img_alloc_pixels(i: i32, bytes: isize) {
-    let st = storage();
-    let k = i as usize;
-    let n = bytes.max(0) as usize;
-    // drop the old buffer first; a failed reservation must not abort
-    st.pixels[k] = Vec::new();
-    let mut v = Vec::<u8>::new();
-    if v.try_reserve_exact(n).is_ok() {
-        v.resize(n, 0u8);
-    }
-    st.pixels[k] = v;
-    st.structs[k].offset = if st.pixels[k].is_empty() { core::ptr::null_mut() } else { st.pixels[k].as_mut_ptr() };
+    with_slot(i, |st, k| {
+        let n = bytes.max(0) as usize;
+        // drop the old buffer first; a failed reservation must not abort
+        st.pixels[k] = Vec::new();
+        let mut v = Vec::<u8>::new();
+        if v.try_reserve_exact(n).is_ok() {
+            v.resize(n, 0u8);
+        }
+        st.pixels[k] = v;
+        st.structs[k].offset = if st.pixels[k].is_empty() { core::ptr::null_mut() } else { st.pixels[k].as_mut_ptr() };
+    });
 }
 
 /// Gives slot `i` a zero-filled 256-entry palette.
 pub fn qb_img_alloc_palette(i: i32) {
-    let st = storage();
-    let k = i as usize;
-    st.palettes[k] = vec![0u32; 256];
-    st.structs[k].pal = st.palettes[k].as_mut_ptr();
+    with_slot(i, |st, k| {
+        st.palettes[k] = vec![0u32; 256];
+        st.structs[k].pal = st.palettes[k].as_mut_ptr();
+    });
 }
 
 /// Frees slot `i`'s pixel buffer and clears `offset`.
 pub fn qb_img_release_pixels(i: i32) {
-    let st = storage();
-    st.pixels[i as usize] = Vec::new();
-    st.structs[i as usize].offset = core::ptr::null_mut();
+    with_slot(i, |st, k| {
+        st.pixels[k] = Vec::new();
+        st.structs[k].offset = core::ptr::null_mut();
+    });
 }
 
 /// Frees slot `i`'s palette and clears `pal`.
 pub fn qb_img_release_palette(i: i32) {
-    let st = storage();
-    st.palettes[i as usize] = Vec::new();
-    st.structs[i as usize].pal = core::ptr::null_mut();
+    with_slot(i, |st, k| {
+        st.palettes[k] = Vec::new();
+        st.structs[k].pal = core::ptr::null_mut();
+    });
 }
 
 /// Points slot `i` at pixels it does not own (video memory, other pages).
 pub fn qb_img_set_external_offset(i: i32, offset: *mut u8) {
-    let st = storage();
-    st.pixels[i as usize] = Vec::new();
-    st.structs[i as usize].offset = offset;
+    with_slot(i, |st, k| {
+        st.pixels[k] = Vec::new();
+        st.structs[k].offset = offset;
+    });
 }
 
 /// Points slot `i` at a palette it does not own (shared with page 0).
 pub fn qb_img_set_external_palette(i: i32, pal: *mut u32) {
-    let st = storage();
-    st.palettes[i as usize] = Vec::new();
-    st.structs[i as usize].pal = pal;
+    with_slot(i, |st, k| {
+        st.palettes[k] = Vec::new();
+        st.structs[k].pal = pal;
+    });
 }
 
 /// Frees what IMG_FREEMEM / IMG_FREEPAL say the slot owns.
 pub fn qb_img_release_owned(i: i32) {
-    let flags = slot(i).flags;
+    let Some(flags) = with_slot(i, |st, k| st.structs[k].flags) else { return };
     if flags & IMG_FREEMEM != 0 {
         qb_img_release_pixels(i);
     }
@@ -266,11 +297,11 @@ pub unsafe fn qb_imgframe(o: *mut u8, x: i32, y: i32, bpp: i32, err: *mut i32) -
     let valid_mode = matches!(bpp, 0 | 1 | 2 | 7..=13 | 256 | 32);
     if valid_mode && bpp != 32 {
         qb_img_alloc_palette(i);
-        slot(i).flags |= IMG_FREEPAL;
+        with_slot(i, |st, k| st.structs[k].flags |= IMG_FREEPAL);
     }
     // An unknown mode gives the slot back: legacy left it marked valid with
     // nothing pointing at it, so every failed call lost one for good.
-    if !setup_new_image(slot(i), x as u16, y as u16, bpp as u16) {
+    if with_slot(i, |st, k| setup_new_image(&mut st.structs[k], x as u16, y as u16, bpp as u16)) != Some(true) {
         qb_img_free(i as u32);
         return 0;
     }
@@ -288,22 +319,28 @@ pub unsafe fn qb_imgnew(x: i32, y: i32, bpp: i32, err: *mut i32) -> i32 {
     if i == 0 {
         return 0;
     }
-    let bytes_per_pixel = slot(i).bytes_per_pixel as isize;
+    let bytes_per_pixel = with_slot(i, |st, k| st.structs[k].bytes_per_pixel).unwrap_or(0) as isize;
     qb_img_alloc_pixels(i, x as isize * y as isize * bytes_per_pixel);
-    if slot(i).offset.is_null() {
+    let made = with_slot(i, |st, k| {
+        let im = &mut st.structs[k];
+        if im.offset.is_null() {
+            return false;
+        }
+        if bpp == 0 {
+            let n = x as usize * y as usize;
+            // SAFETY: the buffer holds n 16-bit cells.
+            let cells = unsafe { core::slice::from_raw_parts_mut(im.offset as *mut u16, n) };
+            cells.fill(0x0720);
+        }
+        im.flags |= IMG_FREEMEM;
+        true
+    });
+    if made != Some(true) {
         qb_img_free(i as u32);
         // SAFETY: guaranteed by the caller.
         unsafe { set_err(err, ERR_OUT_OF_MEMORY) };
         return 0;
     }
-    let im = slot(i);
-    if bpp == 0 {
-        let n = x as usize * y as usize;
-        // SAFETY: the buffer holds n 16-bit cells.
-        let cells = unsafe { core::slice::from_raw_parts_mut(im.offset as *mut u16, n) };
-        cells.fill(0x0720);
-    }
-    im.flags |= IMG_FREEMEM;
     i
 }
 
@@ -313,7 +350,7 @@ pub unsafe fn qb_imgnew(x: i32, y: i32, bpp: i32, err: *mut i32) -> i32 {
 /// `i` must be a valid slot.
 pub unsafe fn qb_imgrevert(i: i32) {
     // SAFETY: guaranteed by the caller.
-    unsafe { imgrevert(slot(i)) }
+    with_slot(i, |st, k| unsafe { imgrevert(&mut st.structs[k]) });
 }
 
 #[cfg(test)]
@@ -406,11 +443,11 @@ mod tests {
         init();
         let mut e = 0;
         assert_eq!(unsafe { qb_imgnew(3, 3, 5, &mut e) }, 0);
-        let (next, free) = (unsafe { nextimg }, storage().free.len());
+        let (next, free) = (unsafe { nextimg }, with_storage(|st| st.free.len()));
         for _ in 0..100 {
             assert_eq!(unsafe { qb_imgnew(3, 3, 5, &mut e) }, 0);
         }
-        assert_eq!((unsafe { nextimg }, storage().free.len()), (next, free));
+        assert_eq!((unsafe { nextimg }, with_storage(|st| st.free.len())), (next, free));
     }
 
     #[test]
@@ -418,7 +455,7 @@ mod tests {
         let _g = LOCK.lock().unwrap();
         init();
         let next = unsafe { nextimg };
-        let free = storage().free.len();
+        let free = with_storage(|st| st.free.len());
         // a side over 16 bits would truncate the u16 width/height
         let mut e = 0;
         assert_eq!(unsafe { qb_imgnew(65536, 1, 32, &mut e) }, 0);
@@ -434,12 +471,43 @@ mod tests {
         assert_eq!(unsafe { qb_imgframe(core::ptr::null_mut(), 65535, 32769, 0, &mut e) }, 0);
         assert_eq!(e, ERR_OUT_OF_MEMORY);
         assert_eq!(unsafe { qb_imgnew(65536, 1, 32, core::ptr::null_mut()) }, 0);
-        assert_eq!((unsafe { nextimg }, storage().free.len()), (next, free));
+        assert_eq!((unsafe { nextimg }, with_storage(|st| st.free.len())), (next, free));
         // the largest side is still accepted
         let mut e = 0;
         let i = unsafe { qb_imgnew(65535, 1, 13, &mut e) };
         assert!(i > 0);
         assert_eq!((e, slot(i as u32).width), (0, 65535));
+    }
+
+    #[test]
+    fn bad_indexes_and_double_frees_are_ignored() {
+        let _g = LOCK.lock().unwrap();
+        init();
+        let len = unsafe { nimg };
+        // outside the registry: nothing happens (these indexed out of range and stopped the program)
+        for i in [-1, len, i32::MAX] {
+            qb_img_release_pixels(i);
+            qb_img_release_palette(i);
+            qb_img_release_owned(i);
+            qb_img_alloc_pixels(i, 4);
+            qb_img_alloc_palette(i);
+            qb_img_set_external_offset(i, core::ptr::null_mut());
+            qb_img_set_external_palette(i, core::ptr::null_mut());
+            unsafe { qb_imgrevert(i) };
+        }
+        qb_img_free(len as u32);
+        qb_img_free(u32::MAX);
+        // a slot freed twice is handed out once
+        let mut e = 0;
+        let a = unsafe { qb_img_new(&mut e) };
+        qb_img_free(a);
+        let free = with_storage(|st| st.free.len());
+        qb_img_free(a);
+        assert_eq!(with_storage(|st| st.free.len()), free);
+        let b = unsafe { qb_img_new(&mut e) };
+        let c = unsafe { qb_img_new(&mut e) };
+        assert_eq!(b, a);
+        assert_ne!(c, a);
     }
 
     #[test]

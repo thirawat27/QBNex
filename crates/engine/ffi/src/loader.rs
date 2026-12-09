@@ -311,43 +311,6 @@ fn installed_sonames(name: &str, dirs: &[PathBuf]) -> Vec<String> {
     majors.into_iter().map(|m| format!("{prefix}{m}")).collect()
 }
 
-/// The header file QB64 would use for `DECLARE LIBRARY
-/// "spec"` (`name.h`, then `name.hpp`; next to the path, then bare, and in
-/// `/usr/include` on Linux/macOS). `Some` means the declaration names a
-/// header file instead of a library: report [`header_error`].
-#[must_use]
-pub fn find_header(spec: &str, source_dir: Option<&Path>) -> Option<PathBuf> {
-    header_candidates(spec, source_dir, Os::NATIVE).into_iter().find(|p| p.is_file())
-}
-
-fn header_candidates(spec: &str, source_dir: Option<&Path>, os: Os) -> Vec<PathBuf> {
-    let s = parse_spec(spec, source_dir, os);
-    let (p, x) = (&s.path, &s.name);
-    let mut out = vec![format!("{p}{x}.h"), format!("{p}{x}.hpp")];
-    if os != Os::Windows {
-        out.push(format!("/usr/include/{p}{x}.h"));
-        out.push(format!("/usr/include/{p}{x}.hpp"));
-    }
-    out.push(format!("{x}.h"));
-    out.push(format!("{x}.hpp"));
-    if os != Os::Windows {
-        out.push(format!("/usr/include/{x}.h"));
-        out.push(format!("/usr/include/{x}.hpp"));
-    }
-    out.into_iter().map(PathBuf::from).collect()
-}
-
-/// Compile error for a `DECLARE LIBRARY` that names a header file: the text the
-/// BASIC compiler reports (compiler/qbnex.bas).
-#[must_use]
-pub fn header_error(spec: &str, header: &Path) -> String {
-    format!(
-        "DECLARE LIBRARY \"{spec}\" names the header file {}: header files are not \
-         supported. Build the functions into a DLL (.so, .dylib) and declare that library",
-        header.display()
-    )
-}
-
 /// Why a library could not be loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryError {
@@ -906,21 +869,5 @@ mod tests {
         set_program_dir(None);
         let exe = std::env::current_exe().unwrap();
         assert_eq!(program_dir().as_deref(), exe.parent());
-    }
-
-    #[test]
-    fn header_detection_and_message() {
-        let h = s(&header_candidates("inc/foo", None, Os::Linux));
-        assert_eq!(&h[..3], ["inc/foo.h", "inc/foo.hpp", "/usr/include/inc/foo.h"]);
-        let dir = std::env::temp_dir().join(format!("qb_ffi_hdr_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("helper.h"), "int helper(void);").unwrap();
-        let spec = format!("{}/helper", dir.display());
-        let found = find_header(&spec, None).expect("header found");
-        assert!(found.ends_with("helper.h"));
-        let msg = header_error("helper", &found);
-        assert!(msg.contains("header files are not supported") && msg.contains("helper.h") && msg.contains("declare that library"), "{msg}");
-        assert!(find_header(&format!("{}/nothing", dir.display()), None).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,31 +1,9 @@
-//! What the GitHub releases API says about a repository: its releases and their assets.
-
-use serde_json::Value;
+//! What the GitHub releases API says about a repository (read with `qb_net::release`).
 
 use crate::http::Http;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Asset {
-    pub name: String,
-    pub url: String,
-    pub size: u64,
-    /// The `sha256:<hex>` digest GitHub keeps for an asset, as hex, when it gives one.
-    pub sha256: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Release {
-    pub tag: String,
-    pub prerelease: bool,
-    pub page: String,
-    pub assets: Vec<Asset>,
-}
-
-impl Release {
-    pub fn asset(&self, name: &str) -> Option<&Asset> {
-        self.assets.iter().find(|a| a.name == name)
-    }
-}
+pub use qb_net::release::{Asset, Release};
+use qb_net::release::{parse_page, parse_release};
 
 /// `owner/repo` with GitHub's characters only.
 pub fn check_repo(repo: &str) -> Result<(), String> {
@@ -36,50 +14,24 @@ pub fn check_repo(repo: &str) -> Result<(), String> {
     }
 }
 
-/// The body of `/releases`: every published release (drafts are left out).
-pub fn parse_releases(text: &str) -> Result<Vec<Release>, String> {
-    parse_page(text).map(|(releases, _)| releases)
-}
-
-/// One page of `/releases`: its published releases, and how many entries it had with
-/// the drafts (a full page means there may be another).
-fn parse_page(text: &str) -> Result<(Vec<Release>, usize), String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("the release list is not JSON: {e}"))?;
-    let list = v.as_array().ok_or("the release list is not a list")?;
-    let mut out = Vec::new();
-    for r in list {
-        if r.get("draft").and_then(Value::as_bool).unwrap_or(false) {
-            continue;
-        }
-        let Some(tag) = r.get("tag_name").and_then(Value::as_str) else { continue };
-        let mut assets = Vec::new();
-        for a in r.get("assets").and_then(Value::as_array).into_iter().flatten() {
-            let (Some(name), Some(url)) = (a.get("name").and_then(Value::as_str), a.get("browser_download_url").and_then(Value::as_str)) else { continue };
-            let sha256 = a.get("digest").and_then(Value::as_str).and_then(|d| d.strip_prefix("sha256:")).filter(|h| crate::registry::is_sha256(h)).map(str::to_ascii_lowercase);
-            assets.push(Asset { name: name.into(), url: url.into(), size: a.get("size").and_then(Value::as_u64).unwrap_or(0), sha256 });
-        }
-        out.push(Release {
-            tag: tag.into(),
-            prerelease: r.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
-            page: r.get("html_url").and_then(Value::as_str).unwrap_or("").into(),
-            assets,
-        });
-    }
-    Ok((out, list.len()))
-}
-
 /// Releases GitHub gives per page at most.
 const PER_PAGE: usize = 100;
 /// Pages read at most: a repository with more releases than this is refused rather than
 /// read in part, since the registry checks must see every release.
 const MAX_PAGES: usize = 100;
 
-/// Every release of `owner/repo`, newest first, page after page.
+fn api(repo: &str, path: &str) -> String {
+    format!("https://api.github.com/repos/{repo}/releases{path}")
+}
+
+/// Every release of `owner/repo`, newest first, page after page. For the registry checks,
+/// which must see each release; an update check asks for `latest` or `recent` instead,
+/// one request, so it stays inside GitHub's limit for requests without a token.
 pub fn releases(http: &dyn Http, repo: &str) -> Result<Vec<Release>, String> {
     check_repo(repo)?;
     let mut all = Vec::new();
     for page in 1..=MAX_PAGES {
-        let mut url = format!("https://api.github.com/repos/{repo}/releases?per_page={PER_PAGE}");
+        let mut url = api(repo, &format!("?per_page={PER_PAGE}"));
         if page > 1 {
             url += &format!("&page={page}");
         }
@@ -98,32 +50,28 @@ pub fn releases(http: &dyn Http, repo: &str) -> Result<Vec<Release>, String> {
     Err(format!("{repo} has more than {} releases; qbit reads at most that many", PER_PAGE * MAX_PAGES))
 }
 
-/// `sha256sum` output, as qb-update reads it.
-pub use qb_net::parse_sums;
+/// The newest published release that is not a pre-release (`/releases/latest`); none when
+/// the repository has no such release.
+pub fn latest(http: &dyn Http, repo: &str) -> Result<Vec<Release>, String> {
+    check_repo(repo)?;
+    match http.text(&api(repo, "/latest")).map_err(|e| format!("cannot read the newest release of {repo}: {e}"))? {
+        Some(t) => Ok(vec![parse_release(&t).map_err(|e| format!("{repo}: {e}"))?]),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The newest releases, pre-releases included: the first page of the list.
+pub fn recent(http: &dyn Http, repo: &str) -> Result<Vec<Release>, String> {
+    check_repo(repo)?;
+    match http.text(&api(repo, &format!("?per_page={PER_PAGE}"))).map_err(|e| format!("cannot read the releases of {repo}: {e}"))? {
+        Some(t) => Ok(parse_page(&t).map_err(|e| format!("{repo}: {e}"))?.0),
+        None => Err(format!("GitHub has no repository {repo} (or it is private)")),
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_releases() {
-        let text = format!(
-            r#"[{{"tag_name":"v1.0.0","draft":false,"prerelease":false,"html_url":"p","assets":[
-                {{"name":"a.zip","browser_download_url":"https://x/a.zip","size":5,"digest":"sha256:{}"}},
-                {{"name":"b.zip","browser_download_url":"https://x/b.zip","size":6}},
-                {{"name":"broken"}}]}},
-               {{"tag_name":"v2.0.0","draft":true,"assets":[]}},
-               {{"tag_name":"v1.1.0-rc.1","prerelease":true,"assets":[]}}]"#,
-            "A".repeat(64)
-        );
-        let r = parse_releases(&text).unwrap();
-        assert_eq!(r.len(), 2, "the draft is left out");
-        assert_eq!(r[0].assets.len(), 2);
-        assert_eq!(r[0].assets[0].sha256.as_deref(), Some("a".repeat(64).as_str()));
-        assert_eq!(r[0].assets[1].sha256, None);
-        assert!(r[1].prerelease);
-        assert!(parse_releases("{}").is_err());
-    }
 
     fn page_of(first: usize, n: usize) -> String {
         let items: Vec<String> = (first..first + n).map(|i| format!(r#"{{"tag_name":"v{i}.0.0","assets":[]}}"#)).collect();
@@ -142,12 +90,25 @@ mod tests {
         let all = releases(&fake, "o/r").unwrap();
         assert_eq!(all.len(), 207);
         assert_eq!(all.last().unwrap().tag, "v206.0.0");
+        assert_eq!(recent(&fake, "o/r").unwrap().len(), 100, "one page only");
 
         // a last page that is exactly full: the next one is not there
         let mut fake = crate::http::Fake::default();
         fake.put(base, page_of(0, 100));
         assert_eq!(releases(&fake, "o/r").unwrap().len(), 100);
         assert!(releases(&crate::http::Fake::default(), "o/r").unwrap_err().contains("no repository"));
+        assert!(recent(&crate::http::Fake::default(), "o/r").unwrap_err().contains("no repository"));
+    }
+
+    #[test]
+    fn the_latest_release_is_one_request() {
+        let mut fake = crate::http::Fake::default();
+        fake.put("https://api.github.com/repos/o/r/releases/latest", r#"{"tag_name":"v2.3.0","assets":[]}"#);
+        let l = latest(&fake, "o/r").unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].tag, "v2.3.0");
+        assert!(latest(&crate::http::Fake::default(), "o/r").unwrap().is_empty(), "no release yet");
+        assert!(latest(&fake, "o/r/x").is_err());
     }
 
     #[test]
