@@ -820,6 +820,42 @@ impl Table {
         Some(line)
     }
 
+    /// `LINE INPUT #` of an INPUT file when the line, its line end and one more byte are
+    /// inside the bytes read ahead: the line into `line`. Byte by byte, every one of them
+    /// went through the checks of [`Table::read_byte`]. `false`: the general way (the last
+    /// line, a CHR$(26), a byte order mark), with nothing read yet.
+    pub(crate) fn text_line_from_read_ahead(&mut self, i: i32, line: &mut Vec<u8>) -> bool {
+        if !self.valid(i) || !self.slots[i as usize].buffered || self.f(i).read == 0 {
+            return false;
+        }
+        // bytes written and still pending are read from the file
+        if DIRTY.load(std::sync::atomic::Ordering::Acquire) && self.flush_same(i) != 0 {
+            return false;
+        }
+        let epoch = self.epoch;
+        let s = &mut self.slots[i as usize];
+        let pos = s.file.pos;
+        let end = s.ra.start + s.ra.data.len() as i64;
+        if s.ra.epoch != epoch || pos < s.ra.start || pos >= end {
+            return false;
+        }
+        let d = &s.ra.data[(pos - s.ra.start) as usize..];
+        let Some(n) = d.iter().position(|&b| matches!(b, b'\n' | b'\r' | 26)) else { return false };
+        let (eol, next) = (d[n], d.get(n + 1).copied());
+        // the partner of the line end (CR LF or LF CR) goes with it
+        let pair = matches!((eol, next), (b'\n', Some(b'\r')) | (b'\r', Some(b'\n')));
+        let after = if pair { d.get(n + 2).copied() } else { next };
+        if eol == 26 || matches!(after, None | Some(26)) || (pos == 0 && d[0] == 0xEF) {
+            return false;
+        }
+        line.clear();
+        line.extend_from_slice(&d[..n]);
+        s.file.pos = pos + n as i64 + 1 + i64::from(pair);
+        s.file.eof_passed = 0;
+        s.file.eof_reached = 0;
+        true
+    }
+
     /// Bytes transferred by the last [`Table::read`].
     pub(crate) fn read_bytes(&self) -> i64 {
         self.read_bytes

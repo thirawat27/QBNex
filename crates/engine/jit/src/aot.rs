@@ -49,6 +49,10 @@ fn new_module_pic(target: Target, pic: bool) -> Result<ObjectModule, CompileErro
     Ok(ObjectModule::new(ob))
 }
 
+fn err_mir(e: crate::mir::MirError) -> CompileError {
+    CompileError(e.0)
+}
+
 fn err(e: impl std::fmt::Display) -> CompileError {
     CompileError(e.to_string())
 }
@@ -57,6 +61,7 @@ fn err(e: impl std::fmt::Display) -> CompileError {
 /// (functions exported as `qb_func_<i>`, runtime calls as undefined symbols).
 pub fn compile_object(m: &Module, target: Target) -> Result<Vec<u8>, CompileError> {
     let mut om = new_module(target)?;
+    m.validate().map_err(err_mir)?;
     define_all(&mut om, m, Linkage::Export)?;
     om.finish().emit().map_err(err)
 }
@@ -66,6 +71,7 @@ pub fn compile_object(m: &Module, target: Target) -> Result<Vec<u8>, CompileErro
 /// every function. The runtime library finds the program through that table.
 pub fn compile_native_object(m: &Module, target: Target, program: &[u8], fingerprint: u64) -> Result<Vec<u8>, CompileError> {
     let mut om = new_module_pic(target, native_pic(target))?;
+    m.validate().map_err(err_mir)?;
     let ids = define_all(&mut om, m, Linkage::Local)?;
 
     let prog = om.declare_data("qb_native_program", Linkage::Local, false, false).map_err(err)?;

@@ -17,7 +17,7 @@
 
 use std::ffi::c_void;
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -124,6 +124,8 @@ static FRAME: Mutex<Frame> = Mutex::new(Frame {
     resize_auto: 0,
     serial: 0,
 });
+/// `serial` of the frame the window shows; `u64::MAX`: it has to be drawn again.
+static SHOWN: AtomicU64 = AtomicU64::new(u64::MAX);
 static CMDS: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
 static PROXY: Mutex<Option<EventLoopProxy<()>>> = Mutex::new(None);
 
@@ -270,23 +272,57 @@ enum Presenter {
 struct Win {
     window: Arc<Window>,
     presenter: Presenter,
-    last_serial: u64,
+    /// `presenter` has tried the GPU: it is not asked again.
+    #[cfg(feature = "gpu")]
+    gpu_tried: bool,
+    /// Frames in a row that took the software presenter long to scale to the window.
+    #[cfg(feature = "gpu")]
+    slow_frames: u32,
 }
 
-/// The GPU presenter when the feature is on and an adapter/surface works, else softbuffer.
-fn presenter(window: &Arc<Window>) -> Option<Presenter> {
+impl Win {
+    /// Presents through the GPU from now on, once the program has a use for it: it made a
+    /// hardware image, or scaling its picture to the window keeps the processor busy.
     #[cfg(feature = "gpu")]
-    match crate::gpu_present::Present::new(window.clone()) {
-        Ok(p) => {
-            if std::env::var("QB_GPU").is_ok_and(|v| v == "verbose") {
-                eprintln!("qb-runtime: presenting through the GPU ({})", p.adapter_name());
-            }
-            canvas::set_ready(true);
-            return Some(Presenter::Gpu(Box::new(p)));
+    fn want_gpu(self) -> Option<Win> {
+        if self.gpu_tried || !(canvas::wanted() || self.slow_frames >= SLOW_FRAMES) {
+            return Some(self);
         }
-        Err(e) => {
-            if std::env::var("QB_GPU").is_ok_and(|v| v == "verbose") {
-                eprintln!("qb-runtime: {e}; using the software presenter");
+        // (the software presenter lets go of the window first)
+        drop(self.presenter);
+        let presenter = presenter(&self.window, true)?;
+        SHOWN.store(u64::MAX, Ordering::SeqCst);
+        self.window.request_redraw();
+        Some(Win { window: self.window, presenter, gpu_tried: true, slow_frames: 0 })
+    }
+}
+
+/// A frame scaled in software slower than this is a slow one; after [`SLOW_FRAMES`] of them
+/// in a row the GPU takes over.
+#[cfg(feature = "gpu")]
+const SLOW_SCALE: std::time::Duration = std::time::Duration::from_millis(5);
+#[cfg(feature = "gpu")]
+const SLOW_FRAMES: u32 = 60;
+
+/// The GPU presenter when it is wanted, the feature is on and an adapter/surface works, else
+/// softbuffer.
+fn presenter(window: &Arc<Window>, gpu: bool) -> Option<Presenter> {
+    #[cfg(not(feature = "gpu"))]
+    let _ = gpu;
+    #[cfg(feature = "gpu")]
+    if gpu {
+        match crate::gpu_present::Present::new(window.clone()) {
+            Ok(p) => {
+                if std::env::var("QB_GPU").is_ok_and(|v| v == "verbose") {
+                    eprintln!("qb-runtime: presenting through the GPU ({})", p.adapter_name());
+                }
+                canvas::set_ready(true);
+                return Some(Presenter::Gpu(Box::new(p)));
+            }
+            Err(e) => {
+                if std::env::var("QB_GPU").is_ok_and(|v| v == "verbose") {
+                    eprintln!("qb-runtime: {e}; using the software presenter");
+                }
             }
         }
     }
@@ -353,7 +389,8 @@ impl App {
                 return;
             }
         };
-        let Some(presenter) = presenter(&window) else { return };
+        let gpu = canvas::wanted();
+        let Some(presenter) = presenter(&window, gpu) else { return };
         let size = window.inner_size();
         WIN_W.store(size.width as i32, Ordering::SeqCst);
         WIN_H.store(size.height as i32, Ordering::SeqCst);
@@ -366,7 +403,10 @@ impl App {
         self.win = Some(Win {
             window,
             presenter,
-            last_serial: u64::MAX,
+            #[cfg(feature = "gpu")]
+            gpu_tried: gpu,
+            #[cfg(feature = "gpu")]
+            slow_frames: 0,
         });
         EXISTS.store(true, Ordering::SeqCst);
         for c in std::mem::take(&mut self.pending) {
@@ -431,9 +471,13 @@ impl App {
                 c => self.apply(c),
             }
         }
+        #[cfg(feature = "gpu")]
+        {
+            self.win = self.win.take().and_then(Win::want_gpu);
+        }
         // new frame?
         if let Some(w) = &self.win
-            && lock(&FRAME).serial != w.last_serial {
+            && lock(&FRAME).serial != SHOWN.load(Ordering::SeqCst) {
                 w.window.request_redraw();
             }
     }
@@ -509,7 +553,7 @@ impl App {
                 f(w as i32, h as i32);
             }
         if let Some(win) = &mut self.win {
-            win.last_serial = u64::MAX;
+            SHOWN.store(u64::MAX, Ordering::SeqCst);
             win.window.request_redraw();
         }
     }
@@ -547,7 +591,7 @@ impl App {
                         frame.fullscreen_smooth,
                         frame.resize_auto,
                     );
-                    win.last_serial = frame.serial;
+                    SHOWN.store(frame.serial, Ordering::SeqCst);
                     let list = frame.list.clone();
                     if let Some(list) = list {
                         drop(frame);
@@ -562,7 +606,7 @@ impl App {
                     eprintln!("qb-runtime: GPU presenter failed; using the software presenter");
                     if let Some(s) = soft_presenter(&win.window) {
                         win.presenter = s;
-                        win.last_serial = u64::MAX;
+                        SHOWN.store(u64::MAX, Ordering::SeqCst);
                         win.window.request_redraw();
                     }
                 }
@@ -589,6 +633,8 @@ impl App {
             frame.fullscreen_smooth,
             frame.resize_auto,
         );
+        #[cfg(feature = "gpu")]
+        let start = std::time::Instant::now();
         raster::scale_to_window(
             &mut Target {
                 px: &mut buffer,
@@ -602,7 +648,13 @@ impl App {
             },
             &l,
         );
-        win.last_serial = frame.serial;
+        #[cfg(feature = "gpu")]
+        {
+            // (a picture of the window's size is only copied, which the GPU would not save)
+            let slow = (frame.w as u32, frame.h as u32) != (size.width, size.height) && start.elapsed() > SLOW_SCALE;
+            win.slow_frames = if slow { win.slow_frames + 1 } else { 0 };
+        }
+        SHOWN.store(frame.serial, Ordering::SeqCst);
         drop(frame);
         let _ = buffer.present();
     }
@@ -1023,6 +1075,19 @@ pub fn qb_window_present(px: &[u32], w: i32, h: i32, full_screen: i32, fullscree
     let resized;
     {
         let mut f = lock(&FRAME);
+        // the picture the window has already: nothing to copy, scale or present
+        if f.list.is_none()
+            && (f.w, f.h) == (w as usize, h as usize)
+            && (f.full_screen, f.fullscreen_smooth, f.resize_auto) == (full_screen, fullscreen_smooth != 0, resize_auto)
+            && f.px[..] == px[..n]
+        {
+            let shown = SHOWN.load(Ordering::SeqCst) == f.serial;
+            drop(f);
+            if !shown && !HEADLESS.load(Ordering::SeqCst) {
+                wake();
+            }
+            return;
+        }
         resized = (f.w, f.h) != (w as usize, h as usize);
         f.px.clear();
         f.px.extend_from_slice(&px[..n]);
@@ -1061,6 +1126,11 @@ pub fn qb_window_present_list(list: Arc<List>, full_screen: i32, fullscreen_smoo
         if (f.full_screen, f.fullscreen_smooth, f.resize_auto) == (full_screen, smooth, resize_auto)
             && f.list.as_ref().is_some_and(|l| Arc::ptr_eq(l, &list) || *l == list)
         {
+            let shown = SHOWN.load(Ordering::SeqCst) == f.serial;
+            drop(f);
+            if !shown {
+                wake();
+            }
             return;
         }
         (f.w, f.h) = (list.w as usize, list.h as usize);

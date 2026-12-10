@@ -118,7 +118,8 @@ pub struct Compiled {
     jit: Option<JITModule>,
     /// Code memory owned elsewhere (an AOT image loaded by `qb-link`).
     _owner: Option<Box<dyn std::any::Any>>,
-    pub fns: Vec<NativeFn>,
+    /// The code of each function of the module; `None`: not compiled yet.
+    pub fns: Vec<Option<NativeFn>>,
 }
 
 impl Compiled {
@@ -129,7 +130,7 @@ impl Compiled {
     /// Every pointer must be a function compiled from the same MIR module with
     /// the native signature, resolved against this process.
     pub unsafe fn from_loaded(fns: Vec<NativeFn>, owner: Box<dyn std::any::Any>) -> Compiled {
-        Compiled { jit: None, _owner: Some(owner), fns }
+        Compiled { jit: None, _owner: Some(owner), fns: fns.into_iter().map(Some).collect() }
     }
 }
 
@@ -223,13 +224,14 @@ pub fn func_symbol(i: usize) -> String {
     format!("qb_func_{i}")
 }
 
-/// Declares and defines every function of `m` in `module`.
+/// Declares every function of `m` in `module` and defines those that have blocks (the
+/// others are imports: compiled before, see [`compile_part`]).
 pub(crate) fn define_all<M: cranelift_module::Module>(
     module: &mut M,
     m: &Module,
     linkage: Linkage,
 ) -> Result<Vec<CFuncId>, CompileError> {
-    m.validate().map_err(|e| CompileError(e.0))?;
+    m.validate_part().map_err(|e| CompileError(e.0))?;
     let isa = module.isa();
     if isa.pointer_bits() != 64 {
         return Err(CompileError("64-bit targets only".into()));
@@ -237,8 +239,14 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
     let cc = isa.default_call_conv();
     let frontend = isa.frontend_config();
     let sig = entry_sig(cc);
-    let ids: Vec<CFuncId> = (0..m.funcs.len())
-        .map(|i| module.declare_function(&func_symbol(i), linkage, &sig).map_err(|e| CompileError(e.to_string())))
+    let ids: Vec<CFuncId> = m
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let linkage = if f.blocks.is_empty() { Linkage::Import } else { linkage };
+            module.declare_function(&func_symbol(i), linkage, &sig).map_err(|e| CompileError(e.to_string()))
+        })
         .collect::<Result<_, _>>()?;
     let stats = std::env::var_os("QB_JIT_STATS").is_some();
     let n = m.funcs.len();
@@ -249,7 +257,7 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
     let cheap = variant(module.isa(), Some("none"))?;
     let big = BIG_FUNC;
     // biggest first: the longest compile starts at once and the small ones fill the gaps
-    let mut order: Vec<usize> = (0..n).collect();
+    let mut order: Vec<usize> = (0..n).filter(|&i| !m.funcs[i].blocks.is_empty()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(func_size(&m.funcs[i])));
     let done: Vec<Mutex<Option<Result<Code, String>>>> = Vec::from_fn(n, |_| Mutex::new(None));
     let (tx, rx) = std::sync::mpsc::channel::<(usize, ir::Function)>();
@@ -262,7 +270,7 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
         let code = compile_one(isa, func, ids[i]);
         *done[i].lock().unwrap_or_else(|p| p.into_inner()) = Some(code);
     };
-    let k = threads(n);
+    let k = threads(order.len(), order.iter().map(|&i| func_size(&m.funcs[i])).sum());
     let mut tb = vec![std::time::Duration::ZERO; n];
     let mut t1 = t0;
     let mut emit_err = None;
@@ -300,36 +308,40 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
         return Err(e);
     }
     let t2 = std::time::Instant::now();
-    let codes: Vec<Code> = done
+    let codes: Vec<(usize, Code)> = done
         .into_iter()
         .enumerate()
+        .filter(|&(i, _)| !m.funcs[i].blocks.is_empty())
         .map(|(i, d)| match d.into_inner().unwrap_or_else(|p| p.into_inner()) {
-            Some(r) => r.map_err(|e| CompileError(format!("{}: {e}", m.funcs[i].name))),
+            Some(r) => r.map(|c| (i, c)).map_err(|e| CompileError(format!("{}: {e}", m.funcs[i].name))),
             None => Err(CompileError(format!("{}: not compiled", m.funcs[i].name))),
         })
         .collect::<Result<_, _>>()?;
-    for (i, c) in codes.iter().enumerate() {
+    for (i, c) in &codes {
+        let i = *i;
         module
             .define_function_bytes(ids[i], c.align, &c.bytes, &c.relocs)
             .map_err(|e| CompileError(format!("{}: {e:?}", m.funcs[i].name)))?;
     }
     if stats {
-        let cpu: std::time::Duration = codes.iter().map(|c| c.time).sum();
+        let cpu: std::time::Duration = codes.iter().map(|(_, c)| c.time).sum();
         eprintln!(
-            "qb-jit: {n} functions on {k} threads: IR {:?}, all done {:?} (machine code {:?} of CPU), define {:?}",
+            "qb-jit: {} of {n} functions on {k} threads: IR {:?}, all done {:?} (machine code {:?} of CPU), define {:?}",
+            codes.len(),
             t1 - t0,
             t2 - t0,
             cpu,
             t2.elapsed()
         );
-        let mut per: Vec<usize> = (0..n).collect();
-        per.sort_by_key(|&i| std::cmp::Reverse(codes[i].time + tb[i]));
-        for &i in per.iter().take(8) {
+        let mut per: Vec<&(usize, Code)> = codes.iter().collect();
+        per.sort_by_key(|(i, c)| std::cmp::Reverse(c.time + tb[*i]));
+        for (i, c) in per.into_iter().take(8) {
+            let i = *i;
             let f = &m.funcs[i];
             eprintln!(
                 "  {:>10?} {:>10?} insts {:>6} blocks {:>5} slots {:>5} frame {:>5} {}",
                 tb[i],
-                codes[i].time,
+                c.time,
                 func_size(f),
                 f.blocks.len(),
                 f.slots.len(),
@@ -359,12 +371,18 @@ fn func_size(f: &Func) -> usize {
     f.blocks.iter().map(|b| b.insts.len() + 1).sum()
 }
 
-/// Compiler threads for `n` functions (`QB_JIT_THREADS` overrides).
-fn threads(n: usize) -> usize {
+/// Instructions that are worth another compiler thread (some 20 ms of work), and the most
+/// threads: each keeps the code generator's working memory.
+const THREAD_INSTS: usize = 1000;
+const MAX_THREADS: usize = 8;
+
+/// Compiler threads for `n` functions of `insts` instructions together (`QB_JIT_THREADS`
+/// overrides).
+fn threads(n: usize, insts: usize) -> usize {
     let want = std::env::var("QB_JIT_THREADS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |p| p.get()));
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |p| p.get()).min(MAX_THREADS).min(1 + insts / THREAD_INSTS));
     want.clamp(1, n.max(1))
 }
 
@@ -403,20 +421,37 @@ fn compile_one(isa: &dyn TargetIsa, func: ir::Function, id: CFuncId) -> Result<C
 }
 
 pub fn compile(m: &Module, target: Target) -> Result<Compiled, CompileError> {
+    m.validate().map_err(|e| CompileError(e.0))?;
+    compile_part(m, &[], target)
+}
+
+/// Compiles the functions of `m` that have blocks. One without is only called: by its
+/// index in `known` it has the code of an earlier part, which must outlive this one.
+pub fn compile_part(m: &Module, known: &[Option<NativeFn>], target: Target) -> Result<Compiled, CompileError> {
     let isa = make_isa(target)?;
     let mut jb = JITBuilder::with_isa(isa, default_libcall_names());
     for (name, addr) in symbols(m) {
         jb.symbol(name, addr as *const u8);
+    }
+    let known = |i: usize| known.get(i).copied().flatten();
+    for i in 0..m.funcs.len() {
+        if let Some(f) = known(i) {
+            jb.symbol(func_symbol(i), f as *const u8);
+        }
     }
     let mut jit = JITModule::new(jb);
     let ids = define_all(&mut jit, m, Linkage::Local)?;
     jit.finalize_definitions().map_err(|e| CompileError(e.to_string()))?;
     let fns = ids
         .iter()
-        .map(|id| {
+        .enumerate()
+        .map(|(i, id)| {
+            if m.funcs[i].blocks.is_empty() {
+                return known(i);
+            }
             let p = jit.get_finalized_function(*id);
             // SAFETY: every function was defined with `entry_sig`.
-            unsafe { core::mem::transmute::<*const u8, NativeFn>(p) }
+            Some(unsafe { core::mem::transmute::<*const u8, NativeFn>(p) })
         })
         .collect();
     Ok(Compiled { jit: Some(jit), _owner: None, fns })
@@ -462,11 +497,34 @@ struct Gen<'a, M: cranelift_module::Module> {
     /// once. Emptied at every block start and at every instruction that can run
     /// other code (a call, a host function, a VM operation), which could REDIM.
     addrs: Vec<(AddrKey, Value)>,
+    /// The same for the elements of embedder arrays: in bounds, and the address then.
+    elems: Vec<(AddrKey, (Value, Value))>,
+    /// The embedder arrays this function reads and writes, with their views in registers.
+    views: Vec<ViewRegs>,
     /// The first thing that went wrong while emitting (an import whose signature
     /// clashes): [`Gen::emit`] returns it, so the module is not compiled and the VM
     /// keeps interpreting.
     fail: Option<String>,
 }
+
+/// An embedder array whose view is kept in registers: loaded when the function is
+/// entered and again after everything that can run other code, so a loop over an array
+/// does not read five fields for each element.
+#[derive(Clone, Copy)]
+struct ViewRegs {
+    table: u32,
+    index: u32,
+    view_off: u32,
+    /// two subscripts
+    two: bool,
+    data: Variable,
+    /// lower bound and length of each dimension (length 0: no fast path)
+    lb: [Variable; 2],
+    len: [Variable; 2],
+}
+
+/// Most arrays of a function kept in [`Gen::views`]; more would only fight for registers.
+const MAX_VIEWS: usize = 10;
 
 /// What an element address was computed from (see `Gen::addrs`).
 #[derive(Clone, Copy, PartialEq)]
@@ -550,6 +608,8 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             polls: Vec::new(),
             sites: None,
             addrs: Vec::new(),
+            elems: Vec::new(),
+            views: Vec::new(),
             fail: None,
         }
     }
@@ -660,6 +720,56 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         self.b.def_var(self.v_evm, m);
     }
 
+    /// Declares the registers of [`Gen::views`].
+    fn find_views(&mut self) {
+        let mut v_: Vec<ViewRegs> = Vec::new();
+        for i in self.f.blocks.iter().flat_map(|b| &b.insts) {
+            if let Inst::VAElem { table, index, view_off, idx2, .. } = *i {
+                let two = idx2.is_some();
+                if v_.len() < MAX_VIEWS && !v_.iter().any(|v| (v.table, v.index, v.view_off, v.two) == (table, index, view_off, two)) {
+                    let mut var = || self.b.declare_var(types::I64);
+                    v_.push(ViewRegs { table, index, view_off, two, data: var(), lb: [var(), var()], len: [var(), var()] });
+                }
+            }
+        }
+        self.views = v_;
+    }
+
+    fn reload_views(&mut self) {
+        for k in 0..self.views.len() {
+            self.reload_view(k);
+        }
+    }
+
+    /// Loads view `k` again. (Loads whose value is not used before the next ones cost
+    /// nothing: they are dropped.)
+    fn reload_view(&mut self, k: usize) {
+        let ViewRegs { table, index, view_off, two, data, lb, len } = self.views[k];
+        let vo = view_off as i32;
+        let fl = MemFlagsData::trusted();
+        let tab = self.ctx_load(types::I64, OFF_TABLES + table as i32 * 8);
+        let p = self.b.ins().load(types::I64, fl, tab, (index * 8) as i32);
+        // no array yet: the empty view
+        let none = self.b.ins().iadd_imm_s(self.ctx, i64::from(OFF_NO_VIEW - vo));
+        let p = self.b.ins().select(p, p, none);
+        let d = self.b.ins().load(types::I64, fl, p, vo + OFF_VIEW_DATA);
+        self.b.def_var(data, d);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        for j in 0..2 {
+            let (l, n) = match (two, j) {
+                (true, _) => (OFF_VIEW_LB2 + 8 * j as i32, OFF_VIEW_LEN2 + 8 * j as i32),
+                (false, 0) => (OFF_VIEW_LB, OFF_VIEW_COUNT),
+                _ => break,
+            };
+            let l = self.b.ins().load(types::I64, fl, p, vo + l);
+            self.b.def_var(lb[j], l);
+            let n = self.b.ins().load(types::I64, fl, p, vo + n);
+            // without data every element is out of bounds here
+            let n = self.b.ins().select(d, n, zero);
+            self.b.def_var(len[j], n);
+        }
+    }
+
     /// `*ctx.ev_ptr & ctx.ev_mask` (non-zero = event pending).
     fn event_word(&mut self) -> Value {
         // ev_ptr / ev_mask are cached in registers (reloaded after VM callbacks).
@@ -735,12 +845,22 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         self.v_evp = self.b.declare_var(types::I64);
         self.v_evm = self.b.declare_var(types::I32);
         self.reload_events();
+        self.find_views();
+        self.reload_views();
         // Load register slots; temporaries start at zero.
         let nf = self.f.frame_len();
+        if let Some(n) = self.f.call_only {
+            // the caller stored the parameters and nothing else
+            let z = self.b.ins().iconst(types::I64, 0);
+            for r in (0..nf as u32).filter(|r| *r < n && !self.f.params.contains(r)) {
+                let fr = self.fr();
+                self.b.ins().store(MemFlagsData::trusted(), z, fr, (r * 8) as i32);
+            }
+        }
         for r in 0..self.f.slots.len() as u32 {
             if !self.resident[r as usize] {
                 let t = self.ty(r);
-                let v = if (r as usize) < nf {
+                let v = if (r as usize) < nf && (self.f.call_only.is_none() || self.f.params.contains(&r)) {
                     let fr = self.fr();
                     self.b.ins().load(clif_ty(t), MemFlagsData::trusted(), fr, (r * 8) as i32)
                 } else {
@@ -755,11 +875,15 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         }
         let zero = self.b.ins().iconst(types::I32, 0);
         let is_call = self.b.ins().icmp_imm_s(IntCC::Equal, entry_pc, i64::from(ENTRY_CALL));
-        let pc0 = self.b.ins().select(is_call, zero, entry_pc);
+        let pc0 = if self.f.call_only.is_some() { zero } else { self.b.ins().select(is_call, zero, entry_pc) };
         self.b.def_var(self.v_pc, pc0);
         let glen = self.ctx_load(types::I32, OFF_GOSUB_LEN);
-        let gbase = self.ctx_load(types::I32, OFF_GOSUB_BASE);
-        let base = self.b.ins().select(is_call, glen, gbase);
+        let base = if self.f.call_only.is_some() {
+            glen
+        } else {
+            let gbase = self.ctx_load(types::I32, OFF_GOSUB_BASE);
+            self.b.ins().select(is_call, glen, gbase)
+        };
         self.b.def_var(self.v_base, base);
 
         // Shared exit blocks.
@@ -779,21 +903,25 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         self.blocks = Vec::from_fn(self.f.blocks.len(), |_| self.b.create_block());
 
         // Entry dispatch.
-        let osr = self.b.create_block();
         let b0 = self.blocks[0];
-        self.b.ins().brif(is_call, b0, &[], osr, &[]);
-        self.to(osr);
-        let mut sw = Switch::new();
-        for (i, blk) in self.f.blocks.iter().enumerate() {
-            if let Some(pc) = blk.pc
-                && pc != ENTRY_CALL && !sw.entries().contains_key(&u128::from(pc)) {
-                    sw.set_entry(u128::from(pc), self.blocks[i]);
-                }
+        if self.f.call_only.is_some() {
+            self.b.ins().jump(b0, &[]);
+        } else {
+            let osr = self.b.create_block();
+            self.b.ins().brif(is_call, b0, &[], osr, &[]);
+            self.to(osr);
+            let mut sw = Switch::new();
+            for (i, blk) in self.f.blocks.iter().enumerate() {
+                if let Some(pc) = blk.pc
+                    && pc != ENTRY_CALL && !sw.entries().contains_key(&u128::from(pc)) {
+                        sw.set_entry(u128::from(pc), self.blocks[i]);
+                    }
+            }
+            let unknown = self.b.create_block();
+            sw.emit(&mut self.b, entry_pc, unknown);
+            self.to(unknown);
+            self.b.ins().jump(self.deopt_blk, &[entry_pc.into()]);
         }
-        let unknown = self.b.create_block();
-        sw.emit(&mut self.b, entry_pc, unknown);
-        self.to(unknown);
-        self.b.ins().jump(self.deopt_blk, &[entry_pc.into()]);
 
         for i in 0..self.f.blocks.len() {
             self.cur = i;
@@ -801,9 +929,11 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             self.b.switch_to_block(cb);
             let blk = &self.f.blocks[i];
             self.addrs.clear();
+            self.elems.clear();
             for inst in &blk.insts {
                 if matches!(inst, Inst::Call { .. } | Inst::Host { .. } | Inst::VmOp { .. }) {
                     self.addrs.clear();
+                    self.elems.clear();
                 }
                 self.inst(inst);
             }
@@ -971,16 +1101,37 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
     fn inst(&mut self, i: &Inst) {
         match i {
             Inst::Const { dst, imm } => {
-                let t = self.ty(*dst);
-                let v = match (*imm, t) {
-                    (Imm::I(v), Ty::F64) => self.b.ins().f64const(v as f64),
-                    // integer -> SINGLE goes through DOUBLE, as Conv does
-                    (Imm::I(v), Ty::F32) => self.b.ins().f32const((v as f64) as f32),
-                    (Imm::F(v), Ty::F32) => self.b.ins().f32const(v as f32),
-                    (Imm::F(v), _) => self.b.ins().f64const(v),
-                    (Imm::I(v), t) => self.b.ins().iconst(clif_ty(t), wrap_imm(t, v)),
-                };
+                let v = self.imm(self.ty(*dst), *imm);
                 self.set(*dst, v);
+            }
+            Inst::Known { dst, imm } => {
+                let v = self.imm(self.ty(*dst), *imm);
+                if self.resident[*dst as usize] {
+                    self.set(*dst, v);
+                } else {
+                    self.b.def_var(self.vars[*dst as usize], v);
+                }
+            }
+            Inst::SLen { dst, table, index, layout } => {
+                let s = self.str_at(*table, *index, *layout);
+                let n = self.b.ins().load(types::I64, MemFlagsData::trusted(), s, layout.len as i32);
+                self.set(*dst, n);
+            }
+            Inst::SByte { dst, table, index, layout, idx } => {
+                let i = self.get(*idx);
+                let s = self.str_at(*table, *index, *layout);
+                let n = self.b.ins().load(types::I64, MemFlagsData::trusted(), s, layout.len as i32);
+                let k = self.b.ins().iadd_imm_s(i, -1);
+                let out = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, k, n);
+                self.guard(out, qberr::ILLEGAL_CALL);
+                let p = self.b.ins().load(types::I64, MemFlagsData::trusted(), s, layout.ptr as i32);
+                let a = self.b.ins().iadd(p, k);
+                let v = self.b.ins().uload8(types::I64, MemFlagsData::trusted(), a, 0);
+                self.set(*dst, v);
+            }
+            Inst::Trap { cond, code } => {
+                let c = self.get(*cond);
+                self.guard(c, *code);
             }
             Inst::Mov { dst, src } => {
                 let v = self.get(*src);
@@ -1009,6 +1160,8 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                         Cc::Le => FloatCC::LessThanOrEqual,
                         Cc::Gt => FloatCC::GreaterThan,
                         Cc::Ge => FloatCC::GreaterThanOrEqual,
+                        // unsigned compares of floats: `Module::validate` rejects them first
+                        Cc::ULt | Cc::ULe | Cc::UGt | Cc::UGe => FloatCC::Unordered,
                     };
                     self.b.ins().fcmp(fc, x, y)
                 } else {
@@ -1019,6 +1172,10 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                         Cc::Le => IntCC::SignedLessThanOrEqual,
                         Cc::Gt => IntCC::SignedGreaterThan,
                         Cc::Ge => IntCC::SignedGreaterThanOrEqual,
+                        Cc::ULt => IntCC::UnsignedLessThan,
+                        Cc::ULe => IntCC::UnsignedLessThanOrEqual,
+                        Cc::UGt => IntCC::UnsignedGreaterThan,
+                        Cc::UGe => IntCC::UnsignedGreaterThanOrEqual,
                     };
                     self.b.ins().icmp(ic, x, y)
                 };
@@ -1113,6 +1270,17 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                         let n = self.b.ins().ireduce(types::I32, v);
                         self.b.ins().sextend(types::I64, n)
                     }
+                    MathOp::Clamp255 => {
+                        let z = self.b.ins().iconst(types::I64, 0);
+                        let m = self.b.ins().iconst(types::I64, 255);
+                        let v = self.b.ins().smax(v, z);
+                        self.b.ins().smin(v, m)
+                    }
+                    MathOp::Clz => self.b.ins().clz(v),
+                    MathOp::Sqrt => self.b.ins().sqrt(v),
+                    MathOp::Floor => self.b.ins().floor(v),
+                    MathOp::Trunc => self.b.ins().trunc(v),
+                    MathOp::Abs => self.b.ins().fabs(v),
                 };
                 self.set(*dst, r);
             }
@@ -1145,6 +1313,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 let cont = self.b.create_block();
                 self.b.ins().brif(st, self.exit_blk, &[st.into()], cont, &[]);
                 self.to(cont);
+                self.reload_views();
             }
             Inst::VAElem { load, reg, table, index, view_off, elem, idx, idx2, slow } => {
                 self.va_elem(*load, *reg, *table, *index, *view_off, *elem, *idx, *idx2, *slow)
@@ -1194,6 +1363,23 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             }
             Inst::MAddr { dst, desc, idx, idx2, slow } => self.maddr(*dst, *desc, *idx, *idx2, *slow),
         }
+    }
+
+    fn imm(&mut self, t: Ty, imm: Imm) -> Value {
+        match (imm, t) {
+            (Imm::I(v), Ty::F64) => self.b.ins().f64const(v as f64),
+            // integer -> SINGLE goes through DOUBLE, as Conv does
+            (Imm::I(v), Ty::F32) => self.b.ins().f32const((v as f64) as f32),
+            (Imm::F(v), Ty::F32) => self.b.ins().f32const(v as f32),
+            (Imm::F(v), _) => self.b.ins().f64const(v),
+            (Imm::I(v), t) => self.b.ins().iconst(clif_ty(t), wrap_imm(t, v)),
+        }
+    }
+
+    /// Address of string object `index` of `ctx.strs[table]`.
+    fn str_at(&mut self, table: u32, index: u32, layout: StrLayout) -> Value {
+        let t = self.ctx_load(types::I64, OFF_STRS + table as i32 * 8);
+        self.b.ins().iadd_imm_s(t, i64::from(index) * i64::from(layout.stride))
     }
 
     fn helper_call(&mut self, name: &str, params: &[ir::Type], ret: Option<ir::Type>, args: &[Value]) -> Option<Value> {
@@ -1355,7 +1541,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 }
                 Pow => self.helper_value(SYM_POW_F64, &[types::F64, types::F64], types::F64, &[x, y]),
                 // integer operators on a float: `Module::validate` rejects them first
-                And | Or | Xor | IDiv | Mod => {
+                And | Or | Xor | IDiv | Mod | UDiv | UMod | Shl | Shr | UShr => {
                     self.fail.get_or_insert_with(|| format!("{op:?} on {t:?}"));
                     x
                 }
@@ -1368,6 +1554,19 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             And => self.b.ins().band(x, y),
             Or => self.b.ins().bor(x, y),
             Xor => self.b.ins().bxor(x, y),
+            Shl => self.b.ins().ishl(x, y),
+            Shr => self.b.ins().sshr(x, y),
+            UShr => self.b.ins().ushr(x, y),
+            UDiv | UMod => {
+                if let Some(c) = self.const_int(y).filter(|&c| c != 0) {
+                    // (as below: Cranelift sees a constant divisor, and no guard is needed)
+                    let y = self.b.ins().iconst(types::I64, c);
+                    return if op == UDiv { self.b.ins().udiv(x, y) } else { self.b.ins().urem(x, y) };
+                }
+                let isz = self.b.ins().icmp_imm_s(IntCC::Equal, y, 0);
+                self.guard(isz, qberr::DIV_ZERO);
+                if op == UDiv { self.b.ins().udiv(x, y) } else { self.b.ins().urem(x, y) }
+            }
             IDiv | Mod if let Some(c) = self.const_int(y).filter(|&c| (t == Ty::I64 || t == Ty::I32) && c != 0 && c != -1) => {
                 // A constant divisor needs neither guard, and Cranelift turns the
                 // division into a multiply and shifts only when it sees the constant.
@@ -1487,54 +1686,30 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         self.set(dst, a);
     }
 
-    /// Address of an in-bounds element of an embedder array, or 0 where only the
-    /// embedder's slow path can tell (no view, out of bounds, no data).
-    fn va_addr(&mut self, table: u32, index: u32, view_off: u32, elem: Ty, i: Value, j: Option<Value>) -> Value {
-        let tab = self.ctx_load(types::I64, OFF_TABLES + table as i32 * 8);
-        let p = self.b.ins().load(types::I64, MemFlagsData::trusted(), tab, (index * 8) as i32);
-        let fast = self.b.create_block();
-        let fast2 = self.b.create_block();
-        let none = self.b.create_block();
-        let join = self.b.create_block();
-        self.b.append_block_param(join, types::I64);
-        self.b.ins().brif(p, fast, &[], none, &[]);
-        self.to(fast);
-        let vo = view_off as i32;
-        let tl = MemFlagsData::trusted();
-        let data = self.b.ins().load(types::I64, tl, p, vo + OFF_VIEW_DATA);
+    /// Element of an embedder array, `(in bounds, address)`: only where the first is
+    /// true is the second one an address; the embedder's slow path takes the others (no
+    /// array yet, a subscript out of range, more dimensions).
+    #[allow(clippy::too_many_arguments)]
+    fn va_addr(&mut self, view: ViewRegs, elem: Ty, i: Value, j: Option<Value>) -> (Value, Value) {
+        let data = self.b.use_var(view.data);
+        let lb = self.b.use_var(view.lb[0]);
+        let len = self.b.use_var(view.len[0]);
+        let k = self.b.ins().isub(i, lb);
+        let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, k, len);
         let (k, inb) = match j {
-            None => {
-                let lb = self.b.ins().load(types::I64, tl, p, vo + OFF_VIEW_LB);
-                let cnt = self.b.ins().load(types::I64, tl, p, vo + OFF_VIEW_COUNT);
-                let k = self.b.ins().isub(i, lb);
-                (k, self.b.ins().icmp(IntCC::UnsignedLessThan, k, cnt))
-            }
+            None => (k, inb),
             Some(j) => {
-                // (i - lb1) * len2 + (j - lb2); an array that is not 2-D has len2[0] = 0
-                let lb1 = self.b.ins().load(types::I64, tl, p, vo + OFF_VIEW_LB2);
-                let lb2 = self.b.ins().load(types::I64, tl, p, vo + OFF_VIEW_LB2 + 8);
-                let n1 = self.b.ins().load(types::I64, tl, p, vo + OFF_VIEW_LEN2);
-                let n2 = self.b.ins().load(types::I64, tl, p, vo + OFF_VIEW_LEN2 + 8);
-                let k1 = self.b.ins().isub(i, lb1);
+                // (i - lb1) * len2 + (j - lb2)
+                let lb2 = self.b.use_var(view.lb[1]);
+                let len2 = self.b.use_var(view.len[1]);
                 let k2 = self.b.ins().isub(j, lb2);
-                let in1 = self.b.ins().icmp(IntCC::UnsignedLessThan, k1, n1);
-                let in2 = self.b.ins().icmp(IntCC::UnsignedLessThan, k2, n2);
-                let row = self.b.ins().imul(k1, n2);
-                (self.b.ins().iadd(row, k2), self.b.ins().band(in1, in2))
+                let in2 = self.b.ins().icmp(IntCC::UnsignedLessThan, k2, len2);
+                let row = self.b.ins().imul(k, len2);
+                (self.b.ins().iadd(row, k2), self.b.ins().band(inb, in2))
             }
         };
-        let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, data, 0);
-        let ok = self.b.ins().band(inb, nz);
-        self.b.ins().brif(ok, fast2, &[], none, &[]);
-        self.to(fast2);
         let off = self.b.ins().ishl_imm_s(k, i64::from(elem.size().trailing_zeros()));
-        let ea = self.b.ins().iadd(data, off);
-        self.b.ins().jump(join, &[ea.into()]);
-        self.to(none);
-        let z = self.b.ins().iconst(types::I64, 0);
-        self.b.ins().jump(join, &[z.into()]);
-        self.to(join);
-        self.b.block_params(join)[0]
+        (inb, self.b.ins().iadd(data, off))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1542,11 +1717,23 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let i = self.get_i64(idx);
         let j = idx2.map(|r| self.get_i64(r));
         let key = AddrKey::View(table, index, view_off, elem.size(), self.val(idx), idx2.map(|r| self.val(r)));
-        let ea = match self.addrs.iter().find(|(k, _)| *k == key) {
+        let at = self.views.iter().position(|v| (v.table, v.index, v.view_off, v.two) == (table, index, view_off, j.is_some()));
+        let (inb, ea) = match self.elems.iter().find(|(k, _)| *k == key) {
             Some(&(_, a)) => a,
             None => {
-                let a = self.va_addr(table, index, view_off, elem, i, j);
-                self.addrs.push((key, a));
+                let a = match at {
+                    Some(k) => self.va_addr(self.views[k], elem, i, j),
+                    None => {
+                        // (one of many arrays: its view is read here)
+                        let mut var = || self.b.declare_var(types::I64);
+                        let v = ViewRegs { table, index, view_off, two: j.is_some(), data: var(), lb: [var(), var()], len: [var(), var()] };
+                        self.views.push(v);
+                        self.reload_view(self.views.len() - 1);
+                        self.views.pop();
+                        self.va_addr(v, elem, i, j)
+                    }
+                };
+                self.elems.push((key, a));
                 a
             }
         };
@@ -1554,11 +1741,11 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let slowb = self.b.create_block();
         let join = self.b.create_block();
         self.b.set_cold_block(slowb);
-        let rt = clif_ty(self.ty(reg));
+let rt = clif_ty(self.ty(reg));
         if load {
             self.b.append_block_param(join, rt);
         }
-        self.b.ins().brif(ea, direct, &[], slowb, &[]);
+        self.b.ins().brif(inb, direct, &[], slowb, &[]);
         self.to(direct);
         if load {
             let x = self.mem_load(elem, ea, 0);
@@ -1600,6 +1787,10 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let cont = self.b.create_block();
         self.b.ins().brif(e, self.host_err_blk, &[], cont, &[]);
         self.to(cont);
+        // (the first use of an array without DIM makes it)
+        if let Some(k) = at {
+            self.reload_view(k);
+        }
         if let Some(bits) = r {
             let v = if rt == types::F64 { self.b.ins().bitcast(types::F64, MemFlagsData::new(), bits) } else { bits };
             self.b.ins().jump(join, &[v.into()]);
@@ -1615,7 +1806,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
 
     fn call(&mut self, func: FuncId, args: &[Arg], dst: Option<Reg>, call_pc: u32, back: &[(Reg, Reg)]) {
         let callee = &self.m.funcs[func as usize];
-        let need = callee.slots.len() as i64;
+        let need = callee.frame_len() as i64;
         let top = self.ctx_load(types::I64, OFF_ARENA_TOP);
         let cap = self.ctx_load(types::I64, OFF_ARENA_CAP);
         let budget = self.ctx_load(types::I32, OFF_CALL_BUDGET);
@@ -1638,7 +1829,9 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let off = self.b.ins().ishl_imm_s(top, 3);
         let cf = self.b.ins().iadd(arena, off);
         self.ctx_store(end, OFF_ARENA_TOP);
-        if need <= 16 {
+        if callee.call_only.is_some() {
+            // (it sets up its own frame)
+        } else if need <= 16 {
             let z = self.b.ins().iconst(types::I64, 0);
             for s in 0..need {
                 self.b.ins().store(MemFlagsData::trusted(), z, cf, (s * 8) as i32);
@@ -1718,7 +1911,13 @@ fn store_through(f: &Func, nf: usize) -> Vec<bool> {
             let mut defs: Vec<Reg> = Vec::new();
             let mut barrier = false;
             match i {
-                Inst::At { .. } => {}
+                Inst::At { .. } | Inst::Known { .. } => {}
+                Inst::SLen { dst, .. } => defs.push(*dst),
+                Inst::SByte { dst, idx, .. } => {
+                    uses.push(*idx);
+                    defs.push(*dst);
+                }
+                Inst::Trap { cond, .. } => uses.push(*cond),
                 Inst::Const { dst, .. } => {
                     if temp(*dst) {
                         local[*dst as usize] = false;

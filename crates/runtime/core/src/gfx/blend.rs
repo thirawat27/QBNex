@@ -5,27 +5,33 @@ use super::{qbr_f2l, ImgStruct, IMG_HARDWARE};
 use std::sync::OnceLock;
 
 /// The legacy lookup tables.
-/// - `cblend[a<<16 | src<<8 | dst]` = CINT(a/255*src + (1-a/255)*dst)
+/// - [`cblend`]`(a)[src<<8 | dst]` = CINT(a/255*src + (1-a/255)*dst)
 /// - `ablend[a1<<8 | a2]` = CINT((1-(1-a1/255)*(1-a2/255))*255)
 pub struct Tables {
-    pub cblend: Vec<u8>,
     pub ablend: Vec<u8>,
 }
 
-fn build() -> Tables {
-    let mut cblend = Vec::with_capacity(1 << 24);
-    for i in 0..256 {
-        let mut f = i as f32;
+/// The color table of one alpha, built on its first use: a program blends with a few
+/// alphas, and the table of all 256 takes 16 MB.
+pub fn cblend(a: u8) -> &'static [u8] {
+    static ROWS: [OnceLock<Box<[u8]>>; 256] = [const { OnceLock::new() }; 256];
+    ROWS[a as usize].get_or_init(|| {
+        let mut f = f32::from(a);
         f = (f64::from(f) / 255.0) as f32; // f/=255.0
         let inv = 1.0 - f64::from(f); // (1.0-f) is a double expression
+        let mut row = Vec::with_capacity(1 << 16);
         for x2 in 0..256 {
             let fs = f * x2 as f32; // (f*f2) stays float
             for x3 in 0..256 {
                 let v = f64::from(fs) + inv * f64::from(x3 as f32);
-                cblend.push(qbr_f2l(v as f32) as u8);
+                row.push(qbr_f2l(v as f32) as u8);
             }
         }
-    }
+        row.into_boxed_slice()
+    })
+}
+
+fn build() -> Tables {
     let mut ablend = Vec::with_capacity(1 << 16);
     for i in 0..256 {
         for i2 in 0..256 {
@@ -40,7 +46,7 @@ fn build() -> Tables {
             ablend.push(z as u8);
         }
     }
-    Tables { cblend, ablend }
+    Tables { ablend }
 }
 
 static TABLES: OnceLock<Tables> = OnceLock::new();
@@ -84,7 +90,7 @@ pub unsafe fn blend_onto(p: *mut u32, col: u32) {
 #[inline]
 pub fn blend_ranged(destcol: u32, col: u32) -> u32 {
     let t = tables();
-    let cp = &t.cblend[((col >> 24) << 16) as usize..];
+    let cp = &cblend((col >> 24) as u8)[..1 << 16];
     u32::from(cp[((col << 8 & 0xFF00) + (destcol & 255)) as usize])
         + (u32::from(cp[((col & 0xFF00) + (destcol >> 8 & 255)) as usize]) << 8)
         + (u32::from(cp[((col >> 8 & 0xFF00) + (destcol >> 16 & 255)) as usize]) << 16)
@@ -145,13 +151,13 @@ mod tests {
     fn table_endpoints() {
         let t = tables();
         // alpha 0: destination wins; alpha 255: source wins.
-        assert_eq!(t.cblend[0x00_C8_37], 0x37);
-        assert_eq!(t.cblend[0xFF_C8_37], 0xC8);
+        assert_eq!(cblend(0)[0xC8_37], 0x37);
+        assert_eq!(cblend(255)[0xC8_37], 0xC8);
         // alpha 0 over anything keeps the other alpha.
         assert_eq!(t.ablend[0x00_80], 0x80);
         assert_eq!(t.ablend[0xFF_10], 0xFF);
         // half: CINT(127.5*... ) of 0.5019...*200 + 0.498*0
-        assert_eq!(t.cblend[(128 << 16) | (200 << 8)], 100);
+        assert_eq!(cblend(128)[200 << 8], 100);
     }
 
     #[test]

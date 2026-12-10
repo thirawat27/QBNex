@@ -645,6 +645,11 @@ pub(crate) fn pure_call(p: Pure, s: &[u8], v: &V) -> R<V> {
     })
 }
 
+/// [`NumFn`] `n` (DOUBLE to DOUBLE) for native code: the value or the error.
+pub(crate) fn num_f64(n: NumFn, x: f64) -> Result<f64, i32> {
+    num_call(n, &V::F(x)).map(|v| v.f()).map_err(|Stop::Err(c)| c)
+}
+
 /// [`NumFn`] `n` of `v`: the same results and errors as its case in `call_main`.
 fn num_call(n: NumFn, v: &V) -> R<V> {
     let x = v.f();

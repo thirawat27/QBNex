@@ -27,7 +27,7 @@ pub mod ctx;
 pub mod mir;
 pub mod tier;
 
-pub use codegen::{compile, func_symbol, host_supported, symbols, LIBCALL_SYMBOLS, CompileError, Compiled, NativeFn, Target};
+pub use codegen::{compile, compile_part, func_symbol, host_supported, symbols, LIBCALL_SYMBOLS, CompileError, Compiled, NativeFn, Target};
 pub use ctx::{status, ChainRec, Ctx};
 
 impl Compiled {
@@ -43,6 +43,6 @@ impl Compiled {
     #[doc(hidden)]
     pub unsafe fn run(&self, ctx: &mut Ctx, func: mir::FuncId, frame: *mut u64, entry: u32) -> u32 {
         // SAFETY: caller contract.
-        unsafe { (self.fns[func as usize])(ctx, frame, entry) }
+        unsafe { (self.fns[func as usize].expect("compiled"))(ctx, frame, entry) }
     }
 }

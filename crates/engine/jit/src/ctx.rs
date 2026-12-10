@@ -88,6 +88,11 @@ pub struct Ctx {
     /// `mviews_len` = 0: every element address takes the host call.
     pub mviews: *const MemView,
     pub mviews_len: u64,
+    /// Arrays of the embedder's string objects (`Inst::SLen`, `Inst::SByte`): those
+    /// of the current frame, and the module-level ones.
+    pub strs: [*const u8; 2],
+    /// [`ArrView::NONE`], read in place of the view of an array that does not exist yet.
+    pub no_view: ArrView,
     // ---- not accessed by native code ----
     pub chain: Vec<ChainRec>,
     gosub_buf: Vec<u32>,
@@ -107,6 +112,8 @@ pub(crate) const OFF_VIEW_LB: i32 = offset_of!(ArrView, lbound) as i32;
 pub(crate) const OFF_VIEW_COUNT: i32 = offset_of!(ArrView, count) as i32;
 pub(crate) const OFF_MVIEWS: i32 = offset_of!(Ctx, mviews) as i32;
 pub(crate) const OFF_MVIEWS_LEN: i32 = offset_of!(Ctx, mviews_len) as i32;
+pub(crate) const OFF_STRS: i32 = offset_of!(Ctx, strs) as i32;
+pub(crate) const OFF_NO_VIEW: i32 = offset_of!(Ctx, no_view) as i32;
 pub(crate) const OFF_MV_DATA: i32 = offset_of!(MemView, data) as i32;
 pub(crate) const OFF_MV_ESIZE: i32 = offset_of!(MemView, esize) as i32;
 pub(crate) const OFF_MV_NDIM: i32 = offset_of!(MemView, ndim) as i32;
@@ -182,7 +189,7 @@ pub(crate) const OFF_ARENA_CAP: i32 = offset_of!(Ctx, arena_cap) as i32;
 /// built ahead of time carries a hash of it (see the embedder's image
 /// fingerprint), so a runner whose `Ctx` or views changed refuses old code
 /// instead of running it against the wrong fields.
-pub const LAYOUT: [i32; 33] = [
+pub const LAYOUT: [i32; 35] = [
     OFF_EV_PTR,
     OFF_EV_MASK,
     OFF_TABLES,
@@ -193,6 +200,8 @@ pub const LAYOUT: [i32; 33] = [
     OFF_VIEW_COUNT,
     OFF_MVIEWS,
     OFF_MVIEWS_LEN,
+    OFF_STRS,
+    OFF_NO_VIEW,
     OFF_MV_DATA,
     OFF_MV_ESIZE,
     OFF_MV_NDIM,
@@ -249,6 +258,8 @@ impl Ctx {
             _pad3: 0,
             mviews: core::ptr::null(),
             mviews_len: 0,
+            strs: [core::ptr::null(); 2],
+            no_view: ArrView::NONE,
             _pad2: 0,
             chain: Vec::new(),
             gosub_buf,

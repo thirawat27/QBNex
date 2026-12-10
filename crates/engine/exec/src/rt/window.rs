@@ -407,11 +407,21 @@ pub(crate) fn present(d: &Display) {
     }
     // SAFETY: the display page of a started screen is a live registry entry.
     let p = unsafe { &*d.display_page() };
+    let show = |px: &[u32], w: usize, h: usize| {
+        frame_size(w, h);
+        qb_runtime::window::qb_window_present(px, w as i32, h as i32, FULL_SCREEN.load(Ordering::Relaxed), i32::from(SMOOTH.load(Ordering::Relaxed)), RESIZE_SCALE.load(Ordering::Relaxed));
+    };
+    // a 32-bit page is the picture itself
+    if p.bytes_per_pixel == 4 && p.compatible_mode != 0 && !p.offset.is_null() && qb_runtime::scene3d::idle() {
+        let (w, h) = (usize::from(p.width), usize::from(p.height));
+        // SAFETY: a 32-bit surface holds w*h pixels.
+        show(unsafe { core::slice::from_raw_parts(p.offset32(), w * h) }, w, h);
+        return;
+    }
     let Some((mut px, w, h)) = compose(p, d.display_index as i32, &d.fontwidth, &d.fontheight, frame & 8 != 0) else { return };
     // the _DRAW3D layer shown by _DISPLAY goes over the screen (a no-op without a GPU or a layer)
     qb_runtime::scene3d::compose(&mut px, w as u32, h as u32);
-    frame_size(w, h);
-    qb_runtime::window::qb_window_present(&px, w as i32, h as i32, FULL_SCREEN.load(Ordering::Relaxed), i32::from(SMOOTH.load(Ordering::Relaxed)), RESIZE_SCALE.load(Ordering::Relaxed));
+    show(&px, w, h);
 }
 
 /// The next frame of the display page without showing it (SUB _GL draws it

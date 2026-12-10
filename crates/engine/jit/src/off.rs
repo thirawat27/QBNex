@@ -21,14 +21,14 @@ pub type NativeFn = unsafe extern "C" fn(*mut Ctx, *mut u64, u32) -> u32;
 /// embedder's loaded image, which qb-link also refuses there).
 pub struct Compiled {
     _owner: Option<Box<dyn std::any::Any>>,
-    pub fns: Vec<NativeFn>,
+    pub fns: Vec<Option<NativeFn>>,
 }
 
 impl Compiled {
     /// # Safety
     /// As in the native build.
     pub unsafe fn from_loaded(fns: Vec<NativeFn>, owner: Box<dyn std::any::Any>) -> Compiled {
-        Compiled { _owner: Some(owner), fns }
+        Compiled { _owner: Some(owner), fns: fns.into_iter().map(Some).collect() }
     }
 }
 
@@ -63,6 +63,10 @@ pub fn func_symbol(i: usize) -> String {
 }
 
 pub fn compile(_m: &Module, _target: Target) -> Result<Compiled, CompileError> {
+    Err(CompileError(NO_JIT.into()))
+}
+
+pub fn compile_part(_m: &Module, _known: &[Option<NativeFn>], _target: Target) -> Result<Compiled, CompileError> {
     Err(CompileError(NO_JIT.into()))
 }
 

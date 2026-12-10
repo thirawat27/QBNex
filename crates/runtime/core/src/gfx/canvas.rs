@@ -75,6 +75,8 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// The window shows its frames through the GPU.
 static READY: AtomicBool = AtomicBool::new(false);
+/// The program has made a hardware image: the window should have a GPU.
+static WANTED: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
@@ -88,6 +90,12 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
 /// The window tells whether it can draw lists (its GPU presenter works).
 pub fn set_ready(on: bool) {
     READY.store(on, Ordering::SeqCst);
+}
+
+/// Whether the program has made a hardware image. A window without one shows its frames
+/// in software: a GPU device costs some 150 MB of driver memory and threads.
+pub fn wanted() -> bool {
+    WANTED.load(Ordering::Relaxed)
 }
 
 /// Some image has drawing that is not in its pixels yet.
@@ -116,6 +124,7 @@ pub unsafe fn mark(i: u32) {
     let im = unsafe { &mut *slot(i) };
     if im.bytes_per_pixel == 4 && im.width <= MAX_SIDE && im.height <= MAX_SIDE {
         im.flags |= IMG_HARDWARE;
+        WANTED.store(true, Ordering::Relaxed);
     }
 }
 

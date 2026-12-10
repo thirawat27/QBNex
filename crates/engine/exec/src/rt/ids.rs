@@ -239,9 +239,10 @@ pub(crate) const PRINTN_U64: Id = 228;
 pub(crate) const PRINTN_F32: Id = 229;
 pub(crate) const PRINTN_F64: Id = 230;
 pub(crate) const PRINTN_F80: Id = 231;
+pub(crate) const EOF: Id = 232;
 
 /// The names, by number (index 0 is [`NONE`]).
-static NAMES: [&str; 232] = [
+static NAMES: [&str; 233] = [
     "",
     "PRINTS",
     "PRINTZONE",
@@ -474,6 +475,7 @@ static NAMES: [&str; 232] = [
     "PRINTN.f32",
     "PRINTN.f64",
     "PRINTN.f80",
+    "EOF",
 ];
 
 /// The number of builtin `name`, [`NONE`] if it has none.

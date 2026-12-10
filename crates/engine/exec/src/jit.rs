@@ -25,6 +25,17 @@ enum Class {
     Float,
 }
 
+/// The unsigned condition code of a 64-bit compare (`CmpU`, `BrU`).
+fn ucc(c: Cmp) -> Cc {
+    match cc(c) {
+        Cc::Lt => Cc::ULt,
+        Cc::Le => Cc::ULe,
+        Cc::Gt => Cc::UGt,
+        Cc::Ge => Cc::UGe,
+        c => c,
+    }
+}
+
 /// The condition code of one of the six plain comparisons; a negated float comparison
 /// is its plain one with the branch targets exchanged (`BrF`).
 fn cc(c: Cmp) -> Cc {
@@ -40,11 +51,16 @@ fn cc(c: Cmp) -> Cc {
 
 /// Registers of function `fi` that hold a constant for the whole run: a
 /// non-zero initial value (`num_init`; variables start at zero) and no
-/// instruction that may write them. Conservative: every numeric operand of
-/// an instruction native code does not compile itself counts as written,
-/// and so does the first operand (the destination) of every native one
-/// that is not a pure branch.
+/// instruction that may write them.
 fn constant_regs(m: &bc::Module, fi: usize) -> Vec<bool> {
+    let written = written_regs(m, fi);
+    written.iter().zip(&m.funcs[fi].num_init).map(|(w, init)| !w && *init != 0).collect()
+}
+
+/// Registers of function `fi` some instruction may write. Every numeric operand of
+/// an instruction native code does not compile itself counts as written; of the
+/// others, the destination (their first operand).
+pub(crate) fn written_regs(m: &bc::Module, fi: usize) -> Vec<bool> {
     let f = &m.funcs[fi];
     let n = f.n_num() as usize;
     let mut written = vec![false; n];
@@ -55,47 +71,39 @@ fn constant_regs(m: &bc::Module, fi: usize) -> Vec<bool> {
     };
     for ins in &m.code[f.entry as usize..f.end as usize] {
         use Ins::*;
-        let branch_only = matches!(
-            ins,
-            Jmp { .. }
-                | Loop { .. }
-                | JzI { .. }
-                | JnzI { .. }
-                | BrI { .. }
-                | BrF { .. }
-                | ForTestKI { .. }
-                | ForTestKF { .. }
-                | Gosub { .. }
-                | Return
-        );
         match *ins {
             LoopForI { c, iv, .. } => {
                 w(c);
                 w(iv);
             }
-            Acc { d, .. } => w(d),
             SetG { g, .. } if fi == 0 => w(g),
-            _ => {}
-        }
-        if branch_only {
-            continue;
-        }
-        if light(ins) {
-            let mut first = true;
-            ins.operands(&mut |o| {
-                if let Opnd::N(r) = o {
-                    if first {
-                        w(r);
-                    }
-                    first = false;
+            SetG { .. } | StE1 { .. } | StE { .. } | StM { .. } | StR { .. } => {}
+            Jmp { .. } | Loop { .. } | JzI { .. } | JnzI { .. } | BrI { .. } | BrF { .. } | BrU { .. } | BrS { .. } => {}
+            ForTestKI { .. } | ForTestKF { .. } | Gosub { .. } | Return => {}
+            Rt { d, .. } if light(m, ins) => {
+                if d != bc::NONE {
+                    w(d);
                 }
-            });
-            if let Some((false, d)) = ins.clone().dest_mut().map(|(s, d)| (s, *d)) {
-                w(d);
             }
-        } else {
-            for r in frame_regs(m, ins, n as u32, fi == 0) {
-                w(r);
+            _ if light(m, ins) => {
+                let mut first = true;
+                ins.operands(&mut |o| {
+                    if std::mem::take(&mut first) {
+                        match o {
+                            Opnd::N(r) => w(r),
+                            Opnd::NRun(r, k) => (r..r + k).for_each(&mut w),
+                            _ => {}
+                        }
+                    }
+                });
+                if let Some((false, d)) = ins.clone().dest_mut().map(|(s, d)| (s, *d)) {
+                    w(d);
+                }
+            }
+            _ => {
+                for r in frame_regs(m, ins, n as u32, fi == 0) {
+                    w(r);
+                }
             }
         }
     }
@@ -105,9 +113,88 @@ fn constant_regs(m: &bc::Module, fi: usize) -> Vec<bool> {
             w(g);
         }
     }
-    Vec::from_fn(n, |r| !written[r] && f.num_init[r] != 0)
+    written
 }
 
+/// Builtins native code runs itself or calls directly, without the VM: functions of
+/// their numeric arguments, and the ones a program calls for every pixel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Nat {
+    AbsI,
+    AbsF,
+    SgnI,
+    SgnF,
+    IntF32,
+    IntF64,
+    Fix,
+    Sqr,
+    /// DOUBLE -> DOUBLE through this host function
+    F(u32),
+    Rnd,
+    Rgb32,
+    Rgba32,
+    /// one component of a 32-bit color: its lowest bit
+    Part(u32),
+    /// PSET (0) or PRESET (1)
+    Pset(i64),
+    Point,
+    MemGetP,
+}
+
+/// The [`Nat`] of builtin call `ins`, when its arguments have the types native code passes.
+fn nat(m: &bc::Module, ins: &Ins) -> Option<Nat> {
+    let Ins::Rt { f, d, args } = *ins else { return None };
+    let (name, ret) = m.rtfns[f as usize];
+    let args = &m.bargs[args as usize];
+    let n = match name {
+        "ABS.i64" => Nat::AbsI,
+        "ABS.f32" | "ABS.f64" => Nat::AbsF,
+        "SGN.i64" => Nat::SgnI,
+        "SGN.f64" => Nat::SgnF,
+        "INT.f32" => Nat::IntF32,
+        "INT.f64" => Nat::IntF64,
+        "FIX.f32" | "FIX.f64" => Nat::Fix,
+        "SQR" => Nat::Sqr,
+        "SIN" => Nat::F(H_SIN),
+        "COS" => Nat::F(H_COS),
+        "TAN" => Nat::F(H_TAN),
+        "ATN" => Nat::F(H_ATN),
+        "LOG" => Nat::F(H_LOG),
+        "EXP" => Nat::F(H_EXP),
+        "EXP.s" => Nat::F(H_EXPS),
+        "RND" => Nat::Rnd,
+        "func__rgb32" => Nat::Rgb32,
+        "func__rgba32" => Nat::Rgba32,
+        "func__red32" => Nat::Part(16),
+        "func__green32" => Nat::Part(8),
+        "func__blue32" => Nat::Part(0),
+        "func__alpha32" => Nat::Part(24),
+        "sub_pset" => Nat::Pset(0),
+        "sub_preset" => Nat::Pset(1),
+        "func_point" => Nat::Point,
+        "_MEMGETP" => Nat::MemGetP,
+        _ => return None,
+    };
+    let float = |t: bc::Ty| matches!(t, bc::Ty::F32 | bc::Ty::F64);
+    let ints = |a: &[(u32, bc::Ty)], k: usize| a.len() == k && a.iter().all(|a| a.1.is_int());
+    let ok = match n {
+        Nat::AbsI | Nat::SgnI | Nat::Part(_) => ints(args, 1),
+        Nat::AbsF | Nat::SgnF | Nat::IntF32 | Nat::IntF64 | Nat::Fix | Nat::Sqr | Nat::F(_) => args.len() == 1 && float(args[0].1),
+        Nat::Rnd => args.is_empty(),
+        Nat::Rgb32 => ints(args, 5),
+        Nat::Rgba32 => ints(args, 4),
+        Nat::Pset(_) => args.len() == 4 && args[..2].iter().all(|a| a.1.is_num()) && ints(&args[2..], 2),
+        Nat::Point => args.len() == 3 && args[..2].iter().all(|a| float(a.1)) && ints(&args[2..], 1),
+        Nat::MemGetP => ints(args, 3),
+    };
+    // the result goes to one register of its own kind
+    let fret = matches!(n, Nat::AbsF | Nat::IntF32 | Nat::IntF64 | Nat::Fix | Nat::Sqr | Nat::F(_) | Nat::Rnd | Nat::Point);
+    let ret_ok = match n {
+        Nat::Pset(_) => d == bc::NONE,
+        _ => d != bc::NONE && ret.is_some_and(|t| if fret { float(t) } else { t.is_int() }),
+    };
+    (ok && ret_ok).then_some(n)
+}
 /// The MIR type of a numeric memory value (None: strings and `_FLOAT`, which
 /// the VM handles). `_UNSIGNED _INTEGER64` and `_OFFSET` are their 64 bits.
 fn mem_ty(t: bc::MTy) -> Option<mir::MemTy> {
@@ -128,11 +215,13 @@ fn mem_ty(t: bc::MTy) -> Option<mir::MemTy> {
 }
 
 /// Compiled to native code (no VM callback).
-fn light(ins: &Ins) -> bool {
+fn light(m: &bc::Module, ins: &Ins) -> bool {
     use Ins::*;
     match ins {
-        // native code wraps to INTEGER / LONG / _INTEGER64 only
-        Wrap { w, .. } | IDiv { w, .. } | Mod { w, .. } if !matches!(w, W::W16 | W::W32 | W::W64) => false,
+        Shl { .. } | Shr { .. } | CmpU { .. } | BrU { .. } => true,
+        // a string read from memory goes by its address
+        LenS { .. } | AscAt { .. } => true,
+        Rt { .. } => nat(m, ins).is_some(),
         Ldi { .. } | Ldk { .. } | Mov { .. } | GetG { .. } | SetG { .. } | IToF { .. } | Wrap { .. }
         | RoundF32 { .. } | AddI16 { .. } | AddI32 { .. } | AddI64 { .. } | SubI16 { .. } | SubI32 { .. }
         | SubI64 { .. } | MulI16 { .. } | MulI32 { .. } | MulI64 { .. } | IDiv { .. } | Mod { .. } | And { .. }
@@ -152,16 +241,14 @@ fn light(ins: &Ins) -> bool {
         LdE { n, .. } | StE { n, .. } => *n <= 2,
         // the emitter's FOR loop and accumulation shapes
         ForTestKI { .. } | ForTestKF { .. } => true,
-        LoopForI { w, .. } | Acc { wi: w, .. } => matches!(w, W::W16 | W::W32 | W::W64),
+        LoopForI { .. } | Acc { .. } => true,
         // float -> integer with qbr (CINT), wrapped: no error
-        CvtFI { w, trunc: false, .. } => matches!(w, W::W16 | W::W32 | W::W64),
+        CvtFI { w, trunc: false, .. } => !matches!(w, W::U64),
         Un { .. } => true,
         // IEEE division; string compare through `jit_cmps` (no register flush)
         DivFI { .. } => true,
-        // `jit_cmps` reads its operands from the VM's current window: a string read from
-        // memory (M) names a numeric register that native code has not flushed, and
-        // that is not in that window at all in a call version
-        CmpS { a, b, .. } | BrS { a, b, .. } => !bc::mem_str(*a) && !bc::mem_str(*b),
+        // (a string read from memory goes by its address, see `Lower::str_arg`)
+        CmpS { .. } | BrS { .. } => true,
         _ => false,
     }
 }
@@ -180,8 +267,8 @@ fn vm_bound_headers(m: &bc::Module) -> Vec<bool> {
             continue;
         }
         let body = &m.code[t as usize..=pc];
-        let heavy = body.iter().filter(|i| !light(i) && !exits(i) && !matches!(i, Ins::Call { .. })).count();
-        let lite = body.iter().filter(|i| light(i)).count();
+        let heavy = body.iter().filter(|i| !light(m, i) && !exits(i) && !matches!(i, Ins::Call { .. })).count();
+        let lite = body.iter().filter(|i| light(m, i)).count();
         // Each VM callback costs about as much as interpreting several numeric instructions.
         if heavy * 4 > lite {
             v[t as usize] = true;
@@ -204,6 +291,7 @@ fn vm_safe(ins: &Ins) -> bool {
             | GetGS { .. }
             | SetGS { .. }
             | AppGS { .. }
+            | PutS { .. }
             | Concat { .. }
             | LenS { .. }
             | Chr { .. }
@@ -238,6 +326,13 @@ fn vm_safe(ins: &Ins) -> bool {
             | Restore { .. }
             | Raise { .. }
             | Un { .. }
+            | IToFU { .. }
+            | CvtFI { .. }
+            | ReadS { .. }
+            | ReadN { .. }
+            | Erase { .. }
+            | EraseM { .. }
+            | DimM { .. }
             | Call { .. }
             | XCall { .. }
             | Rt { .. }
@@ -278,6 +373,7 @@ fn ends_block(ins: &Ins) -> bool {
                 | JnzI { .. }
                 | BrI { .. }
                 | BrF { .. }
+                | BrU { .. }
                 | ForTestKI { .. }
                 | ForTestKF { .. }
                 | LoopForI { .. }
@@ -400,10 +496,27 @@ fn classes(m: &bc::Module, f: &bc::Func) -> Vec<Class> {
             AddF { d, a, b } | SubF { d, a, b } | MulF { d, a, b } | PowF { d, a, b } | DivFI { d, a, b } => {
                 (vec![], vec![d, a, b])
             }
-            CmpI { d, a, b, .. } => (vec![d, a, b], vec![]),
+            CmpI { d, a, b, .. } | CmpU { d, a, b, .. } | Shl { d, a, b, .. } | Shr { d, a, b, .. } => (vec![d, a, b], vec![]),
+            CvtFI { d, s, .. } => (vec![d], vec![s]),
+            IToFU { d, s } => (vec![s], vec![d]),
+            LenS { d, .. } => (vec![d], vec![]),
+            AscAt { d, i, .. } => (vec![d, i], vec![]),
+            Rt { f, d, args } => {
+                let (mut iv, mut fv) = (vec![], vec![]);
+                let ret = m.rtfns[f as usize].1.filter(|_| d != bc::NONE).map(|t| (d, t));
+                for &(r, t) in m.bargs[args as usize].iter().chain(&ret) {
+                    match t {
+                        bc::Ty::Str => {}
+                        bc::Ty::F80 => iv.extend([r, r + 1]),
+                        bc::Ty::F32 | bc::Ty::F64 => fv.push(r),
+                        _ => iv.push(r),
+                    }
+                }
+                (iv, fv)
+            }
             CmpF { d, a, b, .. } => (vec![d], vec![a, b]),
             JzI { s, .. } | JnzI { s, .. } => (vec![s], vec![]),
-            BrI { a, b, .. } => (vec![a, b], vec![]),
+            BrI { a, b, .. } | BrU { a, b, .. } => (vec![a, b], vec![]),
             BrF { a, b, .. } => (vec![], vec![a, b]),
             Un { op, d, s } => match op {
                 bc::Un::NegI(_) | bc::Un::Not => (vec![d, s], vec![]),
@@ -469,6 +582,10 @@ struct Lower<'a> {
     slots: Vec<Ty>,
     insts: Vec<Inst>,
     view_off: u32,
+    strs: mir::StrLayout,
+    /// `_FLOAT` temporaries of this block that hold an integer: first register -> a
+    /// copy of the integer (`PSET (x, y)` takes its coordinates this way)
+    xints: std::collections::HashMap<u32, u32>,
     /// VM function -> MIR index of its native call version (None: VM calls it)
     natcall: &'a [Option<u32>],
     /// registers holding a constant (see [`constant_regs`])
@@ -576,8 +693,7 @@ impl Lower<'_> {
             W::W16 => MathOp::Wrap16,
             W::W32 => MathOp::Wrap32,
             W::W64 | W::U64 => return,
-            // _BYTE and _UNSIGNED widths (only negation reaches here, see `light`):
-            // keep the low bits, as `W::wrap`; _BYTE sign-extends ((v ^ 0x80) - 0x80)
+            // _BYTE and _UNSIGNED widths: keep the low bits, as `W::wrap`; _BYTE sign-extends ((v ^ 0x80) - 0x80)
             W::W8 | W::U8 | W::U16 | W::U32 => {
                 let mask = self.konst_i(match w {
                     W::U16 => 0xFFFF,
@@ -608,7 +724,13 @@ impl Lower<'_> {
     /// `\` and MOD of INTEGER/LONG values divide in 32 bits (the operands fit,
     /// and the 64-bit result the VM computes wraps to the same value).
     fn int_op(&mut self, op: BinOp, dst: u32, a: u32, b: u32, w: W) {
-        if matches!(op, BinOp::IDiv | BinOp::Mod) && matches!(w, W::W16 | W::W32) {
+        let op = match op {
+            BinOp::IDiv if w == W::U64 => BinOp::UDiv,
+            BinOp::Mod if w == W::U64 => BinOp::UMod,
+            op => op,
+        };
+        // (`_UNSIGNED LONG` values are not negative in their 64 bits: those divide as they are)
+        if matches!(op, BinOp::IDiv | BinOp::Mod) && !matches!(w, W::W64 | W::U32) {
             let n = |lw: &mut Self| {
                 lw.cls.push(Class::Int);
                 lw.slots.push(Ty::I32);
@@ -633,10 +755,201 @@ impl Lower<'_> {
 
     /// Condition register (int, non-zero = true) for `a c b`.
     fn cmp(&mut self, c: Cmp, a: u32, b: u32, cls: Class) -> u32 {
+        self.cmp_as(cc(c), a, b, cls)
+    }
+
+    fn cmp_as(&mut self, cc: Cc, a: u32, b: u32, cls: Class) -> u32 {
         let (a, b) = (self.get(a, cls), self.get(b, cls));
         let t = self.tmp(Class::Int);
-        self.insts.push(Inst::Cmp { cc: cc(c), dst: t, a, b });
+        self.insts.push(Inst::Cmp { cc, dst: t, a, b });
         t
+    }
+
+    fn math(&mut self, op: MathOp, s: u32) -> u32 {
+        let t = self.tmp(self.cls[s as usize]);
+        self.insts.push(Inst::Math { op, dst: t, src: s });
+        t
+    }
+
+    fn bin(&mut self, op: BinOp, a: u32, b: u32) -> u32 {
+        let t = self.tmp(self.cls[a as usize]);
+        self.insts.push(Inst::Bin { op, dst: t, a, b });
+        t
+    }
+
+    /// Result `v` of an instruction into register `d`.
+    fn give(&mut self, d: u32, v: u32) {
+        if self.cls[d as usize] == self.cls[v as usize] {
+            self.insts.push(Inst::Mov { dst: d, src: v });
+        } else {
+            self.insts.push(Inst::Bitcast { dst: d, src: v });
+        }
+    }
+
+    /// Host call with an integer result.
+    fn host(&mut self, f: u32, args: Vec<u32>) -> u32 {
+        let t = self.tmp(Class::Int);
+        self.insts.push(Inst::Host { f, args, dst: Some(t) });
+        t
+    }
+
+    /// A string operand for a host function: the operand, and the address of the
+    /// string when it is read from memory (the register holding it is not in the
+    /// VM's window).
+    fn str_arg(&mut self, r: u32) -> [u32; 2] {
+        let a = if r & bc::K == 0 && r & bc::M != 0 { self.get(r & !bc::M, Class::Int) } else { self.konst_i(0) };
+        [self.konst_i(i64::from(r)), a]
+    }
+
+    /// String operand `r` as an entry of `ctx.strs`, when it is a string register.
+    fn str_reg(&self, r: u32) -> Option<(u32, u32)> {
+        if r & (bc::K | bc::M) != 0 {
+            None
+        } else if r & bc::GS != 0 {
+            Some((1, r & !bc::GS))
+        } else {
+            Some((0, r))
+        }
+    }
+
+    /// Argument `(r, t)` of a builtin as a DOUBLE.
+    fn arg_f(&mut self, (r, t): (u32, bc::Ty)) -> u32 {
+        match t {
+            bc::Ty::F32 | bc::Ty::F64 => self.get(r, Class::Float),
+            bc::Ty::F80 => {
+                if let Some(&i) = self.xints.get(&r) {
+                    let d = self.tmp(Class::Float);
+                    self.insts.push(Inst::Conv { dst: d, src: i });
+                    return d;
+                }
+                let zero = self.konst_i(0);
+                let args = vec![self.get(r, Class::Int), self.get(r + 1, Class::Int), zero];
+                let v = self.host(H_XTOF, args);
+                let d = self.tmp(Class::Float);
+                self.insts.push(Inst::Bitcast { dst: d, src: v });
+                d
+            }
+            _ => {
+                let s = self.get(r, Class::Int);
+                let d = self.tmp(Class::Float);
+                self.insts.push(Inst::Conv { dst: d, src: s });
+                d
+            }
+        }
+    }
+
+    /// A DOUBLE as its bits.
+    fn bits(&mut self, v: u32) -> u32 {
+        let t = self.tmp(Class::Int);
+        self.insts.push(Inst::Bitcast { dst: t, src: v });
+        t
+    }
+
+    /// `0xAARRGGBB` of components that are 0..=255 each.
+    fn rgba(&mut self, r: u32, g: u32, b: u32, a: u32) -> u32 {
+        let mut v = b;
+        for (c, sh) in [(g, 8), (r, 16), (a, 24)] {
+            let k = self.konst_i(sh);
+            let c = self.bin(BinOp::Shl, c, k);
+            v = self.bin(BinOp::Or, v, c);
+        }
+        v
+    }
+
+    /// Builtin call `n` at `pc` (see [`Nat`]).
+    fn nat_call(&mut self, pc: u32, n: Nat, d: u32, args: &[(u32, bc::Ty)]) {
+        self.insts.push(Inst::At { pc });
+        let v = match n {
+            Nat::AbsI => {
+                let x = self.get(args[0].0, Class::Int);
+                let k = self.konst_i(63);
+                let s = self.bin(BinOp::Shr, x, k);
+                let y = self.bin(BinOp::Xor, x, s);
+                self.bin(BinOp::Sub, y, s)
+            }
+            Nat::SgnI | Nat::SgnF => {
+                let c = if n == Nat::SgnI { Class::Int } else { Class::Float };
+                let zero = if n == Nat::SgnI { self.konst_i(0) } else { self.konst_f(0.0) };
+                let (lt, gt) = (self.cmp(Cmp::Lt, args[0].0, zero, c), self.cmp(Cmp::Gt, args[0].0, zero, c));
+                // (a comparison gives -1 or 0)
+                self.bin(BinOp::Sub, lt, gt)
+            }
+            Nat::AbsF | Nat::IntF32 | Nat::IntF64 | Nat::Fix | Nat::Sqr => {
+                let mut x = self.get(args[0].0, Class::Float);
+                let op = match n {
+                    Nat::AbsF => MathOp::Abs,
+                    Nat::Fix => MathOp::Trunc,
+                    Nat::Sqr => MathOp::Sqrt,
+                    _ => MathOp::Floor,
+                };
+                if n == Nat::IntF32 {
+                    x = self.math(MathOp::RoundF32, x);
+                }
+                if n == Nat::Sqr {
+                    let zero = self.konst_f(0.0);
+                    let cond = self.cmp(Cmp::Lt, x, zero, Class::Float);
+                    self.insts.push(Inst::Trap { cond, code: qb_runtime::error::code::ILLEGAL_FUNCTION_CALL });
+                }
+                self.math(op, x)
+            }
+            Nat::F(h) => {
+                let x = self.get(args[0].0, Class::Int);
+                self.host(h, vec![x])
+            }
+            Nat::Rnd => self.host(H_RND, vec![]),
+            Nat::Rgb32 => {
+                // overloads by argument count: (i) (i, a) (r, g, b) (r, g, b, a)
+                let count = args[4].0 as usize;
+                let count = self.konst[count].then(|| self.m.funcs[self.fi].num_init[count]);
+                let mut c = [0; 4];
+                for (c, a) in c.iter_mut().zip(args) {
+                    let x = self.get(a.0, Class::Int);
+                    *c = self.math(MathOp::Clamp255, x);
+                }
+                let full = self.konst_i(255);
+                match count {
+                    Some(1) => self.rgba(c[0], c[0], c[0], full),
+                    Some(2) => self.rgba(c[0], c[0], c[0], c[1]),
+                    Some(3) => self.rgba(c[0], c[1], c[2], full),
+                    Some(4) => self.rgba(c[0], c[1], c[2], c[3]),
+                    _ => {
+                        let a = args.iter().map(|a| self.get(a.0, Class::Int)).collect();
+                        self.host(H_RGB32, a)
+                    }
+                }
+            }
+            Nat::Rgba32 => {
+                let mut c = [0; 4];
+                for (c, a) in c.iter_mut().zip(args) {
+                    let x = self.get(a.0, Class::Int);
+                    *c = self.math(MathOp::Clamp255, x);
+                }
+                self.rgba(c[0], c[1], c[2], c[3])
+            }
+            Nat::Part(sh) => {
+                let x = self.get(args[0].0, Class::Int);
+                let (k, m) = (self.konst_i(i64::from(sh)), self.konst_i(255));
+                let x = self.bin(BinOp::UShr, x, k);
+                self.bin(BinOp::And, x, m)
+            }
+            Nat::Pset(preset) => {
+                let (x, y) = (self.arg_f(args[0]), self.arg_f(args[1]));
+                let (x, y) = (self.bits(x), self.bits(y));
+                let (c, p) = (self.get(args[2].0, Class::Int), self.get(args[3].0, Class::Int));
+                let k = self.konst_i(preset);
+                self.insts.push(Inst::Host { f: H_PSET, args: vec![k, x, y, c, p], dst: None });
+                return;
+            }
+            Nat::Point => {
+                let (x, y, p) = (self.get(args[0].0, Class::Int), self.get(args[1].0, Class::Int), self.get(args[2].0, Class::Int));
+                self.host(H_POINT, vec![x, y, p])
+            }
+            Nat::MemGetP => {
+                let a = args.iter().map(|a| self.get(a.0, Class::Int)).collect();
+                self.host(H_MEMGETP, a)
+            }
+        };
+        self.give(d, v);
     }
 
     /// FOR exit condition: step < 0 ? v < lim : v > lim
@@ -676,10 +989,8 @@ impl Lower<'_> {
     /// `a c b` on strings of the current frame (operands may be constants): -1 / 0.
     fn cmps(&mut self, c: Cmp, a: u32, b: u32) -> u32 {
         let code = self.konst_i(cmp_code(c));
-        let (x, y) = (self.konst_i(i64::from(a)), self.konst_i(i64::from(b)));
-        let r = self.tmp(Class::Int);
-        self.insts.push(Inst::Host { f: H_CMPS, args: vec![code, x, y], dst: Some(r) });
-        r
+        let ([x, xa], [y, ya]) = (self.str_arg(a), self.str_arg(b));
+        self.host(H_CMPS, vec![code, x, xa, y, ya])
     }
 
     /// CALL of a numeric-only function: arguments copied into the callee
@@ -793,10 +1104,111 @@ impl Lower<'_> {
 
     /// One straight-line instruction at `pc`.
     fn inst(&mut self, pc: u32, ins: &Ins) {
+        self.inst_code(pc, ins);
+        if !self.xints.is_empty() && !matches!(ins, Ins::XFromI { .. }) {
+            if light(self.m, ins) {
+                // (any mention counts as a write, except as an argument of a builtin)
+                let x = &mut self.xints;
+                ins.operands(&mut |o| {
+                    if let Opnd::N(r) | Opnd::NRun(r, _) | Opnd::Rt(_, r) = o {
+                        x.remove(&r);
+                        x.remove(&r.wrapping_sub(1));
+                    }
+                });
+            } else {
+                self.xints.clear();
+            }
+        }
+    }
+
+    fn inst_code(&mut self, pc: u32, ins: &Ins) {
         use Ins::*;
         match *ins {
+            Shl { d, a, b, w } | Shr { d, a, b, w } => {
+                let (x, y) = (self.get(a, Class::Int), self.get(b, Class::Int));
+                // the count modulo the width
+                let m = self.konst_i(i64::from(w.bits() - 1));
+                let k = self.bin(BinOp::And, y, m);
+                let op = match ins {
+                    Shl { .. } => BinOp::Shl,
+                    _ if w == W::U64 => BinOp::UShr,
+                    _ => BinOp::Shr,
+                };
+                let t = self.bin(op, x, k);
+                self.wrap(t, w);
+                self.give(d, t);
+            }
+            CmpU { c, d, a, b } => {
+                let t = self.cmp_as(ucc(c), a, b, Class::Int);
+                self.give(d, t);
+            }
+            LenS { d, s } => {
+                let t = if let Some((table, index)) = self.str_reg(s) {
+                    let t = self.tmp(Class::Int);
+                    self.insts.push(Inst::SLen { dst: t, table, index, layout: self.strs });
+                    t
+                } else if s & bc::K != 0 {
+                    self.konst_i(self.m.kstr[(s & !bc::K) as usize].len() as i64)
+                } else {
+                    let a = self.str_arg(s).to_vec();
+                    self.host(H_SLEN, a)
+                };
+                self.give(d, t);
+            }
+            AscAt { d, s, i } => {
+                self.insts.push(Inst::At { pc });
+                let idx = self.get(i, Class::Int);
+                let t = if let Some((table, index)) = self.str_reg(s) {
+                    let t = self.tmp(Class::Int);
+                    self.insts.push(Inst::SByte { dst: t, table, index, layout: self.strs, idx });
+                    t
+                } else {
+                    let [r, a] = self.str_arg(s);
+                    self.host(H_SBYTE, vec![r, a, idx])
+                };
+                self.give(d, t);
+            }
+            Rt { d, args, .. } if let Some(n) = nat(self.m, ins) => {
+                let m = self.m;
+                self.nat_call(pc, n, d, &m.bargs[args as usize]);
+            }
+            // an integer as a _FLOAT: its magnitude shifted up to the top bit
+            XFromI { d, s, u: false } => {
+                let s = self.get(s, Class::Int);
+                let i = self.tmp(Class::Int);
+                self.insts.push(Inst::Mov { dst: i, src: s });
+                let zero = self.konst_i(0);
+                let neg = self.cmp(Cmp::Lt, i, zero, Class::Int);
+                let x = self.bin(BinOp::Xor, i, neg);
+                let mag = self.bin(BinOp::Sub, x, neg);
+                let lz = self.math(MathOp::Clz, mag);
+                let (k63, top, sign) = (self.konst_i(63), self.konst_i(16383 + 63), self.konst_i(0x8000));
+                let k = self.bin(BinOp::And, lz, k63);
+                let mant = self.bin(BinOp::Shl, mag, k);
+                let e = self.bin(BinOp::Sub, top, lz);
+                let sg = self.bin(BinOp::And, neg, sign);
+                let se = self.bin(BinOp::Or, e, sg);
+                let hi = self.tmp(Class::Int);
+                self.insts.push(Inst::Select { dst: hi, cond: i, a: se, b: zero });
+                self.give(d, mant);
+                self.give(d + 1, hi);
+                for r in [d.wrapping_sub(1), d + 1] {
+                    self.xints.remove(&r);
+                }
+                self.xints.insert(d, i);
+            }
+            // the integer itself is still there
+            XToF { d, s, f32: false } if let Some(&i) = self.xints.get(&s) => {
+                let t = self.tmp(Class::Float);
+                self.insts.push(Inst::Conv { dst: t, src: i });
+                self.give(d, t);
+            }
             Ldi { d, v } => self.raw_const(d, v as i64 as u64),
             Ldk { d, k } => self.raw_const(d, self.m.nconst[k as usize]),
+            Mov { d, s } if self.konst[s as usize] => {
+                let v = self.get(s, self.cls[d as usize]);
+                self.insts.push(Inst::Mov { dst: d, src: v });
+            }
             Mov { d, s } => {
                 if self.cls[d as usize] == self.cls[s as usize] {
                     self.insts.push(Inst::Mov { dst: d, src: s })
@@ -1146,8 +1558,11 @@ fn main_shared(m: &bc::Module) -> Vec<u32> {
 
 /// MIR of the whole program with the VM's host table.
 pub(crate) fn lower_full(m: &bc::Module, hosts: &Hosts) -> Result<mir::Module, String> {
-    let mut mm = lower(m, hosts.vm_op as *const () as usize, hosts.view_off)?;
-    mm.hosts = host_rows();
+    let plan = Plan::new(m);
+    let mut mm = plan.empty(hosts);
+    for (i, f) in mm.funcs.iter_mut().enumerate() {
+        *f = plan.lower(m, i, hosts)?;
+    }
     Ok(mm)
 }
 
@@ -1207,6 +1622,7 @@ fn fingerprint(m: &bc::Module, hosts: &Hosts) -> u64 {
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
     env!("CARGO_PKG_VERSION").hash(&mut h);
     hosts.view_off.hash(&mut h);
+    hosts.strs.hash(&mut h);
     // the context layout native code reads, and the host functions it calls by index
     qb_jit::ctx::LAYOUT.hash(&mut h);
     for f in host_rows() {
@@ -1258,7 +1674,7 @@ fn native_callees(m: &bc::Module) -> Vec<bool> {
             let good = m.code[f.entry as usize..f.end as usize].iter().all(|ins| match *ins {
                 Ins::Call { f: g, desc } => ok[g as usize] && call_args_native(m, i == 0, g, desc),
                 Ins::Gosub { .. } | Ins::Return => true,
-                ref x => light(x) || exits(x) || !vm_safe(x),
+                ref x => light(m, x) || exits(x) || !vm_safe(x),
             });
             if !good {
                 ok[i] = false;
@@ -1271,31 +1687,72 @@ fn native_callees(m: &bc::Module) -> Vec<bool> {
     }
 }
 
+/// Slots for the frames of native calls: the deepest chain allowed of the largest frame
+/// (a call that does not fit goes through the VM).
+fn arena_slots(m: &bc::Module) -> usize {
+    // (native code adds a few registers of its own to a frame)
+    let largest = m.funcs.iter().map(|f| f.n_num() as usize + 8).max().unwrap_or(0);
+    (largest * (qb_jit::ctx::DEFAULT_CALL_BUDGET as usize + 1)).clamp(1 << 12, 1 << 18)
+}
+
+/// Functions worth entering at their first instruction when the VM calls them: they
+/// run natively to the end and call others that do, themselves above all (a
+/// recursive function without a loop was never compiled).
+fn call_entries(m: &bc::Module) -> Vec<bool> {
+    let ok = native_callees(m);
+    let calls = |f: &bc::Func| m.code[f.entry as usize..f.end as usize].iter().any(|i| matches!(i, Ins::Call { .. }));
+    m.funcs.iter().zip(ok).map(|(f, ok)| ok && calls(f)).collect()
+}
+
 /// Registers of the parameters of `f` when they are all numeric (value or BYREF).
 fn num_params(f: &bc::Func) -> Option<Vec<u32>> {
     f.params.iter().map(|p| if let bc::Slot::N(r) | bc::Slot::R(r) = *p { Some(r) } else { None }).collect()
 }
 
-/// MIR of every function of `m`; `vm_op` = address of the VM step callback.
-/// `Err`: the lowering met something it cannot
-/// express, and the VM runs the whole program.
-pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> Result<mir::Module, String> {
-    let all_cls: Vec<Vec<Class>> = m.funcs.iter().map(|f| classes(m, f)).collect();
-    let gcls = all_cls[0].clone();
-    let simple = native_callees(m);
-    let n = m.funcs.len();
-    let mut natcall = vec![None; n];
-    let mut k = n as u32;
-    for (i, s) in simple.iter().enumerate() {
-        if *s {
-            natcall[i] = Some(k);
-            k += 1;
+/// What the lowering of one function has to know of the whole program. The MIR module has a
+/// function for each VM function, then the call versions (`callers`).
+struct Plan {
+    all_cls: Vec<Vec<Class>>,
+    /// MIR index of the call version of each VM function that has one
+    natcall: Vec<Option<u32>>,
+    /// the VM function of each call version
+    callers: Vec<u32>,
+}
+
+impl Plan {
+    fn new(m: &bc::Module) -> Plan {
+        let n = m.funcs.len() as u32;
+        let callers: Vec<u32> = native_callees(m).iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| i as u32).collect();
+        let mut natcall = vec![None; m.funcs.len()];
+        for (k, &f) in callers.iter().enumerate() {
+            natcall[f as usize] = Some(n + k as u32);
+        }
+        Plan { all_cls: m.funcs.iter().map(|f| classes(m, f)).collect(), natcall, callers }
+    }
+
+    /// The VM function of MIR function `i`, and whether `i` is its call version.
+    fn vm_func(&self, i: usize) -> (usize, bool) {
+        match i.checked_sub(self.natcall.len()) {
+            Some(k) => (self.callers[k] as usize, true),
+            None => (i, false),
         }
     }
-    let mut funcs = Vec::new();
-    let order: Vec<(usize, bool)> =
-        (0..n).map(|i| (i, false)).chain((0..n).filter(|&i| simple[i]).map(|i| (i, true))).collect();
-    for (fi, callver) in order {
+
+    /// The MIR module with nothing lowered yet.
+    fn empty(&self, hosts: &Hosts) -> mir::Module {
+        mir::Module {
+            funcs: vec![mir::Func::default(); self.natcall.len() + self.callers.len()],
+            hosts: host_rows(),
+            globals: self.all_cls[0].iter().map(|c| ty_of(*c)).collect(),
+            vm_op: hosts.vm_op as *const () as usize,
+        }
+    }
+
+    /// MIR function `i` of `m`. `Err`: the lowering met something it cannot express.
+    fn lower(&self, m: &bc::Module, i: usize, hosts: &Hosts) -> Result<mir::Func, String> {
+        let (view_off, strs) = (hosts.view_off, hosts.strs);
+        let Plan { all_cls, natcall, .. } = self;
+        let (fi, callver) = self.vm_func(i);
         let f = &m.funcs[fi];
         let cls = all_cls[fi].clone();
         let (lo, hi) = (f.entry, f.end);
@@ -1326,12 +1783,14 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> Result<mir::
             fi,
             slots: cls.iter().map(|c| ty_of(*c)).collect(),
             cls,
-            gcls: &gcls,
+            gcls: &all_cls[0],
             insts: vec![],
             view_off,
-            natcall: &natcall,
+            strs,
+            xints: std::collections::HashMap::new(),
+            natcall,
             konst: constant_regs(m, fi),
-            all_cls: &all_cls,
+            all_cls,
             fail: None,
         };
         let mut blocks = Vec::new();
@@ -1341,6 +1800,12 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> Result<mir::
             for (r, &bits) in f.num_init.iter().enumerate() {
                 if bits != 0 && !params.contains(&(r as u32)) {
                     lw.raw_const(r as u32, bits);
+                    // (a frame rebuilt after an exit gets it from `Vm::push_native_frames`)
+                    if lw.konst[r]
+                        && let Some(Inst::Const { dst, imm }) = lw.insts.pop()
+                    {
+                        lw.insts.push(Inst::Known { dst, imm });
+                    }
                 }
             }
             blocks.push(Block { pc: None, insts: std::mem::take(&mut lw.insts), term: Term::Jmp(1) });
@@ -1356,6 +1821,7 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> Result<mir::
         }
         for (bi, &start) in leaders.iter().enumerate() {
             let end = leaders.get(bi + 1).copied().unwrap_or(hi);
+            lw.xints.clear();
             let mut term = None;
             for pc in start..end {
                 let ins = &m.code[pc as usize];
@@ -1381,7 +1847,7 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> Result<mir::
                 } else if callver && matches!(ins, Gosub { .. } | Return) {
                     // the VM's GOSUB stack belongs to VM frames
                     Some(Term::Exit { pc })
-                } else if exits(ins) || !(light(ins) || vm_safe(ins) || matches!(ins, Gosub { .. } | Return)) {
+                } else if exits(ins) || !(light(m, ins) || vm_safe(ins) || matches!(ins, Gosub { .. } | Return)) {
                     Some(Term::Exit { pc })
                 } else {
                     match *ins {
@@ -1405,6 +1871,10 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> Result<mir::
                             let r = lw.cmp(c, a, b, cls);
                             let (yes, no) = if negated { (next, t) } else { (t, next) };
                             Some(branch(&mut lw, r, yes, no))
+                        }
+                        BrU { c, a, b, t } => {
+                            let r = lw.cmp_as(ucc(c), a, b, Class::Int);
+                            Some(branch(&mut lw, r, t, next))
                         }
                         ForTestKI { v, lim, step, t, skip } | ForTestKF { v, lim, step, t, skip } => {
                             let cls = if matches!(ins, ForTestKI { .. }) { Class::Int } else { Class::Float };
@@ -1477,7 +1947,7 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> Result<mir::
             return Err(format!("{}: {e}", f.name));
         }
         let temps_from = blocks.iter().all(|b| !matches!(b.term, Term::Exit { pc } if !stmt(pc))).then_some(f.n_vars);
-        funcs.push(mir::Func {
+        Ok(mir::Func {
             name: if callver { format!("{}.call", f.name) } else { f.name.clone() },
             slots: lw.slots,
             params,
@@ -1485,15 +1955,15 @@ pub(crate) fn lower(m: &bc::Module, vm_op: usize, view_off: u32) -> Result<mir::
             blocks,
             frame_len: Some(f.n_num()),
             temps_from,
-        });
+            // (the result variable starts at zero too)
+            call_only: callver.then(|| f.n_vars.max(ret.map_or(0, |r| r + 1))),
+        })
     }
-    let globals = gcls.iter().map(|c| ty_of(*c)).collect();
-    Ok(mir::Module { funcs, hosts: vec![], globals, vm_op })
 }
 
 // ---------------------------------------------------------------- tier state
 
-use qb_jit::tier::{Mode, Tiering};
+use qb_jit::tier::{Mode, Tick, Tiering};
 use qb_jit::{status, Ctx};
 use core::sync::atomic::AtomicU32;
 
@@ -1509,6 +1979,8 @@ pub(crate) struct Hosts {
     pub vm_op: VmOpFn,
     /// offset of the `ArrView` inside the VM's array object
     pub view_off: u32,
+    /// the VM's string objects
+    pub strs: mir::StrLayout,
 }
 
 /// The host functions native code calls, written once. Each row gives the
@@ -1570,7 +2042,7 @@ host_abi! {
     3 H_STE2 "ste2" (a, i, j, v), may_error: true => crate::vm::jit_ste2;
     4 H_LDE1G "lde1g" (a, i) -> i64, may_error: true => crate::vm::jit_lde1g;
     5 H_STE1G "ste1g" (a, i, v), may_error: true => crate::vm::jit_ste1g;
-    6 H_CMPS "cmps" (c, a, b) -> i64, may_error: false => crate::vm::jit_cmps;
+    6 H_CMPS "cmps" (c, a, aa, b, ba) -> i64, may_error: false => crate::vm::jit_cmps;
     7 H_LDR "ldr" (t) -> i64, may_error: true => crate::vm::jit_ldr;
     8 H_STR "str" (t, v), may_error: true => crate::vm::jit_str;
     9 H_AADDR1 "aaddr1" (a, i) -> i64, may_error: true => crate::vm::jit_aaddr1;
@@ -1585,6 +2057,22 @@ host_abi! {
     17 H_XFROMF "xfromf" (bits) -> i64, may_error: false => jit_xfromf;
     18 H_XTOF "xtof" (m, se, f32) -> i64, may_error: false => jit_xtof;
     19 H_XTOI "xtoi" (m, se, w, trunc) -> i64, may_error: false => jit_xtoi;
+    // a string operand and its address in memory, if that is where it is
+    20 H_SLEN "slen" (r, a) -> i64, may_error: false => crate::vm::jit_slen;
+    21 H_SBYTE "sbyte" (r, a, i) -> i64, may_error: true => crate::vm::jit_sbyte;
+    // DOUBLE functions: the bits of the argument and of the result
+    22 H_SIN "sin" (x) -> i64, may_error: false => jit_sin;
+    23 H_COS "cos" (x) -> i64, may_error: false => jit_cos;
+    24 H_TAN "tan" (x) -> i64, may_error: false => jit_tan;
+    25 H_ATN "atn" (x) -> i64, may_error: false => jit_atn;
+    26 H_LOG "log" (x) -> i64, may_error: true => jit_log;
+    27 H_EXP "exp" (x) -> i64, may_error: true => jit_exp;
+    28 H_EXPS "exps" (x) -> i64, may_error: true => jit_exps;
+    29 H_RND "rnd" () -> i64, may_error: false => crate::vm::jit_rnd;
+    30 H_RGB32 "rgb32" (r, g, b, a, n) -> i64, may_error: false => jit_rgb32;
+    31 H_PSET "pset" (preset, x, y, c, passed), may_error: true => crate::vm::jit_pset;
+    32 H_POINT "point" (x, y, passed) -> i64, may_error: true => crate::vm::jit_point;
+    33 H_MEMGETP "memgetp" (m, o, n) -> i64, may_error: true => crate::vm::jit_memgetp;
 }
 
 /// `Cmp` as the integer `jit_cmps` receives.
@@ -1695,6 +2183,32 @@ extern "C" fn jit_xtoi(_: *mut Ctx, m: i64, se: i64, w: i64, trunc: i64) -> i64 
     X_WIDTHS[w as usize & 7].of_f80(x_of(m, se), trunc != 0)
 }
 
+/// The numeric builtins through the same function the VM calls.
+fn num_fn(ctx: *mut Ctx, n: crate::rt::builtins::NumFn, x: i64) -> i64 {
+    match crate::rt::builtins::num_f64(n, f64::from_bits(x as u64)) {
+        Ok(v) => v.to_bits() as i64,
+        Err(code) => {
+            // SAFETY: native code passes its live context.
+            unsafe { (*ctx).err = code };
+            0
+        }
+    }
+}
+
+macro_rules! num_hosts {
+    ($($f:ident $n:ident)*) => {
+        $(extern "C" fn $f(ctx: *mut Ctx, x: i64) -> i64 {
+            num_fn(ctx, crate::rt::builtins::NumFn::$n, x)
+        })*
+    };
+}
+num_hosts! { jit_sin Sin jit_cos Cos jit_tan Tan jit_atn Atn jit_log Log jit_exp Exp jit_exps ExpS }
+
+/// `_RGB32` with a number of arguments only known at run time.
+extern "C" fn jit_rgb32(_: *mut Ctx, r: i64, g: i64, b: i64, a: i64, n: i64) -> i64 {
+    i64::from(crate::rt::display::rgb32([r, g, b, a].map(|c| c as i32), n as i32))
+}
+
 /// JIT state owned by a VM.
 pub struct JitState {
     tier: Tiering,
@@ -1707,9 +2221,10 @@ pub struct JitState {
     bc: *const bc::Module,
     /// loop headers left to the interpreter (see [`vm_bound_headers`])
     skip: Vec<bool>,
-    /// MIR function -> the VM function it is the call version of (made at the
-    /// first [`JitState::take_frames`] that needs it)
-    vm_func_of: Vec<u32>,
+    /// functions entered natively when the VM calls them (see [`JitState::wants_call`])
+    calls: Vec<bool>,
+    /// see [`Plan`]; made when the first function is hot, or with ready-made code
+    plan: Option<Plan>,
 }
 
 impl JitState {
@@ -1721,7 +2236,8 @@ impl JitState {
         Some(Box::new(JitState {
             tier: Tiering::new(mode, threshold),
             mir: None,
-            ctx: Ctx::with_capacity(core::ptr::null_mut(), GOSUB_CAP as usize, 1 << 18),
+            plan: None,
+            ctx: Ctx::with_capacity(core::ptr::null_mut(), GOSUB_CAP as usize, arena_slots(m)),
             func_at: {
                 let mut v = vec![0u32; m.code.len()];
                 for (i, f) in m.funcs.iter().enumerate() {
@@ -1732,7 +2248,7 @@ impl JitState {
             entries: 0,
             bc: m,
             skip: if mode == Mode::Eager { vec![false; m.code.len()] } else { vm_bound_headers(m) },
-            vm_func_of: Vec::new(),
+            calls: call_entries(m),
         }))
     }
 
@@ -1743,7 +2259,8 @@ impl JitState {
         if u64::from_le_bytes(fp) != fingerprint(m, hosts) {
             return Err("native image was built for another program or runner".into());
         }
-        let mir = lower_full(m, hosts)?;
+        let plan = Plan::new(m);
+        let mir = plan.empty(hosts);
         let img = qb_link::Image::from_bytes(image).map_err(|e| e.to_string())?;
         let syms: std::collections::HashMap<String, usize> = qb_jit::symbols(&mir).into_iter().collect();
         let loaded = qb_link::load(&img, &|n| syms.get(n).copied()).map_err(|e| e.to_string())?;
@@ -1757,7 +2274,7 @@ impl JitState {
         let code = unsafe { qb_jit::Compiled::from_loaded(fns, Box::new(loaded)) };
         let mut st = JitState::new(m, Mode::Hot, 1).ok_or("no native code generator for this machine")?;
         st.tier.preload(code);
-        st.mir = Some(mir);
+        st.plan = Some(plan);
         Ok(st)
     }
 
@@ -1773,8 +2290,8 @@ impl JitState {
         if fingerprint_of_object != fingerprint(m, hosts) {
             return Err("native code was built for another program or runtime".into());
         }
-        let mir = lower_full(m, hosts)?;
-        if mir.funcs.len() != fns.len() {
+        let plan = Plan::new(m);
+        if plan.natcall.len() + plan.callers.len() != fns.len() {
             return Err("native code does not match this program".into());
         }
         // SAFETY: the functions were compiled from this program's MIR (same
@@ -1782,8 +2299,32 @@ impl JitState {
         let code = unsafe { qb_jit::Compiled::from_loaded(fns.to_vec(), Box::new(())) };
         let mut st = JitState::new(m, Mode::Hot, 1).ok_or("no native code generator for this machine")?;
         st.tier.preload(code);
-        st.mir = Some(mir);
+        st.plan = Some(plan);
         Ok(st)
+    }
+
+    /// The module to compile for a hot function `func`: it and the functions it calls
+    /// natively, as far as they are not compiled yet (everything in [`Mode::Eager`]).
+    fn part(&mut self, func: u32, hosts: &Hosts) -> Result<mir::Module, String> {
+        // SAFETY: the bytecode module outlives the VM that owns this state.
+        let m = unsafe { &*self.bc };
+        let plan = self.plan.get_or_insert_with(|| Plan::new(m));
+        // what is compiled already stays here without its body
+        let done = self.mir.get_or_insert_with(|| plan.empty(hosts));
+        let mut part = done.clone();
+        let mut todo: Vec<u32> = if self.tier.mode == Mode::Eager { (0..part.funcs.len() as u32).collect() } else { vec![func] };
+        while let Some(i) = todo.pop() {
+            let i = i as usize;
+            // (a lowered function has a name)
+            if !done.funcs[i].name.is_empty() {
+                continue;
+            }
+            let f = plan.lower(m, i, hosts)?;
+            todo.extend(f.blocks.iter().flat_map(|b| &b.insts).filter_map(|x| if let Inst::Call { func, .. } = x { Some(*func) } else { None }));
+            done.funcs[i] = f.signature();
+            part.funcs[i] = f;
+        }
+        Ok(part)
     }
 
     pub(crate) fn from_env(m: &bc::Module) -> Option<Box<JitState>> {
@@ -1805,6 +2346,13 @@ impl JitState {
         // a program the compiler gave up on stays in the VM: asking again at every
         // loop edge made its loops slower than with the JIT off
         !self.skip[pc as usize] && self.tier.failure().is_none()
+    }
+
+    /// Is function `f` entered natively at a CALL from the VM? (Otherwise only its
+    /// loops are.)
+    #[inline(always)]
+    pub(crate) fn wants_call(&self, f: u32) -> bool {
+        self.calls[f as usize]
     }
 
     fn func_of(&self, pc: u32) -> u32 {
@@ -1833,25 +2381,28 @@ impl JitState {
         hosts: &Hosts,
         tables: [*mut u64; 2],
         mviews: &[qb_jit::ctx::MemView],
+        strs: [*const u8; 2],
     ) -> Option<Result<(u32, bool), (i32, u32)>> {
         let (f, ctx): (qb_jit::NativeFn, *mut Ctx) = {
             // SAFETY: caller contract (`this` is the VM's live state); this borrow ends
             // before native code runs
             let st = unsafe { &mut *this };
-            if st.mir.is_none() && st.tier.failure().is_none() {
-                // SAFETY: the bytecode module outlives the VM that owns this state.
-                match lower_full(unsafe { &*st.bc }, hosts) {
-                    Ok(mir) => st.mir = Some(mir),
-                    Err(e) => st.tier.give_up(e),
-                }
-            }
             if st.skip[pc as usize] {
                 return None;
             }
             let func = st.func_of(pc);
-            let mir = st.mir.as_ref()?;
             // (the compiled code stays until the state is dropped)
-            let f = st.tier.tick(mir, func, pc)?.fns[func as usize];
+            let f = match st.tier.tick(func, pc) {
+                Tick::Run(f) => f,
+                Tick::Cold => return None,
+                Tick::Compile => match st.part(func, hosts) {
+                    Ok(part) => st.tier.compile(part, func)?,
+                    Err(e) => {
+                        st.tier.give_up(e);
+                        return None;
+                    }
+                },
+            };
             let ctx = &mut *st.ctx;
             ctx.reset_exit();
             ctx.globals = globals;
@@ -1859,6 +2410,7 @@ impl JitState {
             ctx.ev_mask = mask;
             ctx.user = user;
             ctx.tables = tables;
+            ctx.strs = strs;
             ctx.mviews = mviews.as_ptr();
             ctx.mviews_len = mviews.len() as u64;
             ctx.call_budget = qb_jit::ctx::DEFAULT_CALL_BUDGET;
@@ -1909,31 +2461,28 @@ impl JitState {
 
     /// Native call frames left behind by the last exit, outermost first:
     /// (VM function, its registers, pc of the CALL in the parent).
-    pub(crate) fn take_frames(&mut self, vm_funcs: usize) -> Vec<(u32, Vec<u64>, u32)> {
+    pub(crate) fn take_frames(&mut self) -> Vec<(u32, Vec<u64>, u32)> {
         let ctx = &mut *self.ctx;
-        // (native code ran, so the module was lowered)
-        let Some(mir) = self.mir.as_ref() else {
-            ctx.chain.clear();
-            return Vec::new();
-        };
         if ctx.chain.is_empty() {
             return Vec::new();
         }
-        if self.vm_func_of.is_empty() {
-            // call versions are named `<function>.call`
-            let by_name: std::collections::HashMap<&str, u32> = mir.funcs[..vm_funcs].iter().enumerate().map(|(i, f)| (f.name.as_str(), i as u32)).collect();
-            self.vm_func_of = mir.funcs.iter().enumerate().map(|(i, f)| f.name.strip_suffix(".call").and_then(|n| by_name.get(n).copied()).unwrap_or(i as u32)).collect();
-        }
-        let vm_func_of = &self.vm_func_of;
+        // (native code ran, so there is a plan)
+        let Some(plan) = self.plan.as_ref() else {
+            ctx.chain.clear();
+            return Vec::new();
+        };
+        // SAFETY: the bytecode module outlives the VM that owns this state.
+        let m = unsafe { &*self.bc };
         let mut v: Vec<(u32, Vec<u64>, u32)> = ctx
             .chain
             .drain(..)
             .map(|c| {
-                let vf = vm_func_of[c.func as usize];
-                debug_assert!(mir.funcs[c.func as usize].name.ends_with(".call"), "call version");
-                let n = mir.funcs[c.func as usize].frame_len();
+                let (vf, callver) = plan.vm_func(c.func as usize);
+                debug_assert!(callver, "call version");
+                let n = m.funcs[vf].n_num() as usize;
                 // SAFETY: the frame is in the context arena, untouched since the exit.
                 let regs = unsafe { core::slice::from_raw_parts(c.frame, n) }.to_vec();
+                let vf = vf as u32;
                 (vf, regs, c.ret_pc)
             })
             .collect();

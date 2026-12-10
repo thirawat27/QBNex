@@ -53,8 +53,10 @@ the GPU in one batch before the program looks at the image again, which makes
 large triangles many times faster; edge pixels can round differently than in
 software. Without one (only a software adapter such as WARP, or
 `QB_GPU=off`), and on an image whose pixels `_MEMIMAGE` handed out, the
-software renderer draws them. The standard builds present the frames with
-wgpu (Vulkan, DX12, Metal), and present in software when there is no hardware
+software renderer draws them. A window shows its frames in software until the
+program has a use for the GPU: it makes a hardware image (mode 33), or scaling
+the picture to the window takes the processor long. From then on wgpu
+presents the frames (DX12, Vulkan or Metal), unless there is no hardware
 adapter or `QB_GPU=off`.
 
 ## High-level 3D: models, camera, lights (Preview)

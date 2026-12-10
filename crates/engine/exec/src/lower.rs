@@ -512,6 +512,9 @@ struct Lw<'a> {
     /// register mode: QIR instructions of `g$ = g$ + a [+ b]` on a module-level string
     /// (`app_chain`): at its index, nothing or the `AppGS` (g, a, b) is emitted
     app_plan: Vec<(usize, Option<AppGs>)>,
+    /// QIR instructions that are the `MID$` / `ASC` of a statement changing a string in
+    /// place (`put_chain`)
+    put_plan: Vec<usize>,
 }
 
 /// An `AppGS` to emit: the module-level string and the QIR registers of the parts.
@@ -562,6 +565,7 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
         barrier: 0,
         copy_skip: 0,
         app_plan: Vec::new(),
+        put_plan: Vec::new(),
         fidx,
         fnames: src.funcs.iter().map(|f| (f.name.as_str(), f)).collect(),
         globals: HashMap::default(),
@@ -791,6 +795,7 @@ impl<'a> Lw<'a> {
         LabelRefs::set(cx.body);
         self.copy_skip = 0;
         self.app_plan.clear();
+        self.put_plan.clear();
         for ii in 0..cx.body.len() {
             // (copy_run may move copy_skip on while the body is lowered)
             if ii >= self.copy_skip {
@@ -1023,6 +1028,22 @@ impl<'a> Lw<'a> {
                 }
                 return Ok(());
             }
+        }
+        if let Some(at) = self.put_plan.iter().position(|p| *p == ii) {
+            self.put_plan.swap_remove(at);
+            let rg = &mut cx.rg;
+            reg_macros!(self, rg, k);
+            let Inst::Rt { name, args, .. } = ins else { return Err("internal: MID$ expected".into()) };
+            let s = sreg!(args[0]);
+            let mut list = Vec::new();
+            for (j, r) in args.iter().enumerate().skip(1) {
+                let is_str = j + 1 == args.len() && name != "ASCSET";
+                list.push(if is_str { (sreg!(*r), Ty::Str) } else { (nreg!(*r), Ty::I64) });
+            }
+            self.m.bargs.push(list);
+            let args = self.m.bargs.len() as u32 - 1;
+            self.emit(Ins::PutS { s, args });
+            return Ok(());
         }
         if self.mem && self.lower_mem(k, &mut cx.rg, &cx.vars, &cx.globals, body, ii)? {
             return Ok(());
@@ -1274,6 +1295,20 @@ impl<'a> Lw<'a> {
         match ins {
             Inst::Load { ty, dst, var } => {
                 let v = var!(var);
+                let place = match v {
+                    Var::S(r) => Some(r),
+                    Var::SG(g) => Some(g | GS),
+                    _ => None,
+                };
+                if let Some(s) = place
+                    && rg.rmap[*dst as usize].is_none()
+                    && let Some(j) = put_chain(body, ii, &|r| rg.single(r))
+                {
+                    rg.rmap[*dst as usize] = Some(Rg::S(s));
+                    self.put_plan.push(j);
+                    self.app_plan.push((j + 1, None));
+                    return Ok(());
+                }
                 match v {
                     Var::N(r, _) | Var::S(r) => {
                         let alias = rg.defs[*dst as usize] == 1 && rg.rmap[*dst as usize].is_none() && alias_ok(body, ii, *dst, var, rg.uses[*dst as usize]);
@@ -1854,7 +1889,14 @@ impl<'a> Lw<'a> {
                         self.emit(Ins::LdFs { d, p, off: 0, len });
                     }
                     _ if *ty == IT::Str => {
-                        if rg.single(*dst) && rg.rmap[*dst as usize].is_none() && p & (K | M) == 0 && str_read_only(body, ii, *dst) {
+                        if rg.rmap[*dst as usize].is_none()
+                            && p & (K | M) == 0
+                            && let Some(j) = put_chain(body, ii, &|r| rg.single(r))
+                        {
+                            rg.rmap[*dst as usize] = Some(Rg::S(p | M));
+                            self.put_plan.push(j);
+                            self.app_plan.push((j + 1, None));
+                        } else if rg.single(*dst) && rg.rmap[*dst as usize].is_none() && p & (K | M) == 0 && str_read_only(body, ii, *dst) {
                             // its only reader takes the string from memory: no copy
                             rg.rmap[*dst as usize] = Some(Rg::S(p | M));
                         } else {
@@ -1916,6 +1958,18 @@ impl<'a> Lw<'a> {
             }
             Inst::Ld { ty, dst, ptr, off } => {
                 let pr = nreg!(*ptr);
+                if *ty == IT::Str
+                    && *off == 0
+                    && pr & (K | M) == 0
+                    && rg.defs[*ptr as usize] == 1
+                    && rg.rmap[*dst as usize].is_none()
+                    && let Some(j) = put_chain(body, ii, &|r| rg.single(r))
+                {
+                    rg.rmap[*dst as usize] = Some(Rg::S(pr | M));
+                    self.put_plan.push(j);
+                    self.app_plan.push((j + 1, None));
+                    return Ok(true);
+                }
                 let d = match ty {
                     IT::Str => sreg!(*dst),
                     IT::F80 => xreg!(*dst),
@@ -2555,6 +2609,34 @@ fn app_chain(body: &[Inst], at: usize, var: &str, single: &dyn Fn(u32) -> bool) 
         }
     }
     None
+}
+
+/// `body[at]` loads a string only for `MID$(v$, ...) = x$` or `ASC(v$, i) = c`: the one use
+/// of the value is the first argument of the builtin, whose result goes straight back to
+/// where the string came from, and nothing in between can change it. Then the string can
+/// be changed where it is (the copies made a loop over a long string quadratic).
+/// Returns the index of the builtin; the store is the instruction after it.
+fn put_chain(body: &[Inst], at: usize, single: &dyn Fn(u32) -> bool) -> Option<usize> {
+    let (Inst::Load { dst: d, .. } | Inst::Ld { dst: d, .. }) = body[at] else { return None };
+    if !single(d) {
+        return None;
+    }
+    let j = at + 1 + body[at + 1..].iter().position(|i| regs(i).1.contains(&d))?;
+    let Inst::Rt { dst: Some(new), name, args } = &body[j] else { return None };
+    if !matches!(name.as_str(), "MIDSET" | "MIDSET.n" | "ASCSET") || args.first() != Some(&d) || args[1..].contains(&d) || !single(*new) {
+        return None;
+    }
+    let back = match (&body[at], body.get(j + 1)?) {
+        (Inst::Load { var, .. }, Inst::Store { var: v, src, .. }) => v == var && src == new,
+        (Inst::Ld { ptr, off, .. }, Inst::St { ptr: p, off: o, src, .. }) => p == ptr && o == off && src == new,
+        _ => false,
+    };
+    let still = stable_until_uses(body, at, d, 1, &|i: &Inst| match i {
+        Inst::Store { .. } | Inst::St { .. } | Inst::StFs { .. } | Inst::Copy { .. } | Inst::Read { .. } => true,
+        Inst::Rt { name, .. } => !rt_writes_nothing(name) && !matches!(name.as_str(), "MIDSET" | "MIDSET.n" | "ASCSET"),
+        _ => false,
+    });
+    (back && still).then_some(j)
 }
 
 /// Builtins that write no variable or memory: they only read their arguments and

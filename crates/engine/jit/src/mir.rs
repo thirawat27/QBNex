@@ -110,6 +110,13 @@ pub enum BinOp {
     And,
     Or,
     Xor,
+    /// Integer only: the operands are unsigned 64-bit values.
+    UDiv,
+    UMod,
+    /// Shifts (I64 only); the count `b` is already inside the width.
+    Shl,
+    Shr,
+    UShr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -119,6 +126,25 @@ pub enum MathOp {
     /// I64 -> I64 wrapped to 16 / 32 bits and sign-extended back.
     Wrap16,
     Wrap32,
+    /// I64 -> I64 clamped to 0..=255 (a color component).
+    Clamp255,
+    /// I64 -> I64: number of leading zero bits.
+    Clz,
+    /// F64 -> F64.
+    Sqrt,
+    Floor,
+    Trunc,
+    Abs,
+}
+
+/// Where the fields of the embedder's string object are: an array of them is
+/// `stride` bytes apart, `ptr` and `len` are the offsets of the address of the
+/// bytes and of their count (both 64-bit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct StrLayout {
+    pub stride: u32,
+    pub ptr: u32,
+    pub len: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -129,6 +155,11 @@ pub enum Cc {
     Le,
     Gt,
     Ge,
+    /// Integers only: unsigned.
+    ULt,
+    ULe,
+    UGt,
+    UGe,
 }
 
 /// Argument of a JIT-to-JIT call.
@@ -202,6 +233,15 @@ pub enum Inst {
     /// subscripts are in range; anything else calls host `slow(desc, idx[, idx2])`
     /// (implicit DIM, error 9). `dst` is an I64 slot.
     MAddr { dst: Reg, desc: Reg, idx: Reg, idx2: Option<Reg>, slow: HostId },
+    /// Length of string `index` of `ctx.strs[table]` (I64).
+    SLen { dst: Reg, table: u32, index: u32, layout: StrLayout },
+    /// Byte `idx` (from 1) of string `index` of `ctx.strs[table]` (I64); error 5 outside it.
+    SByte { dst: Reg, table: u32, index: u32, layout: StrLayout, idx: Reg },
+    /// Raises QB error `code` when the integer slot `cond` is not zero.
+    Trap { cond: Reg, code: i32 },
+    /// A [`Inst::Const`] the embedder knows as well: kept in a register, never
+    /// written to the frame (a frame rebuilt after an exit gets it from the embedder).
+    Known { dst: Reg, imm: Imm },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -235,7 +275,7 @@ pub struct Block {
     pub term: Term,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Func {
     pub name: String,
     /// Type of every frame slot.
@@ -256,11 +296,20 @@ pub struct Func {
     /// between, is then kept in a register only. `None` = every frame slot
     /// goes to memory at every write.
     pub temps_from: Option<u32>,
+    /// The function is only called from native code (`Inst::Call`), never entered at
+    /// a pc: of the frame only the parameters hold a value at entry, slots below this
+    /// number start at zero, and the others are written before they are read.
+    pub call_only: Option<u32>,
 }
 
 impl Func {
     pub fn frame_len(&self) -> usize {
         self.frame_len.map_or(self.slots.len(), |n| n as usize)
+    }
+
+    /// The function without its body: what a caller in another part needs of it.
+    pub fn signature(&self) -> Func {
+        Func { blocks: Vec::new(), ..self.clone() }
     }
 }
 
@@ -297,12 +346,18 @@ pub struct MirError(pub String);
 impl Module {
     /// Checks the type rules the code generator relies on.
     pub fn validate(&self) -> Result<(), MirError> {
-        for (fi, f) in self.funcs.iter().enumerate() {
+        if let Some((fi, f)) = self.funcs.iter().enumerate().find(|(_, f)| f.blocks.is_empty()) {
+            return Err(MirError(format!("mir (func {fi} {}): no blocks", f.name)));
+        }
+        self.validate_part()
+    }
+
+    /// [`Module::validate`] for a module in which functions may have no blocks: they are
+    /// not part of this compile, and only what a call of them needs is filled in.
+    pub fn validate_part(&self) -> Result<(), MirError> {
+        for (fi, f) in self.funcs.iter().enumerate().filter(|(_, f)| !f.blocks.is_empty()) {
             let e = |m: String| MirError(format!("{} (func {fi} {}): {m}", "mir", f.name));
             let ty = |r: Reg| f.slots.get(r as usize).copied().ok_or_else(|| e(format!("slot {r} out of range")));
-            if f.blocks.is_empty() {
-                return Err(e("no blocks".into()));
-            }
             let nb = f.blocks.len() as u32;
             // Parameters and the result are passed in the frame: a temporary (a slot
             // past `frame_len`, which lives in a register only) cannot hold one.
@@ -328,7 +383,7 @@ impl Module {
                                 return Err(e("Bitcast is I64 <-> F64".into()));
                             }
                         }
-                        Inst::Const { dst, imm } => {
+                        Inst::Const { dst, imm } | Inst::Known { dst, imm } => {
                             let t = ty(*dst)?;
                             if matches!(imm, Imm::F(_)) && !t.is_float() {
                                 return Err(e(format!("block {bi}: float constant into int slot")));
@@ -350,13 +405,17 @@ impl Module {
                             }
                             let float_only = matches!(op, BinOp::FDiv | BinOp::Pow);
                             let int_only = !float_only && !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul);
-                            if (float_only && !t.is_float()) || (int_only && t.is_float()) {
+                            let wide_only = matches!(op, BinOp::UDiv | BinOp::UMod | BinOp::Shl | BinOp::Shr | BinOp::UShr);
+                            if (float_only && !t.is_float()) || (int_only && t.is_float()) || (wide_only && t != Ty::I64) {
                                 return Err(e(format!("block {bi}: {op:?} on {t:?}")));
                             }
                         }
                         Inst::Cmp { dst, a, b, .. } => {
                             if ty(*a)? != ty(*b)? || !ty(*dst)?.is_int() {
                                 return Err(e(format!("block {bi}: Cmp types")));
+                            }
+                            if matches!(i, Inst::Cmp { cc: Cc::ULt | Cc::ULe | Cc::UGt | Cc::UGe, .. }) && ty(*a)?.is_float() {
+                                return Err(e(format!("block {bi}: unsigned compare of floats")));
                             }
                         }
                         Inst::Neg { dst, src } | Inst::Not { dst, src } => {
@@ -441,11 +500,26 @@ impl Module {
                         Inst::Math { op, dst, src } => {
                             let (d, s) = (ty(*dst)?, ty(*src)?);
                             let ok = match op {
-                                MathOp::RoundF32 => d == Ty::F64 && s == Ty::F64,
-                                MathOp::Wrap16 | MathOp::Wrap32 => d == Ty::I64 && s == Ty::I64,
+                                MathOp::RoundF32 | MathOp::Sqrt | MathOp::Floor | MathOp::Trunc | MathOp::Abs => d == Ty::F64 && s == Ty::F64,
+                                MathOp::Wrap16 | MathOp::Wrap32 | MathOp::Clamp255 | MathOp::Clz => d == Ty::I64 && s == Ty::I64,
                             };
                             if !ok {
                                 return Err(e(format!("block {bi}: Math {op:?} types")));
+                            }
+                        }
+                        Inst::SLen { dst, layout, .. } => {
+                            if ty(*dst)? != Ty::I64 || layout.stride == 0 {
+                                return Err(e(format!("block {bi}: string length")));
+                            }
+                        }
+                        Inst::SByte { dst, layout, idx, .. } => {
+                            if ty(*dst)? != Ty::I64 || ty(*idx)? != Ty::I64 || layout.stride == 0 {
+                                return Err(e(format!("block {bi}: string byte")));
+                            }
+                        }
+                        Inst::Trap { cond, .. } => {
+                            if !ty(*cond)?.is_int() {
+                                return Err(e(format!("block {bi}: trap on float")));
                             }
                         }
                         Inst::VmOp { reads, writes, .. } => {

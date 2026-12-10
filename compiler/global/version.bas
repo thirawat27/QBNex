@@ -2,7 +2,7 @@ DIM SHARED Version AS STRING
 DIM SHARED DevChannel AS STRING
 DIM SHARED AutoBuildMsg AS STRING
 
-Version$ = "2.3.1"
+Version$ = "2.3.2"
 DevChannel$ = ""
 IF _FILEEXISTS("target/qb-version.txt") THEN
     versionfile = FREEFILE

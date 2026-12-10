@@ -356,6 +356,31 @@ fn recursive_function_call() {
     assert!(o.chain.is_empty());
 }
 
+/// A program compiled in parts: the second one calls a function of the first.
+#[test]
+fn a_part_calls_the_code_of_an_earlier_part() {
+    let mut f = Fb::new("main");
+    let (n, r) = (f.slot(Ty::I32), f.slot(Ty::I32));
+    f.ci(n, 10);
+    f.i(Inst::Call { func: 1, args: vec![Arg::Val(n)], dst: Some(r), pc: 5, back: vec![] });
+    let whole = module(vec![f.f, fact_func()], vec![]);
+    let only = |keep: usize| {
+        let mut m = whole.clone();
+        m.funcs[1 - keep] = m.funcs[1 - keep].signature();
+        m
+    };
+    assert!(qb_jit::compile(&only(1), qb_jit::Target::Host).is_err(), "a function without a body");
+    let first = qb_jit::compile_part(&only(1), &[], qb_jit::Target::Host).expect("first part");
+    assert!(first.fns[0].is_none() && first.fns[1].is_some());
+    let second = qb_jit::compile_part(&only(0), &first.fns, qb_jit::Target::Host).expect("second part");
+    assert_eq!(second.fns[1].map(|f| f as usize), first.fns[1].map(|f| f as usize));
+    let mut ctx = qb_jit::Ctx::with_capacity(core::ptr::null_mut(), 64, 1 << 12);
+    let mut frame = [0u64; 2];
+    // SAFETY: the frame holds the slots of `main`; both parts are alive.
+    let st = unsafe { second.run(&mut ctx, 0, frame.as_mut_ptr(), ENTRY_CALL) };
+    assert_eq!((st, frame[1]), (status::OK, 3628800));
+}
+
 #[test]
 fn error_in_callee_builds_deopt_chain() {
     // fact(13) overflows LONG? No: LONG multiply wraps. Force an error: n& \ 0 at depth 3.

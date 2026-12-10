@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-10
+
 ### Added
 
 - Names of variables, procedures and types may have up to 100 characters, where they stopped at 40. A program may have any number of `CLASS`es (256 before) and any number of array parameters (a program with about a thousand that it did not call stopped the compiler).
@@ -16,7 +18,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A program that imports a package compiles in about half the time: one with `formkit` in 1.4 seconds instead of 3.2, one with `ai` in 0.5 instead of 1.0. The compiler went through the whole program a second time for every package that has a procedure with an array parameter the program does not call, and once more for `OPTION _EXPLICIT`; it also searched a long list for every line of a package. The code it makes is the same.
 - A call to a library function (`DECLARE LIBRARY`), which is what `dataframe` and `mlkit` are made of, is two to four times faster, and no longer takes a loop out of native code.
-- A window that the GPU draws starts with small blocks of graphics memory and takes more when it needs them.
+- Programs take much less memory:
+  - A window no longer opens the graphics driver until the program makes a hardware image (or scaling its picture to a large window keeps the processor busy). An 800x600 window takes 14 MB of memory and no graphics memory, where it took 183 MB and 44 MB, and starts with a fifth of the processor time.
+  - A window that the GPU does draw opens one graphics interface instead of two, with smaller tables and blocks that grow when needed. The `formkit` dashboard takes 180 MB and 34 MB of graphics memory instead of 271 and 68, and starts in about half the processor time.
+  - Only the procedures that run often become machine code, with those they call, instead of the whole program at the first one. `formkit` programs start with a quarter of the processor time they took for this.
+  - The table of blended colours is made for the alphas a program uses, 64 KB for each, instead of 16 MB for all of them.
+  - What a program no longer uses goes back to the system while it runs: the room of a large string that was emptied, and that of a deep recursion. They were kept until the program ended.
+- Procedures may call each other, or themselves, 1,000,000 deep (100,000 before) until error 7.
+- A window whose picture did not change does nothing. A program that waits with `_LIMIT` in an unchanged window uses under 1% of a processor core instead of 3%.
+- Machine code does more on its own, without going back to the runtime for each step:
+  - All integer widths, signed and unsigned, `_SHL`/`_SHR`, `ASC` of a string variable, `LEN`, `SIN`, `COS`, `SQR`, `EXP` and other functions of numbers, `_RGB32`, `PSET`, `POINT`, `_MEMGET` and `_MEMPUT` in a loop. A sieve over a `_BYTE` array is 6 times faster, arithmetic on `_UNSIGNED LONG` 12 times, `_MEMPUT` 14 times, `PSET` 5 times.
+  - Elements of an array are read without looking the array up each time.
+  - A procedure that calls others or itself is entered as machine code at its call: a recursive Fibonacci is 12 times faster.
+- `MID$(s$, i) = v$` and `ASC(s$, i) = c` change the string in place. They copied the whole string each time, which made a loop over a long string two hundred times slower.
+- `LINE INPUT #` is about 6 times faster and `PRINT #` twice as fast.
 - `qbit --help` lists whole commands to type (`qbit self check`, `qbit install <name>`), grouped by what they are for, one to a line. It had `self update | check`, which read as if `qbit check` were a command. The commands of the registry's bot are in `qbit registry --help` only.
 
 ### Fixed
@@ -842,7 +857,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.3.1...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.3.2...HEAD
+[2.3.2]: https://github.com/thirawat27/QBNex/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/thirawat27/QBNex/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/thirawat27/QBNex/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/thirawat27/QBNex/compare/v2.1.2...v2.2.0

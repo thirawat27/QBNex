@@ -43,6 +43,16 @@ fn chk(err: i32) -> R<()> {
     Ok(())
 }
 
+/// Address of the `n` bytes at `o` of the `_MEM` block whose variable is at `p`
+/// (`_MEMGET`, `_MEMPUT`).
+pub(crate) fn getp(vm: &mut dyn Host<'_>, p: u64, o: i64, n: i64) -> R<u64> {
+    let b = blk(vm, p)?;
+    // SAFETY: b is a mem_block; memget checks the range and the lock.
+    let (q, err) = unsafe { mem::memget(&b, o as isize, n as isize) };
+    chk(err)?;
+    Ok(q as u64)
+}
+
 /// Handles `name` if it is a `_MEM` builtin; `None` otherwise.
 pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<Option<V>>> {
     let i = |k: usize| a[k].i();
@@ -89,11 +99,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 chk(err)?;
             }
             "_MEMGETP" => {
-                let b = blk(vm, p(0))?;
-                // SAFETY: b is a mem_block; memget checks the range and the lock.
-                let (q, err) = unsafe { mem::memget(&b, i(1) as isize, i(2) as isize) };
-                chk(err)?;
-                return Ok(Some(V::P(q as u64)));
+                return getp(vm, p(0), i(1), i(2)).map(|q| Some(V::P(q)));
             }
             "_MEMFILLP" | "_MEMFILLS" => {
                 let src: Vec<u8> = if name == "_MEMFILLS" {

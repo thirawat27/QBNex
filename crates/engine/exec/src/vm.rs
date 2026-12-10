@@ -447,6 +447,34 @@ pub struct EventHandle(Arc<EvShared>);
 /// Largest buffer a returned frame's string register keeps (`Vm::str_top`).
 const SPARE_STR_MAX: usize = 1 << 14;
 
+/// A buffer above this goes back to the system when a value under a quarter of its size
+/// replaces what it held.
+const LARGE_STR: usize = 1 << 20;
+
+/// Empties `dst` for a value of `len` bytes.
+#[inline(always)]
+pub(crate) fn make_room(dst: &mut Vec<u8>, len: usize) {
+    if dst.capacity() > LARGE_STR && len < dst.capacity() / 4 {
+        *dst = Vec::new();
+    } else {
+        dst.clear();
+    }
+}
+
+/// `dst` = `src`, in the buffer of `dst` (which `src` is not part of).
+#[inline(always)]
+pub(crate) fn refill(dst: &mut Vec<u8>, src: &[u8]) {
+    make_room(dst, src.len());
+    dst.extend_from_slice(src);
+}
+
+/// Deepest chain of procedure calls: an endless recursion stops here with error 7.
+const MAX_FRAMES: usize = 1_000_000;
+
+/// Registers the VM keeps room for when procedures return; room for more, after a deep
+/// recursion, goes back to the system.
+const SPARE_REGS: usize = 1 << 16;
+
 /// Most arguments a builtin of the VM's fast path takes (LINE: 8).
 const FAST_ARGS: usize = 8;
 
@@ -987,7 +1015,8 @@ impl<'m, 'o> Vm<'m, 'o> {
         // SAFETY: as above; no reference into the JIT state is held across native code
         // (the views stay where they are for the whole run: native code may keep the pointer)
         let mviews: *const [qb_jit::ctx::MemView] = self.mem.views();
-        let st = unsafe { crate::jit::JitState::enter(js, pc, np, globals, ev, mask, me, &hosts, tables, &*mviews) };
+        let strs = self.str_tables();
+        let st = unsafe { crate::jit::JitState::enter(js, pc, np, globals, ev, mask, me, &hosts, tables, &*mviews, strs) };
         let js: &mut crate::jit::JitState = self.jit.as_deref_mut()?;
         for r in js.gosub_take(base) {
             if r != crate::jit::GOSUB_VM_BELOW {
@@ -995,11 +1024,18 @@ impl<'m, 'o> Vm<'m, 'o> {
             }
         }
         let st = st?;
-        let frames = js.take_frames(self.m.funcs.len());
+        let frames = js.take_frames();
         if !frames.is_empty() {
             self.push_native_frames(frames);
         }
         Some(st)
+    }
+
+    /// The string registers of the current frame and of the module, for native code.
+    fn str_tables(&self) -> [*const u8; 2] {
+        let p = self.strs.as_ptr();
+        // SAFETY: the window of the frame starts inside `strs` (or at its end)
+        [unsafe { p.add(self.sb) }.cast(), p.cast()]
     }
 
     /// Rebuilds the VM frames of native calls that were still active when
@@ -1011,7 +1047,10 @@ impl<'m, 'o> Vm<'m, 'o> {
             let Ins::Call { desc, .. } = self.m.code[call_pc as usize] else { unreachable!("chain points at a CALL") };
             let func = &self.m.funcs[f as usize];
             let (nb, sb, ab) = (self.nums.len(), self.str_top, self.arrs.len());
-            self.nums.extend_from_slice(&regs[..func.n_num() as usize]);
+            // registers no instruction writes: native code keeps them out of the frame
+            let written = crate::jit::written_regs(self.m, f as usize);
+            let keep = |r: usize| written[r] || func.params.iter().any(|p| matches!(*p, Slot::N(q) | Slot::R(q) if q as usize == r));
+            self.nums.extend((0..func.n_num() as usize).map(|r| if keep(r) { regs[r] } else { func.num_init[r] }));
             self.push_strs(func.n_str);
             self.arrs.resize_with(ab + func.n_arr() as usize, || None);
             self.frames.push(Frame { owned: self.owned.len(), func: f, ret: call_pc + 1, nb, sb, ab, caller_view: self.view, desc, refs: self.refs.len() });
@@ -1228,9 +1267,45 @@ impl<'m, 'o> Vm<'m, 'o> {
         }
         let src: *const [u8] = self.sget(s);
         let dst = self.sdst(d);
-        dst.clear();
         // SAFETY: s != d, so src is another buffer (or a constant) that `dst` does not alias
-        dst.extend_from_slice(unsafe { &*src });
+        refill(dst, unsafe { &*src });
+    }
+
+    /// `MID$(s, ...) = v$`, `ASC(s, i) = c` (`Ins::PutS`) in the string's own buffer.
+    #[inline(never)]
+    fn put_s(&mut self, s: R, args: u32) -> Result<(), i32> {
+        let a = &self.m.bargs[args as usize];
+        let int = |vm: &Self, k: usize| vm.rt_arg(a[k].0, a[k].1).i();
+        let start = int(self, 0);
+        let last = a.len() - 1;
+        let n = (last == 2).then(|| int(self, 1));
+        let byte;
+        let val: *const [u8] = if a[last].1 == Ty::Str {
+            self.sget(a[last].0)
+        } else {
+            byte = [int(self, last) as u8];
+            &byte
+        };
+        let t: &mut [u8] = if s & M != 0 {
+            let p = self.nums[self.nb + (s & !M) as usize];
+            let len = self.mem.peek_str(p).len();
+            rt::str_store_hook(&mut self.rt, p, len);
+            self.mem.str_bytes(p)?
+        } else if s & GS != 0 {
+            &mut self.strs[(s & !GS) as usize]
+        } else {
+            &mut self.strs[self.sb + s as usize]
+        };
+        let at = start.wrapping_sub(1);
+        if at < 0 || at as usize >= t.len() || n.is_some_and(|n| n < 0) {
+            return Err(code::ILLEGAL_FUNCTION_CALL);
+        }
+        let at = at as usize;
+        let k = val.len().min(t.len() - at).min(n.map_or(usize::MAX, |n| n as usize));
+        // SAFETY: `k` bytes fit both ends (above); the value may be the same string, which
+        // `copy` allows for
+        unsafe { core::ptr::copy(val.cast::<u8>(), t.as_mut_ptr().add(at), k) };
+        Ok(())
     }
 
     /// Module-level string `g` = g + a [+ bb] (`Ins::AppGS`), in its own buffer.
@@ -1293,7 +1368,7 @@ impl<'m, 'o> Vm<'m, 'o> {
             let x: *const [u8] = self.sget(a);
             let y: *const [u8] = self.sget(bb);
             let dst = self.sdst(d);
-            dst.clear();
+            make_room(dst, total);
             dst.try_reserve(total).map_err(|_| 14)?;
             // SAFETY: a != d and bb != d
             unsafe {
@@ -1313,9 +1388,8 @@ impl<'m, 'o> Vm<'m, 'o> {
         } else {
             let src: *const [u8] = &self.sget(s)[from..to];
             let dst = self.sdst(d);
-            dst.clear();
             // SAFETY: d != s
-            dst.extend_from_slice(unsafe { &*src });
+            refill(dst, unsafe { &*src });
         }
     }
 
@@ -1326,6 +1400,41 @@ impl<'m, 'o> Vm<'m, 'o> {
             Ty::F80 => V::X(self.xget(r)),
             Ty::F32 | Ty::F64 => V::F(f64::from_bits(self.nums[self.nb + r as usize])),
             _ => V::I(self.nums[self.nb + r as usize] as i64),
+        }
+    }
+
+    /// The builtins of a loop over the lines of a file, with a file number `ch`: run here
+    /// without the argument vector and the module chain. `false`: not one of them, or the
+    /// general way has to take it (nothing done yet).
+    #[inline(never)]
+    fn file_fast(&mut self, f: u32, d: R, a: &[(R, Ty)], ch: i64) -> Result<bool, i32> {
+        use qb_runtime::fileio as fio;
+        use rt::ids::{EOF, LINEINPUT, PRINTNL, PRINTN_I64, PRINTS};
+        let Some(&id) = self.ids.get(f as usize) else { return Ok(false) };
+        let Some(ch) = i32::try_from(ch).ok().filter(|c| *c > 0) else { return Ok(false) };
+        let err = match (id, a) {
+            (PRINTS, &[_, (s, Ty::Str)]) => fio::file_print(ch, self.sget(s), false, false, false),
+            (PRINTNL, _) => fio::file_print(ch, b"", false, false, true),
+            (PRINTN_I64, &[_, (r, t)]) => {
+                let mut b = qb_runtime::numfmt::str_i64(self.rt_arg(r, t).i());
+                b.push(b' ');
+                fio::file_print(ch, &b, false, false, false)
+            }
+            (LINEINPUT, &[_]) if d != NONE => return Ok(fio::line_input_into(ch, &mut self.strs[self.sb + d as usize])),
+            (EOF, &[_]) if d != NONE => {
+                let (v, err) = fio::eof(ch);
+                if err == 0 {
+                    self.nums[self.nb + d as usize] = i64::from(v) as u64;
+                }
+                err
+            }
+            _ => return Ok(false),
+        };
+        match err {
+            0 => Ok(true),
+            // a SCRN: file: the general way writes it to the console (nothing was written)
+            fio::PRINT_TO_SCREEN => Ok(false),
+            e => Err(e),
         }
     }
 
@@ -1378,9 +1487,8 @@ impl<'m, 'o> Vm<'m, 'o> {
                 if r != d {
                     let src: *const [u8] = self.sget(r);
                     let dst = &mut self.strs[i];
-                    dst.clear();
                     // SAFETY: r != d, so the argument is another buffer than the destination
-                    dst.extend_from_slice(unsafe { &*src });
+                    refill(dst, unsafe { &*src });
                 }
                 self.strs[i][p as usize - 1] = c as u8;
                 return Ok(None);
@@ -1405,6 +1513,8 @@ impl<'m, 'o> Vm<'m, 'o> {
                 rt::builtins::midset_into(unsafe { &*t }, p, n, unsafe { &*rs }, &mut self.strs[self.sb + d as usize])?;
                 return Ok(None);
             }
+            // PRINT #, LINE INPUT # and EOF of an open file: called for every line
+            (None, &[(ch, ct), ..]) if ct != Ty::Str && self.file_fast(f, d, a, self.rt_arg(ch, ct).i())? => return Ok(None),
             // one argument: no argument vector, no name dispatch
             (Some(p), &[(r, Ty::Str)]) => rt::builtins::pure_call(p, self.sget(r), &V::I(0)).map(Some),
             (Some(p), &[(r, ty)]) => rt::builtins::pure_call(p, b"", &self.rt_arg(r, ty)).map(Some),
@@ -1874,6 +1984,17 @@ impl<'m, 'o> Vm<'m, 'o> {
         self.free_owned(fr.owned);
     }
 
+    /// Gives back the stacks' room after a deep recursion. Only where no native code and
+    /// no callback is under way, which hold addresses into them.
+    #[cold]
+    #[inline(never)]
+    fn trim_stacks(&mut self) {
+        self.nums.shrink_to(SPARE_REGS);
+        self.frames.shrink_to(SPARE_REGS);
+        self.strs.truncate(self.str_top.max(SPARE_REGS));
+        self.strs.shrink_to(SPARE_REGS);
+    }
+
     /// ON ERROR / event handlers and `SUB _GL` run module-level code while
     /// procedures are suspended. The BYREF copies those procedures hold
     /// (`Slot::N` / `Slot::S`) are written to their arguments when such code
@@ -1939,7 +2060,7 @@ impl<'m, 'o> Vm<'m, 'o> {
         let cd = &m.calls[desc as usize];
         let cx = self.cur_ctx();
         let (nb, sb, ab) = (self.nums.len(), self.str_top, self.arrs.len());
-        if self.frames.len() > 100_000 {
+        if self.frames.len() > MAX_FRAMES {
             return Err(7); // out of stack space (QB: error 7 / 28)
         }
         self.nums.extend_from_slice(&func.num_init);
@@ -2879,9 +3000,16 @@ impl<'m, 'o> Vm<'m, 'o> {
                     pc = tryc!(self.call(f, desc, pc));
                     reload!();
                     poll!();
+                    // (an event handler may have moved `pc`)
+                    if !STEP && pc == m.funcs[f as usize].entry && self.jit.as_deref().is_some_and(|j| j.wants_call(f)) {
+                        jit!();
+                    }
                 }
                 Ins::Ret => {
                     pc = tryc!(self.ret());
+                    if self.nums.capacity() > 4 * SPARE_REGS && self.nums.len() < SPARE_REGS && !STEP && self.stop_depth == usize::MAX {
+                        self.trim_stacks();
+                    }
                     reload!();
                     if !STEP && self.frames.len() == self.stop_depth {
                         return Ok(pc);
@@ -3007,9 +3135,8 @@ impl<'m, 'o> Vm<'m, 'o> {
                         // into the register's own buffer (no allocation per load)
                         let src: *const [u8] = tryc!(self.mem.ld_str(a));
                         let dst = self.sdst(d);
-                        dst.clear();
                         // SAFETY: memory strings and string registers are separate buffers
-                        dst.extend_from_slice(unsafe { &*src });
+                        refill(dst, unsafe { &*src });
                     } else if t == MTy::F80 {
                         let raw: [u8; 10] = tryc!(self.mem.bytes(a, 10)).try_into().unwrap();
                         self.xset(d, qb_float80::F80::from_bytes(raw));
@@ -3289,14 +3416,17 @@ impl<'m, 'o> Vm<'m, 'o> {
                 Ins::TakeS { d, s } => {
                     let (i, j) = (self.sb + d as usize, self.sb + s as usize);
                     self.strs.swap(i, j);
+                    // (the register keeps the former buffer for the next value made in it)
+                    if self.strs[j].capacity() > LARGE_STR {
+                        self.strs[j] = Vec::new();
+                    }
                 }
                 Ins::GetGS { d, g } => {
                     let src: *const [u8] = self.strs[g as usize].as_slice();
                     let dst = self.sdst(d);
                     if !std::ptr::eq(dst.as_slice(), src) {
-                        dst.clear();
                         // SAFETY: distinct registers
-                        dst.extend_from_slice(unsafe { &*src });
+                        refill(dst, unsafe { &*src });
                     }
                 }
                 Ins::SetGS { g, s } => {
@@ -3304,12 +3434,12 @@ impl<'m, 'o> Vm<'m, 'o> {
                     let src: *const [u8] = self.sget(s);
                     let dst = &mut self.strs[g as usize];
                     if !std::ptr::eq(dst.as_slice(), src) {
-                        dst.clear();
                         // SAFETY: distinct buffers (checked above)
-                        dst.extend_from_slice(unsafe { &*src });
+                        refill(dst, unsafe { &*src });
                     }
                 }
                 Ins::AppGS { g, a, b: y } => tryc!(self.app_gs(g, a, y)),
+                Ins::PutS { s, args } => tryc!(self.put_s(s, args)),
                 Ins::Concat { d, a, b: y } => tryc!(self.concat(d, a, y)),
                 Ins::LenS { d, s } => seti!(d, self.sget(s).len() as i64),
                 Ins::Chr { d, s } => {
@@ -3380,9 +3510,8 @@ impl<'m, 'o> Vm<'m, 'o> {
                     let o = tryc!(arr.off1(x));
                     let src: *const [u8] = arr.strs()[o].as_slice();
                     let dst = self.sdst(d);
-                    dst.clear();
                     // SAFETY: an array element and a register are distinct buffers
-                    dst.extend_from_slice(unsafe { &*src });
+                    refill(dst, unsafe { &*src });
                 }
                 Ins::StE1S { a, i, s } => {
                     // into the element's own buffer (no allocation per store)
@@ -3391,10 +3520,9 @@ impl<'m, 'o> Vm<'m, 'o> {
                     let arr = tryc!(self.arr(a, 1));
                     let o = tryc!(arr.off1(x));
                     let dst = &mut arr.strs()[o];
-                    dst.clear();
                     // SAFETY: the source is a register, a constant or memory, never an array
                     // element; finding the array (or creating it) moves none of those buffers
-                    dst.extend_from_slice(unsafe { &*src });
+                    refill(dst, unsafe { &*src });
                 }
                 Ins::LdE { d, a, i, n } => {
                     let cx = self.cur_ctx();
@@ -3414,9 +3542,8 @@ impl<'m, 'o> Vm<'m, 'o> {
                     // into the register's own buffer (no allocation per load)
                     let src: *const [u8] = self.arrs[ai].as_deref_mut().unwrap().strs()[o].as_slice();
                     let dst = self.sdst(d);
-                    dst.clear();
                     // SAFETY: an array element and a register are distinct buffers
-                    dst.extend_from_slice(unsafe { &*src });
+                    refill(dst, unsafe { &*src });
                 }
                 Ins::StES { a, i, n, s } => {
                     let cx = self.cur_ctx();
@@ -3424,10 +3551,9 @@ impl<'m, 'o> Vm<'m, 'o> {
                     // into the element's own buffer (no allocation per store)
                     let src: *const [u8] = self.sget(s);
                     let dst = &mut self.arrs[ai].as_deref_mut().unwrap().strs()[o];
-                    dst.clear();
                     // SAFETY: the source is a register, a constant or memory, never an array
                     // element; finding the array (or creating it) moves none of those buffers
-                    dst.extend_from_slice(unsafe { &*src });
+                    refill(dst, unsafe { &*src });
                 }
                 Ins::Bound { d, a, dim, upper } => {
                     let k = ri!(dim);
@@ -3443,8 +3569,7 @@ impl<'m, 'o> Vm<'m, 'o> {
                     let Some(item) = m.data.get(self.data_ptr) else { fail!(4) }; // out of DATA
                     self.data_ptr += 1;
                     let dst = self.sdst(d);
-                    dst.clear();
-                    dst.extend_from_slice(item);
+                    refill(dst, item);
                 }
                 Ins::Restore { i } => self.data_ptr = i as usize,
                 Ins::LdR { d, r } => {
@@ -3461,20 +3586,18 @@ impl<'m, 'o> Vm<'m, 'o> {
                     let t = tryc!(self.ref_in(self.cur_ctx(), r));
                     let src: *const [u8] = tryc!(self.ref_str(t)).as_slice();
                     let dst = self.sdst(d);
-                    dst.clear();
                     // SAFETY: the target is a caller's string or element, never one of
                     // this frame's registers; nothing is reallocated in between
-                    dst.extend_from_slice(unsafe { &*src });
+                    refill(dst, unsafe { &*src });
                 }
                 Ins::StRS { r, s } => {
                     let t = tryc!(self.ref_in(self.cur_ctx(), r));
                     let src: *const [u8] = self.sget(s);
                     let dst = tryc!(self.ref_str(t));
                     if !std::ptr::eq(dst.as_ptr(), src as *const u8) {
-                        dst.clear();
                         // SAFETY: distinct buffers (checked above); finding the target
                         // moves no string
-                        dst.extend_from_slice(unsafe { &*src });
+                        refill(dst, unsafe { &*src });
                     }
                 }
             }
@@ -3532,6 +3655,9 @@ extern "C" fn vm_op(ctx: *mut qb_jit::Ctx, frame: *mut u64, pc: u32) -> u32 {
     let arrs = vm.arrs.as_mut_ptr() as *mut u64;
     // SAFETY: `ab` is inside `arrs`.
     ctx.tables = [unsafe { arrs.add(vm.ab) }, arrs];
+    ctx.strs = vm.str_tables();
+    ctx.mviews = vm.mem.views().as_ptr();
+    ctx.mviews_len = vm.mem.views().len() as u64;
     ctx.ev_ptr = &vm.ev.pending;
     ctx.ev_mask = vm.poll_mask;
     match r {
@@ -3623,14 +3749,98 @@ const _: () = assert!(core::mem::size_of::<Option<ArrBox>>() == 8);
 /// The VM entry points native code calls (same addresses for JIT and AOT code
 /// of this executable).
 pub(crate) fn vm_hosts() -> crate::jit::Hosts {
-    crate::jit::Hosts { vm_op, view_off: core::mem::offset_of!(Arr, view) as u32 }
+    crate::jit::Hosts { vm_op, view_off: core::mem::offset_of!(Arr, view) as u32, strs: str_layout() }
 }
 
-/// Native string compare: `a c b` on the current frame's string operands
-/// (constants allowed), -1 / 0 like `Ins::CmpS`.
-pub(crate) extern "C" fn jit_cmps(ctx: *mut qb_jit::Ctx, c: i64, a: i64, b: i64) -> i64 {
+/// Where a `Vec<u8>` keeps the address and the number of its bytes: Rust does not
+/// fix the order of its fields, so one with three different values is looked at.
+#[cfg(not(target_arch = "wasm32"))]
+fn str_layout() -> qb_jit::mir::StrLayout {
+    static LAYOUT: std::sync::OnceLock<qb_jit::mir::StrLayout> = std::sync::OnceLock::new();
+    const _: () = assert!(core::mem::size_of::<Vec<u8>>() == 24);
+    *LAYOUT.get_or_init(|| {
+        let mut v: Vec<u8> = Vec::with_capacity(64);
+        v.extend_from_slice(b"abc");
+        // SAFETY: a Vec is three initialised 8-byte words (checked above)
+        let w = unsafe { core::ptr::read((&raw const v).cast::<[u64; 3]>()) };
+        let at = |x: u64| w.iter().position(|&y| y == x).expect("a Vec holds its address and length") as u32 * 8;
+        qb_jit::mir::StrLayout { stride: 24, ptr: at(v.as_ptr() as u64), len: at(v.len() as u64) }
+    })
+}
+
+/// (no native code in a browser)
+#[cfg(target_arch = "wasm32")]
+fn str_layout() -> qb_jit::mir::StrLayout {
+    qb_jit::mir::StrLayout::default()
+}
+
+impl Vm<'_, '_> {
+    /// String operand `r` of native code; `addr` is where a string in memory is (its
+    /// register is not in the VM's window).
+    fn native_str(&self, r: i64, addr: i64) -> &[u8] {
+        let r = r as R;
+        if r & K == 0 && r & M != 0 { self.mem.peek_str(addr as u64) } else { self.sget(r) }
+    }
+}
+
+/// Native `LEN` of a string that is not a register.
+pub(crate) extern "C" fn jit_slen(ctx: *mut qb_jit::Ctx, r: i64, a: i64) -> i64 {
+    host_vm(ctx).1.native_str(r, a).len() as i64
+}
+
+/// Native `ASC(s, i)` of a string that is not a register, as `Ins::AscAt`.
+pub(crate) extern "C" fn jit_sbyte(ctx: *mut qb_jit::Ctx, r: i64, a: i64, i: i64) -> i64 {
+    let (ctx, vm) = host_vm(ctx);
+    match usize::try_from(i.wrapping_sub(1)).ok().and_then(|k| vm.native_str(r, a).get(k)) {
+        Some(&c) => i64::from(c),
+        None => {
+            ctx.err = qb_runtime::error::code::ILLEGAL_FUNCTION_CALL;
+            0
+        }
+    }
+}
+
+/// Native `RND`, as bits of a DOUBLE.
+pub(crate) extern "C" fn jit_rnd(ctx: *mut qb_jit::Ctx) -> i64 {
+    f64::from(host_vm(ctx).1.rt.rnd.rnd(None)).to_bits() as i64
+}
+
+/// The value of a host function that can fail: an error goes to the context.
+fn host_result<T: Default>(ctx: &mut qb_jit::Ctx, r: Result<T, Stop>) -> T {
+    r.unwrap_or_else(|Stop::Err(code)| {
+        ctx.err = code;
+        T::default()
+    })
+}
+
+/// Native `PSET` / `PRESET`; the coordinates are bits of DOUBLEs.
+pub(crate) extern "C" fn jit_pset(ctx: *mut qb_jit::Ctx, preset: i64, x: i64, y: i64, c: i64, passed: i64) {
+    let (ctx, vm) = host_vm(ctx);
+    let (x, y) = (f64::from_bits(x as u64) as f32, f64::from_bits(y as u64) as f32);
+    let r = rt::display::pset(&mut vm.rt, preset != 0, x, y, c as u32, passed as i32);
+    host_result(ctx, r)
+}
+
+/// Native `POINT`, as bits of a DOUBLE.
+pub(crate) extern "C" fn jit_point(ctx: *mut qb_jit::Ctx, x: i64, y: i64, passed: i64) -> i64 {
+    let (ctx, vm) = host_vm(ctx);
+    let (x, y) = (f64::from_bits(x as u64) as f32, f64::from_bits(y as u64) as f32);
+    let r = rt::display::point(&mut vm.rt, x, y, passed as i32);
+    host_result(ctx, r).to_bits() as i64
+}
+
+/// Native `_MEMGET` / `_MEMPUT`: the address of `n` bytes at `o` in the block at `m`.
+pub(crate) extern "C" fn jit_memgetp(ctx: *mut qb_jit::Ctx, m: i64, o: i64, n: i64) -> i64 {
+    let (ctx, vm) = host_vm(ctx);
+    let r = rt::memx::getp(vm, m as u64, o, n);
+    host_result(ctx, r) as i64
+}
+
+/// Native string compare: `a c b` on string operands (constants allowed), -1 / 0
+/// like `Ins::CmpS`. `aa`, `ba`: see [`Vm::native_str`].
+pub(crate) extern "C" fn jit_cmps(ctx: *mut qb_jit::Ctx, c: i64, a: i64, aa: i64, b: i64, ba: i64) -> i64 {
     let (_, vm) = host_vm(ctx);
-    let t = crate::jit::cmp_of(c).test(vm.sget(a as R), vm.sget(b as R));
+    let t = crate::jit::cmp_of(c).test(vm.native_str(a, aa), vm.native_str(b, ba));
     if t {
         -1
     } else {

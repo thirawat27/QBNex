@@ -516,6 +516,10 @@ pub enum Ins {
     /// g = g + a [+ b] (`b == NONE`: no second part), appended in place; error 14
     /// before anything is appended when the result would be too long
     AppGS { g: R, a: R, b: R },
+    /// `MID$(s, start[, n]) = v$` or `ASC(s, i) = c` written into `s` itself: a register,
+    /// a module-level string or one in memory. The arguments after `s` are `bargs[args]`;
+    /// a number as the last one makes it ASC
+    PutS { s: R, args: u32 },
     /// d = a + b; `d == a` appends in place
     Concat { d: R, a: R, b: R },
     LenS { d: R, s: R },
@@ -1050,6 +1054,10 @@ impl Ins {
                     f(O::SK(b))
                 }
             }
+            PutS { s, args } => {
+                f(O::SK(s));
+                f(O::BArgs(args))
+            }
             Concat { d, a, b } => {
                 f(O::S(d));
                 f(O::SK(a));
@@ -1257,6 +1265,7 @@ impl Ins {
             GetGS { .. } => "getg.s".into(),
             SetGS { .. } => "setg.s".into(),
             AppGS { .. } => "app.gs".into(),
+            PutS { .. } => "put.s".into(),
             Concat { .. } => "concat".into(),
             LenS { .. } => "len".into(),
             Chr { .. } => "chr".into(),

@@ -724,6 +724,9 @@ fn input_n(t: &mut Table, n: i32, fileno: i32, cx: &mut Ctx) -> Vec<u8> {
 /// `LINE INPUT #` on an INPUT file.
 fn line_input_character(t: &mut Table, i: i32, cx: &mut Ctx) -> Option<Vec<u8>> {
     let mut s = Vec::new();
+    if t.text_line_from_read_ahead(i, &mut s) {
+        return Some(s);
+    }
     let mut c = input_chr(t, i, cx);
     if c == -2 {
         return None;
@@ -1261,6 +1264,16 @@ pub fn qb_file_line_input(fileno: i32) -> (Option<Vec<u8>>, i32) {
     let mut cx = Ctx::default();
     let v = line_input(&mut table(), fileno, &mut cx);
     (v, cx.err)
+}
+
+/// [`qb_file_line_input`] of an INPUT file into `dst`, when the whole line has been read
+/// from the system already; `false` (nothing read, `dst` as it was): call that one.
+pub fn line_input_into(fileno: i32, dst: &mut Vec<u8>) -> bool {
+    let mut t = table();
+    match index(&mut t, fileno) {
+        Ok(i) => t.f(i).type_ == 3 && t.text_line_from_read_ahead(i, dst),
+        Err(_) => false,
+    }
 }
 
 /// `INPUT$(n, #fileno)`: (the bytes read, error).

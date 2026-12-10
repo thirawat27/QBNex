@@ -21,7 +21,7 @@ mod files;
 mod glob;
 pub(crate) mod ids;
 mod using;
-mod memx;
+pub(crate) mod memx;
 mod netx;
 mod scene3d;
 #[cfg(not(target_arch = "wasm32"))]

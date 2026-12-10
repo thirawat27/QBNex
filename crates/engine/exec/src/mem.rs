@@ -403,6 +403,12 @@ impl Mem {
         self.strs.get(h as usize).map_or(&[][..], |v| v.as_slice())
     }
 
+    /// The bytes of the string variable at `p`, to change in place.
+    pub(crate) fn str_bytes(&mut self, p: u64) -> R<&mut [u8]> {
+        let h = self.ld(MTy::U64, p)?;
+        Ok(self.strs.get_mut(h as usize).map_or(&mut [][..], |v| v.as_mut_slice()))
+    }
+
     pub(crate) fn ld_str(&mut self, p: u64) -> R<&[u8]> {
         let h = self.ld(MTy::U64, p)?;
         Ok(self.strs.get(h as usize).map_or(&[][..], |v| v.as_slice()))
@@ -424,8 +430,7 @@ impl Mem {
                 let r = v.as_ptr_range();
                 let src = s.as_ptr();
                 if !(r.start <= src && src < r.end) {
-                    v.clear();
-                    v.extend_from_slice(s);
+                    crate::vm::refill(v, s);
                     return Ok(());
                 }
             }

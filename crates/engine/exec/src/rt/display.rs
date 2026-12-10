@@ -1833,6 +1833,44 @@ pub(crate) fn is_fast(id: super::ids::Id) -> bool {
     matches!(id, SUB_PSET | SUB_PRESET | FUNC_POINT | SUB_LINE | FUNC_RGB32 | FUNC_RGBA32 | FUNC_RED32 | FUNC_GREEN32 | FUNC_BLUE32 | FUNC_ALPHA32)
 }
 
+/// `_RGB32` of the first `n` of `a`, by the number of arguments: (i) (i, a) (r, g, b)
+/// (r, g, b, a); components clamp to 0..255.
+pub(crate) fn rgb32(a: [i32; 4], n: i32) -> u32 {
+    let [c0, c1, c2, c3] = a.map(|v| v.clamp(0, 255) as u32);
+    match n {
+        1 => 0xFF00_0000 | (c0 << 16) | (c0 << 8) | c0,
+        2 => (c1 << 24) | (c0 << 16) | (c0 << 8) | c0,
+        3 => 0xFF00_0000 | (c0 << 16) | (c1 << 8) | c2,
+        _ => (c3 << 24) | (c0 << 16) | (c1 << 8) | c2,
+    }
+}
+
+/// `PSET` / `PRESET` for native code, as through [`call_fast`].
+pub(crate) fn pset(rt: &mut super::builtins::RtState<'_>, preset: bool, x: f32, y: f32, col: u32, passed: i32) -> R<()> {
+    qb_runtime::maptri3d::flush();
+    let d = &mut rt.display;
+    d.start(rt.cmem.as_mut_ptr(), rt.console_on, rt.console_only);
+    let wp = d.wp();
+    // SAFETY: the display is started, so the write page is a valid registry entry.
+    let err = unsafe { if preset { gfx::point::qb_gfx_preset_stmt(wp, x, y, col, passed) } else { gfx::point::qb_gfx_pset_stmt(wp, x, y, col, passed) } };
+    gerr(d, err);
+    chk(d)
+}
+
+/// `POINT` for native code, as through [`call_fast`].
+pub(crate) fn point(rt: &mut super::builtins::RtState<'_>, x: f32, y: f32, passed: i32) -> R<f64> {
+    qb_runtime::maptri3d::flush();
+    // SAFETY: the read page is a valid registry entry (no list before the display starts).
+    unsafe { gfx::canvas::settle(rt.display.read_index) };
+    let d = &mut rt.display;
+    d.start(rt.cmem.as_mut_ptr(), rt.console_on, rt.console_only);
+    let mut err = 0;
+    // SAFETY: the display is started, so both pages are valid registry entries.
+    let v = unsafe { gfx::point::qb_gfx_point(d.wp(), d.rp(), x, y, passed, &mut err) };
+    gerr(d, err);
+    chk(d).map(|()| v)
+}
+
 /// A builtin of [`is_fast`], with the same result as through [`call_id`] (which
 /// comes here for them too).
 pub(crate) fn call_fast(rt: &mut super::builtins::RtState<'_>, id: super::ids::Id, a: &[V]) -> R<Option<V>> {
@@ -1868,15 +1906,7 @@ pub(crate) fn call_fast(rt: &mut super::builtins::RtState<'_>, id: super::ids::I
                 out = Some(V::F(v));
             }
             // overloads by argument count: (i) (i,a) (r,g,b) (r,g,b,a); components clamp to 0..255
-            ids::FUNC_RGB32 => {
-                let v = match i(4) {
-                    1 => 0xFF00_0000 | (c(0) << 16) | (c(0) << 8) | c(0),
-                    2 => (c(1) << 24) | (c(0) << 16) | (c(0) << 8) | c(0),
-                    3 => 0xFF00_0000 | (c(0) << 16) | (c(1) << 8) | c(2),
-                    _ => (c(3) << 24) | (c(0) << 16) | (c(1) << 8) | c(2),
-                };
-                out = Some(V::I(i64::from(v)));
-            }
+            ids::FUNC_RGB32 => out = Some(V::I(i64::from(rgb32([i(0), i(1), i(2), i(3)], i(4))))),
             ids::FUNC_RGBA32 => out = Some(V::I(i64::from((c(3) << 24) | (c(0) << 16) | (c(1) << 8) | c(2)))),
             ids::FUNC_RED32 => out = Some(V::I(i64::from((u(0) >> 16) & 255))),
             ids::FUNC_GREEN32 => out = Some(V::I(i64::from((u(0) >> 8) & 255))),

@@ -817,9 +817,9 @@ checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
 
 [[package]]
 name = "cpufeatures"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
+checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
@@ -1279,9 +1279,9 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest",
@@ -2122,9 +2122,9 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hybrid-array"
-version = "0.4.15"
+version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
+checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "subtle",
  "typenum",
@@ -3677,7 +3677,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qb-audio"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "cpal",
  "libloading",
@@ -3689,7 +3689,7 @@ dependencies = [
 
 [[package]]
 name = "qb-dap"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "getrandom 0.4.4",
  "qb-exec",
@@ -3703,7 +3703,7 @@ dependencies = [
 
 [[package]]
 name = "qb-exec"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "memchr",
  "qb-audio",
@@ -3721,7 +3721,7 @@ dependencies = [
 
 [[package]]
 name = "qb-ext"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "base64",
  "crc32fast",
@@ -3742,21 +3742,21 @@ dependencies = [
 
 [[package]]
 name = "qb-ffi"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "qb-float80",
 ]
 
 [[package]]
 name = "qb-float80"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "qb-fmt"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "proptest",
  "qb-paint",
@@ -3765,7 +3765,7 @@ dependencies = [
 
 [[package]]
 name = "qb-gpu"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "bytemuck",
  "glam",
@@ -3780,14 +3780,14 @@ dependencies = [
 
 [[package]]
 name = "qb-ir"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "rustc-hash 2.1.4",
 ]
 
 [[package]]
 name = "qb-jit"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -3801,7 +3801,7 @@ dependencies = [
 
 [[package]]
 name = "qb-link"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "object",
  "region 4.0.2",
@@ -3809,7 +3809,7 @@ dependencies = [
 
 [[package]]
 name = "qb-lsp"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "lsp-server",
  "lsp-types",
@@ -3822,7 +3822,7 @@ dependencies = [
 
 [[package]]
 name = "qb-native"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "qb-exec",
  "qb-jit",
@@ -3830,7 +3830,7 @@ dependencies = [
 
 [[package]]
 name = "qb-net"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
@@ -3851,18 +3851,18 @@ dependencies = [
 
 [[package]]
 name = "qb-paint"
-version = "2.3.1"
+version = "2.3.2"
 
 [[package]]
 name = "qb-payload"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "qb-qbit"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "qb-net",
  "qb-paint",
@@ -3876,7 +3876,7 @@ dependencies = [
 
 [[package]]
 name = "qb-runtime"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "ab_glyph_rasterizer",
  "arboard",
@@ -3904,7 +3904,7 @@ dependencies = [
 
 [[package]]
 name = "qb-setup"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "eframe",
  "image",
@@ -3920,7 +3920,7 @@ dependencies = [
 
 [[package]]
 name = "qb-stub"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "brotli",
  "brotli-decompressor",
@@ -3930,14 +3930,14 @@ dependencies = [
 
 [[package]]
 name = "qb-syntax"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "qb-update"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "qb-net",
  "qb-paint",
@@ -3946,7 +3946,7 @@ dependencies = [
 
 [[package]]
 name = "qb-web"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "qb-audio",
  "qb-exec",
@@ -3955,7 +3955,7 @@ dependencies = [
 
 [[package]]
 name = "qb-web-pack"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "qb-paint",
  "serde_json",
@@ -3964,7 +3964,7 @@ dependencies = [
 
 [[package]]
 name = "qbnex-conformance"
-version = "2.3.1"
+version = "2.3.2"
 
 [[package]]
 name = "quick-error"

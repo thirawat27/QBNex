@@ -32,6 +32,7 @@ impl Fb {
                 blocks: vec![Block { pc: Some(0), insts: vec![], term: Term::Ret }],
                 frame_len: None,
                 temps_from: None,
+                call_only: None,
             },
             cur: 0,
         }

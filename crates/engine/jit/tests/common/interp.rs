@@ -121,6 +121,12 @@ fn math(op: MathOp, v: V) -> V {
         (MathOp::RoundF32, V::F64(x)) => V::F64(f64::from(x as f32)),
         (MathOp::Wrap16, V::I(x)) => V::I(i64::from(x as i16)),
         (MathOp::Wrap32, V::I(x)) => V::I(i64::from(x as i32)),
+        (MathOp::Clamp255, V::I(x)) => V::I(x.clamp(0, 255)),
+        (MathOp::Clz, V::I(x)) => V::I(i64::from(x.leading_zeros())),
+        (MathOp::Sqrt, V::F64(x)) => V::F64(x.sqrt()),
+        (MathOp::Floor, V::F64(x)) => V::F64(x.floor()),
+        (MathOp::Trunc, V::F64(x)) => V::F64(x.trunc()),
+        (MathOp::Abs, V::F64(x)) => V::F64(x.abs()),
         _ => unreachable!("validated"),
     }
 }
@@ -147,6 +153,16 @@ fn bin(op: BinOp, t: Ty, a: V, b: V) -> Result<V, i32> {
                 And => x & y,
                 Or => x | y,
                 Xor => x ^ y,
+                UDiv | UMod => {
+                    if y == 0 {
+                        return Err(qberr::DIV_ZERO);
+                    }
+                    let (x, y) = (x as u64, y as u64);
+                    (if op == UDiv { x / y } else { x % y }) as i64
+                }
+                Shl => x << (y & 63),
+                Shr => x >> (y & 63),
+                UShr => ((x as u64) >> (y & 63)) as i64,
                 FDiv | Pow => unreachable!("validated"),
             },
         )),
@@ -179,6 +195,10 @@ fn cmp(cc: Cc, a: V, b: V) -> bool {
             Cc::Le => x <= y,
             Cc::Gt => x > y,
             Cc::Ge => x >= y,
+            Cc::ULt => (x as u64) < y as u64,
+            Cc::ULe => x as u64 <= y as u64,
+            Cc::UGt => x as u64 > y as u64,
+            Cc::UGe => x as u64 >= y as u64,
         },
         _ => {
             let (x, y) = (as_f64(a), as_f64(b));
@@ -189,6 +209,7 @@ fn cmp(cc: Cc, a: V, b: V) -> bool {
                 Cc::Le => x <= y,
                 Cc::Gt => x > y,
                 Cc::Ge => x >= y,
+                Cc::ULt | Cc::ULe | Cc::UGt | Cc::UGe => unreachable!("validated"),
             }
         }
     }
@@ -248,7 +269,7 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
         let b = &f.blocks[bi];
         for inst in &b.insts {
             match inst {
-                Inst::Const { dst, imm } => set(
+                Inst::Const { dst, imm } | Inst::Known { dst, imm } => set(
                     *dst,
                     match (*imm, ty(*dst)) {
                         (Imm::I(v), Ty::F64) => V::F64(v as f64),
@@ -283,7 +304,7 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                 Inst::AddrOf { dst, slot: s } => set(*dst, V::I(slot(*s) as i64)),
                 Inst::Call { func: cf, args, dst, pc: call_pc, back } => {
                     let callee = &m.funcs[*cf as usize];
-                    let need = callee.slots.len() as u64;
+                    let need = callee.frame_len() as u64;
                     let top = ctx.arena_top;
                     if top + need > ctx.arena_cap || ctx.call_budget == 0 {
                         ctx.exit_pc = *call_pc;
@@ -468,6 +489,28 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                     },
                 ),
                 Inst::Math { op, dst, src } => set(*dst, math(*op, get(*src))),
+                Inst::Trap { cond, code } => {
+                    if get(*cond).i() != 0 {
+                        fail!(*code);
+                    }
+                }
+                Inst::SLen { dst, table, index, layout } | Inst::SByte { dst, table, index, layout, .. } => {
+                    // SAFETY: the test keeps the string objects alive while code runs.
+                    let (p, n) = unsafe {
+                        let s = ctx.strs[*table as usize].add(*index as usize * layout.stride as usize);
+                        (*(s.add(layout.ptr as usize) as *const *const u8), *(s.add(layout.len as usize) as *const u64))
+                    };
+                    if let Inst::SByte { idx, .. } = inst {
+                        let k = get(*idx).i().wrapping_sub(1) as u64;
+                        if k >= n {
+                            fail!(5);
+                        }
+                        // SAFETY: below the length.
+                        set(*dst, V::I(i64::from(unsafe { *p.add(k as usize) })));
+                    } else {
+                        set(*dst, V::I(n as i64));
+                    }
+                }
                 Inst::VmOp { op, .. } => {
                     // SAFETY: validated non-zero callback with the documented signature.
                     let cb: VmOpFn = unsafe { core::mem::transmute::<usize, VmOpFn>(m.vm_op) };

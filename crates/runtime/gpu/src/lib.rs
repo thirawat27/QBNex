@@ -53,8 +53,19 @@ impl std::fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
-fn instance() -> wgpu::Instance {
-    wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() })
+fn instance(backends: wgpu::Backends) -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() })
+}
+
+/// The graphics interfaces to look for an adapter in, in order. Opening one loads the
+/// drivers of every GPU in the machine, so Windows asks for its own first and for Vulkan
+/// only when that has none; elsewhere there is one. `WGPU_BACKEND` overrides.
+fn backends() -> Vec<wgpu::Backends> {
+    match wgpu::Backends::from_env() {
+        Some(b) => vec![b],
+        None if cfg!(windows) => vec![wgpu::Backends::DX12, wgpu::Backends::PRIMARY],
+        None => vec![wgpu::Backends::PRIMARY],
+    }
 }
 
 /// `QB_GPU_FALLBACK=1`: use the software adapter only.
@@ -73,22 +84,20 @@ fn shared() -> Option<(wgpu::Instance, wgpu::Adapter)> {
     static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, wgpu::Adapter)>> = std::sync::OnceLock::new();
     SHARED
         .get_or_init(|| {
-            let instance = instance();
-            let pick = |fallback: bool| {
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            let pick = |backends: wgpu::Backends, fallback: bool| {
+                let instance = instance(backends);
+                let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::default(),
                     force_fallback_adapter: fallback,
                     compatible_surface: None,
                     apply_limit_buckets: false,
                 }))
-                .ok()
+                .ok()?;
+                Some((instance, adapter))
             };
-            let adapter = if fallback_forced() {
-                pick(true)
-            } else {
-                pick(false).or_else(|| pick(true))
-            }?;
-            Some((instance, adapter))
+            let all = backends();
+            let find = |fallback: bool| all.iter().find_map(|&b| pick(b, fallback));
+            if fallback_forced() { find(true) } else { find(false).or_else(|| find(true)) }
         })
         .clone()
 }
@@ -101,10 +110,15 @@ fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue, Arc<Ato
     let desc = wgpu::DeviceDescriptor {
         label: Some("qb-gpu"),
         required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        required_limits: wgpu::Limits {
+            // Direct3D keeps a table of this many entries from the start, 32 bytes each; the
+            // default of a million is 32 MB. One texture or buffer in use takes one.
+            max_non_sampler_bindings: 1 << 16,
+            ..wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
+        },
         // The default takes hundreds of megabytes at once, which a window of widgets never
         // uses: start small, and let a program with many textures grow to the same blocks.
-        memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 8 << 20..256 << 20 },
+        memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 2 << 20..256 << 20 },
         ..Default::default()
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&desc)).map_err(|e| GpuError(e.to_string()))?;
@@ -213,7 +227,8 @@ impl Gpu {
             width: fit_size(size.width, size.height, gpu.max_texture_size()).0,
             height: fit_size(size.width, size.height, gpu.max_texture_size()).1,
             present_mode: wgpu::PresentMode::AutoVsync,
-            desired_maximum_frame_latency: 2,
+            // (one frame ahead: another needs one more picture of the window in video memory)
+            desired_maximum_frame_latency: 1,
             alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
             color_space: Default::default(),

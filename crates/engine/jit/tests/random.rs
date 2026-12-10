@@ -95,6 +95,9 @@ fn gen_program(seed: u64) -> Module {
             0..=3 => {
                 let ops: &[BinOp] = if t.is_float() {
                     &[BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::FDiv, BinOp::Pow]
+                } else if t == Ty::I64 && r.below(2) == 0 {
+                    // the operations only 64-bit slots have
+                    &[BinOp::UDiv, BinOp::UMod, BinOp::Shl, BinOp::Shr, BinOp::UShr]
                 } else {
                     &[
                         BinOp::Add,
@@ -112,7 +115,10 @@ fn gen_program(seed: u64) -> Module {
             4 => {
                 let dt = r.pick(&[Ty::I16, Ty::I32, Ty::I64]);
                 let dst = r.pick(&slots(dt, &by_ty));
-                let cc = r.pick(&[Cc::Eq, Cc::Ne, Cc::Lt, Cc::Le, Cc::Gt, Cc::Ge]);
+                let mut cc = r.pick(&[Cc::Eq, Cc::Ne, Cc::Lt, Cc::Le, Cc::Gt, Cc::Ge]);
+                if t == Ty::I64 && r.below(2) == 0 {
+                    cc = r.pick(&[Cc::ULt, Cc::ULe, Cc::UGt, Cc::UGe]);
+                }
                 f.i(Inst::Cmp { cc, dst, a, b });
             }
             5 | 6 => {
@@ -123,9 +129,12 @@ fn gen_program(seed: u64) -> Module {
             7 => {
                 // each math operation takes one slot type
                 match t {
-                    Ty::F64 => f.i(Inst::Math { op: MathOp::RoundF32, dst: d, src: a }),
+                    Ty::F64 => {
+                        let op = r.pick(&[MathOp::RoundF32, MathOp::Floor, MathOp::Trunc, MathOp::Abs]);
+                        f.i(Inst::Math { op, dst: d, src: a });
+                    }
                     Ty::I64 => {
-                        let op = r.pick(&[MathOp::Wrap16, MathOp::Wrap32]);
+                        let op = r.pick(&[MathOp::Wrap16, MathOp::Wrap32, MathOp::Clamp255, MathOp::Clz]);
                         f.i(Inst::Math { op, dst: d, src: a });
                     }
                     _ => f.i(Inst::Neg { dst: d, src: a }),
