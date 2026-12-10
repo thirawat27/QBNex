@@ -22,6 +22,10 @@ CONST ASC_LEFTSQUAREBRACKET = 91
 CONST ASC_RIGHTSQUAREBRACKET = 93
 CONST ASC_QUESTIONMARK = 63
 
+'the longest name of a variable, SUB, TYPE... (QBasic and QB64 stop at 40). The variables of
+'a library module have nine characters more as the compiler reads them (QBNexLib_, imports.bas)
+CONST NAME_MAX = 100
+
 DIM SHARED CHR_QUOTE AS STRING: CHR_QUOTE = CHR$(34)
 DIM SHARED CHR_TAB AS STRING: CHR_TAB = CHR$(9)
 DIM SHARED CRLF AS STRING: CRLF = CHR$(13) + CHR$(10) 'carriage return+line feed

@@ -12,7 +12,8 @@
 //!   name: the system runtime, the program itself and the system libraries a
 //!   QB64 program links (kernel32, user32, gdi32, ... / libc, libm);
 //! - [`call`] calls any function pointer with a [`Signature`] of QB types on
-//!   Win64, `SysV` x86-64 and `AArch64` (AAPCS64, including Apple's variant).
+//!   Win64, `SysV` x86-64 and `AArch64` (AAPCS64, including Apple's variant);
+//!   [`CallPlan`] is the same for a call site that runs many times.
 //!
 //! `DECLARE LIBRARY "name"` where QB64 would find a header (`name.h` /
 //! `name.hpp`) is rejected by the BASIC compiler (`compiler/qbnex.bas`, a
@@ -285,6 +286,65 @@ fn ret_value(ty: Ty, gpr: u64, fpr: u128) -> Value {
     if ty.is_float() { decode(ty, m, fpr) } else { decode(ty, m, u128::from(gpr)) }
 }
 
+/// Stack argument words a call keeps in its own frame; a call with more of them (over
+/// twenty arguments) allocates.
+const STACK_WORDS: usize = 24;
+
+/// A [`Signature`] worked out for this machine: which register or stack word each
+/// argument goes to. Made once for a call site, then used for every call from it
+/// ([`CallPlan::call`]), which allocates nothing.
+#[derive(Clone, Debug)]
+pub struct CallPlan {
+    args: Box<[(Ty, abi::Mty, abi::Loc)]>,
+    stack_words: usize,
+    nfpr: u64,
+    ret: Ty,
+}
+
+impl CallPlan {
+    #[must_use]
+    pub fn new(sig: &Signature) -> CallPlan {
+        let variadic_from = sig.variadic_from.unwrap_or(usize::MAX);
+        let tys: Vec<Ty> = sig.args.iter().enumerate().map(|(i, &ty)| if i >= variadic_from { ty.promoted() } else { ty }).collect();
+        let classes: Vec<abi::Mty> = tys.iter().map(|&ty| abi::mty(abi::NATIVE, ty)).collect();
+        let (locs, bytes, nfpr) = abi::locations(abi::NATIVE, &classes, variadic_from);
+        let args = tys.into_iter().zip(classes).zip(locs).map(|((ty, m), loc)| (ty, m, loc)).collect();
+        CallPlan { args, stack_words: bytes.div_ceil(8), nfpr, ret: sig.ret }
+    }
+
+    /// Calls `func` with `args`; see [`call`].
+    ///
+    /// # Errors
+    /// As [`call`].
+    ///
+    /// # Safety
+    /// As [`call`], for the signature this plan was made from.
+    pub unsafe fn call(&self, func: *const c_void, args: &[Value]) -> Result<Value, CallError> {
+        if func.is_null() {
+            return Err(CallError::NullFunction);
+        }
+        if args.len() != self.args.len() {
+            return Err(CallError::ArgCount { expected: self.args.len(), got: args.len() });
+        }
+        let (mut gpr, mut fpr) = ([0u64; 8], [0u128; 8]);
+        let mut own = [0u64; STACK_WORDS];
+        let mut many = Vec::new();
+        let stack = match own.get_mut(..self.stack_words) {
+            Some(s) => s,
+            None => {
+                many.resize(self.stack_words, 0);
+                many.as_mut_slice()
+            }
+        };
+        for (i, (&(ty, m, loc), &v)) in self.args.iter().zip(args).enumerate() {
+            abi::place(loc, encode(ty, m, v, i)?, &mut gpr, &mut fpr, stack);
+        }
+        // SAFETY: forwarded caller contract.
+        let (gpr, fpr) = unsafe { abi::invoke(func, gpr, fpr, stack, self.nfpr, abi::mty(abi::NATIVE, self.ret)) };
+        Ok(ret_value(self.ret, gpr, fpr))
+    }
+}
+
 /// Calls `func` with `args` as described by `sig`.
 ///
 /// The arguments of the variadic part of `sig` get the C default promotions
@@ -298,22 +358,8 @@ fn ret_value(ty: Ty, gpr: u64, fpr: u128) -> Value {
 /// `func` must point to a function with exactly this signature, and every
 /// pointer argument must be valid for what the function does with it.
 pub unsafe fn call(func: *const c_void, sig: &Signature, args: &[Value]) -> Result<Value, CallError> {
-    if func.is_null() {
-        return Err(CallError::NullFunction);
-    }
-    if args.len() != sig.args.len() {
-        return Err(CallError::ArgCount { expected: sig.args.len(), got: args.len() });
-    }
-    let variadic_from = sig.variadic_from.unwrap_or(usize::MAX);
-    let mut slots = Vec::with_capacity(args.len());
-    for (i, (&ty, &v)) in sig.args.iter().zip(args).enumerate() {
-        let ty = if i >= variadic_from { ty.promoted() } else { ty };
-        let m = abi::mty(abi::NATIVE, ty);
-        slots.push((m, encode(ty, m, v, i)?));
-    }
     // SAFETY: forwarded caller contract.
-    let (gpr, fpr) = unsafe { abi::invoke(func, &slots, variadic_from, abi::mty(abi::NATIVE, sig.ret)) };
-    Ok(ret_value(sig.ret, gpr, fpr))
+    unsafe { CallPlan::new(sig).call(func, args) }
 }
 
 #[cfg(test)]

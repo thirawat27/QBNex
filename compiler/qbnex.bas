@@ -600,7 +600,7 @@ FUNCTION getpid& ()
         Dependency AS INTEGER
         internal_subfunc AS INTEGER
 
-        callname AS STRING * 256
+        callname AS STRING * 640 'holds the name of its procedure and its own
         ccall AS INTEGER
         overloaded AS _BYTE
         args AS INTEGER
@@ -734,7 +734,7 @@ DIM SHARED stdlibHoisted AS STRING, stdlibHeadFile AS STRING, stdlibBodyFile AS 
 DIM SHARED stdlibImportOrigins AS STRING, stdlibOriginNow AS STRING 'imports.bas: the $IMPORT line that brought each hoisted module in
 'imports.bas: the library's parameters and local variables read as QBNexLib_<name> (StdLib_HideLocals$)
 DIM SHARED stdlibHideLastFile AS STRING, stdlibHideLastIs AS INTEGER, stdlibHideScanned AS STRING, stdlibHideProcs AS STRING
-DIM SHARED stdlibHideAtFile AS STRING, stdlibHideAtFrom AS LONG, stdlibHideAtTo AS LONG, stdlibHideAtNames AS STRING
+DIM SHARED stdlibHideAtFile AS STRING, stdlibHideAtFrom AS LONG, stdlibHideAtTo AS LONG, stdlibHideAtNames AS STRING, stdlibHideAtNext AS LONG, incChainKey AS STRING, incChainText AS STRING
 DIM SHARED stdlibReservedHit AS STRING, stdlibGlobalNames AS STRING
 'installed packages (imports.bas): the ones the program imports (@name<TAB>version@...), the
 'ones it can import (name<TAB>version lines, worked out once a pass) and the qbnex.lock used
@@ -1512,6 +1512,20 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                             EnsureInvalidLineCapacity linenumber
                             InValidLine(linenumber) = -1
                             GOTO finishedlinepp 'we don't check for anything inside lines that we've marked for skipping
+                        END IF
+
+                        'OPTION _EXPLICIT starts the compile again with it set: at once, not after the
+                        'prepass of the whole program (the main pass still checks the statement)
+                        IF LEFT$(temp$, 7) = "OPTION " THEN
+                            e$ = LTRIM$(MID$(temp$, 8))
+                            IF e$ = "_EXPLICIT" AND optionexplicit = 0 AND opex_recompileAttempts = 0 THEN
+                                opex_desiredState = -1: opex_recompileAttempts = 1
+                                GOTO do_recompile
+                            END IF
+                            IF e$ = "_EXPLICITARRAY" AND optionexplicitarray = 0 AND opexarray_recompileAttempts = 0 THEN
+                                opexarray_desiredState = -1: opexarray_recompileAttempts = 1
+                                GOTO do_recompile
+                            END IF
                         END IF
 
                         directiveResult = HandlePrepassMetaDirective%(temp$)
@@ -9297,6 +9311,11 @@ FOR i = 1 TO idn
 
                             unresolved = unresolved + 1
                             sflistn = sflistn + 1
+                            IF sflistn > UBOUND(sfidlist) THEN
+                                REDIM _PRESERVE sfidlist(sflistn * 2) AS LONG
+                                REDIM _PRESERVE sfarglist(sflistn * 2) AS INTEGER
+                                REDIM _PRESERVE sfelelist(sflistn * 2) AS INTEGER
+                            END IF
                             sfidlist(sflistn) = i
                             sfarglist(sflistn) = i2
                             sfelelist(sflistn) = nelereq '0 means still unknown
@@ -9309,7 +9328,22 @@ FOR i = 1 TO idn
 NEXT
 
 'is recompilation required to resolve this?
+'The program's code is the same whether or not the number of dimensions of an array
+'parameter is known: another pass only finds a procedure that uses its parameter with
+'another number of dimensions than it is given, to report it at its line. So it is worth
+'one only when a call told a number the procedure did not find out itself. Every
+'procedure with an array parameter that the program does not call (most of a package)
+'used to cost a whole second pass.
+learned = 0
 IF unresolved > 0 THEN
+    FOR i = 1 TO idn
+        IF ids(i).sfid > 0 AND ids(i).sfarg > 0 AND ids(i).arraytype <> 0 THEN
+            nelereq = ASC(ids(ids(i).sfid).nelereq, ids(i).sfarg)
+            IF nelereq <> 0 AND nelereq <> arrayelementslist(i) AND nelereq <> ASC(ids(ids(i).sfid).nele, ids(i).sfarg) THEN learned = -1: EXIT FOR
+        END IF
+    NEXT
+END IF
+IF learned THEN
     IF lastunresolved = -1 THEN
         'first pass
         recompile = 1
@@ -10607,10 +10641,10 @@ FUNCTION validname (a$)
     '1) '_1' is invalid because it has no alphabet letters
     '2) 'A_' is invalid because it has a trailing _
     '3) '_1A' is invalid because it contains a number before the first alphabet letter
-    '4) names cannot be longer than 40 characters
+    '4) names cannot be longer than NAME_MAX characters
     l = LEN(a$)
 
-    IF l = 0 OR l > 40 THEN
+    IF l = 0 OR l > NAME_MAX THEN
         IF l = 0 THEN EXIT FUNCTION
         'Note: variable names with periods need to be obfuscated, and this affects their length
         i = INSTR(a$, fix046$)
@@ -10618,8 +10652,10 @@ FUNCTION validname (a$)
             l = l - LEN(fix046$) + 1
             i = INSTR(i + 1, a$, fix046$)
         LOOP
-        IF l > 40 THEN EXIT FUNCTION
+        IF UCASE$(LEFT$(a$, 9)) = "QBNEXLIB_" THEN l = l - 9 'a library module's own variable
+        IF l > NAME_MAX THEN EXIT FUNCTION
         l = LEN(a$)
+        IF l > 250 THEN EXIT FUNCTION 'the names kept for it (idstruct) have 256
     END IF
 
     'QBNexLib_ names are the standard library's own variables (imports.bas)

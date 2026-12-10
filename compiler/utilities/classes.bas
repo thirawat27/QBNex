@@ -1003,7 +1003,7 @@ SUB ClassSyntax_ClearRegistry
     DIM i AS LONG
 
     classSyntaxRegistryCount = 0
-    FOR i = 1 TO 256
+    FOR i = 1 TO UBOUND(classSyntaxRegistryName)
         classSyntaxRegistryName(i) = ""
         classSyntaxRegistryBase(i) = ""
         classSyntaxRegistryOwnFields(i) = ""
@@ -1107,9 +1107,14 @@ SUB ClassSyntax_RegisterCurrentClass
     classIndex = ClassSyntax_FindRegistryClass&(classSyntaxClassName$)
     IF classIndex = 0 THEN
         classSyntaxRegistryCount = classSyntaxRegistryCount + 1
-        IF classSyntaxRegistryCount > 256 THEN
-            Give_Error "Maximum CLASS limit exceeded"
-            EXIT SUB
+        IF classSyntaxRegistryCount > UBOUND(classSyntaxRegistryName) THEN
+            classIndex = 2 * classSyntaxRegistryCount
+            REDIM _PRESERVE classSyntaxRegistryName(1 TO classIndex) AS STRING
+            REDIM _PRESERVE classSyntaxRegistryBase(1 TO classIndex) AS STRING
+            REDIM _PRESERVE classSyntaxRegistryOwnFields(1 TO classIndex) AS STRING
+            REDIM _PRESERVE classSyntaxRegistryFlatFields(1 TO classIndex) AS STRING
+            REDIM _PRESERVE classSyntaxRegistryMethods(1 TO classIndex) AS STRING
+            REDIM _PRESERVE classSyntaxRegistryHeaders(1 TO classIndex) AS STRING
         END IF
         classIndex = classSyntaxRegistryCount
     END IF

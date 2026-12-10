@@ -41,6 +41,7 @@ explained, with its tests, in
 - The millisecond clock is 64-bit everywhere (QB64 on Windows wrapped after 24.8 days).
 - `_CLIPBOARD$` and `_CLIPBOARDIMAGE` work on Linux and macOS too (UTF-8 clipboard: non-UTF-8 bytes become U+FFFD there).
 - `_OPENCLIENT` tries every IPv4 address of a host on every OS.
+- Names may have up to 100 characters (QB64 and QBasic stop at 40), and the number of `CLASS`es is not limited.
 - CP437 source files compile.
 - Compiler fixes: `CALL ABSOLUTE` wrappers, `PLAY ON/OFF/STOP` and `ON PLAY(n) GOSUB` compile and the PLAY event is raised, relational operators inside PRINT.
 - `PLAY "Nn"` plays the QBasic note (N0 is a rest), `PLAY(n)` counts notes, `SOUND f, 0` stops the sound, `PLAY "X" + VARPTR$(s$)` works, and `_SNDOPEN` with "VOL" or "SYNC" keeps `_MEMSOUND` working.

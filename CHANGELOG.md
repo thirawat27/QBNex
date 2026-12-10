@@ -9,10 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Names of variables, procedures and types may have up to 100 characters, where they stopped at 40. A program may have any number of `CLASS`es (256 before) and any number of array parameters (a program with about a thousand that it did not call stopped the compiler).
 - The GPU draws hardware images. `LINE`, `PSET`, `CIRCLE` and `_PUTIMAGE` on an image made with `_NEWIMAGE(w, h, 33)` or `_COPYIMAGE(image, 33)` are collected and drawn by the graphics card at `_DISPLAY`, once the image is put on a screen that is a hardware image too. A frame equal to the last one is not drawn again. Reading such an image, or drawing on it in another way (`POINT`, `PRINT`, `PAINT`, `_MEMIMAGE`), gives what it always gave. Without a GPU the processor draws the same picture. `_NEWIMAGE` did not take mode 33 before.
 
 ### Changed
 
+- A program that imports a package compiles in about half the time: one with `formkit` in 1.4 seconds instead of 3.2, one with `ai` in 0.5 instead of 1.0. The compiler went through the whole program a second time for every package that has a procedure with an array parameter the program does not call, and once more for `OPTION _EXPLICIT`; it also searched a long list for every line of a package. The code it makes is the same.
+- A call to a library function (`DECLARE LIBRARY`), which is what `dataframe` and `mlkit` are made of, is two to four times faster, and no longer takes a loop out of native code.
+- A window that the GPU draws starts with small blocks of graphics memory and takes more when it needs them.
 - `qbit --help` lists whole commands to type (`qbit self check`, `qbit install <name>`), grouped by what they are for, one to a line. It had `self update | check`, which read as if `qbit check` were a command. The commands of the registry's bot are in `qbit registry --help` only.
 
 ### Fixed

@@ -1718,7 +1718,7 @@ i = i + n2
 
 '----(variable/name)extensions----
 extcheck:
-IF n2 > 40 THEN Give_Error "Identifier longer than 40 character limit": EXIT FUNCTION
+IF n2 > NAME_MAX + 9 THEN Give_Error "Identifier longer than" + STR$(NAME_MAX) + " character limit": EXIT FUNCTION
 c3 = ASC(a$, i)
 m = 0
 IF c3 = 126 THEN '"~"

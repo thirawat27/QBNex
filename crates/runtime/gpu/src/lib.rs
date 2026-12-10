@@ -102,6 +102,9 @@ fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue, Arc<Ato
         label: Some("qb-gpu"),
         required_features: wgpu::Features::empty(),
         required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        // The default takes hundreds of megabytes at once, which a window of widgets never
+        // uses: start small, and let a program with many textures grow to the same blocks.
+        memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 8 << 20..256 << 20 },
         ..Default::default()
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&desc)).map_err(|e| GpuError(e.to_string()))?;

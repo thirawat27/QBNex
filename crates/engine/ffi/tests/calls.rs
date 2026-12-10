@@ -5,7 +5,7 @@
 
 #![allow(clippy::pedantic)] // test code: casts and short names on purpose
 
-use qb_ffi::{Library, Signature, Ty, Value, call, find_default_symbol};
+use qb_ffi::{CallPlan, Library, Signature, Ty, Value, call, find_default_symbol};
 use std::ffi::c_void;
 
 fn sig(args: &[Ty], ret: Ty) -> Signature {
@@ -97,6 +97,33 @@ fn arguments_spill_to_the_stack_in_order() {
     let ints: i64 = (1..=10).map(|k| k * k * 11).sum();
     let fl: f64 = (1..=10).map(|k| (k * k) as f64 * 0.5).sum();
     assert_eq!(r, Value::I(ints * 1000 + fl as i64));
+}
+
+/// More stack words than a call keeps in its own frame, through one plan used twice.
+#[test]
+fn a_plan_is_used_again_and_takes_any_number_of_arguments() {
+    type L = i64;
+    #[allow(clippy::too_many_arguments)]
+    #[rustfmt::skip]
+    extern "C" fn digits(
+        a: L, b: L, c: L, d: L, e: L, f: L, g: L, h: L, i: L, j: L, k: L, l: L, m: L, n: L, o: L, p: L, q: L, r: L, s: L, t: L,
+        a2: L, b2: L, c2: L, d2: L, e2: L, f2: L, g2: L, h2: L, i2: L, j2: L, k2: L, l2: L, m2: L, n2: L, o2: L, p2: L, q2: L, r2: L, s2: L, t2: L,
+    ) -> L {
+        let all = [
+            a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2, m2, n2, o2,
+            p2, q2, r2, s2, t2,
+        ];
+        all.iter().zip(1..).map(|(v, at)| v * at).sum()
+    }
+    let plan = CallPlan::new(&sig(&[Ty::I64; 40], Ty::I64));
+    for step in [1i64, -3] {
+        let args: Vec<Value> = (1..=40).map(|k| Value::I(k * step)).collect();
+        let want: i64 = (1..=40).map(|k| k * k * step).sum();
+        // SAFETY: `digits` has the signature of the plan
+        assert_eq!(unsafe { plan.call(ptr(digits as *const ()), &args) }.unwrap(), Value::I(want));
+    }
+    // SAFETY: the call is refused before anything runs
+    assert!(unsafe { plan.call(ptr(digits as *const ()), &[]) }.is_err());
 }
 
 #[test]

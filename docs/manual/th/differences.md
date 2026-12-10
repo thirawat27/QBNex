@@ -40,6 +40,7 @@ QBNex เริ่มต้นจาก QB64 โปรแกรมเดิม�
 - นาฬิกามิลลิวินาทีเป็น 64-bit ทุกระบบ (QB64 บน Windows วนกลับเมื่อครบ 24.8 วัน)
 - `_CLIPBOARD$` และ `_CLIPBOARDIMAGE` ใช้บน Linux และ macOS ได้ด้วย (clipboard เป็น UTF-8 ไบต์ที่ไม่ใช่ UTF-8 จะกลายเป็น U+FFFD)
 - `_OPENCLIENT` ลองทุกที่อยู่ IPv4 ของ host บนทุกระบบ
+- ชื่อยาวได้ถึง 100 ตัวอักษร (QB64 และ QBasic ได้ 40) และไม่จำกัดจำนวน `CLASS`
 - ไฟล์ source แบบ CP437 คอมไพล์ได้
 - แก้คอมไพเลอร์: wrapper ของ `CALL ABSOLUTE`, `PLAY ON/OFF/STOP` และ `ON PLAY(n) GOSUB` คอมไพล์ได้และ event ของ PLAY ทำงาน, ตัวดำเนินการเปรียบเทียบใน PRINT
 - `PLAY "Nn"` เล่นโน้ตตาม QBasic (N0 คือช่วงเงียบ), `PLAY(n)` นับเป็นจำนวนโน้ต, `SOUND f, 0` หยุดเสียงที่เล่นอยู่, `PLAY "X" + VARPTR$(s$)` ใช้ได้ และ `_SNDOPEN` ที่ใส่ "VOL" หรือ "SYNC" ยังใช้ `_MEMSOUND` ได้

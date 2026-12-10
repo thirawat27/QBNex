@@ -47,6 +47,7 @@ const _: () = {
 };
 
 /// Register/stack layout of one call, before it runs.
+#[cfg(test)]
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Layout {
     pub gpr: [u64; 8],
@@ -224,24 +225,37 @@ pub(crate) fn locations(abi: Abi, tys: &[Mty], variadic_from: usize) -> (Vec<Loc
     (locs, so, nfpr)
 }
 
+/// Puts the value image `v` (see [`crate::encode`]) of one argument at `loc`. The words
+/// of `stack` start at zero; an argument never crosses a word unless it fills two
+/// ([`locations`] aligns each one to its size).
+pub(crate) fn place(loc: Loc, v: u128, gpr: &mut [u64; 8], fpr: &mut [u128; 8], stack: &mut [u64]) {
+    match loc {
+        Loc::Gpr(i) => gpr[i] = v as u64,
+        Loc::Fpr(i) => fpr[i] = v,
+        Loc::Both(i) => {
+            gpr[i] = v as u64;
+            fpr[i] = v;
+        }
+        Loc::Stack { off, size: 16 } => {
+            stack[off / 8] = v as u64;
+            stack[off / 8 + 1] = (v >> 64) as u64;
+        }
+        Loc::Stack { off, size } => {
+            let bits = (v as u64) & (u64::MAX >> (64 - 8 * size));
+            stack[off / 8] |= bits << (off % 8 * 8);
+        }
+    }
+}
+
 /// Places the arguments (class and value image, see [`crate::encode`]) for `abi`.
+#[cfg(test)]
 pub(crate) fn layout(abi: Abi, args: &[(Mty, u128)], variadic_from: usize) -> Layout {
     let tys: Vec<Mty> = args.iter().map(|a| a.0).collect();
     let (locs, nbytes, nfpr) = locations(abi, &tys, variadic_from);
-    let mut l = Layout { nfpr, ..Layout::default() };
-    let mut bytes = vec![0u8; (nbytes + 7) & !7];
-    for (loc, &(_, v)) in locs.iter().zip(args) {
-        match *loc {
-            Loc::Gpr(i) => l.gpr[i] = v as u64,
-            Loc::Fpr(i) => l.fpr[i] = v,
-            Loc::Both(i) => {
-                l.gpr[i] = v as u64;
-                l.fpr[i] = v;
-            }
-            Loc::Stack { off, size } => bytes[off..off + size].copy_from_slice(&v.to_le_bytes()[..size]),
-        }
+    let mut l = Layout { nfpr, stack: vec![0; nbytes.div_ceil(8)], ..Layout::default() };
+    for (&loc, &(_, v)) in locs.iter().zip(args) {
+        place(loc, v, &mut l.gpr, &mut l.fpr, &mut l.stack);
     }
-    l.stack = bytes.chunks_exact(8).map(|c| u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).collect();
     l
 }
 
@@ -308,19 +322,18 @@ pub(crate) fn quad_to_f80(q: u128) -> F80 {
 ///
 /// # Safety
 /// See [`crate::call`].
-pub(crate) unsafe fn invoke(func: *const c_void, args: &[(Mty, u128)], variadic_from: usize, ret: Mty) -> (u64, u128) {
-    let l = layout(NATIVE, args, variadic_from);
+pub(crate) unsafe fn invoke(func: *const c_void, gpr: [u64; 8], fpr: [u128; 8], stack: &[u64], nfpr: u64, ret: Mty) -> (u64, u128) {
     let mut f = Frame {
         func: func as usize,
-        gpr: l.gpr,
-        stack: l.stack.as_ptr(),
-        nstack: l.stack.len(),
-        nfpr: l.nfpr,
+        gpr,
+        stack: stack.as_ptr(),
+        nstack: stack.len(),
+        nfpr,
         ret_gpr: 0,
         ret_gpr2: 0,
         ret_x87: u64::from(ret == Mty::X87),
         _pad: 0,
-        fpr: l.fpr,
+        fpr,
         ret_fpr: 0,
     };
     // SAFETY: the frame is fully initialised; the thunk follows the platform

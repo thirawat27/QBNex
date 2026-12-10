@@ -239,6 +239,7 @@ fn vm_safe(ins: &Ins) -> bool {
             | Raise { .. }
             | Un { .. }
             | Call { .. }
+            | XCall { .. }
             | Rt { .. }
     )
 }
@@ -316,6 +317,21 @@ fn frame_regs(m: &bc::Module, ins: &Ins, n: u32, is_main: bool) -> Vec<u32> {
         }
         if let (Some(d), Some((bc::Slot::N(_), t))) = (c.dest, m.funcs[*f as usize].ret) {
             (d..d + width(t)).for_each(&mut add);
+        }
+    }
+    if let Ins::XCall { c } = ins {
+        let c = &m.xcalls[*c as usize];
+        let wide = |t: bc::XTy| if t == bc::XTy::F80 { 2 } else { 1 };
+        for (&r, &t) in c.args.iter().zip(&c.tys) {
+            if t != bc::XTy::Str {
+                (r..r + wide(t)).for_each(&mut add);
+            }
+        }
+        let ret = m.xfns[c.f as usize].ret;
+        if let Some(d) = c.dest
+            && ret != bc::XTy::Str
+        {
+            (d..d + wide(ret)).for_each(&mut add);
         }
     }
     ins.operands(&mut |o| match o {

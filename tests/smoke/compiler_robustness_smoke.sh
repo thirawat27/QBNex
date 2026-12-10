@@ -44,10 +44,13 @@ bad const_overflow 'Overflow' 'const_overflow.bas(2)'
 bad const_overflow_unsigned 'Overflow' 'const_overflow_unsigned.bas(3)'
 bad ifdef_too_deep 'Too many nested $IF blocks' 'ifdef_too_deep.bas(257)'
 bad put_number 'Expected variable name/array element' 'put_number.bas(2)'
+bad array_dims_mismatch 'Cannot change the number of elements an array has' 'array_dims_mismatch.bas(6)'
+bad array_dims_chain 'Cannot change the number of elements an array has' 'array_dims_chain.bas(8)'
 good ifdef_valid
 good ifdef_block_branches
 good deep_parens_ok
 good long_expr
+good many_of_each
 rm -rf "$tmp"
 [ "$failed" -eq 0 ] || exit 1
 echo "[PASS] compiler robustness smoke"

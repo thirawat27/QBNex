@@ -611,6 +611,8 @@ pub struct Vm<'m, 'o> {
     poll_thread: bool,
     /// DECLARE LIBRARY: resolved function addresses (per `Module::xfns`) and loaded libraries
     xptrs: Vec<usize>,
+    /// how each DECLARE LIBRARY call site passes its arguments (per `Module::xcalls`), worked out at its first call
+    xplans: Vec<Option<std::rc::Rc<qb_ffi::CallPlan>>>,
     /// (library spec, the library or why it could not be opened): each opened once.
     /// The reason is `None` once it has been reported.
     xlibs: Vec<(String, Result<qb_ffi::Library, Option<String>>)>,
@@ -824,6 +826,7 @@ impl<'m, 'o> Vm<'m, 'o> {
             strig_slots: Vec::new(),
             poll_thread: false,
             xptrs: vec![0; m.xfns.len()],
+            xplans: vec![None; m.xcalls.len()],
             xlibs: Vec::new(),
             cb: callback::State::new(m.xcbs.len()),
             data_ptr: 0,
@@ -3161,10 +3164,19 @@ impl<'m, 'o> Vm<'m, 'o> {
                         fail!(270);
                     }
                     let fp = tryc!(self.xresolve(xc.f as usize));
-                    let mut vals = Vec::with_capacity(xc.args.len());
-                    for (&r, &t) in xc.args.iter().zip(&xc.tys) {
+                    // the arguments stay on this stack: a call allocates nothing
+                    let mut few = [qb_ffi::Value::Void; 12];
+                    let mut many = Vec::new();
+                    let vals = match few.get_mut(..xc.args.len()) {
+                        Some(v) => v,
+                        None => {
+                            many.resize(xc.args.len(), qb_ffi::Value::Void);
+                            many.as_mut_slice()
+                        }
+                    };
+                    for ((&r, &t), val) in xc.args.iter().zip(&xc.tys).zip(vals.iter_mut()) {
                         use crate::bytecode::XTy as T;
-                        vals.push(match t {
+                        *val = match t {
                             T::Str => {
                                 // an empty string still points at readable memory (a zero
                                 // byte), not the dangling pointer of an empty Vec
@@ -3179,18 +3191,24 @@ impl<'m, 'o> Vm<'m, 'o> {
                             T::Ptr => qb_ffi::Value::Ptr(r!(r) as usize),
                             T::U8 | T::U16 | T::U32 | T::U64 => qb_ffi::Value::U(r!(r)),
                             _ => qb_ffi::Value::I(ri!(r)),
-                        });
+                        };
                     }
-                    let tys = xc.tys.iter().map(|&t| xty(t)).collect();
-                    let sig = if xf.variadic {
-                        qb_ffi::Signature::variadic(tys, xty(xf.ret), xf.args.len())
-                    } else {
-                        qb_ffi::Signature::new(tys, xty(xf.ret))
+                    let plan = match &self.xplans[c as usize] {
+                        Some(p) => p.clone(),
+                        None => {
+                            let tys = xc.tys.iter().map(|&t| xty(t)).collect();
+                            let sig = if xf.variadic {
+                                qb_ffi::Signature::variadic(tys, xty(xf.ret), xf.args.len())
+                            } else {
+                                qb_ffi::Signature::new(tys, xty(xf.ret))
+                            };
+                            self.xplans[c as usize].insert(qb_ffi::CallPlan::new(&sig).into()).clone()
+                        }
                     };
                     // the library may call BASIC back (`_OFFSET(name)`) on this thread
                     let outer = callback::enter(self);
                     // SAFETY: the program declared this signature for the symbol (DECLARE LIBRARY)
-                    let v = unsafe { qb_ffi::call(fp as *const core::ffi::c_void, &sig, &vals) };
+                    let v = unsafe { plan.call(fp as *const core::ffi::c_void, vals) };
                     callback::leave(outer);
                     // a callback may have moved the register file
                     reload!();
@@ -3474,7 +3492,9 @@ extern "C" fn vm_op(ctx: *mut qb_jit::Ctx, frame: *mut u64, pc: u32) -> u32 {
     // the VM that entered native code (which holds no reference to itself meanwhile).
     let vm = unsafe { &mut *((*ctx).user as *mut Vm<'static, 'static>) };
     debug_assert_eq!(frame, vm.np());
-    let r = if matches!(vm.m.code[pc as usize], Ins::Call { .. }) {
+    let is_call = matches!(vm.m.code[pc as usize], Ins::Call { .. });
+    // (a library call may call BASIC procedures back, see `callback`)
+    let r = if is_call || matches!(vm.m.code[pc as usize], Ins::XCall { .. }) {
         // Hand the native GOSUB entries of this frame to the VM around the call.
         let (depth, view) = (vm.frames.len(), vm.view);
         // SAFETY: as above
@@ -3488,7 +3508,7 @@ extern "C" fn vm_op(ctx: *mut qb_jit::Ctx, frame: *mut u64, pc: u32) -> u32 {
         let moved: Vec<u32> = mine.into_iter().filter(|r| *r != crate::jit::GOSUB_VM_BELOW).collect();
         let count = moved.len();
         vm.gosub.extend(moved.into_iter().map(|ret| Gs { ev: -1, ret, depth, view }));
-        let r = vm.call_from_native(pc);
+        let r = if is_call { vm.call_from_native(pc) } else { vm.step_one(pc) };
         // Back to native: the same entries are on top again after a normal return.
         let n = vm.gosub.len();
         let k = vm.gosub.iter().rev().take(count).take_while(|g| g.depth == depth && g.view == view).count();

@@ -1007,17 +1007,23 @@ END FUNCTION
 'How an include chain names incname$(x): a generated import file by the $IMPORT in the
 'program that brought the next file in, else as QBNex's generated file, with its full path.
 FUNCTION IncludeChainName$ (x AS LONG)
-    DIM o AS STRING, modKey AS STRING
+    DIM o AS STRING, modKey AS STRING, k AS STRING
 
     IncludeChainName$ = incname$(x)
     IF StdLib_IsGeneratedFile%(incname$(x)) = 0 THEN EXIT FUNCTION
+    'asked for every line of an imported module: the same answer until the next file
+    k = MKL$(LEN(stdlibImportOrigins$)) + incname$(x)
+    IF x < inclevel THEN k = k + CHR$(0) + incname$(x + 1)
+    IF k = incChainKey$ THEN IncludeChainName$ = incChainText$: EXIT FUNCTION
     IF x < inclevel THEN o = StdLib_ImportOriginOf$(incname$(x + 1), modKey)
     IF LEN(o) THEN
         'no quotes: the first quoted name in a message is the one it is about
-        IncludeChainName$ = "the $IMPORT of module " + modKey + " in " + o
+        incChainText$ = "the $IMPORT of module " + modKey + " in " + o
     ELSE
-        IncludeChainName$ = "QBNex's generated file " + incname$(x)
+        incChainText$ = "QBNex's generated file " + incname$(x)
     END IF
+    incChainKey$ = k
+    IncludeChainName$ = incChainText$
 END FUNCTION
 
 '-------------------------------------------------------------------------------
@@ -1191,20 +1197,27 @@ FUNCTION StdLib_LocalsAt$ (f$, lineNo AS LONG)
         StdLib_LocalsAt$ = stdlibHideAtNames$
         EXIT FUNCTION
     END IF
+    'the records of a file are in line order: go on from the last one found, and remember
+    'the lines between two of them too (searching from the first record for each of those
+    'lines took a tenth of the compile of a program with a large package)
     fileKey = CHR$(0) + UCASE$(f$) + CHR$(1)
-    p = INSTR(stdlibHideProcs$, fileKey)
+    IF f$ = stdlibHideAtFile$ AND lineNo > stdlibHideAtTo THEN p = stdlibHideAtNext ELSE p = INSTR(stdlibHideProcs$, fileKey)
+    stdlibHideAtFile$ = f$: stdlibHideAtFrom = lineNo: stdlibHideAtTo = 2147483647
+    stdlibHideAtNames$ = "": stdlibHideAtNext = 0
     DO WHILE p
-        p = p + LEN(fileKey)
-        a = CVL(MID$(stdlibHideProcs$, p, 4))
-        b = CVL(MID$(stdlibHideProcs$, p + 4, 4))
-        q = INSTR(p + 8, stdlibHideProcs$, CHR$(2))
-        IF lineNo >= a AND lineNo <= b THEN
-            stdlibHideAtFile$ = f$: stdlibHideAtFrom = a: stdlibHideAtTo = b
-            stdlibHideAtNames$ = MID$(stdlibHideProcs$, p + 8, q - p - 8)
+        q = p + LEN(fileKey)
+        a = CVL(MID$(stdlibHideProcs$, q, 4))
+        IF lineNo < a THEN stdlibHideAtTo = a - 1: stdlibHideAtNext = p: EXIT FUNCTION
+        b = CVL(MID$(stdlibHideProcs$, q + 4, 4))
+        p = INSTR(q + 8, stdlibHideProcs$, CHR$(2))
+        IF lineNo <= b THEN
+            stdlibHideAtTo = b
+            stdlibHideAtNames$ = MID$(stdlibHideProcs$, q + 8, p - q - 8)
+            stdlibHideAtNext = INSTR(p, stdlibHideProcs$, fileKey)
             StdLib_LocalsAt$ = stdlibHideAtNames$
             EXIT FUNCTION
         END IF
-        p = INSTR(q, stdlibHideProcs$, fileKey)
+        p = INSTR(p, stdlibHideProcs$, fileKey)
     LOOP
 END FUNCTION
 

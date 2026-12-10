@@ -30,10 +30,13 @@ call :bad const_overflow "Overflow" "const_overflow.bas(2)"
 call :bad const_overflow_unsigned "Overflow" "const_overflow_unsigned.bas(3)"
 call :bad ifdef_too_deep "Too many nested $IF blocks" "ifdef_too_deep.bas(257)"
 call :bad put_number "Expected variable name/array element" "put_number.bas(2)"
+call :bad array_dims_mismatch "Cannot change the number of elements an array has" "array_dims_mismatch.bas(6)"
+call :bad array_dims_chain "Cannot change the number of elements an array has" "array_dims_chain.bas(8)"
 call :good ifdef_valid
 call :good ifdef_block_branches
 call :good deep_parens_ok
 call :good long_expr
+call :good many_of_each
 
 rd /s /q "%TMPDIR%" >nul 2>&1
 if "%FAILED%"=="1" exit /b 1
