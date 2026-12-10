@@ -251529,46 +251529,46 @@ local $~T11928 str
 local $~T11929 str
 local $~T11930 str
 line 10885
-incline 15 36
+incline 17 36
 line 10885
-incline 16 36
+incline 18 36
 addr %0 $_FUNC_IREXTTRUTH_STRING_E
 addr %1 $_FUNC_IREXTTRUTH_LONG_T
 call %2 FUNC_IREVAL %0 %1
 store.str $_FUNC_IREXTTRUTH_STRING_R %2
 line 10885
-incline 17 36
+incline 19 36
 load.str %3 $__STRING_IRT
 store.str $_FUNC_IREXTTRUTH_STRING_RT %3
 line 10885
-incline 18 36
+incline 20 36
 load.str %4 $_FUNC_IREXTTRUTH_STRING_RT
 const.str %5 x737472
 eq.str %6 %4 %5
 jz %6 ~I11927.1
 line 10885
-incline 18 36
+incline 20 36
 const.str %7 x737472696E672075736564206173206120636F6E646974696F6E
 store.str $~T11928 %7
 addr %8 $~T11928
 call SUB_IRNOTSUP %8
 line 10885
-incline 18 36
+incline 20 36
 const.str %9 x693332
 store.str $__STRING_IRT %9
 line 10885
-incline 18 36
+incline 20 36
 load.str %10 $_FUNC_IREXTTRUTH_STRING_R
 store.str $_FUNC_IREXTTRUTH_STRING_IREXTTRUTH %10
 line 10885
-incline 18 36
+incline 20 36
 jmp ~EXIT
 line 10885
-incline 18 36
+incline 20 36
 label ~I11927.1
 label ~I11927.E
 line 10885
-incline 19 36
+incline 21 36
 addr %11 $_FUNC_IREXTTRUTH_STRING_RT
 const.str %12 x30
 store.str $~T11929 %12
@@ -251576,7 +251576,7 @@ addr %13 $~T11929
 call %14 FUNC_IRCONST %11 %13
 store.str $_FUNC_IREXTTRUTH_STRING_Z %14
 line 10885
-incline 20 36
+incline 22 36
 const.str %15 x6E65
 store.str $~T11930 %15
 addr %16 $~T11930
@@ -251587,11 +251587,11 @@ addr %20 $_FUNC_IREXTTRUTH_STRING_RT
 call %21 FUNC_IRCMP %16 %17 %18 %19 %20
 store.str $_FUNC_IREXTTRUTH_STRING_D %21
 line 10885
-incline 21 36
+incline 23 36
 const.str %22 x693332
 store.str $__STRING_IRT %22
 line 10885
-incline 22 36
+incline 24 36
 load.str %23 $_FUNC_IREXTTRUTH_STRING_D
 store.str $_FUNC_IREXTTRUTH_STRING_IREXTTRUTH %23
 label ~EXIT
@@ -251643,11 +251643,11 @@ local $~T11958 str
 local $~T11959 str
 local $~T11960 str
 line 10885
-incline 29 36
-line 10885
-incline 30 36
-line 10885
 incline 31 36
+line 10885
+incline 32 36
+line 10885
+incline 33 36
 load.str %0 $_FUNC_IREXTSHORTCIRCUIT_STRING_A2
 rt %1 UCASE$ %0
 const.str %2 x5F414E44414C534F
@@ -251663,28 +251663,28 @@ eq.i32 %11 %9 %10
 and.i32 %12 %5 %11
 jz %12 ~I11931.1
 line 10885
-incline 31 36
+incline 33 36
 jmp ~EXIT
 line 10885
-incline 31 36
+incline 33 36
 label ~I11931.1
 label ~I11931.E
 line 10885
-incline 32 36
+incline 34 36
 addr %13 $_FUNC_IREXTSHORTCIRCUIT_STRING_A2
 call %14 FUNC_NUMELEMENTS %13
 store.i32 $_FUNC_IREXTSHORTCIRCUIT_LONG_N %14
 line 10885
-incline 33 36
+incline 35 36
 const.i32 %15 99
 store.i32 $_FUNC_IREXTSHORTCIRCUIT_LONG_BEST %15
 line 10885
-incline 33 36
+incline 35 36
 const.i32 %16 -1
 cvt.i16.i32 %17 %16
 store.i16 $_FUNC_IREXTSHORTCIRCUIT_INTEGER_PREVOP %17
 line 10885
-incline 34 36
+incline 36 36
 const.i32 %18 1
 cvt.i64.i32 %19 %18
 store.i64 $~T11932 %19
@@ -251719,13 +251719,13 @@ gt.i64 %36 %28 %35
 jnz %36 ~F4301.X
 label ~F4301.B
 line 10885
-incline 35 36
+incline 37 36
 addr %37 $_FUNC_IREXTSHORTCIRCUIT_STRING_A2
 addr %38 $_FUNC_IREXTSHORTCIRCUIT_LONG_I
 call %39 FUNC_GETELEMENT %37 %38
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_L %39
 line 10885
-incline 36 36
+incline 38 36
 load.str %40 $_FUNC_IREXTSHORTCIRCUIT_STRING_L
 const.str %41 x28
 eq.str %42 %40 %41
@@ -251735,32 +251735,32 @@ eq.str %45 %43 %44
 or.i32 %46 %42 %45
 jz %46 ~I11935.1
 line 10885
-incline 37 36
+incline 39 36
 addr %47 $_FUNC_IREXTSHORTCIRCUIT_STRING_A2
 addr %48 $_FUNC_IREXTSHORTCIRCUIT_LONG_I
 addr %49 $_FUNC_IREXTSHORTCIRCUIT_LONG_N
 call %50 FUNC_IRMATCH %47 %48 %49
 store.i32 $_FUNC_IREXTSHORTCIRCUIT_LONG_J %50
 line 10885
-incline 37 36
+incline 39 36
 load.i32 %51 $_FUNC_IREXTSHORTCIRCUIT_LONG_J
 store.i32 $_FUNC_IREXTSHORTCIRCUIT_LONG_I %51
 line 10885
-incline 37 36
+incline 39 36
 const.i32 %52 0
 cvt.i16.i32 %53 %52
 store.i16 $_FUNC_IREXTSHORTCIRCUIT_INTEGER_PREVOP %53
 line 10885
-incline 38 36
+incline 40 36
 jmp ~I11935.E
 label ~I11935.1
 line 10885
-incline 39 36
+incline 41 36
 addr %54 $_FUNC_IREXTSHORTCIRCUIT_STRING_L
 call %55 FUNC_ISOPERATOR %54
 store.i32 $_FUNC_IREXTSHORTCIRCUIT_LONG_LV %55
 line 10885
-incline 40 36
+incline 42 36
 load.str %56 $_FUNC_IREXTSHORTCIRCUIT_STRING_L
 rt %57 UCASE$ %56
 const.str %58 x5F414E44414C534F
@@ -251772,20 +251772,20 @@ eq.str %63 %61 %62
 or.i32 %64 %59 %63
 jz %64 ~I11936.1
 line 10885
-incline 40 36
+incline 42 36
 const.i32 %65 -1
 cvt.i16.i32 %66 %65
 store.i16 $_FUNC_IREXTSHORTCIRCUIT_INTEGER_TOPSC %66
 line 10885
-incline 40 36
+incline 42 36
 label ~I11936.1
 label ~I11936.E
 line 10885
-incline 41 36
+incline 43 36
 load.i32 %67 $_FUNC_IREXTSHORTCIRCUIT_LONG_LV
 jz %67 ~I11937.1
 line 10885
-incline 43 36
+incline 45 36
 load.i16 %68 $_FUNC_IREXTSHORTCIRCUIT_INTEGER_PREVOP
 const.i32 %69 0
 cvt.i32.i16 %70 %68
@@ -251796,68 +251796,68 @@ lt.i32 %74 %72 %73
 or.i32 %75 %71 %74
 jz %75 ~I11938.1
 line 10885
-incline 44 36
+incline 46 36
 load.i32 %76 $_FUNC_IREXTSHORTCIRCUIT_LONG_LV
 load.i32 %77 $_FUNC_IREXTSHORTCIRCUIT_LONG_BEST
 le.i32 %78 %76 %77
 jz %78 ~I11939.1
 line 10885
-incline 44 36
+incline 46 36
 load.i32 %79 $_FUNC_IREXTSHORTCIRCUIT_LONG_LV
 store.i32 $_FUNC_IREXTSHORTCIRCUIT_LONG_BEST %79
 line 10885
-incline 44 36
+incline 46 36
 load.i32 %80 $_FUNC_IREXTSHORTCIRCUIT_LONG_I
 store.i32 $_FUNC_IREXTSHORTCIRCUIT_LONG_BESTAT %80
 line 10885
-incline 44 36
+incline 46 36
 label ~I11939.1
 label ~I11939.E
 line 10885
-incline 45 36
+incline 47 36
 label ~I11938.1
 label ~I11938.E
 line 10885
-incline 46 36
+incline 48 36
 const.i32 %81 -1
 cvt.i16.i32 %82 %81
 store.i16 $_FUNC_IREXTSHORTCIRCUIT_INTEGER_PREVOP %82
 line 10885
-incline 47 36
+incline 49 36
 jmp ~I11937.E
 label ~I11937.1
 line 10885
-incline 48 36
+incline 50 36
 const.i32 %83 0
 cvt.i16.i32 %84 %83
 store.i16 $_FUNC_IREXTSHORTCIRCUIT_INTEGER_PREVOP %84
 line 10885
-incline 49 36
+incline 51 36
 label ~I11937.E
 line 10885
-incline 50 36
+incline 52 36
 label ~I11935.E
 line 10885
-incline 51 36
+incline 53 36
 label ~F4301.C
 jmp ~F4301.T
 label ~F4301.X
 line 10885
-incline 52 36
+incline 54 36
 load.i16 %85 $_FUNC_IREXTSHORTCIRCUIT_INTEGER_TOPSC
 const.i32 %86 0
 cvt.i32.i16 %87 %85
 eq.i32 %88 %87 %86
 jz %88 ~I11940.1
 line 10885
-incline 52 36
+incline 54 36
 jmp ~EXIT
 line 10885
-incline 52 36
+incline 54 36
 label ~I11940.1
 label ~I11940.E
 line 10885
-incline 53 36
+incline 55 36
 load.i32 %89 $_FUNC_IREXTSHORTCIRCUIT_LONG_BESTAT
 const.i32 %90 1
 le.i32 %91 %89 %90
@@ -251867,21 +251867,21 @@ ge.i32 %94 %92 %93
 or.i32 %95 %91 %94
 jz %95 ~I11941.1
 line 10885
-incline 53 36
+incline 55 36
 jmp ~EXIT
 line 10885
-incline 53 36
+incline 55 36
 label ~I11941.1
 label ~I11941.E
 line 10885
-incline 54 36
+incline 56 36
 addr %96 $_FUNC_IREXTSHORTCIRCUIT_STRING_A2
 addr %97 $_FUNC_IREXTSHORTCIRCUIT_LONG_BESTAT
 call %98 FUNC_GETELEMENT %96 %97
 rt %99 UCASE$ %98
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_OP %99
 line 10885
-incline 55 36
+incline 57 36
 addr %100 $_FUNC_IREXTSHORTCIRCUIT_STRING_A2
 const.i32 %101 1
 store.i32 $~T11942 %101
@@ -251894,7 +251894,7 @@ addr %106 $~T11943
 call %107 FUNC_GETELEMENTS %100 %102 %106
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_LHS %107
 line 10885
-incline 56 36
+incline 58 36
 addr %108 $_FUNC_IREXTSHORTCIRCUIT_STRING_A2
 load.i32 %109 $_FUNC_IREXTSHORTCIRCUIT_LONG_BESTAT
 const.i32 %110 1
@@ -251905,7 +251905,7 @@ addr %113 $_FUNC_IREXTSHORTCIRCUIT_LONG_N
 call %114 FUNC_GETELEMENTS %108 %112 %113
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_RHS %114
 line 10885
-incline 57 36
+incline 59 36
 load.str %115 $_FUNC_IREXTSHORTCIRCUIT_STRING_OP
 const.str %116 x5F414E44414C534F
 ne.str %117 %115 %116
@@ -251915,7 +251915,7 @@ ne.str %120 %118 %119
 and.i32 %121 %117 %120
 jz %121 ~I11945.1
 line 10885
-incline 59 36
+incline 61 36
 const.str %122 x28
 load.str %123 $__STRING1_SP
 load.str %124 $_FUNC_IREXTSHORTCIRCUIT_STRING_LHS
@@ -251949,27 +251949,27 @@ addr %150 $_FUNC_IREXTSHORTCIRCUIT_LONG_TYP
 call %151 FUNC_IREVAL %149 %150
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_RESULT %151
 line 10885
-incline 60 36
+incline 62 36
 const.i32 %152 -1
 cvt.i16.i32 %153 %152
 store.i16 $_FUNC_IREXTSHORTCIRCUIT_INTEGER_IREXTSHORTCIRCUIT %153
 line 10885
-incline 61 36
+incline 63 36
 jmp ~EXIT
 line 10885
-incline 62 36
+incline 64 36
 label ~I11945.1
 label ~I11945.E
 line 10885
-incline 63 36
+incline 65 36
 const.str %154 x693332
 store.str $~T11947 %154
 addr %155 $~T11947
 call %156 FUNC_IRTEMP %155
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_TMP %156
 line 10885
-incline 64 36
-const.str %157 x7E53
+incline 66 36
+const.str %157 x7E5343
 call %158 FUNC_IRNEW
 store.i32 $~T11948 %158
 addr %159 $~T11948
@@ -251977,20 +251977,20 @@ call %160 FUNC_STR2 %159
 concat %161 %157 %160
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_LBL %161
 line 10885
-incline 65 36
+incline 67 36
 load.str %162 $_FUNC_IREXTSHORTCIRCUIT_STRING_OP
 const.str %163 x5F414E44414C534F
 eq.str %164 %162 %163
 jz %164 ~I11949.1
 line 10885
-incline 66 36
+incline 68 36
 const.i32 %165 0
 store.i32 $~T11950 %165
 addr %166 $~T11950
 call %167 FUNC_IRI32 %166
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_V %167
 line 10885
-incline 67 36
+incline 69 36
 const.str %168 x73746F72652E69333220
 load.str %169 $_FUNC_IREXTSHORTCIRCUIT_STRING_TMP
 const.str %170 x20
@@ -252002,12 +252002,12 @@ store.str $~T11951 %174
 addr %175 $~T11951
 call SUB_IRE %175
 line 10885
-incline 68 36
+incline 70 36
 addr %176 $_FUNC_IREXTSHORTCIRCUIT_STRING_LHS
 call %177 FUNC_IREXTTRUTH %176
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_C1 %177
 line 10885
-incline 69 36
+incline 71 36
 const.str %178 x6A7A20
 load.str %179 $_FUNC_IREXTSHORTCIRCUIT_STRING_C1
 const.str %180 x20
@@ -252021,18 +252021,18 @@ store.str $~T11952 %186
 addr %187 $~T11952
 call SUB_IRE %187
 line 10885
-incline 70 36
+incline 72 36
 jmp ~I11949.E
 label ~I11949.1
 line 10885
-incline 71 36
+incline 73 36
 const.i32 %188 -1
 store.i32 $~T11953 %188
 addr %189 $~T11953
 call %190 FUNC_IRI32 %189
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_V %190
 line 10885
-incline 72 36
+incline 74 36
 const.str %191 x73746F72652E69333220
 load.str %192 $_FUNC_IREXTSHORTCIRCUIT_STRING_TMP
 const.str %193 x20
@@ -252044,12 +252044,12 @@ store.str $~T11954 %197
 addr %198 $~T11954
 call SUB_IRE %198
 line 10885
-incline 73 36
+incline 75 36
 addr %199 $_FUNC_IREXTSHORTCIRCUIT_STRING_LHS
 call %200 FUNC_IREXTTRUTH %199
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_C1 %200
 line 10885
-incline 74 36
+incline 76 36
 const.str %201 x6A7A20
 load.str %202 $_FUNC_IREXTSHORTCIRCUIT_STRING_C1
 const.str %203 x20
@@ -252063,7 +252063,7 @@ store.str $~T11955 %209
 addr %210 $~T11955
 call SUB_IRE %210
 line 10885
-incline 75 36
+incline 77 36
 const.str %211 x6A6D7020
 load.str %212 $_FUNC_IREXTSHORTCIRCUIT_STRING_LBL
 const.str %213 x2E45
@@ -252073,7 +252073,7 @@ store.str $~T11956 %215
 addr %216 $~T11956
 call SUB_IRE %216
 line 10885
-incline 76 36
+incline 78 36
 const.str %217 x6C6162656C20
 load.str %218 $_FUNC_IREXTSHORTCIRCUIT_STRING_LBL
 const.str %219 x2E52
@@ -252083,15 +252083,15 @@ store.str $~T11957 %221
 addr %222 $~T11957
 call SUB_IRE %222
 line 10885
-incline 77 36
+incline 79 36
 label ~I11949.E
 line 10885
-incline 78 36
+incline 80 36
 addr %223 $_FUNC_IREXTSHORTCIRCUIT_STRING_RHS
 call %224 FUNC_IREXTTRUTH %223
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_C2 %224
 line 10885
-incline 79 36
+incline 81 36
 const.str %225 x73746F72652E69333220
 load.str %226 $_FUNC_IREXTSHORTCIRCUIT_STRING_TMP
 const.str %227 x20
@@ -252103,7 +252103,7 @@ store.str $~T11958 %231
 addr %232 $~T11958
 call SUB_IRE %232
 line 10885
-incline 80 36
+incline 82 36
 const.str %233 x6C6162656C20
 load.str %234 $_FUNC_IREXTSHORTCIRCUIT_STRING_LBL
 const.str %235 x2E45
@@ -252113,11 +252113,11 @@ store.str $~T11959 %237
 addr %238 $~T11959
 call SUB_IRE %238
 line 10885
-incline 81 36
+incline 83 36
 call %239 FUNC_IRREG
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_D %239
 line 10885
-incline 82 36
+incline 84 36
 const.str %240 x6C6F61642E69333220
 load.str %241 $_FUNC_IREXTSHORTCIRCUIT_STRING_D
 const.str %242 x20
@@ -252129,19 +252129,19 @@ store.str $~T11960 %246
 addr %247 $~T11960
 call SUB_IRE %247
 line 10885
-incline 83 36
+incline 85 36
 const.str %248 x693332
 store.str $__STRING_IRT %248
 line 10885
-incline 84 36
+incline 86 36
 const.i32 %249 32
 store.i32 $_FUNC_IREXTSHORTCIRCUIT_LONG_TYP %249
 line 10885
-incline 85 36
+incline 87 36
 load.str %250 $_FUNC_IREXTSHORTCIRCUIT_STRING_D
 store.str $_FUNC_IREXTSHORTCIRCUIT_STRING_RESULT %250
 line 10885
-incline 86 36
+incline 88 36
 const.i32 %251 -1
 cvt.i16.i32 %252 %251
 store.i16 $_FUNC_IREXTSHORTCIRCUIT_INTEGER_IREXTSHORTCIRCUIT %252
@@ -252158,49 +252158,49 @@ param $_FUNC_IREXTCAPTURE_STRING_RT str byref
 local $_FUNC_IREXTCAPTURE_STRING_SAVED str
 local $_FUNC_IREXTCAPTURE_STRING_R str
 line 10885
-incline 91 36
+incline 93 36
 line 10885
-incline 92 36
+incline 94 36
 call SUB_IRFLUSH
 line 10885
-incline 93 36
+incline 95 36
 load.i32 %0 $__LONG_IRFNCUR
 aaddr %1 $__ARRAY_STRING_IRFNBODY %0
 ld.str %2 %1 0
 store.str $_FUNC_IREXTCAPTURE_STRING_SAVED %2
 line 10885
-incline 94 36
+incline 96 36
 load.i32 %3 $__LONG_IRFNCUR
 const.str %5 x
 aaddr %4 $__ARRAY_STRING_IRFNBODY %3
 st.str %4 0 %5
 line 10885
-incline 95 36
+incline 97 36
 addr %6 $_FUNC_IREXTCAPTURE_STRING_E
 addr %7 $_FUNC_IREXTCAPTURE_LONG_T
 call %8 FUNC_IREVAL %6 %7
 store.str $_FUNC_IREXTCAPTURE_STRING_R %8
 line 10885
-incline 96 36
+incline 98 36
 load.str %9 $__STRING_IRT
 store.str $_FUNC_IREXTCAPTURE_STRING_RT %9
 line 10885
-incline 97 36
+incline 99 36
 call SUB_IRFLUSH
 line 10885
-incline 98 36
+incline 100 36
 load.i32 %10 $__LONG_IRFNCUR
 aaddr %11 $__ARRAY_STRING_IRFNBODY %10
 ld.str %12 %11 0
 store.str $_FUNC_IREXTCAPTURE_STRING_CODE %12
 line 10885
-incline 99 36
+incline 101 36
 load.i32 %13 $__LONG_IRFNCUR
 load.str %15 $_FUNC_IREXTCAPTURE_STRING_SAVED
 aaddr %14 $__ARRAY_STRING_IRFNBODY %13
 st.str %14 0 %15
 line 10885
-incline 100 36
+incline 102 36
 load.str %16 $_FUNC_IREXTCAPTURE_STRING_R
 store.str $_FUNC_IREXTCAPTURE_STRING_IREXTCAPTURE %16
 label ~EXIT
@@ -252253,54 +252253,54 @@ local $~T11984 str
 local $~T11985 str
 local $~T11986 str
 line 10885
-incline 105 36
-line 10885
-incline 106 36
-line 10885
 incline 107 36
+line 10885
+incline 108 36
+line 10885
+incline 109 36
 load.str %0 $_FUNC_IREXTFUNC_STRING_NM
 store.str $~T11961 %0
 line 10885
-incline 108 36
+incline 110 36
 load.str %1 $~T11961
 const.str %2 x5F544F53545224
 eq.str %3 %1 %2
 jz %3 ~S4314.1
 line 10885
-incline 109 36
+incline 111 36
 const.i32 %4 1
 aaddr %5 $_FUNC_IREXTFUNC_ARRAY_STRING_SV %4
 addr %6 $_FUNC_IREXTFUNC_LONG_T
 call %7 FUNC_IREVAL %5 %6
 store.str $_FUNC_IREXTFUNC_STRING_X %7
 line 10885
-incline 110 36
+incline 112 36
 load.str %8 $__STRING_IRT
 const.str %9 x737472
 eq.str %10 %8 %9
 jz %10 ~I11962.1
 line 10885
-incline 111 36
+incline 113 36
 load.str %11 $_FUNC_IREXTFUNC_STRING_X
 store.str $_FUNC_IREXTFUNC_STRING_R %11
 line 10885
-incline 112 36
+incline 114 36
 jmp ~I11962.E
 label ~I11962.1
 line 10885
-incline 113 36
+incline 115 36
 addr %12 $_FUNC_IREXTFUNC_LONG_T
 call %13 FUNC_IRNUMSFX %12
 store.str $_FUNC_IREXTFUNC_STRING_SX %13
 line 10885
-incline 114 36
+incline 116 36
 addr %14 $_FUNC_IREXTFUNC_STRING_X
 addr %15 $__STRING_IRT
 addr %16 $_FUNC_IREXTFUNC_STRING_SX
 call %17 FUNC_IRCVT %14 %15 %16
 store.str $_FUNC_IREXTFUNC_STRING_Y %17
 line 10885
-incline 115 36
+incline 117 36
 const.str %18 x535452242E
 load.str %19 $_FUNC_IREXTFUNC_STRING_SX
 concat %20 %18 %19
@@ -252317,7 +252317,7 @@ addr %27 $~T11965
 call %28 FUNC_IRRT %21 %25 %27
 store.str $_FUNC_IREXTFUNC_STRING_X %28
 line 10885
-incline 116 36
+incline 118 36
 const.str %29 x4C5452494D24
 store.str $~T11966 %29
 addr %30 $~T11966
@@ -252332,20 +252332,20 @@ addr %36 $~T11968
 call %37 FUNC_IRRT %30 %34 %36
 store.str $_FUNC_IREXTFUNC_STRING_R %37
 line 10885
-incline 117 36
+incline 119 36
 label ~I11962.E
 line 10885
-incline 118 36
+incline 120 36
 const.str %38 x737472
 store.str $__STRING_IRT %38
 line 10885
-incline 119 36
+incline 121 36
 load.i32 %39 $__LONG_STRINGTYPE
 load.i32 %40 $__LONG_ISPOINTER
 sub.i32 %41 %39 %40
 store.i32 $_FUNC_IREXTFUNC_LONG_TYP %41
 line 10885
-incline 120 36
+incline 122 36
 jmp ~S4314.E
 label ~S4314.1
 load.str %42 $~T11961
@@ -252353,37 +252353,37 @@ const.str %43 x5F494946
 eq.str %44 %42 %43
 jz %44 ~S4314.2
 line 10885
-incline 121 36
+incline 123 36
 load.i32 %45 $_FUNC_IREXTFUNC_LONG_NARGS
 const.i32 %46 3
 ne.i32 %47 %45 %46
 jz %47 ~I11969.1
 line 10885
-incline 121 36
+incline 123 36
 const.str %48 x5F494946206E65656473203320617267756D656E7473
 store.str $~T11970 %48
 addr %49 $~T11970
 call SUB_IRNOTSUP %49
 line 10885
-incline 121 36
+incline 123 36
 const.i32 %50 0
 store.i32 $~T11971 %50
 addr %51 $~T11971
 call %52 FUNC_IRI32 %51
 store.str $_FUNC_IREXTFUNC_STRING_R %52
 line 10885
-incline 121 36
+incline 123 36
 const.str %53 x693332
 store.str $__STRING_IRT %53
 line 10885
-incline 121 36
+incline 123 36
 jmp L_IREXTDONE
 line 10885
-incline 121 36
+incline 123 36
 label ~I11969.1
 label ~I11969.E
 line 10885
-incline 124 36
+incline 126 36
 const.i32 %54 2
 aaddr %55 $_FUNC_IREXTFUNC_ARRAY_STRING_SV %54
 addr %56 $_FUNC_IREXTFUNC_LONG_TA
@@ -252392,7 +252392,7 @@ addr %58 $_FUNC_IREXTFUNC_STRING_TA
 call %59 FUNC_IREXTCAPTURE %55 %56 %57 %58
 store.str $_FUNC_IREXTFUNC_STRING_RA %59
 line 10885
-incline 125 36
+incline 127 36
 const.i32 %60 3
 aaddr %61 $_FUNC_IREXTFUNC_ARRAY_STRING_SV %60
 addr %62 $_FUNC_IREXTFUNC_LONG_TB
@@ -252401,7 +252401,7 @@ addr %64 $_FUNC_IREXTFUNC_STRING_TB
 call %65 FUNC_IREXTCAPTURE %61 %62 %63 %64
 store.str $_FUNC_IREXTFUNC_STRING_RB %65
 line 10885
-incline 126 36
+incline 128 36
 load.str %66 $_FUNC_IREXTFUNC_STRING_TA
 const.str %67 x737472
 eq.str %68 %66 %67
@@ -252411,33 +252411,33 @@ eq.str %71 %69 %70
 ne.i32 %72 %68 %71
 jz %72 ~I11972.1
 line 10885
-incline 126 36
+incline 128 36
 const.str %73 x5F4949462076616C756573206D75737420626F746820626520737472696E6773206F7220626F7468206265206E756D62657273
 store.str $~T11973 %73
 addr %74 $~T11973
 call SUB_IRNOTSUP %74
 line 10885
-incline 126 36
+incline 128 36
 label ~I11972.1
 label ~I11972.E
 line 10885
-incline 127 36
+incline 129 36
 load.str %75 $_FUNC_IREXTFUNC_STRING_TA
 const.str %76 x737472
 eq.str %77 %75 %76
 jz %77 ~I11974.1
 line 10885
-incline 128 36
+incline 130 36
 const.str %78 x737472
 store.str $_FUNC_IREXTFUNC_STRING_CT %78
 line 10885
-incline 128 36
+incline 130 36
 load.i32 %79 $__LONG_STRINGTYPE
 load.i32 %80 $__LONG_ISPOINTER
 sub.i32 %81 %79 %80
 store.i32 $_FUNC_IREXTFUNC_LONG_TYP %81
 line 10885
-incline 129 36
+incline 131 36
 jmp ~I11974.E
 label ~I11974.1
 addr %82 $_FUNC_IREXTFUNC_STRING_TA
@@ -252449,17 +252449,17 @@ cvt.i32.i16 %87 %85
 or.i32 %88 %86 %87
 jz %88 ~I11974.2
 line 10885
-incline 130 36
+incline 132 36
 const.str %89 x663634
 store.str $_FUNC_IREXTFUNC_STRING_CT %89
 line 10885
-incline 130 36
+incline 132 36
 load.i32 %90 $__LONG_DOUBLETYPE
 load.i32 %91 $__LONG_ISPOINTER
 sub.i32 %92 %90 %91
 store.i32 $_FUNC_IREXTFUNC_LONG_TYP %92
 line 10885
-incline 131 36
+incline 133 36
 load.str %93 $_FUNC_IREXTFUNC_STRING_TA
 const.str %94 x663830
 eq.str %95 %93 %94
@@ -252469,47 +252469,47 @@ eq.str %98 %96 %97
 or.i32 %99 %95 %98
 jz %99 ~I11975.1
 line 10885
-incline 131 36
+incline 133 36
 const.str %100 x663830
 store.str $_FUNC_IREXTFUNC_STRING_CT %100
 line 10885
-incline 131 36
+incline 133 36
 load.i32 %101 $__LONG_FLOATTYPE
 load.i32 %102 $__LONG_ISPOINTER
 sub.i32 %103 %101 %102
 store.i32 $_FUNC_IREXTFUNC_LONG_TYP %103
 line 10885
-incline 131 36
+incline 133 36
 label ~I11975.1
 label ~I11975.E
 line 10885
-incline 132 36
+incline 134 36
 jmp ~I11974.E
 label ~I11974.2
 line 10885
-incline 133 36
+incline 135 36
 const.str %104 x693634
 store.str $_FUNC_IREXTFUNC_STRING_CT %104
 line 10885
-incline 133 36
+incline 135 36
 load.i32 %105 $__LONG_INTEGER64TYPE
 load.i32 %106 $__LONG_ISPOINTER
 sub.i32 %107 %105 %106
 store.i32 $_FUNC_IREXTFUNC_LONG_TYP %107
 line 10885
-incline 134 36
+incline 136 36
 load.i32 %108 $_FUNC_IREXTFUNC_LONG_TA
 const.i32 %109 511
 and.i32 %110 %108 %109
 store.i32 $_FUNC_IREXTFUNC_LONG_BITSA %110
 line 10885
-incline 134 36
+incline 136 36
 load.i32 %111 $_FUNC_IREXTFUNC_LONG_TB
 const.i32 %112 511
 and.i32 %113 %111 %112
 store.i32 $_FUNC_IREXTFUNC_LONG_BITSB %113
 line 10885
-incline 135 36
+incline 137 36
 load.i32 %114 $_FUNC_IREXTFUNC_LONG_BITSA
 const.i32 %115 32
 le.i32 %116 %114 %115
@@ -252531,30 +252531,30 @@ and.i32 %131 %130 %124
 and.i32 %132 %131 %129
 jz %132 ~I11976.1
 line 10885
-incline 135 36
+incline 137 36
 const.str %133 x693332
 store.str $_FUNC_IREXTFUNC_STRING_CT %133
 line 10885
-incline 135 36
+incline 137 36
 load.i32 %134 $__LONG_LONGTYPE
 load.i32 %135 $__LONG_ISPOINTER
 sub.i32 %136 %134 %135
 store.i32 $_FUNC_IREXTFUNC_LONG_TYP %136
 line 10885
-incline 135 36
+incline 137 36
 label ~I11976.1
 label ~I11976.E
 line 10885
-incline 136 36
+incline 138 36
 label ~I11974.E
 line 10885
-incline 137 36
+incline 139 36
 addr %137 $_FUNC_IREXTFUNC_STRING_CT
 call %138 FUNC_IRTEMP %137
 store.str $_FUNC_IREXTFUNC_STRING_TMP %138
 line 10885
-incline 138 36
-const.str %139 x7E46
+incline 140 36
+const.str %139 x7E494946
 call %140 FUNC_IRNEW
 store.i32 $~T11977 %140
 addr %141 $~T11977
@@ -252562,13 +252562,13 @@ call %142 FUNC_STR2 %141
 concat %143 %139 %142
 store.str $_FUNC_IREXTFUNC_STRING_LBL %143
 line 10885
-incline 139 36
+incline 141 36
 const.i32 %144 1
 aaddr %145 $_FUNC_IREXTFUNC_ARRAY_STRING_SV %144
 call %146 FUNC_IREXTTRUTH %145
 store.str $_FUNC_IREXTFUNC_STRING_C %146
 line 10885
-incline 140 36
+incline 142 36
 const.str %147 x6A7A20
 load.str %148 $_FUNC_IREXTFUNC_STRING_C
 const.str %149 x20
@@ -252582,10 +252582,10 @@ store.str $~T11978 %155
 addr %156 $~T11978
 call SUB_IRE %156
 line 10885
-incline 141 36
+incline 143 36
 call SUB_IRFLUSH
 line 10885
-incline 142 36
+incline 144 36
 load.i32 %157 $__LONG_IRFNCUR
 load.i32 %159 $__LONG_IRFNCUR
 aaddr %160 $__ARRAY_STRING_IRFNBODY %159
@@ -252595,31 +252595,31 @@ concat %163 %161 %162
 aaddr %158 $__ARRAY_STRING_IRFNBODY %157
 st.str %158 0 %163
 line 10885
-incline 143 36
+incline 145 36
 load.str %164 $_FUNC_IREXTFUNC_STRING_CT
 const.str %165 x737472
 ne.str %166 %164 %165
 jz %166 ~I11979.1
 line 10885
-incline 143 36
+incline 145 36
 addr %167 $_FUNC_IREXTFUNC_STRING_RA
 addr %168 $_FUNC_IREXTFUNC_STRING_TA
 addr %169 $_FUNC_IREXTFUNC_STRING_CT
 call %170 FUNC_IRCVT %167 %168 %169
 store.str $_FUNC_IREXTFUNC_STRING_X %170
 line 10885
-incline 143 36
+incline 145 36
 jmp ~I11979.E
 label ~I11979.1
 line 10885
-incline 143 36
+incline 145 36
 load.str %171 $_FUNC_IREXTFUNC_STRING_RA
 store.str $_FUNC_IREXTFUNC_STRING_X %171
 line 10885
-incline 143 36
+incline 145 36
 label ~I11979.E
 line 10885
-incline 144 36
+incline 146 36
 const.str %172 x73746F72652E
 load.str %173 $_FUNC_IREXTFUNC_STRING_CT
 const.str %174 x20
@@ -252635,7 +252635,7 @@ store.str $~T11980 %182
 addr %183 $~T11980
 call SUB_IRE %183
 line 10885
-incline 145 36
+incline 147 36
 const.str %184 x6A6D7020
 load.str %185 $_FUNC_IREXTFUNC_STRING_LBL
 const.str %186 x2E45
@@ -252645,7 +252645,7 @@ store.str $~T11981 %188
 addr %189 $~T11981
 call SUB_IRE %189
 line 10885
-incline 146 36
+incline 148 36
 const.str %190 x6C6162656C20
 load.str %191 $_FUNC_IREXTFUNC_STRING_LBL
 const.str %192 x2E42
@@ -252655,10 +252655,10 @@ store.str $~T11982 %194
 addr %195 $~T11982
 call SUB_IRE %195
 line 10885
-incline 147 36
+incline 149 36
 call SUB_IRFLUSH
 line 10885
-incline 148 36
+incline 150 36
 load.i32 %196 $__LONG_IRFNCUR
 load.i32 %198 $__LONG_IRFNCUR
 aaddr %199 $__ARRAY_STRING_IRFNBODY %198
@@ -252668,31 +252668,31 @@ concat %202 %200 %201
 aaddr %197 $__ARRAY_STRING_IRFNBODY %196
 st.str %197 0 %202
 line 10885
-incline 149 36
+incline 151 36
 load.str %203 $_FUNC_IREXTFUNC_STRING_CT
 const.str %204 x737472
 ne.str %205 %203 %204
 jz %205 ~I11983.1
 line 10885
-incline 149 36
+incline 151 36
 addr %206 $_FUNC_IREXTFUNC_STRING_RB
 addr %207 $_FUNC_IREXTFUNC_STRING_TB
 addr %208 $_FUNC_IREXTFUNC_STRING_CT
 call %209 FUNC_IRCVT %206 %207 %208
 store.str $_FUNC_IREXTFUNC_STRING_Y %209
 line 10885
-incline 149 36
+incline 151 36
 jmp ~I11983.E
 label ~I11983.1
 line 10885
-incline 149 36
+incline 151 36
 load.str %210 $_FUNC_IREXTFUNC_STRING_RB
 store.str $_FUNC_IREXTFUNC_STRING_Y %210
 line 10885
-incline 149 36
+incline 151 36
 label ~I11983.E
 line 10885
-incline 150 36
+incline 152 36
 const.str %211 x73746F72652E
 load.str %212 $_FUNC_IREXTFUNC_STRING_CT
 const.str %213 x20
@@ -252708,7 +252708,7 @@ store.str $~T11984 %221
 addr %222 $~T11984
 call SUB_IRE %222
 line 10885
-incline 151 36
+incline 153 36
 const.str %223 x6C6162656C20
 load.str %224 $_FUNC_IREXTFUNC_STRING_LBL
 const.str %225 x2E45
@@ -252718,11 +252718,11 @@ store.str $~T11985 %227
 addr %228 $~T11985
 call SUB_IRE %228
 line 10885
-incline 152 36
+incline 154 36
 call %229 FUNC_IRREG
 store.str $_FUNC_IREXTFUNC_STRING_D %229
 line 10885
-incline 153 36
+incline 155 36
 const.str %230 x6C6F61642E
 load.str %231 $_FUNC_IREXTFUNC_STRING_CT
 const.str %232 x20
@@ -252738,31 +252738,31 @@ store.str $~T11986 %240
 addr %241 $~T11986
 call SUB_IRE %241
 line 10885
-incline 154 36
+incline 156 36
 load.str %242 $_FUNC_IREXTFUNC_STRING_CT
 store.str $__STRING_IRT %242
 line 10885
-incline 155 36
+incline 157 36
 load.str %243 $_FUNC_IREXTFUNC_STRING_D
 store.str $_FUNC_IREXTFUNC_STRING_R %243
 line 10885
-incline 156 36
+incline 158 36
 jmp ~S4314.E
 label ~S4314.2
 line 10885
-incline 157 36
+incline 159 36
 jmp ~EXIT
 line 10885
-incline 158 36
+incline 160 36
 label ~S4314.3
 label ~S4314.E
 label L_IREXTDONE
 line 10885
-incline 160 36
+incline 162 36
 load.str %244 $_FUNC_IREXTFUNC_STRING_R
 store.str $_FUNC_IREXTFUNC_STRING_RESULT %244
 line 10885
-incline 161 36
+incline 163 36
 const.i32 %245 -1
 cvt.i16.i32 %246 %245
 store.i16 $_FUNC_IREXTFUNC_INTEGER_IREXTFUNC %246
@@ -252794,44 +252794,44 @@ local $~T11999 i32
 local $~T12000 str
 local $~T12001 str
 line 10885
-incline 166 36
+incline 168 36
 line 10885
-incline 167 36
+incline 169 36
 load.str %0 $_FUNC_IREXTSUB_STRING_NM
 store.str $~T11987 %0
 line 10885
-incline 168 36
+incline 170 36
 load.str %1 $~T11987
 const.str %2 x5F415353455254
 eq.str %3 %1 %2
 jz %3 ~S4318.1
 line 10885
-incline 169 36
+incline 171 36
 load.i32 %4 $__LONG_ASSERTS
 const.i32 %5 0
 eq.i32 %6 %4 %5
 jz %6 ~I11988.1
 line 10885
-incline 169 36
+incline 171 36
 const.i32 %7 -1
 cvt.i16.i32 %8 %7
 store.i16 $_FUNC_IREXTSUB_INTEGER_IREXTSUB %8
 line 10885
-incline 169 36
+incline 171 36
 jmp ~EXIT
 line 10885
-incline 169 36
+incline 171 36
 label ~I11988.1
 label ~I11988.E
 line 10885
-incline 171 36
+incline 173 36
 const.i32 %9 1
 aaddr %10 $_FUNC_IREXTSUB_ARRAY_STRING_SV %9
 addr %11 $_FUNC_IREXTSUB_LONG_T
 call %12 FUNC_IREVAL %10 %11
 store.str $_FUNC_IREXTSUB_STRING_R %12
 line 10885
-incline 172 36
+incline 174 36
 addr %13 $_FUNC_IREXTSUB_STRING_R
 addr %14 $__STRING_IRT
 const.str %15 x693332
@@ -252840,7 +252840,7 @@ addr %16 $~T11989
 call %17 FUNC_IRTRUNC %13 %14 %16
 store.str $_FUNC_IREXTSUB_STRING_C %17
 line 10885
-incline 173 36
+incline 175 36
 const.str %18 x7E41
 call %19 FUNC_IRNEW
 store.i32 $~T11990 %19
@@ -252849,7 +252849,7 @@ call %21 FUNC_STR2 %20
 concat %22 %18 %21
 store.str $_FUNC_IREXTSUB_STRING_LBL %22
 line 10885
-incline 174 36
+incline 176 36
 const.str %23 x6A7A20
 load.str %24 $_FUNC_IREXTSUB_STRING_C
 const.str %25 x20
@@ -252863,7 +252863,7 @@ store.str $~T11991 %31
 addr %32 $~T11991
 call SUB_IRE %32
 line 10885
-incline 175 36
+incline 177 36
 const.str %33 x6A6D7020
 load.str %34 $_FUNC_IREXTSUB_STRING_LBL
 const.str %35 x2E45
@@ -252873,7 +252873,7 @@ store.str $~T11992 %37
 addr %38 $~T11992
 call SUB_IRE %38
 line 10885
-incline 176 36
+incline 178 36
 const.str %39 x6C6162656C20
 load.str %40 $_FUNC_IREXTSUB_STRING_LBL
 const.str %41 x2E46
@@ -252883,7 +252883,7 @@ store.str $~T11993 %43
 addr %44 $~T11993
 call SUB_IRE %44
 line 10885
-incline 177 36
+incline 179 36
 load.i32 %45 $__LONG_CONSOLE
 const.i32 %46 0
 ne.i32 %47 %45 %46
@@ -252902,7 +252902,7 @@ and.i32 %59 %47 %50
 and.i32 %60 %59 %58
 jz %60 ~I11994.1
 line 10885
-incline 178 36
+incline 180 36
 const.str %61 x30
 store.str $~T11995 %61
 addr %62 $~T11995
@@ -252910,7 +252910,7 @@ const.i32 %63 2
 aaddr %64 $_FUNC_IREXTSUB_ARRAY_STRING_SV %63
 call SUB_IRPRINTSTR %62 %64
 line 10885
-incline 179 36
+incline 181 36
 const.str %65 x5052494E544E4C
 store.str $~T11996 %65
 addr %66 $~T11996
@@ -252919,28 +252919,28 @@ store.str $~T11997 %67
 addr %68 $~T11997
 call SUB_IRRTCH %66 %68
 line 10885
-incline 180 36
+incline 182 36
 const.i32 %69 315
 store.i32 $~T11998 %69
 addr %70 $~T11998
 call %71 FUNC_IRI32 %70
 store.str $_FUNC_IREXTSUB_STRING_E %71
 line 10885
-incline 181 36
+incline 183 36
 jmp ~I11994.E
 label ~I11994.1
 line 10885
-incline 182 36
+incline 184 36
 const.i32 %72 314
 store.i32 $~T11999 %72
 addr %73 $~T11999
 call %74 FUNC_IRI32 %73
 store.str $_FUNC_IREXTSUB_STRING_E %74
 line 10885
-incline 183 36
+incline 185 36
 label ~I11994.E
 line 10885
-incline 184 36
+incline 186 36
 const.str %75 x6572726F7220
 load.str %76 $_FUNC_IREXTSUB_STRING_E
 concat %77 %75 %76
@@ -252948,7 +252948,7 @@ store.str $~T12000 %77
 addr %78 $~T12000
 call SUB_IRE %78
 line 10885
-incline 185 36
+incline 187 36
 const.str %79 x6C6162656C20
 load.str %80 $_FUNC_IREXTSUB_STRING_LBL
 const.str %81 x2E45
@@ -252958,18 +252958,18 @@ store.str $~T12001 %83
 addr %84 $~T12001
 call SUB_IRE %84
 line 10885
-incline 186 36
+incline 188 36
 jmp ~S4318.E
 label ~S4318.1
 line 10885
-incline 187 36
+incline 189 36
 jmp ~EXIT
 line 10885
-incline 188 36
+incline 190 36
 label ~S4318.2
 label ~S4318.E
 line 10885
-incline 189 36
+incline 191 36
 const.i32 %85 -1
 cvt.i16.i32 %86 %85
 store.i16 $_FUNC_IREXTSUB_INTEGER_IREXTSUB %86

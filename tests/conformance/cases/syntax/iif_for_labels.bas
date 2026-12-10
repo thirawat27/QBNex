@@ -1,0 +1,44 @@
+$CONSOLE:ONLY
+'Many _IIF and FOR in one procedure: no label of the one may meet a label of the other.
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+FOR i = 1 TO 1: a = _IIF(i = 1, 1, 2): t = t + a: NEXT
+PRINT a; t
+SYSTEM
