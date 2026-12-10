@@ -50,7 +50,7 @@ scoop bucket add thirawat27 https://github.com/thirawat27/scoop-bucket
 scoop install thirawat27/qbnex
 ```
 
-Scoop installs the `win-x64.zip` release under `~\scoop\apps\qbnex` and puts `qb`, `qbnex`,
+Scoop installs the `win-x64.zip` release under `~\scoop\apps\qbnex` and puts `qb`, `qbnex`, `qbit`,
 `qb-fmt`, `qb-lsp` and `qb-dap` on your PATH. `scoop update qbnex` updates it; the bucket picks
 up each new release automatically. Remove it with `scoop uninstall qbnex`.
 
@@ -60,7 +60,7 @@ up each new release automatically. Remove it with `scoop uninstall qbnex`.
 brew install thirawat27/tap/qbnex
 ```
 
-Homebrew installs the `osx` (Apple Silicon) or `lnx` (x86_64) release and puts `qb`, `qbnex`,
+Homebrew installs the `osx` (Apple Silicon) or `lnx` (x86_64) release and puts `qb`, `qbnex`, `qbit`,
 `qb-fmt`, `qb-lsp` and `qb-dap` on your PATH. `brew upgrade qbnex` updates it; the tap picks up
 each new release automatically. Remove it with `brew uninstall qbnex`. qb builds in a `target`
 folder inside its own folder, so the Homebrew prefix must be writable by you (the default).

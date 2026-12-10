@@ -273,7 +273,7 @@ scoop bucket add thirawat27 https://github.com/thirawat27/scoop-bucket
 scoop install thirawat27/qbnex
 ```
 
-This puts `qb`, `qbnex`, `qb-fmt`, `qb-lsp` and `qb-dap` on your PATH. Update with
+This puts `qb`, `qbnex`, `qbit`, `qb-fmt`, `qb-lsp` and `qb-dap` on your PATH. Update with
 `scoop update qbnex`: the bucket follows each new release on its own, so there is nothing to
 re-add.
 
@@ -283,7 +283,7 @@ re-add.
 brew install thirawat27/tap/qbnex
 ```
 
-This is for Apple Silicon macOS and x86_64 Linux. It puts `qb`, `qbnex`, `qb-fmt`, `qb-lsp` and
+This is for Apple Silicon macOS and x86_64 Linux. It puts `qb`, `qbnex`, `qbit`, `qb-fmt`, `qb-lsp` and
 `qb-dap` on your PATH. Update with `brew upgrade qbnex`: the tap follows each new release on
 its own.
 
