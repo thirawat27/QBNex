@@ -43,7 +43,9 @@ fn chk(err: i32) -> R<()> {
     Ok(())
 }
 
-// What native code reads of a `_MEM` variable (`Inst::MemAt`).
+// What native code reads of a `_MEM` variable (`Inst::MemAt`). There is none in a
+// browser, where the block is laid out for addresses of 32 bits.
+#[cfg(target_pointer_width = "64")]
 const _: () = {
     let at = [
         core::mem::offset_of!(MemBlock, offset),
