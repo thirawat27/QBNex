@@ -1,0 +1,145 @@
+$CONSOLE:ONLY
+'Many _ANDALSO/_ORELSE and SELECT CASE in one procedure: no label of the one may meet a
+'label of the other.
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+SELECT CASE 1
+    CASE 1: IF a = 0 _ANDALSO b = 0 THEN c = c + 1
+END SELECT
+SELECT CASE 2
+    CASE 1: c = 100
+    CASE ELSE: IF a = 1 _ORELSE b = 0 THEN d = d + 1
+END SELECT
+PRINT c; d
+SYSTEM

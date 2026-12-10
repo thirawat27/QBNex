@@ -8,6 +8,8 @@
 ' Every call that emits code is stored in a variable before it is used in a string
 ' expression: the order in which the parts of a string + are evaluated is not
 ' something the code may rely on, and the register numbers must not depend on it.
+' The labels made here are numbered by IrNew, those of FOR (~F), DO and WHILE (~W) and
+' SELECT CASE (~S) by uniquenumber: the numbers meet, so the prefixes must differ.
 '===============================================================================
 
 FUNCTION IrExtTruth$ (e$)
@@ -61,7 +63,7 @@ FUNCTION IrExtShortCircuit% (a2$, typ AS LONG, result$)
         EXIT FUNCTION
     END IF
     tmp$ = IrTemp$("i32")
-    lbl$ = "~S" + str2$(IrNew)
+    lbl$ = "~SC" + str2$(IrNew)
     IF op$ = "_ANDALSO" THEN
         v$ = IrI32$(0)
         IrE "store.i32 " + tmp$ + " " + v$
@@ -135,7 +137,7 @@ FUNCTION IrExtFunc% (nm$, sv() AS STRING, nargs AS LONG, typ AS LONG, result$)
                 IF bitsA <= 32 AND bitsB <= 32 AND (tA AND ISUNSIGNED) = 0 AND (tB AND ISUNSIGNED) = 0 THEN ct$ = "i32": typ = LONGTYPE - ISPOINTER
             END IF
             tmp$ = IrTemp$(ct$)
-            lbl$ = "~F" + str2$(IrNew)
+            lbl$ = "~IIF" + str2$(IrNew)
             c$ = IrExtTruth$(sv(1))
             IrE "jz " + c$ + " " + lbl$ + ".B"
             IrFlush

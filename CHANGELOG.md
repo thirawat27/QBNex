@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A program that uses `_IIF` and `FOR`, or `_ANDALSO`/`_ORELSE` and `SELECT CASE`, always starts. Some of them compiled and then stopped with `invalid program: QIR: main: label ~F5.E defined twice`.
+
 ## [2.3.2] - 2026-12-10
 
 ### Added
