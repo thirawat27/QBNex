@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `qbit --help` lists whole commands to type (`qbit self check`, `qbit install <name>`), grouped by what they are for, one to a line. It had `self update | check`, which read as if `qbit check` were a command. The commands of the registry's bot are in `qbit registry --help` only.
 
+### Fixed
+
+- The progress of a download in `qbit` and `qb update` stays on one line in a narrow window, where it used to leave a line behind at every percent. It goes away when the download is done.
+
 ## [2.3.1] - 2026-12-10
 
 ### Changed

@@ -39,6 +39,13 @@ fn err_on() -> bool {
     *ON.get_or_init(|| wanted(std::env::var_os("NO_COLOR"), std::io::stderr().is_terminal()) && vt::enable_err())
 }
 
+/// Whether standard error is a terminal that takes escape sequences, so a line on it can be
+/// drawn again in place. NO_COLOR has no say in this.
+pub fn err_redraws() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::io::stderr().is_terminal() && std::env::var_os("TERM").is_none_or(|t| t != "dumb") && vt::enable_err())
+}
+
 /// `s` in the 256-color `code` for standard output, then the terminal's own color again.
 pub fn c(code: u8, s: impl std::fmt::Display) -> String {
     paint(out_on(), code, s)
