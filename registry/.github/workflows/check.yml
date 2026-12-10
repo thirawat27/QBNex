@@ -226,7 +226,8 @@ jobs:
           fi
           f="${bundles[0]}"
           case "$f" in
-            *.zip) unzip -q "$f" -d "$RUNNER_TEMP/qbnex" ;;
+            # the bash of the Windows runner has no unzip; the tar of Windows reads zips
+            *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$f" -C "$RUNNER_TEMP/qbnex" ;;
             *) tar -xzf "$f" -C "$RUNNER_TEMP/qbnex" ;;
           esac
           echo "$RUNNER_TEMP/qbnex/qbnex" >> "$GITHUB_PATH"
@@ -261,6 +262,7 @@ jobs:
               gh release download --repo "$repo" --pattern "$name-*-any.zip" --dir "dl/$name"
           done
       - name: Install and use each package
+        timeout-minutes: 10
         shell: bash
         env:
           QBNEX_PACKAGES: ${{ runner.temp }}/store
@@ -279,8 +281,11 @@ jobs:
             qbit --registry . install "dl/$name"/*.zip
             dir=$(dirname "$(ls "$QBNEX_PACKAGES/$name"/*/index.txt | sort | tail -n 1)")
             module=$(grep -m1 '^module' "$dir/index.txt" | cut -f2)
-            printf "'\$IMPORT:'%s'\nPRINT \"imported %s\"\n" "$module" "$module" > try.bas
+            # on the console, and ended by SYSTEM: a window needs a screen, and would
+            # wait for a key at the end
+            printf "\$CONSOLE:ONLY\n'\$IMPORT:'%s'\nPRINT \"imported %s\"\nSYSTEM\n" "$module" "$module" > try.bas
             qb try.bas -o try -q
-            ./try | grep -q "imported $module"
+            ./try > try.txt || { echo "::error::the program that imports $module ended with code $?"; cat try.txt; exit 1; }
+            grep -q "imported $module" try.txt || { echo "::error::the program that imports $module printed nothing"; cat try.txt; exit 1; }
             echo "$name: imported $module on $PLATFORM"
           done

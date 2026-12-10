@@ -5,13 +5,14 @@
 The [standard library](stdlib.md) comes with the compiler. Everything else is a
 **package**: BASIC modules, and for most packages a native library for each
 system, installed with **`qbit`**, the package manager (a command of its own
-next to `qb`, like pip next to python). The AI modules and `dataframe` are
+next to `qb`, like pip next to python). The AI modules, `dataframe` and `formkit` (windows and controls) are
 packages:
 
 | Package | Modules |
 | --- | --- |
 | [`mlkit`](https://github.com/thirawat27/mlkit) | `tensor`, `nn`, `ml`, `onnx`, `vision`, `llm`, `ai`, `dfai` |
 | [`dataframe`](https://github.com/thirawat27/dataframe) | `dataframe` |
+| [`formkit`](https://github.com/thirawat27/formkit) | `formkit` |
 
 ```text
 qbit install mlkit dataframe
