@@ -268,6 +268,8 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
     let cheap = variant(module.isa(), Some("none"))?;
     let big = BIG_FUNC;
     let simd = has_simd(module.isa());
+    // `QB_JIT_LOOPS=off`: every loop is done turn by turn, with its checks in each of them
+    let loops = std::env::var_os("QB_JIT_LOOPS").is_none_or(|v| v != "off");
     // biggest first: the longest compile starts at once and the small ones fill the gaps
     let mut order: Vec<usize> = (0..n).filter(|&i| !m.funcs[i].blocks.is_empty()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(func_size(&m.funcs[i])));
@@ -304,7 +306,8 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
             // every function in every function made a module of N functions cost N * N
             g.fids = &ids[..];
             g.frefs = vec![None; ids.len()];
-            g.simd = simd && func_size(&m.funcs[i]) <= big;
+            g.simd = simd;
+            g.unrolled = loops && func_size(&m.funcs[i]) <= big;
             if let Err(e) = g.emit() {
                 emit_err = Some(CompileError(format!("{}: {}", m.funcs[i].name, e.0)));
                 break;
@@ -501,6 +504,9 @@ struct Gen<'a, M: cranelift_module::Module> {
     loops: Vec<LoopBlocks>,
     /// The processor has the vector instructions `vector` needs.
     simd: bool,
+    /// Loops may get a version of several turns at all: not in a function so big that its
+    /// code is made without optimization.
+    unrolled: bool,
     /// Where the back-edges of a loop with a vector part go, by its header: now and then
     /// they try that part again (an array made by its first use, a subscript that was out
     /// of range at the start, an event).
@@ -652,6 +658,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             elems: Vec::new(),
             views: Vec::new(),
             simd: false,
+            unrolled: false,
             again: HashMap::new(),
             fail: None,
         }
@@ -1466,7 +1473,15 @@ self.set(*dst, r);
 
     /// `x cc y` on two values of type `t`: -1 or 0 of type `dt`.
     fn compare(&mut self, cc: Cc, t: Ty, dt: ir::Type, x: Value, y: Value) -> Value {
-        let c = if t.is_float() {
+        let c = self.holds(cc, t, x, y);
+        let m1 = self.b.ins().iconst(dt, -1);
+        let z = self.b.ins().iconst(dt, 0);
+        self.b.ins().select(c, m1, z)
+    }
+
+    /// `x cc y` as a condition: 1 or 0 of type I8.
+    fn holds(&mut self, cc: Cc, t: Ty, x: Value, y: Value) -> Value {
+        if t.is_float() {
             let fc = match cc {
                 Cc::Eq => FloatCC::Equal,
                 Cc::Ne => FloatCC::NotEqual,
@@ -1492,10 +1507,7 @@ self.set(*dst, r);
                 Cc::UGe => IntCC::UnsignedGreaterThanOrEqual,
             };
             self.b.ins().icmp(ic, x, y)
-        };
-        let m1 = self.b.ins().iconst(dt, -1);
-        let z = self.b.ins().iconst(dt, 0);
-        self.b.ins().select(c, m1, z)
+        }
     }
 
     fn math(&mut self, op: MathOp, v: Value) -> Value {

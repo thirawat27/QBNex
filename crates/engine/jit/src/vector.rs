@@ -9,11 +9,16 @@
 //! All of that is checked once, before the first turn.
 //!
 //! Every result is the one the ordinary code gives, bit for bit. Sums of floating-point
-//! numbers depend on the order they are added in, so those loops stay as they are.
+//! numbers depend on the order they are added in, so those loops, and others that cannot
+//! be done side by side, are left to [`ordered`]: one turn after the other, with the same
+//! checks before the first one.
 //!
 //! It goes in three steps: the body becomes a graph of values ([`Body`]), with a mask for
 //! what is under an IF; [`Lower`] chooses how wide each value has to be; and the result
 //! is written out as Cranelift vector code.
+
+#[path = "ordered.rs"]
+mod ordered;
 
 use super::*;
 use cranelift_codegen::ir::{ConstantData, Endianness, Type};
@@ -26,6 +31,20 @@ const MAX_PLACES: usize = 12;
 const MAX_TURNS: i64 = 1 << 30;
 
 type N = u32;
+
+/// The STEP of a loop, where its value is not known, in what a value grows by every turn:
+/// 3 + 2 * STEP is 3 more, and twice the STEP.
+const STEP: i64 = 1 << 32;
+
+/// `k` as a plain number and how many times [`STEP`].
+fn parts(k: i64) -> (i64, i64) {
+    let s = (k + (STEP >> 1)) >> 32;
+    (k - s * STEP, s)
+}
+
+fn plain(k: i64) -> bool {
+    parts(k).0.unsigned_abs() < 1 << 24
+}
 
 /// A value of the loop body. Integers are 64 bits wide, floating-point numbers DOUBLEs.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -90,6 +109,8 @@ struct Body {
     places: Vec<Place>,
     items: Vec<Item>,
     stores: u32,
+    /// a slot known to be above 0: the STEP of the loop
+    up: Option<Reg>,
 }
 
 type Env = HashMap<Reg, N>;
@@ -116,6 +137,12 @@ impl Body {
             && int(b) == Some(0)
         {
             return self.at(a);
+        }
+        if let Op::Cmp(Cc::Lt, a, b) = op
+            && int(b) == Some(0)
+            && self.up.is_some_and(|r| self.at(a) == Op::Inv(r))
+        {
+            return Op::Int(0);
         }
         let v = match op {
             Op::Math(MathOp::Wrap32, a) => int(a).map(|v| i64::from(v as i32)),
@@ -210,13 +237,36 @@ impl Body {
             Op::Neg(a) | Op::Not(a) | Op::Math(_, a) | Op::ToF(a) | Op::ToI(a) => vec![a],
             Op::Sel(a, b, c) | Op::MemAt(a, b, c) => vec![a, b, c],
             Op::MAddr(a, b, c) => [Some(a), Some(b), c].into_iter().flatten().collect(),
-            Op::Load(p, _) => match self.places[p] {
-                Place::View { i, j, .. } => [Some(i), j].into_iter().flatten().collect(),
-                Place::Str { i, .. } => vec![i],
-                Place::Mem { ptr, .. } => vec![ptr],
-                Place::Plot { x, y } => vec![x, y],
-            },
+            Op::Load(p, _) => self.address(p),
         }
+    }
+
+    /// The values the address of place `p` is made of.
+    fn address(&self, p: usize) -> Vec<N> {
+        match self.places[p] {
+            Place::View { i, j, .. } => [Some(i), j].into_iter().flatten().collect(),
+            Place::Str { i, .. } => vec![i],
+            Place::Mem { ptr, .. } => vec![ptr],
+            Place::Plot { x, y } => vec![x, y],
+        }
+    }
+
+    /// The wraps in `roots` of values that change: they are worked out once or twice before
+    /// the loop, so a wrap must leave them what they are.
+    fn wraps(&self, mut roots: Vec<N>, moving: &[bool]) -> Vec<N> {
+        let mut wraps = Vec::new();
+        let mut seen = vec![false; self.nodes.len()];
+        while let Some(n) = roots.pop() {
+            if std::mem::replace(&mut seen[n as usize], true) {
+                continue;
+            }
+            if moving[n as usize] && self.wrapped(n).is_some() {
+                wraps.push(n);
+            }
+            roots.extend(self.args(n));
+        }
+        wraps.sort_unstable();
+        wraps
     }
 
     fn uses(&self, n: N, of: N) -> bool {
@@ -460,7 +510,8 @@ struct Lower<'b> {
 }
 
 impl Lower<'_> {
-    /// How much `n` grows every turn, if it is always the same.
+    /// How much `n` grows every turn, if it is always the same ([`STEP`] for each time the
+    /// STEP of the loop is in it).
     fn lin(&self, n: N) -> Option<i64> {
         let b = &self.body;
         match b.at(n) {
@@ -488,11 +539,51 @@ impl Lower<'_> {
                     BinOp::And if b.wrapped(n).is_some() => Some(p),
                     _ => None,
                 }
-                .filter(|k| k.unsigned_abs() < 1 << 24)
+                .filter(|k| plain(*k) && parts(*k).1.unsigned_abs() < 1 << 8)
             }
             Op::Math(MathOp::Wrap16 | MathOp::Wrap32, a) => self.lin(a),
             _ => b.args(n).iter().all(|a| self.lin(*a) == Some(0)).then_some(0),
         }
+    }
+
+    /// Another turn follows while the first value is at most (or at least, when it falls)
+    /// the second; how much it grows every turn; and whether they must differ.
+    fn goes_on(&self, cond: N, go: bool) -> R<(N, N, i64, bool)> {
+        let Op::Cmp(mut cc, mut test, mut limit) = self.body.at(cond) else { return None };
+        if self.body.is_float(test) {
+            return None;
+        }
+        if self.lin(test)? == 0 {
+            std::mem::swap(&mut test, &mut limit);
+            cc = match cc {
+                Cc::Lt => Cc::Gt,
+                Cc::Le => Cc::Ge,
+                Cc::Gt => Cc::Lt,
+                Cc::Ge => Cc::Le,
+                _ => return None,
+            };
+        }
+        if !go {
+            cc = match cc {
+                Cc::Lt => Cc::Ge,
+                Cc::Le => Cc::Gt,
+                Cc::Gt => Cc::Le,
+                Cc::Ge => Cc::Lt,
+                _ => return None,
+            };
+        }
+        let by = self.lin(test)?;
+        if self.lin(limit)? != 0 || by == 0 {
+            return None;
+        }
+        let strict = match (cc, by > 0) {
+            (Cc::Le, true) | (Cc::Ge, false) => false,
+            (Cc::Lt, true) | (Cc::Gt, false) => true,
+            _ => return None,
+        };
+        // (a STEP and something else could come to nothing)
+        let (k, s) = parts(by);
+        (k == 0 || s == 0).then_some((test, limit, by, strict))
     }
 
     /// Is `n`, which grows evenly, made of something cut to its low bits? `x AND 255` starts
@@ -953,6 +1044,12 @@ struct Plan {
     turns: i64,
     /// place -> stride, for those that are used
     strides: HashMap<usize, i64>,
+    /// for [`ordered`]: what each value grows by every turn
+    lins: Vec<Option<i64>>,
+    /// slots one turn hands to the next: their value at its start and at its end
+    carried: Vec<(Reg, N, N)>,
+    /// values that are needed
+    needed: Vec<bool>,
 }
 
 impl<'a, M: cranelift_module::Module> Gen<'a, M> {
@@ -991,8 +1088,8 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
     /// The body of the loop `head..=latch` as a graph, and its condition to go on:
     /// `(values of the slots at the end, condition, true when it means to go on, true when
     /// it is asked before the turn)`.
-    /// `step`: a slot taken to be 1.
-    fn body(&self, head: usize, latch: usize, step: Option<Reg>) -> R<(Body, Env, N, bool, bool)> {
+    /// `step`: a slot taken to be 1, or (false) to be above 0.
+    fn body(&self, head: usize, latch: usize, step: Option<(Reg, bool)>) -> R<(Body, Env, N, bool, bool)> {
         let f = self.f;
         let count = latch - head + 1;
         if count > MAX_BLOCKS {
@@ -1058,10 +1155,10 @@ let mut written_here = HashSet::new();
         }
         let temps = f.temps_from.map_or(f.frame_len(), |t| f.frame_len().min(t as usize)) as Reg;
         let mut known = self.known_ints();
-        if let Some(r) = step {
+        if let Some((r, true)) = step {
             known.insert(r, 1);
         }
-        let mut b = Body { nodes: vec![], float: vec![], places: vec![], items: vec![], stores: 0 };
+        let mut b = Body { nodes: vec![], float: vec![], places: vec![], items: vec![], stores: 0, up: step.filter(|s| !s.1).map(|s| s.0) };
         let mut masks: Vec<Option<N>> = vec![None; count];
         let mut envs: Vec<Env> = vec![Env::new(); count];
         // the condition of every way between two blocks
@@ -1324,8 +1421,14 @@ let mut written_here = HashSet::new();
         }
         match b.at(e) {
             Op::Phi(p) if p == r => Some(0),
-            Op::Bin(BinOp::Add, a, c) => Self::step_of(b, a, r)?.checked_add(b.cint(c)?),
-            Op::Bin(BinOp::Sub, a, c) => Self::step_of(b, a, r)?.checked_sub(b.cint(c)?),
+            Op::Bin(BinOp::Add, a, c) => {
+                let by = match b.at(c) {
+                    Op::Inv(s) if b.up == Some(s) => STEP,
+                    _ => b.cint(c).filter(|c| plain(*c) && parts(*c).1 == 0)?,
+                };
+                Self::step_of(b, a, r)?.checked_add(by)
+            }
+            Op::Bin(BinOp::Sub, a, c) => Self::step_of(b, a, r)?.checked_sub(b.cint(c).filter(|c| plain(*c) && parts(*c).1 == 0)?),
             _ => None,
         }
     }
@@ -1410,20 +1513,23 @@ let mut written_here = HashSet::new();
         }
     }
 
-    fn plan(&self, head: usize, latch: usize) -> R<Plan> {
-        let (mut body, mut env, mut cond, mut go, first) = self.body(head, latch, None)?;
-        // a FOR loop whose STEP is not known here goes by its sign: most are 1
-        let mut step = None;
-        let sign = |n: N| match body.at(n) {
-            Op::Cmp(Cc::Lt, s, z) if body.cint(z) == Some(0) => match body.at(s) {
+    /// The STEP whose sign decides about condition `cond`.
+    fn sign_of(b: &Body, cond: N) -> Option<Reg> {
+        b.args(cond).into_iter().find_map(|n| match b.at(n) {
+            Op::Cmp(Cc::Lt, s, z) if b.cint(z) == Some(0) => match b.at(s) {
                 Op::Inv(r) => Some(r),
                 _ => None,
             },
             _ => None,
-        };
-        if let Some(r) = body.args(cond).into_iter().find_map(sign) {
-            step = Some(r);
-            (body, env, cond, go, _) = self.body(head, latch, step)?;
+        })
+    }
+
+    fn plan(&self, head: usize, latch: usize) -> R<Plan> {
+        let (mut body, mut env, mut cond, mut go, first) = self.body(head, latch, None)?;
+        // a FOR loop whose STEP is not known here goes by its sign: most are 1
+        let step = Self::sign_of(&body, cond);
+        if let Some(r) = step {
+            (body, env, cond, go, _) = self.body(head, latch, Some((r, true)))?;
         }
         let temps = self.f.temps_from.map_or(self.f.frame_len(), |t| self.f.frame_len().min(t as usize)) as Reg;
         // the slots that go up or down evenly, and those something is added to
@@ -1458,38 +1564,7 @@ let mut written_here = HashSet::new();
         let singles = self.single_slots();
         let mut lw = Lower { body: &mut body, steps, singles: &singles, code: vec![], known: HashMap::new(), fits: vec![] };
         // when the loop goes on
-        let Op::Cmp(mut cc, mut test, mut limit) = lw.body.at(cond) else { return None };
-        if lw.body.is_float(test) {
-            return None;
-        }
-        if lw.lin(test)? == 0 {
-            std::mem::swap(&mut test, &mut limit);
-            cc = match cc {
-                Cc::Lt => Cc::Gt,
-                Cc::Le => Cc::Ge,
-                Cc::Gt => Cc::Lt,
-                Cc::Ge => Cc::Le,
-                _ => return None,
-            };
-        }
-        if !go {
-            cc = match cc {
-                Cc::Lt => Cc::Ge,
-                Cc::Le => Cc::Gt,
-                Cc::Gt => Cc::Le,
-                Cc::Ge => Cc::Lt,
-                _ => return None,
-            };
-        }
-        let by = lw.lin(test)?;
-        if lw.lin(limit)? != 0 || by == 0 {
-            return None;
-        }
-        let strict = match (cc, by > 0) {
-            (Cc::Le, true) | (Cc::Ge, false) => false,
-            (Cc::Lt, true) | (Cc::Gt, false) => true,
-            _ => return None,
-        };
+        let (test, limit, by, strict) = lw.goes_on(cond, go)?;
 
         let mut strides = HashMap::new();
         for k in 0..lw.body.items.len() {
@@ -1575,7 +1650,6 @@ let mut written_here = HashSet::new();
             wide |= t.lane_bits() == 64;
         }
         // values worked out once or twice before the loop: their wraps must change nothing
-        let mut wraps = Vec::new();
         let mut roots = ends;
         roots.extend([test, limit]);
         roots.extend(&fits);
@@ -1585,50 +1659,55 @@ let mut written_here = HashSet::new();
             }
         }
         for p in strides.keys() {
-            match body.places[*p] {
-                Place::View { i, j, .. } => roots.extend([Some(i), j].into_iter().flatten()),
-                Place::Str { i, .. } => roots.push(i),
-                Place::Mem { ptr, .. } => roots.push(ptr),
-                Place::Plot { x, y } => roots.extend([x, y]),
-            }
+            roots.extend(body.address(*p));
         }
-        let mut seen = vec![false; body.nodes.len()];
-        while let Some(n) = roots.pop() {
-            if std::mem::replace(&mut seen[n as usize], true) {
-                continue;
-            }
-            if moving[n as usize] && body.wrapped(n).is_some() {
-                wraps.push(n);
-            }
-            roots.extend(body.args(n));
-        }
-        wraps.sort_unstable();
+        let wraps = body.wraps(roots, &moving);
         let turns = if wide { 8 } else { 16 };
-        Some(Plan { body, step, steps, accs: done, code, live, fits, wraps, test, limit, by, strict, first, turns, strides })
+        Some(Plan { body, step, steps, accs: done, code, live, fits, wraps, test, limit, by, strict, first, turns, strides, lins: vec![], carried: vec![], needed: vec![] })
     }
 
     /// Writes the code that does most turns of the loop `head..=latch` several at a time.
     /// Called where the loop is entered; the ordinary loop follows. The result is the slot
     /// whose value says how far the loop is, with its step, when there is anything.
     pub(super) fn vector_loop(&mut self, head: usize, latch: usize) -> Option<(Reg, i64)> {
-        if !self.simd {
+        if !self.unrolled {
             return None;
         }
-        let plan = self.plan(head, latch);
-        if std::env::var_os("QB_JIT_STATS").is_some_and(|v| v == "2") {
-            eprintln!("qb-jit: {} loop at {:?}: {}", self.f.name, self.f.blocks[head].pc, if plan.is_some() { "vector" } else { "ordinary" });
-        }
-        let p = plan?;
         // the arrays must be among those whose views are in registers
-        for place in &p.body.places {
-            if let Place::View { table, index, view_off, j, .. } = *place
-                && !self.views.iter().any(|v| (v.table, v.index, v.view_off, v.two) == (table, index, view_off, j.is_some()))
-            {
-                return None;
+        let found = |p: &Plan| {
+            p.body.places.iter().all(|place| match *place {
+                Place::View { table, index, view_off, j, .. } => {
+                    self.views.iter().any(|v| (v.table, v.index, v.view_off, v.two) == (table, index, view_off, j.is_some()))
+                }
+                _ => true,
+            })
+        };
+        let side = if self.simd { self.plan(head, latch).filter(found) } else { None };
+        // (a STEP that was taken to be 1 may be another)
+        let ordered =
+            if side.as_ref().is_none_or(|p| p.step.is_some()) { self.plan_ordered(head, latch).filter(found) } else { None };
+        if std::env::var_os("QB_JIT_STATS").is_some_and(|v| v == "2") {
+            let how = match (&side, &ordered) {
+                (Some(_), _) => "vector",
+                (_, Some(_)) => "in order",
+                _ => "ordinary",
+            };
+            eprintln!("qb-jit: {} loop at {:?}: {how}", self.f.name, self.f.blocks[head].pc);
+        }
+        let step = side.as_ref().or(ordered.as_ref())?;
+        let step = step.steps.iter().filter(|(_, k)| k.unsigned_abs() == 1).map(|(r, k)| (*r, *k)).min();
+        let header = self.blocks[head];
+        if let Some(p) = &side {
+            let skip = if ordered.is_some() { self.b.create_block() } else { header };
+            Emit::new(skip).run(self, p);
+            if ordered.is_some() {
+                self.b.ins().jump(header, &[]);
+                self.to(skip);
             }
         }
-        let step = p.steps.iter().filter(|(_, k)| k.unsigned_abs() == 1).map(|(r, k)| (*r, *k)).min();
-        Emit { turns: None, first: HashMap::new(), last: HashMap::new(), skip: self.blocks[head], bases: HashMap::new() }.run(self, &p);
+        if let Some(p) = &ordered {
+            Emit::new(header).run_ordered(self, p);
+        }
         step
     }
 }
@@ -1646,6 +1725,22 @@ struct Emit {
 }
 
 impl Emit {
+    fn new(skip: CBlock) -> Emit {
+        Emit { turns: None, first: HashMap::new(), last: HashMap::new(), skip, bases: HashMap::new() }
+    }
+
+    /// `k` (see [`STEP`]) as a value.
+    fn grow<M: cranelift_module::Module>(&self, g: &mut Gen<M>, p: &Plan, k: i64) -> Value {
+        match (parts(k), p.body.up) {
+            ((c, s), Some(r)) if s != 0 => {
+                let v = g.get_i64(r);
+                let v = g.b.ins().imul_imm_s(v, s);
+                g.b.ins().iadd_imm_s(v, c)
+            }
+            _ => g.b.ins().iconst(types::I64, k),
+        }
+    }
+
     /// Goes on only when `ok`; the ordinary loop does everything otherwise.
     fn need<M: cranelift_module::Module>(&self, g: &mut Gen<M>, ok: Value) {
         let next = g.b.create_block();
@@ -1670,7 +1765,8 @@ impl Emit {
                 let v = if g.ty(r).is_float() { g.get(r) } else { g.get_i64(r) };
                 match (p.steps.get(&r), self.turns.filter(|_| last)) {
                     (Some(&k), Some(t)) if k != 0 => {
-                        let d = g.b.ins().imul_imm_s(t, k);
+                        let by = self.grow(g, p, k);
+                        let d = g.b.ins().imul(t, by);
                         g.b.ins().iadd(v, d)
                     }
                     _ => v,
@@ -1866,7 +1962,9 @@ impl Emit {
         self.bases.insert(k, at);
     }
 
-    fn run<M: cranelift_module::Module>(mut self, g: &mut Gen<M>, p: &Plan) {
+    /// The checks before the first turn that are not about an address. The result is the
+    /// number of turns to do.
+    fn start<M: cranelift_module::Module>(&mut self, g: &mut Gen<M>, p: &Plan) -> Value {
         let i64t = types::I64;
         if let Some(r) = p.step {
             let v = g.get_i64(r);
@@ -1879,12 +1977,24 @@ impl Emit {
         let cc = if p.strict { IntCC::SignedLessThan } else { IntCC::SignedLessThanOrEqual };
         let some = g.b.ins().icmp(cc, lo, hi);
         self.need(g, some);
+        if let Some(r) = p.body.up {
+            // (nothing made of so many STEPs leaves 64 bits)
+            let v = g.get_i64(r);
+            let v = g.b.ins().iadd_imm_s(v, -1);
+            let mut ok = g.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, v, 1 << 31);
+            for v in [lo, hi] {
+                let v = g.b.ins().iadd_imm_s(v, 1 << 40);
+                let c = g.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, v, 1 << 41);
+                ok = g.b.ins().band(ok, c);
+            }
+            self.need(g, ok);
+        }
         let d = g.b.ins().isub(hi, lo);
         let d = if p.strict { g.b.ins().iadd_imm_s(d, -1) } else { d };
         let d = if p.by.unsigned_abs() == 1 {
             d
         } else {
-            let k = g.b.ins().iconst(i64t, p.by.abs());
+            let k = self.grow(g, p, p.by.abs());
             g.b.ins().udiv(d, k)
         };
         let top = g.b.ins().iconst(i64t, MAX_TURNS);
@@ -1892,7 +2002,7 @@ impl Emit {
         // (the last turn is the ordinary loop's)
         let n = if p.first { d } else { g.b.ins().iadd_imm_s(d, 1) };
         let n = g.b.ins().band_imm_s(n, -p.turns);
-        let many = g.b.ins().icmp_imm_s(IntCC::NotEqual, n, 0);
+        let many = g.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, n, p.turns.max(8));
         self.need(g, many);
         self.turns = Some(g.b.ins().iadd_imm_s(n, -1));
 
@@ -1924,25 +2034,27 @@ impl Emit {
                 also(g, c);
             }
         }
-        for (v, _) in p.code.iter().zip(&p.live).filter(|(_, l)| **l).map(|(c, _)| c) {
-            if let V::Store(k, ..) = *v
-                && let Place::Plot { .. } = p.body.places[k]
-            {
-                let opaque = p.body.items.iter().all(|i| match i {
-                    Item::Store { place, val, .. } if *place == k => p.body.ones(*val) & 0xFF00_0000 == 0xFF00_0000,
-                    _ => true,
-                });
-                if !opaque {
-                    let f = g.ctx_load(i64t, OFF_PLOT_FORCE);
-                    let f = g.b.ins().band_imm_s(f, 0xFF00_0000);
-                    let c = g.b.ins().icmp_imm_s(IntCC::Equal, f, 0xFF00_0000);
-                    also(g, c);
-                }
+        let faint = |i: &Item| match i {
+            Item::Store { place, val, .. } => {
+                matches!(p.body.places[*place], Place::Plot { .. }) && p.body.ones(*val) & 0xFF00_0000 != 0xFF00_0000
             }
+            _ => false,
+        };
+        if p.body.items.iter().any(faint) {
+            let f = g.ctx_load(i64t, OFF_PLOT_FORCE);
+            let f = g.b.ins().band_imm_s(f, 0xFF00_0000);
+            let c = g.b.ins().icmp_imm_s(IntCC::Equal, f, 0xFF00_0000);
+            also(g, c);
         }
         if let Some(ok) = ok {
             self.need(g, ok);
         }
+        n
+    }
+
+    fn run<M: cranelift_module::Module>(mut self, g: &mut Gen<M>, p: &Plan) {
+        let i64t = types::I64;
+        let n = self.start(g, p);
 
         let mut used: Vec<(usize, i64)> = p.strides.iter().map(|(k, s)| (*k, *s)).collect();
         used.sort_unstable();
