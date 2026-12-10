@@ -23,36 +23,43 @@ const OWN_VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE: &str = "\
 usage: qbit <command> [options]
 
-commands:
-  install [package ...]    install packages and what they need; a package is
-                           name, name@range (ai@^2.1) or a .zip file or folder.
-                           With no package, install what the project's
-                           qbnex.lock lists (or resolve qbnex.toml and write it)
-  remove <name> ...        remove a package (name@version: one version)
-  list                     installed packages, and what the project pins
-  update [name]            newer versions (within qbnex.toml's ranges in a project)
-  search <word>            find packages in the registry
-  info <name>              versions and details of a package
-  init                     make a qbnex.toml for the project in this folder
-  pack <folder>            make a package zip and its registry entry
-  where                    print the folder that holds installed packages
-  new <name>               make a new package, ready to publish (--native: with a
-                           Rust library)
-  self update | check      update qbit itself, or see whether a newer one exists
-  registry check | refresh | verify
-                           the registry's bot (run on a checkout of the registry)
+Use packages:
+  qbit search <word>           find a package
+  qbit info <name>             show its versions and details
+  qbit install <name>          install a package, and the packages it needs
+  qbit install <name>@<range>  install a version in a range, such as mlkit@^2
+  qbit list                    show the installed packages
+  qbit update                  update every installed package
+  qbit update <name>           update one package
+  qbit remove <name>           remove a package
+  qbit where                   print the folder that holds the packages
 
-options:
-  --store <dir>            the package store (default: this user's, or QBNEX_PACKAGES)
-  --registry <url|dir>     the registry (default: QBNEX_REGISTRY, else the QBNex registry)
-  --offline                use only what is installed and the saved registry copy
-  -q, --quiet              print only errors
-  -y, --yes                do not ask before removing
-  -h, --help               this text (qbit <command> --help for a command)
-  -V, --version            the version of qbit
+Keep the versions of a project (run these in its folder):
+  qbit init                    make its qbnex.toml
+  qbit install <name>          install a package and write it in qbnex.toml
+  qbit install                 install the versions its qbnex.lock lists
 
-Packages live in one store per user; a project (a folder with qbnex.toml) pins
-exact versions in qbnex.lock, which the compiler reads.
+Make a package:
+  qbit new <name>              start one, ready to publish
+  qbit new <name> --native     start one with a Rust library
+  qbit install <folder>        try it; write the folder as a path: ./mylib
+  qbit pack <folder>           make its zip
+
+Update qbit itself:
+  qbit self check              see whether a newer qbit exists
+  qb update                    update QBNex and the qbit that came with it
+  qbit self update             update a qbit installed without QBNex
+
+Options:
+  --store <dir>                keep the packages in another folder (or set QBNEX_PACKAGES)
+  --registry <url|dir>         use another registry (or set QBNEX_REGISTRY)
+  --offline                    use only what is installed or saved here
+  -q, --quiet                  print only errors
+  -y, --yes                    do not ask before removing
+  -V, --version                print the version of qbit
+  -h, --help                   print this text
+
+More about one command: qbit install --help
 ";
 
 const HELP_INSTALL: &str = "\
@@ -150,14 +157,18 @@ the release zips when a v<version> tag is pushed. README.md tells the rest.
 ";
 
 const HELP_SELF: &str = "\
-usage: qbit self update [options]
-       qbit self check
+usage: qbit self check
+       qbit self update [options]
 
-  update                   download the newest qbit, check its SHA-256 against the
-                           release's checksum list, and put it in place of this one
-  check                    print this version and the newest; exit code 0 = up to
+  qbit self check          print this version and the newest; exit code 0 = up to
                            date, 10 = a newer qbit is available
-  --version <x.y.z>        (update) that version instead of the newest
+  qbit self update         download the newest qbit, check its SHA-256 against the
+                           release's checksum list, and put it in place of this one
+
+A qbit that came with QBNex is updated with QBNex instead: qb update
+
+Options of qbit self update:
+  --version <x.y.z>        that version instead of the newest
   --pre                    also consider pre-releases
   -y, --yes                do not ask
 
@@ -172,13 +183,13 @@ usage: qbit registry check <sources/name.txt> ... [--report <file>]
 
 The registry's bot, run on a checkout of the registry repository.
 
-  check                    check a source file a pull request adds: every release zip of
+  qbit registry check      check a source file a pull request adds: every release zip of
                            its repository is downloaded and opened. Exit code 0 = good,
                            1 = problems (the report says which)
-  refresh                  add new release zips of every source to index/ and rewrite
+  qbit registry refresh    add new release zips of every source to index/ and rewrite
                            packages.txt; prints the commit message. Exit code 0 = done,
                            3 = done but some zips were refused or have changed (tampering)
-  verify                   check the whole registry without downloading (--deep: download
+  qbit registry verify     check the whole registry without downloading (--deep: download
                            every zip too). Exit code 0 = good, 1 = problems
   --report <file>          also write the report as Markdown (for a pull request comment)
   --name <name>            refresh one package only
@@ -1425,7 +1436,8 @@ mod tests {
     fn every_command_has_help() {
         for cmd in ["install", "remove", "list", "update", "search", "info", "init", "pack", "where", "new", "self", "registry"] {
             assert!(command_help(cmd).is_some_and(|h| h.starts_with("usage: qbit")), "{cmd}");
-            assert!(USAGE.contains(&format!("  {cmd}")), "{cmd} is in the main help");
+            // the registry's bot is not for people who use packages
+            assert_eq!(USAGE.contains(&format!("\n  qbit {cmd}")), cmd != "registry", "{cmd} in the main help");
         }
     }
 }

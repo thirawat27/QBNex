@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `qbit --help` lists whole commands to type (`qbit self check`, `qbit install <name>`), grouped by what they are for, one to a line. It had `self update | check`, which read as if `qbit check` were a command. The commands of the registry's bot are in `qbit registry --help` only.
+
 ## [2.3.1] - 2026-12-10
 
 ### Changed

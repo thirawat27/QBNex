@@ -95,7 +95,7 @@ fn help_in(on: bool, text: &str) -> String {
             // a `(` or `<` head is one only with a description after it: a line that is all
             // `(text)` continues the description above
             let described = cut < trimmed.len();
-            let switch = head.starts_with('-') || head.starts_with("qb ") || (described && (head.starts_with('<') || head.starts_with('(')));
+            let switch = head.starts_with('-') || head.starts_with("qb ") || head.starts_with("qbit ") || (described && (head.starts_with('<') || head.starts_with('(')));
             if switch || (described && looks_like_switch(head)) {
                 out += &command_in(head);
                 out += rest;
@@ -116,17 +116,21 @@ fn help_in(on: bool, text: &str) -> String {
 fn command_in(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 3);
     let mut first = true;
+    // the words right after `qbit` are its command, which can be two (`qbit self check`)
+    let mut qbit = false;
     for piece in text.split_inclusive(' ') {
         let word = piece.trim_end_matches(' ');
         let (word, comma) = word.strip_suffix(',').map_or((word, ""), |w| (w, ","));
         if !word.is_empty() {
             let code = match word {
-                "qb" | "cargo" => QB,
+                "qb" | "qbit" | "cargo" => QB,
+                w if qbit && looks_like_switch(w) => CMD,
                 "run" | "fmt" | "lsp" | "dap" | "web" | "update" | "build" => CMD,
                 w if w.starts_with('-') || (first && looks_like_switch(w)) => CMD,
                 _ => FILE,
             };
             out += &paint(true, code, word);
+            qbit = word == "qbit" || (qbit && code == CMD);
             first = false;
         }
         out += comma;
@@ -205,6 +209,10 @@ mod tests {
         assert!(got.contains("                (in qb fmt, -w is --write)\n"), "nor one in parentheses");
         assert!(got.ends_with("plain line\n"));
         assert_eq!(help_in(false, text), text, "no colors: the text as it is");
+        assert_eq!(
+            help_in(true, "  qbit self check  see\n  qbit info <name>  show\n"),
+            "  \x1b[38;5;114mqbit\x1b[39m \x1b[38;5;105mself\x1b[39m \x1b[38;5;105mcheck\x1b[39m  see\n  \x1b[38;5;114mqbit\x1b[39m \x1b[38;5;105minfo\x1b[39m \x1b[38;5;117m<name>\x1b[39m  show\n"
+        );
     }
 
     #[test]

@@ -49,7 +49,9 @@ Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit inst
 | `qbit new <name> [--native]` | Make a new package, ready to publish. |
 | `qbit pack <folder>` | Make a package's zip and its registry entry. |
 | `qbit where` | Print the folder that holds the installed packages. |
-| `qbit self update`, `qbit self check` | Update qbit itself, or see whether a newer one is out (exit code 10 when there is). |
+| `qbit self check` | See whether a newer qbit is out (exit code 10 when there is). |
+| `qb update` | Update QBNex and the qbit that came with it. |
+| `qbit self update` | Update a qbit installed without QBNex. |
 
 Options for every command: `--store <dir>`, `--registry <url or folder>`,
 `--offline` (only what is installed and the saved registry copy), `-q`, `-y`.

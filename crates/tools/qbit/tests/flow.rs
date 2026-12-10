@@ -1,4 +1,4 @@
-//! End-to-end runs of the qbit program against a registry folder made in a temp folder
+//! End-to-end runs of the qbit program against a registry folder made under target/tmp
 //! (no network): install, dependencies, hashes, zip safety, remove, projects, packing.
 
 use std::io::Write;
@@ -31,7 +31,9 @@ impl Out {
 }
 
 fn env(name: &str) -> Env {
-    let root = std::env::temp_dir().join(format!("qbit-flow-{name}-{}", std::process::id()));
+    // not the temp folder: on Windows it is inside the user's folder, and a qbnex.toml there
+    // would make every test run part of that project, and write to it
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("qbit-flow-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let e = Env { store: root.join("store"), reg: root.join("reg"), src: root.join("src"), root };
     for d in [&e.reg, &e.src] {
@@ -538,4 +540,26 @@ fn new_makes_a_package_that_installs() {
     let out = e.run(&["install", dir.to_str().unwrap()]);
     assert_eq!(out.code, 0, "{}", out.all());
     assert_eq!(read(&e.store.join("hello-geo").join("0.1.0").join("index.txt")), "module\thello_geo\tbas/hello-geo.bas\n");
+}
+
+/// Every line under a heading of the help is a whole command to type: it starts with `qbit`
+/// (or `qb`), and what follows is a command qbit has, so nothing read there is refused as
+/// unknown.
+#[test]
+fn the_help_lists_whole_commands() {
+    let e = env("help-lines");
+    let help = e.run(&["--help"]).stdout;
+    let commands = help.split("\nOptions:\n").next().unwrap();
+    let lines: Vec<&str> = commands.lines().filter(|l| l.starts_with("  ")).collect();
+    assert!(lines.len() > 15, "{help}");
+    for line in lines {
+        let words: Vec<&str> = line.split("  ").find(|s| !s.is_empty()).unwrap().split(' ').collect();
+        if words == ["qb", "update"] {
+            continue;
+        }
+        assert_eq!(words[0], "qbit", "{line:?} is not a whole command");
+        let h = e.run(&[words[1], "--help"]);
+        assert_eq!(h.code, 0, "{line:?}: {}", h.all());
+        assert!(h.stdout.contains(&format!("qbit {}", words[1])), "{line:?}");
+    }
 }

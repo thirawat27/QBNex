@@ -48,7 +48,9 @@ Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit inst
 | `qbit new <ชื่อ> [--native]` | สร้าง package ใหม่ที่พร้อมเผยแพร่ |
 | `qbit pack <โฟลเดอร์>` | ทำไฟล์ zip ของ package และข้อมูลสำหรับ registry |
 | `qbit where` | บอกโฟลเดอร์ที่เก็บ package |
-| `qbit self update`, `qbit self check` | อัปเดต qbit เอง หรือดูว่ามีรุ่นใหม่ไหม (exit code 10 เมื่อมี) |
+| `qbit self check` | ดูว่ามี qbit รุ่นใหม่ไหม (exit code 10 เมื่อมี) |
+| `qb update` | อัปเดต QBNex พร้อม qbit ที่มาด้วยกัน |
+| `qbit self update` | อัปเดต qbit ที่ติดตั้งแยกโดยไม่มี QBNex |
 
 ตัวเลือกที่ใช้ได้ทุกคำสั่ง: `--store <โฟลเดอร์>`, `--registry <url หรือโฟลเดอร์>`,
 `--offline` (ใช้เฉพาะที่ติดตั้งแล้วและสำเนา registry ที่เก็บไว้), `-q`, `-y`
