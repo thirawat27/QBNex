@@ -679,7 +679,7 @@ pub struct Func {
     pub n_vars: u32,
     pub n_str: u32,
     /// element type of each array register (for implicit `DIM a(10)`)
-    pub arr_tys: Vec<Ty>,
+    pub arr_tys: Vec<MTy>,
     pub params: Vec<Slot>,
     pub ret: Option<(Slot, Ty)>,
 }

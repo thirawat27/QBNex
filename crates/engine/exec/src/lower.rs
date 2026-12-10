@@ -252,7 +252,7 @@ enum Ptr {
 struct Frame {
     num_init: Vec<u64>,
     n_str: u32,
-    arr_tys: Vec<Ty>,
+    arr_tys: Vec<MTy>,
     consts: HashMap<(u64, bool), R>,
     /// the registers of `consts` (asked for at every store)
     const_regs: FxHashSet<R>,
@@ -705,7 +705,8 @@ impl<'a> Lw<'a> {
         let t = check_store_ty(&d.ty)?;
         let fr = &mut self.frames[k];
         Ok(if d.array {
-            fr.arr_tys.push(vty(t)?);
+            vty(t)?; // (the types a register array can have)
+            fr.arr_tys.push(mty(t));
             Var::A(fr.arr_tys.len() as R - 1, t)
         } else if t == IT::Str {
             Var::S(fr.new_s())

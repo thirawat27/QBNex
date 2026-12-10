@@ -110,6 +110,11 @@ impl Mem {
         &self.views
     }
 
+    /// Whether native code can address the elements of array `desc` itself.
+    pub(crate) fn has_view(&self, desc: u64) -> bool {
+        self.views.get((desc & !ARR_TAG) as usize).is_some_and(|v| v.ndim != 0)
+    }
+
     /// Brings the view of block `id` up to date with its array (if it is one).
     fn sync_view(&mut self, id: u32) {
         if id as usize >= self.views.len() {

@@ -37,12 +37,34 @@ mod callback;
 
 #[derive(Debug, Clone)]
 enum ArrData {
+    I8(Vec<i8>),
+    U8(Vec<u8>),
     I16(Vec<i16>),
+    U16(Vec<u16>),
     I32(Vec<i32>),
+    U32(Vec<u32>),
     I64(Vec<i64>),
     F32(Vec<f32>),
     F64(Vec<f64>),
     Str(Vec<Vec<u8>>),
+}
+
+/// `$e` for the elements `$v` of any array but a string array, `$s` for those of one.
+macro_rules! each_arr {
+    ($d:expr, $v:ident => $e:expr, $s:expr) => {
+        match $d {
+            ArrData::I8($v) => $e,
+            ArrData::U8($v) => $e,
+            ArrData::I16($v) => $e,
+            ArrData::U16($v) => $e,
+            ArrData::I32($v) => $e,
+            ArrData::U32($v) => $e,
+            ArrData::I64($v) => $e,
+            ArrData::F32($v) => $e,
+            ArrData::F64($v) => $e,
+            ArrData::Str($v) => $s,
+        }
+    };
 }
 
 #[derive(Debug)]
@@ -169,7 +191,7 @@ fn put_arr(slot: &mut Option<ArrBox>, new: Arr) {
 }
 
 impl Arr {
-    fn new(ty: Ty, dims: Vec<(i64, i64)>) -> Result<Arr, i32> {
+    fn new(ty: MTy, dims: Vec<(i64, i64)>) -> Result<Arr, i32> {
         // no dimensions (an erased array) is no elements: a reference taken to an
         // element before the ERASE then fails with error 9 instead of reaching a dummy
         let mut count: usize = usize::from(!dims.is_empty());
@@ -185,38 +207,31 @@ impl Arr {
             return Err(code::OUT_OF_MEMORY); // out of memory
         }
         let data = match ty {
-            Ty::I16 => ArrData::I16(filled(count, 0)?),
-            Ty::I32 => ArrData::I32(filled(count, 0)?),
-            Ty::I64 => ArrData::I64(filled(count, 0)?),
-            Ty::F32 => ArrData::F32(filled(count, 0.0)?),
-            Ty::F64 => ArrData::F64(filled(count, 0.0)?),
-            Ty::Str => ArrData::Str(filled(count, Vec::new())?),
-            Ty::F80 => return Err(code::ILLEGAL_FUNCTION_CALL), // _FLOAT arrays live in memory mode
+            MTy::I8 => ArrData::I8(filled(count, 0)?),
+            MTy::U8 => ArrData::U8(filled(count, 0)?),
+            MTy::I16 => ArrData::I16(filled(count, 0)?),
+            MTy::U16 => ArrData::U16(filled(count, 0)?),
+            MTy::I32 => ArrData::I32(filled(count, 0)?),
+            MTy::U32 => ArrData::U32(filled(count, 0)?),
+            MTy::I64 | MTy::U64 | MTy::Ptr => ArrData::I64(filled(count, 0)?),
+            MTy::F32 => ArrData::F32(filled(count, 0.0)?),
+            MTy::F64 => ArrData::F64(filled(count, 0.0)?),
+            MTy::Str => ArrData::Str(filled(count, Vec::new())?),
+            MTy::F80 => return Err(code::ILLEGAL_FUNCTION_CALL), // _FLOAT arrays live in memory mode
         };
         Ok(Arr::with_data(dims, data))
     }
 
     /// CLEAR: every element back to 0 / "" (the storage stays where it is).
     fn zero(&mut self) {
-        match &mut self.data {
-            ArrData::I16(v) => v.fill(0),
-            ArrData::I32(v) => v.fill(0),
-            ArrData::I64(v) => v.fill(0),
-            ArrData::F32(v) => v.fill(0.0),
-            ArrData::F64(v) => v.fill(0.0),
-            ArrData::Str(v) => v.iter_mut().for_each(Vec::clear),
-        }
+        each_arr!(&mut self.data, v => v.fill(Default::default()), v.iter_mut().for_each(Vec::clear))
     }
 
     fn with_data(dims: Vec<(i64, i64)>, mut data: ArrData) -> Arr {
-        let ptr = match &mut data {
-            ArrData::I16(v) => v.as_mut_ptr() as *mut u8,
-            ArrData::I32(v) => v.as_mut_ptr() as *mut u8,
-            ArrData::I64(v) => v.as_mut_ptr() as *mut u8,
-            ArrData::F32(v) => v.as_mut_ptr() as *mut u8,
-            ArrData::F64(v) => v.as_mut_ptr() as *mut u8,
-            ArrData::Str(_) => core::ptr::null_mut(),
-        };
+        let ptr = each_arr!(&mut data, v => v.as_mut_ptr().cast::<u8>(), {
+            let _ = v;
+            core::ptr::null_mut()
+        });
         let view = match dims.as_slice() {
             [(lb, ub)] if !ptr.is_null() => qb_jit::ctx::ArrView::one(ptr, *lb, ub - lb + 1),
             [(l1, u1), (l2, u2)] if !ptr.is_null() => qb_jit::ctx::ArrView::two(ptr, [*l1, *l2], [u1 - l1 + 1, u2 - l2 + 1]),
@@ -227,14 +242,14 @@ impl Arr {
 
     /// Number of elements.
     fn len(&self) -> usize {
-        match &self.data {
-            ArrData::I16(v) => v.len(),
-            ArrData::I32(v) => v.len(),
-            ArrData::I64(v) => v.len(),
-            ArrData::F32(v) => v.len(),
-            ArrData::F64(v) => v.len(),
-            ArrData::Str(v) => v.len(),
-        }
+        each_arr!(&self.data, v => v.len(), v.len())
+    }
+
+    /// LBOUND / UBOUND of dimension `dim`.
+    fn bound(&self, dim: i64, upper: bool) -> Result<i64, i32> {
+        let k = usize::try_from(dim).ok().and_then(|d| d.checked_sub(1));
+        let &(lb, ub) = k.and_then(|k| self.dims.get(k)).ok_or(9)?;
+        Ok(i64::from(if upper { ub } else { lb } as i32))
     }
 
     /// String element `o`, if this is a string array that has it.
@@ -246,14 +261,18 @@ impl Arr {
     }
 
     #[cfg(test)]
-    fn ty(&self) -> Ty {
+    fn ty(&self) -> MTy {
         match self.data {
-            ArrData::I16(_) => Ty::I16,
-            ArrData::I32(_) => Ty::I32,
-            ArrData::I64(_) => Ty::I64,
-            ArrData::F32(_) => Ty::F32,
-            ArrData::F64(_) => Ty::F64,
-            ArrData::Str(_) => Ty::Str,
+            ArrData::I8(_) => MTy::I8,
+            ArrData::U8(_) => MTy::U8,
+            ArrData::I16(_) => MTy::I16,
+            ArrData::U16(_) => MTy::U16,
+            ArrData::I32(_) => MTy::I32,
+            ArrData::U32(_) => MTy::U32,
+            ArrData::I64(_) => MTy::I64,
+            ArrData::F32(_) => MTy::F32,
+            ArrData::F64(_) => MTy::F64,
+            ArrData::Str(_) => MTy::Str,
         }
     }
 
@@ -283,8 +302,12 @@ impl Arr {
     #[inline(always)]
     fn get(&self, o: usize) -> u64 {
         match &self.data {
+            ArrData::I8(v) => v[o] as i64 as u64,
+            ArrData::U8(v) => u64::from(v[o]),
             ArrData::I16(v) => v[o] as i64 as u64,
+            ArrData::U16(v) => u64::from(v[o]),
             ArrData::I32(v) => v[o] as i64 as u64,
+            ArrData::U32(v) => u64::from(v[o]),
             ArrData::I64(v) => v[o] as u64,
             ArrData::F32(v) => f64::from(v[o]).to_bits(),
             ArrData::F64(v) => v[o].to_bits(),
@@ -296,8 +319,12 @@ impl Arr {
     #[inline(always)]
     fn set(&mut self, o: usize, b: u64) {
         match &mut self.data {
-            ArrData::I16(v) => v[o] = b as i64 as i16,
-            ArrData::I32(v) => v[o] = b as i64 as i32,
+            ArrData::I8(v) => v[o] = b as i8,
+            ArrData::U8(v) => v[o] = b as u8,
+            ArrData::I16(v) => v[o] = b as i16,
+            ArrData::U16(v) => v[o] = b as u16,
+            ArrData::I32(v) => v[o] = b as i32,
+            ArrData::U32(v) => v[o] = b as u32,
             ArrData::I64(v) => v[o] = b as i64,
             ArrData::F32(v) => v[o] = f64::from_bits(b) as f32,
             ArrData::F64(v) => v[o] = f64::from_bits(b),
@@ -319,8 +346,12 @@ impl Arr {
     fn preserve_from(&mut self, old: Arr) {
         let (od, nd) = (&old.dims, &self.dims);
         match (&mut self.data, old.data) {
+            (ArrData::I8(d), ArrData::I8(s)) => copy_preserved(d, s, od, nd),
+            (ArrData::U8(d), ArrData::U8(s)) => copy_preserved(d, s, od, nd),
             (ArrData::I16(d), ArrData::I16(s)) => copy_preserved(d, s, od, nd),
+            (ArrData::U16(d), ArrData::U16(s)) => copy_preserved(d, s, od, nd),
             (ArrData::I32(d), ArrData::I32(s)) => copy_preserved(d, s, od, nd),
+            (ArrData::U32(d), ArrData::U32(s)) => copy_preserved(d, s, od, nd),
             (ArrData::I64(d), ArrData::I64(s)) => copy_preserved(d, s, od, nd),
             (ArrData::F32(d), ArrData::F32(s)) => copy_preserved(d, s, od, nd),
             (ArrData::F64(d), ArrData::F64(s)) => copy_preserved(d, s, od, nd),
@@ -397,7 +428,7 @@ fn chain_put_arr(dos: &mut crate::rt::dosx::Dos, a: Option<&mut Arr>, k: ChainK)
 /// takes the values when it has as many elements (`CHAINGETA` of memory mode).
 /// Anything of another kind or element size leaves the array as it is.
 /// The array changes in place (other slots may share it).
-fn chain_get_arr(dos: &mut crate::rt::dosx::Dos, slot: &mut Option<ArrBox>, ty: Ty, k: ChainK) -> Result<(), i32> {
+fn chain_get_arr(dos: &mut crate::rt::dosx::Dos, slot: &mut Option<ArrBox>, ty: MTy, k: ChainK) -> Result<(), i32> {
     use crate::rt::dosx as dx;
     let Some(b) = dx::chain_next(dos, if k == ChainK::Str { 4 } else { 3 }) else { return Ok(()) };
     let mut at = 0;
@@ -480,6 +511,9 @@ const FAST_ARGS: usize = 8;
 
 /// Event bit of the `QB_PROFILE` sampler.
 const PROFILE_EV: u32 = 31;
+/// Event bit native code leaves for, to read the arrays again: one was made by its
+/// first use. There is nothing to run.
+const ARRAYS_EV: u32 = 29;
 
 struct Profile {
     path: std::path::PathBuf,
@@ -1053,6 +1087,13 @@ impl<'m, 'o> Vm<'m, 'o> {
             self.nums.extend((0..func.n_num() as usize).map(|r| if keep(r) { regs[r] } else { func.num_init[r] }));
             self.push_strs(func.n_str);
             self.arrs.resize_with(ab + func.n_arr() as usize, || None);
+            let cx = self.cur_ctx();
+            for (arg, &slot) in self.m.calls[desc as usize].args.iter().zip(&func.params) {
+                if let (Arg::Ref(p), Slot::A(_)) = (*arg, slot) {
+                    // (an array argument cannot fail)
+                    let _ = self.bind_ref(self.m.places[p as usize], slot, cx, (nb, sb, ab));
+                }
+            }
             self.frames.push(Frame { owned: self.owned.len(), func: f, ret: call_pc + 1, nb, sb, ab, caller_view: self.view, desc, refs: self.refs.len() });
             self.set_view(self.frames.len() - 1);
         }
@@ -1258,6 +1299,62 @@ impl<'m, 'o> Vm<'m, 'o> {
     fn sdst(&mut self, r: R) -> &mut Vec<u8> {
         let i = self.sb + r as usize;
         &mut self.strs[i]
+    }
+
+    /// d = s, which keeps the former buffer of d for the next value made in it.
+    #[inline(always)]
+    fn take_s(&mut self, d: R, s: R) {
+        let (i, j) = (self.sb + d as usize, self.sb + s as usize);
+        self.strs.swap(i, j);
+        if self.strs[j].capacity() > LARGE_STR {
+            self.strs[j] = Vec::new();
+        }
+    }
+
+    /// Module-level string `g` = s, in its own buffer (no allocation per store).
+    #[inline(always)]
+    fn set_gs(&mut self, g: R, s: R) {
+        let src: *const [u8] = self.sget(s);
+        let dst = &mut self.strs[g as usize];
+        if !std::ptr::eq(dst.as_slice(), src) {
+            // SAFETY: distinct buffers (checked above)
+            refill(dst, unsafe { &*src });
+        }
+    }
+
+    /// d = CHR$(c)
+    #[inline(always)]
+    fn chr(&mut self, d: R, c: i64) -> Result<(), i32> {
+        let c = u8::try_from(c).map_err(|_| 5)?;
+        let dst = self.sdst(d);
+        dst.clear();
+        dst.push(c);
+        Ok(())
+    }
+
+    /// d = a(i), into the register's own buffer (no allocation per load).
+    #[inline(always)]
+    fn ld_e1s(&mut self, d: R, a: R, i: i64) -> Result<(), i32> {
+        let arr = self.arr(a, 1)?;
+        let o = arr.off1(i)?;
+        let src: *const [u8] = arr.strs()[o].as_slice();
+        let dst = self.sdst(d);
+        // SAFETY: an array element and a register are distinct buffers
+        refill(dst, unsafe { &*src });
+        Ok(())
+    }
+
+    /// a(i) = s, into the element's own buffer (no allocation per store).
+    #[inline(always)]
+    fn st_e1s(&mut self, a: R, i: i64, s: R) -> Result<(), i32> {
+        let src: *const [u8] = self.sget(s);
+        let arr = self.arr(a, 1)?;
+        let o = arr.off1(i)?;
+        let dst = &mut arr.strs()[o];
+        // SAFETY: the source is a register, a constant or memory, never an array
+        // element; finding the array (or creating it) moves none of those buffers
+        refill(dst, unsafe { &*src });
+        Ok(())
     }
 
     /// d = s (copy, reusing d's buffer)
@@ -3413,14 +3510,7 @@ impl<'m, 'o> Vm<'m, 'o> {
                     fail!(c as i32);
                 }
                 Ins::MovS { d, s } => self.smov(d, s),
-                Ins::TakeS { d, s } => {
-                    let (i, j) = (self.sb + d as usize, self.sb + s as usize);
-                    self.strs.swap(i, j);
-                    // (the register keeps the former buffer for the next value made in it)
-                    if self.strs[j].capacity() > LARGE_STR {
-                        self.strs[j] = Vec::new();
-                    }
-                }
+                Ins::TakeS { d, s } => self.take_s(d, s),
                 Ins::GetGS { d, g } => {
                     let src: *const [u8] = self.strs[g as usize].as_slice();
                     let dst = self.sdst(d);
@@ -3429,27 +3519,14 @@ impl<'m, 'o> Vm<'m, 'o> {
                         refill(dst, unsafe { &*src });
                     }
                 }
-                Ins::SetGS { g, s } => {
-                    // into the global's own buffer (no allocation per store)
-                    let src: *const [u8] = self.sget(s);
-                    let dst = &mut self.strs[g as usize];
-                    if !std::ptr::eq(dst.as_slice(), src) {
-                        // SAFETY: distinct buffers (checked above)
-                        refill(dst, unsafe { &*src });
-                    }
-                }
+                Ins::SetGS { g, s } => self.set_gs(g, s),
                 Ins::AppGS { g, a, b: y } => tryc!(self.app_gs(g, a, y)),
                 Ins::PutS { s, args } => tryc!(self.put_s(s, args)),
                 Ins::Concat { d, a, b: y } => tryc!(self.concat(d, a, y)),
                 Ins::LenS { d, s } => seti!(d, self.sget(s).len() as i64),
                 Ins::Chr { d, s } => {
                     let c = ri!(s);
-                    if !(0..=255).contains(&c) {
-                        fail!(5);
-                    }
-                    let dst = self.sdst(d);
-                    dst.clear();
-                    dst.push(c as u8);
+                    tryc!(self.chr(d, c))
                 }
                 Ins::Asc { d, s } => {
                     let c = match self.sget(s).first() {
@@ -3504,25 +3581,12 @@ impl<'m, 'o> Vm<'m, 'o> {
                     arr.set(o, v);
                 }
                 Ins::LdE1S { d, a, i } => {
-                    // into the register's own buffer (no allocation per load)
                     let x = ri!(i);
-                    let arr = tryc!(self.arr(a, 1));
-                    let o = tryc!(arr.off1(x));
-                    let src: *const [u8] = arr.strs()[o].as_slice();
-                    let dst = self.sdst(d);
-                    // SAFETY: an array element and a register are distinct buffers
-                    refill(dst, unsafe { &*src });
+                    tryc!(self.ld_e1s(d, a, x))
                 }
                 Ins::StE1S { a, i, s } => {
-                    // into the element's own buffer (no allocation per store)
                     let x = ri!(i);
-                    let src: *const [u8] = self.sget(s);
-                    let arr = tryc!(self.arr(a, 1));
-                    let o = tryc!(arr.off1(x));
-                    let dst = &mut arr.strs()[o];
-                    // SAFETY: the source is a register, a constant or memory, never an array
-                    // element; finding the array (or creating it) moves none of those buffers
-                    refill(dst, unsafe { &*src });
+                    tryc!(self.st_e1s(a, x, s))
                 }
                 Ins::LdE { d, a, i, n } => {
                     let cx = self.cur_ctx();
@@ -3559,11 +3623,7 @@ impl<'m, 'o> Vm<'m, 'o> {
                     let k = ri!(dim);
                     let i = self.arr_index(a, self.ab);
                     let Some(arr) = self.arrs[i].as_deref() else { fail!(9) };
-                    if k < 1 || k as usize > arr.dims.len() {
-                        fail!(9);
-                    }
-                    let (lb, ub) = arr.dims[k as usize - 1];
-                    seti!(d, if upper { ub } else { lb } as i32 as i64)
+                    seti!(d, tryc!(arr.bound(k, upper)))
                 }
                 Ins::ReadS { d } => {
                     let Some(item) = m.data.get(self.data_ptr) else { fail!(4) }; // out of DATA
@@ -3660,6 +3720,7 @@ extern "C" fn vm_op(ctx: *mut qb_jit::Ctx, frame: *mut u64, pc: u32) -> u32 {
     ctx.mviews_len = vm.mem.views().len() as u64;
     ctx.ev_ptr = &vm.ev.pending;
     ctx.ev_mask = vm.poll_mask;
+    ctx.forget();
     match r {
         Ok(next) if next == pc + 1 => {
             ctx.err = 0;
@@ -3691,8 +3752,11 @@ fn host_vm<'a>(ctx: *mut qb_jit::Ctx) -> (&'a mut qb_jit::Ctx, &'a mut Vm<'stati
 /// Native `ld_e1` (numeric element of a 1-D array) as register bits.
 pub(crate) extern "C" fn jit_lde1(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 {
     let (ctx, vm) = host_vm(ctx);
-    match vm.arr(a as R, 1).and_then(|arr| arr.off1(i).map(|o| arr.get(o))) {
-        Ok(v) => v as i64,
+    match vm.arr(a as R, 1).and_then(|arr| arr.off1(i).map(|o| (arr.get(o), arr.view.count != 0))) {
+        Ok((v, new)) => {
+            vm.arrays_changed(new);
+            v as i64
+        }
         Err(c) => {
             ctx.err = c;
             0
@@ -3702,15 +3766,19 @@ pub(crate) extern "C" fn jit_lde1(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 
 
 pub(crate) extern "C" fn jit_ste1(ctx: *mut qb_jit::Ctx, a: i64, i: i64, v: i64) {
     let (ctx, vm) = host_vm(ctx);
-    if let Err(c) = vm.arr(a as R, 1).and_then(|arr| arr.off1(i).map(|o| arr.set(o, v as u64))) {
-        ctx.err = c;
+    match vm.arr(a as R, 1).and_then(|arr| arr.off1(i).map(|o| (arr.set(o, v as u64), arr.view.count != 0))) {
+        Ok(((), new)) => vm.arrays_changed(new),
+        Err(c) => ctx.err = c,
     }
 }
 
 pub(crate) extern "C" fn jit_lde2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) -> i64 {
     let (ctx, vm) = host_vm(ctx);
-    match vm.arr(a as R, 2).and_then(|arr| arr.off([i, j].into_iter(), 2).map(|o| arr.get(o))) {
-        Ok(v) => v as i64,
+    match vm.arr(a as R, 2).and_then(|arr| arr.off([i, j].into_iter(), 2).map(|o| (arr.get(o), arr.view.len2[0] != 0))) {
+        Ok((v, new)) => {
+            vm.arrays_changed(new);
+            v as i64
+        }
         Err(c) => {
             ctx.err = c;
             0
@@ -3720,8 +3788,73 @@ pub(crate) extern "C" fn jit_lde2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64)
 
 pub(crate) extern "C" fn jit_ste2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64, v: i64) {
     let (ctx, vm) = host_vm(ctx);
-    if let Err(c) = vm.arr(a as R, 2).and_then(|arr| arr.off([i, j].into_iter(), 2).map(|o| arr.set(o, v as u64))) {
-        ctx.err = c;
+    match vm.arr(a as R, 2).and_then(|arr| arr.off([i, j].into_iter(), 2).map(|o| (arr.set(o, v as u64), arr.view.len2[0] != 0))) {
+        Ok(((), new)) => vm.arrays_changed(new),
+        Err(c) => ctx.err = c,
+    }
+}
+
+/// An array that native code passed to a native function (`mir::Arg::Arr`).
+fn jit_array<'a>(p: i64) -> &'a mut Arr {
+    // SAFETY: the address comes from the VM's array table; only the VM frees or replaces
+    // an array, and native code leaves to the VM first (its frames are VM frames then)
+    unsafe { &mut *(p as *mut Arr) }
+}
+
+fn jit_array_get(ctx: *mut qb_jit::Ctx, p: i64, at: &[i64]) -> i64 {
+    let arr = jit_array(p);
+    match arr.off(at.iter().copied(), at.len()) {
+        Ok(o) => arr.get(o) as i64,
+        Err(c) => {
+            host_vm(ctx).0.err = c;
+            0
+        }
+    }
+}
+
+fn jit_array_set(ctx: *mut qb_jit::Ctx, p: i64, at: &[i64], v: i64) {
+    let arr = jit_array(p);
+    match arr.off(at.iter().copied(), at.len()) {
+        Ok(o) => arr.set(o, v as u64),
+        Err(c) => host_vm(ctx).0.err = c,
+    }
+}
+
+pub(crate) extern "C" fn jit_lde1p(ctx: *mut qb_jit::Ctx, p: i64, i: i64) -> i64 {
+    jit_array_get(ctx, p, &[i])
+}
+
+pub(crate) extern "C" fn jit_ste1p(ctx: *mut qb_jit::Ctx, p: i64, i: i64, v: i64) {
+    jit_array_set(ctx, p, &[i], v)
+}
+
+pub(crate) extern "C" fn jit_lde2p(ctx: *mut qb_jit::Ctx, p: i64, i: i64, j: i64) -> i64 {
+    jit_array_get(ctx, p, &[i, j])
+}
+
+pub(crate) extern "C" fn jit_ste2p(ctx: *mut qb_jit::Ctx, p: i64, i: i64, j: i64, v: i64) {
+    jit_array_set(ctx, p, &[i, j], v)
+}
+
+/// LBOUND / UBOUND (`upper`) of dimension `dim` of array operand `a`.
+pub(crate) extern "C" fn jit_bound(ctx: *mut qb_jit::Ctx, a: i64, dim: i64, upper: i64) -> i64 {
+    let (ctx, vm) = host_vm(ctx);
+    let i = vm.arr_index(a as R, vm.ab);
+    host_bound(ctx, vm.arrs[i].as_deref(), dim, upper)
+}
+
+/// The same for an array parameter of a native function.
+pub(crate) extern "C" fn jit_boundp(ctx: *mut qb_jit::Ctx, p: i64, dim: i64, upper: i64) -> i64 {
+    host_bound(host_vm(ctx).0, Some(jit_array(p)), dim, upper)
+}
+
+fn host_bound(ctx: &mut qb_jit::Ctx, arr: Option<&Arr>, dim: i64, upper: i64) -> i64 {
+    match arr.map_or(Err(9), |a| a.bound(dim, upper != 0)) {
+        Ok(v) => v,
+        Err(c) => {
+            ctx.err = c;
+            0
+        }
     }
 }
 
@@ -3749,7 +3882,7 @@ const _: () = assert!(core::mem::size_of::<Option<ArrBox>>() == 8);
 /// The VM entry points native code calls (same addresses for JIT and AOT code
 /// of this executable).
 pub(crate) fn vm_hosts() -> crate::jit::Hosts {
-    crate::jit::Hosts { vm_op, view_off: core::mem::offset_of!(Arr, view) as u32, strs: str_layout() }
+    crate::jit::Hosts { vm_op, view_off: core::mem::offset_of!(Arr, view) as u32, strs: str_layout(), plot: crate::rt::display::PLOT }
 }
 
 /// Where a `Vec<u8>` keeps the address and the number of its bytes: Rust does not
@@ -3775,12 +3908,138 @@ fn str_layout() -> qb_jit::mir::StrLayout {
 }
 
 impl Vm<'_, '_> {
+    /// Native code asked the host for an element it can reach itself (`new`): the array
+    /// was made after it read its view, so it has to leave once and read it again.
+    fn arrays_changed(&self, new: bool) {
+        if new {
+            self.ev.pending.fetch_or(1 << ARRAYS_EV, Ordering::Release);
+        }
+    }
+
     /// String operand `r` of native code; `addr` is where a string in memory is (its
     /// register is not in the VM's window).
     fn native_str(&self, r: i64, addr: i64) -> &[u8] {
         let r = r as R;
         if r & K == 0 && r & M != 0 { self.mem.peek_str(addr as u64) } else { self.sget(r) }
     }
+}
+
+/// `r` as a host function's result: the error goes to the context.
+fn host_try(ctx: &mut qb_jit::Ctx, r: Result<(), i32>) {
+    if let Err(c) = r {
+        ctx.err = c;
+    }
+}
+
+/// Native `Ins::Concat`.
+pub(crate) extern "C" fn jit_concat(ctx: *mut qb_jit::Ctx, d: i64, a: i64, b: i64) {
+    let (ctx, vm) = host_vm(ctx);
+    host_try(ctx, vm.concat(d as R, a as R, b as R));
+}
+
+/// Native `Ins::MovS` and `Ins::GetGS` (`s` is the module-level string then).
+pub(crate) extern "C" fn jit_movs(ctx: *mut qb_jit::Ctx, d: i64, s: i64) {
+    let (_, vm) = host_vm(ctx);
+    let src: *const [u8] = vm.sget(s as R);
+    let dst = vm.sdst(d as R);
+    if !std::ptr::eq(dst.as_ptr(), src.cast()) {
+        // SAFETY: distinct buffers (checked above; empty ones hold nothing)
+        refill(dst, unsafe { &*src });
+    }
+}
+
+/// Native `Ins::TakeS`.
+pub(crate) extern "C" fn jit_takes(ctx: *mut qb_jit::Ctx, d: i64, s: i64) {
+    host_vm(ctx).1.take_s(d as R, s as R);
+}
+
+/// Native `Ins::SetGS`.
+pub(crate) extern "C" fn jit_setgs(ctx: *mut qb_jit::Ctx, g: i64, s: i64) {
+    host_vm(ctx).1.set_gs(g as R, s as R);
+}
+
+/// Native `Ins::AppGS`.
+pub(crate) extern "C" fn jit_appgs(ctx: *mut qb_jit::Ctx, g: i64, a: i64, b: i64) {
+    let (ctx, vm) = host_vm(ctx);
+    host_try(ctx, vm.app_gs(g as R, a as R, b as R));
+}
+
+/// Native `Ins::Chr`.
+pub(crate) extern "C" fn jit_chr(ctx: *mut qb_jit::Ctx, d: i64, c: i64) {
+    let (ctx, vm) = host_vm(ctx);
+    host_try(ctx, vm.chr(d as R, c));
+}
+
+/// Native `Ins::Mid` (without a length: the largest) and `Ins::Left` (from 1).
+pub(crate) extern "C" fn jit_mids(ctx: *mut qb_jit::Ctx, d: i64, s: i64, start: i64, n: i64) {
+    let (_, vm) = host_vm(ctx);
+    let (d, s) = (d as R, s as R);
+    let (from, to) = rt::builtins::mid_range(vm.sget(s).len(), start, (n != i64::MAX).then_some(n));
+    vm.ssub(d, s, from, to);
+}
+
+/// Native `Ins::Right`.
+pub(crate) extern "C" fn jit_rights(ctx: *mut qb_jit::Ctx, d: i64, s: i64, n: i64) {
+    let (_, vm) = host_vm(ctx);
+    let (d, s) = (d as R, s as R);
+    let len = vm.sget(s).len();
+    vm.ssub(d, s, len - n.clamp(0, len as i64) as usize, len);
+}
+
+/// Native `Ins::LdE1S`.
+pub(crate) extern "C" fn jit_lde1s(ctx: *mut qb_jit::Ctx, d: i64, a: i64, i: i64) {
+    let (ctx, vm) = host_vm(ctx);
+    host_try(ctx, vm.ld_e1s(d as R, a as R, i));
+}
+
+/// Native `Ins::StE1S`.
+pub(crate) extern "C" fn jit_ste1s(ctx: *mut qb_jit::Ctx, a: i64, i: i64, s: i64) {
+    let (ctx, vm) = host_vm(ctx);
+    host_try(ctx, vm.st_e1s(a as R, i, s as R));
+}
+
+/// Native `Ins::Asc`.
+pub(crate) extern "C" fn jit_asc(ctx: *mut qb_jit::Ctx, s: i64) -> i64 {
+    let (ctx, vm) = host_vm(ctx);
+    match vm.sget(s as R).first() {
+        Some(&c) => i64::from(c),
+        None => {
+            ctx.err = 5;
+            0
+        }
+    }
+}
+
+/// Native `Ins::Instr`.
+pub(crate) extern "C" fn jit_instr(ctx: *mut qb_jit::Ctx, start: i64, a: i64, b: i64, passed: i64) -> i64 {
+    let (_, vm) = host_vm(ctx);
+    i64::from(rt::builtins::qb_instr(start as i32, vm.sget(a as R), vm.sget(b as R), passed != 0))
+}
+
+/// `a(i) c s` for an element of a string array: `Ins::LdE1S` and the comparison after it.
+pub(crate) extern "C" fn jit_cmpes(ctx: *mut qb_jit::Ctx, c: i64, a: i64, i: i64, s: i64, sa: i64) -> i64 {
+    let (ctx, vm) = host_vm(ctx);
+    let e: *const [u8] = match vm.arr(a as R, 1).and_then(|arr| arr.off1(i).map(|o| arr.strs()[o].as_slice())) {
+        Ok(e) => e,
+        Err(c) => {
+            ctx.err = c;
+            return 0;
+        }
+    };
+    // SAFETY: looking up the other operand moves no string
+    let t = crate::jit::cmp_of(c).test(unsafe { &*e }, vm.native_str(s, sa));
+    if t { -1 } else { 0 }
+}
+
+/// `SWAP a(i), a(j)` in a string array.
+pub(crate) extern "C" fn jit_swapes(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) {
+    let (ctx, vm) = host_vm(ctx);
+    let r = vm.arr(a as R, 1).and_then(|arr| {
+        let (i, j) = (arr.off1(i)?, arr.off1(j)?);
+        arr.strs().swap(i, j);
+        Ok(())
+    });
+    host_try(ctx, r);
 }
 
 /// Native `LEN` of a string that is not a register.
@@ -3818,6 +4077,9 @@ pub(crate) extern "C" fn jit_pset(ctx: *mut qb_jit::Ctx, preset: i64, x: i64, y:
     let (ctx, vm) = host_vm(ctx);
     let (x, y) = (f64::from_bits(x as u64) as f32, f64::from_bits(y as u64) as f32);
     let r = rt::display::pset(&mut vm.rt, preset != 0, x, y, c as u32, passed as i32);
+    if r.is_ok() {
+        rt::display::plot_target(&vm.rt, ctx);
+    }
     host_result(ctx, r)
 }
 
@@ -3833,6 +4095,11 @@ pub(crate) extern "C" fn jit_point(ctx: *mut qb_jit::Ctx, x: i64, y: i64, passed
 pub(crate) extern "C" fn jit_memgetp(ctx: *mut qb_jit::Ctx, m: i64, o: i64, n: i64) -> i64 {
     let (ctx, vm) = host_vm(ctx);
     let r = rt::memx::getp(vm, m as u64, o, n);
+    if r.is_ok()
+        && let Ok(b) = rt::memx::blk(vm, m as u64)
+    {
+        (ctx.blk, ctx.blk_lock) = (m as u64, b.lock_offset as u64);
+    }
     host_result(ctx, r) as i64
 }
 
@@ -3874,7 +4141,10 @@ pub(crate) extern "C" fn jit_str(ctx: *mut qb_jit::Ctx, t: i64, v: i64) {
 pub(crate) extern "C" fn jit_aaddr1(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i64 {
     let (ctx, vm) = host_vm(ctx);
     match vm.mem.aaddr(a as u64, &[i]) {
-        Ok(p) => p as i64,
+        Ok(p) => {
+            vm.arrays_changed(vm.mem.has_view(a as u64));
+            p as i64
+        }
         Err(c) => {
             ctx.err = c;
             0
@@ -3886,7 +4156,10 @@ pub(crate) extern "C" fn jit_aaddr1(ctx: *mut qb_jit::Ctx, a: i64, i: i64) -> i6
 pub(crate) extern "C" fn jit_aaddr2(ctx: *mut qb_jit::Ctx, a: i64, i: i64, j: i64) -> i64 {
     let (ctx, vm) = host_vm(ctx);
     match vm.mem.aaddr(a as u64, &[i, j]) {
-        Ok(p) => p as i64,
+        Ok(p) => {
+            vm.arrays_changed(vm.mem.has_view(a as u64));
+            p as i64
+        }
         Err(c) => {
             ctx.err = c;
             0
@@ -3924,11 +4197,11 @@ mod tests {
 
     #[test]
     fn arrays_store_native_element_types() {
-        let mut a = Arr::new(Ty::I16, vec![(0, 3)]).unwrap();
+        let mut a = Arr::new(MTy::I16, vec![(0, 3)]).unwrap();
         a.set(2, (-5i64) as u64);
         assert_eq!(a.get(2) as i64, -5);
-        assert_eq!(a.ty(), Ty::I16);
-        let mut f = Arr::new(Ty::F32, vec![(1, 2)]).unwrap();
+        assert_eq!(a.ty(), MTy::I16);
+        let mut f = Arr::new(MTy::F32, vec![(1, 2)]).unwrap();
         f.set(f.off1(2).unwrap(), 0.1f64.to_bits());
         assert_eq!(f64::from_bits(f.get(1)), f64::from(0.1f32));
         assert_eq!(f.off1(3), Err(9));

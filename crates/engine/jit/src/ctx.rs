@@ -61,10 +61,13 @@ pub struct Ctx {
     /// GOSUB stack base of the frame being entered at an OSR point.
     pub gosub_base: u32,
     pub _pad: u32,
-    /// Frame arena for JIT-to-JIT calls (slots).
-    pub arena: *mut u64,
-    pub arena_top: u64,
-    pub arena_cap: u64,
+    /// Frame arena for JIT-to-JIT calls: its end, and where the next frame goes when
+    /// the calling function is not a `call_only` one (those know the end of their own
+    /// frame). A frame takes [`crate::mir::Func::arena_len`] slots, which grows with
+    /// the function, so the arena bounds the native stack as well. Empty at every
+    /// `VmOp`: a function that is entered natively makes none.
+    pub arena_top: *mut u64,
+    pub arena_end: *mut u64,
     /// Host state (VM, runtime).
     pub user: *mut c_void,
     /// Event word polled by native code: pending = `*ev_ptr & ev_mask != 0`.
@@ -79,10 +82,19 @@ pub struct Ctx {
     /// frame and globals of the code that called it. Native code reloads
     /// both after every `VmOp` (a VM call may grow and move its register file).
     pub frame: *mut u64,
-    /// Native calls still allowed before native code hands calls to the VM
-    /// (bounds the native stack). Decremented per active native call.
-    pub call_budget: u32,
-    pub _pad3: u32,
+    /// The image `Inst::Plot` draws on: its object, pixels and size (0 x 0: none, the
+    /// host draws), and the bits that make every color count as opaque there. The
+    /// host function of `Inst::Plot` sets them; anything that may change the image
+    /// has to call [`Ctx::forget`].
+    pub plot: *mut u8,
+    pub plot_px: *mut u32,
+    pub plot_w: u64,
+    pub plot_h: u64,
+    pub plot_force: u64,
+    /// The `_MEM` variable the host function of `Inst::MemAt` checked last, and the
+    /// address of its lock ([`Ctx::forget`] as well).
+    pub blk: u64,
+    pub blk_lock: u64,
     /// Views of the arrays in addressable memory (`Inst::MAddr`): entry `id`
     /// describes the array whose descriptor reference is `1 << 63 | id`.
     /// `mviews_len` = 0: every element address takes the host call.
@@ -93,6 +105,8 @@ pub struct Ctx {
     pub strs: [*const u8; 2],
     /// [`ArrView::NONE`], read in place of the view of an array that does not exist yet.
     pub no_view: ArrView,
+    /// [`MemView::NONE`], for a descriptor that has no view.
+    pub no_mview: MemView,
     // ---- not accessed by native code ----
     pub chain: Vec<ChainRec>,
     gosub_buf: Vec<u32>,
@@ -103,10 +117,19 @@ pub(crate) const OFF_EV_PTR: i32 = offset_of!(Ctx, ev_ptr) as i32;
 pub(crate) const OFF_EV_MASK: i32 = offset_of!(Ctx, ev_mask) as i32;
 pub(crate) const OFF_TABLES: i32 = offset_of!(Ctx, tables) as i32;
 pub(crate) const OFF_FRAME: i32 = offset_of!(Ctx, frame) as i32;
-pub(crate) const OFF_CALL_BUDGET: i32 = offset_of!(Ctx, call_budget) as i32;
+pub(crate) const OFF_PLOT: i32 = offset_of!(Ctx, plot) as i32;
+pub(crate) const OFF_PLOT_PX: i32 = offset_of!(Ctx, plot_px) as i32;
+pub(crate) const OFF_PLOT_W: i32 = offset_of!(Ctx, plot_w) as i32;
+pub(crate) const OFF_PLOT_H: i32 = offset_of!(Ctx, plot_h) as i32;
+pub(crate) const OFF_PLOT_FORCE: i32 = offset_of!(Ctx, plot_force) as i32;
+pub(crate) const OFF_BLK: i32 = offset_of!(Ctx, blk) as i32;
+pub(crate) const OFF_BLK_LOCK: i32 = offset_of!(Ctx, blk_lock) as i32;
+pub(crate) const OFF_NO_MVIEW: i32 = offset_of!(Ctx, no_mview) as i32;
 
-/// Native call depth allowed per entry into native code.
-pub const DEFAULT_CALL_BUDGET: u32 = 1000;
+/// Offsets of the fields of a `_MEM` variable native code reads (`Inst::MemAt`): the
+/// address and size of the block, the id it was made with and the address of its lock,
+/// whose first field is the id of the block that is alive.
+pub const BLOCK_FIELDS: [i32; 4] = [0, 8, 16, 24];
 pub(crate) const OFF_VIEW_DATA: i32 = offset_of!(ArrView, data) as i32;
 pub(crate) const OFF_VIEW_LB: i32 = offset_of!(ArrView, lbound) as i32;
 pub(crate) const OFF_VIEW_COUNT: i32 = offset_of!(ArrView, count) as i32;
@@ -181,20 +204,28 @@ pub(crate) const OFF_GOSUB: i32 = offset_of!(Ctx, gosub) as i32;
 pub(crate) const OFF_GOSUB_LEN: i32 = offset_of!(Ctx, gosub_len) as i32;
 pub(crate) const OFF_GOSUB_CAP: i32 = offset_of!(Ctx, gosub_cap) as i32;
 pub(crate) const OFF_GOSUB_BASE: i32 = offset_of!(Ctx, gosub_base) as i32;
-pub(crate) const OFF_ARENA: i32 = offset_of!(Ctx, arena) as i32;
 pub(crate) const OFF_ARENA_TOP: i32 = offset_of!(Ctx, arena_top) as i32;
-pub(crate) const OFF_ARENA_CAP: i32 = offset_of!(Ctx, arena_cap) as i32;
+pub(crate) const OFF_ARENA_END: i32 = offset_of!(Ctx, arena_end) as i32;
 
 /// Every offset and size native code is compiled against, in one list: code
 /// built ahead of time carries a hash of it (see the embedder's image
 /// fingerprint), so a runner whose `Ctx` or views changed refuses old code
 /// instead of running it against the wrong fields.
-pub const LAYOUT: [i32; 35] = [
+pub const LAYOUT: [i32; 42] = [
     OFF_EV_PTR,
     OFF_EV_MASK,
     OFF_TABLES,
     OFF_FRAME,
-    OFF_CALL_BUDGET,
+    OFF_PLOT,
+    OFF_PLOT_PX,
+    OFF_PLOT_W,
+    OFF_PLOT_H,
+    OFF_PLOT_FORCE,
+    OFF_BLK,
+    OFF_BLK_LOCK,
+    OFF_NO_MVIEW,
+    BLOCK_FIELDS[0],
+    BLOCK_FIELDS[3],
     OFF_VIEW_DATA,
     OFF_VIEW_LB,
     OFF_VIEW_COUNT,
@@ -216,15 +247,13 @@ pub const LAYOUT: [i32; 35] = [
     OFF_GOSUB_LEN,
     OFF_GOSUB_CAP,
     OFF_GOSUB_BASE,
-    OFF_ARENA,
     OFF_ARENA_TOP,
-    OFF_ARENA_CAP,
+    OFF_ARENA_END,
     size_of::<Ctx>() as i32,
     size_of::<ArrView>() as i32,
     size_of::<MemView>() as i32,
     size_of::<ChainRec>() as i32,
     MEM_VIEW_SHIFT as i32,
-    DEFAULT_CALL_BUDGET as i32,
 ];
 
 impl Ctx {
@@ -246,20 +275,25 @@ impl Ctx {
             gosub_cap: gosub_cap as u32,
             gosub_base: 0,
             _pad: 0,
-            arena: arena_buf.as_mut_ptr(),
-            arena_top: 0,
-            arena_cap: arena_slots as u64,
+            arena_top: arena_buf.as_mut_ptr(),
+            arena_end: arena_buf.as_mut_ptr_range().end,
             user: core::ptr::null_mut(),
             ev_ptr: core::ptr::null(),
             ev_mask: u32::MAX,
             tables: [core::ptr::null_mut(); 2],
             frame: core::ptr::null_mut(),
-            call_budget: DEFAULT_CALL_BUDGET,
-            _pad3: 0,
+            plot: core::ptr::null_mut(),
+            plot_px: core::ptr::null_mut(),
+            plot_w: 0,
+            plot_h: 0,
+            plot_force: 0,
+            blk: u64::MAX,
+            blk_lock: 0,
             mviews: core::ptr::null(),
             mviews_len: 0,
             strs: [core::ptr::null(); 2],
             no_view: ArrView::NONE,
+            no_mview: MemView::NONE,
             _pad2: 0,
             chain: Vec::new(),
             gosub_buf,
@@ -285,7 +319,17 @@ impl Ctx {
         self.err = 0;
         self.exit_pc = 0;
         self.chain.clear();
-        self.arena_top = 0;
+        self.arena_top = self.arena_buf.as_mut_ptr();
+        self.forget();
+    }
+
+    /// The embedder did something that may have changed the image `Inst::Plot` draws on
+    /// or the `_MEM` variable `Inst::MemAt` read: the next one asks the host again.
+    #[inline]
+    pub fn forget(&mut self) {
+        self.plot_w = 0;
+        self.plot_h = 0;
+        self.blk = u64::MAX;
     }
 }
 

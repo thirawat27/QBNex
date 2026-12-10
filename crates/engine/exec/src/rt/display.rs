@@ -1857,6 +1857,26 @@ pub(crate) fn pset(rt: &mut super::builtins::RtState<'_>, preset: bool, x: f32, 
     chk(d)
 }
 
+/// What native code leaves in an image after it draws a point.
+pub(crate) const PLOT: qb_jit::mir::PlotLayout = qb_jit::mir::PlotLayout {
+    x: core::mem::offset_of!(qb_runtime::gfx::ImgStruct, x) as u32,
+    y: core::mem::offset_of!(qb_runtime::gfx::ImgStruct, y) as u32,
+    color: core::mem::offset_of!(qb_runtime::gfx::ImgStruct, draw_color) as u32,
+};
+
+/// Lets native code draw the opaque points of `PSET` itself while the write page is a
+/// 32-bit software image without VIEW or WINDOW. Called after a point was drawn.
+pub(crate) fn plot_target(rt: &super::builtins::RtState<'_>, ctx: &mut qb_jit::Ctx) {
+    let p = rt.display.wp();
+    // SAFETY: the display is started (a point was drawn), so the write page is a valid registry entry.
+    let im = unsafe { &*p };
+    if im.bytes_per_pixel == 4 && im.clipping_or_scaling == 0 && im.flags & gfx::IMG_HARDWARE == 0 && !im.offset.is_null() {
+        (ctx.plot, ctx.plot_px) = (p.cast(), im.offset.cast());
+        (ctx.plot_w, ctx.plot_h) = (im.width.into(), im.height.into());
+        ctx.plot_force = if im.alpha_disabled != 0 { 0xFF00_0000 } else { 0 };
+    }
+}
+
 /// `POINT` for native code, as through [`call_fast`].
 pub(crate) fn point(rt: &mut super::builtins::RtState<'_>, x: f32, y: f32, passed: i32) -> R<f64> {
     qb_runtime::maptri3d::flush();

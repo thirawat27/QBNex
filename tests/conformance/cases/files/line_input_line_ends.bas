@@ -1,12 +1,12 @@
 ' LINE INPUT # takes every kind of line end, CHR$(26) and the last line as they come
 f$ = "line_ends.tmp"
-Try "plain", "one" + CHR$(13) + CHR$(10) + "two" + CHR$(10) + "three" + CHR$(13) + "four"
-Try "end", "one" + CHR$(13) + CHR$(10) + "two" + CHR$(13) + CHR$(10)
-Try "empty lines", CHR$(10) + CHR$(10) + "x" + CHR$(13) + CHR$(13) + "y" + CHR$(10) + CHR$(13) + "z" + CHR$(10)
-Try "26", "one" + CHR$(10) + "tw" + CHR$(26) + "o" + CHR$(10) + "three"
-Try "26 after", "one" + CHR$(10) + CHR$(26) + "two"
-Try "mark", CHR$(239) + CHR$(187) + CHR$(191) + "one" + CHR$(10) + "two" + CHR$(10) + "three"
-Try "long", STRING$(9000, "a") + CHR$(13) + CHR$(10) + STRING$(5000, "b") + CHR$(13) + CHR$(10) + "c"
+ReadBack "plain", "one" + CHR$(13) + CHR$(10) + "two" + CHR$(10) + "three" + CHR$(13) + "four"
+ReadBack "end", "one" + CHR$(13) + CHR$(10) + "two" + CHR$(13) + CHR$(10)
+ReadBack "empty lines", CHR$(10) + CHR$(10) + "x" + CHR$(13) + CHR$(13) + "y" + CHR$(10) + CHR$(13) + "z" + CHR$(10)
+ReadBack "26", "one" + CHR$(10) + "tw" + CHR$(26) + "o" + CHR$(10) + "three"
+ReadBack "26 after", "one" + CHR$(10) + CHR$(26) + "two"
+ReadBack "mark", CHR$(239) + CHR$(187) + CHR$(191) + "one" + CHR$(10) + "two" + CHR$(10) + "three"
+ReadBack "long", STRING$(9000, "a") + CHR$(13) + CHR$(10) + STRING$(5000, "b") + CHR$(13) + CHR$(10) + "c"
 ' lines that end at and around the end of a block read ahead
 FOR n& = 4090 TO 4100
     OPEN f$ FOR OUTPUT AS #1
@@ -38,7 +38,7 @@ CLOSE
 KILL f$
 SYSTEM
 
-SUB Try (title$, text$)
+SUB ReadBack (title$, text$)
     OPEN "line_ends.tmp" FOR OUTPUT AS #1
     PRINT #1, text$;
     CLOSE #1

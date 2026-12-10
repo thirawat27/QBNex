@@ -147,6 +147,15 @@ pub struct StrLayout {
     pub len: u32,
 }
 
+/// Where the embedder's image object keeps what `Inst::Plot` leaves there: the last
+/// point (two f32) and color (u32).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct PlotLayout {
+    pub x: u32,
+    pub y: u32,
+    pub color: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cc {
     Eq,
@@ -169,7 +178,16 @@ pub enum Arg {
     Val(Reg),
     /// Pass the address of this caller slot (BYREF); the callee slot holds a pointer.
     Ref(Reg),
+    /// Pass the embedder array `index` of `table` (see `Inst::VAElem`): the callee slot
+    /// holds its address, which stays good for the whole call. The embedder makes the
+    /// call when the array does not exist yet or has no view.
+    Arr { table: u32, index: u32, view_off: u32 },
 }
+
+/// `table` of [`Inst::VAElem`] for an array passed as a parameter: `index` is the frame
+/// slot with its address ([`Arg::Arr`]), which no instruction writes. The slow host
+/// function gets the address in place of the index.
+pub const TABLE_PARAM: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Inst {
@@ -198,7 +216,7 @@ pub enum Inst {
     /// Call another function of the same module. `pc` = VM pc of the call:
     /// recorded in the deopt chain when the callee leaves abnormally, and
     /// where native code leaves (DEOPT) when the call cannot be made natively
-    /// (frame arena full or `Ctx::call_budget` used up). After a normal
+    /// (frame arena full). After a normal
     /// return, `back` copies callee slots into caller slots (BYREF copy-out).
     Call { func: FuncId, args: Vec<Arg>, dst: Option<Reg>, pc: u32, back: Vec<(Reg, Reg)> },
     /// Call a host (runtime) function: `extern "C" fn(*mut Ctx, args...) -> ret`.
@@ -216,9 +234,11 @@ pub enum Inst {
     /// the embedder: `p = ctx.tables[table][index]`; when `p` is non-null,
     /// `p + view_off` holds an [`crate::ctx::ArrView`] and in-bounds accesses are
     /// done inline. Everything else calls host `slow(index, idx[, idx2][, bits])`,
-    /// which has the embedder's full semantics (auto-DIM, error 9). `reg` (I64
+    /// which has the embedder's full semantics (auto-DIM, error 9). Native code reads the
+    /// view at entry and after every `VmOp`: when `slow` makes the array, it raises an
+    /// event, so that native code leaves at the next safe point and is entered again. `reg` (I64
     /// for integer elements, F64 for float) is the destination (`load`) or source.
-    VAElem { load: bool, reg: Reg, table: u32, index: u32, view_off: u32, elem: Ty, idx: Reg, idx2: Option<Reg>, slow: HostId },
+    VAElem { load: bool, reg: Reg, table: u32, index: u32, view_off: u32, elem: MemTy, idx: Reg, idx2: Option<Reg>, slow: HostId },
     /// Load the `mem` value at address `ptr + off` (unaligned allowed). Integers are
     /// sign- or zero-extended into an I64 slot, floats widened into an F64 slot. A
     /// pointer that is null or has its top bit set (an array descriptor reference,
@@ -231,8 +251,18 @@ pub enum Inst {
     /// memory whose descriptor reference is in `desc`. Computed inline from
     /// `ctx.mviews` when the array has a view of that many dimensions and the
     /// subscripts are in range; anything else calls host `slow(desc, idx[, idx2])`
-    /// (implicit DIM, error 9). `dst` is an I64 slot.
+    /// (implicit DIM, error 9; it raises an event like the one of `VAElem`). `dst` is
+    /// an I64 slot.
     MAddr { dst: Reg, desc: Reg, idx: Reg, idx2: Option<Reg>, slow: HostId },
+    /// Draws the pixel (`x`, `y`) of the image in `ctx.plot` (see there) in `color` (I64):
+    /// coordinates are I64 slots, or F64 slots rounded to SINGLE and then to the nearest
+    /// even integer. A point outside the image, a color that is not opaque and no image
+    /// are left to host `slow(args...)`, which does the same as the whole instruction.
+    Plot { x: Reg, y: Reg, color: Reg, layout: PlotLayout, slow: HostId, args: Vec<Reg> },
+    /// Address of the `n` bytes at address `o` of the block whose `_MEM` variable is at
+    /// address `m` (all I64): checked here when `ctx.blk` is this variable, else by host
+    /// `slow(m, o, n)`, which raises the errors.
+    MemAt { dst: Reg, m: Reg, o: Reg, n: Reg, slow: HostId },
     /// Length of string `index` of `ctx.strs[table]` (I64).
     SLen { dst: Reg, table: u32, index: u32, layout: StrLayout },
     /// Byte `idx` (from 1) of string `index` of `ctx.strs[table]` (I64); error 5 outside it.
@@ -300,11 +330,21 @@ pub struct Func {
     /// a pc: of the frame only the parameters hold a value at entry, slots below this
     /// number start at zero, and the others are written before they are read.
     pub call_only: Option<u32>,
+    /// The pcs the embedder enters this function at (every other one deopts at once).
+    /// Each entry into a loop keeps values of the code around it from staying in
+    /// registers, so only those needed. `None` = every block with a pc.
+    pub entries: Option<Vec<u32>>,
 }
 
 impl Func {
     pub fn frame_len(&self) -> usize {
         self.frame_len.map_or(self.slots.len(), |n| n as usize)
+    }
+
+    /// Slots a native call of this function takes in the arena: its frame, and room for
+    /// the values it keeps on the native stack.
+    pub fn arena_len(&self) -> usize {
+        self.slots.len().max(self.frame_len() + 8)
     }
 
     /// The function without its body: what a caller in another part needs of it.
@@ -470,6 +510,9 @@ impl Module {
                                             return Err(e("BYREF param must be Ptr".into()));
                                         }
                                     }
+                                    Arg::Arr { table, .. } if *table >= TABLE_PARAM || pt != Ty::I64 => {
+                                        return Err(e("array argument".into()));
+                                    }
                                     _ => {}
                                 }
                             }
@@ -507,6 +550,29 @@ impl Module {
                                 return Err(e(format!("block {bi}: Math {op:?} types")));
                             }
                         }
+                        Inst::Plot { x, y, color, slow, args, .. } => {
+                            let hf = self.hosts.get(*slow as usize).ok_or_else(|| e("Plot slow host".into()))?;
+                            let mut ok = hf.sig.params.len() == args.len() && hf.sig.ret.is_none() && ty(*color)? == Ty::I64;
+                            for (a, t) in args.iter().zip(&hf.sig.params) {
+                                ok &= ty(*a)? == *t;
+                            }
+                            for r in [x, y] {
+                                ok &= matches!(ty(*r)?, Ty::I64 | Ty::F64);
+                            }
+                            if !ok {
+                                return Err(e(format!("block {bi}: Plot")));
+                            }
+                        }
+                        Inst::MemAt { dst, m, o, n, slow } => {
+                            let hf = self.hosts.get(*slow as usize).ok_or_else(|| e("MemAt slow host".into()))?;
+                            let mut ok = hf.sig.params == [Ty::I64; 3] && hf.sig.ret == Some(Ty::I64);
+                            for r in [dst, m, o, n] {
+                                ok &= ty(*r)? == Ty::I64;
+                            }
+                            if !ok {
+                                return Err(e(format!("block {bi}: MemAt")));
+                            }
+                        }
                         Inst::SLen { dst, layout, .. } => {
                             if ty(*dst)? != Ty::I64 || layout.stride == 0 {
                                 return Err(e(format!("block {bi}: string length")));
@@ -530,7 +596,7 @@ impl Module {
                                 ty(*r)?;
                             }
                         }
-                        Inst::VAElem { load, reg, table, elem, idx, idx2, slow, .. } => {
+                        Inst::VAElem { load, reg, table, index, elem, idx, idx2, slow, .. } => {
                             let rt = ty(*reg)?;
                             let ok_reg = if elem.is_float() { rt == Ty::F64 } else { rt == Ty::I64 };
                             let hf = self.hosts.get(*slow as usize).ok_or_else(|| e("VAElem slow host".into()))?;
@@ -542,7 +608,9 @@ impl Module {
                                 Some(j) => ty(*j)?.is_int(),
                                 None => true,
                             };
-                            if !ok_reg || *elem == Ty::Ptr || *table > 1 || !ok_slow || !ty(*idx)?.is_int() || !ok_idx2 {
+                            let ok_table = *table < TABLE_PARAM
+                                || (*table == TABLE_PARAM && f.params.contains(index) && ty(*index)? == Ty::I64);
+                            if !ok_reg || !ok_table || !ok_slow || !ty(*idx)?.is_int() || !ok_idx2 {
                                 return Err(e(format!("block {bi}: VAElem")));
                             }
                         }

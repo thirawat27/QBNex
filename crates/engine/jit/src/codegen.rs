@@ -457,6 +457,9 @@ pub fn compile_part(m: &Module, known: &[Option<NativeFn>], target: Target) -> R
     Ok(Compiled { jit: Some(jit), _owner: None, fns })
 }
 
+/// First and last block of a loop, and the slots written in it once they were asked for.
+type LoopBlocks = (usize, usize, Option<std::rc::Rc<HashSet<Reg>>>);
+
 struct Gen<'a, M: cranelift_module::Module> {
     module: &'a mut M,
     /// imports declared in this function: name -> (signature, reference)
@@ -473,11 +476,24 @@ struct Gen<'a, M: cranelift_module::Module> {
     /// Slots written to the frame at every write (see `store_through`).
     thru: Vec<bool>,
     blocks: Vec<CBlock>,
+    /// For a loop header, the block its entries go through. Only the back-edges go to the
+    /// header itself, so a value the loop does not change has one definition before it
+    /// however many ways lead in (an entry from the VM is one), and work that depends on
+    /// such values alone leaves the loop.
+    pads: Vec<Option<CBlock>>,
+    /// What [`Gen::varies`] knows: the slots written in the loop around the current block,
+    /// and of those written in this block so far, whether their value changes in it.
+    looped: std::rc::Rc<HashSet<Reg>>,
+    fresh: HashMap<Reg, bool>,
+    loops: Vec<LoopBlocks>,
     ctx: Value,
     v_frame: Variable,
     v_globals: Variable,
     v_evp: Variable,
     v_evm: Variable,
+    /// `ctx.mviews` and their number, as the event word above
+    v_mviews: Variable,
+    v_mlen: Variable,
     v_pc: Variable,
     v_base: Variable,
     err_blk: CBlock,
@@ -590,11 +606,17 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             resident,
             thru,
             blocks: Vec::new(),
+            pads: Vec::new(),
+            looped: Default::default(),
+            fresh: HashMap::new(),
+            loops: Vec::new(),
             ctx: z,
             v_frame: Variable::from_u32(0),
             v_globals: Variable::from_u32(0),
             v_evp: Variable::from_u32(0),
             v_evm: Variable::from_u32(0),
+            v_mviews: Variable::from_u32(0),
+            v_mlen: Variable::from_u32(0),
             v_pc: Variable::from_u32(0),
             v_base: Variable::from_u32(0),
             err_blk: dummy,
@@ -629,8 +651,47 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         }
     }
 
-    fn mem_load(&mut self, t: Ty, addr: Value, off: i32) -> Value {
-        self.b.ins().load(clif_ty(t), MemFlagsData::new().with_notrap(), addr, off)
+    /// The `mem` value at `a`, as an I64 or F64 value.
+    fn mem_load(&mut self, mem: MemTy, a: Value) -> Value {
+        let fl = MemFlagsData::new().with_notrap();
+        let i = self.b.ins();
+        match mem {
+            MemTy::I8 => i.sload8(types::I64, fl, a, 0),
+            MemTy::U8 => i.uload8(types::I64, fl, a, 0),
+            MemTy::I16 => i.sload16(types::I64, fl, a, 0),
+            MemTy::U16 => i.uload16(types::I64, fl, a, 0),
+            MemTy::I32 => i.sload32(fl, a, 0),
+            MemTy::U32 => i.uload32(fl, a, 0),
+            MemTy::I64 => i.load(types::I64, fl, a, 0),
+            MemTy::F32 => {
+                let f = i.load(types::F32, fl, a, 0);
+                self.b.ins().fpromote(types::F64, f)
+            }
+            MemTy::F64 => i.load(types::F64, fl, a, 0),
+        }
+    }
+
+    /// Stores the I64 or F64 value `v` as a `mem` value at `a`.
+    fn mem_store(&mut self, mem: MemTy, v: Value, a: Value) {
+        let fl = MemFlagsData::new().with_notrap();
+        match mem {
+            MemTy::I8 | MemTy::U8 => {
+                self.b.ins().istore8(fl, v, a, 0);
+            }
+            MemTy::I16 | MemTy::U16 => {
+                self.b.ins().istore16(fl, v, a, 0);
+            }
+            MemTy::I32 | MemTy::U32 => {
+                self.b.ins().istore32(fl, v, a, 0);
+            }
+            MemTy::F32 => {
+                let f = self.b.ins().fdemote(types::F32, v);
+                self.b.ins().store(fl, f, a, 0);
+            }
+            MemTy::I64 | MemTy::F64 => {
+                self.b.ins().store(fl, v, a, 0);
+            }
+        }
     }
 
     /// `ptr + off` for a memory access, after the VM's check of that address:
@@ -649,11 +710,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         a
     }
 
-    /// Natural-size store.
-    fn mem_store(&mut self, t: Ty, v: Value, addr: Value, off: i32) {
-        let _ = t;
-        self.b.ins().store(MemFlagsData::new().with_notrap(), v, addr, off);
-    }
 
     /// Slot store: integers sign-extended to 8 bytes.
     fn slot_store(&mut self, t: Ty, v: Value, addr: Value, off: i32) {
@@ -718,6 +774,10 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         self.b.def_var(self.v_evp, p);
         let m = self.ctx_load(types::I32, OFF_EV_MASK);
         self.b.def_var(self.v_evm, m);
+        let p = self.ctx_load(types::I64, OFF_MVIEWS);
+        self.b.def_var(self.v_mviews, p);
+        let n = self.ctx_load(types::I64, OFF_MVIEWS_LEN);
+        self.b.def_var(self.v_mlen, n);
     }
 
     /// Declares the registers of [`Gen::views`].
@@ -747,11 +807,14 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let ViewRegs { table, index, view_off, two, data, lb, len } = self.views[k];
         let vo = view_off as i32;
         let fl = MemFlagsData::trusted();
-        let tab = self.ctx_load(types::I64, OFF_TABLES + table as i32 * 8);
-        let p = self.b.ins().load(types::I64, fl, tab, (index * 8) as i32);
-        // no array yet: the empty view
-        let none = self.b.ins().iadd_imm_s(self.ctx, i64::from(OFF_NO_VIEW - vo));
-        let p = self.b.ins().select(p, p, none);
+        let p = self.array_ptr(table, index);
+        let p = if table == TABLE_PARAM {
+            p
+        } else {
+            // no array yet: the empty view
+            let none = self.b.ins().iadd_imm_s(self.ctx, i64::from(OFF_NO_VIEW - vo));
+            self.b.ins().select(p, p, none)
+        };
         let d = self.b.ins().load(types::I64, fl, p, vo + OFF_VIEW_DATA);
         self.b.def_var(data, d);
         let zero = self.b.ins().iconst(types::I64, 0);
@@ -768,6 +831,12 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             let n = self.b.ins().select(d, n, zero);
             self.b.def_var(len[j], n);
         }
+    }
+
+    /// Address of an embedder array (null: there is none yet).
+    fn array_ptr(&mut self, table: u32, index: u32) -> Value {
+        let at = if table == TABLE_PARAM { self.fr() } else { self.ctx_load(types::I64, OFF_TABLES + table as i32 * 8) };
+        self.b.ins().load(types::I64, MemFlagsData::trusted(), at, (index * 8) as i32)
     }
 
     /// `*ctx.ev_ptr & ctx.ev_mask` (non-zero = event pending).
@@ -816,8 +885,78 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 self.polls.push((poll, pc, target));
                 poll
             }
-            _ => self.blocks[t as usize],
+            _ => self.forward(t),
         }
+    }
+
+    /// Where an edge that is not a back-edge of `t` goes.
+    fn forward(&self, t: BlockId) -> CBlock {
+        self.pads[t as usize].filter(|_| t as usize > self.cur).unwrap_or(self.blocks[t as usize])
+    }
+
+    /// The loops of the function (by the order of its blocks) and their landing pads.
+    fn find_loops(&mut self) {
+        self.pads = vec![None; self.blocks.len()];
+        for (i, b) in self.f.blocks.iter().enumerate() {
+            let back = match b.term {
+                Term::Jmp(t) => [Some(t), None],
+                Term::Br { then, els, .. } => [Some(then), Some(els)],
+                _ => [None, None],
+            };
+            for t in back.into_iter().flatten().map(|t| t as usize).filter(|&t| t <= i) {
+                if self.f.blocks[t].pc.is_some() {
+                    self.pads[t].get_or_insert_with(|| self.b.create_block());
+                }
+                self.loops.push((t, i, None));
+            }
+        }
+        // (innermost first)
+        self.loops.sort_by_key(|l| l.1 - l.0);
+    }
+
+    /// Starts MIR block `i`: which slots the loop around it writes.
+    fn enter_block(&mut self, i: usize) {
+        self.fresh.clear();
+        self.looped = Default::default();
+        // (only the choice between two forms of an address depends on it)
+        if !self.f.blocks[i].insts.iter().any(|i| matches!(i, Inst::VAElem { idx2: Some(_), .. })) {
+            return;
+        }
+        let f = self.f;
+        if let Some((lo, hi, set)) = self.loops.iter_mut().find(|l| l.0 <= i && i <= l.1) {
+            let set = set.get_or_insert_with(|| {
+                let mut s = HashSet::new();
+                for inst in f.blocks[*lo..=*hi].iter().flat_map(|b| &b.insts) {
+                    written(inst, &mut |r| {
+                        s.insert(r);
+                    });
+                }
+                s.into()
+            });
+            self.looped = set.clone();
+        }
+    }
+
+    /// Does slot `r` change from one turn of the innermost loop to the next? (A guess that
+    /// only speed depends on.)
+    fn varies(&self, r: Reg) -> bool {
+        self.fresh.get(&r).copied().unwrap_or_else(|| self.looped.contains(&r))
+    }
+
+    fn note_writes(&mut self, inst: &Inst) {
+        if self.looped.is_empty() {
+            return;
+        }
+        let v = match inst {
+            Inst::Const { .. } => false,
+            Inst::Mov { src, .. } | Inst::Conv { src, .. } | Inst::Neg { src, .. } | Inst::Math { src, .. } => self.varies(*src),
+            Inst::Bin { a, b, .. } => self.varies(*a) || self.varies(*b),
+            _ => true,
+        };
+        let fresh = &mut self.fresh;
+        written(inst, &mut |r| {
+            fresh.insert(r, v);
+        });
     }
 
     // ---------------------------------------------------------- function
@@ -844,6 +983,8 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         self.b.def_var(self.v_globals, g);
         self.v_evp = self.b.declare_var(types::I64);
         self.v_evm = self.b.declare_var(types::I32);
+        self.v_mviews = self.b.declare_var(types::I64);
+        self.v_mlen = self.b.declare_var(types::I64);
         self.reload_events();
         self.find_views();
         self.reload_views();
@@ -901,9 +1042,11 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         }
 
         self.blocks = Vec::from_fn(self.f.blocks.len(), |_| self.b.create_block());
+        self.find_loops();
 
         // Entry dispatch.
-        let b0 = self.blocks[0];
+        let start = |g: &Self, i: usize| g.pads[i].unwrap_or(g.blocks[i]);
+        let b0 = start(&self, 0);
         if self.f.call_only.is_some() {
             self.b.ins().jump(b0, &[]);
         } else {
@@ -913,8 +1056,10 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             let mut sw = Switch::new();
             for (i, blk) in self.f.blocks.iter().enumerate() {
                 if let Some(pc) = blk.pc
-                    && pc != ENTRY_CALL && !sw.entries().contains_key(&u128::from(pc)) {
-                        sw.set_entry(u128::from(pc), self.blocks[i]);
+                    && pc != ENTRY_CALL
+                    && self.f.entries.as_ref().is_none_or(|e| e.contains(&pc))
+                    && !sw.entries().contains_key(&u128::from(pc)) {
+                        sw.set_entry(u128::from(pc), start(&self, i));
                     }
             }
             let unknown = self.b.create_block();
@@ -926,7 +1071,12 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         for i in 0..self.f.blocks.len() {
             self.cur = i;
             let cb = self.blocks[i];
+            if let Some(pad) = self.pads[i] {
+                self.b.switch_to_block(pad);
+                self.b.ins().jump(cb, &[]);
+            }
             self.b.switch_to_block(cb);
+            self.enter_block(i);
             let blk = &self.f.blocks[i];
             self.addrs.clear();
             self.elems.clear();
@@ -936,6 +1086,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                     self.elems.clear();
                 }
                 self.inst(inst);
+                self.note_writes(inst);
             }
             self.term(&blk.term);
         }
@@ -1000,12 +1151,12 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 self.b.ins().brif(c, t1, &[], t2, &[]);
             }
             Term::Goto(to) => {
-                let b = self.blocks[*to as usize];
+                let b = self.forward(*to);
                 self.b.ins().jump(b, &[]);
             }
             Term::BrNoPoll { cond, then, els } => {
                 let c = self.get(*cond);
-                let (t1, t2) = (self.blocks[*then as usize], self.blocks[*els as usize]);
+                let (t1, t2) = (self.forward(*then), self.forward(*els));
                 self.b.ins().brif(c, t1, &[], t2, &[]);
             }
             Term::Ret => {
@@ -1267,7 +1418,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                         self.b.ins().sextend(types::I64, n)
                     }
                     MathOp::Wrap32 => {
-                        let n = self.b.ins().ireduce(types::I32, v);
+                        let n = self.low32(v, 0);
                         self.b.ins().sextend(types::I64, n)
                     }
                     MathOp::Clamp255 => {
@@ -1320,48 +1471,17 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             }
             Inst::MLoad { dst, ptr, off, mem } => {
                 let a = self.checked_addr(*ptr, *off);
-                let fl = MemFlagsData::new().with_notrap();
-                let i = self.b.ins();
-                let v = match mem {
-                    MemTy::I8 => i.sload8(types::I64, fl, a, 0),
-                    MemTy::U8 => i.uload8(types::I64, fl, a, 0),
-                    MemTy::I16 => i.sload16(types::I64, fl, a, 0),
-                    MemTy::U16 => i.uload16(types::I64, fl, a, 0),
-                    MemTy::I32 => i.sload32(fl, a, 0),
-                    MemTy::U32 => i.uload32(fl, a, 0),
-                    MemTy::I64 => i.load(types::I64, fl, a, 0),
-                    MemTy::F32 => {
-                        let f = i.load(types::F32, fl, a, 0);
-                        self.b.ins().fpromote(types::F64, f)
-                    }
-                    MemTy::F64 => i.load(types::F64, fl, a, 0),
-                };
+                let v = self.mem_load(*mem, a);
                 self.set(*dst, v);
             }
             Inst::MStore { ptr, off, mem, src } => {
                 let a = self.checked_addr(*ptr, *off);
                 let v = self.get(*src);
-                let fl = MemFlagsData::new().with_notrap();
-                match mem {
-                    MemTy::I8 | MemTy::U8 => {
-                        self.b.ins().istore8(fl, v, a, 0);
-                    }
-                    MemTy::I16 | MemTy::U16 => {
-                        self.b.ins().istore16(fl, v, a, 0);
-                    }
-                    MemTy::I32 | MemTy::U32 => {
-                        self.b.ins().istore32(fl, v, a, 0);
-                    }
-                    MemTy::F32 => {
-                        let f = self.b.ins().fdemote(types::F32, v);
-                        self.b.ins().store(fl, f, a, 0);
-                    }
-                    MemTy::I64 | MemTy::F64 => {
-                        self.b.ins().store(fl, v, a, 0);
-                    }
-                }
+                self.mem_store(*mem, v, a);
             }
             Inst::MAddr { dst, desc, idx, idx2, slow } => self.maddr(*dst, *desc, *idx, *idx2, *slow),
+            Inst::Plot { x, y, color, layout, slow, args } => self.plot(*x, *y, *color, *layout, *slow, args),
+            Inst::MemAt { dst, m, o, n, slow } => self.mem_at(*dst, *m, *o, *n, *slow),
         }
     }
 
@@ -1525,6 +1645,54 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         Some(if bits < 64 { (raw << (64 - bits)) >> (64 - bits) } else { raw })
     }
 
+    /// The low 32 bits of `v`, as an I32. They depend only on the low halves of what `v`
+    /// was added, subtracted or multiplied from, so `(a * b) AND mask` of values wrapped
+    /// before needs no wrap in between.
+    fn low32(&mut self, v: Value, depth: u32) -> Value {
+        use ir::{InstructionData as D, Opcode as O};
+        let dfg = &self.b.func.dfg;
+        let v = dfg.resolve_aliases(v);
+        if let Some(c) = self.const_int(v) {
+            return self.b.ins().iconst(types::I32, i64::from(c as u32));
+        }
+        if let Some(inst) = dfg.value_def(v).inst() {
+            match dfg.insts[inst] {
+                D::Unary { opcode: O::Uextend | O::Sextend, arg } if dfg.value_type(arg) == types::I32 => return arg,
+                D::Binary { opcode: op @ (O::Iadd | O::Isub | O::Imul), args: [a, b] } if depth < 4 => {
+                    let (a, b) = (self.low32(a, depth + 1), self.low32(b, depth + 1));
+                    return match op {
+                        O::Iadd => self.b.ins().iadd(a, b),
+                        O::Isub => self.b.ins().isub(a, b),
+                        _ => self.b.ins().imul(a, b),
+                    };
+                }
+                _ => {}
+            }
+        }
+        self.b.ins().ireduce(types::I32, v)
+    }
+
+    /// An upper bound of the I64 value `v` taken as unsigned, when one is plain to see.
+    fn max_unsigned(&self, v: Value, depth: u32) -> Option<u64> {
+        use ir::{InstructionData as D, Opcode as O};
+        let dfg = &self.b.func.dfg;
+        let v = dfg.resolve_aliases(v);
+        if let Some(c) = self.const_int(v) {
+            return Some(c as u64);
+        }
+        match dfg.insts[dfg.value_def(v).inst()?] {
+            D::Unary { opcode: O::Uextend, arg } => Some(u64::MAX >> (64 - dfg.value_type(arg).bits())),
+            D::Binary { opcode: O::Band, args: [a, b] } if depth < 4 => {
+                match (self.max_unsigned(a, depth + 1), self.max_unsigned(b, depth + 1)) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            }
+            D::Binary { opcode: O::Udiv | O::Urem | O::Ushr, args: [a, _] } if depth < 4 => self.max_unsigned(a, depth + 1),
+            _ => None,
+        }
+    }
+
     fn bin(&mut self, op: BinOp, t: Ty, x: Value, y: Value) -> Value {
         use BinOp::*;
         if t.is_float() {
@@ -1551,6 +1719,13 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             Add => self.b.ins().iadd(x, y),
             Sub => self.b.ins().isub(x, y),
             Mul => self.b.ins().imul(x, y),
+            And if t == Ty::I64 && self.const_int(y) == Some(0xFFFF_FFFF) => {
+                if self.max_unsigned(x, 0).is_some_and(|m| m <= 0xFFFF_FFFF) {
+                    return x;
+                }
+                let n = self.low32(x, 0);
+                self.b.ins().uextend(types::I64, n)
+            }
             And => self.b.ins().band(x, y),
             Or => self.b.ins().bor(x, y),
             Xor => self.b.ins().bxor(x, y),
@@ -1572,6 +1747,10 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 // division into a multiply and shifts only when it sees the constant.
                 let c = if t == Ty::I32 { i64::from(c as u32) } else { c }; // the immediate in the type's width
                 let y = self.b.ins().iconst(clif_ty(t), c);
+                if t == Ty::I64 && c > 0 && self.max_unsigned(x, 0).is_some_and(|m| m <= i64::MAX as u64) {
+                    // neither is negative: the cheaper division gives the same
+                    return if op == IDiv { self.b.ins().udiv(x, y) } else { self.b.ins().urem(x, y) };
+                }
                 if op == IDiv { self.b.ins().sdiv(x, y) } else { self.b.ins().srem(x, y) }
             }
             IDiv | Mod => {
@@ -1610,6 +1789,111 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         }
     }
 
+    /// Calls host `slow` with the registers `args` and leaves when it raised an error.
+    fn slow_host(&mut self, slow: HostId, args: &[Reg], ret: bool) -> Option<Value> {
+        let mut vals = vec![self.ctx];
+        for a in args {
+            vals.push(self.get(*a));
+        }
+        let params = vec![types::I64; vals.len()];
+        let r = self.helper_call(&host_symbol(slow), &params, ret.then_some(types::I64), &vals);
+        let e = self.ctx_load(types::I32, OFF_ERR);
+        let cont = self.b.create_block();
+        self.b.ins().brif(e, self.host_err_blk, &[], cont, &[]);
+        self.to(cont);
+        r
+    }
+
+    /// Coordinate `r` of `Inst::Plot`: whether it is in `0..len`, and its value as an
+    /// integer (right only when it is) and as the SINGLE the image remembers.
+    fn coord(&mut self, r: Reg, len: Value) -> (Value, Value, Value) {
+        let v = self.get(r);
+        if self.ty(r) == Ty::F64 {
+            let s = self.b.ins().fdemote(types::F32, v);
+            let n = self.b.ins().nearest(s);
+            let top = self.b.ins().fcvt_from_sint(types::F32, len);
+            let z = self.b.ins().f32const(0.0);
+            let lo = self.b.ins().fcmp(FloatCC::GreaterThanOrEqual, n, z);
+            let hi = self.b.ins().fcmp(FloatCC::LessThan, n, top);
+            (self.b.ins().band(lo, hi), self.b.ins().fcvt_to_sint_sat(types::I64, n), s)
+        } else {
+            let ok = self.b.ins().icmp(IntCC::UnsignedLessThan, v, len);
+            (ok, v, self.b.ins().fcvt_from_sint(types::F32, v))
+        }
+    }
+
+    /// `Inst::Plot`.
+    fn plot(&mut self, x: Reg, y: Reg, color: Reg, at: PlotLayout, slow: HostId, args: &[Reg]) {
+        let w = self.ctx_load(types::I64, OFF_PLOT_W);
+        let h = self.ctx_load(types::I64, OFF_PLOT_H);
+        let force = self.ctx_load(types::I64, OFF_PLOT_FORCE);
+        let (okx, xi, xs) = self.coord(x, w);
+        let (oky, yi, ys) = self.coord(y, h);
+        let col = self.get(color);
+        let seen = self.b.ins().bor(col, force);
+        // (signed: the alpha byte is the top of the low half)
+        let seen = self.b.ins().ireduce(types::I32, seen);
+        let opaque = self.b.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, seen, 0xFF00_0000);
+        let ok = self.b.ins().band(okx, oky);
+        let ok = self.b.ins().band(ok, opaque);
+        let (fast, slowb, join) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(slowb);
+        self.b.ins().brif(ok, fast, &[], slowb, &[]);
+        self.to(fast);
+        let fl = MemFlagsData::trusted();
+        let px = self.ctx_load(types::I64, OFF_PLOT_PX);
+        let im = self.ctx_load(types::I64, OFF_PLOT);
+        let row = self.b.ins().imul(yi, w);
+        let k = self.b.ins().iadd(row, xi);
+        let k = self.b.ins().ishl_imm_s(k, 2);
+        let a = self.b.ins().iadd(px, k);
+        self.b.ins().istore32(fl, col, a, 0);
+        self.b.ins().store(fl, xs, im, at.x as i32);
+        self.b.ins().store(fl, ys, im, at.y as i32);
+        self.b.ins().istore32(fl, col, im, at.color as i32);
+        self.b.ins().jump(join, &[]);
+        self.to(slowb);
+        self.slow_host(slow, args, false);
+        self.b.ins().jump(join, &[]);
+        self.to(join);
+    }
+
+    /// `Inst::MemAt`.
+    fn mem_at(&mut self, dst: Reg, m: Reg, o: Reg, n: Reg, slow: HostId) {
+        let (look, fast, slowb, join) = (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(slowb);
+        self.b.append_block_param(join, types::I64);
+        let (mv, ov, nv) = (self.get(m), self.get(o), self.get(n));
+        let blk = self.ctx_load(types::I64, OFF_BLK);
+        let same = self.b.ins().icmp(IntCC::Equal, mv, blk);
+        self.b.ins().brif(same, look, &[], slowb, &[]);
+        self.to(look);
+        let fl = MemFlagsData::new().with_notrap();
+        let [start, size, id, lock] = BLOCK_FIELDS.map(|f| self.b.ins().load(types::I64, fl, mv, f));
+        // the lock the host read: still a lock, whatever the variable holds by now
+        let cached = self.ctx_load(types::I64, OFF_BLK_LOCK);
+        let alive = self.b.ins().load(types::I64, MemFlagsData::trusted(), cached, 0);
+        let lock_ok = self.b.ins().icmp(IntCC::Equal, lock, cached);
+        let id_ok = self.b.ins().icmp(IntCC::Equal, alive, id);
+        let d = self.b.ins().isub(ov, start);
+        let room = self.b.ins().isub(size, nv);
+        let lo = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, d, 0);
+        let hi = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, d, room);
+        let ok = self.b.ins().band(lock_ok, id_ok);
+        let ok = self.b.ins().band(ok, lo);
+        let ok = self.b.ins().band(ok, hi);
+        self.b.ins().brif(ok, fast, &[], slowb, &[]);
+        self.to(fast);
+        self.b.ins().jump(join, &[ov.into()]);
+        self.to(slowb);
+        if let Some(a) = self.slow_host(slow, &[m, o, n], true) {
+            self.b.ins().jump(join, &[a.into()]);
+        }
+        self.to(join);
+        let a = self.b.block_params(join)[0];
+        self.set(dst, a);
+    }
+
     /// Element address of a memory array (`Inst::MAddr`).
     fn maddr(&mut self, dst: Reg, desc: Reg, idx: Reg, idx2: Option<Reg>, slow: HostId) {
         let d = self.get_i64(desc);
@@ -1621,8 +1905,9 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             self.set(dst, a);
             return;
         }
-        let tl = MemFlagsData::trusted();
-        let look = self.b.create_block();
+        // The table changes in a `VmOp` only, and its address is read again after one: so
+        // these loads can go out of a loop without one, as can what is made of them.
+        let tl = MemFlagsData::trusted().with_readonly(true).with_can_move(true);
         let fast = self.b.create_block();
         let slowb = self.b.create_block();
         let join = self.b.create_block();
@@ -1631,22 +1916,27 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         // a descriptor reference (top bit set) whose id has a view
         let id = self.b.ins().band_imm_s(d, i64::MAX);
         let tagged = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, d, 0);
-        let n = self.ctx_load(types::I64, OFF_MVIEWS_LEN);
+        let n = self.b.use_var(self.v_mlen);
         let known = self.b.ins().icmp(IntCC::UnsignedLessThan, id, n);
         let ok0 = self.b.ins().band(tagged, known);
-        self.b.ins().brif(ok0, look, &[], slowb, &[]);
-        self.to(look);
-        let base = self.ctx_load(types::I64, OFF_MVIEWS);
+        let base = self.b.use_var(self.v_mviews);
         let off = self.b.ins().ishl_imm_s(id, i64::from(MEM_VIEW_SHIFT));
         let v = self.b.ins().iadd(base, off);
+        // (no view: an empty one, so the loads are good wherever they are done)
+        let none = self.b.ins().iadd_imm_s(self.ctx, i64::from(OFF_NO_MVIEW));
+        let v = self.b.ins().select(ok0, v, none);
         let data = self.b.ins().load(types::I64, tl, v, OFF_MV_DATA);
         let esize = self.b.ins().load(types::I64, tl, v, OFF_MV_ESIZE);
         let ndim = self.b.ins().load(types::I64, tl, v, OFF_MV_NDIM);
         let lb0 = self.b.ins().load(types::I64, tl, v, OFF_MV_LB);
         let n0 = self.b.ins().load(types::I64, tl, v, OFF_MV_LEN);
+        let nd = self.b.ins().icmp_imm_s(IntCC::Equal, ndim, if j.is_some() { 2 } else { 1 });
+        // another number of dimensions: every subscript is out of bounds here
+        let zero = self.b.ins().iconst(types::I64, 0);
+        let m0 = self.b.ins().select(nd, n0, zero);
         let k0 = self.b.ins().isub(i, lb0);
-        let in0 = self.b.ins().icmp(IntCC::UnsignedLessThan, k0, n0);
-        let (k, inb) = match j {
+        let in0 = self.b.ins().icmp(IntCC::UnsignedLessThan, k0, m0);
+        let (k, ok) = match j {
             None => (k0, in0),
             Some(j) => {
                 let lb1 = self.b.ins().load(types::I64, tl, v, OFF_MV_LB + 8);
@@ -1657,8 +1947,6 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 (self.b.ins().iadd(k0, col), self.b.ins().band(in0, in1))
             }
         };
-        let nd = self.b.ins().icmp_imm_s(IntCC::Equal, ndim, if j.is_some() { 2 } else { 1 });
-        let ok = self.b.ins().band(nd, inb);
         self.b.ins().brif(ok, fast, &[], slowb, &[]);
         self.to(fast);
         let byte = self.b.ins().imul(k, esize);
@@ -1690,39 +1978,53 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
     /// true is the second one an address; the embedder's slow path takes the others (no
     /// array yet, a subscript out of range, more dimensions).
     #[allow(clippy::too_many_arguments)]
-    fn va_addr(&mut self, view: ViewRegs, elem: Ty, i: Value, j: Option<Value>) -> (Value, Value) {
+    fn va_addr(&mut self, view: ViewRegs, elem: MemTy, i: Value, j: Option<Value>, rows_vary: bool) -> (Value, Value) {
+        let shift = i64::from(elem.size().trailing_zeros());
         let data = self.b.use_var(view.data);
         let lb = self.b.use_var(view.lb[0]);
         let len = self.b.use_var(view.len[0]);
         let k = self.b.ins().isub(i, lb);
-        let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, k, len);
-        let (k, inb) = match j {
-            None => (k, inb),
-            Some(j) => {
-                // (i - lb1) * len2 + (j - lb2)
-                let lb2 = self.b.use_var(view.lb[1]);
-                let len2 = self.b.use_var(view.len[1]);
-                let k2 = self.b.ins().isub(j, lb2);
-                let in2 = self.b.ins().icmp(IntCC::UnsignedLessThan, k2, len2);
-                let row = self.b.ins().imul(k, len2);
-                (self.b.ins().iadd(row, k2), self.b.ins().band(inb, in2))
-            }
+        // What the loop does not change is added up (and checked) first, so it is done once
+        // before the loop.
+        let Some(j) = j else {
+            let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, k, len);
+            // data - lb * size + i * size
+            let o = self.b.ins().ishl_imm_s(lb, shift);
+            let base = self.b.ins().isub(data, o);
+            let off = self.b.ins().ishl_imm_s(i, shift);
+            return (inb, self.b.ins().iadd(base, off));
         };
-        let off = self.b.ins().ishl_imm_s(k, i64::from(elem.size().trailing_zeros()));
-        (inb, self.b.ins().iadd(data, off))
+        // (i - lb1) * len2 + (j - lb2)
+        let lb2 = self.b.use_var(view.lb[1]);
+        let len2 = self.b.use_var(view.len[1]);
+        let k2 = self.b.ins().isub(j, lb2);
+        let row = self.b.ins().imul(k, len2);
+        let row = self.b.ins().ishl_imm_s(row, shift);
+        let o = self.b.ins().ishl_imm_s(lb2, shift);
+        let base = self.b.ins().isub(data, o);
+        let col = self.b.ins().ishl_imm_s(j, shift);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        let ((x, n, first), (y, m, last)) = if rows_vary { ((k2, len2, col), (k, len, row)) } else { ((k, len, row), (k2, len2, col)) };
+        let ok = self.b.ins().icmp(IntCC::UnsignedLessThan, x, n);
+        let m = self.b.ins().select(ok, m, zero);
+        let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, y, m);
+        let base = self.b.ins().iadd(base, first);
+        (inb, self.b.ins().iadd(base, last))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn va_elem(&mut self, load: bool, reg: Reg, table: u32, index: u32, view_off: u32, elem: Ty, idx: Reg, idx2: Option<Reg>, slow: HostId) {
+    fn va_elem(&mut self, load: bool, reg: Reg, table: u32, index: u32, view_off: u32, elem: MemTy, idx: Reg, idx2: Option<Reg>, slow: HostId) {
         let i = self.get_i64(idx);
         let j = idx2.map(|r| self.get_i64(r));
         let key = AddrKey::View(table, index, view_off, elem.size(), self.val(idx), idx2.map(|r| self.val(r)));
+        // only the first of two subscripts changes in the loop
+        let rows = self.varies(idx) && !idx2.is_some_and(|r| self.varies(r));
         let at = self.views.iter().position(|v| (v.table, v.index, v.view_off, v.two) == (table, index, view_off, j.is_some()));
         let (inb, ea) = match self.elems.iter().find(|(k, _)| *k == key) {
             Some(&(_, a)) => a,
             None => {
                 let a = match at {
-                    Some(k) => self.va_addr(self.views[k], elem, i, j),
+                    Some(k) => self.va_addr(self.views[k], elem, i, j, rows),
                     None => {
                         // (one of many arrays: its view is read here)
                         let mut var = || self.b.declare_var(types::I64);
@@ -1730,7 +2032,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                         self.views.push(v);
                         self.reload_view(self.views.len() - 1);
                         self.views.pop();
-                        self.va_addr(v, elem, i, j)
+                        self.va_addr(v, elem, i, j, rows)
                     }
                 };
                 self.elems.push((key, a));
@@ -1741,35 +2043,25 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let slowb = self.b.create_block();
         let join = self.b.create_block();
         self.b.set_cold_block(slowb);
-let rt = clif_ty(self.ty(reg));
+        let rt = clif_ty(self.ty(reg));
         if load {
             self.b.append_block_param(join, rt);
         }
         self.b.ins().brif(inb, direct, &[], slowb, &[]);
         self.to(direct);
         if load {
-            let x = self.mem_load(elem, ea, 0);
-            let v = match elem {
-                Ty::I16 | Ty::I32 => self.b.ins().sextend(types::I64, x),
-                Ty::F32 => self.b.ins().fpromote(types::F64, x),
-                _ => x,
-            };
+            let v = self.mem_load(elem, ea);
             self.b.ins().jump(join, &[v.into()]);
         } else {
             let x = self.get(reg);
-            let v = match elem {
-                Ty::I16 | Ty::I32 => self.b.ins().ireduce(clif_ty(elem), x),
-                Ty::F32 => self.b.ins().fdemote(types::F32, x),
-                _ => x,
-            };
-            self.mem_store(elem, v, ea, 0);
+            self.mem_store(elem, x, ea);
             self.b.ins().jump(join, &[]);
         }
         // slow: the embedder's full semantics
         self.to(slowb);
         let name = host_symbol(slow);
         let ctx = self.ctx;
-        let ix = self.b.ins().iconst(types::I64, i64::from(index));
+        let ix = if table == TABLE_PARAM { self.array_ptr(table, index) } else { self.b.ins().iconst(types::I64, i64::from(index)) };
         let mut args = vec![ctx, ix, i];
         let mut params = vec![types::I64, types::I64, types::I64];
         if let Some(j) = j {
@@ -1786,11 +2078,9 @@ let rt = clif_ty(self.ty(reg));
         let e = self.ctx_load(types::I32, OFF_ERR);
         let cont = self.b.create_block();
         self.b.ins().brif(e, self.host_err_blk, &[], cont, &[]);
+        // (The view stays as it was read, so that a loop can keep it in registers. An
+        // array made by its first use raises an event: see `Inst::VAElem`.)
         self.to(cont);
-        // (the first use of an array without DIM makes it)
-        if let Some(k) = at {
-            self.reload_view(k);
-        }
         if let Some(bits) = r {
             let v = if rt == types::F64 { self.b.ins().bitcast(types::F64, MemFlagsData::new(), bits) } else { bits };
             self.b.ins().jump(join, &[v.into()]);
@@ -1807,13 +2097,30 @@ let rt = clif_ty(self.ty(reg));
     fn call(&mut self, func: FuncId, args: &[Arg], dst: Option<Reg>, call_pc: u32, back: &[(Reg, Reg)]) {
         let callee = &self.m.funcs[func as usize];
         let need = callee.frame_len() as i64;
-        let top = self.ctx_load(types::I64, OFF_ARENA_TOP);
-        let cap = self.ctx_load(types::I64, OFF_ARENA_CAP);
-        let budget = self.ctx_load(types::I32, OFF_CALL_BUDGET);
-        let end = self.b.ins().iadd_imm_s(top, need);
-        let over = self.b.ins().icmp(IntCC::UnsignedGreaterThan, end, cap);
-        let spent = self.b.ins().icmp_imm_s(IntCC::Equal, budget, 0);
-        let no = self.b.ins().bor(over, spent);
+        let cap = self.ctx_load(types::I64, OFF_ARENA_END);
+        // where the callee's frame goes: after this one when that is in the arena too
+        let cf = if self.f.call_only.is_some() {
+            let fr = self.fr();
+            self.b.ins().iadd_imm_s(fr, self.f.arena_len() as i64 * 8)
+        } else {
+            self.ctx_load(types::I64, OFF_ARENA_TOP)
+        };
+        let end = self.b.ins().iadd_imm_s(cf, callee.arena_len() as i64 * 8);
+        let mut no = self.b.ins().icmp(IntCC::UnsignedGreaterThan, end, cap);
+        // (an array without a view goes through the VM too)
+        let mut arrays = Vec::new();
+        for a in args {
+            if let Arg::Arr { table, index, view_off } = *a {
+                let p = self.array_ptr(table, index);
+                let none = self.b.ins().iadd_imm_s(self.ctx, i64::from(OFF_NO_VIEW - view_off as i32));
+                let q = self.b.ins().select(p, p, none);
+                let d = self.b.ins().load(types::I64, MemFlagsData::trusted(), q, view_off as i32 + OFF_VIEW_DATA);
+                let bad = self.b.ins().icmp_imm_s(IntCC::Equal, d, 0);
+                no = self.b.ins().bor(no, bad);
+                arrays.push(p);
+            }
+        }
+        let mut arrays = arrays.into_iter();
         // Too deep for native code: the VM makes this call.
         let go = self.b.create_block();
         let vm = self.b.create_block();
@@ -1823,12 +2130,12 @@ let rt = clif_ty(self.ty(reg));
         let pcv = self.b.ins().iconst(types::I32, i64::from(call_pc));
         self.b.ins().jump(self.deopt_blk, &[pcv.into()]);
         self.to(go);
-        let b1 = self.b.ins().iadd_imm_s(budget, -1);
-        self.ctx_store(b1, OFF_CALL_BUDGET);
-        let arena = self.ctx_load(types::I64, OFF_ARENA);
-        let off = self.b.ins().ishl_imm_s(top, 3);
-        let cf = self.b.ins().iadd(arena, off);
-        self.ctx_store(end, OFF_ARENA_TOP);
+        // (a callee that is not `call_only` reads where its callees' frames go)
+        let old = callee.call_only.is_none().then(|| {
+            let old = self.ctx_load(types::I64, OFF_ARENA_TOP);
+            self.ctx_store(end, OFF_ARENA_TOP);
+            old
+        });
         if callee.call_only.is_some() {
             // (it sets up its own frame)
         } else if need <= 16 {
@@ -1848,6 +2155,7 @@ let rt = clif_ty(self.ty(reg));
                     let fr = self.fr();
                     self.b.ins().iadd_imm_s(fr, i64::from(*r) * 8)
                 }
+                Arg::Arr { .. } => arrays.next().expect("read above"),
             };
             self.slot_store(pt, v, cf, (*p * 8) as i32);
         }
@@ -1882,10 +2190,9 @@ let rt = clif_ty(self.ty(reg));
             let v = self.b.ins().load(clif_ty(t), MemFlagsData::trusted(), cf, (cs * 8) as i32);
             self.set(r, v);
         }
-        self.ctx_store(top, OFF_ARENA_TOP);
-        let b = self.ctx_load(types::I32, OFF_CALL_BUDGET);
-        let b = self.b.ins().iadd_imm_s(b, 1);
-        self.ctx_store(b, OFF_CALL_BUDGET);
+        if let Some(old) = old {
+            self.ctx_store(old, OFF_ARENA_TOP);
+        }
     }
 }
 
@@ -1950,8 +2257,9 @@ fn store_through(f: &Func, nf: usize) -> Vec<bool> {
                     // the VM makes the call again after a deopt: its arguments are read
                     // from the frame
                     for a in args {
-                        let (Arg::Val(r) | Arg::Ref(r)) = *a;
-                        if temp(r) {
+                        if let Arg::Val(r) | Arg::Ref(r) = *a
+                            && temp(r)
+                        {
                             local[r as usize] = false;
                         }
                     }
@@ -1983,6 +2291,14 @@ fn store_through(f: &Func, nf: usize) -> Vec<bool> {
                     defs.push(*dst);
                 }
                 Inst::MStore { ptr, src, .. } => uses.extend([*ptr, *src]),
+                Inst::Plot { x, y, color, args, .. } => {
+                    uses.extend([*x, *y, *color]);
+                    uses.extend(args);
+                }
+                Inst::MemAt { dst, m, o, n, .. } => {
+                    uses.extend([*m, *o, *n]);
+                    defs.push(*dst);
+                }
                 Inst::MAddr { dst, desc, idx, idx2, .. } => {
                     uses.extend([*desc, *idx]);
                     uses.extend(idx2);
@@ -2016,6 +2332,43 @@ fn store_through(f: &Func, nf: usize) -> Vec<bool> {
         }
     }
     thru
+}
+
+/// The slots `i` writes.
+fn written(i: &Inst, w: &mut dyn FnMut(Reg)) {
+    match i {
+        Inst::At { .. }
+        | Inst::Known { .. }
+        | Inst::Trap { .. }
+        | Inst::GStore { .. }
+        | Inst::MStore { .. }
+        | Inst::Plot { .. }
+        | Inst::VAElem { load: false, .. } => {}
+        Inst::SLen { dst, .. }
+        | Inst::SByte { dst, .. }
+        | Inst::Const { dst, .. }
+        | Inst::Bitcast { dst, .. }
+        | Inst::Mov { dst, .. }
+        | Inst::Conv { dst, .. }
+        | Inst::Neg { dst, .. }
+        | Inst::Not { dst, .. }
+        | Inst::Math { dst, .. }
+        | Inst::Bin { dst, .. }
+        | Inst::Cmp { dst, .. }
+        | Inst::Select { dst, .. }
+        | Inst::GLoad { dst, .. }
+        | Inst::AddrOf { dst, .. }
+        | Inst::MLoad { dst, .. }
+        | Inst::MemAt { dst, .. }
+        | Inst::MAddr { dst, .. }
+        | Inst::VAElem { reg: dst, .. } => w(*dst),
+        Inst::Call { dst, back, .. } => {
+            dst.iter().for_each(|&d| w(d));
+            back.iter().for_each(|&(_, r)| w(r));
+        }
+        Inst::Host { dst, .. } => dst.iter().for_each(|&d| w(d)),
+        Inst::VmOp { writes, .. } => writes.iter().for_each(|&d| w(d)),
+    }
 }
 
 fn wrap_imm(t: Ty, v: i64) -> i64 {

@@ -261,6 +261,10 @@ fn reg_array(a: &Arr) -> Value {
     // arrays); register arrays are row-major, so each position is mapped
     let dims = &a.dims;
     let elems: Vec<Value> = match &a.data {
+        ArrData::I8(v) => pick(v, dims, |&x| Value::Int(i64::from(x))),
+        ArrData::U8(v) => pick(v, dims, |&x| Value::UInt(u64::from(x))),
+        ArrData::U16(v) => pick(v, dims, |&x| Value::UInt(u64::from(x))),
+        ArrData::U32(v) => pick(v, dims, |&x| Value::UInt(u64::from(x))),
         ArrData::I16(v) => pick(v, dims, |&x| Value::Int(i64::from(x))),
         ArrData::I32(v) => pick(v, dims, |&x| Value::Int(i64::from(x))),
         ArrData::I64(v) => pick(v, dims, |&x| Value::Int(x)),

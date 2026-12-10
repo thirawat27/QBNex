@@ -583,17 +583,17 @@ fn embedder_array_elements_fast_and_slow_paths() {
     let va = |load, reg, index, elem, idx, slow| Inst::VAElem { load, reg, table: 0, index, view_off: 8, elem, idx, idx2: None, slow };
     f.ci(i, 3);
     f.ci(v, 70000); // wraps to i16 on store
-    f.i(va(false, v, 0, Ty::I16, i, hl + 1));
-    f.i(va(true, out1, 0, Ty::I16, i, hl));
-    f.i(va(true, out2, 1, Ty::I16, i, hl)); // null entry: slow path
+    f.i(va(false, v, 0, MemTy::I16, i, hl + 1));
+    f.i(va(true, out1, 0, MemTy::I16, i, hl));
+    f.i(va(true, out2, 1, MemTy::I16, i, hl)); // null entry: slow path
     f.cf(x, 0.1);
-    f.i(va(false, x, 2, Ty::F32, i, hl + 1));
-    f.i(va(true, y, 2, Ty::F32, i, hl));
+    f.i(va(false, x, 2, MemTy::F32, i, hl + 1));
+    f.i(va(true, y, 2, MemTy::F32, i, hl));
     f.ci(i, 9); // out of bounds: slow path returns 1000*0 + 9
-    f.i(va(true, out2, 0, Ty::I16, i, hl));
+    f.i(va(true, out2, 0, MemTy::I16, i, hl));
     f.pc(50);
     f.ci(i, 99);
-    f.i(va(true, v, 0, Ty::I16, i, hl));
+    f.i(va(true, v, 0, MemTy::I16, i, hl));
     m.funcs.push(f.f);
     let s = Setup::default();
     for e in [Engine::Interp, Engine::Jit] {
@@ -637,7 +637,7 @@ fn embedder_2d_array_elements() {
         sig: HostSig { name: "slow_store2".into(), params: vec![Ty::I64; 4], ret: None, may_error: true },
         addr: slow_store2 as *const () as usize,
     });
-    let va = |load, reg, idx, idx2, slow| Inst::VAElem { load, reg, table: 0, index: 0, view_off: 8, elem: Ty::I32, idx, idx2: Some(idx2), slow };
+    let va = |load, reg, idx, idx2, slow| Inst::VAElem { load, reg, table: 0, index: 0, view_off: 8, elem: MemTy::I32, idx, idx2: Some(idx2), slow };
     f.ci(i, 3);
     f.ci(j, 2);
     f.ci(v, 77);
@@ -674,6 +674,56 @@ extern "C" fn slow_aaddr1(ctx: *mut qb_jit::Ctx, _desc: i64, i: i64) -> i64 {
 
 extern "C" fn slow_aaddr2(_ctx: *mut qb_jit::Ctx, _desc: i64, i: i64, j: i64) -> i64 {
     2_000_000 + 100 * i + j
+}
+
+/// An array handed to a native function by its address; one without a view deopts at the
+/// call.
+#[test]
+fn array_parameters_of_native_calls() {
+    let data = std::mem::ManuallyDrop::new(vec![1u16, 2, 0xffff]);
+    let a = Box::new(FakeArr { tag: 1, view: qb_jit::ctx::ArrView::one(data.as_ptr() as *mut u8, 0, 3) });
+    let none = Box::new(FakeArr { tag: 2, view: qb_jit::ctx::ArrView::NONE });
+    for (entry, ok) in [(&*a as *const FakeArr as u64, true), (&*none as *const FakeArr as u64, false), (0, false)] {
+        let mut table = [entry];
+        // FUNCTION total(a(), i): a(i) + total(a(), i - 1), stopping below 0
+        let mut g = Fb::new("total");
+        let (p, i, r, x, one, sub, c) =
+            (g.slot(Ty::I64), g.slot(Ty::I64), g.slot(Ty::I64), g.slot(Ty::I64), g.slot(Ty::I64), g.slot(Ty::I64), g.slot(Ty::I64));
+        let mut m = module(vec![], vec![]);
+        let hl = m.hosts.len() as u32;
+        m.hosts.push(qb_jit::mir::HostFn {
+            sig: HostSig { name: "slow_load".into(), params: vec![Ty::I64; 2], ret: Some(Ty::I64), may_error: true },
+            addr: slow_load as *const () as usize,
+        });
+        g.ci(one, 1);
+        g.i(Inst::VAElem { load: true, reg: x, table: TABLE_PARAM, index: p, view_off: 8, elem: MemTy::U16, idx: i, idx2: None, slow: hl });
+        g.i(Inst::Mov { dst: r, src: x });
+        g.ci(c, 0);
+        g.i(Inst::Cmp { cc: Cc::Gt, dst: c, a: i, b: c });
+        let (more, end) = (g.block(None), g.block(None));
+        g.t(Term::Br { cond: c, then: more, els: end });
+        g.at(more);
+        g.bin(BinOp::Sub, i, i, one);
+        g.i(Inst::Call { func: 1, args: vec![Arg::Val(p), Arg::Val(i)], dst: Some(sub), pc: 20, back: vec![] });
+        g.bin(BinOp::Add, r, r, sub);
+        g.t(Term::Jmp(end));
+        g.f.params = vec![p, i];
+        g.f.ret = Some(r);
+        let mut f = Fb::new("main");
+        let (n, out) = (f.slot(Ty::I64), f.slot(Ty::I64));
+        f.ci(n, 2);
+        f.i(Inst::Call { func: 1, args: vec![Arg::Arr { table: 0, index: 0, view_off: 8 }, Arg::Val(n)], dst: Some(out), pc: 10, back: vec![] });
+        m.funcs = vec![f.f, g.f];
+        for e in [Engine::Interp, Engine::Jit] {
+            let o = run_with_tables(&m, &Setup::default(), e, [table.as_mut_ptr(), core::ptr::null_mut()]);
+            if ok {
+                assert_eq!((o.status, o.frame[out as usize]), (qb_jit::status::OK, 0xffff + 2 + 1));
+            } else {
+                assert_eq!((o.status, o.exit_pc), (qb_jit::status::DEOPT, 10));
+            }
+        }
+    }
+    let _ = (a.tag, none.tag);
 }
 
 /// Memory array element addresses: inline from the view (1-D and 2-D, first
@@ -838,7 +888,7 @@ fn native_objects_link_with_lld_for_elf_and_macho() {
 }
 
 #[test]
-fn byref_copy_out_and_call_budget() {
+fn byref_copy_out() {
     // SUB dbl(x&): x& = x& * 2   called with copy-in/copy-out
     let mut g = Fb::new("dbl");
     let p = g.param(Ty::I32);
@@ -856,7 +906,7 @@ fn byref_copy_out_and_call_budget() {
 }
 
 #[test]
-fn recursion_deeper_than_the_budget_deopts_at_the_call() {
+fn recursion_deeper_than_the_arena_deopts_at_the_call() {
     // The reference interpreter recurses on the Rust stack: give it room.
     std::thread::Builder::new().stack_size(512 << 20).spawn(deep_recursion).unwrap().join().unwrap();
 }
@@ -883,13 +933,13 @@ fn deep_recursion() {
     g.t(Term::Ret);
     let mut f = Fb::new("main");
     let (k, out) = (f.slot(Ty::I32), f.slot(Ty::I32));
-    f.ci(k, 5000);
+    f.ci(k, 20_000);
     f.i(Inst::Call { func: 1, args: vec![Arg::Val(k)], dst: Some(out), pc: 3, back: vec![] });
     let m = module(vec![f.f, g.f], vec![]);
     let o = both(&m, 0, &Setup::default());
-    // budget 1000: the 1001st nested call leaves for the VM at pc 77 with 1000 frames in the chain
+    // the call that finds the arena full leaves for the VM at pc 77 with the frames in it in the chain
     assert_eq!((o.status, o.exit_pc), (status::DEOPT, 77));
-    assert_eq!(o.chain.len(), qb_jit::ctx::DEFAULT_CALL_BUDGET as usize);
+    assert_eq!(o.chain.len(), (1 << 16) / m.funcs[1].arena_len());
     let small = module(vec![{ let mut f = Fb::new("main"); let (k, out) = (f.slot(Ty::I32), f.slot(Ty::I32)); f.ci(k, 500); f.i(Inst::Call { func: 1, args: vec![Arg::Val(k)], dst: Some(out), pc: 3, back: vec![] }); f.f }, m.funcs[1].clone()], vec![]);
     let o = both(&small, 0, &Setup::default());
     assert_eq!((o.status, o.frame[1]), (status::OK, 500));

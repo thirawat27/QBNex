@@ -64,6 +64,45 @@ unsafe fn write_mem(p: *mut u8, t: Ty, v: V) {
     }
 }
 
+/// The `mem` value at `p`, widened.
+///
+/// # Safety
+/// `p` must be valid for the type's size.
+unsafe fn mem_read(p: *const u8, mem: MemTy) -> V {
+    // SAFETY: caller contract.
+    unsafe {
+        match mem {
+            MemTy::I8 => V::I(i64::from((p as *const i8).read())),
+            MemTy::U8 => V::I(i64::from(p.read())),
+            MemTy::I16 => V::I(i64::from((p as *const i16).read_unaligned())),
+            MemTy::U16 => V::I(i64::from((p as *const u16).read_unaligned())),
+            MemTy::I32 => V::I(i64::from((p as *const i32).read_unaligned())),
+            MemTy::U32 => V::I(i64::from((p as *const u32).read_unaligned())),
+            MemTy::I64 => V::I((p as *const i64).read_unaligned()),
+            MemTy::F32 => V::F64(f64::from((p as *const f32).read_unaligned())),
+            MemTy::F64 => V::F64((p as *const f64).read_unaligned()),
+        }
+    }
+}
+
+/// Stores `v` as a `mem` value at `p`.
+///
+/// # Safety
+/// As [`mem_read`].
+unsafe fn mem_write(p: *mut u8, mem: MemTy, v: V) {
+    // SAFETY: caller contract.
+    unsafe {
+        match mem {
+            MemTy::I8 | MemTy::U8 => p.write(v.i() as u8),
+            MemTy::I16 | MemTy::U16 => (p as *mut u16).write_unaligned(v.i() as u16),
+            MemTy::I32 | MemTy::U32 => (p as *mut u32).write_unaligned(v.i() as u32),
+            MemTy::I64 => (p as *mut i64).write_unaligned(v.i()),
+            MemTy::F32 => (p as *mut f32).write_unaligned(as_f64(v) as f32),
+            MemTy::F64 => (p as *mut f64).write_unaligned(as_f64(v)),
+        }
+    }
+}
+
 /// Writes a frame/global slot: integers sign-extended to 8 bytes, SINGLE 4 bytes.
 ///
 /// # Safety
@@ -304,22 +343,33 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                 Inst::AddrOf { dst, slot: s } => set(*dst, V::I(slot(*s) as i64)),
                 Inst::Call { func: cf, args, dst, pc: call_pc, back } => {
                     let callee = &m.funcs[*cf as usize];
-                    let need = callee.frame_len() as u64;
+                    let need = callee.frame_len();
                     let top = ctx.arena_top;
-                    if top + need > ctx.arena_cap || ctx.call_budget == 0 {
+                    let end = top.wrapping_add(callee.arena_len());
+                    let array = |a: &Arg| {
+                        let Arg::Arr { table, index, view_off } = *a else { return None };
+                        // SAFETY: the test keeps the table and its arrays alive.
+                        unsafe {
+                            let p = *ctx.tables[table as usize].add(index as usize);
+                            let view = (p as usize + view_off as usize) as *const qb_jit::ctx::ArrView;
+                            Some(if p == 0 || (*view).data.is_null() { 0 } else { p })
+                        }
+                    };
+                    if end > ctx.arena_end || args.iter().any(|a| array(a) == Some(0)) {
                         ctx.exit_pc = *call_pc;
                         return status::DEOPT;
                     }
-                    ctx.call_budget -= 1;
+                    let arrays: Vec<Option<u64>> = args.iter().map(array).collect();
+                    let cfr = top;
+                    ctx.arena_top = end;
                     // SAFETY: within the arena (checked above).
-                    let cfr = unsafe { ctx.arena.add(top as usize) };
-                    ctx.arena_top = top + need;
-                    unsafe { core::ptr::write_bytes(cfr, 0, need as usize) };
-                    for (a, p) in args.iter().zip(&callee.params) {
+                    unsafe { core::ptr::write_bytes(cfr, 0, need) };
+                    for ((a, p), arr) in args.iter().zip(&callee.params).zip(arrays) {
                         let pt = callee.slots[*p as usize];
                         let v = match a {
                             Arg::Val(r) => get(*r),
                             Arg::Ref(r) => V::I(slot(*r) as i64),
+                            Arg::Arr { .. } => V::I(arr.expect("an array") as i64),
                         };
                         unsafe { write_slot(cfr.add(*p as usize), pt, v) };
                     }
@@ -342,7 +392,6 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                         set(r, v);
                     }
                     ctx.arena_top = top;
-                    ctx.call_budget += 1;
                 }
                 Inst::Host { f: h, args, dst } => {
                     let hf = &m.hosts[*h as usize];
@@ -356,6 +405,24 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                         ctx.exit_pc = pc;
                         return status::ERROR;
                     }
+                }
+                // (the host does the same as the fast paths)
+                Inst::Plot { slow: h, args, .. } => {
+                    let raw: Vec<u64> = args.iter().map(|r| unsafe { *slot(*r) }).collect();
+                    unsafe { thunks.call(*h, ctx, &raw) };
+                    if ctx.err != 0 {
+                        ctx.exit_pc = pc;
+                        return status::ERROR;
+                    }
+                }
+                Inst::MemAt { dst, m: mv, o, n, slow: h } => {
+                    let raw: Vec<u64> = [mv, o, n].iter().map(|r| unsafe { *slot(**r) }).collect();
+                    let a = unsafe { thunks.call(*h, ctx, &raw) };
+                    if ctx.err != 0 {
+                        ctx.exit_pc = pc;
+                        return status::ERROR;
+                    }
+                    set(*dst, V::I(a as i64));
                 }
                 Inst::MAddr { dst, desc, idx, idx2, slow } => {
                     let d = get(*desc).i();
@@ -399,28 +466,11 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                     // SAFETY: test programs point at live buffers.
                     unsafe {
                         if matches!(inst, Inst::MLoad { .. }) {
-                            let v = match mem {
-                                MemTy::I8 => V::I(i64::from((p as *const i8).read())),
-                                MemTy::U8 => V::I(i64::from((p as *const u8).read())),
-                                MemTy::I16 => V::I(i64::from((p as *const i16).read_unaligned())),
-                                MemTy::U16 => V::I(i64::from((p as *const u16).read_unaligned())),
-                                MemTy::I32 => V::I(i64::from((p as *const i32).read_unaligned())),
-                                MemTy::U32 => V::I(i64::from((p as *const u32).read_unaligned())),
-                                MemTy::I64 => V::I((p as *const i64).read_unaligned()),
-                                MemTy::F32 => V::F64(f64::from((p as *const f32).read_unaligned())),
-                                MemTy::F64 => V::F64((p as *const f64).read_unaligned()),
-                            };
+                            let v = mem_read(p as *const u8, *mem);
                             set(*dst, v);
                         } else {
                             let v = get(*dst);
-                            match mem {
-                                MemTy::I8 | MemTy::U8 => (p as *mut u8).write(v.i() as u8),
-                                MemTy::I16 | MemTy::U16 => (p as *mut u16).write_unaligned(v.i() as u16),
-                                MemTy::I32 | MemTy::U32 => (p as *mut u32).write_unaligned(v.i() as u32),
-                                MemTy::I64 => (p as *mut i64).write_unaligned(v.i()),
-                                MemTy::F32 => (p as *mut f32).write_unaligned(as_f64(v) as f32),
-                                MemTy::F64 => (p as *mut f64).write_unaligned(as_f64(v)),
-                            }
+                            mem_write(p as *mut u8, *mem, v);
                         }
                     }
                 }
@@ -429,7 +479,10 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                     let j = idx2.map(|r| get(r).i());
                     // SAFETY: the embedder keeps the table and the views valid while code runs.
                     let fast = unsafe {
-                        let p = *ctx.tables[*table as usize].add(*index as usize);
+                        let p = match *table {
+                            TABLE_PARAM => *slot(*index),
+                            t => *ctx.tables[t as usize].add(*index as usize),
+                        };
                         if p == 0 {
                             None
                         } else {
@@ -450,20 +503,16 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                     match fast {
                         Some(ep) => {
                             if *load {
-                                let x = unsafe { read(ep, *elem) };
-                                set(*reg, if elem.is_float() { V::F64(as_f64(x)) } else { x })
+                                let x = unsafe { mem_read(ep, *elem) };
+                                set(*reg, x)
                             } else {
                                 let x = get(*reg);
-                                let x = match (*elem, x) {
-                                    (Ty::F32, V::F64(f)) => V::F32(f as f32),
-                                    (_, v) => v,
-                                };
-                                unsafe { write_mem(ep, *elem, x) }
+                                unsafe { mem_write(ep, *elem, x) }
                             }
                         }
                         None => {
                             let bits = unsafe { *slot(*reg) };
-                            let mut args = vec![u64::from(*index), i as u64];
+                            let mut args = vec![if *table == TABLE_PARAM { unsafe { *slot(*index) } } else { u64::from(*index) }, i as u64];
                             args.extend(j.map(|j| j as u64));
                             if !*load {
                                 args.push(bits);

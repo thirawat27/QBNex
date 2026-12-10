@@ -21,7 +21,7 @@ fn var_lock() -> *mut mem::MemLock {
 
 /// The `_MEM` UDT at `p`, copied out: VM storage has no alignment, so it is
 /// never taken as a `&MemBlock`.
-fn blk(vm: &mut dyn Host<'_>, p: u64) -> R<MemBlock> {
+pub(crate) fn blk(vm: &mut dyn Host<'_>, p: u64) -> R<MemBlock> {
     let b = vm.bytes(p, std::mem::size_of::<MemBlock>())?;
     // SAFETY: `p` addresses a _MEM UDT of `size_of::<MemBlock>()` bytes, whose layout
     // is `MemBlock` (repr(C), plain integers).
@@ -42,6 +42,22 @@ fn chk(err: i32) -> R<()> {
     }
     Ok(())
 }
+
+// What native code reads of a `_MEM` variable (`Inst::MemAt`).
+const _: () = {
+    let at = [
+        core::mem::offset_of!(MemBlock, offset),
+        core::mem::offset_of!(MemBlock, size),
+        core::mem::offset_of!(MemBlock, lock_id),
+        core::mem::offset_of!(MemBlock, lock_offset),
+    ];
+    let mut k = 0;
+    while k < 4 {
+        assert!(at[k] == qb_jit::ctx::BLOCK_FIELDS[k] as usize);
+        k += 1;
+    }
+    assert!(core::mem::offset_of!(mem::MemLock, id) == 0);
+};
 
 /// Address of the `n` bytes at `o` of the `_MEM` block whose variable is at `p`
 /// (`_MEMGET`, `_MEMPUT`).

@@ -33,6 +33,7 @@ impl Fb {
                 frame_len: None,
                 temps_from: None,
                 call_only: None,
+                entries: None,
             },
             cur: 0,
         }
