@@ -11,6 +11,26 @@ QB64 reads: PNG, JPEG, BMP, PCX, ...), TrueType fonts with `_LOADFONT`, palettes
 blending, `_DISPLAY`, `_LIMIT`, keyboard, mouse and gamepads. The window
 uses winit with wgpu or softbuffer; no OpenGL, FreeGLUT or FreeType is needed.
 
+The graphics card draws the picture when the screen is a hardware image (mode 33):
+
+```basic
+SCREEN _NEWIMAGE(640, 480, 33)
+DO
+    LINE (0, 0)-(639, 479), _RGB32(20, 30, 60), BF   ' starts a new picture
+    LINE (x, 200)-(x + 80, 280), _RGB32(255, 180, 0), BF
+    x = (x + 4) MOD 640
+    _DISPLAY
+    _LIMIT 60
+LOOP UNTIL _KEYHIT = 27
+```
+
+`LINE`, `PSET`, `CIRCLE` and `_PUTIMAGE` are collected from a drawing that covers the
+whole image and shown by the graphics card at `_DISPLAY`. `_COPYIMAGE(image, 33)` makes a
+hardware copy, which can be put on the screen the same way. Everything else works on
+these images too; the runtime then draws the collected part itself first, so `POINT`,
+`PRINT` or `PAINT` in every frame costs the gain. Without a graphics card the picture is
+the same.
+
 ## 3D triangles: `_MAPTRIANGLE` (Available)
 
 QB64's 3D form of `_MAPTRIANGLE` works:

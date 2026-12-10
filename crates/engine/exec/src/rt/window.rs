@@ -21,7 +21,7 @@ use qb_runtime::error::code;
 use super::display::Display;
 use crate::vm::EventHandle;
 use qb_runtime::gfx::data::{charset8x16, charset8x8};
-use qb_runtime::gfx::ImgStruct;
+use qb_runtime::gfx::{canvas, ImgStruct};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -395,6 +395,16 @@ pub(crate) fn present(d: &Display) {
     // the 3D _MAPTRIANGLEs queued for the GPU are part of this frame
     qb_runtime::maptri3d::flush();
     let frame = FRAME.fetch_add(1, Ordering::Relaxed);
+    // a hardware image goes to the GPU as the list of what is drawn on it
+    if let Some(list) = canvas::list(d.display_index) {
+        if qb_runtime::scene3d::idle() {
+            frame_size(list.w as usize, list.h as usize);
+            qb_runtime::window::qb_window_present_list(list, FULL_SCREEN.load(Ordering::Relaxed), i32::from(SMOOTH.load(Ordering::Relaxed)), RESIZE_SCALE.load(Ordering::Relaxed));
+            return;
+        }
+        // SAFETY: the display index is a live registry entry.
+        unsafe { canvas::settle(d.display_index) };
+    }
     // SAFETY: the display page of a started screen is a live registry entry.
     let p = unsafe { &*d.display_page() };
     let Some((mut px, w, h)) = compose(p, d.display_index as i32, &d.fontwidth, &d.fontheight, frame & 8 != 0) else { return };
@@ -412,6 +422,7 @@ pub(crate) fn pixels(d: &Display) -> Option<(Vec<u32>, usize, usize)> {
         return None;
     }
     let frame = FRAME.fetch_add(1, Ordering::Relaxed);
+    canvas::settle_all();
     // SAFETY: the display page of a started screen is a live registry entry.
     let p = unsafe { &*d.display_page() };
     let r = compose(p, d.display_index as i32, &d.fontwidth, &d.fontheight, frame & 8 != 0)?;

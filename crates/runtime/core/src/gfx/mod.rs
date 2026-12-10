@@ -13,6 +13,7 @@
 #![allow(clippy::too_many_arguments)]
 
 pub mod blend;
+pub mod canvas;
 pub mod capture;
 pub mod circle;
 pub mod data;
@@ -111,6 +112,8 @@ impl ImgStruct {
 pub const IMG_FREEPAL: u32 = 1;
 pub const IMG_SCREEN: u32 = 2;
 pub const IMG_FREEMEM: u32 = 4;
+/// A hardware image: the GPU may draw it (see [`canvas`]).
+pub const IMG_HARDWARE: u32 = 8;
 
 
 /// QB64's `qbr` (round to nearest even) applied to a value that started as a

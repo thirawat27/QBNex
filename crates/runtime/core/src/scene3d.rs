@@ -541,6 +541,12 @@ pub fn qb_3d_clear(color: u32, passed: i32) {
 }
 
 
+/// No 3D layer is shown over the screen.
+pub fn idle() -> bool {
+    let s = state();
+    s.shown.is_empty() && s.clear == 0
+}
+
 /// Blends the shown layer over `frame`; no-op without a GPU or a layer.
 pub fn compose(frame: &mut [u32], w: u32, h: u32) {
     #[cfg(feature = "gpu")]
@@ -557,11 +563,7 @@ pub fn compose(frame: &mut [u32], w: u32, h: u32) {
 
 /// Capture hook: composes the shown layer into a frame record's 32-bit pixels.
 pub(crate) fn apply_to_record(rec: &mut [u8], w: u32, h: u32, bytes_per_pixel: u32) {
-    let idle = {
-        let s = state();
-        s.shown.is_empty() && s.clear == 0
-    };
-    if bytes_per_pixel != 4 || idle {
+    if bytes_per_pixel != 4 || idle() {
         return;
     }
     let n = (w * h) as usize;

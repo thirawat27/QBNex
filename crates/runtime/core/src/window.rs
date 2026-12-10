@@ -31,6 +31,7 @@ use winit::keyboard::{Key as WKey, KeyCode, ModifiersState, NamedKey, PhysicalKe
 use winit::window::{CursorIcon, Fullscreen, Icon, Window, WindowId};
 
 use crate::keymap::{self, Key, KeyAction, KeyInput};
+use crate::gfx::canvas::{self, List};
 use crate::raster::{self, Source, Target};
 use crate::script;
 
@@ -103,6 +104,8 @@ enum Cmd {
 
 struct Frame {
     px: Vec<u32>,
+    /// A hardware image as the list of what is drawn on it (then `px` is not used).
+    list: Option<Arc<List>>,
     w: usize,
     h: usize,
     full_screen: i32,
@@ -113,6 +116,7 @@ struct Frame {
 
 static FRAME: Mutex<Frame> = Mutex::new(Frame {
     px: Vec::new(),
+    list: None,
     w: 0,
     h: 0,
     full_screen: 0,
@@ -277,6 +281,7 @@ fn presenter(window: &Arc<Window>) -> Option<Presenter> {
             if std::env::var("QB_GPU").is_ok_and(|v| v == "verbose") {
                 eprintln!("qb-runtime: presenting through the GPU ({})", p.adapter_name());
             }
+            canvas::set_ready(true);
             return Some(Presenter::Gpu(Box::new(p)));
         }
         Err(e) => {
@@ -290,6 +295,7 @@ fn presenter(window: &Arc<Window>) -> Option<Presenter> {
 
 /// The softbuffer presenter.
 fn soft_presenter(window: &Arc<Window>) -> Option<Presenter> {
+    canvas::set_ready(false);
     let context = match softbuffer::Context::new(window.clone()) {
         Ok(c) => c,
         Err(e) => {
@@ -541,8 +547,14 @@ impl App {
                         frame.fullscreen_smooth,
                         frame.resize_auto,
                     );
-                    p.draw(&target, &frame.px, frame.w, frame.h, &l);
                     win.last_serial = frame.serial;
+                    let list = frame.list.clone();
+                    if let Some(list) = list {
+                        drop(frame);
+                        p.draw_list(&target, &list, &l);
+                    } else {
+                        p.draw(&target, &frame.px, frame.w, frame.h, &l);
+                    }
                 }
                 p.present(target);
                 // a device error (driver, out of memory): the window goes on with softbuffer
@@ -563,7 +575,11 @@ impl App {
         let Ok(mut buffer) = surface.buffer_mut() else {
             return;
         };
-        let frame = lock(&FRAME);
+        let mut frame = lock(&FRAME);
+        // handed over while there still was a GPU
+        if let Some(list) = frame.list.take() {
+            frame.px = list.pixels();
+        }
         let l = raster::layout(
             frame.w as i32,
             frame.h as i32,
@@ -1010,6 +1026,7 @@ pub fn qb_window_present(px: &[u32], w: i32, h: i32, full_screen: i32, fullscree
         resized = (f.w, f.h) != (w as usize, h as usize);
         f.px.clear();
         f.px.extend_from_slice(&px[..n]);
+        f.list = None;
         f.w = w as usize;
         f.h = h as usize;
         f.full_screen = full_screen;
@@ -1033,6 +1050,27 @@ pub fn qb_window_present(px: &[u32], w: i32, h: i32, full_screen: i32, fullscree
     } else {
         wake();
     }
+}
+
+/// Hands the list of a hardware image to the window, whose GPU draws it. Nothing is
+/// done when it is what the window shows already.
+pub fn qb_window_present_list(list: Arc<List>, full_screen: i32, fullscreen_smooth: i32, resize_auto: i32) {
+    {
+        let mut f = lock(&FRAME);
+        let smooth = fullscreen_smooth != 0;
+        if (f.full_screen, f.fullscreen_smooth, f.resize_auto) == (full_screen, smooth, resize_auto)
+            && f.list.as_ref().is_some_and(|l| Arc::ptr_eq(l, &list) || *l == list)
+        {
+            return;
+        }
+        (f.w, f.h) = (list.w as usize, list.h as usize);
+        f.list = Some(list);
+        f.full_screen = full_screen;
+        f.fullscreen_smooth = smooth;
+        f.resize_auto = resize_auto;
+        f.serial = f.serial.wrapping_add(1);
+    }
+    wake();
 }
 
 /// Sets the title (bytes are taken as UTF-8, invalid text byte by byte as Latin-1).

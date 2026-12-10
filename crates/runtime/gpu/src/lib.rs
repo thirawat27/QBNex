@@ -11,6 +11,7 @@
 //! - [`blit::Blitter`]: presents the software framebuffer the runtime draws
 //!   (`u32` pixels `0xAARRGGBB`, i.e. BGRA bytes) scaled to the target with
 //!   the aspect ratio kept (letterbox), nearest filtering.
+//! - [`canvas::Canvas`]: draws a 2D picture from rectangles (hardware images).
 //! - [`three`]: 3D building blocks (`_MAPTRIANGLE` 3D, `_MESH`): vertex/index
 //!   buffers, perspective/orthographic camera, depth
 //!   buffer and a textured-triangle WGSL pipeline.
@@ -19,6 +20,7 @@
 //! unchanged (offscreen targets use a non-sRGB format, so values round-trip).
 
 pub mod blit;
+pub mod canvas;
 mod gltf;
 pub mod maptri;
 pub mod scene;

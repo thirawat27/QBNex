@@ -257,6 +257,26 @@ impl Blitter {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
+        let group = t.groups[usize::from(self.smooth)].clone();
+        self.draw_group(gpu, frame, &group, rect);
+    }
+
+    /// Draws a picture that is a texture already (see [`crate::canvas`]) into `frame`
+    /// at `rect`, as [`Blitter::draw_rect`] does with pixels.
+    pub fn draw_view(&mut self, gpu: &Gpu, frame: &Frame, view: &wgpu::TextureView, rect: (i32, i32, u32, u32)) {
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("qb-gpu blit"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.samplers[usize::from(self.smooth)]) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.uniform.as_entire_binding() },
+            ],
+        });
+        self.draw_group(gpu, frame, &group, rect);
+    }
+
+    fn draw_group(&self, gpu: &Gpu, frame: &Frame, group: &wgpu::BindGroup, rect: (i32, i32, u32, u32)) {
         let (x, y, w, h) = rect;
         let u: [f32; 8] = [x as f32, y as f32, w as f32, h as f32, frame.width as f32, frame.height as f32, 0.0, 0.0];
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&u));
@@ -266,7 +286,7 @@ impl Blitter {
 
             if w > 0 && h > 0 && frame.width > 0 && frame.height > 0 {
                 pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &t.groups[usize::from(self.smooth)], &[]);
+                pass.set_bind_group(0, group, &[]);
                 pass.draw(0..6, 0..1);
             }
         }

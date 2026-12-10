@@ -82,7 +82,8 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
             let (console_on, console_only) = (rt.console_on, rt.console_only);
             let d = &mut rt.display;
             d.start(cmem, console_on, console_only);
-            let x = d.resolve(i(1));
+            qb_runtime::gfx::canvas::settle_all();
+    let x = d.resolve(i(1));
             if let Err(e) = super::display::chk(d) {
                 return Some(Err(e));
             }

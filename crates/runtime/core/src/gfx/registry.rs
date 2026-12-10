@@ -182,6 +182,7 @@ pub unsafe fn qb_img_new(err: *mut i32) -> u32 {
 /// cells, page list). An index outside the registry, or a slot that is already
 /// free, is left alone: freed twice, it was handed out twice.
 pub fn qb_img_free(i: u32) {
+    super::canvas::forget(i);
     let Ok(i) = i32::try_from(i) else { return };
     with_slot(i, |st, k| {
         if st.structs[k].valid == 0 {
@@ -190,7 +191,11 @@ pub fn qb_img_free(i: u32) {
         st.pixels[k] = Vec::new();
         st.palettes[k] = Vec::new();
         st.structs[k] = ImgStruct::default();
-        st.free.push(k as u32);
+        // slot 1 belongs to the screen the program starts with. Its handle would be -1,
+        // which tells a program that there is no image.
+        if k != 1 {
+            st.free.push(k as u32);
+        }
     });
 }
 

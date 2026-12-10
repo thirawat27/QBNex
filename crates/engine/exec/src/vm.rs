@@ -919,6 +919,7 @@ impl<'m, 'o> Vm<'m, 'o> {
         if !self.rt.display.started {
             return None;
         }
+        qb_runtime::gfx::canvas::settle_all();
         // SAFETY: the display index is a live registry entry once the screen started.
         let im = unsafe { &*qb_runtime::gfx::registry::img.add(self.rt.display.display_index as usize) };
         qb_runtime::gfx::capture::record(im, qb_runtime::gfx::capture::KIND_DISPLAY)

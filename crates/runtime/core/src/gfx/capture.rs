@@ -64,6 +64,11 @@ enum Sink {
 
 static SINK: Mutex<Sink> = Mutex::new(Sink::Unopened);
 
+/// Frames are captured.
+pub fn enabled() -> bool {
+    cfg!(target_arch = "wasm32") || std::env::var_os("QBNEX_FB_CAPTURE").is_some()
+}
+
 /// Browser build: the record of the last `_DISPLAY` frame, read by the page
 /// when `qb_web_present` fires.
 #[cfg(target_arch = "wasm32")]

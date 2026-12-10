@@ -1,7 +1,7 @@
 //! Software alpha blending (`init_blend`, `cblend`/`ablend` tables) and the
 //! `pset`/`pset_and_clip` pixel writers, as in QB64.
 
-use super::{qbr_f2l, ImgStruct};
+use super::{qbr_f2l, ImgStruct, IMG_HARDWARE};
 use std::sync::OnceLock;
 
 /// The legacy lookup tables.
@@ -97,6 +97,9 @@ pub fn blend_ranged(destcol: u32, col: u32) -> u32 {
 /// `(x, y)` must lie inside `im`, whose pixel buffer must be valid.
 #[inline]
 pub unsafe fn pset(im: &ImgStruct, x: i32, y: i32, col: u32) {
+    if im.flags & IMG_HARDWARE != 0 && super::canvas::fill(im, x, y, x, y, col) {
+        return;
+    }
     // Cannot overflow for an in-surface point: registry::qb_imgframe caps a
     // surface at i32::MAX bytes, so width * height fits in i32.
     let idx = (y * i32::from(im.width) + x) as isize;

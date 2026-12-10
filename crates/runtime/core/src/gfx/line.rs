@@ -3,7 +3,7 @@
 
 use crate::error::code;
 use super::blend::{blend_onto, pset};
-use super::{cvt_i32, map_point_f2l, qbr_f2l, ImgStruct};
+use super::{cvt_i32, map_point_f2l, qbr_f2l, ImgStruct, IMG_HARDWARE};
 
 /// Result of the legacy `lineclip` (it used globals `lineclip_*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,6 +221,9 @@ pub unsafe fn qb32_line(im: &ImgStruct, x1f: f32, y1f: f32, x2f: f32, y2f: f32, 
 /// # Safety
 /// The rectangle must lie inside `im`.
 pub unsafe fn fast_boxfill(im: &ImgStruct, x1: i32, y1: i32, x2: i32, y2: i32, col: u32) {
+    if im.flags & IMG_HARDWARE != 0 && super::canvas::fill(im, x1, y1, x2, y2, col) {
+        return;
+    }
     let w = i32::from(im.width);
     // SAFETY: guaranteed by the caller.
     unsafe {

@@ -66,6 +66,24 @@ fn gpu_present_matches_software_scaling() {
     }
 }
 
+// ---- hardware images ---------------------------------------------------------
+
+#[test]
+fn a_hardware_image_is_what_the_software_draws() {
+    let Some(g) = gpu() else { return };
+    let l = crate::gfx::canvas::tests::sample();
+    let mut canvas = qb_gpu::canvas::Canvas::new(&g);
+    crate::gpu_present::draw_list(&g, &mut canvas, &l);
+    let hw = canvas.read(&g).expect("readback");
+    for (i, (a, b)) in hw.iter().zip(l.pixels()).enumerate() {
+        // mixed colours may be rounded the other way
+        for k in [0, 8, 16] {
+            let (p, q) = ((a >> k & 255) as i32, (b >> k & 255) as i32);
+            assert!((p - q).abs() <= 2, "pixel {},{}: {a:08X} on the GPU, {b:08X} in software", i % 80, i / 80);
+        }
+    }
+}
+
 // ---- 3D _MAPTRIANGLE --------------------------------------------------------
 
 const W: usize = 64;

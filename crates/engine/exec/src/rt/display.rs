@@ -305,13 +305,18 @@ impl Display {
         if passed == 0 {
             // SAFETY: write page is valid.
             bpp = i32::from(unsafe { (*w).compatible_mode });
-        } else if !((0..=2).contains(&bpp) || (7..=13).contains(&bpp) || bpp == 256 || bpp == 32) {
+        } else if !((0..=2).contains(&bpp) || (7..=13).contains(&bpp) || bpp == 256 || bpp == 32 || bpp == 33) {
             self.err(code::ILLEGAL_FUNCTION_CALL);
             return 0;
         }
-        let i = self.imgnew(x, y, bpp);
+        // 33: a 32-bit image that the GPU draws
+        let i = self.imgnew(x, y, if bpp == 33 { 32 } else { bpp });
         if i == 0 {
             return -1;
+        }
+        if bpp == 33 {
+            // SAFETY: the image just made.
+            unsafe { gfx::canvas::mark(i as u32) };
         }
         if passed == 0 {
             let w = self.wp();
@@ -844,8 +849,8 @@ impl Display {
         let Some(src) = self.resolve(i) else { return 0 };
         // SAFETY: valid source surface.
         let s = unsafe { *im(src) };
-        // mode 33 (a hardware image) of a 32-bit image: hardware images are 32-bit
-        // software images here (as _LOADIMAGE(f$, 33))
+        // mode 33 (a hardware image) of a 32-bit image: a 32-bit image that the GPU draws
+        let hardware = passed & 1 != 0 && mode == 33 && s.compatible_mode == 32;
         let mode = if passed & 1 != 0 && mode == 33 && s.compatible_mode == 32 { 32 } else { mode };
         if passed & 1 != 0 && mode != i32::from(s.compatible_mode) {
             self.err(code::ILLEGAL_FUNCTION_CALL);
@@ -871,7 +876,13 @@ impl Display {
                 self.freeimg(i2);
                 return -1;
             }
-            core::ptr::copy_nonoverlapping((*im(src)).offset, (*d).offset, bytes as usize);
+            // (the copy of a hardware image is one, and gets what is drawn on it)
+            if !gfx::canvas::copy(src, i2) {
+                core::ptr::copy_nonoverlapping((*im(src)).offset, (*d).offset, bytes as usize);
+            }
+            if hardware {
+                gfx::canvas::mark(i2);
+            }
             (*d).flags |= gfx::IMG_FREEMEM;
             if !(*d).pal.is_null() {
                 reg::qb_img_alloc_palette(i2 as i32);
@@ -1522,6 +1533,9 @@ impl Display {
             return;
         }
         qb_runtime::maptri3d::flush();
+        if gfx::canvas::pending() && gfx::capture::enabled() {
+            gfx::canvas::settle_all();
+        }
         // SAFETY: display page is valid.
         unsafe { gfx::capture::qb_fb_capture(self.dp(), kind) };
     }
@@ -1666,6 +1680,8 @@ pub(crate) fn memimage(vm: &mut dyn VmIface<'_>, handle: i32, given: bool) -> R<
     let Some(idx) = idx else { return Err(Stop::Err(code::INVALID_HANDLE)) };
     // its pixels can now be read without a builtin call: 3D _MAPTRIANGLE draws on it at once
     qb_runtime::maptri3d::expose(idx);
+    // SAFETY: a valid registry entry.
+    unsafe { gfx::canvas::expose(idx) };
     // SAFETY: a valid registry entry; the lock is created once per image and freed with it.
     unsafe {
         let s = im(idx);
@@ -1696,6 +1712,7 @@ pub(crate) fn memimage(vm: &mut dyn VmIface<'_>, handle: i32, given: bool) -> R<
 /// # Safety
 /// The display is started; resolved images are valid registry entries.
 unsafe fn maptriangle(d: &mut Display, a: &[V]) {
+    gfx::canvas::settle_all();
     let i = |k: usize| a[k].i() as i32;
     let f32_ = |k: usize| a[k].f() as f32;
     // SAFETY: the caller's contract.
@@ -1826,6 +1843,10 @@ pub(crate) fn call_fast(rt: &mut super::builtins::RtState<'_>, id: super::ids::I
     if matches!(id, ids::SUB_PSET | ids::SUB_PRESET | ids::FUNC_POINT | ids::SUB_LINE) {
         // triangles queued for the GPU are drawn before the image is drawn on or read
         qb_runtime::maptri3d::flush();
+        if id == ids::FUNC_POINT {
+            // SAFETY: the read page is a valid registry entry (no list before the display starts).
+            unsafe { gfx::canvas::settle(rt.display.read_index) };
+        }
     }
     let cmem = rt.cmem.as_mut_ptr();
     let (console_on, console_only) = (rt.console_on, rt.console_only);
@@ -1865,6 +1886,40 @@ pub(crate) fn call_fast(rt: &mut super::builtins::RtState<'_>, id: super::ids::I
         }
     }
     chk(d).map(|_| out)
+}
+
+/// Draws what is written down for hardware images (`gfx::canvas`) into their pixels
+/// before builtin `id` reads or changes them.
+fn settle_for(d: &mut Display, id: super::ids::Id, a: &[V]) {
+    use super::ids;
+    if !gfx::canvas::pending() {
+        return;
+    }
+    let only = match id {
+        // no pixels of an image that exists already, or ones that are looked after in their own case
+        ids::SUB_DEST | ids::SUB_SOURCE | ids::FUNC_DEST | ids::FUNC_SOURCE | ids::FUNC_DISPLAY | ids::FUNC_CONSOLE | ids::FUNC_NEWIMAGE
+        | ids::SUB_FREEIMAGE | ids::FUNC_COPYIMAGE | ids::SUB_PUTIMAGE | ids::SUB_DISPLAY | ids::FUNC_WIDTH | ids::FUNC_HEIGHT | ids::FUNC_PIXELSIZE
+        | ids::FUNC_RGB | ids::FUNC_RGBA | ids::FUNC_RED | ids::FUNC_GREEN | ids::FUNC_BLUE | ids::FUNC_ALPHA | ids::FUNC_PMAP
+        | ids::SUB_FONT | ids::FUNC_FONT | ids::FUNC_FONTWIDTH | ids::FUNC_FONTHEIGHT | ids::FUNC_LOADFONT | ids::SUB_FREEFONT | ids::FUNC_PRINTWIDTH
+        | ids::FUNC_LOADIMAGE | ids::SUB_AUTODISPLAY | ids::FUNC_AUTODISPLAY | ids::SUB_DELAY | ids::SUB_TITLE | ids::FUNC_TITLE
+        | ids::SUB_BLEND | ids::SUB_DONTBLEND | ids::FUNC_BLEND | ids::FUNC_DEFAULTCOLOR | ids::FUNC_BACKGROUNDCOLOR | ids::FUNC_PRINTMODE
+        | ids::SUB_PRINTMODE | ids::SUB_CONTROLCHR | ids::FUNC_CONTROLCHR | ids::QBG_SUB_COLOR | ids::FUNC_CLIPBOARDIMAGE | ids::SUB_MOUSEMOVE
+        | ids::FUNC_CLEARCOLOR | ids::SUB_CIRCLE => return,
+        // (x, y, text, image, passed)
+        ids::SUB_PRINTSTRING if a[4].i() & 2 != 0 => d.resolve(a[3].i() as i32),
+        ids::SUB_PRINTSTRING | ids::SUB_CLS | ids::SCREENPRINT | ids::SCREENNL | ids::SCREENZONE | ids::SCREENTAB | ids::SCREENSPC => Some(d.write_index),
+        // (a, c, c2, image, passed)
+        ids::SUB_SETALPHA if a[4].i() & 2 != 0 => d.resolve(a[3].i() as i32),
+        ids::SUB_SETALPHA => Some(d.write_index),
+        _ => {
+            gfx::canvas::settle_all();
+            return;
+        }
+    };
+    if let Some(x) = only {
+        // SAFETY: a valid registry entry.
+        unsafe { gfx::canvas::settle(x) };
+    }
 }
 
 /// Handles graphics/console builtins (registry callnames); `None` otherwise.
@@ -1935,6 +1990,7 @@ pub(crate) fn call_id(vm: &mut dyn VmIface<'_>, name: &str, id: super::ids::Id, 
     let console_only = rt.console_only;
     let d = &mut rt.display;
     d.start(cmem, console_on, console_only);
+    settle_for(d, id, a);
     let wp = d.wp();
     let mut out: Option<V> = None;
     // SAFETY (all gfx calls): `wp`/`rp` and resolved surfaces are valid registry entries.
@@ -2424,6 +2480,12 @@ pub(crate) fn call_id(vm: &mut dyn VmIface<'_>, name: &str, id: super::ids::Id, 
                         gerr(d, 5);
                     } else {
                         let c = gfx::putimage::PutCoords { dx1: f(0), dy1: f(1), dx2: f(2), dy2: f(3), sx1: f(6), sy1: f(7), sx2: f(8), sy2: f(9) };
+                        if let Some(err) = gfx::canvas::put(sx, tx, c, passed) {
+                            gerr(d, err);
+                            return Some(chk(d).map(|_| None));
+                        }
+                        gfx::canvas::settle(sx);
+                        gfx::canvas::settle(tx);
                         let mut tmp = 0;
                         let mut src = sp;
                         if sx == tx {

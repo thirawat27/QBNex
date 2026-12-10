@@ -100,14 +100,20 @@ unsafe fn plot(k: Kind, s: &ImgStruct, d: &ImgStruct, soff: isize, doff: isize) 
     }
 }
 
-/// `_PUTIMAGE` on resolved surfaces. `passed` uses the legacy bits
-/// (1 dx1, 2 STEP dx1, 4 dx2, 16 STEP dx2, 64 sx1, 256 STEP sx1, 512 sx2,
-/// 1024 STEP sx2, 128 _SMOOTH).
-///
-/// # Safety
-/// `s` and `d` must be valid, distinct graphics surfaces of compatible depth
-/// (checked by the caller).
-pub unsafe fn putimage(s: &mut ImgStruct, d: &mut ImgStruct, c: PutCoords, passed: i32) -> i32 {
+/// How [`putimage`] goes over the pixels.
+pub(super) enum Next {
+    Reverse,
+    Stretch,
+    Clip,
+    NoFlip,
+    StretchNoClip(f64, f64, f64, f64),
+}
+
+/// The way and the corners (destination `[dx1, dy1, dx2, dy2]`, then source; inclusive,
+/// in the order given) of a `_PUTIMAGE`; moves the graphics cursors of both surfaces.
+/// `passed` uses the legacy bits (1 dx1, 2 STEP dx1, 4 dx2, 16 STEP dx2, 64 sx1,
+/// 256 STEP sx1, 512 sx2, 1024 STEP sx2, 128 _SMOOTH).
+pub(super) fn plan(s: &mut ImgStruct, d: &mut ImgStruct, c: PutCoords, passed: i32) -> Result<(Next, [i64; 8]), i32> {
     let PutCoords { dx1: mut f_dx1, dy1: mut f_dy1, dx2: mut f_dx2, dy2: mut f_dy2, sx1: mut f_sx1, sy1: mut f_sy1, sx2: mut f_sx2, sy2: mut f_sy2 } = c;
     let (sw, sh, dw, dh) = (i32::from(s.width), i32::from(s.height), i32::from(d.width), i32::from(d.height));
     if passed & 2 != 0 {
@@ -162,23 +168,13 @@ pub unsafe fn putimage(s: &mut ImgStruct, d: &mut ImgStruct, c: PutCoords, passe
             (sx2, sy2) = map(s, f_sx2, f_sy2);
         }
     }
-    let s: &ImgStruct = s;
-    let d: &ImgStruct = d;
-
     // The software path works in i64: a coordinate of i32::MIN (out of range
     // or NaN after `qbr_f2l`) must not wrap in the corner and clip arithmetic
     // below. Values only narrow back once clipped into both surfaces.
     let (sw, sh, dw, dh) = (i64::from(sw), i64::from(sh), i64::from(dw), i64::from(dh));
-    let (mut dx1, mut dy1, mut dx2, mut dy2) = (i64::from(dx1), i64::from(dy1), i64::from(dx2), i64::from(dy2));
-    let (mut sx1, mut sy1, mut sx2, mut sy2) = (i64::from(sx1), i64::from(sy1), i64::from(sx2), i64::from(sy2));
+    let (dx1, dy1, mut dx2, mut dy2) = (i64::from(dx1), i64::from(dy1), i64::from(dx2), i64::from(dy2));
+    let (sx1, sy1, mut sx2, mut sy2) = (i64::from(sx1), i64::from(sy1), i64::from(sx2), i64::from(sy2));
 
-    enum Next {
-        Reverse,
-        Stretch,
-        Clip,
-        NoFlip,
-        StretchNoClip(f64, f64, f64, f64),
-    }
     let next = if passed & 4 != 0 && passed & 512 != 0 {
         if (dx2 - dx1).abs() == (sx2 - sx1).abs() && (dy2 - dy1).abs() == (sy2 - sy1).abs() {
             Next::Reverse
@@ -214,7 +210,7 @@ pub unsafe fn putimage(s: &mut ImgStruct, d: &mut ImgStruct, c: PutCoords, passe
             }
         }
     } else if passed & 64 != 0 {
-        return code::ILLEGAL_FUNCTION_CALL;
+        return Err(code::ILLEGAL_FUNCTION_CALL);
     } else if passed & 1 != 0 {
         sx2 = sw - 1;
         sy2 = sh - 1;
@@ -237,7 +233,21 @@ pub unsafe fn putimage(s: &mut ImgStruct, d: &mut ImgStruct, c: PutCoords, passe
             Next::StretchNoClip(fsx1, fsy1, mx, my)
         }
     };
+    Ok((next, [dx1, dy1, dx2, dy2, sx1, sy1, sx2, sy2]))
+}
 
+/// `_PUTIMAGE` on resolved surfaces (`passed`: see [`plan`]).
+///
+/// # Safety
+/// `s` and `d` must be valid, distinct graphics surfaces of compatible depth
+/// (checked by the caller).
+pub unsafe fn putimage(s: &mut ImgStruct, d: &mut ImgStruct, c: PutCoords, passed: i32) -> i32 {
+    let (next, [mut dx1, mut dy1, mut dx2, mut dy2, mut sx1, mut sy1, mut sx2, mut sy2]) = match plan(s, d, c, passed) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let s: &ImgStruct = s;
+    let d: &ImgStruct = d;
     let (mut mirror, mut flip) = (false, false);
     let mut orient = |dx1: &mut i64, dx2: &mut i64, sx1: &mut i64, sx2: &mut i64, dy1: &mut i64, dy2: &mut i64, sy1: &mut i64, sy2: &mut i64| {
         if (*dx2 < *dx1 && *sx2 > *sx1) || (*sx2 < *sx1 && *dx2 > *dx1) {

@@ -7,12 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The GPU draws hardware images. `LINE`, `PSET`, `CIRCLE` and `_PUTIMAGE` on an image made with `_NEWIMAGE(w, h, 33)` or `_COPYIMAGE(image, 33)` are collected and drawn by the graphics card at `_DISPLAY`, once the image is put on a screen that is a hardware image too. A frame equal to the last one is not drawn again. Reading such an image, or drawing on it in another way (`POINT`, `PRINT`, `PAINT`, `_MEMIMAGE`), gives what it always gave. Without a GPU the processor draws the same picture. `_NEWIMAGE` did not take mode 33 before.
+
 ### Changed
 
 - `qbit --help` lists whole commands to type (`qbit self check`, `qbit install <name>`), grouped by what they are for, one to a line. It had `self update | check`, which read as if `qbit check` were a command. The commands of the registry's bot are in `qbit registry --help` only.
 
 ### Fixed
 
+- The first image made after `SCREEN` switched to an image no longer gets the handle -1, which means that there is no image. A program that tests `handle < -1` before `_FREEIMAGE` kept that image, and `_FREEFONT` then failed with error 5 when the image used the font.
 - The progress of a download in `qbit` and `qb update` stays on one line in a narrow window, where it used to leave a line behind at every percent. It goes away when the download is done.
 
 ## [2.3.1] - 2026-12-10
