@@ -232,7 +232,7 @@ is a copy of that runner with its own QIR appended.
 - **Building from source:** the Rust toolchain (`cargo`, from https://rustup.rs). `rust-toolchain.toml` pins Rust 1.100.0.
 - **Windows:** Windows 10 or newer, 64-bit. Excluding the QBNex folder from antivirus scanning helps (every compiled program is a new executable).
 - **macOS:** CoreAudio and Cocoa come with macOS. Tested in CI (arm64) only.
-- **Linux:** ALSA, udev, xkbcommon and X11 development packages and `pkg-config` to build, plus a system linker (the `gcc` package). Tested in CI only.
+- **Linux:** xkbcommon and X11 development packages and `pkg-config` to build, plus a system linker (the `gcc` package). Tested in CI only.
 
 Window, graphics, audio, fonts, images and compression are Rust crates of the runtime
 (see `licenses/THIRD_PARTY.TXT`).
@@ -345,7 +345,8 @@ See the [Docker Guide](#docker-guide) below.
 ## Packages
 
 `qbit`, the package manager, comes with the release bundles, the installer and the Docker
-image, next to `qb`. The AI modules and `dataframe` are packages:
+image, next to `qb`. The AI modules (`mlkit`), data frames (`dataframe`), windows with
+controls (`formkit`) and 2D games (`arcadebox`) are packages:
 
 ```text
 qbit install mlkit dataframe
@@ -2203,7 +2204,7 @@ QBNex/
 │   ├── tools/dap/              # qb-dap: debug adapter (qbnex dap)
 │   ├── tools/setup/            # qb-setup: the one-file installer qbnex-setup
 │   ├── tools/qbit/             # qb-qbit: the package manager qbit (packages such as
-│   │                           #   mlkit and dataframe live in their own repositories)
+│   │                           #   mlkit and arcadebox live in their own repositories)
 │   └── web/                    # qb-web: WebAssembly build of the runner
 ├── docker/                     # Dockerfile, Dockerfile.dev, docker-compose.yml
 ├── docs/

@@ -5,13 +5,15 @@
 [ไลบรารีมาตรฐาน](stdlib.md) มากับคอมไพเลอร์ ส่วนอย่างอื่นเป็น **package** คือโมดูล
 BASIC และ (สำหรับ package ส่วนใหญ่) ไลบรารี native ของแต่ละระบบ ติดตั้งด้วย
 **`qbit`** ตัวจัดการ package (เป็นคำสั่งแยกที่อยู่ข้าง `qb` แบบเดียวกับ pip ที่อยู่ข้าง
-python) โมดูล AI, `dataframe` และ `formkit` (หน้าต่างและปุ่มต่างๆ) เป็น package:
+python) โมดูล AI, `dataframe`, `formkit` (หน้าต่างและปุ่มต่างๆ) และ `arcadebox` (เกม 2 มิติ)
+เป็น package:
 
 | Package | โมดูล |
 | --- | --- |
 | [`mlkit`](https://github.com/thirawat27/mlkit) | `tensor`, `nn`, `ml`, `onnx`, `vision`, `llm`, `ai`, `dfai` |
 | [`dataframe`](https://github.com/thirawat27/dataframe) | `dataframe` |
 | [`formkit`](https://github.com/thirawat27/formkit) | `formkit` |
+| [`arcadebox`](https://github.com/thirawat27/arcadebox) | `arcadebox` |
 
 ```text
 qbit install mlkit dataframe

@@ -201,7 +201,7 @@ statement ในส่วน THEN/ELSE ของ IF บรรทัดเดี�
 
 - frame ใหม่ทุก `call`: locals ใหม่ (0/ว่าง), registers ใหม่, GOSUB stack ใหม่
 - byref param: `load/store $p` ไปที่ storage ของ caller; `addr $p` ได้ ptr เดิมของ caller (ส่งต่อได้). เป็น reference จริง: SHARED/global ที่ถูกส่งมาแล้วเปลี่ยนผ่านชื่อตัวเองก็เห็นผ่าน param ทันที และกลับกัน (qb-exec register mode: copy เข้า/ออกเมื่อแยกไม่ออก, ส่วน param ที่แยกออกได้เป็น reference — `byref.rs`; array param ใช้ array เดียวกับ caller เสมอ)
-- recursion ไม่จำกัดนอกจาก memory (stack overflow → error 7 "Out of memory")
+- recursion ลึกได้ 1,000,000 ชั้น (`MAX_FRAMES` ใน `crates/engine/exec/src/vm.rs`) เกินจากนั้นเป็น error 7 "Out of memory"
 - string ที่คืนจาก function เป็นค่าใหม่
 
 ## 6. Builtin (`rt`)
