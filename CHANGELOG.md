@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.3] - 2026-12-10
+
 ### Fixed
 
 - A program that uses `_IIF` and `FOR`, or `_ANDALSO`/`_ORELSE` and `SELECT CASE`, always starts. Some of them compiled and then stopped with `invalid program: QIR: main: label ~F5.E defined twice`.
@@ -863,7 +865,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.3.2...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.3.3...HEAD
+[2.3.3]: https://github.com/thirawat27/QBNex/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/thirawat27/QBNex/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/thirawat27/QBNex/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/thirawat27/QBNex/compare/v2.2.0...v2.3.0
