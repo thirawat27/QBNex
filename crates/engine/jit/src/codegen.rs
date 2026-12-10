@@ -13,6 +13,9 @@
 //! then compiled to machine code on a pool of threads (`QB_JIT_THREADS`
 //! overrides the size; `QB_JIT_STATS=1` prints the compile times).
 
+#[path = "vector.rs"]
+mod vector;
+
 use crate::ctx::*;
 use crate::mir::*;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -87,6 +90,14 @@ pub(crate) fn make_isa_for(t: Target, pic: bool, this_cpu: bool) -> Result<Owned
         }
     };
     builder.finish(flags).map_err(|e| err("target", &e))
+}
+
+/// Whether the target has the vector instructions `vector` uses: every AArch64 does, and
+/// the x86-64 processors since 2008 (programs compiled ahead of time are made for older
+/// ones too). `QB_JIT_SIMD=off` turns it off.
+fn has_simd(isa: &dyn TargetIsa) -> bool {
+    let flag = |name: &str| isa.isa_flags().iter().any(|f| f.name == name && f.as_bool() == Some(true));
+    std::env::var_os("QB_JIT_SIMD").is_none_or(|v| v != "off") && (isa.name() != "x64" || flag("has_sse41") && flag("has_ssse3"))
 }
 
 /// Cranelift parameter of a MIR type (narrow integers sign-extended, as the
@@ -256,6 +267,7 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
     let fast = variant(module.isa(), None)?;
     let cheap = variant(module.isa(), Some("none"))?;
     let big = BIG_FUNC;
+    let simd = has_simd(module.isa());
     // biggest first: the longest compile starts at once and the small ones fill the gaps
     let mut order: Vec<usize> = (0..n).filter(|&i| !m.funcs[i].blocks.is_empty()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(func_size(&m.funcs[i])));
@@ -292,6 +304,7 @@ pub(crate) fn define_all<M: cranelift_module::Module>(
             // every function in every function made a module of N functions cost N * N
             g.fids = &ids[..];
             g.frefs = vec![None; ids.len()];
+            g.simd = simd && func_size(&m.funcs[i]) <= big;
             if let Err(e) = g.emit() {
                 emit_err = Some(CompileError(format!("{}: {}", m.funcs[i].name, e.0)));
                 break;
@@ -486,6 +499,12 @@ struct Gen<'a, M: cranelift_module::Module> {
     looped: std::rc::Rc<HashSet<Reg>>,
     fresh: HashMap<Reg, bool>,
     loops: Vec<LoopBlocks>,
+    /// The processor has the vector instructions `vector` needs.
+    simd: bool,
+    /// Where the back-edges of a loop with a vector part go, by its header: now and then
+    /// they try that part again (an array made by its first use, a subscript that was out
+    /// of range at the start, an event).
+    again: HashMap<BlockId, CBlock>,
     ctx: Value,
     v_frame: Variable,
     v_globals: Variable,
@@ -632,6 +651,8 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             addrs: Vec::new(),
             elems: Vec::new(),
             views: Vec::new(),
+            simd: false,
+            again: HashMap::new(),
             fail: None,
         }
     }
@@ -881,7 +902,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         match tb.pc {
             Some(pc) if (t as usize) <= self.cur => {
                 let poll = self.b.create_block();
-                let target = self.blocks[t as usize];
+                let target = self.again.get(&t).copied().unwrap_or(self.blocks[t as usize]);
                 self.polls.push((poll, pc, target));
                 poll
             }
@@ -1073,7 +1094,18 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             let cb = self.blocks[i];
             if let Some(pad) = self.pads[i] {
                 self.b.switch_to_block(pad);
+                let mut ends = self.loops.iter().filter(|l| l.0 == i).map(|l| l.1);
+                let latch = ends.next().filter(|_| ends.next().is_none());
+                let step = latch.and_then(|l| self.vector_loop(i, l));
                 self.b.ins().jump(cb, &[]);
+                if let Some((r, _)) = step {
+                    let again = self.b.create_block();
+                    self.b.switch_to_block(again);
+                    let at = self.get_i64(r);
+                    let low = self.b.ins().band_imm_s(at, 1023);
+                    self.b.ins().brif(low, cb, &[], pad, &[]);
+                    self.again.insert(i as BlockId, again);
+                }
             }
             self.b.switch_to_block(cb);
             self.enter_block(i);
@@ -1303,38 +1335,9 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
                 let x = self.get(*a);
                 let y = self.get(*b);
                 let t = self.ty(*a);
-                let c = if t.is_float() {
-                    let fc = match cc {
-                        Cc::Eq => FloatCC::Equal,
-                        Cc::Ne => FloatCC::NotEqual,
-                        Cc::Lt => FloatCC::LessThan,
-                        Cc::Le => FloatCC::LessThanOrEqual,
-                        Cc::Gt => FloatCC::GreaterThan,
-                        Cc::Ge => FloatCC::GreaterThanOrEqual,
-                        // unsigned compares of floats: `Module::validate` rejects them first
-                        Cc::ULt | Cc::ULe | Cc::UGt | Cc::UGe => FloatCC::Unordered,
-                    };
-                    self.b.ins().fcmp(fc, x, y)
-                } else {
-                    let ic = match cc {
-                        Cc::Eq => IntCC::Equal,
-                        Cc::Ne => IntCC::NotEqual,
-                        Cc::Lt => IntCC::SignedLessThan,
-                        Cc::Le => IntCC::SignedLessThanOrEqual,
-                        Cc::Gt => IntCC::SignedGreaterThan,
-                        Cc::Ge => IntCC::SignedGreaterThanOrEqual,
-                        Cc::ULt => IntCC::UnsignedLessThan,
-                        Cc::ULe => IntCC::UnsignedLessThanOrEqual,
-                        Cc::UGt => IntCC::UnsignedGreaterThan,
-                        Cc::UGe => IntCC::UnsignedGreaterThanOrEqual,
-                    };
-                    self.b.ins().icmp(ic, x, y)
-                };
-                let dt = clif_ty(self.ty(*dst));
-                let m1 = self.b.ins().iconst(dt, -1);
-                let z = self.b.ins().iconst(dt, 0);
-                let r = self.b.ins().select(c, m1, z);
-                self.set(*dst, r);
+                                let dt = clif_ty(self.ty(*dst));
+                let r = self.compare(*cc, t, dt, x, y);
+self.set(*dst, r);
             }
             Inst::Neg { dst, src } => {
                 let v = self.get(*src);
@@ -1408,32 +1411,8 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             }
             Inst::Math { op, dst, src } => {
                 let v = self.get(*src);
-                let r = match op {
-                    MathOp::RoundF32 => {
-                        let f = self.b.ins().fdemote(types::F32, v);
-                        self.b.ins().fpromote(types::F64, f)
-                    }
-                    MathOp::Wrap16 => {
-                        let n = self.b.ins().ireduce(types::I16, v);
-                        self.b.ins().sextend(types::I64, n)
-                    }
-                    MathOp::Wrap32 => {
-                        let n = self.low32(v, 0);
-                        self.b.ins().sextend(types::I64, n)
-                    }
-                    MathOp::Clamp255 => {
-                        let z = self.b.ins().iconst(types::I64, 0);
-                        let m = self.b.ins().iconst(types::I64, 255);
-                        let v = self.b.ins().smax(v, z);
-                        self.b.ins().smin(v, m)
-                    }
-                    MathOp::Clz => self.b.ins().clz(v),
-                    MathOp::Sqrt => self.b.ins().sqrt(v),
-                    MathOp::Floor => self.b.ins().floor(v),
-                    MathOp::Trunc => self.b.ins().trunc(v),
-                    MathOp::Abs => self.b.ins().fabs(v),
-                };
-                self.set(*dst, r);
+                                let r = self.math(*op, v);
+self.set(*dst, r);
             }
             Inst::VmOp { op, reads, writes } => {
                 for r in reads.iter().chain(writes) {
@@ -1482,6 +1461,68 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
             Inst::MAddr { dst, desc, idx, idx2, slow } => self.maddr(*dst, *desc, *idx, *idx2, *slow),
             Inst::Plot { x, y, color, layout, slow, args } => self.plot(*x, *y, *color, *layout, *slow, args),
             Inst::MemAt { dst, m, o, n, slow } => self.mem_at(*dst, *m, *o, *n, *slow),
+        }
+    }
+
+    /// `x cc y` on two values of type `t`: -1 or 0 of type `dt`.
+    fn compare(&mut self, cc: Cc, t: Ty, dt: ir::Type, x: Value, y: Value) -> Value {
+        let c = if t.is_float() {
+            let fc = match cc {
+                Cc::Eq => FloatCC::Equal,
+                Cc::Ne => FloatCC::NotEqual,
+                Cc::Lt => FloatCC::LessThan,
+                Cc::Le => FloatCC::LessThanOrEqual,
+                Cc::Gt => FloatCC::GreaterThan,
+                Cc::Ge => FloatCC::GreaterThanOrEqual,
+                // unsigned compares of floats: `Module::validate` rejects them first
+                Cc::ULt | Cc::ULe | Cc::UGt | Cc::UGe => FloatCC::Unordered,
+            };
+            self.b.ins().fcmp(fc, x, y)
+        } else {
+            let ic = match cc {
+                Cc::Eq => IntCC::Equal,
+                Cc::Ne => IntCC::NotEqual,
+                Cc::Lt => IntCC::SignedLessThan,
+                Cc::Le => IntCC::SignedLessThanOrEqual,
+                Cc::Gt => IntCC::SignedGreaterThan,
+                Cc::Ge => IntCC::SignedGreaterThanOrEqual,
+                Cc::ULt => IntCC::UnsignedLessThan,
+                Cc::ULe => IntCC::UnsignedLessThanOrEqual,
+                Cc::UGt => IntCC::UnsignedGreaterThan,
+                Cc::UGe => IntCC::UnsignedGreaterThanOrEqual,
+            };
+            self.b.ins().icmp(ic, x, y)
+        };
+        let m1 = self.b.ins().iconst(dt, -1);
+        let z = self.b.ins().iconst(dt, 0);
+        self.b.ins().select(c, m1, z)
+    }
+
+    fn math(&mut self, op: MathOp, v: Value) -> Value {
+        match op {
+            MathOp::RoundF32 => {
+                let f = self.b.ins().fdemote(types::F32, v);
+                self.b.ins().fpromote(types::F64, f)
+            }
+            MathOp::Wrap16 => {
+                let n = self.b.ins().ireduce(types::I16, v);
+                self.b.ins().sextend(types::I64, n)
+            }
+            MathOp::Wrap32 => {
+                let n = self.low32(v, 0);
+                self.b.ins().sextend(types::I64, n)
+            }
+            MathOp::Clamp255 => {
+                let z = self.b.ins().iconst(types::I64, 0);
+                let m = self.b.ins().iconst(types::I64, 255);
+                let v = self.b.ins().smax(v, z);
+                self.b.ins().smin(v, m)
+            }
+            MathOp::Clz => self.b.ins().clz(v),
+            MathOp::Sqrt => self.b.ins().sqrt(v),
+            MathOp::Floor => self.b.ins().floor(v),
+            MathOp::Trunc => self.b.ins().trunc(v),
+            MathOp::Abs => self.b.ins().fabs(v),
         }
     }
 

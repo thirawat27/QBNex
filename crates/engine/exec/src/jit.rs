@@ -183,7 +183,7 @@ pub(crate) fn written_regs(m: &bc::Module, fi: usize) -> Vec<bool> {
             MovS { .. } | TakeS { .. } | GetGS { .. } | SetGS { .. } | AppGS { .. } | PutS { .. } | Concat { .. } | Chr { .. } => {}
             Left { .. } | Right { .. } | Mid { .. } | LdE1S { .. } | StE1S { .. } | LdES { .. } | StES { .. } => {}
             Dim { .. } | DimM { .. } | LdRS { .. } | StRS { .. } => {}
-            Asc { d, .. } | Instr { d, .. } => w(d),
+            Asc { d, .. } | Instr { d, .. } | BoundM { d, .. } => w(d),
             _ if light(m, ins) => {
                 let mut first = true;
                 ins.operands(&mut |o| {

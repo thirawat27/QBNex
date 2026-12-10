@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Machine code does more on its own, without going back to the runtime for each step:
   - All integer widths, signed and unsigned, `_SHL`/`_SHR`, `ASC` of a string variable, `LEN`, `SIN`, `COS`, `SQR`, `EXP` and other functions of numbers, `_RGB32`, `PSET`, `POINT`, `_MEMGET` and `_MEMPUT` in a loop. A sieve over a `_BYTE` array is 6 times faster, arithmetic on `_UNSIGNED LONG` 12 times, `_MEMPUT` 14 times, `PSET` 5 times.
   - Elements of an array are read without looking the array up each time.
+  - A loop over neighbouring elements does 8 or 16 turns at once with the vector instructions of the processor: filling, copying and calculating with arrays, counting and adding up whole numbers, `IF` in the loop, `ASC` over a string, `PSET` and `_MEMPUT` along a line. Such loops are 2 to 20 times faster, and their results are the same to the last bit. Sums of floating-point numbers stay as they are, because they depend on the order.
   - A procedure that calls others or itself is entered as machine code at its call: a recursive Fibonacci is 12 times faster.
 - `MID$(s$, i) = v$` and `ASC(s$, i) = c` change the string in place. They copied the whole string each time, which made a loop over a long string two hundred times slower.
 - `LINE INPUT #` is about 6 times faster and `PRINT #` twice as fast.
