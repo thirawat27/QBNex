@@ -484,4 +484,153 @@ mod tests {
         let e = link(&o.write().unwrap()).unwrap_err();
         assert!(e.0.contains("writable"), "{e}");
     }
+
+    /// An object file as the compiler writes one: `caller` calls the runtime function
+    /// `qb_host_1`, then `callee` behind it; read-only data holds the address of `callee`
+    /// and then, as `table`, its own.
+    fn object_of(format: object::BinaryFormat, arch: object::Architecture) -> Vec<u8> {
+        use object::write::{Object as WObject, Relocation, StandardSection, Symbol, SymbolSection};
+        use object::{Architecture, Endianness, RelocationFlags, SymbolFlags, SymbolKind, SymbolScope};
+        let x86 = arch == Architecture::X86_64;
+        let mut o = WObject::new(format, arch, Endianness::Little);
+        let text = o.section_id(StandardSection::Text);
+        let (calls, caller, callee): ([u64; 2], Vec<u8>, Vec<u8>) = if x86 {
+            ([1, 6], vec![0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xC3], vec![0xC3])
+        } else {
+            let (bl, ret) = (0x9400_0000u32.to_le_bytes(), 0xD65F_03C0u32.to_le_bytes());
+            ([0, 4], [bl, bl, ret].concat(), ret.to_vec())
+        };
+        let mut function = |name: &str, code: &[u8]| {
+            let value = o.append_section_data(text, code, 16);
+            let section = SymbolSection::Section(text);
+            let (kind, scope) = (SymbolKind::Text, SymbolScope::Linkage);
+            o.add_symbol(Symbol { name: name.into(), value, size: code.len() as u64, kind, scope, weak: false, section, flags: SymbolFlags::None })
+        };
+        function("caller", &caller);
+        let callee = function("callee", &callee);
+        let host = o.add_symbol(Symbol {
+            name: b"qb_host_1".to_vec(),
+            value: 0,
+            size: 0,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Unknown,
+            weak: false,
+            section: SymbolSection::Undefined,
+            flags: SymbolFlags::None,
+        });
+        let (encoding, size, addend) = if x86 { (RelocationEncoding::X86Branch, 32, -4) } else { (RelocationEncoding::AArch64Call, 26, 0) };
+        for (offset, symbol) in calls.into_iter().zip([host, callee]) {
+            let flags = RelocationFlags::Generic { kind: RelocationKind::Relative, encoding, size };
+            o.add_relocation(text, Relocation { offset, symbol, addend, flags }).unwrap();
+        }
+        let data = o.section_id(StandardSection::ReadOnlyData);
+        o.append_section_data(data, &[0; 16], 8);
+        let table = o.add_symbol(Symbol {
+            name: b"table".to_vec(),
+            value: 8,
+            size: 8,
+            kind: SymbolKind::Data,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: SymbolSection::Section(data),
+            flags: SymbolFlags::None,
+        });
+        let flags = RelocationFlags::Generic { kind: RelocationKind::Absolute, encoding: RelocationEncoding::Generic, size: 64 };
+        for (offset, symbol) in [(0, callee), (8, table)] {
+            o.add_relocation(data, Relocation { offset, symbol, addend: 0, flags }).unwrap();
+        }
+        o.write().unwrap()
+    }
+
+    /// The same program from an object file of every system the compiler builds for: each
+    /// format keeps names, addends and section addresses its own way, and every call and
+    /// address must still reach the same place.
+    #[test]
+    fn calls_and_addresses_reach_their_targets_from_every_object_format() {
+        use object::{Architecture, BinaryFormat};
+        const BASE: i64 = 0x1000_0000;
+        const HOST: i64 = 0x1234_5678;
+        for format in [BinaryFormat::Coff, BinaryFormat::Elf, BinaryFormat::MachO] {
+            for arch in [Architecture::X86_64, Architecture::Aarch64] {
+                let what = format!("{format:?} {arch:?}");
+                let img = link(&object_of(format, arch)).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let at = |name: &str| img.symbols.iter().find(|s| s.0 == name).unwrap_or_else(|| panic!("{what}: no {name}")).1;
+                assert_eq!(img.relocs.len(), 4, "{what}");
+                let mut code = img.code.clone();
+                for r in &img.relocs {
+                    let s = match &r.target {
+                        Target::External(n) => {
+                            assert_eq!(n, "qb_host_1", "{what}: the plain name, as the runtime knows it");
+                            HOST
+                        }
+                        Target::Local(t) => BASE + *t as i64,
+                    };
+                    patch(&mut code, r, s, BASE).unwrap_or_else(|e| panic!("{what}: {e}"));
+                }
+                // where each patched place leads to now
+                let callee = BASE + at("callee") as i64;
+                let leads_to = |r: &Reloc| {
+                    let p = r.offset as usize;
+                    let word = i32::from_le_bytes(code[p..p + 4].try_into().unwrap());
+                    match r.kind {
+                        Kind::Abs64 => i64::from_le_bytes(code[p..p + 8].try_into().unwrap()),
+                        // from the end of the instruction
+                        Kind::Rel32 => BASE + p as i64 + 4 + i64::from(word),
+                        Kind::Call26 => BASE + p as i64 + i64::from((word << 6) >> 6) * 4,
+                    }
+                };
+                let mut relocs: Vec<&Reloc> = img.relocs.iter().collect();
+                relocs.sort_by_key(|r| r.offset);
+                let table = BASE + relocs[3].offset as i64;
+                let got: Vec<i64> = relocs.into_iter().map(leads_to).collect();
+                assert_eq!(got, [HOST, callee, callee, table], "{what}");
+            }
+        }
+    }
+
+    fn patched(kind: Kind, code: [u8; 4], s: i64, base: i64) -> Result<u32, LinkError> {
+        let mut code = code;
+        patch(&mut code, &Reloc { offset: 0, kind, target: Target::Local(0), addend: 0 }, s, base)?;
+        Ok(u32::from_le_bytes(code))
+    }
+
+    /// A target too far away is an error: cut to the bits there are, the call would jump
+    /// into unrelated memory.
+    #[test]
+    fn targets_out_of_reach_are_errors() {
+        let far = 1i64 << 31;
+        assert_eq!(patched(Kind::Rel32, [0; 4], far - 1, 0), Ok(i32::MAX as u32));
+        assert_eq!(patched(Kind::Rel32, [0; 4], 0, far), Ok(i32::MIN as u32));
+        assert!(patched(Kind::Rel32, [0; 4], far, 0).is_err());
+        assert!(patched(Kind::Rel32, [0; 4], 0, far + 1).is_err());
+
+        let (bl, far) = (0x9400_0000u32, 1i64 << 27);
+        assert_eq!(patched(Kind::Call26, bl.to_le_bytes(), far - 4, 0), Ok(bl | 0x01FF_FFFF));
+        assert_eq!(patched(Kind::Call26, bl.to_le_bytes(), 0, far), Ok(bl | 0x0200_0000));
+        assert!(patched(Kind::Call26, bl.to_le_bytes(), far, 0).is_err());
+        assert!(patched(Kind::Call26, bl.to_le_bytes(), 0, far + 4).is_err());
+        assert!(patched(Kind::Call26, bl.to_le_bytes(), 2, 0).is_err(), "not on an instruction");
+    }
+
+    /// A branch keeps its own bits (`B` stays `B`, `BL` stays `BL`) and loses the old target.
+    #[test]
+    fn a_patched_aarch64_branch_keeps_its_opcode() {
+        for op in [0x1400_0000u32, 0x9400_0000] {
+            assert_eq!(patched(Kind::Call26, (op | 0x03FF_FFFF).to_le_bytes(), 64, 0), Ok(op | 16));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_runtime_function_that_is_missing_is_named() {
+        let mut i = image();
+        i.relocs[0].target = Target::External("qb_host_9".into());
+        let e = load(&i, &|_| None).err().expect("nothing resolves the name");
+        assert!(e.0.contains("qb_host_9"), "{e}");
+        let l = load(&i, &|n| (n == "qb_host_9").then_some(0x1122_3344)).unwrap();
+        assert!(l.symbol("f").is_some() && l.symbol("g").is_none());
+        // SAFETY: the image's 16 bytes, loaded at its first symbol.
+        let code = unsafe { core::slice::from_raw_parts(l.symbol("f").unwrap(), 16) };
+        assert_eq!(code[8..], 0x1122_3344u64.to_le_bytes());
+    }
 }
