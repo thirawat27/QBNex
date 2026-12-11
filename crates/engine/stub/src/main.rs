@@ -389,7 +389,10 @@ fn launch(runner: &Path, me: &Path, gui: bool, private: Option<&Path>) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::{cached_runner_ok, executable_header, runner_id_of, store, sweep, STALE_RUNNER};
+    use super::{cached_runner_ok, executable_header, named, runner_id_of, store, sweep, unpack, STALE_RUNNER};
+    use qb_payload::{Filter, PackedRunner};
+    use std::fs::File;
+    use std::path::Path;
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -493,6 +496,115 @@ mod tests {
         // stored again over the damaged one
         let p = store(&d, "r", &runner).unwrap();
         assert!(cached_runner_ok(&p, 4096));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A runner of `len` bytes that starts as an ELF executable, with calls for the filter.
+    fn sample_runner(len: usize) -> Vec<u8> {
+        let mut r = b"\x7fELF".to_vec();
+        r.extend((4..len).map(|i| if i % 11 == 0 { 0xE8 } else { (i % 251) as u8 }));
+        r
+    }
+
+    /// `runner` packed as `qb-pack` does it.
+    fn pack(runner: &[u8], filter: Filter) -> Vec<u8> {
+        let mut filtered = runner.to_vec();
+        filter.apply(&mut filtered, true);
+        let mut packed = Vec::new();
+        brotli::BrotliCompress(&mut &filtered[..], &mut packed, &Default::default()).unwrap();
+        packed
+    }
+
+    /// Unpacks `packed`, which lies behind some other bytes in a file of its own, as the
+    /// trailer `change` made of the right one describes it.
+    fn unpack_as(name: &str, packed: &[u8], right: PackedRunner, change: impl Fn(&mut PackedRunner), subsystem: Option<u16>) -> Result<Vec<u8>, String> {
+        let p = std::env::temp_dir().join(format!("qb_stub_unpack_{name}_{}", std::process::id()));
+        std::fs::write(&p, [&[0xAAu8; 37][..], packed].concat()).unwrap();
+        let mut r = right;
+        change(&mut r);
+        let got = unpack(&mut File::open(&p).unwrap(), &r, subsystem);
+        let _ = std::fs::remove_file(&p);
+        got
+    }
+
+    fn describe(packed: &[u8], runner: &[u8], filter: Filter) -> PackedRunner {
+        PackedRunner { at: 37, packed_len: packed.len() as u64, runner_len: runner.len() as u64, id: qb_payload::runner_id(runner), filter }
+    }
+
+    #[test]
+    fn a_packed_runner_unpacks_to_its_own_bytes() {
+        let runner = sample_runner(50_000);
+        for filter in [Filter::None, Filter::X86, Filter::Arm64] {
+            let packed = pack(&runner, filter);
+            let got = unpack_as("whole", &packed, describe(&packed, &runner, filter), |_| {}, None);
+            assert!(got.as_ref() == Ok(&runner), "{filter:?}: {:?}", got.err());
+        }
+    }
+
+    /// A damaged program file says so. None of these may start a runner that is not the one
+    /// that was packed, or take more memory than its trailer says.
+    #[test]
+    fn a_damaged_packed_runner_is_refused() {
+        let runner = sample_runner(50_000);
+        let packed = pack(&runner, Filter::X86);
+        let right = describe(&packed, &runner, Filter::X86);
+        let refused = |what: &str, packed: &[u8], change: &dyn Fn(&mut PackedRunner)| {
+            let got = unpack_as("damaged", packed, right, change, None);
+            assert!(got.is_err(), "{what}");
+        };
+        refused("another runner's id", &packed, &|r| r.id ^= 1);
+        refused("unpacks to more than the trailer says", &packed, &|r| r.runner_len -= 1);
+        refused("unpacks to less", &packed, &|r| r.runner_len += 1);
+        refused("a length no runner has", &packed, &|r| r.runner_len = u64::MAX);
+        refused("the filter of another machine", &packed, &|r| r.filter = Filter::Arm64);
+        refused("a stream that ends too soon", &packed, &|r| r.packed_len /= 2);
+        refused("a file that ends too soon", &packed[..packed.len() - 1], &|_| {});
+        let mut changed = packed.clone();
+        changed[packed.len() / 2] ^= 0x55;
+        refused("a byte of the stream changed", &changed, &|_| {});
+    }
+
+    /// The runner of a window program opens no console: it gets the launcher's subsystem,
+    /// after its bytes were checked.
+    #[test]
+    fn an_unpacked_windows_runner_takes_the_subsystem_of_the_launcher() {
+        let mut runner = sample_runner(4096);
+        runner[..2].copy_from_slice(b"MZ");
+        runner[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        runner[0x80..0x84].copy_from_slice(b"PE\0\0");
+        qb_payload::set_pe_subsystem(&mut runner, qb_payload::SUBSYSTEM_CONSOLE);
+        let packed = pack(&runner, Filter::X86);
+        let right = describe(&packed, &runner, Filter::X86);
+        let mut got = unpack_as("gui", &packed, right, |_| {}, Some(qb_payload::SUBSYSTEM_GUI)).unwrap();
+        assert_eq!(qb_payload::pe_subsystem(&got), Some(qb_payload::SUBSYSTEM_GUI));
+        qb_payload::set_pe_subsystem(&mut got, qb_payload::SUBSYSTEM_CONSOLE);
+        assert!(got == runner, "nothing else changed");
+    }
+
+    /// The process has the program's name, through a link next to the cached runner; a file
+    /// there that is not the runner is replaced, and without a link the runner itself starts.
+    #[test]
+    fn a_runner_starts_under_the_name_of_the_program() {
+        let d = std::env::temp_dir().join(format!("qb_stub_named_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let bytes = sample_runner(100);
+        let runner = store(&d, "runner", &bytes).unwrap();
+        let file = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let me = Path::new("somewhere").join(file("game"));
+        let link = named(&runner, "runner", &me, 100);
+        assert_eq!(link, d.join("runner.d").join(file("game")));
+        assert!(std::fs::read(&link).unwrap() == bytes);
+        assert_eq!(named(&runner, "runner", &me, 100), link, "a second start uses it again");
+        let other = named(&runner, "runner", &Path::new("somewhere").join(file("editor")), 100);
+        assert_eq!(other, d.join("runner.d").join(file("editor")));
+
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, b"cut short").unwrap();
+        assert_eq!(named(&runner, "runner", &me, 100), link);
+        assert!(std::fs::read(&link).unwrap() == bytes);
+
+        let gone = d.join("gone");
+        assert_eq!(named(&gone, "gone", &me, 100), gone);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

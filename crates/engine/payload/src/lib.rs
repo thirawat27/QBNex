@@ -388,4 +388,61 @@ mod tests {
         set_pe_subsystem(&mut elf, SUBSYSTEM_GUI);
         assert_eq!(elf, b"\x7fELF and more bytes");
     }
+
+    /// What the filter is for: calls of one function from different places become the same
+    /// bytes. (A filter that changes nothing useful is still reversible.)
+    #[test]
+    fn calls_of_one_function_look_alike_after_the_filter() {
+        const TARGET: u32 = 0x100;
+        // x86-64: the distance counts from the end of the 5-byte instruction
+        let mut x86 = vec![0x90u8; 64];
+        for at in [3usize, 40] {
+            x86[at] = 0xE8;
+            x86[at + 1..at + 5].copy_from_slice(&(TARGET - (at as u32 + 5)).to_le_bytes());
+        }
+        assert_ne!(x86[3..8], x86[40..45]);
+        Filter::X86.apply(&mut x86, true);
+        assert_eq!(x86[3..8], x86[40..45]);
+        assert_eq!(x86[4..8], TARGET.to_le_bytes());
+
+        // AArch64: in instructions, from this one; here the target lies before the calls
+        let nop = 0xD503_201Fu32;
+        let bl = |from: u32, to: u32| 0x9400_0000 | (to.wrapping_sub(from) & 0x03FF_FFFF);
+        let mut arm: Vec<u8> = [nop, nop, bl(2, 1), nop, nop, bl(5, 1)].iter().flat_map(|w| w.to_le_bytes()).collect();
+        Filter::Arm64.apply(&mut arm, true);
+        assert_eq!(arm[8..12], arm[20..24]);
+        assert_eq!(arm[8..12], 0x9400_0001u32.to_le_bytes());
+        assert_eq!(arm[..8], [nop.to_le_bytes(), nop.to_le_bytes()].concat(), "other instructions stay");
+    }
+
+    /// A branch cut off by the end of the file is left as it is.
+    #[test]
+    fn the_filter_leaves_an_incomplete_last_instruction() {
+        for tail in [&[0xE8u8][..], &[0xE8, 1, 2, 3], &[0, 0, 0, 0, 1, 0, 0x94]] {
+            for f in [Filter::X86, Filter::Arm64, Filter::None] {
+                let mut b = tail.to_vec();
+                f.apply(&mut b, true);
+                assert_eq!(b, tail, "{f:?}");
+            }
+        }
+    }
+
+    /// The launcher believes a trailer only when its parts fit the file and it knows the
+    /// filter: a newer one would be undone wrongly.
+    #[test]
+    fn a_runner_trailer_that_makes_no_sense_is_refused() {
+        let t = runner_trailer(77, 4000, 1, Filter::None);
+        let front = 77 + RUNNER_TRAILER as u64;
+        assert_eq!(packed_runner(&t, front).map(|r| r.at), Some(0));
+        assert_eq!(packed_runner(&t, front - 1), None, "the stream would start before the file");
+        assert_eq!(packed_runner(&t, 10), None);
+        assert_eq!(packed_runner(&runner_trailer(u64::MAX, 4000, 1, Filter::None), front), None);
+        assert_eq!(packed_runner(&t[1..], front), None);
+        let mut other = t;
+        other[24] = 3;
+        assert_eq!(packed_runner(&other, front), None, "a filter this launcher does not have");
+        let mut other = t;
+        other[39] ^= 1;
+        assert_eq!(packed_runner(&other, front), None, "another magic");
+    }
 }
