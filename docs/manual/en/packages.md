@@ -6,7 +6,7 @@ The [standard library](stdlib.md) comes with the compiler. Everything else is a
 **package**: BASIC modules, and for most packages a native library for each
 system, installed with **`qbit`**, the package manager (a command of its own
 next to `qb`, like pip next to python). The AI modules, `dataframe`, `formkit` (windows
-and controls) and `arcadebox` (2D games) are packages:
+and controls), `arcadebox` (2D games) and `tuplewood` (SQL databases) are packages:
 
 | Package | Modules |
 | --- | --- |
@@ -14,6 +14,7 @@ and controls) and `arcadebox` (2D games) are packages:
 | [`dataframe`](https://github.com/thirawat27/dataframe) | `dataframe` |
 | [`formkit`](https://github.com/thirawat27/formkit) | `formkit` |
 | [`arcadebox`](https://github.com/thirawat27/arcadebox) | `arcadebox` |
+| [`tuplewood`](https://github.com/thirawat27/tuplewood) | `db` |
 
 ```text
 qbit install mlkit dataframe
