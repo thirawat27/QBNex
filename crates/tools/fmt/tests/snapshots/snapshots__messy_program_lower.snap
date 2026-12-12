@@ -1,0 +1,43 @@
+---
+source: crates/tools/fmt/tests/snapshots.rs
+expression: "format(MESSY, &opts(KeywordCase::Lower))"
+---
+' bouncing totals
+dim shared total as long
+type vec2
+    x as single
+    y as single
+end type
+declare sub report(n%)
+dim p as vec2
+p.x = 1.5: p.y = -2
+for i% = 1 to 3
+    if i% mod 2 = 0 then
+        print "even"; i%
+    else
+        print "odd"; i%
+    end if
+next i%
+select case total
+    case 0: print "zero"
+    case 1 to 9
+        print "small"
+    case else
+        print "big"
+end select
+do while total < 10
+    total = total + 1
+loop
+if total > 5 then print "done" else print "not yet"
+gosub tail
+end
+tail:
+rem the end
+return
+sub report(n%)
+    for j% = 1 to n%: print j%;: next
+    print
+end sub
+function twice&(v&)
+    twice& = v& * 2
+end function

@@ -29,4 +29,4 @@ cpal = "0.18"
 # ... and ALSA on Linux and the BSDs, with libasound loaded at run time (src/device/alsa.rs):
 # cpal links it, and a program linked to it does not start where it is missing.
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
-libloading = "0.8"
+libloading = "0.9"

@@ -21,8 +21,8 @@ path = "src/pack.rs"
 qb-payload = { path = "../payload" }
 # Brotli (RFC 7932): the runner is a third of its size and unpacks in tens of
 # milliseconds, once per runner build. Pure Rust, both directions.
-brotli-decompressor = "6.3.2"
-brotli = "9.1.3"
+brotli-decompressor = "6.4.2"
+brotli = "9.1.5"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

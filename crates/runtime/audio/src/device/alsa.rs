@@ -58,7 +58,7 @@ impl Api {
     /// The first of `names` that loads and has every function; None otherwise.
     fn load(names: &[&str]) -> Option<Api> {
         // SAFETY: loading libasound runs only its own initialisers.
-        let lib = names.iter().find_map(|n| unsafe { libloading::Library::new(n) }.ok())?;
+        let lib = names.iter().find_map(|n| unsafe { libloading::Library::new(*n) }.ok())?;
         // SAFETY: each symbol is the libasound function of that name, whose C
         // signature is the one declared for it in `Api`; the pointers are used only
         // while `_lib` keeps the library loaded.
@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn libasound_has_every_function_when_installed() {
         // SAFETY: as in Api::load.
-        if LIBRARY.iter().any(|n| unsafe { libloading::Library::new(n) }.is_ok()) {
+        if LIBRARY.iter().any(|n| unsafe { libloading::Library::new(*n) }.is_ok()) {
             assert!(api().is_some(), "libasound is installed but a function is missing");
         }
     }

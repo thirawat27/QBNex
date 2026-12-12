@@ -13,28 +13,28 @@ path = "src/lib.rs"
 
 [dependencies]
 base64 = "0.23.1"
-jiff = { version = "1.0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-crc32fast = "1.5.5"
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+crc32fast = "1.5.6"
 hex = "0.4.3"
 md-5 = "0.11.0"
-regex = "1.13.1"
+regex = "1.13.2"
 serde_json = "1"
 sha1 = "0.11.0"
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 unicode-normalization = "0.1.26"
-zip = { version = "9.5.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 # Windows has no tz database on disk: the local time zone is looked up in the one
 # jiff carries (other systems read /usr/share/zoneinfo).
 [target.'cfg(windows)'.dependencies]
-jiff = { version = "1.0.2", default-features = false, features = ["tzdb-bundle-platform"] }
+jiff = { version = "1.1.1", default-features = false, features = ["tzdb-bundle-platform"] }
 
 # HTTP(S) needs sockets; a browser build reports HTTP as unavailable.
 # TLS is rustls with qb-net's provider, built on RustCrypto's pure-Rust crates (stable
 # releases only): no ring/aws-lc. qb-net's own HTTPS client stays out (no "http").
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ureq = { version = "3.5.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
-rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "logging"] }
 qb-net = { path = "../../tools/net", default-features = false, features = ["tls"] }
 
 # The HTTPS test server signs with its P-256 key; qb-net's provider only verifies.

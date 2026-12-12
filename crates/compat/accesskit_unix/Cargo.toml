@@ -10,7 +10,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))'.dependencies]
-nexaccess-unix = { version = "0.1", default-features = false }
+nexaccess-unix = { version = "0.3", default-features = false }
 
 [features]
 default = ["async-io"]

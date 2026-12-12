@@ -45,3 +45,11 @@ qb-ext = { path = "../../runtime/ext" }
 memchr = "2.8"
 # builtin call arguments without an allocation per call
 smallvec = "1.16"
+
+[dev-dependencies]
+# benchmarks (benches/load.rs)
+divan = "0.1.21"
+
+[[bench]]
+name = "load"
+harness = false
