@@ -822,4 +822,46 @@ mod tests {
         assert!(out.ends_with(b"TAIL-BYTES"));
         assert!(read_resources(&out).unwrap().contains(&v));
     }
+
+    /// `$EXEICON` takes any file: one that is cut short, or whose images lie outside it,
+    /// is an error of the program being compiled, not a crash of the compiler.
+    #[test]
+    fn damaged_icon_files_are_errors() {
+        let ico = sample_ico();
+        assert!(icon_resources(&ico, 1).is_ok());
+        for n in 0..ico.len() {
+            assert!(icon_resources(&ico[..n], 1).is_err(), "the first {n} bytes");
+        }
+        // the size and the place of the second image
+        for (at, v) in [(6 + 16 + 8, 4u32), (6 + 16 + 8, u32::MAX), (6 + 16 + 12, 44), (6 + 16 + 12, u32::MAX)] {
+            let mut bad = ico.clone();
+            put_u32(&mut bad, at, v);
+            assert!(icon_resources(&bad, 1).is_err(), "{v} at {at}");
+        }
+        let mut none = ico.clone();
+        put_u16(&mut none, 4, 0);
+        assert!(icon_resources(&none, 1).unwrap_err().contains("no images"));
+        assert!(!is_ico(&none));
+        let mut cursor = ico;
+        put_u16(&mut cursor, 2, 2);
+        assert!(icon_resources(&cursor, 1).is_err() && !is_ico(&cursor), "a .cur file");
+    }
+
+    #[test]
+    fn version_numbers_in_either_notation() {
+        assert_eq!(parse_version_numbers(" 1 , 2 , 3 , 65535 "), Ok([1, 2, 3, 65535]));
+        assert_eq!(parse_version_numbers("1.2.3.4"), Ok([1, 2, 3, 4]));
+        for bad in ["", "1.2.3.4.5", "1.2.3.", "1.2.3.x", "1.2.3.-4", "1.2.3.65536"] {
+            let e = parse_version_numbers(bad).unwrap_err();
+            assert!(e.contains(&format!("'{bad}'")), "{e}");
+        }
+    }
+
+    /// A text the program gives itself wins over the number, whatever the case of its key.
+    #[test]
+    fn a_version_text_is_not_written_twice() {
+        let info = VersionInfo { file_version: Some([1, 2, 3, 4]), product_version: Some([5, 6, 7, 8]), strings: vec![("fileversion".into(), "1.2 beta".into())] };
+        let strings = version_strings(&version_resource(&info));
+        assert_eq!(strings, [("fileversion".to_string(), "1.2 beta".to_string()), ("ProductVersion".to_string(), "5.6.7.8".to_string())]);
+    }
 }

@@ -346,4 +346,41 @@ mod tests {
         assert!(String::from_utf8(err).unwrap().contains("standard output"));
         assert_eq!(run(vec![os("--help")], &mut "".as_bytes(), &mut Broken, &mut Vec::<u8>::new()), 2);
     }
+
+    /// Options reach the formatter; a wrong one is an error that names it, and no file is
+    /// touched.
+    #[test]
+    fn options_of_the_command_line() {
+        let src = "do\ncls\nloop\n";
+        let text = |args: &[&str]| {
+            let args: Vec<OsString> = args.iter().map(|a| os(a)).collect();
+            let (code, out, err) = qb_fmt(&args.iter().collect::<Vec<_>>(), src);
+            assert_eq!(code, 0, "{err}");
+            out
+        };
+        assert_eq!(text(&["--keyword-case", "lower", "--indent", "2"]), "do\n  cls\nloop\n");
+        assert_eq!(text(&["--keyword-case", "preserve", "--tabs"]), "do\n\tcls\nloop\n");
+        assert_eq!(text(&["--indent", "0", "--line-ending", "crlf"]), "DO\r\nCLS\r\nLOOP\r\n");
+
+        let dir = work_dir("options");
+        let a = dir.join("a.bas");
+        std::fs::write(&a, MESSY).unwrap();
+        let file = a.clone().into_os_string();
+        for (args, says) in [
+            (&["--indent", "17"][..], "--indent needs"),
+            (&["--indent", "two"], "--indent needs"),
+            (&["--keyword-case", "Title"], "--keyword-case needs"),
+            (&["--line-ending", "cr"], "--line-ending needs"),
+            (&["--wrtie"], "unknown option --wrtie"),
+        ] {
+            let args: Vec<OsString> = ["-w"].iter().chain(args).map(|a| os(a)).collect();
+            let (code, out, err) = qb_fmt(&args.iter().chain([&file]).collect::<Vec<_>>(), "");
+            assert_eq!((code, out.as_str()), (2, ""), "{args:?}");
+            assert!(err.contains(says), "{err}");
+        }
+        // an option whose value is missing
+        assert_eq!(qb_fmt(&[&file, &os("--indent")], "").0, 2);
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), MESSY, "the file was changed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -403,4 +403,62 @@ mod tests {
         assert_eq!(format("DO\nLOOP UNTIL INKEY$<>\"\"", &opts), "do\nloop until inkey$ <> \"\"");
         assert_eq!(format("WHILE 1\nCLS\nWEND\n", &opts), "while 1\n\tcls\nwend\n");
     }
+
+    /// The check the corpus tests rest on: it lets through what the formatter may change and
+    /// nothing else.
+    #[test]
+    fn equivalent_sees_every_change_of_the_program() {
+        let a = "PRINT a; \"x  y\" ' note\nDATA one,  two\n";
+        for same in ["print  a ;\"x  y\"   ' note\ndata one,  two\n", "PRINT a; _\n    \"x  y\" ' note\r\nDATA one,  two\r\n"] {
+            assert_eq!(equivalent(a, same), Ok(()), "{same:?}");
+        }
+        for other in [
+            "PRINT b; \"x  y\" ' note\nDATA one,  two\n",
+            "PRINT A; \"x  y\" ' note\nDATA one,  two\n",
+            "PRINT a; \"x y\" ' note\nDATA one,  two\n",
+            "PRINT a, \"x  y\" ' note\nDATA one,  two\n",
+            "PRINT a; \"x  y\" ' Note\nDATA one,  two\n",
+            "PRINT a; \"x  y\" ' note\nDATA one, two\n",
+            "PRINT a; \"x  y\" ' note\n\nDATA one,  two\n",
+            "PRINT a; \"x  y\" ' note\n",
+        ] {
+            assert!(equivalent(a, other).is_err(), "{other:?}");
+            assert!(equivalent(other, a).is_err(), "{other:?}");
+        }
+    }
+
+    /// Old programs are CP437: the box drawing in their strings must not become UTF-8.
+    #[test]
+    fn a_file_keeps_its_encoding() {
+        let opts = Options::default();
+        assert_eq!(format_bytes(b"print \"\xC9\xCD\xBB\"\n", &opts), b"PRINT \"\xC9\xCD\xBB\"\n");
+        assert_eq!(format_bytes("print \"╔═╗ ก\"\n".as_bytes(), &opts), "PRINT \"╔═╗ ก\"\n".as_bytes());
+        assert_eq!(format_bytes(b"\xEF\xBB\xBFprint 1\n", &opts), b"\xEF\xBB\xBFPRINT 1\n");
+    }
+
+    #[test]
+    fn line_endings() {
+        let mixed = "cls\r\nbeep\nend";
+        let with = |line_ending| format(mixed, &Options { line_ending, ..Options::default() });
+        assert_eq!(with(LineEnding::Auto), "CLS\r\nBEEP\r\nEND", "as the first one");
+        assert_eq!(with(LineEnding::Lf), "CLS\nBEEP\nEND");
+        assert_eq!(with(LineEnding::CrLf), "CLS\r\nBEEP\r\nEND");
+    }
+
+    /// Spacing that would change what the line means is left alone.
+    #[test]
+    fn spacing_that_means_something_stays() {
+        for line in ["DEFINT A-Z", "_DEFINE A-Z AS LONG", "x = -1", "x = a - -1", "PRINT -x; a - b", "x = (-1)", "IF -x THEN BEEP"] {
+            assert_eq!(fmt(line), line);
+        }
+        assert_eq!(fmt("defint a - z"), "DEFINT a-z");
+        assert_eq!(fmt("beep : cls"), "BEEP: CLS");
+        assert_eq!(fmt("draw_it : cls"), "draw_it : CLS", "a call, not the label draw_it:");
+    }
+
+    /// A line the lexer cannot read is moved to its place and otherwise kept.
+    #[test]
+    fn a_line_with_an_error_is_only_indented() {
+        assert_eq!(fmt("do\nprint   a ,\"never closed\nloop\n"), "DO\n    print   a ,\"never closed\nLOOP\n");
+    }
 }

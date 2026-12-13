@@ -346,7 +346,7 @@ See the [Docker Guide](#docker-guide) below.
 
 `qbit`, the package manager, comes with the release bundles, the installer and the Docker
 image, next to `qb`. The AI modules (`mlkit`), data frames (`dataframe`), windows with
-controls (`formkit`) and 2D games (`arcadebox`) are packages:
+controls (`formkit`), 2D games (`arcadebox`) and SQL databases (`tuplewood`) are packages:
 
 ```text
 qbit install mlkit dataframe
