@@ -271,7 +271,10 @@ jobs:
           for f in qb qbit crates/engine/exec/bin/macos/qb-exec target/release/qb-fmt target/release/qb-lsp target/release/qb-dap target/release/qb-web-pack target/release/qb-update target/release/qbit target/release/qbnex-setup; do
             archs=$(lipo -archs "$f")
             echo "$f: $archs"
-            case " $archs " in *" arm64 "*" x86_64 "*|*" x86_64 "*" arm64 "*) ;; *) echo "::error::$f is not universal ($archs)"; exit 1 ;; esac
+            # each processor on its own (lipo lists them in either order, one space apart)
+            for a in arm64 x86_64; do
+              case " $archs " in *" $a "*) ;; *) echo "::error::$f has no $a part ($archs)"; exit 1 ;; esac
+            done
           done
           dir="$RUNNER_TEMP/universal-check"
           rm -rf "$dir" && mkdir -p "$dir"
