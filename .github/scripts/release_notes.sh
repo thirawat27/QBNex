@@ -114,6 +114,10 @@ appimage="QBNex-${release_version}-x86_64.AppImage"
   echo "| Windows, portable (no install, runs from any folder or USB drive) | $(link "${q}_win-x64.zip") |"
   echo "| Mac with Apple Silicon (M1 or newer) | $(link "${q}_osx-setup") |"
   echo "| Mac with Apple Silicon, portable | $(link "${q}_osx.tar.gz") |"
+  echo "| Mac with an Intel processor | $(link "${q}_osx-x64-setup") |"
+  echo "| Mac with an Intel processor, portable | $(link "${q}_osx-x64.tar.gz") |"
+  echo "| Any Mac (universal: Apple Silicon and Intel in one; programs it builds run on both) | $(link "${q}_osx-universal-setup") |"
+  echo "| Any Mac, universal, portable | $(link "${q}_osx-universal.tar.gz") |"
   echo "| Linux (x86_64), installer | $(link "${q}_lnx-setup") |"
   echo "| Linux (x86_64), one file that runs anywhere | $(link "${appimage}") |"
   echo "| Linux (x86_64), portable | $(link "${q}_lnx.tar.gz") |"
@@ -132,7 +136,7 @@ appimage="QBNex-${release_version}-x86_64.AppImage"
   echo
   echo 'Make the downloaded file executable and run it: `chmod +x <file>`, then `./<file>`.'
   echo 'macOS may block a file from the internet on its first run; allow it with'
-  echo "\`xattr -d com.apple.quarantine ${q}_osx-setup\`."
+  echo "\`xattr -d com.apple.quarantine ${q}_osx-setup\` (or the name of the file you downloaded)."
   echo
   echo 'The AppImage needs no install: `chmod +x '"${appimage}"'`, then `./'"${appimage}"' myprogram.bas`.'
   echo

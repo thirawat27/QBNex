@@ -45,7 +45,9 @@ One-time setup on GitHub (after the store setup below):
 Each release: write the changes under `## Unreleased` at the top of `CHANGELOG.md`,
 commit, then double-click `scripts\release.bat` on Windows or `scripts/release.command`
 on macOS, or run `sh scripts/release.sh` on Linux (Linux and macOS need PowerShell 7,
-`pwsh`; the script says how to install it when it is missing). From a terminal:
+`pwsh`; the script says how to install it when it is missing). The script is in the
+repository root's `scripts` folder, not in `packaging/vscode`. From a terminal in the
+repository root:
 
 ```powershell
 scripts\release.bat

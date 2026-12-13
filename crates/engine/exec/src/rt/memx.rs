@@ -15,6 +15,10 @@ fn var_lock() -> *mut mem::MemLock {
         return p as *mut mem::MemLock;
     }
     let l = mem::new_mem_lock();
+    // a scope lock: `_MEMFREE` of one variable block must not free the lock that
+    // all the others share (and that a later `_MEMNEW` would then reuse)
+    // SAFETY: fresh lock from the pool, not yet shared.
+    unsafe { (*l).type_ = mem::LOCK_SCOPE };
     VAR_LOCK.store(l as usize, Ordering::Relaxed);
     l
 }

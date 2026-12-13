@@ -34,8 +34,19 @@ pub struct MemBlock {
     pub sound: i32,
 }
 
-/// QB64's `mem_lock`. `type_`: 0 unsecured, 1 `_MEMNEW` allocation,
-/// 2 image, 3 SUB/FUNCTION scope, 4 array, 5 sound.
+/// `MemLock::type_` of an unsecured block (`_MEM(offset, size)`): freed by `_MEMFREE`.
+pub const LOCK_UNSECURED: i32 = 0;
+/// `MemLock::type_` of a `_MEMNEW` allocation: `_MEMFREE` releases the buffer.
+pub const LOCK_MEMNEW: i32 = 1;
+/// `MemLock::type_` of an image (`_MEMIMAGE`): lives until the image is freed.
+pub const LOCK_IMAGE: i32 = 2;
+/// `MemLock::type_` of variables (`_MEM(var)`, `_MEMSTR`): shared by many blocks,
+/// so `_MEMFREE` of one block only invalidates that block.
+pub const LOCK_SCOPE: i32 = 3;
+/// `MemLock::type_` of a sound (`_MEMSOUND`).
+pub const LOCK_SOUND: i32 = 5;
+
+/// QB64's `mem_lock`. `type_`: one of the `LOCK_*` values (4 is an array).
 #[repr(C)]
 #[derive(Debug)]
 pub struct MemLock {
@@ -98,7 +109,7 @@ pub fn new_mem_lock() -> *mut MemLock {
     // SAFETY: `lock` points into `blocks`, which the pool lock guards.
     unsafe {
         (*lock).id = p.last_id;
-        (*lock).type_ = 0;
+        (*lock).type_ = LOCK_UNSECURED;
         (*lock).offset = null_mut();
     }
     lock
@@ -119,10 +130,10 @@ pub unsafe fn free_mem_lock(lock: *mut MemLock) {
     // SAFETY: caller contract.
     unsafe {
         (*lock).id = 0;
-        if (*lock).type_ == 1 {
+        if (*lock).type_ == LOCK_MEMNEW {
             p.memnew.remove(&(lock as usize));
         }
-        (*lock).type_ = 0;
+        (*lock).type_ = LOCK_UNSECURED;
         (*lock).offset = null_mut();
     }
     p.freed.push(lock);
@@ -163,9 +174,10 @@ pub unsafe fn memfree(blk: &mut MemBlock) -> i32 {
         return 307;
     }
     let lock = blk.lock_offset as *mut MemLock;
-    // SAFETY: caller contract; type 0 and 1 locks were created by new_mem_lock.
+    // SAFETY: caller contract. Unsecured and _MEMNEW locks belong to this block
+    // alone; image, scope and sound locks are shared and outlive it.
     unsafe {
-        if (*lock).type_ == 0 || (*lock).type_ == 1 {
+        if (*lock).type_ == LOCK_UNSECURED || (*lock).type_ == LOCK_MEMNEW {
             free_mem_lock(lock);
         }
     }
@@ -265,7 +277,7 @@ pub fn memnew(bytes: isize, new_error: bool) -> (MemBlock, i32) {
     b.size = bytes;
     // SAFETY: fresh lock from the pool.
     unsafe {
-        (*lock).type_ = 1;
+        (*lock).type_ = LOCK_MEMNEW;
         (*lock).offset = ptr.cast();
     }
     (b, 0)

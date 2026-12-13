@@ -15,4 +15,3 @@ path = "src/main.rs"
 qb-paint = { path = "../paint" }
 # HTTPS, checksums, the progress line and where this copy lives (shared with qbit)
 qb-net = { path = "../net" }
-serde_json = "1.0.157"

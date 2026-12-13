@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- In an untrusted workspace, Run, debugging and installing packages wait until
+  you trust the workspace: they execute its code. A `launch.json` there could
+  also pick the compiler the debugger starts.
+- Compile and Run of the same file no longer start two compilers that write the
+  same program; a second one waits for nothing and does not start.
+- A compile clears only the problems of its own file: compiling another file
+  no longer empties the Problems panel of the first.
+- A language server that fails to start is cleaned up, so restarting it does not
+  leave a second one behind.
+
 ## 1.1.1
 
 - When the compiler says a module is in a package that is not installed, the

@@ -25,7 +25,7 @@ pub struct Output {
 }
 
 /// The `qb` that compiles: `--qb`, next to this tool, in a checkout above it, on the PATH.
-pub fn find_qb(explicit: Option<&Path>, exe_dir: Option<&Path>, cwd: Option<&Path>) -> Result<PathBuf, String> {
+pub fn find_qb(explicit: Option<&Path>, exe_dir: Option<&Path>) -> Result<PathBuf, String> {
     let name = if cfg!(windows) { "qb.exe" } else { "qb" };
     if let Some(p) = explicit {
         return if p.is_file() { Ok(p.to_path_buf()) } else { Err(format!("--qb {}: no such file", p.display())) };
@@ -47,13 +47,9 @@ pub fn find_qb(explicit: Option<&Path>, exe_dir: Option<&Path>, cwd: Option<&Pat
             }
         }
     }
-    if let Some(dir) = cwd {
-        let c = dir.join(name);
-        if c.is_file() {
-            return Ok(c);
-        }
-    }
-    Err(format!("{name} was not found next to qb-web-pack or on the PATH"))
+    // not the current folder: a project being packed may ship its own qb, which would
+    // then run with the user's rights (pass --qb to use one there on purpose)
+    Err(format!("{name} was not found next to qb-web-pack or on the PATH (or give --qb)"))
 }
 
 /// Compiles `source` to QIR text with `qb --emit-ir`.
@@ -118,7 +114,7 @@ pub fn run(o: &Options, search: &Search) -> Result<Output, String> {
     if search.explicit.is_none() {
         search.explicit = o.runtime.clone();
     }
-    let qb = find_qb(o.qb.as_deref(), search.exe_dir.as_deref(), search.cwd.as_deref())?;
+    let qb = find_qb(o.qb.as_deref(), search.exe_dir.as_deref())?;
     search.qb_dir = qb.parent().map(Path::to_path_buf);
     let rt: Runtime = runtime::locate(&search)?;
 
@@ -277,8 +273,8 @@ mod tests {
         let name = if cfg!(windows) { "qb.exe" } else { "qb" };
         fs::create_dir_all(t.path().join("target/release")).unwrap();
         fs::write(t.path().join(name), "").unwrap();
-        let found = find_qb(None, Some(&t.path().join("target/release")), None).unwrap();
+        let found = find_qb(None, Some(&t.path().join("target/release"))).unwrap();
         assert_eq!(found, t.path().join(name));
-        assert!(find_qb(Some(&t.path().join("nope")), None, None).is_err());
+        assert!(find_qb(Some(&t.path().join("nope")), None).is_err());
     }
 }

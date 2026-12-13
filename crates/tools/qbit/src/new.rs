@@ -37,6 +37,7 @@ fn libs_section(lib: &str) -> String {
         ("linux-x64", format!("libqb_{lib}.so")),
         ("linux-arm64", format!("libqb_{lib}.so")),
         ("macos-arm64", format!("libqb_{lib}.dylib")),
+        ("macos-x64", format!("libqb_{lib}.dylib")),
     ] {
         s += &format!("{plat} = [\"lib/{plat}/{file}\"]\n");
     }
@@ -56,7 +57,7 @@ pub fn scaffold(dir: &Path, name: &str, native: bool, qbnex: &str) -> Result<Vec
     let description = format!("What the {name} package does, in one line");
     let try_it = if native {
         format!(
-            "Build the native library for this computer, put it where `package.toml` says, then install\nthe package from this folder and run the example:\n\n```\ncargo build --release\n# Windows: copy target\\release\\qb_{lib}.dll lib\\windows-x64\\\n# Linux:   cp target/release/libqb_{lib}.so lib/linux-x64/\n# macOS:   cp target/release/libqb_{lib}.dylib lib/macos-arm64/\nqbit install .\nqb run examples/hello.bas\n```"
+            "Build the native library for this computer, put it where `package.toml` says, then install\nthe package from this folder and run the example:\n\n```\ncargo build --release\n# Windows: copy target\\release\\qb_{lib}.dll lib\\windows-x64\\\n# Linux:   cp target/release/libqb_{lib}.so lib/linux-x64/\n# macOS:   cp target/release/libqb_{lib}.dylib lib/macos-arm64/   (Intel: lib/macos-x64/)\nqbit install .\nqb run examples/hello.bas\n```"
         )
     } else {
         "Install the package from this folder and run the example:\n\n```\nqbit install .\nqb run examples/hello.bas\n```".to_string()
@@ -143,7 +144,7 @@ mod tests {
         let d = temp("native");
         scaffold(&d, "fast-math", true, ">=2.0.0").unwrap();
         let m = Manifest::read(&d).unwrap();
-        assert_eq!(m.libs.keys().collect::<Vec<_>>(), ["linux-arm64", "linux-x64", "macos-arm64", "windows-x64"]);
+        assert_eq!(m.libs.keys().collect::<Vec<_>>(), ["linux-arm64", "linux-x64", "macos-arm64", "macos-x64", "windows-x64"]);
         assert_eq!(m.libs["linux-x64"], vec!["lib/linux-x64/libqb_fast_math.so".to_string()]);
         let cargo = std::fs::read_to_string(d.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("name = \"qb_fast_math\""));

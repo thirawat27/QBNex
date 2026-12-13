@@ -13,6 +13,14 @@
 //! 2. two arguments of the same call share storage (`CALL p(x, x)`, `a(i)`
 //!    and `a(j)`, `a(i)` and `a()`), and the callee writes one of them.
 //!
+//! A string is not copied but moved into the callee (a copy would cost its
+//! length on every call), so the argument is empty while the call runs. For a
+//! string parameter, reaching the same storage another way is therefore
+//! visible even when nobody writes: reading the SHARED variable gives `""`,
+//! and the second of two aliased arguments receives `""` (and its write-back
+//! empties the variable). String parameters become references on any such
+//! aliasing, written or not.
+//!
 //! Such a parameter becomes a reference ([`crate::bytecode::Slot::R`]): its
 //! loads and stores go to the argument's storage. Whole arrays are always
 //! shared with the callee (`Vm::call`), and ON ERROR / event handlers and
@@ -208,8 +216,12 @@ pub(crate) fn reference_params(src: &ir::Module, order: &[usize]) -> HashSet<(us
             if p.array || !matches!(p.kind, VarKind::Param { byref: true }) {
                 continue;
             }
-            // 1. the callee reaches the argument by its module-level name
-            let named = alias[f][j].iter().any(|&g| g < n_module && info.touch.get(g) && (info.pwritten[j] || info.written.get(g)));
+            // 1. the callee reaches the argument by its module-level name (a moved
+            // string is seen as empty even when only read)
+            let moved = is_string(p);
+            let named = alias[f][j]
+                .iter()
+                .any(|&g| g < n_module && info.touch.get(g) && (moved || info.pwritten[j] || info.written.get(g)));
             if named {
                 out.insert((f, j));
             }
@@ -220,7 +232,10 @@ pub(crate) fn reference_params(src: &ir::Module, order: &[usize]) -> HashSet<(us
         for s in &info.sites {
             let keys: Vec<HashSet<u32>> = s.args.iter().map(|a| a.map(|r| keys_of(&alias, c, r)).unwrap_or_default()).collect();
             let cp = &src.funcs[order[s.callee]].params;
-            let written = |j: usize| infos[s.callee].pwritten.get(j).copied().unwrap_or(false);
+            // a moved string matters as much as a write: the other argument gets ""
+            let written = |j: usize| {
+                infos[s.callee].pwritten.get(j).copied().unwrap_or(false) || cp.get(j).is_some_and(is_string)
+            };
             for i in 0..keys.len() {
                 for j in i + 1..keys.len() {
                     if keys[i].is_disjoint(&keys[j]) || !(written(i) || written(j)) {
@@ -236,6 +251,12 @@ pub(crate) fn reference_params(src: &ir::Module, order: &[usize]) -> HashSet<(us
         }
     }
     out
+}
+
+/// A scalar string parameter (variable-length or `STRING * n`), which a call
+/// moves into the callee instead of copying.
+fn is_string(p: &ir::VarDecl) -> bool {
+    !p.array && p.ty.reg_ty() == Some(ir::Ty::Str)
 }
 
 /// Storage a variable of function `c` stands for.

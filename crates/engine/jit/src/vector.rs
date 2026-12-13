@@ -1940,10 +1940,14 @@ impl Emit {
                         let nv = self.eval(g, p, n, false);
                         let room = g.b.ins().isub(size, nv);
                         let (a, z) = (self.eval(g, p, o, false), self.eval(g, p, o, true));
-                        let d = g.b.ins().isub(a, start);
+                        // the offset may fall from turn to turn (a loop "in order"
+                        // takes any linear offset): the lowest and the highest of the
+                        // two ends are checked, not the first and the last turn
+                        let (lo, hi) = (g.b.ins().smin(a, z), g.b.ins().smax(a, z));
+                        let d = g.b.ins().isub(lo, start);
                         let ok = g.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, d, 0);
                         self.need(g, ok);
-                        let d = g.b.ins().isub(z, start);
+                        let d = g.b.ins().isub(hi, start);
                         let ok = g.b.ins().icmp(IntCC::SignedLessThanOrEqual, d, room);
                         self.need(g, ok);
                         // (as many bytes as are read or written)

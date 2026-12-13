@@ -150,9 +150,19 @@ fn push(cmd: Cmd) {
     wake();
 }
 
+/// A wake-up is on its way to the event loop. A drawing loop presents tens of
+/// thousands of frames a second; one message wakes the loop for all of them, so
+/// the window thread is not flooded and input stays responsive.
+static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+
 fn wake() {
-    if let Some(p) = lock(&PROXY).as_ref() {
-        let _ = p.send_event(());
+    if WAKE_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let sent = lock(&PROXY).as_ref().is_some_and(|p| p.send_event(()).is_ok());
+    if !sent {
+        // no event loop (yet, or any more): the next wake must try again
+        WAKE_PENDING.store(false, Ordering::Release);
     }
 }
 
@@ -449,6 +459,9 @@ impl App {
     }
 
     fn run_cmds(&mut self, el: &ActiveEventLoop) {
+        // cleared before reading the commands and the frame: anything handed over
+        // after this point sends a new wake-up, so none is lost
+        WAKE_PENDING.store(false, Ordering::Release);
         let cmds: Vec<Cmd> = std::mem::take(&mut *lock(&CMDS));
         for c in cmds {
             match c {
@@ -579,29 +592,33 @@ impl App {
                 // the program thread waits for FRAME to hand over its next
                 // picture: it is held for the upload only, not while the
                 // surface gives a frame or presents it
-                let Some(target) = p.acquire(nw.get(), nh.get()) else { return };
-                {
-                    let frame = lock(&FRAME);
-                    let l = raster::layout(
-                        frame.w as i32,
-                        frame.h as i32,
-                        size.width as i32,
-                        size.height as i32,
-                        shown_full_screen(frame.full_screen, resizable),
-                        frame.fullscreen_smooth,
-                        frame.resize_auto,
-                    );
-                    SHOWN.store(frame.serial, Ordering::SeqCst);
-                    let list = frame.list.clone();
-                    if let Some(list) = list {
-                        drop(frame);
-                        p.draw_list(&target, &list, &l);
-                    } else {
-                        p.draw(&target, &frame.px, frame.w, frame.h, &l);
+                // a lost device gives no frame at all, so the failure check below
+                // must run whether or not there was one
+                if let Some(target) = p.acquire(nw.get(), nh.get()) {
+                    {
+                        let frame = lock(&FRAME);
+                        let l = raster::layout(
+                            frame.w as i32,
+                            frame.h as i32,
+                            size.width as i32,
+                            size.height as i32,
+                            shown_full_screen(frame.full_screen, resizable),
+                            frame.fullscreen_smooth,
+                            frame.resize_auto,
+                        );
+                        SHOWN.store(frame.serial, Ordering::SeqCst);
+                        let list = frame.list.clone();
+                        if let Some(list) = list {
+                            drop(frame);
+                            p.draw_list(&target, &list, &l);
+                        } else {
+                            p.draw(&target, &frame.px, frame.w, frame.h, &l);
+                        }
                     }
+                    p.present(target);
                 }
-                p.present(target);
-                // a device error (driver, out of memory): the window goes on with softbuffer
+                // a device error (driver reset, out of memory, GPU removed): the
+                // window goes on with softbuffer
                 if p.failed() {
                     eprintln!("qb-runtime: GPU presenter failed; using the software presenter");
                     if let Some(s) = soft_presenter(&win.window) {
@@ -619,20 +636,26 @@ impl App {
         let Ok(mut buffer) = surface.buffer_mut() else {
             return;
         };
-        let mut frame = lock(&FRAME);
-        // handed over while there still was a GPU
-        if let Some(list) = frame.list.take() {
-            frame.px = list.pixels();
-        }
-        let l = raster::layout(
-            frame.w as i32,
-            frame.h as i32,
-            size.width as i32,
-            size.height as i32,
-            shown_full_screen(frame.full_screen, resizable),
-            frame.fullscreen_smooth,
-            frame.resize_auto,
-        );
+        // The picture is taken out of FRAME for the scaling, which takes milliseconds
+        // on a large window: the program thread hands over its next frame meanwhile
+        // instead of waiting for the lock.
+        let (px, fw, fh, serial, l) = {
+            let mut frame = lock(&FRAME);
+            // handed over while there still was a GPU
+            if let Some(list) = frame.list.take() {
+                frame.px = list.pixels();
+            }
+            let l = raster::layout(
+                frame.w as i32,
+                frame.h as i32,
+                size.width as i32,
+                size.height as i32,
+                shown_full_screen(frame.full_screen, resizable),
+                frame.fullscreen_smooth,
+                frame.resize_auto,
+            );
+            (std::mem::take(&mut frame.px), frame.w, frame.h, frame.serial, l)
+        };
         #[cfg(feature = "gpu")]
         let start = std::time::Instant::now();
         raster::scale_to_window(
@@ -641,21 +664,23 @@ impl App {
                 w: size.width as usize,
                 h: size.height as usize,
             },
-            Source {
-                px: &frame.px,
-                w: frame.w,
-                h: frame.h,
-            },
+            Source { px: &px, w: fw, h: fh },
             &l,
         );
         #[cfg(feature = "gpu")]
         {
             // (a picture of the window's size is only copied, which the GPU would not save)
-            let slow = (frame.w as u32, frame.h as u32) != (size.width, size.height) && start.elapsed() > SLOW_SCALE;
+            let slow = (fw as u32, fh as u32) != (size.width, size.height) && start.elapsed() > SLOW_SCALE;
             win.slow_frames = if slow { win.slow_frames + 1 } else { 0 };
         }
-        SHOWN.store(frame.serial, Ordering::SeqCst);
-        drop(frame);
+        {
+            // back, unless a newer frame came while it was scaled (that one is drawn next)
+            let mut frame = lock(&FRAME);
+            if frame.serial == serial && frame.px.is_empty() {
+                frame.px = px;
+            }
+        }
+        SHOWN.store(serial, Ordering::SeqCst);
         let _ = buffer.present();
     }
 }

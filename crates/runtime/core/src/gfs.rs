@@ -148,6 +148,16 @@ pub fn flush_pending() {
     }
 }
 
+/// At the end of the program: gives every file's written bytes to the system and
+/// returns the first write error (GFS code, 0 for none) a file still open holds,
+/// so the runner can say that a file is incomplete instead of ending quietly.
+pub fn flush_at_end() -> i32 {
+    let mut t = table();
+    DIRTY.store(false, std::sync::atomic::Ordering::Release);
+    t.flush_all();
+    t.slots.iter_mut().map(|s| std::mem::take(&mut s.wb_err)).find(|&e| e != 0).unwrap_or(0)
+}
+
 /// Writes the files' pending bytes from a panic hook (the builds abort on panic,
 /// so nothing is dropped): without waiting, since the panic may have happened
 /// while the table was locked.

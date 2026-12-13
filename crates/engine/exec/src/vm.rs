@@ -1162,7 +1162,7 @@ impl<'m, 'o> Vm<'m, 'o> {
             }
         };
         // files the program left open have all their bytes before anything waits or ends
-        qb_runtime::gfs::flush_pending();
+        crate::rt::builtins::report_unwritten(qb_runtime::fileio::gfs_error(qb_runtime::gfs::flush_at_end()));
         self.write_profile();
         if std::env::var_os("QB_JIT_STATS").is_some() {
             // tiering report for benchmarks (scripts/bench/corpus_perf.ps1)
@@ -2118,8 +2118,15 @@ impl<'m, 'o> Vm<'m, 'o> {
 
     /// Writes the BYREF copies of frames `lo..hi` to their arguments (`out`,
     /// innermost first) or reads them back (outermost first).
+    ///
+    /// Strings are moved both ways, as at a call: the suspended procedures cannot
+    /// read their copies while the handler runs, and copying made every event or
+    /// error under a deep recursion cost the length of every BYREF string twice.
+    /// The debugger shows the main module's variables during a call, so with it
+    /// they are copied, as `bind_ref` does.
     fn sync_frames(&mut self, lo: usize, hi: usize, out: bool) {
         let m = self.m;
+        let moved = !cfg!(feature = "debug");
         let hi = hi.min(self.frames.len());
         for k in lo..hi {
             let fr = self.frames[if out { hi - 1 - (k - lo) } else { k }];
@@ -2133,7 +2140,9 @@ impl<'m, 'o> Vm<'m, 'o> {
                         let _ = self.place_put(p, cx, PVal::N(self.nums[fr.nb + r as usize]));
                     }
                     (Slot::S(r), true) => {
-                        let _ = self.place_put(p, cx, PVal::S(self.strs[fr.sb + r as usize].clone()));
+                        let s = &mut self.strs[fr.sb + r as usize];
+                        let v = if moved { std::mem::take(s) } else { s.clone() };
+                        let _ = self.place_put(p, cx, PVal::S(v));
                     }
                     (Slot::N(r), false) => {
                         if let Ok(PVal::N(x)) = self.place_take(p, cx, false) {
@@ -2141,7 +2150,7 @@ impl<'m, 'o> Vm<'m, 'o> {
                         }
                     }
                     (Slot::S(r), false) => {
-                        if let Ok(PVal::S(s)) = self.place_take(p, cx, false) {
+                        if let Ok(PVal::S(s)) = self.place_take(p, cx, moved) {
                             self.strs[fr.sb + r as usize] = s;
                         }
                     }
@@ -2521,6 +2530,9 @@ impl<'m, 'o> Vm<'m, 'o> {
         while self.gosub.last().is_some_and(|g| g.depth > 1) {
             self.gosub.pop();
         }
+        // as RET does: the TRY bodies of the procedures left end with them, or the next
+        // TRY of the main module would take back a dead procedure's handler
+        self.try_unwind(1);
         self.set_view(0);
     }
 

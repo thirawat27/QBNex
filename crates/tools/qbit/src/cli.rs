@@ -532,9 +532,19 @@ fn self_cmd(o: &Opts, help: &str) -> ExitCode {
                 return Ok(0);
             }
             let (expected, signed) = selfup::expected_sum(&web, &found)?;
+            // This qbit comes from after signing began, so any newer qbit is signed too: an
+            // unsigned one is taken only when asked for by --version (an old release on
+            // purpose). Otherwise a release with an old tag could bring in any program.
+            if !signed && wanted.is_none() {
+                return Err(Failure::Error(format!(
+                    "the checksum list of qbit {} ({}) is not signed; an update must be signed by the QBNex release key. Nothing was changed",
+                    found.version, found.tag
+                )));
+            }
             if signed {
                 println!("{}", c(GOOD, "The checksum list is signed by the QBNex release key"));
-            } else if let Some(v) = qb_net::version::parse_tag(&found.tag) {
+            } else {
+                let v = qb_net::version::parse_tag(found.tag.strip_prefix("qbit-").unwrap_or(&found.tag)).unwrap_or_else(|| found.version.clone());
                 println!("{}", c(WARN, format!("Note: {}", qb_net::sign::unsigned_note(&v))));
             }
             if !confirm(o.yes, &format!("Replace {} (qbit {own}) with qbit {}?", exe.display(), found.version), false)? {

@@ -1883,6 +1883,17 @@ pub(crate) fn idle_frame(rt: &mut RtState<'_>) {
     }
 }
 
+/// Says on stderr that the program ended with a file whose last bytes could not be
+/// written (QBasic error `err`, 0 for none): there is no program left to raise it in.
+pub(crate) fn report_unwritten(err: i32) {
+    if err != 0 {
+        eprintln!(
+            "qb: a file the program left open could not be written completely: {} (error {err})",
+            qb_runtime::error::human_error(err)
+        );
+    }
+}
+
 /// The window was closed while the program waits: end it (`end_program`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn close_exit(rt: &mut RtState<'_>) -> ! {
@@ -1892,7 +1903,7 @@ pub(crate) fn close_exit(rt: &mut RtState<'_>) -> ! {
     rt.lprint.eject();
     super::dosx::chain_cleanup(&mut rt.dos);
     rt.display.capture(qb_runtime::gfx::capture::KIND_END);
-    qb_runtime::fileio::close_all();
+    report_unwritten(qb_runtime::fileio::close_all());
     // zip archives the program left open are written out: exit runs no destructors
     qb_ext::ffi::finish_open_zips();
     std::process::exit(0)

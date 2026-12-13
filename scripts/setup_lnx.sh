@@ -14,6 +14,10 @@
 # QBNEX_STAGE1_ARGS, QBNEX_SKIP_SELFHOST=1, QBNEX_KEEP_STAGE0=1, QBNEX_GPU=0 (runner without the GPU feature),
 # QBNEX_PACK=0 (no packed runners: every program carries a copy of qb-exec),
 # QBNEX_SKIP_PACKAGES=1 (do not install the packages mlkit and dataframe; qbit is built either way).
+# On macOS, QBNEX_RUST_TARGET=x86_64-apple-darwin builds for Intel Macs and
+# QBNEX_RUST_TARGET=universal2-apple-darwin builds one executable for both Apple Silicon and
+# Intel (each part built with cargo, then joined with lipo). Programs that qb builds then
+# carry the same runner, so they run on either kind of Mac.
 
 set -eu
 
@@ -26,6 +30,42 @@ case "$(uname -s)" in
   Darwin) OSDIR=macos ;;
   *) OSDIR=linux ;;
 esac
+
+UNIVERSAL=universal2-apple-darwin
+TARGET=""
+TARGETS=""
+if command -v cargo >/dev/null 2>&1; then
+  TARGET="${QBNEX_RUST_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
+  if [ "$TARGET" = "$UNIVERSAL" ]; then
+    [ "$OSDIR" = macos ] || { echo "Error: $UNIVERSAL builds on macOS only (it needs lipo)."; exit 1; }
+    TARGETS="aarch64-apple-darwin x86_64-apple-darwin"
+  else
+    TARGETS="$TARGET"
+  fi
+  if command -v rustup >/dev/null 2>&1; then
+    for _t in $TARGETS; do rustup target add "$_t" >/dev/null 2>&1 || true; done
+  fi
+fi
+
+# cargo_build <cargo arguments>: builds them for every target of $TARGETS.
+cargo_build() {
+  for _t in $TARGETS; do
+    cargo build --release --locked "$@" --target "$_t" --target-dir target
+  done
+}
+
+# joined <binary>: the path of a binary cargo_build made, for $TARGET. For the universal
+# target the parts of each processor are joined into one file first.
+joined() {
+  _b=$1
+  if [ "$TARGET" = "$UNIVERSAL" ]; then
+    mkdir -p "target/$UNIVERSAL/release"
+    set --
+    for _t in $TARGETS; do set -- "$@" "target/$_t/release/$_b"; done
+    lipo -create "$@" -output "target/$UNIVERSAL/release/$_b" >&2 || exit 1
+  fi
+  echo "target/$TARGET/release/$_b"
+}
 
 BOOTSTRAP="${QBNEX_BOOTSTRAP:-bootstrap/qbnex.qir}"
 PACK="${QBNEX_QIR_PACK:-ir}"
@@ -41,28 +81,27 @@ else
     echo "Error: cargo was not found. Install Rust from https://rustup.rs and run this script again."
     exit 1
   fi
-  TARGET="${QBNEX_RUST_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
   echo "Building the QIR runner 'qb-exec' for $TARGET"
-  if command -v rustup >/dev/null 2>&1; then rustup target add "$TARGET" >/dev/null 2>&1 || true; fi
   # The runner draws 3D on the GPU (wgpu: Vulkan or Metal, loaded at run time); without a
   # usable adapter it falls back to software. QBNEX_GPU=0 builds it without.
   if [ "${QBNEX_GPU:-1}" = "0" ]; then
-    cargo build --release --locked -p qb-exec --target "$TARGET" --target-dir target
+    cargo_build -p qb-exec
   else
-    cargo build --release --locked -p qb-exec --features gpu --target "$TARGET" --target-dir target
+    cargo_build -p qb-exec --features gpu
   fi
-  cp "target/$TARGET/release/qb-exec" "$RUNNER"
+  cp "$(joined qb-exec)" "$RUNNER"
   if [ "${QBNEX_PACK:-1}" != "0" ]; then
     echo "Packing the runner behind the launcher 'qb-stub'"
-    cargo build --release --locked -p qb-stub --target "$TARGET" --target-dir target
-    PACKER="target/$TARGET/release/qb-pack"
-    STUB="target/$TARGET/release/qb-stub"
+    cargo_build -p qb-stub
+    # (joined for the universal target too: it then runs on the Mac that builds)
+    PACKER="$(joined qb-pack)"
+    STUB="$(joined qb-stub)"
     "$PACKER" "$RUNNER" --stub "$STUB" -o "crates/engine/exec/bin/$OSDIR/qb-exec.pack"
     # with QBNEX_GPU=0 the runner already has no GPU feature
     if [ "${QBNEX_GPU:-1}" != "0" ]; then
       echo "Building the runner without the GPU feature for console programs"
-      cargo build --release --locked -p qb-exec --target "$TARGET" --target-dir target
-      "$PACKER" "target/$TARGET/release/qb-exec" --stub "$STUB" -o "crates/engine/exec/bin/$OSDIR/qb-exec-lite.pack"
+      cargo_build -p qb-exec
+      "$PACKER" "$(joined qb-exec)" --stub "$STUB" -o "crates/engine/exec/bin/$OSDIR/qb-exec-lite.pack"
     fi
   fi
 fi
@@ -119,9 +158,9 @@ rm -rf "$SMOKE"
 # without internet gets a note). QBNEX_SKIP_PACKAGES=1 or QBNEX_CI=1 skips the install.
 if command -v cargo >/dev/null 2>&1; then
   echo "Building the package manager 'qbit'"
-  cargo build --release --locked -p qb-qbit --target-dir target
+  cargo_build -p qb-qbit
   rm -f ./qbit
-  cp target/release/qbit ./qbit
+  cp "$(joined qbit)" ./qbit
   if [ "${QBNEX_SKIP_PACKAGES:-}" != "1" ] && [ "${QBNEX_CI:-}" != "1" ]; then
     if ! ./qbit install mlkit dataframe --quiet; then
       echo "Note: the packages mlkit and dataframe were not installed; run 'qbit install mlkit dataframe' later."

@@ -201,7 +201,8 @@ cargo build --release -p qb-stub
 sh scripts/selfhost_fixpoint.sh   # gen2 == gen3 == bootstrap/qbnex.qir
 ```
 
-Setup variables: `QBNEX_QB_EXEC` (use a prebuilt `qb-exec`), `QBNEX_RUST_TARGET`,
+Setup variables: `QBNEX_QB_EXEC` (use a prebuilt `qb-exec`), `QBNEX_RUST_TARGET` (on macOS
+`x86_64-apple-darwin` for Intel, or `universal2-apple-darwin` for both processors in one file),
 `QBNEX_BOOTSTRAP` (another bootstrap QIR), `QBNEX_QIR_PACK=ir|native`, `QBNEX_STAGE1_ARGS`
 (extra switches for the stage-0 compile), `QBNEX_SKIP_SELFHOST=1` (stop at `qb-stage0`),
 `QBNEX_KEEP_STAGE0=1`, `QBNEX_GPU=0` (runner without the GPU feature), `QBNEX_PACK=0` (no

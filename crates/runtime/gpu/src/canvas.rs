@@ -98,9 +98,16 @@ fn fs(o: Out) -> @location(0) vec4<f32> {
 /// A texture no picture used for this many pictures goes.
 const KEEP: u64 = 240;
 
+/// Most graphics memory the kept textures may hold. An image redrawn by the
+/// processor every frame gets a new id each time; kept for `KEEP` pictures, a
+/// full-screen one would fill gigabytes. Past this, the textures the last picture
+/// did not use go first, the oldest first.
+const KEEP_BYTES: u64 = 256 << 20;
+
 struct Kept {
     group: wgpu::BindGroup,
     used: u64,
+    bytes: u64,
 }
 
 struct Picture {
@@ -144,6 +151,40 @@ fn upload(gpu: &Gpu, t: Texels) -> wgpu::TextureView {
         size,
     );
     texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Drops kept textures, oldest first, until they hold at most `budget` bytes;
+/// those picture `now` used stay whatever they take.
+fn trim_kept<V: KeptSize>(kept: &mut HashMap<u64, V>, now: u64, budget: u64) {
+    let mut total: u64 = kept.values().map(KeptSize::bytes).sum();
+    if total <= budget {
+        return;
+    }
+    let mut old: Vec<(u64, u64, u64)> = kept.iter().filter(|(_, k)| k.used() < now).map(|(&id, k)| (k.used(), id, k.bytes())).collect();
+    old.sort_unstable();
+    for (_, id, bytes) in old {
+        if total <= budget {
+            break;
+        }
+        kept.remove(&id);
+        total -= bytes;
+    }
+}
+
+/// What [`trim_kept`] needs of a kept texture (a trait, so it can be tested
+/// without a GPU).
+trait KeptSize {
+    fn used(&self) -> u64;
+    fn bytes(&self) -> u64;
+}
+
+impl KeptSize for Kept {
+    fn used(&self) -> u64 {
+        self.used
+    }
+    fn bytes(&self) -> u64 {
+        self.bytes
+    }
 }
 
 fn quad_buffer(gpu: &Gpu, n: usize) -> wgpu::Buffer {
@@ -255,7 +296,7 @@ impl Canvas {
             let now = self.count;
             self.kept
                 .entry(t.id)
-                .or_insert_with(|| Kept { group: image_group(gpu, &self.layout, t), used: now })
+                .or_insert_with(|| Kept { group: image_group(gpu, &self.layout, t), used: now, bytes: u64::from(t.w) * u64::from(t.h) * 4 })
                 .used = now;
         }
         let view = &self.picture.as_ref().expect("made above").view;
@@ -286,6 +327,7 @@ impl Canvas {
         gpu.queue.submit([enc.finish()]);
         let now = self.count;
         self.kept.retain(|_, k| now - k.used < KEEP);
+        trim_kept(&mut self.kept, now, KEEP_BYTES);
         view
     }
 
@@ -304,4 +346,34 @@ fn image_group(gpu: &Gpu, layout: &wgpu::BindGroupLayout, t: Texels) -> wgpu::Bi
         layout,
         entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct K(u64, u64);
+    impl KeptSize for K {
+        fn used(&self) -> u64 {
+            self.0
+        }
+        fn bytes(&self) -> u64 {
+            self.1
+        }
+    }
+
+    /// Over the budget the oldest textures go first, and those the last picture
+    /// used stay even when they alone are over it.
+    #[test]
+    fn kept_textures_stay_within_the_budget() {
+        let mut kept: HashMap<u64, K> = HashMap::from([(1, K(5, 40)), (2, K(7, 40)), (3, K(9, 40)), (4, K(10, 40))]);
+        trim_kept(&mut kept, 10, 100);
+        let mut left: Vec<u64> = kept.keys().copied().collect();
+        left.sort_unstable();
+        assert_eq!(left, [3, 4]);
+        let mut big: HashMap<u64, K> = HashMap::from([(1, K(10, 500)), (2, K(3, 1))]);
+        trim_kept(&mut big, 10, 100);
+        assert_eq!(big.len(), 1);
+        assert!(big.contains_key(&1));
+    }
 }

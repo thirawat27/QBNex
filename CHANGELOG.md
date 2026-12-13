@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Macs with an Intel processor: each release now has `qbnex_v<version>_osx-x64.tar.gz` and `qbnex_v<version>_osx-x64-setup`, built and tested on an Intel Mac. `qb update` on an Intel Mac takes those, and `qbit self update` takes `qbit-<version>-macos-x64.zip`.
+- A universal macOS build, `qbnex_v<version>_osx-universal.tar.gz` and `qbnex_v<version>_osx-universal-setup`: every executable holds both the Apple Silicon and the Intel code, and so does every program it builds, so one program file runs on any Mac. Build one yourself with `QBNEX_RUST_TARGET=universal2-apple-darwin sh scripts/setup_osx.command`; `QBNEX_RUST_TARGET=x86_64-apple-darwin` builds for Intel Macs only.
+- `qbit new --native` lists `macos-x64` among the platforms of a new package, and its release workflow builds the library on an Intel Mac too.
+
+### Fixed
+
+- A string passed to a `SUB` or `FUNCTION` keeps its text while the procedure runs. A procedure that read a `DIM SHARED` string it was also given (`show g$`) saw it empty, and `CALL p(x$, x$)` gave the second parameter `""` and emptied `x$` afterwards.
+- `_MEMFREE` of one `_MEM(variable)` block frees that block only. The `_MEM` blocks of every other variable stopped with error 308, and a later `_MEMNEW` could be freed by them.
+- After `WIDTH` gives a graphics page a new size, a `_MEMIMAGE` block of its old pixels is no longer valid (`_MEMEXISTS` 0, error 308) instead of writing into memory the page gave back.
+- A loop whose `_MEMPUT`/`_MEMGET` offset falls from turn to turn checks every turn against the block in native code too; it could write outside the block.
+- `CLOSE` reports a file whose last bytes could not be written (error 61 on a full disk, 75 when the drive is gone); the file was left short without an error. A program that ends with such a file open says so on stderr.
+- A window keeps drawing after the graphics driver resets or the GPU is removed: it goes on with the software presenter instead of keeping its last picture.
+- `TRY` blocks of procedures that `RESUME` with a label leaves end with them, so the main module's next `TRY` no longer takes back their error handler.
+- `FILES` works in folders whose path is longer than 4096 characters on Windows.
+- The language server and the debug adapter refuse a message without a `Content-Length` (or with two) instead of reading its body as headers.
+
+### Changed
+
+- A program that draws in a loop with `_DISPLAY` hands frames to its window faster: one wake-up of the window for all the frames that came while it was busy, instead of one message per frame.
+- A window drawn without the GPU no longer makes the program wait while it scales its picture to the window, and scales it faster: only the black bars are cleared, and a picture of the window's size is copied row by row.
+- A text screen with Thai, CJK or emoji characters is drawn with one look at its table of such characters per frame, instead of two for every cell.
+- `CLS` on the Windows console clears it directly, in a fraction of a millisecond, instead of starting `cmd /c cls` (tens of milliseconds each time). `CLS , color` sets the background on Windows too.
+- Hardware images keep at most 256 MB of graphics memory for images the processor drew: a software image put on a hardware screen every frame filled gigabytes.
+- An event or an error handler under a deep recursion no longer copies every string passed down to the procedures twice.
+- A streamed sound no longer allocates memory for each sample it plays.
+
+### Security
+
+- `qbit self update` installs only a qbit whose checksum list is signed by the QBNex release key. A release with an old tag could bring in an unsigned qbit. An old, unsigned qbit can still be installed on purpose with `--version`.
+- `qb web` no longer runs a `qb` found in the current folder; it uses the one next to it or on the PATH, or `--qb`.
+
 ## [2.3.3] - 2026-12-10
 
 ### Fixed

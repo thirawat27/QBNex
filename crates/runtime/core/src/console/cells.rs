@@ -220,11 +220,15 @@ pub fn present(image: i32) -> bool {
 }
 
 /// `qb_text_page_has_utf8_content`.
+/// (Tests: frames are drawn from [`contents`].)
+#[cfg(test)]
 pub fn has_content(image: i32) -> bool {
     with(|v| table(v, image).is_some_and(|t| t.cells.iter().any(|c| !c.is_empty())))
 }
 
 /// `qb_text_cell_span`: 2 (wide), 0 (second half of a wide cell) or 1.
+/// (Tests: frames are drawn from [`contents`].)
+#[cfg(test)]
 pub fn span(image: i32, cell: i32) -> i32 {
     with(|v| {
         let Some(t) = table(v, image) else { return 1 };
@@ -237,12 +241,30 @@ pub fn span(image: i32, cell: i32) -> i32 {
 }
 
 /// UTF-8 content of a cell (empty if none).
+/// (Tests: frames are drawn from [`contents`].)
+#[cfg(test)]
 pub fn content(image: i32, cell: i32) -> Vec<u8> {
     with(|v| {
         table(v, image)
             .and_then(|t| if cell < 0 { None } else { t.cells.get(cell as usize) })
             .cloned()
             .unwrap_or_default()
+    })
+}
+
+/// Every cell of `image` that has UTF-8 content, in order: `(cell, span, text)`, with
+/// `span` as [`span`] gives it (the second halves of wide characters, which have no
+/// content, are left out). One lock for the whole page: drawing a frame cell by cell
+/// with [`span`] and [`content`] took two locks and a copy for each of its cells.
+pub fn contents(image: i32) -> Vec<(usize, i32, Vec<u8>)> {
+    with(|v| {
+        let Some(t) = table(v, image) else { return Vec::new() };
+        t.cells
+            .iter()
+            .enumerate()
+            .filter(|(i, c)| !c.is_empty() && t.state[*i] != 3)
+            .map(|(i, c)| (i, if t.state[i] == 2 { 2 } else { 1 }, c.clone()))
+            .collect()
     })
 }
 
@@ -268,6 +290,8 @@ mod tests {
         assert_eq!(cell(im, 3).1, 3);
         assert_eq!(span(im, 2), 2);
         assert_eq!(span(im, 3), 0);
+        // the page at once: the wide cell with its span, not its second half
+        assert_eq!(contents(im), vec![(2, 2, "一".as_bytes().to_vec())]);
         // overwriting the second half clears the first
         store(im, 3, b'A' as u32, 1);
         assert_eq!(cell(im, 2), (vec![], 0));
@@ -280,6 +304,7 @@ mod tests {
         assert!(has_content(im));
         assert!(append(im, 1, 0x0E49, |_| 0));
         assert_eq!(content(im, 1), "ก้".as_bytes());
+        assert_eq!(contents(im), vec![(1, 1, "ก้".as_bytes().to_vec())]);
         // append to a plain cell starts from its raw byte
         assert!(append(im, 5, 0x0301, |_| b'e'));
         assert_eq!(content(im, 5), "e\u{301}".as_bytes());

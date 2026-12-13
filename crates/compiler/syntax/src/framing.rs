@@ -17,7 +17,8 @@ const MAX_HEADER_LINE: u64 = 4096;
 pub fn read_frame(r: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let invalid = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
     let mut len: Option<usize> = None;
-    loop {
+    let mut headers = false;
+    let len = loop {
         let mut line = String::new();
         if r.by_ref().take(MAX_HEADER_LINE).read_line(&mut line)? == 0 {
             return Ok(None);
@@ -27,19 +28,25 @@ pub fn read_frame(r: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
         }
         let line = line.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
-            if len.is_some() {
-                break;
+            match (len, headers) {
+                (Some(n), _) => break n,
+                // stray blank lines between messages
+                (None, false) => continue,
+                // the body would be read as headers and the next message lost with it
+                (None, true) => return Err(invalid("message without a Content-Length header".into())),
             }
-            continue;
         }
+        headers = true;
         if let Some((k, v)) = line.split_once(':')
             && k.trim().eq_ignore_ascii_case("Content-Length")
         {
+            if len.is_some() {
+                return Err(invalid("more than one Content-Length header".into()));
+            }
             let v = v.trim();
             len = Some(v.parse().map_err(|_| invalid(format!("bad Content-Length `{v}`")))?);
         }
-    }
-    let len = len.unwrap_or(0);
+    };
     // A client-supplied length is not trusted with an allocation.
     if len > MAX_MESSAGE {
         return Err(invalid(format!("message of {len} bytes is too large")));
@@ -58,6 +65,17 @@ mod tests {
         let mut r = io::Cursor::new(b"Content-Length: 2\r\n\r\n{}".to_vec());
         assert_eq!(read_frame(&mut r).unwrap(), Some(b"{}".to_vec()));
         assert_eq!(read_frame(&mut r).unwrap(), None);
+    }
+
+    #[test]
+    fn a_message_without_or_with_two_lengths_is_refused() {
+        let mut r = io::Cursor::new(b"Content-Type: x\r\n\r\n{}".to_vec());
+        assert!(read_frame(&mut r).unwrap_err().to_string().contains("without a Content-Length"));
+        let mut r = io::Cursor::new(b"Content-Length: 2\r\nContent-Length: 9\r\n\r\n{}".to_vec());
+        assert!(read_frame(&mut r).unwrap_err().to_string().contains("more than one"));
+        // blank lines between messages are still skipped
+        let mut r = io::Cursor::new(b"\r\n\r\nContent-Length: 2\r\n\r\n{}".to_vec());
+        assert_eq!(read_frame(&mut r).unwrap(), Some(b"{}".to_vec()));
     }
 
     #[test]

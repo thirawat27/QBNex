@@ -29,6 +29,7 @@ pub fn platform_suffix(os: &str, arch: &str) -> Option<&'static str> {
         ("linux", "x86_64") => Some("lnx"),
         ("linux", "aarch64") => Some("lnx-arm64"),
         ("macos", "aarch64") => Some("osx"),
+        ("macos", "x86_64") => Some("osx-x64"),
         _ => None,
     }
 }
@@ -94,6 +95,7 @@ mod tests {
         assert_eq!(platform_suffix("windows", "x86_64"), Some("win-x64"));
         assert_eq!(platform_suffix("linux", "x86_64"), Some("lnx"));
         assert_eq!(platform_suffix("macos", "aarch64"), Some("osx"));
+        assert_eq!(platform_suffix("macos", "x86_64"), Some("osx-x64"));
         assert_eq!(platform_suffix("linux", "aarch64"), Some("lnx-arm64"));
         assert_eq!(platform_suffix("windows", "aarch64"), None);
     }

@@ -2807,9 +2807,9 @@ dependencies = [
 
 [[package]]
 name = "nexaccess-atspi-adapter"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2deaec42a8d0b3309d5faac7653d958d05b385836e317eba65e56d7eee671e7e"
+checksum = "9b8602af071a3e7e77254867ed1148add23b72d1b0dc48444abec5a31ee6a0ac"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -2845,9 +2845,9 @@ dependencies = [
 
 [[package]]
 name = "nexaccess-unix"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2dc04ea416886fa744ab376b7e387700b4e7c26d096539b19df84b810c2842a0"
+checksum = "577a4b52e4d1ff0fda10746cb79cec262fa54d8e483f48fcb4e056de187c5b4b"
 dependencies = [
  "accesskit",
  "async-channel",
@@ -2862,9 +2862,9 @@ dependencies = [
 
 [[package]]
 name = "nexframe"
-version = "0.1.3"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa570f078d3dfcdb5d3056c8748193828fbefd60b55aa24939a958758fcbe926"
+checksum = "46e380c90dce18de5a71fdd50071c37ce72189469f4b71ee676cfb3ac5816470"
 dependencies = [
  "harfrust 0.16.2",
  "log",
@@ -4055,7 +4055,6 @@ version = "2.3.3"
 dependencies = [
  "qb-net",
  "qb-paint",
- "serde_json",
 ]
 
 [[package]]

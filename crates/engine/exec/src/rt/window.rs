@@ -540,16 +540,11 @@ pub(crate) fn compose(p: &ImgStruct, index: i32, fontwidth: &[i32], fontheight: 
     // characters code page 437 cannot show (Thai, CJK, emoji) are byte 0 in the
     // character plane and UTF-8 in the page's side table: drawn over their cells
     // with a system font
-    if index >= 0 && qb_runtime::console::cells::has_content(index) {
-        for k in 0..w * h {
-            let span = qb_runtime::console::cells::span(index, k as i32);
-            if span == 0 {
-                // the second half of a wide character: the first half draws it
-                continue;
-            }
-            let text = qb_runtime::console::cells::content(index, k as i32);
-            if text.is_empty() {
-                continue;
+    // (the second half of a wide character is not listed: the first half draws it)
+    if index >= 0 {
+        for (k, span, text) in qb_runtime::console::cells::contents(index) {
+            if k >= w * h {
+                break;
             }
             let col = cells[2 * k + 1];
             if blink && col & 128 != 0 && phase {

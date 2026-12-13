@@ -198,18 +198,30 @@ impl Pcm {
 /// Appends `samples` to `data` in `format` (the conversion of [`Pcm::from_f32`]).
 fn encode_samples(format: SampleFormat, samples: &[f32], data: &mut Vec<u8>) {
     for &s in samples {
-        let c = s.clamp(-1.0, 1.0);
-        match format {
-            SampleFormat::U8 => data.push(((c * 127.0).round() as i32 + 128).clamp(0, 255) as u8),
-            SampleFormat::S16 => data.extend_from_slice(&((c * 32767.0).round() as i16).to_le_bytes()),
-            SampleFormat::S24 => {
-                let v = (c as f64 * 8388607.0).round() as i32;
-                data.extend_from_slice(&v.to_le_bytes()[0..3]);
-            }
-            SampleFormat::S32 => data.extend_from_slice(&((c as f64 * 2147483647.0).round() as i32).to_le_bytes()),
-            SampleFormat::F32 => data.extend_from_slice(&s.to_le_bytes()),
-        }
+        let mut b = [0u8; 4];
+        let n = encode_one(format, s, &mut b);
+        data.extend_from_slice(&b[..n]);
     }
+}
+
+/// One sample in `format`, into `b`; returns the number of bytes it takes.
+fn encode_one(format: SampleFormat, s: f32, b: &mut [u8; 4]) -> usize {
+    let c = s.clamp(-1.0, 1.0);
+    let (bytes, n) = match format {
+        SampleFormat::U8 => ([((c * 127.0).round() as i32 + 128).clamp(0, 255) as u8, 0, 0, 0], 1),
+        SampleFormat::S16 => {
+            let [x, y] = ((c * 32767.0).round() as i16).to_le_bytes();
+            ([x, y, 0, 0], 2)
+        }
+        SampleFormat::S24 => {
+            let [x, y, z, _] = ((c as f64 * 8388607.0).round() as i32).to_le_bytes();
+            ([x, y, z, 0], 3)
+        }
+        SampleFormat::S32 => (((c as f64 * 2147483647.0).round() as i32).to_le_bytes(), 4),
+        SampleFormat::F32 => (s.to_le_bytes(), 4),
+    };
+    *b = bytes;
+    n
 }
 
 /// Sample `index` of interleaved `format` data, as f32 in -1..1.
@@ -233,9 +245,10 @@ pub(crate) fn stored(format: SampleFormat, s: f32) -> f32 {
     if format == SampleFormat::F32 {
         return s;
     }
-    let mut b = Vec::with_capacity(4);
-    encode_samples(format, &[s], &mut b);
-    sample_at(format, &b, 0)
+    // on the stack: a streamed sound calls this for every sample it plays
+    let mut b = [0u8; 4];
+    let n = encode_one(format, s, &mut b);
+    sample_at(format, &b[..n], 0)
 }
 
 /// Appends the samples of interleaved `format` bytes to `out` as f32.

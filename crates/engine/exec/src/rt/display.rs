@@ -186,10 +186,8 @@ impl Display {
             if i as i32 >= reg::nimg || (*im(i)).valid == 0 {
                 return;
             }
-            if (*im(i)).lock_id != 0 {
-                qb_runtime::mem::free_mem_lock((*im(i)).lock_offset as *mut qb_runtime::mem::MemLock);
-            }
         }
+        // (qb_img_free ends the image's _MEMIMAGE lock with its pixels)
         console::cells::release(i as i32);
         for p in self.page.iter_mut() {
             if *p == i as i32 {
@@ -1668,8 +1666,6 @@ impl Host for VmHost<'_> {
 pub(crate) fn memimage(vm: &mut dyn VmIface<'_>, handle: i32, given: bool) -> R<qb_runtime::mem::MemBlock> {
     /// `mem_block.type` of image pixels: integer + unsigned + pixel.
     const PIXEL_TYPE: isize = 128 + 1024 + 2048;
-    /// `mem_lock.type` of an image.
-    const LOCK_IMAGE: i32 = 2;
     let rt = vm.rt();
     let cmem = rt.cmem.as_mut_ptr();
     let (console_on, console_only) = (rt.console_on, rt.console_only);
@@ -1687,7 +1683,7 @@ pub(crate) fn memimage(vm: &mut dyn VmIface<'_>, handle: i32, given: bool) -> R<
         let s = im(idx);
         if (*s).lock_id == 0 {
             let lock = qb_runtime::mem::new_mem_lock();
-            (*lock).type_ = LOCK_IMAGE;
+            (*lock).type_ = qb_runtime::mem::LOCK_IMAGE;
             (*s).lock_offset = lock.cast();
             (*s).lock_id = (*lock).id as i64;
         }

@@ -573,11 +573,31 @@ pub fn cursor() -> Option<(i32, i32)> {
 pub fn cls(h: &mut dyn Host, use_color: u32, passed: i32) {
     #[cfg(windows)]
     {
-        let _ = (use_color, passed, &h);
-        // legacy: system("cls")
-        // SAFETY: stdio flush before the child writes to the same console.
-        unsafe { fflush(c_stdout()) };
-        let _ = std::process::Command::new("cmd").args(["/c", "cls"]).status();
+        if passed & 2 != 0 {
+            let e = color(0, use_color, 2);
+            if e != 0 {
+                h.error(e);
+            }
+        }
+        // the console is cleared in place: `cmd /c cls`, as legacy did, started a
+        // process for every CLS (tens of milliseconds, so a loop that clears ran at
+        // 20 to 60 frames a second) and failed without cmd on the PATH
+        // SAFETY: stdio flush, then Win32 calls on the console with valid buffers.
+        unsafe {
+            fflush(c_stdout());
+            let out = win::std(win::STD_OUTPUT_HANDLE);
+            if win::is_console(out) {
+                let info = win::conout_info();
+                let cells = info.dwSize.X.max(0) as u32 * info.dwSize.Y.max(0) as u32;
+                let home = win::COORD { X: 0, Y: 0 };
+                let mut done = 0;
+                win::FillConsoleOutputCharacterW(out, u16::from(b' '), cells, home, &mut done);
+                win::FillConsoleOutputAttribute(out, info.wAttributes, cells, home, &mut done);
+            } else {
+                // what `cls` writes when the output goes to a file or a pipe
+                write_raw(b"\x0c");
+            }
+        }
         locate(1, 1, 3);
     }
     #[cfg(not(windows))]

@@ -188,6 +188,7 @@ pub fn qb_img_free(i: u32) {
         if st.structs[k].valid == 0 {
             return;
         }
+        forget_mem_lock(&mut st.structs[k]);
         st.pixels[k] = Vec::new();
         st.palettes[k] = Vec::new();
         st.structs[k] = ImgStruct::default();
@@ -199,10 +200,25 @@ pub fn qb_img_free(i: u32) {
     });
 }
 
+/// Ends the `_MEMIMAGE` blocks of an image whose pixel buffer goes away or moves:
+/// they hold the old address and size, so they must fail with error 308 (and
+/// `_MEMEXISTS` give 0) instead of reaching freed memory. The next `_MEMIMAGE`
+/// makes a new lock for the new buffer.
+fn forget_mem_lock(s: &mut ImgStruct) {
+    if s.lock_id != 0 && !s.lock_offset.is_null() {
+        // SAFETY: an image's lock comes from `new_mem_lock` (`_MEMIMAGE`) and is
+        // freed only here, after which `lock_id` is 0.
+        unsafe { crate::mem::free_mem_lock(s.lock_offset.cast()) };
+    }
+    s.lock_id = 0;
+    s.lock_offset = core::ptr::null_mut();
+}
+
 /// Gives slot `i` a zero-filled pixel buffer of `bytes` bytes. When the
 /// allocation fails the slot is left without pixels (`offset` null).
 pub fn qb_img_alloc_pixels(i: i32, bytes: isize) {
     with_slot(i, |st, k| {
+        forget_mem_lock(&mut st.structs[k]);
         let n = bytes.max(0) as usize;
         // drop the old buffer first; a failed reservation must not abort
         st.pixels[k] = Vec::new();
@@ -226,6 +242,7 @@ pub fn qb_img_alloc_palette(i: i32) {
 /// Frees slot `i`'s pixel buffer and clears `offset`.
 pub fn qb_img_release_pixels(i: i32) {
     with_slot(i, |st, k| {
+        forget_mem_lock(&mut st.structs[k]);
         st.pixels[k] = Vec::new();
         st.structs[k].offset = core::ptr::null_mut();
     });
@@ -242,6 +259,9 @@ pub fn qb_img_release_palette(i: i32) {
 /// Points slot `i` at pixels it does not own (video memory, other pages).
 pub fn qb_img_set_external_offset(i: i32, offset: *mut u8) {
     with_slot(i, |st, k| {
+        if st.structs[k].offset != offset {
+            forget_mem_lock(&mut st.structs[k]);
+        }
         st.pixels[k] = Vec::new();
         st.structs[k].offset = offset;
     });

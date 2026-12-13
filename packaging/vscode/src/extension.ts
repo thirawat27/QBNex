@@ -18,8 +18,13 @@ let serverLog: vscode.LogOutputChannel;
 let diagnostics: vscode.DiagnosticCollection;
 /** The terminal each source file's program runs in (keyed by the file's URI). */
 const runTerminals = new Map<string, vscode.Terminal>();
-/** Files whose Run is compiling now: a second Run of one waits for nothing and does not start. */
-const runsInFlight = new Set<string>();
+/**
+ * Files that compile now (for Compile or Run): a second Compile or Run of one does not
+ * start, since both compilers would write the same executable.
+ */
+const compilesInFlight = new Set<string>();
+/** The files whose problems each source file's last compile reported (keyed by its URI). */
+const compileProblemFiles = new Map<string, vscode.Uri[]>();
 /** The qbit terminal of each project folder, reused while its install still runs. */
 const qbitTerminals = new Map<string, vscode.Terminal>();
 
@@ -67,6 +72,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }),
         vscode.debug.registerDebugConfigurationProvider('qbnex', {
             resolveDebugConfiguration: async (_folder, cfg) => {
+                // launch.json is workspace content: its compiler, program and qir would
+                // all run code the user has not trusted
+                if (!requireTrust('debug')) {
+                    return undefined;
+                }
                 const editor = vscode.window.activeTextEditor;
                 const doc = editor?.document.languageId === 'qbasic' ? editor.document : undefined;
                 const usesActive = !cfg.program || String(cfg.program).includes('${file}');
@@ -116,6 +126,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
 export async function deactivate(): Promise<void> {
     await serverTasks(stopServer);
+}
+
+/**
+ * Running, debugging and installing execute code from the workspace, so they wait until
+ * the user trusts it; tells the user so when it is not trusted.
+ */
+function requireTrust(action: string): boolean {
+    if (vscode.workspace.isTrusted) {
+        return true;
+    }
+    void vscode.window.showErrorMessage(`QBNex: trust this workspace to ${action}.`);
+    return false;
 }
 
 function config(): vscode.WorkspaceConfiguration {
@@ -183,8 +205,7 @@ function toolCommand(context: vscode.ExtensionContext, setting: string, tool: st
  * Installing runs code from the registry, so not in an untrusted workspace.
  */
 function qbitInstall(uri: vscode.Uri | undefined, pkg: string | undefined): void {
-    if (!vscode.workspace.isTrusted) {
-        void vscode.window.showErrorMessage('QBNex: packages are installed only in a trusted workspace.');
+    if (!requireTrust('install packages')) {
         return;
     }
     const target = uri ?? vscode.window.activeTextEditor?.document.uri;
@@ -255,6 +276,8 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
         client = new LanguageClient('qbnex', 'QBNex Language Server', serverOptions, clientOptions);
         await client.start();
     } catch (err) {
+        // a client that did not start still holds its process and listeners
+        await client?.dispose().catch(() => undefined);
         client = undefined;
         const msg = `QBNex: could not start the language server "${shown}": ${String(err)}. ` +
             'Set qbnex.lsp.path or qbnex.compilerPath.';
@@ -326,7 +349,12 @@ interface CompileResult {
 
 /** Runs the compiler, streaming its output; fills the Problems panel from its messages. */
 function compile(doc: vscode.TextDocument): Promise<CompileResult> {
-    diagnostics.clear();
+    // only this file's last problems: another file's compile keeps its own
+    const source = doc.uri.toString();
+    for (const uri of compileProblemFiles.get(source) ?? []) {
+        diagnostics.delete(uri);
+    }
+    compileProblemFiles.delete(source);
     output.show(true);
     const unknown: string[] = [];
     const args = expandArgs(config().get<string[]>('compileArgs', ['${file}']), variables(doc), process.env, unknown);
@@ -362,9 +390,13 @@ function compile(doc: vscode.TextDocument): Promise<CompileResult> {
                 }
                 byFile.set(d.file, [...(byFile.get(d.file) ?? []), diag]);
             }
+            const uris: vscode.Uri[] = [];
             for (const [file, list] of byFile) {
-                diagnostics.set(vscode.Uri.file(file), list);
+                const uri = vscode.Uri.file(file);
+                diagnostics.set(uri, list);
+                uris.push(uri);
             }
+            compileProblemFiles.set(source, uris);
             resolve({ code, args, started });
         };
         let child: ChildProcessWithoutNullStreams;
@@ -399,19 +431,39 @@ function compile(doc: vscode.TextDocument): Promise<CompileResult> {
     });
 }
 
-async function compileCommand(): Promise<boolean> {
-    const doc = await activeSource();
-    if (!doc) {
+/** Runs `work` unless the file already compiles; false when it was skipped. */
+async function onePerFile(key: string, work: () => Promise<void>): Promise<boolean> {
+    if (compilesInFlight.has(key)) {
         return false;
     }
+    compilesInFlight.add(key);
+    try {
+        await work();
+        return true;
+    } finally {
+        compilesInFlight.delete(key);
+    }
+}
+
+/** Compiles the file; false (with the message shown) when it failed. */
+async function compileReported(doc: vscode.TextDocument): Promise<CompileResult | undefined> {
     const r = await compile(doc);
     if (r.code !== 0) {
         if (!r.reported) {
             void vscode.window.showErrorMessage('QBNex: compile failed (see the QBNex output).');
         }
-        return false;
+        return undefined;
     }
-    return true;
+    return r;
+}
+
+async function compileCommand(): Promise<void> {
+    const doc = await activeSource();
+    if (doc) {
+        await onePerFile(doc.uri.toString(), async () => {
+            await compileReported(doc);
+        });
+    }
 }
 
 /**
@@ -441,29 +493,21 @@ function closeRunTerminal(key: string): Promise<void> {
 }
 
 async function runCommand(): Promise<void> {
+    // the program is code from the workspace
+    if (!requireTrust('run programs')) {
+        return;
+    }
     const doc = await activeSource();
-    if (!doc) {
-        return;
-    }
-    const key = doc.uri.toString();
-    if (runsInFlight.has(key)) {
-        return;
-    }
-    runsInFlight.add(key);
-    try {
-        await runCompiled(doc, key);
-    } finally {
-        runsInFlight.delete(key);
+    if (doc) {
+        const key = doc.uri.toString();
+        await onePerFile(key, () => runCompiled(doc, key));
     }
 }
 
 async function runCompiled(doc: vscode.TextDocument, key: string): Promise<void> {
     await closeRunTerminal(key);
-    const r = await compile(doc);
-    if (r.code !== 0) {
-        if (!r.reported) {
-            void vscode.window.showErrorMessage('QBNex: compile failed (see the QBNex output).');
-        }
+    const r = await compileReported(doc);
+    if (!r) {
         return;
     }
     const exe = outputPath(r.args, doc.uri.fsPath, process.platform);

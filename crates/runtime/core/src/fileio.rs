@@ -14,6 +14,11 @@ use crate::gfs::{table, Table};
 /// `sub_file_print` result: the file is "SCRN:", print to the screen instead.
 pub const PRINT_TO_SCREEN: i32 = -1;
 
+/// A GFS failure (0 for none) as a QBasic error number (0 for none).
+pub fn gfs_error(e: i32) -> i32 {
+    if e == 0 { 0 } else { map(e) }
+}
+
 /// Usual mapping of a GFS failure to a QBasic error.
 fn map(e: i32) -> i32 {
     match e {
@@ -166,24 +171,36 @@ pub fn open_gwbasic(typestr: &[u8], i: i32, name: &[u8], record_length: i64, pas
     }
 }
 
-/// `CLOSE #i` for a file number (not a TCP/IP handle).
-pub fn close(i: i32) {
+/// `CLOSE #i` for a file number (not a TCP/IP handle). Returns 0, or the error of
+/// the last bytes that could not be written (61 disk full, 75 path/file access):
+/// writes are held back until CLOSE, so CLOSE is where a full disk shows.
+pub fn close(i: i32) -> i32 {
     let mut t = table();
-    if t.fileno_valid(i) == 1 {
-        let x = t.fileno_index(i);
-        t.close(x);
+    if t.fileno_valid(i) != 1 {
+        return 0;
+    }
+    let x = t.fileno_index(i);
+    match t.close(x) {
+        0 => 0,
+        e => map(e),
     }
 }
 
-/// `CLOSE` without arguments: every open file number.
-pub fn close_all() {
+/// `CLOSE` without arguments: every open file number, all of them closed even
+/// when one fails. Returns 0 or the first error, as [`close`].
+pub fn close_all() -> i32 {
     let mut t = table();
+    let mut err = 0;
     for i in 1..=t.max_fileno() {
         if t.fileno_valid(i) == 1 {
             let x = t.fileno_index(i);
-            t.close(x);
+            let e = t.close(x);
+            if e != 0 && err == 0 {
+                err = map(e);
+            }
         }
     }
+    err
 }
 
 /// FREEFILE.

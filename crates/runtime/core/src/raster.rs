@@ -555,29 +555,66 @@ pub fn tri3d(
 
 /// Draws the composed `frame` into the window buffer `win` (0x00RRGGBB) using
 /// `l`; everything outside the SCREEN rectangle is black.
+///
+/// This runs for every frame the software presenter shows, so only the black bars
+/// are cleared, a picture of the window's size is copied row by row, and without
+/// smoothing the source column of each window column is worked out once per frame
+/// (the same arithmetic as [`sample`], so the pixels are the same).
 pub fn scale_to_window(win: &mut Target, frame: Source, l: &Layout) {
-    win.px.fill(0);
-    if frame.w == 0 || frame.h == 0 || l.scaled_w <= 0 || l.scaled_h <= 0 {
+    if frame.w == 0 || frame.h == 0 || l.scaled_w <= 0 || l.scaled_h <= 0 || win.w == 0 {
+        win.px.fill(0);
         return;
     }
-    let same = l.scaled_w as usize == frame.w && l.scaled_h as usize == frame.h;
     let x_lo = l.x1.max(0);
     let x_hi = l.x2.min(win.w as i32 - 1);
     let y_lo = l.y1.max(0);
     let y_hi = l.y2.min(win.h as i32 - 1);
+    if x_lo > x_hi || y_lo > y_hi {
+        win.px.fill(0);
+        return;
+    }
+    let (x_lo, x_hi, y_lo, y_hi) = (x_lo as usize, x_hi as usize, y_lo as usize, y_hi as usize);
+    // the bars: whole rows above and below, the sides of the rows between
+    win.px[..y_lo * win.w].fill(0);
+    win.px[(y_hi + 1) * win.w..].fill(0);
+    for y in y_lo..=y_hi {
+        let row = &mut win.px[y * win.w..(y + 1) * win.w];
+        row[..x_lo].fill(0);
+        row[x_hi + 1..].fill(0);
+    }
+    let same = l.scaled_w as usize == frame.w && l.scaled_h as usize == frame.h;
     let sx = frame.w as f32 / l.scaled_w as f32;
     let sy = frame.h as f32 / l.scaled_h as f32;
+    let (dx, dy) = ((x_lo as i32 - l.x1) as usize, (y_lo as i32 - l.y1) as usize);
+    if same {
+        for y in y_lo..=y_hi {
+            let src = (y - y_lo + dy) * frame.w + dx;
+            let out = &mut win.px[y * win.w + x_lo..=y * win.w + x_hi];
+            for (o, &c) in out.iter_mut().zip(&frame.px[src..src + (x_hi - x_lo + 1)]) {
+                *o = c & 0x00FF_FFFF;
+            }
+        }
+        return;
+    }
+    if !l.smooth {
+        let cols: Vec<usize> = (x_lo..=x_hi)
+            .map(|x| wrap_or_clamp(floor_i64(((x as i32 - l.x1) as f32 + 0.5) * sx), frame.w, false))
+            .collect();
+        for y in y_lo..=y_hi {
+            let v = ((y as i32 - l.y1) as f32 + 0.5) * sy;
+            let src = &frame.px[wrap_or_clamp(floor_i64(v), frame.h, false) * frame.w..][..frame.w];
+            for (o, &c) in win.px[y * win.w + x_lo..=y * win.w + x_hi].iter_mut().zip(&cols) {
+                *o = src[c] & 0x00FF_FFFF;
+            }
+        }
+        return;
+    }
     for y in y_lo..=y_hi {
-        let row = y as usize * win.w;
-        let v = ((y - l.y1) as f32 + 0.5) * sy;
+        let row = y * win.w;
+        let v = ((y as i32 - l.y1) as f32 + 0.5) * sy;
         for x in x_lo..=x_hi {
-            let c = if same {
-                frame.px[(y - l.y1) as usize * frame.w + (x - l.x1) as usize]
-            } else {
-                let u = ((x - l.x1) as f32 + 0.5) * sx;
-                sample(&frame, u, v, l.smooth, false)
-            };
-            win.px[row + x as usize] = c & 0x00FF_FFFF;
+            let u = ((x as i32 - l.x1) as f32 + 0.5) * sx;
+            win.px[row + x] = sample(&frame, u, v, true, false) & 0x00FF_FFFF;
         }
     }
 }
@@ -1401,5 +1438,51 @@ mod tests {
         );
         assert_eq!(&win[0..4], &[0xFF0000, 0xFF0000, 0x00FF00, 0x00FF00]);
         assert_eq!(win[15], 0xFFFFFF);
+    }
+
+    /// The per-pixel version the faster one replaced: every pixel cleared, then each
+    /// sampled on its own.
+    fn scale_reference(win: &mut Target, frame: Source, l: &Layout) {
+        win.px.fill(0);
+        if frame.w == 0 || frame.h == 0 || l.scaled_w <= 0 || l.scaled_h <= 0 {
+            return;
+        }
+        let same = l.scaled_w as usize == frame.w && l.scaled_h as usize == frame.h;
+        let sx = frame.w as f32 / l.scaled_w as f32;
+        let sy = frame.h as f32 / l.scaled_h as f32;
+        for y in l.y1.max(0)..=l.y2.min(win.h as i32 - 1) {
+            let v = ((y - l.y1) as f32 + 0.5) * sy;
+            for x in l.x1.max(0)..=l.x2.min(win.w as i32 - 1) {
+                let c = if same {
+                    frame.px[(y - l.y1) as usize * frame.w + (x - l.x1) as usize]
+                } else {
+                    sample(&frame, ((x - l.x1) as f32 + 0.5) * sx, v, l.smooth, false)
+                };
+                win.px[y as usize * win.w + x as usize] = c & 0x00FF_FFFF;
+            }
+        }
+    }
+
+    /// Same pixels as the reference for pictures larger, smaller and equal to the
+    /// window, in every full-screen and smoothing mode, over a window full of junk.
+    #[test]
+    fn scale_to_window_matches_the_per_pixel_version() {
+        for &(fw, fh) in &[(320usize, 200usize), (64, 48), (7, 5), (100, 100)] {
+            let frame: Vec<u32> = (0..fw * fh).map(|i| (i as u32).wrapping_mul(2_654_435_761)).collect();
+            for &(ww, wh) in &[(320usize, 200usize), (641, 401), (50, 90), (1000, 300), (7, 5)] {
+                for full in 0..3 {
+                    for smooth in [false, true] {
+                        for auto in 0..3 {
+                            let l = layout(fw as i32, fh as i32, ww as i32, wh as i32, full, smooth, auto);
+                            let mut a = vec![0xDEAD_BEEFu32; ww * wh];
+                            let mut b = a.clone();
+                            scale_to_window(&mut Target { px: &mut a, w: ww, h: wh }, Source { px: &frame, w: fw, h: fh }, &l);
+                            scale_reference(&mut Target { px: &mut b, w: ww, h: wh }, Source { px: &frame, w: fw, h: fh }, &l);
+                            assert!(a == b, "{fw}x{fh} in {ww}x{wh}, full {full}, smooth {smooth}, auto {auto}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

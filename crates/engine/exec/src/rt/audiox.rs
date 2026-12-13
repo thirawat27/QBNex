@@ -232,7 +232,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 } else {
                     let l = mem::new_mem_lock();
                     // SAFETY: fresh lock.
-                    unsafe { (*l).type_ = 5 };
+                    unsafe { (*l).type_ = mem::LOCK_SOUND };
                     mb.lock_offset = l as isize;
                     // SAFETY: fresh lock.
                     mb.lock_id = unsafe { (*l).id } as i64;

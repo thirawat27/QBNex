@@ -221,6 +221,26 @@ fn entry_line(name: &[u8], dir: bool) -> Vec<u8> {
     s
 }
 
+/// The text a Win32 call writes into a buffer (`call(buf, len)` returns the length
+/// written, 0 on failure, or the size it needs when the buffer is too small), in a
+/// buffer as large as it asks for: a folder path may be longer than any fixed size.
+#[cfg(windows)]
+fn win_text(mut call: impl FnMut(*mut u16, u32) -> u32) -> Option<Vec<u16>> {
+    let mut buf = vec![0u16; 512];
+    for _ in 0..4 {
+        let n = call(buf.as_mut_ptr(), buf.len() as u32) as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            buf.truncate(n);
+            return Some(buf);
+        }
+        buf = vec![0u16; n + 1];
+    }
+    None
+}
+
 /// FILES listing. Returns the error and the lines to print: the current
 /// directory (short path, upper case), one 18-column entry per match, and
 /// the "Bytes free" line. With error 53 only the directory line is printed
@@ -245,17 +265,14 @@ pub fn files(spec: Option<&[u8]>) -> (i32, Vec<Vec<u8>>) {
     let mut lines = Vec::new();
     // SAFETY: Win32 calls with owned buffers.
     unsafe {
-        let mut curdir = [0u16; 4096];
-        let mut curdir2 = [0u16; 4096];
-        let i2 = GetCurrentDirectoryW(4096, curdir.as_mut_ptr());
-        if i2 == 0 {
+        let Some(mut curdir) = win_text(|buf, n| GetCurrentDirectoryW(n, buf)) else {
             return (5, lines);
-        }
-        let i2 = GetShortPathNameW(curdir.as_ptr(), curdir2.as_mut_ptr(), 4096);
-        if i2 == 0 {
+        };
+        curdir.push(0);
+        let Some(short) = win_text(|buf, n| GetShortPathNameW(curdir.as_ptr(), buf, n)) else {
             return (5, lines);
-        }
-        lines.push(utf8_name(&curdir2[..i2 as usize]).to_ascii_uppercase());
+        };
+        lines.push(utf8_name(&short).to_ascii_uppercase());
         let mut pattern = strz.clone();
         fixdir(&mut pattern);
         let mut fd = WIN32_FIND_DATAW::zeroed();

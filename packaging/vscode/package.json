@@ -48,7 +48,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "In an untrusted workspace the compiler, language server and debug adapter paths (and the compile arguments) come only from your user settings, never from the workspace.",
+      "description": "In an untrusted workspace the compiler, language server and debug adapter paths (and the compile arguments) come only from your user settings, never from the workspace. Run, Debug and installing packages wait until you trust the workspace, since they execute its code.",
       "restrictedConfigurations": [
         "qbnex.compilerPath",
         "qbnex.compileArgs",

@@ -343,6 +343,10 @@ impl Target {
                 surface: None,
             }),
             Target::Window { surface, config, .. } => {
+                // configuring on a failed or lost device only adds validation errors
+                if gpu.failed() {
+                    return None;
+                }
                 let st = match surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
                     wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -367,36 +371,8 @@ impl Target {
     pub fn read_rgba(&self, gpu: &Gpu) -> Option<Vec<u8>> {
         let Target::Offscreen { texture, width, height, .. } = self else { return None };
         let (w, h) = (*width, *height);
-        let row = w * 4;
-        let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("qb-gpu readback"),
-            size: u64::from(padded) * u64::from(h),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
-        gpu.queue.submit([enc.finish()]);
-        let slice = buf.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok()?;
-        let data = slice.get_mapped_range().ok()?;
-        let mut out = Vec::with_capacity((row * h) as usize);
-        for y in 0..h as usize {
-            let s = y * padded as usize;
-            out.extend_from_slice(&data[s..s + row as usize]);
-        }
-        drop(data);
-        buf.unmap();
-        Some(out)
+        let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+        Readback::default().read(gpu, texture, (0, 0, w, h), |_, row| out.extend_from_slice(row)).then_some(out)
     }
 
     /// Reads a `Bgra8Unorm` offscreen target back as runtime pixels (`0xAARRGGBB`).
@@ -445,10 +421,12 @@ impl Readback {
             },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        gpu.queue.submit([enc.finish()]);
+        // waits for this copy (and the drawing before it on the queue), not for work
+        // submitted after it from elsewhere
+        let done = gpu.queue.submit([enc.finish()]);
         let slice = buf.slice(..need);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        if gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).is_err() {
+        if gpu.device.poll(wgpu::PollType::Wait { submission_index: done, timeout: None }).is_err() {
             return false;
         }
         let Ok(data) = slice.get_mapped_range() else { return false };

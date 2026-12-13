@@ -235,10 +235,12 @@ pub fn expected_sum(http: &dyn Http, found: &Found) -> Result<(String, bool), St
         Some(s) => Some(http.text(&s.url)?.ok_or(format!("{} was not found", s.name))?),
         None => None,
     };
-    // the rule goes by the release (a `qbit-v` tag counts by its qbit version); a tag that
-    // is no version counts as a new release: it must be signed
+    // the rule goes by the newer of the release's tag (a `qbit-v` tag counts by its qbit
+    // version) and the qbit inside it: an old tag on a release of a new qbit must not
+    // let that qbit in unsigned. A tag that is no version counts as a new release.
     let (a, b, c) = qb_net::sign::FIRST_SIGNED;
-    let release_version = qb_net::version::parse_tag(found.tag.strip_prefix("qbit-").unwrap_or(&found.tag)).unwrap_or_else(|| Version::new(a, b, c));
+    let tag_version = qb_net::version::parse_tag(found.tag.strip_prefix("qbit-").unwrap_or(&found.tag)).unwrap_or_else(|| Version::new(a, b, c));
+    let release_version = if precedence(&found.version, &tag_version).is_gt() { found.version.clone() } else { tag_version };
     let (mut list, signed) = qb_net::release::checked_sums(&release_version, &found.tag, &sums.name, &text, signature.as_deref())?;
     let sum = list.remove(&found.asset.name).ok_or(format!("{} has no checksum for {}; not installing a file that cannot be verified", sums.name, found.asset.name))?;
     Ok((sum, signed))

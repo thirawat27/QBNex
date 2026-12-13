@@ -244,11 +244,14 @@ Window, graphics, audio, fonts, images and compression are Rust crates of the ru
 ### Release Packages and Installer
 
 Tagged releases publish `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz` (Linux x86_64),
-`qbnex_<tag>_lnx-arm64.tar.gz` (Linux on ARM 64-bit) and `qbnex_<tag>_osx.tar.gz`. Extract to a folder you can write to. Each release also lists the
+`qbnex_<tag>_lnx-arm64.tar.gz` (Linux on ARM 64-bit), `qbnex_<tag>_osx.tar.gz` (Mac with Apple Silicon),
+`qbnex_<tag>_osx-x64.tar.gz` (Mac with an Intel processor) and `qbnex_<tag>_osx-universal.tar.gz` (any Mac:
+both processors in each executable, so the programs it builds run on both). Extract to a folder you can write to. Each release also lists the
 checksums of its files in `SHA256SUMS.txt`: `sha256sum -c SHA256SUMS.txt --ignore-missing`.
 
 Or download the one-file installer for your system (`qbnex_<tag>_win-x64-setup.exe`,
-`qbnex_<tag>_lnx-setup`, `qbnex_<tag>_lnx-arm64-setup`, `qbnex_<tag>_osx-setup`) and run it. It installs for the current
+`qbnex_<tag>_lnx-setup`, `qbnex_<tag>_lnx-arm64-setup`, `qbnex_<tag>_osx-setup`, `qbnex_<tag>_osx-x64-setup`,
+`qbnex_<tag>_osx-universal-setup`) and run it. It installs for the current
 user without administrator rights: on Windows into `%LOCALAPPDATA%\Programs\QBNex`, added
 to your PATH, the Start menu and "Apps & features"; on Linux/macOS into
 `~/.local/share/qbnex` with `qb` and `qbnex` linked in `~/.local/bin`.
@@ -316,7 +319,10 @@ The setup script:
 Setup variables: `QBNEX_QB_EXEC` (use a prebuilt `qb-exec`), `QBNEX_RUST_TARGET`,
 `QBNEX_BOOTSTRAP`, `QBNEX_QIR_PACK=ir|native`, `QBNEX_STAGE1_ARGS`, `QBNEX_SKIP_SELFHOST=1`,
 `QBNEX_KEEP_STAGE0=1`, `QBNEX_GPU=0` (runner without the GPU feature), `QBNEX_PACK=0` (no
-packed runners), `QBNEX_CI=1` (Windows: no pause at the end).
+packed runners), `QBNEX_CI=1` (Windows: no pause at the end). On macOS,
+`QBNEX_RUST_TARGET=x86_64-apple-darwin` builds for Intel Macs and
+`QBNEX_RUST_TARGET=universal2-apple-darwin` builds universal executables (Apple Silicon and Intel,
+joined with `lipo`).
 
 The developer tools are separate Rust programs:
 
@@ -2251,7 +2257,7 @@ QBNex/
 ### Continuous Integration and Releases
 
 - **`ci.yml`** (pushes and pull requests to `main` and `rust-port`, and weekly for the audit): dependency audit, build, clippy, Rust tests, smoke scripts, conformance, GPU tests, self-host fixpoint, the portable bundle, the one-file installer and native executables on Linux, macOS and Windows x64. A commit message containing `ci-skip` skips the push jobs. Actions are pinned to commit SHAs and run with read-only permissions.
-- **`release.yml`** (tags `v*` and manual dispatch): builds and packages `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`, `qbnex_<tag>_lnx-arm64.tar.gz`, `qbnex_<tag>_osx.tar.gz`, the matching `-setup` installers and the x86_64 AppImage, tests the installers, signs `qb-fmt`, `qb-lsp` and `qb-dap` (and notarizes them on macOS) when signing secrets are set, publishes a GitHub Release with `SHA256SUMS.txt`, and then has `docker.yml` publish `ghcr.io/thirawat27/qbnex` (amd64 and arm64) from the Linux bundles.
+- **`release.yml`** (tags `v*` and manual dispatch): builds and packages `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`, `qbnex_<tag>_lnx-arm64.tar.gz`, `qbnex_<tag>_osx.tar.gz`, `qbnex_<tag>_osx-x64.tar.gz`, `qbnex_<tag>_osx-universal.tar.gz`, the matching `-setup` installers and the x86_64 AppImage, tests the installers, signs `qb-fmt`, `qb-lsp` and `qb-dap` (and notarizes them on macOS) when signing secrets are set, publishes a GitHub Release with `SHA256SUMS.txt`, and then has `docker.yml` publish `ghcr.io/thirawat27/qbnex` (amd64 and arm64) from the Linux bundles.
 - **`docs.yml`** (pushes and pull requests that change `README.md`, `docs/` or `tests/docs/`): runs `tests/docs/check_docs.ps1`, so every BASIC block of the README and the manual still compiles and prints what it shows. `ci.yml` skips pushes that only change prose.
 - **`extension.yml`** (changes to `packaging/vscode/` or `crates/compiler/syntax/`): `npm ci`, `npm audit`, `npm test` of the VS Code extension, and a check that `syntaxes/qbasic.tmLanguage.json` is what `npm run grammar` generates.
 - **`extension-publish.yml`** (tags `extension-v*`): tests and packages the VS Code extension once and publishes that `.vsix` to the Visual Studio Marketplace and Open VSX (secrets `VSCE_PAT`, `OVSX_PAT`; see `packaging/vscode/PUBLISHING.md`). It makes no GitHub Release, so `qb update` keeps finding the compiler releases.

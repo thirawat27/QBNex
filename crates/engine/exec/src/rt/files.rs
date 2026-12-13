@@ -227,19 +227,20 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
             Some(r.map(|_| None))
         }
         "CLOSE" => {
-            fio::close(ch0);
+            let err = fio::close(ch0);
             vm.rt().reclen.remove(&ch0);
             vm.rt().field_buf.remove(&ch0);
             vm.rt().field_vars.retain(|f| f.1 != ch0);
-            Some(Ok(None))
+            // the file is closed either way; its last bytes may not be on the disk
+            Some(if err == 0 { Ok(None) } else { e(err) })
         }
         "CLOSEALL" => {
-            fio::close_all();
+            let err = fio::close_all();
             vm.rt().net.close_all();
             vm.rt().reclen.clear();
             vm.rt().field_buf.clear();
             vm.rt().field_vars.clear();
-            Some(Ok(None))
+            Some(if err == 0 { Ok(None) } else { e(err) })
         }
         "FREEFILE" => some(V::I(fio::freefile().into())),
         "EOF" | "LOF" | "LOC" | "SEEK" => {

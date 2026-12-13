@@ -140,6 +140,10 @@ jobs:
         # The Homebrew tap (thirawat27/homebrew-tap) does the same with qbnex_v<version>_osx.tar.gz
         # and qbnex_v<version>_lnx.tar.gz: keep those names too, and the macOS build on Apple
         # Silicon and the Linux build on x86_64.
+        # macOS also has an Intel build (osx-x64, on GitHub's Intel runner) and a universal
+        # one (osx-universal: both processors in each executable, joined with lipo by
+        # setup_lnx.sh and the tools step below; its tests run the Apple Silicon half, and the
+        # Intel half under Rosetta when the runner has it).
         # Linux builds on the oldest supported Ubuntu LTS: the AppImage catalog
         # (appimage.github.io) runs it there, and an older glibc reaches more systems.
         # Linux arm64 builds on GitHub's arm64 runner (no emulation); the Docker image
@@ -163,6 +167,19 @@ jobs:
             platform: macos-arm64
             artifact_path: qb
             build_command: bash ./scripts/setup_osx.command
+          - target: macos-x64
+            runs_on: macos-15-intel
+            artifact_suffix: osx-x64
+            platform: macos-x64
+            artifact_path: qb
+            build_command: bash ./scripts/setup_osx.command
+          - target: macos-universal
+            runs_on: macos-latest
+            artifact_suffix: osx-universal
+            platform: macos-universal
+            rust_target: universal2-apple-darwin
+            artifact_path: qb
+            build_command: bash ./scripts/setup_osx.command
           - target: windows-x64
             runs_on: windows-latest
             artifact_suffix: win-x64
@@ -174,6 +191,8 @@ jobs:
       QBNEX_BUNDLE_DIR: dist/bundle/qbnex
       # the wasm of the web-wasm job; portable_bundle.* puts it in the bundle's web/ folder
       QBNEX_WEB_WASM: ${{ github.workspace }}/dist/web-runtime/qb_web.wasm
+      # empty except for the universal macOS build (setup_lnx.sh then builds both halves)
+      QBNEX_RUST_TARGET: ${{ matrix.rust_target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -225,7 +244,48 @@ jobs:
       # The tools behind `qbnex fmt|lsp|dap|web` go into the bundle; qbnex-setup builds the installer.
       - name: Build developer tools and installer
         shell: bash
-        run: cargo build --locked --release -p qb-fmt -p qb-lsp -p qb-dap -p qb-web-pack -p qb-update -p qb-qbit -p qb-setup
+        run: |
+          packages="-p qb-fmt -p qb-lsp -p qb-dap -p qb-web-pack -p qb-update -p qb-qbit -p qb-setup"
+          if [ "${QBNEX_RUST_TARGET:-}" = "universal2-apple-darwin" ]; then
+            # both halves, joined into target/release where the later steps look
+            for t in aarch64-apple-darwin x86_64-apple-darwin; do
+              # shellcheck disable=SC2086
+              cargo build --locked --release $packages --target "$t"
+            done
+            mkdir -p target/release
+            for b in qb-fmt qb-lsp qb-dap qb-web-pack qb-update qbit qbnex-setup; do
+              lipo -create "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b" -output "target/release/$b"
+            done
+          else
+            # shellcheck disable=SC2086
+            cargo build --locked --release $packages
+          fi
+
+      # The universal build must hold both processors in every executable, the runners that
+      # programs are built with included; the Intel half is run where Rosetta is installed.
+      - name: Check both halves (macOS universal)
+        if: matrix.rust_target == 'universal2-apple-darwin'
+        shell: bash
+        run: |
+          set -e
+          for f in qb qbit crates/engine/exec/bin/macos/qb-exec target/release/qb-fmt target/release/qb-lsp target/release/qb-dap target/release/qb-web-pack target/release/qb-update target/release/qbit target/release/qbnex-setup; do
+            archs=$(lipo -archs "$f")
+            echo "$f: $archs"
+            case " $archs " in *" arm64 "*" x86_64 "*|*" x86_64 "*" arm64 "*) ;; *) echo "::error::$f is not universal ($archs)"; exit 1 ;; esac
+          done
+          dir="$RUNNER_TEMP/universal-check"
+          rm -rf "$dir" && mkdir -p "$dir"
+          printf 'PRINT "hello from both halves"\n' > "$dir/hello.bas"
+          ./qb "$dir/hello.bas" -o "$dir/hello" -q
+          lipo -archs "$dir/hello" | grep -q x86_64
+          "$dir/hello" | grep -q "hello from both halves"
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 ./qb "$dir/hello.bas" -o "$dir/hello-intel" -q
+            arch -x86_64 "$dir/hello-intel" | grep -q "hello from both halves"
+            echo "The Intel half compiled and ran a program under Rosetta."
+          else
+            echo "::notice::Rosetta is not installed on this runner: the Intel half was not run here (the osx-x64 job tests it on Intel)."
+          fi
 
       # Code signing runs only when the repository has the signing secrets; without them
       # it prints a notice and the release is built unsigned. Only qb-fmt, qb-lsp,
@@ -403,7 +463,9 @@ jobs:
 
       # qbit on its own, one zip per system: qbit self update reads these, and package
       # repositories download qbit from here to pack their releases.
+      # (not for the universal build: qbit self update takes the zip of the processor it runs on)
       - name: Make qbit zip
+        if: matrix.platform != 'macos-universal'
         shell: bash
         env:
           QBIT_NO_UPDATE_CHECK: "1"
