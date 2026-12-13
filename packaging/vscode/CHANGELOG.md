@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 - In an untrusted workspace, Run, debugging and installing packages wait until
   you trust the workspace: they execute its code. A `launch.json` there could

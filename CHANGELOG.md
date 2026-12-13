@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-13
+
 ### Added
 
 - Macs with an Intel processor: each release now has `qbnex_v<version>_osx-x64.tar.gz` and `qbnex_v<version>_osx-x64-setup`, built and tested on an Intel Mac. `qb update` on an Intel Mac takes those, and `qbit self update` takes `qbit-<version>-macos-x64.zip`.
@@ -898,7 +900,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.3.3...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/thirawat27/QBNex/compare/v2.3.3...v2.4.0
 [2.3.3]: https://github.com/thirawat27/QBNex/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/thirawat27/QBNex/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/thirawat27/QBNex/compare/v2.3.0...v2.3.1
