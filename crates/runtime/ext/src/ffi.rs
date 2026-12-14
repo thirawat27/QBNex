@@ -1,5 +1,5 @@
 //! `qb_ext_*` exported functions used by the BASIC wrappers
-//! (`compiler/stdlib/{regex,hash,zip,http,utf8,datetime}.bas`, which share the
+//! (`compiler/stdlib/{regex,hash,zip,http,ws,utf8,datetime}.bas`, which share the
 //! result and error plumbing of `compiler/stdlib/ext.bas`).
 //!
 //! Conventions:
@@ -14,7 +14,7 @@
 //! - Text arguments that must be UTF-8 (URLs, header lines, file paths,
 //!   zip member names) are decoded lossily.
 
-use crate::{chat, codec, datetime, hash, http, hub, re, utf8, ziparc};
+use crate::{chat, codec, datetime, hash, http, hub, re, utf8, ws, ziparc};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -26,6 +26,7 @@ struct State {
     error: Vec<u8>,
     parts: Vec<Vec<u8>>,
     http_headers: Vec<u8>,
+    ws_binary: bool,
 }
 
 /// Archives being written, by handle, with the last handle given out. Kept for the
@@ -483,6 +484,159 @@ pub extern "C" fn qb_ext_http_headers() -> i64 {
         s.result = s.http_headers.clone();
         s.result.len() as i64
     })
+}
+
+// ------------------------------------------------------------- websocket
+
+/// Open WebSockets by handle, with the last handle given out. Process-wide, like
+/// the zip builders, so a program may use one from any thread.
+static SOCKETS: Mutex<(BTreeMap<i32, ws::Conn>, i32)> = Mutex::new((BTreeMap::new(), 0));
+
+fn sockets() -> MutexGuard<'static, (BTreeMap<i32, ws::Conn>, i32)> {
+    SOCKETS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Opens a WebSocket (`ws://` or `wss://`); returns its handle (> 0), or -1
+/// with the error. `headers`: "Name: value" lines.
+///
+/// # Safety
+/// Pointer/length pairs valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_ws_open(url: *const u8, ul: i64, headers: *const u8, hl: i64, timeout_ms: i32) -> i32 {
+    match ws::connect(&unsafe { text(url, ul) }, &unsafe { text(headers, hl) }, i64::from(timeout_ms)) {
+        Ok(c) => {
+            let mut g = sockets();
+            let mut h = g.1;
+            loop {
+                h = if h >= i32::MAX - 1 { 1 } else { h + 1 };
+                if !g.0.contains_key(&h) {
+                    break;
+                }
+            }
+            g.1 = h;
+            g.0.insert(h, c);
+            ok_result(Vec::new());
+            h
+        }
+        Err(e) => fail(e) as i32,
+    }
+}
+
+/// Queues a text (binary = 0) or binary message; 0, or -1 with the error.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_ws_send(h: i32, data: *const u8, dl: i64, binary: i32) -> i32 {
+    let r = match sockets().0.get_mut(&h) {
+        Some(c) => c.send(binary != 0, unsafe { bytes(data, dl) }),
+        None => Err(format!("{h} is not an open WebSocket")),
+    };
+    match r {
+        Ok(()) => ok_result(Vec::new()) as i32,
+        Err(e) => fail(e) as i32,
+    }
+}
+
+/// Takes the next message into the result: returns its length, with
+/// [`qb_ext_ws_binary`] telling its kind; -1 when none has come (not an error).
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_ws_receive(h: i32) -> i64 {
+    let m = match sockets().0.get_mut(&h) {
+        Some(c) => c.receive(),
+        None => return fail(format!("{h} is not an open WebSocket")),
+    };
+    match m {
+        Some(m) => {
+            with(|s| s.ws_binary = m.binary);
+            ok_result(m.data)
+        }
+        None => {
+            with(|s| s.error.clear());
+            -1
+        }
+    }
+}
+
+/// 1 when the message [`qb_ext_ws_receive`] last took was binary, else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_ws_binary() -> i32 {
+    with(|s| i32::from(s.ws_binary))
+}
+
+/// Waits up to `ms` milliseconds for a message; 1 when one is there, else 0.
+/// The lock is not held while waiting (other handles stay usable).
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_ws_wait(h: i32, ms: i32) -> i32 {
+    let ms = ms.max(0) as u64;
+    let start = std::time::Instant::now();
+    loop {
+        let left = ms.saturating_sub(start.elapsed().as_millis() as u64);
+        let step = left.min(20);
+        let got = match sockets().0.get_mut(&h) {
+            Some(c) => {
+                if c.wait(0) {
+                    true
+                } else if c.is_closed() {
+                    return 0;
+                } else {
+                    false
+                }
+            }
+            None => return 0,
+        };
+        if got {
+            return 1;
+        }
+        if left == 0 {
+            return 0;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(step.max(1)));
+    }
+}
+
+/// Messages waiting to be taken.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_ws_pending(h: i32) -> i32 {
+    sockets().0.get_mut(&h).map_or(0, |c| c.pending().min(i32::MAX as usize) as i32)
+}
+
+/// 1 while the connection is up, 0 once it has ended (or for no such handle).
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_ws_connected(h: i32) -> i32 {
+    sockets().0.get(&h).map_or(0, |c| i32::from(!c.is_closed()))
+}
+
+/// The close code (0 while open, -1 for no such handle); the reason (or the
+/// error that ended the connection) becomes the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_ws_close_info(h: i32) -> i32 {
+    match sockets().0.get(&h).map(ws::Conn::close_info) {
+        Some((code, reason)) => {
+            ok_result(reason.into_bytes());
+            i32::from(code)
+        }
+        None => {
+            ok_result(Vec::new());
+            -1
+        }
+    }
+}
+
+/// Closes with `code` and `reason` and forgets the handle.
+///
+/// # Safety
+/// Pointer/length pair valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ext_ws_close(h: i32, code: i32, reason: *const u8, rl: i64) -> i32 {
+    let code = if (1000..=4999).contains(&code) && !matches!(code, 1004..=1006 | 1015) { code as u16 } else { 1000 };
+    match sockets().0.remove(&h) {
+        Some(mut c) => {
+            c.close(code, &unsafe { text(reason, rl) });
+            ok_result(Vec::new()) as i32
+        }
+        None => fail(format!("{h} is not an open WebSocket")) as i32,
+    }
 }
 
 // ------------------------------------------------------------- chat
@@ -1164,6 +1318,21 @@ pub extern "C" fn qb_ext_test_http_server(count: i32) -> i32 {
     }
     let base = http::testserver::start(count.max(1) as usize);
     base.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(-1)
+}
+
+/// Test hook: starts the in-process WebSocket echo server for `count`
+/// connections on 127.0.0.1 and returns its port; -1 unless
+/// `QBNEX_TEST_HOOKS=1` (see [`qb_ext_test_http_server`]).
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ext_test_ws_server(count: i32) -> i32 {
+    if std::env::var_os("QBNEX_TEST_HOOKS").is_none_or(|v| v != "1") {
+        return -1;
+    }
+    match ws::testserver::start(count.max(1) as usize) {
+        0 => -1,
+        p => i32::from(p),
+    }
 }
 
 /// Test hook: starts an in-process chat service speaking `api` (0 = Anthropic,

@@ -213,7 +213,7 @@ Repository: https://github.com/thirawat27/QBNex
   - `PEEK`/`POKE`/`DEF SEG` over an emulated 1 MB memory, `CALL ABSOLUTE` and `CALL INTERRUPT` (16-bit x86 emulator, INT 33h mouse)
   - `SHELL`, `CHAIN`, `RUN`, `COMMAND$`, `ENVIRON$`
 
-- **Standard library** (`'$IMPORT:'module'`, or `'$IMPORT:'qbnex'` for all): `collections` (`List`, `Dict`, `Set`), `strings`, `json`, `url`, `path`, `csv`, `math`, `sys`, `result`, OOP, and the Rust-backed `regex`, `hash`, `zip`, `http`, `utf8` and `datetime`; one `LastError` for every module
+- **Standard library** (`'$IMPORT:'module'`, or `'$IMPORT:'qbnex'` for all): `collections` (`List`, `Dict`, `Set`), `strings`, `json`, `url`, `path`, `csv`, `math`, `sys`, `result`, OOP, and the Rust-backed `regex`, `hash`, `zip`, `http`, `ws` (WebSocket), `utf8` and `datetime`; one `LastError` for every module
 
 - **Tools**
   - Formatter (`qbnex fmt`), language server (`qbnex lsp`), debugger (`qbnex dap`), VS Code extension (`packaging/vscode`)
@@ -551,8 +551,8 @@ string helpers, built-in `_LIST`/`_DICT`, CLASS virtual dispatch.
 ## Standard Library
 
 The modules are BASIC files in `compiler/stdlib/` with short names in the style of Python and
-JavaScript (`List`, `Dict`, `Json_Parse`, `Str_Trim`). `regex`, `hash`, `zip`, `http`, `utf8` and
-`datetime` call Rust code linked into every runner (`crates/runtime/ext`); they are not in the web
+JavaScript (`List`, `Dict`, `Json_Parse`, `Str_Trim`). `regex`, `hash`, `zip`, `http`, `ws`, `utf8`
+and `datetime` call Rust code linked into every runner (`crates/runtime/ext`); they are not in the web
 build. Every module reports a failed call through one `LastError` (`""` after a call that worked).
 Reference: [docs/manual/en/stdlib.md](docs/manual/en/stdlib.md).
 
@@ -634,7 +634,7 @@ END CLASS
 | Paths, CSV | `path`, `csv` | `Path_Join`, `Path_Base`, `Path_Dir`, `Path_Ext`, ...; `Csv_Row`, `Csv_Parse` (a row is a `List`) |
 | System | `sys` | `Sys_Platform`, `Sys_Env`, `Sys_Home`, `Sys_ArgCount`, `Sys_Arg` |
 | Math, results | `math`, `result` | `Math_Clamp`, `Math_Radians`, ...; the `Result` TYPE |
-| Rust-backed | `regex`, `hash`, `zip`, `http`, `utf8`, `datetime` | `Regex_Find`, `Hash_Sha256`, `Base64_Encode`, `Zip_Read`, `Http_Get`, `Utf8_Len`, `Date_Now`, ... (not in the web build) |
+| Rust-backed | `regex`, `hash`, `zip`, `http`, `ws`, `utf8`, `datetime` | `Regex_Find`, `Hash_Sha256`, `Base64_Encode`, `Zip_Read`, `Http_Get`, `Ws_Connect`, `Utf8_Len`, `Date_Now`, ... (not in the web build) |
 | Native plumbing | `ext` | Shared code of the Rust-backed modules |
 | OOP | `oop.class`, `oop.interface` | Class registry used by CLASS |
 
@@ -972,13 +972,14 @@ PRINT Url_Resolve("http://a/b/c/d", "../g")
 ' Output: http://a/b/g
 ```
 
-#### Hashes, ZIP and HTTP (`hash`, `zip`, `http`)
+#### Hashes, ZIP, HTTP and WebSockets (`hash`, `zip`, `http`, `ws`)
 
 - `Hash_Sha256(s$)` · `Hash_Sha512` · `Hash_Sha1` · `Hash_Md5` (lower-case hex) · `Hash_Crc32(s$)`
 - `Base64_Encode(s$[, urlSafe&])` · `Base64_Decode(b$)` · `Hex_Encode(s$)` · `Hex_Decode(h$)`
 - `Zip_List archive$, names` (a `List`) · `Zip_Read(archive$, member$)` · `Zip_Extract archive$, folder$`
 - `z& = Zip_Create(archive$)` · `Zip_Write z&, member$, text$` · `Zip_AddFile z&, member$, file$` · `Zip_AddFolder z&, member$` · `Zip_Close z&`
 - `Http_Get(url$[, timeoutMs&])` · `Http_Post(url$, body$[, contentType$])` · `Http_Request(method$, url$, body$, headers$)` return the body; `Http_Status` (-1 when no answer came back, see `LastError`) · `Http_Header(name$)` · `Http_Headers`
+- `c& = Ws_Connect(url$[, headers$])` for `ws://` and `wss://` · `Ws_Send c&, text$` · `Ws_SendBinary` · `Ws_Receive(c&)` (`""` at once when nothing came) · `Ws_Wait(c&, ms)` · `Ws_Open(c&)` · `Ws_CloseCode` · `Ws_Close c&`
 
 **Example:**
 <!-- docs-test: prepend qbnex -->
@@ -2183,7 +2184,7 @@ QBNex/
 │   ├── includes/               # Shared include files
 │   ├── stdlib/                 # Standard library modules, one file each (core, collections,
 │   │                           #   strings, json, url, path, csv, math, sys, result, regex,
-│   │                           #   hash, zip, http, utf8, datetime, ext; qbnex.bas imports
+│   │                           #   hash, zip, http, ws, utf8, datetime, ext; qbnex.bas imports
 │   │                           #   them all; oop/ for CLASS)
 │   ├── subs_functions/         # Built-in statement and function table
 │   ├── support/                # $COLOR tables, SUB _GL keyword table, vwatch
@@ -2204,7 +2205,7 @@ QBNex/
 │   ├── runtime/audio/          # qb-audio: audio engine (SOUND, PLAY, _SND*)
 │   ├── runtime/float80/        # qb-float80: software 80-bit _FLOAT
 │   ├── runtime/gpu/            # qb-gpu: optional wgpu presentation and 3D renderer
-│   ├── runtime/ext/            # qb-ext: Rust side of the regex, hash, zip, http, utf8 and datetime modules
+│   ├── runtime/ext/            # qb-ext: Rust side of the regex, hash, zip, http, ws, utf8 and datetime modules
 │   ├── tools/fmt/              # qb-fmt: formatter (qbnex fmt)
 │   ├── tools/lsp/              # qb-lsp: language server (qbnex lsp)
 │   ├── tools/dap/              # qb-dap: debug adapter (qbnex dap)

@@ -93,9 +93,9 @@ pub fn check_rel_path(p: &str) -> Result<(), String> {
 
 /// The modules of compiler/stdlib. The compiler looks there before it looks in the
 /// packages, so a package module of the same name would never be imported.
-const STDLIB_MODULES: [&str; 18] = [
+const STDLIB_MODULES: [&str; 19] = [
     "collections", "core", "csv", "datetime", "ext", "hash", "http", "json", "math", "path", "qbnex", "regex",
-    "result", "strings", "sys", "url", "utf8", "zip",
+    "result", "strings", "sys", "url", "utf8", "ws", "zip",
 ];
 
 fn is_stdlib_module(m: &str) -> bool {

@@ -9,7 +9,8 @@
 '   path         file paths               csv       CSV rows
 '   math         Math_*                   sys       platform, env, arguments
 '   result       Result TYPE              core      LastError
-'   regex, hash, zip, http, utf8, datetime   (native: not in the web build)
+'   regex, hash, zip, http, ws, utf8,        (native: not in the web build)
+'   datetime
 '   oop.class, oop.interface                  (used by CLASS)
 '
 ' The AI modules tensor, nn, ml and vision are imported by name only: vision
@@ -31,6 +32,7 @@
 '$IMPORT:'hash'
 '$IMPORT:'zip'
 '$IMPORT:'http'
+'$IMPORT:'ws'
 '$IMPORT:'utf8'
 '$IMPORT:'datetime'
 '$IMPORT:'oop.class'

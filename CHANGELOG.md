@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The standard library module `ws`: a WebSocket client for `ws://` and `wss://` (RFC 6455), with TLS through rustls and the Mozilla root certificates as in `http`. `Ws_Connect(url$[, headers$[, timeoutMs]])` opens a connection, `Ws_Send` and `Ws_SendBinary` send, and `Ws_Receive` returns the next message or `""` at once, so a game, window or server loop never waits; `Ws_Wait(c, ms)` waits when a program wants to. Pings are answered and fragmented messages joined in the background. `Ws_Open`, `Ws_Connected`, `Ws_CloseCode`, `Ws_CloseReason` and `Ws_Close` follow the connection to its end. Not available in the web build.
+
 ## [2.4.0] - 2026-12-13
 
 ### Added

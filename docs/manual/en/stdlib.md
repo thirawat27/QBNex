@@ -50,7 +50,7 @@ also a public name of an imported module (`TYPE List`, `FUNCTION Str_Trim$`),
 the error says which module has it.
 
 Status: all modules on this page are **Available**. The native modules
-(`regex`, `hash`, `zip`, `http`, `utf8`, `datetime`) call the Rust library
+(`regex`, `hash`, `zip`, `http`, `ws`, `utf8`, `datetime`) call the Rust library
 `crates/runtime/ext` (pure Rust, no OpenSSL), which is linked into every
 native program; they are not available in the [web build](web.md). The BASIC modules work in native programs and in the web build.
 
@@ -84,13 +84,14 @@ in [`examples/stdlib`](../../../examples/stdlib/README.md).
 | [`hash`](#hash) | MD5, SHA-1/256/512, CRC32, Base64, hex (native) |
 | [`zip`](#zip) | Read, extract and create zip archives (native) |
 | [`http`](#http) | HTTP/HTTPS client (native) |
+| [`ws`](#ws) | WebSocket client, `ws://` and `wss://` (native) |
 | [`utf8`](#utf8) | UTF-8 text by character, case, normalization, CP437 (native) |
 | [`datetime`](#datetime) | Dates as milliseconds since 1970: ISO 8601, formatting, parsing, parts (native) |
 | [`tensor`](#tensor) | N-dimensional arrays like NumPy, with autograd like PyTorch; training on the GPU (package `mlkit`) |
 | [`nn`](#nn) | Neural networks: layers (also RNN, LSTM, GRU), losses, optimizers, training, safetensors weights (package `mlkit`) |
 | [`ml`](#ml) | Classic machine learning like scikit-learn: models, splits, metrics (package `mlkit`) |
 | [`vision`](#vision) | Images and computer vision like OpenCV and torchvision; YOLO object detection (package `mlkit`) |
-| [`dataframe`](#dataframe) | Tables of named columns like pandas: CSV, filter, group by, merge, numbers as text (package `dataframe`) |
+| [`dataframe`](#dataframe) | Tables of named columns like pandas: CSV and Excel files, filter, group by, merge, charts as SVG and PNG, numbers as text (package `dataframe`) |
 | [`onnx`](#onnx) | Run models exported from PyTorch, TensorFlow or scikit-learn as ONNX (package `mlkit`) |
 | [`llm`](#llm) | Language models: tokenizers, GPT training, GPT-2 weights, text generation (package `mlkit`) |
 | [`ai`](#ai) | `AI` TYPE: chat with a model on this computer or an online service (Anthropic, OpenAI, Gemini, Ollama, ...) in a few lines (package `mlkit`) |
@@ -576,6 +577,50 @@ header of the last answer (any letter case) and `Http_Headers` all of them.
 `"Name: value"` lines) complete the set. A timeout of 0 means 30 seconds for
 the whole request. HTTPS uses rustls with the Mozilla root certificates;
 redirects are followed.
+
+## ws
+
+```basic
+'$IMPORT:'ws'
+c& = Ws_Connect("wss://example.com/socket", "Authorization: Bearer x")
+IF c& = 0 THEN PRINT "failed: "; LastError: END
+Ws_Send c&, "hello"
+DO WHILE Ws_Open(c&)
+    IF Ws_Wait(c&, 100) THEN PRINT Ws_Receive(c&)    ' waits at most 0.1 s
+    ' ... the rest of the loop: a game, a window, a server ...
+LOOP
+PRINT "closed"; Ws_CloseCode(c&); Ws_CloseReason(c&)
+Ws_Close c&
+```
+
+A WebSocket client for `ws://` and `wss://` (RFC 6455; TLS as in `http`:
+rustls with the Mozilla root certificates). `Ws_Connect(url$[, headers$[,
+timeoutMs]])` opens a connection and returns its handle, or 0 with `LastError`;
+headers are `"Name: value"` lines, for a token or a cookie. The connection then
+works in the background: it answers pings and joins fragmented messages by
+itself, and nothing waits unless asked to, so it fits a game loop, a window loop
+or a webnest server.
+
+- **Send**: `Ws_Send c, text$` (a text message: the bytes of the string, UTF-8
+  for Thai) and `Ws_SendBinary c, bytes$`.
+- **Receive**: `Ws_Receive(c)` returns the next message, or `""` at once when
+  none has come; `Ws_Got` is -1 when it took one (an empty message too) and
+  `Ws_Binary` when that one was binary. `Ws_Pending(c)` counts the messages
+  waiting and `Ws_Wait(c, ms)` waits up to `ms` milliseconds for one (-1 when
+  one is there; it is not taken).
+- **State**: `Ws_Connected(c)` is -1 while the connection is up; `Ws_Open(c)`
+  also while messages are still waiting after it ended, so `DO WHILE Ws_Open`
+  reads everything. `Ws_CloseCode(c)` is how it ended (1000 normal, 1001 going
+  away, 1006 broken, 4000 and up chosen by the server; 0 while open) and
+  `Ws_CloseReason(c)` the reason the server gave, or what broke the
+  connection.
+- **Close**: `Ws_Close c[, code[, reason$]]` closes (1000 unless given) and
+  frees the handle; call it for a connection the server closed too.
+
+Messages up to 64 MB are taken; no compression extension and no automatic
+reconnect (open a new connection when `Ws_Open` is 0). A server side is not part
+of the module: the [webnest](https://github.com/thirawat27/webnest) package
+serves WebSockets from a BASIC program.
 
 ## utf8
 
@@ -1169,6 +1214,25 @@ false (`<>` is true).
   missing keys never match), `DF_Concat(a, b)`.
 - Cells: `DF_Get#(df, row, col$)`, `DF_GetText$`, `DF_IsNA`,
   `DF_Set df, row, col$, value`, `DF_SetText` (rows count from 0).
+- Excel files (version 0.2.0): `DF_SaveXLSX df, file$[, sheet$[, widths$]]` (a bold
+  header row, numbers as numbers, text in UTF-8 shared strings, column widths in
+  characters, `"12, 30"`, or fitted to the text when `""`), `DF_AddSheet df, sheet$[,
+  widths$]` and `DF_SaveSheets file$` (several sheets in one file),
+  `DF_XLSXSheets$(file$)` (one name per line), `DF_ReadXLSX(file$[, sheet$[,
+  header]])` (the first sheet or the one named; shared and inline strings, numbers,
+  `TRUE`/`FALSE` as text, empty and error cells missing, dates as numbers).
+- Charts (version 0.2.0), saved as SVG or PNG: `DF_Plot df, kind$, xCol$, yCols$,
+  file$[, title$]` in one call, or `c = DF_Chart(kind$[, title$])` with `kind$` one of
+  `"line"`, `"bar"`, `"stacked"`, `"scatter"`, `"pie"`, `"hist"`; data from
+  `DF_ChartFrame c, df, xCol$, yCols$` (a text x column names the categories, a number
+  column places the points), `DF_ChartSeries c, name$, values()` or
+  `DF_ChartXY c, name$, xs(), ys()` (arrays of DOUBLE); then `DF_ChartTitle`,
+  `DF_ChartLabels c, xLabel$, yLabel$`, `DF_ChartCategories c, names$` (one per
+  line), `DF_ChartColors c, "#4e79a7, red"`, `DF_ChartLegend c, show`,
+  `DF_ChartBins c, n` (10), `DF_ChartSize c, w, h` (640 x 400), `DF_ChartSave c,
+  file$` (`.svg` or `.png`), `DF_ChartSVG$(c)`, `DF_ChartFree c`. Axes get round
+  ticks (1, 2 or 5 times a power of ten). SVG text is UTF-8 `<text>`, so Thai shows;
+  PNG text uses the built-in 8 x 16 font (code page 437 letters, `?` for others).
 - `DF_Copy`, `DF_ResetIndex(df[, keep])`, `DF_Free`. Errors stop the program;
   `DF_Strict 0` makes failed calls return 0 and set `LastError` instead.
 - Tensors (module `dfai` of the `mlkit` package, which imports `tensor` and

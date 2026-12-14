@@ -1,0 +1,17 @@
+connect-1 []-1  0 
+greeting [hello /chat?room=1 t1]
+text [echo: สวัสดี] 0 
+binary 3  0  1 -1 
+big 70006 
+empty [echo: ]
+ping [pinged] [pong: are you there]
+fragments [one two three] [pong: ]
+nothing [] 0  0 
+closed 4000 [bye] 0 
+send after close: -1 
+second [hello /]
+after close [] 0 
+close twice: -1 
+bad url 0 -1 
+bad header 0 -1 
+done

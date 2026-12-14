@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "QBNex extension library: regex, hashing, Base64/hex, zip and HTTP(S) for the BASIC stdlib (qb_ext_* functions)."
+description = "QBNex extension library: regex, hashing, Base64/hex, zip, HTTP(S) and WebSockets for the BASIC stdlib (qb_ext_* functions)."
 publish = false
 
 [lib]
@@ -36,6 +36,8 @@ jiff = { version = "1.1.1", default-features = false, features = ["tzdb-bundle-p
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "logging"] }
 qb-net = { path = "../../tools/net", default-features = false, features = ["tls"] }
+# WebSockets (src/ws.rs) open their own TLS connections: the same Mozilla roots ureq uses.
+webpki-roots = "1.0.12"
 
 # The HTTPS test server signs with its P-256 key; qb-net's provider only verifies.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

@@ -22,4 +22,5 @@ pub mod http;
 pub mod hub;
 pub mod re;
 pub mod utf8;
+pub mod ws;
 pub mod ziparc;

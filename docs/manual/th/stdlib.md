@@ -46,7 +46,7 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 โมดูลที่ import (`TYPE List`, `FUNCTION Str_Trim$`) ข้อความ error จะบอกว่าเป็นชื่อของโมดูลไหน
 
 สถานะ: ทุกโมดูลในหน้านี้ **ใช้ได้แล้ว** โมดูล native (`regex`, `hash`, `zip`,
-`http`, `utf8`, `datetime`) เรียกไลบรารี Rust `crates/runtime/ext` (Rust ล้วน
+`http`, `ws`, `utf8`, `datetime`) เรียกไลบรารี Rust `crates/runtime/ext` (Rust ล้วน
 ไม่ใช้ OpenSSL) ซึ่งถูกลิงก์เข้าไปในโปรแกรม native ทุกตัว โมดูลกลุ่มนี้ใช้ไม่ได้ใน
 [รุ่นเว็บ](web.md) ส่วนโมดูลที่เขียนด้วย BASIC ใช้ได้ทั้งในโปรแกรม native และในรุ่นเว็บ
 
@@ -77,13 +77,14 @@ procedure ของไลบรารีเป็น `QBNexLib_<ชื่อ>` �
 | [`hash`](#hash) | MD5, SHA-1/256/512, CRC32, Base64, hex (native) |
 | [`zip`](#zip) | อ่าน แตก และสร้างไฟล์ zip (native) |
 | [`http`](#http) | HTTP/HTTPS client (native) |
+| [`ws`](#ws) | client ของ WebSocket ทั้ง `ws://` และ `wss://` (native) |
 | [`utf8`](#utf8) | ข้อความ UTF-8 แบบนับเป็นตัวอักษร, ตัวพิมพ์ใหญ่เล็ก, normalization, CP437 (native) |
 | [`datetime`](#datetime) | วันเวลาในรูปมิลลิวินาทีนับจากปี 1970: ISO 8601, จัดรูปแบบ, parse, แยกส่วน (native) |
 | [`tensor`](#tensor) | array หลายมิติแบบ NumPy พร้อม autograd แบบ PyTorch เทรนบน GPU ได้ (package `mlkit`) |
 | [`nn`](#nn) | neural network: layer (รวม RNN, LSTM, GRU), loss, optimizer, การเทรน, น้ำหนักแบบ safetensors (package `mlkit`) |
 | [`ml`](#ml) | machine learning แบบดั้งเดิมสไตล์ scikit-learn: โมเดล, แบ่งข้อมูล, ตัววัดผล (package `mlkit`) |
 | [`vision`](#vision) | ภาพและ computer vision แบบ OpenCV และ torchvision ตรวจจับวัตถุด้วย YOLO (package `mlkit`) |
-| [`dataframe`](#dataframe) | ตารางที่มีชื่อคอลัมน์แบบ pandas: CSV, กรอง, group by, merge, ตัวเลขในรูปข้อความ (package `dataframe`) |
+| [`dataframe`](#dataframe) | ตารางที่มีชื่อคอลัมน์แบบ pandas: ไฟล์ CSV และ Excel, กรอง, group by, merge, กราฟ SVG และ PNG, ตัวเลขในรูปข้อความ (package `dataframe`) |
 | [`onnx`](#onnx) | รันโมเดลที่ export เป็น ONNX จาก PyTorch, TensorFlow หรือ scikit-learn (package `mlkit`) |
 | [`llm`](#llm) | โมเดลภาษา: tokenizer, เทรน GPT, น้ำหนัก GPT-2, สร้างข้อความ (package `mlkit`) |
 | [`ai`](#ai) | TYPE `AI`: คุยกับโมเดลในเครื่องหรือบริการออนไลน์ (Anthropic, OpenAI, Gemini, Ollama, ...) ในไม่กี่บรรทัด (package `mlkit`) |
@@ -556,6 +557,46 @@ TLS, หมดเวลา: ดู `LastError`) `Http_Header(name$)` คืน h
 `Http_Request(method$, url$[, body$[, headers$[, timeoutMs]]])` (headers เป็น
 บรรทัด `"Name: value"`) ครบชุด timeout เป็น 0 หมายถึง 30 วินาทีสำหรับทั้ง request
 HTTPS ใช้ rustls กับ root certificate ของ Mozilla และตาม redirect ให้เอง
+
+## ws
+
+```basic
+'$IMPORT:'ws'
+c& = Ws_Connect("wss://example.com/socket", "Authorization: Bearer x")
+IF c& = 0 THEN PRINT "failed: "; LastError: END
+Ws_Send c&, "hello"
+DO WHILE Ws_Open(c&)
+    IF Ws_Wait(c&, 100) THEN PRINT Ws_Receive(c&)    ' รอไม่เกิน 0.1 วินาที
+    ' ... ส่วนอื่นของลูป: เกม หน้าต่าง หรือเซิร์ฟเวอร์ ...
+LOOP
+PRINT "closed"; Ws_CloseCode(c&); Ws_CloseReason(c&)
+Ws_Close c&
+```
+
+client ของ WebSocket สำหรับ `ws://` และ `wss://` (RFC 6455 ส่วน TLS ใช้แบบเดียวกับ
+`http` คือ rustls กับ root certificate ของ Mozilla) `Ws_Connect(url$[, headers$[,
+timeoutMs]])` เปิดการเชื่อมต่อแล้วคืน handle หรือคืน 0 พร้อม `LastError`
+headers เป็นบรรทัด `"Name: value"` ใช้ส่ง token หรือ cookie ได้ จากนั้นการเชื่อมต่อจะทำงาน
+อยู่เบื้องหลัง ตอบ ping และรวมข้อความที่ถูกแบ่งเป็นชิ้นให้เอง และไม่มีอะไรรอเว้นแต่สั่งให้รอ
+จึงใช้ในลูปเกม ลูปหน้าต่าง หรือเซิร์ฟเวอร์ webnest ได้
+
+- **ส่ง**: `Ws_Send c, text$` (ข้อความแบบ text คือไบต์ของสตริง ภาษาไทยเป็น UTF-8)
+  และ `Ws_SendBinary c, bytes$`
+- **รับ**: `Ws_Receive(c)` คืนข้อความถัดไป หรือคืน `""` ทันทีถ้ายังไม่มี `Ws_Got` เป็น
+  -1 เมื่อรับได้หนึ่งข้อความ (ข้อความว่างก็นับ) และ `Ws_Binary` บอกว่าข้อความนั้นเป็น binary
+  `Ws_Pending(c)` นับข้อความที่รออยู่ และ `Ws_Wait(c, ms)` รอข้อความได้นานสุด `ms`
+  มิลลิวินาที (คืน -1 เมื่อมีข้อความ โดยยังไม่หยิบออก)
+- **สถานะ**: `Ws_Connected(c)` เป็น -1 ขณะยังเชื่อมต่ออยู่ `Ws_Open(c)` เป็น -1
+  ต่อไปอีกตราบที่ยังมีข้อความค้างหลังการเชื่อมต่อจบ `DO WHILE Ws_Open` จึงอ่านได้ครบ
+  `Ws_CloseCode(c)` บอกว่าจบอย่างไร (1000 ปกติ, 1001 ปลายทางกำลังปิด, 1006 หลุด,
+  4000 ขึ้นไปเซิร์ฟเวอร์กำหนดเอง และเป็น 0 ขณะยังเปิด) `Ws_CloseReason(c)` คือเหตุผลที่
+  เซิร์ฟเวอร์ให้มา หรือสาเหตุที่การเชื่อมต่อหลุด
+- **ปิด**: `Ws_Close c[, code[, reason$]]` ปิด (1000 ถ้าไม่ระบุ) และคืน handle ต้องเรียก
+  แม้เซิร์ฟเวอร์จะปิดไปก่อนแล้วก็ตาม
+
+รับข้อความได้ไม่เกิน 64 MB ไม่มีส่วนขยายการบีบอัด และไม่ต่อใหม่ให้เอง (เปิดการเชื่อมต่อใหม่
+เมื่อ `Ws_Open` เป็น 0) โมดูลนี้ไม่มีฝั่งเซิร์ฟเวอร์ ถ้าจะให้โปรแกรม BASIC เป็นเซิร์ฟเวอร์
+WebSocket ใช้แพ็กเกจ [webnest](https://github.com/thirawat27/webnest)
 
 ## utf8
 
@@ -1097,6 +1138,24 @@ frame ที่กรองหรือเรียงแล้วยังค�
   ไม่จับคู่กับอะไร), `DF_Concat(a, b)`
 - ช่อง: `DF_Get#(df, row, col$)`, `DF_GetText$`, `DF_IsNA`, `DF_Set df, row, col$, value`,
   `DF_SetText` (แถวเริ่มนับจาก 0)
+- ไฟล์ Excel (รุ่น 0.2.0): `DF_SaveXLSX df, file$[, sheet$[, widths$]]` (แถวหัวตารางเป็นตัวหนา
+  ตัวเลขเก็บเป็นตัวเลข ข้อความเป็น shared string แบบ UTF-8 ความกว้างคอลัมน์เป็นจำนวนอักขระ เช่น
+  `"12, 30"` หรือ `""` ให้พอดีกับข้อความ), `DF_AddSheet df, sheet$[, widths$]` กับ
+  `DF_SaveSheets file$` (หลายชีตในไฟล์เดียว), `DF_XLSXSheets$(file$)` (ชื่อชีตบรรทัดละชื่อ),
+  `DF_ReadXLSX(file$[, sheet$[, header]])` (ชีตแรกหรือชีตที่ระบุชื่อ อ่าน shared string,
+  inline string, ตัวเลข, `TRUE`/`FALSE` เป็นข้อความ ช่องว่างและช่อง error เป็นค่าที่หายไป
+  วันที่ยังเป็นตัวเลข)
+- กราฟ (รุ่น 0.2.0) บันทึกเป็น SVG หรือ PNG: `DF_Plot df, kind$, xCol$, yCols$, file$[, title$]`
+  ในคำสั่งเดียว หรือ `c = DF_Chart(kind$[, title$])` โดย `kind$` คือ `"line"`, `"bar"`,
+  `"stacked"`, `"scatter"`, `"pie"`, `"hist"` ใส่ข้อมูลด้วย `DF_ChartFrame c, df, xCol$, yCols$`
+  (คอลัมน์ x ที่เป็นข้อความคือชื่อกลุ่ม คอลัมน์ตัวเลขคือตำแหน่งของจุด), `DF_ChartSeries c, name$, values()`
+  หรือ `DF_ChartXY c, name$, xs(), ys()` (array ของ DOUBLE) แล้วใช้ `DF_ChartTitle`,
+  `DF_ChartLabels c, xLabel$, yLabel$`, `DF_ChartCategories c, names$` (บรรทัดละชื่อ),
+  `DF_ChartColors c, "#4e79a7, red"`, `DF_ChartLegend c, show`, `DF_ChartBins c, n` (10),
+  `DF_ChartSize c, w, h` (640 x 400), `DF_ChartSave c, file$` (`.svg` หรือ `.png`),
+  `DF_ChartSVG$(c)`, `DF_ChartFree c` แกนได้ขีดบอกค่าเป็นเลขกลม (1, 2 หรือ 5 คูณกำลังของสิบ)
+  ข้อความใน SVG เป็น `<text>` แบบ UTF-8 จึงแสดงภาษาไทยได้ ส่วน PNG ใช้ฟอนต์ 8 x 16 ในตัว
+  (ตัวอักษร code page 437 เท่านั้น ตัวอื่นเป็น `?`)
 - `DF_Copy`, `DF_ResetIndex(df[, keep])`, `DF_Free` ข้อผิดพลาดหยุดโปรแกรม
   `DF_Strict 0` ทำให้ call ที่ล้มเหลวคืน 0 และตั้ง `LastError` แทน
 - tensor (module `dfai` ของ package `mlkit` ซึ่ง import ทั้ง `tensor` และ `dataframe`):
