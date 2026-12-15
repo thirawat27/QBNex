@@ -116,6 +116,10 @@ test('parseDiagnostics reads headers, locations and -w warnings', () => {
     // the warning line for a place a header already reported is not added again
     const lin = parseDiagnostics('[~] QBNex :: Warning [W1]  hm\n  [@] /p/inc\\x.bi(7,3)\nsub/y.bas:4: warning: w\n', '/p', 'linux');
     assert.deepEqual(lin.map((d) => [d.file, d.line, d.severity]), [['/p/inc/x.bi', 7, 'warning'], ['/p/sub/y.bas', 4, 'warning']]);
+    // terminal control sequences around a message (colours, cursor shown again) are dropped
+    const esc = '\u001b';
+    const coloured = parseDiagnostics(`${esc}[?25h${esc}[1;31m[!!] QBNex :: Fatal [E1]  bad${esc}[0m\n  [@] /p/a.bas(2,5)${esc}[K\n`, '/p', 'linux');
+    assert.deepEqual(coloured, [{ file: '/p/a.bas', line: 2, column: 5, severity: 'error', message: 'bad', code: 'E1' }]);
 });
 
 test('debug configuration defaults', () => {

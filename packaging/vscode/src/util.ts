@@ -1,6 +1,7 @@
 // Helpers without a VS Code dependency (unit-tested with node --test).
 
 import * as path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
 /** Executable suffix for a platform. */
 export function exeExtension(platform: string): string {
@@ -29,7 +30,7 @@ function envValue(env: Env, name: string, platform: string): string | undefined 
  */
 export function expandVariables(s: string, vars: Record<string, string>, env: Env = {}, unknown?: string[], platform: string = process.platform): string {
     return s.replace(/\$\{([^}]+)\}/g, (m, name: string) => {
-        if (Object.prototype.hasOwnProperty.call(vars, name)) {
+        if (Object.hasOwn(vars, name)) {
             return vars[name];
         }
         if (name.startsWith('env:')) {
@@ -177,9 +178,13 @@ export function resolveTool(o: ToolLookup): { command: ToolCommand; missingConfi
 export function outputPath(args: readonly string[], source: string, platform: string): string {
     const p = pathFor(platform);
     let out: string | undefined;
-    for (let i = 0; i + 1 < args.length; i++) {
+    let i = 0;
+    while (i + 1 < args.length) {
         if (args[i] === '-o' || args[i] === '--output') {
-            out = args[++i];
+            out = args[i + 1];
+            i += 2;
+        } else {
+            i++;
         }
     }
     const dir = p.dirname(source);
@@ -232,8 +237,8 @@ export function parseDiagnostics(text: string, sourceDir: string, platform: stri
         return p.normalize(p.isAbsolute(s) ? s : p.join(sourceDir, s));
     };
     const severities: Record<string, CompilerDiagnostic['severity']> = { '!!': 'error', x: 'error', '~': 'warning', i: 'information' };
-    // colour codes, in case a terminal-style output reaches us
-    const lines = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/);
+    // without colour codes, in case a terminal-style output reaches us
+    const lines = stripVTControlCharacters(text).split(/\r?\n/);
     const out: CompilerDiagnostic[] = [];
     for (let i = 0; i < lines.length; i++) {
         const head = /^\[(!!|x|~|i)\] QBNex :: .*?\[([^\]]+)\]\s+(.*)$/.exec(lines[i]);
@@ -248,7 +253,6 @@ export function parseDiagnostics(text: string, sourceDir: string, platform: stri
                     message: head[3].trim(),
                     code: head[2],
                 });
-                i++;
             }
             continue;
         }

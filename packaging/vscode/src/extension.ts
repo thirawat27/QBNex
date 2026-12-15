@@ -27,6 +27,12 @@ const compilesInFlight = new Set<string>();
 const compileProblemFiles = new Map<string, vscode.Uri[]>();
 /** The qbit terminal of each project folder, reused while its install still runs. */
 const qbitTerminals = new Map<string, vscode.Terminal>();
+/** The editor's severity of a compiler diagnostic. */
+const severities = {
+    error: vscode.DiagnosticSeverity.Error,
+    warning: vscode.DiagnosticSeverity.Warning,
+    information: vscode.DiagnosticSeverity.Information,
+};
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
     output = vscode.window.createOutputChannel('QBNex');
@@ -367,7 +373,8 @@ function compile(doc: vscode.TextDocument): Promise<CompileResult> {
         return Promise.resolve({ code: -1, reported: true, args, started });
     }
     const cmd = found.path;
-    output.appendLine(`> ${cmd} ${args.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`);
+    const shown = args.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ');
+    output.appendLine(`> ${cmd} ${shown}`);
     const dir = path.dirname(doc.uri.fsPath);
     return new Promise((resolve) => {
         let text = '';
@@ -381,9 +388,7 @@ function compile(doc: vscode.TextDocument): Promise<CompileResult> {
             for (const d of parseDiagnostics(text, dir, process.platform)) {
                 const line = Math.max(0, d.line - 1);
                 const col = d.column ? d.column - 1 : 0;
-                const severity = d.severity === 'error' ? vscode.DiagnosticSeverity.Error
-                    : d.severity === 'warning' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Information;
-                const diag = new vscode.Diagnostic(new vscode.Range(line, col, line, Number.MAX_SAFE_INTEGER), d.message, severity);
+                const diag = new vscode.Diagnostic(new vscode.Range(line, col, line, Number.MAX_SAFE_INTEGER), d.message, severities[d.severity]);
                 diag.source = 'qb';
                 if (d.code) {
                     diag.code = d.code;

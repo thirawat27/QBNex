@@ -17,7 +17,7 @@
   .grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 14px; }
   @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-width: 0; }
-  label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 4px; }
+  label, .label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 4px; }
   canvas { width: 100%; image-rendering: pixelated; background: #000; display: block; border-radius: 4px; outline: none; }
   canvas:focus { box-shadow: 0 0 0 2px var(--accent); }
   textarea, pre, select { font: 13px/1.35 ui-monospace, Consolas, monospace; background: var(--bg); color: var(--fg);
@@ -46,17 +46,17 @@
   </div>
   <div class="grid">
     <section>
-      <label>Screen — click it, then type (INKEY$, INPUT, _MOUSE)</label>
-      <canvas id="screen" width="640" height="400" tabindex="0"></canvas>
+      <div class="label" id="screenlabel">Screen — click it, then type (INKEY$, INPUT, _MOUSE)</div>
+      <canvas id="screen" role="application" aria-labelledby="screenlabel" width="640" height="400" tabindex="0"></canvas>
       <div class="note" id="keysnote"></div>
     </section>
     <section>
       <label for="stdin">Prepared answers for INPUT / LINE INPUT (one per line; used before typing)</label>
       <textarea id="stdin" spellcheck="false"></textarea>
-      <label style="margin-top:10px">Console output</label>
-      <pre id="stdout"></pre>
-      <label style="margin-top:10px">Files the program wrote (kept until the page closes)</label>
-      <pre id="files">(none)</pre>
+      <div class="label" id="stdoutlabel" style="margin-top:10px">Console output</div>
+      <pre id="stdout" role="region" aria-labelledby="stdoutlabel"></pre>
+      <div class="label" id="fileslabel" style="margin-top:10px">Files the program wrote (kept until the page closes)</div>
+      <pre id="files" role="region" aria-labelledby="fileslabel">(none)</pre>
     </section>
   </div>
   <section>
@@ -167,11 +167,11 @@ worker.onmessage = ({ data }) => {
     draw(r.frame);
     $('stdout').textContent = r.stdout;
     const t = `${r.ms.toFixed(0)} ms`;
-    $('status').textContent =
-      r.status === 0 ? `finished (exit code ${r.exitCode}, ${t})`
-      : r.status === 1 ? `runtime error ${r.error} on line ${r.line}: ${r.message}`
-      : r.status === 2 ? `could not load the program: ${r.message}`
-      : `stopped: ${r.message}`;
+    let status = `stopped: ${r.message}`;
+    if (r.status === 0) status = `finished (exit code ${r.exitCode}, ${t})`;
+    else if (r.status === 1) status = `runtime error ${r.error} on line ${r.line}: ${r.message}`;
+    else if (r.status === 2) status = `could not load the program: ${r.message}`;
+    $('status').textContent = status;
   }
 };
 

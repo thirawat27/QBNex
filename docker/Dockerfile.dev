@@ -13,16 +13,16 @@ ARG QBNEX_GID=1000
 
 # Build dependencies: Rust, plus a system linker (the gcc package) on Linux.
 RUN apt-get update && apt-get install -y \
-    gcc \
-    libxkbcommon-dev \
-    pkg-config \
-    libx11-dev \
-    libxext-dev \
-    libxrandr-dev \
-    libxi-dev \
-    libxcursor-dev \
     ca-certificates \
     curl \
+    gcc \
+    libx11-dev \
+    libxcursor-dev \
+    libxext-dev \
+    libxi-dev \
+    libxkbcommon-dev \
+    libxrandr-dev \
+    pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
 # The development user (-o: the host's uid or gid may already be taken in the image)

@@ -49,7 +49,10 @@ const CP437_HIGH = '\u00c7\u00fc\u00e9\u00e2\u00e4\u00e0\u00e5\u00e7\u00ea\u00eb
 /** Length of the valid UTF-8 sequence at `i`, 0 if there is none. */
 function utf8Len(b, i) {
   const c = b[i];
-  const n = c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+  let n = 0;
+  if (c >= 0xc2 && c <= 0xdf) n = 2;
+  else if (c >= 0xe0 && c <= 0xef) n = 3;
+  else if (c >= 0xf0 && c <= 0xf4) n = 4;
   if (n === 0 || i + n > b.length) return 0;
   try {
     utf8.decode(b.subarray(i, i + n));
@@ -138,7 +141,7 @@ const SLEEP_CELL = (() => {
 // once on a page's main thread, which must never block. `wake`: a shared
 // Int32Array whose cell 0 changing ends the wait early.
 function defaultSleep(ms, wake) {
-  if (IS_WINDOW || !(ms > 0)) return;
+  if (IS_WINDOW || !(ms > 0)) return; // not `ms <= 0`: NaN would wait forever
   ms = Math.min(ms, 60000);
   if (wake && SLEEP_CELL) {
     Atomics.wait(wake, 0, Atomics.load(wake, 0), ms);
@@ -246,7 +249,8 @@ export class QBNex {
     for (const imp of WebAssembly.Module.imports(module)) {
       if (imp.module === 'qbnex' && imp.name in qbnex) continue;
       if (imp.kind !== 'function') throw new Error(`qb_web.wasm needs ${imp.module}.${imp.name} (${imp.kind})`);
-      (imports[imp.module] ||= {})[imp.name] = () => {
+      imports[imp.module] ||= {};
+      imports[imp.module][imp.name] = () => {
         throw new Error(`unsupported in the browser build: ${imp.module}.${imp.name}`);
       };
     }

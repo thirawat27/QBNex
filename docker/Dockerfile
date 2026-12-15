@@ -9,16 +9,16 @@ FROM ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b
 # Build dependencies (QIR pipeline): Rust, plus a system linker (the gcc
 # package) on Linux.
 RUN apt-get update && apt-get install -y \
-    gcc \
-    libxkbcommon-dev \
-    pkg-config \
-    libx11-dev \
-    libxext-dev \
-    libxrandr-dev \
-    libxi-dev \
-    libxcursor-dev \
     ca-certificates \
     curl \
+    gcc \
+    libx11-dev \
+    libxcursor-dev \
+    libxext-dev \
+    libxi-dev \
+    libxkbcommon-dev \
+    libxrandr-dev \
+    pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
 # Rust toolchain for the QIR runner qb-exec (crates/engine/exec): a pinned
@@ -55,11 +55,11 @@ FROM ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b
 RUN apt-get update && apt-get install -y \
     libasound2 \
     libx11-6 \
-    libxext6 \
-    libxrandr2 \
-    libxi6 \
     libxcursor1 \
+    libxext6 \
+    libxi6 \
     libxkbcommon-x11-0 \
+    libxrandr2 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy the compiler from the base stage. It looks for crates/ (the QIR runner)

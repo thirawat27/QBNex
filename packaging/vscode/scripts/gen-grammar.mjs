@@ -29,7 +29,8 @@ const esc = (s) => s.replace(/[$.*+?^()[\]{}|\\]/g, '\\$&');
  * order on every machine (localeCompare depends on the locale), so CI can check the
  * committed grammar is current. */
 function words(set) {
-    const alts = [...set].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0)).map(esc).join('|');
+    // the words of a set are distinct, so two of them never compare equal
+    const alts = [...set].sort((a, b) => b.length - a.length || (a < b ? -1 : 1)).map(esc).join('|');
     return `(?i)(?<![\\w.$])(?:${alts})(?![\\w.$%&!#~\`])`;
 }
 

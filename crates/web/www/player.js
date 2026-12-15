@@ -67,7 +67,9 @@ export function normalizeBundle(raw, base) {
   if (raw.format !== undefined && raw.format !== 1) throw new Error(`qbnex.json: format ${raw.format} is newer than this player`);
   const program = raw.program;
   // the QIR text inline (single-file output): "qir" next to "program", or "program": { "qir" }
-  const qir = typeof raw.qir === 'string' ? raw.qir : program && typeof program === 'object' && typeof program.qir === 'string' ? program.qir : null;
+  let qir = null;
+  if (typeof raw.qir === 'string') qir = raw.qir;
+  else if (program && typeof program === 'object' && typeof program.qir === 'string') qir = program.qir;
   if (qir === null && typeof program !== 'string') throw new Error('qbnex.json: no program');
   const url = (u) => (base ? new URL(u, base).href : u);
   const files = (Array.isArray(raw.files) ? raw.files : []).map((f) => {
@@ -439,7 +441,8 @@ export class QBNexPlayer {
     if (r.frame) this.draw(r.frame);
     this.emit('exit', r);
     if (r.status === 0) {
-      this.status(`Program ended${r.exitCode ? ` (exit code ${r.exitCode})` : ''}.`);
+      const code = r.exitCode ? ` (exit code ${r.exitCode})` : '';
+      this.status(`Program ended${code}.`);
       const b = document.createElement('button');
       b.textContent = 'Run again';
       b.style.margin = '0';
@@ -447,7 +450,8 @@ export class QBNexPlayer {
       b.onclick = () => this.start();
       this.bar.append(' ', b);
     } else if (r.status === 1) {
-      this.show(`Runtime error ${r.error}`, `${r.message}${r.line ? `\non line ${r.line}` : ''}`, { error: true, button: 'Run again', onClick: () => this.start() });
+      const where = r.line ? `\non line ${r.line}` : '';
+      this.show(`Runtime error ${r.error}`, r.message + where, { error: true, button: 'Run again', onClick: () => this.start() });
     } else if (r.status === 2) {
       this.fail(`The program did not load: ${r.message}`);
     } else {
@@ -475,7 +479,7 @@ export class QBNexPlayer {
     const smooth = !!this.bundle?.screen.smooth;
     const want = this.bundle?.screen.scale ?? 'auto';
     let s = typeof want === 'number' && want > 0 ? want : Math.min(aw / w, ah / h);
-    if (!(s > 0) || !Number.isFinite(s)) s = 1;
+    if (!Number.isFinite(s) || s <= 0) s = 1;
     if (!smooth && want === 'auto' && s >= 1) s = Math.floor(s);
     this.canvas.classList.toggle('pixel', !smooth);
     this.canvas.style.width = `${Math.round(w * s)}px`;
