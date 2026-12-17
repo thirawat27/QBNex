@@ -1961,7 +1961,8 @@ IF Error_Happened THEN EXIT FUNCTION
 'nested brackets overflowed the native stack (crash). Brackets inside quoted
 'text are not counted.
 lfdepth = 0: lfmaxdepth = 0: lfinquote = 0
-FOR lfi = 1 TO LEN(a2$)
+lfn = 0: IF INSTR(a2$, "(") THEN lfn = LEN(a2$) 'no bracket: nothing to count
+FOR lfi = 1 TO lfn
     lfc = ASC(a2$, lfi)
     IF lfc = 34 THEN lfinquote = 1 - lfinquote
     IF lfinquote = 0 THEN

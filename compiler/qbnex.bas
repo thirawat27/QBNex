@@ -166,6 +166,7 @@ DIM SHARED PassRule(1 TO OptMax) AS LONG
 DIM SHARED LevelEntered(OptMax) 'up to 64 levels supported
 DIM SHARED separgs(OptMax + 1) AS STRING
 DIM SHARED separgslayout(OptMax + 1) AS STRING
+DIM SHARED separgsUsed AS LONG 'entries of these arrays the last seperateargs call may have filled
 DIM SHARED separgs_local(OptMax + 1) AS STRING
 DIM SHARED separgslayout_local(OptMax + 1) AS STRING
 DIM SHARED E
@@ -361,7 +362,6 @@ FUNCTION getpid& ()
     DIM SHARED HashListNext AS LONG
     'hash lookup tables
     DIM SHARED hash1char(255) AS INTEGER
-    DIM SHARED hash2char(65535) AS INTEGER
     FOR x = 1 TO 26
         hash1char(64 + x) = x
         hash1char(96 + x) = x
@@ -377,11 +377,6 @@ FUNCTION getpid& ()
     hash1char(55) = 19 '7
     hash1char(56) = 18 '8
     hash1char(57) = 17 '9
-    FOR c1 = 0 TO 255
-        FOR c2 = 0 TO 255
-            hash2char(c1 + c2 * 256) = hash1char(c1) + hash1char(c2) * 32
-        NEXT
-    NEXT
     'Use a compact hash table and chaining rather than the historical oversized
     'fixed table. This keeps memory usage predictable without changing behavior.
     CONST HASH_TABLE_SIZE = 65536 '2^16 entries for better cache locality
@@ -646,6 +641,7 @@ FUNCTION getpid& ()
     idMarkGen = 1 'no id is marked yet
     'the ids SHARED inside the current procedure (MKL$ each), unshared at its end
     DIM SHARED tempSharedIds AS STRING
+    DIM SHARED localHashItems AS STRING 'hash items of the current procedure's variables (MKL$ each)
 
 
     'create blank id template for idclear to copy (stops strings being set to chr$(0))
@@ -865,9 +861,6 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
     DIM SHARED sfidlist(1000) AS LONG
     DIM SHARED sfarglist(1000) AS INTEGER
     DIM SHARED sfelelist(1000) AS INTEGER
-
-    gl_scan_header 'OpenGL keyword table from compiler\support\opengl\gl_table.txt (registered when a program declares SUB _GL)
-
 
     '-----------------------QBNex COMPILER ONCE ONLY SETUP CODE ENDS HERE---------------------------------------
 
@@ -1247,6 +1240,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                 linefragment$ = ""
                 idn = 0
                 tempSharedIds$ = ""
+                localHashItems$ = ""
                 subfuncn = 0
                 closedsubfunc = 0
                 subfunc = ""
@@ -4111,6 +4105,14 @@ IF n = 2 THEN
             IF ids(tsi).share AND 2 THEN ids(tsi).share = ids(tsi).share - 2: idMarkGen = idMarkGen + 1
         NEXT
         tempSharedIds$ = ""
+
+        'nothing outside this procedure finds its variables (findid, regid): out of the hash
+        'table, or each I of every SUB makes the search for the next one longer
+        FOR i = 1 TO LEN(localHashItems$) STEP 4
+            lhi = CVL(MID$(localHashItems$, i, 4))
+            IF ids(HashList(lhi).Reference).share = 0 THEN HashRemove lhi
+        NEXT
+        localHashItems$ = ""
 
         FOR i = 1 TO revertmaymusthaven
             x = revertmaymusthave(i)

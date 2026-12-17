@@ -38,6 +38,22 @@ SUB HashAdd (a$, flags, reference)
     HashListName(i) = UCASE$(a$)
 END SUB
 
+SUB HashRemove (i)
+    'Takes item i out of its chain (HashAdd put it there). Only the first item of a
+    'chain knows the last one.
+    x = HashValue(HashListName(i)) AND HASH_TABLE_MASK
+    p = HashList(i).PrevItem
+    n = HashList(i).NextItem
+    IF p THEN
+        HashList(p).NextItem = n
+        IF n = 0 THEN HashList(HashTable(x)).LastItem = p
+    ELSE
+        HashTable(x) = n
+        IF n THEN HashList(n).LastItem = HashList(i).LastItem
+    END IF
+    IF n THEN HashList(n).PrevItem = p
+END SUB
+
 FUNCTION HashFind (a$, searchflags, resultflags, resultreference)
     i = HashTable(HashValue(a$) AND HASH_TABLE_MASK)
     IF i THEN
@@ -151,17 +167,15 @@ SUB HashClear
     usedItems = HashListNext - 1
     IF usedItems < 0 THEN usedItems = 0
 
+    'every chain starts at an item of the list: the rest of the table is empty
     FOR i = 1 TO usedItems
+        HashTable(HashValue(HashListName(i)) AND HASH_TABLE_MASK) = 0
         HashList(i).Flags = 0
         HashList(i).Reference = 0
         HashList(i).NextItem = 0
         HashList(i).PrevItem = 0
         HashList(i).LastItem = 0
         HashListName(i) = ""
-    NEXT
-
-    FOR i = 0 TO HASH_TABLE_MASK
-        HashTable(i) = 0
     NEXT
 
     HashListNext = 1

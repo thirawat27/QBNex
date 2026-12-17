@@ -693,6 +693,11 @@ FUNCTION SyntaxExt_IsBlockWord% (stmt$)
     IF (u = "ENUM" OR SyntaxExt_IsWord%(u, "ENUM")) AND INSTR(u, "=") = 0 AND INSTR(u, "(") = 0 THEN SyntaxExt_IsBlockWord% = -1
 END FUNCTION
 
+FUNCTION SyntaxExt_HasBlockWord% (upperText$)
+    'the letters of one of the words of SyntaxExt_IsBlockWord% are somewhere in the text
+    IF INSTR(upperText$, "TRY") > 0 OR INSTR(upperText$, "ENUM") > 0 OR INSTR(upperText$, "CATCH") > 0 OR INSTR(upperText$, "FINALLY") > 0 THEN SyntaxExt_HasBlockWord% = -1
+END FUNCTION
+
 FUNCTION SyntaxExt_LineHasTry% (rawLine$)
     DIM codeText AS STRING
     DIM commentText AS STRING
@@ -734,7 +739,9 @@ FUNCTION SyntaxExt_ProcessLine$ (rawLine$)
 
     'TRY/CATCH/FINALLY/END TRY/ENUM keywords joined with other statements by ':' are lowered
     'one statement at a time
-    IF INSTR(codeText, ":") THEN
+    IF INSTR(codeText, ":") THEN hit = SyntaxExt_HasBlockWord%(upper)
+    IF hit THEN
+        hit = 0
         n = SyntaxExt_SplitTop&(codeText, ":", stmts())
         IF n > 1 THEN
             FOR k = 1 TO n
@@ -783,7 +790,9 @@ FUNCTION SyntaxExt_ProcessLine$ (rawLine$)
     END IF
     IF INSTR(upper, "DIM") OR INSTR(upper, "STATIC") OR INSTR(upper, "COMMON") THEN SyntaxExt_RecordArrays codeText
     IF LEN(syntaxExtOptional$) OR INSTR(UCASE$(procLine), "OPTIONAL") THEN procLine = SyntaxExt_Optional$(procLine)
-    SyntaxExt_ProcessLine$ = SyntaxExt_LowerLine$(procLine)
+    SyntaxExt_ProcessLine$ = procLine
+    upper = UCASE$(procLine)
+    IF syntaxExtEnumActive <> 0 OR LEN(syntaxExtForStack$) > 0 OR INSTR(upper, "EACH") > 0 OR SyntaxExt_HasBlockWord%(upper) THEN SyntaxExt_ProcessLine$ = SyntaxExt_LowerLine$(procLine)
     IF checkIt THEN ClassSyntax_QueueLine "IF QBNEX_TRYERR THEN GOTO QBNEX_TRY_C" + LTRIM$(STR$(VAL(topEntry)))
 END FUNCTION
 FUNCTION SyntaxExt_InterpEnd& (text$, startPos AS LONG)

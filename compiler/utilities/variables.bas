@@ -1477,5 +1477,6 @@ END IF 'array
 
 'add it to the hash table
 HashAdd n$, hashflags, currentid
+IF LEN(subfunc) <> 0 AND id.subfunc = 0 THEN localHashItems$ = localHashItems$ + MKL$(HashListNext - 1)
 
 END SUB

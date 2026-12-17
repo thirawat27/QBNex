@@ -1560,6 +1560,10 @@ END FUNCTION
 'literal turned into one space
 FUNCTION ClassSyntax_SingleSpaced$ (text$)
     DIM r$, c$, i AS LONG, inString AS LONG, blank AS LONG
+    'most lines are single spaced after their indentation
+    r$ = LTRIM$(text$)
+    IF INSTR(r$, "  ") = 0 AND INSTR(r$, CHR$(9)) = 0 AND RIGHT$(r$, 1) <> " " THEN ClassSyntax_SingleSpaced$ = r$: EXIT FUNCTION
+    r$ = ""
     FOR i = 1 TO LEN(text$)
         c$ = MID$(text$, i, 1)
         IF c$ = CHR$(34) THEN inString = NOT inString
@@ -1588,6 +1592,10 @@ SUB ClassSyntax_RegisterDeclarationLine (rawLine$)
     DIM inString AS LONG
     DIM c AS STRING
     DIM partStart AS LONG
+
+    'most lines begin with another letter (a tab in front is left to the check below)
+    c = LEFT$(LTRIM$(rawLine$), 1)
+    IF INSTR("DdRrSs" + CHR$(9), c) = 0 OR LEN(c) = 0 THEN EXIT SUB
 
     'tabs and runs of blanks between the words are one space: DIM<tab>x AS T is a DIM
     trimmedLine = ClassSyntax_SingleSpaced$(rawLine$)

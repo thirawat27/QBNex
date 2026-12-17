@@ -437,8 +437,9 @@ fn light(m: &bc::Module, ins: &Ins) -> bool {
 }
 
 /// Loop headers where native code would mostly call back into the VM
-/// (string-heavy loops): entering there is slower than interpreting.
-fn vm_bound_headers(m: &bc::Module) -> Vec<bool> {
+/// (string-heavy loops, calls of procedures `native` says no of): entering there is
+/// slower than interpreting.
+fn vm_bound_headers(m: &bc::Module, native: &[bool]) -> Vec<bool> {
     let mut v = vec![false; m.code.len()];
     for (pc, ins) in m.code.iter().enumerate() {
         let t = match *ins {
@@ -451,9 +452,10 @@ fn vm_bound_headers(m: &bc::Module) -> Vec<bool> {
         }
         let body = &m.code[t as usize..=pc];
         let heavy = body.iter().filter(|i| !light(m, i) && !exits(i) && !matches!(i, Ins::Call { .. })).count();
+        let calls = body.iter().filter(|i| matches!(i, Ins::Call { f, .. } if !native[*f as usize])).count();
         let lite = body.iter().filter(|i| light(m, i)).count();
         // Each VM callback costs about as much as interpreting several numeric instructions.
-        if heavy * 4 > lite {
+        if heavy * 4 + calls * 8 > lite {
             v[t as usize] = true;
         }
     }
@@ -2052,10 +2054,9 @@ fn arena_slots(m: &bc::Module) -> usize {
 /// Functions worth entering at their first instruction when the VM calls them: they
 /// run natively to the end and call others that do, themselves above all (a
 /// recursive function without a loop was never compiled).
-fn call_entries(m: &bc::Module) -> Vec<bool> {
-    let ok = native_callees(m);
+fn call_entries(m: &bc::Module, ok: &[bool]) -> Vec<bool> {
     let calls = |f: &bc::Func| m.code[f.entry as usize..f.end as usize].iter().any(|i| matches!(i, Ins::Call { .. }));
-    m.funcs.iter().zip(ok).map(|(f, ok)| ok && calls(f)).collect()
+    m.funcs.iter().zip(ok).map(|(f, ok)| *ok && calls(f)).collect()
 }
 
 /// Slots of the parameters of `f` in its call version: the registers of numbers (value or
@@ -2651,6 +2652,7 @@ impl JitState {
         if mode == Mode::Off || !qb_jit::host_supported() {
             return None;
         }
+        let native = native_callees(m);
         Some(Box::new(JitState {
             tier: Tiering::new(mode, threshold),
             mir: None,
@@ -2665,8 +2667,8 @@ impl JitState {
             },
             entries: 0,
             bc: m,
-            skip: if mode == Mode::Eager { vec![false; m.code.len()] } else { vm_bound_headers(m) },
-            calls: call_entries(m),
+            skip: if mode == Mode::Eager { vec![false; m.code.len()] } else { vm_bound_headers(m, &native) },
+            calls: call_entries(m, &native),
         }))
     }
 

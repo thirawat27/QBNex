@@ -1438,7 +1438,8 @@ impl Module {
         if self.stmts.windows(2).any(|w| w[0].0 > w[1].0) {
             return Err("statement table not sorted".into());
         }
-        for (fi, f) in self.funcs.iter().enumerate() {
+        let check_func = |fi: usize| {
+            let f = &self.funcs[fi];
             if f.entry >= f.end || f.end > n {
                 return Err(format!("func {fi}: bad range"));
             }
@@ -1597,8 +1598,10 @@ impl Module {
                     }
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        };
+        // (the error reported is the first function's)
+        crate::par::map(self.funcs.len(), self.code.len(), check_func).into_iter().collect()
     }
 
     fn sk_ok(&self, f: &Func, r: R) -> bool {

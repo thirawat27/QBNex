@@ -24,6 +24,7 @@
 // FxHash: lowering hashes every variable, label and constant of a program (SipHash
 // was a visible part of the start of a large program)
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
+use std::sync::{Arc, Mutex};
 
 use crate::bytecode::*;
 use qb_ir::{self as ir, BinOp, CmpOp, DimKind, Inst, Lit, ResumeKind, StoreTy, Ty as IT, UnOp, VarKind};
@@ -209,8 +210,20 @@ fn mty(t: IT) -> MTy {
     ty_map(t).m
 }
 
-/// Names a function's body refers to through variables.
-fn var_names(f: &ir::Func) -> FxHashSet<&str> {
+/// The variables whose address function `k` takes, with their scope (`Lw::taken`).
+fn taken_vars(f: &ir::Func, k: usize) -> FxHashSet<(usize, &str)> {
+    let own: FxHashSet<&str> = f.params.iter().chain(&f.locals).map(|d| d.name.as_str()).collect();
+    let mut taken = FxHashSet::default();
+    for i in &f.body {
+        if let Inst::Addr { var, .. } | Inst::ARef { var, .. } | Inst::AAddr { var, .. } = i {
+            taken.insert((if own.contains(var.as_str()) { k } else { usize::MAX }, var.as_str()));
+        }
+    }
+    taken
+}
+
+/// Names a function's body refers to through variables, sorted.
+fn var_names(f: &ir::Func) -> Vec<&str> {
     let mut n = FxHashSet::default();
     for i in &f.body {
         match i {
@@ -228,6 +241,8 @@ fn var_names(f: &ir::Func) -> FxHashSet<&str> {
             _ => {}
         }
     }
+    let mut n: Vec<_> = n.into_iter().collect();
+    n.sort_unstable();
     n
 }
 
@@ -291,6 +306,44 @@ impl Frame {
 /// Per-function QIR register tables (`Lw::function`). QIR numbers registers
 /// densely from 0 in each function, so they are arrays indexed by register
 /// (hash maps here were a large part of loading a big program).
+/// What one pass over a function's body says about its QIR registers. It needs nothing of
+/// the other functions, so a large program is scanned on several threads.
+struct RegScan {
+    rty: Vec<Option<IT>>,
+    defs: Vec<u32>,
+    uses: Vec<u32>,
+}
+
+/// The number of QIR registers of `f` (the highest one + 1).
+fn reg_count(f: &ir::Func) -> usize {
+    f.body
+        .iter()
+        .filter_map(|i| {
+            let (d, us) = regs(i);
+            d.into_iter().chain(us.iter()).max()
+        })
+        .max()
+        .map_or(0, |r| r as usize + 1)
+}
+
+/// The types and the definition and use counts of the `n_regs` registers of `f`.
+fn scan_regs(m: &ir::Module, fnames: &HashMap<&str, &ir::Func>, f: &ir::Func, n_regs: usize) -> RegScan {
+    let mut s = RegScan { rty: vec![None; n_regs], defs: vec![0; n_regs], uses: vec![0; n_regs] };
+    for i in &f.body {
+        let (d, us) = regs(i);
+        if let Some(d) = d {
+            s.defs[d as usize] += 1;
+            if let Some(t) = def_ty(m, fnames, i) {
+                s.rty[d as usize] = Some(t);
+            }
+        }
+        for u in us.iter() {
+            s.uses[u as usize] += 1;
+        }
+    }
+    s
+}
+
 struct FnRegs {
     rty: Vec<Option<IT>>,
     defs: Vec<u32>,
@@ -371,7 +424,7 @@ struct FnCx<'a> {
     /// this function's own variables (statics, parameters, locals)
     vars: HashMap<&'a str, Var>,
     /// the module-level variables, looked up after `vars` (see `lookup_var`)
-    globals: HashMap<String, Var>,
+    globals: Arc<HashMap<String, Var>>,
     rg: FnRegs,
     /// QIR register -> the place an addr / aref / aaddr gave it
     ptrs: Vec<Option<Ptr>>,
@@ -481,24 +534,28 @@ type CbPlan = Option<(CbBind, Option<MVar>)>;
 struct Lw<'a> {
     ir: &'a ir::Module,
     m: Module,
-    kstr: HashMap<Vec<u8>, u32>,
+    kstr: Arc<HashMap<Vec<u8>, u32>>,
     /// label key -> pc
     labels: HashMap<LabelKey<'a>, u32>,
     fixups: Vec<(u32, LabelKey<'a>)>,
     barrier: u32,
-    fidx: HashMap<&'a str, usize>,
+    fidx: Arc<HashMap<&'a str, usize>>,
     /// QIR functions by name (`ir::Module::func` searches the list)
-    fnames: HashMap<&'a str, &'a ir::Func>,
+    fnames: Arc<HashMap<&'a str, &'a ir::Func>>,
     /// module-level variables as seen from main (registers of frame 0)
-    globals: HashMap<String, Var>,
+    globals: Arc<HashMap<String, Var>>,
+    /// DECLARE LIBRARY functions (`Module::xfns` when every function is lowered)
+    xfns: Arc<Vec<XFn>>,
+    /// this is one part of the program, lowered next to the others ([`lower_parts`])
+    part: bool,
     frames: Vec<Frame>,
     /// memory mode: variables that need an address live in `Mem` blocks
     mem: bool,
     /// (scope, name) of variables whose address is taken; scope = function index, MAX = module
-    taken: FxHashSet<(usize, String)>,
+    taken: Arc<FxHashSet<(usize, &'a str)>>,
     /// register mode: (function, parameter) of the BYREF parameters that refer to
     /// their argument instead of holding a copy (`byref.rs`)
-    refs: FxHashSet<(usize, usize)>,
+    refs: Arc<FxHashSet<(usize, usize)>>,
     /// instructions run on entry of each function (storage of memory-backed variables)
     prologue: Vec<Vec<Ins>>,
     /// per function, where a callback argument goes for each parameter (`XCb::binds`;
@@ -515,6 +572,10 @@ struct Lw<'a> {
     /// QIR instructions that are the `MID$` / `ASC` of a statement changing a string in
     /// place (`put_chain`)
     put_plan: Vec<usize>,
+    /// [`RegScan`] of each function not lowered yet (frame order)
+    scans: Vec<Option<RegScan>>,
+    /// memory mode: the names each function refers to, sorted (frame order)
+    names: Vec<Vec<&'a str>>,
 }
 
 /// An `AppGS` to emit: the module-level string and the QIR registers of the parts.
@@ -529,15 +590,18 @@ pub fn compile(src: &ir::Module) -> Res<Module> {
     ir::validate(src).map_err(|e| e.to_string())?;
     crate::timing::mark("  validate QIR", t);
     let t = crate::timing::now();
-    let r = match compile_mode(src, false) {
+    let parts = crate::par::threads(src.funcs.iter().map(|f| f.body.len()).sum()) * 2;
+    let r = match compile_mode(src, false, parts) {
         Ok(m) => Ok(m),
-        Err(e1) => compile_mode(src, true).map_err(|e2| format!("{e1}; memory mode: {e2}")),
+        Err(e1) => compile_mode(src, true, parts).map_err(|e2| format!("{e1}; memory mode: {e2}")),
     };
     crate::timing::mark("  generate bytecode", t);
     r
 }
 
-fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
+/// `parts`: how many parts the functions are lowered in, next to each other (below 3:
+/// one after the other). The bytecode is the same.
+fn compile_mode(src: &ir::Module, mem: bool, parts: usize) -> Res<Module> {
     if !mem && !src.types.is_empty() {
         return Err("TYPE (UDT)".into());
     }
@@ -547,6 +611,7 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
     order.extend((0..src.funcs.len()).filter(|&i| i != main_i));
     let fidx: HashMap<&str, usize> = order.iter().enumerate().map(|(k, &i)| (src.funcs[i].name.as_str(), k)).collect();
     let t_setup = crate::timing::now();
+    let insts = src.funcs.iter().map(|f| f.body.len()).sum::<usize>();
     let mut lw = Lw {
         ir: src,
         m: Module {
@@ -556,45 +621,55 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
                 screenhide: src.meta("screenhide").is_some(),
                 jit_off: src.meta("jit") == Some("off"),
                 option_base: i64::from(src.meta("optionbase") == Some("1")),
-                xfns: src.extfns.iter().filter_map(xfn).collect(),
                 ..Module::default()
             },
-        kstr: HashMap::default(),
+        kstr: Arc::default(),
         labels: HashMap::default(),
         fixups: Vec::new(),
         barrier: 0,
         copy_skip: 0,
         app_plan: Vec::new(),
         put_plan: Vec::new(),
-        fidx,
-        fnames: src.funcs.iter().map(|f| (f.name.as_str(), f)).collect(),
-        globals: HashMap::default(),
+        fidx: Arc::new(fidx),
+        fnames: Arc::new(src.funcs.iter().map(|f| (f.name.as_str(), f)).collect()),
+        globals: Arc::default(),
+        xfns: Arc::new(src.extfns.iter().filter_map(xfn).collect()),
+        part: false,
         frames: Vec::from_fn(order.len(), |_| Frame::default()),
         mem,
-        taken: FxHashSet::default(),
-        refs: if mem { FxHashSet::default() } else { crate::byref::reference_params(src, &order).into_iter().collect() },
+        taken: Arc::default(),
+        refs: Arc::new(if mem { FxHashSet::default() } else { crate::byref::reference_params(src, &order).into_iter().collect() }),
         prologue: vec![Vec::new(); order.len()],
         cb_binds: vec![Vec::new(); order.len()],
-        reg_budget: src.funcs.iter().map(|f| f.body.len()).sum::<usize>().saturating_mul(4) + (1 << 16),
+        reg_budget: insts.saturating_mul(4) + (1 << 16),
+        scans: Vec::new(),
+        names: Vec::new(),
     };
-    if mem {
-        for (k, &fi) in order.iter().enumerate() {
-            let f = &src.funcs[fi];
-            let own: FxHashSet<&str> = f.params.iter().chain(&f.locals).map(|d| d.name.as_str()).collect();
-            for i in &f.body {
-                if let Inst::Addr { var, .. } | Inst::ARef { var, .. } | Inst::AAddr { var, .. } = i {
-                    let scope = if own.contains(var.as_str()) { k } else { usize::MAX };
-                    lw.taken.insert((scope, var.clone()));
-                }
-            }
-        }
+    // (a function whose registers do not fit the budget is left to `reg_tables`)
+    let left = std::sync::atomic::AtomicUsize::new(lw.reg_budget);
+    let scans = crate::par::map(order.len(), insts, |k| {
+        use std::sync::atomic::Ordering::Relaxed;
+        let f = &src.funcs[order[k]];
+        let n = reg_count(f);
+        let regs = left.try_update(Relaxed, Relaxed, |b| b.checked_sub(n)).is_ok().then(|| scan_regs(src, &lw.fnames, f, n));
+        let (names, taken) = if mem { (var_names(f), taken_vars(f, k)) } else { Default::default() };
+        (regs, names, taken)
+    });
+    let mut all_taken = FxHashSet::default();
+    for (regs, names, taken) in scans {
+        lw.scans.push(regs);
+        lw.names.push(names);
+        all_taken.extend(taken);
     }
+    lw.taken = Arc::new(all_taken);
     crate::timing::mark("    setup", t_setup);
     // module-level storage in frame 0: globals, then every function's statics
+    let mut globals = HashMap::default();
     for g in &src.globals {
         let v = lw.alloc_var(0, g, usize::MAX)?;
-        lw.globals.insert(g.name.clone(), v);
+        globals.insert(g.name.clone(), v);
     }
+    lw.globals = Arc::new(globals);
     let mut statics: Vec<HashMap<String, Var>> = vec![HashMap::default(); order.len()];
     for (k, &fi) in order.iter().enumerate() {
         for l in src.funcs[fi].locals.iter().filter(|l| l.kind == VarKind::Static) {
@@ -603,27 +678,18 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
         }
     }
     let t_funcs = crate::timing::now();
-    let mut funcs = Vec::new();
-    let mut const_sets: Vec<FxHashSet<R>> = Vec::new();
-    for (k, &fi) in order.iter().enumerate() {
-        let f = &src.funcs[fi];
-        let entry = lw.m.code.len() as u32;
-        let (params, ret) = lw.function(k, f, &statics[k])?;
-        let end = lw.m.code.len() as u32;
-        let fr = std::mem::take(&mut lw.frames[k]);
-        const_sets.push(fr.consts.values().copied().collect());
-        funcs.push(Func {
-            name: f.name.clone(),
-            entry,
-            end,
-            num_init: fr.num_init,
-            n_vars: fr.n_vars,
-            n_str: fr.n_str,
-            arr_tys: fr.arr_tys,
-            params,
-            ret,
-        });
-    }
+    // (a callback's description is shared by the functions that name it; a function
+    // without its scan counts against the register budget in order)
+    let together = parts > 2 && order.len() > 2 && lw.scans.iter().all(Option::is_some) && !src.funcs.iter().any(|f| f.body.iter().any(|i| matches!(i, Inst::FnAddr { .. })));
+    let (mut funcs, const_sets) = if together {
+        match lower_parts(&mut lw, &order, &statics, parts) {
+            Ok(r) => r,
+            // the error (or what the parts cannot do) as one function after the other gives it
+            Err(_) => return compile_mode(src, mem, 1),
+        }
+    } else {
+        lw.functions(&order, 0..order.len(), &statics)?
+    };
     crate::timing::mark("    functions", t_funcs);
     let t_rest = crate::timing::now();
     for (pc, key) in std::mem::take(&mut lw.fixups) {
@@ -647,6 +713,7 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
         lw.m.xcbs[c].binds = binds;
     }
     let mut m = lw.m;
+    m.xfns = Arc::try_unwrap(lw.xfns).unwrap_or_else(|x| (*x).clone());
     for (f, consts) in funcs.iter().zip(&const_sets) {
         let zero = |r: R| consts.contains(&r) && f.num_init[r as usize] == 0;
         fuse_for_tests(&mut m.code, f.entry as usize..f.end as usize, &zero);
@@ -665,7 +732,209 @@ fn compile_mode(src: &ir::Module, mem: bool) -> Res<Module> {
     Ok(m)
 }
 
+/// What lowering the functions gives besides the code: their descriptions and the
+/// constant registers of each.
+type Lowered = (Vec<Func>, Vec<FxHashSet<R>>);
+
+/// [`Lw::functions`] for the whole program in up to `parts` parts on several threads:
+/// each part fills its own lists, which are then joined in order.
+fn lower_parts<'a>(lw: &mut Lw<'a>, order: &[usize], statics: &[HashMap<String, Var>], parts: usize) -> Res<Lowered> {
+    let src = lw.ir;
+    lw.intern_strings(order);
+    // main, the owner of the module-level storage, is the first part; the others have
+    // about the same number of instructions
+    let insts = src.funcs.iter().map(|f| f.body.len()).sum::<usize>();
+    let mut ranges = vec![0..1];
+    let (mut at, mut sum) = (1, 0);
+    for k in 1..order.len() {
+        sum += src.funcs[order[k]].body.len();
+        if sum * parts >= insts || k + 1 == order.len() {
+            ranges.push(at..k + 1);
+            (at, sum) = (k + 1, 0);
+        }
+    }
+    let n = order.len();
+    let mut rest: Vec<Lw<'a>> = ranges[1..]
+        .iter()
+        .map(|r| {
+            let mut p = Lw {
+                ir: src,
+                m: Module::default(),
+                kstr: lw.kstr.clone(),
+                labels: HashMap::default(),
+                fixups: Vec::new(),
+                barrier: 0,
+                fidx: lw.fidx.clone(),
+                fnames: lw.fnames.clone(),
+                globals: lw.globals.clone(),
+                xfns: lw.xfns.clone(),
+                part: true,
+                frames: Vec::from_fn(n, |_| Frame::default()),
+                mem: lw.mem,
+                taken: lw.taken.clone(),
+                refs: lw.refs.clone(),
+                prologue: vec![Vec::new(); n],
+                cb_binds: vec![Vec::new(); n],
+                reg_budget: lw.reg_budget,
+                copy_skip: 0,
+                app_plan: Vec::new(),
+                put_plan: Vec::new(),
+                scans: Vec::from_fn(n, |_| None),
+                names: vec![Vec::new(); n],
+            };
+            for k in r.clone() {
+                p.scans[k] = lw.scans[k].take();
+                p.names[k] = std::mem::take(&mut lw.names[k]);
+            }
+            p
+        })
+        .collect();
+    let work: Vec<_> = std::iter::once(&mut *lw).chain(&mut rest).map(Mutex::new).collect();
+    let done = crate::par::map(work.len(), insts, |i| {
+        let mut p = work[i].lock().unwrap_or_else(|e| e.into_inner());
+        let r = p.functions(order, ranges[i].clone(), statics);
+        // jumps inside the part; what names a label of main waits for the others
+        let Lw { labels, fixups, m, .. } = &mut **p;
+        fixups.retain(|(pc, key)| match labels.get(key) {
+            Some(&t) => {
+                *m.code[*pc as usize].target_mut().expect("fixup on a jump") = t;
+                false
+            }
+            None => true,
+        });
+        r
+    });
+    drop(work);
+    let mut done = done.into_iter();
+    let (mut funcs, mut const_sets) = done.next().expect("main")?;
+    for (p, r) in rest.into_iter().zip(done) {
+        let (fs, cs) = r?;
+        let base = lw.pc();
+        lw.join(p)?;
+        funcs.extend(fs.into_iter().map(|f| Func { entry: f.entry + base, end: f.end + base, ..f }));
+        const_sets.extend(cs);
+    }
+    Ok((funcs, const_sets))
+}
+
 impl<'a> Lw<'a> {
+    /// Lowers the functions `range` of `order`, one after the other.
+    fn functions(&mut self, order: &[usize], range: std::ops::Range<usize>, statics: &[HashMap<String, Var>]) -> Res<Lowered> {
+        let mut funcs = Vec::new();
+        let mut const_sets: Vec<FxHashSet<R>> = Vec::new();
+        for k in range {
+            let f = &self.ir.funcs[order[k]];
+            let entry = self.m.code.len() as u32;
+            let (params, ret) = self.function(k, f, &statics[k])?;
+            let end = self.m.code.len() as u32;
+            let fr = std::mem::take(&mut self.frames[k]);
+            const_sets.push(fr.consts.values().copied().collect());
+            funcs.push(Func {
+                name: f.name.clone(),
+                entry,
+                end,
+                num_init: fr.num_init,
+                n_vars: fr.n_vars,
+                n_str: fr.n_str,
+                arr_tys: fr.arr_tys,
+                params,
+                ret,
+            });
+        }
+        Ok((funcs, const_sets))
+    }
+
+    /// Puts every string constant into `Module::kstr`, in the order `reg_tables` (those
+    /// defined once) and `lower_scalar` (the others) ask for them.
+    fn intern_strings(&mut self, order: &[usize]) {
+        let src = self.ir;
+        for (k, &fi) in order.iter().enumerate() {
+            let mut later = Vec::new();
+            for i in &src.funcs[fi].body {
+                if let Inst::Const { ty: IT::Str, dst, val: Lit::Str(s) } = i {
+                    if self.scans[k].as_ref().is_some_and(|r| r.defs[*dst as usize] == 1) {
+                        self.kstr(s);
+                    } else {
+                        later.push(s);
+                    }
+                }
+            }
+            for s in later {
+                self.kstr(s);
+            }
+        }
+    }
+
+    /// Adds the code and lists of `p`, the part that follows, and moves the places its
+    /// instructions name in them.
+    fn join(&mut self, p: Lw<'a>) -> Res<()> {
+        let (m, q) = (&mut self.m, p.m);
+        let code = m.code.len() as u32;
+        let nconst = m.nconst.len() as u32;
+        let places = m.places.len() as u32;
+        let calls = m.calls.len() as u32;
+        let bargs = m.bargs.len() as u32;
+        let mvars = m.mvars.len() as u32;
+        let vgroups = m.vgroups.len() as u32;
+        let xcalls = m.xcalls.len() as u32;
+        let stmts = m.stmts.len() as u32;
+        if !q.kstr.is_empty() || !q.xcbs.is_empty() {
+            return Err("internal: a list shared by the parts grew".into());
+        }
+        let mut rtfns = Vec::with_capacity(q.rtfns.len());
+        for f in q.rtfns {
+            rtfns.push(match m.rtfns.iter().position(|g| *g == f) {
+                Some(i) => i as u32,
+                None => {
+                    m.rtfns.push(f);
+                    m.rtfns.len() as u32 - 1
+                }
+            });
+        }
+        m.code.reserve(q.code.len());
+        for mut i in q.code {
+            match &mut i {
+                Ins::Ldk { k, .. } => *k += nconst,
+                Ins::Call { desc, .. } => *desc += calls,
+                Ins::XCall { c } => *c += xcalls,
+                Ins::PutS { args, .. } => *args += bargs,
+                Ins::Rt { f, args, .. } => {
+                    *f = rtfns[*f as usize];
+                    *args += bargs;
+                }
+                Ins::Chain { pl, .. } => *pl += places,
+                Ins::NewV { v, .. } => *v += mvars,
+                Ins::NewVA { g, .. } => *g += vgroups,
+                // (no target)
+                Ins::OnError { t: NONE } | Ins::Resume { k: ResumeK::Same | ResumeK::Next, .. } => {}
+                i => {
+                    if let Some(t) = i.target_mut() {
+                        *t += code;
+                    }
+                }
+            }
+            m.code.push(i);
+        }
+        m.nconst.extend(q.nconst);
+        m.places.extend(q.places);
+        m.calls.extend(q.calls.into_iter().map(|mut c| {
+            for a in &mut c.args {
+                if let Arg::Ref(p) = a {
+                    *p += places;
+                }
+            }
+            c
+        }));
+        m.bargs.extend(q.bargs);
+        m.mvars.extend(q.mvars);
+        m.vgroups.extend(q.vgroups);
+        m.xcalls.extend(q.xcalls);
+        m.stmts.extend(q.stmts.into_iter().map(|(pc, n)| (pc + code, n)));
+        m.incls.extend(q.incls.into_iter().map(|(s, line, file)| (s + stmts, line, file)));
+        self.fixups.extend(p.fixups.into_iter().map(|(pc, key)| (pc + code, key)));
+        Ok(())
+    }
+
     fn pc(&self) -> u32 {
         self.m.code.len() as u32
     }
@@ -688,13 +957,13 @@ impl<'a> Lw<'a> {
         }
         let k = self.m.kstr.len() as u32;
         self.m.kstr.push(s.to_vec());
-        self.kstr.insert(s.to_vec(), k);
+        Arc::make_mut(&mut self.kstr).insert(s.to_vec(), k);
         k | K
     }
 
     /// Storage for a declared variable in frame `k` (0 = module level).
     fn alloc_var(&mut self, k: usize, d: &ir::VarDecl, scope: usize) -> Res<Var> {
-        if self.mem && (d.array || !matches!(d.ty, StoreTy::Scalar(_)) || self.taken.contains(&(scope, d.name.clone()))) {
+        if self.mem && (d.array || !matches!(d.ty, StoreTy::Scalar(_)) || self.taken.contains(&(scope, d.name.as_str()))) {
             let (mk, mv) = self.mvar(d)?;
             self.m.mvars.push(mv);
             let v = self.m.mvars.len() as u32 - 1;
@@ -769,7 +1038,7 @@ impl<'a> Lw<'a> {
         let globals = std::mem::take(&mut self.globals);
         let (mut vars, params) = self.bind_vars(k, f, statics)?;
         if self.mem && k > 0 {
-            self.fetch_module_vars(k, f, &mut vars, &globals);
+            self.fetch_module_vars(k, &mut vars, &globals);
         }
         let ret = self.result_slot(k, f)?;
         {
@@ -848,7 +1117,7 @@ impl<'a> Lw<'a> {
                 vars.insert(p.name.as_str(), Var::M(r, mk));
                 continue;
             }
-            if self.mem && (!matches!(p.ty, StoreTy::Scalar(_)) || self.taken.contains(&(k, p.name.clone()))) {
+            if self.mem && (!matches!(p.ty, StoreTy::Scalar(_)) || self.taken.contains(&(k, p.name.as_str()))) {
                 // BYVAL parameter whose address is taken: copy the value into memory on entry
                 let t = check_store_ty(&p.ty)?;
                 let (mk, mv) = self.mvar(p)?;
@@ -910,17 +1179,12 @@ impl<'a> Lw<'a> {
 
     /// Memory mode, in a SUB/FUNCTION: the addresses of the module-level memory
     /// variables it uses, fetched once per call.
-    fn fetch_module_vars(&mut self, k: usize, f: &'a ir::Func, vars: &mut HashMap<&'a str, Var>, globals: &HashMap<String, Var>) {
+    fn fetch_module_vars(&mut self, k: usize, vars: &mut HashMap<&'a str, Var>, globals: &HashMap<String, Var>) {
         // module-level memory variables: fetch their addresses once per call
         let mut fetch = Vec::new();
         // by name: HashMap order differs between runs, and the registers must not
         // (a native image built ahead of time checks the lowered program)
-        let mut names: Vec<&'a str> = var_names(f)
-            .into_iter()
-            .filter(|n| matches!(lookup_var(vars, globals, k, n), Some(Var::MG(..))))
-            .collect();
-        names.sort_unstable();
-        for n in names {
+        for n in std::mem::take(&mut self.names[k]) {
             if let Some(Var::MG(g, mk)) = lookup_var(vars, globals, k, n) {
                 let r = self.frames[k].new_n(0);
                 fetch.push(Ins::GetG { d: r, g });
@@ -953,10 +1217,8 @@ impl<'a> Lw<'a> {
         // Per-register tables of this function. QIR numbers registers densely from
         // 0 in each function, so they are arrays indexed by register (hash maps here
         // were a large part of loading a big program).
-        let n_regs = f.body.iter().filter_map(|i| {
-            let (d, us) = regs(i);
-            d.into_iter().chain(us.iter()).max()
-        }).max().map_or(0, |r| r as usize + 1);
+        let scan = self.scans.get_mut(k).and_then(Option::take);
+        let n_regs = scan.as_ref().map_or_else(|| reg_count(f), |s| s.defs.len());
         // Registers are dense, so the highest one is about the number of
         // instructions that define one. Sparse numbers (`%16000000` in a small
         // function) would make every table below that large: the whole program
@@ -965,22 +1227,7 @@ impl<'a> Lw<'a> {
             return Err(format!("{}: register %{} is far above the program's {} instructions", f.name, n_regs - 1, self.ir.funcs.iter().map(|f| f.body.len()).sum::<usize>()));
         }
         self.reg_budget -= n_regs;
-        // register types and use counts
-        let mut rty = vec![None::<IT>; n_regs];
-        let mut defs = vec![0u32; n_regs];
-        let mut uses = vec![0u32; n_regs];
-        for i in &f.body {
-            let (d, us) = regs(i);
-            if let Some(d) = d {
-                defs[d as usize] += 1;
-                if let Some(t) = def_ty(self.ir, &self.fnames, i) {
-                    rty[d as usize] = Some(t);
-                }
-            }
-            for u in us.iter() {
-                uses[u as usize] += 1;
-            }
-        }
+        let RegScan { rty, defs, uses } = scan.unwrap_or_else(|| scan_regs(self.ir, &self.fnames, f, n_regs));
         // QIR registers: constants defined once become constant registers / K strings
         let mut rmap = vec![None::<Rg>; n_regs];
         for i in &f.body {
@@ -1125,6 +1372,8 @@ impl<'a> Lw<'a> {
                 // belongs to the statement the `line` before it started
                 if let Some(k) = self.m.stmts.len().checked_sub(1) {
                     self.m.incls.push((k as u32, *line, *file));
+                } else if self.part {
+                    return Err("the statement is in the part before".into());
                 }
             }
             Inst::Label(l) => {
@@ -2035,8 +2284,8 @@ impl<'a> Lw<'a> {
             }
             Inst::Call { dst, func, args } if self.callee(func).is_none() => {
                 // DECLARE LIBRARY function (meta extfn): pointers are real addresses here
-                let f = self.m.xfns.iter().position(|x| x.name == *func).ok_or_else(|| format!("unknown function {func}"))?;
-                let (fixed, variadic) = (self.m.xfns[f].args.clone(), self.m.xfns[f].variadic);
+                let f = self.xfns.iter().position(|x| x.name == *func).ok_or_else(|| format!("unknown function {func}"))?;
+                let (fixed, variadic) = (self.xfns[f].args.clone(), self.xfns[f].variadic);
                 if args.len() < fixed.len() || (args.len() > fixed.len() && !variadic) {
                     return Err(format!("{func}: wrong number of arguments"));
                 }
@@ -2763,4 +3012,20 @@ fn xfn_lib(t: &str) -> Option<String> {
     }
     let bytes = (0..h.len()).step_by(2).map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()?;
     String::from_utf8(bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    /// Lowered in parts, a program is the bytecode it is lowered one function after the
+    /// other: the compiler itself (every list of `Module` but the library calls), in
+    /// more parts than there are threads and in a few.
+    #[test]
+    fn parts_give_the_same_bytecode() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../bootstrap/qbnex.qir");
+        let src = qb_ir::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let one = super::compile_mode(&src, true, 1).unwrap();
+        for parts in [3, 40] {
+            assert!(super::compile_mode(&src, true, parts).unwrap() == one, "{parts} parts");
+        }
+    }
 }

@@ -499,6 +499,18 @@ pub(crate) fn refill(dst: &mut Vec<u8>, src: &[u8]) {
     dst.extend_from_slice(src);
 }
 
+/// Index in `Vm::strs` of the string register place `p` (of the frame `cx`) is. None: it is
+/// something else, or the debugger has to see the argument's text during the call.
+#[inline(always)]
+fn str_register(p: Place, cx: Ctx) -> Option<usize> {
+    match p {
+        _ if cfg!(feature = "debug") => None,
+        Place::S(r) => Some(cx.sb + r as usize),
+        Place::SG(g) => Some(g as usize),
+        _ => None,
+    }
+}
+
 /// Deepest chain of procedure calls: an endless recursion stops here with error 7.
 const MAX_FRAMES: usize = 1_000_000;
 
@@ -1108,7 +1120,11 @@ impl<'m, 'o> Vm<'m, 'o> {
             return Ok(pc);
         }
         let depth = self.frames.len();
-        let entry = self.step_one(pc)?;
+        // the CALL itself; an event waiting to be handled at it is the interpreter's
+        let entry = match self.m.code[pc as usize] {
+            Ins::Call { f, desc } if self.ev.pending.load(Ordering::Relaxed) & self.poll_mask == 0 => self.call(f, desc, pc + 1).map_err(|c| (c, pc))?,
+            _ => self.step_one(pc)?,
+        };
         // u32::MAX: the program ended at the CALL's event poll (window closed), with
         // the callee's frame already pushed; there is nothing to run
         if self.frames.len() == depth || entry == u32::MAX {
@@ -2020,6 +2036,11 @@ impl<'m, 'o> Vm<'m, 'o> {
                     }
                     continue;
                 }
+                Slot::S(r) if let Some(q) = str_register(p, cx) => {
+                    // (as in `call`; what the argument held meanwhile goes with the window)
+                    self.strs.swap(q, fr.sb + r as usize);
+                    continue;
+                }
                 Slot::S(r) => PVal::S(std::mem::take(&mut self.strs[fr.sb + r as usize])),
                 Slot::A(r) => {
                     if let Some(h) = self.arrs[fr.ab + r as usize].take() {
@@ -2184,7 +2205,20 @@ impl<'m, 'o> Vm<'m, 'o> {
                     self.nums[nb + d as usize] = self.nums[cx.nb + q as usize];
                     continue;
                 }
+                // a string variable: the two registers swap their buffers (the callee's is
+                // empty), so no text is copied and no buffer made or freed
+                Arg::Ref(p) if let (Some(q), Slot::S(d)) = (str_register(m.places[p as usize], cx), slot) => {
+                    self.strs.swap(q, sb + d as usize);
+                    continue;
+                }
                 Arg::N(r) => self.slot_put(slot, nb, sb, PVal::N(self.nums[cx.nb + r as usize])),
+                // a string by value: copied into the buffer the callee's register kept
+                Arg::S(r) if let Slot::S(d) = slot => {
+                    let mut buf = std::mem::take(&mut self.strs[sb + d as usize]);
+                    refill(&mut buf, self.sget_in(cx.sb, r));
+                    self.strs[sb + d as usize] = buf;
+                    continue;
+                }
                 Arg::S(r) => {
                     let v = PVal::S(self.sget_in(cx.sb, r).to_vec());
                     self.slot_put(slot, nb, sb, v)

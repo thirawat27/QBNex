@@ -2345,13 +2345,14 @@ END FUNCTION
 FUNCTION seperateargs (a$, ca$, pass&)
     pass& = 0
 
-    FOR i = 1 TO OptMax
+    'clear what the last call filled: one entry for each character of its format at most,
+    'and one after them
+    FOR i = 1 TO separgsUsed
         separgs$(i) = ""
-    NEXT
-    FOR i = 1 TO OptMax + 1
         separgslayout$(i) = ""
     NEXT
-    FOR i = 1 TO OptMax
+    IF separgsUsed > OptMax THEN separgsUsed = OptMax
+    FOR i = 1 TO separgsUsed
                 Lev(i) = 0
                 EntryLev(i) = 0
                 DitchLev(i) = 0
@@ -2360,6 +2361,7 @@ FUNCTION seperateargs (a$, ca$, pass&)
                 PassRule(i) = 0
                 LevelEntered(i) = 0
     NEXT
+    separgsUsed = 0
 
     DIM id2 AS idstruct
 
@@ -2377,6 +2379,8 @@ FUNCTION seperateargs (a$, ca$, pass&)
                     IF i <> 1 THEN s$ = s$ + ",?" ELSE s$ = "?"
                 NEXT
             END IF
+
+            separgsUsed = LEN(s$) + 1: IF separgsUsed > OptMax + 1 THEN separgsUsed = OptMax + 1
 
             'note: dim'd arrays moved to global to prevent high recreation cost
 

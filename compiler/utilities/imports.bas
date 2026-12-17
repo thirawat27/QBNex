@@ -852,6 +852,9 @@ SUB StdLib_PrepareHoistedImports
 
     text = StdLib_ReadText$(sourcefile$)
     p = 1
+    'a source without any of these words has nothing to find below
+    lineText = UCASE$(text)
+    IF INSTR(lineText, "$IMPORT") = 0 AND INSTR(lineText, "$INCLUDE") = 0 AND INSTR(lineText, "TRY") = 0 THEN p = LEN(text) + 1
     DO WHILE p <= LEN(text)
         nl = INSTR(p, text, CHR$(10))
         IF nl = 0 THEN nl = LEN(text) + 1

@@ -1,0 +1,36 @@
+in a=global text g=global text
+in a=global text! g=global text!
+in a=global text!? g=global text!?
+1 global text!?
+two global text!?,global text!?
+two global text!?AB,global text!?AB
+2 global text!?AB
+two main var,main var
+two main varAB,main varAB
+3 main varAB
+deep another global 3 2 1,another global 3 2 1
+nest another global 3 2 1,another global 3 2 1
+nest another global 3 2 1,another global 3 2 1
+nest another global 3 2 1,another global 3 2 1
+4 another global 3 2 1
+handler m=seen by handler+ lg=another global 3 2 1
+after seen by handler+
+5 seen by handler+
+6 global text!?ABglobal text!?ABseen by handler+seen by handler+
+7 
+global text!?AB
+8 global text!?AB
+two local,static
+two localA,staticB
+two staticB,staticB
+two staticBAB,staticBAB
+two localA,localA
+two localAAB,localAAB
+localAABstaticBAB
+two gosub,global text!?AB
+two gosubA,global text!?ABB
+gosubAglobal text!?ABB
+in a=fixed g=global text!?ABB
+in a=fixed! g=global text!?ABB
+in a=fixed! g=global text!?ABB?
+fixed|

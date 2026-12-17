@@ -24,7 +24,6 @@ gotsc:
         IF sc$ = "`" OR sc$ = "~`" THEN sc$ = sc$ + "1"
     END IF
 
-    insf$ = subfunc + SPACE$(256 - LEN(subfunc))
     'secondarg$ is only compared trimmed (RTRIM$, LEFT$ 1): no padding needed
     IF LEN(sc$) THEN scpassed = 1: sc$ = sc$ + SPACE$(8 - LEN(sc$)) ELSE scpassed = 0
 
@@ -64,6 +63,7 @@ findidnext:
     i = HashList(hi).Reference
 
     IF ids(i).subfunc = 0 AND ids(i).share = 0 THEN
+        IF LEN(insf$) = 0 THEN insf$ = subfunc + SPACE$(256 - LEN(subfunc))
         IF ids(i).insubfunc <> insf$ THEN GOTO findidnomatch
     END IF
 
