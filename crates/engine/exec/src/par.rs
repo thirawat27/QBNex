@@ -14,6 +14,8 @@ pub fn threads(insts: usize) -> usize {
 /// `job(0)`, `job(1)`, ... `job(n - 1)` in that order, done on several threads when the
 /// program has enough instructions (`insts`). Each job must stand on its own.
 pub fn map<T: Send>(n: usize, insts: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    #[cfg(target_arch = "wasm32")]
+    let _ = insts;
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::sync::atomic::{AtomicUsize, Ordering};
