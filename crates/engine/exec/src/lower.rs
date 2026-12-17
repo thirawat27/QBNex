@@ -681,7 +681,7 @@ fn compile_mode(src: &ir::Module, mem: bool, parts: usize) -> Res<Module> {
     // (a callback's description is shared by the functions that name it; a function
     // without its scan counts against the register budget in order)
     let together = parts > 2 && order.len() > 2 && lw.scans.iter().all(Option::is_some) && !src.funcs.iter().any(|f| f.body.iter().any(|i| matches!(i, Inst::FnAddr { .. })));
-    let (mut funcs, const_sets) = if together {
+    let (funcs, const_sets) = if together {
         match lower_parts(&mut lw, &order, &statics, parts) {
             Ok(r) => r,
             // the error (or what the parts cannot do) as one function after the other gives it
@@ -744,7 +744,7 @@ fn lower_parts<'a>(lw: &mut Lw<'a>, order: &[usize], statics: &[HashMap<String, 
     // main, the owner of the module-level storage, is the first part; the others have
     // about the same number of instructions
     let insts = src.funcs.iter().map(|f| f.body.len()).sum::<usize>();
-    let mut ranges = vec![0..1];
+    let mut ranges = Vec::from_iter(std::iter::once(0..1));
     let (mut at, mut sum) = (1, 0);
     for k in 1..order.len() {
         sum += src.funcs[order[k]].body.len();
