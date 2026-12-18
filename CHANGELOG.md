@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-18
+
 ### Changed
 
 - The compiler starts and works faster. `qb` is kept as bytecode, so it no longer parses and lowers its own code at every start; programs with many `DATA` items or many procedures compile much faster than before. `qb.exe` is about 0.3 MB larger.
@@ -914,7 +916,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.4.1...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/thirawat27/QBNex/compare/v2.4.1...v2.5.0
 [2.4.1]: https://github.com/thirawat27/QBNex/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/thirawat27/QBNex/compare/v2.3.3...v2.4.0
 [2.3.3]: https://github.com/thirawat27/QBNex/compare/v2.3.2...v2.3.3
