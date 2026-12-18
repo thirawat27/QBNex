@@ -154,17 +154,29 @@ END FUNCTION
 FUNCTION IrHex$ (s$)
     'x and two upper-case hex digits per byte, written in place: every string
     'constant and DATA item goes through here, so no string is made per byte
-    DIM i AS LONG, n AS LONG, v AS LONG, d AS LONG, h$
+    DIM i AS LONG, n AS LONG, h$
+    IF LEN(IrHexTab) = 0 THEN IrHexTables
     n = LEN(s$)
     h$ = SPACE$(n * 2 + 1)
     ASC(h$, 1) = 120
     FOR i = 1 TO n
-        v = ASC(s$, i)
-        d = v \ 16: IF d < 10 THEN ASC(h$, i * 2) = d + 48 ELSE ASC(h$, i * 2) = d + 55
-        d = v AND 15: IF d < 10 THEN ASC(h$, i * 2 + 1) = d + 48 ELSE ASC(h$, i * 2 + 1) = d + 55
+        MID$(h$, i * 2, 2) = MID$(IrHexTab, ASC(s$, i) * 2 + 1, 2)
     NEXT
     IrHex$ = h$
 END FUNCTION
+
+SUB IrHexTables
+    'the two hex digits of each byte value, high one first (IrHexTab) and low one
+    'first (IrHexTabR, the order of DATA in lineformat): a byte is one copy, not
+    'two divisions and four tests
+    DIM v AS LONG, h$
+    IrHexTab = SPACE$(512): IrHexTabR = SPACE$(512)
+    FOR v = 0 TO 255
+        h$ = RIGHT$("0" + HEX$(v), 2)
+        MID$(IrHexTab, v * 2 + 1, 2) = h$
+        MID$(IrHexTabR, v * 2 + 1, 2) = RIGHT$(h$, 1) + LEFT$(h$, 1)
+    NEXT
+END SUB
 
 FUNCTION IrFindFn& (nm$)
     STATIC lastFn AS LONG

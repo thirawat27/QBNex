@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The compiler starts and works faster. `qb` is kept as bytecode, so it no longer parses and lowers its own code at every start; programs with many `DATA` items or many procedures compile much faster than before. `qb.exe` is about 0.3 MB larger.
 - A string passed to a `SUB` or `FUNCTION` is no longer copied on the way in and out.
+- The compiler reads a source with fewer steps per character: the UTF-8 check passes plain ASCII four bytes at a time, a declaration line with tabs or runs of blanks is cleaned a word at a time, and string constants and `DATA` items are written as hex from a table. A program with much `DATA` compiles about 4% faster.
 - On Windows a compiled program, `qb.exe` included, now starts as one process: setup packs the runner as a library (`qb-exec-dll`) that the launcher loads into the program's own process, instead of starting the runner beside it. A small console program started in about 31 ms, now about 19 ms; a compile of a small program saves the same. File sizes stay the same.
 - `s$ = s$ + a$ + b$ ...` adds to the string where it is, for any number of parts, also on an array element, a `TYPE` field, a `BYREF` parameter and in programs that have a `TYPE`. Before, the whole string was copied for each part, so building a long string in a loop grew with the square of its length (100,000 appends to an array element: 1.2 s, now 3 ms).
 

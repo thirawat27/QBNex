@@ -61,13 +61,25 @@ FUNCTION ValidateUTF8Buffer% (text AS STRING, invalidPos AS LONG, invalidLine AS
     DIM longSeqCount AS LONG
     DIM badCount AS LONG
     DIM c AS LONG
+    DIM textLen AS LONG, noNul AS LONG
 
     invalidPos = 0
     invalidLine = 1
     invalidContext = ""
 
     bytePos = 1
-    DO WHILE bytePos <= LEN(text)
+    textLen = LEN(text)
+    'without a NUL byte anywhere (nearly every source), a run of ASCII is passed four
+    'bytes at a time: none of the four has its top bit set
+    noNul = INSTR(text, CHR$(0)) = 0
+    DO WHILE bytePos <= textLen
+        IF noNul THEN
+            DO WHILE bytePos + 3 <= textLen
+                IF CVL(MID$(text, bytePos, 4)) AND &H80808080& THEN EXIT DO
+                bytePos = bytePos + 4
+            LOOP
+            IF bytePos > textLen THEN EXIT DO
+        END IF
         'ASCII bytes (nearly all of a source) without the two calls per byte
         c = ASC(text, bytePos)
         IF c > 0 AND c < 128 THEN bytePos = bytePos + 1: GOTO utf8nextbyte

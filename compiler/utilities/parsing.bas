@@ -1697,13 +1697,10 @@ IF MID$(a$, i + 1, 1) = "O" THEN
         IF prepass = 0 THEN
 
             e$ = SPACE$((LEN(x$) - 1) * 2)
+            IF LEN(IrHexTabR) = 0 THEN IrHexTables
             FOR ec = 1 TO LEN(x$) - 1
-                '2 chr hex encode each character
-                v1 = ASC(x$, ec)
-                v2 = v1 \ 16: IF v2 <= 9 THEN v2 = v2 + 48 ELSE v2 = v2 + 55
-                v1 = v1 AND 15: IF v1 <= 9 THEN v1 = v1 + 48 ELSE v1 = v1 + 55
-                ASC(e$, ec * 2 - 1) = v1
-                ASC(e$, ec * 2) = v2
+                '2 chr hex encode each character (low digit first)
+                MID$(e$, ec * 2 - 1, 2) = MID$(IrHexTabR, ASC(x$, ec) * 2 + 1, 2)
             NEXT
 
         END IF

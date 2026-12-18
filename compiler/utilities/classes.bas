@@ -1559,22 +1559,37 @@ END FUNCTION
 'text$ without blanks at either end, and each run of spaces and tabs outside a string
 'literal turned into one space
 FUNCTION ClassSyntax_SingleSpaced$ (text$)
-    DIM r$, c$, i AS LONG, inString AS LONG, blank AS LONG
+    DIM r$, i AS LONG
     'most lines are single spaced after their indentation
     r$ = LTRIM$(text$)
     IF INSTR(r$, "  ") = 0 AND INSTR(r$, CHR$(9)) = 0 AND RIGHT$(r$, 1) <> " " THEN ClassSyntax_SingleSpaced$ = r$: EXIT FUNCTION
+    'a word (with what is between quotes, blanks included) is copied at once, not a
+    'character at a time; a run of blanks between words becomes one space
+    DIM n AS LONG, j AS LONG, k AS LONG
     r$ = ""
-    FOR i = 1 TO LEN(text$)
-        c$ = MID$(text$, i, 1)
-        IF c$ = CHR$(34) THEN inString = NOT inString
-        IF inString = 0 AND (c$ = " " OR c$ = CHR$(9)) THEN
-            blank = -1
+    n = LEN(text$)
+    i = 1
+    DO WHILE i <= n
+        k = ASC(text$, i)
+        IF k = 32 OR k = 9 THEN
+            i = i + 1
         ELSE
-            IF blank AND LEN(r$) > 0 THEN r$ = r$ + " "
-            blank = 0
-            r$ = r$ + c$
+            j = i
+            DO WHILE j <= n
+                k = ASC(text$, j)
+                IF k = 32 OR k = 9 THEN EXIT DO
+                IF k = 34 THEN
+                    'to the closing quote, or to the end of the line without one
+                    j = INSTR(j + 1, text$, CHR$(34))
+                    IF j = 0 THEN j = n
+                END IF
+                j = j + 1
+            LOOP
+            IF LEN(r$) THEN r$ = r$ + " "
+            r$ = r$ + MID$(text$, i, j - i)
+            i = j
         END IF
-    NEXT
+    LOOP
     ClassSyntax_SingleSpaced$ = r$
 END FUNCTION
 
