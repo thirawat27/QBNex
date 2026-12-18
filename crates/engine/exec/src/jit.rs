@@ -180,7 +180,7 @@ pub(crate) fn written_regs(m: &bc::Module, fi: usize) -> Vec<bool> {
                 }
             }
             // results that are strings or go to memory
-            MovS { .. } | TakeS { .. } | GetGS { .. } | SetGS { .. } | AppGS { .. } | PutS { .. } | Concat { .. } | Chr { .. } => {}
+            MovS { .. } | TakeS { .. } | GetGS { .. } | SetGS { .. } | AppGS { .. } | PutS { .. } | AppM { .. } | Concat { .. } | Chr { .. } => {}
             Left { .. } | Right { .. } | Mid { .. } | LdE1S { .. } | StE1S { .. } | LdES { .. } | StES { .. } => {}
             Dim { .. } | DimM { .. } | LdRS { .. } | StRS { .. } => {}
             Asc { d, .. } | Instr { d, .. } | BoundM { d, .. } => w(d),
@@ -477,6 +477,7 @@ fn vm_safe(ins: &Ins) -> bool {
             | SetGS { .. }
             | AppGS { .. }
             | PutS { .. }
+            | AppM { .. }
             | Concat { .. }
             | LenS { .. }
             | Chr { .. }

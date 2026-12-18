@@ -41,7 +41,26 @@ fn main() {
     out.push_str("        _ => return None,\n    })\n}\n");
     let dest = std::path::Path::new(&std::env::var("OUT_DIR").unwrap_or_default()).join("ext_symbols.rs");
     let _ = std::fs::write(dest, out);
+    fingerprint(std::path::Path::new(&manifest_dir));
     delay_load();
+}
+
+/// One number for the runner's sources: bytecode stored with a program is read only by
+/// the build that wrote it (`codec.rs`).
+fn fingerprint(manifest_dir: &std::path::Path) {
+    let dir = manifest_dir.join("src");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut files: Vec<_> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    files.push(manifest_dir.join("../../compiler/ir/src/builtins.rs"));
+    println!("cargo:rerun-if-changed={}", files[files.len() - 1].display());
+    files.sort();
+    // FNV-1a
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in files.iter().flat_map(|p| std::fs::read(p).unwrap_or_default()) {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let dest = std::path::Path::new(&std::env::var("OUT_DIR").unwrap_or_default()).join("fingerprint.rs");
+    let _ = std::fs::write(dest, format!("const FINGERPRINT: u64 = {h:#x};\n"));
 }
 
 /// Windows (MSVC): the system libraries that only some programs use (OpenGL, sound,

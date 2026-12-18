@@ -285,7 +285,10 @@ SUB IrData (t$)
         LOOP
         item$ = item$ + MID$(t$, runat, i - runat)
         IF started = 0 THEN item$ = LTRIM$(RTRIM$(item$))
-        IrMod = IrMod + "data " + IrHex$(item$) + CHR$(10)
+        'the line is made first: the runner appends at most two parts in place, and with
+        'a call among them it copied the whole of IrMod for every item
+        item$ = "data " + IrHex$(item$)
+        IrMod = IrMod + item$ + CHR$(10)
         IF i > LEN(t$) THEN EXIT DO
         i = i + 1
     LOOP
@@ -2951,6 +2954,12 @@ SUB IrFinish (src$, outExe$)
     runnerDir$ = LEFT$(runner$, LEN(runner$) - LEN("qb-exec" + extension$))
     IF _FILEEXISTS(runnerDir$ + "qb-exec.pack") THEN front$ = runnerDir$ + "qb-exec.pack"
     IF DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) AND IrUsesGpu%(q$) = 0 AND _FILEEXISTS(runnerDir$ + "qb-exec-lite.pack") THEN front$ = runnerDir$ + "qb-exec-lite.pack"
+    'QBNEX_ONE_FILE=1 (setup, for qb itself): the runner in front, not the launcher, so the
+    'program starts as one process; without the GPU back end where the program allows it
+    IF ENVIRON$("QBNEX_ONE_FILE") = "1" THEN
+        front$ = runner$
+        IF DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) AND IrUsesGpu%(q$) = 0 AND _FILEEXISTS(runnerDir$ + "qb-exec-lite" + extension$) THEN front$ = runnerDir$ + "qb-exec-lite" + extension$
+    END IF
     fh = FREEFILE: OPEN front$ FOR BINARY AS #fh: r$ = SPACE$(LOF(fh)): GET #fh, , r$: CLOSE #fh
     'a window program (no $CONSOLE) is a GUI program on Windows, as `qb-exec build` makes
     'it: a console program would open an empty console next to its window

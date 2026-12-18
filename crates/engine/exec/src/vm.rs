@@ -1421,6 +1421,25 @@ impl<'m, 'o> Vm<'m, 'o> {
         Ok(())
     }
 
+    /// The string in memory at `s` = itself + a (`Ins::AppM`), in its own buffer.
+    #[inline(never)]
+    fn app_m(&mut self, s: R, a: R) -> Result<(), i32> {
+        let p = self.nums[self.nb + (s & !M) as usize];
+        let len = self.mem.peek_str(p).len() + self.sget(a).len();
+        if len > MAX_STR {
+            return Err(14);
+        }
+        rt::str_store_hook(&mut self.rt, p, len);
+        if a & K == 0 && a & M != 0 {
+            // a part in memory may be this very string
+            let x = self.sget(a).to_vec();
+            return self.mem.app_str(p, &x);
+        }
+        let x: *const [u8] = self.sget(a);
+        // SAFETY: the part is a register or a constant, not a buffer of the memory strings
+        self.mem.app_str(p, unsafe { &*x })
+    }
+
     /// Module-level string `g` = g + a [+ bb] (`Ins::AppGS`), in its own buffer.
     // (out of the interpreter loop: inlined, these helpers slowed down its dispatch)
     #[inline(never)]
@@ -3568,6 +3587,7 @@ impl<'m, 'o> Vm<'m, 'o> {
                 Ins::SetGS { g, s } => self.set_gs(g, s),
                 Ins::AppGS { g, a, b: y } => tryc!(self.app_gs(g, a, y)),
                 Ins::PutS { s, args } => tryc!(self.put_s(s, args)),
+                Ins::AppM { s, a } => tryc!(self.app_m(s, a)),
                 Ins::Concat { d, a, b: y } => tryc!(self.concat(d, a, y)),
                 Ins::LenS { d, s } => seti!(d, self.sget(s).len() as i64),
                 Ins::Chr { d, s } => {

@@ -23,6 +23,7 @@
 mod byref;
 pub mod timing;
 pub mod bytecode;
+pub mod codec;
 mod jit;
 include!(concat!(env!("OUT_DIR"), "/ext_symbols.rs"));
 mod lower;
@@ -160,9 +161,20 @@ pub fn run_ir_native(src: &str, image: &[u8], out: &mut dyn Write) -> Result<i32
 /// errors are reported on stderr and the program continues, as a QB64
 /// program does without a window. `image`: native image from [`build_native`].
 pub fn run_program(src: &str, image: Option<&[u8]>, out: &mut dyn Write) -> Result<i32, RunError> {
-    let m = compile(src)?;
+    run_module(&compile(src)?, image, out)
+}
+
+/// [`run_program`] for a program stored as bytecode (`codec.rs`).
+pub fn run_bytecode(bytes: &[u8], out: &mut dyn Write) -> Result<i32, RunError> {
     let t = timing::now();
-    let mut vm = Vm::new(&m, out);
+    let m = codec::read(bytes).map_err(RunError::load)?;
+    timing::mark("read bytecode", t);
+    run_module(&m, None, out)
+}
+
+fn run_module(m: &bytecode::Module, image: Option<&[u8]>, out: &mut dyn Write) -> Result<i32, RunError> {
+    let t = timing::now();
+    let mut vm = Vm::new(m, out);
     timing::mark("start the VM", t);
     if let Some(img) = image {
         vm.load_native(img).map_err(RunError::load)?;

@@ -13,6 +13,8 @@
 //!   object file and links it with rust-lld and the `qb-native` runtime
 //!   library into an ordinary executable (`qb_link::toolchain`). The two
 //!   payload forms above are the fallback (`--payload`).
+//! - `qb-exec bytecode program.exe` replaces the QIR text of a console program with
+//!   its bytecode, which starts without parsing and lowering (setup does so for `qb`).
 //! - `qb-exec native-kit ...` builds the kit (see `qb_link::toolchain`).
 //! - `qb-exec resources program.exe spec.txt` gives a Windows executable the
 //!   icon and version information of `$EXEICON` and `$VERSIONINFO`.
@@ -214,6 +216,31 @@ fn windows_gui_subsystem(exe: &mut [u8]) {
     }
 }
 
+/// `qb-exec bytecode <program.exe>`: stores the program of a console
+/// executable as bytecode of this runner build, in place of its QIR text.
+fn bytecode(args: &[std::ffi::OsString]) -> ! {
+    let fail = |msg: &str| -> ! {
+        eprintln!("qb-exec: {msg}");
+        std::process::exit(1)
+    };
+    let Some(path) = args.first() else { fail("usage: qb-exec bytecode <program.exe>") };
+    let exe = read(path);
+    let Some((Payload::Ir(qir), at)) = qb_exec::payload::find(&exe) else { fail("the file carries no QIR program") };
+    let m = qb_exec::compile(&String::from_utf8_lossy(&qir)).unwrap_or_else(|e| fail(&e.msg));
+    if m.console != Some(true) {
+        fail("only a $CONSOLE:ONLY program can be stored as bytecode");
+    }
+    let bytes = qb_exec::codec::write(&m);
+    let mut out = exe[..at].to_vec();
+    out.extend_from_slice(&bytes);
+    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(qb_payload::MAGIC_BYTECODE);
+    if let Err(e) = std::fs::write(path, out) {
+        fail(&format!("cannot write {}: {e}", path.to_string_lossy()));
+    }
+    std::process::exit(0)
+}
+
 /// What an executable carries after its runner or launcher.
 enum Carried {
     /// No program: this is the runner itself (`qb-exec prog.qir`, `qb-exec build ...`).
@@ -240,7 +267,7 @@ fn read_program_part(path: &std::path::Path) -> Carried {
     if f.seek(SeekFrom::Start(n - t)).and_then(|_| f.read_exact(&mut tail)).is_err() {
         return Carried::Nothing;
     }
-    let marked = [qb_payload::MAGIC_IR, qb_payload::MAGIC_IR_ZLIB, qb_payload::MAGIC_NATIVE].iter().any(|m| tail.ends_with(*m));
+    let marked = [qb_payload::MAGIC_IR, qb_payload::MAGIC_IR_ZLIB, qb_payload::MAGIC_BYTECODE, qb_payload::MAGIC_NATIVE].iter().any(|m| tail.ends_with(*m));
     if !marked {
         return Carried::Nothing;
     }
@@ -318,9 +345,20 @@ fn main() {
     if packaged.is_none() && args.first().is_some_and(|a| a == "resources") {
         resources(&args[1..]);
     }
+    if packaged.is_none() && args.first().is_some_and(|a| a == "bytecode") {
+        bytecode(&args[1..]);
+    }
+    if let Some(Payload::Bytecode(b)) = &packaged {
+        qb_exec::print_to_stdout();
+        let mut out = Stdout(BufWriter::new(std::io::stdout()));
+        let result = qb_exec::run_bytecode(b, &mut out);
+        let _ = out.flush();
+        finish(result)
+    }
     // the program text is copied out of the executable once (it can be megabytes)
     let (src, image) = match packaged {
         Some(Payload::Ir(p)) => (String::from_utf8_lossy(&p).into_owned(), None),
+        Some(Payload::Bytecode(_)) => unreachable!("run above"),
         Some(Payload::Native(q, i)) => (String::from_utf8_lossy(q).into_owned(), Some(i.to_vec())),
         None => match args.first() {
             Some(path) => {

@@ -445,6 +445,19 @@ impl Mem {
         self.st(MTy::U64, p, h)
     }
 
+    /// Appends `s` to the string variable at `p`, in its own buffer.
+    pub(crate) fn app_str(&mut self, p: u64, s: &[u8]) -> R<()> {
+        let h = self.ld(MTy::U64, p)?;
+        if h != 0
+            && let Some(v) = self.strs.get_mut(h as usize)
+        {
+            v.try_reserve(s.len()).map_err(|_| code::OUT_OF_STRING_SPACE)?;
+            v.extend_from_slice(s);
+            return Ok(());
+        }
+        self.st_str(p, s)
+    }
+
     #[cfg(feature = "debug")]
     pub(crate) fn ldfs(&mut self, p: u64, len: u32) -> R<Vec<u8>> {
         Ok(self.bytes(p, len as usize)?.to_vec())

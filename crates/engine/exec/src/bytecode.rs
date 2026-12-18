@@ -22,6 +22,7 @@
 //! [`Module::validate`] checks all register operands against the frame sizes
 //! before the VM runs, which is what lets the interpreter index unchecked.
 
+use crate::codec::coded;
 use std::fmt::Write as _;
 
 pub type R = u32;
@@ -46,6 +47,7 @@ pub const G: u32 = 1 << 31;
 /// "no operand" (optional register / handler).
 pub const NONE: u32 = u32::MAX;
 
+coded! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
     I16,
@@ -57,6 +59,7 @@ pub enum Ty {
     Str,
     /// `_FLOAT` (x87 80-bit): two numeric registers `r` (significand), `r + 1` (sign/exponent)
     F80,
+}
 }
 
 impl Ty {
@@ -89,6 +92,7 @@ impl Ty {
     }
 }
 
+coded! {
 /// Integer width of a wrapping/range-checked integer operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum W {
@@ -103,6 +107,7 @@ pub enum W {
     /// `_UNSIGNED _INTEGER64`: same bits as W64; division, shifts, compares and
     /// float conversion are unsigned
     U64,
+}
 }
 
 impl W {
@@ -154,6 +159,7 @@ impl W {
     }
 }
 
+coded! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cmp {
     Eq,
@@ -169,6 +175,7 @@ pub enum Cmp {
     Nle,
     Ngt,
     Nge,
+}
 }
 
 impl Cmp {
@@ -261,6 +268,7 @@ impl Cmp {
     }
 }
 
+coded! {
 /// Numeric unary operations (operand and result types fixed by the loader).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Un {
@@ -269,7 +277,9 @@ pub enum Un {
     /// bitwise NOT of a normalized integer (stays normalized)
     Not,
 }
+}
 
+coded! {
 /// Scalar type of a memory access (QIR `ld`/`st`, memory-backed variables).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MTy {
@@ -289,6 +299,7 @@ pub enum MTy {
     /// string handle (8 bytes); the register is a string register
     Str,
 }
+}
 
 impl MTy {
     pub fn size(self) -> usize {
@@ -302,6 +313,7 @@ impl MTy {
     }
 }
 
+coded! {
 /// Memory-backed variables of a function stored in one block (`Ins::NewVA`): its
 /// size, and the byte ranges that hold string handles.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -309,7 +321,9 @@ pub struct VGroup {
     pub size: u32,
     pub strs: Vec<(u32, u32)>,
 }
+}
 
+coded! {
 /// Storage of a memory-backed variable or array.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MVar {
@@ -319,7 +333,9 @@ pub struct MVar {
     pub strs: bool,
     pub array: bool,
 }
+}
 
+coded! {
 /// `_FLOAT` binary operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum XOp {
@@ -330,7 +346,9 @@ pub enum XOp {
     /// QB `^` (powl semantics, error 5 on a domain error)
     Pow,
 }
+}
 
+coded! {
 /// Inner operation of the accumulate superinstruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AccOp {
@@ -341,7 +359,9 @@ pub enum AccOp {
     Or,
     Xor,
 }
+}
 
+coded! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DimMode {
     Dim,
@@ -350,7 +370,9 @@ pub enum DimMode {
     Redim,
     RedimPreserve,
 }
+}
 
+coded! {
 /// What a COMMON variable (or each element of a COMMON array) holds, as CHAIN
 /// passes it: the bytes of its QIR type, so a program lowered in memory mode
 /// and one lowered in register mode read each other's values.
@@ -361,6 +383,7 @@ pub enum ChainK {
     F32,
     F64,
     Str,
+}
 }
 
 impl ChainK {
@@ -401,13 +424,16 @@ impl ChainK {
     }
 }
 
+coded! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResumeK {
     Same,
     Next,
     Label,
 }
+}
 
+coded! {
 /// One instruction. `d` = destination, `a`/`b`/`s` = sources, `t` = jump target.
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
 pub enum Ins {
@@ -516,6 +542,9 @@ pub enum Ins {
     /// g = g + a [+ b] (`b == NONE`: no second part), appended in place; error 14
     /// before anything is appended when the result would be too long
     AppGS { g: R, a: R, b: R },
+    /// the string in memory at `s` (an [`M`] operand) = itself + a, appended in place;
+    /// error 14 before anything is appended when the result would be too long
+    AppM { s: R, a: R },
     /// `MID$(s, start[, n]) = v$` or `ASC(s, i) = c` written into `s` itself: a register,
     /// a module-level string or one in memory. The arguments after `s` are `bargs[args]`;
     /// a number as the last one makes it ASC
@@ -604,7 +633,9 @@ pub enum Ins {
     /// string store through reference parameter `r` (`s` may carry [`K`] / [`M`])
     StRS { r: R, s: R },
 }
+}
 
+coded! {
 /// Where a BYREF argument lives.
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
 pub enum Place {
@@ -621,6 +652,7 @@ pub enum Place {
     /// what reference parameter `r` (of type `ty`) of the current frame refers to
     R(R, Ty),
 }
+}
 
 impl Place {
     pub fn ty(&self) -> Option<Ty> {
@@ -632,6 +664,7 @@ impl Place {
     }
 }
 
+coded! {
 /// One argument of a call, already converted to the parameter's type.
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
 pub enum Arg {
@@ -646,14 +679,18 @@ pub enum Arg {
     /// [`Slot::R`] parameter, referred to (see `Vm::call`)
     Ref(u32),
 }
+}
 
+coded! {
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub struct CallDesc {
     pub args: Vec<Arg>,
     /// FUNCTION result destination in the caller (register of the result type's bank)
     pub dest: Option<R>,
 }
+}
 
+coded! {
 /// Parameter / result slot of a function.
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
 pub enum Slot {
@@ -665,7 +702,9 @@ pub enum Slot {
     /// a copy could be told apart from the argument, `byref.rs`)
     R(R),
 }
+}
 
+coded! {
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub struct Func {
     pub name: String,
@@ -683,6 +722,7 @@ pub struct Func {
     pub params: Vec<Slot>,
     pub ret: Option<(Slot, Ty)>,
 }
+}
 
 impl Func {
     pub fn n_num(&self) -> u32 {
@@ -693,6 +733,7 @@ impl Func {
     }
 }
 
+coded! {
 /// A loaded program: one flat code vector, function 0 is the main module.
 #[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub struct Module {
@@ -733,7 +774,9 @@ pub struct Module {
     /// `SUB _GL` (QIR `meta glsub`): (function, call descriptor without arguments)
     pub gl_sub: Option<(u32, u32)>,
 }
+}
 
+coded! {
 /// One `DECLARE LIBRARY` function: symbol name, library (`""` = the runner's own
 /// symbols and the default system libraries), argument and result types.
 #[derive(Clone, Debug, Default, PartialEq, Hash)]
@@ -748,7 +791,9 @@ pub struct XFn {
     /// `...` after `args`: the call sites give the types of the rest (`XCall::tys`)
     pub variadic: bool,
 }
+}
 
+coded! {
 /// A BASIC SUB/FUNCTION whose address is taken (`_OFFSET(name)`): the C
 /// signature of its trampoline (every parameter by value), the call
 /// descriptor without arguments the VM calls it with, and where each
@@ -761,7 +806,9 @@ pub struct XCb {
     pub desc: u32,
     pub binds: Vec<CbBind>,
 }
+}
 
+coded! {
 /// Where a callback argument goes in the callee's frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CbBind {
@@ -773,7 +820,9 @@ pub enum CbBind {
     /// holds the value, the register its address
     M { r: R, v: u32, t: MTy },
 }
+}
 
+coded! {
 /// Machine-level type of an extern argument or result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum XTy {
@@ -796,7 +845,9 @@ pub enum XTy {
     /// string: pointer to the bytes (argument) / pointer to NUL-terminated bytes (result)
     Str,
 }
+}
 
+coded! {
 /// An extern call: function, argument registers (numeric or string), result register.
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub struct XCall {
@@ -805,6 +856,7 @@ pub struct XCall {
     /// the type of each argument (the declared ones, then those of a `...` list)
     pub tys: Vec<XTy>,
     pub dest: Option<R>,
+}
 }
 
 /// Operand roles, for validation and for tools (disassembler, JIT).
@@ -1058,6 +1110,10 @@ impl Ins {
                 f(O::SK(s));
                 f(O::BArgs(args))
             }
+            AppM { s, a } => {
+                f(O::SK(s));
+                f(O::SK(a))
+            }
             Concat { d, a, b } => {
                 f(O::S(d));
                 f(O::SK(a));
@@ -1266,6 +1322,7 @@ impl Ins {
             SetGS { .. } => "setg.s".into(),
             AppGS { .. } => "app.gs".into(),
             PutS { .. } => "put.s".into(),
+            AppM { .. } => "app.m".into(),
             Concat { .. } => "concat".into(),
             LenS { .. } => "len".into(),
             Chr { .. } => "chr".into(),

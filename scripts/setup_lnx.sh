@@ -146,6 +146,10 @@ rm -f qb
 ./qb-stage0 compiler/qbnex.bas -o qb ${QBNEX_STAGE1_ARGS:-}
 [ -x qb ] || { echo "Final compiler build failed."; exit 1; }
 
+# The compiler is kept as bytecode: it starts without parsing and lowering its own QIR
+# each time. Without this step qb works the same, only its start takes longer.
+"./$RUNNER" bytecode qb || echo "Note: qb keeps its QIR text; it starts a little slower."
+
 echo "Smoke test"
 SMOKE="$(mktemp -d)"
 echo 'PRINT "QBNex QIR OK"' > "$SMOKE/smoke.bas"

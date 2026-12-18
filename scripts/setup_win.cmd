@@ -8,7 +8,8 @@ rem      packed runner in front of every program it builds
 rem   2. turns the bootstrap compiler bootstrap\qbnex.qir into qb-stage0.exe
 rem      (runner + QIR payload; QBNEX_QIR_PACK=native adds a native image
 rem       with `qb-exec build`)
-rem   3. stage0 compiles compiler\qbnex.bas into qb.exe through QIR
+rem   3. stage0 compiles compiler\qbnex.bas into qb.exe through QIR; qb.exe carries the
+rem      runner itself (without the GPU feature), so it starts as one process
 rem
 rem Variables:
 rem   QBNEX_QB_EXEC       use this prebuilt qb-exec.exe instead of building it
@@ -36,7 +37,11 @@ if not defined QBNEX_QIR_PACK set "QBNEX_QIR_PACK=ir"
 if not exist crates\engine\exec\bin\windows mkdir crates\engine\exec\bin\windows
 set "RUNNER=crates\engine\exec\bin\windows\qb-exec.exe"
 rem packed runners of an earlier build would not match the runner built now
-del /f /q crates\engine\exec\bin\windows\*.pack >nul 2>nul
+del /f /q crates\engine\exec\bin\windows\*.pack crates\engine\exec\bin\windows\qb-exec-lite.exe >nul 2>nul
+if exist crates\engine\exec\bin\windows\qb-exec-lite.exe (
+    echo Error: an old runner in crates\engine\exec\bin\windows cannot be deleted.
+    goto fail
+)
 if exist crates\engine\exec\bin\windows\*.pack (
     echo Error: an old packed runner in crates\engine\exec\bin\windows cannot be deleted.
     goto fail
@@ -108,6 +113,12 @@ if errorlevel 1 (
     echo Error: failed to pack the runner without the GPU feature.
     goto fail
 )
+rem qb.exe carries this runner itself (see below)
+copy /y target\%QBNEX_RUST_TARGET%\release\qb-exec.exe crates\engine\exec\bin\windows\qb-exec-lite.exe >nul
+if errorlevel 1 (
+    echo Error: failed to copy the runner without the GPU feature.
+    goto fail
+)
 :haverunner
 
 if not exist "%QBNEX_BOOTSTRAP%" (
@@ -148,8 +159,13 @@ if exist qb.exe (
     echo Close the programs that use it and run this script again.
     goto fail
 )
+rem qb.exe is one file with the runner in front, not the launcher: every compile then
+rem starts one process, not two (about 17 ms less per run; the file is about 10 MB larger)
+set "QBNEX_ONE_FILE=1"
 .\qb-stage0.exe compiler\qbnex.bas -o qb.exe %QBNEX_STAGE1_ARGS%
-if errorlevel 1 (
+set "QBNEX_STAGE1_RC=%errorlevel%"
+set "QBNEX_ONE_FILE="
+if not "%QBNEX_STAGE1_RC%"=="0" (
     echo Error: the final compiler build failed.
     goto fail
 )
@@ -157,6 +173,11 @@ if not exist qb.exe (
     echo Error: the final compiler build failed ^(no qb.exe was written^).
     goto fail
 )
+
+rem The compiler is kept as bytecode: it starts without parsing and lowering its own
+rem QIR each time. Without this step qb.exe works the same, only its start takes longer.
+.\%RUNNER% bytecode qb.exe
+if errorlevel 1 echo Note: qb.exe keeps its QIR text; it starts a little slower.
 
 echo Smoke test
 del /q "%TEMP%\qbnex_qir_smoke.exe" >nul 2>nul

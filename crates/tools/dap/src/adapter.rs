@@ -287,11 +287,13 @@ fn fresh_temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
     Err(last)
 }
 
-/// QIR text a compiled executable carries (every payload form, see crate qb-payload).
+/// QIR text a compiled executable carries (crate qb-payload); none when it is kept as
+/// bytecode, which only setup does, for the compiler itself.
 fn qir_payload(exe: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
     match qb_exec::payload::find(exe)?.0 {
         qb_exec::payload::Payload::Ir(q) => Some(q),
         qb_exec::payload::Payload::Native(q, _) => Some(std::borrow::Cow::Borrowed(q)),
+        qb_exec::payload::Payload::Bytecode(_) => None,
     }
 }
 

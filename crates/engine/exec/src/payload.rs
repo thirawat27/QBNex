@@ -12,6 +12,8 @@ pub enum Payload<'a> {
     Ir(Cow<'a, [u8]>),
     /// QIR text and the native image built from it.
     Native(&'a [u8], &'a [u8]),
+    /// Bytecode (`codec.rs`).
+    Bytecode(&'a [u8]),
 }
 
 /// The program at the end of `exe` and the offset where it starts (the bytes in
@@ -22,6 +24,7 @@ pub fn find(exe: &[u8]) -> Option<(Payload<'_>, usize)> {
     let payload = match program {
         qb_payload::Program::Ir(q) => Payload::Ir(Cow::Borrowed(q)),
         qb_payload::Program::Native { qir, image } => Payload::Native(qir, image),
+        qb_payload::Program::Bytecode(b) => Payload::Bytecode(b),
         qb_payload::Program::IrZlib { stream, len } => {
             if len > stream.len().saturating_mul(MAX_INFLATE_RATIO) {
                 return None;

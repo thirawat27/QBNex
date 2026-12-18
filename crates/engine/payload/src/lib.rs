@@ -12,7 +12,9 @@
 //! - `<QIR text><u64 length>QBNEXIR0`: the same uncompressed (setup's stage-0
 //!   compiler, `scripts/qir_pack.ps1`);
 //! - `<QIR text><native image><u64 QIR length><u64 image length>QBNEXAO1`:
-//!   `qb-exec build` with a native image.
+//!   `qb-exec build` with a native image;
+//! - `<bytecode><u64 length>QBNEXBC0`: the program as bytecode of the runner in front of
+//!   it (`qb-exec bytecode`; setup stores the compiler this way).
 //!
 //! Every number is little endian. Both parts are found from the end of the file,
 //! so a reader needs only the last few dozen bytes to know where each one starts.
@@ -22,6 +24,7 @@ pub mod resources;
 pub const MAGIC_IR: &[u8; 8] = b"QBNEXIR0";
 pub const MAGIC_IR_ZLIB: &[u8; 8] = b"QBNEXIZ0";
 pub const MAGIC_NATIVE: &[u8; 8] = b"QBNEXAO1";
+pub const MAGIC_BYTECODE: &[u8; 8] = b"QBNEXBC0";
 pub const MAGIC_RUNNER: &[u8; 8] = b"QBNEXRB1";
 
 /// Bytes at the end of a file that hold the longest program trailer.
@@ -38,6 +41,8 @@ pub enum Program<'a> {
     IrZlib { stream: &'a [u8], len: usize },
     /// QIR text and the native image built from it.
     Native { qir: &'a [u8], image: &'a [u8] },
+    /// Bytecode of the runner in the same file.
+    Bytecode(&'a [u8]),
 }
 
 /// Where the program's parts lie in a file of `file_len` bytes.
@@ -46,13 +51,14 @@ pub enum Span {
     Ir { at: u64, len: u64 },
     IrZlib { at: u64, stream_len: u64, len: u64 },
     Native { at: u64, qir_len: u64, image_len: u64 },
+    Bytecode { at: u64, len: u64 },
 }
 
 impl Span {
     /// Offset of the program: everything before it is the front part.
     pub fn start(self) -> u64 {
         match self {
-            Span::Ir { at, .. } | Span::IrZlib { at, .. } | Span::Native { at, .. } => at,
+            Span::Ir { at, .. } | Span::IrZlib { at, .. } | Span::Native { at, .. } | Span::Bytecode { at, .. } => at,
         }
     }
 }
@@ -78,10 +84,10 @@ pub fn program_span(tail: &[u8], file_len: u64) -> Option<Span> {
         let at = end.checked_sub(a)?;
         return Some(Span::IrZlib { at, stream_len: a, len: b });
     }
-    if magic == MAGIC_IR {
+    if magic == MAGIC_IR || magic == MAGIC_BYTECODE {
         let len = field(1)?;
         let at = file_len.checked_sub(16)?.checked_sub(len)?;
-        return Some(Span::Ir { at, len });
+        return Some(if magic == MAGIC_IR { Span::Ir { at, len } } else { Span::Bytecode { at, len } });
     }
     None
 }
@@ -94,6 +100,7 @@ pub fn program(exe: &[u8]) -> Option<(Program<'_>, usize)> {
     let len = |v: u64| usize::try_from(v).ok();
     let p = match span {
         Span::Ir { len: l, .. } => Program::Ir(exe.get(at..at + len(l)?)?),
+        Span::Bytecode { len: l, .. } => Program::Bytecode(exe.get(at..at + len(l)?)?),
         Span::IrZlib { stream_len, len: l, .. } => {
             Program::IrZlib { stream: exe.get(at..at + len(stream_len)?)?, len: len(l)? }
         }
@@ -301,6 +308,8 @@ mod tests {
         assert_eq!(program(&z), Some((Program::IrZlib { stream: b"zzzz", len: 100 }, 3)));
         let n = with(b"R", &[b"QIR", b"IMAGE"], &[3, 5], MAGIC_NATIVE);
         assert_eq!(program(&n), Some((Program::Native { qir: b"QIR", image: b"IMAGE" }, 1)));
+        let b = with(b"RU", &[b"CODE"], &[4], MAGIC_BYTECODE);
+        assert_eq!(program(&b), Some((Program::Bytecode(b"CODE"), 2)));
     }
 
     #[test]
@@ -308,6 +317,7 @@ mod tests {
         assert_eq!(program(&with(b"", &[b"ab"], &[3], MAGIC_IR)), None);
         assert_eq!(program(&with(b"", &[b"ab"], &[u64::MAX, 1], MAGIC_IR_ZLIB)), None);
         assert_eq!(program(&with(b"", &[b"ab"], &[1, u64::MAX], MAGIC_NATIVE)), None);
+        assert_eq!(program(&with(b"", &[b"ab"], &[3], MAGIC_BYTECODE)), None);
         assert_eq!(program(b"QBNEXIR0"), None);
         assert_eq!(program(b"MZ plain runner"), None);
     }
