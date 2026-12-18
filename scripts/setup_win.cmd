@@ -1,15 +1,14 @@
 @echo off
 rem QBNex setup (QIR pipeline).
 rem
-rem   1. builds the QIR runner qb-exec with the Rust toolchain only, and packs it with
-rem      brotli behind the launcher qb-stub (qb-exec.pack, and qb-exec-lite.pack: the
-rem      runner without the GPU feature, for console programs without 3D); qb puts the
-rem      packed runner in front of every program it builds
+rem   1. builds the QIR runner qb-exec with the Rust toolchain only, and packs it as a
+rem      library (qb-exec-dll) with brotli behind the launcher qb-stub (qb-exec.pack, and
+rem      qb-exec-lite.pack: the runner without the GPU feature, for console programs
+rem      without 3D); qb puts the packed runner in front of every program it builds
 rem   2. turns the bootstrap compiler bootstrap\qbnex.qir into qb-stage0.exe
 rem      (runner + QIR payload; QBNEX_QIR_PACK=native adds a native image
 rem       with `qb-exec build`)
-rem   3. stage0 compiles compiler\qbnex.bas into qb.exe through QIR; qb.exe carries the
-rem      runner itself (without the GPU feature), so it starts as one process
+rem   3. stage0 compiles compiler\qbnex.bas into qb.exe through QIR
 rem
 rem Variables:
 rem   QBNEX_QB_EXEC       use this prebuilt qb-exec.exe instead of building it
@@ -37,11 +36,7 @@ if not defined QBNEX_QIR_PACK set "QBNEX_QIR_PACK=ir"
 if not exist crates\engine\exec\bin\windows mkdir crates\engine\exec\bin\windows
 set "RUNNER=crates\engine\exec\bin\windows\qb-exec.exe"
 rem packed runners of an earlier build would not match the runner built now
-del /f /q crates\engine\exec\bin\windows\*.pack crates\engine\exec\bin\windows\qb-exec-lite.exe >nul 2>nul
-if exist crates\engine\exec\bin\windows\qb-exec-lite.exe (
-    echo Error: an old runner in crates\engine\exec\bin\windows cannot be deleted.
-    goto fail
-)
+del /f /q crates\engine\exec\bin\windows\*.pack >nul 2>nul
 if exist crates\engine\exec\bin\windows\*.pack (
     echo Error: an old packed runner in crates\engine\exec\bin\windows cannot be deleted.
     goto fail
@@ -95,7 +90,15 @@ if errorlevel 1 (
 )
 set "PACKER=target\%QBNEX_RUST_TARGET%\release\qb-pack.exe"
 set "STUB=target\%QBNEX_RUST_TARGET%\release\qb-stub.exe"
-%PACKER% %RUNNER% --stub %STUB% -o crates\engine\exec\bin\windows\qb-exec.pack
+rem the runner is packed as a library (qb-exec-dll): the launcher runs it in the
+rem program's own process, so a program starts one process, not two
+set "RUNNER_LIB=target\%QBNEX_RUST_TARGET%\release\qb_exec_dll.dll"
+cargo build --release --locked -p qb-exec-dll %RUNNER_FEATURES% --target %QBNEX_RUST_TARGET% --target-dir target
+if errorlevel 1 (
+    echo Error: failed to build the runner library qb-exec-dll.
+    goto fail
+)
+%PACKER% %RUNNER_LIB% --stub %STUB% -o crates\engine\exec\bin\windows\qb-exec.pack
 if errorlevel 1 (
     echo Error: failed to pack the runner.
     goto fail
@@ -103,20 +106,14 @@ if errorlevel 1 (
 rem already the runner without the GPU feature
 if "%QBNEX_GPU%"=="0" goto haverunner
 echo Building the runner without the GPU feature for console programs
-cargo build --release --locked -p qb-exec --target %QBNEX_RUST_TARGET% --target-dir target
+cargo build --release --locked -p qb-exec-dll --target %QBNEX_RUST_TARGET% --target-dir target
 if errorlevel 1 (
     echo Error: failed to build the runner without the GPU feature.
     goto fail
 )
-%PACKER% target\%QBNEX_RUST_TARGET%\release\qb-exec.exe --stub %STUB% -o crates\engine\exec\bin\windows\qb-exec-lite.pack
+%PACKER% %RUNNER_LIB% --stub %STUB% -o crates\engine\exec\bin\windows\qb-exec-lite.pack
 if errorlevel 1 (
     echo Error: failed to pack the runner without the GPU feature.
-    goto fail
-)
-rem qb.exe carries this runner itself (see below)
-copy /y target\%QBNEX_RUST_TARGET%\release\qb-exec.exe crates\engine\exec\bin\windows\qb-exec-lite.exe >nul
-if errorlevel 1 (
-    echo Error: failed to copy the runner without the GPU feature.
     goto fail
 )
 :haverunner
@@ -159,13 +156,8 @@ if exist qb.exe (
     echo Close the programs that use it and run this script again.
     goto fail
 )
-rem qb.exe is one file with the runner in front, not the launcher: every compile then
-rem starts one process, not two (about 17 ms less per run; the file is about 10 MB larger)
-set "QBNEX_ONE_FILE=1"
 .\qb-stage0.exe compiler\qbnex.bas -o qb.exe %QBNEX_STAGE1_ARGS%
-set "QBNEX_STAGE1_RC=%errorlevel%"
-set "QBNEX_ONE_FILE="
-if not "%QBNEX_STAGE1_RC%"=="0" (
+if errorlevel 1 (
     echo Error: the final compiler build failed.
     goto fail
 )

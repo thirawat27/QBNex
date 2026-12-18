@@ -146,12 +146,11 @@ sh scripts/setup_osx.command
 2. แพ็ก `bootstrap/qbnex.qir` (คอมไพเลอร์ที่แปลเป็น QIR ไว้แล้ว) เข้ากับ
    runner ได้เป็นคอมไพเลอร์ stage-0
 3. ให้ stage 0 คอมไพล์ `compiler/qbnex.bas` ออกมาเป็น `qb` / `qb.exe` ที่
-   root ของ repository แล้วรัน smoke test บน Windows `qb.exe` มี runner อยู่ในไฟล์เอง
-   (รุ่นที่ไม่มี GPU feature ซึ่งเก็บไว้เป็น `qb-exec-lite.exe` ด้วย) แทน launcher
-   การคอมไพล์แต่ละครั้งจึงเปิดโปรแกรมเดียว ไม่ใช่สองโปรแกรม
+   root ของ repository แล้วรัน smoke test
 
 โปรแกรมที่คอมไพล์แล้วคือ launcher ที่มี runner บีบอัดอยู่ข้างใน ต่อท้ายด้วย QIR ของโปรแกรมที่บีบอัดแล้ว
 จึงไม่ต้องใช้ไฟล์อื่นประกอบ ตอนรันครั้งแรกจะคลาย runner ลงโฟลเดอร์ cache ของผู้ใช้
+บน Windows runner ถูกแพ็กเป็นไลบรารี (DLL) ซึ่งทำงานอยู่ในโปรเซสของโปรแกรมเอง
 
 ตัวแปรของสคริปต์ setup: `QBNEX_QB_EXEC` (ใช้ `qb-exec` ที่ build ไว้แล้ว
 แทนการ build ใหม่), `QBNEX_RUST_TARGET`, `QBNEX_BOOTSTRAP`,

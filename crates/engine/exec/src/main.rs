@@ -287,7 +287,7 @@ fn damaged(path: &std::path::Path) -> ! {
     std::process::exit(2)
 }
 
-fn main() {
+pub(crate) fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     // Started by the launcher qb-stub from its cache folder: the program is the file
     // it names; COMMAND$(0) and DECLARE DYNAMIC LIBRARY go by that file too.

@@ -3833,6 +3833,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "qb-exec-dll"
+version = "2.4.1"
+dependencies = [
+ "qb-exec",
+ "qb-ext",
+ "qb-ffi",
+ "qb-link",
+ "qb-payload",
+ "qb-runtime",
+]
+
+[[package]]
 name = "qb-ext"
 version = "2.4.1"
 dependencies = [

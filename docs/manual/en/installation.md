@@ -149,13 +149,12 @@ sh scripts/setup_osx.command
 2. Packs `bootstrap/qbnex.qir` (the compiler, already translated to QIR)
    into that runner, giving a stage-0 compiler.
 3. Lets stage 0 compile `compiler/qbnex.bas` into `qb` / `qb.exe` in the
-   repository root, then runs a smoke test. On Windows `qb.exe` carries the runner
-   itself (without the GPU feature, also kept as `qb-exec-lite.exe`) instead of the
-   launcher, so each compile starts one process instead of two.
+   repository root, then runs a smoke test.
 
 A compiled program is the launcher with the packed runner and the program's
 compressed QIR appended, so it needs no other files. On its first start it
-unpacks the runner into the user's cache folder.
+unpacks the runner into the user's cache folder. On Windows the runner is packed
+as a library, which runs inside the program's own process.
 
 Setup variables: `QBNEX_QB_EXEC` (use a prebuilt `qb-exec` instead of
 building it), `QBNEX_RUST_TARGET`, `QBNEX_BOOTSTRAP`,

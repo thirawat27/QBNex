@@ -8,9 +8,11 @@
 //! through a hard link named after the program, so the process has its name.
 //!
 //! Linux and macOS: the runner replaces the launcher (`exec`), so the program
-//! keeps the process, its signals and its exit status. Windows: the runner is a
-//! child process in a job that ends it with the launcher; the launcher passes on
-//! its exit code, leaves Ctrl+C to it and gives it the right to come to the front.
+//! keeps the process, its signals and its exit status. Windows: a runner packed as a
+//! library (`qb-exec-dll`, what setup packs) is loaded into this process and runs the
+//! program here, one process instead of two. A runner packed as an executable is a
+//! child process in a job that ends it with the launcher; the launcher passes on its
+//! exit code, leaves Ctrl+C to it and gives it the right to come to the front.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -116,10 +118,20 @@ fn unpack(f: &mut File, r: &PackedRunner, subsystem: Option<u16>) -> Result<Vec<
     if runner.len() as u64 != r.runner_len || qb_payload::runner_id(&runner) != r.id {
         return Err("damaged program file".into());
     }
-    if let Some(s) = subsystem {
+    // (a library runs in the program's process, whose subsystem is the program's)
+    if let Some(s) = subsystem
+        && !is_library(&runner)
+    {
         qb_payload::set_pe_subsystem(&mut runner, s);
     }
     Ok(runner)
+}
+
+/// The runner is a Windows library (a DLL, `qb-exec-dll`), not an executable.
+fn is_library(b: &[u8]) -> bool {
+    let Some(pe) = b.get(0x3C..0x40).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize) else { return false };
+    // IMAGE_FILE_DLL in the COFF header's characteristics
+    b.get(pe..pe.saturating_add(4)) == Some(&b"PE\0\0"[..]) && b.get(pe + 22..pe + 24).is_some_and(|c| u16::from_le_bytes([c[0], c[1]]) & 0x2000 != 0)
 }
 
 /// Writes `runner` as `dir/name`: through a file of this process, renamed into
@@ -201,7 +213,9 @@ fn sweep(dir: &Path, keep: &str, now: std::time::SystemTime) {
             if age >= STALE_TMP {
                 let _ = std::fs::remove_file(e.path());
             }
-        } else if runner_id_of(&name, std::env::consts::EXE_SUFFIX).is_some_and(|id| id != keep) && age >= STALE_RUNNER {
+        } else if (runner_id_of(&name, std::env::consts::EXE_SUFFIX).is_some_and(|id| id != keep) || runner_id_of(&name, ".dll").is_some_and(|id| id != keep))
+            && age >= STALE_RUNNER
+        {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -286,13 +300,16 @@ fn main() {
     // is a GUI executable, so no console window opens next to it)
     let base = format!("qb-exec-{:016x}{}", packed.id, if gui { "-gui" } else { "" });
     let name = format!("{base}{}", std::env::consts::EXE_SUFFIX);
-    let cached = cache_root().map(|d| d.join(&name)).filter(|p| cached_runner_ok(p, packed.runner_len));
+    // a runner packed as a library: one file for window and console programs alike
+    let library = format!("qb-exec-{:016x}.dll", packed.id);
+    let cached = cache_root().and_then(|d| [d.join(&library), d.join(&name)].into_iter().find(|p| cached_runner_ok(p, packed.runner_len)));
     let mut private = None;
     let runner = match cached {
         Some(p) => p,
         None => {
             let bytes = unpack(&mut f, &packed, subsystem).unwrap_or_else(|e| fail(gui, &e));
-            match cache_root().map(|d| store(&d, &name, &bytes)) {
+            let name = if is_library(&bytes) { &library } else { &name };
+            match cache_root().map(|d| store(&d, name, &bytes)) {
                 Some(Ok(p)) => {
                     if let Some(d) = p.parent() {
                         sweep(d, &format!("{:016x}", packed.id), std::time::SystemTime::now());
@@ -302,7 +319,7 @@ fn main() {
                 // no writable cache: a folder of this run only
                 _ => {
                     let dir = private_dir().unwrap_or_else(|| fail(gui, "cannot write the runner to a cache or temporary folder"));
-                    let p = store(&dir, &name, &bytes).unwrap_or_else(|e| fail(gui, &format!("cannot write the runner: {e}")));
+                    let p = store(&dir, name, &bytes).unwrap_or_else(|e| fail(gui, &format!("cannot write the runner: {e}")));
                     private = Some(dir);
                     p
                 }
@@ -310,8 +327,38 @@ fn main() {
         }
     };
     drop(f);
+    if runner.extension().is_some_and(|e| e == "dll") {
+        // (a folder of this run only stays behind: the library is in use until the end)
+        in_process(&runner, gui)
+    }
     let runner = named(&runner, &base, &me, packed.runner_len);
     launch(&runner, &me, gui, private.as_deref())
+}
+
+/// Runs the program in this process: loads the runner library and calls its entry,
+/// which reads the program from this file (`current_exe`) and ends the process.
+#[cfg(windows)]
+fn in_process(lib: &Path, gui: bool) -> ! {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    let w: Vec<u16> = lib.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: a NUL-terminated path of the runner this program carries (its size and
+    // build id checked when it was unpacked); its entry takes nothing and ends the process.
+    unsafe {
+        let h = LoadLibraryW(w.as_ptr());
+        if h.is_null() {
+            fail(gui, &format!("cannot load {}: {}", lib.display(), std::io::Error::last_os_error()));
+        }
+        let Some(entry) = GetProcAddress(h, c"qbnex_main".as_ptr().cast()) else { fail(gui, &format!("{} is not a QBNex runner", lib.display())) };
+        let entry: extern "C" fn() = std::mem::transmute(entry);
+        entry();
+    }
+    exit(0)
+}
+
+#[cfg(not(windows))]
+fn in_process(lib: &Path, gui: bool) -> ! {
+    fail(gui, &format!("{} is a Windows runner", lib.display()))
 }
 
 #[cfg(unix)]

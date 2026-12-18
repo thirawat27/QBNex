@@ -1,0 +1,25 @@
+[package]
+name = "qb-exec-dll"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The runner qb-exec as a library: on Windows the launcher qb-stub loads it into the program's own process, so a program starts one process instead of two."
+publish = false
+
+[lib]
+name = "qb_exec_dll"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[features]
+gpu = ["qb-exec/gpu"]
+
+# the crates qb-exec's main uses (src/main.rs of qb-exec is this library's code)
+[dependencies]
+qb-exec = { path = "../exec" }
+qb-runtime = { path = "../../runtime/core" }
+qb-link = { path = "../link" }
+qb-payload = { path = "../payload" }
+qb-ffi = { path = "../ffi" }
+qb-ext = { path = "../../runtime/ext" }

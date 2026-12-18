@@ -4,6 +4,7 @@ members = [
     "crates/runtime/core",
     "crates/runtime/audio",
     "crates/engine/exec",
+    "crates/engine/exec-dll",
     "crates/compiler/ir",
     "crates/engine/jit",
     "crates/engine/link",
