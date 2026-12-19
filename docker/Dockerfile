@@ -4,7 +4,7 @@
 # Base images are pinned by digest (the multi-arch index of ubuntu:22.04 when
 # this was written), so a rebuild uses the same system. Update the digest on
 # purpose: docker buildx imagetools inspect ubuntu:22.04
-FROM ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b03b66881c AS base
+FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f AS base
 
 # Build dependencies (QIR pipeline): Rust, plus a system linker (the gcc
 # package) on Linux.
@@ -49,7 +49,7 @@ RUN chmod +x scripts/setup_lnx.sh && \
     QBNEX_SKIP_PACKAGES=1 ./scripts/setup_lnx.sh
 
 # Runtime stage
-FROM ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b03b66881c AS runtime
+FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f AS runtime
 
 # Install runtime dependencies
 RUN apt-get update && apt-get install -y \
