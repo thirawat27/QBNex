@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-19
+
 ### Changed
 
 - The compiler is fast on long lines and large programs. Changing one element of a line no longer copies the line, a constant and a `TYPE` are found by name through an index, and an expression is searched only for the operators it has. A line of 6,000 statements separated by `:` compiled in 20.4 s, now in 1.2 s; 6,000 `CONST`s in 6.0 s, now in 1.5 s.
@@ -929,7 +931,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/thirawat27/QBNex/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/thirawat27/QBNex/compare/v2.4.1...v2.5.0
 [2.4.1]: https://github.com/thirawat27/QBNex/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/thirawat27/QBNex/compare/v2.3.3...v2.4.0
