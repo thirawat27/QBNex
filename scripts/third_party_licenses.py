@@ -1,5 +1,5 @@
 """Writes licenses/THIRD_PARTY.TXT: every third-party Rust crate that what QBNex ships
-builds or links, grouped by license: the runtime (qb-runtime, qb-audio), the QIR runner
+builds or links, grouped by license: the runtime (qb-runtime, qb-audio, qb-gpu), the QIR runner
 (qb-exec), the launcher in front of every compiled program (qb-stub), the tools (qb-fmt,
 qb-lsp, qb-dap, qb-update, qb-web-pack), the package manager (qbit) and the installer (qb-setup).
 The packages mlkit and dataframe list their own in their repositories.
@@ -15,7 +15,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOTS = ("qb-runtime", "qb-audio", "qb-exec", "qb-stub", "qb-fmt", "qb-lsp", "qb-dap", "qb-setup",
+# qb-gpu by name: it is behind the `gpu` feature, which releases turn on and
+# `cargo metadata` leaves out of qb-runtime's dependencies.
+ROOTS = ("qb-runtime", "qb-audio", "qb-gpu", "qb-exec", "qb-stub", "qb-fmt", "qb-lsp", "qb-dap", "qb-setup",
          "qb-update", "qb-web-pack", "qb-qbit")
 
 # Workspace members that are other people's code: name -> where it comes from. Their
@@ -55,7 +57,7 @@ def main() -> int:
         by_license[p["license"] or "see crate"].append(f'{p["name"]} {p["version"]}')
 
     lines = [
-        "Third-party Rust crates in the QBNex runtime (crates/runtime/core, crates/runtime/audio), QIR runner",
+        "Third-party Rust crates in the QBNex runtime (crates/runtime/core, crates/runtime/audio, crates/runtime/gpu), QIR runner",
         "(crates/engine/exec), tools (qb-fmt, qb-lsp, qb-dap), package manager (qbit)",
         "and installer (qbnex-setup), grouped by license",
         "(SPDX expressions as published on crates.io).",
