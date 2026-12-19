@@ -91,21 +91,25 @@ END FUNCTION
 FUNCTION tkIndex& (a$)
     'indexes the elements of a$ in the next slot of the token index; returns the
     'slot's base in tkPos (tkPos(base) is the number of elements)
-    DIM b AS LONG, n AS LONG, p AS LONG, i AS LONG
-    tkNext = (tkNext + 1) AND 3
-    SELECT CASE tkNext
-        CASE 0: tkSrc1 = a$
-        CASE 1: tkSrc2 = a$
-        CASE 2: tkSrc3 = a$
-        CASE ELSE: tkSrc4 = a$
-    END SELECT
+    DIM b AS LONG, n AS LONG, p AS LONG, i AS LONG, s AS LONG
+    IF LEN(a$) >= TK_LONG THEN
+        FOR s = 0 TO 3
+            IF a$ = tkLong(s) THEN tkIndex& = (s + 4) * tkStride: EXIT FUNCTION
+        NEXT
+        tkLongNext = (tkLongNext + 1) AND 3
+        s = tkLongNext + 4
+    ELSE
+        tkNext = (tkNext + 1) AND 3
+        s = tkNext
+    END IF
+    tkSetSrc s, a$
     tkindexagain:
-    b = tkNext * tkStride
+    b = s * tkStride
     IF LEN(a$) = 0 THEN tkPos(b) = 0: tkIndex& = b: EXIT FUNCTION
     n = 0: p = 1
     DO
         n = n + 1
-        IF n + 1 >= tkStride THEN tkGrow: GOTO tkindexagain
+        IF n + 1 >= tkStride THEN tkGrow s: GOTO tkindexagain
         tkPos(b + n) = p
         i = INSTR(p, a$, sp)
         IF i = 0 THEN EXIT DO
@@ -116,15 +120,41 @@ FUNCTION tkIndex& (a$)
     tkIndex& = b
 END FUNCTION
 
-SUB tkGrow
+SUB tkSetSrc (s AS LONG, a$)
+    'slot s of the token index is for the line a$
+    SELECT CASE s
+        CASE 0: tkSrc1 = a$
+        CASE 1: tkSrc2 = a$
+        CASE 2: tkSrc3 = a$
+        CASE 3: tkSrc4 = a$
+        CASE ELSE: tkLong(s - 4) = a$
+    END SELECT
+END SUB
+
+FUNCTION tkFind& (a$)
+    'the base in tkPos of the slot that holds a$, indexing it when none does
+    IF a$ = tkSrc1 THEN
+        tkFind& = 0
+    ELSEIF a$ = tkSrc2 THEN
+        tkFind& = tkStride
+    ELSEIF a$ = tkSrc3 THEN
+        tkFind& = 2 * tkStride
+    ELSEIF a$ = tkSrc4 THEN
+        tkFind& = 3 * tkStride
+    ELSE
+        tkFind& = tkIndex&(a$)
+    END IF
+END FUNCTION
+
+SUB tkGrow (keep AS LONG)
     'a line with more elements than a slot holds: larger slots; the lines of the other
     'slots are forgotten (an empty slot has no elements, as the empty line)
     tkStride = tkStride * 2
-    REDIM tkPos(0 TO 4 * tkStride - 1) AS LONG
-    IF tkNext <> 0 THEN tkSrc1 = ""
-    IF tkNext <> 1 THEN tkSrc2 = ""
-    IF tkNext <> 2 THEN tkSrc3 = ""
-    IF tkNext <> 3 THEN tkSrc4 = ""
+    DIM s AS LONG
+    REDIM tkPos(0 TO 8 * tkStride - 1) AS LONG
+    FOR s = 0 TO 7
+        IF s <> keep THEN tkSetSrc s, ""
+    NEXT
 END SUB
 
 FUNCTION getelements$ (a$, i1, i2)
@@ -170,6 +200,7 @@ FUNCTION getelements$ (a$, i1, i2)
 END FUNCTION
 
 SUB insertelements (a$, i, elements$)
+    DIM b AS LONG, n AS LONG, m AS LONG, k AS LONG, p AS LONG, q AS LONG, d AS LONG
     IF i = 0 THEN
         IF a$ = "" THEN
             a$ = elements$
@@ -183,16 +214,32 @@ SUB insertelements (a$, i, elements$)
     'the line element by element made every call O(line length * elements),
     'and long expressions call this once per number (cubic compile time).
     IF a$ = "" THEN EXIT SUB
-    'look up element i + 1: removeelements leaves exactly that one cached
-    'when a caller replaces element i + 1 (remove, then insert after i)
-    p = elementpos(a$, i + 1, 0)
-    IF p THEN
+    b = tkFind&(a$)
+    n = tkPos(b)
+    IF i > n THEN EXIT SUB 'i past the last element: nothing inserted (as before)
+    p = tkPos(b + i + 1) 'where the first inserted element starts
+    IF i < n THEN
         a$ = LEFT$(a$, p - 1) + elements$ + sp + MID$(a$, p)
-        p = elementpos(a$, i + 1, p) 'the first inserted element starts here
     ELSE
-        IF elementpos(a$, i, 0) = 0 THEN EXIT SUB 'i past the last element: nothing inserted (as before)
         a$ = a$ + sp + elements$
     END IF
+
+    'The index of the line follows the splice: the elements after it move by m places and
+    'd characters. Indexing the new line again for every element that an expression
+    'replaces made a long line quadratic.
+    m = 1: q = INSTR(elements$, sp)
+    DO WHILE q: m = m + 1: q = INSTR(q + 1, elements$, sp): LOOP
+    IF n + m + 1 >= tkStride THEN EXIT SUB 'no room: indexed (in larger slots) when it is read
+    d = LEN(elements$) + 1
+    FOR k = b + n + 1 TO b + i + 1 STEP -1: tkPos(k + m) = tkPos(k) + d: NEXT
+    tkPos(b + i + 1) = p
+    q = 0
+    FOR k = 2 TO m
+        q = INSTR(q + 1, elements$, sp)
+        tkPos(b + i + k) = p + q
+    NEXT
+    tkPos(b) = n + m
+    tkSetSrc b \ tkStride, a$
 END SUB
 
 FUNCTION joinelements$ (a$, i1, i2)
@@ -217,27 +264,6 @@ FUNCTION joinelements$ (a$, i1, i2)
     joinelements$ = r
 END FUNCTION
 
-FUNCTION elementpos (a$, k, setpos)
-    'Position of the first character of element k in a$ (0 if there is no element k),
-    'from the token index. The SUBs that splice a line pass the position they know as
-    'setpos: it is the answer (the index of the new line is made when it is read).
-    DIM b AS LONG
-    IF setpos > 0 THEN elementpos = setpos: EXIT FUNCTION
-    IF k < 1 OR a$ = "" THEN EXIT FUNCTION
-    IF a$ = tkSrc1 THEN
-        b = 0
-    ELSEIF a$ = tkSrc2 THEN
-        b = tkStride
-    ELSEIF a$ = tkSrc3 THEN
-        b = 2 * tkStride
-    ELSEIF a$ = tkSrc4 THEN
-        b = 3 * tkStride
-    ELSE
-        b = tkIndex&(a$)
-    END IF
-    IF k <= tkPos(b) THEN elementpos = tkPos(b + k)
-END FUNCTION
-
 FUNCTION numelements (a$)
     'the number of elements of a$, from the token index
     IF a$ = tkSrc1 THEN
@@ -253,23 +279,49 @@ FUNCTION numelements (a$)
     END IF
 END FUNCTION
 
+SUB replaceelement (a$, i, e$)
+    'element i of a$ (it must be there) becomes e$: removeelements and insertelements in
+    'one step. The index moves once, or not at all when the length stays the same.
+    DIM b AS LONG, n AS LONG, k AS LONG, p AS LONG, q AS LONG, d AS LONG
+    IF INSTR(e$, sp) OR LEN(e$) = 0 THEN
+        removeelements a$, i, i, 0
+        insertelements a$, i - 1, e$
+        EXIT SUB
+    END IF
+    b = tkFind&(a$)
+    n = tkPos(b)
+    p = tkPos(b + i)
+    q = tkPos(b + i + 1) - 1 'the separator after it
+    d = LEN(e$) - (q - p)
+    IF d = 0 THEN
+        IF MID$(a$, p, q - p) = e$ THEN EXIT SUB
+        MID$(a$, p, q - p) = e$
+    ELSE
+        a$ = LEFT$(a$, p - 1) + e$ + MID$(a$, q)
+        FOR k = b + i + 1 TO b + n + 1: tkPos(k) = tkPos(k) + d: NEXT
+    END IF
+    tkSetSrc b \ tkStride, a$
+END SUB
+
 SUB removeelements (a$, first, last, keepindexing)
     'note: first and last MUST be valid
     '      keepindexing means the number of elements will stay the same
     '       but some elements will be equal to ""
-    'Cut at the element boundaries (position cache, see insertelements)
+    'Cut at the element boundaries (token index, see insertelements)
+    DIM b AS LONG, n AS LONG, k AS LONG, r AS LONG, d AS LONG
+    DIM firstpos AS LONG, lastn AS LONG, lastend AS LONG
 
-    firstpos = elementpos(a$, first, 0) 'first character of element first
-    IF firstpos = 0 THEN EXIT SUB 'nothing to remove
+    IF a$ = "" OR first < 1 THEN EXIT SUB
+    b = tkFind&(a$)
+    n = tkPos(b)
+    IF first > n THEN EXIT SUB 'nothing to remove
+    firstpos = tkPos(b + first) 'first character of element first
     lastn = last
-    lastpos = elementpos(a$, lastn, 0)
-    IF lastpos = 0 THEN lastn = numelements(a$): lastpos = elementpos(a$, lastn, 0)
-    lastend = INSTR(lastpos, a$, sp) 'separator after element last
-    IF lastend = 0 THEN lastend = LEN(a$) + 1
+    IF lastn < 1 OR lastn > n THEN lastn = n
+    lastend = tkPos(b + lastn + 1) - 1 'separator after element last
 
     IF keepindexing THEN
         a$ = LEFT$(a$, firstpos - 1) + STRING$(lastn - first, sp) + MID$(a$, lastend)
-        p = elementpos(a$, first, firstpos)
         EXIT SUB
     END IF
 
@@ -281,8 +333,23 @@ SUB removeelements (a$, first, last, keepindexing)
         ELSE
             a$ = MID$(a$, lastend + 1)
         END IF
-        p = elementpos(a$, first, firstpos) 'the next element now starts here
     END IF
+
+    'the index of the line follows (see insertelements)
+    r = lastn - first + 1
+    IF r < 1 THEN EXIT SUB
+    IF LEN(a$) = 0 THEN
+        n = 0
+    ELSE
+        d = lastend - firstpos + 1
+        IF lastn < n THEN
+            FOR k = b + lastn + 1 TO b + n + 1: tkPos(k - r) = tkPos(k) - d: NEXT
+        END IF
+        n = n - r
+        tkPos(b + n + 1) = LEN(a$) + 2
+    END IF
+    tkPos(b) = n
+    tkSetSrc b \ tkStride, a$
 END SUB
 
 FUNCTION eleucase$ (a$)

@@ -207,7 +207,8 @@ FUNCTION dim2 (varname$, typ2$, method, elements$)
 
     'UDT
     'is it a udt?
-    FOR i = 1 TO lasttype
+    FOR i = UdtByName&(typ$) TO lasttype
+        IF i = 0 THEN EXIT FOR
         IF typ$ = RTRIM$(udtxname(i)) OR (typ$ = "MEM" AND RTRIM$(udtxname(i)) = "_MEM" AND qbnexprefix_set = 1) THEN
             dim2typepassback$ = RTRIM$(udtxcname(i))
             IF typ$ = "MEM" AND RTRIM$(udtxname(i)) = "_MEM" THEN

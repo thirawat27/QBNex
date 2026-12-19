@@ -36,6 +36,7 @@ DEFLNG A-Z
 
 DIM SHARED OName(1000) AS STRING 'Operation name
 DIM SHARED PL(1000) AS INTEGER 'Priority level
+DIM SHARED PLFirst(0 TO 250) AS INTEGER, PLNext(0) AS INTEGER 'first operator of each level, next one of the same level
 DIM SHARED PP_TypeMod(0) AS STRING, PP_ConvertedMod(0) AS STRING 'Prepass Name Conversion variables.
 Set_OrderOfOperations
 
@@ -569,6 +570,8 @@ FUNCTION getpid& ()
     DIM SHARED conststring(constmax) AS STRING
     DIM SHARED constsubfunc(constmax) AS LONG
     DIM SHARED constdefined(constmax) AS LONG
+    'hash index of constname (consteval.bas): CONSTs up to constIndexed are in it
+    DIM SHARED constHashFirst(0 TO 4095) AS LONG, constHashLast(0 TO 4095) AS LONG, constHashNext(0 TO 255) AS LONG, constIndexed AS LONG
 
     'UDT
     'names
@@ -1215,6 +1218,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
             definingtype = 0
             definingtypeerror = 0
             constlast = -1
+            ConstNames_Reset
             'constlastshared = -1
             closedmain = 0
             addmetastatic = 0
@@ -1781,6 +1785,8 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                                                 IF n >= 1 THEN
                                                     IF firstelement$ = "TYPE" THEN
                                                         IF n <> 2 THEN a$ = "Expected TYPE typename": GOTO errmes
+                                                        'a type value holds the number of its TYPE in 9 bits
+                                                        IF lasttype >= 511 THEN a$ = "Too many TYPEs (a program can have 510)": GOTO errmes
                                                         lasttype = lasttype + 1
                                                         typeDefinitions$ = typeDefinitions$ + MKL$(-1) + MKL$(lasttype)
                                                         definingtype = lasttype
@@ -3980,13 +3986,8 @@ IF n >= 1 THEN
 
                 IF declaringlibrary THEN
                     'is it a udt?
-                    FOR xx = 1 TO lasttype
-                        IF t2$ = RTRIM$(udtxname(xx)) THEN
-                            GOTO decudt
-                        ELSEIF RTRIM$(udtxname(xx)) = "_MEM" AND t2$ = "MEM" AND qbnexprefix_set = 1 THEN
-                            GOTO decudt
-                        END IF
-                    NEXT
+                    xx = UdtByName&(t2$)
+                    IF xx THEN GOTO decudt
                     t$ = typkind$(0, t2$)
                     IF Error_Happened THEN GOTO errmes
                     IF t$ = "str" THEN

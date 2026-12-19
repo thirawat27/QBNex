@@ -374,8 +374,11 @@ END FUNCTION
 
 FUNCTION IrUdtIdx& (st$)
     DIM i AS LONG
+    DIM nm$
+    IF LEFT$(st$, 6) <> "udt:T_" THEN EXIT FUNCTION
+    nm$ = UdtPadded$(MID$(st$, 7))
     FOR i = 1 TO lasttype
-        IF "udt:T_" + RTRIM$(udtxname(i)) = st$ THEN IrUdtIdx& = i: EXIT FUNCTION
+        IF udtxname(i) = nm$ THEN IrUdtIdx& = i: EXIT FUNCTION
     NEXT
 END FUNCTION
 
@@ -621,9 +624,8 @@ FUNCTION IrSize& (st$)
     DIM i AS LONG
     IF LEFT$(st$, 5) = "fstr:" THEN IrSize& = VAL(MID$(st$, 6)): EXIT FUNCTION
     IF LEFT$(st$, 4) = "udt:" THEN
-        FOR i = 1 TO lasttype
-            IF "T_" + RTRIM$(udtxname(i)) = MID$(st$, 5) THEN IrSize& = (udtxsize(i) + 7) \ 8: EXIT FUNCTION
-        NEXT
+        i = IrUdtIdx&(st$)
+        IF i THEN IrSize& = (udtxsize(i) + 7) \ 8: EXIT FUNCTION
     END IF
     SELECT CASE st$
         CASE "i8", "u8": IrSize& = 1
@@ -686,16 +688,17 @@ FUNCTION IrUdtPlace$ (p$, u0 AS LONG, a$, i AS LONG, n AS LONG, typ AS LONG)
         nm$ = UCASE$(getelement$(a$, i + 1))
         sx$ = removesymbol$(nm$): IF Error_Happened THEN Error_Happened = 0
         ft = 0
+        nm$ = UdtPadded$(nm$)
         e = udtxnext(u): o = 0
         DO WHILE e
             IF udtebytealign(e) THEN
                 IF o MOD 8 THEN o = o + (8 - (o MOD 8))
             END IF
-            IF UCASE$(RTRIM$(udtename(e))) = nm$ THEN EXIT DO
+            IF udtename(e) = nm$ THEN EXIT DO
             o = o + udtesize(e)
             e = udtenext(e)
         LOOP
-        IF e = 0 THEN IrNotSup "UDT element " + nm$: EXIT DO
+        IF e = 0 THEN IrNotSup "UDT element " + RTRIM$(nm$): EXIT DO
         boff = boff + o \ 8
         ft = udtetype(e)
         IF ft AND ISUDT THEN
@@ -2790,6 +2793,57 @@ SUB IrDimArray (nm$, e$, kind$)
     IrE kind$ + " " + nm$ + " " + str2$(c) + regs$
 END SUB
 
+'Marks the functions the program can reach (IrFnUsed): from main, SUB _GL and the code at
+'the end, through every call and _OFFSET(name). The rest is left out of the program: a
+'module brings all its procedures, and every one was parsed and compiled at each start.
+SUB IrMarkUsed
+    DIM size AS LONG, i AS LONG, k AS LONG, n AS LONG, p AS LONG, q AS LONG, part AS LONG, t$, nm$, b$
+    REDIM IrFnUsed(1 TO IrFnN) AS LONG
+    REDIM todo(1 TO IrFnN) AS LONG
+    size = 64
+    DO WHILE size < IrFnN * 2: size = size * 2: LOOP
+    REDIM slots(0 TO size - 1) AS LONG
+    FOR i = 1 TO IrFnN
+        k = IrNameHash&(IrFnName(i), size)
+        DO WHILE slots(k): k = (k + 1) MOD size: LOOP
+        slots(k) = i
+        IF i = 1 OR IrFnName(i) = "SUB__GL" OR IrFnName(i) = "SUB_QBNEX_TOPLEVEL_RUNTIME0" THEN
+            n = n + 1: todo(n) = i: IrFnUsed(i) = -1
+        END IF
+    NEXT
+    DO WHILE n > 0
+        i = todo(n): n = n - 1
+        FOR part = 1 TO 4
+            'the lines "call [%reg] name ..." and "fnaddr %reg name"
+            IF part AND 1 THEN b$ = CHR$(10) + IrFnPro(i) ELSE b$ = CHR$(10) + IrFnBody(i)
+            IF part <= 2 THEN t$ = CHR$(10) + "call " ELSE t$ = CHR$(10) + "fnaddr "
+            p = INSTR(b$, t$)
+            DO WHILE p
+                p = p + LEN(t$)
+                IF ASC(b$, p) = 37 THEN p = INSTR(p, b$, " ") + 1
+                q = p
+                DO WHILE ASC(b$, q) > 32: q = q + 1: LOOP
+                nm$ = MID$(b$, p, q - p)
+                k = IrNameHash&(nm$, size)
+                DO WHILE slots(k)
+                    IF IrFnName(slots(k)) = nm$ THEN
+                        IF IrFnUsed(slots(k)) = 0 THEN n = n + 1: todo(n) = slots(k): IrFnUsed(slots(k)) = -1
+                        EXIT DO
+                    END IF
+                    k = (k + 1) MOD size
+                LOOP
+                p = INSTR(q, b$, t$)
+            LOOP
+        NEXT
+    LOOP
+END SUB
+
+FUNCTION IrNameHash& (nm$, size AS LONG)
+    DIM h AS LONG, i AS LONG
+    FOR i = 1 TO LEN(nm$): h = (h * 31 + ASC(nm$, i)) AND &HFFFFFF: NEXT
+    IrNameHash& = h MOD size
+END FUNCTION
+
 '================================================================ packaging
 
 SUB IrFinish (src$, outExe$)
@@ -2839,7 +2893,9 @@ SUB IrFinish (src$, outExe$)
     FOR i = 2 TO IrFnN
         IF IrFnName(i) = "SUB_QBNEX_TOPLEVEL_RUNTIME0" THEN top = i
     NEXT
+    IrMarkUsed
     FOR i = 1 TO IrFnN
+        IF IrFnUsed(i) = 0 THEN _CONTINUE
         IF IrFnRet(i) <> "" THEN PRINT #fh, "func " + IrFnName(i) + " -> " + IrFnRet(i) ELSE PRINT #fh, "func " + IrFnName(i)
         PRINT #fh, IrFnHead(i);
         PRINT #fh, IrFnPro(i);

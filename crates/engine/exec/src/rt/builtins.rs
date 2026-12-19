@@ -3009,7 +3009,7 @@ pub(crate) fn qb_instr(start: i32, s: &[u8], t: &[u8], passed: bool) -> i32 {
 }
 
 /// `qb_func__instrrev` (qbs.rs) on slices.
-fn qb_instrrev(start: i32, s: &[u8], t: &[u8], passed: bool) -> i32 {
+pub(crate) fn qb_instrrev(start: i32, s: &[u8], t: &[u8], passed: bool) -> i32 {
     let (slen, tlen) = (s.len() as i32, t.len() as i32);
     if slen == 0 || tlen > slen {
         return 0;

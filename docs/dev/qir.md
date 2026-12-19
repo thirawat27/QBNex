@@ -69,6 +69,7 @@ endfunc
 - ชื่อ variable ขึ้นต้น `$` และไม่มี space; ชื่อ label/func/type เป็น token ที่ไม่ขึ้นต้นด้วย `%`/`$`
 - การค้นชื่อ variable ใน function: param/local/static ก่อน แล้วจึง global
 - ตัวแปรใน main module เป็น `global` ทั้งหมด (compiler ห้าม SUB เห็นตัวที่ไม่ SHARED เอง) → handler ของ ON ERROR ที่รันขณะอยู่ใน SUB ใช้ตัวแปรของ main ได้ตรงๆ
+- compiler เขียนเฉพาะ func ที่โปรแกรมไปถึง: เริ่มจาก `main`, `SUB__GL` และ `SUB_QBNEX_TOPLEVEL_RUNTIME0` แล้วตามทุก `call` และ `fnaddr` (`IrMarkUsed` ใน `compiler/utilities/ir_emit.bas`). instruction ใหม่ที่อ้างชื่อ func ต้องเพิ่มที่นั่นด้วย
 
 ### 3.1 meta ที่รู้จัก
 
@@ -158,7 +159,7 @@ string ↔ ตัวเลขทำผ่าน builtin (`STR$.*`, `VAL`)
 | `dim $a n %lb1 %ub1 .. %lbn %ubn` | สร้าง n มิติ; ถ้า DIM อยู่แล้ว → **error 10**; `ub < lb` → error 9 |
 | `dims $a n ...` | DIM ของ array แบบ static (bound เป็นค่าคงที่ QBasic จองครั้งเดียว): สร้างเฉพาะเมื่อยังไม่มีข้อมูล (ไม่ error 10) และ ERASE แค่ล้างค่า |
 | `redim $a n ...` | ทิ้งค่าเดิมแล้วสร้างใหม่ (ค่าเริ่ม 0/ว่าง) |
-| `redimp $a n ...` | `REDIM _PRESERVE`: คง byte ส่วนต้นเท่าที่ขนาดใหม่รับได้ (เหมือน QB64), ส่วนที่เพิ่มเป็น 0 |
+| `redimp $a n ...` | `REDIM _PRESERVE`: คง byte ส่วนต้นเท่าที่ขนาดใหม่รับได้ (เหมือน QB64), ส่วนที่เพิ่มเป็น 0. array 1 มิติขยาย/หดในที่เดิม (จองเผื่อ) จึงไม่ copy ทั้ง array ทุกครั้ง |
 | `erase $a` | คืนหน่วยความจำ, array กลับเป็นไม่ได้ DIM |
 | `lbound %d $a %k` / `ubound` | ขอบของมิติที่ `k` (เริ่ม 1) เป็น `i32`; k ผิดหรือไม่ได้ DIM → error 9 |
 

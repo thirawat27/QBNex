@@ -182,7 +182,9 @@ your own TYPEs, as array elements and as SUB parameters.
   `Join$(sep$)` (default `", "`), `Split text$, sep$` (replaces the items;
   default `","`; "" splits into characters), `Sort` (by bytes; `Sort -1`
   descending), `Reverse`, `Clear`, `Free`. A stack is `Add` + `Pop$`, a queue
-  `Add` + `Pop$(0)`, a string builder `Add` + `Join$("")`.
+  `Add` + `Pop$(0)`, a string builder `Add` + `Join$("")`. Adding, reading by
+  index and removing at either end take the same time however long the list
+  is; a list of short items that is searched often gets a hash index, as a `Dict` has.
 - **Dict**: `Set key$, value$` (a new key goes at the end; keys keep their
   order), `Get$(key$, fallback$)`, `Has(key$)`, `Remove key$`, `Count`,
   `Key$(index)`, `Value$(index)`, `Clear`, `Free`.

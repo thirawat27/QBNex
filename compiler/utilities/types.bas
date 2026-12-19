@@ -353,15 +353,11 @@ FUNCTION typname2typ& (t2$)
     IF u THEN EXIT FUNCTION '_UNSIGNED (nothing)
 
     'UDT?
-    FOR i = 1 TO lasttype
-        IF t$ = RTRIM$(udtxname(i)) THEN
-            typname2typ& = ISUDT + ISPOINTER + i
-            EXIT FUNCTION
-        ELSEIF RTRIM$(udtxname(i)) = "_MEM" AND t$ = "MEM" AND qbnexprefix_set = 1 THEN
-            typname2typ& = ISUDT + ISPOINTER + i
-            EXIT FUNCTION
-        END IF
-    NEXT
+    i = UdtByName&(t$)
+    IF i THEN
+        typname2typ& = ISUDT + ISPOINTER + i
+        EXIT FUNCTION
+    END IF
 
     'return 0 (failed)
 END FUNCTION

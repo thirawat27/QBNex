@@ -1334,7 +1334,9 @@ $END IF
 ```
 
 **QIR emission.** Each statement is checked and lowered to QIR: typed registers, loads and stores
-of variables, calls into the runtime (`rt PRINTS`, `rt SCREEN`, ...), labels and branches. The QIR
+of variables, calls into the runtime (`rt PRINTS`, `rt SCREEN`, ...), labels and branches.
+Procedures the program cannot reach (most of an imported module, as a rule) are checked but left
+out of the QIR. The QIR
 of the last build stays in `target/qb-temp/program.qir` in the QBNex folder (each running
 compiler uses its own `target/qb-temp<N>` folder). A statement the QIR back end does not cover
 stops the build with `QIR: unsupported: line N: ...`.
@@ -1344,8 +1346,9 @@ stops the build with `QIR: unsupported: line N: ...`.
 QIR text as a zlib stream, its lengths (u64, little endian) and the tag `QBNEXIZ0` (layout:
 `crates/engine/payload`). The launcher unpacks the runner once per runner build into the user's
 cache folder (`%LOCALAPPDATA%\QBNex\runners`, `~/.cache/qbnex/runners`,
-`~/Library/Caches/QBNex/runners`) and starts it there; on Linux and macOS the runner takes over
-the launcher's process. The runner reads the payload from the program file, validates it,
+`~/Library/Caches/QBNex/runners`) and runs it from there in the program's own process: on Windows
+the runner is a library that the launcher loads, on Linux and macOS it takes over the launcher's
+process. The runner reads the payload from the program file, validates it,
 lowers it to bytecode and runs it on a register VM; hot functions are compiled by the Cranelift
 JIT (`QB_JIT`). The runtime (window, graphics, sound, files, network) is the Rust crate
 `qb-runtime` with `qb-audio`, `qb-gpu` and `qb-ext`. On Windows a window program without
@@ -1355,11 +1358,11 @@ and `$CONSOLE:ONLY` programs stay console executables. With the native kit next 
 
 **Sizes and speed.** A small program compiles quickly; compile time grows with the size of the
 program. Every program carries the packed runner (with graphics, sound, network and the JIT)
-plus its compressed QIR: on Windows x64 a hello world is about 4.2 MB and a window or 3D program
-about 5.7 MB (a copy of the runner was 18 MB). A console program that uses no 3D gets the runner
+plus its compressed QIR: on Windows x64 a hello world is about 4.8 MB and a window or 3D program
+about 6.2 MB (a copy of the runner is 19.5 MB). A console program that uses no 3D gets the runner
 built without the GPU back end (`qb-exec-lite.pack`). The program runs as fast as with a copy of
-the runner; starting it takes about 15 ms more on Windows (the launcher starts the runner as a
-child process), and the first start after a new runner build unpacks it (a tenth of a second,
+the runner. A small console program starts and ends in about 16 ms on the Windows development
+machine; the first start after a new runner build unpacks it (a tenth of a second,
 plus a virus scan of the new file). `QBNEX_PACK=0` at setup writes a copy of the runner instead.
 
 ---

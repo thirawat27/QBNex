@@ -181,8 +181,7 @@ END IF
 
 
 'not a number (or for exceptions)...
-removeelements a$, i, i, 0
-insertelements a$, i - 1, CHR$(241)
+replaceelement a$, i, CHR$(241)
 
 END IF 'isoperator
 END IF '-
@@ -427,7 +426,7 @@ IF (c >= 48 AND c <= 57) OR c = 45 THEN
 
     x = INSTR(f2$, ",")
     IF x THEN
-        removeelements a$, i, i, 0: insertelements a$, i - 1, LEFT$(f2$, x - 1)
+        replaceelement a$, i, LEFT$(f2$, x - 1)
         f2$ = RIGHT$(f2$, LEN(f2$) - x)
     END IF
 
@@ -455,7 +454,7 @@ IF (c >= 48 AND c <= 57) OR c = 45 THEN
             IF (f3$ <= "32767" AND LEN(f3$) = 5) OR LEN(f3$) < 5 THEN s$ = "%"
         END IF
         f3$ = f3$ + s$
-        removeelements a$, i, i, 0: insertelements a$, i - 1, f3$
+        replaceelement a$, i, f3$
     END IF 'x=0
 
     GOTO classdone
@@ -467,8 +466,7 @@ IF isoperator(f2$) THEN
     IF LEN(f2$) > 1 THEN
         IF f2$ <> SCase2$(f2$) THEN
             f2$ = SCase2$(f2$)
-            removeelements a$, i, i, 0
-            insertelements a$, i - 1, f2$
+            replaceelement a$, i, f2$
         END IF
     END IF
     'append negation
@@ -613,8 +611,7 @@ IF alphanumeric(c) THEN
 
             END IF 'not a string
 
-            removeelements a$, i, i, 0
-            insertelements a$, i - 1, e$
+            replaceelement a$, i, e$
             'alter f2$ here to original casing
             f2$ = constcname(i2) + es$
             GOTO classdone
@@ -673,8 +670,7 @@ FOR try_method = 1 TO 4
                 ELSE
                     f2$ = RTRIM$(id.cn) + s$
                 END IF
-                removeelements a$, i, i, 0
-                insertelements a$, i - 1, UCASE$(f2$)
+                replaceelement a$, i, UCASE$(f2$)
                 f$ = f$ + f2$ + sp + "(" + sp
 
                 'skip (but record with nothing inside them) brackets
@@ -717,8 +713,7 @@ FOR try_method = 1 TO 4
                 f2$ = RTRIM$(id.cn) + removesymbol$(f2$)
             END IF
             IF Error_Happened THEN EXIT FUNCTION
-            removeelements a$, i, i, 0
-            insertelements a$, i - 1, UCASE$(f2$)
+            replaceelement a$, i, UCASE$(f2$)
             f$ = f$ + f2$
 
 
@@ -749,8 +744,7 @@ FOR try_method = 1 TO 4
 
                 'correct name
                 f2$ = RTRIM$(udtecname(E)) + s$
-                removeelements a$, i, i, 0
-                insertelements a$, i - 1, UCASE$(f2$)
+                replaceelement a$, i, UCASE$(f2$)
                 f$ = f$ + f2$
 
                 IF i = n THEN f$ = f$ + sp: GOTO classdone_special
@@ -789,8 +783,7 @@ FOR try_method = 1 TO 4
             f2$ = RTRIM$(id.cn) + s$
         END IF
         'change was is returned to uppercase
-        removeelements a$, i, i, 0
-        insertelements a$, i - 1, UCASE$(f2$)
+        replaceelement a$, i, UCASE$(f2$)
         GOTO CouldNotClassify
     END IF 'id.t
 
@@ -819,8 +812,7 @@ IF f3$ = "_FLOAT" OR (f3$ = "FLOAT" AND qbnexprefix_set = 1) THEN internaltype =
 IF f3$ = "_OFFSET" OR (f3$ = "OFFSET" AND qbnexprefix_set = 1) THEN internaltype = 1
 IF internaltype = 1 THEN
     f2$ = SCase2$(f3$)
-    removeelements a$, i, i, 0
-    insertelements a$, i - 1, f3$
+    replaceelement a$, i, f3$
     GOTO classdone
 END IF
 

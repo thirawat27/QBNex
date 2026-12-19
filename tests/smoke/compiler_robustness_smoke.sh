@@ -46,6 +46,7 @@ bad ifdef_too_deep 'Too many nested $IF blocks' 'ifdef_too_deep.bas(257)'
 bad put_number 'Expected variable name/array element' 'put_number.bas(2)'
 bad array_dims_mismatch 'Cannot change the number of elements an array has' 'array_dims_mismatch.bas(6)'
 bad array_dims_chain 'Cannot change the number of elements an array has' 'array_dims_chain.bas(8)'
+bad many_types 'Too many TYPEs' 'many_types.bas(1531)'
 good ifdef_valid
 good ifdef_block_branches
 good deep_parens_ok

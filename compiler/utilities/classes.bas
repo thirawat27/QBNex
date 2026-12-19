@@ -439,9 +439,9 @@ FUNCTION ClassSyntax_FindUDTIndex& (typeName$)
     DIM i AS LONG
     DIM lookupName AS STRING
 
-    lookupName = UCASE$(RTRIM$(typeName$))
+    lookupName = UdtPadded$(UCASE$(RTRIM$(typeName$)))
     FOR i = 1 TO lasttype
-        IF UCASE$(RTRIM$(udtxname(i))) = lookupName THEN
+        IF udtxname(i) = lookupName THEN
             ClassSyntax_FindUDTIndex = i
             EXIT FUNCTION
         END IF
@@ -456,10 +456,10 @@ FUNCTION ClassSyntax_FindFieldType$ (typeName$, fieldName$)
     typeIndex = ClassSyntax_FindUDTIndex&(typeName$)
     IF typeIndex = 0 THEN EXIT FUNCTION
 
-    lookupField = UCASE$(RTRIM$(fieldName$))
+    lookupField = UdtPadded$(UCASE$(RTRIM$(fieldName$)))
     elementIndex = udtxnext(typeIndex)
     DO WHILE elementIndex
-        IF UCASE$(RTRIM$(udtename(elementIndex))) = lookupField THEN
+        IF udtename(elementIndex) = lookupField THEN
             IF udtetype(elementIndex) AND ISUDT THEN
                 ClassSyntax_FindFieldType$ = RTRIM$(udtxname(udtetype(elementIndex) AND 511))
             END IF
@@ -482,9 +482,10 @@ FUNCTION ClassSyntax_TypeMethod$ (typeName$, methodName$)
     baseName = methodName$
     baseName = UCASE$(ClassSyntax_RemoveTypeSuffix$(baseName))
     IF LEN(baseName) = 0 THEN EXIT FUNCTION
+    baseName = UdtPadded$(baseName)
     elementIndex = udtxnext(typeIndex)
     DO WHILE elementIndex
-        IF UCASE$(RTRIM$(udtename(elementIndex))) = baseName THEN EXIT FUNCTION
+        IF udtename(elementIndex) = baseName THEN EXIT FUNCTION
         elementIndex = udtenext(elementIndex)
     LOOP
     ClassSyntax_TypeMethod$ = RTRIM$(udtxname(typeIndex)) + "_" + methodName$

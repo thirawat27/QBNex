@@ -104,15 +104,15 @@ FUNCTION udtreference$ (o$, a$, typ AS LONG)
     IF Error_Happened THEN EXIT FUNCTION
 
     IF n$ = "" THEN Give_Error "Expected .elementname": EXIT FUNCTION
+    n2$ = UdtPadded$(n$)
     udtfindele:
     IF E = 0 THEN E = udtxnext(u) ELSE E = udtenext(E)
     IF E = 0 THEN Give_Error "Element not defined": EXIT FUNCTION
-    n2$ = RTRIM$(udtename(E))
     IF udtebytealign(E) THEN
         IF o MOD 8 THEN o = o + (8 - (o MOD 8))
     END IF
 
-    IF n$ <> n2$ THEN
+    IF udtename(E) <> n2$ THEN
         'increment fixed offset
         o = o + udtesize(E)
         GOTO udtfindele

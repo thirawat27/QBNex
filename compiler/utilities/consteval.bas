@@ -51,11 +51,12 @@ SUB ParseExpression (exp$)
 
     FOR J = 1 TO 250
         lowest = 0
+        IF PLFirst(J) = 0 THEN _CONTINUE 'no operator has this priority level
         DO UNTIL lowest = LEN(exp$)
             lowest = LEN(exp$): OpOn = 0
-            FOR P = 1 TO UBOUND(OName)
+            P = PLFirst(J) 'the operators of this priority level, in the order of OName
+            DO WHILE P
                 'Look for first valid operator
-                IF J = PL(P) THEN 'Priority levels match
                 IF LEFT$(exp$, 1) = "-" THEN startAt = 2 ELSE startAt = 1
                 op = Eval_FindOp&(startAt, exp$, OName$(P))
                 IF op = 0 AND LEFT$(OName$(P), 1) = "_" AND qbnexprefix_set = 1 THEN
@@ -67,8 +68,8 @@ SUB ParseExpression (exp$)
                     END IF
                 END IF
                 IF op > 0 AND op < lowest THEN lowest = op: OpOn = P
-            END IF
-        NEXT
+                P = PLNext(P)
+        LOOP
         IF OpOn = 0 THEN EXIT DO 'We haven't gotten to the proper PL for this OP to be processed yet.
         IF LEFT$(exp$, 1) = "-" THEN startAt = 2 ELSE startAt = 1
         op = Eval_FindOp&(startAt, exp$, OName$(OpOn))
@@ -250,6 +251,13 @@ REDIM OName(10000) AS STRING, PL(10000) AS INTEGER
     i = i + 1: OName$(i) = ",": PL(i) = 1000
 
 REDIM _PRESERVE OName(i) AS STRING, PL(i) AS INTEGER
+
+    'the operators of each level as a chain: ParseExpression compared every operator
+    'with each of its 250 levels for every CONST
+    REDIM PLNext(i) AS INTEGER
+    FOR i = UBOUND(PL) TO 1 STEP -1
+        IF PL(i) <= UBOUND(PLFirst) THEN PLNext(i) = PLFirst(PL(i)): PLFirst(PL(i)) = i
+    NEXT
 END SUB
 
 FUNCTION Eval_FindOp& (fromPos AS LONG, exprText AS STRING, opName AS STRING)
@@ -690,6 +698,84 @@ FUNCTION PP_OperandEnd& (t$, s AS LONG)
     LOOP
 END FUNCTION
 
+'The text of numeric CONST k in an expression. A negative value is in brackets: 2 * k ^ 2
+'with k = -6 is 2 * (-6) ^ 2, not 2 * -6 ^ 2
+FUNCTION ConstNames_Value$ (k AS LONG)
+    DIM r AS STRING
+    IF consttype(k) AND ISFLOAT THEN
+        r = STR$(constfloat(k))
+        r = N2S(r)
+    ELSE
+        IF consttype(k) AND ISUNSIGNED THEN r = STR$(constuinteger(k)) ELSE r = STR$(constinteger(k))
+    END IF
+    r = _TRIM$(r)
+    IF LEFT$(r, 1) = "-" THEN r = "(" + r + ")"
+    ConstNames_Value$ = r
+END FUNCTION
+
+'Replaces the names of numeric CONSTs in the upper-case expression t$ with their values: a
+'name is a run of characters between those of sep$, with or without its type symbol, and
+'stands for the first CONST that has it. The names are found through a hash index, as
+'comparing every CONST with every new one made many CONSTs quadratic. False (t$ is
+'unchanged) when a name is a string CONST, whose text can hold names itself.
+FUNCTION ConstNames_Replace% (t$, sep$)
+    DIM i AS LONG, j AS LONG, k AS LONG, x AS LONG, l AS LONG
+    DIM w AS STRING, b AS STRING, r AS STRING
+    IF constIndexed > constlast THEN ConstNames_Reset 'a new pass
+    DO WHILE constIndexed < constlast
+        constIndexed = constIndexed + 1
+        IF constIndexed > UBOUND(constHashNext) THEN REDIM _PRESERVE constHashNext(constIndexed * 2) AS LONG
+        b = constname(constIndexed) 'HashValue takes it BYREF
+        x = HashValue&(b) AND UBOUND(constHashFirst)
+        'at the end of its chain: the first CONST of a name is found first
+        constHashNext(constIndexed) = -1
+        IF constHashFirst(x) < 0 THEN constHashFirst(x) = constIndexed ELSE constHashNext(constHashLast(x)) = constIndexed
+        constHashLast(x) = constIndexed
+    LOOP
+    l = LEN(t$)
+    i = 1
+    DO WHILE i <= l
+        j = i
+        DO WHILE j <= l
+            IF INSTR(sep$, MID$(t$, j, 1)) THEN EXIT DO
+            j = j + 1
+        LOOP
+        IF j > i THEN
+            w = MID$(t$, i, j - i)
+            b = w
+            DO WHILE LEN(b)
+                IF INSTR("~`%&!#$", RIGHT$(b, 1)) = 0 THEN EXIT DO
+                b = LEFT$(b, LEN(b) - 1)
+            LOOP
+            IF LEN(b) THEN
+                k = constHashFirst(HashValue&(b) AND UBOUND(constHashFirst))
+                DO WHILE k >= 0
+                    IF constname(k) = w THEN EXIT DO
+                    IF LEN(w) > LEN(b) THEN
+                        IF constname(k) + constnamesymbol(k) = w THEN EXIT DO
+                    END IF
+                    k = constHashNext(k)
+                LOOP
+                IF k >= 0 THEN
+                    IF consttype(k) AND ISSTRING THEN EXIT FUNCTION
+                    w = ConstNames_Value$(k)
+                END IF
+            END IF
+            r = r + w
+        END IF
+        IF j <= l THEN r = r + MID$(t$, j, 1)
+        i = j + 1
+    LOOP
+    t$ = r
+    ConstNames_Replace% = -1
+END FUNCTION
+
+SUB ConstNames_Reset
+    DIM i AS LONG
+    FOR i = 0 TO UBOUND(constHashFirst): constHashFirst(i) = -1: NEXT
+    constIndexed = -1
+END SUB
+
 SUB PreParse (e$)
     DIM f AS _FLOAT
     STATIC TotalPrefixedPP_TypeMod AS LONG, TotalPP_TypeMod AS LONG
@@ -753,6 +839,7 @@ REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then 
 
     'replace existing CONST values
     sep$ = "()+-*/\><=^"
+    IF ConstNames_Replace%(t$, sep$) THEN GOTO constNamesReplaced
     FOR i2 = 0 TO constlast
         thisConstName$ = constname(i2)
         FOR replaceConstPass = 1 TO 2
@@ -772,21 +859,15 @@ REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then 
                         i4 = _INSTRREV(r$, ",")
                         r$ = LEFT$(r$, i4 - 1)
                     ELSE
-                        IF t AND ISFLOAT THEN
-                            r$ = STR$(constfloat(i2))
-                            r$ = N2S(r$)
-                        ELSE
-                            IF t AND ISUNSIGNED THEN r$ = STR$(constuinteger(i2)) ELSE r$ = STR$(constinteger(i2))
-                        END IF
+                        r$ = ConstNames_Value$(i2)
                     END IF
-                    'a negative value in brackets: 2 * k ^ 2 with k = -6 is 2 * (-6) ^ 2, not 2 * -6 ^ 2
-                    IF LEFT$(_TRIM$(r$), 1) = "-" THEN r$ = "(" + _TRIM$(r$) + ")"
                     t$ = LEFT$(t$, found - 1) + _TRIM$(r$) + MID$(t$, found + LEN(thisConstName$))
                 END IF
             LOOP UNTIL found = 0
             thisConstName$ = constname(i2) + constnamesymbol(i2)
         NEXT
     NEXT
+    constNamesReplaced:
 
     'Modify so that NOT will process properly: NOT takes everything after it up to the
     'next AND, OR, XOR, EQV or IMP of its own bracket level (1 + NOT 2 + 1 is

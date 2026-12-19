@@ -72,7 +72,7 @@ pub(crate) struct Arr {
     dims: Vec<(i64, i64)>,
     data: ArrData,
     /// What JIT'd code reads for inline 1-D numeric element access
-    /// (`data` never reallocates: REDIM builds a new `Arr`).
+    /// (`data` reallocates only in REDIM, which makes the view anew).
     pub(crate) view: qb_jit::ctx::ArrView,
     /// static array (`dims`): a second DIM keeps it and ERASE only clears it
     fixed: bool,
@@ -181,6 +181,23 @@ fn filled<T: Clone>(n: usize, v: T) -> Result<Vec<T>, i32> {
     Ok(x)
 }
 
+/// `v` with `n` elements, new ones 0 / "". Growing takes half as much again as `v` has
+/// (when the system has the room), so that the next steps find it; a vector that shrinks
+/// to less than half its storage gives the rest back.
+fn resize_kept<T: Clone + Default>(v: &mut Vec<T>, n: usize) -> Result<(), i32> {
+    if n > v.capacity() {
+        let (len, cap) = (v.len(), v.capacity());
+        if v.try_reserve_exact(n.max(cap + cap / 2) - len).is_err() {
+            v.try_reserve_exact(n - len).map_err(|_| 7)?;
+        }
+    }
+    v.resize(n, T::default());
+    if n < v.capacity() / 2 {
+        v.shrink_to_fit();
+    }
+    Ok(())
+}
+
 /// Puts `new` in slot `slot`: in place when the slot has an array, which other
 /// slots may share.
 fn put_arr(slot: &mut Option<ArrBox>, new: Arr) {
@@ -238,6 +255,19 @@ impl Arr {
             _ => qb_jit::ctx::ArrView::NONE,
         };
         Arr { dims, data, view, fixed: false, unset: false }
+    }
+
+    /// `REDIM _PRESERVE` of a one-dimensional array that stays one-dimensional: the
+    /// storage grows or shrinks where it is. An array that grows by one element at a
+    /// time was copied as a whole at each step. False (nothing done): the general way.
+    fn resize_1d(&mut self, dims: &[(i64, i64)]) -> Result<bool, i32> {
+        let (&[_], &[(lb, ub)]) = (self.dims.as_slice(), dims) else { return Ok(false) };
+        let n = ub.checked_sub(lb).and_then(|d| d.checked_add(1)).and_then(|n| usize::try_from(n).ok());
+        let Some(n) = n.filter(|n| (1..=1 << 31).contains(n)) else { return Ok(false) };
+        each_arr!(&mut self.data, v => resize_kept(v, n)?, resize_kept(v, n)?);
+        let data = std::mem::replace(&mut self.data, ArrData::I8(Vec::new()));
+        *self = Arr::with_data(dims.to_vec(), data);
+        Ok(true)
     }
 
     /// Number of elements.
@@ -1373,6 +1403,23 @@ impl<'m, 'o> Vm<'m, 'o> {
         Ok(())
     }
 
+    /// a(i) = a(i) + s (`Ins::AppE1S`), in the element's own buffer.
+    #[inline(never)]
+    fn app_e1s(&mut self, a: R, i: i64, s: R) -> Result<(), i32> {
+        let src: *const [u8] = if s == NONE { &[] } else { self.sget(s) };
+        let arr = self.arr(a, 1)?;
+        let o = arr.off1(i)?;
+        let dst = &mut arr.strs()[o];
+        // SAFETY: as in `st_e1s`, the source is never an array element
+        let src = unsafe { &*src };
+        if dst.len() + src.len() > MAX_STR {
+            return Err(14);
+        }
+        dst.try_reserve(src.len()).map_err(|_| 14)?;
+        dst.extend_from_slice(src);
+        Ok(())
+    }
+
     /// d = s (copy, reusing d's buffer)
     fn smov(&mut self, d: R, s: R) {
         if s == d {
@@ -1770,6 +1817,12 @@ impl<'m, 'o> Vm<'m, 'o> {
         }
         if mode == DimMode::Dim && dimensioned {
             return Err(10); // duplicate definition
+        }
+        if mode == DimMode::RedimPreserve
+            && let Some(cur) = self.arrs[i].as_deref_mut()
+            && cur.resize_1d(&dims)?
+        {
+            return Ok(());
         }
         let mut new = Arr::new(ty, dims)?;
         new.fixed = mode == DimMode::Static;
@@ -3601,9 +3654,10 @@ impl<'m, 'o> Vm<'m, 'o> {
                     };
                     seti!(d, c as i64)
                 }
-                Ins::Instr { d, start, a, b: y } => {
+                Ins::Instr { d, start, a, b: y, rev } => {
                     let (st, passed) = if start == NONE { (1, false) } else { (ri!(start) as i32, true) };
-                    let v = rt::builtins::qb_instr(st, self.sget(a), self.sget(y), passed);
+                    let find = if rev { rt::builtins::qb_instrrev } else { rt::builtins::qb_instr };
+                    let v = find(st, self.sget(a), self.sget(y), passed);
                     seti!(d, i64::from(v))
                 }
                 Ins::AscAt { d, s, i } => {
@@ -3653,6 +3707,10 @@ impl<'m, 'o> Vm<'m, 'o> {
                 Ins::StE1S { a, i, s } => {
                     let x = ri!(i);
                     tryc!(self.st_e1s(a, x, s))
+                }
+                Ins::AppE1S { a, i, s } => {
+                    let x = ri!(i);
+                    tryc!(self.app_e1s(a, x, s))
                 }
                 Ins::LdE { d, a, i, n } => {
                     let cx = self.cur_ctx();
@@ -4064,6 +4122,12 @@ pub(crate) extern "C" fn jit_ste1s(ctx: *mut qb_jit::Ctx, a: i64, i: i64, s: i64
     host_try(ctx, vm.st_e1s(a as R, i, s as R));
 }
 
+/// Native `Ins::AppE1S`.
+pub(crate) extern "C" fn jit_appe1s(ctx: *mut qb_jit::Ctx, a: i64, i: i64, s: i64) {
+    let (ctx, vm) = host_vm(ctx);
+    host_try(ctx, vm.app_e1s(a as R, i, s as R));
+}
+
 /// Native `Ins::Asc`.
 pub(crate) extern "C" fn jit_asc(ctx: *mut qb_jit::Ctx, s: i64) -> i64 {
     let (ctx, vm) = host_vm(ctx);
@@ -4076,10 +4140,11 @@ pub(crate) extern "C" fn jit_asc(ctx: *mut qb_jit::Ctx, s: i64) -> i64 {
     }
 }
 
-/// Native `Ins::Instr`.
-pub(crate) extern "C" fn jit_instr(ctx: *mut qb_jit::Ctx, start: i64, a: i64, b: i64, passed: i64) -> i64 {
+/// Native `Ins::Instr`; `how`: 1 = a start was given, 2 = _INSTRREV.
+pub(crate) extern "C" fn jit_instr(ctx: *mut qb_jit::Ctx, start: i64, a: i64, b: i64, how: i64) -> i64 {
     let (_, vm) = host_vm(ctx);
-    i64::from(rt::builtins::qb_instr(start as i32, vm.sget(a as R), vm.sget(b as R), passed != 0))
+    let find = if how & 2 != 0 { rt::builtins::qb_instrrev } else { rt::builtins::qb_instr };
+    i64::from(find(start as i32, vm.sget(a as R), vm.sget(b as R), how & 1 != 0))
 }
 
 /// `a(i) c s` for an element of a string array: `Ins::LdE1S` and the comparison after it.

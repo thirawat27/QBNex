@@ -522,6 +522,18 @@ impl Mem {
             (a.esize, a.strs, a.data.take(), std::mem::take(&mut a.dims))
         };
         let total = n.saturating_mul(u64::from(esize));
+        if kind == DimMode::RedimPreserve
+            && let Some(ob) = old
+            && self.grow_kept(ob, total)
+        {
+            let a = self.arr(desc)?;
+            a.data = old;
+            a.dims = bounds;
+            a.fixed = false;
+            a.erased = false;
+            self.sync_view((desc & !ARR_TAG) as u32);
+            return Ok(());
+        }
         // at least one byte: element addresses of an array of a 0-byte TYPE point
         // into a real block (an empty Vec has none, only a dangling address)
         let data = if total > (1 << 31) { None } else { zeroed((total as usize).max(1)) };
@@ -559,6 +571,34 @@ impl Mem {
         a.erased = false;
         self.sync_view((desc & !ARR_TAG) as u32);
         Ok(())
+    }
+
+    /// Grows the bytes of array block `ob` to `total`, for an array that grows step by step
+    /// (`REDIM _PRESERVE a(UBOUND(a) + 1)`): room for half as much again is taken with the
+    /// new storage, and the next steps fill it without moving the elements. Each step
+    /// copied the whole array. False (nothing done): not such a step, or no room.
+    fn grow_kept(&mut self, ob: u32, total: u64) -> bool {
+        let Some(Block::Bytes { data, strs }) = self.blocks.get_mut(ob as usize) else { return false };
+        let len = data.len();
+        let Some(total) = usize::try_from(total).ok().filter(|t| *t > len && *t <= (len + len / 2).clamp(256, 1 << 31)) else { return false };
+        if total <= data.capacity() {
+            data.resize(total, 0);
+            return true;
+        }
+        let mut new = Vec::new();
+        if new.try_reserve_exact(total + total / 2).is_err() {
+            return false;
+        }
+        new.extend_from_slice(data);
+        new.resize(total, 0);
+        let strs = *strs;
+        let mut od = std::mem::replace(data, new);
+        if strs {
+            // the strings belong to the new storage now
+            od.fill(0);
+        }
+        self.retire(od, strs);
+        true
     }
 
     pub(crate) fn erase(&mut self, desc: u64) -> R<()> {

@@ -569,6 +569,16 @@ struct Lw<'a> {
     /// QIR instructions of `s$ = s$ + a + b ...` (`app_chain`): at its
     /// index, nothing or the in-place append is emitted
     app_plan: Vec<(usize, Option<AppTo>)>,
+    /// parts of a planned append read from a variable that code before the append may
+    /// change: they need a copy (register, index of the append)
+    app_hold: Vec<(u32, usize)>,
+    /// the program has code that can run between any two statements (ON ERROR, ON TIMER,
+    /// callbacks, SUB _GL): it may change any module-level variable
+    events: bool,
+    /// the parameters of the function being lowered (kept only when the program has `events`)
+    event_params: FxHashSet<&'a str>,
+    /// what the functions asked about so far write and call (`may_write`)
+    effects: std::cell::RefCell<HashMap<&'a str, Effects<'a>>>,
     /// QIR instructions that are the `MID$` / `ASC` of a statement changing a string in
     /// place (`put_chain`)
     put_plan: Vec<usize>,
@@ -576,6 +586,29 @@ struct Lw<'a> {
     scans: Vec<Option<RegScan>>,
     /// memory mode: the names each function refers to, sorted (frame order)
     names: Vec<Vec<&'a str>>,
+}
+
+/// The module-level variables a function writes (or takes the address of) and the
+/// functions it calls. `all`: it may write any of them.
+#[derive(Clone, Default)]
+struct Effects<'a> {
+    writes: FxHashSet<&'a str>,
+    calls: Vec<&'a str>,
+    all: bool,
+}
+
+/// What may change the variable of `s$ = s$ + ...` while the parts are made (`app_chain`).
+#[derive(Clone, Copy, PartialEq)]
+enum AppVar {
+    /// not known: the parts may not write or call anything
+    Any,
+    /// only its own function
+    Local,
+    /// a module-level variable: the functions that name it
+    Global,
+    /// a string in memory (array element, TYPE field): no calls, stores only to
+    /// variables held in registers
+    Memory,
 }
 
 /// An in-place append to emit: the string and the QIR registers of the parts.
@@ -596,6 +629,8 @@ enum AppKind {
     Reg,
     /// memory, at the address in a register (`AppM`)
     Mem,
+    /// element `off` (a register) of the one-dimensional array `s` (`AppE1S`)
+    Elem,
 }
 
 /// Lowers a QIR module to bytecode, or says why it cannot.
@@ -646,6 +681,10 @@ fn compile_mode(src: &ir::Module, mem: bool, parts: usize) -> Res<Module> {
         barrier: 0,
         copy_skip: 0,
         app_plan: Vec::new(),
+        app_hold: Vec::new(),
+        events: src.meta("glsub").is_some() || src.funcs.iter().any(|f| f.body.iter().any(runs_code_later)),
+        event_params: FxHashSet::default(),
+        effects: std::cell::RefCell::default(),
         put_plan: Vec::new(),
         fidx: Arc::new(fidx),
         fnames: Arc::new(src.funcs.iter().map(|f| (f.name.as_str(), f)).collect()),
@@ -795,6 +834,10 @@ fn lower_parts<'a>(lw: &mut Lw<'a>, order: &[usize], statics: &[HashMap<String, 
                 reg_budget: lw.reg_budget,
                 copy_skip: 0,
                 app_plan: Vec::new(),
+                app_hold: Vec::new(),
+                events: lw.events,
+                event_params: FxHashSet::default(),
+                effects: std::cell::RefCell::default(),
                 put_plan: Vec::new(),
                 scans: Vec::from_fn(n, |_| None),
                 names: vec![Vec::new(); n],
@@ -1082,6 +1125,8 @@ impl<'a> Lw<'a> {
         LabelRefs::set(cx.body);
         self.copy_skip = 0;
         self.app_plan.clear();
+        self.app_hold.clear();
+        self.event_params = if self.events { f.params.iter().map(|p| p.name.as_str()).collect() } else { FxHashSet::default() };
         self.put_plan.clear();
         for ii in 0..cx.body.len() {
             // (copy_run may move copy_skip on while the body is lowered)
@@ -1279,11 +1324,66 @@ impl<'a> Lw<'a> {
     /// the last concat (all parts are made by then) emits the append.
     fn plan_app(&mut self, steps: Vec<usize>, to: AppTo) {
         let last = steps[steps.len() - 2];
+        self.app_hold.retain(|h| h.1 >= steps[0]);
+        self.app_hold.extend(to.parts.iter().map(|&p| (p, last)));
         for &j in &steps {
             self.app_plan.push((j, None));
         }
         let at = self.app_plan.iter().position(|p| p.0 == last).expect("planned above");
         self.app_plan[at].1 = Some(to);
+    }
+
+    /// Who can change the string `var` (held in a register) of the function being lowered.
+    fn app_var(&self, vars: &HashMap<&'a str, Var>, var: &str) -> AppVar {
+        match vars.get(var) {
+            // (a handler may change the argument a parameter came from)
+            Some(Var::S(_)) if !self.event_params.contains(var) => AppVar::Local,
+            // (a STATIC variable: only calls that come back to this function)
+            Some(Var::SG(_)) if !self.events => AppVar::Global,
+            None if !self.events => AppVar::Global,
+            _ => AppVar::Any,
+        }
+    }
+
+    /// The call or address `i`, made for a part of `var = var + ...`, leaves the
+    /// module-level string `var` as it is.
+    fn keeps(&self, k: usize, vars: &HashMap<&'a str, Var>, i: &Inst, var: &str) -> bool {
+        match i {
+            Inst::Call { func, .. } => !self.may_write(func, var, vars.contains_key(var).then_some(k)),
+            // a BYREF parameter may be `var` itself
+            Inst::Addr { var: v, .. } => !matches!(vars.get(v.as_str()), Some(Var::R(_, IT::Str))),
+            _ => false,
+        }
+    }
+
+    /// Calling `func` may change the module-level variable `var`, as far as a bounded
+    /// look at what it calls can tell. `owner`: `var` is a STATIC variable of that function.
+    fn may_write(&self, func: &str, var: &str, owner: Option<usize>) -> bool {
+        const MOST: usize = 64;
+        let mut cache = self.effects.borrow_mut();
+        let Some(f) = self.fnames.get(func) else { return true };
+        let mut list = vec![f.name.as_str()];
+        let mut at = 0;
+        while let Some(&name) = list.get(at) {
+            at += 1;
+            let Some(f) = self.fnames.get(name) else { return true };
+            if owner.is_some() && owner == self.fidx.get(name).copied() {
+                return true;
+            }
+            let e = cache.entry(name).or_insert_with(|| effects(f));
+            if e.all || e.writes.contains(var) {
+                return true;
+            }
+            for c in &e.calls {
+                if !list.contains(c) {
+                    if list.len() == MOST {
+                        return true;
+                    }
+                    list.push(c);
+                }
+            }
+        }
+        false
     }
 
     /// Lowers instruction `ii` of the function body.
@@ -1314,7 +1414,7 @@ impl<'a> Lw<'a> {
                         }
                     };
                     let mut s = to.s;
-                    if to.off != 0 {
+                    if to.to == AppKind::Mem && to.off != 0 {
                         let t = self.frames[k].new_n(0);
                         let o = self.frames[k].konst(u64::from(to.off), false);
                         self.emit(Ins::PAddM { d: t, p: s & !M, o });
@@ -1324,6 +1424,7 @@ impl<'a> Lw<'a> {
                         AppKind::Global => Ins::AppGS { g: to.s, a, b },
                         AppKind::Reg => Ins::Concat { d: to.s, a: to.s, b: a },
                         AppKind::Mem => Ins::AppM { s, a },
+                        AppKind::Elem => Ins::AppE1S { a: to.s, i: to.off, s: a },
                     });
                 }
                 return Ok(());
@@ -1612,13 +1713,15 @@ impl<'a> Lw<'a> {
                     return Ok(());
                 }
                 match v {
-                    Var::S(r) if rg.rmap[*dst as usize].is_none() && let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.defs[r as usize] == 1) => {
+                    Var::S(r) if rg.rmap[*dst as usize].is_none() && let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.defs[r as usize] == 1, self.app_var(vars, var), &|i| self.keeps(k, vars, i, var)) => {
                         // s$ = s$ + a ...: appended in the variable's own register (the
                         // concats copied all of s$ for each part)
                         self.plan_app(steps, AppTo { to: AppKind::Reg, s: r, off: 0, parts });
                     }
                     Var::N(r, _) | Var::S(r) => {
-                        let alias = rg.defs[*dst as usize] == 1 && rg.rmap[*dst as usize].is_none() && alias_ok(body, ii, *dst, var, rg.uses[*dst as usize]);
+                        // (a part of an in-place append is read at the append, after its concat)
+                        let held = self.app_hold.iter().any(|&(p, last)| p == *dst && ii < last && body[ii + 1..last].iter().any(writes));
+                        let alias = !held && rg.defs[*dst as usize] == 1 && rg.rmap[*dst as usize].is_none() && alias_ok(body, ii, *dst, var, rg.uses[*dst as usize]);
                         let is_s = matches!(v, Var::S(_));
                         if alias {
                             rg.rmap[*dst as usize] = Some(if is_s { Rg::S(r) } else { Rg::N(r) });
@@ -1639,7 +1742,7 @@ impl<'a> Lw<'a> {
                         // its only reader takes the string from the module-level register: no copy
                         rg.rmap[*dst as usize] = Some(Rg::S(g | GS));
                     }
-                    Var::SG(g) if let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.defs[r as usize] == 1) => {
+                    Var::SG(g) if let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.defs[r as usize] == 1, self.app_var(vars, var), &|i| self.keeps(k, vars, i, var)) => {
                         // g$ = g$ + a ...: appended in place (the load copied all of g$)
                         self.plan_app(steps, AppTo { to: AppKind::Global, s: g, off: 0, parts });
                     }
@@ -1813,6 +1916,21 @@ impl<'a> Lw<'a> {
                 if ety != *ty {
                     return Err("ld/st type differs from the element type".into());
                 }
+                if *ty == IT::Str
+                    && !store
+                    && n == 1
+                    && rg.defs[*ptr as usize] == 1
+                    && rg.rmap[*dst as usize].is_none()
+                    && let Some((steps, parts)) = app_chain(body, ii, "", &|r| rg.single(r), &|r| rg.defs[r as usize] == 1, AppVar::Memory, &|i| in_register(vars, i))
+                {
+                    // a$(i) = a$(i) + x ...: appended in place; error 9 comes before
+                    // the errors of the parts
+                    if !body[ii + 1..steps[0]].iter().all(|i| matches!(i, Inst::Load { .. } | Inst::Const { .. })) || steps.len() > 2 {
+                        self.emit(Ins::AppE1S { a, i, s: NONE });
+                    }
+                    self.plan_app(steps, AppTo { to: AppKind::Elem, s: a, off: i, parts });
+                    return Ok(());
+                }
                 if *ty == IT::Str {
                     let s = sreg!(*dst);
                     self.emit(match (store, n) {
@@ -1981,15 +2099,17 @@ impl<'a> Lw<'a> {
         reg_macros!(self, rg, k);
         match ins {
             Inst::Rt { dst: Some(dst), name, args }
-                if matches!(name.as_str(), "LEN" | "LEFT$" | "RIGHT$" | "MID$" | "MID$.n" | "CHR$" | "ASC" | "ASC.n" | "INSTR" | "INSTR.n") =>
+                if matches!(name.as_str(), "LEN" | "LEFT$" | "RIGHT$" | "MID$" | "MID$.n" | "CHR$" | "ASC" | "ASC.n" | "INSTR" | "INSTR.n" | "_INSTRREV" | "_INSTRREV.n") =>
             {
                 // hot string builtins: dedicated instructions, same errors as the shared runtime
                 let native = match (name.as_str(), args.as_slice()) {
                     ("LEN", [x]) => Ins::LenS { d: nreg!(*dst), s: sreg!(*x) },
                     ("ASC", [x]) => Ins::Asc { d: nreg!(*dst), s: sreg!(*x) },
                     ("ASC.n", [x, i]) => Ins::AscAt { d: nreg!(*dst), s: sreg!(*x), i: nreg!(*i) },
-                    ("INSTR", [x, y]) => Ins::Instr { d: nreg!(*dst), start: NONE, a: sreg!(*x), b: sreg!(*y) },
-                    ("INSTR.n", [n, x, y]) => Ins::Instr { d: nreg!(*dst), start: nreg!(*n), a: sreg!(*x), b: sreg!(*y) },
+                    ("INSTR", [x, y]) => Ins::Instr { d: nreg!(*dst), start: NONE, a: sreg!(*x), b: sreg!(*y), rev: false },
+                    ("INSTR.n", [n, x, y]) => Ins::Instr { d: nreg!(*dst), start: nreg!(*n), a: sreg!(*x), b: sreg!(*y), rev: false },
+                    ("_INSTRREV", [x, y]) => Ins::Instr { d: nreg!(*dst), start: NONE, a: sreg!(*x), b: sreg!(*y), rev: true },
+                    ("_INSTRREV.n", [n, x, y]) => Ins::Instr { d: nreg!(*dst), start: nreg!(*n), a: sreg!(*x), b: sreg!(*y), rev: true },
                     ("CHR$", [x]) => Ins::Chr { d: sreg!(*dst), s: nreg!(*x) },
                     ("LEFT$", [x, n]) => Ins::Left { d: sreg!(*dst), s: sreg!(*x), n: nreg!(*n) },
                     ("RIGHT$", [x, n]) => Ins::Right { d: sreg!(*dst), s: sreg!(*x), n: nreg!(*n) },
@@ -2202,7 +2322,7 @@ impl<'a> Lw<'a> {
                             self.app_plan.push((j + 1, None));
                         } else if rg.rmap[*dst as usize].is_none()
                             && p & (K | M) == 0
-                            && let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.defs[r as usize] == 1)
+                            && let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.defs[r as usize] == 1, AppVar::Any, &|_| false)
                         {
                             // s$ = s$ + a ...: appended in the variable's own buffer
                             self.plan_app(steps, AppTo { to: AppKind::Mem, s: p | M, off: 0, parts });
@@ -2284,7 +2404,7 @@ impl<'a> Lw<'a> {
                     && pr & (K | M) == 0
                     && rg.defs[*ptr as usize] == 1
                     && rg.rmap[*dst as usize].is_none()
-                    && let Some((steps, parts)) = app_chain(body, ii, "", &|r| rg.single(r), &|r| rg.defs[r as usize] == 1)
+                    && let Some((steps, parts)) = app_chain(body, ii, "", &|r| rg.single(r), &|r| rg.defs[r as usize] == 1, AppVar::Memory, &|i| in_register(vars, i))
                 {
                     // a$(i) = a$(i) + x ..., t.s = t.s + x ...: appended in place
                     self.plan_app(steps, AppTo { to: AppKind::Mem, s: pr | M, off: *off, parts });
@@ -2885,8 +3005,8 @@ fn str_read_only(body: &[Inst], at: usize, d: u32) -> bool {
     let ok = match reader {
         Inst::Rt { dst: Some(_), name, args } => match name.as_str() {
             "LEN" | "ASC" | "ASC.n" | "LEFT$" | "RIGHT$" | "MID$" | "MID$.n" => args.first() == Some(&d) && !args[1..].contains(&d),
-            "INSTR" => args.iter().filter(|&&a| a == d).count() == 1,
-            "INSTR.n" => args.first() != Some(&d) && args.iter().filter(|&&a| a == d).count() == 1,
+            "INSTR" | "_INSTRREV" => args.iter().filter(|&&a| a == d).count() == 1,
+            "INSTR.n" | "_INSTRREV.n" => args.first() != Some(&d) && args.iter().filter(|&&a| a == d).count() == 1,
             _ => false,
         },
         Inst::Cmp { ty: IT::Str, a, b, .. } => (*a == d) != (*b == d),
@@ -2905,28 +3025,50 @@ fn str_read_only(body: &[Inst], at: usize, d: u32) -> bool {
 /// into a register that only starts `s$ = s$ + a + b ...`: `concat`s, each the only use
 /// of the value before it, then the store of the last one to the same place. In between
 /// only loads of other variables, constants, numeric operations, addresses and builtins
-/// that write nothing (the parts). Returns the indices of the concats and of the store,
-/// and the parts. `one`: the register has one definition.
-fn app_chain(body: &[Inst], at: usize, var: &str, single: &dyn Fn(u32) -> bool, one: &dyn Fn(u32) -> bool) -> Option<(Vec<usize>, Vec<u32>)> {
+/// that write nothing (the parts). When only known code can change the variable (`scope`),
+/// also other builtins, stores to other variables, jumps forward within the run (HEX$ of a
+/// negative number) and the calls that `keeps` it. Returns the indices of the concats and
+/// of the store, and the parts. `one`: the register has one definition.
+fn app_chain(
+    body: &[Inst],
+    at: usize,
+    var: &str,
+    single: &dyn Fn(u32) -> bool,
+    one: &dyn Fn(u32) -> bool,
+    scope: AppVar,
+    keeps: &dyn Fn(&Inst) -> bool,
+) -> Option<(Vec<usize>, Vec<u32>)> {
     let (mut cur, ptr) = match &body[at] {
         Inst::Load { dst, .. } => (*dst, None),
         Inst::Ld { dst, ptr, off, .. } => (*dst, Some((*ptr, *off))),
         _ => return None,
     };
+    // (so the loop ends at the one instruction that reads it)
+    if !single(cur) {
+        return None;
+    }
+    let known = scope != AppVar::Any;
     let mut parts = Vec::new();
-    let mut steps = Vec::new();
+    let mut steps: Vec<usize> = Vec::new();
     for (j, i) in body.iter().enumerate().skip(at + 1) {
         match i {
-            Inst::Concat { dst, a, b } if *a == cur && *b != cur && single(cur) => {
+            Inst::Concat { dst, a, b } if *a == cur && *b != cur => {
                 parts.push(*b);
                 steps.push(j);
                 cur = *dst;
+                if !single(cur) {
+                    return None;
+                }
             }
-            Inst::Store { var: v, src, .. } if ptr.is_none() && v == var && *src == cur && !parts.is_empty() && single(cur) => {
+            Inst::Store { var: v, src, .. } if ptr.is_none() && v == var && *src == cur && !parts.is_empty() => {
+                // the append is made at the last concat
+                if body[steps[steps.len() - 1]..j].iter().any(writes) {
+                    return None;
+                }
                 steps.push(j);
                 return Some((steps, parts));
             }
-            Inst::St { ptr: p, off, src, .. } if *src == cur && !parts.is_empty() && single(cur) => {
+            Inst::St { ptr: p, off, src, .. } if *src == cur && !parts.is_empty() => {
                 // the same address, computed from the same values with nothing written
                 // between the first of them and the load
                 let (ptr, o) = ptr?;
@@ -2937,18 +3079,61 @@ fn app_chain(body: &[Inst], at: usize, var: &str, single: &dyn Fn(u32) -> bool, 
                 if body[first..at].iter().any(writes) {
                     return None;
                 }
+                // ... nor to what the address is computed from, while the parts are made
+                let read = |v: &String| body[first..at].iter().any(|i| matches!(i, Inst::Load { var, .. } if var == v));
+                if body[steps[steps.len() - 1]..j].iter().any(writes) || body[at..j].iter().any(|i| matches!(i, Inst::Store { var, .. } if read(var))) {
+                    return None;
+                }
                 steps.push(j);
                 return Some((steps, parts));
             }
+            _ if regs(i).1.contains(&cur) => return None,
             Inst::Load { var: v, .. } if ptr.is_some() || v != var => {}
             // numbers made for a part (an error there comes before the append)
-            Inst::Const { .. } | Inst::Mov { .. } | Inst::Bin { .. } | Inst::Un { .. } | Inst::Cmp { .. } | Inst::Cvt { .. } | Inst::Trunc { .. } => {}
+            Inst::Const { .. } | Inst::Bin { .. } | Inst::Un { .. } | Inst::Cmp { .. } | Inst::Cvt { .. } | Inst::Trunc { .. } => {}
+            Inst::Mov { ty, .. } if !known || *ty != IT::Str => {}
+            Inst::Addr { var: v, .. } if known && ptr.is_none() && (v == var || (scope == AppVar::Global && !keeps(i))) => return None,
             Inst::Addr { .. } | Inst::AAddr { .. } | Inst::PAdd { .. } => {}
-            Inst::Rt { name, .. } if rt_writes_nothing(name) => {}
+            // strings made for a part
+            Inst::Concat { .. } | Inst::Ld { .. } | Inst::LdFs { .. } => {}
+            Inst::ARef { .. } | Inst::LBound { .. } | Inst::UBound { .. } if known => {}
+            Inst::Rt { dst, name, .. } if rt_writes_nothing(name) || (known && dst.is_some() && !is_chain_rt(name)) => {}
+            Inst::Store { var: v, .. } if known && v != var && (ptr.is_none() || keeps(i)) => {}
+            Inst::Call { .. } if scope == AppVar::Local || (scope == AppVar::Global && keeps(i)) => {}
+            Inst::Jmp(_) | Inst::Jz { .. } | Inst::Jnz { .. } if known => {}
+            // every jump to it comes from after the last concat: none is skipped
+            Inst::Label(l) if known && local_label(body, l, steps.last().copied().unwrap_or(at), j) => {}
             _ => return None,
         }
     }
     None
+}
+
+/// `i` stores to a variable of the function that is held in a register.
+fn in_register(vars: &HashMap<&str, Var>, i: &Inst) -> bool {
+    matches!(i, Inst::Store { var, .. } if matches!(vars.get(var.as_str()), Some(Var::S(_) | Var::N(..))))
+}
+
+/// The instruction makes the program run code later, at any statement or inside a call.
+fn runs_code_later(i: &Inst) -> bool {
+    matches!(i, Inst::OnError(Some(_)) | Inst::OnTimer { .. } | Inst::OnKey { .. } | Inst::OnPlay { .. } | Inst::OnStrig { .. } | Inst::FnAddr { .. })
+}
+
+/// What the body of `f` writes and calls.
+fn effects(f: &ir::Func) -> Effects<'_> {
+    let own: FxHashSet<&str> = f.params.iter().chain(&f.locals).map(|d| d.name.as_str()).collect();
+    let mut e = Effects::default();
+    for i in &f.body {
+        match i {
+            Inst::Store { var, .. } | Inst::Addr { var, .. } if !own.contains(var.as_str()) => {
+                e.writes.insert(var);
+            }
+            Inst::Call { func, .. } if !e.calls.contains(&func.as_str()) => e.calls.push(func),
+            Inst::Rt { name, .. } if is_chain_rt(name) => e.all = true,
+            _ => {}
+        }
+    }
+    e
 }
 
 /// The instruction may change a variable or memory, or is a point other code reaches.
@@ -3037,7 +3222,7 @@ fn put_chain(body: &[Inst], at: usize, single: &dyn Fn(u32) -> bool) -> Option<u
 /// Builtins that write no variable or memory: they only read their arguments and
 /// return a value (the VM's own string instructions and the [`crate::rt::builtins::Pure`] ones).
 fn rt_writes_nothing(name: &str) -> bool {
-    matches!(name, "LEN" | "ASC" | "ASC.n" | "LEFT$" | "RIGHT$" | "MID$" | "MID$.n" | "CHR$" | "INSTR" | "INSTR.n") || crate::rt::builtins::pure(name).is_some()
+    matches!(name, "LEN" | "ASC" | "ASC.n" | "LEFT$" | "RIGHT$" | "MID$" | "MID$.n" | "CHR$" | "INSTR" | "INSTR.n" | "_INSTRREV" | "_INSTRREV.n") || crate::rt::builtins::pure(name).is_some()
 }
 
 fn alias_ok(body: &[Inst], at: usize, d: u32, var: &str, total: u32) -> bool {

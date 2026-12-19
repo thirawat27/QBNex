@@ -181,7 +181,7 @@ pub(crate) fn written_regs(m: &bc::Module, fi: usize) -> Vec<bool> {
             }
             // results that are strings or go to memory
             MovS { .. } | TakeS { .. } | GetGS { .. } | SetGS { .. } | AppGS { .. } | PutS { .. } | AppM { .. } | Concat { .. } | Chr { .. } => {}
-            Left { .. } | Right { .. } | Mid { .. } | LdE1S { .. } | StE1S { .. } | LdES { .. } | StES { .. } => {}
+            Left { .. } | Right { .. } | Mid { .. } | LdE1S { .. } | StE1S { .. } | AppE1S { .. } | LdES { .. } | StES { .. } => {}
             Dim { .. } | DimM { .. } | LdRS { .. } | StRS { .. } => {}
             Asc { d, .. } | Instr { d, .. } | BoundM { d, .. } => w(d),
             _ if light(m, ins) => {
@@ -418,6 +418,7 @@ fn light(m: &bc::Module, ins: &Ins) -> bool {
         // from memory, whose address the VM takes from a register
         Concat { a, b, .. } => kept(*a) && kept(*b),
         MovS { s, .. } | SetGS { s, .. } | StE1S { s, .. } | Asc { s, .. } => kept(*s),
+        AppE1S { s, .. } => *s == bc::NONE || kept(*s),
         AppGS { a, b, .. } => kept(*a) && (*b == bc::NONE || kept(*b)),
         Left { s, .. } | Right { s, .. } | Mid { s, .. } => kept(*s),
         Instr { a, b, .. } => kept(*a) && kept(*b),
@@ -497,6 +498,7 @@ fn vm_safe(ins: &Ins) -> bool {
             | StE1 { .. }
             | LdE1S { .. }
             | StE1S { .. }
+            | AppE1S { .. }
             | Bound { .. }
             | LdRS { .. }
             | StRS { .. }
@@ -1034,11 +1036,13 @@ impl Lower<'_> {
             }
             LdE1S { d, a, i } => (H_LDE1S, vec![k(self, d), k(self, a), self.get(i, int)], None),
             StE1S { a, i, s } => (H_STE1S, vec![k(self, a), self.get(i, int), k(self, s)], None),
+            AppE1S { a, i, s } => (H_APPE1S, vec![k(self, a), self.get(i, int), k(self, s)], None),
             Asc { d, s } => (H_ASC, vec![k(self, s)], Some(d)),
-            Instr { d, start, a, b } => {
+            Instr { d, start, a, b, rev } => {
                 let passed = start != bc::NONE;
                 let start = if passed { self.get(start, int) } else { self.konst_i(1) };
-                (H_INSTR, vec![start, k(self, a), k(self, b), self.konst_i(i64::from(passed))], Some(d))
+                let how = i64::from(passed) | i64::from(rev) << 1;
+                (H_INSTR, vec![start, k(self, a), k(self, b), self.konst_i(how)], Some(d))
             }
             _ => return self.fail(pc, "string instruction"),
         };
@@ -1740,7 +1744,7 @@ impl Lower<'_> {
                 self.put(d, dd);
             }
             Concat { .. } | MovS { .. } | TakeS { .. } | GetGS { .. } | SetGS { .. } | AppGS { .. } | Chr { .. } | Left { .. }
-            | Right { .. } | Mid { .. } | LdE1S { .. } | StE1S { .. } | Asc { .. } | Instr { .. }
+            | Right { .. } | Mid { .. } | LdE1S { .. } | StE1S { .. } | AppE1S { .. } | Asc { .. } | Instr { .. }
                 if light(self.m, ins) =>
             {
                 self.string(pc, ins)
@@ -2490,9 +2494,10 @@ host_abi! {
     48 H_LDE1S "lde1s" (d, a, i), may_error: true => crate::vm::jit_lde1s;
     49 H_STE1S "ste1s" (a, i, s), may_error: true => crate::vm::jit_ste1s;
     50 H_ASC "asc" (s) -> i64, may_error: true => crate::vm::jit_asc;
-    51 H_INSTR "instr" (start, a, b, passed) -> i64, may_error: false => crate::vm::jit_instr;
+    51 H_INSTR "instr" (start, a, b, how) -> i64, may_error: false => crate::vm::jit_instr;
     52 H_CMPES "cmpes" (c, a, i, s, sa) -> i64, may_error: true => crate::vm::jit_cmpes;
     53 H_SWAPES "swapes" (a, i, j), may_error: true => crate::vm::jit_swapes;
+    54 H_APPE1S "appe1s" (a, i, s), may_error: true => crate::vm::jit_appe1s;
 }
 
 /// `Cmp` as the integer `jit_cmps` receives.

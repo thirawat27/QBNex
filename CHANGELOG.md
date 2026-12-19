@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The compiler is fast on long lines and large programs. Changing one element of a line no longer copies the line, a constant and a `TYPE` are found by name through an index, and an expression is searched only for the operators it has. A line of 6,000 statements separated by `:` compiled in 20.4 s, now in 1.2 s; 6,000 `CONST`s in 6.0 s, now in 1.5 s.
+- `s$ = s$ + ...` adds to the string where it is also when a part comes from your own `FUNCTION`, from `HEX$` or from an array element, and for `STATIC` strings. 200,000 appends of a function result took 4.7 s, now 16 ms.
+- `REDIM _PRESERVE` of a one-dimensional array grows and shrinks in place, so a loop that makes an array one element larger each time no longer copies all of it each time (40,000 strings: 1.7 s, now in proportion to the count). `_INSTRREV` no longer copies the string it searches.
+- Module `collections`: removing or inserting at the front of a `List` takes the same time however long the list is, a removal elsewhere moves the shorter side, and a long `List` that is searched often gets the hash index a `Dict` has. 40,000 removals from the front took 17 s, now 0.07 s. `Sort` is a merge sort. Module `url` encodes long text in proportion to its length.
+- Procedures the program cannot reach are left out of it. A console program that uses `'$IMPORT:'qbnex'` is 77 KB smaller with the same runner and starts in about 17 ms instead of 24 ms.
+- The Rust crates are updated. The packed runner is about 85 KB larger with them, and so is every program.
+
+### Fixed
+
+- A program with more than 510 `TYPE`s stops with `Too many TYPEs (a program can have 510)` instead of a message about a symbol that is not defined.
+
 ## [2.5.0] - 2026-12-18
 
 ### Changed

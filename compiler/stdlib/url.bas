@@ -157,23 +157,18 @@ FUNCTION UrlSchemeEnd& (t AS STRING)
 END FUNCTION
 
 SUB UrlParseQueryString (urlQueryText AS STRING, urlQueryParts AS Url)
-    DIM item AS STRING, rest AS STRING, qd AS STRING
-    DIM p&, n&
-    rest = urlQueryText
-    DO WHILE LEN(rest) > 0
-        p& = INSTR(rest, "&")
-        IF p& > 0 THEN
-            item = LEFT$(rest, p& - 1)
-            rest = MID$(rest, p& + 1)
-        ELSE
-            item = rest
-            rest = ""
-        END IF
-        IF LEN(item) > 0 THEN
+    DIM qd AS STRING
+    DIM p&, q&, n&
+    p& = 1
+    DO WHILE p& <= LEN(urlQueryText)
+        q& = INSTR(p&, urlQueryText, "&")
+        IF q& = 0 THEN q& = LEN(urlQueryText) + 1
+        IF q& > p& THEN
             IF n& > 0 THEN qd = qd + CHR$(10)
-            qd = qd + item
+            qd = qd + MID$(urlQueryText, p&, q& - p&)
             n& = n& + 1
         END IF
+        p& = q& + 1
     LOOP
     urlQueryParts.queryData = qd
     urlQueryParts.queryCount = n&
@@ -235,21 +230,16 @@ END FUNCTION
 ' Sets query parameter urlSetKey (replaces it, or adds it at the end).
 SUB Url_SetQuery (urlSetParts AS Url, urlSetKey AS STRING, urlSetValue AS STRING)
     DIM lines$, item$, qd$, encoded$
-    DIM p&, eq&, found%, n&
+    DIM p&, q&, found%, n&
     encoded$ = Url_Encode$(urlSetKey) + "=" + Url_Encode$(urlSetValue)
     lines$ = urlSetParts.queryData
-    DO WHILE LEN(lines$) > 0
-        p& = INSTR(lines$, CHR$(10))
-        IF p& > 0 THEN
-            item$ = LEFT$(lines$, p& - 1)
-            lines$ = MID$(lines$, p& + 1)
-        ELSE
-            item$ = lines$
-            lines$ = ""
-        END IF
-        eq& = INSTR(item$, "=")
-        IF eq& = 0 THEN eq& = LEN(item$) + 1
-        IF UrlDecodeQuery$(LEFT$(item$, eq& - 1)) = urlSetKey THEN
+    p& = 1
+    DO WHILE p& <= LEN(lines$)
+        q& = INSTR(p&, lines$, CHR$(10))
+        IF q& = 0 THEN q& = LEN(lines$) + 1
+        item$ = MID$(lines$, p&, q& - p&)
+        p& = q& + 1
+        IF UrlKeyIs%(item$, urlSetKey) THEN
             IF found% THEN item$ = "" ELSE item$ = encoded$
             found% = -1
         END IF
@@ -270,23 +260,31 @@ SUB Url_SetQuery (urlSetParts AS Url, urlSetKey AS STRING, urlSetValue AS STRING
     urlSetParts.href = Url_Format$(urlSetParts)
 END SUB
 
+' True when the decoded key of query item "key=value" is urlWantedKey.
+FUNCTION UrlKeyIs% (urlKeyItem AS STRING, urlWantedKey AS STRING)
+    DIM k$, eq&
+    eq& = INSTR(urlKeyItem, "=")
+    IF eq& = 0 THEN eq& = LEN(urlKeyItem) + 1
+    k$ = LEFT$(urlKeyItem, eq& - 1)
+    'most keys need no decoding
+    IF INSTR(k$, "%") > 0 OR INSTR(k$, "+") > 0 THEN k$ = UrlDecodeQuery$(k$)
+    UrlKeyIs% = (k$ = urlWantedKey)
+END FUNCTION
+
 ' The decoded value of query parameter urlGetKey ("" when it is not there).
 FUNCTION Url_Query$ (urlGetParts AS Url, urlGetKey AS STRING)
     DIM lines$, item$
-    DIM p&, eq&
+    DIM p&, q&, eq&
     lines$ = urlGetParts.queryData
-    DO WHILE LEN(lines$) > 0
-        p& = INSTR(lines$, CHR$(10))
-        IF p& > 0 THEN
-            item$ = LEFT$(lines$, p& - 1)
-            lines$ = MID$(lines$, p& + 1)
-        ELSE
-            item$ = lines$
-            lines$ = ""
-        END IF
-        eq& = INSTR(item$, "=")
-        IF eq& = 0 THEN eq& = LEN(item$) + 1
-        IF UrlDecodeQuery$(LEFT$(item$, eq& - 1)) = urlGetKey THEN
+    p& = 1
+    DO WHILE p& <= LEN(lines$)
+        q& = INSTR(p&, lines$, CHR$(10))
+        IF q& = 0 THEN q& = LEN(lines$) + 1
+        item$ = MID$(lines$, p&, q& - p&)
+        p& = q& + 1
+        IF UrlKeyIs%(item$, urlGetKey) THEN
+            eq& = INSTR(item$, "=")
+            IF eq& = 0 THEN eq& = LEN(item$) + 1
             Url_Query$ = UrlDecodeQuery$(MID$(item$, eq& + 1))
             EXIT FUNCTION
         END IF
@@ -436,41 +434,38 @@ FUNCTION UrlEncodePath$ (t AS STRING)
 END FUNCTION
 
 FUNCTION UrlInstrRev& (urlInstrText AS STRING, urlInstrNeedle AS STRING)
-    DIM i&
     IF LEN(urlInstrNeedle) = 0 THEN EXIT FUNCTION
-    FOR i& = LEN(urlInstrText) - LEN(urlInstrNeedle) + 1 TO 1 STEP -1
-        IF MID$(urlInstrText, i&, LEN(urlInstrNeedle)) = urlInstrNeedle THEN
-            UrlInstrRev& = i&
-            EXIT FUNCTION
-        END IF
-    NEXT
+    UrlInstrRev& = _INSTRREV(urlInstrText, urlInstrNeedle)
 END FUNCTION
 
 
 ' RFC 3986 section 5.2.4 (remove_dot_segments).
 FUNCTION UrlNormalizePath$ (urlNormalizeValue AS STRING)
-    DIM inp$, out$, p&
+    'the input left to read is inp$ from at& on
+    DIM inp$, out$, p&, at&, togo&
     inp$ = urlNormalizeValue
-    DO WHILE LEN(inp$) > 0
-        IF LEFT$(inp$, 3) = "../" THEN
-            inp$ = MID$(inp$, 4)
-        ELSEIF LEFT$(inp$, 2) = "./" THEN
-            inp$ = MID$(inp$, 3)
-        ELSEIF LEFT$(inp$, 3) = "/./" THEN
-            inp$ = MID$(inp$, 3)
-        ELSEIF inp$ = "/." THEN
-            inp$ = "/"
-        ELSEIF LEFT$(inp$, 4) = "/../" OR inp$ = "/.." THEN
-            IF inp$ = "/.." THEN inp$ = "/" ELSE inp$ = MID$(inp$, 4)
+    at& = 1
+    DO WHILE at& <= LEN(inp$)
+        togo& = LEN(inp$) - at& + 1
+        IF MID$(inp$, at&, 3) = "../" THEN
+            at& = at& + 3
+        ELSEIF MID$(inp$, at&, 2) = "./" THEN
+            at& = at& + 2
+        ELSEIF MID$(inp$, at&, 3) = "/./" THEN
+            at& = at& + 2
+        ELSEIF togo& = 2 AND MID$(inp$, at&, 2) = "/." THEN
+            inp$ = "/": at& = 1
+        ELSEIF MID$(inp$, at&, 4) = "/../" OR (togo& = 3 AND MID$(inp$, at&, 3) = "/..") THEN
+            IF togo& = 3 THEN inp$ = "/": at& = 1 ELSE at& = at& + 3
             p& = UrlInstrRev&(out$, "/")
             IF p& > 0 THEN out$ = LEFT$(out$, p& - 1) ELSE out$ = ""
-        ELSEIF inp$ = "." OR inp$ = ".." THEN
-            inp$ = ""
+        ELSEIF (togo& = 1 AND MID$(inp$, at&, 1) = ".") OR (togo& = 2 AND MID$(inp$, at&, 2) = "..") THEN
+            EXIT DO
         ELSE
-            p& = INSTR(2, inp$, "/")
+            p& = INSTR(at& + 1, inp$, "/")
             IF p& = 0 THEN p& = LEN(inp$) + 1
-            out$ = out$ + LEFT$(inp$, p& - 1)
-            inp$ = MID$(inp$, p&)
+            out$ = out$ + MID$(inp$, at&, p& - at&)
+            at& = p&
         END IF
     LOOP
     UrlNormalizePath$ = out$
@@ -478,14 +473,27 @@ END FUNCTION
 
 ' Lines of text joined with replaceLineReplacement.
 FUNCTION UrlLines$ (replaceLineText AS STRING, replaceLineReplacement AS STRING)
-    DIM r$, i&, c$
-    FOR i& = 1 TO LEN(replaceLineText)
-        c$ = MID$(replaceLineText, i&, 1)
-        IF c$ = CHR$(10) THEN
-            r$ = r$ + replaceLineReplacement
-        ELSEIF c$ <> CHR$(13) THEN
-            r$ = r$ + c$
-        END IF
-    NEXT
-    UrlLines$ = r$
+    DIM r$, p&, q&
+    p& = 1
+    DO
+        q& = INSTR(p&, replaceLineText, CHR$(10))
+        IF q& = 0 THEN EXIT DO
+        r$ = r$ + UrlNoCr$(MID$(replaceLineText, p&, q& - p&)) + replaceLineReplacement
+        p& = q& + 1
+    LOOP
+    UrlLines$ = r$ + UrlNoCr$(MID$(replaceLineText, p&))
+END FUNCTION
+
+' t without its CHR$(13) characters.
+FUNCTION UrlNoCr$ (t AS STRING)
+    DIM r$, p&, q&
+    IF INSTR(t, CHR$(13)) = 0 THEN UrlNoCr$ = t: EXIT FUNCTION
+    p& = 1
+    DO
+        q& = INSTR(p&, t, CHR$(13))
+        IF q& = 0 THEN EXIT DO
+        r$ = r$ + MID$(t, p&, q& - p&)
+        p& = q& + 1
+    LOOP
+    UrlNoCr$ = r$ + MID$(t, p&)
 END FUNCTION

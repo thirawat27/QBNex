@@ -32,6 +32,7 @@ call :bad ifdef_too_deep "Too many nested $IF blocks" "ifdef_too_deep.bas(257)"
 call :bad put_number "Expected variable name/array element" "put_number.bas(2)"
 call :bad array_dims_mismatch "Cannot change the number of elements an array has" "array_dims_mismatch.bas(6)"
 call :bad array_dims_chain "Cannot change the number of elements an array has" "array_dims_chain.bas(8)"
+call :bad many_types "Too many TYPEs" "many_types.bas(1531)"
 call :good ifdef_valid
 call :good ifdef_block_branches
 call :good deep_parens_ok

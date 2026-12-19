@@ -46,9 +46,14 @@ DIM SHARED tempfolderindexstr AS STRING
 ' positions of its elements, for the four lines used last (round robin), so that
 ' getelement$, numelements, getelements$ and elementpos find an element without
 ' scanning the line. Slot s (0-3) holds the text tkSrc<s+1>, its element count
-' tkCnt(s) and the first character of element k at tkPos(s * tkStride + k)
+' tkPos(s * tkStride) and the first character of element k at tkPos(s * tkStride + k)
 ' (tkPos(s * tkStride + count + 1) = LEN + 2, one past the end).
+' Slots 4-7 (tkLong) are for lines of TK_LONG bytes or more: the statements of a line are
+' shorter than the line, and in slots 0-3 they pushed it out, so that a line of n
+' statements was indexed n times.
+CONST TK_LONG = 512
+DIM SHARED tkLong(0 TO 3) AS STRING, tkLongNext AS LONG
 DIM SHARED tkSrc1 AS STRING, tkSrc2 AS STRING, tkSrc3 AS STRING, tkSrc4 AS STRING
-DIM SHARED tkCnt(0 TO 3) AS LONG, tkNext AS LONG, tkStride AS LONG
+DIM SHARED tkNext AS LONG, tkStride AS LONG
 tkStride = 256
-REDIM SHARED tkPos(0 TO 4 * tkStride - 1) AS LONG
+REDIM SHARED tkPos(0 TO 8 * tkStride - 1) AS LONG

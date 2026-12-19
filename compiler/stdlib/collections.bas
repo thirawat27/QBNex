@@ -15,8 +15,10 @@
 '
 ' Indexes start at 0; a negative index counts from the end (-1 = last).
 ' Numbers are stored as text: names.Add STR$(n), VAL(names.Get(0)).
-' Adding at the end takes the same time however long the list is; a Dict key
-' and a Set item are found through a hash index, not by comparing every item.
+' Adding, removing at either end and reading an item take the same time
+' however long the list is; a Dict key and a Set item are found through a hash
+' index, not by comparing every item, and so are the items of a long List that
+' is searched often.
 '===============================================================================
 
 TYPE List
@@ -35,16 +37,21 @@ END TYPE
 
 ' Every item of every list is one element of the item pool. A list keeps the
 ' element numbers of its items, in order, in its own block of Coll_Ord (Base,
-' Cap); a full block is replaced by one twice as large, so adding is amortised
-' constant time. Freed blocks, elements and handles are used again. Freeing a
-' handle bumps its generation, so a stale copy of the List no longer matches.
+' Cap), from element Off of the block on: taking the first item away only moves
+' Off. A full block is replaced by one twice as large, so adding is amortised
+' constant time. Coll_ItemPos is the item's place in the block. Freed blocks,
+' elements and handles are used again. Freeing a handle bumps its generation, so a stale copy of the List no longer matches.
 ' The keys of a Dict and the items of a Set are also in a hash table (all
-' indexed lists share it): Coll_Bucket heads chains through Coll_HashNext.
+' indexed lists share it): Coll_Bucket heads chains through Coll_HashNext and,
+' back, Coll_HashPrev. Coll_Scanned counts the items List_IndexOf compared in a
+' list that is not indexed: past a limit the list gets its index too.
 DIM SHARED Coll_Used() AS LONG
 DIM SHARED Coll_Gen() AS LONG
 DIM SHARED Coll_Count() AS LONG
 DIM SHARED Coll_Base() AS LONG
 DIM SHARED Coll_Cap() AS LONG
+DIM SHARED Coll_Off() AS LONG
+DIM SHARED Coll_Scanned() AS LONG
 DIM SHARED Coll_Indexed() AS LONG
 DIM SHARED Coll_HandleCap AS LONG
 DIM SHARED Coll_HandleTop AS LONG
@@ -54,6 +61,7 @@ DIM SHARED Coll_NextFree() AS LONG
 DIM SHARED Coll_ItemPos() AS LONG
 DIM SHARED Coll_ItemOwner() AS LONG
 DIM SHARED Coll_HashNext() AS LONG
+DIM SHARED Coll_HashPrev() AS LONG
 DIM SHARED Coll_ItemCap AS LONG
 DIM SHARED Coll_ItemTop AS LONG
 DIM SHARED Coll_FreeItem AS LONG
@@ -83,6 +91,8 @@ FUNCTION Coll_NewHandle& ()
             REDIM _PRESERVE Coll_Count(1 TO Coll_HandleCap) AS LONG
             REDIM _PRESERVE Coll_Base(1 TO Coll_HandleCap) AS LONG
             REDIM _PRESERVE Coll_Cap(1 TO Coll_HandleCap) AS LONG
+            REDIM _PRESERVE Coll_Off(1 TO Coll_HandleCap) AS LONG
+            REDIM _PRESERVE Coll_Scanned(1 TO Coll_HandleCap) AS LONG
             REDIM _PRESERVE Coll_Indexed(1 TO Coll_HandleCap) AS LONG
         END IF
     END IF
@@ -90,6 +100,8 @@ FUNCTION Coll_NewHandle& ()
     Coll_Count(h) = 0
     Coll_Base(h) = 0
     Coll_Cap(h) = 0
+    Coll_Off(h) = 0
+    Coll_Scanned(h) = 0
     Coll_Indexed(h) = 0
     Coll_NewHandle& = h
 END FUNCTION
@@ -127,10 +139,12 @@ FUNCTION Coll_NewItem& (item AS STRING)
             REDIM _PRESERVE Coll_ItemPos(1 TO Coll_ItemCap) AS LONG
             REDIM _PRESERVE Coll_ItemOwner(1 TO Coll_ItemCap) AS LONG
             REDIM _PRESERVE Coll_HashNext(1 TO Coll_ItemCap) AS LONG
+            REDIM _PRESERVE Coll_HashPrev(1 TO Coll_ItemCap) AS LONG
         END IF
     END IF
     Coll_Item(slot) = item
     Coll_HashNext(slot) = 0
+    Coll_HashPrev(slot) = 0
     Coll_ItemOwner(slot) = 0
     Coll_NewItem& = slot
 END FUNCTION
@@ -182,19 +196,48 @@ SUB Coll_DropBlock (b AS LONG, cap AS LONG)
     Coll_FreeBlock(k) = b
 END SUB
 
-' Makes room for need items in list h (the block doubles when full).
-SUB Coll_Reserve (h AS LONG, need AS LONG)
-    DIM c AS LONG, b AS LONG, i AS LONG
-    IF need <= Coll_Cap(h) THEN EXIT SUB
-    c = Coll_Cap(h) * 2
+' Moves the items of list h to element off of block b (its own block or a new one).
+SUB Coll_MoveItems (h AS LONG, b AS LONG, off AS LONG)
+    DIM i AS LONG, n AS LONG, src AS LONG, dst AS LONG, slot AS LONG
+    n = Coll_Count(h)
+    src = Coll_Base(h) + Coll_Off(h)
+    dst = b + off
+    IF dst > src THEN
+        FOR i = n - 1 TO 0 STEP -1
+            slot = Coll_Ord(src + i)
+            Coll_Ord(dst + i) = slot
+            Coll_ItemPos(slot) = off + i
+        NEXT
+    ELSE
+        FOR i = 0 TO n - 1
+            slot = Coll_Ord(src + i)
+            Coll_Ord(dst + i) = slot
+            Coll_ItemPos(slot) = off + i
+        NEXT
+    END IF
+    Coll_Off(h) = off
+END SUB
+
+' Makes room for one more item in list h, before the first item (atFront) or
+' after the last one. The items move inside the block while they fill at most
+' half of it, else to a block twice as large: both leave room for many more.
+SUB Coll_Reserve (h AS LONG, atFront AS LONG)
+    DIM c AS LONG, b AS LONG, n AS LONG
+    n = Coll_Count(h)
+    IF atFront THEN
+        IF Coll_Off(h) > 0 THEN EXIT SUB
+    ELSE
+        IF Coll_Off(h) + n < Coll_Cap(h) THEN EXIT SUB
+    END IF
+    c = Coll_Cap(h)
+    IF c >= 4 AND n <= c \ 2 THEN
+        IF atFront THEN Coll_MoveItems h, Coll_Base(h), (c - n) \ 2 ELSE Coll_MoveItems h, Coll_Base(h), 0
+        EXIT SUB
+    END IF
+    c = c * 2
     IF c < 4 THEN c = 4
-    DO WHILE c < need
-        c = c * 2
-    LOOP
     b = Coll_NewBlock&(c)
-    FOR i = 0 TO Coll_Count(h) - 1
-        Coll_Ord(b + i) = Coll_Ord(Coll_Base(h) + i)
-    NEXT
+    IF atFront THEN Coll_MoveItems h, b, (c - n) \ 2 ELSE Coll_MoveItems h, b, 0
     Coll_DropBlock Coll_Base(h), Coll_Cap(h)
     Coll_Base(h) = b
     Coll_Cap(h) = c
@@ -202,13 +245,37 @@ END SUB
 
 ' Pool element of item index (already checked) of list h.
 FUNCTION Coll_SlotAt& (h AS LONG, index AS LONG)
-    Coll_SlotAt& = Coll_Ord(Coll_Base(h) + index)
+    Coll_SlotAt& = Coll_Ord(Coll_Base(h) + Coll_Off(h) + index)
 END FUNCTION
 
 ' Puts pool element slot at position index of list h.
 SUB Coll_PutAt (h AS LONG, index AS LONG, slot AS LONG)
-    Coll_Ord(Coll_Base(h) + index) = slot
-    Coll_ItemPos(slot) = index
+    DIM p AS LONG
+    p = Coll_Off(h) + index
+    Coll_Ord(Coll_Base(h) + p) = slot
+    Coll_ItemPos(slot) = p
+END SUB
+
+' Moves the items first to last of list h by one place (by = 1 or -1).
+SUB Coll_Shift (h AS LONG, first AS LONG, last AS LONG, by AS LONG)
+    DIM i AS LONG, n AS LONG, b AS LONG, o AS LONG, slot AS LONG
+    b = Coll_Base(h)
+    o = Coll_Off(h)
+    IF by > 0 THEN
+        FOR i = o + last TO o + first STEP -1
+            slot = Coll_Ord(b + i)
+            n = i + 1
+            Coll_Ord(b + n) = slot
+            Coll_ItemPos(slot) = n
+        NEXT
+    ELSE
+        FOR i = o + first TO o + last
+            slot = Coll_Ord(b + i)
+            n = i - 1
+            Coll_Ord(b + n) = slot
+            Coll_ItemPos(slot) = n
+        NEXT
+    END IF
 END SUB
 
 ' 0-based position for index (negative counts from the end); -1 if outside.
@@ -231,10 +298,13 @@ FUNCTION Coll_Chain& (h AS LONG, item AS STRING)
 END FUNCTION
 
 SUB Coll_Link (h AS LONG, slot AS LONG)
-    DIM b AS LONG
+    DIM b AS LONG, s AS LONG
     b = Coll_Chain&(h, Coll_Item(slot))
+    s = Coll_Bucket(b)
     Coll_ItemOwner(slot) = h
-    Coll_HashNext(slot) = Coll_Bucket(b)
+    Coll_HashNext(slot) = s
+    Coll_HashPrev(slot) = 0
+    IF s THEN Coll_HashPrev(s) = slot
     Coll_Bucket(b) = slot
 END SUB
 
@@ -265,22 +335,16 @@ END SUB
 
 ' Takes item slot of indexed list h out of the hash table.
 SUB Coll_IndexDrop (h AS LONG, slot AS LONG)
-    DIM b AS LONG, s AS LONG, prev AS LONG
-    b = Coll_Chain&(h, Coll_Item(slot))
-    s = Coll_Bucket(b)
-    DO WHILE s
-        IF s = slot THEN
-            IF prev THEN Coll_HashNext(prev) = Coll_HashNext(s) ELSE Coll_Bucket(b) = Coll_HashNext(s)
-            Coll_ItemOwner(slot) = 0
-            Coll_IndexedItems = Coll_IndexedItems - 1
-            EXIT SUB
-        END IF
-        prev = s
-        s = Coll_HashNext(s)
-    LOOP
+    DIM nxt AS LONG, prev AS LONG
+    nxt = Coll_HashNext(slot)
+    prev = Coll_HashPrev(slot)
+    IF prev THEN Coll_HashNext(prev) = nxt ELSE Coll_Bucket(Coll_Chain&(h, Coll_Item(slot))) = nxt
+    IF nxt THEN Coll_HashPrev(nxt) = prev
+    Coll_ItemOwner(slot) = 0
+    Coll_IndexedItems = Coll_IndexedItems - 1
 END SUB
 
-' Indexes list h (a Dict's keys or a Set's items) from now on.
+' Indexes list h (a Dict's keys, a Set's items, a List searched often) from now on.
 SUB Coll_MakeIndexed (h AS LONG)
     DIM i AS LONG, mask AS LONG
     IF Coll_Indexed(h) THEN EXIT SUB
@@ -314,7 +378,32 @@ FUNCTION Coll_Find& (h AS LONG, item AS STRING)
         END IF
         s = Coll_HashNext(s)
     LOOP
+    IF best >= 0 THEN best = best - Coll_Off(h)
     Coll_Find& = best
+END FUNCTION
+
+' Coll_Find& for a list that may hold equal items many times (one long chain):
+' the items from the start of the list on are compared side by side with the
+' chain, and the search ends with whichever answers first.
+FUNCTION Coll_FindFirst& (h AS LONG, item AS STRING)
+    DIM s AS LONG, best AS LONG, i AS LONG, b AS LONG
+    best = -1
+    b = Coll_Base(h) + Coll_Off(h)
+    s = Coll_Bucket(Coll_Chain&(h, item))
+    DO WHILE s
+        IF i < Coll_Count(h) THEN
+            IF Coll_Item(Coll_Ord(b + i)) = item THEN Coll_FindFirst& = i: EXIT FUNCTION
+            i = i + 1
+        END IF
+        IF Coll_ItemOwner(s) = h THEN
+            IF Coll_Item(s) = item THEN
+                IF best < 0 OR Coll_ItemPos(s) < best THEN best = Coll_ItemPos(s)
+            END IF
+        END IF
+        s = Coll_HashNext(s)
+    LOOP
+    IF best >= 0 THEN best = best - Coll_Off(h)
+    Coll_FindFirst& = best
 END FUNCTION
 
 ' The indexed handle of a Dict's keys or a Set's items (0 when unused and not create).
@@ -331,7 +420,7 @@ END FUNCTION
 SUB List_Add (l AS List, item AS STRING)
     DIM h AS LONG, slot AS LONG
     h = Coll_Of&(l, -1)
-    Coll_Reserve h, Coll_Count(h) + 1
+    Coll_Reserve h, 0
     slot = Coll_NewItem&(item)
     Coll_PutAt h, Coll_Count(h), slot
     Coll_Count(h) = Coll_Count(h) + 1
@@ -340,16 +429,21 @@ END SUB
 
 ' Puts item before position index (0 = first; Count or more = at the end).
 SUB List_Insert (l AS List, index AS LONG, item AS STRING)
-    DIM h AS LONG, p AS LONG, i AS LONG, slot AS LONG
+    DIM h AS LONG, p AS LONG, slot AS LONG
     h = Coll_Of&(l, -1)
     p = index
     IF p < 0 THEN p = Coll_Count(h) + p
     IF p < 0 THEN p = 0
     IF p > Coll_Count(h) THEN p = Coll_Count(h)
-    Coll_Reserve h, Coll_Count(h) + 1
-    FOR i = Coll_Count(h) - 1 TO p STEP -1
-        Coll_PutAt h, i + 1, Coll_SlotAt&(h, i)
-    NEXT
+    'the shorter side makes room
+    IF p < Coll_Count(h) \ 2 OR (p = 0 AND Coll_Count(h) > 0) THEN
+        Coll_Reserve h, -1
+        Coll_Shift h, 0, p - 1, -1
+        Coll_Off(h) = Coll_Off(h) - 1
+    ELSE
+        Coll_Reserve h, 0
+        Coll_Shift h, p, Coll_Count(h) - 1, 1
+    END IF
     slot = Coll_NewItem&(item)
     Coll_PutAt h, p, slot
     Coll_Count(h) = Coll_Count(h) + 1
@@ -391,7 +485,7 @@ END SUB
 
 ' Removes the item at index and returns it (default: the last one).
 FUNCTION List_Pop$ (l AS List, OPTIONAL index AS LONG = -1)
-    DIM h AS LONG, p AS LONG, slot AS LONG, i AS LONG
+    DIM h AS LONG, p AS LONG, slot AS LONG, n AS LONG
     h = Coll_Of&(l, 0)
     IF h = 0 THEN EXIT FUNCTION
     p = Coll_Pos&(h, index)
@@ -400,10 +494,15 @@ FUNCTION List_Pop$ (l AS List, OPTIONAL index AS LONG = -1)
     List_Pop$ = Coll_Item(slot)
     IF Coll_Indexed(h) THEN Coll_IndexDrop h, slot
     Coll_DropItem slot
-    FOR i = p + 1 TO Coll_Count(h) - 1
-        Coll_PutAt h, i - 1, Coll_SlotAt&(h, i)
-    NEXT
-    Coll_Count(h) = Coll_Count(h) - 1
+    n = Coll_Count(h) - 1
+    'the shorter side closes the gap
+    IF p < n - p THEN
+        Coll_Shift h, 0, p - 1, 1
+        Coll_Off(h) = Coll_Off(h) + 1
+    ELSE
+        Coll_Shift h, p + 1, n, -1
+    END IF
+    Coll_Count(h) = n
 END FUNCTION
 
 ' Removes the item at index.
@@ -421,15 +520,34 @@ END SUB
 
 ' Position of the first item equal to item; -1 when there is none.
 FUNCTION List_IndexOf& (l AS List, item AS STRING)
-    DIM h AS LONG, i AS LONG
+    DIM h AS LONG, i AS LONG, n AS LONG, b AS LONG
     List_IndexOf& = -1
     h = Coll_Of&(l, 0)
     IF h = 0 THEN EXIT FUNCTION
-    IF Coll_Indexed(h) THEN List_IndexOf& = Coll_Find&(h, item): EXIT FUNCTION
-    FOR i = 0 TO Coll_Count(h) - 1
-        IF Coll_Item(Coll_SlotAt&(h, i)) = item THEN List_IndexOf& = i: EXIT FUNCTION
+    IF Coll_Indexed(h) THEN List_IndexOf& = Coll_FindFirst&(h, item): EXIT FUNCTION
+    n = Coll_Count(h)
+    b = Coll_Base(h) + Coll_Off(h)
+    FOR i = 0 TO n - 1
+        IF Coll_Item(Coll_Ord(b + i)) = item THEN EXIT FOR
     NEXT
+    IF i < n THEN List_IndexOf& = i
+    IF n >= 32 THEN Coll_CountScan h, i
 END FUNCTION
+
+' Counts the items a search of list h compared, and indexes the list once the
+' searches cost more than that. Long texts stay without an index: reading them
+' for it takes longer than comparing them.
+SUB Coll_CountScan (h AS LONG, compared AS LONG)
+    DIM i AS LONG, n AS LONG, total AS _INTEGER64
+    n = Coll_Count(h)
+    Coll_Scanned(h) = Coll_Scanned(h) + compared
+    IF Coll_Scanned(h) \ 8 < n THEN EXIT SUB
+    Coll_Scanned(h) = 0
+    FOR i = 0 TO n - 1
+        total = total + LEN(Coll_Item(Coll_SlotAt&(h, i)))
+    NEXT
+    IF total \ 64 <= n THEN Coll_MakeIndexed h
+END SUB
 
 ' -1 when an item equals item (Python "in").
 FUNCTION List_Has& (l AS List, item AS STRING)
@@ -438,12 +556,13 @@ END FUNCTION
 
 ' The items with sep between them (Python sep.join, JS join).
 FUNCTION List_Join$ (l AS List, OPTIONAL sep AS STRING = ", ")
-    DIM h AS LONG, i AS LONG, r AS STRING
+    DIM h AS LONG, i AS LONG, r AS STRING, b AS LONG
     h = Coll_Of&(l, 0)
     IF h = 0 THEN EXIT FUNCTION
+    b = Coll_Base(h) + Coll_Off(h)
     FOR i = 0 TO Coll_Count(h) - 1
         IF i THEN r = r + sep
-        r = r + Coll_Item(Coll_SlotAt&(h, i))
+        r = r + Coll_Item(Coll_Ord(b + i))
     NEXT
     List_Join$ = r
 END FUNCTION
@@ -467,30 +586,47 @@ END SUB
 
 ' Sorts the items by their bytes (descending when descending is set).
 SUB List_Sort (l AS List, OPTIONAL descending AS LONG = 0)
-    DIM h AS LONG, n AS LONG, gap AS LONG, i AS LONG, j AS LONG, t AS LONG
+    DIM h AS LONG, n AS LONG, w AS LONG, i AS LONG, j AS LONG, k AS LONG
+    DIM lo AS LONG, middle AS LONG, hi AS LONG, takeLeft AS LONG
     h = Coll_Of&(l, 0)
     IF h = 0 THEN EXIT SUB
     n = Coll_Count(h)
     IF n < 2 THEN EXIT SUB
-    REDIM order(0 TO n - 1) AS LONG
+    'merge sort: runs of w items, already in order, are merged in pairs
+    REDIM order(0 TO n - 1) AS LONG, merged(0 TO n - 1) AS LONG
     FOR i = 0 TO n - 1: order(i) = Coll_SlotAt&(h, i): NEXT
-    gap = n \ 2
-    DO WHILE gap > 0
-        FOR i = gap TO n - 1
-            t = order(i)
-            j = i
-            DO WHILE j >= gap
-                IF descending THEN
-                    IF Coll_Item(order(j - gap)) >= Coll_Item(t) THEN EXIT DO
+    w = 1
+    DO WHILE w < n
+        lo = 0
+        DO WHILE lo < n
+            middle = lo + w
+            IF middle > n THEN middle = n
+            hi = middle + w
+            IF hi > n THEN hi = n
+            i = lo
+            j = middle
+            FOR k = lo TO hi - 1
+                IF i >= middle THEN
+                    takeLeft = 0
+                ELSEIF j >= hi THEN
+                    takeLeft = -1
+                ELSEIF descending THEN
+                    takeLeft = (Coll_Item(order(i)) >= Coll_Item(order(j)))
                 ELSE
-                    IF Coll_Item(order(j - gap)) <= Coll_Item(t) THEN EXIT DO
+                    takeLeft = (Coll_Item(order(i)) <= Coll_Item(order(j)))
                 END IF
-                order(j) = order(j - gap)
-                j = j - gap
-            LOOP
-            order(j) = t
-        NEXT
-        gap = gap \ 2
+                IF takeLeft THEN
+                    merged(k) = order(i)
+                    i = i + 1
+                ELSE
+                    merged(k) = order(j)
+                    j = j + 1
+                END IF
+            NEXT
+            lo = hi
+        LOOP
+        FOR i = 0 TO n - 1: order(i) = merged(i): NEXT
+        w = w * 2
     LOOP
     FOR i = 0 TO n - 1: Coll_PutAt h, i, order(i): NEXT
 END SUB
@@ -522,6 +658,7 @@ SUB List_Clear (l AS List)
         Coll_DropItem slot
     NEXT
     Coll_Count(h) = 0
+    Coll_Off(h) = 0
 END SUB
 
 ' Gives the memory back; the variable, and every copy of it, is then an empty,
@@ -534,6 +671,7 @@ SUB List_Free (l AS List)
     Coll_DropBlock Coll_Base(h), Coll_Cap(h)
     Coll_Base(h) = 0
     Coll_Cap(h) = 0
+    Coll_Off(h) = 0
     Coll_Indexed(h) = 0
     Coll_Used(h) = 0
     Coll_Gen(h) = Coll_Gen(h) + 1

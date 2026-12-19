@@ -1,3 +1,19 @@
+FUNCTION UdtByName& (t$)
+    'the TYPE with the upper-case name t$ (MEM is _MEM after $NOPREFIX), 0 when there is none
+    DIM i AS LONG, u AS STRING
+    u = UdtPadded$(t$)
+    FOR i = 1 TO lasttype
+        IF udtxname(i) = u THEN UdtByName& = i: EXIT FUNCTION
+    NEXT
+    IF t$ = "MEM" AND qbnexprefix_set = 1 THEN u = "_MEM": UdtByName& = UdtByName&(u)
+END FUNCTION
+
+FUNCTION UdtPadded$ (t$)
+    'a name as udtxname() and udtename() hold it (STRING * 256): a comparison with it ends at
+    'the first other character, where RTRIM$ of the stored name reads all of it
+    IF LEN(t$) < 256 THEN UdtPadded$ = t$ + SPACE$(256 - LEN(t$)) ELSE UdtPadded$ = t$
+END FUNCTION
+
 SUB increaseUDTArrays
     x = UBOUND(udtxname)
     REDIM _PRESERVE udtxname(x + 1000) AS STRING * 256

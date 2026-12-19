@@ -557,7 +557,8 @@ pub enum Ins {
     /// ASC(s, i): error 5 when i < 1, -1 past the end
     AscAt { d: R, s: R, i: R },
     /// INSTR([start,] a, b); `start` NONE = from 1
-    Instr { d: R, start: R, a: R, b: R },
+    /// _INSTRREV([start,] a, b) with `rev`; `start` NONE = from the end
+    Instr { d: R, start: R, a: R, b: R, rev: bool },
     Left { d: R, s: R, n: R },
     Right { d: R, s: R, n: R },
     /// MID$(s, start[, n]); `n == NONE` = to the end
@@ -574,6 +575,8 @@ pub enum Ins {
     StE1 { a: R, i: R, s: R },
     LdE1S { d: R, a: R, i: R },
     StE1S { a: R, i: R, s: R },
+    /// a(i) = a(i) + s, in the element's own buffer; `s == NONE`: only checks the subscript
+    AppE1S { a: R, i: R, s: R },
     Bound { d: R, a: R, dim: R, upper: bool },
     Erase { a: R },
     /// COMMON / CHAIN of the variable or whole array at `Module::places[pl]`
@@ -1128,7 +1131,7 @@ impl Ins {
                 f(O::SK(s));
                 f(O::N(i))
             }
-            Instr { d, start, a, b } => {
+            Instr { d, start, a, b, .. } => {
                 f(O::N(d));
                 if start != NONE {
                     f(O::N(start));
@@ -1196,6 +1199,13 @@ impl Ins {
                 f(O::A(a));
                 f(O::N(i));
                 f(O::SK(s))
+            }
+            AppE1S { a, i, s } => {
+                f(O::A(a));
+                f(O::N(i));
+                if s != NONE {
+                    f(O::SK(s))
+                }
             }
             Bound { d, a, dim, .. } => {
                 f(O::N(d));
@@ -1341,6 +1351,7 @@ impl Ins {
             StE1 { .. } => "ste1".into(),
             LdE1S { .. } => "lde1.s".into(),
             StE1S { .. } => "ste1.s".into(),
+            AppE1S { .. } => "appe1.s".into(),
             Bound { upper, .. } => if upper { "ubound" } else { "lbound" }.into(),
             Restore { .. } => "restore".into(),
             ReadS { .. } => "read.s".into(),

@@ -51,7 +51,7 @@ Native executables:
   (Mach-O) are built and tested in CI only.
 
 Both kinds run at about the same speed. On Windows x64 a hello world of the
-default kind is about 4 MB (the whole runtime: graphics, sound, network, JIT,
+default kind is about 4.8 MB (the whole runtime: graphics, sound, network, JIT,
 packed compressed) and starts in under 0.1 s.
 
 ## DECLARE LIBRARY
@@ -225,6 +225,9 @@ the build with a compile error, as in QB64: its elements are not stored together
 Every other statement and function the compiler knows is compiled (checked by
 compiling a one-line program for each keyword; forms with optional arguments
 were not all tried).
+
+A program can have at most 510 `TYPE`s; one more stops the build with
+`Too many TYPEs (a program can have 510)`.
 
 Compiled, but different:
 
