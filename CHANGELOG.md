@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Main module code after a `SUB` compiles in a program with a `TYPE` written on one line (`TYPE P: x AS LONG: END TYPE`).
 - `z = 3: DEF FNd (x) = x * z`: a `DEF FN` after another statement of its line is compiled.
 - Native code: a variable set in every turn of a loop has the right value after an error in the loop is resumed; a `FUNCTION` that returns `_FLOAT` and a conversion of a floating-point number to `_UNSIGNED _INTEGER64` give the same result in a hot loop as before it.
+- A negative `SINGLE` or `DOUBLE` assigned to an `_UNSIGNED _INTEGER64` wraps, as an integer and a `_FLOAT` do: `-6` is `18446744073709551610`. It was 0.
 - `_NEWIMAGE(w, h, 0)` and `WIDTH` with more than 32,766 columns or rows stop with error 5. PRINT could write outside such a page.
 - Module `json`: `Json_Stringify$` writes a number with 17 digits where 16 are not enough (`0.30000000000000004` was written as `0.3`). Module `csv`: a cell that ends like a separator of several characters begins is quoted. Module `url`: `Url_ToPath$("file://localhost/C:/x")` is `C:/x`.
 - Module `http`: a `PUT` or `DELETE` that is redirected with 301 or 302 is repeated at the new address; it went on as `GET`.

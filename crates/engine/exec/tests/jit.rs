@@ -175,5 +175,5 @@ fn variable_set_every_turn_is_right_after_an_error() {
 
 #[test]
 fn float_conversions_the_vm_keeps_for_itself() {
-    assert_eq!(same("float_to_unsigned64_and_assert").out, "fails 500 \n 501  0 \n");
+    assert_eq!(same("float_to_unsigned64_and_assert").out, "fails 500 \n 501  18446744073709551610 \n");
 }

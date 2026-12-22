@@ -87,9 +87,11 @@ a language change, and why it is needed. Planned language features are listed in
 QBNex is primarily written in **QBNex BASIC** itself (self-hosting compiler). The codebase structure:
 
 - **`compiler/`**: Compiler source code (written in QBNex BASIC)
-  - `qbnex.bas`: Main compiler entry point
+  - `qbnex.bas`: Main compiler entry point: setup and the loop over the lines of a program
+  - `passes/`: What runs before, in and after that loop (reset, first pass, finish)
+  - `statements/`: One file per group of statements (`DIM`, control flow, jumps, `DECLARE LIBRARY`, ...), included in the loop
   - `global/`: Version, constants, and settings
-  - `subs_functions/`: Built-in functions and subroutines
+  - `subs_functions/`: Table of the built-in functions and subroutines, one file per subject
   - `utilities/`: Helper modules
 - **`crates/`**: Rust code (Cargo workspace)
   - `compiler/ir` (`qb-ir`): QIR types, parser, validator and builtin table; `compiler/syntax` (`qb-syntax`): lexer and keyword tables for the tools
@@ -260,7 +262,7 @@ END FUNCTION
 
 The runtime is a Cargo workspace under `crates/`. A new built-in needs:
 
-- its keyword in `compiler/subs_functions/subs_functions.bas` (syntax, argument types),
+- its keyword in the file of its subject in `compiler/subs_functions/` (syntax, argument types),
 - an entry in the QIR table (`crates/compiler/ir/src/builtins.rs`),
 - the emitter case in `compiler/utilities/ir_emit.bas` / `ir_stmt.bas` when it is not a plain call,
 - its implementation in `crates/engine/exec/src/rt/` (and the runtime crates),
@@ -492,6 +494,8 @@ QBNex/
 ├── compiler/                   # Compiler source code (QBNex BASIC)
 │   ├── qbnex.bas               # Main compiler
 │   ├── global/                 # Version, constants, settings
+│   ├── passes/                 # First pass, reset and finish of a pass
+│   ├── statements/             # Statements of the main pass, by group
 │   ├── stdlib/                 # Standard library modules
 │   ├── subs_functions/         # Built-in functions/subs
 │   └── utilities/              # Helper modules

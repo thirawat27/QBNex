@@ -152,7 +152,7 @@ pub(crate) fn cvt(to: Ty, from: Ty, v: &V, round: bool) -> V {
             return V::I(wrap(to, qb_runtime::round::qb_qbr_f64(f)));
         }
         let f = if round { f.round_ties_even() } else { f.trunc() };
-        let n = if to == Ty::U64 { f as u64 as i64 } else { f as i64 };
+        let n = if to == Ty::U64 { qb_runtime::round::bits64(f) } else { f as i64 };
         return V::I(wrap(to, n));
     }
     V::I(wrap(to, v.i()))

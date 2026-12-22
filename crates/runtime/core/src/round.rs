@@ -145,6 +145,14 @@ pub fn qb_qbr_f64(v: f64) -> i64 {
     qbr(f80_from_f64(v))
 }
 
+/// A whole `v` as 64 bits that hold a signed or an unsigned integer: from 2^63 on the
+/// unsigned one, below it the signed one, so -6 becomes the bits of 2^64 - 6 as it
+/// does for an integer (and for a `_FLOAT`, see `F80::to_u64_cast`).
+#[inline(always)]
+pub fn bits64(v: f64) -> i64 {
+    if v >= 9_223_372_036_854_775_808.0 { v as u64 as i64 } else { v as i64 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +263,16 @@ mod tests {
         assert_eq!(qbr(f80(f64::INFINITY)), INDEFINITE);
         assert_eq!(qbr(f80(f64::NAN)), INDEFINITE);
         assert_eq!(qbr(int80(false, i64::MAX as u64)), i64::MAX);
+    }
+
+    #[test]
+    fn bits64_wraps_negative_values() {
+        assert_eq!(bits64(-6.0) as u64, u64::MAX - 5);
+        assert_eq!(bits64(1.8e19) as u64, 18_000_000_000_000_000_000);
+        assert_eq!(bits64(2f64.powi(63)) as u64, 1 << 63);
+        assert_eq!(bits64(1e30) as u64, u64::MAX);
+        assert_eq!(bits64(-1e30), i64::MIN);
+        assert_eq!(bits64(f64::NAN), 0);
     }
 
     #[test]

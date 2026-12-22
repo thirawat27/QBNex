@@ -169,7 +169,7 @@ line 16
 load.u64 %91 $__UINTEGER64_V
 const.i32 %92 0
 cvt.u64.i32 %93 %92
-ne.u64 %94 %91 %93
+eq.u64 %94 %91 %93
 jz %94 ~I8.1
 line 16
 jmp ~F4.X

@@ -71,7 +71,7 @@ enum Outcome {
     Skip(String),
 }
 
-/// What qb-exec prints when SUB _GL cannot run (crates/engine/exec/src/vm.rs, gl_frame).
+/// What qb-exec prints when SUB _GL cannot run (crates/engine/exec/src/vm/events.rs, gl_frame).
 const NO_GL: &str = "SUB _GL is not run: no OpenGL context";
 /// `run_program` error prefix for a run that hit [`NO_GL`].
 const SKIP: &str = "\u{1}skip:";

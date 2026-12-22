@@ -1,5 +1,5 @@
 # Regenerates crates/compiler/syntax/src/builtins_data.rs from the compiler's
-# built-in registry (compiler/subs_functions/subs_functions.bas).
+# built-in registry (compiler/subs_functions/subs_functions.bas and the files it includes).
 # Run from the repository root:  pwsh crates/compiler/syntax/tools/gen-builtins.ps1
 $ErrorActionPreference = 'Stop'
 $src = 'compiler/subs_functions/subs_functions.bas'
@@ -13,7 +13,11 @@ function Flush {
         elseif (-not $script:entries[$key].syntax -and $script:cur.syntax) { $script:entries[$key] = $script:cur }
     }
 }
-foreach ($line in Get-Content $src) {
+# the table goes on in the files it includes, in their order
+$lines = foreach ($line in Get-Content $src) {
+    if ($line -match "^'\`$INCLUDE:'([^']+)'") { Get-Content (Join-Path (Split-Path $src) $matches[1]) } else { $line }
+}
+foreach ($line in $lines) {
     if ($line -match '^\s*clearid') { Flush; $cur = @{ name = $null; sub = 0; syntax = ''; must = '' }; continue }
     if ($null -eq $cur) { continue }
     if ($line -match 'id\.n\s*=\s*(qbnexprefix\$\s*\+\s*)?"([^"]+)"') {

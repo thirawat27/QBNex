@@ -13,7 +13,7 @@ PRINT "fails"; n&
 FOR i = 1 TO 500
     v = m
     s = s + d * i + i * 2 - d / 3
-    IF v <> 0 THEN EXIT FOR
+    IF v = 0 THEN EXIT FOR
 NEXT
 PRINT i; v
 END

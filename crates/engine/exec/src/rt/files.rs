@@ -88,7 +88,7 @@ pub(crate) fn exact_i64(text: &[u8]) -> Option<i64> {
 }
 
 /// 2^63: the first DOUBLE past the largest `_INTEGER64`.
-pub(crate) const I64_LIMIT: f64 = 9_223_372_036_854_775_808.0;
+const I64_LIMIT: f64 = 9_223_372_036_854_775_808.0;
 
 fn int_value(n: &fio::NumRepr) -> R<i64> {
     let d = &n.digit[..n.digits as usize];
@@ -105,7 +105,7 @@ fn int_value(n: &fio::NumRepr) -> R<i64> {
     if v < -I64_LIMIT || v >= (2.0 * I64_LIMIT) {
         return e(code::OVERFLOW);
     }
-    Ok(if v >= I64_LIMIT { v as u64 as i64 } else { v as i64 })
+    Ok(qb_runtime::round::bits64(v))
 }
 
 /// Handles `name` if it is a file builtin; `None` otherwise.

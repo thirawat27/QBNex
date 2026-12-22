@@ -2190,6 +2190,8 @@ QBNex/
 │   ├── qbnex.bas               # Main orchestrator entry point
 │   ├── global/                 # Version, constants, settings
 │   ├── includes/               # Shared include files
+│   ├── passes/                 # First pass, reset and finish of a pass
+│   ├── statements/             # Statements of the main pass, by group
 │   ├── stdlib/                 # Standard library modules, one file each (core, collections,
 │   │                           #   strings, json, url, path, csv, math, sys, result, regex,
 │   │                           #   hash, zip, http, ws, utf8, datetime, ext; qbnex.bas imports
@@ -2256,9 +2258,9 @@ QBNex/
 
 ### Adding New Features
 
-- **Built-in statements and functions**: `compiler/subs_functions/subs_functions.bas`, the QIR builtin table in `crates/compiler/ir/src/builtins.rs`, the implementation in `crates/engine/exec/src/rt/` and the runtime crates; the keyword list for the tools in `crates/compiler/syntax`
-- **Compiler core**: `compiler/qbnex.bas` and `compiler/utilities/` (QIR format: `docs/dev/qir.md`)
-- **VM / JIT**: `crates/engine/exec/src/vm.rs`, native code in `crates/engine/jit`
+- **Built-in statements and functions**: `compiler/subs_functions/` (one file per subject), the QIR builtin table in `crates/compiler/ir/src/builtins.rs`, the implementation in `crates/engine/exec/src/rt/` and the runtime crates; the keyword list for the tools in `crates/compiler/syntax`
+- **Compiler core**: `compiler/qbnex.bas`, `compiler/passes/`, `compiler/statements/` and `compiler/utilities/` (QIR format: `docs/dev/qir.md`)
+- **VM / JIT**: `crates/engine/exec/src/vm.rs` and `vm/`, native code in `crates/engine/jit`
 - **Runtime**: `crates/runtime/core`, `crates/runtime/audio`, `crates/runtime/gpu`, `crates/runtime/ext`
 - **Editor tools**: `crates/tools/fmt`, `crates/tools/lsp`, `crates/tools/dap`, and `packaging/vscode`
 - **Behaviour changes**: a conformance case in `tests/conformance/cases`; an intentional difference from QB64 gets an entry in `docs/dev/deviations.md`; user-visible changes go into `docs/manual` (en and th) and [CHANGELOG.md](CHANGELOG.md)

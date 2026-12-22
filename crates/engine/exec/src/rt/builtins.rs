@@ -1476,10 +1476,7 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
                 return ok(V::X(qb_runtime::val::val(&item).map_or(qb_float80::F80::from_f64(0.0), qb_float80::F80::from_bytes)));
             }
             if name == "INPUTITEM.i" {
-                let v = super::files::exact_i64(&item).unwrap_or_else(|| {
-                    let f = val(&item).round_ties_even();
-                    if f >= super::files::I64_LIMIT { f as u64 as i64 } else { f as i64 }
-                });
+                let v = super::files::exact_i64(&item).unwrap_or_else(|| qb_runtime::round::bits64(val(&item).round_ties_even()));
                 return ok(V::I(v));
             }
             return ok(V::F(val(&item)));
