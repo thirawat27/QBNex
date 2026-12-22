@@ -8,16 +8,10 @@ use qb_gpu::three::Camera;
 use qb_gpu::wgpu;
 use qb_gpu::{Gpu, Target};
 
-const N: u32 = 32;
+mod common;
+use common::gpu;
 
-fn gpu() -> Option<Gpu> {
-    let g = Gpu::headless();
-    match &g {
-        Some(g) => eprintln!("qb-gpu adapter: {}", g.adapter_name()),
-        None => eprintln!("skipped: no GPU adapter"),
-    }
-    g
-}
+const N: u32 = 32;
 
 fn render(g: &Gpu, cam: &Camera, lighting: &Lighting, inst: &[Instance]) -> Vec<u8> {
     let mut t = Target::offscreen(g, N, N);

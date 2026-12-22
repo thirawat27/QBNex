@@ -57,6 +57,7 @@ Golden files depend on these.
 
 | Change | Why |
 | --- | --- |
+| A floating-point value assigned to an `_UNSIGNED _INTEGER64` is rounded to the nearest whole number, from `SINGLE`, `DOUBLE` and `_FLOAT` alike; the legacy build truncated a `_FLOAT` with a C cast (`numeric/float_rounds_to_unsigned64`). | Same rule as every other integer type. |
 | Synth voices are mixed into the output and drain, so `PLAY(n)` counts down. In `MF` mode (the default) `SOUND`/`PLAY` wait until their notes have played, as in QBasic; after `MB` they wait only while more than 10 s per voice is queued. Without an output device a silent device keeps real time; `QB_AUDIO_DEVICE=none` starts no engine, so nothing waits (conformance goldens are unchanged). | Legacy output was silence and never blocked. |
 | When a chord (`,`) is followed by a longer note or pause, the grown part of the PLAY buffer is silence; legacy left it uninitialised (`realloc`). The legacy `memset` that zeroes part of the chord is kept. | Defined output instead of heap garbage. |
 | Noise waveforms use the legacy Windows `rand()` LCG (seed 1) on every platform and no longer share the system runtime's `rand()` state. | Identical noise on all platforms; matches the legacy Windows build exactly. |

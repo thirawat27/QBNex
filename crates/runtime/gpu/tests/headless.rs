@@ -6,14 +6,8 @@ use qb_gpu::blit::{fit_rect, Blitter, Fit};
 use qb_gpu::three::{quad, Camera, Draw, Renderer3d, Texture};
 use qb_gpu::{Gpu, Target};
 
-fn gpu() -> Option<Gpu> {
-    let g = Gpu::headless();
-    match &g {
-        Some(g) => eprintln!("qb-gpu adapter: {}", g.adapter_name()),
-        None => eprintln!("skipped: no GPU adapter"),
-    }
-    g
-}
+mod common;
+use common::gpu;
 
 fn px(rgba: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * w + x) * 4) as usize;
@@ -190,7 +184,7 @@ fn device_errors_set_a_flag_instead_of_panicking() {
     });
     assert!(g.failed());
     // another device is not affected
-    let Some(h) = gpu() else { return };
+    let Some(h) = Gpu::headless() else { return };
     assert!(!h.failed());
 }
 

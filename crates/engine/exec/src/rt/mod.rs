@@ -130,7 +130,7 @@ pub(crate) fn cvt(to: Ty, from: Ty, v: &V, round: bool) -> V {
             return V::F(if to == Ty::F32 { f64::from(x.to_f32()) } else { x.to_f64() });
         }
         if to == Ty::U64 {
-            return V::I(x.to_u64_cast() as i64);
+            return V::I(x.to_u64(if round { Round::Nearest } else { Round::Zero }) as i64);
         }
         let n = if round { qb_float80::qb::qbr(x) } else { x.to_i64(Round::Zero) };
         return V::I(wrap(to, n));

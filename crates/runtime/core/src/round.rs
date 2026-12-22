@@ -147,7 +147,7 @@ pub fn qb_qbr_f64(v: f64) -> i64 {
 
 /// A whole `v` as 64 bits that hold a signed or an unsigned integer: from 2^63 on the
 /// unsigned one, below it the signed one, so -6 becomes the bits of 2^64 - 6 as it
-/// does for an integer (and for a `_FLOAT`, see `F80::to_u64_cast`).
+/// does for an integer (and for a `_FLOAT`, see `F80::to_u64`).
 #[inline(always)]
 pub fn bits64(v: f64) -> i64 {
     if v >= 9_223_372_036_854_775_808.0 { v as u64 as i64 } else { v as i64 }

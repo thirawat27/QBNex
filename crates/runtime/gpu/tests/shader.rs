@@ -6,7 +6,10 @@ use std::sync::Arc;
 use qb_gpu::glam::Vec3;
 use qb_gpu::scene::{transform, Instance, Lighting, Material, Model, SceneRenderer, Shader};
 use qb_gpu::three::Camera;
-use qb_gpu::{wgpu, Gpu, Target};
+use qb_gpu::{wgpu, Target};
+
+mod common;
+use common::gpu;
 
 const N: u32 = 32;
 
@@ -30,15 +33,6 @@ fn errors_point_at_the_users_line() {
     // wrong signature: reported without a user line, with a hint
     let e = Shader::compile("fn shade(i: ShadeIn) -> vec3<f32> { return i.light; }").unwrap_err();
     assert!(e.message.contains("check that shade"), "{e}");
-}
-
-fn gpu() -> Option<Gpu> {
-    let g = Gpu::headless();
-    match &g {
-        Some(g) => eprintln!("qb-gpu adapter: {}", g.adapter_name()),
-        None => eprintln!("skipped: no GPU adapter"),
-    }
-    g
 }
 
 fn px(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {

@@ -516,6 +516,7 @@ mod tests {
     /// The queue (and the GPU state) is global: one test draws in sequence.
     #[test]
     fn queued_triangles_match_the_software_renderer() {
+        let _one = crate::scene3d::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let (w, h) = (64usize, 48usize);
         let red = [0xFFFF_0000u32; 4];
         let blue = [0xFF00_00FFu32; 4];

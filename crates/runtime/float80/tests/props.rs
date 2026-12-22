@@ -33,7 +33,7 @@ proptest! {
     #[test]
     fn integers_round_trip(v in any::<i64>()) {
         prop_assert_eq!(F80::from_i64(v).to_i64(Round::Nearest), v);
-        prop_assert_eq!(F80::from_u64(v as u64).to_u64_cast(), v as u64);
+        prop_assert_eq!(F80::from_u64(v as u64).to_u64(Round::Zero), v as u64);
     }
 
     #[test]
@@ -108,7 +108,7 @@ proptest! {
     #[test]
     fn no_operation_panics(a in any_f80(), b in any_f80(), p in 0usize..40) {
         let _ = (a + b, a - b, a * b, a / b, a.sqrt(), a.scale(b), a.compare(b));
-        let _ = (a.to_f64(), a.to_f32(), a.to_i16(Round::Zero), a.to_i32(Round::Up), a.to_u64_cast());
+        let _ = (a.to_f64(), a.to_f32(), a.to_i16(Round::Zero), a.to_i32(Round::Up), a.to_u64(Round::Nearest));
         let _ = (libm::expl(a), libm::powl(a, b), libm::log2l(a), libm::exp2l(a), libm::ldexpl(a, p as i32 - 20));
         let _ = (dec::format_e(a, p), dec::format_g(a, p));
         let _ = qb_float80::qb::pow2(a, b);

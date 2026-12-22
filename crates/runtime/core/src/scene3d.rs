@@ -770,11 +770,12 @@ mod gpu {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    /// The 3D state is global: tests take this lock and start from a reset.
-    static SERIAL: Mutex<()> = Mutex::new(());
+    /// The 3D state is global: tests take this lock and start from a reset. The other tests
+    /// that use a GPU device take it too (see `gpu_tests::Held`).
+    pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
 
     fn fresh() -> std::sync::MutexGuard<'static, ()> {
         let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

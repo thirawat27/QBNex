@@ -11,20 +11,43 @@
 //! Every test passes with a note when the machine has no GPU adapter at all.
 //! No windows are opened.
 
+use std::sync::MutexGuard;
+
 use qb_gpu::blit::Blitter;
 use qb_gpu::maptri::{Cull, DepthBuffer, DepthMode, MapTriangle3d, Smooth, SourceImage, Tri3d};
 use qb_gpu::wgpu;
 use qb_gpu::{Gpu, Target};
 use crate::gpu_present::draw_layout;
 use crate::raster::{self, Source, Target as SwTarget};
+use crate::scene3d::tests::SERIAL;
 
-fn gpu() -> Option<Gpu> {
-    let g = Gpu::headless();
-    match &g {
-        Some(g) => eprintln!("qb-gpu adapter: {}", g.adapter_name()),
-        None => eprintln!("skipped: no GPU adapter"),
+/// A device of the test's own. Tests hold one at a time: Direct3D 12 gives every device of a
+/// process the same one underneath, and the software adapter (`d3d10warp.dll`) and the debug
+/// layer crash when several threads draw on, make and drop devices together.
+struct Held {
+    gpu: Gpu,
+    _one: MutexGuard<'static, ()>,
+}
+
+impl std::ops::Deref for Held {
+    type Target = Gpu;
+    fn deref(&self) -> &Gpu {
+        &self.gpu
     }
-    g
+}
+
+fn gpu() -> Option<Held> {
+    let one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    match Gpu::headless() {
+        Some(gpu) => {
+            eprintln!("qb-gpu adapter: {}", gpu.adapter_name());
+            Some(Held { gpu, _one: one })
+        }
+        None => {
+            eprintln!("skipped: no GPU adapter");
+            None
+        }
+    }
 }
 
 fn pattern(w: usize, h: usize) -> Vec<u32> {

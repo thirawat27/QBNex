@@ -22,7 +22,7 @@ legacy build (FPU control word `0x037F`).
 | `FIX(x##)`, `INT(x##)` | `qb::fix_float`, `qb::int_float` | `ceill`/`floorl` |
 | `SIN/COS/TAN/ATN/LOG/SQR(x##)` | the `DOUBLE` functions on `x.to_f64()` (like legacy) | generated code called the double `sin`, `func_log`, `func_sqr` |
 | `CINT`/`CLNG`/assignment to integers | `qb::qbr(x) -> i64` | `qbr` |
-| truncating casts to integer types | `x.to_i16/to_i32/to_i64(Round::Zero)`, `x.to_u64_cast()` | `fisttp` |
+| truncating casts to integer types | `x.to_i16/to_i32/to_i64(Round::Zero)`, `x.to_u64(Round::Zero)` | `fisttp` |
 | widen/narrow | `F80::from_i64/from_u64/from_f32/from_f64`, `x.to_f32()/to_f64()` | `fild`, `fld`, `fst` |
 | `VAL` | qb-runtime `val::val` (uses `dec::decimal_to_f80`) | `func_val` |
 | `STR$`/`PRINT` of `_FLOAT` | qb-runtime `numfmt::str_f80` (formats the value as `DOUBLE`) | `qbs_str` |

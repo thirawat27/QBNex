@@ -125,13 +125,14 @@ impl W {
         }
     }
     /// A `_FLOAT` value as an integer of this width: QB rounding (toward zero when
-    /// `trunc`), wrapped; `_UNSIGNED _INTEGER64` takes the unsigned cast. The VM and
-    /// native code convert through this one function so they cannot disagree.
+    /// `trunc`), wrapped. The VM and native code convert through this one function so
+    /// they cannot disagree.
     pub fn of_f80(self, x: qb_float80::F80, trunc: bool) -> i64 {
+        use qb_float80::Round;
         let n = if self == W::U64 {
-            x.to_u64_cast() as i64
+            x.to_u64(if trunc { Round::Zero } else { Round::Nearest }) as i64
         } else if trunc {
-            x.to_i64(qb_float80::Round::Zero)
+            x.to_i64(Round::Zero)
         } else {
             qb_float80::qb::qbr(x)
         };
@@ -595,7 +596,7 @@ pub enum Ins {
     XFromF { d: R, s: R },
     /// F80 -> f64 register (`f32` = round to SINGLE)
     XToF { d: R, s: R, f32: bool },
-    /// F80 -> integer: qbr (or truncation), wrapped to `w`; U64 = truncating cast
+    /// F80 -> integer: qbr (or truncation), wrapped to `w`
     XToI { d: R, s: R, w: W, trunc: bool },
     // ---- memory (QIR programs with TYPE / STRING * n / pointers); `p`, `a` = pointer registers
     /// d = new storage for `Module::mvars[v]`, freed when the frame returns

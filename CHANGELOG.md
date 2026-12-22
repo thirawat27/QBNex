@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A `_FLOAT` assigned to an `_UNSIGNED _INTEGER64` rounds to the nearest whole number, as a `DOUBLE` does and as every other integer type does: `5.5` is `6`. It was `5`.
+
 ## [2.6.1] - 2026-12-22
 
 ### Added

@@ -126,15 +126,15 @@ impl F80 {
         }
     }
 
-    /// The truncating cast to unsigned 64-bit as the legacy build computed it:
-    /// values below 2^63 (and NaN) go through `fisttp qword`, others through
-    /// `fisttp(x - 2^63) ^ 2^63`.
+    /// To unsigned 64-bit with rounding `mode` (`Zero` = the truncating cast), as the
+    /// legacy build computed the cast: values below 2^63 (and NaN) go through
+    /// `fisttp qword`, others through `fisttp(x - 2^63) ^ 2^63`.
     #[must_use]
-    pub fn to_u64_cast(self) -> u64 {
+    pub fn to_u64(self, mode: Round) -> u64 {
         let two63 = F80::from_parts(false, 0x3FFF + 63, INT_BIT);
         match self.compare(two63) {
-            Some(core::cmp::Ordering::Less) | None => self.to_i64(Round::Zero) as u64,
-            _ => ((self - two63).to_i64(Round::Zero) as u64) ^ (1 << 63),
+            Some(core::cmp::Ordering::Less) | None => self.to_i64(mode) as u64,
+            _ => ((self - two63).to_i64(mode) as u64) ^ (1 << 63),
         }
     }
 }
@@ -219,7 +219,7 @@ mod tests {
         for v in [0i64, 1, -1, 12345, i64::MAX, i64::MIN, i32::MIN as i64] {
             assert_eq!(F80::from_i64(v).to_i64(Round::Nearest), v);
         }
-        assert_eq!(F80::from_u64(u64::MAX).to_u64_cast(), u64::MAX);
+        assert_eq!(F80::from_u64(u64::MAX).to_u64(Round::Zero), u64::MAX);
         assert_eq!(F80::from_u64(u64::MAX).mant, u64::MAX);
         assert_eq!(F80::from_i64(1), F80::ONE);
     }
@@ -233,8 +233,12 @@ mod tests {
         assert_eq!(F80::from_f64(32767.6).to_i16(Round::Nearest), i16::MIN);
         assert_eq!(F80::from_f64(-32768.4).to_i16(Round::Nearest), -32768);
         assert_eq!(F80::NAN.to_i64(Round::Zero), i64::MIN);
-        assert_eq!(F80::from_f64(-1.0).to_u64_cast(), u64::MAX);
-        assert_eq!(F80::from_f64(1e30).to_u64_cast(), 0);
+        assert_eq!(F80::from_f64(-1.0).to_u64(Round::Zero), u64::MAX);
+        assert_eq!(F80::from_f64(1e30).to_u64(Round::Zero), 0);
+        assert_eq!((F80::from_f64(5.5).to_u64(Round::Zero), F80::from_f64(5.5).to_u64(Round::Nearest)), (5, 6));
+        // rounds up to 2^63, the first value past the signed range
+        let below = F80::from_u64(1 << 63) - F80::from_f64(0.5);
+        assert_eq!((below.to_u64(Round::Zero), below.to_u64(Round::Nearest)), ((1 << 63) - 1, 1 << 63));
     }
 
     #[test]
