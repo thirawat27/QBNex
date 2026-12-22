@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.2] - 2026-12-22
+
 ### Fixed
 
 - A `_FLOAT` assigned to an `_UNSIGNED _INTEGER64` rounds to the nearest whole number, as a `DOUBLE` does and as every other integer type does: `5.5` is `6`. It was `5`.
@@ -969,7 +971,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.6.1...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.6.2...HEAD
+[2.6.2]: https://github.com/thirawat27/QBNex/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/thirawat27/QBNex/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/thirawat27/QBNex/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/thirawat27/QBNex/compare/v2.4.1...v2.5.0
