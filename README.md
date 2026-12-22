@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/QBNex.png" alt="QBNex Logo" width="256" height="256">
+  <img src="assets/icons/linux/QBNex.png" alt="QBNex Logo" width="256" height="256">
   
   # QBNex
   
@@ -385,8 +385,10 @@ qb hello.bas
 ```
 
 The compiler can be run as either `qb` or `qbnex`. Without `-o` the executable goes next to
-the source file; use `-o` to put it somewhere else. `qb run hello.bas` compiles and then runs
-the program in one step.
+the source file; use `-o` to put it somewhere else.
+
+`qb run hello.bas` compiles and runs the program in one step. The programs in `examples` are
+there to try too: `qb run examples/showcase/life.bas`.
 
 **3. Run the executable:**
 ```bash
@@ -426,10 +428,13 @@ qb --help
 ```bash
 qb <source.bas> [switches]
 qb run <source.bas> [switches] [-- program arguments]
+qb web <source.bas> [options]
+qb update
 qb fmt|lsp|dap [tool options]
 ```
 
 Exit code 0 means the program compiled (with `run` or `--run`, the exit code is the program's).
+`qb web` packs a program to run in a browser and `qb update` installs the newest release.
 `qb fmt`, `qb lsp` and `qb dap` start the formatter, the language server and the debug adapter.
 One-letter switches can be run together (`-wq` is `-w -q`). A mistyped switch or file name gets
 a "Did you mean" with the closest one, and a build shows an Options line with the switches it
@@ -2161,7 +2166,7 @@ The tables below list the classic QBasic statements and functions by category; Q
 The compiler is BASIC and compiles itself:
 
 1. **Bootstrap**: `bootstrap/qbnex.qir` (the compiler, already translated to QIR) is packed into the runner `qb-exec`, giving the stage-0 compiler `qb-stage0`
-2. **Self-hosting**: stage 0 compiles `compiler/qbnex.bas` and its modules into `qb` / `qb.exe`; `scripts/selfhost_fixpoint.*` checks that the next generations produce the same QIR and that it equals `bootstrap/qbnex.qir` (the Windows build of the compiler, so only Windows compares against it; elsewhere set `QBNEX_FIXPOINT_BOOTSTRAP=0`)
+2. **Self-hosting**: stage 0 compiles `compiler/qbnex.bas` and its modules into `qb` / `qb.exe`; `scripts/selfhost_fixpoint.*` checks that the next generations produce the same QIR and that it equals `bootstrap/qbnex.qir` (the Windows build of the compiler, so only Windows compares against it)
 3. **Code generation**: the compiler translates BASIC into QIR
 4. **Packaging**: the output is the runner with the program's QIR appended
 5. **Runtime**: `qb-exec` runs the QIR with the Rust runtime crates

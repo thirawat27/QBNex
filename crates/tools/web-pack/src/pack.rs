@@ -120,7 +120,19 @@ pub fn run(o: &Options, search: &Search) -> Result<Output, String> {
 
     let single = o.single_file || o.output.as_deref().is_some_and(has_html_ext);
     let title = o.title.clone().unwrap_or_else(|| stem.clone());
-    let (files, mut warnings) = bundle::collect(&o.data, &src_dir)?;
+    let web_dir = src_dir.join(format!("{stem}_web"));
+    let output = match &o.output {
+        Some(p) if single && !has_html_ext(p) => p.join(format!("{stem}.html")),
+        Some(p) => p.clone(),
+        None if single => src_dir.join(format!("{stem}.html")),
+        None => web_dir.clone(),
+    };
+    let output = std::path::absolute(&output).map_err(|e| format!("{}: {e}", output.display()))?;
+    let mut outputs = vec![output.clone()];
+    if web_dir.join("qbnex.json").is_file() {
+        outputs.push(web_dir);
+    }
+    let (files, mut warnings) = bundle::collect(&o.data, &src_dir, &outputs)?;
 
     let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
     if let Ok(text) = fs::read(&source) {
@@ -143,12 +155,7 @@ pub fn run(o: &Options, search: &Search) -> Result<Output, String> {
     };
 
     if single {
-        let file = match &o.output {
-            Some(p) if has_html_ext(p) => p.clone(),
-            Some(dir) => dir.join(format!("{stem}.html")),
-            None => src_dir.join(format!("{stem}.html")),
-        };
-        let file = std::path::absolute(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let file = output;
         let json = bundle::manifest_inline(&manifest, &qir)?;
         let url = html::data_url("application/json", json.to_string().as_bytes());
         let page = html::render_template(&template, &title, &url);
@@ -169,10 +176,7 @@ pub fn run(o: &Options, search: &Search) -> Result<Output, String> {
         });
     }
 
-    let out = match &o.output {
-        Some(p) => std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()))?,
-        None => src_dir.join(format!("{stem}_web")),
-    };
+    let out = output;
     prepare_folder(&out)?;
     let json = bundle::manifest_folder(&manifest);
     let json = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())? + "\n";

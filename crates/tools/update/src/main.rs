@@ -106,15 +106,15 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
-    let args = match parse(std::env::args().skip(1)) {
+    let args = match qb_paint::args().and_then(parse) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("{}\n\n{USAGE}", qb_paint::error_line("qb update", e));
+            qb_paint::errln!("{}\n\n{USAGE}", qb_paint::error_line("qb update", e));
             return ExitCode::from(2);
         }
     };
     if args.help {
-        print!("{}", qb_paint::help(USAGE));
+        qb_paint::out!("{}", qb_paint::help(USAGE));
         return ExitCode::SUCCESS;
     }
     if let Some(job) = &args.finish {
@@ -128,7 +128,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("{}", qb_paint::error_line("qb update", format!("cannot find this program: {e}")));
+            qb_paint::errln!("{}", qb_paint::error_line("qb update", format!("cannot find this program: {e}")));
             return ExitCode::FAILURE;
         }
     };
@@ -139,7 +139,7 @@ fn main() -> ExitCode {
     match run(&args, &place) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            eprintln!("{}", qb_paint::error_line("qb update", e));
+            qb_paint::errln!("{}", qb_paint::error_line("qb update", e));
             ExitCode::FAILURE
         }
     }
@@ -234,14 +234,14 @@ fn run(args: &Args, place: &Place) -> Result<u8, String> {
 
     use qb_paint::{GOOD, LABEL, LINK, NOTE, WARN, c};
     let newer = rel.version > installed;
-    println!("{}{}", c(LABEL, "Installed: "), c(GOOD, format!("v{installed}")));
-    println!(
+    qb_paint::outln!("{}{}", c(LABEL, "Installed: "), c(GOOD, format!("v{installed}")));
+    qb_paint::outln!(
         "{}{}{}",
         c(LABEL, "Newest:    "),
         c(if newer { WARN } else { GOOD }, format!("v{}", rel.version)),
         if args.version.is_some() { c(NOTE, " (the one asked for)") } else { String::new() }
     );
-    println!("{}{}", c(LABEL, "Release:   "), c(LINK, &rel.page));
+    qb_paint::outln!("{}{}", c(LABEL, "Release:   "), c(LINK, &rel.page));
 
     // a plain check also feeds the daily notice
     if args.version.is_none() && !args.pre {
@@ -255,25 +255,25 @@ fn run(args: &Args, place: &Place) -> Result<u8, String> {
 
     if args.check {
         if newer {
-            println!("{} {}", c(WARN, "A newer version is available. Run:"), c(LABEL, "qb update"));
+            qb_paint::outln!("{} {}", c(WARN, "A newer version is available. Run:"), c(LABEL, "qb update"));
         } else {
-            println!("{}", c(GOOD, "QBNex is up to date."));
+            qb_paint::outln!("{}", c(GOOD, "QBNex is up to date."));
         }
         return Ok(if newer { UPDATE_AVAILABLE } else { 0 });
     }
     if args.version.is_none() && !newer {
-        println!("{}", c(GOOD, "QBNex is up to date."));
+        qb_paint::outln!("{}", c(GOOD, "QBNex is up to date."));
         return Ok(0);
     }
     if args.version.is_some() && rel.version == installed {
-        println!("{}", c(GOOD, "That version is installed already."));
+        qb_paint::outln!("{}", c(GOOD, "That version is installed already."));
         return Ok(0);
     }
     match &place.kind {
         Kind::Package(cmd) => {
-            println!("\nThis copy of QBNex belongs to a package manager, which updates it with:\n\n    {}\n", c(LABEL, cmd));
+            qb_paint::outln!("\nThis copy of QBNex belongs to a package manager, which updates it with:\n\n    {}\n", c(LABEL, cmd));
             if !confirm(args, &format!("Run {cmd} now?"))? {
-                println!("Not updated.");
+                qb_paint::outln!("Not updated.");
                 return Ok(0);
             }
             package_update(cmd, place)
@@ -302,9 +302,9 @@ fn install(args: &Args, place: &Place, installed: &Version, rel: &Found) -> Resu
     let expected = expected_sum(rel, &asset.name)?;
 
     let verb = if rel.version < *installed { "Replace" } else { "Update" };
-    println!();
+    qb_paint::outln!();
     if !confirm(args, &format!("{verb} QBNex {installed} with {} in {} (download {})?", rel.version, place.root.display(), mib(asset.size)))? {
-        println!("Not installed.");
+        qb_paint::outln!("Not installed.");
         return Ok(());
     }
 
@@ -316,9 +316,9 @@ fn install(args: &Args, place: &Place, installed: &Version, rel: &Found) -> Resu
     }
     let log = result?;
     use qb_paint::{GOOD, LABEL, LINK, c};
-    println!("{}", c(GOOD, format!("QBNex v{} is being installed in the background; this window can be closed.", rel.version)));
-    println!("What the installer says is written to {}", c(LINK, log.display()));
-    println!("Check the result with: {}", c(LABEL, "qb --version"));
+    qb_paint::outln!("{}", c(GOOD, format!("QBNex v{} is being installed in the background; this window can be closed.", rel.version)));
+    qb_paint::outln!("What the installer says is written to {}", c(LINK, log.display()));
+    qb_paint::outln!("Check the result with: {}", c(LABEL, "qb --version"));
     Ok(())
 }
 
@@ -341,9 +341,9 @@ fn expected_sum(rel: &Found, name: &str) -> Result<String, String> {
     };
     let (mut sums, signed) = qb_net::release::checked_sums(&rel.version, &rel.tag, sums_name, &sums, signature.as_deref())?;
     if signed {
-        println!("{}", qb_paint::c(qb_paint::GOOD, format!("{sums_name} is signed by the QBNex release key")));
+        qb_paint::outln!("{}", qb_paint::c(qb_paint::GOOD, format!("{sums_name} is signed by the QBNex release key")));
     } else {
-        println!("{}", qb_paint::c(qb_paint::WARN, format!("Note: {}", qb_net::sign::unsigned_note(&rel.version))));
+        qb_paint::outln!("{}", qb_paint::c(qb_paint::WARN, format!("Note: {}", qb_net::sign::unsigned_note(&rel.version))));
     }
     sums.remove(name).ok_or(format!("{sums_name} has no checksum for {name}; not installing a file that cannot be verified"))
 }
@@ -390,7 +390,7 @@ fn package_update(cmd: &str, place: &Place) -> Result<u8, String> {
             .creation_flags(CREATE_NEW_CONSOLE)
             .spawn()
             .map_err(|e| format!("cannot start {cmd}: {e}"))?;
-        println!("{cmd} runs in a new window once qb has exited.");
+        qb_paint::outln!("{cmd} runs in a new window once qb has exited.");
         Ok(0)
     }
     #[cfg(not(windows))]
@@ -408,7 +408,7 @@ fn package_update(cmd: &str, place: &Place) -> Result<u8, String> {
 fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, rel: &Found) -> Result<(), String> {
     let name = release::appimage_name(&rel.version);
     if image.as_os_str().is_empty() || !image.is_file() {
-        println!("\nThis copy of QBNex comes from an AppImage whose file is not known here. Download\n{name} from {}\nand use it in place of the old one.", rel.page);
+        qb_paint::outln!("\nThis copy of QBNex comes from an AppImage whose file is not known here. Download\n{name} from {}\nand use it in place of the old one.", rel.page);
         return Ok(());
     }
     if std::env::consts::ARCH != "x86_64" {
@@ -417,9 +417,9 @@ fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, re
     let asset = rel.asset(&name).ok_or(format!("release {} has no {name}; see {}", rel.tag, rel.page))?;
     let expected = expected_sum(rel, &name)?;
     let verb = if rel.version < *installed { "Replace" } else { "Update" };
-    println!();
+    qb_paint::outln!();
     if !confirm(args, &format!("{verb} {} with {name} (download {})?", image.display(), mib(asset.size)))? {
-        println!("Not updated.");
+        qb_paint::outln!("Not updated.");
         return Ok(());
     }
     let part = image.with_file_name(format!(".{name}.part"));
@@ -433,7 +433,7 @@ fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, re
         if got != expected {
             return Err(format!("the download does not match {}: expected {expected}, got {got}. Nothing was changed.", release::SUMS_ASSET));
         }
-        println!("{}", qb_paint::c(qb_paint::GOOD, format!("SHA-256 matches {}", release::SUMS_ASSET)));
+        qb_paint::outln!("{}", qb_paint::c(qb_paint::GOOD, format!("SHA-256 matches {}", release::SUMS_ASSET)));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -445,7 +445,7 @@ fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, re
         let _ = std::fs::remove_file(&part);
     }
     result?;
-    println!("{}", qb_paint::c(qb_paint::GOOD, format!("{} is now QBNex v{}; it is used from the next start.", image.display(), rel.version)));
+    qb_paint::outln!("{}", qb_paint::c(qb_paint::GOOD, format!("{} is now QBNex v{}; it is used from the next start.", image.display(), rel.version)));
     Ok(())
 }
 
@@ -468,7 +468,7 @@ fn download_and_start(asset: &release::Asset, expected: &str, place: &Place, wor
             release::SUMS_ASSET
         ));
     }
-    println!("{}", qb_paint::c(qb_paint::GOOD, format!("SHA-256 matches {}", release::SUMS_ASSET)));
+    qb_paint::outln!("{}", qb_paint::c(qb_paint::GOOD, format!("SHA-256 matches {}", release::SUMS_ASSET)));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -78,6 +78,35 @@ fn program(e: &Env) -> PathBuf {
     p
 }
 
+/// `--data .` names the folder the output goes to: a second run must not take the first
+/// one's output for data.
+#[test]
+fn a_second_run_does_not_pack_the_first_output() {
+    let e = env();
+    let dir = e.root.join("proj");
+    fs::create_dir_all(&dir).unwrap();
+    let prog = dir.join("game.bas");
+    fs::write(&prog, "CLS\n").unwrap();
+    fs::write(dir.join("a.dat"), "x").unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec![prog.to_str().unwrap(), "-d", dir.to_str().unwrap()];
+        args.extend(extra);
+        let o = pack(&e, &args);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+    };
+    let files = || fs::read_to_string(dir.join("game_web/qbnex.json")).unwrap();
+    run(&[]);
+    let first = files();
+    run(&[]);
+    assert_eq!(files(), first);
+    // one page, twice: the same size, without the folder made before
+    run(&["-s"]);
+    let page = fs::read(dir.join("game.html")).unwrap();
+    assert!(page.len() < 20_000, "{}", page.len());
+    run(&["-s"]);
+    assert_eq!(fs::read(dir.join("game.html")).unwrap().len(), page.len());
+}
+
 #[test]
 fn folder_output() {
     let e = env();

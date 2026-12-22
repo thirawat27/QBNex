@@ -752,7 +752,7 @@ END FUNCTION
 
 'lvalue at elements i.. of a$; advances i. Returns "" (IrQuiet) or fails if not a variable.
 FUNCTION IrPlaceAt$ (a$, i AS LONG, n AS LONG, typ AS LONG)
-    DIM l$, l2$, nextl$, dtyp$, try AS LONG, try_method AS LONG, v AS LONG, j AS LONG, p$, idn AS LONG
+    DIM l$, l2$, nextl$, dtyp$, try AS LONG, try_method AS LONG, v AS LONG
     l2$ = getelement$(a$, i)
     IF i < n THEN nextl$ = getelement$(a$, i + 1) ELSE nextl$ = ""
     FOR try_method = 1 TO 4
@@ -1368,7 +1368,7 @@ END FUNCTION
 'search to the loader at run time (ld.so finds libraries outside /usr/lib, such as the
 'multiarch folders, and macOS system libraries are only in the dyld cache), so they
 'always accept and a missing library is error 453 at the first call.
-FUNCTION IrSharedLibFound% (libpath$, x$, libver$)
+FUNCTION IrSharedLibFound% (libpath$, x$)
     DIM root$, sys$, pd$, pathv$, d$, b$, p AS LONG, q AS LONG
     IF os$ <> "WIN" THEN IrSharedLibFound% = -1: EXIT FUNCTION
     IF LCASE$(LEFT$(x$, 7)) = "api-ms-" OR LCASE$(LEFT$(x$, 7)) = "ext-ms-" THEN IrSharedLibFound% = -1: EXIT FUNCTION
@@ -1751,7 +1751,7 @@ FUNCTION IrNumSfx$ (t AS LONG)
 END FUNCTION
 
 FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
-    DIM nargs AS LONG, nm$, r$, t AS LONG, s$, k AS LONG, x$, y$, z$, sx$
+    DIM nargs AS LONG, nm$, r$, t AS LONG, k AS LONG, x$, y$, z$, sx$
     DIM sv(1 TO 100) AS STRING
     nargs = IrSplitArgs(a$)
     FOR k = 1 TO nargs: sv(k) = IrArgs(k): NEXT
@@ -2306,7 +2306,7 @@ SUB IrOnItem (g AS LONG, ln AS LONG, l$, u$)
     END IF
 END SUB
 
-SUB IrOnEnd (g AS LONG, u$)
+SUB IrOnEnd (u$)
     DIM x$, c$
     x$ = IrReg$: IrE "load.i32 " + x$ + " " + IrFix3
     c$ = IrCmp$("lt", x$, "i32", IrI32$(0), "i32")
@@ -2807,7 +2807,7 @@ SUB IrMarkUsed
         k = IrNameHash&(IrFnName(i), size)
         DO WHILE slots(k): k = (k + 1) MOD size: LOOP
         slots(k) = i
-        IF i = 1 OR IrFnName(i) = "SUB__GL" OR IrFnName(i) = "SUB_QBNEX_TOPLEVEL_RUNTIME0" THEN
+        IF i = 1 OR IrFnName(i) = "SUB__GL" THEN
             n = n + 1: todo(n) = i: IrFnUsed(i) = -1
         END IF
     NEXT
@@ -2846,8 +2846,8 @@ END FUNCTION
 
 '================================================================ packaging
 
-SUB IrFinish (src$, outExe$)
-    DIM fh AS INTEGER, i AS LONG, runner$, runnerDir$, front$, outPath$, ir$, r$, q$, z$, l$, top AS LONG
+SUB IrFinish (outExe$)
+    DIM fh AS INTEGER, i AS LONG, runner$, runnerDir$, front$, outPath$, ir$, r$, q$, z$, l$
     IrFlush
     IF IrFailMsg <> "" THEN
         PRINT "QIR: unsupported: " + IrFailMsg
@@ -2889,10 +2889,6 @@ SUB IrFinish (src$, outExe$)
         NEXT
     END IF
     PRINT #fh, IrMod;
-    top = 0
-    FOR i = 2 TO IrFnN
-        IF IrFnName(i) = "SUB_QBNEX_TOPLEVEL_RUNTIME0" THEN top = i
-    NEXT
     IrMarkUsed
     FOR i = 1 TO IrFnN
         IF IrFnUsed(i) = 0 THEN _CONTINUE
@@ -2901,10 +2897,7 @@ SUB IrFinish (src$, outExe$)
         PRINT #fh, IrFnPro(i);
         IF i = 1 AND IrRunN > 0 THEN PRINT #fh, IrRunDispatch$;
         PRINT #fh, IrFnBody(i);
-        IF i = 1 THEN
-            IF top THEN PRINT #fh, "call SUB_QBNEX_TOPLEVEL_RUNTIME0"
-            PRINT #fh, "end"
-        END IF
+        IF i = 1 THEN PRINT #fh, "end"
         PRINT #fh, "endfunc"
     NEXT
     CLOSE #fh

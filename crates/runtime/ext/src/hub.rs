@@ -329,16 +329,34 @@ fn status_error(status: u16, head: &[u8], repo: &str, file: Option<&str>) -> Str
 /// would write into the same `.part`.
 static IN_FLIGHT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-struct Claim(PathBuf);
+/// The right to download one file: `IN_FLIGHT` for this process, and a locked
+/// `<file>.lock` for the others. The system frees the lock of a program that ends.
+struct Claim(PathBuf, Option<fs::File>);
 
 impl Claim {
     fn take(p: &Path) -> Result<Claim, String> {
+        let busy = || format!("{} is already being downloaded", p.display());
         let mut v = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
         if v.iter().any(|q| q == p) {
-            return Err(format!("{} is already being downloaded", p.display()));
+            return Err(busy());
         }
+        let path = with_suffix(p, ".lock");
+        let file = fs::File::create(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        let lock = match file.try_lock() {
+            Ok(()) => Some(file),
+            Err(fs::TryLockError::WouldBlock) => return Err(busy()),
+            // a file system without locks: only this process is kept apart, as before
+            Err(fs::TryLockError::Error(_)) => None,
+        };
         v.push(p.to_path_buf());
-        Ok(Claim(p.to_path_buf()))
+        Ok(Claim(p.to_path_buf(), lock))
+    }
+
+    /// The file is whole under its name: the lock file goes. Whoever still holds it
+    /// open finds the file and downloads nothing.
+    fn done(mut self) {
+        self.1 = None;
+        let _ = fs::remove_file(with_suffix(&self.0, ".lock"));
     }
 }
 
@@ -348,10 +366,14 @@ impl Drop for Claim {
     }
 }
 
-fn part_path(dest: &Path) -> PathBuf {
+fn with_suffix(dest: &Path, suffix: &str) -> PathBuf {
     let mut s = dest.as_os_str().to_owned();
-    s.push(".part");
+    s.push(suffix);
     PathBuf::from(s)
+}
+
+fn part_path(dest: &Path) -> PathBuf {
+    with_suffix(dest, ".part")
 }
 
 /// Downloads `url` to `dest` through `dest.part`, resuming a `.part` left by an
@@ -367,12 +389,23 @@ fn download(
     total: &AtomicU64,
     known: Option<u64>,
 ) -> Result<(), String> {
-    let _claim = Claim::take(dest)?;
     let part = part_path(dest);
     if let Some(dir) = dest.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
+    let claim = Claim::take(dest)?;
     let base = progress.load(Ordering::Relaxed);
+    // another program finished it between the caller's look and the claim
+    if let Ok(m) = fs::metadata(dest)
+        && m.is_file()
+    {
+        if known.is_none() {
+            total.fetch_add(m.len(), Ordering::Relaxed);
+        }
+        progress.store(base + m.len(), Ordering::Relaxed);
+        claim.done();
+        return Ok(());
+    }
     // a server that cannot serve the rest of a .part gets one fresh attempt
     for fresh in [false, true] {
         if fresh {
@@ -453,7 +486,9 @@ fn download(
         if expected.is_some_and(|n| written < n) {
             return Err(format!("download of {repo}/{file} was interrupted; try again to resume it"));
         }
-        return finish_part(f, &part, dest);
+        finish_part(f, &part, dest)?;
+        claim.done();
+        return Ok(());
     }
     Err(format!("download of {repo}/{file} failed"))
 }
@@ -614,6 +649,36 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"hello world");
         assert!(!part_path(&dest).exists());
         assert_eq!((p.load(Ordering::Relaxed), t.load(Ordering::Relaxed)), (11, 11));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Another program (its lock is a handle of its own) is downloading the same file.
+    #[test]
+    fn a_file_another_program_downloads_is_left_alone() {
+        let _g = env_lock();
+        let (url, _rx) = start_scripted(vec![(200, "application/octet-stream".into(), vec![b"whole".to_vec()], false)]);
+        let dir = test_env(&url, "locked");
+        let r = parse_ref("hf:o/r/m.gguf").unwrap();
+        let dest = dir.join("o--r").join("main").join("m.gguf");
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(part_path(&dest), b"wh").unwrap();
+        let lock = with_suffix(&dest, ".lock");
+        let other = fs::File::create(&lock).unwrap();
+        other.lock().unwrap();
+        let (p, t) = counters();
+        let e = fetch(&r, &p, &t).unwrap_err();
+        assert!(e.contains("already being downloaded"), "{e}");
+        assert_eq!(fs::read(part_path(&dest)).unwrap(), b"wh");
+        // that program ends: the next attempt downloads, and leaves no lock file
+        drop(other);
+        let (p, t) = counters();
+        assert_eq!(fetch(&r, &p, &t).unwrap(), dest);
+        assert_eq!(fs::read(&dest).unwrap(), b"whole");
+        assert!(!lock.exists());
+        // it finished the file after the caller looked for it
+        let (p, t) = counters();
+        download("http://127.0.0.1:1/none", &dest, "o/r", "m.gguf", &p, &t, None).unwrap();
+        assert_eq!((p.load(Ordering::Relaxed), t.load(Ordering::Relaxed)), (5, 5));
         let _ = fs::remove_dir_all(dir);
     }
 

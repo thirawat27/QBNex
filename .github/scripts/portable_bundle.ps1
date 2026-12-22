@@ -60,6 +60,11 @@ foreach ($notice in @("LICENSE", "LICENSE-EXCEPTION.txt", "NOTICE.txt", "TRADEMA
 Copy-Required -Source (Join-Path $repoRoot "licenses") -Destination (Join-Path $bundleRoot "licenses")
 Copy-Required -Source (Join-Path $repoRoot "README.md") -Destination (Join-Path $bundleRoot "README.md")
 Copy-Required -Source (Join-Path $repoRoot "CHANGELOG.md") -Destination (Join-Path $bundleRoot "CHANGELOG.md")
+# The example programs (sources only: a built one next to them stays behind).
+$examples = Join-Path $repoRoot "examples"
+foreach ($f in Get-ChildItem -LiteralPath $examples -Recurse -File | Where-Object { $_.Extension -in ".bas", ".md" }) {
+    Copy-Required -Source $f.FullName -Destination (Join-Path $bundleRoot ("examples" + $f.FullName.Substring($examples.Length)))
+}
 # The browser runtime behind `qb web`: the scripts from crates\web\www and the wasm VM.
 # The wasm is built once on Linux (release.yml, ci.yml); QBNEX_WEB_WASM names it, else a
 # cargo build in target\wasm is used. Without a wasm there is no web folder, and

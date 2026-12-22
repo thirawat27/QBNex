@@ -69,7 +69,7 @@ endfunc
 - ชื่อ variable ขึ้นต้น `$` และไม่มี space; ชื่อ label/func/type เป็น token ที่ไม่ขึ้นต้นด้วย `%`/`$`
 - การค้นชื่อ variable ใน function: param/local/static ก่อน แล้วจึง global
 - ตัวแปรใน main module เป็น `global` ทั้งหมด (compiler ห้าม SUB เห็นตัวที่ไม่ SHARED เอง) → handler ของ ON ERROR ที่รันขณะอยู่ใน SUB ใช้ตัวแปรของ main ได้ตรงๆ
-- compiler เขียนเฉพาะ func ที่โปรแกรมไปถึง: เริ่มจาก `main`, `SUB__GL` และ `SUB_QBNEX_TOPLEVEL_RUNTIME0` แล้วตามทุก `call` และ `fnaddr` (`IrMarkUsed` ใน `compiler/utilities/ir_emit.bas`). instruction ใหม่ที่อ้างชื่อ func ต้องเพิ่มที่นั่นด้วย
+- compiler เขียนเฉพาะ func ที่โปรแกรมไปถึง: เริ่มจาก `main` และ `SUB__GL` แล้วตามทุก `call` และ `fnaddr` (`IrMarkUsed` ใน `compiler/utilities/ir_emit.bas`). instruction ใหม่ที่อ้างชื่อ func ต้องเพิ่มที่นั่นด้วย
 
 ### 3.1 meta ที่รู้จัก
 

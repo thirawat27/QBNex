@@ -85,6 +85,7 @@ PRINT total
 
 Every element from LBOUND to UBOUND; arrays with more dimensions are walked
 with the first index outermost. The loop variable is a copy of the element.
+`FOR EACH` may follow `THEN` or `ELSE`, a line number, or `:` on the line.
 
 ### `ENUM`
 
@@ -127,7 +128,9 @@ cleanup
 ```
 
 Built on `ON ERROR`: `CATCH e` stores the error number in `e`; without
-`CATCH` the error is raised again after `FINALLY`. TRY works inside SUBs
+`CATCH` the error is raised again after `FINALLY`. An error in a `SUB`,
+`FUNCTION` or `GOSUB` that the body calls, and that has no handler of its own,
+leaves the procedure and goes to `CATCH` too. TRY works inside SUBs
 and in `$INCLUDE` files, and its keywords may share a line with other
 statements (`TRY: ERROR 6: CATCH e: PRINT e: END TRY`). Integer division by
 zero (`\` and `MOD`) is error 11 and can be caught. `ON ERROR GOTO` keeps
@@ -279,7 +282,9 @@ END CLASS
 `CLASS ... END CLASS` with fields, `CONSTRUCTOR`, `METHOD`/`SUB`/`FUNCTION`
 members, `EXTENDS` and `IMPLEMENTS` is rewritten into TYPEs and procedures
 before compiling. A base class must be declared before a class that
-`EXTENDS` it. `oop.class` (and `oop.interface`) hold the runtime the
+`EXTENDS` it. The extensions of this page (`TRY`, `FOR EACH`, `$"..."`,
+`OPTIONAL`, method calls on other objects) work in methods as in a SUB.
+`oop.class` (and `oop.interface`) hold the runtime the
 lowered code uses; `'$IMPORT:'qbnex'` imports them too.
 
 ### `DECLARE LIBRARY`, `_FLOAT`, `_MEM`

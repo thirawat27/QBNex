@@ -57,6 +57,12 @@ fn constant_regs(m: &bc::Module, fi: usize) -> Vec<bool> {
     written.iter().zip(&m.funcs[fi].num_init).map(|(w, init)| !w && *init != 0).collect()
 }
 
+/// Sets a handler that runs after an error or an event, or goes on after one.
+fn resumes(i: &Ins) -> bool {
+    use Ins::*;
+    matches!(i, OnError { .. } | Resume { .. } | OnTimer { .. } | OnKey { .. } | OnPlay { .. } | OnStrig { .. })
+}
+
 /// Limits and STEPs of FOR loops of function `fi` with a value known here: the register
 /// is written once, with a constant, and every instruction that reads it comes after that.
 fn for_consts(m: &bc::Module, fi: usize) -> std::collections::HashMap<u32, i64> {
@@ -1628,7 +1634,8 @@ impl Lower<'_> {
                 self.wrap(dd, wo);
                 self.put(d, dd);
             }
-            CvtFI { d, s, w, .. } => {
+            // (toward 0, or to 64 bits without a sign: the VM's, see `light`)
+            CvtFI { d, s, w, .. } if light(self.m, ins) => {
                 let s = self.get(s, Class::Float);
                 let dd = self.dst(d, Class::Int);
                 self.insts.push(Inst::Conv { dst: dd, src: s });
@@ -2024,7 +2031,8 @@ fn native_callees(m: &bc::Module) -> Vec<bool> {
                 // (every array is a parameter)
                 && f.params.iter().filter(|p| matches!(p, bc::Slot::A(_))).count() == f.arr_tys.len()
                 && !f.params.iter().any(|p| matches!(p, bc::Slot::S(_)))
-                && matches!(f.ret, None | Some((bc::Slot::N(_), _)))
+                // (a _FLOAT result is two registers: native code hands back one)
+                && f.ret.is_none_or(|(s, t)| matches!(s, bc::Slot::N(_)) && t != bc::Ty::F80)
         })
         .collect();
     loop {
@@ -2346,6 +2354,7 @@ impl Plan {
             blocks,
             frame_len: Some(f.n_num() + if callver { f.n_arr() } else { 0 }),
             temps_from,
+            resumes: m.code.iter().any(resumes),
             // (the result variable starts at zero too)
             call_only: callver.then(|| f.n_vars.max(ret.map_or(0, |r| r + 1))),
             // (where the VM asks for native code: `Ins::Call`, `Loop`, `LoopForI`)

@@ -51,7 +51,7 @@ $ErrorActionPreference = 'Stop'
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Ext = 'packaging/vscode'
-$VersionRe = '^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?$'
+$VersionRe = '^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.]+))?$'  # as release.yml checks the tag
 $NL = '\r?\n'
 $END = '(?=\r?$)'   # end of line, CRLF or LF
 $Utf8 = New-Object System.Text.UTF8Encoding $false
@@ -162,9 +162,14 @@ function Get-QBNexEdits([hashtable]$Files, [string]$Old, [string]$New, [string]$
     $out['bootstrap/qbnex.qir'] = Edit-Exact $Files['bootstrap/qbnex.qir'] `
         ('^(const\.str %\d+ x)' + $oldHex + $END) ('${1}' + $newHex) 1 'bootstrap/qbnex.qir version string'
 
-    # Pre-releases leave the changelog alone: their notes come from the section of
-    # the version without the suffix, or from the newest section (see release.yml).
-    if (-not $n.Pre) { $out['CHANGELOG.md'] = Get-QBNexChangelog $Files['CHANGELOG.md'] $New $Today }
+    # Pre-releases leave the changelog alone: their notes come from their own section or
+    # that of the version without the suffix (release_notes.sh, which stops without one).
+    if ($n.Pre) {
+        $base = "$($n.Major).$($n.Minor).$($n.Patch)"
+        if (-not [regex]::IsMatch($Files['CHANGELOG.md'], '^## \[(' + [regex]::Escape($New) + '|' + [regex]::Escape($base) + ')\]', 'Multiline')) {
+            throw "CHANGELOG.md: no '## [$New]' or '## [$base]' section; the release workflow needs one for the notes of $New"
+        }
+    } else { $out['CHANGELOG.md'] = Get-QBNexChangelog $Files['CHANGELOG.md'] $New $Today }
     $out
 }
 

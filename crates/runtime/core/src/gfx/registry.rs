@@ -61,7 +61,7 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Runs `f` with the registry storage (made on first use). The only way to the
 /// storage: a plain function that returned `&'static mut Storage` let two references
-/// live at once (`qb_img_new` held one while `qb_img_grow` made another). A second
+/// live at once (`qb_img_new` held one while growing the registry made another). A second
 /// use while one is out is a bug here and stops the program instead of aliasing.
 fn with_storage<R>(f: impl FnOnce(&mut Storage) -> R) -> R {
     assert!(!BUSY.swap(true, Ordering::Acquire), "image registry used re-entrantly");
@@ -114,10 +114,6 @@ pub fn qb_img_init() {
 }
 
 /// `grow_img_registry`: 0 on success, 502 when out of memory.
-pub fn qb_img_grow(required: i32) -> i32 {
-    with_storage(|st| grow(st, required))
-}
-
 fn grow(st: &mut Storage, required: i32) -> i32 {
     let current = st.structs.len() as i32;
     if required <= current {

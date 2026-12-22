@@ -99,7 +99,7 @@ writes it. The player:
 
 Without `src` the element reads `<script type="application/json" id="qbnex-bundle">`:
 the bundle itself, or a JSON string with its URL. Live keyboard and mouse need a
-cross-origin isolated page (`qb web --serve` and `serve.mjs` send the headers);
+cross-origin isolated page (`qb web -r` and `serve.mjs` send the headers);
 without it the program still runs, and INPUT reads `input.stdin` of the bundle.
 
 ## File system

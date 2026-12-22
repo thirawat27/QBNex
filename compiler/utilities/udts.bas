@@ -29,6 +29,5 @@ SUB increaseUDTArrays
     REDIM _PRESERVE udtesize(x + 1000) AS LONG
     REDIM _PRESERVE udtetype(x + 1000) AS LONG
     REDIM _PRESERVE udtetypesize(x + 1000) AS LONG
-    REDIM _PRESERVE udtearrayelements(x + 1000) AS LONG
     REDIM _PRESERVE udtenext(x + 1000) AS LONG
 END SUB

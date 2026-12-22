@@ -162,3 +162,18 @@ fn string_select_case_and_rt_builtins_in_native_code() {
     let b: i64 = (1..=3000i64).filter(|i| i % 3 == 1).sum();
     assert_eq!(same("select_string_in_loop").out, format!(" 1000  {b}  1000 \n"));
 }
+
+#[test]
+fn float80_function_result_in_a_hot_loop() {
+    assert_eq!(same("float_function_result").out, " 2250750 \n");
+}
+
+#[test]
+fn variable_set_every_turn_is_right_after_an_error() {
+    same("last_value_after_error");
+}
+
+#[test]
+fn float_conversions_the_vm_keeps_for_itself() {
+    assert_eq!(same("float_to_unsigned64_and_assert").out, "fails 500 \n 501  0 \n");
+}

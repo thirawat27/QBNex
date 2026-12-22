@@ -291,6 +291,14 @@ impl Store {
         std::fs::read_to_string(self.dir(name, v).join(RECORD)).map(|t| Record::parse(&t)).unwrap_or_default()
     }
 
+    /// True when the copy in the store can be used on `platform`: a package with native
+    /// libraries holds those of the platform it was installed for only, and a store can be
+    /// shared (a home folder used from two systems).
+    pub fn built_for(&self, m: &Manifest, platform: &str) -> bool {
+        let rec = self.record(&m.name, &m.version);
+        m.libs.is_empty() || rec.platform.is_empty() || rec.platform == platform
+    }
+
     /// Checks an installed copy against its record: the files are those qbit put there.
     pub fn verify(&self, name: &str, v: &Version) -> Result<Record, String> {
         let dir = self.dir(name, v);

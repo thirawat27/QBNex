@@ -1,0 +1,15 @@
+failed 53 
+balance 0 
+one line 5 
+function 5  0 
+gosub 9 
+if 6 
+two
+select 7 
+byref 11 keep! 2 
+inner 53 
+after inner
+h2 12 
+own continues
+own handler went on
+end

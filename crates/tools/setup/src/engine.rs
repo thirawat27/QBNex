@@ -602,8 +602,29 @@ fn check_work_folder(dir: &Path) -> Result<(), String> {
     })
 }
 
+/// Held while this setup installs or uninstalls: a second one would take the files the
+/// first has set aside for those of a killed install and put them back over its work.
+/// The system lets the lock go when the process ends, however it ends.
+struct SetupLock {
+    _file: Option<std::fs::File>,
+}
+
+/// Takes the lock in `folder` (the user's temp folder; the install folder may not be there
+/// yet, and goes with an uninstall). Where no lock can be made, setup works without one.
+fn lock_setup(folder: &Path) -> Result<SetupLock, String> {
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(folder.join("qbnex-setup.lock"));
+    let Ok(file) = file else {
+        return Ok(SetupLock { _file: None });
+    };
+    match file.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => Err("another QBNex setup is running; wait until it has finished and try again".into()),
+        _ => Ok(SetupLock { _file: Some(file) }),
+    }
+}
+
 /// Installs the bundle as `o` says and makes it reachable.
 pub fn install(o: &Options, bundle: &Bundle, progress: &mut dyn Progress) -> Result<Report, String> {
+    let _lock = lock_setup(&std::env::temp_dir())?;
     let mut report = install_registered(o, bundle, progress, &mut |o, size_kb| platform::register(o, VERSION, size_kb), &mut |dir| {
         let _ = platform::unregister(dir);
     })?;
@@ -737,6 +758,7 @@ pub fn find_install(dir: Option<&Path>) -> Result<PathBuf, String> {
 /// the uninstaller in it, go with [`platform::remove_install_dir`] when the caller
 /// is about to exit: on Windows a running program cannot delete its own file.
 pub fn uninstall(dir: &Path, progress: &mut dyn Progress) -> Result<(), String> {
+    let _lock = lock_setup(&std::env::temp_dir())?;
     uninstall_with(dir, progress, &mut |dir| platform::unregister(dir), &mut |path| std::fs::remove_file(path))
 }
 
@@ -1049,6 +1071,18 @@ mod tests {
         assert!(!dir.join("README.md").exists());
         assert_eq!(read(&dir, &format!("README.md{KEPT_SUFFIX}-2")), "old");
         assert_eq!(read(&dir, &format!("licenses/GPL.txt{KEPT_SUFFIX}")), "my notes");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn two_setups_do_not_work_at_once() {
+        let dir = temp("lock");
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = lock_setup(&dir).unwrap();
+        assert!(lock_setup(&dir).err().unwrap().contains("another QBNex setup is running"));
+        drop(first);
+        assert!(lock_setup(&dir).is_ok());
+        assert!(lock_setup(&dir.join("no-such-folder")).is_ok(), "no lock file can be made there");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

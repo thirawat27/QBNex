@@ -28,7 +28,7 @@ FUNCTION IrExtShortCircuit% (a2$, typ AS LONG, result$)
     'expressions with a top-level _ANDALSO/_ORELSE: split at the last operator of the lowest
     'precedence; a short-circuit operator there gets jumps, any other operator gets its two
     'sides bracketed so that each side is evaluated on its own (returns 0: not handled here)
-    DIM n AS LONG, i AS LONG, j AS LONG, b AS LONG, l$, lv AS LONG, best AS LONG, bestAt AS LONG
+    DIM n AS LONG, i AS LONG, j AS LONG, l$, lv AS LONG, best AS LONG, bestAt AS LONG
     DIM lhs$, rhs$, op$, tmp$, lbl$, c1$, c2$, v$, d$, prevOp AS INTEGER, topSc AS INTEGER
     IF INSTR(UCASE$(a2$), "_ANDALSO") = 0 AND INSTR(UCASE$(a2$), "_ORELSE") = 0 THEN EXIT FUNCTION
     n = numelements(a2$)

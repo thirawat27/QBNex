@@ -367,7 +367,7 @@ END FUNCTION
 'Length of the line number and/or "label:" that starts lineText, with the blanks after
 'them (0 when there is none): 10 DEF FNA(X) = ..., lbl: DEF FNB(X) = ...
 FUNCTION DefFn_PrefixLen& (lineText AS STRING)
-    DIM i AS LONG, j AS LONG, c AS STRING
+    DIM i AS LONG, j AS LONG, cut AS LONG
     i = 1
     DO WHILE MID$(lineText, i, 1) = " " OR MID$(lineText, i, 1) = CHR$(9): i = i + 1: LOOP
     j = i
@@ -389,6 +389,14 @@ FUNCTION DefFn_PrefixLen& (lineText AS STRING)
             END IF
         END IF
     END IF
+    'statements in front of the definition: x = 3: DEF FNd (y) = y * 2
+    j = i
+    DO WHILE UCASE$(LEFT$(LTRIM$(MID$(lineText, j)), 3)) <> "DEF"
+        cut = DefFn_StatementEnd&(MID$(lineText, j))
+        IF cut = 0 THEN j = i: EXIT DO
+        j = j + cut
+    LOOP
+    i = j
     'only blanks were skipped: no prefix
     IF LEN(LTRIM$(LEFT$(lineText, i - 1))) = 0 THEN DefFn_PrefixLen& = 0 ELSE DefFn_PrefixLen& = i - 1
 END FUNCTION

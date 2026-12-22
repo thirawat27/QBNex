@@ -151,10 +151,14 @@ pub fn due(cache: Option<&Cache>, now: u64) -> bool {
     }
 }
 
-/// The one line to print, when the cache knows of a newer qbit than `own`.
-pub fn notice(cache: &Cache, own: &Version) -> Option<String> {
+/// The one line to print, when the cache knows of a newer qbit than `own`. `redirect` is
+/// what [`updated_by`] says of this copy.
+pub fn notice(cache: &Cache, own: &Version, redirect: Option<String>) -> Option<String> {
     let newest = parse_version(&cache.newest).ok()?;
-    (cache.installed == own.to_string() && cache.update && precedence(&newest, own).is_gt()).then(|| format!("qbit {newest} is available (you have {own}): run qbit self update"))
+    (cache.installed == own.to_string() && cache.update && precedence(&newest, own).is_gt()).then(|| match redirect {
+        Some(line) => format!("qbit {newest} is available (you have {own}). {line}"),
+        None => format!("qbit {newest} is available (you have {own}): run qbit self update"),
+    })
 }
 
 /// The automatic check runs on a person's terminal only: not in CI, not when turned off
@@ -173,8 +177,9 @@ pub fn after_command(store_root: &Path, own: &Version, offline: bool) {
         return;
     }
     let cache = read_cache(store_root);
-    if let Some(line) = cache.as_ref().and_then(|c| notice(c, own)) {
-        eprintln!("{}", qb_paint::e(qb_paint::WARN, line));
+    let redirect = || std::env::current_exe().ok().and_then(|exe| updated_by(&qb_net::place::locate(&exe, None).kind));
+    if let Some(line) = cache.as_ref().and_then(|c| notice(c, own, redirect())) {
+        qb_paint::errln!("{}", qb_paint::e(qb_paint::WARN, line));
     }
     let t = now();
     if !due(cache.as_ref(), t) {
@@ -421,9 +426,11 @@ mod tests {
         assert!(due(Some(&Cache { checked: "999999999".into(), ..Cache::default() }), 100), "a time in the future");
         assert!(due(Some(&Cache::default()), 100), "never checked");
         let own = Version::new(1, 2, 0);
-        assert_eq!(notice(&c, &own).unwrap(), "qbit 1.3.0 is available (you have 1.2.0): run qbit self update");
-        assert!(notice(&c, &Version::new(1, 3, 0)).is_none(), "worked out for another version");
-        assert!(notice(&Cache { update: false, ..c.clone() }, &own).is_none());
+        assert_eq!(notice(&c, &own, None).unwrap(), "qbit 1.3.0 is available (you have 1.2.0): run qbit self update");
+        let installed = notice(&c, &own, updated_by(&Kind::Installed("1.2.0".into()))).unwrap();
+        assert!(installed.contains("qb update") && !installed.contains("qbit self update"), "that command refuses here: {installed}");
+        assert!(notice(&c, &Version::new(1, 3, 0), None).is_none(), "worked out for another version");
+        assert!(notice(&Cache { update: false, ..c.clone() }, &own, None).is_none());
 
         let dir = std::env::temp_dir().join(format!("qbit-selfcache-{}", crate::store::unique()));
         write_cache(&dir, &c).unwrap();

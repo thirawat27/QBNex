@@ -28,10 +28,10 @@ BIN_WERROR="$SMOKE_TMP/werror"
 OUT_WARN="$SMOKE_TMP/warn.txt"
 OUT_WERROR="$SMOKE_TMP/werror.txt"
 
+set +e
 "$QB" "$SRC_REL" -w -o "$BIN_WARN" >"$OUT_WARN" 2>&1
 EC_WARN=$?
 
-set +e
 "$QB" "$SRC_REL" --warnings-as-errors -o "$BIN_WERROR" >"$OUT_WERROR" 2>&1
 EC_WERROR=$?
 set -e

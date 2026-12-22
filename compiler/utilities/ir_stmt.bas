@@ -131,7 +131,7 @@ SUB IrStmtEnd
             DO WHILE i <= n
                 j = IrFindSep(i, "|,|")
                 IrQuiet = -1: p$ = IrPlace$(fixoperationorder$(IrEls$(i, j - 1) + sp + "(" + sp + ")"), t): IrQuiet = 0
-                IF LEFT$(p$, 1) = "A" THEN IrErase IrPart$(p$, 2), IrEls$(i, j - 1) ELSE IrNotSup "ERASE argument"
+                IF LEFT$(p$, 1) = "A" THEN IrErase IrPart$(p$, 2) ELSE IrNotSup "ERASE argument"
                 i = j + 1
             LOOP
         CASE "CLOSE", "RESET"
@@ -407,7 +407,7 @@ END SUB
 'ERASE of one array. A static array (dimensioned by "dims", IrDimStmt) is
 'only cleared, as in QBasic; any other array is freed.
 'qb-exec decides at run time, so this also holds for an array passed as a().
-SUB IrErase (nm$, vn$)
+SUB IrErase (nm$)
     IrE "erase " + nm$
 END SUB
 

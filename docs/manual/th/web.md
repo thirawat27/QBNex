@@ -116,7 +116,7 @@ node crates/web/www/serve.mjs          # http://localhost:8080/
 - แสดง runtime error พร้อมหมายเลข ข้อความ และบรรทัด และมีปุ่มให้รันใหม่
 
 ถ้าต้องการคีย์บอร์ดและเมาส์แบบโต้ตอบ ให้เปิดโฟลเดอร์ด้วย server ที่ส่ง header
-cross-origin isolation (`qb web --serve` ส่งให้) ถ้าไม่มี header โปรแกรมยังรันได้
+cross-origin isolation (`qb web -r` ส่งให้) ถ้าไม่มี header โปรแกรมยังรันได้
 แต่ INPUT จะอ่านคำตอบที่ให้ไว้ใน bundle
 
 ## อะไรใช้ได้ / อะไรยังไม่ได้

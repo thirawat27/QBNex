@@ -1203,7 +1203,6 @@ END IF
 Give_Error "Unknown type": EXIT FUNCTION
 dim2exitfunc:
 
-bypassNextVariable = 0
 
 IF dimsfarray THEN
     ids(idn).sfid = glinkid

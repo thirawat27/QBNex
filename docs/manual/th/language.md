@@ -83,7 +83,8 @@ PRINT total
 ```
 
 วนทุกสมาชิกจาก LBOUND ถึง UBOUND array หลายมิติวนโดยให้ index แรกอยู่วงนอกสุด
-ตัวแปรของ loop เป็นสำเนาของสมาชิก
+ตัวแปรของ loop เป็นสำเนาของสมาชิก `FOR EACH` อยู่หลัง `THEN` หรือ `ELSE`
+หลังหมายเลขบรรทัด หรือหลัง `:` ในบรรทัดเดียวกันได้
 
 ### `ENUM`
 
@@ -126,7 +127,9 @@ cleanup
 ```
 
 สร้างบน `ON ERROR`: `CATCH e` เก็บหมายเลข error ไว้ใน `e` ถ้าไม่มี
-`CATCH` error จะถูกยกขึ้นอีกครั้งหลัง `FINALLY` TRY ใช้ในตัว SUB และในไฟล์
+`CATCH` error จะถูกยกขึ้นอีกครั้งหลัง `FINALLY` error ที่เกิดใน `SUB`,
+`FUNCTION` หรือ `GOSUB` ที่ body เรียก และไม่มี handler ของตัวเอง
+จะออกจาก procedure นั้นแล้วไปที่ `CATCH` ด้วย TRY ใช้ในตัว SUB และในไฟล์
 `$INCLUDE` ได้ และ keyword ของ TRY อยู่บรรทัดเดียวกับคำสั่งอื่นได้
 (`TRY: ERROR 6: CATCH e: PRINT e: END TRY`) การหารจำนวนเต็มด้วยศูนย์
 (`\` และ `MOD`) เป็น error 11 ที่ดักได้ `ON ERROR GOTO` ยังใช้ได้ตามเดิม:
@@ -277,6 +280,8 @@ END CLASS
 `CLASS ... END CLASS` ที่มี field, `CONSTRUCTOR`, สมาชิกแบบ
 `METHOD`/`SUB`/`FUNCTION`, `EXTENDS` และ `IMPLEMENTS` จะถูกเขียนใหม่เป็น TYPE
 กับ procedure ก่อนคอมไพล์ class แม่ต้องประกาศก่อน class ที่ `EXTENDS` มัน
+ส่วนขยายในหน้านี้ (`TRY`, `FOR EACH`, `$"..."`, `OPTIONAL` และการเรียก method
+ของ object อื่น) ใช้ใน method ได้เหมือนใน SUB
 `oop.class` (และ `oop.interface`) เก็บ runtime ที่โค้ดที่แปลงแล้วใช้ ส่วน
 `'$IMPORT:'qbnex'` ก็ import ให้ด้วย
 

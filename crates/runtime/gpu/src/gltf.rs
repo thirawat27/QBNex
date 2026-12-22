@@ -12,13 +12,17 @@ use serde_json::Value;
 
 use crate::scene::Image;
 
-/// Most pixels a model's texture may have (1 GiB of RGBA): a larger one is
+/// Most pixels a model's textures may have together (1 GiB of RGBA): a larger one is
 /// refused rather than its size overflowing or exhausting memory.
 const MAX_IMAGE_PIXELS: u64 = 1 << 28;
 
 /// Most elements one accessor may have (an accessor without a buffer view is all
 /// zeros, so its count alone sets what is allocated).
 const MAX_ELEMENTS: usize = 1 << 24;
+
+/// Most elements the accessors of all primitives together may have: many primitives can
+/// name one accessor, so a file of a few hundred bytes could ask for any amount of memory.
+const MAX_TOTAL_ELEMENTS: usize = 1 << 26;
 
 /// A triangle primitive placed in the scene.
 pub(crate) struct Primitive {
@@ -51,13 +55,18 @@ pub(crate) fn read(bytes: &[u8]) -> Result<File> {
         return Err(format!("glTF version {version:?} is not 2.x"));
     }
     let buffers = buffers(&doc, bin)?;
-    let images = list(&doc, "images").iter().enumerate().map(|(i, im)| image(&doc, &buffers, im).map_err(|e| format!("image {i}: {e}"))).collect::<Result<Vec<_>>>()?;
-    let mut primitives = Vec::new();
+    let (mut images, mut pixels) = (Vec::new(), 0);
+    for (i, im) in list(&doc, "images").iter().enumerate() {
+        let im = image(&doc, &buffers, im, MAX_IMAGE_PIXELS - pixels).map_err(|e| format!("image {i}: {e}"))?;
+        pixels += u64::from(im.width) * u64::from(im.height);
+        images.push(im);
+    }
+    let (mut primitives, mut elements) = (Vec::new(), 0);
     for (node, world) in scene_nodes(&doc)? {
         let Some(mesh) = index(node, "mesh")? else { continue };
         let mesh = item(&doc, "meshes", mesh)?;
         for prim in list(mesh, "primitives") {
-            if let Some(p) = primitive(&doc, &buffers, prim, world)? {
+            if let Some(p) = primitive(&doc, &buffers, prim, world, &mut elements)? {
                 primitives.push(p);
             }
         }
@@ -373,13 +382,18 @@ impl Accessor<'_> {
 
 const TRIANGLES: usize = 4;
 
-fn primitive(doc: &Value, buffers: &[std::borrow::Cow<[u8]>], prim: &Value, world: Mat4) -> Result<Option<Primitive>> {
+fn primitive(doc: &Value, buffers: &[std::borrow::Cow<[u8]>], prim: &Value, world: Mat4, elements: &mut usize) -> Result<Option<Primitive>> {
     if index(prim, "mode")?.unwrap_or(TRIANGLES) != TRIANGLES {
         return Ok(None);
     }
     let attrs = &prim["attributes"];
     let Some(pos) = index(attrs, "POSITION")? else { return Ok(None) };
-    let pos_acc = accessor(doc, buffers, pos)?;
+    let mut accessor = |i| {
+        let a = accessor(doc, buffers, i)?;
+        *elements += a.count;
+        if *elements > MAX_TOTAL_ELEMENTS { Err("the model has too many vertices".to_string()) } else { Ok(a) }
+    };
+    let pos_acc = accessor(pos)?;
     if pos_acc.component != FLOAT {
         return Err("positions that are not floats".into());
     }
@@ -387,7 +401,7 @@ fn primitive(doc: &Value, buffers: &[std::borrow::Cow<[u8]>], prim: &Value, worl
     let normals = match index(attrs, "NORMAL")? {
         None => None,
         Some(i) => {
-            let a = accessor(doc, buffers, i)?;
+            let a = accessor(i)?;
             if a.component != FLOAT {
                 return Err("normals that are not floats".into());
             }
@@ -397,11 +411,11 @@ fn primitive(doc: &Value, buffers: &[std::borrow::Cow<[u8]>], prim: &Value, worl
     let uv = match index(attrs, "TEXCOORD_0")? {
         None => None,
         // whole-number texture coordinates are always read normalized
-        Some(i) => Some(accessor(doc, buffers, i)?.floats::<2>(true).map_err(|e| format!("texture coordinates: {e}"))?),
+        Some(i) => Some(accessor(i)?.floats::<2>(true).map_err(|e| format!("texture coordinates: {e}"))?),
     };
     let indices = match index(prim, "indices")? {
         None => None,
-        Some(i) => Some(accessor(doc, buffers, i)?.uints()?),
+        Some(i) => Some(accessor(i)?.uints()?),
     };
     let (mut base_color, mut image) = ([1.0; 4], None);
     if let Some(m) = index(prim, "material")? {
@@ -456,7 +470,7 @@ fn local_matrix(node: &Value) -> Result<Mat4> {
 
 // ----- images -----
 
-fn image(doc: &Value, buffers: &[std::borrow::Cow<[u8]>], im: &Value) -> Result<Image> {
+fn image(doc: &Value, buffers: &[std::borrow::Cow<[u8]>], im: &Value, max_pixels: u64) -> Result<Image> {
     let owned;
     let bytes: &[u8] = match (im.get("uri").and_then(Value::as_str), index(im, "bufferView")?) {
         (Some(uri), _) => {
@@ -467,16 +481,16 @@ fn image(doc: &Value, buffers: &[std::borrow::Cow<[u8]>], im: &Value) -> Result<
         (None, None) => return Err("no data".into()),
     };
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png_rgba(bytes)
+        png_rgba(bytes, max_pixels)
     } else if bytes.starts_with(&[0xFF, 0xD8]) {
-        jpeg_rgba(bytes)
+        jpeg_rgba(bytes, max_pixels)
     } else {
         Err("neither PNG nor JPEG".into())
     }
 }
 
-fn too_large(w: u64, h: u64) -> Result<()> {
-    if w * h > MAX_IMAGE_PIXELS { Err(format!("a texture of {w} x {h} pixels is too large")) } else { Ok(()) }
+fn too_large(w: u64, h: u64, max_pixels: u64) -> Result<()> {
+    if w * h > max_pixels { Err(format!("a texture of {w} x {h} pixels is too large")) } else { Ok(()) }
 }
 
 /// Samples of `comp` channels (gray, gray+alpha, RGB, RGBA) as RGBA.
@@ -489,13 +503,13 @@ fn to_rgba(samples: &[u8], comp: usize) -> Vec<u8> {
     }
 }
 
-fn png_rgba(bytes: &[u8]) -> Result<Image> {
+fn png_rgba(bytes: &[u8], max_pixels: u64) -> Result<Image> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_limits(png::Limits { bytes: (MAX_IMAGE_PIXELS * 4) as usize });
     dec.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = dec.read_info().map_err(|e| format!("PNG: {e}"))?;
     let (w, h) = (reader.info().width, reader.info().height);
-    too_large(w.into(), h.into())?;
+    too_large(w.into(), h.into(), max_pixels)?;
     let size = reader.output_buffer_size().ok_or("PNG: too large")?;
     let mut buf = Vec::new();
     buf.try_reserve_exact(size).map_err(|_| "PNG: out of memory")?;
@@ -513,7 +527,7 @@ fn png_rgba(bytes: &[u8]) -> Result<Image> {
     Ok(Image { width: w, height: h, rgba: to_rgba(samples, comp) })
 }
 
-fn jpeg_rgba(bytes: &[u8]) -> Result<Image> {
+fn jpeg_rgba(bytes: &[u8], max_pixels: u64) -> Result<Image> {
     use zune_jpeg::zune_core::bytestream::ZCursor;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
@@ -522,7 +536,7 @@ fn jpeg_rgba(bytes: &[u8]) -> Result<Image> {
     // zune-jpeg allocates without a fallible path: check the size first
     dec.decode_headers().map_err(|e| format!("JPEG: {e:?}"))?;
     let (w, h) = dec.dimensions().ok_or("JPEG: no size")?;
-    too_large(w as u64, h as u64)?;
+    too_large(w as u64, h as u64, max_pixels)?;
     let mut probe: Vec<u8> = Vec::new();
     probe.try_reserve_exact(w * h * 12).map_err(|_| "JPEG: out of memory")?;
     drop(probe);
@@ -718,13 +732,35 @@ mod tests {
         assert_eq!(scene_nodes(&doc).unwrap().len(), 2);
     }
 
+    /// Many primitives over one accessor without data: a small file, a lot of memory.
+    #[test]
+    fn a_small_file_cannot_ask_for_endless_memory() {
+        let model = |n: usize, count: usize| {
+            let prims = vec![r#"{"attributes":{"POSITION":0}}"#; n].join(",");
+            format!(r#"{{"asset":{{"version":"2.0"}},"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{prims}]}}],"accessors":[{{"componentType":5126,"count":{count},"type":"VEC3"}}]}}"#)
+        };
+        assert_eq!(read(model(3, 300).as_bytes()).unwrap().primitives.len(), 3);
+        let mut elements = MAX_TOTAL_ELEMENTS - 500;
+        let doc: Value = serde_json::from_str(&model(1, 300)).unwrap();
+        let prim = &doc["meshes"][0]["primitives"][0];
+        assert!(primitive(&doc, &[], prim, Mat4::IDENTITY, &mut elements).is_ok());
+        assert!(primitive(&doc, &[], prim, Mat4::IDENTITY, &mut elements).is_err());
+        // the textures share one limit as well
+        let mut png = Vec::new();
+        let mut e = png::Encoder::new(&mut png, 4, 4);
+        e.set_color(png::ColorType::Grayscale);
+        e.write_header().unwrap().write_image_data(&[7; 16]).unwrap();
+        assert!(png_rgba(&png, 16).is_ok());
+        assert!(png_rgba(&png, 15).is_err());
+    }
+
     /// A texture whose width times height overflows 32 bits (or is merely huge)
     /// is refused before it is allocated.
     #[test]
     fn oversized_textures_are_refused() {
-        assert!(too_large(65_536, 65_536).is_err());
-        assert!(too_large(1 << 20, 1 << 9).is_err());
-        assert!(too_large(16_384, 16_384).is_ok());
+        assert!(too_large(65_536, 65_536, MAX_IMAGE_PIXELS).is_err());
+        assert!(too_large(1 << 20, 1 << 9, MAX_IMAGE_PIXELS).is_err());
+        assert!(too_large(16_384, 16_384, MAX_IMAGE_PIXELS).is_ok());
         let mut png = Vec::new();
         {
             let mut e = png::Encoder::new(&mut png, 1, 1);
@@ -733,7 +769,7 @@ mod tests {
         }
         // the same file claiming 65536 x 65536 pixels
         png[16..24].copy_from_slice(&[0, 1, 0, 0, 0, 1, 0, 0]);
-        assert!(png_rgba(&png).is_err());
+        assert!(png_rgba(&png, MAX_IMAGE_PIXELS).is_err());
         assert_eq!(to_rgba(&[1, 2], 2), [1, 1, 1, 2]);
         assert_eq!(to_rgba(&[5], 1), [5, 5, 5, 255]);
     }

@@ -121,7 +121,7 @@ keyboard. It then:
   run the program again.
 
 Serve the folder with the cross-origin isolation headers for live keyboard and
-mouse (`qb web --serve` does); without them the program runs, and INPUT reads
+mouse (`qb web -r` does); without them the program runs, and INPUT reads
 the answers given in the bundle.
 
 ## What works / what does not

@@ -364,6 +364,8 @@ END FUNCTION
 FUNCTION Url_ToPath$ (urlFileUrl AS STRING)
     DIM t$
     t$ = urlFileUrl
+    'the host "localhost" is this computer, like no host at all (RFC 8089)
+    IF LEFT$(LCASE$(t$), 17) = "file://localhost/" THEN t$ = "file:///" + MID$(t$, 18)
     IF LEFT$(LCASE$(t$), 8) = "file:///" THEN
         t$ = MID$(t$, 9)
         ' file:///C:/x -> C:/x, file:///usr/x -> /usr/x

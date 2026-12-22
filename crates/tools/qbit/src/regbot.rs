@@ -57,7 +57,8 @@ impl Report {
         self.items.iter().filter(|(l, _)| *l == Level::Error).count()
     }
 
-    pub fn text(&self) -> String {
+    #[cfg(test)]
+    fn text(&self) -> String {
         self.items
             .iter()
             .map(|(l, s)| {

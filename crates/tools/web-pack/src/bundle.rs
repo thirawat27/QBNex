@@ -29,7 +29,8 @@ pub fn url_path(path: &str) -> String {
     s
 }
 
-fn walk(dir: &Path, prefix: &str, out: &mut Vec<DataFile>) -> Result<(), String> {
+/// Adds the files under `dir`, but not those of `skip` (canonical paths).
+fn walk(dir: &Path, prefix: &str, skip: &[PathBuf], out: &mut Vec<DataFile>) -> Result<(), String> {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
         .filter_map(Result::ok)
@@ -39,10 +40,13 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<DataFile>) -> Result<(), String>
         let name = e.file_name().to_string_lossy().into_owned();
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
         let p = e.path();
+        if !skip.is_empty() && fs::canonicalize(&p).is_ok_and(|c| skip.contains(&c)) {
+            continue;
+        }
         // a symbolic link to a folder could loop; a link to a file is read as the file
         let link = fs::symlink_metadata(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
         if link.is_dir() {
-            walk(&p, &path, out)?;
+            walk(&p, &path, skip, out)?;
         } else if let Ok(meta) = fs::metadata(&p)
             && meta.is_file()
         {
@@ -55,13 +59,16 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<DataFile>) -> Result<(), String>
 /// Collects the files of every `--data` folder. A folder keeps its own name as a prefix,
 /// except `.` (and a folder with no name) and the folder the program is in, which add
 /// their files at the top. Later folders win over earlier ones; the returned warnings
-/// say which files were replaced.
-pub fn collect(dirs: &[PathBuf], program_dir: &Path) -> Result<(Vec<DataFile>, Vec<String>), String> {
+/// say which files were replaced. `outputs` are what this run writes and what an earlier
+/// one wrote: with `--data .` they would go into the bundle, which then grew with every run.
+pub fn collect(dirs: &[PathBuf], program_dir: &Path, outputs: &[PathBuf]) -> Result<(Vec<DataFile>, Vec<String>), String> {
     // keyed by the lower-case path, so a later file replaces an earlier one in one lookup
     // instead of a scan of everything collected so far
     let mut all: std::collections::HashMap<String, DataFile> = std::collections::HashMap::new();
     let mut warnings = Vec::new();
     let prog_dir = fs::canonicalize(program_dir).ok();
+    // one that is not there yet has no canonical path, and nothing to leave out
+    let skip: Vec<PathBuf> = outputs.iter().filter_map(|p| fs::canonicalize(p).ok()).collect();
     for dir in dirs {
         if !dir.is_dir() {
             return Err(format!("--data {}: not a folder", dir.display()));
@@ -74,7 +81,7 @@ pub fn collect(dirs: &[PathBuf], program_dir: &Path) -> Result<(Vec<DataFile>, V
             canon.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
         };
         let mut found = Vec::new();
-        walk(dir, &prefix, &mut found)?;
+        walk(dir, &prefix, &skip, &mut found)?;
         for f in found {
             let key = f.path.to_ascii_lowercase();
             let path = f.path.clone();
@@ -156,7 +163,7 @@ mod tests {
     fn folder_name_is_kept() {
         let t = tempfile::tempdir().unwrap();
         tree(t.path());
-        let (f, w) = collect(&[t.path().join("levels")], &t.path().join("elsewhere")).unwrap();
+        let (f, w) = collect(&[t.path().join("levels")], &t.path().join("elsewhere"), &[]).unwrap();
         assert!(w.is_empty());
         let paths: Vec<_> = f.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec!["levels/l1.dat", "levels/sub/x y.txt"]);
@@ -167,7 +174,7 @@ mod tests {
     fn program_folder_adds_at_the_top() {
         let t = tempfile::tempdir().unwrap();
         tree(t.path());
-        let (f, _) = collect(&[t.path().to_path_buf()], t.path()).unwrap();
+        let (f, _) = collect(&[t.path().to_path_buf()], t.path(), &[]).unwrap();
         let paths: Vec<_> = f.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec!["game.bas", "levels/l1.dat", "levels/sub/x y.txt"]);
     }
@@ -180,7 +187,7 @@ mod tests {
             fs::write(t.path().join(d).join("same/f.txt"), d).unwrap();
         }
         // same relative name under different folder names does not clash
-        let (f, w) = collect(&[t.path().join("a/same"), t.path().join("b/same")], t.path()).unwrap();
+        let (f, w) = collect(&[t.path().join("a/same"), t.path().join("b/same")], t.path(), &[]).unwrap();
         assert_eq!(f.len(), 1);
         assert_eq!(w.len(), 1);
         assert_eq!(fs::read(&f[0].source).unwrap(), b"b");
@@ -189,7 +196,7 @@ mod tests {
     #[test]
     fn not_a_folder() {
         let t = tempfile::tempdir().unwrap();
-        assert!(collect(&[t.path().join("nope")], t.path()).is_err());
+        assert!(collect(&[t.path().join("nope")], t.path(), &[]).is_err());
     }
 
     #[test]
@@ -202,7 +209,7 @@ mod tests {
     fn manifests() {
         let t = tempfile::tempdir().unwrap();
         tree(t.path());
-        let (f, _) = collect(&[t.path().join("levels")], t.path()).unwrap();
+        let (f, _) = collect(&[t.path().join("levels")], t.path(), &[]).unwrap();
         let m = Manifest { title: "T", persist: Some("g".into()), files: &f };
         let v = manifest_folder(&m);
         assert_eq!(v["format"], 1);

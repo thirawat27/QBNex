@@ -111,6 +111,23 @@ SUB ReportUnusedVariableWarnings
     NEXT
 END SUB
 
+SUB ControlBlock_Opened
+    'notes where the block at controllevel begins
+    controlref(controllevel) = linenumber
+    IF topLevelHoistFromMain THEN controlinc(controllevel) = 0 ELSE controlinc(controllevel) = inclevel
+END SUB
+
+SUB ControlBlock_ReportAt
+    'the error to come is about the open block at controllevel: it is reported where the block
+    'begins. What ended it can be in a file included later (the generated one after the program).
+    linenumber = controlref(controllevel)
+    IF controlinc(controllevel) < inclevel THEN
+        inclevel = controlinc(controllevel)
+        incerror$ = ""
+        topLevelHoistSrcFile$ = ""
+    END IF
+END SUB
+
 SUB HandleFrontendErrorAndExit (errMessage$)
     DIM fullContext AS STRING
     DIM secondaryContext AS STRING
@@ -147,6 +164,12 @@ SUB HandleFrontendErrorAndExit (errMessage$)
     END IF
 
     fullContext = RTRIM$(diagnosticSourceLine)
+    'a line of the main file as it is written there: code made from it, or moved, may be compiled
+    'long after it
+    IF LEN(topLevelHoistSrcFile) = 0 AND (inclevel = 0 OR topLevelHoistFromMain <> 0) THEN
+        fullContext = _TRIM$(Source_StatementAt$(linenumber))
+        IF linenumber < 1 THEN wholeline$ = "": linefragment = ""
+    END IF
     secondaryContext = ""
     locationNote = ""
     reportLineNumber = linenumber

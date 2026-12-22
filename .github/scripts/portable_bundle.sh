@@ -47,6 +47,10 @@ done
 copy_required "${repo_root}/licenses" "${output_dir}/licenses"
 copy_required "${repo_root}/README.md" "${output_dir}/README.md"
 copy_required "${repo_root}/CHANGELOG.md" "${output_dir}/CHANGELOG.md"
+# The example programs (sources only: a built one next to them stays behind).
+(cd "${repo_root}" && find examples -type f \( -name '*.bas' -o -name '*.md' \) -print0) | while IFS= read -r -d '' f; do
+  copy_required "${repo_root}/${f}" "${output_dir}/${f}"
+done
 # The browser runtime behind `qbnex web`: the scripts from crates/web/www and the wasm VM.
 # The wasm is built once on Linux (release.yml, ci.yml); QBNEX_WEB_WASM names it, else a
 # cargo build in target/wasm is used. Without a wasm there is no web/ folder, and

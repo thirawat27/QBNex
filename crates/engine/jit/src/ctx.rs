@@ -27,10 +27,7 @@ pub mod qberr {
     pub const RETURN_WITHOUT_GOSUB: i32 = 3;
     pub const ILLEGAL_CALL: i32 = 5;
     pub const OVERFLOW: i32 = 6;
-    pub const OUT_OF_MEMORY: i32 = 7;
-    pub const SUBSCRIPT: i32 = 9;
     pub const DIV_ZERO: i32 = 11;
-    pub const OUT_OF_STACK: i32 = 28;
 }
 
 /// A JIT frame left behind by an abnormal exit (innermost first). The VM

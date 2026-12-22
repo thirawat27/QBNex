@@ -1,4 +1,4 @@
-//! A small static file server for `qb web --serve`. It listens on 127.0.0.1 only, sends
+//! A small static file server for `qb web -r`. It listens on 127.0.0.1 only, sends
 //! the cross-origin isolation headers the page needs (live keyboard and mouse use a
 //! SharedArrayBuffer), and never leaves the folder it serves.
 

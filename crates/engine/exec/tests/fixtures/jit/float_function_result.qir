@@ -1,0 +1,87 @@
+QIR 1
+meta console only
+global $__LONG_I i32
+global $__DOUBLE_S f64
+func main
+local $~T1 i64
+local $~T2 i64
+local $~T3 i64
+line 3
+line 4
+const.i32 %0 1
+cvt.i64.i32 %1 %0
+store.i64 $~T1 %1
+const.i32 %2 3000
+cvt.i64.i32 %3 %2
+store.i64 $~T2 %3
+const.i32 %4 1
+cvt.i64.i32 %5 %4
+store.i64 $~T3 %5
+jmp ~F1.E
+label ~F1.T
+load.i32 %6 $__LONG_I
+cvt.i64.i32 %7 %6
+load.i64 %8 $~T3
+add.i64 %9 %8 %7
+store.i64 $~T1 %9
+label ~F1.E
+load.i64 %10 $~T1
+cvt.i32.i64 %11 %10
+store.i32 $__LONG_I %11
+load.i64 %12 $~T3
+const.i64 %13 0
+lt.i64 %14 %12 %13
+jz %14 ~F1.P
+load.i64 %15 $~T2
+lt.i64 %16 %10 %15
+jnz %16 ~F1.X
+jmp ~F1.B
+label ~F1.P
+load.i64 %17 $~T2
+gt.i64 %18 %10 %17
+jnz %18 ~F1.X
+label ~F1.B
+line 5
+load.f64 %19 $__DOUBLE_S
+addr %20 $__LONG_I
+call %21 FUNC_HALF %20
+cvt.f80.f64 %22 %19
+add.f80 %23 %22 %21
+cvt.f64.f80 %24 %23
+store.f64 $__DOUBLE_S %24
+line 6
+label ~F1.C
+jmp ~F1.T
+label ~F1.X
+line 7
+load.f64 %25 $__DOUBLE_S
+rt %26 STR$.f64 %25
+const.str %27 x20
+concat %28 %26 %27
+const.i32 %29 0
+rt PRINTS %29 %28
+const.i32 %30 0
+rt PRINTNL %30
+line 8
+end
+call SUB_QBNEX_TOPLEVEL_RUNTIME0
+end
+endfunc
+func FUNC_HALF -> f80
+local $_FUNC_HALF_FLOAT_HALF f80
+param $_FUNC_HALF_LONG_N i32 byref
+line 10
+load.i32 %0 $_FUNC_HALF_LONG_N
+const.i32 %1 2
+cvt.f80.i32 %2 %1
+cvt.f80.i32 %3 %0
+div.f80 %4 %3 %2
+store.f80 $_FUNC_HALF_FLOAT_HALF %4
+label ~EXIT
+load.f80 %5 $_FUNC_HALF_FLOAT_HALF
+ret %5
+endfunc
+func SUB_QBNEX_TOPLEVEL_RUNTIME0
+label ~EXIT
+ret
+endfunc

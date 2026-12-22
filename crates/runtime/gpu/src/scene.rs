@@ -116,6 +116,16 @@ struct PartData {
 }
 
 impl Model {
+    /// Whether the buffers of a part with this many vertices and indices are within what the
+    /// device makes: wgpu ends the program over a larger one.
+    fn fits(gpu: &Gpu, verts: usize, idx: usize) -> Result<(), LoadError> {
+        let max = gpu.device.limits().max_buffer_size;
+        if (verts * size_of::<MeshVertex>()).max(idx * size_of::<u32>()) as u64 > max {
+            return Err(LoadError(format!("a mesh of {verts} vertices and {idx} indices is too large for the GPU")));
+        }
+        Ok(())
+    }
+
     fn build(gpu: &Gpu, data: Vec<PartData>, images: Vec<Image>) -> Model {
         let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
         let parts = data
@@ -164,6 +174,7 @@ impl Model {
         material: Material,
         image: Option<Image>,
     ) -> Result<Model, LoadError> {
+        Model::fits(gpu, positions.len(), if indices.is_empty() { positions.len() } else { indices.len() })?;
         let idx: Vec<u32> = if indices.is_empty() { (0..positions.len() as u32).collect() } else { indices.to_vec() };
         if !idx.len().is_multiple_of(3) {
             return Err(LoadError("index count is not a multiple of 3".into()));
@@ -252,6 +263,7 @@ impl Model {
         let mut data = Vec::new();
         for p in file.primitives {
             let pos = p.pos;
+            Model::fits(gpu, pos.len(), p.indices.as_ref().map_or(pos.len(), Vec::len))?;
             let idx = p.indices.unwrap_or_else(|| (0..pos.len() as u32).collect());
             let nrm = p.normals.unwrap_or_else(|| compute_normals(&pos, &idx));
             let uv = p.uv.unwrap_or_else(|| vec![[0.0; 2]; pos.len()]);

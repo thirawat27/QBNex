@@ -207,7 +207,7 @@ END SUB
 'Folder path d$ (ending in a separator) with its "." and ".." parts worked out, so that
 'walking up from it passes only the folders that really hold it.
 FUNCTION StdLib_CollapseDots$ (d$)
-    DIM parts$(1 TO 256), n AS LONG, s AS LONG, e AS LONG, c$, part$, head$, r$, i AS LONG, w$
+    DIM parts$(1 TO 256), n AS LONG, s AS LONG, e AS LONG, part$, head$, r$, i AS LONG, w$
     w$ = d$
     IF os$ = "WIN" THEN
         FOR i = 1 TO LEN(w$)
@@ -832,8 +832,6 @@ SUB StdLib_PrepareHoistedImports
     DIM p AS LONG
     DIM nl AS LONG
     DIM usesTry AS INTEGER
-    DIM codeText AS STRING
-    DIM commentText AS STRING
     DIM fromFolder AS LONG
     DIM lineNo AS LONG
 
@@ -887,7 +885,7 @@ SUB StdLib_PrepareHoistedImports
 
     'TRY ... END TRY (syntax_ext.bas) needs one module-level error handler
     IF usesTry THEN
-        headText = "DIM SHARED QBNEX_TRYERR AS LONG" + CHR$(13) + CHR$(10) + "GOTO QBNEX_TRY_SKIP" + CHR$(13) + CHR$(10) + "QBNEX_TRY_HANDLER:" + CHR$(13) + CHR$(10) + "QBNEX_TRYERR = ERR" + CHR$(13) + CHR$(10) + "RESUME NEXT" + CHR$(13) + CHR$(10) + "QBNEX_TRY_SKIP:" + CHR$(13) + CHR$(10) + headText
+        headText = "DIM SHARED QBNEX_TRYERR AS LONG" + CHR$(13) + CHR$(10) + "GOTO QBNEX_TRY_SKIP" + CHR$(13) + CHR$(10) + "QBNEX_TRY_HANDLER:" + CHR$(13) + CHR$(10) + "QBNEX_TRYERR = ERR" + CHR$(13) + CHR$(10) + "ON ERROR GOTO QBNEX_TRY_CAUGHT" + CHR$(13) + CHR$(10) + "RESUME NEXT" + CHR$(13) + CHR$(10) + "QBNEX_TRY_SKIP:" + CHR$(13) + CHR$(10) + headText
     END IF
 
     'these files take the place of the vwatch includes at the first/last line (relative to

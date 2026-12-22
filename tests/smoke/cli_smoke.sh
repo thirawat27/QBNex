@@ -57,13 +57,13 @@ BIN_CACHE_B="$SMOKE_TMP/cache_b_output"
 rm -f "$BIN_XMODE" "$BIN_ZMODE"
 mkdir -p "$EXTERNAL_CWD"
 
+set +e
 "$QB" --help >"$OUT_HELP" 2>&1
 EC_HELP=$?
 
 "$QB" --version >"$OUT_VERSION" 2>&1
 EC_VERSION=$?
 
-set +e
 "$QB" --definitely-invalid >"$OUT_INVALID" 2>&1
 EC_INVALID=$?
 "$QB" "$SRC_OK_REL" -o "$SMOKE_TMP/missing-dir/out" >"$OUT_BADOUT" 2>&1

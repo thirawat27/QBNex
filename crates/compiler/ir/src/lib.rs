@@ -89,9 +89,6 @@ impl Ty {
     pub fn is_num(self) -> bool {
         self.is_int() || self.is_float()
     }
-    pub fn is_signed(self) -> bool {
-        matches!(self, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) || self.is_float()
-    }
     /// Size in bytes when stored in memory (QB64 layout; `f80` uses 32 bytes like `_FLOAT`).
     pub fn size(self) -> u32 {
         match self {

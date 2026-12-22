@@ -44,8 +44,6 @@ DIM SHARED vWatchOn, vWatchRecompileAttempts, vWatchDesiredState
 DIM SHARED vWatchNewVariable$, vWatchVariableExclusions$
 vWatchVariableExclusions$ = "@__LONG_VWATCH_LINENUMBER@__LONG_VWATCH_SUBLEVEL@__LONG_VWATCH_GOTO@@__STRING_VWATCH_SUBNAME@__STRING_VWATCH_CALLSTACK@__ARRAY_BYTE_VWATCH_BREAKPOINTS@__ARRAY_BYTE_VWATCH_SKIPLINES@__STRING_VWATCH_INTERNALSUBNAME@__ARRAY_STRING_VWATCH_STACK@"
 
-DIM SHARED nativeDataTypes$
-nativeDataTypes$ = "@_OFFSET@OFFSET@_UNSIGNED _OFFSET@UNSIGNED OFFSET@_BIT@BIT@_UNSIGNED _BIT@UNSIGNED BIT@_BYTE@_UNSIGNED _BYTE@BYTE@UNSIGNED BYTE@INTEGER@_UNSIGNED INTEGER@UNSIGNED INTEGER@LONG@_UNSIGNED LONG@UNSIGNED LONG@_INTEGER64@INTEGER64@_UNSIGNED _INTEGER64@UNSIGNED INTEGER64@SINGLE@DOUBLE@_FLOAT@FLOAT@STRING@"
 
 DIM SHARED qbnexprefix_set_recompileAttempts, qbnexprefix_set_desiredState
 DIM SHARED opex_recompileAttempts, opex_desiredState
@@ -63,8 +61,7 @@ DIM SHARED UserDefineName(0 TO 1000) AS STRING
 DIM SHARED UserDefineValue(0 TO 1000) AS STRING
 DIM SHARED InValidLine(10000) AS _BYTE
 DIM SHARED DefineElse(255) AS _BYTE
-DIM SHARED UserDefineCount AS INTEGER, UserDefineList$
-UserDefineList$ = "@DEFINED@UNDEFINED@WINDOWS@WIN@LINUX@MAC@MACOSX@32BIT@64BIT@VERSION@"
+DIM SHARED UserDefineCount AS INTEGER
 UserDefineName$(0) = "WINDOWS": UserDefineName$(1) = "WIN"
 UserDefineName$(2) = "LINUX"
 UserDefineName$(3) = "MAC": UserDefineName$(4) = "MACOSX"
@@ -118,9 +115,7 @@ DIM SHARED totalVariablesCreated AS LONG, totalMainVariablesCreated AS LONG
 'usedVariableList entries chained by a hash of their internal name (manageVariableList looks a
 'name up on every identifier found; scanning the whole list made it quadratic)
 DIM SHARED varListHead(0 TO 4095) AS LONG, varListNext(1000) AS LONG, varListHeadCount AS LONG
-DIM SHARED bypassNextVariable AS _BYTE
 DIM SHARED totalWarnings AS LONG, warningListItems AS LONG
-DIM SHARED maxLineNumber AS LONG
 DIM SHARED ExeIconSet AS LONG, qbnexprefix$, qbnexprefix_set
 DIM SHARED recompileDimSharedInitialized AS _BYTE
 DIM SHARED VersionInfoSet AS _BYTE
@@ -295,9 +290,6 @@ FUNCTION getpid& ()
 
     ON ERROR GOTO qberror
 
-    'Appended to generated temp-file names when multiple compiler instances run.
-    IF tempfolderindex <> 1 THEN tempfolderindexstr$ = "(" + str2$(tempfolderindex) + ")"
-
 
     DIM SHARED compilerdebuginfo
     DIM SHARED seperateargs_error
@@ -307,13 +299,9 @@ FUNCTION getpid& ()
     DIM SHARED reginternalvariable
 
 
-    DIM SHARED symboltype_size
-    symboltype_size = 0
-
     DIM SHARED optionexplicit AS _BYTE
     DIM SHARED optionexplicitarray AS _BYTE
     DIM SHARED optionexplicit_cmd AS _BYTE
-    DIM SHARED errorLineInInclude AS LONG
 
     '$INCLUDE:'global\compiler_settings.bas'
 
@@ -330,7 +318,7 @@ FUNCTION getpid& ()
         IF _DIREXISTS(f$) AND _FILEEXISTS(f$ + ".bas") = 0 AND _FILEEXISTS(f$ + ".BAS") = 0 THEN ReportMissingSource cmdTypedFile$, -1
         IF FileHasExtension(f$) = 0 THEN
             'name.bas where it exists (file names are case sensitive outside Windows), else name.BAS
-            IF _FILEEXISTS(f$ + ".bas") THEN cmdExt$ = ".bas" ELSE cmdExt$ = ".BAS"
+            IF _FILEEXISTS(f$ + ".BAS") AND _FILEEXISTS(f$ + ".bas") = 0 THEN cmdExt$ = ".BAS" ELSE cmdExt$ = ".bas"
             f$ = f$ + cmdExt$
             cmdTypedFile$ = cmdTypedFile$ + cmdExt$
         END IF
@@ -380,8 +368,7 @@ FUNCTION getpid& ()
     hash1char(57) = 17 '9
     'Use a compact hash table and chaining rather than the historical oversized
     'fixed table. This keeps memory usage predictable without changing behavior.
-    CONST HASH_TABLE_SIZE = 65536 '2^16 entries for better cache locality
-    CONST HASH_TABLE_MASK = 65535 'For fast modulo using AND
+    CONST HASH_TABLE_MASK = 65535 '2^16 entries, for fast modulo using AND
     HashListSize = 65536
     HashListNext = 1
     DIM SHARED HashList(1 TO HashListSize) AS HashListItem
@@ -434,8 +421,6 @@ FUNCTION getpid& ()
 
     DIM SHARED revertmaymusthave(1 TO 10000)
     DIM SHARED revertmaymusthaven
-
-    DIM SHARED linecontinuation
 
     DIM SHARED dim2typepassback AS STRING 'passes back correct case sensitive version of type
 
@@ -518,6 +503,7 @@ FUNCTION getpid& ()
     DIM SHARED lineinput3buffer AS STRING
     DIM SHARED lineinput3index AS LONG
     DIM SHARED classSyntaxQueue AS STRING
+    DIM SHARED sourceJoinedLines AS LONG 'lines added with "_" to the main-file line just read
     DIM SHARED classSyntaxQueuedLine AS LONG 'the line just read was made by lowering: it has no source line of its own
     DIM SHARED classSyntaxDeferredQueue AS STRING
     DIM SHARED classSyntaxActive AS LONG
@@ -536,7 +522,6 @@ FUNCTION getpid& ()
     DIM SHARED classSyntaxSourceLine AS STRING 'the source line as written, before method syntax and CLASS rewrite it (for diagnostics)
     DIM SHARED classSyntaxRegistryName(1 TO 256) AS STRING
     DIM SHARED classSyntaxRegistryBase(1 TO 256) AS STRING
-    DIM SHARED classSyntaxRegistryOwnFields(1 TO 256) AS STRING
     DIM SHARED classSyntaxRegistryFlatFields(1 TO 256) AS STRING
     DIM SHARED classSyntaxRegistryMethods(1 TO 256) AS STRING
     DIM SHARED classSyntaxRegistryHeaders(1 TO 256) AS STRING 'per class: METHOD=header line of the generated procedure
@@ -698,8 +683,6 @@ FUNCTION getpid& ()
     DIM SHARED dimoption AS INTEGER
     DIM SHARED arraydesc AS INTEGER
     DIM SHARED qberrorhappened AS INTEGER
-    DIM SHARED qberrorcode AS INTEGER
-    DIM SHARED qberrorline AS INTEGER
     'COMMON SHARED defineaz() AS STRING
     'COMMON SHARED defineextaz() AS STRING
 
@@ -718,8 +701,6 @@ FUNCTION getpid& ()
     DIM SHARED wholeline AS STRING
     DIM SHARED diagnosticSourceLine AS STRING
     DIM SHARED linefragment AS STRING
-    'COMMON SHARED bitmask() AS _INTEGER64
-    'COMMON SHARED bitmaskinv() AS _INTEGER64
 
     DIM SHARED recompile AS INTEGER 'forces recompilation
     'COMMON SHARED cmemlist() AS INTEGER
@@ -744,11 +725,8 @@ DIM SHARED defFnBodyText AS STRING 'FUNCTIONs made from single-line DEF FN (deff
 DIM SHARED defFnDimTypes AS STRING 'deffn.bas: |NAME=TYPE| of the module's DIM name AS type
 DIM SHARED defFnIncInDef AS LONG 'deffn.bas: inside DEF FN ... END DEF of an included file
 DIM SHARED defFnOnceScanned AS STRING 'deffn.bas: the $INCLUDEONCE files already scanned for DEF FN
-DIM SHARED syntaxExtEnumActive AS LONG, syntaxExtEnumNext AS STRING, syntaxExtForStack AS STRING, syntaxExtTryStack AS STRING, syntaxExtCounter AS LONG, syntaxExtOptional AS STRING, syntaxExtArrays AS STRING, syntaxExtUsesTry AS LONG, syntaxExtLoopStack AS STRING, syntaxExtTryLabels AS STRING, syntaxExtMainPass AS LONG 'syntax_ext.bas
+DIM SHARED syntaxExtEnumActive AS LONG, syntaxExtEnumLine AS LONG, syntaxExtEnumLevel AS LONG, syntaxExtEnumNext AS STRING, syntaxExtForStack AS STRING, syntaxExtTryStack AS STRING, syntaxExtTryLines AS STRING, syntaxExtCounter AS LONG, syntaxExtOptional AS STRING, syntaxExtArrays AS STRING, syntaxExtLocalArrays AS STRING, syntaxExtUsesTry AS LONG, syntaxExtLoopStack AS STRING, syntaxExtTryLabels AS STRING, syntaxExtMainPass AS LONG 'syntax_ext.bas
 DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRangeEnd(100) AS LONG 'include of a line range: 'file|from|to'
-    DIM SHARED topLevelRuntimeLines AS STRING
-    DIM SHARED topLevelRuntimeCallInjected AS LONG
-    DIM SHARED topLevelRuntimeFinalized AS LONG
     DIM SHARED topLevelRuntimeProcDepth AS LONG
     DIM SHARED topLevelRuntimeTypeDepth AS LONG
     DIM SHARED topLevelRuntimeDeclareDepth AS LONG
@@ -765,7 +743,6 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
     DIM SHARED subfunc AS STRING
     DIM SHARED subfuncn AS LONG
     DIM SHARED closedsubfunc AS _BYTE
-    DIM SHARED subfuncid AS LONG
 
         DIM SHARED dimsfarray AS INTEGER
     DIM SHARED dimshared AS INTEGER
@@ -782,9 +759,6 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
 
     'CLEAR , , 16384
 
-
-    DIM SHARED bitmask(1 TO 64) AS _INTEGER64
-    DIM SHARED bitmaskinv(1 TO 64) AS _INTEGER64
 
     DIM SHARED defineextaz(1 TO 27) AS STRING
     DIM SHARED defineaz(1 TO 27) AS STRING '27 is an underscore
@@ -847,16 +821,11 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
     DIM controlvalue(1000) AS LONG
     DIM controlstate(1000) AS INTEGER
     DIM SHARED controlref(1000) AS LONG 'the line number the control was created on
+    DIM SHARED controlinc(1000) AS LONG 'and the level of included files it is in (0: the main file)
 
 
     ON ERROR GOTO qberror
 
-    i2&& = 1
-    FOR i&& = 1 TO 64
-        bitmask(i&&) = i2&&
-        bitmaskinv(i&&) = NOT i2&&
-        i2&& = i2&& + 2 ^ i&&
-    NEXT
 
     DIM id2 AS idstruct
 
@@ -1156,7 +1125,6 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
             layout = ""
             layoutok = 0
             inclevel = 0
-            errorLineInInclude = 0
             addmetainclude$ = ""
             importedModules$ = "@"
             classSyntaxQueue$ = ""
@@ -1166,9 +1134,6 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
             syntaxExtTryLabels$ = "|": syntaxExtMainPass = 0 'labels inside TRY bodies: built in the prepass, used in the main pass
             syntaxExtOptional$ = "" 'OPTIONAL defaults: built in the prepass, used in the main pass
             syntaxExtArrays$ = "" 'array ranks for FOR EACH, same lifetime
-            topLevelRuntimeLines = ""
-            topLevelRuntimeCallInjected = 0
-            topLevelRuntimeFinalized = 0
             topLevelRuntimeProcDepth = 0
             topLevelRuntimeTypeDepth = 0
             topLevelRuntimeDeclareDepth = 0
@@ -1206,13 +1171,9 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                 DIM SHARED udtesize(1000) AS LONG
                 DIM SHARED udtetype(1000) AS LONG
                 DIM SHARED udtetypesize(1000) AS LONG
-                DIM SHARED udtearrayelements(1000) AS LONG
                 DIM SHARED udtenext(1000) AS LONG
                 DIM SHARED usedVariableList(1000) AS usedVarList
                 DIM SHARED warning$(1000)
-                DIM SHARED warningLines(1000) AS LONG
-                DIM SHARED warningIncLines(1000) AS LONG
-                DIM SHARED warningIncFiles(1000) AS STRING
                 recompileDimSharedInitialized = -1
             END IF
             definingtype = 0
@@ -1233,7 +1194,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
             viProductName$ = "": viProductVersion$ = "": viComments$ = "": viWeb$ = ""
             statementn = 0
             everycasenewcase = 0
-            qberrorhappened = 0: qberrorcode = 0: qberrorline = 0
+            qberrorhappened = 0
             FOR i = 1 TO 27: defineaz(i) = "SINGLE": defineextaz(i) = "!": NEXT
                 controllevel = 0
                 findidsecondarg$ = "": findanotherid = 0: findidinternal = 0: currentid = 0
@@ -1257,7 +1218,6 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                 totalMainVariablesCreated = 0
                 totalWarnings = 0
                 warningListItems = 0
-                maxLineNumber = 0
                 uniquenumbern = 0
 
 
@@ -1278,7 +1238,6 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                 'DIM SHARED udtesize(1000) AS LONG
                 'DIM SHARED udtetype(1000) AS LONG
                 'DIM SHARED udtetypesize(1000) AS LONG
-                'DIM SHARED udtearrayelements(1000) AS LONG
                 'DIM SHARED udtenext(1000) AS LONG
 
                 'import _MEM type
@@ -1415,7 +1374,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
 
                         '### STEVE EDIT FOR CONST EXPANSION 10/11/2013
 
-                        wholeline$ = NextPrepassLine$
+                        wholeline$ = NextMainFileLine$
                         IF wholeline$ = CHR$(13) THEN EXIT DO
 
                         prepassline:
@@ -1453,9 +1412,10 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
 
                         'a line made by lowering (TRY, CLASS, FOR EACH) belongs to the source line before it
                         IF classSyntaxQueuedLine = 0 OR linenumber = 0 THEN
-                            linenumber = linenumber + 1
-                            reallinenumber = reallinenumber + 1
+                            linenumber = linenumber + 1 + sourceJoinedLines
+                            reallinenumber = reallinenumber + 1 + sourceJoinedLines
                         END IF
+                        IF Error_Happened THEN GOTO errmes
 
                         EnsureInvalidLineCapacity linenumber
                         InValidLine(linenumber) = 0
@@ -1643,7 +1603,6 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
 
                                                     ii = 2
 
-                                                    udtearrayelements(i2) = 0
 
                                                     IF ii >= n OR getelement$(a$, ii) <> "AS" THEN a$ = "Expected element-name AS type, AS type element-list, or END TYPE": GOTO errmes
                                                     t$ = getelements$(a$, ii + 1, n)
@@ -1659,6 +1618,8 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                                                     udtecname(i2) = getelement$(ca$, 1)
                                                     NormalTypeBlock:
                                                     typeDefinitions$ = typeDefinitions$ + MKL$(i2) + MKL$(LEN(n$)) + n$
+                                                    'a bit has no address of its own, and memory is counted in bytes
+                                                    IF typ AND ISOFFSETINBITS THEN a$ = "Cannot use _BIT inside a TYPE": GOTO errmes
                                                     udtetype(i2) = typ
                                                     udtetypesize(i2) = typsize
 
@@ -1751,7 +1712,6 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                                                     i2 = lasttypeelement
                                                     WHILE i2 > UBOUND(udtenext): increaseUDTArrays: WEND
                                                         udtenext(i2) = 0
-                                                        udtearrayelements(i2) = 0
 
                                                         udtename(i2) = n$
                                                         udtecname(i2) = cn$
@@ -2441,17 +2401,9 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
 
                                         GOTO prepassline
                                     END IF
-                                    IF EOF(fh) = 0 AND (incRangeEnd(inclevel) = 0 OR inclinenumber(inclevel) < incRangeEnd(inclevel)) THEN
-                                        LINE INPUT #fh, x$
-                                        IF LEN(defFnBodyText$) THEN x$ = DefFn_IncludeLine$(x$) 'its DEF FN became a FUNCTION (deffn.bas)
-                                        x$ = StdLib_HideLocals$(incname(inclevel), inclinenumber(inclevel) + 1, x$) 'a library module's own variables (imports.bas)
-
-                                        wholeline$ = ClassSyntax_ProcessLine$(x$)
-                                        'counted first: TopLevelRuntime_ProcessLine$ records this line's number
-                                        inclinenumber(inclevel) = inclinenumber(inclevel) + 1
-                                        wholeline$ = TopLevelRuntime_ProcessLine$(wholeline$)
+                                    IF IncludeHasLine% THEN
+                                        wholeline$ = TopLevelRuntime_ProcessLine$(ClassSyntax_ProcessLine$(NextIncludeLine$))
                                         'create extended error string 'incerror$'
-                                        errorLineInInclude = inclinenumber(inclevel)
                                         e$ = " in line " + str2(inclinenumber(inclevel)) + " of " + IncludeChainName$(CLNG(inclevel)) + " included"
                                         IF inclevel > 1 THEN
                                             e$ = e$ + " (through "
@@ -2474,7 +2426,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                                     GOTO prepassline
                                 END IF
                                 IF LEN(classSyntaxDeferredQueue$) THEN
-                                    wholeline$ = ClassSyntax_DequeueDeferredLine$
+                                    wholeline$ = NextDeferredLine$
                                     linenumber = linenumber - 1
 
 
@@ -2607,9 +2559,10 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
                             a3$ = NextMainPassLine$(a3$)
                             IF a3$ = CHR$(13) THEN EXIT DO
                             IF classSyntaxQueuedLine = 0 OR linenumber = 0 OR inclevel <> 0 THEN
-                                linenumber = linenumber + 1
-                                reallinenumber = reallinenumber + 1
+                                linenumber = linenumber + 1 + sourceJoinedLines
+                                reallinenumber = reallinenumber + 1 + sourceJoinedLines
                             END IF
+                            IF Error_Happened THEN GOTO errmes
 
                             IF InValidLine(linenumber) THEN
                                 layoutok = 1
@@ -3651,7 +3604,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
     ELSE
         'dynamic library: the runner opens it by name (IrLibSpec) with qb-ffi's search, so
         'this checks the files that search tries (IrSharedLibFound, as for DECLARE LIBRARY)
-        IF IrSharedLibFound%(libpath$, x$, libver$) THEN libname$ = libpath$ + x$
+        IF IrSharedLibFound%(libpath$, x$) THEN libname$ = libpath$ + x$
 
 END IF 'Dynamic
 
@@ -3660,7 +3613,7 @@ IF dynamiclibrary <> 0 AND LEN(libname$) = 0 THEN a$ = "DYNAMIC LIBRARY " + Libr
 'QIR has no linker: DECLARE LIBRARY "name" without a static library or header uses the
 'shared library of that name at run time, as DECLARE DYNAMIC LIBRARY does
 IF LEN(libname$) = 0 AND LEN(headername$) = 0 THEN
-    IF IrSharedLibFound%(libpath$, x$, libver$) = 0 THEN a$ = "LIBRARY " + LibraryNotFoundText$(autoformat_x$, LibraryFolderShown$(libpath$, libsearched$), x$): GOTO errmes
+    IF IrSharedLibFound%(libpath$, x$) = 0 THEN a$ = "LIBRARY " + LibraryNotFoundText$(autoformat_x$, LibraryFolderShown$(libpath$, libsearched$), x$): GOTO errmes
 END IF
 
 END IF
@@ -3770,7 +3723,7 @@ IF n >= 1 THEN
         CASE 5: a$ = "WHILE without WEND"
         CASE 10 TO 19: a$ = "SELECT CASE without END SELECT"
         END SELECT
-        linenumber = controlref(controllevel)
+        ControlBlock_ReportAt
         GOTO errmes
     END IF
 
@@ -3778,7 +3731,7 @@ IF n >= 1 THEN
         IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
         controllevel = controllevel + 1
         controltype(controllevel) = 32
-        controlref(controllevel) = linenumber
+        ControlBlock_Opened
     END IF
 
     subfunc = RTRIM$(id.callname) 'SUB_..."
@@ -3787,7 +3740,6 @@ IF n >= 1 THEN
     subfuncoriginalname$ = subfuncoriginalname$ + RTRIM$(id.cn)
     subfuncn = subfuncn + 1
     closedsubfunc = 0
-    subfuncid = targetid
 
 
 
@@ -4071,7 +4023,7 @@ IF n = 2 THEN
             CASE 5: a$ = "WHILE without WEND"
             CASE 10 TO 19: a$ = "SELECT CASE without END SELECT"
             END SELECT
-            linenumber = controlref(controllevel)
+            ControlBlock_ReportAt
             GOTO errmes
         END IF
 
@@ -4349,7 +4301,7 @@ IF n >= 1 THEN
 
         IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
         controllevel = controllevel + 1
-        controlref(controllevel) = linenumber
+        ControlBlock_Opened
         controltype(controllevel) = 5
         controlid(controllevel) = uniquenumber
         IF n >= 2 THEN
@@ -4396,7 +4348,7 @@ IF n >= 1 THEN
 
         IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
         controllevel = controllevel + 1
-        controlref(controllevel) = linenumber
+        ControlBlock_Opened
         l$ = SCase$("Do")
         IF n >= 2 THEN
             whileuntil = 0
@@ -4472,7 +4424,7 @@ IF n >= 1 THEN
 
         IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
         controllevel = controllevel + 1
-        controlref(controllevel) = linenumber
+        ControlBlock_Opened
         controltype(controllevel) = 2
         controlid(controllevel) = uniquenumber
 
@@ -4682,7 +4634,7 @@ IF n >= 3 THEN
 
         IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
         controllevel = controllevel + 1
-        controlref(controllevel) = linenumber
+        ControlBlock_Opened
         controltype(controllevel) = 1
         controlvalue(controllevel) = 0 'number of extra closing } required at END IF
         controlstate(controllevel) = 0
@@ -4839,7 +4791,7 @@ IF n >= 1 THEN
         END IF
 
 
-        controlref(controllevel) = linenumber
+        ControlBlock_Opened
         controltype(controllevel) = 10 + t
         controlid(controllevel) = u
         IrSelect IrFix, u
@@ -4948,7 +4900,7 @@ IF n >= 1 THEN
             IF getelement$(a$, 2) = "C-EL" THEN
                 IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
                 controllevel = controllevel + 1: controltype(controllevel) = 19
-                controlref(controllevel) = controlref(controllevel - 1)
+                controlref(controllevel) = controlref(controllevel - 1): controlinc(controllevel) = controlinc(controllevel - 1)
                 l$ = l$ + sp + SCase$("Else")
                 layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
                 GOTO finishednonexec '***no error causing code, event checking done by SELECT CASE***
@@ -5073,7 +5025,7 @@ IF n >= 1 THEN
     layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
     IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
     controllevel = controllevel + 1
-    controlref(controllevel) = controlref(controllevel - 1)
+    controlref(controllevel) = controlref(controllevel - 1): controlinc(controllevel) = controlinc(controllevel - 1)
     controltype(controllevel) = 18
     GOTO finishedline
 END IF
@@ -6065,7 +6017,6 @@ IF n >= 1 THEN
             'create variable
             IF LEN(s$) THEN typ$ = s$ ELSE typ$ = t$
             IF optionexplicit THEN a$ = "Variable '" + n$ + "' (" + symbol2fulltypename$(typ$) + ") not defined": GOTO errmes
-            bypassNextVariable = -1
             retval = dim2(n$, typ$, method, "")
             manageVariableList "", vWatchNewVariable$, 0, 2
             IF Error_Happened THEN GOTO errmes
@@ -7376,6 +7327,13 @@ IF n = 4 THEN
         'puts it back when it is left
         IF UCASE$(lbl$) = "QBNEX_TRY_LEAVE" THEN
             IrE "rt TRYPOP"
+            l$ = l$ + sp + lbl$
+            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
+            GOTO finishedline
+        END IF
+        'in the handler of TRY: what the body called is left before RESUME NEXT goes on there
+        IF UCASE$(lbl$) = "QBNEX_TRY_CAUGHT" THEN
+            IrE "rt TRYCATCH"
             l$ = l$ + sp + lbl$
             layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
             GOTO finishedline
@@ -9162,17 +9120,10 @@ DO WHILE inclevel
         linenumber = linenumber - 1 'lower official linenumber to counter later increment
         GOTO includeline
     END IF
-    IF EOF(fh) = 0 AND (incRangeEnd(inclevel) = 0 OR inclinenumber(inclevel) < incRangeEnd(inclevel)) THEN
-        LINE INPUT #fh, x$
-        IF LEN(defFnBodyText$) THEN x$ = DefFn_IncludeLine$(x$) 'its DEF FN became a FUNCTION (deffn.bas)
-        x$ = StdLib_HideLocals$(incname(inclevel), inclinenumber(inclevel) + 1, x$) 'a library module's own variables (imports.bas)
-        a3$ = ClassSyntax_ProcessLine$(x$)
-        'counted first: TopLevelRuntime_ProcessLine$ records this line's number
-        inclinenumber(inclevel) = inclinenumber(inclevel) + 1
-        a3$ = TopLevelRuntime_ProcessLine$(a3$)
+    IF IncludeHasLine% THEN
+        a3$ = TopLevelRuntime_ProcessLine$(ClassSyntax_ProcessLine$(NextIncludeLine$))
         continuelinefrom = 0
         'create extended error string 'incerror$'
-        errorLineInInclude = inclinenumber(inclevel)
         e$ = " in line " + str2(inclinenumber(inclevel)) + " of " + IncludeChainName$(CLNG(inclevel)) + " included"
         IF inclevel > 1 THEN
             e$ = e$ + " (through "
@@ -9193,7 +9144,7 @@ DO WHILE inclevel
     GOTO includeline
 END IF
 IF LEN(classSyntaxDeferredQueue$) THEN
-    a3$ = ClassSyntax_DequeueDeferredLine$
+    a3$ = NextDeferredLine$
     continuelinefrom = 0
     linenumber = linenumber - 1
     GOTO includeline
@@ -9249,7 +9200,7 @@ IF controllevel THEN
     CASE 10 TO 19: a$ = "SELECT CASE without END SELECT"
     CASE 32: a$ = "SUB/FUNCTION without END SUB/FUNCTION"
     END SELECT
-    linenumber = controlref(controllevel)
+    ControlBlock_ReportAt
     GOTO errmes
 END IF
 IF ExecCounter > 0 THEN linenumber = ExecRef(ExecCounter): a$ = "$IF without $END IF": GOTO errmes
@@ -9453,7 +9404,7 @@ IF recompile THEN
         'the program is written after every check (labels, DATA, warnings) that can end the build;
         'IrFinish packs the QIR with the runner and ends the compiler
         IF HasErrors% THEN ExitCompilerProcess
-        IrFinish CMDLineFile, outputfile_cmd$
+        IrFinish outputfile_cmd$
 
         qberror_test:
         E = 1
@@ -9493,8 +9444,6 @@ IF recompile THEN
         END IF
 
 
-        qberrorcode = ERR
-        qberrorline = ERL
         IF qberrorhappenedvalue = -1 THEN RESUME qberrorhappened1
         IF qberrorhappenedvalue = -2 THEN RESUME qberrorhappened2
         IF qberrorhappenedvalue = -3 THEN RESUME qberrorhappened3
@@ -10375,7 +10324,7 @@ SUB xongotogosub (a$, ca$, n)
     labelwaslast = 1
 END IF
 NEXT
-IrOnEnd g, u$
+IrOnEnd u$
 layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 END SUB
 
@@ -11141,9 +11090,6 @@ SUB addWarning (whichLineNumber AS LONG, includeLevel AS LONG, incLineNumber AS 
     warningListItems = warningListItems + 1
     IF warningListItems > UBOUND(warning$) THEN
         REDIM _PRESERVE warning$(warningListItems + 999)
-        REDIM _PRESERVE warningLines(warningListItems + 999) AS LONG
-        REDIM _PRESERVE warningIncLines(warningListItems + 999) AS LONG
-        REDIM _PRESERVE warningIncFiles(warningListItems + 999) AS STRING
     END IF
     RETURN
 END SUB

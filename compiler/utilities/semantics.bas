@@ -435,7 +435,6 @@ FUNCTION evaluate$ (a2$, typ AS LONG)
                                 END IF 'varname
                             NEXT
                         END IF 'subfuncn
-                        bypassNextVariable = -1
                         ignore = dim2(l$, dtyp$, method, fakee$)
                         IF Error_Happened THEN EXIT FUNCTION
                         dimstatic = olddimstatic
@@ -556,7 +555,6 @@ FOR i = 1 TO blockn
             LOOP
 
             IF optionexplicit THEN Give_Error "Variable '" + x$ + "' (" + symbol2fulltypename$(typ$) + ") not defined": EXIT FUNCTION
-            bypassNextVariable = -1
             retval = dim2(x$, typ$, 1, "")
             manageVariableList "", vWatchNewVariable$, 0, 3
             IF Error_Happened THEN EXIT FUNCTION

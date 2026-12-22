@@ -519,9 +519,8 @@ mod imp {
 
     /// Undoes [`register`] for the install in `dir`; what belongs to another install stays.
     pub fn unregister(dir: &Path) -> Result<(), String> {
-        if Key::open(ENVIRONMENT_KEY).is_some() {
-            edit_user_path(dir, false)?;
-        }
+        // a PATH that cannot be changed is told at the end, once everything else is gone
+        let path = if Key::open(ENVIRONMENT_KEY).is_some() { edit_user_path(dir, false) } else { Ok(()) };
         if let Ok((menu, desktop)) = shell_folders() {
             let folder = menu.join(MENU_FOLDER);
             remove_links(&folder, &[PROMPT_LINK, README_LINK, UNINSTALL_LINK], dir);
@@ -533,7 +532,7 @@ mod imp {
         if location.is_none_or(|(l, _)| same_dir(&l, dir)) {
             Key::delete(UNINSTALL_KEY);
         }
-        Ok(())
+        path.map_err(|e| format!("QBNex was removed, but {} is still on your PATH; take it out by hand ({e})", dir.display()))
     }
 
     pub fn path_hint(_dir: &Path) -> String {

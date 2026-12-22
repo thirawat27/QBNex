@@ -6,7 +6,7 @@
 //! soft red. Only on a terminal, and not when NO_COLOR is set (as qb -m and NO_COLOR do for
 //! qb).
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::sync::OnceLock;
 
 pub const TITLE: u8 = 75;
@@ -44,6 +44,42 @@ fn err_on() -> bool {
 pub fn err_redraws() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::io::stderr().is_terminal() && std::env::var_os("TERM").is_none_or(|t| t != "dumb") && vt::enable_err())
+}
+
+/// Writes to standard output. A reader that has gone (`qbit list | head`) is no error:
+/// `print!` panics on it, which ended a command half way through its work.
+pub fn write_out(s: std::fmt::Arguments<'_>) {
+    let _ = std::io::stdout().write_fmt(s);
+}
+
+/// The same for standard error.
+pub fn write_err(s: std::fmt::Arguments<'_>) {
+    let _ = std::io::stderr().write_fmt(s);
+}
+
+/// `print!` through [`write_out`].
+#[macro_export]
+macro_rules! out {
+    ($($a:tt)*) => { $crate::write_out(format_args!($($a)*)) };
+}
+
+/// `println!` through [`write_out`].
+#[macro_export]
+macro_rules! outln {
+    () => { $crate::write_out(format_args!("\n")) };
+    ($($a:tt)+) => { $crate::write_out(format_args!("{}\n", format_args!($($a)+))) };
+}
+
+/// `eprintln!` through [`write_err`].
+#[macro_export]
+macro_rules! errln {
+    ($($a:tt)+) => { $crate::write_err(format_args!("{}\n", format_args!($($a)+))) };
+}
+
+/// The command line without the program name, for a tool that takes text: an argument that
+/// is not Unicode is an error to show, where `std::env::args` panics.
+pub fn args() -> Result<Vec<String>, String> {
+    std::env::args_os().skip(1).map(|a| a.into_string().map_err(|a| format!("the argument {} is not valid Unicode", a.display()))).collect()
 }
 
 /// `s` in the 256-color `code` for standard output, then the terminal's own color again.

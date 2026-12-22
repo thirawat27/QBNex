@@ -290,41 +290,41 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, String> {
 }
 
 /// Runs qbit with the command line `args` (without the program name).
-pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
+pub fn main(args: Result<Vec<String>, String>) -> ExitCode {
     if cfg!(windows)
         && let Ok(exe) = std::env::current_exe()
     {
         selfup::remove_leftovers(&exe);
     }
-    let o = match parse(args) {
+    let o = match args.and_then(parse) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("{}\nRun qbit --help for the commands.", qb_paint::error_line("qbit", e));
+            qb_paint::errln!("{}\nRun qbit --help for the commands.", qb_paint::error_line("qbit", e));
             return ExitCode::from(2);
         }
     };
     if o.version {
-        println!("{}", qb_paint::title("qbit", OWN_VERSION));
+        qb_paint::outln!("{}", qb_paint::title("qbit", OWN_VERSION));
         return ExitCode::SUCCESS;
     }
     let Some(cmd) = o.command.clone() else {
-        print!("{}", qb_paint::help(USAGE));
+        qb_paint::out!("{}", qb_paint::help(USAGE));
         return if o.help { ExitCode::SUCCESS } else { ExitCode::from(2) };
     };
     if cmd == "help" {
         let text = o.args.first().and_then(|a| command_help(a)).unwrap_or(USAGE);
-        print!("{}", qb_paint::help(text));
+        qb_paint::out!("{}", qb_paint::help(text));
         return ExitCode::SUCCESS;
     }
     let Some(help) = command_help(&cmd) else {
-        eprintln!("{}\nRun qbit --help for the commands.", qb_paint::error_line("qbit", format!("unknown command: {cmd}")));
+        qb_paint::errln!("{}\nRun qbit --help for the commands.", qb_paint::error_line("qbit", format!("unknown command: {cmd}")));
         return ExitCode::from(2);
     };
     if o.help {
-        print!("{}", qb_paint::help(help));
+        qb_paint::out!("{}", qb_paint::help(help));
         return ExitCode::SUCCESS;
     }
-        match cmd.as_str() {
+    match cmd.as_str() {
         "registry" => return registry_cmd(&o, help),
         "new" | "create" => return finish(new_cmd(&o), help),
         "self" => return self_cmd(&o, help),
@@ -347,11 +347,11 @@ fn finish(result: Res<()>, help: &str) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Usage(e)) => {
-            eprintln!("{}\n\n{}", qb_paint::error_line("qbit", e), help.trim_end());
+            qb_paint::errln!("{}\n\n{}", qb_paint::error_line("qbit", e), help.trim_end());
             ExitCode::from(2)
         }
         Err(Failure::Error(e)) => {
-            eprintln!("{}", qb_paint::error_line("qbit", e));
+            qb_paint::errln!("{}", qb_paint::error_line("qbit", e));
             ExitCode::FAILURE
         }
     }
@@ -377,11 +377,11 @@ fn new_cmd(o: &Opts) -> Res<()> {
     let qbnex = format!(">={}.{}.0", own.major, own.minor);
     let files = crate::new::scaffold(&dir, name, o.native, &qbnex)?;
     if !o.quiet {
-        println!("{} {} in {}", c(GOOD, "Created the package"), c(LABEL, name), c(LINK, dir.display()));
+        qb_paint::outln!("{} {} in {}", c(GOOD, "Created the package"), c(LABEL, name), c(LINK, dir.display()));
         for f in &files {
-            println!("  {f}");
+            qb_paint::outln!("  {f}");
         }
-        println!("Next: edit package.toml and bas/{name}.bas; README.md tells how to try and publish it.");
+        qb_paint::outln!("Next: edit package.toml and bas/{name}.bas; README.md tells how to try and publish it.");
     }
     Ok(())
 }
@@ -410,7 +410,7 @@ fn registry_cmd(o: &Opts, help: &str) -> ExitCode {
                 regbot::Level::Warn => WARN,
                 regbot::Level::Error => qb_paint::BAD,
             };
-            eprintln!("{}", qb_paint::e(paint, line));
+            qb_paint::errln!("{}", qb_paint::e(paint, line));
         }
     };
     match sub {
@@ -438,7 +438,7 @@ fn registry_cmd(o: &Opts, help: &str) -> ExitCode {
             match regbot::refresh(&dir, o.name.as_deref(), &web, o.deep) {
                 Ok(out) => {
                     print(&out.report);
-                    print!("{}", out.summary());
+                    qb_paint::out!("{}", out.summary());
                     if let Err(e) = write_report(o, &out.report.markdown("qbit registry refresh")) {
                         return finish(Err(Failure::Error(e)), help);
                     }
@@ -500,7 +500,7 @@ fn self_cmd(o: &Opts, help: &str) -> ExitCode {
                 selfup::fill(&mut cache, &own, found.as_ref());
                 let _ = selfup::write_cache(&root, &cache);
             }
-            println!("{}{}", c(LABEL, "Installed: "), c(GOOD, format!("qbit {own}")));
+            qb_paint::outln!("{}{}", c(LABEL, "Installed: "), c(GOOD, format!("qbit {own}")));
             let Some(found) = found else {
                 return Err(Failure::Error(match &wanted {
                     Some(w) => format!("no release of {repo} has qbit {w} for {plat}"),
@@ -508,27 +508,27 @@ fn self_cmd(o: &Opts, help: &str) -> ExitCode {
                 }));
             };
             let newer = precedence(&found.version, &own).is_gt();
-            println!("{}{}", c(LABEL, "Newest:    "), c(if newer { WARN } else { GOOD }, format!("qbit {}", found.version)));
+            qb_paint::outln!("{}{}", c(LABEL, "Newest:    "), c(if newer { WARN } else { GOOD }, format!("qbit {}", found.version)));
             if !found.page.is_empty() {
-                println!("{}{}", c(LABEL, "Release:   "), c(LINK, &found.page));
+                qb_paint::outln!("{}{}", c(LABEL, "Release:   "), c(LINK, &found.page));
             }
             if sub == "check" {
                 if newer {
                     match &redirect {
-                        Some(line) => println!("{} {}", c(WARN, "A newer qbit is available."), line),
-                        None => println!("{} {}", c(WARN, "A newer qbit is available. Run:"), c(LABEL, "qbit self update")),
+                        Some(line) => qb_paint::outln!("{} {}", c(WARN, "A newer qbit is available."), line),
+                        None => qb_paint::outln!("{} {}", c(WARN, "A newer qbit is available. Run:"), c(LABEL, "qbit self update")),
                     }
                     return Ok(selfup::UPDATE_AVAILABLE);
                 }
-                println!("{}", c(GOOD, "qbit is up to date."));
+                qb_paint::outln!("{}", c(GOOD, "qbit is up to date."));
                 return Ok(0);
             }
             if wanted.is_none() && !newer {
-                println!("{}", c(GOOD, "qbit is up to date."));
+                qb_paint::outln!("{}", c(GOOD, "qbit is up to date."));
                 return Ok(0);
             }
             if wanted.is_some() && precedence(&found.version, &own).is_eq() {
-                println!("{}", c(GOOD, "That version is installed already."));
+                qb_paint::outln!("{}", c(GOOD, "That version is installed already."));
                 return Ok(0);
             }
             let (expected, signed) = selfup::expected_sum(&web, &found)?;
@@ -542,21 +542,21 @@ fn self_cmd(o: &Opts, help: &str) -> ExitCode {
                 )));
             }
             if signed {
-                println!("{}", c(GOOD, "The checksum list is signed by the QBNex release key"));
+                qb_paint::outln!("{}", c(GOOD, "The checksum list is signed by the QBNex release key"));
             } else {
                 let v = qb_net::version::parse_tag(found.tag.strip_prefix("qbit-").unwrap_or(&found.tag)).unwrap_or_else(|| found.version.clone());
-                println!("{}", c(WARN, format!("Note: {}", qb_net::sign::unsigned_note(&v))));
+                qb_paint::outln!("{}", c(WARN, format!("Note: {}", qb_net::sign::unsigned_note(&v))));
             }
             if !confirm(o.yes, &format!("Replace {} (qbit {own}) with qbit {}?", exe.display(), found.version), false)? {
-                println!("Nothing was changed.");
+                qb_paint::outln!("Nothing was changed.");
                 return Ok(0);
             }
             let mut shown = Progress::new(&found.asset.name, Some(found.asset.size), o.quiet);
             let program = selfup::fetch_program(&web, &found, &expected, &mut |d| shown.update(d, None))?;
             shown.finish();
-            println!("{}", c(GOOD, "SHA-256 matches the release's checksum list"));
+            qb_paint::outln!("{}", c(GOOD, "SHA-256 matches the release's checksum list"));
             selfup::replace_exe(&exe, &program)?;
-            println!("{}", c(GOOD, format!("qbit is now {}.", found.version)));
+            qb_paint::outln!("{}", c(GOOD, format!("qbit is now {}.", found.version)));
             Ok(0)
         }
         "" => usage("name what to do: update or check"),
@@ -623,7 +623,7 @@ impl Ctx {
 
     fn say(&self, line: impl AsRef<str>) {
         if !self.o.quiet {
-            println!("{}", line.as_ref());
+            qb_paint::outln!("{}", line.as_ref());
         }
     }
 
@@ -638,7 +638,7 @@ impl Ctx {
             "init" => self.init(),
             "pack" => self.pack(),
             "where" => {
-                println!("{}", self.store.root.display());
+                qb_paint::outln!("{}", self.store.root.display());
                 Ok(())
             }
             _ => usage(format!("unknown command: {cmd}")),
@@ -646,7 +646,7 @@ impl Ctx {
         if let Some(e) = self.registry.stale.borrow().as_ref()
             && !self.o.quiet
         {
-            eprintln!("{}", qb_paint::e(WARN, format!("note: the registry could not be reached ({e}); a saved copy was used")));
+            qb_paint::errln!("{}", qb_paint::e(WARN, format!("note: the registry could not be reached ({e}); a saved copy was used")));
         }
         r
     }
@@ -655,7 +655,7 @@ impl Ctx {
         let quiet = self.o.quiet;
         Ok(self.store.lock(&mut |pid| {
             if !quiet {
-                eprintln!("Waiting for another qbit (process {pid}) to finish ...");
+                qb_paint::errln!("Waiting for another qbit (process {pid}) to finish ...");
             }
         })?)
     }
@@ -675,7 +675,8 @@ impl Ctx {
         let mut out: Vec<Candidate> = Vec::new();
         for v in &installed {
             let m = self.store.manifest(name, v)?;
-            out.push(Candidate { version: v.clone(), dependencies: m.dependencies, qbnex: m.qbnex, abi: m.abi, yanked: false, installed: true, file: None });
+            let installed = self.store.built_for(&m, &self.platform);
+            out.push(Candidate { version: v.clone(), dependencies: m.dependencies, qbnex: m.qbnex, abi: m.abi, yanked: false, installed, file: None });
         }
         match self.registry.package(name) {
             Ok(Some(info)) => {
@@ -712,7 +713,7 @@ impl Ctx {
             match &result {
                 Ok(_) => {
                     if !self.o.quiet {
-                        eprintln!("{}", qb_paint::e(WARN, format!("note: {note}; installed versions were used")));
+                        qb_paint::errln!("{}", qb_paint::e(WARN, format!("note: {note}; installed versions were used")));
                     }
                 }
                 Err(e) => return Err(format!("{e} ({note})")),
@@ -722,6 +723,14 @@ impl Ctx {
     }
 
     // ----- putting packages in the store -----
+
+    /// Rewrites current.txt after the store changed, then gives back `result`: what was
+    /// changed counts even when a later package failed.
+    fn with_current<T>(&self, result: Result<T, String>) -> Result<T, String> {
+        let written = self.store.write_current();
+        let value = result?;
+        written.map(|()| value)
+    }
 
     /// Downloads one zip into `.tmp`, checks its size and SHA-256, and installs it.
     fn download_install(&self, name: &str, v: &Version, file: &FileEntry) -> Result<Record, String> {
@@ -943,9 +952,14 @@ impl Ctx {
         let mut named = BTreeSet::new();
         let mut just_installed = BTreeSet::new();
         let mut roots = Vec::new();
-        for path in &locals {
+        let made = locals.iter().map(|path| {
             let (m, _) = self.install_local(path)?;
             self.say(format!("{} {} from {}", c(GOOD, "Installed"), c(LABEL, format!("{} {}", m.name, m.version)), c(LINK, path.display())));
+            Ok(m)
+        });
+        let made: Result<Vec<Manifest>, String> = made.collect();
+        let made = if locals.is_empty() { made? } else { self.with_current(made)? };
+        for (path, m) in locals.iter().zip(&made) {
             roots.push(Req { name: m.name.clone(), range: Range::exact(&m.version), by: path.display().to_string() });
             named.insert(m.name.clone());
             just_installed.insert(m.name.clone());
@@ -972,10 +986,7 @@ impl Ctx {
         let picks = self.resolve(&roots, &prefer)?;
         // a package installed from a path just now was reported already
         let mention: BTreeSet<String> = named.difference(&just_installed).cloned().collect();
-        let installed = self.ensure(&picks, &mention);
-        // what was put in the store is current even when a later package failed
-        self.store.write_current()?;
-        let installed = installed?;
+        let installed = self.with_current(self.ensure(&picks, &mention))?;
         if let Some(p) = proj.as_mut() {
             // before qbnex.toml changes, so a refused set leaves the project as it was
             self.check_modules(&installed)?;
@@ -1002,10 +1013,7 @@ impl Ctx {
                 && lock.values().all(|e| e.dependencies.iter().all(|d| lock.contains_key(d)));
             if fits {
                 let used = project::reachable(lock, deps.keys().cloned());
-                for e in used.values() {
-                    self.install_locked(e)?;
-                }
-                self.store.write_current()?;
+                self.with_current(used.values().try_for_each(|e| self.install_locked(e)))?;
                 self.say(c(GOOD, format!("{} package{} match{} {}", used.len(), if used.len() == 1 { "" } else { "s" }, if used.len() == 1 { "es" } else { "" }, project::LOCK)));
                 if used.len() != lock.len() {
                     project::write_lock(&p.lock_path(), &used)?;
@@ -1017,8 +1025,7 @@ impl Ctx {
         let roots: Vec<Req> = deps.iter().map(|(n, r)| Req { name: n.clone(), range: r.clone(), by: project::TOML.into() }).collect();
         let prefer: BTreeMap<String, Version> = lock.iter().flatten().map(|(n, e)| (n.clone(), e.version.clone())).collect();
         let picks = self.resolve(&roots, &prefer)?;
-        let installed = self.ensure(&picks, &BTreeSet::new())?;
-        self.store.write_current()?;
+        let installed = self.with_current(self.ensure(&picks, &BTreeSet::new()))?;
         self.write_project_lock(p, &installed, lock.as_ref())?;
         Ok(())
     }
@@ -1028,6 +1035,7 @@ impl Ctx {
         let want = e.sha_for(&self.platform).to_string();
         let (name, v) = (&e.name, &e.version);
         if self.store.is_installed(name, v)
+            && self.store.manifest(name, v).is_ok_and(|m| self.store.built_for(&m, &self.platform))
             && let Ok(rec) = self.store.verify(name, v)
             && (want.is_empty() || rec.sha256 == want)
         {
@@ -1120,13 +1128,12 @@ impl Ctx {
                 self.say("Nothing was removed.");
                 return Ok(());
             }
-            for (n, vs) in &gone {
-                for v in vs {
-                    self.store.remove(n, v)?;
-                    self.say(format!("{} {}", c(GOOD, "Removed"), c(LABEL, format!("{n} {v}"))));
-                }
-            }
-            self.store.write_current()?;
+            let removed = gone.iter().flat_map(|(n, vs)| vs.iter().map(move |v| (n, v))).try_for_each(|(n, v)| {
+                self.store.remove(n, v)?;
+                self.say(format!("{} {}", c(GOOD, "Removed"), c(LABEL, format!("{n} {v}"))));
+                Ok(())
+            });
+            self.with_current(removed)?;
         }
         if let Some(p) = proj.as_mut() {
             let mut changed = false;
@@ -1156,9 +1163,9 @@ impl Ctx {
             Some(p) => project::read_lock(&p.lock_path())?,
             None => None,
         };
-        println!("{} {}", c(LABEL, "Store:"), c(LINK, self.store.root.display()));
+        qb_paint::outln!("{} {}", c(LABEL, "Store:"), c(LINK, self.store.root.display()));
         if installed.is_empty() {
-            println!("No packages are installed. Find some with: {}", c(LABEL, "qbit search <word>"));
+            qb_paint::outln!("No packages are installed. Find some with: {}", c(LABEL, "qbit search <word>"));
         }
         let width = installed.keys().map(String::len).max().unwrap_or(0).max(8);
         let current = self.store.current();
@@ -1166,11 +1173,11 @@ impl Ctx {
             let cur = current.get(name);
             let shown: Vec<String> = versions.iter().map(|v| if Some(v) == cur { c(GOOD, format!("{v} (current)")) } else { c(NOTE, v) }).collect();
             let pin = lock.as_ref().and_then(|l| l.get(name)).map(|e| format!("  {}", c(LABEL, format!("locked {}", e.version)))).unwrap_or_default();
-            println!("  {}{}{}{}", c(LABEL, name), " ".repeat(width - name.len() + 2), shown.join(", "), pin);
+            qb_paint::outln!("  {}{}{}{}", c(LABEL, name), " ".repeat(width - name.len() + 2), shown.join(", "), pin);
         }
         if let (Some(p), Some(l)) = (&proj, &lock) {
             for e in l.values().filter(|e| !installed.get(&e.name).is_some_and(|vs| vs.iter().any(|v| precedence(v, &e.version).is_eq()))) {
-                println!("  {}{}{}", c(WARN, &e.name), " ".repeat(width.saturating_sub(e.name.len()) + 2), c(WARN, format!("{} pinned by {} is not installed: run qbit install", e.version, p.lock_path().display())));
+                qb_paint::outln!("  {}{}{}", c(WARN, &e.name), " ".repeat(width.saturating_sub(e.name.len()) + 2), c(WARN, format!("{} pinned by {} is not installed: run qbit install", e.version, p.lock_path().display())));
             }
         }
         Ok(())
@@ -1201,9 +1208,7 @@ impl Ctx {
                 None => BTreeMap::new(),
             };
             let picks = self.resolve(&roots, &prefer)?;
-            let installed = self.ensure(&picks, &BTreeSet::new());
-            self.store.write_current()?;
-            let installed = installed?;
+            let installed = self.with_current(self.ensure(&picks, &BTreeSet::new()))?;
             self.report_changes(old.as_ref().map(|l| l.iter().map(|(n, e)| (n.clone(), e.version.clone())).collect()).unwrap_or_default(), &picks);
             self.write_project_lock(p, &installed, old.as_ref())?;
             return Ok(());
@@ -1258,8 +1263,7 @@ impl Ctx {
                 }
                 Err(e) => {
                     // what was updated before stays current
-                    self.store.write_current()?;
-                    return Err(Failure::Error(e));
+                    return self.with_current(Err(e)).map_err(Failure::Error);
                 }
             }
         }
@@ -1299,12 +1303,12 @@ impl Ctx {
         };
         let list = self.registry.list()?;
         if list.is_empty() {
-            println!("The registry {} lists no packages yet.", self.registry.source);
+            qb_paint::outln!("The registry {} lists no packages yet.", self.registry.source);
             return Ok(());
         }
         let hits: Vec<_> = list.iter().filter(|l| l.name.contains(&word) || l.description.to_lowercase().contains(&word)).collect();
         if hits.is_empty() {
-            println!("No package matches \"{word}\".");
+            qb_paint::outln!("No package matches \"{word}\".");
             return Ok(());
         }
         // packages.txt is the registry's text: printed without its control characters
@@ -1312,7 +1316,7 @@ impl Ctx {
         let width = shown.iter().map(|(n, _, _)| n.len()).max().unwrap_or(0);
         let vwidth = shown.iter().map(|(_, v, _)| v.chars().count()).max().unwrap_or(0);
         for (name, version, description) in &shown {
-            println!("  {}{}{}{}{}", c(LABEL, name), " ".repeat(width - name.len() + 2), c(GOOD, version), " ".repeat(vwidth - version.chars().count() + 2), description);
+            qb_paint::outln!("  {}{}{}{}{}", c(LABEL, name), " ".repeat(width - name.len() + 2), c(GOOD, version), " ".repeat(vwidth - version.chars().count() + 2), description);
         }
         Ok(())
     }
@@ -1324,13 +1328,13 @@ impl Ctx {
         check_name(&name).map_err(Failure::Usage)?;
         let info = self.registry.package(&name)?.ok_or(format!("there is no package {name} in the registry {}", self.registry.source))?;
         let installed = self.store.installed().remove(&name).unwrap_or_default();
-        println!("{}", c(qb_paint::TITLE, &info.name));
+        qb_paint::outln!("{}", c(qb_paint::TITLE, &info.name));
         if !info.description.is_empty() {
-            println!("{}", printable(&info.description));
+            qb_paint::outln!("{}", printable(&info.description));
         }
         let field = |k: &str, v: &str| {
             if !v.is_empty() {
-                println!("{}{}", c(LABEL, format!("{k:<12}")), printable(v));
+                qb_paint::outln!("{}{}", c(LABEL, format!("{k:<12}")), printable(v));
             }
         };
         field("License:", &info.license);
@@ -1400,7 +1404,7 @@ impl Ctx {
         self.say(format!("{}{}", c(LABEL, "SHA-256: "), packed.sha256));
         self.say(format!("{}{}", c(LABEL, "URL:     "), url));
         if !url.starts_with("https://") && !self.o.quiet {
-            eprintln!("{}", qb_paint::e(WARN, "note: no https URL (give --url-base, or a GitHub repository in package.toml); a relative URL works only in a registry folder"));
+            qb_paint::errln!("{}", qb_paint::e(WARN, "note: no https URL (give --url-base, or a GitHub repository in package.toml); a relative URL works only in a registry folder"));
         }
         match &self.o.index {
             Some(reg) => {

@@ -1,20 +1,20 @@
 FUNCTION TopLevelRuntime_ShouldCapture% (trimmedLine$, upperLine$)
     IF LEN(trimmedLine$) = 0 THEN EXIT FUNCTION
     IF LEFT$(trimmedLine$, 1) = "'" THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 4) = "REM " THEN EXIT FUNCTION
     IF LEFT$(trimmedLine$, 1) = "$" THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 7) = "OPTION " THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 6) = "CONST " THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 11) = "DIM SHARED " THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 5) = "DATA " THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 7) = "COMMON " THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 6) = "DEFINT" THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 6) = "DEFLNG" THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 6) = "DEFSNG" THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 6) = "DEFDBL" THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 6) = "DEFSTR" THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 7) = "_DEFINE" THEN EXIT FUNCTION
-    IF LEFT$(upperLine$, 6) = "DEFINE" THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "REM") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "OPTION") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "CONST") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "DIM SHARED") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "DATA") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "COMMON") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFINT") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFLNG") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFSNG") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFDBL") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFSTR") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "_DEFINE") THEN EXIT FUNCTION
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFINE") THEN EXIT FUNCTION
     TopLevelRuntime_ShouldCapture = -1
 END FUNCTION
 
@@ -28,8 +28,13 @@ FUNCTION TopLevelRuntime_IsKeyword% (upperLine$, keyword$)
 END FUNCTION
 
 FUNCTION TopLevelRuntime_EndsProc% (upperLine$)
+    'SUB a: PRINT "a": END SUB on one line
+    TopLevelRuntime_EndsProc% = TopLevelRuntime_HasLater%(upperLine$, "END SUB") OR TopLevelRuntime_HasLater%(upperLine$, "END FUNCTION")
+END FUNCTION
+
+FUNCTION TopLevelRuntime_HasLater% (upperLine$, statement$)
     'True when a later statement of the line (after a ":" outside a string, before a
-    'comment) is END SUB or END FUNCTION
+    'comment) is statement$
     DIM i AS LONG, c AS STRING, inQuote AS LONG, part AS STRING
 
     FOR i = 1 TO LEN(upperLine$)
@@ -41,8 +46,7 @@ FUNCTION TopLevelRuntime_EndsProc% (upperLine$)
             IF c = ":" THEN
                 part = LTRIM$(MID$(upperLine$, i + 1))
                 IF TopLevelRuntime_IsKeyword%(part, "REM") THEN EXIT FUNCTION
-                IF TopLevelRuntime_IsKeyword%(part, "END SUB") OR TopLevelRuntime_IsKeyword%(part, "END FUNCTION") THEN TopLevelRuntime_EndsProc% = -1: EXIT FUNCTION
-                IF LEFT$(part, 8) = "END SUB:" OR LEFT$(part, 13) = "END FUNCTION:" THEN TopLevelRuntime_EndsProc% = -1: EXIT FUNCTION
+                IF TopLevelRuntime_IsKeyword%(part, statement$) OR LEFT$(part, LEN(statement$) + 1) = statement$ + ":" THEN TopLevelRuntime_HasLater% = -1: EXIT FUNCTION
             END IF
         END IF
     NEXT
@@ -58,29 +62,6 @@ FUNCTION TopLevelRuntime_IsDeclareLibrary% (upperLine$)
     IF LEFT$(rest, 7) = "STATIC " THEN rest = LTRIM$(MID$(rest, 8))
     IF rest = "LIBRARY" OR LEFT$(rest, 8) = "LIBRARY " OR LEFT$(rest, 8) = "LIBRARY'" THEN TopLevelRuntime_IsDeclareLibrary = -1
 END FUNCTION
-
-SUB TopLevelRuntime_Finalize
-    DIM remainingLines AS STRING
-    DIM nextBreak AS LONG
-    DIM nextLine AS STRING
-
-    IF topLevelRuntimeFinalized THEN EXIT SUB
-    topLevelRuntimeFinalized = -1
-    ClassSyntax_QueueDeferredLine "SUB QBNEX_TOPLEVEL_RUNTIME0 ()"
-    remainingLines = topLevelRuntimeLines
-    DO WHILE LEN(remainingLines)
-        nextBreak = INSTR(remainingLines, CHR$(10))
-        IF nextBreak = 0 THEN
-            nextLine = remainingLines
-            remainingLines = ""
-        ELSE
-            nextLine = LEFT$(remainingLines, nextBreak - 1)
-            remainingLines = MID$(remainingLines, nextBreak + 1)
-        END IF
-        ClassSyntax_QueueDeferredLine nextLine
-    LOOP
-    ClassSyntax_QueueDeferredLine "END SUB"
-END SUB
 
 FUNCTION TopLevelRuntime_IsLabelLine% (trimmedLine$)
     'a line number, or "name:" at the start of the line
@@ -100,17 +81,23 @@ FUNCTION TopLevelRuntime_IsLabelLine% (trimmedLine$)
     TopLevelRuntime_IsLabelLine = -1
 END FUNCTION
 
+FUNCTION TopLevelRuntime_Mark$
+    'what TopLevelRuntime_MarkLine$ puts in front of a line
+    IF inclevel = 0 THEN
+        TopLevelRuntime_Mark$ = CHR$(1) + LTRIM$(STR$(SyntaxExt_SourceLine&)) + CHR$(2)
+    ELSE
+        TopLevelRuntime_Mark$ = CHR$(1) + LTRIM$(STR$(linenumber)) + CHR$(3) + LTRIM$(STR$(inclinenumber(inclevel))) + CHR$(3) + incname$(inclevel) + CHR$(2)
+    END IF
+END FUNCTION
+
 FUNCTION TopLevelRuntime_MarkLine$ (lineText$)
-    'A line moved in front of the first SUB carries where it came from:
+    'A line fed at another place than its own (in front of the first SUB, a CLASS method after
+    'the last line) carries where it came from:
     'CHR$(1) number CHR$(2) text, where number is the main-file line (for a line of an
     'included file: the line of the top-level $INCLUDE, like every included line). A line
     'of an included file also carries CHR$(3) line-in-file CHR$(3) file before CHR$(2), so
     'that an error in it still names the included file and its line.
-    IF inclevel = 0 THEN
-        TopLevelRuntime_MarkLine$ = CHR$(1) + LTRIM$(STR$(linenumber + 1)) + CHR$(2) + lineText$
-    ELSE
-        TopLevelRuntime_MarkLine$ = CHR$(1) + LTRIM$(STR$(linenumber)) + CHR$(3) + LTRIM$(STR$(inclinenumber(inclevel))) + CHR$(3) + incname$(inclevel) + CHR$(2) + lineText$
-    END IF
+    TopLevelRuntime_MarkLine$ = TopLevelRuntime_Mark$ + lineText$
 END FUNCTION
 
 FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
@@ -153,10 +140,11 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
             END IF
             IF inclevel THEN linenumber = VAL(markHead) ELSE linenumber = VAL(markHead) - 1
             classSyntaxQueuedLine = 0 'the caller counts this line: it carries its own number
+            classSyntaxSourceLine = ""
         END IF
     END IF
 
-    trimmedLine = LTRIM$(RTRIM$(lineText))
+    trimmedLine = ClassSyntax_SingleSpaced$(lineText)
     upperLine = UCASE$(trimmedLine)
 
     'A line of a $IF branch that is not compiled declares no SUB and is not module code:
@@ -194,7 +182,7 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
         EXIT FUNCTION
     END IF
     IF LEFT$(upperLine, 5) = "TYPE " THEN
-        topLevelRuntimeTypeDepth = topLevelRuntimeTypeDepth + 1
+        IF TopLevelRuntime_HasLater%(upperLine, "END TYPE") = 0 THEN topLevelRuntimeTypeDepth = topLevelRuntimeTypeDepth + 1
         TopLevelRuntime_ProcessLine$ = lineText
         EXIT FUNCTION
     END IF
@@ -225,7 +213,7 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
     END IF
 
     'Code before the first SUB/FUNCTION is ordinary main-module code and stays in place
-    '(only code that follows a procedure is moved: into the runtime SUB, or in front of the first SUB when it has labels)
+    '(only code that follows a procedure is moved, in front of the first SUB)
     IF topLevelRuntimeSeenProc = 0 THEN
         TopLevelRuntime_ProcessLine$ = lineText
         EXIT FUNCTION
@@ -240,8 +228,6 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
         'used to go into a SUB of its own, where x of the module was a new, empty x.)
         topLevelHoistWanted = -1
         ClassSyntax_AppendLine topLevelHoistScan, TopLevelRuntime_MarkLine$(lineText)
-        topLevelRuntimeCallInjected = -1
-        ClassSyntax_AppendLine topLevelRuntimeLines, lineText
         TopLevelRuntime_ProcessLine$ = ""
         EXIT FUNCTION
     END IF
@@ -305,9 +291,12 @@ FUNCTION ClassSyntax_FindMatchingOpenParen& (text$, closePos AS LONG)
     DIM i AS LONG
     DIM depth AS LONG
     DIM currentChar AS STRING
+    DIM inString AS INTEGER
 
     FOR i = closePos TO 1 STEP -1
         currentChar = MID$(text$, i, 1)
+        IF currentChar = CHR$(34) THEN inString = NOT inString
+        IF inString THEN currentChar = "" 'a bracket in a string literal is text
         IF currentChar = ")" THEN depth = depth + 1
         IF currentChar = "(" THEN
             depth = depth - 1
@@ -323,9 +312,12 @@ FUNCTION ClassSyntax_FindMatchingCloseParen& (text$, openPos AS LONG)
     DIM i AS LONG
     DIM depth AS LONG
     DIM currentChar AS STRING
+    DIM inString AS INTEGER
 
     FOR i = openPos TO LEN(text$)
         currentChar = MID$(text$, i, 1)
+        IF currentChar = CHR$(34) THEN inString = NOT inString
+        IF inString THEN currentChar = "" 'a bracket in a string literal is text
         IF currentChar = "(" THEN depth = depth + 1
         IF currentChar = ")" THEN
             depth = depth - 1
@@ -491,7 +483,7 @@ FUNCTION ClassSyntax_TypeMethod$ (typeName$, methodName$)
     ClassSyntax_TypeMethod$ = RTRIM$(udtxname(typeIndex)) + "_" + methodName$
 END FUNCTION
 
-FUNCTION ClassSyntax_ResolveDispatchType$ (exprText$, selfType$)
+FUNCTION ClassSyntax_ResolveDispatchType$ (exprText$)
     DIM trimmedExpr AS STRING
     DIM dotPos AS LONG
     DIM leftExpr AS STRING
@@ -512,7 +504,7 @@ FUNCTION ClassSyntax_ResolveDispatchType$ (exprText$, selfType$)
         leftExpr = LEFT$(trimmedExpr, dotPos - 1)
         memberExpr = LTRIM$(RTRIM$(MID$(trimmedExpr, dotPos + 1)))
         memberName = ClassSyntax_FirstIdentifier$(memberExpr)
-        baseType = ClassSyntax_ResolveDispatchType$(leftExpr, selfType$)
+        baseType = ClassSyntax_ResolveDispatchType$(leftExpr)
         IF LEN(baseType) > 0 AND LEN(memberName) > 0 THEN
             ClassSyntax_ResolveDispatchType$ = ClassSyntax_FindFieldType$(baseType, memberName)
         END IF
@@ -524,15 +516,10 @@ FUNCTION ClassSyntax_ResolveDispatchType$ (exprText$, selfType$)
         IF openPos > 1 THEN
             prefixExpr = RTRIM$(LEFT$(trimmedExpr, openPos - 1))
             IF LEN(prefixExpr) THEN
-                ClassSyntax_ResolveDispatchType$ = ClassSyntax_ResolveDispatchType$(prefixExpr, selfType$)
+                ClassSyntax_ResolveDispatchType$ = ClassSyntax_ResolveDispatchType$(prefixExpr)
                 EXIT FUNCTION
             END IF
         END IF
-    END IF
-
-    IF UCASE$(trimmedExpr) = "SELF" OR UCASE$(trimmedExpr) = "THIS" OR UCASE$(trimmedExpr) = "ME" THEN
-        ClassSyntax_ResolveDispatchType$ = selfType$
-        EXIT FUNCTION
     END IF
 
     ClassSyntax_ResolveDispatchType$ = ClassSyntax_LookupVarType$(trimmedExpr)
@@ -625,6 +612,14 @@ FUNCTION ClassSyntax_TransformBody$ (sourceLine$)
                 EXIT DO
             END IF
 
+            'the end of a longer name, or a field
+            IF i > 1 THEN
+                IF ClassSyntax_IsIdentifierChar%(MID$(sourceLine$, i - 1, 1)) OR MID$(sourceLine$, i - 1, 1) = "." THEN
+                    outputText = outputText + currentChar$
+                    GOTO ClassSyntax_TransformBody_NextChar
+                END IF
+            END IF
+
             IF ClassSyntax_MatchTextAt%(sourceLine$, i, "ME.") THEN
                 outputText = outputText + "self."
                 i = i + 2
@@ -650,7 +645,7 @@ FUNCTION ClassSyntax_TransformBody$ (sourceLine$)
         ClassSyntax_TransformBody_NextChar:
     LOOP
 
-    ClassSyntax_TransformBody$ = ClassSyntax_RewriteDispatch$(outputText, classSyntaxClassName$)
+    ClassSyntax_TransformBody$ = outputText
 END FUNCTION
 
 SUB ClassSyntax_EmitHelper
@@ -716,7 +711,7 @@ FUNCTION ClassSyntax_BuildMethodHeader$ (rawLine$)
         generatedBase$ = "__QBNEX_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "_CTOR"
         openPos = INSTR(signatureText$, "(")
         IF openPos THEN
-            closePos = INSTR(signatureText$, ")")
+            closePos = ClassSyntax_FindMatchingCloseParen&(signatureText$, openPos)
             IF closePos = 0 THEN closePos = LEN(signatureText$)
             paramsClause$ = MID$(signatureText$, openPos, closePos - openPos + 1)
         ELSE
@@ -736,7 +731,7 @@ FUNCTION ClassSyntax_BuildMethodHeader$ (rawLine$)
         openPos = INSTR(signatureText$, "(")
         IF openPos THEN
             nameText$ = RTRIM$(LEFT$(signatureText$, openPos - 1))
-            closePos = INSTR(signatureText$, ")")
+            closePos = ClassSyntax_FindMatchingCloseParen&(signatureText$, openPos)
             IF closePos = 0 THEN closePos = LEN(signatureText$)
             paramsClause$ = MID$(signatureText$, openPos, closePos - openPos + 1)
             returnClause$ = LTRIM$(MID$(signatureText$, closePos + 1))
@@ -777,6 +772,7 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
     DIM savedQueue$
     DIM methodHeader$
     DIM dispatched$
+    DIM commentText$
     DIM settled AS LONG
 
     classSyntaxSourceLine = rawLine$
@@ -791,7 +787,7 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
         'x.Method(...) first, so that the call it becomes gets its OPTIONAL defaults; a DIM
         'of the line is known first ("DIM l AS List: PRINT l.Pop$")
         ClassSyntax_RegisterDeclarationLine rawLine$
-        dispatched$ = ClassSyntax_RewriteDispatch$(rawLine$, "")
+        dispatched$ = ClassSyntax_RewriteDispatch$(rawLine$)
         'a line no step below changes was registered and dispatched already: the second
         'registration and dispatch of it further down are skipped
         IF dispatched$ = rawLine$ THEN settled = -1 ELSE rawLine$ = dispatched$
@@ -799,28 +795,35 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
         IF syntaxExtLine$ <> rawLine$ THEN
             settled = 0
             'a rewritten SUB/FUNCTION header (OPTIONAL parameters) still goes through the class scope tracking
-            IF LEFT$(UCASE$(LTRIM$(syntaxExtLine$)), 4) = "SUB " OR LEFT$(UCASE$(LTRIM$(syntaxExtLine$)), 9) = "FUNCTION " THEN
+            upperLine$ = UCASE$(ClassSyntax_SingleSpaced$(syntaxExtLine$))
+            IF LEFT$(upperLine$, 4) = "SUB " OR LEFT$(upperLine$, 9) = "FUNCTION " THEN
                 rawLine$ = syntaxExtLine$
             ELSE
                 'method calls inside a lowered line ($"...{x.Count()}...")
-                ClassSyntax_ProcessLine$ = ClassSyntax_RewriteDispatch$(syntaxExtLine$, "")
+                ClassSyntax_ProcessLine$ = ClassSyntax_RewriteDispatch$(syntaxExtLine$)
                 EXIT FUNCTION
             END IF
         END IF
     END IF
 
-    trimmedLine$ = LTRIM$(RTRIM$(rawLine$))
+    trimmedLine$ = ClassSyntax_SingleSpaced$(SyntaxExt_CodePart$(rawLine$, commentText$))
     upperLine$ = UCASE$(trimmedLine$)
 
     IF classSyntaxActive = 0 THEN
         IF upperLine$ = "END SUB" OR upperLine$ = "END FUNCTION" THEN
+            SyntaxExt_CheckClosed
             ClassSyntax_ExitScope
             ClassSyntax_ProcessLine$ = rawLine$
             EXIT FUNCTION
         END IF
 
         IF LEFT$(upperLine$, 4) = "SUB " OR LEFT$(upperLine$, 9) = "FUNCTION " THEN
-            ClassSyntax_RegisterProcedureHeader rawLine$
+            'a prototype in DECLARE LIBRARY has no END SUB, nor has a SUB that ends on its line
+            IF topLevelRuntimeDeclareDepth = 0 THEN
+                SyntaxExt_CheckClosed
+                ClassSyntax_RegisterProcedureHeader rawLine$
+                IF TopLevelRuntime_EndsProc%(upperLine$) THEN ClassSyntax_ExitScope
+            END IF
             ClassSyntax_ProcessLine$ = rawLine$
             EXIT FUNCTION
         END IF
@@ -831,7 +834,7 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
             IF settled THEN
                 ClassSyntax_ProcessLine$ = rawLine$
             ELSE
-                ClassSyntax_ProcessLine$ = ClassSyntax_RewriteDispatch$(rawLine$, "")
+                ClassSyntax_ProcessLine$ = ClassSyntax_RewriteDispatch$(rawLine$)
             END IF
             EXIT FUNCTION
         END IF
@@ -878,9 +881,9 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
     IF classSyntaxInMethod THEN
         IF upperLine$ = "END METHOD" OR upperLine$ = "END CONSTRUCTOR" OR upperLine$ = "END SUB" OR upperLine$ = "END FUNCTION" THEN
             IF classSyntaxMethodKind$ = "FUNCTION" THEN
-                ClassSyntax_QueueDeferredLine "END FUNCTION"
+                ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$("END FUNCTION")
             ELSE
-                ClassSyntax_QueueDeferredLine "END SUB"
+                ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$("END SUB")
             END IF
             classSyntaxInMethod = 0
             classSyntaxMethodKind$ = ""
@@ -895,7 +898,10 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
             EXIT FUNCTION
         END IF
 
-        ClassSyntax_QueueDeferredLine ClassSyntax_TransformBody$(rawLine$)
+        'NextDeferredLine$ (prepass.bas) lowers it like any other line, when it is fed
+        '($"...{ME.v}..." is taken apart here: TransformBody$ leaves string literals alone)
+        IF INSTR(rawLine$, "$" + CHR$(34)) THEN rawLine$ = SyntaxExt_Interpolate$(rawLine$)
+        ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$(ClassSyntax_TransformBody$(rawLine$))
         ClassSyntax_ProcessLine$ = ""
         EXIT FUNCTION
     END IF
@@ -935,7 +941,7 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
         'the class has this method of its own: the inherited one is not wanted
         classSyntaxInheritPending$ = ClassSyntax_WithoutKey$(classSyntaxInheritPending$, UCASE$(RTRIM$(classSyntaxMethodAlias$)))
         classSyntaxInMethod = -1
-        ClassSyntax_QueueDeferredLine methodHeader$
+        ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$(methodHeader$)
         IF classSyntaxMethodAlias$ = "CONSTRUCTOR" THEN
             ClassSyntax_QueueDeferredLine "    self.Header.ClassID = __QBNEX_CLASSID_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "&"
             ClassSyntax_QueueDeferredLine "    self.Header.Flags = 0"
@@ -950,17 +956,13 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
     END IF
 
     IF classSyntaxHelperEmitted THEN
-        IF LEN(trimmedLine$) AND LEFT$(trimmedLine$, 1) <> "'" AND LEFT$(upperLine$, 4) <> "REM " THEN
+        IF LEN(trimmedLine$) THEN
             Give_Error "Class fields must be declared before methods"
             EXIT FUNCTION
         END IF
     END IF
 
-    IF LEN(trimmedLine$) THEN
-        IF LEFT$(trimmedLine$, 1) <> "'" AND LEFT$(upperLine$, 4) <> "REM " THEN
-            ClassSyntax_AppendLine classSyntaxOwnFieldLines$, rawLine$
-        END IF
-    END IF
+    IF LEN(trimmedLine$) THEN ClassSyntax_AppendLine classSyntaxOwnFieldLines$, rawLine$
 
     ClassSyntax_ProcessLine$ = rawLine$
 END FUNCTION
@@ -1007,7 +1009,6 @@ SUB ClassSyntax_ClearRegistry
     FOR i = 1 TO UBOUND(classSyntaxRegistryName)
         classSyntaxRegistryName(i) = ""
         classSyntaxRegistryBase(i) = ""
-        classSyntaxRegistryOwnFields(i) = ""
         classSyntaxRegistryFlatFields(i) = ""
         classSyntaxRegistryMethods(i) = ""
         classSyntaxRegistryHeaders(i) = ""
@@ -1042,7 +1043,6 @@ FUNCTION ClassSyntax_DequeueDeferredLine$ ()
     DIM separatorPos AS LONG
 
     IF LEN(classSyntaxDeferredQueue$) = 0 THEN EXIT FUNCTION
-    classSyntaxSourceLine = "" 'generated after the last source line
 
     separatorPos = INSTR(classSyntaxDeferredQueue$, CHR$(10))
     IF separatorPos = 0 THEN
@@ -1112,7 +1112,6 @@ SUB ClassSyntax_RegisterCurrentClass
             classIndex = 2 * classSyntaxRegistryCount
             REDIM _PRESERVE classSyntaxRegistryName(1 TO classIndex) AS STRING
             REDIM _PRESERVE classSyntaxRegistryBase(1 TO classIndex) AS STRING
-            REDIM _PRESERVE classSyntaxRegistryOwnFields(1 TO classIndex) AS STRING
             REDIM _PRESERVE classSyntaxRegistryFlatFields(1 TO classIndex) AS STRING
             REDIM _PRESERVE classSyntaxRegistryMethods(1 TO classIndex) AS STRING
             REDIM _PRESERVE classSyntaxRegistryHeaders(1 TO classIndex) AS STRING
@@ -1122,7 +1121,6 @@ SUB ClassSyntax_RegisterCurrentClass
 
     classSyntaxRegistryName(classIndex) = classSyntaxClassName$
     classSyntaxRegistryBase(classIndex) = classSyntaxBaseName$
-    classSyntaxRegistryOwnFields(classIndex) = classSyntaxOwnFieldLines$
 
     flattenedFields$ = ""
     IF LEN(classSyntaxBaseName$) THEN
@@ -1464,12 +1462,14 @@ END FUNCTION
 SUB ClassSyntax_EnterScope
     IF classSyntaxScopeDepth < 63 THEN classSyntaxScopeDepth = classSyntaxScopeDepth + 1
     classSyntaxScopeVars(classSyntaxScopeDepth) = ""
+    syntaxExtLocalArrays$ = ""
 END SUB
 
 SUB ClassSyntax_ExitScope
     IF classSyntaxScopeDepth < 0 THEN classSyntaxScopeDepth = 0
     classSyntaxScopeVars(classSyntaxScopeDepth) = ""
     IF classSyntaxScopeDepth > 0 THEN classSyntaxScopeDepth = classSyntaxScopeDepth - 1
+    syntaxExtLocalArrays$ = ""
 END SUB
 
 SUB ClassSyntax_RegisterScopeVar (varName$, typeName$)
@@ -1682,7 +1682,7 @@ SUB ClassSyntax_RegisterProcedureHeader (rawLine$)
     DIM paramName AS STRING
     DIM typeText AS STRING
 
-    trimmedLine = LTRIM$(RTRIM$(rawLine$))
+    trimmedLine = ClassSyntax_SingleSpaced$(rawLine$)
     upperLine = UCASE$(trimmedLine)
     IF LEFT$(upperLine, 4) = "SUB " THEN
         signatureText = MID$(trimmedLine, 4)
@@ -1695,7 +1695,7 @@ SUB ClassSyntax_RegisterProcedureHeader (rawLine$)
     ClassSyntax_EnterScope
     openPos = INSTR(signatureText, "(")
     IF openPos = 0 THEN EXIT SUB
-    closePos = INSTR(signatureText, ")")
+    closePos = ClassSyntax_FindMatchingCloseParen&(signatureText, openPos)
     IF closePos = 0 THEN EXIT SUB
     paramsText = MID$(signatureText, openPos + 1, closePos - openPos - 1)
     remainingText = paramsText
@@ -1719,16 +1719,18 @@ SUB ClassSyntax_RegisterProcedureHeader (rawLine$)
 END SUB
 
 FUNCTION ClassSyntax_AtStatementStart% (textBefore$)
-    'nothing but a statement boundary precedes: start of the line, ":", THEN or ELSE
+    'nothing but a statement boundary precedes: start of the line (or a line number), ":",
+    'THEN or ELSE
     DIM t AS STRING
 
-    t = UCASE$(RTRIM$(textBefore$))
-    IF LEN(LTRIM$(t)) = 0 THEN ClassSyntax_AtStatementStart% = -1: EXIT FUNCTION
-    IF RIGHT$(t, 1) = ":" THEN ClassSyntax_AtStatementStart% = -1: EXIT FUNCTION
-    IF RIGHT$(t, 5) = " THEN" OR RIGHT$(t, 5) = " ELSE" OR LTRIM$(t) = "ELSE" THEN ClassSyntax_AtStatementStart% = -1
+    t = UCASE$(LTRIM$(RTRIM$(textBefore$)))
+    IF t >= "0" AND t < ":" THEN t = MID$(t, SyntaxExt_WordEnd&(t, 1))
+    IF LEN(t) = 0 OR RIGHT$(t, 1) = ":" THEN ClassSyntax_AtStatementStart% = -1: EXIT FUNCTION
+    IF LEN(t) < 4 THEN EXIT FUNCTION
+    IF ClassSyntax_MatchTokenAt%(t, LEN(t) - 3, "THEN") OR ClassSyntax_MatchTokenAt%(t, LEN(t) - 3, "ELSE") THEN ClassSyntax_AtStatementStart% = -1
 END FUNCTION
 
-FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$, selfType$)
+FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$)
     DIM outputText AS STRING
     DIM i AS LONG
     DIM inString AS LONG
@@ -1747,6 +1749,9 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$, selfType$)
     DIM emittedObjectExpr AS STRING
     DIM argsText AS STRING
     DIM hasParen AS LONG
+    DIM hasData AS LONG
+    DIM codeText AS STRING
+    DIM commentText AS STRING
 
     'a dispatch needs "object.method(" with a registered class: skip the character scan
     'of every source line when there is no class or no "."
@@ -1755,10 +1760,14 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$, selfType$)
         EXIT FUNCTION
     END IF
 
+    'the text of DATA, and a comment, stay as they are
+    codeText = SyntaxExt_CodePart$(sourceLine$, commentText)
+    hasData = INSTR(UCASE$(codeText), "DATA")
+
     flushPos = 1
     i = 1
-    DO WHILE i <= LEN(sourceLine$)
-        currentChar = MID$(sourceLine$, i, 1)
+    DO WHILE i <= LEN(codeText)
+        currentChar = MID$(codeText, i, 1)
 
         IF currentChar = CHR$(34) THEN
             IF inString THEN inString = 0 ELSE inString = -1
@@ -1767,55 +1776,61 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$, selfType$)
         END IF
 
         IF inString = 0 THEN
-            IF currentChar = "'" THEN
-                EXIT DO
+            IF hasData THEN
+                IF ClassSyntax_MatchTokenAt%(codeText, i, "DATA") THEN
+                    'not the variable data.x or the field x.data
+                    IF SyntaxExt_WordEnd&(codeText, i) = i + 4 AND RIGHT$(LEFT$(codeText, i - 1), 1) <> "." THEN
+                        i = SyntaxExt_SkipData&(codeText, i + 4)
+                        GOTO ClassSyntax_RewriteDispatch_Next
+                    END IF
+                END IF
             END IF
 
             IF currentChar = "." THEN
                 methodStart = i + 1
-                DO WHILE methodStart <= LEN(sourceLine$) AND (MID$(sourceLine$, methodStart, 1) = " " OR MID$(sourceLine$, methodStart, 1) = CHR$(9))
+                DO WHILE methodStart <= LEN(codeText) AND (MID$(codeText, methodStart, 1) = " " OR MID$(codeText, methodStart, 1) = CHR$(9))
                     methodStart = methodStart + 1
                 LOOP
                 j = methodStart
-                DO WHILE j <= LEN(sourceLine$) AND (MID$(sourceLine$, j, 1) = " " OR MID$(sourceLine$, j, 1) = CHR$(9))
+                DO WHILE j <= LEN(codeText) AND (MID$(codeText, j, 1) = " " OR MID$(codeText, j, 1) = CHR$(9))
                     j = j + 1
                 LOOP
 
-                DO WHILE j <= LEN(sourceLine$)
-                    currentChar = MID$(sourceLine$, j, 1)
+                DO WHILE j <= LEN(codeText)
+                    currentChar = MID$(codeText, j, 1)
                     IF ClassSyntax_IsIdentifierChar%(currentChar) OR ClassSyntax_IsTypeSuffixChar%(currentChar) THEN
                         j = j + 1
                     ELSE
                         EXIT DO
                     END IF
                 LOOP
-                methodName = MID$(sourceLine$, methodStart, j - methodStart)
+                methodName = MID$(codeText, methodStart, j - methodStart)
 
-                DO WHILE j <= LEN(sourceLine$) AND (MID$(sourceLine$, j, 1) = " " OR MID$(sourceLine$, j, 1) = CHR$(9))
+                DO WHILE j <= LEN(codeText) AND (MID$(codeText, j, 1) = " " OR MID$(codeText, j, 1) = CHR$(9))
                     j = j + 1
                 LOOP
 
                 hasParen = 0
-                IF j <= LEN(sourceLine$) THEN hasParen = (MID$(sourceLine$, j, 1) = "(")
-                IF LEN(methodName) AND hasParen = 0 AND MID$(sourceLine$, j, 1) <> "." THEN
+                IF j <= LEN(codeText) THEN hasParen = (MID$(codeText, j, 1) = "(")
+                IF LEN(methodName) AND hasParen = 0 AND MID$(codeText, j, 1) <> "." THEN
                     'TypeName_Method without brackets: "x.Clear", "x.Add item$" as a statement,
                     '"x.Count" in an expression; only where x has no field of that name
-                    objectEnd = ClassSyntax_SkipLeftSpaces&(sourceLine$, i - 1)
-                    objectStart = ClassSyntax_FindDispatchObjectStart&(sourceLine$, objectEnd)
+                    objectEnd = ClassSyntax_SkipLeftSpaces&(codeText, i - 1)
+                    objectStart = ClassSyntax_FindDispatchObjectStart&(codeText, objectEnd)
                     IF objectStart > 0 AND objectStart >= flushPos THEN
-                        objectExpr = MID$(sourceLine$, objectStart, objectEnd - objectStart + 1)
-                        className = ClassSyntax_ResolveDispatchType$(objectExpr, selfType$)
+                        objectExpr = MID$(codeText, objectStart, objectEnd - objectStart + 1)
+                        className = ClassSyntax_ResolveDispatchType$(objectExpr)
                         generatedName = ""
                         IF LEN(className) THEN
                             IF LEN(ClassSyntax_FindGeneratedMethod$(className, methodName)) = 0 THEN generatedName = ClassSyntax_TypeMethod$(className, methodName)
                         END IF
                         IF LEN(generatedName) THEN
                             emittedObjectExpr = LTRIM$(RTRIM$(objectExpr))
-                            IF objectStart > flushPos THEN outputText = outputText + MID$(sourceLine$, flushPos, objectStart - flushPos)
+                            IF objectStart > flushPos THEN outputText = outputText + MID$(codeText, flushPos, objectStart - flushPos)
                             IF ClassSyntax_AtStatementStart%(outputText) THEN
                                 outputText = outputText + generatedName + " " + emittedObjectExpr
-                                currentChar = MID$(sourceLine$, j, 1)
-                                IF j <= LEN(sourceLine$) AND currentChar <> ":" AND currentChar <> "'" AND UCASE$(MID$(sourceLine$, j, 5)) <> "ELSE " AND UCASE$(MID$(sourceLine$, j)) <> "ELSE" THEN
+                                currentChar = MID$(codeText, j, 1)
+                                IF j <= LEN(codeText) AND currentChar <> ":" AND UCASE$(MID$(codeText, j, 5)) <> "ELSE " AND UCASE$(MID$(codeText, j)) <> "ELSE" THEN
                                     outputText = outputText + ", "
                                 ELSE
                                     outputText = outputText + " "
@@ -1832,24 +1847,24 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$, selfType$)
                 END IF
 
                 IF LEN(methodName) AND hasParen THEN
-                    objectEnd = ClassSyntax_SkipLeftSpaces&(sourceLine$, i - 1)
-                    objectStart = ClassSyntax_FindDispatchObjectStart&(sourceLine$, objectEnd)
+                    objectEnd = ClassSyntax_SkipLeftSpaces&(codeText, i - 1)
+                    objectStart = ClassSyntax_FindDispatchObjectStart&(codeText, objectEnd)
                     IF objectStart > 0 AND objectStart >= flushPos THEN
-                        objectExpr = MID$(sourceLine$, objectStart, objectEnd - objectStart + 1)
+                        objectExpr = MID$(codeText, objectStart, objectEnd - objectStart + 1)
                         emittedObjectExpr = LTRIM$(RTRIM$(objectExpr))
                         DO WHILE ClassSyntax_IsWrappedExpression%(emittedObjectExpr)
                             emittedObjectExpr = LTRIM$(RTRIM$(MID$(emittedObjectExpr, 2, LEN(emittedObjectExpr) - 2)))
                         LOOP
-                        className = ClassSyntax_ResolveDispatchType$(objectExpr, selfType$)
+                        className = ClassSyntax_ResolveDispatchType$(objectExpr)
                         IF LEN(className) THEN
                             generatedName = ClassSyntax_FindGeneratedMethod$(className, methodName)
                             IF LEN(generatedName) = 0 THEN generatedName = ClassSyntax_TypeMethod$(className, methodName)
                             IF LEN(generatedName) THEN
                                 openPos = j
-                                closePos = ClassSyntax_FindMatchingCloseParen&(sourceLine$, openPos)
+                                closePos = ClassSyntax_FindMatchingCloseParen&(codeText, openPos)
                                 IF closePos > 0 THEN
-                                    argsText = MID$(sourceLine$, openPos + 1, closePos - openPos - 1)
-                                    IF objectStart > flushPos THEN outputText = outputText + MID$(sourceLine$, flushPos, objectStart - flushPos)
+                                    argsText = MID$(codeText, openPos + 1, closePos - openPos - 1)
+                                    IF objectStart > flushPos THEN outputText = outputText + MID$(codeText, flushPos, objectStart - flushPos)
                                     'object.method(...) as a statement: with CALL, or the object in
                                     'brackets would be an expression (a TYPE cannot be one)
                                     IF ClassSyntax_AtStatementStart%(outputText) THEN outputText = outputText + "CALL "
@@ -1871,6 +1886,6 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$, selfType$)
         ClassSyntax_RewriteDispatch_Next:
     LOOP
 
-    IF flushPos <= LEN(sourceLine$) THEN outputText = outputText + MID$(sourceLine$, flushPos)
-    ClassSyntax_RewriteDispatch$ = outputText
+    IF flushPos <= LEN(codeText) THEN outputText = outputText + MID$(codeText, flushPos)
+    ClassSyntax_RewriteDispatch$ = outputText + commentText
 END FUNCTION

@@ -1,0 +1,328 @@
+QIR 1
+meta console only
+datalabel L_H
+func main
+local $~T1 i32
+local $~T2 i32
+line 3
+onerror L_H
+line 4
+const.i32 %0 2003
+store.i32 $~T1 %0
+addr %1 $~T1
+call SUB_T %1
+line 5
+const.i32 %2 61
+store.i32 $~T2 %2
+addr %3 $~T2
+call SUB_O %3
+line 6
+system
+label L_H
+line 7
+const.str %4 x657272
+const.i32 %5 0
+rt PRINTS %5 %4
+rt %6 ERR
+cvt.i64.i32 %7 %6
+rt %8 STR$.i64 %7
+const.str %9 x20
+concat %10 %8 %9
+const.i32 %11 0
+rt PRINTS %11 %10
+line 7
+resume next
+call SUB_QBNEX_TOPLEVEL_RUNTIME0
+end
+endfunc
+func SUB_T
+param $_SUB_T_LONG_N i32 byref
+local $_SUB_T_LONG_I i32
+local $_SUB_T_LONG_V i32
+local $_SUB_T_ARRAY_LONG_A array i32
+local $_SUB_T_ARRAY_LONG_B array i32
+local $~T3 i64
+local $~T4 i64
+local $~T5 i64
+local $~T6 i64
+local $~T7 i64
+local $~T8 i64
+line 9
+line 10
+const.i32 %0 0
+const.i32 %1 2000
+dim $_SUB_T_ARRAY_LONG_A 1 %0 %1
+const.i32 %2 0
+const.i32 %3 3000
+dim $_SUB_T_ARRAY_LONG_B 1 %2 %3
+line 11
+const.i32 %4 0
+cvt.i64.i32 %5 %4
+store.i64 $~T3 %5
+const.i32 %6 2000
+cvt.i64.i32 %7 %6
+store.i64 $~T4 %7
+const.i32 %8 1
+cvt.i64.i32 %9 %8
+store.i64 $~T5 %9
+jmp ~F4.E
+label ~F4.T
+load.i32 %10 $_SUB_T_LONG_I
+cvt.i64.i32 %11 %10
+load.i64 %12 $~T5
+add.i64 %13 %12 %11
+store.i64 $~T3 %13
+label ~F4.E
+load.i64 %14 $~T3
+cvt.i32.i64 %15 %14
+store.i32 $_SUB_T_LONG_I %15
+load.i64 %16 $~T5
+const.i64 %17 0
+lt.i64 %18 %16 %17
+jz %18 ~F4.P
+load.i64 %19 $~T4
+lt.i64 %20 %14 %19
+jnz %20 ~F4.X
+jmp ~F4.B
+label ~F4.P
+load.i64 %21 $~T4
+gt.i64 %22 %14 %21
+jnz %22 ~F4.X
+label ~F4.B
+line 11
+load.i32 %23 $_SUB_T_LONG_I
+load.i32 %25 $_SUB_T_LONG_I
+aaddr %24 $_SUB_T_ARRAY_LONG_A %23
+st.i32 %24 0 %25
+line 11
+label ~F4.C
+jmp ~F4.T
+label ~F4.X
+line 12
+const.i32 %26 -7
+store.i32 $_SUB_T_LONG_V %26
+line 13
+const.i32 %27 1
+cvt.i64.i32 %28 %27
+store.i64 $~T6 %28
+load.i32 %29 $_SUB_T_LONG_N
+cvt.i64.i32 %30 %29
+store.i64 $~T7 %30
+const.i32 %31 1
+cvt.i64.i32 %32 %31
+store.i64 $~T8 %32
+jmp ~F6.E
+label ~F6.T
+load.i32 %33 $_SUB_T_LONG_I
+cvt.i64.i32 %34 %33
+load.i64 %35 $~T8
+add.i64 %36 %35 %34
+store.i64 $~T6 %36
+label ~F6.E
+load.i64 %37 $~T6
+cvt.i32.i64 %38 %37
+store.i32 $_SUB_T_LONG_I %38
+load.i64 %39 $~T8
+const.i64 %40 0
+lt.i64 %41 %39 %40
+jz %41 ~F6.P
+load.i64 %42 $~T7
+lt.i64 %43 %37 %42
+jnz %43 ~F6.X
+jmp ~F6.B
+label ~F6.P
+load.i64 %44 $~T7
+gt.i64 %45 %37 %44
+jnz %45 ~F6.X
+label ~F6.B
+line 14
+load.i32 %46 $_SUB_T_LONG_I
+aaddr %47 $_SUB_T_ARRAY_LONG_A %46
+ld.i32 %48 %47 0
+const.i32 %49 1
+add.i32 %50 %48 %49
+store.i32 $_SUB_T_LONG_V %50
+line 15
+load.i32 %51 $_SUB_T_LONG_I
+load.i32 %53 $_SUB_T_LONG_V
+aaddr %52 $_SUB_T_ARRAY_LONG_B %51
+st.i32 %52 0 %53
+line 16
+label ~F6.C
+jmp ~F6.T
+label ~F6.X
+line 17
+const.str %54 x6C6173742076203D
+const.i32 %55 0
+rt PRINTS %55 %54
+load.i32 %56 $_SUB_T_LONG_V
+cvt.i64.i32 %57 %56
+rt %58 STR$.i64 %57
+const.str %59 x20
+concat %60 %58 %59
+const.i32 %61 0
+rt PRINTS %61 %60
+const.str %62 x6C6173742062203D
+const.i32 %63 0
+rt PRINTS %63 %62
+load.i32 %64 $_SUB_T_LONG_N
+aaddr %65 $_SUB_T_ARRAY_LONG_B %64
+ld.i32 %66 %65 0
+cvt.i64.i32 %67 %66
+rt %68 STR$.i64 %67
+const.str %69 x20
+concat %70 %68 %69
+const.i32 %71 0
+rt PRINTS %71 %70
+const.i32 %72 2000
+aaddr %73 $_SUB_T_ARRAY_LONG_B %72
+ld.i32 %74 %73 0
+cvt.i64.i32 %75 %74
+rt %76 STR$.i64 %75
+const.str %77 x20
+concat %78 %76 %77
+const.i32 %79 0
+rt PRINTS %79 %78
+const.i32 %80 0
+rt PRINTNL %80
+label ~EXIT
+ret
+endfunc
+func SUB_O
+param $_SUB_O_LONG_N i32 byref
+local $_SUB_O_LONG_I i32
+local $_SUB_O_LONG_V i32
+local $_SUB_O_ARRAY_LONG_A array i32
+local $~T9 i64
+local $~T10 i64
+local $~T11 i64
+local $~T12 i64
+local $~T13 i64
+local $~T14 i64
+line 20
+line 21
+const.i32 %0 0
+const.i32 %1 64
+dim $_SUB_O_ARRAY_LONG_A 1 %0 %1
+line 22
+const.i32 %2 0
+cvt.i64.i32 %3 %2
+store.i64 $~T9 %3
+const.i32 %4 64
+cvt.i64.i32 %5 %4
+store.i64 $~T10 %5
+const.i32 %6 1
+cvt.i64.i32 %7 %6
+store.i64 $~T11 %7
+jmp ~F9.E
+label ~F9.T
+load.i32 %8 $_SUB_O_LONG_I
+cvt.i64.i32 %9 %8
+load.i64 %10 $~T11
+add.i64 %11 %10 %9
+store.i64 $~T9 %11
+label ~F9.E
+load.i64 %12 $~T9
+cvt.i32.i64 %13 %12
+store.i32 $_SUB_O_LONG_I %13
+load.i64 %14 $~T11
+const.i64 %15 0
+lt.i64 %16 %14 %15
+jz %16 ~F9.P
+load.i64 %17 $~T10
+lt.i64 %18 %12 %17
+jnz %18 ~F9.X
+jmp ~F9.B
+label ~F9.P
+load.i64 %19 $~T10
+gt.i64 %20 %12 %19
+jnz %20 ~F9.X
+label ~F9.B
+line 22
+load.i32 %21 $_SUB_O_LONG_I
+load.i32 %23 $_SUB_O_LONG_I
+const.i32 %24 3
+mul.i32 %25 %23 %24
+aaddr %22 $_SUB_O_ARRAY_LONG_A %21
+st.i32 %22 0 %25
+line 22
+label ~F9.C
+jmp ~F9.T
+label ~F9.X
+line 23
+const.i32 %26 7
+store.i32 $_SUB_O_LONG_V %26
+line 24
+const.i32 %27 1
+cvt.i64.i32 %28 %27
+store.i64 $~T12 %28
+load.i32 %29 $_SUB_O_LONG_N
+cvt.i64.i32 %30 %29
+store.i64 $~T13 %30
+const.i32 %31 1
+cvt.i64.i32 %32 %31
+store.i64 $~T14 %32
+jmp ~F11.E
+label ~F11.T
+load.i32 %33 $_SUB_O_LONG_I
+cvt.i64.i32 %34 %33
+load.i64 %35 $~T14
+add.i64 %36 %35 %34
+store.i64 $~T12 %36
+label ~F11.E
+load.i64 %37 $~T12
+cvt.i32.i64 %38 %37
+store.i32 $_SUB_O_LONG_I %38
+load.i64 %39 $~T14
+const.i64 %40 0
+lt.i64 %41 %39 %40
+jz %41 ~F11.P
+load.i64 %42 $~T13
+lt.i64 %43 %37 %42
+jnz %43 ~F11.X
+jmp ~F11.B
+label ~F11.P
+load.i64 %44 $~T13
+gt.i64 %45 %37 %44
+jnz %45 ~F11.X
+label ~F11.B
+line 25
+load.i32 %46 $_SUB_O_LONG_I
+const.i32 %47 4
+add.i32 %48 %46 %47
+aaddr %49 $_SUB_O_ARRAY_LONG_A %48
+ld.i32 %50 %49 0
+store.i32 $_SUB_O_LONG_V %50
+line 26
+const.i32 %51 39
+const.i32 %53 5
+aaddr %52 $_SUB_O_ARRAY_LONG_A %51
+st.i32 %52 0 %53
+line 27
+label ~F11.C
+jmp ~F11.T
+label ~F11.X
+line 28
+load.i32 %54 $_SUB_O_LONG_V
+cvt.i64.i32 %55 %54
+rt %56 STR$.i64 %55
+const.str %57 x20
+concat %58 %56 %57
+const.i32 %59 0
+rt PRINTS %59 %58
+load.i32 %60 $_SUB_O_LONG_I
+cvt.i64.i32 %61 %60
+rt %62 STR$.i64 %61
+const.str %63 x20
+concat %64 %62 %63
+const.i32 %65 0
+rt PRINTS %65 %64
+const.i32 %66 0
+rt PRINTNL %66
+label ~EXIT
+ret
+endfunc
+func SUB_QBNEX_TOPLEVEL_RUNTIME0
+label ~EXIT
+ret
+endfunc

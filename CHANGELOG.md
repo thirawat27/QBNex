@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `qb help`, `qb version`, `qb install` and the like, typed where the source file goes, are answered with the command that does it (`qb --help`, `qbit install`) instead of only a missing file, and `qb` in a folder without programs says how to start with the first one. The Windows, Linux and macOS packages hold the `examples` folder.
+- A console program (`$CONSOLE:ONLY`) packed with `qb web` shows its output on the page; it was an empty screen.
+
+### Changed
+
+- The Rust crates are updated.
+- `Regex_*` with a pattern used before no longer sets up new working memory for every call: a short `Regex_Test` took about 0.12 ms, now less than 0.001 ms.
+
+### Fixed
+
+- `TRY` catches an error that happens in a `SUB`, `FUNCTION` or `GOSUB` its body calls. The rest of the body went on after such an error, and `CATCH` ran only at its end. A `TRY` body with `SELECT CASE` after `:` compiles.
+- `TRY`, `FOR EACH`, `$"..."`, `OPTIONAL` calls and method calls on other objects work inside the methods of a `CLASS`; they did not compile there. Array parameters of methods and a comment after `END METHOD` or `END CLASS` work, and an error in a method names its line.
+- A statement continued with `_` works in methods, in main module code after a `SUB`, and in calls of procedures with `OPTIONAL` parameters.
+- `FOR EACH` compiles under `OPTION _EXPLICIT`, after `THEN` or `ELSE` and after a line number, and takes the number of dimensions from the array of the procedure it is in, where another procedure has one of the same name.
+- Calls that leave out `OPTIONAL` arguments work with `CALL name`, a line number in front, and `name (a$) + "x"`; a `TYPE` field or a `DATA` item with the name of such a procedure is left alone.
+- `TRY`, `ENUM` and `CLASS` without their `END` are reported at the line that opens them, and `_BIT` in a `TYPE` with a message that says so. `IF without END IF` and the like name the line where the block begins, also in a program without a `SUB`.
+- Main module code after a `SUB` compiles in a program with a `TYPE` written on one line (`TYPE P: x AS LONG: END TYPE`).
+- `z = 3: DEF FNd (x) = x * z`: a `DEF FN` after another statement of its line is compiled.
+- Native code: a variable set in every turn of a loop has the right value after an error in the loop is resumed; a `FUNCTION` that returns `_FLOAT` and a conversion of a floating-point number to `_UNSIGNED _INTEGER64` give the same result in a hot loop as before it.
+- `_NEWIMAGE(w, h, 0)` and `WIDTH` with more than 32,766 columns or rows stop with error 5. PRINT could write outside such a page.
+- Module `json`: `Json_Stringify$` writes a number with 17 digits where 16 are not enough (`0.30000000000000004` was written as `0.3`). Module `csv`: a cell that ends like a separator of several characters begins is quoted. Module `url`: `Url_ToPath$("file://localhost/C:/x")` is `C:/x`.
+- Module `http`: a `PUT` or `DELETE` that is redirected with 301 or 302 is repeated at the new address; it went on as `GET`.
+- Module `ws`: a server that sends faster than the program receives is made to wait at 64 MB; the messages filled the memory. Module `zip`: an archive with an encrypted member can be listed.
+- A 3D model file of a few hundred bytes can no longer ask for any amount of memory, and a mesh larger than the GPU takes is an error instead of the end of the program.
+- Two programs that download the same model file no longer write over each other's part.
+- `qbit` and `qb update` finish their work when what reads their output has gone (`qbit install x | head`), and an argument that is not valid Unicode is an error message. `qbit` installs a native package again when the copy in a shared store is for another system, and its update notice names the command that works for that copy.
+- Two setups that run at once no longer undo each other's work, and an uninstall that cannot change `PATH` removes the rest and says so.
+- `qb web -d .` leaves the page it wrote before out of the new one, which grew with every run.
+
 ## [2.6.0] - 2026-12-19
 
 ### Changed

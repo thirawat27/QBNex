@@ -16,7 +16,8 @@ qb run hello.bas -- a b       # ... with COMMAND$ = "a b"
 qb hello.bas -wq              # one-letter switches together: -w -q
 ```
 
-A mistyped switch or file name gets a "Did you mean" with the closest one. The
+A mistyped switch or file name gets a "Did you mean" with the closest one, and
+`qb help` or `qb install` names the command that does it. The
 build screen shows an Options line with the switches it took, and after the
 build a "Run it" line with the command that starts the program.
 

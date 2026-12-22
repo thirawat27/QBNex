@@ -292,7 +292,8 @@ impl Range {
     pub fn caret(v: &Version) -> Range {
         let mut plain = v.clone();
         plain.build = semver::BuildMetadata::EMPTY;
-        Range::parse(&format!("^{plain}")).expect("a caret of a version is a valid range")
+        // no version comes after the largest number, so that caret is the version itself
+        Range::parse(&format!("^{plain}")).unwrap_or_else(|_| Range::exact(&plain))
     }
 
     /// Exactly this version (build metadata aside).
@@ -443,6 +444,8 @@ mod tests {
     fn caret_and_text() {
         let v = Version::parse("2.1.0+abc").unwrap();
         assert_eq!(Range::caret(&v).to_string(), "^2.1.0");
+        let last = Version::new(u64::MAX, 0, 0);
+        assert!(Range::caret(&last).matches(&last));
         assert_eq!(Range::parse("  ").unwrap().to_string(), "*");
         assert!(Range::exact(&Version::parse("1.0.0").unwrap()).matches(&Version::parse("1.0.0").unwrap()));
     }

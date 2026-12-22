@@ -1,5 +1,4 @@
 FUNCTION symboltype (s$) 'returns type or 0(not a valid symbol)
-    'note: sets symboltype_size for fixed length strings
     'created: 2011 (fast & comprehensive)
     IF LEN(s$) = 0 THEN EXIT FUNCTION
     'treat common cases first
@@ -35,7 +34,6 @@ IF isuinteger(RIGHT$(s$, l - 1)) THEN
         IF l > (1 + 10) THEN EXIT FUNCTION
         IF s$ > "$2147483647" THEN EXIT FUNCTION
     END IF
-    symboltype_size = VAL(RIGHT$(s$, l - 1))
     symboltype = ISSTRING + ISFIXEDLENGTH
     EXIT FUNCTION
 END IF

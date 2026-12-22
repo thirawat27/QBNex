@@ -197,3 +197,18 @@ fn glb_model_with_node_transform_and_material() {
     assert!(near(px(&out, 10, 16), [0, 255, 0, 255], 2));
     assert!(Model::from_gltf(&g, b"not a model").is_err());
 }
+
+/// A mesh past the device's buffer limit is an error; wgpu itself would end the program.
+#[test]
+fn a_mesh_too_large_for_the_gpu_is_refused() {
+    let Some(g) = gpu() else { return };
+    let gltf = |count: u32| {
+        format!(
+            r#"{{"asset":{{"version":"2.0"}},"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"accessors":[{{"componentType":5126,"count":{count},"type":"VEC3"}}]}}"#
+        )
+    };
+    assert!(Model::from_gltf(&g, gltf(3).as_bytes()).is_ok());
+    // 32 bytes a vertex: just over the 256 MiB a downlevel device allows
+    let e = Model::from_gltf(&g, gltf(8_400_000).as_bytes()).err().expect("refused").to_string();
+    assert!(e.contains("too large"), "{e}");
+}

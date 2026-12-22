@@ -40,7 +40,6 @@ DIM SHARED pathCaseListings AS STRING
 ' Temporary workspace state
 DIM SHARED tmpdir AS STRING
 DIM SHARED tempfolderindex
-DIM SHARED tempfolderindexstr AS STRING
 
 ' Token index (utilities/tokens.bas): a line of elements separated by sp is kept as the
 ' positions of its elements, for the four lines used last (round robin), so that

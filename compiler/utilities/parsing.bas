@@ -942,7 +942,6 @@ END FUNCTION
 
 FUNCTION lineformat$ (a$)
     a2$ = ""
-    linecontinuation = 0
 
     continueline:
 
@@ -1910,7 +1909,6 @@ lineformatdone:
 IF LEN(a2$) THEN
     IF RIGHT$(a2$, 1) = "_" THEN
 
-        linecontinuation = 1 'avoids auto-format glitches
         layout$ = ""
 
         'remove _ from the end of the building string

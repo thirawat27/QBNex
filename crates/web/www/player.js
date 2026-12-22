@@ -207,7 +207,7 @@ export class IdbStore {
 
 // --- runtime files --------------------------------------------------------------------
 
-// `qb web --single-file` inlines this file and qbnex.js and patches fetch and Worker for
+// `qb web --single` inlines this file and qbnex.js and patches fetch and Worker for
 // the names `qb_web.wasm` and `worker.js`: the runtime files are named exactly so here,
 // relative to the page (no URLs computed from import.meta.url).
 const modules = new Map();
@@ -229,6 +229,10 @@ const CSS = `
 :host { display: block; position: relative; aspect-ratio: 8 / 5; min-height: 120px; background: #000; color: #ddd; font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
 .stage { position: absolute; inset: 0 0 var(--bar, 0px) 0; display: flex; align-items: center; justify-content: center; }
 canvas { display: block; background: #000; outline: none; }
+canvas[hidden] { display: none; }
+.console { box-sizing: border-box; width: 100%; height: 100%; margin: 0; padding: 10px 14px; overflow: auto; color-scheme: dark; background: #000; color: #ccc;
+  font: 14px/1.35 ui-monospace, Consolas, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; }
+.console[hidden] { display: none; }
 canvas.pixel { image-rendering: pixelated; image-rendering: crisp-edges; }
 .bar { position: absolute; left: 0; right: 0; bottom: 0; height: var(--bar, 0px); display: flex; gap: 10px; align-items: center;
   padding: 0 10px; background: #111; color: #aaa; font-size: 12px; box-sizing: border-box; overflow: hidden; white-space: nowrap; }
@@ -243,6 +247,9 @@ canvas.pixel { image-rendering: pixelated; image-rendering: crisp-edges; }
 button { font: inherit; margin-top: 10px; padding: 7px 18px; border-radius: 6px; border: 1px solid #4b7fd6; background: #2f63c0; color: #fff; cursor: pointer; }
 button:focus-visible { outline: 2px solid #9cc2ff; outline-offset: 2px; }
 `;
+
+/** Characters of console text kept on the page; a program that prints for hours loses the first lines. */
+const CONSOLE_KEPT = 200_000;
 
 const BUTTON = { 0: 0, 2: 1, 1: 2 }; // DOM left/middle/right -> QBasic buttons 1/3/2
 
@@ -270,11 +277,12 @@ export class QBNexPlayer {
   build() {
     const root = this.host.shadowRoot || this.host.attachShadow({ mode: 'open' });
     root.innerHTML = `<style>${CSS}</style>
-      <div class="stage"><canvas tabindex="0" width="640" height="400" aria-label="Program screen"></canvas></div>
+      <div class="stage"><canvas tabindex="0" width="640" height="400" aria-label="Program screen"></canvas><pre class="console" tabindex="0" role="log" aria-label="Program console" hidden></pre></div>
       <div class="bar" part="bar" aria-live="polite"></div>
       <div class="overlay" role="dialog"><div class="card"><h2>Loading…</h2></div></div>`;
     this.canvas = root.querySelector('canvas');
     this.ctx = this.canvas.getContext('2d');
+    this.console = root.querySelector('.console');
     this.bar = root.querySelector('.bar');
     this.overlay = root.querySelector('.overlay');
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fit()).observe(this.host);
@@ -396,12 +404,17 @@ export class QBNexPlayer {
     this.audio?.resume?.();
     this.audioAt = 0;
     this.overlay.hidden = true;
+    // a $CONSOLE:ONLY program has no screen: its console output is shown in place of one
+    this.consoleOnly = /^meta console only\r?$/m.test(this.program.qir);
+    this.console.hidden = !this.consoleOnly;
+    this.canvas.hidden = this.consoleOnly;
+    this.print('');
     // a fresh worker per run: a program that never ends is stopped by the next start
     this.newWorker();
     const files = mergeSaved(this.program.files, this.saved);
     this.busy = true;
-    this.status(this.ring ? '' : 'Live keyboard and mouse need a cross-origin isolated page (qb web --serve sends the headers).');
-    this.canvas.focus();
+    this.status(this.ring ? '' : 'Live keyboard and mouse need a cross-origin isolated page (qb web -r sends the headers).');
+    (this.consoleOnly ? this.console : this.canvas).focus();
     this.worker.postMessage({
       type: 'run',
       qir: this.program.qir,
@@ -430,6 +443,7 @@ export class QBNexPlayer {
   message(m) {
     if (m.type === 'fatal') this.fail(`could not load qb_web.wasm: ${m.message}`);
     else if (m.type === 'frame') this.draw(m.frame);
+    else if (m.type === 'stdout') this.print(this.console.textContent + m.text);
     else if (m.type === 'audio') this.play(m.pcm, m.rate);
     else if (m.type === 'files') this.keep(m.changes);
     else if (m.type === 'done') this.done(m.result, m.changes);
@@ -457,10 +471,20 @@ export class QBNexPlayer {
     } else {
       this.fail(`The program stopped: ${r.message}`);
     }
+    // after the bar has taken its place, so the last line is in view
+    this.print(r.stdout);
+  }
+
+  /** Shows what a program without a screen wrote to its console. */
+  print(text) {
+    if (!this.consoleOnly) return;
+    this.console.textContent = (text || '').slice(-CONSOLE_KEPT);
+    this.console.scrollTop = this.console.scrollHeight;
   }
 
   draw(f) {
-    if (!f) return;
+    // (the runtime has an empty screen for a program without one too)
+    if (!f || this.consoleOnly) return;
     if (this.canvas.width !== f.width || this.canvas.height !== f.height) {
       this.canvas.width = f.width;
       this.canvas.height = f.height;

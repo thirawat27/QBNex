@@ -79,9 +79,13 @@ impl Env {
 
     /// Packs a package folder into the registry folder.
     fn publish(&self, dir: &Path) {
+        self.publish_for(dir, "any");
+    }
+
+    fn publish_for(&self, dir: &Path, platform: &str) {
         let m = std::fs::read_to_string(dir.join("package.toml")).unwrap();
         let get = |k: &str| m.lines().find_map(|l| l.strip_prefix(&format!("{k} = \""))).unwrap().trim_end_matches('"').to_string();
-        let file = self.reg.join(format!("{}-{}-any.zip", get("name"), get("version")));
+        let file = self.reg.join(format!("{}-{}-{platform}.zip", get("name"), get("version")));
         let out = self.run(&["pack", dir.to_str().unwrap(), "-o", file.to_str().unwrap(), "--index", self.reg.to_str().unwrap()]);
         assert_eq!(out.code, 0, "{}", out.all());
     }
@@ -562,4 +566,104 @@ fn the_help_lists_whole_commands() {
         assert_eq!(h.code, 0, "{line:?}: {}", h.all());
         assert!(h.stdout.contains(&format!("qbit {}", words[1])), "{line:?}");
     }
+}
+
+/// A store used from two systems: a copy with the other system's libraries is no use here,
+/// and its hash must not go into this system's lock.
+#[test]
+fn a_native_package_of_another_platform_is_installed_again() {
+    let e = env("platform");
+    let here = qb_qbit::platform::current();
+    let dir = e.package("nat", "1.0.0", &format!("[libs]\n{here} = [\"lib/nat.bin\"]\n"));
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("lib").join("nat.bin"), "code").unwrap();
+    e.publish_for(&dir, &here);
+    let proj = e.root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert_eq!(e.run_in(&proj, &["init"]).code, 0);
+    let first = e.run_in(&proj, &["install", "nat"]);
+    assert_eq!(first.code, 0, "{}", first.all());
+    let lock = read(&proj.join("qbnex.lock"));
+
+    let copy = e.store.join("nat").join("1.0.0");
+    let rec = std::fs::read_dir(&copy).unwrap().flatten().map(|f| f.path()).find(|p| p.is_file() && read(p).contains(&format!("platform\t{here}\n"))).expect("the record");
+    let other = || {
+        let text = read(&rec);
+        let sha = text.lines().find_map(|l| l.strip_prefix("sha256\t")).unwrap().to_string();
+        std::fs::write(&rec, text.replace(&format!("platform\t{here}\n"), "platform\tplan9-mips\n").replace(&sha, &"1".repeat(64))).unwrap();
+    };
+    for args in [&["install", "nat"][..], &["install"]] {
+        other();
+        let again = e.run_in(&proj, args);
+        assert_eq!(again.code, 0, "{}", again.all());
+        assert!(again.stdout.contains("Installed nat 1.0.0"), "{args:?}: {}", again.all());
+        assert!(read(&rec).contains(&format!("platform\t{here}\n")));
+        assert_eq!(read(&proj.join("qbnex.lock")), lock);
+    }
+    // the pinned hash the other system's copy happens to share does not make it usable
+    std::fs::write(&rec, read(&rec).replace(&format!("platform\t{here}\n"), "platform\tplan9-mips\n")).unwrap();
+    let pinned = e.run_in(&proj, &["install"]);
+    assert!(pinned.stdout.contains("Installed nat 1.0.0"), "{}", pinned.all());
+}
+
+/// What a command did before it failed is what programs use: current.txt names it.
+#[test]
+fn a_command_that_fails_half_way_leaves_current_right() {
+    let e = env("halfway");
+    let good = e.package("geo", "1.0.0", "");
+    let bad = e.src.join("bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("package.toml"), "not a manifest").unwrap();
+    let out = e.run(&["install", good.to_str().unwrap(), bad.to_str().unwrap()]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert_eq!(read(&e.store.join("current.txt")), "geo\t1.0.0\n");
+
+    // a project whose second locked package is gone from the registry
+    for n in ["one", "two"] {
+        e.publish(&e.package(n, "1.0.0", ""));
+    }
+    let proj = e.root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert_eq!(e.run_in(&proj, &["init"]).code, 0);
+    let out = e.run_in(&proj, &["install", "one", "two"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    std::fs::remove_dir_all(&e.store).unwrap();
+    std::fs::remove_file(e.reg.join("two-1.0.0-any.zip")).unwrap();
+    let out = e.run_in(&proj, &["install"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert_eq!(read(&e.store.join("current.txt")), "one\t1.0.0\n");
+}
+
+/// `qbit list | head`: the reader closes the pipe while qbit still writes.
+#[test]
+fn a_closed_pipe_does_not_stop_a_command() {
+    let e = env("pipe");
+    let dir = e.package("geo", "1.0.0", "");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_qbit"))
+        .arg("--store")
+        .arg(&e.store)
+        .arg("--registry")
+        .arg(&e.reg)
+        .arg("install")
+        .arg(&dir)
+        .current_dir(&e.root)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    drop(child.stderr.take());
+    assert!(child.wait().unwrap().success());
+    assert_eq!(read(&e.store.join("current.txt")), "geo\t1.0.0\n");
+}
+
+#[test]
+fn an_argument_that_is_not_unicode_is_a_plain_error() {
+    #[cfg(windows)]
+    let bad: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x61, 0xd800]);
+    #[cfg(unix)]
+    let bad: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'a', 0xff]);
+    let out = Command::new(env!("CARGO_BIN_EXE_qbit")).arg("info").arg(bad).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is not valid Unicode"));
 }

@@ -244,10 +244,16 @@ fn open(
             same_origin = false;
         }
         url = next;
-        // 307 and 308 repeat the request; the others go on as GET without a body
-        // (what browsers do for 301 and 302 too). A body is not repeated to another
-        // server than the one it was sent to.
-        if (!matches!(code, 307 | 308) || leaves) && method != "HEAD" {
+        // 307 and 308 repeat the request, 303 goes on as GET without a body. 301 and 302
+        // turn only POST into GET, as browsers do: a PUT or DELETE answered as if it had
+        // been done while a GET was sent. A body is not repeated to another server than
+        // the one it was sent to.
+        let as_get = match code {
+            303 => true,
+            301 | 302 => method == "POST",
+            _ => false,
+        };
+        if (as_get || leaves) && method != "HEAD" {
             method = "GET".into();
             body.clear();
             body_dropped = true;
@@ -553,6 +559,15 @@ mod tests {
         let r = request("GET", &format!("{base}/redirect"), "", b"", 5000).unwrap();
         assert_eq!((r.status, r.body.as_slice()), (200, &b"GET /target x-test= body="[..]));
         assert!(request("GET", &format!("{base}/x"), "no colon", b"", 5000).unwrap_err().contains("bad header"));
+    }
+
+    #[test]
+    fn a_moved_put_is_repeated_and_a_moved_post_becomes_get() {
+        let base = testserver::start(6);
+        let send = |method: &str| request(method, &format!("{base}/redirect"), "", b"new", 5000).unwrap().body;
+        assert_eq!(send("PUT"), b"PUT /target x-test= body=new");
+        assert_eq!(send("DELETE"), b"DELETE /target x-test= body=new");
+        assert_eq!(send("POST"), b"GET /target x-test= body=");
     }
 
     /// The test server is reachable from BASIC; a malformed request

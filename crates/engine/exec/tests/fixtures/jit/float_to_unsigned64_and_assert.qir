@@ -1,0 +1,215 @@
+QIR 1
+meta console only
+global $__DOUBLE_D f64
+global $__LONG_I i32
+global $__DOUBLE_S f64
+global $__LONG_K i32
+global $__UINTEGER64_V u64
+global $__DOUBLE_M f64
+global $__LONG_N i32
+datalabel L_H
+func main
+local $~T1 i64
+local $~T2 i64
+local $~T3 i64
+local $~T5 i64
+local $~T6 i64
+local $~T7 i64
+line 4
+line 5
+const.f64 %0 0.7E+0
+store.f64 $__DOUBLE_D %0
+line 5
+const.f64 %1 -5.5E+0
+store.f64 $__DOUBLE_M %1
+line 6
+onerror L_H
+line 7
+const.i32 %2 1
+cvt.i64.i32 %3 %2
+store.i64 $~T1 %3
+const.i32 %4 500
+cvt.i64.i32 %5 %4
+store.i64 $~T2 %5
+const.i32 %6 1
+cvt.i64.i32 %7 %6
+store.i64 $~T3 %7
+jmp ~F1.E
+label ~F1.T
+load.i32 %8 $__LONG_I
+cvt.i64.i32 %9 %8
+load.i64 %10 $~T3
+add.i64 %11 %10 %9
+store.i64 $~T1 %11
+label ~F1.E
+load.i64 %12 $~T1
+cvt.i32.i64 %13 %12
+store.i32 $__LONG_I %13
+load.i64 %14 $~T3
+const.i64 %15 0
+lt.i64 %16 %14 %15
+jz %16 ~F1.P
+load.i64 %17 $~T2
+lt.i64 %18 %12 %17
+jnz %18 ~F1.X
+jmp ~F1.B
+label ~F1.P
+load.i64 %19 $~T2
+gt.i64 %20 %12 %19
+jnz %20 ~F1.X
+label ~F1.B
+line 8
+load.f64 %21 $__DOUBLE_S
+load.f64 %22 $__DOUBLE_D
+load.i32 %23 $__LONG_I
+cvt.f64.i32 %24 %23
+mul.f64 %25 %22 %24
+load.i32 %26 $__LONG_I
+const.i32 %27 2
+mul.i32 %28 %26 %27
+load.f64 %29 $__DOUBLE_D
+const.i32 %30 3
+cvt.f64.i32 %31 %30
+div.f64 %32 %29 %31
+add.f64 %33 %21 %25
+cvt.f64.i32 %34 %28
+add.f64 %35 %33 %34
+sub.f64 %36 %35 %32
+store.f64 $__DOUBLE_S %36
+line 9
+load.i32 %37 $__LONG_K
+load.i32 %38 $__LONG_I
+const.i32 %39 7
+mod.i32 %40 %38 %39
+add.i32 %41 %37 %40
+store.i32 $__LONG_K %41
+line 10
+load.f64 %42 $__DOUBLE_D
+trunc.i32.f64 %43 %42
+jz %43 ~A4.F
+jmp ~A4.E
+label ~A4.F
+const.i32 %44 314
+error %44
+label ~A4.E
+line 11
+label ~F1.C
+jmp ~F1.T
+label ~F1.X
+line 12
+const.str %45 x6661696C73
+const.i32 %46 0
+rt PRINTS %46 %45
+load.i32 %47 $__LONG_N
+cvt.i64.i32 %48 %47
+rt %49 STR$.i64 %48
+const.str %50 x20
+concat %51 %49 %50
+const.i32 %52 0
+rt PRINTS %52 %51
+const.i32 %53 0
+rt PRINTNL %53
+line 13
+const.i32 %54 1
+cvt.i64.i32 %55 %54
+store.i64 $~T5 %55
+const.i32 %56 500
+cvt.i64.i32 %57 %56
+store.i64 $~T6 %57
+const.i32 %58 1
+cvt.i64.i32 %59 %58
+store.i64 $~T7 %59
+jmp ~F4.E
+label ~F4.T
+load.i32 %60 $__LONG_I
+cvt.i64.i32 %61 %60
+load.i64 %62 $~T7
+add.i64 %63 %62 %61
+store.i64 $~T5 %63
+label ~F4.E
+load.i64 %64 $~T5
+cvt.i32.i64 %65 %64
+store.i32 $__LONG_I %65
+load.i64 %66 $~T7
+const.i64 %67 0
+lt.i64 %68 %66 %67
+jz %68 ~F4.P
+load.i64 %69 $~T6
+lt.i64 %70 %64 %69
+jnz %70 ~F4.X
+jmp ~F4.B
+label ~F4.P
+load.i64 %71 $~T6
+gt.i64 %72 %64 %71
+jnz %72 ~F4.X
+label ~F4.B
+line 14
+load.f64 %73 $__DOUBLE_M
+cvt.u64.f64 %74 %73
+store.u64 $__UINTEGER64_V %74
+line 15
+load.f64 %75 $__DOUBLE_S
+load.f64 %76 $__DOUBLE_D
+load.i32 %77 $__LONG_I
+cvt.f64.i32 %78 %77
+mul.f64 %79 %76 %78
+load.i32 %80 $__LONG_I
+const.i32 %81 2
+mul.i32 %82 %80 %81
+load.f64 %83 $__DOUBLE_D
+const.i32 %84 3
+cvt.f64.i32 %85 %84
+div.f64 %86 %83 %85
+add.f64 %87 %75 %79
+cvt.f64.i32 %88 %82
+add.f64 %89 %87 %88
+sub.f64 %90 %89 %86
+store.f64 $__DOUBLE_S %90
+line 16
+load.u64 %91 $__UINTEGER64_V
+const.i32 %92 0
+cvt.u64.i32 %93 %92
+ne.u64 %94 %91 %93
+jz %94 ~I8.1
+line 16
+jmp ~F4.X
+line 16
+label ~I8.1
+label ~I8.E
+line 17
+label ~F4.C
+jmp ~F4.T
+label ~F4.X
+line 18
+load.i32 %95 $__LONG_I
+cvt.i64.i32 %96 %95
+rt %97 STR$.i64 %96
+const.str %98 x20
+concat %99 %97 %98
+const.i32 %100 0
+rt PRINTS %100 %99
+load.u64 %101 $__UINTEGER64_V
+rt %102 STR$.u64 %101
+const.str %103 x20
+concat %104 %102 %103
+const.i32 %105 0
+rt PRINTS %105 %104
+const.i32 %106 0
+rt PRINTNL %106
+line 19
+end
+label L_H
+line 20
+load.i32 %107 $__LONG_N
+const.i32 %108 1
+add.i32 %109 %107 %108
+store.i32 $__LONG_N %109
+line 20
+resume next
+call SUB_QBNEX_TOPLEVEL_RUNTIME0
+end
+endfunc
+func SUB_QBNEX_TOPLEVEL_RUNTIME0
+label ~EXIT
+ret
+endfunc

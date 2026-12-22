@@ -17,9 +17,53 @@ SUB SyntaxExt_Reset
     syntaxExtEnumActive = 0
     syntaxExtEnumNext$ = ""
     syntaxExtForStack$ = ""
+    syntaxExtLocalArrays$ = ""
     syntaxExtTryStack$ = ""
+    syntaxExtTryLines$ = ""
     syntaxExtLoopStack$ = ""
     syntaxExtCounter = 0
+END SUB
+
+FUNCTION SyntaxExt_SourceLine&
+    'the number, in its file, of the source line being lowered
+    IF inclevel THEN
+        SyntaxExt_SourceLine& = inclinenumber(inclevel)
+    ELSEIF classSyntaxQueuedLine THEN
+        SyntaxExt_SourceLine& = linenumber
+    ELSE
+        SyntaxExt_SourceLine& = linenumber + 1 + sourceJoinedLines
+    END IF
+END FUNCTION
+
+SUB SyntaxExt_CheckClosed
+    'the procedure or the program ends: an error for a TRY or ENUM that is still open,
+    'reported at the line it began on
+    DIM at AS LONG
+    DIM level AS LONG
+    DIM s AS STRING
+
+    IF syntaxExtEnumActive THEN
+        Give_Error "ENUM without END ENUM"
+        at = syntaxExtEnumLine
+        level = syntaxExtEnumLevel
+    ELSEIF LEN(syntaxExtTryStack$) THEN
+        Give_Error "TRY without END TRY"
+        s = SyntaxExt_TopEntry$(syntaxExtTryLines$)
+        IF LEFT$(s, 1) = CHR$(1) THEN s = MID$(s, 2)
+        at = VAL(s)
+        level = VAL(MID$(s, INSTR(s, "|") + 1))
+    ELSE
+        EXIT SUB
+    END IF
+    IF level < inclevel THEN
+        'found in a file included after it, such as the generated one behind the program
+        inclevel = level
+        IF level = 0 THEN linenumber = at
+    ELSEIF inclevel = 0 THEN
+        'the caller counts the line it has just read
+        linenumber = at - 1 - sourceJoinedLines
+    END IF
+    IF inclevel THEN inclinenumber(inclevel) = at
 END SUB
 
 FUNCTION SyntaxExt_StackCount& (stack$)
@@ -172,6 +216,7 @@ FUNCTION SyntaxExt_TrackLoops$ (codeText$)
     DIM closes AS LONG
     DIM anyChange AS INTEGER
     REDIM stmts(1 TO 16) AS STRING
+    REDIM seps(1 TO 16) AS STRING
     REDIM items(1 TO 8) AS STRING
 
     SyntaxExt_TrackLoops$ = codeText$
@@ -179,7 +224,7 @@ FUNCTION SyntaxExt_TrackLoops$ (codeText$)
     IF INSTR(su, "FOR") = 0 AND INSTR(su, "NEXT") = 0 AND INSTR(su, "DO") = 0 AND INSTR(su, "LOOP") = 0 AND INSTR(su, "WHILE") = 0 AND INSTR(su, "WEND") = 0 AND INSTR(su, "_CONTINUE") = 0 AND INSTR(su, "GOTO") = 0 THEN EXIT FUNCTION
 
     depthChar = CHR$(SyntaxExt_StackCount&(syntaxExtTryStack$) + 1)
-    n = SyntaxExt_SplitTop&(codeText$, ":", stmts())
+    n = SyntaxExt_SplitStatements&(codeText$, stmts(), seps())
     FOR k = 1 TO n
         s = stmts(k)
         su = UCASE$(LTRIM$(s))
@@ -197,7 +242,7 @@ FUNCTION SyntaxExt_TrackLoops$ (codeText$)
             closes = 1
             IF LEN(LTRIM$(MID$(LTRIM$(s), 5))) THEN closes = SyntaxExt_SplitTop&(LTRIM$(MID$(LTRIM$(s), 5)), ",", items())
         ELSEIF LEN(syntaxExtTryStack$) THEN
-            'a jump out of a loop (also after THEN / ELSE of a single-line IF)
+            'a jump out of a loop
             su = UCASE$(s)
             p = INSTR(su, "EXIT")
             DO WHILE p
@@ -260,30 +305,143 @@ FUNCTION SyntaxExt_TrackLoops$ (codeText$)
     NEXT
     IF anyChange = 0 THEN EXIT FUNCTION
     FOR k = 1 TO n
-        IF k > 1 THEN rebuilt = rebuilt + ":"
-        rebuilt = rebuilt + stmts(k)
+        rebuilt = rebuilt + seps(k) + stmts(k)
     NEXT
     SyntaxExt_TrackLoops$ = rebuilt
 END FUNCTION
 
-FUNCTION SyntaxExt_CodePart$ (text$, commentPart$)
-    'split a line into code and trailing comment (' outside a string literal)
+FUNCTION SyntaxExt_SkipData& (text$, start AS LONG)
+    'position after the text of the DATA statement whose word ends before start: the ":"
+    'that ends it, or behind the line
     DIM i AS LONG
     DIM inString AS INTEGER
-    DIM c AS STRING
+
+    FOR i = start TO LEN(text$)
+        SELECT CASE ASC(text$, i)
+            CASE 34: inString = NOT inString
+            CASE 58: IF inString = 0 THEN SyntaxExt_SkipData& = i: EXIT FUNCTION
+        END SELECT
+    NEXT
+    SyntaxExt_SkipData& = LEN(text$) + 1
+END FUNCTION
+
+FUNCTION SyntaxExt_WordEnd& (text$, start AS LONG)
+    'position after the name (with its dots) that starts at start
+    DIM i AS LONG
+    DIM c AS LONG
+
+    FOR i = start TO LEN(text$)
+        c = ASC(text$, i)
+        IF (c < 48 OR c > 57) AND (c < 65 OR c > 90) AND (c < 97 OR c > 122) AND c <> 95 AND c <> 46 THEN EXIT FOR
+    NEXT
+    SyntaxExt_WordEnd& = i
+END FUNCTION
+
+FUNCTION SyntaxExt_ScanCode& (text$, inText AS LONG)
+    'length of the code of a line, without the comment (' or REM) at its end; inText: the line
+    'ends inside a string literal or DATA
+    DIM i AS LONG
+    DIM j AS LONG
+    DIM c AS LONG
+    DIM w AS STRING
+
+    inText = 0
+    i = 1
+    DO WHILE i <= LEN(text$)
+        c = ASC(text$, i)
+        IF c = 34 THEN
+            i = INSTR(i + 1, text$, CHR$(34))
+            IF i = 0 THEN inText = -1: EXIT DO
+            i = i + 1
+        ELSEIF c = 39 THEN
+            SyntaxExt_ScanCode& = i - 1
+            EXIT FUNCTION
+        ELSEIF (c >= 65 AND c <= 90) OR (c >= 97 AND c <= 122) OR c = 95 THEN
+            j = SyntaxExt_WordEnd&(text$, i)
+            IF j - i = 3 OR j - i = 4 THEN
+                w = UCASE$(MID$(text$, i, j - i))
+                IF i > 1 THEN IF ASC(text$, i - 1) = 46 THEN w = "" 'a field: a(1).data
+                IF w = "REM" THEN SyntaxExt_ScanCode& = i - 1: EXIT FUNCTION
+                IF w = "DATA" THEN
+                    j = SyntaxExt_SkipData&(text$, j)
+                    IF j > LEN(text$) THEN inText = -1
+                END IF
+            END IF
+            i = j
+        ELSE
+            i = i + 1
+        END IF
+    LOOP
+    SyntaxExt_ScanCode& = LEN(text$)
+END FUNCTION
+
+FUNCTION SyntaxExt_CodePart$ (text$, commentPart$)
+    'split a line into code and trailing comment (' or REM)
+    DIM n AS LONG
+    DIM inText AS LONG
 
     commentPart$ = ""
-    IF INSTR(text$, "'") = 0 THEN SyntaxExt_CodePart$ = text$: EXIT FUNCTION 'no comment possible
-    FOR i = 1 TO LEN(text$)
-        c = MID$(text$, i, 1)
-        IF c = CHR$(34) THEN inString = NOT inString
-        IF c = "'" AND inString = 0 THEN
-            commentPart$ = MID$(text$, i)
-            SyntaxExt_CodePart$ = LEFT$(text$, i - 1)
-            EXIT FUNCTION
+    IF INSTR(text$, "'") = 0 THEN
+        IF INSTR(UCASE$(text$), "REM") = 0 THEN SyntaxExt_CodePart$ = text$: EXIT FUNCTION 'no comment possible
+    END IF
+    n = SyntaxExt_ScanCode&(text$, inText)
+    commentPart$ = MID$(text$, n + 1)
+    SyntaxExt_CodePart$ = LEFT$(text$, n)
+END FUNCTION
+
+FUNCTION SyntaxExt_SplitStatements& (text$, stmts$(), seps$())
+    'split the code of a line into its statements: at ":" and after THEN and ELSE, outside
+    'string literals and brackets. seps$(k) is the text between statement k - 1 and k (a line
+    'number for the first one), so seps$ and stmts$ together are the line again.
+    DIM i AS LONG
+    DIM j AS LONG
+    DIM n AS LONG
+    DIM c AS LONG
+    DIM depth AS LONG
+    DIM startPos AS LONG
+    DIM w AS STRING
+
+    n = 1
+    i = LEN(text$) - LEN(LTRIM$(text$)) + 1
+    startPos = i
+    DO WHILE i <= LEN(text$)
+        IF INSTR("0123456789.", MID$(text$, i, 1)) = 0 THEN EXIT DO
+        i = i + 1
+    LOOP
+    IF i = startPos THEN i = 1
+    seps$(1) = LEFT$(text$, i - 1)
+    startPos = i
+    DO WHILE i <= LEN(text$)
+        c = ASC(text$, i)
+        j = i + 1
+        w = ""
+        IF c = 34 THEN
+            j = INSTR(j, text$, CHR$(34)) + 1
+            IF j = 1 THEN EXIT DO
+        ELSEIF c = 40 THEN
+            depth = depth + 1
+        ELSEIF c = 41 THEN
+            depth = depth - 1
+        ELSEIF c = 58 THEN
+            w = ":"
+        ELSEIF (c >= 65 AND c <= 90) OR (c >= 97 AND c <= 122) OR c = 95 THEN
+            j = SyntaxExt_WordEnd&(text$, i)
+            IF j - i = 4 THEN w = UCASE$(MID$(text$, i, 4))
+            IF i > 1 THEN IF ASC(text$, i - 1) = 46 THEN w = ""
+            IF w <> "THEN" AND w <> "ELSE" THEN w = ""
         END IF
-    NEXT
-    SyntaxExt_CodePart$ = text$
+        IF LEN(w) > 0 AND depth <= 0 THEN
+            stmts$(n) = MID$(text$, startPos, i - startPos)
+            n = n + 1
+            IF n > UBOUND(stmts$) THEN REDIM _PRESERVE stmts$(1 TO n + 16)
+            IF n > UBOUND(seps$) THEN REDIM _PRESERVE seps$(1 TO n + 16)
+            seps$(n) = MID$(text$, i, j - i)
+            startPos = j
+        END IF
+        i = j
+    LOOP
+    stmts$(n) = MID$(text$, startPos)
+    SyntaxExt_SplitStatements& = n
 END FUNCTION
 
 FUNCTION SyntaxExt_SplitTop& (text$, sep$, parts$())
@@ -390,6 +548,7 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
     DIM idxList AS STRING
     DIM idxNext AS STRING
     REDIM stmts(1 TO 16) AS STRING
+    REDIM seps(1 TO 16) AS STRING
     REDIM items(1 TO 16) AS STRING
 
     SyntaxExt_LowerLine$ = rawLine$
@@ -412,6 +571,7 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
             s = LTRIM$(RTRIM$(items(k)))
             IF LEN(s) THEN
                 p = INSTR(s, "=")
+                IF p = 0 AND INSTR(s, " ") > 0 THEN SyntaxExt_CheckClosed: EXIT FUNCTION 'a statement, no member
                 IF p THEN
                     SyntaxExt_PushLine outLines, "CONST " + RTRIM$(LEFT$(s, p - 1)) + " = " + LTRIM$(MID$(s, p + 1))
                     syntaxExtEnumNext$ = "(" + RTRIM$(LEFT$(s, p - 1)) + ") + 1"
@@ -426,6 +586,8 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
     IF upper = "ENUM" OR SyntaxExt_IsWord%(upper, "ENUM") THEN
         IF INSTR(trimmed, ":") = 0 AND INSTR(trimmed, "=") = 0 AND INSTR(trimmed, "(") = 0 THEN
             syntaxExtEnumActive = -1
+            syntaxExtEnumLine = SyntaxExt_SourceLine&
+            syntaxExtEnumLevel = inclevel
             syntaxExtEnumNext$ = "0"
             SyntaxExt_LowerLine$ = commentText
             EXIT FUNCTION
@@ -436,11 +598,14 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
     'ON ERROR targets must be module-level labels (QB rule, also checked by QIR), so every TRY
     'uses the one module-level handler QBNEX_TRY_HANDLER (written into the hoisted head by
     'StdLib_PrepareHoistedImports): it stores ERR in the SHARED QBNEX_TRYERR and RESUMEs NEXT.
-    'Each line of a TRY body is followed by a check that leaves the body when QBNEX_TRYERR is set.
+    'Each statement of a TRY body is followed by a check that leaves the body when QBNEX_TRYERR
+    'is set. An error in a procedure or GOSUB routine called from the body ends the call first
+    '(QBNEX_TRY_CAUGHT in the handler).
     IF upper = "TRY" THEN
         syntaxExtCounter = syntaxExtCounter + 1
         s = LTRIM$(STR$(syntaxExtCounter))
         SyntaxExt_PushEntry syntaxExtTryStack$, s + "|0|0"
+        SyntaxExt_PushEntry syntaxExtTryLines$, LTRIM$(STR$(SyntaxExt_SourceLine&)) + "|" + LTRIM$(STR$(inclevel))
         SyntaxExt_PushLine outLines, "DIM QBNEX_TRYE" + s + " AS LONG"
         'in a loop the error of an earlier pass must not be raised again by END TRY
         SyntaxExt_PushLine outLines, "QBNEX_TRYE" + s + " = 0"
@@ -479,6 +644,7 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
                     k = 2
                 END IF
                 IF upper = "END TRY" THEN
+                    su = SyntaxExt_PopEntry$(syntaxExtTryLines$)
                     'no CATCH: the error is raised again after FINALLY
                     IF j = 0 THEN SyntaxExt_PushLine outLines, "IF QBNEX_TRYE" + s + " THEN ERROR QBNEX_TRYE" + s
                     'the body of an enclosing TRY is protected again since this one's body
@@ -500,7 +666,7 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
     IF INSTR(upper, "EACH") = 0 AND LEN(syntaxExtForStack$) = 0 THEN EXIT FUNCTION
     IF INSTR(upper, "FOR") = 0 AND INSTR(upper, "NEXT") = 0 THEN EXIT FUNCTION
 
-    n = SyntaxExt_SplitTop&(codeText, ":", stmts())
+    n = SyntaxExt_SplitStatements&(codeText, stmts(), seps())
     FOR k = 1 TO n
         s = LTRIM$(RTRIM$(stmts(k)))
         su = UCASE$(s)
@@ -521,6 +687,7 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
                     rebuilt = "": idxList = "": idxNext = ""
                     FOR j = 1 TO nl
                         idxVar = "QBNEX_EACH" + LTRIM$(STR$(syntaxExtCounter)) + "_" + LTRIM$(STR$(j)) + "&"
+                        rebuilt = rebuilt + "DIM " + idxVar + ": "
                         IF nl = 1 THEN
                             rebuilt = rebuilt + "FOR " + idxVar + " = LBOUND(" + s + ") TO UBOUND(" + s + "): "
                         ELSE
@@ -530,7 +697,7 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
                         idxList = idxList + idxVar
                         idxNext = idxVar + idxNext
                     NEXT
-                    stmts(k) = rebuilt + su + " = " + s + "(" + idxList + ")"
+                    stmts(k) = " " + rebuilt + su + " = " + s + "(" + idxList + ") "
                     'the array after a tab: EXIT FOR of a loop over several dimensions needs it
                     IF nl > 1 THEN idxNext = idxNext + CHR$(9) + s
                     SyntaxExt_PushEntry syntaxExtForStack$, idxNext
@@ -556,9 +723,9 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
                     su = SyntaxExt_PopEntry$(syntaxExtForStack$)
                     IF LEFT$(su, 1) = CHR$(1) THEN su = MID$(su, 2)
                     IF INSTR(su, CHR$(9)) THEN su = LEFT$(su, INSTR(su, CHR$(9)) - 1)
-                    IF LEN(su) AND su <> CHR$(0) THEN stmts(k) = "NEXT " + su: changed = -1 ELSE stmts(k) = "NEXT"
+                    IF LEN(su) AND su <> CHR$(0) THEN stmts(k) = " NEXT " + su + " ": changed = -1
                 ELSE
-                    stmts(k) = "NEXT " + rebuilt
+                    stmts(k) = " NEXT " + rebuilt + " "
                 END IF
             END IF
         ELSEIF INSTR(su, "EXIT") > 0 AND LEN(syntaxExtForStack$) > 0 THEN
@@ -589,15 +756,14 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
                     END IF
                     p = INSTR(p + 4, su, "EXIT")
                 LOOP
-                stmts(k) = s
+                stmts(k) = " " + s + " "
             END IF
         END IF
     NEXT
     IF changed = 0 THEN EXIT FUNCTION
     rebuilt = ""
     FOR k = 1 TO n
-        IF k > 1 THEN rebuilt = rebuilt + ": "
-        rebuilt = rebuilt + stmts(k)
+        rebuilt = rebuilt + seps(k) + stmts(k)
     NEXT
     SyntaxExt_LowerLine$ = rebuilt + commentText
     EXIT FUNCTION
@@ -624,19 +790,49 @@ FUNCTION SyntaxExt_ArrayKey$ (arrayName$)
     SyntaxExt_ArrayKey$ = SyntaxExt_OptKey$(arrayName$)
 END FUNCTION
 
-FUNCTION SyntaxExt_ArrayRank& (arrayName$)
-    'number of dimensions recorded for an array by DIM/REDIM/STATIC/COMMON (1 when unknown)
+FUNCTION SyntaxExt_FindRank& (list$, arrayName$)
+    'position of the rank of an array in a list of "NAME<tab>rank" lines (0 = not in it)
     DIM k AS LONG
-    k = INSTR(syntaxExtArrays$, CHR$(10) + SyntaxExt_ArrayKey$(arrayName$) + CHR$(9))
-    IF k = 0 THEN SyntaxExt_ArrayRank& = 1: EXIT FUNCTION
-    k = k + LEN(SyntaxExt_ArrayKey$(arrayName$)) + 2
-    SyntaxExt_ArrayRank& = VAL(MID$(syntaxExtArrays$, k))
-    IF VAL(MID$(syntaxExtArrays$, k)) < 1 THEN SyntaxExt_ArrayRank& = 1
+
+    k = INSTR(list$, CHR$(10) + SyntaxExt_ArrayKey$(arrayName$) + CHR$(9))
+    IF k THEN SyntaxExt_FindRank& = k + LEN(SyntaxExt_ArrayKey$(arrayName$)) + 2
 END FUNCTION
+
+FUNCTION SyntaxExt_ArrayRank& (arrayName$)
+    'number of dimensions recorded for an array by DIM/REDIM/STATIC/COMMON (1 when unknown):
+    'an array of the procedure comes before one of the module with the same name
+    DIM k AS LONG
+    DIM r AS LONG
+
+    k = SyntaxExt_FindRank&(syntaxExtLocalArrays$, arrayName$)
+    IF k THEN
+        r = VAL(MID$(syntaxExtLocalArrays$, k))
+    ELSE
+        k = SyntaxExt_FindRank&(syntaxExtArrays$, arrayName$)
+        IF k THEN r = VAL(MID$(syntaxExtArrays$, k))
+    END IF
+    IF r < 1 THEN r = 1
+    SyntaxExt_ArrayRank& = r
+END FUNCTION
+
+SUB SyntaxExt_SetRank (list$, arrayName$, rank AS LONG)
+    DIM k AS LONG
+    DIM e AS LONG
+
+    k = SyntaxExt_FindRank&(list$, arrayName$)
+    IF k THEN
+        e = INSTR(k, list$, CHR$(10))
+        list$ = LEFT$(list$, k - 1) + LTRIM$(STR$(rank)) + MID$(list$, e)
+    ELSE
+        IF LEN(list$) = 0 THEN list$ = CHR$(10)
+        list$ = list$ + SyntaxExt_ArrayKey$(arrayName$) + CHR$(9) + LTRIM$(STR$(rank)) + CHR$(10)
+    END IF
+END SUB
 
 SUB SyntaxExt_RecordArrays (codeText$)
     'remember the rank of arrays declared on this line (for FOR EACH over several dimensions)
     REDIM stmts(1 TO 16) AS STRING
+    REDIM seps(1 TO 16) AS STRING
     REDIM items(1 TO 16) AS STRING
     REDIM dims(1 TO 16) AS STRING
     DIM n AS LONG
@@ -648,13 +844,16 @@ SUB SyntaxExt_RecordArrays (codeText$)
     DIM nm AS STRING
     DIM p AS LONG
     DIM q AS LONG
-    DIM arrKey AS STRING
+    DIM arrName AS STRING
+    DIM rank AS LONG
+    DIM isRedim AS INTEGER
 
-    n = SyntaxExt_SplitTop&(codeText$, ":", stmts())
+    n = SyntaxExt_SplitStatements&(codeText$, stmts(), seps())
     FOR k = 1 TO n
         s = LTRIM$(RTRIM$(stmts(k)))
         su = UCASE$(s)
         IF SyntaxExt_IsWord%(su, "DIM") OR SyntaxExt_IsWord%(su, "REDIM") OR SyntaxExt_IsWord%(su, "STATIC") OR SyntaxExt_IsWord%(su, "COMMON") THEN
+            isRedim = SyntaxExt_IsWord%(su, "REDIM")
             s = SyntaxExt_AfterWord$(s)
             DO
                 su = UCASE$(s)
@@ -671,11 +870,14 @@ SUB SyntaxExt_RecordArrays (codeText$)
                 IF p > 1 THEN
                     q = _INSTRREV(nm, ")")
                     IF q > p AND LEN(LTRIM$(MID$(nm, p + 1, q - p - 1))) > 0 THEN
-                        arrKey = SyntaxExt_ArrayKey$(RTRIM$(LEFT$(nm, p - 1)))
-                        q = INSTR(syntaxExtArrays$, CHR$(10) + arrKey + CHR$(9))
-                        IF q = 0 THEN
-                            IF LEN(syntaxExtArrays$) = 0 THEN syntaxExtArrays$ = CHR$(10)
-                            syntaxExtArrays$ = syntaxExtArrays$ + arrKey + CHR$(9) + LTRIM$(STR$(SyntaxExt_SplitTop&(MID$(nm, p + 1, _INSTRREV(nm, ")") - p - 1), ",", dims()))) + CHR$(10)
+                        arrName = RTRIM$(LEFT$(nm, p - 1))
+                        rank = SyntaxExt_SplitTop&(MID$(nm, p + 1, q - p - 1), ",", dims())
+                        IF classSyntaxScopeDepth THEN
+                            SyntaxExt_SetRank syntaxExtLocalArrays$, arrName, rank
+                            'REDIM of a shared array the module declares as name()
+                            IF isRedim THEN IF SyntaxExt_FindRank&(syntaxExtArrays$, arrName) = 0 THEN SyntaxExt_SetRank syntaxExtArrays$, arrName, rank
+                        ELSE
+                            SyntaxExt_SetRank syntaxExtArrays$, arrName, rank
                         END IF
                     END IF
                 END IF
@@ -713,6 +915,42 @@ FUNCTION SyntaxExt_LineHasTry% (rawLine$)
     NEXT
 END FUNCTION
 
+FUNCTION SyntaxExt_CheckStatements$ (line$, tryNumber AS LONG)
+    'a line of the body of TRY tryNumber with a check after each statement but the last: an
+    'error caught in one skips the rest of the line. (ON 0 GOTO does nothing, and it can stand
+    'in a single-line IF.) Not between SELECT CASE and its CASE, nor after a label.
+    DIM n AS LONG
+    DIM k AS LONG
+    DIM codeText AS STRING
+    DIM commentText AS STRING
+    DIM result AS STRING
+    REDIM stmts(1 TO 16) AS STRING
+    REDIM seps(1 TO 16) AS STRING
+
+    SyntaxExt_CheckStatements$ = line$
+    IF INSTR(line$, ":") = 0 THEN EXIT FUNCTION
+    codeText = SyntaxExt_CodePart$(line$, commentText)
+    n = SyntaxExt_SplitStatements&(codeText, stmts(), seps())
+    FOR k = 1 TO n
+        result = result + seps(k) + stmts(k)
+        IF k < n THEN
+            IF seps(k + 1) = ":" AND LEN(LTRIM$(stmts(k))) > 0 AND SyntaxExt_IsWord%(UCASE$(LTRIM$(stmts(k))), "SELECT") = 0 THEN
+                IF k > 1 OR TopLevelRuntime_IsLabelLine%(LTRIM$(codeText)) = 0 THEN result = result + ": ON SGN(QBNEX_TRYERR) GOTO QBNEX_TRY_C" + LTRIM$(STR$(tryNumber))
+            END IF
+        END IF
+    NEXT
+    SyntaxExt_CheckStatements$ = result + commentText
+END FUNCTION
+
+FUNCTION SyntaxExt_LastIsSelect% (codeText$)
+    'the last statement of the line is SELECT CASE: only its CASE can follow
+    REDIM stmts(1 TO 16) AS STRING
+    REDIM seps(1 TO 16) AS STRING
+
+    IF INSTR(UCASE$(codeText$), "SELECT") = 0 THEN EXIT FUNCTION
+    SyntaxExt_LastIsSelect% = SyntaxExt_IsWord%(UCASE$(LTRIM$(stmts(SyntaxExt_SplitStatements&(codeText$, stmts(), seps())))), "SELECT")
+END FUNCTION
+
 FUNCTION SyntaxExt_ProcessLine$ (rawLine$)
     'lower one source line; a line inside a TRY body is followed by the error check
     DIM codeText AS STRING
@@ -738,11 +976,22 @@ FUNCTION SyntaxExt_ProcessLine$ (rawLine$)
     upper = UCASE$(LTRIM$(RTRIM$(codeText)))
 
     'TRY/CATCH/FINALLY/END TRY/ENUM keywords joined with other statements by ':' are lowered
-    'one statement at a time
-    IF INSTR(codeText, ":") THEN hit = SyntaxExt_HasBlockWord%(upper)
+    'one statement at a time, and so is one behind a line number
+    IF INSTR(codeText, ":") > 0 OR (upper >= "0" AND upper < ":") THEN hit = SyntaxExt_HasBlockWord%(upper)
     IF hit THEN
         hit = 0
         n = SyntaxExt_SplitTop&(codeText, ":", stmts())
+        piece = LTRIM$(stmts(1))
+        IF piece >= "0" AND piece < ":" THEN
+            k = SyntaxExt_WordEnd&(piece, 1)
+            IF SyntaxExt_IsBlockWord%(MID$(piece, k)) THEN
+                n = n + 1
+                IF n > UBOUND(stmts) THEN REDIM _PRESERVE stmts(1 TO n) AS STRING
+                FOR p = n TO 3 STEP -1: stmts(p) = stmts(p - 1): NEXT
+                stmts(1) = LEFT$(piece, k - 1)
+                stmts(2) = MID$(piece, k)
+            END IF
+        END IF
         IF n > 1 THEN
             FOR k = 1 TO n
                 IF SyntaxExt_IsBlockWord%(stmts(k)) THEN hit = -1
@@ -753,7 +1002,7 @@ FUNCTION SyntaxExt_ProcessLine$ (rawLine$)
                 FOR k = 1 TO n
                     piece = LTRIM$(RTRIM$(stmts(k)))
                     'a leading label keeps its colon
-                    IF k = 1 AND LEN(piece) > 0 AND INSTR(piece, " ") = 0 AND SyntaxExt_IsBlockWord%(piece) = 0 THEN piece = piece + ":"
+                    IF k = 1 AND LEN(piece) > 0 AND INSTR(piece, " ") = 0 AND SyntaxExt_IsBlockWord%(piece) = 0 AND piece >= ":" THEN piece = piece + ":"
                     IF LEN(piece) THEN
                         piece = SyntaxExt_ProcessLine$(piece)
                         IF LEN(collected) THEN collected = collected + CHR$(10)
@@ -780,7 +1029,7 @@ FUNCTION SyntaxExt_ProcessLine$ (rawLine$)
         IF LEFT$(topEntry, 1) = CHR$(1) THEN topEntry = MID$(topEntry, 2)
         IF VAL(MID$(topEntry, INSTR(topEntry, "|") + 1)) = 0 THEN checkIt = -1
         IF SyntaxExt_IsBlockWord%(upper) THEN checkIt = 0
-        IF RIGHT$(upper, 1) = "_" OR LEFT$(upper, 1) = "$" OR SyntaxExt_IsWord%(upper, "SELECT") THEN checkIt = 0
+        IF RIGHT$(upper, 1) = "_" OR LEFT$(upper, 1) = "$" THEN checkIt = 0
     END IF
     IF syntaxExtUsesTry <> 0 AND LEN(upper) > 0 THEN
         IF syntaxExtMainPass = 0 AND LEN(syntaxExtTryStack$) > 0 THEN SyntaxExt_RecordTryLabel codeText
@@ -790,10 +1039,13 @@ FUNCTION SyntaxExt_ProcessLine$ (rawLine$)
     END IF
     IF INSTR(upper, "DIM") OR INSTR(upper, "STATIC") OR INSTR(upper, "COMMON") THEN SyntaxExt_RecordArrays codeText
     IF LEN(syntaxExtOptional$) OR INSTR(UCASE$(procLine), "OPTIONAL") THEN procLine = SyntaxExt_Optional$(procLine)
-    SyntaxExt_ProcessLine$ = procLine
     upper = UCASE$(procLine)
-    IF syntaxExtEnumActive <> 0 OR LEN(syntaxExtForStack$) > 0 OR INSTR(upper, "EACH") > 0 OR SyntaxExt_HasBlockWord%(upper) THEN SyntaxExt_ProcessLine$ = SyntaxExt_LowerLine$(procLine)
-    IF checkIt THEN ClassSyntax_QueueLine "IF QBNEX_TRYERR THEN GOTO QBNEX_TRY_C" + LTRIM$(STR$(VAL(topEntry)))
+    IF syntaxExtEnumActive <> 0 OR LEN(syntaxExtForStack$) > 0 OR INSTR(upper, "EACH") > 0 OR SyntaxExt_HasBlockWord%(upper) THEN procLine = SyntaxExt_LowerLine$(procLine)
+    IF checkIt THEN
+        procLine = SyntaxExt_CheckStatements$(procLine, VAL(topEntry))
+        IF SyntaxExt_LastIsSelect%(codeText) = 0 THEN ClassSyntax_QueueLine "IF QBNEX_TRYERR THEN GOTO QBNEX_TRY_C" + LTRIM$(STR$(VAL(topEntry)))
+    END IF
+    SyntaxExt_ProcessLine$ = procLine
 END FUNCTION
 FUNCTION SyntaxExt_InterpEnd& (text$, startPos AS LONG)
     'position of the " that closes a $"..." starting at startPos: quotes inside {...} belong to
@@ -1042,6 +1294,8 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
     DIM upper AS STRING
     DIM q AS LONG
     DIM t AS LONG
+    DIM afterCall AS INTEGER
+    DIM isCall AS INTEGER
 
     'Only a name in the list changes the line (the scan below copies everything else as
     'it is), and its key is the name in capitals: a line that holds none of the keys, most
@@ -1060,6 +1314,14 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
     REDIM parts(1 TO 16) AS STRING
     IF asExpression THEN stmtStart = 0 ELSE stmtStart = -1
     i = 1
+    IF asExpression = 0 THEN
+        'a line number
+        DO WHILE i <= LEN(codeText$)
+            IF INSTR(" 0123456789" + CHR$(9), MID$(codeText$, i, 1)) = 0 THEN EXIT DO
+            i = i + 1
+        LOOP
+        result = LEFT$(codeText$, i - 1)
+    END IF
     DO WHILE i <= LEN(codeText$)
         c = MID$(codeText$, i, 1)
         IF c = CHR$(34) THEN
@@ -1074,12 +1336,12 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
         IF c = " " OR c = CHR$(9) THEN result = result + c: i = i + 1: GOTO optnext
         IF ClassSyntax_IsIdentifierChar%(c) = 0 OR (c >= "0" AND c <= "9") THEN result = result + c: i = i + 1: stmtStart = 0: GOTO optnext
         'identifier (with dots) and type suffix
-        j = i
-        DO WHILE j <= LEN(codeText$)
-            c = MID$(codeText$, j, 1)
-            IF ClassSyntax_IsIdentifierChar%(c) = 0 AND c <> "." THEN EXIT DO
-            j = j + 1
-        LOOP
+        j = SyntaxExt_WordEnd&(codeText$, i)
+        IF i > 1 THEN
+            'a field: a(1).name
+            IF MID$(codeText$, i - 1, 1) = "." THEN result = result + MID$(codeText$, i, j - i): i = j: stmtStart = 0: GOTO optnext
+        END IF
+        IF UCASE$(MID$(codeText$, i, j - i)) = "DATA" THEN j = SyntaxExt_SkipData&(codeText$, j)
         DO WHILE j <= LEN(codeText$)
             IF INSTR("%&!#$~`", MID$(codeText$, j, 1)) = 0 THEN EXIT DO
             j = j + 1
@@ -1088,16 +1350,31 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
         result = result + word
         i = j
         IF asExpression = 0 AND (UCASE$(word) = "THEN" OR UCASE$(word) = "ELSE") THEN stmtStart = -1: GOTO optnext
-        IF UCASE$(word) = "CALL" THEN GOTO optnext
+        IF UCASE$(word) = "CALL" THEN afterCall = -1: GOTO optnext
+        isCall = afterCall
+        afterCall = 0
         k = INSTR(syntaxExtOptional$, CHR$(10) + SyntaxExt_OptKey$(word) + CHR$(9))
         IF k = 0 THEN stmtStart = 0: GOTO optnext
         entry = MID$(syntaxExtOptional$, k + 1, INSTR(k + 1, syntaxExtOptional$, CHR$(10)) - k - 1)
         'next non-blank character
         j = i
-        DO WHILE MID$(codeText$, j, 1) = " "
+        DO WHILE MID$(codeText$, j, 1) = " " OR MID$(codeText$, j, 1) = CHR$(9)
             j = j + 1
         LOOP
         c = MID$(codeText$, j, 1)
+        'a field of a TYPE: name AS LONG
+        IF UCASE$(MID$(codeText$, j, 2)) = "AS" AND SyntaxExt_WordEnd&(codeText$, j) = j + 2 THEN stmtStart = 0: GOTO optnext
+        IF stmtStart <> 0 AND isCall = 0 AND c = "(" THEN
+            'name (a$) + "x", 2: the bracket belongs to the first argument
+            IF SyntaxExt_SplitTop&(MID$(codeText$, j + 1, ClassSyntax_FindMatchingCloseParen&(codeText$, j) - j - 1), ",", parts()) = 1 THEN c = ""
+        END IF
+        IF stmtStart <> 0 AND isCall <> 0 AND c <> "(" THEN
+            'CALL name
+            defs = SyntaxExt_OptDefaults$(entry, 0)
+            IF LEN(defs) THEN result = result + "(" + defs + ")"
+            stmtStart = 0
+            GOTO optnext
+        END IF
         IF c = "(" THEN
             depth = 0
             e = j
@@ -1180,10 +1457,10 @@ FUNCTION SyntaxExt_Optional$ (rawLine$)
 
     SyntaxExt_Optional$ = rawLine$
     codeText = SyntaxExt_CodePart$(rawLine$, commentText)
-    upper = UCASE$(LTRIM$(codeText))
-    IF LEFT$(upper, 8) = "DECLARE " THEN upper = LTRIM$(MID$(upper, 9))
+    upper = UCASE$(ClassSyntax_SingleSpaced$(codeText))
+    IF LEFT$(upper, 8) = "DECLARE " THEN upper = MID$(upper, 9)
     IF LEFT$(upper, 4) = "SUB " OR LEFT$(upper, 9) = "FUNCTION " THEN
-        IF INSTR(upper, "OPTIONAL") OR INSTR(upper, "=") THEN SyntaxExt_Optional$ = SyntaxExt_OptHeader$(codeText) + commentText
+        IF INSTR(upper, "OPTIONAL") OR INSTR(upper, "=") THEN SyntaxExt_Optional$ = SyntaxExt_OptHeader$(ClassSyntax_SingleSpaced$(codeText)) + commentText
         EXIT FUNCTION
     END IF
     IF LEN(syntaxExtOptional$) THEN SyntaxExt_Optional$ = SyntaxExt_OptCalls$(codeText) + commentText

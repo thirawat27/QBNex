@@ -1524,6 +1524,18 @@ let mut written_here = HashSet::new();
         })
     }
 
+    /// First slot that is a temporary, not a variable.
+    fn temps(&self) -> Reg {
+        self.f.temps_from.map_or(self.f.frame_len(), |t| self.f.frame_len().min(t as usize)) as Reg
+    }
+
+    /// Slot `r` gets a new value every turn that no later turn reads. The turns done
+    /// together do not write it, the ordinary turn after them does: `None` (no plan) where
+    /// an error in that turn, before it is written, would show the value from before the loop.
+    fn set_every_turn(&self, r: Reg) -> R<()> {
+        (!self.f.resumes || r >= self.temps()).then_some(())
+    }
+
     fn plan(&self, head: usize, latch: usize) -> R<Plan> {
         let (mut body, mut env, mut cond, mut go, first) = self.body(head, latch, None)?;
         // a FOR loop whose STEP is not known here goes by its sign: most are 1
@@ -1531,7 +1543,7 @@ let mut written_here = HashSet::new();
         if let Some(r) = step {
             (body, env, cond, go, _) = self.body(head, latch, Some((r, true)))?;
         }
-        let temps = self.f.temps_from.map_or(self.f.frame_len(), |t| self.f.frame_len().min(t as usize)) as Reg;
+        let temps = self.temps();
         // the slots that go up or down evenly, and those something is added to
         let mut steps = HashMap::new();
         let mut accs = Vec::new();
@@ -1539,7 +1551,10 @@ let mut written_here = HashSet::new();
         let mut regs: Vec<(Reg, N)> = env.iter().map(|(r, n)| (*r, *n)).collect();
         regs.sort_unstable();
         for (r, e) in regs {
-            let Some(phi) = body.nodes.iter().position(|o| *o == Op::Phi(r)).map(|p| p as N) else { continue };
+            let Some(phi) = body.nodes.iter().position(|o| *o == Op::Phi(r)).map(|p| p as N) else {
+                self.set_every_turn(r)?;
+                continue;
+            };
             if e == phi {
                 // (written on no way through: it stays what it is)
                 steps.insert(r, 0);

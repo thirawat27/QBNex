@@ -34,7 +34,10 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let mut regs: Vec<(Reg, N)> = env.iter().map(|(r, n)| (*r, *n)).collect();
         regs.sort_unstable();
         for (r, e) in regs {
-            let Some(phi) = body.nodes.iter().position(|o| *o == Op::Phi(r)).map(|p| p as N) else { continue };
+            let Some(phi) = body.nodes.iter().position(|o| *o == Op::Phi(r)).map(|p| p as N) else {
+                self.set_every_turn(r)?;
+                continue;
+            };
             if e == phi {
                 steps.insert(r, 0);
             } else if let Some(k) = Self::step_of(&body, e, r) {

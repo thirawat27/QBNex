@@ -15,7 +15,9 @@
 ' be more than one character; an empty sep is an Illegal function call (error 5).
 FUNCTION Csv_Quote$ (cell AS STRING, OPTIONAL sep AS STRING = ",")
     IF LEN(sep) = 0 THEN ERROR 5: EXIT FUNCTION
-    IF INSTR(cell, sep) OR INSTR(cell, CHR$(34)) OR INSTR(cell, CHR$(10)) OR INSTR(cell, CHR$(13)) THEN
+    'with a separator of several characters the end of the cell and what follows can make
+    'one too: "a;" + ";;" would be read as "a" and ";"
+    IF INSTR(cell + LEFT$(sep, LEN(sep) - 1), sep) OR INSTR(cell, CHR$(34)) OR INSTR(cell, CHR$(10)) OR INSTR(cell, CHR$(13)) THEN
         Csv_Quote$ = CHR$(34) + Csv_Doubled$(cell) + CHR$(34)
     ELSE
         Csv_Quote$ = cell

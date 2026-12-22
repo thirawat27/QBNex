@@ -326,6 +326,10 @@ pub struct Func {
     /// between, is then kept in a register only. `None` = every frame slot
     /// goes to memory at every write.
     pub temps_from: Option<u32>,
+    /// The program can go on after an error, or be interrupted by an event handler: a
+    /// variable that every turn of a loop sets must then hold the value of the last whole
+    /// turn wherever the loop is left.
+    pub resumes: bool,
     /// The function is only called from native code (`Inst::Call`), never entered at
     /// a pc: of the frame only the parameters hold a value at entry, slots below this
     /// number start at zero, and the others are written before they are read.

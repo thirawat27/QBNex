@@ -33,6 +33,9 @@ pub(crate) trait Host<'a> {
     fn try_enter(&mut self, _id: u32) {}
     /// TRYPOP: the innermost TRY body of this procedure is left; its kept handler is back.
     fn try_leave(&mut self) {}
+    /// The error being handled was caught by the innermost TRY body: the RESUME NEXT that
+    /// follows leaves what was called from the body.
+    fn try_catch(&mut self) {}
     /// ENDCODE: exit code of the END statement that follows.
     fn set_end_code(&mut self, _code: i32) {}
     /// `len` bytes of memory at the address `p` (GET/PUT, _MEM, TCP buffers).
@@ -927,6 +930,10 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
     }
     if name == "TRYPUSH" {
         vm.try_enter(a[0].i() as u32);
+        return Ok(None);
+    }
+    if name == "TRYCATCH" {
+        vm.try_catch();
         return Ok(None);
     }
     if name == "ENDCODE" {

@@ -198,7 +198,7 @@ cargo build --release -p qb-stub
 # then pack bootstrap/qbnex.qir into a copy of the runner: that copy is qb-stage0
 # (scripts/qir_pack.ps1 on Windows; setup_lnx.sh does the same in shell)
 ./qb-stage0 compiler/qbnex.bas -o qb
-sh scripts/selfhost_fixpoint.sh   # gen2 == gen3 == bootstrap/qbnex.qir
+sh scripts/selfhost_fixpoint.sh   # gen2 == gen3 (and == bootstrap/qbnex.qir on Windows)
 ```
 
 Setup variables: `QBNEX_QB_EXEC` (use a prebuilt `qb-exec`), `QBNEX_RUST_TARGET` (on macOS
@@ -212,8 +212,8 @@ packed runners: every program carries a copy of `qb-exec`), and on Windows `QBNE
 After changing the compiler, rebuild `qb` with itself, run the fixpoint, and refresh
 `bootstrap/qbnex.qir` from `target/qb-temp/program.qir` of the last generation once gen2 and
 gen3 agree. `bootstrap/qbnex.qir` is the Windows build of the compiler (its QIR differs per OS
-in a few places), so only a Windows run compares against it; elsewhere set
-`QBNEX_FIXPOINT_BOOTSTRAP=0`.
+in a few places), so only a Windows run compares against it
+(`QBNEX_FIXPOINT_BOOTSTRAP=0` or `1` says otherwise).
 
 ## Coding Standards
 

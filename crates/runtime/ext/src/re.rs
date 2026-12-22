@@ -6,20 +6,22 @@
 use regex::bytes::Regex;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 thread_local! {
     /// Compiled patterns, so loops that use the same pattern compile it once.
-    static CACHE: RefCell<HashMap<Vec<u8>, Regex>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<HashMap<Vec<u8>, Rc<Regex>>> = RefCell::new(HashMap::new());
 }
 
-/// Compiles `pattern` (cached). `Err` holds the regex error message.
-pub fn compile(pattern: &[u8]) -> Result<Regex, String> {
+/// Compiles `pattern` (cached). `Err` holds the regex error message. Every use shares one
+/// `Regex`: a clone of it starts with empty scratch memory, which cost more than a match.
+fn compile(pattern: &[u8]) -> Result<Rc<Regex>, String> {
     CACHE.with(|c| {
         if let Some(r) = c.borrow().get(pattern) {
             return Ok(r.clone());
         }
         let text = std::str::from_utf8(pattern).map_err(|_| "pattern is not valid UTF-8".to_string())?;
-        let r = Regex::new(text).map_err(|e| e.to_string())?;
+        let r = Rc::new(Regex::new(text).map_err(|e| e.to_string())?);
         let mut c = c.borrow_mut();
         if c.len() > 256 {
             c.clear();

@@ -71,21 +71,21 @@ impl Progress {
         }
         self.last = step;
         if self.redraws {
-            eprint!("{}", redrawn(&downloading(&self.label, done, total)));
+            qb_paint::write_err(format_args!("{}", redrawn(&downloading(&self.label, done, total))));
             self.drew = true;
         } else if self.tty {
             if first {
-                eprintln!("Downloading {}", self.label);
+                qb_paint::errln!("Downloading {}", self.label);
             }
         } else if self.piped_lines && total.is_some() {
-            eprintln!("Downloading {} ... {step}%", self.label);
+            qb_paint::errln!("Downloading {} ... {step}%", self.label);
         }
     }
 
     /// Takes the line away again.
     pub fn finish(&mut self) {
         if self.drew {
-            eprint!("{}", redrawn(""));
+            qb_paint::write_err(format_args!("{}", redrawn("")));
             self.drew = false;
         }
     }
@@ -117,7 +117,7 @@ pub fn confirm(yes: bool, question: &str, default_yes: bool) -> Result<bool, Str
     if !std::io::stdin().is_terminal() {
         return Err(format!("nothing to answer \"{question}\": run it in a terminal, or add --yes"));
     }
-    print!("{question} {} ", qb_paint::c(qb_paint::NOTE, if default_yes { "[Y/n]" } else { "[y/N]" }));
+    qb_paint::out!("{question} {} ", qb_paint::c(qb_paint::NOTE, if default_yes { "[Y/n]" } else { "[y/N]" }));
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     let read = std::io::stdin().lock().read_line(&mut line).unwrap_or(0);

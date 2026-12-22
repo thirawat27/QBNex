@@ -294,6 +294,11 @@ impl Display {
             }
     }
 
+    /// Most columns or rows of a text page: the cursor is an `i16` and goes one past the
+    /// last column and row, so on a larger page it would turn negative and PRINT would
+    /// write in front of the page.
+    const TEXT_SIDE_MAX: i32 = i16::MAX as i32 - 1;
+
     pub(crate) fn newimage(&mut self, x: i32, y: i32, mut bpp: i32, passed: i32) -> i32 {
         if x <= 0 || y <= 0 {
             self.err(code::ILLEGAL_FUNCTION_CALL);
@@ -304,6 +309,10 @@ impl Display {
             // SAFETY: write page is valid.
             bpp = i32::from(unsafe { (*w).compatible_mode });
         } else if !((0..=2).contains(&bpp) || (7..=13).contains(&bpp) || bpp == 256 || bpp == 32 || bpp == 33) {
+            self.err(code::ILLEGAL_FUNCTION_CALL);
+            return 0;
+        }
+        if bpp == 0 && x.max(y) > Self::TEXT_SIDE_MAX {
             self.err(code::ILLEGAL_FUNCTION_CALL);
             return 0;
         }
@@ -1203,6 +1212,10 @@ impl Display {
 
     /// SCREEN 0 again with a new text layout.
     fn width_screen0(&mut self, cmem: *mut u8, w: i32, h: i32, f: i32) {
+        if w.max(h) > Self::TEXT_SIDE_MAX {
+            self.err(code::ILLEGAL_FUNCTION_CALL);
+            return;
+        }
         if w != -1 {
             self.sub_screen_width = w;
         }

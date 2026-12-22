@@ -497,14 +497,23 @@ FUNCTION Json_Stringify$ (valueIndex AS INTEGER, OPTIONAL indent AS INTEGER = 0)
     JsonPrettyPrint = 0
 END FUNCTION
 
-' JSON text for a DOUBLE: STR$ digits with a leading 0 and an E exponent.
+' JSON text for a DOUBLE: STR$ digits with a leading 0 and an E exponent; all its digits
+' where STR$ rounds to another number (0.1 + 0.2).
 FUNCTION JsonNumberText$ (value AS DOUBLE)
-    DIM s$, p%
+    DIM s$
     IF value <> value OR value - value <> 0 THEN
         JsonNumberText$ = "null" ' NaN and the infinities have no JSON form (inf - inf is NaN)
         EXIT FUNCTION
     END IF
     s$ = LTRIM$(STR$(value))
+    IF VAL(s$) <> value THEN JsonNumberText$ = JsonExactText$(value, s$): EXIT FUNCTION
+    JsonNumberText$ = JsonNumberForm$(s$)
+END FUNCTION
+
+' What STR$ wrote as JSON has it: a leading 0 and an E exponent.
+FUNCTION JsonNumberForm$ (written AS STRING)
+    DIM s$, p%
+    s$ = written
     p% = INSTR(s$, "D")
     IF p% > 0 THEN MID$(s$, p%, 1) = "E"
     IF LEFT$(s$, 1) = "." THEN s$ = "0" + s$
@@ -512,7 +521,29 @@ FUNCTION JsonNumberText$ (value AS DOUBLE)
     p% = INSTR(s$, ".E")
     IF p% > 0 THEN s$ = LEFT$(s$, p%) + "0" + MID$(s$, p% + 1)
     IF RIGHT$(s$, 1) = "." THEN s$ = s$ + "0"
-    JsonNumberText$ = s$
+    JsonNumberForm$ = s$
+END FUNCTION
+
+' The 17 digits that tell a DOUBLE from its neighbours; STR$ writes 16 at most (rounded).
+FUNCTION JsonExactText$ (value AS DOUBLE, rounded AS STRING)
+    DIM e AS LONG, n AS _INTEGER64, s$
+    e = INT(LOG(ABS(value)) / LOG(10#))
+    n = ABS(value) / VAL("1E" + LTRIM$(STR$(e - 16)))
+    'LOG can be off by one next to a power of ten
+    IF n < 10000000000000000 THEN e = e - 1: n = ABS(value) / VAL("1E" + LTRIM$(STR$(e - 16)))
+    IF n >= 100000000000000000 THEN e = e + 1: n = ABS(value) / VAL("1E" + LTRIM$(STR$(e - 16)))
+    s$ = LTRIM$(STR$(n))
+    DO WHILE RIGHT$(s$, 1) = "0": s$ = LEFT$(s$, LEN(s$) - 1): LOOP
+    SELECT CASE e
+        CASE -5 TO -1: s$ = "0." + STRING$(-e - 1, "0") + s$
+        CASE 0 TO 16
+            IF LEN(s$) <= e + 1 THEN s$ = s$ + STRING$(e + 1 - LEN(s$), "0") ELSE s$ = LEFT$(s$, e + 1) + "." + MID$(s$, e + 2)
+        CASE ELSE
+            IF LEN(s$) > 1 THEN s$ = LEFT$(s$, 1) + "." + MID$(s$, 2)
+            IF e > 0 THEN s$ = s$ + "E+" + LTRIM$(STR$(e)) ELSE s$ = s$ + "E" + LTRIM$(STR$(e))
+    END SELECT
+    IF value < 0 THEN s$ = "-" + s$
+    IF VAL(s$) = value THEN JsonExactText$ = s$ ELSE JsonExactText$ = JsonNumberForm$(rounded)
 END FUNCTION
 
 FUNCTION JsonStringifyValue$ (valueIndex AS INTEGER, indent AS INTEGER)

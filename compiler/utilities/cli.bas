@@ -29,7 +29,7 @@ FUNCTION CmdWordColor& (w$)
     'qb itself green, its commands and switches periwinkle, the files and values they take sky:
     'three colors of the logo
     SELECT CASE w$
-        CASE "qb", "cargo": CmdWordColor& = 114
+        CASE "qb", "qbit", "cargo": CmdWordColor& = 114
         CASE "run", "fmt", "lsp", "dap", "web", "update", "build", "fmt|lsp|dap|web|update": CmdWordColor& = 105
         CASE ELSE
             IF LEFT$(w$, 1) = "-" THEN CmdWordColor& = 105 ELSE CmdWordColor& = 117
@@ -660,6 +660,7 @@ SUB ReportMissingSource (f$, isFolder AS LONG)
         nm$ = ""
     ELSE
         CliError "Cannot find the source file: " + f$
+        CommandWordHint LCASE$(RemoveFileExtension$(f$))
         typed$ = getfilepath$(f$)
         nm$ = MID$(f$, LEN(typed$) + 1)
     END IF
@@ -707,7 +708,20 @@ SUB ReportMissingSource (f$, isFolder AS LONG)
         TuiDefault
     ELSE
         CliError "There is no .bas file in that folder."
+        CliHint "Write a program in any text editor, save it as hello.bas, then run ", "qb run hello.bas", ""
     END IF
+    SYSTEM 1
+END SUB
+
+'a command of other tools typed where the source file goes (qb help): says what does it here
+'and ends qb. Only for a name that is no file, so help.bas still compiles with qb help.
+SUB CommandWordHint (word$)
+    SELECT CASE word$
+    CASE "help", "version", "info", "examples": CliHint "Did you mean ", "qb --" + word$, "?"
+    CASE "build", "compile": CliHint "To compile a program, run ", "qb hello.bas", ""
+    CASE "new", "init", "add", "install", "remove", "search", "publish": CliHint "Packages have their own tool: ", "qbit " + word$, ""
+    CASE ELSE: EXIT SUB
+    END SELECT
     SYSTEM 1
 END SUB
 
@@ -865,6 +879,7 @@ FUNCTION ParseCMDLineArgs$ ()
                 PassedFileName$ = rawtoken$
             ELSE
                 CliError "Only one source file can be compiled: " + PassedFileName$ + " and " + rawtoken$
+                CommandWordHint LCASE$(PassedFileName$)
                 PRINT "To pass arguments to the program, put them after --:"
                 CliHint "  ", "qb run " + PassedFileName$ + " -- " + rawtoken$, ""
                 SYSTEM 1

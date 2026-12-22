@@ -218,6 +218,8 @@ pub static TABLE: &[Builtin] = &[
     // identifies the TRY statement), and puts it back when the body is left
     b!("TRYPUSH", [I32]),
     b!("TRYPOP", []),
+    // the handler of TRY has the error: its RESUME NEXT goes on in the TRY body
+    b!("TRYCATCH", []),
     // END n: the exit code the END that follows ends the program with
     b!("ENDCODE", [I32]),
     // ---- files

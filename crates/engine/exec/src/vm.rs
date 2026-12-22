@@ -617,6 +617,19 @@ const MAX_GOSUB_DEPTH: usize = 1 << 20;
 /// Longest string: LEN and the string positions are LONGs.
 pub(crate) const MAX_STR: usize = i32::MAX as usize;
 
+/// A TRY body being executed.
+#[derive(Debug, Clone, Copy)]
+struct TryBody {
+    /// number of the TRY statement
+    id: u32,
+    /// frames, waiting GOSUBs and the current view when it was entered
+    depth: usize,
+    gosubs: usize,
+    view: usize,
+    /// the ON ERROR handler that was set before it
+    handler: Option<u32>,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Gs {
     /// ON TIMER slot whose handler this GOSUB runs (-1 = a plain GOSUB)
@@ -678,9 +691,10 @@ pub struct Vm<'m, 'o> {
     ab: usize,
     gosub: Vec<Gs>,
     on_error: Option<u32>,
-    /// TRY bodies being executed: (TRY statement, frame count when entered, the ON
-    /// ERROR handler that was set before it). See [`Host::try_enter`].
-    try_stack: Vec<(u32, usize, Option<u32>)>,
+    /// TRY bodies being executed, innermost last. See [`Host::try_enter`].
+    try_stack: Vec<TryBody>,
+    /// the handler of a TRY took the error: its RESUME NEXT goes on in the TRY body
+    try_caught: bool,
     /// exit code of `END n` (set just before its END)
     end_code: i32,
     /// (pc of the failing instruction, view) while an error handler runs
@@ -848,18 +862,21 @@ impl<'o> Host<'o> for Vm<'_, 'o> {
         self.try_unwind(depth);
         // The same TRY of the same procedure call is still listed: its body was left
         // by a jump (GOTO, EXIT of a loop around it). It and what was inside it end here.
-        if let Some(k) = self.try_stack.iter().rposition(|e| e.0 == id && e.1 == depth) {
-            self.on_error = self.try_stack[k].2;
+        if let Some(k) = self.try_stack.iter().rposition(|e| e.id == id && e.depth == depth) {
+            self.on_error = self.try_stack[k].handler;
             self.try_stack.truncate(k);
         }
-        self.try_stack.push((id, depth, self.on_error));
+        self.try_stack.push(TryBody { id, depth, gosubs: self.gosub.len(), view: self.view, handler: self.on_error });
     }
     fn try_leave(&mut self) {
         let depth = self.frames.len();
         self.try_unwind(depth);
-        if let Some(e) = self.try_stack.pop_if(|e| e.1 == depth) {
-            self.on_error = e.2;
+        if let Some(e) = self.try_stack.pop_if(|e| e.depth == depth) {
+            self.on_error = e.handler;
         }
+    }
+    fn try_catch(&mut self) {
+        self.try_caught = true;
     }
     fn bytes(&mut self, p: u64, len: usize) -> crate::rt::R<&mut [u8]> {
         self.mem.bytes(p, len).map_err(Stop::Err)
@@ -912,6 +929,7 @@ impl<'m, 'o> Vm<'m, 'o> {
             gosub: Vec::new(),
             on_error: None,
             try_stack: Vec::new(),
+            try_caught: false,
             end_code: 0,
             in_handler: None,
             err: 0,
@@ -1281,6 +1299,7 @@ impl<'m, 'o> Vm<'m, 'o> {
             }
         }
         self.try_stack.clear();
+        self.try_caught = false;
         self.gosub.clear();
         // the handlers on that stack never reach their RETURN: no trap stays "in progress"
         qb_runtime::events::timers().reset_in_progress();
@@ -2336,8 +2355,8 @@ impl<'m, 'o> Vm<'m, 'o> {
     /// TRY, or a handler that left the procedure): the handler set before the first
     /// of them is in force again.
     fn try_unwind(&mut self, depth: usize) {
-        while let Some(e) = self.try_stack.pop_if(|e| e.1 > depth) {
-            self.on_error = e.2;
+        while let Some(e) = self.try_stack.pop_if(|e| e.depth > depth) {
+            self.on_error = e.handler;
         }
     }
 
@@ -2607,6 +2626,7 @@ impl<'m, 'o> Vm<'m, 'o> {
             ResumeK::Next => {
                 self.set_view(view);
                 self.handler_leave();
+                let at = if std::mem::take(&mut self.try_caught) { self.leave_to_try(at) } else { at };
                 self.next_stmt(at)
             }
             ResumeK::Label => {
@@ -2615,6 +2635,39 @@ impl<'m, 'o> Vm<'m, 'o> {
                 t
             }
         })
+    }
+
+    /// An error in a procedure or GOSUB routine called from a TRY body ends the calls: the
+    /// frames and GOSUBs made since the TRY began are dropped. Returns the pc in the TRY
+    /// body the error counts for: `at` itself, or the call.
+    fn leave_to_try(&mut self, at: u32) -> u32 {
+        let Some(&t) = self.try_stack.last() else { return at };
+        // an event handler that interrupted the body goes on: what it interrupted, and the
+        // trap it holds, are not the TRY's to end. A callback's frames belong to the
+        // library that called it.
+        if self.stop_depth != usize::MAX || self.gosub.get(t.gosubs..).is_none_or(|g| g.iter().any(|g| g.ev != -1)) {
+            return at;
+        }
+        let at = match (self.gosub.get(t.gosubs), self.frames.get(t.depth)) {
+            (Some(g), _) if g.depth == t.depth => g.ret - 1,
+            (_, Some(f)) => f.ret - 1,
+            _ => at,
+        };
+        self.drop_frames(t.depth);
+        self.gosub.truncate(t.gosubs);
+        self.set_view(t.view);
+        at
+    }
+
+    /// Drops the frames above the first `depth`, innermost first: each procedure's BYREF
+    /// copies go back to its caller as at RET, so nothing it changed is lost.
+    fn drop_frames(&mut self, depth: usize) {
+        while self.frames.len() > depth {
+            let fr = self.frames.pop().unwrap();
+            let cx = self.ctx(fr.caller_view);
+            self.unbind_args(&fr, cx, usize::MAX);
+            self.drop_window(&fr);
+        }
     }
 
     /// Leaves every procedure: the main module's frame is the only one left and the
@@ -2627,12 +2680,7 @@ impl<'m, 'o> Vm<'m, 'o> {
             self.sync_frames(1, top, false);
         }
         self.byref_sync.clear();
-        while self.frames.len() > 1 {
-            let fr = self.frames.pop().unwrap();
-            let cx = self.ctx(fr.caller_view);
-            self.unbind_args(&fr, cx, usize::MAX);
-            self.drop_window(&fr);
-        }
+        self.drop_frames(1);
         while self.gosub.last().is_some_and(|g| g.depth > 1) {
             self.gosub.pop();
         }

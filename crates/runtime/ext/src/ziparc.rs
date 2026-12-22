@@ -25,7 +25,8 @@ pub fn list(path: &Path) -> Result<Vec<Entry>, String> {
     let mut z = open(path)?;
     let mut out = Vec::with_capacity(z.len());
     for i in 0..z.len() {
-        let f = z.by_index(i).map_err(|e| e.to_string())?;
+        // raw: the names and sizes of encrypted members are readable without the password
+        let f = z.by_index_raw(i).map_err(|e| e.to_string())?;
         let name = f.name().map(|n| n.into_owned()).map_err(|e| e.to_string())?;
         out.push(Entry { name, size: f.size(), compressed_size: f.compressed_size(), is_dir: f.is_dir() });
     }
@@ -174,6 +175,29 @@ mod tests {
         assert_eq!(extract(&zp, &out).unwrap(), 3);
         assert_eq!(fs::read(out.join("hello.txt")).unwrap(), b"hello hello hello hello");
         assert_eq!(fs::read(out.join("sub").join("disk.txt")).unwrap(), b"from disk");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// One encrypted member must not hide the names of the others.
+    #[test]
+    fn encrypted_members_are_listed() {
+        let d = tmp("enc");
+        let zp = d.join("a.zip");
+        let mut b = Builder::create(&zp).unwrap();
+        b.add_data("plain.txt", b"plain").unwrap();
+        b.add_data("secret.txt", b"secret").unwrap();
+        b.finish().unwrap();
+        // sets "encrypted" (bit 0) in both headers of the second member
+        let mut z = fs::read(&zp).unwrap();
+        for (sig, flags, name) in [(b"PK\x03\x04", 6, 30), (b"PK\x01\x02", 8, 46)] {
+            let at = (0..z.len()).find(|&i| z[i..].starts_with(sig) && z[i + name..].starts_with(b"secret.txt")).unwrap();
+            z[at + flags] |= 1;
+        }
+        fs::write(&zp, z).unwrap();
+        let l = list(&zp).unwrap();
+        assert_eq!(l.iter().map(|e| (e.name.as_str(), e.size)).collect::<Vec<_>>(), [("plain.txt", 5), ("secret.txt", 6)]);
+        assert_eq!(read(&zp, "plain.txt").unwrap(), b"plain");
+        assert!(read(&zp, "secret.txt").is_err());
         let _ = fs::remove_dir_all(&d);
     }
 

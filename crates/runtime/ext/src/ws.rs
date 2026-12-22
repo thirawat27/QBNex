@@ -8,12 +8,25 @@
 //! waits: [`Conn::receive`] returns `None` when nothing has come.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The largest message taken (a bigger one closes the connection with 1009).
 pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+
+/// Bytes of messages the program has not taken yet at which the socket is no longer read
+/// (as in `net.rs` for sending). The server then waits, instead of filling the memory of a
+/// program that is slower than it.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const MAX_WAITING: usize = 64 * 1024 * 1024;
+
+/// What one waiting message counts for: its data, and a little for the message itself, so
+/// a flood of empty messages has a limit too.
+fn weight(m: &Message) -> usize {
+    m.data.len() + 64
+}
 
 /// A whole message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +56,8 @@ pub struct Conn {
     tx: Sender<Out>,
     rx: Receiver<Message>,
     waiting: VecDeque<Message>,
+    /// The [`weight`] of the messages received and not taken yet, shared with the thread.
+    held: Arc<AtomicUsize>,
     ended: Arc<Mutex<Ended>>,
     close_sent: bool,
 }
@@ -68,7 +83,9 @@ impl Conn {
     /// The next message, if one has come.
     pub fn receive(&mut self) -> Option<Message> {
         self.pull();
-        self.waiting.pop_front()
+        let m = self.waiting.pop_front()?;
+        self.held.fetch_sub(weight(&m), Ordering::AcqRel);
+        Some(m)
     }
 
     /// Waits up to `ms` milliseconds for a message (it stays queued); true when one is there.
@@ -154,13 +171,7 @@ pub fn connect(_url: &str, _headers: &str, _timeout_ms: i64) -> Result<Conn, Str
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn connect(url: &str, headers: &str, timeout_ms: i64) -> Result<Conn, String> {
-    imp::connect(url, headers, timeout_ms, None)
-}
-
-/// [`connect`] that trusts only the PEM certificates in `roots`. For tests.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn connect_with_roots(url: &str, headers: &str, timeout_ms: i64, roots: Option<&[u8]>) -> Result<Conn, String> {
-    imp::connect(url, headers, timeout_ms, roots)
+    imp::connect(url, headers, timeout_ms)
 }
 
 /// The value of Sec-WebSocket-Accept for a key.
@@ -252,10 +263,11 @@ pub fn parse_frame(buf: &[u8]) -> Result<Option<Frame>, (u16, String)> {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    use super::{accept_key, frame, parse_frame, Conn, Ended, Message, Out, MAX_MESSAGE};
+    use super::{accept_key, frame, parse_frame, weight, Conn, Ended, Message, Out, MAX_MESSAGE, MAX_WAITING};
     use std::collections::VecDeque;
     use std::io::{ErrorKind, Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
@@ -363,17 +375,9 @@ mod imp {
         Ok(Target { tls, host, port, path })
     }
 
-    fn tls_config(roots: Option<&[u8]>) -> Result<Arc<rustls::ClientConfig>, String> {
-        use rustls::pki_types::pem::PemObject;
+    fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
         let mut store = rustls::RootCertStore::empty();
-        match roots {
-            Some(pem) => {
-                for c in rustls::pki_types::CertificateDer::pem_slice_iter(pem).flatten() {
-                    let _ = store.add(c);
-                }
-            }
-            None => store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
-        }
+        store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let cfg = rustls::ClientConfig::builder_with_provider(provider())
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?
@@ -389,7 +393,7 @@ mod imp {
         }
     }
 
-    pub fn connect(url: &str, headers: &str, timeout_ms: i64, roots: Option<&[u8]>) -> Result<Conn, String> {
+    pub fn connect(url: &str, headers: &str, timeout_ms: i64) -> Result<Conn, String> {
         let t = parse_url(url)?;
         let timeout = Duration::from_millis(if timeout_ms <= 0 { 30_000 } else { timeout_ms as u64 });
         let deadline = Instant::now() + timeout;
@@ -417,7 +421,7 @@ mod imp {
         tcp.set_write_timeout(Some(left)).map_err(|e| e.to_string())?;
         let mut stream = if t.tls {
             let name = rustls::pki_types::ServerName::try_from(t.host.clone()).map_err(|e| format!("{}: {e}", t.host))?;
-            let conn = rustls::ClientConnection::new(tls_config(roots)?, name).map_err(|e| e.to_string())?;
+            let conn = rustls::ClientConnection::new(tls_config()?, name).map_err(|e| e.to_string())?;
             Stream::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
         } else {
             Stream::Plain(tcp)
@@ -498,11 +502,13 @@ mod imp {
         let (in_tx, in_rx) = mpsc::channel();
         let ended = Arc::new(Mutex::new(Ended::default()));
         let e2 = ended.clone();
+        let held = Arc::new(AtomicUsize::new(0));
+        let h2 = held.clone();
         std::thread::Builder::new()
             .name("qb-websocket".into())
-            .spawn(move || run(stream, rest, out_rx, in_tx, e2))
+            .spawn(move || run(stream, rest, out_rx, in_tx, e2, &h2))
             .map_err(|e| e.to_string())?;
-        Ok(Conn { tx: out_tx, rx: in_rx, waiting: VecDeque::new(), ended, close_sent: false })
+        Ok(Conn { tx: out_tx, rx: in_rx, waiting: VecDeque::new(), held, ended, close_sent: false })
     }
 
     fn finish(ended: &Mutex<Ended>, code: u16, reason: String, error: String) {
@@ -519,7 +525,7 @@ mod imp {
         p
     }
 
-    fn run(mut s: Stream, mut buf: Vec<u8>, out: Receiver<Out>, inbox: Sender<Message>, ended: Arc<Mutex<Ended>>) {
+    fn run(mut s: Stream, mut buf: Vec<u8>, out: Receiver<Out>, inbox: Sender<Message>, ended: Arc<Mutex<Ended>>, held: &AtomicUsize) {
         let mut chunk = vec![0u8; 64 * 1024];
         let mut partial: Option<(bool, Vec<u8>)> = None;
         let mut closing_since: Option<Instant> = None;
@@ -615,10 +621,18 @@ mod imp {
                             && matches!(op, 0..=2)
                             && let Some((binary, data)) = partial.take()
                         {
-                            let _ = inbox.send(Message { binary, data });
+                            let m = Message { binary, data };
+                            held.fetch_add(weight(&m), Ordering::AcqRel);
+                            let _ = inbox.send(m);
                         }
                     }
                 }
+            }
+            // the program is behind: leave the rest with the server (while closing, read on for
+            // the answer to the close)
+            if closing_since.is_none() && held.load(Ordering::Acquire) >= MAX_WAITING {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
             }
             // more bytes
             match s.read(&mut chunk) {
@@ -772,6 +786,51 @@ mod tests {
         }
         assert!(parse_frame(&[0x89, 126, 0, 200]).is_err());
         assert!(parse_frame(&[0xC1, 0]).is_err());
+    }
+
+    /// A server that sends faster than the program takes: what waits stops growing near
+    /// the limit, and every message still comes, in order.
+    #[test]
+    fn a_fast_server_waits_for_the_program() {
+        use std::io::{Read, Write};
+        const SIZE: usize = 1 << 20;
+        const COUNT: usize = 160;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let (mut head, mut chunk) = (Vec::new(), [0u8; 4096]);
+            while !head.ends_with(b"\r\n\r\n") {
+                let n = s.read(&mut chunk).unwrap();
+                head.extend_from_slice(&chunk[..n]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let key = head.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap();
+            write!(s, "HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: {}\r\n\r\n", accept_key(key)).unwrap();
+            for i in 0..COUNT {
+                let mut f = vec![0x82, 127];
+                f.extend_from_slice(&(SIZE as u64).to_be_bytes());
+                f.resize(f.len() + SIZE, i as u8);
+                if s.write_all(&f).is_err() {
+                    return;
+                }
+            }
+            let _ = s.read(&mut chunk);
+        });
+        let mut c = connect(&format!("ws://127.0.0.1:{port}/"), "", 5000).unwrap();
+        // until nothing more comes for a while: the thread has stopped reading
+        let (mut seen, mut quiet) = (0, 0);
+        while quiet < 10 {
+            std::thread::sleep(Duration::from_millis(50));
+            let n = c.pending();
+            quiet = if n == seen && n > 0 { quiet + 1 } else { 0 };
+            seen = n;
+        }
+        assert!((MAX_WAITING / SIZE - 1..=MAX_WAITING / SIZE + 1).contains(&seen), "{seen} messages wait");
+        for i in 0..COUNT {
+            let m = next(&mut c);
+            assert_eq!((m.data.len(), m.data[0]), (SIZE, i as u8));
+        }
     }
 
     #[test]
