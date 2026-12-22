@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-22
+
 ### Added
 
 - `qb help`, `qb version`, `qb install` and the like, typed where the source file goes, are answered with the command that does it (`qb --help`, `qbit install`) instead of only a missing file, and `qb` in a folder without programs says how to start with the first one. The Windows, Linux and macOS packages hold the `examples` folder.
@@ -963,7 +965,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.6.0...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.6.1...HEAD
+[2.6.1]: https://github.com/thirawat27/QBNex/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/thirawat27/QBNex/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/thirawat27/QBNex/compare/v2.4.1...v2.5.0
 [2.4.1]: https://github.com/thirawat27/QBNex/compare/v2.4.0...v2.4.1
