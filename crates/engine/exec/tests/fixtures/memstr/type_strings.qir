@@ -1,0 +1,1320 @@
+QIR 1
+meta console only
+type T_REC 21
+field B i8 0
+field NM str 1
+field N i32 9
+field T str 13
+endtype
+global $__ARRAY_UDT_Q array udt:T_REC
+type T_OUTER 33
+field K i8 0
+field R udt:T_REC 1
+field F fstr:3 22
+field Z str 25
+endtype
+global $__ARRAY_UDT_DYN array udt:T_OUTER
+global $__ARRAY_UDT_AR array udt:T_REC
+global $__ARRAY_UDT_LI array udt:T_REC
+global $__ARRAY_STRING_LS array str
+global $__UDT_A udt:T_REC
+global $__UDT_B udt:T_REC
+global $__SINGLE_I f32
+global $__STRING_X str
+global $__ARRAY_STRING_S array str
+type T__MEM 56
+field OFFSET i64 0
+field SIZE i64 8
+field __LOCK_ID i64 16
+field __LOCK_OFFSET i64 24
+field TYPE i64 32
+field ELEMENTSIZE i64 40
+field IMAGE i32 48
+field SOUND i32 52
+endtype
+func main
+local $~T1 f64
+local $~T2 f64
+local $~T3 f64
+local $~T4 f32
+local $~T5 str
+local $~T6 f32
+local $~T9 f64
+local $~T10 f64
+local $~T11 f64
+line 16
+const.i64 %0 0
+const.i32 %1 3
+dims $__ARRAY_UDT_Q 1 %0 %1
+line 16
+const.i64 %2 0
+const.i32 %3 0
+dims $__ARRAY_UDT_DYN 1 %2 %3
+line 46
+const.i64 %276 0
+const.i32 %277 50
+dims $__ARRAY_STRING_S 1 %276 %277
+line 16
+line 17
+const.i64 %4 0
+const.i32 %5 2
+redim $__ARRAY_UDT_AR 1 %4 %5
+const.i64 %6 0
+const.i32 %7 1
+redim $__ARRAY_UDT_LI 1 %6 %7
+const.i64 %8 0
+const.i32 %9 1
+redim $__ARRAY_STRING_LS 1 %8 %9
+line 18
+const.i32 %10 1
+const.i32 %12 7
+aaddr %11 $__ARRAY_UDT_LI %10
+st.i32 %11 9 %12
+line 18
+const.i32 %13 1
+const.str %15 x736576656E
+aaddr %14 $__ARRAY_UDT_LI %13
+st.str %14 1 %15
+line 18
+const.i32 %16 1
+const.str %18 x7437
+aaddr %17 $__ARRAY_UDT_LI %16
+st.str %17 13 %18
+line 18
+const.i32 %19 1
+const.str %21 x6F6E65
+aaddr %20 $__ARRAY_STRING_LS %19
+st.str %20 0 %21
+line 19
+line 20
+addr %22 $__UDT_A
+const.str %23 x616C706861
+st.str %22 1 %23
+line 20
+addr %24 $__UDT_A
+const.str %25 x7461
+st.str %24 13 %25
+line 20
+addr %26 $__UDT_B
+const.str %27 x62657461
+st.str %26 1 %27
+line 20
+addr %28 $__UDT_B
+const.str %29 x7462
+st.str %28 13 %29
+line 21
+const.i32 %30 1
+cvt.f64.i32 %31 %30
+store.f64 $~T1 %31
+const.i32 %32 200
+cvt.f64.i32 %33 %32
+store.f64 $~T2 %33
+const.i32 %34 1
+cvt.f64.i32 %35 %34
+store.f64 $~T3 %35
+jmp ~F1.E
+label ~F1.T
+load.f32 %36 $__SINGLE_I
+cvt.f64.f32 %37 %36
+load.f64 %38 $~T3
+add.f64 %39 %38 %37
+store.f64 $~T1 %39
+label ~F1.E
+load.f64 %40 $~T1
+cvt.f32.f64 %41 %40
+store.f32 $__SINGLE_I %41
+load.f64 %42 $~T3
+const.f64 %43 0
+lt.f64 %44 %42 %43
+jz %44 ~F1.P
+load.f64 %45 $~T2
+lt.f64 %46 %40 %45
+jnz %46 ~F1.X
+jmp ~F1.B
+label ~F1.P
+load.f64 %47 $~T2
+gt.f64 %48 %40 %47
+jnz %48 ~F1.X
+label ~F1.B
+line 22
+addr %49 $__SINGLE_I
+call SUB_OWN %49
+line 23
+const.i32 %50 5
+cvt.f32.i32 %51 %50
+store.f32 $~T4 %51
+addr %52 $~T4
+const.str %53 x64
+store.str $~T5 %53
+addr %54 $~T5
+call %55 FUNC_DEEP %52 %54
+store.str $__STRING_X %55
+line 24
+const.i32 %56 4
+cvt.f32.i32 %57 %56
+store.f32 $~T6 %57
+addr %58 $~T6
+call SUB_ARRAYS %58
+line 25
+addr %59 $__UDT_A
+addr %60 $__UDT_B
+call SUB_SWAPPER %59 %60
+line 26
+addr %61 $__UDT_A
+const.i32 %62 1
+aaddr %63 $__ARRAY_UDT_Q %62
+call SUB_COPYOUT %61 %63
+line 27
+const.i64 %64 0
+load.f32 %65 $__SINGLE_I
+const.i32 %66 5
+cvt.i64.f32 %67 %65
+cvt.i64.i32 %68 %66
+mod.i64 %69 %67 %68
+const.i32 %70 3
+cvt.i64.i32 %71 %70
+add.i64 %72 %69 %71
+redim $__ARRAY_UDT_AR 1 %64 %72
+line 28
+const.i32 %73 3
+const.str %75 x6172
+load.f32 %76 $__SINGLE_I
+rt %77 STR$.f32 %76
+concat %78 %75 %77
+aaddr %74 $__ARRAY_UDT_AR %73
+st.str %74 1 %78
+line 28
+const.i32 %79 0
+const.str %81 x7A65726F
+aaddr %80 $__ARRAY_UDT_AR %79
+st.str %80 13 %81
+line 29
+const.i64 %82 0
+load.f32 %83 $__SINGLE_I
+const.i32 %84 3
+cvt.i64.f32 %85 %83
+cvt.i64.i32 %86 %84
+mod.i64 %87 %85 %86
+const.i32 %88 3
+cvt.i64.i32 %89 %88
+add.i64 %90 %87 %89
+redimp $__ARRAY_UDT_AR 1 %82 %90
+line 30
+const.i64 %91 0
+const.i32 %92 9
+redimp $__ARRAY_UDT_AR 1 %91 %92
+line 31
+const.i32 %93 3
+aaddr %94 $__ARRAY_UDT_AR %93
+ld.str %95 %94 1
+const.str %96 x6172
+load.f32 %97 $__SINGLE_I
+rt %98 STR$.f32 %97
+concat %99 %96 %98
+ne.str %100 %95 %99
+const.i32 %101 0
+aaddr %102 $__ARRAY_UDT_AR %101
+ld.str %103 %102 13
+const.str %104 x7A65726F
+ne.str %105 %103 %104
+or.i32 %106 %100 %105
+jz %106 ~I7.1
+line 31
+const.str %107 x7072657365727665
+const.i32 %108 0
+rt PRINTS %108 %107
+load.f32 %109 $__SINGLE_I
+rt %110 STR$.f32 %109
+const.str %111 x20
+concat %112 %110 %111
+const.i32 %113 0
+rt PRINTS %113 %112
+const.i32 %114 0
+rt PRINTNL %114
+line 31
+label ~I7.1
+label ~I7.E
+line 32
+const.i32 %115 2
+const.str %117 x7132
+aaddr %116 $__ARRAY_UDT_Q %115
+st.str %116 1 %117
+line 32
+const.i32 %118 3
+aaddr %119 $__ARRAY_UDT_Q %118
+const.i32 %120 2
+aaddr %121 $__ARRAY_UDT_Q %120
+const.i64 %123 0
+padd %122 %119 %123
+const.i64 %125 0
+padd %124 %121 %125
+copy %122 %124 1
+ld.str %126 %121 1
+st.str %119 1 %126
+const.i64 %128 9
+padd %127 %119 %128
+const.i64 %130 9
+padd %129 %121 %130
+copy %127 %129 4
+ld.str %131 %121 13
+st.str %119 13 %131
+line 33
+erase $__ARRAY_UDT_Q
+line 34
+const.i32 %132 2
+aaddr %133 $__ARRAY_UDT_Q %132
+ld.str %134 %133 1
+const.str %135 x
+ne.str %136 %134 %135
+const.i32 %137 3
+aaddr %138 $__ARRAY_UDT_Q %137
+ld.str %139 %138 1
+const.str %140 x
+ne.str %141 %139 %140
+or.i32 %142 %136 %141
+jz %142 ~I8.1
+line 34
+const.str %143 x6572617365
+const.i32 %144 0
+rt PRINTS %144 %143
+load.f32 %145 $__SINGLE_I
+rt %146 STR$.f32 %145
+const.str %147 x20
+concat %148 %146 %147
+const.i32 %149 0
+rt PRINTS %149 %148
+const.i32 %150 0
+rt PRINTNL %150
+line 34
+label ~I8.1
+label ~I8.E
+line 35
+const.i32 %151 1
+const.str %153 x68656C64
+aaddr %152 $__ARRAY_UDT_AR %151
+st.str %152 1 %153
+line 35
+const.i32 %154 1
+aaddr %155 $__ARRAY_UDT_AR %154
+const.i64 %156 1
+padd %157 %155 %156
+call SUB_HELD %157
+line 36
+addr %158 $__SINGLE_I
+call SUB_RAWCOPY %158
+line 37
+const.i32 %159 1
+aaddr %160 $__ARRAY_UDT_LI %159
+const.i32 %161 1
+aaddr %162 $__ARRAY_STRING_LS %161
+const.i32 %163 1
+aaddr %164 $__ARRAY_UDT_LI %163
+const.i64 %165 13
+padd %166 %164 %165
+call SUB_GROW %160 %162 %166
+line 38
+label ~F1.C
+jmp ~F1.T
+label ~F1.X
+line 39
+const.i32 %167 1
+aaddr %168 $__ARRAY_UDT_LI %167
+ld.str %169 %168 1
+const.i32 %170 0
+rt PRINTS %170 %169
+const.i32 %171 1
+ubound %172 $__ARRAY_UDT_LI %171
+cvt.i64.i32 %173 %172
+rt %174 STR$.i64 %173
+const.str %175 x20
+concat %176 %174 %175
+const.i32 %177 0
+rt PRINTS %177 %176
+const.str %178 x20
+const.i32 %179 0
+rt PRINTS %179 %178
+const.i32 %180 201
+aaddr %181 $__ARRAY_UDT_LI %180
+ld.str %182 %181 1
+const.i32 %183 0
+rt PRINTS %183 %182
+const.i32 %184 201
+aaddr %185 $__ARRAY_UDT_LI %184
+ld.i32 %186 %185 9
+cvt.i64.i32 %187 %186
+rt %188 STR$.i64 %187
+const.str %189 x20
+concat %190 %188 %189
+const.i32 %191 0
+rt PRINTS %191 %190
+const.str %192 x20
+const.i32 %193 0
+rt PRINTS %193 %192
+const.i32 %194 1
+aaddr %195 $__ARRAY_STRING_LS %194
+ld.str %196 %195 0
+const.i32 %197 0
+rt PRINTS %197 %196
+const.str %198 x20
+const.i32 %199 0
+rt PRINTS %199 %198
+const.i32 %200 201
+aaddr %201 $__ARRAY_STRING_LS %200
+ld.str %202 %201 0
+const.i32 %203 0
+rt PRINTS %203 %202
+const.i32 %204 0
+rt PRINTNL %204
+line 40
+const.i32 %205 2
+aaddr %206 $__ARRAY_UDT_LI %205
+const.i32 %207 2
+aaddr %208 $__ARRAY_STRING_LS %207
+call SUB_DROP %206 %208
+line 41
+const.i32 %209 1
+aaddr %210 $__ARRAY_UDT_LI %209
+ld.str %211 %210 1
+const.i32 %212 0
+rt PRINTS %212 %211
+const.str %213 x7C
+const.i32 %214 0
+rt PRINTS %214 %213
+const.i32 %215 1
+aaddr %216 $__ARRAY_STRING_LS %215
+ld.str %217 %216 0
+const.i32 %218 0
+rt PRINTS %218 %217
+const.str %219 x7C
+const.i32 %220 0
+rt PRINTS %220 %219
+const.i32 %221 2
+aaddr %222 $__ARRAY_UDT_LI %221
+ld.str %223 %222 1
+const.i32 %224 0
+rt PRINTS %224 %223
+const.str %225 x7C
+const.i32 %226 0
+rt PRINTS %226 %225
+const.i32 %227 2
+aaddr %228 $__ARRAY_STRING_LS %227
+ld.str %229 %228 0
+const.i32 %230 0
+rt PRINTS %230 %229
+const.i32 %231 0
+rt PRINTNL %231
+line 42
+addr %232 $__UDT_A
+ld.str %233 %232 1
+const.i32 %234 0
+rt PRINTS %234 %233
+const.str %235 x20
+const.i32 %236 0
+rt PRINTS %236 %235
+addr %237 $__UDT_A
+ld.str %238 %237 13
+const.i32 %239 0
+rt PRINTS %239 %238
+const.str %240 x20
+const.i32 %241 0
+rt PRINTS %241 %240
+addr %242 $__UDT_B
+ld.str %243 %242 1
+const.i32 %244 0
+rt PRINTS %244 %243
+const.str %245 x20
+const.i32 %246 0
+rt PRINTS %246 %245
+addr %247 $__UDT_B
+ld.str %248 %247 13
+const.i32 %249 0
+rt PRINTS %249 %248
+const.str %250 x20
+const.i32 %251 0
+rt PRINTS %251 %250
+load.str %252 $__STRING_X
+const.i32 %253 0
+rt PRINTS %253 %252
+const.i32 %254 0
+rt PRINTNL %254
+line 43
+addr %255 $__UDT_A
+addr %256 $__UDT_B
+call SUB_SWAPPER %255 %256
+line 44
+addr %257 $__UDT_A
+ld.str %258 %257 1
+const.i32 %259 0
+rt PRINTS %259 %258
+const.str %260 x20
+const.i32 %261 0
+rt PRINTS %261 %260
+addr %262 $__UDT_A
+ld.str %263 %262 13
+const.i32 %264 0
+rt PRINTS %264 %263
+const.str %265 x20
+const.i32 %266 0
+rt PRINTS %266 %265
+addr %267 $__UDT_B
+ld.str %268 %267 1
+const.i32 %269 0
+rt PRINTS %269 %268
+const.str %270 x20
+const.i32 %271 0
+rt PRINTS %271 %270
+addr %272 $__UDT_B
+ld.str %273 %272 13
+const.i32 %274 0
+rt PRINTS %274 %273
+const.i32 %275 0
+rt PRINTNL %275
+line 46
+line 47
+const.i32 %278 0
+cvt.f64.i32 %279 %278
+store.f64 $~T9 %279
+const.i32 %280 50
+cvt.f64.i32 %281 %280
+store.f64 $~T10 %281
+const.i32 %282 1
+cvt.f64.i32 %283 %282
+store.f64 $~T11 %283
+jmp ~F3.E
+label ~F3.T
+load.f32 %284 $__SINGLE_I
+cvt.f64.f32 %285 %284
+load.f64 %286 $~T11
+add.f64 %287 %286 %285
+store.f64 $~T9 %287
+label ~F3.E
+load.f64 %288 $~T9
+cvt.f32.f64 %289 %288
+store.f32 $__SINGLE_I %289
+load.f64 %290 $~T11
+const.f64 %291 0
+lt.f64 %292 %290 %291
+jz %292 ~F3.P
+load.f64 %293 $~T10
+lt.f64 %294 %288 %293
+jnz %294 ~F3.X
+jmp ~F3.B
+label ~F3.P
+load.f64 %295 $~T10
+gt.f64 %296 %288 %295
+jnz %296 ~F3.X
+label ~F3.B
+line 47
+load.f32 %297 $__SINGLE_I
+cvt.i64.f32 %298 %297
+const.str %300 x6E6577
+load.f32 %301 $__SINGLE_I
+rt %302 STR$.f32 %301
+concat %303 %300 %302
+aaddr %299 $__ARRAY_STRING_S %298
+st.str %299 0 %303
+line 47
+label ~F3.C
+jmp ~F3.T
+label ~F3.X
+line 48
+addr %304 $__UDT_A
+ld.str %305 %304 1
+const.i32 %306 0
+rt PRINTS %306 %305
+const.str %307 x20
+const.i32 %308 0
+rt PRINTS %308 %307
+addr %309 $__UDT_A
+ld.str %310 %309 13
+const.i32 %311 0
+rt PRINTS %311 %310
+const.str %312 x20
+const.i32 %313 0
+rt PRINTS %313 %312
+addr %314 $__UDT_B
+ld.str %315 %314 1
+const.i32 %316 0
+rt PRINTS %316 %315
+const.str %317 x20
+const.i32 %318 0
+rt PRINTS %318 %317
+addr %319 $__UDT_B
+ld.str %320 %319 13
+const.i32 %321 0
+rt PRINTS %321 %320
+const.str %322 x20
+const.i32 %323 0
+rt PRINTS %323 %322
+const.i32 %324 0
+aaddr %325 $__ARRAY_STRING_S %324
+ld.str %326 %325 0
+const.i32 %327 0
+rt PRINTS %327 %326
+const.i32 %328 50
+aaddr %329 $__ARRAY_STRING_S %328
+ld.str %330 %329 0
+const.i32 %331 0
+rt PRINTS %331 %330
+const.i32 %332 0
+rt PRINTNL %332
+line 49
+erase $__ARRAY_STRING_S
+erase $__ARRAY_UDT_AR
+erase $__ARRAY_UDT_Q
+erase $__ARRAY_UDT_LI
+erase $__ARRAY_STRING_LS
+line 50
+addr %333 $__UDT_A
+const.str %334 x
+st.str %333 1 %334
+line 50
+addr %335 $__UDT_A
+const.str %336 x
+st.str %335 13 %336
+line 50
+addr %337 $__UDT_B
+const.str %338 x
+st.str %337 1 %338
+line 50
+addr %339 $__UDT_B
+const.str %340 x
+st.str %339 13 %340
+line 50
+const.str %341 x
+store.str $__STRING_X %341
+line 51
+system
+end
+endfunc
+func SUB_OWN
+param $_SUB_OWN_SINGLE_I f32 byref
+local $_SUB_OWN_UDT_R udt:T_REC
+local $_SUB_OWN_UDT_O udt:T_OUTER
+local $_SUB_OWN_UDT_P udt:T_OUTER
+line 54
+line 55
+addr %0 $_SUB_OWN_UDT_R
+const.str %1 x6E616D65
+load.f32 %2 $_SUB_OWN_SINGLE_I
+rt %3 STR$.f32 %2
+concat %4 %1 %3
+st.str %0 1 %4
+line 55
+addr %5 $_SUB_OWN_UDT_R
+const.str %6 x74
+st.str %5 13 %6
+line 56
+addr %7 $_SUB_OWN_UDT_O
+const.i64 %8 1
+padd %9 %7 %8
+addr %10 $_SUB_OWN_UDT_R
+const.i64 %11 1
+padd %12 %7 %11
+const.i64 %14 0
+padd %13 %12 %14
+const.i64 %16 0
+padd %15 %10 %16
+copy %13 %15 1
+ld.str %17 %10 1
+st.str %12 1 %17
+const.i64 %19 9
+padd %18 %12 %19
+const.i64 %21 9
+padd %20 %10 %21
+copy %18 %20 4
+ld.str %22 %10 13
+st.str %12 13 %22
+line 56
+addr %23 $_SUB_OWN_UDT_O
+const.str %24 x7A
+addr %25 $_SUB_OWN_UDT_R
+ld.str %26 %25 1
+concat %27 %24 %26
+st.str %23 25 %27
+line 56
+addr %28 $_SUB_OWN_UDT_O
+const.str %29 x616263
+stfs %28 22 3 %29
+line 57
+addr %30 $_SUB_OWN_UDT_P
+addr %31 $_SUB_OWN_UDT_O
+const.i64 %33 0
+padd %32 %30 %33
+const.i64 %35 0
+padd %34 %31 %35
+copy %32 %34 1
+const.i64 %37 1
+padd %36 %30 %37
+const.i64 %39 1
+padd %38 %31 %39
+copy %36 %38 1
+ld.str %40 %31 2
+st.str %30 2 %40
+const.i64 %42 10
+padd %41 %30 %42
+const.i64 %44 10
+padd %43 %31 %44
+copy %41 %43 4
+ld.str %45 %31 14
+st.str %30 14 %45
+const.i64 %47 22
+padd %46 %30 %47
+const.i64 %49 22
+padd %48 %31 %49
+copy %46 %48 3
+ld.str %50 %31 25
+st.str %30 25 %50
+line 58
+addr %51 $_SUB_OWN_UDT_P
+addr %52 $_SUB_OWN_UDT_P
+ld.str %53 %52 2
+const.str %54 x21
+concat %55 %53 %54
+st.str %51 2 %55
+line 59
+addr %56 $_SUB_OWN_UDT_O
+ld.str %57 %56 2
+addr %58 $_SUB_OWN_UDT_R
+ld.str %59 %58 1
+ne.str %60 %57 %59
+addr %61 $_SUB_OWN_UDT_P
+ld.str %62 %61 25
+const.str %63 x7A6E616D65
+load.f32 %64 $_SUB_OWN_SINGLE_I
+rt %65 STR$.f32 %64
+concat %66 %63 %65
+ne.str %67 %62 %66
+addr %68 $_SUB_OWN_UDT_P
+ld.str %69 %68 2
+addr %70 $_SUB_OWN_UDT_R
+ld.str %71 %70 1
+const.str %72 x21
+concat %73 %71 %72
+ne.str %74 %69 %73
+or.i32 %75 %60 %67
+or.i32 %76 %75 %74
+jz %76 ~I12.1
+line 59
+const.str %77 x6F776E
+const.i32 %78 0
+rt PRINTS %78 %77
+load.f32 %79 $_SUB_OWN_SINGLE_I
+rt %80 STR$.f32 %79
+const.str %81 x20
+concat %82 %80 %81
+const.i32 %83 0
+rt PRINTS %83 %82
+const.i32 %84 0
+rt PRINTNL %84
+line 59
+label ~I12.1
+label ~I12.E
+label ~EXIT
+ret
+endfunc
+func FUNC_DEEP -> str
+local $_FUNC_DEEP_STRING_DEEP str
+param $_FUNC_DEEP_SINGLE_N f32 byref
+param $_FUNC_DEEP_STRING_T str byref
+local $_FUNC_DEEP_UDT_R udt:T_REC
+local $~T14 f32
+line 63
+line 64
+addr %0 $_FUNC_DEEP_UDT_R
+load.str %1 $_FUNC_DEEP_STRING_T
+load.f32 %2 $_FUNC_DEEP_SINGLE_N
+rt %3 STR$.f32 %2
+rt %4 LTRIM$ %3
+concat %5 %1 %4
+st.str %0 1 %5
+line 65
+load.f32 %6 $_FUNC_DEEP_SINGLE_N
+const.i32 %7 0
+cvt.f32.i32 %8 %7
+gt.f32 %9 %6 %8
+jz %9 ~I13.1
+line 65
+load.f32 %10 $_FUNC_DEEP_SINGLE_N
+const.i32 %11 1
+cvt.f32.i32 %12 %11
+sub.f32 %13 %10 %12
+store.f32 $~T14 %13
+addr %14 $~T14
+addr %15 $_FUNC_DEEP_UDT_R
+const.i64 %16 1
+padd %17 %15 %16
+call %18 FUNC_DEEP %14 %17
+store.str $_FUNC_DEEP_STRING_DEEP %18
+line 65
+jmp ~I13.E
+label ~I13.1
+line 65
+addr %19 $_FUNC_DEEP_UDT_R
+ld.str %20 %19 1
+store.str $_FUNC_DEEP_STRING_DEEP %20
+line 65
+label ~I13.E
+label ~EXIT
+load.str %21 $_FUNC_DEEP_STRING_DEEP
+ret %21
+endfunc
+func SUB_ARRAYS
+param $_SUB_ARRAYS_SINGLE_N f32 byref
+local $_SUB_ARRAYS_ARRAY_UDT_FIXED array udt:T_REC
+local $_SUB_ARRAYS_ARRAY_UDT_R array udt:T_OUTER
+line 69
+const.i64 %0 0
+const.i32 %1 3
+dim $_SUB_ARRAYS_ARRAY_UDT_FIXED 1 %0 %1
+line 70
+const.i64 %2 0
+load.f32 %3 $_SUB_ARRAYS_SINGLE_N
+cvt.i64.f32 %4 %3
+redim $_SUB_ARRAYS_ARRAY_UDT_R 1 %2 %4
+line 71
+const.i32 %5 3
+const.str %7 x6669786564
+aaddr %6 $_SUB_ARRAYS_ARRAY_UDT_FIXED %5
+st.str %6 13 %7
+line 71
+load.f32 %8 $_SUB_ARRAYS_SINGLE_N
+cvt.i64.f32 %9 %8
+const.i32 %11 3
+aaddr %12 $_SUB_ARRAYS_ARRAY_UDT_FIXED %11
+ld.str %13 %12 13
+aaddr %10 $_SUB_ARRAYS_ARRAY_UDT_R %9
+st.str %10 14 %13
+line 71
+const.i32 %14 0
+const.str %16 x7A
+aaddr %15 $_SUB_ARRAYS_ARRAY_UDT_R %14
+st.str %15 25 %16
+line 72
+const.i64 %17 0
+load.f32 %18 $_SUB_ARRAYS_SINGLE_N
+const.i32 %19 1
+cvt.f32.i32 %20 %19
+sub.f32 %21 %18 %20
+cvt.i64.f32 %22 %21
+redimp $_SUB_ARRAYS_ARRAY_UDT_R 1 %17 %22
+line 73
+const.i32 %23 0
+aaddr %24 $_SUB_ARRAYS_ARRAY_UDT_R %23
+ld.str %25 %24 25
+const.str %26 x7A
+ne.str %27 %25 %26
+const.i32 %28 3
+aaddr %29 $_SUB_ARRAYS_ARRAY_UDT_FIXED %28
+ld.str %30 %29 13
+const.str %31 x6669786564
+ne.str %32 %30 %31
+or.i32 %33 %27 %32
+jz %33 ~I15.1
+line 73
+const.str %34 x617272617973
+const.i32 %35 0
+rt PRINTS %35 %34
+const.i32 %36 0
+rt PRINTNL %36
+line 73
+label ~I15.1
+label ~I15.E
+label ~EXIT
+ret
+endfunc
+func SUB_SWAPPER
+param $_SUB_SWAPPER_UDT_X udt:T_REC byref
+param $_SUB_SWAPPER_UDT_Y udt:T_REC byref
+local $_SUB_SWAPPER_UDT_L udt:T_REC
+local $~T16 udt:T_REC
+local $~T17 udt:T_REC
+local $~T18 udt:T_REC
+line 77
+line 78
+addr %0 $_SUB_SWAPPER_UDT_L
+const.str %1 x6D696E65
+st.str %0 1 %1
+line 78
+addr %2 $_SUB_SWAPPER_UDT_L
+addr %3 $_SUB_SWAPPER_UDT_X
+ld.str %4 %3 13
+st.str %2 13 %4
+line 79
+addr %5 $_SUB_SWAPPER_UDT_X
+addr %6 $_SUB_SWAPPER_UDT_Y
+addr %7 $~T16
+copy %7 %5 21
+copy %5 %6 21
+addr %8 $~T16
+copy %6 %8 21
+line 80
+addr %9 $_SUB_SWAPPER_UDT_L
+addr %10 $_SUB_SWAPPER_UDT_X
+addr %11 $~T17
+copy %11 %9 21
+copy %9 %10 21
+addr %12 $~T17
+copy %10 %12 21
+line 81
+addr %13 $_SUB_SWAPPER_UDT_L
+addr %14 $_SUB_SWAPPER_UDT_X
+addr %15 $~T18
+copy %15 %13 21
+copy %13 %14 21
+addr %16 $~T18
+copy %14 %16 21
+line 82
+addr %17 $_SUB_SWAPPER_UDT_L
+ld.str %18 %17 1
+const.str %19 x6D696E65
+ne.str %20 %18 %19
+jz %20 ~I19.1
+line 82
+const.str %21 x73776170
+const.i32 %22 0
+rt PRINTS %22 %21
+const.i32 %23 0
+rt PRINTNL %23
+line 82
+label ~I19.1
+label ~I19.E
+label ~EXIT
+ret
+endfunc
+func SUB_COPYOUT
+param $_SUB_COPYOUT_UDT_FROM udt:T_REC byref
+param $_SUB_COPYOUT_UDT_DEST udt:T_REC byref
+local $_SUB_COPYOUT_UDT_L udt:T_REC
+line 86
+line 87
+addr %0 $_SUB_COPYOUT_UDT_L
+addr %1 $_SUB_COPYOUT_UDT_FROM
+const.i64 %3 0
+padd %2 %0 %3
+const.i64 %5 0
+padd %4 %1 %5
+copy %2 %4 1
+ld.str %6 %1 1
+st.str %0 1 %6
+const.i64 %8 9
+padd %7 %0 %8
+const.i64 %10 9
+padd %9 %1 %10
+copy %7 %9 4
+ld.str %11 %1 13
+st.str %0 13 %11
+line 87
+addr %12 $_SUB_COPYOUT_UDT_DEST
+addr %13 $_SUB_COPYOUT_UDT_L
+const.i64 %15 0
+padd %14 %12 %15
+const.i64 %17 0
+padd %16 %13 %17
+copy %14 %16 1
+ld.str %18 %13 1
+st.str %12 1 %18
+const.i64 %20 9
+padd %19 %12 %20
+const.i64 %22 9
+padd %21 %13 %22
+copy %19 %21 4
+ld.str %23 %13 13
+st.str %12 13 %23
+label ~EXIT
+ret
+endfunc
+func SUB_HELD
+param $_SUB_HELD_STRING_P str byref
+line 91
+const.i64 %0 0
+const.i32 %1 1
+redim $__ARRAY_UDT_AR 1 %0 %1
+line 92
+const.i32 %2 1
+const.str %4 x6F74686572
+aaddr %3 $__ARRAY_UDT_AR %2
+st.str %3 1 %4
+line 93
+load.str %5 $_SUB_HELD_STRING_P
+const.str %6 x68656C64
+ne.str %7 %5 %6
+jz %7 ~I20.1
+line 93
+const.str %8 x68656C6420
+const.i32 %9 0
+rt PRINTS %9 %8
+load.str %10 $_SUB_HELD_STRING_P
+const.i32 %11 0
+rt PRINTS %11 %10
+const.i32 %12 0
+rt PRINTNL %12
+line 93
+label ~I20.1
+label ~I20.E
+line 94
+const.str %13 x7772697474656E
+store.str $_SUB_HELD_STRING_P %13
+line 95
+const.i32 %14 1
+aaddr %15 $__ARRAY_UDT_AR %14
+ld.str %16 %15 1
+const.str %17 x6F74686572
+ne.str %18 %16 %17
+jz %18 ~I21.1
+line 95
+const.str %19 x68656C6420
+const.i32 %20 0
+rt PRINTS %20 %19
+const.i32 %21 1
+aaddr %22 $__ARRAY_UDT_AR %21
+ld.str %23 %22 1
+const.i32 %24 0
+rt PRINTS %24 %23
+const.i32 %25 0
+rt PRINTNL %25
+line 95
+label ~I21.1
+label ~I21.E
+label ~EXIT
+ret
+endfunc
+func SUB_GROW
+param $_SUB_GROW_UDT_R udt:T_REC byref
+param $_SUB_GROW_STRING_S str byref
+param $_SUB_GROW_STRING_F str byref
+local $_SUB_GROW_SINGLE_N f32
+line 100
+const.i32 %0 1
+ubound %1 $__ARRAY_UDT_LI %0
+const.i32 %2 1
+add.i32 %3 %1 %2
+cvt.f32.i32 %4 %3
+store.f32 $_SUB_GROW_SINGLE_N %4
+line 101
+const.i64 %5 0
+load.f32 %6 $_SUB_GROW_SINGLE_N
+cvt.i64.f32 %7 %6
+redimp $__ARRAY_UDT_LI 1 %5 %7
+const.i64 %8 0
+load.f32 %9 $_SUB_GROW_SINGLE_N
+cvt.i64.f32 %10 %9
+redimp $__ARRAY_STRING_LS 1 %8 %10
+line 102
+load.f32 %11 $_SUB_GROW_SINGLE_N
+cvt.i64.f32 %12 %11
+aaddr %13 $__ARRAY_UDT_LI %12
+addr %14 $_SUB_GROW_UDT_R
+const.i64 %16 0
+padd %15 %13 %16
+const.i64 %18 0
+padd %17 %14 %18
+copy %15 %17 1
+ld.str %19 %14 1
+st.str %13 1 %19
+const.i64 %21 9
+padd %20 %13 %21
+const.i64 %23 9
+padd %22 %14 %23
+copy %20 %22 4
+ld.str %24 %14 13
+st.str %13 13 %24
+line 102
+load.f32 %25 $_SUB_GROW_SINGLE_N
+cvt.i64.f32 %26 %25
+load.str %28 $_SUB_GROW_STRING_S
+aaddr %27 $__ARRAY_STRING_LS %26
+st.str %27 0 %28
+line 103
+addr %29 $_SUB_GROW_UDT_R
+ld.str %30 %29 1
+const.str %31 x736576656E
+ne.str %32 %30 %31
+addr %33 $_SUB_GROW_UDT_R
+ld.i32 %34 %33 9
+const.i32 %35 7
+ne.i32 %36 %34 %35
+load.str %37 $_SUB_GROW_STRING_S
+const.str %38 x6F6E65
+ne.str %39 %37 %38
+load.str %40 $_SUB_GROW_STRING_F
+const.str %41 x7437
+ne.str %42 %40 %41
+or.i32 %43 %32 %36
+or.i32 %44 %43 %39
+or.i32 %45 %44 %42
+jz %45 ~I22.1
+line 103
+const.str %46 x67726F77
+const.i32 %47 0
+rt PRINTS %47 %46
+load.f32 %48 $_SUB_GROW_SINGLE_N
+rt %49 STR$.f32 %48
+const.str %50 x20
+concat %51 %49 %50
+const.i32 %52 0
+rt PRINTS %52 %51
+addr %53 $_SUB_GROW_UDT_R
+ld.str %54 %53 1
+const.i32 %55 0
+rt PRINTS %55 %54
+const.str %56 x7C
+const.i32 %57 0
+rt PRINTS %57 %56
+load.str %58 $_SUB_GROW_STRING_S
+const.i32 %59 0
+rt PRINTS %59 %58
+const.str %60 x7C
+const.i32 %61 0
+rt PRINTS %61 %60
+load.str %62 $_SUB_GROW_STRING_F
+const.i32 %63 0
+rt PRINTS %63 %62
+const.i32 %64 0
+rt PRINTNL %64
+line 103
+label ~I22.1
+label ~I22.E
+line 105
+addr %65 $_SUB_GROW_UDT_R
+const.str %66 x
+st.str %65 1 %66
+line 105
+const.str %67 x
+store.str $_SUB_GROW_STRING_S %67
+line 105
+addr %68 $_SUB_GROW_UDT_R
+const.str %69 x736576656E
+st.str %68 1 %69
+line 105
+const.str %70 x6F6E65
+store.str $_SUB_GROW_STRING_S %70
+label ~EXIT
+ret
+endfunc
+func SUB_DROP
+param $_SUB_DROP_UDT_R udt:T_REC byref
+param $_SUB_DROP_STRING_S str byref
+local $_SUB_DROP_SINGLE_I f32
+local $~T23 f64
+local $~T24 f64
+local $~T25 f64
+line 110
+const.i64 %0 0
+const.i32 %1 5000
+redimp $__ARRAY_UDT_LI 1 %0 %1
+const.i64 %2 0
+const.i32 %3 5000
+redimp $__ARRAY_STRING_LS 1 %2 %3
+line 111
+const.i32 %4 3
+aaddr %5 $__ARRAY_UDT_LI %4
+const.i32 %6 3
+aaddr %7 $__ARRAY_STRING_LS %6
+call SUB_DROP2 %5 %7
+line 112
+const.i32 %8 1
+cvt.f64.i32 %9 %8
+store.f64 $~T23 %9
+const.i32 %10 2
+cvt.f64.i32 %11 %10
+store.f64 $~T24 %11
+const.i32 %12 1
+cvt.f64.i32 %13 %12
+store.f64 $~T25 %13
+jmp ~F5.E
+label ~F5.T
+load.f32 %14 $_SUB_DROP_SINGLE_I
+cvt.f64.f32 %15 %14
+load.f64 %16 $~T25
+add.f64 %17 %16 %15
+store.f64 $~T23 %17
+label ~F5.E
+load.f64 %18 $~T23
+cvt.f32.f64 %19 %18
+store.f32 $_SUB_DROP_SINGLE_I %19
+load.f64 %20 $~T25
+const.f64 %21 0
+lt.f64 %22 %20 %21
+jz %22 ~F5.P
+load.f64 %23 $~T24
+lt.f64 %24 %18 %23
+jnz %24 ~F5.X
+jmp ~F5.B
+label ~F5.P
+load.f64 %25 $~T24
+gt.f64 %26 %18 %25
+jnz %26 ~F5.X
+label ~F5.B
+line 112
+load.f32 %27 $_SUB_DROP_SINGLE_I
+cvt.i64.f32 %28 %27
+const.str %30 x6C69
+load.f32 %31 $_SUB_DROP_SINGLE_I
+rt %32 STR$.f32 %31
+concat %33 %30 %32
+aaddr %29 $__ARRAY_UDT_LI %28
+st.str %29 1 %33
+line 112
+load.f32 %34 $_SUB_DROP_SINGLE_I
+cvt.i64.f32 %35 %34
+const.str %37 x6C73
+load.f32 %38 $_SUB_DROP_SINGLE_I
+rt %39 STR$.f32 %38
+concat %40 %37 %39
+aaddr %36 $__ARRAY_STRING_LS %35
+st.str %36 0 %40
+line 112
+label ~F5.C
+jmp ~F5.T
+label ~F5.X
+line 113
+addr %41 $_SUB_DROP_UDT_R
+ld.str %42 %41 1
+const.str %43 x736576656E
+ne.str %44 %42 %43
+load.str %45 $_SUB_DROP_STRING_S
+const.str %46 x6F6E65
+ne.str %47 %45 %46
+or.i32 %48 %44 %47
+jz %48 ~I26.1
+line 113
+const.str %49 x64726F7020
+const.i32 %50 0
+rt PRINTS %50 %49
+addr %51 $_SUB_DROP_UDT_R
+ld.str %52 %51 1
+const.i32 %53 0
+rt PRINTS %53 %52
+const.str %54 x7C
+const.i32 %55 0
+rt PRINTS %55 %54
+load.str %56 $_SUB_DROP_STRING_S
+const.i32 %57 0
+rt PRINTS %57 %56
+const.i32 %58 0
+rt PRINTNL %58
+line 113
+label ~I26.1
+label ~I26.E
+line 114
+addr %59 $_SUB_DROP_UDT_R
+const.str %60 x6D696E65
+st.str %59 1 %60
+line 114
+const.str %61 x6D696E65
+store.str $_SUB_DROP_STRING_S %61
+label ~EXIT
+ret
+endfunc
+func SUB_DROP2
+param $_SUB_DROP2_UDT_R udt:T_REC byref
+param $_SUB_DROP2_STRING_S str byref
+line 118
+erase $__ARRAY_UDT_LI
+erase $__ARRAY_STRING_LS
+line 119
+const.i64 %0 0
+const.i32 %1 2
+redim $__ARRAY_UDT_LI 1 %0 %1
+const.i64 %2 0
+const.i32 %3 2
+redim $__ARRAY_STRING_LS 1 %2 %3
+line 120
+const.i32 %4 1
+const.str %6 x6E6577
+aaddr %5 $__ARRAY_UDT_LI %4
+st.str %5 1 %6
+line 120
+const.i32 %7 1
+const.str %9 x6E6577
+aaddr %8 $__ARRAY_STRING_LS %7
+st.str %8 0 %9
+line 121
+addr %10 $_SUB_DROP2_UDT_R
+ld.str %11 %10 1
+const.str %12 x736576656E
+ne.str %13 %11 %12
+load.str %14 $_SUB_DROP2_STRING_S
+const.str %15 x6F6E65
+ne.str %16 %14 %15
+or.i32 %17 %13 %16
+jz %17 ~I27.1
+line 121
+const.str %18 x64726F703220
+const.i32 %19 0
+rt PRINTS %19 %18
+addr %20 $_SUB_DROP2_UDT_R
+ld.str %21 %20 1
+const.i32 %22 0
+rt PRINTS %22 %21
+const.str %23 x7C
+const.i32 %24 0
+rt PRINTS %24 %23
+load.str %25 $_SUB_DROP2_STRING_S
+const.i32 %26 0
+rt PRINTS %26 %25
+const.i32 %27 0
+rt PRINTNL %27
+line 121
+label ~I27.1
+label ~I27.E
+label ~EXIT
+ret
+endfunc
+func SUB_RAWCOPY
+param $_SUB_RAWCOPY_SINGLE_I f32 byref
+static $_SUB_RAWCOPY_UDT_KEEP udt:T_REC
+local $_SUB_RAWCOPY_UDT_L udt:T_REC
+local $_SUB_RAWCOPY_UDT_M udt:T__MEM
+local $_SUB_RAWCOPY_UDT_K udt:T__MEM
+line 126
+line 127
+line 128
+load.f32 %0 $_SUB_RAWCOPY_SINGLE_I
+const.i32 %1 1
+cvt.f32.i32 %2 %1
+gt.f32 %3 %0 %2
+jz %3 ~I28.1
+line 128
+jmp ~EXIT
+line 128
+label ~I28.1
+label ~I28.E
+line 129
+addr %4 $_SUB_RAWCOPY_UDT_L
+const.str %5 x726177
+st.str %4 1 %5
+line 129
+addr %6 $_SUB_RAWCOPY_UDT_M
+addr %7 $_SUB_RAWCOPY_UDT_L
+const.i64 %8 21
+const.i64 %9 32768
+const.i64 %10 21
+rt _MEMVAR %6 %7 %8 %9 %10
+line 129
+addr %11 $_SUB_RAWCOPY_UDT_K
+addr %12 $_SUB_RAWCOPY_UDT_KEEP
+const.i64 %13 21
+const.i64 %14 32768
+const.i64 %15 21
+rt _MEMVAR %11 %12 %13 %14 %15
+line 130
+addr %16 $_SUB_RAWCOPY_UDT_M
+addr %17 $_SUB_RAWCOPY_UDT_M
+ld.i64 %18 %17 0
+addr %19 $_SUB_RAWCOPY_UDT_M
+ld.i64 %20 %19 8
+addr %21 $_SUB_RAWCOPY_UDT_K
+addr %22 $_SUB_RAWCOPY_UDT_K
+ld.i64 %23 %22 0
+rt _MEMCOPY %16 %18 %20 %21 %23
+line 131
+addr %24 $_SUB_RAWCOPY_UDT_M
+rt _MEMFREE %24
+line 131
+addr %25 $_SUB_RAWCOPY_UDT_K
+rt _MEMFREE %25
+label ~EXIT
+ret
+endfunc

@@ -9,23 +9,32 @@
 //! - element layout: first subscript varies fastest (QB64)
 
 use qb_runtime::error::code;
-use crate::bytecode::{DimMode, MTy, MVar};
+use crate::bytecode::{DimMode, MTy, MVar, TypeStrs, VGroup, ALL_STRS, NO_STRS, TYPE_STRS};
 use qb_jit::ctx::MemView;
 use qb_runtime::mem::{free_mem_lock, new_mem_lock, MemLock, LOCK_SCOPE};
 use std::collections::BTreeMap;
 
 pub(crate) enum Block {
-    Bytes { data: Vec<u8>, strs: bool },
-    /// the variables of `Module::vgroups[group]` (one call's `NewVA`): string handles
-    /// in the byte ranges `Mem::group_strs[group]`
+    /// (`strs`: the string handles in it, see `MVar::strs`)
+    Bytes { data: Vec<u8>, strs: u32 },
+    /// the variables of `Module::vgroups[group]` (one call's `NewVA`)
     Frame { data: Vec<u8>, group: u32 },
     Arr(MArr),
     Free,
 }
 
+/// The bytes of an array freed while a SUB/FUNCTION was active, see `Mem::retired`.
+struct Retired {
+    bytes: Vec<u8>,
+    /// the string handles in them (`MVar::strs`)
+    strs: u32,
+    /// The strings before this byte moved to the array's new storage (REDIM _PRESERVE).
+    moved: usize,
+}
+
 pub(crate) struct MArr {
     esize: u32,
-    strs: bool,
+    strs: u32,
     dims: Vec<(i64, i64)>,
     data: Option<u32>,
     /// static array (`dims`): a second DIM keeps it, ERASE only clears it
@@ -49,19 +58,20 @@ pub(crate) struct Mem {
     pub(crate) keep_freed: bool,
     /// `OPTION BASE`: lower bound of an array used without DIM
     pub(crate) option_base: i64,
-    /// Bytes of arrays freed while a SUB/FUNCTION was active (see `keep_freed`), and
-    /// whether they hold string handles. Those handles stay allocated until the
+    /// Bytes of arrays freed while a SUB/FUNCTION was active (see `keep_freed`). The
+    /// string handles in them stay allocated until the
     /// bytes are dropped: a parameter that points into the bytes is a string slot
     /// of its own, and a handle given back early went to the next new string, so
     /// storing through the parameter overwrote that other string.
-    retired: Vec<(Vec<u8>, bool)>,
+    retired: Vec<Retired>,
     /// Storage of freed variables, by size (`VAR_POOL_MAX` bytes at most): `new_var`
     /// takes it zeroed instead of a new allocation. Every SUB/FUNCTION call creates
     /// the memory-backed variables of its frame (BYREF arguments, TYPE locals) and
     /// frees them at the return, so this is the hottest allocation of most programs.
     var_pool: Vec<Vec<Vec<u8>>>,
-    /// per variable group (`Module::vgroups`): the byte ranges that hold string handles
-    pub(crate) group_strs: Vec<Vec<(u32, u32)>>,
+    /// `Module::vgroups` and `Module::type_strs`: where string handles are
+    pub(crate) groups: Vec<VGroup>,
+    pub(crate) type_strs: Vec<TypeStrs>,
     /// What native code reads to address array elements without a call: entry
     /// `id` describes the array block `id` (`MemView::NONE` for every other
     /// block). A fixed number of entries, so the table never moves; arrays with
@@ -192,7 +202,7 @@ impl Mem {
             Block::Bytes { data, .. } | Block::Frame { data, .. } => Some(span(data)),
             _ => None,
         });
-        let (lo, hi) = blocks.chain(self.retired.iter().map(|(b, _)| span(b))).find(|(lo, hi)| (*lo..*hi).contains(&p))?;
+        let (lo, hi) = blocks.chain(self.retired.iter().map(|r| span(&r.bytes))).find(|(lo, hi)| (*lo..*hi).contains(&p))?;
         let lock = scope_lock();
         self.locks.insert(lo, (hi, lock));
         Some(lock)
@@ -206,13 +216,16 @@ impl Mem {
     }
 
     /// The storage that begins at `lo` is given back: the `_MEM` blocks over it end.
-    fn end_lock(&mut self, lo: u64) {
+    /// True when there were some.
+    fn end_lock(&mut self, lo: u64) -> bool {
         if !self.locks.is_empty()
             && let Some((_, lock)) = self.locks.remove(&lo)
         {
             // SAFETY: a lock of `scope_lock`, given up once
             unsafe { free_mem_lock(lock) };
+            return true;
         }
+        false
     }
 
     /// The string with handle `h` changes or goes: the `_MEM` blocks over it end.
@@ -243,22 +256,21 @@ impl Mem {
         let b = std::mem::replace(slot, Block::Free);
         match b {
             Block::Bytes { data, strs } => {
+                let strs = self.own_strs(&data, strs);
                 self.end_lock(data.as_ptr() as u64);
-                if strs {
-                    for c in data.as_chunks::<8>().0 {
-                        self.free_str(u64::from_le_bytes(*c));
-                    }
-                }
+                self.free_handles(&data, strs);
                 self.pool_var(data);
             }
             Block::Frame { data, group } => {
-                self.end_lock(data.as_ptr() as u64);
-                let n = self.group_strs.get(group as usize).map_or(0, Vec::len);
-                for k in 0..n {
-                    let (a, b) = self.group_strs[group as usize][k];
-                    for c in data[a as usize..b as usize].as_chunks::<8>().0 {
-                        self.free_str(u64::from_le_bytes(*c));
+                let shared = self.end_lock(data.as_ptr() as u64);
+                if let Some(g) = self.groups.get_mut(group as usize) {
+                    // (taken out for the calls, and put back: nothing is copied)
+                    let g = std::mem::take(g);
+                    self.free_handles_at(&data, &g.strs);
+                    if !shared {
+                        self.free_handles_at(&data, &g.fields);
                     }
+                    self.groups[group as usize] = g;
                 }
                 self.pool_var(data);
             }
@@ -279,9 +291,10 @@ impl Mem {
             && let Some(Block::Bytes { data, strs }) = self.blocks.get_mut(i as usize)
         {
             let (bytes, strs) = (std::mem::take(data), *strs);
+            let strs = self.own_strs(&bytes, strs);
             self.blocks[i as usize] = Block::Free;
             self.free_blocks.push(i);
-            self.retire(bytes, strs);
+            self.retire(Retired { bytes, strs, moved: 0 });
             return;
         }
         self.free(i);
@@ -289,18 +302,48 @@ impl Mem {
 
     /// Keeps the bytes of a freed array while a SUB/FUNCTION is active (with the
     /// string handles in them, see `retired`); otherwise frees them now.
-    fn retire(&mut self, bytes: Vec<u8>, strs: bool) {
-        self.end_lock(bytes.as_ptr() as u64);
-        if self.keep_freed && !bytes.is_empty() {
-            self.retired.push((bytes, strs));
-        } else if strs {
-            self.free_handles(&bytes);
+    fn retire(&mut self, r: Retired) {
+        self.end_lock(r.bytes.as_ptr() as u64);
+        if self.keep_freed && !r.bytes.is_empty() {
+            self.retired.push(r);
+        } else {
+            self.free_handles(&r.bytes[r.moved..], r.strs);
         }
     }
 
-    fn free_handles(&mut self, bytes: &[u8]) {
-        for c in bytes.as_chunks::<8>().0 {
-            self.free_str(u64::from_le_bytes(*c));
+    /// The string handles (`MVar::strs`) that go with the storage `data`: not the STRING
+    /// fields of a TYPE while a `_MEM` block is over it. `_MEMCOPY` may have copied their
+    /// handles to another variable, which still names the strings.
+    fn own_strs(&self, data: &[u8], strs: u32) -> u32 {
+        if strs >= TYPE_STRS && self.locks.contains_key(&(data.as_ptr() as u64)) { NO_STRS } else { strs }
+    }
+
+    /// Frees the strings of the storage `bytes` that `strs` (`MVar::strs`) tells.
+    fn free_handles(&mut self, bytes: &[u8], strs: u32) {
+        match strs {
+            NO_STRS => {}
+            ALL_STRS => {
+                for c in bytes.as_chunks::<8>().0 {
+                    self.free_str(u64::from_le_bytes(*c));
+                }
+            }
+            t => {
+                let i = (t - TYPE_STRS) as usize;
+                let Some(t) = self.type_strs.get_mut(i).map(std::mem::take) else { return };
+                for element in bytes.chunks_exact(t.size.max(1) as usize) {
+                    self.free_handles_at(element, &t.at);
+                }
+                self.type_strs[i] = t;
+            }
+        }
+    }
+
+    /// Frees the strings whose handles are at the offsets `at` of `bytes`.
+    fn free_handles_at(&mut self, bytes: &[u8], at: &[u32]) {
+        for &a in at {
+            if let Some(h) = bytes.get(a as usize..).and_then(|b| b.first_chunk::<8>()) {
+                self.free_str(u64::from_le_bytes(*h));
+            }
         }
     }
 
@@ -310,25 +353,62 @@ impl Mem {
 
     /// (first address, end address) of the retired array bytes.
     pub(crate) fn retired_spans(&self) -> Vec<(u64, u64)> {
-        self.retired.iter().map(|(b, _)| span(b)).collect()
+        self.retired.iter().map(|r| span(&r.bytes)).collect()
     }
 
-    /// Frees the retired array bytes for which `live(first address, end address)`
-    /// is false, with the strings they hold.
-    pub(crate) fn prune_retired(&mut self, live: impl Fn(u64, u64) -> bool) {
+    /// Frees the retired array bytes that none of the addresses `held` points into, with
+    /// the strings they hold.
+    pub(crate) fn prune_retired(&mut self, held: &[u64]) {
         let all = std::mem::take(&mut self.retired);
-        for (b, strs) in all {
-            let lo = b.as_ptr() as u64;
-            if live(lo, lo + b.len() as u64) {
-                self.retired.push((b, strs));
+        for mut r in all {
+            let (lo, hi) = span(&r.bytes);
+            let mut at: Vec<usize> = held.iter().filter(|v| (lo..hi).contains(v)).map(|v| (v - lo) as usize).collect();
+            if !at.is_empty() {
+                if r.moved != 0 {
+                    self.copy_moved(&mut r, &mut at);
+                }
+                self.retired.push(r);
                 continue;
             }
             // (a block over a BYREF parameter that pointed into them)
             self.end_lock(lo);
-            if strs {
-                self.free_handles(&b);
+            self.free_handles(&r.bytes[r.moved..], r.strs);
+        }
+    }
+
+    /// The strings of the first `r.moved` bytes belong to the new storage of the array now.
+    /// The elements that an address points into (`held`: offsets) get copies of theirs: a
+    /// parameter read "" after a REDIM _PRESERVE. Nothing reaches the other elements.
+    fn copy_moved(&mut self, r: &mut Retired, held: &mut Vec<usize>) {
+        let moved = std::mem::take(&mut r.moved);
+        let (size, fields) = match r.strs {
+            NO_STRS => return,
+            ALL_STRS => (8, vec![0]),
+            t => match self.type_strs.get((t - TYPE_STRS) as usize) {
+                Some(t) => (t.size.max(1) as usize, t.at.clone()),
+                None => return,
+            },
+        };
+        held.iter_mut().for_each(|at| *at /= size);
+        held.sort_unstable();
+        held.dedup();
+        for (i, element) in r.bytes[..moved].chunks_exact_mut(size).enumerate() {
+            let held = held.binary_search(&i).is_ok();
+            for &f in &fields {
+                if let Some(slot) = element.get_mut(f as usize..).and_then(|b| b.first_chunk_mut::<8>()) {
+                    let h = std::mem::take(slot);
+                    if held {
+                        let s = self.strs.get(u64::from_le_bytes(h) as usize).cloned().unwrap_or_default();
+                        *slot = self.new_str(&s).to_le_bytes();
+                    }
+                }
             }
         }
+    }
+
+    /// Strings kept in memory-backed variables and arrays now.
+    pub(crate) fn live_strings(&self) -> Vec<&[u8]> {
+        (1..self.strs.len()).filter(|i| !self.free_strs.contains(&(*i as u64))).map(|i| self.strs[i].as_slice()).collect()
     }
 
     fn free_str(&mut self, h: u64) {
@@ -596,7 +676,7 @@ impl Mem {
             let k = hi.checked_sub(*lo).and_then(|d| d.checked_add(1)).ok_or(7)?;
             n = n.saturating_mul(k as u64);
         }
-        let (esize, strs, old, olddims) = {
+        let (esize, mut strs, old, olddims) = {
             let a = self.arr(desc)?;
             if kind == DimMode::Static && a.data.is_some() {
                 return Ok(()); // a static array is dimensioned once
@@ -631,19 +711,19 @@ impl Mem {
         };
         if kind == DimMode::RedimPreserve {
             if let Some(ob) = old {
-                let mut od = match std::mem::replace(&mut self.blocks[ob as usize], Block::Bytes { data: vec![], strs: false }) {
-                    Block::Bytes { data, .. } => data,
+                let od = match std::mem::replace(&mut self.blocks[ob as usize], Block::Bytes { data: vec![], strs: NO_STRS }) {
+                    Block::Bytes { data, strs: s } => {
+                        strs = self.own_strs(&data, s);
+                        data
+                    }
                     _ => vec![],
                 };
-                let k = od.len().min(data.len());
-                data[..k].copy_from_slice(&od[..k]);
-                if strs {
-                    // the kept strings belong to the new array now; the old bytes keep
-                    // only the handles of the elements cut off
-                    od[..k].fill(0);
-                }
+                // the kept strings belong to the new array now; the old bytes keep only
+                // those of the elements cut off
+                let moved = od.len().min(data.len());
+                data[..moved].copy_from_slice(&od[..moved]);
                 self.free(ob);
-                self.retire(od, strs);
+                self.retire(Retired { bytes: od, strs, moved });
             }
         } else if let Some(ob) = old {
             self.free_data(ob);
@@ -663,7 +743,10 @@ impl Mem {
     /// new storage, and the next steps fill it without moving the elements. Each step
     /// copied the whole array. False (nothing done): not such a step, or no room.
     fn grow_kept(&mut self, ob: u32, total: u64) -> bool {
+        let Some(Block::Bytes { data, strs }) = self.blocks.get(ob as usize) else { return false };
+        let own = self.own_strs(data, *strs);
         let Some(Block::Bytes { data, strs }) = self.blocks.get_mut(ob as usize) else { return false };
+        *strs = own;
         let len = data.len();
         let Some(total) = usize::try_from(total).ok().filter(|t| *t > len && *t <= (len + len / 2).clamp(256, 1 << 31)) else { return false };
         if total <= data.capacity() {
@@ -679,13 +762,9 @@ impl Mem {
         }
         new.extend_from_slice(data);
         new.resize(total, 0);
-        let strs = *strs;
-        let mut od = std::mem::replace(data, new);
-        if strs {
-            // the strings belong to the new storage now
-            od.fill(0);
-        }
-        self.retire(od, strs);
+        // the strings belong to the new storage now
+        let bytes = std::mem::replace(data, new);
+        self.retire(Retired { bytes, strs: own, moved: len });
         true
     }
 
@@ -697,16 +776,14 @@ impl Mem {
             if let Some(d) = data {
                 // Cleared where it is: an element passed by reference, or its address
                 // held across the statement, still points into these bytes.
-                let strs = match &mut self.blocks[d as usize] {
-                    Block::Bytes { data, strs } => {
-                        let old = if *strs { data.clone() } else { Vec::new() };
-                        data.fill(0);
-                        old
-                    }
-                    _ => Vec::new(),
+                let own = match &self.blocks[d as usize] {
+                    Block::Bytes { data, strs } => self.own_strs(data, *strs),
+                    _ => NO_STRS,
                 };
-                for c in strs.as_chunks::<8>().0 {
-                    self.free_str(u64::from_le_bytes(*c));
+                if let Block::Bytes { data, .. } = &mut self.blocks[d as usize] {
+                    let old = if own != NO_STRS { data.clone() } else { Vec::new() };
+                    data.fill(0);
+                    self.free_handles(&old, own);
                 }
             }
             return Ok(());
@@ -791,7 +868,7 @@ mod tests {
     #[test]
     fn float80_load_and_store_do_not_panic() {
         let mut m = Mem::new();
-        let (p, _) = m.new_var(&MVar { size: 10, strs: false, array: false });
+        let (p, _) = m.new_var(&MVar { size: 10, strs: NO_STRS, array: false });
         m.st(MTy::F80, p, 2.5f64.to_bits()).unwrap();
         assert_eq!(f64::from_bits(m.ld(MTy::F80, p).unwrap()), 2.5);
         let b = m.bytes(p, 10).unwrap();
@@ -802,7 +879,7 @@ mod tests {
     #[test]
     fn element_of_a_zero_byte_type_points_into_a_block() {
         let mut m = Mem::new();
-        let (desc, _) = m.new_var(&MVar { size: 0, strs: false, array: true });
+        let (desc, _) = m.new_var(&MVar { size: 0, strs: NO_STRS, array: true });
         m.dim(desc, DimMode::Dim, vec![(0, 9)]).unwrap();
         let p = m.aaddr(desc, &[3]).unwrap();
         let (lo, _) = m.array_extent(desc).unwrap();
@@ -817,7 +894,7 @@ mod tests {
     #[test]
     fn array_views_follow_dim_redim_and_erase() {
         let mut m = Mem::new();
-        let (desc, id) = m.new_var(&MVar { size: 12, strs: false, array: true });
+        let (desc, id) = m.new_var(&MVar { size: 12, strs: NO_STRS, array: true });
         let view = |m: &Mem| m.views()[id as usize];
         assert_eq!(view(&m).ndim, 0);
         m.dim(desc, DimMode::Redim, vec![(1, 5), (0, 3)]).unwrap();
@@ -865,7 +942,7 @@ mod tests {
     #[test]
     fn retired_string_handles_are_freed_when_pruned() {
         let mut m = Mem::new();
-        let (desc, _) = m.new_var(&MVar { size: 8, strs: true, array: true });
+        let (desc, _) = m.new_var(&MVar { size: 8, strs: ALL_STRS, array: true });
         m.dim(desc, DimMode::Redim, vec![(0, 3)]).unwrap();
         let p = m.aaddr(desc, &[3]).unwrap();
         m.st_str(p, b"old").unwrap();
@@ -877,7 +954,31 @@ mod tests {
         assert_eq!(m.ld_str(p).unwrap(), b"old");
         m.keep_freed = false;
         let before = m.free_strs.len();
-        m.prune_retired(|_, _| false);
+        m.prune_retired(&[]);
         assert_eq!(m.free_strs.len(), before + 1);
+    }
+
+    /// An element that an address points into keeps its text when the array moves; the
+    /// strings of the others are not copied.
+    #[test]
+    fn only_the_element_pointed_to_gets_a_copy_of_its_string() {
+        let mut m = Mem::new();
+        let (desc, _) = m.new_var(&MVar { size: 8, strs: ALL_STRS, array: true });
+        m.dim(desc, DimMode::Redim, vec![(0, 99)]).unwrap();
+        for i in 0..100 {
+            let p = m.aaddr(desc, &[i]).unwrap();
+            m.st_str(p, format!("s{i}").as_bytes()).unwrap();
+        }
+        let p = m.aaddr(desc, &[7]).unwrap();
+        m.keep_freed = true;
+        m.dim(desc, DimMode::RedimPreserve, vec![(0, 9999)]).unwrap();
+        m.prune_retired(&[p]);
+        assert_eq!(m.ld_str(p).unwrap(), b"s7");
+        assert_eq!(m.live_strings().len(), 101);
+        let q = m.aaddr(desc, &[7]).unwrap();
+        m.st_str(q, b"new").unwrap();
+        assert_eq!(m.ld_str(p).unwrap(), b"s7");
+        m.prune_retired(&[]);
+        assert_eq!(m.live_strings().len(), 100);
     }
 }

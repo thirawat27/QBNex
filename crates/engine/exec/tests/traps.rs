@@ -49,6 +49,15 @@ fn a_note_shorter_than_a_statement_is_an_event() {
     }
 }
 
+/// Notes that ended while the handler of `ON PLAY` was still running were no event: music
+/// that a slow handler refills stopped for good.
+#[test]
+fn notes_that_end_in_the_handler_are_an_event() {
+    for jit in ["off", "eager"] {
+        assert_eq!(run("slow_handler", jit, ""), " 4 \n 11 \n", "QB_JIT={jit}");
+    }
+}
+
 /// The program RUN starts over has said none of its ON ... GOSUB statements yet.
 #[test]
 fn run_switches_every_trap_off() {

@@ -168,16 +168,18 @@ pub fn qb_snd_sound(frequency: f64, ticks: f64) -> i32 {
     err(r)
 }
 
-/// `PLAY s$`; `dblock` is the program's DBLOCK (for `"=" + VARPTR$(v)`).
-pub fn qb_snd_play(s: &[u8], dblock: &[u8]) -> i32 {
+/// `PLAY s$`; `dblock` is the program's DBLOCK (for `"=" + VARPTR$(v)`). Returns the error
+/// and the notes in the queue with the new ones, before any of them ends.
+pub fn qb_snd_play(s: &[u8], dblock: &[u8]) -> (i32, i32) {
     let ((mut synth, rate, init), held) = {
         let e = engine();
         (e.synth_job(), e.held_frames())
     };
     let mut out = Rendered::after(held);
     let r = synth.play(rate, init, s, &DBlock(dblock), &mut out);
-    engine().queue_rendered(synth, out);
-    err(r)
+    let mut e = engine();
+    e.queue_rendered(synth, out);
+    (err(r), e.play_notes_remaining())
 }
 
 pub fn qb_snd_play_count() -> i32 {

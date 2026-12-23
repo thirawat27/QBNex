@@ -235,11 +235,13 @@ pub struct OnPlay {
     pub state: i32,
     /// Queue length at the previous poll.
     last: i32,
+    /// The queue dropped while the handler was running: due again when it returns.
+    again: bool,
 }
 
 impl OnPlay {
     pub const fn new() -> Self {
-        OnPlay { id: 0, n: 0, active: 0, state: 0, last: 0 }
+        OnPlay { id: 0, n: 0, active: 0, state: 0, last: 0, again: false }
     }
 
     /// `ON PLAY(n) GOSUB`: `n` is 1..32 as in QBasic (error 5 otherwise).
@@ -249,9 +251,7 @@ impl OnPlay {
         }
         self.id = id;
         self.n = n;
-        if self.state == 1 {
-            self.state = 0;
-        }
+        self.forget();
         Ok(())
     }
 
@@ -261,9 +261,7 @@ impl OnPlay {
             1 => self.active = 1,
             2 => {
                 self.active = 0;
-                if self.state == 1 {
-                    self.state = 0;
-                }
+                self.forget();
             }
             3 => self.active = 2,
             _ => return Err(code::ILLEGAL_FUNCTION_CALL),
@@ -271,11 +269,23 @@ impl OnPlay {
         Ok(())
     }
 
+    /// Drops an event that waits.
+    fn forget(&mut self) {
+        self.again = false;
+        if self.state == 1 {
+            self.state = 0;
+        }
+    }
+
     /// Feeds the current queue length. `PLAY` does it for the notes it queued: short ones
     /// can end before the next poll, which would never see them.
     pub fn watch(&mut self, notes: i32) {
-        if self.id != 0 && self.active != 0 && self.state == 0 && self.last >= self.n && notes < self.n {
-            self.state = 1;
+        if self.id != 0 && self.active != 0 && self.last >= self.n && notes < self.n {
+            match self.state {
+                0 => self.state = 1,
+                2 => self.again = true,
+                _ => {}
+            }
         }
         self.last = notes;
     }
@@ -294,7 +304,7 @@ impl OnPlay {
     /// The handler returned.
     pub fn done(&mut self) {
         if self.state == 2 {
-            self.state = 0;
+            self.state = i32::from(std::mem::take(&mut self.again));
         }
     }
 }
@@ -615,6 +625,24 @@ mod tests {
         p.statement(1).unwrap();
         assert_eq!(p.poll(1), Some(7));
         p.done();
+        // a drop while the handler runs is delivered when it has returned
+        assert_eq!(p.poll(4), None);
+        assert_eq!(p.poll(1), Some(7));
+        p.watch(3);
+        assert_eq!(p.poll(0), None);
+        p.done();
+        assert_eq!(p.poll(0), Some(7));
+        p.done();
+        assert_eq!(p.poll(0), None);
+        // but not after PLAY OFF in the handler
+        assert_eq!(p.poll(4), None);
+        assert_eq!(p.poll(1), Some(7));
+        p.watch(3);
+        p.watch(0);
+        p.statement(2).unwrap();
+        p.statement(1).unwrap();
+        p.done();
+        assert_eq!(p.poll(0), None);
         // OFF forgets it
         assert_eq!(p.poll(5), None);
         p.statement(2).unwrap();

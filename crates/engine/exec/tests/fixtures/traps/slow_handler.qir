@@ -1,0 +1,140 @@
+QIR 1
+meta console only
+global $__LONG_HITS i32
+global $__DOUBLE_T f64
+datalabel L_FIRED
+func main
+line 2
+line 3
+const.i32 %0 1
+onplay %0 L_FIRED
+line 4
+const.i32 %1 1
+rt PLAYEVENT %1
+line 5
+const.str %2 x4D422054323535204C36342043
+rt PLAY %2
+line 6
+const.f64 %3 0.001E+0
+rt %4 TIMER.n %3
+store.f64 $__DOUBLE_T %4
+line 7
+label ~W1.T
+line 7
+const.i32 %5 100
+cvt.f64.i32 %6 %5
+rt sub__limit %6
+line 7
+label ~W1.C
+load.i32 %7 $__LONG_HITS
+const.i32 %8 4
+eq.i32 %9 %7 %8
+const.f64 %10 0.001E+0
+rt %11 TIMER.n %10
+load.f64 %12 $__DOUBLE_T
+sub.f64 %13 %11 %12
+rt %14 ABS.f64 %13
+const.i32 %15 10
+cvt.f64.i32 %16 %15
+gt.f64 %17 %14 %16
+or.i32 %18 %9 %17
+jz %18 ~W1.T
+label ~W1.X
+line 8
+load.i32 %19 $__LONG_HITS
+cvt.i64.i32 %20 %19
+rt %21 STR$.i64 %20
+const.str %22 x20
+concat %23 %21 %22
+const.i32 %24 0
+rt PRINTS %24 %23
+const.i32 %25 0
+rt PRINTNL %25
+line 10
+const.i32 %26 10
+store.i32 $__LONG_HITS %26
+line 11
+const.str %27 x4C36342043
+rt PLAY %27
+line 12
+const.f64 %29 0.5E+0
+rt %28 DELAYBEGIN %29
+label ~Y1
+rt %30 DELAYSTEP %28
+jz %30 ~Y1.E
+jmp ~Y1
+label ~Y1.E
+line 13
+const.i32 %31 1
+rt PLAYEVENT %31
+line 14
+const.f64 %33 0.1E+0
+rt %32 DELAYBEGIN %33
+label ~Y2
+rt %34 DELAYSTEP %32
+jz %34 ~Y2.E
+jmp ~Y2
+label ~Y2.E
+line 15
+load.i32 %35 $__LONG_HITS
+cvt.i64.i32 %36 %35
+rt %37 STR$.i64 %36
+const.str %38 x20
+concat %39 %37 %38
+const.i32 %40 0
+rt PRINTS %40 %39
+const.i32 %41 0
+rt PRINTNL %41
+line 16
+system
+label L_FIRED
+line 18
+load.i32 %42 $__LONG_HITS
+const.i32 %43 1
+add.i32 %44 %42 %43
+store.i32 $__LONG_HITS %44
+line 20
+load.i32 %45 $__LONG_HITS
+const.i32 %46 4
+lt.i32 %47 %45 %46
+jz %47 ~I3.1
+line 20
+const.str %48 x4C36342043
+rt PLAY %48
+line 20
+const.f64 %50 0.1E+0
+rt %49 DELAYBEGIN %50
+label ~Y4
+rt %51 DELAYSTEP %49
+jz %51 ~Y4.E
+jmp ~Y4
+label ~Y4.E
+line 20
+label ~I3.1
+label ~I3.E
+line 21
+load.i32 %52 $__LONG_HITS
+const.i32 %53 11
+eq.i32 %54 %52 %53
+jz %54 ~I5.1
+line 21
+const.str %55 x4C36342043
+rt PLAY %55
+line 21
+const.f64 %57 0.1E+0
+rt %56 DELAYBEGIN %57
+label ~Y6
+rt %58 DELAYSTEP %56
+jz %58 ~Y6.E
+jmp ~Y6
+label ~Y6.E
+line 21
+const.i32 %59 2
+rt PLAYEVENT %59
+line 21
+label ~I5.1
+label ~I5.E
+line 22
+gret
+end
+endfunc

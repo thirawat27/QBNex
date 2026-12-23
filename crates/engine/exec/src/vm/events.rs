@@ -26,8 +26,6 @@ pub(super) const ARRAYS_EV: u32 = 29;
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(super) struct GlFrames {
-    /// no OpenGL context could be made: frames are presented in software
-    pub(super) failed: bool,
     /// a frame's SUB _GL is running (no nested frame from its safe points)
     pub(super) busy: bool,
 }
@@ -65,12 +63,21 @@ impl Vm<'_, '_> {
     #[cold]
     pub(super) fn gl_frame(&mut self, pc: u32) -> u32 {
         let Some((f, desc)) = self.m.gl_sub else { return pc };
-        let soft = crate::rt::window_pixels(&self.rt.display);
+        // with _AUTODISPLAY off, the screen is the one the last _DISPLAY showed
+        let manual = self.rt.display.autodisplay == 0;
+        let soft = if manual { self.rt.display.shown.take() } else { crate::rt::window_pixels(&self.rt.display) };
         if let Err(e) = qb_runtime::gl::begin_frame(soft.as_ref().map(|(p, w, h)| (p.as_slice(), *w, *h))) {
             eprintln!("qb-exec: SUB _GL is not run: no OpenGL context ({e})");
-            self.gl.failed = true;
-            crate::rt::window_present(&self.rt.display);
+            // (no OpenGL context could be made: frames are presented in software)
+            self.rt.display.gl = false;
+            match soft {
+                Some((px, w, h)) if manual => crate::rt::window_present_pixels(&px, w, h),
+                _ => crate::rt::window_present(&self.rt.display),
+            }
             return pc;
+        }
+        if manual {
+            self.rt.display.shown = soft;
         }
         self.gl.busy = true;
         self.handler_enter();
@@ -143,14 +150,16 @@ impl Vm<'_, '_> {
                 self.exit_code = 0;
                 return Some(u32::MAX);
             }
-            if bits & (1 << crate::rt::PRESENT_EVENT) != 0 && self.rt.display.autodisplay != 0 {
+            if bits & (1 << crate::rt::PRESENT_EVENT) != 0 {
                 // (the first frames can come before the window is made: a context asked for
                 // then is one without a window, which a program with a window cannot have)
-                if self.m.gl_sub.is_some() && !self.gl.failed && !self.gl.busy && qb_runtime::window::qb_window_exists() != 0 {
+                if self.rt.display.gl && !self.gl.busy && qb_runtime::window::qb_window_exists() != 0 {
                     // SUB _GL draws this frame; the register file may move: reload at `pc`
                     return Some(self.gl_frame(pc));
                 }
-                crate::rt::window_present(&self.rt.display);
+                if self.rt.display.autodisplay != 0 {
+                    crate::rt::window_present(&self.rt.display);
+                }
             }
         }
         let _ = bits;

@@ -278,7 +278,8 @@ impl<'m, 'o> Vm<'m, 'o> {
             mem: {
                 let mut mem = crate::mem::Mem::new();
                 mem.option_base = m.option_base;
-                mem.group_strs = m.vgroups.iter().map(|g| g.strs.clone()).collect();
+                mem.groups = m.vgroups.clone();
+                mem.type_strs = m.type_strs.clone();
                 mem
             },
             vbase: 0,
@@ -340,6 +341,7 @@ impl<'m, 'o> Vm<'m, 'o> {
         let rt = &mut self.rt;
         rt.window = true;
         rt.display.window = true;
+        rt.display.gl = self.m.gl_sub.is_some();
         let cmem = rt.cmem.as_mut_ptr();
         let (on, only) = (rt.console_on, rt.console_only);
         rt.display.start(cmem, on, only);
@@ -383,6 +385,12 @@ impl<'m, 'o> Vm<'m, 'o> {
 
     pub fn run(&mut self) -> Result<(), RunError> {
         self.run_status().map(|_| ())
+    }
+
+    /// Strings that memory-backed variables and arrays hold now (tests).
+    #[doc(hidden)]
+    pub fn live_strings(&self) -> Vec<&[u8]> {
+        self.mem.live_strings()
     }
 
     /// Runs the program; returns its exit code (`SYSTEM n`).

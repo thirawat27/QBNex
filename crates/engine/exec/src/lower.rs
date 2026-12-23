@@ -535,6 +535,8 @@ struct Lw<'a> {
     ir: &'a ir::Module,
     m: Module,
     kstr: Arc<HashMap<Vec<u8>, u32>>,
+    /// per TYPE of the program (`ir.types`): its STRING fields
+    type_strs: Arc<Vec<TypeStrs>>,
     /// label key -> pc
     labels: HashMap<LabelKey<'a>, u32>,
     fixups: Vec<(u32, LabelKey<'a>)>,
@@ -676,6 +678,7 @@ fn compile_mode(src: &ir::Module, mem: bool, parts: usize) -> Res<Module> {
                 ..Module::default()
             },
         kstr: Arc::default(),
+        type_strs: Arc::new(src.types.iter().map(|t| type_strs(src, t)).collect()),
         labels: HashMap::default(),
         fixups: Vec::new(),
         barrier: 0,
@@ -769,6 +772,7 @@ fn compile_mode(src: &ir::Module, mem: bool, parts: usize) -> Res<Module> {
         lw.m.xcbs[c].binds = binds;
     }
     let mut m = lw.m;
+    m.type_strs = Arc::unwrap_or_clone(lw.type_strs);
     m.xfns = Arc::try_unwrap(lw.xfns).unwrap_or_else(|x| (*x).clone());
     for (f, consts) in funcs.iter().zip(&const_sets) {
         let zero = |r: R| consts.contains(&r) && f.num_init[r as usize] == 0;
@@ -786,6 +790,23 @@ fn compile_mode(src: &ir::Module, mem: bool, parts: usize) -> Res<Module> {
     m.validate().map_err(|e| format!("internal: {e}"))?;
     crate::timing::mark("    check bytecode", t);
     Ok(m)
+}
+
+/// The STRING fields of a TYPE, those of its nested TYPEs included.
+fn type_strs(src: &ir::Module, t: &ir::UdtDef) -> TypeStrs {
+    let mut at = Vec::new();
+    for f in &t.fields {
+        match &f.ty {
+            StoreTy::Scalar(IT::Str) => at.push(f.offset),
+            StoreTy::Udt(u) => {
+                if let Some(n) = src.udt(u) {
+                    at.extend(type_strs(src, n).at.iter().map(|a| f.offset + a));
+                }
+            }
+            _ => {}
+        }
+    }
+    TypeStrs { size: t.size, at }
 }
 
 /// What lowering the functions gives besides the code: their descriptions and the
@@ -817,6 +838,7 @@ fn lower_parts<'a>(lw: &mut Lw<'a>, order: &[usize], statics: &[HashMap<String, 
                 ir: src,
                 m: Module::default(),
                 kstr: lw.kstr.clone(),
+                type_strs: lw.type_strs.clone(),
                 labels: HashMap::default(),
                 fixups: Vec::new(),
                 barrier: 0,
@@ -1052,9 +1074,15 @@ impl<'a> Lw<'a> {
     fn mvar(&self, d: &ir::VarDecl) -> Res<(MK, MVar)> {
         // (storage starts as zero bytes, a `STRING * n` too)
         let (mk, size, strs) = match &d.ty {
-            StoreTy::Scalar(t) => (MK::Scalar, t.size(), *t == IT::Str),
-            StoreTy::FStr(n) => (MK::FStr(*n), *n, false),
-            StoreTy::Udt(u) => (MK::Udt, self.ir.udt(u).ok_or_else(|| format!("unknown TYPE {u}"))?.size, false),
+            StoreTy::Scalar(t) => (MK::Scalar, t.size(), if *t == IT::Str { ALL_STRS } else { NO_STRS }),
+            StoreTy::FStr(n) => (MK::FStr(*n), *n, NO_STRS),
+            StoreTy::Udt(u) => {
+                let i = self.ir.types.iter().position(|t| t.name == *u).ok_or_else(|| format!("unknown TYPE {u}"))?;
+                // (a temporary of the compiler, `$~T1`: SWAP copies the bytes of one of its
+                // two variables there, the strings stay theirs)
+                let own = !d.name.starts_with("$~") && !self.type_strs[i].at.is_empty();
+                (MK::Udt, self.ir.types[i].size, if own { TYPE_STRS + i as u32 } else { NO_STRS })
+            }
         };
         let mk = if d.array { MK::Arr } else { mk };
         Ok((mk, MVar { size, strs, array: d.array }))
@@ -2658,20 +2686,22 @@ impl<'a> Lw<'a> {
             }
             let mut off = 0u32;
             let mut place = Vec::new();
-            let mut strs = Vec::new();
+            let (mut strs, mut fields) = (Vec::new(), Vec::new());
             for ins in &pro[i..j] {
                 let Ins::NewV { d, v } = *ins else { unreachable!("scalar NewV") };
                 let mv = self.m.mvars[v as usize];
                 let size = mv.size.max(1);
-                if mv.strs {
-                    strs.push((off, off + size));
+                match mv.strs {
+                    NO_STRS => {}
+                    ALL_STRS => strs.push(off),
+                    t => fields.extend(self.type_strs[(t - TYPE_STRS) as usize].at.iter().map(|at| off + at)),
                 }
                 place.push((d, off));
                 // 8-byte aligned, as the variables' own allocations were
                 off = (off + size).next_multiple_of(8);
             }
             let g = self.m.vgroups.len() as u32;
-            self.m.vgroups.push(VGroup { size: off, strs });
+            self.m.vgroups.push(VGroup { size: off, strs, fields });
             for (n, &(d, o)) in place.iter().enumerate() {
                 self.emit(if n == 0 { Ins::NewVA { d, g } } else { Ins::NewVO { d, off: o } });
             }

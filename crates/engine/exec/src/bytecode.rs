@@ -316,13 +316,34 @@ impl MTy {
 
 coded! {
 /// Memory-backed variables of a function stored in one block (`Ins::NewVA`): its
-/// size, and the byte ranges that hold string handles.
+/// size, and where string handles are in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct VGroup {
     pub size: u32,
-    pub strs: Vec<(u32, u32)>,
+    /// offsets of the STRING variables
+    pub strs: Vec<u32>,
+    /// offsets of the STRING fields of the TYPE variables
+    pub fields: Vec<u32>,
 }
 }
+
+coded! {
+/// Where the STRING fields (nested ones too) of a TYPE are.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TypeStrs {
+    /// bytes of the TYPE
+    pub size: u32,
+    /// offset of each field's string handle
+    pub at: Vec<u32>,
+}
+}
+
+/// `MVar::strs`: storage without string handles.
+pub const NO_STRS: u32 = 0;
+/// `MVar::strs`: a STRING, or an array of them.
+pub const ALL_STRS: u32 = 1;
+/// `MVar::strs` from here on: a TYPE (or an array of it), `Module::type_strs[strs - TYPE_STRS]`.
+pub const TYPE_STRS: u32 = 2;
 
 coded! {
 /// Storage of a memory-backed variable or array.
@@ -330,8 +351,8 @@ coded! {
 pub struct MVar {
     /// bytes of the variable / of one element
     pub size: u32,
-    /// holds string handles
-    pub strs: bool,
+    /// the string handles in it: [`NO_STRS`], [`ALL_STRS`] or [`TYPE_STRS`] + index
+    pub strs: u32,
     pub array: bool,
 }
 }
@@ -754,6 +775,8 @@ pub struct Module {
     pub mvars: Vec<MVar>,
     /// variables a function creates together on entry (`NewVA` / `NewVO`)
     pub vgroups: Vec<VGroup>,
+    /// the TYPEs of the program and their STRING fields (`MVar::strs`)
+    pub type_strs: Vec<TypeStrs>,
     /// statement starts: (pc, source line), sorted by pc
     pub stmts: Vec<(u32, u32)>,
     /// statements inside an `$INCLUDE` file: (index into `stmts`, line in that file,

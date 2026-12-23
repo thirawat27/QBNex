@@ -71,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Linux and macOS: `OPEN ... FOR OUTPUT` of a file locked by another program no longer empties it, and a folder no longer opens as a file.
 - A `_MEM` block of a variable, array or string ends with its storage (`ERASE`, `REDIM`, leaving the SUB, a new string value): using it afterwards is error 308 instead of access to freed memory.
 - `GET` after `ERASE` or `REDIM` of an array used in `FIELD` no longer writes to freed memory; `REDIM _PRESERVE` keeps the link.
+- The strings in variables of a `TYPE` or `CLASS` are given back when the variable or array goes (the end of a SUB or FUNCTION, `ERASE`, `REDIM`). They stayed in memory until the program ended, so one that ran for long used more and more.
+- An element of a string array passed to a SUB keeps its text when the SUB enlarges the array with `REDIM _PRESERVE`; it read as an empty string.
 - `TIMER`, `KEY`, `STRIG` and `PLAY` traps fire again after their handler is left with `RESUME label`, also when the error happened in a callback; `RUN` switches every trap off.
 - `PRINT USING` writes every digit of 64-bit integers and no longer crashes on a field of more than 65535 digits. `INPUT` accepts the largest and smallest `_INTEGER64` and `_UNSIGNED _INTEGER64`.
 - `_SECH`, `_CSCH`, `_COTH`, `_ARCSEC` and `_ARCCSC` return the correct values and report arguments outside their domain.
@@ -104,8 +106,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A page made after `WIDTH` no longer takes `VIEW` and `WINDOW` from a freed page.
 - `_FREEIMAGE` refuses the console (error 5); it used to stop all console output.
 - `ON PLAY`: a short note that ends while the program is in one long statement is an event too; it was lost.
+- `ON PLAY`: notes that end while the handler is still running are an event once it returns. The event was lost, and music that the handler refills stopped for good when the handler or the computer was slow.
 - Linux without a display: the message that `SUB _GL` is not run gives the real reason, not "EventLoop can't be recreated".
 - `SUB _GL` is run in every start of a program: when the first frame came before the window was ready, the program ran without it ("no OpenGL context").
+- `SUB _GL` goes on after `_DISPLAY`, over the screen that `_DISPLAY` showed. It was not run any more and the picture in the window stood still.
 - `_PUTIMAGE` and `_MAPTRIANGLE` cut colours to the range of the destination page.
 - `CIRCLE` with a huge radius around the page no longer takes seconds to minutes.
 - `_SHADER` reports bindings and overrides of its own however they are written, and accepts those words in comments.

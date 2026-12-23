@@ -337,7 +337,7 @@ impl Vm<'_, '_> {
             }
         }
         let regs = &self.nums[from..];
-        self.mem.prune_retired(|lo, hi| regs.iter().any(|&v| v >= lo && v < hi));
+        self.mem.prune_retired(regs);
     }
 
     pub(super) fn ret(&mut self) -> Result<u32, i32> {

@@ -165,6 +165,23 @@ fn sub_gl_draws_clear_colour_and_triangle() {
     assert!(out.contains("[pixel 160,110=FFFF0000]"), "red triangle in the middle: {out}{err}");
 }
 
+/// `_DISPLAY` switched `SUB _GL` off: it was not run again and the window kept its last
+/// frame. Its frames go on, over the screen as the last `_DISPLAY` left it.
+#[test]
+fn sub_gl_goes_on_after_display() {
+    let dir = tmpdir("gldisplay");
+    let script = "waitfile ready.txt\nsnapshot\npixel 2 2\npixel 160 110\nclose\n";
+    let (code, out, err) = run_err(&dir, &fixture("wgldisplay.qir"), script);
+    let _ = std::fs::remove_dir_all(&dir);
+    if err.contains("SUB _GL is not run") {
+        eprintln!("no OpenGL here, skipped: {err}");
+        return;
+    }
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("[pixel 160,110=FFFF0000]"), "red triangle in the middle: {out}{err}");
+    assert!(out.contains("[pixel 2,2=FF00FF00]"), "the screen of the last _DISPLAY: {out}{err}");
+}
+
 /// The first frames of a program can come before its window is made. `SUB _GL` then
 /// asked for a context without a window, got none and was never run. (Without a display
 /// the runs are headless and pass.)

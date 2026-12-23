@@ -49,6 +49,13 @@ pub(crate) struct Display {
     /// GUI program with a window (rt/window.rs): `_DISPLAY` and `_TITLE` reach it
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub window: bool,
+    /// `SUB _GL` draws the frames of the window (rt/window.rs)
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub gl: bool,
+    /// with `SUB _GL`: the screen as the last `_DISPLAY` left it, which its frames have
+    /// behind them while `_AUTODISPLAY` is off
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub shown: Option<(Vec<u32>, usize, usize)>,
     /// depth buffer of each image the 3D form of `_MAPTRIANGLE` drew on (image
     /// index -> (width, height, depths)), and its `_DEPTHBUFFER` mode
     pub depth: std::collections::HashMap<u32, (u16, u16, Vec<f32>)>,
@@ -79,6 +86,8 @@ impl Default for Display {
             title: Vec::new(),
             screen_hide: false,
             window: false,
+            gl: false,
+            shown: None,
             depth: std::collections::HashMap::new(),
             depth_mode: std::collections::HashMap::new(),
         };
@@ -2210,7 +2219,13 @@ pub(crate) fn call_id(vm: &mut dyn VmIface<'_>, name: &str, id: super::ids::Id, 
                 d.capture(gfx::capture::KIND_DISPLAY);
                 #[cfg(not(target_arch = "wasm32"))]
                 if d.window {
-                    super::window::present(d);
+                    if d.gl {
+                        d.shown = super::window::pixels(d);
+                    }
+                    // (a frame with SUB _GL shows it, once there is a window to draw in)
+                    if !d.gl || qb_runtime::window::qb_window_exists() == 0 {
+                        super::window::present(d);
+                    }
                 }
                 // with a window, _DISPLAY switches _AUTODISPLAY off (sub__display)
                 if !d.screen_hide {
