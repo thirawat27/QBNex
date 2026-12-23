@@ -1,0 +1,5 @@
+# The programs QBNex ships and every program it builds start on a Windows without the
+# Visual C++ redistributable: the C runtime is linked in, not VCRUNTIME140.dll.
+# (A RUSTFLAGS variable replaces this list: put the flag in it too.)
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

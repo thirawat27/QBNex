@@ -1,0 +1,4 @@
+$CONSOLE:ONLY
+PRINT "one"
+SYSTEM
+

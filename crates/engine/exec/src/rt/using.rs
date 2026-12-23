@@ -151,9 +151,22 @@ fn field_at(f: &[u8], p: usize) -> (u8, usize) {
     }
 }
 
+/// `n` decimals of a DOUBLE as a precision for `format!`, which takes 65535 at most,
+/// and the zeros after them: no DOUBLE has a digit past its 1074th decimal.
+fn decimals(n: usize) -> (usize, String) {
+    let k = n.min(1074);
+    (k, "0".repeat(n - k))
+}
+
 fn format_num(fmt: &[u8], val: &V, t: Ty) -> Vec<u8> {
-    let v = val.f();
-    let x80 = (t == Ty::F80).then(|| val.x().abs());
+    // a _FLOAT holds every 64-bit integer, a DOUBLE only 53 bits of it
+    let x = match t {
+        Ty::F80 | Ty::I64 => Some(val.x()),
+        Ty::U64 => Some(qb_float80::F80::from_u64(val.i() as u64)),
+        _ => None,
+    };
+    let v = x.map_or_else(|| val.f(), |x| x.to_f64());
+    let x80 = x.map(|x| x.abs());
     let lead_plus = fmt[0] == b'+';
     let trail = match fmt.last() {
         Some(b'+') if !lead_plus => Some(b'+'),
@@ -193,7 +206,12 @@ fn format_num(fmt: &[u8], val: &V, t: Ty) -> Vec<u8> {
         let p = int_w.saturating_sub(usize::from(!lead_plus && trail.is_none())).max(1);
         let s = match x80 {
             Some(x) => qb_float80::dec::format_e(x, p - 1 + dec),
-            None => format!("{:.*e}", p - 1 + dec, a),
+            None => {
+                let (n, more) = decimals(p - 1 + dec);
+                let mut s = format!("{:.*e}", n, a);
+                s.insert_str(s.find('e').unwrap_or(s.len()), &more);
+                s
+            }
         };
         let Some((m, ex)) = s.split_once('e') else { return vec![b'%'] };
         let ex: i32 = ex.parse().unwrap_or(0) - (p as i32 - 1);
@@ -214,7 +232,10 @@ fn format_num(fmt: &[u8], val: &V, t: Ty) -> Vec<u8> {
     } else {
         digits = match x80 {
             Some(x) => qb_float80::dec::format_f(x, dec),
-            None => format!("{:.*}", dec, a),
+            None => {
+                let (n, more) = decimals(dec);
+                format!("{:.*}{more}", n, a)
+            }
         };
         if dec == 0 && dot.is_some() {
             digits.push('.');
@@ -303,5 +324,43 @@ mod using_tests {
         // finite values still go through the exponent format
         let f = String::from_utf8(format_num(b"#.##^^^^", &V::F(1234.5), Ty::F64)).unwrap();
         assert!(f.contains("1.23D+03") && !f.starts_with('%'), "{f}");
+    }
+
+    /// `format!` panics on more than 65535 decimals.
+    #[test]
+    fn print_using_takes_a_field_of_any_length() {
+        let n = 70_000;
+        let field = |head: &str, tail: &str| format!("{head}{}{tail}", "#".repeat(n)).into_bytes();
+        for (v, t) in [(V::F(1.5), Ty::F64), (V::F(1.5), Ty::F32), (V::X(qb_float80::F80::from_f64(1.5)), Ty::F80)] {
+            let zeros = "0".repeat(n - 1);
+            assert_eq!(String::from_utf8(format_num(&field("#.", ""), &v, t)).unwrap(), format!("1.5{zeros}"));
+            let e = String::from_utf8(format_num(&field("##.", "^^^^"), &v, t)).unwrap();
+            assert!(e.starts_with(" 1.500") && e.ends_with("+00") && e.len() == n + 7, "{} {}", &e[..9], e.len());
+            // the digits before the point count too (the exponent -69998 fits no field)
+            let e = String::from_utf8(format_num(&field("", "^^^^"), &v, t)).unwrap();
+            assert!(e.starts_with("%1500") && e.ends_with("-69998"), "{}", &e[..9]);
+        }
+    }
+
+    /// A 64-bit integer has more digits than a DOUBLE keeps.
+    #[test]
+    fn print_using_writes_every_digit_of_a_64_bit_integer() {
+        let out = |f: &str, v: i64, t| String::from_utf8(format_num(f.as_bytes(), &V::I(v), t)).unwrap();
+        let wide = "#".repeat(20);
+        assert_eq!(out(&wide, -1, Ty::U64), "18446744073709551615");
+        assert_eq!(out(&wide, i64::MIN, Ty::U64), " 9223372036854775808");
+        assert_eq!(out(&wide, i64::MAX, Ty::I64), " 9223372036854775807");
+        assert_eq!(out(&wide, i64::MIN, Ty::I64), "-9223372036854775808");
+        assert_eq!(out(&wide, (1 << 53) + 1, Ty::I64), "    9007199254740993");
+        assert_eq!(out("+####################.##", i64::MAX, Ty::I64), "+ 9223372036854775807.00");
+        assert_eq!(out("###,###,###,###,###,###,###", -1, Ty::U64), " 18,446,744,073,709,551,615");
+        assert_eq!(out("##.##^^^^", -1, Ty::U64), " 1.84D+19");
+        // the exponent form rounds as it does for a DOUBLE
+        for k in 0..10_000i64 {
+            let v = k * 137 - 500_000;
+            for f in ["##^^^^", "#.#^^^^", "+##.##^^^^^"] {
+                assert_eq!(out(f, v, Ty::I64), String::from_utf8(format_num(f.as_bytes(), &V::F(v as f64), Ty::F64)).unwrap(), "{f} {v}");
+            }
+        }
     }
 }

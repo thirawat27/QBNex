@@ -1,0 +1,8 @@
+error 77 
+in search: main's string!
+after search: main's string!
+fires again:-1 
+error 77 
+in search: main's string!!
+after search: main's string!!
+fires again:-1 

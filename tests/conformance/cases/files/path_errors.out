@@ -1,0 +1,19 @@
+mkdir, taken
+error 75 
+mkdir, no parent
+error 76 
+rmdir, missing
+error 76 
+rmdir, not empty
+error 75 
+name, missing
+error 53 
+name, no folder
+error 76 
+name, taken
+error 58 
+kill, missing
+error 53 
+chdir, missing
+error 76 
+ 0 

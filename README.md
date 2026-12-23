@@ -229,7 +229,7 @@ QIR (`bootstrap/qbnex.qir`) and run by the Rust runner `qb-exec`; every compiled
 is a copy of that runner with its own QIR appended.
 
 - **Using a release:** nothing else. The release bundle and the installer contain the compiler and the prebuilt runner.
-- **Building from source:** the Rust toolchain (`cargo`, from https://rustup.rs). `rust-toolchain.toml` pins Rust 1.100.0.
+- **Building from source:** the Rust toolchain (`cargo`, from https://rustup.rs). `rust-toolchain.toml` pins Rust 1.100.1.
 - **Windows:** Windows 10 or newer, 64-bit. Excluding the QBNex folder from antivirus scanning helps (every compiled program is a new executable).
 - **macOS:** CoreAudio and Cocoa come with macOS. Tested in CI (arm64) only.
 - **Linux:** xkbcommon and X11 development packages and `pkg-config` to build, plus a system linker (the `gcc` package). Tested in CI only.
@@ -480,6 +480,7 @@ qb myprogram.bas -e -q              # OPTION _EXPLICIT, quiet
 |---------|-------------|---------|-------------|
 | `DebugInfo` | `-s:debuginfo=true/false` | `false` | Accepted for old scripts; no effect |
 | `IgnoreWarnings` | `-s:ignorewarnings=true/false` | `false` | Hide warnings even with `-w` or `-Werror` |
+| `CheckUpdates` | `-s:checkupdates=true/false` | `true` | Look for a newer release three times a day and say so |
 
 ```bash
 qb -s                          # show the settings
@@ -490,6 +491,7 @@ qb -s:ignorewarnings=true      # change it
 ```ini
 [COMPILER SETTINGS]
 IgnoreWarnings=False
+CheckUpdates=True
 DebugInfo=False 'Managed by qbnex -s
 ```
 
@@ -1240,8 +1242,10 @@ its minor and major line (`<major>.<minor>`, `<major>`) and `latest`. In the ima
 is `/project`, and the container runs as the non-root user `qbnex` (uid 1000), so files it writes
 into a mounted folder belong to uid 1000.
 
-`docker/Dockerfile` builds the same image from source (Ubuntu 22.04 pinned by digest; Rust 1.100.0
-from a checksum-verified rustup-init, plus the Linux build packages). The examples below use the
+`docker/Dockerfile` builds a smaller image from source (Ubuntu 22.04 pinned by digest; Rust 1.100.1
+from a checksum-verified rustup-init, plus the Linux build packages): the compiler, its standard
+library and `qbit`, without the tools behind `qb fmt`, `lsp`, `dap`, `web` and `update`, and
+without the example programs. The examples below use the
 name `qbnex` for an image built that way; put `ghcr.io/thirawat27/qbnex` in its place to use the
 published one.
 
@@ -1481,13 +1485,13 @@ Fixture programs live in `tests/fixtures/`. CI runs every smoke script except th
 :: Windows: build, then the smoke scripts CI runs
 set QBNEX_CI=1
 scripts\setup_win.cmd
-for %t in (cli diagnostics warnings labels encoding stdlib stdlib_modules compiler_robustness audio chain pe_subsystem) do tests\smoke\%t_smoke.cmd
+for %t in (cli cli_options diagnostics warnings labels encoding stdlib stdlib_modules compiler_robustness audio chain pe_subsystem) do tests\smoke\%t_smoke.cmd
 ```
 
 ```bash
 # Linux/macOS
 sh scripts/setup_lnx.sh
-for t in cli diagnostics warnings labels encoding stdlib stdlib_modules compiler_robustness audio chain window; do
+for t in cli cli_options diagnostics warnings labels encoding stdlib stdlib_modules compiler_robustness audio chain window; do
     sh "tests/smoke/${t}_smoke.sh" || break
 done
 ```
@@ -2181,7 +2185,8 @@ The compiler is BASIC and compiles itself:
 QBNex/
 ├── .github/
 │   ├── scripts/                # Release bundle, release-notes and repository bot helpers
-│   ├── workflows/              # ci.yml, release.yml, docs.yml, extension.yml, docker.yml, bot.yml
+│   ├── workflows/              # ci.yml, release.yml, docs.yml, extension.yml,
+│   │                           #   extension-publish.yml, docker.yml, bot.yml
 │   └── dependabot.yml
 ├── assets/                     # Logo, platform icons, showcase screenshots
 ├── bootstrap/
@@ -2197,13 +2202,15 @@ QBNex/
 │   │                           #   hash, zip, http, ws, utf8, datetime, ext; qbnex.bas imports
 │   │                           #   them all; oop/ for CLASS)
 │   ├── subs_functions/         # Built-in statement and function table
-│   ├── support/                # $COLOR tables, SUB _GL keyword table, vwatch
+│   ├── support/                # $COLOR tables, SUB _GL keyword table
 │   └── utilities/              # Compiler modules (QIR emission, CLI, imports, DEF FN, ...)
 ├── crates/                     # Rust crates (Cargo workspace)
-│   ├── compat/paste/           # Stand-in for the archived paste crate
+│   ├── compat/                 # Stand-ins for sctk-adwaita and accesskit_unix, which the window
+│   │                           #   libraries ask for by name; they hand over QBNex's forks
 │   ├── compiler/ir/            # qb-ir: QIR types, text parser/printer, validator, builtin table
 │   ├── compiler/syntax/        # qb-syntax: lexer and keyword tables for the tools
 │   ├── engine/exec/            # qb-exec: runner for compiled QIR programs (VM, loader; bin/<os>/qb-exec)
+│   ├── engine/exec-dll/        # The runner as a library, which the launcher loads on Windows
 │   ├── engine/payload/         # qb-payload: layout of a compiled program (payload forms, packed runner)
 │   ├── engine/stub/            # qb-stub: launcher in front of every program; qb-pack packs the runner
 │   ├── engine/jit/             # qb-jit: Cranelift JIT tier
@@ -2219,6 +2226,10 @@ QBNex/
 │   ├── tools/fmt/              # qb-fmt: formatter (qbnex fmt)
 │   ├── tools/lsp/              # qb-lsp: language server (qbnex lsp)
 │   ├── tools/dap/              # qb-dap: debug adapter (qbnex dap)
+│   ├── tools/web-pack/         # qb-web-pack: packs a program for the browser (qbnex web)
+│   ├── tools/update/           # qb-update: checks for and installs a newer release (qbnex update)
+│   ├── tools/net/              # qb-net: checked downloads shared by qbit and qb-update
+│   ├── tools/paint/            # Colours of the tools' screens
 │   ├── tools/setup/            # qb-setup: the one-file installer qbnex-setup
 │   ├── tools/qbit/             # qb-qbit: the package manager qbit (packages such as
 │   │                           #   mlkit and arcadebox live in their own repositories)
@@ -2238,7 +2249,7 @@ QBNex/
 ├── tests/
 │   ├── conformance/            # qbnex-conformance runner + cases/ with golden outputs
 │   ├── corpus-local/           # Your own BASIC programs (ignored by git)
-│   ├── data/                   # Fonts, images and sounds used by tests
+│   ├── data/                   # Fonts and images used by tests
 │   ├── docs/                   # check_docs.ps1: compiles the BASIC examples of the docs
 │   ├── fixtures/               # Programs used by the smoke scripts
 │   └── smoke/                  # Smoke and benchmark scripts (*.cmd / *.sh)
@@ -2267,16 +2278,16 @@ QBNex/
 
 ### Continuous Integration and Releases
 
-- **`ci.yml`** (pushes and pull requests to `main` and `rust-port`, and weekly for the audit): dependency audit, build, clippy, Rust tests, smoke scripts, conformance, GPU tests, self-host fixpoint, the portable bundle, the one-file installer and native executables on Linux, macOS and Windows x64. A commit message containing `ci-skip` skips the push jobs. Actions are pinned to commit SHAs and run with read-only permissions.
-- **`release.yml`** (tags `v*` and manual dispatch): builds and packages `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`, `qbnex_<tag>_lnx-arm64.tar.gz`, `qbnex_<tag>_osx.tar.gz`, `qbnex_<tag>_osx-x64.tar.gz`, `qbnex_<tag>_osx-universal.tar.gz`, the matching `-setup` installers and the x86_64 AppImage, tests the installers, signs `qb-fmt`, `qb-lsp` and `qb-dap` (and notarizes them on macOS) when signing secrets are set, publishes a GitHub Release with `SHA256SUMS.txt`, and then has `docker.yml` publish `ghcr.io/thirawat27/qbnex` (amd64 and arm64) from the Linux bundles.
-- **`docs.yml`** (pushes and pull requests that change `README.md`, `docs/` or `tests/docs/`): runs `tests/docs/check_docs.ps1`, so every BASIC block of the README and the manual still compiles and prints what it shows. `ci.yml` skips pushes that only change prose.
+- **`ci.yml`** (pushes and pull requests to `main`, and weekly for the audit): dependency audit, build, clippy, the third-party license list, Rust tests, smoke scripts, conformance, GPU tests, self-host fixpoint, the portable bundle, the one-file installer and native executables on Linux, macOS and Windows x64. A commit message containing `ci-skip` skips the push jobs. Actions are pinned to commit SHAs and run with read-only permissions.
+- **`release.yml`** (tags `v*` and manual dispatch): checks that the tagged commit is on `main`, runs the Rust tests, smoke scripts, conformance, examples and self-host fixpoint, builds and packages `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`, `qbnex_<tag>_lnx-arm64.tar.gz`, `qbnex_<tag>_osx.tar.gz`, `qbnex_<tag>_osx-x64.tar.gz`, `qbnex_<tag>_osx-universal.tar.gz`, the matching `-setup` installers and the x86_64 AppImage, tests the installers, signs `qb-fmt`, `qb-lsp`, `qb-dap`, `qb-web-pack`, `qb-update` and `qbit` (and notarizes them on macOS) when signing secrets are set, publishes a GitHub Release with `SHA256SUMS.txt`, and then has `docker.yml` publish `ghcr.io/thirawat27/qbnex` (amd64 and arm64) from the Linux bundles.
+- **`docs.yml`** (pushes and pull requests that change `README.md`, `docs/`, `tests/docs/`, or the compiler and the runtime: `compiler/`, `bootstrap/`, `crates/engine/`, `crates/runtime/`): runs `tests/docs/check_docs.ps1`, so every BASIC block of the README and the manual still compiles and prints what it shows. `ci.yml` skips pushes that only change prose.
 - **`extension.yml`** (changes to `packaging/vscode/` or `crates/compiler/syntax/`): `npm ci`, `npm audit`, `npm test` of the VS Code extension, and a check that `syntaxes/qbasic.tmLanguage.json` is what `npm run grammar` generates.
 - **`extension-publish.yml`** (tags `extension-v*`): tests and packages the VS Code extension once and publishes that `.vsix` to the Visual Studio Marketplace and Open VSX (secrets `VSCE_PAT`, `OVSX_PAT`; see `packaging/vscode/PUBLISHING.md`). It makes no GitHub Release, so `qb update` keeps finding the compiler releases.
 - **`docker.yml`** (changes to `docker/`): validates `docker/docker-compose.yml`, builds `docker/Dockerfile`, runs `qb --version` and `qbit --version` in the image and compiles and runs a hello program as the image's user (uid 1000).
 
 There are no 32-bit Windows builds.
 
-The tag must match `version` in `[workspace.package]` of `Cargo.toml` (the release fails otherwise); a tag with a suffix such as `v<version>-preview.<n>` is published as a pre-release. The release notes are the CHANGELOG section of that exact version, else the section of the version without its suffix (`[<version>]`), else the newest section.
+The tag must match `version` in `[workspace.package]` of `Cargo.toml` and point at a commit of `main` (the release fails otherwise); a tag with a suffix such as `v<version>-preview.<n>` is published as a pre-release. The release notes are the CHANGELOG section of that exact version, else the section of the version without its suffix (`[<version>]`); without either the release stops.
 
 `<version>` below is `[workspace.package] version` in `Cargo.toml`:
 

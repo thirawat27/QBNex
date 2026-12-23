@@ -147,7 +147,7 @@ id.hr_syntax = "PRINT [expression] [{;|,] [expression...]"
 regid
 
 clearid
-id.n = "LPrint": id.Dependency = DEPENDENCY_PRINTER
+id.n = "LPrint"
 id.subfunc = 2
 id.callname = "qbs_lprint" 'not called directly
 id.args = 1
@@ -156,7 +156,7 @@ id.hr_syntax = "LPRINT [expression] [{;|,}]"
 regid
 
 clearid
-id.n = "LPos": id.Dependency = DEPENDENCY_PRINTER
+id.n = "LPos"
 id.subfunc = 1
 id.callname = "func_lpos"
 id.args = 1

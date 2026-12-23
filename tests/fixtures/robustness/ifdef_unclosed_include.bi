@@ -1,0 +1,3 @@
+PRINT "a"
+$IF 1 THEN
+PRINT "b"

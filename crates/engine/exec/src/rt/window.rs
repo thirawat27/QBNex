@@ -387,6 +387,14 @@ fn frame_size(w: usize, h: usize) {
     }
 }
 
+/// Counts a frame; the blink phase it has (`frame & 8`), for the image
+/// conversions of the program too.
+fn next_phase() -> bool {
+    let phase = FRAME.fetch_add(1, Ordering::Relaxed) & 8 != 0;
+    qb_runtime::gfx::palette::set_blink(phase);
+    phase
+}
+
 /// Builds the next frame of the display page and shows it.
 pub(crate) fn present(d: &Display) {
     if !d.started || d.screen_hide {
@@ -394,7 +402,7 @@ pub(crate) fn present(d: &Display) {
     }
     // the 3D _MAPTRIANGLEs queued for the GPU are part of this frame
     qb_runtime::maptri3d::flush();
-    let frame = FRAME.fetch_add(1, Ordering::Relaxed);
+    let phase = next_phase();
     // a hardware image goes to the GPU as the list of what is drawn on it
     if let Some(list) = canvas::list(d.display_index) {
         if qb_runtime::scene3d::idle() {
@@ -418,7 +426,7 @@ pub(crate) fn present(d: &Display) {
         show(unsafe { core::slice::from_raw_parts(p.offset32(), w * h) }, w, h);
         return;
     }
-    let Some((mut px, w, h)) = compose(p, d.display_index as i32, &d.fontwidth, &d.fontheight, frame & 8 != 0) else { return };
+    let Some((mut px, w, h)) = compose(p, d.display_index as i32, &d.fontwidth, &d.fontheight, phase) else { return };
     // the _DRAW3D layer shown by _DISPLAY goes over the screen (a no-op without a GPU or a layer)
     qb_runtime::scene3d::compose(&mut px, w as u32, h as u32);
     show(&px, w, h);
@@ -431,11 +439,11 @@ pub(crate) fn pixels(d: &Display) -> Option<(Vec<u32>, usize, usize)> {
     if !d.started {
         return None;
     }
-    let frame = FRAME.fetch_add(1, Ordering::Relaxed);
+    let phase = next_phase();
     canvas::settle_all();
     // SAFETY: the display page of a started screen is a live registry entry.
     let p = unsafe { &*d.display_page() };
-    let r = compose(p, d.display_index as i32, &d.fontwidth, &d.fontheight, frame & 8 != 0)?;
+    let r = compose(p, d.display_index as i32, &d.fontwidth, &d.fontheight, phase)?;
     frame_size(r.1, r.2);
     Some(r)
 }
@@ -457,7 +465,7 @@ pub(crate) fn set_title(t: &[u8]) {
 }
 
 /// The pixels a page shows: `(argb, width, height)`.
-/// `phase`: blink/cursor phase (`frame & 8`).
+/// `phase`: blink/cursor phase (see [`next_phase`]).
 pub(crate) fn compose(p: &ImgStruct, index: i32, fontwidth: &[i32], fontheight: &[i32], phase: bool) -> Option<(Vec<u32>, usize, usize)> {
     if p.offset.is_null() || p.width == 0 || p.height == 0 {
         return None;
@@ -479,7 +487,8 @@ pub(crate) fn compose(p: &ImgStruct, index: i32, fontwidth: &[i32], fontheight: 
         } else {
             // SAFETY: a palette surface holds w*h bytes.
             let src = unsafe { core::slice::from_raw_parts(p.offset, w * h) };
-            let lut: Vec<u32> = (0..256).map(pal).collect();
+            // SAFETY: palettes hold 256 entries.
+            let lut = if p.pal.is_null() { [0xFF00_0000; 256] } else { unsafe { qb_runtime::gfx::palette::shown(p, phase) } };
             for (d, s) in px.iter_mut().zip(src) {
                 *d = lut[usize::from(*s)];
             }
@@ -878,6 +887,19 @@ mod tests {
         let mut d32 = vec![0x1122_3344u32, 5, 6, 7];
         let p = ImgStruct { width: 2, height: 2, compatible_mode: 32, bytes_per_pixel: 4, offset: d32.as_mut_ptr() as *mut u8, ..Default::default() };
         assert_eq!(compose(&p, -1, &w, &h, false).unwrap().0, d32);
+    }
+
+    #[test]
+    fn screen_10_blinks_with_the_frames() {
+        let mut data = vec![0u8, 1, 2, 3];
+        let mut pal = vec![0u32; 256];
+        let p = ImgStruct { width: 4, height: 1, compatible_mode: 10, bytes_per_pixel: 1, offset: data.as_mut_ptr(), pal: pal.as_mut_ptr(), ..Default::default() };
+        // SAFETY: a palette surface.
+        unsafe { qb_runtime::gfx::palette::restorepalette(&p) };
+        let (w, h) = widths();
+        let look = |phase| compose(&p, -1, &w, &h, phase).unwrap().0;
+        assert_eq!(look(false), [0xFF00_0000, 0xFFAA_AAAA, 0xFFFF_FFFF, 0xFFFF_FFFF]);
+        assert_eq!(look(true), [0xFF00_0000, 0xFFAA_AAAA, 0xFF00_0000, 0xFFFF_FFFF]);
     }
 
     #[test]

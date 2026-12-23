@@ -19,7 +19,7 @@ use semver::Version;
 
 use crate::gh::{self, Asset};
 use crate::http::Http;
-use crate::manifest::{Manifest, SUPPORTED_ABI, check_name};
+use crate::manifest::{Manifest, SUPPORTED_ABI, check_name, package_version};
 use crate::platform;
 use crate::range::{parse_version, precedence};
 use crate::registry::{self, FileJson, INDEX_DIR, IndexFile, PACKAGES_FILE, SOURCES_DIR};
@@ -297,9 +297,9 @@ pub fn check(source_file: &Path, http: &dyn Http) -> Report {
     };
     let mut good = 0;
     for rel in &releases {
-        let Some(version) = parse_version(&rel.tag).ok() else {
+        let Some(version) = package_version(&rel.tag).ok() else {
             if rel.assets.iter().any(|a| a.name.starts_with(&format!("{name}-"))) {
-                r.warn(format!("the release tag {} is not a version (use v1.2.3); its assets are skipped", rel.tag));
+                r.warn(format!("the release tag {} is not a package version (use v1.2.3); its assets are skipped", rel.tag));
             }
             continue;
         };
@@ -318,6 +318,10 @@ pub fn check(source_file: &Path, http: &dyn Http) -> Report {
                     Some(why) => r.error(format!("{} changed after it was listed: {why}", asset.name)),
                     None => r.ok(format!("{} is listed already", asset.name)),
                 }
+                continue;
+            }
+            if let Err(e) = check_address(&name, &repo, &version, &plat, asset) {
+                r.error(e);
                 continue;
             }
             match validate_asset(http, &name, &version, &plat, asset) {
@@ -436,7 +440,7 @@ pub fn refresh(registry: &Path, only: Option<&str>, http: &dyn Http, deep: bool)
         };
         let mut new_here: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for rel in &releases {
-            let Some(version) = parse_version(&rel.tag).ok() else { continue };
+            let Some(version) = package_version(&rel.tag).ok() else { continue };
             for asset in &rel.assets {
                 let plat = match asset_platform(&name, &version, &asset.name) {
                     None => continue,
@@ -451,6 +455,10 @@ pub fn refresh(registry: &Path, only: Option<&str>, http: &dyn Http, deep: bool)
                     if let Some(why) = tampered(http, &l, asset, deep) {
                         report.error(format!("TAMPERING: {name} {version} {plat} ({}) changed after it was listed: {why}; the index entry is kept as it was", asset.name));
                     }
+                    continue;
+                }
+                if let Err(e) = check_address(&name, &repo, &version, &plat, asset) {
+                    report.error(format!("{e}; not added"));
                     continue;
                 }
                 match validate_asset(http, &name, &version, &plat, asset) {
@@ -507,6 +515,15 @@ fn is_release_asset(url: &str, repo: &str, name: &str, version: &str, plat: &str
     let Some((owner_repo, rest)) = rest.split_at_checked(repo.len()) else { return false };
     let Some((tag, file)) = rest.strip_prefix("/releases/download/").and_then(|r| r.split_once('/')) else { return false };
     owner_repo.eq_ignore_ascii_case(repo) && file == format!("{name}-{version}-{plat}.zip") && parse_version(tag).is_ok_and(|v| v.to_string() == version)
+}
+
+/// Refuses a new zip `verify` would not take at the address GitHub gives for it (the
+/// repository was renamed or moved): one such entry would hold back every other package.
+fn check_address(name: &str, repo: &str, version: &Version, plat: &str, asset: &Asset) -> Result<(), String> {
+    if is_release_asset(&asset.url, repo, name, &version.to_string(), plat) {
+        return Ok(());
+    }
+    Err(format!("{}: its address {} is not in the releases of {repo} (was the repository renamed?)", asset.name, asset.url))
 }
 
 /// `qbit registry verify`: the whole registry is well formed; with `deep` (an Http
@@ -805,6 +822,46 @@ mod tests {
         fake.put(url, v1.clone());
         let out = refresh(&d, None, &fake, false).unwrap();
         assert!(out.report.text().contains("TAMPERING: geo 1.0.0 any"), "{}", out.report.text());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A new zip whose address is not the one `verify` takes (GitHub answers for a renamed
+    /// repository with its new name) is refused for its package alone: the other packages
+    /// are still listed, and the registry stays sound.
+    #[test]
+    fn a_zip_at_another_address_stops_its_own_package_only() {
+        let d = registry_dir();
+        std::fs::write(d.join(SOURCES_DIR).join("far.txt"), "o/far\n").unwrap();
+        std::fs::write(d.join(SOURCES_DIR).join("geo.txt"), "o/r\n").unwrap();
+        let far = zip_of(&[("package.toml", &manifest("far", "1.0.0", "")), ("bas/far.bas", "' far\n")]);
+        let geo = zip_of(&[("package.toml", &manifest("geo", "1.0.0", "")), ("bas/geo.bas", "' geo\n")]);
+        let mut fake = Fake::default();
+        // put_releases gives every zip an address in o/r
+        put_releases(&mut fake, "o/far", &[("v1.0.0", &[("far-1.0.0-any.zip", &far)])]);
+        put_releases(&mut fake, "o/r", &[("v1.0.0", &[("geo-1.0.0-any.zip", &geo)])]);
+        let out = refresh(&d, None, &fake, false).unwrap();
+        assert_eq!(out.added, vec!["geo 1.0.0 (any)".to_string()], "{}", out.report.text());
+        assert_eq!(out.report.errors(), 1, "{}", out.report.text());
+        assert!(out.report.text().contains("far-1.0.0-any.zip: its address https://github.com/o/r/releases/"), "{}", out.report.text());
+        assert!(!verify(&d, None).has_errors(), "{}", verify(&d, None).text());
+
+        let r = check(&d.join(SOURCES_DIR).join("far.txt"), &fake);
+        assert!(r.has_errors() && r.text().contains("far-1.0.0-any.zip: its address"), "{}", r.text());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `v1.0.0+2` is no package version: it would be a second 1.0.0.
+    #[test]
+    fn a_tag_with_build_metadata_is_not_listed() {
+        let d = registry_dir();
+        listed_geo(&d);
+        let v2 = zip_of(&[("package.toml", &manifest("geo", "1.0.0+2", "")), ("bas/geo.bas", "' two\n")]);
+        let mut fake = Fake::default();
+        put_releases(&mut fake, "o/r", &[("v1.0.0+2", &[("geo-1.0.0+2-any.zip", &v2)])]);
+        let out = refresh(&d, None, &fake, false).unwrap();
+        assert!(out.added.is_empty(), "{}", out.report.text());
+        let r = check(&d.join(SOURCES_DIR).join("geo.txt"), &fake);
+        assert!(r.text().contains("the release tag v1.0.0+2 is not a package version"), "{}", r.text());
         let _ = std::fs::remove_dir_all(&d);
     }
 

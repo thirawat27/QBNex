@@ -23,7 +23,8 @@ pub struct Bgra {
     pub px: Vec<u8>,
 }
 
-/// Decodes like QB64's `_LOADIMAGE`: dr_pcx first, then stb_image.
+/// Decodes like QB64's `_LOADIMAGE`: dr_pcx first, then stb_image. A picture no image
+/// can hold (without pixels, or a side over `IMG_MAX_SIDE`) is not decoded.
 pub fn decode(data: &[u8]) -> Option<Bgra> {
     let (w, h, mut px) = match pcx::decode(data) {
         Some(img) => img,
@@ -32,6 +33,10 @@ pub fn decode(data: &[u8]) -> Option<Bgra> {
             (img.w, img.h, img.px)
         }
     };
+    let side = 1..=crate::gfx::registry::IMG_MAX_SIDE as u32;
+    if !side.contains(&w) || !side.contains(&h) {
+        return None;
+    }
     for p in px.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
@@ -237,6 +242,76 @@ mod tests {
         // JPEG SOF0 65535 x 65535
         let jpg = [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 255, 255, 255, 255, 1, 1, 0x11, 0, 0xFF, 0xD9];
         assert!(decode(&jpg).is_none());
+    }
+
+    /// A picture without pixels, or wider or higher than an image may be, is no picture:
+    /// `_LOADIMAGE` got the first one as an image of 0 pixels and ended the program.
+    #[test]
+    fn pictures_no_image_can_hold_are_not_decoded() {
+        let bmp = |w: u32, h: u32| {
+            let mut f = b"BM".to_vec();
+            f.extend_from_slice(&[0; 8]);
+            f.extend_from_slice(&54u32.to_le_bytes());
+            f.extend_from_slice(&40u32.to_le_bytes());
+            f.extend_from_slice(&w.to_le_bytes());
+            f.extend_from_slice(&h.to_le_bytes());
+            f.extend_from_slice(&[1, 0, 24, 0]);
+            f.extend_from_slice(&[0; 24]);
+            f
+        };
+        for (w, h) in [(0, 0), (0, 5), (5, 0), (70_000, 1), (1, 70_000), (1, 65_536)] {
+            assert!(decode(&bmp(w, h)).is_none(), "{w} x {h}");
+        }
+        assert_eq!(decode(&bmp(65_535, 1)).map(|i| (i.w, i.h)), Some((65_535, 1)));
+        assert!(decode(b"P6 0 0 255\n").is_none());
+        let mut gif = b"GIF89a\0\0\0\0\x80\0\0\0\0\0\0\0\0".to_vec();
+        gif.extend_from_slice(&[0x2C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0x44, 1, 0, 0x3B]);
+        assert!(decode(&gif).is_none());
+    }
+
+    /// The codes of a GIF past the end of its picture cost nothing but reading them. Each
+    /// one had its chain of up to 4096 codes walked: a megabyte for a picture of one pixel
+    /// took 8 seconds (here a quarter of that; minutes in a debug build).
+    #[test]
+    fn gif_codes_past_the_picture_are_not_expanded() {
+        let mut data = Vec::new();
+        let (mut bits, mut n) = (0u32, 0);
+        let mut put = |code: u32, size: u32| {
+            bits |= code << n;
+            n += size;
+            while n >= 8 {
+                data.push(bits as u8);
+                bits >>= 8;
+                n -= 8;
+            }
+        };
+        let mut size = 3;
+        for _ in 0..20 {
+            put(4, size); // clear
+            size = 3;
+            let mut avail = 6;
+            put(0, size);
+            // every code is the entry it makes, so the chains grow by one each time
+            while avail < 8191 {
+                put(if avail < 4096 { avail } else { 4095 }, size);
+                avail += 1;
+                if avail & ((1 << size) - 1) == 0 && avail <= 0xFFF {
+                    size += 1;
+                }
+            }
+        }
+        put(5, size);
+        put(0, 7);
+        let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\x09\x08\x07\0\0\0".to_vec();
+        gif.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2]);
+        for c in data.chunks(255) {
+            gif.push(c.len() as u8);
+            gif.extend_from_slice(c);
+        }
+        gif.extend_from_slice(&[0, 0x3B]);
+        let start = std::time::Instant::now();
+        assert_eq!(decode(&gif).map(|i| (i.w, i.h, i.px)), Some((1, 1, vec![7, 8, 9, 255])));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
     }
 
     /// Allocations follow what a file can hold: a header alone no longer has

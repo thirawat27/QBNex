@@ -3,17 +3,28 @@
 //! time through the operating system's time zone.
 
 use jiff::civil::{DateTime, Time};
-use jiff::fmt::strtime;
-use jiff::tz::{AmbiguousOffset, TimeZone};
-use jiff::{Timestamp, ZonedDateTime};
+use jiff::fmt::strtime::{self, BrokenDownTime};
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 
 /// Current time in milliseconds since 1970-01-01T00:00:00Z.
 pub fn now_ms() -> f64 {
     Timestamp::now().as_millisecond() as f64
 }
 
-/// `ms` as an instant; `None` when it is not finite or outside the years
-/// -9999 ..= 9999.
+const EPOCH: DateTime = DateTime::constant(1970, 1, 1, 0, 0, 0, 0);
+
+/// The UTC calendar time of `ms`; `None` when it is not finite or outside the
+/// years -9999 ..= 9999.
+fn civil_utc(ms: f64) -> Option<DateTime> {
+    if !ms.is_finite() {
+        return None;
+    }
+    EPOCH.checked_add(SignedDuration::from_millis(ms.floor() as i64)).ok()
+}
+
+/// `ms` as an instant; `None` when it is not finite or outside jiff's range, which
+/// ends about a day inside the years -9999 ..= 9999 (see [`civil_utc`]).
 fn utc(ms: f64) -> Option<Timestamp> {
     if !ms.is_finite() {
         return None;
@@ -34,18 +45,33 @@ fn zoned(ms: f64, local: bool) -> Option<ZonedDateTime> {
     Some(utc(ms)?.to_zoned_datetime(zone(local)))
 }
 
+/// The calendar time of `ms`, UTC or local.
+fn civil(ms: f64, local: bool) -> Option<DateTime> {
+    if local { zoned(ms, true).map(|t| t.datetime()) } else { civil_utc(ms) }
+}
+
+/// `ms` ready to be written as text.
+fn broken_down(ms: f64, local: bool) -> Option<BrokenDownTime> {
+    if let Some(t) = zoned(ms, local) {
+        return Some(BrokenDownTime::from(&t));
+    }
+    let mut t = BrokenDownTime::from(civil(ms, local)?);
+    t.set_offset(Some(Offset::UTC));
+    Some(t)
+}
+
 /// ISO 8601 text with milliseconds: `2024-03-05T07:08:09.010Z` (UTC) or
 /// `2024-03-05T14:08:09.010+07:00` (local).
 pub fn iso(ms: f64, local: bool) -> Option<String> {
-    let t = zoned(ms, local)?;
-    strtime::format(if local { "%Y-%m-%dT%H:%M:%S%.3f%:z" } else { "%Y-%m-%dT%H:%M:%S%.3fZ" }, &t).ok()
+    let t = broken_down(ms, local)?;
+    strtime::format(if local { "%Y-%m-%dT%H:%M:%S%.3f%:z" } else { "%Y-%m-%dT%H:%M:%S%.3fZ" }, t).ok()
 }
 
 /// strftime-like formatting (`%Y-%m-%d %H:%M:%S`, `%A`, `%B`, `%j`, `%3f`,
 /// `%z`, `%%`, ...). `Err` for an invalid format.
 pub fn format(ms: f64, fmt: &str, local: bool) -> Result<String, String> {
-    let t = zoned(ms, local).ok_or("time out of range")?;
-    strtime::format(fmt, &t).map_err(|_| format!("invalid format: {fmt}"))
+    let t = broken_down(ms, local).ok_or("time out of range")?;
+    strtime::format(fmt, t).map_err(|_| format!("invalid format: {fmt}"))
 }
 
 /// Parses text. With an empty `fmt`: RFC 3339 / ISO 8601 (with offset, or
@@ -58,21 +84,30 @@ pub fn parse(text: &str, fmt: &str, local: bool) -> Result<f64, String> {
         if let Ok(t) = text.parse::<Timestamp>() {
             return Ok(t.as_millisecond() as f64);
         }
+        // a UTC time past the range of `Timestamp`
+        if let Some(dt) = text.strip_suffix(['Z', 'z']).and_then(|t| t.parse::<DateTime>().ok()).filter(|d| d.year().abs() == 9999) {
+            return to_ms(dt, false);
+        }
         text.parse::<DateTime>().map_err(|_| format!("not an ISO 8601 date/time: {text}"))?
     } else {
         let parts = strtime::parse(fmt, text).map_err(|e| format!("{e}: {text}"))?;
         if let Ok(t) = parts.to_timestamp() {
             return Ok(t.as_millisecond() as f64);
         }
-        match parts.to_datetime() {
-            Ok(dt) => dt,
-            Err(_) => parts.to_date().map(|d| d.to_datetime(Time::midnight())).map_err(|e| format!("{e}: {text}"))?,
-        }
+        let date = parts.to_date().map_err(|e| format!("{e}: {text}"))?;
+        // what the pattern leaves out is 0, as an hour without minutes already is
+        let time = parts.to_time().or_else(|_| {
+            Time::new(parts.hour().unwrap_or(0), parts.minute().unwrap_or(0), parts.second().unwrap_or(0), parts.subsec_nanosecond().unwrap_or(0))
+        });
+        date.to_datetime(time.map_err(|e| format!("{e}: {text}"))?)
     };
     to_ms(civil, local)
 }
 
 fn to_ms(dt: DateTime, local: bool) -> Result<f64, String> {
+    if !local {
+        return Ok(dt.duration_since(EPOCH).as_millis() as f64);
+    }
     let zone = zone(local);
     let t = zone.to_ambiguous_timestamp(dt);
     // The earlier of two candidates in a DST overlap, an error in a gap.
@@ -133,7 +168,7 @@ impl Part {
 
 /// One calendar part of `ms` (UTC or local).
 pub fn part(ms: f64, p: Part, local: bool) -> Option<i64> {
-    let t = zoned(ms, local)?;
+    let t = civil(ms, local)?;
     Some(match p {
         Part::Year => i64::from(t.year()),
         Part::Month => i64::from(t.month()),
@@ -182,6 +217,23 @@ mod tests {
         assert_eq!(iso(1e18, false), None);
     }
 
+    /// "No end date" is written as the last day of 9999, which is past jiff's `Timestamp`.
+    #[test]
+    fn the_last_day_of_9999() {
+        let last = 253_402_300_799_999.0;
+        assert_eq!(make(9999, 12, 31, 23, 59, 59, 999, false), Ok(last));
+        assert_eq!(make(9999, 12, 31, 0, 0, 0, 0, false), Ok(last - 86_399_999.0));
+        assert_eq!(parse("9999-12-31", "", false), Ok(last - 86_399_999.0));
+        assert_eq!(parse("9999-12-31T23:59:59.999Z", "", false), Ok(last));
+        assert_eq!(parse("31/12/9999", "%d/%m/%Y", false), Ok(last - 86_399_999.0));
+        assert_eq!(iso(last, false).unwrap(), "9999-12-31T23:59:59.999Z");
+        assert_eq!(format(last, "%F %T %A %j %V %z %:z", false).unwrap(), "9999-12-31 23:59:59 Friday 365 52 +0000 +00:00");
+        assert_eq!((part(last, Part::Year, false), part(last, Part::Weekday, false), part(last, Part::Millisecond, false)), (Some(9999), Some(5), Some(999)));
+        assert_eq!((iso(last + 1.0, false), part(last + 1.0, Part::Year, false)), (None, None));
+        let first = make(-9999, 1, 1, 0, 0, 0, 0, false).unwrap();
+        assert_eq!((part(first, Part::Year, false), part(first - 1.0, Part::Year, false)), (Some(-9999), None));
+    }
+
     #[test]
     fn parse_and_make() {
         assert_eq!(parse("2024-03-05T07:08:09.010Z", "", false), Ok(T));
@@ -194,6 +246,10 @@ mod tests {
         assert_eq!(parse("05.03.2024 14:08 +0700", "%d.%m.%Y %H:%M %z", false), Ok(1_709_622_480_000.0));
         assert!(parse("yesterday", "", false).is_err());
         assert!(parse("31.02.2024", "%d.%m.%Y", false).is_err());
+        // a time that was read is used or refused, never left out
+        assert_eq!(parse("05/03/2024 30", "%d/%m/%Y %M", false), Ok(1_709_596_800_000.0 + 1_800_000.0));
+        assert_eq!(parse("05/03/2024 09", "%d/%m/%Y %S", false), Ok(1_709_596_800_000.0 + 9_000.0));
+        assert_eq!(parse("05/03/2024 07", "%d/%m/%Y %H", false), Ok(1_709_596_800_000.0 + 7.0 * 3_600_000.0));
         assert_eq!(make(2024, 3, 5, 7, 8, 9, 10, false), Ok(T));
         assert_eq!(make(1900, 1, 1, 0, 0, 0, 0, false), Ok(-2_208_988_800_000.0));
         assert!(make(2023, 2, 29, 0, 0, 0, 0, false).is_err());

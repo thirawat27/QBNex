@@ -1,0 +1,1 @@
+Hand-written golden: QB64 evaluated these CONST expressions through decimal text and gave other values, or refused them. QBNex gives what the same expression gives at run time.

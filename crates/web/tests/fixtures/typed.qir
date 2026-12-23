@@ -1,0 +1,38 @@
+QIR 1
+meta console only
+global $__STRING_N str
+global $__STRING_W str
+func main
+line 2
+const.i32 %0 0
+const.str %1 x6E616D653F20
+const.str %2 x737472
+rt INPUTPROMPT.t %1 %0 %2
+rt %3 INPUTITEM.s %0
+store.str $__STRING_N %3
+line 3
+const.i32 %4 0
+const.str %5 x776F72643A20
+rt INPUTPROMPT %5 %4
+rt %6 LINEINPUT %4
+store.str $__STRING_W %6
+line 4
+const.str %7 x5B
+const.i32 %8 0
+rt PRINTS %8 %7
+load.str %9 $__STRING_N
+const.i32 %10 0
+rt PRINTS %10 %9
+const.str %11 x7C
+const.i32 %12 0
+rt PRINTS %12 %11
+load.str %13 $__STRING_W
+const.i32 %14 0
+rt PRINTS %14 %13
+const.str %15 x5D
+const.i32 %16 0
+rt PRINTS %16 %15
+const.i32 %17 0
+rt PRINTNL %17
+end
+endfunc

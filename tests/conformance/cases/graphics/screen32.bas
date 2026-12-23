@@ -2,7 +2,6 @@ $SCREENHIDE
 $CONSOLE
 SCREEN _NEWIMAGE(320, 240, 32)
 W = 320: H = 240: c1 = _RGB32(255, 200, 0): c2 = _RGBA32(255, 0, 0, 128): c3 = _RGB(0, 255, 64): c4 = _RGBA(0, 0, 255, 77)
-tile$ = CHR$(255)
 COLOR _RGB32(200, 200, 255), _RGB32(10, 0, 30)
 LINE (0, 0)-(W - 1, H - 1), _RGB32(10, 0, 30), BF
 ' --- primitives (shared body; c1..c4 are mode colors) ---
@@ -30,7 +29,6 @@ LINE (180, 60)-(230, 100), c1, B
 PAINT (200, 80), c2, c1
 PAINT (W - 3, 2), c4
 LINE (240, 60)-(290, 100), c1, B
-PAINT (260, 80), tile$, c1
 VIEW (20, 120)-(120, 180), c1, c2
 LINE (0, 0)-(200, 200), c3
 CIRCLE (50, 30), 40, c4

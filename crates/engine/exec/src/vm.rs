@@ -452,6 +452,15 @@ impl<'m, 'o> Vm<'m, 'o> {
         r
     }
 
+    /// Takes the calls under way off the stack. Their array parameters are second handles
+    /// of the callers' arrays, which must not be freed with them.
+    fn drop_calls(&mut self) {
+        while self.frames.len() > 1 {
+            let fr = self.frames.pop().unwrap();
+            self.release_arrays(&fr);
+        }
+    }
+
     /// RUN / CLEAR (`rt::dosx`): `main` starts over with fresh variables (STATIC
     /// ones live in its frame too); its first statement (RUNFROM) jumps to
     /// target `k` (0 = the start). RUN also forgets array dimensions (the DIMs
@@ -459,11 +468,8 @@ impl<'m, 'o> Vm<'m, 'o> {
     fn restart(&mut self, k: i32, run: bool) {
         let m = self.m;
         let main = &m.funcs[0];
-        while self.frames.len() > 1 {
-            // (no copies back: every variable starts over)
-            let fr = self.frames.pop().unwrap();
-            self.release_arrays(&fr);
-        }
+        // (no copies back: every variable starts over)
+        self.drop_calls();
         self.free_owned(0);
         self.refs.clear();
         self.byref_sync.clear();
@@ -491,6 +497,17 @@ impl<'m, 'o> Vm<'m, 'o> {
         unsafe {
             qb_runtime::events::onkey_inprogress = 0;
             qb_runtime::events::onstrig_inprogress = 0;
+        }
+        if run {
+            // no ON TIMER, ON PLAY, ON KEY or ON STRIG has run yet
+            *qb_runtime::events::timers() = Default::default();
+            *qb_runtime::events::play_trap() = Default::default();
+            qb_runtime::events::with_onkeys(|keys| keys.fill(qb_runtime::events::OnKey { id: 0, pass: 0, active: 0, state: 0 }));
+            qb_runtime::events::with_onstrigs(|slots| {
+                for s in self.strig_slots.drain(..) {
+                    slots[s] = qb_runtime::events::OnStrig { id: 0, pass: 0, active: 0, state: 0 };
+                }
+            });
         }
         self.on_error = None;
         self.in_handler = None;
@@ -533,6 +550,13 @@ impl<'m, 'o> Vm<'m, 'o> {
         let b = self.nb + r as usize;
         self.nums[b] = x.mant;
         self.nums[b + 1] = u64::from(x.se);
+    }
+}
+
+/// The program may end inside a SUB or FUNCTION.
+impl Drop for Vm<'_, '_> {
+    fn drop(&mut self) {
+        self.drop_calls();
     }
 }
 

@@ -7,6 +7,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The compiler is smaller: about 3,600 lines that nothing used any more are gone (the layout text of the old editor, the `$DEBUG` watch code, unused flags), and its longest procedures (expressions, function and SUB calls, source lines, `CONST` values, `DIM`, `CLASS`, `TRY`) are split into named parts. A program with `$DEBUG` no longer carries the watch code; the warning that `$DEBUG` is not supported stays.
+- `qb web`: files and folders whose name starts with `.` (`.git`, `.env`) are left out of `--data`. A program whose name holds spaces, punctuation or Thai letters keeps its saved files in the browser under a key of its own (`my game` and `my_game` shared one); files saved by an earlier page of such a program are not carried over.
+- `qbit`: a package installed from a folder or zip of this computer is no longer replaced by a registry package of the same name; `qbit install <name>` switches to the registry's. The other way round, a project whose lock says registry no longer gets a copy that another project installed from a folder. A package version with build metadata (`1.0.0+2`) is refused.
+- `qbit new` refuses names a package cannot use (Windows device names, modules of the standard library), and `qbit pack` refuses files `qbit install` would refuse.
+- Conformance: a case that draws and has no `.fb` file fails. `corpus_check.ps1`, `check_docs.ps1` and `stdlib_modules_smoke` fail when they find nothing to check.
+- Releases run the smoke tests, the examples and the self-host check before anything is packaged, and CI checks that `licenses/THIRD_PARTY.TXT` matches `Cargo.lock`.
+- `DEF FN` takes its arguments by value, as in QBasic: a parameter changed in the definition leaves the caller's variable alone.
+- `EXIT CASE` leaves `SELECT CASE`, and goes to the next `CASE` in `SELECT EVERYCASE`; it did nothing after a plain `CASE`.
+- `$IF VERSION` compares number by number, so 2.10 is after 2.9. A comment may follow a metacommand; other text after `$ELSE` is an error (its branch was left out without a word).
+- Module `http`: a request with a body, or with a method other than `GET` and `HEAD`, is no longer sent on to another server or turned into a `GET` there: the program gets the 3xx answer and its `Location`. (A `POST` answered with 301 or 302, and any request answered with 303, still goes on as `GET`.)
+- `PUT` to a RANDOM or BINARY file writes at once, so a record locked by another file number or program gives error 70 at that `PUT`; the error came at the next one, whose record was lost. Many small `PUT`s are slower for it (4 to 5 microseconds each); files opened with `LOCK READ WRITE` are still buffered.
+- Windows: QBNex and the programs it builds no longer need the Visual C++ redistributable (`VCRUNTIME140.dll`).
+- VS Code extension: the compiler, its arguments and the tool paths are read from the user settings only, not from a folder's `.vscode/settings.json`; a compile can be cancelled.
+- `HEX$` of a 64-bit expression with the value -1 gives `FFFFFFFFFFFFFFFF` instead of an empty string.
+- `CINT`, `CLNG`, `CSNG`, `CDBL` and `HEX$`, `OCT$`, `_BIN$` of a floating-point value raise error 6 when the value does not fit, instead of giving a wrong number.
+- Clearer messages for a wrong number of SUB arguments, an unknown SUB in `CALL`, reversed `DIM` bounds and several inputs that ended in an internal error.
+- `PAINT` with a tile on a 32-bit page is error 5 instead of damaging the picture.
+- Rust 1.100.1 builds QBNex, and the Rust crates are updated.
+
+### Fixed
+
+- `$NOPREFIX`: commands written without their `_` work in full. `MEMPUT`, `MEMGET`, `MEMFILL`, `MEMCOPY` and `MEMFREE` were left out of the program without a word, and `IIF`, `TOSTR$`, `CWD$`, `MEMNEW` and others did not compile. The `_gl` names may keep their `_` too.
+- A second value after `NOT` or a minus sign (`x = NOT 5 6`) is an error; the first one was dropped.
+- An error at the end of a program is no longer reported with a line of a file of QBNex itself (`while END SUB`).
+- `qbit --offline` never downloads, also for a project's lock, and says so; `qbit self check` and `qbit self update` refuse it.
+- `qbit`: a damaged package in the store is installed again instead of stopping every command, a changed `index.txt` is noticed, and `qbit self update` started through a symbolic link replaces the program, not the link.
+- `qbit registry`: a release file at an unexpected address stops only its own package, not the whole refresh.
+- `qb web -s` without `-o` does not overwrite an HTML file that `qb web` did not make, and a data folder (or the program) inside the output's `files` folder is refused instead of deleted.
+- `qbnex-setup`: closed input counts as no, an upgrade that leaves `PATH` alone says so, and an uninstall also removes `update-check.txt`.
+- `qb update`: the AppImage download uses its own temporary file and is written to disk before it replaces the old one. Two first starts of an AppImage at once no longer delete each other's copy.
+- `setup_win.cmd` stops when a build tool crashes instead of going on, `selfhost_fixpoint` no longer compares the output of an older build, and `native-kit.sh` shows the compiler's error when the build fails.
+- Code after the first SUB can leave out `OPTIONAL` arguments of procedures declared later, those of `$IMPORT` modules too.
+- `DEF FN` works several to a line, across `_`, and with `END DEF` on the same line; a missing `END DEF` is reported instead of swallowing the rest of the program.
+- `TRY` ends when its body is left with `THEN 100`, `ON n GOTO` or `RETURN` (it went on catching every later error); an error in the condition of a one-line `IF` goes to `CATCH` before `THEN` runs; an error in `CATCH` or `FINALLY` reaches the outer `TRY`.
+- Lines left out by `$IF` are ignored completely, also by `$IMPORT`, `TRY`, `ENUM`, `CLASS` and `DEF FN`.
+- Included files may start with a UTF-8 byte order mark, end with Ctrl-Z, use CR line ends or be empty; UTF-16 and binary ones get a clear error.
+- Methods of a `CLASS` can be called without brackets, `ENUM` members may be separated by colons, `CONST` and `TYPE` keep their names after a label on the same line, and `$"..."` in `DATA` and `REM` stays text.
+- An unclosed `SUB`, `FUNCTION` or `$IF` is reported where it begins, `LOOP` without `DO` and `CLASS` without its import say so, and `$ERROR` shows its text as written.
+- `qb` accepts source names that start with `-` or contain a point (`qb v1.2`).
+- WebSocket messages sent just before a program ends are delivered; sending much to a server that answers meanwhile no longer stalls. At most 256 MB wait to be sent: `LastError` says when a message is not taken. `Ws_Connect`'s timeout covers the whole opening, and the client checks the upgrade answer, close codes and UTF-8 text as the standard asks.
+- `Json`: a full value store, or a value added to the wrong kind of container, sets `LastError`; a copy is made whole or not at all.
+- `Path_Dir("C:\a.txt")` is `C:\`, `Path_Join` works on a bare network share, `Url` keeps a password without a user name, and a redirect address with `..` or UTF-8 text works.
+- `Regex`: an empty match no longer falls inside a UTF-8 character, which cut Thai text in pieces.
+- `Zip`: a damaged member leaves no file behind and is named in the error; empty, `..` and duplicate member names are refused with a clear message.
+- `Datetime`: 9999-12-31 works in UTC, minutes or seconds read without an hour are kept, and `Date_Year`, `Date_Offset` and the like set `LastError`.
+- Model downloads check the range and size the server gives, so a wrong or short answer is never used as the file.
+- `_LOADIMAGE` returns -1 for a picture without pixels or with a side over 65535; it ended the program in the 256-colour modes. A crafted GIF no longer keeps it busy for seconds.
+- `CLS 2`, and the comma and `TAB` with a proportional font, no longer write past an image lower than one row of text.
+- `KILL` leaves a read-only file alone (error 75) on Windows. `MKDIR`, `RMDIR` and `NAME` report a missing folder as error 76; `NAME` of a file in use is error 75.
+- After a write the system refused, `SEEK` and the next write are where the file really is (Windows).
+- `INPUT$` returns every byte of a file that starts with a UTF-8 byte order mark, and a file with only the mark is at its end. `INPUT #` and `READ` use every digit of a long number.
+- `LINE INPUT #` and `INPUT #` from a pipe no longer lose the first character of each line after the first.
+- `SHELL _HIDE` and `SHELL _DONTWAIT` run commands with `>`, `<`, `|` and `&` on Windows.
+- Linux and macOS: `OPEN ... FOR OUTPUT` of a file locked by another program no longer empties it, and a folder no longer opens as a file.
+- A `_MEM` block of a variable, array or string ends with its storage (`ERASE`, `REDIM`, leaving the SUB, a new string value): using it afterwards is error 308 instead of access to freed memory.
+- `GET` after `ERASE` or `REDIM` of an array used in `FIELD` no longer writes to freed memory; `REDIM _PRESERVE` keeps the link.
+- `TIMER`, `KEY`, `STRIG` and `PLAY` traps fire again after their handler is left with `RESUME label`, also when the error happened in a callback; `RUN` switches every trap off.
+- `PRINT USING` writes every digit of 64-bit integers and no longer crashes on a field of more than 65535 digits. `INPUT` accepts the largest and smallest `_INTEGER64` and `_UNSIGNED _INTEGER64`.
+- `_SECH`, `_CSCH`, `_COTH`, `_ARCSEC` and `_ARCCSC` return the correct values and report arguments outside their domain.
+- `PEEK` at the `VARPTR` address of a variable that no longer exists reads its last bytes instead of crashing, and `VARPTR` of a `TYPE` variable shows all its fields. `SADD` of a growing string no longer uses up the string space, and `SADD`, `VARPTR` and `VARPTR$` in the arguments of `CALL ABSOLUTE` are not overwritten.
+- A program that ends inside a procedure with an array parameter ends with its own exit code instead of crashing.
+- A `DECLARE LIBRARY` procedure can no longer change a string literal or `CONST` passed to it.
+- The debugger shows an erased array as "not dimensioned".
+- A `FOR` loop with an `INTEGER` or `LONG` counter and a limit near the ends of `_INTEGER64` no longer ends too early.
+- A natively linked program that ends with a zip archive still open completes it, as other programs do.
+- Windows: when the runner cannot be kept in the user's cache folder, the copies earlier runs left in `%TEMP%` are removed.
+- QIR: the bits of a float constant (`0x...`) no longer accept a sign.
+- Editor tools: `METHOD` and `CONSTRUCTOR` of a `CLASS` are blocks for the formatter and the language server; the outline, completion, hover, go to definition and find references know the members of a class, of `ME` and of its base class.
+- Editor tools: `try`, `enum`, `catch`, `finally`, `in`, `each`, `optional` and other words that are not reserved can be names; `qb-fmt` no longer changes their case or the indentation after them. A `TYPE` may be named like a command (`TYPE point`). The branches of `$IF ... $ELSE` may each open or close a block.
+- Editor tools: hover and completion show the syntax the compiler takes and no longer offer words it does not know. Find references no longer takes minutes in a program of thousands of procedures.
+- Debugger: a program with an infinite or NaN value stops at breakpoints instead of hanging the session; output is bounded; Stop works during the compile; `a(1)` finds the array when a variable has the same name; a program run without debugging ends with the session; "stop on entry" stops in the program's own file.
+- Web player: a program with a console only takes the keyboard and shows what is typed; a file that could not be saved is tried again and the page says so; keys and mouse buttons are released when the player loses the focus; removing the player from the page ends the program.
+- `DIM` in a SUB of an array that is `DIM SHARED` with constant bounds raises error 10 instead of being skipped.
+- A `STRING * n` passed to an `AS STRING` parameter, and any string a `DECLARE LIBRARY` function writes into, keeps what was written.
+- An index with a function call in an argument is evaluated once.
+- `CONST` expressions give the same value as at run time (precision, unsigned 64-bit values, type symbols, `&H`/`&O`/`&B`, signs, `SQR`, colour functions, constants of a SUB).
+- Names with the type symbols `%&`, `~%&` and `` ~` `` are accepted, and TYPE fields with symbols such as `%%`.
+- Array elements work in `$"{...}"`, `_TOSTR$`, `_IIF` and variadic arguments; `_IIF` has a type that holds both values.
+- `COMMON v AS _OFFSET`, `SHARED v AS STRING * constant` and `BIT * n` under `$NOPREFIX` compile.
+- 64-bit literals such as `-1~&&` no longer build a program that does not start; `_ROUND` keeps `_UNSIGNED _INTEGER64` values.
+- `VAL` assigned to a `DOUBLE` is rounded once.
+- Very long expressions compile faster (8,000 terms: 4.2 s to 1.1 s).
+- `SCREEN 10` shows its display values, blinking ones included, in the window, `_PUTIMAGE` to 32-bit images, `_PRINTIMAGE`, `_ICON` and `_CLIPBOARDIMAGE`.
+- Fixed a crash of `PUT` with an empty picture placed far outside the page.
+- `VIEW` after `WINDOW` maps the window onto the new viewport and fills all of it.
+- `_PRINTSTRING` with a Unicode font on a text screen reads its text as UTF-32.
+- A page made after `WIDTH` no longer takes `VIEW` and `WINDOW` from a freed page.
+- `_FREEIMAGE` refuses the console (error 5); it used to stop all console output.
+- `SUB _GL` is run in every start of a program: when the first frame came before the window was ready, the program ran without it ("no OpenGL context").
+- `_PUTIMAGE` and `_MAPTRIANGLE` cut colours to the range of the destination page.
+- `CIRCLE` with a huge radius around the page no longer takes seconds to minutes.
+- `_SHADER` reports bindings and overrides of its own however they are written, and accepts those words in comments.
+- Pipelines of freed shaders are released.
+- 3D `_MAPTRIANGLE` in small batches on the GPU keeps the depth buffer of the image.
+
+### Security
+
+- TLS 1.2 records over 16,384 bytes are refused, a failing random source of the system is an error of the connection instead of the end of the program, and AES-GCM keys are wiped from memory after use.
+- Control characters in the error messages of the tools no longer reach the terminal.
+- The release workflow of a new package (`qbit new`) verifies the signature of the QBNex release it uses and gives the GitHub token only to the steps that need it.
+- The release signing key is never in a step that builds code of others, a release tag must point at a commit of `main`, and the Docker image is made only from a release whose checksum list is signed.
+- `X-Api-Key`, `X-Goog-Api-Key` and `Host` are not sent on when a redirect leads to another server.
+- Windows: the system libraries a program's runner is linked with are loaded from System32, not from the program's folder. So are the graphics and sound libraries it opens later (`d3d12.dll`, `vulkan-1.dll`, `opengl32.dll`, `winmm.dll` and others): a copy of one of them next to a program is no longer used. DLLs named by `DECLARE LIBRARY` are found as before.
+
 ## [2.6.2] - 2026-12-22
 
 ### Fixed

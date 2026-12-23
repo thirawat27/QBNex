@@ -242,6 +242,16 @@ missing "$T/emit.exe"
 run qir 0 "$T/clean.bas" -o "$T/named.qir"
 exists "$T/named.qir"
 
+# ---- a source file whose name starts with - or has a point in it ----
+printf 'PRINT "DASH_OK"\n' > "$T/-dash.bas"
+printf 'PRINT "POINT_OK"\n' > "$T/v1.2.bas"
+cd "$T"
+run dash 0 run -dash.bas
+has dash "DASH_OK"
+run point 0 run v1.2
+has point "POINT_OK"
+cd "$ROOT"
+
 # ---- -s: list, read one, write one (debuginfo has no effect), reject others ----
 run settings 0 -s
 has settings "Settings file:"

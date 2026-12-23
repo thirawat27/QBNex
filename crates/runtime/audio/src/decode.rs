@@ -364,25 +364,6 @@ impl Resampler {
     }
 }
 
-/// Resamples a whole buffer (see [`Resampler`]). None when a rate is outside
-/// [`RESAMPLE_RATES`], the result would be over [`MAX_DECODED_SECONDS`] or
-/// it cannot be allocated.
-pub fn resample(input: &[f32], channels: usize, from: u32, to: u32) -> Option<Vec<f32>> {
-    if from == to || channels == 0 {
-        return Some(input.to_vec());
-    }
-    let mut r = Resampler::new(channels, from, to)?;
-    let frames = r.frames_out((input.len() / channels) as u64);
-    if frames > MAX_DECODED_SECONDS * u64::from(to) {
-        return None;
-    }
-    let mut out = Vec::new();
-    out.try_reserve_exact(usize::try_from(frames).ok()?.checked_mul(channels)?).ok()?;
-    r.push(input, &mut out);
-    r.finish(&mut out);
-    Some(out)
-}
-
 /// The samples of a sound decoded into memory, growing up to its limit
 /// ([`MAX_DECODED_SECONDS`], [`MAX_DECODED_BYTES`]) with fallible
 /// allocations: a file too long or too large for memory fails to open
@@ -836,6 +817,15 @@ mod tests {
         assert_eq!(c.data.len(), 6);
     }
 
+    /// `input` resampled at once; None for a rate or channel count that is refused.
+    fn resample(input: &[f32], channels: usize, from: u32, to: u32) -> Option<Vec<f32>> {
+        let mut r = Resampler::new(channels, from, to)?;
+        let mut out = Vec::new();
+        r.push(input, &mut out);
+        r.finish(&mut out);
+        Some(out)
+    }
+
     /// Resampling in pieces gives what resampling at once gives.
     #[test]
     fn resampler_in_pieces() {
@@ -864,7 +854,6 @@ mod tests {
         assert_eq!(resample(&[0.0; 8], 1, 1, 48000), None);
         assert_eq!(resample(&[0.0; 8], 2, 48000, 0), None);
         assert_eq!(resample(&[0.0; 8], 1, 1000, 768_001), None);
-        assert_eq!(resample(&[0.5; 8], 1, 7, 7), Some(vec![0.5; 8]));
         let p = tmp("rate1.wav", &wav(1, 1, 8, &[128, 255, 0, 128]));
         assert!(load_file(&p, 48000).is_none());
         std::fs::remove_file(p).ok();

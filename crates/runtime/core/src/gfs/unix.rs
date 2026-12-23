@@ -12,8 +12,8 @@ impl Handle {
 }
 
 /// Opens like `CreateFileA` with `OPEN_ALWAYS` (`how` != 0) or
-/// `OPEN_EXISTING`: a missing file is created, an existing one is never
-/// truncated except by `how` 2. Writes go to the current position (no
+/// `OPEN_EXISTING`: a missing file is created, an existing one is kept as it is
+/// ([`open`] empties it for `how` 2). Writes go to the current position (no
 /// O_APPEND: APPEND mode seeks to LOF itself, PUT/SEEK need real positions).
 /// The file, or whether the open was refused for lack of permission (as opposed
 /// to a missing file or path).
@@ -25,7 +25,7 @@ fn try_open(name: &std::path::Path, access: i32, how: i32) -> Result<File, bool>
         _ => o.read(true).write(true),
     };
     let writes = access & 2 != 0;
-    o.create(how != 0 && writes).truncate(how == 2 && writes);
+    o.create(how != 0 && writes).truncate(false);
     let denied = |e: std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
     match o.open(name) {
         Ok(f) => Ok(f),
@@ -61,9 +61,16 @@ pub fn open(s: &mut Slot, namez: &[u8], access: i32, restrictions: i32, how: i32
     }
     match h {
         Ok(f) => {
-            // one fstat for both: the file's identity, and whether it is a regular file
-            s.ident = f.metadata().ok().filter(std::fs::Metadata::is_file).and_then(|m| identity(&m));
-            if s.ident.is_some() && !share(&f, restrictions) {
+            // one fstat for all: the file's identity, whether it is a regular file, and a
+            // folder, which opens for reading but is "Permission denied" as on Windows
+            let meta = f.metadata().ok();
+            if meta.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+                return -7;
+            }
+            s.ident = meta.filter(std::fs::Metadata::is_file).and_then(|m| identity(&m));
+            // OUTPUT empties the file only once it is this program's to write
+            let empty = how == 2 && access & 2 != 0;
+            if s.ident.is_some() && (!share(&f, restrictions) || (empty && f.set_len(0).is_err())) {
                 s.ident = None;
                 return -7;
             }

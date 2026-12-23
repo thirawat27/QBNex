@@ -329,6 +329,13 @@ impl Vm<'_, '_> {
         }
         // the main module passes addresses but keeps none across statements
         let from = self.frames.get(1).map_or(self.nums.len(), |f| f.nb);
+        if rt::dosx::holds_addresses(&self.rt) {
+            for (lo, hi) in self.mem.retired_spans() {
+                if !self.nums[from..].iter().any(|&v| v >= lo && v < hi) {
+                    self.end_storage(lo, hi);
+                }
+            }
+        }
         let regs = &self.nums[from..];
         self.mem.prune_retired(|lo, hi| regs.iter().any(|&v| v >= lo && v < hi));
     }
@@ -379,14 +386,48 @@ impl Vm<'_, '_> {
     pub(super) fn free_owned(&mut self, from: usize) {
         while self.owned.len() > from {
             let p = self.owned.pop().unwrap();
-            // FIELD on a variable of this procedure: the link ends with the variable
-            // (a later GET stored the record into the freed slot)
-            if !self.rt.field_vars.is_empty()
+            if rt::dosx::holds_addresses(&self.rt)
                 && let Some((lo, hi)) = self.mem.var_range(p)
             {
-                self.rt.field_vars.retain(|f| f.0 < lo || f.0 >= hi);
+                self.end_storage(lo, hi);
             }
             self.mem.free_var(p);
         }
+    }
+
+    /// The storage `lo..hi` is about to be freed: nothing the runtime keeps for PEEK, POKE
+    /// and FIELD refers to it any more.
+    #[cold]
+    fn end_storage(&mut self, lo: u64, hi: u64) {
+        rt::dosx::keep_last(self, lo, hi);
+        rt::dosx::end_storage(&mut self.rt, lo, hi);
+    }
+
+    /// Runs `change`, a DIM, REDIM or ERASE of the array `desc` (`keep`: REDIM _PRESERVE).
+    pub(super) fn change_array(&mut self, desc: u64, keep: bool, change: impl FnOnce(&mut crate::mem::Mem) -> Result<(), i32>) -> Result<(), i32> {
+        self.mem.keep_freed = self.frames.len() > 1;
+        let r = if rt::dosx::holds_addresses(&self.rt) {
+            let (lo, n) = self.mem.array_extent(desc).unwrap_or_default();
+            rt::dosx::keep_last(self, lo, lo + n);
+            let r = change(&mut self.mem);
+            let (new, len) = self.mem.array_extent(desc).unwrap_or_default();
+            if new != lo {
+                if keep {
+                    // the FIELD variables that are kept have moved
+                    for f in &mut self.rt.field_vars {
+                        let at = f.0.wrapping_sub(lo);
+                        if at < n.min(len) {
+                            f.0 = new + at;
+                        }
+                    }
+                }
+                rt::dosx::end_storage(&mut self.rt, lo, lo + n);
+            }
+            r
+        } else {
+            change(&mut self.mem)
+        };
+        self.prune_retired();
+        r
     }
 }

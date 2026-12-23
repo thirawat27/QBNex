@@ -15,12 +15,19 @@ export CARGO_BUILD_JOBS
 features="--features qb-exec/gpu"
 [ "${QBNEX_GPU:-1}" = "0" ] && features=""
 # shellcheck disable=SC2086
-cargo build --release -p qb-exec $features --target-dir target
+cargo build --release --locked -p qb-exec $features --target-dir target
 # Build the runtime library and capture the system libraries it needs.
 # --color never: with CARGO_TERM_COLOR=always (CI) the note ends in an ANSI reset
 # code that would stick to the last library (-lc becomes "-lc\033[0m").
-libs=$(cargo rustc --color never --release -p qb-native $features --target-dir target -- --print native-static-libs 2>&1 \
-    | sed -n 's/.*native-static-libs: //p' | tail -n 1)
+log=$(mktemp)
+if ! cargo rustc --color never --release --locked -p qb-native $features --target-dir target -- --print native-static-libs > "$log" 2>&1; then
+    cat "$log" >&2
+    rm -f "$log"
+    echo "native-kit: cannot build qb-native" >&2
+    exit 1
+fi
+libs=$(sed -n 's/.*native-static-libs: //p' "$log" | tail -n 1)
+rm -f "$log"
 [ -n "$libs" ] || { echo "native-kit: rustc printed no native-static-libs" >&2; exit 1; }
 sysroot=$(rustc --print sysroot)
 host=$(rustc -vV | sed -n 's/^host: //p')

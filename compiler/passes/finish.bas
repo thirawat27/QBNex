@@ -9,16 +9,17 @@ IF controllevel THEN
     CASE 3, 4: a$ = "DO without LOOP"
     CASE 5: a$ = "WHILE without WEND"
     CASE 10 TO 19: a$ = "SELECT CASE without END SELECT"
-    CASE 32: a$ = "SUB/FUNCTION without END SUB/FUNCTION"
     END SELECT
     ControlBlock_ReportAt
     GOTO errmes
 END IF
-IF ExecCounter > 0 THEN linenumber = ExecRef(ExecCounter): a$ = "$IF without $END IF": GOTO errmes
-
-IF ideindentsubs = 0 THEN
-    IF LEN(subfunc) THEN a$ = "SUB/FUNCTION without END SUB/FUNCTION": GOTO errmes
+IF ExecCounter > 0 THEN
+    linenumber = ExecRef(ExecCounter)
+    IF LEN(ExecRefFile(ExecCounter)) THEN inclevel = 1: incname$(1) = ExecRefFile(ExecCounter): inclinenumber(1) = linenumber
+    a$ = "$IF without $END IF": GOTO errmes
 END IF
+
+IF LEN(subfunc) THEN a$ = ControlBlock_OpenProc$: GOTO errmes
 
 
 'close the error handler (cannot be put in 'closemain' because subs/functions can also add error jumps to this file)
@@ -159,11 +160,6 @@ FOR x = 1 TO commonarraylistn
     END IF
 NEXT
 
-IF vWatchDesiredState <> vWatchOn THEN
-    vWatchRecompileAttempts = vWatchRecompileAttempts + 1
-    recompile = 1
-END IF
-
 IF recompile THEN
     do_recompile:
     recompile = 0
@@ -179,8 +175,8 @@ IF recompile THEN
     IF labelValidationResult = 2 THEN a$ = ModuleError$: GOTO errmes
 
     IF AutoConsoleOnlyEligible THEN
-        IF DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) = 0 THEN
-            DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) = 1
+        IF ConsoleOnly = 0 THEN
+            ConsoleOnly = 1
             AutoConsoleOnlyActive = -1
             Console = 1
         END IF
@@ -195,9 +191,6 @@ IF recompile THEN
     subfunc$ = ""
 
 
-    IF vWatchOn = 1 THEN
-        vWatchVariable "", 1
-    END IF
 
 
 
@@ -222,23 +215,7 @@ IF recompile THEN
         RESUME NEXT
 
         qberror:
-        '_CONSOLE ON
-        '_ECHO "A QB error has occurred (and you have compiled in debugging support)."
-        '_ECHO "Some key information (qbnex.bas):"
-        '_ECHO "Error" + STR$(ERR)
-        '_ECHO "Description: " + _ERRORMESSAGE$
-        '_ECHO "Line" + STR$(_ERRORLINE)
-        'IF _INCLERRORLINE THEN
-        '    _ECHO "Included line" + STR$(_INCLERRORLINE)
-        '    _ECHO "Included file " + _INCLERRORFILE$
-        'END IF
-        '_ECHO ""
-        '_ECHO "Loaded source file details:"
-        '_ECHO "qberrorhappened =" + STR$(qberrorhappened) + "; qberrorhappenedvalue =" + STR$(qberrorhappenedvalue) + "; linenumber =" + STR$(linenumber)
-        '_ECHO "ca$ = {" + ca$ + "}"
-        '_ECHO "linefragment = {" + linefragment+ "}"
 
-        IF Debug THEN ShowQbErrorDebugDisplay
         'not for the source file or an $INCLUDE file that cannot be opened (qberrorhappened
         '-1 is the probe that opens the source, -2 and -3 open an include; 53 file not found,
         '76 path not found, 75 access denied): "Cannot locate source file" or "File ... cannot
@@ -247,8 +224,6 @@ IF recompile THEN
 
         qberrorhappenedvalue = qberrorhappened
         qberrorhappened = 1
-
-        LogQbErrorDetails
 
         IF qberrorhappenedvalue >= 0 THEN
             a$ = "UNEXPECTED INTERNAL COMPILER ERROR! (error" + STR$(ERR) + " at compiler line" + STR$(_ERRORLINE) + ")": GOTO errmes 'internal comiler error

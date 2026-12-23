@@ -1,0 +1,4 @@
+$IF GUARDED = UNDEFINED THEN
+    $LET GUARDED = 1
+    DEF FNa (x) = x * 10
+$END IF

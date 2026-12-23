@@ -276,10 +276,6 @@ SUB ShowCompilerBanner
     UpdateCompilerProgress 0
 END SUB
 
-FUNCTION SCase$ (t$)
-    SCase$ = t$
-END FUNCTION
-
 SUB UpdateCompilerProgress (percentage AS LONG)
     IF compilerProgressVisible = 0 THEN EXIT SUB
     IF percentage <= compilerProgressLastPercentage THEN EXIT SUB

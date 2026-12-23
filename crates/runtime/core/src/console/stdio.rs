@@ -297,28 +297,13 @@ mod win {
         MB_ERR_INVALID_CHARS
     }
 
-    /// `CreateFileA("CONOUT$")` + `GetConsoleScreenBufferInfo`. Legacy left
+    /// [`conout`] + `GetConsoleScreenBufferInfo`. Legacy left
     /// the structure uninitialised when there is no console; here it is zero.
     pub unsafe fn conout_info() -> CONSOLE_SCREEN_BUFFER_INFO {
-        let sa = SECURITY_ATTRIBUTES {
-            nLength: core::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: core::ptr::null_mut(),
-            bInheritHandle: 1,
-        };
-        let h = CreateFileA(
-            c"CONOUT$".as_ptr().cast(),
-            GENERIC_READ | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            &sa,
-            OPEN_EXISTING,
-            0,
-            core::ptr::null_mut(),
-        );
+        let h = conout();
         let mut info: CONSOLE_SCREEN_BUFFER_INFO = core::mem::zeroed();
         GetConsoleScreenBufferInfo(h, &mut info);
-        if h != INVALID_HANDLE_VALUE {
-            CloseHandle(h);
-        }
+        close(h);
         info
     }
 

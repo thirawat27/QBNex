@@ -224,13 +224,13 @@
       "properties": {
         "qbnex.compilerPath": {
           "type": "string",
-          "scope": "machine-overridable",
+          "scope": "machine",
           "default": "qb",
           "description": "The QBNex compiler command (`qb` or `qbnex`, or a full path; `~` and the compileArgs variables are expanded). On Windows a `qb.cmd` / `qbnex.cmd` is replaced by the `qb.exe` next to it; otherwise point this at `qb.exe`."
         },
         "qbnex.compileArgs": {
           "type": "array",
-          "scope": "machine-overridable",
+          "scope": "machine",
           "items": {
             "type": "string"
           },
@@ -243,13 +243,13 @@
         },
         "qbnex.lsp.path": {
           "type": "string",
-          "scope": "machine-overridable",
+          "scope": "machine",
           "default": "",
           "description": "Path of the qb-lsp language server (`~` is the home folder). Empty or missing: the copy bundled in the extension's server folder, else `qb-lsp` on PATH, else the one in the compiler's folder, else `qb lsp`."
         },
         "qbnex.dap.path": {
           "type": "string",
-          "scope": "machine-overridable",
+          "scope": "machine",
           "default": "",
           "description": "Path of the qb-dap debug adapter (`~` is the home folder). Empty or missing: the copy bundled in the extension's server folder, else `qb-dap` on PATH, else the one in the compiler's folder, else `qb dap`."
         },
@@ -286,6 +286,7 @@
     "@types/vscode": "~1.91.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
+    "ovsx": "1.5.0",
     "typescript": "^7.0.2",
     "vscode-oniguruma": "^2.0.1",
     "vscode-textmate": "^9.4.1"

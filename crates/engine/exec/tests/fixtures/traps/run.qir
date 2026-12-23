@@ -1,0 +1,185 @@
+QIR 1
+meta console only
+global $__DOUBLE_T f64
+global $__SINGLE_N f32
+global $__SINGLE_TICKS f32
+global $__SINGLE_KEYS f32
+global $__SINGLE_BUTTONS f32
+global $__SINGLE_PLAYS f32
+datalabel L_TICKED
+datalabel L_PRESSED
+datalabel L_FIRED
+datalabel L_PLAYED
+func main
+line 3
+const.str %0 x7365636F6E64
+rt %1 _FILEEXISTS %0
+not.i32 %2 %1
+jz %2 ~I1.1
+line 4
+const.str %3 x7365636F6E64
+const.i32 %4 1
+const.i32 %5 0
+const.i32 %6 2
+rt OPEN %3 %6 %4 %5
+line 4
+const.i32 %7 1
+rt CLOSE %7
+line 5
+const.i32 %8 0
+const.f64 %9 0.02E+0
+ontimer %8 %9 L_TICKED
+line 6
+const.i32 %10 1
+onkey %10 L_PRESSED
+line 7
+const.i32 %11 0
+const.i32 %12 -2147483648
+onstrig %11 %12 L_FIRED
+line 8
+const.i32 %13 1
+onplay %13 L_PLAYED
+line 9
+const.i32 %14 0
+const.i32 %15 1
+const.i32 %16 0
+rt sub_timer %14 %15 %16
+line 9
+const.i32 %17 1
+const.i32 %18 1
+const.i32 %19 0
+rt sub_key %17 %18 %19
+line 9
+const.i32 %20 0
+const.i32 %21 0
+const.i32 %22 1
+const.i32 %23 1
+rt sub_strig %20 %21 %22 %23
+line 9
+const.i32 %24 1
+rt PLAYEVENT %24
+line 10
+const.i32 %25 0
+rt RUN %25
+line 11
+label ~I1.1
+label ~I1.E
+line 13
+const.str %26 x676F
+const.i32 %27 1
+const.i32 %28 0
+const.i32 %29 2
+rt OPEN %26 %29 %27 %28
+line 13
+const.i32 %30 1
+rt CLOSE %30
+line 14
+const.str %31 x4D42204C36342043
+rt PLAY %31
+line 15
+const.f64 %32 0.001E+0
+rt %33 TIMER.n %32
+store.f64 $__DOUBLE_T %33
+line 16
+label ~W1.T
+line 17
+load.f32 %34 $__SINGLE_N
+const.i32 %35 1
+cvt.f32.i32 %36 %35
+add.f32 %37 %34 %36
+store.f32 $__SINGLE_N %37
+line 18
+label ~W1.C
+const.f64 %38 0.001E+0
+rt %39 TIMER.n %38
+load.f64 %40 $__DOUBLE_T
+sub.f64 %41 %39 %40
+const.f64 %42 1.5E+0
+cvt.f32.f64 %43 %41
+cvt.f32.f64 %44 %42
+gt.f32 %45 %43 %44
+jz %45 ~W1.T
+label ~W1.X
+line 19
+const.str %46 x74696D6572
+const.i32 %47 0
+rt PRINTS %47 %46
+load.f32 %48 $__SINGLE_TICKS
+const.i32 %49 0
+cvt.f32.i32 %50 %49
+gt.f32 %51 %48 %50
+cvt.i64.i32 %52 %51
+rt %53 STR$.i64 %52
+const.str %54 x20
+concat %55 %53 %54
+const.i32 %56 0
+rt PRINTS %56 %55
+const.str %57 x6B6579
+const.i32 %58 0
+rt PRINTS %58 %57
+load.f32 %59 $__SINGLE_KEYS
+rt %60 STR$.f32 %59
+const.str %61 x20
+concat %62 %60 %61
+const.i32 %63 0
+rt PRINTS %63 %62
+const.str %64 x7374726967
+const.i32 %65 0
+rt PRINTS %65 %64
+load.f32 %66 $__SINGLE_BUTTONS
+rt %67 STR$.f32 %66
+const.str %68 x20
+concat %69 %67 %68
+const.i32 %70 0
+rt PRINTS %70 %69
+const.str %71 x706C6179
+const.i32 %72 0
+rt PRINTS %72 %71
+load.f32 %73 $__SINGLE_PLAYS
+rt %74 STR$.f32 %73
+const.str %75 x20
+concat %76 %74 %75
+const.i32 %77 0
+rt PRINTS %77 %76
+const.i32 %78 0
+rt PRINTNL %78
+line 20
+system
+label L_TICKED
+line 21
+load.f32 %79 $__SINGLE_TICKS
+const.i32 %80 1
+cvt.f32.i32 %81 %80
+add.f32 %82 %79 %81
+store.f32 $__SINGLE_TICKS %82
+line 21
+gret
+label L_PRESSED
+line 22
+load.f32 %83 $__SINGLE_KEYS
+const.i32 %84 1
+cvt.f32.i32 %85 %84
+add.f32 %86 %83 %85
+store.f32 $__SINGLE_KEYS %86
+line 22
+gret
+label L_FIRED
+line 23
+load.f32 %87 $__SINGLE_BUTTONS
+const.i32 %88 1
+cvt.f32.i32 %89 %88
+add.f32 %90 %87 %89
+store.f32 $__SINGLE_BUTTONS %90
+line 23
+gret
+label L_PLAYED
+line 24
+load.f32 %91 $__SINGLE_PLAYS
+const.i32 %92 1
+cvt.f32.i32 %93 %92
+add.f32 %94 %91 %93
+store.f32 $__SINGLE_PLAYS %94
+line 24
+gret
+end
+endfunc

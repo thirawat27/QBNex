@@ -25,7 +25,7 @@
 //! the next program and ends with that program's exit code.
 
 use qb_runtime::error::code;
-use super::builtins::{Host, DBLOCK};
+use super::builtins::{Host, RtState, DBLOCK};
 use super::{e, R, V};
 use std::time::Instant;
 
@@ -34,10 +34,10 @@ struct Mirror {
     off: usize,
     addr: u64,
     len: usize,
-    /// array descriptor (0 = a scalar) and the array's (first element, bytes)
-    /// when mirrored: a REDIM/ERASE since then makes the mirror stale
+    /// array descriptor (0 = a scalar)
     desc: u64,
-    extent: (u64, u64),
+    /// the variable is gone (`end_storage`): the mirror keeps its last bytes
+    ended: bool,
 }
 
 #[derive(Default)]
@@ -330,21 +330,38 @@ fn overlap(m: &Mirror, lo: usize, hi: usize) -> Option<(usize, usize)> {
     (s < t).then_some((s, t))
 }
 
-/// Drops mirrors of arrays that were redimensioned or erased.
-fn prune(vm: &mut dyn Host<'_>) {
-    let mut ms = std::mem::take(&mut vm.rt().dos.mirrors);
-    ms.retain(|m| m.desc == 0 || vm.array_extent(m.desc).ok() == Some(m.extent));
-    vm.rt().dos.mirrors = ms;
+/// Whether some address of a variable is held outside the program's variables: by a
+/// VARPTR mirror or a FIELD statement.
+pub(crate) fn holds_addresses(rt: &RtState<'_>) -> bool {
+    !(rt.dos.mirrors.is_empty() && rt.field_vars.is_empty())
+}
+
+/// Before the storage `lo..hi` may go: its VARPTR mirrors get what it holds now.
+pub(crate) fn keep_last(vm: &mut dyn Host<'_>, lo: u64, hi: u64) {
+    let spans: Vec<(usize, usize)> = vm.rt().dos.mirrors.iter().filter(|m| m.addr >= lo && m.addr < hi).map(|m| (DBLOCK + m.off, m.len)).collect();
+    for (at, len) in spans {
+        // (the bytes are live storage: this cannot fail)
+        let _ = sync_in(vm, at, at + len);
+    }
+}
+
+/// The storage `lo..hi` is gone: PEEK of its VARPTR mirrors reads the bytes they have, and
+/// FIELD variables in it are no longer linked (GET stored the record there).
+pub(crate) fn end_storage(rt: &mut RtState<'_>, lo: u64, hi: u64) {
+    for m in &mut rt.dos.mirrors {
+        m.ended |= m.addr >= lo && m.addr < hi;
+    }
+    rt.field_vars.retain(|f| f.0 < lo || f.0 >= hi);
 }
 
 /// Copies the variables mirrored in cmem[lo..hi] into cmem.
 fn sync_in(vm: &mut dyn Host<'_>, lo: usize, hi: usize) -> R<()> {
-    prune(vm);
     let spans: Vec<(usize, u64, usize)> = vm
         .rt()
         .dos
         .mirrors
         .iter()
+        .filter(|m| !m.ended)
         .filter_map(|m| overlap(m, lo, hi).map(|(s, t)| (s, m.addr + (s - DBLOCK - m.off) as u64, t - s)))
         .collect();
     for (at, addr, n) in spans {
@@ -356,13 +373,12 @@ fn sync_in(vm: &mut dyn Host<'_>, lo: usize, hi: usize) -> R<()> {
 
 /// Writes cmem[lo..hi] back into the array elements mirrored there.
 fn sync_out(vm: &mut dyn Host<'_>, lo: usize, hi: usize) -> R<()> {
-    prune(vm);
     let spans: Vec<(usize, u64, usize)> = vm
         .rt()
         .dos
         .mirrors
         .iter()
-        .filter(|m| m.desc != 0)
+        .filter(|m| m.desc != 0 && !m.ended)
         .filter_map(|m| overlap(m, lo, hi).map(|(s, t)| (s, m.addr + (s - DBLOCK - m.off) as u64, t - s)))
         .collect();
     for (at, addr, n) in spans {
@@ -374,26 +390,30 @@ fn sync_out(vm: &mut dyn Host<'_>, lo: usize, hi: usize) -> R<()> {
 
 /// VARPTR of a numeric variable (`desc` = 0) or of an element of the array `desc`.
 fn varptr(vm: &mut dyn Host<'_>, addr: u64, desc: u64, size: usize) -> R<i64> {
-    prune(vm);
-    let (base, len, extent) = if desc != 0 {
+    let (base, len) = if desc != 0 {
         let x = vm.array_extent(desc)?;
-        (x.0, x.1 as usize, x)
+        (x.0, x.1 as usize)
     } else {
-        (addr, size, (0, 0))
+        (addr, size)
     };
-    let found = vm.rt().dos.mirrors.iter().position(|m| m.addr == base && m.desc == desc);
+    // The mirror of a variable that is gone serves the next one at its address (a local
+    // variable of the same SUB); one that is too short is of the first field of a TYPE.
+    let rt = vm.rt();
+    let found = rt.dos.mirrors.iter_mut().find(|m| m.addr == base && m.desc == desc && m.len >= len.min(0x10000 - m.off));
     let off = match found {
-        Some(i) => vm.rt().dos.mirrors[i].off,
+        Some(m) => {
+            m.ended = false;
+            m.off
+        }
         None => {
-            let rt = vm.rt();
             let off = rt.cmem_next;
             // the mirror stays inside the 64 KB segment
             let len = len.min(0x10000usize.saturating_sub(off));
             if len == 0 {
                 return e(code::OUT_OF_MEMORY);
             }
-            rt.cmem_next += len;
-            rt.dos.mirrors.push(Mirror { off, addr: base, len, desc, extent });
+            rt.cmem_taken(off + len);
+            rt.dos.mirrors.push(Mirror { off, addr: base, len, desc, ended: false });
             off
         }
     };

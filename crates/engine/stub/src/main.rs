@@ -182,6 +182,30 @@ const STALE_RUNNER: Duration = Duration::from_secs(30 * 24 * 3600);
 /// writing one now is seconds old.
 const STALE_TMP: Duration = Duration::from_secs(3600);
 
+/// A folder of one run ([`private_dir`]) older than this is not being written any more.
+#[cfg(windows)]
+const STALE_PRIVATE: Duration = Duration::from_secs(60);
+
+/// Removes the folders in `temp` that earlier runs made because the cache could not be
+/// written ([`private_dir`]): the runner in one is loaded until its program ends, so no
+/// run can remove its own. One still in use cannot be removed and stays.
+#[cfg(windows)]
+fn sweep_private(temp: &Path, now: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(temp) else { return };
+    for e in entries.flatten() {
+        let Ok(name) = e.file_name().into_string() else { continue };
+        let ours = name.strip_prefix("qbnex-runner-").and_then(|r| r.split_once('-')).is_some_and(|(pid, stamp)| {
+            !pid.is_empty() && !stamp.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) && stamp.bytes().all(|b| b.is_ascii_hexdigit())
+        });
+        // (a link is no folder here: what it leads to is not touched)
+        let Ok(meta) = e.metadata() else { continue };
+        let age = meta.modified().ok().and_then(|m| now.duration_since(m).ok()).unwrap_or(Duration::ZERO);
+        if ours && meta.is_dir() && age >= STALE_PRIVATE {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 /// The runner build id in a cache entry name: `qb-exec-<16 hex>[-gui]` followed by
 /// `suffix` (the executable suffix, or `.d` for a folder of named links).
 fn runner_id_of<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
@@ -318,6 +342,8 @@ fn main() {
                 }
                 // no writable cache: a folder of this run only
                 _ => {
+                    #[cfg(windows)]
+                    sweep_private(&std::env::temp_dir(), std::time::SystemTime::now());
                     let dir = private_dir().unwrap_or_else(|| fail(gui, "cannot write the runner to a cache or temporary folder"));
                     let p = store(&dir, name, &bytes).unwrap_or_else(|e| fail(gui, &format!("cannot write the runner: {e}")));
                     private = Some(dir);
@@ -328,27 +354,37 @@ fn main() {
     };
     drop(f);
     if runner.extension().is_some_and(|e| e == "dll") {
-        // (a folder of this run only stays behind: the library is in use until the end)
+        // (a folder of this run only stays until a later run removes it: the library is in
+        // use until the end)
         in_process(&runner, gui)
     }
     let runner = named(&runner, &base, &me, packed.runner_len);
     launch(&runner, &me, gui, private.as_deref())
 }
 
+/// Loads the library `lib`. The libraries it is linked with come from System32 only:
+/// the usual search starts in the folder of the program, where a DLL that came with a
+/// download would be loaded in place of the system's.
+#[cfg(windows)]
+fn load(lib: &Path) -> std::io::Result<windows_sys::Win32::Foundation::HMODULE> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    // (these flags take a full path, with `\` only)
+    let w: Vec<u16> = std::path::absolute(lib)?.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: a NUL-terminated path.
+    let h = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if h.is_null() { Err(std::io::Error::last_os_error()) } else { Ok(h) }
+}
+
 /// Runs the program in this process: loads the runner library and calls its entry,
 /// which reads the program from this file (`current_exe`) and ends the process.
 #[cfg(windows)]
 fn in_process(lib: &Path, gui: bool) -> ! {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    let w: Vec<u16> = lib.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: a NUL-terminated path of the runner this program carries (its size and
-    // build id checked when it was unpacked); its entry takes nothing and ends the process.
+    use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+    let h = load(lib).unwrap_or_else(|e| fail(gui, &format!("cannot load {}: {e}", lib.display())));
+    // SAFETY: the runner this program carries (its size and build id checked when it was
+    // unpacked); its entry takes nothing and ends the process.
     unsafe {
-        let h = LoadLibraryW(w.as_ptr());
-        if h.is_null() {
-            fail(gui, &format!("cannot load {}: {}", lib.display(), std::io::Error::last_os_error()));
-        }
         let Some(entry) = GetProcAddress(h, c"qbnex_main".as_ptr().cast()) else { fail(gui, &format!("{} is not a QBNex runner", lib.display())) };
         let entry: extern "C" fn() = std::mem::transmute(entry);
         entry();
@@ -499,6 +535,79 @@ mod tests {
         want.sort();
         assert_eq!(left, want);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The folders of runs that have ended go; one made just now, one whose runner is
+    /// loaded and what is not the launcher's stay.
+    #[cfg(windows)]
+    #[test]
+    fn sweep_private_clears_the_folders_of_earlier_runs() {
+        use super::{load, sweep_private, STALE_PRIVATE};
+        let d = std::env::temp_dir().join(format!("qb_stub_private_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut all = ["other", "qbnex-runner-12-18a3f", "qbnex-runner-13-18a40", "qbnex-runner-13-18a40.old", "qbnex-runner-notes"].to_vec();
+        for name in &all {
+            std::fs::create_dir_all(d.join(name)).unwrap();
+            std::fs::copy(system32("glu32.dll"), d.join(name).join("runner.dll")).unwrap();
+        }
+        let left = || {
+            let mut v: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            v.sort();
+            v
+        };
+        let used = load(&d.join("qbnex-runner-13-18a40").join("runner.dll")).unwrap();
+        sweep_private(&d, SystemTime::now());
+        assert_eq!(left(), all, "another program may be starting from it");
+        sweep_private(&d, SystemTime::now() + 2 * STALE_PRIVATE);
+        all.remove(1);
+        assert_eq!(left(), all);
+        assert!(d.join("qbnex-runner-13-18a40").join("runner.dll").exists());
+        // SAFETY: loaded above, and nothing of it is used.
+        unsafe { windows_sys::Win32::Foundation::FreeLibrary(used) };
+        sweep_private(&d, SystemTime::now() + 2 * STALE_PRIVATE);
+        all.remove(1);
+        assert_eq!(left(), all, "its program has ended");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(windows)]
+    fn system32(name: &str) -> std::path::PathBuf {
+        Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32").join(name)
+    }
+
+    /// The libraries the runner is linked with come from System32, not from the folder of
+    /// the program, where a download may have put one of the same name.
+    #[cfg(windows)]
+    #[test]
+    fn libraries_of_the_runner_come_from_the_system() {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleA};
+        const RUNNER: &str = "QB_STUB_TEST_RUNNER";
+        if let Some(runner) = std::env::var_os(RUNNER) {
+            // the copy of this program started below
+            super::load(Path::new(&runner)).unwrap();
+            let mut path = [0u16; 1024];
+            // SAFETY: a NUL-terminated name, and a buffer of the length given.
+            let n = unsafe { GetModuleFileNameW(GetModuleHandleA(c"opengl32.dll".as_ptr().cast()), path.as_mut_ptr(), 1024) };
+            println!("<{}>", std::ffi::OsString::from_wide(&path[..n as usize]).display());
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("qb_stub_planted_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("cache")).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), d.join("program.exe")).unwrap();
+        // (glu32.dll is linked with opengl32.dll, which Windows looks for as it does for most)
+        std::fs::copy(system32("glu32.dll"), d.join("cache").join("runner.dll")).unwrap();
+        std::fs::copy(system32("opengl32.dll"), d.join("opengl32.dll")).unwrap();
+        let o = std::process::Command::new(d.join("program.exe"))
+            .args(["--exact", "tests::libraries_of_the_runner_come_from_the_system", "--nocapture"])
+            .env(RUNNER, d.join("cache").join("runner.dll"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        let out = String::from_utf8_lossy(&o.stdout).to_lowercase();
+        let want = format!("<{}>", system32("opengl32.dll").display()).to_lowercase();
+        assert!(out.contains(&want), "not {want}: {out}");
     }
 
     /// A leftover temporary file under this process id does not stop the runner

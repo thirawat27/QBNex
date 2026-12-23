@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::manifest::check_name;
+use crate::manifest::{check_name, is_device_name, is_stdlib_module};
 
 const PACKAGE_TOML: &str = include_str!("../templates/package.toml");
 const MODULE: &str = include_str!("../templates/module.bas");
@@ -48,10 +48,17 @@ fn libs_section(lib: &str) -> String {
 /// Returns the files written, `/`-separated.
 pub fn scaffold(dir: &Path, name: &str, native: bool, qbnex: &str) -> Result<Vec<String>, String> {
     check_name(name)?;
+    let module = name.replace('-', "_");
+    // the package would be refused by its own package.toml, or by Windows
+    if is_device_name(name) {
+        return Err(format!("{name} is a device name on Windows, which cannot hold bas/{name}.bas; use another name"));
+    }
+    if is_stdlib_module(&module) {
+        return Err(format!("{module} is a module of the standard library, which $IMPORT finds first; use another name"));
+    }
     if dir.exists() && std::fs::read_dir(dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
         return Err(format!("{} exists and is not empty", dir.display()));
     }
-    let module = name.replace('-', "_");
     let lib = module.clone();
     let prefix = prefix_of(name);
     let description = format!("What the {name} package does, in one line");
@@ -137,6 +144,37 @@ mod tests {
         assert_eq!(packed.file_name, "my-geo-0.1.0-any.zip");
         assert!(scaffold(&d, "my-geo", false, ">=2.0.0").unwrap_err().contains("not empty"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A name whose module file or module name a package.toml may not have makes nothing,
+    /// rather than a package that never installs.
+    #[test]
+    fn names_a_package_cannot_use_are_refused() {
+        for (name, why) in [("con", "Windows"), ("com1", "Windows"), ("json", "standard library"), ("core", "standard library")] {
+            let d = temp(name);
+            let made = scaffold(&d, name, false, ">=2.0.0");
+            assert!(made.as_ref().is_err_and(|e| e.contains(why)), "{name}: {made:?}");
+            assert!(!d.exists(), "{name}");
+        }
+    }
+
+    /// qbit runs in these workflows with a release it checked by its signature, and the
+    /// token that may write releases reaches only the steps that call gh.
+    #[test]
+    fn the_release_workflows_check_the_signature_and_keep_the_token_to_gh() {
+        for text in [RELEASE, RELEASE_NATIVE] {
+            let text = text.replace("\r\n", "\n");
+            for part in [qb_net::sign::RELEASE_PUBLIC_KEY, "SHA256SUMS.txt.sig", "QBNex release checksums v1", "pkeyutl -verify"] {
+                assert!(text.contains(part), "{part}");
+            }
+            assert!(text.find("pkeyutl -verify") < text.find("sha256sum -c"), "the list is checked before it is used");
+            let steps: Vec<&str> = text.split("\n      - ").collect();
+            assert!(!steps[0].contains("GH_TOKEN"), "not for the whole job");
+            for step in &steps[1..] {
+                assert_eq!(step.contains("GH_TOKEN"), step.contains("gh release "), "{step}");
+                assert!(!(step.contains("GH_TOKEN") && step.contains("./qbit")), "{step}");
+            }
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
@@ -63,7 +63,6 @@ pub struct Part {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     pub index_count: u32,
-    pub vertex_count: u32,
     pub material: Material,
     /// Node transform within the model (glTF node tree).
     pub local: Mat4,
@@ -150,7 +149,6 @@ impl Model {
                     vbuf,
                     ibuf,
                     index_count: p.idx.len() as u32,
-                    vertex_count: p.verts.len() as u32,
                     material: p.material,
                     local: p.local,
                 }
@@ -455,6 +453,9 @@ fn lighting(n: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 }
 "#;
 
+/// The variables of [`PRELUDE`] with a binding.
+const BINDINGS: [&str; 4] = ["fu", "du", "tex", "smp"];
+
 const EPILOGUE: &str = r#"
 @fragment
 fn fs(o: Out, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
@@ -515,12 +516,6 @@ impl Shader {
         if !user.contains("fn shade") {
             return Err(ShaderError { line: 0, column: 0, message: "the shader must define fn shade(i: ShadeIn) -> vec4<f32>".into() });
         }
-        // The pipeline layout has the prelude's bindings only. A shader with a binding
-        // or an override of its own passes naga and fails when the pipeline is made,
-        // which ends the program instead of returning an error here.
-        if ["@group", "@binding", "override "].iter().any(|k| user.contains(k)) {
-            return Err(ShaderError { line: 0, column: 0, message: "a shader cannot declare @group/@binding variables or overrides of its own".into() });
-        }
         let source = format!("{PRELUDE}{user}\n{EPILOGUE}");
         let user_lines = user.matches('\n').count() as u32 + 1;
         let place = |loc: Option<naga::SourceLocation>, message: String| {
@@ -536,6 +531,13 @@ impl Shader {
             }
         };
         let module = naga::front::wgsl::parse_str(&source).map_err(|e| place(e.location(&source), e.message().to_string()))?;
+        // The pipeline layout has the prelude's bindings only. A shader with a binding
+        // or an override of its own passes naga and fails when the pipeline is made,
+        // which loses the device instead of returning an error here.
+        let own = |v: &naga::GlobalVariable| v.binding.is_some() && !v.name.as_deref().is_some_and(|n| BINDINGS.contains(&n));
+        if !module.overrides.is_empty() || module.global_variables.iter().any(|(_, v)| own(v)) {
+            return Err(ShaderError { line: 0, column: 0, message: "a shader cannot declare @group/@binding variables or overrides of its own".into() });
+        }
         let mut v = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
         v.validate(&module).map_err(|e| {
             let mut msg = e.as_inner().to_string();
@@ -569,8 +571,9 @@ pub struct SceneRenderer {
     tex_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     white: wgpu::TextureView,
-    default_shader: Shader,
-    pipelines: HashMap<u64, wgpu::RenderPipeline>,
+    default_shader: Arc<Shader>,
+    /// by shader id, with the shader each is for (see [`SceneRenderer::ensure_pipelines`])
+    pipelines: HashMap<u64, (Weak<Shader>, wgpu::RenderPipeline)>,
     draw_buf: Option<(wgpu::Buffer, u64)>,
     depth: Option<(wgpu::TextureView, u32, u32)>,
     /// Draw calls of the last [`SceneRenderer::render`].
@@ -626,7 +629,7 @@ impl SceneRenderer {
             tex_layout,
             sampler,
             white,
-            default_shader: Shader::default_lit(),
+            default_shader: Arc::new(Shader::default_lit()),
             pipelines: HashMap::new(),
             draw_buf: None,
             depth: None,
@@ -634,7 +637,7 @@ impl SceneRenderer {
         }
     }
 
-    fn ensure_pipeline(&mut self, gpu: &Gpu, shader: &Shader) {
+    fn ensure_pipeline(&mut self, gpu: &Gpu, shader: &Arc<Shader>) {
         if self.pipelines.contains_key(&shader.id) {
             return;
         }
@@ -673,7 +676,7 @@ impl SceneRenderer {
             multiview_mask: None,
             cache: None,
         });
-        self.pipelines.insert(shader.id, p);
+        self.pipelines.insert(shader.id, (Arc::downgrade(shader), p));
     }
 
     fn depth_view(&mut self, gpu: &Gpu, w: u32, h: u32) {
@@ -684,10 +687,11 @@ impl SceneRenderer {
         }
     }
 
-    /// Pipelines of the default shader and of every shader `instances` use.
+    /// Pipelines of the default shader and of every shader `instances` use; those of
+    /// shaders freed since the last frame go.
     fn ensure_pipelines(&mut self, gpu: &Gpu, instances: &[Instance]) {
-        let default = Shader { id: self.default_shader.id, source: String::new() };
-        let mut shaders: Vec<Arc<Shader>> = Vec::new();
+        self.pipelines.retain(|_, (shader, _)| shader.strong_count() > 0);
+        let mut shaders = vec![self.default_shader.clone()];
         for inst in instances {
             if let Some((s, _)) = &inst.model.shader
                 && !shaders.iter().any(|x| x.id == s.id)
@@ -695,9 +699,6 @@ impl SceneRenderer {
                 shaders.push(s.clone());
             }
         }
-        let lit = std::mem::replace(&mut self.default_shader, default);
-        self.ensure_pipeline(gpu, &lit);
-        self.default_shader = lit;
         for s in &shaders {
             self.ensure_pipeline(gpu, s);
         }
@@ -809,7 +810,7 @@ impl SceneRenderer {
             let (mut cur_shader, mut cur_view, mut cur_part) = (u64::MAX, std::ptr::null(), std::ptr::null());
             for (k, dr) in draws.iter().enumerate() {
                 if dr.shader != cur_shader {
-                    pass.set_pipeline(&self.pipelines[&dr.shader]);
+                    pass.set_pipeline(&self.pipelines[&dr.shader].1);
                     cur_shader = dr.shader;
                 }
                 let v = std::ptr::from_ref(dr.view);
@@ -830,5 +831,34 @@ impl SceneRenderer {
         }
         gpu.queue.submit([enc.finish()]);
         self.last_draw_calls = calls;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that compiles, uses and frees shaders all the time keeps the pipelines of
+    /// those it still has, not of all it ever had.
+    #[test]
+    fn pipelines_of_freed_shaders_are_dropped() {
+        let _one = crate::tests::one_device();
+        let Some(g) = Gpu::headless() else {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        };
+        let mut t = crate::Target::offscreen(&g, 8, 8);
+        let mut r = SceneRenderer::new(&g, t.format());
+        let cam = Camera::orthographic(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 4.0);
+        let mut cube = Model::cube(&g, 1.0, Material::default());
+        for k in 0..5 {
+            let sh = Shader::compile(&format!("fn shade(i: ShadeIn) -> vec4<f32> {{ return vec4<f32>({k}.0, 0.0, 0.0, 1.0); }}")).expect("shader");
+            cube.shader = Some((Arc::new(sh), [0.0; 16]));
+            let f = t.frame(&g).expect("frame");
+            r.render(&g, &f, &cam, &Lighting::default(), None, &[Instance { model: &cube, transform: Mat4::IDENTITY }]);
+            f.present(&g);
+            // the default look and the shader in use
+            assert_eq!(r.pipelines.len(), 2, "after shader {k}");
+        }
     }
 }

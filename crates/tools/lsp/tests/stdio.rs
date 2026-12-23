@@ -246,7 +246,7 @@ fn hover_for_iif_draw3d_and_library_functions() {
     let v = hover(&mut c, 1, 7);
     assert!(v.contains("**http**") && v.contains("FUNCTION Http_Get$"), "{v}");
     let v = hover(&mut c, 2, 2);
-    assert!(v.contains("_DRAW3D model&"), "{v}");
+    assert!(v.contains("_DRAW3D mesh&"), "{v}");
     c.request("shutdown", Value::Null);
     c.notify("exit", Value::Null);
     assert!(wait(&mut c.child));

@@ -36,10 +36,13 @@ fn run_mode(src: &str, mode: Mode) -> Run {
 
 /// Runs a fixture all three ways, checks equality and that native code ran.
 fn same(name: &str) -> Run {
-    let p = src(name);
-    let vm = run_mode(&p, Mode::Off);
-    let hot = run_mode(&p, Mode::Hot);
-    let eager = run_mode(&p, Mode::Eager);
+    same_src(name, &src(name))
+}
+
+fn same_src(name: &str, p: &str) -> Run {
+    let vm = run_mode(p, Mode::Off);
+    let hot = run_mode(p, Mode::Hot);
+    let eager = run_mode(p, Mode::Eager);
     assert_eq!((&vm.out, &vm.result), (&hot.out, &hot.result), "VM vs JIT (hot): {name}");
     assert_eq!((&vm.out, &vm.result), (&eager.out, &eager.result), "VM vs JIT (eager): {name}");
     assert!(eager.entries > 0, "native code never entered: {name}");
@@ -176,4 +179,110 @@ fn variable_set_every_turn_is_right_after_an_error() {
 #[test]
 fn float_conversions_the_vm_keeps_for_itself() {
     assert_eq!(same("float_to_unsigned64_and_assert").out, "fails 500 \n 501  18446744073709551610 \n");
+}
+
+/// `FOR i = start TO limit STEP step`, left after six turns, as the compiler writes it;
+/// prints the turns and `i`. `at_run_time`: the JIT does not know STEP; else the program
+/// has an error handler, with which no limit or STEP counts as known.
+fn for_left_early(ty: &str, start: i64, limit: i64, step: i64, at_run_time: bool) -> String {
+    let (handler, set_step) = if at_run_time {
+        let text: String = step.to_string().bytes().map(|b| format!("{b:02x}")).collect();
+        ("", format!("const.str %4 x{text}\nrt %5 VAL.f80 %4\ncvt.i64.f80 %6 %5"))
+    } else {
+        ("onerror L_H\n", format!("const.i64 %6 {step}"))
+    };
+    format!(
+        "QIR 1
+meta console only
+global $I {ty}
+global $N i64
+global $LIMIT i64
+datalabel L_H
+func main
+local $~T1 i64
+local $~T2 i64
+local $~T3 i64
+line 1
+{handler}const.i64 %1 {limit}
+store.i64 $LIMIT %1
+{set_step}
+store.i64 $~T3 %6
+const.i64 %7 {start}
+store.i64 $~T1 %7
+load.i64 %8 $LIMIT
+store.i64 $~T2 %8
+jmp ~F1.E
+label ~F1.T
+load.{ty} %10 $I
+cvt.i64.{ty} %11 %10
+load.i64 %12 $~T3
+add.i64 %13 %12 %11
+store.i64 $~T1 %13
+label ~F1.E
+load.i64 %14 $~T1
+cvt.{ty}.i64 %15 %14
+store.{ty} $I %15
+load.i64 %16 $~T3
+const.i64 %17 0
+lt.i64 %18 %16 %17
+jz %18 ~F1.P
+load.i64 %19 $~T2
+lt.i64 %20 %14 %19
+jnz %20 ~F1.X
+jmp ~F1.B
+label ~F1.P
+load.i64 %21 $~T2
+gt.i64 %22 %14 %21
+jnz %22 ~F1.X
+label ~F1.B
+line 2
+load.i64 %23 $N
+const.i64 %24 1
+add.i64 %25 %23 %24
+store.i64 $N %25
+load.i64 %26 $N
+const.i64 %27 5
+gt.i64 %28 %26 %27
+jz %28 ~I1
+jmp ~F1.X
+label ~I1
+jmp ~F1.T
+label ~F1.X
+line 3
+const.i32 %30 0
+load.i64 %31 $N
+rt PRINTN.i64 %30 %31
+load.{ty} %32 $I
+cvt.i64.{ty} %33 %32
+rt PRINTN.i64 %30 %33
+rt PRINTNL %30
+end
+label L_H
+resume next
+end
+endfunc
+"
+    )
+}
+
+/// `counter - limit` does not fit in 64 bits in the first four: the loop still goes on
+/// until the program leaves it.
+#[test]
+fn for_limits_near_the_ends_of_integer64() {
+    for (start, limit, step, left) in [
+        (-10, i64::MAX, 1, -5),
+        (10, i64::MIN, -1, 5),
+        (-10, i64::MAX - 3, 1, -5),
+        (10, i64::MIN + 5, -1, 5),
+        (-10, 100, 1, -5),
+        (10, -100, -1, 5),
+    ] {
+        for ty in ["i16", "i32"] {
+            for at_run_time in [false, true] {
+                let name = format!("{ty} {start} TO {limit} STEP {step}, at run time: {at_run_time}");
+                let p = for_left_early(ty, start, limit, step, at_run_time);
+                assert_eq!(same_src(&name, &p).out, format!(" 6 {left:2} \n"), "{name}");
+            }
+        }
+    }
 }

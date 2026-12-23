@@ -497,12 +497,12 @@ impl Input {
         }
     }
 
-    /// INP(&H60): the oldest queued scancode event; with none queued, the last one read.
     /// `_KEYCLEAR 3`: forgets the scan codes INP(&H60) has not read yet.
     pub(crate) fn clear_port60(&mut self) {
         self.port60h.clear();
     }
 
+    /// INP(&H60): the oldest queued scancode event; with none queued, the last one read.
     pub(crate) fn port60(&mut self) -> u8 {
         if self.port60h.is_empty() {
             return self.port60_last;

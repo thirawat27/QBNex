@@ -388,6 +388,10 @@ pub fn float_value(text: &str) -> Option<f64> {
         _ => {}
     }
     if let Some(h) = text.strip_prefix("0x") {
+        // (`from_str_radix` alone would take a sign)
+        if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         return match h.len() {
             8 => u32::from_str_radix(h, 16).ok().map(|b| f64::from(f32::from_bits(b))),
             16 => u64::from_str_radix(h, 16).ok().map(f64::from_bits),

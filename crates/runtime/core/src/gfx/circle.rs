@@ -146,6 +146,12 @@ pub unsafe fn sub_circle(
             }
         }
     };
+    // `y2` only moves away from 0 along the quarter (but for the rounding of `pixels`
+    // rotations, below 1E-15 each). Past this distance from the centre all that follows is
+    // outside the view, as long as no coordinate wraps: the loop ends there, since a huge
+    // circle around the page would take minutes.
+    let below = (f64::from(im.view_y2) - f64::from(iy)).max(f64::from(iy) - f64::from(im.view_y1));
+    let last_y2 = if r.max(x.abs()).max(y.abs()) <= 1e9 { below + 2.0 + yspan * f64::from(pixels) * 1e-15 } else { f64::INFINITY };
     // One quarter of the curve, mirrored into the four quadrants. A point is
     // plotted once the curve has moved two pixels away from the last one
     // plotted; the first and the last point always are (legacy order).
@@ -164,6 +170,9 @@ pub unsafe fn sub_circle(
         }
         (lastchecked_x2, lastchecked_y2) = (x2, y2);
         if i > pixels {
+            break;
+        }
+        if f64::from(y2).abs() > last_y2 {
             break;
         }
         i += 1;
@@ -282,5 +291,48 @@ mod tests {
         assert_eq!(t.count_nonzero(), 0);
         unsafe { sub_circle(&mut t.img, 0.0, 0.0, 10.0, 2, 0.0, 0.0, 2.0, 2 | 16) };
         assert!(t.count_nonzero() > 0); // partly visible, clipped per pixel
+    }
+
+    /// The end of the curve below the page is not followed: the picture is that of the
+    /// same rows of a page so tall that the curve never leaves it.
+    #[test]
+    fn a_curve_left_below_the_page_changes_nothing() {
+        let (short, tall) = (40u16, 6000u16);
+        for r in [3.0, 19.5, 20.0, 21.25, 25.0, 60.0, 333.3, 2500.0] {
+            for (aspect, passed) in [(0.0, 2), (0.3, 18), (2.5, 18), (-0.5, 18)] {
+                for (start, end) in [(0.0, 0.0), (0.5, 5.5), (5.0, 1.0), (1.6, 3.1)] {
+                    let passed = if start == end { passed } else { passed | 12 };
+                    for (x, y) in [(32.0, 20.0), (-r + 5.0, 39.0), (r + 60.25, 0.0), (10.5, -r + 4.0)] {
+                        let draw = |h: u16, y: f64| {
+                            let mut t = TestImage::new(64, h, 12);
+                            assert_eq!(unsafe { sub_circle(&mut t.img, x, y, r, 3, start, end, aspect, passed) }, 0);
+                            t
+                        };
+                        // (an even y: a centre on the page and one above it round alike)
+                        let (y, top) = ((y / 2.0).trunc() * 2.0, f64::from((tall - short) / 2));
+                        let (a, b) = (draw(short, y), draw(tall, y + top));
+                        for row in 0..short as usize {
+                            for col in 0..64 {
+                                assert_eq!(a.p8(col, row), b.p8(col, row + top as usize), "r={r} aspect={aspect} {start}..{end} at {x},{y}: {col},{row}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A radius of a slip of the pen does not stop the program for minutes.
+    #[test]
+    fn a_huge_circle_around_the_page_ends_soon() {
+        let mut t = TestImage::new(64, 64, 12);
+        let began = std::time::Instant::now();
+        unsafe { sub_circle(&mut t.img, 32.0, 32.0, 1e9, 3, 0.0, 0.0, 0.0, 2) };
+        assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+        assert_eq!(t.count_nonzero(), 0);
+        // the line of a pie slice at its end is drawn all the same
+        unsafe { sub_circle(&mut t.img, 32.0, 32.0, 1e9, 3, 0.5, -1.0, 0.0, 2 | 4 | 8) };
+        assert_eq!((t.p8(32, 32), t.p8(32, 33)), (3, 0));
+        assert!(t.count_nonzero() > 25);
     }
 }

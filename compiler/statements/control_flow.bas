@@ -2,14 +2,12 @@
 
 'executable section:
 
-statementn = statementn + 1
 IrLine2 ca$, n, firstelement$
 
 
 IF n >= 1 THEN
     IF firstelement$ = "NEXT" THEN
 
-        l$ = SCase$("Next")
         IF n = 1 THEN GOTO simplenext
         v$ = ""
         FOR i = 2 TO n
@@ -20,7 +18,6 @@ IF n >= 1 THEN
                 lastnextele:
                 e$ = fixoperationorder(v$)
                 IF Error_Happened THEN GOTO errmes
-                IF LEN(l$) = 4 THEN l$ = l$ + sp + tlayout$ ELSE l$ = l$ + sp2 + "," + sp + tlayout$
                 e$ = evaluate(e$, typ)
                 IF Error_Happened THEN GOTO errmes
                 IF (typ AND ISREFERENCE) THEN
@@ -55,7 +52,6 @@ IF n >= 1 THEN
 
         NEXT
 
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishednonexec '***no error causing code, event checking done by FOR***
     END IF
 END IF
@@ -77,9 +73,7 @@ IF n >= 1 THEN
         IF n >= 2 THEN
             e$ = fixoperationorder(getelements$(ca$, 2, n))
             IF Error_Happened THEN GOTO errmes
-            l$ = SCase$("While") + sp + tlayout$
             IrFix = e$
-            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
             e$ = evaluate(e$, typ)
             IF Error_Happened THEN GOTO errmes
             IF (typ AND ISREFERENCE) THEN e$ = refer$(e$, typ, 0)
@@ -101,8 +95,6 @@ IF n = 1 THEN
         IF controltype(controllevel) <> 5 THEN a$ = "WEND without WHILE": GOTO errmes
         IrLoop controlid(controllevel), 0, "", -1
         controllevel = controllevel - 1
-        l$ = SCase$("Wend")
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishednonexec '***no error causing code, event checking done by WHILE***
     END IF
 END IF
@@ -119,16 +111,14 @@ IF n >= 1 THEN
         IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
         controllevel = controllevel + 1
         ControlBlock_Opened
-        l$ = SCase$("Do")
         IF n >= 2 THEN
             whileuntil = 0
-            IF secondelement$ = "WHILE" THEN whileuntil = 1: l$ = l$ + sp + SCase$("While")
-            IF secondelement$ = "UNTIL" THEN whileuntil = 2: l$ = l$ + sp + SCase$("Until")
+            IF secondelement$ = "WHILE" THEN whileuntil = 1
+            IF secondelement$ = "UNTIL" THEN whileuntil = 2
             IF whileuntil = 0 THEN a$ = "DO ERROR! Expected WHILE or UNTIL after DO.": GOTO errmes
             IF whileuntil > 0 AND n = 2 THEN a$ = "Condition expected after WHILE/UNTIL": GOTO errmes
             e$ = fixoperationorder(getelements$(ca$, 3, n))
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp + tlayout$
             IrFix = e$
             e$ = evaluate(e$, typ)
             IF Error_Happened THEN GOTO errmes
@@ -142,40 +132,31 @@ IF n >= 1 THEN
         controlid(controllevel) = uniquenumber
         IrDo controlid(controllevel)
         IF controltype(controllevel) = 4 THEN IrWhile controlid(controllevel), IrFix, whileuntil - 1
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishedline
     END IF
 END IF
 
 IF n >= 1 THEN
     IF firstelement$ = "LOOP" THEN
-        l$ = SCase$("Loop")
-        IF controltype(controllevel) <> 3 AND controltype(controllevel) <> 4 THEN a$ = "PROGRAM FLOW ERROR!": GOTO errmes
+        IF controltype(controllevel) <> 3 AND controltype(controllevel) <> 4 THEN a$ = "LOOP without DO": GOTO errmes
         IF n >= 2 THEN
-            IF controltype(controllevel) = 4 THEN a$ = "PROGRAM FLOW ERROR!": GOTO errmes
+            IF controltype(controllevel) = 4 THEN a$ = "LOOP cannot have a condition after DO WHILE/UNTIL": GOTO errmes
             whileuntil = 0
-            IF secondelement$ = "WHILE" THEN whileuntil = 1: l$ = l$ + sp + SCase$("While")
-            IF secondelement$ = "UNTIL" THEN whileuntil = 2: l$ = l$ + sp + SCase$("Until")
+            IF secondelement$ = "WHILE" THEN whileuntil = 1
+            IF secondelement$ = "UNTIL" THEN whileuntil = 2
             IF whileuntil = 0 THEN a$ = "LOOP ERROR! Expected WHILE or UNTIL after LOOP.": GOTO errmes
             IF whileuntil > 0 AND n = 2 THEN a$ = "Condition expected after WHILE/UNTIL": GOTO errmes
             e$ = fixoperationorder(getelements$(ca$, 3, n))
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp + tlayout$
             IrFix = e$
             e$ = evaluate(e$, typ)
             IF Error_Happened THEN GOTO errmes
             IF (typ AND ISREFERENCE) THEN e$ = refer$(e$, typ, 0)
             IF Error_Happened THEN GOTO errmes
             IF (typ AND ISSTRING) THEN a$ = "LOOP ERROR! Cannot accept a STRING type.": GOTO errmes
-        ELSE
-
-
-            IF controltype(controllevel) = 4 THEN
-            END IF
         END IF
         IF n >= 2 THEN IrLoop controlid(controllevel), whileuntil, IrFix, 0 ELSE IrLoop controlid(controllevel), 0, "", (controltype(controllevel) = 4)
         controllevel = controllevel - 1
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         IF n = 1 THEN GOTO finishednonexec '***no error causing code, event checking done by DO***
         GOTO finishedline
     END IF
@@ -185,7 +166,6 @@ END IF
 IF n >= 1 THEN
     IF firstelement$ = "FOR" THEN
 
-        l$ = SCase$("For")
 
         'prevents code from being placed before 'CASE condition' in a SELECT CASE block
         IF SelectCaseCounter > 0 AND SelectCaseHasCaseBlock(SelectCaseCounter) = 0 THEN
@@ -200,7 +180,7 @@ IF n >= 1 THEN
 
         v$ = ""
         startvalue$ = ""
-        p3$ = "1": stepused = 0
+        p3$ = "1"
         p2$ = ""
         mode = 0
         E = 0
@@ -221,7 +201,6 @@ IF n >= 1 THEN
             IF e$ = "STEP" THEN
                 IF mode <> 2 THEN E = 1: EXIT FOR
                 mode = 3
-                stepused = 1
                 p2$ = getelements$(ca$, topos + 1, i - 1)
                 p3$ = getelements$(ca$, i + 1, n)
                 EXIT FOR
@@ -235,7 +214,6 @@ IF n >= 1 THEN
 
         e$ = fixoperationorder(v$)
         IF Error_Happened THEN GOTO errmes
-        l$ = l$ + sp + tlayout$
         IrFix = e$
         e$ = evaluate(e$, typ)
         IF Error_Happened THEN GOTO errmes
@@ -276,21 +254,18 @@ IF n >= 1 THEN
         'calculate start
         e$ = fixoperationorder$(startvalue$)
         IF Error_Happened THEN GOTO errmes
-        l$ = l$ + sp + "=" + sp + tlayout$
         e$ = evaluatetotyp$(e$, ctyp)
         IF Error_Happened THEN GOTO errmes
 
         'final
         e$ = fixoperationorder$(p2$)
         IF Error_Happened THEN GOTO errmes
-        l$ = l$ + sp + SCase$("To") + sp + tlayout$
         e$ = evaluatetotyp(e$, ctyp)
         IF Error_Happened THEN GOTO errmes
 
         'step
         e$ = fixoperationorder$(p3$)
         IF Error_Happened THEN GOTO errmes
-        IF stepused = 1 THEN l$ = l$ + sp + SCase$("Step") + sp + tlayout$
         e$ = evaluatetotyp(e$, ctyp)
         IF Error_Happened THEN GOTO errmes
 
@@ -300,7 +275,6 @@ IF n >= 1 THEN
         IF Error_Happened THEN GOTO errmes
         IrFor controlid(controllevel), IrFix, ctyp, startvalue$, p2$, p3$
 
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 
         GOTO finishedline
     END IF
@@ -347,9 +321,6 @@ IF n = 1 THEN
                 IF controlstate(controllevel) = 2 THEN a$ = "IF-THEN already contains an ELSE statement": GOTO errmes
                 controlstate(controllevel) = 2
                 IrElse
-                IF lineelseused = 0 THEN lhscontrollevel = lhscontrollevel - 1
-                l$ = SCase$("Else")
-                layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
                 GOTO finishednonexec '***no error causing code, event checking done by IF***
             END IF
         NEXT
@@ -370,8 +341,6 @@ IF n >= 3 THEN
                 e$ = fixoperationorder$(getelements$(ca$, 2, n - 1))
                 IrFix = e$
                 IF Error_Happened THEN GOTO errmes
-                l$ = SCase$("ElseIf") + sp + tlayout$ + sp + SCase$("Then")
-                layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
                 e$ = evaluate(e$, typ)
                 IF Error_Happened THEN GOTO errmes
                 IF (typ AND ISREFERENCE) THEN e$ = refer$(e$, typ, 0)
@@ -380,7 +349,6 @@ IF n >= 3 THEN
                     a$ = "Expected ELSEIF LEN(stringexpression) THEN": GOTO errmes
                 END IF
                 IrElseIf IrFix
-                lhscontrollevel = lhscontrollevel - 1
                 GOTO finishedline
             END IF
         NEXT
@@ -412,7 +380,6 @@ IF n >= 3 THEN
         e$ = fixoperationorder$(getelements(ca$, 2, n - 1))
         IrFix = e$
         IF Error_Happened THEN GOTO errmes
-        l$ = SCase$("If") + sp + tlayout$
         e$ = evaluate(e$, typ)
         IF Error_Happened THEN GOTO errmes
         IF (typ AND ISREFERENCE) THEN e$ = refer$(e$, typ, 0)
@@ -424,8 +391,6 @@ IF n >= 3 THEN
 
         IrIf IrFix
 
-        IF iftype = 1 THEN l$ = l$ + sp + SCase$("Then") 'note: 'GOTO' will be added when iftype=2
-        layoutdone = 1: IF LEN(layout$) = 0 THEN layout$ = l$ ELSE layout$ = layout$ + sp + l$
 
         IF iftype = 2 THEN 'IF ... GOTO
         GOTO finishedline
@@ -439,10 +404,7 @@ END IF
 'ENDIF
 IF n = 1 AND getelement(a$, 1) = "ENDIF" THEN
     IF controltype(controllevel) <> 1 THEN a$ = "END IF without IF": GOTO errmes
-    layoutdone = 1
     IF impliedendif = 0 THEN
-        l$ = SCase$("End If")
-        IF LEN(layout$) = 0 THEN layout$ = l$ ELSE layout$ = layout$ + sp + l$
     END IF
 
     IrEndIf
@@ -460,10 +422,7 @@ IF n = 2 THEN
 
 
         IF controltype(controllevel) <> 1 THEN a$ = "END IF without IF": GOTO errmes
-        layoutdone = 1
         IF impliedendif = 0 THEN
-            l$ = SCase$("End" + sp + "If")
-            IF LEN(layout$) = 0 THEN layout$ = l$ ELSE layout$ = layout$ + sp + l$
         END IF
 
 
@@ -495,17 +454,14 @@ IF n >= 1 THEN
             IF n = 2 THEN a$ = "Expected SELECT CASE expression": GOTO errmes
             e$ = fixoperationorder(getelements$(ca$, 3, n))
             IF Error_Happened THEN GOTO errmes
-            l$ = SCase$("Select EveryCase ") + tlayout$
         ELSE
             EveryCaseSet(SelectCaseCounter) = 0
             IF n = 1 OR secondelement$ <> "CASE" THEN a$ = "Expected CASE or EVERYCASE": GOTO errmes
             IF n = 2 THEN a$ = "Expected SELECT CASE expression": GOTO errmes
             e$ = fixoperationorder(getelements$(ca$, 3, n))
             IF Error_Happened THEN GOTO errmes
-            l$ = SCase$("Select Case ") + tlayout$
         END IF
 
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         IrFix = e$
         e$ = evaluate(e$, typ)
         IF Error_Happened THEN GOTO errmes
@@ -577,7 +533,6 @@ IF n = 2 THEN
         '18=CASE (awaiting END SELECT/CASE/CASE ELSE)
         '19=CASE ELSE (awaiting END SELECT)
         IF controltype(controllevel) = 18 THEN
-            everycasenewcase = everycasenewcase + 1
             controllevel = controllevel - 1
         END IF
         IF controltype(controllevel) = 19 THEN
@@ -597,8 +552,6 @@ IF n = 2 THEN
 
         controllevel = controllevel - 1
         SelectCaseCounter = SelectCaseCounter - 1
-        l$ = SCase$("End" + sp + "Select")
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishednonexec '***no error causing code, event checking done by SELECT CASE***
     END IF
 END IF
@@ -613,15 +566,12 @@ END IF
 IF n >= 1 THEN
     IF firstelement$ = "CASE" THEN
 
-        l$ = SCase$("Case")
         'complete current case if necessary
         '18=CASE (awaiting END SELECT/CASE/CASE ELSE)
         '19=CASE ELSE (awaiting END SELECT)
         IF controltype(controllevel) = 19 THEN a$ = "Expected END SELECT": GOTO errmes
         IF controltype(controllevel) = 18 THEN
-            lhscontrollevel = lhscontrollevel - 1
             controllevel = controllevel - 1
-            everycasenewcase = everycasenewcase + 1
             IF EveryCaseSet(SelectCaseCounter) = 0 THEN
             END IF
         END IF
@@ -671,8 +621,6 @@ IF n >= 1 THEN
                 IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
                 controllevel = controllevel + 1: controltype(controllevel) = 19
                 controlref(controllevel) = controlref(controllevel - 1): controlinc(controllevel) = controlinc(controllevel - 1)
-                l$ = l$ + sp + SCase$("Else")
-                layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
                 GOTO finishednonexec '***no error causing code, event checking done by SELECT CASE***
             END IF
         END IF
@@ -680,7 +628,6 @@ IF n >= 1 THEN
 
 
 
-        nexp = 0
         B = 0
         e$ = ""
         FOR i = 2 TO n
@@ -689,7 +636,6 @@ IF n >= 1 THEN
             IF e2$ = ")" THEN B = B - 1
             IF i = n THEN e$ = e$ + sp + e2$
             IF i = n OR (e2$ = "," AND B = 0) THEN
-                IF nexp <> 0 THEN l$ = l$ + sp2 + ","
                 IF e$ = "" THEN a$ = "Expected expression": GOTO errmes
                 e$ = RIGHT$(e$, LEN(e$) - 1)
 
@@ -717,7 +663,6 @@ IF n >= 1 THEN
                         IF i2 = 1 THEN e$ = el$ ELSE e$ = er$
                         e$ = fixoperationorder(e$)
                         IF Error_Happened THEN GOTO errmes
-                        IF i2 = 1 THEN l$ = l$ + sp + tlayout$ ELSE l$ = l$ + sp + SCase$("To") + sp + tlayout$
                         e$ = evaluate(e$, typ)
                         IF Error_Happened THEN GOTO errmes
                         IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
@@ -752,7 +697,6 @@ IF n >= 1 THEN
                 n2 = numelements(e$)
                 IF n2 < 3 THEN a$ = "Expected IS =,<>,>,<,>=,<= expression": GOTO errmes
                 o$ = getelement$(e$, 2)
-                o2$ = o$
                 o = 0
                 IF o$ = "=" THEN o = 1
                 IF o$ = "<>" THEN o = 1
@@ -761,7 +705,6 @@ IF n >= 1 THEN
                 IF o$ = ">=" THEN o = 1
                 IF o$ = "<=" THEN o = 1
                 IF o <> 1 THEN a$ = "Expected IS =,<>,>,<,>=,<= expression": GOTO errmes
-                l$ = l$ + sp + SCase$("Is") + sp + o2$
                 e$ = getelements$(e$, 3, n2)
                 'fall through to type 3 using modified e$
             END IF
@@ -769,7 +712,6 @@ IF n >= 1 THEN
             'TYPE 3? simple expression
             e$ = fixoperationorder(e$)
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp + tlayout$
             IrFix = e$
             e$ = evaluate(e$, typ)
             IF Error_Happened THEN GOTO errmes
@@ -785,14 +727,12 @@ IF n >= 1 THEN
 
             addedexp:
             e$ = ""
-            nexp = nexp + 1
         ELSE
             e$ = e$ + sp + e2$
         END IF
     NEXT
 
 
-    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
     IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
     controllevel = controllevel + 1
     controlref(controllevel) = controlref(controllevel - 1): controlinc(controllevel) = controlinc(controllevel - 1)

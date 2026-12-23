@@ -125,6 +125,15 @@ pub fn run_linked(src: &str, fns: &[qb_jit::NativeFn], fingerprint: u64, out: &m
     vm.run_status()
 }
 
+/// Finishes what the program left open, before `process::exit`, which skips
+/// destructors: zip archives would lose their central directory, and WebSocket
+/// messages sent last would not go out.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn finish_open() {
+    qb_ext::ffi::finish_open_zips();
+    qb_ext::ffi::finish_open_sockets();
+}
+
 /// Program stdout of the runner and of native executables. On Windows a line
 /// ends with CR LF, as text-mode stdout on Windows writes it (tools such
 /// as `findstr /x` need the CR on redirected output).

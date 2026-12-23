@@ -639,6 +639,15 @@ pub unsafe extern "C" fn qb_ext_ws_close(h: i32, code: i32, reason: *const u8, r
     }
 }
 
+/// Closes every WebSocket the program left open and waits until what it sent is out (see
+/// [`ws::finish_all`]). The runner calls it when the program ends, like
+/// [`finish_open_zips`]: the threads that send end with the process.
+pub fn finish_open_sockets() {
+    // dropping a connection closes it
+    drop(std::mem::take(&mut sockets().0));
+    ws::finish_all();
+}
+
 // ------------------------------------------------------------- chat
 
 /// A conversation behind a handle, with the error of its last call ("" = none).
@@ -1231,7 +1240,16 @@ pub extern "C" fn qb_ext_dt_now() -> f64 {
 /// Local time zone offset at `ms`, in seconds east of UTC.
 #[unsafe(no_mangle)]
 pub extern "C" fn qb_ext_dt_offset(ms: f64) -> i32 {
-    datetime::local_offset_seconds(ms).unwrap_or(0)
+    match datetime::local_offset_seconds(ms) {
+        Some(v) => {
+            with(|s| s.error.clear());
+            v
+        }
+        None => {
+            fail("time out of range");
+            0
+        }
+    }
 }
 
 /// ISO 8601 text of `ms` (UTC with `Z`, or local with its offset).
@@ -1456,6 +1474,76 @@ mod tests {
         }
         assert_eq!(finish_open_zips(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a program sends right before it ends still reaches the server, whether it
+    /// closed the socket or not.
+    #[test]
+    fn unsent_websocket_messages_go_out_at_the_end() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://127.0.0.1:{}/", l.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let mut ends = Vec::new();
+            for _ in 0..2 {
+                let (mut s, _) = l.accept().unwrap();
+                ends.push(std::thread::spawn(move || {
+                    let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+                    while !buf.ends_with(b"\r\n\r\n") {
+                        let n = s.read(&mut chunk).unwrap();
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let head = String::from_utf8(std::mem::take(&mut buf)).unwrap();
+                    let key = head.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap();
+                    write!(s, "HTTP/1.1 101 X\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", ws::accept_key(key)).unwrap();
+                    let mut got = 0;
+                    loop {
+                        while let Ok(Some((_, op, p, used))) = ws::parse_frame(&buf) {
+                            buf.drain(..used);
+                            if op == 8 {
+                                s.write_all(&[0x88, 2, p[0], p[1]]).unwrap();
+                                return got;
+                            }
+                            got += 1;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        let n = s.read(&mut chunk).unwrap();
+                        assert!(n > 0, "the client went away");
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                }));
+            }
+            ends.into_iter().map(|t| t.join().unwrap()).collect::<Vec<i32>>()
+        });
+        unsafe {
+            for closes in [false, true] {
+                let h = qb_ext_ws_open(url.as_ptr(), url.len() as i64, std::ptr::null(), 0, 5000);
+                assert!(h > 0, "{}", error());
+                for _ in 0..3 {
+                    assert_eq!(qb_ext_ws_send(h, [b'x'; 5000].as_ptr(), 5000, 0), 0);
+                }
+                if closes {
+                    assert_eq!(qb_ext_ws_close(h, 1000, std::ptr::null(), 0), 0);
+                }
+            }
+        }
+        finish_open_sockets();
+        // nothing is left to do: the server has it all
+        let start = std::time::Instant::now();
+        while !server.is_finished() && start.elapsed() < std::time::Duration::from_millis(50) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(server.is_finished(), "the program ended before its messages were sent");
+        assert_eq!(server.join().unwrap(), [3, 3]);
+    }
+
+    /// A calendar part of no valid time sets the error, and so does its zone offset.
+    #[test]
+    fn parts_of_a_bad_time_set_the_error() {
+        assert_eq!(qb_ext_dt_offset(1e300), 0);
+        assert_eq!(error(), "time out of range");
+        qb_ext_dt_offset(0.0);
+        assert_eq!(error(), "");
     }
 
     #[test]

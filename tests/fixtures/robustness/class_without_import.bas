@@ -1,0 +1,3 @@
+CLASS A
+    x AS LONG
+END CLASS

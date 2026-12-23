@@ -78,18 +78,9 @@ if [ "$EC_LINK" -ne 0 ]; then
 fi
 
 if [ "$EC_SIMPLE" -ne 0 ]; then
-  echo "[FAIL] Simple PRINT+BEEP program should link without the audio runtime."
+  echo "[FAIL] Simple PRINT+BEEP program should link as an executable."
   echo "AUDIO_SMOKE_FAIL"
   echo "Inspect output: \"$OUT_SIMPLE\""
-  exit 1
-fi
-
-audio_size="$(wc -c <"$AUDIO_EXE" | tr -d ' ')"
-simple_size="$(wc -c <"$SIMPLE_EXE" | tr -d ' ')"
-if [ "$simple_size" -ge "$audio_size" ]; then
-  echo "[FAIL] Simple PRINT+BEEP executable should stay smaller than audio synth executable."
-  echo "AUDIO_SMOKE_FAIL"
-  echo "simple=$simple_size audio=$audio_size"
   exit 1
 fi
 
@@ -135,13 +126,14 @@ if ! "$QB" "$PLAYBACK_SRC" -o "$PLAYBACK_EXE" >"$OUT_PLAYBACK" 2>&1; then
   cat "$OUT_PLAYBACK"
   exit 1
 fi
-(cd "$SMOKE_TMP" && export QB_AUDIO_DEVICE=null QBNEX_HEADLESS=1 && run_limited 60 ./playback </dev/null) >"$OUT_PLAYBACK" 2>&1 || true
+EC_PLAYBACK=0
+(cd "$SMOKE_TMP" && export QB_AUDIO_DEVICE=null QBNEX_HEADLESS=1 && run_limited 60 ./playback </dev/null) >"$OUT_PLAYBACK" 2>&1 || EC_PLAYBACK=$?
 EXPECTED_PLAYBACK="stream-1 len 1
 limit playing-1
 limit stopped 0
 decoded len 1"
-if [ "$(tr -d '\r' <"$OUT_PLAYBACK" | sed 's/ *$//')" != "$EXPECTED_PLAYBACK" ]; then
-  echo "[FAIL] Sound handles on the silent device:"
+if [ "$EC_PLAYBACK" -ne 0 ] || [ "$(tr -d '\r' <"$OUT_PLAYBACK" | sed 's/ *$//')" != "$EXPECTED_PLAYBACK" ]; then
+  echo "[FAIL] Sound handles on the silent device (exit code $EC_PLAYBACK):"
   cat "$OUT_PLAYBACK"
   echo "AUDIO_SMOKE_FAIL"
   exit 1

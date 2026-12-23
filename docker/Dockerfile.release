@@ -1,7 +1,8 @@
 # QBNex image made from a release's Linux bundles (qbnex_v<version>_lnx.tar.gz for amd64,
 # qbnex_v<version>_lnx-arm64.tar.gz for arm64), the same files a download gives. docker.yml
 # unpacks them into bundle-amd64/ and bundle-arm64/ next to this file and publishes the
-# image as ghcr.io/thirawat27/qbnex. docker/Dockerfile builds the same image from source.
+# image as ghcr.io/thirawat27/qbnex. docker/Dockerfile builds one from source, with the
+# compiler, its standard library and qbit only.
 
 # The multi-arch index of ubuntu:22.04, pinned by digest (as in docker/Dockerfile).
 FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f

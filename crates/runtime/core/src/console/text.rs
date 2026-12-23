@@ -152,6 +152,15 @@ pub fn zone_spaces(col: i32, width: i32) -> Option<i32> {
     if next > width - 13 { None } else { Some(next - col.max(1)) }
 }
 
+/// Fills the rectangle with `color`, as much of it as lies inside the image: an image
+/// lower than one character still has a text row 1 (`bottom_row` is at least 1).
+unsafe fn fill_rows(w: *mut ImgStruct, x1: i32, y1: i32, x2: i32, y2: i32, color: u32) {
+    let (x2, y2) = (x2.min((*w).width as i32 - 1), y2.min((*w).height as i32 - 1));
+    if x1 <= x2 && y1 <= y2 {
+        qb_gfx_fast_boxfill(w, x1, y1, x2, y2, color);
+    }
+}
+
 /// `tab`: the `,` separator of PRINT (14-column zones).
 pub unsafe fn tab(h: &mut dyn Host) {
     let w = wp(h);
@@ -193,10 +202,10 @@ pub unsafe fn tab(h: &mut dyn Host) {
         let y1 = ((*w).cursor_y as i32 - 1) * fh;
         let y2 = (*w).cursor_y as i32 * fh - 1;
         if x2 >= (*w).width as i32 {
-            qb_gfx_fast_boxfill(w, x, y1, (*w).width as i32 - 1, y2, (*w).background_color);
+            fill_rows(w, x, y1, (*w).width as i32 - 1, y2, (*w).background_color);
             newline(h);
         } else {
-            qb_gfx_fast_boxfill(w, x, y1, x2 - 1, y2, (*w).background_color);
+            fill_rows(w, x, y1, x2 - 1, y2, (*w).background_color);
             set_cx(w, x2);
         }
         return;
@@ -432,11 +441,11 @@ unsafe fn control(h: &mut dyn Host, character: u32, i: &mut i32, entered_new_lin
                 let y1 = ((*w).cursor_y as i32 - 1) * fh;
                 let y2 = (*w).cursor_y as i32 * fh - 1;
                 if x2 >= (*w).width as i32 {
-                    qb_gfx_fast_boxfill(w, x, y1, (*w).width as i32 - 1, y2, (*w).background_color);
+                    fill_rows(w, x, y1, (*w).width as i32 - 1, y2, (*w).background_color);
                     newline(h);
                     *entered_new_line = true;
                 } else {
-                    qb_gfx_fast_boxfill(w, x, y1, x2 - 1, y2, (*w).background_color);
+                    fill_rows(w, x, y1, x2 - 1, y2, (*w).background_color);
                     set_cx(w, x2);
                 }
                 return Ctl::Done;
@@ -613,15 +622,10 @@ pub unsafe fn cls(h: &mut dyn Host, method: i32, mut use_color: u32, passed: i32
             }
             let fh = h.font_height((*w).font);
             let w = wp(h);
-            if (*w).bytes_per_pixel == 1 {
-                let row = width * fh as usize;
-                core::ptr::write_bytes((*w).offset.add(row * (top - 1)), use_color as u8, row * (bottom - top + 1));
-            } else {
-                let a = (*w).alpha_disabled;
-                (*w).alpha_disabled = 1;
-                qb_gfx_fast_boxfill(w, 0, fh * (top as i32 - 1), width as i32 - 1, fh * bottom as i32 - 1, use_color);
-                (*w).alpha_disabled = a;
-            }
+            let a = (*w).alpha_disabled;
+            (*w).alpha_disabled = 1;
+            fill_rows(w, 0, fh * (top as i32 - 1), width as i32 - 1, fh * bottom as i32 - 1, use_color);
+            (*w).alpha_disabled = a;
         }
     }
 }

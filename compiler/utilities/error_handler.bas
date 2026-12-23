@@ -490,6 +490,8 @@ FUNCTION GetStatementTypoToken$ (context AS STRING, suggestion AS STRING)
         GetStatementTypoToken$ = ""
         EXIT FUNCTION
     END IF
+    'the name of a SUB of the program is no misspelt statement
+    IF HashFind(token, HASHFLAG_SUB, hashresflags, hashresref) THEN EXIT FUNCTION
 
     suggestion = SuggestStatementKeyword$(token)
     IF suggestion = "" THEN
@@ -596,8 +598,6 @@ FUNCTION GetDiagnosticHeadline$ (errCode AS INTEGER, message AS STRING, context 
         GetDiagnosticHeadline$ = "Duplicate constant definition"
     CASE WARN_EMPTY_SELECT_CASE
         GetDiagnosticHeadline$ = "SELECT CASE block has no CASE branches"
-    CASE WARN_DEBUG_INCOMPATIBLE_FEATURE
-        GetDiagnosticHeadline$ = "Feature is incompatible with $Debug mode"
     CASE WARN_GENERIC
         IF NormalizeDiagnosticMessage$(message) <> "" THEN
             GetDiagnosticHeadline$ = NormalizeDiagnosticMessage$(message)
@@ -840,7 +840,6 @@ FUNCTION GetSuggestion$ (errCode AS INTEGER)
     CASE WARN_UNUSED_VARIABLE: GetSuggestion$ = "Remove the variable declaration if it is unnecessary, or use the variable in code"
     CASE WARN_DUPLICATE_CONSTANT: GetSuggestion$ = "Keep a single CONST definition for the same symbol"
     CASE WARN_EMPTY_SELECT_CASE: GetSuggestion$ = "Add at least one CASE branch inside SELECT CASE"
-    CASE WARN_DEBUG_INCOMPATIBLE_FEATURE: GetSuggestion$ = "Disable $Debug mode or remove the incompatible feature"
     CASE WARN_GENERIC: GetSuggestion$ = "Review the warning details and decide whether to refactor the code"
     CASE ELSE: GetSuggestion$ = "Review the error context and consult the documentation"
     END SELECT
@@ -962,9 +961,6 @@ FUNCTION GetDetailedSuggestion$ (errCode AS INTEGER, message AS STRING, context 
     CASE WARN_EMPTY_SELECT_CASE
         GetDetailedSuggestion$ = "Insert one or more CASE blocks, or remove the empty SELECT CASE statement."
 
-    CASE WARN_DEBUG_INCOMPATIBLE_FEATURE
-        GetDetailedSuggestion$ = "This feature is disabled in $Debug mode. Use a debug-safe alternative or compile without $Debug."
-
     CASE WARN_GENERIC
         GetDetailedSuggestion$ = basicSuggestion
 
@@ -1055,8 +1051,6 @@ FUNCTION GetErrorCause$ (errCode AS INTEGER, message AS STRING, context AS STRIN
         GetErrorCause$ = "The same constant name appears more than once, and later definitions may shadow earlier ones."
     CASE WARN_EMPTY_SELECT_CASE
         GetErrorCause$ = "A SELECT CASE statement was opened without any CASE branches, so it has no executable behavior."
-    CASE WARN_DEBUG_INCOMPATIBLE_FEATURE
-        GetErrorCause$ = "The requested feature is blocked while $Debug mode is enabled."
     CASE WARN_GENERIC
         GetErrorCause$ = "The compiler detected a non-fatal issue that may indicate dead code or a maintenance risk."
     CASE ELSE
@@ -1145,9 +1139,6 @@ FUNCTION GetFixExample$ (errCode AS INTEGER, message AS STRING, context AS STRIN
 
     CASE WARN_EMPTY_SELECT_CASE
         GetFixExample$ = "SELECT CASE mode: CASE 1: PRINT " + CHR$(34) + "A" + CHR$(34) + ": END SELECT"
-
-    CASE WARN_DEBUG_INCOMPATIBLE_FEATURE
-        GetFixExample$ = "Compile without $Debug or replace CHAIN/RUN with a debug-safe flow."
 
     CASE WARN_GENERIC
         GetFixExample$ = "Review the warning and simplify or correct the related statement."

@@ -55,10 +55,9 @@ OUT_STALE="$SMOKE_TMP/label_stale_failure.txt"
 BIN_NOSUB="$SMOKE_TMP/declared_sub_missing"
 OUT_NOSUB="$SMOKE_TMP/declared_sub_missing.txt"
 
+set +e
 "$QB" "$SRC_OK_REL" -o "$BIN_OK" >"$OUT_OK" 2>&1
 EC_OK=$?
-
-set +e
 "$QB" "$SRC_FAIL_REL" -o "$BIN_FAIL" >"$OUT_FAIL" 2>&1
 EC_FAIL=$?
 "$QB" "$SRC_NOSUB_REL" -o "$BIN_NOSUB" >"$OUT_NOSUB" 2>&1

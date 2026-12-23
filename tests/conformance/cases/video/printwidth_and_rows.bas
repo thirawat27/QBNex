@@ -64,6 +64,25 @@ SCREEN 0
 _DEST _CONSOLE
 PRINT "font handle >= 32:"; fh& >= 32; " height"; _FONTHEIGHT(fh&)
 PRINT "rows after _FONT"; afterfont; " after a page switch"; afterswitch
+' a font loaded with the UNICODE style takes UTF-32 text, four bytes a character:
+' _PRINTSTRING draws what the plain font draws for the same characters
+DIM px&(1 TO 2)
+FOR k = 1 TO 2
+    img& = _NEWIMAGE(100, 50, 32)
+    IF k = 1 THEN fh& = _LOADFONT(f$, 24): s$ = b$ + b$ ELSE fh& = _LOADFONT(f$, 24, "UNICODE"): s$ = MKL$(&H25A0) + MKL$(&H25A0)
+    _FONT fh&, img&
+    _PRINTSTRING (3, 2), s$, img&
+    _SOURCE img&
+    right& = 0
+    FOR y& = 0 TO 49: FOR x& = 0 TO 99
+            IF POINT(x&, y&) = _RGB32(255, 255, 255) THEN px&(k) = px&(k) + 1: IF x& > right& THEN right& = x&
+    NEXT: NEXT
+    IF k = 1 THEN right1& = right&
+    _SOURCE 0
+    _FREEIMAGE img&
+    _FREEFONT fh&
+NEXT
+PRINT "unicode text:"; px&(1) > 0; px&(2) = px&(1); right& = right1&
 KILL f$
 SYSTEM
 

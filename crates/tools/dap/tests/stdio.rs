@@ -5,7 +5,8 @@ use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -26,6 +27,8 @@ struct Dap {
     /// messages read while waiting for something else
     pending: Vec<Value>,
     output: String,
+    /// held: the client reads nothing the adapter writes
+    reading: Arc<Mutex<()>>,
 }
 
 impl Dap {
@@ -39,15 +42,19 @@ impl Dap {
         let stdin = child.stdin.take().unwrap();
         let stdout: ChildStdout = child.stdout.take().unwrap();
         let (tx, rx) = channel();
+        let reading = Arc::new(Mutex::new(()));
+        let gate = reading.clone();
         std::thread::spawn(move || {
             let mut r = BufReader::new(stdout);
-            while let Ok(Some(m)) = qb_dap::protocol::read_message(&mut r) {
+            loop {
+                drop(gate.lock().unwrap());
+                let Ok(Some(m)) = qb_dap::protocol::read_message(&mut r) else { break };
                 if tx.send(m).is_err() {
                     break;
                 }
             }
         });
-        Dap { child, stdin, rx, seq: 0, pending: Vec::new(), output: String::new() }
+        Dap { child, stdin, rx, seq: 0, pending: Vec::new(), output: String::new(), reading }
     }
 
     fn next(&mut self) -> Value {
@@ -76,6 +83,43 @@ impl Dap {
             }
             self.pending.push(m);
         }
+    }
+
+    /// Sends a request without waiting for its response; returns its seq.
+    fn ask(&mut self, command: &str, arguments: Value) -> i64 {
+        self.seq += 1;
+        let msg = json!({"seq": self.seq, "type": "request", "command": command, "arguments": arguments});
+        qb_dap::protocol::write_message(&mut self.stdin, &msg).unwrap();
+        self.seq
+    }
+
+    /// The response to request `seq`, successful or not.
+    fn response_to(&mut self, seq: i64) -> Value {
+        let is = |m: &Value| m["type"] == "response" && m["request_seq"] == seq;
+        if let Some(i) = self.pending.iter().position(is) {
+            return self.pending.remove(i);
+        }
+        loop {
+            let m = self.next();
+            if is(&m) {
+                return m;
+            }
+            self.pending.push(m);
+        }
+    }
+
+    /// How long the adapter takes to exit, at most `limit`; it is killed after that.
+    fn exit_time(&mut self, limit: Duration) -> Duration {
+        let t = Instant::now();
+        while self.child.try_wait().unwrap().is_none() {
+            if t.elapsed() > limit {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!("the adapter was still there after {limit:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        t.elapsed()
     }
 
     fn event(&mut self, name: &str) -> Value {
@@ -169,7 +213,26 @@ impl Dap {
                 self.output.push_str(m["body"]["output"].as_str().unwrap_or(""));
             }
         }
-        (code, self.output)
+        (code, std::mem::take(&mut self.output))
+    }
+}
+
+impl Drop for Dap {
+    /// A test leaves no adapter (and so no program) behind, nor the work folder of one
+    /// that was killed.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let own = format!("qb-dap-{}-", self.child.id());
+        for e in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+            if e.file_name().to_string_lossy().starts_with(&own) {
+                // (the program lets its files go a moment after the adapter)
+                let until = Instant::now() + Duration::from_secs(5);
+                while std::fs::remove_dir_all(e.path()).is_err() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
     }
 }
 
@@ -317,6 +380,158 @@ fn real_compiler_include_files() {
     d.request("continue", json!({"threadId": 1}));
     let out = d.finish();
     assert!(out.contains(" 2"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A program of the test's own: (its `.bas` file, its QIR file) in `dir`.
+fn program(dir: &Path, name: &str, bas: &str, qir: &str) -> (PathBuf, PathBuf) {
+    let (b, q) = (dir.join(format!("{name}.bas")), dir.join(format!("{name}.qir")));
+    std::fs::write(&b, bas).unwrap();
+    std::fs::write(&q, qir).unwrap();
+    (b, q)
+}
+
+/// A variable that overflowed does not lose the stop: JSON has no infinity.
+#[test]
+fn a_program_with_infinity_and_nan_stops() {
+    let dir = temp_dir("qb_dap_inf");
+    // d# = 1D+308 * 10: infinity; n# = d# - d#: not a number
+    let qir = "QIR 1\nmeta console only\nglobal $__DOUBLE_D f64\nglobal $__DOUBLE_N f64\nfunc main\nline 1\nconst.f64 %0 1.0E+308\nconst.f64 %1 10E+0\nmul.f64 %2 %0 %1\nstore.f64 $__DOUBLE_D %2\nline 2\nsub.f64 %3 %2 %2\nstore.f64 $__DOUBLE_N %3\nline 3\nconst.i32 %4 0\nrt PRINTNL %4\nline 4\nsystem\nend\nendfunc\n";
+    let (bas, qir) = program(&dir, "inf", "d# = 1D+308 * 10#\nn# = d# - d#\nPRINT\nSYSTEM\n", qir);
+    let mut d = Dap::start();
+    d.launch(&bas, &qir, json!({}), &[3]);
+    assert_eq!(d.stopped(), "breakpoint");
+    assert_eq!(d.eval("d#"), "inf");
+    assert_eq!(d.eval("n#"), "NaN");
+    d.request("continue", json!({"threadId": 1}));
+    d.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A program that prints faster than the client reads waits for it: what it
+/// printed is not piled up in the adapter, and the session ends when asked.
+#[test]
+fn endless_output_is_not_piled_up() {
+    let dir = temp_dir("qb_dap_spam");
+    let qir = format!("QIR 1\nmeta console only\nfunc main\nline 1\nlabel ~W1.T\nconst.str %0 x{}\nconst.i32 %1 0\nrt PRINTS %1 %0\nrt PRINTNL %1\njmp ~W1.T\nend\nendfunc\n", "78".repeat(200));
+    let (bas, qir) = program(&dir, "spam", "DO: PRINT STRING$(200, \"x\"): LOOP\n", &qir);
+    let mut d = Dap::start();
+    d.launch(&bas, &qir, json!({}), &[]);
+    d.event("output");
+    // the client falls behind, then reads on and asks to end
+    let reading = d.reading.clone();
+    let behind = reading.lock().unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    while d.rx.try_recv().is_ok() {}
+    let end = d.ask("disconnect", json!({}));
+    drop(behind);
+    d.output.clear();
+    assert_eq!(d.response_to(end)["success"], true);
+    assert!(d.output.len() < 1 << 20, "{} bytes of output were waiting", d.output.len());
+    d.exit_time(Duration::from_secs(10));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Everything a program printed is told before its end, also to a client that
+/// reads late.
+#[test]
+fn output_comes_before_the_end() {
+    let dir = temp_dir("qb_dap_late");
+    let n = 5000;
+    let text = "line 1\nconst.i32 %0 0\n".to_string() + &(0..n).map(|i| format!("const.str %{} x{}\nrt PRINTS %0 %{}\n", i + 1, "61".repeat(100), i + 1)).collect::<String>();
+    let qir = format!("QIR 1\nmeta console only\nfunc main\n{text}const.str %{0} x{1}\nrt PRINTS %0 %{0}\nsystem\nend\nendfunc\n", n + 1, hex("the end"));
+    let (bas, qir) = program(&dir, "late", "PRINT\n", &qir);
+    let mut d = Dap::start();
+    d.launch(&bas, &qir, json!({}), &[]);
+    let reading = d.reading.clone();
+    let behind = reading.lock().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    drop(behind);
+    d.event("exited");
+    assert!(d.output.ends_with("the end"), "{} bytes", d.output.len());
+    assert_eq!(d.output.len(), n * 100 + "the end".len());
+    d.request("disconnect", json!({}));
+    d.exit_time(Duration::from_secs(10));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A compiler that takes its time: it writes to `beat` while it works.
+fn slow_compiler(dir: &Path) -> PathBuf {
+    if cfg!(windows) {
+        let f = dir.join("slow.cmd");
+        std::fs::write(&f, "@echo off\r\nfor /L %%i in (1,1,200000) do echo x>>\"%~dp0beat\"\r\n").unwrap();
+        f
+    } else {
+        let f = dir.join("slow.sh");
+        std::fs::write(&f, "#!/bin/sh\ni=0\nwhile [ $i -lt 400 ]; do i=$((i+1)); echo x >>\"$(dirname \"$0\")/beat\"; sleep 0.05; done\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        f
+    }
+}
+
+/// Waits until something writes to `beat`.
+fn beating(beat: &Path) {
+    let t = Instant::now();
+    while !beat.exists() {
+        assert!(t.elapsed() < Duration::from_secs(20), "nothing writes to {}", beat.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether what wrote to `beat` has ended: nothing is written any more, for as
+/// long as it writes several times in.
+fn beat_ended(beat: &Path) -> bool {
+    let len = || std::fs::metadata(beat).map_or(0, |m| m.len());
+    (0..10).any(|_| {
+        let before = len();
+        std::thread::sleep(Duration::from_millis(500));
+        len() == before
+    })
+}
+
+/// The session goes on while the program is compiled, and ends in the middle of
+/// it, with the compiler.
+#[test]
+fn a_running_compile_is_cancelled() {
+    for end in ["terminate", "disconnect"] {
+        let dir = temp_dir(&format!("qb_dap_slow_{end}"));
+        let bas = dir.join("slow.bas");
+        std::fs::write(&bas, "PRINT 1\n").unwrap();
+        let mut d = Dap::start();
+        d.request("initialize", json!({"adapterID": "qbnex"}));
+        let launch = d.ask("launch", json!({"program": bas, "compiler": slow_compiler(&dir)}));
+        beating(&dir.join("beat"));
+        d.request("threads", json!({}));
+        d.request(end, json!({}));
+        assert_eq!(d.response_to(launch)["success"], false);
+        if end == "terminate" {
+            d.event("terminated");
+            d.request("disconnect", json!({}));
+        }
+        d.exit_time(Duration::from_secs(10));
+        assert!(beat_ended(&dir.join("beat")), "the compiler outlived the session");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A program run without debugging ends with the adapter, also when the
+/// adapter goes away without a word.
+#[test]
+fn a_program_without_debugging_ends_with_the_adapter() {
+    let dir = temp_dir("qb_dap_orphan");
+    // at most 400 rounds of 50 ms
+    let qir = format!(
+        "QIR 1\nmeta console only\nfunc main\nlocal $~I i32\nline 1\nconst.i32 %0 0\nstore.i32 $~I %0\nlabel ~T\nload.i32 %1 $~I\nconst.i32 %2 1\nadd.i32 %3 %1 %2\nstore.i32 $~I %3\nconst.i32 %4 400\ngt.i32 %5 %3 %4\njnz %5 ~X\nconst.str %6 x{}\nconst.i32 %7 3\nrt OPEN %6 %7 %2 %0\nconst.str %8 x78\nrt PRINTS %2 %8\nrt CLOSE %2\nconst.f64 %9 0.05E+0\nrt %10 DELAYBEGIN %9\nlabel ~Y\nrt %11 DELAYSTEP %10\njz %11 ~T\njmp ~Y\nlabel ~X\nsystem\nend\nendfunc\n",
+        hex("beat")
+    );
+    let (bas, qir) = program(&dir, "orphan", "DO: LOOP\n", &qir);
+    let mut d = Dap::start();
+    d.launch(&bas, &qir, json!({"noDebug": true}), &[]);
+    beating(&dir.join("beat"));
+    let _ = d.child.kill();
+    let _ = d.child.wait();
+    assert!(beat_ended(&dir.join("beat")), "the program outlived the adapter");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -162,6 +162,50 @@ fn refuses_a_folder_that_is_not_its_own() {
     assert!(!e.root.join("mine/index.html").exists());
 }
 
+/// `game.html` next to `game.bas` may be a page someone wrote: only a page this tool made
+/// is replaced without being asked for by name.
+#[test]
+fn a_page_of_someone_else_is_not_overwritten() {
+    let e = env();
+    let prog = program(&e);
+    let page = e.root.join("game.html");
+    fs::write(&page, "<h1>my own page</h1>").unwrap();
+    let o = pack(&e, &[prog.to_str().unwrap(), "-s"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
+    assert!(text(&o.stderr).contains("game.html") && text(&o.stderr).contains("-o"), "{}", text(&o.stderr));
+    assert_eq!(fs::read_to_string(&page).unwrap(), "<h1>my own page</h1>");
+    // named with -o it is replaced, and from then on it is this tool's page
+    for args in [&["-o", "game.html"][..], &["-s"]] {
+        let mut all = vec![prog.to_str().unwrap()];
+        all.extend(args);
+        let o = pack(&e, &all);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+    }
+    assert!(fs::read_to_string(&page).unwrap().contains("QBNEX_INLINE"));
+}
+
+/// The output's `files/` is emptied by every run, so what this run reads must not be there.
+#[test]
+fn data_inside_the_output_is_not_deleted() {
+    let e = env();
+    let prog = program(&e);
+    let o = pack(&e, &[prog.to_str().unwrap(), "-d", "levels"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let data = e.root.join("game_web/files/levels/l1.dat");
+    for dir in ["game_web/files/levels", "game_web/../game_web/files", "game_web"] {
+        let o = pack(&e, &[prog.to_str().unwrap(), "-d", dir]);
+        assert_eq!(o.status.code(), Some(1), "{dir}: {}", text(&o.stderr));
+        assert!(text(&o.stderr).contains("every run empties"), "{dir}: {}", text(&o.stderr));
+        assert_eq!(fs::read_to_string(&data).unwrap(), "LEVEL ONE", "{dir}");
+    }
+    // the program itself
+    let inside = e.root.join("game_web/files/levels/game.bas");
+    fs::copy(&prog, &inside).unwrap();
+    let o = pack(&e, &[inside.to_str().unwrap(), "-o", "game_web"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
+    assert!(inside.is_file());
+}
+
 #[test]
 fn single_file_output() {
     let e = env();

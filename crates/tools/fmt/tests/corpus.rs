@@ -44,6 +44,14 @@ fn check_text(name: &str, text: &str, opts: &Options) -> Result<(), String> {
     Ok(())
 }
 
+fn variants() -> [Options; 3] {
+    [
+        Options::default(),
+        Options { keyword_case: KeywordCase::Lower, indent: "\t".into(), ..Options::default() },
+        Options { keyword_case: KeywordCase::Preserve, indent: String::new(), ..Options::default() },
+    ]
+}
+
 #[test]
 fn corpus_round_trips() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -54,10 +62,7 @@ fn corpus_round_trips() {
         collect(Path::new(&extra), &mut files);
     }
     assert!(!files.is_empty(), "no .bas files found");
-    let variants = [
-        Options::default(),
-        Options { keyword_case: KeywordCase::Lower, indent: "\t".into(), ..Options::default() },
-    ];
+    let variants = variants();
     let mut failures = Vec::new();
     for f in &files {
         let bytes = std::fs::read(f).unwrap();
@@ -78,6 +83,8 @@ fn fragment() -> impl Strategy<Value = &'static str> {
         "END SELECT", "SUB s", "END SUB", "TYPE t", "END TYPE", "DATA 1, 2 ", "REM x", "' c", "10 ", "lbl:",
         "\"s\"", "\"open", " _", ":", "\n", "\r\n", "-", "+", "*", "(", ")", ",", ";", "#", "x", "a$", "1",
         "=", "<>", "PRINT", " ", "  ", "\t", ".", "&", "@", "$", "?", "é", "{", "}",
+        "CLASS c", "END CLASS", "METHOD m", "END METHOD", "constructor", "END ", "try", "CATCH", "finally", "END TRY", "enum", "END ENUM",
+        "\n$IF WIN THEN\n", "\n$ELSE\n", "\n$END IF\n", "FOR EACH ", " in ", "optional ",
     ])
 }
 
@@ -87,8 +94,10 @@ proptest! {
     #[test]
     fn random_programs(parts in proptest::collection::vec(fragment(), 0..40)) {
         let text = parts.concat();
-        if let Err(e) = check_text("random", &text, &Options::default()) {
-            prop_assert!(false, "{e}\ninput: {text:?}");
+        for opts in &variants() {
+            if let Err(e) = check_text("random", &text, opts) {
+                prop_assert!(false, "{e}\ninput: {text:?}");
+            }
         }
     }
 }

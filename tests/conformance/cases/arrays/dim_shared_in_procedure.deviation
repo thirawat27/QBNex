@@ -1,0 +1,1 @@
+REDIM in a procedure of a shared array with constant bounds resizes it; QB64 stopped with error 10. DIM gives error 10 in both. Expected output written by hand.

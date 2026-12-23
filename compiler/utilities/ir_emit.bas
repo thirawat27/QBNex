@@ -35,10 +35,8 @@ END SUB
 'Its place is kept as resolved here: module-level variables are QIR globals, so CHAIN
 'inside a SUB or FUNCTION reaches them by the same names, SHARED or not
 SUB IrCommonVar (e$, isShared AS LONG)
-    DIM p$, t AS LONG, l$
-    l$ = tlayout$
+    DIM p$, t AS LONG
     p$ = IrPlace$(fixoperationorder$(e$), t)
-    tlayout$ = l$
     IF p$ = "" THEN EXIT SUB
     IrChainVars = IrChainVars + IrSwapSep$(p$) + CHR$(1) + LTRIM$(STR$(isShared)) + CHR$(2)
     IrChainVal "CHAINGET", p$
@@ -231,6 +229,12 @@ END SUB
 
 SUB IrLine
     IrFlushCase
+    IrLineMark
+    IF IrPendLL THEN IrE "rt LASTLINE " + IrI32$(IrPendLL): IrPendLL = 0
+END SUB
+
+'the line that the errors of the code after it are reported for
+SUB IrLineMark
     IrE "line " + str2$(linenumber)
     'a statement of an $INCLUDE file also names its line there (runtime errors report it);
     'module code moved in front of the first SUB keeps the place it came from
@@ -239,7 +243,6 @@ SUB IrLine
     ELSEIF inclevel > 0 AND topLevelHoistFromMain = 0 THEN
         IF inclinenumber(inclevel) > 0 THEN IrE "incline " + str2$(inclinenumber(inclevel)) + " " + str2$(IrSrcFileIndex&(incname$(inclevel)))
     END IF
-    IF IrPendLL THEN IrE "rt LASTLINE " + IrI32$(IrPendLL): IrPendLL = 0
 END SUB
 
 'index of an $INCLUDE file in the module's "srcfile" table (added on first use); the name is
@@ -577,6 +580,7 @@ END FUNCTION
 
 FUNCTION IrLoad$ (p$)
     DIM st$, d$
+    IF LEFT$(p$, 1) = "A" THEN IrNotSup "array used as a value": IrT = "i32": IrLoad$ = IrI32$(0): EXIT FUNCTION
     st$ = IrPlaceSTy$(p$)
     IrT = IrRegOf$(st$)
     IF IrT = "" THEN IrNotSup "user defined type used as a value": IrT = "i32": IrLoad$ = IrI32$(0): EXIT FUNCTION
@@ -594,6 +598,7 @@ END FUNCTION
 'stores r$ (already of the place's register type)
 SUB IrStore (p$, r$)
     DIM st$, t$
+    IF LEFT$(p$, 1) = "A" THEN IrNotSup "expected a variable, not an array": EXIT SUB
     st$ = IrPlaceSTy$(p$)
     t$ = IrRegOf$(st$)
     IF LEFT$(p$, 1) = "V" THEN
@@ -732,7 +737,7 @@ END FUNCTION
 
 'element of array idn with raw index elements idx$
 FUNCTION IrElemPlace$ (idn AS LONG, idx$, typ AS LONG)
-    DIM c AS LONG, k AS LONG, regs$, nm$, d$, at AS LONG, later AS LONG
+    DIM c AS LONG, k AS LONG, regs$, nm$, d$, at AS LONG, later AS LONG, quiet AS LONG
     DIM sv(1 TO 64) AS STRING
     'the element an assignment stores to (IrAssign): its address is taken after the right
     'side; the indexes (and the elements they read) are evaluated here as before
@@ -740,9 +745,11 @@ FUNCTION IrElemPlace$ (idn AS LONG, idx$, typ AS LONG)
     nm$ = IrVar$(idn)
     c = IrSplitArgs(idx$)
     FOR k = 1 TO c: sv(k) = IrArgs(k): NEXT
+    quiet = IrQuiet: IrQuiet = 0 'the indexes are expressions of their own
     FOR k = 1 TO c
         regs$ = regs$ + " " + IrIndex$(sv(k))
     NEXT
+    IrQuiet = quiet
     d$ = IrReg$
     IF later THEN IrAaddrHeld = "aaddr " + d$ + " " + nm$ + regs$ ELSE IrE "aaddr " + d$ + " " + nm$ + regs$
     at = ids(idn).arraytype
@@ -750,36 +757,34 @@ FUNCTION IrElemPlace$ (idn AS LONG, idx$, typ AS LONG)
     IrElemPlace$ = "P" + CHR$(2) + d$ + CHR$(2) + "0" + CHR$(2) + IrSTy$(at, ids(idn).tsize)
 END FUNCTION
 
-'lvalue at elements i.. of a$; advances i. Returns "" (IrQuiet) or fails if not a variable.
-FUNCTION IrPlaceAt$ (a$, i AS LONG, n AS LONG, typ AS LONG)
-    DIM l$, l2$, nextl$, dtyp$, try AS LONG, try_method AS LONG, v AS LONG
-    l2$ = getelement$(a$, i)
-    IF i < n THEN nextl$ = getelement$(a$, i + 1) ELSE nextl$ = ""
+'finds the name l2$, which is followed by nextl$: 1 a variable, or an array before "(", 2 a
+'function (only with funcs), 0 neither; id and currentid are the ones found
+FUNCTION IrFindName% (l2$, nextl$, funcs AS LONG)
+    DIM l$, try AS LONG, try_method AS LONG
     FOR try_method = 1 TO 4
         l$ = l2$
-        IF try_method = 2 OR try_method = 4 THEN
-            dtyp$ = removesymbol(l$): IF Error_Happened THEN dtyp$ = "": Error_Happened = 0
-            IF LEN(dtyp$) = 0 THEN
-                IF isoperator(l$) = 0 AND isvalidvariable(l$) THEN
-                    IF LEFT$(l$, 1) = "_" THEN v = 27 ELSE v = ASC(UCASE$(l$)) - 64
-                    l$ = l$ + defineextaz(v)
-                END IF
-            ELSE
-                l$ = l2$
-            END IF
-        END IF
+        IF try_method = 2 OR try_method = 4 THEN l$ = withdefaultsymbol$(l2$): Error_Happened = 0
         try = findid(l$)
         IF Error_Happened THEN Error_Happened = 0: try = 0
         DO WHILE try
             IF (subfuncn = id.insubfuncn AND try_method <= 2) OR try_method >= 3 THEN
                 IF (nextl$ = "(" AND id.arraytype <> 0) OR (nextl$ <> "(" AND id.t <> 0 AND id.subfunc = 0) THEN
-                    IrPlaceAt$ = IrPlaceOf$(a$, i, n, typ, currentid): EXIT FUNCTION
+                    IrFindName% = 1: EXIT FUNCTION
                 END IF
             END IF
+            IF funcs <> 0 AND id.subfunc = 1 THEN IrFindName% = 2: EXIT FUNCTION
             IF try = 2 THEN findanotherid = 1: try = findid(l$) ELSE try = 0
             IF Error_Happened THEN Error_Happened = 0: try = 0
         LOOP
     NEXT
+END FUNCTION
+
+'lvalue at elements i.. of a$; advances i. Returns "" (IrQuiet) or fails if not a variable.
+FUNCTION IrPlaceAt$ (a$, i AS LONG, n AS LONG, typ AS LONG)
+    DIM l2$, nextl$
+    l2$ = getelement$(a$, i)
+    IF i < n THEN nextl$ = getelement$(a$, i + 1) ELSE nextl$ = ""
+    IF IrFindName%(l2$, nextl$, 0) THEN IrPlaceAt$ = IrPlaceOf$(a$, i, n, typ, currentid): EXIT FUNCTION
     IF IrQuiet = 0 THEN IrNotSup "not a variable: " + l2$
     IrPlaceAt$ = ""
 END FUNCTION
@@ -824,6 +829,68 @@ FUNCTION IrPlace$ (a$, typ AS LONG)
     IrPlace$ = p$
 END FUNCTION
 
+'the place the fixed expression e$ names, or "" when e$ is not a variable, an element, a
+'field or a whole array. No code is emitted then: the caller evaluates e$ itself, and an
+'index such as the f(1) of a(f(1)) + 1 must run once
+FUNCTION IrTryPlace$ (e$, typ AS LONG)
+    DIM n AS LONG, i AS LONG, quiet AS LONG
+    n = numelements(e$): i = 2
+    IF n > 1 THEN
+        IF getelement$(e$, 2) = "(" THEN i = IrMatch(e$, 2, n) + 1
+        DO WHILE i < n
+            IF getelement$(e$, i) <> "." THEN EXIT DO
+            i = i + 2
+        LOOP
+        IF i <= n THEN EXIT FUNCTION
+    END IF
+    quiet = IrQuiet: IrQuiet = -1
+    IrTryPlace$ = IrPlace$(e$, typ)
+    IrQuiet = quiet
+END FUNCTION
+
+'IrTryPlace$ for an argument that may be stored to after the call (IrWriteBack): held$ is
+'the line that takes the address of an array element
+FUNCTION IrArgPlace$ (e$, typ AS LONG, held$)
+    IrAaddrHeld = "": IrAaddrLater = -1
+    IrArgPlace$ = IrTryPlace$(e$, typ)
+    IrAaddrLater = 0: held$ = IrAaddrHeld: IrAaddrHeld = ""
+    IF LEN(held$) THEN IrE held$
+END FUNCTION
+
+'an entry of the list back$ of IrWriteBack: register r$, or the temporary tmp$ when it no
+'longer holds r$, is stored to the place p$ (held$: see IrArgPlace$)
+FUNCTION IrBackItem$ (tmp$, r$, held$, p$)
+    IrBackItem$ = tmp$ + CHR$(5) + r$ + CHR$(5) + held$ + CHR$(5) + p$ + CHR$(5)
+END FUNCTION
+
+'after a call: the strings it changed go back to the variables they came from (IrT kept)
+SUB IrWriteBack (back$)
+    DIM i AS LONG, j AS LONG, k AS LONG, keep$, r$, p$, c$, l$, d$
+    DIM f(1 TO 4) AS STRING
+    keep$ = IrT: i = 1
+    DO WHILE i < LEN(back$)
+        FOR k = 1 TO 4
+            j = INSTR(i, back$, CHR$(5)): f(k) = MID$(back$, i, j - i): i = j + 1
+        NEXT
+        r$ = f(2): p$ = f(4): l$ = ""
+        IF LEN(f(1)) THEN
+            l$ = "~W" + str2$(IrNew)
+            r$ = IrReg$: IrE "load.str " + r$ + " " + f(1)
+            c$ = IrReg$: IrE "ne.str " + c$ + " " + r$ + " " + f(2)
+            IrE "jz " + c$ + " " + l$
+        END IF
+        IF LEN(f(3)) THEN
+            'the call may have moved the array (REDIM): the address is taken again
+            d$ = IrReg$
+            IrE "aaddr " + d$ + MID$(f(3), 7 + LEN(IrPart$(p$, 2)))
+            p$ = "P" + CHR$(2) + d$ + CHR$(2) + IrPart$(p$, 3) + CHR$(2) + IrPart$(p$, 4)
+        END IF
+        IrStore p$, r$
+        IF LEN(l$) THEN IrE "label " + l$
+    LOOP
+    IrT = keep$
+END SUB
+
 '================================================================ expressions
 
 'string literal element (\ooo octal escapes) -> bytes
@@ -848,7 +915,7 @@ FUNCTION IrStrLit$ (l$)
 END FUNCTION
 
 FUNCTION IrNumLit$ (l$, typ AS LONG)
-    DIM num$, x AS LONG, f AS LONG, sym$, t$, v AS DOUBLE
+    DIM num$, x AS LONG, f AS LONG, sym$, t$, v AS DOUBLE, u AS _UNSIGNED _INTEGER64
     num$ = l$
     x = INSTR(num$, "E")
     IF x THEN
@@ -891,6 +958,13 @@ FUNCTION IrNumLit$ (l$, typ AS LONG)
     IF typ AND ISPOINTER THEN typ = typ - ISPOINTER
     IF (typ AND 511) > 32 THEN
         IF typ AND ISUNSIGNED THEN t$ = "u64" ELSE t$ = "i64"
+        'a number the type cannot hold is written as the bits it has in that type
+        u = VAL(num$)
+        IF t$ = "u64" THEN
+            IF LEFT$(num$, 1) = "-" THEN num$ = LTRIM$(STR$(u))
+        ELSEIF LEFT$(num$, 1) <> "-" AND u > 9223372036854775807~&& THEN
+            num$ = "-" + LTRIM$(STR$(18446744073709551615~&& - u + 1))
+        END IF
     ELSE
         v = VAL(num$)
         IF v >= -2147483648# AND v <= 2147483647# THEN t$ = "i32" ELSE t$ = "i64"
@@ -900,7 +974,7 @@ FUNCTION IrNumLit$ (l$, typ AS LONG)
 END FUNCTION
 
 FUNCTION IrOperand$ (a$, i AS LONG, n AS LONG, typ AS LONG)
-    DIM l$, c AS LONG, r$, p$, nextl$, l2$, dtyp$, try AS LONG, try_method AS LONG, v AS LONG, j AS LONG, idn AS LONG
+    DIM l$, c AS LONG, r$, p$, nextl$, j AS LONG, idn AS LONG
     l$ = getelement$(a$, i)
     c = ASC(l$)
     IF c = 34 THEN
@@ -912,51 +986,27 @@ FUNCTION IrOperand$ (a$, i AS LONG, n AS LONG, typ AS LONG)
         IrOperand$ = IrNumLit$(l$, typ): EXIT FUNCTION
     END IF
     'function?
-    l2$ = l$
     IF i < n THEN nextl$ = getelement$(a$, i + 1) ELSE nextl$ = ""
-    FOR try_method = 1 TO 4
-        l$ = l2$
-        IF try_method = 2 OR try_method = 4 THEN
-            dtyp$ = removesymbol(l$): IF Error_Happened THEN dtyp$ = "": Error_Happened = 0
-            IF LEN(dtyp$) = 0 THEN
-                IF isoperator(l$) = 0 AND isvalidvariable(l$) THEN
-                    IF LEFT$(l$, 1) = "_" THEN v = 27 ELSE v = ASC(UCASE$(l$)) - 64
-                    l$ = l$ + defineextaz(v)
-                END IF
+    SELECT CASE IrFindName%(l$, nextl$, -1)
+        CASE 1
+            p$ = IrPlaceOf$(a$, i, n, typ, currentid)
+            IF LEN(p$) = 0 THEN IrT = "i32": IrOperand$ = IrI32$(0): EXIT FUNCTION
+            r$ = IrLoad$(p$)
+            IF typ AND ISFIXEDLENGTH THEN typ = ISSTRING
+            IrOperand$ = r$: EXIT FUNCTION
+        CASE 2
+            idn = currentid
+            IF nextl$ = "(" THEN
+                j = IrMatch(a$, i + 1, n)
+                r$ = IrCallFunc$(idn, getelements$(a$, i + 2, j - 1), typ)
+                i = j + 1
             ELSE
-                l$ = l2$
+                r$ = IrCallFunc$(idn, "", typ)
+                i = i + 1
             END IF
-        END IF
-        try = findid(l$)
-        IF Error_Happened THEN Error_Happened = 0: try = 0
-        DO WHILE try
-            IF (subfuncn = id.insubfuncn AND try_method <= 2) OR try_method >= 3 THEN
-                IF (nextl$ = "(" AND id.arraytype <> 0) OR (nextl$ <> "(" AND id.t <> 0 AND id.subfunc = 0) THEN
-                    p$ = IrPlaceOf$(a$, i, n, typ, currentid) 'the name is found: no second lookup
-                    IF LEN(p$) = 0 THEN IrT = "i32": IrOperand$ = IrI32$(0): EXIT FUNCTION
-                    IF LEFT$(p$, 1) = "A" THEN IrNotSup "array used as a value": IrT = "i32": IrOperand$ = IrI32$(0): EXIT FUNCTION
-                    r$ = IrLoad$(p$)
-                    IF typ AND ISFIXEDLENGTH THEN typ = ISSTRING
-                    IrOperand$ = r$: EXIT FUNCTION
-                END IF
-            END IF
-            IF id.subfunc = 1 THEN
-                idn = currentid
-                IF nextl$ = "(" THEN
-                    j = IrMatch(a$, i + 1, n)
-                    r$ = IrCallFunc$(idn, getelements$(a$, i + 2, j - 1), typ)
-                    i = j + 1
-                ELSE
-                    r$ = IrCallFunc$(idn, "", typ)
-                    i = i + 1
-                END IF
-                IrOperand$ = r$: EXIT FUNCTION
-            END IF
-            IF try = 2 THEN findanotherid = 1: try = findid(l$) ELSE try = 0
-            IF Error_Happened THEN Error_Happened = 0: try = 0
-        LOOP
-    NEXT
-    IrNotSup "unknown name in expression: " + l2$
+            IrOperand$ = r$: EXIT FUNCTION
+    END SELECT
+    IrNotSup "unknown name in expression: " + l$
     i = i + 1: IrT = "i32": typ = LONGTYPE - ISPOINTER
     IrOperand$ = IrI32$(0)
 END FUNCTION
@@ -987,15 +1037,75 @@ FUNCTION IrCmp$ (op$, a$, ta$, b$, tb$)
     IrCmp$ = d$
 END FUNCTION
 
+'the value of the operator o$ (NOT or negation) for r$ (of IrT q0$, QB type t); typ: its QB type
+FUNCTION IrUnary$ (o$, r$, q0$, t AS LONG, typ AS LONG)
+    DIM ltyp AS LONG, rtyp AS LONG, a$, q$, qa$, d$
+    ltyp = t: rtyp = t
+    typ = operationtype&(o$, ltyp, rtyp)
+    a$ = r$: qa$ = q0$
+    IF (rtyp AND ISFLOAT) <> (t AND ISFLOAT) THEN a$ = IrCvt$(a$, qa$, IrTy$(rtyp)): qa$ = IrTy$(rtyp)
+    d$ = IrReg$: q$ = IrPromote$(qa$)
+    a$ = IrCvt$(a$, qa$, q$)
+    IF o$ = "NOT" THEN IrE "not." + q$ + " " + d$ + " " + a$ ELSE IrE "neg." + q$ + " " + d$ + " " + a$
+    IrT = q$
+    IrUnary$ = d$
+END FUNCTION
+
+'the value of the operator o$ between l$ (of IrT ql0$ and the QB type typ, which becomes the one of the
+'result) and r$ (of IrT qr0$, QB type t)
+FUNCTION IrBinary$ (o$, l$, ql0$, r$, qr0$, t AS LONG, typ AS LONG)
+    DIM ltyp AS LONG, rtyp AS LONG, a$, qa$, b$, qb$, q$, d$, compared AS LONG, before AS LONG
+    ltyp = typ: rtyp = t: before = typ
+    a$ = l$: qa$ = ql0$: b$ = r$: qb$ = qr0$
+    typ = operationtype&(o$, ltyp, rtyp)
+    'two floats are compared in the type both get; other values keep the type they have
+    'unless a float becomes an integer or the other way round
+    compared = isoperator(o$) = 7 AND (ltyp AND rtyp AND ISFLOAT) <> 0 AND (ltyp AND 511) < 256
+    IF compared OR (ltyp AND ISFLOAT) <> (before AND ISFLOAT) THEN a$ = IrCvt$(a$, qa$, IrTy$(ltyp)): qa$ = IrTy$(ltyp)
+    IF compared OR (rtyp AND ISFLOAT) <> (t AND ISFLOAT) THEN b$ = IrCvt$(b$, qb$, IrTy$(rtyp)): qb$ = IrTy$(rtyp)
+
+    SELECT CASE o$
+        CASE "^"
+            a$ = IrCvt$(a$, qa$, "f80"): b$ = IrCvt$(b$, qb$, "f80")
+            d$ = IrReg$: IrE "pow.f80 " + d$ + " " + a$ + " " + b$: IrT = "f80"
+        CASE "=": d$ = IrCmp$("eq", a$, qa$, b$, qb$)
+        CASE "<>": d$ = IrCmp$("ne", a$, qa$, b$, qb$)
+        CASE "<": d$ = IrCmp$("lt", a$, qa$, b$, qb$)
+        CASE ">": d$ = IrCmp$("gt", a$, qa$, b$, qb$)
+        CASE "<=": d$ = IrCmp$("le", a$, qa$, b$, qb$)
+        CASE ">=": d$ = IrCmp$("ge", a$, qa$, b$, qb$)
+        CASE "+"
+            IF typ AND ISSTRING THEN
+                d$ = IrReg$: IrE "concat " + d$ + " " + a$ + " " + b$: IrT = "str"
+            ELSE
+                d$ = IrArith$("add", a$, qa$, b$, qb$)
+            END IF
+        CASE "-": d$ = IrArith$("sub", a$, qa$, b$, qb$)
+        CASE "*": d$ = IrArith$("mul", a$, qa$, b$, qb$)
+        CASE "/", "\": d$ = IrArith$("div", a$, qa$, b$, qb$)
+        CASE "MOD": d$ = IrArith$("mod", a$, qa$, b$, qb$)
+        CASE "AND": d$ = IrArith$("and", a$, qa$, b$, qb$)
+        CASE "OR": d$ = IrArith$("or", a$, qa$, b$, qb$)
+        CASE "XOR": d$ = IrArith$("xor", a$, qa$, b$, qb$)
+        CASE "EQV", "IMP" 'with the bits of the left side reversed: XOR, OR
+            q$ = IrPromote$(qa$)
+            a$ = IrCvt$(a$, qa$, q$)
+            d$ = IrReg$: IrE "not." + q$ + " " + d$ + " " + a$
+            IF o$ = "IMP" THEN d$ = IrArith$("or", d$, q$, b$, qb$) ELSE d$ = IrArith$("xor", d$, q$, b$, qb$)
+        CASE ELSE: IrNotSup "operator " + o$: d$ = IrI32$(0): IrT = "i32"
+    END SELECT
+    'an _OFFSET calculated with floats
+    IF (typ AND ISOFFSET) <> 0 AND ((ltyp OR rtyp) AND ISFLOAT) <> 0 THEN d$ = IrCvt$(d$, IrT, "i64"): IrT = "i64"
+    IrBinary$ = d$
+END FUNCTION
+
 FUNCTION IrEval$ (a2$, typ AS LONG)
     DIM n AS LONG, i AS LONG, j AS LONG, nb AS LONG, l$, t AS LONG, r$
     'A block takes at least one element; the fixed 200 stopped long
     'expressions (about 100 terms) with an internal subscript error
     n = numelements(a2$) + 1
     DIM blk(1 TO n) AS STRING, bty(1 TO n) AS LONG, bq(1 TO n) AS STRING, bop(1 TO n) AS INTEGER
-    DIM o$, u AS LONG, info$, lhs AS LONG, rhs AS LONG, result AS LONG, isop AS LONG
-    DIM oldtyp AS LONG, newtyp AS LONG, lr$, lq$, rr$, rq$, b AS LONG, b2 AS LONG, b3 AS LONG, s1 AS LONG, s2 AS LONG
-    DIM saveid AS idstruct, savecur AS LONG, unary AS LONG, d$, op$
+    DIM o$, unary AS LONG, saveid AS idstruct, savecur AS LONG
     saveid = id: savecur = currentid
     IF IrExtShortCircuit%(a2$, typ, r$) THEN IrEval$ = r$: EXIT FUNCTION '_ANDALSO/_ORELSE (ir_ext.bas)
     n = numelements(a2$)
@@ -1021,183 +1131,15 @@ FUNCTION IrEval$ (a2$, typ AS LONG)
     i = 1
     DO WHILE i <= nb
         IF bop(i) THEN
-            o$ = blk(i)
-            isop = isoperator(o$)
-            u = operatorusage(o$, typ, info$, lhs, rhs, result)
-            unary = (u = 5)
-            newtyp = bty(i + 1): rr$ = blk(i + 1): rq$ = bq(i + 1)
+            o$ = UCASE$(blk(i))
+            unary = (o$ = "NOT" OR o$ = CHR$(241))
             IF unary THEN
-                oldtyp = newtyp: lr$ = "": lq$ = ""
+                blk(i + 1) = IrUnary$(o$, blk(i + 1), bq(i + 1), bty(i + 1), typ)
             ELSE
-                oldtyp = typ: lr$ = blk(i - 1): lq$ = bq(i - 1)
+                IF i = 1 THEN Give_Error "Expected variable/value before '" + o$ + "'": EXIT FUNCTION
+                blk(i + 1) = IrBinary$(o$, blk(i - 1), bq(i - 1), blk(i + 1), bq(i + 1), bty(i + 1), typ)
             END IF
-            'offset protection (same rules as evaluate$)
-            offmode = 0: offcvi = 0
-            IF (oldtyp AND ISOFFSET) <> 0 OR (newtyp AND ISOFFSET) <> 0 THEN
-                offmode = 2
-                IF newtyp AND ISOFFSET THEN
-                    IF (newtyp AND ISUNSIGNED) = 0 THEN offmode = 1
-                END IF
-                IF oldtyp AND ISOFFSET THEN
-                    IF (oldtyp AND ISUNSIGNED) = 0 THEN offmode = 1
-                END IF
-                IF o$ = "*" OR o$ = "/" OR o$ = "^" THEN
-                    IF o$ = "*" OR o$ = "^" THEN
-                        IF (newtyp AND ISFLOAT) <> 0 OR (oldtyp AND ISFLOAT) <> 0 THEN
-                            offcvi = 1
-                            IF (oldtyp AND ISFLOAT) = 0 THEN lhs = 2
-                            IF (newtyp AND ISFLOAT) = 0 THEN rhs = 2
-                        END IF
-                    END IF
-                    IF o$ = "/" OR o$ = "^" THEN
-                        offcvi = 1
-                        IF (oldtyp AND ISFLOAT) = 0 THEN lhs = 2
-                        IF (newtyp AND ISFLOAT) = 0 THEN rhs = 2
-                    END IF
-                ELSE
-                    IF lhs AND 2 THEN lhs = 1
-                    IF rhs AND 2 THEN rhs = 1
-                END IF
-                IF result = 2 THEN result = 1
-            END IF
-            'STEP 1: conversions demanded by the operator
-            IF unary = 0 AND (oldtyp AND ISSTRING) = 0 THEN
-                IF oldtyp AND ISFLOAT THEN
-                    IF (lhs AND 2) = 0 THEN lr$ = IrCvt$(lr$, lq$, "i64"): lq$ = "i64": oldtyp = 64&
-                ELSE
-                    IF (lhs AND 1) = 0 THEN lr$ = IrCvt$(lr$, lq$, "f80"): lq$ = "f80": oldtyp = 256& + ISFLOAT
-                END IF
-            END IF
-            IF (newtyp AND ISSTRING) = 0 THEN
-                IF newtyp AND ISFLOAT THEN
-                    IF (rhs AND 2) = 0 THEN rr$ = IrCvt$(rr$, rq$, "i64"): rq$ = "i64": newtyp = 64&
-                ELSE
-                    IF (rhs AND 1) = 0 THEN rr$ = IrCvt$(rr$, rq$, "f80"): rq$ = "f80": newtyp = 256& + ISFLOAT
-                END IF
-            END IF
-            IF unary THEN oldtyp = newtyp
-            IF isop = 7 AND unary = 0 THEN
-                IF (oldtyp AND ISFLOAT) <> 0 AND (newtyp AND ISFLOAT) <> 0 THEN
-                    s1 = oldtyp AND 511: s2 = newtyp AND 511
-                    IF s2 < s1 THEN s1 = s2
-                    IF s1 = 32 THEN
-                        lr$ = IrCvt$(lr$, lq$, "f32"): lq$ = "f32": oldtyp = 32& + ISFLOAT
-                        rr$ = IrCvt$(rr$, rq$, "f32"): rq$ = "f32": newtyp = 32& + ISFLOAT
-                    END IF
-                    IF s1 = 64 THEN
-                        lr$ = IrCvt$(lr$, lq$, "f64"): lq$ = "f64": oldtyp = 64& + ISFLOAT
-                        rr$ = IrCvt$(rr$, rq$, "f64"): rq$ = "f64": newtyp = 64& + ISFLOAT
-                    END IF
-                END IF
-            END IF
-            'STEP 2: markup of the QB type (same rules as evaluate$)
-            typ = newtyp
-            IF (oldtyp AND ISSTRING) = 0 AND (newtyp AND ISSTRING) = 0 THEN
-                IF (oldtyp AND ISFLOAT) <> 0 OR (newtyp AND ISFLOAT) <> 0 THEN
-                    b = 0: IF (oldtyp AND ISFLOAT) THEN b = oldtyp AND 511
-                    IF (newtyp AND ISFLOAT) THEN
-                        b2 = newtyp AND 511: IF b2 > b THEN b = b2
-                    END IF
-                    typ = ISFLOAT + b
-                ELSE
-                    b = oldtyp AND 511: b2 = newtyp AND 511: IF b2 > b THEN b = b2
-                    typ = 64&
-                    IF b = 64 THEN
-                        IF (oldtyp AND ISUNSIGNED) <> 0 AND (newtyp AND ISUNSIGNED) <> 0 THEN typ = 64& + ISUNSIGNED
-                    END IF
-                END IF
-            END IF
-            IF result = 1 THEN
-                IF (typ AND ISFLOAT) <> 0 OR (typ AND ISSTRING) <> 0 THEN typ = 64
-            END IF
-            IF result = 2 THEN
-                IF (typ AND ISFLOAT) = 0 THEN typ = ISFLOAT + 256
-            END IF
-            IF result = 4 THEN typ = ISSTRING
-            IF result = 8 THEN typ = 32
-            IF offmode THEN
-                IF result <> 8 THEN
-                    typ = OFFSETTYPE - ISPOINTER: IF offmode = 2 THEN typ = typ + ISUNSIGNED
-                END IF
-            END IF
-            IF u = 2 AND info$ = "pow2" THEN
-                b = oldtyp AND 511
-                IF (oldtyp AND ISFLOAT) = 0 THEN
-                    IF b > 16 THEN b = 64
-                    IF b > 32 THEN b = 256
-                    IF b <= 16 THEN b = 32
-                END IF
-                b2 = newtyp AND 511
-                IF newtyp AND ISFLOAT THEN
-                    IF b2 > b THEN b = b2
-                ELSE
-                    b3 = 32
-                    IF b2 > 16 THEN b3 = 64
-                    IF b2 > 32 THEN b3 = 256
-                    IF b3 > b THEN b = b3
-                END IF
-                typ = ISFLOAT + b
-            END IF
-            'STEP 3: apply
-            d$ = ""
-            SELECT CASE u
-                CASE 5
-                    IF info$ = "-" THEN
-                        d$ = IrReg$: q$ = IrPromote$(rq$)
-                        rr$ = IrCvt$(rr$, rq$, q$)
-                        IrE "neg." + q$ + " " + d$ + " " + rr$: IrT = q$
-                    ELSE
-                        d$ = IrReg$: q$ = IrPromote$(rq$)
-                        rr$ = IrCvt$(rr$, rq$, q$)
-                        IrE "not." + q$ + " " + d$ + " " + rr$: IrT = q$
-                    END IF
-                CASE 1
-                    SELECT CASE info$
-                        CASE "+": op$ = "add"
-                        CASE "-": op$ = "sub"
-                        CASE "*": op$ = "mul"
-                        CASE "/ ": op$ = "div"
-                        CASE "%": op$ = "mod"
-                        CASE "^": op$ = "xor"
-                        CASE "|": op$ = "or"
-                        CASE "&": op$ = "and"
-                        CASE ELSE: IrNotSup "operator " + info$: op$ = "add"
-                    END SELECT
-                    d$ = IrArith$(op$, lr$, lq$, rr$, rq$)
-                CASE 2
-                    SELECT CASE info$
-                        CASE "pow2"
-                            lr$ = IrCvt$(lr$, lq$, "f80"): rr$ = IrCvt$(rr$, rq$, "f80")
-                            d$ = IrReg$: IrE "pow.f80 " + d$ + " " + lr$ + " " + rr$: IrT = "f80"
-                        CASE "qbs_add"
-                            d$ = IrReg$: IrE "concat " + d$ + " " + lr$ + " " + rr$: IrT = "str"
-                        CASE "qbs_equal": d$ = IrCmp$("eq", lr$, "str", rr$, "str")
-                        CASE "qbs_notequal": d$ = IrCmp$("ne", lr$, "str", rr$, "str")
-                        CASE "qbs_greaterthan": d$ = IrCmp$("gt", lr$, "str", rr$, "str")
-                        CASE "qbs_lessthan": d$ = IrCmp$("lt", lr$, "str", rr$, "str")
-                        CASE "qbs_greaterorequal": d$ = IrCmp$("ge", lr$, "str", rr$, "str")
-                        CASE "qbs_lessorequal": d$ = IrCmp$("le", lr$, "str", rr$, "str")
-                    END SELECT
-                CASE 3
-                    SELECT CASE info$
-                        CASE "==": op$ = "eq"
-                        CASE "!=": op$ = "ne"
-                        CASE "<": op$ = "lt"
-                        CASE ">": op$ = "gt"
-                        CASE "<=": op$ = "le"
-                        CASE ">=": op$ = "ge"
-                    END SELECT
-                    d$ = IrCmp$(op$, lr$, lq$, rr$, rq$)
-                CASE 4
-                    q$ = IrPromote$(lq$)
-                    lr$ = IrCvt$(lr$, lq$, q$)
-                    d$ = IrReg$: IrE "not." + q$ + " " + d$ + " " + lr$
-                    IF info$ = "|" THEN op$ = "or" ELSE op$ = "xor"
-                    d$ = IrArith$(op$, d$, q$, rr$, rq$)
-            END SELECT
-            IF d$ = "" THEN IrNotSup "operator " + o$: d$ = IrI32$(0): IrT = "i32"
-            IF offcvi THEN d$ = IrCvt$(d$, IrT, "i64"): IrT = "i64"
-            blk(i + 1) = d$: bq(i + 1) = IrT: bty(i + 1) = typ: bop(i + 1) = 0
+            bq(i + 1) = IrT: bty(i + 1) = typ: bop(i + 1) = 0
             i = i + 2
         ELSE
             i = i + 1
@@ -1211,15 +1153,28 @@ END FUNCTION
 
 'value of a$ converted to QB type targettyp the way evaluatetotyp$ does
 FUNCTION IrEvalTo$ (a$, targettyp AS LONG)
-    DIM r$, t AS LONG, tt$
+    DIM r$, t AS LONG, n AS LONG
+    'VAL rounds once for a DOUBLE; by way of its _FLOAT value it was rounded twice
+    IF IrTy$(targettyp) = "f64" AND UCASE$(LEFT$(a$, 5)) = "VAL" + sp + "(" THEN
+        n = numelements(a$)
+        IF IrMatch(a$, 2, n) = n THEN
+            IrEvalTo$ = IrRt$("VAL", " " + IrArgAs$(getelements$(a$, 3, n - 1), "str"), "f64"): EXIT FUNCTION
+        END IF
+    END IF
     r$ = IrEval$(a$, t)
+    IrEvalTo$ = IrValueTo$(r$, t, targettyp)
+END FUNCTION
+
+'the value r$ (of IrT, QB type t) converted to QB type targettyp
+FUNCTION IrValueTo$ (r0$, t AS LONG, targettyp AS LONG)
+    DIM r$, tt$
     tt$ = IrTy$(targettyp)
     IF targettyp AND ISSTRING THEN tt$ = "str"
     IF (t AND ISSTRING) <> 0 AND tt$ <> "str" THEN IrNotSup "string used as a number"
     IF (t AND ISSTRING) = 0 AND tt$ = "str" THEN IrNotSup "number used as a string"
-    r$ = IrCvt$(r$, IrT, tt$)
+    r$ = IrCvt$(r0$, IrT, tt$)
     IrT = tt$
-    IrEvalTo$ = r$
+    IrValueTo$ = r$
 END FUNCTION
 
 'condition (IF/WHILE/...): integer register
@@ -1237,12 +1192,10 @@ END FUNCTION
 '================================================================ calls
 
 'passes one argument to parameter type pt (BYREF: address of a variable of the
-'same type, otherwise of a temporary holding the converted value)
-FUNCTION IrByRefArg$ (e$, pt AS LONG, ptsize AS LONG)
-    DIM p$, t AS LONG, st$, tmp$, r$
-    IrQuiet = -1
-    p$ = IrPlace$(e$, t)
-    IrQuiet = 0
+'same type, otherwise of a temporary holding the converted value). back$: see IrWriteBack
+FUNCTION IrByRefArg$ (e$, pt AS LONG, ptsize AS LONG, back$)
+    DIM p$, t AS LONG, st$, tmp$, r$, held$
+    p$ = IrArgPlace$(e$, t, held$)
     IF pt AND ISARRAY THEN
         IF LEFT$(p$, 1) = "A" THEN IrByRefArg$ = IrAddr$(p$): EXIT FUNCTION
         IrNotSup "expected array argument": IrByRefArg$ = IrConst$("ptr", "0"): EXIT FUNCTION
@@ -1252,10 +1205,17 @@ FUNCTION IrByRefArg$ (e$, pt AS LONG, ptsize AS LONG)
         IF LEFT$(p$, 1) <> "A" AND IrPlaceSTy$(p$) = st$ THEN IrByRefArg$ = IrAddr$(p$): EXIT FUNCTION
     END IF
     IF LEFT$(st$, 4) = "udt:" THEN IrNotSup "UDT argument type mismatch"
-    r$ = IrEvalTo$(e$, pt)
+    IF LEN(p$) THEN
+        r$ = IrLoad$(p$)
+        r$ = IrValueTo$(r$, t, pt)
+    ELSE
+        r$ = IrEvalTo$(e$, pt)
+    END IF
     'a value passed to a _BIT parameter holds what its bits can
     IF pt AND ISOFFSETINBITS THEN r$ = IrBitWrap$(r$, pt)
     tmp$ = IrTemp$(st$)
+    'a STRING * n passed to a STRING parameter gets what the procedure stores there
+    IF st$ = "str" AND LEFT$(IrPlaceSTy$(p$), 5) = "fstr:" THEN back$ = back$ + IrBackItem$(tmp$, r$, held$, p$)
     p$ = "V" + CHR$(2) + tmp$ + CHR$(2) + st$
     IrStore p$, r$
     IrByRefArg$ = IrAddr$(p$)
@@ -1266,7 +1226,7 @@ END FUNCTION
 '(BYREF and _OFFSET arguments are addresses, strings pass their characters); lib$ is "-" for DECLARE LIBRARY,
 '"opengl" for the _gl* table of SUB _GL (opengl_methods.bas: internal ccall ids; pointer args/results are i64)
 FUNCTION IrExtCall$ (idn AS LONG, nargs AS LONG, lib$)
-    DIM k AS LONG, pt AS LONG, ps AS LONG, regs$, d$, nm$, tys$, x$, rt$, ty$
+    DIM k AS LONG, pt AS LONG, ps AS LONG, regs$, d$, nm$, tys$, x$, rt$, ty$, p$, t AS LONG, held$, back$
     DIM sv(1 TO 100) AS STRING
     FOR k = 1 TO nargs: sv(k) = IrArgs(k): NEXT
     nm$ = LTRIM$(RTRIM$(removecast$(RTRIM$(ids(idn).callname))))
@@ -1275,9 +1235,18 @@ FUNCTION IrExtCall$ (idn AS LONG, nargs AS LONG, lib$)
         ps = CVL(MID$(ids(idn).argsize, k * 4 - 3, 4))
         IF k > nargs THEN IrNotSup "missing argument": EXIT FUNCTION
         IF pt AND ISSTRING THEN
-            x$ = IrArgAs$(sv(k), "str"): ty$ = "str"
+            'the function may write into the characters of a variable
+            p$ = IrArgPlace$(sv(k), t, held$)
+            IF LEN(p$) THEN
+                x$ = IrLoad$(p$)
+                IF IrT <> "str" THEN IrNotSup "argument type mismatch"
+                back$ = back$ + IrBackItem$("", x$, held$, p$)
+            ELSE
+                x$ = IrArgAs$(sv(k), "str")
+            END IF
+            ty$ = "str"
         ELSEIF pt AND ISPOINTER THEN
-            x$ = IrByRefArg$(sv(k), pt, ps): ty$ = "ptr"
+            x$ = IrByRefArg$(sv(k), pt, ps, back$): ty$ = "ptr"
         ELSE
             ty$ = IrTy$(pt): x$ = IrArgAs$(sv(k), ty$)
         END IF
@@ -1305,15 +1274,15 @@ FUNCTION IrExtCall$ (idn AS LONG, nargs AS LONG, lib$)
         rt$ = "void"
     END IF
     'DECLARE LIBRARY: the library symbol and library of the DECLARE (recorded at declibjmp1 in qbnex.bas)
-    DIM xlib$, p AS LONG, q AS LONG
+    DIM xlib$, i AS LONG, q AS LONG
     xlib$ = lib$
     IF xlib$ = "-" THEN
-        p = INSTR(IrLibOf, CHR$(1) + nm$ + CHR$(2))
-        IF p THEN
-            p = p + LEN(nm$) + 2: q = INSTR(p, IrLibOf, CHR$(2))
-            IF q > p THEN nm$ = MID$(IrLibOf, p, q - p)
-            p = q + 1: q = INSTR(p, IrLibOf, CHR$(1))
-            IF q > p THEN xlib$ = IrHex$(MID$(IrLibOf, p, q - p))
+        i = INSTR(IrLibOf, CHR$(1) + nm$ + CHR$(2))
+        IF i THEN
+            i = i + LEN(nm$) + 2: q = INSTR(i, IrLibOf, CHR$(2))
+            IF q > i THEN nm$ = MID$(IrLibOf, i, q - i)
+            i = q + 1: q = INSTR(i, IrLibOf, CHR$(1))
+            IF q > i THEN xlib$ = IrHex$(MID$(IrLibOf, i, q - i))
         END IF
     END IF
     IF INSTR(IrExtMeta, "meta extfn " + nm$ + " ") = 0 THEN IrExtMeta = IrExtMeta + "meta extfn " + nm$ + " " + xlib$ + " " + rt$ + tys$ + CHR$(10)
@@ -1325,6 +1294,7 @@ FUNCTION IrExtCall$ (idn AS LONG, nargs AS LONG, lib$)
         IrT = rt$
         IrExtCall$ = d$
     END IF
+    IrWriteBack back$
 END FUNCTION
 
 '_OFFSET(e$) where e$ names a SUB/FUNCTION of the program (not a variable, not the
@@ -1447,6 +1417,12 @@ FUNCTION LibraryFilesInFolder% (folder$, x$, libver$)
     END IF
 END FUNCTION
 
+'the C header x$ (.h, then .hpp) in folder$, with the folder written as shown$; "" when there is none
+FUNCTION HeaderFile$ (folder$, shown$, x$)
+    IF _FILEEXISTS(folder$ + x$ + ".hpp") THEN HeaderFile$ = shown$ + x$ + ".hpp"
+    IF _FILEEXISTS(folder$ + x$ + ".h") THEN HeaderFile$ = shown$ + x$ + ".h"
+END FUNCTION
+
 'The folder a library written with a folder was looked for in: next to the source file for
 'a relative one that is not there either, else the folder as written ("" for a bare name).
 FUNCTION LibraryFolderShown$ (libpath$, searched$)
@@ -1484,7 +1460,7 @@ FUNCTION IrProgramDir$
 END FUNCTION
 
 FUNCTION IrUserCall$ (idn AS LONG, nargs AS LONG)
-    DIM k AS LONG, pt AS LONG, ps AS LONG, regs$, d$, nm$, rt$
+    DIM k AS LONG, pt AS LONG, ps AS LONG, regs$, d$, nm$, rt$, back$
     DIM sv(1 TO 100) AS STRING
     FOR k = 1 TO nargs: sv(k) = IrArgs(k): NEXT
     nm$ = LTRIM$(RTRIM$(removecast$(RTRIM$(ids(idn).callname))))
@@ -1497,7 +1473,7 @@ FUNCTION IrUserCall$ (idn AS LONG, nargs AS LONG)
         pt = CVL(MID$(ids(idn).arg, k * 4 - 3, 4))
         ps = CVL(MID$(ids(idn).argsize, k * 4 - 3, 4))
         IF k > nargs THEN IrNotSup "missing argument": EXIT FOR
-        regs$ = regs$ + " " + IrByRefArg$(sv(k), pt, ps)
+        regs$ = regs$ + " " + IrByRefArg$(sv(k), pt, ps, back$)
     NEXT
     IF ids(idn).subfunc = 1 THEN
         rt$ = IrTy$(ids(idn).ret)
@@ -1507,6 +1483,7 @@ FUNCTION IrUserCall$ (idn AS LONG, nargs AS LONG)
     ELSE
         IrE "call " + nm$ + regs$
     END IF
+    IrWriteBack back$
     IrUserCall$ = d$
 END FUNCTION
 
@@ -1527,7 +1504,7 @@ END FUNCTION
 FUNCTION IrIsArrayName% (nm$)
     DIM x$, t AS LONG, keep$
     keep$ = IrT
-    IrQuiet = -1: x$ = IrPlace$(nm$ + sp + "(" + sp + ")", t): IrQuiet = 0
+    x$ = IrTryPlace$(nm$ + sp + "(" + sp + ")", t)
     IrT = keep$
     IrIsArrayName% = (LEFT$(x$, 1) = "A")
 END FUNCTION
@@ -1566,7 +1543,7 @@ FUNCTION IrRadix32$ (nm$, x$)
     IrRadix32$ = d$
 END FUNCTION
 
-'HEX$(x) with neg_size 0: negative values take 4, 8 or 16 digits, -1 gives ""
+'HEX$(x) with neg_size 0: negative values take 4, 8 or 16 digits, -1 takes 16
 FUNCTION IrHex64$ (x$)
     DIM tmp$, l$, c$, r$, d$, y$
     l$ = "~H" + str2$(IrNew)
@@ -1575,10 +1552,7 @@ FUNCTION IrHex64$ (x$)
     c$ = IrReg$: IrE "lt.i64 " + c$ + " " + x$ + " " + IrConst$("i64", "0")
     IrE "jz " + c$ + " " + l$ + ".E"
     c$ = IrReg$: IrE "lt.i64 " + c$ + " " + x$ + " " + IrConst$("i64", "-1")
-    IrE "jnz " + c$ + " " + l$ + ".A"
-    IrE "store.str " + tmp$ + " " + IrConstStr$("")
-    IrE "jmp " + l$ + ".E"
-    IrE "label " + l$ + ".A"
+    IrE "jz " + c$ + " " + l$ + ".E"
     c$ = IrReg$: IrE "lt.i64 " + c$ + " " + x$ + " " + IrConst$("i64", "-32768")
     IrE "jnz " + c$ + " " + l$ + ".B"
     y$ = IrCvt$(x$, "i64", "u16"): y$ = IrCvt$(y$, "u16", "i64")
@@ -1595,7 +1569,7 @@ FUNCTION IrHex64$ (x$)
     IrHex64$ = d$
 END FUNCTION
 
-' callnames lowered generically (registry argument types; VM: crates/engine/exec/src/v1/display.rs)
+' callnames lowered generically (registry argument types; VM: crates/engine/exec/src/rt/display.rs)
 FUNCTION IrGenOK% (cn$)
     DIM l$
     l$ = "|"
@@ -1657,11 +1631,11 @@ FUNCTION IrGeneric$ (idn AS LONG, nargs AS LONG, passed AS LONG, isfunc AS LONG)
             IF x$ = "" THEN IrNotSup cn$ + " without an array": EXIT FUNCTION
             nm$ = getelement$(x$, 1)
             IF getelement$(x$, 2) = "(" AND getelement$(x$, 3) <> ")" THEN
-                IrQuiet = -1: p$ = IrPlace$(x$, t2): IrQuiet = 0
+                p$ = IrTryPlace$(x$, t2)
             ELSE
                 p$ = ""
             END IF
-            IrQuiet = -1: q$ = IrPlace$(nm$ + sp + "(" + sp + ")", t2): IrQuiet = 0
+            q$ = IrTryPlace$(nm$ + sp + "(" + sp + ")", t2)
             IF LEFT$(q$, 1) <> "A" THEN IrNotSup cn$ + " array argument": EXIT FUNCTION
             d$ = IrAddr$(q$)
             IF LEN(p$) THEN
@@ -1750,6 +1724,287 @@ FUNCTION IrNumSfx$ (t AS LONG)
     END IF
 END FUNCTION
 
+'error 6 when the value x$ (of IrT) is outside the type to$ of CINT, CLNG, CSNG, CDBL and
+'HEX$ of a float. No code for a type whose values all fit
+SUB IrCheckRange (x$, to$)
+    DIM ty$, v$, lo$, hi$, a$, b$, l$, oplo$, ophi$
+    ty$ = IrT: v$ = x$: oplo$ = "ge.": ophi$ = "le."
+    IF IrIsFloat(ty$) THEN
+        'where a value starts to round out of the type: halfway past its largest and lowest
+        'one. A half rounds to even: to the lowest integer, but past the largest one
+        ophi$ = "lt."
+        SELECT CASE to$
+            CASE "i16": lo$ = "-32768.5": hi$ = "32767.5"
+            CASE "i32": lo$ = "-2147483648.5": hi$ = "2147483647.5"
+            CASE "i64": lo$ = "-9223372036854775808": hi$ = "9223372036854775807.5"
+            CASE "f32": hi$ = "3.40282356779733661637539395E+38": IF ty$ = "f32" THEN EXIT SUB
+            CASE "f64": hi$ = "1.79769313486231580793728971E+308": IF ty$ <> "f80" THEN EXIT SUB
+        END SELECT
+        IF lo$ = "" THEN lo$ = "-" + hi$: oplo$ = "gt."
+        IF ty$ = "f32" THEN v$ = IrCvt$(v$, "f32", "f64"): ty$ = "f64"
+    ELSE
+        SELECT CASE to$
+            CASE "i16": lo$ = "-32768": hi$ = "32767"
+            CASE "i32": lo$ = "-2147483648": hi$ = "2147483647": IF ty$ = "i32" OR ty$ = "u16" THEN EXIT SUB
+            CASE ELSE: EXIT SUB
+        END SELECT
+        IF ty$ = "i8" OR ty$ = "u8" OR ty$ = "i16" THEN EXIT SUB
+        IF ty$ = "u64" THEN lo$ = "0" ELSE v$ = IrCvt$(v$, ty$, "i64"): ty$ = "i64"
+    END IF
+    l$ = "~R" + str2$(IrNew)
+    a$ = IrReg$: IrE oplo$ + ty$ + " " + a$ + " " + v$ + " " + IrConst$(ty$, lo$)
+    b$ = IrReg$: IrE ophi$ + ty$ + " " + b$ + " " + v$ + " " + IrConst$(ty$, hi$)
+    v$ = IrReg$: IrE "and.i32 " + v$ + " " + a$ + " " + b$
+    IrE "jnz " + v$ + " " + l$
+    IrE "error " + IrI32$(6)
+    IrE "label " + l$
+END SUB
+
+'VARPTR$(e$): the type code and address of a variable, for DRAW and PLAY
+FUNCTION IrVarptrText$ (e$)
+    DIM x$, y$, z$, sx$, t AS LONG, k AS LONG, r$
+    'type code as semantics.bas (func_varptr_helper); the value is snapshotted in DBLOCK
+    y$ = IrTryPlace$(e$, t)
+    IF LEN(y$) THEN
+        IF IrPlaceSTy$(y$) = "str" THEN
+            'a STRING variable: type 3 and its descriptor (DRAW/PLAY "X")
+            r$ = IrRt$("VARPTR$.s", " " + IrAddr$(y$), "str")
+            IrVarptrText$ = r$: EXIT FUNCTION
+        END IF
+        x$ = IrLoad$(y$)
+    ELSE
+        x$ = IrEval$(e$, t)
+    END IF
+    sx$ = IrT
+    IF sx$ = "str" THEN
+        'a string expression (or a fixed-length STRING): its value goes into a
+        'temporary STRING, whose descriptor is used, as QBasic does
+        z$ = IrTemp$("str")
+        IrE "store.str " + z$ + " " + x$
+        r$ = IrRt$("VARPTR$.s", " " + IrAddr$("V" + CHR$(2) + z$ + CHR$(2) + "str"), "str")
+        IrVarptrText$ = r$: EXIT FUNCTION
+    END IF
+    k = 0
+    IF t AND ISUNSIGNED THEN k = k + 128
+    IF t AND ISOFFSETINBITS THEN
+        k = k + 64 + (t AND 63)
+    ELSEIF t AND ISFLOAT THEN
+        IF (t AND 511) = 32 THEN k = k + 4
+        IF (t AND 511) = 64 THEN k = k + 8
+        IF (t AND 511) = 256 THEN k = k + 6
+    ELSE
+        IF (t AND 511) = 8 THEN k = k + 1
+        IF (t AND 511) = 16 THEN k = k + 2
+        IF (t AND 511) = 32 THEN k = k + 20
+        IF (t AND 511) = 64 THEN k = k + 5
+    END IF
+    r$ = IrRt$("VARPTR$", " " + IrI32$(k) + " " + IrCvt$(x$, sx$, "f64"), "str")
+    IrVarptrText$ = r$
+END FUNCTION
+
+'HEX$, OCT$ and _BIN$ (nm$) of the number e$
+FUNCTION IrRadixText$ (nm$, e$)
+    DIM x$, sx$, t AS LONG, r$
+    x$ = IrEval$(e$, t)
+    sx$ = IrT
+    IF LEFT$(sx$, 1) = "f" THEN
+        'func_*_float: rounded; negative values in LONG range use 32-bit digits
+        IrCheckRange x$, "i64"
+        x$ = IrCvt$(x$, IrT, "i64"): IrT = "i64"
+        IF nm$ = "_BIN$" THEN nm$ = "BIN$"
+        r$ = IrRadix32$(nm$, x$): IrRadixText$ = r$: EXIT FUNCTION
+    END IF
+    IF nm$ = "HEX$" AND (t AND ISOFFSETINBITS) = 0 AND (t AND 511) = 64 AND (t AND ISUNSIGNED) = 0 THEN
+        'a 64-bit HEX$ argument that is not a variable gets neg_size 0 (as semantics.bas decides)
+        IF IrIsVarRef%(e$) = 0 THEN r$ = IrHex64$(IrCvt$(x$, IrT, "i64")): IrRadixText$ = r$: EXIT FUNCTION
+    END IF
+    IF (t AND 511) <= 8 AND (t AND ISFLOAT) = 0 AND nm$ = "HEX$" AND (t AND ISOFFSETINBITS) = 0 THEN
+        x$ = IrCvt$(x$, IrT, "u8"): IrT = "u8"
+    ELSEIF (t AND 511) <= 16 AND (t AND ISFLOAT) = 0 THEN
+        x$ = IrCvt$(x$, IrT, "u16"): IrT = "u16"
+    ELSEIF (t AND 511) <= 32 AND (t AND ISFLOAT) = 0 THEN
+        x$ = IrCvt$(x$, IrT, "u32"): IrT = "u32"
+    END IF
+    x$ = IrCvt$(x$, IrT, "i64")
+    IF nm$ = "_BIN$" THEN nm$ = "BIN$"
+    r$ = IrRt$(nm$, " " + x$, "str")
+    IrRadixText$ = r$
+END FUNCTION
+
+'ABS(e$); typ: its QB type
+FUNCTION IrAbs$ (e$, typ AS LONG)
+    DIM x$, sx$, t AS LONG, r$
+    x$ = IrEval$(e$, t)
+    IF IrIsFloat(IrT) THEN
+        r$ = IrRt$("ABS." + IrT, " " + x$, IrT)
+    ELSEIF IrT = "u64" THEN
+        'an _UNSIGNED _INTEGER64 is its own absolute value (as a signed number
+        'a value from 2^63 was negative)
+        r$ = x$
+    ELSE
+        sx$ = IrT: x$ = IrCvt$(x$, IrT, "i64")
+        r$ = IrRt$("ABS.i64", " " + x$, "i64")
+        r$ = IrCvt$(r$, "i64", sx$): IrT = sx$
+    END IF
+    typ = t
+    IrAbs$ = r$
+END FUNCTION
+
+'SGN(e$)
+FUNCTION IrSgn$ (e$)
+    DIM x$, sx$, t AS LONG, r$
+    x$ = IrEval$(e$, t)
+    IF IrIsFloat(IrT) THEN
+        IF IrT = "f80" THEN sx$ = "f80" ELSE sx$ = "f64"
+        x$ = IrCvt$(x$, IrT, sx$)
+        r$ = IrRt$("SGN." + sx$, " " + x$, "i32")
+    ELSEIF IrT = "u64" THEN
+        'never negative: 0, or 1 for any other value
+        r$ = IrReg$: IrE "ne.u64 " + r$ + " " + x$ + " " + IrConst$("u64", "0")
+        x$ = IrReg$: IrE "neg.i32 " + x$ + " " + r$: r$ = x$: IrT = "i32"
+    ELSE
+        x$ = IrCvt$(x$, IrT, "i64")
+        r$ = IrRt$("SGN.i64", " " + x$, "i32")
+    END IF
+    IrSgn$ = r$
+END FUNCTION
+
+'the math function nm$ of e$; typ: its QB type
+FUNCTION IrMath$ (nm$, e$, typ AS LONG)
+    DIM x$, sx$, t AS LONG, r$
+    x$ = IrEval$(e$, t)
+    IF nm$ = "EXP" AND (t AND ISFLOAT) <> 0 AND (t AND 511) = 256 THEN
+        'func_exp_float: a _FLOAT keeps its 80 bits (expl), not a DOUBLE's exp
+        x$ = IrCvt$(x$, IrT, "f80")
+        r$ = IrRt$("EXP.f80", " " + x$, "f80"): IrT = "f80": typ = t
+        IrMath$ = r$: EXIT FUNCTION
+    END IF
+    x$ = IrCvt$(x$, IrT, "f64")
+    sx$ = nm$
+    IF nm$ = "EXP" AND (t AND ISOFFSETINBITS) = 0 THEN
+        'func_exp_single (overflow above 88.03) for SINGLE and <= 16-bit integer arguments
+        IF (t AND ISFLOAT) <> 0 AND (t AND 511) = 32 THEN sx$ = "EXP.s"
+        IF (t AND ISFLOAT) = 0 AND (t AND 511) <= 16 THEN sx$ = "EXP.s"
+    END IF
+    r$ = IrRt$(sx$, " " + x$, "f64")
+    'QB-like result type: single for <= INTEGER/SINGLE arguments
+    IF t AND ISFLOAT THEN
+        IF (t AND 511) = 32 THEN r$ = IrCvt$(r$, "f64", "f32"): IrT = "f32"
+        IF (t AND 511) = 256 THEN r$ = IrCvt$(r$, "f64", "f80"): IrT = "f80"
+        typ = t
+    ELSE
+        IF (t AND 511) <= 16 THEN
+            r$ = IrCvt$(r$, "f64", "f32"): IrT = "f32": typ = SINGLETYPE - ISPOINTER
+        ELSE
+            typ = DOUBLETYPE - ISPOINTER
+        END IF
+    END IF
+    IrMath$ = r$
+END FUNCTION
+
+'the conversion function nm$ of e$; typ: its QB type
+FUNCTION IrConvert$ (nm$, e$, typ AS LONG)
+    DIM x$, sx$, t AS LONG, r$
+    'register type = the runtime function's return type (the registry's typ is not always it)
+    SELECT CASE nm$
+        CASE "CINT": sx$ = "i16"
+        CASE "CLNG": sx$ = "i32"
+        CASE "CSNG": sx$ = "f32"
+        CASE "CDBL": sx$ = "f64"
+        CASE ELSE: sx$ = "i64"
+    END SELECT
+    x$ = IrEval$(e$, t)
+    IF nm$ = "_ROUND" AND IrT = "u64" THEN r$ = x$: typ = UINTEGER64TYPE - ISPOINTER: IrConvert$ = r$: EXIT FUNCTION 'whole already
+    IF nm$ <> "_ROUND" AND (t AND ISOFFSETINBITS) = 0 THEN IrCheckRange x$, sx$
+    r$ = IrCvt$(x$, IrT, sx$): IrT = sx$
+    IrConvert$ = r$
+END FUNCTION
+
+'VARPTR and SADD (nm$) of the variable e$
+FUNCTION IrVarptr$ (nm$, e$)
+    DIM x$, y$, z$, t AS LONG, r$
+    x$ = IrTryPlace$(e$, t)
+    IF x$ = "" THEN IrNotSup nm$ + " argument": r$ = IrI32$(0): IrT = "i32": IrVarptr$ = r$: EXIT FUNCTION
+    IF IrPlaceSTy$(x$) <> "str" AND nm$ = "VARPTR" AND LEFT$(x$, 1) <> "A" THEN
+        'the bytes are mirrored in DBLOCK (an array from this element on, see rt/dosx.rs)
+        y$ = IrConst$("ptr", "0")
+        IF getelement$(e$, 2) = "(" THEN
+            z$ = IrTryPlace$(getelement$(e$, 1) + sp + "(" + sp + ")", t)
+            IF LEFT$(z$, 1) = "A" THEN y$ = IrAddr$(z$)
+        END IF
+        r$ = IrRt$("VARPTR.n", " " + IrAddr$(x$) + " " + y$ + " " + IrI32$(IrSize&(IrPlaceSTy$(x$))), "i32")
+        IrVarptr$ = r$: EXIT FUNCTION
+    END IF
+    IF IrPlaceSTy$(x$) <> "str" THEN IrNotSup nm$ + " of a non-STRING variable": r$ = IrI32$(0): IrT = "i32": IrVarptr$ = r$: EXIT FUNCTION
+    IF nm$ = "VARPTR" THEN y$ = "VARPTR.s" ELSE y$ = "SADD"
+    r$ = IrRt$(y$, " " + IrAddr$(x$), "i32")
+    IrVarptr$ = r$
+END FUNCTION
+
+'_OFFSET(e$) of a variable or procedure
+FUNCTION IrOffsetOf$ (e$)
+    DIM x$, y$, z$, t AS LONG, r$
+    '_OFFSET(name) of a SUB/FUNCTION: a C function pointer that runs it (callback)
+    z$ = IrProcAddrName$(e$)
+    IF LEN(z$) THEN
+        r$ = IrReg$: IrE "fnaddr " + r$ + " " + z$: IrT = "u64"
+        IrOffsetOf$ = r$: EXIT FUNCTION
+    END IF
+    x$ = IrTryPlace$(e$, t)
+    IF x$ = "" THEN IrNotSup "_OFFSET argument": r$ = IrConst$("u64", "0"): IrT = "u64": IrOffsetOf$ = r$: EXIT FUNCTION
+    y$ = IrAddr$(x$)
+    IF LEFT$(x$, 1) = "A" THEN
+        '_OFFSET(a()): the first element (the descriptor reference becomes its data address)
+        z$ = IrReg$: IrE "rt " + z$ + " _ARRADDR " + y$
+        r$ = IrRt$("_OFFSET.p", " " + z$, "u64")
+    ELSEIF IrPlaceSTy$(x$) = "str" THEN
+        r$ = IrRt$("_OFFSET.s", " " + y$, "u64")
+    ELSE
+        r$ = IrRt$("_OFFSET.p", " " + y$, "u64")
+    END IF
+    IrOffsetOf$ = r$
+END FUNCTION
+
+'_CV(type$, e$) when cv is set, or else _MK$(type$, e$); typ: its QB type
+FUNCTION IrMkCv$ (type$, e$, cv AS LONG, typ AS LONG)
+    DIM t AS LONG, sx$, z$
+    t = typname2typ(UCASE$(type$))
+    IF t AND ISPOINTER THEN t = t - ISPOINTER
+    sx$ = IrTy$(t)
+    'QBasic's functions have a letter for the type (MKI$, CVI)
+    SELECT CASE sx$
+        CASE "i16": z$ = "I"
+        CASE "i32": z$ = "L"
+        CASE "f32": z$ = "S"
+        CASE "f64": z$ = "D"
+        CASE "i64", "i8", "u8", "u16", "u32", "u64", "f80"
+        CASE ELSE
+            IF cv THEN IrNotSup "_CV of " + type$ ELSE IrNotSup "_MK$ of " + type$
+            IrMkCv$ = IrI32$(0): IrT = "i32": EXIT FUNCTION
+    END SELECT
+    IF cv THEN
+        IF LEN(z$) THEN z$ = "CV" + z$ ELSE z$ = "_CV." + sx$
+        IrMkCv$ = IrRt$(z$, " " + IrArgAs$(e$, "str"), sx$)
+        typ = t
+    ELSE
+        IF LEN(z$) THEN z$ = "MK" + z$ + "$" ELSE z$ = "_MK$." + sx$
+        IrMkCv$ = IrRt$(z$, " " + IrArgAs$(e$, sx$), "str")
+    END IF
+END FUNCTION
+
+'the arguments of the call to come, from sv() (evaluating an argument uses IrArgs of its own)
+SUB IrSetArgs (sv() AS STRING, nargs AS LONG)
+    DIM k AS LONG
+    FOR k = 1 TO nargs: IrArgs(k) = sv(k): NEXT
+END SUB
+
+'the value r$ of IrT i32 as a value of QB type typ
+FUNCTION IrFromLong$ (r$, typ AS LONG)
+    IrFromLong$ = r$
+    IF IrTy$(typ) <> "i32" THEN IrFromLong$ = IrCvt$(r$, "i32", IrTy$(typ)): IrT = IrTy$(typ)
+END FUNCTION
+
+'the call of the function id idn with the arguments a$; typ: its QB type
 FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
     DIM nargs AS LONG, nm$, r$, t AS LONG, k AS LONG, x$, y$, z$, sx$
     DIM sv(1 TO 100) AS STRING
@@ -1758,35 +2013,35 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
     typ = ids(idn).ret
     IF typ AND ISPOINTER THEN typ = typ - ISPOINTER
     IF ids(idn).internal_subfunc = 0 THEN
-        FOR k = 1 TO nargs: IrArgs(k) = sv(k): NEXT
+        IrSetArgs sv(), nargs
         IrCallFunc$ = IrUserCall$(idn, nargs)
         EXIT FUNCTION
     END IF
     IF ids(idn).ccall THEN 'internal ccall = an OpenGL _gl* FUNCTION (opengl_methods.bas)
-        FOR k = 1 TO nargs: IrArgs(k) = sv(k): NEXT
+        IrSetArgs sv(), nargs
         IrCallFunc$ = IrExtCall$(idn, nargs, "opengl")
         EXIT FUNCTION
     END IF
-    nm$ = UCASE$(RTRIM$(ids(idn).n)) + RTRIM$(ids(idn).musthave)
+    nm$ = commandname$(ids(idn)) + RTRIM$(ids(idn).musthave)
     IF IrExtFunc%(nm$, sv(), nargs, typ, r$) THEN GOTO irfdone '_IIF/_TOSTR$ (ir_ext.bas)
     SELECT CASE nm$
         CASE "LEN"
-            IrQuiet = -1: x$ = IrPlace$(sv(1), t): IrQuiet = 0
+            x$ = IrTryPlace$(sv(1), t)
             IF LEN(x$) THEN
                 IF (t AND ISSTRING) = 0 THEN
                     IrCallFunc$ = IrI32$(IrSize&(IrPlaceSTy$(x$))): IrT = "i32": EXIT FUNCTION
                 END IF
+                x$ = IrLoad$(x$)
+            ELSE
+                x$ = IrArgAs$(sv(1), "str")
             END IF
-            r$ = IrRt$("LEN", " " + IrArgAs$(sv(1), "str"), "i32")
+            r$ = IrRt$("LEN", " " + x$, "i32")
         CASE "LEFT$", "RIGHT$"
             x$ = IrArgAs$(sv(1), "str"): y$ = IrArgAs$(sv(2), "i32")
             r$ = IrRt$(nm$, " " + x$ + " " + y$, "str")
         CASE "MID$"
             x$ = IrArgAs$(sv(1), "str"): y$ = IrArgAs$(sv(2), "i32")
-            IF nargs >= 3 THEN
-                IF LEN(sv(3)) THEN z$ = IrArgAs$(sv(3), "i32"): r$ = IrRt$("MID$.n", " " + x$ + " " + y$ + " " + z$, "str"): GOTO irfdone
-            END IF
-            r$ = IrRt$("MID$", " " + x$ + " " + y$, "str")
+            IF LEN(sv(3)) THEN r$ = IrRt$("MID$.n", " " + x$ + " " + y$ + " " + IrArgAs$(sv(3), "i32"), "str") ELSE r$ = IrRt$("MID$", " " + x$ + " " + y$, "str")
         CASE "CHR$", "SPACE$"
             r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "i32"), "str")
         CASE "ASC"
@@ -1812,7 +2067,7 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
                 x$ = IrArgAs$(sv(1), "str"): y$ = IrArgAs$(sv(2), "str")
                 r$ = IrRt$(nm$, " " + x$ + " " + y$, "i32")
             END IF
-        CASE "UCASE$", "LCASE$", "LTRIM$", "RTRIM$", "_TRIM$"
+        CASE "UCASE$", "LCASE$", "LTRIM$", "RTRIM$", "_TRIM$", "_DEFLATE$"
             r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "str"), "str")
         CASE "STRING$"
             x$ = IrArgAs$(sv(1), "i32")
@@ -1823,92 +2078,10 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
                 y$ = IrCvt$(y$, IrT, "i32")
                 r$ = IrRt$("STRING$", " " + x$ + " " + y$, "str")
             END IF
-        CASE "VARPTR$"
-            'type code as semantics.bas (func_varptr_helper); the value is snapshotted in DBLOCK
-            IrQuiet = -1: y$ = IrPlace$(sv(1), t): IrQuiet = 0
-            IF LEN(y$) THEN
-                IF IrPlaceSTy$(y$) = "str" THEN
-                    'a STRING variable: type 3 and its descriptor (DRAW/PLAY "X")
-                    r$ = IrRt$("VARPTR$.s", " " + IrAddr$(y$), "str")
-                    GOTO irfdone
-                END IF
-            END IF
-            x$ = IrEval$(sv(1), t)
-            sx$ = IrT
-            IF sx$ = "str" THEN
-                'a string expression (or a fixed-length STRING): its value goes into a
-                'temporary STRING, whose descriptor is used, as QBasic does
-                z$ = IrTemp$("str")
-                IrE "store.str " + z$ + " " + x$
-                r$ = IrRt$("VARPTR$.s", " " + IrAddr$("V" + CHR$(2) + z$ + CHR$(2) + "str"), "str")
-                GOTO irfdone
-            END IF
-            k = 0
-            IF t AND ISUNSIGNED THEN k = k + 128
-            IF t AND ISOFFSETINBITS THEN
-                k = k + 64 + (t AND 63)
-            ELSEIF t AND ISFLOAT THEN
-                IF (t AND 511) = 32 THEN k = k + 4
-                IF (t AND 511) = 64 THEN k = k + 8
-                IF (t AND 511) = 256 THEN k = k + 6
-            ELSE
-                IF (t AND 511) = 8 THEN k = k + 1
-                IF (t AND 511) = 16 THEN k = k + 2
-                IF (t AND 511) = 32 THEN k = k + 20
-                IF (t AND 511) = 64 THEN k = k + 5
-            END IF
-            r$ = IrRt$("VARPTR$", " " + IrI32$(k) + " " + IrCvt$(x$, sx$, "f64"), "str")
-        CASE "HEX$", "OCT$", "_BIN$"
-            x$ = IrEval$(sv(1), t)
-            sx$ = IrT
-            IF LEFT$(sx$, 1) = "f" THEN
-                'func_*_float: rounded; negative values in LONG range use 32-bit digits
-                x$ = IrCvt$(x$, IrT, "i64"): IrT = "i64"
-                IF nm$ = "_BIN$" THEN nm$ = "BIN$"
-                r$ = IrRadix32$(nm$, x$): GOTO irfdone
-            END IF
-            IF nm$ = "HEX$" AND (t AND ISOFFSETINBITS) = 0 AND (t AND 511) = 64 AND (t AND ISUNSIGNED) = 0 THEN
-                'a 64-bit HEX$ argument that is not a variable gets neg_size 0 (as semantics.bas decides)
-                IF IrIsVarRef%(sv(1)) = 0 THEN r$ = IrHex64$(IrCvt$(x$, IrT, "i64")): GOTO irfdone
-            END IF
-            IF (t AND 511) <= 8 AND (t AND ISFLOAT) = 0 AND nm$ = "HEX$" AND (t AND ISOFFSETINBITS) = 0 THEN
-                x$ = IrCvt$(x$, IrT, "u8"): IrT = "u8"
-            ELSEIF (t AND 511) <= 16 AND (t AND ISFLOAT) = 0 THEN
-                x$ = IrCvt$(x$, IrT, "u16"): IrT = "u16"
-            ELSEIF (t AND 511) <= 32 AND (t AND ISFLOAT) = 0 THEN
-                x$ = IrCvt$(x$, IrT, "u32"): IrT = "u32"
-            END IF
-            x$ = IrCvt$(x$, IrT, "i64")
-            IF nm$ = "_BIN$" THEN nm$ = "BIN$"
-            r$ = IrRt$(nm$, " " + x$, "str")
-        CASE "ABS"
-            x$ = IrEval$(sv(1), t)
-            IF IrIsFloat(IrT) THEN
-                r$ = IrRt$("ABS." + IrT, " " + x$, IrT)
-            ELSEIF IrT = "u64" THEN
-                'an _UNSIGNED _INTEGER64 is its own absolute value (as a signed number
-                'a value from 2^63 was negative)
-                r$ = x$
-            ELSE
-                sx$ = IrT: x$ = IrCvt$(x$, IrT, "i64")
-                r$ = IrRt$("ABS.i64", " " + x$, "i64")
-                r$ = IrCvt$(r$, "i64", sx$): IrT = sx$
-            END IF
-            typ = t
-        CASE "SGN"
-            x$ = IrEval$(sv(1), t)
-            IF IrIsFloat(IrT) THEN
-                IF IrT = "f80" THEN sx$ = "f80" ELSE sx$ = "f64"
-                x$ = IrCvt$(x$, IrT, sx$)
-                r$ = IrRt$("SGN." + sx$, " " + x$, "i32")
-            ELSEIF IrT = "u64" THEN
-                'never negative: 0, or 1 for any other value
-                r$ = IrReg$: IrE "ne.u64 " + r$ + " " + x$ + " " + IrConst$("u64", "0")
-                x$ = IrReg$: IrE "neg.i32 " + x$ + " " + r$: r$ = x$: IrT = "i32"
-            ELSE
-                x$ = IrCvt$(x$, IrT, "i64")
-                r$ = IrRt$("SGN.i64", " " + x$, "i32")
-            END IF
+        CASE "VARPTR$": r$ = IrVarptrText$(sv(1))
+        CASE "HEX$", "OCT$", "_BIN$": r$ = IrRadixText$(nm$, sv(1))
+        CASE "ABS": r$ = IrAbs$(sv(1), typ)
+        CASE "SGN": r$ = IrSgn$(sv(1))
         CASE "INT", "FIX"
             x$ = IrEval$(sv(1), t)
             IF IrIsFloat(IrT) THEN
@@ -1917,71 +2090,22 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
                 r$ = x$
             END IF
             typ = t
-        CASE "SQR", "SIN", "COS", "TAN", "ATN", "LOG", "EXP"
-            x$ = IrEval$(sv(1), t)
-            IF nm$ = "EXP" AND (t AND ISFLOAT) <> 0 AND (t AND 511) = 256 THEN
-                'func_exp_float: a _FLOAT keeps its 80 bits (expl), not a DOUBLE's exp
-                x$ = IrCvt$(x$, IrT, "f80")
-                r$ = IrRt$("EXP.f80", " " + x$, "f80"): IrT = "f80": typ = t
-                GOTO irfdone
-            END IF
-            x$ = IrCvt$(x$, IrT, "f64")
-            sx$ = nm$
-            IF nm$ = "EXP" AND (t AND ISOFFSETINBITS) = 0 THEN
-                'func_exp_single (overflow above 88.03) for SINGLE and <= 16-bit integer arguments
-                IF (t AND ISFLOAT) <> 0 AND (t AND 511) = 32 THEN sx$ = "EXP.s"
-                IF (t AND ISFLOAT) = 0 AND (t AND 511) <= 16 THEN sx$ = "EXP.s"
-            END IF
-            r$ = IrRt$(sx$, " " + x$, "f64")
-            'QB-like result type: single for <= INTEGER/SINGLE arguments
-            IF t AND ISFLOAT THEN
-                IF (t AND 511) = 32 THEN r$ = IrCvt$(r$, "f64", "f32"): IrT = "f32"
-                IF (t AND 511) = 256 THEN r$ = IrCvt$(r$, "f64", "f80"): IrT = "f80"
-                typ = t
-            ELSE
-                IF (t AND 511) <= 16 THEN
-                    r$ = IrCvt$(r$, "f64", "f32"): IrT = "f32": typ = SINGLETYPE - ISPOINTER
-                ELSE
-                    typ = DOUBLETYPE - ISPOINTER
-                END IF
-            END IF
-        CASE "CINT", "CLNG", "CSNG", "CDBL", "_ROUND"
-            'register type = the runtime function's return type (the registry's typ is not always it)
-            SELECT CASE nm$
-                CASE "CINT": sx$ = "i16"
-                CASE "CLNG": sx$ = "i32"
-                CASE "CSNG": sx$ = "f32"
-                CASE "CDBL": sx$ = "f64"
-                CASE ELSE: sx$ = "i64"
-            END SELECT
-            x$ = IrEval$(sv(1), t)
-            r$ = IrCvt$(x$, IrT, sx$): IrT = sx$
+        CASE "SQR", "SIN", "COS", "TAN", "ATN", "LOG", "EXP": r$ = IrMath$(nm$, sv(1), typ)
+        CASE "CINT", "CLNG", "CSNG", "CDBL", "_ROUND": r$ = IrConvert$(nm$, sv(1), typ)
         CASE "RND"
-            IF nargs >= 1 THEN
-                IF LEN(sv(1)) THEN r$ = IrRt$("RND.n", " " + IrArgAs$(sv(1), "f64"), "f32"): GOTO irfdone
-            END IF
-            r$ = IrRt$("RND", "", "f32")
+            IF LEN(sv(1)) THEN r$ = IrRt$("RND.n", " " + IrArgAs$(sv(1), "f64"), "f32") ELSE r$ = IrRt$("RND", "", "f32")
         CASE "TIMER"
-            IF nargs >= 1 THEN
-                IF LEN(sv(1)) THEN r$ = IrRt$("TIMER.n", " " + IrArgAs$(sv(1), "f64"), "f64") ELSE r$ = IrRt$("TIMER", "", "f64")
-            ELSE
-                r$ = IrRt$("TIMER", "", "f64")
-            END IF
-        CASE "ERR", "ERL", "_ERRORLINE", "FREEFILE", "POS", "CSRLIN"
-            IF nm$ = "POS" THEN
-                IF nargs >= 1 THEN x$ = IrArgAs$(sv(1), "i32")
-            END IF
+            IF LEN(sv(1)) THEN r$ = IrRt$("TIMER.n", " " + IrArgAs$(sv(1), "f64"), "f64") ELSE r$ = IrRt$("TIMER", "", "f64")
+        CASE "ERR", "ERL", "_ERRORLINE", "_INCLERRORLINE", "FREEFILE", "POS", "CSRLIN", "_COMMANDCOUNT"
+            IF nm$ = "POS" AND nargs >= 1 THEN x$ = IrArgAs$(sv(1), "i32")
             r$ = IrRt$(nm$, "", "i32")
         CASE "INKEY$", "COMMAND$", "DATE$", "TIME$"
-            IF nm$ = "COMMAND$" AND nargs >= 1 THEN
-                IF LEN(sv(1)) THEN r$ = IrRt$("COMMAND$.n", " " + IrArgAs$(sv(1), "i32"), "str"): GOTO irfdone
-            END IF
-            r$ = IrRt$(nm$, "", "str")
+            IF nm$ = "COMMAND$" AND LEN(sv(1)) > 0 THEN r$ = IrRt$("COMMAND$.n", " " + IrArgAs$(sv(1), "i32"), "str") ELSE r$ = IrRt$(nm$, "", "str")
         CASE "ENVIRON$"
             x$ = IrEval$(sv(1), t)
             IF IrT = "str" THEN r$ = IrRt$("ENVIRON$", " " + x$, "str") ELSE r$ = IrRt$("ENVIRON$.n", " " + IrCvt$(x$, IrT, "i32"), "str")
-        CASE "EOF"
-            r$ = IrRt$("EOF", " " + IrArgAs$(sv(1), "i32"), "i32")
+        CASE "EOF", "PEEK", "_OPENCONNECTION", "_CONNECTED"
+            r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "i32"), "i32")
         CASE "LOF", "LOC", "SEEK"
             r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "i32"), "i64")
         CASE "INPUT$"
@@ -1993,7 +2117,7 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
                 y$ = IrI32$(0)
             END IF
             r$ = IrRt$("INPUT$", " " + x$ + " " + y$, "str")
-        CASE "_FILEEXISTS", "_DIREXISTS"
+        CASE "_FILEEXISTS", "_DIREXISTS", "_OPENHOST", "_OPENCLIENT"
             r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "str"), "i32")
         CASE "MKI$": r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "i16"), "str")
         CASE "MKL$": r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "i32"), "str")
@@ -2013,131 +2137,41 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
         CASE "_STRCMP", "_STRICMP"
             x$ = IrArgAs$(sv(1), "str"): y$ = IrArgAs$(sv(2), "str")
             r$ = IrRt$(nm$, " " + x$ + " " + y$, "i32")
-        CASE "_DEFLATE$"
-            r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "str"), "str")
         CASE "_INFLATE$"
             x$ = IrArgAs$(sv(1), "str")
-            IF nargs >= 2 THEN
-                IF LEN(sv(2)) THEN r$ = IrRt$("_INFLATE$.n", " " + x$ + " " + IrArgAs$(sv(2), "i64"), "str"): GOTO irfdone
-            END IF
-            r$ = IrRt$("_INFLATE$", " " + x$, "str")
-        CASE "_OPENHOST", "_OPENCLIENT"
-            r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "str"), "i32")
-        CASE "_OPENCONNECTION", "_CONNECTED"
-            r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "i32"), "i32")
+            IF LEN(sv(2)) THEN r$ = IrRt$("_INFLATE$.n", " " + x$ + " " + IrArgAs$(sv(2), "i64"), "str") ELSE r$ = IrRt$("_INFLATE$", " " + x$, "str")
         CASE "_CONNECTIONADDRESS$", "_CONNECTIONADDRESS"
             r$ = IrRt$("_CONNECTIONADDRESS$", " " + IrArgAs$(sv(1), "i32"), "str")
         CASE "_SNDOPEN"
             x$ = IrArgAs$(sv(1), "str")
             IF nargs >= 2 THEN y$ = IrArgAs$(sv(2), "str"): z$ = IrI32$(1) ELSE y$ = IrConstStr$(""): z$ = IrI32$(0)
             r$ = IrRt$("_SNDOPEN", " " + x$ + " " + y$ + " " + z$, "i32")
-            IF IrTy$(typ) <> "i32" THEN r$ = IrCvt$(r$, "i32", IrTy$(typ)): IrT = IrTy$(typ)
+            r$ = IrFromLong$(r$, typ)
         CASE "_SNDCOPY", "_SNDPLAYING", "_SNDPAUSED"
             r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "i32"), "i32")
-            IF IrTy$(typ) <> "i32" THEN r$ = IrCvt$(r$, "i32", IrTy$(typ)): IrT = IrTy$(typ)
+            r$ = IrFromLong$(r$, typ)
         CASE "_SNDLEN", "_SNDGETPOS"
             r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "i32"), "f64")
         CASE "_SNDOPENRAW", "_SNDRATE"
             r$ = IrRt$(nm$, "", "i32")
-            IF IrTy$(typ) <> "i32" THEN r$ = IrCvt$(r$, "i32", IrTy$(typ)): IrT = IrTy$(typ)
+            r$ = IrFromLong$(r$, typ)
         CASE "_SNDRAWLEN"
-            IF nargs >= 1 THEN
-                IF LEN(sv(1)) THEN r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "i32") + " " + IrI32$(1), "f64"): GOTO irfdone
-            END IF
-            r$ = IrRt$(nm$, " " + IrI32$(0) + " " + IrI32$(0), "f64")
+            IF LEN(sv(1)) THEN r$ = IrRt$(nm$, " " + IrArgAs$(sv(1), "i32") + " " + IrI32$(1), "f64") ELSE r$ = IrRt$(nm$, " " + IrI32$(0) + " " + IrI32$(0), "f64")
         CASE "PLAY"
             r$ = IrRt$("PLAY.f", " " + IrI32$(0), "i32")
-        CASE "VARPTR", "SADD"
-            IrQuiet = -1: x$ = IrPlace$(sv(1), t): IrQuiet = 0
-            IF x$ = "" THEN IrNotSup nm$ + " argument": r$ = IrI32$(0): IrT = "i32": GOTO irfdone
-            IF IrPlaceSTy$(x$) <> "str" AND nm$ = "VARPTR" AND LEFT$(x$, 1) <> "A" THEN
-                'the bytes are mirrored in DBLOCK (an array from this element on, see rt/dosx.rs)
-                y$ = IrConst$("ptr", "0")
-                IF getelement$(sv(1), 2) = "(" THEN
-                    IrQuiet = -1: z$ = IrPlace$(getelement$(sv(1), 1) + sp + "(" + sp + ")", t): IrQuiet = 0
-                    IF LEFT$(z$, 1) = "A" THEN y$ = IrAddr$(z$)
-                END IF
-                r$ = IrRt$("VARPTR.n", " " + IrAddr$(x$) + " " + y$ + " " + IrI32$(IrSize&(IrPlaceSTy$(x$))), "i32")
-                GOTO irfdone
-            END IF
-            IF IrPlaceSTy$(x$) <> "str" THEN IrNotSup nm$ + " of a non-STRING variable": r$ = IrI32$(0): IrT = "i32": GOTO irfdone
-            IF nm$ = "VARPTR" THEN y$ = "VARPTR.s" ELSE y$ = "SADD"
-            r$ = IrRt$(y$, " " + IrAddr$(x$), "i32")
+        CASE "VARPTR", "SADD": r$ = IrVarptr$(nm$, sv(1))
         CASE "VARSEG"
             r$ = IrRt$("VARSEG", "", "i32")
-        CASE "PEEK"
-            r$ = IrRt$("PEEK", " " + IrArgAs$(sv(1), "i32"), "i32")
-        CASE "_CWD$", "_STARTDIR$", "_OS$"
+        CASE "_CWD$", "_STARTDIR$", "_OS$", "_INCLERRORFILE$"
             r$ = IrRt$(nm$, "", "str")
-        CASE "_ROUND"
-            'qbr of the value as an _INTEGER64
-            x$ = IrEval$(sv(1), t)
-            r$ = IrCvt$(x$, IrT, "i64"): IrT = "i64"
-        CASE "_OFFSET"
-            '_OFFSET(name) of a SUB/FUNCTION: a C function pointer that runs it (callback)
-            z$ = IrProcAddrName$(sv(1))
-            IF LEN(z$) THEN
-                r$ = IrReg$: IrE "fnaddr " + r$ + " " + z$: IrT = "u64"
-                GOTO irfdone
-            END IF
-            IrQuiet = -1: x$ = IrPlace$(sv(1), t): IrQuiet = 0
-            IF x$ = "" THEN IrNotSup "_OFFSET argument": r$ = IrConst$("u64", "0"): IrT = "u64": GOTO irfdone
-            y$ = IrAddr$(x$)
-            IF LEFT$(x$, 1) = "A" THEN
-                '_OFFSET(a()): the first element (the descriptor reference becomes its data address)
-                z$ = IrReg$: IrE "rt " + z$ + " _ARRADDR " + y$
-                r$ = IrRt$("_OFFSET.p", " " + z$, "u64")
-            ELSEIF IrPlaceSTy$(x$) = "str" THEN
-                r$ = IrRt$("_OFFSET.s", " " + y$, "u64")
-            ELSE
-                r$ = IrRt$("_OFFSET.p", " " + y$, "u64")
-            END IF
-        CASE "_INCLERRORLINE"
-            'line and file come from the "incline" marker of the statement that failed
-            r$ = IrRt$(nm$, "", "i32")
-        CASE "_INCLERRORFILE$"
-            r$ = IrRt$(nm$, "", "str")
-        CASE "_COMMANDCOUNT"
-            r$ = IrRt$(nm$, "", "i32")
-        CASE "_MK$", "_CV"
-            t = typname2typ(UCASE$(sv(1)))
-            IF t AND ISPOINTER THEN t = t - ISPOINTER
-            sx$ = IrTy$(t)
-            SELECT CASE sx$
-                CASE "i16": z$ = "I"
-                CASE "i32": z$ = "L"
-                CASE "f32": z$ = "S"
-                CASE "f64": z$ = "D"
-                CASE "i64": z$ = "i64"
-                CASE "i8", "u8", "u16", "u32", "u64", "f80": z$ = "." + sx$
-                CASE ELSE: z$ = ""
-            END SELECT
-            IF z$ = "" THEN IrNotSup nm$ + " of " + sv(1): r$ = IrI32$(0): IrT = "i32": GOTO irfdone
-            IF nm$ = "_MK$" THEN
-                x$ = IrArgAs$(sv(2), sx$)
-                IF z$ = "i64" THEN
-                    r$ = IrRt$("_MK$.i64", " " + x$, "str")
-                ELSEIF LEFT$(z$, 1) = "." THEN
-                    r$ = IrRt$("_MK$" + z$, " " + x$, "str")
-                ELSE
-                    r$ = IrRt$("MK" + z$ + "$", " " + x$, "str")
-                END IF
-            ELSE
-                x$ = IrArgAs$(sv(2), "str")
-                IF z$ = "i64" THEN
-                    r$ = IrRt$("_CV.i64", " " + x$, "i64")
-                ELSEIF LEFT$(z$, 1) = "." THEN
-                    r$ = IrRt$("_CV" + z$, " " + x$, sx$)
-                ELSE
-                    r$ = IrRt$("CV" + z$, " " + x$, sx$)
-                END IF
-                typ = t
-            END IF
+        CASE "_OFFSET": r$ = IrOffsetOf$(sv(1))
+        CASE "_MK$": r$ = IrMkCv$(sv(1), sv(2), 0, typ)
+        CASE "_CV": r$ = IrMkCv$(sv(1), sv(2), 1, typ)
         CASE "_MEMEXISTS", "_MEMGET"
-            FOR k = 1 TO nargs: IrArgs(k) = sv(k): NEXT
+            IrSetArgs sv(), nargs
             r$ = IrMemFunc$(nm$, nargs, typ)
         CASE "LBOUND", "UBOUND"
-            IrQuiet = -1: x$ = IrPlace$(sv(1) + sp + "(" + sp + ")", t): IrQuiet = 0
+            x$ = IrTryPlace$(sv(1) + sp + "(" + sp + ")", t)
             IF LEFT$(x$, 1) <> "A" THEN IrNotSup nm$ + " argument": r$ = IrI32$(0): IrT = "i32": GOTO irfdone
             IF nargs >= 2 THEN y$ = IrArgAs$(sv(2), "i32") ELSE y$ = IrI32$(1)
             r$ = IrReg$
@@ -2145,7 +2179,7 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
             IrT = "i32"
         CASE ELSE
             IF IrGenOK%(RTRIM$(ids(idn).callname)) THEN
-                FOR k = 1 TO nargs: IrArgs(k) = sv(k): NEXT
+                IrSetArgs sv(), nargs
                 r$ = IrGeneric$(idn, nargs, 0, -1)
             ELSE
                 IrNotSup "function " + nm$
@@ -2153,13 +2187,7 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
             END IF
     END SELECT
     irfdone:
-    IF IrT <> IrTy$(typ) AND (typ AND ISSTRING) = 0 THEN
-        IF IrT = "str" THEN
-            IrNotSup "type of " + nm$
-        ELSEIF IrIsFloat(IrT) = 0 OR IrIsFloat(IrTy$(typ)) = 0 OR nm$ = "ABS" OR nm$ = "INT" OR nm$ = "FIX" THEN
-            'keep the machine type of the value
-        END IF
-    END IF
+    IF IrT = "str" AND (typ AND ISSTRING) = 0 THEN IrNotSup "type of " + nm$
     IrCallFunc$ = r$
 END FUNCTION
 
@@ -2182,7 +2210,7 @@ SUB IrAssign (lhs$, rhs$)
     IrAaddrLater = 0: held$ = IrAaddrHeld: IrAaddrHeld = ""
     IF p$ = "" THEN IrRhsState = "": EXIT SUB
     IF LEN(IrRhsState) <> 0 AND rhs$ = IrRhsSrc THEN
-        IF IrRhsState = IrSymState$ THEN e$ = IrRhsFixed: tlayout$ = IrRhsLayout
+        IF IrRhsState = IrSymState$ THEN e$ = IrRhsFixed
     END IF
     IrRhsState = ""
     IF LEN(e$) = 0 THEN e$ = fixoperationorder$(rhs$)
@@ -2356,7 +2384,7 @@ SUB IrDimStmt (idn0 AS LONG, elements$, redimopt AS LONG, vn$, sy0$)
     END IF
     IF aid <> 0 AND vs$ <> UCASE$(vn$) THEN
         saveid = id: savecur = currentid
-        IrQuiet = -1: p$ = IrPlace$(vs$ + sp + "(" + sp + ")", t): IrQuiet = 0
+        p$ = IrTryPlace$(vs$ + sp + "(" + sp + ")", t)
         id = saveid: currentid = savecur
         IF LEFT$(p$, 1) = "A" THEN
             IF IrPart$(p$, 2) <> IrVar$(aid) THEN aid = 0
@@ -2364,14 +2392,14 @@ SUB IrDimStmt (idn0 AS LONG, elements$, redimopt AS LONG, vn$, sy0$)
     END IF
     IF aid = 0 THEN
         saveid = id: savecur = currentid
-        IrQuiet = -1: p$ = IrPlace$(vs$ + sp + "(" + sp + ")", t): IrQuiet = 0
+        p$ = IrTryPlace$(vs$ + sp + "(" + sp + ")", t)
         IF LEFT$(p$, 1) <> "A" THEN
             'the name came without its type symbol (REDIM of a SHARED array inside a SUB)
             DIM sy$, si AS LONG
             sy$ = "$|%|&|!|#|##|&&|%%|~%|~&|~&&|~%%|%&|~%&|"
             si = 1
             DO WHILE si < LEN(sy$) AND LEFT$(p$, 1) <> "A"
-                IrQuiet = -1: p$ = IrPlace$(UCASE$(vn$) + MID$(sy$, si, INSTR(si, sy$, "|") - si) + sp + "(" + sp + ")", t): IrQuiet = 0
+                p$ = IrTryPlace$(UCASE$(vn$) + MID$(sy$, si, INSTR(si, sy$, "|") - si) + sp + "(" + sp + ")", t)
                 si = INSTR(si, sy$, "|") + 1
             LOOP
         END IF
@@ -2382,13 +2410,15 @@ SUB IrDimStmt (idn0 AS LONG, elements$, redimopt AS LONG, vn$, sy0$)
         nm$ = IrVar$(aid)
     END IF
     IF redimopt = 0 AND aid <> 0 THEN
-        IF ids(aid).staticarray THEN
+        'an array of another procedure (DIM SHARED) exists already: "dim" gives error 10
+        IF ids(aid).staticarray <> 0 AND ids(aid).insubfuncn = subfuncn THEN
             'static array (constant bounds): QBasic allocates it up front, so
             'it exists even where its DIM statement never runs. "dims" in the procedure's
             'prologue dimensions it once; ERASE then only clears it (qb-exec)
             DIM saved$
             IrFlush
             saved$ = IrFnBody(IrFnCur): IrFnBody(IrFnCur) = ""
+            IrLineMark
             IrDimArray nm$, elements$, "dims"
             IrFlush
             IrFnPro(IrFnCur) = IrFnPro(IrFnCur) + IrFnBody(IrFnCur)
@@ -2440,12 +2470,12 @@ SUB IrSubCall (idn AS LONG, nargs AS LONG, passed AS LONG)
         IF LEN(IrArgs(k)) AND IrArgs(k) <> "N-LL" THEN sv(k) = fixoperationorder$(IrArgs(k)) ELSE sv(k) = ""
     NEXT
     IF ids(idn).internal_subfunc = 0 THEN
-        FOR k = 1 TO nargs: IrArgs(k) = sv(k): NEXT
+        IrSetArgs sv(), nargs
         x$ = IrUserCall$(idn, nargs)
         EXIT SUB
     END IF
-    nm$ = UCASE$(RTRIM$(ids(idn).n)) + RTRIM$(ids(idn).musthave)
-    FOR k = 1 TO nargs: IrArgs(k) = sv(k): NEXT
+    nm$ = commandname$(ids(idn)) + RTRIM$(ids(idn).musthave)
+    IrSetArgs sv(), nargs
     IF ids(idn).ccall THEN x$ = IrExtCall$(idn, nargs, "opengl"): EXIT SUB 'internal ccall = an OpenGL _gl* SUB / _gluPerspective
     IF IrExtSub%(nm$, sv(), nargs) THEN EXIT SUB '_ASSERT (ir_ext.bas)
     SELECT CASE nm$
@@ -2686,13 +2716,12 @@ END SUB
 
 'CASE: raw text after CASE (comma separated items)
 SUB IrCase (raw$, everycase AS LONG, iselse AS LONG)
-    DIM bid AS LONG, p AS LONG, nm$, st$, c AS LONG, k AS LONG, it$, acc$, one$, x$, y$, t AS LONG, op$, i AS LONG, n AS LONG, sty AS LONG
+    DIM bid AS LONG, p AS LONG, nm$, st$, c AS LONG, k AS LONG, it$, acc$, one$, x$, y$, t AS LONG, op$, i AS LONG, n AS LONG
     REDIM sv(1 TO 100) AS STRING
     bid = IrCtlId(controllevel): p = IrCtlPart(controllevel)
     nm$ = IrPart$(IrCtlVar(controllevel) + CHR$(3), 1)
     nm$ = LEFT$(IrCtlVar(controllevel), INSTR(IrCtlVar(controllevel), CHR$(3)) - 1)
     st$ = MID$(IrCtlVar(controllevel), LEN(nm$) + 2)
-    sty = VAL(MID$(st$, INSTR(st$, CHR$(3)) + 1))
     st$ = LEFT$(st$, INSTR(st$, CHR$(3)) - 1)
     IF p > 0 THEN
         IF everycase = 0 THEN IrE "jmp ~S" + str2$(bid) + ".E"
@@ -2862,7 +2891,7 @@ SUB IrFinish (outExe$)
     IF IrEmitText AND AutoConsoleOnlyActive THEN
         'QIR text is for qb-web: a page has no terminal, so a program that is console-only
         'only because it draws nothing (not $CONSOLE:ONLY) prints on the page's screen
-    ELSEIF DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) THEN
+    ELSEIF ConsoleOnly THEN
         PRINT #fh, "meta console only"
     ELSEIF Console THEN
         PRINT #fh, "meta console"
@@ -3014,11 +3043,11 @@ SUB IrFinish (outExe$)
     front$ = runner$
     runnerDir$ = LEFT$(runner$, LEN(runner$) - LEN("qb-exec" + extension$))
     IF _FILEEXISTS(runnerDir$ + "qb-exec.pack") THEN front$ = runnerDir$ + "qb-exec.pack"
-    IF DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) AND IrUsesGpu%(q$) = 0 AND _FILEEXISTS(runnerDir$ + "qb-exec-lite.pack") THEN front$ = runnerDir$ + "qb-exec-lite.pack"
+    IF ConsoleOnly AND IrUsesGpu%(q$) = 0 AND _FILEEXISTS(runnerDir$ + "qb-exec-lite.pack") THEN front$ = runnerDir$ + "qb-exec-lite.pack"
     fh = FREEFILE: OPEN front$ FOR BINARY AS #fh: r$ = SPACE$(LOF(fh)): GET #fh, , r$: CLOSE #fh
     'a window program (no $CONSOLE) is a GUI program on Windows, as `qb-exec build` makes
     'it: a console program would open an empty console next to its window
-    IF os$ = "WIN" AND DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) = 0 AND Console = 0 THEN IrGuiSubsystem r$
+    IF os$ = "WIN" AND ConsoleOnly = 0 AND Console = 0 THEN IrGuiSubsystem r$
     'the QIR text goes in as a zlib stream (a fifth of its size); the runner inflates it at
     'start-up: <zlib><u64 its length><u64 QIR length>QBNEXIZ0
     z$ = _DEFLATE$(q$)
@@ -3183,7 +3212,7 @@ SUB IrUnixResources (exe$)
     d$ = d$ + "Exec=" + IrDesktopExec$(exe$) + lf$
     IF LEN(icon$) THEN d$ = d$ + "Icon=" + IrDesktopValue$(exe$ + ".png") + lf$
     'a console program opens in a terminal
-    IF DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) OR Console THEN d$ = d$ + "Terminal=true" + lf$ ELSE d$ = d$ + "Terminal=false" + lf$
+    IF ConsoleOnly OR Console THEN d$ = d$ + "Terminal=true" + lf$ ELSE d$ = d$ + "Terminal=false" + lf$
     IrWriteFile exe$ + ".desktop", d$
     SHELL _HIDE "chmod +x " + QuotedFilename$(exe$ + ".desktop")
     IF QuietMode = 0 THEN PRINT "Desktop file: " + exe$ + ".desktop"

@@ -89,13 +89,21 @@ impl Stepper {
 
     /// Reason to stop at this statement (at place `at`), if any.
     pub fn check(&mut self, pc: u32, at: Loc, depth: usize, pause: bool, breakpoints: &HashSet<Loc>) -> Option<&'static str> {
-        let first = self.prev.is_none();
+        let reason = self.reason(pc, at, depth, pause, breakpoints);
+        // the entry stop is the first one, or none
+        self.stop_on_entry &= reason.is_none();
+        reason
+    }
+
+    fn reason(&mut self, pc: u32, at: Loc, depth: usize, pause: bool, breakpoints: &HashSet<Loc>) -> Option<&'static str> {
         let moved = self.prev != Some((at, depth));
         self.prev = Some((at, depth));
         if pause {
             return Some("pause");
         }
-        if first && self.stop_on_entry {
+        // The compiler puts statements of its own (another file for the VM) in front
+        // of a program that imports a module: those are not the program's entry.
+        if self.stop_on_entry && at.0 == MAIN_FILE {
             return Some("entry");
         }
         let step = match self.mode {
@@ -215,6 +223,7 @@ impl Debugger for Hook {
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     pub qir: PathBuf,
+    /// where the adapter listens; 0 (a test) for no adapter
     pub port: u16,
     pub token: String,
     pub no_debug: bool,
@@ -282,7 +291,8 @@ fn run(o: &Options) -> i32 {
     };
     let mut stdout = std::io::stdout();
     let mut vm = qb_exec::Vm::new(&module, &mut stdout);
-    if !no_debug {
+    // (without debugging too: the end of the connection tells that the adapter is gone)
+    if port != 0 {
         let Ok(mut conn) = TcpStream::connect(("127.0.0.1", port)) else {
             eprintln!("qb-dap: cannot reach the adapter on port {port}");
             return ended(o, 2);
@@ -326,11 +336,13 @@ fn run(o: &Options) -> i32 {
                 std::process::exit(0);
             });
         }
-        let places = Places::new(&module.stmts, &module.incls);
-        let hook = Hook { stepper: Stepper::new(stop_on_entry), breakpoints, pause, resume: rx, out: conn, places, trail: Trail::default() };
-        if let Err(e) = vm.attach_debugger(&src, Box::new(hook)) {
-            eprintln!("qb-dap: {e}");
-            return ended(o, 2);
+        if !no_debug {
+            let places = Places::new(&module.stmts, &module.incls);
+            let hook = Hook { stepper: Stepper::new(stop_on_entry), breakpoints, pause, resume: rx, out: conn, places, trail: Trail::default() };
+            if let Err(e) = vm.attach_debugger(&src, Box::new(hook)) {
+                eprintln!("qb-dap: {e}");
+                return ended(o, 2);
+            }
         }
     }
     let code = match vm.run_status() {
@@ -385,6 +397,22 @@ mod tests {
         assert_eq!(s.check(5, (M, 7), 1, false, &none), Some("step"));
         s.resume("continue", 5, 1);
         assert_eq!(s.check(6, (M, 8), 1, true, &none), Some("pause"));
+    }
+
+    /// The compiler puts statements of its own in front of a program that imports a
+    /// module: the entry stop is the program's first statement, not one of those.
+    #[test]
+    fn entry_is_in_the_program_s_own_file() {
+        let none = HashSet::new();
+        let mut s = Stepper::new(true);
+        assert_eq!(s.check(0, (1, 2), 1, false, &none), None);
+        assert_eq!(s.check(1, (1, 3), 1, false, &none), None);
+        assert_eq!(s.check(2, (M, 4), 1, false, &none), Some("entry"));
+        assert_eq!(s.check(3, (M, 5), 1, false, &none), None);
+        // a stop before it takes its place
+        let mut s = Stepper::new(true);
+        assert_eq!(s.check(0, (1, 2), 1, true, &none), Some("pause"));
+        assert_eq!(s.check(1, (M, 4), 1, false, &none), None);
     }
 
     /// The statements of an `$INCLUDE` file all carry the `$INCLUDE` line for

@@ -148,7 +148,7 @@ id.hr_syntax = "_MEMIMAGE or _MEMIMAGE(imageHandle)"
 regid
 
 clearid
-id.n = qbnexprefix$ + "MemSound": id.Dependency = DEPENDENCY_AUDIO_DECODE
+id.n = qbnexprefix$ + "MemSound"
 id.subfunc = 1
 id.callname = "func__memsound"
 id.args = 2

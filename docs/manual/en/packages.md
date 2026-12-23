@@ -42,7 +42,7 @@ Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit inst
 | Command | What |
 | --- | --- |
 | `qbit install <name>[@range] ...` | Install packages from the registry, with the packages they need. A range is like npm's: `mlkit@^2`, `mlkit@2.x.x`, `mlkit@>=2 <3`. |
-| `qbit install <file.zip or folder>` | Install a package from this computer. Write a folder as a path (`./mylib`): a bare name is always the registry's package. |
+| `qbit install <file.zip or folder>` | Install a package from this computer. Write a folder as a path (`./mylib`): a bare name is always the registry's package. A package from this computer keeps its installed versions: `qbit update` and other installs do not swap it for a registry package of the same name, and say so. `qbit install <name>` does. |
 | `qbit install` | In a project: install exactly what `qbnex.lock` lists (or pick versions for `qbnex.toml` and write the lock). |
 | `qbit remove <name>[@version]` | Remove a package, or one version of it. It refuses while another installed package needs it (`--force`). |
 | `qbit list` | The installed packages, and what the project pins. |
@@ -57,7 +57,8 @@ Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit inst
 | `qbit self update` | Update a qbit installed without QBNex. |
 
 Options for every command: `--store <dir>`, `--registry <url or folder>`,
-`--offline` (only what is installed and the saved registry copy), `-q`, `-y`.
+`--offline` (only what is installed and the saved registry copy; nothing is
+downloaded, and `qbit self` does not run), `-q`, `-y`.
 `qbit <command> --help` explains one command.
 
 Once a day, after a command, qbit says when a newer qbit is out. It checks in
@@ -152,6 +153,10 @@ windows-x64 = ["lib/windows-x64/qb_mylib.dll"]
 linux-x64 = ["lib/linux-x64/libqb_mylib.so"]
 macos-arm64 = ["lib/macos-arm64/libqb_mylib.dylib"]
 ```
+
+`version` is three numbers, with a pre-release part if you like
+(`1.2.0-beta.1`). Build metadata (`1.2.0+5`) is refused: it does not count when
+versions are compared.
 
 A module calls its library with `DECLARE DYNAMIC LIBRARY "qb_mylib"`. Try it
 before publishing (a `--native` package builds its library first; its README

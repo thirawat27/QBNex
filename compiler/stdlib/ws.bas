@@ -44,7 +44,8 @@ FUNCTION Ws_Connect& (url AS STRING, OPTIONAL headers AS STRING = "", OPTIONAL t
     Ws_Connect& = h
 END FUNCTION
 
-' Sends a text message (UTF-8 text, as a string holds it).
+' Sends a text message (UTF-8 text, as a string holds it) in the background. Not sent,
+' with LastError set, while over 256 MB wait for a server that reads too slowly.
 SUB Ws_Send (c AS LONG, message AS STRING)
     DIM r AS LONG
     r = qb_ext_ws_send&(c, _OFFSET(message), LEN(message), 0)

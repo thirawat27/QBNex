@@ -7,7 +7,6 @@
 IF n > 1 THEN
     IF firstelement$ = "PALETTE" THEN
         IF secondelement$ = "USING" THEN
-            l$ = SCase$("Palette" + sp + "Using" + sp)
             IF n < 3 THEN a$ = "Expected PALETTE USING array-name": GOTO errmes
             'check array
             e$ = getelement$(ca$, 3)
@@ -38,7 +37,6 @@ IF n > 1 THEN
             END IF
             e$ = fixoperationorder$(e$)
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + tlayout$
             'the run time sets one attribute an element, from this element on
             '(the statement used to compile to nothing)
             puDesc$ = IrReg$: IrE "aref " + puDesc$ + " " + IrVar$(puArrayId)
@@ -49,7 +47,6 @@ IF n > 1 THEN
             END IF
             IF Error_Happened THEN GOTO errmes
             IrE "rt sub_paletteusing " + puElem$ + " " + puDesc$ + " " + IrI32$(bits)
-            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
             GOTO finishedline
         END IF 'using
     END IF 'palette
@@ -58,20 +55,16 @@ END IF 'n>1
 
 IF firstelement$ = "KEY" THEN
     IF n = 1 THEN a$ = "Expected KEY ...": GOTO errmes
-    l$ = SCase$("KEY") + sp
     IF secondelement$ = "OFF" THEN
         IF n > 2 THEN a$ = "Expected KEY OFF only": GOTO errmes
-        l$ = l$ + SCase$("Off"): layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishedline
     END IF
     IF secondelement$ = "ON" THEN
         IF n > 2 THEN a$ = "Expected KEY ON only": GOTO errmes
-        l$ = l$ + SCase$("On"): layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishedline
     END IF
     IF secondelement$ = "LIST" THEN
         IF n > 2 THEN a$ = "Expected KEY LIST only": GOTO errmes
-        l$ = l$ + SCase$("List"): layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishedline
     END IF
     'search for comma to indicate assignment
@@ -92,17 +85,14 @@ IF firstelement$ = "KEY" THEN
     'index
     e$ = fixoperationorder(e$)
     IF Error_Happened THEN GOTO errmes
-    l$ = l$ + tlayout$ + sp2 + "," + sp
     e$ = evaluatetotyp(e$, 32&)
     IF Error_Happened THEN GOTO errmes
     'string
     e$ = getelements$(ca$, i, n)
     e$ = fixoperationorder(e$)
     IF Error_Happened THEN GOTO errmes
-    l$ = l$ + tlayout$
     e$ = evaluatetotyp(e$, ISSTRING)
     IF Error_Happened THEN GOTO errmes
-    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
     GOTO finishedline
 END IF 'KEY
 key_fallthrough:
@@ -124,10 +114,9 @@ IF firstelement$ = "FIELD" THEN
     GOTO fielderror
     fieldgotfn:
     IF e$ = "#" OR LEN(e$) = 0 THEN GOTO fielderror
-    IF LEFT$(e$, 2) = "#" + sp THEN e$ = RIGHT$(e$, LEN(e$) - 2): l$ = SCase$("Field") + sp + "#" + sp2 ELSE l$ = SCase$("Field") + sp
+    IF LEFT$(e$, 2) = "#" + sp THEN e$ = RIGHT$(e$, LEN(e$) - 2)
     e$ = fixoperationorder(e$)
     IF Error_Happened THEN GOTO errmes
-    l$ = l$ + tlayout$ + sp2 + "," + sp
     e$ = evaluatetotyp(e$, 32&)
     IF Error_Happened THEN GOTO errmes
 
@@ -150,7 +139,6 @@ IF firstelement$ = "FIELD" THEN
     IF LEN(e$) = 0 THEN GOTO fielderror
     e$ = fixoperationorder(e$)
     IF Error_Happened THEN GOTO errmes
-    l$ = l$ + tlayout$ + sp + SCase$("As") + sp
     sizee$ = evaluatetotyp(e$, 32&)
     IF Error_Happened THEN GOTO errmes
 
@@ -176,7 +164,6 @@ IF firstelement$ = "FIELD" THEN
     'evaluate it to check it is a STRING
     e$ = fixoperationorder(e$)
     IF Error_Happened THEN GOTO errmes
-    l$ = l$ + tlayout$
     e$ = evaluate(e$, typ)
     IF Error_Happened THEN GOTO errmes
     IF (typ AND ISSTRING) = 0 THEN GOTO fielderror
@@ -189,12 +176,10 @@ IF firstelement$ = "FIELD" THEN
         i = i + 1
         e$ = getelement(a$, i)
         IF e$ <> "," THEN a$ = "Expected ,": GOTO errmes
-        l$ = l$ + sp2 + "," + sp
         i = i + 1
         GOTO fieldnext
     END IF
 
-    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
     GOTO finishedline
 
     fielderror: a$ = "Expected FIELD #filenumber, characters AS variable$, ...": GOTO errmes
@@ -210,16 +195,13 @@ END IF
 IF n = 2 THEN
     IF firstelement$ = "EXIT" THEN
 
-        l$ = SCase$("Exit") + sp
 
         IF secondelement$ = "DO" THEN
             'scan backwards until previous control level reached
-            l$ = l$ + SCase$("Do")
             FOR i = controllevel TO 1 STEP -1
                 t = controltype(i)
                 IF t = 3 OR t = 4 THEN
                     IrE "jmp ~W" + str2$(controlid(i)) + ".X"
-                    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
                     GOTO finishedline
                 END IF
             NEXT
@@ -228,12 +210,10 @@ IF n = 2 THEN
 
         IF secondelement$ = "FOR" THEN
             'scan backwards until previous control level reached
-            l$ = l$ + SCase$("For")
             FOR i = controllevel TO 1 STEP -1
                 t = controltype(i)
                 IF t = 2 THEN
                     IrE "jmp ~F" + str2$(controlid(i)) + ".X"
-                    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
                     GOTO finishedline
                 END IF
             NEXT
@@ -242,12 +222,10 @@ IF n = 2 THEN
 
         IF secondelement$ = "WHILE" THEN
             'scan backwards until previous control level reached
-            l$ = l$ + SCase$("While")
             FOR i = controllevel TO 1 STEP -1
                 t = controltype(i)
                 IF t = 5 THEN
                     IrE "jmp ~W" + str2$(controlid(i)) + ".X"
-                    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
                     GOTO finishedline
                 END IF
             NEXT
@@ -256,12 +234,10 @@ IF n = 2 THEN
 
         IF secondelement$ = "SELECT" THEN
             'scan backwards until previous control level reached
-            l$ = l$ + SCase$("Select")
             FOR i = controllevel TO 1 STEP -1
                 t = controltype(i)
                 IF t = 18 OR t = 19 THEN 'CASE/CASE ELSE
                 IrE "jmp ~S" + str2$(controlid(i - 1)) + ".E"
-                layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
                 GOTO finishedline
             END IF
         NEXT
@@ -270,15 +246,12 @@ IF n = 2 THEN
 
     IF secondelement$ = "CASE" THEN
         'scan backwards until previous control level reached
-        l$ = l$ + SCase$("Case")
         FOR i = controllevel TO 1 STEP -1
             t = controltype(i)
-            IF t = 18 THEN 'CASE
-            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
-            GOTO finishedline
-        ELSEIF t = 19 THEN 'CASE ELSE
-            IrE "jmp ~S" + str2$(controlid(i - 1)) + ".E"
-            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
+            IF t = 18 OR t = 19 THEN 'CASE/CASE ELSE
+            'SELECT EVERYCASE goes on with its next CASE, a plain SELECT CASE is over
+            IF EveryCaseSet(SelectCaseCounter) THEN e$ = str2$(IrCtlPart(i - 1)) ELSE e$ = "E"
+            IrE "jmp ~S" + str2$(controlid(i - 1)) + "." + e$
             GOTO finishedline
         END IF
     NEXT
@@ -294,8 +267,6 @@ END IF
 IF n >= 2 THEN
     IF firstelement$ = "ON" AND (secondelement$ = "PEN" OR secondelement$ = "UEVENT" OR secondelement$ = "COM") THEN
         i = 3
-        IF secondelement$ = "PEN" THEN l$ = SCase$("On" + sp + "Pen") + sp
-        IF secondelement$ = "UEVENT" THEN l$ = SCase$("On" + sp + "UEvent") + sp
         IF secondelement$ = "COM" THEN
             IF i > n THEN a$ = "Expected (": GOTO errmes
             IF getelement$(ca$, i) <> "(" THEN a$ = "Expected (": GOTO errmes
@@ -313,7 +284,6 @@ IF n >= 2 THEN
             NEXT
             IF B <> 0 OR e2$ = "" THEN a$ = "Expected COM(port)": GOTO errmes
             e$ = fixoperationorder$(e2$): IF Error_Happened THEN GOTO errmes
-            l$ = SCase$("On" + sp + "Com") + sp2 + "(" + sp2 + tlayout$ + sp2 + ")" + sp
             e$ = evaluatetotyp(e$, 32&): IF Error_Happened THEN GOTO errmes
             i = i + 1
         END IF
@@ -323,49 +293,17 @@ IF n >= 2 THEN
         IF i <> n THEN a$ = "Expected linenumber/label": GOTO errmes
         a2$ = getelement$(ca$, i)
         IF validlabel(a2$) = 0 THEN a$ = "Invalid label": GOTO errmes
-        tlayout$ = a2$
-        v = HashFind(a2$, HASHFLAG_LABEL, ignore, r)
-        x = 1
-        labchk60p:
-        IF v THEN
-            s = Labels(r).Scope
-            IF s = 0 OR s = -1 THEN 'main scope?
-                IF s = -1 THEN Labels(r).Scope = 0 'acquire scope
-                x = 0 'already defined
-                tlayout$ = RTRIM$(Labels(r).cn)
-                Labels(r).Scope_Restriction = subfuncn
-                Labels(r).Error_Line = linenumber
-            ELSE
-                IF v = 2 THEN v = HashFindCont(ignore, r): GOTO labchk60p
-            END IF
-        END IF
-        IF x THEN
-            'not seen yet: it must be defined in the main module by the end of the program
-            nLabels = nLabels + 1: IF nLabels > Labels_Ubound THEN Labels_Ubound = Labels_Ubound * 2: REDIM _PRESERVE Labels(1 TO Labels_Ubound) AS Label_Type
-            Labels(nLabels) = Empty_Label
-            HashAdd a2$, HASHFLAG_LABEL, nLabels
-            r = nLabels
-            Labels(r).State = 0
-            Labels(r).cn = a2$
-            Labels(r).Scope = 0
-            Labels(r).Error_Line = linenumber
-            Labels(r).Scope_Restriction = subfuncn
-        END IF
-        l$ = l$ + SCase$("GoSub") + sp + tlayout$
-        IF LEN(layout$) = 0 THEN layout$ = l$ ELSE layout$ = layout$ + sp + l$
-        layoutdone = 1
+        LabelReference a2$, -1
         GOTO finishedline
     END IF
 END IF
 
 IF n >= 2 THEN
     IF firstelement$ = "ON" AND secondelement$ = "STRIG" THEN
-        DEPENDENCY(DEPENDENCY_DEVICEINPUT) = 1
         i = 3
         IF i > n THEN a$ = "Expected (": GOTO errmes
         a2$ = getelement$(ca$, i): i = i + 1
         IF a2$ <> "(" THEN a$ = "Expected (": GOTO errmes
-        l$ = SCase$("On" + sp + "Strig" + sp2 + "(")
         IF i > n THEN a$ = "Expected ...": GOTO errmes
         B = 0
         x = 0
@@ -404,24 +342,20 @@ IF n >= 2 THEN
 
         'i
         e$ = fixoperationorder$(optI$): IF Error_Happened THEN GOTO errmes
-        l$ = l$ + sp2 + tlayout$
         e$ = evaluatetotyp(e$, 32&): IF Error_Happened THEN GOTO errmes
 
         'controller , passed
         IF optPassed$ = "1" THEN
             e$ = fixoperationorder$(optController$): IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp2 + "," + sp + tlayout$
             e$ = evaluatetotyp(e$, 32&): IF Error_Happened THEN GOTO errmes
         ELSE
             e$ = optController$
         END IF
 
-        l$ = l$ + sp2 + ")" + sp 'close brackets
 
         i = i + 1
         IF i > n THEN a$ = "Expected GOSUB/sub-name": GOTO errmes
         a2$ = getelement$(a$, i): i = i + 1
-        onstrigid = onstrigid + 1
 
         IF a2$ = "GOSUB" THEN
             IF i > n THEN a$ = "Expected linenumber/label": GOTO errmes
@@ -430,39 +364,10 @@ IF n >= 2 THEN
 
             IF validlabel(a2$) = 0 THEN a$ = "Invalid label": GOTO errmes
 
-            v = HashFind(a2$, HASHFLAG_LABEL, ignore, r)
-            x = 1
-            labchk60z:
-            IF v THEN
-                s = Labels(r).Scope
-                IF s = 0 OR s = -1 THEN 'main scope?
-                IF s = -1 THEN Labels(r).Scope = 0 'acquire scope
-                x = 0 'already defined
-                tlayout$ = RTRIM$(Labels(r).cn)
-                Labels(r).Scope_Restriction = subfuncn
-                Labels(r).Error_Line = linenumber
-            ELSE
-                IF v = 2 THEN v = HashFindCont(ignore, r): GOTO labchk60z
-            END IF
-        END IF
-        IF x THEN
-            'does not exist
-            nLabels = nLabels + 1: IF nLabels > Labels_Ubound THEN Labels_Ubound = Labels_Ubound * 2: REDIM _PRESERVE Labels(1 TO Labels_Ubound) AS Label_Type
-            Labels(nLabels) = Empty_Label
-            HashAdd a2$, HASHFLAG_LABEL, nLabels
-            r = nLabels
-            Labels(r).State = 0
-            Labels(r).cn = a2$
-            Labels(r).Scope = 0
-            Labels(r).Error_Line = linenumber
-            Labels(r).Scope_Restriction = subfuncn
-        END IF 'x
-        l$ = l$ + SCase$("GoSub") + sp + tlayout$
+            LabelReference a2$, -1
         IrOnStrig optI$, optController$, optPassed$, a2$
 
 
-        IF LEN(layout$) = 0 THEN layout$ = l$ ELSE layout$ = layout$ + sp + l$
-        layoutdone = 1
         GOTO finishedline
 
     ELSE
@@ -478,7 +383,6 @@ IF n >= 2 THEN
         LOOP
         IF x = 0 THEN a$ = "Expected GOSUB/sub": GOTO errmes
 
-        l$ = l$ + RTRIM$(id.cn)
 
         onEvSubId = currentid
 
@@ -501,14 +405,11 @@ IF n >= 2 THEN
             IrOnEventSub IrOnStrigHead$(optI$, optController$, optPassed$), onEvSubId, e$
             e$ = fixoperationorder$(e$)
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp + tlayout$
             e$ = evaluatetotyp(e$, INTEGER64TYPE - ISPOINTER)
             IF Error_Happened THEN GOTO errmes
 
         END IF
 
-        IF LEN(layout$) = 0 THEN layout$ = l$ ELSE layout$ = layout$ + sp + l$
-        layoutdone = 1
         GOTO finishedline
     END IF
 
@@ -520,8 +421,6 @@ END IF
 'handler runs when the background music queue drops below n notes while trapping is on.
 IF n = 2 AND firstelement$ = "PLAY" THEN
     IF secondelement$ = "ON" OR secondelement$ = "OFF" OR secondelement$ = "STOP" THEN
-        l$ = SCase$("Play") + sp + SCase$(LEFT$(secondelement$, 1) + LCASE$(MID$(secondelement$, 2)))
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         IrPlayEvent secondelement$
         GOTO finishedline
     END IF
@@ -545,39 +444,11 @@ IF n >= 2 THEN
         onPlayCount$ = e$
         e$ = fixoperationorder$(e$)
         IF Error_Happened THEN GOTO errmes
-        l$ = SCase$("On" + sp + "Play" + sp2 + "(") + sp2 + tlayout$ + sp2 + ")" + sp + SCase$("GoSub")
         e$ = evaluatetotyp(e$, 32&)
         IF Error_Happened THEN GOTO errmes
         a2$ = getelement$(ca$, n)
         IF validlabel(a2$) = 0 THEN a$ = "Invalid label": GOTO errmes
-        v = HashFind(a2$, HASHFLAG_LABEL, ignore, r)
-        x = 1
-        labchkonplay:
-        IF v THEN
-            s = Labels(r).Scope
-            IF s = 0 OR s = -1 THEN 'main scope?
-                IF s = -1 THEN Labels(r).Scope = 0 'acquire scope
-                x = 0 'already defined
-                Labels(r).Scope_Restriction = subfuncn
-                Labels(r).Error_Line = linenumber
-            ELSE
-                IF v = 2 THEN v = HashFindCont(ignore, r): GOTO labchkonplay
-            END IF
-        END IF
-        IF x THEN
-            'does not exist yet
-            nLabels = nLabels + 1: IF nLabels > Labels_Ubound THEN Labels_Ubound = Labels_Ubound * 2: REDIM _PRESERVE Labels(1 TO Labels_Ubound) AS Label_Type
-            Labels(nLabels) = Empty_Label
-            HashAdd a2$, HASHFLAG_LABEL, nLabels
-            r = nLabels
-            Labels(r).State = 0
-            Labels(r).cn = a2$
-            Labels(r).Scope = 0
-            Labels(r).Error_Line = linenumber
-            Labels(r).Scope_Restriction = subfuncn
-        END IF
-        l$ = l$ + sp + a2$
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
+        LabelReference a2$, -1
         IrOnPlay onPlayCount$, a2$
         GOTO finishedline
     END IF
@@ -589,7 +460,6 @@ IF n >= 2 THEN
         IF i > n THEN a$ = "Expected (": GOTO errmes
         a2$ = getelement$(ca$, i): i = i + 1
         IF a2$ <> "(" THEN a$ = "Expected (": GOTO errmes
-        l$ = SCase$("On" + sp + "Timer" + sp2 + "(")
         IF i > n THEN a$ = "Expected ...": GOTO errmes
         B = 0
         x = 0
@@ -618,22 +488,18 @@ IF n >= 2 THEN
         IF LEN(e3$) THEN
             e$ = fixoperationorder$(e3$)
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp2 + tlayout$ + "," + sp
             e$ = evaluatetotyp(e$, 32&)
             IF Error_Happened THEN GOTO errmes
         ELSE
-            l$ = l$ + sp2
         END IF
         'sec
         e$ = fixoperationorder$(e2$)
         IF Error_Happened THEN GOTO errmes
-        l$ = l$ + tlayout$ + sp2 + ")" + sp
         e$ = evaluatetotyp(e$, DOUBLETYPE - ISPOINTER)
         IF Error_Happened THEN GOTO errmes
         i = i + 1
         IF i > n THEN a$ = "Expected GOSUB/sub-name": GOTO errmes
         a2$ = getelement$(a$, i): i = i + 1
-        ontimerid = ontimerid + 1
 
         IF a2$ = "GOSUB" THEN
             IF i > n THEN a$ = "Expected linenumber/label": GOTO errmes
@@ -642,34 +508,7 @@ IF n >= 2 THEN
 
             IF validlabel(a2$) = 0 THEN a$ = "Invalid label": GOTO errmes
 
-            v = HashFind(a2$, HASHFLAG_LABEL, ignore, r)
-            x = 1
-            labchk60:
-            IF v THEN
-                s = Labels(r).Scope
-                IF s = 0 OR s = -1 THEN 'main scope?
-                IF s = -1 THEN Labels(r).Scope = 0 'acquire scope
-                x = 0 'already defined
-                tlayout$ = RTRIM$(Labels(r).cn)
-                Labels(r).Scope_Restriction = subfuncn
-                Labels(r).Error_Line = linenumber
-            ELSE
-                IF v = 2 THEN v = HashFindCont(ignore, r): GOTO labchk60
-            END IF
-        END IF
-        IF x THEN
-            'does not exist
-            nLabels = nLabels + 1: IF nLabels > Labels_Ubound THEN Labels_Ubound = Labels_Ubound * 2: REDIM _PRESERVE Labels(1 TO Labels_Ubound) AS Label_Type
-            Labels(nLabels) = Empty_Label
-            HashAdd a2$, HASHFLAG_LABEL, nLabels
-            r = nLabels
-            Labels(r).State = 0
-            Labels(r).cn = a2$
-            Labels(r).Scope = 0
-            Labels(r).Error_Line = linenumber
-            Labels(r).Scope_Restriction = subfuncn
-        END IF 'x
-        l$ = l$ + SCase$("GoSub") + sp + tlayout$
+            LabelReference a2$, -1
         IrOnTimer e3$, e2$, a2$
 
 
@@ -679,8 +518,6 @@ IF n >= 2 THEN
         'etc.
 
 
-        IF LEN(layout$) = 0 THEN layout$ = l$ ELSE layout$ = layout$ + sp + l$
-        layoutdone = 1
         GOTO finishedline
     ELSE
 
@@ -695,7 +532,6 @@ IF n >= 2 THEN
         LOOP
         IF x = 0 THEN a$ = "Expected GOSUB/sub": GOTO errmes
 
-        l$ = l$ + RTRIM$(id.cn)
 
         onEvSubId = currentid
 
@@ -718,14 +554,11 @@ IF n >= 2 THEN
             IrOnEventSub IrOnTimerHead$(e3$, e2$), onEvSubId, e$
             e$ = fixoperationorder$(e$)
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp + tlayout$
             e$ = evaluatetotyp(e$, INTEGER64TYPE - ISPOINTER)
             IF Error_Happened THEN GOTO errmes
 
         END IF
 
-        IF LEN(layout$) = 0 THEN layout$ = l$ ELSE layout$ = layout$ + sp + l$
-        layoutdone = 1
         GOTO finishedline
     END IF
 
@@ -739,7 +572,6 @@ IF n >= 2 THEN
         IF i > n THEN a$ = "Expected (": GOTO errmes
         a2$ = getelement$(ca$, i): i = i + 1
         IF a2$ <> "(" THEN a$ = "Expected (": GOTO errmes
-        l$ = SCase$("On" + sp + "Key" + sp2 + "(")
         IF i > n THEN a$ = "Expected ...": GOTO errmes
         B = 0
         x = 0
@@ -759,14 +591,12 @@ IF n >= 2 THEN
 
         e$ = fixoperationorder$(e2$)
         IF Error_Happened THEN GOTO errmes
-        l$ = l$ + tlayout$ + sp2 + ")" + sp
         e$ = evaluatetotyp(e$, DOUBLETYPE - ISPOINTER)
         IF Error_Happened THEN GOTO errmes
 
         i = i + 1
         IF i > n THEN a$ = "Expected GOSUB/sub-name": GOTO errmes
         a2$ = getelement$(a$, i): i = i + 1
-        onkeyid = onkeyid + 1
 
         IF a2$ = "GOSUB" THEN
             IF i > n THEN a$ = "Expected linenumber/label": GOTO errmes
@@ -775,39 +605,10 @@ IF n >= 2 THEN
 
             IF validlabel(a2$) = 0 THEN a$ = "Invalid label": GOTO errmes
 
-            v = HashFind(a2$, HASHFLAG_LABEL, ignore, r)
-            x = 1
-            labchk61:
-            IF v THEN
-                s = Labels(r).Scope
-                IF s = 0 OR s = -1 THEN 'main scope?
-                IF s = -1 THEN Labels(r).Scope = 0 'acquire scope
-                x = 0 'already defined
-                tlayout$ = RTRIM$(Labels(r).cn)
-                Labels(r).Scope_Restriction = subfuncn
-                Labels(r).Error_Line = linenumber
-            ELSE
-                IF v = 2 THEN v = HashFindCont(ignore, r): GOTO labchk61
-            END IF
-        END IF
-        IF x THEN
-            'does not exist
-            nLabels = nLabels + 1: IF nLabels > Labels_Ubound THEN Labels_Ubound = Labels_Ubound * 2: REDIM _PRESERVE Labels(1 TO Labels_Ubound) AS Label_Type
-            Labels(nLabels) = Empty_Label
-            HashAdd a2$, HASHFLAG_LABEL, nLabels
-            r = nLabels
-            Labels(r).State = 0
-            Labels(r).cn = a2$
-            Labels(r).Scope = 0
-            Labels(r).Error_Line = linenumber
-            Labels(r).Scope_Restriction = subfuncn
-        END IF 'x
-        l$ = l$ + SCase$("GoSub") + sp + tlayout$
+            LabelReference a2$, -1
         IrOnKey e2$, a2$
 
 
-        IF LEN(layout$) = 0 THEN layout$ = l$ ELSE layout$ = layout$ + sp + l$
-        layoutdone = 1
         GOTO finishedline
     ELSE
 
@@ -822,7 +623,6 @@ IF n >= 2 THEN
         LOOP
         IF x = 0 THEN a$ = "Expected GOSUB/sub": GOTO errmes
 
-        l$ = l$ + RTRIM$(id.cn)
 
         onEvSubId = currentid
 
@@ -845,14 +645,11 @@ IF n >= 2 THEN
             IrOnEventSub IrOnKeyHead$(e2$), onEvSubId, e$
             e$ = fixoperationorder$(e$)
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp + tlayout$
             e$ = evaluatetotyp(e$, INTEGER64TYPE - ISPOINTER)
             IF Error_Happened THEN GOTO errmes
 
         END IF
 
-        IF LEN(layout$) = 0 THEN layout$ = l$ ELSE layout$ = layout$ + sp + l$
-        layoutdone = 1
         GOTO finishedline
     END IF
 

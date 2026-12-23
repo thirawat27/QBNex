@@ -9,10 +9,8 @@
 //! triangles with a real depth buffer:
 //!
 //! - texture coordinates in source pixels (texel centres at +0.5), repeated
-//!   outside the image like legacy `GL_REPEAT` ([`Tri3d::wrap`]; `false`
-//!   clamps to the edge instead);
-//! - `_SMOOTH` / `_SMOOTHSHRUNK` / `_SMOOTHSTRETCHED` choose bilinear filtering
-//!   for both / minification / magnification ([`Smooth`]);
+//!   outside the image like legacy `GL_REPEAT`;
+//! - `_SMOOTH` chooses bilinear filtering ([`Tri3d::smooth`]);
 //! - `_CLOCKWISE` / `_ANTICLOCKWISE` keep only triangles with that winding on
 //!   screen ([`Cull`]);
 //! - `_DEPTHBUFFER ON / OFF / LOCK` ([`DepthMode`]): test and write, neither,
@@ -74,51 +72,6 @@ impl Cull {
     }
 }
 
-/// Texture filtering (`_SMOOTH*` options).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Smooth {
-    Off,
-    /// `_SMOOTH`: bilinear when shrinking and stretching.
-    Both,
-    /// `_SMOOTHSHRUNK`: bilinear when shrinking only.
-    Shrunk,
-    /// `_SMOOTHSTRETCHED`: bilinear when stretching only.
-    Stretched,
-}
-
-impl Smooth {
-    /// From the `smooth` value of the hardware command (0 none, 1 `_SMOOTH`,
-    /// 2 `_SMOOTHSHRUNK`, 3 `_SMOOTHSTRETCHED`).
-    pub fn from_legacy(v: i32) -> Smooth {
-        match v {
-            1 => Smooth::Both,
-            2 => Smooth::Shrunk,
-            3 => Smooth::Stretched,
-            _ => Smooth::Off,
-        }
-    }
-
-    fn filters(self) -> (wgpu::FilterMode, wgpu::FilterMode) {
-        use wgpu::FilterMode::{Linear, Nearest};
-        // (min, mag)
-        match self {
-            Smooth::Off => (Nearest, Nearest),
-            Smooth::Both => (Linear, Linear),
-            Smooth::Shrunk => (Linear, Nearest),
-            Smooth::Stretched => (Nearest, Linear),
-        }
-    }
-
-    fn index(self) -> usize {
-        match self {
-            Smooth::Off => 0,
-            Smooth::Both => 1,
-            Smooth::Shrunk => 2,
-            Smooth::Stretched => 3,
-        }
-    }
-}
-
 /// A source image (hardware image) uploaded as a texture.
 pub struct SourceImage {
     _texture: wgpu::Texture,
@@ -136,9 +89,8 @@ pub struct Tri3d<'a> {
     /// Source vertices in source pixels.
     pub s: [[f32; 2]; 3],
     pub use_alpha: bool,
-    pub smooth: Smooth,
-    /// Repeat texture coordinates outside the source (legacy); `false` clamps.
-    pub wrap: bool,
+    /// `_SMOOTH`: bilinear filtering instead of nearest.
+    pub smooth: bool,
     pub cull: Cull,
     pub depth: DepthMode,
 }
@@ -219,8 +171,8 @@ pub struct MapTriangle3d {
     tex_layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
     uniform_group: wgpu::BindGroup,
-    /// [smooth index][wrap]
-    samplers: Vec<wgpu::Sampler>,
+    /// nearest, bilinear ([`Tri3d::smooth`])
+    samplers: [wgpu::Sampler; 2],
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
     format: wgpu::TextureFormat,
     /// vertex buffer kept between draws (grown when a bigger batch comes)
@@ -261,21 +213,16 @@ impl MapTriangle3d {
             layout: &uniform_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
         });
-        let mut samplers = Vec::with_capacity(8);
-        for smooth in [Smooth::Off, Smooth::Both, Smooth::Shrunk, Smooth::Stretched] {
-            for wrap in [false, true] {
-                let (min, mag) = smooth.filters();
-                let mode = if wrap { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
-                samplers.push(d.create_sampler(&wgpu::SamplerDescriptor {
-                    label: Some("qb-gpu maptriangle"),
-                    address_mode_u: mode,
-                    address_mode_v: mode,
-                    mag_filter: mag,
-                    min_filter: min,
-                    ..Default::default()
-                }));
-            }
-        }
+        let samplers = [wgpu::FilterMode::Nearest, wgpu::FilterMode::Linear].map(|filter| {
+            d.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("qb-gpu maptriangle"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                mag_filter: filter,
+                min_filter: filter,
+                ..Default::default()
+            })
+        });
         MapTriangle3d {
             module,
             pipeline_layout,
@@ -401,7 +348,7 @@ impl MapTriangle3d {
         // triangles usually has a handful)
         let mut groups: HashMap<(usize, usize), wgpu::BindGroup> = HashMap::new();
         for t in tris {
-            let sampler = t.smooth.index() * 2 + usize::from(t.wrap);
+            let sampler = usize::from(t.smooth);
             groups.entry((std::ptr::from_ref(t.src) as usize, sampler)).or_insert_with(|| {
                 gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("qb-gpu maptriangle texture"),
@@ -456,7 +403,7 @@ impl MapTriangle3d {
                 pass.set_vertex_buffer(0, vbuf.slice(..vbytes.len() as u64));
                 // one draw per run of triangles with the same pipeline and texture
                 // (the order of the triangles stays as given)
-                let key = |t: &Tri3d| ((t.use_alpha, t.cull, t.depth), (std::ptr::from_ref(t.src) as usize, t.smooth.index() * 2 + usize::from(t.wrap)));
+                let key = |t: &Tri3d| ((t.use_alpha, t.cull, t.depth), (std::ptr::from_ref(t.src) as usize, usize::from(t.smooth)));
                 let mut i = 0;
                 while i < tris.len() {
                     let k = key(&tris[i]);

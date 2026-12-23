@@ -318,7 +318,8 @@ pub fn parse_index_file(text: &str, name: &str) -> Result<IndexFile, String> {
 
 /// An index file as a qbit that may be older than the registry bot reads it: fields it does
 /// not know are left out, and so are the zips of platforms it does not know (a version
-/// with no zip left goes too). Writers (the bot, pack --index) keep the strict check.
+/// with no zip left goes too, and so does one with build metadata). Writers (the
+/// bot, pack --index) keep the strict check.
 fn for_this_qbit(text: &str, name: &str) -> Result<String, String> {
     use serde_json::Value;
     const TOP: [&str; 6] = ["name", "description", "license", "homepage", "repository", "versions"];
@@ -341,6 +342,7 @@ fn for_this_qbit(text: &str, name: &str) -> Result<String, String> {
                 }
             }
             versions.retain(|ver| ver.get("files").and_then(Value::as_object).is_none_or(|f| !f.is_empty()));
+            versions.retain(|ver| ver.get("version").and_then(Value::as_str).and_then(|t| parse_version(t).ok()).is_none_or(|x| x.build.is_empty()));
         }
     }
     Ok(v.to_string())
@@ -637,6 +639,17 @@ mod tests {
         assert_eq!(ai.releases.len(), 1, "a version with only unknown platforms is left out");
         assert_eq!(ai.releases[0].files.keys().collect::<Vec<_>>(), ["windows-x64"]);
         assert!(parse_index_file(&text, "ai").is_err(), "the bot's own check stays strict");
+    }
+
+    /// Build metadata does not count when versions are compared: such an entry would stand
+    /// in for the listed version it equals, so it is left out and the rest still reads.
+    #[test]
+    fn a_version_with_build_metadata_is_left_out() {
+        let src = Source::Dir(PathBuf::from("reg"));
+        let text = sample().replace("2.1.0", "2.0.0+2");
+        let ai = parse_package(&text, "ai", &src).unwrap();
+        let versions: Vec<String> = ai.releases.iter().map(|r| r.version.to_string()).collect();
+        assert_eq!(versions, ["2.2.0-beta.1", "2.0.0"]);
     }
 
     #[test]

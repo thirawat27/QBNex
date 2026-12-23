@@ -4,7 +4,7 @@ use std::io::{self, BufRead, Write};
 
 use serde_json::Value;
 
-pub use qb_syntax::framing::{MAX_MESSAGE, read_frame};
+pub use qb_syntax::framing::{MAX_MESSAGE, read_frame, write_frame};
 
 /// Reads one message; `Ok(None)` at end of input.
 pub fn read_message(r: &mut impl BufRead) -> io::Result<Option<Value>> {
@@ -16,10 +16,7 @@ pub fn read_message(r: &mut impl BufRead) -> io::Result<Option<Value>> {
 
 /// Writes one message.
 pub fn write_message(w: &mut impl Write, msg: &Value) -> io::Result<()> {
-    let body = serde_json::to_vec(msg)?;
-    write!(w, "Content-Length: {}\r\n\r\n", body.len())?;
-    w.write_all(&body)?;
-    w.flush()
+    write_frame(w, &serde_json::to_vec(msg)?)
 }
 
 #[cfg(test)]

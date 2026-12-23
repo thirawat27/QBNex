@@ -32,18 +32,30 @@ for /r "%STDLIB%" %%f in (*.bas) do (
     >> "!SRC!" echo PRINT "ok"
     >> "!SRC!" echo SYSTEM
     "%QB%" "!SRC!" -o "%TMPDIR%\m!COUNT!.exe" > "%TMPDIR%\m!COUNT!.log" 2>&1
-    if not exist "%TMPDIR%\m!COUNT!.exe" (
+    set "EC=!ERRORLEVEL!"
+    if not exist "%TMPDIR%\m!COUNT!.exe" set "EC=1"
+    if not "!EC!"=="0" (
         echo [FAIL] import of !key! does not compile ^(log: %TMPDIR%\m!COUNT!.log^)
         set "FAIL=1"
     ) else (
         "%TMPDIR%\m!COUNT!.exe" < NUL > "%TMPDIR%\m!COUNT!.out" 2>&1
+        set "EC=!ERRORLEVEL!"
         findstr /x /c:"ok" "%TMPDIR%\m!COUNT!.out" >nul || (
             echo [FAIL] program importing !key! did not print ok
+            set "FAIL=1"
+            set "EC=0"
+        )
+        if not "!EC!"=="0" (
+            echo [FAIL] program importing !key! ended with exit code !EC!
             set "FAIL=1"
         )
     )
 )
 
+if "%COUNT%"=="0" (
+    echo [FAIL] no module found in "%STDLIB%"
+    exit /b 1
+)
 if "%FAIL%"=="0" (
     echo [PASS] !COUNT! stdlib modules import on their own
     rd /s /q "%TMPDIR%" >nul 2>&1

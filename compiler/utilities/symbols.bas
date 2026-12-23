@@ -25,7 +25,8 @@ gotsc:
     END IF
 
     'secondarg$ is only compared trimmed (RTRIM$, LEFT$ 1): no padding needed
-    IF LEN(sc$) THEN scpassed = 1: sc$ = sc$ + SPACE$(8 - LEN(sc$)) ELSE scpassed = 0
+    'musthave and mayhave hold 8 characters: the symbol of a long STRING * n is cut as theirs
+    IF LEN(sc$) THEN scpassed = 1: sc$ = LEFT$(sc$ + SPACE$(8), 8) ELSE scpassed = 0
 
     n$ = RTRIM$(n$)
     'The hash chain of n$ is walked here, with the results and the HashFind_* state of
@@ -115,7 +116,7 @@ findidok:
         getid ri
     ELSE
         temp$ = refer$(str2$(ri), t, 1)
-        manageVariableList "", temp$, 0, 1
+        MarkVariableUsed temp$
         idMarkedGen(i) = idMarkGen: idMarkedSub(i) = subfunc
     END IF
     currentid = i
@@ -132,7 +133,8 @@ END FUNCTION
 FUNCTION FindArray (secure$)
     FindArray = -1
     n$ = secure$
-    IF alphanumeric(ASC(n$)) = 0 THEN FindArray = 0: EXIT FUNCTION
+    a = ASC(n$ + " ")
+    IF alphanumeric(a) = 0 OR (a >= 48 AND a <= 57) THEN FindArray = 0: EXIT FUNCTION 'no name
 
     i = INSTR(n$, "~"): IF i THEN sc$ = RIGHT$(n$, LEN(n$) - i + 1): n$ = LEFT$(n$, i - 1): GOTO gotsc2
     i = INSTR(n$, "`"): IF i THEN sc$ = RIGHT$(n$, LEN(n$) - i + 1): n$ = LEFT$(n$, i - 1): GOTO gotsc2
@@ -162,9 +164,7 @@ gotsc2:
             IF Error_Happened THEN EXIT FUNCTION
         LOOP
 
-        a = ASC(UCASE$(n$)): IF a = 95 THEN a = 91
-        a = a - 64
-        n2$ = n$ + defineextaz(a)
+        n2$ = n$ + defaultsymbol$(n$)
         try = findid(n2$): IF Error_Happened THEN EXIT FUNCTION
         DO WHILE try
             IF id.arraytype THEN
@@ -184,9 +184,7 @@ gotsc2:
             IF Error_Happened THEN EXIT FUNCTION
         LOOP
 
-        a = ASC(UCASE$(n$)): IF a = 95 THEN a = 91
-        a = a - 64
-        n2$ = n$ + defineextaz(a)
+        n2$ = n$ + defaultsymbol$(n$)
         try = findid(n2$): IF Error_Happened THEN EXIT FUNCTION
         DO WHILE try
             IF id.arraytype THEN EXIT FUNCTION
@@ -269,7 +267,7 @@ FUNCTION validlabel (LABEL2$)
             IF dp > 1 THEN EXIT FUNCTION
             IF dp = 1 AND LEN(t$) = 1 THEN EXIT FUNCTION
 
-            tlayout$ = t$ + labelSymbol$
+            labelname$ = t$ + labelSymbol$
 
             i = INSTR(t$, "."): IF i THEN MID$(t$, i, 1) = "p"
             IF labelSymbol$ = "#" THEN t$ = t$ + "d"
@@ -299,13 +297,62 @@ FUNCTION validlabel (LABEL2$)
 
         IF label3$ = "" THEN
             label3$ = UCASE$(label$)
-            tlayout$ = label$
+            labelname$ = label$
         ELSE
             label3$ = label3$ + fix046$ + UCASE$(label$)
-            tlayout$ = tlayout$ + "." + label$
+            labelname$ = labelname$ + "." + label$
         END IF
     NEXT nx
 
     validlabel = 1
     LABEL2$ = label3$
+END FUNCTION
+
+'Label lbl$, which validlabel has just checked, is defined here; returns its index in Labels().
+FUNCTION DefineLabel (lbl$)
+    v = HashFind(lbl$, HASHFLAG_LABEL, ignore, r)
+    DO WHILE v
+        IF Labels(r).Scope = subfuncn OR Labels(r).Scope = -1 THEN EXIT DO 'a label of scope -1 belongs to who names it first
+        IF v = 2 THEN v = HashFindCont(ignore, r) ELSE v = 0
+    LOOP
+    IF v THEN
+        Labels(r).Scope = subfuncn
+        IF Labels(r).State = 1 THEN Give_Error "Duplicate label (" + RTRIM$(Labels(r).cn) + ")": EXIT FUNCTION
+    ELSE
+        r = NewLabel(lbl$, labelname$, subfuncn)
+    END IF
+    Labels(r).State = 1
+    DefineLabel = r
+END FUNCTION
+
+'A statement names label lbl$, in the procedure being compiled or (mainmodule) in the main module.
+'One not seen yet is added: it must be defined by the end of the program.
+SUB LabelReference (lbl$, mainmodule)
+    owner = subfuncn
+    IF mainmodule THEN owner = 0
+
+    v = HashFind(lbl$, HASHFLAG_LABEL, ignore, r)
+    DO WHILE v
+        IF Labels(r).Scope = owner OR Labels(r).Scope = -1 THEN EXIT DO 'a label of scope -1 belongs to who names it first
+        IF v = 2 THEN v = HashFindCont(ignore, r) ELSE v = 0
+    LOOP
+    IF v THEN
+        Labels(r).Scope = owner
+        IF mainmodule THEN Labels(r).Error_Line = linenumber
+    ELSE
+        r = NewLabel(lbl$, lbl$, owner)
+        Labels(r).Error_Line = linenumber
+    END IF
+    IF mainmodule THEN Labels(r).Scope_Restriction = subfuncn
+END SUB
+
+'Adds label lbl$, written cased$, and returns its index in Labels().
+FUNCTION NewLabel (lbl$, cased$, owner)
+    nLabels = nLabels + 1
+    IF nLabels > Labels_Ubound THEN Labels_Ubound = Labels_Ubound * 2: REDIM _PRESERVE Labels(1 TO Labels_Ubound) AS Label_Type
+    Labels(nLabels) = Empty_Label
+    HashAdd lbl$, HASHFLAG_LABEL, nLabels
+    Labels(nLabels).cn = cased$
+    Labels(nLabels).Scope = owner
+    NewLabel = nLabels
 END FUNCTION

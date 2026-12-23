@@ -29,7 +29,8 @@ pub fn url_path(path: &str) -> String {
     s
 }
 
-/// Adds the files under `dir`, but not those of `skip` (canonical paths).
+/// Adds the files under `dir`, but not those of `skip` (canonical paths) nor the hidden
+/// ones (`.git`, `.env`): the page gives its files to everyone who opens it.
 fn walk(dir: &Path, prefix: &str, skip: &[PathBuf], out: &mut Vec<DataFile>) -> Result<(), String> {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
@@ -38,6 +39,9 @@ fn walk(dir: &Path, prefix: &str, skip: &[PathBuf], out: &mut Vec<DataFile>) -> 
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
         let p = e.path();
         if !skip.is_empty() && fs::canonicalize(&p).is_ok_and(|c| skip.contains(&c)) {
@@ -138,14 +142,18 @@ fn base(m: &Manifest, program: &str, files: Vec<Value>) -> Value {
 }
 
 /// The key under which the browser keeps the program's saved files: the file name of the
-/// program, lower case, letters and digits.
+/// program, lower case, letters and digits. A name with anything else in it gets a short
+/// hash of the name as well, so `my game` and `my_game` on one site keep their own files.
 pub fn persist_key(stem: &str) -> String {
-    let k: String = stem
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-        .collect();
+    let name = stem.to_ascii_lowercase();
+    let k: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let k = k.trim_matches('-');
-    if k.is_empty() { "prog".to_string() } else { k.to_string() }
+    if k == name && !k.is_empty() {
+        return name;
+    }
+    // FNV-1a
+    let hash = name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    format!("{}-{hash:08x}", if k.is_empty() { "prog" } else { k })
 }
 
 #[cfg(test)]
@@ -177,6 +185,24 @@ mod tests {
         let (f, _) = collect(&[t.path().to_path_buf()], t.path(), &[]).unwrap();
         let paths: Vec<_> = f.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec!["game.bas", "levels/l1.dat", "levels/sub/x y.txt"]);
+    }
+
+    /// `-d .` in a project folder: `.git`, `.env` and the like are not for the visitors of
+    /// the page.
+    #[test]
+    fn hidden_files_stay_out() {
+        let t = tempfile::tempdir().unwrap();
+        tree(t.path());
+        fs::create_dir_all(t.path().join(".git")).unwrap();
+        fs::write(t.path().join(".git/config"), b"x").unwrap();
+        fs::write(t.path().join(".env"), b"KEY=1").unwrap();
+        fs::write(t.path().join("levels/.DS_Store"), b"x").unwrap();
+        let (f, _) = collect(&[t.path().to_path_buf()], t.path(), &[]).unwrap();
+        let paths: Vec<_> = f.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["game.bas", "levels/l1.dat", "levels/sub/x y.txt"]);
+        // a folder named on purpose is packed
+        let (f, _) = collect(&[t.path().join(".git")], t.path(), &[]).unwrap();
+        assert_eq!(f[0].path, ".git/config");
     }
 
     #[test]
@@ -225,9 +251,18 @@ mod tests {
         assert!(manifest_folder(&none)["persist"].is_null());
     }
 
+    /// Pages of one site share the browser's store: two programs must not share a key.
     #[test]
     fn persist_keys() {
-        assert_eq!(persist_key("My Game 2"), "my-game-2");
-        assert_eq!(persist_key("***"), "prog");
+        for plain in ["game", "Game2", "my-game"] {
+            assert_eq!(persist_key(plain), plain.to_ascii_lowercase());
+        }
+        let k = persist_key("My Game 2");
+        assert!(k.starts_with("my-game-2-") && k.len() == "my-game-2-".len() + 8, "{k}");
+        assert_eq!(k, persist_key("my game 2"));
+        let names = ["my game 2", "my_game_2", "my.game.2", "my-game-2", "my-game-2-", "***", "???", "prog", "\u{e40}\u{e01}\u{e21}", "\u{e07}\u{e39}"];
+        let keys: std::collections::HashSet<String> = names.iter().map(|n| persist_key(n)).collect();
+        assert_eq!(keys.len(), names.len(), "{keys:?}");
+        assert!(keys.iter().all(|k| k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')), "{keys:?}");
     }
 }

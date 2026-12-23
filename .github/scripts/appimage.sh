@@ -47,6 +47,12 @@ cache="\${XDG_CACHE_HOME:-\$HOME/.cache}/qbnex"
 dest="\$cache/appimage-$version"
 if [ ! -f "\$dest/.qbnex-appimage" ]; then
   mkdir -p "\$cache"
+  # one start at a time: a second one waits here and then finds the finished copy
+  exec 9> "\$cache/.lock"
+  # with the lock, a temporary copy is one that was cut short
+  if flock 9 2>/dev/null; then rm -rf "\$cache"/.appimage-*; fi
+fi
+if [ ! -f "\$dest/.qbnex-appimage" ]; then
   # a copy without the mark was cut short
   [ -d "\$dest" ] && rm -rf "\$dest"
   tmp="\$(mktemp -d "\$cache/.appimage-XXXXXX")"
@@ -60,6 +66,7 @@ if [ ! -f "\$dest/.qbnex-appimage" ]; then
     [ "\$old" = "\$dest" ] || rm -rf "\$old"
   done
 fi
+exec 9>&-
 # qb and the package manager qbit are both on PATH of what runs from here
 export PATH="\$dest:\$PATH"
 # qbit: \`QBNex.AppImage qbit ...\`, or a link to the AppImage named qbit

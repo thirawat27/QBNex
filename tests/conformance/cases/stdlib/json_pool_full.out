@@ -1,0 +1,14 @@
+full at 32767  32766 [out of JSON value space]
+ 0 [out of JSON value space] 0 [out of JSON value space] 0 [out of JSON value space]
+moved 20000 []
+no copy 1 [out of JSON value space]
+no copy 0 [out of JSON value space]
+{"s":"there is room again"} []
+[not a JSON array]
+[not a JSON object] 0 
+[not a JSON object]
+[not a JSON array]
+[not a JSON object]
+[not a JSON array]
+{"n":null}[true][]
+ 16081708 

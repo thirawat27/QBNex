@@ -2,7 +2,7 @@
 
 use crate::error::code;
 use super::blend::pset;
-use super::line::qb32_boxfill;
+use super::line::fast_boxfill;
 use super::{qbr_f2l, ImgStruct};
 
 /// `WINDOW [[SCREEN] (x1, y1)-(x2, y2)]`; passed: 1 = coordinates, 2 = SCREEN.
@@ -160,12 +160,12 @@ pub unsafe fn view(
         im.scaling_offset_x = -im.window_x1 * im.scaling_x;
         im.scaling_offset_y = -im.window_y1 * im.scaling_y;
         if im.window_y2 < im.window_y1 {
-            im.scaling_offset_y = -im.window_y2 * im.scaling_y + im.view_y2 as f32;
+            im.scaling_offset_y = -im.window_y2 * im.scaling_y + (im.view_y2 - im.view_y1) as f32;
         }
     }
     if passed & 4 != 0 {
         // SAFETY: the view lies inside the surface.
-        unsafe { qb32_boxfill(im, im.window_x1, im.window_y1, im.window_x2, im.window_y2, fillcolor as u32) };
+        unsafe { fast_boxfill(im, im.view_x1, im.view_y1, im.view_x2, im.view_y2, fillcolor as u32) };
     }
     if passed & 8 != 0 {
         let c = bordercolor as u32;
@@ -300,6 +300,29 @@ mod tests {
         let mut t = TestImage::new(320, 200, 13);
         unsafe { view(&mut t.img, 10, 10, 20, 20, 0, 0, 1 | 2) };
         assert_eq!((t.img.view_offset_x, t.img.view_offset_y), (0, 0));
+    }
+
+    /// VIEW after WINDOW puts the same window onto the viewport as WINDOW after VIEW, and
+    /// its fill covers the viewport, whichever way the window's y axis goes.
+    #[test]
+    fn view_after_window_maps_like_window_after_view() {
+        for screen in [0, 2] {
+            for (vscreen, (x1, y1, x2, y2)) in [(0, (100, 50, 200, 150)), (2, (100, 50, 200, 150)), (0, (0, 0, 319, 199)), (0, (7, 0, 12, 190)), (2, (0, 190, 319, 199))] {
+                let mut a = TestImage::new(320, 200, 13);
+                let mut b = TestImage::new(320, 200, 13);
+                unsafe {
+                    assert_eq!(window(&mut a.img, -10.0, -10.0, 10.0, 10.0, 1 | screen), 0);
+                    assert_eq!(view(&mut a.img, x1, y1, x2, y2, 3, 0, 1 | vscreen | 4), 0);
+                    assert_eq!(view(&mut b.img, x1, y1, x2, y2, 3, 0, 1 | vscreen | 4), 0);
+                    assert_eq!(window(&mut b.img, -10.0, -10.0, 10.0, 10.0, 1 | screen), 0);
+                }
+                let state = |t: &TestImage| (t.img.scaling_x, t.img.scaling_y, t.img.scaling_offset_x, t.img.scaling_offset_y);
+                let case = format!("WINDOW {screen} VIEW {vscreen} ({x1},{y1})-({x2},{y2})");
+                assert_eq!(state(&a), state(&b), "{case}");
+                assert_eq!(a.count_nonzero(), ((x2 - x1 + 1) * (y2 - y1 + 1)) as usize, "{case}");
+                assert!(a.bytes() == b.bytes(), "{case}");
+            }
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-'Dependency flags of the program (DEPENDENCY_*): the QIR emitter reads them (console only, GUI core).
+'Whether a statement or function needs the program's window (a program without one is console only)
 FUNCTION RequiresGuiCore% (symbolName AS STRING)
     DIM upperName AS STRING
 
@@ -42,9 +42,3 @@ FUNCTION RequiresGuiCore% (symbolName AS STRING)
         EXIT FUNCTION
     END IF
 END FUNCTION
-
-SUB SetDependency (requirement)
-    IF requirement THEN
-        DEPENDENCY(requirement) = 1
-    END IF
-END SUB

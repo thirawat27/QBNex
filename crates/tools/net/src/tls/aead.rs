@@ -16,6 +16,14 @@ const GCM_EXPLICIT_NONCE_LEN: usize = 8;
 /// TLS 1.2 GCM: the 4 fixed bytes of the nonce that come from the key block.
 const GCM_FIXED_IV_LEN: usize = 4;
 
+/// The most plain text a record may hold. For TLS 1.3 rustls checks it itself.
+const MAX_PLAIN_LEN: usize = 16384;
+
+/// The plain text of a decrypted TLS 1.2 record, unless it is too long.
+fn tls12_plain(m: InboundOpaqueMessage<'_>) -> Result<InboundPlainMessage<'_>, rustls::Error> {
+    if m.payload.len() > MAX_PLAIN_LEN { Err(rustls::Error::PeerSentOversizedRecord) } else { Ok(m.into_plain_message()) }
+}
+
 struct EncryptBuffer<'a>(&'a mut PrefixedPayload);
 
 impl AsRef<[u8]> for EncryptBuffer<'_> {
@@ -227,7 +235,7 @@ impl MessageDecrypter for Tls12ChaCha {
         let nonce = cipher::Nonce::new(&self.1, seq).0;
         let aad = cipher::make_tls12_aad(seq, m.typ, m.version, plain_len);
         self.0.decrypt_in_place(&nonce.into(), &aad, &mut DecryptBuffer(&mut m.payload)).map_err(|_| rustls::Error::DecryptError)?;
-        Ok(m.into_plain_message())
+        tls12_plain(m)
     }
 }
 
@@ -314,6 +322,6 @@ impl<A: AeadInOut + AeadCore<NonceSize = U12> + Send + Sync> MessageDecrypter fo
         // the plain text sits after the explicit nonce: move it to the front, drop the rest
         payload.rotate_left(GCM_EXPLICIT_NONCE_LEN);
         payload.truncate(plain_len);
-        Ok(m.into_plain_message())
+        tls12_plain(m)
     }
 }

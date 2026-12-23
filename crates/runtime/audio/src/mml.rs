@@ -114,14 +114,6 @@ fn expand_into(s: &[u8], vars: &dyn VarReader, depth: u32, limit: usize, out: &m
     Ok(())
 }
 
-/// No DBLOCK available (tests, or VARPTR$ unsupported): reads zeros.
-pub struct NoVars;
-impl VarReader for NoVars {
-    fn read(&self, _offset: u16) -> [u8; 10] {
-        [0; 10]
-    }
-}
-
 /// PLAY state that persists between PLAY statements (QB64 kept it in function statics).
 #[derive(Clone, Debug)]
 pub struct PlayState {
@@ -785,9 +777,17 @@ impl Rendering {
 
 #[cfg(test)]
 #[allow(unused_must_use)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::synth::Waveform;
+
+    /// No DBLOCK: reads zeros.
+    pub(crate) struct NoVars;
+    impl VarReader for NoVars {
+        fn read(&self, _offset: u16) -> [u8; 10] {
+            [0; 10]
+        }
+    }
 
     #[derive(Default)]
     struct Buf {

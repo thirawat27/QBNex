@@ -47,6 +47,8 @@ mod callback;
 mod loader;
 
 pub use callback::{CALLBACK_SLOTS, CallbackError, CallbackFn, free_callback, make_callback};
+#[cfg(windows)]
+pub use loader::keep_system_libraries;
 pub use loader::{Library, LibraryError, Os, default_modules, find_default_symbol, library_candidates, program_dir, set_program_dir};
 pub use qb_float80::F80;
 

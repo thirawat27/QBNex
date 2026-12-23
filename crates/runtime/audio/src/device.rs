@@ -266,6 +266,9 @@ fn run(render: RenderFn, mix_rate: Option<u32>, health: Arc<Health>, ready: mpsc
 /// its default rate. Returns the stream and the rate the mix is rendered at.
 #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
 fn build(render: RenderFn, mix_rate: Option<u32>, health: Arc<Health>) -> Option<(cpal::Stream, u32)> {
+    // Windows' sound service loads it by name
+    #[cfg(windows)]
+    qb_ffi::keep_system_libraries(&["audioses.dll"]);
     let host = cpal::default_host();
     let device = host.default_output_device()?;
     let default = device.default_output_config().ok()?;

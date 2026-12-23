@@ -1,5 +1,6 @@
 // Helpers without a VS Code dependency (unit-tested with node --test).
 
+import { ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import * as path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
@@ -338,4 +339,57 @@ export function serialQueue(): (task: () => Promise<void>) => Promise<void> {
         last = last.catch(() => undefined).then(task);
         return last;
     };
+}
+
+/** How a started program ended: its exit code, -1 when it did not start or was stopped. */
+export interface ProgramEnd {
+    code: number;
+    /** Why it did not start. */
+    error?: string;
+    /** It was ended by `stop` or stopPrograms. */
+    stopped?: boolean;
+}
+
+export interface StartedProgram {
+    done: Promise<ProgramEnd>;
+    stop(): void;
+}
+
+const running = new Set<StartedProgram>();
+
+/** Starts a program in `cwd` without a shell and passes its output on as text. */
+export function startProgram(command: string, args: readonly string[], cwd: string, output: (text: string) => void): StartedProgram {
+    let child: ChildProcessWithoutNullStreams | undefined;
+    let stopped = false;
+    const program: StartedProgram = {
+        done: new Promise((resolve) => {
+            const failed = (err: unknown): void => resolve({ code: -1, error: err instanceof Error ? err.message : String(err) });
+            try {
+                child = spawn(command, args, { cwd, windowsHide: true });
+            } catch (err) {
+                // spawn throws instead of emitting 'error' for some bad commands (EINVAL)
+                failed(err);
+                return;
+            }
+            // decoded as a stream: a character split between two chunks stays whole
+            child.stdout.setEncoding('utf8').on('data', output);
+            child.stderr.setEncoding('utf8').on('data', output);
+            child.on('error', failed);
+            child.on('close', (code) => resolve(stopped ? { code: -1, stopped } : { code: code ?? -1 }));
+        }),
+        stop: () => {
+            // (false when it has ended by itself)
+            stopped = child?.kill() || stopped;
+        },
+    };
+    running.add(program);
+    void program.done.then(() => running.delete(program));
+    return program;
+}
+
+/** Stops every program that startProgram started and that still runs. */
+export function stopPrograms(): void {
+    for (const p of running) {
+        p.stop();
+    }
 }

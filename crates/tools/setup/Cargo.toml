@@ -25,6 +25,10 @@ eframe = { version = "0.38", optional = true, default-features = false, features
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 rfd = { version = "0.18", optional = true }
 
+[build-dependencies]
+# the icon and version resources, as in a compiled program
+qb-payload = { path = "../../engine/payload" }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

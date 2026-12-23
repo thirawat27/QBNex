@@ -547,6 +547,7 @@ FUNCTION StdLib_ReadText$ (path$)
     OPEN path$ FOR BINARY AS #fh
     IF LOF(fh) THEN text = SPACE$(LOF(fh)): GET #fh, , text
     CLOSE #fh
+    IF Source_NeedsCleaning%(text) THEN text = Source_Cleaned$(text)
     StdLib_ReadText$ = text
 END FUNCTION
 
@@ -827,7 +828,6 @@ SUB StdLib_PrepareHoistedImports
     DIM moduleName AS STRING
     DIM headText AS STRING
     DIM bodyText AS STRING
-    DIM vwatchDir AS STRING
     DIM fh AS LONG
     DIM p AS LONG
     DIM nl AS LONG
@@ -853,12 +853,14 @@ SUB StdLib_PrepareHoistedImports
     'a source without any of these words has nothing to find below
     lineText = UCASE$(text)
     IF INSTR(lineText, "$IMPORT") = 0 AND INSTR(lineText, "$INCLUDE") = 0 AND INSTR(lineText, "TRY") = 0 THEN p = LEN(text) + 1
+    PreIf_ResetScan
     DO WHILE p <= LEN(text)
         nl = INSTR(p, text, CHR$(10))
         IF nl = 0 THEN nl = LEN(text) + 1
         lineText = MID$(text, p, nl - p)
         p = nl + 1
         lineNo = lineNo + 1
+        IF PreIf_SkipsLine%(lineText) THEN GOTO nextline
         stdlibOriginNow$ = "line " + LTRIM$(STR$(lineNo)) + " of " + sourcefile$
         moduleName = StdLib_MetaArgFromLine$(lineText, "$IMPORT")
         IF LEN(moduleName) THEN StdLib_HoistModule moduleName, headText, bodyText
@@ -868,11 +870,12 @@ SUB StdLib_PrepareHoistedImports
         moduleName = StdLib_MetaArgFromLine$(lineText, "$INCLUDE")
         IF LEN(moduleName) THEN
             moduleName = StdLib_FindInclude$(getfilepath$(sourcefile$), moduleName, fromFolder)
-            IF StdLib_FileUsesTry%(moduleName, 0) THEN usesTry = -1
             'and its $IMPORT lines are hoisted like the main source's
             StdLib_HoistIncludeImports moduleName, headText, bodyText, 0
         END IF
+        nextline:
     LOOP
+    PreIf_ResetScan
     IF syntaxExtUsesTry THEN usesTry = -1 'a hoisted module uses TRY
     syntaxExtUsesTry = usesTry 'TRY somewhere in the program: SyntaxExt_ProcessLine$ tracks the loops
     IF stdlibHoisted$ = "@" AND usesTry = 0 AND LEN(defFnBodyText$) = 0 THEN EXIT SUB
@@ -888,18 +891,9 @@ SUB StdLib_PrepareHoistedImports
         headText = "DIM SHARED QBNEX_TRYERR AS LONG" + CHR$(13) + CHR$(10) + "GOTO QBNEX_TRY_SKIP" + CHR$(13) + CHR$(10) + "QBNEX_TRY_HANDLER:" + CHR$(13) + CHR$(10) + "QBNEX_TRYERR = ERR" + CHR$(13) + CHR$(10) + "ON ERROR GOTO QBNEX_TRY_CAUGHT" + CHR$(13) + CHR$(10) + "RESUME NEXT" + CHR$(13) + CHR$(10) + "QBNEX_TRY_SKIP:" + CHR$(13) + CHR$(10) + headText
     END IF
 
-    'these files take the place of the vwatch includes at the first/last line (relative to
-    'the QBNex folder, see StdLib_RootRelative$)
-    vwatchDir = "compiler" + pathsep$ + "support" + pathsep$ + "vwatch" + pathsep$
-    IF vWatchOn THEN
-        headText = "'$INCLUDE:'" + vwatchDir + "vwatch.bi'" + CHR$(13) + CHR$(10) + headText
-        bodyText = bodyText + "'$INCLUDE:'" + vwatchDir + "vwatch.bm'" + CHR$(13) + CHR$(10)
-    ELSE
-        bodyText = bodyText + "'$INCLUDE:'" + vwatchDir + "vwatch_stub.bm'" + CHR$(13) + CHR$(10)
-    END IF
 
-    'no head file when there is nothing to put first (a program with only DEF FN):
-    'including an empty file reads past its end
+    'these files are included before the first line and after the last one; none is made when
+    'there is nothing to put there: including an empty file reads past its end
     'full paths: diagnostics name them, and the include managers open them as written
     IF LEN(headText) THEN
         stdlibHeadFile$ = QBNexRoot$ + MID$(tmpdir$, 3) + "imports_head.bas"
@@ -908,15 +902,17 @@ SUB StdLib_PrepareHoistedImports
         PRINT #fh, headText;
         CLOSE #fh
     END IF
-    stdlibBodyFile$ = QBNexRoot$ + MID$(tmpdir$, 3) + "imports_body.bas"
-    fh = FREEFILE
-    OPEN stdlibBodyFile$ FOR OUTPUT AS #fh
-    PRINT #fh, bodyText;
-    CLOSE #fh
+    IF LEN(bodyText) THEN
+        stdlibBodyFile$ = QBNexRoot$ + MID$(tmpdir$, 3) + "imports_body.bas"
+        fh = FREEFILE
+        OPEN stdlibBodyFile$ FOR OUTPUT AS #fh
+        PRINT #fh, bodyText;
+        CLOSE #fh
+    END IF
 END SUB
 SUB StdLib_HoistIncludeImports (path$, headText$, bodyText$, depth AS LONG)
     'hoists the $IMPORT lines of an $INCLUDE file of the main source and of the files
-    'it includes in turn. In place, a module would come after the SUBs of the code before it,
+    'it includes in turn, and notes a TRY in them. In place, a module would come after the SUBs of the code before it,
     'where its CONST and DIM SHARED cannot be (an include of stdlib/qbnex.bas imports them all).
     DIM text AS STRING
     DIM lineText AS STRING
@@ -929,7 +925,8 @@ SUB StdLib_HoistIncludeImports (path$, headText$, bodyText$, depth AS LONG)
     IF depth > 20 OR LEN(path$) = 0 THEN EXIT SUB
     IF _FILEEXISTS(path$) = 0 THEN EXIT SUB
     text = StdLib_ReadText$(path$)
-    IF INSTR(UCASE$(text), "$IMPORT") = 0 AND INSTR(UCASE$(text), "$INCLUDE") = 0 THEN EXIT SUB
+    lineText = UCASE$(text)
+    IF INSTR(lineText, "$IMPORT") = 0 AND INSTR(lineText, "$INCLUDE") = 0 AND INSTR(lineText, "TRY") = 0 AND INSTR(lineText, "$LET") = 0 THEN EXIT SUB
     p = 1
     DO WHILE p <= LEN(text)
         nl = INSTR(p, text, CHR$(10))
@@ -937,40 +934,18 @@ SUB StdLib_HoistIncludeImports (path$, headText$, bodyText$, depth AS LONG)
         lineText = MID$(text, p, nl - p)
         p = nl + 1
         lineNo = lineNo + 1
+        IF PreIf_SkipsLine%(lineText) THEN GOTO nextline
         stdlibOriginNow$ = "line " + LTRIM$(STR$(lineNo)) + " of " + path$
         argText = StdLib_MetaArgFromLine$(lineText, "$IMPORT")
         IF LEN(argText) THEN StdLib_HoistModule argText, headText$, bodyText$
         argText = StdLib_MetaArgFromLine$(lineText, "$INCLUDE")
         IF LEN(argText) THEN StdLib_HoistIncludeImports StdLib_FindInclude$(getfilepath$(path$), argText, fromFolder), headText$, bodyText$, depth + 1
+        IF RIGHT$(lineText, 1) = CHR$(13) THEN lineText = LEFT$(lineText, LEN(lineText) - 1)
+        IF SyntaxExt_LineHasTry%(lineText) THEN syntaxExtUsesTry = -1
+        nextline:
     LOOP
 END SUB
 
-FUNCTION StdLib_FileUsesTry% (path$, depth AS LONG)
-    'a TRY statement in this file or in one of its relative $INCLUDE files
-    DIM text AS STRING
-    DIM lineText AS STRING
-    DIM incName AS STRING
-    DIM p AS LONG
-    DIM nl AS LONG
-    DIM fromFolder AS LONG
-
-    IF depth > 20 THEN EXIT FUNCTION
-    IF _FILEEXISTS(path$) = 0 THEN EXIT FUNCTION
-    text = StdLib_ReadText$(path$)
-    p = 1
-    DO WHILE p <= LEN(text)
-        nl = INSTR(p, text, CHR$(10))
-        IF nl = 0 THEN nl = LEN(text) + 1
-        lineText = MID$(text, p, nl - p)
-        p = nl + 1
-        IF RIGHT$(lineText, 1) = CHR$(13) THEN lineText = LEFT$(lineText, LEN(lineText) - 1)
-        IF SyntaxExt_LineHasTry%(lineText) THEN StdLib_FileUsesTry% = -1: EXIT FUNCTION
-        incName = StdLib_MetaArgFromLine$(lineText, "$INCLUDE")
-        IF LEN(incName) THEN
-            IF StdLib_FileUsesTry%(StdLib_FindInclude$(getfilepath$(path$), incName, fromFolder), depth + 1) THEN StdLib_FileUsesTry% = -1: EXIT FUNCTION
-        END IF
-    LOOP
-END FUNCTION
 'The generated import files: target\qb-temp\imports_head.bas and imports_body.bas.
 FUNCTION StdLib_IsGeneratedFile% (f$)
     DIM a AS STRING, b AS STRING, p AS STRING
@@ -1007,6 +982,20 @@ END FUNCTION
 
 'How an include chain names incname$(x): a generated import file by the $IMPORT in the
 'program that brought the next file in, else as QBNex's generated file, with its full path.
+FUNCTION IncludePositionText$
+    'where in the included files the compiler is, for the end of a message
+    DIM x AS LONG, through AS STRING
+
+    FOR x = 1 TO inclevel - 1
+        IF x > 1 THEN
+            IF x = inclevel - 1 THEN through = through + " then " ELSE through = through + ", "
+        END IF
+        through = through + IncludeChainName$(x)
+    NEXT
+    IF LEN(through) THEN through = " (through " + through + ")"
+    IncludePositionText$ = " in line " + str2(inclinenumber(inclevel)) + " of " + IncludeChainName$(CLNG(inclevel)) + " included" + through
+END FUNCTION
+
 FUNCTION IncludeChainName$ (x AS LONG)
     DIM o AS STRING, modKey AS STRING, k AS STRING
 
@@ -1333,6 +1322,13 @@ FUNCTION StdLib_ExplainNameError$ (m$)
         END IF
         stdlibReservedHit$ = ""
         EXIT FUNCTION
+    END IF
+    IF m$ = "Undefined type" AND classSyntaxActive <> 0 THEN
+        'the first field of each class
+        IF ClassSyntax_FindUDTIndex&("QBNex_ObjectHeader") = 0 THEN
+            StdLib_ExplainNameError$ = "CLASS needs the object system of the standard library: add '$IMPORT:'oop.class' at the top of the program"
+            EXIT FUNCTION
+        END IF
     END IF
     IF LEFT$(m$, 21) <> "Name already in use (" THEN EXIT FUNCTION
     q = INSTR(22, m$, ")")

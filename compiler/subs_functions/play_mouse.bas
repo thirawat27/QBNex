@@ -10,7 +10,7 @@ id.hr_syntax = "DRAW drawString$"
 regid
 
 clearid
-id.n = "Play": id.Dependency = DEPENDENCY_AUDIO_OUT
+id.n = "Play"
 id.subfunc = 2
 id.callname = "sub_play"
 id.args = 1
@@ -19,7 +19,7 @@ id.hr_syntax = "PLAY commandString$"
 regid
 
 clearid
-id.n = "Play": id.Dependency = DEPENDENCY_AUDIO_OUT
+id.n = "Play"
 id.subfunc = 1
 id.callname = "func_play"
 id.args = 1
@@ -29,7 +29,7 @@ id.hr_syntax = "PLAY"
 regid
 
 clearid
-id.n = qbnexprefix$ + "Voice": id.Dependency = DEPENDENCY_AUDIO_OUT
+id.n = qbnexprefix$ + "Voice"
 id.subfunc = 2
 id.callname = "sub__voice"
 id.args = 1
@@ -38,7 +38,7 @@ id.hr_syntax = "_VOICE voice% (0=auto, 1-4=fixed voice)"
 regid
 
 clearid
-id.n = qbnexprefix$ + "Adsr": id.Dependency = DEPENDENCY_AUDIO_OUT
+id.n = qbnexprefix$ + "Adsr"
 id.subfunc = 2
 id.callname = "sub__adsr"
 id.args = 5
@@ -48,7 +48,7 @@ id.hr_syntax = "_ADSR attack!, decay!, sustain!, release![, voice%]"
 regid
 
 clearid
-id.n = qbnexprefix$ + "Wave": id.Dependency = DEPENDENCY_AUDIO_OUT
+id.n = qbnexprefix$ + "Wave"
 id.subfunc = 2
 id.callname = "sub__wave"
 id.args = 2

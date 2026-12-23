@@ -421,6 +421,8 @@ fn download(
         let out: RefCell<Option<fs::File>> = RefCell::new(None);
         let failure: RefCell<Option<String>> = RefCell::new(None);
         let mut expected: Option<u64> = None;
+        let mut size = known;
+        let mut at = 0u64;
         let mut written = 0u64;
         let mut retry = false;
         let result = crate::http::request_stream_head(
@@ -431,8 +433,10 @@ fn download(
             30_000,
             u64::MAX,
             &mut |status, head| match open_part(status, head, have, &part, repo, file) {
-                PartStart::Write { file: f, start, length } => {
+                PartStart::Write { file: f, start, length, whole } => {
                     expected = length;
+                    size = size.or(whole);
+                    at = start;
                     if known.is_none()
                         && let Some(n) = length
                     {
@@ -486,6 +490,16 @@ fn download(
         if expected.is_some_and(|n| written < n) {
             return Err(format!("download of {repo}/{file} was interrupted; try again to resume it"));
         }
+        let got = at + written;
+        if let Some(n) = size
+            && got != n
+        {
+            if got < n {
+                return Err(format!("download of {repo}/{file} was interrupted at {got} of {n} bytes; try again to resume it"));
+            }
+            let _ = fs::remove_file(&part);
+            return Err(format!("{repo}/{file} came as {got} bytes, but has {n}"));
+        }
         finish_part(f, &part, dest)?;
         claim.done();
         return Ok(());
@@ -496,8 +510,8 @@ fn download(
 /// What the head of a download's response means for its `.part` file.
 enum PartStart {
     /// Write the body to the file (opened, or why not), from byte `start`;
-    /// `length` is the body's size when the server says.
-    Write { file: Result<fs::File, String>, start: u64, length: Option<u64> },
+    /// `length` is the body's size and `whole` the file's when the server says.
+    Write { file: Result<fs::File, String>, start: u64, length: Option<u64>, whole: Option<u64> },
     /// The server cannot serve the rest of the `.part`: start it again.
     Restart,
     Fail(String),
@@ -507,14 +521,24 @@ enum PartStart {
 /// `have` bytes already there (206), written afresh for any other success.
 fn open_part(status: u16, head: &[u8], have: u64, part: &Path, repo: &str, file: &str) -> PartStart {
     let length = header(head, "content-length").and_then(|v| v.parse::<u64>().ok());
+    // "bytes <first>-<last>/<size of the file, or *>"
+    let range = header(head, "content-range").unwrap_or_default();
+    let (span, size) = range.trim_start_matches("bytes").trim().split_once('/').unwrap_or_default();
+    let first = span.split_once('-').and_then(|(f, _)| f.trim().parse::<u64>().ok());
+    let mut whole = None;
     let (opened, start) = match status {
-        206 if have > 0 => (fs::OpenOptions::new().append(true).open(part), have),
+        // other bytes than those asked for do not go on where the .part ends
+        206 if have > 0 && first.is_some_and(|f| f != have) => return PartStart::Restart,
+        206 if have > 0 => {
+            whole = size.trim().parse::<u64>().ok();
+            (fs::OpenOptions::new().append(true).open(part), have)
+        }
         200..=299 => (fs::File::create(part), 0),
         416 if have > 0 => return PartStart::Restart,
         _ => return PartStart::Fail(status_error(status, head, repo, Some(file))),
     };
     let file = opened.map_err(|e| format!("cannot write {}: {e}", part.display()));
-    PartStart::Write { file, start, length }
+    PartStart::Write { file, start, length, whole }
 }
 
 /// Flushes the downloaded `.part` to disk and gives it its final name.
@@ -649,6 +673,62 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"hello world");
         assert!(!part_path(&dest).exists());
         assert_eq!((p.load(Ordering::Relaxed), t.load(Ordering::Relaxed)), (11, 11));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A server that answers a resumed download with other bytes than those asked for:
+    /// what is there already is not joined to them.
+    #[test]
+    fn a_wrong_range_is_not_joined() {
+        let _g = env_lock();
+        let ranged = |range: &str, b: &[u8]| (206, format!("application/octet-stream\r\nContent-Range: bytes {range}"), vec![b.to_vec()], false);
+        let (url, rx) = start_scripted(vec![
+            ranged("0-10/11", b"hello world"),
+            (200, "application/octet-stream".into(), vec![b"hello world".to_vec()], false),
+            ranged("6-7/11", b"wo"),
+            ranged("8-10/11", b"rld"),
+        ]);
+        let dir = test_env(&url, "range");
+        let r = parse_ref("hf:o/r/m.gguf").unwrap();
+        let dest = dir.join("o--r").join("main").join("m.gguf");
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(part_path(&dest), b"hello ").unwrap();
+        let (p, t) = counters();
+        assert_eq!(fetch(&r, &p, &t).unwrap(), dest);
+        assert_eq!(String::from_utf8(fs::read(&dest).unwrap()).unwrap(), "hello world");
+        assert_eq!(rx.recv().unwrap().header("range"), Some("bytes=6-"));
+        assert!(rx.recv().unwrap().header("range").is_none());
+        assert_eq!((p.load(Ordering::Relaxed), t.load(Ordering::Relaxed)), (11, 11));
+        // the right place, but not all that was asked for: the rest comes with the next attempt
+        fs::remove_file(&dest).unwrap();
+        fs::write(part_path(&dest), b"hello ").unwrap();
+        let e = fetch(&r, &p, &t).unwrap_err();
+        assert!(e.contains("8 of 11 bytes"), "{e}");
+        assert!(!dest.exists());
+        fetch(&r, &p, &t).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"hello world");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The Hub's file list gives the size of a file: one of another size is not used.
+    #[test]
+    fn a_file_of_another_size_is_not_used() {
+        let _g = env_lock();
+        let list = br#"{"siblings":[{"rfilename":"model.safetensors","size":5}]}"#.to_vec();
+        let file = |b: &[u8]| (200, "application/octet-stream".to_string(), vec![b.to_vec()], false);
+        let (url, _rx) = start_scripted(vec![file(&list), file(b"abc"), file(&list), file(b"abcdefg"), file(&list), file(b"abcde")]);
+        let dir = test_env(&url, "size");
+        let r = parse_ref("hf:o/r").unwrap();
+        let (p, t) = counters();
+        for wrong in ["3 of 5 bytes", "7 bytes"] {
+            let e = fetch(&r, &p, &t).unwrap_err();
+            assert!(e.contains(wrong), "{e}");
+            assert!(!dir.join("o--r").join("main").join("model.safetensors").exists());
+        }
+        // and the next attempt starts it again
+        let (p, t) = counters();
+        let got = fetch(&r, &p, &t).unwrap();
+        assert_eq!(fs::read(got.join("model.safetensors")).unwrap(), b"abcde");
         let _ = fs::remove_dir_all(dir);
     }
 

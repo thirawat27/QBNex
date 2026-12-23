@@ -6,8 +6,8 @@
 //!
 //! Frame slots are read from Cranelift variables (registers) and every write
 //! also stores to the frame, so the VM sees the exact frame state at any exit
-//! pc without a write-back; a slot whose address is taken (`AddrOf`, BYREF
-//! argument) stays in memory only.
+//! pc without a write-back; a slot whose address is taken (`AddrOf`) stays in
+//! memory only.
 //!
 //! The IR of each function is built on the calling thread; the functions are
 //! then compiled to machine code on a pool of threads (`QB_JIT_THREADS`
@@ -603,16 +603,8 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let mut resident: Vec<bool> = Vec::from_fn(n, |r| r < nf && nf > MAX_REG_SLOTS);
         for blk in &f.blocks {
             for i in &blk.insts {
-                match i {
-                    Inst::AddrOf { slot, .. } => resident[*slot as usize] = true,
-                    Inst::Call { args, .. } => {
-                        for a in args {
-                            if let Arg::Ref(r) = a {
-                                resident[*r as usize] = true;
-                            }
-                        }
-                    }
-                    _ => {}
+                if let Inst::AddrOf { slot, .. } = i {
+                    resident[*slot as usize] = true;
                 }
             }
         }
@@ -2204,10 +2196,6 @@ self.set(*dst, r);
             let pt = callee.slots[*p as usize];
             let v = match a {
                 Arg::Val(r) => self.get(*r),
-                Arg::Ref(r) => {
-                    let fr = self.fr();
-                    self.b.ins().iadd_imm_s(fr, i64::from(*r) * 8)
-                }
                 Arg::Arr { .. } => arrays.next().expect("read above"),
             };
             self.slot_store(pt, v, cf, (*p * 8) as i32);
@@ -2310,7 +2298,7 @@ fn store_through(f: &Func, nf: usize) -> Vec<bool> {
                     // the VM makes the call again after a deopt: its arguments are read
                     // from the frame
                     for a in args {
-                        if let Arg::Val(r) | Arg::Ref(r) = *a
+                        if let Arg::Val(r) = *a
                             && temp(r)
                         {
                             local[r as usize] = false;

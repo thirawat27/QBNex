@@ -87,6 +87,11 @@ or linked into the program, so:
   `"./name"`; a path such as `"lib/name"` is relative to the source folder
   when the library is there, else to the current directory, as in QB64.
 
+  This is for the libraries a program declares. The ones QBNex itself uses for
+  windows, graphics and sound on Windows (`d3d12.dll`, `vulkan-1.dll`,
+  `opengl32.dll`, `winmm.dll` and others) always come from `System32`: a copy
+  next to the program is not used.
+
   On Windows the compiler stops with `LIBRARY "name" not found` (`DYNAMIC
   LIBRARY "name" not found` for `DECLARE DYNAMIC LIBRARY`, with the folder it looked in) when the `.dll`
   is in none of the places the runner searches: the written path, the
@@ -186,7 +191,8 @@ Other BIOS bytes read 0 unless the program POKEs them.
 
 BASIC variables do not live in conventional memory. `VARPTR` copies a
 variable there; a POKE into that copy changes an array element, but not
-a scalar variable.
+a scalar variable. When the variable is gone (its SUB returned, its array was
+erased or redimensioned), PEEK reads the last value it had.
 
 ## INP, OUT and WAIT
 
@@ -285,6 +291,10 @@ Compiled, but different:
   DATE$ and TIMER then count on from the set time, but the system clock is not
   changed (QBasic set the DOS clock; QB64 ignores the statement). A badly formed
   value is an illegal function call.
+- A `_MEM` block over a variable ends with the storage of that variable: when its
+  SUB or FUNCTION returns, and at every `REDIM` (also `_PRESERVE`) or `ERASE` of a
+  dynamic array. `_MEMEXISTS` is then 0, and `_MEMGET`, `_MEMPUT` and the others stop
+  with error 308. A block made with an address (`_MEM(offset, size)`) is not checked.
 - `_MEM(a$)` of a variable-length STRING is allowed (QB64 rejects it): a block
   over the string's current characters (SIZE = `LEN(a$)`, ELEMENTSIZE 1), valid
   until the string is assigned again, like `_OFFSET(a$)`. `_MEMFILL` of a value

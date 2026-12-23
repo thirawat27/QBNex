@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+- `METHOD` and `CONSTRUCTOR` of a `CLASS` are blocks: they are indented and
+  formatted as such, and are no longer reported as mistakes. The outline shows a
+  class with its fields and methods; completion, hover, go to definition and
+  find references know the members of an object, of `ME` and of the base class.
+- Words that are not reserved (`try`, `enum`, `catch`, `finally`, `in`, `each`,
+  `optional`, `library`, ...) can be names of variables without false errors.
+- The branches of `$IF ... $ELSE ... $END IF` can each hold the first or the last
+  line of a block without a false "without END" error.
+- `AS LONG x, y` in a `TYPE` declares fields in the outline and in completion.
+- Find references no longer takes minutes in a program of thousands of
+  procedures.
+- Hover and completion show the syntax the compiler takes, and no longer offer
+  words that it does not know (`_THROW`, `_LIST`, `_DICT`, `_SPLIT`, ...).
+- Indenting while typing and folding work in every supported editor: older ones
+  dropped the rules. They know `METHOD`, `CONSTRUCTOR` and `DEF FN` too.
+- `qbnex.compilerPath`, `qbnex.compileArgs`, `qbnex.lsp.path` and `qbnex.dap.path`
+  are read from your user settings only. A trusted workspace could still set
+  them, although 1.1.0 said otherwise: move them from `.vscode/settings.json` to
+  the user settings.
+- A compile can be cancelled, and stops when the window closes. Starting another
+  one of a file that still compiles says so.
+- Debugging: a program with an infinite or NaN value stops at breakpoints
+  instead of hanging the session; endless output no longer fills the memory;
+  Stop works while the program still compiles; watching `a(1)` finds the array
+  when a variable has the same name; a program run without debugging ends with
+  the session; "stop on entry" stops in the program itself, not in a module it
+  includes.
+
 ## 1.2.0
 
 - In an untrusted workspace, Run, debugging and installing packages wait until

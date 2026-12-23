@@ -19,7 +19,8 @@ pub const MAX_BODY: u64 = 512 * 1024 * 1024;
 /// Sends one request. `headers` holds "Name: value" lines (CR/LF or LF
 /// separated, blank lines ignored). `timeout_ms` <= 0 means 30 seconds; it
 /// bounds the whole request (connect, send, receive). Redirects (up to 10)
-/// are followed.
+/// are followed, but a body or a method other than GET and HEAD is not
+/// repeated to another server: the redirect is then the answer.
 #[cfg(target_arch = "wasm32")]
 pub fn request(_method: &str, _url: &str, _headers: &str, _body: &[u8], _timeout_ms: i64) -> Result<Response, String> {
     let _ = Duration::ZERO;
@@ -228,7 +229,7 @@ fn open(
         }
         .map_err(|e| e.to_string())?;
         let code = resp.status().as_u16();
-        let location = resp.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let location = resp.headers().get("location").map(|v| location_text(v.as_bytes()));
         let (true, Some(location)) = (matches!(code, 301 | 302 | 303 | 307 | 308), location) else { break resp };
         redirects += 1;
         if redirects > 10 {
@@ -239,21 +240,24 @@ fn open(
         if scheme_of(&url) == "https" && scheme_of(&next) != "https" {
             return Err("redirect from https to an unencrypted address refused".into());
         }
-        let leaves = origin_of(&url) != origin_of(&next);
-        if leaves {
-            same_origin = false;
-        }
-        url = next;
         // 307 and 308 repeat the request, 303 goes on as GET without a body. 301 and 302
         // turn only POST into GET, as browsers do: a PUT or DELETE answered as if it had
-        // been done while a GET was sent. A body is not repeated to another server than
-        // the one it was sent to.
+        // been done while a GET was sent.
         let as_get = match code {
             303 => true,
             301 | 302 => method == "POST",
             _ => false,
         };
-        if (as_get || leaves) && method != "HEAD" {
+        if origin_of(&url) != origin_of(&next) {
+            // a body, or a request that changes something, is not repeated to another
+            // server than the one it was sent to: the caller gets the redirect itself
+            if !as_get && (!matches!(method.as_str(), "GET" | "HEAD") || !body.is_empty()) {
+                break resp;
+            }
+            same_origin = false;
+        }
+        url = next;
+        if as_get && method != "HEAD" {
             method = "GET".into();
             body.clear();
             body_dropped = true;
@@ -262,8 +266,8 @@ fn open(
     Ok(resp)
 }
 
-/// Adds the caller's `headers` (lines of `Name: value`) to a request: without
-/// its credentials once a redirect left the server it named (`same_origin`
+/// Adds the caller's `headers` (lines of `Name: value`) to a request: without its
+/// credentials and `Host` once a redirect left the server it named (`same_origin`
 /// false), and without the `Content-*` lines once a redirect dropped the body.
 #[cfg(not(target_arch = "wasm32"))]
 fn with_headers(mut b: ureq::http::request::Builder, headers: &str, same_origin: bool, body_dropped: bool) -> Result<ureq::http::request::Builder, String> {
@@ -275,9 +279,9 @@ fn with_headers(mut b: ureq::http::request::Builder, headers: &str, same_origin:
         let Some((k, v)) = line.split_once(':') else {
             return Err(format!("bad header line: {line}"));
         };
-        // the caller's credentials are for the server it named, not for one a
-        // redirect leads to
-        if !same_origin && is_credential_header(k.trim()) {
+        // the caller's credentials and Host are for the server it named, not for one
+        // a redirect leads to
+        if !same_origin && (is_credential_header(k.trim()) || k.trim().eq_ignore_ascii_case("host")) {
             continue;
         }
         // the body was dropped by a redirect, and with it what described it
@@ -289,10 +293,11 @@ fn with_headers(mut b: ureq::http::request::Builder, headers: &str, same_origin:
     Ok(b)
 }
 
-/// Headers that carry the caller's credentials.
+/// Headers that carry the caller's credentials (the last two: the keys of the AI
+/// services, see `chat`).
 #[cfg(not(target_arch = "wasm32"))]
 fn is_credential_header(name: &str) -> bool {
-    ["authorization", "cookie", "proxy-authorization"].iter().any(|h| name.eq_ignore_ascii_case(h))
+    ["authorization", "cookie", "proxy-authorization", "x-api-key", "x-goog-api-key"].iter().any(|h| name.eq_ignore_ascii_case(h))
 }
 
 /// True when `url` starts with `<scheme>://`. A relative address can hold `://` later on
@@ -322,9 +327,46 @@ fn origin_of(url: &str) -> String {
     format!("{}{}", url[..scheme_end].to_ascii_lowercase(), host.to_ascii_lowercase())
 }
 
+/// The value of a `Location` header as a URL: bytes a URL cannot hold as they are
+/// (spaces, UTF-8 text) percent-encoded.
+#[cfg(not(target_arch = "wasm32"))]
+fn location_text(value: &[u8]) -> String {
+    value.trim_ascii().iter().map(|&b| if b.is_ascii_graphic() { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 /// `location` of a redirect, made absolute against the URL that was asked for.
 #[cfg(not(target_arch = "wasm32"))]
 fn join_url(base: &str, location: &str) -> String {
+    without_dots(&join_raw(base, location))
+}
+
+/// `url` with the "." and ".." parts of its path worked out (RFC 3986 section 5.2.4).
+#[cfg(not(target_arch = "wasm32"))]
+fn without_dots(url: &str) -> String {
+    let scheme_end = url.find("://").map_or(0, |p| p + 3);
+    let end = url[scheme_end..].find(['?', '#']).map_or(url.len(), |p| p + scheme_end);
+    let Some(start) = url[scheme_end..end].find('/').map(|p| p + scheme_end) else { return url.to_string() };
+    let mut parts: Vec<&str> = Vec::new();
+    let mut rest = url[start + 1..end].split('/').peekable();
+    while let Some(part) = rest.next() {
+        if !matches!(part, "." | "..") {
+            parts.push(part);
+            continue;
+        }
+        if part == ".." {
+            parts.pop();
+        }
+        // at the end they name a folder
+        if rest.peek().is_none() {
+            parts.push("");
+        }
+    }
+    format!("{}/{}{}", &url[..start], parts.join("/"), &url[end..])
+}
+
+/// [`join_url`] with the dot parts still in it.
+#[cfg(not(target_arch = "wasm32"))]
+fn join_raw(base: &str, location: &str) -> String {
     if has_scheme(location) {
         return location.to_string();
     }
@@ -542,7 +584,7 @@ pub mod testserver {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -642,29 +684,36 @@ mod tests {
         }
     }
 
-    /// HTTPS end to end with qb-net's provider on both sides (self-signed P-256
-    /// certificate for 127.0.0.1 in tests_data/).
-    #[test]
-    fn https_with_qb_net_provider() {
+    /// The self-signed P-256 certificate for 127.0.0.1 of [`server_config`].
+    pub(crate) const CERT: &[u8] = include_bytes!("../tests_data/cert.pem");
+
+    /// A TLS server with qb-net's provider, for tests.
+    pub(crate) fn server_config() -> std::sync::Arc<rustls::ServerConfig> {
         use rustls::pki_types::pem::PemObject;
         use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-        use std::io::{Read, Write};
         use std::sync::Arc;
 
-        let cert_pem = include_bytes!("../tests_data/cert.pem");
         let key_pem = include_bytes!("../tests_data/key.pem");
-        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem).map(Result::unwrap).collect();
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(CERT).map(Result::unwrap).collect();
         let key = PrivateKeyDer::from_pem_slice(key_pem).unwrap();
         static SERVER_KEYS: ServerKeys = ServerKeys;
         let provider = Arc::new(rustls::crypto::CryptoProvider { key_provider: &SERVER_KEYS, ..qb_net::tls::provider() });
-        let config = Arc::new(
+        Arc::new(
             rustls::ServerConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_no_client_auth()
                 .with_single_cert(certs, key)
                 .unwrap(),
-        );
+        )
+    }
+
+    /// HTTPS end to end with qb-net's provider on both sides.
+    #[test]
+    fn https_with_qb_net_provider() {
+        use std::io::{Read, Write};
+
+        let config = server_config();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -689,7 +738,7 @@ mod tests {
             }
         });
         let url = format!("https://127.0.0.1:{port}/");
-        let r = request_with_roots("GET", &url, "", b"", 10_000, Some(cert_pem)).unwrap();
+        let r = request_with_roots("GET", &url, "", b"", 10_000, Some(CERT)).unwrap();
         assert_eq!((r.status, r.body.as_slice()), (200, &b"secure hello"[..]));
         // With the public roots the self-signed server is rejected.
         let e = request("GET", &url, "", b"", 10_000).unwrap_err();
@@ -749,14 +798,48 @@ mod redirect_tests {
         let (first, _) = one_shot(format!(
             "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{other}/t\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         ));
-        let headers = "Authorization: Bearer SECRET\nCookie: id=1\nX-Test: kept";
+        let headers = "Authorization: Bearer SECRET\nCookie: id=1\nX-Api-Key: SECRET\nx-goog-api-key: SECRET\nHost: named.example\nX-Test: kept";
+        // the body may not go along, so the program gets the redirect itself
+        let r = request_with_roots("POST", &format!("http://127.0.0.1:{first}/a"), headers, b"private body", 5000, None).unwrap();
+        assert_eq!(r.status, 307);
+        assert!(String::from_utf8_lossy(&r.headers).contains(&format!("location: http://127.0.0.1:{other}/t")));
+        // a POST that goes on as GET does reach the other server, without either
+        let (first, _) = one_shot(moved(302, other));
         let r = request_with_roots("POST", &format!("http://127.0.0.1:{first}/a"), headers, b"private body", 5000, None).unwrap();
         assert_eq!(r.status, 200);
         let head = seen_by_other.join().unwrap().to_ascii_lowercase();
         assert!(head.starts_with("get /t "), "{head}");
         assert!(!head.contains("authorization") && !head.contains("cookie") && !head.contains("secret"), "{head}");
+        assert!(!head.contains("named.example"), "{head}");
         assert!(head.contains("x-test: kept"), "{head}");
         assert!(!head.contains("content-length: 12"), "{head}");
+    }
+
+    /// The answer of a server that has moved to port `to`.
+    fn moved(code: u16, to: u16) -> String {
+        format!("HTTP/1.1 {code} Moved\r\nLocation: http://127.0.0.1:{to}/t\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+
+    /// A request that changes something is not turned into a GET of another server,
+    /// which would report success for what was never done.
+    #[test]
+    fn a_change_is_not_followed_to_another_server() {
+        for (method, code) in [("DELETE", 307), ("DELETE", 301), ("PUT", 302), ("PUT", 308), ("PATCH", 301), ("POST", 308), ("DELETE", 303)] {
+            let (first, _) = one_shot(moved(code, 1));
+            let r = request_with_roots(method, &format!("http://127.0.0.1:{first}/a"), "", b"", 5000, None);
+            if code == 303 {
+                // 303: done, the answer to read is over there
+                assert!(r.is_err(), "{method} {code}");
+            } else {
+                assert_eq!(r.unwrap().status, code, "{method}");
+            }
+        }
+        for method in ["GET", "HEAD"] {
+            let (other, seen) = one_shot("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
+            let (first, _) = one_shot(moved(307, other));
+            assert_eq!(request_with_roots(method, &format!("http://127.0.0.1:{first}/a"), "", b"", 5000, None).unwrap().status, 200);
+            assert!(seen.join().unwrap().starts_with(&format!("{method} /t ")));
+        }
     }
 
     #[test]
@@ -766,6 +849,7 @@ mod redirect_tests {
         assert_ne!(origin_of("http://h/x"), origin_of("https://h/x"));
         assert_ne!(origin_of("http://h/x"), origin_of("http://h:81/x"));
         assert!(is_credential_header("authorization") && is_credential_header("COOKIE") && is_credential_header("Proxy-Authorization"));
+        assert!(is_credential_header("X-API-Key") && is_credential_header("x-goog-api-key"));
         assert!(!is_credential_header("Accept"));
     }
 
@@ -785,5 +869,24 @@ mod redirect_tests {
         assert_eq!(join_url("http://h?x=1", "c"), "http://h/c");
         assert_eq!(join_url("http://h#f", "/c"), "http://h/c");
         assert_eq!(join_url("http://h:8?x=/y", "c"), "http://h:8/c");
+        // "." and ".." are worked out (RFC 3986 section 5.4), but not in the query
+        assert_eq!(join_url("http://h/b/c/d?q", "../x/./e?a=../b"), "http://h/b/x/e?a=../b");
+        assert_eq!(join_url("http://h/b/c/d", "../../../g"), "http://h/g");
+        assert_eq!(join_url("http://h/b/c/d", ".."), "http://h/b/");
+        assert_eq!(join_url("http://h/b/c/d", "."), "http://h/b/c/");
+        assert_eq!(join_url("http://h/b", "/./g/../x//y"), "http://h/x//y");
+        assert_eq!(join_url("http://h/b", "http://o/a/../g#../f"), "http://o/g#../f");
+        assert_eq!(join_url("http://h/b", "http://o"), "http://o");
+        assert_eq!(join_url("http://h/b", "..g/g..h/g."), "http://h/..g/g..h/g.");
+    }
+
+    /// A Location with bytes a URL may not hold as they are is followed, encoded.
+    #[test]
+    fn a_redirect_to_utf8_text_is_followed() {
+        let (other, seen) = one_shot("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
+        let (first, _) = one_shot(format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{other}/\u{e01} b%20\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+        assert_eq!(request_with_roots("GET", &format!("http://127.0.0.1:{first}/a"), "", b"", 5000, None).unwrap().status, 200);
+        let head = seen.join().unwrap();
+        assert!(head.starts_with("GET /%E0%B8%81%20b%20 "), "{head}");
     }
 }

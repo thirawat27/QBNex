@@ -125,7 +125,7 @@ regid
 'FONT SUPPORT
 
 clearid
-id.n = qbnexprefix$ + "LoadFont": id.Dependency = DEPENDENCY_LOADFONT
+id.n = qbnexprefix$ + "LoadFont"
 id.subfunc = 1
 id.callname = "func__loadfont"
 id.args = 3

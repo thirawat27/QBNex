@@ -22,4 +22,3 @@ qb-runtime = { path = "../../runtime/core" }
 qb-link = { path = "../link" }
 qb-payload = { path = "../payload" }
 qb-ffi = { path = "../ffi" }
-qb-ext = { path = "../../runtime/ext" }

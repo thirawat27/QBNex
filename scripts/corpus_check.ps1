@@ -77,9 +77,12 @@ function Invoke-Bounded([string]$file, [string[]]$arguments, [string]$dir, [int]
     return @{ code = if ($done) { $p.ExitCode } else { $null }; timedOut = -not $done; ms = $sw.ElapsedMilliseconds; out = $text }
 }
 
-$files = foreach ($d in $Dirs) {
-    if (Test-Path $d) { Get-ChildItem $d -Recurse -File | Where-Object { $_.Extension -ieq '.bas' } }
-}
+# a wrong folder name must not end as "nothing failed"
+$files = @(foreach ($d in $Dirs) {
+    if (-not (Test-Path $d)) { throw "folder not found: $d" }
+    Get-ChildItem $d -Recurse -File | Where-Object { $_.Extension -ieq '.bas' }
+})
+if (-not $files) { throw "no .bas program in $($Dirs -join ', ')" }
 $results = [System.Collections.Generic.List[object]]::new()
 $i = 0
 foreach ($f in $files) {

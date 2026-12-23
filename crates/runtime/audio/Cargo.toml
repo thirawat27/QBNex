@@ -26,6 +26,10 @@ xmrsplayer = { version = "0.15", default-features = false, features = ["std", "i
 [target.'cfg(all(not(target_arch = "wasm32"), not(all(unix, not(target_vendor = "apple"), not(target_os = "android")))))'.dependencies]
 cpal = "0.18"
 
+# keeps DLLs planted next to a program from standing in for the system's
+[target.'cfg(windows)'.dependencies]
+qb-ffi = { path = "../../engine/ffi" }
+
 # ... and ALSA on Linux and the BSDs, with libasound loaded at run time (src/device/alsa.rs):
 # cpal links it, and a program linked to it does not start where it is missing.
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]

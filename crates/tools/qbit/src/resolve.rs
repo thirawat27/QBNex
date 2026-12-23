@@ -40,6 +40,13 @@ pub struct Env<'a> {
     pub qbnex: &'a Version,
     pub platform: &'a str,
     pub prefer: &'a BTreeMap<String, Version>,
+    /// With `--offline` no candidate has a file: said in the error.
+    pub offline: bool,
+}
+
+/// The error for a version that would have to be downloaded with `--offline`.
+pub fn not_downloaded(name: &str, v: &Version) -> String {
+    format!("{name} {v} is not installed, and --offline downloads nothing")
 }
 
 /// Why `c` cannot be used here, if it cannot.
@@ -48,6 +55,9 @@ fn unusable(name: &str, c: &Candidate, env: &Env) -> Option<String> {
         return Some(e);
     }
     if !c.installed && c.file.is_none() {
+        if env.offline {
+            return Some(not_downloaded(name, &c.version));
+        }
         return Some(format!("{name} {} has no download for {}", c.version, env.platform));
     }
     None
@@ -156,7 +166,7 @@ mod tests {
         let u = universe();
         let qb = Version::new(2, 2, 0);
         let prefer: BTreeMap<String, Version> = prefer.iter().map(|(n, v)| (n.to_string(), Version::parse(v).unwrap())).collect();
-        let env = Env { qbnex: &qb, platform: "linux-x64", prefer: &prefer };
+        let env = Env { qbnex: &qb, platform: "linux-x64", prefer: &prefer, offline: false };
         let roots: Vec<Req> = roots.iter().map(|(n, r)| Req { name: n.to_string(), range: Range::parse(r).unwrap(), by: "the command line".into() }).collect();
         let picks = resolve(&roots, &env, &mut |n| Ok(u.get(n).cloned().unwrap_or_default()))?;
         Ok(picks.into_iter().map(|(n, c)| (n, c.version.to_string())).collect())
@@ -203,7 +213,7 @@ mod tests {
         }
         let qb = Version::new(2, 2, 0);
         let none = BTreeMap::new();
-        let env = Env { qbnex: &qb, platform: "linux-x64", prefer: &none };
+        let env = Env { qbnex: &qb, platform: "linux-x64", prefer: &none, offline: false };
         let pick = |range: &str| {
             let roots = [Req { name: "yank".into(), range: Range::parse(range).unwrap(), by: "the command line".into() }];
             resolve(&roots, &env, &mut |n| Ok(u.get(n).cloned().unwrap_or_default())).map(|p| p["yank"].version.to_string())

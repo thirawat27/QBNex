@@ -122,7 +122,7 @@ fn textured_mesh_from_arrays() {
     let pos = [[-2.0, 2.0, 0.0], [2.0, 2.0, 0.0], [2.0, -2.0, 0.0], [-2.0, -2.0, 0.0]];
     let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     let m = Model::from_arrays(&g, &pos, &[], &uv, &[0, 2, 1, 0, 3, 2], white(), Some(img)).expect("mesh");
-    assert_eq!((m.parts.len(), m.parts[0].vertex_count, m.parts[0].index_count), (1, 4, 6));
+    assert_eq!((m.parts.len(), m.parts[0].index_count), (1, 6));
     let out = render(&g, &front_cam(), &only(vec![], 1.0), &[Instance { model: &m, transform: Mat4::IDENTITY }]);
     assert!(near(px(&out, 8, 8), [255, 0, 0, 255], 20)); // bilinear: ~6% of the neighbour texel
     assert!(near(px(&out, 24, 8), [0, 255, 0, 255], 20)); // bilinear: ~6% of the neighbour texel

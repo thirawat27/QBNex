@@ -176,8 +176,6 @@ pub enum Cc {
 pub enum Arg {
     /// Copy this slot's value into the callee parameter slot.
     Val(Reg),
-    /// Pass the address of this caller slot (BYREF); the callee slot holds a pointer.
-    Ref(Reg),
     /// Pass the embedder array `index` of `table` (see `Inst::VAElem`): the callee slot
     /// holds its address, which stays good for the whole call. The embedder makes the
     /// call when the array does not exist yet or has no view.
@@ -508,12 +506,6 @@ impl Module {
                                 let pt = *callee.slots.get(*p as usize).ok_or_else(|| e(format!("call {}: param slot", callee.name)))?;
                                 match a {
                                     Arg::Val(r) if ty(*r)? != pt => return Err(e("call arg type".into())),
-                                    Arg::Ref(r) => {
-                                        ty(*r)?;
-                                        if pt != Ty::Ptr {
-                                            return Err(e("BYREF param must be Ptr".into()));
-                                        }
-                                    }
                                     Arg::Arr { table, .. } if *table >= TABLE_PARAM || pt != Ty::I64 => {
                                         return Err(e("array argument".into()));
                                     }

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ["main", "rust-port"]
+    branches: ["main"]
     # A push that only touches prose or the editor extension changes nothing these jobs
     # build or test. Pull requests always run, so a required check never waits for a
     # run that was skipped.
@@ -11,7 +11,7 @@ on:
       - "docs/**"
       - "packaging/vscode/**"
   pull_request:
-    branches: ["main", "rust-port"]
+    branches: ["main"]
   workflow_dispatch:
   # New advisories appear without a push: the audit job also runs every Monday.
   schedule:
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-audit
       - run: cargo audit
@@ -182,6 +182,28 @@ jobs:
         run: |
           cargo build --workspace --locked
           cargo test --workspace --locked --no-run
+
+      # licenses/ ships with every bundle: a changed Cargo.lock needs the list written again.
+      - name: Third-party license list is current
+        if: matrix.target == 'linux'
+        shell: bash
+        run: |
+          python3 scripts/third_party_licenses.py
+          if ! git diff --exit-code -- licenses/THIRD_PARTY.TXT; then
+            echo "::error::licenses/THIRD_PARTY.TXT is out of date; run python scripts/third_party_licenses.py"
+            exit 1
+          fi
+
+      - name: Keyword table of the editor tools matches the compiler
+        if: matrix.target == 'windows-x64'
+        shell: pwsh
+        run: |
+          ./crates/compiler/syntax/tools/gen-builtins.ps1
+          git diff --exit-code -- crates/compiler/syntax/src/builtins_data.rs
+          if ($LASTEXITCODE) {
+            Write-Host '::error::builtins_data.rs is out of date; run pwsh crates/compiler/syntax/tools/gen-builtins.ps1'
+            exit 1
+          }
 
       # Tests and examples too (--all-targets is safe here: the LNK1104 above is Windows only).
       - name: Clippy

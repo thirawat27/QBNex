@@ -1,0 +1,1 @@
+CALL nofoo(1)

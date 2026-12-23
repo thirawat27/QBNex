@@ -74,6 +74,7 @@ foreach ($file in $Files) {
                 '^define\s+(\S+)' { $define = $matches[1] }
                 '^unsupported\b\s*(.*)$' { $unsupported = $matches[1] }
                 '^package\s+(\S+)' { $package = $matches[1] }
+                default { throw "${rel}:$($start + 1): unknown docs-test marker '$m'" }
             }
         }
         $expected = $null
@@ -106,6 +107,7 @@ if ($List) {
     "{0} blocks" -f $blocks.Count
     exit 0
 }
+if (-not $blocks.Count) { Write-Host '[FAIL] no BASIC block to check'; exit 2 }
 if (-not (Test-Path $Compiler)) { Write-Error "compiler not found: $Compiler (pass -Compiler or set QB_COMPILER)"; exit 2 }
 
 # ---- compile / run ------------------------------------------------------
@@ -172,7 +174,7 @@ foreach ($b in $blocks) {
     # END in a console program waits at "Press any key" even without a console;
     # SYSTEM ends it at once (only possible when no SUB/FUNCTION follows).
     if ($b.Mode -in 'run', 'output' -and $code -notmatch '(?im)^\s*(SUB|FUNCTION)\s') { $code += "`nSYSTEM" }
-    $key = "$($b.Mode)|$code|$($b.Expected)"
+    $key = "$($b.Mode)|$($null -ne $b.Unsupported)|$code|$($b.Expected)"
     if ($cache.ContainsKey($key)) {
         $r = $cache[$key]
         $results.Add([pscustomobject]@{ Tag = $tag; Status = $r.Status; Detail = "(same as $($r.Tag)) $($r.Detail)" })

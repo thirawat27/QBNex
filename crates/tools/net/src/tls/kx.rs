@@ -1,13 +1,53 @@
 //! Key exchange: X25519, P-256 and P-384 (ephemeral, a new key for each connection).
 
 use getrandom::SysRng;
-use getrandom::rand_core::UnwrapErr;
+use getrandom::rand_core::{TryCryptoRng, TryRng};
 use p256::elliptic_curve::Generate;
 use rustls::crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup};
 use rustls::{NamedGroup, PeerMisbehaved};
+use std::convert::Infallible;
 
 fn bad_share() -> rustls::Error {
     rustls::Error::from(PeerMisbehaved::InvalidKeyShare)
+}
+
+/// `rng` for a crate that takes only a source that cannot fail: a failure is noted in
+/// `failed`, and what was made with it must not be used.
+struct Noted<'a, R> {
+    rng: &'a mut R,
+    failed: bool,
+}
+
+impl<R: TryCryptoRng> Noted<'_, R> {
+    fn note<T: Default>(&mut self, got: Result<T, R::Error>) -> Result<T, Infallible> {
+        self.failed |= got.is_err();
+        Ok(got.unwrap_or_default())
+    }
+}
+
+impl<R: TryCryptoRng> TryRng for Noted<'_, R> {
+    type Error = Infallible;
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+        let got = self.rng.try_next_u32();
+        self.note(got)
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+        let got = self.rng.try_next_u64();
+        self.note(got)
+    }
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
+        let got = self.rng.try_fill_bytes(dst);
+        self.note(got)
+    }
+}
+
+impl<R: TryCryptoRng> TryCryptoRng for Noted<'_, R> {}
+
+/// A new X25519 key from `rng`.
+pub(super) fn x25519_secret<R: TryCryptoRng>(rng: &mut R) -> Result<x25519_dalek::EphemeralSecret, rustls::Error> {
+    let mut rng = Noted { rng, failed: false };
+    let secret = x25519_dalek::EphemeralSecret::random_from_rng(&mut rng);
+    if rng.failed { Err(rustls::Error::FailedToGetRandomBytes) } else { Ok(secret) }
 }
 
 #[derive(Debug)]
@@ -19,7 +59,7 @@ impl SupportedKxGroup for X25519 {
     }
 
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
-        let priv_key = x25519_dalek::EphemeralSecret::random_from_rng(&mut UnwrapErr(SysRng));
+        let priv_key = x25519_secret(&mut SysRng)?;
         let pub_key = x25519_dalek::PublicKey::from(&priv_key);
         Ok(Box::new(X25519Exchange { priv_key, pub_key }))
     }
@@ -61,7 +101,7 @@ macro_rules! nist_group {
             }
 
             fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
-                let priv_key = $curve::ecdh::EphemeralSecret::try_generate_from_rng(&mut UnwrapErr(SysRng)).map_err(|_| rustls::Error::FailedToGetRandomBytes)?;
+                let priv_key = $curve::ecdh::EphemeralSecret::try_generate_from_rng(&mut SysRng).map_err(|_| rustls::Error::FailedToGetRandomBytes)?;
                 let pub_key = $curve::PublicKey::from(&priv_key).to_sec1_bytes();
                 Ok(Box::new($exchange { priv_key, pub_key }))
             }

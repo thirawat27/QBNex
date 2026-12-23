@@ -80,16 +80,6 @@
 
             'Typed suffix begins at the first character that failed the loop (e.g. "name$" at "$").
             e$ = MID$(a$, i)
-            IF e$ = "%%" OR e$ = "~%%" THEN isvalidvariable = 1: EXIT FUNCTION
-            IF e$ = "%" OR e$ = "~%" THEN isvalidvariable = 1: EXIT FUNCTION
-            IF e$ = "&" OR e$ = "~&" THEN isvalidvariable = 1: EXIT FUNCTION
-            IF e$ = "&&" OR e$ = "~&&" THEN isvalidvariable = 1: EXIT FUNCTION
-            IF e$ = "!" OR e$ = "#" OR e$ = "##" THEN isvalidvariable = 1: EXIT FUNCTION
-            IF e$ = "$" THEN isvalidvariable = 1: EXIT FUNCTION
-            IF e$ = "`" THEN isvalidvariable = 1: EXIT FUNCTION
-            IF LEFT$(e$, 1) <> "$" AND LEFT$(e$, 1) <> "`" THEN isvalidvariable = 0: EXIT FUNCTION
-            e$ = RIGHT$(e$, LEN(e$) - 1)
-            IF isuinteger(e$) THEN isvalidvariable = 1: EXIT FUNCTION
-            isvalidvariable = 0
+            IF symboltype(e$) THEN isvalidvariable = 1
         END FUNCTION
 

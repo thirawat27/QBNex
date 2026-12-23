@@ -25,33 +25,39 @@ platform: package it with `npx vsce package --target win32-x64` (or
 | Highlighting | TextMate grammar from the same keyword tables the tools use (all built-ins of the compiler). |
 | Snippets | `if`, `for`, `do`, `select`, `sub`, `function`, `type`, `openin`, `onerror`, `gameloop`, `include`, ... (17). |
 | Diagnostics | As you type: syntax and block errors (`FOR` without `NEXT`...), missing `$INCLUDE` files. |
-| Outline, go to definition, find references | SUB, FUNCTION, TYPE and fields, CONST, labels, line numbers; across `$INCLUDE` files. |
-| Hover, completion | Keywords with syntax, standard library procedures with their module, your own symbols. |
+| Outline, go to definition, find references | SUB, FUNCTION, TYPE and fields, CLASS with its fields and methods, CONST, labels, line numbers; across `$INCLUDE` files. |
+| Hover, completion | Keywords with syntax, standard library procedures with their module, your own symbols; after `x.` the members of the TYPE or CLASS of `x` (and of its base classes), after `ME.` those of the class. |
 | Format on save | On by default for QBasic files (`"[qbasic]": {"editor.formatOnSave": false}` to turn it off). |
 | `QBNex: Run` (Ctrl+F5, play button) | Save, compile with `qb`, run in a terminal. |
-| `QBNex: Compile` (Ctrl+Shift+B) | Compile; output in the *QBNex* panel. The executable goes next to the source by default; `qbnex.compileArgs` changes the arguments. |
+| `QBNex: Compile` (Ctrl+Shift+B) | Compile; output in the *QBNex* panel. The executable goes next to the source by default; `qbnex.compileArgs` changes the arguments. *Cancel* in the notification stops the compiler. |
 | `QBNex: Restart Language Server` | Restart `qb-lsp` (`qbnex.lsp.enabled: false` does not start it at all). |
 | Debug (F5) | See below. |
+
+`qbnex.compilerPath`, `qbnex.compileArgs`, `qbnex.lsp.path` and `qbnex.dap.path` are read
+from the user settings only: a workspace's `.vscode/settings.json` cannot choose what runs.
 
 ## Debugger
 
 Press F5 on a `.bas` file (no `launch.json` needed). `qb-dap` compiles the
 program with `qb`, runs it on the qb-exec VM (JIT off) and gives you:
 
-- breakpoints by line in the launched file (a line without a statement moves
+- breakpoints by line in the program and the files it `$INCLUDE`s (a line without a statement moves
   to the next one), pause, continue, step over / into / out (per statement);
 - the call stack of SUB/FUNCTION frames;
 - variables of each frame and globals: numbers, strings, arrays (up to 1000
   elements shown), TYPE fields, expandable;
 - watch and hover expressions: `name`, `name.field`, `name(i, j)`;
-- program output in the Debug Console.
+- program output in the Debug Console. A program that prints faster than the
+  editor reads waits for it.
+
+Stop also ends a compile that is still running. *Run Without Debugging* runs the
+program the same way, without breakpoints, and ends it with the session.
 
 `launch.json` options: `program`, `qir` (a QIR file instead of compiling),
 `compiler`, `cwd`, `stopOnEntry`, `input` (a file the program reads as
 standard input).
 
-Limits: breakpoints in `$INCLUDE`d files are not supported yet (QIR has no
-file information yet); without `input`, INPUT sees end of file; GOSUB does
+Limits: without `input`, INPUT sees end of file; GOSUB does
 not add stack frames; watch expressions are variable paths only.
 
 ## Other editors

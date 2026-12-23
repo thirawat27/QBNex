@@ -177,12 +177,23 @@ export class IdbStore {
     });
     return this.db;
   }
-  async load(persist) {
+  /** A transaction; a connection the browser has closed meanwhile is opened again. */
+  async begin(mode, use) {
     const db = await this.open();
-    return new Promise((resolve, reject) => {
+    let tx;
+    try {
+      tx = db.transaction('files', mode);
+    } catch {
+      this.db = null;
+      tx = (await this.open()).transaction('files', mode);
+    }
+    return new Promise((resolve, reject) => use(tx, resolve, reject));
+  }
+  async load(persist) {
+    return this.begin('readonly', (tx, resolve, reject) => {
       const out = new Map();
       const range = IDBKeyRange.bound([persist, ''], [persist, '￿']);
-      const rq = db.transaction('files').objectStore('files').openCursor(range);
+      const rq = tx.objectStore('files').openCursor(range);
       rq.onsuccess = () => {
         const c = rq.result;
         if (!c) return resolve(out);
@@ -194,13 +205,13 @@ export class IdbStore {
   }
   async save(persist, changes) {
     if (!changes.length) return;
-    const db = await this.open();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction('files', 'readwrite');
+    return this.begin('readwrite', (tx, resolve, reject) => {
       const st = tx.objectStore('files');
       for (const c of changes) st.put({ path: c.path, data: c.data }, [persist, pathKey(c.path)]);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      // over the quota the transaction ends with `abort` alone
+      tx.onabort = () => reject(tx.error);
     });
   }
 }
@@ -268,6 +279,9 @@ export class QBNexPlayer {
     this.audio = null;
     this.audioAt = 0;
     this.saved = new Map();
+    this.unsaved = new Map(); // changes the store does not have yet, by pathKey
+    this.saveFailed = false;
+    this.down = new Map(); // key code or mouse button that is down -> its release event
     this.bundle = null;
     this.size = [640, 400];
     this.saving = Promise.resolve();
@@ -285,7 +299,10 @@ export class QBNexPlayer {
     this.console = root.querySelector('.console');
     this.bar = root.querySelector('.bar');
     this.overlay = root.querySelector('.overlay');
-    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fit()).observe(this.host);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizes = new ResizeObserver(() => this.fit());
+      this.resizes.observe(this.host);
+    }
     this.bindInput();
   }
 
@@ -370,7 +387,7 @@ export class QBNexPlayer {
 
   /** Shows the start screen (or starts at once with `autostart`). */
   async init() {
-    if (!(await this.load())) return;
+    if (!(await this.load()) || this.closed) return;
     const auto = this.options.autostart ?? this.host.hasAttribute?.('autostart');
     if (auto) this.start();
     else this.show(this.bundle.title || 'QBNex program', 'Click to start. Sound and the keyboard work once the program has your click.', { button: 'Start', onClick: () => this.start() });
@@ -414,7 +431,7 @@ export class QBNexPlayer {
     const files = mergeSaved(this.program.files, this.saved);
     this.busy = true;
     this.status(this.ring ? '' : 'Live keyboard and mouse need a cross-origin isolated page (qb web -r sends the headers).');
-    (this.consoleOnly ? this.console : this.canvas).focus();
+    this.view.focus();
     this.worker.postMessage({
       type: 'run',
       qir: this.program.qir,
@@ -432,11 +449,40 @@ export class QBNexPlayer {
     this.busy = false;
   }
 
+  /** Stops the program and gives back what the player holds; it is not used after that. */
+  close() {
+    this.closed = true;
+    this.stop();
+    this.resizes?.disconnect();
+    this.audio?.close();
+    this.audio = null;
+    this.host.removeEventListener('click', this.onClick);
+  }
+
   keep(changes) {
     if (!changes?.length) return;
     applyChanges(this.saved, changes);
     if (this.bundle.persist) {
-      this.saving = this.saving.then(() => this.store.save(this.bundle.persist, changes)).catch((e) => console.warn('qbnex: could not keep files', e));
+      applyChanges(this.unsaved, changes);
+      this.saving = this.saving.then(() => this.saveFiles());
+    }
+  }
+
+  /** Hands the store what it does not have yet; what it could not take waits for the next save. */
+  async saveFiles() {
+    const files = this.unsaved;
+    this.unsaved = new Map();
+    try {
+      await this.store.save(this.bundle.persist, [...files.values()]);
+      if (this.saveFailed && this.busy) this.status('');
+      this.saveFailed = false;
+    } catch (e) {
+      this.unsaved = new Map([...files, ...this.unsaved]);
+      this.saveFailed = true;
+      console.warn('qbnex: could not keep files', e);
+      const text = `The program's files could not be kept: ${(e && e.message) || e}`;
+      if (this.busy || !this.bar.textContent) this.status(text);
+      else this.bar.append(` ${text}`);
     }
   }
 
@@ -478,7 +524,11 @@ export class QBNexPlayer {
   /** Shows what a program without a screen wrote to its console. */
   print(text) {
     if (!this.consoleOnly) return;
-    this.console.textContent = (text || '').slice(-CONSOLE_KEPT);
+    text = (text || '').slice(-CONSOLE_KEPT);
+    // Backspace takes back the last character of the line, as on a terminal
+    const back = /[^\n\x08]\x08/gu;
+    for (let before = ''; before !== text; ) text = (before = text).replace(back, '');
+    this.console.textContent = text.replaceAll('\b', '');
     this.console.scrollTop = this.console.scrollHeight;
   }
 
@@ -540,37 +590,68 @@ export class QBNexPlayer {
     Atomics.notify(ring, 0); // ends the worker's sleep
   }
 
+  /** What shows the program: its screen, or the console of a program without one. */
+  get view() {
+    return this.consoleOnly ? this.console : this.canvas;
+  }
+
+  /** Lets go of the keys and buttons that are down: their release goes elsewhere. */
+  release() {
+    for (const e of this.down.values()) this.send(e);
+    this.down.clear();
+  }
+
   bindInput() {
     const c = this.canvas;
     const q = () => qbnexJs;
+    // (a drag goes on outside the canvas: the place stays on the screen)
     const at = (e) => {
       const r = c.getBoundingClientRect();
-      return [Math.floor(((e.clientX - r.left) * c.width) / r.width), Math.floor(((e.clientY - r.top) * c.height) / r.height)];
+      const on = (v, n) => Math.min(Math.max(Math.floor(v), 0), n - 1);
+      return [on(((e.clientX - r.left) * c.width) / r.width, c.width), on(((e.clientY - r.top) * c.height) / r.height, c.height)];
     };
     const key = (pressed) => (e) => {
       if (!this.busy || !q()) return;
       // leave the browser's own shortcuts alone (reload, devtools, tab switching)
       if ((e.ctrlKey || e.metaKey) && /^(r|R|t|T|w|W|Tab)$/.test(e.key)) return;
+      // and copying the text of a console
+      if (this.consoleOnly && (e.ctrlKey || e.metaKey) && /^(c|C|a|A)$/.test(e.key)) return;
       e.preventDefault();
-      this.send(q().keyEvent(e, pressed));
+      const ev = q().keyEvent(e, pressed);
+      if (ev && pressed) this.down.set(e.code, [q().EVENT_KEY, 0, 0, ...ev.slice(3)]);
+      else this.down.delete(e.code);
+      this.send(ev);
     };
-    c.addEventListener('keydown', key(true));
-    c.addEventListener('keyup', key(false));
+    for (const el of [c, this.console]) {
+      el.addEventListener('keydown', key(true));
+      el.addEventListener('keyup', key(false));
+      el.addEventListener('blur', () => this.release());
+    }
     c.addEventListener('mousemove', (e) => q() && this.send([q().EVENT_MOVE, ...at(e), 0, 0, 0]));
+    // the canvas gets the button's release wherever the pointer is by then
+    c.addEventListener('pointerdown', (e) => c.setPointerCapture(e.pointerId));
     c.addEventListener('mousedown', (e) => {
       c.focus();
       this.audio?.resume?.();
-      if (q() && e.button in BUTTON) this.send([q().EVENT_BUTTON, BUTTON[e.button], 1, ...at(e), 0]);
+      if (q() && e.button in BUTTON) {
+        this.down.set(e.button, [q().EVENT_BUTTON, BUTTON[e.button], 0, ...at(e), 0]);
+        this.send([q().EVENT_BUTTON, BUTTON[e.button], 1, ...at(e), 0]);
+      }
     });
-    c.addEventListener('mouseup', (e) => q() && e.button in BUTTON && this.send([q().EVENT_BUTTON, BUTTON[e.button], 0, ...at(e), 0]));
+    c.addEventListener('mouseup', (e) => {
+      if (!q() || !(e.button in BUTTON)) return;
+      this.down.delete(e.button);
+      this.send([q().EVENT_BUTTON, BUTTON[e.button], 0, ...at(e), 0]);
+    });
     c.addEventListener('wheel', (e) => {
       if (!this.busy || !q()) return;
       e.preventDefault();
       this.send([q().EVENT_WHEEL, e.deltaY < 0 ? 1 : -1, ...at(e), 0, 0]);
     }, { passive: false });
     c.addEventListener('contextmenu', (e) => e.preventDefault());
-    // keys typed while the canvas has no focus would scroll the page or go nowhere
-    this.host.addEventListener('click', () => c.focus());
+    // keys typed while the screen has no focus would scroll the page or go nowhere
+    this.onClick = () => this.view.focus();
+    this.host.addEventListener('click', this.onClick);
   }
 }
 
@@ -584,7 +665,8 @@ export class QBNexPlayerElement extends Base {
     this.player.init();
   }
   disconnectedCallback() {
-    this.player?.stop();
+    this.player?.close();
+    this.player = null; // put back into a page, the element starts anew
   }
   start() {
     return this.player?.start();

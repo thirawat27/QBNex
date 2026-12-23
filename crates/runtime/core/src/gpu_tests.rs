@@ -14,7 +14,7 @@
 use std::sync::MutexGuard;
 
 use qb_gpu::blit::Blitter;
-use qb_gpu::maptri::{Cull, DepthBuffer, DepthMode, MapTriangle3d, Smooth, SourceImage, Tri3d};
+use qb_gpu::maptri::{Cull, DepthBuffer, DepthMode, MapTriangle3d, SourceImage, Tri3d};
 use qb_gpu::wgpu;
 use qb_gpu::{Gpu, Target};
 use crate::gpu_present::draw_layout;
@@ -182,8 +182,7 @@ fn hardware(g: &Gpu, imgs: &[Img], tris: &[T]) -> Vec<u32> {
             d: t.d,
             s: t.s,
             use_alpha: t.alpha,
-            smooth: if t.smooth { Smooth::Both } else { Smooth::Off },
-            wrap: true,
+            smooth: t.smooth,
             cull: Cull::from_legacy(t.cull),
             depth: DepthMode::from_legacy(t.depth),
         })

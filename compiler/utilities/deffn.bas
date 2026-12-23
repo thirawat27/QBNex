@@ -364,43 +364,6 @@ FUNCTION DefFn_DimTypes$ (text AS STRING)
     DefFn_DimTypes$ = r
 END FUNCTION
 
-'Length of the line number and/or "label:" that starts lineText, with the blanks after
-'them (0 when there is none): 10 DEF FNA(X) = ..., lbl: DEF FNB(X) = ...
-FUNCTION DefFn_PrefixLen& (lineText AS STRING)
-    DIM i AS LONG, j AS LONG, cut AS LONG
-    i = 1
-    DO WHILE MID$(lineText, i, 1) = " " OR MID$(lineText, i, 1) = CHR$(9): i = i + 1: LOOP
-    j = i
-    DO WHILE MID$(lineText, j, 1) >= "0" AND MID$(lineText, j, 1) <= "9": j = j + 1: LOOP
-    IF j > i THEN
-        i = j
-        DO WHILE MID$(lineText, i, 1) = " " OR MID$(lineText, i, 1) = CHR$(9): i = i + 1: LOOP
-    END IF
-    j = i
-    IF j <= LEN(lineText) THEN
-        IF DefFn_IsIdStart%(MID$(lineText, j, 1)) THEN
-            DO WHILE j <= LEN(lineText)
-                IF DefFn_IsIdChar%(MID$(lineText, j, 1)) = 0 THEN EXIT DO
-                j = j + 1
-            LOOP
-            IF MID$(lineText, j, 1) = ":" THEN
-                i = j + 1
-                DO WHILE MID$(lineText, i, 1) = " " OR MID$(lineText, i, 1) = CHR$(9): i = i + 1: LOOP
-            END IF
-        END IF
-    END IF
-    'statements in front of the definition: x = 3: DEF FNd (y) = y * 2
-    j = i
-    DO WHILE UCASE$(LEFT$(LTRIM$(MID$(lineText, j)), 3)) <> "DEF"
-        cut = DefFn_StatementEnd&(MID$(lineText, j))
-        IF cut = 0 THEN j = i: EXIT DO
-        j = j + cut
-    LOOP
-    i = j
-    'only blanks were skipped: no prefix
-    IF LEN(LTRIM$(LEFT$(lineText, i - 1))) = 0 THEN DefFn_PrefixLen& = 0 ELSE DefFn_PrefixLen& = i - 1
-END FUNCTION
-
 'Position of the ":" that ends the first statement of text (outside string literals and
 'before a comment), 0 when there is none.
 FUNCTION DefFn_StatementEnd& (text AS STRING)
@@ -415,145 +378,230 @@ FUNCTION DefFn_StatementEnd& (text AS STRING)
     NEXT
 END FUNCTION
 
-'Rewrites lineinput3buffer$ in place and fills defFnBodyText$ (see the top of this file).
-'A converted line is overwritten with spaces, so offsets and line numbers stay.
-SUB DefFn_RewriteText (buf AS STRING, defState AS STRING, anyDefType AS LONG)
-    'the DEF FN lines of buf (the main source, or the text of an $INCLUDE file) become
-    'blanks and their FUNCTIONs are added to defFnBodyText$
-    DIM lineText AS STRING, fnName AS STRING, params AS STRING, expr AS STRING
-    DIM sharedVars AS STRING, knownNames AS STRING, crlf AS STRING, head AS STRING
-    DIM body AS STRING, code AS STRING, t AS STRING, kind AS LONG, inDef AS LONG
-    DIM p AS LONG, e AS LONG, c13 AS LONG, c10 AS LONG, n AS LONG
-    DIM pre AS LONG, cut AS LONG, defText AS STRING, mark AS STRING
+'The DEF FN lines of buf (the text of file f$: the main source, or a file it includes)
+'become blanks and their FUNCTIONs are added to defFnBodyText$. The files buf includes are
+'read where they are included; lines that $IF leaves out are left alone.
+SUB DefFn_RewriteText (buf AS STRING, f$, depth AS LONG, defState AS STRING, anyDefType AS LONG)
+    DIM lineText AS STRING, knownNames AS STRING, t AS STRING, before AS STRING
+    DIM incName AS STRING, incPath AS STRING, incText AS STRING, fromFolder AS LONG
+    DIM p AS LONG, e AS LONG, n AS LONG, i AS LONG, c AS LONG, lineNo AS LONG, firstNo AS LONG
+    DIM defLine AS LONG, defText AS STRING
 
-    'after each generated FUNCTION: replaced at the end by the DEFtype lines of the whole file
-    mark = CHR$(2)
+    t = UCASE$(buf)
+    IF INSTR(t, "DEF") = 0 AND INSTR(t, "$INCLUDE") = 0 AND INSTR(t, "$LET") = 0 THEN EXIT SUB
     n = LEN(buf)
-    IF INSTR(UCASE$(buf), "FN") = 0 THEN EXIT SUB
-    crlf = CHR$(13) + CHR$(10)
     p = 1
     DO WHILE p <= n
-        c13 = INSTR(p, buf, CHR$(13))
-        c10 = INSTR(p, buf, CHR$(10))
-        IF c13 = 0 THEN c13 = n + 1
-        IF c10 = 0 THEN c10 = n + 1
-        IF c13 < c10 THEN e = c13 ELSE e = c10
-        lineText = MID$(buf, p, e - p)
-        IF inDef THEN
-            t = UCASE$(DefFn_StripComment$(DefFn_Trim$(lineText)))
-            IF t = "END DEF" THEN
-                inDef = 0
-                sharedVars = DefFn_SharedList$(code, fnName, DefFn_ParamNames$(params), knownNames + MID$(DefFn_StaticNames$(code), 2))
-                defFnBodyText$ = defFnBodyText$ + head
-                IF LEN(sharedVars) THEN defFnBodyText$ = defFnBodyText$ + "SHARED " + sharedVars + crlf
-                defFnBodyText$ = defFnBodyText$ + body + "END FUNCTION" + crlf + mark
-            ELSEIF LEN(lineText) THEN
-                body = body + DefFn_ExitDef$(lineText) + crlf
-                IF UCASE$(LEFT$(DefFn_Trim$(lineText), 4)) <> "REM " THEN code = code + DefFn_StripComment$(lineText) + CHR$(10)
+        'one line, or several joined by "_" (which becomes a blank)
+        lineText = ""
+        e = p
+        firstNo = lineNo + 1
+        DO
+            i = Source_LineEnd&(buf, e)
+            lineText = lineText + MID$(buf, e, i - e)
+            lineNo = lineNo + 1
+            e = i
+            IF e > n THEN EXIT DO
+            IF Source_Continues%(lineText) = 0 THEN EXIT DO
+            MID$(lineText, Source_TextEnd&(lineText), 1) = " "
+            i = Source_NextLine&(buf, e)
+            lineText = lineText + SPACE$(i - e)
+            e = i
+        LOOP WHILE e <= n
+
+        IF PreIf_SkipsLine%(lineText) = 0 THEN
+            before = lineText
+            IF defFnIncInDef = 0 THEN defLine = firstNo: defText = lineText
+            DefFn_TakeLine lineText, -1, buf, knownNames, defState, anyDefType
+            IF lineText <> before THEN
+                'only what was taken is overwritten: the line ends stay
+                FOR i = 1 TO LEN(lineText)
+                    c = ASC(lineText, i)
+                    IF c <> ASC(before, i) THEN MID$(buf, p + i - 1, 1) = CHR$(c)
+                NEXT
             END IF
-            MID$(buf, p, e - p) = SPACE$(e - p)
+            IF defFnIncInDef = 0 AND depth <= 20 THEN
+                incName = StdLib_MetaArgFromLine$(lineText, "$INCLUDE")
+                incPath = ""
+                IF LEN(incName) THEN incPath = StdLib_FindInclude$(getfilepath$(f$), incName, fromFolder)
+                IF LEN(incPath) THEN
+                    incText = StdLib_ReadText$(incPath)
+                    'a file with $INCLUDEONCE is compiled once, so its DEF FN make one FUNCTION each
+                    IF INSTR(UCASE$(incText), "$INCLUDEONCE") THEN
+                        IF INSTR(defFnOnceScanned$, IncludeOnce_Key$(incPath)) THEN incText = "" ELSE defFnOnceScanned$ = defFnOnceScanned$ + IncludeOnce_Key$(incPath)
+                    END IF
+                    DefFn_RewriteText incText, incPath, depth + 1, defState, anyDefType
+                    IF compfailed THEN EXIT SUB
+                END IF
+            END IF
+        END IF
+        p = Source_NextLine&(buf, e)
+    LOOP
+    IF defFnIncInDef THEN
+        defFnIncInDef = 0
+        SetCurrentFile f$
+        ReportDetailedErrorWithSeverity ERR_UNEXPECTED_TOKEN, ERR_FATAL, "DEF without END DEF", defLine, RTRIM$(defText), "", "End the definition with END DEF, or write DEF FNname(x) = expression."
+        compfailed = 1
+    END IF
+END SUB
+
+'Overwrites the DEF FN definitions in lineText (a line, or lines joined by "_") with blanks.
+'record: their FUNCTIONs are added to defFnBodyText$ (text is the file lineText is from).
+'A line number, a label and other statements of the line stay. defFnIncInDef is set
+'between DEF and END DEF.
+SUB DefFn_TakeLine (lineText AS STRING, record AS LONG, text AS STRING, knownNames AS STRING, defState AS STRING, anyDefType AS LONG)
+    STATIC fnName AS STRING, params AS STRING, body AS STRING, code AS STRING
+    DIM at AS LONG, cut AS LONG, following AS LONG, number AS LONG, kind AS LONG
+    DIM stmt AS STRING, u AS STRING, expr AS STRING, part AS STRING, newName AS STRING, newParams AS STRING
+
+    IF defFnIncInDef THEN
+        IF LEFT$(LTRIM$(lineText), 1) = "$" THEN EXIT SUB 'a metacommand is not part of the definition
+    ELSEIF INSTR(UCASE$(lineText), "DEF") = 0 THEN
+        EXIT SUB
+    END IF
+    at = 1
+    DO WHILE at <= LEN(lineText)
+        stmt = MID$(lineText, at)
+        following = LEN(lineText) + 1
+        number = 0
+        IF at = 1 THEN
+            DO WHILE INSTR(" " + CHR$(9), MID$(stmt, number + 1, 1)) > 0 AND number < LEN(stmt): number = number + 1: LOOP
+            DO WHILE INSTR("0123456789", MID$(stmt, number + 1, 1)) > 0 AND number < LEN(stmt): number = number + 1: LOOP
+        END IF
+        u = UCASE$(DefFn_Trim$(MID$(stmt, number + 1)))
+        IF u <> "REM" AND LEFT$(u, 4) <> "REM " THEN
+            cut = DefFn_StatementEnd&(stmt)
+            IF cut THEN stmt = LEFT$(stmt, cut - 1): following = at + cut ELSE stmt = DefFn_StripComment$(stmt)
+        END IF
+        stmt = MID$(stmt, number + 1)
+        u = UCASE$(ClassSyntax_SingleSpaced$(stmt))
+        IF defFnIncInDef THEN
+            IF u = "END DEF" THEN
+                defFnIncInDef = 0
+                IF record THEN
+                    DefFn_AddBody part, body, code
+                    DefFn_AddFunction fnName, params, body, code, knownNames, defState, -1
+                END IF
+                part = ""
+            ELSE
+                part = part + MID$(lineText, at, following - at)
+            END IF
+            MID$(lineText, at, following - at) = SPACE$(following - at)
         ELSE
             'DEFINT A-Z and the like: a generated FUNCTION is compiled after the program, so
             'it gets the DEFtype lines that were in force where the DEF FN stands
-            t = UCASE$(DefFn_Trim$(lineText))
-            IF LEFT$(t, 3) = "DEF" OR LEFT$(t, 8) = "_DEFINE " THEN
-                IF LEFT$(t, 7) = "DEFINT " OR LEFT$(t, 7) = "DEFLNG " OR LEFT$(t, 7) = "DEFSNG " OR LEFT$(t, 7) = "DEFDBL " OR LEFT$(t, 7) = "DEFSTR " OR LEFT$(t, 8) = "_DEFINE " THEN
-                    defState = defState + DefFn_StripComment$(DefFn_Trim$(lineText)) + crlf
-                    anyDefType = -1
-                END IF
+            IF LEFT$(u, 7) = "DEFINT " OR LEFT$(u, 7) = "DEFLNG " OR LEFT$(u, 7) = "DEFSNG " OR LEFT$(u, 7) = "DEFDBL " OR LEFT$(u, 7) = "DEFSTR " OR LEFT$(u, 8) = "_DEFINE " THEN
+                defState = defState + DefFn_Trim$(stmt) + CHR$(13) + CHR$(10)
+                anyDefType = -1
             END IF
-            'a line number or a label may come first, and another statement may follow
-            'a single-line definition after ":"
-            pre = 0
-            IF INSTR(t, "DEF") > 1 THEN pre = DefFn_PrefixLen&(lineText)
-            defText = MID$(lineText, pre + 1)
-            kind = DefFn_Parse%(defText, fnName, params, expr)
-            cut = 0
-            IF kind = 1 THEN
-                cut = DefFn_StatementEnd&(defText)
-                IF cut THEN
-                    defText = LEFT$(defText, cut - 1)
-                    kind = DefFn_Parse%(defText, fnName, params, expr)
-                END IF
-            END IF
+            kind = DefFn_Parse%(stmt, newName, newParams, expr)
             IF kind THEN
-                IF LEN(knownNames) = 0 THEN
-                    knownNames = DefFn_KnownNames$(buf)
-                    defFnDimTypes$ = defFnDimTypes$ + MID$(DefFn_DimTypes$(buf), 2)
+                IF record THEN
+                    IF LEN(knownNames) = 0 THEN
+                        knownNames = DefFn_KnownNames$(text)
+                        defFnDimTypes$ = defFnDimTypes$ + MID$(DefFn_DimTypes$(text), 2)
+                    END IF
+                    IF kind = 1 THEN DefFn_AddFunction newName, newParams, newName + " = " + expr + CHR$(13) + CHR$(10), expr, knownNames, defState, 0
                 END IF
-                head = "DEFSNG A-Z" + crlf + defState
-                IF LEN(params) THEN head = head + "FUNCTION " + fnName + " (" + params + ")" + crlf ELSE head = head + "FUNCTION " + fnName + crlf
-                IF kind = 1 THEN
-                    sharedVars = DefFn_SharedList$(expr, fnName, DefFn_ParamNames$(params), knownNames)
-                    defFnBodyText$ = defFnBodyText$ + head
-                    IF LEN(sharedVars) THEN defFnBodyText$ = defFnBodyText$ + "SHARED " + sharedVars + crlf
-                    defFnBodyText$ = defFnBodyText$ + fnName + " = " + expr + crlf + "END FUNCTION" + crlf + mark
-                ELSE
-                    inDef = -1: body = "": code = ""
-                END IF
-                'the definition becomes blanks; the line number, the label and what follows ":" stay
-                IF cut THEN
-                    MID$(buf, p + pre, cut) = SPACE$(cut)
-                ELSE
-                    MID$(buf, p + pre, e - p - pre) = SPACE$(e - p - pre)
-                END IF
+                IF kind = 2 THEN fnName = newName: params = newParams: body = "": code = "": defFnIncInDef = -1
+                MID$(lineText, at + number, following - at - number) = SPACE$(following - at - number)
             END IF
         END IF
-        p = e + 1
+        at = following
     LOOP
+    IF record THEN DefFn_AddBody part, body, code
 END SUB
 
-'DEF FN in the files the text includes with a relative '$INCLUDE (and in theirs).
-SUB DefFn_ScanIncludes (text AS STRING, folder AS STRING, depth AS LONG, defState AS STRING, anyDefType AS LONG)
-    DIM p AS LONG, nl AS LONG, lineText AS STRING, incName AS STRING, incPath AS STRING, incText AS STRING
-    DIM fromFolder AS LONG
-
-    IF depth > 20 OR INSTR(UCASE$(text), "$INCLUDE") = 0 THEN EXIT SUB
-    p = 1
-    DO WHILE p <= LEN(text)
-        nl = INSTR(p, text, CHR$(10))
-        IF nl = 0 THEN nl = LEN(text) + 1
-        lineText = MID$(text, p, nl - p)
-        p = nl + 1
-        incName = StdLib_MetaArgFromLine$(lineText, "$INCLUDE")
-        IF LEN(incName) THEN
-            incPath = StdLib_FindInclude$(folder, incName, fromFolder)
-            IF LEN(incPath) THEN
-                incText = StdLib_ReadText$(incPath)
-                'a file with $INCLUDEONCE is compiled once, so its DEF FN make one FUNCTION each
-                IF INSTR(UCASE$(incText), "$INCLUDEONCE") THEN
-                    IF INSTR(defFnOnceScanned$, IncludeOnce_Key$(incPath)) THEN incText = "" ELSE defFnOnceScanned$ = defFnOnceScanned$ + IncludeOnce_Key$(incPath)
-                END IF
-                IF INSTR(UCASE$(incText), "FN") THEN
-                    DefFn_ScanIncludes incText, getfilepath$(incPath), depth + 1, defState, anyDefType
-                    DefFn_RewriteText incText, defState, anyDefType
-                END IF
-            END IF
-        END IF
-    LOOP
+'Adds a line of a DEF ... END DEF to the body of its FUNCTION, and to code without comments.
+SUB DefFn_AddBody (lineText AS STRING, body AS STRING, code AS STRING)
+    IF LEN(lineText) = 0 THEN EXIT SUB
+    body = body + DefFn_ExitDef$(lineText) + CHR$(13) + CHR$(10)
+    IF UCASE$(LEFT$(DefFn_Trim$(lineText), 4)) <> "REM " THEN code = code + DefFn_StripComment$(lineText) + CHR$(10)
 END SUB
 
-'A line read from an $INCLUDE file without its DEF FN (DefFn_ScanIncludes made the
-'FUNCTION): the definition is dropped, a line number, a label and what follows ":" stay.
-FUNCTION DefFn_IncludeLine$ (lineText AS STRING)
-    DIM t AS STRING, fnName AS STRING, params AS STRING, expr AS STRING
-    DIM pre AS LONG, cut AS LONG, kind AS LONG, defText AS STRING
+'The FUNCTION for one DEF FN, added to defFnBodyText$. code: what it reads and writes.
+SUB DefFn_AddFunction (fnName AS STRING, params AS STRING, body AS STRING, code AS STRING, knownNames AS STRING, defState AS STRING, multiLine AS LONG)
+    DIM sharedVars AS STRING, crlf AS STRING, byValue AS STRING, list AS STRING
 
-    DefFn_IncludeLine$ = lineText
-    IF defFnIncInDef THEN
-        IF UCASE$(DefFn_StripComment$(DefFn_Trim$(lineText))) = "END DEF" THEN defFnIncInDef = 0
-        DefFn_IncludeLine$ = ""
-        EXIT FUNCTION
+    crlf = CHR$(13) + CHR$(10)
+    list = params
+    'the arguments are passed by value: nothing but a function it calls can change a
+    'parameter in the single-line form
+    IF multiLine <> 0 OR DefFn_UsesName%(code, knownNames) <> 0 THEN byValue = DefFn_ByValue$(list)
+    defFnBodyText$ = defFnBodyText$ + "DEFSNG A-Z" + crlf + defState + "FUNCTION " + fnName
+    IF LEN(list) THEN defFnBodyText$ = defFnBodyText$ + " (" + list + ")"
+    defFnBodyText$ = defFnBodyText$ + crlf
+    IF multiLine THEN
+        sharedVars = DefFn_SharedList$(code, fnName, DefFn_ParamNames$(params), knownNames + MID$(DefFn_StaticNames$(code), 2))
+    ELSE
+        sharedVars = DefFn_SharedList$(code, fnName, DefFn_ParamNames$(params), knownNames)
     END IF
-    t = UCASE$(lineText)
-    IF INSTR(t, "DEF") = 0 OR INSTR(t, "FN") = 0 THEN EXIT FUNCTION
-    IF INSTR(UCASE$(DefFn_Trim$(lineText)), "DEF") > 1 THEN pre = DefFn_PrefixLen&(lineText)
-    defText = MID$(lineText, pre + 1)
-    kind = DefFn_Parse%(defText, fnName, params, expr)
-    IF kind = 0 THEN EXIT FUNCTION
-    IF kind = 1 THEN cut = DefFn_StatementEnd&(defText)
-    IF kind = 2 THEN defFnIncInDef = -1
-    IF cut THEN DefFn_IncludeLine$ = LEFT$(lineText, pre) + MID$(defText, cut + 1) ELSE DefFn_IncludeLine$ = LEFT$(lineText, pre)
+    IF LEN(sharedVars) THEN defFnBodyText$ = defFnBodyText$ + "SHARED " + sharedVars + crlf
+    'CHR$(2): replaced at the end by the DEFtype lines of the whole file
+    defFnBodyText$ = defFnBodyText$ + byValue + body + "END FUNCTION" + crlf + CHR$(2)
+END SUB
+
+'code has a name of the list names ("|NAME|...") in it.
+FUNCTION DefFn_UsesName% (code AS STRING, names AS STRING)
+    DIM i AS LONG, j AS LONG
+    i = 1
+    DO WHILE i <= LEN(code)
+        IF MID$(code, i, 1) = CHR$(34) THEN
+            i = INSTR(i + 1, code, CHR$(34))
+            IF i = 0 THEN EXIT FUNCTION
+        ELSEIF DefFn_IsIdStart%(MID$(code, i, 1)) THEN
+            j = i
+            DO WHILE j <= LEN(code)
+                IF DefFn_IsIdChar%(MID$(code, j, 1)) = 0 AND DefFn_IsSuffix%(MID$(code, j, 1)) = 0 THEN EXIT DO
+                j = j + 1
+            LOOP
+            IF INSTR(names, "|" + UCASE$(MID$(code, i, j - i)) + "|") THEN DefFn_UsesName% = -1: EXIT FUNCTION
+            i = j - 1
+        END IF
+        i = i + 1
+    LOOP
+END FUNCTION
+
+'Renames the parameters in params (x$ to x_QBNEXV$) and returns the lines that give the body
+'its own copies of them under their names.
+FUNCTION DefFn_ByValue$ (params AS STRING)
+    DIM r AS STRING, item AS STRING, renamed AS STRING, crlf AS STRING
+    DIM n AS LONG, k AS LONG, i AS LONG, j AS LONG
+    REDIM items(1 TO 16) AS STRING
+
+    crlf = CHR$(13) + CHR$(10)
+    n = SyntaxExt_SplitTop&(params, ",", items())
+    params = ""
+    FOR k = 1 TO n
+        item = DefFn_Trim$(RTRIM$(items(k)))
+        i = 1
+        DO WHILE i <= LEN(item)
+            IF DefFn_IsIdChar%(MID$(item, i, 1)) = 0 THEN EXIT DO
+            i = i + 1
+        LOOP
+        j = i
+        DO WHILE j <= LEN(item)
+            IF DefFn_IsSuffix%(MID$(item, j, 1)) = 0 THEN EXIT DO
+            j = j + 1
+        LOOP
+        IF i > 1 AND LEFT$(LTRIM$(MID$(item, j)), 1) <> "(" THEN
+            renamed = LEFT$(item, i - 1) + "_QBNEXV" + MID$(item, i, j - i)
+            r = r + "DIM " + item + crlf + LEFT$(item, j - 1) + " = " + renamed + crlf
+            item = renamed + MID$(item, j)
+        END IF
+        IF k > 1 THEN params = params + ", "
+        params = params + item
+    NEXT
+    DefFn_ByValue$ = r
+END FUNCTION
+
+'A line read from an $INCLUDE file without its DEF FN (DefFn_RewriteText made the FUNCTION).
+FUNCTION DefFn_IncludeLine$ (lineText AS STRING)
+    DIM t AS STRING, none AS STRING, ignored AS LONG
+
+    t = lineText
+    IF ExecLevel(ExecCounter) = 0 THEN DefFn_TakeLine t, 0, none, none, none, ignored
+    DefFn_IncludeLine$ = t
 END FUNCTION
 
 'Rewrites lineinput3buffer$ in place and fills defFnBodyText$ (see the top of this file).
@@ -567,8 +615,9 @@ SUB DefFn_RewriteBuffer
     defFnOnceScanned$ = ""
     mark = CHR$(2)
     crlf = CHR$(13) + CHR$(10)
-    DefFn_RewriteText lineinput3buffer$, defState, anyDefType
-    DefFn_ScanIncludes lineinput3buffer$, getfilepath$(sourcefile$), 0, defState, anyDefType
+    PreIf_ResetScan
+    DefFn_RewriteText lineinput3buffer$, sourcefile$, 0, defState, anyDefType
+    PreIf_ResetScan
     'What is compiled after a generated FUNCTION gets the DEFtype lines of the whole file
     'again; a file without any needs neither these nor the ones in front of the FUNCTIONs.
     IF anyDefType THEN defState = "DEFSNG A-Z" + crlf + defState ELSE defState = ""

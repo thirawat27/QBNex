@@ -1,7 +1,7 @@
 //! `Content-Length: n\r\n\r\n<body>` framing, the base protocol shared by the
 //! language server and the debug adapter.
 
-use std::io::{self, BufRead, Read};
+use std::io::{self, BufRead, Read, Write};
 
 /// Largest message body accepted (requests are small JSON objects, a whole
 /// source file at most).
@@ -56,9 +56,29 @@ pub fn read_frame(r: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(buf))
 }
 
+/// Writes one message.
+pub fn write_frame(w: &mut impl Write, body: &[u8]) -> io::Result<()> {
+    write!(w, "Content-Length: {}\r\n\r\n", body.len())?;
+    w.write_all(body)?;
+    w.flush()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_what_it_reads() {
+        let mut buf = Vec::new();
+        for body in ["{}", "\"ก\"", ""] {
+            write_frame(&mut buf, body.as_bytes()).unwrap();
+        }
+        let mut r = io::Cursor::new(buf);
+        for body in ["{}", "\"ก\"", ""] {
+            assert_eq!(read_frame(&mut r).unwrap().unwrap(), body.as_bytes());
+        }
+        assert_eq!(read_frame(&mut r).unwrap(), None);
+    }
 
     #[test]
     fn reads_a_message() {

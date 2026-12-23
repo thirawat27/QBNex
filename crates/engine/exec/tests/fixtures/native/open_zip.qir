@@ -1,0 +1,71 @@
+QIR 1
+meta console only
+meta extfn qb_ext_zip_create - i32 i64 i64
+meta extfn qb_ext_zip_add - i32 i32 i64 i64 i64 i64 i32
+global $__STRING_F str
+global $__STRING_N str
+global $__STRING_D str
+global $__LONG_H i32
+func main
+line 7
+const.str %0 x6F70656E2E7A6970
+store.str $__STRING_F %0
+line 7
+const.str %1 x6E6F74652E747874
+store.str $__STRING_N %1
+line 7
+const.str %2 x6C656674206F70656E
+store.str $__STRING_D %2
+line 8
+addr %3 $__STRING_F
+rt %4 _OFFSET.s %3
+cvt.i64.u64 %5 %4
+load.str %6 $__STRING_F
+rt %7 LEN %6
+cvt.i64.i32 %8 %7
+call %9 qb_ext_zip_create %5 %8
+store.i32 $__LONG_H %9
+line 9
+load.i32 %10 $__LONG_H
+cvt.i64.i32 %11 %10
+rt %12 STR$.i64 %11
+const.str %13 x20
+concat %14 %12 %13
+const.i32 %15 0
+rt PRINTS %15 %14
+load.i32 %16 $__LONG_H
+addr %17 $__STRING_N
+rt %18 _OFFSET.s %17
+cvt.i64.u64 %19 %18
+load.str %20 $__STRING_N
+rt %21 LEN %20
+cvt.i64.i32 %22 %21
+addr %23 $__STRING_D
+rt %24 _OFFSET.s %23
+cvt.i64.u64 %25 %24
+load.str %26 $__STRING_D
+rt %27 LEN %26
+cvt.i64.i32 %28 %27
+const.i32 %29 0
+call %30 qb_ext_zip_add %16 %19 %22 %25 %28 %29
+cvt.i64.i32 %31 %30
+rt %32 STR$.i64 %31
+const.str %33 x20
+concat %34 %32 %33
+const.i32 %35 0
+rt PRINTS %35 %34
+const.i32 %36 0
+rt PRINTNL %36
+line 10
+rt %37 COMMAND$
+const.str %38 x6572726F72
+eq.str %39 %37 %38
+jz %39 ~I1.1
+line 10
+const.i32 %40 5
+error %40
+line 10
+label ~I1.1
+label ~I1.E
+end
+endfunc

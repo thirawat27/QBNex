@@ -217,8 +217,14 @@ fn window(args: &Args) -> Result<Result<(), String>, String> {
 fn ask(question: &str) -> bool {
     qb_paint::out!("{question} {} ", qb_paint::c(qb_paint::NOTE, "[Y/n]"));
     let _ = io::stdout().flush();
+    answer(&mut io::stdin().lock())
+}
+
+/// The answer to `ask`: Enter is yes. Closed input (Ctrl+Z, Ctrl+D) is no answer at all,
+/// so no.
+fn answer(input: &mut impl BufRead) -> bool {
     let mut line = String::new();
-    if io::stdin().lock().read_line(&mut line).is_err() {
+    if input.read_line(&mut line).unwrap_or(0) == 0 {
         return false;
     }
     let t = line.trim();
@@ -259,15 +265,19 @@ fn install(args: &Args, interactive: bool) -> Result<(), String> {
     }
     let report = engine::install(&options, &bundle, &mut Quiet)?;
     qb_paint::outln!("{} {}.", qb_paint::c(qb_paint::GOOD, format!("QBNex v{VERSION} is installed in")), qb_paint::c(qb_paint::LINK, dir.display()));
-    if args.no_path {
-        qb_paint::outln!("PATH was not changed; run {} directly.", qb_paint::c(qb_paint::LABEL, dir.join(platform::compiler_name()).display()));
-    } else {
-        qb_paint::outln!("{}", platform::path_hint(dir));
-    }
+    qb_paint::outln!("{}", path_note(&options));
     for line in report.lines() {
         qb_paint::outln!("{line}");
     }
     Ok(())
+}
+
+/// How to run `qb` after this install.
+fn path_note(options: &Options) -> String {
+    if !options.add_path {
+        return format!("PATH was not changed; run {} directly.", qb_paint::c(qb_paint::LABEL, options.dir.join(platform::compiler_name()).display()));
+    }
+    platform::path_hint(&options.dir)
 }
 
 fn uninstall(args: &Args, interactive: bool) -> Result<(), String> {
@@ -287,6 +297,14 @@ mod tests {
 
     fn args(v: &[&str]) -> Result<Option<Args>, String> {
         parse(v.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn closed_input_is_no_answer() {
+        assert!(!answer(&mut &b""[..]));
+        for (text, yes) in [("\n", true), ("\r\n", true), ("Y\n", true), ("yes", true), ("n\n", false), ("what\n", false)] {
+            assert_eq!(answer(&mut text.as_bytes()), yes, "{text:?}");
+        }
     }
 
     #[test]
@@ -345,6 +363,7 @@ mod tests {
         let d = dir.display().to_string();
         let o = args(&["--yes", "--dir", &d]).unwrap().unwrap().options().unwrap();
         assert!(!o.add_path && !o.menu && o.desktop && !o.associate, "{o:?}");
+        assert!(path_note(&o).starts_with("PATH was not changed"), "{}", path_note(&o));
         let o = args(&["--yes", "--dir", &d, "--no-menu"]).unwrap().unwrap().options().unwrap();
         assert!(o.add_path && !o.menu && !o.desktop, "{o:?}");
         // an install whose setup did not note it gets the defaults, as before

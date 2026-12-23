@@ -476,10 +476,8 @@ impl<'m> Vm<'m, '_> {
                 Ins::CopyM { d, s, n } => tryc!(self.mem.copy(r!(d), r!(s), n)),
                 Ins::DimM { a, dims, n, mode } => {
                     let b = self.mem_dims(dims, n);
-                    self.mem.keep_freed = self.frames.len() > 1;
-                    let r = self.mem.dim(r!(a), mode, b);
-                    self.prune_retired();
-                    tryc!(r);
+                    let a = r!(a);
+                    tryc!(self.change_array(a, mode == DimMode::RedimPreserve, |m| m.dim(a, mode, b)));
                 }
                 Ins::AAddrM { d, a, i, n } => {
                     // subscripts on the stack (a heap Vec per element access was a hot allocation)
@@ -501,10 +499,8 @@ impl<'m> Vm<'m, '_> {
                     seti!(d, v as i32 as i64)
                 }
                 Ins::EraseM { a } => {
-                    self.mem.keep_freed = self.frames.len() > 1;
-                    let r = self.mem.erase(r!(a));
-                    self.prune_retired();
-                    tryc!(r);
+                    let a = r!(a);
+                    tryc!(self.change_array(a, false, |m| m.erase(a)));
                 }
                 Ins::Erase { a } => {
                     // an erased array has no dimensions (subscript out of range until
@@ -602,6 +598,10 @@ impl<'m> Vm<'m, '_> {
                             many.as_mut_slice()
                         }
                     };
+                    // a library function may write into a string: what it writes into a
+                    // literal must not become the literal of the rest of the run (the copies
+                    // stay until its result is read, which may point into them)
+                    let mut literals: Vec<Vec<u8>> = Vec::new();
                     for ((&r, &t), val) in xc.args.iter().zip(&xc.tys).zip(vals.iter_mut()) {
                         use crate::bytecode::XTy as T;
                         *val = match t {
@@ -610,7 +610,16 @@ impl<'m> Vm<'m, '_> {
                                 // byte), not the dangling pointer of an empty Vec
                                 static EMPTY: [u8; 1] = [0];
                                 let s = self.sget(r);
-                                let p = if s.is_empty() { EMPTY.as_ptr() } else { s.as_ptr() };
+                                let p = if s.is_empty() {
+                                    EMPTY.as_ptr()
+                                } else if r & K != 0 {
+                                    let copy = s.to_vec();
+                                    let p = copy.as_ptr();
+                                    literals.push(copy);
+                                    p
+                                } else {
+                                    s.as_ptr()
+                                };
                                 qb_ffi::Value::Ptr(p as usize)
                             }
                             T::F32 => qb_ffi::Value::F32(rf!(r) as f32),

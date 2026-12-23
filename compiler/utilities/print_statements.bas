@@ -1,7 +1,6 @@
 ' PRINT, WRITE and READ, to the screen and to files; GOSUB and ON ... GOTO (part of qbnex.bas)
 
     SUB xfileprint (a$, ca$, n)
-        u$ = str2$(uniquenumber)
         IF n = 2 THEN Give_Error "Expected # ... , ...": EXIT SUB
         a3$ = ""
         b = 0
@@ -19,7 +18,6 @@
         printgotfn:
         e$ = fixoperationorder$(a3$)
         IF Error_Happened THEN EXIT SUB
-        l$ = SCase$("Print") + sp + "#" + sp2 + tlayout$ + sp2 + ","
         e$ = evaluatetotyp(e$, 64&)
         IF Error_Happened THEN EXIT SUB
         i = i + 1
@@ -29,7 +27,6 @@
             IF getelement(a$, i) = "USING" THEN
                 'get format string
                 fpujump:
-                l$ = l$ + sp + SCase$("Using")
                 e$ = "": b = 0: puformat$ = ""
                 FOR i = i + 1 TO n
                     a2$ = getelement(ca$, i)
@@ -40,7 +37,6 @@
                         IF a2$ = ";" THEN
                             e$ = fixoperationorder$(e$)
                             IF Error_Happened THEN EXIT SUB
-                            l$ = l$ + sp + tlayout$ + sp2 + ";"
                             e$ = evaluate(e$, typ)
                             IF Error_Happened THEN EXIT SUB
                             IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
@@ -67,7 +63,6 @@
                             fprintulast:
                             e$ = fixoperationorder$(e$)
                             IF Error_Happened THEN EXIT SUB
-                            IF last THEN l$ = l$ + sp + tlayout$ ELSE l$ = l$ + sp + tlayout$ + sp2 + a2$
                             e$ = evaluate(e$, typ)
                             IF Error_Happened THEN EXIT SUB
                             IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
@@ -81,7 +76,6 @@
                     fprintunext:
                 NEXT
                 IF e$ <> "" THEN a2$ = "": last = 1: GOTO fprintulast
-                tlayout$ = l$
                 EXIT SUB
             END IF
         END IF
@@ -112,7 +106,6 @@
                         e$ = fixoperationorder$(e$)
                         IF Error_Happened THEN EXIT SUB
                         IF pnrtnum = 0 THEN
-                            IF last THEN l$ = l$ + sp + tlayout$ ELSE l$ = l$ + sp + tlayout$ + sp2 + a2$
                         END IF
                         e$ = evaluate(e$, typ)
                         IF Error_Happened THEN EXIT SUB
@@ -124,9 +117,7 @@
                         IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
                         IF Error_Happened THEN EXIT SUB
                     ELSE 'len(e$)=0
-                        IF a2$ = "," THEN l$ = l$ + sp + a2$
                         IF a2$ = ";" THEN
-                            IF RIGHT$(l$, 1) <> ";" THEN l$ = l$ + sp + a2$ 'concat ;; to ;
                         END IF
                     END IF 'len(e$)
 
@@ -141,12 +132,9 @@
         NEXT
         IF e$ <> "" THEN a2$ = "": last = 1: GOTO printfilelast
         printblankline:
-        tlayout$ = l$
     END SUB
 
     SUB xfilewrite (ca$, n)
-        l$ = SCase$("Write") + sp + "#"
-        u$ = str2$(uniquenumber)
         IF n = 2 THEN Give_Error "Expected # ...": EXIT SUB
         a3$ = ""
         b = 0
@@ -164,7 +152,6 @@
         writegotfn:
         e$ = fixoperationorder$(a3$)
         IF Error_Happened THEN EXIT SUB
-        l$ = l$ + sp2 + tlayout$ + sp2 + ","
         e$ = evaluatetotyp(e$, 64&)
         IF Error_Happened THEN EXIT SUB
         i = i + 1
@@ -187,8 +174,6 @@
                     e$ = fixoperationorder$(e$)
                     IF Error_Happened THEN EXIT SUB
                     IF reevaled = 0 THEN
-                        l$ = l$ + sp + tlayout$
-                        IF last = 0 THEN l$ = l$ + sp2 + ","
                     END IF
                     e$ = evaluate(e$, typ)
                     IF Error_Happened THEN EXIT SUB
@@ -217,55 +202,24 @@
         NEXT
         IF e$ <> "" THEN a2$ = ",": last = 1: GOTO writefilelast
         writeblankline:
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
     END SUB
 
     SUB xgosub (ca$)
         a2$ = getelement(ca$, 2)
         IF validlabel(a2$) = 0 THEN Give_Error "Invalid label": EXIT SUB
 
-        v = HashFind(a2$, HASHFLAG_LABEL, ignore, r)
-        x = 1
-        labchk200:
-        IF v THEN
-            s = Labels(r).Scope
-            IF s = subfuncn OR s = -1 THEN 'same scope?
-            IF s = -1 THEN Labels(r).Scope = subfuncn 'acquire scope
-            x = 0 'already defined
-            tlayout$ = RTRIM$(Labels(r).cn)
-        ELSE
-            IF v = 2 THEN v = HashFindCont(ignore, r): GOTO labchk200
-        END IF
-    END IF
-    IF x THEN
-        'does not exist
-        nLabels = nLabels + 1: IF nLabels > Labels_Ubound THEN Labels_Ubound = Labels_Ubound * 2: REDIM _PRESERVE Labels(1 TO Labels_Ubound) AS Label_Type
-        Labels(nLabels) = Empty_Label
-        HashAdd a2$, HASHFLAG_LABEL, nLabels
-        r = nLabels
-        Labels(r).State = 0
-        Labels(r).cn = a2$
-        Labels(r).Scope = subfuncn
-        Labels(r).Error_Line = linenumber
-    END IF 'x
+        LabelReference a2$, 0
 
-    l$ = SCase$("GoSub") + sp + tlayout$
-    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
     'note: This code fragment also used by ON ... GOTO/GOSUB
     'assume label is reachable (revise)
     IrGosub a2$
     'add return point jump
-    gosubid = gosubid + 1
 END SUB
 
 SUB xongotogosub (a$, ca$, n)
     IF n < 4 THEN Give_Error "Expected ON expression GOTO/GOSUB label,label,...": EXIT SUB
-    l$ = SCase$("On")
-    b = 0
     FOR i = 2 TO n
         e2$ = getelement$(a$, i)
-        IF e2$ = "(" THEN b = b + 1
-        IF e2$ = ")" THEN b = b - 1
         IF e2$ = "GOTO" OR e2$ = "GOSUB" THEN EXIT FOR
     NEXT
     IF i >= n OR i = 2 THEN Give_Error "Expected ON expression GOTO/GOSUB label,label,...": EXIT SUB
@@ -274,14 +228,12 @@ SUB xongotogosub (a$, ca$, n)
     g = 0: IF e2$ = "GOSUB" THEN g = 1
     e$ = fixoperationorder(e$)
     IF Error_Happened THEN EXIT SUB
-    l$ = l$ + sp + tlayout$
     IrFix = e$
     e$ = evaluate(e$, typ)
     IF Error_Happened THEN EXIT SUB
     IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
     IF Error_Happened THEN EXIT SUB
     IF (typ AND ISSTRING) THEN Give_Error "Expected numeric expression": EXIT SUB
-    l$ = l$ + sp + e2$
     u$ = str2$(uniquenumber)
     IrOnStart IrFix
     ln = 1
@@ -289,7 +241,6 @@ SUB xongotogosub (a$, ca$, n)
     FOR i = i + 1 TO n
         e$ = getelement$(ca$, i)
         IF e$ = "," THEN
-            l$ = l$ + sp2 + ","
             IF i = n THEN Give_Error "Trailing , invalid": EXIT SUB
             ln = ln + 1
             labelwaslast = 0
@@ -297,39 +248,14 @@ SUB xongotogosub (a$, ca$, n)
             IF labelwaslast THEN Give_Error "Expected ,": EXIT SUB
             IF validlabel(e$) = 0 THEN Give_Error "Invalid label!": EXIT SUB
 
-            v = HashFind(e$, HASHFLAG_LABEL, ignore, r)
-            x = 1
-            labchk507:
-            IF v THEN
-                s = Labels(r).Scope
-                IF s = subfuncn OR s = -1 THEN 'same scope?
-                IF s = -1 THEN Labels(r).Scope = subfuncn 'acquire scope
-                x = 0 'already defined
-                tlayout$ = RTRIM$(Labels(r).cn)
-            ELSE
-                IF v = 2 THEN v = HashFindCont(ignore, r): GOTO labchk507
-            END IF
-        END IF
-        IF x THEN
-            'does not exist
-            nLabels = nLabels + 1: IF nLabels > Labels_Ubound THEN Labels_Ubound = Labels_Ubound * 2: REDIM _PRESERVE Labels(1 TO Labels_Ubound) AS Label_Type
-            Labels(nLabels) = Empty_Label
-            HashAdd e$, HASHFLAG_LABEL, nLabels
-            r = nLabels
-            Labels(r).State = 0
-            Labels(r).cn = e$
-            Labels(r).Scope = subfuncn
-            Labels(r).Error_Line = linenumber
-        END IF 'x
+            LabelReference e$, 0
 
-        l$ = l$ + sp + tlayout$
         IF g THEN 'gosub
         lb$ = e$
         IrOnItem 1, ln, lb$, u$
         'note: This code fragment also used by ON ... GOTO/GOSUB
         'assume label is reachable (revise)
         'add return point jump
-        gosubid = gosubid + 1
     ELSE 'goto
         IrOnItem 0, ln, e$, u$
     END IF
@@ -337,14 +263,11 @@ SUB xongotogosub (a$, ca$, n)
 END IF
 NEXT
 IrOnEnd u$
-layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 END SUB
 
 SUB xprint (a$, ca$, n)
-    u$ = str2$(uniquenumber)
 
-    l$ = SCase$("Print")
-    IF ASC(a$) = 76 THEN lp = 1: l$ = SCase$("LPrint"): DEPENDENCY(DEPENDENCY_PRINTER) = 1 '"L"
+    IF ASC(a$) = 76 THEN lp = 1 '"L"
 
     'PRINT USING?
     IF n >= 2 THEN
@@ -352,7 +275,6 @@ SUB xprint (a$, ca$, n)
             'get format string
             i = 3
             pujump:
-            l$ = l$ + sp + SCase$("Using")
             e$ = "": b = 0: puformat$ = ""
             FOR i = i TO n
                 a2$ = getelement(ca$, i)
@@ -364,7 +286,6 @@ SUB xprint (a$, ca$, n)
                         e$ = fixoperationorder$(e$)
                         IF Error_Happened THEN EXIT SUB
                         IrFix2 = e$
-                        l$ = l$ + sp + tlayout$ + sp2 + ";"
                         e$ = evaluate(e$, typ)
                         IF Error_Happened THEN EXIT SUB
                         IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
@@ -394,7 +315,6 @@ SUB xprint (a$, ca$, n)
                         e$ = fixoperationorder$(e$)
                         IF Error_Happened THEN EXIT SUB
                         IrUsingItem e$
-                        IF last THEN l$ = l$ + sp + tlayout$ ELSE l$ = l$ + sp + tlayout$ + sp2 + a2$
                         e$ = evaluate(e$, typ)
                         IF Error_Happened THEN EXIT SUB
                         IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
@@ -410,7 +330,6 @@ SUB xprint (a$, ca$, n)
             IF e$ <> "" THEN a2$ = "": last = 1: GOTO printulast
             IrE "rt USINGEND"
             IF a2$ <> "," AND a2$ <> ";" THEN IrRtCh "PRINTNL", str2$(-lp)
-            tlayout$ = l$
             EXIT SUB
         END IF
     END IF
@@ -439,7 +358,6 @@ SUB xprint (a$, ca$, n)
                     IF Error_Happened THEN EXIT SUB
                     IrFix = e$
                     IF pnrtnum = 0 THEN
-                        IF last THEN l$ = l$ + sp + tlayout$ ELSE l$ = l$ + sp + tlayout$ + sp2 + a2$
                     END IF
                     e$ = evaluate(e$, typ)
                     IF Error_Happened THEN EXIT SUB
@@ -453,9 +371,7 @@ SUB xprint (a$, ca$, n)
                     IF Error_Happened THEN EXIT SUB
                     IrPrintStr str2$(-lp), IrFix
                 ELSE
-                    IF a2$ = "," THEN l$ = l$ + sp + a2$
                     IF a2$ = ";" THEN
-                        IF RIGHT$(l$, 1) <> ";" THEN l$ = l$ + sp + a2$ 'concat ;; to ;
                     END IF
                 END IF 'len(e$)
                 IF a2$ = "," THEN IrRtCh "PRINTZONE", str2$(-lp)
@@ -477,12 +393,10 @@ SUB xprint (a$, ca$, n)
     NEXT
     IF LEN(e$) THEN a2$ = "": last = 1: GOTO printlast
     IF n = 1 THEN IrRtCh "PRINTNL", str2$(-lp)
-    tlayout$ = l$
 END SUB
 
 
 SUB xread (ca$, n)
-    l$ = SCase$("Read")
     IF n = 1 THEN Give_Error "Expected variable": EXIT SUB
     i = 2
     IF i > n THEN Give_Error "Expected , ...": EXIT SUB
@@ -500,7 +414,6 @@ SUB xread (ca$, n)
             e$ = fixoperationorder$(a3$)
             IF Error_Happened THEN EXIT SUB
             IrFix = e$
-            l$ = l$ + sp + tlayout$: IF i <> n THEN l$ = l$ + sp2 + ","
             e$ = evaluate(e$, t)
             IF Error_Happened THEN EXIT SUB
             IF (t AND ISREFERENCE) = 0 THEN Give_Error "Expected variable": EXIT SUB
@@ -519,12 +432,9 @@ SUB xread (ca$, n)
         END IF
         IF a3$ = "" THEN a3$ = a2$ ELSE a3$ = a3$ + sp + a2$
     NEXT
-    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 END SUB
 
 SUB xwrite (ca$, n)
-    l$ = SCase$("Write")
-    u$ = str2$(uniquenumber)
     IF n = 1 THEN
         GOTO writeblankline2
     END IF
@@ -544,8 +454,6 @@ SUB xwrite (ca$, n)
                 e$ = fixoperationorder$(e$)
                 IF Error_Happened THEN EXIT SUB
                 IF reevaled = 0 THEN
-                    l$ = l$ + sp + tlayout$
-                    IF last = 0 THEN l$ = l$ + sp2 + ","
                 END IF
                 e$ = evaluate(e$, typ)
                 IF Error_Happened THEN EXIT SUB
@@ -574,7 +482,6 @@ SUB xwrite (ca$, n)
     NEXT
     IF e$ <> "" THEN a2$ = ",": last = 1: GOTO writelast
     writeblankline2:
-    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 END SUB
 
 

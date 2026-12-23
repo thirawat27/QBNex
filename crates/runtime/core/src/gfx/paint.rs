@@ -179,13 +179,13 @@ impl Pattern {
 
 /// `PAINT [STEP](x, y), tile$[, border]`; passed as for [`paint_color`]
 /// (2 is required). A border of 0 counts as "not given": the fill then
-/// spreads over pixels equal to the start pixel. The surface is always
-/// accessed as bytes, as in legacy.
+/// spreads over pixels equal to the start pixel. A tile holds attributes:
+/// a 32-bit page is error 5.
 ///
 /// # Safety
 /// `im` must be a valid surface whose VIEW lies inside it.
 pub unsafe fn paint_tile(im: &mut ImgStruct, x: f32, y: f32, tile: &[u8], mut bordercol: u32, passed: i32) -> i32 {
-    if passed & 2 == 0 || tile.is_empty() {
+    if passed & 2 == 0 || tile.is_empty() || im.bytes_per_pixel != 1 {
         return code::ILLEGAL_FUNCTION_CALL;
     }
     let pat = Pattern::for_mode(im.compatible_mode);
@@ -333,6 +333,16 @@ mod tests {
         let mut t = boxed(13);
         assert_eq!(unsafe { paint_tile(&mut t.img, 5.0, 5.0, &[], 15, 2) }, 5);
         assert_eq!(unsafe { paint_tile(&mut t.img, 5.0, 5.0, &[1], 15, 0) }, 5);
+    }
+
+    /// A tile holds attributes, one byte a pixel: a 32-bit page has none (the bytes
+    /// were written into the first quarter of its rows).
+    #[test]
+    fn tile_on_a_32bit_page_is_an_error() {
+        let mut t = boxed(32);
+        let before = t.pixels.clone();
+        assert_eq!(unsafe { paint_tile(&mut t.img, 5.0, 5.0, &[7, 9], 15, 2 | 4) }, 5);
+        assert_eq!(t.pixels, before);
     }
 
     #[test]

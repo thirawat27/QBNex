@@ -1,0 +1,1 @@
+HEX$ of a 64-bit expression that is not a variable gives FFFFFFFFFFFFFFFF for -1; QB64 gave an empty string.

@@ -404,7 +404,14 @@ function Invoke-Release {
         Write-Host "  git push --atomic origin main $($tagNames -join ' ')"
         return 0
     }
-    Invoke-GitConsole (@('push', '--atomic', 'origin', 'main') + $tagNames)
+    try {
+        Invoke-GitConsole (@('push', '--atomic', 'origin', 'main') + $tagNames)
+    } catch {
+        # the tags exist now, so running this script again would stop at them
+        Write-Host "`nNot pushed. The commit and the tags are kept in this clone. To publish them:" -ForegroundColor Yellow
+        Write-Host "  git push --atomic origin main $($tagNames -join ' ')"
+        throw
+    }
     Write-Host "`nPushed. The release workflows run at $(Get-ActionsUrl)" -ForegroundColor Green
     0
 }

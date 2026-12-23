@@ -2,7 +2,8 @@
 ' QBNex Standard Library - core ('$IMPORT:'core')
 '===============================================================================
 ' LastError is the message of the last library call that failed, for every
-' module ("" after a call that worked). Every other module imports this one.
+' module ("" after a call that can fail and worked; calls that cannot fail leave
+' it as it is). Every other module imports this one.
 '
 ' Names in every module: the compiler reads the parameters and local variables
 ' of a library SUB or FUNCTION as QBNexLib_<name> (StdLib_HideLocals$ in

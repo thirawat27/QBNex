@@ -21,11 +21,18 @@ pub enum BlockKind {
     DefFn,
     DeclareLibrary,
     Class,
+    /// `METHOD` of a CLASS (its `SUB`s and `FUNCTION`s keep their own kind).
+    Method,
+    Constructor,
     Enum,
     Try,
 }
 
 impl BlockKind {
+    /// SUB, FUNCTION, METHOD or CONSTRUCTOR: what a CLASS has as members.
+    pub fn is_procedure(self) -> bool {
+        matches!(self, BlockKind::Sub | BlockKind::Function | BlockKind::Method | BlockKind::Constructor)
+    }
     /// Opening keyword(s), for messages.
     pub fn opener(self) -> &'static str {
         match self {
@@ -40,6 +47,8 @@ impl BlockKind {
             BlockKind::DefFn => "DEF FN",
             BlockKind::DeclareLibrary => "DECLARE LIBRARY",
             BlockKind::Class => "CLASS",
+            BlockKind::Method => "METHOD",
+            BlockKind::Constructor => "CONSTRUCTOR",
             BlockKind::Enum => "ENUM",
             BlockKind::Try => "TRY",
         }
@@ -58,6 +67,8 @@ impl BlockKind {
             BlockKind::DefFn => "END DEF",
             BlockKind::DeclareLibrary => "END DECLARE",
             BlockKind::Class => "END CLASS",
+            BlockKind::Method => "END METHOD",
+            BlockKind::Constructor => "END CONSTRUCTOR",
             BlockKind::Enum => "END ENUM",
             BlockKind::Try => "END TRY",
         }
@@ -80,7 +91,9 @@ pub enum NodeKind {
     Root,
     /// Header statement, then alternating bodies and middle statements, then
     /// the closing statement (missing when the block is unclosed or closed
-    /// by a shared `NEXT`).
+    /// by a shared `NEXT`). The branches of a `$IF` can hold the header or the
+    /// end of one block several times: each branch then has a block of its own,
+    /// without what the others have.
     Block(BlockKind),
     /// Contents of a block between two of its statements.
     Body,
@@ -151,10 +164,10 @@ impl Node {
         })
     }
 
-    /// The header statement of a block.
+    /// The header statement of a block; none when another branch of a `$IF` has it.
     pub fn header(&self) -> Option<&Node> {
         match self.kind {
-            NodeKind::Block(_) => self.child_nodes().next(),
+            NodeKind::Block(_) => self.child_nodes().next().filter(|n| matches!(n.kind, NodeKind::Statement(Role::Open(_)))),
             _ => None,
         }
     }
@@ -212,7 +225,7 @@ impl Parse {
 
 /// Parses source text. Never panics; problems become diagnostics.
 pub fn parse(text: &str) -> Parse {
-    let tokens = lex(text);
+    let mut tokens = lex(text);
     let mut diagnostics = Vec::new();
     for t in &tokens {
         match t.kind {
@@ -230,7 +243,10 @@ pub fn parse(text: &str) -> Parse {
         }
     }
     let items = split_statements(text, &tokens);
-    let root = Builder { text, tokens: &tokens, diagnostics: &mut diagnostics, stack: Vec::new(), root: Node::new(NodeKind::Root) }.build(items);
+    let (root, retag) = Builder { text, tokens: &tokens, diagnostics: &mut diagnostics, stack: Vec::new(), root: Node::new(NodeKind::Root), conditionals: Vec::new(), retag: Vec::new() }.build(items);
+    for (i, kind) in retag {
+        tokens[i as usize].kind = kind;
+    }
     diagnostics.sort_by_key(|d| d.range.start);
     Parse { text: text.to_owned(), tokens, root, diagnostics }
 }
@@ -334,12 +350,54 @@ fn split_statements(text: &str, tokens: &[Token]) -> Vec<Item> {
     items
 }
 
-fn classify(text: &str, tokens: &[Token], stmt: &[u32]) -> Role {
+/// Whether a word the lexer takes for a keyword is a name here: the words of the
+/// extensions and of a few clauses are not reserved, and mean something in one place
+/// only. `words`: the statement (upper case), `n`: which of them, `role`: what the
+/// statement does, `library`: whether it is directly in a DECLARE LIBRARY.
+fn is_name(words: &[String], n: usize, role: Role, library: bool) -> bool {
+    let at = |i: usize| words.get(i).map_or("", String::as_str);
+    let first = at(0);
+    !match at(n) {
+        // the word of the block the statement opens, divides or closes
+        "TRY" | "CATCH" | "FINALLY" | "ENUM" => match role {
+            Role::Open(BlockKind::Try | BlockKind::Enum) | Role::Middle(BlockKind::Try) => n == 0,
+            Role::Close(BlockKind::Try | BlockKind::Enum, _) => n == 1,
+            _ => false,
+        },
+        "EACH" => n == 1 && first == "FOR" && at(2) != "=",
+        "IN" => n > 2 && first == "FOR" && at(1) == "EACH" && at(2) != "=",
+        // (`CLASS name EXTENDS base IMPLEMENTS a, b`: the names are at the odd places)
+        "EXTENDS" | "IMPLEMENTS" => first == "CLASS" && n.is_multiple_of(2),
+        // before a parameter
+        "OPTIONAL" => {
+            (first == "DECLARE" || matches!(role, Role::Open(kind) if kind.is_procedure())) && ["(", ","].contains(&at(n - 1)) && !["AS", ",", ")", "("].contains(&at(n + 1))
+        }
+        "LIBRARY" | "DYNAMIC" | "CUSTOMTYPE" => first == "DECLARE",
+        "ALIAS" => first == "DECLARE" || library,
+        "EXPLICIT" => n == 1 && first == "OPTION",
+        "PRESERVE" => n == 1 && first == "REDIM",
+        _ => true,
+    }
+}
+
+/// What a statement does to the blocks. `within`: the block it is directly in;
+/// `in_class`: whether it is somewhere in a CLASS.
+fn classify(text: &str, tokens: &[Token], stmt: &[u32], within: Option<BlockKind>, in_class: bool) -> Role {
     let sig: Vec<&Token> = stmt.iter().map(|&i| &tokens[i as usize]).filter(|t| !t.kind.is_trivia()).collect();
     let Some(first) = sig.first() else { return Role::Plain };
+    if first.kind == TokenKind::Ident && within == Some(BlockKind::Class) {
+        let word = first.text(text);
+        if word.eq_ignore_ascii_case("METHOD") && sig.len() > 1 {
+            return Role::Open(BlockKind::Method);
+        }
+        if word.eq_ignore_ascii_case("CONSTRUCTOR") {
+            return Role::Open(BlockKind::Constructor);
+        }
+    }
     if first.kind != TokenKind::Keyword {
         return Role::Plain;
     }
+    let has = |s: &str| sig.iter().any(|t| t.text(text) == s);
     let kw = |n: usize| -> String {
         sig.get(n).filter(|t| t.kind == TokenKind::Keyword).map(|t| upper(text, t)).unwrap_or_default()
     };
@@ -350,6 +408,15 @@ fn classify(text: &str, tokens: &[Token], stmt: &[u32]) -> Role {
         "ELSEIF" | "ELSE" => Role::Middle(BlockKind::If),
         "ENDIF" => Role::Close(BlockKind::If, 1),
         "END" => {
+            // `END method` elsewhere ends the program with that exit code
+            if in_class && let Some(t) = sig.get(1).filter(|t| t.kind == TokenKind::Ident) {
+                if t.text(text).eq_ignore_ascii_case("METHOD") {
+                    return Role::Close(BlockKind::Method, 1);
+                }
+                if t.text(text).eq_ignore_ascii_case("CONSTRUCTOR") {
+                    return Role::Close(BlockKind::Constructor, 1);
+                }
+            }
             let k = match kw(1).as_str() {
                 "IF" => BlockKind::If,
                 "SELECT" => BlockKind::Select,
@@ -387,7 +454,10 @@ fn classify(text: &str, tokens: &[Token], stmt: &[u32]) -> Role {
         "CASE" => Role::Middle(BlockKind::Select),
         "SUB" => Role::Open(BlockKind::Sub),
         "FUNCTION" => Role::Open(BlockKind::Function),
-        "TYPE" if sig.get(1).is_some_and(|t| t.kind == TokenKind::Ident) => Role::Open(BlockKind::Type),
+        // (names of commands that are not reserved too: `TYPE point`, `TYPE key`)
+        "TYPE" if sig.get(1).is_some_and(|t| t.kind == TokenKind::Ident || (sig.len() == 2 && t.kind == TokenKind::Keyword)) => {
+            Role::Open(BlockKind::Type)
+        }
         "DEF" => {
             let fn_name = sig.get(1).is_some_and(|t| {
                 t.kind == TokenKind::Ident && t.text(text).get(..2).is_some_and(|p| p.eq_ignore_ascii_case("FN"))
@@ -407,10 +477,34 @@ fn classify(text: &str, tokens: &[Token], stmt: &[u32]) -> Role {
             Role::Open(BlockKind::DeclareLibrary)
         }
         "CLASS" => Role::Open(BlockKind::Class),
-        "ENUM" => Role::Open(BlockKind::Enum),
-        "TRY" => Role::Open(BlockKind::Try),
-        "CATCH" | "FINALLY" => Role::Middle(BlockKind::Try),
+        // the lines of these three blocks are names, of members or fields
+        "ENUM" | "TRY" | "CATCH" | "FINALLY" if within == Some(BlockKind::Enum) => Role::Plain,
+        "ENUM" if !has("=") && !has("(") => Role::Open(BlockKind::Enum),
+        "TRY" | "CATCH" | "FINALLY" if matches!(within, Some(BlockKind::Type | BlockKind::Class)) => Role::Plain,
+        "TRY" if sig.len() == 1 => Role::Open(BlockKind::Try),
+        "CATCH" if !has("=") && sig.get(1).is_none_or(|t| t.kind.is_wordlike()) => Role::Middle(BlockKind::Try),
+        "FINALLY" if sig.len() == 1 => Role::Middle(BlockKind::Try),
         _ => Role::Plain,
+    }
+}
+
+/// What a metacommand is to conditional compilation.
+enum Conditional {
+    If,
+    /// `$ELSE`, `$ELSEIF`
+    Else,
+    End,
+}
+
+fn conditional(metacommand: &str) -> Option<Conditional> {
+    let up = metacommand.to_ascii_uppercase();
+    let mut words = up.split_ascii_whitespace();
+    match words.next()? {
+        "$IF" => Some(Conditional::If),
+        "$ELSE" | "$ELSEIF" => Some(Conditional::Else),
+        "$ENDIF" => Some(Conditional::End),
+        "$END" if words.next() == Some("IF") => Some(Conditional::End),
+        _ => None,
     }
 }
 
@@ -421,12 +515,28 @@ struct Frame {
     header_range: std::ops::Range<usize>,
 }
 
+/// The blocks open at some point, outermost first: (kind, range of the header).
+type Open = Vec<(BlockKind, std::ops::Range<usize>)>;
+
+/// An open `$IF`. Only one of its branches is compiled, so each starts from the
+/// blocks that were open at the `$IF`.
+struct Alternatives {
+    start: Open,
+    /// the blocks at the end of the first branch that opened or closed some
+    end: Option<Open>,
+}
+
 struct Builder<'a> {
     text: &'a str,
     tokens: &'a [Token],
     diagnostics: &'a mut Vec<Diagnostic>,
     stack: Vec<Frame>,
     root: Node,
+    /// the `$IF`s around; none for one nested deeper than [`MAX_BLOCK_DEPTH`]
+    conditionals: Vec<Option<Alternatives>>,
+    /// tokens that are something else here than the lexer says: words that are names
+    /// ([`is_name`]), and METHOD and CONSTRUCTOR where they are keywords
+    retag: Vec<(u32, TokenKind)>,
 }
 
 impl Builder<'_> {
@@ -473,9 +583,10 @@ impl Builder<'_> {
         true
     }
 
-    fn build(mut self, items: Vec<Item>) -> Node {
+    fn build(mut self, items: Vec<Item>) -> (Node, Vec<(u32, TokenKind)>) {
         for item in items {
             match item {
+                Item::Token(t) if self.tokens[t as usize].kind == TokenKind::Metacommand => self.metacommand(t),
                 Item::Token(t) => self.container().children.push(Element::Token(t)),
                 Item::Stmt(stmt) => self.statement(stmt),
             }
@@ -483,11 +594,88 @@ impl Builder<'_> {
         while !self.stack.is_empty() {
             self.pop_unclosed();
         }
-        self.root
+        (self.root, self.retag)
+    }
+
+    fn open_blocks(&self) -> Open {
+        self.stack.iter().map(|f| (f.kind, f.header_range.clone())).collect()
+    }
+
+    /// Makes `open` the open blocks: ends those a branch opened, and gives those it
+    /// closed another block node, without a header.
+    fn restore(&mut self, open: &Open) {
+        let same = self.stack.iter().zip(open).take_while(|(f, (kind, header))| f.kind == *kind && f.header_range == *header).count();
+        while self.stack.len() > same {
+            self.pop(None);
+        }
+        for (kind, header) in &open[same..] {
+            self.stack.push(Frame { kind: *kind, block: Node::new(NodeKind::Block(*kind)), body: Node::new(NodeKind::Body), header_range: header.clone() });
+        }
+    }
+
+    fn metacommand(&mut self, t: u32) {
+        match conditional(self.tokens[t as usize].text(self.text)) {
+            Some(Conditional::If) => {
+                let tracked = self.conditionals.len() < MAX_BLOCK_DEPTH;
+                self.conditionals.push(tracked.then(|| Alternatives { start: self.open_blocks(), end: None }));
+            }
+            Some(Conditional::Else) => {
+                if let Some(Some(mut c)) = self.conditionals.pop() {
+                    let end = self.open_blocks();
+                    if c.end.is_none() && end != c.start {
+                        c.end = Some(end);
+                    }
+                    self.restore(&c.start);
+                    self.conditionals.push(Some(c));
+                }
+            }
+            Some(Conditional::End) => {
+                if let Some(Some(c)) = self.conditionals.pop() {
+                    // a last branch that changes nothing leaves what another one opened or closed
+                    if let Some(end) = c.end.filter(|_| self.open_blocks() == c.start) {
+                        self.restore(&end);
+                    }
+                    // right after the header a branch holds, the line belongs beside it
+                    if self.stack.len() > c.start.len()
+                        && let Some(f) = self.stack.last_mut().filter(|f| f.body.child_nodes().next().is_none())
+                    {
+                        let body = std::mem::replace(&mut f.body, Node::new(NodeKind::Body));
+                        f.block.children.push(Element::Node(body));
+                        f.block.children.push(Element::Token(t));
+                        return;
+                    }
+                }
+            }
+            None => {}
+        }
+        self.container().children.push(Element::Token(t));
     }
 
     fn statement(&mut self, stmt: Vec<u32>) {
-        let mut role = classify(self.text, self.tokens, &stmt);
+        let (text, tokens) = (self.text, self.tokens);
+        let in_class = self.stack.iter().any(|f| f.kind == BlockKind::Class);
+        let mut role = classify(text, tokens, &stmt, self.stack.last().map(|f| f.kind), in_class);
+        let sig: Vec<u32> = stmt.iter().copied().filter(|&i| !tokens[i as usize].kind.is_trivia()).collect();
+        let words: Vec<String> = sig.iter().map(|&i| upper(text, &tokens[i as usize])).collect();
+        match role {
+            Role::Open(BlockKind::Method | BlockKind::Constructor) => self.retag.push((sig[0], TokenKind::Keyword)),
+            Role::Close(BlockKind::Method | BlockKind::Constructor, _) => self.retag.push((sig[1], TokenKind::Keyword)),
+            _ => {}
+        }
+        let library = self.stack.last().is_some_and(|f| f.kind == BlockKind::DeclareLibrary);
+        for (n, &i) in sig.iter().enumerate() {
+            if tokens[i as usize].kind == TokenKind::Keyword && is_name(&words, n, role, library) {
+                self.retag.push((i, TokenKind::Ident));
+            }
+        }
+        // any of the four ends the member of a CLASS that is open
+        if let Role::Close(kind, n) = role
+            && kind.is_procedure()
+            && in_class
+            && let Some(member) = self.stack.iter().rev().map(|f| f.kind).take_while(|k| *k != BlockKind::Class).find(|k| k.is_procedure())
+        {
+            role = Role::Close(member, n);
+        }
         // Inside DECLARE LIBRARY, SUB/FUNCTION lines are declarations, not blocks.
         if matches!(role, Role::Open(BlockKind::Sub | BlockKind::Function))
             && self.stack.last().is_some_and(|f| f.kind == BlockKind::DeclareLibrary)
@@ -499,9 +687,7 @@ impl Builder<'_> {
         match role {
             Role::Plain => self.container().children.push(Element::Node(node(role))),
             Role::Open(kind) => {
-                if matches!(kind, BlockKind::Sub | BlockKind::Function)
-                    && self.stack.iter().any(|f| matches!(f.kind, BlockKind::Sub | BlockKind::Function))
-                {
+                if kind.is_procedure() && self.stack.iter().any(|f| f.kind.is_procedure()) {
                     self.error(range.clone(), format!("{} inside another SUB or FUNCTION", kind.opener()));
                 }
                 // The tree is walked recursively and indented by depth: unbounded nesting
@@ -607,6 +793,110 @@ mod tests {
         // ELSE with a single-line IF, and ELSE IF inside a single-line IF, open nothing
         let p = parse("IF x = 1 THEN\nPRINT 1\nELSE IF x = 2 THEN PRINT 2\nEND IF\nIF a THEN b = 1 ELSE IF c THEN b = 2\n");
         assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    }
+
+    fn messages(src: &str) -> Vec<String> {
+        let p = parse(src);
+        assert_eq!(p.to_text(), src);
+        assert_eq!(p.root.token_indices(), (0..p.tokens.len() as u32).collect::<Vec<_>>());
+        p.diagnostics.into_iter().map(|d| d.message).collect()
+    }
+
+    fn depths(src: &str) -> Vec<usize> {
+        roles(src).into_iter().map(|r| r.1).collect()
+    }
+
+    #[test]
+    fn class_members_are_blocks() {
+        // (END SUB closes a METHOD too, as in compiler/utilities/classes.bas)
+        let src = "CLASS Counter\nn AS LONG\nCONSTRUCTOR (start AS LONG)\nME.n = start\nEND CONSTRUCTOR\nMETHOD Inc (by AS LONG)\nIF by THEN\nME.n = ME.n + by\nEND IF\nEND METHOD\nMETHOD Get& ()\nGet& = ME.n\nEND SUB\nFUNCTION Two&\nTwo& = 2\nEND METHOD\nCONSTRUCTOR\nEND SUB\nEND CLASS\nPRINT 1\n";
+        assert_eq!(messages(src), Vec::<String>::new());
+        assert_eq!(depths(src), vec![0, 1, 1, 2, 1, 1, 2, 3, 2, 1, 1, 2, 1, 1, 2, 1, 1, 1, 0, 0]);
+        assert_eq!(messages("CLASS c\nCONSTRUCTOR(n AS LONG)\nEND CONSTRUCTOR\nEND CLASS\n"), Vec::<String>::new());
+        assert_eq!(messages("CLASS c\nMETHOD m\nEND CLASS\n"), vec!["METHOD without END METHOD"]);
+        assert_eq!(messages("CLASS c\nEND METHOD\nEND CLASS\n"), vec!["END METHOD without METHOD"]);
+        // elsewhere both are names like any other
+        assert_eq!(messages("method = 1: constructor = 2\nPRINT method\nSUB method\nEND SUB\nmethod\nEND method\n"), Vec::<String>::new());
+    }
+
+    /// `try`, `catch`, `finally` and `enum` are names unless they stand where the
+    /// compiler takes them for the block (compiler/utilities/syntax_ext.bas).
+    #[test]
+    fn block_words_that_are_names() {
+        for src in [
+            "try = 1\nPRINT try\n",
+            "enum = 1: enum(2) = 3\n",
+            "catch = 1: finally = 2\n",
+            "TRY\ncatch = 1\nfinally = 2\nCATCH\nEND TRY\n",
+            "TYPE t\ncatch AS LONG\ntry AS LONG\nEND TYPE\n",
+            "TYPE point\nx AS LONG\nEND TYPE\nTYPE Key ' a command\ntype AS LONG\nEND TYPE\n",
+            "ENUM words\nTry\nCatch, Finally = 5\nEND ENUM\n",
+            "DIM try AS LONG, enum AS LONG\nIF try THEN enum = try - 1\n",
+        ] {
+            assert_eq!(messages(src), Vec::<String>::new(), "{src:?}");
+        }
+        let src = "TRY\nx = 1\nCATCH err1\nx = 2\nFINALLY ' always\nx = 3\nEND TRY\nENUM Col\nRed, Green = 5\nEND ENUM\nENUM\nBlue\nEND ENUM\n";
+        assert_eq!(messages(src), Vec::<String>::new());
+        assert_eq!(depths(src), vec![0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0]);
+        // as names they are identifiers, so the tools find and spell them as such
+        let p = parse("Try = Enum + 1\nTRY\nEND TRY\n");
+        let words: Vec<(TokenKind, &str)> = p.tokens.iter().filter(|t| t.kind.is_wordlike()).map(|t| (t.kind, t.text(&p.text))).collect();
+        assert_eq!(words[..2], [(TokenKind::Ident, "Try"), (TokenKind::Ident, "Enum")]);
+        assert_eq!(words[3..], [(TokenKind::Keyword, "TRY"), (TokenKind::Keyword, "END"), (TokenKind::Keyword, "TRY")]);
+        assert_eq!(messages("TRY\nEND SUB\n"), vec!["TRY without END TRY", "END SUB without SUB"]);
+    }
+
+    /// The words of clauses that are not reserved, each with those that are keywords in it.
+    #[test]
+    fn clause_words_that_are_names() {
+        for (src, keywords) in [
+            ("in = each + (optional + 1)", vec![]),
+            ("FOR EACH in IN each\nNEXT", vec!["EACH", "IN"]),
+            ("FOR each = 1 TO in\nNEXT", vec![]),
+            ("CLASS extends EXTENDS implements IMPLEMENTS x\nEND CLASS", vec!["EXTENDS", "IMPLEMENTS"]),
+            ("SUB s (OPTIONAL a AS LONG, optional AS LONG, OPTIONAL optional)\nEND SUB", vec!["OPTIONAL", "OPTIONAL"]),
+            ("DIM library, dynamic AS LONG, alias, explicit, preserve, customtype", vec![]),
+            ("DECLARE DYNAMIC LIBRARY \"x\"\nSUB a ALIAS \"b\" (BYVAL in)\nEND DECLARE", vec!["DYNAMIC", "LIBRARY", "ALIAS"]),
+            ("OPTION EXPLICIT: REDIM PRESERVE preserve(3)", vec!["EXPLICIT", "PRESERVE"]),
+        ] {
+            let p = parse(src);
+            assert!(p.diagnostics.is_empty(), "{src}: {:?}", p.diagnostics);
+            let clause = ["EACH", "IN", "EXTENDS", "IMPLEMENTS", "OPTIONAL", "LIBRARY", "DYNAMIC", "CUSTOMTYPE", "ALIAS", "EXPLICIT", "PRESERVE"];
+            let words: Vec<String> = p.tokens.iter().filter(|t| t.kind == TokenKind::Keyword).map(|t| t.text(src).to_ascii_uppercase()).filter(|w| clause.contains(&w.as_str())).collect();
+            assert_eq!(words, keywords, "{src}");
+        }
+    }
+
+    /// Only one branch of `$IF` is compiled: each starts from the blocks open at it.
+    #[test]
+    fn conditional_branches_hold_alternatives() {
+        // two headers of one block
+        let src = "$IF WIN THEN\nFUNCTION f& (a AS LONG)\n$ELSE\nFUNCTION f& (a AS _OFFSET)\n$END IF\nIF a THEN\nf& = 1\nEND IF\nEND FUNCTION\nPRINT 1\n";
+        assert_eq!(messages(src), Vec::<String>::new());
+        assert_eq!(depths(src), vec![0, 0, 1, 2, 1, 0, 0]);
+        // three, with $ELSEIF, spelled freely
+        let src = "$if WIN then\nIF a THEN\n$ELSEIF LINUX THEN\nIF b THEN\n$else\nIF c THEN\n$endif\nPRINT 1\nEND IF\n";
+        assert_eq!(messages(src), Vec::<String>::new());
+        assert_eq!(depths(src), vec![0, 0, 0, 1, 0]);
+        // two ends of one block
+        let src = "FOR i = 1 TO 3\n$IF WIN THEN\nPRINT 1\nNEXT\n$ELSE\nPRINT 2\nNEXT i\n$END IF\nPRINT 3\n";
+        assert_eq!(messages(src), Vec::<String>::new());
+        assert_eq!(depths(src), vec![0, 1, 0, 1, 0, 0]);
+        // a block only one platform has, closed under the same condition
+        for (a, b) in [("IF a THEN", ""), ("", "IF a THEN")] {
+            let (c, d) = if a.is_empty() { ("", "END IF") } else { ("END IF", "") };
+            let src = format!("$IF WIN THEN\n{a}\n$ELSE\n{b}\n$END IF\nPRINT 1\n$IF WIN THEN\n{c}\n$ELSE\n{d}\n$END IF\nPRINT 2\n");
+            assert_eq!(messages(&src), Vec::<String>::new(), "{src}");
+        }
+        let src = "$IF WIN THEN\nIF a THEN\n$END IF\nPRINT 1\n$IF WIN THEN\nEND IF\n$END IF\nPRINT 2\n";
+        assert_eq!(messages(src), Vec::<String>::new());
+        // whole blocks in the branches, and one inside the other
+        let src = "SUB s\n$IF WIN THEN\nDO\n$IF 64BIT THEN\nFOR i = 1 TO 2\n$ELSE\nFOR i = 1 TO 1\n$END IF\nNEXT\nLOOP\n$ELSE\nPRINT 1\n$END IF\nEND SUB\n";
+        assert_eq!(messages(src), Vec::<String>::new());
+        // what is wrong stays wrong
+        assert_eq!(messages("$IF WIN THEN\nIF a THEN\n$ELSE\nIF b THEN\n$END IF\nPRINT 1\n"), vec!["IF without END IF"]);
+        assert_eq!(messages("$IF WIN THEN\nEND IF\n$ELSE\nPRINT 1\n$END IF\n"), vec!["END IF without IF"]);
+        assert_eq!(messages("$ELSE\nIF a THEN\n$END IF\n"), vec!["IF without END IF"]);
     }
 
     #[test]

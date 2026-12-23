@@ -74,6 +74,7 @@ END FUNCTION
 
 FUNCTION Date_Part& (t AS DOUBLE, part AS LONG, isLocal AS LONG)
     Date_Part& = qb_ext_dt_part&&(t, part, Date_Flag&(isLocal))
+    Ext_Sync
 END FUNCTION
 
 ' Year of t.
@@ -129,6 +130,7 @@ END FUNCTION
 ' Seconds the local time zone is ahead of UTC at t.
 FUNCTION Date_Offset& (t AS DOUBLE)
     Date_Offset& = qb_ext_dt_offset&(t)
+    Ext_Sync
 END FUNCTION
 
 ' t plus days (may be negative or a fraction).

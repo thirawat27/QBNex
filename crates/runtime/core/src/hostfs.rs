@@ -19,8 +19,13 @@ pub struct DirEntry {
 mod imp {
     use super::{DirEntry, Path};
 
-    pub fn remove_file(p: &Path) -> bool {
-        std::fs::remove_file(p).is_ok()
+    pub fn remove_file(p: &Path) -> std::io::Result<()> {
+        // Windows 10 and newer delete a read-only file when asked the way std asks
+        #[cfg(windows)]
+        if std::fs::symlink_metadata(p).is_ok_and(|m| m.permissions().readonly()) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        std::fs::remove_file(p)
     }
     /// Something (a file, folder or link) has this name.
     pub fn exists(p: &Path) -> bool {
@@ -30,14 +35,14 @@ mod imp {
     pub fn same_file(a: &Path, b: &Path) -> bool {
         matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
     }
-    pub fn rename(a: &Path, b: &Path) -> bool {
-        std::fs::rename(a, b).is_ok()
+    pub fn rename(a: &Path, b: &Path) -> std::io::Result<()> {
+        std::fs::rename(a, b)
     }
-    pub fn create_dir(p: &Path) -> bool {
-        std::fs::create_dir(p).is_ok()
+    pub fn create_dir(p: &Path) -> std::io::Result<()> {
+        std::fs::create_dir(p)
     }
-    pub fn remove_dir(p: &Path) -> bool {
-        std::fs::remove_dir(p).is_ok()
+    pub fn remove_dir(p: &Path) -> std::io::Result<()> {
+        std::fs::remove_dir(p)
     }
     pub fn set_current_dir(p: &Path) -> bool {
         std::env::set_current_dir(p).is_ok()
@@ -133,11 +138,18 @@ mod imp {
         p.as_os_str().as_encoded_bytes()
     }
     fn io(e: crate::vfs::Error) -> std::io::Error {
-        std::io::Error::other(format!("{e:?}"))
+        use crate::vfs::Error as E;
+        use std::io::ErrorKind as K;
+        let kind = match e {
+            E::NotFound | E::PathNotFound => K::NotFound,
+            E::Busy => K::ResourceBusy,
+            _ => K::Other,
+        };
+        std::io::Error::new(kind, format!("{e:?}"))
     }
 
-    pub fn remove_file(p: &Path) -> bool {
-        fs().remove_file(b(p)).is_ok()
+    pub fn remove_file(p: &Path) -> std::io::Result<()> {
+        fs().remove_file(b(p)).map_err(io)
     }
     pub fn exists(p: &Path) -> bool {
         let f = fs();
@@ -147,14 +159,14 @@ mod imp {
     pub fn same_file(a: &Path, b_: &Path) -> bool {
         fs().same(b(a), b(b_))
     }
-    pub fn rename(a: &Path, b_: &Path) -> bool {
-        fs().rename(b(a), b(b_)).is_ok()
+    pub fn rename(a: &Path, b_: &Path) -> std::io::Result<()> {
+        fs().rename(b(a), b(b_)).map_err(io)
     }
-    pub fn create_dir(p: &Path) -> bool {
-        fs().mkdir(b(p)).is_ok()
+    pub fn create_dir(p: &Path) -> std::io::Result<()> {
+        fs().mkdir(b(p)).map_err(io)
     }
-    pub fn remove_dir(p: &Path) -> bool {
-        fs().rmdir(b(p)).is_ok()
+    pub fn remove_dir(p: &Path) -> std::io::Result<()> {
+        fs().rmdir(b(p)).map_err(io)
     }
     pub fn set_current_dir(p: &Path) -> bool {
         fs().chdir(b(p)).is_ok()
@@ -182,23 +194,39 @@ mod imp {
 
 pub use imp::*;
 
+/// The QBasic error of a failed [`rename`], [`create_dir`] or [`remove_dir`]: "Path not
+/// found" (76) when a folder is missing, "Path/File access error" (75) when the file or
+/// folder is protected or in use, and `other` when the system's reason says neither.
+pub fn error_code(e: &std::io::Error, other: i32) -> i32 {
+    use crate::error::code;
+    use std::io::ErrorKind as K;
+    // 32 ERROR_SHARING_VIOLATION, 33 ERROR_LOCK_VIOLATION
+    let in_use = cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33));
+    match e.kind() {
+        K::NotFound => code::PATH_NOT_FOUND,
+        K::PermissionDenied | K::ReadOnlyFilesystem | K::ResourceBusy => code::PATH_FILE_ACCESS_ERROR,
+        _ if in_use => code::PATH_FILE_ACCESS_ERROR,
+        _ => other,
+    }
+}
+
 // The statements that change a file by its name (KILL, NAME, BSAVE) change it
 // outside the file table: bytes a file number of the same file read ahead are
 // read again, not served from before the change. (These names shadow the ones
 // `imp::*` brings in.)
 
 /// Deletes a file (KILL).
-pub fn remove_file(p: &Path) -> bool {
-    let ok = imp::remove_file(p);
+pub fn remove_file(p: &Path) -> std::io::Result<()> {
+    let r = imp::remove_file(p);
     crate::gfs::invalidate_read_ahead();
-    ok
+    r
 }
 
 /// Renames a file or folder (NAME).
-pub fn rename(a: &Path, b: &Path) -> bool {
-    let ok = imp::rename(a, b);
+pub fn rename(a: &Path, b: &Path) -> std::io::Result<()> {
+    let r = imp::rename(a, b);
     crate::gfs::invalidate_read_ahead();
-    ok
+    r
 }
 
 /// Replaces or makes a file (BSAVE).
@@ -210,7 +238,51 @@ pub fn write(p: &Path, data: &[u8]) -> std::io::Result<()> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{is_dir, is_file};
+    use super::{create_dir, error_code, is_dir, is_file, remove_dir, remove_file, rename};
+
+    /// What is wrong is told apart: a folder that does not exist (76), a file that is
+    /// open or protected (75), and the caller's own error for anything else.
+    #[test]
+    fn failures_have_the_error_of_their_cause() {
+        let d = crate::gfs::tests::tmp("hostfserr");
+        let code = |r: std::io::Result<()>, other| error_code(&r.unwrap_err(), other);
+        std::fs::write(d.join("f.txt"), b"x").unwrap();
+        std::fs::create_dir(d.join("sub")).unwrap();
+        std::fs::write(d.join("sub/in.txt"), b"x").unwrap();
+        assert_eq!(code(create_dir(&d.join("no/x")), 75), 76);
+        assert_eq!(code(create_dir(&d.join("sub")), 75), 75);
+        assert_eq!(code(remove_dir(&d.join("no")), 75), 76);
+        assert_eq!(code(remove_dir(&d.join("sub")), 75), 75);
+        assert_eq!(code(rename(&d.join("f.txt"), &d.join("no/f.txt")), 53), 76);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join("f.txt")).unwrap();
+            assert_eq!(code(rename(&d.join("f.txt"), &d.join("g.txt")), 53), 75);
+            drop(open);
+        }
+        assert_eq!(error_code(&std::io::Error::other("?"), 53), 53);
+    }
+
+    /// KILL leaves a read-only file alone, as DOS and QB64 do: Windows 10 and newer
+    /// delete one when asked the way `std::fs` asks.
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_file_is_not_deleted() {
+        let f = crate::gfs::tests::tmp("hostfsro").join("keep.txt");
+        std::fs::write(&f, b"x").unwrap();
+        let set = |on| {
+            let mut p = std::fs::metadata(&f).unwrap().permissions();
+            p.set_readonly(on);
+            std::fs::set_permissions(&f, p).unwrap();
+        };
+        set(true);
+        let r = remove_file(&f);
+        assert!(f.exists());
+        assert_eq!(error_code(&r.unwrap_err(), 53), 75);
+        set(false);
+        assert!(remove_file(&f).is_ok() && !f.exists());
+    }
 
     #[test]
     fn file_and_folder_tests_agree_with_std() {

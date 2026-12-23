@@ -17,6 +17,7 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 
 use crate::manifest::{self, Manifest};
 use crate::net::sha256_hex;
+use crate::store;
 
 /// Every file under `dir` as `/` paths (prefixed with `prefix`). A link is refused: a
 /// package holds plain files only.
@@ -115,7 +116,16 @@ pub fn zip_bytes(dir: &Path, m: &Manifest, platform: &str) -> Result<Vec<u8>, St
         w.start_file(rel.as_str(), opts).map_err(|e| format!("cannot pack {rel}: {e}"))?;
         w.write_all(&data).map_err(|e| format!("cannot pack {rel}: {e}"))?;
     }
-    Ok(w.finish().map_err(|e| format!("cannot finish the zip: {e}"))?.into_inner())
+    let bytes = w.finish().map_err(|e| format!("cannot finish the zip: {e}"))?.into_inner();
+    // what `unzip` refuses must not get into a zip
+    let mut made = zip::ZipArchive::new(Cursor::new(&bytes)).map_err(|e| format!("cannot read the zip back: {e}"))?;
+    for (i, rel) in files.iter().enumerate() {
+        let f = made.by_index_raw(i).map_err(|e| format!("cannot read the zip back: {e}"))?;
+        if f.size() > store::unpack_limit(f.compressed_size()) {
+            return Err(format!("{}; qbit install would refuse the package", store::filler(rel)));
+        }
+    }
+    Ok(bytes)
 }
 
 #[derive(Debug)]

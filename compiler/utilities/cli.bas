@@ -863,7 +863,9 @@ FUNCTION ParseCMDLineArgs$ ()
             rawtoken$ = COMMAND$(i)
             isswitch = (LEFT$(token$, 1) = "-")
             IF LEFT$(token$, 1) = "/" AND os$ = "WIN" THEN isswitch = -1
-            IF _FILEEXISTS(rawtoken$) THEN isswitch = 0
+            '(qb works in its own folder: the name is relative to the one it was started in)
+            IF IsAbsolutePath%(rawtoken$) THEN e$ = rawtoken$ ELSE e$ = JoinPath$(_STARTDIR$, rawtoken$)
+            IF _FILEEXISTS(e$) THEN isswitch = 0
             IF isswitch THEN
                 'one-letter switches run together: -wq is -w -q
                 letters = (LEFT$(token$, 1) = "-" AND LEN(token$) > 2)

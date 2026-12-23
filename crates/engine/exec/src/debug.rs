@@ -333,7 +333,7 @@ impl Stop<'_, '_, '_> {
             },
             Loc::S(r) => self.vm.strs.get(f.sb + r as usize).map_or(Value::Unavailable("register".into()), |s| Value::Str(s.clone())),
             Loc::A(r) => match self.vm.arrs.get(f.ab + r as usize) {
-                Some(Some(a)) => reg_array(a),
+                Some(Some(a)) if !a.dims.is_empty() => reg_array(a),
                 _ => Value::Unavailable("not dimensioned".into()),
             },
             Loc::R(r, t) => {
@@ -522,6 +522,15 @@ mod tests {
         assert_eq!((dims.as_slice(), *total), (&[(0, 2)][..], 3));
         let Value::Udt { fields: p1, .. } = &elems[1] else { panic!() };
         assert_eq!(p1[0].1, Value::Int(42));
+    }
+
+    /// ERASE leaves a register array without dimensions: nothing to show, as in memory mode.
+    #[test]
+    fn erased_array_is_not_dimensioned() {
+        let qir = "QIR 1\nglobal $A array i32\nfunc main\nline 1\nconst.i64 %0 0\nconst.i64 %1 5\nredim $A 1 %0 %1\nline 2\nerase $A\nline 3\nend\nendfunc\n";
+        let log = run(qir, &[2, 3]);
+        assert!(matches!(find(&log[0].2, "$A"), Value::Array { total: 6, .. }));
+        assert_eq!(*find(&log[1].2, "$A"), Value::Unavailable("not dimensioned".into()));
     }
 
     /// A register-mode `DIM a(1, 2)` lists its elements first subscript fastest,

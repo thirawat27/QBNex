@@ -13,16 +13,8 @@
                         IF lastLine <> 0 OR firstLine <> 0 THEN
                             lineBackup$ = wholeline$ 'backup the real line (will be blank when lastline is set)
                             sourceLineBackup$ = classSyntaxSourceLine
-                            IF firstLine <> 0 THEN StdLib_PrepareHoistedImports
                             forceIncludeFromRoot$ = ""
-                            IF vWatchOn THEN
-                                IF firstLine <> 0 THEN forceIncludeFromRoot$ = "compiler\support\vwatch\vwatch.bi"
-                                IF lastLine <> 0 THEN forceIncludeFromRoot$ = "compiler\support\vwatch\vwatch.bm"
-                            ELSE
-                                'IF firstLine <> 0 THEN forceIncludeFromRoot$ = "compiler\support\vwatch\vwatch_stub.bi"
-                                IF lastLine <> 0 THEN forceIncludeFromRoot$ = "compiler\support\vwatch\vwatch_stub.bm"
-                            END IF
-                            IF firstLine <> 0 AND LEN(stdlibHeadFile$) THEN forceIncludeFromRoot$ = stdlibHeadFile$
+                            IF firstLine <> 0 THEN StdLib_PrepareHoistedImports: forceIncludeFromRoot$ = stdlibHeadFile$
                             IF lastLine <> 0 AND LEN(stdlibBodyFile$) THEN forceIncludeFromRoot$ = stdlibBodyFile$
                             firstLine = 0: lastLine = 0
                             IF LEN(forceIncludeFromRoot$) THEN GOTO forceInclude_prepass
@@ -37,8 +29,6 @@
                         wholestv$ = wholeline$ '### STEVE EDIT FOR CONST EXPANSION 10/11/2013
 
                         prepass = 1
-                        layout = ""
-                        layoutok = 0
 
                         'a line made by lowering (TRY, CLASS, FOR EACH) belongs to the source line before it
                         IF classSyntaxQueuedLine = 0 OR linenumber = 0 THEN
@@ -52,7 +42,7 @@
 
                         IF LEN(wholeline$) THEN
 
-                            IF UCASE$(_TRIM$(wholeline$)) = "$NOPREFIX" THEN
+                            IF UCASE$(Directive_Text$(wholeline$)) = "$NOPREFIX" THEN
                                 qbnexprefix_set_desiredState = 1
                                 IF qbnexprefix_set = 0 THEN
                                     IF qbnexprefix_set_recompileAttempts = 0 THEN
@@ -62,11 +52,18 @@
                                 END IF
                             END IF
 
+                            temp$ = UCASE$(Directive_Text$(wholestv$))
+
+                            'a line that $IF leaves out may hold anything: only the metacommands
+                            'below are looked at
+                            IF ExecLevel(ExecCounter) <> 0 AND LEFT$(temp$, 1) <> "$" THEN
+                                InValidLine(linenumber) = -1
+                                GOTO finishedlinepp
+                            END IF
+
                             wholeline$ = lineformat(wholeline$)
                             IF Error_Happened THEN GOTO errmes
 
-
-                            temp$ = LTRIM$(RTRIM$(UCASE$(wholestv$)))
 
                             IF temp$ = "$COLOR:0" THEN
                                 addmetainclude$ = ResolveColorSupportInclude$(0)
@@ -76,19 +73,6 @@
                             IF temp$ = "$COLOR:32" THEN
                                 addmetainclude$ = ResolveColorSupportInclude$(32)
                                 GOTO finishedlinepp
-                            END IF
-
-                            IF temp$ = "$DEBUG" THEN
-                                vWatchDesiredState = 1
-                                IF vWatchOn = 0 THEN
-                                    IF vWatchRecompileAttempts = 0 THEN
-                                        'this is the first time a conflict has occurred, so react immediately with a full recompilation using the desired state
-                                        vWatchRecompileAttempts = vWatchRecompileAttempts + 1
-                                        GOTO do_recompile
-                                    ELSE
-                                        'continue compilation to retrieve the final state requested and act on that as required
-                                    END IF
-                                END IF
                             END IF
 
                             directiveResult = HandlePrepassConditionalDirective%(temp$)
@@ -116,7 +100,7 @@
                             END IF
                         END IF
 
-                        directiveResult = HandlePrepassMetaDirective%(temp$)
+                        directiveResult = HandlePrepassMetaDirective%(temp$, wholestv$)
                         IF directiveResult = 1 THEN GOTO finishedlinepp
                         IF directiveResult = 2 THEN a$ = ModuleError$: GOTO errmes
 
@@ -147,7 +131,7 @@
                                     e$ = LEFT$(wholeline$, x2 - 1)
                                     IF validlabel(e$) THEN
                                         wholeline$ = RIGHT$(wholeline$, LEN(wholeline$) - x3)
-                                        cwholeline$ = RIGHT$(cwholeline$, LEN(wholeline$) - x3)
+                                        cwholeline$ = RIGHT$(cwholeline$, LEN(wholeline$))
                                         wholelinen = numelements(wholeline$)
                                         GOTO ppskpl
                                     END IF 'valid
@@ -180,7 +164,6 @@
                                         n = numelements(a$)
                                         firstelement$ = getelement(a$, 1)
                                         secondelement$ = getelement(a$, 2)
-                                        thirdelement$ = getelement(a$, 3)
                                         '========================================
 
                                         IF n = 2 AND firstelement$ = "END" AND (secondelement$ = "SUB" OR secondelement$ = "FUNCTION") THEN
@@ -214,7 +197,6 @@
                                                     definingtype = 0
 
                                                     'create global buffer for SWAP space
-                                                    siz$ = str2$(udtxsize(i) \ 8)
 
                                                     'print "END TYPE";udtxsize(i);udtxbytealign(i)
                                                     GOTO finishedlinepp
@@ -247,7 +229,6 @@
                                                     udtename(i2) = n$
                                                     udtecname(i2) = getelement$(ca$, 1)
                                                     NormalTypeBlock:
-                                                    typeDefinitions$ = typeDefinitions$ + MKL$(i2) + MKL$(LEN(n$)) + n$
                                                     'a bit has no address of its own, and memory is counted in bytes
                                                     IF typ AND ISOFFSETINBITS THEN a$ = "Cannot use _BIT inside a TYPE": GOTO errmes
                                                     udtetype(i2) = typ
@@ -378,12 +359,10 @@
                                                         'a type value holds the number of its TYPE in 9 bits
                                                         IF lasttype >= 511 THEN a$ = "Too many TYPEs (a program can have 510)": GOTO errmes
                                                         lasttype = lasttype + 1
-                                                        typeDefinitions$ = typeDefinitions$ + MKL$(-1) + MKL$(lasttype)
                                                         definingtype = lasttype
                                                         i = definingtype
                                                         WHILE i > UBOUND(udtenext): increaseUDTArrays: WEND
                                                             IF validname(secondelement$) = 0 THEN a$ = "Invalid name": GOTO errmes
-                                                            typeDefinitions$ = typeDefinitions$ + MKL$(LEN(secondelement$)) + secondelement$
                                                             udtxname(i) = secondelement$
                                                             udtxcname(i) = getelement(ca$, 2)
                                                             udtxnext(i) = 0
@@ -431,7 +410,7 @@
                                                                 i2 = INSTR(a$, sp + "." + sp)
                                                             LOOP UNTIL i2 = 0
                                                             n = numelements(a$)
-                                                            firstelement$ = getelement(a$, 1): secondelement$ = getelement(a$, 2): thirdelement$ = getelement(a$, 3)
+                                                            firstelement$ = getelement(a$, 1): secondelement$ = getelement(a$, 2)
                                                         END IF
 
                                                         IF n < 3 THEN a$ = "Expected CONST name = value/expression": GOTO errmes
@@ -528,7 +507,7 @@
                                                             IF (t AND ISUNSIGNED) AND (t AND 511) = 64 THEN
                                                                 constval~&& = _CV(_UNSIGNED _INTEGER64, e$)
                                                                 constval&& = constval~&&
-                                                                constval## = constval&&
+                                                                constval## = constval~&&
                                                             ELSE
                                                                 constval&& = _CV(_INTEGER64, e$)
                                                                 constval## = constval&&
@@ -572,7 +551,6 @@
                                                     'check for name conflicts (any similar: reserved, sub, function, constant)
 
                                                     allow = 0
-                                                    const_recheck:
                                                     hashchkflags = HASHFLAG_RESERVED + HASHFLAG_SUB + HASHFLAG_FUNCTION + HASHFLAG_CONSTANT
                                                     hashres = HashFind(hashname$, hashchkflags, hashresflags, hashresref)
                                                     DO WHILE hashres
@@ -640,11 +618,9 @@
                                                     constAddDone:
 
                                                     IF pending THEN
-                                                        'l$ = l$ + sp2 + ","
                                                         GOTO constdefpendingpp
                                                     END IF
 
-                                                    'layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
                                                     GOTO finishedlinepp
                                                 END IF
 
@@ -706,7 +682,7 @@
                                                             i2 = INSTR(a$, sp + "." + sp)
                                                         LOOP UNTIL i2 = 0
                                                         n = numelements(a$)
-                                                        firstelement$ = getelement(a$, 1): secondelement$ = getelement(a$, 2): thirdelement$ = getelement(a$, 3)
+                                                        firstelement$ = getelement(a$, 1): secondelement$ = getelement(a$, 2)
                                                     END IF
 
                                                     n$ = getelement$(ca$, 2)
@@ -908,6 +884,7 @@
                                                             id.ret = typname2typ(symbol$)
                                                             IF Error_Happened THEN GOTO errmes
                                                         ELSE
+                                                            IF validname(n$) = 0 THEN a$ = "Invalid name": GOTO errmes
                                                             IF LEFT$(n$, 1) = "_" THEN v = 27 ELSE v = ASC(UCASE$(n$)) - 64
                                                             symbol$ = defineaz(v)
                                                             id.ret = typname2typ(symbol$)
@@ -1004,7 +981,7 @@
                                     IF IncludeOnce_Skip%(f$, incRangeTo) = 0 THEN
                                         qberrorhappened = -3
                                         'We're using the faster LINE INPUT, which requires a BINARY open.
-                                        OPEN f$ FOR BINARY AS #fh
+                                        OPEN Source_IncludeToOpen$(f$) FOR BINARY AS #fh
                                         qberrorhappened3:
                                         IF qberrorhappened <> -3 THEN qberrorhappened = 0: a$ = "File " + f$ + " cannot be read": GOTO errmes
                                         qberrorhappened = 0 'opened: a later internal error must not RESUME into this loop
@@ -1033,23 +1010,6 @@
                                     END IF
                                     IF IncludeHasLine% THEN
                                         wholeline$ = TopLevelRuntime_ProcessLine$(ClassSyntax_ProcessLine$(NextIncludeLine$))
-                                        'create extended error string 'incerror$'
-                                        e$ = " in line " + str2(inclinenumber(inclevel)) + " of " + IncludeChainName$(CLNG(inclevel)) + " included"
-                                        IF inclevel > 1 THEN
-                                            e$ = e$ + " (through "
-                                            FOR x = 1 TO inclevel - 1 STEP 1
-                                                e$ = e$ + IncludeChainName$(CLNG(x))
-                                                IF x < inclevel - 1 THEN 'a sep is req
-                                                IF x = inclevel - 2 THEN
-                                                    e$ = e$ + " then "
-                                                ELSE
-                                                    e$ = e$ + ", "
-                                                END IF
-                                            END IF
-                                        NEXT
-                                        e$ = e$ + ")"
-                                    END IF
-                                    incerror$ = e$
                                     linenumber = linenumber - 1 'lower official linenumber to counter later increment
 
 

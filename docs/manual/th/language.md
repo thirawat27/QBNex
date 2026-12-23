@@ -104,6 +104,7 @@ PRINT Apple; Banana; Cherry; Grape
 ```
 
 สมาชิกกลายเป็น `CONST` จำนวนเต็ม นับขึ้นจาก 0 หรือจาก `= ค่า` ตัวล่าสุด
+สมาชิกที่อยู่บรรทัดเดียวกันคั่นด้วยจุลภาคหรือเครื่องหมาย `:`
 `ENUM` แบบไม่มีชื่อก็ใช้ได้
 
 ### `TRY` / `CATCH` / `FINALLY`
@@ -135,7 +136,14 @@ cleanup
 (`\` และ `MOD`) เป็น error 11 ที่ดักได้ `ON ERROR GOTO` ยังใช้ได้ตามเดิม:
 handler ที่ตั้งไว้ก่อน `TRY` กลับมามีผลเมื่อจบส่วน body รวมถึงเมื่อออกจาก body
 ด้วย `EXIT FOR`, `EXIT DO`, `EXIT WHILE`, `_CONTINUE`, `EXIT SUB`,
-`EXIT FUNCTION` หรือ `GOTO` ไปยัง label ที่อยู่นอก body
+`EXIT FUNCTION`, `RETURN` หรือด้วย `GOTO`, `THEN 100` หรือ `ON n GOTO` ไปยัง label
+ที่อยู่นอก body ในกรณีนี้ `FINALLY` จะไม่ทำงาน (ออกจาก `CATCH` ด้วยวิธีเดียวกันก็เช่นกัน)
+ให้ทำงานส่วนนั้นก่อน `EXIT` หรือ `GOTO` ถ้าใน body มี label อยู่ `RETURN` ใน body
+จะถือว่าเป็นจุดจบของ routine ของ `GOSUB` ที่อยู่ใน body เดียวกัน และ `TRY` ยังมีผลอยู่
+จึงควรวาง routine แบบนั้นไว้นอก body
+
+error ที่เกิดใน `CATCH` หรือ `FINALLY` จะไปที่ `TRY` ที่ครอบอยู่ โดย `FINALLY`
+ทำงานก่อนที่ error ของ `CATCH` จะไปถึงที่นั่น
 
 ### พารามิเตอร์ `OPTIONAL`
 
@@ -282,6 +290,8 @@ END CLASS
 กับ procedure ก่อนคอมไพล์ class แม่ต้องประกาศก่อน class ที่ `EXTENDS` มัน
 ส่วนขยายในหน้านี้ (`TRY`, `FOR EACH`, `$"..."`, `OPTIONAL` และการเรียก method
 ของ object อื่น) ใช้ใน method ได้เหมือนใน SUB
+เรียก method โดยไม่ใส่วงเล็บได้ (`pet.Speak`, `pet.Feed 3`, `PRINT pet.Weight`)
+เมื่อ class ไม่มี field ชื่อเดียวกัน
 `oop.class` (และ `oop.interface`) เก็บ runtime ที่โค้ดที่แปลงแล้วใช้ ส่วน
 `'$IMPORT:'qbnex'` ก็ import ให้ด้วย
 

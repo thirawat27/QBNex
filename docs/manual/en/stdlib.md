@@ -105,8 +105,10 @@ call them directly.
 ## core
 
 Every module reports errors the same way: a call that fails returns 0 or an
-empty string and sets `LastError` to the reason; a call that works sets it
-back to "". Every module imports `core`.
+empty string and sets `LastError` to the reason; a call of the same kind that
+works sets it back to "". Calls that have nothing to report (`Path_Base`,
+`Str_Trim`, `Utf8_Len`, `Hash_Crc32`, ...) leave it as it is, so look at it right
+after the call you ask about. Every module imports `core`.
 
 <!-- docs-test: output -->
 ```basic
@@ -282,7 +284,10 @@ itself).
 - **Memory**: up to 32767 values exist at a time. `Json_Free v` gives back a
   value and everything in it (first removing it from its parent);
   `Json_FreeAll` gives back every value. When the pool is full,
-  `Json_Parse` returns 0 with `LastError` "out of JSON value space".
+  `Json_Parse`, `Json_Object` and `Json_Array` return 0 and `Json_Set...` and
+  `Json_Push...` add nothing (a copy is made whole or not at all), with
+  `LastError` "out of JSON value space". `LastError` also says when a member is
+  set on what is not an object, or a value is pushed to what is not an array.
 
 ## url
 
@@ -556,8 +561,11 @@ Member names use `/` between folders. `Zip_Create` returns a handle (0 on
 error); `Zip_Write` adds a member from a string, `Zip_AddFile z&, member$,
 file$` from a file and `Zip_AddFolder` an empty folder; `Zip_Close` writes
 the archive. `Zip_List` fills a `List` with the member names, `Zip_Read`
-returns one member and `Zip_Extract` writes every member under a folder (it
-refuses names such as `../x`). Errors leave `LastError` set.
+returns one member and `Zip_Extract` writes every member under a folder. A
+name that is empty or leads out of the folder (`../x`), or that the archive has
+already, is refused when writing, and `Zip_Extract` refuses the first two as
+well. A damaged member is an error that names it, and no file of it is left.
+Errors leave `LastError` set.
 
 ## http
 
@@ -577,8 +585,15 @@ header of the last answer (any letter case) and `Http_Headers` all of them.
 `Http_Post(url$, body$[, contentType$[, timeoutMs]])` and
 `Http_Request(method$, url$[, body$[, headers$[, timeoutMs]]])` (headers:
 `"Name: value"` lines) complete the set. A timeout of 0 means 30 seconds for
-the whole request. HTTPS uses rustls with the Mozilla root certificates;
-redirects are followed.
+the whole request. HTTPS uses rustls with the Mozilla root certificates.
+
+Redirects are followed, as a browser does: after 303, and after 301 or 302 of a
+`POST`, the new address is read with `GET`. On the way to another server the
+headers that hold secrets (`Authorization`, `Cookie`, `X-Api-Key`,
+`X-Goog-Api-Key`, ...) and `Host` are left out. A request whose body or method
+would have to go to another server (307 and 308, or 301 and 302 of `PUT`,
+`PATCH` and `DELETE`) is not sent on: `Http_Status` is then that 3xx number and
+`Http_Header("Location")` the address, for the program to decide.
 
 ## ws
 
@@ -597,14 +612,19 @@ Ws_Close c&
 
 A WebSocket client for `ws://` and `wss://` (RFC 6455; TLS as in `http`:
 rustls with the Mozilla root certificates). `Ws_Connect(url$[, headers$[,
-timeoutMs]])` opens a connection and returns its handle, or 0 with `LastError`;
+timeoutMs]])` opens a connection and returns its handle, or 0 with `LastError`
+(the timeout is for the whole opening, 30 seconds when it is 0);
 headers are `"Name: value"` lines, for a token or a cookie. The connection then
 works in the background: it answers pings and joins fragmented messages by
 itself, and nothing waits unless asked to, so it fits a game loop, a window loop
 or a webnest server.
 
 - **Send**: `Ws_Send c, text$` (a text message: the bytes of the string, UTF-8
-  for Thai) and `Ws_SendBinary c, bytes$`.
+  for Thai) and `Ws_SendBinary c, bytes$`. Neither waits: the message goes out
+  in the background. When over 256 MB wait because the server reads too slowly, the
+  message is not sent and `LastError` says so; try again later. When the program
+  ends, what was sent still goes out, as long as the server takes some of it every
+  3 seconds.
 - **Receive**: `Ws_Receive(c)` returns the next message, or `""` at once when
   none has come; `Ws_Got` is -1 when it took one (an empty message too) and
   `Ws_Binary` when that one was binary. `Ws_Pending(c)` counts the messages
@@ -701,7 +721,10 @@ argument (`isLocal`) for the computer's time zone, as in
   (0 = Sunday), `Date_YearDay`, `Date_IsoWeek`.
 - `Date_AddDays(t#, days)`, `Date_DiffDays(a#, b#)`, `Date_Offset(t#)`
   (seconds the local zone is ahead of UTC).
-- Invalid input gives NaN (`Date_IsValid(t#)` = 0) and sets `LastError`.
+- Invalid input gives NaN (`Date_IsValid(t#)` = 0) and sets `LastError`. Parts a
+  pattern leaves out of the clock time are 0.
+- Years go from -9999 to 9999; in local time the last day or so of each end is out
+  of range.
 
 Format codes: `%Y` year, `%m` month 01-12, `%d` day, `%H` hour 00-23, `%I`
 01-12, `%M` minute, `%S` second, `%3f` milliseconds, `%p` AM/PM, `%A`/`%a`

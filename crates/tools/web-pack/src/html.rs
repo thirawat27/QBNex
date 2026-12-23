@@ -5,6 +5,9 @@ use crate::b64;
 /// Marks the place in the worker source where the blob URL of qbnex.js goes.
 const QBNEX_URL_TOKEN: &str = "__QBNEX_JS_URL__";
 
+/// In every one-file page (written by `shim`): tells a page of this tool from another.
+pub const PAGE_MARK: &str = "window.QBNEX_INLINE = ";
+
 pub fn escape_html(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {

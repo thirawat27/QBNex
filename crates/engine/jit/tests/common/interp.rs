@@ -368,7 +368,6 @@ pub unsafe fn run(m: &Module, thunks: &Thunks, ctx: &mut Ctx, func: FuncId, fram
                         let pt = callee.slots[*p as usize];
                         let v = match a {
                             Arg::Val(r) => get(*r),
-                            Arg::Ref(r) => V::I(slot(*r) as i64),
                             Arg::Arr { .. } => V::I(arr.expect("an array") as i64),
                         };
                         unsafe { write_slot(cfr.add(*p as usize), pt, v) };

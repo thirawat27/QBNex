@@ -1,0 +1,2 @@
+CONST size = 4294967299
+DIM a AS STRING * size

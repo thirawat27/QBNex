@@ -207,7 +207,8 @@ Setup variables: `QBNEX_QB_EXEC` (use a prebuilt `qb-exec`), `QBNEX_RUST_TARGET`
 `x86_64-apple-darwin` for Intel, or `universal2-apple-darwin` for both processors in one file),
 `QBNEX_BOOTSTRAP` (another bootstrap QIR), `QBNEX_QIR_PACK=ir|native`, `QBNEX_STAGE1_ARGS`
 (extra switches for the stage-0 compile), `QBNEX_SKIP_SELFHOST=1` (stop at `qb-stage0`),
-`QBNEX_KEEP_STAGE0=1`, `QBNEX_GPU=0` (runner without the GPU feature), `QBNEX_PACK=0` (no
+`QBNEX_KEEP_STAGE0=1`, `QBNEX_SKIP_PACKAGES=1` (do not install the packages mlkit and dataframe),
+`QBNEX_GPU=0` (runner without the GPU feature), `QBNEX_PACK=0` (no
 packed runners: every program carries a copy of `qb-exec`), and on Windows `QBNEX_CI=1`
 (no pause at the end).
 
@@ -270,7 +271,7 @@ The runtime is a Cargo workspace under `crates/`. A new built-in needs:
 - a conformance case, and the manual page in English and Thai.
 
 Rust changes should pass `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` (as in CI). The toolchain
-is pinned in `rust-toolchain.toml` (Rust 1.100.0).
+is pinned in `rust-toolchain.toml` (Rust 1.100.1).
 
 ### Commit Messages
 
@@ -324,7 +325,8 @@ cargo test --workspace
 cargo run --release -p qbnex-conformance
 
 # Smoke scripts (the ones CI runs)
-for t in cli diagnostics warnings labels encoding stdlib stdlib_modules compiler_robustness audio chain; do
+# (window only on Linux and macOS; Windows has pe_subsystem in its place)
+for t in cli cli_options diagnostics warnings labels encoding stdlib stdlib_modules compiler_robustness audio chain window; do
     sh "tests/smoke/${t}_smoke.sh" || break      # Windows: tests\smoke\%t_smoke.cmd
 done
 sh tests/smoke/benchmark_smoke.sh               # compile-time benchmark (manual)
@@ -349,12 +351,12 @@ ends the program instead of waiting at a dialog. The conformance runner also set
 | `name.out` | Expected stdout (LPRINT output follows a `[LPRINT]` line) |
 | `name.in` | Piped to stdin |
 | `name.input` | Input script (keys, mouse, window) replayed headless (`QBNEX_INPUT_SCRIPT`) |
-| `name.fb` | Expected framebuffer records, one line each (`QBNEX_FB_CAPTURE`) |
+| `name.fb` | Expected framebuffer records, one line each (`QBNEX_FB_CAPTURE`); a case that draws and has none fails |
 | `name.deviation` | Intentional difference from the legacy runtime; `.out` is written by hand, `--bless` leaves it alone |
 | `name.xfail` | Known defect, first line is the reason; the run fails with `XPASS` once it passes |
 | `name.windows` | Windows-only case (skipped elsewhere) |
 
-`cargo run --release -p qbnex-conformance -- --bless` rewrites the `.out` files from the current
+`cargo run --release -p qbnex-conformance -- --bless` rewrites the `.out` and `.fb` files from the current
 compiler; use it only with a build you trust.
 
 ### Manual Testing
@@ -379,13 +381,14 @@ Create test programs that demonstrate:
 
 QBNex uses GitHub Actions for CI:
 
-- **Push and pull requests** (`main`, `rust-port`): `ci.yml` runs a dependency audit (also every Monday), clippy, and builds and tests on Linux x64, macOS arm64 and Windows x64 (workspace tests, smoke tests, conformance, native executables; the self-host fixpoint compares against `bootstrap/qbnex.qir` on Windows, where it is built, and checks gen2 == gen3 on Linux). Pushes that only change Markdown, `docs/` or `packaging/vscode/` skip it; `ci-skip` in the commit message skips it too. `extension.yml` tests the VS Code extension (and checks its generated grammar) when `packaging/vscode/` or `crates/compiler/syntax/` changes, and `docker.yml` builds `docker/Dockerfile` when `docker/` changes.
-- **Documentation** (`docs.yml`): runs `tests/docs/check_docs.ps1` for changes to `README.md`, `docs/` or `tests/docs/`.
-- **Releases** (`v*` tags): `release.yml` builds, tests and packages Linux, macOS and Windows x64, and the one-file installers
+- **Push and pull requests** (`main`): `ci.yml` runs a dependency audit (also every Monday), clippy, a check that `licenses/THIRD_PARTY.TXT` is current (`python scripts/third_party_licenses.py` writes it), and builds and tests on Linux x64, macOS arm64 and Windows x64 (workspace tests, smoke tests, conformance, native executables; the self-host fixpoint compares against `bootstrap/qbnex.qir` on Windows, where it is built, and checks gen2 == gen3 on Linux). Pushes that only change Markdown, `docs/` or `packaging/vscode/` skip it; `ci-skip` in the commit message skips it too. `extension.yml` tests the VS Code extension (and checks its generated grammar) when `packaging/vscode/` or `crates/compiler/syntax/` changes, and `docker.yml` builds `docker/Dockerfile` when `docker/` changes.
+- **Documentation** (`docs.yml`): runs `tests/docs/check_docs.ps1` for changes to `README.md`, `docs/`, `tests/docs/`, `compiler/`, `bootstrap/`, `crates/engine/` or `crates/runtime/`.
+- **Releases** (`v*` tags): `release.yml` checks that the tagged commit is on `main`, builds, tests (workspace tests, smoke tests, conformance, examples, self-host fixpoint) and packages Linux, macOS and Windows x64, and the one-file installers
 
 #### Code signing (release secrets)
 
-`release.yml` signs `qb-fmt`, `qb-lsp` and `qb-dap` when the repository has these Actions secrets
+`release.yml` signs `qb-fmt`, `qb-lsp`, `qb-dap`, `qb-web-pack`, `qb-update` and `qbit`
+when the repository has these Actions secrets
 (Settings > Secrets and variables > Actions). Without them the step prints a notice and the release
 is published unsigned.
 

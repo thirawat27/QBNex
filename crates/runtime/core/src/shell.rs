@@ -10,7 +10,9 @@
 //! Windows steps (unchanged): with an active console, `system(cmd)`.
 //! Otherwise, if `cmd.exe` works: ShellExecuteEx the whole text (unless it
 //! starts with a cmd built-in); then split at the first unquoted space and
-//! ShellExecuteEx file + parameters; then `cmd` with `" /c " + text`.
+//! ShellExecuteEx file + parameters; then `cmd` with [`cmd_arguments`]. (Not as in
+//! QB64: a text with a `>`, `<`, `|` or `&` for cmd to act on goes to `cmd` directly.
+//! The program got them as arguments, and `SHELL _HIDE "prog > file"` made no file.)
 //! Without `cmd.exe`: CreateProcess `command.com /c text`.
 
 /// How to launch.
@@ -50,6 +52,35 @@ pub fn split(s: &[u8]) -> (&[u8], &[u8]) {
         }
     }
     (s, &[])
+}
+
+/// The parameters of a program hold something only cmd can do: `<`, `>`, `|` or `&`
+/// outside double quotes. An `&` with text on both sides is part of a word: programs
+/// start `rundll32 url.dll,FileProtocolHandler https://host/?a=1&b=2` this way.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn needs_cmd(params: &[u8]) -> bool {
+    let mut quotes = false;
+    let blank = |c: Option<&u8>| matches!(c, None | Some(b' ' | b'\t' | b'&' | b'"'));
+    params.iter().enumerate().any(|(x, &c)| {
+        if c == b'"' {
+            quotes.toggle();
+        }
+        !quotes
+            && (matches!(c, b'<' | b'>' | b'|')
+                || (c == b'&' && (blank(x.checked_sub(1).and_then(|p| params.get(p))) || blank(params.get(x + 1)))))
+    })
+}
+
+/// The arguments that make `cmd` run `line` as written.
+///
+/// cmd /c takes away the first and the last quote of a line that starts with one, so
+/// `"C:\Program Files\7-Zip\7z.exe" x "my file.zip"` lost its quotes; /s with one more
+/// pair around the line makes that pair the one cmd takes away. A line that already
+/// starts with two quotes was wrapped by the program itself (as QB64 programs had to
+/// do): it gets no second pair.
+pub fn cmd_arguments(line: &[u8]) -> Vec<u8> {
+    let pair: &[u8] = if line.starts_with(b"\"\"") { b"" } else { b"\"" };
+    [b"/s /c ", pair, line, pair].concat()
 }
 
 #[cfg(all(not(windows), not(target_arch = "wasm32")))]
@@ -170,17 +201,11 @@ fn run_os(cmd: &[u8], mode: Mode) -> i64 {
         if file.is_empty() {
             return 1;
         }
-        if !params.is_empty() && !cmd_command(file)
+        if !params.is_empty() && !cmd_command(file) && !needs_cmd(params)
             && let Some(rc) = exec(file, Some(params)) {
                 return rc;
             }
-        let mut line = b" /c ".to_vec();
-        line.extend_from_slice(file);
-        if !params.is_empty() {
-            line.push(b' ');
-            line.extend_from_slice(params);
-        }
-        return exec(b"cmd", Some(&line)).unwrap_or(1);
+        return exec(b"cmd", Some(&cmd_arguments(cmd))).unwrap_or(1);
     }
 
     let mut line = cstr(&[b"command.com /c ".as_slice(), cmd].concat());
@@ -403,6 +428,18 @@ mod tests {
     }
 
     #[test]
+    fn what_only_cmd_can_do() {
+        for s in ["> out.txt", "/all>out", "a | b", "a & b", "a && b", "a& b", "\"x\"&y", "<in", "2>&1"] {
+            assert!(needs_cmd(s.as_bytes()), "{s}");
+        }
+        for s in ["", "a b", "\"a > b\" \"c & d\"", "url.dll,Open https://h/?a=1&b=2", "/x:\"a|b\""] {
+            assert!(!needs_cmd(s.as_bytes()), "{s}");
+        }
+        assert_eq!(cmd_arguments(b"a \"b\""), b"/s /c \"a \"b\"\"");
+        assert_eq!(cmd_arguments(b"\"\"a\" b\""), b"/s /c \"\"a\" b\"");
+    }
+
+    #[test]
     fn exit_codes() {
         let wait_hidden = Mode { show: false, wait: true, use_console: false };
         assert_eq!(run(b"exit 3", wait_hidden), 3);
@@ -424,6 +461,45 @@ mod tests {
         std::fs::write(&f, b"@exit /b 6\r\n").unwrap();
         let cmd = format!("\"{}\"", f.display());
         assert_eq!(run(cmd.as_bytes(), Mode { show: false, wait: true, use_console: false }), 6);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `SHELL _HIDE "program > file"` started the program with `> file` as its arguments:
+    /// no file was made and no error raised.
+    #[cfg(windows)]
+    #[test]
+    fn a_hidden_program_can_write_to_a_file() {
+        let d = std::env::temp_dir().join(format!("qb_test_{}_shell redirect", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let hidden = |wait| Mode { show: false, wait, use_console: false };
+        let program = format!("{}\\System32\\hostname.exe", std::env::var("SystemRoot").unwrap());
+        let out = |name: &str| d.join(name);
+        for (k, line) in [
+            format!("hostname > \"{}\"", out("0").display()),
+            format!("\"{program}\" > \"{}\"", out("1").display()),
+            format!("hostname | findstr /r . > \"{}\"", out("2").display()),
+            format!("hostname > \"{}\" && ver", out("3").display()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(run(line.as_bytes(), hidden(true)), 0, "{line}");
+            assert!(std::fs::read(out(&k.to_string())).is_ok_and(|b| !b.is_empty()), "{line}");
+        }
+        let late = out("late");
+        assert_eq!(run(format!("hostname > \"{}\"", late.display()).as_bytes(), hidden(false)), 0);
+        let start = std::time::Instant::now();
+        while !std::fs::read(&late).is_ok_and(|b| !b.is_empty()) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(20), "command did not run");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // a program with quoted arguments starts as before, `&` and `>` in them included
+        let script = out("args.cmd");
+        std::fs::write(&script, "@>\"%~dp0args.txt\" echo [%1][%2]\r\n").unwrap();
+        assert_eq!(run(format!("\"{}\" \"p > q\" \"r&s\"", script.display()).as_bytes(), hidden(true)), 0);
+        assert_eq!(std::fs::read(out("args.txt")).unwrap(), b"[\"p > q\"][\"r&s\"]\r\n");
+        std::thread::sleep(std::time::Duration::from_millis(200));
         let _ = std::fs::remove_dir_all(&d);
     }
 

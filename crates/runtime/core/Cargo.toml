@@ -36,6 +36,8 @@ ext = ["dep:qb-ext"]
 gpu = ["dep:qb-gpu"]
 
 [target.'cfg(windows)'.dependencies]
+# keeps DLLs planted next to a program from standing in for the system's
+qb-ffi = { path = "../../engine/ffi" }
 # Windows has no tz database on disk: the local time zone is looked up in the one
 # jiff carries (other systems read /usr/share/zoneinfo).
 jiff = { version = "1.1.1", default-features = false, features = ["tzdb-bundle-platform"] }

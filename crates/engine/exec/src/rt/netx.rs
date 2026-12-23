@@ -90,7 +90,7 @@ fn fill(inbuf: &mut Vec<u8>, rbuf: &mut Vec<u8>, need: usize, mut recv: impl FnM
 }
 
 fn open<'a>(vm: &mut dyn Host<'a>, method: i32, info: &[u8]) -> R<i64> {
-    let Ok(parsed) = qnet::parse_info(info, method, false) else { return e(code::ILLEGAL_FUNCTION_CALL) };
+    let Ok(parsed) = qnet::parse_info(info, method) else { return e(code::ILLEGAL_FUNCTION_CALL) };
     let conn = if method == qnet::METHOD_CLIENT {
         qnet::client_open(&info[parsed.host.unwrap_or_default()], i64::from(parsed.port))
     } else {

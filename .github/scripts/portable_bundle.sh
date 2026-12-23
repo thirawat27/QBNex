@@ -10,6 +10,11 @@ if [[ -z "${binary_path}" || -z "${output_dir}" ]]; then
 fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# A file of an earlier build in it would ship with this one.
+if [[ -d "${output_dir}" && -n "$(ls -A "${output_dir}")" ]]; then
+  echo "portable_bundle: ${output_dir} is not empty; delete it first" >&2
+  exit 1
+fi
 mkdir -p "${output_dir}"
 
 # Every file of a bundle is required: one that is missing must not ship a bundle without it.
@@ -31,7 +36,7 @@ copy_required "${repo_root}/qb.cmd" "${output_dir}/qb.cmd"
 copy_required "${repo_root}/qbnex" "${output_dir}/qbnex"
 copy_required "${repo_root}/qbnex.cmd" "${output_dir}/qbnex.cmd"
 # Files the compiler reads at run time next to itself: the $IMPORT standard library and
-# the support includes ($COLOR, vwatch, the SUB _GL table compiler/support/opengl/gl_table.txt).
+# the support includes ($COLOR, the SUB _GL table compiler/support/opengl/gl_table.txt).
 copy_required "${repo_root}/compiler/stdlib" "${output_dir}/compiler/stdlib"
 copy_required "${repo_root}/compiler/support" "${output_dir}/compiler/support"
 # QIR runner (every compiled program is a copy of it plus the program's QIR).

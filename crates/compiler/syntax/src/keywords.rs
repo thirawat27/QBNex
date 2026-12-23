@@ -34,7 +34,8 @@ pub struct KeywordInfo {
     pub doc: String,
 }
 
-/// (name, kind, syntax, description)
+/// (name, kind, syntax, description). The syntax of a word that the registry has too
+/// comes from there, and is empty here.
 static LANGUAGE: &[(&str, KeywordKind, &str, &str)] = {
     use KeywordKind::{BuiltinFunction as F, BuiltinSub as B, Operator as O, Statement as S, Type as T};
     &[
@@ -138,42 +139,23 @@ static LANGUAGE: &[(&str, KeywordKind, &str, &str)] = {
         ("EACH", S, "FOR EACH item IN array() ... NEXT", "Loop over every element of an array or collection."),
         ("IN", S, "FOR EACH item IN array()", "Collection of a FOR EACH loop."),
         ("OPTIONAL", S, "SUB s (OPTIONAL x AS LONG = 0)", "Parameter that may be left out (with a default value)."),
-        ("_IIF", F, "_IIF(condition, valueIfTrue, valueIfFalse)", "Inline IF: evaluates only the chosen value."),
-        ("_THROW", B, "_THROW code%[, message$]", "Raises an error that TRY ... CATCH or ON ERROR can handle."),
-        ("_ULEN", F, "_ULEN(text$)", "Length of a UTF-8 string in characters."),
-        ("_UMID$", F, "_UMID$(text$, start&[, count&])", "Characters of a UTF-8 string (by character, not byte)."),
-        ("_UCHR$", F, "_UCHR$(codePoint&)", "UTF-8 encoding of a Unicode code point."),
-        ("_UASC", F, "_UASC(text$[, position&])", "Unicode code point of a character of a UTF-8 string."),
-        ("_SPLIT", F, "count& = _SPLIT(text$, separator$, parts$())", "Splits text into an array; returns the number of parts."),
-        ("_JOIN$", F, "_JOIN$(parts$(), separator$)", "Joins the elements of a string array."),
-        ("_REPLACE$", F, "_REPLACE$(text$, find$, replacement$)", "Replaces every occurrence of find$."),
-        ("_STARTSWITH", F, "_STARTSWITH(text$, prefix$)", "-1 when text$ starts with prefix$."),
-        ("_ENDSWITH", F, "_ENDSWITH(text$, suffix$)", "-1 when text$ ends with suffix$."),
-        ("_FORMAT$", F, "_FORMAT$(value, format$)", "Formats a number or date with a .NET-style format string."),
-        ("_LIST", T, "DIM l AS _LIST", "Built-in list collection (FOR EACH works on it)."),
-        ("_DICT", T, "DIM d AS _DICT", "Built-in dictionary (hash map) collection."),
-        ("_REGEX", F, "_REGEX(pattern$, text$)", "Regular-expression match (pure Rust engine)."),
-        ("_RANDOMSEED", B, "_RANDOMSEED [seed&&]", "Seeds the better random generator (no seed: from the system)."),
+        ("_IIF", F, "", "Inline IF: evaluates only the chosen value."),
         // ---- 3D API (docs/dev/3d-api.md) ----
-        ("_LOADMODEL", F, "model& = _LOADMODEL(file$)", "Loads a glTF 2.0 model (.gltf/.glb); -1 when it cannot be loaded."),
-        ("_MESH", F, "model& = _MESH(px!(), py!(), pz!(), nx!(), ny!(), nz!(), u!(), v!(), idx&())", "Model from vertex arrays (normals may be empty: computed)."),
-        ("_MESHCUBE", F, "model& = _MESHCUBE(size!)", "Cube primitive."),
-        ("_MESHPLANE", F, "model& = _MESHPLANE(width!, depth!)", "Flat plane on the XZ axes."),
-        ("_MESHCOLOR", B, "_MESHCOLOR model&, colour~&", "Base colour of the whole model."),
-        ("_MESHTEXTURE", B, "_MESHTEXTURE model&, image&", "Texture from a 32-bit image handle."),
-        ("_FREEMESH", B, "_FREEMESH model&", "Frees a model."),
-        ("_DRAW3D", B, "_DRAW3D model& [, x!, y!, z!] [, rx!, ry!, rz!] [, sx!, sy!, sz!]", "Queues a model to draw at _DISPLAY (angles in degrees, order Y-X-Z)."),
-        ("_CAMERA", B, "_CAMERA x!, y!, z! TO tx!, ty!, tz! [, fov! | , _ORTHO height!]", "Camera position and target (perspective or orthographic)."),
-        ("_CAMERARANGE", B, "_CAMERARANGE near!, far!", "Near and far clipping distances (default 0.1, 1000)."),
-        ("_ORTHO", S, "_CAMERA ... , _ORTHO height!", "Orthographic projection for _CAMERA."),
-        ("_AMBIENT", B, "_AMBIENT colour~& [, intensity!]", "Ambient light."),
-        ("_LIGHT", F, "light& = _LIGHT({_DIRECTIONAL|_POINT}, x!, y!, z!, colour~&, intensity! [, range!])", "Creates a directional or point light."),
-        ("_DIRECTIONAL", S, "_LIGHT(_DIRECTIONAL, dx!, dy!, dz!, colour~&, intensity!)", "Directional light kind."),
-        ("_POINT", S, "_LIGHT(_POINT, x!, y!, z!, colour~&, intensity! [, range!])", "Point light kind."),
-        ("_LIGHTON", B, "_LIGHTON light&, {0|-1}", "Turns a light off or on (at most 8 lights are on)."),
-        ("_FREELIGHT", B, "_FREELIGHT light&", "Frees a light."),
-        ("_CLEAR3D", B, "_CLEAR3D [colour~&]", "Clears the colour and depth of the 3D layer."),
-        ("_GPU3D", F, "f% = _GPU3D", "-1 when a GPU can draw 3D; without one the 3D statements do nothing."),
+        ("_LOADMODEL", F, "", "Loads a glTF 2.0 model (.gltf/.glb); -1 when it cannot be loaded."),
+        ("_MESHCUBE", F, "", "Cube primitive."),
+        ("_MESHPLANE", F, "", "Flat plane on the XZ axes."),
+        ("_MESHCOLOR", B, "", "Base colour of the whole model."),
+        ("_MESHTEXTURE", B, "", "Texture from a 32-bit image handle."),
+        ("_FREEMESH", B, "", "Frees a model."),
+        ("_DRAW3D", B, "", "Queues a model to draw at _DISPLAY (angles in degrees, order Y-X-Z)."),
+        ("_CAMERA", B, "", "Camera position and target, with a perspective view."),
+        ("_CAMERARANGE", B, "", "Near and far clipping distances (default 0.1, 1000)."),
+        ("_AMBIENT", B, "", "Ambient light."),
+        ("_LIGHT", F, "", "Creates a directional or point light."),
+        ("_LIGHTON", B, "", "Turns a light off or on (at most 8 lights are on)."),
+        ("_FREELIGHT", B, "", "Frees a light."),
+        ("_CLEAR3D", B, "", "Clears the colour and depth of the 3D layer."),
+        ("_GPU3D", F, "", "-1 when a GPU can draw 3D; without one the 3D statements do nothing."),
     ]
 };
 
@@ -190,10 +172,11 @@ static TABLE: LazyLock<HashMap<String, KeywordInfo>> = LazyLock::new(|| {
         let kind = if is_function { KeywordKind::BuiltinFunction } else { KeywordKind::BuiltinSub };
         let doc = if is_function { "Built-in function." } else { "Built-in statement." };
         map.entry(key.clone())
-            .and_modify(|e: &mut KeywordInfo| {
-                if e.syntax.is_empty() {
-                    e.syntax = syntax.to_owned();
-                }
+            .and_modify(|e: &mut KeywordInfo| match e.kind {
+                // (`AS _MEM`, and the function `_MEM(...)`)
+                KeywordKind::Type if !syntax.is_empty() => e.syntax = format!("{} or {syntax}", e.syntax),
+                _ if !syntax.is_empty() => e.syntax = syntax.to_owned(),
+                _ => {}
             })
             .or_insert_with(|| KeywordInfo { name: key, kind, syntax: syntax.to_owned(), doc: doc.to_owned() });
     }
@@ -243,8 +226,31 @@ mod tests {
         assert!(lookup("input").is_some());
         assert!(lookup("myvar").is_none());
         assert_eq!(lookup("_iif").unwrap().kind, KeywordKind::BuiltinFunction);
-        assert_eq!(lookup("_umid$").unwrap().kind, KeywordKind::BuiltinFunction);
         assert_eq!(lookup("_draw3d").unwrap().kind, KeywordKind::BuiltinSub);
         assert!(lookup("each").is_some() && lookup("_meshcube").is_some());
+    }
+
+    /// What hover and completion show is what the compiler takes.
+    #[test]
+    fn syntax_is_the_registry_s() {
+        for &(name, _, must, syntax) in REGISTRY {
+            let shown = &lookup(&format!("{name}{must}")).unwrap().syntax;
+            assert!(shown.ends_with(syntax), "{name}: {shown:?}, not {syntax:?}");
+        }
+        assert_eq!(lookup("_camera").unwrap().syntax, "_CAMERA (x!, y!, z!) TO (tx!, ty!, tz!)[, fov!]");
+        assert_eq!(lookup("_offset").unwrap().syntax, "AS _OFFSET or _OFFSET(variable)");
+        assert_eq!(lookup("_continue").unwrap().syntax, "_CONTINUE");
+    }
+
+    /// Every word with an underscore is one of the compiler: written by hand here are only
+    /// the types, the operators and these.
+    #[test]
+    fn no_words_the_compiler_does_not_know() {
+        for &(name, kind, ..) in LANGUAGE {
+            let known = REGISTRY.iter().any(|&(n, _, must, _)| name == format!("{n}{must}"));
+            let own = matches!(kind, KeywordKind::Type | KeywordKind::Operator) || ["_EXPLICIT", "_PRESERVE"].contains(&name);
+            assert!(known || own || !name.starts_with('_'), "{name}");
+        }
+        assert!(lookup("_list").is_none() && lookup("_throw").is_none());
     }
 }

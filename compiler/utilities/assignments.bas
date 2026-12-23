@@ -8,9 +8,8 @@
             a$ = a2$: typ = typ2: e$ = e2$
             IF method <> 1 THEN e$ = fixoperationorder$(e$)
             IF Error_Happened THEN EXIT SUB
-            tl$ = tlayout$
             IrRhsState = ""
-            IF method <> 1 THEN IrRhsSrc = e2$: IrRhsFixed = e$: IrRhsLayout = tl$: IrRhsState = IrSymState$
+            IF method <> 1 THEN IrRhsSrc = e2$: IrRhsFixed = e$: IrRhsState = IrSymState$
 
             'retrieve ID
             i = INSTR(a$, sp3)
@@ -34,7 +33,6 @@
             IF E = 0 THEN
                 'the whole UDT: the right side must be the same type
                 IF method <> 0 THEN Give_Error "Unexpected internal code reference to UDT": EXIT SUB
-                lhsscope$ = scope$
                 e$ = evaluate(e$, t2)
                 IF Error_Happened THEN EXIT SUB
                 IF (t2 AND ISUDT) = 0 THEN Give_Error "Expected = similar user defined type": EXIT SUB
@@ -49,7 +47,6 @@
                     i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): e2 = VAL(e$)
                 END IF
                 IF u <> u2 OR e2 <> 0 THEN Give_Error "Expected = similar user defined type": EXIT SUB
-                tlayout$ = tl$
                 EXIT SUB
             END IF 'e=0
 
@@ -63,7 +60,6 @@
                 IF method = 0 THEN e$ = evaluatetotyp(e$, typ)
                 IF Error_Happened THEN EXIT SUB
             END IF
-            tlayout$ = tl$
             EXIT SUB
         END IF
 
@@ -85,7 +81,6 @@
                 e$ = evaluatetotyp(e$, typ)
                 IF Error_Happened THEN EXIT SUB
             END IF
-            tlayout$ = tl$
             EXIT SUB
         END IF 'array
 
@@ -105,10 +100,8 @@
                 END IF
                 IF Error_Happened THEN EXIT SUB
             END IF
-            tlayout$ = tl$
             EXIT SUB
         END IF 'variable
 
-        tlayout$ = tl$
     END SUB
 

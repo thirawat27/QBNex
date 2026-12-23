@@ -422,13 +422,15 @@ fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, re
         qb_paint::outln!("Not updated.");
         return Ok(());
     }
-    let part = image.with_file_name(format!(".{name}.part"));
+    let part = image.with_file_name(format!(".{name}.{}.part", qb_net::file::unique()));
     let result = (|| {
         let mut file = std::fs::File::create(&part).map_err(|e| format!("cannot create {}: {e}", part.display()))?;
         let mut shown = progress(&name, asset.size);
         let got = net::download(&asset.url, asset.size, &mut file, &mut |done, total| shown.update(done, total))
             .map_err(|e| format!("download failed: {e}"))?;
         shown.finish();
+        // on the disk before it takes the old one's name: a power cut must not leave half
+        file.sync_all().map_err(|e| format!("cannot write {}: {e}", part.display()))?;
         drop(file);
         if got != expected {
             return Err(format!("the download does not match {}: expected {expected}, got {got}. Nothing was changed.", release::SUMS_ASSET));

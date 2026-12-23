@@ -195,6 +195,27 @@ fn a_wrong_hash_or_size_installs_nothing() {
     assert!(!e.store.join("geo").exists());
 }
 
+/// `geo@1.0.0` is the listed 1.0.0, whatever else the index says about a `1.0.0+2`.
+#[test]
+fn a_listed_version_is_not_replaced_by_one_with_build_metadata() {
+    let e = env("build-metadata");
+    e.publish(&e.package("geo", "1.0.0", ""));
+    edit_index(&e, "geo", |v| {
+        let mut other = v["versions"][0].clone();
+        other["version"] = "1.0.0+2".into();
+        other["files"]["any"]["sha256"] = "0".repeat(64).into();
+        v["versions"].as_array_mut().unwrap().push(other);
+    });
+    let out = e.run(&["install", "geo@1.0.0"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(e.store.join("geo").join("1.0.0").is_dir());
+
+    let dir = e.package("two", "1.0.0+2", "");
+    let out = e.run(&["install", dir.to_str().unwrap()]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(out.stderr.contains("build metadata"), "{}", out.stderr);
+}
+
 fn zip_file(path: &Path, files: &[(&str, &str)]) {
     let mut w = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     for (n, t) in files {
@@ -487,6 +508,219 @@ fn offline_uses_what_is_installed() {
     assert_eq!(out.code, 0, "{}", out.all());
     assert!(out.stdout.contains("geo 1.0.0 is installed already"), "{}", out.all());
     assert!(!e.store.join("geo").join("1.1.0").exists());
+}
+
+/// `--offline` downloads nothing for a project's lock either, and says that it is why.
+#[test]
+fn offline_downloads_nothing_for_a_lock() {
+    let e = env("offline-lock");
+    e.publish(&e.package("geo", "1.0.0", ""));
+    let proj = e.root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert_eq!(e.run_in(&proj, &["init"]).code, 0);
+    assert_eq!(e.run_in(&proj, &["install", "geo"]).code, 0);
+    std::fs::remove_dir_all(&e.store).unwrap();
+    let out = e.run_in(&proj, &["--offline", "install"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(out.stderr.contains("geo 1.0.0 is not installed, and --offline downloads nothing"), "{}", out.stderr);
+    assert!(!e.store.join("geo").exists());
+    let out = e.run(&["--offline", "install", "geo"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(out.stderr.contains("geo 1.0.0 is not installed, and --offline downloads nothing"), "{}", out.stderr);
+}
+
+/// `qbit self check` and `update` have nothing but GitHub to ask.
+#[test]
+fn self_commands_do_not_go_online_with_offline() {
+    let e = env("offline-self");
+    for sub in ["check", "update"] {
+        // a proxy nobody listens at: a run that did ask gets no further than this computer
+        let out = Command::new(env!("CARGO_BIN_EXE_qbit"))
+            .args(["--offline", "self", sub, "--store"])
+            .arg(&e.store)
+            .env("ALL_PROXY", "http://127.0.0.1:9")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(text.contains(&format!("qbit self {sub} asks GitHub")) && text.contains("--offline"), "{text}");
+    }
+}
+
+/// A package installed from a folder or zip of this computer keeps to its installed
+/// versions: the registry's package of the same name is another package, taken only when
+/// its name is given to `qbit install`.
+#[test]
+fn a_local_package_is_not_replaced_by_the_registrys() {
+    let e = env("local-name");
+    let dir = e.package("mine", "0.3.0", "");
+    let proj = e.root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert_eq!(e.run_in(&proj, &["init"]).code, 0);
+    assert_eq!(e.run_in(&proj, &["install", dir.to_str().unwrap()]).code, 0);
+    e.publish(&e.package("mine", "0.3.5", ""));
+    e.publish(&e.package("app", "1.0.0", "\n[dependencies]\nmine = \"^0.3\"\n"));
+    let kept = |out: &Out| {
+        assert_eq!(out.code, 0, "{}", out.all());
+        assert!(out.all().contains("mine 0.3.0 came from this computer") && out.all().contains("qbit install mine"), "{}", out.all());
+        assert!(!e.store.join("mine").join("0.3.5").exists(), "{}", out.all());
+        let lock = read(&proj.join("qbnex.lock"));
+        assert!(lock.contains("source = \"local\"") && !lock.contains("0.3.5"), "{lock}");
+    };
+    kept(&e.run_in(&proj, &["update"]));
+    kept(&e.run(&["update"]));
+    // needed by a package of the registry too
+    kept(&e.run_in(&proj, &["install", "app"]));
+
+    // nor by a copy of the registry's package another project brought into the store
+    assert_eq!(e.run(&["install", "mine"]).code, 0);
+    assert!(e.store.join("mine").join("0.3.5").is_dir());
+    let out = e.run_in(&proj, &["update"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    let lock = read(&proj.join("qbnex.lock"));
+    assert!(lock.contains("source = \"local\"") && !lock.contains("0.3.5"), "{lock}");
+
+    // the lock says local, and the store has no copy: not a reason to take another package
+    std::fs::remove_dir_all(&e.store).unwrap();
+    let out = e.run_in(&proj, &["update"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(out.stderr.contains("qbit install <path>"), "{}", out.stderr);
+    assert!(!e.store.join("mine").exists());
+
+    let out = e.run_in(&proj, &["install", "mine"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    let lock = read(&proj.join("qbnex.lock"));
+    assert!(lock.contains("0.3.5") && !lock.contains("source = \"local\""), "{lock}");
+}
+
+/// `qbit install geo` takes the registry's package even when a local copy has the same or
+/// a higher number; a version only the local copy has is still that copy.
+#[test]
+fn a_name_given_to_install_takes_the_registrys_package() {
+    let e = env("local-switch");
+    let dir = e.package("geo", "1.0.0", "");
+    e.publish(&dir);
+    std::fs::write(dir.join("bas").join("geo.bas"), "' my own\n").unwrap();
+    assert_eq!(e.run(&["install", dir.to_str().unwrap()]).code, 0);
+    let bas = e.store.join("geo").join("1.0.0").join("bas").join("geo.bas");
+    assert_eq!(read(&bas), "' my own\n");
+    let out = e.run(&["install", "geo"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(read(&bas), "' geo 1.0.0\n");
+
+    let newer = e.package("geo", "2.0.0", "");
+    assert_eq!(e.run(&["install", newer.to_str().unwrap()]).code, 0);
+    let out = e.run(&["install", "geo@2.0.0"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(out.stdout.contains("geo 2.0.0 is installed already"), "{}", out.all());
+    let proj = e.root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert_eq!(e.run_in(&proj, &["init"]).code, 0);
+    let out = e.run_in(&proj, &["install", "geo"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    let lock = read(&proj.join("qbnex.lock"));
+    assert!(lock.contains("version = \"1.0.0\"") && lock.contains("source = \"registry\""), "{lock}");
+}
+
+/// The other way round: a project whose lock says registry does not get a copy that another
+/// project installed from a folder, whatever its number.
+#[test]
+fn a_locked_registry_package_is_not_replaced_by_a_local_one() {
+    let e = env("registry-name");
+    e.publish(&e.package("geo", "1.0.0", ""));
+    let proj = e.root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert_eq!(e.run_in(&proj, &["init"]).code, 0);
+    assert_eq!(e.run_in(&proj, &["install", "geo"]).code, 0);
+    for local in ["1.1.0", "1.2.0"] {
+        let dir = e.package("geo", local, "");
+        if local == "1.1.0" {
+            e.publish(&dir);
+        }
+        std::fs::write(dir.join("bas").join("geo.bas"), "' my own\n").unwrap();
+        assert_eq!(e.run(&["install", dir.to_str().unwrap()]).code, 0);
+        let out = e.run_in(&proj, &["update"]);
+        assert_eq!(out.code, 0, "{}", out.all());
+        let lock = read(&proj.join("qbnex.lock"));
+        assert!(lock.contains("version = \"1.1.0\"") && lock.contains("source = \"registry\""), "{local}: {lock}");
+        assert_eq!(read(&e.store.join("geo").join("1.1.0").join("bas").join("geo.bas")), "' geo 1.1.0\n", "{local}");
+    }
+}
+
+/// A package.toml in the store that cannot be read counts as not installed: the version
+/// can be installed again, and the other packages still update.
+#[test]
+fn a_damaged_package_in_the_store_is_installed_again() {
+    let e = env("damaged");
+    for n in ["geo", "two"] {
+        e.publish(&e.package(n, "1.0.0", ""));
+    }
+    assert_eq!(e.run(&["install", "geo", "two"]).code, 0);
+    let toml = e.store.join("geo").join("1.0.0").join("package.toml");
+    let good = read(&toml);
+    e.publish(&e.package("two", "1.1.0", ""));
+    std::fs::write(&toml, "").unwrap();
+    let out = e.run(&["update"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(e.store.join("two").join("1.1.0").is_dir(), "{}", out.all());
+    assert_eq!(read(&toml), good);
+    std::fs::write(&toml, "[package").unwrap();
+    let out = e.run(&["install", "geo"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(out.stdout.contains("Installed geo 1.0.0"), "{}", out.all());
+    assert_eq!(read(&toml), good);
+}
+
+/// The qbit that waits names the one it waits for only when it knows it (on Windows the
+/// lock file cannot be read while it is held).
+#[test]
+fn a_waiting_qbit_names_no_process_zero() {
+    use std::io::BufRead;
+    let e = env("waiting");
+    let dir = e.package("geo", "1.0.0", "");
+    let held = qb_qbit::store::Store::new(e.store.clone()).lock(&mut |_| {}).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_qbit"))
+        .arg("--store")
+        .arg(&e.store)
+        .arg("--registry")
+        .arg(&e.reg)
+        .arg("install")
+        .arg(&dir)
+        .current_dir(&e.root)
+        .env("NO_COLOR", "1")
+        .env("QBIT_NO_UPDATE_CHECK", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stderr.take().unwrap()).read_line(&mut line).unwrap();
+    drop(held);
+    assert!(child.wait().unwrap().success());
+    let known = format!("Waiting for another qbit (process {}) to finish ...", std::process::id());
+    assert_eq!(line.trim_end(), if cfg!(windows) { "Waiting for another qbit to finish ..." } else { &known });
+}
+
+/// A file that packs so well that installing its zip would be refused is refused when the
+/// zip is made, not first on the computer of someone who installs it.
+#[test]
+fn pack_refuses_what_install_would_refuse() {
+    let e = env("filler");
+    let dir = e.package("geo", "1.0.0", "");
+    let data = dir.join("bas").join("table.dat");
+    std::fs::write(&data, vec![0u8; 3 << 20]).unwrap();
+    let zip = e.root.join("geo.zip");
+    let out = e.run(&["pack", dir.to_str().unwrap(), "-o", zip.to_str().unwrap()]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(out.stderr.contains("bas/table.dat unpacks to more than 100 times its packed size"), "{}", out.stderr);
+    assert!(!zip.exists());
+    // up to 1 MiB is always fine
+    std::fs::write(&data, vec![0u8; 1 << 20]).unwrap();
+    assert_eq!(e.run(&["pack", dir.to_str().unwrap(), "-o", zip.to_str().unwrap()]).code, 0);
+    let out = e.run(&["install", zip.to_str().unwrap()]);
+    assert_eq!(out.code, 0, "{}", out.all());
 }
 
 /// Trying a pre-release does not make it what programs without a lock use, and update

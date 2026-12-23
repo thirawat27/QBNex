@@ -40,9 +40,7 @@ DIM SHARED PLFirst(0 TO 250) AS INTEGER, PLNext(0) AS INTEGER 'first operator of
 DIM SHARED PP_TypeMod(0) AS STRING, PP_ConvertedMod(0) AS STRING 'Prepass Name Conversion variables.
 Set_OrderOfOperations
 
-DIM SHARED vWatchOn, vWatchRecompileAttempts, vWatchDesiredState
-DIM SHARED vWatchNewVariable$, vWatchVariableExclusions$
-vWatchVariableExclusions$ = "@__LONG_VWATCH_LINENUMBER@__LONG_VWATCH_SUBLEVEL@__LONG_VWATCH_GOTO@@__STRING_VWATCH_SUBNAME@__STRING_VWATCH_CALLSTACK@__ARRAY_BYTE_VWATCH_BREAKPOINTS@__ARRAY_BYTE_VWATCH_SKIPLINES@__STRING_VWATCH_INTERNALSUBNAME@__ARRAY_STRING_VWATCH_STACK@"
+DIM SHARED createdVariable$ 'internal name of the variable dim2 made last
 
 
 DIM SHARED qbnexprefix_set_recompileAttempts, qbnexprefix_set_desiredState
@@ -54,7 +52,7 @@ REDIM SHARED SelectCaseHasCaseBlock(100)
 DIM SHARED ExecLevel(255), ExecCounter AS INTEGER
 'Line of each open $IF, for "$IF without $END IF". $IF nesting is kept apart from the
 'block stack (controltype) so a block may be opened inside a $IF and closed after it.
-DIM SHARED ExecRef(255) AS LONG
+DIM SHARED ExecRef(255) AS LONG, ExecRefFile(255) AS STRING 'the file: "" for the main one
 'Error message set by helper FUNCTIONs in the modules (they cannot set a$, which is not SHARED)
 DIM SHARED ModuleError$
 DIM SHARED UserDefineName(0 TO 1000) AS STRING
@@ -77,45 +75,22 @@ IF INSTR(Version$, "-") THEN UserDefineValue$(7) = LEFT$(Version$, INSTR(Version
 InitCompilerServices
 VerifyInternalFolderOrExit
 
-DIM SHARED DEPENDENCY_LAST
-CONST DEPENDENCY_LOADFONT = 1: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
-CONST DEPENDENCY_AUDIO_CONVERSION = 2: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
-CONST DEPENDENCY_AUDIO_DECODE = 3: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
-CONST DEPENDENCY_AUDIO_OUT = 4: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
-CONST DEPENDENCY_GL = 5: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
-CONST DEPENDENCY_IMAGE_CODEC = 6: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
-CONST DEPENDENCY_CONSOLE_ONLY = 7: DEPENDENCY_LAST = DEPENDENCY_LAST + 1 '=2 if via -g switch, =1 if via metacommand $CONSOLE:ONLY
 
-'Mostly string work, and short runs: the interpreter alone is as fast as with the JIT
-'and needs a fraction of the memory
-$JIT:OFF
-CONST DEPENDENCY_SOCKETS = 8: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
-CONST DEPENDENCY_PRINTER = 9: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
-CONST DEPENDENCY_ICON = 10: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
-CONST DEPENDENCY_SCREENIMAGE = 11: DEPENDENCY_LAST = DEPENDENCY_LAST + 1
-CONST DEPENDENCY_DEVICEINPUT = 12: DEPENDENCY_LAST = DEPENDENCY_LAST + 1 'removes support for gamepad input if not present
-CONST DEPENDENCY_ZLIB = 13: DEPENDENCY_LAST = DEPENDENCY_LAST + 1 'ZLIB library linkage, if desired, for compression/decompression.
-
-DIM SHARED DEPENDENCY(1 TO DEPENDENCY_LAST)
-
+DIM SHARED ConsoleOnly '$CONSOLE:ONLY, or a program that needs no window
 DIM SHARED UseGL 'declared SUB _GL (no params)
 InitPlatformDefaults
 
 TYPE usedVarList
-    AS LONG id, linenumber, includeLevel, includedLine, scope, localIndex
-    AS LONG arrayElementSize
-    AS _BYTE used, watch, isarray, displayFormat 'displayFormat: 0=DEC;1=HEX;2=BIN;3=OCT
-    AS STRING NAME, cname, varType, includedFile, subfunc
-    AS STRING watchRange, indexes, elements, elementTypes 'for Arrays and UDTs
-    AS STRING elementOffset, storage
+    AS LONG linenumber, includeLevel, includedLine, scope
+    AS _BYTE used, isarray
+    AS STRING NAME, cname, varType, includedFile
 END TYPE
 
-DIM SHARED typeDefinitions$
-DIM SHARED totalVariablesCreated AS LONG, totalMainVariablesCreated AS LONG
-'usedVariableList entries chained by a hash of their internal name (manageVariableList looks a
+DIM SHARED totalVariablesCreated AS LONG
+'usedVariableList entries chained by a hash of their internal name (FindVariable& looks a
 'name up on every identifier found; scanning the whole list made it quadratic)
-DIM SHARED varListHead(0 TO 4095) AS LONG, varListNext(1000) AS LONG, varListHeadCount AS LONG
-DIM SHARED totalWarnings AS LONG, warningListItems AS LONG
+DIM SHARED varListHead(0 TO 4095) AS LONG, varListNext(1000) AS LONG
+DIM SHARED totalWarnings AS LONG
 DIM SHARED ExeIconSet AS LONG, qbnexprefix$, qbnexprefix_set
 DIM SHARED recompileDimSharedInitialized AS _BYTE
 DIM SHARED VersionInfoSet AS _BYTE
@@ -161,10 +136,8 @@ DIM SHARED PassRule(1 TO OptMax) AS LONG
 'positive values refer to a flag value
 DIM SHARED LevelEntered(OptMax) 'up to 64 levels supported
 DIM SHARED separgs(OptMax + 1) AS STRING
-DIM SHARED separgslayout(OptMax + 1) AS STRING
 DIM SHARED separgsUsed AS LONG 'entries of these arrays the last seperateargs call may have filled
 DIM SHARED separgs_local(OptMax + 1) AS STRING
-DIM SHARED separgslayout_local(OptMax + 1) AS STRING
 DIM SHARED E
 DIM SHARED Error_Happened AS LONG
 DIM SHARED Error_Message AS STRING
@@ -316,7 +289,14 @@ FUNCTION getpid& ()
         IF IsAbsolutePath%(f$) = 0 THEN f$ = JoinPath$(_STARTDIR$, f$)
         'qb sub, where sub is a folder (and there is no sub.bas): not "sub.BAS was not found"
         IF _DIREXISTS(f$) AND _FILEEXISTS(f$ + ".bas") = 0 AND _FILEEXISTS(f$ + ".BAS") = 0 THEN ReportMissingSource cmdTypedFile$, -1
-        IF FileHasExtension(f$) = 0 THEN
+        cmdExt$ = ""
+        IF FileHasExtension(f$) THEN
+            'qb v1.2 where v1.2.bas is meant: ".2" is no extension
+            IF _FILEEXISTS(f$) = 0 AND (_FILEEXISTS(f$ + ".bas") OR _FILEEXISTS(f$ + ".BAS")) THEN cmdExt$ = "."
+        ELSE
+            cmdExt$ = "."
+        END IF
+        IF LEN(cmdExt$) THEN
             'name.bas where it exists (file names are case sensitive outside Windows), else name.BAS
             IF _FILEEXISTS(f$ + ".BAS") AND _FILEEXISTS(f$ + ".bas") = 0 THEN cmdExt$ = ".BAS" ELSE cmdExt$ = ".bas"
             f$ = f$ + cmdExt$
@@ -415,27 +395,21 @@ FUNCTION getpid& ()
     DIM SHARED prepass
 
 
-    DIM SHARED autoarray
 
-    DIM SHARED ontimerid, onkeyid, onstrigid
 
     DIM SHARED revertmaymusthave(1 TO 10000)
     DIM SHARED revertmaymusthaven
 
-    DIM SHARED dim2typepassback AS STRING 'passes back correct case sensitive version of type
 
 
     DIM SHARED inclevel
     DIM SHARED incname(100) AS STRING 'must be full path as given
     DIM SHARED inclinenumber(100) AS LONG
-    DIM SHARED incerror AS STRING
 
 
     DIM SHARED fix046 AS STRING
     fix046$ = "__" + "ASCII" + "_" + "CHR" + "_" + "046" + "__" 'broken up to avoid detection for layout reversion
 
-    DIM SHARED layout AS STRING 'layout text for tooling
-    DIM SHARED layoutok AS LONG 'tracks status of entire line
 
     '$INCLUDE:'global\compile_state.bas'
 
@@ -451,7 +425,6 @@ FUNCTION getpid& ()
 
     '-----------------------QBNex COMPILER ONCE ONLY SETUP CODE ENDS HERE---------------------------------------
 
-    noide:
     IF CMDLineFile = "" THEN
         'no source file: started from Explorer, the console window would close at
         'once, so explain how to use qb and wait; from a terminal, say what QBNex is
@@ -505,11 +478,8 @@ FUNCTION getpid& ()
     'if cmemlist(currentid+1)<>0 before calling regid the variable
     'MUST be defined in cmem!
 
-    fullrecompile:
 
-    BU_DEPENDENCY_CONSOLE_ONLY = DEPENDENCY(DEPENDENCY_CONSOLE_ONLY)
-    FOR i = 1 TO UBOUND(DEPENDENCY): DEPENDENCY(i) = 0: NEXT
-        DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) = BU_DEPENDENCY_CONSOLE_ONLY AND 2 'Restore -g switch if used
+    ConsoleOnly = 0
 
         Error_Happened = 0
         FrontendErrorHandled = 0
@@ -537,9 +507,6 @@ FUNCTION getpid& ()
 
             SubNameLabels = sp 'QBNex will perform a repass to resolve sub names used as labels
 
-            vWatchDesiredState = 0
-            vWatchRecompileAttempts = 0
-
             qbnexprefix_set_desiredState = 0
             qbnexprefix_set_recompileAttempts = 0
 
@@ -552,9 +519,6 @@ FUNCTION getpid& ()
             topLevelHoist = "": topLevelHoistReady = 0
 
             recompile:
-            vWatchOn = vWatchDesiredState
-            vWatchVariable "", -1 'reset internal variables list
-
             qbnexprefix_set = qbnexprefix_set_desiredState
             qbnexprefix$ = "_"
 
@@ -744,6 +708,9 @@ FUNCTION getpid& ()
                             topLevelHoist = topLevelHoistScan: topLevelHoistReady = -1
                             GOTO do_recompile
                         END IF
+                        'the first time that code was lowered before the procedures, TYPEs and labels after
+                        'it were known (OPTIONAL defaults, methods, GOTO out of TRY): now they are
+                        IF topLevelHoistInjected <> 0 AND LEN(topLevelHoistScan) <> 0 THEN topLevelHoist = topLevelHoistScan
 
                         lineinput3index = 1 'reset input line
 
@@ -766,7 +733,6 @@ FUNCTION getpid& ()
 
                         'i. check the value of error_line
                         'ii. jump to the appropriate label
-                        errorlabels = 0
 
                         '*** #22 & #23 are reserved for usage by chain & inpchain ***
 
@@ -774,7 +740,6 @@ FUNCTION getpid& ()
                         '*****#26 used for locking qbnex
 
 
-                        gosubid = 1
                         'to be included whenever return without a label is called
 
                         'return [label] in QBASIC was not possible in a sub/function, but QBNex will support this
@@ -793,16 +758,8 @@ FUNCTION getpid& ()
                             IF lastLine <> 0 OR firstLine <> 0 THEN
                                 lineBackup$ = a3$ 'backup the real first line (will be blank when lastline is set)
                                 sourceLineBackup$ = classSyntaxSourceLine
-                                IF firstLine <> 0 THEN StdLib_PrepareHoistedImports
                                 forceIncludeFromRoot$ = ""
-                                IF vWatchOn THEN
-                                    IF firstLine <> 0 THEN forceIncludeFromRoot$ = "compiler\support\vwatch\vwatch.bi"
-                                    IF lastLine <> 0 THEN forceIncludeFromRoot$ = "compiler\support\vwatch\vwatch.bm"
-                                ELSE
-                                    'IF firstLine <> 0 THEN forceIncludeFromRoot$ = "compiler\support\vwatch\vwatch_stub.bi"
-                                    IF lastLine <> 0 THEN forceIncludeFromRoot$ = "compiler\support\vwatch\vwatch_stub.bm"
-                                END IF
-                                IF firstLine <> 0 AND LEN(stdlibHeadFile$) THEN forceIncludeFromRoot$ = stdlibHeadFile$
+                                IF firstLine <> 0 THEN StdLib_PrepareHoistedImports: forceIncludeFromRoot$ = stdlibHeadFile$
                                 IF lastLine <> 0 AND LEN(stdlibBodyFile$) THEN forceIncludeFromRoot$ = stdlibBodyFile$
                                 firstLine = 0: lastLine = 0
                                 IF LEN(forceIncludeFromRoot$) THEN GOTO forceInclude
@@ -824,7 +781,6 @@ FUNCTION getpid& ()
 
                             impliedendif = 0
                             THENGOTO = 0
-                            continueline = 0
                             endifs = 0
                             lineelseused = 0
                             newif = 0
@@ -843,13 +799,9 @@ FUNCTION getpid& ()
                             IF Error_Happened THEN GOTO errmes
 
                             IF InValidLine(linenumber) THEN
-                                layoutok = 1
-                                layout$ = SPACE$(controllevel + 1) + LTRIM$(RTRIM$(a3$))
                                 GOTO nextmainpassline
                             END IF
 
-                            layout = ""
-                            layoutok = 1
 
                             IF NOT QuietMode THEN
                                 IF totallinenumber > 0 THEN
@@ -867,20 +819,15 @@ FUNCTION getpid& ()
                             IF LEN(_TRIM$(classSyntaxSourceLine)) THEN diagnosticSourceLine = _TRIM$(classSyntaxSourceLine)
                             wholeline = a3$
 
-                            layoutoriginal$ = a3$
-                            layoutcomment$ = "" 'clear any previous layout comment
-                            lhscontrollevel = controllevel
 
-                            linefragment = "[INFORMATION UNAVAILABLE]"
+                            linefragment = ""
                             IF LEN(a3$) = 0 THEN GOTO finishednonexec
 
-                            layoutdone = 1 'validates layout of any following goto finishednonexec/finishedline
 
                             'We've already figured out in the prepass which lines are invalidated by the precompiler
                             'No need to go over those lines again.
-                            'IF InValidLine(linenumber) THEN goto nextmainpassline 'layoutdone = 0: GOTO finishednonexec
 
-                            a3u$ = UCASE$(a3$)
+                            a3u$ = UCASE$(Directive_Text$(a3$))
 
                             'QBNex Metacommands
                             IF ASC(a3$) = 36 THEN '$
@@ -891,7 +838,6 @@ FUNCTION getpid& ()
                             IF directiveResult = 2 THEN a$ = ModuleError$: GOTO errmes
 
                             IF ExecLevel(ExecCounter) THEN 'don't check for any more metacommands except the one's which worth with the precompiler
-                            layoutdone = 0
                             GOTO finishednonexec 'we don't check for anything inside lines that we've marked for skipping
                         END IF
 
@@ -911,7 +857,6 @@ FUNCTION getpid& ()
                     END IF 'QBNex Metacommands
 
                     IF ExecLevel(ExecCounter) THEN
-                        layoutdone = 0
                         GOTO finishednonexec 'we don't check for anything inside lines that we've marked for skipping
                     END IF
 
@@ -952,43 +897,14 @@ FUNCTION getpid& ()
 
                         IF closedmain <> 0 AND subfunc = "" THEN a$ = "Labels cannot be placed between SUB/FUNCTIONs": GOTO errmes
 
-                        v = HashFind(label$, HASHFLAG_LABEL, ignore, r)
-                        addlabchk100:
-                        IF v THEN
-                            s = Labels(r).Scope
-                            IF s = subfuncn OR s = -1 THEN 'same scope?
-                            IF s = -1 THEN Labels(r).Scope = subfuncn 'acquire scope
-                            IF Labels(r).State = 1 THEN a$ = "Duplicate label (" + RTRIM$(Labels(r).cn) + ")": GOTO errmes
-                            'aquire state 0 types
-                            tlayout$ = RTRIM$(Labels(r).cn)
-                            GOTO addlabaq100
-                        END IF 'same scope
-                        IF v = 2 THEN v = HashFindCont(ignore, r): GOTO addlabchk100
-                    END IF
+                        r = DefineLabel(label$)
+                        IF Error_Happened THEN GOTO errmes
 
-                    'does not exist
-                    nLabels = nLabels + 1: IF nLabels > Labels_Ubound THEN Labels_Ubound = Labels_Ubound * 2: REDIM _PRESERVE Labels(1 TO Labels_Ubound) AS Label_Type
-                    Labels(nLabels) = Empty_Label
-                    HashAdd label$, HASHFLAG_LABEL, nLabels
-                    r = nLabels
-                    Labels(r).cn = tlayout$
-                    Labels(r).Scope = subfuncn
-                    addlabaq100:
-                    Labels(r).State = 1
-
-                    layout$ = tlayout$
                     IrLabelDef label$: IrPendLL = VAL(label$) 'ERL: set after the "line" marker (IrLine) so RESUME NEXT runs it
 
 
                     IF INSTR(label$, "p") THEN MID$(label$, INSTR(label$, "p"), 1) = "."
                     IF RIGHT$(label$, 1) = "d" OR RIGHT$(label$, 1) = "s" THEN label$ = LEFT$(label$, LEN(label$) - 1)
-                    inclinenump$ = ""
-                    IF inclinenumber(inclevel) THEN
-                        inclinenump$ = "," + str2$(inclinenumber(inclevel))
-                        thisincname$ = getfilepath$(incname$(inclevel))
-                        thisincname$ = MID$(incname$(inclevel), LEN(thisincname$) + 1)
-                        inclinenump$ = inclinenump$ + "," + CHR$(34) + thisincname$ + CHR$(34)
-                    END IF
                     IF n = 1 THEN GOTO finishednonexec
                     entireline$ = getelements(entireline$, 2, n): u$ = UCASE$(entireline$): n = n - 1
                     'note: fall through, numeric labels can be followed by alphanumeric label
@@ -1011,40 +927,12 @@ FUNCTION getpid& ()
 
                         IF closedmain <> 0 AND subfunc = "" THEN a$ = "Labels cannot be placed between SUB/FUNCTIONs": GOTO errmes
 
-                        v = HashFind(a$, HASHFLAG_LABEL, ignore, r)
-                        addlabchk:
-                        IF v THEN
-                            s = Labels(r).Scope
-                            IF s = subfuncn OR s = -1 THEN 'same scope?
-                            IF s = -1 THEN Labels(r).Scope = subfuncn 'acquire scope
-                            IF Labels(r).State = 1 THEN a$ = "Duplicate label (" + RTRIM$(Labels(r).cn) + ")": GOTO errmes
-                            'aquire state 0 types
-                            tlayout$ = RTRIM$(Labels(r).cn)
-                            GOTO addlabaq
-                        END IF 'same scope
-                        IF v = 2 THEN v = HashFindCont(ignore, r): GOTO addlabchk
-                    END IF
-                    'does not exist
-                    nLabels = nLabels + 1: IF nLabels > Labels_Ubound THEN Labels_Ubound = Labels_Ubound * 2: REDIM _PRESERVE Labels(1 TO Labels_Ubound) AS Label_Type
-                    Labels(nLabels) = Empty_Label
-                    HashAdd a$, HASHFLAG_LABEL, nLabels
-                    r = nLabels
-                    Labels(r).cn = tlayout$
-                    Labels(r).Scope = subfuncn
-                    addlabaq:
-                    Labels(r).State = 1
+                        r = DefineLabel(a$)
+                        IF Error_Happened THEN GOTO errmes
                     Labels(r).SourceLineNumber = linenumber
 
-                    IF LEN(layout$) THEN layout$ = layout$ + sp + tlayout$ + ":" ELSE layout$ = tlayout$ + ":"
 
                     IrLabelDef a$
-                    inclinenump$ = ""
-                    IF inclinenumber(inclevel) THEN
-                        inclinenump$ = "," + str2$(inclinenumber(inclevel))
-                        thisincname$ = getfilepath$(incname$(inclevel))
-                        thisincname$ = MID$(incname$(inclevel), LEN(thisincname$) + 1)
-                        inclinenump$ = inclinenump$ + "," + CHR$(34) + thisincname$ + CHR$(34)
-                    END IF
                     entireline$ = RIGHT$(entireline$, LEN(entireline$) - x3): u$ = UCASE$(entireline$)
                     n = numelements(entireline$): IF n = 0 THEN GOTO finishednonexec
                 END IF 'valid
@@ -1053,7 +941,6 @@ FUNCTION getpid& ()
 
         'remove leading ":"
         DO WHILE ASC(u$) = 58 '":"
-            IF LEN(layout$) THEN layout$ = layout$ + sp2 + ":" ELSE layout$ = ":"
             IF LEN(u$) = 1 THEN GOTO finishednonexec
             entireline$ = getelements(entireline$, 2, n): u$ = UCASE$(entireline$): n = n - 1
         LOOP
@@ -1111,7 +998,6 @@ FUNCTION getpid& ()
 
         IF e$ = ":" THEN
             IF i = start THEN
-                layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp2 + ":" ELSE layout$ = ":"
                 IF i <> n THEN continuelinefrom = i + 1
                 GOTO finishednonexec
             END IF
@@ -1194,7 +1080,6 @@ FUNCTION getpid& ()
     a$ = eleucase$(ca$) '***REVISE THIS SECTION LATER***
 
 
-    layoutdone = 0
 
     linefragment = a$
     n = numelements(a$)
@@ -1229,9 +1114,6 @@ IF n >= 1 THEN
         IF n = 1 THEN a$ = "Syntax error - Reference: LET variable = expression (tip: LET is entirely optional)": GOTO errmes
         ca$ = RIGHT$(ca$, LEN(ca$) - 4)
         n = n - 1
-        l$ = SCase$("Let")
-        IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
-        'note: layoutdone=1 will be set later
         GOTO letused
     END IF
 END IF
@@ -1242,8 +1124,6 @@ IF n >= 3 THEN
         letused:
         assign ca$, n
         IF Error_Happened THEN GOTO errmes
-        layoutdone = 1
-        IF LEN(layout$) = 0 THEN layout$ = tlayout$ ELSE layout$ = layout$ + sp + tlayout$
         GOTO finishedline
     END IF
 END IF '>=3
@@ -1258,19 +1138,10 @@ IrStmtEnd
 THENGOTO = 0
 finishedline2:
 
-inclinenump$ = ""
-IF inclinenumber(inclevel) THEN
-    inclinenump$ = "," + str2$(inclinenumber(inclevel))
-    thisincname$ = getfilepath$(incname$(inclevel))
-    thisincname$ = MID$(incname$(inclevel), LEN(thisincname$) + 1)
-    inclinenump$ = inclinenump$ + "," + CHR$(34) + thisincname$ + CHR$(34)
-END IF
-
 finishednonexec:
 
 firstLine = 0
 
-IF layoutdone = 0 THEN layoutok = 0 'invalidate layout if not handled
 
 IF continuelinefrom = 0 THEN 'note: manager #2 requires this condition
 
@@ -1281,9 +1152,6 @@ IF LEN(addmetainclude$) THEN
 
     IF inclevel = 0 THEN
         'backup line formatting
-        layoutcomment_backup$ = layoutcomment$
-        layoutok_backup = layoutok
-        layout_backup$ = layout$
     END IF
 
     a$ = addmetainclude$: addmetainclude$ = "" 'read/clear message
@@ -1315,7 +1183,7 @@ IF LEN(addmetainclude$) THEN
     'a file with $INCLUDEONCE in it is read the first time only
     IF IncludeOnce_Skip%(f$, incRangeTo) = 0 THEN
         qberrorhappened = -2 '***
-        OPEN f$ FOR BINARY AS #fh
+        OPEN Source_IncludeToOpen$(f$) FOR BINARY AS #fh
         qberrorhappened2: '***
         IF qberrorhappened <> -2 THEN qberrorhappened = 0: a$ = "File " + f$ + " cannot be read": GOTO errmes
         qberrorhappened = 0 'opened: a later internal error must not RESUME into this loop
@@ -1343,23 +1211,6 @@ DO WHILE inclevel
     IF IncludeHasLine% THEN
         a3$ = TopLevelRuntime_ProcessLine$(ClassSyntax_ProcessLine$(NextIncludeLine$))
         continuelinefrom = 0
-        'create extended error string 'incerror$'
-        e$ = " in line " + str2(inclinenumber(inclevel)) + " of " + IncludeChainName$(CLNG(inclevel)) + " included"
-        IF inclevel > 1 THEN
-            e$ = e$ + " (through "
-            FOR x = 1 TO inclevel - 1 STEP 1
-                e$ = e$ + IncludeChainName$(CLNG(x))
-                IF x < inclevel - 1 THEN 'a sep is req
-                IF x = inclevel - 2 THEN
-                    e$ = e$ + " then "
-                ELSE
-                    e$ = e$ + ", "
-                END IF
-            END IF
-        NEXT
-        e$ = e$ + ")"
-    END IF
-    incerror$ = e$
     linenumber = linenumber - 1 'lower official linenumber to counter later increment
     GOTO includeline
 END IF
@@ -1378,9 +1229,6 @@ IF inclevel = 0 THEN
         GOTO forceIncludeCompleted
     END IF
     'restore line formatting
-    layoutok = layoutok_backup
-    layout$ = layout_backup$
-    layoutcomment$ = layoutcomment_backup$
 END IF
 LOOP 'fall through to next section...
 '(end manager)
@@ -1391,7 +1239,6 @@ END IF 'continuelinefrom=0
 
 
 
-'layout is not currently used by the compiler, if it was it would be used here
 nextmainpassline:
 LOOP
 
@@ -1452,36 +1299,6 @@ IF definingtype THEN linenumber = definingtypeerror: a$ = "TYPE without END TYPE
         'udt is non-zero if this is an array of udt's, to allow examining each udt element
         '$INCLUDE:'includes\codegen.bas'
 
-
-        SUB vWatchVariable (this$, action AS _BYTE)
-            STATIC totalLocalVariables AS LONG
-            STATIC totalMainModuleVariables AS LONG
-
-            SELECT CASE action
-            CASE -1 'reset
-                totalLocalVariables = 0
-                totalMainModuleVariables = 0
-            CASE 0 'add
-                IF INSTR(vWatchVariableExclusions$, "@" + this$ + "@") > 0 OR LEFT$(this$, 12) = "_SUB_VWATCH_" THEN
-                    EXIT SUB
-                END IF
-
-                vWatchNewVariable$ = this$
-                IF subfunc = "" THEN
-                    totalMainModuleVariables = totalMainModuleVariables + 1
-                    manageVariableList id.cn, this$, totalMainModuleVariables - 1, 0
-                ELSE
-                    totalLocalVariables = totalLocalVariables + 1
-                    manageVariableList id.cn, this$, totalLocalVariables - 1, 0
-                END IF
-            CASE 1 'reset
-                IF subfunc = "" THEN
-                    totalMainModuleVariables = 0
-                ELSE
-                    totalLocalVariables = 0
-                END IF
-            END SELECT
-        END SUB
 
         SUB closemain
             IrCloseMain
@@ -1574,12 +1391,6 @@ END FUNCTION
 
 '$INCLUDE:'includes\support.bas'
 
-
-SUB ReserveUniqueNumber
-    'takes the next unique number where the expression checker always took one, so
-    'the numbers later code takes (and the QIR labels made from them) stay the same
-    u = uniquenumber
-END SUB
 
 FUNCTION validname (a$)
     'notes:

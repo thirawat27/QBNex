@@ -5,13 +5,22 @@
 # Build artifacts
 *.o
 *.a
-*.exe
+**/*.exe
 qb-stage0
+dist/
+target-agents/
 
 # Generated files
 qb.exe
 qb
 qbnex
+qbit
+
+# Local files that git ignores too
+.claude/
+temp/
+Game/
+tests/corpus-local/*
 
 # IDE
 .vscode/

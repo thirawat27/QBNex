@@ -1,0 +1,38 @@
+a():-1 
+ERASE: 0 
+  error 308 
+b() stays:-1  5 
+REDIM: 0 
+  error 308 
+REDIM _PRESERVE: 0 
+  error 308 
+and again: 0 
+  error 308 
+a new block:-1 
+ 99  0 
+ERASE of a static array:-1 
+a field:-1 
+ 99  99 
+in the SUB:-1 
+ 99 
+local variable: 0 
+  error 308 
+  error 308 
+q = 1 
+in the SUB:-1 
+ 99 
+local array: 0 
+  error 308 
+parameter:-1 
+ 99 
+in the SUB:-1 
+ 99 
+element: 0 
+  error 308 
+REDIM: 0 
+  error 308 
+depth 1 -1 
+depth 2 -1 
+depth 3 -1 
+hot: 15000  5000 
+hot: 20000  5001 

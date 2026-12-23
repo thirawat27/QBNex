@@ -1,6 +1,7 @@
 //! Per-file facts the server needs: symbols, include directives, and the
 //! tokens that may refer to symbols.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use qb_syntax::{BlockKind, Node, NodeKind, Parse, Role, TokenKind};
@@ -10,7 +11,10 @@ pub enum SymbolKind {
     Sub,
     Function,
     Type,
+    Class,
     Field,
+    /// a member of a CLASS that is called: METHOD, CONSTRUCTOR, SUB, FUNCTION
+    Method,
     Const,
     Label,
     LineNumber,
@@ -28,9 +32,10 @@ pub struct Symbol {
     pub name_range: Range<usize>,
     /// First line of the construct, for hovers.
     pub detail: String,
-    /// TYPE fields.
+    /// Fields of a TYPE or CLASS, and the methods of a CLASS.
     pub children: Vec<Symbol>,
-    /// Declared type of a variable or field (`List` in `DIM names AS List`).
+    /// Declared type of a variable or field (`List` in `DIM names AS List`);
+    /// the base class of a CLASS.
     pub type_name: Option<String>,
     /// The SUB/FUNCTION a parameter or local variable belongs to (its whole
     /// block); `None` for main-module names.
@@ -43,6 +48,13 @@ impl Symbol {
     pub fn visible_at(&self, offset: usize) -> bool {
         self.scope.as_ref().is_none_or(|r| r.contains(&offset))
     }
+
+    /// Whether this is a member of a CLASS that gives a value back: a FUNCTION, or a
+    /// METHOD with a type suffix.
+    pub fn is_function_method(&self) -> bool {
+        self.kind == SymbolKind::Method
+            && (qb_syntax::strip_suffix(&self.name) != self.name || self.detail.get(..8).is_some_and(|w| w.eq_ignore_ascii_case("FUNCTION")))
+    }
 }
 
 /// A token that may refer to a symbol.
@@ -54,12 +66,72 @@ pub struct NameRef {
     pub is_line_number: bool,
 }
 
+/// A block with names of its own: a SUB or FUNCTION, a method of a CLASS, a `DEF FN`.
+#[derive(Clone, Debug)]
+struct Procedure {
+    range: Range<usize>,
+    def_fn: bool,
+    /// index of the one around it (only in a program with an unclosed block)
+    outer: Option<usize>,
+}
+
+/// Where a symbol is: its index, and its child's when it is one.
+type Place = (usize, Option<usize>);
+
 #[derive(Clone, Debug)]
 pub struct Analysis {
     pub symbols: Vec<Symbol>,
     /// (path as written, range of the directive)
     pub includes: Vec<(String, Range<usize>)>,
     pub refs: Vec<NameRef>,
+    /// in source order
+    procedures: Vec<Procedure>,
+    /// indices of the CLASS symbols, in source order
+    classes: Vec<usize>,
+    /// base name -> start of the procedure it is local to -> its symbols
+    names: HashMap<String, HashMap<Option<usize>, Vec<Place>>>,
+}
+
+impl Analysis {
+    /// The innermost procedure around `offset`, by its index.
+    fn innermost(&self, offset: usize) -> Option<usize> {
+        let mut at = self.procedures.partition_point(|p| p.range.start <= offset).checked_sub(1);
+        while let Some(i) = at.filter(|&i| !self.procedures[i].range.contains(&offset)) {
+            at = self.procedures[i].outer;
+        }
+        at
+    }
+
+    /// The start of the procedure around `offset`; with `def_fn` also of a `DEF FN`. A
+    /// `DEF FN` shares the module's variables, but its parameters are its own, so a
+    /// name can mean two things in the module.
+    pub fn procedure_at(&self, offset: usize, def_fn: bool) -> Option<usize> {
+        let mut at = self.innermost(offset);
+        while let Some(i) = at.filter(|&i| self.procedures[i].def_fn && !def_fn) {
+            at = self.procedures[i].outer;
+        }
+        at.map(|i| self.procedures[i].range.start)
+    }
+
+    /// The CLASS around `offset`.
+    pub fn class_at(&self, offset: usize) -> Option<&Symbol> {
+        let before = self.classes.partition_point(|&i| self.symbols[i].range.start <= offset);
+        self.classes[..before].last().map(|&i| &self.symbols[i]).filter(|c| c.range.contains(&offset))
+    }
+
+    /// The symbols (members included) called `base` ([`base_name`]) that are seen at
+    /// `offset` of this file, or from another file (`None`), in source order.
+    pub fn named(&self, base: &str, offset: Option<usize>) -> Vec<&Symbol> {
+        let Some(of) = self.names.get(base) else { return Vec::new() };
+        let mut places: Vec<Place> = of.get(&None).cloned().unwrap_or_default();
+        let mut at = offset.and_then(|o| self.innermost(o));
+        while let Some(i) = at {
+            places.extend(of.get(&Some(self.procedures[i].range.start)).into_iter().flatten());
+            at = self.procedures[i].outer;
+        }
+        places.sort_unstable();
+        places.into_iter().map(|(i, child)| child.map_or(&self.symbols[i], |c| &self.symbols[i].children[c])).collect()
+    }
 }
 
 /// Upper-case name with any type suffix removed.
@@ -140,9 +212,24 @@ pub fn analyze(p: &Parse) -> Analysis {
         }
     }
 
-    collect_defs(p, &p.root, &mut symbols, false, None);
+    let mut procedures: Vec<Procedure> = Vec::new();
+    collect_defs(p, &p.root, &mut symbols, &mut procedures, None, None);
     symbols.sort_by_key(|s| s.range.start);
-    Analysis { symbols, includes, refs }
+    let mut open: Vec<usize> = Vec::new();
+    for i in 0..procedures.len() {
+        while open.pop_if(|&mut o| procedures[o].range.end <= procedures[i].range.start).is_some() {}
+        procedures[i].outer = open.last().copied();
+        open.push(i);
+    }
+    let mut names: HashMap<String, HashMap<Option<usize>, Vec<Place>>> = HashMap::new();
+    for (i, s) in symbols.iter().enumerate() {
+        names.entry(base_name(&s.name)).or_default().entry(s.scope.as_ref().map(|r| r.start)).or_default().push((i, None));
+        for (c, m) in s.children.iter().enumerate() {
+            names.entry(base_name(&m.name)).or_default().entry(None).or_default().push((i, Some(c)));
+        }
+    }
+    let classes = symbols.iter().enumerate().filter(|(_, s)| s.kind == SymbolKind::Class).map(|(i, _)| i).collect();
+    Analysis { symbols, includes, refs, procedures, classes, names }
 }
 
 fn sig_tokens(p: &Parse, stmt: &Node) -> Vec<(TokenKind, Range<usize>, String)> {
@@ -158,29 +245,74 @@ fn is_name(k: TokenKind) -> bool {
     matches!(k, TokenKind::Ident | TokenKind::Keyword)
 }
 
-fn collect_defs(p: &Parse, node: &Node, out: &mut Vec<Symbol>, in_library: bool, scope: Option<&Range<usize>>) {
+/// The fields a line of a TYPE or CLASS declares: `x AS LONG`, or `AS LONG x, y`.
+fn fields(p: &Parse, stmt: &Node) -> Vec<Symbol> {
+    let sig = sig_tokens(p, stmt);
+    let is = |i: usize, word: &str| sig.get(i).is_some_and(|t| t.2.eq_ignore_ascii_case(word));
+    let (ty, names) = if is(0, "AS") {
+        let ty = if is(1, "_UNSIGNED") { 2 } else { 1 };
+        // `AS STRING * 8 name`
+        let first = if is(ty + 1, "*") { ty + 3 } else { ty + 1 };
+        (ty, (first..sig.len()).filter(|&i| i == first || is(i - 1, ",")).collect())
+    } else if is(1, "AS") {
+        (2, vec![0])
+    } else {
+        return Vec::new();
+    };
+    let type_name = sig.get(ty).filter(|t| is_name(t.0)).map(|t| t.2.clone());
+    let range = stmt.range(&p.tokens);
+    names
+        .into_iter()
+        .map(|i| &sig[i])
+        .filter(|t| is_name(t.0))
+        .map(|t| Symbol {
+            name: t.2.clone(),
+            kind: SymbolKind::Field,
+            range: range.clone(),
+            name_range: t.1.clone(),
+            detail: first_line(&p.text[range.clone()]),
+            children: Vec::new(),
+            type_name: type_name.clone(),
+            scope: None,
+        })
+        .collect()
+}
+
+/// The symbol a block defines, named by word `name` of its header.
+fn block_symbol(p: &Parse, block: &Node, kind: SymbolKind, name: usize) -> Option<Symbol> {
+    let header = block.header()?;
+    sig_tokens(p, header).get(name).filter(|t| is_name(t.0)).map(|t| Symbol {
+        name: t.2.clone(),
+        kind,
+        range: block.range(&p.tokens),
+        name_range: t.1.clone(),
+        detail: first_line(&p.text[header.range(&p.tokens)]),
+        children: Vec::new(),
+        type_name: None,
+        scope: None,
+    })
+}
+
+/// `within`: the innermost block around `node`.
+fn collect_defs(p: &Parse, node: &Node, out: &mut Vec<Symbol>, procedures: &mut Vec<Procedure>, within: Option<BlockKind>, scope: Option<&Range<usize>>) {
+    let in_library = within == Some(BlockKind::DeclareLibrary);
     for child in node.child_nodes() {
         match child.kind {
             NodeKind::Block(kind) => {
-                let header = child.header().unwrap();
+                // (without one, the header is in another branch of a `$IF`)
+                let Some(header) = child.header() else {
+                    collect_defs(p, child, out, procedures, Some(kind), scope);
+                    continue;
+                };
                 let sig = sig_tokens(p, header);
                 let block_range = child.range(&p.tokens);
-                let detail = first_line(&p.text[header.range(&p.tokens)]);
-                let mk = |k: SymbolKind, idx: usize| {
-                    sig.get(idx).filter(|t| is_name(t.0)).map(|t| Symbol {
-                        name: t.2.clone(),
-                        kind: k,
-                        range: block_range.clone(),
-                        name_range: t.1.clone(),
-                        detail: detail.clone(),
-                        children: Vec::new(),
-                        type_name: None,
-                        scope: None,
-                    })
-                };
-                let procedure = matches!(kind, BlockKind::Sub | BlockKind::Function | BlockKind::DefFn);
+                let procedure = kind.is_procedure() || kind == BlockKind::DefFn;
                 if procedure {
-                    out.extend(mk(if kind == BlockKind::Sub { SymbolKind::Sub } else { SymbolKind::Function }, 1));
+                    procedures.push(Procedure { range: block_range.clone(), def_fn: kind == BlockKind::DefFn, outer: None });
+                    // (a CLASS has its members already)
+                    if within != Some(BlockKind::Class) {
+                        out.extend(block_symbol(p, child, if kind == BlockKind::Sub { SymbolKind::Sub } else { SymbolKind::Function }, 1));
+                    }
                     for (i, ty) in params(&sig) {
                         let t = &sig[i];
                         out.push(Symbol {
@@ -195,21 +327,20 @@ fn collect_defs(p: &Parse, node: &Node, out: &mut Vec<Symbol>, in_library: bool,
                         });
                     }
                 }
-                if kind == BlockKind::Type && let Some(mut s) = mk(SymbolKind::Type, 1) {
-                    for stmt in statements_of(child) {
-                        let f = sig_tokens(p, stmt);
-                        if f.len() >= 2 && is_name(f[0].0) && f[1].2.eq_ignore_ascii_case("AS") {
-                            s.children.push(Symbol {
-                                name: f[0].2.clone(),
-                                kind: SymbolKind::Field,
-                                range: stmt.range(&p.tokens),
-                                name_range: f[0].1.clone(),
-                                detail: first_line(&p.text[stmt.range(&p.tokens)]),
-                                children: Vec::new(),
-                                type_name: f.get(2).filter(|t| is_name(t.0)).map(|t| t.2.clone()),
-                                scope: None,
-                            });
+                if let BlockKind::Type | BlockKind::Class = kind
+                    && let Some(mut s) = block_symbol(p, child, if kind == BlockKind::Type { SymbolKind::Type } else { SymbolKind::Class }, 1)
+                {
+                    for part in child.child_nodes().filter(|n| n.kind == NodeKind::Body).flat_map(Node::child_nodes) {
+                        match part.kind {
+                            NodeKind::Block(member) if member.is_procedure() => {
+                                s.children.extend(block_symbol(p, part, SymbolKind::Method, usize::from(member != BlockKind::Constructor)));
+                            }
+                            NodeKind::Statement(_) => s.children.extend(fields(p, part)),
+                            _ => {}
                         }
+                    }
+                    if kind == BlockKind::Class && sig.get(2).is_some_and(|t| t.2.eq_ignore_ascii_case("EXTENDS")) {
+                        s.type_name = sig.get(3).map(|t| t.2.clone());
                     }
                     out.push(s);
                 }
@@ -221,12 +352,11 @@ fn collect_defs(p: &Parse, node: &Node, out: &mut Vec<Symbol>, in_library: bool,
                     if !procedure {
                         statement_defs(p, header, out, in_library, scope);
                     }
-                    collect_defs(p, child, out, in_library || kind == BlockKind::DeclareLibrary, inner);
+                    collect_defs(p, child, out, procedures, Some(kind), inner);
                 }
             }
-            NodeKind::Body => collect_defs(p, child, out, in_library, scope),
             NodeKind::Statement(_) => statement_defs(p, child, out, in_library, scope),
-            NodeKind::Root => collect_defs(p, child, out, in_library, scope),
+            NodeKind::Body | NodeKind::Root => collect_defs(p, child, out, procedures, within, scope),
         }
     }
 }
@@ -274,10 +404,6 @@ fn params(sig: &[(TokenKind, Range<usize>, String)]) -> Vec<(usize, Option<Strin
         }
     }
     out
-}
-
-fn statements_of(block: &Node) -> impl Iterator<Item = &Node> {
-    block.child_nodes().filter(|n| n.kind == NodeKind::Body).flat_map(Node::child_nodes).filter(|s| matches!(s.kind, NodeKind::Statement(_)))
 }
 
 fn statement_defs(p: &Parse, stmt: &Node, out: &mut Vec<Symbol>, in_library: bool, scope: Option<&Range<usize>>) {
@@ -498,6 +624,10 @@ mod tests {
         assert_eq!(ty("q"), Some("Box"));
         assert!(a.symbols.iter().all(|s| s.name != "Dict"));
         assert_eq!(a.symbols[0].children[0].type_name.as_deref(), Some("List"));
+        // the type first, for every field of the line
+        let a = analyze(&qb_syntax::parse("TYPE Rec\nAS LONG x, y\nAS _UNSIGNED LONG u,v\nAS STRING * 8 tag\nAS Box b\nz AS SINGLE\nEND TYPE\n"));
+        let fields: Vec<(&str, Option<&str>)> = a.symbols[0].children.iter().map(|f| (f.name.as_str(), f.type_name.as_deref())).collect();
+        assert_eq!(fields, vec![("x", Some("LONG")), ("y", Some("LONG")), ("u", Some("LONG")), ("v", Some("LONG")), ("tag", Some("STRING")), ("b", Some("Box")), ("z", Some("SINGLE"))]);
     }
 
     #[test]

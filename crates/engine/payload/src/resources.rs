@@ -95,6 +95,8 @@ pub fn icon_resources(ico: &[u8], group: u16) -> Result<Vec<Resource>, String> {
 pub struct VersionInfo {
     pub file_version: Option<[u16; 4]>,
     pub product_version: Option<[u16; 4]>,
+    /// The file is a pre-release (VS_FF_PRERELEASE; `$VERSIONINFO` does not set it).
+    pub prerelease: bool,
     pub strings: Vec<(String, String)>,
 }
 
@@ -165,6 +167,7 @@ pub fn version_resource(info: &VersionInfo) -> Vec<u8> {
     let ls = |v: [u16; 4]| (u32::from(v[2]) << 16) | u32::from(v[3]);
     const VOS_NT_WINDOWS32: u32 = 0x0004_0004;
     const VFT_APP: u32 = 0x1;
+    const VS_FF_PRERELEASE: u32 = 0x2;
     let fixed: Vec<u8> = [
         0xFEEF_04BD, // signature
         0x0001_0000, // structure version
@@ -173,7 +176,7 @@ pub fn version_resource(info: &VersionInfo) -> Vec<u8> {
         ms(product),
         ls(product),
         0x3F, // valid flags
-        0,    // flags
+        if info.prerelease { VS_FF_PRERELEASE } else { 0 }, // flags
         VOS_NT_WINDOWS32,
         VFT_APP,
         0,
@@ -674,6 +677,7 @@ mod tests {
         VersionInfo {
             file_version: Some([1, 2, 3, 4]),
             product_version: None,
+            prerelease: false,
             strings: vec![("CompanyName".into(), "Acme Ltd".into()), ("ProductName".into(), "Rocket \u{0E01}".into())],
         }
     }
@@ -860,7 +864,7 @@ mod tests {
     /// A text the program gives itself wins over the number, whatever the case of its key.
     #[test]
     fn a_version_text_is_not_written_twice() {
-        let info = VersionInfo { file_version: Some([1, 2, 3, 4]), product_version: Some([5, 6, 7, 8]), strings: vec![("fileversion".into(), "1.2 beta".into())] };
+        let info = VersionInfo { file_version: Some([1, 2, 3, 4]), product_version: Some([5, 6, 7, 8]), prerelease: false, strings: vec![("fileversion".into(), "1.2 beta".into())] };
         let strings = version_strings(&version_resource(&info));
         assert_eq!(strings, [("fileversion".to_string(), "1.2 beta".to_string()), ("ProductVersion".to_string(), "5.6.7.8".to_string())]);
     }

@@ -53,13 +53,18 @@ FUNCTION IrValueTemp$ (e$, t AS LONG, size AS LONG)
     IrValueTemp$ = IrAddr$(p$)
 END FUNCTION
 
+'the name f$ of a _MEM command with the _ that a $NOPREFIX program may leave out; other names as they are
+FUNCTION IrMemName$ (f$)
+    IF qbnexprefix_set = 1 AND LEFT$(f$, 3) = "MEM" THEN IrMemName$ = "_" + f$ ELSE IrMemName$ = f$
+END FUNCTION
+
 'm = _MEMNEW(n) / _MEM(x) / _MEM(offset, size): writes the block at dst$
 'returns 0 if rhs$ is not one of those
 FUNCTION IrMemAssign% (dst$, rhs$)
     DIM f$, n AS LONG, j AS LONG, inner$, k AS LONG, x$, y$, p$, t AS LONG, st$, sz AS LONG, mt AS LONG, es AS LONG, vn$, sy$
     DIM sv(1 TO 4) AS STRING
     n = numelements(rhs$)
-    f$ = UCASE$(getelement$(rhs$, 1))
+    f$ = IrMemName$(UCASE$(getelement$(rhs$, 1)))
     IF f$ = "_MEMIMAGE" THEN
         'm = _MEMIMAGE / _MEMIMAGE(handle): the pixels of the destination image or of an image
         IF n = 1 THEN
@@ -95,7 +100,7 @@ FUNCTION IrMemAssign% (dst$, rhs$)
         IrE "rt _MEMAT " + dst$ + " " + IrI64At$(sv(1)) + " " + IrI64At$(sv(2))
         EXIT FUNCTION
     END IF
-    IrQuiet = -1: p$ = IrPlace$(sv(1), t): IrQuiet = 0
+    p$ = IrTryPlace$(sv(1), t)
     IF p$ = "" THEN IrNotSup "_MEM argument": EXIT FUNCTION
     IF LEFT$(p$, 1) = "A" THEN
         x$ = IrAddr$(p$)
@@ -151,7 +156,7 @@ SUB IrMemStmt (f$)
             t = IrAsType&(sv(4))
             IF t = 0 THEN
                 'without AS: the bytes of a variable (as QB64 does), or of a STRING value
-                IrQuiet = -1: p$ = IrPlace$(fixoperationorder$(sv(4)), t): IrQuiet = 0
+                p$ = IrTryPlace$(fixoperationorder$(sv(4)), t)
                 IF LEN(p$) AND LEFT$(p$, 1) <> "A" AND IrPlaceSTy$(p$) <> "str" THEN
                     sz = IrSize&(IrPlaceSTy$(p$))
                     IrE "rt _MEMFILLP " + blk$ + " " + off$ + " " + x$ + " " + IrAddr$(p$) + " " + IrConst$("i64", str2$(sz))
@@ -172,7 +177,7 @@ SUB IrMemStmt (f$)
         CASE "_MEMPUT"
             t = IrAsType&(sv(3))
             IF t = 0 THEN
-                IrQuiet = -1: p$ = IrPlace$(fixoperationorder$(sv(3)), t): IrQuiet = 0
+                p$ = IrTryPlace$(fixoperationorder$(sv(3)), t)
                 IF LEN(p$) AND LEFT$(p$, 1) <> "A" AND IrPlaceSTy$(p$) <> "str" THEN
                     sz = IrSize&(IrPlaceSTy$(p$))
                     y$ = IrReg$: IrE "rt " + y$ + " _MEMGETP " + blk$ + " " + off$ + " " + IrConst$("i64", str2$(sz))

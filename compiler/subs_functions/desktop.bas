@@ -110,7 +110,7 @@ id.hr_syntax = "FILES fileSpec$"
 regid
 
 clearid
-id.n = qbnexprefix$ + "PrintImage": id.Dependency = DEPENDENCY_PRINTER
+id.n = qbnexprefix$ + "PrintImage"
 id.subfunc = 2
 id.callname = "sub__printimage"
 id.args = 1
@@ -142,7 +142,7 @@ id.hr_syntax = "_SCREENPRINT text$"
 regid
 
 clearid
-id.n = qbnexprefix$ + "ScreenImage": id.Dependency = DEPENDENCY_SCREENIMAGE
+id.n = qbnexprefix$ + "ScreenImage"
 id.subfunc = 1
 id.callname = "func__screenimage"
 id.args = 4
@@ -256,7 +256,7 @@ id.hr_syntax = "_CLIPBOARD$"
 regid
 
 clearid
-id.n = qbnexprefix$ + "ClipboardImage": id.Dependency = DEPENDENCY_SCREENIMAGE
+id.n = qbnexprefix$ + "ClipboardImage"
 id.subfunc = 1
 id.callname = "func__clipboardimage"
 id.ret = LONGTYPE - ISPOINTER
@@ -264,7 +264,7 @@ id.hr_syntax = "_CLIPBOARDIMAGE"
 regid
 
 clearid
-id.n = qbnexprefix$ + "ClipboardImage": id.Dependency = DEPENDENCY_SCREENIMAGE
+id.n = qbnexprefix$ + "ClipboardImage"
 id.subfunc = 2
 id.callname = "sub__clipboardimage"
 id.args = 1
@@ -282,7 +282,7 @@ id.hr_syntax = "_EXIT"
 regid
 
 clearid
-id.n = qbnexprefix$ + "OpenHost": id.Dependency = DEPENDENCY_SOCKETS
+id.n = qbnexprefix$ + "OpenHost"
 id.subfunc = 1
 id.callname = "func__openhost"
 id.args = 1
@@ -323,7 +323,7 @@ id.hr_syntax = "_OPENCONNECTION(hostHandle)"
 regid
 
 clearid
-id.n = qbnexprefix$ + "OpenClient": id.Dependency = DEPENDENCY_SOCKETS
+id.n = qbnexprefix$ + "OpenClient"
 id.subfunc = 1
 id.callname = "func__openclient"
 id.args = 1
@@ -442,7 +442,7 @@ id.hr_syntax = "_DELAY seconds!"
 regid
 
 clearid
-id.n = qbnexprefix$ + "Icon": id.Dependency = DEPENDENCY_ICON
+id.n = qbnexprefix$ + "Icon"
 id.subfunc = 2
 id.callname = "sub__icon"
 id.args = 2

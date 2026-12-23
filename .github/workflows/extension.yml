@@ -5,13 +5,13 @@ name: VS Code extension
 # change there runs this too.
 on:
   push:
-    branches: ["main", "rust-port"]
+    branches: ["main"]
     paths:
       - "packaging/vscode/**"
       - "crates/compiler/syntax/**"
       - ".github/workflows/extension.yml"
   pull_request:
-    branches: ["main", "rust-port"]
+    branches: ["main"]
     paths:
       - "packaging/vscode/**"
       - "crates/compiler/syntax/**"

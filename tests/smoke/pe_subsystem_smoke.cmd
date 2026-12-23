@@ -23,7 +23,7 @@ for %%n in (win con only) do (
         exit /b 1
     )
 )
-powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; function Sub($f) { $b = [IO.File]::ReadAllBytes($f); $pe = [BitConverter]::ToInt32($b, 0x3C); [BitConverter]::ToUInt16($b, $pe + 92) }; $w = Sub '%TMPDIR%\win.exe'; $c = Sub '%TMPDIR%\con.exe'; $o = Sub '%TMPDIR%\only.exe'; Write-Host ('PE subsystem: window ' + $w + ', $CONSOLE ' + $c + ', $CONSOLE:ONLY ' + $o); if ($w -ne 2 -or $c -ne 3 -or $o -ne 3) { exit 1 }"
+powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; function Sub($f) { $b = [IO.File]::ReadAllBytes($f); $pe = [BitConverter]::ToInt32($b, 0x3C); [BitConverter]::ToUInt16($b, $pe + 92) }; $w = Sub ($env:TMPDIR + '\win.exe'); $c = Sub ($env:TMPDIR + '\con.exe'); $o = Sub ($env:TMPDIR + '\only.exe'); Write-Host ('PE subsystem: window ' + $w + ', $CONSOLE ' + $c + ', $CONSOLE:ONLY ' + $o); if ($w -ne 2 -or $c -ne 3 -or $o -ne 3) { exit 1 }"
 if errorlevel 1 (
     echo [FAIL] pe subsystem smoke: expected window 2 ^(GUI^), console 3
     exit /b 1

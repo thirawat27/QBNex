@@ -60,10 +60,11 @@ function Add-Reaction([string]$Content) {
     Invoke-GhWrite -DryRun:$DryRun @('api', '--method', 'POST', "repos/$Repo/issues/comments/$CommentId/reactions", '-f', "content=$Content")
 }
 
-# "@a @b" or "a, b" to logins; the commenter when nobody is named.
+# "@a @b" or "a, b" to logins; the commenter when nothing is written, nobody when
+# what is written names nobody.
 function Split-Logins([string]$Text) {
-    $logins = @($Text -split '[\s,]+' | ForEach-Object { $_.TrimStart('@') } | Where-Object { $_ -match '^[A-Za-z0-9-]+(\[bot\])?$' })
-    if ($logins) { $logins } else { @($Author) }
+    if (-not $Text) { return $Author }
+    $Text -split '[\s,]+' | ForEach-Object { $_.TrimStart('@') } | Where-Object { $_ -match '^[A-Za-z0-9-]+(\[bot\])?$' }
 }
 
 function Split-Labels([string]$Text) {
@@ -154,7 +155,8 @@ switch ($command) {
     }
 
     { $_ -in 'assign', 'unassign' } {
-        $logins = Split-Logins $rest
+        $logins = @(Split-Logins $rest)
+        if (-not $logins) { Send-Reply "write GitHub user names after ``/$command``, or nothing for yourself."; return }
         $method = if ($command -eq 'assign') { 'POST' } else { 'DELETE' }
         $fields = foreach ($login in $logins) { '-f'; "assignees[]=$login" }
         Invoke-GhWrite -DryRun:$DryRun (@('api', '--method', $method, "repos/$Repo/issues/$Number/assignees") + $fields)

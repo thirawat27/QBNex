@@ -180,9 +180,12 @@ pub fn write(s: &mut Slot, data: &[u8]) -> i32 {
     e
 }
 
-/// [`write`] that leaves `file.pos` alone (the bytes are already counted in it).
+/// [`write`] of bytes that are already counted in `file.pos`: an error takes those
+/// that were not written out of it again.
 pub fn write_raw(s: &mut Slot, data: &[u8]) -> i32 {
-    put(s, data).0
+    let (e, n) = put(s, data);
+    s.file.pos -= (data.len() - n) as i64;
+    e
 }
 
 /// Writes `data` at the OS offset: the result and the bytes written.
@@ -218,7 +221,11 @@ pub fn read(s: &mut Slot, data: &mut [u8]) -> (i32, i64) {
         if ok == 0 {
             // SAFETY: plain call.
             let e = unsafe { GetLastError() };
-            return (if e == 5 || e == 33 { -7 } else { -9 }, done as i64);
+            // 109 ERROR_BROKEN_PIPE: the other end closed the pipe, which is its end
+            if e != 109 {
+                return (if e == 5 || e == 33 { -7 } else { -9 }, done as i64);
+            }
+            got = 0;
         }
         done += got as usize;
         s.file.pos += i64::from(got);

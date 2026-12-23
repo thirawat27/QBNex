@@ -4,6 +4,7 @@ use qb_runtime::error::code;
 use super::{cvt, e, Stop, R, V};
 use qb_ir::Ty;
 use std::collections::HashMap;
+use qb_runtime::mem::MemLock;
 use qb_runtime::numfmt;
 use std::io::{Read, Write};
 
@@ -51,6 +52,12 @@ pub(crate) trait Host<'a> {
     /// Address of the characters of the string variable at `p` (`_OFFSET(s$)`),
     /// valid until the variable is assigned again; 0 for "".
     fn str_data(&mut self, p: u64) -> R<u64>;
+    /// The lock of the `_MEM` blocks over the variable or array element at `p`, which ends
+    /// with its storage; None when `p` is not the address of one.
+    fn var_lock(&mut self, p: u64) -> Option<*mut MemLock>;
+    /// The lock of the `_MEM` blocks over the characters of the string variable at `p`, which
+    /// ends when it is assigned again; None for "".
+    fn str_lock(&mut self, p: u64) -> R<Option<*mut MemLock>>;
     /// Assigns the string variable whose storage is at `p` (runs `str_store_hook`).
     fn store_str(&mut self, p: u64, s: &[u8]) -> R<()>;
 }
@@ -168,6 +175,16 @@ pub(crate) struct RtState<'a> {
 }
 
 impl<'a> RtState<'a> {
+    /// DBLOCK is in use up to `end`, for as long as the program runs. Between the arguments
+    /// of a CALL ABSOLUTE the space given back after the call starts there: the
+    /// characters of `SADD(s$)` went with the argument slots before them.
+    pub(crate) fn cmem_taken(&mut self, end: usize) {
+        self.cmem_next = end;
+        if self.abs_mark.is_some() {
+            self.abs_mark = Some(end);
+        }
+    }
+
     pub(crate) fn new(out: &'a mut dyn Write) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         let out_tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
@@ -316,7 +333,7 @@ pub(crate) fn screen_out(vm: &mut dyn Host<'_>) -> bool {
 }
 
 pub(crate) fn val(s: &[u8]) -> f64 {
-    qb_runtime::val::val(s).map(qb_runtime::val::f64_from_f80).unwrap_or(0.0)
+    qb_runtime::val::val_f64(s).unwrap_or(0.0)
 }
 
 fn str_num(t: Ty, v: &V) -> Vec<u8> {
@@ -828,7 +845,7 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
                 return e(code::OUT_OF_MEMORY);
             }
             rt.varptr_slots = rt.cmem_next;
-            rt.cmem_next += 16 * 16;
+            rt.cmem_taken(rt.cmem_next + 16 * 16);
         }
         let off = rt.varptr_slots + 16 * (rt.varptr_next % 16);
         rt.varptr_next += 1;
@@ -957,7 +974,7 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
                 if d + 4 > 0x1_0000 {
                     return e(code::OUT_OF_MEMORY);
                 }
-                rt.cmem_next += 4;
+                rt.cmem_taken(d + 4);
                 rt.cmem_strs.insert(p, d);
                 let base = DBLOCK + d;
                 rt.cmem[base..base + 2].copy_from_slice(&len.to_le_bytes());
@@ -970,23 +987,23 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
             let s = vm.load_str(p)?;
             let rt = vm.rt();
             let (off, cap) = rt.cmem_sdata.get(&p).copied().unwrap_or((0, 0));
-            // out of string space before anything is reserved: the descriptor holds a
-            // 16-bit offset, and a failed SADD must not use up the segment for later ones
-            let fresh = if rt.cmem_next == d + 4 && cap == 0 { d + 4 } else { rt.cmem_next };
-            if !(s.len() <= cap && off != 0) && fresh + s.len().max(1) > 0x1_0000 {
-                return e(code::OUT_OF_MEMORY);
-            }
             let off = if s.len() <= cap && off != 0 {
                 off
-            } else if rt.cmem_next == d + 4 && cap == 0 {
-                let o = d + 4;
-                rt.cmem_next = o + s.len().max(1);
-                rt.cmem_sdata.insert(p, (o, s.len().max(1)));
-                o
             } else {
-                let o = rt.cmem_next;
-                rt.cmem_next = o + s.len().max(1);
-                rt.cmem_sdata.insert(p, (o, s.len().max(1)));
+                // a string that grows: its area gets longer where it is when it is the last
+                // one, else it moves with room for as much again (every length taking an
+                // area of its own used the segment up)
+                let need = s.len().max(1);
+                let last = cap > 0 && off + cap == rt.cmem_next;
+                let o = if last { off } else { rt.cmem_next };
+                // out of string space before anything is reserved: the descriptor holds a
+                // 16-bit offset, and a failed SADD must not use up the segment for later ones
+                if o + need > 0x1_0000 {
+                    return e(code::OUT_OF_MEMORY);
+                }
+                let room = if cap == 0 || last { need } else { (2 * need).min(0x1_0000 - o) };
+                rt.cmem_taken(o + room);
+                rt.cmem_sdata.insert(p, (o, room));
                 o
             };
             if DBLOCK + off + s.len() > rt.cmem.len() {
@@ -1488,7 +1505,7 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
                 return e(code::FILE_NOT_FOUND);
             }
             for f in files {
-                if !qb_runtime::hostfs::remove_file(&f) {
+                if qb_runtime::hostfs::remove_file(&f).is_err() {
                     return e(code::PATH_FILE_ACCESS_ERROR);
                 }
             }
@@ -1504,18 +1521,18 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
             if qb_runtime::hostfs::exists(&to) && !same() {
                 return e(code::FILE_ALREADY_EXISTS);
             }
-            if !qb_runtime::hostfs::rename(&from, &to) {
-                return e(code::FILE_NOT_FOUND);
+            if let Err(x) = qb_runtime::hostfs::rename(&from, &to) {
+                return e(qb_runtime::hostfs::error_code(&x, code::FILE_NOT_FOUND));
             }
         }
         ids::MKDIR => {
-            if !qb_runtime::hostfs::create_dir(&os_path(s(0))) {
-                return e(code::PATH_FILE_ACCESS_ERROR);
+            if let Err(x) = qb_runtime::hostfs::create_dir(&os_path(s(0))) {
+                return e(qb_runtime::hostfs::error_code(&x, code::PATH_FILE_ACCESS_ERROR));
             }
         }
         ids::RMDIR => {
-            if !qb_runtime::hostfs::remove_dir(&os_path(s(0))) {
-                return e(code::PATH_FILE_ACCESS_ERROR);
+            if let Err(x) = qb_runtime::hostfs::remove_dir(&os_path(s(0))) {
+                return e(qb_runtime::hostfs::error_code(&x, code::PATH_FILE_ACCESS_ERROR));
             }
         }
         ids::CHDIR => {
@@ -1751,7 +1768,8 @@ fn echo_input(vm: &mut dyn Host<'_>, mut start: usize, mut line: bool) -> R<()> 
 
 /// /// Browser runner / window: when INPUT has used up the given stdin text and
 /// keys arrive live (the page, the window), waits for a typed line (drawn as
-/// it is typed; Backspace edits, Enter ends) and appends it to the stdin text.
+/// it is typed, where the prompt went: on the screen or the console; Backspace
+/// edits, Enter ends) and appends it to the stdin text.
 /// `input`: an INPUT statement (not LINE INPUT), whose variables' types refuse
 /// keys, as QB64's INPUT does: in a numeric item a key that cannot be part of
 /// a number, and a comma past the last variable.
@@ -1764,11 +1782,14 @@ fn web_type_line(vm: &mut dyn Host<'_>, numeric: bool, input: bool) -> R<()> {
     }
     let mut line: Vec<u8> = Vec::new();
     let types = if input { vm.rt().input_types.clone() } else { None };
-    let draw = |vm: &mut dyn Host<'_>, b: &[u8]| -> R<()> {
-        if screen_out(vm)
-            && let Some(r) = super::display::call_id(vm, "SCREENPRINT", super::ids::SCREENPRINT, &[V::S(b.to_vec())]) {
-                r?;
-            }
+    // `on_screen` and `on_console`: the same thing for each of the two
+    let draw = |vm: &mut dyn Host<'_>, on_screen: &[u8], on_console: &[u8]| -> R<()> {
+        if !screen_out(vm) {
+            return vm.rt().write(0, on_console);
+        }
+        if let Some(r) = super::display::call_id(vm, "SCREENPRINT", super::ids::SCREENPRINT, &[V::S(on_screen.to_vec())]) {
+            r?;
+        }
         Ok(())
     };
     loop {
@@ -1786,7 +1807,7 @@ fn web_type_line(vm: &mut dyn Host<'_>, numeric: bool, input: bool) -> R<()> {
             [8] => {
                 if line.pop().is_some() {
                     // cursor left, blank, cursor left (PRINT control characters)
-                    draw(vm, &[29, b' ', 29])?;
+                    draw(vm, &[29, b' ', 29], b"\x08 \x08")?;
                 }
             }
             [c] if *c >= 32 => {
@@ -1794,15 +1815,16 @@ fn web_type_line(vm: &mut dyn Host<'_>, numeric: bool, input: bool) -> R<()> {
                     continue;
                 }
                 line.push(*c);
-                draw(vm, &[*c])?;
+                draw(vm, &[*c], &[*c])?;
             }
             _ => {}
         }
     }
-    if screen_out(vm)
-        && let Some(r) = super::display::call_id(vm, "SCREENNL", super::ids::SCREENNL, &[]) {
-            r?;
-        }
+    if !screen_out(vm) {
+        vm.rt().write(0, b"\n")?;
+    } else if let Some(r) = super::display::call_id(vm, "SCREENNL", super::ids::SCREENNL, &[]) {
+        r?;
+    }
     if numeric && line.is_empty() {
         // an empty answer to a numeric INPUT is 0, as in QBasic
         line.push(b'0');
@@ -1908,8 +1930,7 @@ pub(crate) fn close_exit(rt: &mut RtState<'_>) -> ! {
     super::dosx::chain_cleanup(&mut rt.dos);
     rt.display.capture(qb_runtime::gfx::capture::KIND_END);
     report_unwritten(qb_runtime::fileio::close_all());
-    // zip archives the program left open are written out: exit runs no destructors
-    qb_ext::ffi::finish_open_zips();
+    crate::finish_open();
     std::process::exit(0)
 }
 /// Console input: reads stdin until `rt.stdin` holds a whole line from its
@@ -2145,6 +2166,12 @@ fn input_number_ok(t: &[u8], ty: &[u8]) -> bool {
     }
     if i != t.len() {
         return false;
+    }
+    // as the value is stored: a DOUBLE rounds the last ones below 2^63 and 2^64 up to them
+    if bits == 64
+        && let Some(n) = super::files::whole_number(t)
+    {
+        return if ty == b"i64" { i64::try_from(n).is_ok() } else { u64::try_from(n).is_ok() };
     }
     let v = val(t);
     let r = v.round_ties_even();
@@ -2794,28 +2821,19 @@ fn math_call(name: &str, a: &[V]) -> Option<R<Option<V>>> {
         "func_rad2grad" => f80(v * 63.66197723675816),
         "func_grad2rad" => f80(v * 0.01570796326794896),
         "func_arcsec" | "func_arccsc" => {
-            if !(-1.0..=1.0).contains(&v) {
+            // no angle has a secant or cosecant between -1 and 1
+            if v.is_nan() || v.abs() < 1.0 {
                 return bad();
             }
-            let sign = f64::from(i32::from(v > 0.0) - i32::from(v < 0.0));
-            f80((v / (1.0 - v * v).sqrt()).atan() + (sign - 1.0) * (2.0 * 1f64.atan()))
+            f80(if name == "func_arcsec" { v.recip().acos() } else { v.recip().asin() })
         }
         "func_arccot" => f80(2.0 * 1f64.atan() - v.atan()),
-        "func_sech" | "func_csch" => {
-            if v > 88.02969 {
+        "func_sech" => f80(v.cosh().recip()),
+        "func_csch" | "func_coth" => {
+            if v == 0.0 {
                 return bad();
             }
-            let d = if name == "func_sech" { v.exp() + (-v).exp() } else { v.exp() - (-v).exp() };
-            if d == 0.0 {
-                return bad();
-            }
-            f80(2.0 / d)
-        }
-        "func_coth" => {
-            if v > 44.014845 || 2.0 * v.exp() - 1.0 == 0.0 {
-                return bad();
-            }
-            f80(2.0 * v.exp() - 1.0)
+            f80(if name == "func_csch" { v.sinh().recip() } else { v.tanh().recip() })
         }
         "func_sec" | "func_csc" | "func_cot" => {
             let d = match name {
@@ -3100,40 +3118,25 @@ mod int33_tests {
     }
 }
 
-/// The shell running command line `cmd` (SHELL, CHAIN, RUN): `cmd /s /c "<cmd>"` with
-/// the line passed as written (std's argument quoting would escape the quotes in it),
-/// or `sh -c <cmd>` with the program's bytes.
-///
-/// cmd /c takes away the first and the last quote of a line that starts with one, so
-/// `"C:\Program Files\7-Zip\7z.exe" x "my file.zip"` lost its quotes; /s with one more
-/// pair around the line makes that pair the one cmd takes away. A line that already
-/// starts with two quotes was wrapped by the program itself (as QB64 programs had to
-/// do): it gets no second pair.
+/// The shell running command line `cmd` (SHELL, CHAIN, RUN): `cmd /s /c "<cmd>"`
+/// (`qb_runtime::shell::cmd_arguments`) with the line passed as written (std's argument
+/// quoting would escape the quotes in it), or `sh -c <cmd>` with the program's bytes.
 pub(crate) fn shell_command(cmd: &[u8]) -> std::process::Command {
     // the other program may read files this one wrote through a file number
     qb_runtime::gfs::flush_pending();
     // the other program gets the terminal in line mode, with echo
     qb_runtime::console::keys::key_mode_off();
-    let text = qb_runtime::osstr::os_string(cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let mut line = std::ffi::OsString::from("/s /c ");
-        if cmd.starts_with(b"\"\"") {
-            line.push(&text);
-        } else {
-            line.push("\"");
-            line.push(&text);
-            line.push("\"");
-        }
         let mut c = std::process::Command::new("cmd");
-        c.raw_arg(line);
+        c.raw_arg(qb_runtime::osstr::os_string(&qb_runtime::shell::cmd_arguments(cmd)));
         c
     }
     #[cfg(not(windows))]
     {
         let mut c = std::process::Command::new("sh");
-        c.arg("-c").arg(text);
+        c.arg("-c").arg(qb_runtime::osstr::os_string(cmd));
         c
     }
 }

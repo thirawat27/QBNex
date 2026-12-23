@@ -300,11 +300,12 @@ impl Scan<'_> {
             match self.op {
                 Op::Copy32 => *self.dst.offset32().offset(doff) = *self.src.offset32().offset(soff),
                 Op::Blend32 => blend_onto(self.dst.offset32().offset(doff), *self.src.offset32().offset(soff)),
-                Op::Copy8 => *self.dst.offset.offset(doff) = *self.src.offset.offset(soff),
+                // (a source of more colours than the destination: cut as PSET cuts them)
+                Op::Copy8 => *self.dst.offset.offset(doff) = *self.src.offset.offset(soff) & self.dst.mask as u8,
                 Op::Clear8 => {
                     let col = *self.src.offset.offset(soff);
                     if u32::from(col) != self.transparent_color {
-                        *self.dst.offset.offset(doff) = col;
+                        *self.dst.offset.offset(doff) = col & self.dst.mask as u8;
                     }
                 }
             }
@@ -565,6 +566,20 @@ mod tests {
             let tiled = [-3.0, -3.0, 7.0, 0.0, 0.0, 7.0];
             let r = unsafe { maptriangle(&s.img, &d.img, tiled, [0.0, 0.0, 7.0, 0.0, 0.0, 7.0], false) };
             assert_eq!(r, 0, "{w}x{h}");
+        }
+    }
+
+    /// Attributes above the mask of the destination are cut, as by PSET.
+    #[test]
+    fn colours_are_cut_to_the_mask_of_the_destination() {
+        for clear in [-1, 77] {
+            let mut s = TestImage::new(8, 8, 13);
+            s.img.transparent_color = clear;
+            unsafe { core::ptr::write_bytes(s.img.offset, 201, 64) };
+            let d = TestImage::new(8, 8, 7);
+            let t = [0.0, 0.0, 7.0, 0.0, 0.0, 7.0];
+            assert_eq!(unsafe { maptriangle(&s.img, &d.img, t, t, false) }, 0);
+            assert_eq!(d.p8(2, 2), 9, "clear colour {clear}");
         }
     }
 

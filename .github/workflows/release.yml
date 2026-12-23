@@ -52,6 +52,20 @@ jobs:
       # Keeps the token in .git/config: the next step fetches the tag, which in a
       # private repository needs it (the step would pass without checking).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the whole history, to see that a tag's commit is on main
+          fetch-depth: 0
+
+      # A tag can be pushed on any commit; only one that main holds (reviewed and merged)
+      # is released. Before the --depth=1 fetch below, which cuts the history off.
+      - name: Tag commit is on main
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME points at a commit that is not on main; tag a commit of main"
+            exit 1
+          fi
 
       - name: Tag matches the workspace version
         shell: bash
@@ -127,8 +141,8 @@ jobs:
   build:
     needs: [check-tag, web-wasm]
     runs-on: ${{ matrix.runs_on }}
-    # Clean build, tests and (macOS) up to 30 minutes of notarization.
-    timeout-minutes: 120
+    # Clean build, tests, self-host check and (macOS) up to 30 minutes of notarization.
+    timeout-minutes: 180
     permissions:
       contents: read
     strategy:
@@ -206,7 +220,7 @@ jobs:
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
-        run: for i in 1 2 3 4 5; do sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y libxkbcommon-dev libx11-dev pkg-config && ok=1 && break; sleep 20; done; [ -n "${ok:-}" ]
+        run: for i in 1 2 3 4 5; do sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y libxkbcommon-dev libx11-dev pkg-config libxkbcommon-x11-0 xvfb xdotool imagemagick && ok=1 && break; sleep 20; done; [ -n "${ok:-}" ]
 
       # rust-toolchain.toml pins the version; rustup installs it (and its components) here.
       # No cargo cache here: release builds start clean.
@@ -226,7 +240,8 @@ jobs:
         shell: cmd
         run: scripts\setup_win.cmd
 
-      # Same verification as the CI build job (ci.yml) before anything is packaged.
+      # The checks of the CI build job (ci.yml) before anything is packaged; Clippy and the
+      # GPU tests run in CI only.
       # Linux overcommit defeats try_reserve, so the image decoder fuzz test can OOM the
       # runner instead of failing the allocation; cap virtual memory per test process.
       - name: Rust workspace tests
@@ -237,9 +252,48 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then ulimit -v 8000000; fi
           cargo test --workspace --locked
 
+      # Each script runs under the shell its first line names (dash is sh on Ubuntu,
+      # bash 3.2 on macOS), so a bash-only script never runs under dash.
+      - name: Smoke tests (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          for t in cli cli_options diagnostics warnings labels encoding stdlib stdlib_modules compiler_robustness audio chain window; do
+            f="tests/smoke/${t}_smoke.sh"
+            case "$(head -n 1 "$f")" in *bash*) sh_bin=bash ;; *) sh_bin=sh ;; esac
+            echo "::group::${t}_smoke"; "$sh_bin" "$f"; echo "::endgroup::"
+          done
+
+      - name: Smoke tests (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for %%t in (cli cli_options diagnostics warnings labels encoding stdlib stdlib_modules compiler_robustness audio chain pe_subsystem) do (
+            call tests\smoke\%%t_smoke.cmd || exit /b 1
+          )
+
       - name: Conformance (golden output)
         shell: bash
         run: cargo run --locked --release -p qbnex-conformance -- --timeout 60
+
+      # Every example compiles and runs headless for a few seconds without an error
+      # or an internal error (scripts/corpus_check.ps1 also checks a local corpus).
+      - name: Examples run
+        shell: pwsh
+        run: pwsh scripts/corpus_check.ps1 -Dirs examples -Seconds 3 -Strict
+
+      # bootstrap/qbnex.qir is the Windows build of the compiler; Linux proves gen2 == gen3.
+      - name: Self-host fixpoint (gen2 == gen3)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          QBNEX_FIXPOINT_BOOTSTRAP: 0
+        run: sh scripts/selfhost_fixpoint.sh
+
+      - name: Self-host fixpoint (gen2 == gen3 == bootstrap) (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call scripts\selfhost_fixpoint.cmd
 
       # The tools behind `qbnex fmt|lsp|dap|web` go into the bundle; qbnex-setup builds the installer.
       - name: Build developer tools and installer
@@ -530,9 +584,13 @@ jobs:
       # secret is the text of qbnex-release.key (see examples/release_signing.rs); the
       # example checks the new signature against the pinned key before anything is
       # published, so a wrong secret stops the release here.
-      - name: Install Rust toolchain
+      # Built here, in a step that holds no secret: no build script of a dependency ever
+      # runs next to the signing key.
+      - name: Build the signing tool
         shell: bash
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          cargo build --locked --release -p qb-net --no-default-features --example release_signing
 
       - name: Sign checksums
         shell: bash
@@ -543,7 +601,7 @@ jobs:
             echo "::error::The secret QBNEX_RELEASE_SIGNING_KEY is not set: the release cannot be signed, and qb update refuses unsigned releases"
             exit 1
           fi
-          cargo run --locked --release -p qb-net --no-default-features --example release_signing -- sign release-assets/SHA256SUMS.txt "$RELEASE_TAG"
+          target/release/examples/release_signing sign release-assets/SHA256SUMS.txt "$RELEASE_TAG"
           test -s release-assets/SHA256SUMS.txt.sig
 
       - name: Generate release notes from changelog
@@ -551,7 +609,7 @@ jobs:
         run: bash ./.github/scripts/release_notes.sh CHANGELOG.md "$RELEASE_TAG" release-notes.md
 
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: ${{ github.sha }}

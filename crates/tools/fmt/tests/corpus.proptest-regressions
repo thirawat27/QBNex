@@ -8,3 +8,4 @@ cc 9e22761cd32949f2014582fea03ff3b304048de604048d6442d93770cae20a6e # shrinks to
 cc 69ef91767920e9740abe9293be2f4a95ea6e6f42e0fcf039921f5df2610b88be # shrinks to parts = ["#", "REM x"]
 cc 13de08d63397f7be575ee3d9d1ff97c28ce8139eeceb80db7d10a1548f4f4cc6 # shrinks to parts = [" THEN", "x", " ", ":"]
 cc 7984e7df34b941f646fa141740c45e1e5cc8ae20dc1189e7db82d48942fe1858 # shrinks to parts = ["-", " ", "="]
+cc 58e920295f6f889581e02c7b3376b38894b864642369f10d52330a3c0785e060 # shrinks to parts = ["END TYPE", "\n$IF WIN THEN\n", "CATCH", "\"s\"", "IF "]

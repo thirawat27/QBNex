@@ -480,8 +480,9 @@ impl Display {
         let Some(img) = qb_runtime::image::decode(&content) else { return -1 };
         let (w, h) = (img.w as usize, img.h as usize);
         if bpp == 256 {
+            // (0: refused with an error)
             let i = self.newimage(w as i32, h as i32, 256, 1);
-            if i == -1 {
+            if i >= -1 {
                 return -1;
             }
             let mut pal = [0u32; 256];
@@ -503,7 +504,7 @@ impl Display {
             return i;
         }
         let i = self.newimage(w as i32, h as i32, 32, 1);
-        if i == -1 {
+        if i >= -1 {
             return -1;
         }
         // SAFETY: a fresh w x h 32bpp surface.
@@ -677,7 +678,12 @@ impl Display {
             if f >= 32 {
                 let mono = self.mono_target(w, f);
                 let unicode = self.fontflags[f as usize] & 32 != 0;
-                let cps: Vec<u32> = text.iter().map(|&c| if unicode { u32::from(c) } else { console::utf8::cp437(c) }).collect();
+                // (a Unicode font: UTF-32, as in `measure_printable`)
+                let cps: Vec<u32> = if unicode {
+                    text.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).collect()
+                } else {
+                    text.iter().map(|&c| console::utf8::cp437(c)).collect()
+                };
                 if let Some(r) = qb_runtime::font::render(self.font[f as usize], &cps, i32::from(mono)) {
                     self.draw_rendered(w, &r, x, y, mono, true);
                 }
@@ -813,8 +819,9 @@ impl Display {
         } else {
             self.write_index
         };
+        // (a page of the screen and the console are not the program's to free)
         // SAFETY: valid surface.
-        if unsafe { (*im(idx)).flags } & IMG_SCREEN != 0 {
+        if (self.console_image < -1 && idx as i32 == -self.console_image) || unsafe { (*im(idx)).flags } & IMG_SCREEN != 0 {
             self.err(code::ILLEGAL_FUNCTION_CALL);
             return;
         }
@@ -846,7 +853,8 @@ impl Display {
             let px = if s.bytes_per_pixel == 4 {
                 core::slice::from_raw_parts(s.offset.cast::<u32>(), n).to_vec()
             } else {
-                core::slice::from_raw_parts(s.offset, n).iter().map(|&c| *s.pal.add(usize::from(c))).collect()
+                let pal = gfx::palette::shown(s, gfx::palette::blink());
+                core::slice::from_raw_parts(s.offset, n).iter().map(|&c| pal[usize::from(c)]).collect()
             };
             Some((usize::from(s.width), usize::from(s.height), px))
         }
@@ -1189,6 +1197,7 @@ impl Display {
                 self.freeimg(i2 as u32);
             }
         }
+        self.last_active_page = 0;
     }
 
     /// Mode defaults again with the colours kept, font `f`; `window`: keep WINDOW scaling (modes 9-12).
@@ -2368,7 +2377,8 @@ pub(crate) fn call_id(vm: &mut dyn VmIface<'_>, name: &str, id: super::ids::Id, 
                         let pixels: Vec<u32> = if p.bytes_per_pixel == 4 {
                             core::slice::from_raw_parts(p.offset32(), n).to_vec()
                         } else {
-                            core::slice::from_raw_parts(p.offset, n).iter().map(|&c| *p.pal.add(usize::from(c))).collect()
+                            let pal = gfx::palette::shown(p, gfx::palette::blink());
+                            core::slice::from_raw_parts(p.offset, n).iter().map(|&c| pal[usize::from(c)]).collect()
                         };
                         qb_runtime::clipboard::set_image(&qb_runtime::clipboard::Image { width: p.width.into(), height: p.height.into(), pixels });
                     }

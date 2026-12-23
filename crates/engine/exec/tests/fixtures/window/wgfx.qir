@@ -24,43 +24,46 @@ const.i32 %16 0
 const.i32 %17 9
 rt sub_line %7 %9 %11 %13 %14 %15 %16 %17
 line 3
-label ~W1.T
+const.i32 %18 1
+rt SLEEP %18
 line 4
-rt %18 INKEY$
-store.str $__STRING_K %18
+const.str %19 x72656164792E747874
+const.i32 %20 1
+const.i32 %21 0
+const.i32 %22 2
+rt OPEN %19 %22 %20 %21
 line 5
-label ~W1.C
-load.str %19 $__STRING_K
-const.str %20 x
-ne.str %21 %19 %20
-jz %21 ~W1.T
-label ~W1.X
-line 6
-const.str %22 x6B65792E747874
 const.i32 %23 1
-const.i32 %24 0
-const.i32 %25 2
-rt OPEN %22 %25 %23 %24
+rt CLOSE %23
+line 6
+label ~W1.T
 line 7
-const.i32 %26 1
-load.str %27 $__STRING_K
-rt %28 ASC %27
-cvt.i64.i32 %29 %28
-rt PRINTN.i64 %26 %29
-rt PRINTNL %26
+rt %24 INKEY$
+store.str $__STRING_K %24
 line 8
-const.i32 %30 1
-rt CLOSE %30
+label ~W1.C
+load.str %25 $__STRING_K
+const.str %26 x
+ne.str %27 %25 %26
+jz %27 ~W1.T
+label ~W1.X
 line 9
+const.str %28 x6B65792E747874
+const.i32 %29 1
+const.i32 %30 0
+const.i32 %31 2
+rt OPEN %28 %31 %29 %30
+line 10
+const.i32 %32 1
+load.str %33 $__STRING_K
+rt %34 ASC %33
+cvt.i64.i32 %35 %34
+rt PRINTN.i64 %32 %35
+rt PRINTNL %32
+line 11
+const.i32 %36 1
+rt CLOSE %36
+line 12
 system
-call SUB_QBNEX_TOPLEVEL_RUNTIME0
 end
-endfunc
-func SUB_QBNEX_TOPLEVEL_RUNTIME0
-label ~EXIT
-ret
-endfunc
-func SUB_VWATCH
-label ~EXIT
-ret
 endfunc

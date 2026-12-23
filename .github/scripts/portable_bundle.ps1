@@ -19,6 +19,10 @@ $repoRoot = Resolve-Path (Join-Path $scriptDir "..\..")
 $binarySource = Join-Path $repoRoot $BinaryPath
 $bundleRoot = Join-Path $repoRoot $OutputDir
 
+# A file of an earlier build in it would ship with this one.
+if ((Test-Path -LiteralPath $bundleRoot) -and (Get-ChildItem -LiteralPath $bundleRoot -Force | Select-Object -First 1)) {
+    throw "portable_bundle: $bundleRoot is not empty; delete it first"
+}
 New-Item -ItemType Directory -Force -Path $bundleRoot | Out-Null
 
 # Every file of a bundle is required: one that is missing must not ship a bundle without it.
@@ -44,7 +48,7 @@ Copy-Required -Source $binarySource -Destination (Join-Path $bundleRoot (Split-P
 Copy-Required -Source (Join-Path $repoRoot $WrapperPath) -Destination (Join-Path $bundleRoot (Split-Path -Leaf $WrapperPath))
 Copy-Required -Source (Join-Path $repoRoot $AliasWrapperPath) -Destination (Join-Path $bundleRoot (Split-Path -Leaf $AliasWrapperPath))
 # Files the compiler reads at run time next to itself: the $IMPORT standard library and
-# the support includes ($COLOR, vwatch, the SUB _GL table compiler\support\opengl\gl_table.txt).
+# the support includes ($COLOR, the SUB _GL table compiler\support\opengl\gl_table.txt).
 Copy-Required -Source (Join-Path $repoRoot "compiler\stdlib") -Destination (Join-Path $bundleRoot "compiler\stdlib")
 Copy-Required -Source (Join-Path $repoRoot "compiler\support") -Destination (Join-Path $bundleRoot "compiler\support")
 # QIR runner (every compiled program is a copy of it plus the program's QIR).

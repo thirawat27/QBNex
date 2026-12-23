@@ -15,7 +15,9 @@ TMPDIR_SMOKE="$(mktemp -d "${TMPDIR:-/tmp}/qbnex_chain.XXXXXX")"
 "$QB" "$FIX/chain_common_child.bas" -o "$TMPDIR_SMOKE/chain_common_child" > "$TMPDIR_SMOKE/child.log" 2>&1 \
   || { cat "$TMPDIR_SMOKE/child.log"; echo "[FAIL] chain_common_child.bas does not compile"; exit 1; }
 
-out="$(cd "$TMPDIR_SMOKE" && ./chain_common_main < /dev/null 2>&1 | tr -d '\r')"
+code=0
+(cd "$TMPDIR_SMOKE" && ./chain_common_main < /dev/null > out.txt 2>&1) || code=$?
+out="$(tr -d '\r' < "$TMPDIR_SMOKE/out.txt")"
 if ! printf '%s\n' "$out" | grep -qx ' 7  2.5 text abcd 3 -4 '; then
   printf '%s\n' "$out"
   echo "[FAIL] the chained program did not get the COMMON values"
@@ -31,6 +33,11 @@ for want in ' 10  20  30  5  6  abcxyz' '-1  1  one||three' ' 2  1  2  1.5 '; do
 done
 if printf '%s\n' "$out" | grep -q 'not reached'; then
   echo "[FAIL] the program went on after CHAIN"
+  exit 1
+fi
+if [ "$code" -ne 0 ]; then
+  printf '%s\n' "$out"
+  echo "[FAIL] exit code $code after CHAIN, expected 0 from the chained program"
   exit 1
 fi
 

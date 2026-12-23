@@ -53,10 +53,6 @@ impl RawQueue {
         RawQueue { block_frames: ((rate >> 4) as usize).max(1), blocks: VecDeque::new(), later: VecDeque::new(), scratch: Vec::new(), read: 0, queued: 0, pushed: 0, note_ends: VecDeque::new(), note_frames: 0, volume: 1.0, pan: 0.0 }
     }
 
-    pub fn block_frames(&self) -> usize {
-        self.block_frames
-    }
-
     pub fn push(&mut self, l: f32, r: f32) {
         self.push_block(l, r);
         self.queued += 1;
@@ -215,43 +211,33 @@ impl RawQueue {
         }
         Some(frame)
     }
-
-    /// Drains up to `max` frames without mixing (tests and offline rendering).
-    pub fn drain(&mut self, max: usize) -> Vec<f32> {
-        let mut out = Vec::new();
-        while out.len() < max * 2 {
-            match self.next_frame() {
-                Some((l, r)) => {
-                    out.push(l);
-                    out.push(r);
-                }
-                None => break,
-            }
-        }
-        out
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The next `max` frames, or those that may play, interleaved.
+    fn drain(q: &mut RawQueue, max: usize) -> Vec<f32> {
+        std::iter::from_fn(|| q.next_frame()).take(max).flat_map(|(l, r)| [l, r]).collect()
+    }
+
     #[test]
     fn blocks_play_only_when_full_or_forced() {
         let mut q = RawQueue::new(160); // 10 frames per block
-        assert_eq!(q.block_frames(), 10);
+        assert_eq!(q.block_frames, 10);
         for i in 0..15 {
             q.push(i as f32, -(i as f32));
         }
         assert_eq!(q.block_count(), 2);
         assert_eq!(q.frames_remaining(), 15);
-        let first = q.drain(100);
+        let first = drain(&mut q, 100);
         assert_eq!(first.len(), 20); // second block not full yet
         assert_eq!(first[2], 1.0);
         assert_eq!(first[3], -1.0);
         assert_eq!(q.next_frame(), None);
         q.force_last();
-        assert_eq!(q.drain(100).len(), 10);
+        assert_eq!(drain(&mut q, 100).len(), 10);
         assert_eq!(q.frames_remaining(), 0);
         assert_eq!(q.block_count(), 0);
     }
@@ -260,7 +246,7 @@ mod tests {
     fn i16_frames_are_scaled_and_forced() {
         let mut q = RawQueue::new(48000);
         q.push_i16(&[16384, -32768, 0, 32767]);
-        assert_eq!(q.drain(10), vec![0.5, -1.0, 0.0, 32767.0 / 32768.0]);
+        assert_eq!(drain(&mut q, 10), vec![0.5, -1.0, 0.0, 32767.0 / 32768.0]);
     }
 
     /// A long note plays from blocks generated as it goes, and what is
@@ -277,7 +263,7 @@ mod tests {
         q.push_i16(&[-1000, -1000]);
         assert_eq!(q.frames_remaining(), 1 + 64 + 1);
         assert_eq!(q.notes_remaining(), 1);
-        let out = q.drain(1000);
+        let out = drain(&mut q, 1000);
         assert_eq!(out.len(), 2 * 66);
         assert_eq!(out[0], 1000.0 / 32768.0);
         let note: Vec<f32> = whole.iter().map(|&x| x as f32 / 32768.0).collect();
@@ -297,7 +283,7 @@ mod tests {
         q.push_i16_vec(vec![-7, -7, 1]);
         assert_eq!(q.block_count(), 1);
         assert_eq!((q.frames_remaining(), q.held_frames()), (502, 502));
-        let out = q.drain(10_000);
+        let out = drain(&mut q, 10_000);
         assert_eq!(out.len(), 2 * 502);
         assert_eq!(out[0], 100.0 / 32768.0);
         for k in 0..500 {
@@ -315,7 +301,7 @@ mod tests {
         q.push_i16(&[0; 8]);
         q.push_note(NoteGen::new(Voice::default(), LegacyRand::default(), 160, 50.0, 0.4, 1.0));
         assert_eq!((q.frames_remaining(), q.held_frames()), (4 + 64, 4));
-        q.drain(1000);
+        drain(&mut q, 1000);
         assert_eq!((q.frames_remaining(), q.held_frames()), (0, 0));
     }
 
@@ -325,9 +311,9 @@ mod tests {
         q.mark_note_ends(&[2, 5]);
         q.push_i16(&[0; 10]); // 5 frames: two notes
         assert_eq!(q.notes_remaining(), 2);
-        q.drain(2);
+        drain(&mut q, 2);
         assert_eq!(q.notes_remaining(), 1);
-        q.drain(3);
+        drain(&mut q, 3);
         assert_eq!(q.notes_remaining(), 0);
     }
 }

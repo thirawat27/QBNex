@@ -15,7 +15,7 @@ We take the security of QBNex seriously. If you discover a security vulnerabilit
 
 ### How to Report
 
-1. **Email**: Send security reports to the project maintainer
+1. **Report privately on GitHub**: open [a new report](https://github.com/thirawat27/QBNex/security/advisories/new) (tab **Security** of the repository, **Report a vulnerability**). Only the maintainer sees it.
 2. **Include**:
    - Description of the vulnerability
    - Steps to reproduce the issue
@@ -147,7 +147,8 @@ The QBNex compiler itself:
 
 ## Known Limitations
 
-- No built-in encryption for network communications
+- `_OPENHOST` and `_OPENCLIENT` connections are not encrypted; the `http` (`https://`) and
+  `ws` (`wss://`) modules of the standard library are
 - No sandboxing for compiled programs
 - Native libraries (`DECLARE LIBRARY`, packages) are not restricted
 - File operations use OS-level permissions only

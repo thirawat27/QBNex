@@ -2,7 +2,6 @@
 ' Keep this pack limited to declarations and bootstrap-safe globals.
 
 '$INCLUDE:'..\global\version.bas'
-'$INCLUDE:'..\global\settings.bas'
 '$INCLUDE:'..\global\constants.bas'
 '$INCLUDE:'..\utilities\error_handler_defs.bas'
 '$INCLUDE:'..\utilities\state.bas'

@@ -73,7 +73,7 @@ That is all: no `tasks.json` or `launch.json` is needed.
 | Command | Key | What it does |
 | --- | --- | --- |
 | `QBNex: Run` | Ctrl+F5, or the ▷ button in the editor title | Saves, compiles with `qb`, then starts the program in a terminal (like `qb run file.bas`). Running again first closes the last run's terminal. |
-| `QBNex: Compile` | Ctrl+Shift+B | Saves and runs `qb` with `qbnex.compileArgs`. The compiler output goes to the *QBNex* output panel, its errors and warnings to the *Problems* panel. |
+| `QBNex: Compile` | Ctrl+Shift+B | Saves and runs `qb` with `qbnex.compileArgs`. The compiler output goes to the *QBNex* output panel, its errors and warnings to the *Problems* panel. *Cancel* in the notification stops the compiler. |
 | `QBNex: Restart Language Server` | | Restarts `qb-lsp`, for example after updating QBNex. |
 
 All commands are in the Command Palette (Ctrl+Shift+P, type `QBNex`).
@@ -83,7 +83,7 @@ to pass more compiler switches, set `qbnex.compileArgs`. Run starts the file nam
 `-o` / `--output`. For example, to build into a `bin` folder and show warnings:
 
 ```jsonc
-// .vscode/settings.json
+// user settings (Ctrl+Shift+P, "Preferences: Open User Settings (JSON)")
 {
   "qbnex.compileArgs": [
     "${file}", "-w",
@@ -204,6 +204,10 @@ or *Add Configuration* → *QBNex: Debug program*):
 | `qbnex.lsp.path` | (empty) | Path of `qb-lsp`; empty means it is looked up (next section). |
 | `qbnex.dap.path` | (empty) | Path of `qb-dap`; empty means it is looked up (next section). |
 
+The compiler, its arguments and the two tool paths choose what runs on your computer, so
+they are read from your user settings (or those of a remote machine) only: a workspace's
+`.vscode/settings.json` cannot set them.
+
 Variables in `qbnex.compilerPath` and `qbnex.compileArgs`: `${file}`, `${fileDirname}`,
 `${fileBasename}`, `${fileBasenameNoExtension}`, `${fileExtname}`, `${exeExtension}`
 (`.exe` on Windows, empty elsewhere), `${workspaceFolder}`, `${userHome}`, `${env:NAME}`.
@@ -231,9 +235,6 @@ them.
 4. the one in the compiler's folder (the install folder; on Linux and macOS the installer
    puts only `qb` and `qbnex` on `PATH`);
 5. `qb lsp` / `qb dap` through the compiler.
-
-In an untrusted workspace (restricted mode) the tool paths come only from your user
-settings, never from the workspace's `.vscode/settings.json`.
 
 The same tools run from the command line on every system: `qb fmt file.bas`, `qb lsp`,
 `qb dap`.

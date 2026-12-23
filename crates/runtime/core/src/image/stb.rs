@@ -733,6 +733,8 @@ struct Gif {
     lpal: [[u8; 4]; 256],
     use_lpal: bool,
     codes: Vec<Lzw>,
+    /// The codes [`Gif::out_code`] writes, last one first.
+    chain: Vec<usize>,
     parse: i32,
     step: i32,
     lflags: u8,
@@ -758,8 +760,13 @@ fn gif_parse_colortable(s: &mut Ctx, pal: &mut [[u8; 4]; 256], num_entries: usiz
 
 impl Gif {
     fn out_code(&mut self, code: u16) {
+        // the picture is full: whatever the code stands for falls outside it
+        if self.cur_y >= self.max_y {
+            return;
+        }
         // stbi__out_gif_code recurses into the prefix first; walk the chain.
-        let mut chain = Vec::new();
+        let mut chain = std::mem::take(&mut self.chain);
+        chain.clear();
         let mut c = code as i32;
         loop {
             chain.push(c as usize);
@@ -771,7 +778,7 @@ impl Gif {
         }
         for &c in chain.iter().rev() {
             if self.cur_y >= self.max_y {
-                continue;
+                break;
             }
             let idx = (self.cur_x + self.cur_y) as usize;
             self.history[idx / 4] = 1;
@@ -798,6 +805,7 @@ impl Gif {
                 }
             }
         }
+        self.chain = chain;
     }
 
     fn process_raster(&mut self, s: &mut Ctx) -> bool {
@@ -911,6 +919,7 @@ pub fn gif_load(s: &mut Ctx) -> Option<Rgba> {
         lpal: [[0; 4]; 256],
         use_lpal: false,
         codes: vec![Lzw::default(); 8192],
+        chain: Vec::new(),
         parse: 0,
         step: 0,
         lflags: 0,

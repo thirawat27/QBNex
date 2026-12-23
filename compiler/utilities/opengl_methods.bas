@@ -152,7 +152,7 @@ SUB gl_include_content
         clearid
         id.ccall = 1
         id.n = RTRIM$(GL_COMMAND_CN$(c))
-        IF qbnexprefix_set = 1 THEN id.n = MID$(RTRIM$(GL_COMMAND_CN$(c)), 2)
+        IF qbnexprefix$ = "" THEN id.n = MID$(RTRIM$(GL_COMMAND_CN$(c)), 2)
         id.subfunc = GL_COMMAND_SUBFUNC(c)
         id.callname = RTRIM$(GL_COMMAND_CALLNAME$(c))
         id.args = GL_COMMAND_ARGS(c)

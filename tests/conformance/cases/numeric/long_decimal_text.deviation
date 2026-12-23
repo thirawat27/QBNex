@@ -1,0 +1,1 @@
+Fixes a legacy defect: QB64 used the first 17 digits of a number for READ and INPUT #, one unit off the literal for some longer ones. Expected output is the correctly rounded value.

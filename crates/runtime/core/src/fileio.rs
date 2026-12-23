@@ -143,8 +143,8 @@ pub fn open(name: &[u8], mut type_: i32, access: i32, sharing: i32, i: i32, reco
                 t.close(x);
                 return if e == -7 { 70 } else { 75 };
             }
-            t.setpos(x, 0);
-            // after setpos, which clears the flag: a file that starts with ^Z is at its end
+            t.step_back(x, &c);
+            // after step_back, which clears the flag: a file that starts with ^Z is at its end
             if c[0] == 26 {
                 t.f(x).eof_passed = 1;
             }
@@ -271,9 +271,47 @@ pub fn file_print(i: i32, data: &[u8], extraspace: bool, tab: bool, newline: boo
 
 // --- INPUT # -------------------------------------------------------------------
 
-/// `file_input_chr`: next byte, -1 at end of file (or CHR$(26), which is
-/// then re-read by the next call), -2 after raising an error.
+/// The UTF-8 byte order mark.
+const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+
+/// `file_input_chr` of a text item: [`input_byte`] without the byte order mark at the
+/// start of a file (Notepad's "UTF-8 with BOM"), which is no part of its first line:
+/// `IF a$ = "ไทย"` failed on such a file.
 fn input_chr(t: &mut Table, i: i32, cx: &mut Ctx) -> i32 {
+    let c = input_byte(t, i, cx);
+    if c == i32::from(BOM[0]) && t.f(i).type_ == 3 && t.getpos(i) == 1 {
+        for k in 1..BOM.len() {
+            match t.read_byte(i) {
+                Ok(b) if b == BOM[k] => {}
+                Ok(b) => {
+                    t.step_back(i, &[b]);
+                    t.step_back(i, &BOM[1..k]);
+                    return c;
+                }
+                Err(_) => {
+                    t.step_back(i, &BOM[1..k]);
+                    return c;
+                }
+            }
+        }
+        return input_byte(t, i, cx);
+    }
+    c
+}
+
+/// An INPUT file at its start that holds the byte order mark and nothing else.
+fn only_bom(t: &mut Table, i: i32) -> bool {
+    if t.getpos(i) != 0 || t.lof(i) != BOM.len() as i64 {
+        return false;
+    }
+    let mark = BOM.iter().all(|&b| t.read_byte(i) == Ok(b));
+    t.setpos(i, 0);
+    mark
+}
+
+/// The next byte of a file, -1 at end of file (or CHR$(26), which is
+/// then re-read by the next call), -2 after raising an error.
+fn input_byte(t: &mut Table, i: i32, cx: &mut Ctx) -> i32 {
     let c = match t.read_byte(i) {
         Ok(c) => c,
         Err(-10) => return -1,
@@ -283,25 +321,11 @@ fn input_chr(t: &mut Table, i: i32, cx: &mut Ctx) -> i32 {
         }
     };
     if c == 26 {
-        let p = t.getpos(i);
-        t.setpos(i, p - 1);
+        t.step_back(i, &[c]);
         t.f(i).eof_passed = 1;
         return -1;
     }
-    if c == 0xEF && t.f(i).type_ == 3 && t.getpos(i) == 1 {
-        // the UTF-8 byte order mark of a text file (Notepad's "UTF-8 with BOM") is no part
-        // of its first line: `IF a$ = "ไทย"` failed on such a file
-        if (t.read_byte(i), t.read_byte(i)) == (Ok(0xBB), Ok(0xBF)) {
-            return input_chr(t, i, cx);
-        }
-        t.setpos(i, 1);
-    }
     i32::from(c)
-}
-
-fn back_one(t: &mut Table, i: i32) {
-    let p = t.getpos(i);
-    t.setpos(i, p - 1);
 }
 
 /// `file_input_skip1310`: after a CR or LF, also skips its LF/CR partner.
@@ -311,13 +335,13 @@ fn skip1310(t: &mut Table, i: i32, c: i32, cx: &mut Ctx) {
         return;
     }
     if (c == 10 && nextc != 13) || (c == 13 && nextc != 10) {
-        back_one(t, i);
+        t.step_back(i, &[nextc as u8]);
     } else {
         let nextc = input_chr(t, i, cx);
         if nextc < 0 {
             return;
         }
-        back_one(t, i);
+        t.step_back(i, &[nextc as u8]);
     }
 }
 
@@ -337,7 +361,7 @@ fn nextitem(t: &mut Table, i: i32, lastc: i32, cx: &mut Ctx) {
                 return;
             }
             if nextc != 32 && nextc != 44 && nextc != 10 && nextc != 13 {
-                back_one(t, i);
+                t.step_back(i, &[nextc as u8]);
                 return;
             }
             c = nextc;
@@ -699,7 +723,8 @@ fn input_n(t: &mut Table, n: i32, fileno: i32, cx: &mut Ctx) -> Vec<u8> {
     }
     if ty == 3 {
         for _ in 0..n {
-            let c = input_chr(t, i, cx);
+            // (the bytes as they are, the byte order mark too: LOF counts it)
+            let c = input_byte(t, i, cx);
             if c == -1 {
                 cx.raise(62);
                 return out;
@@ -710,9 +735,9 @@ fn input_n(t: &mut Table, n: i32, fileno: i32, cx: &mut Ctx) -> Vec<u8> {
             }
             out.push(c as u8);
             if t.f(i).eof_passed != 1 {
-                input_chr(t, i, cx);
-                if t.f(i).eof_passed != 1 {
-                    back_one(t, i);
+                let next = input_byte(t, i, cx);
+                if t.f(i).eof_passed != 1 && next >= 0 {
+                    t.step_back(i, &[next as u8]);
                 }
             }
         }
@@ -1098,7 +1123,7 @@ pub fn eof(i: i32) -> (i32, i32) {
         if t.eof_passed(x) == 1 {
             return (-1, 0);
         }
-    } else if t.eof_reached(x) == 1 || t.eof_passed(x) == 1 {
+    } else if t.eof_reached(x) == 1 || t.eof_passed(x) == 1 || only_bom(&mut t, x) {
         return (-1, 0);
     }
     (0, 0)
@@ -1422,6 +1447,83 @@ mod tests {
         assert_eq!(open(&p(&d, "e.txt"), 3, 0, 0, f, 0, false), 0);
         assert_eq!(line(f), (Some(b"\xEFx".to_vec()), 0));
         close(f);
+    }
+
+    /// INPUT$ gives the bytes LOF counts, byte order mark included, and a file that holds
+    /// nothing but the mark is at its end.
+    #[test]
+    fn input_n_reads_every_byte_lof_counts() {
+        let d = tmp("bomn");
+        std::fs::write(d.join("b.txt"), b"\xEF\xBB\xBFhello").unwrap();
+        std::fs::write(d.join("o.txt"), b"\xEF\xBB\xBF").unwrap();
+        std::fs::write(d.join("x.txt"), b"\xEF\xBBx").unwrap();
+        let f = fresh(200);
+        assert_eq!(open(&p(&d, "b.txt"), 3, 0, 0, f, 0, false), 0);
+        assert_eq!(lof(f), (8, 0));
+        assert_eq!(qb_file_input_n(8, f), (b"\xEF\xBB\xBFhello".to_vec(), 0));
+        assert_eq!(eof(f), (-1, 0));
+        close(f);
+        assert_eq!(open(&p(&d, "o.txt"), 3, 0, 0, f, 0, false), 0);
+        assert_eq!(eof(f), (-1, 0));
+        assert_eq!(seek_get(f), (1, 0));
+        assert_eq!(qb_file_input_n(3, f), (b"\xEF\xBB\xBF".to_vec(), 0));
+        close(f);
+        assert_eq!(open(&p(&d, "x.txt"), 3, 0, 0, f, 0, false), 0);
+        assert_eq!(eof(f), (0, 0));
+        assert_eq!(qb_file_line_input(f), (Some(b"\xEF\xBBx".to_vec()), 0));
+        close(f);
+    }
+
+    /// A pipe cannot step back: the byte read to look past a line end stayed lost, so
+    /// every line but the first came without its first character.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn lines_of_a_pipe_keep_their_first_character() {
+        let pipe = |f: i32, data: &[u8]| {
+            use std::io::Write;
+            let (r, mut w) = std::io::pipe().unwrap();
+            w.write_all(data).unwrap();
+            drop(w);
+            let mut t = table();
+            let i = t.input_from_pipe(r);
+            t.fileno_use(f, i);
+        };
+        let f = fresh(210);
+        pipe(f, b"\xEFalpha\r\nbravo\r\ncharlie\ndelta\r\n1, 2  ,\"x\"\r\nab");
+        for line in [&b"\xEFalpha"[..], b"bravo", b"charlie", b"delta"] {
+            assert_eq!(eof(f), (0, 0));
+            assert_eq!(qb_file_line_input(f), (Some(line.to_vec()), 0));
+        }
+        for item in [&b"1"[..], b"2", b"x"] {
+            assert_eq!(qb_file_input_string(f), (Some(item.to_vec()), 0));
+        }
+        assert_eq!(qb_file_input_n(1, f), (b"a".to_vec(), 0));
+        assert_eq!(qb_file_input_n(1, f), (b"b".to_vec(), 0));
+        assert_eq!(eof(f), (-1, 0));
+        assert_eq!(qb_file_line_input(f).1, 62);
+        close(f);
+    }
+
+    /// PUT to a record another file number holds with LOCK fails at once and leaves the
+    /// next PUT alone (Windows; LOCK is advisory on other systems).
+    #[cfg(windows)]
+    #[test]
+    fn a_put_to_a_locked_record_is_refused_at_once() {
+        let d = tmp("putlock");
+        let f = fresh(220);
+        let name = p(&d, "db.dat");
+        std::fs::write(d.join("db.dat"), [b'.'; 50]).unwrap();
+        for sharing in [0, 1] {
+            assert_eq!(open(&name, 1, 0, sharing, f, 10, true), 0);
+            assert_eq!(open(&name, 1, 0, 1, f + 1, 10, true), 0);
+            assert_eq!(lock(f + 1, 3, 0, 1, true), 0);
+            assert_eq!(qb_file_put(f, 3, b"AAAAAAAAAA", true), 70);
+            assert_eq!(qb_file_put(f, 5, b"BBBBBBBBBB", true), 0);
+            assert_eq!(seek_get(f), (6, 0));
+            assert_eq!((close(f), close(f + 1)), (0, 0));
+        }
+        let want = [&[b'.'; 40][..], &[b'B'; 10]].concat();
+        assert_eq!(std::fs::read(d.join("db.dat")).unwrap(), want);
     }
 
     #[test]

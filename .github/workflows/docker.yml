@@ -9,13 +9,13 @@ name: Docker
 #   tag (re)publishes the image of that release.
 on:
   push:
-    branches: ["main", "rust-port"]
+    branches: ["main"]
     paths:
       - "docker/**"
       - ".dockerignore"
       - ".github/workflows/docker.yml"
   pull_request:
-    branches: ["main", "rust-port"]
+    branches: ["main"]
     paths:
       - "docker/**"
       - ".dockerignore"
@@ -108,16 +108,35 @@ jobs:
           ctx="$RUNNER_TEMP/image"
           mkdir -p "$dl" "$ctx"
           cp docker/Dockerfile.release "$ctx/Dockerfile"
+          # what the release has: a failed download below is an error, not a missing asset
+          assets=$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
           gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D "$dl" -p SHA256SUMS.txt
+          # The list must be signed by the release key, as qb update checks it
+          # (crates/tools/net/src/sign.rs); releases from before 2.3.0 carry no signature.
+          if grep -qx 'SHA256SUMS.txt.sig' <<< "$assets"; then
+            gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D "$dl" -p SHA256SUMS.txt.sig
+            hex_to_bin() { printf '%b' "$(tr -d '[:space:]' | sed 's/../\\x&/g')"; }
+            { printf '302a300506032b6570032100'; cat crates/tools/net/release-signing.pub; } | hex_to_bin > "$RUNNER_TEMP/key.der"
+            hex_to_bin < "$dl/SHA256SUMS.txt.sig" > "$RUNNER_TEMP/sums.sig"
+            { printf 'QBNex release checksums v1\n%s\n' "$RELEASE_TAG"; cat "$dl/SHA256SUMS.txt"; } > "$RUNNER_TEMP/sums.msg"
+            if ! openssl pkeyutl -verify -pubin -keyform DER -inkey "$RUNNER_TEMP/key.der" -rawin -in "$RUNNER_TEMP/sums.msg" -sigfile "$RUNNER_TEMP/sums.sig"; then
+              echo "::error::SHA256SUMS.txt of $RELEASE_TAG is not signed by the QBNex release key."
+              exit 1
+            fi
+          elif [ "$(printf '2.3.0\n%s\n' "${RELEASE_TAG#v}" | sort -V | head -n 1)" = 2.3.0 ]; then
+            echo "::error::Release $RELEASE_TAG has no SHA256SUMS.txt.sig; releases from 2.3.0 on are signed."
+            exit 1
+          fi
           platforms=""
           for arch in amd64 arm64; do
             case "$arch" in amd64) suffix=lnx ;; arm64) suffix=lnx-arm64 ;; esac
             name="qbnex_${RELEASE_TAG}_${suffix}.tar.gz"
-            if ! gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D "$dl" -p "$name"; then
+            if ! grep -qxF "$name" <<< "$assets"; then
               [ "$arch" = amd64 ] && { echo "::error::$name is not in release $RELEASE_TAG."; exit 1; }
               echo "::notice::$name is not in release $RELEASE_TAG; the image is amd64 only."
               continue
             fi
+            gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D "$dl" -p "$name"
             (cd "$dl" && grep -E "[ *]${name}\$" SHA256SUMS.txt | sha256sum -c -)
             mkdir -p "$RUNNER_TEMP/unpack-$arch"
             tar -xzf "$dl/$name" -C "$RUNNER_TEMP/unpack-$arch"
@@ -169,7 +188,7 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/qbnex"
           version="${RELEASE_TAG#v}"
           tags="$image:$version"
-          latest=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
+          latest=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
           if [ "$latest" = "$RELEASE_TAG" ] && [[ "$version" != *-* ]]; then
             minor="${version%.*}"
             tags="$tags,$image:$minor,$image:${minor%.*},$image:latest"

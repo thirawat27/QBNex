@@ -156,8 +156,6 @@ pub struct Engine {
     lowest_free: usize,
     snd_internal: i32,
     snd_internal_raw: i32,
-    /// Frames rendered since init (miniaudio engine time).
-    pub time: u64,
     /// `_MEM` locks released by freed handles, for the caller to free (`free_mem_lock`).
     pub released_locks: Vec<usize>,
 }
@@ -269,7 +267,6 @@ impl Default for Engine {
             lowest_free: 0,
             snd_internal: INVALID_SOUND_HANDLE,
             snd_internal_raw: INVALID_SOUND_HANDLE,
-            time: 0,
             released_locks: Vec::new(),
         }
     }
@@ -797,7 +794,6 @@ impl Engine {
         if !self.initialized {
             return;
         }
-        let frames = out.len() / 2;
         for q in self.voices.iter_mut() {
             mix_queue(q, out);
         }
@@ -812,7 +808,6 @@ impl Engine {
                 mix_sound(s, out);
             }
         }
-        self.time += frames as u64;
         for x in out.iter_mut() {
             *x = x.clamp(-1.0, 1.0);
         }
@@ -1193,7 +1188,7 @@ mod tests {
                 14 => assert!(e.raw_len(h, next() % 2 == 0) >= 0.0),
                 15 => {
                     let _ = e.sound((next() % 2000) as f64 + 37.0, (next() % 3) as f64 * 0.1);
-                    let _ = e.play(b"T255L64CDE", &crate::mml::NoVars);
+                    let _ = e.play(b"T255L64CDE", &crate::mml::tests::NoVars);
                 }
                 16 => {
                     let _ = (e.length(h), e.get_pos(h), e.playing(h), e.paused(h), e.mem_sound(h, (next() % 3) as i32));

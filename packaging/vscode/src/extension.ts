@@ -1,7 +1,6 @@
 // QBNex BASIC extension: starts qb-lsp, registers the qb-dap debugger and
 // provides Run/Compile commands.
 
-import { ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -9,7 +8,7 @@ import * as vscode from 'vscode';
 import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
 import {
     completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, findOnPath, outputPath, parseDiagnostics,
-    projectFolder, qbitInstallRequest, resolveCompiler, resolveTool, serialQueue, ToolCommand, writtenSince,
+    projectFolder, qbitInstallRequest, resolveCompiler, resolveTool, serialQueue, startProgram, stopPrograms, ToolCommand, writtenSince,
 } from './util';
 
 let client: LanguageClient | undefined;
@@ -131,6 +130,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 }
 
 export async function deactivate(): Promise<void> {
+    // a compile left behind would go on without anyone to read it
+    stopPrograms();
     await serverTasks(stopServer);
 }
 
@@ -344,7 +345,7 @@ function reportUnknown(setting: string, unknown: string[]): void {
 }
 
 interface CompileResult {
-    /** The compiler's exit code; -1 when it did not start. */
+    /** The compiler's exit code; -1 when it did not start or was cancelled. */
     code: number;
     /** The message was already shown (no need for the generic "compile failed"). */
     reported?: boolean;
@@ -354,7 +355,7 @@ interface CompileResult {
 }
 
 /** Runs the compiler, streaming its output; fills the Problems panel from its messages. */
-function compile(doc: vscode.TextDocument): Promise<CompileResult> {
+async function compile(doc: vscode.TextDocument): Promise<CompileResult> {
     // only this file's last problems: another file's compile keeps its own
     const source = doc.uri.toString();
     for (const uri of compileProblemFiles.get(source) ?? []) {
@@ -370,81 +371,58 @@ function compile(doc: vscode.TextDocument): Promise<CompileResult> {
     if ('error' in found) {
         output.appendLine(found.error);
         void vscode.window.showErrorMessage(found.error);
-        return Promise.resolve({ code: -1, reported: true, args, started });
+        return { code: -1, reported: true, args, started };
     }
     const cmd = found.path;
     const shown = args.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ');
     output.appendLine(`> ${cmd} ${shown}`);
     const dir = path.dirname(doc.uri.fsPath);
-    return new Promise((resolve) => {
-        let text = '';
-        let settled = false;
-        const finish = (code: number): void => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            const byFile = new Map<string, vscode.Diagnostic[]>();
-            for (const d of parseDiagnostics(text, dir, process.platform)) {
-                const line = Math.max(0, d.line - 1);
-                const col = d.column ? d.column - 1 : 0;
-                const diag = new vscode.Diagnostic(new vscode.Range(line, col, line, Number.MAX_SAFE_INTEGER), d.message, severities[d.severity]);
-                diag.source = 'qb';
-                if (d.code) {
-                    diag.code = d.code;
-                }
-                byFile.set(d.file, [...(byFile.get(d.file) ?? []), diag]);
-            }
-            const uris: vscode.Uri[] = [];
-            for (const [file, list] of byFile) {
-                const uri = vscode.Uri.file(file);
-                diagnostics.set(uri, list);
-                uris.push(uri);
-            }
-            compileProblemFiles.set(source, uris);
-            resolve({ code, args, started });
-        };
-        let child: ChildProcessWithoutNullStreams;
-        try {
-            child = spawn(cmd, args, { cwd: dir, windowsHide: true });
-        } catch (err) {
-            // spawn throws instead of emitting 'error' for some bad commands (EINVAL)
-            output.appendLine(`QBNex: cannot start "${cmd}": ${err instanceof Error ? err.message : String(err)}`);
-            finish(-1);
-            return;
-        }
-        // decoded as a stream: a character split between two chunks stays whole
-        child.stdout.setEncoding('utf8');
-        child.stderr.setEncoding('utf8');
-        const take = (d: string): void => {
+    let text = '';
+    const progress = { location: vscode.ProgressLocation.Notification, title: `QBNex: compiling ${path.basename(doc.uri.fsPath)}`, cancellable: true };
+    const end = await vscode.window.withProgress(progress, (_progress, token) => {
+        const compiler = startProgram(cmd, args, dir, (d) => {
             output.append(d);
             text += d;
-        };
-        child.stdout.on('data', take);
-        child.stderr.on('data', take);
-        child.on('error', (err) => {
-            output.appendLine(`QBNex: cannot start "${cmd}": ${err.message}`);
-            finish(-1);
         });
-        child.on('close', (code) => {
-            if (settled) {
-                return;
-            }
-            output.appendLine(code === 0 ? 'Compiled.' : `Compiler exited with code ${code}.`);
-            finish(code ?? -1);
-        });
+        token.onCancellationRequested(() => compiler.stop());
+        return compiler.done;
     });
+    if (end.stopped) {
+        output.appendLine('Compile cancelled.');
+        return { code: -1, reported: true, args, started };
+    }
+    output.appendLine(end.error ? `QBNex: cannot start "${cmd}": ${end.error}` : end.code === 0 ? 'Compiled.' : `Compiler exited with code ${end.code}.`);
+    const byFile = new Map<string, vscode.Diagnostic[]>();
+    for (const d of parseDiagnostics(text, dir, process.platform)) {
+        const line = Math.max(0, d.line - 1);
+        const col = d.column ? d.column - 1 : 0;
+        const diag = new vscode.Diagnostic(new vscode.Range(line, col, line, Number.MAX_SAFE_INTEGER), d.message, severities[d.severity]);
+        diag.source = 'qb';
+        if (d.code) {
+            diag.code = d.code;
+        }
+        byFile.set(d.file, [...(byFile.get(d.file) ?? []), diag]);
+    }
+    const uris: vscode.Uri[] = [];
+    for (const [file, list] of byFile) {
+        const uri = vscode.Uri.file(file);
+        diagnostics.set(uri, list);
+        uris.push(uri);
+    }
+    compileProblemFiles.set(source, uris);
+    return { code: end.code, args, started };
 }
 
-/** Runs `work` unless the file already compiles; false when it was skipped. */
-async function onePerFile(key: string, work: () => Promise<void>): Promise<boolean> {
+/** Runs `work` unless the file already compiles, and says so when it does. */
+async function onePerFile(doc: vscode.TextDocument, work: () => Promise<void>): Promise<void> {
+    const key = doc.uri.toString();
     if (compilesInFlight.has(key)) {
-        return false;
+        void vscode.window.showInformationMessage(`QBNex: ${path.basename(doc.uri.fsPath)} is still compiling.`);
+        return;
     }
     compilesInFlight.add(key);
     try {
         await work();
-        return true;
     } finally {
         compilesInFlight.delete(key);
     }
@@ -465,7 +443,7 @@ async function compileReported(doc: vscode.TextDocument): Promise<CompileResult 
 async function compileCommand(): Promise<void> {
     const doc = await activeSource();
     if (doc) {
-        await onePerFile(doc.uri.toString(), async () => {
+        await onePerFile(doc, async () => {
             await compileReported(doc);
         });
     }
@@ -504,8 +482,7 @@ async function runCommand(): Promise<void> {
     }
     const doc = await activeSource();
     if (doc) {
-        const key = doc.uri.toString();
-        await onePerFile(key, () => runCompiled(doc, key));
+        await onePerFile(doc, () => runCompiled(doc, doc.uri.toString()));
     }
 }
 

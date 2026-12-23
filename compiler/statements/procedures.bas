@@ -10,7 +10,12 @@ IF n >= 1 THEN
     IF sf THEN
 
         IF declaringlibrary = 0 THEN
-            IF LEN(subfunc) THEN a$ = "Expected END SUB/FUNCTION before " + firstelement$: GOTO errmes
+            IF LEN(subfunc) THEN
+                a$ = "Expected END SUB/FUNCTION before " + firstelement$
+                'one in a file included later: the generated one after the program, for example
+                IF inclevel > controlinc(0) THEN a$ = ControlBlock_OpenProc$
+                GOTO errmes
+            END IF
         END IF
 
         IF n = 1 THEN a$ = "Expected name after SUB/FUNCTION": GOTO errmes
@@ -29,9 +34,7 @@ IF n >= 1 THEN
         createsf:
         IF UCASE$(e$) = "_GL" THEN e$ = "_GL"
         IF firstelement$ = "SUB" THEN
-            l$ = SCase$("Sub") + sp + e$ + symbol$
         ELSE
-            l$ = SCase$("Function") + sp + e$ + symbol$
         END IF
         id2 = id
         targetid = currentid
@@ -50,9 +53,7 @@ IF n >= 1 THEN
                     ee$ = RIGHT$(ee$, LEN(ee$) - 1)
                     x = INSTR(ee$, CHR$(34)): IF x = 0 THEN a$ = "Expected " + CHR$(34): GOTO errmes
                     ee$ = LEFT$(ee$, x - 1)
-                    l$ = l$ + sp + SCase$("Alias") + sp + CHR_QUOTE + ee$ + CHR_QUOTE
                 ELSE
-                    l$ = l$ + sp + SCase$("Alias") + sp + ee$
                 END IF
 
                 'strip fix046$ (created by unquoted periods)
@@ -88,19 +89,11 @@ IF n >= 1 THEN
         GOTO errmes
     END IF
 
-    IF ideindentsubs THEN
-        IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
-        controllevel = controllevel + 1
-        controltype(controllevel) = 32
-        ControlBlock_Opened
-    END IF
-
     subfunc = RTRIM$(id.callname) 'SUB_..."
     IrBeginFn LTRIM$(RTRIM$(removecast$(RTRIM$(id.callname)))), ""
-    IF id.subfunc = 1 THEN subfuncoriginalname$ = "FUNCTION " ELSE subfuncoriginalname$ = "SUB "
-    subfuncoriginalname$ = subfuncoriginalname$ + RTRIM$(id.cn)
     subfuncn = subfuncn + 1
     closedsubfunc = 0
+    ControlBlock_Opened
 
 
 
@@ -119,11 +112,7 @@ IF n >= 1 THEN
 
         'create variable to return result
         'if type wasn't specified, define it
-        IF symbol$ = "" THEN
-            a = ASC(UCASE$(e$)): IF a = 95 THEN a = 91
-            a = a - 64 'so A=1, Z=27 and _=28
-            symbol$ = defineextaz(a)
-        END IF
+        IF symbol$ = "" THEN symbol$ = defaultsymbol$(e$)
         reginternalvariable = 1
         ignore = dim2(e$, symbol$, 0, "")
         IF Error_Happened THEN GOTO errmes
@@ -135,12 +124,10 @@ IF n >= 1 THEN
     END IF
     declibjmp2:
 
-    addstatic2layout = 0
     staticsf = 0
     e$ = getelement$(a$, n)
     IF e$ = "STATIC" THEN
         IF declaringlibrary THEN a$ = "STATIC cannot be used in a library declaration": GOTO errmes
-        addstatic2layout = 1
         staticsf = 2
         a$ = LEFT$(a$, LEN(a$) - 7): n = n - 1 'remove STATIC
     END IF
@@ -153,7 +140,6 @@ IF n >= 1 THEN
         IF e$ <> "(" THEN a$ = "Expected (": GOTO errmes
         e$ = getelement$(a$, n)
         IF e$ <> ")" THEN a$ = "Expected )": GOTO errmes
-        l$ = l$ + sp + "("
         IF n = 4 THEN GOTO nosfparams2
         IF n < 4 THEN a$ = "Expected ( ... )": GOTO errmes
         B = 0
@@ -169,7 +155,6 @@ IF n >= 1 THEN
                 a2$ = LEFT$(a2$, LEN(a2$) - 1)
                 'the ... of a variadic DECLARE LIBRARY FUNCTION (checked by the prepass)
                 IF declaringlibrary <> 0 AND a2$ = "..." THEN
-                    IF RIGHT$(l$, 1) = "(" THEN l$ = l$ + sp2 + "..." ELSE l$ = l$ + sp + "..."
                     GOTO declibjmp3
                 END IF
                 'possible format: [BYVAL]a[%][(1)][AS][type]
@@ -191,11 +176,9 @@ IF n >= 1 THEN
                 IF UCASE$(e$) = "BYVAL" THEN
                     IF declaringlibrary = 0 THEN a$ = "BYVAL can only be used with DECLARE LIBRARY": GOTO errmes
                     byvalue = 1: a2$ = RIGHT$(a2$, LEN(a2$) - 6)
-                    IF RIGHT$(l$, 1) = "(" THEN l$ = l$ + sp2 + SCase$("ByVal") ELSE l$ = l$ + sp + SCase$("Byval")
                     n2 = numelements(a2$): e$ = getelement$(a2$, 1)
                 END IF
 
-                IF RIGHT$(l$, 1) = "(" THEN l$ = l$ + sp2 + e$ ELSE l$ = l$ + sp + e$
 
                 n2$ = e$
                 dimmethod = 0
@@ -213,22 +196,19 @@ IF n >= 1 THEN
                         IF m <> 0 THEN a$ = "Syntax error - too many opening brackets": GOTO errmes
                         m = 1
                         array = 1
-                        l$ = l$ + sp2 + "("
                         GOTO gotaa2
                     END IF
                     IF e$ = ")" THEN
                         IF m <> 1 THEN a$ = "Syntax error - closing bracket without opening bracket": GOTO errmes
                         m = 2
-                        l$ = l$ + sp2 + ")"
                         GOTO gotaa2
                     END IF
                     IF UCASE$(e$) = "AS" THEN
                         IF m <> 0 AND m <> 2 THEN a$ = "Syntax error - check your brackets": GOTO errmes
                         m = 3
-                        l$ = l$ + sp + SCase$("As")
                         GOTO gotaa2
                     END IF
-                    IF m = 1 THEN l$ = l$ + sp + e$: GOTO gotaa2 'ignore contents of option bracket telling how many dimensions (add to layout as is)
+                    IF m = 1 THEN GOTO gotaa2 'ignore contents of option bracket telling how many dimensions (add to layout as is)
                     IF m <> 3 THEN a$ = "Syntax error - check your brackets": GOTO errmes
                     IF t2$ = "" THEN t2$ = e$ ELSE t2$ = t2$ + " " + e$
                     gotaa2:
@@ -243,20 +223,6 @@ IF n >= 1 THEN
                 typ = typname2typ(t3$)
                 IF Error_Happened THEN GOTO errmes
                 IF typ = 0 THEN a$ = "Undefined type": GOTO errmes
-                IF typ AND ISUDT THEN
-                    IF RTRIM$(udtxcname(typ AND 511)) = "_MEM" AND UCASE$(t3$) = "MEM" AND qbnexprefix_set = 1 THEN
-                        t3$ = MID$(RTRIM$(udtxcname(typ AND 511)), 2)
-                    ELSE
-                        t3$ = RTRIM$(udtxcname(typ AND 511))
-                    END IF
-                    l$ = l$ + sp + t3$
-                ELSE
-                    FOR t3i = 1 TO LEN(t3$)
-                        IF ASC(t3$, t3i) = 32 THEN ASC(t3$, t3i) = ASC(sp)
-                    NEXT
-                    t3$ = SCase2$(t3$)
-                    l$ = l$ + sp + t3$
-                END IF
             END IF
 
             IF t2$ = "" THEN t2$ = symbol2$
@@ -328,14 +294,8 @@ IF n >= 1 THEN
                 'get the name of the variable
                 r$ = refer$(str2$(currentid), id.t, 1)
                 IF Error_Happened THEN GOTO errmes
-                IF t$ = "str" THEN
-                    u$ = str2$(uniquenumber)
-
-
-                END IF
             END IF
             declibjmp3:
-            IF i <> n - 1 THEN l$ = l$ + sp2 + ","
 
             a2$ = ""
         ELSE
@@ -344,12 +304,9 @@ IF n >= 1 THEN
         END IF
     NEXT i
     nosfparams2:
-    l$ = l$ + sp2 + ")"
 END IF 'n>2
 AllowLocalName = 0
 
-IF addstatic2layout THEN l$ = l$ + sp + SCase$("Static")
-layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 
 
 IF declaringlibrary THEN GOTO declibjmp4
@@ -375,7 +332,7 @@ IF n = 2 THEN
             IF (sf = 2) <> (LEFT$(subfunc, 4) = "SUB_") THEN a$ = "END " + secondelement$ + " without " + secondelement$: GOTO errmes
 
             'check for open controls (copy #3)
-            IF controllevel <> 0 AND controltype(controllevel) <> 32 THEN
+            IF controllevel <> 0 THEN
             a$ = "Unidentified open control block"
             SELECT CASE controltype(controllevel)
             CASE 1: a$ = "IF without END IF"
@@ -386,19 +343,6 @@ IF n = 2 THEN
             END SELECT
             ControlBlock_ReportAt
             GOTO errmes
-        END IF
-
-        IF controltype(controllevel) = 32 AND ideindentsubs THEN
-            controltype(controllevel) = 0
-            controllevel = controllevel - 1
-        END IF
-
-        IF LEFT$(subfunc, 4) = "SUB_" THEN secondelement$ = SCase$("Sub") ELSE secondelement$ = SCase$("Function")
-        l$ = SCase$("End") + sp + secondelement$
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
-
-        IF vWatchOn = 1 THEN
-            vWatchVariable "", 1
         END IF
 
         staticarraylist = "": staticarraylistn = 0 'remove previously listed arrays
@@ -444,7 +388,6 @@ END IF
 
 
 IF n >= 1 AND firstelement$ = "CONST" THEN
-    l$ = SCase$("Const")
     'DEF... do not change type, the expression is stored in a suitable type
     'based on its value if type isn't forced/specified
     IF n < 3 THEN a$ = "Expected CONST name = value/expression": GOTO errmes
@@ -454,7 +397,6 @@ IF n >= 1 AND firstelement$ = "CONST" THEN
     pending = 0
 
     n$ = getelement$(ca$, i): i = i + 1
-    l$ = l$ + sp + n$ + sp + "="
     typeoverride = 0
     s$ = removesymbol$(n$)
     IF Error_Happened THEN GOTO errmes
@@ -486,7 +428,6 @@ IF n >= 1 AND firstelement$ = "CONST" THEN
 
     e$ = fixoperationorder(e$)
     IF Error_Happened THEN GOTO errmes
-    l$ = l$ + sp + tlayout$
 
     'Note: Actual CONST definition handled in prepass
 
@@ -499,24 +440,20 @@ IF n >= 1 AND firstelement$ = "CONST" THEN
         IF hashres <> 1 THEN hashres = HashFindCont(hashresflags, hashresref) ELSE hashres = 0
     LOOP
 
-    IF pending THEN l$ = l$ + sp2 + ",": GOTO constdefpending
+    IF pending THEN GOTO constdefpending
 
-    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 
     GOTO finishednonexec
 END IF
 
 predefine:
 IF n >= 2 THEN
-    asreq = 0
-    IF firstelement$ = "DEFINT" THEN l$ = SCase$("DefInt"): a$ = a$ + sp + "AS" + sp + "INTEGER": n = n + 2: GOTO definetype
-    IF firstelement$ = "DEFLNG" THEN l$ = SCase$("DefLng"): a$ = a$ + sp + "AS" + sp + "LONG": n = n + 2: GOTO definetype
-    IF firstelement$ = "DEFSNG" THEN l$ = SCase$("DefSng"): a$ = a$ + sp + "AS" + sp + "SINGLE": n = n + 2: GOTO definetype
-    IF firstelement$ = "DEFDBL" THEN l$ = SCase$("DefDbl"): a$ = a$ + sp + "AS" + sp + "DOUBLE": n = n + 2: GOTO definetype
-    IF firstelement$ = "DEFSTR" THEN l$ = SCase$("DefStr"): a$ = a$ + sp + "AS" + sp + "STRING": n = n + 2: GOTO definetype
+    IF firstelement$ = "DEFINT" THEN a$ = a$ + sp + "AS" + sp + "INTEGER": n = n + 2: GOTO definetype
+    IF firstelement$ = "DEFLNG" THEN a$ = a$ + sp + "AS" + sp + "LONG": n = n + 2: GOTO definetype
+    IF firstelement$ = "DEFSNG" THEN a$ = a$ + sp + "AS" + sp + "SINGLE": n = n + 2: GOTO definetype
+    IF firstelement$ = "DEFDBL" THEN a$ = a$ + sp + "AS" + sp + "DOUBLE": n = n + 2: GOTO definetype
+    IF firstelement$ = "DEFSTR" THEN a$ = a$ + sp + "AS" + sp + "STRING": n = n + 2: GOTO definetype
     IF firstelement$ = "_DEFINE" OR (firstelement$ = "DEFINE" AND qbnexprefix_set = 1) THEN
-        asreq = 1
-        IF firstelement$ = "_DEFINE" THEN l$ = SCase$("_Define") ELSE l$ = SCase$("Define")
         definetype:
         'get type from rhs
         typ$ = ""
@@ -546,12 +483,9 @@ IF n >= 2 THEN
         defineextaz(E) = type2symbol(typ$)
         IF Error_Happened THEN GOTO errmes
         firste = E
-        l$ = l$ + sp + e$
 
         IF i = n THEN
             IF predefining = 1 THEN GOTO predefined
-            IF asreq THEN l$ = l$ + sp + SCase$("As") + sp + typ2$
-            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
             GOTO finishednonexec
         END IF
 
@@ -559,7 +493,6 @@ IF n >= 2 THEN
         i = i + 1: e$ = getelement$(a$, i)
         IF e$ <> "-" AND e$ <> "," THEN a$ = qbnexprefix$ + "DEFINE: Expected - or ,": GOTO errmes
         IF e$ = "-" THEN
-            l$ = l$ + sp2 + "-"
             IF i = n THEN a$ = qbnexprefix$ + "DEFINE: Syntax incomplete": GOTO errmes
             'expects an alphabet letter or underscore
             i = i + 1: e$ = getelement$(a$, i): E = ASC(UCASE$(e$))
@@ -572,18 +505,14 @@ IF n >= 2 THEN
                 defineextaz(e2) = type2symbol(typ$)
                 IF Error_Happened THEN GOTO errmes
             NEXT
-            l$ = l$ + sp2 + e$
             IF i = n THEN
                 IF predefining = 1 THEN GOTO predefined
-                IF asreq THEN l$ = l$ + sp + SCase$("As") + sp + typ2$
-                layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
                 GOTO finishednonexec
             END IF
             'expects ","
             i = i + 1: e$ = getelement$(a$, i)
             IF e$ <> "," THEN a$ = qbnexprefix$ + "DEFINE: Expected ,": GOTO errmes
         END IF
-        l$ = l$ + sp2 + ","
         GOTO definenext
     END IF '_DEFINE
 END IF '2

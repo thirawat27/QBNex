@@ -68,7 +68,7 @@ FUNCTION Path_Join2$ (a AS STRING, b AS STRING)
         EXIT FUNCTION
     END IF
     'a bare drive ("C:") joins without a separator, as "C:x" is relative to that drive
-    IF RIGHT$(x, 1) = sep OR x = dx THEN Path_Join2$ = x + y ELSE Path_Join2$ = x + sep + y
+    IF RIGHT$(x, 1) = sep OR (x = dx AND LEN(dx) = 2) THEN Path_Join2$ = x + y ELSE Path_Join2$ = x + sep + y
 END FUNCTION
 
 ' The drive of a normalized path on Windows: "C:" or "\\server\share"; "" elsewhere
@@ -111,6 +111,8 @@ FUNCTION Path_Dir$ (p AS STRING)
     DIM n AS LONG
     n = Path_LastSep&(p)
     IF n = 0 THEN EXIT FUNCTION
+    'the root of a drive keeps its separator: "C:" is the current folder of that drive
+    IF n = 3 AND MID$(p, 2, 1) = ":" AND LEN(Path_Drive$(p)) = 2 THEN Path_Dir$ = LEFT$(p, 2) + Path_Sep$: EXIT FUNCTION
     IF n = 1 THEN Path_Dir$ = Path_Sep$ ELSE Path_Dir$ = Path_Normalize$(LEFT$(p, n - 1))
 END FUNCTION
 

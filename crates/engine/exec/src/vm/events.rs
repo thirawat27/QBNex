@@ -144,7 +144,9 @@ impl Vm<'_, '_> {
                 return Some(u32::MAX);
             }
             if bits & (1 << crate::rt::PRESENT_EVENT) != 0 && self.rt.display.autodisplay != 0 {
-                if self.m.gl_sub.is_some() && !self.gl.failed && !self.gl.busy {
+                // (the first frames can come before the window is made: a context asked for
+                // then is one without a window, which a program with a window cannot have)
+                if self.m.gl_sub.is_some() && !self.gl.failed && !self.gl.busy && qb_runtime::window::qb_window_exists() != 0 {
                     // SUB _GL draws this frame; the register file may move: reload at `pc`
                     return Some(self.gl_frame(pc));
                 }

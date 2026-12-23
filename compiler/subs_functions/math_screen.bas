@@ -98,7 +98,7 @@ id.hr_syntax = "LINE [STEP] [(column1, row1)]-[STEP] (column2, row2), color[, [{
 regid
 
 clearid
-id.n = "Sound": id.Dependency = DEPENDENCY_AUDIO_OUT
+id.n = "Sound"
 id.subfunc = 2
 id.callname = "sub_sound"
 id.args = 2
@@ -107,7 +107,7 @@ id.hr_syntax = "SOUND frequency, duration"
 regid
 
 clearid
-id.n = "Beep": id.Dependency = 0
+id.n = "Beep"
 id.subfunc = 2
 id.callname = "sub_beep"
 id.args = 0

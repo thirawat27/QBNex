@@ -5,7 +5,6 @@
             ScreenHide = 0
             JitOff = 0
             Asserts = 0
-            ResolveStaticFunctions = 0
             dynamiclibrary = 0
             dimsfarray = 0
             dimstatic = 0
@@ -14,13 +13,9 @@
             dimshared = 0: dimmethod = 0: dimoption = 0: redimoption = 0: commonoption = 0
             declaringlibrary = 0
             nLabels = 0
-            elsefollowup = 0
-            ontimerid = 0: onkeyid = 0: onstrigid = 0
             commonarraylist = "": commonarraylistn = 0
             staticarraylist = "": staticarraylistn = 0
             fooindwel = 0
-            layout = ""
-            layoutok = 0
             inclevel = 0
             addmetainclude$ = ""
             importedModules$ = "@"
@@ -28,8 +23,11 @@
             classSyntaxDeferredQueue$ = ""
             SyntaxExt_Reset
             defFnIncInDef = 0
-            syntaxExtTryLabels$ = "|": syntaxExtMainPass = 0 'labels inside TRY bodies: built in the prepass, used in the main pass
-            syntaxExtOptional$ = "" 'OPTIONAL defaults: built in the prepass, used in the main pass
+            syntaxExtMainPass = 0
+            IF topLevelHoistReady = 0 THEN 'the second round lowers module code after the SUBs with those of the first
+                syntaxExtTryLabels$ = "|" 'labels inside TRY bodies: built in the prepass, used in the main pass
+                syntaxExtOptional$ = "" 'OPTIONAL defaults: built in the prepass, used in the main pass
+            END IF
             syntaxExtArrays$ = "" 'array ranks for FOR EACH, same lifetime
             topLevelRuntimeProcDepth = 0
             topLevelRuntimeTypeDepth = 0
@@ -51,7 +49,6 @@
             classSyntaxRegistryCount = 0
             classSyntaxScopeDepth = 0
             ClassSyntax_ClearRegistry
-            nextrunlineindex = 1
             lasttype = 0
             lasttypeelement = 0
             IF recompileDimSharedInitialized = 0 THEN
@@ -70,7 +67,6 @@
                 DIM SHARED udtetypesize(1000) AS LONG
                 DIM SHARED udtenext(1000) AS LONG
                 DIM SHARED usedVariableList(1000) AS usedVarList
-                DIM SHARED warning$(1000)
                 recompileDimSharedInitialized = -1
             END IF
             definingtype = 0
@@ -89,8 +85,6 @@
             viFileDescription$ = "": viFileVersion$ = "": viInternalName$ = ""
             viLegalCopyright$ = "": viLegalTrademarks$ = "": viOriginalFilename$ = ""
             viProductName$ = "": viProductVersion$ = "": viComments$ = "": viWeb$ = ""
-            statementn = 0
-            everycasenewcase = 0
             qberrorhappened = 0
             FOR i = 1 TO 27: defineaz(i) = "SINGLE": defineextaz(i) = "!": NEXT
                 controllevel = 0
@@ -111,10 +105,7 @@
                 UserDefineCount = 7
                 totalVariablesCreated = 0
                 idMarkGen = idMarkGen + 1
-                typeDefinitions$ = ""
-                totalMainVariablesCreated = 0
                 totalWarnings = 0
-                warningListItems = 0
                 uniquenumbern = 0
 
 

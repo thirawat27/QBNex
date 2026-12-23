@@ -11,6 +11,8 @@
 use qb_runtime::error::code;
 use crate::bytecode::{DimMode, MTy, MVar};
 use qb_jit::ctx::MemView;
+use qb_runtime::mem::{free_mem_lock, new_mem_lock, MemLock, LOCK_SCOPE};
+use std::collections::BTreeMap;
 
 pub(crate) enum Block {
     Bytes { data: Vec<u8>, strs: bool },
@@ -65,6 +67,13 @@ pub(crate) struct Mem {
     /// block). A fixed number of entries, so the table never moves; arrays with
     /// a larger id take the host call.
     views: Box<[MemView]>,
+    /// Locks of the `_MEM` blocks over variables and arrays: the first address of the
+    /// storage they lie in, its end address and the lock, which ends with the storage.
+    /// Empty in a program without `_MEM(variable)`.
+    locks: BTreeMap<u64, (u64, *mut MemLock)>,
+    /// The same for the characters of variable-length strings, by string handle: until
+    /// the string is assigned again.
+    str_locks: BTreeMap<u64, *mut MemLock>,
 }
 
 /// Arrays whose element addresses native code computes inline (block ids below this).
@@ -98,6 +107,20 @@ fn zeroed(n: usize) -> Option<Vec<u8>> {
     // SAFETY: `p` comes from the global allocator with the layout of `n` bytes of
     // alignment 1, and all `n` bytes are initialized (zero)
     Some(unsafe { Vec::from_raw_parts(p, n, n) })
+}
+
+/// First address and end address of `data`.
+fn span(data: &[u8]) -> (u64, u64) {
+    let lo = data.as_ptr() as u64;
+    (lo, lo + data.len() as u64)
+}
+
+/// A lock for `_MEM` blocks over a variable: `_MEMFREE` of one of them does not free it.
+fn scope_lock() -> *mut MemLock {
+    let lock = new_mem_lock();
+    // SAFETY: fresh lock from the pool, not yet shared.
+    unsafe { (*lock).type_ = LOCK_SCOPE };
+    lock
 }
 
 impl Mem {
@@ -148,11 +171,58 @@ impl Mem {
         }
     }
 
-    /// (first address, end address) of a variable's storage, None for an array.
+    /// (first address, end address) of the storage of a variable or an array.
     pub(crate) fn var_range(&self, id: u32) -> Option<(u64, u64)> {
-        match self.blocks.get(id as usize) {
-            Some(Block::Bytes { data, .. } | Block::Frame { data, .. }) => Some((data.as_ptr() as u64, data.as_ptr() as u64 + data.len() as u64)),
+        match self.blocks.get(id as usize)? {
+            Block::Bytes { data, .. } | Block::Frame { data, .. } => Some(span(data)),
+            Block::Arr(a) => self.var_range(a.data?),
+            Block::Free => None,
+        }
+    }
+
+    /// The lock of the `_MEM` blocks over the storage that has the address `p`; None when
+    /// no variable or array has it.
+    pub(crate) fn lock_at(&mut self, p: u64) -> Option<*mut MemLock> {
+        if let Some((_, &(end, lock))) = self.locks.range(..=p).next_back()
+            && p < end
+        {
+            return Some(lock);
+        }
+        let blocks = self.blocks.iter().rev().filter_map(|b| match b {
+            Block::Bytes { data, .. } | Block::Frame { data, .. } => Some(span(data)),
             _ => None,
+        });
+        let (lo, hi) = blocks.chain(self.retired.iter().map(|(b, _)| span(b))).find(|(lo, hi)| (*lo..*hi).contains(&p))?;
+        let lock = scope_lock();
+        self.locks.insert(lo, (hi, lock));
+        Some(lock)
+    }
+
+    /// The lock of the `_MEM` blocks over the characters of the string in slot `p`; None
+    /// for "".
+    pub(crate) fn str_lock(&mut self, p: u64) -> R<Option<*mut MemLock>> {
+        let h = self.ld(MTy::U64, p)?;
+        Ok((h != 0).then(|| *self.str_locks.entry(h).or_insert_with(scope_lock)))
+    }
+
+    /// The storage that begins at `lo` is given back: the `_MEM` blocks over it end.
+    fn end_lock(&mut self, lo: u64) {
+        if !self.locks.is_empty()
+            && let Some((_, lock)) = self.locks.remove(&lo)
+        {
+            // SAFETY: a lock of `scope_lock`, given up once
+            unsafe { free_mem_lock(lock) };
+        }
+    }
+
+    /// The string with handle `h` changes or goes: the `_MEM` blocks over it end.
+    #[inline]
+    fn end_str_lock(&mut self, h: u64) {
+        if !self.str_locks.is_empty()
+            && let Some(lock) = self.str_locks.remove(&h)
+        {
+            // SAFETY: as in `end_lock`
+            unsafe { free_mem_lock(lock) };
         }
     }
 
@@ -173,6 +243,7 @@ impl Mem {
         let b = std::mem::replace(slot, Block::Free);
         match b {
             Block::Bytes { data, strs } => {
+                self.end_lock(data.as_ptr() as u64);
                 if strs {
                     for c in data.as_chunks::<8>().0 {
                         self.free_str(u64::from_le_bytes(*c));
@@ -181,6 +252,7 @@ impl Mem {
                 self.pool_var(data);
             }
             Block::Frame { data, group } => {
+                self.end_lock(data.as_ptr() as u64);
                 let n = self.group_strs.get(group as usize).map_or(0, Vec::len);
                 for k in 0..n {
                     let (a, b) = self.group_strs[group as usize][k];
@@ -218,6 +290,7 @@ impl Mem {
     /// Keeps the bytes of a freed array while a SUB/FUNCTION is active (with the
     /// string handles in them, see `retired`); otherwise frees them now.
     fn retire(&mut self, bytes: Vec<u8>, strs: bool) {
+        self.end_lock(bytes.as_ptr() as u64);
         if self.keep_freed && !bytes.is_empty() {
             self.retired.push((bytes, strs));
         } else if strs {
@@ -235,6 +308,11 @@ impl Mem {
         !self.retired.is_empty()
     }
 
+    /// (first address, end address) of the retired array bytes.
+    pub(crate) fn retired_spans(&self) -> Vec<(u64, u64)> {
+        self.retired.iter().map(|(b, _)| span(b)).collect()
+    }
+
     /// Frees the retired array bytes for which `live(first address, end address)`
     /// is false, with the strings they hold.
     pub(crate) fn prune_retired(&mut self, live: impl Fn(u64, u64) -> bool) {
@@ -243,7 +321,11 @@ impl Mem {
             let lo = b.as_ptr() as u64;
             if live(lo, lo + b.len() as u64) {
                 self.retired.push((b, strs));
-            } else if strs {
+                continue;
+            }
+            // (a block over a BYREF parameter that pointed into them)
+            self.end_lock(lo);
+            if strs {
                 self.free_handles(&b);
             }
         }
@@ -251,6 +333,7 @@ impl Mem {
 
     fn free_str(&mut self, h: u64) {
         if h != 0 && (h as usize) < self.strs.len() {
+            self.end_str_lock(h);
             // a small buffer stays with the handle for the next new_str, while the
             // kept buffers stay under their total
             let v = &mut self.strs[h as usize];
@@ -436,6 +519,7 @@ impl Mem {
                 let src = s.as_ptr();
                 if !(r.start <= src && src < r.end) {
                     crate::vm::refill(v, s);
+                    self.end_str_lock(old);
                     return Ok(());
                 }
             }
@@ -453,6 +537,7 @@ impl Mem {
         {
             v.try_reserve(s.len()).map_err(|_| code::OUT_OF_STRING_SPACE)?;
             v.extend_from_slice(s);
+            self.end_str_lock(h);
             return Ok(());
         }
         self.st_str(p, s)
@@ -583,6 +668,9 @@ impl Mem {
         let Some(total) = usize::try_from(total).ok().filter(|t| *t > len && *t <= (len + len / 2).clamp(256, 1 << 31)) else { return false };
         if total <= data.capacity() {
             data.resize(total, 0);
+            // (every REDIM ends the `_MEM` blocks, also when the elements stay in place)
+            let lo = data.as_ptr() as u64;
+            self.end_lock(lo);
             return true;
         }
         let mut new = Vec::new();

@@ -1,0 +1,1 @@
+﻿DEF FNz (x) = x + 1PRINT "all 1"PRINT "all 2"PRINT FNz(2)

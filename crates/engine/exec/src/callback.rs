@@ -272,16 +272,20 @@ impl Vm<'_, '_> {
     /// Leaves the frames a failed callback left above `depth`.
     #[cold]
     fn unwind_callback(&mut self, depth: usize) {
+        // depths only grow toward the top of the stack: pop the deeper entries
+        while let Some(g) = self.gosub.pop_if(|g| g.depth > depth) {
+            // (the event handler that failed has ended, as at its RETURN)
+            if g.ev != -1 {
+                Self::handler_done(g.ev);
+                self.handler_leave();
+            }
+        }
         while self.frames.len() > depth {
             let Some(fr) = self.frames.pop() else { break };
             let cx = self.ctx(fr.caller_view);
             self.unbind_args(&fr, cx, usize::MAX);
             self.drop_window(&fr);
             self.set_view(fr.caller_view);
-        }
-        // depths only grow toward the top of the stack: pop the deeper entries
-        while self.gosub.last().is_some_and(|g| g.depth > depth) {
-            self.gosub.pop();
         }
         self.try_unwind(depth);
     }

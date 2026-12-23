@@ -1,12 +1,3 @@
 DIM SHARED Version AS STRING
-DIM SHARED AutoBuildMsg AS STRING
 
 Version$ = "2.6.2"
-IF _FILEEXISTS("target/qb-version.txt") THEN
-    versionfile = FREEFILE
-    OPEN "target/qb-version.txt" FOR INPUT AS #versionfile
-    LINE INPUT #versionfile, AutoBuildMsg
-    AutoBuildMsg = LEFT$(_TRIM$(AutoBuildMsg), 16) 'From git 1234567
-    IF LEFT$(AutoBuildMsg, 9) <> "From git " THEN AutoBuildMsg = ""
-    CLOSE #versionfile
-END IF

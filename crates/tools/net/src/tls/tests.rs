@@ -191,6 +191,54 @@ fn short_records_are_refused() {
     }
 }
 
+/// A record holds at most 16384 bytes of plain text (RFC 5246 section 6.2.1, RFC 8446
+/// section 5.1); a server that sends more is refused.
+#[test]
+fn oversized_records_are_refused() {
+    use rustls::crypto::cipher::{MessageDecrypter, MessageEncrypter, OutboundPlainMessage};
+    let key = || AeadKey::from([7u8; 32]);
+    let iv = || Iv::new([0; 12]);
+    let mut pairs: Vec<(Box<dyn MessageEncrypter>, Box<dyn MessageDecrypter>)> = vec![
+        (Tls13AeadAlgorithm::encrypter(&aead::TLS13_AES256_GCM, key(), iv()), Tls13AeadAlgorithm::decrypter(&aead::TLS13_AES256_GCM, key(), iv())),
+        (Tls13AeadAlgorithm::encrypter(&aead::ChaCha20Poly1305, key(), iv()), Tls13AeadAlgorithm::decrypter(&aead::ChaCha20Poly1305, key(), iv())),
+        (Tls12AeadAlgorithm::encrypter(&aead::ChaCha20Poly1305, key(), &[0; 12], &[]), Tls12AeadAlgorithm::decrypter(&aead::ChaCha20Poly1305, key(), &[0; 12])),
+        (Tls12AeadAlgorithm::encrypter(&aead::TLS12_AES256_GCM, key(), &[0; 4], &[0; 8]), Tls12AeadAlgorithm::decrypter(&aead::TLS12_AES256_GCM, key(), &[0; 4])),
+    ];
+    for (i, (e, d)) in pairs.iter_mut().enumerate() {
+        for (len, fits) in [(16384usize, true), (16385, false)] {
+            let plain = vec![1u8; len];
+            let sent = e.encrypt(OutboundPlainMessage { typ: ContentType::ApplicationData, version: ProtocolVersion::TLSv1_2, payload: (&plain[..]).into() }, 0).unwrap();
+            let mut buf = sent.payload.as_ref().to_vec();
+            let got = d.decrypt(InboundOpaqueMessage::new(ContentType::ApplicationData, ProtocolVersion::TLSv1_2, &mut buf), 0);
+            match got {
+                Ok(m) => assert!(fits && m.payload.len() == len, "cipher {i} took {len} bytes"),
+                Err(err) => assert!(!fits && err == rustls::Error::PeerSentOversizedRecord, "cipher {i}, {len} bytes: {err}"),
+            }
+        }
+    }
+}
+
+/// No randomness from the system is an error of the connection, not the end of the program.
+#[test]
+fn a_failing_random_source_is_an_error() {
+    use getrandom::rand_core::{TryCryptoRng, TryRng};
+    struct Broken;
+    impl TryRng for Broken {
+        type Error = std::fmt::Error;
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            Err(std::fmt::Error)
+        }
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            Err(std::fmt::Error)
+        }
+        fn try_fill_bytes(&mut self, _: &mut [u8]) -> Result<(), Self::Error> {
+            Err(std::fmt::Error)
+        }
+    }
+    impl TryCryptoRng for Broken {}
+    assert!(matches!(kx::x25519_secret(&mut Broken), Err(rustls::Error::FailedToGetRandomBytes)));
+}
+
 // ----- handshakes -----
 
 static TEST_KEYS: TestKeys = TestKeys;

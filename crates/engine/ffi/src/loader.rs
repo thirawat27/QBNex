@@ -463,6 +463,19 @@ fn defaults() -> &'static Defaults {
     })
 }
 
+/// Loads the system libraries `names` from System32 and keeps them. Windows then gives
+/// the loaded one to whoever asks for that name (the graphics and sound libraries and
+/// the drivers do, without a path), not a DLL of the same name in the program's folder:
+/// one that came with a download would run in the program. A library the system lacks is
+/// left out, and a library loaded by its full path, as `DECLARE LIBRARY` does, is not
+/// affected.
+#[cfg(windows)]
+pub fn keep_system_libraries(names: &[&str]) {
+    for name in names {
+        let _ = sys::open_system(name);
+    }
+}
+
 /// Header-less `DECLARE LIBRARY`: looks `name` up in the program and the
 /// [`default_modules`]. On Windows a POSIX name the system runtime only exports
 /// with a leading underscore (`getpid` -> `_getpid`, as the legacy `oldnames` aliases

@@ -1,0 +1,1 @@
+QBNex extension: string interpolation, _TOSTR$, _IIF and variadic library functions are not in the legacy compiler. Expected output written by hand.

@@ -7,7 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -23,10 +23,75 @@ enum In {
     Malformed(String),
     ClientGone,
     Child(Value),
-    Output(&'static str, String),
+    /// [`Output`] has something to take
+    Output,
+    /// the compiler of a launch ended: how, and what it printed
+    Compiled(Result<(ExitStatus, String), String>),
     /// The debuggee ended. `from_program`: the program itself gave `code`
     /// (through the exit file); else it comes from the process status.
     Exited { code: i64, from_program: bool },
+}
+
+/// Program output waiting for the client. It holds [`Output::MOST`] bytes and a
+/// read more: a program that prints faster than the client takes it waits at
+/// its pipe, as on a slow terminal.
+#[derive(Default)]
+struct Output {
+    waiting: Mutex<Waiting>,
+    room: Condvar,
+}
+
+#[derive(Default)]
+struct Waiting {
+    /// (category, text), the texts of one category in a row joined
+    parts: Vec<(&'static str, String)>,
+    bytes: usize,
+    /// readers that wait for room
+    blocked: usize,
+    /// when a reader last brought something
+    last: Option<Instant>,
+}
+
+impl Output {
+    const MOST: usize = 64 * 1024;
+
+    /// Adds what a pipe gave, once there is room; `false` when nobody takes it any more.
+    fn put(&self, cat: &'static str, s: &str, tx: &Sender<In>) -> bool {
+        let mut w = self.waiting.lock().unwrap();
+        w.blocked += 1;
+        w = self.room.wait_while(w, |w| w.bytes >= Self::MOST).unwrap();
+        w.blocked -= 1;
+        w.bytes += s.len();
+        w.last = Some(Instant::now());
+        let told = !w.parts.is_empty();
+        match w.parts.last_mut() {
+            Some((c, t)) if *c == cat => t.push_str(s),
+            _ => w.parts.push((cat, s.to_string())),
+        }
+        told || tx.send(In::Output).is_ok()
+    }
+
+    fn take(&self) -> Vec<(&'static str, String)> {
+        let mut w = self.waiting.lock().unwrap();
+        w.bytes = 0;
+        self.room.notify_all();
+        std::mem::take(&mut w.parts)
+    }
+
+    /// Whether everything printed is taken and nothing came for `quiet`.
+    fn drained(&self, quiet: Duration) -> bool {
+        let w = self.waiting.lock().unwrap();
+        w.parts.is_empty() && w.blocked == 0 && w.last.is_none_or(|t| t.elapsed() >= quiet)
+    }
+}
+
+/// A launch whose program is being compiled.
+struct Compile {
+    /// the launch request, answered when the compiler is done
+    req: Value,
+    launch: Launch,
+    exe: PathBuf,
+    child: Arc<Mutex<Child>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -77,6 +142,8 @@ struct Adapter {
     seq: i64,
     out: Box<dyn Write>,
     tx: Sender<In>,
+    output: Arc<Output>,
+    compile: Option<Compile>,
     launch: Option<Launch>,
     configured: bool,
     started: bool,
@@ -372,6 +439,8 @@ impl Adapter {
             seq: 0,
             out,
             tx,
+            output: Arc::default(),
+            compile: None,
             launch: None,
             configured: false,
             started: false,
@@ -399,7 +468,12 @@ impl Adapter {
             }
             In::ClientGone => return false,
             In::Child(m) => self.child_msg(m),
-            In::Output(cat, s) => self.event("output", json!({"category": cat, "output": s})),
+            In::Output => {
+                for (cat, s) in self.output.take() {
+                    self.event("output", json!({"category": cat, "output": s}));
+                }
+            }
+            In::Compiled(r) => self.compiled(r),
             In::Exited { code, from_program } => {
                 // After a terminate request the end is not the program's: no exit
                 // code is made up for it (one the program gave is still told).
@@ -456,6 +530,14 @@ impl Adapter {
     }
 
     fn kill(&mut self) {
+        if let Some(c) = self.compile.take() {
+            let mut child = c.child.lock().unwrap();
+            let _ = child.kill();
+            // (its files in the work directory are closed after that)
+            let _ = child.wait();
+            drop(child);
+            self.fail(&c.req, "the launch was cancelled");
+        }
         self.conn = None;
         if let Some(c) = self.child.take() {
             let _ = c.lock().unwrap().kill();
@@ -485,13 +567,13 @@ impl Adapter {
                 );
                 self.event("initialized", json!({}));
             }
+            "launch" if self.compile.is_some() => self.fail(&req, "the program is being compiled already"),
             "launch" => match self.prepare(&args) {
+                Ok(l) if args["qir"].is_string() => self.launched(&req, l),
                 Ok(l) => {
-                    self.launch = Some(l);
-                    self.respond(&req, json!({}));
-                    // breakpoints set before the launch now know their lines
-                    self.breakpoints_changed();
-                    self.try_start();
+                    if let Err(e) = self.start_compiler(&req, l) {
+                        self.fail(&req, &e);
+                    }
                 }
                 Err(e) => self.fail(&req, &e),
             },
@@ -735,6 +817,8 @@ impl Adapter {
         let f = s.frames.get(frame)?;
         let head_len = expr.find(['.', '(']).unwrap_or(expr.len());
         let head = expr[..head_len].trim();
+        // `k%` and `k%()` are two variables: a subscript is the array's
+        let indexed = expr[head_len..].starts_with('(');
         let candidates: Vec<(String, &Val)> = f
             .locals
             .iter()
@@ -742,11 +826,11 @@ impl Adapter {
             .chain(s.globals.iter().map(|v| (var_name(&v.qir, "main", &self.casing), &v.val)))
             .collect();
         let strip = |n: &str| qb_syntax::strip_suffix(n).to_ascii_uppercase();
-        let mut val = candidates
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(head))
-            .or_else(|| candidates.iter().find(|(n, _)| strip(n) == strip(head)))
-            .map(|(_, v)| (*v).clone())?;
+        let named = |same: &dyn Fn(&str) -> bool| {
+            let all: Vec<&Val> = candidates.iter().filter(|(n, _)| same(n)).map(|(_, v)| *v).collect();
+            all.iter().find(|v| matches!(v, Val::Array { .. }) == indexed).or(all.first()).copied()
+        };
+        let mut val = named(&|n| n.eq_ignore_ascii_case(head)).or_else(|| named(&|n| strip(n) == strip(head)))?.clone();
         let mut rest = expr[head_len..].trim();
         while !rest.is_empty() {
             if let Some(r) = rest.strip_prefix('.') {
@@ -765,17 +849,24 @@ impl Adapter {
     }
 
     fn child_msg(&mut self, m: Value) {
-        if m["t"] == "stopped"
-            && let Ok(s) = serde_json::from_value::<Snapshot>(m)
-        {
-            let reason = s.reason.clone();
-            self.snapshot = Some(s);
-            self.refs.clear();
-            self.event("stopped", json!({"reason": reason, "threadId": 1, "allThreadsStopped": true}));
+        if m["t"] != "stopped" {
+            return;
         }
+        let reason = m["reason"].clone();
+        self.refs.clear();
+        self.snapshot = match serde_json::from_value::<Snapshot>(m) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                // the program waits all the same: the client must know, or both wait
+                self.event("output", json!({"category": "console", "output": format!("qb-dap: the program stopped, but its state cannot be shown: {e}\n")}));
+                None
+            }
+        };
+        self.event("stopped", json!({"reason": reason, "threadId": 1, "allThreadsStopped": true}));
     }
 
-    /// Validates the launch arguments and produces the QIR file.
+    /// Validates the launch arguments and reads the QIR file they name (without
+    /// one the program is compiled next: [`Adapter::start_compiler`]).
     fn prepare(&mut self, args: &Value) -> Result<Launch, String> {
         let program = args["program"].as_str().ok_or("launch: \"program\" (the .bas file) is required")?;
         let here = std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?;
@@ -794,47 +885,96 @@ impl Adapter {
             None => fresh_temp_dir("qb-dap").map_err(|e| format!("cannot create a work directory: {e}"))?,
         };
         self.temp = Some(temp.clone());
-        let qir_text = match args["qir"].as_str() {
-            Some(q) => {
-                let q = absolute_in(&base, q);
-                std::fs::read_to_string(&q).map_err(|e| format!("cannot read {}: {e}", q.display()))?
-            }
-            None => {
-                let compiler = args["compiler"].as_str().unwrap_or("qb");
-                let exe = temp.join(if cfg!(windows) { "program.exe" } else { "program" });
-                let out = Command::new(compiler)
-                    .arg(&program)
-                    .arg("--ir")
-                    .arg("-o")
-                    .arg(&exe)
-                    .current_dir(&dir)
-                    .stdin(Stdio::null())
-                    .output()
-                    .map_err(|e| format!("cannot run the compiler \"{compiler}\": {e}"))?;
-                let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-                if !out.status.success() {
-                    return Err(format!("compile failed:\n{log}"));
-                }
-                let bytes = std::fs::read(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
-                let qir = qir_payload(&bytes).ok_or("the compiler output carries no QIR (needs a qb with --ir)")?;
-                String::from_utf8_lossy(&qir).into_owned()
-            }
-        };
-        let lines = line_table(&qir_text);
-        let qir_file = temp.join("program.qir");
-        std::fs::write(&qir_file, &qir_text).map_err(|e| e.to_string())?;
-        self.files = std::iter::once(program.clone()).chain(lines.srcfiles.iter().map(|n| include_path(&dir, n))).collect();
-        self.lines = Some(lines);
-        Ok(Launch {
+        let l = Launch {
             program,
-            qir_file,
+            qir_file: temp.join("program.qir"),
             cwd: cwd.unwrap_or(dir),
             stop_on_entry: args["stopOnEntry"].as_bool().unwrap_or(false),
             no_debug: args["noDebug"].as_bool().unwrap_or(false),
             input: args["input"].as_str().map(|p| absolute_in(&base, p)),
             args: program_args,
             exit_file: temp.join("exit-code"),
-        })
+        };
+        if let Some(q) = args["qir"].as_str() {
+            let q = absolute_in(&base, q);
+            self.program_known(&l, &std::fs::read_to_string(&q).map_err(|e| format!("cannot read {}: {e}", q.display()))?)?;
+        }
+        Ok(l)
+    }
+
+    /// Takes the program's QIR: the debuggee's file, its source files and lines.
+    fn program_known(&mut self, l: &Launch, qir: &str) -> Result<(), String> {
+        let lines = line_table(qir);
+        std::fs::write(&l.qir_file, qir).map_err(|e| e.to_string())?;
+        let dir = l.program.parent().unwrap_or(Path::new(""));
+        self.files = std::iter::once(l.program.clone()).chain(lines.srcfiles.iter().map(|n| include_path(dir, n))).collect();
+        self.lines = Some(lines);
+        Ok(())
+    }
+
+    /// Compiles the program of a launch. The session goes on meanwhile (it can be
+    /// ended, breakpoints can be set); [`In::Compiled`] tells the end.
+    fn start_compiler(&mut self, req: &Value, launch: Launch) -> Result<(), String> {
+        let compiler = req["arguments"]["compiler"].as_str().unwrap_or("qb");
+        let exe = launch.qir_file.with_file_name(if cfg!(windows) { "program.exe" } else { "program" });
+        let mut child = Command::new(compiler)
+            .arg(&launch.program)
+            .arg("--ir")
+            .arg("-o")
+            .arg(&exe)
+            .current_dir(launch.program.parent().unwrap_or(Path::new("")))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot run the compiler \"{compiler}\": {e}"))?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let child = Arc::new(Mutex::new(child));
+        self.compile = Some(Compile { req: req.clone(), launch, exe, child: child.clone() });
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let err = std::thread::spawn(move || read_all(stderr));
+            let mut log = read_all(stdout);
+            log.push_str(&err.join().unwrap_or_default());
+            // (the lock is not held while the compiler runs: `kill` needs it)
+            let end = loop {
+                match child.lock().unwrap().try_wait() {
+                    Ok(Some(status)) => break Ok((status, log)),
+                    Ok(None) => {}
+                    Err(e) => break Err(e.to_string()),
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let _ = tx.send(In::Compiled(end));
+        });
+        Ok(())
+    }
+
+    /// The compiler ended: answers the launch it ran for.
+    fn compiled(&mut self, end: Result<(ExitStatus, String), String>) {
+        // (none: the launch was cancelled)
+        let Some(c) = self.compile.take() else { return };
+        let r = end.and_then(|(status, log)| {
+            if !status.success() {
+                return Err(format!("compile failed:\n{log}"));
+            }
+            let bytes = std::fs::read(&c.exe).map_err(|e| format!("{}: {e}", c.exe.display()))?;
+            let qir = qir_payload(&bytes).ok_or("the compiler output carries no QIR (needs a qb with --ir)")?;
+            self.program_known(&c.launch, &String::from_utf8_lossy(&qir))
+        });
+        match r {
+            Ok(()) => self.launched(&c.req, c.launch),
+            Err(e) => self.fail(&c.req, &e),
+        }
+    }
+
+    /// The program of a launch is known: it can start.
+    fn launched(&mut self, req: &Value, l: Launch) {
+        self.launch = Some(l);
+        self.respond(req, json!({}));
+        // breakpoints set before the launch now know their lines
+        self.breakpoints_changed();
+        self.try_start();
     }
 
     fn try_start(&mut self) {
@@ -867,7 +1007,7 @@ impl Adapter {
         let mut child = cmd.current_dir(&l.cwd).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
         for (pipe, cat) in [(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>), "stdout"), (child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>), "stderr")] {
             let Some(mut pipe) = pipe else { continue };
-            let tx = self.tx.clone();
+            let (tx, output) = (self.tx.clone(), self.output.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 // A read can end inside a multi-byte character (Thai is 3 bytes): the
@@ -878,7 +1018,7 @@ impl Adapter {
                     pend.extend_from_slice(&buf[..n]);
                     let cut = if n == 0 { pend.len() } else { complete_len(&pend) };
                     let rest = pend.split_off(cut);
-                    if (!pend.is_empty() && tx.send(In::Output(cat, text(&pend))).is_err()) || n == 0 {
+                    if (!pend.is_empty() && !output.put(cat, &text(&pend), &tx)) || n == 0 {
                         break;
                     }
                     pend = rest;
@@ -887,31 +1027,39 @@ impl Adapter {
         }
         let child = Arc::new(Mutex::new(child));
         self.child = Some(child.clone());
-        if !l.no_debug {
-            let conn = accept_debuggee(&listener, &token, Duration::from_secs(20), Duration::from_secs(5), || match child.lock().unwrap().try_wait() {
-                Ok(Some(_)) => Err("the debuggee exited before connecting".to_string()),
-                _ => Ok(()),
-            })?;
-            drop(listener);
-            let reader = conn.try_clone().map_err(|e| e.to_string())?;
-            self.conn = Some(conn);
-            self.sync_breakpoints();
-            self.send_child(json!({"t": "go"}));
-            let tx = self.tx.clone();
-            std::thread::spawn(move || {
-                let mut r = BufReader::new(reader);
-                let mut line = String::new();
-                while r.read_line(&mut line).unwrap_or(0) > 0 {
-                    if let Ok(v) = serde_json::from_str(&line) {
-                        let _ = tx.send(In::Child(v));
-                    }
-                    line.clear();
+        // (without debugging too: the program ends when the connection does)
+        let conn = accept_debuggee(&listener, &token, Duration::from_secs(20), Duration::from_secs(5), || match child.lock().unwrap().try_wait() {
+            Ok(Some(_)) => Err("the debuggee exited before connecting".to_string()),
+            _ => Ok(()),
+        })?;
+        drop(listener);
+        let reader = conn.try_clone().map_err(|e| e.to_string())?;
+        self.conn = Some(conn);
+        self.sync_breakpoints();
+        self.send_child(json!({"t": "go"}));
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(reader);
+            let mut line = String::new();
+            while r.read_line(&mut line).unwrap_or(0) > 0 {
+                if let Ok(v) = serde_json::from_str(&line) {
+                    let _ = tx.send(In::Child(v));
                 }
-            });
-        }
-        watch_end(child, l.exit_file.clone(), self.tx.clone());
+                line.clear();
+            }
+        });
+        watch_end(child, l.exit_file.clone(), self.output.clone(), self.tx.clone());
         Ok(())
     }
+}
+
+/// Everything a pipe gives, as text.
+fn read_all(pipe: Option<impl Read>) -> String {
+    let mut b = Vec::new();
+    if let Some(mut p) = pipe {
+        let _ = p.read_to_end(&mut b);
+    }
+    String::from_utf8_lossy(&b).into_owned()
 }
 
 /// How much of `bytes` can be decoded now: all but a UTF-8 sequence cut off at
@@ -929,7 +1077,7 @@ fn complete_len(bytes: &[u8]) -> usize {
 /// and the client waits for `exited`), else when the process is gone. The file
 /// also holds the program's own code (SYSTEM -1, SYSTEM 300), of which the
 /// process status keeps only part on Unix.
-fn watch_end(child: Arc<Mutex<Child>>, exit_file: PathBuf, tx: Sender<In>) {
+fn watch_end(child: Arc<Mutex<Child>>, exit_file: PathBuf, output: Arc<Output>, tx: Sender<In>) {
     std::thread::spawn(move || {
         loop {
             let status = match child.lock().unwrap().try_wait() {
@@ -943,8 +1091,14 @@ fn watch_end(child: Arc<Mutex<Child>>, exit_file: PathBuf, tx: Sender<In>) {
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             };
-            // let the output threads drain first
-            std::thread::sleep(Duration::from_millis(50));
+            // what the program printed is told before its end, also to a slow client; not
+            // waited for without end: something the program started may print on
+            let quiet = Duration::from_millis(50);
+            let until = Instant::now() + Duration::from_secs(10);
+            std::thread::sleep(quiet);
+            while !output.drained(quiet) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             let _ = tx.send(In::Exited { code, from_program: given.is_some() });
             break;
         }
@@ -1225,6 +1379,38 @@ mod tests {
         assert_eq!(ask(8, json!({"variablesReference": globals, "filter": "named"})).len(), 1);
     }
 
+    /// `k%` and `k%()` are two variables of one name: a subscript asks for the
+    /// array, the bare name for the other one, whichever the snapshot lists first.
+    #[test]
+    fn evaluate_tells_an_array_from_a_variable_of_its_name() {
+        let scalar = |n: &str, v: i64| json!({"qir": format!("$__INTEGER_{n}"), "scope": "global", "val": {"k": "Int", "v": v}});
+        let array = |n: &str, v: i64| json!({"qir": format!("$__ARRAY_INTEGER_{n}"), "scope": "global", "val": {"k": "Array", "v": {"dims": [[1, 2]], "elems": [{"k": "Int", "v": 0}, {"k": "Int", "v": v}], "total": 2}}});
+        let (mut a, _out) = adapter();
+        a.handle(In::Child(json!({"t": "stopped", "reason": "breakpoint", "line": 1, "frames": [{"func": "main", "line": 1, "locals": []}],
+            "globals": [scalar("K", 5), array("K", 42), array("A", 7), scalar("A", 9), array("ONLY", 3)]})));
+        let show = |e: &str| a.evaluate(e, 0).map(|v| v.display());
+        for (name, one, element) in [("K", "5", "42"), ("A", "9", "7")] {
+            for suffix in ["%", ""] {
+                assert_eq!(show(&format!("{name}{suffix}")).as_deref(), Some(one));
+                assert_eq!(show(&format!("{name}{suffix}(2)")).as_deref(), Some(element));
+            }
+        }
+        // the only variable of its name is found without a subscript too
+        assert_eq!(show("only").as_deref(), Some("(1 TO 2) [2]"));
+        assert_eq!(show("k%(3)"), None);
+    }
+
+    /// A stop whose values cannot be read is still a stop: the client must not
+    /// wait for a program that waits for it.
+    #[test]
+    fn a_stop_that_cannot_be_read_is_told() {
+        let (mut a, out) = adapter();
+        a.handle(In::Child(json!({"t": "stopped", "reason": "step", "line": 1, "frames": [], "globals": 5})));
+        let r = out.take();
+        assert_eq!(events(&r, "stopped")[0]["body"]["reason"], "step", "{r:?}");
+        assert!(events(&r, "output")[0]["body"]["output"].as_str().unwrap().contains("cannot be shown"), "{r:?}");
+    }
+
     /// A stack is handed out in the pages asked for, with the frame ids and the
     /// total of the whole stack.
     #[test]
@@ -1328,7 +1514,7 @@ mod tests {
             .unwrap();
         let child = Arc::new(Mutex::new(child));
         let (tx, rx) = channel();
-        watch_end(child.clone(), exit_file.clone(), tx);
+        watch_end(child.clone(), exit_file.clone(), Arc::default(), tx);
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "an end told while the program still runs");
         std::fs::write(&exit_file, "300").unwrap();
         match rx.recv_timeout(Duration::from_secs(10)) {

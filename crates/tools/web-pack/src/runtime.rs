@@ -18,8 +18,6 @@ pub struct Runtime {
     pub worker_js: PathBuf,
     pub player_js: PathBuf,
     pub template: PathBuf,
-    /// A word for messages: where they were found.
-    pub origin: String,
 }
 
 /// Places the lookup starts from.
@@ -45,9 +43,9 @@ fn scripts_in(dir: &Path) -> Option<[PathBuf; 4]> {
     all.iter().all(|p| p.is_file()).then_some(all)
 }
 
-fn assemble(dir: &Path, wasm: PathBuf, origin: String) -> Option<Runtime> {
+fn assemble(dir: &Path, wasm: PathBuf) -> Option<Runtime> {
     let [qbnex_js, worker_js, player_js, template] = scripts_in(dir)?;
-    Some(Runtime { wasm, qbnex_js, worker_js, player_js, template, origin })
+    Some(Runtime { wasm, qbnex_js, worker_js, player_js, template })
 }
 
 /// Wasm files a checkout can hold, best first.
@@ -74,7 +72,7 @@ pub fn locate(s: &Search) -> Result<Runtime, String> {
 
     if let Some(dir) = &s.explicit {
         let wasm = dir.join(WASM);
-        if let Some(rt) = wasm.is_file().then(|| assemble(dir, wasm.clone(), format!("{}", dir.display()))).flatten() {
+        if let Some(rt) = wasm.is_file().then(|| assemble(dir, wasm.clone())).flatten() {
             return Ok(rt);
         }
         return Err(format!("{} does not hold all of: {}", dir.display(), FILES.join(", ")));
@@ -86,7 +84,7 @@ pub fn locate(s: &Search) -> Result<Runtime, String> {
         let wasm = dir.join(WASM);
         tried.push(dir.display().to_string());
         if wasm.is_file()
-            && let Some(rt) = assemble(&dir, wasm, dir.display().to_string())
+            && let Some(rt) = assemble(&dir, wasm)
         {
             return Ok(rt);
         }
@@ -113,7 +111,7 @@ pub fn locate(s: &Search) -> Result<Runtime, String> {
         }
         for wasm in checkout_wasm_candidates(root, &www, s.cargo_target_dir.as_deref()) {
             if wasm.is_file()
-                && let Some(rt) = assemble(&www, wasm, format!("checkout {}", root.display()))
+                && let Some(rt) = assemble(&www, wasm)
             {
                 return Ok(rt);
             }

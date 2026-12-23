@@ -260,6 +260,16 @@ call :missing "%T%\emit.exe"
 call :run qir 0 "%T%\clean.bas" -o "%T%\named.qir"
 call :exists "%T%\named.qir"
 
+rem ---- a source file whose name starts with - or has a point in it ----
+> "%T%\-dash.bas" echo PRINT "DASH_OK"
+> "%T%\v1.2.bas" echo PRINT "POINT_OK"
+pushd "%T%"
+call :run dash 0 run -dash.bas
+call :has dash "DASH_OK"
+call :run point 0 run v1.2
+call :has point "POINT_OK"
+popd
+
 rem ---- -s: list, read one, write one (debuginfo has no effect), reject others ----
 call :run settings 0 -s
 call :has settings "Settings file:"

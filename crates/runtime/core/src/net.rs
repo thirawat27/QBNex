@@ -292,9 +292,7 @@ pub const CONN_ACCEPTED: i32 = 3;
 /// Parses `"TCP/IP:port"` (host) or `"TCP/IP:port:address"` (client).
 /// `Err(val_error)` is legacy's -1 ("invalid arguments", error 5); `val_error`
 /// is the error `VAL` raised on the port before the rejection (0 if none).
-/// `"QBNEXIDE"` is accepted instead of `TCP/IP` only when `ide_allowed`
-/// (the `$DEBUG` connection, `vwatch == -1`).
-pub fn parse_info(info: &[u8], method: i32, ide_allowed: bool) -> Result<Info, i32> {
+pub fn parse_info(info: &[u8], method: i32) -> Result<Info, i32> {
     let mut parts = Vec::new();
     let mut start = 0;
     for (i, &b) in info.iter().enumerate() {
@@ -307,12 +305,11 @@ pub fn parse_info(info: &[u8], method: i32, ide_allowed: bool) -> Result<Info, i
     if parts.len() < 2 {
         return Err(0);
     }
-    let kind = info[parts[0].clone()].to_ascii_uppercase();
-    if kind != b"TCP/IP" && (kind != b"QBNEXIDE" || !ide_allowed) {
+    if !info[parts[0].clone()].eq_ignore_ascii_case(b"TCP/IP") {
         return Err(0);
     }
-    let (value, val_error) = match crate::val::val(&info[parts[1].clone()]) {
-        Ok(v) => (crate::val::f64_from_f80(v), 0),
+    let (value, val_error) = match crate::val::val_f64(&info[parts[1].clone()]) {
+        Ok(v) => (v, 0),
         Err(e) => (0.0, e),
     };
     let port = crate::round::fistp_i32(value);
@@ -378,7 +375,7 @@ fn mid(s: &[u8], start: usize, len: Option<i64>) -> &[u8] {
 }
 
 fn val_f32(s: &[u8]) -> f32 {
-    crate::val::val(s).map_or(0.0, |v| crate::val::f64_from_f80(v) as f32)
+    crate::val::val_f64(s).map_or(0.0, |v| v as f32)
 }
 
 /// Reply parser: one call per poll, with all bytes received since the last
@@ -696,16 +693,16 @@ mod tests {
     #[test]
     fn parse_host_and_client_info() {
         let ok = |p, h: Option<std::ops::Range<usize>>| Ok(Info { port: p, host: h, val_error: 0 });
-        assert_eq!(parse_info(b"TCP/IP:7319", METHOD_HOST, false), ok(7319, None));
-        assert_eq!(parse_info(b"tcp/ip:7319", METHOD_HOST, false), ok(7319, None));
-        assert_eq!(parse_info(b"TCP/IP:7319:localhost", METHOD_CLIENT, false), ok(7319, Some(12..21)));
-        assert_eq!(parse_info(b"TCP/IP:80:", METHOD_CLIENT, false), ok(80, Some(10..10)));
-        assert_eq!(parse_info(b"TCP/IP:", METHOD_HOST, false), ok(0, None));
-        assert_eq!(parse_info(b"TCP/IP: 12.5", METHOD_HOST, false), ok(12, None)); // VAL + round half even
-        assert_eq!(parse_info(b"TCP/IP:13.5", METHOD_HOST, false), ok(14, None));
-        assert_eq!(parse_info(b"TCP/IP:&H10", METHOD_HOST, false), ok(16, None));
-        assert_eq!(parse_info(b"TCP/IP:-5", METHOD_HOST, false), ok(-5, None));
-        assert_eq!(parse_info(b"TCP/IP:1E20", METHOD_HOST, false), ok(i32::MIN, None));
+        assert_eq!(parse_info(b"TCP/IP:7319", METHOD_HOST), ok(7319, None));
+        assert_eq!(parse_info(b"tcp/ip:7319", METHOD_HOST), ok(7319, None));
+        assert_eq!(parse_info(b"TCP/IP:7319:localhost", METHOD_CLIENT), ok(7319, Some(12..21)));
+        assert_eq!(parse_info(b"TCP/IP:80:", METHOD_CLIENT), ok(80, Some(10..10)));
+        assert_eq!(parse_info(b"TCP/IP:", METHOD_HOST), ok(0, None));
+        assert_eq!(parse_info(b"TCP/IP: 12.5", METHOD_HOST), ok(12, None)); // VAL + round half even
+        assert_eq!(parse_info(b"TCP/IP:13.5", METHOD_HOST), ok(14, None));
+        assert_eq!(parse_info(b"TCP/IP:&H10", METHOD_HOST), ok(16, None));
+        assert_eq!(parse_info(b"TCP/IP:-5", METHOD_HOST), ok(-5, None));
+        assert_eq!(parse_info(b"TCP/IP:1E20", METHOD_HOST), ok(i32::MIN, None));
     }
 
     #[test]
@@ -720,19 +717,18 @@ mod tests {
             (b"TCP/IP:1:2:3:4:5:6:7:8:9:10:11:12", METHOD_CLIENT),
             (b"QBNEXIDE:80", METHOD_HOST),
         ] {
-            assert_eq!(parse_info(info, method, false), Err(0), "{}", String::from_utf8_lossy(info));
+            assert_eq!(parse_info(info, method), Err(0), "{}", String::from_utf8_lossy(info));
         }
-        assert_eq!(parse_info(b"qbnexide:9000:localhost", METHOD_CLIENT, true).map(|i| i.port), Ok(9000));
     }
 
     #[test]
     fn parse_reports_val_errors() {
         // VAL("&H" + 17 hex digits) overflows: legacy raised the error and used port 0.
-        let r = parse_info(b"TCP/IP:&H11111111111111111", METHOD_HOST, false).unwrap();
+        let r = parse_info(b"TCP/IP:&H11111111111111111", METHOD_HOST).unwrap();
         assert_eq!(r.port, 0);
         assert_ne!(r.val_error, 0);
         // Rejected after VAL ran: the VAL error is still reported.
-        assert_eq!(parse_info(b"TCP/IP:&H11111111111111111", METHOD_CLIENT, false), Err(r.val_error));
+        assert_eq!(parse_info(b"TCP/IP:&H11111111111111111", METHOD_CLIENT), Err(r.val_error));
     }
 
     #[test]

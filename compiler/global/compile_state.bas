@@ -1,9 +1,6 @@
 ' Variables of the compiler shared by its passes and modules (part of qbnex.bas)
 
-    DIM SHARED layoutcomment AS STRING
-
-    DIM SHARED tlayout AS STRING 'temporary layout string set by supporting functions
-    DIM SHARED layoutdone AS LONG 'tracks status of single command
+    DIM SHARED labelname AS STRING 'the label validlabel has just accepted, as it is written
 
 
     DIM SHARED fooindwel
@@ -61,7 +58,6 @@
     lfsinglechar(95) = 1 '_
 
 
-    DIM SHARED nextrunlineindex AS LONG
 
     DIM SHARED lineinput3buffer AS STRING
     DIM SHARED lineinput3index AS LONG
@@ -143,7 +139,6 @@
 
 
         subfunc AS INTEGER 'if function=1, sub=2 (max 100 arguments)
-        Dependency AS INTEGER
         internal_subfunc AS INTEGER
 
         callname AS STRING * 640 'holds the name of its procedure and its own
@@ -241,7 +236,6 @@
     DIM SHARED UOFFSETTYPE AS LONG
     DIM SHARED UDTTYPE AS LONG
 
-    DIM SHARED gosubid AS LONG
     DIM SHARED redimoption AS INTEGER
     DIM SHARED dimoption AS INTEGER
     DIM SHARED arraydesc AS INTEGER
@@ -357,8 +351,6 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
     UDTTYPE = ISUDT + ISPOINTER
 
 
-    DIM SHARED statementn AS LONG
-    DIM SHARED everycasenewcase AS LONG
 
 
     DIM SHARED controllevel AS INTEGER '0=not in a control block
@@ -379,7 +371,6 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
     '17=SELECT CASE _UNSIGNED LONG
     '18=CASE (awaiting END SELECT/CASE/CASE ELSE)
     '19=CASE ELSE (awaiting END SELECT)
-    '32=SUB/FUNCTION (awaiting END SUB/FUNCTION)
     DIM controlid(1000) AS LONG
     DIM controlvalue(1000) AS LONG
     DIM controlstate(1000) AS INTEGER

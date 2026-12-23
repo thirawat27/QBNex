@@ -42,7 +42,7 @@ Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit inst
 | คำสั่ง | ทำอะไร |
 | --- | --- |
 | `qbit install <ชื่อ>[@ช่วงเวอร์ชัน] ...` | ติดตั้งจาก registry พร้อม package ที่ต้องใช้ด้วย ช่วงเวอร์ชันเขียนแบบ npm: `mlkit@^2`, `mlkit@2.x.x`, `mlkit@>=2 <3` |
-| `qbit install <ไฟล์.zip หรือโฟลเดอร์>` | ติดตั้ง package จากเครื่องนี้ เขียนโฟลเดอร์เป็น path (`./mylib`) เพราะชื่อเปล่าๆ หมายถึง package ใน registry เสมอ |
+| `qbit install <ไฟล์.zip หรือโฟลเดอร์>` | ติดตั้ง package จากเครื่องนี้ เขียนโฟลเดอร์เป็น path (`./mylib`) เพราะชื่อเปล่าๆ หมายถึง package ใน registry เสมอ package ที่มาจากเครื่องนี้จะใช้เวอร์ชันที่ติดตั้งไว้ต่อไป `qbit update` และการติดตั้งตัวอื่นจะไม่สลับไปใช้ package ชื่อเดียวกันใน registry และจะบอกให้ทราบ ถ้าต้องการสลับให้ใช้ `qbit install <ชื่อ>` |
 | `qbit install` | ในโปรเจกต์: ติดตั้งตรงตามที่ `qbnex.lock` ระบุ (หรือเลือกเวอร์ชันตาม `qbnex.toml` แล้วเขียน lock) |
 | `qbit remove <ชื่อ>[@เวอร์ชัน]` | ถอน package หรือถอนเฉพาะเวอร์ชันนั้น จะไม่ยอมถ้า package อื่นที่ติดตั้งยังต้องใช้ (`--force`) |
 | `qbit list` | package ที่ติดตั้งไว้ และเวอร์ชันที่โปรเจกต์ล็อกไว้ |
@@ -57,7 +57,8 @@ Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit inst
 | `qbit self update` | อัปเดต qbit ที่ติดตั้งแยกโดยไม่มี QBNex |
 
 ตัวเลือกที่ใช้ได้ทุกคำสั่ง: `--store <โฟลเดอร์>`, `--registry <url หรือโฟลเดอร์>`,
-`--offline` (ใช้เฉพาะที่ติดตั้งแล้วและสำเนา registry ที่เก็บไว้), `-q`, `-y`
+`--offline` (ใช้เฉพาะที่ติดตั้งแล้วและสำเนา registry ที่เก็บไว้ ไม่ดาวน์โหลดอะไรเลย
+และ `qbit self` จะไม่ทำงาน), `-q`, `-y`
 ส่วน `qbit <คำสั่ง> --help` อธิบายแต่ละคำสั่ง
 
 วันละครั้ง หลังจบคำสั่ง qbit จะบอกเมื่อมี qbit รุ่นใหม่ การตรวจทำเบื้องหลัง คำสั่งจึงไม่ต้องรอเน็ต
@@ -147,6 +148,9 @@ windows-x64 = ["lib/windows-x64/qb_mylib.dll"]
 linux-x64 = ["lib/linux-x64/libqb_mylib.so"]
 macos-arm64 = ["lib/macos-arm64/libqb_mylib.dylib"]
 ```
+
+`version` เป็นตัวเลขสามตัว จะต่อท้ายด้วยส่วน pre-release ก็ได้ (`1.2.0-beta.1`) แต่ใส่
+build metadata (`1.2.0+5`) ไม่ได้ เพราะไม่ถูกนับเวลาเทียบเวอร์ชัน
 
 โมดูลเรียกไลบรารีของตัวเองด้วย `DECLARE DYNAMIC LIBRARY "qb_mylib"` ลองใช้ก่อนเผยแพร่
 (package แบบ `--native` ต้อง build ไลบรารีก่อน README ของมันบอกวิธี):

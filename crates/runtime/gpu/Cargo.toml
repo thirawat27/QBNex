@@ -23,3 +23,7 @@ png = "0.18"
 zune-jpeg = "0.5.15"
 # _SHADER compiles user WGSL with naga (same version as wgpu's) for clean error messages
 naga = { version = "31", features = ["wgsl-in"] }
+
+# keeps DLLs planted next to a program from standing in for the system's
+[target.'cfg(windows)'.dependencies]
+qb-ffi = { path = "../../engine/ffi" }

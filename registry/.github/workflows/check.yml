@@ -257,9 +257,10 @@ jobs:
               exit 1
             fi
             rm -rf "dl/$name" && mkdir -p "dl/$name"
-            # one zip for this system, or the one for every system
-            gh release download --repo "$repo" --pattern "$name-*-$PLATFORM.zip" --dir "dl/$name" ||
-              gh release download --repo "$repo" --pattern "$name-*-any.zip" --dir "dl/$name"
+            # one zip for this system, or the one for every system; a version starts with a
+            # digit, so ai does not take the zips of ai-tools
+            gh release download --repo "$repo" --pattern "$name-[0-9]*-$PLATFORM.zip" --dir "dl/$name" ||
+              gh release download --repo "$repo" --pattern "$name-[0-9]*-any.zip" --dir "dl/$name"
           done
       - name: Install and use each package
         timeout-minutes: 10

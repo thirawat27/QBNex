@@ -25,8 +25,25 @@ FUNCTION Evaluate_Expression$ (e$)
 
             ParseExpression eval$
             eval$ = LTRIM$(RTRIM$(eval$))
+            before$ = LEFT$(exp$, s - 2)
+            IF INSTR(eval$, ",") THEN
+                'a function with several arguments is evaluated while its list is known:
+                'without the brackets those of _RED(_RGB32(1, 2, 3), 32) were one list
+                FOR i = 1 TO UBOUND(OName)
+                    IF PL(i) = 10 THEN
+                        name$ = OName$(i)
+                        IF RIGHT$(before$, LEN(name$)) <> name$ AND qbnexprefix_set = 1 AND LEFT$(name$, 1) = "_" THEN name$ = MID$(name$, 2)
+                        IF RIGHT$(before$, LEN(name$)) = name$ THEN
+                            before$ = LEFT$(before$, LEN(before$) - LEN(name$))
+                            eval$ = name$ + eval$
+                            ParseExpression eval$
+                            EXIT FOR
+                        END IF
+                    END IF
+                NEXT
+            END IF
             IF LEFT$(eval$, 5) = "ERROR" THEN Evaluate_Expression$ = eval$: EXIT FUNCTION
-            exp$ = DWD(LEFT$(exp$, s - 2) + eval$ + MID$(exp$, Eval_E + 1))
+            exp$ = DWD(before$ + eval$ + MID$(exp$, Eval_E + 1))
             IF MID$(exp$, 1, 1) = "N" THEN MID$(exp$, 1) = "-"
         END IF
     LOOP UNTIL Eval_E = 0
@@ -50,9 +67,8 @@ SUB ParseExpression (exp$)
     'We should now have an expression with no () to deal with
 
     FOR J = 1 TO 250
-        lowest = 0
         IF PLFirst(J) = 0 THEN _CONTINUE 'no operator has this priority level
-        DO UNTIL lowest = LEN(exp$)
+        DO
             lowest = LEN(exp$): OpOn = 0
             P = PLFirst(J) 'the operators of this priority level, in the order of OName
             DO WHILE P
@@ -76,17 +92,10 @@ SUB ParseExpression (exp$)
 
         numset = 0
 
-        '*** SPECIAL OPERATION RULESETS
-        IF OName$(OpOn) = "-" THEN 'check for BOOLEAN operators before the -
-        SELECT CASE MID$(exp$, op - 3, 3)
-        CASE "NOT", "XOR", "AND", "EQV", "IMP"
-            EXIT DO 'Not an operator, it's a negative
-        END SELECT
-        IF MID$(exp$, op - 3, 2) = "OR" THEN EXIT DO 'Not an operator, it's a negative
-    END IF
-
     IF op THEN
         c = LEN(OName$(OpOn)) - 1
+        'a type conversion (level 5) works on the number in front of it only
+        IF PL(OpOn) > 5 THEN
         DO
             SELECT CASE MID$(exp$, op + c + 1, 1)
             CASE "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "N": numset = -1 'Valid digit
@@ -98,6 +107,7 @@ SUB ParseExpression (exp$)
             END SELECT
             c = c + 1
         LOOP UNTIL op + c >= LEN(exp$)
+        END IF
         E = op + c
 
         c = 0
@@ -105,20 +115,10 @@ SUB ParseExpression (exp$)
             c = c + 1
             SELECT CASE MID$(exp$, op - c, 1)
             CASE "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "N" 'Valid digit
-            CASE "-" 'We need to check if it's a minus or a negative
-                c1 = c
-                bad = 0
-                DO
-                    c1 = c1 + 1
-                    SELECT CASE MID$(exp$, op - c1, 1)
-                    CASE "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "."
-                        bad = -1
-                        EXIT DO 'It's a minus sign
-                    CASE ELSE
-                        'It's a negative sign and needs to count as part of our numbers
-                    END SELECT
-                LOOP UNTIL op - c1 <= 0
-                IF bad THEN EXIT DO 'We found our seperator
+            CASE "-" 'a minus after a number, else the sign of ours
+                IF op - c > 1 THEN
+                    IF INSTR("0123456789.", MID$(exp$, op - c - 1, 1)) THEN EXIT DO 'We found our seperator
+                END IF
             CASE ELSE 'Not a valid digit, we found our separator
                 EXIT DO
             END SELECT
@@ -128,6 +128,8 @@ SUB ParseExpression (exp$)
         num(2) = MID$(exp$, op + LEN(OName$(OpOn)), E - op - LEN(OName$(OpOn)) + 1) 'Get our second number
         IF MID$(num(1), 1, 1) = "N" THEN MID$(num(1), 1) = "-"
         IF MID$(num(2), 1, 1) = "N" THEN MID$(num(2), 1) = "-"
+        IF LEFT$(num(1), 2) = "-N" THEN num(1) = MID$(num(1), 3) 'minus a negative number
+        IF LEFT$(num(2), 2) = "-N" THEN num(2) = MID$(num(2), 3)
         IF num(1) = "-" THEN
             num(3) = "N" + EvaluateNumbers(OpOn, num())
         ELSE
@@ -185,6 +187,7 @@ REDIM OName(10000) AS STRING, PL(10000) AS INTEGER
     i = i + 1: OName$(i) = "SIN": PL(i) = 10
     i = i + 1: OName$(i) = "TAN": PL(i) = 10
     i = i + 1: OName$(i) = "LOG": PL(i) = 10
+    i = i + 1: OName$(i) = "SQR": PL(i) = 10
     i = i + 1: OName$(i) = "EXP": PL(i) = 10
     i = i + 1: OName$(i) = "ATN": PL(i) = 10
     i = i + 1: OName$(i) = "_D2R": PL(i) = 10
@@ -218,7 +221,6 @@ REDIM OName(10000) AS STRING, PL(10000) AS INTEGER
 
     'Exponents with PL 20
     i = i + 1: OName$(i) = "^": PL(i) = 20
-    i = i + 1: OName$(i) = "SQR": PL(i) = 20
     i = i + 1: OName$(i) = "ROOT": PL(i) = 20
     'Multiplication and Division PL 30
     i = i + 1: OName$(i) = "*": PL(i) = 30
@@ -271,43 +273,54 @@ FUNCTION Eval_FindOp& (fromPos AS LONG, exprText AS STRING, opName AS STRING)
             found = INSTR(found + 1, exprText, opName)
         LOOP
     END IF
+    'the minus in 1 AND -2 is a sign
+    IF opName = "-" THEN
+        DO WHILE found > 1
+            IF MID$(exprText, found - 1, 1) < "A" THEN EXIT DO
+            found = INSTR(found + 1, exprText, opName)
+        LOOP
+    END IF
     Eval_FindOp& = found
 END FUNCTION
 
 FUNCTION Eval_NumText$ (v AS _FLOAT)
     'The text of an intermediate CONST value. STR$ gives 16 significant digits, one too
-    'few for a DOUBLE: CONST s = 1 / 7 was not the 1 / 7 of an expression. A value with
-    'a fraction is written with 19 significant digits here.
-    DIM a AS _FLOAT, ip AS _FLOAT, frac AS _FLOAT
-    DIM t AS STRING, f AS STRING, n AS LONG, i AS LONG, d AS LONG
+    'few for a DOUBLE: CONST s = 1 / 7 was not the 1 / 7 of an expression. 19 digits are
+    'written here, or all digits of a whole number below 2^64 (a _FLOAT holds them).
+    DIM a AS _FLOAT, p AS _FLOAT, digits AS _UNSIGNED _INTEGER64
+    DIM t AS STRING, x AS LONG
 
     a = ABS(v)
-    'A whole number below 2^64 is written with all its digits (a _FLOAT holds them):
-    'STR$ gives 16, and CONST c&& = 1234567890123456789 + 1 ended in ...457000.
-    IF a = INT(a) AND a >= 1E+15 AND a < 18446744073709551615## THEN
-        DIM whole AS _UNSIGNED _INTEGER64
-        whole = a
-        t = LTRIM$(STR$(whole))
-        IF v < 0 THEN t = "-" + t
-        Eval_NumText$ = t: EXIT FUNCTION
+    IF a = 0 OR a - a <> 0 THEN Eval_NumText$ = LTRIM$(STR$(v)): EXIT FUNCTION 'zero, infinity, NaN
+    IF a = INT(a) AND a < 18446744073709551616## THEN
+        digits = a
+        t = LTRIM$(STR$(digits))
+    ELSE
+        'a as a whole number of 19 digits times 10 ^ x; 10 ^ 27 is the last power of ten a
+        '_FLOAT holds exactly
+        DO WHILE a >= 1F+46: a = a / 1F+27: x = x + 27: LOOP
+        DO WHILE a < 1F-9: a = a * 1F+27: x = x - 27: LOOP
+        p = 1
+        IF a >= 1F+18 THEN
+            DO WHILE a / p >= 1F+19: p = p * 10: x = x + 1: LOOP
+            digits = a / p
+        ELSE
+            DO WHILE a * p < 1F+18: p = p * 10: x = x - 1: LOOP
+            digits = a * p
+        END IF
+        t = LTRIM$(STR$(digits))
+        DO WHILE RIGHT$(t, 1) = "0": t = LEFT$(t, LEN(t) - 1): x = x + 1: LOOP
+        IF x > 1 OR x < -25 THEN
+            x = x + LEN(t) - 1
+            IF LEN(t) > 1 THEN t = LEFT$(t, 1) + "." + MID$(t, 2)
+            IF x > 0 THEN t = t + "E+" + LTRIM$(STR$(x)) ELSE t = t + "E-" + LTRIM$(STR$(-x))
+        ELSEIF x > 0 THEN
+            t = t + "0"
+        ELSEIF x < 0 THEN
+            IF LEN(t) < -x THEN t = STRING$(-x - LEN(t), "0") + t
+            t = LEFT$(t, LEN(t) + x) + "." + RIGHT$(t, -x)
+        END IF
     END IF
-    IF a >= 1E+15 OR a < .00001 OR a = INT(a) THEN Eval_NumText$ = RTRIM$(LTRIM$(STR$(v))): EXIT FUNCTION
-    ip = INT(a)
-    frac = a - ip
-    t = LTRIM$(STR$(ip))
-    IF ip = 0 THEN n = 19 ELSE n = 19 - LEN(t)
-    FOR i = 1 TO n
-        frac = frac * 10
-        d = INT(frac)
-        IF d > 9 THEN d = 9
-        IF d < 0 THEN d = 0
-        frac = frac - d
-        f = f + CHR$(48 + d)
-        'leading zeros of a value below 1 are not significant digits
-        IF ip = 0 AND d = 0 AND VAL(f) = 0 AND n < 40 THEN n = n + 1
-    NEXT
-    DO WHILE RIGHT$(f, 1) = "0": f = LEFT$(f, LEN(f) - 1): LOOP
-    IF LEN(f) THEN t = t + "." + f
     IF v < 0 THEN t = "-" + t
     Eval_NumText$ = t
 END FUNCTION
@@ -332,303 +345,215 @@ FUNCTION Eval_RoundsToZero% (v AS _FLOAT)
     Eval_RoundsToZero% = ABS(v) <= 0.5
 END FUNCTION
 
+FUNCTION Eval_IntDivide## (op$, a AS _FLOAT, b AS _FLOAT)
+    'a \ b or a MOD b, whose b does not round to 0. The magnitudes are divided as
+    '_UNSIGNED _INTEGER64: values from 2^63 up are negative as an _INTEGER64.
+    DIM x AS _UNSIGNED _INTEGER64, y AS _UNSIGNED _INTEGER64, r AS _FLOAT
+    x = ABS(a): y = ABS(b)
+    IF op$ = "\" THEN r = x \ y ELSE r = x MOD y
+    IF op$ = "\" AND b < 0 THEN r = -r
+    IF a < 0 THEN r = -r
+    Eval_IntDivide## = r
+END FUNCTION
+
+FUNCTION Eval_Convert$ (op$, v AS _FLOAT)
+    'The text of v after the type conversion op$
+    DIM ub AS _UNSIGNED _BYTE, b AS _BYTE, ui AS _UNSIGNED INTEGER, i AS INTEGER
+    DIM ul AS _UNSIGNED LONG, l AS LONG, uq AS _UNSIGNED _INTEGER64, q AS _INTEGER64
+    DIM uo AS _UNSIGNED _OFFSET, o AS _OFFSET, ubit AS _UNSIGNED _BIT, sbit AS _BIT
+    DIM d AS DOUBLE, s AS SINGLE, t AS STRING
+    SELECT CASE op$
+        CASE "C_UBY": ub = v: t = STR$(ub)
+        CASE "C_BY": b = v: t = STR$(b)
+        CASE "C_UIN": ui = v: t = STR$(ui)
+        CASE "C_IN": i = v: t = STR$(i)
+        CASE "C_ULO": ul = v: t = STR$(ul)
+        CASE "C_LO": l = v: t = STR$(l)
+        CASE "C_UIF": uq = v: t = STR$(uq)
+        CASE "C_IF": q = v: t = STR$(q)
+        CASE "C_UOF": uo = v: t = STR$(uo)
+        CASE "C_OF": o = v: t = STR$(o)
+        CASE "C_UBI": ubit = v: t = STR$(ubit)
+        CASE "C_BI": sbit = v: t = STR$(sbit)
+        CASE "C_FL": t = Eval_NumText$(v)
+        CASE "C_DO"
+            d = v: t = STR$(d)
+            IF VAL(t) <> d THEN t = Eval_NumText$(d)
+        CASE "C_SI": s = v: t = STR$(s)
+    END SELECT
+    Eval_Convert$ = LTRIM$(t)
+END FUNCTION
+
+FUNCTION Eval_Colour$ (op$, text$, v AS _FLOAT)
+    'The colour function op$ of the values in text$, apart by commas: its result in v, or the
+    'text of an error
+    DIM c(1 TO 5) AS LONG, n AS LONG, needed AS LONG, start AS LONG, comma AS LONG, image AS LONG
+
+    IF text$ = "" THEN
+        SELECT CASE op$
+            CASE "C_RG": Eval_Colour$ = "Invalid null _RGB32"
+            CASE "C_RA": Eval_Colour$ = "Invalid null _RGBA32"
+            CASE ELSE: Eval_Colour$ = "Invalid null " + op$
+        END SELECT
+        EXIT FUNCTION
+    END IF
+    start = 1
+    DO
+        n = n + 1
+        IF n <= UBOUND(c) THEN c(n) = VAL(MID$(text$, start))
+        comma = INSTR(start, text$, ",")
+        start = comma + 1
+    LOOP WHILE comma
+
+    'the functions of 32-bit colours
+    SELECT CASE op$
+        CASE "C_RX": v = _RED32(c(1))
+        CASE "C_GR": v = _GREEN32(c(1))
+        CASE "C_BL": v = _BLUE32(c(1))
+        CASE "C_AL": v = _ALPHA32(c(1))
+        CASE "C_RG", "C_RA"
+            IF n > 4 OR (op$ = "C_RA" AND n < 4) THEN Eval_Colour$ = "Invalid comma count (" + text$ + ")": EXIT FUNCTION
+            SELECT CASE n
+                CASE 1: v = _RGB32(c(1), c(1), c(1)) 'grayscale
+                CASE 2: v = _RGBA32(c(1), c(1), c(1), c(2)) 'grayscale with alpha
+                CASE 3: v = _RGB32(c(1), c(2), c(3))
+                CASE 4: v = _RGBA32(c(1), c(2), c(3), c(4))
+            END SELECT
+        CASE "_RGB": needed = 4
+        CASE "_RGBA": needed = 5
+        CASE ELSE: needed = 2
+    END SELECT
+    IF needed = 0 THEN EXIT FUNCTION
+
+    'the functions whose last value is a screen mode: the colours of an image of that mode
+    IF n <> needed THEN
+        SELECT CASE op$
+            CASE "_RGB": Eval_Colour$ = "Invalid comma count (" + text$ + "). _RGB requires 4 parameters for Red, Green, Blue, ScreenMode."
+            CASE "_RGBA": Eval_Colour$ = "Invalid comma count (" + text$ + "). _RGBA requires 5 parameters for Red, Green, Blue, Alpha, ScreenMode."
+            CASE ELSE: Eval_Colour$ = op$ + " requires 2 parameters for Color, ScreenMode."
+        END SELECT
+        EXIT FUNCTION
+    END IF
+    SELECT CASE c(n)
+        CASE 0 TO 2, 7 TO 13, 256, 32
+        CASE ELSE: Eval_Colour$ = "Invalid Screen Mode (" + STR$(c(n)) + ")": EXIT FUNCTION
+    END SELECT
+    image = _NEWIMAGE(1, 1, c(n))
+    SELECT CASE op$
+        CASE "_RGB": v = _RGB(c(1), c(2), c(3), image)
+        CASE "_RGBA": v = _RGBA(c(1), c(2), c(3), c(4), image)
+        CASE "_RED": v = _RED(c(1), image)
+        CASE "_GREEN": v = _GREEN(c(1), image)
+        CASE "_BLUE": v = _BLUE(c(1), image)
+        CASE "_ALPHA": v = _ALPHA(c(1), image)
+    END SELECT
+    _FREEIMAGE image
+END FUNCTION
+
+FUNCTION Eval_Function$ (op$, text$, v AS _FLOAT)
+    'The function op$ of the value(s) in text$: its result in v, or the text of an error
+    DIM x AS _FLOAT
+    CONST EXP_MAX = 11356 'the largest whole x whose EXP(x) a _FLOAT holds
+    x = VAL(text$)
+    SELECT CASE op$
+        CASE "_PI"
+            v = 3.14159265358979323846264338327950288## 'more digits than any type has now
+            IF text$ <> "" THEN v = v * x
+        CASE "C_RG", "C_RA", "C_RX", "C_GR", "C_BL", "C_AL", "_RGB", "_RGBA", "_RED", "_GREEN", "_BLUE", "_ALPHA"
+            Eval_Function$ = Eval_Colour$(op$, text$, v)
+        CASE "LOG"
+            IF x <= 0 THEN Eval_Function$ = "LOG of a number that is not above 0" ELSE v = LOG(x)
+        CASE "SQR"
+            IF x < 0 THEN Eval_Function$ = "SQR of a negative number" ELSE v = SQR(x)
+        CASE "EXP"
+            IF x > EXP_MAX THEN Eval_Function$ = "EXP overflow" ELSE v = EXP(x)
+        CASE "_D2R", "_D2G", "_R2D", "_R2G", "_G2D", "_G2R": v = Eval_AngleConvert#(op$, x)
+        CASE "COS": v = COS(x)
+        CASE "SIN": v = SIN(x)
+        CASE "TAN": v = TAN(x)
+        CASE "ATN": v = ATN(x)
+        CASE "_SEC": v = _SEC(x)
+        CASE "_CSC": v = _CSC(x)
+        CASE "_COT": v = _COT(x)
+        CASE "_ACOS": v = _ACOS(x)
+        CASE "_ASIN": v = _ASIN(x)
+        CASE "_ARCSEC": v = _ARCSEC(x)
+        CASE "_ARCCSC": v = _ARCCSC(x)
+        CASE "_ARCCOT": v = _ARCCOT(x)
+        CASE "_SECH": v = _SECH(x)
+        CASE "_CSCH": v = _CSCH(x)
+        CASE "_COTH": v = _COTH(x)
+        CASE "ABS": v = ABS(x)
+        CASE "SGN": v = SGN(x)
+        CASE "INT": v = INT(x)
+        CASE "FIX": v = FIX(x)
+        CASE "_ROUND": v = _ROUND(x)
+        CASE "_CEIL": v = _CEIL(x)
+    END SELECT
+END FUNCTION
+
+FUNCTION Eval_Operator$ (a AS _FLOAT, op$, b AS _FLOAT, v AS _FLOAT)
+    'a op$ b: its result in v, or the text of an error
+    DIM power AS _FLOAT, sign AS LONG
+    SELECT CASE op$
+        CASE "^"
+            IF a < 0 AND b <> INT(b) THEN Eval_Operator$ = "Fractional power of a negative number" ELSE v = a ^ b
+        CASE "ROOT"
+            power = 1## / b
+            sign = 1
+            IF (a < 0 AND b >= 1) OR (power <> INT(power) AND b < 1) THEN sign = SGN(a)
+            IF sign = 1 THEN v = a ^ power ELSE v = sign * ABS(a) ^ power
+        CASE "*": v = a * b
+        CASE "/"
+            IF b = 0 THEN Eval_Operator$ = "Division By Zero" ELSE v = a / b
+        CASE "\", "MOD"
+            IF Eval_RoundsToZero%(b) THEN Eval_Operator$ = "Division By Zero" ELSE v = Eval_IntDivide##(op$, a, b)
+        CASE "+": v = a + b
+        CASE "-": v = a - b
+        CASE "=": v = a = b
+        CASE ">": v = a > b
+        CASE "<": v = a < b
+        CASE "<>", "><": v = a <> b
+        CASE "<=", "=<": v = a <= b
+        CASE ">=", "=>": v = a >= b
+        CASE "NOT": v = NOT b
+        CASE "AND": v = a AND b
+        CASE "OR": v = a OR b
+        CASE "XOR": v = a XOR b
+        CASE "EQV": v = a EQV b
+        CASE "IMP": v = a IMP b
+    END SELECT
+END FUNCTION
+
 FUNCTION EvaluateNumbers$ (p, num() AS STRING)
-    DIM n1 AS _FLOAT, n2 AS _FLOAT, n3 AS _FLOAT
-    DIM convUnsignedOffset AS _UNSIGNED _OFFSET
-    DIM convUnsignedLong AS _UNSIGNED LONG
-    DIM convUnsignedByte AS _UNSIGNED _BYTE
-    DIM convUnsignedInteger AS _UNSIGNED INTEGER
-    DIM convByte AS _BYTE
-    DIM convInteger AS INTEGER
-    DIM convUnsignedInt64 AS _UNSIGNED _INTEGER64
-    DIM convOffset AS _OFFSET
-    DIM convInt64 AS _INTEGER64
-    DIM convLong AS LONG
-    DIM convUnsignedBit AS _UNSIGNED _BIT
-    DIM convBit AS _BIT
-    DIM convFloat AS _FLOAT
-    DIM convDouble AS DOUBLE
-    DIM convSingle AS SINGLE
-    'PRINT "EVALNUM:"; OName$(p), num(1), num(2)
+    'The text of num(1) OName$(p) num(2), or "ERROR - ..."
+    CONST LEVEL_CONVERT = 5, LEVEL_FUNCTION = 10, LEVEL_OPERATOR = 20 'PL(): the order of the operations
+    DIM v AS _FLOAT, comma AS LONG, others AS STRING, failure AS STRING
 
     IF _TRIM$(num(1)) = "" THEN num(1) = "0"
-
-    IF PL(p) >= 20 AND (LEN(_TRIM$(num(1))) = 0 OR LEN(_TRIM$(num(2))) = 0) THEN
+    IF PL(p) >= LEVEL_OPERATOR AND LEN(_TRIM$(num(2))) = 0 THEN
         EvaluateNumbers$ = "ERROR - Missing operand": EXIT FUNCTION
     END IF
-
     IF INSTR(num(1), ",") THEN
         EvaluateNumbers$ = "ERROR - Invalid comma (" + num(1) + ")": EXIT FUNCTION
     END IF
-    l2 = INSTR(num(2), ",")
-    IF l2 THEN
-        SELECT CASE OName$(p) 'only certain commands should pass a comma value
-        CASE "C_RG", "C_RA", "_RGB", "_RGBA", "_RED", "_GREEN", "C_BL", "_ALPHA"
-        CASE ELSE
-            C$ = MID$(num(2), l2)
-            num(2) = LEFT$(num(2), l2 - 1)
+    comma = INSTR(num(2), ",")
+    IF comma THEN
+        SELECT CASE OName$(p)
+            CASE "C_RG", "C_RA", "_RGB", "_RGBA", "_RED", "_GREEN", "_BLUE", "_ALPHA" 'these take several values
+            CASE ELSE
+                others = MID$(num(2), comma)
+                num(2) = LEFT$(num(2), comma - 1)
         END SELECT
     END IF
 
-    SELECT CASE PL(p) 'divide up the work so we want do as much case checking
-    CASE 5 'Type conversions
-        'Note, these are special cases and work with the number BEFORE the command and not after
-        SELECT CASE OName$(p) 'Depending on our operator..
-        CASE "C_UOF"
-            convUnsignedOffset = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convUnsignedOffset)))
-        CASE "C_ULO"
-            convUnsignedLong = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convUnsignedLong)))
-        CASE "C_UBY"
-            convUnsignedByte = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convUnsignedByte)))
-        CASE "C_UIN"
-            convUnsignedInteger = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convUnsignedInteger)))
-        CASE "C_BY"
-            convByte = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convByte)))
-        CASE "C_IN"
-            convInteger = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convInteger)))
-        CASE "C_UIF"
-            convUnsignedInt64 = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convUnsignedInt64)))
-        CASE "C_OF"
-            convOffset = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convOffset)))
-        CASE "C_IF"
-            convInt64 = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convInt64)))
-        CASE "C_LO"
-            convLong = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convLong)))
-        CASE "C_UBI"
-            convUnsignedBit = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convUnsignedBit)))
-        CASE "C_BI"
-            convBit = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convBit)))
-        CASE "C_FL"
-            convFloat = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convFloat)))
-        CASE "C_DO"
-            convDouble = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convDouble)))
-        CASE "C_SI"
-            convSingle = VAL(num(1))
-            EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(convSingle)))
-        END SELECT
-        EXIT FUNCTION
-    CASE 10 'functions
-        SELECT CASE OName$(p) 'Depending on our operator..
-        CASE "_PI"
-            n1 = 3.14159265358979323846264338327950288## 'Future compatable in case something ever stores extra digits for PI
-            IF num(2) <> "" THEN n1 = n1 * VAL(num(2))
-        CASE "_ACOS": n1 = _ACOS(VAL(num(2)))
-        CASE "_ASIN": n1 = _ASIN(VAL(num(2)))
-        CASE "_ARCSEC": n1 = _ARCSEC(VAL(num(2)))
-        CASE "_ARCCSC": n1 = _ARCCSC(VAL(num(2)))
-        CASE "_ARCCOT": n1 = _ARCCOT(VAL(num(2)))
-        CASE "_SECH": n1 = _SECH(VAL(num(2)))
-        CASE "_CSCH": n1 = _CSCH(VAL(num(2)))
-        CASE "_COTH": n1 = _COTH(VAL(num(2)))
-        CASE "C_RG"
-            n$ = num(2)
-            IF n$ = "" THEN EvaluateNumbers$ = "ERROR - Invalid null _RGB32": EXIT FUNCTION
-            c1 = INSTR(n$, ",")
-            IF c1 THEN c2 = INSTR(c1 + 1, n$, ",")
-            IF c2 THEN c3 = INSTR(c2 + 1, n$, ",")
-            IF c3 THEN c4 = INSTR(c3 + 1, n$, ",")
-            IF c1 = 0 THEN 'there's no comma in the command to parse.  It's a grayscale value
-            n = VAL(num(2))
-            n1 = _RGB32(n, n, n)
-        ELSEIF c2 = 0 THEN 'there's one comma and not 2.  It's grayscale with alpha.
-            n = VAL(LEFT$(num(2), c1))
-            n2 = VAL(MID$(num(2), c1 + 1))
-            n1 = _RGBA32(n, n, n, n2)
-        ELSEIF c3 = 0 THEN 'there's two commas.  It's _RGB values
-            n = VAL(LEFT$(num(2), c1))
-            n2 = VAL(MID$(num(2), c1 + 1))
-            n3 = VAL(MID$(num(2), c2 + 1))
-            n1 = _RGB32(n, n2, n3)
-        ELSEIF c4 = 0 THEN 'there's three commas.  It's _RGBA values
-            n = VAL(LEFT$(num(2), c1))
-            n2 = VAL(MID$(num(2), c1 + 1))
-            n3 = VAL(MID$(num(2), c2 + 1))
-            n4 = VAL(MID$(num(2), c3 + 1))
-            n1 = _RGBA32(n, n2, n3, n4)
-        ELSE 'we have more than three commas.  I have no idea WTH type of values got passed here!
-            EvaluateNumbers$ = "ERROR - Invalid comma count (" + num(2) + ")": EXIT FUNCTION
-        END IF
-    CASE "C_RA"
-        n$ = num(2)
-        IF n$ = "" THEN EvaluateNumbers$ = "ERROR - Invalid null _RGBA32": EXIT FUNCTION
-        c1 = INSTR(n$, ",")
-        IF c1 THEN c2 = INSTR(c1 + 1, n$, ",")
-        IF c2 THEN c3 = INSTR(c2 + 1, n$, ",")
-        IF c3 THEN c4 = INSTR(c3 + 1, n$, ",")
-        IF c3 = 0 OR c4 <> 0 THEN EvaluateNumbers$ = "ERROR - Invalid comma count (" + num(2) + ")": EXIT FUNCTION
-        'we have to have 3 commas; not more, not less.
-        n = VAL(LEFT$(num(2), c1))
-        n2 = VAL(MID$(num(2), c1 + 1))
-        n3 = VAL(MID$(num(2), c2 + 1))
-        n4 = VAL(MID$(num(2), c3 + 1))
-        n1 = _RGBA32(n, n2, n3, n4)
-    CASE "_RGB"
-        n$ = num(2)
-        IF n$ = "" THEN EvaluateNumbers$ = "ERROR - Invalid null _RGB": EXIT FUNCTION
-        c1 = INSTR(n$, ",")
-        IF c1 THEN c2 = INSTR(c1 + 1, n$, ",")
-        IF c2 THEN c3 = INSTR(c2 + 1, n$, ",")
-        IF c3 THEN c4 = INSTR(c3 + 1, n$, ",")
-        IF c3 = 0 OR c4 <> 0 THEN EvaluateNumbers$ = "ERROR - Invalid comma count (" + num(2) + "). _RGB requires 4 parameters for Red, Green, Blue, ScreenMode.": EXIT FUNCTION
-        'we have to have 3 commas; not more, not less.
-        n = VAL(LEFT$(num(2), c1))
-        n2 = VAL(MID$(num(2), c1 + 1))
-        n3 = VAL(MID$(num(2), c2 + 1))
-        n4 = VAL(MID$(num(2), c3 + 1))
-        SELECT CASE n4
-        CASE 0 TO 2, 7 TO 13, 256, 32 'these are the good screen values
-        CASE ELSE
-            EvaluateNumbers$ = "ERROR - Invalid Screen Mode (" + STR$(n4) + ")": EXIT FUNCTION
-        END SELECT
-        t = _NEWIMAGE(1, 1, n4)
-        n1 = _RGB(n, n2, n3, t)
-        _FREEIMAGE t
-    CASE "_RGBA"
-        n$ = num(2)
-        IF n$ = "" THEN EvaluateNumbers$ = "ERROR - Invalid null _RGBA": EXIT FUNCTION
-        c1 = INSTR(n$, ",")
-        IF c1 THEN c2 = INSTR(c1 + 1, n$, ",")
-        IF c2 THEN c3 = INSTR(c2 + 1, n$, ",")
-        IF c3 THEN c4 = INSTR(c3 + 1, n$, ",")
-        IF c4 THEN c5 = INSTR(c4 + 1, n$, ",")
-        IF c4 = 0 OR c5 <> 0 THEN EvaluateNumbers$ = "ERROR - Invalid comma count (" + num(2) + "). _RGBA requires 5 parameters for Red, Green, Blue, Alpha, ScreenMode.": EXIT FUNCTION
-        'we have to have 4 commas; not more, not less.
-        n = VAL(LEFT$(num(2), c1))
-        n2 = VAL(MID$(num(2), c1 + 1))
-        n3 = VAL(MID$(num(2), c2 + 1))
-        n4 = VAL(MID$(num(2), c3 + 1))
-        n5 = VAL(MID$(num(2), c4 + 1))
-        SELECT CASE n5
-        CASE 0 TO 2, 7 TO 13, 256, 32 'these are the good screen values
-        CASE ELSE
-            EvaluateNumbers$ = "ERROR - Invalid Screen Mode (" + STR$(n5) + ")": EXIT FUNCTION
-        END SELECT
-        t = _NEWIMAGE(1, 1, n5)
-        n1 = _RGBA(n, n2, n3, n4, t)
-        _FREEIMAGE t
-    CASE "_RED", "_GREEN", "_BLUE", "_ALPHA"
-        n$ = num(2)
-        IF n$ = "" THEN EvaluateNumbers$ = "ERROR - Invalid null " + OName$(p): EXIT FUNCTION
-        c1 = INSTR(n$, ",")
-        IF c1 = 0 THEN EvaluateNumbers$ = "ERROR - " + OName$(p) + " requires 2 parameters for Color, ScreenMode.": EXIT FUNCTION
-        IF c1 THEN c2 = INSTR(c1 + 1, n$, ",")
-        IF c2 THEN EvaluateNumbers$ = "ERROR - " + OName$(p) + " requires 2 parameters for Color, ScreenMode.": EXIT FUNCTION
-        n = VAL(LEFT$(num(2), c1))
-        n2 = VAL(MID$(num(2), c1 + 1))
-        SELECT CASE n2
-        CASE 0 TO 2, 7 TO 13, 256, 32 'these are the good screen values
-        CASE ELSE
-            EvaluateNumbers$ = "ERROR - Invalid Screen Mode (" + STR$(n2) + ")": EXIT FUNCTION
-        END SELECT
-        t = _NEWIMAGE(1, 1, n4)
-        SELECT CASE OName$(p)
-        CASE "_RED": n1 = _RED(n, t)
-        CASE "_BLUE": n1 = _BLUE(n, t)
-        CASE "_GREEN": n1 = _GREEN(n, t)
-        CASE "_ALPHA": n1 = _ALPHA(n, t)
-        END SELECT
-        _FREEIMAGE t
-    CASE "C_RX", "C_GR", "C_BL", "C_AL"
-        n$ = num(2)
-        IF n$ = "" THEN EvaluateNumbers$ = "ERROR - Invalid null " + OName$(p): EXIT FUNCTION
-        n = VAL(num(2))
-        SELECT CASE OName$(p)
-        CASE "C_RX": n1 = _RED32(n)
-        CASE "C_BL": n1 = _BLUE32(n)
-        CASE "C_GR": n1 = _GREEN32(n)
-        CASE "C_AL": n1 = _ALPHA32(n)
-        END SELECT
-    CASE "COS": n1 = COS(VAL(num(2)))
-    CASE "SIN": n1 = SIN(VAL(num(2)))
-    CASE "TAN": n1 = TAN(VAL(num(2)))
-    CASE "LOG": n1 = LOG(VAL(num(2)))
-    CASE "EXP": n1 = EXP(VAL(num(2)))
-    CASE "ATN": n1 = ATN(VAL(num(2)))
-    CASE "_D2R", "_D2G", "_R2D", "_R2G", "_G2D", "_G2R"
-        n1 = Eval_AngleConvert#(OName$(p), VAL(num(2)))
-    CASE "ABS": n1 = ABS(VAL(num(2)))
-    CASE "SGN": n1 = SGN(VAL(num(2)))
-    CASE "INT": n1 = INT(VAL(num(2)))
-    CASE "_ROUND": n1 = _ROUND(VAL(num(2)))
-    CASE "_CEIL": n1 = _CEIL(VAL(num(2)))
-    CASE "FIX": n1 = FIX(VAL(num(2)))
-    CASE "_SEC": n1 = _SEC(VAL(num(2)))
-    CASE "_CSC": n1 = _CSC(VAL(num(2)))
-    CASE "_COT": n1 = _COT(VAL(num(2)))
+    SELECT CASE PL(p)
+        CASE LEVEL_CONVERT 'works with the number BEFORE the command and not after
+            EvaluateNumbers$ = N2S(Eval_Convert$(OName$(p), VAL(num(1)))): EXIT FUNCTION
+        CASE LEVEL_FUNCTION: failure = Eval_Function$(OName$(p), num(2), v)
+        CASE ELSE: failure = Eval_Operator$(VAL(num(1)), OName$(p), VAL(num(2)), v)
     END SELECT
-CASE 20 TO 60 'Math Operators
-    SELECT CASE OName$(p) 'Depending on our operator..
-    CASE "^": n1 = VAL(num(1)) ^ VAL(num(2))
-    CASE "SQR": n1 = SQR(VAL(num(2)))
-    CASE "ROOT"
-        n1 = VAL(num(1)): n2 = VAL(num(2))
-        IF n2 = 1 THEN EvaluateNumbers$ = RTRIM$(LTRIM$(STR$(n1))): EXIT FUNCTION
-        IF n1 < 0 AND n2 >= 1 THEN sign = -1: n1 = -n1 ELSE sign = 1
-        n3 = 1## / n2
-        IF n3 <> INT(n3) AND n2 < 1 THEN sign = SGN(n1): n1 = ABS(n1)
-        n1 = sign * (n1 ^ n3)
-    CASE "*": n1 = VAL(num(1)) * VAL(num(2))
-    CASE "/"
-        IF VAL(num(2)) <> 0 THEN
-            n1 = VAL(num(1)) / VAL(num(2))
-        ELSE
-            EvaluateNumbers$ = "ERROR - Division By Zero"
-            EXIT FUNCTION
-        END IF
-    CASE "\"
-        IF Eval_RoundsToZero%(VAL(num(2))) THEN
-            EvaluateNumbers$ = "ERROR - Division By Zero"
-            EXIT FUNCTION
-        END IF
-
-        n1 = VAL(num(1)) \ VAL(num(2))
-    CASE "MOD"
-        IF Eval_RoundsToZero%(VAL(num(2))) THEN
-            EvaluateNumbers$ = "ERROR - Division By Zero"
-            EXIT FUNCTION
-        END IF
-
-        n1 = VAL(num(1)) MOD VAL(num(2))
-
-    CASE "+": n1 = VAL(num(1)) + VAL(num(2))
-    CASE "-":
-        n1 = VAL(num(1)) - VAL(num(2))
-    END SELECT
-CASE 70 'Relational Operators =, >, <, <>, <=, >=
-    SELECT CASE OName$(p) 'Depending on our operator..
-    CASE "=": n1 = VAL(num(1)) = VAL(num(2))
-    CASE ">": n1 = VAL(num(1)) > VAL(num(2))
-    CASE "<": n1 = VAL(num(1)) < VAL(num(2))
-    CASE "<>", "><": n1 = VAL(num(1)) <> VAL(num(2))
-    CASE "<=", "=<": n1 = VAL(num(1)) <= VAL(num(2))
-    CASE ">=", "=>": n1 = VAL(num(1)) >= VAL(num(2))
-    END SELECT
-CASE ELSE 'a value we haven't processed elsewhere
-    SELECT CASE OName$(p) 'Depending on our operator..
-    CASE "NOT": n1 = NOT VAL(num(2))
-    CASE "AND": n1 = VAL(num(1)) AND VAL(num(2))
-    CASE "OR": n1 = VAL(num(1)) OR VAL(num(2))
-    CASE "XOR": n1 = VAL(num(1)) XOR VAL(num(2))
-    CASE "EQV": n1 = VAL(num(1)) EQV VAL(num(2))
-    CASE "IMP": n1 = VAL(num(1)) IMP VAL(num(2))
-    END SELECT
-END SELECT
-
-EvaluateNumbers$ = Eval_NumText$(n1) + C$
+    IF LEN(failure) THEN EvaluateNumbers$ = "ERROR - " + failure ELSE EvaluateNumbers$ = N2S(Eval_NumText$(v)) + others
 END FUNCTION
 
 FUNCTION DWD$ (exp$) 'Deal With Duplicates
@@ -703,8 +628,7 @@ END FUNCTION
 FUNCTION ConstNames_Value$ (k AS LONG)
     DIM r AS STRING
     IF consttype(k) AND ISFLOAT THEN
-        r = STR$(constfloat(k))
-        r = N2S(r)
+        r = N2S(Eval_NumText$(constfloat(k)))
     ELSE
         IF consttype(k) AND ISUNSIGNED THEN r = STR$(constuinteger(k)) ELSE r = STR$(constinteger(k))
     END IF
@@ -715,11 +639,12 @@ END FUNCTION
 
 'Replaces the names of numeric CONSTs in the upper-case expression t$ with their values: a
 'name is a run of characters between those of sep$, with or without its type symbol, and
-'stands for the first CONST that has it. The names are found through a hash index, as
-'comparing every CONST with every new one made many CONSTs quadratic. False (t$ is
-'unchanged) when a name is a string CONST, whose text can hold names itself.
+'stands for the CONST of this procedure that has it, else for that of the main module. The
+'names are found through a hash index, as comparing every CONST with every new one made many
+'CONSTs quadratic. False (t$ is unchanged) when a name is a string CONST, whose text can
+'hold names itself.
 FUNCTION ConstNames_Replace% (t$, sep$)
-    DIM i AS LONG, j AS LONG, k AS LONG, x AS LONG, l AS LONG
+    DIM i AS LONG, j AS LONG, k AS LONG, x AS LONG, l AS LONG, found AS LONG, hit AS LONG
     DIM w AS STRING, b AS STRING, r AS STRING
     IF constIndexed > constlast THEN ConstNames_Reset 'a new pass
     DO WHILE constIndexed < constlast
@@ -748,17 +673,22 @@ FUNCTION ConstNames_Replace% (t$, sep$)
                 b = LEFT$(b, LEN(b) - 1)
             LOOP
             IF LEN(b) THEN
+                found = -1
                 k = constHashFirst(HashValue&(b) AND UBOUND(constHashFirst))
                 DO WHILE k >= 0
-                    IF constname(k) = w THEN EXIT DO
-                    IF LEN(w) > LEN(b) THEN
-                        IF constname(k) + constnamesymbol(k) = w THEN EXIT DO
+                    IF constsubfunc(k) = subfuncn OR (constsubfunc(k) = 0 AND found < 0) THEN
+                        hit = (constname(k) = w)
+                        IF hit = 0 AND LEN(w) > LEN(b) THEN hit = (constname(k) + constnamesymbol(k) = w)
+                        IF hit THEN
+                            found = k
+                            IF constsubfunc(k) = subfuncn THEN EXIT DO
+                        END IF
                     END IF
                     k = constHashNext(k)
                 LOOP
-                IF k >= 0 THEN
-                    IF consttype(k) AND ISSTRING THEN EXIT FUNCTION
-                    w = ConstNames_Value$(k)
+                IF found >= 0 THEN
+                    IF consttype(found) AND ISSTRING THEN EXIT FUNCTION
+                    w = ConstNames_Value$(found)
                 END IF
             END IF
             r = r + w
@@ -776,8 +706,65 @@ SUB ConstNames_Reset
     constIndexed = -1
 END SUB
 
+FUNCTION PP_RadixNumbers$ (e$)
+    'The &H, &O and &B numbers of the upper-case expression e$ as decimal ones. It needs the
+    'spaces (&HF AND 3) and comes before the & and % after a number are taken for type symbols.
+    'lineformat$ has put a minus in front of one whose value is negative (- &HFFFF for -1), so
+    'its magnitude is written here.
+    DIM t AS STRING, digits AS STRING, s AS STRING, l AS LONG, l2 AS LONG, d AS LONG, bits AS LONG
+    DIM v AS _UNSIGNED _INTEGER64
+    t = e$
+    DO
+        l = INSTR(l + 1, t, "&")
+        IF l = 0 THEN EXIT DO
+        SELECT CASE MID$(t, l + 1, 1)
+            CASE "H": digits = "0123456789ABCDEF"
+            CASE "O": digits = "01234567"
+            CASE "B": digits = "01"
+            CASE ELSE: _CONTINUE
+        END SELECT
+        v = 0: l2 = l + 2
+        DO WHILE l2 <= LEN(t)
+            d = INSTR(digits, MID$(t, l2, 1))
+            IF d = 0 THEN EXIT DO
+            v = v * LEN(digits) + d - 1: l2 = l2 + 1
+        LOOP
+        IF l2 = l + 2 THEN _CONTINUE 'no digits
+        'the type symbol gives the size, else the value does
+        bits = 64
+        IF v <= 4294967295 THEN bits = 32
+        IF v <= 65535 THEN bits = 16
+        s = MID$(t, l2, 2)
+        SELECT CASE LEFT$(s, 1)
+            CASE "%": IF s = "%%" THEN bits = 8 ELSE bits = 16
+            CASE "&": IF s = "&&" THEN bits = 64 ELSE bits = 32
+            CASE "`": bits = VAL(MID$(t, l2 + 1)): IF bits = 0 THEN bits = 1
+        END SELECT
+        IF LEFT$(s, 1) <> "~" THEN
+            IF bits = 64 THEN
+                IF v > 9223372036854775807 THEN v = 18446744073709551615~&& - v + 1
+            ELSEIF v >= 2 ^ (bits - 1) THEN
+                v = 2 ^ bits - v
+            END IF
+        END IF
+        t = LEFT$(t, l - 1) + LTRIM$(STR$(v)) + MID$(t, l2)
+    LOOP
+    'a value of `n or ~`n bits is right as it is; the n was read as digits of the value
+    l = 0
+    DO
+        l = INSTR(l + 1, t, "`")
+        IF l = 0 THEN EXIT DO
+        l2 = l + 1
+        DO WHILE INSTR("0123456789", MID$(t, l2, 1)) > 0 AND l2 <= LEN(t): l2 = l2 + 1: LOOP
+        IF l2 > l + 1 THEN
+            IF l > 1 THEN IF MID$(t, l - 1, 1) = "~" THEN l = l - 1
+            t = LEFT$(t, l - 1) + MID$(t, l2)
+        END IF
+    LOOP
+    PP_RadixNumbers$ = t
+END FUNCTION
+
 SUB PreParse (e$)
-    DIM f AS _FLOAT
     STATIC TotalPrefixedPP_TypeMod AS LONG, TotalPP_TypeMod AS LONG
 
     IF PP_TypeMod$(0) = "" THEN
@@ -815,15 +802,13 @@ REDIM PP_TypeMod(100) AS STRING, PP_ConvertedMod(100) AS STRING 'Large enough to
         TotalPP_TypeMod = i
 REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then resized to just contain the necessary space in memory
     END IF
-    t$ = e$
-
     'First strip all spaces
+    w$ = PP_RadixNumbers$(UCASE$(e$))
     t$ = ""
-    FOR i = 1 TO LEN(e$)
-        IF MID$(e$, i, 1) <> " " THEN t$ = t$ + MID$(e$, i, 1)
+    FOR i = 1 TO LEN(w$)
+        IF MID$(w$, i, 1) <> " " THEN t$ = t$ + MID$(w$, i, 1)
     NEXT
 
-    t$ = UCASE$(t$)
     IF t$ = "" THEN e$ = "ERROR -- NULL string; nothing to evaluate": EXIT SUB
 
     'ERROR CHECK by counting our brackets
@@ -839,35 +824,7 @@ REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then 
 
     'replace existing CONST values
     sep$ = "()+-*/\><=^"
-    IF ConstNames_Replace%(t$, sep$) THEN GOTO constNamesReplaced
-    FOR i2 = 0 TO constlast
-        thisConstName$ = constname(i2)
-        FOR replaceConstPass = 1 TO 2
-            found = 0
-            DO
-                found = INSTR(found + 1, UCASE$(t$), thisConstName$)
-                IF found THEN
-                    IF found > 1 THEN
-                        IF INSTR(sep$, MID$(t$, found - 1, 1)) = 0 THEN _CONTINUE
-                    END IF
-                    IF found + LEN(thisConstName$) <= LEN(t$) THEN
-                        IF INSTR(sep$, MID$(t$, found + LEN(thisConstName$), 1)) = 0 THEN _CONTINUE
-                    END IF
-                    t = consttype(i2)
-                    IF t AND ISSTRING THEN
-                        r$ = conststring(i2)
-                        i4 = _INSTRREV(r$, ",")
-                        r$ = LEFT$(r$, i4 - 1)
-                    ELSE
-                        r$ = ConstNames_Value$(i2)
-                    END IF
-                    t$ = LEFT$(t$, found - 1) + _TRIM$(r$) + MID$(t$, found + LEN(thisConstName$))
-                END IF
-            LOOP UNTIL found = 0
-            thisConstName$ = constname(i2) + constnamesymbol(i2)
-        NEXT
-    NEXT
-    constNamesReplaced:
+    IF ConstNames_Replace%(t$, sep$) = 0 THEN e$ = "ERROR - Not a numeric expression": EXIT SUB
 
     'Modify so that NOT will process properly: NOT takes everything after it up to the
     'next AND, OR, XOR, EQV or IMP of its own bracket level (1 + NOT 2 + 1 is
@@ -904,14 +861,16 @@ REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then 
         DO
             l = INSTR(l + 1, t$, PP_TypeMod$(j))
             IF l = 0 THEN EXIT DO
-            i = 0: l1 = 0: l2 = 0: lo = LEN(PP_TypeMod$(j))
-            DO
+            'l1: the last character of the operator or bracket in front of the value
+            lo = LEN(PP_TypeMod$(j))
+            l1 = _INSTRREV(l, t$, "(")
+            FOR i = 1 TO UBOUND(PL)
                 IF PL(i) > 10 THEN
                     l2 = _INSTRREV(l, t$, OName$(i))
-                    IF l2 > 0 AND l2 > l1 THEN l1 = l2
+                    IF l2 > 0 THEN l2 = l2 + LEN(OName$(i)) - 1
+                    IF l2 > l1 THEN l1 = l2
                 END IF
-                i = i + lo
-            LOOP UNTIL i > UBOUND(PL)
+            NEXT
             l$ = LEFT$(t$, l1)
             m$ = MID$(t$, l1 + 1, l - l1 - 1)
             r$ = PP_ConvertedMod$(j) + MID$(t$, l + lo)
@@ -1003,62 +962,6 @@ DO
     END IF
 LOOP UNTIL l = 0 OR l = LEN(t$) 'last symbol is a bracket
 
-'Turn all &H (hex) numbers into decimal values for the program to process properly
-l = 0
-DO
-    l = INSTR(t$, "&H")
-    IF l THEN
-        E = l + 1: finished = 0
-        DO
-            E = E + 1
-            comp$ = MID$(t$, E, 1)
-            SELECT CASE comp$
-            CASE "0" TO "9", "A" TO "F" 'All is good, our next digit is a number, continue to add to the hex$
-            CASE ELSE
-                good = 0
-                FOR i = 1 TO UBOUND(OName)
-                    IF MID$(t$, E, LEN(OName$(i))) = OName$(i) AND PL(i) > 1 AND PL(i) <= 250 THEN good = -1: EXIT FOR 'We found an operator after our ), and it's not a CONST (like PI)
-                NEXT
-                IF NOT good THEN e$ = "ERROR - Improper &H value. (" + comp$ + ")": EXIT SUB
-                E = E - 1
-                finished = -1
-            END SELECT
-        LOOP UNTIL finished OR E = LEN(t$)
-        t$ = LEFT$(t$, l - 1) + LTRIM$(RTRIM$(STR$(VAL(MID$(t$, l, E - l + 1))))) + MID$(t$, E + 1)
-    END IF
-LOOP UNTIL l = 0
-
-'Turn all &B (binary) numbers into decimal values for the program to process properly
-l = 0
-DO
-    l = INSTR(t$, "&B")
-    IF l THEN
-        E = l + 1: finished = 0
-        DO
-            E = E + 1
-            comp$ = MID$(t$, E, 1)
-            SELECT CASE comp$
-            CASE "0", "1" 'All is good, our next digit is a number, continue to add to the hex$
-            CASE ELSE
-                good = 0
-                FOR i = 1 TO UBOUND(OName)
-                    IF MID$(t$, E, LEN(OName$(i))) = OName$(i) AND PL(i) > 1 AND PL(i) <= 250 THEN good = -1: EXIT FOR 'We found an operator after our ), and it's not a CONST (like PI)
-                NEXT
-                IF NOT good THEN e$ = "ERROR - Improper &B value. (" + comp$ + ")": EXIT SUB
-                E = E - 1
-                finished = -1
-            END SELECT
-        LOOP UNTIL finished OR E = LEN(t$)
-        BIN$ = MID$(t$, l + 2, E - l - 1)
-        FOR i = 1 TO LEN(BIN$)
-            IF MID$(BIN$, i, 1) = "1" THEN f = f + 2 ^ (LEN(BIN$) - i)
-        NEXT
-        t$ = LEFT$(t$, l - 1) + LTRIM$(RTRIM$(STR$(f))) + MID$(t$, E + 1)
-    END IF
-LOOP UNTIL l = 0
-
-
-'t$ = N2S(t$)
 VerifyString t$
 e$ = t$
 END SUB
@@ -1120,6 +1023,8 @@ FUNCTION N2S$ (exp$) 'scientific Notation to String
         r&& = r&& + 1
     END IF
     l$ = LEFT$(l$, 1) + MID$(l$, 3)
+ELSEIF r&& < 0 THEN
+    r&& = r&& + 1
 END IF
 
 SELECT CASE r&&

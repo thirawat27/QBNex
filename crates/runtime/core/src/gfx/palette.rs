@@ -1,6 +1,8 @@
 //! Palettes and colors: `restorepalette`, `qbg_palette` (PALETTE),
 //! `qbg_sub_color` (COLOR, graphics surfaces), `defaultcolors`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::error::code;
 use super::data::{palette_256, palette_64};
 use super::{qbr_i64, ImgStruct};
@@ -33,6 +35,7 @@ pub unsafe fn restorepalette(im: &ImgStruct) {
             }
         }
         10 => {
+            pal[..4].fill(0);
             pal[4] = 0;
             pal[5] = 4;
             pal[6] = 6;
@@ -41,6 +44,54 @@ pub unsafe fn restorepalette(im: &ImgStruct) {
         13 | 256 => pal.copy_from_slice(&palette_256),
         _ => pal[..16].copy_from_slice(&palette_256[..16]),
     }
+}
+
+/// The two halves of a blink, as the window shows them now: characters with a
+/// blinking attribute and the display values of SCREEN 10 that alternate.
+static BLINK_PHASE: AtomicBool = AtomicBool::new(false);
+
+pub fn blink() -> bool {
+    BLINK_PHASE.load(Ordering::Relaxed)
+}
+
+pub fn set_blink(phase: bool) {
+    BLINK_PHASE.store(phase, Ordering::Relaxed);
+}
+
+/// The colours the pixels of a palette surface have on the screen in blink
+/// `phase`: its palette, except in SCREEN 10. That mode keeps a display value 0-8
+/// for its attributes 0-3 in entries 4-7: black, normal, high, or two of them in
+/// turn. Entry 0-3 itself is a colour given by _PALETTECOLOR or _COPYPALETTE, if any.
+///
+/// # Safety
+/// `im.pal` must hold 256 entries.
+pub unsafe fn shown(im: &ImgStruct, phase: bool) -> [u32; 256] {
+    // SAFETY: guaranteed by the caller.
+    let mut pal = unsafe { *im.pal.cast::<[u32; 256]>() };
+    if im.compatible_mode == 10 {
+        const BLACK: usize = 0;
+        const NORMAL: usize = 7;
+        const HIGH: usize = 15;
+        const VALUES: [[usize; 2]; 9] = [
+            [BLACK, BLACK],
+            [BLACK, NORMAL],
+            [BLACK, HIGH],
+            [NORMAL, BLACK],
+            [NORMAL, NORMAL],
+            [NORMAL, HIGH],
+            [HIGH, BLACK],
+            [HIGH, NORMAL],
+            [HIGH, HIGH],
+        ];
+        for a in 0..4 {
+            if pal[a] == 0
+                && let Some(v) = VALUES.get(pal[a + 4] as usize)
+            {
+                pal[a] = palette_256[v[usize::from(phase)]];
+            }
+        }
+    }
+    pal
 }
 
 /// VGA DAC conversion used by PALETTE: 6-bit components to 8-bit with the
@@ -90,6 +141,7 @@ pub unsafe fn palette(im: &mut ImgStruct, attribute: u32, col: u32, passed: i32)
             if attribute > 3 || col > 8 {
                 return ERR;
             }
+            pal[a] = 0;
             pal[a + 4] = col;
             return 0;
         }
@@ -157,6 +209,7 @@ pub unsafe fn color(im: &mut ImgStruct, col1: u32, col2: u32, passed: i32) -> i3
                 im.color = col1;
             }
             if p2 {
+                setpal(0, 0);
                 setpal(4, col2);
             }
         }
@@ -286,6 +339,32 @@ mod tests {
         assert_eq!(t.palette[7], 8);
         let mut t = TestImage::new(4, 4, 32);
         assert_eq!(unsafe { palette(&mut t.img, 1, 1, 1) }, 5);
+    }
+
+    /// SCREEN 10: each display value of PALETTE and COLOR in both halves of the blink,
+    /// and a colour of _PALETTECOLOR until the next PALETTE.
+    #[test]
+    fn screen_10_shows_its_display_values() {
+        let (black, normal, high) = (0xFF00_0000, 0xFFAA_AAAA, 0xFFFF_FFFF);
+        let mut t = TestImage::new(4, 4, 10);
+        let look = |t: &TestImage, a: usize| unsafe { (shown(&t.img, false)[a], shown(&t.img, true)[a]) };
+        assert_eq!([0, 1, 2, 3].map(|a| look(&t, a)), [(black, black), (normal, normal), (high, black), (high, high)]);
+        let values = [(black, black), (black, normal), (black, high), (normal, black), (normal, normal), (normal, high), (high, black), (high, normal), (high, high)];
+        for (v, want) in values.into_iter().enumerate() {
+            assert_eq!(unsafe { palette(&mut t.img, 3, v as u32, 1) }, 0);
+            assert_eq!(unsafe { color(&mut t.img, 0, v as u32, 2) }, 0);
+            assert_eq!((look(&t, 3), look(&t, 0)), (want, want), "display value {v}");
+        }
+        t.palette[1] = 0xFF12_3456;
+        assert_eq!(look(&t, 1), (0xFF12_3456, 0xFF12_3456));
+        assert_eq!(unsafe { palette(&mut t.img, 1, 8, 1) }, 0);
+        assert_eq!(look(&t, 1), (high, high));
+        t.palette[1] = 0xFF12_3456;
+        unsafe { palette(&mut t.img, 0, 0, 0) };
+        assert_eq!(look(&t, 1), (normal, normal));
+        // every other mode: the palette as it is
+        let t = TestImage::new(4, 4, 9);
+        assert_eq!(unsafe { shown(&t.img, true) }[..], t.palette[..]);
     }
 
     #[test]

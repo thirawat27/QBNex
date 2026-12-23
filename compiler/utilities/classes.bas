@@ -222,7 +222,11 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
     IF TopLevelRuntime_ShouldCapture%(trimmedLine, upperLine) THEN
         'Already fed in front of the first SUB (lines of an included file too: they are
         'fed at the main level and keep their file and line for error messages)
-        IF topLevelHoistInjected THEN TopLevelRuntime_ProcessLine$ = "": EXIT FUNCTION
+        IF topLevelHoistInjected THEN
+            ClassSyntax_AppendLine topLevelHoistScan, TopLevelRuntime_MarkLine$(lineText)
+            TopLevelRuntime_ProcessLine$ = ""
+            EXIT FUNCTION
+        END IF
         'Module code after a SUB is always moved in front of the first SUB: it is module
         'code, with the module's variables and its real line numbers. (Without a label it
         'used to go into a SUB of its own, where x of the module was a new, empty x.)
@@ -330,7 +334,7 @@ FUNCTION ClassSyntax_FindMatchingCloseParen& (text$, openPos AS LONG)
 END FUNCTION
 
 FUNCTION ClassSyntax_IsTypeSuffixChar% (c$)
-    IF c$ = "$" OR c$ = "%" OR c$ = "&" OR c$ = "!" OR c$ = "#" THEN ClassSyntax_IsTypeSuffixChar = -1
+    IF LEN(c$) THEN ClassSyntax_IsTypeSuffixChar = (INSTR("$%&!#~`", c$) > 0)
 END FUNCTION
 
 FUNCTION ClassSyntax_SkipLeftSpaces& (text$, position AS LONG)
@@ -466,12 +470,20 @@ FUNCTION ClassSyntax_TypeMethod$ (typeName$, methodName$)
     'the way the standard library names its procedures (List_Add for TYPE List). A field
     'followed by "(" is never valid code, so programs that compiled before are unchanged.
     DIM typeIndex AS LONG
-    DIM elementIndex AS LONG
-    DIM baseName AS STRING
 
     typeIndex = ClassSyntax_FindUDTIndex&(typeName$)
     IF typeIndex = 0 OR LEFT$(typeName$, 1) = "_" THEN EXIT FUNCTION
-    baseName = methodName$
+    IF ClassSyntax_HasField%(typeIndex, methodName$) THEN EXIT FUNCTION
+    ClassSyntax_TypeMethod$ = RTRIM$(udtxname(typeIndex)) + "_" + methodName$
+END FUNCTION
+
+FUNCTION ClassSyntax_HasField% (typeIndex AS LONG, fieldName$)
+    'the TYPE has a field of that name (or the name is empty)
+    DIM elementIndex AS LONG
+    DIM baseName AS STRING
+
+    ClassSyntax_HasField% = -1
+    baseName = fieldName$
     baseName = UCASE$(ClassSyntax_RemoveTypeSuffix$(baseName))
     IF LEN(baseName) = 0 THEN EXIT FUNCTION
     baseName = UdtPadded$(baseName)
@@ -480,7 +492,7 @@ FUNCTION ClassSyntax_TypeMethod$ (typeName$, methodName$)
         IF udtename(elementIndex) = baseName THEN EXIT FUNCTION
         elementIndex = udtenext(elementIndex)
     LOOP
-    ClassSyntax_TypeMethod$ = RTRIM$(udtxname(typeIndex)) + "_" + methodName$
+    ClassSyntax_HasField% = 0
 END FUNCTION
 
 FUNCTION ClassSyntax_ResolveDispatchType$ (exprText$)
@@ -547,13 +559,13 @@ FUNCTION ClassSyntax_SafeIdentifier$ (text$)
 END FUNCTION
 
 FUNCTION ClassSyntax_TypeSuffix$ (name$)
-    DIM suffix$
+    DIM suffix$, i AS LONG
 
-    IF LEN(name$) = 0 THEN EXIT FUNCTION
-    suffix$ = RIGHT$(RTRIM$(name$), 1)
-    IF suffix$ = "$" OR suffix$ = "%" OR suffix$ = "&" OR suffix$ = "!" OR suffix$ = "#" THEN
-        ClassSyntax_TypeSuffix$ = suffix$
-    END IF
+    FOR i = 1 TO LEN(name$)
+        IF ClassSyntax_IsTypeSuffixChar%(MID$(name$, i, 1)) THEN EXIT FOR
+    NEXT
+    suffix$ = RTRIM$(MID$(name$, i))
+    IF symboltype(suffix$) THEN ClassSyntax_TypeSuffix$ = suffix$
 END FUNCTION
 
 FUNCTION ClassSyntax_RemoveTypeSuffix$ (name$)
@@ -562,7 +574,7 @@ FUNCTION ClassSyntax_RemoveTypeSuffix$ (name$)
     name$ = RTRIM$(name$)
     suffix$ = ClassSyntax_TypeSuffix$(name$)
     IF LEN(suffix$) THEN
-        ClassSyntax_RemoveTypeSuffix$ = LEFT$(name$, LEN(name$) - 1)
+        ClassSyntax_RemoveTypeSuffix$ = LEFT$(name$, LEN(name$) - LEN(suffix$))
     ELSE
         ClassSyntax_RemoveTypeSuffix$ = name$
     END IF
@@ -704,7 +716,7 @@ FUNCTION ClassSyntax_BuildMethodHeader$ (rawLine$)
     trimmedLine$ = LTRIM$(RTRIM$(rawLine$))
     upperLine$ = UCASE$(trimmedLine$)
 
-    IF upperLine$ = "CONSTRUCTOR" OR LEFT$(upperLine$, 12) = "CONSTRUCTOR " THEN
+    IF upperLine$ = "CONSTRUCTOR" OR LEFT$(upperLine$, 12) = "CONSTRUCTOR " OR LEFT$(upperLine$, 12) = "CONSTRUCTOR(" THEN
         signatureText$ = LTRIM$(MID$(trimmedLine$, 12))
         nameText$ = "CONSTRUCTOR"
         kindText$ = "SUB"
@@ -763,209 +775,208 @@ FUNCTION ClassSyntax_BuildMethodHeader$ (rawLine$)
     ClassSyntax_BuildMethodHeader$ = headerLine
 END FUNCTION
 
-FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
+FUNCTION ClassSyntax_IsProcedureHeader% (upper$)
+    ClassSyntax_IsProcedureHeader% = (LEFT$(upper$, 4) = "SUB " OR LEFT$(upper$, 9) = "FUNCTION ")
+END FUNCTION
+
+FUNCTION ClassSyntax_IsMethodEnd% (upper$)
+    ClassSyntax_IsMethodEnd% = (upper$ = "END METHOD" OR upper$ = "END CONSTRUCTOR" OR upper$ = "END SUB" OR upper$ = "END FUNCTION")
+END FUNCTION
+
+FUNCTION ClassSyntax_BeginClass$ (headerText$)
+    'CLASS headerText$: name [EXTENDS base] [IMPLEMENTS interfaces]; the first line of its TYPE
+    DIM className$
+    DIM remainderText$
+
+    className$ = ClassSyntax_FirstToken$(headerText$)
+    IF LEN(className$) = 0 THEN Give_Error "Expected class name after CLASS": EXIT FUNCTION
+
+    ClassSyntax_Reset
+    classSyntaxActive = -1
+    classSyntaxTypeOpen = -1
+    classSyntaxClassName$ = className$
+
+    remainderText$ = LTRIM$(MID$(headerText$, LEN(className$) + 1))
+    IF LEFT$(UCASE$(remainderText$), 8) = "EXTENDS " THEN
+        remainderText$ = LTRIM$(MID$(remainderText$, 9))
+        classSyntaxBaseName$ = ClassSyntax_FirstToken$(remainderText$)
+        remainderText$ = LTRIM$(MID$(remainderText$, LEN(classSyntaxBaseName$) + 1))
+    END IF
+    IF LEFT$(UCASE$(remainderText$), 11) = "IMPLEMENTS " THEN classSyntaxInterfaces$ = LTRIM$(MID$(remainderText$, 12))
+
+    ClassSyntax_QueueLine "TYPE " + classSyntaxClassName$
+    ClassSyntax_QueueLine "    Header AS QBNex_ObjectHeader"
+    IF LEN(classSyntaxBaseName$) THEN
+        IF ClassSyntax_FindRegistryClass&(classSyntaxBaseName$) = 0 THEN
+            Give_Error "Base class must be declared before derived class"
+            EXIT FUNCTION
+        END IF
+        ClassSyntax_QueueFieldLines ClassSyntax_FlatFieldLines$(classSyntaxBaseName$)
+    END IF
+    ClassSyntax_BeginClass$ = ClassSyntax_DequeueLine$
+END FUNCTION
+
+FUNCTION ClassSyntax_ProgramLine$ (rawLine$)
+    'a line outside CLASS
     DIM trimmedLine$
     DIM upperLine$
-    DIM headerText$
-    DIM remainderText$
-    DIM className$
-    DIM savedQueue$
-    DIM methodHeader$
     DIM dispatched$
+    DIM extended$
     DIM commentText$
     DIM settled AS LONG
 
-    classSyntaxSourceLine = rawLine$
-    IF rawLine$ = CHR$(13) THEN
-        classSyntaxSourceLine = ""
-        ClassSyntax_ProcessLine$ = rawLine$
-        EXIT FUNCTION
-    END IF
-
     'Statement extensions (ENUM, FOR EACH, TRY) lower to plain lines first (syntax_ext.bas)
-    IF classSyntaxActive = 0 THEN
-        'x.Method(...) first, so that the call it becomes gets its OPTIONAL defaults; a DIM
-        'of the line is known first ("DIM l AS List: PRINT l.Pop$")
-        ClassSyntax_RegisterDeclarationLine rawLine$
-        dispatched$ = ClassSyntax_RewriteDispatch$(rawLine$)
-        'a line no step below changes was registered and dispatched already: the second
-        'registration and dispatch of it further down are skipped
-        IF dispatched$ = rawLine$ THEN settled = -1 ELSE rawLine$ = dispatched$
-        syntaxExtLine$ = SyntaxExt_ProcessLine$(rawLine$)
-        IF syntaxExtLine$ <> rawLine$ THEN
-            settled = 0
-            'a rewritten SUB/FUNCTION header (OPTIONAL parameters) still goes through the class scope tracking
-            upperLine$ = UCASE$(ClassSyntax_SingleSpaced$(syntaxExtLine$))
-            IF LEFT$(upperLine$, 4) = "SUB " OR LEFT$(upperLine$, 9) = "FUNCTION " THEN
-                rawLine$ = syntaxExtLine$
-            ELSE
-                'method calls inside a lowered line ($"...{x.Count()}...")
-                ClassSyntax_ProcessLine$ = ClassSyntax_RewriteDispatch$(syntaxExtLine$)
-                EXIT FUNCTION
-            END IF
+    'x.Method(...) first, so that the call it becomes gets its OPTIONAL defaults; a DIM
+    'of the line is known first ("DIM l AS List: PRINT l.Pop$")
+    ClassSyntax_RegisterDeclarationLine rawLine$
+    dispatched$ = ClassSyntax_RewriteDispatch$(rawLine$)
+    'a line no step below changes was registered and dispatched already: the second
+    'registration and dispatch of it further down are skipped
+    IF dispatched$ = rawLine$ THEN settled = -1 ELSE rawLine$ = dispatched$
+    extended$ = SyntaxExt_ProcessLine$(rawLine$)
+    IF extended$ <> rawLine$ THEN
+        settled = 0
+        'a rewritten SUB/FUNCTION header (OPTIONAL parameters) still goes through the class scope tracking
+        IF ClassSyntax_IsProcedureHeader%(UCASE$(ClassSyntax_SingleSpaced$(extended$))) = 0 THEN
+            'method calls inside a lowered line ($"...{x.Count()}...")
+            ClassSyntax_ProgramLine$ = ClassSyntax_RewriteDispatch$(extended$)
+            EXIT FUNCTION
         END IF
+        rawLine$ = extended$
     END IF
 
     trimmedLine$ = ClassSyntax_SingleSpaced$(SyntaxExt_CodePart$(rawLine$, commentText$))
     upperLine$ = UCASE$(trimmedLine$)
+    ClassSyntax_ProgramLine$ = rawLine$
 
-    IF classSyntaxActive = 0 THEN
-        IF upperLine$ = "END SUB" OR upperLine$ = "END FUNCTION" THEN
+    IF upperLine$ = "END SUB" OR upperLine$ = "END FUNCTION" THEN
+        SyntaxExt_CheckClosed
+        ClassSyntax_ExitScope
+        EXIT FUNCTION
+    END IF
+    IF ClassSyntax_IsProcedureHeader%(upperLine$) THEN
+        'a prototype in DECLARE LIBRARY has no END SUB, nor has a SUB that ends on its line
+        IF topLevelRuntimeDeclareDepth = 0 THEN
             SyntaxExt_CheckClosed
-            ClassSyntax_ExitScope
-            ClassSyntax_ProcessLine$ = rawLine$
-            EXIT FUNCTION
+            ClassSyntax_RegisterProcedureHeader rawLine$
+            IF TopLevelRuntime_EndsProc%(upperLine$) THEN ClassSyntax_ExitScope
         END IF
-
-        IF LEFT$(upperLine$, 4) = "SUB " OR LEFT$(upperLine$, 9) = "FUNCTION " THEN
-            'a prototype in DECLARE LIBRARY has no END SUB, nor has a SUB that ends on its line
-            IF topLevelRuntimeDeclareDepth = 0 THEN
-                SyntaxExt_CheckClosed
-                ClassSyntax_RegisterProcedureHeader rawLine$
-                IF TopLevelRuntime_EndsProc%(upperLine$) THEN ClassSyntax_ExitScope
-            END IF
-            ClassSyntax_ProcessLine$ = rawLine$
-            EXIT FUNCTION
-        END IF
-
-        IF settled = 0 THEN ClassSyntax_RegisterDeclarationLine rawLine$
-
-        IF LEFT$(upperLine$, 6) <> "CLASS " THEN
-            IF settled THEN
-                ClassSyntax_ProcessLine$ = rawLine$
-            ELSE
-                ClassSyntax_ProcessLine$ = ClassSyntax_RewriteDispatch$(rawLine$)
-            END IF
-            EXIT FUNCTION
-        END IF
-
-        headerText$ = LTRIM$(MID$(trimmedLine$, 6))
-        className$ = ClassSyntax_FirstToken$(headerText$)
-        IF LEN(className$) = 0 THEN
-            Give_Error "Expected class name after CLASS"
-            ClassSyntax_ProcessLine$ = rawLine$
-            EXIT FUNCTION
-        END IF
-
-        ClassSyntax_Reset
-        classSyntaxActive = -1
-        classSyntaxTypeOpen = -1
-        classSyntaxClassName$ = className$
-
-        remainderText$ = LTRIM$(MID$(headerText$, LEN(className$) + 1))
-        IF LEN(remainderText$) THEN
-            IF LEFT$(UCASE$(remainderText$), 8) = "EXTENDS " THEN
-                remainderText$ = LTRIM$(MID$(remainderText$, 9))
-                classSyntaxBaseName$ = ClassSyntax_FirstToken$(remainderText$)
-                remainderText$ = LTRIM$(MID$(remainderText$, LEN(classSyntaxBaseName$) + 1))
-            END IF
-            IF LEFT$(UCASE$(remainderText$), 11) = "IMPLEMENTS " THEN
-                classSyntaxInterfaces$ = LTRIM$(MID$(remainderText$, 12))
-            END IF
-        END IF
-
-        ClassSyntax_QueueLine "TYPE " + classSyntaxClassName$
-        ClassSyntax_QueueLine "    Header AS QBNex_ObjectHeader"
-        IF LEN(classSyntaxBaseName$) THEN
-            IF ClassSyntax_FindRegistryClass&(classSyntaxBaseName$) = 0 THEN
-                Give_Error "Base class must be declared before derived class"
-                EXIT FUNCTION
-            END IF
-            ClassSyntax_QueueFieldLines ClassSyntax_FlatFieldLines$(classSyntaxBaseName$)
-        END IF
-
-        ClassSyntax_ProcessLine$ = ClassSyntax_DequeueLine$
         EXIT FUNCTION
     END IF
 
-    IF classSyntaxInMethod THEN
-        IF upperLine$ = "END METHOD" OR upperLine$ = "END CONSTRUCTOR" OR upperLine$ = "END SUB" OR upperLine$ = "END FUNCTION" THEN
-            IF classSyntaxMethodKind$ = "FUNCTION" THEN
-                ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$("END FUNCTION")
-            ELSE
-                ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$("END SUB")
-            END IF
-            classSyntaxInMethod = 0
-            classSyntaxMethodKind$ = ""
-            classSyntaxMethodAlias$ = ""
-            classSyntaxGeneratedName$ = ""
-            ClassSyntax_ProcessLine$ = ""
-            EXIT FUNCTION
-        END IF
+    IF settled = 0 THEN ClassSyntax_RegisterDeclarationLine rawLine$
+    IF LEFT$(upperLine$, 6) = "CLASS " THEN
+        ClassSyntax_ProgramLine$ = ClassSyntax_BeginClass$(LTRIM$(MID$(trimmedLine$, 6)))
+    ELSEIF settled = 0 THEN
+        ClassSyntax_ProgramLine$ = ClassSyntax_RewriteDispatch$(rawLine$)
+    END IF
+END FUNCTION
 
-        IF upperLine$ = "END CLASS" THEN
-            Give_Error "Expected END METHOD before END CLASS"
-            EXIT FUNCTION
+SUB ClassSyntax_MethodLine (rawLine$, upperLine$)
+    'a line of a method: it becomes one of a SUB or FUNCTION behind the program
+    IF ClassSyntax_IsMethodEnd%(upperLine$) THEN
+        IF classSyntaxMethodKind$ = "FUNCTION" THEN
+            ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$("END FUNCTION")
+        ELSE
+            ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$("END SUB")
         END IF
-
+        classSyntaxInMethod = 0
+        classSyntaxMethodKind$ = ""
+        classSyntaxMethodAlias$ = ""
+        classSyntaxGeneratedName$ = ""
+    ELSEIF upperLine$ = "END CLASS" THEN
+        Give_Error "Expected END METHOD before END CLASS"
+    ELSE
         'NextDeferredLine$ (prepass.bas) lowers it like any other line, when it is fed
         '($"...{ME.v}..." is taken apart here: TransformBody$ leaves string literals alone)
         IF INSTR(rawLine$, "$" + CHR$(34)) THEN rawLine$ = SyntaxExt_Interpolate$(rawLine$)
         ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$(ClassSyntax_TransformBody$(rawLine$))
-        ClassSyntax_ProcessLine$ = ""
-        EXIT FUNCTION
     END IF
+END SUB
 
-    IF upperLine$ = "END CLASS" THEN
-        IF classSyntaxTypeOpen THEN
-            ClassSyntax_QueueLine "END TYPE"
-            classSyntaxTypeOpen = 0
-        END IF
-        ClassSyntax_RegisterCurrentClass
-        IF Error_Happened THEN EXIT FUNCTION
-        ClassSyntax_EmitHelper
-        ClassSyntax_EmitInherited
-        savedQueue$ = classSyntaxQueue$
-        ClassSyntax_Reset
-        classSyntaxQueue$ = savedQueue$
-        ClassSyntax_ProcessLine$ = ClassSyntax_DequeueLine$
-        EXIT FUNCTION
+SUB ClassSyntax_FieldsDone
+    'the first method or END CLASS ends the TYPE of the class
+    IF classSyntaxTypeOpen THEN
+        ClassSyntax_QueueLine "END TYPE"
+        classSyntaxTypeOpen = 0
     END IF
+    ClassSyntax_RegisterCurrentClass
+    IF Error_Happened THEN EXIT SUB
+    ClassSyntax_EmitHelper
+END SUB
 
-    IF upperLine$ = "END METHOD" OR upperLine$ = "END CONSTRUCTOR" OR upperLine$ = "END SUB" OR upperLine$ = "END FUNCTION" THEN
-        Give_Error "END METHOD without METHOD"
-        EXIT FUNCTION
+SUB ClassSyntax_BeginMethod (trimmedLine$)
+    'METHOD, SUB, FUNCTION or CONSTRUCTOR of a class
+    DIM methodHeader$
+    DIM classId$
+
+    ClassSyntax_FieldsDone
+    IF Error_Happened THEN EXIT SUB
+    methodHeader$ = ClassSyntax_BuildMethodHeader$(trimmedLine$)
+    ClassSyntax_RegisterMethod classSyntaxClassName$, classSyntaxMethodAlias$, classSyntaxGeneratedName$
+    ClassSyntax_RegisterHeader classSyntaxClassName$, classSyntaxMethodAlias$, methodHeader$
+    'the class has this method of its own: the inherited one is not wanted
+    classSyntaxInheritPending$ = ClassSyntax_WithoutKey$(classSyntaxInheritPending$, UCASE$(RTRIM$(classSyntaxMethodAlias$)))
+    classSyntaxInMethod = -1
+    ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$(methodHeader$)
+    classId$ = "self.Header.ClassID = __QBNEX_CLASSID_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "&"
+    IF classSyntaxMethodAlias$ = "CONSTRUCTOR" THEN
+        ClassSyntax_QueueDeferredLine "    " + classId$
+        ClassSyntax_QueueDeferredLine "    self.Header.Flags = 0"
+    ELSE
+        ClassSyntax_QueueDeferredLine "    IF self.Header.ClassID = 0 THEN"
+        ClassSyntax_QueueDeferredLine "        " + classId$
+        ClassSyntax_QueueDeferredLine "        self.Header.Flags = 0"
+        ClassSyntax_QueueDeferredLine "    END IF"
     END IF
+END SUB
 
-    IF LEFT$(upperLine$, 7) = "METHOD " OR LEFT$(upperLine$, 4) = "SUB " OR LEFT$(upperLine$, 9) = "FUNCTION " OR upperLine$ = "CONSTRUCTOR" OR LEFT$(upperLine$, 12) = "CONSTRUCTOR " THEN
-        IF classSyntaxTypeOpen THEN
-            ClassSyntax_QueueLine "END TYPE"
-            classSyntaxTypeOpen = 0
-        END IF
-        ClassSyntax_RegisterCurrentClass
-        IF Error_Happened THEN EXIT FUNCTION
-        ClassSyntax_EmitHelper
-        methodHeader$ = ClassSyntax_BuildMethodHeader$(trimmedLine$)
-        ClassSyntax_RegisterMethod classSyntaxClassName$, classSyntaxMethodAlias$, classSyntaxGeneratedName$
-        ClassSyntax_RegisterHeader classSyntaxClassName$, classSyntaxMethodAlias$, methodHeader$
-        'the class has this method of its own: the inherited one is not wanted
-        classSyntaxInheritPending$ = ClassSyntax_WithoutKey$(classSyntaxInheritPending$, UCASE$(RTRIM$(classSyntaxMethodAlias$)))
-        classSyntaxInMethod = -1
-        ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$(methodHeader$)
-        IF classSyntaxMethodAlias$ = "CONSTRUCTOR" THEN
-            ClassSyntax_QueueDeferredLine "    self.Header.ClassID = __QBNEX_CLASSID_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "&"
-            ClassSyntax_QueueDeferredLine "    self.Header.Flags = 0"
-        ELSE
-            ClassSyntax_QueueDeferredLine "    IF self.Header.ClassID = 0 THEN"
-            ClassSyntax_QueueDeferredLine "        self.Header.ClassID = __QBNEX_CLASSID_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "&"
-            ClassSyntax_QueueDeferredLine "        self.Header.Flags = 0"
-            ClassSyntax_QueueDeferredLine "    END IF"
-        END IF
-        ClassSyntax_ProcessLine$ = ""
-        EXIT FUNCTION
-    END IF
+FUNCTION ClassSyntax_EndClass$
+    'END CLASS: the first of the lines that it leaves
+    DIM savedQueue$
 
-    IF classSyntaxHelperEmitted THEN
-        IF LEN(trimmedLine$) THEN
-            Give_Error "Class fields must be declared before methods"
-            EXIT FUNCTION
-        END IF
-    END IF
-
-    IF LEN(trimmedLine$) THEN ClassSyntax_AppendLine classSyntaxOwnFieldLines$, rawLine$
-
-    ClassSyntax_ProcessLine$ = rawLine$
+    ClassSyntax_FieldsDone
+    IF Error_Happened THEN EXIT FUNCTION
+    ClassSyntax_EmitInherited
+    savedQueue$ = classSyntaxQueue$
+    ClassSyntax_Reset
+    classSyntaxQueue$ = savedQueue$
+    ClassSyntax_EndClass$ = ClassSyntax_DequeueLine$
 END FUNCTION
+
+FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
+    'the source line rawLine$ with classes and the statement extensions as plain lines: the
+    'first of them; further ones are queued
+    DIM trimmedLine$
+    DIM upperLine$
+    DIM commentText$
+
+    classSyntaxSourceLine = rawLine$
+    ClassSyntax_ProcessLine$ = rawLine$
+    IF rawLine$ = CHR$(13) THEN classSyntaxSourceLine = "": EXIT FUNCTION
+    'a line of a $IF branch that is not compiled declares nothing, opens and closes nothing
+    IF ExecLevel(ExecCounter) THEN EXIT FUNCTION
+    IF classSyntaxActive = 0 THEN ClassSyntax_ProcessLine$ = ClassSyntax_ProgramLine$(rawLine$): EXIT FUNCTION
+
+    trimmedLine$ = ClassSyntax_SingleSpaced$(SyntaxExt_CodePart$(rawLine$, commentText$))
+    upperLine$ = UCASE$(trimmedLine$)
+    IF classSyntaxInMethod THEN
+        ClassSyntax_MethodLine rawLine$, upperLine$
+        ClassSyntax_ProcessLine$ = ""
+    ELSEIF LEFT$(upperLine$, 1) = "$" THEN '$IF between the members
+    ELSEIF upperLine$ = "END CLASS" THEN
+        ClassSyntax_ProcessLine$ = ClassSyntax_EndClass$
+    ELSEIF ClassSyntax_IsMethodEnd%(upperLine$) THEN
+        Give_Error "END METHOD without METHOD"
+    ELSEIF ClassSyntax_IsProcedureHeader%(upperLine$) OR LEFT$(upperLine$, 7) = "METHOD " OR upperLine$ = "CONSTRUCTOR" OR LEFT$(upperLine$, 12) = "CONSTRUCTOR " OR LEFT$(upperLine$, 12) = "CONSTRUCTOR(" THEN
+        ClassSyntax_BeginMethod trimmedLine$
+        ClassSyntax_ProcessLine$ = ""
+    ELSEIF LEN(trimmedLine$) THEN
+        IF classSyntaxHelperEmitted THEN Give_Error "Class fields must be declared before methods": EXIT FUNCTION
+        ClassSyntax_AppendLine classSyntaxOwnFieldLines$, rawLine$
+    END IF
+END FUNCTION
+
 SUB ClassSyntax_Reset
     classSyntaxQueue$ = ""
     classSyntaxActive = 0
@@ -1813,7 +1824,7 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$)
                 hasParen = 0
                 IF j <= LEN(codeText) THEN hasParen = (MID$(codeText, j, 1) = "(")
                 IF LEN(methodName) AND hasParen = 0 AND MID$(codeText, j, 1) <> "." THEN
-                    'TypeName_Method without brackets: "x.Clear", "x.Add item$" as a statement,
+                    'a method without brackets: "x.Clear", "x.Add item$" as a statement,
                     '"x.Count" in an expression; only where x has no field of that name
                     objectEnd = ClassSyntax_SkipLeftSpaces&(codeText, i - 1)
                     objectStart = ClassSyntax_FindDispatchObjectStart&(codeText, objectEnd)
@@ -1822,7 +1833,12 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$)
                         className = ClassSyntax_ResolveDispatchType$(objectExpr)
                         generatedName = ""
                         IF LEN(className) THEN
-                            IF LEN(ClassSyntax_FindGeneratedMethod$(className, methodName)) = 0 THEN generatedName = ClassSyntax_TypeMethod$(className, methodName)
+                            generatedName = ClassSyntax_FindGeneratedMethod$(className, methodName)
+                            IF LEN(generatedName) = 0 THEN
+                                generatedName = ClassSyntax_TypeMethod$(className, methodName)
+                            ELSEIF ClassSyntax_HasField%(ClassSyntax_FindUDTIndex&(className), methodName) THEN
+                                generatedName = ""
+                            END IF
                         END IF
                         IF LEN(generatedName) THEN
                             emittedObjectExpr = LTRIM$(RTRIM$(objectExpr))

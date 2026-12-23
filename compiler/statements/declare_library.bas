@@ -13,13 +13,11 @@
                 staticlinkedlibrary = 0
 
                 x = 3
-                l$ = SCase$("Declare" + sp + "Library")
 
                 IF secondelement$ = "DYNAMIC" THEN
                     e$ = getelement$(a$, 3): IF e$ <> "LIBRARY" THEN a$ = "Expected DYNAMIC LIBRARY " + CHR$(34) + "..." + CHR$(34): GOTO errmes
                     dynamiclibrary = 1
                     x = 4
-                    l$ = SCase$("Declare" + sp + "Dynamic" + sp + "Library")
                     IF n = 3 THEN a$ = "Expected DECLARE DYNAMIC LIBRARY " + CHR$(34) + "..." + CHR$(34): GOTO errmes
                     indirectlibrary = 1
                 END IF
@@ -28,23 +26,19 @@
                     e$ = getelement$(a$, 3): IF e$ <> "LIBRARY" THEN a$ = "Expected CUSTOMTYPE LIBRARY": GOTO errmes
                     customtypelibrary = 1
                     x = 4
-                    l$ = SCase$("Declare" + sp + "CustomType" + sp + "Library")
                     indirectlibrary = 1
                 END IF
 
                 IF secondelement$ = "STATIC" THEN
                     e$ = getelement$(a$, 3): IF e$ <> "LIBRARY" THEN a$ = "Expected STATIC LIBRARY": GOTO errmes
                     x = 4
-                    l$ = SCase$("Declare" + sp + "Static" + sp + "Library")
                     staticlinkedlibrary = 1
                 END IF
 
-                sfdeclare = 0: sfheader = 0
                 IrLibSpec = ""
 
                 IF n >= x THEN
 
-                    sfdeclare = 1
 
                     addlibrary:
 
@@ -395,87 +389,10 @@
 
         'check for header
         IF LEN(headername$) = 0 THEN
-            IF os$ = "WIN" THEN
-                IF _FILEEXISTS(libpath$ + x$ + ".h") THEN
-                    headername$ = libpath_inline$ + x$ + ".h"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-                IF _FILEEXISTS(libpath$ + x$ + ".hpp") THEN
-                    headername$ = libpath_inline$ + x$ + ".hpp"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-                '--------------------------(without path)------------------------------
-                IF _FILEEXISTS(x$ + ".h") THEN
-                    headername$ = x$ + ".h"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-                IF _FILEEXISTS(x$ + ".hpp") THEN
-                    headername$ = x$ + ".hpp"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-            END IF 'Windows
-
-            IF os$ = "LNX" THEN
-                IF _FILEEXISTS(libpath$ + x$ + ".h") THEN
-                    headername$ = libpath_inline$ + x$ + ".h"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-                IF _FILEEXISTS(libpath$ + x$ + ".hpp") THEN
-                    headername$ = libpath_inline$ + x$ + ".hpp"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-                IF _FILEEXISTS("/usr/include/" + libpath$ + x$ + ".h") THEN
-                    headername$ = "/usr/include/" + libpath_inline$ + x$ + ".h"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-                IF _FILEEXISTS("/usr/include/" + libpath$ + x$ + ".hpp") THEN
-                    headername$ = "/usr/include/" + libpath_inline$ + x$ + ".hpp"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-                '--------------------------(without path)------------------------------
-                IF _FILEEXISTS(x$ + ".h") THEN
-                    headername$ = x$ + ".h"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-                IF _FILEEXISTS(x$ + ".hpp") THEN
-                    headername$ = x$ + ".hpp"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-                IF _FILEEXISTS("/usr/include/" + x$ + ".h") THEN
-                    headername$ = "/usr/include/" + x$ + ".h"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-                IF _FILEEXISTS("/usr/include/" + x$ + ".hpp") THEN
-                    headername$ = "/usr/include/" + x$ + ".hpp"
-                    IF customtypelibrary = 0 THEN sfdeclare = 0
-                    sfheader = 1
-                    GOTO GotHeader
-                END IF
-            END IF 'Linux
-
-            GotHeader:
+            headername$ = HeaderFile$(libpath$, libpath_inline$, x$)
+            IF headername$ = "" AND os$ = "LNX" THEN headername$ = HeaderFile$("/usr/include/" + libpath$, "/usr/include/" + libpath_inline$, x$)
+            IF headername$ = "" THEN headername$ = HeaderFile$("", "", x$)
+            IF headername$ = "" AND os$ = "LNX" THEN headername$ = HeaderFile$("/usr/include/", "/usr/include/", x$)
         END IF
 
         'Headers are never compiled: a header whose functions are not in a library the
@@ -504,19 +421,16 @@ END IF
 
 END IF
 
-l$ = l$ + sp + CHR$(34) + autoformat_x$ + CHR$(34)
 
 IF n > x THEN
     IF dynamiclibrary THEN a$ = "Cannot specify multiple DYNAMIC LIBRARY names in a single DECLARE statement": GOTO errmes
     x = x + 1: x2$ = getelement$(a$, x): IF x2$ <> "," THEN a$ = "Expected ,": GOTO errmes
-    l$ = l$ + sp2 + ","
     x = x + 1: IF x > n THEN a$ = "Expected , ...": GOTO errmes
     GOTO addlibrary
 END IF
 
 END IF 'n>=x
 
-layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 GOTO finishednonexec
 END IF
 

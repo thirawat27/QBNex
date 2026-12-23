@@ -2,7 +2,9 @@
 ' QBNex Standard Library - http ('$IMPORT:'http')
 '===============================================================================
 ' HTTP and HTTPS client, like Python's requests. TLS is rustls with the
-' Mozilla root certificates; redirects are followed. A call returns the body;
+' Mozilla root certificates; redirects are followed, but a body, or a method that
+' changes something, is not sent on to another server (the 3xx answer is then the
+' result, its address in Http_Header("Location")). A call returns the body;
 ' Http_Status is the status (200, 404, ...) or -1 when no answer came back
 ' (bad URL, refused, DNS, TLS, timeout: see LastError). timeoutMs 0 means 30
 ' seconds for the whole request. Not available in the web build.

@@ -44,7 +44,6 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     env:
-      GH_TOKEN: ${{ github.token }}
       QBIT_NO_UPDATE_CHECK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,16 +59,29 @@ jobs:
         with:
           path: built
 
-      # qbit from the newest QBNex release, checked against the release's SHA256SUMS.txt
+      # qbit from the newest QBNex release, checked against the release's SHA256SUMS.txt,
+      # which must be signed by the QBNex release key (as qbit self update checks it)
       - name: Get qbit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QBNEX_RELEASE_KEY: "467879e8d9d55080af3c6bc0319446c6c1b23c0b6b3867ba1325fd6ca4a59a9d"
         run: |
-          gh release download --repo thirawat27/QBNex --pattern 'qbit-*-linux-x64.zip' --pattern SHA256SUMS.txt \
-            || { echo "the newest QBNex release has no qbit for linux-x64"; exit 1; }
+          set -euo pipefail
+          here=$PWD; d=$RUNNER_TEMP/qbit; mkdir -p "$d"; cd "$d"
+          tag=$(gh release view --repo thirawat27/QBNex --json tagName --jq .tagName)
+          gh release download "$tag" --repo thirawat27/QBNex --clobber --pattern 'qbit-*-linux-x64.zip' --pattern SHA256SUMS.txt --pattern SHA256SUMS.txt.sig \
+            || { echo "the QBNex release $tag has no qbit for linux-x64"; exit 1; }
+          hex_to_bin() { printf '%b' "$(printf '%s' "$1" | sed 's/../\\x&/g')"; }
+          hex_to_bin "302a300506032b6570032100$QBNEX_RELEASE_KEY" > key.der
+          hex_to_bin "$(tr -d '[:space:]' < SHA256SUMS.txt.sig)" > sig.bin
+          { printf 'QBNex release checksums v1\n%s\n' "$tag"; cat SHA256SUMS.txt; } > msg
+          openssl pkeyutl -verify -pubin -keyform DER -inkey key.der -rawin -in msg -sigfile sig.bin \
+            || { echo "SHA256SUMS.txt of $tag is not signed by the QBNex release key; nothing is used"; exit 1; }
           grep -E '  qbit-[^ ]+-linux-x64\.zip$' SHA256SUMS.txt | sha256sum -c -
-          unzip -o qbit-*-linux-x64.zip qbit && chmod +x qbit && rm qbit-*-linux-x64.zip SHA256SUMS.txt
-          ./qbit --version
+          unzip -o qbit-*-linux-x64.zip qbit -d "$here" && chmod +x "$here/qbit"
       - name: Pack one zip per system
         run: |
+          ./qbit --version
           for p in linux-x64 linux-arm64 macos-arm64 macos-x64 windows-x64; do
             mkdir -p lib/$p && cp built/lib-$p/* lib/$p/
             ./qbit pack . --platform $p
@@ -79,6 +91,8 @@ jobs:
       # half uploaded. On a re-run a zip already attached is kept: the registry may list it
       # by its SHA-256 already, and a rebuilt library is rarely the same bytes.
       - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             have=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')

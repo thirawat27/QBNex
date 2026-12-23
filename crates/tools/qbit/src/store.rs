@@ -200,7 +200,7 @@ impl Store {
 
     /// Takes the store's lock, waiting while another qbit holds it. `waiting` is called
     /// once if it has to wait.
-    pub fn lock(&self, waiting: &mut dyn FnMut(u32)) -> Result<StoreLock, String> {
+    pub fn lock(&self, waiting: &mut dyn FnMut(Option<u32>)) -> Result<StoreLock, String> {
         std::fs::create_dir_all(&self.root).map_err(|e| format!("cannot create the store {}: {e}", self.root.display()))?;
         let path = self.root.join(LOCK);
         // opened without truncating: the pid in it is the holder's until it is locked
@@ -223,7 +223,7 @@ impl Store {
                         return Err(format!("another qbit has been changing the store {} for over 10 minutes", self.root.display()));
                     }
                     if !told {
-                        waiting(lock_owner(&path).unwrap_or(0));
+                        waiting(lock_owner(&path));
                         told = true;
                     }
                     std::thread::sleep(Duration::from_millis(200));
@@ -311,8 +311,13 @@ impl Store {
         if !unchanged && content_hash(&dir)? != rec.content {
             return Err(format!("the files of {name} {v} in the store were changed since it was installed"));
         }
-        if !dir.join(INDEX).is_file() {
-            return Err(format!("{name} {v} in the store has no {INDEX}"));
+        let index = std::fs::read_to_string(dir.join(INDEX)).map_err(|_| format!("{name} {v} in the store has no {INDEX}"))?;
+        // no hash covers index.txt, and it is what the compiler reads
+        if !rec.platform.is_empty()
+            && let Ok(m) = self.manifest(name, v)
+            && index != index_text(&m, &rec.platform)?
+        {
+            return Err(format!("the {INDEX} of {name} {v} in the store was changed since it was installed"));
         }
         Ok(rec)
     }
@@ -330,10 +335,12 @@ impl Store {
     /// pre-release only when no release is installed (trying a beta does not make every
     /// program without a lock use it).
     pub fn current(&self) -> BTreeMap<String, Version> {
-        self.installed()
-            .into_iter()
-            .filter_map(|(n, vs)| vs.iter().rev().find(|v| v.pre.is_empty()).or(vs.last()).cloned().map(|v| (n, v)))
-            .collect()
+        self.installed().into_iter().filter_map(|(n, vs)| Self::current_of(&vs).cloned().map(|v| (n, v))).collect()
+    }
+
+    /// The one of the installed versions (lowest first) current.txt names.
+    pub fn current_of(versions: &[Version]) -> Option<&Version> {
+        versions.iter().rev().find(|v| v.pre.is_empty()).or(versions.last())
     }
 
     /// Rewrites current.txt from the folders that are there.
@@ -397,16 +404,27 @@ fn in_use(name: &str, v: &Version, dir: &Path, verb: &str, e: std::io::Error) ->
     }
 }
 
+/// Deflate packs source text and libraries some 2 to 20 times; a file a hundred times
+/// smaller packed is filler. Files up to 1 MiB unpacked are always fine.
+const MAX_RATIO: u64 = 100;
+const SMALL: u64 = 1 << 20;
+
+/// The most bytes a file of a package zip may unpack to when it takes `packed` there.
+pub fn unpack_limit(packed: u64) -> u64 {
+    packed.saturating_mul(MAX_RATIO).max(SMALL)
+}
+
+/// Why a file over its `unpack_limit` is refused.
+pub fn filler(name: &str) -> String {
+    format!("{name} unpacks to more than {MAX_RATIO} times its packed size")
+}
+
 /// Unpacks a package zip into `dir`, refusing anything that could write outside it:
 /// absolute paths, `..`, drive letters, `\`, links, and the same name twice. A zip that
 /// unpacks to far more than it holds (a zip bomb) is refused too.
 pub fn unzip(zip_path: &Path, dir: &Path) -> Result<(), String> {
     const MAX_FILES: usize = 100_000;
     const MAX_BYTES: u64 = 8 << 30;
-    // Deflate packs source text and libraries some 2 to 20 times; a file a hundred times
-    // smaller packed is filler. Files up to 1 MiB unpacked are always fine.
-    const MAX_RATIO: u64 = 100;
-    const SMALL: u64 = 1 << 20;
     let file = std::fs::File::open(zip_path).map_err(|e| format!("cannot open {}: {e}", zip_path.display()))?;
     let bad = |why: String| format!("{} is not a usable package zip: {why}", zip_path.display());
     let mut archive = zip::ZipArchive::new(file).map_err(|e| bad(e.to_string()))?;
@@ -442,11 +460,11 @@ pub fn unzip(zip_path: &Path, dir: &Path) -> Result<(), String> {
         }
         let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         // the bytes that come out are counted, not the size the zip claims
-        let entry_limit = f.compressed_size().saturating_mul(MAX_RATIO).max(SMALL);
+        let entry_limit = unpack_limit(f.compressed_size());
         let limit = MAX_BYTES.saturating_sub(total).min(entry_limit);
         let n = std::io::copy(&mut (&mut f).take_bytes(limit + 1), &mut out).map_err(|e| bad(format!("{name}: {e}")))?;
         if n > entry_limit {
-            return Err(bad(format!("{name} unpacks to more than {MAX_RATIO} times its packed size")));
+            return Err(bad(filler(name)));
         }
         total += n;
         if total > MAX_BYTES {
@@ -507,6 +525,26 @@ mod tests {
         // a stamp of another copy (a record copied from elsewhere): the full hash decides
         std::fs::write(&file, "' one\n").unwrap();
         assert!(store.verify("geo", &v).is_ok(), "the same bytes again pass on their hash");
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    /// index.txt is what the compiler reads, and no hash covers it: it must say what
+    /// package.toml says.
+    #[test]
+    fn a_changed_index_txt_is_caught() {
+        let store = temp_store("index");
+        let m = Manifest::parse("[package]\nname=\"geo\"\nversion=\"1.0.0\"\nabi=1\n[modules]\ngeo=\"bas/geo.bas\"\n").unwrap();
+        let stage = store.root.join("stage");
+        std::fs::create_dir_all(stage.join("bas")).unwrap();
+        std::fs::write(stage.join("bas").join("geo.bas"), "' one\n").unwrap();
+        std::fs::write(stage.join(manifest::FILE), "[package]\nname=\"geo\"\nversion=\"1.0.0\"\nabi=1\n[modules]\ngeo=\"bas/geo.bas\"\n").unwrap();
+        store.commit(&stage, &m, "linux-x64", None, "local").unwrap();
+        let v = Version::new(1, 0, 0);
+        store.verify("geo", &v).unwrap();
+        for text in ["", "module\tother\tbas/geo.bas\n"] {
+            std::fs::write(store.dir("geo", &v).join(INDEX), text).unwrap();
+            assert!(store.verify("geo", &v).unwrap_err().contains(INDEX), "{text:?}");
+        }
         let _ = std::fs::remove_dir_all(&store.root);
     }
 

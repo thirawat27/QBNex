@@ -6,7 +6,7 @@ import { test } from 'node:test';
 const require = createRequire(import.meta.url);
 const {
     completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, findOnPath, outputPath, parseDiagnostics,
-    projectFolder, qbitInstallRequest, resolveCompiler, resolveTool, serialQueue, writtenSince,
+    projectFolder, qbitInstallRequest, resolveCompiler, resolveTool, serialQueue, startProgram, stopPrograms, writtenSince,
 } = require('../out/util.js');
 
 /** An `exists` that knows only these files (Windows names ignore case). */
@@ -157,7 +157,8 @@ test('settings that choose what runs are set per machine only', () => {
     const pkg = require('../package.json');
     const props = pkg.contributes.configuration.properties;
     for (const key of ['qbnex.compilerPath', 'qbnex.compileArgs', 'qbnex.lsp.path', 'qbnex.dap.path']) {
-        assert.equal(props[key].scope, 'machine-overridable', key);
+        // (a workspace can override a 'machine-overridable' one)
+        assert.equal(props[key].scope, 'machine', key);
         assert.ok(pkg.capabilities.untrustedWorkspaces.restrictedConfigurations.includes(key), key);
     }
 });
@@ -175,4 +176,47 @@ test('projectFolder finds the nearest qbnex.toml upward', () => {
     assert.equal(projectFolder('/w/game/src', 'linux', has('/w/game/qbnex.toml', '/w/qbnex.toml')), '/w/game');
     assert.equal(projectFolder('/w/game/src', 'linux', has()), undefined);
     assert.equal(projectFolder('C:\\w\\game\\src', 'win32', has('C:\\w\\qbnex.toml')), 'C:\\w');
+});
+test('startProgram gives the output and the exit code', async () => {
+    let text = '';
+    const p = startProgram(process.execPath, ['-e', 'console.log("ก่อน"); console.error("err"); process.exitCode = 3'], '.', (d) => { text += d; });
+    assert.deepEqual(await p.done, { code: 3 });
+    assert.match(text, /ก่อน/);
+    assert.match(text, /err/);
+    p.stop(); // it ended already: nothing happens
+    const none = await startProgram('./no-such-program', [], '.', () => {}).done;
+    assert.equal(none.code, -1);
+    assert.match(none.error, /ENOENT/);
+});
+
+/** Whether a process still runs. */
+const runs = (pid) => {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+/** A program that would run for a minute; gives its process id once it runs. */
+const lasting = async () => {
+    let program;
+    const pid = await new Promise((resolve) => {
+        program = startProgram(process.execPath, ['-e', 'console.log(process.pid); setTimeout(() => {}, 60000)'], '.', (d) => resolve(Number(d)));
+    });
+    return { program, pid };
+};
+
+test('a program can be stopped, and all of them at once', { timeout: 20000 }, async () => {
+    const one = await lasting();
+    one.program.stop();
+    assert.deepEqual(await one.program.done, { code: -1, stopped: true });
+    assert.equal(runs(one.pid), false);
+    const two = await Promise.all([lasting(), lasting()]);
+    stopPrograms();
+    for (const { program, pid } of two) {
+        assert.equal((await program.done).stopped, true);
+        assert.equal(runs(pid), false);
+    }
 });

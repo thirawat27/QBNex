@@ -139,98 +139,165 @@ FUNCTION SourceLooksBinary% (text AS STRING)
     IF nuls > 0 AND nuls * 4 < LEN(text) THEN SourceLooksBinary% = -1
 END FUNCTION
 
-SUB lineinput3load (f$)
-    DIM invalidPos AS LONG
-    DIM invalidLine AS LONG
-    DIM invalidContext AS STRING
-    DIM hadBOM AS INTEGER
+FUNCTION Source_NeedsCleaning% (text AS STRING)
+    'text is not plain lines: a byte order mark, a Ctrl-Z at the end, NUL bytes, or lines
+    'ended by CR alone
+    DIM p AS LONG
 
+    IF LEN(text) = 0 THEN EXIT FUNCTION
+    Source_NeedsCleaning% = -1
+    IF RIGHT$(text, 1) = CHR$(26) OR INSTR(text, CHR$(0)) > 0 THEN EXIT FUNCTION
+    IF LEFT$(text, 3) = CHR$(239) + CHR$(187) + CHR$(191) OR LEFT$(text, 2) = CHR$(255) + CHR$(254) OR LEFT$(text, 2) = CHR$(254) + CHR$(255) THEN EXIT FUNCTION
+    p = INSTR(text, CHR$(13))
+    IF p > 0 AND MID$(text, p + 1, 1) <> CHR$(10) THEN EXIT FUNCTION
+    Source_NeedsCleaning% = 0
+END FUNCTION
+
+FUNCTION Source_Cleaned$ (text AS STRING)
+    'text without the UTF-8 byte order mark and the Ctrl-Z that DOS editors put at the end; CR
+    'alone becomes CR LF
+    DIM t AS STRING, r AS STRING, p AS LONG, e AS LONG, n AS LONG
+
+    t = text
+    n = LEN(t)
+    DO WHILE n > 0
+        IF ASC(t, n) <> 26 THEN EXIT DO
+        n = n - 1
+    LOOP
+    t = LEFT$(t, n)
+    IF LEFT$(t, 3) = CHR$(239) + CHR$(187) + CHR$(191) THEN t = MID$(t, 4)
+    p = 1
+    e = INSTR(t, CHR$(13))
+    DO WHILE e
+        IF MID$(t, e + 1, 1) <> CHR$(10) THEN r = r + MID$(t, p, e - p + 1) + CHR$(10): p = e + 1
+        e = INSTR(e + 1, t, CHR$(13))
+    LOOP
+    Source_Cleaned$ = r + MID$(t, p)
+END FUNCTION
+
+FUNCTION Source_IncludeToOpen$ (f$)
+    'the file to read for the $INCLUDE file f$: f$ itself, or a copy that is plain lines. Text
+    'that cannot be compiled ends the compiler, as in the main file.
+    DIM text AS STRING, copyName AS STRING, fh AS LONG
+
+    Source_IncludeToOpen$ = f$
+    fh = FREEFILE
+    OPEN f$ FOR BINARY AS #fh
+    text = SPACE$(LOF(fh))
+    GET #fh, , text
+    CLOSE #fh
+    IF Source_NeedsCleaning%(text) = 0 THEN EXIT FUNCTION
+    Source_Check text, f$
+    IF compfailed THEN
+        CancelCompilerProgress
+        PrintAllErrors
+        WarnIfStaleOutputBinary
+        CleanupErrorHandler
+        SYSTEM 1
+    END IF
+    'one for each level: the files that include it are open
+    copyName = QBNexRoot$ + MID$(tmpdir$, 3) + "include" + LTRIM$(STR$(inclevel + 1)) + ".bas"
+    fh = FREEFILE
+    OPEN copyName FOR OUTPUT AS #fh
+    PRINT #fh, Source_Cleaned$(text);
+    CLOSE #fh
+    Source_IncludeToOpen$ = copyName
+END FUNCTION
+
+SUB lineinput3load (f$)
     OPEN f$ FOR BINARY AS #1
     l = LOF(1)
     lineinput3buffer$ = SPACE$(l)
     GET #1, , lineinput3buffer$
-    IF LEN(lineinput3buffer$) THEN IF RIGHT$(lineinput3buffer$, 1) = CHR$(26) THEN lineinput3buffer$ = LEFT$(lineinput3buffer$, LEN(lineinput3buffer$) - 1)
     CLOSE #1
-
-    ' Check for and handle UTF-8 BOM (EF BB BF = 239 187 191)
-    IF LEN(lineinput3buffer$) >= 3 THEN
-        IF ASC(lineinput3buffer$, 1) = 239 AND ASC(lineinput3buffer$, 2) = 187 AND ASC(lineinput3buffer$, 3) = 191 THEN
-            ' Skip UTF-8 BOM
-            hadBOM = -1
-            lineinput3buffer$ = MID$(lineinput3buffer$, 4)
-        END IF
-    END IF
-
-    ' QuickBASIC 4.x "fast load" binary format (tokenized, starts FC 00): not source text
-    IF LEN(lineinput3buffer$) >= 2 THEN
-        IF ASC(lineinput3buffer$, 1) = 252 AND ASC(lineinput3buffer$, 2) = 0 THEN
-            SetCurrentFile f$
-            ReportDetailedErrorWithSeverity ERR_ENCODING_ISSUE, ERR_FATAL, "File is in QuickBASIC binary (fast load) format, not text", 1, "", "", "Open it in QuickBASIC and save it as Text (File > Save As > Text - Readable by Other Programs)."
-            compfailed = 1
-            lineinput3buffer$ = ""
-        END IF
-    END IF
-
-    ' Check for UTF-16 BOM (not supported - warn user)
-    IF LEN(lineinput3buffer$) >= 2 THEN
-        IF ASC(lineinput3buffer$, 1) = 255 AND ASC(lineinput3buffer$, 2) = 254 THEN
-            ' UTF-16 LE - reject early so we do not compile an empty/stale program
-            SetCurrentFile f$
-            ReportDetailedErrorWithSeverity ERR_ENCODING_ISSUE, ERR_FATAL, "UTF-16 LE encoding detected. Please convert file to UTF-8", 1, "", "", "Re-save this file as UTF-8 before compiling."
-            compfailed = 1
-            lineinput3buffer$ = ""
-        ELSEIF ASC(lineinput3buffer$, 1) = 254 AND ASC(lineinput3buffer$, 2) = 255 THEN
-            ' UTF-16 BE - reject early so we do not compile an empty/stale program
-            SetCurrentFile f$
-            ReportDetailedErrorWithSeverity ERR_ENCODING_ISSUE, ERR_FATAL, "UTF-16 BE encoding detected. Please convert file to UTF-8", 1, "", "", "Re-save this file as UTF-8 before compiling."
-            compfailed = 1
-            lineinput3buffer$ = ""
-        END IF
-    END IF
-
-    IF LEN(lineinput3buffer$) THEN
-        IF ValidateUTF8Buffer%(lineinput3buffer$, invalidPos, invalidLine, invalidContext, hadBOM) = 0 THEN
-            SetCurrentFile f$
-            IF SourceLooksBinary%(lineinput3buffer$) THEN
-                ReportDetailedErrorWithSeverity ERR_INVALID_UTF8, ERR_FATAL, "File contains binary data, not BASIC source text", invalidLine, "", "", "Check that this is the program's .BAS text file (not a compressed, tokenized or data file)."
-            ELSE
-                ReportDetailedErrorWithSeverity ERR_INVALID_UTF8, ERR_FATAL, "Invalid UTF-8 byte sequence detected in source file (or UTF-16 without BOM)", invalidLine, invalidContext, "", "Re-save this file as UTF-8 without mixing ANSI/UTF-16 bytes."
-            END IF
-            compfailed = 1
-            lineinput3buffer$ = ""
-        END IF
-    END IF
+    Source_Check lineinput3buffer$, f$
+    IF Source_NeedsCleaning%(lineinput3buffer$) THEN lineinput3buffer$ = Source_Cleaned$(lineinput3buffer$)
 
     DefFn_RewriteBuffer 'single-line DEF FN -> FUNCTION (deffn.bas)
     lineinput3index = 1
 END SUB
 
+SUB Source_Check (text AS STRING, f$)
+    'text (of the file f$) in a format or encoding that is not source text: the error is
+    'reported and text becomes empty
+    DIM invalidPos AS LONG
+    DIM invalidLine AS LONG
+    DIM invalidContext AS STRING
+    DIM hadBOM AS INTEGER
+
+    ' UTF-8 BOM (EF BB BF = 239 187 191)
+    IF LEN(text) >= 3 THEN
+        IF ASC(text, 1) = 239 AND ASC(text, 2) = 187 AND ASC(text, 3) = 191 THEN
+            hadBOM = -1
+        END IF
+    END IF
+
+    ' QuickBASIC 4.x "fast load" binary format (tokenized, starts FC 00): not source text
+    IF LEN(text) >= 2 THEN
+        IF ASC(text, 1) = 252 AND ASC(text, 2) = 0 THEN
+            SetCurrentFile f$
+            ReportDetailedErrorWithSeverity ERR_ENCODING_ISSUE, ERR_FATAL, "File is in QuickBASIC binary (fast load) format, not text", 1, "", "", "Open it in QuickBASIC and save it as Text (File > Save As > Text - Readable by Other Programs)."
+            compfailed = 1
+            text = ""
+        END IF
+    END IF
+
+    ' Check for UTF-16 BOM (not supported - warn user)
+    IF LEN(text) >= 2 THEN
+        IF ASC(text, 1) = 255 AND ASC(text, 2) = 254 THEN
+            ' UTF-16 LE - reject early so we do not compile an empty/stale program
+            SetCurrentFile f$
+            ReportDetailedErrorWithSeverity ERR_ENCODING_ISSUE, ERR_FATAL, "UTF-16 LE encoding detected. Please convert file to UTF-8", 1, "", "", "Re-save this file as UTF-8 before compiling."
+            compfailed = 1
+            text = ""
+        ELSEIF ASC(text, 1) = 254 AND ASC(text, 2) = 255 THEN
+            ' UTF-16 BE - reject early so we do not compile an empty/stale program
+            SetCurrentFile f$
+            ReportDetailedErrorWithSeverity ERR_ENCODING_ISSUE, ERR_FATAL, "UTF-16 BE encoding detected. Please convert file to UTF-8", 1, "", "", "Re-save this file as UTF-8 before compiling."
+            compfailed = 1
+            text = ""
+        END IF
+    END IF
+
+    IF LEN(text) THEN
+        IF ValidateUTF8Buffer%(text, invalidPos, invalidLine, invalidContext, hadBOM) = 0 THEN
+            SetCurrentFile f$
+            IF SourceLooksBinary%(text) THEN
+                ReportDetailedErrorWithSeverity ERR_INVALID_UTF8, ERR_FATAL, "File contains binary data, not BASIC source text", invalidLine, "", "", "Check that this is the program's .BAS text file (not a compressed, tokenized or data file)."
+            ELSE
+                ReportDetailedErrorWithSeverity ERR_INVALID_UTF8, ERR_FATAL, "Invalid UTF-8 byte sequence detected in source file (or UTF-16 without BOM)", invalidLine, invalidContext, "", "Re-save this file as UTF-8 without mixing ANSI/UTF-16 bytes."
+            END IF
+            compfailed = 1
+            text = ""
+        END IF
+    END IF
+END SUB
+
+FUNCTION Source_LineEnd& (text AS STRING, from AS LONG)
+    'position of the CR or LF that ends the line at from, LEN(text) + 1 when it is the last one
+    DIM c10 AS LONG, c13 AS LONG
+
+    c10 = INSTR(from, text, CHR$(10))
+    IF c10 = 0 THEN c10 = LEN(text) + 1
+    'only in this line: a file without any CR is not searched to its end for each line
+    c13 = INSTR(MID$(text, from, c10 - from), CHR$(13))
+    IF c13 THEN Source_LineEnd& = from + c13 - 1 ELSE Source_LineEnd& = c10
+END FUNCTION
+
+FUNCTION Source_NextLine& (text AS STRING, lineEnd AS LONG)
+    'where the line after the CR, LF or pair of them at lineEnd begins
+    DIM pair AS STRING
+
+    pair = MID$(text, lineEnd, 2)
+    IF pair = CHR$(13) + CHR$(10) OR pair = CHR$(10) + CHR$(13) THEN Source_NextLine& = lineEnd + 2 ELSE Source_NextLine& = lineEnd + 1
+END FUNCTION
+
 FUNCTION lineinput3$
     'returns CHR$(13) if no more lines are available
-    l = LEN(lineinput3buffer$)
-    IF lineinput3index > l THEN lineinput3$ = CHR$(13): EXIT FUNCTION
-    c13 = INSTR(lineinput3index, lineinput3buffer$, CHR$(13))
-    c10 = INSTR(lineinput3index, lineinput3buffer$, CHR$(10))
-    IF c10 = 0 AND c13 = 0 THEN
-        lineinput3$ = MID$(lineinput3buffer$, lineinput3index, l - lineinput3index + 1)
-        lineinput3index = l + 1
-        EXIT FUNCTION
-    END IF
-    IF c10 = 0 THEN c10 = 2147483647
-    IF c13 = 0 THEN c13 = 2147483647
-    IF c10 < c13 THEN
-        '10 before 13
-        lineinput3$ = MID$(lineinput3buffer$, lineinput3index, c10 - lineinput3index)
-        lineinput3index = c10 + 1
-        IF lineinput3index <= l THEN
-            IF ASC(MID$(lineinput3buffer$, lineinput3index, 1)) = 13 THEN lineinput3index = lineinput3index + 1
-        END IF
-    ELSE
-        '13 before 10
-        lineinput3$ = MID$(lineinput3buffer$, lineinput3index, c13 - lineinput3index)
-        lineinput3index = c13 + 1
-        IF lineinput3index <= l THEN
-            IF ASC(MID$(lineinput3buffer$, lineinput3index, 1)) = 10 THEN lineinput3index = lineinput3index + 1
-        END IF
-    END IF
+    DIM e AS LONG
+
+    IF lineinput3index > LEN(lineinput3buffer$) THEN lineinput3$ = CHR$(13): EXIT FUNCTION
+    e = Source_LineEnd&(lineinput3buffer$, lineinput3index)
+    lineinput3$ = MID$(lineinput3buffer$, lineinput3index, e - lineinput3index)
+    lineinput3index = Source_NextLine&(lineinput3buffer$, e)
 END FUNCTION

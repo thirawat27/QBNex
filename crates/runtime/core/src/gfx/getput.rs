@@ -302,6 +302,11 @@ pub unsafe fn graphics_put(
     if bytes + 4 > i64::from(len) {
         return ERR;
     }
+    // Nothing to draw; far to the left of or above the page, x2 or y2 of such a
+    // picture is below the 32-bit range and wrapped to its end.
+    if w == 0 || h == 0 {
+        return 0;
+    }
     let pixelmask = im.mask;
     mask &= match bits {
         1 => 1,
@@ -495,6 +500,31 @@ mod tests {
             assert_eq!(r, code::ILLEGAL_FUNCTION_CALL, "mode {mode}");
             let r = unsafe { graphics_put(&mut a.img, 2e9, 0.0, hdr.as_ptr(), 64, 0, 0, 0) };
             assert_eq!(r, code::ILLEGAL_FUNCTION_CALL, "mode {mode}");
+        }
+    }
+
+    /// A picture without columns or rows (the array of a GET never made) draws
+    /// nothing, however far away it is put: its last column or row lies before the
+    /// first one and wrapped around at the end of the 32-bit range.
+    #[test]
+    fn empty_pictures_put_far_away_draw_nothing() {
+        for mode in [2u16, 1, 12, 13, 32] {
+            let mut a = TestImage::new(20, 10, mode);
+            let unit = match mode {
+                1 => 2,
+                13 => 8,
+                _ => 1,
+            };
+            for (w, h) in [(0u16, 0u16), (0, 1), (unit, 0)] {
+                let mut data = [0xFFu8; 64];
+                data[..2].copy_from_slice(&w.to_le_bytes());
+                data[2..4].copy_from_slice(&h.to_le_bytes());
+                for (x, y) in [(1e10f32, 1e10f32), (-1e10, -1e10), (0.0, 1e10), (1e10, 0.0), (0.0, 0.0)] {
+                    let r = unsafe { graphics_put(&mut a.img, x, y, data.as_ptr(), 64, 1, 0, 2) };
+                    assert_eq!(r, 0, "mode {mode} {w}x{h} at {x},{y}");
+                }
+            }
+            assert_eq!(a.count_nonzero(), 0, "mode {mode}");
         }
     }
 

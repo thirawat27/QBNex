@@ -25,11 +25,21 @@ for f in $(cd "$STDLIB" && find . -name '*.bas' | sort); do
     fail=1
     continue
   fi
-  if ! "$TMPDIR_SMOKE/m$count" < /dev/null 2>&1 | grep -qx 'ok'; then
+  code=0
+  "$TMPDIR_SMOKE/m$count" < /dev/null > "$TMPDIR_SMOKE/m$count.out" 2>&1 || code=$?
+  if ! grep -qx 'ok' "$TMPDIR_SMOKE/m$count.out"; then
     echo "[FAIL] program importing $key did not print ok"
+    fail=1
+  elif [ "$code" -ne 0 ]; then
+    echo "[FAIL] program importing $key ended with exit code $code"
     fail=1
   fi
 done
+
+if [ "$count" = 0 ]; then
+  echo "[FAIL] no module found in $STDLIB"
+  exit 1
+fi
 
 if [ "$fail" = 0 ]; then
   echo "[PASS] $count stdlib modules import on their own"

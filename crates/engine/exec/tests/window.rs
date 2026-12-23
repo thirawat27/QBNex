@@ -2,7 +2,7 @@
 //! graphics go to the screen, keys come from the window, closing it ends the
 //! program. Every run here is headless (`QBNEX_HEADLESS=1`) and driven by an
 //! input script (`QBNEX_INPUT_SCRIPT`), as the conformance and corpus runners
-//! do; no window ever opens.
+//! do, or keeps its window hidden (`$SCREENHIDE`); none ever shows.
 //!
 //! `fixtures/window/*.qir` are `qb --ir` output of the `.bas` next to them.
 
@@ -75,6 +75,15 @@ fn run_err(dir: &Path, qir: &str, script: &str) -> (Option<i32>, String, String)
 const HELLO: &str = "QIR 1\nfunc main\nconst.str %0 x68656C6C6F\nconst.i32 %1 0\nrt PRINTS %1 %0\nrt PRINTNL %1\nend\nendfunc\n";
 const BLANK: &str = "QIR 1\nfunc main\nend\nendfunc\n";
 
+/// `prog` with a `SLEEP 1`, which shows the screen, and then the file `ready.txt` before
+/// its `end`: a script waits for the file, as the program starts late on a busy machine.
+fn ready(prog: &str) -> String {
+    let steps = "const.i32 %10 1\nrt SLEEP %10\n\
+                 const.str %11 x72656164792E747874\nconst.i32 %12 2\nconst.i32 %13 1\nconst.i32 %14 0\n\
+                 rt OPEN %11 %12 %13 %14\nrt CLOSE %13\nend\n";
+    prog.replace("\nend\n", &format!("\n{steps}"))
+}
+
 fn frame_line(out: &str) -> &str {
     out.lines().find(|l| l.starts_with("[frame ")).unwrap_or_else(|| panic!("no snapshot in {out:?}"))
 }
@@ -82,14 +91,15 @@ fn frame_line(out: &str) -> &str {
 #[test]
 fn print_draws_on_the_window_and_end_waits_for_close() {
     let dir = tmpdir("print");
-    let script = "wait 500\nsnapshot\nclose\n";
-    let (code, out) = run(&dir, HELLO, script);
+    let script = "waitfile ready.txt\nsnapshot\nclose\n";
+    let (code, out) = run(&dir, &ready(HELLO), script);
     assert_eq!(code, Some(0), "{out}");
     // nothing on stdout but the snapshot: the text is on the 640x400 SCREEN 0 window
     assert!(!out.contains("hello"), "{out}");
     let hello = frame_line(&out).to_string();
     assert!(hello.starts_with("[frame 640x400 "), "{hello}");
-    let (_, blank) = run(&dir, BLANK, script);
+    std::fs::remove_file(dir.join("ready.txt")).unwrap();
+    let (_, blank) = run(&dir, &ready(BLANK), script);
     assert_ne!(frame_line(&blank), hello, "PRINT changed nothing on the screen");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -128,7 +138,7 @@ fn sleep_without_a_key_waits_until_close() {
 #[test]
 fn graphics_screen_and_inkey() {
     let dir = tmpdir("gfx");
-    let (code, out) = run(&dir, &fixture("wgfx.qir"), "wait 500\nsnapshot\nkey a\nwait 2000\nclose\n");
+    let (code, out) = run(&dir, &fixture("wgfx.qir"), "waitfile ready.txt\nsnapshot\nkey a\nwait 2000\nclose\n");
     assert_eq!(code, Some(0), "{out}");
     assert!(frame_line(&out).starts_with("[frame 320x200 "), "{out}");
     assert_eq!(std::fs::read_to_string(dir.join("key.txt")).unwrap().trim(), "97");
@@ -141,7 +151,7 @@ fn graphics_screen_and_inkey() {
 #[test]
 fn sub_gl_draws_clear_colour_and_triangle() {
     let dir = tmpdir("gl");
-    let script = "wait 1000\nsnapshot\npixel 2 2\npixel 317 197\npixel 160 110\nclose\n";
+    let script = "waitfile ready.txt\nsnapshot\npixel 2 2\npixel 317 197\npixel 160 110\nclose\n";
     let (code, out, err) = run_err(&dir, &fixture("wgl.qir"), script);
     let _ = std::fs::remove_dir_all(&dir);
     if err.contains("SUB _GL is not run") {
@@ -153,6 +163,34 @@ fn sub_gl_draws_clear_colour_and_triangle() {
     assert!(out.contains("[pixel 2,2=FF0000FF]"), "clear colour in a corner: {out}{err}");
     assert!(out.contains("[pixel 317,197=FF0000FF]"), "clear colour in a corner: {out}{err}");
     assert!(out.contains("[pixel 160,110=FFFF0000]"), "red triangle in the middle: {out}{err}");
+}
+
+/// The first frames of a program can come before its window is made. `SUB _GL` then
+/// asked for a context without a window, got none and was never run. (Without a display
+/// the runs are headless and pass.)
+#[test]
+fn sub_gl_waits_for_the_window() {
+    let dir = tmpdir("glwait");
+    let qir = fixture("wgl.qir").replacen("QIR 1\n", "QIR 1\nmeta screenhide\n", 1);
+    std::fs::write(dir.join("prog.qir"), qir).unwrap();
+    for _ in 0..5 {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_qb-exec"))
+            .arg(dir.join("prog.qir"))
+            .current_dir(&dir)
+            .env("QBNEX_NO_ERROR_DIALOG", "1")
+            .env_remove("QBNEX_HEADLESS")
+            .env_remove("QBNEX_INPUT_SCRIPT")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        let _ = child.kill();
+        let err = String::from_utf8_lossy(&child.wait_with_output().unwrap().stderr).into_owned();
+        assert!(!err.contains("EventLoop"), "{err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

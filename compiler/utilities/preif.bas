@@ -1,5 +1,67 @@
 ' The conditions of $IF (part of qbnex.bas)
 
+FUNCTION PreIf_SkipsLine% (lineText$)
+    'For what reads the source before the first pass does (DEF FN, $IMPORT, TRY): -1 when
+    'there is nothing to find in lineText$, as $IF leaves it out or it is a $IF or $LET line
+    'itself, which is noted. PreIf_ResetScan before and after.
+    DIM t AS STRING
+
+    IF INSTR(lineText$, "$") THEN
+        t = UCASE$(Directive_Text$(lineText$))
+        IF LEFT$(t, 1) = "$" THEN
+            PreIf_SkipsLine% = -1
+            'a mistake in the line is reported by the first pass
+            IF HandlePrepassConditionalDirective%(t) THEN ModuleError$ = "": EXIT FUNCTION
+            IF LEFT$(t, 5) = "$LET " AND ExecLevel(ExecCounter) = 0 THEN
+                IF HandlePrepassMetaDirective%(t, "") THEN ModuleError$ = "": EXIT FUNCTION
+            END IF
+        END IF
+    END IF
+    PreIf_SkipsLine% = ExecLevel(ExecCounter)
+END FUNCTION
+
+SUB PreIf_ResetScan
+    ExecCounter = 0
+    UserDefineCount = 7
+END SUB
+
+FUNCTION PreIf_Compare% (a$, b$, asVersion AS LONG)
+    '-1, 0 or 1 when a$ is less than, equal to or greater than b$: by value when both are
+    'numbers, part by part when they are versions (2.10 is after 2.9), else as text
+    DIM x AS STRING, y AS STRING, p AS LONG, q AS LONG, dx AS LONG, dy AS LONG
+
+    x = LTRIM$(RTRIM$(a$)): y = LTRIM$(RTRIM$(b$))
+    IF PreIf_IsNumber%(x, asVersion) = 0 OR PreIf_IsNumber%(y, asVersion) = 0 THEN
+        IF x < y THEN PreIf_Compare% = -1
+        IF x > y THEN PreIf_Compare% = 1
+        EXIT FUNCTION
+    END IF
+    IF asVersion = 0 THEN PreIf_Compare% = SGN(VAL(x) - VAL(y)): EXIT FUNCTION
+    DO WHILE LEN(x) > 0 OR LEN(y) > 0
+        p = INSTR(x + ".", "."): q = INSTR(y + ".", ".")
+        dx = VAL(LEFT$(x, p - 1)): dy = VAL(LEFT$(y, q - 1))
+        IF dx <> dy THEN PreIf_Compare% = SGN(dx - dy): EXIT FUNCTION
+        x = MID$(x, p + 1): y = MID$(y, q + 1)
+    LOOP
+END FUNCTION
+
+FUNCTION PreIf_IsNumber% (text$, asVersion AS LONG)
+    'digits with a sign and a point, or with any number of points in a version
+    DIM i AS LONG, c AS STRING, points AS LONG, digits AS LONG
+
+    FOR i = 1 TO LEN(text$)
+        c = MID$(text$, i, 1)
+        IF c = "." THEN
+            points = points + 1
+        ELSEIF c >= "0" AND c <= "9" THEN
+            digits = digits + 1
+        ELSEIF c <> "-" OR i > 1 OR asVersion <> 0 THEN
+            EXIT FUNCTION
+        END IF
+    NEXT
+    IF digits > 0 AND (points < 2 OR asVersion <> 0) THEN PreIf_IsNumber% = -1
+END FUNCTION
+
 FUNCTION EvalPreIF (text$, err$)
     temp$ = text$ 'so we don't corrupt the string sent to us for evaluation
     err$ = "" 'null the err message to begin with
@@ -19,14 +81,14 @@ FUNCTION EvalPreIF (text$, err$)
             IF temp <> 0 AND temp < first THEN first = temp: firstsymbol$ = PC_Op(i)
         NEXT
         IF firstsymbol$ <> "" THEN 'we've got = < >; let's see if we have a combination of them
-        secondsymbol = 0: second = 0
+        second = 0
         FOR i = first + 1 TO LEN(temp$)
             a$ = MID$(temp$, i, 1)
             SELECT CASE a$
             CASE " " 'ignore spaces
             CASE "=", "<", ">"
                 IF a$ = firstsymbol$ THEN err$ = "Duplicate operator (" + a$ + ")": EXIT FUNCTION
-                second = i: secondsymbol$ = a$
+                second = i
             CASE ELSE 'we found a symbol we don't recognize
                 EXIT FOR
             END SELECT
@@ -45,7 +107,6 @@ FUNCTION EvalPreIF (text$, err$)
     leftside$ = RTRIM$(LEFT$(temp$, i))
     l$ = LTRIM$(RTRIM$(MID$(temp$, i + 1, LEN(l$) - i)))
     IF validname(l$) = 0 THEN err$ = "Invalid flag name": EXIT FUNCTION
-    rightstop = LEN(r$)
     FOR i = 1 TO LEN(r$)
         IF ASC(r$, i) = 32 THEN EXIT FOR
     NEXT
@@ -57,7 +118,7 @@ FUNCTION EvalPreIF (text$, err$)
     result$ = " 0 "
     IF symbol$ = "<>" THEN 'check to see if we're NOT equal in any case with <>
     FOR i = 0 TO UserDefineCount
-        IF UserDefineName$(i) = l$ AND UserDefineValue$(i) <> r$ THEN result$ = " -1 ": GOTO finishedcheck
+        IF UserDefineName$(i) = l$ THEN IF PreIf_Compare%(UserDefineValue$(i), r$, i = 7) <> 0 THEN result$ = " -1 ": GOTO finishedcheck
     NEXT
 END IF
 IF INSTR(symbol$, "=") THEN 'check to see if we're equal in any case with =
@@ -65,7 +126,7 @@ UserFound = 0
 FOR i = 0 TO UserDefineCount
     IF UserDefineName$(i) = l$ THEN
         UserFound = -1
-        IF UserDefineValue$(i) = r$ THEN result$ = " -1 ": GOTO finishedcheck
+        IF PreIf_Compare%(UserDefineValue$(i), r$, i = 7) = 0 THEN result$ = " -1 ": GOTO finishedcheck
     END IF
 NEXT
 IF UserFound = 0 AND LTRIM$(RTRIM$(r$)) = "UNDEFINED" THEN result$ = " -1 ": GOTO finishedcheck
@@ -74,20 +135,12 @@ END IF
 
 IF INSTR(symbol$, ">") THEN 'check to see if we're greater than in any case with >
 FOR i = 0 TO UserDefineCount
-    IF VerifyNumber(r$) AND VerifyNumber(UserDefineValue$(i)) THEN 'we're comparing numeric values
-    IF UserDefineName$(i) = l$ AND VAL(UserDefineValue$(i)) > VAL(r$) THEN result$ = " -1 ": GOTO finishedcheck
-ELSE
-    IF UserDefineName$(i) = l$ AND UserDefineValue$(i) > r$ THEN result$ = " -1 ": GOTO finishedcheck
-END IF
+    IF UserDefineName$(i) = l$ THEN IF PreIf_Compare%(UserDefineValue$(i), r$, i = 7) > 0 THEN result$ = " -1 ": GOTO finishedcheck
 NEXT
 END IF
 IF INSTR(symbol$, "<") THEN 'check to see if we're less than in any case with <
 FOR i = 0 TO UserDefineCount
-    IF VerifyNumber(r$) AND VerifyNumber(UserDefineValue$(i)) THEN 'we're comparing numeric values
-    IF UserDefineName$(i) = l$ AND VAL(UserDefineValue$(i)) < VAL(r$) THEN result$ = " -1 ": GOTO finishedcheck
-ELSE
-    IF UserDefineName$(i) = l$ AND UserDefineValue$(i) < r$ THEN result$ = " -1 ": GOTO finishedcheck
-END IF
+    IF UserDefineName$(i) = l$ THEN IF PreIf_Compare%(UserDefineValue$(i), r$, i = 7) < 0 THEN result$ = " -1 ": GOTO finishedcheck
 NEXT
 END IF
 

@@ -1520,6 +1520,7 @@ let mut written_here = HashSet::new();
                 Op::Inv(r) => Some(r),
                 _ => None,
             },
+            Op::Bin(BinOp::Xor, ..) => Self::sign_of(b, n),
             _ => None,
         })
     }

@@ -1,12 +1,10 @@
 FUNCTION allocarray (elements$)
     dimsharedlast = dimshared: dimshared = 0
 
-    IF autoarray = 1 THEN autoarray = 0 'clear the global flag
 
     e$ = elements$
 
     IF ASC(e$) = 63 THEN '?
-    l$ = "(" + sp2 + ")"
     undefined = -1
     nume = 1
     IF LEN(e$) = 1 THEN GOTO undefinedarray
@@ -42,7 +40,6 @@ END IF
 IF id.staticarray THEN descstatic = 1
 END IF
 
-l$ = "(" + sp2
 
 constdimensions = 1
 e3$ = "": e3base$ = ""
@@ -56,13 +53,11 @@ FOR i = 1 TO n
         'PRINT e3base$ + "[TO]" + e3$
         'set the base
 
-        basegiven = 1
-        IF e3base$ = "" THEN e3base$ = str2$(optionbase + 0): basegiven = 0
+        IF e3base$ = "" THEN e3base$ = str2$(optionbase + 0)
         constequation = 1
 
         e3base$ = fixoperationorder$(e3base$)
         IF Error_Happened THEN EXIT FUNCTION
-        IF basegiven THEN l$ = l$ + tlayout$ + sp + SCase$("To") + sp
         e3base$ = evaluatetotyp$(e3base$, 64&)
         IF Error_Happened THEN EXIT FUNCTION
 
@@ -72,8 +67,6 @@ FOR i = 1 TO n
 
         e3$ = fixoperationorder$(e3$)
         IF Error_Happened THEN EXIT FUNCTION
-        l$ = l$ + tlayout$ + sp2
-        IF i = n THEN l$ = l$ + ")" ELSE l$ = l$ + "," + sp
         e3$ = evaluatetotyp$(e3$, 64&)
         IF Error_Happened THEN EXIT FUNCTION
 
@@ -116,7 +109,6 @@ END IF
 
 dimshared = dimsharedlast
 
-tlayout$ = l$
 END FUNCTION
 
 SUB assign (a$, n)
@@ -131,7 +123,6 @@ SUB assign (a$, n)
         a2$ = fixoperationorder(getelements$(a$, 1, i - 1))
         IF Error_Happened THEN EXIT SUB
         irlhs$ = a2$
-        l$ = tlayout$ + sp + "=" + sp
 
         'note: evaluating a2$ will fail if it is setting a function's return value without this check (as the function, not the return-variable) will be found by evaluate)
         IF i = 2 THEN 'lhs has only 1 element
@@ -157,7 +148,6 @@ IF (typ AND ISREFERENCE) = 0 THEN Give_Error "Expected variable =": EXIT SUB
 setrefer a2$, typ, getelements$(a$, i + 1, n), 0
 IF Error_Happened THEN EXIT SUB
 IrAssign irlhs$, getelements$(a$, i + 1, n)
-tlayout$ = l$ + tlayout$
 
 EXIT SUB
 
@@ -189,203 +179,120 @@ FUNCTION dim2 (varname$, typ2$, method, elements$)
     '               Checks arrayelementslist() and;
     '               if unknown(=0), creates an ID only
     '               if known, registers a DYNAMIC array so it can be used later
-
     typ$ = typ2$
     dim2 = 1 'success
 
-
     cvarname$ = varname$
-    l$ = cvarname$
     varname$ = UCASE$(varname$)
-
-    IF dimsfarray = 1 THEN f = 0 ELSE f = 1
-
-    scope2$ = module$ + "_" + subfunc$ + "_"
-    'Note: when REDIMing a SHARED array in dynamic memory scope2$ must be modified
 
     IF LEN(typ$) = 0 THEN Give_Error "DIM2: No type specified!": EXIT FUNCTION
 
-    'UDT
     'is it a udt?
     FOR i = UdtByName&(typ$) TO lasttype
         IF i = 0 THEN EXIT FOR
         IF typ$ = RTRIM$(udtxname(i)) OR (typ$ = "MEM" AND RTRIM$(udtxname(i)) = "_MEM" AND qbnexprefix_set = 1) THEN
-            dim2typepassback$ = RTRIM$(udtxcname(i))
-            IF typ$ = "MEM" AND RTRIM$(udtxname(i)) = "_MEM" THEN
-                dim2typepassback$ = MID$(RTRIM$(udtxcname(i)), 2)
-            END IF
-
-            n$ = "UDT_" + varname$
-
-            'array of UDTs
-            IF elements$ <> "" THEN
-                arraydesc = 0
-                IF f = 1 THEN
-                    try = findid(varname$)
-                    IF Error_Happened THEN EXIT FUNCTION
-                    DO WHILE try
-                        IF (id.arraytype) THEN
-                            l$ = RTRIM$(id.cn)
-                            arraydesc = currentid: scope2$ = scope$
-                            EXIT DO
-                        END IF
-                        IF try = 2 THEN findanotherid = 1: try = findid(varname$) ELSE try = 0
-                        IF Error_Happened THEN EXIT FUNCTION
-                    LOOP
-                END IF
-                n$ = scope2$ + "ARRAY_" + n$
-
-                IF f = 1 THEN
-
-                    IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-                    E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-                END IF
-                nume = allocarray(elements$)
-                IF Error_Happened THEN EXIT FUNCTION
-                l$ = l$ + sp + tlayout$
-                IF arraydesc THEN GOTO dim2exitfunc
-                clearid
-
-            ELSE
-                clearid
-                IF elements$ = "?" THEN
-                    nume = -1
-                    id.linkid = glinkid
-                    id.linkarg = glinkarg
-                ELSE
-                    nume = VAL(elements$)
-                END IF
-            END IF
-
-            id.arraytype = UDTTYPE + i
-            IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-            id.n = cvarname$
-
-            IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-            id.arrayelements = nume
-            id.callname = n$
-            regid
-            vWatchVariable n$, 0
-            IF Error_Happened THEN EXIT FUNCTION
-            GOTO dim2exitfunc
+            DimRegister cvarname$, varname$, method, elements$, UDTTYPE + i, "UDT_", "", 0
+            EXIT FUNCTION
         END IF
+    NEXT
+    'it isn't a udt
 
-        'not an array of UDTs
-        n$ = scope2$ + n$
-        clearid
-        id.n = cvarname$
-        id.t = UDTTYPE + i
-        IF cmemlist(idn + 1) THEN
-            id.t = id.t + ISINCONVENTIONALMEMORY
-        END IF
-        id.callname = n$
-        regid
-        vWatchVariable n$, 0
-        IF Error_Happened THEN EXIT FUNCTION
-        GOTO dim2exitfunc
+    typ$ = symbol2fulltypename$(typ$)
+    IF Error_Happened THEN EXIT FUNCTION
+
+    t = DimTypeInfo(typ$, namestart$, symbol$, bytes)
+    IF Error_Happened THEN EXIT FUNCTION
+    IF LEN(elements$) <> 0 AND (t AND ISOFFSETINBITS) <> 0 AND (t AND 511) > 63 THEN Give_Error "Cannot create a bit array of size > 63 bits": EXIT FUNCTION
+    DimRegister cvarname$, varname$, method, elements$, t, namestart$, symbol$, bytes
+END FUNCTION
+
+'The type flags of typ$, a full type name that is not a TYPE. namestart$ is what the names of its
+'variables start with, symbol$ its type symbol, bytes the length of a STRING * n.
+FUNCTION DimTypeInfo& (typ$, namestart$, symbol$, bytes)
+    bytes = 0
+
+    'check if _UNSIGNED was specified
+    unsgn = 0
+    IF LEFT$(typ$, 10) = "_UNSIGNED " OR (LEFT$(typ$, 9) = "UNSIGNED " AND qbnexprefix_set = 1) THEN
+        unsgn = 1
+        typ$ = MID$(typ$, INSTR(typ$, CHR$(32)) + 1)
+        IF LEN(typ$) = 0 THEN Give_Error "Expected more type information after " + qbnexprefix$ + "UNSIGNED!": EXIT FUNCTION
     END IF
-NEXT i
-'it isn't a udt
 
-typ$ = symbol2fulltypename$(typ$)
-IF Error_Happened THEN EXIT FUNCTION
-
-'check if _UNSIGNED was specified
-unsgn = 0
-IF LEFT$(typ$, 10) = "_UNSIGNED " OR (LEFT$(typ$, 9) = "UNSIGNED " AND qbnexprefix_set = 1) THEN
-    unsgn = 1
-    typ$ = MID$(typ$, INSTR(typ$, CHR$(32)) + 1)
-    IF LEN(typ$) = 0 THEN Give_Error "Expected more type information after " + qbnexprefix$ + "UNSIGNED!": EXIT FUNCTION
-END IF
-
-n$ = "" 'n$ is assumed to be "" after branching into the code for each type
-
-IF LEFT$(typ$, 6) = "STRING" THEN
-
-    IF LEN(typ$) > 6 THEN
-        IF LEFT$(typ$, 9) <> "STRING * " THEN Give_Error "Expected STRING * number/constant": EXIT FUNCTION
-
-        c$ = RIGHT$(typ$, LEN(typ$) - 9)
-
-        'constant check 2011
-        hashfound = 0
-        hashname$ = c$
-        hashchkflags = HASHFLAG_CONSTANT
-        hashres = HashFindRev(hashname$, hashchkflags, hashresflags, hashresref)
-        DO WHILE hashres
-            IF constsubfunc(hashresref) = subfuncn OR constsubfunc(hashresref) = 0 THEN
-                IF constdefined(hashresref) THEN
-                    hashfound = 1
-                    EXIT DO
-                END IF
-            END IF
-            IF hashres <> 1 THEN hashres = HashFindCont(hashresflags, hashresref) ELSE hashres = 0
-        LOOP
-        IF hashfound THEN
-            i2 = hashresref
-            t = consttype(i2)
-            IF t AND ISSTRING THEN Give_Error "Expected STRING * numeric-constant": EXIT FUNCTION
-            'convert value to general formats
-            IF t AND ISFLOAT THEN
-                v## = constfloat(i2)
-                v&& = v##
-                v~&& = v&&
-            ELSE
-                IF t AND ISUNSIGNED THEN
-                    v~&& = constuinteger(i2)
-                    v&& = v~&&
-                    v## = v&&
-                ELSE
-                    v&& = constinteger(i2)
-                    v## = v&&
-                    v~&& = v&&
-                END IF
-            END IF
-            IF v&& < 1 OR v&& > 9999999999 THEN Give_Error "STRING * out-of-range constant": EXIT FUNCTION
-            bytes = v&&
-            dim2typepassback$ = SCase$("String * ") + constcname(i2)
-            GOTO constantlenstr
+    IF LEFT$(typ$, 6) = "STRING" THEN
+        IF LEN(typ$) = 6 THEN
+            namestart$ = "STRING_": symbol$ = "$": DimTypeInfo& = STRINGTYPE
+            EXIT FUNCTION
         END IF
+        IF LEFT$(typ$, 9) <> "STRING * " THEN Give_Error "Expected STRING * number/constant": EXIT FUNCTION
+        c$ = RIGHT$(typ$, LEN(typ$) - 9)
+        bytes = FixedStringConstant&&(c$, constref)
+        IF Error_Happened THEN EXIT FUNCTION
+        IF constref < 0 THEN
+            IF isuinteger(c$) = 0 THEN Give_Error "Number/Constant expected after *": EXIT FUNCTION
+            IF LEN(c$) > 10 THEN Give_Error "Too many characters in number after *": EXIT FUNCTION
+            bytes = VAL(c$)
+            IF bytes = 0 THEN Give_Error "Cannot create a fixed string of length 0": EXIT FUNCTION
+            IF VAL(c$) > 2147483647 THEN Give_Error "Cannot create a fixed string longer than 2147483647 bytes": EXIT FUNCTION
+        END IF
+        namestart$ = "STRING" + str2(bytes) + "_": symbol$ = "$" + str2(bytes): DimTypeInfo& = STRINGTYPE + ISFIXEDLENGTH
+        EXIT FUNCTION
+    END IF
 
-        IF isuinteger(c$) = 0 THEN Give_Error "Number/Constant expected after *": EXIT FUNCTION
-        IF LEN(c$) > 10 THEN Give_Error "Too many characters in number after *": EXIT FUNCTION
-        bytes = VAL(c$)
-        IF bytes = 0 THEN Give_Error "Cannot create a fixed string of length 0": EXIT FUNCTION
-        constantlenstr:
-        n$ = "STRING" + str2(bytes) + "_" + varname$
+    IF LEFT$(typ$, 4) = "_BIT" OR (LEFT$(typ$, 3) = "BIT" AND qbnexprefix_set = 1) THEN
+        bits = 1
+        IF typ$ <> "_BIT" AND typ$ <> "BIT" THEN
+            IF LEFT$(typ$, 7) <> "_BIT * " AND LEFT$(typ$, 6) <> "BIT * " THEN Give_Error "Expected " + qbnexprefix$ + "BIT * number": EXIT FUNCTION
+            c$ = MID$(typ$, INSTR(typ$, " * ") + 3)
+            IF isuinteger(c$) = 0 THEN Give_Error "Number expected after *": EXIT FUNCTION
+            IF LEN(c$) > 2 THEN Give_Error "Cannot create a bit variable of size > 64 bits": EXIT FUNCTION
+            bits = VAL(c$)
+            IF bits = 0 THEN Give_Error "Cannot create a bit variable of size 0 bits": EXIT FUNCTION
+            IF bits > 64 THEN Give_Error "Cannot create a bit variable of size > 64 bits": EXIT FUNCTION
+        END IF
+        namestart$ = "BIT" + str2(bits) + "_": symbol$ = "`" + str2(bits): t = BITTYPE - 1 + bits
+    ELSE
+        plain$ = typ$
+        IF LEFT$(plain$, 1) = "_" THEN plain$ = MID$(plain$, 2)
+        SELECT CASE plain$
+            CASE "BYTE": symbol$ = "%%": t = BYTETYPE
+            CASE "INTEGER": symbol$ = "%": t = INTEGERTYPE
+            CASE "OFFSET": symbol$ = "%&": t = OFFSETTYPE
+            CASE "LONG": symbol$ = "&": t = LONGTYPE
+            CASE "INTEGER64": symbol$ = "&&": t = INTEGER64TYPE
+            CASE "SINGLE": symbol$ = "!": t = SINGLETYPE
+            CASE "DOUBLE": symbol$ = "#": t = DOUBLETYPE
+            CASE "FLOAT": symbol$ = "##": t = FLOATTYPE
+            CASE ELSE: t = 0
+        END SELECT
+        'the names of QBNex carry an underscore, which $NOPREFIX makes optional; those of QBasic have none
+        SELECT CASE plain$
+            CASE "INTEGER", "LONG", "SINGLE", "DOUBLE": known = (typ$ = plain$)
+            CASE ELSE: known = (t <> 0) AND (typ$ <> plain$ OR qbnexprefix_set = 1)
+        END SELECT
+        IF unsgn <> 0 AND (known = 0 OR (t AND ISFLOAT) <> 0) THEN Give_Error "Type cannot be unsigned": EXIT FUNCTION
+        IF known = 0 THEN Give_Error "Unknown type": EXIT FUNCTION
+        namestart$ = plain$ + "_"
+    END IF
 
-        'array of fixed length strings
-        IF elements$ <> "" THEN
-            arraydesc = 0
-            IF f = 1 THEN
-                try = findid(varname$ + "$")
-                IF Error_Happened THEN EXIT FUNCTION
-                DO WHILE try
-                    IF (id.arraytype) THEN
-                        l$ = RTRIM$(id.cn)
-                        arraydesc = currentid: scope2$ = scope$
-                        EXIT DO
-                    END IF
-                    IF try = 2 THEN findanotherid = 1: try = findid(varname$ + "$") ELSE try = 0
-                    IF Error_Happened THEN EXIT FUNCTION
-                LOOP
-            END IF
-            n$ = scope2$ + "ARRAY_" + n$
+    IF unsgn THEN namestart$ = "U" + namestart$: symbol$ = "~" + symbol$: t = t + ISUNSIGNED
+    DimTypeInfo& = t
+END FUNCTION
 
+'Registers the variable or (elements$ <> "") array varname$ that dim2 declares. t, namestart$, symbol$
+'and bytes describe its type as DimTypeInfo& does; a TYPE has no symbol.
+SUB DimRegister (cvarname$, varname$, method, elements$, t, namestart$, symbol$, bytes)
+    scope2$ = module$ + "_" + subfunc$ + "_"
+    'Note: when REDIMing a SHARED array in dynamic memory scope2$ must be modified
 
-            IF f = 1 THEN
-
-                IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-                E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-            END IF
-            nume = allocarray(elements$)
-            IF Error_Happened THEN EXIT FUNCTION
-            l$ = l$ + sp + tlayout$
-            IF arraydesc THEN GOTO dim2exitfunc
-            clearid
-
-        ELSE
+    IF LEN(elements$) = 0 THEN
+        clearid
+        id.t = t
+        'a bit variable lives in conventional memory whether cmemlist asks for it or not
+        IF cmemlist(idn + 1) <> 0 OR (t AND ISOFFSETINBITS) <> 0 THEN id.t = id.t + ISINCONVENTIONALMEMORY
+        n$ = scope2$ + namestart$ + varname$
+    ELSE
+        IF dimsfarray = 1 THEN
             clearid
             IF elements$ = "?" THEN
                 nume = -1
@@ -394,856 +301,128 @@ IF LEFT$(typ$, 6) = "STRING" THEN
             ELSE
                 nume = VAL(elements$)
             END IF
-        END IF
+            arraydesc = 0
+        ELSE
+            'an array of this name and type that exists is dimensioned again
+            findname$ = varname$ + symbol$
+            IF t AND ISFIXEDLENGTH THEN findname$ = varname$ + "$"
+            arraydesc = 0
+            try = findid(findname$)
+            IF Error_Happened THEN EXIT SUB
+            DO WHILE try
+                IF (id.arraytype) THEN
+                    arraydesc = currentid: scope2$ = scope$
+                    EXIT DO
+                END IF
+                IF try = 2 THEN findanotherid = 1: try = findid(findname$) ELSE try = 0
+                IF Error_Happened THEN EXIT SUB
+            LOOP
 
-        id.arraytype = STRINGTYPE + ISFIXEDLENGTH
-        IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-        id.n = cvarname$
-        IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-        id.arrayelements = nume
-        id.callname = n$
-        id.tsize = bytes
-        IF method = 0 THEN
-            id.mayhave = "$" + str2(bytes)
-        END IF
-        IF method = 1 THEN
-            id.musthave = "$" + str2(bytes)
-        END IF
-        regid
-        IF Error_Happened THEN EXIT FUNCTION
-        vWatchVariable n$, 0
-        GOTO dim2exitfunc
-    END IF
-
-    'standard fixed length string
-    n$ = scope2$ + n$
-    clearid
-    id.n = cvarname$
-    id.t = STRINGTYPE + ISFIXEDLENGTH
-    IF cmemlist(idn + 1) THEN
-        id.t = id.t + ISINCONVENTIONALMEMORY
-    END IF
-    id.tsize = bytes
-    IF method = 0 THEN
-        id.mayhave = "$" + str2(bytes)
-    END IF
-    IF method = 1 THEN
-        id.musthave = "$" + str2(bytes)
-    END IF
-    id.callname = n$
-    regid
-    vWatchVariable n$, 0
-    IF Error_Happened THEN EXIT FUNCTION
-    GOTO dim2exitfunc
-END IF
-
-'variable length string processing
-n$ = "STRING_" + varname$
-
-'array of variable length strings
-IF elements$ <> "" THEN
-    arraydesc = 0
-    IF f = 1 THEN
-        try = findid(varname$ + "$")
-        IF Error_Happened THEN EXIT FUNCTION
-        DO WHILE try
-            IF (id.arraytype) THEN
-                l$ = RTRIM$(id.cn)
-                arraydesc = currentid: scope2$ = scope$
-                EXIT DO
+            IF elements$ = "?" THEN
+                E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
             END IF
-            IF try = 2 THEN findanotherid = 1: try = findid(varname$ + "$") ELSE try = 0
-            IF Error_Happened THEN EXIT FUNCTION
-        LOOP
-    END IF
-    n$ = scope2$ + "ARRAY_" + n$
-
-
-    IF f = 1 THEN
-
-        IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-        E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-    END IF
-    nume = allocarray(elements$)
-    IF Error_Happened THEN EXIT FUNCTION
-    l$ = l$ + sp + tlayout$
-    IF arraydesc THEN GOTO dim2exitfunc
-    clearid
-
-ELSE
-    clearid
-    IF elements$ = "?" THEN
-        nume = -1
-        id.linkid = glinkid
-        id.linkarg = glinkarg
-    ELSE
-        nume = VAL(elements$)
-    END IF
-END IF
-
-id.n = cvarname$
-id.arraytype = STRINGTYPE
-IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-id.arrayelements = nume
-id.callname = n$
-IF method = 0 THEN
-    id.mayhave = "$"
-END IF
-IF method = 1 THEN
-    id.musthave = "$"
-END IF
-regid
-IF Error_Happened THEN EXIT FUNCTION
-vWatchVariable n$, 0
-GOTO dim2exitfunc
-END IF
-
-'standard variable length string
-n$ = scope2$ + n$
-clearid
-id.n = cvarname$
-id.t = STRINGTYPE
-IF cmemlist(idn + 1) THEN
-    id.t = id.t + ISINCONVENTIONALMEMORY
-END IF
-IF method = 0 THEN
-    id.mayhave = "$"
-END IF
-IF method = 1 THEN
-    id.musthave = "$"
-END IF
-id.callname = n$
-regid
-vWatchVariable n$, 0
-IF Error_Happened THEN EXIT FUNCTION
-GOTO dim2exitfunc
-END IF
-
-IF LEFT$(typ$, 4) = "_BIT" OR (LEFT$(typ$, 3) = "BIT" AND qbnexprefix_set = 1) THEN
-    IF (LEFT$(typ$, 4) = "_BIT" AND LEN(typ$) > 4) OR (LEFT$(typ$, 3) = "BIT" AND LEN(typ$) > 3) THEN
-        IF LEFT$(typ$, 7) <> "_BIT * " AND LEFT$(typ$, 6) <> "BIT * " THEN Give_Error "Expected " + qbnexprefix$ + "BIT * number": EXIT FUNCTION
-        c$ = MID$(typ$, INSTR(typ$, " * ") + 3)
-        IF isuinteger(c$) = 0 THEN Give_Error "Number expected after *": EXIT FUNCTION
-        IF LEN(c$) > 2 THEN Give_Error "Cannot create a bit variable of size > 64 bits": EXIT FUNCTION
-        bits = VAL(c$)
-        IF bits = 0 THEN Give_Error "Cannot create a bit variable of size 0 bits": EXIT FUNCTION
-        IF bits > 64 THEN Give_Error "Cannot create a bit variable of size > 64 bits": EXIT FUNCTION
-    ELSE
-        bits = 1
-    END IF
-    IF unsgn THEN n$ = "U"
-    n$ = n$ + "BIT" + str2(bits) + "_" + varname$
-
-    'array of bit-length variables
-    IF elements$ <> "" THEN
-        IF bits > 63 THEN Give_Error "Cannot create a bit array of size > 63 bits": EXIT FUNCTION
-        arraydesc = 0
-        cmps$ = varname$: IF unsgn THEN cmps$ = cmps$ + "~"
-        cmps$ = cmps$ + "`" + str2(bits)
-        IF f = 1 THEN
-            try = findid(cmps$)
-            IF Error_Happened THEN EXIT FUNCTION
-            DO WHILE try
-                IF (id.arraytype) THEN
-                    l$ = RTRIM$(id.cn)
-                    arraydesc = currentid: scope2$ = scope$
-                    EXIT DO
-                END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(cmps$) ELSE try = 0
-                IF Error_Happened THEN EXIT FUNCTION
-            LOOP
+            nume = allocarray(elements$)
+            IF Error_Happened THEN EXIT SUB
+            IF arraydesc THEN EXIT SUB
+            clearid
         END IF
-        n$ = scope2$ + "ARRAY_" + n$
 
-
-        IF f = 1 THEN
-
-            IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-            E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-        END IF
-        nume = allocarray(elements$)
-        IF Error_Happened THEN EXIT FUNCTION
-        l$ = l$ + sp + tlayout$
-        IF arraydesc THEN GOTO dim2exitfunc
-        clearid
-
-    ELSE
-        clearid
-        IF elements$ = "?" THEN
-            nume = -1
-            id.linkid = glinkid
-            id.linkarg = glinkarg
-        ELSE
-            nume = VAL(elements$)
-        END IF
+        n$ = scope2$ + "ARRAY_" + namestart$ + varname$
+        id.arraytype = t
+        IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
+        IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
+        id.arrayelements = nume
     END IF
 
     id.n = cvarname$
-    id.arraytype = BITTYPE - 1 + bits
-    IF unsgn THEN id.arraytype = id.arraytype + ISUNSIGNED
-    IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-    IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-    id.arrayelements = nume
     id.callname = n$
-    IF method = 0 THEN
-        IF unsgn THEN id.mayhave = "~`" + str2(bits) ELSE id.mayhave = "`" + str2(bits)
-    END IF
-    IF method = 1 THEN
-        IF unsgn THEN id.musthave = "~`" + str2(bits) ELSE id.musthave = "`" + str2(bits)
-    END IF
+    id.tsize = bytes
+    IF method = 0 THEN id.mayhave = symbol$
+    IF method = 1 THEN id.musthave = symbol$
     regid
-    IF Error_Happened THEN EXIT FUNCTION
-    vWatchVariable n$, 0
-    GOTO dim2exitfunc
-END IF
-'standard bit-length variable
-n$ = scope2$ + n$
-clearid
-id.n = cvarname$
-id.t = BITTYPE - 1 + bits + ISINCONVENTIONALMEMORY: IF unsgn THEN id.t = id.t + ISUNSIGNED
-IF method = 0 THEN
-    IF unsgn THEN id.mayhave = "~`" + str2(bits) ELSE id.mayhave = "`" + str2(bits)
-END IF
-IF method = 1 THEN
-    IF unsgn THEN id.musthave = "~`" + str2(bits) ELSE id.musthave = "`" + str2(bits)
-END IF
-id.callname = n$
-regid
-vWatchVariable n$, 0
-IF Error_Happened THEN EXIT FUNCTION
-GOTO dim2exitfunc
-END IF
+    IF Error_Happened THEN EXIT SUB
+    createdVariable$ = n$
+    AddVariable id.cn, n$
 
-IF typ$ = "_BYTE" OR (typ$ = "BYTE" AND qbnexprefix_set = 1) THEN
-    IF unsgn THEN n$ = "U"
-    n$ = n$ + "BYTE_" + varname$
-    IF elements$ <> "" THEN
-        arraydesc = 0
-        cmps$ = varname$: IF unsgn THEN cmps$ = cmps$ + "~"
-        cmps$ = cmps$ + "%%"
-        IF f = 1 THEN
-            try = findid(cmps$)
-            IF Error_Happened THEN EXIT FUNCTION
-            DO WHILE try
-                IF (id.arraytype) THEN
-                    l$ = RTRIM$(id.cn)
-                    arraydesc = currentid: scope2$ = scope$
-                    EXIT DO
-                END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(cmps$) ELSE try = 0
-                IF Error_Happened THEN EXIT FUNCTION
-            LOOP
+    IF dimsfarray THEN
+        ids(idn).sfid = glinkid
+        ids(idn).sfarg = glinkarg
+    END IF
+END SUB
 
+'If the variable or array id cannot have the name of the SUB or FUNCTION ref
+FUNCTION clasheswithprocedure (ref)
+    IF ids(ref).internal_subfunc = 0 THEN clasheswithprocedure = 1: EXIT FUNCTION 'QBASIC doesn't allow a variable of the same name as a user-defined sub/func
+    IF RTRIM$(id.n) = "WIDTH" AND ids(ref).subfunc = 2 THEN EXIT FUNCTION
+    clash = 0
+    needsdollar = (RTRIM$(ids(ref).musthave) = "$")
+    IF ASC(id.musthave) = 32 THEN
+        'Implicitly defined variables cannot conflict with sub/func names, but a sub/func requiring "$"
+        'can co-exist with implicit numeric variables and, as in QBasic, with DIM name AS STRING when it
+        'is a built-in function with arguments (DIM LCASE AS STRING next to LCASE$(x$)): name$( is then
+        'always the call, as a scalar cannot be indexed
+        IF needsdollar = 0 THEN
+            clash = 1
+        ELSEIF INSTR(id.mayhave, "$") THEN
+            IF id.arraytype <> 0 OR ids(ref).subfunc <> 1 OR ids(ref).args = 0 THEN clash = 1
         END IF
-        n$ = scope2$ + "ARRAY_" + n$
-
-
-        IF f = 1 THEN
-
-            IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-            E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-        END IF
-        nume = allocarray(elements$)
-        IF Error_Happened THEN EXIT FUNCTION
-        l$ = l$ + sp + tlayout$
-        IF arraydesc THEN GOTO dim2exitfunc
-        clearid
-
+    ELSEIF INSTR(id.musthave, "$") THEN
+        clash = needsdollar 'A sub/function name already exists as a string
     ELSE
-        clearid
-        IF elements$ = "?" THEN
-            nume = -1
-            id.linkid = glinkid
-            id.linkarg = glinkarg
-        ELSE
-            nume = VAL(elements$)
-        END IF
+        clash = (needsdollar = 0) 'A non-"$" sub/func name already exists with this name
     END IF
-
-    id.arraytype = BYTETYPE: IF unsgn THEN id.arraytype = id.arraytype + ISUNSIGNED
-    IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-    IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-    id.arrayelements = nume
-    id.callname = n$
-ELSE
-    n$ = scope2$ + n$
-    clearid
-    id.t = BYTETYPE: IF unsgn THEN id.t = id.t + ISUNSIGNED
-    IF cmemlist(idn + 1) THEN
-        id.t = id.t + ISINCONVENTIONALMEMORY
-    END IF
-END IF
-id.n = cvarname$
-IF method = 0 THEN
-    IF unsgn THEN id.mayhave = "~%%" ELSE id.mayhave = "%%"
-END IF
-IF method = 1 THEN
-    IF unsgn THEN id.musthave = "~%%" ELSE id.musthave = "%%"
-END IF
-id.callname = n$
-regid
-vWatchVariable n$, 0
-IF Error_Happened THEN EXIT FUNCTION
-GOTO dim2exitfunc
-END IF
-
-IF typ$ = "INTEGER" THEN
-    IF unsgn THEN n$ = "U"
-    n$ = n$ + "INTEGER_" + varname$
-
-    IF elements$ <> "" THEN
-        arraydesc = 0
-        cmps$ = varname$: IF unsgn THEN cmps$ = cmps$ + "~"
-        cmps$ = cmps$ + "%"
-        IF f = 1 THEN
-            try = findid(cmps$)
-            IF Error_Happened THEN EXIT FUNCTION
-            DO WHILE try
-                IF (id.arraytype) THEN
-                    l$ = RTRIM$(id.cn)
-                    arraydesc = currentid: scope2$ = scope$
-                    EXIT DO
-                END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(cmps$) ELSE try = 0
-                IF Error_Happened THEN EXIT FUNCTION
-            LOOP
-        END IF
-        n$ = scope2$ + "ARRAY_" + n$
-
-        IF f = 1 THEN
-
-            IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-            E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-        END IF
-        nume = allocarray(elements$)
-        IF Error_Happened THEN EXIT FUNCTION
-        l$ = l$ + sp + tlayout$
-        IF arraydesc THEN GOTO dim2exitfunc
-        clearid
-
-    ELSE
-        clearid
-        IF elements$ = "?" THEN
-            nume = -1
-            id.linkid = glinkid
-            id.linkarg = glinkarg
-        ELSE
-            nume = VAL(elements$)
-        END IF
-    END IF
-
-
-    id.arraytype = INTEGERTYPE: IF unsgn THEN id.arraytype = id.arraytype + ISUNSIGNED
-    IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-    IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-    id.arrayelements = nume
-    id.callname = n$
-ELSE
-    n$ = scope2$ + n$
-    clearid
-    id.t = INTEGERTYPE: IF unsgn THEN id.t = id.t + ISUNSIGNED
-    IF cmemlist(idn + 1) THEN
-        id.t = id.t + ISINCONVENTIONALMEMORY
-    END IF
-END IF
-id.n = cvarname$
-IF method = 0 THEN
-    IF unsgn THEN id.mayhave = "~%" ELSE id.mayhave = "%"
-END IF
-IF method = 1 THEN
-    IF unsgn THEN id.musthave = "~%" ELSE id.musthave = "%"
-END IF
-id.callname = n$
-regid
-vWatchVariable n$, 0
-IF Error_Happened THEN EXIT FUNCTION
-GOTO dim2exitfunc
-END IF
-
-
-IF typ$ = "_OFFSET" OR (typ$ = "OFFSET" AND qbnexprefix_set = 1) THEN
-    IF unsgn THEN n$ = "U"
-    n$ = n$ + "OFFSET_" + varname$
-    IF elements$ <> "" THEN
-        arraydesc = 0
-        cmps$ = varname$: IF unsgn THEN cmps$ = cmps$ + "~"
-        cmps$ = cmps$ + "%&"
-        IF f = 1 THEN
-            try = findid(cmps$)
-            IF Error_Happened THEN EXIT FUNCTION
-            DO WHILE try
-                IF (id.arraytype) THEN
-                    l$ = RTRIM$(id.cn)
-                    arraydesc = currentid: scope2$ = scope$
-                    EXIT DO
-                END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(cmps$) ELSE try = 0
-                IF Error_Happened THEN EXIT FUNCTION
-            LOOP
-        END IF
-        n$ = scope2$ + "ARRAY_" + n$
-
-        IF f = 1 THEN
-
-            IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-            E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-        END IF
-        nume = allocarray(elements$)
-        IF Error_Happened THEN EXIT FUNCTION
-        l$ = l$ + sp + tlayout$
-        IF arraydesc THEN GOTO dim2exitfunc
-        clearid
-
-    ELSE
-        clearid
-        IF elements$ = "?" THEN
-            nume = -1
-            id.linkid = glinkid
-            id.linkarg = glinkarg
-        ELSE
-            nume = VAL(elements$)
-        END IF
-    END IF
-
-    id.arraytype = OFFSETTYPE: IF unsgn THEN id.arraytype = id.arraytype + ISUNSIGNED
-    IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-    IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-    id.arrayelements = nume
-    id.callname = n$
-ELSE
-    n$ = scope2$ + n$
-    clearid
-    id.t = OFFSETTYPE: IF unsgn THEN id.t = id.t + ISUNSIGNED
-    IF cmemlist(idn + 1) THEN
-        id.t = id.t + ISINCONVENTIONALMEMORY
-    END IF
-END IF
-id.n = cvarname$
-IF method = 0 THEN
-    IF unsgn THEN id.mayhave = "~%&" ELSE id.mayhave = "%&"
-END IF
-IF method = 1 THEN
-    IF unsgn THEN id.musthave = "~%&" ELSE id.musthave = "%&"
-END IF
-id.callname = n$
-regid
-vWatchVariable n$, 0
-IF Error_Happened THEN EXIT FUNCTION
-GOTO dim2exitfunc
-END IF
-
-IF typ$ = "LONG" THEN
-    IF unsgn THEN n$ = "U"
-    n$ = n$ + "LONG_" + varname$
-    IF elements$ <> "" THEN
-        arraydesc = 0
-        cmps$ = varname$: IF unsgn THEN cmps$ = cmps$ + "~"
-        cmps$ = cmps$ + "&"
-        IF f = 1 THEN
-            try = findid(cmps$)
-            IF Error_Happened THEN EXIT FUNCTION
-            DO WHILE try
-                IF (id.arraytype) THEN
-                    l$ = RTRIM$(id.cn)
-                    arraydesc = currentid: scope2$ = scope$
-                    EXIT DO
-                END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(cmps$) ELSE try = 0
-                IF Error_Happened THEN EXIT FUNCTION
-            LOOP
-        END IF
-        n$ = scope2$ + "ARRAY_" + n$
-
-
-        IF f = 1 THEN
-
-            IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-            E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-        END IF
-        nume = allocarray(elements$)
-        IF Error_Happened THEN EXIT FUNCTION
-        l$ = l$ + sp + tlayout$
-        IF arraydesc THEN GOTO dim2exitfunc
-        clearid
-
-    ELSE
-        clearid
-        IF elements$ = "?" THEN
-            nume = -1
-            id.linkid = glinkid
-            id.linkarg = glinkarg
-        ELSE
-            nume = VAL(elements$)
-        END IF
-    END IF
-
-    id.arraytype = LONGTYPE: IF unsgn THEN id.arraytype = id.arraytype + ISUNSIGNED
-    IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-    IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-    id.arrayelements = nume
-    id.callname = n$
-ELSE
-    n$ = scope2$ + n$
-    clearid
-    id.t = LONGTYPE: IF unsgn THEN id.t = id.t + ISUNSIGNED
-    IF cmemlist(idn + 1) THEN
-        id.t = id.t + ISINCONVENTIONALMEMORY
-    END IF
-END IF
-id.n = cvarname$
-IF method = 0 THEN
-    IF unsgn THEN id.mayhave = "~&" ELSE id.mayhave = "&"
-END IF
-IF method = 1 THEN
-    IF unsgn THEN id.musthave = "~&" ELSE id.musthave = "&"
-END IF
-id.callname = n$
-regid
-vWatchVariable n$, 0
-IF Error_Happened THEN EXIT FUNCTION
-GOTO dim2exitfunc
-END IF
-
-IF typ$ = "_INTEGER64" OR (typ$ = "INTEGER64" AND qbnexprefix_set = 1) THEN
-    IF unsgn THEN n$ = "U"
-    n$ = n$ + "INTEGER64_" + varname$
-    IF elements$ <> "" THEN
-        arraydesc = 0
-        cmps$ = varname$: IF unsgn THEN cmps$ = cmps$ + "~"
-        cmps$ = cmps$ + "&&"
-        IF f = 1 THEN
-            try = findid(cmps$)
-            IF Error_Happened THEN EXIT FUNCTION
-            DO WHILE try
-                IF (id.arraytype) THEN
-                    l$ = RTRIM$(id.cn)
-                    arraydesc = currentid: scope2$ = scope$
-                    EXIT DO
-                END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(cmps$) ELSE try = 0
-                IF Error_Happened THEN EXIT FUNCTION
-            LOOP
-        END IF
-        n$ = scope2$ + "ARRAY_" + n$
-
-
-        IF f = 1 THEN
-
-            IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-            E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-        END IF
-        nume = allocarray(elements$)
-        IF Error_Happened THEN EXIT FUNCTION
-        l$ = l$ + sp + tlayout$
-        IF arraydesc THEN GOTO dim2exitfunc
-        clearid
-
-    ELSE
-        clearid
-        IF elements$ = "?" THEN
-            nume = -1
-            id.linkid = glinkid
-            id.linkarg = glinkarg
-        ELSE
-            nume = VAL(elements$)
-        END IF
-    END IF
-
-    id.arraytype = INTEGER64TYPE: IF unsgn THEN id.arraytype = id.arraytype + ISUNSIGNED
-    IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-    IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-    id.arrayelements = nume
-    id.callname = n$
-ELSE
-    n$ = scope2$ + n$
-    clearid
-    id.t = INTEGER64TYPE: IF unsgn THEN id.t = id.t + ISUNSIGNED
-    IF cmemlist(idn + 1) THEN
-        id.t = id.t + ISINCONVENTIONALMEMORY
-    END IF
-END IF
-id.n = cvarname$
-IF method = 0 THEN
-    IF unsgn THEN id.mayhave = "~&&" ELSE id.mayhave = "&&"
-END IF
-IF method = 1 THEN
-    IF unsgn THEN id.musthave = "~&&" ELSE id.musthave = "&&"
-END IF
-id.callname = n$
-regid
-vWatchVariable n$, 0
-IF Error_Happened THEN EXIT FUNCTION
-GOTO dim2exitfunc
-END IF
-
-IF unsgn = 1 THEN Give_Error "Type cannot be unsigned": EXIT FUNCTION
-
-IF typ$ = "SINGLE" THEN
-    n$ = n$ + "SINGLE_" + varname$
-    IF elements$ <> "" THEN
-        arraydesc = 0
-        cmps$ = varname$ + "!"
-        IF f = 1 THEN
-            try = findid(cmps$)
-            IF Error_Happened THEN EXIT FUNCTION
-            DO WHILE try
-                IF (id.arraytype) THEN
-                    l$ = RTRIM$(id.cn)
-                    arraydesc = currentid: scope2$ = scope$
-                    EXIT DO
-                END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(cmps$) ELSE try = 0
-                IF Error_Happened THEN EXIT FUNCTION
-            LOOP
-        END IF
-        n$ = scope2$ + "ARRAY_" + n$
-
-
-        IF f = 1 THEN
-
-            IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-            E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-        END IF
-        nume = allocarray(elements$)
-        IF Error_Happened THEN EXIT FUNCTION
-        l$ = l$ + sp + tlayout$
-        IF arraydesc THEN GOTO dim2exitfunc
-        clearid
-
-    ELSE
-        clearid
-        IF elements$ = "?" THEN
-            nume = -1
-            id.linkid = glinkid
-            id.linkarg = glinkarg
-        ELSE
-            nume = VAL(elements$)
-        END IF
-    END IF
-
-    id.arraytype = SINGLETYPE
-    IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-    IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-    id.arrayelements = nume
-    id.callname = n$
-ELSE
-    n$ = scope2$ + n$
-    clearid
-    id.t = SINGLETYPE
-    IF cmemlist(idn + 1) THEN
-        id.t = id.t + ISINCONVENTIONALMEMORY
-    END IF
-END IF
-id.n = cvarname$
-IF method = 0 THEN
-    id.mayhave = "!"
-END IF
-IF method = 1 THEN
-    id.musthave = "!"
-END IF
-id.callname = n$
-regid
-vWatchVariable n$, 0
-IF Error_Happened THEN EXIT FUNCTION
-GOTO dim2exitfunc
-END IF
-
-IF typ$ = "DOUBLE" THEN
-    n$ = n$ + "DOUBLE_" + varname$
-    IF elements$ <> "" THEN
-        arraydesc = 0
-        cmps$ = varname$ + "#"
-        IF f = 1 THEN
-            try = findid(cmps$)
-            IF Error_Happened THEN EXIT FUNCTION
-            DO WHILE try
-                IF (id.arraytype) THEN
-                    l$ = RTRIM$(id.cn)
-                    arraydesc = currentid: scope2$ = scope$
-                    EXIT DO
-                END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(cmps$) ELSE try = 0
-                IF Error_Happened THEN EXIT FUNCTION
-            LOOP
-        END IF
-        n$ = scope2$ + "ARRAY_" + n$
-
-
-        IF f = 1 THEN
-
-            IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-            E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-        END IF
-        nume = allocarray(elements$)
-        IF Error_Happened THEN EXIT FUNCTION
-        l$ = l$ + sp + tlayout$
-        IF arraydesc THEN GOTO dim2exitfunc
-        clearid
-
-    ELSE
-        clearid
-        IF elements$ = "?" THEN
-            nume = -1
-            id.linkid = glinkid
-            id.linkarg = glinkarg
-        ELSE
-            nume = VAL(elements$)
-        END IF
-    END IF
-
-    id.arraytype = DOUBLETYPE
-    IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-    IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-    id.arrayelements = nume
-    id.callname = n$
-ELSE
-    n$ = scope2$ + n$
-    clearid
-    id.t = DOUBLETYPE
-    IF cmemlist(idn + 1) THEN
-        id.t = id.t + ISINCONVENTIONALMEMORY
-    END IF
-END IF
-id.n = cvarname$
-IF method = 0 THEN
-    id.mayhave = "#"
-END IF
-IF method = 1 THEN
-    id.musthave = "#"
-END IF
-id.callname = n$
-regid
-vWatchVariable n$, 0
-IF Error_Happened THEN EXIT FUNCTION
-GOTO dim2exitfunc
-END IF
-
-IF typ$ = "_FLOAT" OR (typ$ = "FLOAT" AND qbnexprefix_set = 1) THEN
-    n$ = n$ + "FLOAT_" + varname$
-    IF elements$ <> "" THEN
-        arraydesc = 0
-        cmps$ = varname$ + "##"
-        IF f = 1 THEN
-            try = findid(cmps$)
-            IF Error_Happened THEN EXIT FUNCTION
-            DO WHILE try
-                IF (id.arraytype) THEN
-                    l$ = RTRIM$(id.cn)
-                    arraydesc = currentid: scope2$ = scope$
-                    EXIT DO
-                END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(cmps$) ELSE try = 0
-                IF Error_Happened THEN EXIT FUNCTION
-            LOOP
-        END IF
-        n$ = scope2$ + "ARRAY_" + n$
-
-
-        IF f = 1 THEN
-
-            IF LEN(elements$) = 1 AND ASC(elements$) = 63 THEN '"?"
-            E = arrayelementslist(idn + 1): IF E THEN elements$ = elements$ + str2$(E) 'eg. "?3" for a 3 dimensional array
-        END IF
-        nume = allocarray(elements$)
-        IF Error_Happened THEN EXIT FUNCTION
-        l$ = l$ + sp + tlayout$
-        IF arraydesc THEN GOTO dim2exitfunc
-        clearid
-
-    ELSE
-        clearid
-        IF elements$ = "?" THEN
-            nume = -1
-            id.linkid = glinkid
-            id.linkarg = glinkarg
-        ELSE
-            nume = VAL(elements$)
-        END IF
-    END IF
-
-    id.arraytype = FLOATTYPE
-    IF cmemlist(idn + 1) THEN id.arraytype = id.arraytype + ISINCONVENTIONALMEMORY
-    IF nume > 65536 THEN nume = nume - 65536: id.staticarray = 1
-
-    id.arrayelements = nume
-    id.callname = n$
-ELSE
-    n$ = scope2$ + n$
-    clearid
-    id.t = FLOATTYPE
-    IF cmemlist(idn + 1) THEN
-        id.t = id.t + ISINCONVENTIONALMEMORY
-    END IF
-END IF
-id.n = cvarname$
-IF method = 0 THEN
-    id.mayhave = "##"
-END IF
-IF method = 1 THEN
-    id.musthave = "##"
-END IF
-id.callname = n$
-regid
-vWatchVariable n$, 0
-IF Error_Happened THEN EXIT FUNCTION
-GOTO dim2exitfunc
-END IF
-
-Give_Error "Unknown type": EXIT FUNCTION
-dim2exitfunc:
-
-
-IF dimsfarray THEN
-    ids(idn).sfid = glinkid
-    ids(idn).sfarg = glinkarg
-END IF
-
-tlayout$ = l$
-
+    clasheswithprocedure = clash
 END FUNCTION
 
-FUNCTION variablesize$ (i AS LONG) 'ID or -1 (if ID already 'loaded')
-    'Note: assumes whole bytes, no bit offsets/sizes
-    IF i <> -1 THEN getid i
-    IF Error_Happened THEN EXIT FUNCTION
-    'find base size from type
-    t = id.t: IF t = 0 THEN t = id.arraytype
-    bytes = (t AND 511) \ 8
-
-    IF t AND ISUDT THEN 'correct size for UDTs
-    u = t AND 511
-    bytes = udtxsize(u) \ 8
-END IF
-
-IF t AND ISSTRING THEN 'correct size for strings
-IF t AND ISFIXEDLENGTH THEN
-    bytes = id.tsize
-ELSE
-    IF id.arraytype THEN Give_Error "Cannot determine size of variable-length string array": EXIT FUNCTION
-    variablesize$ = "@"
-    EXIT FUNCTION
-END IF
-END IF
-
-IF id.arraytype THEN 'an array's size is only known at run time
-variablesize$ = "@"
-EXIT FUNCTION
-END IF
-
-variablesize$ = str2(bytes)
+'If id, of type typ, cannot have the name of the variable or array ref, of type reftyp
+FUNCTION clasheswithvariable (ref, typ AS LONG, reftyp AS LONG)
+    IF ids(ref).insubfuncn <> subfuncn THEN EXIT FUNCTION
+    astype = (ASC(id.musthave) = 32) '"AS type" declaration?
+    IF astype <> 0 AND ASC(ids(ref).musthave) = 32 THEN clasheswithvariable = 1
+    IF typ = reftyp AND id.tsize = ids(ref).tsize THEN clasheswithvariable = 1
+    'will astype'd fixed STRING-variable mask a non-fixed string?
+    IF astype <> 0 AND (typ AND ISFIXEDLENGTH) <> 0 THEN
+        IF (reftyp AND ISSTRING) <> 0 AND (reftyp AND ISFIXEDLENGTH) = 0 THEN clasheswithvariable = 1
+    END IF
 END FUNCTION
 
+'Gives an error when something of the kinds hashchkflags has the name n$ of id already
+SUB checknamefree (n$, hashchkflags)
+    hashres = HashFind(n$, hashchkflags, hashresflags, hashresref)
+    DO WHILE hashres
+        clash = 0
+        isprocedure = hashresflags AND (HASHFLAG_FUNCTION + HASHFLAG_SUB)
+        IF id.subfunc THEN
+            'Note: Numeric sub/function names like 'mid' do not clash with Internal string sub/function names
+            '      like 'MID$' because MID$ always requires a '$'. For user defined string sub/function names
+            '      the '$' would be optional so the rule should not be applied there.
+            clash = 1
+            IF isprocedure THEN
+                IF RTRIM$(ids(hashresref).musthave) = "$" AND INSTR(id.mayhave, "$") = 0 THEN clash = 0
+            END IF
+        ELSE
+            'All reserved words can be used as variables in QBASIC if "$" is appended to the variable name!
+            IF (hashresflags AND HASHFLAG_RESERVED) <> 0 AND INSTR(id.musthave, "$") = 0 THEN clash = 1
+            IF isprocedure THEN
+                IF clasheswithprocedure(hashresref) THEN clash = 1
+            END IF
+            IF hashresflags AND HASHFLAG_CONSTANT THEN
+                scope1 = constsubfunc(hashresref)
+                IF (scope1 = 0 AND AllowLocalName = 0) OR scope1 = subfuncn THEN clash = 1
+            END IF
+            IF hashresflags AND HASHFLAG_VARIABLE THEN
+                IF clasheswithvariable(hashresref, id.t, ids(hashresref).t) THEN clash = 1
+            END IF
+            IF hashresflags AND HASHFLAG_ARRAY THEN
+                IF clasheswithvariable(hashresref, id.arraytype, ids(hashresref).arraytype) THEN clash = 1
+            END IF
+        END IF
+        IF clash THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
+        IF hashres <> 1 THEN hashres = HashFindCont(hashresflags, hashresref) ELSE hashres = 0
+    LOOP
+END SUB
+
+'Registers id: a variable, array, SUB or FUNCTION
 SUB regid
     idn = idn + 1
 
@@ -1271,6 +450,9 @@ SUB regid
         id.cn = n$
     END IF
 
+    'a bit type is looked up with its size: ` is `1
+    IF RIGHT$(RTRIM$(id.mayhave), 1) = "`" THEN id.mayhave = RTRIM$(id.mayhave) + "1"
+
     id.insubfunc = subfunc
     id.insubfuncn = subfuncn
 
@@ -1287,196 +469,82 @@ SUB regid
 
     'prepare hash flags and check for conflicts
     hashflags = 1
-
-    'sub/function?
     'Note: QBASIC does not allow: Internal type names (INTEGER,LONG,...)
     IF id.subfunc THEN
         ids(currentid).internal_subfunc = reginternalsubfunc
-        IF id.subfunc = 1 THEN hashflags = hashflags + HASHFLAG_FUNCTION ELSE hashflags = hashflags + HASHFLAG_SUB
+        IF id.subfunc = 1 THEN kind = HASHFLAG_FUNCTION ELSE kind = HASHFLAG_SUB
+        hashflags = hashflags + kind
         IF reginternalsubfunc = 0 THEN 'allow internal definition of subs/functions without checks
-        hashchkflags = HASHFLAG_RESERVED + HASHFLAG_CONSTANT
-        IF id.subfunc = 1 THEN hashchkflags = hashchkflags + HASHFLAG_FUNCTION ELSE hashchkflags = hashchkflags + HASHFLAG_SUB
-        hashres = HashFind(n$, hashchkflags, hashresflags, hashresref)
-        DO WHILE hashres
-            IF hashres THEN
-                'Note: Numeric sub/function names like 'mid' do not clash with Internal string sub/function names
-                '      like 'MID$' because MID$ always requires a '$'. For user defined string sub/function names
-                '      the '$' would be optional so the rule should not be applied there.
-                allow = 0
-                IF hashresflags AND (HASHFLAG_FUNCTION + HASHFLAG_SUB) THEN
-                    IF RTRIM$(ids(hashresref).musthave) = "$" THEN
-                        IF INSTR(ids(currentid).mayhave, "$") = 0 THEN allow = 1
-                    END IF
-                END IF
-                IF allow = 0 THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
-            END IF 'hashres
-            IF hashres <> 1 THEN hashres = HashFindCont(hashresflags, hashresref) ELSE hashres = 0
-        LOOP
-    END IF 'reginternalsubfunc = 0
-END IF
+            checknamefree n$, HASHFLAG_RESERVED + HASHFLAG_CONSTANT + kind
+            IF Error_Happened THEN EXIT SUB
+        END IF
+    END IF
+    IF id.t THEN
+        hashflags = hashflags + HASHFLAG_VARIABLE
+        IF reginternalvariable = 0 THEN
+            checknamefree n$, HASHFLAG_RESERVED + HASHFLAG_SUB + HASHFLAG_FUNCTION + HASHFLAG_CONSTANT + HASHFLAG_VARIABLE
+            IF Error_Happened THEN EXIT SUB
+        END IF
+    END IF
+    IF id.arraytype THEN
+        hashflags = hashflags + HASHFLAG_ARRAY
+        checknamefree n$, HASHFLAG_RESERVED + HASHFLAG_SUB + HASHFLAG_FUNCTION + HASHFLAG_ARRAY
+        IF Error_Happened THEN EXIT SUB
+    END IF
 
-'variable?
-IF id.t THEN
-    hashflags = hashflags + HASHFLAG_VARIABLE
-    IF reginternalvariable = 0 THEN
-        allow = 0
-        var_recheck:
-        IF ASC(id.musthave) = 32 THEN astype2 = 1 '"AS type" declaration?
-        scope2 = subfuncn
-        hashchkflags = HASHFLAG_RESERVED + HASHFLAG_SUB + HASHFLAG_FUNCTION + HASHFLAG_CONSTANT + HASHFLAG_VARIABLE
-        hashres = HashFind(n$, hashchkflags, hashresflags, hashresref)
-        DO WHILE hashres
+    'add it to the hash table
+    HashAdd n$, hashflags, currentid
+    IF LEN(subfunc) <> 0 AND id.subfunc = 0 THEN localHashItems$ = localHashItems$ + MKL$(HashListNext - 1)
+END SUB
 
-            'conflict with reserved word?
-            IF hashresflags AND HASHFLAG_RESERVED THEN
-                musthave$ = RTRIM$(id.musthave)
-                IF INSTR(musthave$, "$") THEN
-                    'All reserved words can be used as variables in QBASIC if "$" is appended to the variable name!
-                    '(allow)
-                ELSE
-                    Give_Error "Name already in use (" + n$ + ")": EXIT SUB 'Conflicts with reserved word
-                END IF
-            END IF 'HASHFLAG_RESERVED
+'The "(...)" after a name in DIM, REDIM, STATIC and COMMON: elements$ is what is between the
+'brackets ("" without them, "?" when a later REDIM gives the dimensions), i and e$ move on to what
+'follows, listarray is 1 for STATIC name().
+SUB DimElements (a$, ca$, n, i, e$, elements$, listarray, commonoption)
+    elements$ = ""
+    IF e$ <> "(" THEN EXIT SUB
 
-            'conflict with sub/function?
-            IF hashresflags AND (HASHFLAG_FUNCTION + HASHFLAG_SUB) THEN
-                IF ids(hashresref).internal_subfunc = 0 THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB 'QBASIC doesn't allow a variable of the same name as a user-defined sub/func
-                IF RTRIM$(id.n) = "WIDTH" AND ids(hashresref).subfunc = 2 THEN GOTO varname_exception
-                musthave$ = RTRIM$(id.musthave)
-                IF LEN(musthave$) = 0 THEN
-                    IF RTRIM$(ids(hashresref).musthave) = "$" THEN
-                        'a sub/func requiring "$" can co-exist with implicit numeric variables
-                        'and, as in QBasic, with DIM name AS STRING when it is a built-in function
-                        'with arguments (DIM LCASE AS STRING next to LCASE$(x$)): name$( is then
-                        'always the call, as a scalar cannot be indexed
-                        IF INSTR(id.mayhave, "$") THEN
-                            IF ids(hashresref).subfunc <> 1 OR ids(hashresref).args = 0 THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
-                        END IF
-                    ELSE
-                        Give_Error "Name already in use (" + n$ + ")": EXIT SUB 'Implicitly defined variables cannot conflict with sub/func names
-                    END IF
-                END IF 'len(musthave$)=0
-                IF INSTR(musthave$, "$") THEN
-                    IF RTRIM$(ids(hashresref).musthave) = "$" THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB 'A sub/function name already exists as a string
-                    '(allow)
-                ELSE
-                    IF RTRIM$(ids(hashresref).musthave) <> "$" THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB 'A non-"$" sub/func name already exists with this name
-                END IF
-            END IF 'HASHFLAG_FUNCTION + HASHFLAG_SUB
+    B = 1
+    FOR i = i TO n
+        e$ = getelement(ca$, i)
+        IF e$ = "(" THEN B = B + 1
+        IF e$ = ")" THEN B = B - 1
+        IF B = 0 THEN EXIT FOR
+        IF LEN(elements$) THEN elements$ = elements$ + sp + e$ ELSE elements$ = e$
+    NEXT
+    IF B <> 0 THEN Give_Error "Expected )": EXIT SUB
+    i = i + 1 'the element after ")"
 
-            'conflict with constant?
-            IF hashresflags AND HASHFLAG_CONSTANT THEN
-                scope1 = constsubfunc(hashresref)
-                IF (scope1 = 0 AND AllowLocalName = 0) OR scope1 = scope2 THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
-            END IF
+    IF commonoption THEN elements$ = "?"
+    'DIM [SHARED] name() declares a dynamic array whose dimensions come with a later REDIM
+    IF LEN(elements$) = 0 AND dimoption = 1 THEN elements$ = "?"
 
-            'conflict with variable?
-            IF hashresflags AND HASHFLAG_VARIABLE THEN
-                astype1 = 0: IF ASC(ids(hashresref).musthave) = 32 THEN astype1 = 1
-                scope1 = ids(hashresref).insubfuncn
-                IF astype1 = 1 AND astype2 = 1 THEN
-                    IF scope1 = scope2 THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
-                END IF
-                'same type?
-                IF id.t = ids(hashresref).t THEN
-                    IF id.tsize = ids(hashresref).tsize THEN
-                        IF scope1 = scope2 THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
-                    END IF
-                END IF
-                'will astype'd fixed STRING-variable mask a non-fixed string?
-                IF id.t AND ISFIXEDLENGTH THEN
-                    IF astype2 = 1 THEN
-                        IF ids(hashresref).t AND ISSTRING THEN
-                            IF (ids(hashresref).t AND ISFIXEDLENGTH) = 0 THEN
-                                IF scope1 = scope2 THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
-                            END IF
-                        END IF
-                    END IF
-                END IF
-            END IF
+    'name() means: the array will be static when it is formally dimensioned later
+    'note: listed arrays are always created in dynamic memory, but their contents are not erased
+    '      this differs from static arrays from SUB...STATIC and the unique QBNex method -> STATIC arrayname(100)
+    IF dimoption = 3 AND LEN(elements$) = 0 THEN listarray = 1
 
-            varname_exception:
-            IF hashres <> 1 THEN hashres = HashFindCont(hashresflags, hashresref) ELSE hashres = 0
-        LOOP
-    END IF 'reginternalvariable
-END IF 'variable
+    IF i >= n + 1 THEN e$ = "" ELSE e$ = getelement(a$, i): i = i + 1
+END SUB
 
-'array?
-IF id.arraytype THEN
-    hashflags = hashflags + HASHFLAG_ARRAY
-    allow = 0
-    ary_recheck:
-    scope2 = subfuncn
-    IF ASC(id.musthave) = 32 THEN astype2 = 1 '"AS type" declaration?
-    hashchkflags = HASHFLAG_RESERVED + HASHFLAG_SUB + HASHFLAG_FUNCTION + HASHFLAG_ARRAY
-    hashres = HashFind(n$, hashchkflags, hashresflags, hashresref)
-    DO WHILE hashres
+'An error if this SUB already has an array of the same name that is not told apart by its type
+SUB CheckArrayName (varname$, typ$, dimmethod)
+    typeBits = ISFLOAT + ISUDT + 511 + ISUNSIGNED + ISSTRING + ISFIXEDLENGTH
+    DIM pass AS LONG
 
-        'conflict with reserved word?
-        IF hashresflags AND HASHFLAG_RESERVED THEN
-            musthave$ = RTRIM$(id.musthave)
-            IF INSTR(musthave$, "$") THEN
-                'All reserved words can be used as variables in QBASIC if "$" is appended to the variable name!
-                '(allow)
-            ELSE
-                Give_Error "Name already in use (" + n$ + ")": EXIT SUB 'Conflicts with reserved word
-            END IF
-        END IF 'HASHFLAG_RESERVED
-
-        'conflict with sub/function?
-        IF hashresflags AND (HASHFLAG_FUNCTION + HASHFLAG_SUB) THEN
-            IF ids(hashresref).internal_subfunc = 0 THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB 'QBASIC doesn't allow a variable of the same name as a user-defined sub/func
-            IF RTRIM$(id.n) = "WIDTH" AND ids(hashresref).subfunc = 2 THEN GOTO arrayname_exception
-            musthave$ = RTRIM$(id.musthave)
-
-            IF LEN(musthave$) = 0 THEN
-                IF RTRIM$(ids(hashresref).musthave) = "$" THEN
-                    'a sub/func requiring "$" can co-exist with implicit numeric variables
-                    IF INSTR(id.mayhave, "$") THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
-                ELSE
-                    Give_Error "Name already in use (" + n$ + ")": EXIT SUB 'Implicitly defined variables cannot conflict with sub/func names
-                END IF
-            END IF 'len(musthave$)=0
-            IF INSTR(musthave$, "$") THEN
-                IF RTRIM$(ids(hashresref).musthave) = "$" THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB 'A sub/function name already exists as a string
-                '(allow)
-            ELSE
-                IF RTRIM$(ids(hashresref).musthave) <> "$" THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB 'A non-"$" sub/func name already exists with this name
-            END IF
-        END IF 'HASHFLAG_FUNCTION + HASHFLAG_SUB
-
-        'conflict with array?
-        IF hashresflags AND HASHFLAG_ARRAY THEN
-            astype1 = 0: IF ASC(ids(hashresref).musthave) = 32 THEN astype1 = 1
-            scope1 = ids(hashresref).insubfuncn
-            IF astype1 = 1 AND astype2 = 1 THEN
-                IF scope1 = scope2 THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
-            END IF
-            'same type?
-            IF id.arraytype = ids(hashresref).arraytype THEN
-                IF id.tsize = ids(hashresref).tsize THEN
-                    IF scope1 = scope2 THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
-                END IF
-            END IF
-            'will astype'd fixed STRING-variable mask a non-fixed string?
-            IF id.arraytype AND ISFIXEDLENGTH THEN
-                IF astype2 = 1 THEN
-                    IF ids(hashresref).arraytype AND ISSTRING THEN
-                        IF (ids(hashresref).arraytype AND ISFIXEDLENGTH) = 0 THEN
-                            IF scope1 = scope2 THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
-                        END IF
-                    END IF
-                END IF
+    typ2$ = symbol2fulltypename$(typ$)
+    t = typname2typ(typ2$): ts = typname2typsize
+    n$ = varname$
+    FOR pass = 1 TO 2 'without a type symbol, then with it
+        IF FindArray(n$) THEN
+            IF id.insubfuncn = subfuncn THEN 'global cannot conflict with static
+                conflict = (id.arraytype AND typeBits) = (t AND typeBits) AND ts = id.tsize
+                IF LEN(RTRIM$(id.musthave)) = 0 AND dimmethod = 0 THEN conflict = -1 'explicit over explicit
+                IF conflict THEN Give_Error "Name already in use (" + n$ + ")": EXIT SUB
             END IF
         END IF
-
-        arrayname_exception:
-        IF hashres <> 1 THEN hashres = HashFindCont(hashresflags, hashresref) ELSE hashres = 0
-    LOOP
-END IF 'array
-
-'add it to the hash table
-HashAdd n$, hashflags, currentid
-IF LEN(subfunc) <> 0 AND id.subfunc = 0 THEN localHashItems$ = localHashItems$ + MKL$(HashListNext - 1)
-
+        IF t AND ISUDT THEN EXIT SUB
+        n$ = varname$ + type2symbol$(typ2$)
+        IF Error_Happened THEN EXIT SUB
+    NEXT
 END SUB

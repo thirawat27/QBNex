@@ -6,7 +6,7 @@ use super::{e, Stop, R, V};
 use qb_runtime::mem::{self, MemBlock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Lock shared by `_MEM(variable)` blocks (one for the whole program, not one per scope).
+/// Lock shared by the blocks over nothing: `_MEM` of an array without elements or of "".
 static VAR_LOCK: AtomicUsize = AtomicUsize::new(0);
 
 fn var_lock() -> *mut mem::MemLock {
@@ -96,16 +96,19 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 chk(err)?;
             }
             "_MEMVAR" => {
-                // SAFETY: the address is live VM storage of `size` bytes.
-                let b = unsafe { mem::mem(p(1) as isize, i(2) as isize, i(3) as i32, i(4) as isize, var_lock()) };
+                let lock = vm.var_lock(p(1)).unwrap_or_else(var_lock);
+                // SAFETY: the address is VM storage of `size` bytes, live as long as the lock.
+                let b = unsafe { mem::mem(p(1) as isize, i(2) as isize, i(3) as i32, i(4) as isize, lock) };
                 set_blk(vm, p(0), b)?;
             }
             "_MEMSTR" => {
                 // a variable-length STRING: its current characters, one byte per element
                 let n = vm.load_str(p(1))?.len();
                 let q = vm.str_data(p(1))?;
-                // SAFETY: the characters stay in place until the string is assigned again.
-                let b = unsafe { mem::mem(q as isize, n as isize, i(2) as i32, 1, var_lock()) };
+                let lock = vm.str_lock(p(1))?.unwrap_or_else(var_lock);
+                // SAFETY: the characters stay in place until the string is assigned again,
+                // which ends the lock.
+                let b = unsafe { mem::mem(q as isize, n as isize, i(2) as i32, 1, lock) };
                 set_blk(vm, p(0), b)?;
             }
             "_MEMEXISTS" => {

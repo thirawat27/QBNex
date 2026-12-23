@@ -12,9 +12,6 @@ IF n = 2 THEN
             IF (sf = 2) <> (LEFT$(subfunc, 4) = "SUB_") THEN a$ = "EXIT " + secondelement$ + " must be used within a " + secondelement$: GOTO errmes
 
             IrE "jmp ~EXIT"
-            IF LEFT$(subfunc, 4) = "SUB_" THEN secondelement$ = SCase$("Sub") ELSE secondelement$ = SCase$("Function")
-            l$ = SCase$("Exit") + sp + secondelement$
-            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
             GOTO finishedline
         END IF
     END IF
@@ -35,7 +32,6 @@ IF n >= 1 THEN
         IF getelement$(a$, 2) <> "(" THEN a$ = "Expected ( after ASC": GOTO errmes
 
         'calculate 3 parts
-        useposition = 0
         part = 1
         i = 3
         a3$ = ""
@@ -65,7 +61,6 @@ IF n >= 1 THEN
 
         IF part = 2 THEN 'eg. ASC(a$,i)=65
         IF getelement$(a$, i + 1) <> "=" THEN a$ = "Expected =": GOTO errmes
-        useposition = 1
         position$ = a3$
         part = 3: a3$ = "": i = i + 1: GOTO ascgotpart
     END IF
@@ -87,7 +82,6 @@ IF LEN(stringvariable$) = 0 OR LEN(position$) = 0 THEN a$ = "Expected ASC ( ... 
 'validate stringvariable$
 stringvariable$ = fixoperationorder$(stringvariable$)
 IF Error_Happened THEN GOTO errmes
-l$ = SCase$("Asc") + sp2 + "(" + sp2 + tlayout$
 
 e$ = evaluate(stringvariable$, sourcetyp)
 IF Error_Happened THEN GOTO errmes
@@ -97,11 +91,9 @@ IF Error_Happened THEN GOTO errmes
 
 
 IF position$ = "1" THEN
-    IF useposition THEN l$ = l$ + sp2 + "," + sp + "1" + sp2 + ")" + sp + "=" ELSE l$ = l$ + sp2 + ")" + sp + "="
 
     e$ = fixoperationorder$(expression$)
     IF Error_Happened THEN GOTO errmes
-    l$ = l$ + sp + tlayout$
     e$ = evaluatetotyp(e$, 32&)
     IF Error_Happened THEN GOTO errmes
 
@@ -109,17 +101,14 @@ ELSE
 
     e$ = fixoperationorder$(position$)
     IF Error_Happened THEN GOTO errmes
-    l$ = l$ + sp2 + "," + sp + tlayout$ + sp2 + ")" + sp + "="
     e$ = evaluatetotyp(e$, 32&)
     IF Error_Happened THEN GOTO errmes
     e$ = fixoperationorder$(expression$)
     IF Error_Happened THEN GOTO errmes
-    l$ = l$ + sp + tlayout$
     e$ = evaluatetotyp(e$, 32&)
     IF Error_Happened THEN GOTO errmes
 
 END IF
-layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 GOTO finishedline
 END IF
 END IF
@@ -170,7 +159,6 @@ IF n >= 1 THEN
         'check if it is a valid source string
         stringvariable$ = fixoperationorder$(stringvariable$)
         IF Error_Happened THEN GOTO errmes
-        l$ = SCase$("Mid$") + sp2 + "(" + sp2 + tlayout$
         e$ = evaluate(stringvariable$, sourcetyp)
         IF Error_Happened THEN GOTO errmes
         IF (sourcetyp AND ISREFERENCE) = 0 OR (sourcetyp AND ISSTRING) = 0 THEN a$ = "MID$ expects a string variable/array-element as its first argument": GOTO errmes
@@ -179,25 +167,20 @@ IF n >= 1 THEN
 
         start$ = fixoperationorder$(start$)
         IF Error_Happened THEN GOTO errmes
-        l$ = l$ + sp2 + "," + sp + tlayout$
         start$ = evaluatetotyp((start$), 32&)
 
         stringexpression$ = fixoperationorder$(stringexpression$)
         IF Error_Happened THEN GOTO errmes
-        l2$ = tlayout$
         stringexpression$ = evaluatetotyp(stringexpression$, ISSTRING)
         IF Error_Happened THEN GOTO errmes
 
         IF LEN(length$) THEN
             length$ = fixoperationorder$(length$)
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp2 + "," + sp + tlayout$
             length$ = evaluatetotyp(length$, 32&)
             IF Error_Happened THEN GOTO errmes
         END IF
 
-        l$ = l$ + sp2 + ")" + sp + "=" + sp + l2$
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishedline
     END IF
 END IF
@@ -206,7 +189,6 @@ END IF
 IF n >= 2 THEN
     IF firstelement$ = "ERASE" THEN
         i = 2
-        l$ = SCase$("Erase")
         erasenextarray:
         var$ = getelement$(ca$, i)
         x$ = var$: ls$ = removesymbol(x$)
@@ -214,7 +196,6 @@ IF n >= 2 THEN
 
         IF FindArray(var$) THEN
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp + RTRIM$(id.cn) + ls$
             'erase the array
             GOTO erasedarray
         END IF
@@ -224,12 +205,10 @@ IF n >= 2 THEN
         erasedarray:
         IF i < n THEN
             i = i + 1: n$ = getelement$(a$, i): IF n$ <> "," THEN a$ = "Expected ,": GOTO errmes
-            l$ = l$ + sp2 + ","
             i = i + 1: IF i > n THEN a$ = "Expected , ...": GOTO errmes
             GOTO erasenextarray
         END IF
 
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishedline
     END IF
 END IF

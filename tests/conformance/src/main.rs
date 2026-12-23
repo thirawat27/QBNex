@@ -22,8 +22,9 @@
 //! end (graphics pages only); see `crates/runtime/core/src/gfx/capture.rs`. Each
 //! record is summarised as one line (size, depth, mode, FNV-1a 64 hash of the
 //! whole record). When records exist they are compared with `<name>.fb`, so the
-//! golden framebuffer is pixel- and palette-exact. `--fb-dump <dir>` keeps the
-//! raw captures (`<tag>.fbraw`) for debugging a mismatch.
+//! golden framebuffer is pixel- and palette-exact. Records without a `<name>.fb`
+//! fail the case. `--fb-dump <dir>` keeps the raw captures (`<tag>.fbraw`) for
+//! debugging a mismatch.
 //!
 //! OpenGL (`SUB _GL`): on a host without an OpenGL context the runner reports
 //! `qb-exec: SUB _GL is not run: no OpenGL context` on stderr; such a case is
@@ -294,7 +295,7 @@ fn run_program(opts: &Options, case: &Path, qb_args: &[String]) -> Result<(Vec<u
         .join(if cfg!(windows) { format!("{tag}.exe") } else { tag.clone() });
     let _ = fs::remove_file(&exe);
 
-    // Compile from the repository root: qb resolves internal/ relative to itself.
+    // Compile from the repository root: qb finds its files relative to itself.
     let mut compile = Command::new(&opts.qb);
     // Runtime errors print to stderr and fail instead of opening a modal dialog.
     compile.env("QBNEX_NO_ERROR_DIALOG", "1");
@@ -311,11 +312,7 @@ fn run_program(opts: &Options, case: &Path, qb_args: &[String]) -> Result<(Vec<u
         Err(e) => return Err(format!("compile: {e}")),
     };
     if compile_out.0 != Some(0) || !exe.exists() {
-        return Err(format!(
-            "compile failed (exit {:?})\n{}",
-            compile_out.0,
-            String::from_utf8_lossy(&compile_out.1)
-        ));
+        return Err(compile_failure(&compile_out));
     }
 
     let stdin = fs::read(case.with_extension("in")).ok();
@@ -438,24 +435,27 @@ fn run_case(opts: &Options, case: &Path) -> Outcome {
             ))
         }
     }
-    let expected_frames = fs::read(&fb_path).map(|b| normalise(&b)).unwrap_or_default();
-    if expected_frames == frames {
-        Outcome::Pass
-    } else if !fb_path.exists() {
-        // No frame golden: the case only checks stdout. Cases whose frames
-        // an older oracle build cannot produce (input scripts) have none.
-        Outcome::Pass
-    } else if expected_frames.is_empty() {
-        Outcome::Fail(format!(
+    match check_frames(fs::read(&fb_path).ok(), &frames, &fb_path) {
+        Ok(()) => Outcome::Pass,
+        Err(e) => Outcome::Fail(e),
+    }
+}
+
+/// The captured frames against `<name>.fb` (`expected`, None when there is no such file).
+fn check_frames(expected: Option<Vec<u8>>, frames: &[u8], fb_path: &Path) -> Result<(), String> {
+    match expected.map(|e| normalise(&e)) {
+        Some(e) if e != frames => Err(format!("framebuffer differs, {}", first_difference(&e, frames))),
+        None if !frames.is_empty() => Err(format!(
             "program captured framebuffer output but {} is missing (run with --bless on a trusted build)",
             fb_path.display()
-        ))
-    } else {
-        Outcome::Fail(format!(
-            "framebuffer differs, {}",
-            first_difference(&expected_frames, &frames)
-        ))
+        )),
+        _ => Ok(()),
     }
+}
+
+/// What a case that does not compile reports: a panic of the compiler is on stderr.
+fn compile_failure((code, stdout, stderr): &RunOutput) -> String {
+    format!("compile failed (exit {code:?})\n{}{}", String::from_utf8_lossy(stdout), String::from_utf8_lossy(stderr))
 }
 
 /// FNV-1a, 64-bit.
@@ -636,5 +636,36 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: &[u8] = b"frame 0 kind=1 320x200 bpp=1 mode=13 pal=256 fnv=00\n";
+    const OTHER: &[u8] = b"frame 0 kind=1 320x200 bpp=1 mode=13 pal=256 fnv=01\n";
+
+    fn check(expected: Option<&[u8]>, frames: &[u8]) -> Result<(), String> {
+        check_frames(expected.map(<[u8]>::to_vec), frames, Path::new("x.fb"))
+    }
+
+    #[test]
+    fn frames_are_compared_with_the_golden() {
+        assert_eq!(check(Some(FRAME), FRAME), Ok(()));
+        assert!(check(Some(OTHER), FRAME).unwrap_err().contains("framebuffer differs"));
+        assert!(check(Some(FRAME), b"").unwrap_err().contains("framebuffer differs"));
+    }
+
+    #[test]
+    fn frames_without_a_golden_fail() {
+        assert!(check(None, FRAME).unwrap_err().contains("x.fb is missing"));
+        assert_eq!(check(None, b""), Ok(()));
+    }
+
+    #[test]
+    fn a_compile_failure_shows_both_streams() {
+        let text = compile_failure(&(Some(101), b"from stdout".to_vec(), b"thread 'main' panicked".to_vec()));
+        assert!(text.contains("exit Some(101)") && text.contains("from stdout") && text.contains("panicked"), "{text}");
     }
 }

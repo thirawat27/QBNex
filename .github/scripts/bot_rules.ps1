@@ -15,7 +15,7 @@ $Rules = @(
        Keywords = '\bstdlib\b|standard library' }
     @{ Label = 'area: bootstrap';    Color = 'b60205'; Description = 'bootstrap/qbnex.qir, the seed build of the compiler'; Paths = @('bootstrap/*')
        Keywords = '\bbootstrap\b|qbnex\.qir|fixpoint|self-?host' }
-    @{ Label = 'area: runtime';      Color = '0e8a16'; Description = 'The runtime library programs link against'; Paths = @('crates/runtime/*')
+    @{ Label = 'area: runtime';      Color = '0e8a16'; Description = 'The runtime library programs link against'; Paths = @('crates/runtime/*', 'crates/compat/*')
        Keywords = '\bruntime\b|graphics|_newimage|\bscreen\s+\d|\bsound\b|\baudio\b|keyboard|\bmouse\b|\bfont\b|\bwindow\b|\bON TIMER\b' }
     @{ Label = 'area: gpu';          Color = '7057ff'; Description = 'GPU drawing and compute in the runtime'; Paths = @('crates/runtime/gpu/*')
        Keywords = '\bgpu\b|opengl|vulkan|\bmetal\b|wgpu|\bshader' }
@@ -23,7 +23,7 @@ $Rules = @(
        Keywords = '\bvm\b|\bjit\b|cranelift|native (exe|executable|build)|segfault|stack overflow|declare library' }
     @{ Label = 'area: web';          Color = '5319e7'; Description = 'The WebAssembly runtime and web packer'; Paths = @('crates/web/*', 'crates/tools/web-pack/*', '.github/scripts/build_web_wasm.sh')
        Keywords = '\bwasm\b|webassembly|\bbrowser\b|\bqb web\b' }
-    @{ Label = 'area: compat';       Color = 'c5def5'; Description = 'QB64 and QBasic compatibility'; Paths = @('crates/compat/*')
+    @{ Label = 'area: compat';       Color = 'c5def5'; Description = 'QB64 and QBasic compatibility'; Paths = @('docs/dev/deviations.md')
        Keywords = '\bqb64\b|quick ?basic|qbasic 1\.1|compatib' }
     @{ Label = 'area: tools';        Color = 'bfdadc'; Description = 'Developer tools, build scripts and repository settings'; Paths = @('crates/tools/*', 'scripts/*', 'qb.cmd', 'qbnex.cmd', '.gitignore', '.gitattributes', '.editorconfig') }
     @{ Label = 'area: lsp';          Color = 'bfd4f2'; Description = 'The language server, debug adapter and formatter'; Paths = @('crates/tools/lsp/*', 'crates/tools/dap/*', 'crates/tools/fmt/*')

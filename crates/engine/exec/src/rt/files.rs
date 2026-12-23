@@ -27,60 +27,27 @@ pub(crate) fn print(ch: i32, data: &[u8], tab: bool, newline: bool) -> R<bool> {
 
 /// Value of an INPUT # number (the digits `qb_runtime::fileio` parsed).
 fn num_value(n: &fio::NumRepr) -> R<f64> {
-    let d = &n.digit[..n.digits as usize];
-    if d.is_empty() {
-        return Ok(0.0);
+    match qb_runtime::numparse::n_float(n) {
+        Some(v) => Ok(v.to_f64()),
+        None => e(code::OVERFLOW),
     }
-    let radix = match n.hex {
-        1 => 16,
-        2 => 8,
-        3 => 2,
-        _ => 0,
-    };
-    if radix != 0 {
-        let mut v: i64 = 0;
-        for c in d {
-            let x = (*c as char).to_digit(16).unwrap_or(0) as i64;
-            v = v.wrapping_mul(radix).wrapping_add(x);
-        }
-        return Ok(v as f64);
+}
+
+/// The value of an INPUT item written as a whole number, in digits only.
+pub(crate) fn whole_number(text: &[u8]) -> Option<i128> {
+    let t = std::str::from_utf8(text).ok()?.trim();
+    let digits = t.strip_prefix(['-', '+']).unwrap_or(t);
+    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
     }
-    if n.exp > 308 {
-        return e(code::OVERFLOW);
-    }
-    if n.exp < -324 {
-        return Ok(0.0);
-    }
-    let mut s = String::new();
-    if n.neg != 0 {
-        s.push('-');
-    }
-    s.push(d[0] as char);
-    s.push('.');
-    if d.len() == 1 {
-        s.push('0');
-    } else {
-        for c in &d[1..d.len().min(17)] {
-            s.push(*c as char);
-        }
-    }
-    s.push_str(&format!("E{}", n.exp));
-    match s.parse::<f64>() {
-        Ok(v) if v.is_finite() => Ok(v),
-        _ => e(code::OVERFLOW),
-    }
+    t.strip_prefix('+').unwrap_or(t).parse().ok()
 }
 
 /// The 64-bit integer an INPUT item stands for, when it is a whole number in the
 /// range of `_INTEGER64` / `_UNSIGNED _INTEGER64` (the bits of a value above
 /// `i64::MAX`); None: take it as a DOUBLE and round.
 pub(crate) fn exact_i64(text: &[u8]) -> Option<i64> {
-    let t = std::str::from_utf8(text).ok()?.trim();
-    let digits = t.strip_prefix(['-', '+']).unwrap_or(t);
-    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let v: i128 = t.strip_prefix('+').unwrap_or(t).parse().ok()?;
+    let v = whole_number(text)?;
     if v < i128::from(i64::MIN) || v > i128::from(u64::MAX) {
         return None;
     }

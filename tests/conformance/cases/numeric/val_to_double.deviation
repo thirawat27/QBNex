@@ -1,0 +1,1 @@
+A DOUBLE gets VAL(text) correctly rounded; legacy rounded it to 80 bits first. Expected output written by hand.

@@ -1,0 +1,1 @@
+QB64 wrote the bytes of a tile into the first quarter of the rows of a 32-bit page, whatever was drawn there. A tile holds attributes, which a 32-bit page does not have: error 5, the page unchanged.

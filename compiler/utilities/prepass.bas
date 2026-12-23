@@ -45,10 +45,8 @@ SUB ResetPostPrepassState
     inclevel = 0
     includeOnceFiles$ = ""
     subfuncn = 0
-    lastLineReturn = 0
-    lastLine = 0
-    firstLine = 1
     UserDefineCount = 7
+    ExecCounter = 0 'an open $IF is reported by the main pass
 
     FOR i = 0 TO constlast
         constdefined(i) = 0
@@ -62,16 +60,14 @@ END SUB
 
 SUB StartMainPassSession
 
-    continueline = 0
-    endifs = 0
-    lineelseused = 0
-    continuelinefrom = 0
     linenumber = 0
     reallinenumber = 0
-    declaringlibrary = 0
-    percentage = -1
 
-    IF UseGL THEN gl_include_content 'SUB _GL declared: register _gl* SUB/FUNCTIONs and _GL_* constants
+    IF UseGL THEN 'SUB _GL declared: register _gl* SUB/FUNCTIONs and _GL_* constants
+        qbnexprefix$ = "_"
+        gl_include_content
+        IF qbnexprefix_set THEN qbnexprefix$ = "": gl_include_content 'and the names without the _
+    END IF
 END SUB
 
 FUNCTION Source_Continues% (text$)
@@ -139,6 +135,7 @@ END FUNCTION
 
 FUNCTION IncludeHasLine%
     'the file being included has a line left (in the range asked for)
+    IF LOF(99 + inclevel) = 0 THEN EXIT FUNCTION 'EOF is not set for an empty file
     IF EOF(99 + inclevel) THEN EXIT FUNCTION
     IF incRangeEnd(inclevel) = 0 OR inclinenumber(inclevel) < incRangeEnd(inclevel) THEN IncludeHasLine% = -1
 END FUNCTION
@@ -153,12 +150,12 @@ FUNCTION NextIncludeLine$
     fh = 99 + inclevel
     DO
         LINE INPUT #fh, x
-        IF LEN(defFnBodyText$) THEN x = DefFn_IncludeLine$(x) 'its DEF FN became a FUNCTION (deffn.bas)
         x = StdLib_HideLocals$(incname(inclevel), inclinenumber(inclevel) + 1, x) 'a library module's own variables (imports.bas)
         inclinenumber(inclevel) = inclinenumber(inclevel) + 1
         IF LEN(text) THEN text = LEFT$(text, Source_TextEnd&(text) - 1) + " " + x ELSE text = x
         IF Source_Continues%(text) = 0 THEN EXIT DO
     LOOP WHILE IncludeHasLine%
+    IF LEN(defFnBodyText$) THEN text = DefFn_IncludeLine$(text) 'its DEF FN became a FUNCTION (deffn.bas)
     NextIncludeLine$ = text
 END FUNCTION
 

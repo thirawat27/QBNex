@@ -306,10 +306,17 @@ fn not_writable(dir: &Path, e: &std::io::Error) -> String {
     )
 }
 
+/// The program's own file: `exe` may be a link to it (some systems give the path the
+/// program was started by).
+fn real_file(exe: &Path) -> PathBuf {
+    std::fs::canonicalize(exe).map(qb_net::place::plain_path).unwrap_or_else(|_| exe.to_path_buf())
+}
+
 /// Puts `bytes` in place of the program at `exe`, which may be running. On Windows the
 /// running file is renamed to `<exe>.old` (deleted at the next start); elsewhere the new
 /// file is renamed over it, which a running program survives.
 pub fn replace_exe(exe: &Path, bytes: &[u8]) -> Result<(), String> {
+    let exe = &real_file(exe);
     let dir = exe.parent().ok_or("the program has no folder")?;
     let tmp = dir.join(format!(".qbit.new-{}", crate::store::unique()));
     let write = || -> std::io::Result<()> {
@@ -354,6 +361,7 @@ pub fn replace_exe(exe: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Deletes the `<exe>.old` files an update on Windows leaves (they are free once the old
 /// program has exited).
 pub fn remove_leftovers(exe: &Path) {
+    let exe = real_file(exe);
     let (Some(dir), Some(file)) = (exe.parent(), exe.file_name().map(|n| n.to_string_lossy().to_string())) else { return };
     let prefix = format!("{file}.old");
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -500,6 +508,32 @@ mod tests {
         remove_leftovers(&exe);
         let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         assert_eq!(names, vec![exe_name().to_string()], "no temporary or .old file stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Started by a link (macOS and Windows then give the link as the program's path), the
+    /// program is what gets replaced and the link stays a link.
+    #[test]
+    fn replacing_a_program_started_by_a_link() {
+        let dir = std::env::temp_dir().join(format!("qbit-selflink-{}", crate::store::unique()));
+        let (home, bin) = (dir.join("home"), dir.join("bin"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let (exe, link) = (home.join(exe_name()), bin.join(exe_name()));
+        std::fs::write(&exe, b"old").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        // Windows makes links only for administrators and in developer mode
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(&exe, &link).is_err() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        replace_exe(&link, b"new").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        remove_leftovers(&link);
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, "no temporary or .old file stays");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

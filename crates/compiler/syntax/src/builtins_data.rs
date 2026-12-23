@@ -130,7 +130,7 @@ pub(crate) static REGISTRY: &[(&str, bool, &str, &str)] = &[
     ("_FONTWIDTH", true, "", "_FONTWIDTH or _FONTWIDTH(fontHandle&)"),
     ("_FPS", false, "", "_FPS fps! or _FPS _Auto"),
     ("FRE", true, "", ""),
-    ("FREEFILE", true, "", "_FREEFILE"),
+    ("FREEFILE", true, "", "FREEFILE"),
     ("_FREEFONT", false, "", "_FREEFONT fontHandle&"),
     ("_FREEIMAGE", false, "", "_FREEIMAGE handle&"),
     ("_FREELIGHT", false, "", "_FREELIGHT light&"),

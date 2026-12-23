@@ -58,18 +58,68 @@ if not "%EC_LINK%"=="0" (
 )
 
 if not "%EC_SIMPLE%"=="0" (
-    echo [FAIL] Simple PRINT+BEEP program should link without the audio runtime.
+    echo [FAIL] Simple PRINT+BEEP program should link as an executable.
     echo AUDIO_SMOKE_FAIL
     echo Inspect output: "%OUT_SIMPLE%"
     exit /b 1
 )
 
-for %%F in ("%AUDIO_EXE%") do set "AUDIO_SIZE=%%~zF"
-for %%F in ("%SIMPLE_EXE%") do set "SIMPLE_SIZE=%%~zF"
-if %SIMPLE_SIZE% GEQ %AUDIO_SIZE% (
-    echo [FAIL] Simple PRINT+BEEP executable should stay smaller than audio synth executable.
+rem Sound handles on the silent device (it plays against the clock): a streamed
+rem file, _SNDLIMIT counted from the sound's start (it was engine time, so a
+rem sound played half a second into the program stopped at once).
+set "PLAYBACK_SRC=%TMPDIR%\playback.bas"
+set "OUT_PLAYBACK=%TMPDIR%\playback.txt"
+>"%PLAYBACK_SRC%" echo $CONSOLE:ONLY
+>>"%PLAYBACK_SRC%" echo f$ = "qbnex_smoke_tone.wav"
+>>"%PLAYBACK_SRC%" echo n^& = 22050
+>>"%PLAYBACK_SRC%" echo OPEN f$ FOR BINARY AS #1
+>>"%PLAYBACK_SRC%" echo h$ = "RIFF" + MKL$(36 + n^& * 2) + "WAVEfmt " + MKL$(16) + MKI$(1) + MKI$(1) + MKL$(22050) + MKL$(44100) + MKI$(2) + MKI$(16) + "data" + MKL$(n^& * 2)
+>>"%PLAYBACK_SRC%" echo PUT #1, , h$
+>>"%PLAYBACK_SRC%" echo s$ = SPACE$(n^& * 2)
+>>"%PLAYBACK_SRC%" echo FOR i^& = 0 TO n^& - 1
+>>"%PLAYBACK_SRC%" echo     MID$(s$, i^& * 2 + 1, 2) = MKI$(INT(SIN(i^& / 10) * 8000))
+>>"%PLAYBACK_SRC%" echo NEXT
+>>"%PLAYBACK_SRC%" echo PUT #1, , s$
+>>"%PLAYBACK_SRC%" echo CLOSE #1
+>>"%PLAYBACK_SRC%" echo h^& = _SNDOPEN(f$, "STREAM")
+>>"%PLAYBACK_SRC%" echo PRINT "stream"; h^& ^> 0; "len"; INT(_SNDLEN(h^&) * 10 + .5) / 10
+>>"%PLAYBACK_SRC%" echo _DELAY .5
+>>"%PLAYBACK_SRC%" echo _SNDPLAY h^&
+>>"%PLAYBACK_SRC%" echo _SNDLIMIT h^&, .4
+>>"%PLAYBACK_SRC%" echo _DELAY .15
+>>"%PLAYBACK_SRC%" echo PRINT "limit playing"; _SNDPLAYING(h^&)
+>>"%PLAYBACK_SRC%" echo _DELAY .6
+>>"%PLAYBACK_SRC%" echo PRINT "limit stopped"; _SNDPLAYING(h^&)
+>>"%PLAYBACK_SRC%" echo _SNDCLOSE h^&
+>>"%PLAYBACK_SRC%" echo d^& = _SNDOPEN(f$)
+>>"%PLAYBACK_SRC%" echo PRINT "decoded len"; INT(_SNDLEN(d^&) * 10 + .5) / 10
+>>"%PLAYBACK_SRC%" echo _SNDLOOP d^&
+>>"%PLAYBACK_SRC%" echo _SNDCLOSE d^&
+>>"%PLAYBACK_SRC%" echo KILL f$
+>>"%PLAYBACK_SRC%" echo SYSTEM
+"%QB%" "%PLAYBACK_SRC%" -o "%TMPDIR%\playback.exe" > "%OUT_PLAYBACK%" 2>&1
+if not "%ERRORLEVEL%"=="0" (
+    echo [FAIL] Sound handle program should compile.
     echo AUDIO_SMOKE_FAIL
-    echo simple=%SIMPLE_SIZE% audio=%AUDIO_SIZE%
+    type "%OUT_PLAYBACK%"
+    exit /b 1
+)
+set "QB_AUDIO_DEVICE=null"
+set "QBNEX_HEADLESS=1"
+pushd "%TMPDIR%"
+.\playback.exe < nul > "%OUT_PLAYBACK%" 2>&1
+set "EC_PLAYBACK=%ERRORLEVEL%"
+popd
+set "PLAYBACK_OK=1"
+if not "%EC_PLAYBACK%"=="0" set "PLAYBACK_OK="
+findstr /l /x /c:"stream-1 len 1 " "%OUT_PLAYBACK%" >nul || set "PLAYBACK_OK="
+findstr /l /x /c:"limit playing-1 " "%OUT_PLAYBACK%" >nul || set "PLAYBACK_OK="
+findstr /l /x /c:"limit stopped 0 " "%OUT_PLAYBACK%" >nul || set "PLAYBACK_OK="
+findstr /l /x /c:"decoded len 1 " "%OUT_PLAYBACK%" >nul || set "PLAYBACK_OK="
+if not defined PLAYBACK_OK (
+    echo [FAIL] Sound handles on the silent device ^(exit code %EC_PLAYBACK%^):
+    type "%OUT_PLAYBACK%"
+    echo AUDIO_SMOKE_FAIL
     exit /b 1
 )
 

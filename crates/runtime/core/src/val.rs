@@ -24,6 +24,15 @@ pub fn val(s: &[u8]) -> Result<F80, i32> {
     }
 }
 
+/// [`val`] as a DOUBLE, rounded once: by way of the 80-bit value a number just past
+/// the middle of two DOUBLEs was rounded to that middle first, and then down.
+pub fn val_f64(s: &[u8]) -> Result<f64, i32> {
+    match scan(s) {
+        Scan::Literal(at) => literal(&s[at..]).map(|v| v as f64),
+        Scan::Decimal(d) => Ok(d.to_f64()),
+    }
+}
+
 enum Scan {
     /// `&` seen at the start (index of the `&`).
     Literal(usize),
@@ -128,10 +137,33 @@ impl Decimal {
             return int_to_f80(v);
         }
         // value = D * 10^e10 with D the digit string as an integer.
-        // (Fixes a legacy defect: the sign applies to the written exponent.)
+        // (Fixes a legacy defect: in `e10` the sign applies to the written exponent.)
+        decimal_to_f80(self.neg, &self.digits, self.e10(), self.inexact_tail)
+    }
+
+    /// The power of ten the digits, as an integer, are multiplied with.
+    fn e10(&self) -> i64 {
         let written = if self.exponent_neg { -self.exponent } else { self.exponent };
-        let e10 = written + self.point_pos - self.digits.len() as i64;
-        decimal_to_f80(self.neg, &self.digits, e10, self.inexact_tail)
+        written + self.point_pos - self.digits.len() as i64
+    }
+
+    fn to_f64(&self) -> f64 {
+        if self.digits.is_empty() {
+            return 0.0;
+        }
+        let mut text = String::with_capacity(self.digits.len() + 24);
+        if self.neg {
+            text.push('-');
+        }
+        text.extend(self.digits.iter().map(|&d| char::from(b'0' + d)));
+        let mut e10 = self.e10();
+        if self.inexact_tail {
+            text.push('1');
+            e10 -= 1;
+        }
+        text.push('E');
+        text.push_str(&e10.to_string());
+        text.parse().unwrap_or(0.0)
     }
 }
 
@@ -220,6 +252,23 @@ mod tests {
         assert_eq!(f64_from_f80(encode(false, 16383, (1 << 63) | (1 << 10) | (1 << 3))), 1.0 + f64::EPSILON);
         assert_eq!(f64_from_f80(encode(false, 16383, (1 << 63) | (1 << 10))), 1.0); // exact tie -> even
         assert!(f64_from_f80(encode(false, 0x7FFF, (1 << 63) | 1)).is_nan());
+    }
+
+    #[test]
+    fn a_double_is_rounded_once() {
+        // just above the middle of 1 and the next DOUBLE, closer to it than the 80-bit
+        // format can tell: the literal is the next DOUBLE
+        let s = "1.000000000000000111022302462515654043";
+        assert_eq!(f64_from_f80(v(s)), 1.0);
+        assert_eq!(val_f64(s.as_bytes()), Ok(1.0 + f64::EPSILON));
+        let long = format!("1.00000000000000011102230246251565404236316680908203125{}1", "0".repeat(1200));
+        assert_eq!(val_f64(long.as_bytes()), Ok(1.0 + f64::EPSILON));
+        assert_eq!(val_f64(&long.as_bytes()[..long.len() - 1]), Ok(1.0));
+        for s in ["", "-0", "x", "  -12.5e1xyz", "1 2 3", "&HFFFFFFFFFFFFFFFF", "&O17", "123E-2", "9223372036854775807",
+            "1E400", "-1E400", "1E-400", "2.5E-324", "1E999999999999999999", "0.05", "1.7976931348623158E308"] {
+            assert_eq!(val_f64(s.as_bytes()), val(s.as_bytes()).map(f64_from_f80), "{s}");
+        }
+        assert_eq!(val_f64(b"&H10000000000000000"), Err(code::OVERFLOW));
     }
 
     #[test]

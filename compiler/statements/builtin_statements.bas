@@ -3,14 +3,11 @@
 IF firstelement$ = "CLOSE" OR firstelement$ = "RESET" THEN
     IF firstelement$ = "RESET" THEN
         IF n > 1 THEN a$ = "Syntax error - RESET takes no parameters": GOTO errmes
-        l$ = SCase$("Reset")
     ELSE
-        l$ = SCase$("Close")
     END IF
 
     IF n = 1 THEN
     ELSE
-        l$ = l$ + sp
         B = 0
         s = 0
         a3$ = ""
@@ -20,7 +17,6 @@ IF firstelement$ = "CLOSE" OR firstelement$ = "RESET" THEN
             IF a2$ = ")" THEN B = B - 1
             IF a2$ = "#" AND B = 0 THEN
                 IF s = 0 THEN s = 1 ELSE a$ = "Unexpected #": GOTO errmes
-                l$ = l$ + "#" + sp2
                 GOTO closenexta
             END IF
 
@@ -28,7 +24,6 @@ IF firstelement$ = "CLOSE" OR firstelement$ = "RESET" THEN
                 IF s = 2 THEN
                     e$ = fixoperationorder$(a3$)
                     IF Error_Happened THEN GOTO errmes
-                    l$ = l$ + tlayout$ + sp2 + "," + sp
                     e$ = evaluatetotyp(e$, 64&)
                     IF Error_Happened THEN GOTO errmes
                     a3$ = ""
@@ -48,15 +43,12 @@ IF firstelement$ = "CLOSE" OR firstelement$ = "RESET" THEN
         IF s = 2 THEN
             e$ = fixoperationorder$(a3$)
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + tlayout$
             e$ = evaluatetotyp(e$, 64&)
             IF Error_Happened THEN GOTO errmes
         ELSE
-            l$ = LEFT$(l$, LEN(l$) - 1)
         END IF
 
     END IF
-    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
     GOTO finishedline
 END IF 'close
 
@@ -82,9 +74,6 @@ END IF
 IF firstelement$ = "INPUT" THEN 'file input
 IF n > 1 THEN
     IF getelement$(a$, 2) = "#" THEN
-        l$ = SCase$("Input") + sp + "#": IF lineinput THEN l$ = SCase$("Line") + sp + l$
-
-        u$ = str2$(uniquenumber)
         'which file?
         IF n = 2 THEN a$ = "Expected # ... , ...": GOTO errmes
         a3$ = ""
@@ -102,7 +91,6 @@ IF n > 1 THEN
         inputgotfn:
         e$ = fixoperationorder$(a3$)
         IF Error_Happened THEN GOTO errmes
-        l$ = l$ + sp2 + tlayout$
         e$ = evaluatetotyp(e$, 64&)
         IF Error_Happened THEN GOTO errmes
         i = i + 1
@@ -121,7 +109,6 @@ IF n > 1 THEN
                 IF a3$ = "" THEN a$ = "Expected , ...": GOTO errmes
                 e$ = fixoperationorder$(a3$)
                 IF Error_Happened THEN GOTO errmes
-                l$ = l$ + sp2 + "," + sp + tlayout$
                 e$ = evaluate(e$, t)
                 IF Error_Happened THEN GOTO errmes
                 IF (t AND ISREFERENCE) = 0 THEN a$ = "Expected variable-name": GOTO errmes
@@ -141,7 +128,6 @@ IF n > 1 THEN
             END IF
             IF a3$ = "" THEN a3$ = a2$ ELSE a3$ = a3$ + sp + a2$
         NEXT
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishedline
     END IF
 END IF
@@ -149,21 +135,19 @@ END IF 'input#
 
 
 IF firstelement$ = "INPUT" THEN
-    l$ = SCase$("Input"): IF lineinput THEN l$ = SCase$("Line") + sp + l$
     commaneeded = 0
     i = 2
 
-    IF getelement$(a$, i) = ";" THEN i = i + 1: l$ = l$ + sp + ";"
+    IF getelement$(a$, i) = ";" THEN i = i + 1
 
     a2$ = getelement$(ca$, i)
     IF LEFT$(a2$, 1) = CHR$(34) THEN
-        e$ = fixoperationorder$(a2$): l$ = l$ + sp + tlayout$
+        e$ = fixoperationorder$(a2$)
         IF Error_Happened THEN GOTO errmes
         i = i + 1
         'MUST be followed by a ; or ,
         a2$ = getelement$(ca$, i)
         i = i + 1
-        l$ = l$ + sp2 + a2$
         IF a2$ = ";" THEN
             IF lineinput THEN GOTO finishedpromptstring
             GOTO finishedpromptstring
@@ -196,7 +180,6 @@ IF firstelement$ = "INPUT" THEN
             e$ = RIGHT$(e$, LEN(e$) - 1)
             e$ = fixoperationorder$(e$)
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp + tlayout$: IF i <> n THEN l$ = l$ + sp2 + ","
             e$ = evaluate(e$, t)
             IF Error_Happened THEN GOTO errmes
             IF (t AND ISREFERENCE) = 0 THEN a$ = "Expected variable": GOTO errmes
@@ -227,7 +210,6 @@ IF firstelement$ = "INPUT" THEN
     NEXT
     IF numvar = 0 THEN a$ = "Syntax error - Reference: INPUT [;] " + CHR$(34) + "[Question or statement text]" + CHR$(34) + "{,|;} variable[, ...] or INPUT ; variable[, ...]": GOTO errmes
     IF lineinput = 1 AND numvar > 1 THEN a$ = "Too many variables": GOTO errmes
-    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
     GOTO finishedline
 END IF
 
@@ -253,8 +235,6 @@ IF n > 1 THEN
     IF getelement$(a$, 2) = "#" THEN
         xfileprint a$, ca$, n
         IF Error_Happened THEN GOTO errmes
-        l$ = tlayout$
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishedline
     END IF '#
 END IF 'n>1
@@ -303,8 +283,6 @@ END IF
 
 xprint a$, ca$, n
 IF Error_Happened THEN GOTO errmes
-l$ = tlayout$
-layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 GOTO finishedline
 END IF
 
@@ -316,7 +294,6 @@ END IF
 'LSET/RSET
 IF firstelement$ = "LSET" OR firstelement$ = "RSET" THEN
     IF n = 1 THEN a$ = "Expected " + firstelement$ + " ...": GOTO errmes
-    IF firstelement$ = "LSET" THEN l$ = SCase$("LSet") ELSE l$ = SCase$("RSet")
     dest$ = ""
     source$ = ""
     part = 1
@@ -343,7 +320,6 @@ IF firstelement$ = "LSET" OR firstelement$ = "RSET" THEN
     'check if it is a valid source string
     f$ = fixoperationorder$(dest$)
     IF Error_Happened THEN GOTO errmes
-    l$ = l$ + sp + tlayout$ + sp + "="
     e$ = evaluate(f$, sourcetyp)
     IF Error_Happened THEN GOTO errmes
     IF LSetRecord&(e$, sourcetyp) THEN
@@ -351,8 +327,6 @@ IF firstelement$ = "LSET" OR firstelement$ = "RSET" THEN
         IF udtxvariable(LSetRecord&(e$, sourcetyp)) THEN a$ = "LSET/RSET cannot copy a TYPE that has a variable-length STRING field": GOTO errmes
         source$ = fixoperationorder$(source$)
         IF Error_Happened THEN GOTO errmes
-        l$ = l$ + sp + tlayout$
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         e$ = evaluate(source$, sourcetyp)
         IF Error_Happened THEN GOTO errmes
         IF LSetRecord&(e$, sourcetyp) = 0 THEN a$ = "LSET/RSET of a TYPE variable expects a TYPE variable after =": GOTO errmes
@@ -364,8 +338,6 @@ IF firstelement$ = "LSET" OR firstelement$ = "RSET" THEN
     IF Error_Happened THEN GOTO errmes
     source$ = fixoperationorder$(source$)
     IF Error_Happened THEN GOTO errmes
-    l$ = l$ + sp + tlayout$
-    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
     source$ = evaluatetotyp(source$, ISSTRING)
     IF Error_Happened THEN GOTO errmes
     GOTO finishedline
@@ -394,17 +366,12 @@ IF firstelement$ = "SWAP" THEN
 
     e1$ = fixoperationorder(e1$)
     IF Error_Happened THEN GOTO errmes
-    e1l$ = tlayout$
     e2$ = fixoperationorder(e2$)
     IF Error_Happened THEN GOTO errmes
-    e2l$ = tlayout$
     e1$ = evaluate(e1$, e1typ): e2$ = evaluate(e2$, e2typ)
     IF Error_Happened THEN GOTO errmes
     IF (e1typ AND ISREFERENCE) = 0 OR (e2typ AND ISREFERENCE) = 0 THEN a$ = "Expected variable": GOTO errmes
 
-    layoutdone = 1
-    l$ = SCase$("Swap") + sp + e1l$ + sp2 + "," + sp + e2l$
-    IF LEN(layout$) = 0 THEN layout$ = l$ ELSE layout$ = layout$ + sp + l$
 
     'swap strings?
     IF (e1typ AND ISSTRING) THEN
@@ -432,7 +399,6 @@ IF firstelement$ = "SWAP" THEN
             i = INSTR(a$, sp3): o$ = RIGHT$(a$, LEN(a$) - i)
             n$ = "UDT_" + RTRIM$(id.n): IF id.t = 0 THEN n$ = "ARRAY_" + n$ + "[0]"
             IF E = 0 THEN 'not an element of UDT u
-            lhsscope$ = scope$
             e$ = e2$: t2 = e2typ
             IF (t2 AND ISUDT) = 0 THEN a$ = "Expected SWAP with similar user defined type": GOTO errmes
             idnumber2 = VAL(e$)
@@ -442,7 +408,7 @@ IF firstelement$ = "SWAP" THEN
             i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): u2 = VAL(e$)
             i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): e2 = VAL(e$)
 
-            i = INSTR(e$, sp3): o2$ = RIGHT$(e$, LEN(e$) - i)
+            i = INSTR(e$, sp3)
             'WARNING: u2 may need minor modifications based on e to see if they are the same
             IF u <> u2 OR e2 <> 0 THEN a$ = "Expected SWAP with similar user defined type": GOTO errmes
             GOTO finishedline
@@ -480,11 +446,9 @@ IF firstelement$ = "OPTION" THEN
     e$ = getelement$(a$, 2)
     SELECT CASE e$
     CASE "BASE"
-        l$ = getelement$(a$, 3)
-        IF l$ <> "0" AND l$ <> "1" THEN a$ = "Expected OPTION BASE 0 or 1": GOTO errmes
-        IF l$ = "1" THEN optionbase = 1 ELSE optionbase = 0
-        l$ = SCase$("Option" + sp + "Base") + sp + l$
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
+        e$ = getelement$(a$, 3)
+        IF e$ <> "0" AND e$ <> "1" THEN a$ = "Expected OPTION BASE 0 or 1": GOTO errmes
+        IF e$ = "1" THEN optionbase = 1 ELSE optionbase = 0
         GOTO finishedline
     CASE "EXPLICIT", "_EXPLICIT"
         IF e$ = "EXPLICIT" AND qbnexprefix$ = "_" THEN
@@ -501,9 +465,6 @@ IF firstelement$ = "OPTION" THEN
             END IF
         END IF
 
-        l$ = SCase$("Option") + sp
-        IF e$ = "EXPLICIT" THEN l$ = l$ + SCase$("Explicit") ELSE l$ = l$ + SCase$("_Explicit")
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishedline
     CASE "EXPLICITARRAY", "_EXPLICITARRAY"
         IF e$ = "EXPLICITARRAY" AND qbnexprefix$ = "_" THEN
@@ -520,9 +481,6 @@ IF firstelement$ = "OPTION" THEN
             END IF
         END IF
 
-        l$ = SCase$("Option") + sp
-        IF e$ = "EXPLICITARRAY" THEN l$ = l$ + SCase$("ExplicitArray") ELSE l$ = l$ + SCase$("_ExplicitArray")
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         GOTO finishedline
     CASE ELSE
         IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""

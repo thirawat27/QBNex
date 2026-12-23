@@ -2,23 +2,12 @@
 //!
 //! The runtime draws into `u32` pixels `0xAARRGGBB`; in memory (little
 //! endian) that is B, G, R, A — uploaded as-is into a `Bgra8Unorm` texture and
-//! drawn into a rectangle of the target, black elsewhere. [`Blitter::draw`]
-//! picks the rectangle with [`fit_rect`]; [`Blitter::draw_rect`] takes one
-//! from the caller (the runtime passes its own window layout). The rectangle
-//! may extend past the target; the part outside is clipped. Filtering is
-//! nearest unless [`Blitter::smooth`] is set (bilinear).
+//! drawn into a rectangle of the target, black elsewhere. The caller gives the
+//! rectangle (the runtime passes its own window layout), which may extend past
+//! the target; the part outside is clipped. Filtering is nearest unless
+//! [`Blitter::smooth`] is set (bilinear).
 
 use crate::{Frame, Gpu};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fit {
-    /// Largest scale that keeps the aspect ratio.
-    Aspect,
-    /// Largest whole-number scale (at least 1), centred.
-    Integer,
-    /// Fill the whole target (aspect ratio not kept).
-    Stretch,
-}
 
 /// A render pass into `frame` that starts by filling it with black.
 fn black_pass<'e>(enc: &'e mut wgpu::CommandEncoder, frame: &Frame, label: &str) -> wgpu::RenderPass<'e> {
@@ -35,30 +24,6 @@ fn black_pass<'e>(enc: &'e mut wgpu::CommandEncoder, frame: &Frame, label: &str)
         occlusion_query_set: None,
         multiview_mask: None,
     })
-}
-
-/// The rectangle (x, y, w, h) a `fw`×`fh` framebuffer occupies in a `tw`×`th` target.
-pub fn fit_rect(fw: u32, fh: u32, tw: u32, th: u32, fit: Fit) -> (u32, u32, u32, u32) {
-    if fw == 0 || fh == 0 {
-        return (0, 0, 0, 0);
-    }
-    let (w, h) = match fit {
-        Fit::Stretch => (tw, th),
-        Fit::Integer => {
-            let k = (tw / fw).min(th / fh).max(1);
-            (fw * k, fh * k)
-        }
-        Fit::Aspect => {
-            // compare tw/th with fw/fh in integers
-            if u64::from(tw) * u64::from(fh) <= u64::from(th) * u64::from(fw) {
-                (tw, ((u64::from(tw) * u64::from(fh)) / u64::from(fw)) as u32)
-            } else {
-                (((u64::from(th) * u64::from(fw)) / u64::from(fh)) as u32, th)
-            }
-        }
-    };
-    let (w, h) = (w.min(tw), h.min(th));
-    ((tw - w) / 2, (th - h) / 2, w, h)
 }
 
 const SHADER: &str = r#"
@@ -116,7 +81,6 @@ pub struct Blitter {
     uniform: wgpu::Buffer,
     tex: Option<FbTexture>,
     format: wgpu::TextureFormat,
-    pub fit: Fit,
     /// Bilinear filtering (`_SMOOTH`, smooth full screen) instead of nearest.
     pub smooth: bool,
 }
@@ -190,7 +154,7 @@ impl Blitter {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Blitter { pipeline, layout, samplers, uniform, tex: None, format: target_format, fit: Fit::Aspect, smooth: false }
+        Blitter { pipeline, layout, samplers, uniform, tex: None, format: target_format, smooth: false }
     }
 
     /// Target format this blitter was made for.
@@ -206,14 +170,8 @@ impl Blitter {
     }
 
     /// Uploads `pixels` (`width`×`height`, `0xAARRGGBB`) and draws them into
-    /// `frame` at the rectangle [`fit_rect`] gives for [`Blitter::fit`].
-    pub fn draw(&mut self, gpu: &Gpu, frame: &Frame, pixels: &[u32], width: u32, height: u32) {
-        let (x, y, w, h) = fit_rect(width, height, frame.width, frame.height, self.fit);
-        self.draw_rect(gpu, frame, pixels, width, height, (x as i32, y as i32, w, h));
-    }
-
-    /// Uploads `pixels` and draws them into `frame` at `rect` (x, y, w, h in
-    /// target pixels; parts outside the target are clipped). Black elsewhere.
+    /// `frame` at `rect` (x, y, w, h in target pixels; parts outside the target
+    /// are clipped). Black elsewhere.
     pub fn draw_rect(&mut self, gpu: &Gpu, frame: &Frame, pixels: &[u32], width: u32, height: u32, rect: (i32, i32, u32, u32)) {
         if width == 0 || height == 0 {
             // (nothing to show: the frame is black, not what its texture held)

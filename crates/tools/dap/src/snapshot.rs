@@ -4,13 +4,43 @@ use serde::{Deserialize, Serialize};
 
 use qb_exec::debug::{self, VarScope};
 
+/// A float travels as its bits: JSON has no infinity and no NaN (`serde_json` writes
+/// `null` for them, which does not read back).
+mod bits {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(f: &f64, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u64(f.to_bits())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        u64::deserialize(d).map(f64::from_bits)
+    }
+}
+
+/// [`bits`] of a SINGLE.
+mod bits32 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(f: &f32, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u32(f.to_bits())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+        u32::deserialize(d).map(f32::from_bits)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "k", content = "v")]
 pub enum Val {
     Int(i64),
     UInt(u64),
+    #[serde(with = "bits32")]
     Single(f32),
+    #[serde(with = "bits")]
     Double(f64),
+    #[serde(with = "bits")]
     Float(f64),
     /// raw bytes of the string
     Str(Vec<u8>),
@@ -195,5 +225,22 @@ mod tests {
         assert_eq!(a.children()[2].0, "(0, 2)");
         let back: Val = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
         assert_eq!(back, a);
+    }
+
+    /// JSON has no infinity and no NaN: a value of a program that overflowed must
+    /// still reach the adapter, or the stop it belongs to is lost.
+    #[test]
+    fn infinity_and_nan_reach_the_adapter() {
+        let send = |v: &Val| -> Val { serde_json::from_str(&serde_json::to_string(v).unwrap()).unwrap() };
+        for f in [f64::INFINITY, f64::NEG_INFINITY, 0.1, -0.0, f64::MAX, f64::MIN_POSITIVE] {
+            assert_eq!(send(&Val::Double(f)), Val::Double(f));
+            assert_eq!(send(&Val::Float(f)), Val::Float(f));
+            assert_eq!(send(&Val::Single(f as f32)), Val::Single(f as f32));
+        }
+        // (a NaN is not equal to itself)
+        assert_eq!(send(&Val::Double(f64::NAN)).display(), "NaN");
+        assert_eq!(send(&Val::Float(f64::NAN)).display(), "NaN");
+        assert_eq!(send(&Val::Single(f32::NAN)).display(), "NaN");
+        assert_eq!(send(&Val::Single(f32::NEG_INFINITY)).display(), "-inf");
     }
 }

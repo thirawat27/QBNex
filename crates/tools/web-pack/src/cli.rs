@@ -25,6 +25,7 @@ options:
                            system (repeatable). The folder name is kept as a path
                            prefix, so -d levels gives levels/<file>; `.` and the
                            folder the program is in add the files at the top.
+                           Names that start with . (.git, .env) are left out.
                            Without -d nothing is added
   -t, --title <text>       page title (default: the program's file name)
   -o, --out <path>         output folder; a name ending in .html means -s

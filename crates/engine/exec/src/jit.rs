@@ -1278,11 +1278,10 @@ impl Lower<'_> {
         }
     }
 
-    /// [`Lower::for_exit`] of an INTEGER or LONG counter, whose 64-bit counter and
-    /// limit are both near the 32-bit range so `v - lim` cannot overflow: with
-    /// `s` = -1 for a negative STEP and 0 otherwise, the loop is done when
-    /// `(v - lim) XOR s > s`. `s` does not change in the loop, which leaves a
-    /// subtract, an XOR and a compare per iteration.
+    /// [`Lower::for_exit`] of an INTEGER or LONG counter: with `s` = -1 for a negative
+    /// STEP and 0 otherwise, the loop is done when `v XOR s > lim XOR s` (NOT turns the
+    /// order round and cannot overflow, whatever the limit). `s` and `lim XOR s` do not
+    /// change in the loop, which leaves an XOR and a compare per iteration.
     fn for_exit_narrow(&mut self, v: u32, lim: u32, step: u32) -> u32 {
         if self.fors.contains_key(&step) {
             return self.for_exit(v, lim, step, Class::Int);
@@ -1291,12 +1290,12 @@ impl Lower<'_> {
         let zero = self.konst_i(0);
         let s = self.cmp(Cmp::Lt, step, zero, Class::Int);
         let (v, lim) = (self.get(v, Class::Int), self.get(lim, Class::Int));
-        let d = self.tmp(Class::Int);
-        self.insts.push(Inst::Bin { op: BinOp::Sub, dst: d, a: v, b: lim });
         let x = self.tmp(Class::Int);
-        self.insts.push(Inst::Bin { op: BinOp::Xor, dst: x, a: d, b: s });
+        self.insts.push(Inst::Bin { op: BinOp::Xor, dst: x, a: v, b: s });
+        let y = self.tmp(Class::Int);
+        self.insts.push(Inst::Bin { op: BinOp::Xor, dst: y, a: lim, b: s });
         let r = self.tmp(Class::Int);
-        self.insts.push(Inst::Cmp { cc: cc(Cmp::Gt), dst: r, a: x, b: s });
+        self.insts.push(Inst::Cmp { cc: cc(Cmp::Gt), dst: r, a: x, b: y });
         r
     }
 

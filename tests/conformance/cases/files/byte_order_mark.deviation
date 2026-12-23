@@ -1,0 +1,1 @@
+QB64 gives the UTF-8 byte order mark as part of the first line. QBNex leaves it out of lines and INPUT # items; INPUT$ still gives every byte.

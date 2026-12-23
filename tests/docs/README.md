@@ -12,7 +12,7 @@ pwsh tests/docs/check_docs.ps1 -List                               # blocks and 
 
 `-Compiler` defaults to `QB_COMPILER`, then `qb(.exe)` at the repository root.
 Work files go to `target/docs-test` (kept for failing blocks, or with `-Keep`).
-Exit code 1 when a block fails.
+Exit code 1 when a block fails or has an unknown marker, 2 when there is no block to check.
 
 ## Markers
 

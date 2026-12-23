@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { QBNex, compileWasm, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE } from '../www/qbnex.js';
-import { normalizeBundle, loadBundle, mergeSaved, applyChanges, pathKey, decodeBase64, MemoryStore, IdbStore, wasmModule } from '../www/player.js';
+import { normalizeBundle, loadBundle, mergeSaved, applyChanges, pathKey, decodeBase64, MemoryStore, IdbStore, wasmModule, QBNexPlayer, QBNexPlayerElement } from '../www/player.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../../..');
@@ -131,6 +131,17 @@ const lines = (r) => r.screenText.split('\n');
   check('keys mouse', /^mouse +\d+ +\d+ -1$/.test(l[2]), l[2]);
   check('keys typed line', l[3] === 'name? Bob' && l[4] === '[Bob]', l.slice(3, 5));
   check('keys all events used', events.length === 0, events.length);
+}
+
+// a program with a console only shows what is typed there: Backspace takes a character
+// back (the player shows `\b \b` as a terminal does), Enter ends the line
+{
+  const press = (scan, u = 0) => [[EVENT_KEY, 1, 0, scan, u, 0], [EVENT_KEY, 0, 0, scan, u, 0]];
+  const type = (s) => [...s].flatMap((c) => press(0, c.charCodeAt(0)));
+  const events = [...type('Box'), ...press(41), ...type('b'), ...press(38), ...type('hi'), ...press(38)];
+  const q = await QBNex.load(readFileSync(wasmPath), { interactive: true, pollEvent: () => events.shift() || null });
+  const r = q.run(fixture('typed'));
+  check('console typed', r.status === 0 && r.stdout === 'name? Box\b \bb\nword: hi\n[Bob|hi]\n', r.stdout);
 }
 
 // SOUND and PLAY reach the page as PCM (WebAudio plays it in index.html)
@@ -357,6 +368,210 @@ const bytesOf = (s) => new TextEncoder().encode(s);
   check('stdout pieces', r.status === 0 && pieces.length >= 2, pieces);
   check('stdout pieces add up', live.length > 0 && r.stdout.startsWith(live) && live.includes('line 2'), [live, r.stdout]);
   check('stdout utf8 whole', r.stdout.includes('สวัสดี') && !live.includes('�'), r.stdout);
+}
+
+// --- the player on a page (a stand-in for the few DOM parts it uses) --------------------
+
+class El extends EventTarget {
+  constructor(tag = 'div') {
+    super();
+    Object.assign(this, { tag, hidden: false, text: '', kids: [], attrs: {}, captured: [], width: 640, height: 400 });
+    this.style = { setProperty() {} };
+    this.classList = { toggle() {} };
+    this.found = new Map();
+    this.parentElement = { clientWidth: 640, clientHeight: 400 };
+  }
+  get textContent() { return this.text + this.kids.map((k) => k.textContent ?? k).join(''); }
+  set textContent(t) { this.text = String(t); this.kids = []; }
+  set innerHTML(_) { this.found.clear(); }
+  attachShadow() { return (this.shadowRoot = new El('root')); }
+  querySelector(q) {
+    if (!this.found.has(q)) this.found.set(q, new El(q));
+    return this.found.get(q);
+  }
+  append(...k) { this.kids.push(...k); }
+  replaceChildren(...k) { this.kids = k; }
+  hasAttribute(n) { return n in this.attrs; }
+  getAttribute(n) { return this.attrs[n] ?? null; }
+  getContext() { return { putImageData() {} }; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 640, height: 400 }; }
+  setPointerCapture(id) { this.captured.push(id); }
+  focus() { El.focused = this; }
+}
+const workers = [];
+globalThis.Worker = class { constructor() { workers.push(this); } postMessage() {} terminate() { this.ended = true; } };
+globalThis.crossOriginIsolated = true;
+globalThis.document = { createElement: (t) => new El(t), baseURI: 'https://example.test/', title: '' };
+
+/** A player whose program runs (in no worker), and what a page can do to it. */
+async function onPage(qir, store = new MemoryStore()) {
+  const host = new El('host');
+  const p = new QBNexPlayer(host, { store });
+  p.program = { qir, files: [] };
+  p.bundle = normalizeBundle({ program: { qir }, persist: 'p' }, '');
+  await p.start();
+  const fire = (el, type, props = {}) => {
+    const e = Object.assign(new Event(type, { cancelable: true }), props);
+    el.dispatchEvent(e);
+    return e;
+  };
+  /** The input events the program has got since the last call. */
+  let read = 0;
+  const got = () => {
+    const out = [];
+    for (; read < p.ring[0]; read++) out.push([...p.ring.subarray(2 + read * 6, 8 + read * 6)]);
+    return out;
+  };
+  return { host, p, fire, got };
+}
+const consoleQir = 'QIR 1\nmeta console only\n';
+const typed = (k, code = `Key${k.toUpperCase()}`) => ({ key: k, code, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, repeat: false });
+
+// a program without a screen is typed into on its console
+{
+  const { host, p, fire, got } = await onPage(consoleQir);
+  check('console focus at start', El.focused === p.console, El.focused?.tag);
+  const e = fire(p.console, 'keydown', typed('h'));
+  fire(p.console, 'keyup', typed('h'));
+  const keys = got();
+  check('console keys arrive', keys.length === 2 && keys[0][4] === 104 && keys[0][1] === 1 && keys[1][1] === 0, keys);
+  check('console keys are the program\'s', e.defaultPrevented);
+  // copying what the program printed stays the browser's
+  const copy = [fire(p.console, 'keydown', { ...typed('c'), ctrlKey: true }), fire(p.console, 'keydown', { ...typed('a'), metaKey: true })];
+  check('console copy and select all', copy.every((c) => !c.defaultPrevented) && got().length === 0);
+  El.focused = null;
+  fire(host, 'click');
+  check('console focus on a click', El.focused === p.console, El.focused?.tag);
+}
+
+// a program with a screen: the canvas has the keys, Ctrl+C too
+{
+  const { host, p, fire, got } = await onPage('QIR 1\n');
+  El.focused = null;
+  fire(host, 'click');
+  check('screen focus on a click', El.focused === p.canvas, El.focused?.tag);
+  const e = fire(p.canvas, 'keydown', { ...typed('c'), ctrlKey: true });
+  check('screen Ctrl+C', e.defaultPrevented && got().length === 1);
+}
+
+// Backspace on the console takes back the last character (what a typed INPUT echoes)
+{
+  const { p } = await onPage(consoleQir);
+  p.message({ type: 'stdout', text: 'name? Boc' });
+  p.message({ type: 'stdout', text: '\b \bb\n\b\b' });
+  check('console backspace', p.console.textContent === 'name? Bob\n', p.console.textContent);
+}
+
+// a key or button that is down when the page loses the focus is let go: its release
+// goes elsewhere
+{
+  const { p, fire, got } = await onPage('QIR 1\n');
+  fire(p.canvas, 'keydown', typed('a'));
+  fire(p.canvas, 'keydown', typed('b'));
+  fire(p.canvas, 'keyup', typed('b'));
+  fire(p.canvas, 'mousedown', { button: 0, clientX: 20, clientY: 10 });
+  got();
+  fire(p.canvas, 'blur');
+  const up = got();
+  check('blur releases', up.length === 2 && up[0][0] === EVENT_KEY && up[0][1] === 0 && up[0][4] === 97 && same(up[1], [EVENT_BUTTON, 0, 0, 20, 10, 0]), up);
+  fire(p.canvas, 'blur');
+  check('blur releases once', got().length === 0);
+}
+
+// a button let go outside the canvas is still told, at a place on the screen
+{
+  const { p, fire, got } = await onPage('QIR 1\n');
+  fire(p.canvas, 'pointerdown', { pointerId: 7 });
+  check('pointer captured', same(p.canvas.captured, [7]), p.canvas.captured);
+  fire(p.canvas, 'mousedown', { button: 0, clientX: 20, clientY: 10 });
+  got();
+  fire(p.canvas, 'mousemove', { clientX: 900, clientY: -30 });
+  fire(p.canvas, 'mouseup', { button: 0, clientX: 900, clientY: -30 });
+  const l = got();
+  check('drag outside', l.length === 2 && same(l[0], [EVENT_MOVE, 639, 0, 0, 0, 0]) && same(l[1], [EVENT_BUTTON, 0, 0, 639, 0, 0]), l);
+}
+
+// files that could not be kept (the browser's quota): the page says so, and the next
+// save has them too
+{
+  const quota = Object.assign(new Error('over the quota'), { name: 'QuotaExceededError' });
+  let full = true;
+  let closed = false;
+  let opens = 0;
+  const stored = [];
+  const db = {
+    transaction() {
+      if (closed) throw new Error('the connection is closing');
+      const tx = { error: null, objectStore: () => ({ put: (v) => stored.push(v.path) }) };
+      queueMicrotask(() => {
+        if (full) {
+          // a transaction over the quota fails as a whole: `abort`, no `error`
+          tx.error = quota;
+          stored.length = 0;
+          tx.onabort?.();
+        } else tx.oncomplete();
+      });
+      return tx;
+    },
+  };
+  const idb = { open: () => { opens++; closed = false; const rq = { result: db }; queueMicrotask(() => rq.onsuccess()); return rq; } };
+  const settled = (pr) => Promise.race([pr, new Promise((ok) => setTimeout(() => ok('hangs'), 500))]);
+  const warn = console.warn;
+  console.warn = () => {};
+  const { p } = await onPage('QIR 1\n', new IdbStore('t', idb));
+  p.message({ type: 'files', changes: [{ path: 'a.txt', data: bytesOf('1') }] });
+  check('quota ends the save', (await settled(p.saving)) !== 'hangs');
+  check('quota is told', p.bar.textContent.includes('over the quota'), p.bar.textContent);
+  full = false;
+  p.message({ type: 'files', changes: [{ path: 'b.txt', data: bytesOf('2') }] });
+  await settled(p.saving);
+  check('the next save has both', same([...stored].sort(), ['a.txt', 'b.txt']), stored);
+  check('and takes the message away', p.bar.textContent === '', p.bar.textContent);
+  // a connection the browser closed is opened again
+  closed = true;
+  stored.length = 0;
+  p.message({ type: 'files', changes: [{ path: 'c.txt', data: bytesOf('3') }] });
+  await settled(p.saving);
+  check('closed database', same(stored, ['c.txt']) && opens === 2, [stored, opens]);
+  // at the program's end the message stands beside "Run again"
+  full = true;
+  p.message({ type: 'done', result: { status: 0, exitCode: 0, stdout: '' }, changes: [{ path: 'd.txt', data: bytesOf('4') }] });
+  await settled(p.saving);
+  check('quota at the end', /Program ended.*Run again.*over the quota/s.test(p.bar.textContent), p.bar.textContent);
+  console.warn = warn;
+}
+
+// an element taken out of the page ends its program; put back, it starts anew
+{
+  const el = Object.assign(Object.create(QBNexPlayerElement.prototype), {});
+  const host = new El('host');
+  for (const n of ['dispatchEvent', 'getAttribute', 'hasAttribute', 'attachShadow', 'addEventListener', 'removeEventListener']) el[n] = host[n].bind(host);
+  el.style = host.style;
+  host.attrs.autostart = '';
+  const qir = 'QIR 1\n';
+  document.getElementById = () => ({ textContent: JSON.stringify({ program: { qir }, wasm: readFileSync(wasmPath).toString('base64') }) });
+  let closedAudio = 0;
+  globalThis.AudioContext = class { resume() {} close() { closedAudio++; return Promise.resolve(); } };
+  const started = () => new Promise((ok) => host.addEventListener('start', ok, { once: true }));
+  let next = started();
+  el.connectedCallback();
+  await next;
+  const first = workers.at(-1);
+  el.disconnectedCallback();
+  check('element removed', first.ended === true && closedAudio === 1, closedAudio);
+  next = started();
+  el.connectedCallback();
+  await Promise.race([next, new Promise((ok) => setTimeout(ok, 5000))]);
+  check('element put back', workers.at(-1) !== first && !workers.at(-1).ended && el.player.busy);
+  // taken out while it still loads: it does not start any more
+  el.disconnectedCallback();
+  el.connectedCallback();
+  const loading = el.player;
+  el.disconnectedCallback();
+  const n = workers.length;
+  await new Promise((ok) => setTimeout(ok, 300));
+  check('element removed while loading', workers.length === n && !loading.busy, [n, workers.length]);
+  delete globalThis.AudioContext;
 }
 
 console.log(`qb-web: ${passed} passed, ${failed} failed`);

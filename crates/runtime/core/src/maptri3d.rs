@@ -15,7 +15,8 @@
 //! the software renderer), for an image whose pixels `_MEMIMAGE` handed out
 //! (they can be read without a builtin call), and after a GPU error. A program
 //! that keeps flushing a few triangles at a time (a builtin call between its
-//! `_MAPTRIANGLE`s) goes back to software too: a flush costs a round trip.
+//! `_MAPTRIANGLE`s) goes back to software too (a flush costs a round trip), once
+//! no depth buffer on the GPU holds anything: the software renderer has its own.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -120,7 +121,7 @@ pub fn expose(key: u32) {
 mod imp {
     use super::{Dst, SrcImg, Tri, PENDING};
     use crate::raster;
-    use qb_gpu::maptri::{Cull, DepthBuffer, DepthMode, MapTriangle3d, Smooth, SourceImage, Tri3d};
+    use qb_gpu::maptri::{Cull, DepthBuffer, DepthMode, MapTriangle3d, SourceImage, Tri3d};
     use qb_gpu::{glam, wgpu, Gpu};
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::Ordering;
@@ -128,7 +129,8 @@ mod imp {
 
     /// Flushes of fewer triangles than this count as small.
     const SMALL_BATCH: usize = 4;
-    /// After this many small flushes in a row the software renderer takes over.
+    /// After this many small flushes in a row the software renderer takes over
+    /// (see [`leave_gpu`]).
     const SMALL_LIMIT: u32 = 256;
     /// A longer queue is drawn at once (memory bound).
     const MAX_QUEUE: usize = 1 << 16;
@@ -140,6 +142,8 @@ mod imp {
         tex: wgpu::Texture,
         view: wgpu::TextureView,
         depth: DepthBuffer,
+        /// Depths were written since `depth` was cleared.
+        depth_used: bool,
     }
 
     struct SrcTex {
@@ -277,7 +281,7 @@ mod imp {
                     });
                     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
                     let depth = DepthBuffer::new(&g.gpu, w, h);
-                    g.dests.insert(dst_key, DestTex { ptr: dst as usize, w, h, tex, view, depth });
+                    g.dests.insert(dst_key, DestTex { ptr: dst as usize, w, h, tex, view, depth, depth_used: false });
                 }
             }
             s.queue.push(Queued { dst: dst_key, src: src_key, t });
@@ -298,8 +302,27 @@ mod imp {
                 && let Some(d) = g.dests.get_mut(&key)
             {
                 d.depth.clear();
+                d.depth_used = false;
+                leave_gpu(s);
             }
         });
+    }
+
+    /// Software from now on, after [`SMALL_LIMIT`] small flushes: not while the depth
+    /// buffer of an image is in use, which would be lost with the GPU.
+    fn leave_gpu(s: &mut State) {
+        if s.small >= SMALL_LIMIT && s.gpu.iter().flatten().all(|g| g.dests.values().all(|d| !d.depth_used)) {
+            if verbose() {
+                eprintln!("qb-runtime: _MAPTRIANGLE 3D in small batches; using the software renderer");
+            }
+            s.gpu = Some(None);
+        }
+    }
+
+    /// The state of a new program: the GPU is tried again.
+    #[cfg(test)]
+    pub(super) fn reset() {
+        with(|s| *s = State::default());
     }
 
     pub(super) fn forget(key: u32) {
@@ -388,13 +411,8 @@ mod imp {
         s.queue = queue;
         s.batch_src = batch_src;
         if n < SMALL_BATCH {
-            s.small += 1;
-            if s.small >= SMALL_LIMIT {
-                if verbose() {
-                    eprintln!("qb-runtime: _MAPTRIANGLE 3D in small batches; using the software renderer");
-                }
-                s.gpu = Some(None);
-            }
+            s.small = s.small.saturating_add(1);
+            leave_gpu(s);
         } else {
             s.small = 0;
         }
@@ -467,8 +485,7 @@ mod imp {
                         d: q.t.d,
                         s: q.t.s,
                         use_alpha: q.t.use_alpha,
-                        smooth: if q.t.smooth { Smooth::Both } else { Smooth::Off },
-                        wrap: true,
+                        smooth: q.t.smooth,
                         cull: Cull::from_legacy(q.t.cull),
                         depth: DepthMode::from_legacy(q.t.depth),
                     })
@@ -484,6 +501,7 @@ mod imp {
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(d.w * 4), rows_per_image: Some(rh) },
                 wgpu::Extent3d { width: rw, height: rh, depth_or_array_layers: 1 },
             );
+            d.depth_used |= tris.iter().any(|t| t.depth == DepthMode::On);
             g.r.draw(&g.gpu, &d.view, &mut d.depth, None, &tris);
             if g.gpu.failed() {
                 return false;
@@ -573,5 +591,38 @@ mod tests {
         // SAFETY: as above.
         assert!(!unsafe { queue(Dst { key: 100, px: hw.as_mut_ptr(), w, h }, SrcImg { key: 1, px: &red, w: 2, h: 2 }, tris[2].1) });
         forget(100);
+    }
+
+    /// Many small batches move to the software renderer, which has a depth buffer of its
+    /// own: not while the one on the GPU still hides something, or what is far away is
+    /// drawn over what is near.
+    #[test]
+    fn small_batches_keep_the_depth_buffer() {
+        let _one = crate::scene3d::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (w, h) = (16usize, 16usize);
+        let (red, blue) = ([0xFFFF_0000u32; 4], [0xFF00_00FFu32; 4]);
+        let at = |x: f32, z: f32| Tri { d: [[x - 9.0, 9.0, z], [x + 9.0, 9.0, z], [x, -9.0, z]], s: [[0.0; 2]; 3], use_alpha: false, smooth: false, cull: 0, depth: 1 };
+        let mut px = vec![0xFF00_0000u32; w * h];
+        let mut put = |src: u32, t: Tri| {
+            let spx: &[u32] = if src == 1 { &red } else { &blue };
+            // SAFETY: px outlives the flush and is not touched before it.
+            let queued = unsafe { queue(Dst { key: 101, px: px.as_mut_ptr(), w, h }, SrcImg { key: src, px: spx, w: 2, h: 2 }, t) };
+            flush();
+            (queued, px[8 * w + 8])
+        };
+        if !put(1, at(0.0, -2.0)).0 {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        }
+        // one triangle at a time, all behind the first: never seen, and never in software
+        // (its caller would draw them on an empty depth buffer)
+        for k in 0..600 {
+            assert_eq!(put(2, at(0.0, -5.0)), (true, 0xFFFF_0000), "batch {k}");
+        }
+        // with nothing left to lose the software renderer takes over
+        clear_depth(101);
+        assert!(!put(2, at(0.0, -5.0)).0);
+        forget(101);
+        imp::reset();
     }
 }

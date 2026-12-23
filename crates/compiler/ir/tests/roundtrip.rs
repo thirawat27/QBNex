@@ -242,6 +242,17 @@ fn hex_string_bytes_take_no_sign() {
 }
 
 #[test]
+fn hex_float_bits_take_no_sign() {
+    for lit in ["f64 %0 0x+ff0000000000000", "f64 %0 0x-000000000000000", "f32 %0 0x+f800000", "f80 %0 0x+fff8000000000000000", "f80 %0 0x+ff0000000000000"] {
+        let e = parse(&format!("QIR 1\nfunc main\nconst.{lit}\nend\nendfunc\n")).expect_err(lit);
+        assert!(e.msg.contains("float literal"), "{lit}: {}", e.msg);
+    }
+    for text in ["0x+ff0000000000000", "0x+f800000"] {
+        assert_eq!(qb_ir::float_value(text), None, "{text}");
+    }
+}
+
+#[test]
 fn pointer_constant_is_null_only() {
     assert!(parse("QIR 1\nfunc main\nconst.ptr %0 0\nend\nendfunc\n").is_ok());
     let e = parse("QIR 1\nfunc main\nconst.ptr %0 4096\nend\nendfunc\n").unwrap_err();

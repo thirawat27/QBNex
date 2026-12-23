@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -87,7 +88,15 @@ fn extract_limited(path: &Path, dest: &Path, budget: u64) -> Result<usize, Strin
         // (the file is closed at the end of this block, before it may be removed)
         let n = {
             let mut out = File::create(&target).map_err(|e| format!("{}: {e}", target.display()))?;
-            std::io::copy(&mut f.by_ref().take(left.saturating_add(1)), &mut out).map_err(|e| e.to_string())?
+            std::io::copy(&mut f.by_ref().take(left.saturating_add(1)), &mut out).map_err(|e| e.to_string())
+        };
+        let n = match n {
+            Ok(n) => n,
+            Err(e) => {
+                // what was written of it is not the member
+                let _ = fs::remove_file(&target);
+                return Err(format!("{}: {e}", f.name().map(|n| n.into_owned()).unwrap_or_default()));
+            }
         };
         if n > left {
             let _ = fs::remove_file(&target);
@@ -108,6 +117,22 @@ fn options() -> SimpleFileOptions {
     SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(false)
 }
 
+/// The message for a member that cannot be started.
+fn start_error(name: &str, e: &ZipError) -> String {
+    match e {
+        ZipError::InvalidArchive(m) if m.starts_with("Duplicate filename") => format!("{name} is already in the archive"),
+        e => e.to_string(),
+    }
+}
+
+/// The names [`extract`] refuses, or that name nothing, are refused when writing too.
+fn check_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.split(['/', '\\']).any(|p| p == "..") {
+        return Err(format!("bad member name: \"{name}\""));
+    }
+    Ok(())
+}
+
 impl Builder {
     /// Creates (or truncates) `path`.
     pub fn create(path: &Path) -> Result<Self, String> {
@@ -117,20 +142,23 @@ impl Builder {
 
     /// Adds a member with the given bytes. `/` separates folders.
     pub fn add_data(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+        check_name(name)?;
         let opts = if data.len() > u32::MAX as usize { options().large_file(true) } else { options() };
-        self.w.start_file(name, opts).map_err(|e| e.to_string())?;
+        self.w.start_file(name, opts).map_err(|e| start_error(name, &e))?;
         self.w.write_all(data).map_err(|e| e.to_string())
     }
 
     /// Adds a file from disk under `name`.
     pub fn add_file(&mut self, name: &str, source: &Path) -> Result<(), String> {
+        check_name(name)?;
         let data = fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
         self.add_data(name, &data)
     }
 
     /// Adds an (empty) folder member.
     pub fn add_dir(&mut self, name: &str) -> Result<(), String> {
-        self.w.add_directory(name, options()).map_err(|e| e.to_string())
+        check_name(name)?;
+        self.w.add_directory(name, options()).map_err(|e| start_error(name, &e))
     }
 
     /// Writes the central directory and closes the file.
@@ -224,20 +252,66 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// A member that cannot be read whole leaves no file, and the message names it.
+    #[test]
+    fn a_damaged_member_is_not_left_behind() {
+        let d = tmp("crc");
+        let zp = d.join("a.zip");
+        let mut w = ZipWriter::new(File::create(&zp).unwrap());
+        w.start_file("first.txt", options()).unwrap();
+        w.write_all(b"one").unwrap();
+        w.start_file("bad.txt", options().compression_method(CompressionMethod::Stored)).unwrap();
+        w.write_all(b"AAAAAAAAAAAAAAAA").unwrap();
+        w.finish().unwrap();
+        let mut z = fs::read(&zp).unwrap();
+        let at = z.windows(16).position(|w| w == b"AAAAAAAAAAAAAAAA").unwrap();
+        z[at + 3] = b'B';
+        fs::write(&zp, z).unwrap();
+        let out = d.join("out");
+        let e = extract(&zp, &out).unwrap_err();
+        assert!(e.contains("bad.txt"), "{e}");
+        assert_eq!(fs::read(out.join("first.txt")).unwrap(), b"one");
+        assert!(!out.join("bad.txt").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Names [`extract`] would refuse, or no tool could use, are refused when writing.
+    #[test]
+    fn bad_member_names_are_refused() {
+        let d = tmp("names");
+        let zp = d.join("a.zip");
+        let mut b = Builder::create(&zp).unwrap();
+        b.add_data("a.txt", b"1").unwrap();
+        assert_eq!(b.add_data("a.txt", b"2").unwrap_err(), "a.txt is already in the archive");
+        for bad in ["", "../x", "a/../../x", "..\\x", ".."] {
+            assert!(b.add_data(bad, b"x").unwrap_err().contains("member name"), "{bad}");
+            assert!(b.add_dir(bad).unwrap_err().contains("member name"), "{bad}");
+            assert!(b.add_file(bad, &d.join("none")).unwrap_err().contains("member name"), "{bad}");
+        }
+        b.add_data("..a/b..txt", b"3").unwrap();
+        b.finish().unwrap();
+        let names: Vec<String> = list(&zp).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["a.txt", "..a/b..txt"]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn rejects_path_traversal_and_bad_files() {
         let d = tmp("evil");
         let zp = d.join("evil.zip");
-        let mut b = Builder::create(&zp).unwrap();
-        b.add_data("../escape.txt", b"x").unwrap();
-        b.finish().unwrap();
+        // written without the check of [`Builder`]
+        let hostile = |name: &str| {
+            let mut w = ZipWriter::new(File::create(&zp).unwrap());
+            w.start_file(name, options()).unwrap();
+            w.write_all(b"x").unwrap();
+            w.finish().unwrap();
+        };
+        hostile("../escape.txt");
         assert!(extract(&zp, &d.join("out")).unwrap_err().contains("unsafe"));
         assert!(!d.join("escape.txt").exists());
         // more ways out of the folder: each is refused or stays inside it
         for name in ["a/../../escape.txt", "/escape.txt", "..\\escape.txt", "a\\..\\..\\escape.txt"] {
-            let mut b = Builder::create(&zp).unwrap();
-            b.add_data(name, b"x").unwrap();
-            b.finish().unwrap();
+            hostile(name);
             let _ = extract(&zp, &d.join("out"));
             assert!(!d.join("escape.txt").exists(), "{name} escaped");
         }

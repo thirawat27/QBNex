@@ -1,0 +1,1 @@
+_ROUND of an _UNSIGNED _INTEGER64 is the value itself; legacy went through a signed 64-bit value. Expected output written by hand.

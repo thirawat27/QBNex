@@ -48,6 +48,8 @@ fn fragment() -> impl Strategy<Value = String> {
         Just("TYPE t".to_string()),
         Just("END TYPE".to_string()),
         Just("DEF FNa".to_string()),
+        prop::sample::select(vec!["CLASS c", "END CLASS", "METHOD m", "END METHOD", "CONSTRUCTOR", "TRY", "CATCH", "END TRY", "ENUM", "END ENUM"]).prop_map(str::to_string),
+        prop::sample::select(vec!["\n$IF WIN THEN\n", "\n$ELSE\n", "\n$ELSEIF LINUX THEN\n", "\n$END IF\n"]).prop_map(str::to_string),
         Just("DATA 1, \"a:b\" ".to_string()),
         Just("REM x".to_string()),
         Just("'$INCLUDE: 'a.bi'".to_string()),

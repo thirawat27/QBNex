@@ -49,6 +49,14 @@ function Invoke-Hello {
   if ($out -ne 'hello from 2 ') { throw "unexpected output: [$out]" }
 }
 
+# A Windows without the Visual C++ redistributable: nothing shipped or built needs its DLLs.
+function Assert-NoCRuntime([string]$File) {
+  $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($File))
+  if ($text -match '(?i)(vcruntime|msvcp)\d+(_\d+)?\.dll|api-ms-win-crt-') {
+    throw "$File needs $($Matches[0]): built without crt-static (.cargo/config.toml)"
+  }
+}
+
 function Assert-Notes {
   if ((Get-Content (Join-Path $dir 'notes.txt')) -ne 'mine') { throw "the user's file changed" }
 }
@@ -84,6 +92,7 @@ $env:QBIT_NO_UPDATE_CHECK = '1'
 & (Join-Path $dir 'qbit.exe') --version
 if ($LASTEXITCODE) { throw 'qbit --version failed' }
 Invoke-Hello
+foreach ($f in (Join-Path $dir 'qb.exe'), (Join-Path $dir 'qbit.exe'), (Join-Path $Work 'hello.exe')) { Assert-NoCRuntime $f }
 Invoke-Web
 Write-Host 'first install: ok'
 

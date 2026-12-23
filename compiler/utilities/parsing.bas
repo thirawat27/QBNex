@@ -7,9 +7,99 @@ FUNCTION fixoperationorder$ (savea$)
 
     n = numelements(a$) 'n is maintained throughout function
 
-    IF fooindwel = 1 THEN 'actions to take on initial call only
-    uboundlbound = 0
+    IF fooindwel = 1 THEN 'actions to take on the initial call only
+        uboundlbound = 0
+        PrepareSigns a$, n
+        IF Error_Happened THEN EXIT FUNCTION
+    END IF
 
+    BracketPowers a$, n, pownegused
+    BracketOperators a$, n, pownegused
+    IF Error_Happened THEN EXIT FUNCTION
+    rewritten = 0
+    IdentifyElements a$, n, uboundlbound, rewritten
+    IF Error_Happened THEN EXIT FUNCTION
+    IF rewritten THEN
+        fixoperationorder$ = fixoperationorder$(a$)
+        fooindwel = fooindwel - 1
+        EXIT FUNCTION
+    END IF
+
+    '----------------I. Pass (){}bracketed items (if any) to fixoperationorder & build return----------------
+    'note: items seperated by commas are done seperately
+
+    b = 0
+    b2 = 0
+    p1 = 0 'where level 1 began
+    aa$ = ""
+    n = numelements(a$)
+    FOR i = 1 TO n
+
+        a2$ = getelement(a$, i)
+
+        c = ASC(a2$)
+
+        IF c = 40 OR c = 123 THEN '({
+            b = b + 1
+
+            IF b = 1 THEN
+
+                p1 = i + 1
+                aa$ = aa$ + "(" + sp
+
+            END IF
+
+            GOTO foopass
+
+        END IF '({
+
+        IF c = 44 THEN ',
+            IF b = 1 THEN
+                GOTO foopassit
+            END IF
+        END IF
+
+        IF c = 41 OR c = 125 THEN ')}
+            IF uboundlbound THEN uboundlbound = uboundlbound - 1
+            b = b - 1
+
+            IF b = 0 THEN
+                foopassit:
+                IF p1 <> i THEN
+                    foo$ = fixoperationorder(getelements(a$, p1, i - 1))
+                    IF Error_Happened THEN EXIT FUNCTION
+                    IF LEN(foo$) THEN
+                        aa$ = aa$ + foo$ + sp
+                    END IF
+                END IF
+                IF c = 44 THEN aa$ = aa$ + "," + sp ELSE aa$ = aa$ + ")" + sp
+                p1 = i + 1
+            END IF
+
+            GOTO foopass
+        END IF ')}
+
+        IF b = 0 THEN
+            'the numbers get their type symbol here, where the expression is written once: replacing
+            'them one by one in a$ made a long expression quadratic
+            IF (c >= 48 AND c <= 57) OR c = 45 THEN a2$ = NumberElement$(a2$)
+            aa$ = aa$ + a2$ + sp
+        END IF
+
+        foopass:
+    NEXT
+
+    IF LEN(aa$) THEN aa$ = LEFT$(aa$, LEN(aa$) - 1)
+
+    fixoperationorder$ = aa$
+
+    fooindwel = fooindwel - 1
+
+END FUNCTION
+
+'The first call for an expression: checks its brackets and joins the signs + and - to what follows.
+'n is the number of elements of a$ (kept up to date by this and the next procedures).
+SUB PrepareSigns (a$, n)
     'Quick check for duplicate binary operations: the first pair of equal
     'neighbours AND, OR, XOR, IMP or EQV (searched in the line; no element
     'contains the separator, so a match is a pair of whole elements)
@@ -28,7 +118,7 @@ FUNCTION fixoperationorder$ (savea$)
             IF dupat = 0 OR x < dupat THEN dupat = x: dupop$ = temp1$
         END IF
     NEXT
-    IF dupat THEN Give_Error "Error: " + dupop$ + " " + dupop$: EXIT FUNCTION
+    IF dupat THEN Give_Error "Error: " + dupop$ + " " + dupop$: EXIT SUB
 
     '----------------A. 'Quick' mismatched brackets check----------------
     b = 0
@@ -51,10 +141,10 @@ FUNCTION fixoperationorder$ (savea$)
         IF i3 = i1 THEN b = b + 1
         IF i3 = i2 THEN b = b - 1
         i = i3 + 2
-        IF b < 0 THEN Give_Error "Missing (": EXIT FUNCTION
+        IF b < 0 THEN Give_Error "Missing (": EXIT SUB
         GOTO findmmb
     END IF
-    IF b > 0 THEN Give_Error "Missing )": EXIT FUNCTION
+    IF b > 0 THEN Give_Error "Missing )": EXIT SUB
 
     '----------------B. 'Quick' correction of over-use of +,- ----------------
     'note: the results of this change are beneficial to foolayout
@@ -121,7 +211,6 @@ FUNCTION fixoperationorder$ (savea$)
         NEXT
     END IF 'rule 4
 
-
     '----------------C. 'Quick' location of negation----------------
     'note: the results of this change are beneficial to foolayout
 
@@ -144,123 +233,96 @@ FUNCTION fixoperationorder$ (savea$)
 
         IF ASC(getelement(a$, i)) = 45 THEN '-
 
-        neg = 0
-        IF i = 1 THEN
-            neg = 1
-        ELSE
-            a2$ = getelement(a$, i - 1)
-            c = ASC(a2$)
-            IF c = 40 OR c = 44 THEN '(,
-            neg = 1
-        ELSE
-            IF isoperator(a2$) THEN neg = 1
-        END IF '()
-    END IF 'i=1
-    IF neg = 1 THEN
+            neg = 0
+            IF i = 1 THEN
+                neg = 1
+            ELSE
+                a2$ = getelement(a$, i - 1)
+                c = ASC(a2$)
+                IF c = 40 OR c = 44 THEN '(,
+                    neg = 1
+                ELSE
+                    IF isoperator(a2$) THEN neg = 1
+                END IF '()
+            END IF 'i=1
+            IF neg = 1 THEN
 
-        a2$ = getelement(a$, i + 1)
-        c = ASC(a2$)
-        IF c >= 48 AND c <= 57 THEN
-            c2 = 0: IF i < n - 1 THEN c2 = ASC(getelement(a$, i + 2))
-            IF c2 <> 94 THEN 'not ^
-            'number...
-            i2 = INSTR(a2$, ",")
-            IF i2 AND ASC(a2$, i2 + 1) <> 38 THEN '&H/&O/&B values don't need the assumed negation
-            a2$ = "-" + LEFT$(a2$, i2) + "-" + RIGHT$(a2$, LEN(a2$) - i2)
-        ELSE
-            a2$ = "-" + a2$
-        END IF
-        removeelements a$, i, i + 1, 0
-        insertelements a$, i - 1, a2$
-        n = n - 1
+                a2$ = getelement(a$, i + 1)
+                c = ASC(a2$)
+                IF c >= 48 AND c <= 57 THEN
+                    c2 = 0: IF i < n - 1 THEN c2 = ASC(getelement(a$, i + 2))
+                    IF c2 <> 94 THEN 'not ^
+                        'number...
+                        i2 = INSTR(a2$, ",")
+                        IF i2 AND ASC(a2$, i2 + 1) <> 38 THEN '&H/&O/&B values don't need the assumed negation
+                            a2$ = "-" + LEFT$(a2$, i2) + "-" + RIGHT$(a2$, LEN(a2$) - i2)
+                        ELSE
+                            a2$ = "-" + a2$
+                        END IF
+                        removeelements a$, i, i + 1, 0
+                        insertelements a$, i - 1, a2$
+                        n = n - 1
 
-        GOTO negdone
+                        GOTO negdone
 
-    END IF
-END IF
-
-
-'not a number (or for exceptions)...
-replaceelement a$, i, CHR$(241)
-
-END IF 'isoperator
-END IF '-
-negdone:
-NEXT
-negscandone:
-
-
-END IF 'fooindwel=1
-
-
-'----------------D. 'Quick' Add 'power of' with negation {}bracketing to bottom bracket level----------------
-pownegused = 0
-powneg:
-IF INSTR(a$, "^" + sp + CHR$(241)) THEN 'quick check
-b = 0
-b1 = 0
-FOR i = 1 TO n
-    a2$ = getelement(a$, i)
-    c = ASC(a2$)
-    IF c = 40 THEN b = b + 1
-    IF c = 41 THEN b = b - 1
-    IF b = 0 THEN
-        IF b1 THEN
-            IF isoperator(a2$) THEN
-                IF a2$ <> "^" AND a2$ <> CHR$(241) THEN
-                    insertelements a$, i - 1, "}"
-                    insertelements a$, b1, "{"
-                    n = n + 2
-                    GOTO powneg
-                    pownegused = 1
+                    END IF
                 END IF
-            END IF
+
+                'not a number (or for exceptions)...
+                replaceelement a$, i, CHR$(241)
+
+            END IF 'isoperator
+        END IF '-
+        negdone:
+    NEXT
+    negscandone:
+END SUB
+
+'Puts {} around the right side of ^ where it starts with a negation. pownegused: brackets were added.
+SUB BracketPowers (a$, n, pownegused)
+    pownegused = 0
+    powneg:
+    IF INSTR(a$, "^" + sp + CHR$(241)) THEN 'quick check
+        b = 0
+        b1 = 0
+        FOR i = 1 TO n
+            a2$ = getelement(a$, i)
+            c = ASC(a2$)
+            IF c = 40 THEN b = b + 1
+            IF c = 41 THEN b = b - 1
+            IF b = 0 THEN
+                IF b1 THEN
+                    IF isoperator(a2$) THEN
+                        IF a2$ <> "^" AND a2$ <> CHR$(241) THEN
+                            insertelements a$, i - 1, "}"
+                            insertelements a$, b1, "{"
+                            n = n + 2
+                            GOTO powneg
+                        END IF
+                    END IF
+                END IF
+                IF c = 94 THEN '^
+                    IF getelement$(a$, i + 1) = CHR$(241) THEN b1 = i: i = i + 1
+                END IF
+            END IF 'b=0
+        NEXT i
+        IF b1 THEN
+            insertelements a$, b1, "{"
+            a$ = a$ + sp + "}"
+            n = n + 2
+            pownegused = 1
+            GOTO powneg
         END IF
-        IF c = 94 THEN '^
-        IF getelement$(a$, i + 1) = CHR$(241) THEN b1 = i: i = i + 1
-    END IF
-END IF 'b=0
-NEXT i
-IF b1 THEN
-    insertelements a$, b1, "{"
-    a$ = a$ + sp + "}"
-    n = n + 2
-    pownegused = 1
-    GOTO powneg
-END IF
 
-END IF 'quick check
+    END IF 'quick check
+END SUB
 
-
-'----------------E. Find lowest & highest operator level in bottom bracket level----------------
-NOT_recheck:
-lco = 255
-hco = 0
-b = 0
-FOR i = 1 TO n
-    a2$ = getelement(a$, i)
-    c = ASC(a2$)
-    IF c = 40 OR c = 123 THEN b = b + 1
-    IF c = 41 OR c = 125 THEN b = b - 1
-    IF b = 0 THEN
-        op = isoperator(a2$)
-        IF op THEN
-            IF op < lco THEN lco = op
-            IF op > hco THEN hco = op
-        END IF
-    END IF
-NEXT
-
-'----------------F. Add operator {}bracketting----------------
-'apply bracketting only if required
-IF hco <> 0 THEN 'operators were used
-IF lco <> hco THEN
-    'brackets needed
-
-    IF lco = 6 THEN 'NOT exception
-    'Step 1: Add brackets as follows ~~~ ( NOT ( ~~~ NOT ~~~ NOT ~~~ NOT ~~~ ))
-    'Step 2: Recheck line from beginning
-    IF n = 1 THEN Give_Error "Expected NOT ...": EXIT FUNCTION
+'Puts {} around the parts of the bottom bracket level, by the priority of their operators.
+SUB BracketOperators (a$, n, pownegused)
+    '----------------E. Find lowest & highest operator level in bottom bracket level----------------
+    NOT_recheck:
+    lco = 255
+    hco = 0
     b = 0
     FOR i = 1 TO n
         a2$ = getelement(a$, i)
@@ -268,1698 +330,882 @@ IF lco <> hco THEN
         IF c = 40 OR c = 123 THEN b = b + 1
         IF c = 41 OR c = 125 THEN b = b - 1
         IF b = 0 THEN
-            IF UCASE$(a2$) = "NOT" THEN
-                IF i = n THEN Give_Error "Expected NOT ...": EXIT FUNCTION
-                IF i = 1 THEN a$ = "NOT" + sp + "{" + sp + getelements$(a$, 2, n) + sp + "}": n = n + 2: GOTO lco_bracketting_done
-                a$ = getelements$(a$, 1, i - 1) + sp + "{" + sp + "NOT" + sp + "{" + sp + getelements$(a$, i + 1, n) + sp + "}" + sp + "}"
-                n = n + 4
-                GOTO NOT_recheck
-            END IF 'not
-        END IF 'b=0
+            op = isoperator(a2$)
+            IF op THEN
+                IF op < lco THEN lco = op
+                IF op > hco THEN hco = op
+            END IF
+        END IF
     NEXT
-END IF 'NOT exception
 
-n2 = n
-b = 0
-a3$ = "{"
-n = 1
-FOR i = 1 TO n2
-    a2$ = getelement(a$, i)
-    c = ASC(a2$)
-    IF c = 40 OR c = 123 THEN b = b + 1
-    IF c = 41 OR c = 125 THEN b = b - 1
-    IF b = 0 THEN
-        op = isoperator(a2$)
-        IF op = lco THEN
-            IF i = 1 THEN
-                a3$ = a2$ + sp + "{"
-                n = 2
-            ELSE
-                IF i = n2 THEN Give_Error "Expected variable/value after '" + UCASE$(a2$) + "'": EXIT FUNCTION
-                a3$ = a3$ + sp + "}" + sp + a2$ + sp + "{"
-                n = n + 3
-            END IF
-            GOTO fixop0
-        END IF
+    '----------------F. Add operator {}bracketting----------------
+    'apply bracketting only if required
+    IF hco <> 0 THEN 'operators were used
+        IF lco <> hco THEN
+            'brackets needed
 
-    END IF 'b=0
-    a3$ = a3$ + sp + a2$
-    n = n + 1
-    fixop0:
-NEXT
-a3$ = a3$ + sp + "}"
-n = n + 1
-a$ = a3$
-
-lco_bracketting_done:
-
-'--------(F)G. Remove indwelling {}bracketting from power-negation--------
-IF pownegused THEN
-    b = 0
-    i = 0
-    DO
-        i = i + 1
-        IF i > n THEN EXIT DO
-        c = ASC(getelement(a$, i))
-        IF c = 41 OR c = 125 THEN b = b - 1
-        IF (c = 123 OR c = 125) AND b <> 0 THEN
-            removeelements a$, i, i, 0
-            n = n - 1
-            i = i - 1
-        END IF
-        IF c = 40 OR c = 123 THEN b = b + 1
-    LOOP
-END IF 'pownegused
-
-END IF 'lco <> hco
-END IF 'hco <> 0
-
-'--------Bracketting of multiple NOT/negation unary operators--------
-IF LEFT$(a$, 4) = CHR$(241) + sp + CHR$(241) + sp THEN
-    a$ = CHR$(241) + sp + "{" + sp + getelements$(a$, 2, n) + sp + "}": n = n + 2
-END IF
-IF UCASE$(LEFT$(a$, 8)) = "NOT" + sp + "NOT" + sp THEN
-    a$ = "NOT" + sp + "{" + sp + getelements$(a$, 2, n) + sp + "}": n = n + 2
-END IF
-
-'----------------H. Identification/conversion of elements within bottom bracket level----------------
-'actions performed:
-'   ->builds f$(tlayout)
-'   ->adds symbols to all numbers
-'   ->evaluates constants to numbers
-
-f$ = ""
-b = 0
-c = 0
-udtMethodObjectStart = 0
-lastt = 0: lastti = 0
-FOR i = 1 TO n
-    f2$ = getelement(a$, i)
-    lastc = c
-    c = ASC(f2$)
-
-    IF c = 40 OR c = 123 THEN
-        IF c <> 40 OR b <> 0 THEN f2$ = "" 'skip temporary & indwelling  brackets
-        b = b + 1
-        GOTO classdone
-    END IF
-    IF c = 41 OR c = 125 THEN
-
-        b = b - 1
-
-        'check for "("+sp+")" after literal-string, operator, number or nothing
-        IF b = 0 THEN 'must be within the lowest level
-        IF c = 41 THEN
-            IF lastc = 40 THEN
-                IF lastti = i - 2 OR lastti = 0 THEN
-                    IF lastt >= 0 AND lastt <= 3 THEN
-                        Give_Error "Unexpected (": EXIT FUNCTION
-                    END IF
-                END IF
-            END IF
-        END IF
-    END IF
-
-    IF c <> 41 OR b <> 0 THEN f2$ = "" 'skip temporary & indwelling  brackets
-    GOTO classdone
-END IF
-
-IF b = 0 THEN
-
-    'classifications/conversions:
-    '1. quoted string ("....)
-    '2. number
-    '3. operator
-    '4. constant
-    '5. variable/array/udt/function (note: nothing can share the same name as a function except a label)
-
-
-    'quoted string?
-    IF c = 34 THEN '"
-    lastt = 1: lastti = i
-
-    'convert \\ to \
-    'convert \??? to CHR$(&O???)
-    x2 = 1
-    x = INSTR(x2, f2$, "\")
-    DO WHILE x
-        c2 = ASC(f2$, x + 1)
-        IF c2 = 92 THEN '\\
-        f2$ = LEFT$(f2$, x) + RIGHT$(f2$, LEN(f2$) - x - 1) 'remove second \
-        x2 = x + 1
-    ELSE
-        'octal triplet value
-        c3 = (ASC(f2$, x + 3) - 48) + (ASC(f2$, x + 2) - 48) * 8 + (ASC(f2$, x + 1) - 48) * 64
-        f2$ = LEFT$(f2$, x - 1) + CHR$(c3) + RIGHT$(f2$, LEN(f2$) - x - 3)
-        x2 = x + 1
-    END IF
-    x = INSTR(x2, f2$, "\")
-LOOP
-'remove ',len' (if it exists)
-x = INSTR(2, f2$, CHR$(34) + ","): IF x THEN f2$ = LEFT$(f2$, x)
-GOTO classdone
-END IF
-
-'number?
-IF (c >= 48 AND c <= 57) OR c = 45 THEN
-    lastt = 2: lastti = i
-
-    x = INSTR(f2$, ",")
-    IF x THEN
-        replaceelement a$, i, LEFT$(f2$, x - 1)
-        f2$ = RIGHT$(f2$, LEN(f2$) - x)
-    END IF
-
-    IF x = 0 THEN
-        c2 = ASC(f2$, LEN(f2$))
-        IF c2 < 48 OR c2 > 57 THEN
-            x = 1 'extension given
-        ELSE
-            x = INSTR(f2$, "`")
-        END IF
-    END IF
-
-    'add appropriate integer symbol if none present
-    IF x = 0 THEN
-        f3$ = f2$
-        s$ = ""
-        IF c = 45 THEN
-            s$ = "&&"
-            IF (f3$ < "-2147483648" AND LEN(f3$) = 11) OR LEN(f3$) < 11 THEN s$ = "&"
-            IF (f3$ <= "-32768" AND LEN(f3$) = 6) OR LEN(f3$) < 6 THEN s$ = "%"
-        ELSE
-            s$ = "~&&"
-            IF (f3$ <= "9223372036854775807" AND LEN(f3$) = 19) OR LEN(f3$) < 19 THEN s$ = "&&"
-            IF (f3$ <= "2147483647" AND LEN(f3$) = 10) OR LEN(f3$) < 10 THEN s$ = "&"
-            IF (f3$ <= "32767" AND LEN(f3$) = 5) OR LEN(f3$) < 5 THEN s$ = "%"
-        END IF
-        f3$ = f3$ + s$
-        replaceelement a$, i, f3$
-    END IF 'x=0
-
-    GOTO classdone
-END IF
-
-'operator?
-IF isoperator(f2$) THEN
-    lastt = 3: lastti = i
-    IF LEN(f2$) > 1 THEN
-        IF f2$ <> SCase2$(f2$) THEN
-            f2$ = SCase2$(f2$)
-            replaceelement a$, i, f2$
-        END IF
-    END IF
-    'append negation
-    IF f2$ = CHR$(241) THEN f$ = f$ + sp + "-": GOTO classdone_special
-    GOTO classdone
-END IF
-
-IF alphanumeric(c) THEN
-    lastt = 4: lastti = i
-
-    IF i < n THEN nextc = ASC(getelement(a$, i + 1)) ELSE nextc = 0
-
-    ' a constant?
-    IF nextc <> 40 THEN '<>"(" (not an array)
-    IF lastc <> 46 THEN '<>"." (not an element of a UDT)
-
-    e$ = UCASE$(f2$)
-    es$ = removesymbol$(e$)
-    IF Error_Happened THEN EXIT FUNCTION
-
-    hashfound = 0
-    hashname$ = e$
-    hashchkflags = HASHFLAG_CONSTANT
-    hashres = HashFindRev(hashname$, hashchkflags, hashresflags, hashresref)
-    DO WHILE hashres
-        IF constsubfunc(hashresref) = subfuncn OR constsubfunc(hashresref) = 0 THEN
-            IF constdefined(hashresref) THEN
-                hashfound = 1
-                EXIT DO
-            END IF
-        END IF
-        IF hashres <> 1 THEN hashres = HashFindCont(hashresflags, hashresref) ELSE hashres = 0
-    LOOP
-
-    IF hashfound THEN
-        i2 = hashresref
-        'FOR i2 = constlast TO 0 STEP -1
-        'IF e$ = constname(i2) THEN
-
-
-        'is a STATIC variable overriding this constant?
-        staticvariable = 0
-        try = findid(e$ + es$)
-        IF Error_Happened THEN EXIT FUNCTION
-        DO WHILE try
-            IF id.arraytype = 0 THEN staticvariable = 1: EXIT DO 'if it's not an array, it's probably a static variable
-            IF try = 2 THEN findanotherid = 1: try = findid(e$ + es$) ELSE try = 0
-            IF Error_Happened THEN EXIT FUNCTION
-        LOOP
-        'add symbol and try again
-        IF staticvariable = 0 THEN
-            IF LEN(es$) = 0 THEN
-                a = ASC(UCASE$(e$)): IF a = 95 THEN a = 91
-                a = a - 64 'so A=1, Z=27 and _=28
-                es2$ = defineextaz(a)
-                try = findid(e$ + es2$)
-                IF Error_Happened THEN EXIT FUNCTION
-                DO WHILE try
-                    IF id.arraytype = 0 THEN staticvariable = 1: EXIT DO 'if it's not an array, it's probably a static variable
-                    IF try = 2 THEN findanotherid = 1: try = findid(e$ + es2$) ELSE try = 0
-                    IF Error_Happened THEN EXIT FUNCTION
-                LOOP
-            END IF
-        END IF
-
-        IF staticvariable = 0 THEN
-
-            t = consttype(i2)
-            IF t AND ISSTRING THEN
-                IF LEN(es$) > 0 AND es$ <> "$" THEN Give_Error "Type mismatch": EXIT FUNCTION
-                e$ = conststring(i2)
-            ELSE 'not a string
-                IF LEN(es$) THEN et = typname2typ(es$) ELSE et = 0
-                IF Error_Happened THEN EXIT FUNCTION
-                IF et AND ISSTRING THEN Give_Error "Type mismatch": EXIT FUNCTION
-                'convert value to general formats
-                IF t AND ISFLOAT THEN
-                    v## = constfloat(i2)
-                    v&& = v##
-                    v~&& = v&&
-                ELSE
-                    IF t AND ISUNSIGNED THEN
-                        v~&& = constuinteger(i2)
-                        v&& = v~&&
-                        v## = v&&
-                    ELSE
-                        v&& = constinteger(i2)
-                        v## = v&&
-                        v~&& = v&&
-                    END IF
-                END IF
-                'apply type conversion if necessary
-                IF et THEN t = et
-                '(todo: range checking)
-                'convert value into string for returning
-                IF t AND ISFLOAT THEN
-                    e$ = Eval_NumText$(v##) '19 digits: STR$ gives 16, one too few for a DOUBLE
-                ELSE
-                    IF t AND ISUNSIGNED THEN
-                        e$ = LTRIM$(RTRIM$(STR$(v~&&)))
-                    ELSE
-                        e$ = LTRIM$(RTRIM$(STR$(v&&)))
-                    END IF
-                END IF
-
-                'floats returned by str$ must be converted to qbnex standard format
-                IF t AND ISFLOAT THEN
-                    t2 = t AND 511
-                    'find E,D or F
-                    s$ = ""
-                    IF INSTR(e$, "E") THEN s$ = "E"
-                    IF INSTR(e$, "D") THEN s$ = "D"
-                    IF INSTR(e$, "F") THEN s$ = "F"
-                    IF LEN(s$) THEN
-                        'E,D,F found
-                        x = INSTR(e$, s$)
-                        'as incorrect type letter may have been returned by STR$, override it
-                        IF t2 = 32 THEN s$ = "E"
-                        IF t2 = 64 THEN s$ = "D"
-                        IF t2 = 256 THEN s$ = "F"
-                        MID$(e$, x, 1) = s$
-                        IF INSTR(e$, ".") = 0 THEN e$ = LEFT$(e$, x - 1) + ".0" + RIGHT$(e$, LEN(e$) - x + 1): x = x + 2
-                        IF LEFT$(e$, 1) = "." THEN e$ = "0" + e$
-                        IF LEFT$(e$, 2) = "-." THEN e$ = "-0" + RIGHT$(e$, LEN(e$) - 1)
-                        IF INSTR(e$, "+") = 0 AND INSTR(e$, "-") = 0 THEN
-                            e$ = LEFT$(e$, x) + "+" + RIGHT$(e$, LEN(e$) - x)
-                        END IF
-                    ELSE
-                        'E,D,F not found
-                        IF INSTR(e$, ".") = 0 THEN e$ = e$ + ".0"
-                        IF LEFT$(e$, 1) = "." THEN e$ = "0" + e$
-                        IF LEFT$(e$, 2) = "-." THEN e$ = "-0" + RIGHT$(e$, LEN(e$) - 1)
-                        IF t2 = 32 THEN e$ = e$ + "E+0"
-                        IF t2 = 64 THEN e$ = e$ + "D+0"
-                        IF t2 = 256 THEN e$ = e$ + "F+0"
-                    END IF
-                ELSE
-                    s$ = typevalue2symbol$(t)
-                    IF Error_Happened THEN EXIT FUNCTION
-                    e$ = e$ + s$ 'simply append symbol to integer
-                END IF
-
-            END IF 'not a string
-
-            replaceelement a$, i, e$
-            'alter f2$ here to original casing
-            f2$ = constcname(i2) + es$
-            GOTO classdone
-
-        END IF 'not static
-        'END IF 'same name
-        'NEXT
-    END IF 'hashfound
-END IF 'not udt element
-END IF 'not array
-
-'variable/array/udt?
-u$ = f2$
-
-try_string$ = f2$
-try_string2$ = try_string$ 'pure version of try_string$
-
-FOR try_method = 1 TO 4
-    try_string$ = try_string2$
-    IF try_method = 2 OR try_method = 4 THEN
-        dtyp$ = removesymbol(try_string$)
-        IF LEN(dtyp$) = 0 THEN
-            IF isoperator(try_string$) = 0 THEN
-                IF isvalidvariable(try_string$) THEN
-                    IF LEFT$(try_string$, 1) = "_" THEN v = 27 ELSE v = ASC(UCASE$(try_string$)) - 64
-                    try_string$ = try_string$ + defineextaz(v)
-                END IF
-            END IF
-        ELSE
-            try_string$ = try_string2$
-        END IF
-    END IF
-    try = findid(try_string$)
-    IF Error_Happened THEN EXIT FUNCTION
-    DO WHILE try
-        IF (subfuncn = id.insubfuncn AND try_method <= 2) OR try_method >= 3 THEN
-
-
-            IF nextc = 40 OR uboundlbound <> 0 THEN '(
-
-            uboundlbound = 0
-
-            'function or array?
-            IF id.arraytype <> 0 OR id.subfunc = 1 THEN
-                'note: even if it's an array of UDTs, the bracketted index will follow immediately
-
-                'correct name
-                f3$ = f2$
-                s$ = removesymbol$(f3$)
-                IF Error_Happened THEN EXIT FUNCTION
-                IF id.internal_subfunc THEN
-                    f2$ = SCase$(RTRIM$(id.cn)) + s$
-                    IF (UCASE$(f2$) = "UBOUND" OR UCASE$(f2$) = "LBOUND") THEN
-                        uboundlbound = 2
-                    END IF
-                ELSE
-                    f2$ = RTRIM$(id.cn) + s$
-                END IF
-                replaceelement a$, i, UCASE$(f2$)
-                f$ = f$ + f2$ + sp + "(" + sp
-
-                'skip (but record with nothing inside them) brackets
-                b2 = 1 'already in first bracket
-                FOR i2 = i + 2 TO n
-                    c2 = ASC(getelement(a$, i2))
-                    IF c2 = 40 THEN b2 = b2 + 1
-                    IF c2 = 41 THEN b2 = b2 - 1
-                    IF b2 = 0 THEN EXIT FOR 'note: mismatched brackets check ensures this always succeeds
-                    f$ = f$ + sp
+            IF lco = 6 THEN 'NOT exception
+                'Step 1: Add brackets as follows ~~~ ( NOT ( ~~~ NOT ~~~ NOT ~~~ NOT ~~~ ))
+                'Step 2: Recheck line from beginning
+                IF n = 1 THEN Give_Error "Expected NOT ...": EXIT SUB
+                b = 0
+                FOR i = 1 TO n
+                    a2$ = getelement(a$, i)
+                    c = ASC(a2$)
+                    IF c = 40 OR c = 123 THEN b = b + 1
+                    IF c = 41 OR c = 125 THEN b = b - 1
+                    IF b = 0 THEN
+                        IF UCASE$(a2$) = "NOT" THEN
+                            IF i = n THEN Give_Error "Expected NOT ...": EXIT SUB
+                            IF i = 1 THEN a$ = "NOT" + sp + "{" + sp + getelements$(a$, 2, n) + sp + "}": n = n + 2: GOTO lco_bracketting_done
+                            a$ = getelements$(a$, 1, i - 1) + sp + "{" + sp + "NOT" + sp + "{" + sp + getelements$(a$, i + 1, n) + sp + "}" + sp + "}"
+                            n = n + 4
+                            GOTO NOT_recheck
+                        END IF 'not
+                    END IF 'b=0
                 NEXT
+            END IF 'NOT exception
 
-                'adjust i accordingly
-                i = i2
+            n2 = n
+            b = 0
+            a3$ = "{"
+            n = 1
+            FOR i = 1 TO n2
+                a2$ = getelement(a$, i)
+                c = ASC(a2$)
+                IF c = 40 OR c = 123 THEN b = b + 1
+                IF c = 41 OR c = 125 THEN b = b - 1
+                IF b = 0 THEN
+                    op = isoperator(a2$)
+                    IF op = lco THEN
+                        IF i = 1 THEN
+                            a3$ = a2$ + sp + "{"
+                            n = 2
+                        ELSE
+                            IF i = n2 THEN Give_Error "Expected variable/value after '" + UCASE$(a2$) + "'": EXIT SUB
+                            a3$ = a3$ + sp + "}" + sp + a2$ + sp + "{"
+                            n = n + 3
+                        END IF
+                        GOTO fixop0
+                    END IF
 
-                f$ = f$ + ")"
+                END IF 'b=0
+                a3$ = a3$ + sp + a2$
+                n = n + 1
+                fixop0:
+            NEXT
+            a3$ = a3$ + sp + "}"
+            n = n + 1
+            a$ = a3$
 
-                'jump to UDT section if array is of UDT type (and elements are referenced)
-                IF id.arraytype AND ISUDT THEN
-                    IF i < n THEN nextc = ASC(getelement(a$, i + 1)) ELSE nextc = 0
-                    IF nextc = 46 THEN udtMethodObjectStart = lastti: t = id.arraytype: GOTO fooudt
-                END IF
+            lco_bracketting_done:
 
-                f$ = f$ + sp
-                GOTO classdone_special
-            END IF 'id.arraytype
-        END IF 'nextc "("
+            '--------(F)G. Remove indwelling {}bracketting from power-negation--------
+            IF pownegused THEN
+                b = 0
+                i = 0
+                DO
+                    i = i + 1
+                    IF i > n THEN EXIT DO
+                    c = ASC(getelement(a$, i))
+                    IF c = 41 OR c = 125 THEN b = b - 1
+                    IF (c = 123 OR c = 125) AND b <> 0 THEN
+                        removeelements a$, i, i, 0
+                        n = n - 1
+                        i = i - 1
+                    END IF
+                    IF c = 40 OR c = 123 THEN b = b + 1
+                LOOP
+            END IF 'pownegused
 
-        IF nextc <> 40 THEN 'not "(" (this avoids confusing simple variables with arrays)
-        IF id.t <> 0 OR id.subfunc = 1 THEN 'simple variable or function (without parameters)
+        END IF 'lco <> hco
+    END IF 'hco <> 0
 
-        IF id.t AND ISUDT THEN
-            'note: it may or may not be followed by a period (eg. if whole udt is being referred to)
-            'check if next item is a period
+    '--------Bracketting of multiple NOT/negation unary operators--------
+    IF LEFT$(a$, 4) = CHR$(241) + sp + CHR$(241) + sp THEN
+        a$ = CHR$(241) + sp + "{" + sp + getelements$(a$, 2, n) + sp + "}": n = n + 2
+    END IF
+    IF UCASE$(LEFT$(a$, 8)) = "NOT" + sp + "NOT" + sp THEN
+        a$ = "NOT" + sp + "{" + sp + getelements$(a$, 2, n) + sp + "}": n = n + 2
+    END IF
+END SUB
 
-            'correct name
-            IF id.internal_subfunc THEN
-                f2$ = SCase$(RTRIM$(id.cn)) + removesymbol$(f2$)
-            ELSE
-                f2$ = RTRIM$(id.cn) + removesymbol$(f2$)
-            END IF
-            IF Error_Happened THEN EXIT FUNCTION
-            replaceelement a$, i, UCASE$(f2$)
-            f$ = f$ + f2$
+FUNCTION NumberElement$ (e$)
+    'the number e$ without the text it was written as (after a comma); a whole number that
+    'has no type symbol gets that of the smallest type that holds it
+    DIM x AS LONG, c AS LONG
+    x = INSTR(e$, ",")
+    IF x THEN NumberElement$ = LEFT$(e$, x - 1): EXIT FUNCTION
+    NumberElement$ = e$
+    c = ASC(e$, LEN(e$))
+    IF c < 48 OR c > 57 THEN EXIT FUNCTION 'extension given
+    IF INSTR(e$, "`") <> 0 OR INSTR(e$, ".") <> 0 THEN EXIT FUNCTION '`n, or a float
+    IF ASC(e$) = 45 THEN
+        s$ = "&&"
+        IF (e$ < "-2147483648" AND LEN(e$) = 11) OR LEN(e$) < 11 THEN s$ = "&"
+        IF (e$ <= "-32768" AND LEN(e$) = 6) OR LEN(e$) < 6 THEN s$ = "%"
+    ELSE
+        s$ = "~&&"
+        IF (e$ <= "9223372036854775807" AND LEN(e$) = 19) OR LEN(e$) < 19 THEN s$ = "&&"
+        IF (e$ <= "2147483647" AND LEN(e$) = 10) OR LEN(e$) < 10 THEN s$ = "&"
+        IF (e$ <= "32767" AND LEN(e$) = 5) OR LEN(e$) < 5 THEN s$ = "%"
+    END IF
+    NumberElement$ = e$ + s$
+END FUNCTION
 
+'Identifies the elements of the bottom bracket level: constants become their value, names the spelling
+'they are declared with. rewritten: a$ is a new expression, with a method call turned into a function call.
+'The code of the first character of element i of a$, which has n; 0 past the last one
+FUNCTION elementcode (a$, i, n)
+    IF i <= n THEN elementcode = ASC(getelement$(a$, i))
+END FUNCTION
 
-            IF nextc <> 46 THEN f$ = f$ + sp: GOTO classdone_special 'no sub-elements referenced
-            udtMethodObjectStart = lastti
-            t = id.t
+'The name f$ as id was declared, with the type symbol it has here, in capitals
+FUNCTION declaredname$ (f$)
+    n$ = f$
+    s$ = removesymbol$(n$)
+    declaredname$ = UCASE$(RTRIM$(id.cn) + s$)
+END FUNCTION
 
-            fooudt:
-
-            f$ = f$ + sp + "." + sp
-            E = udtxnext(t AND 511) 'next element to check
-            i = i + 2
-
-            'loop
-
-            '"." encountered, i must be an element
-            IF i > n THEN Give_Error "Expected .element": EXIT FUNCTION
-            f2$ = getelement(a$, i)
-            s$ = removesymbol$(f2$)
-            IF Error_Happened THEN EXIT FUNCTION
-            u$ = UCASE$(f2$) + SPACE$(256 - LEN(f2$)) 'fast scanning
-
-            'is f$ the same as element e?
-            fooudtnexte:
-            IF udtename(E) = u$ THEN
-                'match found
-                'todo: check symbol(s$) matches element's type
-
-                'correct name
-                f2$ = RTRIM$(udtecname(E)) + s$
-                replaceelement a$, i, UCASE$(f2$)
-                f$ = f$ + f2$
-
-                IF i = n THEN f$ = f$ + sp: GOTO classdone_special
-                nextc = ASC(getelement(a$, i + 1))
-                IF nextc <> 46 THEN f$ = f$ + sp: GOTO classdone_special 'no sub-elements referenced
-                'sub-element exists
-                t = udtetype(E)
-                IF (t AND ISUDT) = 0 THEN Give_Error "Invalid . after element": EXIT FUNCTION
-                GOTO fooudt
-
-            END IF 'match found
-
-            'no, so check next element
-            IF i < n THEN nextc = ASC(getelement(a$, i + 1)) ELSE nextc = 0
+'The elements of a variable of the TYPE of t: element i of a$ (which has n) is the one before the first
+'period, and becomes the last. first: where the variable starts. A method call rewrites a$ (rewritten)
+SUB identifyudtelements (a$, i, n, t, first, rewritten)
+    DO
+        E = udtxnext(t AND 511) 'next element to check
+        i = i + 2
+        IF i > n THEN Give_Error "Expected .element": EXIT SUB
+        f$ = getelement$(a$, i)
+        s$ = removesymbol$(f$)
+        IF Error_Happened THEN EXIT SUB
+        padded$ = UCASE$(f$) + SPACE$(256 - LEN(f$)) 'fast scanning
+        nextc = elementcode(a$, i + 1, n)
+        DO UNTIL udtename(E) = padded$
             IF nextc = 40 THEN
-                generatedMethod$ = ClassSyntax_FindGeneratedMethod$(RTRIM$(udtxname(t AND 511)), f2$)
-                IF LEN(generatedMethod$) THEN
-                    a$ = ClassSyntax_RewriteMethodCall$(a$, udtMethodObjectStart, i, generatedMethod$)
-                    fixoperationorder$ = fixoperationorder$(a$)
-                    EXIT FUNCTION
+                method$ = ClassSyntax_FindGeneratedMethod$(RTRIM$(udtxname(t AND 511)), f$)
+                IF LEN(method$) THEN
+                    a$ = ClassSyntax_RewriteMethodCall$(a$, first, i, method$)
+                    rewritten = -1
+                    EXIT SUB
                 END IF
             END IF
             E = udtenext(E)
-            IF E = 0 THEN Give_Error "Element not defined": EXIT FUNCTION
-            GOTO fooudtnexte
+            IF E = 0 THEN Give_Error "Element not defined": EXIT SUB
+        LOOP
+        'todo: check symbol(s$) matches element's type
+        replaceelement a$, i, UCASE$(RTRIM$(udtecname(E)) + s$)
+        IF nextc <> 46 THEN EXIT SUB 'no sub-elements referenced
+        t = udtetype(E)
+        IF (t AND ISUDT) = 0 THEN Give_Error "Invalid . after element": EXIT SUB
+    LOOP
+END SUB
 
-        END IF 'udt
-
-        'non array/udt based variable
-        f3$ = f2$
-        s$ = removesymbol$(f3$)
+'Writes the name in element i of a$ (which has n) as it was declared; i becomes the last element that
+'belongs to it. uboundlbound: 1 when the name is the array of UBOUND or LBOUND, 2 after one of these
+FUNCTION identifyvariable (a$, i, n, uboundlbound AS _BYTE, rewritten)
+    f$ = getelement$(a$, i)
+    first = i
+    nextc = elementcode(a$, i + 1, n)
+    FOR try_method = 1 TO 4
+        name$ = f$
+        IF try_method = 2 OR try_method = 4 THEN name$ = withdefaultsymbol$(f$)
+        try = findid(name$)
         IF Error_Happened THEN EXIT FUNCTION
-        IF id.internal_subfunc THEN
-            f2$ = SCase$(RTRIM$(id.cn)) + s$
-        ELSE
-            f2$ = RTRIM$(id.cn) + s$
-        END IF
-        'change was is returned to uppercase
-        replaceelement a$, i, UCASE$(f2$)
-        GOTO CouldNotClassify
-    END IF 'id.t
-
-END IF 'nextc not "("
-
-END IF
-IF try = 2 THEN findanotherid = 1: try = findid(try_string$) ELSE try = 0
-IF Error_Happened THEN EXIT FUNCTION
-LOOP
-NEXT 'try method (1-4)
-CouldNotClassify:
-
-'alphanumeric, but item name is unknown... is it an internal type? if so, use capitals
-f3$ = UCASE$(f2$)
-internaltype = 0
-IF f3$ = "STRING" THEN internaltype = 1
-IF f3$ = "_UNSIGNED" OR (f3$ = "UNSIGNED" AND qbnexprefix_set = 1) THEN internaltype = 1
-IF f3$ = "_BIT" OR (f3$ = "BIT" AND qbnexprefix_set = 1) THEN internaltype = 1
-IF f3$ = "_BYTE" OR (f3$ = "BYTE" AND qbnexprefix_set = 1) THEN internaltype = 1
-IF f3$ = "INTEGER" THEN internaltype = 1
-IF f3$ = "LONG" THEN internaltype = 1
-IF f3$ = "_INTEGER64" OR (f3$ = "INTEGER64" AND qbnexprefix_set = 1) THEN internaltype = 1
-IF f3$ = "SINGLE" THEN internaltype = 1
-IF f3$ = "DOUBLE" THEN internaltype = 1
-IF f3$ = "_FLOAT" OR (f3$ = "FLOAT" AND qbnexprefix_set = 1) THEN internaltype = 1
-IF f3$ = "_OFFSET" OR (f3$ = "OFFSET" AND qbnexprefix_set = 1) THEN internaltype = 1
-IF internaltype = 1 THEN
-    f2$ = SCase2$(f3$)
-    replaceelement a$, i, f3$
-    GOTO classdone
-END IF
-
-GOTO classdone
-END IF 'alphanumeric
-
-classdone:
-f$ = f$ + f2$
-END IF 'b=0
-f$ = f$ + sp
-classdone_special:
-NEXT
-
-IF LEN(f$) THEN f$ = LEFT$(f$, LEN(f$) - 1) 'remove trailing 'sp'
-
-
-
-'----------------I. Pass (){}bracketed items (if any) to fixoperationorder & build return----------------
-'note: items seperated by commas are done seperately
-
-ff$ = ""
-b = 0
-b2 = 0
-p1 = 0 'where level 1 began
-aa$ = ""
-n = numelements(a$)
-FOR i = 1 TO n
-
-    openbracket = 0
-
-    a2$ = getelement(a$, i)
-
-    c = ASC(a2$)
-
-
-    IF c = 40 OR c = 123 THEN '({
-    b = b + 1
-
-    IF b = 1 THEN
-
-
-        p1 = i + 1
-        aa$ = aa$ + "(" + sp
-
-    END IF
-
-    openbracket = 1
-
-    GOTO foopass
-
-END IF '({
-
-IF c = 44 THEN ',
-IF b = 1 THEN
-    GOTO foopassit
-END IF
-END IF
-
-IF c = 41 OR c = 125 THEN ')}
-IF uboundlbound THEN uboundlbound = uboundlbound - 1
-b = b - 1
-
-IF b = 0 THEN
-    foopassit:
-    IF p1 <> i THEN
-        foo$ = fixoperationorder(getelements(a$, p1, i - 1))
-        IF Error_Happened THEN EXIT FUNCTION
-        IF LEN(foo$) THEN
-            aa$ = aa$ + foo$ + sp
-            IF c = 125 THEN ff$ = ff$ + tlayout$ + sp ELSE ff$ = ff$ + tlayout$ + sp2 'spacing between ) } , varies
-        END IF
-    END IF
-    IF c = 44 THEN aa$ = aa$ + "," + sp: ff$ = ff$ + "," + sp ELSE aa$ = aa$ + ")" + sp
-    p1 = i + 1
-END IF
-
-GOTO foopass
-END IF ')}
-
-
-IF b = 0 THEN aa$ = aa$ + a2$ + sp
-
-
-foopass:
-
-f2$ = getelementspecial(f$, i)
-IF Error_Happened THEN EXIT FUNCTION
-IF LEN(f2$) THEN
-
-    'use sp2 to join items connected by a period
-    IF c = 46 THEN '"."
-    IF i > 1 AND i < n THEN 'stupidity check
-    IF LEN(ff$) THEN MID$(ff$, LEN(ff$), 1) = sp2 'convert last spacer to a sp2
-    ff$ = ff$ + "." + sp2
-    GOTO fooloopnxt
-END IF
-END IF
-
-'spacing just before (
-IF openbracket THEN
-
-    'convert last spacer?
-    IF i <> 1 THEN
-        IF isoperator(getelement$(a$, i - 1)) = 0 THEN
-            MID$(ff$, LEN(ff$), 1) = sp2
-        END IF
-    END IF
-    ff$ = ff$ + f2$ + sp2
-ELSE 'not openbracket
-    ff$ = ff$ + f2$ + sp
-END IF
-
-END IF 'len(f2$)
-
-fooloopnxt:
-
-NEXT
-
-IF LEN(aa$) THEN aa$ = LEFT$(aa$, LEN(aa$) - 1)
-IF LEN(ff$) THEN ff$ = LEFT$(ff$, LEN(ff$) - 1)
-
-tlayout$ = ff$
-fixoperationorder$ = aa$
-
-fooindwel = fooindwel - 1
+        DO WHILE try
+            IF try_method >= 3 OR subfuncn = id.insubfuncn THEN
+                IF nextc = 40 OR uboundlbound <> 0 THEN '(
+                    uboundlbound = 0
+                    IF id.arraytype <> 0 OR id.subfunc = 1 THEN
+                        'note: even if it's an array of UDTs, the bracketted index will follow immediately
+                        name$ = declaredname$(f$)
+                        IF Error_Happened THEN EXIT FUNCTION
+                        IF id.internal_subfunc <> 0 AND (name$ = "UBOUND" OR name$ = "LBOUND") THEN uboundlbound = 2
+                        replaceelement a$, i, name$
+                        i = matchingbracket(a$, i + 2, n, commas)
+                        t = id.arraytype
+                        IF (t AND ISUDT) <> 0 AND elementcode(a$, i + 1, n) = 46 THEN identifyudtelements a$, i, n, t, first, rewritten
+                        identifyvariable = 1
+                        EXIT FUNCTION
+                    END IF
+                END IF
+                IF nextc <> 40 AND (id.t <> 0 OR id.subfunc = 1) THEN 'simple variable or function (without parameters)
+                    name$ = declaredname$(f$)
+                    IF Error_Happened THEN EXIT FUNCTION
+                    replaceelement a$, i, name$
+                    identifyvariable = 1
+                    t = id.t
+                    'note: a UDT may or may not be followed by a period (eg. if whole udt is being referred to)
+                    IF (t AND ISUDT) <> 0 AND nextc = 46 THEN identifyudtelements a$, i, n, t, first, rewritten
+                    EXIT FUNCTION
+                END IF
+            END IF
+            IF try = 2 THEN findanotherid = 1: try = findid(name$) ELSE try = 0
+            IF Error_Happened THEN EXIT FUNCTION
+        LOOP
+    NEXT
 END FUNCTION
 
-FUNCTION lineformat$ (a$)
-    a2$ = ""
+'Puts the value of the constant that element i of a$ names in its place; 0 when it names none
+FUNCTION identifyconstant (a$, i)
+    e$ = UCASE$(getelement$(a$, i))
+    es$ = removesymbol$(e$)
+    IF Error_Happened THEN EXIT FUNCTION
+    ref = visibleconstant(e$)
+    IF ref < 0 THEN EXIT FUNCTION
+    IF SimpleVariableExists%(e$, es$) THEN EXIT FUNCTION 'is a STATIC variable overriding this constant?
+    IF Error_Happened THEN EXIT FUNCTION
+    e$ = ConstantElement$(ref, es$)
+    IF Error_Happened THEN EXIT FUNCTION
+    replaceelement a$, i, e$
+    identifyconstant = 1
+END FUNCTION
 
-    continueline:
+SUB IdentifyElements (a$, n, uboundlbound AS _BYTE, rewritten)
+    CONST NOTHING = 0, LITERAL = 1, NUMBER = 2, OPERATOR = 3, NAMED = 4
+    b = 0
+    c = 0
+    lastt = NOTHING: lastti = 0 'what the last element outside brackets was, and where
+    FOR i = 1 TO n
+        f$ = getelement$(a$, i)
+        lastc = c
+        c = ASC(f$)
+        IF c = 40 OR c = 123 THEN
+            b = b + 1
+        ELSEIF c = 41 OR c = 125 THEN
+            b = b - 1
+            'check for "("+sp+")" after literal-string, operator, number or nothing
+            IF b = 0 AND c = 41 AND lastc = 40 AND (lastti = i - 2 OR lastti = 0) AND lastt <> NAMED THEN
+                Give_Error "Unexpected (": EXIT SUB
+            END IF
+        ELSEIF b = 0 THEN
+            IF c = 34 THEN '"
+                lastt = LITERAL: lastti = i
+            ELSEIF (c >= 48 AND c <= 57) OR c = 45 THEN
+                lastt = NUMBER: lastti = i
+            ELSEIF isoperator(f$) THEN
+                lastt = OPERATOR: lastti = i
+                IF LEN(f$) > 1 AND f$ <> SCase2$(f$) THEN replaceelement a$, i, SCase2$(f$)
+            ELSEIF alphanumeric(c) THEN
+                lastt = NAMED: lastti = i
+                'note: nothing can share the same name as a function except a label
+                identified = 0
+                IF elementcode(a$, i + 1, n) <> 40 AND lastc <> 46 THEN 'neither an array nor an element of a UDT
+                    identified = identifyconstant(a$, i)
+                    IF Error_Happened THEN EXIT SUB
+                END IF
+                IF identified = 0 THEN
+                    identified = identifyvariable(a$, i, n, uboundlbound, rewritten)
+                    IF Error_Happened <> 0 OR rewritten <> 0 THEN EXIT SUB
+                    'the name of a type?
+                    IF identified = 0 THEN IF IsTypeWord%(UCASE$(f$)) THEN replaceelement a$, i, UCASE$(f$)
+                END IF
+            END IF
+        END IF
+    NEXT
+END SUB
 
-    a$ = a$ + "  " 'add 2 extra spaces to make reading next char easier
+'The value of a numeric constant: a _FLOAT holds every 64-bit integer exactly.
+FUNCTION ConstNumber## (constref)
+    IF consttype(constref) AND ISFLOAT THEN
+        ConstNumber## = constfloat(constref)
+    ELSEIF consttype(constref) AND ISUNSIGNED THEN
+        ConstNumber## = constuinteger(constref)
+    ELSE
+        ConstNumber## = constinteger(constref)
+    END IF
+END FUNCTION
 
-    ca$ = a$
-    a$ = UCASE$(a$)
+'The value of a constant as an element of an expression. suffix$ is the type symbol after its name.
+FUNCTION ConstantElement$ (constref, es$)
+    t = consttype(constref)
+    IF t AND ISSTRING THEN
+        IF LEN(es$) > 0 AND es$ <> "$" THEN Give_Error "Type mismatch": EXIT FUNCTION
+        e$ = conststring(constref)
+    ELSE 'not a string
+        IF LEN(es$) THEN et = typname2typ(es$) ELSE et = 0
+        IF Error_Happened THEN EXIT FUNCTION
+        IF et AND ISSTRING THEN Give_Error "Type mismatch": EXIT FUNCTION
+        'convert value to general formats
+        v## = ConstNumber##(constref)
+        v~&& = v##
+        v&& = v~&&
+        'apply type conversion if necessary
+        IF et THEN t = et
+        '(todo: range checking)
+        'convert value into string for returning
+        IF t AND ISFLOAT THEN
+            e$ = Eval_NumText$(v##) '19 digits: STR$ gives 16, one too few for a DOUBLE
+        ELSE
+            IF t AND ISUNSIGNED THEN
+                e$ = LTRIM$(RTRIM$(STR$(v~&&)))
+            ELSE
+                e$ = LTRIM$(RTRIM$(STR$(v&&)))
+            END IF
+        END IF
 
+        'floats returned by str$ must be converted to qbnex standard format
+        IF t AND ISFLOAT THEN
+            t2 = t AND 511
+            'find E,D or F
+            s$ = ""
+            IF INSTR(e$, "E") THEN s$ = "E"
+            IF INSTR(e$, "D") THEN s$ = "D"
+            IF INSTR(e$, "F") THEN s$ = "F"
+            IF LEN(s$) THEN
+                'E,D,F found
+                x = INSTR(e$, s$)
+                'as incorrect type letter may have been returned by STR$, override it
+                IF t2 = 32 THEN s$ = "E"
+                IF t2 = 64 THEN s$ = "D"
+                IF t2 = 256 THEN s$ = "F"
+                MID$(e$, x, 1) = s$
+                IF INSTR(e$, ".") = 0 THEN e$ = LEFT$(e$, x - 1) + ".0" + RIGHT$(e$, LEN(e$) - x + 1): x = x + 2
+                IF LEFT$(e$, 1) = "." THEN e$ = "0" + e$
+                IF LEFT$(e$, 2) = "-." THEN e$ = "-0" + RIGHT$(e$, LEN(e$) - 1)
+                IF INSTR(e$, "+") = 0 AND INSTR(e$, "-") = 0 THEN
+                    e$ = LEFT$(e$, x) + "+" + RIGHT$(e$, LEN(e$) - x)
+                END IF
+            ELSE
+                'E,D,F not found
+                IF INSTR(e$, ".") = 0 THEN e$ = e$ + ".0"
+                IF LEFT$(e$, 1) = "." THEN e$ = "0" + e$
+                IF LEFT$(e$, 2) = "-." THEN e$ = "-0" + RIGHT$(e$, LEN(e$) - 1)
+                IF t2 = 32 THEN e$ = e$ + "E+0"
+                IF t2 = 64 THEN e$ = e$ + "D+0"
+                IF t2 = 256 THEN e$ = e$ + "F+0"
+            END IF
+        ELSE
+            s$ = typevalue2symbol$(t)
+            IF Error_Happened THEN EXIT FUNCTION
+            e$ = e$ + s$ 'simply append symbol to integer
+        END IF
+
+    END IF
+    ConstantElement$ = e$
+END FUNCTION
+
+'Whether the name e$ with the type symbol es$ is known as something other than an array.
+FUNCTION SimpleVariableExists% (e$, es$)
+    DIM pass AS LONG
+    n$ = e$ + es$
+    FOR pass = 1 TO 2
+        try = findid(n$)
+        IF Error_Happened THEN EXIT FUNCTION
+        DO WHILE try
+            IF id.arraytype = 0 THEN SimpleVariableExists% = -1: EXIT FUNCTION
+            IF try = 2 THEN findanotherid = 1: try = findid(n$) ELSE try = 0
+            IF Error_Happened THEN EXIT FUNCTION
+        LOOP
+        IF LEN(es$) THEN EXIT FUNCTION
+        'add the symbol of its first letter and try again
+        n$ = e$ + defaultsymbol$(e$)
+    NEXT
+END FUNCTION
+
+'Whether an upper-case word is part of the name of a built-in type.
+FUNCTION IsTypeWord% (w$)
+    SELECT CASE w$
+        CASE "STRING", "INTEGER", "LONG", "SINGLE", "DOUBLE", "_UNSIGNED", "_BIT", "_BYTE", "_INTEGER64", "_FLOAT", "_OFFSET"
+            IsTypeWord% = -1
+        CASE "UNSIGNED", "BIT", "BYTE", "INTEGER64", "FLOAT", "OFFSET"
+            IsTypeWord% = (qbnexprefix_set = 1)
+    END SELECT
+END FUNCTION
+
+'The characters of a$ from position i on that are in valid$; i goes past them
+FUNCTION charrun$ (a$, i, valid$)
+    first = i
+    DO WHILE i <= LEN(a$)
+        IF INSTR(valid$, MID$(a$, i, 1)) = 0 THEN EXIT DO
+        i = i + 1
+    LOOP
+    charrun$ = MID$(a$, first, i - first)
+END FUNCTION
+
+'The number s$ without its leading zeros ("" for zero)
+FUNCTION withoutleadingzeros$ (s$)
+    i = 1
+    DO WHILE MID$(s$, i, 1) = "0": i = i + 1: LOOP
+    withoutleadingzeros$ = MID$(s$, i)
+END FUNCTION
+
+'The largest unsigned number of the given number of bits
+FUNCTION allbits~&& (bits)
+    v~&& = 0
+    FOR i = 1 TO bits
+        IF i > 64 THEN EXIT FOR
+        v~&& = v~&& * 2 + 1
+    NEXT
+    allbits~&& = v~&&
+END FUNCTION
+
+'The quoted text at position i of a$ (ca$ in the case it was written in) as one token
+'"content",len, so getelement/evaluatefunc do not split the opening quote from the literal
+'(avoids Illegal string-number conversion). A missing closing quote is added
+FUNCTION formatquoted$ (a$, ca$, i, n)
+    r$ = CHR$(34)
+    first = i + 1: p = first
+    FOR i2 = first TO n - 2
+        c = ASC(a$, i2)
+        IF c = 34 THEN
+            formatquoted$ = r$ + MID$(ca$, p, i2 - p + 1) + "," + str2$(i2 - first)
+            i = i2 + 1
+            EXIT FUNCTION
+        END IF
+        IF c = 92 OR c < 32 OR c > 126 THEN
+            IF c = 92 THEN code$ = "\" ELSE code$ = RIGHT$("00" + OCT$(c), 3)
+            r$ = r$ + MID$(ca$, p, i2 - p) + "\" + code$
+            p = i2 + 1
+        END IF
+    NEXT
+    formatquoted$ = r$ + MID$(ca$, p, n - 1 - p) + CHR$(34) + "," + str2$(n - 1 - first)
+    i = n - 1
+END FUNCTION
+
+'The type symbol of a whole number at position i of a$, which goes past it; "" when there is none.
+'bitn$: the number of bits after `
+FUNCTION numbersymbol$ (a$, i, bitn$)
+    bitn$ = ""
+    e$ = MID$(a$, i, 3)
+    IF e$ = "~%&" OR LEFT$(e$, 2) = "%&" THEN Give_Error "Cannot use _OFFSET symbols after numbers": EXIT FUNCTION
+    IF e$ <> "~%%" AND e$ <> "~&&" THEN
+        e$ = LEFT$(e$, 2)
+        SELECT CASE e$
+            CASE "%%", "~%", "&&", "~&", "~`"
+            CASE ELSE
+                e$ = LEFT$(e$, 1)
+                IF e$ <> "%" AND e$ <> "&" AND e$ <> "`" THEN EXIT FUNCTION
+        END SELECT
+    END IF
+    i = i + LEN(e$)
+    IF RIGHT$(e$, 1) = "`" THEN
+        bitn$ = charrun$(a$, i, DECIMAL_DIGITS)
+        IF bitn$ = "" THEN bitn$ = "1"
+        bitn$ = withoutleadingzeros$(bitn$)
+    END IF
+    numbersymbol$ = e$
+END FUNCTION
+
+'The type a floating-point number without a type symbol gets from its digits: 1 SINGLE, 2 DOUBLE, 3 _FLOAT
+FUNCTION assumedfloat (whole$, frac$)
+    'first significant digit offset & number of significant digits
+    IF whole$ <> "" THEN
+        offset = LEN(whole$) - 1
+        sigdig$ = whole$ + frac$
+    ELSE
+        sigdig$ = withoutleadingzeros$(frac$)
+        IF frac$ <> "" THEN offset = LEN(sigdig$) - LEN(frac$) - 1 ELSE offset = 0 'number is 0
+    END IF
+
+    'QBASIC interprets anything with more than 7 sig. digits as a DOUBLE
+    IF LEN(sigdig$) <= 7 AND ABS(offset) <= 38 THEN
+        IF (offset < 38 OR sigdig$ <= "3402823") AND (offset > -38 OR sigdig$ >= "1175494") THEN assumedfloat = 1: EXIT FUNCTION
+    END IF
+    'QBNex handles DOUBLES with 16-digit precision
+    IF LEN(sigdig$) <= 16 AND ABS(offset) <= 308 THEN
+        IF (offset < 308 OR sigdig$ <= "1797693134862315") AND (offset > -308 OR sigdig$ >= "2225073858507201") THEN assumedfloat = 2: EXIT FUNCTION
+    END IF
+    assumedfloat = 3
+END FUNCTION
+
+'The decimal number at position i of a$ as whole[.frac][E|D|F(+|-)exponent][symbol][,as written]
+FUNCTION formatnumber$ (a$, i)
+    first = i
+    whole$ = withoutleadingzeros$(charrun$(a$, i, DECIMAL_DIGITS))
+    IF MID$(a$, i, 1) = "." THEN
+        dp = 1
+        i = i + 1
+        frac$ = charrun$(a$, i, DECIMAL_DIGITS)
+        DO WHILE RIGHT$(frac$, 1) = "0": frac$ = LEFT$(frac$, LEN(frac$) - 1): LOOP
+    END IF
+    ed = INSTR("EDF", MID$(a$, i, 1)) 'E=1, D=2, F=3
+    pm$ = "+"
+    IF ed THEN
+        i = i + 1
+        IF MID$(a$, i, 1) = "-" THEN pm$ = "-"
+        IF MID$(a$, i, 1) = "-" OR MID$(a$, i, 1) = "+" THEN i = i + 1
+        ex$ = withoutleadingzeros$(charrun$(a$, i, DECIMAL_DIGITS))
+    END IF
+    float = (dp <> 0 OR ed <> 0)
+
+    symbolgiven = 1
+    IF ed = 0 THEN 'no extensions valid after E/D/F specified
+        IF MID$(a$, i, 2) = "##" THEN
+            ed = 3: i = i + 2
+        ELSEIF MID$(a$, i, 1) = "!" THEN
+            ed = 1: i = i + 1
+        ELSEIF MID$(a$, i, 1) = "#" THEN
+            ed = 2: i = i + 1
+        ELSE
+            IF float = 0 OR MID$(a$, i, 1) = "`" OR MID$(a$, i, 2) = "~`" THEN
+                e$ = numbersymbol$(a$, i, bitn$)
+                IF Error_Happened THEN EXIT FUNCTION
+            END IF
+            IF e$ = "" THEN
+                IF float THEN ed = assumedfloat(whole$, frac$) ELSE symbolgiven = 0
+            END IF
+        END IF
+    END IF
+
+    'make sure a leading numeric character exists, and of a float also the others
+    IF whole$ = "" THEN whole$ = "0"
+    r$ = whole$
+    IF float THEN
+        IF frac$ = "" THEN frac$ = "0"
+        r$ = r$ + "." + frac$
+    END IF
+    IF ed THEN
+        IF ex$ = "" THEN ex$ = "0": pm$ = "+"
+        r$ = r$ + MID$("EDF", ed, 1) + pm$ + ex$
+    END IF
+    r$ = r$ + e$ + bitn$
+    IF symbolgiven THEN r$ = r$ + "," + MID$(a$, first, i - first)
+    formatnumber$ = r$
+END FUNCTION
+
+'The number &H..., &O... or &B... at position i of a$ as its decimal value (with a minus in front of
+'a negative one), its type symbol and ,as written
+FUNCTION formatradix$ (a$, i)
+    SELECT CASE MID$(a$, i + 1, 1)
+        CASE "H": digitbits = 4: radix = 16
+        CASE "O": digitbits = 3: radix = 8
+        CASE "B": digitbits = 1: radix = 2
+        CASE ELSE: Give_Error "Expected &H... or &O...": EXIT FUNCTION
+    END SELECT
+    first = i
+    i = i + 2
+    hx$ = withoutleadingzeros$(charrun$(a$, i, LEFT$(HEX_DIGITS, radix)))
+    aswritten$ = MID$(a$, first, i - first)
+
+    'the bits of the value: those of the first digit and all of the others
+    valuebits = 0
+    IF LEN(hx$) THEN
+        d = INSTR(HEX_DIGITS, LEFT$(hx$, 1)) - 1
+        DO WHILE d: valuebits = valuebits + 1: d = d \ 2: LOOP
+        valuebits = valuebits + (LEN(hx$) - 1) * digitbits
+    END IF
+
+    e$ = numbersymbol$(a$, i, bitn$)
+    IF Error_Happened THEN EXIT FUNCTION
+    aswritten$ = aswritten$ + e$ + bitn$
+    IF e$ = "" THEN
+        'the value, not the number of digits, sets the default type
+        'as in QBASIC, signed values must be used
+        e$ = "&&"
+        IF valuebits <= 32 THEN e$ = "&"
+        IF valuebits <= 16 THEN e$ = "%"
+    END IF
+    IF valuebits > 64 THEN Give_Error "Overflow": EXIT FUNCTION
+
+    v~&& = 0
+    FOR i2 = 1 TO LEN(hx$)
+        v~&& = v~&& * radix + (INSTR(HEX_DIGITS, MID$(hx$, i2, 1)) - 1)
+    NEXT
+
+    num$ = str2u64$(v~&&) 'correct for unsigned values (overflow of unsigned can be checked later)
+    IF LEFT$(e$, 1) <> "~" THEN 'note: range checking will be performed later in fixop.order
+        SELECT CASE e$
+            CASE "%%": bits = 8
+            CASE "%": bits = 16
+            CASE "&": bits = 32
+            CASE "&&": bits = 64
+            CASE "`": bits = VAL(bitn$)
+        END SELECT
+        IF v~&& > allbits~&&(bits - 1) THEN
+            IF v~&& > allbits~&&(bits) THEN Give_Error "Overflow": EXIT FUNCTION
+            v~&& = ((NOT v~&&) AND allbits~&&(bits)) + 1
+            num$ = "-" + sp + str2u64$(v~&&)
+        END IF
+    END IF
+    formatradix$ = num$ + e$ + bitn$ + "," + aswritten$
+END FUNCTION
+
+'DATA from position i of a$ (after the word, ca$ in the case it was written in) to the end of the
+'statement: _ and the hex digits of its items, each with a comma; "" in the prepass
+FUNCTION formatdata$ (a$, ca$, i, n)
+    quoted = 0: afterquoted = 0: started = 0
+    p1 = 0: p2 = 0 'the item without the spaces around it
+    DO
+        atend = (i >= n)
+        IF atend THEN c = 58 ELSE c = ASC(a$, i)
+        IF atend <> 0 OR (quoted = 0 AND (c = 58 OR c = 44)) THEN ': or ,
+            IF prepass = 0 THEN
+                IF p1 THEN x$ = x$ + MID$(ca$, p1, p2 - p1 + 1)
+                IF quoted THEN x$ = x$ + CHR$(34) 'assume closing "
+                x$ = x$ + ","
+            END IF
+            IF c = 58 THEN EXIT DO
+            quoted = 0: afterquoted = 0: started = 0
+            p1 = 0: p2 = 0
+        ELSEIF started <> 0 OR (c <> 9 AND c <> 32) THEN
+            IF afterquoted <> 0 AND c <> 32 AND c <> 9 THEN Give_Error "Expected , after quoted string in DATA statement": EXIT FUNCTION
+            IF c = 34 THEN
+                IF quoted THEN afterquoted = 1: quoted = 0
+                IF started = 0 THEN quoted = 1
+            END IF
+            started = 1
+            IF p1 = 0 THEN p1 = i
+            IF c <> 9 AND c <> 32 THEN p2 = i
+        END IF
+        i = i + 1
+    LOOP
+    IF prepass THEN EXIT FUNCTION
+
+    n2 = LEN(x$) - 1
+    IF n2 = 0 THEN EXIT FUNCTION
+    e$ = SPACE$(n2 * 2)
+    IF LEN(IrHexTabR) = 0 THEN IrHexTables
+    FOR ec = 1 TO n2
+        '2 chr hex encode each character (low digit first)
+        MID$(e$, ec * 2 - 1, 2) = MID$(IrHexTabR, ASC(x$, ec) * 2 + 1, 2)
+    NEXT
+    formatdata$ = "_" + e$
+END FUNCTION
+
+'The position of the last character of the name that starts at first: a trailing _ is not part of it
+'(it is treated as a seperate line extension); 0 for a name of underscores only
+FUNCTION nameend (a$, first, n)
+    IF ASC(a$, first) <> 95 THEN last = first
+    FOR i = first + 1 TO n
+        c = ASC(a$, i)
+        IF NOT alphanumeric(c) THEN EXIT FOR
+        IF c <> 95 THEN last = i
+    NEXT
+    nameend = last
+END FUNCTION
+
+'The type symbol of a name at position i of a$, which goes past it; "" when there is none
+FUNCTION namesymbol$ (a$, i)
+    e$ = MID$(a$, i, 3)
+    IF e$ <> "~&&" AND e$ <> "~%%" AND e$ <> "~%&" THEN
+        e$ = LEFT$(e$, 2)
+        SELECT CASE e$
+            CASE "~&", "~%", "~`", "%%", "%&", "&&", "##"
+            CASE ELSE
+                e$ = LEFT$(e$, 1)
+                IF INSTR("%&!#$`", e$) = 0 THEN EXIT FUNCTION
+        END SELECT
+    END IF
+    i = i + LEN(e$)
+    IF RIGHT$(e$, 1) = "$" OR RIGHT$(e$, 1) = "`" THEN e$ = e$ + charrun$(a$, i, DECIMAL_DIGITS)
+    namesymbol$ = e$
+END FUNCTION
+
+'What follows a name of n2 characters at position i of a$: its type symbol, or more parts with a "."
+'of an unusual name or label (a.0b%)
+FUNCTION nametail$ (a$, ca$, i, n, n2)
+    r$ = ""
+    DO
+        IF n2 > NAME_MAX + 9 THEN Give_Error "Identifier longer than" + STR$(NAME_MAX) + " character limit": EXIT FUNCTION
+        e$ = namesymbol$(a$, i)
+        IF LEN(e$) THEN r$ = r$ + e$: EXIT DO
+        IF ASC(a$, i) <> 46 THEN EXIT DO
+        c = ASC(a$, i + 1)
+        IF c < 48 OR c > 57 THEN EXIT DO
+        p2 = nameend(a$, i + 1, n)
+        r$ = r$ + sp + "." + sp + MID$(ca$, i + 1, p2 - i) 'case sensitive
+        n2 = n2 + 1 + p2 - i
+        i = p2 + 1
+    LOOP
+    nametail$ = r$
+END FUNCTION
+
+'The name in :'name' after the metacommand keyword$ of the comment c$ (written$ in the case it was
+'written in). x is the first position after the keyword and becomes that of the opening quote
+FUNCTION metaname$ (c$, written$, x, keyword$)
+    message$ = "Expected " + keyword$
+    FOR k = 1 TO 2 'skip spaces until : and then until '
+        ac = ASC(":'", k)
+        DO WHILE x <= LEN(c$)
+            c = ASC(c$, x)
+            IF c = ac THEN EXIT DO
+            IF c <> 32 AND c <> 9 THEN Give_Error message$: EXIT FUNCTION
+            x = x + 1
+        LOOP
+        IF k = 1 THEN x = x + 1
+    NEXT
+    last = INSTR(x + 1, c$, "'")
+    'a generated import file names a package's file by its full path, which may have a '
+    'in it (C:\Users\O'Neil\...): there the name ends at the last ' of the line
+    IF last > 0 AND inclevel > 0 AND LEFT$(keyword$, 8) = "$INCLUDE" THEN
+        IF StdLib_IsGeneratedFile%(incname$(inclevel)) THEN last = _INSTRREV(c$, "'")
+    END IF
+    IF last = 0 THEN Give_Error message$: EXIT FUNCTION
+    metaname$ = MID$(written$, x + 1, last - x - 1)
+END FUNCTION
+
+'Acts on the metacommands of a comment, from its position i of a$ (ca$ in the case it was written in)
+SUB readmetacommands (a$, ca$, i)
+    c$ = LTRIM$(MID$(a$, i))
+    'note: any non-whitespace character between the comment leader and the
+    '      first '$' renders this a plain comment
+    '    : the leading '$' does NOT have to be part of a valid metacommand.
+    '      E.g., REM $FOO $DYNAMIC is a valid metacommand line
+    IF LEFT$(c$, 1) <> "$" THEN EXIT SUB
+    written$ = LTRIM$(MID$(ca$, i))
+    memmode = 0
+    x = 1
+    DO
+        'note: metacommands may appear on a line any number of times but only
+        '      the last appearance of $INCLUDE, and either $STATIC or $DYNAMIC,
+        '      is processed
+        '    : metacommands do not need to be terminated by word boundaries.
+        '      E.g., $STATICanychars$DYNAMIC is valid
+        IF MID$(c$, x, 7) = "$STATIC" THEN
+            memmode = 1
+        ELSEIF MID$(c$, x, 8) = "$DYNAMIC" THEN
+            memmode = 2
+        ELSEIF MID$(c$, x, 12) = "$INCLUDEONCE" THEN
+            '(QB64-PE) the file this line is in is included the first time only: the include
+            'managers skip it later (IncludeOnce_Seen%); in the main source it does nothing
+            IF inclevel > 0 THEN IncludeOnce_Mark incname$(inclevel)
+        ELSEIF MID$(c$, x, 8) = "$INCLUDE" THEN
+            'note: INCLUDE adds the file AFTER the line it is on has been processed
+            x = x + 8
+            addmetainclude$ = metaname$(c$, written$, x, "$INCLUDE:'filename'")
+            IF Error_Happened THEN EXIT SUB
+            IF addmetainclude$ = "" THEN Give_Error "Expected $INCLUDE:'filename'": EXIT SUB
+        ELSEIF MID$(c$, x, 7) = "$IMPORT" THEN
+            x = x + 7
+            e$ = metaname$(c$, written$, x, "$IMPORT:'module.name'")
+            IF Error_Happened THEN EXIT SUB
+            addmetainclude$ = StdLib_QueueImport$(e$)
+            IF Error_Happened THEN EXIT SUB
+        END IF
+        x = INSTR(x + 1, c$, "$")
+    LOOP WHILE x <> 0
+    IF memmode = 1 THEN addmetastatic = 1
+    IF memmode = 2 THEN addmetadynamic = 1
+END SUB
+
+'Adds the elements of one source line to r$: a$ is the line in capitals, ca$ as written, both with two
+'spaces at the end. Returns 1 when the line ends in a comment
+FUNCTION formatsourceline (a$, ca$, r$)
     n = LEN(a$)
     i = 1
-    lineformatnext:
-    IF i >= n THEN GOTO lineformatdone
-
-    c = ASC(a$, i)
-    c$ = CHR$(c) '***remove later***
-
-    '----------------quoted string----------------
-    IF c = 34 THEN '"
-    'Emit one token "content",len so getelement/evaluatefunc do not split the
-    'opening quote from the literal (avoids Illegal string-number conversion).
-    escaped_output = 0
-    p1 = i + 1
-    FOR i2 = i + 1 TO n - 2
-        c2 = ASC(a$, i2)
-
-        IF c2 = 34 THEN
-            IF escaped_output = 0 THEN
-                a2$ = a2$ + sp + CHR$(34) + MID$(ca$, p1, i2 - p1 + 1) + "," + str2$(i2 - (i + 1))
-            ELSE
-                a2$ = a2$ + MID$(ca$, p1, i2 - p1 + 1) + "," + str2$(i2 - (i + 1))
+    DO WHILE i < n
+        c = ASC(a$, i)
+        p2 = 0
+        IF (c >= 65 AND c <= 90) OR c = 95 THEN p2 = nameend(a$, i, n) 'A-Z(a-z) or _
+        IF p2 THEN
+            n2 = p2 - i + 1
+            word$ = ""
+            'rem.Variable and data.Variable are valid variable names in QB45
+            IF n2 <= 4 THEN
+                IF ASC(a$, p2 + 1) <> 46 THEN word$ = MID$(a$, i, n2)
             END IF
-            i = i2 + 1
-            EXIT FOR
-        END IF
-
-        IF c2 = 92 THEN '\
-        IF escaped_output = 0 THEN
-            a2$ = a2$ + sp + CHR$(34)
-            escaped_output = 1
-        END IF
-        a2$ = a2$ + MID$(ca$, p1, i2 - p1) + "\\"
-        p1 = i2 + 1
-    END IF
-
-    IF c2 < 32 OR c2 > 126 THEN
-        IF escaped_output = 0 THEN
-            a2$ = a2$ + sp + CHR$(34)
-            escaped_output = 1
-        END IF
-        o$ = OCT$(c2)
-        IF LEN(o$) < 3 THEN
-            o$ = "0" + o$
-            IF LEN(o$) < 3 THEN o$ = "0" + o$
-        END IF
-        a2$ = a2$ + MID$(ca$, p1, i2 - p1) + "\" + o$
-        p1 = i2 + 1
-    END IF
-
-NEXT
-
-IF i2 = n - 1 THEN 'no closing "
-IF escaped_output = 0 THEN
-    a2$ = a2$ + sp + CHR$(34) + MID$(ca$, p1, (n - 2) - p1 + 1) + CHR$(34) + "," + str2$((n - 2) - (i + 1) + 1)
-ELSE
-    a2$ = a2$ + MID$(ca$, p1, (n - 2) - p1 + 1) + CHR$(34) + "," + str2$((n - 2) - (i + 1) + 1)
-END IF
-i = n - 1
-END IF
-
-GOTO lineformatnext
-
-END IF
-
-'----------------number----------------
-firsti = i
-IF c = 46 THEN
-    c2$ = MID$(a$, i + 1, 1): c2 = ASC(c2$)
-    IF (c2 >= 48 AND c2 <= 57) THEN GOTO lfnumber
-END IF
-IF (c >= 48 AND c <= 57) THEN '0-9
-lfnumber:
-
-'handle 'IF a=1 THEN a=2 ELSE 100' by assuming numeric after ELSE to be a
-IF RIGHT$(a2$, 5) = sp + "ELSE" THEN
-    a2$ = a2$ + sp + "GOTO"
-END IF
-
-'Number will be converted to the following format:
-' 999999  .        99999  E        +         999
-'[whole$][dp(0/1)][frac$][ed(1/2)][pm(1/-1)][ex$]
-' 0                1               2         3    <-mode
-
-mode = 0
-whole$ = ""
-dp = 0
-frac$ = ""
-ed = 0 'E=1, D=2, F=3
-pm = 1
-ex$ = ""
-
-
-lfreadnumber:
-valid = 0
-
-IF c = 46 THEN
-    IF mode = 0 THEN valid = 1: dp = 1: mode = 1
-END IF
-
-IF c >= 48 AND c <= 57 THEN '0-9
-valid = 1
-IF mode = 0 THEN whole$ = whole$ + c$
-IF mode = 1 THEN frac$ = frac$ + c$
-IF mode = 2 THEN mode = 3
-IF mode = 3 THEN ex$ = ex$ + c$
-END IF
-
-IF c = 69 OR c = 68 OR c = 70 THEN 'E,D,F
-IF mode < 2 THEN
-    valid = 1
-    IF c = 69 THEN ed = 1
-    IF c = 68 THEN ed = 2
-    IF c = 70 THEN ed = 3
-    mode = 2
-END IF
-END IF
-
-IF c = 43 OR c = 45 THEN '+,-
-IF mode = 2 THEN
-    valid = 1
-    IF c = 45 THEN pm = -1
-    mode = 3
-END IF
-END IF
-
-IF valid THEN
-    IF i <= n THEN i = i + 1: c$ = MID$(a$, i, 1): c = ASC(c$): GOTO lfreadnumber
-END IF
-
-
-'cull leading 0s off whole$
-DO WHILE LEFT$(whole$, 1) = "0": whole$ = RIGHT$(whole$, LEN(whole$) - 1): LOOP
-    'cull trailing 0s off frac$
-    DO WHILE RIGHT$(frac$, 1) = "0": frac$ = LEFT$(frac$, LEN(frac$) - 1): LOOP
-        'cull leading 0s off ex$
-        DO WHILE LEFT$(ex$, 1) = "0": ex$ = RIGHT$(ex$, LEN(ex$) - 1): LOOP
-
-            IF dp <> 0 OR ed <> 0 THEN float = 1 ELSE float = 0
-
-            extused = 1
-
-            IF ed THEN e$ = "": GOTO lffoundext 'no extensions valid after E/D/F specified
-
-            '3-character extensions
-            IF i <= n - 2 THEN
-                e$ = MID$(a$, i, 3)
-                IF e$ = "~%%" AND float = 0 THEN i = i + 3: GOTO lffoundext
-                IF e$ = "~&&" AND float = 0 THEN i = i + 3: GOTO lffoundext
-                IF e$ = "~%&" AND float = 0 THEN Give_Error "Cannot use _OFFSET symbols after numbers": EXIT FUNCTION
-            END IF
-            '2-character extensions
-            IF i <= n - 1 THEN
-                e$ = MID$(a$, i, 2)
-                IF e$ = "%%" AND float = 0 THEN i = i + 2: GOTO lffoundext
-                IF e$ = "~%" AND float = 0 THEN i = i + 2: GOTO lffoundext
-                IF e$ = "&&" AND float = 0 THEN i = i + 2: GOTO lffoundext
-                IF e$ = "~&" AND float = 0 THEN i = i + 2: GOTO lffoundext
-                IF e$ = "%&" AND float = 0 THEN Give_Error "Cannot use _OFFSET symbols after numbers": EXIT FUNCTION
-                IF e$ = "##" THEN
-                    i = i + 2
-                    ed = 3
-                    e$ = ""
-                    GOTO lffoundext
-                END IF
-                IF e$ = "~`" THEN
-                    i = i + 2
-                    GOTO lffoundbitext
-                END IF
-            END IF
-            '1-character extensions
-            IF i <= n THEN
-                e$ = MID$(a$, i, 1)
-                IF e$ = "%" AND float = 0 THEN i = i + 1: GOTO lffoundext
-                IF e$ = "&" AND float = 0 THEN i = i + 1: GOTO lffoundext
-                IF e$ = "!" THEN
-                    i = i + 1
-                    ed = 1
-                    e$ = ""
-                    GOTO lffoundext
-                END IF
-                IF e$ = "#" THEN
-                    i = i + 1
-                    ed = 2
-                    e$ = ""
-                    GOTO lffoundext
-                END IF
-                IF e$ = "`" THEN
-                    i = i + 1
-                    lffoundbitext:
-                    bitn$ = ""
-                    DO WHILE i <= n
-                        c2 = ASC(MID$(a$, i, 1))
-                        IF c2 >= 48 AND c2 <= 57 THEN
-                            bitn$ = bitn$ + CHR$(c2)
-                            i = i + 1
-                        ELSE
-                            EXIT DO
-                        END IF
-                    LOOP
-                    IF bitn$ = "" THEN bitn$ = "1"
-                    'cull leading 0s off bitn$
-                    DO WHILE LEFT$(bitn$, 1) = "0": bitn$ = RIGHT$(bitn$, LEN(bitn$) - 1): LOOP
-                        e$ = e$ + bitn$
-                        GOTO lffoundext
-                    END IF
-                END IF
-
-                IF float THEN 'floating point types CAN be assumed
-                'calculate first significant digit offset & number of significant digits
-                IF whole$ <> "" THEN
-                    offset = LEN(whole$) - 1
-                    sigdigits = LEN(whole$) + LEN(frac$)
-                ELSE
-                    IF frac$ <> "" THEN
-                        offset = -1
-                        sigdigits = LEN(frac$)
-                        FOR i2 = 1 TO LEN(frac$)
-                            IF MID$(frac$, i2, 1) <> "0" THEN EXIT FOR
-                            offset = offset - 1
-                            sigdigits = sigdigits - 1
-                        NEXT
-                    ELSE
-                        'number is 0
-                        offset = 0
-                        sigdigits = 0
-                    END IF
-                END IF
-                sigdig$ = RIGHT$(whole$ + frac$, sigdigits)
-                'SINGLE?
-                IF sigdigits <= 7 THEN 'QBASIC interprets anything with more than 7 sig. digits as a DOUBLE
-                IF offset <= 38 AND offset >= -38 THEN 'anything outside this range cannot be represented as a SINGLE
-                IF offset = 38 THEN
-                    IF sigdig$ > "3402823" THEN GOTO lfxsingle
-                END IF
-                IF offset = -38 THEN
-                    IF sigdig$ < "1175494" THEN GOTO lfxsingle
-                END IF
-                ed = 1
-                e$ = ""
-                GOTO lffoundext
-            END IF
-        END IF
-        lfxsingle:
-        'DOUBLE?
-        IF sigdigits <= 16 THEN 'QBNex handles DOUBLES with 16-digit precision
-        IF offset <= 308 AND offset >= -308 THEN 'anything outside this range cannot be represented as a DOUBLE
-        IF offset = 308 THEN
-            IF sigdig$ > "1797693134862315" THEN GOTO lfxdouble
-        END IF
-        IF offset = -308 THEN
-            IF sigdig$ < "2225073858507201" THEN GOTO lfxdouble
-        END IF
-        ed = 2
-        e$ = ""
-        GOTO lffoundext
-    END IF
-END IF
-lfxdouble:
-'assume _FLOAT
-ed = 3
-e$ = "": GOTO lffoundext
-END IF
-
-extused = 0
-e$ = ""
-lffoundext:
-
-'make sure a leading numberic character exists
-IF whole$ = "" THEN whole$ = "0"
-'if a float, ensure frac$<>"" and dp=1
-IF float THEN
-    dp = 1
-    IF frac$ = "" THEN frac$ = "0"
-END IF
-'if ed is specified, make sure ex$ exists
-IF ed <> 0 AND ex$ = "" THEN ex$ = "0"
-
-a2$ = a2$ + sp
-a2$ = a2$ + whole$
-IF dp THEN a2$ = a2$ + "." + frac$
-IF ed THEN
-    IF ed = 1 THEN a2$ = a2$ + "E"
-    IF ed = 2 THEN a2$ = a2$ + "D"
-    IF ed = 3 THEN a2$ = a2$ + "F"
-    IF pm = -1 AND ex$ <> "0" THEN a2$ = a2$ + "-" ELSE a2$ = a2$ + "+"
-    a2$ = a2$ + ex$
-END IF
-a2$ = a2$ + e$
-
-IF extused THEN a2$ = a2$ + "," + MID$(a$, firsti, i - firsti)
-
-GOTO lineformatnext
-END IF
-
-'----------------(number)&H...----------------
-'note: the final value, not the number of hex characters, sets the default type
-IF c = 38 THEN '&
-IF MID$(a$, i + 1, 1) = "H" THEN
-    i = i + 2
-    hx$ = ""
-    lfreadhex:
-    IF i <= n THEN
-        c$ = MID$(a$, i, 1): c = ASC(c$)
-        IF (c >= 48 AND c <= 57) OR (c >= 65 AND c <= 70) THEN hx$ = hx$ + c$: i = i + 1: GOTO lfreadhex
-    END IF
-    fullhx$ = "&H" + hx$
-
-    'cull leading 0s off hx$
-    DO WHILE LEFT$(hx$, 1) = "0": hx$ = RIGHT$(hx$, LEN(hx$) - 1): LOOP
-        IF hx$ = "" THEN hx$ = "0"
-
-        bitn$ = ""
-        '3-character extensions
-        IF i <= n - 2 THEN
-            e$ = MID$(a$, i, 3)
-            IF e$ = "~%%" THEN i = i + 3: GOTO lfhxext
-            IF e$ = "~&&" THEN i = i + 3: GOTO lfhxext
-            IF e$ = "~%&" THEN Give_Error "Cannot use _OFFSET symbols after numbers": EXIT FUNCTION
-        END IF
-        '2-character extensions
-        IF i <= n - 1 THEN
-            e$ = MID$(a$, i, 2)
-            IF e$ = "%%" THEN i = i + 2: GOTO lfhxext
-            IF e$ = "~%" THEN i = i + 2: GOTO lfhxext
-            IF e$ = "&&" THEN i = i + 2: GOTO lfhxext
-            IF e$ = "%&" THEN Give_Error "Cannot use _OFFSET symbols after numbers": EXIT FUNCTION
-            IF e$ = "~&" THEN i = i + 2: GOTO lfhxext
-            IF e$ = "~`" THEN
-                i = i + 2
-                GOTO lfhxbitext
-            END IF
-        END IF
-        '1-character extensions
-        IF i <= n THEN
-            e$ = MID$(a$, i, 1)
-            IF e$ = "%" THEN i = i + 1: GOTO lfhxext
-            IF e$ = "&" THEN i = i + 1: GOTO lfhxext
-            IF e$ = "`" THEN
-                i = i + 1
-                lfhxbitext:
-                DO WHILE i <= n
-                    c2 = ASC(MID$(a$, i, 1))
-                    IF c2 >= 48 AND c2 <= 57 THEN
-                        bitn$ = bitn$ + CHR$(c2)
-                        i = i + 1
-                    ELSE
-                        EXIT DO
-                    END IF
-                LOOP
-                IF bitn$ = "" THEN bitn$ = "1"
-                'cull leading 0s off bitn$
-                DO WHILE LEFT$(bitn$, 1) = "0": bitn$ = RIGHT$(bitn$, LEN(bitn$) - 1): LOOP
-                    GOTO lfhxext
-                END IF
-            END IF
-            'if no valid extension context was given, assume one
-            'note: leading 0s have been culled, so LEN(hx$) reflects its values size
-            e$ = "&&"
-            IF LEN(hx$) <= 8 THEN e$ = "&" 'as in QBASIC, signed values must be used
-            IF LEN(hx$) <= 4 THEN e$ = "%" 'as in QBASIC, signed values must be used
-            GOTO lfhxext2
-            lfhxext:
-            fullhx$ = fullhx$ + e$ + bitn$
-            lfhxext2:
-
-            'build 8-byte unsigned integer rep. of hx$
-            IF LEN(hx$) > 16 THEN Give_Error "Overflow": EXIT FUNCTION
-            v~&& = 0
-            FOR i2 = 1 TO LEN(hx$)
-                v2 = ASC(MID$(hx$, i2, 1))
-                IF v2 <= 57 THEN v2 = v2 - 48 ELSE v2 = v2 - 65 + 10
-                v~&& = v~&& * 16 + v2
-            NEXT
-
-            finishhexoctbin:
-            num$ = str2u64$(v~&&) 'correct for unsigned values (overflow of unsigned can be checked later)
-            IF LEFT$(e$, 1) <> "~" THEN 'note: range checking will be performed later in fixop.order
-            'signed
-
-            IF e$ = "%%" THEN
-                IF v~&& > 127 THEN
-                    IF v~&& > 255 THEN Give_Error "Overflow": EXIT FUNCTION
-                    v~&& = ((NOT v~&&) AND 255) + 1
-                    num$ = "-" + sp + str2u64$(v~&&)
-                END IF
-            END IF
-
-            IF e$ = "%" THEN
-                IF v~&& > 32767 THEN
-                    IF v~&& > 65535 THEN Give_Error "Overflow": EXIT FUNCTION
-                    v~&& = ((NOT v~&&) AND 65535) + 1
-                    num$ = "-" + sp + str2u64$(v~&&)
-                END IF
-            END IF
-
-            IF e$ = "&" THEN
-                IF v~&& > 2147483647 THEN
-                    IF v~&& > 4294967295 THEN Give_Error "Overflow": EXIT FUNCTION
-                    v~&& = ((NOT v~&&) AND 4294967295) + 1
-                    num$ = "-" + sp + str2u64$(v~&&)
-                END IF
-            END IF
-
-            IF e$ = "&&" THEN
-                IF v~&& > 9223372036854775807 THEN
-                    'note: no error checking necessary
-                    v~&& = (NOT v~&&) + 1
-                    num$ = "-" + sp + str2u64$(v~&&)
-                END IF
-            END IF
-
-            IF e$ = "`" THEN
-                vbitn = VAL(bitn$)
-                h~&& = 1: FOR i2 = 1 TO vbitn - 1: h~&& = h~&& * 2: NEXT: h~&& = h~&& - 1 'build h~&&
-                IF v~&& > h~&& THEN
-                    h~&& = 1: FOR i2 = 1 TO vbitn: h~&& = h~&& * 2: NEXT: h~&& = h~&& - 1 'build h~&&
-                    IF v~&& > h~&& THEN Give_Error "Overflow": EXIT FUNCTION
-                    v~&& = ((NOT v~&&) AND h~&&) + 1
-                    num$ = "-" + sp + str2u64$(v~&&)
-                END IF
-            END IF
-
-        END IF '<>"~"
-
-        a2$ = a2$ + sp + num$ + e$ + bitn$ + "," + fullhx$
-
-        GOTO lineformatnext
-    END IF
-END IF
-
-'----------------(number)&O...----------------
-'note: the final value, not the number of oct characters, sets the default type
-IF c = 38 THEN '&
-IF MID$(a$, i + 1, 1) = "O" THEN
-    i = i + 2
-    'note: to avoid mistakes, hx$ is used instead of 'ot$'
-    hx$ = ""
-    lfreadoct:
-    IF i <= n THEN
-        c$ = MID$(a$, i, 1): c = ASC(c$)
-        IF c >= 48 AND c <= 55 THEN hx$ = hx$ + c$: i = i + 1: GOTO lfreadoct
-    END IF
-    fullhx$ = "&O" + hx$
-
-    'cull leading 0s off hx$
-    DO WHILE LEFT$(hx$, 1) = "0": hx$ = RIGHT$(hx$, LEN(hx$) - 1): LOOP
-        IF hx$ = "" THEN hx$ = "0"
-
-        bitn$ = ""
-        '3-character extensions
-        IF i <= n - 2 THEN
-            e$ = MID$(a$, i, 3)
-            IF e$ = "~%%" THEN i = i + 3: GOTO lfotext
-            IF e$ = "~&&" THEN i = i + 3: GOTO lfotext
-            IF e$ = "~%&" THEN Give_Error "Cannot use _OFFSET symbols after numbers": EXIT FUNCTION
-        END IF
-        '2-character extensions
-        IF i <= n - 1 THEN
-            e$ = MID$(a$, i, 2)
-            IF e$ = "%%" THEN i = i + 2: GOTO lfotext
-            IF e$ = "~%" THEN i = i + 2: GOTO lfotext
-            IF e$ = "&&" THEN i = i + 2: GOTO lfotext
-            IF e$ = "%&" THEN Give_Error "Cannot use _OFFSET symbols after numbers": EXIT FUNCTION
-            IF e$ = "~&" THEN i = i + 2: GOTO lfotext
-            IF e$ = "~`" THEN
-                i = i + 2
-                GOTO lfotbitext
-            END IF
-        END IF
-        '1-character extensions
-        IF i <= n THEN
-            e$ = MID$(a$, i, 1)
-            IF e$ = "%" THEN i = i + 1: GOTO lfotext
-            IF e$ = "&" THEN i = i + 1: GOTO lfotext
-            IF e$ = "`" THEN
-                i = i + 1
-                lfotbitext:
-                bitn$ = ""
-                DO WHILE i <= n
-                    c2 = ASC(MID$(a$, i, 1))
-                    IF c2 >= 48 AND c2 <= 57 THEN
-                        bitn$ = bitn$ + CHR$(c2)
-                        i = i + 1
-                    ELSE
-                        EXIT DO
-                    END IF
-                LOOP
-                IF bitn$ = "" THEN bitn$ = "1"
-                'cull leading 0s off bitn$
-                DO WHILE LEFT$(bitn$, 1) = "0": bitn$ = RIGHT$(bitn$, LEN(bitn$) - 1): LOOP
-                    GOTO lfotext
-                END IF
-            END IF
-            'if no valid extension context was given, assume one
-            'note: leading 0s have been culled, so LEN(hx$) reflects its values size
-            e$ = "&&"
-            '37777777777
-            IF LEN(hx$) <= 11 THEN
-                IF LEN(hx$) < 11 OR ASC(LEFT$(hx$, 1)) <= 51 THEN e$ = "&"
-            END IF
-            '177777
-            IF LEN(hx$) <= 6 THEN
-                IF LEN(hx$) < 6 OR LEFT$(hx$, 1) = "1" THEN e$ = "%"
-            END IF
-
-            GOTO lfotext2
-            lfotext:
-            fullhx$ = fullhx$ + e$ + bitn$
-            lfotext2:
-
-            'build 8-byte unsigned integer rep. of hx$
-            '1777777777777777777777 (22 digits)
-            IF LEN(hx$) > 22 THEN Give_Error "Overflow": EXIT FUNCTION
-            IF LEN(hx$) = 22 THEN
-                IF LEFT$(hx$, 1) <> "1" THEN Give_Error "Overflow": EXIT FUNCTION
-            END IF
-            '********change v& to v~&&********
-            v~&& = 0
-            FOR i2 = 1 TO LEN(hx$)
-                v2 = ASC(MID$(hx$, i2, 1))
-                v2 = v2 - 48
-                v~&& = v~&& * 8 + v2
-            NEXT
-
-            GOTO finishhexoctbin
-        END IF
-    END IF
-
-    '----------------(number)&B...----------------
-    'note: the final value, not the number of bin characters, sets the default type
-    IF c = 38 THEN '&
-    IF MID$(a$, i + 1, 1) = "B" THEN
-        i = i + 2
-        'note: to avoid mistakes, hx$ is used instead of 'bi$'
-        hx$ = ""
-        lfreadbin:
-        IF i <= n THEN
-            c$ = MID$(a$, i, 1): c = ASC(c$)
-            IF c >= 48 AND c <= 49 THEN hx$ = hx$ + c$: i = i + 1: GOTO lfreadbin
-        END IF
-        fullhx$ = "&B" + hx$
-
-        'cull leading 0s off hx$
-        DO WHILE LEFT$(hx$, 1) = "0": hx$ = RIGHT$(hx$, LEN(hx$) - 1): LOOP
-            IF hx$ = "" THEN hx$ = "0"
-
-            bitn$ = ""
-            '3-character extensions
-            IF i <= n - 2 THEN
-                e$ = MID$(a$, i, 3)
-                IF e$ = "~%%" THEN i = i + 3: GOTO lfbiext
-                IF e$ = "~&&" THEN i = i + 3: GOTO lfbiext
-                IF e$ = "~%&" THEN Give_Error "Cannot use _OFFSET symbols after numbers": EXIT FUNCTION
-            END IF
-            '2-character extensions
-            IF i <= n - 1 THEN
-                e$ = MID$(a$, i, 2)
-                IF e$ = "%%" THEN i = i + 2: GOTO lfbiext
-                IF e$ = "~%" THEN i = i + 2: GOTO lfbiext
-                IF e$ = "&&" THEN i = i + 2: GOTO lfbiext
-                IF e$ = "%&" THEN Give_Error "Cannot use _OFFSET symbols after numbers": EXIT FUNCTION
-                IF e$ = "~&" THEN i = i + 2: GOTO lfbiext
-                IF e$ = "~`" THEN
-                    i = i + 2
-                    GOTO lfbibitext
-                END IF
-            END IF
-
-
-            '1-character extensions
-            IF i <= n THEN
-                e$ = MID$(a$, i, 1)
-                IF e$ = "%" THEN i = i + 1: GOTO lfbiext
-                IF e$ = "&" THEN i = i + 1: GOTO lfbiext
-                IF e$ = "`" THEN
-                    i = i + 1
-                    lfbibitext:
-                    bitn$ = ""
-                    DO WHILE i <= n
-                        c2 = ASC(MID$(a$, i, 1))
-                        IF c2 >= 48 AND c2 <= 57 THEN
-                            bitn$ = bitn$ + CHR$(c2)
-                            i = i + 1
-                        ELSE
-                            EXIT DO
-                        END IF
-                    LOOP
-                    IF bitn$ = "" THEN bitn$ = "1"
-                    'cull leading 0s off bitn$
-                    DO WHILE LEFT$(bitn$, 1) = "0": bitn$ = RIGHT$(bitn$, LEN(bitn$) - 1): LOOP
-                        GOTO lfbiext
-                    END IF
-                END IF
-                'if no valid extension context was given, assume one
-                'note: leading 0s have been culled, so LEN(hx$) reflects its values size
-                e$ = "&&"
-                IF LEN(hx$) <= 32 THEN e$ = "&"
-                IF LEN(hx$) <= 16 THEN e$ = "%"
-
-                GOTO lfbiext2
-                lfbiext:
-                fullhx$ = fullhx$ + e$ + bitn$
-                lfbiext2:
-
-                'build 8-byte unsigned integer rep. of hx$
-                IF LEN(hx$) > 64 THEN Give_Error "Overflow": EXIT FUNCTION
-
-                v~&& = 0
-                FOR i2 = 1 TO LEN(hx$)
-                    v2 = ASC(MID$(hx$, i2, 1))
-                    v2 = v2 - 48
-                    v~&& = v~&& * 2 + v2
-                NEXT
-
-                GOTO finishhexoctbin
-            END IF
-        END IF
-
-
-        '----------------(number)&H??? error----------------
-        IF c = 38 THEN Give_Error "Expected &H... or &O...": EXIT FUNCTION
-
-        '----------------variable/name----------------
-        '*trailing _ is treated as a seperate line extension*
-        IF (c >= 65 AND c <= 90) OR c = 95 THEN 'A-Z(a-z) or _
-        IF c = 95 THEN p2 = 0 ELSE p2 = i
-        FOR i2 = i + 1 TO n
-            c2 = ASC(a$, i2)
-            IF NOT alphanumeric(c2) THEN EXIT FOR
-            IF c2 <> 95 THEN p2 = i2
-        NEXT
-        IF p2 THEN 'not just underscores!
-        'char is from i to p2
-        n2 = p2 - i + 1
-        a3$ = MID$(a$, i, n2)
-
-        '----(variable/name)rem----
-        IF n2 = 3 THEN
-            IF a3$ = "REM" THEN
-                i = i + n2
-                IF i < n THEN
-                    c = ASC(a$, i)
-                    IF c = 46 THEN a2$ = a2$ + sp + MID$(ca$, i - n2, n2): GOTO extcheck 'rem.Variable is a valid variable name in QB45
-                END IF
-
+            IF word$ = "REM" THEN
                 'note: In QBASIC 'IF cond THEN REM comment' counts as a single line IF statement, however use of ' instead of REM does not
-                IF UCASE$(RIGHT$(a2$, 5)) = sp + "THEN" THEN a2$ = a2$ + sp + "'" 'add nop
-                layoutcomment = SCase$("Rem")
-                GOTO comment
+                IF UCASE$(RIGHT$(r$, 5)) = sp + "THEN" THEN r$ = r$ + sp + "'" 'add nop
+                readmetacommands a$, ca$, p2 + 1
+                formatsourceline = 1
+                EXIT FUNCTION
             END IF
-        END IF
-
-        '----(variable/name)data----
-        IF n2 = 4 THEN
-            IF a3$ = "DATA" THEN
-                x$ = ""
-                i = i + n2
-                IF i < n THEN
-                    c = ASC(a$, i)
-                    IF c = 46 THEN a2$ = a2$ + sp + MID$(ca$, i - n2, n2): GOTO extcheck 'data.Variable is a valid variable name in QB45
-                END IF
-
-                scan = 0
-                speechmarks = 0
-                commanext = 0
-                finaldata = 0
-                e$ = ""
-                p1 = 0
-                p2 = 0
-                nextdatachr:
-                IF i < n THEN
-                    c = ASC(a$, i)
-                    IF c = 9 OR c = 32 THEN
-                        IF scan = 0 THEN GOTO skipwhitespace
-                    END IF
-
-                    IF c = 58 THEN '":"
-                    IF speechmarks = 0 THEN finaldata = 1: GOTO adddata
-                END IF
-
-                IF c = 44 THEN '","
-                IF speechmarks = 0 THEN
-                    adddata:
-                    IF prepass = 0 THEN
-                        IF p1 THEN
-                            'FOR i2 = p1 TO p2
-                            '    DATA_add ASC(ca$, i2)
-                            'NEXT
-                            x$ = x$ + MID$(ca$, p1, p2 - p1 + 1)
-                        END IF
-                        'assume closing "
-                        IF speechmarks THEN
-                            'DATA_add 34
-                            x$ = x$ + CHR$(34)
-                        END IF
-                        'append comma
-                        'DATA_add 44
-                        x$ = x$ + CHR$(44)
-                    END IF
-                    IF finaldata = 1 THEN GOTO finisheddata
-                    e$ = ""
-                    p1 = 0
-                    p2 = 0
-                    speechmarks = 0
-                    scan = 0
-                    commanext = 0
+            i = i + n2
+            IF word$ = "DATA" THEN
+                e$ = formatdata$(a$, ca$, i, n)
+                r$ = r$ + sp + "DATA"
+                IF LEN(e$) THEN r$ = r$ + sp + e$
+            ELSE
+                r$ = r$ + sp + MID$(ca$, i - n2, n2)
+                r$ = r$ + nametail$(a$, ca$, i, n, n2)
+            END IF
+        ELSE
+            SELECT CASE c
+                CASE 32, 9
                     i = i + 1
-                    GOTO nextdatachr
-                END IF
-            END IF '","
-
-            IF commanext = 1 THEN
-                IF c <> 32 AND c <> 9 THEN Give_Error "Expected , after quoted string in DATA statement": EXIT FUNCTION
-            END IF
-
-            IF c = 34 THEN
-                IF speechmarks = 1 THEN
-                    commanext = 1
-                    speechmarks = 0
-                END IF
-                IF scan = 0 THEN speechmarks = 1
-            END IF
-
-            scan = 1
-
-            IF p1 = 0 THEN p1 = i: p2 = i
-            IF c <> 9 AND c <> 32 THEN p2 = i
-
-            skipwhitespace:
-            i = i + 1: GOTO nextdatachr
-        END IF 'i<n
-        finaldata = 1: GOTO adddata
-        finisheddata:
-        e$ = ""
-        IF prepass = 0 THEN
-
-            e$ = SPACE$((LEN(x$) - 1) * 2)
-            IF LEN(IrHexTabR) = 0 THEN IrHexTables
-            FOR ec = 1 TO LEN(x$) - 1
-                '2 chr hex encode each character (low digit first)
-                MID$(e$, ec * 2 - 1, 2) = MID$(IrHexTabR, ASC(x$, ec) * 2 + 1, 2)
-            NEXT
-
+                CASE 34 '"
+                    r$ = r$ + sp + formatquoted$(a$, ca$, i, n)
+                CASE 38 '&
+                    r$ = r$ + sp + formatradix$(a$, i)
+                CASE 39 ''
+                    readmetacommands a$, ca$, i + 1
+                    formatsourceline = 1
+                    EXIT FUNCTION
+                CASE 60, 61, 62 '< = >: two of them, with spaces between them or not, are one operator
+                    count = 0
+                    DO
+                        count = count + 1
+                        IF i + count >= n - 2 THEN EXIT DO
+                    LOOP UNTIL ASC(a$, i + count) <> 32
+                    SELECT CASE CHR$(c) + MID$(a$, i + count, 1)
+                        CASE "<=", "=<": e$ = "<="
+                        CASE ">=", "=>": e$ = ">="
+                        CASE "<>", "><": e$ = "<>"
+                        CASE ELSE: e$ = CHR$(c): count = 0
+                    END SELECT
+                    r$ = r$ + sp + e$
+                    i = i + count + 1
+                CASE ELSE
+                    number = (c >= 48 AND c <= 57)
+                    IF c = 46 THEN
+                        c2 = ASC(a$, i + 1)
+                        number = (c2 >= 48 AND c2 <= 57)
+                    END IF
+                    IF number THEN
+                        'handle 'IF a=1 THEN a=2 ELSE 100' by assuming numeric after ELSE to be a line number
+                        IF RIGHT$(r$, 5) = sp + "ELSE" THEN r$ = r$ + sp + "GOTO"
+                        r$ = r$ + sp + formatnumber$(a$, i)
+                    ELSE
+                        IF lfsinglechar(c) = 0 OR (c = 36 AND LEN(r$) <> 0) THEN Give_Error "Unexpected character on line": EXIT FUNCTION
+                        r$ = r$ + sp + CHR$(c)
+                        i = i + 1
+                    END IF
+            END SELECT
         END IF
-
-        a2$ = a2$ + sp + "DATA": IF LEN(e$) THEN a2$ = a2$ + sp + "_" + e$
-        GOTO lineformatnext
-    END IF
-END IF
-
-a2$ = a2$ + sp + MID$(ca$, i, n2)
-i = i + n2
-
-'----(variable/name)extensions----
-extcheck:
-IF n2 > NAME_MAX + 9 THEN Give_Error "Identifier longer than" + STR$(NAME_MAX) + " character limit": EXIT FUNCTION
-c3 = ASC(a$, i)
-m = 0
-IF c3 = 126 THEN '"~"
-e2$ = MID$(a$, i + 1, 2)
-IF e2$ = "&&" THEN e2$ = "~&&": GOTO lfgetve
-IF e2$ = "%%" THEN e2$ = "~%%": GOTO lfgetve
-IF e2$ = "%&" THEN e2$ = "~%&": GOTO lfgetve
-e2$ = CHR$(ASC(e2$))
-IF e2$ = "&" THEN e2$ = "~&": GOTO lfgetve
-IF e2$ = "%" THEN e2$ = "~%": GOTO lfgetve
-IF e2$ = "`" THEN m = 1: e2$ = "~`": GOTO lfgetve
-END IF
-IF c3 = 37 THEN
-    c4 = ASC(a$, i + 1)
-    IF c4 = 37 THEN e2$ = "%%": GOTO lfgetve
-    IF c4 = 38 THEN e2$ = "%&": GOTO lfgetve
-    e2$ = "%": GOTO lfgetve
-END IF
-IF c3 = 38 THEN
-    c4 = ASC(a$, i + 1)
-    IF c4 = 38 THEN e2$ = "&&": GOTO lfgetve
-    e2$ = "&": GOTO lfgetve
-END IF
-IF c3 = 33 THEN e2$ = "!": GOTO lfgetve
-IF c3 = 35 THEN
-    c4 = ASC(a$, i + 1)
-    IF c4 = 35 THEN e2$ = "##": GOTO lfgetve
-    e2$ = "#": GOTO lfgetve
-END IF
-IF c3 = 36 THEN m = 1: e2$ = "$": GOTO lfgetve
-IF c3 = 96 THEN m = 1: e2$ = "`": GOTO lfgetve
-'(no symbol)
-
-'cater for unusual names/labels (eg a.0b%)
-IF ASC(a$, i) = 46 THEN '"."
-c2 = ASC(a$, i + 1)
-IF c2 >= 48 AND c2 <= 57 THEN
-    'scan until no further alphanumerics
-    p2 = i + 1
-    FOR i2 = i + 2 TO n
-        c = ASC(a$, i2)
-
-        IF NOT alphanumeric(c) THEN EXIT FOR
-        IF c <> 95 THEN p2 = i2 'don't including trailing _
-    NEXT
-    a2$ = a2$ + sp + "." + sp + MID$(ca$, i + 1, p2 - (i + 1) + 1) 'case sensitive
-    n2 = n2 + 1 + (p2 - (i + 1) + 1)
-    i = p2 + 1
-    GOTO extcheck 'it may have an extension or be continued with another "."
-END IF
-END IF
-
-GOTO lineformatnext
-
-lfgetve:
-i = i + LEN(e2$)
-a2$ = a2$ + e2$
-IF m THEN 'allow digits after symbol
-lfgetvd:
-IF i < n THEN
-    c = ASC(a$, i)
-    IF c >= 48 AND c <= 57 THEN a2$ = a2$ + CHR$(c): i = i + 1: GOTO lfgetvd
-END IF
-END IF 'm
-
-GOTO lineformatnext
-
-END IF 'p2
-END IF 'variable/name
-'----------------variable/name end----------------
-
-'----------------spacing----------------
-IF c = 32 OR c = 9 THEN i = i + 1: GOTO lineformatnext
-
-'----------------symbols----------------
-'--------single characters--------
-IF lfsinglechar(c) THEN
-    IF (c = 60) OR (c = 61) OR (c = 62) THEN
-        count = 0
-        DO
-            count = count + 1
-            IF i + count >= LEN(a$) - 2 THEN EXIT DO
-        LOOP UNTIL ASC(a$, i + count) <> 32
-        c2 = ASC(a$, i + count)
-        IF c = 60 THEN '<
-        IF c2 = 61 THEN a2$ = a2$ + sp + "<=": i = i + count + 1: GOTO lineformatnext
-        IF c2 = 62 THEN a2$ = a2$ + sp + "<>": i = i + count + 1: GOTO lineformatnext
-    ELSEIF c = 62 THEN '>
-        IF c2 = 61 THEN a2$ = a2$ + sp + ">=": i = i + count + 1: GOTO lineformatnext
-        IF c2 = 60 THEN a2$ = a2$ + sp + "<>": i = i + count + 1: GOTO lineformatnext '>< to <>
-    ELSEIF c = 61 THEN '=
-        IF c2 = 62 THEN a2$ = a2$ + sp + ">=": i = i + count + 1: GOTO lineformatnext '=> to >=
-        IF c2 = 60 THEN a2$ = a2$ + sp + "<=": i = i + count + 1: GOTO lineformatnext '=< to <=
-    END IF
-END IF
-
-IF c = 36 AND LEN(a2$) THEN GOTO badusage '$
-
-
-a2$ = a2$ + sp + CHR$(c)
-i = i + 1
-GOTO lineformatnext
-END IF
-badusage:
-
-IF c <> 39 THEN Give_Error "Unexpected character on line": EXIT FUNCTION 'invalid symbol encountered
-
-'----------------comment(')----------------
-layoutcomment = "'"
-i = i + 1
-comment:
-IF i >= n THEN GOTO lineformatdone2
-c$ = RIGHT$(a$, LEN(a$) - i + 1)
-cc$ = RIGHT$(ca$, LEN(ca$) - i + 1)
-IF LEN(c$) = 0 THEN GOTO lineformatdone2
-layoutcomment$ = RTRIM$(layoutcomment$ + cc$)
-
-c$ = LTRIM$(c$)
-IF LEN(c$) = 0 THEN GOTO lineformatdone2
-ac = ASC(c$)
-'note: any non-whitespace character between the comment leader and the
-'      first '$' renders this a plain comment
-'    : the leading '$' does NOT have to be part of a valid metacommand.
-'      E.g., REM $FOO $DYNAMIC is a valid metacommand line
-IF ac <> 36 THEN GOTO lineformatdone2
-nocasec$ = LTRIM$(RIGHT$(ca$, LEN(ca$) - i + 1))
-memmode = 0
-x = 1
-DO
-    'note: metacommands may appear on a line any number of times but only
-    '      the last appearance of $INCLUDE, and either $STATIC or $DYNAMIC,
-    '      is processed
-    '    : metacommands do not need to be terminated by word boundaries.
-    '      E.g., $STATICanychars$DYNAMIC is valid
-
-    IF MID$(c$, x, 7) = "$STATIC" THEN
-        memmode = 1
-    ELSEIF MID$(c$, x, 8) = "$DYNAMIC" THEN
-        memmode = 2
-    ELSEIF MID$(c$, x, 12) = "$INCLUDEONCE" THEN
-        '(QB64-PE) the file this line is in is included the first time only: the include
-        'managers skip it later (IncludeOnce_Seen%); in the main source it does nothing
-        IF inclevel > 0 THEN IncludeOnce_Mark incname$(inclevel)
-    ELSEIF MID$(c$, x, 8) = "$INCLUDE" THEN
-        'note: INCLUDE adds the file AFTER the line it is on has been processed
-        'skip spaces until :
-        FOR xx = x + 8 TO LEN(c$)
-            ac = ASC(MID$(c$, xx, 1))
-            IF ac = 58 THEN EXIT FOR ':
-            IF ac <> 32 AND ac <> 9 THEN Give_Error "Expected $INCLUDE:'filename'": EXIT FUNCTION
-        NEXT
-        x = xx
-        'skip spaces until '
-        FOR xx = x + 1 TO LEN(c$)
-            ac = ASC(MID$(c$, xx, 1))
-            IF ac = 39 THEN EXIT FOR 'character:'
-            IF ac <> 32 AND ac <> 9 THEN Give_Error "Expected $INCLUDE:'filename'": EXIT FUNCTION
-        NEXT
-        x = xx
-        xx = INSTR(x + 1, c$, "'")
-        'a generated import file names a package's file by its full path, which may have a '
-        'in it (C:\Users\O'Neil\...): there the name ends at the last ' of the line
-        IF xx > 0 AND inclevel > 0 THEN
-            IF StdLib_IsGeneratedFile%(incname$(inclevel)) THEN xx = _INSTRREV(c$, "'")
-        END IF
-        IF xx = 0 THEN Give_Error "Expected $INCLUDE:'filename'": EXIT FUNCTION
-        addmetainclude$ = MID$(nocasec$, x + 1, xx - x - 1)
-        IF addmetainclude$ = "" THEN Give_Error "Expected $INCLUDE:'filename'": EXIT FUNCTION
-    ELSEIF MID$(c$, x, 7) = "$IMPORT" THEN
-        FOR xx = x + 7 TO LEN(c$)
-            ac = ASC(MID$(c$, xx, 1))
-            IF ac = 58 THEN EXIT FOR ':
-            IF ac <> 32 AND ac <> 9 THEN Give_Error "Expected $IMPORT:'module.name'": EXIT FUNCTION
-        NEXT
-        x = xx
-        FOR xx = x + 1 TO LEN(c$)
-            ac = ASC(MID$(c$, xx, 1))
-            IF ac = 39 THEN EXIT FOR 'character:'
-            IF ac <> 32 AND ac <> 9 THEN Give_Error "Expected $IMPORT:'module.name'": EXIT FUNCTION
-        NEXT
-        x = xx
-        xx = INSTR(x + 1, c$, "'")
-        IF xx = 0 THEN Give_Error "Expected $IMPORT:'module.name'": EXIT FUNCTION
-        addmetainclude$ = StdLib_QueueImport$(MID$(nocasec$, x + 1, xx - x - 1))
         IF Error_Happened THEN EXIT FUNCTION
-    END IF
+    LOOP
+END FUNCTION
 
-    x = INSTR(x + 1, c$, "$")
-LOOP WHILE x <> 0
-
-IF memmode = 1 THEN addmetastatic = 1
-IF memmode = 2 THEN addmetadynamic = 1
-
-GOTO lineformatdone2
-
-
-lineformatdone:
-
-'line continuation?
-IF LEN(a2$) THEN
-    IF RIGHT$(a2$, 1) = "_" THEN
-
-        layout$ = ""
-
-        'remove _ from the end of the building string
-        IF LEN(a2$) >= 2 THEN
-            IF RIGHT$(a2$, 2) = sp + "_" THEN a2$ = LEFT$(a2$, LEN(a2$) - 1)
+'The deepest level of brackets in the elements a$, those inside quoted text left out
+FUNCTION bracketdepth (a$)
+    IF INSTR(a$, "(") = 0 THEN EXIT FUNCTION
+    depth = 0: deepest = 0: quoted = 0
+    FOR i = 1 TO LEN(a$)
+        c = ASC(a$, i)
+        IF c = 34 THEN quoted = 1 - quoted
+        IF quoted = 0 THEN
+            IF c = 40 THEN depth = depth + 1: IF depth > deepest THEN deepest = depth
+            IF c = 41 THEN depth = depth - 1
         END IF
-        a2$ = LEFT$(a2$, LEN(a2$) - 1)
+    NEXT
+    bracketdepth = deepest
+END FUNCTION
 
+'The source line a$, with the lines it continues on, as elements with separators between them.
+'a$ becomes the last of these lines in capitals
+FUNCTION lineformat$ (a$)
+    r$ = ""
+    DO
+        a$ = a$ + "  " 'add 2 extra spaces to make reading next char easier
+        ca$ = a$
+        a$ = UCASE$(a$)
+        comment = formatsourceline(a$, ca$, r$)
+        IF Error_Happened THEN EXIT FUNCTION
+        IF comment <> 0 OR RIGHT$(r$, 1) <> "_" THEN EXIT DO
+
+        'line continuation: remove _ from the end of the building string
+        r$ = LEFT$(r$, LEN(r$) - 1)
+        IF RIGHT$(r$, 1) = sp THEN r$ = LEFT$(r$, LEN(r$) - 1)
         IF inclevel THEN
             fh = 99 + inclevel
-            IF EOF(fh) THEN GOTO lineformatdone2
+            IF EOF(fh) THEN EXIT DO
             LINE INPUT #fh, a$
-            inclinenumber(inclevel) = inclinenumber(inclevel) + 1
-            GOTO includecont 'note: should not increase linenumber
+            inclinenumber(inclevel) = inclinenumber(inclevel) + 1 'note: should not increase linenumber
+        ELSE
+            a$ = lineinput3$
+            IF a$ = CHR$(13) THEN EXIT DO
+            linenumber = linenumber + 1
         END IF
+    LOOP
+    IF LEFT$(r$, 1) = sp THEN r$ = RIGHT$(r$, LEN(r$) - 1)
 
-        a$ = lineinput3$
-        IF a$ = CHR$(13) THEN GOTO lineformatdone2
+    'fix for trailing : error
+    IF RIGHT$(r$, 1) = ":" THEN r$ = r$ + sp + "'" 'add nop
 
-        linenumber = linenumber + 1
-
-        includecont:
-
-        contline = 1
-        GOTO continueline
-    END IF
-END IF
-
-lineformatdone2:
-IF LEFT$(a2$, 1) = sp THEN a2$ = RIGHT$(a2$, LEN(a2$) - 1)
-
-'fix for trailing : error
-IF RIGHT$(a2$, 1) = ":" THEN a2$ = a2$ + sp + "'" 'add nop
-
-IF Error_Happened THEN EXIT FUNCTION
-'The expression evaluator recurses once per bracket level; thousands of
-'nested brackets overflowed the native stack (crash). Brackets inside quoted
-'text are not counted.
-lfdepth = 0: lfmaxdepth = 0: lfinquote = 0
-lfn = 0: IF INSTR(a2$, "(") THEN lfn = LEN(a2$) 'no bracket: nothing to count
-FOR lfi = 1 TO lfn
-    lfc = ASC(a2$, lfi)
-    IF lfc = 34 THEN lfinquote = 1 - lfinquote
-    IF lfinquote = 0 THEN
-        IF lfc = 40 THEN lfdepth = lfdepth + 1: IF lfdepth > lfmaxdepth THEN lfmaxdepth = lfdepth
-        IF lfc = 41 THEN lfdepth = lfdepth - 1
-    END IF
-NEXT
-IF lfmaxdepth > 255 THEN Give_Error "Expression is nested too deeply (the limit is 255 brackets)": EXIT FUNCTION
-lineformat$ = a2$
-
+    'The expression evaluator recurses once per bracket level; thousands of
+    'nested brackets overflowed the native stack (crash)
+    IF bracketdepth(r$) > 255 THEN Give_Error "Expression is nested too deeply (the limit is 255 brackets)": EXIT FUNCTION
+    lineformat$ = r$
 END FUNCTION
 
 FUNCTION evaluateconst$ (a2$, t AS LONG)
@@ -2026,309 +1272,228 @@ FUNCTION evaluateconst$ (a2$, t AS LONG)
     evaluateconst$ = evaluateconstlinear$(block(), status(), btype(), n, t)
 END FUNCTION
 
-FUNCTION evaluateconstlinear$ (block() AS STRING, status() AS INTEGER, btype() AS LONG, n AS LONG, t AS LONG)
-    'evaluates block(1 TO n), a CONST expression without brackets, left to right
-    'linear equation remains with some pre-calculated & non-pre-calc blocks
+'Makes the CONST number block$ binary (_FLOAT for a floating-point type, or else _INTEGER64), of the type
+'its symbol says
+SUB readconstnumber (block$, typ AS LONG)
+    p = INSTR(block$, "`")
+    IF p THEN
+        IF MID$(block$, p - 1, 1) = "~" THEN typ = UBITTYPE: digits = p - 2 ELSE typ = BITTYPE: digits = p - 1
+        IF p = LEN(block$) THEN bits = 1 ELSE bits = VAL(MID$(block$, p + 1))
+        typ = typ - ISPOINTER - 1 + bits
+        block$ = _MK$(_INTEGER64, VAL(LEFT$(block$, digits)))
+        EXIT SUB
+    END IF
 
+    digits = LEN(block$)
+    DO WHILE digits > 0
+        IF INSTR("%&~", MID$(block$, digits, 1)) = 0 THEN EXIT DO
+        digits = digits - 1
+    LOOP
+    IF digits < LEN(block$) THEN
+        typ = typname2typ(MID$(block$, digits + 1)) - ISPOINTER
+        block$ = _MK$(_INTEGER64, VAL(LEFT$(block$, digits)))
+        EXIT SUB
+    END IF
+
+    IF INSTR(block$, "E") THEN
+        typ = SINGLETYPE - ISPOINTER
+    ELSEIF INSTR(block$, "D") THEN
+        typ = DOUBLETYPE - ISPOINTER
+    ELSEIF INSTR(block$, "F") THEN
+        typ = FLOATTYPE - ISPOINTER
+    ELSE
+        Give_Error "Invalid CONST expression.1": EXIT SUB
+    END IF
+    block$ = _MK$(_FLOAT, VAL(block$))
+END SUB
+
+'The binary CONST number v$ of type typ
+FUNCTION constvalue## (v$, typ AS LONG)
+    IF typ AND ISFLOAT THEN
+        constvalue## = _CV(_FLOAT, v$)
+    ELSEIF (typ AND ISUNSIGNED) <> 0 AND (typ AND 511) = 64 THEN
+        constvalue## = _CV(_UNSIGNED _INTEGER64, v$)
+    ELSE
+        constvalue## = _CV(_INTEGER64, v$)
+    END IF
+END FUNCTION
+
+'The two CONST texts l$ and r$ ("characters",length) as one
+FUNCTION joinconsttexts$ (l$, r$)
+    lend = INSTR(2, l$, CHR$(34)): rend = INSTR(2, r$, CHR$(34))
+    joinconsttexts$ = LEFT$(l$, lend - 1) + MID$(r$, 2, rend - 1) + "," + str2$(VAL(MID$(l$, lend + 2)) + VAL(MID$(r$, rend + 2)))
+END FUNCTION
+
+'The value of the CONST expression o$ v$; typ is the type of v$ and becomes its type
+FUNCTION constunary$ (o$, v$, typ AS LONG)
+    IF typ AND ISSTRING THEN Give_Error "Invalid CONST expression.6": EXIT FUNCTION
+    IF o$ = CHR$(241) THEN
+        IF typ AND ISFLOAT THEN
+            constunary$ = _MK$(_FLOAT, -_CV(_FLOAT, v$))
+        ELSE
+            r&& = -_CV(_INTEGER64, v$)
+            constunary$ = _MK$(_INTEGER64, r&&)
+        END IF
+    ELSEIF UCASE$(o$) = "NOT" THEN
+        IF typ AND ISFLOAT THEN r&& = _CV(_FLOAT, v$): typ = LONGTYPE - ISPOINTER ELSE r&& = _CV(_INTEGER64, v$)
+        r&& = NOT r&&
+        constunary$ = _MK$(_INTEGER64, r&&)
+    ELSE
+        Give_Error "Invalid CONST expression.7"
+    END IF
+END FUNCTION
+
+'The type of a CONST calculation with whole numbers: the wider of the two
+FUNCTION wholeconsttype& (ltyp AS LONG, rtyp AS LONG)
+    IF ltyp = rtyp THEN wholeconsttype& = ltyp: EXIT FUNCTION
+    lbits = ltyp AND 511: rbits = rtyp AND 511
+    IF lbits > rbits THEN
+        t = lbits + (ltyp AND ISOFFSETINBITS)
+    ELSEIF rbits > lbits THEN
+        t = rbits + (rtyp AND ISOFFSETINBITS)
+    ELSE
+        t = lbits + (ltyp AND rtyp AND ISOFFSETINBITS)
+    END IF
+    wholeconsttype& = t + (ltyp AND rtyp AND ISUNSIGNED)
+END FUNCTION
+
+'The type of a CONST calculation with a _FLOAT: the one with room for both numbers
+FUNCTION floatconsttype& (ltyp AS LONG, rtyp AS LONG)
+    bits = powerbits(ltyp, 0)
+    IF powerbits(rtyp, 0) > bits THEN bits = powerbits(rtyp, 0)
+    floatconsttype& = ISFLOAT + bits
+END FUNCTION
+
+'The value of the CONST expression l$ o$ r$, whose operands have the types ltyp and rtyp. ltyp becomes
+'its type
+FUNCTION constoperation$ (l$, ltyp AS LONG, o$, r$, rtyp AS LONG)
     'problem: type QBASIC assumes and type required to store calc. value may
     '         differ dramatically. in qbasic, this would have caused an overflow,
     '         but in qbnex it MUST work. eg. 32767% * 32767%
     'solution: all interger calc. will be performed using a signed _INTEGER64
     '          all float calc. will be performed using a _FLOAT
+    IF (ltyp AND ISSTRING) <> (rtyp AND ISSTRING) THEN Give_Error "Invalid CONST expression.11": EXIT FUNCTION
+    IF ltyp AND ISSTRING THEN
+        IF o$ <> "+" THEN Give_Error "Invalid CONST expression.12": EXIT FUNCTION
+        constoperation$ = joinconsttexts$(l$, r$)
+        EXIT FUNCTION
+    END IF
 
-    'convert non-calc block numbers into binary form with QBASIC-like type
+    l## = constvalue##(l$, ltyp): r## = constvalue##(r$, rtyp)
+    IF o$ = "^" AND l## < 0 AND r## <> INT(r##) THEN Give_Error "Invalid CONST expression.13": EXIT FUNCTION
+    IF ((o$ = "\" OR o$ = "MOD") AND Eval_RoundsToZero%(r##)) OR (o$ = "/" AND r## = 0) THEN Give_Error "ERROR - Division By Zero": EXIT FUNCTION
+    IF ((ltyp OR rtyp) AND ISFLOAT) = 0 THEN
+        l&& = _CV(_INTEGER64, l$): r&& = _CV(_INTEGER64, r$)
+        whole = 1
+        SELECT CASE o$
+            CASE "+": v&& = l&& + r&&
+            CASE "-": v&& = l&& - r&&
+            CASE "*": v&& = l&& * r&&
+            CASE "\", "MOD": v~&& = Eval_IntDivide##(o$, l##, r##): v&& = v~&&
+            CASE "IMP": v&& = l&& IMP r&&
+            CASE "EQV": v&& = l&& EQV r&&
+            CASE "XOR": v&& = l&& XOR r&&
+            CASE "OR": v&& = l&& OR r&&
+            CASE "AND": v&& = l&& AND r&&
+            CASE ELSE: whole = 0
+        END SELECT
+        IF whole THEN
+            ltyp = wholeconsttype&(ltyp, rtyp)
+            constoperation$ = _MK$(_INTEGER64, v&&)
+            EXIT FUNCTION
+        END IF
+    END IF
+
+    float = 0
+    t& = INTEGERTYPE - ISPOINTER 'of a comparison
+    SELECT CASE o$
+        CASE "+": v## = l## + r##: float = 1
+        CASE "-": v## = l## - r##: float = 1
+        CASE "*": v## = l## * r##: float = 1
+        CASE "^": v## = l## ^ r##: float = 1
+        CASE "/": v## = l## / r##: float = 1
+        CASE "=": v&& = l## = r##
+        CASE ">": v&& = l## > r##
+        CASE "<": v&& = l## < r##
+        CASE ">=": v&& = l## >= r##
+        CASE "<=": v&& = l## <= r##
+        CASE "<>": v&& = l## <> r##
+        CASE "_ANDALSO": v&& = (l## <> 0) AND (r## <> 0)
+        CASE "_ORELSE": v&& = (l## <> 0) OR (r## <> 0)
+        CASE ELSE
+            t& = LONGTYPE - ISPOINTER
+            SELECT CASE o$
+                CASE "\", "MOD": v~&& = Eval_IntDivide##(o$, l##, r##): v&& = v~&&
+                CASE "IMP": v&& = l## IMP r##
+                CASE "EQV": v&& = l## EQV r##
+                CASE "XOR": v&& = l## XOR r##
+                CASE "OR": v&& = l## OR r##
+                CASE "AND": v&& = l## AND r##
+                CASE ELSE: Give_Error "Invalid CONST expression.13": EXIT FUNCTION
+            END SELECT
+    END SELECT
+    IF float THEN
+        ltyp = floatconsttype&(ltyp, rtyp)
+        constoperation$ = _MK$(_FLOAT, v##)
+    ELSE
+        ltyp = t&
+        constoperation$ = _MK$(_INTEGER64, v&&)
+    END IF
+END FUNCTION
+
+'Evaluates block(1 TO n), a CONST expression without brackets, left to right. status(): 1 for a block that
+'is a value of type btype() already. t becomes the type of the result
+FUNCTION evaluateconstlinear$ (block() AS STRING, status() AS INTEGER, btype() AS LONG, n AS LONG, t AS LONG)
+    'convert numbers into binary form with QBASIC-like type, and remove empty blocks
+    n2 = 0
     FOR i = 1 TO n
-        IF status(i) = 0 THEN
-            IF LEN(block(i)) THEN
-
-                a = ASC(block(i))
-                IF (a = 45 AND LEN(block(i)) > 1) OR (a >= 48 AND a <= 57) THEN 'number?
-
-                'integers
-                e$ = RIGHT$(block(i), 3)
-                IF e$ = "~&&" THEN btype(i) = UINTEGER64TYPE - ISPOINTER: GOTO gotconstblkityp
-                IF e$ = "~%%" THEN btype(i) = UBYTETYPE - ISPOINTER: GOTO gotconstblkityp
-                e$ = RIGHT$(block(i), 2)
-                IF e$ = "&&" THEN btype(i) = INTEGER64TYPE - ISPOINTER: GOTO gotconstblkityp
-                IF e$ = "%%" THEN btype(i) = BYTETYPE - ISPOINTER: GOTO gotconstblkityp
-                IF e$ = "~%" THEN btype(i) = UINTEGERTYPE - ISPOINTER: GOTO gotconstblkityp
-                IF e$ = "~&" THEN btype(i) = ULONGTYPE - ISPOINTER: GOTO gotconstblkityp
-                e$ = RIGHT$(block(i), 1)
-                IF e$ = "%" THEN btype(i) = INTEGERTYPE - ISPOINTER: GOTO gotconstblkityp
-                IF e$ = "&" THEN btype(i) = LONGTYPE - ISPOINTER: GOTO gotconstblkityp
-
-                'ubit-type?
-                IF INSTR(block(i), "~`") THEN
-                    x = INSTR(block(i), "~`")
-                    IF x = LEN(block(i)) - 1 THEN block(i) = block(i) + "1"
-                    btype(i) = UBITTYPE - ISPOINTER - 1 + VAL(RIGHT$(block(i), LEN(block(i)) - x - 1))
-                    block(i) = _MK$(_INTEGER64, VAL(LEFT$(block(i), x - 1)))
-                    status(i) = 1
-                    GOTO gotconstblktyp
+        b$ = block(i)
+        IF LEN(b$) THEN
+            n2 = n2 + 1
+            isvalue = status(i): typ& = btype(i)
+            IF isvalue = 0 THEN
+                a = ASC(b$)
+                IF (a = 45 AND LEN(b$) > 1) OR (a >= 48 AND a <= 57) THEN 'number
+                    readconstnumber b$, typ&
+                    IF Error_Happened THEN EXIT FUNCTION
+                    isvalue = 1
+                ELSEIF a = 34 THEN 'text, of format "CHARACTERS",size
+                    typ& = STRINGTYPE - ISPOINTER
+                    isvalue = 1
                 END IF
-
-                'bit-type?
-                IF INSTR(block(i), "`") THEN
-                    x = INSTR(block(i), "`")
-                    IF x = LEN(block(i)) THEN block(i) = block(i) + "1"
-                    btype(i) = BITTYPE - ISPOINTER - 1 + VAL(RIGHT$(block(i), LEN(block(i)) - x))
-                    block(i) = _MK$(_INTEGER64, VAL(LEFT$(block(i), x - 1)))
-                    status(i) = 1
-                    GOTO gotconstblktyp
-                END IF
-
-                'floats
-                IF INSTR(block(i), "E") THEN
-                    block(i) = _MK$(_FLOAT, VAL(block(i)))
-                    btype(i) = SINGLETYPE - ISPOINTER
-                    status(i) = 1
-                    GOTO gotconstblktyp
-                END IF
-                IF INSTR(block(i), "D") THEN
-                    block(i) = _MK$(_FLOAT, VAL(block(i)))
-                    btype(i) = DOUBLETYPE - ISPOINTER
-                    status(i) = 1
-                    GOTO gotconstblktyp
-                END IF
-                IF INSTR(block(i), "F") THEN
-                    block(i) = _MK$(_FLOAT, VAL(block(i)))
-                    btype(i) = FLOATTYPE - ISPOINTER
-                    status(i) = 1
-                    GOTO gotconstblktyp
-                END IF
-
-                Give_Error "Invalid CONST expression.1": EXIT FUNCTION
-
-                gotconstblkityp:
-                block(i) = LEFT$(block(i), LEN(block(i)) - LEN(e$))
-                block(i) = _MK$(_INTEGER64, VAL(block(i)))
-                status(i) = 1
-                gotconstblktyp:
-
-            END IF 'a
-
-            IF a = 34 THEN 'string?
-            'no changes need to be made to block(i) which is of format "CHARACTERS",size
-            btype(i) = STRINGTYPE - ISPOINTER
-            status(i) = 1
+            END IF
+            block(n2) = b$: status(n2) = isvalue: btype(n2) = typ&
         END IF
+    NEXT
+    n = n2
 
-    END IF 'len<>0
-END IF 'status
-NEXT
-
-'remove NULL blocks
-n2 = 0
-FOR i = 1 TO n
-    IF block(i) <> "" THEN
-        n2 = n2 + 1
-        block(n2) = block(i)
-        status(n2) = status(i)
-        btype(n2) = btype(i)
-    END IF
-NEXT
-n = n2
-
-'only one block?
-IF n = 1 THEN
-    IF status(1) = 0 THEN Give_Error "Invalid CONST expression.2": EXIT FUNCTION
-    t = btype(1)
-    evaluateconstlinear$ = block(1)
-    EXIT FUNCTION
-END IF 'n=1
-
-'evaluate equation (equation cannot contain any STRINGs)
-
-'[negation/not][variable]
-e$ = block(1)
-IF status(1) = 0 THEN
-    IF n <> 2 THEN Give_Error "Invalid CONST expression.4": EXIT FUNCTION
-    IF status(2) = 0 THEN Give_Error "Invalid CONST expression.5": EXIT FUNCTION
-    IF btype(2) AND ISSTRING THEN Give_Error "Invalid CONST expression.6": EXIT FUNCTION
-    o$ = block(1)
-
-    IF o$ = CHR$(241) THEN
-        IF btype(2) AND ISFLOAT THEN
-            r## = -_CV(_FLOAT, block(2))
-            evaluateconstlinear$ = _MK$(_FLOAT, r##)
-        ELSE
-            r&& = -_CV(_INTEGER64, block(2))
-            evaluateconstlinear$ = _MK$(_INTEGER64, r&&)
-        END IF
-        t = btype(2)
+    IF n = 1 THEN
+        IF status(1) = 0 THEN Give_Error "Invalid CONST expression.2": EXIT FUNCTION
+        t = btype(1)
+        evaluateconstlinear$ = block(1)
         EXIT FUNCTION
     END IF
 
-    IF UCASE$(o$) = "NOT" THEN
-        IF btype(2) AND ISFLOAT THEN
-            r&& = _CV(_FLOAT, block(2))
-        ELSE
-            r&& = _CV(_INTEGER64, block(2))
-        END IF
-        r&& = NOT r&&
+    IF status(1) = 0 THEN '[negation/not][variable]
+        IF n <> 2 THEN Give_Error "Invalid CONST expression.4": EXIT FUNCTION
+        IF status(2) = 0 THEN Give_Error "Invalid CONST expression.5": EXIT FUNCTION
         t = btype(2)
-        IF t AND ISFLOAT THEN t = LONGTYPE - ISPOINTER 'markdown to LONG
-        evaluateconstlinear$ = _MK$(_INTEGER64, r&&)
+        evaluateconstlinear$ = constunary$(block(1), block(2), t)
         EXIT FUNCTION
     END IF
 
-    Give_Error "Invalid CONST expression.7": EXIT FUNCTION
-END IF
-
-'[variable][bool-operator][variable]...
-
-'get first variable
-et = btype(1)
-ev$ = block(1)
-
-i = 2
-
-evalconstequ:
-
-'get operator
-IF i >= n THEN Give_Error "Invalid CONST expression.8": EXIT FUNCTION
-o$ = UCASE$(block(i))
-i = i + 1
-IF isoperator(o$) = 0 THEN Give_Error "Invalid CONST expression.9": EXIT FUNCTION
-IF i > n THEN Give_Error "Invalid CONST expression.10": EXIT FUNCTION
-
-'string/numeric mismatch?
-IF (btype(i) AND ISSTRING) <> (et AND ISSTRING) THEN Give_Error "Invalid CONST expression.11": EXIT FUNCTION
-
-IF et AND ISSTRING THEN
-    IF o$ <> "+" THEN Give_Error "Invalid CONST expression.12": EXIT FUNCTION
-    'concat strings
-    s1$ = RIGHT$(ev$, LEN(ev$) - 1)
-    s1$ = LEFT$(s1$, INSTR(s1$, CHR$(34)) - 1)
-    s1size = VAL(RIGHT$(ev$, LEN(ev$) - LEN(s1$) - 3))
-    s2$ = RIGHT$(block(i), LEN(block(i)) - 1)
-    s2$ = LEFT$(s2$, INSTR(s2$, CHR$(34)) - 1)
-    s2size = VAL(RIGHT$(block(i), LEN(block(i)) - LEN(s2$) - 3))
-    ev$ = CHR$(34) + s1$ + s2$ + CHR$(34) + "," + str2$(s1size + s2size)
-    GOTO econstmarkedup
-END IF
-
-'prepare left and right values
-IF et AND ISFLOAT THEN
-    linteger = 0
-    l## = _CV(_FLOAT, ev$)
-    l&& = l##
-ELSE
-    linteger = 1
-    l&& = _CV(_INTEGER64, ev$)
-    l## = l&&
-END IF
-IF btype(i) AND ISFLOAT THEN
-    rinteger = 0
-    r## = _CV(_FLOAT, block(i))
-    r&& = r##
-ELSE
-    rinteger = 1
-    r&& = _CV(_INTEGER64, block(i))
-    r## = r&&
-END IF
-
-IF linteger = 1 AND rinteger = 1 THEN
-    IF o$ = "+" THEN r&& = l&& + r&&: GOTO econstmarkupi
-    IF o$ = "-" THEN r&& = l&& - r&&: GOTO econstmarkupi
-    IF o$ = "*" THEN r&& = l&& * r&&: GOTO econstmarkupi
-    IF o$ = "^" THEN r## = l&& ^ r&&: GOTO econstmarkupf
-    IF o$ = "/" THEN r## = l&& / r&&: GOTO econstmarkupf
-    IF o$ = "\" THEN r&& = l&& \ r&&: GOTO econstmarkupi
-    IF o$ = "MOD" THEN r&& = l&& MOD r&&: GOTO econstmarkupi
-    IF o$ = "=" THEN r&& = l&& = r&&: GOTO econstmarkupi16
-    IF o$ = ">" THEN r&& = l&& > r&&: GOTO econstmarkupi16
-    IF o$ = "<" THEN r&& = l&& < r&&: GOTO econstmarkupi16
-    IF o$ = ">=" THEN r&& = l&& >= r&&: GOTO econstmarkupi16
-    IF o$ = "<=" THEN r&& = l&& <= r&&: GOTO econstmarkupi16
-    IF o$ = "<>" THEN r&& = l&& <> r&&: GOTO econstmarkupi16
-    IF o$ = "IMP" THEN r&& = l&& IMP r&&: GOTO econstmarkupi
-    IF o$ = "EQV" THEN r&& = l&& EQV r&&: GOTO econstmarkupi
-    IF o$ = "XOR" THEN r&& = l&& XOR r&&: GOTO econstmarkupi
-    IF o$ = "OR" THEN r&& = l&& OR r&&: GOTO econstmarkupi
-    IF o$ = "AND" THEN r&& = l&& AND r&&: GOTO econstmarkupi
-    IF o$ = "_ANDALSO" THEN r&& = (l&& <> 0) AND (r&& <> 0): GOTO econstmarkupi16
-    IF o$ = "_ORELSE" THEN r&& = (l&& <> 0) OR (r&& <> 0): GOTO econstmarkupi16
-END IF
-
-IF o$ = "+" THEN r## = l## + r##: GOTO econstmarkupf
-IF o$ = "-" THEN r## = l## - r##: GOTO econstmarkupf
-IF o$ = "*" THEN r## = l## * r##: GOTO econstmarkupf
-IF o$ = "^" THEN r## = l## ^ r##: GOTO econstmarkupf
-IF o$ = "/" THEN r## = l## / r##: GOTO econstmarkupf
-IF o$ = "\" THEN r&& = l## \ r##: GOTO econstmarkupi32
-IF o$ = "MOD" THEN r&& = l## MOD r##: GOTO econstmarkupi32
-IF o$ = "=" THEN r&& = l## = r##: GOTO econstmarkupi16
-IF o$ = ">" THEN r&& = l## > r##: GOTO econstmarkupi16
-IF o$ = "<" THEN r&& = l## < r##: GOTO econstmarkupi16
-IF o$ = ">=" THEN r&& = l## >= r##: GOTO econstmarkupi16
-IF o$ = "<=" THEN r&& = l## <= r##: GOTO econstmarkupi16
-IF o$ = "<>" THEN r&& = l## <> r##: GOTO econstmarkupi16
-IF o$ = "IMP" THEN r&& = l## IMP r##: GOTO econstmarkupi32
-IF o$ = "EQV" THEN r&& = l## EQV r##: GOTO econstmarkupi32
-IF o$ = "XOR" THEN r&& = l## XOR r##: GOTO econstmarkupi32
-IF o$ = "OR" THEN r&& = l## OR r##: GOTO econstmarkupi32
-IF o$ = "AND" THEN r&& = l## AND r##: GOTO econstmarkupi32
-IF o$ = "_ANDALSO" THEN r&& = (l## <> 0) AND (r## <> 0): GOTO econstmarkupi16
-IF o$ = "_ORELSE" THEN r&& = (l## <> 0) OR (r## <> 0): GOTO econstmarkupi16
-
-Give_Error "Invalid CONST expression.13": EXIT FUNCTION
-
-econstmarkupi16:
-et = INTEGERTYPE - ISPOINTER
-ev$ = _MK$(_INTEGER64, r&&)
-GOTO econstmarkedup
-
-econstmarkupi32:
-et = LONGTYPE - ISPOINTER
-ev$ = _MK$(_INTEGER64, r&&)
-GOTO econstmarkedup
-
-econstmarkupi:
-IF et <> btype(i) THEN
-    'keep unsigned?
-    u = 0: IF (et AND ISUNSIGNED) <> 0 AND (btype(i) AND ISUNSIGNED) <> 0 THEN u = 1
-    lb = et AND 511: rb = btype(i) AND 511
-    ob = 0
-    IF lb = rb THEN
-        IF (et AND ISOFFSETINBITS) <> 0 AND (btype(i) AND ISOFFSETINBITS) <> 0 THEN ob = 1
-        b = lb
-    END IF
-    IF lb > rb THEN
-        IF (et AND ISOFFSETINBITS) <> 0 THEN ob = 1
-        b = lb
-    END IF
-    IF lb < rb THEN
-        IF (btype(i) AND ISOFFSETINBITS) <> 0 THEN ob = 1
-        b = rb
-    END IF
-    et = b
-    IF ob THEN et = et + ISOFFSETINBITS
-    IF u THEN et = et + ISUNSIGNED
-END IF
-ev$ = _MK$(_INTEGER64, r&&)
-GOTO econstmarkedup
-
-econstmarkupf:
-lfb = 0: rfb = 0
-lib = 0: rib = 0
-IF et AND ISFLOAT THEN lfb = et AND 511 ELSE lib = et AND 511
-IF btype(i) AND ISFLOAT THEN rfb = btype(i) AND 511 ELSE rib = btype(i) AND 511
-f = 32
-IF lib > 16 OR rib > 16 THEN f = 64
-IF lfb > 32 OR rfb > 32 THEN f = 64
-IF lib > 32 OR rib > 32 THEN f = 256
-IF lfb > 64 OR rfb > 64 THEN f = 256
-et = ISFLOAT + f
-ev$ = _MK$(_FLOAT, r##)
-
-econstmarkedup:
-
-i = i + 1
-
-IF i <= n THEN GOTO evalconstequ
-
-t = et
-evaluateconstlinear$ = ev$
-
+    '[variable][bool-operator][variable]...
+    typ& = btype(1)
+    v$ = block(1)
+    i = 2
+    DO
+        IF i >= n THEN Give_Error "Invalid CONST expression.8": EXIT FUNCTION
+        o$ = UCASE$(block(i))
+        IF isoperator(o$) = 0 THEN Give_Error "Invalid CONST expression.9": EXIT FUNCTION
+        v$ = constoperation$(v$, typ&, o$, block(i + 1), btype(i + 1))
+        IF Error_Happened THEN EXIT FUNCTION
+        i = i + 2
+    LOOP WHILE i <= n
+    t = typ&
+    evaluateconstlinear$ = v$
 END FUNCTION

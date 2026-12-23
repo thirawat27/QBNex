@@ -125,14 +125,11 @@ jobs:
           cache-dependency-path: packaging/vscode/package-lock.json
 
       # The publishing tools are installed here, in a step that holds no token: no install
-      # script of theirs (or of what they need) ever runs next to a secret. vsce is the
-      # locked devDependency of package-lock.json; ovsx is not in the lock, so its exact
-      # version is installed without scripts.
+      # script of theirs (or of what they need) ever runs next to a secret. vsce and ovsx
+      # are locked devDependencies (package-lock.json).
       - name: Install the publishing tools
         working-directory: packaging/vscode
-        run: |
-          npm ci --ignore-scripts
-          npm install --ignore-scripts --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/ovsx" ovsx@1.5.0
+        run: npm ci --ignore-scripts
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -149,8 +146,9 @@ jobs:
           ./node_modules/.bin/vsce publish --packagePath "$RUNNER_TEMP/vsix/$VSIX" --skip-duplicate
 
       - name: Open VSX
+        working-directory: packaging/vscode
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           if [ -z "$OVSX_PAT" ]; then echo "::error::The OVSX_PAT secret is not set"; exit 1; fi
-          "$RUNNER_TEMP/ovsx/node_modules/.bin/ovsx" publish "$RUNNER_TEMP/vsix/$VSIX" --skip-duplicate
+          ./node_modules/.bin/ovsx publish "$RUNNER_TEMP/vsix/$VSIX" --skip-duplicate

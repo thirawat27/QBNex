@@ -188,8 +188,11 @@ impl Vm<'_, '_> {
         }
         self.byref_sync.clear();
         self.drop_frames(1);
-        while self.gosub.last().is_some_and(|g| g.depth > 1) {
-            self.gosub.pop();
+        while let Some(g) = self.gosub.pop_if(|g| g.depth > 1) {
+            // an event handler that is left has ended: its trap may fire again
+            if g.ev != -1 {
+                Self::handler_done(g.ev);
+            }
         }
         // as RET does: the TRY bodies of the procedures left end with them, or the next
         // TRY of the main module would take back a dead procedure's handler

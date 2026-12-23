@@ -1,0 +1,9 @@
+[]
+ok.txt is already in the archive
+bad member name: ""
+bad member name: "../up.txt"
+bad member name: "a\..\..\b"
+bad member name: ".."
+[]
+ 2 ok.txt|bad.txt
+-1 -1  0 

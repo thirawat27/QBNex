@@ -41,12 +41,20 @@ pub fn check_name(name: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(format!("\"{name}\" is not a package name (lower-case letters, digits and -, starting with a letter)")) }
 }
 
+/// A package's version: three numbers, maybe a pre-release. Build metadata (`+2`) is
+/// refused: it does not count when versions are compared, so `1.0.0+2` would stand in for
+/// a listed 1.0.0, which never changes.
+pub fn package_version(s: &str) -> Result<Version, String> {
+    let v = parse_version(s)?;
+    if v.build.is_empty() { Ok(v) } else { Err(format!("the version \"{s}\" has build metadata (+{}); a package version has none", v.build)) }
+}
+
 /// Characters Windows does not allow in a file name (`\`, `/` and `:` are refused before).
 const NOT_IN_NAMES: [char; 6] = ['<', '>', '"', '|', '?', '*'];
 
 /// A name Windows takes for a device (`CON`, `NUL`, `COM1`, ...), with any extension:
 /// such a file cannot be made there, and opening the name opens the device.
-fn is_device_name(part: &str) -> bool {
+pub fn is_device_name(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ').to_ascii_uppercase();
     match stem.as_str() {
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
@@ -98,7 +106,7 @@ const STDLIB_MODULES: [&str; 19] = [
     "result", "strings", "sys", "url", "utf8", "ws", "zip",
 ];
 
-fn is_stdlib_module(m: &str) -> bool {
+pub fn is_stdlib_module(m: &str) -> bool {
     STDLIB_MODULES.iter().any(|s| s.eq_ignore_ascii_case(m))
 }
 
@@ -150,7 +158,7 @@ impl Manifest {
         let name = text(pkg.get("name").ok_or(format!("{w}: [package] has no name"))?, "name", w)?;
         check_name(&name).map_err(|e| format!("{w}: {e}"))?;
         let vtext = text(pkg.get("version").ok_or(format!("{w}: [package] has no version"))?, "version", w)?;
-        let version = parse_version(&vtext).map_err(|e| format!("{w}: {e}"))?;
+        let version = package_version(&vtext).map_err(|e| format!("{w}: {e}"))?;
         let description = pkg.get("description").map(|i| text(i, "description", w)).transpose()?.unwrap_or_default();
         let license = pkg.get("license").map(|i| text(i, "license", w)).transpose()?.unwrap_or_default();
         let homepage = pkg.get("homepage").map(|i| text(i, "homepage", w)).transpose()?.unwrap_or_default();

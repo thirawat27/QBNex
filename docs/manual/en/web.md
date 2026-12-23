@@ -53,10 +53,10 @@ Blob URL.
 | `-s` | `--single` | One HTML file instead of a folder. `-o name.html` means `-s` too |
 | `-r` | `--run` | Serve the output on `http://127.0.0.1:<port>/` with the COOP/COEP headers that live keyboard and mouse need, and open the default browser. Ctrl+C stops it. No Node needed |
 | `-p <n>` | `--port` | Port for `-r` (default 8080; the next free port when it is taken) |
-| `-d <dir>` | `--data` | Add the files of a folder to the program's file system (repeatable). The folder name is kept: `-d levels` gives `levels/<file>`. `.` and the program's own folder add the files at the top. Without `-d` nothing is added |
+| `-d <dir>` | `--data` | Add the files of a folder to the program's file system (repeatable). The folder name is kept: `-d levels` gives `levels/<file>`. `.` and the program's own folder add the files at the top. Files and folders in it whose name starts with `.` (`.git`, `.env`) are left out. The folder may not be in the output's own `files/`, which every run empties. Without `-d` nothing is added |
 | `-t <text>` | `--title` | Page title (default: the program's file name) |
-| `-o <path>` | `--out` | Output folder, or an `.html` file |
-| | `--no-persist` | Files the program writes last only until the page closes. By default the browser keeps them (IndexedDB) under the program's name |
+| `-o <path>` | `--out` | Output folder, or an `.html` file. Without it, `-s` writes `<program>.html` and does not replace a file of that name that `qb web` did not make |
+| | `--no-persist` | Files the program writes last only until the page closes. By default the browser keeps them (IndexedDB) under the program's name; a name with anything but letters, digits and `-` in it also gets a short code (`my game` and `my_game` keep their own files) |
 
 Short switches combine: `-sr` is `-s -r`. These switches belong to `qb web`;
 they are not the compiler's switches (`qb web` passes everything after `web` on
@@ -115,10 +115,15 @@ keyboard. It then:
   finds them;
 - keeps the files the program writes in the browser (IndexedDB), every few
   seconds and when the program ends, and loads them again at the next visit:
-  saved games and high scores survive a reload;
+  saved games and high scores survive a reload. When the browser cannot keep
+  them (no space left, for example), the bar under the screen says so and the
+  next save tries again;
 - scales the screen to the page in whole steps, so pixels stay sharp;
 - shows a runtime error with its number, message and line, and a button to
   run the program again.
+
+A program with a console only (`$CONSOLE:ONLY`) gets the keyboard on its text, where
+Ctrl+C with a selection copies. Taking the player off the page stops its program.
 
 Serve the folder with the cross-origin isolation headers for live keyboard and
 mouse (`qb web -r` does); without them the program runs, and INPUT reads

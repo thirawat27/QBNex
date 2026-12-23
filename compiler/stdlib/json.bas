@@ -19,7 +19,8 @@
 ' Parsed numbers are written back exactly as they were. Objects keep member
 ' order; setting a key that is there replaces its value. Adding a value that
 ' already belongs to an array or object adds a copy. Up to 32767 values exist
-' at a time; Json_FreeAll gives every value back.
+' at a time (past that LastError is "out of JSON value space" and nothing is
+' added); Json_FreeAll gives every value back.
 '===============================================================================
 
 '$IMPORT:'core'
@@ -138,7 +139,7 @@ FUNCTION JsonAllocValue% ()
         n% = JsonFreeValue%
         JsonFreeValue% = JsonNextSibling%(n%)
     ELSE
-        IF JsonValuePoolSize% >= JSON_POOL_MAX THEN EXIT FUNCTION
+        IF JsonValuePoolSize% >= JSON_POOL_MAX THEN Core_SetError "out of JSON value space": EXIT FUNCTION
         n% = JsonValuePoolSize% + 1
         IF n% > JsonPoolCapacity% THEN
             c& = JsonPoolCapacity% * 2&
@@ -297,7 +298,11 @@ FUNCTION JsonClone% (valueIndex AS INTEGER)
     c% = JsonFirstChild%(valueIndex)
     DO WHILE c% > 0
         k% = JsonClone%(c%)
-        IF k% = 0 THEN EXIT DO
+        IF k% = 0 THEN
+            ' no room for the rest: no copy rather than a part of one
+            JsonFreeTree v%
+            EXIT FUNCTION
+        END IF
         JsonKey$(k%) = JsonKey$(c%)
         JsonLinkChild v%, k%
         c% = JsonNextSibling%(c%)
@@ -317,6 +322,20 @@ SUB JsonLinkChild (parentIndex AS INTEGER, childIndex AS INTEGER)
     JsonChildCount%(parentIndex) = JsonChildCount%(parentIndex) + 1
     IF JsonValueType%(parentIndex) = JSON_TYPE_OBJECT THEN JsonMemberAdd childIndex
 END SUB
+
+' True when v is an array or object (kind) that can be added to; LastError says why not.
+FUNCTION JsonHolds% (v AS INTEGER, kind AS INTEGER)
+    DIM ok%
+    IF JsonValid%(v) THEN ok% = (JsonValueType%(v) = kind)
+    IF ok% THEN
+        Core_SetError ""
+    ELSEIF kind = JSON_TYPE_ARRAY THEN
+        Core_SetError "not a JSON array"
+    ELSE
+        Core_SetError "not a JSON object"
+    END IF
+    JsonHolds% = ok%
+END FUNCTION
 
 ' A child that is free to link: the value itself, or a copy when it already
 ' has a parent (or is the container itself / one of its ancestors).
@@ -343,8 +362,7 @@ END FUNCTION
 
 SUB JsonArrayPush (arrayIndex AS INTEGER, valueIndex AS INTEGER)
     DIM c%
-    IF NOT JsonValid%(arrayIndex) THEN EXIT SUB
-    IF JsonValueType%(arrayIndex) <> JSON_TYPE_ARRAY THEN EXIT SUB
+    IF NOT JsonHolds%(arrayIndex, JSON_TYPE_ARRAY) THEN EXIT SUB
     c% = JsonAdoptable%(arrayIndex, valueIndex)
     IF c% = 0 THEN EXIT SUB
     JsonKey$(c%) = ""
@@ -353,8 +371,7 @@ END SUB
 
 SUB JsonObjectSet (objectIndex AS INTEGER, memberName AS STRING, valueIndex AS INTEGER)
     DIM c%, p%, old%
-    IF NOT JsonValid%(objectIndex) THEN EXIT SUB
-    IF JsonValueType%(objectIndex) <> JSON_TYPE_OBJECT THEN EXIT SUB
+    IF NOT JsonHolds%(objectIndex, JSON_TYPE_OBJECT) THEN EXIT SUB
     c% = JsonAdoptable%(objectIndex, valueIndex)
     IF c% = 0 THEN EXIT SUB
     JsonKey$(c%) = memberName
@@ -1172,11 +1189,13 @@ END FUNCTION
 
 ' A new, empty object.
 FUNCTION Json_Object% ()
+    Core_SetError ""
     Json_Object% = JsonCreateObject%
 END FUNCTION
 
 ' A new, empty array.
 FUNCTION Json_Array% ()
+    Core_SetError ""
     Json_Array% = JsonCreateArray%
 END FUNCTION
 
@@ -1185,24 +1204,33 @@ SUB Json_Set (o AS INTEGER, keyName AS STRING, x AS INTEGER)
     JsonObjectSet o, keyName, x
 END SUB
 
+' The same with a value just made, or 0 when there was no room for it.
+SUB JsonSetNew (o AS INTEGER, keyName AS STRING, x AS INTEGER)
+    IF x > 0 THEN JsonObjectSet o, keyName, x
+END SUB
+
+SUB JsonPushNew (a AS INTEGER, x AS INTEGER)
+    IF x > 0 THEN JsonArrayPush a, x
+END SUB
+
 ' Sets member keyName of object o to a string.
 SUB Json_SetStr (o AS INTEGER, keyName AS STRING, text AS STRING)
-    JsonObjectSet o, keyName, JsonCreateString%(text)
+    IF JsonHolds%(o, JSON_TYPE_OBJECT) THEN JsonSetNew o, keyName, JsonCreateString%(text)
 END SUB
 
 ' Sets member keyName of object o to a number.
 SUB Json_SetNum (o AS INTEGER, keyName AS STRING, n AS DOUBLE)
-    JsonObjectSet o, keyName, JsonCreateNumber%(n)
+    IF JsonHolds%(o, JSON_TYPE_OBJECT) THEN JsonSetNew o, keyName, JsonCreateNumber%(n)
 END SUB
 
 ' Sets member keyName of object o to true (b <> 0) or false.
 SUB Json_SetBool (o AS INTEGER, keyName AS STRING, b AS INTEGER)
-    JsonObjectSet o, keyName, JsonCreateBoolean%(b <> 0)
+    IF JsonHolds%(o, JSON_TYPE_OBJECT) THEN JsonSetNew o, keyName, JsonCreateBoolean%(b <> 0)
 END SUB
 
 ' Sets member keyName of object o to null.
 SUB Json_SetNull (o AS INTEGER, keyName AS STRING)
-    JsonObjectSet o, keyName, JsonCreateNull%
+    IF JsonHolds%(o, JSON_TYPE_OBJECT) THEN JsonSetNew o, keyName, JsonCreateNull%
 END SUB
 
 ' Removes member keyName of object o and gives its value back (its handle is then invalid).
@@ -1217,15 +1245,15 @@ END SUB
 
 ' Adds a string at the end of array a.
 SUB Json_PushStr (a AS INTEGER, text AS STRING)
-    JsonArrayPush a, JsonCreateString%(text)
+    IF JsonHolds%(a, JSON_TYPE_ARRAY) THEN JsonPushNew a, JsonCreateString%(text)
 END SUB
 
 ' Adds a number at the end of array a.
 SUB Json_PushNum (a AS INTEGER, n AS DOUBLE)
-    JsonArrayPush a, JsonCreateNumber%(n)
+    IF JsonHolds%(a, JSON_TYPE_ARRAY) THEN JsonPushNew a, JsonCreateNumber%(n)
 END SUB
 
 ' Adds true (b <> 0) or false at the end of array a.
 SUB Json_PushBool (a AS INTEGER, b AS INTEGER)
-    JsonArrayPush a, JsonCreateBoolean%(b <> 0)
+    IF JsonHolds%(a, JSON_TYPE_ARRAY) THEN JsonPushNew a, JsonCreateBoolean%(b <> 0)
 END SUB

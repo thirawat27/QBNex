@@ -4,7 +4,7 @@
 //! was recorded from the reference interpreter before it was retired.
 //! `QB_BLESS=1` rewrites the files from the VM.
 //!
-//! Refresh: compile each case with `qb --ir`, copy `internal/temp/program.qir`.
+//! Refresh: compile each case with `qb --ir`, copy `target/qb-temp/program.qir`.
 
 use std::path::Path;
 

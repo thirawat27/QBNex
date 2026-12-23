@@ -425,10 +425,11 @@ fn byref_parameter() {
     g.i(Inst::MStore { ptr: p, off: 0, mem: MemTy::I64, src: v });
     g.t(Term::Ret);
     let mut f = Fb::new("main");
-    let x = f.slot(Ty::I64);
+    let (x, at) = (f.slot(Ty::I64), f.slot(Ty::Ptr));
     f.ci(x, 41);
-    f.i(Inst::Call { func: 1, args: vec![Arg::Ref(x)], dst: None, pc: 1, back: vec![] });
-    f.i(Inst::Call { func: 1, args: vec![Arg::Ref(x)], dst: None, pc: 2, back: vec![] });
+    f.i(Inst::AddrOf { dst: at, slot: x });
+    f.i(Inst::Call { func: 1, args: vec![Arg::Val(at)], dst: None, pc: 1, back: vec![] });
+    f.i(Inst::Call { func: 1, args: vec![Arg::Val(at)], dst: None, pc: 2, back: vec![] });
     let o = both(&module(vec![f.f, g.f], vec![]), 0, &Setup::default());
     assert_eq!(o.frame[0], 43);
 }

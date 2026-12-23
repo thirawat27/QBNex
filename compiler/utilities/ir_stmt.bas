@@ -53,7 +53,7 @@ SUB IrStmtEnd
     DIM mv(1 TO 8) AS STRING
     IrFlushCase
 
-    f$ = UCASE$(IrStmtFirst): IrStmtFirst = ""
+    f$ = IrMemName$(UCASE$(IrStmtFirst)): IrStmtFirst = ""
     IF f$ = "" OR IrFnCur = 0 THEN EXIT SUB
     n = IrStmtN
     s2$ = UCASE$(IrEl$(2))
@@ -130,7 +130,7 @@ SUB IrStmtEnd
             i = 2
             DO WHILE i <= n
                 j = IrFindSep(i, "|,|")
-                IrQuiet = -1: p$ = IrPlace$(fixoperationorder$(IrEls$(i, j - 1) + sp + "(" + sp + ")"), t): IrQuiet = 0
+                p$ = IrTryPlace$(fixoperationorder$(IrEls$(i, j - 1) + sp + "(" + sp + ")"), t)
                 IF LEFT$(p$, 1) = "A" THEN IrErase IrPart$(p$, 2) ELSE IrNotSup "ERASE argument"
                 i = j + 1
             LOOP
@@ -238,7 +238,7 @@ SUB IrRun
     IF n = 2 THEN
         isstr = (LEFT$(e$, 1) = CHR$(34)) OR (RIGHT$(e$, 1) = "$")
         IF isstr = 0 THEN
-            IrQuiet = -1: p$ = IrPlace$(e$, t): IrQuiet = 0
+            p$ = IrTryPlace$(e$, t)
             IF LEN(p$) THEN isstr = (IrPlaceSTy$(p$) = "str")
         END IF
         IF isstr = 0 THEN
@@ -440,7 +440,7 @@ SUB IrInput (lineinput AS LONG)
             k = i
             DO WHILE k <= n
                 j = IrFindSep(k, "|,|")
-                IrQuiet = -1: p$ = IrPlaceAtRaw$(k, j - 1, t): IrQuiet = 0
+                p$ = IrTryPlace$(fixoperationorder$(IrEls$(k, j - 1)), t)
                 IF p$ = "" THEN ty$ = "": EXIT DO
                 ty$ = ty$ + " " + IrRegOf$(IrPlaceSTy$(p$))
                 k = j + 1
@@ -645,7 +645,7 @@ SUB IrCallAbsolute
     k = IrSplitArgs(IrEls$(4, j - 1))
     FOR i = 1 TO k: av(i) = IrArgs(i): NEXT
     FOR i = 1 TO k - 1
-        IrQuiet = -1: p$ = IrPlace$(fixoperationorder$(av(i)), t): IrQuiet = 0
+        p$ = IrTryPlace$(fixoperationorder$(av(i)), t)
         IF LEN(p$) AND LEFT$(p$, 1) <> "A" THEN
             ty$ = IrPlaceSTy$(p$)
         ELSE

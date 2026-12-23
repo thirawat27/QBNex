@@ -16,12 +16,13 @@ set "TMPDIR=%TEMP%\qbnex_chain_smoke_%RANDOM%_%RANDOM%"
 mkdir "%TMPDIR%" >nul 2>&1 || (echo [FAIL] Could not create "%TMPDIR%" & exit /b 2)
 
 "%QB%" "%FIX%\chain_common_main.bas" -o "%TMPDIR%\chain_common_main.exe" > "%TMPDIR%\main.log" 2>&1
-if errorlevel 1 (type "%TMPDIR%\main.log" & echo [FAIL] chain_common_main.bas does not compile & exit /b 1)
+if not "%ERRORLEVEL%"=="0" (type "%TMPDIR%\main.log" & echo [FAIL] chain_common_main.bas does not compile & exit /b 1)
 "%QB%" "%FIX%\chain_common_child.bas" -o "%TMPDIR%\chain_common_child.exe" > "%TMPDIR%\child.log" 2>&1
-if errorlevel 1 (type "%TMPDIR%\child.log" & echo [FAIL] chain_common_child.bas does not compile & exit /b 1)
+if not "%ERRORLEVEL%"=="0" (type "%TMPDIR%\child.log" & echo [FAIL] chain_common_child.bas does not compile & exit /b 1)
 
 pushd "%TMPDIR%"
 .\chain_common_main.exe < nul > out.txt 2>&1
+set "MAIN_CODE=%ERRORLEVEL%"
 popd
 findstr /x /c:" 7  2.5 text abcd 3 -4 " "%TMPDIR%\out.txt" >nul || (
     type "%TMPDIR%\out.txt"
@@ -42,13 +43,18 @@ findstr /c:"not reached" "%TMPDIR%\out.txt" >nul && (
     echo [FAIL] the program went on after CHAIN
     exit /b 1
 )
+if not "%MAIN_CODE%"=="0" (
+    type "%TMPDIR%\out.txt"
+    echo [FAIL] exit code %MAIN_CODE% after CHAIN, expected 0 from the chained program
+    exit /b 1
+)
 
 rem CHAIN inside a SUB: the module-level COMMON variables and arrays (not SHARED) still go,
 rem and the exit code of the chained program (SYSTEM 3) is the exit code of the first one
 "%QB%" "%FIX%\chain_sub_main.bas" -o "%TMPDIR%\chain_sub_main.exe" > "%TMPDIR%\submain.log" 2>&1
-if errorlevel 1 (type "%TMPDIR%\submain.log" & echo [FAIL] chain_sub_main.bas does not compile & exit /b 1)
+if not "%ERRORLEVEL%"=="0" (type "%TMPDIR%\submain.log" & echo [FAIL] chain_sub_main.bas does not compile & exit /b 1)
 "%QB%" "%FIX%\chain_sub_child.bas" -o "%TMPDIR%\chain_sub_child.exe" > "%TMPDIR%\subchild.log" 2>&1
-if errorlevel 1 (type "%TMPDIR%\subchild.log" & echo [FAIL] chain_sub_child.bas does not compile & exit /b 1)
+if not "%ERRORLEVEL%"=="0" (type "%TMPDIR%\subchild.log" & echo [FAIL] chain_sub_child.bas does not compile & exit /b 1)
 pushd "%TMPDIR%"
 .\chain_sub_main.exe < nul > sub.txt 2>&1
 set "SUB_CODE=%ERRORLEVEL%"

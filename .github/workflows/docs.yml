@@ -1,22 +1,30 @@
 name: Docs
 
-# The CI workflow skips pushes that only change prose. This one runs for exactly
-# those: every ```basic block of README.md and docs/manual must still compile, and
-# the ones that show an output must still print it (tests/docs/README.md).
+# Every ```basic block of README.md and docs/manual must still compile, and the ones
+# that show an output must still print it (tests/docs/README.md). Runs when the prose
+# changes, which the CI workflow skips, and when the compiler or the runtime does.
 on:
   push:
-    branches: ["main", "rust-port"]
+    branches: ["main"]
     paths:
       - "README.md"
       - "docs/**"
       - "tests/docs/**"
+      - "compiler/**"
+      - "bootstrap/**"
+      - "crates/engine/**"
+      - "crates/runtime/**"
       - ".github/workflows/docs.yml"
   pull_request:
-    branches: ["main", "rust-port"]
+    branches: ["main"]
     paths:
       - "README.md"
       - "docs/**"
       - "tests/docs/**"
+      - "compiler/**"
+      - "bootstrap/**"
+      - "crates/engine/**"
+      - "crates/runtime/**"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 

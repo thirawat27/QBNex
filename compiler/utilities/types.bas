@@ -191,8 +191,12 @@ FUNCTION type2symbol$ (typ$)
         t$ = RIGHT$(t$, LEN(t$) - LEN(t2$))
         IF LEFT$(t$, 3) <> " * " THEN Give_Error e$: EXIT FUNCTION
         t$ = RIGHT$(t$, LEN(t$) - 3)
-        IF isuinteger(t$) = 0 THEN Give_Error e$: EXIT FUNCTION
-        v = VAL(t$)
+        constref = -1
+        IF s$ = "$" THEN v = FixedStringConstant&&(t$, constref): IF Error_Happened THEN EXIT FUNCTION
+        IF constref < 0 THEN
+            IF isuinteger(t$) = 0 THEN Give_Error e$: EXIT FUNCTION
+            v = VAL(t$)
+        END IF
         IF v = 0 THEN Give_Error e$: EXIT FUNCTION
         IF s$ <> "$" AND v > 64 THEN Give_Error e$: EXIT FUNCTION
         IF s$ = "$" THEN
@@ -202,6 +206,34 @@ FUNCTION type2symbol$ (typ$)
         END IF
         type2symbol$ = s$
     END IF
+END FUNCTION
+
+'The constant that this procedure or the main module has with the name name$, -1 for none
+FUNCTION visibleconstant (name$)
+    visibleconstant = -1
+    hashname$ = name$
+    hashres = HashFindRev(hashname$, HASHFLAG_CONSTANT + 0, hashresflags, hashresref)
+    DO WHILE hashres
+        IF constsubfunc(hashresref) = subfuncn OR constsubfunc(hashresref) = 0 THEN
+            IF constdefined(hashresref) THEN visibleconstant = hashresref: EXIT FUNCTION
+        END IF
+        IF hashres <> 1 THEN hashres = HashFindCont(hashresflags, hashresref) ELSE hashres = 0
+    LOOP
+END FUNCTION
+
+
+'The length a STRING * name$ has when name$ is a constant; constref is that constant, -1 when no
+'constant of this procedure or the main module has the name.
+FUNCTION FixedStringConstant&& (name$, constref)
+    DIM bytes AS _INTEGER64
+    constref = visibleconstant(name$)
+    IF constref < 0 THEN EXIT FUNCTION
+
+    t = consttype(constref)
+    IF t AND ISSTRING THEN Give_Error "Expected STRING * numeric-constant": EXIT FUNCTION
+    bytes = ConstNumber##(constref)
+    IF bytes < 1 OR bytes > 2147483647 THEN Give_Error "STRING * out-of-range constant": EXIT FUNCTION
+    FixedStringConstant&& = bytes
 END FUNCTION
 
 FUNCTION typname2typ& (t2$)
@@ -221,7 +253,7 @@ FUNCTION typname2typ& (t2$)
         n$ = RIGHT$(ts$, LEN(ts$) - 1)
         IF isuinteger(n$) = 0 THEN Give_Error "Invalid index after STRING * type": EXIT FUNCTION
         b = VAL(n$)
-        IF b = 0 THEN Give_Error "Invalid index after STRING * type": EXIT FUNCTION
+        IF b = 0 OR b > 2147483647 THEN Give_Error "Invalid index after STRING * type": EXIT FUNCTION
         typname2typsize = b
         typname2typ& = STRINGTYPE + ISFIXEDLENGTH
         EXIT FUNCTION
@@ -266,48 +298,13 @@ FUNCTION typname2typ& (t2$)
 
         n$ = RIGHT$(t$, LEN(t$) - 9)
 
-        'constant check 2011
-        hashfound = 0
-        hashname$ = n$
-        hashchkflags = HASHFLAG_CONSTANT
-        hashres = HashFindRev(hashname$, hashchkflags, hashresflags, hashresref)
-        DO WHILE hashres
-            IF constsubfunc(hashresref) = subfuncn OR constsubfunc(hashresref) = 0 THEN
-                IF constdefined(hashresref) THEN
-                    hashfound = 1
-                    EXIT DO
-                END IF
-            END IF
-            IF hashres <> 1 THEN hashres = HashFindCont(hashresflags, hashresref) ELSE hashres = 0
-        LOOP
-        IF hashfound THEN
-            i2 = hashresref
-            t = consttype(i2)
-            IF t AND ISSTRING THEN Give_Error "Expected STRING * numeric-constant": EXIT FUNCTION
-            'convert value to general formats
-            IF t AND ISFLOAT THEN
-                v## = constfloat(i2)
-                v&& = v##
-                v~&& = v&&
-            ELSE
-                IF t AND ISUNSIGNED THEN
-                    v~&& = constuinteger(i2)
-                    v&& = v~&&
-                    v## = v&&
-                ELSE
-                    v&& = constinteger(i2)
-                    v## = v&&
-                    v~&& = v&&
-                END IF
-            END IF
-            IF v&& < 1 OR v&& > 9999999999 THEN Give_Error "STRING * out-of-range constant": EXIT FUNCTION
-            b = v&&
-            GOTO constantlenstr
-        END IF
+        b = FixedStringConstant&&(n$, constref)
+        IF Error_Happened THEN EXIT FUNCTION
+        IF constref >= 0 THEN GOTO constantlenstr
 
         IF isuinteger(n$) = 0 OR LEN(n$) > 10 THEN Give_Error "Invalid number/constant after STRING * type": EXIT FUNCTION
         b = VAL(n$)
-        IF b = 0 OR LEN(n$) > 10 THEN Give_Error "Invalid number after STRING * type": EXIT FUNCTION
+        IF b = 0 OR VAL(n$) > 2147483647 THEN Give_Error "Invalid number after STRING * type": EXIT FUNCTION
         constantlenstr:
         typname2typsize = b
         typname2typ& = STRINGTYPE + ISFIXEDLENGTH
@@ -326,9 +323,9 @@ FUNCTION typname2typ& (t2$)
             IF u THEN typname2typ& = UBITTYPE ELSE typname2typ& = BITTYPE
             EXIT FUNCTION
         END IF
-        IF LEFT$(t$, 7) <> "_BIT * " OR (LEFT$(t$, 6) = "BIT * " AND qbnexprefix_set = 1) THEN Give_Error "Expected _BIT * number": EXIT FUNCTION
-
-        n$ = RIGHT$(t$, LEN(t$) - 7)
+        n$ = MID$(t$, INSTR(t$, "BIT") + 3)
+        IF LEFT$(n$, 3) <> " * " THEN Give_Error "Expected " + qbnexprefix$ + "BIT * number": EXIT FUNCTION
+        n$ = MID$(n$, 4)
         IF isuinteger(n$) = 0 THEN Give_Error "Invalid size after " + qbnexprefix$ + "BIT *": EXIT FUNCTION
         b = VAL(n$)
         IF b = 0 OR b > 64 THEN Give_Error "Invalid size after " + qbnexprefix$ + "BIT *": EXIT FUNCTION
@@ -360,6 +357,140 @@ FUNCTION typname2typ& (t2$)
     'return 0 (failed)
 END FUNCTION
 
+'The type of a binary operator's value: ltyp and rtyp are its operand types after conversion,
+'result is the one of operatorusage. It is the largest float type, or a 64-bit integer.
+FUNCTION OperatorType& (ltyp, rtyp, result)
+    t = rtyp
+    IF (ltyp AND ISSTRING) = 0 AND (rtyp AND ISSTRING) = 0 THEN
+        IF (ltyp AND ISFLOAT) <> 0 OR (rtyp AND ISFLOAT) <> 0 THEN
+            b = 0: IF ltyp AND ISFLOAT THEN b = ltyp AND 511
+            IF rtyp AND ISFLOAT THEN
+                b2 = rtyp AND 511: IF b2 > b THEN b = b2
+            END IF
+            t = ISFLOAT + b
+        ELSE
+            t = 64
+            IF (ltyp AND 511) = 64 OR (rtyp AND 511) = 64 THEN
+                IF (ltyp AND ISUNSIGNED) <> 0 AND (rtyp AND ISUNSIGNED) <> 0 THEN t = 64 + ISUNSIGNED
+            END IF
+        END IF
+    END IF
+
+    SELECT CASE result
+        CASE 1: IF (t AND ISFLOAT) <> 0 OR (t AND ISSTRING) <> 0 THEN t = 64
+        CASE 2: IF (t AND ISFLOAT) = 0 THEN t = ISFLOAT + 256
+        CASE 4: t = ISSTRING
+        CASE 8: t = 32 'bool
+    END SELECT
+    OperatorType& = t
+END FUNCTION
+
+'The size of the floating-point type in which QB calculates a power with an operand of the type typ.
+'As in QB64, a base larger than INTEGER is a _FLOAT
+FUNCTION powerbits (typ AS LONG, isbase)
+    bits = typ AND 511
+    IF (typ AND ISFLOAT) = 0 THEN
+        SELECT CASE bits
+            CASE IS <= 16: bits = 32
+            CASE IS <= 32: IF isbase THEN bits = 256 ELSE bits = 64
+            CASE ELSE: bits = 256
+        END SELECT
+    END IF
+    powerbits = bits
+END FUNCTION
+
+'The type an operand of type typ is converted to for an operator that takes those of usage
+'(see operatorusage)
+FUNCTION operandtype& (typ AS LONG, usage AS LONG)
+    operandtype& = typ
+    IF typ AND ISSTRING THEN
+        IF (usage AND 4) = 0 THEN Give_Error "Cannot convert string to number"
+    ELSEIF usage = 4 THEN
+        Give_Error "Cannot convert number to string"
+    ELSEIF typ AND ISFLOAT THEN
+        IF (usage AND 2) = 0 THEN operandtype& = 64&
+    ELSE
+        IF (usage AND 1) = 0 THEN operandtype& = 256& + ISFLOAT
+    END IF
+END FUNCTION
+
+'0 without an _OFFSET in the two types, 2 when all of them are _UNSIGNED, or else 1
+FUNCTION offsetusage (typ1 AS LONG, typ2 AS LONG)
+    IF ((typ1 OR typ2) AND ISOFFSET) = 0 THEN EXIT FUNCTION
+    offsetusage = 2
+    IF (typ1 AND ISOFFSET) <> 0 AND (typ1 AND ISUNSIGNED) = 0 THEN offsetusage = 1
+    IF (typ2 AND ISOFFSET) <> 0 AND (typ2 AND ISUNSIGNED) = 0 THEN offsetusage = 1
+END FUNCTION
+
+'The type of what the operator operator$ makes of values of the types ltyp and rtyp (a unary one only
+'of the second), which become the types they are converted to for it
+FUNCTION operationtype& (operator$, ltyp AS LONG, rtyp AS LONG)
+    kind = operatorusage(operator$, ltyp, lhs&, rhs&, result&)
+    IF kind = 0 THEN Give_Error "ERROR: Operator could not be applied correctly!": EXIT FUNCTION 'should never happen
+    IF (ltyp AND ISSTRING) = 0 AND (rtyp AND ISSTRING) <> 0 THEN Give_Error "Cannot convert number to string": EXIT FUNCTION
+
+    offsetmode = offsetusage(ltyp, rtyp)
+    IF offsetmode THEN
+        'both sides become integers, unless the operator is * / ^
+        tofloat = 0
+        SELECT CASE operator$
+            CASE "/", "^": tofloat = 1 'no integer division
+            CASE "*": tofloat = (ltyp OR rtyp) AND ISFLOAT
+            CASE ELSE
+                IF lhs& AND 2 THEN lhs& = 1
+                IF rhs& AND 2 THEN rhs& = 1
+        END SELECT
+        IF tofloat THEN
+            IF (ltyp AND ISFLOAT) = 0 THEN lhs& = 2
+            IF (rtyp AND ISFLOAT) = 0 THEN rhs& = 2
+        END IF
+        IF result& = 2 THEN result& = 1
+    END IF
+
+    ltyp = operandtype&(ltyp, lhs&)
+    IF Error_Happened THEN EXIT FUNCTION
+    rtyp = operandtype&(rtyp, rhs&)
+    IF Error_Happened THEN EXIT FUNCTION
+
+    IF isoperator(operator$) = 7 AND (ltyp AND ISFLOAT) <> 0 AND (rtyp AND ISFLOAT) <> 0 THEN
+        'two floating-point values are compared in the smaller of their types: with S = 2.1,
+        'S = 2.1 is true. A DOUBLE out of the range of SINGLE becomes +/-1.#INF
+        bits = ltyp AND 511
+        IF (rtyp AND 511) < bits THEN bits = rtyp AND 511
+        IF bits = 32 OR bits = 64 THEN ltyp = bits + ISFLOAT: rtyp = ltyp
+    END IF
+
+    IF operator$ = "^" THEN
+        IF offsetmode THEN Give_Error "Operator '^' cannot be used with an _OFFSET": EXIT FUNCTION
+        bits = powerbits(ltyp, 1)
+        IF powerbits(rtyp, 0) > bits THEN bits = powerbits(rtyp, 0)
+        t& = ISFLOAT + bits
+    ELSEIF offsetmode <> 0 AND result& <> 8 THEN
+        t& = OFFSETTYPE - ISPOINTER
+        IF offsetmode = 2 THEN t& = t& + ISUNSIGNED
+    ELSE
+        t& = OperatorType&(ltyp, rtyp, result&)
+    END IF
+    operationtype& = t&
+END FUNCTION
+
+'The type of _IIF(c, a, b) for numbers of types ta and tb: one that holds both values.
+FUNCTION IifType& (ta, tb)
+    a = ta AND 511: b = tb AND 511
+    IF (ta AND ISFLOAT) <> 0 OR (tb AND ISFLOAT) <> 0 THEN
+        t = DOUBLETYPE
+        IF (ta AND ISFLOAT) <> 0 AND (tb AND ISFLOAT) <> 0 AND a = 32 AND b = 32 THEN t = SINGLETYPE
+        IF ((ta AND ISFLOAT) <> 0 AND a = 256) OR ((tb AND ISFLOAT) <> 0 AND b = 256) THEN t = FLOATTYPE
+    ELSEIF (ta AND ISUNSIGNED) <> 0 AND (tb AND ISUNSIGNED) <> 0 AND (a = 64 OR b = 64) THEN
+        t = UINTEGER64TYPE
+    ELSEIF a <= 32 AND b <= 32 AND (ta AND ISUNSIGNED) = 0 AND (tb AND ISUNSIGNED) = 0 THEN
+        t = LONGTYPE
+    ELSE
+        t = INTEGER64TYPE
+    END IF
+    IifType& = t - ISPOINTER
+END FUNCTION
+
 FUNCTION typevalue2symbol$ (t)
 
     IF t AND ISSTRING THEN
@@ -385,6 +516,11 @@ FUNCTION typevalue2symbol$ (t)
         IF b = 64 THEN s$ = "#"
         IF b = 256 THEN s$ = "##"
         typevalue2symbol$ = s$
+        EXIT FUNCTION
+    END IF
+
+    IF t AND ISOFFSET THEN
+        typevalue2symbol$ = s$ + "%&"
         EXIT FUNCTION
     END IF
 

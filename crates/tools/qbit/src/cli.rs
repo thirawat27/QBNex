@@ -476,6 +476,9 @@ fn self_cmd(o: &Opts, help: &str) -> ExitCode {
     }
     let result: Result<u8, Failure> = (|| match sub {
         "check" | "update" => {
+            if o.offline {
+                return Err(Failure::Error(format!("qbit self {sub} asks GitHub for the newest release, which --offline does not allow")));
+            }
             let repo = selfup::repo();
             let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
             let redirect = selfup::updated_by(&qb_net::place::locate(&exe, None).kind);
@@ -594,6 +597,22 @@ struct Ctx {
     cwd: PathBuf,
     /// Set when the registry could not be read and installed versions were used instead.
     registry_note: Option<String>,
+    /// Where the project's lock says each package came from (`registry` or `local`).
+    locked: BTreeMap<String, String>,
+    /// The names given to `qbit install`: the registry's packages, whatever is installed.
+    asked: BTreeMap<String, Range>,
+    /// What to say of a package at the end, by its name.
+    notes: BTreeMap<String, String>,
+}
+
+/// Where a lock says each package came from.
+fn sources(lock: Option<&BTreeMap<String, LockEntry>>) -> BTreeMap<String, String> {
+    lock.into_iter().flatten().map(|(n, e)| (n.clone(), e.source.clone())).collect()
+}
+
+/// Said of a package of this computer whose name the registry has too.
+fn from_here(name: &str, v: &Version) -> String {
+    format!("{name} {v} came from this computer and stays as it is; the registry has a package of that name too (qbit install {name} takes that one)")
 }
 
 /// What an install run puts in place: each package and the record of its copy.
@@ -618,7 +637,7 @@ impl Ctx {
             Err(_) => own,
         };
         let cwd = std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?;
-        Ok(Ctx { o, store, registry, qbnex, platform: platform::current(), cwd, registry_note: None })
+        Ok(Ctx { o, store, registry, qbnex, platform: platform::current(), cwd, registry_note: None, locked: BTreeMap::new(), asked: BTreeMap::new(), notes: BTreeMap::new() })
     }
 
     fn say(&self, line: impl AsRef<str>) {
@@ -643,6 +662,11 @@ impl Ctx {
             }
             _ => usage(format!("unknown command: {cmd}")),
         };
+        if !self.o.quiet {
+            for note in self.notes.values() {
+                qb_paint::errln!("{}", qb_paint::e(WARN, format!("note: {note}")));
+            }
+        }
         if let Some(e) = self.registry.stale.borrow().as_ref()
             && !self.o.quiet
         {
@@ -655,7 +679,8 @@ impl Ctx {
         let quiet = self.o.quiet;
         Ok(self.store.lock(&mut |pid| {
             if !quiet {
-                qb_paint::errln!("Waiting for another qbit (process {pid}) to finish ...");
+                let who = pid.map_or(String::new(), |p| format!(" (process {p})"));
+                qb_paint::errln!("Waiting for another qbit{who} to finish ...");
             }
         })?)
     }
@@ -669,16 +694,66 @@ impl Ctx {
 
     // ----- what can be installed -----
 
+    fn is_local(&self, name: &str, v: &Version) -> bool {
+        self.store.record(name, v).source == "local"
+    }
+
+    /// True when `name` came from a file or folder of this computer: by the project's
+    /// lock, else by the installed version in use. The registry's package of that name is
+    /// another package then.
+    fn is_from_here(&self, name: &str, installed: &[Version]) -> bool {
+        match self.locked.get(name) {
+            Some(source) => source == "local",
+            None => Store::current_of(installed).is_some_and(|v| self.is_local(name, v)),
+        }
+    }
+
     /// Versions of `name` from the store and the registry, as the resolver sees them.
     fn candidates(&mut self, name: &str) -> Result<Vec<Candidate>, String> {
         let installed = self.store.installed().remove(name).unwrap_or_default();
         let mut out: Vec<Candidate> = Vec::new();
         for v in &installed {
-            let m = self.store.manifest(name, v)?;
+            // a copy that cannot be read counts as not installed, so it can be installed again
+            let m = match self.store.manifest(name, v) {
+                Ok(m) => m,
+                Err(e) => {
+                    self.notes.insert(name.to_string(), format!("{e}; that copy was not used"));
+                    continue;
+                }
+            };
             let installed = self.store.built_for(&m, &self.platform);
             out.push(Candidate { version: v.clone(), dependencies: m.dependencies, qbnex: m.qbnex, abi: m.abi, yanked: false, installed, file: None });
         }
-        match self.registry.package(name) {
+        let listed = self.registry.package(name);
+        let asked = self.asked.get(name);
+        // a name given to `qbit install` is the registry's package, when it has a zip for it
+        let switch = !self.o.offline
+            && asked.is_some_and(|range| {
+                let fits = |r: &registry::Release| !r.yanked && range.matches(&r.version) && r.file_for(&self.platform).is_some();
+                listed.as_ref().is_ok_and(|p| p.as_ref().is_some_and(|info| info.releases.iter().any(fits)))
+            });
+        if switch {
+            out.retain(|c| !self.is_local(name, &c.version));
+        } else if self.is_from_here(name, &installed) {
+            let known = matches!(listed, Ok(Some(_)));
+            if self.locked.contains_key(name) {
+                // the registry's package may be in the store for another project
+                out.retain(|c| self.is_local(name, &c.version));
+            }
+            let have: Vec<Version> = out.iter().map(|c| c.version.clone()).collect();
+            let Some(v) = Store::current_of(&have) else {
+                let or = if known { format!(", or take the registry's package with qbit install {name}") } else { String::new() };
+                return Err(format!("{name} was installed from a file or folder of this computer and the store does not hold that copy; install it again with qbit install <path>{or}"));
+            };
+            if known && asked.is_none() {
+                self.notes.insert(name.to_string(), from_here(name, v));
+            }
+            return Ok(out);
+        } else if asked.is_none() && self.locked.contains_key(name) {
+            // the lock says registry: a copy another project installed from a folder is another package
+            out.retain(|c| !self.is_local(name, &c.version));
+        }
+        match listed {
             Ok(Some(info)) => {
                 for r in info.releases {
                     // --offline downloads nothing: only what is installed can be chosen
@@ -701,7 +776,7 @@ impl Ctx {
     fn resolve(&mut self, roots: &[Req], prefer: &BTreeMap<String, Version>) -> Result<BTreeMap<String, Candidate>, String> {
         let qbnex = self.qbnex.clone();
         let platform = self.platform.clone();
-        let env = Env { qbnex: &qbnex, platform: &platform, prefer };
+        let env = Env { qbnex: &qbnex, platform: &platform, prefer, offline: self.o.offline };
         let mut result = resolve::resolve(roots, &env, &mut |n| self.candidates(n));
         // the registry copy saved in the last minutes may be older than a release just
         // published: read it again before saying no version fits
@@ -972,6 +1047,14 @@ impl Ctx {
             Some(p) => project::read_lock(&p.lock_path())?,
             None => None,
         };
+        self.locked = sources(old_lock.as_ref());
+        for (name, range) in &specs {
+            self.asked.insert(name.clone(), range.clone().unwrap_or_else(Range::any));
+        }
+        for name in &just_installed {
+            self.asked.remove(name);
+            self.locked.insert(name.clone(), "local".into());
+        }
         let mut prefer = BTreeMap::new();
         if let Some(p) = &proj {
             for (n, r) in p.dependencies()? {
@@ -985,6 +1068,7 @@ impl Ctx {
         }
         let picks = self.resolve(&roots, &prefer)?;
         // a package installed from a path just now was reported already
+        self.notes.retain(|name, _| !just_installed.contains(name));
         let mention: BTreeSet<String> = named.difference(&just_installed).cloned().collect();
         let installed = self.with_current(self.ensure(&picks, &mention))?;
         if let Some(p) = proj.as_mut() {
@@ -1000,6 +1084,13 @@ impl Ctx {
             }
             p.save()?;
             self.write_project_lock(p, &installed, old_lock.as_ref())?;
+        } else {
+            for (n, cur) in self.store.current() {
+                if self.asked.contains_key(&n) && precedence(&cur, &picks[&n].version).is_gt() && self.is_local(&n, &cur) {
+                    let note = format!("{n} {cur} from this computer is still the one in use: qbit remove {n}@{cur} makes it {}", picks[&n].version);
+                    self.notes.insert(n, note);
+                }
+            }
         }
         Ok(())
     }
@@ -1008,6 +1099,7 @@ impl Ctx {
     fn install_project(&mut self, p: &mut Project) -> Res<()> {
         let deps = p.dependencies()?;
         let lock = project::read_lock(&p.lock_path())?;
+        self.locked = sources(lock.as_ref());
         if let Some(lock) = &lock {
             let fits = deps.iter().all(|(n, r)| lock.get(n).is_some_and(|e| r.matches(&e.version)))
                 && lock.values().all(|e| e.dependencies.iter().all(|d| lock.contains_key(d)));
@@ -1046,6 +1138,9 @@ impl Ctx {
                 "{name} {v} in {} was installed from a file or folder of this computer and the store does not hold that copy; install it again with qbit install <path>",
                 project::LOCK
             ));
+        }
+        if self.o.offline {
+            return Err(resolve::not_downloaded(name, v));
         }
         let info = self.registry.package(name)?.ok_or(format!("{name} (in {}) is not in the registry", project::LOCK))?;
         let r = info.release(v).ok_or(format!("the registry has no {name} {v} (pinned in {})", project::LOCK))?;
@@ -1196,6 +1291,7 @@ impl Ctx {
         if let Some(p) = proj.as_mut() {
             let deps = p.dependencies()?;
             let old = project::read_lock(&p.lock_path())?;
+            self.locked = sources(old.as_ref());
             if let Some(n) = &only
                 && !deps.contains_key(n)
                 && !old.as_ref().is_some_and(|l| l.contains_key(n))
@@ -1237,6 +1333,12 @@ impl Ctx {
                         && precedence(cur, &newest.version).is_gt()
                     {
                         notes.push(format!("{n} {cur} is newer than {}, the newest in the registry: it stays as it is", newest.version));
+                        continue;
+                    }
+                    if let Some(cur) = current.get(n)
+                        && self.is_local(n, cur)
+                    {
+                        notes.push(from_here(n, cur));
                         continue;
                     }
                 }

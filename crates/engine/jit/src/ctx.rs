@@ -208,7 +208,7 @@ pub(crate) const OFF_ARENA_END: i32 = offset_of!(Ctx, arena_end) as i32;
 /// built ahead of time carries a hash of it (see the embedder's image
 /// fingerprint), so a runner whose `Ctx` or views changed refuses old code
 /// instead of running it against the wrong fields.
-pub const LAYOUT: [i32; 42] = [
+pub const LAYOUT: [i32; 44] = [
     OFF_EV_PTR,
     OFF_EV_MASK,
     OFF_TABLES,
@@ -222,6 +222,8 @@ pub const LAYOUT: [i32; 42] = [
     OFF_BLK_LOCK,
     OFF_NO_MVIEW,
     BLOCK_FIELDS[0],
+    BLOCK_FIELDS[1],
+    BLOCK_FIELDS[2],
     BLOCK_FIELDS[3],
     OFF_VIEW_DATA,
     OFF_VIEW_LB,
@@ -418,4 +420,15 @@ pub extern "C" fn pow_f64(a: f64, b: f64) -> f64 {
 #[cfg_attr(feature = "native-syms", unsafe(export_name = sym_qbr_f64!()))]
 pub(crate) extern "C" fn qbr_f64(v: f64) -> i64 {
     qb_runtime::round::qb_qbr_f64(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BLOCK_FIELDS, LAYOUT};
+
+    /// Native code reads all four fields of a memory block.
+    #[test]
+    fn the_layout_lists_every_field_of_a_memory_block() {
+        assert!(LAYOUT.windows(BLOCK_FIELDS.len()).any(|w| w == BLOCK_FIELDS));
+    }
 }

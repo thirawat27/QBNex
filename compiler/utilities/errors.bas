@@ -1,33 +1,3 @@
-SUB ShowQbErrorDebugDisplay
-    IF ConsoleMode THEN
-        PRINT
-    ELSE
-        _AUTODISPLAY
-        SCREEN _NEWIMAGE(80, 25, 0), , 0, 0
-        COLOR 7, 0
-    END IF
-
-    _CONTROLCHR OFF
-    PRINT "A QB error has occurred (and you have compiled in debugging support)."
-    PRINT "Some key information (qbnex.bas):"
-    PRINT "Error"; ERR
-    PRINT "Description: "; _ERRORMESSAGE$
-    PRINT "Line"; _ERRORLINE
-    IF _INCLERRORLINE THEN
-        PRINT "Included line"; _INCLERRORLINE
-        PRINT "Included file "; _INCLERRORFILE$
-    END IF
-    PRINT
-    PRINT "Loaded source file details:"
-    PRINT "qberrorhappened ="; qberrorhappened; "qberrorhappenedvalue ="; qberrorhappenedvalue; "linenumber ="; linenumber
-    PRINT "ca$ = {"; ca$; "}"
-    PRINT "linefragment = {"; linefragment; "}"
-    END
-END SUB
-
-SUB LogQbErrorDetails
-END SUB
-
 FUNCTION UnusedVariableBaseKey$ (rawName$)
     DIM normalizedName AS STRING
 
@@ -117,13 +87,20 @@ SUB ControlBlock_Opened
     IF topLevelHoistFromMain THEN controlinc(controllevel) = 0 ELSE controlinc(controllevel) = inclevel
 END SUB
 
+FUNCTION ControlBlock_OpenProc$
+    'the message for a SUB or FUNCTION that is not ended, reported where it begins (noted at
+    'level 0 of the open blocks)
+    controllevel = 0
+    ControlBlock_ReportAt
+    IF LEFT$(subfunc, 4) = "SUB_" THEN ControlBlock_OpenProc$ = "SUB without END SUB" ELSE ControlBlock_OpenProc$ = "FUNCTION without END FUNCTION"
+END FUNCTION
+
 SUB ControlBlock_ReportAt
     'the error to come is about the open block at controllevel: it is reported where the block
     'begins. What ended it can be in a file included later (the generated one after the program).
     linenumber = controlref(controllevel)
     IF controlinc(controllevel) < inclevel THEN
         inclevel = controlinc(controllevel)
-        incerror$ = ""
         topLevelHoistSrcFile$ = ""
     END IF
 END SUB
@@ -147,19 +124,15 @@ SUB HandleFrontendErrorAndExit (errMessage$)
     'a name the program and the standard library both use says so (imports.bas)
     errMessage$ = StdLib_ExplainNameError$(errMessage$)
 
-    layout$ = ""
-    layoutok = 0
 
-    IF forceIncludingFile THEN
-        IF INSTR(errMessage$, "END SUB/FUNCTION before") THEN errMessage$ = "SUB without END SUB"
-    ELSE
+    IF forceIncludingFile = 0 OR inclevel = 0 THEN
         IF LEN(topLevelHoistSrcFile) THEN
             'module code of an included file, moved in front of the first SUB
             errMessage$ = errMessage$ + " in line " + str2(topLevelHoistSrcLine) + " of " + topLevelHoistSrcFile + " included"
         ELSEIF inclevel > 0 AND topLevelHoistFromMain = 0 THEN
             '(module code of the main file moved in front of a first SUB that is in an
             'included file keeps its main-file line)
-            errMessage$ = errMessage$ + incerror$
+            errMessage$ = errMessage$ + IncludePositionText$
         END IF
     END IF
 

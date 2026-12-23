@@ -148,7 +148,7 @@ string ↔ ตัวเลขทำผ่าน builtin (`STR$.*`, `VAL`)
 ข้อกำหนด memory:
 - storage ของ `str` เป็น handle ขนาด 8 byte ที่ executor จัดการ: `st.str` แทนที่ค่าเดิม (executor คืน string เดิม), `ld.str` ได้สำเนาค่า. UDT ใน v1 มีเฉพาะ field ที่ไม่ใช่ `str` (QB64 1.x) — `copy` จึงไม่ต้องรู้จัก handle
 - `ptr` ชี้ได้เฉพาะ storage ที่ยังมีชีวิต: local ตายเมื่อ function return, element ตายเมื่อ `redim`/`erase`. executor ไม่ต้องตรวจ (เหมือน QB64)
-- ความเชื่อถือ: `ld`/`st`/`ldfs`/`stfs`/`copy` บน `ptr` ใดๆ (รวมผล `padd`) อ่าน/เขียน address นั้นตรงๆ — qb-exec ตรวจเพียง null และ array descriptor (`Mem::bytes`). payload QIR จึงได้รับความเชื่อถือเท่ากับตัวโปรแกรม exe (เหมือน QB64 ที่ `_MEM`/`_OFFSET` เข้าถึง memory ได้ทั้งหมด); อย่ารัน QIR ที่ไม่ไว้ใจ
+- ความเชื่อถือ: `ld`/`st`/`ldfs`/`stfs`/`copy` บน `ptr` ใดๆ (รวมผล `padd`) อ่าน/เขียน address นั้นตรงๆ — qb-exec ตรวจเพียง null และ array descriptor (`Mem::bytes`) ตัวตรวจ QIR ก็ไม่เทียบ `off` กับขนาดของตัวแปร แม้ `ptr` มาจาก `addr` โดยตรง. payload QIR จึงได้รับความเชื่อถือเท่ากับตัวโปรแกรม exe (เหมือน QB64 ที่ `_MEM`/`_OFFSET` เข้าถึง memory ได้ทั้งหมด); อย่ารัน QIR ที่ไม่ไว้ใจ
 - element ของ array ของ UDT ขนาด 0 byte ได้ address ใน block จริง (executor จองอย่างน้อย 1 byte)
 - layout ของ element: เรียงต่อกันด้วยขนาด element, **index แรกเปลี่ยนเร็วสุด** (เหมือน QB64)
 

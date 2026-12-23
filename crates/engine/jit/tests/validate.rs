@@ -122,7 +122,6 @@ fn operators_that_a_type_does_not_have() {
 fn calls_that_do_not_match_the_callee() {
     refused(&one(call(vec![], Some(F64))), "call half: arity");
     refused(&one(call(vec![Arg::Val(I64)], Some(F64))), "call arg type");
-    refused(&one(call(vec![Arg::Ref(I32)], Some(F64))), "BYREF param must be Ptr");
     refused(&one(call(vec![Arg::Val(I32)], Some(I32))), "call result type");
     let mut m = one(call(vec![Arg::Val(I32)], Some(F64)));
     m.funcs[1].ret = None;

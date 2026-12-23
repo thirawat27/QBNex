@@ -14,7 +14,7 @@ id.hr_syntax = "_NEWIMAGE(width&, height&, mode)"
 regid
 
 clearid
-id.n = qbnexprefix$ + "LoadImage": id.Dependency = DEPENDENCY_IMAGE_CODEC
+id.n = qbnexprefix$ + "LoadImage"
 id.subfunc = 1
 id.callname = "func__loadimage"
 id.args = 2

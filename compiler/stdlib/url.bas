@@ -297,7 +297,7 @@ FUNCTION Url_Format$ (urlFormatParts AS Url)
     IF LEN(urlFormatParts.protocol) > 0 THEN r$ = urlFormatParts.protocol
     IF LEN(urlFormatParts.hostname) > 0 OR urlFormatParts.hasAuthority THEN
         r$ = r$ + "//"
-        IF LEN(urlFormatParts.username) > 0 THEN
+        IF LEN(urlFormatParts.username) > 0 OR LEN(urlFormatParts.password) > 0 THEN
             r$ = r$ + urlFormatParts.username
             IF LEN(urlFormatParts.password) > 0 THEN r$ = r$ + ":" + urlFormatParts.password
             r$ = r$ + "@"
@@ -332,7 +332,7 @@ FUNCTION Url_Resolve$ (urlResolveBase AS STRING, urlResolveRelative AS STRING)
     END IF
     IF LEN(b.hostname) > 0 OR b.hasAuthority THEN
         authority$ = "//"
-        IF LEN(b.username) > 0 THEN
+        IF LEN(b.username) > 0 OR LEN(b.password) > 0 THEN
             authority$ = authority$ + b.username
             IF LEN(b.password) > 0 THEN authority$ = authority$ + ":" + b.password
             authority$ = authority$ + "@"

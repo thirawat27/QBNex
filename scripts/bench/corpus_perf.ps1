@@ -79,8 +79,11 @@ foreach ($prog in $Programs) {
     [System.IO.File]::WriteAllText($bas, $src)
     $exe = Join-Path $dir "$($prog.n).exe"
     Push-Location $repo
-    $log = & $Qb $bas -o $exe -q 2>&1
+    # gone first: a compiler that runs beside another one uses target\qb-temp2, and the
+    # QIR of an earlier program would be taken for this one's
     $qir = Join-Path $repo 'target\qb-temp\program.qir'
+    if (Test-Path $qir) { Remove-Item -LiteralPath $qir }
+    $log = & $Qb $bas -o $exe -q 2>&1
     if (-not (Test-Path $exe)) { Pop-Location; throw "$($prog.n): compile failed: $log" }
     Copy-Item $qir (Join-Path $dir "$($prog.n).qir") -Force
     Pop-Location

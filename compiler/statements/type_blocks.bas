@@ -50,17 +50,15 @@
 
     firstelement$ = getelement(a$, 1)
     secondelement$ = getelement(a$, 2)
-    thirdelement$ = getelement(a$, 3)
 
     'non-executable section
 
     IF n = 1 THEN
-        IF firstelement$ = "'" THEN layoutdone = 1: GOTO finishednonexec 'nop
+        IF firstelement$ = "'" THEN GOTO finishednonexec 'nop
     END IF
 
     IF n <= 2 THEN
         IF firstelement$ = "DATA" THEN
-            l$ = SCase$("Data")
             IF n = 2 THEN
 
                 e$ = SPACE$((LEN(secondelement$) - 1) \ 2)
@@ -72,10 +70,8 @@
                     ASC(e$, x) = v1 + v2 * 16
                 NEXT
                 IrData e$
-                l$ = l$ + sp + e$
             END IF 'n=2
 
-            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 
             GOTO finishednonexec
         END IF
@@ -88,8 +84,6 @@
         IF firstelement$ = "END" THEN
             IF n <> 2 OR secondelement$ <> "DECLARE" THEN a$ = "Expected END DECLARE": GOTO errmes
             declaringlibrary = 0
-            l$ = SCase$("End" + sp + "Declare")
-            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
             GOTO finishednonexec
         END IF 'end declare
 
@@ -108,8 +102,6 @@
         IF firstelement$ = "END" THEN
             IF n <> 2 OR secondelement$ <> "TYPE" THEN a$ = "Expected END TYPE": GOTO errmes
             definingtype = 0
-            l$ = SCase$("End" + sp + "Type")
-            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
             GOTO finishednonexec
         END IF
 
@@ -117,7 +109,6 @@
         IF n < 3 THEN a$ = "Expected element-name AS type or AS type element-list": GOTO errmes
         definingtype = 2
         IF firstelement$ = "AS" THEN
-            l$ = SCase$("As")
             t$ = ""
             wordsInTypeName = 0
             DO
@@ -146,23 +137,17 @@
                 ELSE
                     t$ = RTRIM$(udtxcname(typ AND 511))
                 END IF
-                l$ = l$ + sp + t$
             ELSE
-                l$ = l$ + sp + SCase2$(t$)
             END IF
 
             'Now add each variable:
             FOR i = 3 + wordsInTypeName TO n
                 thisElement$ = getelement$(ca$, i)
                 IF thisElement$ = "," THEN
-                    l$ = l$ + thisElement$
                 ELSE
-                    l$ = l$ + sp + thisElement$
                 END IF
             NEXT
-            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         ELSE
-            l$ = getelement(ca$, 1) + sp + SCase$("As")
             t$ = getelements$(a$, 3, n)
             typ = typname2typ(t$)
             IF Error_Happened THEN GOTO errmes
@@ -173,11 +158,8 @@
                 ELSE
                     t$ = RTRIM$(udtxcname(typ AND 511))
                 END IF
-                l$ = l$ + sp + t$
             ELSE
-                l$ = l$ + sp + SCase2$(t$)
             END IF
-            layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         END IF
         GOTO finishednonexec
 
@@ -185,8 +167,6 @@
 
     IF firstelement$ = "TYPE" THEN
         IF n <> 2 THEN a$ = "Expected TYPE type-name": GOTO errmes
-        l$ = SCase$("Type") + sp + getelement(ca$, 2)
-        layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
         definingtype = 1
         definingtypeerror = linenumber
         GOTO finishednonexec

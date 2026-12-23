@@ -1,21 +1,17 @@
 ' CALL and CALL ABSOLUTE (part of qbnex.bas)
 
 'note: ABSOLUTE cannot be used without CALL
-cispecial = 0
 IF n > 1 THEN
     IF firstelement$ = "INTERRUPT" OR firstelement$ = "INTERRUPTX" THEN
         a$ = "CALL" + sp + firstelement$ + sp + "(" + sp + getelements$(a$, 2, n) + sp + ")"
         ca$ = "CALL" + sp + firstelement$ + sp + "(" + sp + getelements$(ca$, 2, n) + sp + ")"
         n = n + 3
         firstelement$ = "CALL"
-        cispecial = 1
         'fall through
     END IF
 END IF
 
-usecall = 0
 IF firstelement$ = "CALL" THEN
-    usecall = 1
     IF n = 1 THEN a$ = "Expected CALL sub-name [(...)]": GOTO errmes
     cn$ = getelement$(ca$, 2): n$ = UCASE$(cn$)
 
@@ -45,8 +41,6 @@ IF firstelement$ = "CALL" THEN
                 IF argn = 1 THEN 'interrupt number
                 e$ = fixoperationorder$(e$)
                 IF Error_Happened THEN GOTO errmes
-                l$ = SCase$("Call") + sp + n$ + sp2 + "(" + sp2 + tlayout$
-                IF cispecial = 1 THEN l$ = n$ + sp + tlayout$
                 e$ = evaluatetotyp(e$, 64&)
                 IF Error_Happened THEN GOTO errmes
                 'print "CI: evaluated interrupt number as ["+e$+"]":sleep 1
@@ -54,7 +48,6 @@ IF firstelement$ = "CALL" THEN
             IF argn = 2 OR argn = 3 THEN 'inregs, outregs
             e$ = fixoperationorder$(e$)
             IF Error_Happened THEN GOTO errmes
-            l$ = l$ + sp2 + "," + sp + tlayout$
             e2$ = e$
             e$ = evaluatetotyp(e$, -2) 'offset+size
             IF Error_Happened THEN GOTO errmes
@@ -66,8 +59,6 @@ IF firstelement$ = "CALL" THEN
     END IF
 NEXT
 IF argn <> 3 THEN a$ = "Expected CALL INTERRUPT (interrupt-no, inregs, outregs)": GOTO errmes
-IF cispecial = 0 THEN l$ = l$ + sp2 + ")"
-layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
 'print "CI: done":sleep 1
 GOTO finishedline
 END IF 'call interrupt
@@ -75,7 +66,6 @@ END IF 'call interrupt
 
 'call to CALL ABSOLUTE beyond reasonable doubt
 IF n$ = "ABSOLUTE" THEN
-    l$ = SCase$("Call" + sp + "Absolute" + sp2 + "(" + sp2)
     argn = 0
     n = numelements(a$)
     B = 0
@@ -90,7 +80,6 @@ IF n$ = "ABSOLUTE" THEN
                 '1. variable or value?
                 e$ = fixoperationorder$(e$)
                 IF Error_Happened THEN GOTO errmes
-                l$ = l$ + tlayout$ + sp2 + "," + sp
                 ignore$ = evaluate(e$, typ)
                 IF Error_Happened THEN GOTO errmes
 
@@ -116,17 +105,12 @@ IF n$ = "ABSOLUTE" THEN
                         e$ = evaluatetotyp(e$, INTEGER64TYPE - ISPOINTER)
                     END IF
                     IF Error_Happened THEN GOTO errmes
-                    'takes a unique number, as the value's temporary once did, so the
-                    'numbers (and QIR labels) that follow stay the same
-                    u = uniquenumber
-
                 END IF
 
             ELSE
                 IF e$ = "" THEN e$ = e2$ ELSE e$ = e$ + sp + e2$
                 e$ = fixoperationorder(e$)
                 IF Error_Happened THEN GOTO errmes
-                l$ = l$ + tlayout$ + sp2 + ")"
                 e$ = evaluatetotyp(e$, UINTEGERTYPE - ISPOINTER)
                 IF Error_Happened THEN GOTO errmes
             END IF
@@ -136,7 +120,6 @@ IF n$ = "ABSOLUTE" THEN
             IF e$ = "" THEN e$ = e2$ ELSE e$ = e$ + sp + e2$
         END IF
     NEXT
-    layoutdone = 1: IF LEN(layout$) THEN layout$ = layout$ + sp + l$ ELSE layout$ = l$
     GOTO finishedline
 END IF
 
@@ -144,7 +127,6 @@ ELSE 'n>2
 
     a$ = n$
     ca$ = cn$
-    usecall = 2
 
 END IF 'n>2
 
@@ -167,6 +149,6 @@ DO WHILE try
         try = 0
     END IF
 LOOP
-IF validsub = 0 THEN a$ = "Expected CALL sub-name [(...)]": GOTO errmes
+IF validsub = 0 THEN a$ = "'" + cn$ + "' is not a SUB of this program": GOTO errmes
 END IF
 

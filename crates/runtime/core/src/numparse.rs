@@ -207,7 +207,8 @@ fn cmp_prefix(digits: &[u8], max: &[u8], scan: usize) -> bool {
     false
 }
 
-/// `n_float`: `None` on overflow.
+/// `n_float`: `None` on overflow. The nearest DOUBLE to all the digits, as VAL gives
+/// it (QB64 used the first 17), for READ and INPUT #.
 pub fn n_float(n: &NumRepr) -> Option<NumValue> {
     if n.digits == 0 {
         return Some(NumValue::Int(0));
@@ -219,13 +220,10 @@ pub fn n_float(n: &NumRepr) -> Option<NumValue> {
     if n.exp > 308 {
         return None;
     }
-    if n.exp == 308 && cmp_prefix(digits, RANGE_FLOAT_MAX, 17) {
-        return None;
-    }
     if n.exp < -324 {
         return Some(NumValue::Int(0));
     }
-    let mut built = Vec::with_capacity(48);
+    let mut built = Vec::with_capacity(digits.len() + 8);
     if n.neg != 0 {
         built.push(b'-');
     }
@@ -234,13 +232,13 @@ pub fn n_float(n: &NumRepr) -> Option<NumValue> {
     if digits.len() == 1 {
         built.push(b'0');
     } else {
-        built.extend_from_slice(&digits[1..digits.len().min(17)]);
+        built.extend_from_slice(&digits[1..]);
     }
     built.push(b'E');
     built.extend_from_slice(n.exp.to_string().as_bytes());
     // Digits are ASCII 0-9 for decimal numbers, so this always parses.
     let s = std::str::from_utf8(&built).unwrap_or("0");
-    Some(NumValue::Float(s.parse::<f64>().unwrap_or(0.0)))
+    Some(NumValue::Float(s.parse::<f64>().unwrap_or(0.0))).filter(|v| v.to_f64().is_finite())
 }
 
 /// Integral part of a decimal repr (up to `n_exp+1` digits, wrapping).
@@ -362,7 +360,12 @@ fn convert(v: NumValue, typ: i32, hex: bool) -> Option<NumValue> {
 /// `func_read_float`: READ into a numeric variable of type `typ`.
 /// On error the offset is restored as legacy did (not for "Out of DATA").
 pub fn read_float(data: &[u8], offset: &mut usize, typ: i32) -> Result<NumValue, i32> {
-    read_with(data, offset, |n| n_float(n).and_then(|v| convert(v, typ, n.hex != 0)))
+    read_with(data, offset, |n| {
+        if n.hex == 0 && n.exp == 308 && cmp_prefix(&n.digit[..n.digits as usize], RANGE_FLOAT_MAX, 17) {
+            return None;
+        }
+        n_float(n).and_then(|v| convert(v, typ, n.hex != 0))
+    })
 }
 
 /// Reads one DATA number item and converts it with `f` (`None`: Overflow). After
@@ -492,6 +495,23 @@ mod tests {
         assert_eq!(read_uint64(b"-0.4", &mut o), Ok(0));
         o = 0;
         assert_eq!(read_int64(b"0.001", &mut o), Ok(0));
+    }
+
+    /// Every digit counts: the value was made of the first 17 only, one unit off the
+    /// value VAL and a literal have for about one long number in thirteen.
+    #[test]
+    fn long_numbers_keep_all_their_digits() {
+        for s in [
+            "4.3646628406711607626768",
+            "123456789012345678",
+            "0.30000000000000004441",
+            "-1.000000000000000111022302462515654043",
+            "9007199254740993.00000000000000000001",
+            "2.4703282292062327208299439434586E-324",
+            "1.7976931348623157079E308",
+        ] {
+            assert_eq!(rf(s, DOUBLE).0, Ok(NumValue::Float(s.parse().unwrap())), "{s}");
+        }
     }
 
     #[test]

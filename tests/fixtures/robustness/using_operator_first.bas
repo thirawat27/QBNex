@@ -1,0 +1,1 @@
+PRINT USING "#"; / 5

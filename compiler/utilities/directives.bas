@@ -1,85 +1,73 @@
-FUNCTION HandleSimpleDirective% (upperLine AS STRING)
-    DIM tempPos AS LONG
-    DIM l$
-    DIM r$
+FUNCTION Directive_Text$ (lineText$)
+    'a metacommand without the comment after it and with single blanks. The ones with a file
+    'name or free text ($INCLUDE, $IMPORT, $EXEICON, $VERSIONINFO, $ERROR) and any other line
+    'only lose the blanks around them.
+    DIM t AS STRING, u AS STRING
 
+    t = lineText$
+    IF RIGHT$(t, 1) = CHR$(13) THEN t = LEFT$(t, LEN(t) - 1)
+    t = LTRIM$(RTRIM$(t))
+    IF LEFT$(DefFn_Trim$(t), 1) = "$" THEN
+        u = UCASE$(LEFT$(DefFn_Trim$(t), 12))
+        IF LEFT$(u, 8) <> "$INCLUDE" AND LEFT$(u, 7) <> "$IMPORT" AND LEFT$(u, 8) <> "$EXEICON" AND u <> "$VERSIONINFO" AND LEFT$(u, 6) <> "$ERROR" THEN t = ClassSyntax_SingleSpaced$(DefFn_StripComment$(t))
+    END IF
+    Directive_Text$ = t
+END FUNCTION
+
+FUNCTION HandleSimpleDirective% (upperLine AS STRING)
     HandleSimpleDirective% = 0
 
     IF LEFT$(upperLine, 5) = "$LET " THEN
-        temp$ = LTRIM$(MID$(upperLine, 5))
-        tempPos = INSTR(temp$, "=")
-        IF tempPos = 0 THEN
-            ModuleError$ = "Invalid Syntax.  $LET <flag> = <value>"
-            HandleSimpleDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        l$ = RTRIM$(LEFT$(temp$, tempPos - 1))
-        r$ = LTRIM$(MID$(temp$, tempPos + 1))
-        layout$ = SCase$("$Let ") + l$ + " = " + r$
-
-        SetUserDefine l$, r$
-        HandleSimpleDirective% = 1
+        HandleSimpleDirective% = HandlePrepassMetaDirective%(upperLine, "")
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$COLOR:0" THEN
-        layout$ = SCase$("$Color:0")
         addmetainclude$ = ResolveColorSupportInclude$(0)
-        layoutdone = 1
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$COLOR:32" THEN
-        layout$ = SCase$("$Color:32")
         addmetainclude$ = ResolveColorSupportInclude$(32)
-        layoutdone = 1
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$NOPREFIX" THEN
-        layout$ = SCase$("$NoPrefix")
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$VIRTUALKEYBOARD:ON" THEN
-        layout$ = SCase$("$VirtualKeyboard:On")
         addWarning linenumber, inclevel, inclinenumber(inclevel), incname$(inclevel), "Deprecated feature", "$VirtualKeyboard"
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$VIRTUALKEYBOARD:OFF" THEN
-        layout$ = SCase$("$VirtualKeyboard:Off")
         addWarning linenumber, inclevel, inclinenumber(inclevel), incname$(inclevel), "Deprecated feature", "$VirtualKeyboard"
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$DEBUG" THEN
-        layout$ = SCase$("$Debug")
         addWarning linenumber, inclevel, inclinenumber(inclevel), incname$(inclevel), "$Debug", "$Debug is not supported in the CLI compiler"
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$CHECKING:OFF" THEN
-        layout$ = SCase$("$Checking:Off") 'accepted; it no longer changes the generated code
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$CHECKING:ON" THEN
-        layout$ = SCase$("$Checking:On")
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$CONSOLE" THEN
-        layout$ = SCase$("$Console")
         Console = 1
         AutoConsoleOnlyEligible = 0
         HandleSimpleDirective% = 1
@@ -87,8 +75,7 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
     END IF
 
     IF upperLine = "$CONSOLE:ONLY" THEN
-        layout$ = SCase$("$Console:Only")
-        DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) = DEPENDENCY(DEPENDENCY_CONSOLE_ONLY) OR 1
+        ConsoleOnly = 1
         Console = 1
         AutoConsoleOnlyEligible = 0
         IF prepass = 0 THEN
@@ -100,14 +87,12 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
     END IF
 
     IF upperLine = "$ASSERTS" THEN
-        layout$ = SCase$("$Asserts")
         Asserts = 1
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$ASSERTS:CONSOLE" THEN
-        layout$ = SCase$("$Asserts:Console")
         Asserts = 1
         Console = 1
         AutoConsoleOnlyEligible = 0
@@ -118,21 +103,18 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
     'the runner stays in its interpreter: for short or string-heavy programs (qb itself)
     'compiling to machine code costs more time and memory than it saves
     IF upperLine = "$JIT:OFF" THEN
-        layout$ = SCase$("$Jit:Off")
         JitOff = 1
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$JIT:ON" THEN
-        layout$ = SCase$("$Jit:On")
         JitOff = 0
         HandleSimpleDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$SCREENHIDE" THEN
-        layout$ = SCase$("$ScreenHide")
         ScreenHide = 1
         AutoConsoleOnlyEligible = 0
         HandleSimpleDirective% = 1
@@ -140,7 +122,6 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
     END IF
 
     IF upperLine = "$SCREENSHOW" THEN
-        layout$ = SCase$("$ScreenShow")
         ScreenHide = 0
         AutoConsoleOnlyEligible = 0
         HandleSimpleDirective% = 1
@@ -148,7 +129,6 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
     END IF
 
     IF upperLine = "$RESIZE:OFF" THEN
-        layout$ = SCase$("$Resize:Off")
         Resize = 0
         Resize_Scale = 0
         AutoConsoleOnlyEligible = 0
@@ -157,7 +137,6 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
     END IF
 
     IF upperLine = "$RESIZE:ON" THEN
-        layout$ = SCase$("$Resize:On")
         Resize = 1
         Resize_Scale = 0
         AutoConsoleOnlyEligible = 0
@@ -166,7 +145,6 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
     END IF
 
     IF upperLine = "$RESIZE:STRETCH" THEN
-        layout$ = SCase$("$Resize:Stretch")
         Resize = 1
         Resize_Scale = 1
         AutoConsoleOnlyEligible = 0
@@ -175,7 +153,6 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
     END IF
 
     IF upperLine = "$RESIZE:SMOOTH" THEN
-        layout$ = SCase$("$Resize:Smooth")
         Resize = 1
         Resize_Scale = 2
         AutoConsoleOnlyEligible = 0
@@ -263,7 +240,11 @@ FUNCTION HandlePrepassConditionalDirective% (upperLine AS STRING)
 
     IF LEFT$(upperLine, 5) = "$ELSE" THEN
         conditionText = LTRIM$(MID$(upperLine, 6))
-        IF LEFT$(conditionText, 3) <> "IF " THEN EXIT FUNCTION
+        IF LEFT$(conditionText, 3) <> "IF " THEN
+            ModuleError$ = "Expected $ELSE alone on its line, or $ELSE IF condition THEN"
+            HandlePrepassConditionalDirective% = 2
+            EXIT FUNCTION
+        END IF
 
         IF DefineElse(ExecCounter) = 0 THEN
             ModuleError$ = "$ELSE IF without $IF"
@@ -308,7 +289,7 @@ FUNCTION HandlePrepassConditionalDirective% (upperLine AS STRING)
     END IF
 END FUNCTION
 
-FUNCTION HandlePrepassMetaDirective% (upperLine AS STRING)
+FUNCTION HandlePrepassMetaDirective% (upperLine AS STRING, rawLine AS STRING)
     DIM equalPos AS LONG
     DIM defineName AS STRING
     DIM defineValue AS STRING
@@ -318,7 +299,7 @@ FUNCTION HandlePrepassMetaDirective% (upperLine AS STRING)
     HandlePrepassMetaDirective% = 0
 
     IF LEFT$(upperLine, 7) = "$ERROR " THEN
-        ModuleError$ = "Compilation check failed: " + LTRIM$(MID$(upperLine, 7))
+        ModuleError$ = "Compilation check failed: " + LTRIM$(MID$(LTRIM$(rawLine), 7)) 'as written
         HandlePrepassMetaDirective% = 2
         EXIT FUNCTION
     END IF
@@ -395,8 +376,6 @@ FUNCTION HandleMainPassConditionalDirective% (upperLine AS STRING)
     DIM conditionResult AS INTEGER
     DIM comparePos AS LONG
     DIM compareOp AS STRING
-    DIM l$
-    DIM r$
 
     HandleMainPassConditionalDirective% = 0
 
@@ -409,7 +388,6 @@ FUNCTION HandleMainPassConditionalDirective% (upperLine AS STRING)
 
         DefineElse(ExecCounter) = 0
         ExecCounter = ExecCounter - 1
-        layout$ = SCase$("$End If")
         HandleMainPassConditionalDirective% = 1
         EXIT FUNCTION
     END IF
@@ -440,6 +418,8 @@ FUNCTION HandleMainPassConditionalDirective% (upperLine AS STRING)
         ExecLevel(ExecCounter) = -1
         DefineElse(ExecCounter) = 1
         ExecRef(ExecCounter) = linenumber
+        ExecRefFile(ExecCounter) = ""
+        IF inclevel > 0 AND topLevelHoistFromMain = 0 THEN ExecRef(ExecCounter) = inclinenumber(inclevel): ExecRefFile(ExecCounter) = incname$(inclevel)
 
         ModuleError$ = "": conditionResult = EvalPreIF(conditionText, ModuleError$)
         IF ModuleError$ <> "" THEN
@@ -455,11 +435,7 @@ FUNCTION HandleMainPassConditionalDirective% (upperLine AS STRING)
         'the $IF is not pushed on the block stack (controltype): it only selects lines, so the
         'blocks of the code it encloses may open inside it and close after it, or the reverse
         IF comparePos = 0 THEN
-            layout$ = SCase$("$If ") + conditionText + SCase$(" Then")
         ELSE
-            l$ = RTRIM$(LEFT$(conditionText, comparePos - 1))
-            r$ = LTRIM$(MID$(conditionText, comparePos + LEN(compareOp)))
-            layout$ = SCase$("$If ") + l$ + " " + compareOp + " " + r$ + SCase$(" Then")
         END IF
 
         HandleMainPassConditionalDirective% = 1
@@ -486,14 +462,17 @@ FUNCTION HandleMainPassConditionalDirective% (upperLine AS STRING)
             ExecLevel(ExecCounter) = ExecLevel(ExecCounter - 1)
         END IF
 
-        layout$ = SCase$("$Else")
         HandleMainPassConditionalDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF LEFT$(upperLine, 5) = "$ELSE" THEN
         conditionText = LTRIM$(MID$(upperLine, 6))
-        IF LEFT$(conditionText, 3) <> "IF " THEN EXIT FUNCTION
+        IF LEFT$(conditionText, 3) <> "IF " THEN
+            ModuleError$ = "Expected $ELSE alone on its line, or $ELSE IF condition THEN"
+            HandleMainPassConditionalDirective% = 2
+            EXIT FUNCTION
+        END IF
 
         IF DefineElse(ExecCounter) = 0 THEN
             ModuleError$ = "$ELSE IF without $IF"
@@ -533,11 +512,7 @@ FUNCTION HandleMainPassConditionalDirective% (upperLine AS STRING)
 
         comparePos = INSTR(conditionText, "=")
         IF comparePos = 0 THEN
-            layout$ = SCase$("$ElseIf ") + conditionText + SCase$(" Then")
         ELSE
-            l$ = RTRIM$(LEFT$(conditionText, comparePos - 1))
-            r$ = LTRIM$(MID$(conditionText, comparePos + 1))
-            layout$ = SCase$("$ElseIf ") + l$ + " = " + r$ + SCase$(" Then")
         END IF
 
         HandleMainPassConditionalDirective% = 1
@@ -607,47 +582,34 @@ FUNCTION HandleVersionInfoDirective% (upperLine AS STRING, rawLine AS STRING)
             EXIT FUNCTION
         END IF
         viFileVersionNum$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:FILEVERSION#=") + versionInfoValue
     CASE "PRODUCTVERSION#"
         IF ValidateVersionInfoValue%(versionInfoKey, versionInfoValue) THEN
             HandleVersionInfoDirective% = 2
             EXIT FUNCTION
         END IF
         viProductVersionNum$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:PRODUCTVERSION#=") + versionInfoValue
     CASE "COMPANYNAME"
         viCompanyName$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:") + "CompanyName=" + versionInfoValue
     CASE "FILEDESCRIPTION"
         viFileDescription$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:") + "FileDescription=" + versionInfoValue
     CASE "FILEVERSION"
         viFileVersion$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:") + "FileVersion=" + versionInfoValue
     CASE "INTERNALNAME"
         viInternalName$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:") + "InternalName=" + versionInfoValue
     CASE "LEGALCOPYRIGHT"
         viLegalCopyright$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:") + "LegalCopyright=" + versionInfoValue
     CASE "LEGALTRADEMARKS"
         viLegalTrademarks$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:") + "LegalTrademarks=" + versionInfoValue
     CASE "ORIGINALFILENAME"
         viOriginalFilename$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:") + "OriginalFilename=" + versionInfoValue
     CASE "PRODUCTNAME"
         viProductName$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:") + "ProductName=" + versionInfoValue
     CASE "PRODUCTVERSION"
         viProductVersion$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:") + "ProductVersion=" + versionInfoValue
     CASE "COMMENTS"
         viComments$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:") + "Comments=" + versionInfoValue
     CASE "WEB"
         viWeb$ = versionInfoValue
-        layout$ = SCase$("$VersionInfo:") + "Web=" + versionInfoValue
     CASE ELSE
         ModuleError$ = "Invalid key. (Use FILEVERSION#, PRODUCTVERSION#, CompanyName, FileDescription, FileVersion, InternalName, LegalCopyright, LegalTrademarks, OriginalFilename, ProductName, ProductVersion, Comments or Web)"
         HandleVersionInfoDirective% = 2
@@ -694,7 +656,6 @@ FUNCTION HandleExeIconDirective% (upperLine AS STRING, rawLine AS STRING)
         EXIT FUNCTION
     END IF
 
-    layout$ = SCase$("$ExeIcon:'") + exeIconFile + "'" + MID$(rawLine, secondDelimiter + 1)
 
     IF INSTR(_OS$, "WIN") THEN
         'a relative name (app.ico, icons\app.ico, .\app.ico) is next to the source file,
@@ -730,6 +691,5 @@ FUNCTION HandleExeIconDirective% (upperLine AS STRING, rawLine AS STRING)
 
     ExeIconPath$ = exeIconFile
     ExeIconSet = linenumber
-    SetDependency DEPENDENCY_ICON
     HandleExeIconDirective% = 3
 END FUNCTION

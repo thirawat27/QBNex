@@ -106,8 +106,13 @@ struct Slot {
     /// exactly and LOCK may not overlap one, as on Windows.
     #[cfg_attr(windows, allow(dead_code))]
     locks: Vec<(u64, u64)>,
+    /// Bytes given back by [`Table::step_back`] of a file that cannot seek (a pipe, a
+    /// device), the next one last: they are read again before new ones. `file.pos` is
+    /// already in front of them.
+    unread: Vec<u8>,
     /// Bytes written to a regular file and not yet given to the system: `PRINT #`
     /// made one system call per item. The OS file offset is at `file.pos - wb.len()`.
+    /// Only a file whose writes may wait ([`Slot::writes_wait`]) has any.
     /// Every operation other than a write gives them to the system first
     /// ([`Table::flush_same`]), and so do CLOSE, OPEN, the end of the program, the
     /// statements that use a file by its name ([`user_path`]), SHELL, and a thread
@@ -121,6 +126,23 @@ struct Slot {
     /// the size is asked once and again only after its own bytes reach the file
     /// (EOF and LOF made a system call each time). -1 = not known.
     lof_cache: i64,
+}
+
+impl Slot {
+    /// Written bytes may stay in [`Slot::wb`]: a regular file that is written as text
+    /// (OUTPUT, APPEND), or one no other file number or program can have open (LOCK READ
+    /// WRITE). A PUT to any other RANDOM or BINARY file goes to the system at once: the
+    /// range may be one that somebody else holds with LOCK, and PUT is where the program
+    /// asks. Waiting, it got no error, the next PUT got the 70, and the record was lost.
+    /// (LOCK WRITE alone lets others open the file for reading, and they can LOCK it too.)
+    fn writes_wait(&self) -> bool {
+        self.ident.is_some() && self.file.scrn == 0 && (self.file.type_ == 4 || (self.file.lock_read != 0 && self.file.lock_write != 0))
+    }
+
+    /// The file has a position to go to: not a pipe, a console or a serial port.
+    fn seekable(&self) -> bool {
+        self.ident.is_some() || cfg!(target_arch = "wasm32")
+    }
 }
 
 /// Size at which [`Slot::wb`] is written out.
@@ -271,6 +293,7 @@ impl Table {
                 ra: ReadAhead::default(),
                 ident: None,
                 locks: Vec::new(),
+                unread: Vec::new(),
                 wb: Vec::new(),
                 wb_err: 0,
                 lof_cache: -1,
@@ -286,6 +309,7 @@ impl Table {
         s.ra = ReadAhead::default();
         s.ident = None;
         s.locks.clear();
+        s.unread.clear();
         s.wb.clear();
         s.wb_err = 0;
         s.lof_cache = -1;
@@ -499,6 +523,7 @@ impl Table {
         if e != 0 {
             return e;
         }
+        let read_ahead = !self.slots[i as usize].ra.data.is_empty();
         {
             // inside the bytes read ahead (INPUT # steps back one byte): no system
             // call, and no LOF either: the position is within what the file held
@@ -513,17 +538,38 @@ impl Table {
             }
             s.ra.data.clear();
         }
-        let e = os::setpos(&mut self.slots[i as usize], position);
-        if e != 0 {
-            return e;
+        let s = &mut self.slots[i as usize];
+        // (with nothing read ahead and nothing pending the OS offset is the position)
+        if read_ahead || position != s.file.pos || !s.seekable() {
+            let e = os::setpos(s, position);
+            if e != 0 {
+                return e;
+            }
         }
-        self.f(i).pos = position;
-        if position <= self.lof(i) {
+        s.unread.clear();
+        s.file.pos = position;
+        // (LOF is a system call: only a flag that is set needs it)
+        if (s.file.eof_passed != 0 || s.file.eof_reached != 0) && position <= self.lof(i) {
             let f = self.f(i);
             f.eof_passed = 0;
             f.eof_reached = 0;
         }
         0
+    }
+
+    /// Gives back the last `bytes` read, which the next read returns again. A file that
+    /// cannot seek keeps them in [`Slot::unread`].
+    pub(crate) fn step_back(&mut self, i: i32, bytes: &[u8]) {
+        let pos = self.getpos(i) - bytes.len() as i64;
+        let s = &mut self.slots[i as usize];
+        if s.seekable() {
+            self.setpos(i, pos);
+            return;
+        }
+        s.unread.extend(bytes.iter().rev());
+        s.file.pos = pos;
+        s.file.eof_passed = 0;
+        s.file.eof_reached = 0;
     }
 
     /// The SEEK statement: [`Table::setpos`] that never serves the next bytes from a
@@ -583,8 +629,8 @@ impl Table {
             }
         }
         let s = &mut self.slots[i as usize];
-        // only a regular file waits: a device, pipe or COM port gets its bytes at once
-        if s.ident.is_none() || s.file.scrn != 0 {
+        // (a device, pipe or COM port gets its bytes at once, too)
+        if !s.writes_wait() {
             s.lof_cache = -1;
             return os::write(s, data);
         }
@@ -640,11 +686,21 @@ impl Table {
             if x != 0 {
                 return x;
             }
+            s.unread.clear();
             s.file.pos = position;
             s.file.eof_reached = 0;
         }
-        let (e, n) = os::read(&mut self.slots[i as usize], data);
-        self.read_bytes = n;
+        let s = &mut self.slots[i as usize];
+        let mut back = 0;
+        while back < data.len()
+            && let Some(b) = s.unread.pop()
+        {
+            data[back] = b;
+            back += 1;
+        }
+        s.file.pos += back as i64;
+        let (e, n) = os::read(s, &mut data[back..]);
+        self.read_bytes = back as i64 + n;
         e
     }
 
@@ -876,10 +932,20 @@ impl Table {
         if !self.valid(i) {
             return -2;
         }
-        // a byte read ahead is a byte the file has: no LOF (EOF of an INPUT file
-        // is asked once per line)
         let epoch = self.epoch;
         let s = &self.slots[i as usize];
+        if s.file.read != 0 && s.file.scrn == 0 && s.file.com_port == 0 && !s.seekable() {
+            // a pipe or device has no size: it is at its end when it gives no more
+            return match self.read_byte(i) {
+                Ok(b) => {
+                    self.step_back(i, &[b]);
+                    0
+                }
+                Err(_) => 1,
+            };
+        }
+        // a byte read ahead is a byte the file has: no LOF (EOF of an INPUT file
+        // is asked once per line)
         if s.ra.epoch == epoch && s.file.pos >= s.ra.start && s.file.pos < s.ra.start + s.ra.data.len() as i64 {
             return 0;
         }
@@ -968,6 +1034,23 @@ impl Table {
     /// Bytes waiting in a COM port's input buffer (LOC of a COM file).
     pub(crate) fn com_in_queue(&mut self, i: i32) -> i64 {
         os::com_in_queue(&self.slots[i as usize])
+    }
+
+    /// An INPUT file that reads from a pipe.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn input_from_pipe(&mut self, pipe: std::io::PipeReader) -> i32 {
+        let i = self.new_entry();
+        let s = &mut self.slots[i as usize];
+        #[cfg(windows)]
+        {
+            s.os = os::Handle(std::os::windows::io::IntoRawHandle::into_raw_handle(pipe) as _);
+        }
+        #[cfg(unix)]
+        {
+            s.os = os::Handle(Some(std::fs::File::from(std::os::fd::OwnedFd::from(pipe))));
+        }
+        (s.file.read, s.file.type_, s.file.open) = (1, 3, 1);
+        i
     }
 
     /// Highest file number seen so far (`gfs_fileno_n`).
@@ -1428,6 +1511,7 @@ pub(crate) mod tests {
         let mut t = table();
         let w = t.open(&name, 2, 0, 2);
         assert!(w >= 0);
+        t.f(w).type_ = 4; // OUTPUT / APPEND: its bytes wait
         assert_eq!(t.write(w, -1, b"abc"), 0);
         assert_eq!(t.write(w, -1, b"def"), 0);
         // pending, yet counted: position and size
@@ -1454,6 +1538,34 @@ pub(crate) mod tests {
         assert_eq!(t.close(w), 0);
         drop(t);
         assert_eq!(std::fs::read(super::os_path(&name)).unwrap(), b"aXYdefghijk");
+    }
+
+    /// A write the system refuses (a range another file number holds with LOCK) writes
+    /// nothing: the position goes back to where the file really is, and the next bytes
+    /// land there. The pending bytes were counted in the position, so on Windows SEEK
+    /// said 13 while the bytes went to 11.
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_pending_write_gives_the_position_back() {
+        let d = tmp("wbpos");
+        let name = p(&d, "w.txt");
+        std::fs::write(super::os_path(&name), b"..........").unwrap();
+        let mut t = table();
+        let w = t.open(&name, 2, 0, 1);
+        let other = t.open(&name, 3, 0, 1);
+        assert!(w >= 0 && other >= 0);
+        t.f(w).type_ = 4; // OUTPUT / APPEND: its bytes wait
+        assert_eq!(t.lock(other, 4, 5, true), 0);
+        assert_eq!(t.setpos(w, 4), 0);
+        assert_eq!(t.write(w, -1, b"XX"), 0);
+        assert_eq!(t.flush(w), -7);
+        assert_eq!(t.getpos(w), 4);
+        assert_eq!(t.lock(other, 4, 5, false), 0);
+        assert_eq!(t.write(w, -1, b"YY"), 0);
+        assert_eq!(t.getpos(w), 6);
+        assert_eq!((t.close(w), t.close(other)), (0, 0));
+        drop(t);
+        assert_eq!(std::fs::read(super::os_path(&name)).unwrap(), b"....YY....");
     }
 
     #[test]
@@ -1791,6 +1903,36 @@ pub(crate) mod tests {
         t.close(c);
     }
 
+    /// OPEN FOR OUTPUT of a file that is locked against other programs is refused with
+    /// the file as it was: it was emptied first and refused after.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_refused_output_open_keeps_the_file() {
+        let d = tmp("sharetrunc");
+        let name = p(&d, "s.dat");
+        std::fs::write(d.join("s.dat"), b"keep me").unwrap();
+        let mut t = table();
+        let a = t.open(&name, 3, 3, 3);
+        assert!(a >= 0);
+        assert_eq!(t.open(&name, 2, 0, 2), -7);
+        t.close(a);
+        assert_eq!(std::fs::read(d.join("s.dat")).unwrap(), b"keep me");
+        let a = t.open(&name, 2, 0, 2);
+        assert!(a >= 0);
+        t.close(a);
+        assert_eq!(std::fs::read(d.join("s.dat")).unwrap(), b"");
+    }
+
+    /// A folder is no file to OPEN, on every system (Linux and macOS opened one for
+    /// reading when it could not be opened for writing, with a LOF of 4096).
+    #[test]
+    fn a_folder_does_not_open() {
+        let d = tmp("opendir");
+        let mut t = table();
+        assert_eq!(t.open(&p(&d, "."), 3, 0, 3), -7);
+        assert_eq!(t.open(&p(&d, "."), 1, 0, 0), -7);
+    }
+
     #[cfg(unix)]
     #[test]
     fn unix_setpos_reports_seek_errors() {
@@ -1803,6 +1945,7 @@ pub(crate) mod tests {
             ra: ReadAhead::default(),
             ident: None,
             locks: Vec::new(),
+            unread: Vec::new(),
             wb: Vec::new(),
             wb_err: 0,
             lof_cache: -1,

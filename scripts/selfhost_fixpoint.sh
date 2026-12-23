@@ -9,6 +9,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "$ROOT/.." && pwd)"
 cd "$REPO_ROOT"
 WORK="target/fixpoint"
+QIR="target/qb-temp/program.qir"
 
 if [ ! -x ./qb ]; then
   echo "[FAIL] qb not found. Run scripts/setup_lnx.sh first."
@@ -22,10 +23,14 @@ trap 'rm -f qb-gen2 qb-gen3' EXIT
 echo "[fixpoint] gen1 -> qb-gen2"
 ./qb compiler/qbnex.bas -q -o qb-gen2 > "$WORK/gen2.log" 2>&1 || { cat "$WORK/gen2.log"; echo "[FAIL] gen1 could not build gen2"; exit 1; }
 echo "[fixpoint] gen2 -> qb-gen3"
+# Gone before each compile whose QIR is read: next to a second running compiler, qb uses
+# target/qb-temp2, and an older file here would be taken for this build's.
+rm -f "$QIR"
 ./qb-gen2 compiler/qbnex.bas -q -o qb-gen3 > "$WORK/gen3.log" 2>&1 || { cat "$WORK/gen3.log"; echo "[FAIL] gen2 could not build gen3"; exit 1; }
-cp target/qb-temp/program.qir "$WORK/gen2.qir"
+cp "$QIR" "$WORK/gen2.qir" || { echo "[FAIL] gen2 wrote no $QIR (is another compiler running?)"; exit 1; }
+rm -f "$QIR"
 ./qb-gen3 compiler/qbnex.bas -q -o "$WORK/qb-gen4" > "$WORK/gen4.log" 2>&1 || { cat "$WORK/gen4.log"; echo "[FAIL] gen3 could not build gen4"; exit 1; }
-cp target/qb-temp/program.qir "$WORK/gen3.qir"
+cp "$QIR" "$WORK/gen3.qir" || { echo "[FAIL] gen3 wrote no $QIR (is another compiler running?)"; exit 1; }
 
 cmp -s "$WORK/gen2.qir" "$WORK/gen3.qir" || { echo "[FAIL] gen2 and gen3 emit different QIR for compiler/qbnex.bas"; exit 1; }
 echo "[ok] gen2 and gen3 emit identical QIR"

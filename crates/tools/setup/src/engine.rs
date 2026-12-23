@@ -827,8 +827,9 @@ fn remove_listed_with(dir: &Path, remove: &mut dyn FnMut(&Path) -> std::io::Resu
     failed
 }
 
-/// Settings and version stamp the compiler keeps in its work folder `target`.
-const WORK_FILES: [&str; 2] = ["qb-config.ini", "qb-version.txt"];
+/// Settings and version stamp the compiler keeps in its work folder `target`, and what
+/// `qb update` keeps there of its last check.
+const WORK_FILES: [&str; 3] = ["qb-config.ini", "qb-version.txt", "update-check.txt"];
 /// Prefix of the compiler's build folders in `target` (`qb-temp`, `qb-temp2`, ...).
 const WORK_DIR_PREFIX: &str = "qb-temp";
 
@@ -1309,6 +1310,7 @@ mod tests {
         std::fs::create_dir_all(work.join("qb-temp2")).unwrap();
         std::fs::write(work.join("qb-temp2/program.qir"), "x").unwrap();
         std::fs::write(work.join("qb-config.ini"), "x").unwrap();
+        std::fs::write(work.join("update-check.txt"), "x").unwrap();
         remove_work_files(&dir);
         assert!(!work.exists(), "a work folder holding only compiler files goes");
 

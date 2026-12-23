@@ -1,7 +1,7 @@
 //! Language server for QBasic / QB64 / QBNex over stdio.
 //!
 //! Features: diagnostics (syntax errors, block mismatches, missing include
-//! files), document symbols (SUB/FUNCTION/TYPE with fields/CONST/labels/
+//! files), document symbols (SUB/FUNCTION/TYPE with fields/CLASS with its members/CONST/labels/
 //! referenced line numbers), go-to-definition and references across a file
 //! and its `$INCLUDE`s, hover for built-in keywords, user symbols and library
 //! procedures, completion (members after `x.`: a variable of TYPE `List`
@@ -87,24 +87,6 @@ enum Key {
     Free(Option<(String, usize)>, String),
 }
 
-/// Where the SUBs and FUNCTIONs of a file are, in order; with `def_fn` also
-/// the `DEF FN` blocks. A `DEF FN` shares the module's variables, but its
-/// parameters are its own, so a name can mean two things in the module.
-fn procedures(d: &Doc, def_fn: bool) -> Vec<Range<usize>> {
-    d.analysis
-        .symbols
-        .iter()
-        .filter(|s| matches!(s.kind, SymbolKind::Sub | SymbolKind::Function) && (def_fn || !s.detail.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("DEF "))))
-        .map(|s| s.range.clone())
-        .collect()
-}
-
-/// The start of the procedure around `offset`.
-fn procedure_at(procs: &[Range<usize>], offset: usize) -> Option<usize> {
-    let before = procs.partition_point(|r| r.start <= offset);
-    procs[..before].last().filter(|r| r.contains(&offset)).map(|r| r.start)
-}
-
 /// Modification time and length of a file on disk.
 type Stamp = (SystemTime, u64);
 
@@ -142,6 +124,7 @@ impl Default for Server {
 // The framing is read here, not by `Connection::stdio`, which reserved whatever
 // `Content-Length` said and aborted the server on a wrong one.
 pub use qb_syntax::framing::{MAX_MESSAGE, read_frame};
+use qb_syntax::framing::write_frame;
 
 /// Largest source file read from disk (an `$INCLUDE` the editor does not have open).
 const MAX_SOURCE: u64 = 16 * 1024 * 1024;
@@ -166,14 +149,6 @@ pub fn parse_body(body: &[u8]) -> Result<Message, serde_json::Value> {
 
 fn error_response(id: serde_json::Value, code: i32, message: &str) -> serde_json::Value {
     serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-}
-
-/// Writes one message given as JSON.
-fn write_raw(w: &mut impl std::io::Write, msg: &serde_json::Value) -> std::io::Result<()> {
-    let body = serde_json::to_vec(msg)?;
-    write!(w, "Content-Length: {}\r\n\r\n", body.len())?;
-    w.write_all(&body)?;
-    w.flush()
 }
 
 /// `exit` came without a `shutdown` before it: the LSP specification has the
@@ -209,7 +184,7 @@ pub fn run_stdio() -> Result<(), BoxError> {
                     Err(reply) => {
                         // (the writer takes the lock for each whole message, so the
                         // two never interleave)
-                        if write_raw(&mut std::io::stdout().lock(), &reply).is_err() {
+                        if write_frame(&mut std::io::stdout().lock(), reply.to_string().as_bytes()).is_err() {
                             break;
                         }
                     }
@@ -613,28 +588,23 @@ impl Server {
         let up = name.to_ascii_uppercase();
         let base = base_name(name);
         for d in files {
-            let here = same_doc(d, at.0);
-            let mut consider = |s: &Symbol| {
+            let here = same_doc(d, at.0).then_some(at.1);
+            for s in d.analysis.named(&base, here) {
                 if line_number != (s.kind == SymbolKind::LineNumber) {
-                    return;
+                    continue;
                 }
-                if s.scope.is_some() && !(here && s.visible_at(at.1)) {
-                    return;
-                }
-                // After a dot only TYPE fields match; elsewhere fields never do.
-                if member != (s.kind == SymbolKind::Field) {
-                    return;
+                // After a dot only the members of a TYPE or CLASS match; elsewhere they never
+                // do, but for a function's own name in it: what it gives back.
+                if member != matches!(s.kind, SymbolKind::Field | SymbolKind::Method) {
+                    if !member && s.is_function_method() && here.is_some_and(|o| s.range.contains(&o)) {
+                        return vec![(d.clone(), s.clone())];
+                    }
+                    continue;
                 }
                 if s.name.to_ascii_uppercase() == up {
                     exact.push((d.clone(), s.clone()));
-                } else if base_name(&s.name) == base && !line_number {
+                } else if !line_number {
                     loose.push((d.clone(), s.clone()));
-                }
-            };
-            for s in &d.analysis.symbols {
-                consider(s);
-                for c in &s.children {
-                    consider(c);
                 }
             }
         }
@@ -651,25 +621,55 @@ impl Server {
     /// first main-module declaration with a type.
     fn var_type(files: &[Rc<Doc>], name: &str, at: (&Doc, usize)) -> Option<String> {
         let base = base_name(name);
-        let typed = |s: &&Symbol| s.kind == SymbolKind::Variable && s.type_name.is_some() && base_name(&s.name) == base;
         let (doc, off) = at;
+        // in a method: the object it is called for
+        if base == "ME"
+            && let Some(class) = doc.analysis.class_at(off)
+        {
+            return Some(class.name.clone());
+        }
+        let typed = |s: &&Symbol| s.kind == SymbolKind::Variable && s.type_name.is_some();
         doc.analysis
-            .symbols
-            .iter()
+            .named(&base, Some(off))
+            .into_iter()
             .filter(typed)
-            .find(|s| s.scope.is_some() && s.visible_at(off))
-            .or_else(|| files.iter().flat_map(|d| d.analysis.symbols.iter()).filter(typed).find(|s| s.scope.is_none()))
+            .find(|s| s.scope.is_some())
+            .or_else(|| files.iter().flat_map(|d| d.analysis.named(&base, None)).find(typed))
             .and_then(|s| s.type_name.clone())
     }
 
-    /// Fields of a TYPE defined in the file set; `None` when it is not defined
-    /// there (a standard library TYPE such as `List`).
-    fn type_fields(files: &[Rc<Doc>], ty: &str) -> Option<Vec<Symbol>> {
-        files
-            .iter()
-            .flat_map(|d| d.analysis.symbols.iter())
-            .find(|s| s.kind == SymbolKind::Type && s.name.eq_ignore_ascii_case(ty))
-            .map(|s| s.children.clone())
+    /// Members of a TYPE or CLASS defined in the file set, those of its base classes
+    /// after its own; none for one that is not defined there (a standard library TYPE
+    /// such as `List`).
+    fn type_members<'a>(files: &'a [Rc<Doc>], ty: &str) -> Vec<(&'a Rc<Doc>, &'a Symbol)> {
+        let mut out = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
+        let mut next = Some(ty);
+        while let Some(ty) = next {
+            let is_it = |s: &&Symbol| matches!(s.kind, SymbolKind::Type | SymbolKind::Class) && s.name.eq_ignore_ascii_case(ty);
+            let Some((d, t)) = files.iter().find_map(|d| d.analysis.named(&base_name(ty), None).into_iter().find(is_it).map(|s| (d, s))) else { break };
+            // (a class that extends itself, by mistake)
+            if seen.contains(&t.name.as_str()) {
+                break;
+            }
+            seen.push(&t.name);
+            out.extend(t.children.iter().map(|c| (d, c)));
+            next = t.type_name.as_deref();
+        }
+        out
+    }
+
+    /// The field or method `name` of a TYPE or CLASS.
+    fn type_member<'a>(files: &'a [Rc<Doc>], ty: &str, name: &str) -> Option<(&'a Rc<Doc>, &'a Symbol)> {
+        let base = base_name(name);
+        Self::type_members(files, ty).into_iter().find(|(_, m)| base_name(&m.name) == base)
+    }
+
+    /// The member a dotted name ends with, when the type of what is before it is known.
+    fn member_at(files: &[Rc<Doc>], chain: &[&str], at: (&Doc, usize)) -> Option<(Rc<Doc>, Symbol)> {
+        let (name, receiver) = chain.split_last()?;
+        let (d, m) = Self::type_member(files, &Self::receiver_type(files, receiver, at)?, name)?;
+        Some((d.clone(), m.clone()))
     }
 
     /// TYPE of a dotted receiver: `p` or `p.items` (through TYPE fields).
@@ -677,14 +677,13 @@ impl Server {
         let (first, rest) = chain.split_first()?;
         let mut ty = Self::var_type(files, first, at)?;
         for seg in rest {
-            let base = base_name(seg);
-            ty = Self::type_fields(files, &ty)?.into_iter().find(|f| base_name(&f.name) == base)?.type_name?;
+            ty = Self::type_member(files, &ty, seg)?.1.type_name.clone()?;
         }
         Some(ty)
     }
 
     /// What `x.Name` calls under method syntax: the procedure `T_Name` for the
-    /// declared TYPE `T` of `x`, when `T` has no field `Name` (the compiler's
+    /// declared TYPE `T` of `x`, when `T` has no member `Name` (the compiler's
     /// rule). `chain` is the dotted name ending with the method.
     fn method_of(&self, files: &[Rc<Doc>], chain: &[&str], at: (&Doc, usize)) -> Option<Method> {
         let (method, recv) = chain.split_last()?;
@@ -692,8 +691,7 @@ impl Server {
             return None;
         }
         let ty = Self::receiver_type(files, recv, at)?;
-        let base = base_name(method);
-        if Self::type_fields(files, &ty).is_some_and(|f| f.iter().any(|f| base_name(&f.name) == base)) {
+        if Self::type_member(files, &ty, method).is_some() {
             return None;
         }
         let full = format!("{ty}_{method}");
@@ -739,11 +737,17 @@ impl Server {
         let Some((name, _, member, is_line, _)) = Self::target(&doc, pos) else { return vec![] };
         let files = self.file_set(uri);
         let at = (doc.as_ref(), doc.offset(pos));
-        if member && let Some(m) = self.method_of(&files, &Self::chain_at(&doc, pos).0, at) {
-            return match m {
-                Method::User(d, s) => d.location(&s.name_range).into_iter().collect(),
-                Method::Library(_) => vec![],
-            };
+        if member {
+            let chain = Self::chain_at(&doc, pos).0;
+            if let Some((d, s)) = Self::member_at(&files, &chain, at) {
+                return d.location(&s.name_range).into_iter().collect();
+            }
+            if let Some(m) = self.method_of(&files, &chain, at) {
+                return match m {
+                    Method::User(d, s) => d.location(&s.name_range).into_iter().collect(),
+                    Method::Library(_) => vec![],
+                };
+            }
         }
         self.definitions_of(&files, &name, member, is_line, at)
             .iter()
@@ -756,9 +760,9 @@ impl Server {
     /// the one around it, `member` that it follows a dot.
     fn meaning(&self, files: &[Rc<Doc>], (doc, procedure): (&Doc, Option<usize>), seg: &str, range: &Range<usize>, member: bool, is_line: bool) -> Vec<Key> {
         let def = |d: &Doc, s: &Symbol| Key::Def(uri_key(&d.uri), s.name_range.start);
-        // a field where it is declared
-        if let Some(f) = doc.analysis.symbols.iter().flat_map(|s| &s.children).find(|f| f.name_range == *range) {
-            return vec![def(doc, f)];
+        // a member where it is declared
+        if let Some(m) = doc.analysis.named(&base_name(seg), None).into_iter().find(|s| matches!(s.kind, SymbolKind::Field | SymbolKind::Method) && s.name_range == *range) {
+            return vec![def(doc, m)];
         }
         let at = (doc, range.start);
         if member {
@@ -768,17 +772,10 @@ impl Server {
                 Some(Method::Library(p)) => return vec![Key::Library(base_name(p.name))],
                 None => {}
             }
-            let receiver = &chain[..chain.len().saturating_sub(1)];
-            if let Some(ty) = Self::receiver_type(files, receiver, at) {
-                let base = base_name(seg);
-                let field = files.iter().find_map(|d| {
-                    let t = d.analysis.symbols.iter().find(|s| s.kind == SymbolKind::Type && s.name.eq_ignore_ascii_case(&ty))?;
-                    t.children.iter().find(|f| base_name(&f.name) == base).map(|f| def(d, f))
-                });
-                if let Some(field) = field {
-                    return vec![field];
-                }
+            if let Some((d, m)) = Self::member_at(files, &chain, at) {
+                return vec![def(&d, &m)];
             }
+            let receiver = &chain[..chain.len().saturating_sub(1)];
             // an unknown receiver: any field of the name, else a dotted variable name
             let fields: Vec<Key> = self.definitions_of(files, seg, true, false, at).iter().map(|(d, s)| def(d, s)).collect();
             return if fields.is_empty() { vec![Key::Free(None, format!(".{}.{}", receiver.join(".").to_ascii_uppercase(), base_name(seg)))] } else { fields };
@@ -789,7 +786,7 @@ impl Server {
             let base = base_name(seg);
             let module: Vec<Key> = files
                 .iter()
-                .flat_map(|d| d.analysis.symbols.iter().filter(|s| s.scope.is_none() && s.kind == SymbolKind::Variable && base_name(&s.name) == base).map(|s| def(d, s)))
+                .flat_map(|d| d.analysis.named(&base, None).into_iter().filter(|s| s.kind == SymbolKind::Variable).map(|s| def(d, s)))
                 .collect();
             return if module.is_empty() { vec![Key::Free(None, base)] } else { module };
         }
@@ -807,7 +804,7 @@ impl Server {
         let Some(doc) = self.load(uri) else { return vec![] };
         let Some((name, name_range, member, is_line, _)) = Self::target(&doc, pos) else { return vec![] };
         let files = self.file_set(uri);
-        let target = self.meaning(&files, (&doc, procedure_at(&procedures(&doc, false), name_range.start)), &name, &name_range, member, is_line);
+        let target = self.meaning(&files, (&doc, doc.analysis.procedure_at(name_range.start, false)), &name, &name_range, member, is_line);
         // The names it goes by: the one asked about; for a procedure also its
         // own (`Box_Add`) and what method syntax calls it (`b.Add`).
         let mut names = vec![name.to_ascii_uppercase()];
@@ -836,8 +833,6 @@ impl Server {
         };
         let mut out = Vec::new();
         for d in &files {
-            let procs = procedures(d, false);
-            let blocks = procedures(d, true);
             let declared: HashSet<usize> = d.analysis.symbols.iter().flat_map(|s| std::iter::once(s).chain(&s.children)).map(|s| s.name_range.start).collect();
             // One answer per name and block, as a name can occur thousands of
             // times; a `DEF FN` is a block of its own there for its parameters.
@@ -853,12 +848,12 @@ impl Server {
                     if !(named(seg) || (member && methods.contains(&base_name(seg)))) {
                         continue;
                     }
-                    let procedure = procedure_at(&procs, seg_range.start);
+                    let procedure = d.analysis.procedure_at(seg_range.start, false);
                     let meaning = || self.meaning(&files, (d, procedure), seg, &seg_range, member, is_line);
                     let keys = if member || declared.contains(&seg_range.start) {
                         meaning()
                     } else {
-                        known.entry((procedure_at(&blocks, seg_range.start), seg.to_ascii_uppercase())).or_insert_with(meaning).clone()
+                        known.entry((d.analysis.procedure_at(seg_range.start, true), seg.to_ascii_uppercase())).or_insert_with(meaning).clone()
                     };
                     if !keys.iter().any(|k| target.contains(k)) || (!include_declaration && declared.contains(&seg_range.start)) {
                         continue;
@@ -880,7 +875,11 @@ impl Server {
         let at = (doc.as_ref(), doc.offset(pos));
         let (chain, call) = Self::chain_at(&doc, pos);
         let method = if member { self.method_of(&files, &chain, at) } else { None };
-        let defs = if method.is_some() { vec![] } else { self.definitions_of(&files, &name, member, is_line, at) };
+        let defs = match if member { Self::member_at(&files, &chain, at) } else { None } {
+            Some(m) => vec![m],
+            None if method.is_some() => vec![],
+            None => self.definitions_of(&files, &name, member, is_line, at),
+        };
         let value = if let Some(m) = method {
             match m {
                 Method::User(d, s) => {
@@ -920,8 +919,8 @@ impl Server {
         })
     }
 
-    /// Members after `x.` when the TYPE of `x` is known: its fields and the
-    /// `T_Name` procedures that method syntax reaches. Elsewhere every symbol,
+    /// Members after `x.` when the TYPE or CLASS of `x` is known: its fields and
+    /// methods, and the `T_Name` procedures that method syntax reaches. Elsewhere every symbol,
     /// keyword and library procedure; nothing when a typed `.` has no known
     /// receiver (a dotted variable name or a number).
     pub fn completion(&self, uri: &str, pos: lt::Position, dot_typed: bool) -> lt::CompletionResponse {
@@ -942,14 +941,16 @@ impl Server {
     fn members(files: &[Rc<Doc>], ty: &str) -> Vec<lt::CompletionItem> {
         let mut items = Vec::new();
         let mut seen = HashSet::new();
-        for f in Self::type_fields(files, ty).unwrap_or_default() {
-            seen.insert(base_name(&f.name));
-            items.push(lt::CompletionItem {
-                label: f.name,
-                kind: Some(lt::CompletionItemKind::FIELD),
-                detail: Some(f.detail),
-                ..Default::default()
-            });
+        for (_, m) in Self::type_members(files, ty) {
+            // (a method its class has again hides the base class's)
+            if seen.insert(base_name(&m.name)) {
+                items.push(lt::CompletionItem {
+                    label: m.name.clone(),
+                    kind: Some(completion_kind(m.kind)),
+                    detail: Some(m.detail.clone()),
+                    ..Default::default()
+                });
+            }
         }
         let prefix = format!("{}_", ty.to_ascii_uppercase());
         // A call needs no type suffix, and the library docs write none.
@@ -1126,7 +1127,9 @@ fn kind_name(k: SymbolKind) -> &'static str {
         SymbolKind::Sub => "SUB",
         SymbolKind::Function => "FUNCTION",
         SymbolKind::Type => "TYPE",
+        SymbolKind::Class => "CLASS",
         SymbolKind::Field => "field",
+        SymbolKind::Method => "METHOD",
         SymbolKind::Const => "CONST",
         SymbolKind::Label => "label",
         SymbolKind::LineNumber => "line number",
@@ -1138,6 +1141,8 @@ fn completion_kind(k: SymbolKind) -> lt::CompletionItemKind {
     match k {
         SymbolKind::Sub | SymbolKind::Function => lt::CompletionItemKind::FUNCTION,
         SymbolKind::Type => lt::CompletionItemKind::STRUCT,
+        SymbolKind::Class => lt::CompletionItemKind::CLASS,
+        SymbolKind::Method => lt::CompletionItemKind::METHOD,
         SymbolKind::Field => lt::CompletionItemKind::FIELD,
         SymbolKind::Const => lt::CompletionItemKind::CONSTANT,
         SymbolKind::Label | SymbolKind::LineNumber => lt::CompletionItemKind::REFERENCE,
@@ -1151,6 +1156,8 @@ fn to_document_symbol(doc: &Doc, s: &Symbol) -> lt::DocumentSymbol {
         SymbolKind::Sub => lt::SymbolKind::METHOD,
         SymbolKind::Function => lt::SymbolKind::FUNCTION,
         SymbolKind::Type => lt::SymbolKind::STRUCT,
+        SymbolKind::Class => lt::SymbolKind::CLASS,
+        SymbolKind::Method => lt::SymbolKind::METHOD,
         SymbolKind::Field => lt::SymbolKind::FIELD,
         SymbolKind::Const => lt::SymbolKind::CONSTANT,
         SymbolKind::Label | SymbolKind::LineNumber => lt::SymbolKind::KEY,
@@ -1411,6 +1418,116 @@ mod tests {
         let src = "b.my_x = 1\nb.x = 2\nPRINT b.my_x\n";
         assert_eq!(refs_in(src, 0, 2), vec![(0, 2), (2, 8)]);
         assert_eq!(refs_in(src, 1, 2), vec![(1, 2)]);
+    }
+
+    const CLASSES: &str = "'$IMPORT:'oop.class'
+CLASS Shape
+  AS LONG x, y
+  METHOD Move (by AS LONG)
+    DIM k AS LONG
+    k = by: ME.x = ME.x + k
+  END METHOD
+END CLASS
+CLASS Circle EXTENDS Shape
+  r AS LONG
+  CONSTRUCTOR (by AS LONG)
+    ME.r = by
+  END CONSTRUCTOR
+  FUNCTION Area& (n AS LONG)
+    Area& = ME.r * n
+  END FUNCTION
+END CLASS
+DIM c AS Circle, s AS Shape
+c.Move 3
+PRINT c.Area&(2); c.r; c.x
+by = 1
+SUB Move
+END SUB
+";
+
+    fn open(src: &str) -> Server {
+        let mut server = Server::new();
+        server.notification(Notification::new("textDocument/didOpen".into(), serde_json::json!({"textDocument": {"uri": "untitled:c", "languageId": "qbasic", "version": 1, "text": src}})));
+        server
+    }
+
+    #[test]
+    fn classes_are_symbols_with_members() {
+        let server = open(CLASSES);
+        assert!(server.docs[&uri_key("untitled:c")].parse.diagnostics.is_empty());
+        let symbols = server.document_symbols("untitled:c");
+        let tree: Vec<(String, Vec<String>)> = symbols.iter().map(|s| (s.name.clone(), s.children.iter().flatten().map(|c| c.name.clone()).collect())).collect();
+        let own = |n: &str, c: &[&str]| (n.to_string(), c.iter().map(|c| c.to_string()).collect::<Vec<_>>());
+        assert_eq!(tree, vec![own("Shape", &["x", "y", "Move"]), own("Circle", &["r", "CONSTRUCTOR", "Area&"]), own("Move", &[])]);
+        assert_eq!(symbols[0].kind, lt::SymbolKind::CLASS);
+        assert_eq!(symbols[0].children.as_ref().unwrap()[2].kind, lt::SymbolKind::METHOD);
+    }
+
+    #[test]
+    fn class_members_are_completed_and_found() {
+        let server = open(CLASSES);
+        let labels = |line, character| -> Vec<String> {
+            match server.completion("untitled:c", lt::Position { line, character }, true) {
+                lt::CompletionResponse::Array(a) => a.into_iter().map(|i| i.label).collect(),
+                lt::CompletionResponse::List(l) => l.items.into_iter().map(|i| i.label).collect(),
+            }
+        };
+        // `c.`: its own members, then the base class's
+        assert_eq!(labels(18, 2), vec!["r", "CONSTRUCTOR", "Area&", "x", "y", "Move"]);
+        // `ME.` in a method: the class it is in
+        assert_eq!(labels(5, 15), vec!["x", "y", "Move"]);
+        assert_eq!(labels(14, 15), vec!["r", "CONSTRUCTOR", "Area&", "x", "y", "Move"]);
+        let def = |line, character| -> Vec<(u32, u32)> {
+            server.definition("untitled:c", lt::Position { line, character }).iter().map(|l| (l.range.start.line, l.range.start.character)).collect()
+        };
+        assert_eq!(def(18, 2), vec![(3, 9)], "c.Move, not SUB Move");
+        assert_eq!(def(19, 9), vec![(13, 11)]);
+        assert_eq!(def(19, 20), vec![(9, 2)]);
+        assert_eq!(def(19, 25), vec![(2, 10)], "a field of the base class");
+        assert_eq!(def(5, 15), vec![(2, 10)]);
+        assert_eq!(def(17, 9), vec![(8, 6)], "the class");
+        let hover = |line, character| match server.hover("untitled:c", lt::Position { line, character }).unwrap().contents {
+            lt::HoverContents::Markup(m) => m.value,
+            _ => unreachable!(),
+        };
+        assert!(hover(18, 3).contains("METHOD Move (by AS LONG)"), "{}", hover(18, 3));
+        assert!(hover(19, 9).contains("FUNCTION Area& (n AS LONG)"), "{}", hover(19, 9));
+    }
+
+    /// Parameters and locals of a method are its own; a member is told from a
+    /// procedure or a member of another class of its name.
+    #[test]
+    fn references_in_classes() {
+        assert_eq!(refs_in(CLASSES, 3, 15), vec![(3, 15), (5, 8)], "by of Move");
+        assert_eq!(refs_in(CLASSES, 11, 11), vec![(10, 15), (11, 11)], "by of the constructor");
+        assert_eq!(refs_in(CLASSES, 20, 0), vec![(20, 0)], "by of the module");
+        assert_eq!(refs_in(CLASSES, 5, 4), vec![(4, 8), (5, 4), (5, 26)], "k");
+        assert_eq!(refs_in(CLASSES, 13, 11), vec![(13, 11), (14, 4), (19, 8)], "a function and its result");
+        assert_eq!(refs_in(CLASSES, 3, 9), vec![(3, 9), (18, 2)]);
+        assert_eq!(refs_in(CLASSES, 18, 2), vec![(3, 9), (18, 2)]);
+        assert_eq!(refs_in(CLASSES, 21, 4), vec![(21, 4)]);
+        assert_eq!(refs_in(CLASSES, 2, 10), vec![(2, 10), (5, 15), (5, 22), (19, 25)]);
+    }
+
+    /// `try` and `enum` are names where they open no block.
+    #[test]
+    fn names_that_are_block_words_elsewhere() {
+        let src = "DIM try AS LONG\ntry = 1\nTRY\nPRINT try\nEND TRY\n";
+        assert_eq!(refs_in(src, 1, 0), vec![(0, 4), (1, 0), (3, 6)]);
+    }
+
+    /// The time to find every use of a name grows with the program, not with its square:
+    /// this took minutes.
+    #[test]
+    fn references_in_a_program_of_many_procedures() {
+        let mut src = "TYPE P\n  x AS LONG\nEND TYPE\nDIM SHARED g AS P\n".to_string();
+        for i in 0..20_000 {
+            src.push_str(&format!("SUB s{i} (b AS P)\n  DIM a AS LONG\n  a = b.x + g.x\nEND SUB\n"));
+        }
+        let start = Instant::now();
+        assert_eq!(refs_in(&src, 6, 2).len(), 2);
+        assert_eq!(refs_in(&src, 1, 2).len(), 40_001);
+        assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
     }
 
     /// Diagnostics of a long line with an error every few bytes.

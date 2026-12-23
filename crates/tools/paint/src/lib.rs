@@ -101,8 +101,10 @@ fn title_in(on: bool, name: &str, version: &str) -> String {
     if on { format!("\x1b[1m{}\x1b[22m {}", paint(true, TITLE, name), paint(true, GOOD, format!("v{version}"))) } else { format!("{name} v{version}") }
 }
 
-/// `tool: message` for an error on standard error, the tool's name in the error color.
+/// `tool: message` for an error on standard error, the tool's name in the error color. The
+/// message may quote a file or a server: of its control characters only line ends stay.
 pub fn error_line(tool: &str, message: impl std::fmt::Display) -> String {
+    let message: String = message.to_string().chars().filter(|&c| c == '\n' || !c.is_control()).collect();
     format!("{} {message}", e(BAD, format!("{tool}:")))
 }
 
@@ -237,6 +239,14 @@ mod tests {
         assert!(wanted(Some("".into()), true), "an empty NO_COLOR does not count");
         assert!(!wanted(Some("1".into()), true));
         assert!(!wanted(None, false), "a pipe or a file gets plain text");
+    }
+
+    /// An error may quote a file, an index or a server's answer: what is in it must not
+    /// drive the terminal.
+    #[test]
+    fn an_error_line_carries_no_control_characters() {
+        let line = error_line("qb", "bad name \"\x1b[2Jx\x07\r\u{9b}31m\"\nsecond line");
+        assert!(line.ends_with(" bad name \"[2Jx31m\"\nsecond line"), "{line:?}");
     }
 
     #[test]

@@ -128,11 +128,18 @@ pub fn run(o: &Options, search: &Search) -> Result<Output, String> {
         None => web_dir.clone(),
     };
     let output = std::path::absolute(&output).map_err(|e| format!("{}: {e}", output.display()))?;
+    if single && o.output.is_none() {
+        check_page(&output)?;
+    }
     let mut outputs = vec![output.clone()];
     if web_dir.join("qbnex.json").is_file() {
         outputs.push(web_dir);
     }
     let (files, mut warnings) = bundle::collect(&o.data, &src_dir, &outputs)?;
+    if !single {
+        let reads = o.data.iter().chain(files.iter().map(|f| &f.source)).chain([&source]);
+        check_reads(&output, reads)?;
+    }
 
     let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
     if let Ok(text) = fs::read(&source) {
@@ -218,6 +225,26 @@ fn copy_data(f: &DataFile, out: &Path, bytes: &mut u64) -> Result<(), String> {
     }
     *bytes += fs::copy(&f.source, &to).map_err(|e| format!("cannot copy {}: {e}", f.source.display()))?;
     Ok(())
+}
+
+/// Refuses to replace `file` when it is there and is not a page this tool made: the name
+/// came from the program, not from `-o`.
+fn check_page(file: &Path) -> Result<(), String> {
+    match fs::read(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(b) if String::from_utf8_lossy(&b).contains(html::PAGE_MARK) => Ok(()),
+        _ => Err(format!("{} is there already and is not an earlier qb web page; name the page with -o (the same name replaces it)", file.display())),
+    }
+}
+
+/// Refuses an output folder whose `files/` holds something this run reads: `prepare_folder`
+/// deletes it.
+fn check_reads<'a>(out: &Path, mut reads: impl Iterator<Item = &'a PathBuf>) -> Result<(), String> {
+    let Ok(files) = fs::canonicalize(out.join("files")) else { return Ok(()) };
+    match reads.find(|p| fs::canonicalize(p).is_ok_and(|c| c.starts_with(&files))) {
+        Some(p) => Err(format!("{} is in {}, which every run empties; keep it in another folder", p.display(), out.join("files").display())),
+        None => Ok(()),
+    }
 }
 
 /// Makes the output folder ready. An earlier output of this tool (it has qbnex.json) is

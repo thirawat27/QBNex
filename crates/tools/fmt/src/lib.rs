@@ -64,7 +64,7 @@ pub fn format_bytes(bytes: &[u8], opts: &Options) -> Vec<u8> {
 /// Meaningful tokens of a text, normalised for comparison: whitespace and
 /// line continuations dropped, newlines as `\n`, keywords upper-case.
 pub fn normalized_tokens(text: &str) -> Vec<(TokenKind, String)> {
-    let tokens = qb_syntax::lex(text);
+    let tokens = qb_syntax::parse(text).tokens;
     let mut out = Vec::new();
     let mut skip_newline = false;
     for t in &tokens {
@@ -331,7 +331,8 @@ fn assign(node: &Node, ctx: Ctx, out: &mut [Ctx]) {
     match node.kind {
         NodeKind::Block(kind) => {
             let lib = ctx.in_library || kind == BlockKind::DeclareLibrary;
-            let mut seen_case = false;
+            // (without its header, which another branch of a `$IF` has: also without that branch's CASE)
+            let mut seen_case = node.header().is_none();
             for c in &node.children {
                 match c {
                     Element::Token(t) => out[*t as usize] = ctx,
@@ -374,6 +375,31 @@ mod tests {
         let want = "SUB s\n    FOR i = 1 TO 3\n        IF i > 1 THEN\n            PRINT i; \"x\", -i\n        ELSE\n            PRINT -1\n        END IF\n    NEXT\nEND SUB\n";
         assert_eq!(fmt(src), want);
         assert_eq!(fmt(want), want);
+    }
+
+    #[test]
+    fn indents_class_members() {
+        let src = "class Counter\nn as long\nmethod Inc (by as long)\nme.n = me.n + by\nend method\nconstructor (n as long)\nme.n = n\nend constructor\nend class\nmethod = 1\nprint method\n";
+        let want = "CLASS Counter\n    n AS LONG\n    METHOD Inc (by AS LONG)\n        me.n = me.n + by\n    END METHOD\n    CONSTRUCTOR (n AS LONG)\n        me.n = n\n    END CONSTRUCTOR\nEND CLASS\nmethod = 1\nPRINT method\n";
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(want), want);
+    }
+
+    #[test]
+    fn names_that_open_a_block_elsewhere() {
+        let src = "Try = 1\nenum = try - 1\ntry\nx = enum\ncatch Catch\nend try\nfinally = 2\nprint 1\n";
+        let want = "Try = 1\nenum = try - 1\nTRY\n    x = enum\nCATCH Catch\nEND TRY\nfinally = 2\nPRINT 1\n";
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(want), want);
+    }
+
+    #[test]
+    fn indents_alternative_branches() {
+        let src = "$IF WIN THEN\nfunction f&(a as long)\n$ELSE\nfunction f&(a as _offset)\n$END IF\nf& = 1\nend function\nselect case x\ncase 1\n$IF WIN THEN\nbeep\nend select\n$ELSE\ncls\ncase 2\nbeep\nend select\n$END IF\nprint 1\n";
+        let want = "$IF WIN THEN\nFUNCTION f& (a AS LONG)\n$ELSE\nFUNCTION f& (a AS _OFFSET)\n$END IF\n    f& = 1\nEND FUNCTION\nSELECT CASE x\n    CASE 1\n        $IF WIN THEN\n        BEEP\nEND SELECT\n        $ELSE\n        CLS\n    CASE 2\n        BEEP\nEND SELECT\n$END IF\nPRINT 1\n";
+        let want = want.replace("f& (", "f&(");
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(&want), want);
     }
 
     #[test]

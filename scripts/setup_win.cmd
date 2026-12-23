@@ -64,6 +64,8 @@ if not defined QBNEX_RUST_TARGET (
     goto fail
 )
 
+rem A program that crashes ends with a negative exit code, which "if errorlevel 1" takes
+rem for success: the builds below compare the code itself.
 rem The runner draws 3D on the GPU (wgpu); without a usable adapter it falls back to software.
 set "RUNNER_FEATURES=--features gpu"
 if "%QBNEX_GPU%"=="0" set "RUNNER_FEATURES="
@@ -71,7 +73,7 @@ if "%QBNEX_GPU%"=="0" set "RUNNER_FEATURES="
 echo Building the QIR runner 'qb-exec' for %QBNEX_RUST_TARGET%
 where rustup >nul 2>nul && rustup target add %QBNEX_RUST_TARGET% >nul 2>nul
 cargo build --release --locked -p qb-exec %RUNNER_FEATURES% --target %QBNEX_RUST_TARGET% --target-dir target
-if errorlevel 1 (
+if not "%ERRORLEVEL%"=="0" (
     echo Error: failed to build qb-exec.
     goto fail
 )
@@ -84,7 +86,7 @@ if "%QBNEX_PACK%"=="0" goto haverunner
 
 echo Packing the runner behind the launcher 'qb-stub'
 cargo build --release --locked -p qb-stub --target %QBNEX_RUST_TARGET% --target-dir target
-if errorlevel 1 (
+if not "%ERRORLEVEL%"=="0" (
     echo Error: failed to build qb-stub.
     goto fail
 )
@@ -94,12 +96,12 @@ rem the runner is packed as a library (qb-exec-dll): the launcher runs it in the
 rem program's own process, so a program starts one process, not two
 set "RUNNER_LIB=target\%QBNEX_RUST_TARGET%\release\qb_exec_dll.dll"
 cargo build --release --locked -p qb-exec-dll %RUNNER_FEATURES% --target %QBNEX_RUST_TARGET% --target-dir target
-if errorlevel 1 (
+if not "%ERRORLEVEL%"=="0" (
     echo Error: failed to build the runner library qb-exec-dll.
     goto fail
 )
 %PACKER% %RUNNER_LIB% --stub %STUB% -o crates\engine\exec\bin\windows\qb-exec.pack
-if errorlevel 1 (
+if not "%ERRORLEVEL%"=="0" (
     echo Error: failed to pack the runner.
     goto fail
 )
@@ -107,12 +109,12 @@ rem already the runner without the GPU feature
 if "%QBNEX_GPU%"=="0" goto haverunner
 echo Building the runner without the GPU feature for console programs
 cargo build --release --locked -p qb-exec-dll --target %QBNEX_RUST_TARGET% --target-dir target
-if errorlevel 1 (
+if not "%ERRORLEVEL%"=="0" (
     echo Error: failed to build the runner without the GPU feature.
     goto fail
 )
 %PACKER% %RUNNER_LIB% --stub %STUB% -o crates\engine\exec\bin\windows\qb-exec-lite.pack
-if errorlevel 1 (
+if not "%ERRORLEVEL%"=="0" (
     echo Error: failed to pack the runner without the GPU feature.
     goto fail
 )
@@ -157,7 +159,7 @@ if exist qb.exe (
     goto fail
 )
 .\qb-stage0.exe compiler\qbnex.bas -o qb.exe %QBNEX_STAGE1_ARGS%
-if errorlevel 1 (
+if not "%ERRORLEVEL%"=="0" (
     echo Error: the final compiler build failed.
     goto fail
 )
@@ -169,7 +171,7 @@ if not exist qb.exe (
 rem The compiler is kept as bytecode: it starts without parsing and lowering its own
 rem QIR each time. Without this step qb.exe works the same, only its start takes longer.
 .\%RUNNER% bytecode qb.exe
-if errorlevel 1 echo Note: qb.exe keeps its QIR text; it starts a little slower.
+if not "%ERRORLEVEL%"=="0" echo Note: qb.exe keeps its QIR text; it starts a little slower.
 
 echo Smoke test
 del /q "%TEMP%\qbnex_qir_smoke.exe" >nul 2>nul
@@ -197,7 +199,7 @@ if errorlevel 1 (
 )
 echo Building the package manager 'qbit'
 cargo build --release --locked -p qb-qbit --target-dir target
-if errorlevel 1 (
+if not "%ERRORLEVEL%"=="0" (
     echo Error: failed to build qbit.
     goto fail
 )
@@ -209,7 +211,7 @@ if errorlevel 1 (
 if "%QBNEX_SKIP_PACKAGES%"=="1" goto packagesdone
 if "%QBNEX_CI%"=="1" goto packagesdone
 .\qbit.exe install mlkit dataframe --quiet
-if errorlevel 1 echo Note: the packages mlkit and dataframe were not installed; run  qbit install mlkit dataframe  later.
+if not "%ERRORLEVEL%"=="0" echo Note: the packages mlkit and dataframe were not installed; run  qbit install mlkit dataframe  later.
 :packagesdone
 
 if not "%QBNEX_KEEP_STAGE0%"=="1" del /q qb-stage0.exe >nul 2>nul

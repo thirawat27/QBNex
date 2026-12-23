@@ -65,7 +65,7 @@
   </section>
 </main>
 <script type="module">
-import { keyEvent, compileWasm, RING, EVENT_BUTTON, EVENT_MOVE, EVENT_WHEEL } from './qbnex.js';
+import { keyEvent, compileWasm, RING, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE, EVENT_WHEEL } from './qbnex.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('screen');
@@ -103,18 +103,36 @@ function key(e, pressed) {
   // leave the browser's own shortcuts alone (reload, devtools, tab switching)
   if (!busy || ((e.ctrlKey || e.metaKey) && /^(r|R|t|T|w|W|Tab)$/.test(e.key))) return;
   e.preventDefault();
-  send(keyEvent(e, pressed));
+  const ev = keyEvent(e, pressed);
+  if (ev && pressed) down.set(e.code, [EVENT_KEY, 0, 0, ...ev.slice(3)]);
+  else down.delete(e.code);
+  send(ev);
 }
+// what is down when the page loses the focus is let go: its release goes elsewhere
+const down = new Map(); // key code or mouse button -> its release
+canvas.addEventListener('blur', () => { for (const ev of down.values()) send(ev); down.clear(); });
 canvas.addEventListener('keydown', (e) => key(e, true));
 canvas.addEventListener('keyup', (e) => key(e, false));
+// (a drag goes on outside the canvas: the place stays on the screen)
 function at(e) {
   const r = canvas.getBoundingClientRect();
-  return [Math.floor((e.clientX - r.left) * canvas.width / r.width), Math.floor((e.clientY - r.top) * canvas.height / r.height)];
+  const on = (v, n) => Math.min(Math.max(Math.floor(v), 0), n - 1);
+  return [on((e.clientX - r.left) * canvas.width / r.width, canvas.width), on((e.clientY - r.top) * canvas.height / r.height, canvas.height)];
 }
 const BUTTON = { 0: 0, 2: 1, 1: 2 }; // DOM left/middle/right -> QBasic 1/3/2
 canvas.addEventListener('mousemove', (e) => send([EVENT_MOVE, ...at(e), 0, 0, 0]));
-canvas.addEventListener('mousedown', (e) => { canvas.focus(); if (e.button in BUTTON) send([EVENT_BUTTON, BUTTON[e.button], 1, ...at(e), 0]); });
-canvas.addEventListener('mouseup', (e) => { if (e.button in BUTTON) send([EVENT_BUTTON, BUTTON[e.button], 0, ...at(e), 0]); });
+canvas.addEventListener('pointerdown', (e) => canvas.setPointerCapture(e.pointerId));
+canvas.addEventListener('mousedown', (e) => {
+  canvas.focus();
+  if (!(e.button in BUTTON)) return;
+  down.set(e.button, [EVENT_BUTTON, BUTTON[e.button], 0, ...at(e), 0]);
+  send([EVENT_BUTTON, BUTTON[e.button], 1, ...at(e), 0]);
+});
+canvas.addEventListener('mouseup', (e) => {
+  if (!(e.button in BUTTON)) return;
+  down.delete(e.button);
+  send([EVENT_BUTTON, BUTTON[e.button], 0, ...at(e), 0]);
+});
 canvas.addEventListener('wheel', (e) => { if (busy) { e.preventDefault(); send([EVENT_WHEEL, e.deltaY < 0 ? 1 : -1, ...at(e), 0, 0]); } }, { passive: false });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 

@@ -37,6 +37,8 @@ explained, with its tests, in
 - Main-module code before the first SUB stays in the main module; `ON ERROR GOTO` handlers in the main module work.
 - `_MEMFREE` of a `_MEMNEW` block no longer frees twice (heap corruption in QB64).
 - Reads past buffers in QB64 (GET of strings, FILES, SHELL, stretched `_PUTIMAGE`, 2-bit GET, HEX$) now give defined results.
+- `VIEW` after `WINDOW` gives the same picture as `WINDOW` after `VIEW` (QB64 drew it lower and filled the wrong area).
+- `PAINT` with a tile on a 32-bit page is error 5: a tile holds colour attributes, which such a page does not have (QB64 damaged the picture).
 - `SHELL` keeps window events paused for the whole waited call.
 - The millisecond clock is 64-bit everywhere (QB64 on Windows wrapped after 24.8 days).
 - `_CLIPBOARD$` and `_CLIPBOARDIMAGE` work on Linux and macOS too (UTF-8 clipboard: non-UTF-8 bytes become U+FFFD there).
@@ -99,6 +101,13 @@ the default printer on Windows and through `lp` on Linux and macOS.
   case-insensitively on Linux/macOS when the
   exact path does not exist (folder by folder; an exact match wins). `$IF` does
   not interact with block structure (QB64 popped the open block at `$END IF`).
+- `$IF VERSION` compares number by number, so 2.10 is after 2.9 (QB64 compared the
+  text). A `'` comment may follow `$IF`, `$ELSE`, `$END IF`, `$LET` and the
+  metacommands without a file name.
+- `DEF FN` works in both QBasic forms (QB64 has none). It takes its arguments by
+  value: a parameter changed in the definition leaves the caller's variable alone.
+- `EXIT CASE` leaves a `SELECT CASE`; in `SELECT EVERYCASE` it goes on with the next
+  `CASE`.
 - INPUT with redirected stdin: an answer that does not fit prints "Redo from
   start" and reads the next line. When no input is left, the answer is taken as
   given (missing values 0 / "") instead of waiting for ever.

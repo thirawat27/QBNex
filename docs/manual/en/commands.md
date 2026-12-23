@@ -160,7 +160,7 @@ background and does not wait for it. No line and no check happen with `-q`, when
 | `QB_JIT=off` / `eager` / `<n>` | QIR runner: no JIT, compile at once, or after n loop iterations. |
 | `QB_GPU=off` / `verbose` | Never use the GPU (the window and 3D fall back to software, `_GPU3D` returns 0) / log the choice. |
 | `QBNEX_HEADLESS` | Run graphics programs without a window (tests). |
-| `QB_JIT_THREADS=<n>` | Number of threads the JIT compiles with (default: all CPU threads). |
+| `QB_JIT_THREADS=<n>` | Number of threads the JIT compiles with (default: up to 8, fewer on a CPU with fewer threads and for a small program). |
 | `QB_JIT_STATS=1` | Print JIT statistics, including compile times, on stderr. |
 | `QB_EXEC_TIMING=1` | Print how long each start-up step took (reading the program, parsing, checking and lowering the QIR, running) on stderr. |
 | `QB_PROFILE=<file>` | Write the hottest functions and source lines (a line of an `$INCLUDE` file with the file's name), with call counts and inclusive time, to the file when the program ends (a sample every millisecond; use it with `QB_JIT=off`). |

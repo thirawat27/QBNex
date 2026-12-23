@@ -43,6 +43,7 @@ fn run() -> i32 {
     let mut out = qb_exec::Stdout(BufWriter::new(stdout.lock()));
     let result = qb_exec::run_linked(&src, fns, fingerprint, &mut out);
     let _ = out.flush();
+    qb_exec::finish_open();
     match result {
         Ok(code) => code,
         Err(e) => {

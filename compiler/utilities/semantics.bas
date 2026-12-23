@@ -176,2170 +176,1272 @@ IF incmem THEN typ = typ + ISINCONVENTIONALMEMORY
 
 END FUNCTION
 
-FUNCTION evaluate$ (a2$, typ AS LONG)
-    'A block holds at least one element; the fixed 1000 stopped long
-    'expressions (about 500 terms) with an internal subscript error. The
-    'blocks never outnumber the elements, so a small margin is enough (a
-    'margin of 1000 made every call allocate and free three large arrays)
-    evalblockmax = numelements(a2$) + 16
-    DIM block(evalblockmax) AS STRING
-    DIM evaledblock(evalblockmax) AS INTEGER
-    DIM blocktype(evalblockmax) AS LONG
-    'typ IS A RETURN VALUE
-    '''DIM cli(15) AS INTEGER
-    a$ = a2$
-    typ = -1
+'The symbol of the type that DEFLNG, _DEFINE... give to the name n$, which has none
+FUNCTION defaultsymbol$ (n$)
+    IF LEFT$(n$, 1) = "_" THEN v = 27 ELSE v = ASC(UCASE$(n$)) - 64
+    defaultsymbol$ = defineextaz(v)
+END FUNCTION
 
-    IF a2$ = "" THEN Give_Error "Syntax error": EXIT FUNCTION
+'The name n$ with the symbol of its default type, if it has none
+FUNCTION withdefaultsymbol$ (n$)
+    withdefaultsymbol$ = n$
+    l$ = n$
+    IF LEN(removesymbol$(l$)) THEN EXIT FUNCTION
+    IF isoperator(l$) THEN EXIT FUNCTION
+    IF isvalidvariable(l$) THEN withdefaultsymbol$ = l$ + defaultsymbol$(l$)
+END FUNCTION
 
+'The position of the ) of a$ (which has n elements) that closes the bracket which is open before element i.
+'commas: how many there are between the two outside other brackets
+FUNCTION matchingbracket (a$, i, n, commas)
+    commas = 0: depth = 0
+    FOR p = i TO n
+        SELECT CASE getelement$(a$, p)
+            CASE "(": depth = depth + 1
+            CASE ")": depth = depth - 1: IF depth = -1 THEN EXIT FOR
+            CASE ",": IF depth = 0 THEN commas = commas + 1
+        END SELECT
+    NEXT
+    matchingbracket = p
+END FUNCTION
 
-    '''cl$ = classify(a$)
+'The reference to a variable of a TYPE (id; o$: the offset of an array element) with the elements that
+'follow element i of a$, which has n. i becomes the position of the last of them
+FUNCTION evaluateudt$ (a$, i, n, o$, typ AS LONG)
+    depth = 0
+    FOR last = i + 1 TO n
+        l$ = getelement$(a$, last)
+        IF l$ = "(" THEN depth = depth + 1
+        IF depth = 0 THEN
+            IF l$ = ")" OR isoperator(l$) THEN EXIT FOR
+        END IF
+        IF l$ = ")" THEN depth = depth - 1
+    NEXT
+    last = last - 1
+    IF last > i THEN e$ = getelements$(a$, i + 1, last)
+    evaluateudt$ = udtreference(o$, e$, typ)
+    IF Error_Happened THEN EXIT FUNCTION
+    i = last
+END FUNCTION
 
-    blockn = 0
+'The reference to the element of the array id whose indexes start at element i + 2 of a$, which has n.
+'i becomes the position of the last element of the reference
+FUNCTION evaluatearray$ (a$, i, n, typ AS LONG)
+    arrayid = currentid
+    last = matchingbracket(a$, i + 2, n, commas)
+    r$ = arrayreference(getelements$(a$, i + 2, last - 1), typ)
+    IF Error_Happened THEN EXIT FUNCTION
+    i = last
+    IF typ AND ISUDT THEN
+        getid arrayid
+        IF Error_Happened THEN EXIT FUNCTION
+        'the offset in bytes
+        u = typ AND 511
+        s = udtxsize(u)
+        IF udtxbytealign(u) THEN s = (s + 7) \ 8
+        r$ = evaluateudt$(a$, i, n, "(" + MID$(r$, INSTR(r$, sp3) + 1) + ")*" + str2$(s), typ)
+    END IF
+    evaluatearray$ = r$
+END FUNCTION
+
+'The value (r$, of type typ) of the array, variable or function that the name in element i of a$ (which
+'has n) stands for; i becomes the position of the last element that belongs to it.
+'0 when nothing has this name; l$ then is the name with its type symbol
+FUNCTION evaluatename (a$, i, n, l$, r$, typ AS LONG)
+    written$ = getelement$(a$, i)
+    IF i < n THEN bracket = (getelement$(a$, i + 1) = "(")
+    FOR try_method = 1 TO 4
+        l$ = written$
+        IF try_method = 2 OR try_method = 4 THEN l$ = withdefaultsymbol$(written$): Error_Happened = 0
+        try = findid(l$)
+        IF Error_Happened THEN EXIT FUNCTION
+        DO WHILE try
+            evaluatename = 1
+            IF try_method >= 3 OR subfuncn = id.insubfuncn THEN
+                constequation = 0
+                IF bracket THEN
+                    IF id.arraytype THEN r$ = evaluatearray$(a$, i, n, typ): EXIT FUNCTION
+                ELSEIF id.t AND ISUDT THEN
+                    r$ = evaluateudt$(a$, i, n, "", typ)
+                    EXIT FUNCTION
+                ELSEIF id.t THEN
+                    makeidrefer r$, typ
+                    EXIT FUNCTION
+                END IF
+            END IF
+            IF id.subfunc = 1 THEN
+                constequation = 0
+                IF bracket = 0 THEN r$ = evaluatefunc("", 0, typ): EXIT FUNCTION
+                last = matchingbracket(a$, i + 2, n, commas)
+                IF last = i + 2 THEN Give_Error "Expected (...)": EXIT FUNCTION
+                r$ = evaluatefunc(getelements$(a$, i + 2, last - 1), commas + 1, typ)
+                i = last
+                EXIT FUNCTION
+            END IF
+            evaluatename = 0
+            IF try = 2 THEN findanotherid = 1: try = findid(l$) ELSE try = 0
+            IF Error_Happened THEN EXIT FUNCTION
+        LOOP
+    NEXT
+END FUNCTION
+
+'Dimensions the array l$ (written$: as written), which nothing did before its use at element i of a$.
+'0 when a$ has no array there
+FUNCTION dimusedarray (a$, i, n, l$, written$)
+    IF i = n THEN EXIT FUNCTION
+    IF getelement$(a$, i + 1) <> "(" THEN EXIT FUNCTION
+    IF isoperator(l$) THEN EXIT FUNCTION
+    IF isvalidvariable(l$) = 0 THEN EXIT FUNCTION
+    dtyp$ = removesymbol(l$)
+    IF Error_Happened THEN EXIT FUNCTION
+    IF optionexplicit OR optionexplicitarray THEN Give_Error "Array '" + l$ + "' (" + symbol2fulltypename$(dtyp$) + ") not defined": EXIT FUNCTION
+
+    ignore = matchingbracket(a$, i + 2, n, commas)
+    indexes$ = "10": FOR x = 1 TO commas: indexes$ = indexes$ + sp + "," + sp + "10": NEXT
+    olddimstatic = dimstatic
+    method = 1
+    IF subfuncn THEN
+        'static array declared by STATIC name()?
+        xi = 1
+        FOR x = 1 TO staticarraylistn
+            varname2$ = getelement$(staticarraylist, xi)
+            typ2$ = getelement$(staticarraylist, xi + 1)
+            dimmethod2 = VAL(getelement$(staticarraylist, xi + 2))
+            xi = xi + 3
+            IF UCASE$(l$) = UCASE$(varname2$) THEN
+                name$ = written$: s$ = removesymbol(name$)
+                IF symbol2fulltypename$(dtyp$) = typ2$ OR (dimmethod2 = 0 AND s$ = "") THEN
+                    IF Error_Happened THEN EXIT FUNCTION
+                    l$ = varname2$
+                    dtyp$ = typ2$
+                    method = dimmethod2
+                    dimstatic = 3
+                END IF
+                IF Error_Happened THEN EXIT FUNCTION
+            END IF
+        NEXT
+    END IF
+    ignore = dim2(l$, dtyp$, method, indexes$)
+    IF Error_Happened THEN EXIT FUNCTION
+    dimstatic = olddimstatic
+    dimusedarray = 1
+END FUNCTION
+
+'Splits the expression a$ into blocks: operators, numbers, text and names nothing has yet as they are
+'(evaledblock 0), and the values of brackets (1), variables and functions (2). Returns their number
+FUNCTION splitexpression (a$, block() AS STRING, evaledblock() AS INTEGER, blocktype() AS LONG)
     n = numelements(a$)
     b = 0 'bracketting level
     FOR i = 1 TO n
-
-        reevaluate:
-
-
-        l$ = getelement(a$, i)
-
-
-
-
-        IF i <> n THEN nextl$ = getelement(a$, i + 1) ELSE nextl$ = ""
-
-        '''getclass cl$, i, cli()
-
+        l$ = getelement$(a$, i)
+        found = 0
         IF b = 0 THEN 'don't evaluate anything within brackets
-
-
-        l2$ = l$ 'pure version of l$
-        'an operator, bracket, comma, number or string is no name: the four lookups below
-        'find nothing (a name starts with a letter or _), so only their "not found" stays
-        IF LEN(l$) THEN c = ASC(l$) ELSE c = 65
-        IF (c < 65 OR c > 90) AND (c < 97 OR c > 122) AND c <> 95 THEN
-            findidsecondarg = "": findanotherid = 0: findidinternal = 0: currentid = -1
-            GOTO evalnoname
-        END IF
-        FOR try_method = 1 TO 4
-            l$ = l2$
-            IF try_method = 2 OR try_method = 4 THEN
-                IF Error_Happened THEN EXIT FUNCTION
-                dtyp$ = removesymbol(l$): IF Error_Happened THEN dtyp$ = "": Error_Happened = 0
-                IF LEN(dtyp$) = 0 THEN
-                    IF isoperator(l$) = 0 THEN
-                        IF isvalidvariable(l$) THEN
-                            IF LEFT$(l$, 1) = "_" THEN v = 27 ELSE v = ASC(UCASE$(l$)) - 64
-                            l$ = l$ + defineextaz(v)
-                        END IF
-                    END IF
-                ELSE
-                    l$ = l2$
-                END IF
-            END IF
-            try = findid(l$)
-            IF Error_Happened THEN EXIT FUNCTION
-            DO WHILE try
-
-
-                'is l$ an array?
-                IF nextl$ = "(" THEN
-                    IF id.arraytype THEN
-                        IF (subfuncn = id.insubfuncn AND try_method <= 2) OR try_method >= 3 THEN
-                            arrayid = currentid
-                            constequation = 0
-                            i2 = i + 2
-                            b2 = 0
-                            evalnextele3:
-                            l2$ = getelement(a$, i2)
-                            IF l2$ = "(" THEN b2 = b2 + 1
-                            IF l2$ = ")" THEN
-                                b2 = b2 - 1
-                                IF b2 = -1 THEN
-                                    c$ = arrayreference(getelements$(a$, i + 2, i2 - 1), typ2)
-                                    IF Error_Happened THEN EXIT FUNCTION
-                                    i = i2
-
-                                    'UDT
-                                    IF typ2 AND ISUDT THEN
-                                        'print "arrayref returned:"+c$
-                                        getid arrayid
-                                        IF Error_Happened THEN EXIT FUNCTION
-                                        o$ = RIGHT$(c$, LEN(c$) - INSTR(c$, sp3))
-                                        'change o$ to a byte offset if necessary
-                                        u = typ2 AND 511
-                                        s = udtxsize(u)
-                                        IF udtxbytealign(u) THEN
-                                            IF s MOD 8 THEN s = s + (8 - (s MOD 8)) 'round up to nearest byte
-                                            s = s \ 8
-                                        END IF
-                                        o$ = "(" + o$ + ")*" + str2$(s)
-                                        'print "calling evaludt with o$:"+o$
-                                        GOTO evaludt
-                                    END IF
-
-                                    GOTO evalednextele3
-                                END IF
-                            END IF
-                            i2 = i2 + 1
-                            GOTO evalnextele3
-                            evalednextele3:
-                            blockn = blockn + 1
-                            block(blockn) = c$
-                            evaledblock(blockn) = 2
-                            blocktype(blockn) = typ2
-                            GOTO evaled
-                        END IF
-                    END IF
-
-                ELSE
-                    'not followed by "("
-
-                    'is l$ a simple variable?
-                    IF id.t <> 0 AND (id.t AND ISUDT) = 0 THEN
-                        IF (subfuncn = id.insubfuncn AND try_method <= 2) OR try_method >= 3 THEN
-                            constequation = 0
-                            blockn = blockn + 1
-                            makeidrefer block(blockn), blocktype(blockn)
-                            evaledblock(blockn) = 2
-                            GOTO evaled
-                        END IF
-                    END IF
-
-                    'is l$ a UDT?
-                    IF id.t AND ISUDT THEN
-                        IF (subfuncn = id.insubfuncn AND try_method <= 2) OR try_method >= 3 THEN
-                            constequation = 0
-                            o$ = ""
-                            evaludt:
-                            b2 = 0
-                            i3 = i + 1
-                            FOR i2 = i3 TO n
-                                e2$ = getelement(a$, i2)
-                                IF e2$ = "(" THEN b2 = b2 + 1
-                                IF b2 = 0 THEN
-                                    IF e2$ = ")" OR isoperator(e2$) THEN
-                                        i4 = i2 - 1
-                                        GOTO gotudt
-                                    END IF
-                                END IF
-                                IF e2$ = ")" THEN b2 = b2 - 1
-                            NEXT
-                            i4 = n
-                            gotudt:
-                            IF i4 < i3 THEN e$ = "" ELSE e$ = getelements$(a$, i3, i4)
-                            'PRINT "UDTREFERENCE:";l$; e$
-                            e$ = udtreference(o$, e$, typ2)
-                            IF Error_Happened THEN EXIT FUNCTION
-                            i = i4
-                            blockn = blockn + 1
-                            block(blockn) = e$
-                            evaledblock(blockn) = 2
-                            blocktype(blockn) = typ2
-                            'is the following next necessary?
-                            'IF (typ2 AND ISSTRING) THEN stringprocessinghappened = 1
-                            GOTO evaled
-                        END IF
-                    END IF
-
-                END IF '"(" or no "("
-
-                'is l$ a function?
-                IF id.subfunc = 1 THEN
-                    constequation = 0
-                    IF getelement(a$, i + 1) = "(" THEN
-                        i2 = i + 2
-                        b2 = 0
-                        args = 1
-                        evalnextele:
-                        l2$ = getelement(a$, i2)
-                        IF l2$ = "(" THEN b2 = b2 + 1
-                        IF l2$ = ")" THEN
-                            b2 = b2 - 1
-                            IF b2 = -1 THEN
-                                IF i2 = i + 2 THEN Give_Error "Expected (...)": EXIT FUNCTION
-                                c$ = evaluatefunc(getelements$(a$, i + 2, i2 - 1), args, typ2)
-                                IF Error_Happened THEN EXIT FUNCTION
-                                i = i2
-                                GOTO evalednextele
-                            END IF
-                        END IF
-                        IF l2$ = "," AND b2 = 0 THEN args = args + 1
-                        i2 = i2 + 1
-                        GOTO evalnextele
-                    ELSE
-                        'no brackets
-                        c$ = evaluatefunc("", 0, typ2)
-                        IF Error_Happened THEN EXIT FUNCTION
-                    END IF
-                    evalednextele:
-                    blockn = blockn + 1
-                    block(blockn) = c$
-                    evaledblock(blockn) = 2
-                    blocktype(blockn) = typ2
-                    GOTO evaled
-                END IF
-
-                IF try = 2 THEN findanotherid = 1: try = findid(l$) ELSE try = 0
-                IF Error_Happened THEN EXIT FUNCTION
-            LOOP
-        NEXT 'try method (1-4)
-        evalnoname:
-
-        'assume l$ an undefined array?
-
-        IF i <> n THEN
-            IF getelement$(a$, i + 1) = "(" THEN
-                IF isoperator(l$) = 0 THEN
-                    IF isvalidvariable(l$) THEN
-                        dtyp$ = removesymbol(l$)
-                        IF Error_Happened THEN EXIT FUNCTION
-                        'count the number of elements
-                        nume = 1
-                        b2 = 0
-                        FOR i2 = i + 2 TO n
-                            e$ = getelement(a$, i2)
-                            IF e$ = "(" THEN b2 = b2 + 1
-                            IF b2 = 0 AND e$ = "," THEN nume = nume + 1
-                            IF e$ = ")" THEN b2 = b2 - 1
-                            IF b2 = -1 THEN EXIT FOR
-                        NEXT
-                        fakee$ = "10": FOR i2 = 2 TO nume: fakee$ = fakee$ + sp + "," + sp + "10": NEXT
-                        IF optionexplicit OR optionexplicitarray THEN Give_Error "Array '" + l$ + "' (" + symbol2fulltypename$(dtyp$) + ") not defined": EXIT FUNCTION
-                        IF Error_Happened THEN EXIT FUNCTION
-                        olddimstatic = dimstatic
-                        method = 1
-                        IF subfuncn THEN
-                            autoarray = 1 'move dimensioning of auto array to data???.txt from inline
-                            'static array declared by STATIC name()?
-                            'check if varname is on the static list
-                            xi = 1
-                            FOR x = 1 TO staticarraylistn
-                                varname2$ = getelement$(staticarraylist, xi): xi = xi + 1
-                                typ2$ = getelement$(staticarraylist, xi): xi = xi + 1
-                                dimmethod2 = VAL(getelement$(staticarraylist, xi)): xi = xi + 1
-                                'check if they are similar
-                                IF UCASE$(l$) = UCASE$(varname2$) THEN
-                                    l3$ = l2$: s$ = removesymbol(l3$)
-                                    IF symbol2fulltypename$(dtyp$) = typ2$ OR (dimmethod2 = 0 AND s$ = "") THEN
-                                        IF Error_Happened THEN EXIT FUNCTION
-                                        'adopt properties
-                                        l$ = varname2$
-                                        dtyp$ = typ2$
-                                        method = dimmethod2
-                                        dimstatic = 3
-                                    END IF 'typ
-                                    IF Error_Happened THEN EXIT FUNCTION
-                                END IF 'varname
-                            NEXT
-                        END IF 'subfuncn
-                        ignore = dim2(l$, dtyp$, method, fakee$)
-                        IF Error_Happened THEN EXIT FUNCTION
-                        dimstatic = olddimstatic
-                        GOTO reevaluate
-                    END IF
-                END IF
-            END IF
-        END IF
-
-        l$ = l2$ 'restore l$
-
-    END IF 'b=0
-
-    IF l$ = "(" THEN
-        IF b = 0 THEN i1 = i + 1
-        b = b + 1
-    END IF
-
-    IF b = 0 THEN
-        blockn = blockn + 1
-        block(blockn) = l$
-        evaledblock(blockn) = 0
-    END IF
-
-    IF l$ = ")" THEN
-        b = b - 1
-        IF b = 0 THEN
-            c$ = evaluate(getelements$(a$, i1, i - 1), typ2)
-            IF Error_Happened THEN EXIT FUNCTION
-            blockn = blockn + 1
-            IF (typ2 AND ISPOINTER) THEN
-                block(blockn) = c$
+            'an operator, bracket, comma, number or string is no name: findid would find
+            'nothing (a name starts with a letter or _), so only its "not found" stays
+            IF LEN(l$) THEN c = ASC(l$) ELSE c = 65
+            IF (c < 65 OR c > 90) AND (c < 97 OR c > 122) AND c <> 95 THEN
+                findidsecondarg = "": findanotherid = 0: findidinternal = 0: currentid = -1
             ELSE
-                block(blockn) = "@"
-            END IF
-            evaledblock(blockn) = 1
-            blocktype(blockn) = typ2
-        END IF
-    END IF
-    evaled:
-NEXT
-
-r$ = "" 'return value
-
-
-
-'identify any referencable values
-FOR i = 1 TO blockn
-    IF isoperator(block(i)) = 0 THEN
-        IF evaledblock(i) = 0 THEN
-
-            'a number?
-            c = ASC(LEFT$(block(i), 1))
-            IF c = 45 OR (c >= 48 AND c <= 57) THEN
-                num$ = block(i)
-                'a float?
-                f = 0
-                x = INSTR(num$, "E")
-                IF x THEN
-                    f = 1: blocktype(i) = SINGLETYPE - ISPOINTER
-                ELSE
-                    x = INSTR(num$, "D")
-                    IF x THEN
-                        f = 2: blocktype(i) = DOUBLETYPE - ISPOINTER
-                    ELSE
-                        x = INSTR(num$, "F")
-                        IF x THEN
-                            f = 3: blocktype(i) = FLOATTYPE - ISPOINTER
-                        END IF
-                    END IF
-                END IF
-                IF f = 0 THEN
-                    'integer
-                    blocktype(i) = typname2typ(removesymbol$(num$))
+                DO
+                    found = evaluatename(a$, i, n, name$, e$, typ2&)
                     IF Error_Happened THEN EXIT FUNCTION
-                    IF blocktype(i) AND ISPOINTER THEN blocktype(i) = blocktype(i) - ISPOINTER
-                END IF
-                block(i) = "@"
-                evaledblock(i) = 1
-                GOTO evaledblock
+                    IF found THEN EXIT DO
+                    dimensioned = dimusedarray(a$, i, n, name$, l$)
+                    IF Error_Happened THEN EXIT FUNCTION
+                LOOP WHILE dimensioned
             END IF
+        END IF
+        IF found THEN
+            blockn = blockn + 1
+            block(blockn) = e$
+            evaledblock(blockn) = 2
+            blocktype(blockn) = typ2&
+        END IF
 
-
-            'a typed string in ""
-            IF LEFT$(block(i), 1) = CHR$(34) THEN
-                IF RIGHT$(block(i), 1) <> CHR$(34) THEN
-                    block(i) = "@"
-                ELSE
-                    block(i) = "@"
-                END IF
-                blocktype(i) = ISSTRING
-                evaledblock(i) = 1
-                GOTO evaledblock
-            END IF
-
-            'create variable
-            IF isvalidvariable(block(i)) THEN
-                x$ = block(i)
-
-                typ$ = removesymbol$(x$)
+        IF l$ = "(" THEN
+            IF b = 0 THEN i1 = i + 1
+            b = b + 1
+        END IF
+        IF b = 0 AND found = 0 THEN
+            blockn = blockn + 1
+            block(blockn) = l$
+            evaledblock(blockn) = 0
+        END IF
+        IF l$ = ")" THEN
+            b = b - 1
+            IF b = 0 THEN
+                e$ = evaluate(getelements$(a$, i1, i - 1), typ2&)
                 IF Error_Happened THEN EXIT FUNCTION
-
-                'add symbol extension if none given
-                IF LEN(typ$) = 0 THEN
-                    IF LEFT$(x$, 1) = "_" THEN v = 27 ELSE v = ASC(UCASE$(x$)) - 64
-                    typ$ = defineextaz(v)
-                END IF
-
-                'check that it hasn't just been created within this loop (a=b+b)
-                try = findid(x$ + typ$)
-                IF Error_Happened THEN EXIT FUNCTION
-                DO WHILE try
-                    IF id.t <> 0 AND (id.t AND ISUDT) = 0 THEN 'is x$ a simple variable?
-                    GOTO simplevarfound
-                END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(x$ + typ$) ELSE try = 0
-                IF Error_Happened THEN EXIT FUNCTION
-            LOOP
-
-            IF optionexplicit THEN Give_Error "Variable '" + x$ + "' (" + symbol2fulltypename$(typ$) + ") not defined": EXIT FUNCTION
-            retval = dim2(x$, typ$, 1, "")
-            manageVariableList "", vWatchNewVariable$, 0, 3
-            IF Error_Happened THEN EXIT FUNCTION
-
-            simplevarfound:
-            constequation = 0
-            makeidrefer block(i), blocktype(i)
-            IF blockn = 1 THEN
-                IF (blocktype(i) AND ISREFERENCE) THEN GOTO returnpointer
-            END IF
-            'reference value
-            block(i) = refer(block(i), blocktype(i), 0): IF Error_Happened THEN EXIT FUNCTION
-            evaledblock(i) = 1
-            GOTO evaledblock
-        END IF
-        Give_Error "Invalid expression": EXIT FUNCTION
-
-    ELSE
-        IF (blocktype(i) AND ISREFERENCE) THEN
-            IF blockn = 1 THEN GOTO returnpointer
-
-            'if blocktype(i) and ISUDT then PRINT "UDT passed to refer by evaluate"
-
-            block(i) = refer(block(i), blocktype(i), 0)
-            IF Error_Happened THEN EXIT FUNCTION
-
-        END IF
-
-    END IF
-END IF
-evaledblock:
-NEXT
-
-
-'return a POINTER if possible
-IF blockn = 1 THEN
-    IF evaledblock(1) THEN
-        IF (blocktype(1) AND ISREFERENCE) THEN
-            returnpointer:
-            typ = blocktype(1)
-            evaluate$ = block(1)
-            EXIT FUNCTION
-        END IF
-    END IF
-END IF
-'it cannot be returned as a pointer
-
-
-
-
-IF typ = -1 THEN
-    typ = blocktype(1) 'init typ with first blocktype
-
-
-    IF isoperator(block(1)) THEN 'but what if it starts with a UNARY operator?
-    typ = blocktype(2) 'init typ with second blocktype
-END IF
-END IF
-
-nonop = 0
-FOR i = 1 TO blockn
-
-    IF evaledblock(i) = 0 THEN
-        isop = isoperator(block(i))
-        IF isop THEN
-            nonop = 0
-
-            constequation = 0
-
-            'operator found
-            o$ = block(i)
-            u = operatorusage(o$, typ, i$, lhstyp, rhstyp, result)
-
-            IF u <> 5 THEN 'not unary
-            nonop = 1
-            IF i = 1 OR evaledblock(i - 1) = 0 THEN
-                IF i = 1 AND blockn = 1 AND o$ = "-" THEN Give_Error "Expected variable/value after '" + UCASE$(o$) + "'": EXIT FUNCTION 'guess - is neg in this case
-                Give_Error "Expected variable/value before '" + UCASE$(o$) + "'": EXIT FUNCTION
+                blockn = blockn + 1
+                IF typ2& AND ISPOINTER THEN block(blockn) = e$ ELSE block(blockn) = "@"
+                evaledblock(blockn) = 1
+                blocktype(blockn) = typ2&
             END IF
         END IF
-        IF i = blockn OR evaledblock(i + 1) = 0 THEN Give_Error "Expected variable/value after '" + UCASE$(o$) + "'": EXIT FUNCTION
-
-        'lhstyp & rhstyp bit-field values
-        '1=integeral
-        '2=floating point
-        '4=string
-        '8=bool *only used for result
-
-        oldtyp = typ
-        newtyp = blocktype(i + 1)
-
-        'IF block(i - 1) = "6" THEN
-        'PRINT o$
-        'PRINT oldtyp AND ISFLOAT
-        'PRINT blocktype(i - 1) AND ISFLOAT
-        'END
-        'END IF
-
-
-        'numeric->string is illegal!
-        IF (typ AND ISSTRING) = 0 AND (newtyp AND ISSTRING) <> 0 THEN
-            Give_Error "Cannot convert number to string": EXIT FUNCTION
-        END IF
-
-        'Offset protection: Override conversion rules for operator as necessary
-        offsetmode = 0
-        IF (oldtyp AND ISOFFSET) <> 0 OR (newtyp AND ISOFFSET) <> 0 THEN
-            offsetmode = 2
-            IF newtyp AND ISOFFSET THEN
-                IF (newtyp AND ISUNSIGNED) = 0 THEN offsetmode = 1
-            END IF
-            IF oldtyp AND ISOFFSET THEN
-                IF (oldtyp AND ISUNSIGNED) = 0 THEN offsetmode = 1
-            END IF
-
-            'depending on the operater we may do things differently
-            'the default method is convert both sides to integer first
-            'but these operators are different: * / ^
-            IF o$ = "*" OR o$ = "/" OR o$ = "^" THEN
-                IF o$ = "*" OR o$ = "^" THEN
-                    'for mult, if either side is a float, integers are converted to floats first
-                    IF (newtyp AND ISFLOAT) <> 0 OR (oldtyp AND ISFLOAT) <> 0 THEN
-                        IF (oldtyp AND ISFLOAT) = 0 THEN lhstyp = 2
-                        IF (newtyp AND ISFLOAT) = 0 THEN rhstyp = 2
-                    END IF
-                END IF
-                IF o$ = "/" OR o$ = "^" THEN
-                    'for division or exponentials, integers are converted to floats (no integer division)
-                    IF (oldtyp AND ISFLOAT) = 0 THEN lhstyp = 2
-                    IF (newtyp AND ISFLOAT) = 0 THEN rhstyp = 2
-                END IF
-            ELSE
-                IF lhstyp AND 2 THEN lhstyp = 1 'force lhs and rhs to be integer values
-                IF rhstyp AND 2 THEN rhstyp = 1
-            END IF
-
-            IF result = 2 THEN result = 1 'force integer result
-            'note: result=1 just sets typ&=64 if typ is a float
-
-        END IF
-
-        'STEP 1: convert oldtyp and/or newtyp if required for the operator
-        'convert lhs
-        IF (oldtyp AND ISSTRING) THEN
-            IF (lhstyp AND 4) = 0 THEN Give_Error "Cannot convert string to number": EXIT FUNCTION
-        ELSE
-            'oldtyp is numeric
-            IF lhstyp = 4 THEN Give_Error "Cannot convert number to string": EXIT FUNCTION
-            IF (oldtyp AND ISFLOAT) THEN
-                IF (lhstyp AND 2) = 0 THEN
-                    'convert float to int
-                    oldtyp = 64&
-                END IF
-            ELSE
-                'oldtyp is an int
-                IF (lhstyp AND 1) = 0 THEN
-                    'convert int to float
-                    oldtyp = 256& + ISFLOAT
-                END IF
-            END IF
-        END IF
-        'convert rhs
-        IF (newtyp AND ISSTRING) THEN
-            IF (rhstyp AND 4) = 0 THEN Give_Error "Cannot convert string to number": EXIT FUNCTION
-        ELSE
-            'newtyp is numeric
-            IF rhstyp = 4 THEN Give_Error "Cannot convert number to string": EXIT FUNCTION
-            IF (newtyp AND ISFLOAT) THEN
-                IF (rhstyp AND 2) = 0 THEN
-                    'convert float to int
-                    newtyp = 64&
-                END IF
-            ELSE
-                'newtyp is an int
-                IF (rhstyp AND 1) = 0 THEN
-                    'convert int to float
-                    newtyp = 256& + ISFLOAT
-                END IF
-            END IF
-        END IF
-
-        'Reduce floating point values to common base for comparison?
-        IF isop = 7 THEN 'comparitive operator
-        'Corrects problems encountered such as:
-        '    S = 2.1
-        '    IF S = 2.1 THEN PRINT "OK" ELSE PRINT "ERROR S PRINTS AS"; S; "BUT IS SEEN BY QBNex AS..."
-        '    IF S < 2.1 THEN PRINT "LESS THAN 2.1"
-        'concerns:
-        '1. Return value from TIMER will be reduced to a SINGLE in direct comparisons
-        'solution: assess, and only apply to SINGLE variables/arrays
-        '2. Comparison of a double higher/lower than single range may fail
-        'solution: out of range values convert to +/-1.#INF, making comparison still possible
-        IF (oldtyp AND ISFLOAT) <> 0 AND (newtyp AND ISFLOAT) <> 0 THEN 'both floating point
-        s1 = oldtyp AND 511: s2 = newtyp AND 511
-        IF s2 < s1 THEN s1 = s2
-        IF s1 = 32 THEN
-            oldtyp = 32& + ISFLOAT
-            newtyp = 32& + ISFLOAT
-        END IF
-        IF s1 = 64 THEN
-            oldtyp = 64& + ISFLOAT
-            newtyp = 64& + ISFLOAT
-        END IF
-    END IF 'both floating point
-END IF 'comparitive operator
-
-typ = newtyp
-
-'STEP 2: markup typ
-'        if either side is a float, markup typ to largest float
-'        if either side is integer, markup typ
-'Note: A markup is a GUESS of what the return type will be,
-'      'result' can override this markup
-IF (oldtyp AND ISSTRING) = 0 AND (newtyp AND ISSTRING) = 0 THEN
-    IF (oldtyp AND ISFLOAT) <> 0 OR (newtyp AND ISFLOAT) <> 0 THEN
-        'float
-        b = 0: IF (oldtyp AND ISFLOAT) THEN b = oldtyp AND 511
-        IF (newtyp AND ISFLOAT) THEN
-            b2 = newtyp AND 511: IF b2 > b THEN b = b2
-        END IF
-        typ = ISFLOAT + b
-    ELSE
-        'integer
-        '***THIS IS THE IDEAL MARKUP FOR A 64-BIT SYSTEM***
-        b = oldtyp AND 511: b2 = newtyp AND 511: IF b2 > b THEN b = b2
-        typ = 64&
-        IF b = 64 THEN
-            IF (oldtyp AND ISUNSIGNED) <> 0 AND (newtyp AND ISUNSIGNED) <> 0 THEN typ = 64& + ISUNSIGNED
-        END IF
-    END IF
-END IF
-
-IF result = 1 THEN
-    IF (typ AND ISFLOAT) <> 0 OR (typ AND ISSTRING) <> 0 THEN typ = 64 'otherwise keep markuped integer type
-END IF
-IF result = 2 THEN
-    IF (typ AND ISFLOAT) = 0 THEN typ = ISFLOAT + 256
-END IF
-IF result = 4 THEN
-    typ = ISSTRING
-END IF
-IF result = 8 THEN 'bool
-typ = 32
-END IF
-
-'Offset protection: Force result to be an offset type with correct signage
-IF offsetmode THEN
-    IF result <> 8 THEN 'boolean comparison results are allowed
-    typ = OFFSETTYPE - ISPOINTER: IF offsetmode = 2 THEN typ = typ + ISUNSIGNED
-END IF
-END IF
-
-'override typ=ISFLOAT+256 to typ=ISFLOAT+64 for ^ operator's result
-IF u = 2 THEN
-    IF i$ = "pow2" THEN
-
-        IF offsetmode THEN Give_Error "Operator '^' cannot be used with an _OFFSET": EXIT FUNCTION
-
-        'QB-like conversion of math functions returning floating point values
-        'reassess oldtype & newtype
-        b = oldtyp AND 511
-        IF oldtyp AND ISFLOAT THEN
-            'no change to b
-        ELSE
-            IF b > 16 THEN b = 64 'larger than INTEGER? return DOUBLE
-            IF b > 32 THEN b = 256 'larger than LONG? return FLOAT
-            IF b <= 16 THEN b = 32
-        END IF
-        b2 = newtyp AND 511
-        IF newtyp AND ISFLOAT THEN
-            IF b2 > b THEN b = b2
-        ELSE
-            b3 = 32
-            IF b2 > 16 THEN b3 = 64 'larger than INTEGER? return DOUBLE
-            IF b2 > 32 THEN b3 = 256 'larger than LONG? return FLOAT
-            IF b3 > b THEN b = b3
-        END IF
-        typ = ISFLOAT + b
-
-    END IF 'pow2
-END IF 'u=2
-
-'STEP 3: apply the operator; the result is a new value
-
-IF u = 5 THEN 'unary
-    block(i + 1) = "@"
-    block(i) = "": i = i + 1: GOTO operatorapplied
-END IF
-
-IF u >= 1 AND u <= 4 THEN 'binary
-    block(i + 1) = "@"
-    block(i - 1) = "": block(i) = "": i = i + 1: GOTO operatorapplied
-END IF
-
-Give_Error "ERROR: Operator could not be applied correctly!": EXIT FUNCTION '<--should never happen!
-operatorapplied:
-
-offsetmode = 0
-
-ELSE
-    nonop = nonop + 1
-END IF
-ELSE
-    nonop = nonop + 1
-END IF
-IF nonop > 1 THEN Give_Error "Expected operator in equation": EXIT FUNCTION
-NEXT
-
-'join blocks
-FOR i = 1 TO blockn
-    r$ = r$ + block(i)
-NEXT
-
-
-
-evaluate$ = r$
-
-
+    NEXT
+    splitexpression = blockn
 END FUNCTION
 
-FUNCTION evaluatefunc$ (a2$, args AS LONG, typ AS LONG)
-    a$ = a2$
-
-
-    DIM id2 AS idstruct
-
-    id2 = id
-    n$ = RTRIM$(id2.n)
-    typ = id2.ret
-    targetid = currentid
-
-    IF AutoConsoleOnlyEligible THEN
-        IF RequiresGuiCore%(n$) THEN AutoConsoleOnlyEligible = 0
+'The type of the number num$
+FUNCTION numbertype& (num$)
+    IF INSTR(num$, "E") THEN
+        numbertype& = SINGLETYPE - ISPOINTER
+    ELSEIF INSTR(num$, "D") THEN
+        numbertype& = DOUBLETYPE - ISPOINTER
+    ELSEIF INSTR(num$, "F") THEN
+        numbertype& = FLOATTYPE - ISPOINTER
+    ELSE
+        n$ = num$
+        t = typname2typ(removesymbol$(n$))
+        IF t AND ISPOINTER THEN t = t - ISPOINTER
+        numbertype& = t
     END IF
+END FUNCTION
 
-    IF RTRIM$(id2.callname) = "func_stub" THEN Give_Error "Command not implemented": EXIT FUNCTION
-    SetDependency id2.Dependency
+'The reference (r$, of type typ) to the variable l$, which is made here unless this expression already
+'did (a=b+b)
+SUB usevariable (l$, r$, typ AS LONG)
+    n$ = l$
+    typ$ = removesymbol$(n$)
+    IF Error_Happened THEN EXIT SUB
+    IF LEN(typ$) = 0 THEN typ$ = defaultsymbol$(n$)
 
-    omitarg_first = 0: omitarg_last = 0
+    try = findid(n$ + typ$)
+    IF Error_Happened THEN EXIT SUB
+    DO WHILE try
+        IF id.t <> 0 AND (id.t AND ISUDT) = 0 THEN EXIT DO
+        IF try = 2 THEN findanotherid = 1: try = findid(n$ + typ$) ELSE try = 0
+        IF Error_Happened THEN EXIT SUB
+    LOOP
+    IF try = 0 THEN
+        IF optionexplicit THEN Give_Error "Variable '" + n$ + "' (" + symbol2fulltypename$(typ$) + ") not defined": EXIT SUB
+        ignore = dim2(n$, typ$, 1, "")
+        MarkVariableUsed createdVariable$
+        IF Error_Happened THEN EXIT SUB
+    END IF
+    constequation = 0
+    makeidrefer r$, typ
+END SUB
 
-    f$ = RTRIM$(id2.specialformat)
-    IF LEN(f$) THEN 'special format given
+'The value (r$, of type typ) of a number, text or variable not in use yet
+SUB evaluateliteral (l$, r$, typ AS LONG)
+    c = ASC(LEFT$(l$, 1))
+    IF c = 45 OR (c >= 48 AND c <= 57) THEN
+        typ = numbertype&(l$)
+        r$ = "@"
+    ELSEIF c = 34 THEN
+        typ = ISSTRING
+        r$ = "@"
+    ELSEIF isvalidvariable(l$) THEN
+        usevariable l$, r$, typ
+    ELSE
+        Give_Error "Invalid expression"
+    END IF
+END SUB
 
-    'count omittable args
-    sqb = 0
-    a = 0
-    FOR fi = 1 TO LEN(f$)
-        fa = ASC(f$, fi)
-        IF fa = ASC_QUESTIONMARK THEN
-            a = a + 1
-            IF sqb <> 0 AND omitarg_first = 0 THEN omitarg_first = a
+'The value of the expression a2$: "@", or what refer$ takes for a reference. typ becomes its type
+FUNCTION evaluate$ (a2$, typ AS LONG)
+    typ = -1
+    IF a2$ = "" THEN Give_Error "Syntax error": EXIT FUNCTION
+
+    'the blocks never outnumber the elements
+    blockmax = numelements(a2$) + 1
+    DIM block(blockmax) AS STRING
+    DIM evaledblock(blockmax) AS INTEGER
+    DIM blocktype(blockmax) AS LONG
+    blockn = splitexpression(a2$, block(), evaledblock(), blocktype())
+    IF Error_Happened THEN EXIT FUNCTION
+
+    FOR i = 1 TO blockn
+        IF isoperator(block(i)) = 0 THEN
+            IF evaledblock(i) = 0 THEN
+                evaluateliteral block(i), e$, t&
+                IF Error_Happened THEN EXIT FUNCTION
+                block(i) = e$
+                blocktype(i) = t&
+                evaledblock(i) = 1
+            END IF
+            IF blocktype(i) AND ISREFERENCE THEN
+                IF blockn = 1 THEN
+                    typ = blocktype(1)
+                    evaluate$ = block(1)
+                    EXIT FUNCTION
+                END IF
+                t& = blocktype(i)
+                block(i) = refer(block(i), t&, 0)
+                blocktype(i) = t&
+                IF Error_Happened THEN EXIT FUNCTION
+            END IF
         END IF
-        IF fa = ASC_LEFTSQUAREBRACKET THEN sqb = 1
-        IF fa = ASC_RIGHTSQUAREBRACKET THEN sqb = 0: omitarg_last = a
     NEXT
-    omitargs = omitarg_last - omitarg_first + 1
 
-    IF args <> id2.args - omitargs AND args <> id2.args THEN
-        IF LEN(id2.hr_syntax) > 0 THEN
-            Give_Error "Incorrect number of arguments - Reference: " + id2.hr_syntax
+    IF isoperator(block(1)) THEN typ = blocktype(2) ELSE typ = blocktype(1)
+    nonop = 0 'values one after the other
+    FOR i = 1 TO blockn
+        isop = 0
+        IF evaledblock(i) = 0 THEN isop = isoperator(block(i))
+        IF isop THEN
+            constequation = 0
+            o$ = block(i)
+            IF operatorusage(o$, typ, lhs&, rhs&, result&) = 2 THEN 'unary: its operand is one more value
+                nonop = nonop + 1
+            ELSE
+                nonop = 1
+                IF i > 1 THEN before = evaledblock(i - 1) ELSE before = 0
+                IF before = 0 THEN
+                    IF blockn = 1 AND o$ = "-" THEN where$ = "after" ELSE where$ = "before"
+                    Give_Error "Expected variable/value " + where$ + " '" + UCASE$(o$) + "'": EXIT FUNCTION
+                END IF
+                block(i - 1) = ""
+            END IF
+            IF i < blockn THEN after = evaledblock(i + 1) ELSE after = 0
+            IF after = 0 THEN Give_Error "Expected variable/value after '" + UCASE$(o$) + "'": EXIT FUNCTION
+            t& = blocktype(i + 1)
+            typ = operationtype&(o$, (typ), t&)
+            IF Error_Happened THEN EXIT FUNCTION
+            'the result is a new value, in the place of the right one
+            block(i) = ""
+            i = i + 1
+            block(i) = "@"
         ELSE
-            Give_Error "Incorrect number of arguments passed to function"
+            nonop = nonop + 1
         END IF
-        EXIT FUNCTION
-    END IF
+        IF nonop > 1 THEN Give_Error "Expected operator in equation": EXIT FUNCTION
+    NEXT
 
+    FOR i = 1 TO blockn
+        r$ = r$ + block(i)
+    NEXT
+    evaluate$ = r$
+END FUNCTION
 
-    IF id2.args = args THEN omitarg_first = 0: omitarg_last = 0 'all arguments were passed!
-
-ELSE 'no special format given
-
-    IF n$ = "ASC" AND args = 2 THEN GOTO skipargnumchk
-    'a variadic DECLARE LIBRARY function (last parameter ...): more arguments may follow
-    IF id2.ccall <> 0 AND args > id2.args THEN
-        IF INSTR(IrVarArgs, CHR$(1) + LTRIM$(RTRIM$(removecast$(RTRIM$(id2.callname)))) + CHR$(1)) THEN GOTO skipargnumchk
-    END IF
-    IF id2.overloaded = -1 AND (args >= id2.minargs AND args <= id2.args) THEN GOTO skipargnumchk
-
-    IF id2.args <> args THEN
-        IF LEN(id2.hr_syntax) > 0 THEN
-            Give_Error "Incorrect number of arguments - Reference: " + id2.hr_syntax
-        ELSE
-            Give_Error "Incorrect number of arguments passed to function"
-        END IF
-        EXIT FUNCTION
-    END IF
-
-END IF
-
-skipargnumchk:
-
-'***special case*** _IIF(condition, a, b) evaluates only the chosen value (like a conditional expression);
-'_TOSTR$(x) is x for a string and LTRIM$(STR$(x)) for a number (string interpolation)
-IF UCASE$(n$) = "_IIF" OR UCASE$(n$) = "_TOSTR" THEN
-    DIM iifArg(1 TO 3) AS STRING
-    DIM iifTyp(1 TO 3) AS LONG
-    iifn = 0: b = 0: firsti = 1
+'The value of _IIF(condition, a, b), which evaluates only the chosen value (like a conditional
+'expression), or of _TOSTR$(x), which is x for a string and LTRIM$(STR$(x)) for a number
+'(string interpolation). n$ is the function's name, a$ its arguments
+FUNCTION evaluatechoice$ (n$, a$, typ AS LONG)
+    DIM argvalue(1 TO 3) AS STRING
+    DIM argtyp(1 TO 3) AS LONG
+    argn = 0: b = 0: firsti = 1
     n = numelements(a$)
     FOR i = 1 TO n
         l$ = getelement(a$, i)
         IF l$ = "(" THEN b = b + 1
         IF l$ = ")" THEN b = b - 1
         IF (l$ = "," AND b = 0) OR i = n THEN
-            iifn = iifn + 1
-            IF iifn > 3 THEN EXIT FOR
+            argn = argn + 1
+            IF argn > 3 THEN EXIT FOR
             IF i = n THEN e$ = getelements$(a$, firsti, i) ELSE e$ = getelements$(a$, firsti, i - 1)
             e$ = evaluate(e$, sourcetyp)
             IF Error_Happened THEN EXIT FUNCTION
-            'a whole TYPE value or array is refused; a field of a TYPE (p.x) is read first
-            IF (sourcetyp AND ISARRAY) THEN Give_Error "Expected a number or a string in " + UCASE$(n$): EXIT FUNCTION
-            IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
+            readplainvalue e$, sourcetyp, "in " + n$
             IF Error_Happened THEN EXIT FUNCTION
-            IF (sourcetyp AND ISUDT) THEN Give_Error "Expected a number or a string in " + UCASE$(n$): EXIT FUNCTION
-            iifArg(iifn) = e$: iifTyp(iifn) = sourcetyp
+            argvalue(argn) = e$: argtyp(argn) = sourcetyp
             firsti = i + 1
         END IF
     NEXT
-    IF UCASE$(n$) = "_TOSTR" THEN
-        IF iifn <> 1 THEN Give_Error "Expected _TOSTR$(value)": EXIT FUNCTION
-        IF iifTyp(1) AND ISSTRING THEN
-            r$ = iifArg(1)
-        ELSE
-            r$ = "@"
-        END IF
+
+    IF n$ = "_TOSTR" THEN
+        IF argn <> 1 THEN Give_Error "Expected _TOSTR$(value)": EXIT FUNCTION
         typ = STRINGTYPE - ISPOINTER
-        evaluatefunc$ = r$
+        IF argtyp(1) AND ISSTRING THEN evaluatechoice$ = argvalue(1) ELSE evaluatechoice$ = "@"
         EXIT FUNCTION
     END IF
-    IF iifn <> 3 THEN Give_Error "Expected _IIF(condition, value-if-true, value-if-false)": EXIT FUNCTION
-    IF iifTyp(1) AND ISSTRING THEN Give_Error "_IIF condition must be numeric": EXIT FUNCTION
-    IF (iifTyp(2) AND ISSTRING) <> (iifTyp(3) AND ISSTRING) THEN Give_Error "_IIF values must both be strings or both be numbers": EXIT FUNCTION
-    IF iifTyp(2) AND ISSTRING THEN
-        typ = STRINGTYPE - ISPOINTER
-        r$ = "@"
-    ELSE
-        IF (iifTyp(2) AND ISFLOAT) OR (iifTyp(3) AND ISFLOAT) THEN
-            typ = DOUBLETYPE - ISPOINTER
-            IF ((iifTyp(2) AND ISFLOAT) <> 0 AND (iifTyp(2) AND 511) > 64) OR ((iifTyp(3) AND ISFLOAT) <> 0 AND (iifTyp(3) AND 511) > 64) THEN typ = FLOATTYPE - ISPOINTER
+
+    IF argn <> 3 THEN Give_Error "Expected _IIF(condition, value-if-true, value-if-false)": EXIT FUNCTION
+    IF argtyp(1) AND ISSTRING THEN Give_Error "_IIF condition must be numeric": EXIT FUNCTION
+    IF (argtyp(2) AND ISSTRING) <> (argtyp(3) AND ISSTRING) THEN Give_Error "_IIF values must both be strings or both be numbers": EXIT FUNCTION
+    IF argtyp(2) AND ISSTRING THEN typ = STRINGTYPE - ISPOINTER ELSE typ = IifType&(argtyp(2), argtyp(3))
+    evaluatechoice$ = "@"
+END FUNCTION
+
+'Reads the evaluated e$ as a number or a string: a whole TYPE value or array is refused,
+'an element or a field of a TYPE (p.x) is read. where$ ends the error message
+SUB readplainvalue (e$, sourcetyp AS LONG, where$)
+    IF (sourcetyp AND ISARRAY) <> 0 AND RIGHT$(e$, 2) = sp3 + "0" THEN Give_Error "Expected a number or a string " + where$: EXIT SUB
+    IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
+    IF Error_Happened THEN EXIT SUB
+    IF (sourcetyp AND ISUDT) THEN Give_Error "Expected a number or a string " + where$
+END SUB
+
+'The type of the value that _MK$ or _CV converts, from its type symbol; 0 when it is not a number type
+FUNCTION packedtype& (symbol$)
+    t = typname2typ(symbol$)
+    IF t = 0 OR (t AND (ISSTRING + ISUDT)) <> 0 THEN EXIT FUNCTION
+    IF t AND ISOFFSETINBITS THEN 'a _BIT value is packed as 64 bits
+        IF t AND ISUNSIGNED THEN t = UINTEGER64TYPE ELSE t = INTEGER64TYPE
+    END IF
+    packedtype& = t - ISPOINTER
+END FUNCTION
+
+'The type symbol of a function that packs a number into a string or unpacks it (MKI$, CVI ...);
+'"" for _MK$ and _CV, whose first argument names the type
+FUNCTION packedsymbol$ (n$)
+    SELECT CASE n$
+        CASE "MKI", "CVI": packedsymbol$ = "%"
+        CASE "MKL", "CVL": packedsymbol$ = "&"
+        CASE "MKS", "CVS": packedsymbol$ = "!"
+        CASE "MKD", "CVD": packedsymbol$ = "#"
+    END SELECT
+END FUNCTION
+
+'The type _MEMGET(block, offset, type) reads; e$ is the type as written
+FUNCTION memgettype& (e$)
+    e$ = UCASE$(e$)
+    IF INSTR(e$, sp + "*" + sp) THEN 'multiplier will have an appended %,& or && symbol
+        IF RIGHT$(e$, 2) = "&&" THEN
+            e$ = LEFT$(e$, LEN(e$) - 2)
         ELSE
-            typ = INTEGER64TYPE - ISPOINTER
-            IF (iifTyp(2) AND 511) <= 32 AND (iifTyp(3) AND 511) <= 32 AND (iifTyp(2) AND ISUNSIGNED) = 0 AND (iifTyp(3) AND ISUNSIGNED) = 0 THEN typ = LONGTYPE - ISPOINTER
+            IF RIGHT$(e$, 1) = "&" OR RIGHT$(e$, 1) = "%" THEN e$ = LEFT$(e$, LEN(e$) - 1)
         END IF
-        r$ = "@"
     END IF
-    evaluatefunc$ = r$
-    EXIT FUNCTION
-END IF
-
-'the PRINT statement looks for TAB and SPC calls by this callname prefix
-r$ = RTRIM$(id2.callname) + "("
-
-
-IF id2.args <> 0 THEN
-
-    curarg = 1
-    firsti = 1
-
-    n = numelements(a$)
-    IF n = 0 THEN i = 0: GOTO noargs
-
-    FOR i = 1 TO n
-
-
-        IF curarg >= omitarg_first AND curarg <= omitarg_last THEN
-            noargs:
-            targettyp = CVL(MID$(id2.arg, curarg * 4 - 4 + 1, 4))
-
-            'IF (targettyp AND ISSTRING) THEN Give_Error "QBNex doesn't support optional string arguments for functions yet!": EXIT FUNCTION
-
-                curarg = curarg + omitargs
-                IF i = n THEN EXIT FOR
-            END IF
-
-            l$ = getelement(a$, i)
-            IF l$ = "(" THEN b = b + 1
-            IF l$ = ")" THEN b = b - 1
-            IF (l$ = "," AND b = 0) OR (i = n) THEN
-
-                IF curarg <= id2.args THEN
-                    targettyp = CVL(MID$(id2.arg, curarg * 4 - 4 + 1, 4))
-                    nele = ASC(MID$(id2.nele, curarg, 1))
-                    nelereq = ASC(MID$(id2.nelereq, curarg, 1))
-                ELSE
-                    targettyp = 0: nele = 0: nelereq = 0
-                END IF
-
-                IF i = n THEN
-                    e$ = getelements$(a$, firsti, i)
-                ELSE
-                    e$ = getelements$(a$, firsti, i - 1)
-                END IF
-
-                IF LEFT$(e$, 2) = "(" + sp THEN dereference = 1 ELSE dereference = 0
-
-
-                '*special case CVI,CVL,CVS,CVD,_CV (part #1)
-                IF n$ = "_CV" OR (n$ = "CV" AND qbnexprefix_set = 1) THEN
-                    IF curarg = 1 THEN
-                        cvtype$ = type2symbol$(e$)
-                        IF Error_Happened THEN EXIT FUNCTION
-                        e$ = ""
-                        GOTO dontevaluate
-                    END IF
-                END IF
-
-                '*special case MKI,MKL,MKS,MKD,_MK (part #1)
-
-                IF n$ = "_MK" OR (n$ = "MK" AND qbnexprefix_set = 1) THEN
-                    IF RTRIM$(id2.musthave) = "$" THEN
-                        IF curarg = 1 THEN
-                            mktype$ = type2symbol$(e$)
-                            IF Error_Happened THEN EXIT FUNCTION
-                            e$ = ""
-                            GOTO dontevaluate
-                        END IF
-                    END IF
-                END IF
-
-                IF n$ = "UBOUND" OR n$ = "LBOUND" THEN
-                    IF curarg = 1 THEN
-                        'perform a "fake" evaluation of the array
-                        e$ = e$ + sp + "(" + sp + ")"
-                        e$ = evaluate(e$, sourcetyp)
-                        IF Error_Happened THEN EXIT FUNCTION
-                        IF (sourcetyp AND ISREFERENCE) = 0 THEN Give_Error "Expected array-name": EXIT FUNCTION
-                        IF (sourcetyp AND ISARRAY) = 0 THEN Give_Error "Expected array-name": EXIT FUNCTION
-                        'make a note of the array's index for later
-                        ulboundarray$ = e$
-                        e$ = ""
-                        GOTO dontevaluate
-                    END IF
-                END IF
-
-
-                '*special case: INPUT$ function
-                IF n$ = "INPUT" THEN
-                    IF RTRIM$(id2.musthave) = "$" THEN
-                        IF curarg = 2 THEN
-                            IF LEFT$(e$, 2) = "#" + sp THEN e$ = RIGHT$(e$, LEN(e$) - 2)
-                        END IF
-                    END IF
-                END IF
-
-
-                '*special case*
-                IF n$ = "ASC" THEN
-                    IF curarg = 2 THEN
-                        e$ = evaluatetotyp$(e$, 32&)
-                        IF Error_Happened THEN EXIT FUNCTION
-                        typ& = LONGTYPE - ISPOINTER
-                        GOTO evalfuncspecial
-                    END IF
-                END IF
-
-
-
-                '*special case*
-                IF n$ = "_MEMGET" OR (n$ = "MEMGET" AND qbnexprefix_set = 1) THEN
-                    IF curarg = 1 THEN
-                        memget_blk$ = e$
-                    END IF
-                    IF curarg = 2 THEN
-                        memget_offs$ = e$
-                    END IF
-                    IF curarg = 3 THEN
-                        e$ = UCASE$(e$)
-                        IF INSTR(e$, sp + "*" + sp) THEN 'multiplier will have an appended %,& or && symbol
-                        IF RIGHT$(e$, 2) = "&&" THEN
-                            e$ = LEFT$(e$, LEN(e$) - 2)
-                        ELSE
-                            IF RIGHT$(e$, 1) = "&" OR RIGHT$(e$, 1) = "%" THEN e$ = LEFT$(e$, LEN(e$) - 1)
-                        END IF
-                    END IF
-                    'the elements are joined by the separator, the type name is written with blanks
-                    '(STRING * 4 was "Invalid number/constant after STRING * type")
-                    DO WHILE INSTR(e$, sp): MID$(e$, INSTR(e$, sp), 1) = " ": LOOP
-                    t = typname2typ(e$)
-                    IF t = 0 THEN Give_Error "Invalid TYPE name": EXIT FUNCTION
-                    IF t AND ISOFFSETINBITS THEN Give_Error qbnexprefix$ + "BIT TYPE unsupported": EXIT FUNCTION
-                    IF t AND ISSTRING THEN
-                        IF (t AND ISFIXEDLENGTH) = 0 THEN Give_Error "Expected STRING * ...": EXIT FUNCTION
-                    ELSE
-                        IF (t AND ISUDT) = 0 THEN ignore$ = typkind$(t, "")
-                    END IF
-                    ignore$ = evaluatetotyp(memget_offs$, OFFSETTYPE - ISPOINTER)
-                    ignore$ = evaluatetotyp(memget_blk$, -6)
-                    r$ = "@"
-                    IF (t AND ISSTRING) = 0 THEN
-                        IF t AND ISUDT THEN
-                            t = ISUDT + ISPOINTER + (t AND 511)
-                        ELSE
-                            IF t AND ISPOINTER THEN t = t - ISPOINTER
-                        END IF
-                    END IF
-
-
-                    typ& = t
-
-
-                    GOTO evalfuncspecial
-                END IF
-            END IF
-
-            '*special case*: _OFFSET(name) of a SUB/FUNCTION is the address of a C function
-            'that runs it (a callback for library code)
-            IF n$ = "_OFFSET" OR (n$ = "OFFSET" AND qbnexprefix_set = 1) THEN
-                IF LEN(IrProcAddrName$(e$)) THEN
-                    IF IrProcAddrBad THEN Give_Error "_OFFSET of a SUB/FUNCTION: its parameters must be numbers or variable-length strings": EXIT FUNCTION
-                    r$ = "@"
-                    typ& = UOFFSETTYPE - ISPOINTER
-                    GOTO evalfuncspecial
-                END IF
-            END IF
-
-            '------------------------------------------------------------------------------------------------------------
-            e2$ = e$
-            e$ = evaluate(e$, sourcetyp)
-            IF Error_Happened THEN EXIT FUNCTION
-            '------------------------------------------------------------------------------------------------------------
-
-            'the ... part of a variadic DECLARE LIBRARY function: any number or string
-            IF curarg > id2.args THEN
-                IF (sourcetyp AND ISUDT) <> 0 OR (sourcetyp AND ISARRAY) <> 0 THEN Give_Error "Expected a number or a string after the declared arguments": EXIT FUNCTION
-                IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                IF Error_Happened THEN EXIT FUNCTION
-                GOTO dontevaluate
-            END IF
-
-            '***special case***
-            IF n$ = "_MEM" OR (n$ = "MEM" AND qbnexprefix_set = 1) THEN
-                IF curarg = 1 THEN
-                    IF args = 1 THEN
-                        targettyp = -7
-                    END IF
-                    IF args = 2 THEN
-                        IF (sourcetyp AND ISOFFSET) = 0 THEN Give_Error "Expected _MEM(_OFFSET-value,...)": EXIT FUNCTION
-                    END IF
-                END IF
-            END IF
-
-            '*special case*
-            IF n$ = "_OFFSET" OR (n$ = "OFFSET" AND qbnexprefix_set = 1) THEN
-                IF (sourcetyp AND ISREFERENCE) = 0 THEN
-                    Give_Error qbnexprefix$ + "OFFSET expects the name of a variable/array": EXIT FUNCTION
-                END IF
-                IF (sourcetyp AND ISARRAY) THEN
-                    IF (sourcetyp AND ISOFFSETINBITS) THEN Give_Error qbnexprefix$ + "OFFSET cannot reference _BIT type arrays": EXIT FUNCTION
-                END IF
-                ignore$ = evaluatetotyp$(e2$, -6): r$ = "@"
-                IF Error_Happened THEN EXIT FUNCTION
-                typ& = UOFFSETTYPE - ISPOINTER
-                GOTO evalfuncspecial
-            END IF '_OFFSET
-
-            '*_OFFSET exceptions*
-            IF sourcetyp AND ISOFFSET THEN
-                IF n$ = "MKSMBF" AND RTRIM$(id2.musthave) = "$" THEN Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
-                IF n$ = "MKDMBF" AND RTRIM$(id2.musthave) = "$" THEN Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
-            END IF
-
-            '*special case*
-            IF n$ = "ENVIRON" THEN
-                IF sourcetyp AND ISSTRING THEN
-                    IF sourcetyp AND ISREFERENCE THEN e$ = refer(e$, sourcetyp, 0)
-                    IF Error_Happened THEN EXIT FUNCTION
-                    GOTO dontevaluate
-                END IF
-            END IF
-
-            '*special case*
-            IF n$ = "LEN" THEN
-                typ& = LONGTYPE - ISPOINTER
-                IF (sourcetyp AND ISREFERENCE) = 0 THEN
-                    'could be a string expression
-                    IF sourcetyp AND ISSTRING THEN
-                        r$ = "@"
-                        GOTO evalfuncspecial
-                    END IF
-                    Give_Error "String expression or variable name required in LEN statement": EXIT FUNCTION
-                END IF
-                r$ = evaluatetotyp$(e2$, -5) 'use evaluatetotyp to get 'element' size
-                IF Error_Happened THEN EXIT FUNCTION
-                GOTO evalfuncspecial
-            END IF
-
-
-            '*special case*
-            IF n$ = "_BIN" OR (n$ = "BIN" AND qbnexprefix_set = 1) THEN
-                IF RTRIM$(id2.musthave) = "$" THEN
-                    IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
-                    IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                    IF Error_Happened THEN EXIT FUNCTION
-                    typ& = STRINGTYPE - ISPOINTER
-                    r$ = "@"
-                    GOTO evalfuncspecial
-                END IF
-            END IF
-
-            '*special case*
-            IF n$ = "OCT" THEN
-                IF RTRIM$(id2.musthave) = "$" THEN
-                    IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
-                    IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                    IF Error_Happened THEN EXIT FUNCTION
-                    typ& = STRINGTYPE - ISPOINTER
-                    r$ = "@"
-                    GOTO evalfuncspecial
-                END IF
-            END IF
-
-            '*special case*
-            IF n$ = "HEX" THEN
-                IF RTRIM$(id2.musthave) = "$" THEN
-                    IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
-                    IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                    IF Error_Happened THEN EXIT FUNCTION
-                    typ& = STRINGTYPE - ISPOINTER
-                    r$ = "@"
-                    GOTO evalfuncspecial
-                END IF
-            END IF
-
-
-            '*special case*
-            IF n$ = "EXP" THEN
-                IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
-                IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                IF Error_Happened THEN EXIT FUNCTION
-                bits = sourcetyp AND 511
-                'SINGLE for a SINGLE or an up to 16-bit integer argument, otherwise _FLOAT
-                typ& = SINGLETYPE - ISPOINTER
-                IF (sourcetyp AND ISFLOAT) THEN
-                    IF bits <> 32 THEN typ& = FLOATTYPE - ISPOINTER
-                ELSE
-                    IF (sourcetyp AND ISOFFSETINBITS) THEN
-                        typ& = FLOATTYPE - ISPOINTER
-                    ELSE
-                        IF bits > 16 THEN typ& = FLOATTYPE - ISPOINTER
-                    END IF
-                END IF
-                r$ = "@"
-                GOTO evalfuncspecial
-            END IF
-
-            '*special case*
-            IF n$ = "INT" THEN
-                IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
-                IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                IF Error_Happened THEN EXIT FUNCTION
-                r$ = "@"
-                typ& = sourcetyp
-                GOTO evalfuncspecial
-            END IF
-
-            '*special case*
-            IF n$ = "FIX" THEN
-                IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
-                IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                IF Error_Happened THEN EXIT FUNCTION
-                r$ = "@"
-                typ& = sourcetyp
-                GOTO evalfuncspecial
-            END IF
-
-            '*special case*
-            IF n$ = "_ROUND" OR (n$ = "ROUND" AND qbnexprefix_set = 1) THEN
-                IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
-                IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                IF Error_Happened THEN EXIT FUNCTION
-                r$ = "@"
-                typ& = 64&
-                IF (sourcetyp AND ISOFFSET) THEN
-                    IF sourcetyp AND ISUNSIGNED THEN typ& = UOFFSETTYPE - ISPOINTER ELSE typ& = OFFSETTYPE - ISPOINTER
-                END IF
-                GOTO evalfuncspecial
-            END IF
-
-
-            '*special case*
-            IF n$ = "CDBL" THEN
-                IF (sourcetyp AND ISOFFSET) THEN Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
-                IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
-                IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                IF Error_Happened THEN EXIT FUNCTION
-                r$ = "@"
-                typ& = DOUBLETYPE - ISPOINTER
-                GOTO evalfuncspecial
-            END IF
-
-            '*special case*
-            IF n$ = "CSNG" THEN
-                IF (sourcetyp AND ISOFFSET) THEN Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
-                IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
-                IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                IF Error_Happened THEN EXIT FUNCTION
-                r$ = "@"
-                typ& = SINGLETYPE - ISPOINTER
-                GOTO evalfuncspecial
-            END IF
-
-
-            '*special case*
-            IF n$ = "CLNG" THEN
-                IF (sourcetyp AND ISOFFSET) THEN Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
-                IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
-                IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                IF Error_Happened THEN EXIT FUNCTION
-                r$ = "@"
-                typ& = 32&
-                GOTO evalfuncspecial
-            END IF
-
-            '*special case*
-            IF n$ = "CINT" THEN
-                IF (sourcetyp AND ISOFFSET) THEN Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
-                IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
-                IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                IF Error_Happened THEN EXIT FUNCTION
-                r$ = "@"
-                typ& = 16&
-                GOTO evalfuncspecial
-            END IF
-
-            '*special case MKI,MKL,MKS,MKD,_MK (part #2)
-            mktype = 0
-            IF n$ = "MKI" THEN mktype = 1: mktype$ = "%"
-            IF n$ = "MKL" THEN mktype = 2: mktype$ = "&"
-            IF n$ = "MKS" THEN mktype = 3: mktype$ = "!"
-            IF n$ = "MKD" THEN mktype = 4: mktype$ = "#"
-            IF n$ = "_MK" OR (n$ = "MK" AND qbnexprefix_set = 1) THEN mktype = -1
-            IF mktype THEN
-                IF mktype <> -1 OR curarg = 2 THEN
-                    'IF (sourcetyp AND ISOFFSET) THEN Give_Error "Cannot convert " + qbnexprefix$ + "OFFSET type to other types": EXIT FUNCTION
-                    'both _MK and trad. process the following
-                    qtyp& = 0
-                    IF mktype$ = "%%" THEN qtyp& = BYTETYPE - ISPOINTER
-                    IF mktype$ = "~%%" THEN qtyp& = UBYTETYPE - ISPOINTER
-                    IF mktype$ = "%" THEN qtyp& = INTEGERTYPE - ISPOINTER
-                    IF mktype$ = "~%" THEN qtyp& = UINTEGERTYPE - ISPOINTER
-                    IF mktype$ = "&" THEN qtyp& = LONGTYPE - ISPOINTER
-                    IF mktype$ = "~&" THEN qtyp& = ULONGTYPE - ISPOINTER
-                    IF mktype$ = "&&" THEN qtyp& = INTEGER64TYPE - ISPOINTER
-                    IF mktype$ = "~&&" THEN qtyp& = UINTEGER64TYPE - ISPOINTER
-                    IF mktype$ = "!" THEN qtyp& = SINGLETYPE - ISPOINTER
-                    IF mktype$ = "#" THEN qtyp& = DOUBLETYPE - ISPOINTER
-                    IF mktype$ = "##" THEN qtyp& = FLOATTYPE - ISPOINTER
-                    IF mktype$ = "%&" THEN qtyp& = OFFSETTYPE - ISPOINTER
-                    IF mktype$ = "~%&" THEN qtyp& = UOFFSETTYPE - ISPOINTER
-                    IF LEFT$(mktype$, 2) = "~`" THEN qtyp& = UINTEGER64TYPE - ISPOINTER
-                    IF LEFT$(mktype$, 1) = "`" THEN qtyp& = INTEGER64TYPE - ISPOINTER
-                    IF qtyp& = 0 THEN Give_Error qbnexprefix$ + "MK only accepts numeric types": EXIT FUNCTION
-                    targettyp = qtyp&
-                END IF
-            END IF
-
-            '*special case CVI,CVL,CVS,CVD,_CV (part #2)
-            cvtype = 0
-            IF n$ = "CVI" THEN cvtype = 1: cvtype$ = "%"
-            IF n$ = "CVL" THEN cvtype = 2: cvtype$ = "&"
-            IF n$ = "CVS" THEN cvtype = 3: cvtype$ = "!"
-            IF n$ = "CVD" THEN cvtype = 4: cvtype$ = "#"
-            IF n$ = "_CV" OR (n$ = "CV" AND qbnexprefix_set = 1) THEN cvtype = -1
-            IF cvtype THEN
-                IF cvtype <> -1 OR curarg = 2 THEN
-                    IF (sourcetyp AND ISSTRING) = 0 THEN Give_Error n$ + " requires a STRING argument": EXIT FUNCTION
-                    IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                    IF Error_Happened THEN EXIT FUNCTION
-                    typ& = 0
-                    IF cvtype$ = "%%" THEN typ& = BYTETYPE - ISPOINTER
-                    IF cvtype$ = "~%%" THEN typ& = UBYTETYPE - ISPOINTER
-                    IF cvtype$ = "%" THEN typ& = INTEGERTYPE - ISPOINTER
-                    IF cvtype$ = "~%" THEN typ& = UINTEGERTYPE - ISPOINTER
-                    IF cvtype$ = "&" THEN typ& = LONGTYPE - ISPOINTER
-                    IF cvtype$ = "~&" THEN typ& = ULONGTYPE - ISPOINTER
-                    IF cvtype$ = "&&" THEN typ& = INTEGER64TYPE - ISPOINTER
-                    IF cvtype$ = "~&&" THEN typ& = UINTEGER64TYPE - ISPOINTER
-                    IF cvtype$ = "!" THEN typ& = SINGLETYPE - ISPOINTER
-                    IF cvtype$ = "#" THEN typ& = DOUBLETYPE - ISPOINTER
-                    IF cvtype$ = "##" THEN typ& = FLOATTYPE - ISPOINTER
-                    IF cvtype$ = "%&" THEN typ& = OFFSETTYPE - ISPOINTER
-                    IF cvtype$ = "~%&" THEN typ& = UOFFSETTYPE - ISPOINTER
-                    IF LEFT$(cvtype$, 2) = "~`" THEN typ& = UINTEGER64TYPE - ISPOINTER
-                    IF LEFT$(cvtype$, 1) = "`" THEN typ& = INTEGER64TYPE - ISPOINTER
-                    IF typ& = 0 THEN Give_Error qbnexprefix$ + "CV cannot return STRING type!": EXIT FUNCTION
-                    r$ = "@"
-                    GOTO evalfuncspecial
-                END IF
-            END IF
-
-            '*special case
-            IF RTRIM$(id2.n) = "STRING" THEN
-                IF curarg = 2 THEN
-                    IF (sourcetyp AND ISSTRING) THEN
-                        IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
-                        IF Error_Happened THEN EXIT FUNCTION
-                        sourcetyp = 64&
-                        e$ = "@"
-                    END IF
-                END IF
-            END IF
-
-            '*special case
-            IF RTRIM$(id2.n) = "SADD" THEN
-                IF (sourcetyp AND ISREFERENCE) = 0 THEN
-                    Give_Error "SADD only accepts variable-length string variables": EXIT FUNCTION
-                END IF
-                IF (sourcetyp AND ISFIXEDLENGTH) THEN
-                    Give_Error "SADD only accepts variable-length string variables": EXIT FUNCTION
-                END IF
-                IF (sourcetyp AND ISINCONVENTIONALMEMORY) = 0 THEN
-                    recompile = 1
-                    cmemlist(VAL(e$)) = 1
-                    r$ = "[CONVENTIONAL_MEMORY_REQUIRED]"
-                    typ& = 64&
-                    GOTO evalfuncspecial
-                END IF
-                r$ = refer(e$, sourcetyp, 0)
-                IF Error_Happened THEN EXIT FUNCTION
-                r$ = "@"
-                typ& = 64&
-                GOTO evalfuncspecial
-            END IF
-
-            '*special case
-            IF RTRIM$(id2.n) = "VARPTR" THEN
-                'VARPTR$ of a string expression: the back end stores the value and points at it,
-                'so DRAW "X" + VARPTR$(a$ + "...") and PLAY "X" + VARPTR$(...) work
-                IF RTRIM$(id2.musthave) = "$" AND (sourcetyp AND ISREFERENCE) = 0 AND (sourcetyp AND ISSTRING) <> 0 THEN
-                    r$ = "@"
-                    typ& = ISSTRING
-                    GOTO evalfuncspecial
-                END IF
-                IF (sourcetyp AND ISREFERENCE) = 0 THEN
-                    Give_Error "Expected reference to a variable/array": EXIT FUNCTION
-                END IF
-
-                IF RTRIM$(id2.musthave) = "$" THEN
-                    IF (sourcetyp AND ISINCONVENTIONALMEMORY) = 0 THEN
-                        recompile = 1
-                        cmemlist(VAL(e$)) = 1
-                        r$ = "[CONVENTIONAL_MEMORY_REQUIRED]"
-                        typ& = ISSTRING
-                        GOTO evalfuncspecial
-                    END IF
-
-                    IF (sourcetyp AND ISARRAY) THEN
-                        IF (sourcetyp AND ISSTRING) = 0 THEN Give_Error "VARPTR$ only accepts variable-length string arrays": EXIT FUNCTION
-                        IF (sourcetyp AND ISFIXEDLENGTH) THEN Give_Error "VARPTR$ only accepts variable-length string arrays": EXIT FUNCTION
-                    END IF
-
-                    'must be a simple variable
-                    '!assuming it is in cmem in DBLOCK
-                    r$ = refer(e$, sourcetyp, 1)
-                    IF Error_Happened THEN EXIT FUNCTION
-                    IF (sourcetyp AND ISSTRING) THEN
-                        IF (sourcetyp AND ISARRAY) THEN r$ = refer(e$, sourcetyp, 0)
-                        IF Error_Happened THEN EXIT FUNCTION
-                    END IF
-                    r$ = "@"
-                    typ& = ISSTRING
-                    GOTO evalfuncspecial
-                END IF 'end of varptr$
-
-
-                'VARPTR
-                IF (sourcetyp AND ISINCONVENTIONALMEMORY) = 0 THEN
-                    recompile = 1
-                    cmemlist(VAL(e$)) = 1
-                    r$ = "[CONVENTIONAL_MEMORY_REQUIRED]"
-                    typ& = 64&
-                    GOTO evalfuncspecial
-                END IF
-
-                IF (sourcetyp AND ISARRAY) THEN
-                    IF (sourcetyp AND ISOFFSETINBITS) THEN Give_Error "VARPTR cannot reference _BIT type arrays": EXIT FUNCTION
-
-                    'string array?
-                    IF (sourcetyp AND ISSTRING) THEN
-                        IF (sourcetyp AND ISFIXEDLENGTH) THEN
-                            getid VAL(e$)
-                            IF Error_Happened THEN EXIT FUNCTION
-                            typ = 64&
-                            r$ = "@"
-                            GOTO evalfuncspecial
-                        ELSE
-                            'return the offset of the string's descriptor
-                            r$ = refer(e$, sourcetyp, 0)
-                            IF Error_Happened THEN EXIT FUNCTION
-                            r$ = "@"
-                            typ = 64&
-                            GOTO evalfuncspecial
-                        END IF
-                    END IF
-
-                    IF sourcetyp AND ISUDT THEN
-                        typ = 64&
-                        r$ = "@"
-                        GOTO evalfuncspecial
-                    END IF
-
-                    'non-UDT array
-                    typ = 64&
-                    r$ = "@"
-                    GOTO evalfuncspecial
-
-                END IF
-
-                'not an array
-
-                IF sourcetyp AND ISUDT THEN
-                    'the id is the first field of the reference (the two skips below removed
-                    'it before it was read, and getid got 0)
-                    udtVarId& = VAL(e$)
-                    r$ = refer(e$, sourcetyp, 1)
-                    IF Error_Happened THEN EXIT FUNCTION
-                    e$ = RIGHT$(e$, LEN(e$) - INSTR(e$, sp3)) 'skip idnumber
-                    e$ = RIGHT$(e$, LEN(e$) - INSTR(e$, sp3)) 'skip u
-                    typ = 64&
-
-                    'if sub/func arg, may not be in DBLOCK
-                    getid udtVarId&
-                    IF Error_Happened THEN EXIT FUNCTION
-                    r$ = "@"
-
-                GOTO evalfuncspecial
-            END IF
-
-            typ = 64&
-            ignore$ = refer(e$, sourcetyp, 1)
-            IF Error_Happened THEN EXIT FUNCTION
-            IF (sourcetyp AND ISSTRING) THEN
-                IF (sourcetyp AND ISFIXEDLENGTH) THEN
-                    getid VAL(e$)
-                    IF Error_Happened THEN EXIT FUNCTION
-                END IF
-                r$ = "@"
-                GOTO evalfuncspecial
-        END IF
-
-        'single, simple variable
-        'if sub/func arg, may not be in DBLOCK
-        getid VAL(e$)
-        IF Error_Happened THEN EXIT FUNCTION
-        r$ = "@"
-
-    GOTO evalfuncspecial
-END IF
-
-'*special case*
-IF RTRIM$(id2.n) = "VARSEG" THEN
-    IF (sourcetyp AND ISREFERENCE) = 0 THEN
-        Give_Error "Expected reference to a variable/array": EXIT FUNCTION
+    'the elements are joined by the separator, the type name is written with blanks
+    '(STRING * 4 was "Invalid number/constant after STRING * type")
+    DO WHILE INSTR(e$, sp): MID$(e$, INSTR(e$, sp), 1) = " ": LOOP
+    t = typname2typ(e$)
+    IF t = 0 THEN Give_Error "Invalid TYPE name": EXIT FUNCTION
+    IF t AND ISOFFSETINBITS THEN Give_Error qbnexprefix$ + "BIT TYPE unsupported": EXIT FUNCTION
+    IF t AND ISSTRING THEN
+        IF (t AND ISFIXEDLENGTH) = 0 THEN Give_Error "Expected STRING * ...": EXIT FUNCTION
+    ELSEIF t AND ISUDT THEN
+        t = ISUDT + ISPOINTER + (t AND 511)
+    ELSE
+        IF t AND ISPOINTER THEN t = t - ISPOINTER
     END IF
+    memgettype& = t
+END FUNCTION
+
+'The type of a function of one number that has a type of its own (INT, CINT, HEX$ ...), after
+'reading its evaluated argument e$; 0 when n$ is another function. dollar: the name ends in $
+FUNCTION numberfunctype& (n$, dollar, e$, sourcetyp AS LONG)
+    SELECT CASE n$
+        CASE "CDBL", "CSNG", "CLNG", "CINT"
+            IF (sourcetyp AND ISOFFSET) THEN Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
+        CASE "_BIN", "OCT", "HEX"
+            IF dollar = 0 THEN EXIT FUNCTION
+        CASE "EXP", "INT", "FIX", "_ROUND"
+        CASE ELSE
+            EXIT FUNCTION
+    END SELECT
+
+    IF (sourcetyp AND ISSTRING) THEN Give_Error "Expected numeric value": EXIT FUNCTION
+    IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
+    IF Error_Happened THEN EXIT FUNCTION
+
+    SELECT CASE n$
+        CASE "_BIN", "OCT", "HEX": numberfunctype& = STRINGTYPE - ISPOINTER
+        CASE "CDBL": numberfunctype& = DOUBLETYPE - ISPOINTER
+        CASE "CSNG": numberfunctype& = SINGLETYPE - ISPOINTER
+        CASE "CLNG": numberfunctype& = LONGTYPE - ISPOINTER
+        CASE "CINT": numberfunctype& = INTEGERTYPE - ISPOINTER
+        CASE "INT", "FIX": numberfunctype& = sourcetyp
+        CASE "_ROUND"
+            numberfunctype& = INTEGER64TYPE - ISPOINTER
+            IF (sourcetyp AND ISOFFSET) THEN
+                IF sourcetyp AND ISUNSIGNED THEN numberfunctype& = UOFFSETTYPE - ISPOINTER ELSE numberfunctype& = OFFSETTYPE - ISPOINTER
+            END IF
+        CASE "EXP"
+            'SINGLE for a SINGLE or an up to 16-bit integer argument, otherwise _FLOAT
+            bits = sourcetyp AND 511
+            IF (sourcetyp AND ISFLOAT) THEN
+                small = (bits = 32)
+            ELSE
+                small = (bits <= 16 AND (sourcetyp AND ISOFFSETINBITS) = 0)
+            END IF
+            IF small THEN numberfunctype& = SINGLETYPE - ISPOINTER ELSE numberfunctype& = FLOATTYPE - ISPOINTER
+    END SELECT
+END FUNCTION
+
+'The value of SADD, VARPTR, VARPTR$ or VARSEG of the evaluated argument e$; "" when n$ is another
+'function. dollar: the name ends in $
+FUNCTION addressfunc$ (n$, dollar, e$, sourcetyp AS LONG, typ AS LONG)
+    SELECT CASE n$
+        CASE "SADD"
+            IF (sourcetyp AND ISREFERENCE) = 0 OR (sourcetyp AND ISFIXEDLENGTH) <> 0 THEN
+                Give_Error "SADD only accepts variable-length string variables": EXIT FUNCTION
+            END IF
+        CASE "VARPTR", "VARSEG"
+            'VARPTR$ of a string expression: the back end stores the value and points at it,
+            'so DRAW "X" + VARPTR$(a$ + "...") and PLAY "X" + VARPTR$(...) work
+            IF n$ = "VARPTR" AND dollar <> 0 AND (sourcetyp AND ISREFERENCE) = 0 AND (sourcetyp AND ISSTRING) <> 0 THEN
+                typ = ISSTRING
+                addressfunc$ = "@"
+                EXIT FUNCTION
+            END IF
+            IF (sourcetyp AND ISREFERENCE) = 0 THEN Give_Error "Expected reference to a variable/array": EXIT FUNCTION
+        CASE ELSE
+            EXIT FUNCTION
+    END SELECT
+
+    IF n$ = "VARPTR" AND dollar <> 0 THEN typ = ISSTRING ELSE typ = 64&
+    addressfunc$ = "@"
+    id1 = VAL(e$)
+
     IF (sourcetyp AND ISINCONVENTIONALMEMORY) = 0 THEN
         recompile = 1
-        cmemlist(VAL(e$)) = 1
-        r$ = "[CONVENTIONAL_MEMORY_REQUIRED]"
-        typ& = 64&
-        GOTO evalfuncspecial
-    END IF
-    'array?
-    IF (sourcetyp AND ISARRAY) THEN
-        IF (sourcetyp AND ISFIXEDLENGTH) = 0 THEN
-            IF (sourcetyp AND ISSTRING) THEN
-                r$ = "80"
-                typ = 64&
-                GOTO evalfuncspecial
-            END IF
-        END IF
-        typ = 64&
-        ignore$ = refer(e$, sourcetyp, 1): r$ = "@"
-        IF Error_Happened THEN EXIT FUNCTION
-        GOTO evalfuncspecial
+        cmemlist(id1) = 1
+        addressfunc$ = "[CONVENTIONAL_MEMORY_REQUIRED]"
+        EXIT FUNCTION
     END IF
 
-    'single variable/(var-len)string/udt? (usually stored in DBLOCK)
-    typ = 64&
-    'if sub/func arg, may not be in DBLOCK
-    getid VAL(e$)
-    IF Error_Happened THEN EXIT FUNCTION
-    IF id.sfarg <> 0 AND (sourcetyp AND ISSTRING) = 0 THEN
-        IF sourcetyp AND ISUDT THEN
-            ignore$ = refer(e$, sourcetyp, 1)
-            IF Error_Happened THEN EXIT FUNCTION
-            r$ = "@"
-        ELSE
-            ignore$ = refer(e$, sourcetyp, 1): r$ = "@"
-            IF Error_Happened THEN EXIT FUNCTION
+    IF n$ = "SADD" THEN
+        ignore$ = refer(e$, sourcetyp, 0)
+    ELSEIF n$ = "VARSEG" THEN
+        'variable-length strings, and single variables other than SUB/FUNCTION arguments, are in DBLOCK
+        getid id1
+        IF Error_Happened THEN EXIT FUNCTION
+        IF (sourcetyp AND ISARRAY) THEN
+            IF (sourcetyp AND ISSTRING) <> 0 AND (sourcetyp AND ISFIXEDLENGTH) = 0 THEN addressfunc$ = "80"
+        ELSEIF id.sfarg = 0 OR (sourcetyp AND ISSTRING) <> 0 THEN
+            addressfunc$ = "80"
         END IF
+    ELSEIF (sourcetyp AND ISARRAY) THEN
+        IF dollar THEN 'VARPTR$
+            IF (sourcetyp AND ISSTRING) = 0 OR (sourcetyp AND ISFIXEDLENGTH) <> 0 THEN Give_Error "VARPTR$ only accepts variable-length string arrays": EXIT FUNCTION
+        ELSE
+            IF (sourcetyp AND ISOFFSETINBITS) THEN Give_Error "VARPTR cannot reference _BIT type arrays": EXIT FUNCTION
+        END IF
+    END IF
+END FUNCTION
+
+'The variable must be in conventional memory when the parameter argn of SUB/FUNCTION targetid is:
+'compile again with it there
+SUB matchconventional (targetid, argn, idnum)
+    IF MID$(sfcmemargs(targetid), argn, 1) <> CHR$(1) THEN EXIT SUB
+    IF cmemlist(idnum) THEN EXIT SUB
+    cmemlist(idnum) = 1
+    recompile = 1
+END SUB
+
+'Passes the whole array e$ to the parameter argn of targetid, whose description is id2. kind$: "sub" or "function"
+SUB passarray (kind$, id2 AS idstruct, targetid, argn, targettyp AS LONG, e$, sourcetyp AS LONG)
+    IF (sourcetyp AND ISREFERENCE) = 0 OR (sourcetyp AND ISARRAY) = 0 THEN Give_Error "Expected arrayname()": EXIT SUB
+
+    'check arrays are of same type
+    elementflags = 511 + ISOFFSETINBITS + ISUDT + ISSTRING + ISFIXEDLENGTH + ISFLOAT
+    IF (sourcetyp AND elementflags) <> (targettyp AND elementflags) THEN Give_Error "Incorrect array type passed to " + kind$: EXIT SUB
+
+    'check arrayname was followed by '()'
+    IF targettyp AND ISUDT THEN 'id, u, e and the offset
+        x = INSTR(INSTR(INSTR(e$, sp3) + 1, e$, sp3) + 1, e$, sp3)
+        whole = (MID$(e$, x + 1, 4) = "(0)*")
     ELSE
-        'can be assumed to be in DBLOCK
-        r$ = "80"
+        whole = (RIGHT$(e$, 2) = sp3 + "0")
     END IF
-    GOTO evalfuncspecial
-END IF 'varseg
+    IF whole = 0 THEN Give_Error "Expected arrayname()": EXIT SUB
 
+    idnum = VAL(e$)
+    getid idnum
+    IF Error_Happened THEN EXIT SUB
 
-'note: this code has already been called...
-'------------------------------------------------------------------------------------------------------------
-'e2$ = e$
-'e$ = evaluate(e$, sourcetyp)
-'------------------------------------------------------------------------------------------------------------
-
-'note: this comment makes no sense...
-'any numeric variable, but it must be type-speficied
-
-IF targettyp = -2 THEN
-    e$ = evaluatetotyp(e2$, -2)
-    IF Error_Happened THEN EXIT FUNCTION
-    GOTO dontevaluate
-END IF '-2
-
-IF targettyp = -7 THEN
-    e$ = evaluatetotyp(e2$, -7)
-    IF Error_Happened THEN EXIT FUNCTION
-    GOTO dontevaluate
-END IF '-7
-
-IF targettyp = -8 THEN
-    e$ = evaluatetotyp(e2$, -8)
-    IF Error_Happened THEN EXIT FUNCTION
-    GOTO dontevaluate
-END IF '-8
-
-IF sourcetyp AND ISOFFSET THEN
-    IF (targettyp AND ISOFFSET) = 0 THEN
-        IF id2.internal_subfunc = 0 THEN Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
-    END IF
-END IF
-
-'note: this is used for functions like STR(...) which accept all types...
-explicitreference = 0
-IF targettyp = -1 THEN
-    explicitreference = 1
-    IF (sourcetyp AND ISSTRING) THEN Give_Error "Number required for function": EXIT FUNCTION
-    targettyp = sourcetyp
-    IF (targettyp AND ISPOINTER) THEN targettyp = targettyp - ISPOINTER
-END IF
-
-'pointer?
-IF (targettyp AND ISPOINTER) THEN
-    IF dereference = 0 THEN 'check deferencing wasn't used
-
-
-    'note: array pointer
-    IF (targettyp AND ISARRAY) THEN
-        IF (sourcetyp AND ISREFERENCE) = 0 THEN Give_Error "Expected arrayname()": EXIT FUNCTION
-        IF (sourcetyp AND ISARRAY) = 0 THEN Give_Error "Expected arrayname()": EXIT FUNCTION
-
-        'check arrays are of same type
-        targettyp2 = targettyp: sourcetyp2 = sourcetyp
-        targettyp2 = targettyp2 AND (511 + ISOFFSETINBITS + ISUDT + ISSTRING + ISFIXEDLENGTH + ISFLOAT)
-        sourcetyp2 = sourcetyp2 AND (511 + ISOFFSETINBITS + ISUDT + ISSTRING + ISFIXEDLENGTH + ISFLOAT)
-        IF sourcetyp2 <> targettyp2 THEN Give_Error "Incorrect array type passed to function": EXIT FUNCTION
-
-        'check arrayname was followed by '()'
-        IF targettyp AND ISUDT THEN
-            'get UDT info
-            udtrefid = VAL(e$)
-            getid udtrefid
-            IF Error_Happened THEN EXIT FUNCTION
-            udtrefi = INSTR(e$, sp3) 'end of id
-            udtrefi2 = INSTR(udtrefi + 1, e$, sp3) 'end of u
-            udtrefu = VAL(MID$(e$, udtrefi + 1, udtrefi2 - udtrefi - 1))
-            udtrefi3 = INSTR(udtrefi2 + 1, e$, sp3) 'skip e
-            udtrefe = VAL(MID$(e$, udtrefi2 + 1, udtrefi3 - udtrefi2 - 1))
-            o$ = RIGHT$(e$, LEN(e$) - udtrefi3)
-            'note: most of the UDT info above is not required
-            IF LEFT$(o$, 4) <> "(0)*" THEN Give_Error "Expected arrayname()": EXIT FUNCTION
-        ELSE
-            IF RIGHT$(e$, 2) <> sp3 + "0" THEN Give_Error "Expected arrayname()": EXIT FUNCTION
-        END IF
-
-
-        idnum = VAL(e$)
-        getid idnum
-        IF Error_Happened THEN EXIT FUNCTION
-
-        IF targettyp AND ISFIXEDLENGTH THEN
-            targettypsize = CVL(MID$(id2.argsize, curarg * 4 - 4 + 1, 4))
-            IF id.tsize <> targettypsize THEN Give_Error "Incorrect array type passed to function": EXIT FUNCTION
-        END IF
-
-        IF MID$(sfcmemargs(targetid), curarg, 1) = CHR$(1) THEN 'cmem required?
-        IF cmemlist(idnum) = 0 THEN
-            cmemlist(idnum) = 1
-
-            recompile = 1
-        END IF
+    IF targettyp AND ISFIXEDLENGTH THEN
+        IF id.tsize <> CVL(MID$(id2.argsize, argn * 4 - 3, 4)) THEN Give_Error "Incorrect array type passed to " + kind$: EXIT SUB
     END IF
 
+    matchconventional targetid, argn, idnum
 
     IF id.linkid = 0 THEN
         'if id.linkid is 0, it means the number of array elements is definietly
         'known of the array being passed, this is not some "fake"/unknown array.
         'using the numer of array elements of a fake array would be dangerous!
-
+        nelereq = ASC(id2.nelereq, argn)
         IF nelereq = 0 THEN
-            'only continue if the number of array elements required is unknown
-            'and it needs to be set
-
-            IF id.arrayelements <> -1 THEN
-                nelereq = id.arrayelements
-                MID$(id2.nelereq, curarg, 1) = CHR$(nelereq)
-            END IF
-
+            'the number of array elements required is unknown: this array sets it
+            IF id.arrayelements > 0 THEN MID$(id2.nelereq, argn, 1) = CHR$(id.arrayelements)
             ids(targetid) = id2: idMarkGen = idMarkGen + 1
-
         ELSE
-
-            'the number of array elements required is known AND
-            'the number of elements in the array to be passed is known
-
-
-            'REMOVE FOR TESTING PURPOSES ONLY!!! SHOULD BE UNREM'd!
-            'print id.arrayelements,nelereq
-            '             1       ,  2
-
-            IF id.arrayelements <> nelereq THEN Give_Error "Passing arrays with a differing number of elements to a SUB/FUNCTION is not supported": EXIT FUNCTION
-
-
+            IF id.arrayelements <> nelereq THEN Give_Error "Passing arrays with a differing number of elements to a SUB/FUNCTION is not supported": EXIT SUB
         END IF
     END IF
-
 
     e$ = refer(e$, sourcetyp, 1)
-    IF Error_Happened THEN EXIT FUNCTION
-    GOTO dontevaluate
-END IF
+END SUB
 
-
-'note: not an array...
-
-'target is not an array
-
-IF (targettyp AND ISSTRING) = 0 THEN
-    IF (sourcetyp AND ISREFERENCE) THEN
-        idnum = VAL(e$) 'id# of sourcetyp
-
-        targettyp2 = targettyp: sourcetyp2 = sourcetyp
-
-        'get info about source/target
-        arr = 0: IF (sourcetyp2 AND ISARRAY) THEN arr = 1
-        passudtelement = 0: IF (targettyp2 AND ISUDT) = 0 AND (sourcetyp2 AND ISUDT) <> 0 THEN passudtelement = 1: sourcetyp2 = sourcetyp2 - ISUDT
-
-        'remove flags irrelevant for comparison... ISPOINTER,ISREFERENCE,ISINCONVENTIONALMEMORY,ISARRAY
-        targettyp2 = targettyp2 AND (511 + ISOFFSETINBITS + ISUDT + ISFLOAT + ISSTRING)
-        sourcetyp2 = sourcetyp2 AND (511 + ISOFFSETINBITS + ISUDT + ISFLOAT + ISSTRING)
-
-        'compare types
-        IF sourcetyp2 = targettyp2 THEN
-
-            IF sourcetyp AND ISUDT THEN
-                'udt/udt array
-
-                'get info
-                udtrefid = VAL(e$)
-                getid udtrefid
-                IF Error_Happened THEN EXIT FUNCTION
-
-
-            ELSE
-                'not a udt
-                IF arr THEN
-                    IF (sourcetyp2 AND ISOFFSETINBITS) THEN Give_Error "Cannot pass BIT array offsets": EXIT FUNCTION
-                    e$ = refer(e$, sourcetyp, 0)
-                    IF Error_Happened THEN EXIT FUNCTION
-                ELSE
-                    e$ = refer(e$, sourcetyp, 1)
-                    IF Error_Happened THEN EXIT FUNCTION
-                END IF
-            END IF 'udt?
-
-            'force recompile if target needs to be in cmem and the source is not
-            IF MID$(sfcmemargs(targetid), curarg, 1) = CHR$(1) THEN 'cmem required?
-            IF cmemlist(idnum) = 0 THEN
-                cmemlist(idnum) = 1
-                recompile = 1
-            END IF
-        END IF
-
-        GOTO dontevaluate
-    END IF 'similar
-END IF 'source is a reference
-
-ELSE 'string
-    'its a string
-
-    IF (sourcetyp AND ISREFERENCE) THEN
-        idnum = VAL(e$) 'id# of sourcetyp
-        IF MID$(sfcmemargs(targetid), curarg, 1) = CHR$(1) THEN 'cmem required?
-        IF cmemlist(idnum) = 0 THEN
-            cmemlist(idnum) = 1
-            recompile = 1
-        END IF
+'Passes e$ by reference to the parameter argn of targetid when it is a variable or element of the
+'parameter's type, or an array. Returns 0 when the value must be passed instead
+FUNCTION passbyreference (kind$, id2 AS idstruct, targetid, argn, targettyp AS LONG, e$, sourcetyp AS LONG)
+    IF (targettyp AND ISARRAY) THEN
+        passbyreference = 1
+        passarray kind$, id2, targetid, argn, targettyp, e$, sourcetyp
+        EXIT FUNCTION
     END IF
-END IF 'reference
+    IF (sourcetyp AND ISREFERENCE) = 0 THEN EXIT FUNCTION
+    idnum = VAL(e$) 'id# of sourcetyp
 
-END IF 'string
+    IF (targettyp AND ISSTRING) = 0 THEN
+        'compare types without the flags that do not matter
+        '(ISPOINTER, ISREFERENCE, ISINCONVENTIONALMEMORY, ISARRAY)
+        valueflags = 511 + ISOFFSETINBITS + ISUDT + ISFLOAT + ISSTRING
+        t = sourcetyp AND valueflags
+        IF (targettyp AND ISUDT) = 0 AND (t AND ISUDT) <> 0 THEN t = t - ISUDT
+        IF t <> (targettyp AND valueflags) THEN EXIT FUNCTION
+        passbyreference = 1
 
-END IF 'dereference was not used
-END IF 'pointer
-
-'String-numeric mismatch?
-IF targettyp AND ISSTRING THEN
-    IF (sourcetyp AND ISSTRING) = 0 THEN
-        nth = curarg
-        IF omitarg_last <> 0 AND nth > omitarg_last THEN nth = nth - 1
-        IF ids(targetid).args = 1 THEN Give_Error "String required for function": EXIT FUNCTION
-        Give_Error str_nth$(nth) + " function argument requires a string": EXIT FUNCTION
-    END IF
-END IF
-'FRE takes a number or a string: FRE(text$) asks for the free string space, as FRE(0) does
-IF (sourcetyp AND ISSTRING) <> 0 AND RTRIM$(ids(targetid).callname) = "func_fre" THEN sourcetyp = LONGTYPE - ISPOINTER
-IF (targettyp AND ISSTRING) = 0 THEN
-    IF sourcetyp AND ISSTRING THEN
-        nth = curarg
-        IF omitarg_last <> 0 AND nth > omitarg_last THEN nth = nth - 1
-        IF ids(targetid).args = 1 THEN Give_Error "Number required for function": EXIT FUNCTION
-        Give_Error str_nth$(nth) + " function argument requires a number": EXIT FUNCTION
-    END IF
-END IF
-
-'change to "non-pointer" value
-IF (sourcetyp AND ISREFERENCE) THEN
-    e$ = refer(e$, sourcetyp, 0)
-    IF Error_Happened THEN EXIT FUNCTION
-END IF
-
-IF explicitreference = 0 THEN
-    IF targettyp AND ISUDT THEN
-        nth = curarg
-        IF omitarg_last <> 0 AND nth > omitarg_last THEN nth = nth - 1
-        IF qbnexprefix_set AND udtxcname(targettyp AND 511) = "_MEM" THEN
-            x$ = "'" + MID$(RTRIM$(udtxcname(targettyp AND 511)), 2) + "'"
+        IF sourcetyp AND ISUDT THEN 'udt/udt array
+            getid idnum
+        ELSEIF sourcetyp AND ISARRAY THEN
+            IF (t AND ISOFFSETINBITS) THEN Give_Error "Cannot pass BIT array offsets": EXIT FUNCTION
+            e$ = refer(e$, sourcetyp, 0)
         ELSE
-            x$ = "'" + RTRIM$(udtxcname(targettyp AND 511)) + "'"
+            e$ = refer(e$, sourcetyp, 1)
         END IF
-        IF ids(targetid).args = 1 THEN Give_Error "TYPE " + x$ + " required for function": EXIT FUNCTION
-        Give_Error str_nth$(nth) + " function argument requires TYPE " + x$: EXIT FUNCTION
-    END IF
-ELSE
-    IF sourcetyp AND ISUDT THEN Give_Error "Number required for function": EXIT FUNCTION
-END IF
-
-IF (targettyp AND ISPOINTER) THEN 'pointer required
-IF (targettyp AND ISSTRING) THEN GOTO dontevaluate 'no changes required
-'a number passed by reference takes the next unique number (once the name of its
-'temporary) so the numbers later code takes (and the QIR labels made from them) stay the same
-ignore = uniquenumber
-GOTO dontevaluate
-END IF
-
-dontevaluate:
-
-'***special case****
-IF n$ = "_MEM" OR (n$ = "MEM" AND qbnexprefix_set = 1) THEN
-    IF args = 1 THEN
-        IF curarg = 1 THEN GOTO evalfuncspecial
-    END IF
-    IF args = 2 THEN
-        IF curarg = 2 THEN GOTO evalfuncspecial
-    END IF
-END IF
-
-firsti = i + 1
-curarg = curarg + 1
-END IF
-
-IF (curarg >= omitarg_first AND curarg <= omitarg_last) AND i = n THEN
-    targettyp = CVL(MID$(id2.arg, curarg * 4 - 4 + 1, 4))
-    'IF (targettyp AND ISSTRING) THEN Give_Error "QBNex doesn't support optional string arguments for functions yet!": EXIT FUNCTION
-        curarg = curarg + omitargs
+        IF Error_Happened THEN EXIT FUNCTION
     END IF
 
-NEXT
-END IF
-
-IF n$ = "UBOUND" OR n$ = "LBOUND" THEN
-    ignore$ = refer$(ulboundarray$, sourcetyp, 1)
-    IF Error_Happened THEN EXIT FUNCTION
-    r$ = "@"
-    typ& = INTEGER64TYPE - ISPOINTER
-    GOTO evalfuncspecial
-END IF
-
-evalfuncspecial:
-
-IF n$ = "ABS" THEN typ& = sourcetyp 'ABS Note: ABS() returns argument #1's type
-
-'QB-like conversion of math functions returning floating point values
-IF n$ = "SIN" OR n$ = "COS" OR n$ = "TAN" OR n$ = "ATN" OR n$ = "SQR" OR n$ = "LOG" THEN
-    b = sourcetyp AND 511
-    IF sourcetyp AND ISFLOAT THEN
-        'Default is FLOATTYPE
-        IF b = 64 THEN typ& = DOUBLETYPE - ISPOINTER
-        IF b = 32 THEN typ& = SINGLETYPE - ISPOINTER
-    ELSE
-        'Default is FLOATTYPE
-        IF b <= 32 THEN typ& = DOUBLETYPE - ISPOINTER
-        IF b <= 16 THEN typ& = SINGLETYPE - ISPOINTER
-    END IF
-END IF
-
-IF id2.ret = ISUDT + (1) THEN
-    'a function returning a _MEM takes the next unique number (once the name of its
-    'temporary) so the numbers later code takes (and the QIR labels made from them) stay the same
-    ignore = uniquenumber
-END IF
-
-evaluatefunc$ = r$
+    matchconventional targetid, argn, idnum
 END FUNCTION
 
+'Passes the value of e$: its type must fit the parameter, and a reference is read. nth is the number
+'of the argument in messages, args the number the SUB/FUNCTION takes, anynumber set when any number type is right
+SUB passbyvalue (kind$, nth, args, targettyp AS LONG, anynumber, e$, sourcetyp AS LONG)
+    IF (targettyp AND ISSTRING) <> (sourcetyp AND ISSTRING) THEN
+        IF targettyp AND ISSTRING THEN need$ = "string" ELSE need$ = "number"
+        IF args = 1 THEN
+            Give_Error UCASE$(LEFT$(need$, 1)) + MID$(need$, 2) + " required for " + kind$
+        ELSE
+            Give_Error str_nth$(nth) + " " + kind$ + " argument requires a " + need$
+        END IF
+        EXIT SUB
+    END IF
+
+    'change to "non-pointer" value
+    IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
+    IF Error_Happened THEN EXIT SUB
+
+    IF anynumber THEN
+        IF sourcetyp AND ISUDT THEN Give_Error "Number required for " + kind$
+        EXIT SUB
+    END IF
+    IF (targettyp AND ISUDT) = 0 THEN EXIT SUB
+
+    x$ = RTRIM$(udtxcname(targettyp AND 511))
+    IF qbnexprefix_set <> 0 AND x$ = "_MEM" THEN x$ = "MEM"
+    IF args = 1 THEN
+        Give_Error "TYPE '" + x$ + "' required for " + kind$
+    ELSE
+        Give_Error str_nth$(nth) + " " + kind$ + " argument requires TYPE '" + x$ + "'"
+    END IF
+END SUB
+
+'Reports a wrong number of arguments of the function id2
+SUB wrongargcount (id2 AS idstruct)
+    IF LEN(id2.hr_syntax) > 0 THEN
+        Give_Error "Incorrect number of arguments - Reference: " + id2.hr_syntax
+    ELSE
+        Give_Error "Incorrect number of arguments passed to function"
+    END IF
+END SUB
+
+'Whether the function id2 (n$) without a special format can be called with args arguments
+FUNCTION argcountfits (id2 AS idstruct, n$, args)
+    IF id2.args = args THEN argcountfits = 1: EXIT FUNCTION
+    IF n$ = "ASC" AND args = 2 THEN argcountfits = 1: EXIT FUNCTION
+    'a variadic DECLARE LIBRARY function (last parameter ...): more arguments may follow
+    IF id2.ccall <> 0 AND args > id2.args THEN
+        IF INSTR(IrVarArgs, CHR$(1) + LTRIM$(RTRIM$(removecast$(RTRIM$(id2.callname)))) + CHR$(1)) THEN argcountfits = 1: EXIT FUNCTION
+    END IF
+    IF id2.overloaded = -1 AND (args >= id2.minargs AND args <= id2.args) THEN argcountfits = 1
+END FUNCTION
+
+'Checks the argument e$ (the elements as written) of the function id2 for its parameter argn. Returns 1
+'when it settles the value of the function: r$ and its type typ. sourcetyp becomes the argument's type.
+'symbol$ is the type symbol of a function that packs or unpacks numbers (MKI$, _CV ...)
+FUNCTION evaluatefuncarg (id2 AS idstruct, n$, targetid, args AS LONG, argn, nth, symbol$, e$, sourcetyp AS LONG, r$, typ AS LONG)
+    dollar = (RTRIM$(id2.musthave) = "$")
+    IF LEFT$(e$, 2) = "(" + sp THEN dereference = 1 ELSE dereference = 0
+
+    IF n$ = "INPUT" AND dollar <> 0 AND argn = 2 THEN
+        IF LEFT$(e$, 2) = "#" + sp THEN e$ = RIGHT$(e$, LEN(e$) - 2)
+    END IF
+
+    IF n$ = "ASC" AND argn = 2 THEN
+        e$ = evaluatetotyp$(e$, 32&)
+        typ = LONGTYPE - ISPOINTER
+        evaluatefuncarg = 1: EXIT FUNCTION
+    END IF
+
+    '_OFFSET(name) of a SUB/FUNCTION is the address of a C function that runs it (a callback for
+    'library code)
+    IF n$ = "_OFFSET" THEN
+        IF LEN(IrProcAddrName$(e$)) THEN
+            IF IrProcAddrBad THEN Give_Error "_OFFSET of a SUB/FUNCTION: its parameters must be numbers or variable-length strings": EXIT FUNCTION
+            r$ = "@": typ = UOFFSETTYPE - ISPOINTER
+            evaluatefuncarg = 1: EXIT FUNCTION
+        END IF
+    END IF
+
+    e2$ = e$
+    e$ = evaluate(e$, sourcetyp)
+    IF Error_Happened THEN EXIT FUNCTION
+
+    'the ... part of a variadic DECLARE LIBRARY function: any number or string
+    IF argn > id2.args THEN readplainvalue e$, sourcetyp, "after the declared arguments": EXIT FUNCTION
+    targettyp = CVL(MID$(id2.arg, argn * 4 - 3, 4))
+
+    SELECT CASE n$
+        CASE "_MEM"
+            IF argn = 1 THEN
+                IF args = 1 THEN targettyp = -7
+                IF args = 2 AND (sourcetyp AND ISOFFSET) = 0 THEN Give_Error "Expected _MEM(_OFFSET-value,...)": EXIT FUNCTION
+            END IF
+
+        CASE "_OFFSET"
+            IF (sourcetyp AND ISREFERENCE) = 0 THEN Give_Error qbnexprefix$ + "OFFSET expects the name of a variable/array": EXIT FUNCTION
+            IF (sourcetyp AND ISARRAY) <> 0 AND (sourcetyp AND ISOFFSETINBITS) <> 0 THEN Give_Error qbnexprefix$ + "OFFSET cannot reference _BIT type arrays": EXIT FUNCTION
+            ignore$ = evaluatetotyp$(e2$, -6)
+            r$ = "@": typ = UOFFSETTYPE - ISPOINTER
+            evaluatefuncarg = 1: EXIT FUNCTION
+
+        CASE "MKSMBF", "MKDMBF"
+            IF (sourcetyp AND ISOFFSET) <> 0 AND dollar <> 0 THEN Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
+
+        CASE "ENVIRON"
+            IF sourcetyp AND ISSTRING THEN
+                IF sourcetyp AND ISREFERENCE THEN e$ = refer(e$, sourcetyp, 0)
+                EXIT FUNCTION
+            END IF
+
+        CASE "LEN"
+            typ = LONGTYPE - ISPOINTER
+            evaluatefuncarg = 1
+            IF (sourcetyp AND ISREFERENCE) THEN
+                r$ = evaluatetotyp$(e2$, -5) 'use evaluatetotyp to get 'element' size
+            ELSEIF sourcetyp AND ISSTRING THEN
+                r$ = "@" 'a string expression
+            ELSE
+                Give_Error "String expression or variable name required in LEN statement"
+            END IF
+            EXIT FUNCTION
+
+        CASE "MKI", "MKL", "MKS", "MKD", "_MK"
+            targettyp = packedtype&(symbol$)
+            IF targettyp = 0 THEN Give_Error qbnexprefix$ + "MK only accepts numeric types": EXIT FUNCTION
+
+        CASE "CVI", "CVL", "CVS", "CVD", "_CV"
+            IF (sourcetyp AND ISSTRING) = 0 THEN Give_Error RTRIM$(id2.n) + " requires a STRING argument": EXIT FUNCTION
+            IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
+            IF Error_Happened THEN EXIT FUNCTION
+            typ = packedtype&(symbol$)
+            IF typ = 0 THEN Give_Error qbnexprefix$ + "CV cannot return STRING type!": EXIT FUNCTION
+            r$ = "@"
+            evaluatefuncarg = 1: EXIT FUNCTION
+
+        CASE "STRING" 'the character can be given as a string
+            IF argn = 2 AND (sourcetyp AND ISSTRING) <> 0 THEN
+                IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
+                IF Error_Happened THEN EXIT FUNCTION
+                sourcetyp = 64&
+                e$ = "@"
+            END IF
+    END SELECT
+
+    t = numberfunctype&(n$, dollar, e$, sourcetyp)
+    IF Error_Happened THEN EXIT FUNCTION
+    IF t THEN r$ = "@": typ = t: evaluatefuncarg = 1: EXIT FUNCTION
+
+    address$ = addressfunc$(n$, dollar, e$, sourcetyp, typ)
+    IF Error_Happened THEN EXIT FUNCTION
+    IF LEN(address$) THEN r$ = address$: evaluatefuncarg = 1: EXIT FUNCTION
+
+    passfuncarg id2, targetid, argn, nth, targettyp, dereference, e2$, e$, sourcetyp
+END FUNCTION
+
+'Passes the evaluated argument e$ (e2$ as written) to the parameter argn, of the type targettyp, of the
+'function id2. dereference: the argument is in brackets, so its value is passed
+SUB passfuncarg (id2 AS idstruct, targetid, argn, nth, targettyp AS LONG, dereference, e2$, e$, sourcetyp AS LONG)
+    SELECT CASE targettyp
+        CASE -2, -7, -8 'a block over a variable: evaluatetotyp$ knows these types
+            e$ = evaluatetotyp(e2$, targettyp)
+            EXIT SUB
+    END SELECT
+
+    IF (sourcetyp AND ISOFFSET) <> 0 AND (targettyp AND ISOFFSET) = 0 THEN
+        IF id2.internal_subfunc = 0 THEN Give_Error "Cannot convert _OFFSET type to other types": EXIT SUB
+    END IF
+
+    anynumber = (targettyp = -1) 'functions like STR$ take every number type
+    IF anynumber THEN
+        IF (sourcetyp AND ISSTRING) THEN Give_Error "Number required for function": EXIT SUB
+        targettyp = sourcetyp
+        IF (targettyp AND ISPOINTER) THEN targettyp = targettyp - ISPOINTER
+    END IF
+
+    IF (targettyp AND ISPOINTER) <> 0 AND dereference = 0 THEN
+        IF passbyreference("function", id2, targetid, argn, targettyp, e$, sourcetyp) THEN EXIT SUB
+    END IF
+
+    'FRE takes a number or a string: FRE(text$) asks for the free string space, as FRE(0) does
+    IF (sourcetyp AND ISSTRING) <> 0 AND RTRIM$(id2.callname) = "func_fre" THEN sourcetyp = LONGTYPE - ISPOINTER
+    passbyvalue "function", nth, id2.args, targettyp, anynumber, e$, sourcetyp
+END SUB
+
+'The arguments a function with the special format f$ can leave out: firstomit to lastomit, both 0 when none
+SUB omittableargs (f$, firstomit, lastomit)
+    firstomit = 0: lastomit = 0
+    argn = 0: inbrackets = 0
+    FOR i = 1 TO LEN(f$)
+        SELECT CASE MID$(f$, i, 1)
+            CASE "?"
+                argn = argn + 1
+                IF inbrackets <> 0 AND firstomit = 0 THEN firstomit = argn
+            CASE "[": inbrackets = 1
+            CASE "]": inbrackets = 0: lastomit = argn
+        END SELECT
+    NEXT
+END SUB
+
+'The name of the SUB or FUNCTION id2 in capitals, as the compiler and the emitter know it: a built-in
+'one that a $NOPREFIX program may also name without its _ (the syntax text has it) with the _
+FUNCTION commandname$ (id2 AS idstruct)
+    n$ = UCASE$(RTRIM$(id2.n))
+    IF LEFT$(id2.hr_syntax, 1) = "_" AND LEFT$(n$, 1) <> "_" THEN n$ = "_" + n$
+    commandname$ = n$
+END FUNCTION
+
+'Checks a call of the function in the global id with the arguments a2$; typ becomes the type of its value
+FUNCTION evaluatefunc$ (a2$, args AS LONG, typ AS LONG)
+    DIM id2 AS idstruct
+    a$ = a2$
+    id2 = id
+    targetid = currentid
+    typ = id2.ret
+    n$ = commandname$(id2)
+
+    IF AutoConsoleOnlyEligible THEN
+        IF RequiresGuiCore%(n$) THEN AutoConsoleOnlyEligible = 0
+    END IF
+
+    IF RTRIM$(id2.callname) = "func_stub" THEN Give_Error "Command not implemented": EXIT FUNCTION
+
+    firstomit = 0: lastomit = 0: omitted = 0
+    f$ = RTRIM$(id2.specialformat)
+    IF LEN(f$) THEN
+        IF args <> id2.args THEN
+            omittableargs f$, firstomit, lastomit
+            omitted = lastomit - firstomit + 1
+            IF args <> id2.args - omitted THEN wrongargcount id2: EXIT FUNCTION
+        END IF
+    ELSE
+        IF argcountfits(id2, n$, args) = 0 THEN wrongargcount id2: EXIT FUNCTION
+    END IF
+
+    IF UCASE$(n$) = "_IIF" OR UCASE$(n$) = "_TOSTR" THEN
+        evaluatefunc$ = evaluatechoice$(UCASE$(n$), a$, typ)
+        EXIT FUNCTION
+    END IF
+
+    'the PRINT statement looks for TAB and SPC calls by this callname prefix
+    r$ = RTRIM$(id2.callname) + "("
+
+    symbol$ = packedsymbol$(n$)
+    typefirst = (n$ = "_CV" OR (n$ = "_MK" AND RTRIM$(id2.musthave) = "$"))
+    bounds = (n$ = "UBOUND" OR n$ = "LBOUND")
+    argn = 1: firsti = 1: b = 0
+    IF id2.args THEN n = numelements(a$) ELSE n = 0
+    FOR i = 1 TO n
+        IF argn >= firstomit AND argn <= lastomit THEN
+            argn = argn + omitted
+            IF i = n THEN EXIT FOR
+        END IF
+
+        l$ = getelement(a$, i)
+        IF l$ = "(" THEN b = b + 1
+        IF l$ = ")" THEN b = b - 1
+        IF (l$ = "," AND b = 0) OR i = n THEN
+            IF i = n THEN e$ = getelements$(a$, firsti, i) ELSE e$ = getelements$(a$, firsti, i - 1)
+
+            IF argn = 1 AND typefirst <> 0 THEN
+                symbol$ = type2symbol$(e$)
+            ELSEIF argn = 1 AND bounds <> 0 THEN
+                'perform a "fake" evaluation of the array
+                e$ = evaluate(e$ + sp + "(" + sp + ")", sourcetyp)
+                IF Error_Happened THEN EXIT FUNCTION
+                IF (sourcetyp AND ISREFERENCE) = 0 OR (sourcetyp AND ISARRAY) = 0 THEN Give_Error "Expected array-name": EXIT FUNCTION
+            ELSEIF argn = 3 AND n$ = "_MEMGET" THEN
+                typ = memgettype&(e$)
+                IF Error_Happened THEN EXIT FUNCTION
+                ignore$ = evaluatetotyp(memoffset$, OFFSETTYPE - ISPOINTER)
+                ignore$ = evaluatetotyp(memblock$, -6)
+                r$ = "@"
+                EXIT FOR
+            ELSE
+                IF argn = 1 THEN memblock$ = e$ ELSE memoffset$ = e$
+                nth = argn: IF lastomit <> 0 AND nth > lastomit THEN nth = nth - 1
+                IF evaluatefuncarg(id2, n$, targetid, args, argn, nth, symbol$, e$, sourcetyp, r$, typ) THEN EXIT FOR
+            END IF
+            IF Error_Happened THEN EXIT FUNCTION
+
+            firsti = i + 1
+            argn = argn + 1
+        END IF
+    NEXT
+
+    SELECT CASE n$
+        CASE "UBOUND", "LBOUND"
+            r$ = "@"
+            typ = INTEGER64TYPE - ISPOINTER
+        CASE "ABS"
+            typ = sourcetyp 'the type of the argument
+        CASE "SIN", "COS", "TAN", "ATN", "SQR", "LOG"
+            'QB-like conversion of math functions returning floating point values: _FLOAT unless
+            'the argument fits a smaller type
+            b = sourcetyp AND 511
+            IF sourcetyp AND ISFLOAT THEN
+                IF b = 64 THEN typ = DOUBLETYPE - ISPOINTER
+                IF b = 32 THEN typ = SINGLETYPE - ISPOINTER
+            ELSE
+                IF b <= 32 THEN typ = DOUBLETYPE - ISPOINTER
+                IF b <= 16 THEN typ = SINGLETYPE - ISPOINTER
+            END IF
+    END SELECT
+
+    evaluatefunc$ = r$
+END FUNCTION
+
+'Checks that the reference e$ of type sourcetyp can be the block of bytes targettyp asks for:
+'-2 a whole variable/array, -4 a variable/element (-5 its size in bytes, -6 its offset),
+'-7 _MEM of a whole variable/array, -8 _MEMELEMENT of a variable/element
+SUB checkbyteblock (e$, sourcetyp AS LONG, targettyp AS LONG)
+    IF (sourcetyp AND ISREFERENCE) = 0 THEN Give_Error "Expected variable name/array element": EXIT SUB
+    IF sourcetyp AND ISOFFSETINBITS THEN Give_Error "Variable/element cannot be BIT aligned": EXIT SUB
+
+    IF sourcetyp AND ISUDT THEN
+        IF targettyp <= -4 AND targettyp >= -6 THEN
+            IF udtxvariable(sourcetyp AND 511) THEN Give_Error "UDT must have fixed size": EXIT SUB
+        END IF
+        getid VAL(e$)
+        EXIT SUB
+    END IF
+
+    IF (sourcetyp AND ISSTRING) <> 0 AND (sourcetyp AND ISFIXEDLENGTH) = 0 THEN
+        inarray = sourcetyp AND ISARRAY
+        IF inarray <> 0 AND targettyp <> -2 AND targettyp <> -7 AND RIGHT$(e$, 2) = sp3 + "0" THEN
+            Give_Error "Cannot pass array of variable-length strings": EXIT SUB
+        END IF
+        IF targettyp = -8 THEN Give_Error qbnexprefix$ + "MEMELEMENT cannot reference variable-length strings": EXIT SUB
+        IF inarray <> 0 AND targettyp = -7 THEN
+            Give_Error qbnexprefix$ + "MEM cannot reference a variable-length STRING array (its elements are not stored together); use _MEM of one STRING variable": EXIT SUB
+        END IF
+    END IF
+    ignore$ = refer(e$, sourcetyp, 0) 'its other checks
+END SUB
+
+'The value of a2$ converted to the type targettyp, or "@" for the blocks of bytes (targettyp < 0) of
+'checkbyteblock
 FUNCTION evaluatetotyp$ (a2$, targettyp AS LONG)
     'note: 'evaluatetotyp' no longer performs 'fixoperationorder' on a2$ (in many cases, this has already been done)
     a$ = a2$
     e$ = evaluate(a$, sourcetyp)
     IF Error_Happened THEN EXIT FUNCTION
 
-    'Offset protection:
-    IF sourcetyp AND ISOFFSET THEN
-        IF (targettyp AND ISOFFSET) = 0 AND targettyp >= 0 THEN
-            Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
-        END IF
-    END IF
-
-    '-4 a byte block over a variable/element, -5 its size in bytes, -6 its offset
-    IF targettyp = -4 OR targettyp = -5 OR targettyp = -6 THEN
-    IF (sourcetyp AND ISREFERENCE) = 0 THEN Give_Error "Expected variable name/array element": EXIT FUNCTION
-    IF (sourcetyp AND ISOFFSETINBITS) THEN Give_Error "Variable/element cannot be BIT aligned": EXIT FUNCTION
-
-    ' print "-4: evaluated as ["+e$+"]":sleep 1
-
-    IF (sourcetyp AND ISUDT) THEN 'User Defined Type
-    IF udtxvariable(sourcetyp AND 511) THEN Give_Error "UDT must have fixed size": EXIT FUNCTION
-    idnumber = VAL(e$)
-    i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i)
-    i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i)
-    E = VAL(e$)
-    i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i)
-    o$ = e$
-    getid idnumber
-    IF Error_Happened THEN EXIT FUNCTION
-    IF id.arraytype THEN
-        'whole array reference examplename()?
-        IF LEFT$(o$, 3) = "(0)" THEN
-            'use -2 type method
-            GOTO method2usealludt
-        END IF
-    END IF
-
-    IF E <> 0 THEN 'a specific element
-    IF (udtetype(E) AND ISSTRING) > 0 AND (udtetype(E) AND ISFIXEDLENGTH) = 0 AND (targettyp = -5) THEN
-        evaluatetotyp$ = "@"
-        EXIT FUNCTION
-    ELSEIF (udtetype(E) AND ISSTRING) > 0 AND (udtetype(E) AND ISFIXEDLENGTH) = 0 AND (targettyp = -4) THEN
-        ReserveUniqueNumber: evaluatetotyp$ = "@"
-        EXIT FUNCTION
-    END IF
-END IF
-ReserveUniqueNumber: evaluatetotyp$ = "@"
-EXIT FUNCTION
-END IF
-
-IF (sourcetyp AND ISARRAY) THEN 'Array reference
-'whole array reference examplename()?
-IF RIGHT$(e$, 2) = sp3 + "0" THEN
-    'use -2 type method
-    IF sourcetyp AND ISSTRING THEN
-        IF (sourcetyp AND ISFIXEDLENGTH) = 0 THEN
-            Give_Error "Cannot pass array of variable-length strings": EXIT FUNCTION
-        END IF
-    END IF
-    GOTO method2useall
-END IF
-'assume a specific element
-IF sourcetyp AND ISSTRING THEN
-    IF sourcetyp AND ISFIXEDLENGTH THEN
-        idnumber = VAL(e$)
-        getid idnumber
-        IF Error_Happened THEN EXIT FUNCTION
-        e$ = refer(e$, sourcetyp, 0)
-        IF Error_Happened THEN EXIT FUNCTION
-        ReserveUniqueNumber: evaluatetotyp$ = "@"
-    ELSE
-        e$ = refer(e$, sourcetyp, 0)
-        IF Error_Happened THEN EXIT FUNCTION
-
-        ReserveUniqueNumber: evaluatetotyp$ = "@"
-    END IF
-    EXIT FUNCTION
-END IF
-e$ = refer(e$, sourcetyp, 0)
-IF Error_Happened THEN EXIT FUNCTION
-ReserveUniqueNumber: evaluatetotyp$ = "@"
-EXIT FUNCTION
-END IF
-
-IF sourcetyp AND ISSTRING THEN 'String
-IF sourcetyp AND ISFIXEDLENGTH THEN
-    idnumber = VAL(e$)
-    getid idnumber
-    IF Error_Happened THEN EXIT FUNCTION
-    e$ = refer(e$, sourcetyp, 0)
-    IF Error_Happened THEN EXIT FUNCTION
-ELSE
-    e$ = refer(e$, sourcetyp, 0)
-    IF Error_Happened THEN EXIT FUNCTION
-END IF
-ReserveUniqueNumber: evaluatetotyp$ = "@"
-EXIT FUNCTION
-END IF
-
-'Standard variable
-e$ = refer(e$, sourcetyp, 1) 'get the variable's formal name
-IF Error_Happened THEN EXIT FUNCTION
-ReserveUniqueNumber: evaluatetotyp$ = "@"
-EXIT FUNCTION
-
-END IF '-4, -5, -6
-
-
-IF targettyp = -8 THEN '_MEMELEMENT: a _MEM block over one variable/element
-IF (sourcetyp AND ISREFERENCE) = 0 THEN Give_Error "Expected variable name/array element": EXIT FUNCTION
-IF (sourcetyp AND ISOFFSETINBITS) THEN Give_Error "Variable/element cannot be BIT aligned": EXIT FUNCTION
-
-
-IF (sourcetyp AND ISUDT) THEN 'User Defined Type
-idnumber = VAL(e$)
-i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i)
-i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i)
-i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i)
-o$ = e$
-getid idnumber
-IF Error_Happened THEN EXIT FUNCTION
-IF id.arraytype THEN
-    'whole array reference examplename()?
-    IF LEFT$(o$, 3) = "(0)" THEN
-        'use -7 type method
-        GOTO method2usealludt__7
-    END IF
-END IF
-evaluatetotyp$ = "@"
-
-EXIT FUNCTION
-END IF
-
-IF (sourcetyp AND ISARRAY) THEN 'Array reference
-'whole array reference examplename()?
-IF RIGHT$(e$, 2) = sp3 + "0" THEN
-    'use -7 type method
-    IF sourcetyp AND ISSTRING THEN
-        IF (sourcetyp AND ISFIXEDLENGTH) = 0 THEN
-            Give_Error "Cannot pass array of variable-length strings": EXIT FUNCTION
-        END IF
-    END IF
-    GOTO method2useall__7
-END IF
-
-idnumber = VAL(e$)
-getid idnumber
-IF Error_Happened THEN EXIT FUNCTION
-
-'assume a specific element
-
-IF sourcetyp AND ISSTRING THEN
-    IF sourcetyp AND ISFIXEDLENGTH THEN
-        e$ = refer(e$, sourcetyp, 0)
-        IF Error_Happened THEN EXIT FUNCTION
-        evaluatetotyp$ = "@"
-
-    ELSE
-
-        Give_Error qbnexprefix$ + "MEMELEMENT cannot reference variable-length strings": EXIT FUNCTION
-
-    END IF
-    EXIT FUNCTION
-END IF
-
-e$ = refer(e$, sourcetyp, 0)
-IF Error_Happened THEN EXIT FUNCTION
-evaluatetotyp$ = "@"
-
-EXIT FUNCTION
-END IF 'isarray
-
-IF sourcetyp AND ISSTRING THEN 'String
-IF sourcetyp AND ISFIXEDLENGTH THEN
-    idnumber = VAL(e$)
-    getid idnumber
-    IF Error_Happened THEN EXIT FUNCTION
-    e$ = refer(e$, sourcetyp, 0)
-    IF Error_Happened THEN EXIT FUNCTION
-ELSE
-    Give_Error qbnexprefix$ + "MEMELEMENT cannot reference variable-length strings": EXIT FUNCTION
-END IF
-evaluatetotyp$ = "@"
-
-EXIT FUNCTION
-END IF
-
-'Standard variable
-e$ = refer(e$, sourcetyp, 1) 'get the variable's formal name
-IF Error_Happened THEN EXIT FUNCTION
-evaluatetotyp$ = "@"
-
-EXIT FUNCTION
-
-END IF '-8
-
-
-IF targettyp = -7 THEN '_MEM: a _MEM block over a whole variable/array
-method2useall__7:
-IF (sourcetyp AND ISREFERENCE) = 0 THEN Give_Error "Expected variable name/array element": EXIT FUNCTION
-IF (sourcetyp AND ISOFFSETINBITS) THEN Give_Error "Variable/element cannot be BIT aligned": EXIT FUNCTION
-
-'User Defined Type
-IF (sourcetyp AND ISUDT) THEN
-    '           print "CI: -2 type from a UDT":sleep 1
-    idnumber = VAL(e$)
-    getid idnumber
-    IF Error_Happened THEN EXIT FUNCTION
-    method2usealludt__7:
-    ignore$ = variablesize$(-1) 'checks that the size is known
-    IF Error_Happened THEN EXIT FUNCTION
-    evaluatetotyp$ = "@"
-
-    EXIT FUNCTION
-END IF
-
-'Array reference
-IF (sourcetyp AND ISARRAY) THEN
-    IF sourcetyp AND ISSTRING THEN
-        IF (sourcetyp AND ISFIXEDLENGTH) = 0 THEN
-            Give_Error qbnexprefix$ + "MEM cannot reference a variable-length STRING array (its elements are not stored together); use _MEM of one STRING variable": EXIT FUNCTION
-        END IF
-    END IF
-
-    idnumber = VAL(e$)
-    getid idnumber
-    IF Error_Happened THEN EXIT FUNCTION
-
-    ignore$ = variablesize$(-1)
-    IF Error_Happened THEN EXIT FUNCTION
-    e$ = refer(e$, sourcetyp, 0)
-    IF Error_Happened THEN EXIT FUNCTION
-    evaluatetotyp$ = "@"
-
-    EXIT FUNCTION
-END IF
-
-'String
-IF sourcetyp AND ISSTRING THEN
-    IF (sourcetyp AND ISFIXEDLENGTH) = 0 THEN
-        'variable-length STRING (an extension): a block over its current characters,
-        'valid until the string is assigned again
-        e$ = refer(e$, sourcetyp, 0): IF Error_Happened THEN EXIT FUNCTION
-        evaluatetotyp$ = "@"
-        EXIT FUNCTION
-    END IF
-
-    idnumber = VAL(e$)
-    getid idnumber: IF Error_Happened THEN EXIT FUNCTION
-    e$ = refer(e$, sourcetyp, 0): IF Error_Happened THEN EXIT FUNCTION
-    evaluatetotyp$ = "@"
-
-    EXIT FUNCTION
-END IF
-
-'Standard variable
-e$ = refer(e$, sourcetyp, 1) 'get the variable's formal name
-IF Error_Happened THEN EXIT FUNCTION
-evaluatetotyp$ = "@"
-
-EXIT FUNCTION
-
-END IF '-7 _MEM structure helper
-
-
-IF targettyp = -2 THEN 'a byte block over a whole variable/array
-method2useall:
-' print "CI: eval2typ detected target type of -2 for ["+a2$+"] evaluated as ["+e$+"]":sleep 1
-
-IF (sourcetyp AND ISREFERENCE) = 0 THEN Give_Error "Expected variable name/array element": EXIT FUNCTION
-IF (sourcetyp AND ISOFFSETINBITS) THEN Give_Error "Variable/element cannot be BIT aligned": EXIT FUNCTION
-
-'User Defined Type
-IF (sourcetyp AND ISUDT) THEN
-    '           print "CI: -2 type from a UDT":sleep 1
-    idnumber = VAL(e$)
-    getid idnumber
-    IF Error_Happened THEN EXIT FUNCTION
-    method2usealludt:
-    ignore$ = variablesize$(-1) 'checks that the size is known
-    IF Error_Happened THEN EXIT FUNCTION
-    ReserveUniqueNumber: evaluatetotyp$ = "@"
-    EXIT FUNCTION
-END IF
-
-'Array reference
-IF (sourcetyp AND ISARRAY) THEN
-    'array of variable length strings (special case, can only refer to single element)
-    IF sourcetyp AND ISSTRING THEN
-        IF (sourcetyp AND ISFIXEDLENGTH) = 0 THEN
-            e$ = refer(e$, sourcetyp, 0)
-            IF Error_Happened THEN EXIT FUNCTION
-            ReserveUniqueNumber: evaluatetotyp$ = "@"
+    SELECT CASE targettyp
+        CASE -8 TO -4, -2
+            checkbyteblock e$, sourcetyp, targettyp
+            IF Error_Happened = 0 THEN evaluatetotyp$ = "@"
             EXIT FUNCTION
-        END IF
-    END IF
-    idnumber = VAL(e$)
-    getid idnumber
-    IF Error_Happened THEN EXIT FUNCTION
-    ignore$ = variablesize$(-1)
-    IF Error_Happened THEN EXIT FUNCTION
-    e$ = refer(e$, sourcetyp, 0)
-    IF Error_Happened THEN EXIT FUNCTION
-    ReserveUniqueNumber: evaluatetotyp$ = "@"
-    EXIT FUNCTION
-END IF
+    END SELECT
 
-'String
-IF sourcetyp AND ISSTRING THEN
-    IF sourcetyp AND ISFIXEDLENGTH THEN
-        idnumber = VAL(e$)
-        getid idnumber
-        IF Error_Happened THEN EXIT FUNCTION
-        e$ = refer(e$, sourcetyp, 0)
-        IF Error_Happened THEN EXIT FUNCTION
-    ELSE
+    IF (sourcetyp AND ISOFFSET) <> 0 AND (targettyp AND ISOFFSET) = 0 AND targettyp >= 0 THEN
+        Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
+    END IF
+    IF (sourcetyp AND ISSTRING) <> (targettyp AND ISSTRING) THEN
+        Give_Error "Illegal string-number conversion": EXIT FUNCTION
+    END IF
+    IF (targettyp AND ISPOINTER) <> 0 AND (sourcetyp AND ISSTRING) = 0 THEN
+        Give_Error "evaluatetotyp received a request for a pointer (unsupported)": EXIT FUNCTION
+    END IF
+
+    IF sourcetyp AND ISREFERENCE THEN
         e$ = refer(e$, sourcetyp, 0)
         IF Error_Happened THEN EXIT FUNCTION
     END IF
-    ReserveUniqueNumber: evaluatetotyp$ = "@"
-    EXIT FUNCTION
-END IF
-
-'Standard variable
-e$ = refer(e$, sourcetyp, 1) 'get the variable's formal name
-IF Error_Happened THEN EXIT FUNCTION
-ReserveUniqueNumber: evaluatetotyp$ = "@"
-EXIT FUNCTION
-
-END IF '-2
-
-
-'string?
-IF (sourcetyp AND ISSTRING) <> (targettyp AND ISSTRING) THEN
-    Give_Error "Illegal string-number conversion": EXIT FUNCTION
-END IF
-
-IF (sourcetyp AND ISSTRING) THEN
     evaluatetotyp$ = e$
-    IF (sourcetyp AND ISREFERENCE) THEN
-        evaluatetotyp$ = refer(e$, sourcetyp, 0)
-        IF Error_Happened THEN EXIT FUNCTION
+    IF sourcetyp AND ISSTRING THEN EXIT FUNCTION
+    IF sourcetyp AND ISPOINTER THEN
+        Give_Error "evaluatetotyp couldn't convert pointer type!": EXIT FUNCTION
     END IF
-    EXIT FUNCTION
-END IF
-
-'pointer required?
-IF (targettyp AND ISPOINTER) THEN
-    Give_Error "evaluatetotyp received a request for a pointer (unsupported)": EXIT FUNCTION
-    '...
-    Give_Error "Invalid pointer": EXIT FUNCTION
-END IF
-
-'change to "non-pointer" value
-IF (sourcetyp AND ISREFERENCE) THEN
-    e$ = refer(e$, sourcetyp, 0)
-    IF Error_Happened THEN EXIT FUNCTION
-END IF
-'check if successful
-IF (sourcetyp AND ISPOINTER) THEN
-    Give_Error "evaluatetotyp couldn't convert pointer type!": EXIT FUNCTION
-END IF
-
-'a float rounded to an integer is a new value
-IF (sourcetyp AND ISFLOAT) THEN
-    IF (targettyp AND ISFLOAT) = 0 THEN e$ = "@"
-END IF
-
-evaluatetotyp$ = e$
+    'a float rounded to an integer is a new value
+    IF (sourcetyp AND ISFLOAT) <> 0 AND (targettyp AND ISFLOAT) = 0 THEN evaluatetotyp$ = "@"
 END FUNCTION
 
+'Sets the pass rules of the optional elements TempList(1 TO templistn) of one [...] block
+SUB PassRulesOfBlock (templistn, MustPassOpt, MustPassOptNeedsFlag, PassFlag)
+    IF MustPassOpt <> 0 AND MustPassOptNeedsFlag = 0 THEN
+        'The MustPassOpt is a {}block which doesn't need a flag, so everything else needs to
+        'reference it
+        FOR x = 1 TO templistn
+            IF TempList(x) <> MustPassOpt THEN PassRule(TempList(x)) = -MustPassOpt
+        NEXT
+        EXIT SUB
+    END IF
+
+    'one flag for everything in the block: the one the MustPassOpt requires, or a unique one
+    FOR x = 1 TO templistn: PassRule(TempList(x)) = PassFlag: NEXT
+    IF MustPassOpt <> 0 OR templistn <> 0 THEN PassFlag = PassFlag * 2
+END SUB
+
+'Adds an entry with kind options (0: a value) to the lastt entries of a format, at this level of brackets
+'and with this lowest level since the entry before it
+SUB addformatentry (lastt, level, ditchlevel, kind)
+    lastt = lastt + 1
+    Lev(lastt) = level
+    PassRule(lastt) = 0
+    T(lastt) = kind
+    DitchLev(lastt) = ditchlevel: ditchlevel = level 'store & reset ditch level
+
+    EntryLev(lastt) = level 'default level when continuing a previously entered level
+    IF LevelEntered(level) = 0 THEN
+        EntryLev(lastt) = 0
+        FOR l = 1 TO level - 1
+            IF LevelEntered(l) = 1 THEN EntryLev(lastt) = l
+        NEXT
+    END IF
+    LevelEntered(level) = 1
+END SUB
+
+'Reads the format of a statement or function into the arrays of its entries: [ ] around what may be left
+'out, {A|B C} for one of some words, ? for a value, and other symbols. Returns the number of entries
+FUNCTION readformat (fmt$)
+    FOR i = 1 TO LEN(fmt$)
+        c$ = MID$(fmt$, i, 1)
+        SELECT CASE c$
+            CASE "["
+                level = level + 1
+                LevelEntered(level) = 0
+            CASE "]"
+                level = level - 1
+                IF level < ditchlevel THEN ditchlevel = level
+            CASE "?"
+                addformatentry lastt, level, ditchlevel, 0
+            CASE "{"
+                last = INSTR(i, fmt$, "}")
+                options = 0
+                DO
+                    p = INSTR(i + 1, fmt$, "|")
+                    IF p = 0 OR p > last THEN p = last
+                    options = options + 1
+                    words$ = MID$(fmt$, i + 1, p - i - 1)
+                    Opt$(lastt + 1, options) = words$
+                    OptWords(lastt + 1, options) = 1
+                    FOR x = 1 TO LEN(words$)
+                        IF ASC(words$, x) = 32 THEN OptWords(lastt + 1, options) = OptWords(lastt + 1, options) + 1
+                    NEXT
+                    i = p
+                LOOP UNTIL i = last
+                addformatentry lastt, level, ditchlevel, options
+                'there is no choice as to which word to use
+                IF options = 1 AND level = 0 THEN DontPass(lastt) = 1
+            CASE ELSE 'a symbol (like ( ) , . - etc.)
+                addformatentry lastt, level, ditchlevel, 1
+                Opt$(lastt, 1) = c$: OptWords(lastt, 1) = 1
+                DontPass(lastt) = 1
+        END SELECT
+    NEXT
+    readformat = lastt
+END FUNCTION
+
+'Sets how the presence of each optional block of the format's lastt entries is passed (PassRule).
+'Returns the first flag that is not in use: 1 without flags
+FUNCTION setpassrules (lastt)
+    PassFlag = 1
+    'Note: For something like [{HELLO}x] a choice between passing 'hello' or passing a flag to signify x was specified
+    '      has to be made, in such cases, a flag is preferable to wasting a full new int32 on 'hello'
+    DO
+        l = l + 1
+        inblock = 0
+        deeper = 0
+        FOR x = 1 TO lastt
+            IF Lev(x) > l THEN deeper = 1
+            IF inblock <> 0 AND EntryLev(x) < l THEN 'end of block reached
+                PassRulesOfBlock templistn, MustPassOpt, MustPassOptNeedsFlag, PassFlag
+                inblock = 0
+            END IF
+            IF Lev(x) = l THEN
+                IF EntryLev(x) < l THEN 'just (re)entered this level (not continuing along it)
+                    inblock = 1
+                    MustPassOpt = 0 'the FIRST entry in the block which must be passed
+                    templistn = 0
+                END IF
+                IF inblock THEN
+                    IF T(x) <> 1 THEN
+                        'neither a symbol nor a {}block with only one option: it must be passed. A {}block
+                        'saves a flag, which a ? needs (Consider [{A|B}?], where a flag is not required)
+                        IF MustPassOpt = 0 THEN
+                            MustPassOpt = x: MustPassOptNeedsFlag = (T(x) = 0)
+                        ELSEIF MustPassOptNeedsFlag <> 0 AND T(x) > 1 THEN
+                            MustPassOpt = x: MustPassOptNeedsFlag = 0
+                        END IF
+                        templistn = templistn + 1: TempList(templistn) = x
+                    ELSEIF DontPass(x) = 0 THEN
+                        'a {}block with only one option MAY not need to be passed, depending on if anything
+                        'else in this block could make the existance of it assumed
+                        templistn = templistn + 1: TempList(templistn) = x: DontPass(x) = 1
+                    END IF
+                END IF
+            END IF
+        NEXT
+        IF inblock THEN PassRulesOfBlock templistn, MustPassOpt, MustPassOptNeedsFlag, PassFlag
+    LOOP WHILE deeper
+    setpassrules = PassFlag
+END FUNCTION
+
+'The position of the first text of the format's entry x in the elements first to last of a$ (which has
+'n), outside brackets and not after a comma; 0 for none. which: the number of this text in the entry
+FUNCTION findoption (a$, x, first, last, n, which)
+    FOR o = 1 TO T(x)
+        words = OptWords(x, o)
+        wanted$ = UCASE$(RTRIM$(Opt$(x, o)))
+        depth = 0
+        FOR p = first TO last
+            IF p + words - 1 > n THEN EXIT FOR 'not enough elements exist
+            c$ = getelement$(a$, p)
+            IF depth = 0 THEN
+                FOR w = 2 TO words
+                    c$ = c$ + " " + getelement$(a$, p + w - 1)
+                NEXT
+                IF c$ = wanted$ OR (qbnexprefix_set = 1 AND "_" + c$ = wanted$) THEN
+                    IF found = 0 OR p < found THEN found = p: which = o
+                    EXIT FOR
+                END IF
+            END IF
+            SELECT CASE ASC(c$)
+                CASE 40: depth = depth + 1 '(
+                CASE 41 ')
+                    depth = depth - 1
+                    IF depth = -1 THEN EXIT FOR
+                CASE 44: IF depth = 0 THEN EXIT FOR ',
+            END SELECT
+        NEXT
+    NEXT
+    findoption = found
+END FUNCTION
+
+'If the elements of a$ from first on can be one value: no comma outside brackets, all of them closed
+FUNCTION isonevalue (a$, first, n)
+    FOR p = first TO n
+        SELECT CASE getelement$(a$, p)
+            CASE "(": depth = depth + 1
+            CASE ")": depth = depth - 1: IF depth = -1 THEN EXIT FUNCTION
+            CASE ",": IF depth = 0 THEN EXIT FUNCTION
+        END SELECT
+    NEXT
+    isonevalue = (depth = 0)
+END FUNCTION
+
+'The message for the arguments a$ which do not fit the format of id
+FUNCTION formaterror$ (a$, n)
+    IF LEN(id.hr_syntax) > 0 THEN
+        formaterror$ = "Syntax error - Reference: " + id.hr_syntax
+        EXIT FUNCTION
+    END IF
+    formaterror$ = "Syntax error"
+    IF id.internal_subfunc = 0 THEN 'a SUB of the program: its arguments have a comma between them
+        args = SGN(LEN(a$))
+        FOR i = 1 TO n
+            SELECT CASE getelement$(a$, i)
+                CASE "(": depth = depth + 1
+                CASE ")": depth = depth - 1
+                CASE ",": IF depth = 0 THEN args = args + 1
+            END SELECT
+        NEXT
+        IF args <> id.args THEN formaterror$ = "Incorrect number of arguments passed to SUB"
+    END IF
+END FUNCTION
+
+'Fits the arguments a$ (ca$ as written) to the lastt entries of the format of id: separgs$() gets the
+'value of each ? entry, CHR$(0) and the number of the text found of the others, and "n-ll" for what is
+'left out. 0 when they do not fit
+FUNCTION matchformat (a$, ca$, lastt)
+    'Consider: "?,[?]"
+    'Notes: The comma is mandatory but the second ? is entirely optional
+    'Consider: "[?[{B}?]{A}]?"
+    'Notes: As unlikely as the above is, it is still valid, but pivots on the outcome of {A} being present
+    'Consider: "[?]{A}"
+    'Consider: "[?{A}][?{B}][?{C}]?"
+    'Notes: The trick here is to realize {A} has greater priority than {B}, so all lines of enquiry must
+    '       be exhausted before considering {B}
+
+    'Each optional entry is a branch which is taken first (this usually involves moving up a level) and
+    'left out when what follows does not fit
+    DIM BranchFormatPos(1 TO 100) AS LONG
+    DIM BranchTaken(1 TO 100) AS LONG
+    DIM BranchInputPos(1 TO 100) AS LONG
+    DIM BranchWithExpression(1 TO 100) AS LONG 'the value expected before the entry, 0 for none
+    DIM BranchLevel(1 TO 100) AS LONG 'Level before this branch was/wasn't taken
+
+    FOR x = 1 TO lastt: separgs$(x) = "n-ll": NEXT
+    n = numelements(ca$)
+    i = 1 'Position within ca$
+    x = 1
+    DO
+        fits = 1
+        IF x > lastt THEN
+            IF Expression THEN 'the last value
+                fits = (i <= n)
+                IF fits THEN separgs$(Expression) = getelements$(ca$, i, n): fits = isonevalue(a$, i, n)
+            ELSE
+                fits = (i = n + 1) 'Trailing content?
+            END IF
+            IF fits THEN EXIT DO
+        ELSE
+            IF DitchLev(x) < level THEN level = DitchLev(x) 'we can only go as low as the 'ditch' will allow us
+            IF EntryLev(x) <= level THEN 'possible to enter level
+                IF T(x) = 0 AND Expression <> 0 THEN
+                    fits = 0 'a value before this one, which we assumed would be present, was not
+                ELSE
+                    'But was this optional or were we forced to be on this level?
+                    IF EntryLev(x) < Lev(x) AND level <= EntryLev(x) THEN
+                        Branches = Branches + 1
+                        BranchFormatPos(Branches) = x
+                        BranchTaken(Branches) = 1
+                        BranchInputPos(Branches) = i
+                        BranchWithExpression(Branches) = Expression
+                        BranchLevel(Branches) = level
+                        IF T(x) = 0 THEN level = Lev(x)
+                    END IF
+                    IF T(x) = 0 THEN
+                        Expression = x
+                    ELSE
+                        IF Expression THEN last = n ELSE last = i
+                        position = 0
+                        IF i <= n THEN position = findoption(a$, x, i, last, n, which)
+                        IF position > 0 AND (Expression = 0 OR position > i) THEN
+                            level = Lev(x)
+                            IF Expression THEN separgs$(Expression) = getelements$(ca$, i, position - 1): Expression = 0
+                            i = position + OptWords(x, which)
+                            separgs$(x) = CHR$(0) + str2(which)
+                        ELSEIF Lev(x) > EntryLev(x) THEN
+                            BranchTaken(Branches) = 0 'don't enter the optional higher level and continue as normal
+                        ELSE
+                            fits = 0
+                        END IF
+                    END IF
+                END IF
+            END IF
+        END IF
+
+        IF fits = 0 THEN
+            'back to the last branch that was taken, which now is not
+            DO WHILE Branches
+                IF BranchTaken(Branches) THEN EXIT DO
+                Branches = Branches - 1 'it has already been tried both ways
+            LOOP
+            IF Branches = 0 THEN EXIT FUNCTION
+            BranchTaken(Branches) = 0
+            Expression = BranchWithExpression(Branches)
+            i = BranchInputPos(Branches)
+            x = BranchFormatPos(Branches)
+            level = BranchLevel(Branches)
+            IF Expression THEN separgs$(Expression) = "n-ll"
+            FOR x2 = x TO lastt: separgs$(x2) = "n-ll": NEXT
+        END IF
+        x = x + 1
+    LOOP
+    matchformat = 1
+END FUNCTION
+
+'Splits the arguments a$ (ca$ as written) of the statement or function id by its format into separgs$(),
+'"N-LL" for one that is left out. pass&: the flags for which optional parts are there. Returns 1 when
+'there are such flags. seperateargs_error is set when the arguments do not fit
 FUNCTION seperateargs (a$, ca$, pass&)
     pass& = 0
 
@@ -2347,563 +1449,39 @@ FUNCTION seperateargs (a$, ca$, pass&)
     'and one after them
     FOR i = 1 TO separgsUsed
         separgs$(i) = ""
-        separgslayout$(i) = ""
-    NEXT
-    IF separgsUsed > OptMax THEN separgsUsed = OptMax
-    FOR i = 1 TO separgsUsed
-                Lev(i) = 0
-                EntryLev(i) = 0
-                DitchLev(i) = 0
-                DontPass(i) = 0
-                TempList(i) = 0
-                PassRule(i) = 0
-                LevelEntered(i) = 0
+        IF i <= OptMax THEN DontPass(i) = 0
     NEXT
     separgsUsed = 0
+    IF id.args = 0 THEN EXIT FUNCTION 'no arguments!
 
-    DIM id2 AS idstruct
-
-    id2 = id
-
-    IF id2.args = 0 THEN EXIT FUNCTION 'no arguments!
-
-
-    s$ = id2.specialformat
-    s$ = RTRIM$(s$)
-
-    'build a special format if none exists
-            IF s$ = "" THEN
-                FOR i = 1 TO id2.args
-                    IF i <> 1 THEN s$ = s$ + ",?" ELSE s$ = "?"
-                NEXT
-            END IF
-
-            separgsUsed = LEN(s$) + 1: IF separgsUsed > OptMax + 1 THEN separgsUsed = OptMax + 1
-
-            'note: dim'd arrays moved to global to prevent high recreation cost
-
-            PassFlag = 1
-            nextentrylevel = 0
-            nextentrylevelset = 1
-            level = 0
-            lastt = 0
-            ditchlevel = 0
-            FOR i = 1 TO LEN(s$)
-                s2$ = MID$(s$, i, 1)
-
-                IF s2$ = "[" THEN
-                    level = level + 1
-                    LevelEntered(level) = 0
-                    GOTO nextsymbol
-                END IF
-
-                IF s2$ = "]" THEN
-                    level = level - 1
-                    IF level < ditchlevel THEN ditchlevel = level
-                    GOTO nextsymbol
-                END IF
-
-                IF s2$ = "{" THEN
-                    lastt = lastt + 1: Lev(lastt) = level: PassRule(lastt) = 0
-                    DitchLev(lastt) = ditchlevel: ditchlevel = level 'store & reset ditch level
-                    i = i + 1
-                    i2 = INSTR(i, s$, "}")
-                    numopts = 0
-                    nextopt:
-                    numopts = numopts + 1
-                    i3 = INSTR(i + 1, s$, "|")
-                    IF i3 <> 0 AND i3 < i2 THEN
-                        Opt$(lastt, numopts) = MID$(s$, i, i3 - i)
-                        i = i3 + 1: GOTO nextopt
-                    END IF
-                    Opt$(lastt, numopts) = MID$(s$, i, i2 - i)
-                    T(lastt) = numopts
-                    'calculate words in each option
-                    FOR x = 1 TO T(lastt)
-                        w = 1
-                        x2 = 1
-                        newword:
-                        IF INSTR(x2, RTRIM$(Opt$(lastt, x)), " ") THEN w = w + 1: x2 = INSTR(x2, RTRIM$(Opt$(lastt, x)), " ") + 1: GOTO newword
-                        OptWords(lastt, x) = w
-                    NEXT
-                    i = i2
-
-                    'set entry level routine
-                    EntryLev(lastt) = level 'default level when continuing a previously entered level
-                    IF LevelEntered(level) = 0 THEN
-                        EntryLev(lastt) = 0
-                        FOR i2 = 1 TO level - 1
-                            IF LevelEntered(i2) = 1 THEN EntryLev(lastt) = i2
-                        NEXT
-                    END IF
-                    LevelEntered(level) = 1
-
-                    GOTO nextsymbol
-                END IF
-
-                IF s2$ = "?" THEN
-                    lastt = lastt + 1: Lev(lastt) = level: PassRule(lastt) = 0
-                    DitchLev(lastt) = ditchlevel: ditchlevel = level 'store & reset ditch level
-                    T(lastt) = 0
-                    'set entry level routine
-                    EntryLev(lastt) = level 'default level when continuing a previously entered level
-                    IF LevelEntered(level) = 0 THEN
-                        EntryLev(lastt) = 0
-                        FOR i2 = 1 TO level - 1
-                            IF LevelEntered(i2) = 1 THEN EntryLev(lastt) = i2
-                        NEXT
-                    END IF
-                    LevelEntered(level) = 1
-
-                    GOTO nextsymbol
-                END IF
-
-                'assume "special" character (like ( ) , . - etc.)
-                lastt = lastt + 1: Lev(lastt) = level: PassRule(lastt) = 0
-                DitchLev(lastt) = ditchlevel: ditchlevel = level 'store & reset ditch level
-            T(lastt) = 1: Opt$(lastt, 1) = s2$: OptWords(lastt, 1) = 1: DontPass(lastt) = 1
-
-                'set entry level routine
-                EntryLev(lastt) = level 'default level when continuing a previously entered level
-                IF LevelEntered(level) = 0 THEN
-                    EntryLev(lastt) = 0
-                    FOR i2 = 1 TO level - 1
-                        IF LevelEntered(i2) = 1 THEN EntryLev(lastt) = i2
-                    NEXT
-                END IF
-                LevelEntered(level) = 1
-
-                GOTO nextsymbol
-
-                nextsymbol:
-            NEXT
-
-
-
-
-            'Any symbols already have dontpass() set to 1
-            'This sets any {}blocks with only one option/word (eg. {PRINT}) at the lowest level to dontpass()=1
-            'because their content is manadatory and there is no choice as to which word to use
-            FOR x = 1 TO lastt
-                IF Lev(x) = 0 THEN
-                    IF T(x) = 1 THEN DontPass(x) = 1
-                END IF
-            NEXT
-
-
-
-            x1 = 0 'the 'x' position of the beginning element of the current levelled block
-            MustPassOpt = 0 'the 'x' position of the FIRST opt () in the block which must be passed
-            MustPassOptNeedsFlag = 0 '{}blocks don't need a flag, ? blocks do
-
-            'Note: For something like [{HELLO}x] a choice between passing 'hello' or passing a flag to signify x was specified
-            '      has to be made, in such cases, a flag is preferable to wasting a full new int32 on 'hello'
-
-            templistn = 0
-            FOR l = 1 TO 32767
-                scannextlevel = 0
-                FOR x = 1 TO lastt
-                    IF Lev(x) > l THEN scannextlevel = 1
-
-                    IF x1 THEN
-                        IF EntryLev(x) < l THEN 'end of block reached
-                        IF MustPassOpt THEN
-                            'If there's an opt () which must be passed that will be identified,
-                            'all the 1 option {}blocks can be assumed...
-                            IF MustPassOptNeedsFlag THEN
-                                'The MustPassOpt requires a flag, so use the same flag for everything
-                                FOR x2 = 1 TO templistn
-                                    PassRule(TempList(x2)) = PassFlag
-                                NEXT
-                                PassFlag = PassFlag * 2
-                            ELSE
-                                'The MustPassOpt is a {}block which doesn't need a flag, so everything else needs to
-                                'reference it
-                                FOR x2 = 1 TO templistn
-                                    IF TempList(x2) <> MustPassOpt THEN PassRule(TempList(x2)) = -MustPassOpt
-                                NEXT
-                            END IF
-                        ELSE
-                            'if not, use a unique flag for everything in this block
-                            FOR x2 = 1 TO templistn: PassRule(TempList(x2)) = PassFlag: NEXT
-                                IF templistn <> 0 THEN PassFlag = PassFlag * 2
-                            END IF
-                            x1 = 0
-                        END IF
-                    END IF
-
-
-                    IF Lev(x) = l THEN 'on same level
-                    IF EntryLev(x) < l THEN 'just (re)entered this level (not continuing along it)
-                    x1 = x 'set x1 to the starting element of this level
-                    MustPassOpt = 0
-                    templistn = 0
-                END IF
-            END IF
-
-            IF x1 THEN
-                IF Lev(x) = l THEN 'same level
-
-                IF T(x) <> 1 THEN
-                    'It isn't a symbol or a {}block with only one option therefore this opt () must be passed
-                    IF MustPassOpt = 0 THEN
-                        MustPassOpt = x 'Only record the first instance (it MAY require a flag)
-                        IF T(x) = 0 THEN MustPassOptNeedsFlag = 1 ELSE MustPassOptNeedsFlag = 0
-                    ELSE
-                        'Update current MustPassOpt to non-flag-based {}block if possible (to save flag usage)
-                        '(Consider [{A|B}?], where a flag is not required)
-                        IF MustPassOptNeedsFlag = 1 THEN
-                            IF T(x) > 1 THEN
-                                MustPassOpt = x: MustPassOptNeedsFlag = 0
-                            END IF
-                        END IF
-                    END IF
-                    'add to list
-                    templistn = templistn + 1: TempList(templistn) = x
-                END IF
-
-                IF T(x) = 1 THEN
-                    'It is a symbol or a {}block with only one option
-                    'a {}block with only one option MAY not need to be passed
-                    'depending on if anything else is in this block could make the existance of this opt () assumed
-                    'Note: Symbols which are not encapsulated inside a {}block never need to be passed
-                    '      Symbols already have dontpass() set to 1
-                    IF DontPass(x) = 0 THEN templistn = templistn + 1: TempList(templistn) = x: DontPass(x) = 1
-                END IF
-
-            END IF
-        END IF
-
-    NEXT
-
-    'scan last run (mostly just a copy of code from above)
-    IF x1 THEN
-        IF MustPassOpt THEN
-            'If there's an opt () which must be passed that will be identified,
-            'all the 1 option {}blocks can be assumed...
-            IF MustPassOptNeedsFlag THEN
-                'The MustPassOpt requires a flag, so use the same flag for everything
-                FOR x2 = 1 TO templistn
-                    PassRule(TempList(x2)) = PassFlag
-                NEXT
-                PassFlag = PassFlag * 2
-            ELSE
-                'The MustPassOpt is a {}block which doesn't need a flag, so everything else needs to
-                'reference it
-                FOR x2 = 1 TO templistn
-                    IF TempList(x2) <> MustPassOpt THEN PassRule(TempList(x2)) = -MustPassOpt
-                NEXT
-            END IF
-        ELSE
-            'if not, use a unique flag for everything in this block
-            FOR x2 = 1 TO templistn: PassRule(TempList(x2)) = PassFlag: NEXT
-                IF templistn <> 0 THEN PassFlag = PassFlag * 2
-            END IF
-            x1 = 0
-        END IF
-
-        IF scannextlevel = 0 THEN EXIT FOR
-    NEXT
-
-
-
-FOR i = 1 TO lastt
-    separgs$(i) = "n-ll"
-NEXT
-
-
-        'Consider: "?,[?]"
-        'Notes: The comma is mandatory but the second ? is entirely optional
-        'Consider: "[?[{B}?]{A}]?"
-        'Notes: As unlikely as the above is, it is still valid, but pivots on the outcome of {A} being present
-        'Consider: "[?]{A}"
-        'Consider: "[?{A}][?{B}][?{C}]?"
-        'Notes: The trick here is to realize {A} has greater priority than {B}, so all lines of enquiry must
-        '       be exhausted before considering {B}
-
-        'Use inquiry approach to solve format
-        'Each line of inquiry must be exhausted
-        'An expression ("?") simply means a branch where you can scan ahead
-
-        Branches = 0
-        DIM BranchFormatPos(1 TO 100) AS LONG
-        DIM BranchTaken(1 TO 100) AS LONG
-        '1=taken (this usually involves moving up a level)
-        '0=not taken
-        DIM BranchInputPos(1 TO 100) AS LONG
-        DIM BranchWithExpression(1 TO 100) AS LONG
-        'non-zero=expression expected before next item for format item value represents
-        '0=no expression allowed before next item
-        DIM BranchLevel(1 TO 100) AS LONG 'Level before this branch was/wasn't taken
-
-        n = numelements(ca$)
-        i = 1 'Position within ca$
-
-        level = 0
-        Expression = 0
-        FOR x = 1 TO lastt
-
-            ContinueScan:
-
-            IF DitchLev(x) < level THEN 'dropping down to a lower level
-            'we can only go as low as the 'ditch' will allow us, which will limit our options
-            level = DitchLev(x)
-        END IF
-
-        IF EntryLev(x) <= level THEN 'possible to enter level
-
-        'But was this optional or were we forced to be on this level?
-        IF EntryLev(x) < Lev(x) THEN
-            optional = 1
-            IF level > EntryLev(x) THEN optional = 0
-        ELSE
-            'entrylev=lev
-            optional = 0
-        END IF
-
-        t = T(x)
-
-        IF t = 0 THEN 'A "?" expression
-        IF Expression THEN
-            '*********backtrack************
-            'We are tracking an expression which we assumed would be present but was not
-            GOTO Backtrack
-            '******************************
-        END IF
-        IF optional THEN
-            Branches = Branches + 1
-            BranchFormatPos(Branches) = x
-            BranchTaken(Branches) = 1
-            BranchInputPos(Branches) = i
-            BranchWithExpression(Branches) = 0
-            BranchLevel(Branches) = level
-            level = Lev(x)
-        END IF
-        Expression = x
-    END IF 'A "?" expression
-
-    IF t THEN
-
-        currentlev = level
-
-        'Add new branch if new level will be entered
-        IF optional THEN
-            Branches = Branches + 1
-            BranchFormatPos(Branches) = x
-            BranchTaken(Branches) = 1
-            BranchInputPos(Branches) = i
-            BranchWithExpression(Branches) = Expression
-            BranchLevel(Branches) = level
-        END IF
-
-        'Scan for Opt () options
-        i1 = i: i2 = i
-        IF Expression THEN i2 = n
-        'Scan a$ for opt () x
-        'Note: Finding the closest opt option is necessary
-        'Note: This needs to be bracket sensitive
-        OutOfRange = 2147483647
-        position = OutOfRange
-        which = 0
-        removePrefix = 0
-        IF i <= n THEN 'Past end of contect check
-        FOR o = 1 TO t
-            words = OptWords(x, o)
-            b = 0
-            FOR i3 = i1 TO i2
-                IF i3 + words - 1 <= n THEN 'enough elements exist
-                c$ = getelement$(a$, i3)
-                IF b = 0 THEN
-                    'Build comparison string (spacing elements)
-                    FOR w = 2 TO words
-                        c$ = c$ + " " + getelement$(a$, i3 + w - 1)
-                    NEXT w
-                    'Compare
-                    noPrefixMatch = LEFT$(Opt$(x, o), 1) = "_" AND qbnexprefix_set = 1 AND c$ = UCASE$(MID$(RTRIM$(Opt$(x, o)), 2))
-                    IF c$ = UCASE$(RTRIM$(Opt$(x, o))) OR noPrefixMatch THEN
-                        'Record Match
-                        IF i3 < position THEN
-                            position = i3
-                            which = o
-                            IF noPrefixMatch THEN removePrefix = 1
-                            bvalue = b
-                            EXIT FOR 'Exit the i3 loop
-                        END IF 'position check
-                    END IF 'match
-                END IF
-
-                IF ASC(c$) = 44 AND b = 0 THEN
-                    EXIT FOR 'Expressions cannot contain a "," in their base level
-                    'Because this wasn't interceppted by the above code it isn't the Opt either
-                END IF
-                IF ASC(c$) = 40 THEN
-                    b = b + 1
-                END IF
-                IF ASC(c$) = 41 THEN
-                    b = b - 1
-                    IF b = -1 THEN EXIT FOR 'Exited current bracketting level, making any following match invalid
-                END IF
-
-            END IF 'enough elements exist
-        NEXT i3
-    NEXT o
-END IF 'Past end of contect check
-
-IF position <> OutOfRange THEN 'Found?
-'Found...
-level = Lev(x) 'Adjust level
-IF Expression THEN
-    'Found...Expression...
-    'Has an expression been provided?
-    IF position > i AND bvalue = 0 THEN
-        'Found...Expression...Provided...
-separgs$(Expression) = getelements$(ca$, i, position - 1)
-        Expression = 0
-        i = position
-    ELSE
-        'Found...Expression...Omitted...
-        '*********backtrack************
-        GOTO OptCheckBacktrack
-        '******************************
+    fmt$ = RTRIM$(id.specialformat)
+    IF fmt$ = "" THEN
+        fmt$ = "?"
+        FOR i = 2 TO id.args: fmt$ = fmt$ + ",?": NEXT
     END IF
-END IF 'Expression
-i = i + OptWords(x, which)
-                        separgslayout$(x) = CHR$(LEN(RTRIM$(Opt$(x, which))) - removePrefix) + SCase$(MID$(RTRIM$(Opt$(x, which)), removePrefix + 1))
-separgs$(x) = CHR$(0) + str2(which)
-ELSE
-    'Not Found...
-    '*********backtrack************
-    OptCheckBacktrack:
-    'Was this optional?
-    IF Lev(x) > EntryLev(x) THEN 'Optional Opt ()?
-    'Not Found...Optional...
-    'Simply don't enter the optional higher level and continue as normal
-    BranchTaken(Branches) = 0
-    level = currentlev 'We aren't entering the level after all, so our level should remain at the opt's entrylevel
-ELSE
-    Backtrack:
-    'Not Found...Mandatory...
-    '1)Erase previous branches where both options have been tried
-    FOR branch = Branches TO 1 STEP -1 'Remove branches until last taken branch is found
-        IF BranchTaken(branch) THEN EXIT FOR
-        Branches = Branches - 1 'Remove branch (it has already been tried with both possible combinations)
+    separgsUsed = LEN(fmt$) + 1: IF separgsUsed > OptMax + 1 THEN separgsUsed = OptMax + 1
+
+    lastt = readformat(fmt$)
+    PassFlag = setpassrules(lastt)
+    IF matchformat(a$, ca$, lastt) = 0 THEN
+        seperateargs_error = 1
+        seperateargs_error_message = formaterror$(a$, numelements(a$))
+        EXIT FUNCTION
+    END IF
+    IF PassFlag <> 1 THEN seperateargs = 1
+
+    'compact the entries to the function's arguments
+    x = 1
+    FOR i = 1 TO lastt
+        IF PassRule(i) > 0 AND separgs$(i) <> "n-ll" THEN pass& = pass& OR PassRule(i)
+        IF DontPass(i) = 0 THEN
+            s$ = separgs$(i)
+            IF LEFT$(s$, 1) = CHR$(0) THEN s$ = MID$(s$, 2)
+            IF s$ = "n-ll" THEN s$ = "N-LL"
+            separgs$(x) = s$
+            x = x + 1
+        END IF
     NEXT
-    IF Branches = 0 THEN 'All options have been exhausted
-    seperateargs_error = 1
-    seperateargs_error_message = "Syntax error"
-    IF LEN(id2.hr_syntax) > 0 THEN seperateargs_error_message = seperateargs_error_message + " - Reference: " + id2.hr_syntax
-    EXIT FUNCTION
-END IF
-'2)Toggle taken branch to untaken and revert
-BranchTaken(Branches) = 0 'toggle branch to untaken
-Expression = BranchWithExpression(Branches)
-i = BranchInputPos(Branches)
-x = BranchFormatPos(Branches)
-level = BranchLevel(Branches)
-'3)Erase any content created after revert position
-IF Expression THEN separgs$(Expression) = "n-ll"
-FOR x2 = x TO lastt
-separgs$(x2) = "n-ll"
-separgslayout$(x2) = ""
-NEXT
-END IF 'Optional Opt ()?
-'******************************
-
-END IF 'Found?
-
-END IF 't
-
-END IF 'possible to enter level
-
-NEXT x
-
-'Final expression?
-IF Expression THEN
-    IF i <= n THEN
-separgs$(Expression) = getelements$(ca$, i, n)
-
-        'can this be an expression?
-        'check it passes bracketting and comma rules
-        b = 0
-        FOR i2 = i TO n
-            c$ = getelement$(a$, i2)
-            IF ASC(c$) = 44 AND b = 0 THEN
-                GOTO Backtrack
-            END IF
-            IF ASC(c$) = 40 THEN
-                b = b + 1
-            END IF
-            IF ASC(c$) = 41 THEN
-                b = b - 1
-                IF b = -1 THEN GOTO Backtrack
-            END IF
-        NEXT
-        IF b <> 0 THEN GOTO Backtrack
-
-        i = n + 1 'So it passes the test below
-    ELSE
-        GOTO Backtrack
-    END IF
-END IF 'Expression
-
-IF i <> n + 1 THEN GOTO Backtrack 'Trailing content?
-
-
-'   DIM PassRule(1 TO 100) AS LONG
-'   '0 means no pass rule
-'   'negative values refer to an opt () element
-'   'positive values refer to a flag value
-'   PassFlag = 1
-
-
-IF PassFlag <> 1 THEN seperateargs = 1 'Return whether a 'passed' flags variable is required
-pass& = 0 'The 'passed' value (shared by argument reference)
-
-'Note: The separgs() elements will be compacted to the function's arguments
-x = 1 'The new index to move compacted content to within separgs()
-
-FOR i = 1 TO lastt
-
-    IF DontPass(i) = 0 THEN
-
-        IF PassRule(i) > 0 THEN
-IF separgs$(i) <> "n-ll" THEN pass& = pass& OR PassRule(i) 'build 'passed' flags
-        END IF
-
-separgs$(x) = separgs$(i)
-separgslayout$(x) = separgslayout$(i)
-
-IF LEN(separgs$(x)) THEN
-IF ASC(separgs$(x)) = 0 THEN
-                'switch omit layout tag from item to layout info
-separgs$(x) = RIGHT$(separgs$(x), LEN(separgs$(x)) - 1)
-separgslayout$(x) = separgslayout$(x) + CHR$(0)
-            END IF
-        END IF
-
-IF separgs$(x) = "n-ll" THEN separgs$(x) = "N-LL"
-        x = x + 1
-
-    ELSE
-        'its gonna be skipped!
-        'add layout to the next one to be safe
-
-        'for syntax such as [{HELLO}] which uses a flag instead of being passed
-        IF PassRule(i) > 0 THEN
-IF separgs$(i) <> "n-ll" THEN pass& = pass& OR PassRule(i) 'build 'passed' flags
-        END IF
-
-separgslayout$(i + 1) = separgslayout$(i) + separgslayout$(i + 1)
-
-    END IF
-NEXT
-separgslayout$(x) = separgslayout$(i) 'set final layout
-
-'x = x - 1
-'PRINT "total arguments:"; x
-'PRINT "pass omit (0/1):"; omit
-'PRINT "pass&="; pass&
-
 END FUNCTION
 
 'LSET/RSET: the TYPE number when the evaluated reference e$ (of type typ) is a whole

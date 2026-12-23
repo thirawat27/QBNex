@@ -102,10 +102,22 @@ FUNCTION IrExtCapture$ (e$, t AS LONG, code$, rt$)
     IrExtCapture$ = r$
 END FUNCTION
 
+'the QB type of a number in a register of type ty$; its expression has type t (VAL is a
+'_FLOAT in a register whatever its type says)
+FUNCTION IrValueType& (ty$, t AS LONG)
+    SELECT CASE ty$
+        CASE "f32": IrValueType& = SINGLETYPE - ISPOINTER
+        CASE "f64": IrValueType& = DOUBLETYPE - ISPOINTER
+        CASE "f80": IrValueType& = FLOATTYPE - ISPOINTER
+        CASE ELSE
+            IF t AND ISFLOAT THEN IrValueType& = INTEGER64TYPE - ISPOINTER ELSE IrValueType& = t
+    END SELECT
+END FUNCTION
+
 FUNCTION IrExtFunc% (nm$, sv() AS STRING, nargs AS LONG, typ AS LONG, result$)
     'Extension functions; returns 0 when nm$ is not one of them
     DIM r$, t AS LONG, sx$, x$, y$, c$, codeA$, codeB$, ra$, rb$, ta$, tb$, ct$, tA AS LONG, tB AS LONG
-    DIM tmp$, lbl$, d$, bitsA AS LONG, bitsB AS LONG
+    DIM tmp$, lbl$, d$
     SELECT CASE nm$
         CASE "_TOSTR$"
             x$ = IrEval$(sv(1), t)
@@ -128,13 +140,9 @@ FUNCTION IrExtFunc% (nm$, sv() AS STRING, nargs AS LONG, typ AS LONG, result$)
             IF (ta$ = "str") <> (tb$ = "str") THEN IrNotSup "_IIF values must both be strings or both be numbers"
             IF ta$ = "str" THEN
                 ct$ = "str": typ = STRINGTYPE - ISPOINTER
-            ELSEIF IrIsFloat(ta$) OR IrIsFloat(tb$) THEN
-                ct$ = "f64": typ = DOUBLETYPE - ISPOINTER
-                IF ta$ = "f80" OR tb$ = "f80" THEN ct$ = "f80": typ = FLOATTYPE - ISPOINTER
             ELSE
-                ct$ = "i64": typ = INTEGER64TYPE - ISPOINTER
-                bitsA = tA AND 511: bitsB = tB AND 511
-                IF bitsA <= 32 AND bitsB <= 32 AND (tA AND ISUNSIGNED) = 0 AND (tB AND ISUNSIGNED) = 0 THEN ct$ = "i32": typ = LONGTYPE - ISPOINTER
+                typ = IifType&(IrValueType&(ta$, tA), IrValueType&(tb$, tB))
+                ct$ = IrTy$(typ)
             END IF
             tmp$ = IrTemp$(ct$)
             lbl$ = "~IIF" + str2$(IrNew)

@@ -82,11 +82,12 @@ unsafe fn plot(k: Kind, s: &ImgStruct, d: &ImgStruct, soff: isize, doff: isize) 
         match k {
             Kind::Blend32 => blend_onto(d.offset32().offset(doff), *s.offset32().offset(soff)),
             Kind::Copy32 => *d.offset32().offset(doff) = *s.offset32().offset(soff),
-            Kind::Copy8 => *d.offset.offset(doff) = *s.offset.offset(soff),
+            // (a source of more colours than the destination: cut as PSET cuts them)
+            Kind::Copy8 => *d.offset.offset(doff) = *s.offset.offset(soff) & d.mask as u8,
             Kind::Clear8 => {
                 let col = u32::from(*s.offset.offset(soff));
                 if col != s.transparent_color as u32 {
-                    *d.offset.offset(doff) = col as u8;
+                    *d.offset.offset(doff) = (col & d.mask) as u8;
                 }
             }
             Kind::Pal8To32 => *d.offset32().offset(doff) = *s.pal.add(*s.offset.offset(soff) as usize),
@@ -246,7 +247,14 @@ pub unsafe fn putimage(s: &mut ImgStruct, d: &mut ImgStruct, c: PutCoords, passe
         Ok(p) => p,
         Err(e) => return e,
     };
-    let s: &ImgStruct = s;
+    let mut s = *s;
+    let mut colors;
+    if s.compatible_mode == 10 && d.bytes_per_pixel == 4 {
+        // SAFETY: a palette surface owns its 256 entries.
+        colors = unsafe { super::palette::shown(&s, super::palette::blink()) };
+        s.pal = colors.as_mut_ptr();
+    }
+    let s = &s;
     let d: &ImgStruct = d;
     let (mut mirror, mut flip) = (false, false);
     let mut orient = |dx1: &mut i64, dx2: &mut i64, sx1: &mut i64, sx2: &mut i64, dy1: &mut i64, dy2: &mut i64, sy1: &mut i64, sy2: &mut i64| {
@@ -625,6 +633,40 @@ mod tests {
         let c = PutCoords { dx1: 0.0, dy1: 0.0, dx2: 7.0, dy2: 3.0, ..Default::default() };
         put(&mut s, &mut d, c, 1 | 4);
         assert_eq!((d.p8(0, 0), d.p8(1, 0), d.p8(2, 0), d.p8(7, 3)), (1, 1, 2, 8));
+    }
+
+    /// A page of 16 (4, 2) colours holds attributes up to its mask only: a wider one is
+    /// cut to it as PSET does, or POINT and the next copy to 32 bits disagree about it.
+    #[test]
+    fn colours_are_cut_to_the_mask_of_the_destination() {
+        for (mode, want) in [(12u16, [9u8, 15, 1, 0]), (1, [1, 3, 1, 0]), (2, [1, 1, 1, 0]), (13, [201, 255, 1, 0])] {
+            let mut s = TestImage::new(4, 1, 13);
+            for (x, c) in [201u8, 255, 1, 0].into_iter().enumerate() {
+                unsafe { *s.img.offset.add(x) = c };
+            }
+            // copied, stretched, and with a clear colour
+            for (w, clear) in [(4u16, -1), (8, -1), (4, 77)] {
+                s.img.transparent_color = clear;
+                let mut d = TestImage::new(w, 1, mode);
+                assert_eq!(put(&mut s, &mut d, PutCoords::default(), 0), 0);
+                for (x, c) in want.into_iter().enumerate() {
+                    assert_eq!(d.p8(x * usize::from(w) / 4, 0), c, "mode {mode} width {w} clear {clear} at {x}");
+                }
+            }
+        }
+    }
+
+    /// SCREEN 10 shows the display values 0 to 8 of its four attributes, not their
+    /// palette entries.
+    #[test]
+    fn screen_10_to_32bit_takes_the_colours_shown() {
+        let mut s = TestImage::new(4, 1, 10);
+        for x in 0..4 {
+            unsafe { *s.img.offset.add(x) = x as u8 };
+        }
+        let mut d = TestImage::new(4, 1, 32);
+        put(&mut s, &mut d, PutCoords::default(), 0);
+        assert_eq!((d.p32(0, 0), d.p32(1, 0), d.p32(3, 0)), (0xFF00_0000, 0xFFAA_AAAA, 0xFFFF_FFFF));
     }
 
     #[test]

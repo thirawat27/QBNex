@@ -485,6 +485,30 @@ fn graphics_print_and_cls() {
     assert_eq!((m.w().x, m.w().y), (32.0, 16.0));
 }
 
+/// An image lower than one row of text still has row 1: clearing that row must stay
+/// inside the pixels (it wrote `width` bytes for each missing line behind them).
+#[test]
+fn clearing_a_row_of_a_low_image_stays_inside_it() {
+    let _g = lock();
+    let mut m = Mock::new(1750);
+    let g = m.gfx8(64, 8, 8);
+    let mut pixels = vec![1u8; 64 * 32];
+    m.s[g].im.offset = pixels.as_mut_ptr();
+    m.w().font = 16;
+    m.w().bottom_row = 1;
+    unsafe { text::cls(&mut m, 2, 5, 3) };
+    assert_eq!((pixels[0], pixels[64 * 8 - 1]), (5, 5));
+    assert!(pixels[64 * 8..].iter().all(|&b| b == 1), "CLS 2");
+    // the gaps a proportional font leaves for a comma and CHR$(9)
+    m.w().font = 32;
+    m.w().background_color = 6;
+    unsafe { text::tab(&mut m) };
+    assert!(pixels[64 * 8..].iter().all(|&b| b == 1), "comma");
+    (m.w().cursor_x, m.w().cursor_y) = (1, 1);
+    unsafe { text::print(&mut m, b"\t", false) };
+    assert!(pixels[64 * 8..].iter().all(|&b| b == 1), "tab");
+}
+
 #[test]
 fn variable_width_font_uses_host() {
     let _g = lock();

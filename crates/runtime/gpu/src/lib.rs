@@ -9,12 +9,12 @@
 //! - [`Target`]: where frames go — an offscreen texture (readable back with
 //!   [`Target::read_rgba`]) or a winit window surface.
 //! - [`blit::Blitter`]: presents the software framebuffer the runtime draws
-//!   (`u32` pixels `0xAARRGGBB`, i.e. BGRA bytes) scaled to the target with
-//!   the aspect ratio kept (letterbox), nearest filtering.
+//!   (`u32` pixels `0xAARRGGBB`, i.e. BGRA bytes) scaled into a rectangle
+//!   of the target.
 //! - [`canvas::Canvas`]: draws a 2D picture from rectangles (hardware images).
-//! - [`three`]: 3D building blocks (`_MAPTRIANGLE` 3D, `_MESH`): vertex/index
-//!   buffers, perspective/orthographic camera, depth
-//!   buffer and a textured-triangle WGSL pipeline.
+//! - [`maptri::MapTriangle3d`]: draws 3D `_MAPTRIANGLE`s.
+//! - [`scene::SceneRenderer`]: draws lit models (`_MESH`, `_LOADMODEL`) seen from a
+//!   perspective or orthographic [`three::Camera`].
 //!
 //! The CPU renderer stays the reference: the GPU path presents its pixels
 //! unchanged (offscreen targets use a non-sRGB format, so values round-trip).
@@ -53,7 +53,16 @@ impl std::fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
+/// What wgpu and the drivers it opens load by name (measured with NVIDIA's drivers).
+#[cfg(windows)]
+const SYSTEM_LIBRARIES: [&str; 13] = [
+    "d3d12.dll", "D3D12Core.dll", "dxgi.dll", "d3dcompiler_47.dll", "D3DSCache.dll", "vulkan-1.dll",
+    "bcrypt.dll", "cryptsp.dll", "sspicli.dll", "userenv.dll", "version.dll", "winmm.dll", "wtsapi32.dll",
+];
+
 fn instance(backends: wgpu::Backends) -> wgpu::Instance {
+    #[cfg(windows)]
+    qb_ffi::keep_system_libraries(&SYSTEM_LIBRARIES);
     wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() })
 }
 
@@ -562,9 +571,16 @@ pub fn fit_texture<T: Copy + Default>(px: &[T], w: u32, h: u32, max: u32) -> (st
 mod tests {
     use super::*;
 
+    /// The tests of this crate make one device at a time (see tests/common).
+    pub(crate) fn one_device() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The only test here that uses the shared device (it breaks it).
     #[test]
     fn shared_headless_is_one_device_until_it_fails() {
+        let _one = one_device();
         let Some(a) = Gpu::shared_headless() else {
             eprintln!("skipped: no GPU adapter");
             return;

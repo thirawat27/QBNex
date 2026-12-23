@@ -1121,6 +1121,10 @@ fn gemini_blocked(v: &Value) -> Result<(), String> {
 pub fn parse_reply(api: Api, status: u16, body: &[u8]) -> Result<Reply, String> {
     let name = api.name();
     let v: Option<Value> = serde_json::from_slice(body).ok();
+    if (300..400).contains(&status) {
+        // `http` does not send a question on to another server
+        return Err(format!("{name} {status}: the service has moved to another address"));
+    }
     if status >= 400 {
         return Err(format!("{name} {status}: {}", error_message(v.as_ref(), body)));
     }
@@ -1481,7 +1485,7 @@ impl StreamJob {
         });
         let name = self.preset.name;
         let error = match result {
-            Ok((status, head)) if status >= 400 => Some(parse_reply(api, status, &raw).err().unwrap_or_default() + &retry_note(status, &head)),
+            Ok((status, head)) if status >= 300 => Some(parse_reply(api, status, &raw).err().unwrap_or_default() + &retry_note(status, &head)),
             _ if failed.is_some() => failed,
             _ if complete => None,
             Err(e) if !received => Some(format!("{name}: {e}")),
@@ -2133,6 +2137,8 @@ mod tests {
         assert_eq!(parse_reply(Api::OpenAi, 401, o).unwrap_err(), "openai 401: Incorrect API key provided");
         let g = br#"{"error":{"code":401,"message":"API key not valid","status":"UNAUTHENTICATED"}}"#;
         assert_eq!(parse_reply(Api::Gemini, 401, g).unwrap_err(), "gemini 401: API key not valid");
+        // http hands a question's redirect to another server back instead of following it
+        assert_eq!(parse_reply(Api::OpenAi, 307, b"").unwrap_err(), "openai 307: the service has moved to another address");
         // Ollama's own error shape: a plain string
         assert_eq!(parse_reply(Api::OpenAi, 404, br#"{"error":"model not found"}"#).unwrap_err(), "openai 404: model not found");
         let e = parse_reply(Api::OpenAi, 502, b"<html>bad gateway</html>").unwrap_err();

@@ -25,33 +25,38 @@ code --install-extension qbnex-<version>.vsix
 | ไฮไลต์โค้ด | TextMate grammar ที่สร้างจากตาราง keyword ชุดเดียวกับเครื่องมืออื่น (ครบทุก built-in ของคอมไพเลอร์) |
 | Snippet | `if`, `for`, `do`, `select`, `sub`, `function`, `type`, `openin`, `onerror`, `gameloop`, `include` ... (17 ชุด) |
 | Diagnostics | ขณะพิมพ์: error ของ syntax และ block (`FOR` ที่ไม่มี `NEXT` ...), ไฟล์ `$INCLUDE` ที่หาไม่เจอ |
-| Outline, ไปยังจุดประกาศ, ค้นหาจุดที่ใช้ | SUB, FUNCTION, TYPE และ field, CONST, label, เลขบรรทัด ข้ามไฟล์ `$INCLUDE` |
-| Hover, completion | keyword พร้อม syntax, procedure ของไลบรารีมาตรฐานพร้อมชื่อโมดูล, สัญลักษณ์ที่เขียนเอง |
+| Outline, ไปยังจุดประกาศ, ค้นหาจุดที่ใช้ | SUB, FUNCTION, TYPE และ field, CLASS พร้อม field และ method, CONST, label, เลขบรรทัด ข้ามไฟล์ `$INCLUDE` |
+| Hover, completion | keyword พร้อม syntax, procedure ของไลบรารีมาตรฐานพร้อมชื่อโมดูล, สัญลักษณ์ที่เขียนเอง หลัง `x.` คือสมาชิกของ TYPE หรือ CLASS ของ `x` (รวมของคลาสแม่) หลัง `ME.` คือสมาชิกของคลาสนั้น |
 | จัดรูปแบบเมื่อบันทึก | เปิดเป็นค่าเริ่มต้นสำหรับไฟล์ QBasic (ปิดด้วย `"[qbasic]": {"editor.formatOnSave": false}`) |
 | `QBNex: Run` (Ctrl+F5, ปุ่ม play) | บันทึก คอมไพล์ด้วย `qb` แล้วรันใน terminal |
-| `QBNex: Compile` (Ctrl+Shift+B) | คอมไพล์ ผลลัพธ์อยู่ในแผง *QBNex* โดยปกติไฟล์ executable จะอยู่ข้างไฟล์ source ปรับ argument ได้ด้วย `qbnex.compileArgs` |
+| `QBNex: Compile` (Ctrl+Shift+B) | คอมไพล์ ผลลัพธ์อยู่ในแผง *QBNex* โดยปกติไฟล์ executable จะอยู่ข้างไฟล์ source ปรับ argument ได้ด้วย `qbnex.compileArgs` กด *Cancel* ในการแจ้งเตือนเพื่อหยุดคอมไพเลอร์ |
 | `QBNex: Restart Language Server` | เริ่ม `qb-lsp` ใหม่ (ถ้าตั้ง `qbnex.lsp.enabled: false` จะไม่เริ่มเลย) |
 | Debug (F5) | ดูด้านล่าง |
+
+`qbnex.compilerPath`, `qbnex.compileArgs`, `qbnex.lsp.path` และ `qbnex.dap.path` อ่านจาก
+การตั้งค่าของผู้ใช้เท่านั้น ไฟล์ `.vscode/settings.json` ของ workspace จึงเลือกไม่ได้ว่าจะรันอะไร
 
 ## Debugger
 
 กด F5 บนไฟล์ `.bas` ได้เลย ไม่ต้องมี `launch.json` ตัว `qb-dap` จะคอมไพล์
 โปรแกรมด้วย `qb` แล้วรันบน VM ของ qb-exec (ปิด JIT) ให้ใช้งานได้ดังนี้
 
-- breakpoint ตามบรรทัดในไฟล์ที่ launch (บรรทัดที่ไม่มี statement จะเลื่อนไป
+- breakpoint ตามบรรทัดในโปรแกรมและไฟล์ที่ `$INCLUDE` เข้ามา (บรรทัดที่ไม่มี statement จะเลื่อนไป
   บรรทัดถัดไป), pause, continue, step over / into / out (ทีละ statement)
 - call stack ของ frame SUB/FUNCTION
 - ตัวแปรของแต่ละ frame และตัวแปร global: ตัวเลข, string, array (แสดงได้
   สูงสุด 1000 สมาชิก), field ของ TYPE กางดูได้
 - watch และ hover แบบ `name`, `name.field`, `name(i, j)`
-- output ของโปรแกรมใน Debug Console
+- output ของโปรแกรมใน Debug Console โปรแกรมที่พิมพ์เร็วกว่าที่ editor อ่านทันจะรอ
+
+ปุ่ม Stop หยุดการคอมไพล์ที่ยังไม่เสร็จได้ด้วย ส่วน *Run Without Debugging* รันโปรแกรม
+แบบเดียวกันโดยไม่มี breakpoint และจบโปรแกรมพร้อมกับ session
 
 ตัวเลือกใน `launch.json`: `program`, `qir` (ใช้ไฟล์ QIR แทนการคอมไพล์),
 `compiler`, `cwd`, `stopOnEntry`, `input` (ไฟล์ที่โปรแกรมอ่านเป็น
 standard input)
 
-ข้อจำกัด: ยังตั้ง breakpoint ในไฟล์ที่ `$INCLUDE` เข้ามาไม่ได้ (QIR ยังไม่มี
-ข้อมูลไฟล์) ถ้าไม่ระบุ `input` คำสั่ง INPUT จะเจอ end of file, GOSUB ไม่เพิ่ม
+ข้อจำกัด: ถ้าไม่ระบุ `input` คำสั่ง INPUT จะเจอ end of file, GOSUB ไม่เพิ่ม
 frame ใน stack และ watch ใช้ได้เฉพาะเส้นทางของตัวแปร
 
 ## Editor อื่น

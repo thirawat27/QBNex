@@ -313,6 +313,9 @@ fn create() -> Result<Gl, String> {
     let pref = DisplayApiPreference::Cgl;
     #[cfg(all(unix, not(target_os = "macos")))]
     let pref = DisplayApiPreference::EglThenGlx(Box::new(winit::platform::x11::register_xlib_error_hook));
+    // what glutin and the driver load by name
+    #[cfg(windows)]
+    qb_ffi::keep_system_libraries(&["opengl32.dll", "glu32.dll", "bcrypt.dll", "cryptsp.dll", "version.dll", "winmm.dll"]);
     // SAFETY: the handles belong to a live window (kept alive in `Gl`).
     let display = unsafe { Display::new(rdh, pref) }.map_err(|e| e.to_string())?;
     let template = ConfigTemplateBuilder::new().compatible_with_native_window(rwh).with_depth_size(24).with_stencil_size(8).build();

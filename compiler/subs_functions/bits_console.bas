@@ -40,7 +40,6 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Deflate"
-id.Dependency=DEPENDENCY_ZLIB
 id.musthave = "$"
 id.subfunc = 1
 id.callname = "func__deflate"
@@ -52,7 +51,6 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Inflate"
-id.Dependency=DEPENDENCY_ZLIB
 id.musthave = "$"
 id.subfunc = 1
 id.callname = "func__inflate"

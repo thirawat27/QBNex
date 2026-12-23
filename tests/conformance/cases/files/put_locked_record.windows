@@ -1,0 +1,1 @@
+record locks are advisory on Linux and macOS: a PUT is not refused there

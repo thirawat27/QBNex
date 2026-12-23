@@ -35,6 +35,26 @@ fn errors_point_at_the_users_line() {
     assert!(e.message.contains("check that shade"), "{e}");
 }
 
+/// A binding or an override of its own fails only when the pipeline is made, which loses the
+/// device: compile refuses it however it is written, and not the words in a comment.
+#[test]
+fn bindings_and_overrides_are_refused_however_they_are_written() {
+    const SHADE: &str = "fn shade(i: ShadeIn) -> vec4<f32> { return vec4<f32>(1.0); }";
+    for own in [
+        "@group(3) @binding(0) var<uniform> mine: vec4<f32>;",
+        "@ group(3) @ binding(0) var<uniform> mine: vec4<f32>;",
+        "@\ngroup(0) @\nbinding(5) var mine: texture_2d<f32>;",
+        "@/**/group(0) @/**/binding(0) var<uniform> mine: vec4<f32>;",
+        "override mine: f32 = 1.0;",
+        "override\tmine: f32 = 1.0;",
+        "@id(4) override/**/mine: f32 = 1.0;",
+    ] {
+        let e = Shader::compile(&format!("{own}\n{SHADE}")).err().unwrap_or_else(|| panic!("compiled: {own}"));
+        assert!(e.message.contains("a shader cannot declare"), "{own}: {e}");
+    }
+    Shader::compile(&format!("// no @group, @binding or override here\nvar<private> mine: f32;\n{SHADE}")).expect("compiles");
+}
+
 fn px(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
     let i = ((y * N + x) * 4) as usize;
     [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]

@@ -105,7 +105,8 @@ PRINT Apple; Banana; Cherry; Grape
 ```
 
 Members become integer `CONST`s, counting up from 0 or from the last
-`= value`. `ENUM` without a name works too.
+`= value`. Members on one line are apart by commas or colons. `ENUM` without
+a name works too.
 
 ### `TRY` / `CATCH` / `FINALLY`
 
@@ -136,8 +137,15 @@ statements (`TRY: ERROR 6: CATCH e: PRINT e: END TRY`). Integer division by
 zero (`\` and `MOD`) is error 11 and can be caught. `ON ERROR GOTO` keeps
 working as before: the handler that was set before a `TRY` is in force again
 when its body ends, also when the body is left with `EXIT FOR`, `EXIT DO`,
-`EXIT WHILE`, `_CONTINUE`, `EXIT SUB`, `EXIT FUNCTION` or a `GOTO` to a label
-outside it.
+`EXIT WHILE`, `_CONTINUE`, `EXIT SUB`, `EXIT FUNCTION`, `RETURN`, or a `GOTO`,
+`THEN 100` or `ON n GOTO` to a label outside it. `FINALLY` is not run then (nor
+when `CATCH` is left that way): do its work before the `EXIT` or `GOTO`. When
+the body has a label in it, a `RETURN` in the body is taken as the end of a
+`GOSUB` routine that is in the body too, and the `TRY` stays in force: keep such
+routines outside the body.
+
+An error in `CATCH` or `FINALLY` goes to the `TRY` around this one; `FINALLY` is
+run before an error of `CATCH` goes there.
 
 ### `OPTIONAL` parameters
 
@@ -284,6 +292,8 @@ members, `EXTENDS` and `IMPLEMENTS` is rewritten into TYPEs and procedures
 before compiling. A base class must be declared before a class that
 `EXTENDS` it. The extensions of this page (`TRY`, `FOR EACH`, `$"..."`,
 `OPTIONAL`, method calls on other objects) work in methods as in a SUB.
+A method may be called without brackets (`pet.Speak`, `pet.Feed 3`,
+`PRINT pet.Weight`) when the class has no field of that name.
 `oop.class` (and `oop.interface`) hold the runtime the
 lowered code uses; `'$IMPORT:'qbnex'` imports them too.
 

@@ -1,0 +1,8 @@
+REDIM: .
+_PRESERVE: ABCD  EFGH
+_PRESERVE: ABCD  EFGH
+_PRESERVE: ABCD  EFGH
+cut: abcd 2 
+1234
+local: abcdefgh
+end: ABCD

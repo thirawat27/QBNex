@@ -66,7 +66,7 @@ f% = _GPU3D                  ' -1 เมื่อมี GPU และวาด 3
 | GPU | `crates/runtime/gpu/src/scene.rs` | `Model` (glTF/array/primitive), `Material`, `Light`, `Lighting`, `SceneRenderer::render` (depth, Lambert) — **เสร็จ** |
 | runtime | `crates/runtime/core` (feature `gpu`) | ตาราง handle model/light, คิว `_DRAW3D`, render ลง layer 3D ตอนประกอบ frame; ไม่มี GPU = no-op |
 | compiler | `compiler/subs_functions` + qb-syntax builtins | keyword ใหม่, ตรวจ argument |
-| docs/tests | conformance `graphics/3d_*` | ภาพ golden render offscreen (`QBNEX_HEADLESS` + GPU), skip เมื่อไม่มี adapter |
+| tests | `crates/runtime/gpu/tests/scene.rs`, `crates/runtime/core/src/gpu_tests.rs` | render offscreen แล้วตรวจค่าสี, skip เมื่อไม่มี adapter |
 
 ข้อควรระวัง:
 

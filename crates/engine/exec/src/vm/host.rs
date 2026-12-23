@@ -1,6 +1,7 @@
 //! What the builtins (`rt`) may ask of the VM.
 
 use super::*;
+use qb_runtime::mem::MemLock;
 
 impl<'o> Host<'o> for Vm<'_, 'o> {
     fn rt(&mut self) -> &mut RtState<'o> {
@@ -58,13 +59,16 @@ impl<'o> Host<'o> for Vm<'_, 'o> {
         self.mem.dims(p).map_err(Stop::Err)
     }
     fn array_redim(&mut self, p: u64, dims: Vec<(i64, i64)>) -> crate::rt::R<()> {
-        self.mem.keep_freed = self.frames.len() > 1;
-        let r = self.mem.dim(p, crate::bytecode::DimMode::Redim, dims).map_err(Stop::Err);
-        self.prune_retired();
-        r
+        self.change_array(p, false, |m| m.dim(p, crate::bytecode::DimMode::Redim, dims)).map_err(Stop::Err)
     }
     fn str_data(&mut self, p: u64) -> crate::rt::R<u64> {
         self.mem.str_data(p).map_err(Stop::Err)
+    }
+    fn var_lock(&mut self, p: u64) -> Option<*mut MemLock> {
+        self.mem.lock_at(p)
+    }
+    fn str_lock(&mut self, p: u64) -> crate::rt::R<Option<*mut MemLock>> {
+        self.mem.str_lock(p).map_err(Stop::Err)
     }
     fn load_str(&mut self, p: u64) -> crate::rt::R<Vec<u8>> {
         self.mem.ld_str(p).map(|s| s.to_vec()).map_err(Stop::Err)

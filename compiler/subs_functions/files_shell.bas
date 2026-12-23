@@ -5,7 +5,7 @@ id.n = "FreeFile"
 id.subfunc = 1
 id.callname = "func_freefile"
 id.ret = LONGTYPE - ISPOINTER
-id.hr_syntax = "_FREEFILE"
+id.hr_syntax = "FREEFILE"
 regid
 
 clearid

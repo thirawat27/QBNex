@@ -1,0 +1,2 @@
+x = 1
+PRINT NOT 5 6

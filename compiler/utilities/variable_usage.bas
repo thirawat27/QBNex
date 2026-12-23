@@ -1,109 +1,75 @@
 ' The variables of the program and the warnings about them (part of qbnex.bas)
 
-SUB manageVariableList (__name$, __cname$, localIndex AS LONG, action AS _BYTE)
-    DIM findItem AS LONG, cname$, i AS LONG, j AS LONG, name$, temp$, vlHash AS LONG
-    name$ = RTRIM$(__name$)
-    cname$ = RTRIM$(__cname$)
+FUNCTION FindVariable& (cname$, slot AS LONG)
+    'the usedVariableList entry of an internal name (0 = none), and the chain it belongs to
+    DIM i AS LONG
 
-    IF LEN(cname$) = 0 THEN EXIT SUB
-
-    findItem = INSTR(cname$, "[")
-    IF findItem THEN
-        cname$ = LEFT$(cname$, findItem - 1)
-    END IF
-
-    'the list was emptied (totalVariablesCreated = 0): forget the chains
-    IF totalVariablesCreated = 0 AND varListHeadCount <> 0 THEN
-        FOR i = 0 TO 4095: varListHead(i) = 0: NEXT
-        varListHeadCount = 0
-    END IF
-    vlHash = 0
+    slot = 0
     FOR i = 1 TO LEN(cname$)
-        vlHash = (vlHash * 31 + ASC(cname$, i)) AND 1048575
+        slot = (slot * 31 + ASC(cname$, i)) AND 1048575
     NEXT
-    vlHash = vlHash AND 4095
+    slot = slot AND UBOUND(varListHead)
+    IF totalVariablesCreated = 0 THEN EXIT FUNCTION
 
-    found = 0
-    i = varListHead(vlHash)
+    i = varListHead(slot)
     DO WHILE i
-        IF usedVariableList(i).cname = cname$ THEN found = -1: EXIT DO
+        IF usedVariableList(i).cname = cname$ THEN FindVariable& = i: EXIT FUNCTION
         i = varListNext(i)
     LOOP
+END FUNCTION
 
-    SELECT CASE action
-    CASE 0 'add
-        IF found = 0 THEN
-            i = totalVariablesCreated + 1
-            IF i > UBOUND(usedVariableList) THEN
-                REDIM _PRESERVE usedVariableList(UBOUND(usedVariableList) + 999) AS usedVarList
-            END IF
-            IF i > UBOUND(varListNext) THEN REDIM _PRESERVE varListNext(i + 999) AS LONG
-            varListNext(i) = varListHead(vlHash): varListHead(vlHash) = i: varListHeadCount = varListHeadCount + 1
-            idMarkGen = idMarkGen + 1
+FUNCTION VariableListName$ (n$)
+    'an internal name without its "[...]" part
+    DIM bracket AS LONG
+    bracket = INSTR(n$, "[")
+    IF bracket THEN VariableListName$ = LEFT$(n$, bracket - 1) ELSE VariableListName$ = RTRIM$(n$)
+END FUNCTION
 
-            usedVariableList(i).id = currentid
-            usedVariableList(i).used = 0
-            usedVariableList(i).watch = 0
-            usedVariableList(i).displayFormat = 0
-            usedVariableList(i).storage = ""
-            usedVariableList(i).linenumber = linenumber
-            usedVariableList(i).includeLevel = inclevel
-            IF inclevel > 0 THEN
-                usedVariableList(i).includedLine = inclinenumber(inclevel)
-                thisincname$ = getfilepath$(incname$(inclevel))
-                thisincname$ = MID$(incname$(inclevel), LEN(thisincname$) + 1)
-                usedVariableList(i).includedFile = thisincname$
-            ELSE
-                totalMainVariablesCreated = totalMainVariablesCreated + 1
-                usedVariableList(i).includedLine = 0
-                usedVariableList(i).includedFile = ""
-            END IF
-            usedVariableList(i).scope = subfuncn
-            usedVariableList(i).subfunc = subfunc
-            usedVariableList(i).varType = id2fulltypename$
-            usedVariableList(i).cname = cname$
-            usedVariableList(i).localIndex = localIndex
+SUB MarkVariableUsed (n$)
+    DIM i AS LONG, slot AS LONG
+    i = FindVariable&(VariableListName$(n$), slot)
+    IF i THEN usedVariableList(i).used = -1
+END SUB
 
-            'remove eventual instances of fix046$ in name$
-            DO WHILE INSTR(name$, fix046$)
-                x = INSTR(name$, fix046$): name$ = LEFT$(name$, x - 1) + "." + RIGHT$(name$, LEN(name$) - x + 1 - LEN(fix046$))
-            LOOP
+SUB AddVariable (shownName$, n$)
+    'notes the variable of id, which has just been declared
+    DIM cname$, i AS LONG, slot AS LONG, suffix$
 
-            IF LEN(RTRIM$(id.musthave)) > 0 THEN
-                usedVariableList(i).NAME = name$ + RTRIM$(id.musthave)
-            ELSEIF LEN(RTRIM$(id.mayhave)) > 0 THEN
-                usedVariableList(i).NAME = name$ + RTRIM$(id.mayhave)
-            ELSE
-                usedVariableList(i).NAME = name$
-            END IF
+    cname$ = VariableListName$(n$)
+    IF LEN(cname$) = 0 THEN EXIT SUB
 
-            IF (id.arrayelements > 0) THEN
-                usedVariableList(i).isarray = -1
-                usedVariableList(i).NAME = usedVariableList(i).NAME + "()"
-            ELSE
-                usedVariableList(i).isarray = 0
-            END IF
-            usedVariableList(i).watchRange = ""
-            usedVariableList(i).arrayElementSize = 0
-            usedVariableList(i).indexes = ""
-            usedVariableList(i).elements = ""
-            usedVariableList(i).elementTypes = ""
-            usedVariableList(i).elementOffset = ""
-            totalVariablesCreated = totalVariablesCreated + 1
+    'the list was emptied (totalVariablesCreated = 0): forget the chains
+    IF totalVariablesCreated = 0 THEN
+        FOR i = 0 TO UBOUND(varListHead): varListHead(i) = 0: NEXT
+    END IF
+    IF FindVariable&(cname$, slot) THEN EXIT SUB
 
-            temp$ = MKL$(-1) + MKL$(LEN(cname$)) + cname$
-            found = INSTR(backupVariableWatchList$, temp$)
-            IF found THEN
-                'this variable existed in a previous edit of this program
-                'in this same session; let's preselect it.
-                j = CVL(MID$(backupVariableWatchList$, found + LEN(temp$), 4))
-            END IF
-        END IF
-    CASE ELSE 'find and mark as used
-        IF found THEN
-            usedVariableList(i).used = -1
-        END IF
-    END SELECT
+    totalVariablesCreated = totalVariablesCreated + 1
+    i = totalVariablesCreated
+    IF i > UBOUND(usedVariableList) THEN REDIM _PRESERVE usedVariableList(i + 999) AS usedVarList
+    IF i > UBOUND(varListNext) THEN REDIM _PRESERVE varListNext(i + 999) AS LONG
+    varListNext(i) = varListHead(slot): varListHead(slot) = i
+    idMarkGen = idMarkGen + 1
+
+    usedVariableList(i).used = 0
+    usedVariableList(i).linenumber = linenumber
+    usedVariableList(i).includeLevel = inclevel
+    IF inclevel > 0 THEN
+        usedVariableList(i).includedLine = inclinenumber(inclevel)
+        usedVariableList(i).includedFile = MID$(incname$(inclevel), LEN(getfilepath$(incname$(inclevel))) + 1)
+    ELSE
+        usedVariableList(i).includedLine = 0
+        usedVariableList(i).includedFile = ""
+    END IF
+    usedVariableList(i).scope = subfuncn
+    usedVariableList(i).varType = id2fulltypename$
+    usedVariableList(i).cname = cname$
+
+    suffix$ = RTRIM$(id.musthave)
+    IF LEN(suffix$) = 0 THEN suffix$ = RTRIM$(id.mayhave)
+    usedVariableList(i).isarray = (id.arrayelements > 0)
+    IF usedVariableList(i).isarray THEN suffix$ = suffix$ + "()"
+    usedVariableList(i).NAME = StrReplace$(RTRIM$(shownName$), fix046$, ".") + suffix$
 END SUB
 
 SUB addWarning (whichLineNumber AS LONG, includeLevel AS LONG, incLineNumber AS LONG, incFileName$, header$, text$)
@@ -167,12 +133,7 @@ SUB addWarning (whichLineNumber AS LONG, includeLevel AS LONG, incLineNumber AS 
             warningCode = WARN_DUPLICATE_CONSTANT
         CASE "empty select case block"
             warningCode = WARN_EMPTY_SELECT_CASE
-        CASE "feature incompatible with $debug mode"
-            warningCode = WARN_DEBUG_INCOMPATIBLE_FEATURE
         END SELECT
-        IF warningCode = WARN_DEBUG_INCOMPATIBLE_FEATURE AND RTRIM$(warningSecondary) <> "" THEN
-            warningMessage = warningMessage + ": " + RTRIM$(warningSecondary)
-        END IF
 
         activePhase = GetErrorPhase$
         IF RTRIM$(activePhase) = "" THEN activePhase = "Warning Analysis"
@@ -248,12 +209,5 @@ SUB addWarning (whichLineNumber AS LONG, includeLevel AS LONG, incLineNumber AS 
             TuiDefault
         END IF
     END IF
-    EXIT SUB
-    increaseWarningCount:
-    warningListItems = warningListItems + 1
-    IF warningListItems > UBOUND(warning$) THEN
-        REDIM _PRESERVE warning$(warningListItems + 999)
-    END IF
-    RETURN
 END SUB
 
