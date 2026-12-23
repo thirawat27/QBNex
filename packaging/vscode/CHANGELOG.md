@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- New in the status bar: the compiler's version and the state of the language
+  server. Click it for a menu of all QBNex commands.
+- Run, Debug and Compile are together in the menu of the ▷ button, in the
+  right-click menu of the editor and in that of a `.bas` file in the Explorer.
+  The new command *Debug BASIC Program* needs no `launch.json`.
+- *Get Started with QBNex*: a page that goes from installing the compiler to
+  debugging a first program. *New BASIC File* is in *File* → *New File...* too.
+- VS Code tasks of the type `qbnex` (`compile`, `run`) for `tasks.json`.
+- Run, Debug and Compile of a file without a name ask for one instead of
+  stopping with an error.
+- The language server starts with the first BASIC file, not with the
+  get-started page or a task.
+- With a QBNex later than 2.6.2: rename (F2) in every file that uses the name,
+  parameter help while typing a call, search of procedures and types in the whole
+  folder (Ctrl+T), highlighting of the same name, and folding by the structure
+  of the program, with `'#region`. Find references covers every program of the
+  folder that includes the file.
 - `METHOD` and `CONSTRUCTOR` of a `CLASS` are blocks: they are indented and
   formatted as such, and are no longer reported as mistakes. The outline shows a
   class with its fields and methods; completion, hover, go to definition and

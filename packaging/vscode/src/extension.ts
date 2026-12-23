@@ -1,20 +1,25 @@
 // QBNex BASIC extension: starts qb-lsp, registers the qb-dap debugger and
-// provides Run/Compile commands.
+// provides the Run/Debug/Compile commands, tasks and the status bar item.
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
+import { LanguageClient, LanguageClientOptions, ServerOptions, State } from 'vscode-languageclient/node';
 import {
-    completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, findOnPath, outputPath, parseDiagnostics,
-    projectFolder, qbitInstallRequest, resolveCompiler, resolveTool, serialQueue, startProgram, stopPrograms, ToolCommand, writtenSince,
+    compilerVersion, completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, findOnPath, outputPath, parseDiagnostics, ProgramEnd,
+    projectFolder, qbitInstallRequest, resolveCompiler, resolveTool, serialQueue, ServerState, startProgram, Status, statusView,
+    stopPrograms, ToolCommand, writtenSince,
 } from './util';
 
 let client: LanguageClient | undefined;
 let output: vscode.OutputChannel;
 let serverLog: vscode.LogOutputChannel;
 let diagnostics: vscode.DiagnosticCollection;
+let statusItem: vscode.StatusBarItem;
+const status: Status = { server: 'off' };
+/** The program last worked on: what the commands take from a tab that is no text (the get-started page). */
+let lastSource: vscode.TextDocument | undefined;
 /** The terminal each source file's program runs in (keyed by the file's URI). */
 const runTerminals = new Map<string, vscode.Terminal>();
 /**
@@ -41,8 +46,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     diagnostics = vscode.languages.createDiagnosticCollection('qbnex-compile');
     context.subscriptions.push(output, serverLog, diagnostics);
     context.subscriptions.push(
-        vscode.commands.registerCommand('qbnex.compile', () => compileCommand()),
-        vscode.commands.registerCommand('qbnex.run', () => runCommand()),
+        vscode.commands.registerCommand('qbnex.compile', (uri?: unknown) => compileCommand(uri)),
+        vscode.commands.registerCommand('qbnex.run', (uri?: unknown) => runCommand(uri)),
+        vscode.commands.registerCommand('qbnex.debug', (uri?: unknown) => debugCommand(uri)),
+        vscode.commands.registerCommand('qbnex.newFile', (sample?: unknown) => newFile(sample === true)),
+        vscode.commands.registerCommand('qbnex.showMenu', () => showMenu(context)),
+        vscode.commands.registerCommand('qbnex.showOutput', () => output.show()),
+        vscode.commands.registerCommand('qbnex.getStarted', () =>
+            vscode.commands.executeCommand('workbench.action.openWalkthrough', `${context.extension.id}#start`)),
+        vscode.tasks.registerTaskProvider('qbnex', {
+            provideTasks: () => [makeTask({ type: 'qbnex', task: 'compile' }), makeTask({ type: 'qbnex', task: 'run' })],
+            resolveTask: (t) => makeTask(t.definition, t.scope),
+        }),
         vscode.commands.registerCommand('qbnex.restartServer', () => restartServer(context)),
         vscode.commands.registerCommand('qbnex.qbitInstall', (uri?: vscode.Uri, pkg?: string) => qbitInstall(uri, pkg)),
         // a message that asks for `qbit install` (a package that is not installed) gets a quick fix
@@ -120,11 +135,58 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             },
         }),
         vscode.workspace.onDidChangeConfiguration(async (e) => {
+            if (e.affectsConfiguration('qbnex.compilerPath')) {
+                void checkCompiler();
+            }
             if (e.affectsConfiguration('qbnex.lsp') || e.affectsConfiguration('qbnex.compilerPath')) {
                 await restartServer(context);
             }
         }),
     );
+    statusItem = vscode.window.createStatusBarItem('qbnex.status', vscode.StatusBarAlignment.Right, 100);
+    statusItem.name = 'QBNex';
+    statusItem.command = 'qbnex.showMenu';
+    const editorChanged = (editor: vscode.TextEditor | undefined): void => {
+        if (editor?.document.languageId === 'qbasic') {
+            lastSource = editor.document;
+        }
+        showStatus();
+    };
+    context.subscriptions.push(
+        statusItem,
+        vscode.window.onDidChangeActiveTextEditor(editorChanged),
+        // (a document whose language is changed is closed and opened again)
+        vscode.workspace.onDidOpenTextDocument(() => editorChanged(vscode.window.activeTextEditor)),
+        vscode.workspace.onDidCloseTextDocument((doc) => {
+            if (doc === lastSource) {
+                lastSource = undefined;
+            }
+        }),
+        vscode.workspace.onDidGrantWorkspaceTrust(() => checkCompiler()),
+        vscode.debug.onDidStartDebugSession((session) => {
+            if (session.type === 'qbnex') {
+                void vscode.commands.executeCommand('setContext', 'qbnex.debugged', true);
+            }
+        }),
+    );
+    editorChanged(vscode.window.activeTextEditor);
+    void checkCompiler();
+    // The get-started page and a task need no server, and may come before QBNex is installed.
+    if (!vscode.workspace.textDocuments.some((d) => d.languageId === 'qbasic')) {
+        const first = vscode.workspace.onDidOpenTextDocument((d) => {
+            if (d.languageId === 'qbasic') {
+                first.dispose();
+                void serverTasks(async () => {
+                    // (a restart may have started it)
+                    if (!client) {
+                        await startServer(context);
+                    }
+                });
+            }
+        });
+        context.subscriptions.push(first);
+        return;
+    }
     // in the queue too: a setting changed while it starts restarts it afterwards
     await serverTasks(() => startServer(context));
 }
@@ -171,6 +233,80 @@ function compilerSetting(doc?: vscode.TextDocument): string {
 /** The compiler as a program file that can be spawned without a shell. */
 function findCompiler(doc?: vscode.TextDocument): { path: string } | { error: string } {
     return resolveCompiler(compilerSetting(doc), process.platform, process.env, isFile);
+}
+
+/** Shows the status item for a QBasic editor, with what is known now. */
+function showStatus(): void {
+    const view = statusView(status);
+    statusItem.text = view.text;
+    statusItem.tooltip = [...view.tooltip, 'Click for the QBNex menu'].join('\n');
+    statusItem.backgroundColor = view.problem ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+    if (vscode.window.activeTextEditor?.document.languageId === 'qbasic') {
+        statusItem.show();
+    } else {
+        statusItem.hide();
+    }
+}
+
+function setServerState(state: ServerState): void {
+    status.server = state;
+    showStatus();
+}
+
+/** The number of the last compiler check: an older one that ends later says nothing. */
+let compilerCheck = 0;
+
+/** Finds the compiler and asks its version, for the status bar and the get-started page. */
+async function checkCompiler(): Promise<void> {
+    const check = ++compilerCheck;
+    const found = findCompiler(lastSource);
+    let version: string | undefined;
+    // (a compiler path in the workspace is code from the workspace)
+    if ('path' in found && vscode.workspace.isTrusted) {
+        let text = '';
+        const program = startProgram(found.path, ['--version'], path.dirname(found.path), (d) => {
+            text += d;
+        });
+        const timer = setTimeout(() => program.stop(), 10_000);
+        await program.done;
+        clearTimeout(timer);
+        version = compilerVersion(text);
+    }
+    if (check === compilerCheck) {
+        status.compilerError = 'error' in found ? found.error : undefined;
+        status.version = version;
+        void vscode.commands.executeCommand('setContext', 'qbnex.compilerFound', !status.compilerError);
+        showStatus();
+    }
+}
+
+/** The menu of the status bar item: what can be done with the program, then the tools. */
+async function showMenu(context: vscode.ExtensionContext): Promise<void> {
+    void checkCompiler();
+    interface Item extends vscode.QuickPickItem {
+        run?: () => unknown;
+    }
+    const command = (label: string, id: string, ...args: unknown[]): Item => ({ label, run: () => vscode.commands.executeCommand(id, ...args) });
+    const view = statusView(status);
+    const picked = await vscode.window.showQuickPick<Item>([
+        command('$(play) Run BASIC Program', 'qbnex.run'),
+        command('$(debug-alt) Debug BASIC Program', 'qbnex.debug'),
+        command('$(tools) Compile BASIC Program', 'qbnex.compile'),
+        command('$(new-file) New BASIC File', 'qbnex.newFile'),
+        { label: 'Tools', kind: vscode.QuickPickItemKind.Separator },
+        command('$(refresh) Restart Language Server', 'qbnex.restartServer'),
+        command('$(output) Show Compiler Output', 'qbnex.showOutput'),
+        { label: '$(output) Show Language Server Output', run: () => serverLog.show() },
+        command('$(gear) Open Settings', 'workbench.action.openSettings', `@ext:${context.extension.id}`),
+        command('$(book) Get Started with QBNex', 'qbnex.getStarted'),
+    ], { title: 'QBNex', placeHolder: view.tooltip.join(' · ') });
+    await picked?.run?.();
+}
+
+/** Opens a new, unsaved BASIC file; `sample`: with a first program in it. */
+async function newFile(sample: boolean): Promise<void> {
+    const content = sample ? "' A first program: Ctrl+F5 runs it, F5 debugs it.\nFOR i = 1 TO 5\n    PRINT i; \"squared is\"; i * i\nNEXT i\n" : '';
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: 'qbasic', content }));
 }
 
 /** A tool's command line (qb-lsp, qb-dap): see resolveTool for the order. */
@@ -264,8 +400,10 @@ function restartServer(context: vscode.ExtensionContext): Promise<void> {
 
 async function startServer(context: vscode.ExtensionContext): Promise<void> {
     if (!config().get<boolean>('lsp.enabled', true)) {
+        setServerState('off');
         return;
     }
+    setServerState('starting');
     // finding the server reads settings and the file system: a failure there is told
     // like a server that does not start, not left to reject the activation
     let shown = 'qb-lsp';
@@ -280,12 +418,20 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
             ],
             outputChannel: serverLog,
         };
-        client = new LanguageClient('qbnex', 'QBNex Language Server', serverOptions, clientOptions);
-        await client.start();
+        const started = new LanguageClient('qbnex', 'QBNex Language Server', serverOptions, clientOptions);
+        client = started;
+        started.onDidChangeState((e) => {
+            // (one that was replaced or stopped on purpose no longer counts)
+            if (client === started) {
+                setServerState(e.newState === State.Running ? 'running' : e.newState === State.Starting ? 'starting' : 'failed');
+            }
+        });
+        await started.start();
     } catch (err) {
         // a client that did not start still holds its process and listeners
         await client?.dispose().catch(() => undefined);
         client = undefined;
+        setServerState('failed');
         const msg = `QBNex: could not start the language server "${shown}": ${String(err)}. ` +
             'Set qbnex.lsp.path or qbnex.compilerPath.';
         void vscode.window.showWarningMessage(msg);
@@ -300,18 +446,23 @@ async function stopServer(): Promise<void> {
     }
 }
 
-/** The active QBasic document, saved to disk. */
-async function activeSource(): Promise<vscode.TextDocument | undefined> {
-    const doc = vscode.window.activeTextEditor?.document;
-    if (!doc || doc.languageId !== 'qbasic') {
+/**
+ * The program a command is for, saved to disk: the file it was called on (a menu gives its
+ * URI), else the active editor's, else the last one when the active tab is no text.
+ */
+async function sourceFile(uri?: unknown): Promise<vscode.TextDocument | undefined> {
+    const active = vscode.window.activeTextEditor?.document ?? lastSource;
+    let doc = uri instanceof vscode.Uri ? await vscode.workspace.openTextDocument(uri) : active;
+    // (a .bas file chosen in the explorer can have the language of another extension)
+    if (!doc || (doc.languageId !== 'qbasic' && !(uri instanceof vscode.Uri && /\.bas$/i.test(uri.path)))) {
         void vscode.window.showErrorMessage('QBNex: open a .bas file first.');
         return undefined;
     }
     if (doc.isUntitled) {
-        void vscode.window.showErrorMessage('QBNex: save the file first.');
-        return undefined;
-    }
-    if (doc.isDirty && !(await doc.save())) {
+        // asks for a name
+        const saved = await vscode.workspace.save(doc.uri);
+        doc = saved && await vscode.workspace.openTextDocument(saved);
+    } else if (doc.isDirty && !(await doc.save())) {
         return undefined;
     }
     return doc;
@@ -354,44 +505,56 @@ interface CompileResult {
     started: number;
 }
 
+/** How a task compiles: with more switches, and its output in the task's own terminal. */
+interface TaskRun {
+    args: string[];
+    log: (text: string) => void;
+    /** Fires when the task is ended. */
+    ended: vscode.Event<void>;
+}
+
 /** Runs the compiler, streaming its output; fills the Problems panel from its messages. */
-async function compile(doc: vscode.TextDocument): Promise<CompileResult> {
+async function compile(doc: vscode.TextDocument, task?: TaskRun): Promise<CompileResult> {
+    const log = task?.log ?? ((text: string) => output.append(text));
     // only this file's last problems: another file's compile keeps its own
     const source = doc.uri.toString();
     for (const uri of compileProblemFiles.get(source) ?? []) {
         diagnostics.delete(uri);
     }
     compileProblemFiles.delete(source);
-    output.show(true);
+    if (!task) {
+        output.show(true);
+    }
     const unknown: string[] = [];
-    const args = expandArgs(config().get<string[]>('compileArgs', ['${file}']), variables(doc), process.env, unknown);
+    const args = expandArgs([...config().get<string[]>('compileArgs', ['${file}']), ...(task?.args ?? [])], variables(doc), process.env, unknown);
     reportUnknown('qbnex.compileArgs', unknown);
     const started = Date.now();
     const found = findCompiler(doc);
     if ('error' in found) {
-        output.appendLine(found.error);
+        log(`${found.error}\n`);
         void vscode.window.showErrorMessage(found.error);
         return { code: -1, reported: true, args, started };
     }
     const cmd = found.path;
     const shown = args.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ');
-    output.appendLine(`> ${cmd} ${shown}`);
+    log(`> ${cmd} ${shown}\n`);
     const dir = path.dirname(doc.uri.fsPath);
     let text = '';
-    const progress = { location: vscode.ProgressLocation.Notification, title: `QBNex: compiling ${path.basename(doc.uri.fsPath)}`, cancellable: true };
-    const end = await vscode.window.withProgress(progress, (_progress, token) => {
+    const work = (cancelled: vscode.Event<unknown>): Promise<ProgramEnd> => {
         const compiler = startProgram(cmd, args, dir, (d) => {
-            output.append(d);
+            log(d);
             text += d;
         });
-        token.onCancellationRequested(() => compiler.stop());
-        return compiler.done;
-    });
+        const sub = cancelled(() => compiler.stop());
+        return compiler.done.finally(() => sub.dispose());
+    };
+    const progress = { location: vscode.ProgressLocation.Notification, title: `QBNex: compiling ${path.basename(doc.uri.fsPath)}`, cancellable: true };
+    const end = await (task ? work(task.ended) : vscode.window.withProgress(progress, (_progress, token) => work(token.onCancellationRequested)));
     if (end.stopped) {
-        output.appendLine('Compile cancelled.');
+        log('Compile cancelled.\n');
         return { code: -1, reported: true, args, started };
     }
-    output.appendLine(end.error ? `QBNex: cannot start "${cmd}": ${end.error}` : end.code === 0 ? 'Compiled.' : `Compiler exited with code ${end.code}.`);
+    log(`${end.error ? `QBNex: cannot start "${cmd}": ${end.error}` : end.code === 0 ? 'Compiled.' : `Compiler exited with code ${end.code}.`}\n`);
     const byFile = new Map<string, vscode.Diagnostic[]>();
     for (const d of parseDiagnostics(text, dir, process.platform)) {
         const line = Math.max(0, d.line - 1);
@@ -413,26 +576,26 @@ async function compile(doc: vscode.TextDocument): Promise<CompileResult> {
     return { code: end.code, args, started };
 }
 
-/** Runs `work` unless the file already compiles, and says so when it does. */
-async function onePerFile(doc: vscode.TextDocument, work: () => Promise<void>): Promise<void> {
+/** Runs `work` unless the file already compiles, and says so when it does; whether `work` succeeded. */
+async function onePerFile(doc: vscode.TextDocument, work: () => Promise<boolean>): Promise<boolean> {
     const key = doc.uri.toString();
     if (compilesInFlight.has(key)) {
         void vscode.window.showInformationMessage(`QBNex: ${path.basename(doc.uri.fsPath)} is still compiling.`);
-        return;
+        return false;
     }
     compilesInFlight.add(key);
     try {
-        await work();
+        return await work();
     } finally {
         compilesInFlight.delete(key);
     }
 }
 
-/** Compiles the file; false (with the message shown) when it failed. */
-async function compileReported(doc: vscode.TextDocument): Promise<CompileResult | undefined> {
-    const r = await compile(doc);
+/** Compiles the file; undefined (with the message shown) when it failed. */
+async function compileReported(doc: vscode.TextDocument, task?: TaskRun): Promise<CompileResult | undefined> {
+    const r = await compile(doc, task);
     if (r.code !== 0) {
-        if (!r.reported) {
+        if (!r.reported && !task) {
             void vscode.window.showErrorMessage('QBNex: compile failed (see the QBNex output).');
         }
         return undefined;
@@ -440,13 +603,63 @@ async function compileReported(doc: vscode.TextDocument): Promise<CompileResult 
     return r;
 }
 
-async function compileCommand(): Promise<void> {
-    const doc = await activeSource();
-    if (doc) {
-        await onePerFile(doc, async () => {
-            await compileReported(doc);
-        });
+/** The Compile and Run commands and tasks; whether they succeeded. */
+async function compileCommand(uri?: unknown, task?: TaskRun): Promise<boolean> {
+    const doc = await sourceFile(uri);
+    return !!doc && onePerFile(doc, async () => !!(await compileReported(doc, task)));
+}
+
+async function runCommand(uri?: unknown, task?: TaskRun): Promise<boolean> {
+    // the program is code from the workspace
+    if (!requireTrust('run programs')) {
+        return false;
     }
+    const doc = await sourceFile(uri);
+    return !!doc && onePerFile(doc, () => runCompiled(doc, doc.uri.toString(), task));
+}
+
+async function debugCommand(uri?: unknown): Promise<void> {
+    const doc = await sourceFile(uri);
+    if (doc) {
+        const name = `Debug ${path.basename(doc.uri.fsPath)}`;
+        await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(doc.uri), { type: 'qbnex', request: 'launch', name, program: doc.uri.fsPath });
+    }
+}
+
+/** The task of a definition: Compile or Run of its `file`, else of the active one. */
+function makeTask(definition: vscode.TaskDefinition, scope?: vscode.WorkspaceFolder | vscode.TaskScope): vscode.Task {
+    const run = definition.task === 'run';
+    const execution = new vscode.CustomExecution(async (): Promise<vscode.Pseudoterminal> => {
+        const write = new vscode.EventEmitter<string>();
+        const close = new vscode.EventEmitter<number>();
+        const ended = new vscode.EventEmitter<void>();
+        const log = (text: string): void => write.fire(text.replace(/\r?\n/g, '\r\n'));
+        const start = async (): Promise<boolean> => {
+            const file: unknown = definition.file;
+            let uri: vscode.Uri | undefined;
+            if (typeof file === 'string' && file) {
+                const vars = variables(vscode.window.activeTextEditor?.document);
+                const folder = typeof scope === 'object' ? scope.uri.fsPath : vars.workspaceFolder ?? '';
+                uri = vscode.Uri.file(path.resolve(folder, expandVariables(file, vars, process.env)));
+            }
+            const args = Array.isArray(definition.args) ? definition.args.map(String) : [];
+            return (run ? runCommand : compileCommand)(uri, { args, log, ended: ended.event });
+        };
+        return {
+            onDidWrite: write.event,
+            onDidClose: close.event,
+            open: () => void start().catch((err: unknown) => {
+                log(`QBNex: ${err instanceof Error ? err.message : String(err)}\n`);
+                return false;
+            }).then((ok) => close.fire(ok ? 0 : 1)),
+            close: () => ended.fire(),
+        };
+    });
+    const task = new vscode.Task(definition, scope ?? vscode.TaskScope.Workspace, run ? 'run' : 'compile', 'qbnex', execution, []);
+    task.group = run ? undefined : vscode.TaskGroup.Build;
+    const name = typeof definition.file === 'string' ? definition.file : 'the active .bas file';
+    task.detail = run ? `Compile ${name}, then start it` : `Compile ${name}`;
+    return task;
 }
 
 /**
@@ -475,22 +688,11 @@ function closeRunTerminal(key: string): Promise<void> {
     });
 }
 
-async function runCommand(): Promise<void> {
-    // the program is code from the workspace
-    if (!requireTrust('run programs')) {
-        return;
-    }
-    const doc = await activeSource();
-    if (doc) {
-        await onePerFile(doc, () => runCompiled(doc, doc.uri.toString()));
-    }
-}
-
-async function runCompiled(doc: vscode.TextDocument, key: string): Promise<void> {
+async function runCompiled(doc: vscode.TextDocument, key: string, task?: TaskRun): Promise<boolean> {
     await closeRunTerminal(key);
-    const r = await compileReported(doc);
+    const r = await compileReported(doc, task);
     if (!r) {
-        return;
+        return false;
     }
     const exe = outputPath(r.args, doc.uri.fsPath, process.platform);
     let written = false;
@@ -502,11 +704,12 @@ async function runCompiled(doc: vscode.TextDocument, key: string): Promise<void>
     }
     if (!written) {
         void vscode.window.showErrorMessage(`QBNex: ${exe} was not written by this compile; check qbnex.compileArgs.`);
-        return;
+        return false;
     }
     // The program is the terminal's process: no shell quoting involved.
     const name = path.basename(doc.uri.fsPath, path.extname(doc.uri.fsPath));
     const term = vscode.window.createTerminal({ name: `QBNex: ${name}`, cwd: path.dirname(doc.uri.fsPath), shellPath: exe });
     runTerminals.set(key, term);
     term.show();
+    return true;
 }

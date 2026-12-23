@@ -5,8 +5,8 @@ import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const {
-    completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, findOnPath, outputPath, parseDiagnostics,
-    projectFolder, qbitInstallRequest, resolveCompiler, resolveTool, serialQueue, startProgram, stopPrograms, writtenSince,
+    compilerVersion, completeDebugConfig, expandArgs, expandHome, expandVariables, exeExtension, findOnPath, outputPath, parseDiagnostics,
+    projectFolder, qbitInstallRequest, resolveCompiler, resolveTool, serialQueue, startProgram, statusView, stopPrograms, writtenSince,
 } = require('../out/util.js');
 
 /** An `exists` that knows only these files (Windows names ignore case). */
@@ -219,4 +219,26 @@ test('a program can be stopped, and all of them at once', { timeout: 20000 }, as
         assert.equal((await program.done).stopped, true);
         assert.equal(runs(pid), false);
     }
+});
+
+test('compilerVersion reads qb --version', () => {
+    assert.equal(compilerVersion('QBNex Compiler v2.6.2\r\n'), '2.6.2');
+    assert.equal(compilerVersion('\u001b[1mQBNex Compiler v2.7.0-beta.1\u001b[0m\n'), '2.7.0-beta.1');
+    assert.equal(compilerVersion('Usage: qb file'), undefined);
+    assert.equal(compilerVersion(''), undefined);
+});
+
+test('statusView tells what needs the user', () => {
+    const good = statusView({ version: '2.6.2', server: 'running' });
+    assert.deepEqual(good, { text: '$(check) QBNex 2.6.2', tooltip: ['Compiler: 2.6.2', 'Language server: running'], problem: false });
+    assert.equal(statusView({ server: 'off' }).problem, false);
+    assert.match(statusView({ version: '2.6.2', server: 'starting' }).text, /loading~spin/);
+    const missing = statusView({ compilerError: 'QBNex: the compiler "qb" was not found.', server: 'failed' });
+    assert.equal(missing.text, '$(warning) QBNex');
+    assert.equal(missing.tooltip[0], 'the compiler "qb" was not found.');
+    assert.equal(missing.problem, true);
+    const old = statusView({ version: '1.9.0', server: 'running' });
+    assert.equal(old.problem, true);
+    assert.match(old.tooltip[0], /needs QBNex 2/);
+    assert.equal(statusView({ version: '10.0.0', server: 'running' }).problem, false);
 });

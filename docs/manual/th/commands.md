@@ -98,8 +98,9 @@ formatter จะปรับตัวพิมพ์ของ keyword ย่อ�
 เปิด server ตามโปรโตคอล Language Server Protocol ทาง stdin/stdout สำหรับ
 editor อื่นนอกจาก VS Code (Neovim, Helix, Emacs, Sublime LSP ...) ให้ตั้ง
 editor ให้รัน `qbnex lsp` (หรือ `qb-lsp`) กับไฟล์ `.bas`, `.bi`, `.bm`
-ความสามารถ: diagnostics, outline, ไปยังจุดประกาศและค้นหาจุดที่ใช้งาน
-ข้ามไฟล์ `$INCLUDE`, hover อธิบาย keyword และ procedure ของไลบรารีมาตรฐาน,
+ความสามารถ: diagnostics, outline, ไปยังจุดประกาศ ค้นหาจุดที่ใช้งานและเปลี่ยนชื่อ
+ข้ามไฟล์ `$INCLUDE`, ค้นหาสัญลักษณ์ทั้ง workspace, บอกพารามิเตอร์ขณะพิมพ์,
+เน้นชื่อเดียวกัน, พับโค้ด, hover อธิบาย keyword และ procedure ของไลบรารีมาตรฐาน,
 completion และ formatting ดู[VS Code และเครื่องมือ](vscode.md)
 
 ## `qbnex dap`: debugger

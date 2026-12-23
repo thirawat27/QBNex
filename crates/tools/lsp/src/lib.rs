@@ -5,11 +5,16 @@
 //! referenced line numbers), go-to-definition and references across a file
 //! and its `$INCLUDE`s, hover for built-in keywords, user symbols and library
 //! procedures, completion (members after `x.`: a variable of TYPE `List`
-//! offers `Add`, which method syntax turns into `List_Add`), and
-//! whole-document formatting through `qb-fmt`.
+//! offers `Add`, which method syntax turns into `List_Add`), signature help,
+//! rename, highlights of the name under the cursor, folding, symbols of the
+//! whole workspace, and whole-document formatting through `qb-fmt`.
 
 pub mod analysis;
+mod folding;
+mod rename;
+mod signature;
 mod uri;
+mod workspace;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -36,6 +41,8 @@ pub struct Doc {
     pub parse: Parse,
     pub index: LineIndex,
     pub analysis: Analysis,
+    /// Whether the editor reads the file as this text: not a CP437 one from disk.
+    pub utf8: bool,
 }
 
 impl Doc {
@@ -44,7 +51,7 @@ impl Doc {
         let index = LineIndex::new(&parse.text);
         let analysis = analyze(&parse);
         let path = uri_to_path(&uri);
-        Doc { uri, path, parse, index, analysis }
+        Doc { uri, path, parse, index, analysis, utf8: true }
     }
 
     fn position(&self, offset: usize) -> lt::Position {
@@ -87,6 +94,14 @@ enum Key {
     Free(Option<(String, usize)>, String),
 }
 
+/// A name in the source that means what was asked for (see `Server::occurrences`).
+struct Occurrence {
+    doc: Rc<Doc>,
+    range: Range<usize>,
+    /// it is the name in a definition
+    declared: bool,
+}
+
 /// Modification time and length of a file on disk.
 type Stamp = (SystemTime, u64);
 
@@ -101,6 +116,8 @@ pub struct Server {
     /// Recent include path checks ([`Server::probe`]); emptied when a document is
     /// opened, saved or closed, the moments a file is most likely to appear or move.
     probes: RefCell<HashMap<PathBuf, (Instant, Probe)>>,
+    /// What the files of the workspace folders hold.
+    workspace: RefCell<workspace::Cache>,
 }
 
 /// How long a disk check of an include path is trusted: long enough to cover a burst of
@@ -111,6 +128,8 @@ const PROBE_FRESH: Duration = Duration::from_secs(2);
 struct Probe {
     /// a file is at exactly this path
     exact: bool,
+    /// it is the same file without the `..` in the path (not so behind a linked folder)
+    short: bool,
     /// off Windows: the file under a name in another letter case
     other_case: Option<PathBuf>,
 }
@@ -240,6 +259,11 @@ pub fn capabilities() -> lt::ServerCapabilities {
         hover_provider: Some(lt::HoverProviderCapability::Simple(true)),
         completion_provider: Some(lt::CompletionOptions { trigger_characters: Some(vec![".".into()]), ..Default::default() }),
         document_formatting_provider: Some(lt::OneOf::Left(true)),
+        signature_help_provider: Some(lt::SignatureHelpOptions { trigger_characters: Some(vec!["(".into(), ",".into()]), ..Default::default() }),
+        rename_provider: Some(lt::OneOf::Right(lt::RenameOptions { prepare_provider: Some(true), work_done_progress_options: Default::default() })),
+        document_highlight_provider: Some(lt::OneOf::Left(true)),
+        folding_range_provider: Some(lt::FoldingRangeProviderCapability::Simple(true)),
+        workspace_symbol_provider: Some(lt::OneOf::Left(true)),
         ..Default::default()
     }
 }
@@ -289,7 +313,7 @@ fn is_unc_like(written: &str) -> bool {
 
 impl Server {
     pub fn new() -> Self {
-        Server { docs: HashMap::new(), disk: RefCell::new(HashMap::new()), roots: Vec::new(), probes: RefCell::new(HashMap::new()) }
+        Server { docs: HashMap::new(), disk: RefCell::new(HashMap::new()), roots: Vec::new(), probes: RefCell::new(HashMap::new()), workspace: RefCell::default() }
     }
 
     /// Sets the workspace folders (searched for `$INCLUDE` files after the
@@ -331,6 +355,33 @@ impl Server {
                 "textDocument/formatting" => {
                     let p: lt::DocumentFormattingParams = params(req.params)?;
                     serde_json::to_value(self.formatting(p.text_document.uri.as_str(), &p.options))
+                }
+                "textDocument/signatureHelp" => {
+                    let p: lt::SignatureHelpParams = params(req.params)?;
+                    let tp = p.text_document_position_params;
+                    serde_json::to_value(self.signature_help(tp.text_document.uri.as_str(), tp.position))
+                }
+                "textDocument/documentHighlight" => {
+                    let p: lt::DocumentHighlightParams = params(req.params)?;
+                    let tp = p.text_document_position_params;
+                    serde_json::to_value(self.highlights(tp.text_document.uri.as_str(), tp.position))
+                }
+                "textDocument/foldingRange" => {
+                    let p: lt::FoldingRangeParams = params(req.params)?;
+                    serde_json::to_value(self.folding(p.text_document.uri.as_str()))
+                }
+                "textDocument/prepareRename" => {
+                    let p: lt::TextDocumentPositionParams = params(req.params)?;
+                    serde_json::to_value(self.prepare_rename(p.text_document.uri.as_str(), p.position)?)
+                }
+                "textDocument/rename" => {
+                    let p: lt::RenameParams = params(req.params)?;
+                    let tp = p.text_document_position;
+                    Ok(self.rename(tp.text_document.uri.as_str(), tp.position, &p.new_name)?)
+                }
+                "workspace/symbol" => {
+                    let p: lt::WorkspaceSymbolParams = params(req.params)?;
+                    serde_json::to_value(self.workspace_symbols(&p.query))
                 }
                 other => return Err(format!("unsupported method {other}")),
             }
@@ -406,8 +457,8 @@ impl Server {
             return None;
         }
         let bytes = std::fs::read(&path).ok()?;
-        let (text, _) = qb_syntax::encoding::decode(&bytes);
-        let doc = Rc::new(Doc::new(uri.to_string(), &text));
+        let (text, encoding) = qb_syntax::encoding::decode(&bytes);
+        let doc = Rc::new(Doc { utf8: encoding != qb_syntax::encoding::Encoding::Cp437, ..Doc::new(uri.to_string(), &text) });
         let mut disk = self.disk.borrow_mut();
         match stamp {
             Some(stamp) => {
@@ -426,6 +477,11 @@ impl Server {
     /// the workspace folders (the editor's stand-in for the folder qb was
     /// started in). An open document is used even before it is saved.
     fn resolve_include(&self, doc: &Doc, main: Option<&Path>, written: &str) -> Option<String> {
+        self.resolve_include_from(doc.path.as_deref(), main, written)
+    }
+
+    /// As [`Server::resolve_include`], with the path of the including file.
+    fn resolve_include_from(&self, file: Option<&Path>, main: Option<&Path>, written: &str) -> Option<String> {
         // UNC and device paths (`\\host\share\x`, `//host/x`, `\\?\`, `\\.\`)
         // are never touched: probing one on Windows opens an SMB connection
         // (leaking the user's NTLM hash to the host named in the source).
@@ -436,7 +492,7 @@ impl Server {
             return self.find_include(Path::new(written));
         }
         let rel: PathBuf = written.split(['/', '\\']).collect();
-        let dirs = doc.path.as_deref().and_then(Path::parent).into_iter().chain(main).chain(self.roots.iter().map(PathBuf::as_path));
+        let dirs = file.and_then(Path::parent).into_iter().chain(main).chain(self.roots.iter().map(PathBuf::as_path));
         let mut tried: Vec<&Path> = Vec::new();
         for dir in dirs {
             if tried.contains(&dir) {
@@ -454,14 +510,16 @@ impl Server {
     /// Where file names tell letter case apart, a name in another case is
     /// taken when the exact one is missing (as the compiler's ResolvePathCase$).
     fn find_include(&self, p: &Path) -> Option<String> {
-        let uri = path_to_uri(p);
+        // `games/../lib/x.bi` is `lib/x.bi`: one file has one URI
+        let short = without_parents(p);
+        let uri = path_to_uri(&short);
         let key = uri_key(&uri);
         if self.docs.contains_key(&key) {
             return Some(uri);
         }
         let probe = self.probe(p);
         if probe.exact {
-            return Some(uri);
+            return Some(if probe.short { uri } else { path_to_uri(p) });
         }
         if cfg!(not(windows)) {
             let lower = key.to_lowercase();
@@ -488,7 +546,11 @@ impl Server {
         }
         let exact = p.is_file();
         let other_case = if exact || cfg!(windows) { None } else { resolve_case(p) };
-        let probe = Probe { exact, other_case };
+        let short = exact && {
+            let short = without_parents(p);
+            short == p || std::fs::canonicalize(&short).is_ok_and(|a| std::fs::canonicalize(p).is_ok_and(|b| a == b))
+        };
+        let probe = Probe { exact, short, other_case };
         let mut probes = self.probes.borrow_mut();
         // a long session with many include names cannot grow this without end
         if probes.len() >= 4096 {
@@ -647,13 +709,15 @@ impl Server {
         let mut next = Some(ty);
         while let Some(ty) = next {
             let is_it = |s: &&Symbol| matches!(s.kind, SymbolKind::Type | SymbolKind::Class) && s.name.eq_ignore_ascii_case(ty);
-            let Some((d, t)) = files.iter().find_map(|d| d.analysis.named(&base_name(ty), None).into_iter().find(is_it).map(|s| (d, s))) else { break };
+            // (more than one when the branches of a `$IF` have it each)
+            let all: Vec<_> = files.iter().flat_map(|d| d.analysis.named(&base_name(ty), None).into_iter().filter(is_it).map(move |s| (d, s))).collect();
+            let Some((_, t)) = all.first() else { break };
             // (a class that extends itself, by mistake)
             if seen.contains(&t.name.as_str()) {
                 break;
             }
             seen.push(&t.name);
-            out.extend(t.children.iter().map(|c| (d, c)));
+            out.extend(all.iter().flat_map(|(d, t)| t.children.iter().map(move |c| (*d, c))));
             next = t.type_name.as_deref();
         }
         out
@@ -711,7 +775,7 @@ impl Server {
         let off = doc.offset(pos);
         let text = &doc.parse.text;
         match word_at(&doc.parse, off) {
-            Some((TokenKind::Ident, _, range, true)) => match dotted_span(text, range.end) {
+            Some((TokenKind::Ident, name, range, true)) => match dotted_span(text, range.start + strip_suffix(&name).len()) {
                 Some((start, parts)) => (parts, &text[start..range.end]),
                 None => (Vec::new(), ""),
             },
@@ -760,27 +824,44 @@ impl Server {
     /// the one around it, `member` that it follows a dot.
     fn meaning(&self, files: &[Rc<Doc>], (doc, procedure): (&Doc, Option<usize>), seg: &str, range: &Range<usize>, member: bool, is_line: bool) -> Vec<Key> {
         let def = |d: &Doc, s: &Symbol| Key::Def(uri_key(&d.uri), s.name_range.start);
+        // a member, in each branch of a `$IF` that has the TYPE or CLASS
+        let same_member = |d: &Doc, m: &Symbol| {
+            let is_type = |s: &&Symbol| matches!(s.kind, SymbolKind::Type | SymbolKind::Class);
+            let Some(owner) = d.analysis.symbols.iter().find(|s| is_type(s) && s.children.iter().any(|c| c.name_range == m.name_range)) else { return vec![def(d, m)] };
+            let types = files.iter().flat_map(|d| d.analysis.named(&base_name(&owner.name), None).into_iter().filter(is_type).map(move |t| (d, t)));
+            types.flat_map(|(d, t)| t.children.iter().filter(|c| base_name(&c.name) == base_name(&m.name)).map(move |c| def(d, c))).collect()
+        };
         // a member where it is declared
         if let Some(m) = doc.analysis.named(&base_name(seg), None).into_iter().find(|s| matches!(s.kind, SymbolKind::Field | SymbolKind::Method) && s.name_range == *range) {
-            return vec![def(doc, m)];
+            return same_member(doc, m);
         }
         let at = (doc, range.start);
         if member {
-            let chain = dotted_span(&doc.parse.text, range.end).map(|(_, parts)| parts).unwrap_or_default();
+            // (without the type suffix: `c.Value&(1)`)
+            let chain = dotted_span(&doc.parse.text, range.start + strip_suffix(seg).len()).map(|(_, parts)| parts).unwrap_or_default();
             match self.method_of(files, &chain, at) {
                 Some(Method::User(d, s)) => return vec![def(&d, &s)],
                 Some(Method::Library(p)) => return vec![Key::Library(base_name(p.name))],
                 None => {}
             }
             if let Some((d, m)) = Self::member_at(files, &chain, at) {
-                return vec![def(&d, &m)];
+                return same_member(&d, &m);
             }
             let receiver = &chain[..chain.len().saturating_sub(1)];
             // an unknown receiver: any field of the name, else a dotted variable name
             let fields: Vec<Key> = self.definitions_of(files, seg, true, false, at).iter().map(|(d, s)| def(d, s)).collect();
             return if fields.is_empty() { vec![Key::Free(None, format!(".{}.{}", receiver.join(".").to_ascii_uppercase(), base_name(seg)))] } else { fields };
         }
-        let defs = self.definitions_of(files, seg, false, is_line, at);
+        let mut defs = self.definitions_of(files, seg, false, is_line, at);
+        // `DIM list AS List`: the type, not the variable
+        if doc.analysis.name_ref(range.start).is_some_and(|r| r.is_type) {
+            defs.retain(|(_, s)| matches!(s.kind, SymbolKind::Type | SymbolKind::Class));
+            if defs.is_empty() {
+                return vec![Key::Free(None, format!("AS {}", base_name(seg)))];
+            }
+        } else if defs.iter().any(|(_, s)| !matches!(s.kind, SymbolKind::Type | SymbolKind::Class)) {
+            defs.retain(|(_, s)| !matches!(s.kind, SymbolKind::Type | SymbolKind::Class));
+        }
         // `SHARED x` in a procedure is the main module's x
         if defs.iter().any(|(_, s)| s.scope.is_some() && s.detail.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("SHARED"))) {
             let base = base_name(seg);
@@ -789,6 +870,16 @@ impl Server {
                 .flat_map(|d| d.analysis.named(&base, None).into_iter().filter(|s| s.kind == SymbolKind::Variable).map(|s| def(d, s)))
                 .collect();
             return if module.is_empty() { vec![Key::Free(None, base)] } else { module };
+        }
+        // `DIM x(9)` in a procedure is the shared array x when there is one (error 10, or
+        // its new size with REDIM); a variable that is no array is the procedure's own
+        let declares = |s: &Symbol| s.detail.split_whitespace().next().is_some_and(|w| ["DIM", "REDIM", "STATIC"].iter().any(|d| w.eq_ignore_ascii_case(d)));
+        let is_array = |d: &Doc, s: &Symbol| d.parse.text[s.name_range.end..].trim_start().starts_with('(');
+        if !defs.is_empty() && defs.iter().all(|(d, s)| s.scope.is_some() && declares(s) && is_array(d, s)) {
+            let base = base_name(seg);
+            let shared: Vec<(Rc<Doc>, Symbol)> =
+                files.iter().flat_map(|d| d.analysis.named(&base, None).into_iter().filter(|s| s.kind == SymbolKind::Variable && s.is_global() && is_array(d, s)).map(|s| (d.clone(), s.clone()))).collect();
+            defs.extend(shared);
         }
         if defs.is_empty() {
             if let Some(p) = qb_syntax::library::lookup(seg) {
@@ -801,14 +892,32 @@ impl Server {
     }
 
     pub fn references(&self, uri: &str, pos: lt::Position, include_declaration: bool) -> Vec<lt::Location> {
-        let Some(doc) = self.load(uri) else { return vec![] };
-        let Some((name, name_range, member, is_line, _)) = Self::target(&doc, pos) else { return vec![] };
+        let Some(found) = self.everywhere(uri, pos) else { return vec![] };
+        self.all_occurrences(&found)
+            .iter()
+            .filter(|o| include_declaration || !o.declared)
+            .filter_map(|o| o.doc.location(&o.range))
+            .collect()
+    }
+
+    /// The name under the cursor wherever this file has it. None for a word of the
+    /// language, which leaves the editor to mark it as plain text.
+    pub fn highlights(&self, uri: &str, pos: lt::Position) -> Option<Vec<lt::DocumentHighlight>> {
+        let doc = self.load(uri)?;
+        let (name, range, member, is_line, _) = Self::target(&doc, pos)?;
         let files = self.file_set(uri);
-        let target = self.meaning(&files, (&doc, doc.analysis.procedure_at(name_range.start, false)), &name, &name_range, member, is_line);
+        let keys = self.meaning(&files, (&doc, doc.analysis.procedure_at(range.start, false)), &name, &range, member, is_line);
+        let found = self.occurrences(&files, &keys, &name, is_line, Some(&doc));
+        (!found.is_empty()).then(|| found.iter().map(|o| lt::DocumentHighlight { range: doc.range(&o.range), kind: None }).collect())
+    }
+
+    /// Where `files` have what the keys in `target` stand for; `name` is one name it goes
+    /// by. With `only`, in that file alone.
+    fn occurrences(&self, files: &[Rc<Doc>], target: &[Key], name: &str, is_line: bool, only: Option<&Doc>) -> Vec<Occurrence> {
         // The names it goes by: the one asked about; for a procedure also its
         // own (`Box_Add`) and what method syntax calls it (`b.Add`).
         let mut names = vec![name.to_ascii_uppercase()];
-        for key in &target {
+        for key in target {
             match key {
                 Key::Def(file, at) => names.extend(
                     files
@@ -832,11 +941,11 @@ impl Server {
             })
         };
         let mut out = Vec::new();
-        for d in &files {
+        for d in files.iter().filter(|d| only.is_none_or(|o| same_doc(d, o))) {
             let declared: HashSet<usize> = d.analysis.symbols.iter().flat_map(|s| std::iter::once(s).chain(&s.children)).map(|s| s.name_range.start).collect();
             // One answer per name and block, as a name can occur thousands of
             // times; a `DEF FN` is a block of its own there for its parameters.
-            let mut known: HashMap<(Option<usize>, String), Vec<Key>> = HashMap::new();
+            let mut known: HashMap<(Option<usize>, bool, String), Vec<Key>> = HashMap::new();
             for r in &d.analysis.refs {
                 if r.is_line_number != is_line {
                     continue;
@@ -849,17 +958,14 @@ impl Server {
                         continue;
                     }
                     let procedure = d.analysis.procedure_at(seg_range.start, false);
-                    let meaning = || self.meaning(&files, (d, procedure), seg, &seg_range, member, is_line);
+                    let meaning = || self.meaning(files, (d, procedure), seg, &seg_range, member, is_line);
                     let keys = if member || declared.contains(&seg_range.start) {
                         meaning()
                     } else {
-                        known.entry((d.analysis.procedure_at(seg_range.start, true), seg.to_ascii_uppercase())).or_insert_with(meaning).clone()
+                        known.entry((d.analysis.procedure_at(seg_range.start, true), r.is_type, seg.to_ascii_uppercase())).or_insert_with(meaning).clone()
                     };
-                    if !keys.iter().any(|k| target.contains(k)) || (!include_declaration && declared.contains(&seg_range.start)) {
-                        continue;
-                    }
-                    if let Some(l) = d.location(&seg_range) {
-                        out.push(l);
+                    if keys.iter().any(|k| target.contains(k)) {
+                        out.push(Occurrence { doc: d.clone(), declared: declared.contains(&seg_range.start), range: seg_range });
                     }
                 }
             }
@@ -1106,6 +1212,22 @@ fn resolve_case(p: &Path) -> Option<PathBuf> {
     Some(done)
 }
 
+/// `p` with every `folder/..` taken out.
+fn without_parents(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in p.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            part => out.push(part.as_os_str()),
+        }
+    }
+    out
+}
+
 /// Splits a dotted name into segments with their byte ranges.
 fn segments(name: &str, start: usize) -> Vec<(&str, Range<usize>)> {
     let mut v = Vec::new();
@@ -1150,9 +1272,8 @@ fn completion_kind(k: SymbolKind) -> lt::CompletionItemKind {
     }
 }
 
-#[allow(deprecated)]
-fn to_document_symbol(doc: &Doc, s: &Symbol) -> lt::DocumentSymbol {
-    let kind = match s.kind {
+fn symbol_kind(k: SymbolKind) -> lt::SymbolKind {
+    match k {
         SymbolKind::Sub => lt::SymbolKind::METHOD,
         SymbolKind::Function => lt::SymbolKind::FUNCTION,
         SymbolKind::Type => lt::SymbolKind::STRUCT,
@@ -1162,11 +1283,15 @@ fn to_document_symbol(doc: &Doc, s: &Symbol) -> lt::DocumentSymbol {
         SymbolKind::Const => lt::SymbolKind::CONSTANT,
         SymbolKind::Label | SymbolKind::LineNumber => lt::SymbolKind::KEY,
         SymbolKind::Variable => lt::SymbolKind::VARIABLE,
-    };
+    }
+}
+
+#[allow(deprecated)]
+fn to_document_symbol(doc: &Doc, s: &Symbol) -> lt::DocumentSymbol {
     lt::DocumentSymbol {
         name: s.name.clone(),
         detail: Some(s.detail.clone()),
-        kind,
+        kind: symbol_kind(s.kind),
         tags: None,
         deprecated: None,
         range: doc.range(&s.range),
@@ -1254,6 +1379,25 @@ mod tests {
         let def = server.definition(&main_uri, lt::Position { line: 1, character: 1 });
         assert_eq!(def.len(), 1, "{def:?}");
         assert_eq!(uri_key(def[0].uri.as_str()), uri_key(&inc_uri));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An include named through `..` is the file that is open in the editor.
+    #[test]
+    fn include_through_a_parent_folder() {
+        assert_eq!(without_parents(Path::new("a/b/../c/./x.bi")), Path::new("a/c/x.bi"));
+        assert_eq!(without_parents(Path::new("../x.bi")), Path::new("../x.bi"));
+        let dir = temp_dir("parent");
+        std::fs::create_dir_all(dir.join("games")).unwrap();
+        std::fs::write(dir.join("inc.bi"), "").unwrap();
+        let mut server = Server::new();
+        let inc_uri = path_to_uri(&dir.join("inc.bi"));
+        let main_uri = path_to_uri(&dir.join("games").join("main.bas"));
+        for (uri, text) in [(&inc_uri, "SUB Fresh\nEND SUB\n"), (&main_uri, "'$INCLUDE: '../inc.bi'\nFresh\n")] {
+            server.notification(Notification::new("textDocument/didOpen".into(), serde_json::json!({"textDocument": {"uri": uri, "languageId": "qbasic", "version": 1, "text": text}})));
+        }
+        let def = server.definition(&main_uri, lt::Position { line: 1, character: 1 });
+        assert_eq!(def.iter().map(|l| uri_key(l.uri.as_str())).collect::<Vec<_>>(), [uri_key(&inc_uri)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

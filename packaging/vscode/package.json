@@ -44,7 +44,10 @@
     "debugger"
   ],
   "main": "./dist/extension.js",
-  "activationEvents": [],
+  "activationEvents": [
+    "onTaskType:qbnex",
+    "onWalkthrough:start"
+  ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
@@ -175,28 +178,117 @@
     "commands": [
       {
         "command": "qbnex.run",
-        "title": "QBNex: Run",
+        "category": "QBNex",
+        "title": "Run BASIC Program",
         "icon": "$(play)"
       },
       {
+        "command": "qbnex.debug",
+        "category": "QBNex",
+        "title": "Debug BASIC Program",
+        "icon": "$(debug-alt)"
+      },
+      {
         "command": "qbnex.compile",
-        "title": "QBNex: Compile"
+        "category": "QBNex",
+        "title": "Compile BASIC Program",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "qbnex.newFile",
+        "category": "QBNex",
+        "title": "New BASIC File",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "qbnex.showMenu",
+        "category": "QBNex",
+        "title": "Show QBNex Menu"
       },
       {
         "command": "qbnex.restartServer",
-        "title": "QBNex: Restart Language Server"
+        "category": "QBNex",
+        "title": "Restart Language Server",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "qbnex.showOutput",
+        "category": "QBNex",
+        "title": "Show Compiler Output",
+        "icon": "$(output)"
+      },
+      {
+        "command": "qbnex.getStarted",
+        "category": "QBNex",
+        "title": "Get Started with QBNex",
+        "icon": "$(book)"
       }
     ],
     "menus": {
       "editor/title/run": [
         {
           "command": "qbnex.run",
-          "when": "editorLangId == qbasic"
+          "when": "editorLangId == qbasic",
+          "group": "1_run@10"
+        },
+        {
+          "command": "qbnex.debug",
+          "when": "editorLangId == qbasic",
+          "group": "1_run@20"
+        },
+        {
+          "command": "qbnex.compile",
+          "when": "editorLangId == qbasic",
+          "group": "2_build@10"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "qbnex.run",
+          "when": "editorLangId == qbasic",
+          "group": "1_run@10"
+        },
+        {
+          "command": "qbnex.debug",
+          "when": "editorLangId == qbasic",
+          "group": "1_run@20"
+        },
+        {
+          "command": "qbnex.compile",
+          "when": "editorLangId == qbasic",
+          "group": "1_run@30"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "qbnex.run",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.bas$/i",
+          "group": "2_qbnex@10"
+        },
+        {
+          "command": "qbnex.debug",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.bas$/i",
+          "group": "2_qbnex@20"
+        },
+        {
+          "command": "qbnex.compile",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.bas$/i",
+          "group": "2_qbnex@30"
+        }
+      ],
+      "file/newFile": [
+        {
+          "command": "qbnex.newFile",
+          "group": "file"
         }
       ],
       "commandPalette": [
         {
           "command": "qbnex.run",
+          "when": "editorLangId == qbasic"
+        },
+        {
+          "command": "qbnex.debug",
           "when": "editorLangId == qbasic"
         },
         {
@@ -267,7 +359,105 @@
         "editor.insertSpaces": true,
         "editor.tabSize": 4
       }
-    }
+    },
+    "taskDefinitions": [
+      {
+        "type": "qbnex",
+        "required": [
+          "task"
+        ],
+        "properties": {
+          "task": {
+            "type": "string",
+            "enum": [
+              "compile",
+              "run"
+            ],
+            "enumDescriptions": [
+              "Compile the program.",
+              "Compile the program, then start it in a terminal of its own."
+            ],
+            "description": "What to do with the program."
+          },
+          "file": {
+            "type": "string",
+            "description": "The .bas file; a relative path starts at the workspace folder. Default: the file in the active editor."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "More compiler switches, added after those of qbnex.compileArgs."
+          }
+        }
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "start",
+        "title": "Get Started with QBNex BASIC",
+        "description": "Install the compiler, then write, run and debug a first program.",
+        "steps": [
+          {
+            "id": "install",
+            "title": "Install the QBNex compiler",
+            "description": "The extension uses the real compiler to run, check and debug programs.\n[Get QBNex](https://github.com/thirawat27/QBNex/releases)\nInstalled in a folder that is not on PATH? [Set its path](command:workbench.action.openSettings?%5B%22qbnex.compilerPath%22%5D)",
+            "media": {
+              "markdown": "media/install.md"
+            },
+            "completionEvents": [
+              "onContext:qbnex.compilerFound"
+            ]
+          },
+          {
+            "id": "write",
+            "title": "Write a program",
+            "description": "Errors are underlined while you type; hover shows help, and a list offers the names that fit.\n[New BASIC File](command:qbnex.newFile?%5Btrue%5D)",
+            "media": {
+              "markdown": "media/write.md"
+            },
+            "completionEvents": [
+              "onCommand:qbnex.newFile"
+            ]
+          },
+          {
+            "id": "run",
+            "title": "Run it",
+            "description": "Press Ctrl+F5 (Cmd+F5 on macOS), or the ▷ button above the editor. A new file is saved first.\n[Run BASIC Program](command:qbnex.run)",
+            "media": {
+              "markdown": "media/run.md"
+            },
+            "completionEvents": [
+              "onCommand:qbnex.run"
+            ]
+          },
+          {
+            "id": "debug",
+            "title": "Find a mistake",
+            "description": "Click left of a line number to set a breakpoint, then press F5.\n[Debug BASIC Program](command:qbnex.debug)",
+            "media": {
+              "markdown": "media/debug.md"
+            },
+            "completionEvents": [
+              "onCommand:qbnex.debug",
+              "onContext:qbnex.debugged"
+            ]
+          },
+          {
+            "id": "learn",
+            "title": "Learn more",
+            "description": "The manual explains the language, the standard library, graphics and sound.\n[Open the Manual](https://github.com/thirawat27/QBNex/tree/main/docs/manual)",
+            "media": {
+              "markdown": "media/learn.md"
+            },
+            "completionEvents": [
+              "onLink:https://github.com/thirawat27/QBNex/tree/main/docs/manual"
+            ]
+          }
+        ]
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run compile && npm run bundle",

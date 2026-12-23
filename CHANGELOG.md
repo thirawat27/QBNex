@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `qb lsp`: rename in every program of the workspace that uses the name (refused, with the reason, when the program would change), parameter help while typing a call, symbols of the whole workspace, highlights of the name under the cursor, and folding by the structure of the program, with `'#region`.
+- VS Code extension: a status bar item with the compiler's version and the state of the language server, Run, Debug and Compile in one menu and in the right-click menus, a get-started page, and tasks of the type `qbnex`.
+
 ### Changed
 
 - The compiler is smaller: about 3,600 lines that nothing used any more are gone (the layout text of the old editor, the `$DEBUG` watch code, unused flags), and its longest procedures (expressions, function and SUB calls, source lines, `CONST` values, `DIM`, `CLASS`, `TRY`) are split into named parts. A program with `$DEBUG` no longer carries the watch code; the warning that `$DEBUG` is not supported stays.
@@ -30,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `qb lsp`: find references covers every program of the workspace that includes the file. A file included through `..` is the one open in the editor, not a second one, and names in `$"{name}"` count while the letters of `DEFINT A-Z` do not. `DIM` and `REDIM` of an array in a procedure mean the shared array of that name when there is one, as they do for the compiler, and a variable with the name of its TYPE or CLASS (`DIM ball AS Ball`) is told from the type.
 - `$NOPREFIX`: commands written without their `_` work in full. `MEMPUT`, `MEMGET`, `MEMFILL`, `MEMCOPY` and `MEMFREE` were left out of the program without a word, and `IIF`, `TOSTR$`, `CWD$`, `MEMNEW` and others did not compile. The `_gl` names may keep their `_` too.
 - A second value after `NOT` or a minus sign (`x = NOT 5 6`) is an error; the first one was dropped.
 - An error at the end of a program is no longer reported with a line of a file of QBNex itself (`while END SUB`).

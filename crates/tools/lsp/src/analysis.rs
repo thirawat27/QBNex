@@ -1,10 +1,10 @@
 //! Per-file facts the server needs: symbols, include directives, and the
 //! tokens that may refer to symbols.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use qb_syntax::{BlockKind, Node, NodeKind, Parse, Role, TokenKind};
+use qb_syntax::{BlockKind, Node, NodeKind, Parse, Role, TokenKind, lex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SymbolKind {
@@ -43,6 +43,11 @@ pub struct Symbol {
 }
 
 impl Symbol {
+    /// Whether its declaration makes the name seen in every procedure.
+    pub fn is_global(&self) -> bool {
+        self.scope.is_none() && (self.kind != SymbolKind::Variable || self.detail.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.eq_ignore_ascii_case("SHARED")))
+    }
+
     /// Whether a variable is visible at `offset` of its file: main-module
     /// names everywhere, parameters and locals inside their procedure.
     pub fn visible_at(&self, offset: usize) -> bool {
@@ -64,6 +69,89 @@ pub struct NameRef {
     pub range: Range<usize>,
     /// Line-number reference (`GOTO 100`) or line-number definition.
     pub is_line_number: bool,
+    /// It names a type: `DIM x AS Name`.
+    pub is_type: bool,
+}
+
+/// What came before a token in its statement, for the words that mean something of their
+/// own in one place only.
+#[derive(Default)]
+struct Before {
+    /// the first word of the statement
+    first: String,
+    /// the text of the last token, in upper case
+    last: Option<String>,
+    /// how deep in parentheses
+    depth: i32,
+    /// commas outside parentheses
+    commas: usize,
+    /// between the two `/` of COMMON /block/
+    in_slashes: bool,
+    /// a `_` came: the statement goes on in the next line
+    continued: bool,
+}
+
+impl Before {
+    fn add(&mut self, kind: TokenKind, up: String) {
+        match kind {
+            TokenKind::LineContinuation => {
+                self.continued = true;
+                return;
+            }
+            TokenKind::Newline if self.continued => {
+                self.continued = false;
+                return;
+            }
+            TokenKind::Newline | TokenKind::Colon => {
+                *self = Before::default();
+                return;
+            }
+            // the statement after them is one of its own
+            TokenKind::Keyword if up == "THEN" || up == "ELSE" => {
+                *self = Before::default();
+                return;
+            }
+            TokenKind::Label | TokenKind::LineNumber | TokenKind::Whitespace => return,
+            TokenKind::LParen => self.depth += 1,
+            TokenKind::RParen => self.depth -= 1,
+            TokenKind::Comma if self.depth == 0 => self.commas += 1,
+            TokenKind::Operator if up == "/" => self.in_slashes = !self.in_slashes,
+            _ => {}
+        }
+        if self.first.is_empty() {
+            self.first.clone_from(&up);
+        }
+        self.last = Some(up);
+    }
+
+    fn last_is(&self, word: &str) -> bool {
+        self.last.as_deref() == Some(word)
+    }
+
+    /// Whether the word `up` is a part of the statement here, not a name.
+    fn is_part(&self, up: &str) -> bool {
+        match up {
+            // LINE (x1, y1)-(x2, y2), color, BF
+            "B" | "BF" => self.first == "LINE" && self.depth == 0 && self.commas == 2 && self.last_is(","),
+            "LIST" => self.last_is("KEY"),
+            "EVERYCASE" => self.last_is("SELECT"),
+            "ABSOLUTE" | "INTERRUPT" | "INTERRUPTX" => self.last_is("CALL"),
+            "FREE" => self.first == "TIMER" && self.depth == 0 && self.last_is(")"),
+            "ALIAS" => self.depth == 0 && matches!(self.first.as_str(), "SUB" | "FUNCTION"),
+            // SUB name ALIAS name_in_the_library, COMMON /block/
+            _ => self.last_is("ALIAS") || (self.first == "COMMON" && self.in_slashes),
+        }
+    }
+
+    /// Whether the name after it is that of a type.
+    fn is_type(&self) -> bool {
+        match self.first.as_str() {
+            // CLASS Dog EXTENDS Animal
+            "TYPE" | "CLASS" => self.last.as_ref() == Some(&self.first) || self.last_is("EXTENDS") || self.last_is("AS"),
+            "OPEN" | "NAME" | "FIELD" => false,
+            _ => ["AS", "_UNSIGNED", "UNSIGNED"].iter().any(|w| self.last_is(w)),
+        }
+    }
 }
 
 /// A block with names of its own: a SUB or FUNCTION, a method of a CLASS, a `DEF FN`.
@@ -113,6 +201,18 @@ impl Analysis {
         at.map(|i| self.procedures[i].range.start)
     }
 
+    /// The name at `start`, as it was found in the source; the inner one of two.
+    pub fn name_ref(&self, start: usize) -> Option<&NameRef> {
+        let after = self.refs.partition_point(|r| r.range.start <= start);
+        self.refs[..after].last().filter(|r| start < r.range.end)
+    }
+
+    /// Whether a SUB or FUNCTION is declared in a `DECLARE LIBRARY`: its body, and so its
+    /// name, is in another language.
+    pub fn is_external(&self, s: &Symbol) -> bool {
+        matches!(s.kind, SymbolKind::Sub | SymbolKind::Function) && self.procedures.binary_search_by_key(&s.range.start, |p| p.range.start).is_err()
+    }
+
     /// The CLASS around `offset`.
     pub fn class_at(&self, offset: usize) -> Option<&Symbol> {
         let before = self.classes.partition_point(|&i| self.symbols[i].range.start <= offset);
@@ -143,6 +243,9 @@ fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").trim().to_string()
 }
 
+/// Statements that give names a type by their first letter: `DEFINT I-N`.
+pub const LETTER_WORDS: &[&str] = &["DEFINT", "DEFLNG", "DEFSNG", "DEFDBL", "DEFSTR", "_DEFINE"];
+
 const JUMP_WORDS: &[&str] = &["GOTO", "GOSUB", "THEN", "ELSE", "RESTORE", "RESUME", "RETURN", "RUN"];
 
 pub fn analyze(p: &Parse) -> Analysis {
@@ -154,6 +257,8 @@ pub fn analyze(p: &Parse) -> Analysis {
     // Include directives, labels, line numbers and references come from the token stream.
     let mut prev_sig: Option<(TokenKind, String)> = None;
     let mut in_jump_list = false;
+    let mut in_letters = false;
+    let mut before = Before::default();
     for t in &p.tokens {
         let s = t.text(text);
         match t.kind {
@@ -173,7 +278,7 @@ pub fn analyze(p: &Parse) -> Analysis {
                     type_name: None,
                     scope: None,
                 });
-                refs.push(NameRef { name: s.to_string(), range: t.range(), is_line_number: false });
+                refs.push(NameRef { name: s.to_string(), range: t.range(), is_line_number: false, is_type: false });
             }
             TokenKind::LineNumber => {
                 symbols.push(Symbol {
@@ -186,13 +291,25 @@ pub fn analyze(p: &Parse) -> Analysis {
                     type_name: None,
                     scope: None,
                 });
-                refs.push(NameRef { name: s.to_string(), range: t.range(), is_line_number: true });
+                refs.push(NameRef { name: s.to_string(), range: t.range(), is_line_number: true, is_type: false });
             }
-            TokenKind::Ident => refs.push(NameRef { name: s.to_string(), range: t.range(), is_line_number: false }),
+            // the letters of `DEFINT I-N` are not names
+            TokenKind::Ident if in_letters || before.is_part(&s.to_ascii_uppercase()) => {}
+            TokenKind::Ident => {
+                refs.push(NameRef { name: s.to_string(), range: t.range(), is_line_number: false, is_type: before.is_type() });
+                // the constructor of a class is called with the name of the class in its own
+                if let Some(class) = constructed_class(s) {
+                    let start = t.start as usize + GENERATED.len();
+                    refs.push(NameRef { name: class.to_string(), range: start..start + class.len(), is_line_number: false, is_type: true });
+                }
+            }
+            // a field with the name of a word: `a(1).name`
+            TokenKind::Keyword if before.last_is(".") => refs.push(NameRef { name: s.to_string(), range: t.range(), is_line_number: false, is_type: false }),
+            TokenKind::String if is_interpolated(text, t.start as usize) => interpolated_names(text, t.range(), &mut refs),
             TokenKind::Number => {
                 let after_jump = prev_sig.as_ref().is_some_and(|(k, w)| *k == TokenKind::Keyword && JUMP_WORDS.contains(&w.as_str()));
                 if (after_jump || in_jump_list) && s.bytes().all(|b| b.is_ascii_digit()) {
-                    refs.push(NameRef { name: s.to_string(), range: t.range(), is_line_number: true });
+                    refs.push(NameRef { name: s.to_string(), range: t.range(), is_line_number: true, is_type: false });
                 }
             }
             _ => {}
@@ -205,16 +322,26 @@ pub fn analyze(p: &Parse) -> Analysis {
             } else if !matches!(t.kind, TokenKind::Comma | TokenKind::Number | TokenKind::Ident) {
                 in_jump_list = false;
             }
+            if t.kind == TokenKind::Keyword || !in_letters {
+                in_letters = LETTER_WORDS.contains(&up.as_str());
+            }
             prev_sig = Some((t.kind, up));
         }
         if t.kind == TokenKind::Newline || t.kind == TokenKind::Colon {
             in_jump_list = false;
+            in_letters = false;
         }
+        before.add(t.kind, s.to_ascii_uppercase());
     }
 
     let mut procedures: Vec<Procedure> = Vec::new();
     collect_defs(p, &p.root, &mut symbols, &mut procedures, None, None);
     symbols.sort_by_key(|s| s.range.start);
+    // where such a field is declared
+    let known: HashSet<usize> = refs.iter().map(|r| r.range.start).collect();
+    let fields = symbols.iter().flat_map(|s| &s.children).filter(|m| !known.contains(&m.name_range.start));
+    refs.extend(fields.map(|m| NameRef { name: m.name.clone(), range: m.name_range.clone(), is_line_number: false, is_type: false }));
+    refs.sort_by_key(|r| r.range.start);
     let mut open: Vec<usize> = Vec::new();
     for i in 0..procedures.len() {
         while open.pop_if(|&mut o| procedures[o].range.end <= procedures[i].range.start).is_some() {}
@@ -230,6 +357,69 @@ pub fn analyze(p: &Parse) -> Analysis {
     }
     let classes = symbols.iter().enumerate().filter(|(_, s)| s.kind == SymbolKind::Class).map(|(i, _)| i).collect();
     Analysis { symbols, includes, refs, procedures, classes, names }
+}
+
+/// What the compiler puts before the name of a class to name its procedures.
+pub const GENERATED: &str = "__QBNEX_";
+
+/// `Dog` for `__QBNEX_Dog_CTOR`.
+pub fn constructed_class(name: &str) -> Option<&str> {
+    let (prefix, rest) = name.split_at_checked(GENERATED.len())?;
+    let (class, end) = rest.split_at_checked(rest.len().checked_sub("_CTOR".len())?)?;
+    (prefix.eq_ignore_ascii_case(GENERATED) && end.eq_ignore_ascii_case("_CTOR") && !class.is_empty()).then_some(class)
+}
+
+/// Whether the string at `start` is a `$"... {name} ..."`: the `$` before it does not end
+/// a name.
+fn is_interpolated(text: &str, start: usize) -> bool {
+    let name_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    text[..start].strip_suffix('$').is_some_and(|before| !before.bytes().next_back().is_some_and(name_byte))
+}
+
+/// The names in the `{}` of an interpolated string, by the compiler's rules: `{{` is a
+/// brace, and an expression can hold strings and braces of its own.
+fn interpolated_names(text: &str, string: Range<usize>, refs: &mut Vec<NameRef>) {
+    let b = text.as_bytes();
+    let end = string.end - 1;
+    let mut i = string.start + 1;
+    while i < end {
+        if (b[i] == b'{' || b[i] == b'}') && i + 1 < end && b[i + 1] == b[i] {
+            i += 2;
+            continue;
+        }
+        if b[i] != b'{' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        let (mut depth, mut quoted) = (1, false);
+        i = start;
+        while i < end {
+            match b[i] {
+                b'"' => quoted = !quoted,
+                b'{' if !quoted => depth += 1,
+                b'}' if !quoted => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+            i += 1;
+        }
+        let expression = &text[start..i];
+        let mut after_dot = false;
+        for t in lex(expression) {
+            let range = start + t.start as usize..start + t.end as usize;
+            let is_field = std::mem::replace(&mut after_dot, t.kind == TokenKind::Dot);
+            match t.kind {
+                TokenKind::Keyword if !is_field => {}
+                TokenKind::Ident | TokenKind::Keyword => refs.push(NameRef { name: t.text(expression).to_string(), range, is_line_number: false, is_type: false }),
+                TokenKind::String if is_interpolated(expression, t.start as usize) => interpolated_names(text, range, refs),
+                _ => {}
+            }
+        }
+        i += 1;
+    }
 }
 
 fn sig_tokens(p: &Parse, stmt: &Node) -> Vec<(TokenKind, Range<usize>, String)> {
@@ -415,6 +605,9 @@ fn statement_defs(p: &Parse, stmt: &Node, out: &mut Vec<Symbol>, in_library: boo
     let head = first.2.to_ascii_uppercase();
     let range = stmt.range(&p.tokens);
     let detail = first_line(&p.text[range.clone()]);
+    // `DIM SHARED` in a procedure declares for the whole program
+    let modifier = |t: &&(TokenKind, Range<usize>, String)| matches!(t.2.to_ascii_uppercase().as_str(), "SHARED" | "_PRESERVE" | "PRESERVE");
+    let shared = head != "SHARED" && sig.iter().skip(1).take_while(modifier).any(|t| t.2.eq_ignore_ascii_case("SHARED"));
     let push = |out: &mut Vec<Symbol>, kind, t: &(TokenKind, Range<usize>, String)| {
         out.push(Symbol {
             name: t.2.clone(),
@@ -425,7 +618,7 @@ fn statement_defs(p: &Parse, stmt: &Node, out: &mut Vec<Symbol>, in_library: boo
             children: Vec::new(),
             type_name: None,
             // Only variables are local; a CONST in a SUB is found program-wide as before.
-            scope: if kind == SymbolKind::Variable { scope.cloned() } else { None },
+            scope: if kind == SymbolKind::Variable && !shared { scope.cloned() } else { None },
         })
     };
     match head.as_str() {
@@ -457,7 +650,11 @@ fn statement_defs(p: &Parse, stmt: &Node, out: &mut Vec<Symbol>, in_library: boo
             // QB64 `DIM AS LONG a, b` puts the type first; it then applies to every name.
             let mut lead_type: Option<String> = None;
             let mut own_var: Option<usize> = None;
-            for t in sig.iter().skip(1) {
+            for (i, t) in sig.iter().enumerate().skip(1) {
+                // the length in `SHARED AS STRING * size a, b`
+                if sig[i - 1].2 == "*" {
+                    continue;
+                }
                 match t.0 {
                     TokenKind::LParen => depth += 1,
                     TokenKind::RParen => depth -= 1,
@@ -610,6 +807,42 @@ mod tests {
         assert!(a.refs.iter().any(|r| r.is_line_number && r.name == "100" && r.range.start < 120));
         assert_eq!(base_name("f$"), "F");
         assert_eq!(base_name("x~&"), "X");
+    }
+
+    #[test]
+    fn letters_of_a_type_statement_are_not_names() {
+        let a = analyze(&qb_syntax::parse("DEFINT I-K, X\n_DEFINE A-B AS LONG\ni = x\nDEFSTR S: s = b\n"));
+        let names: Vec<&str> = a.refs.iter().map(|r| r.name.as_str()).filter(|n| *n != "_DEFINE").collect();
+        assert_eq!(names, ["i", "x", "s", "b"]);
+    }
+
+    #[test]
+    fn words_that_belong_to_their_statement() {
+        let names = |src: &str| analyze(&qb_syntax::parse(src)).refs.iter().map(|r| if r.is_type { format!("AS {}", r.name) } else { r.name.clone() }).collect::<Vec<_>>();
+        assert_eq!(names("LINE (b, 2)-(3, bf), b, BF, bf\nLINE -(1, 2), , _\n B\n"), ["b", "bf", "b", "bf"]);
+        assert_eq!(names("KEY LIST: list = 1: SELECT EVERYCASE x\nCALL ABSOLUTE(a)"), ["list", "x", "a"]);
+        assert_eq!(names("COMMON /block/ x\nSUB q ALIAS zz (alias)\n"), ["x", "q", "alias"]);
+        assert_eq!(names("DIM list AS List, n AS _UNSIGNED LONG\nIF n THEN OPEN f$ FOR INPUT AS n\nNAME a AS b"), ["list", "AS List", "n", "n", "f$", "n", "a", "b"]);
+        assert_eq!(names("TIMER(t) FREE: free = t\nDIM k AS UNSIGNED BIT * 5"), ["t", "free", "t", "k", "AS UNSIGNED", "AS BIT"]);
+        assert_eq!(names("TYPE r\nname AS LONG\nEND TYPE\na(1).name = 2"), ["AS r", "name", "a", "name"]);
+        assert_eq!(names("CLASS Dog EXTENDS Animal\nEND CLASS\ntype = class"), ["AS Dog", "AS Animal"]);
+    }
+
+    #[test]
+    fn names_in_interpolated_strings() {
+        let src = "PRINT $\"é {{no}} {n% + 1} {f$(\"}{x\", $\"{deep}\")} no\"; a$\"{no}\"; \"{no}\"\n";
+        let a = analyze(&qb_syntax::parse(src));
+        assert_eq!(a.refs.iter().map(|r| &src[r.range.clone()]).collect::<Vec<_>>(), ["n%", "f$", "deep", "a$"]);
+        for broken in ["$\"{", "$\"{a", "$\"{a\"", "$\"}{\"", "$\"{{{\"", "$\"{\"\"", "$\"{é}\""] {
+            analyze(&qb_syntax::parse(broken));
+        }
+    }
+
+    #[test]
+    fn the_length_of_a_leading_type_is_no_declaration() {
+        let a = analyze(&qb_syntax::parse("SUB s\nSHARED AS STRING * size v, w()\nEND SUB\n"));
+        let names: Vec<&str> = a.symbols.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["s", "v", "w"]);
     }
 
     #[test]

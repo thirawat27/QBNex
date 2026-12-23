@@ -299,6 +299,42 @@ export function projectFolder(start: string, platform: string, exists: (p: strin
     }
 }
 
+/** The version in the output of `qb --version` ("QBNex Compiler v2.6.2"). */
+export function compilerVersion(text: string): string | undefined {
+    return /\bv?(\d+\.\d+\.\d+[-+.\w]*)/.exec(stripVTControlCharacters(text))?.[1];
+}
+
+export type ServerState = 'off' | 'starting' | 'running' | 'failed';
+
+/** What the status bar tells about the compiler and the language server. */
+export interface Status {
+    /** Why the compiler cannot be used. */
+    compilerError?: string;
+    /** The compiler's version, when it is known. */
+    version?: string;
+    server: ServerState;
+}
+
+const serverTexts: Record<ServerState, string> = {
+    off: 'turned off (qbnex.lsp.enabled)',
+    starting: 'starting',
+    running: 'running',
+    failed: 'not running (see the QBNex Language Server output)',
+};
+
+/** The status bar item: its text, the lines of its tooltip, and whether something needs the user. */
+export function statusView(s: Status): { text: string; tooltip: string[]; problem: boolean } {
+    const old = s.version !== undefined && Number.parseInt(s.version, 10) < 2;
+    const problem = s.compilerError !== undefined || old || s.server === 'failed';
+    const icon = problem ? '$(warning)' : s.server === 'starting' ? '$(loading~spin)' : '$(check)';
+    const compiler = s.compilerError?.replace(/^QBNex: /, '') ?? `Compiler: ${s.version ?? 'found'}`;
+    return {
+        text: `${icon} QBNex${s.version && !s.compilerError ? ` ${s.version}` : ''}`,
+        tooltip: [old ? `${compiler}; the extension needs QBNex 2 or later` : compiler, `Language server: ${serverTexts[s.server]}`],
+        problem,
+    };
+}
+
 /** A launch configuration with defaults filled in (F5 without a launch.json). */
 export interface DebugConfig {
     type?: string;

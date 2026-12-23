@@ -1221,7 +1221,7 @@ PRINT "Has IPet: "; QBNEX_Implements&(pet.Header.ClassID, "IPet")
 | Command | Program | What it does |
 | --- | --- | --- |
 | `qbnex fmt [options] [files]` | `qb-fmt` | Formatter: keyword case, block indentation, spacing. `-w` rewrites files, `--check` exits 1 when a file would change. Comments, strings, `DATA` and metacommands are never changed. |
-| `qbnex lsp` | `qb-lsp` | Language server on stdin/stdout: diagnostics, outline, go to definition and references across `$INCLUDE` files, hover, completion, formatting. |
+| `qbnex lsp` | `qb-lsp` | Language server on stdin/stdout: diagnostics, outline, go to definition, references and rename across `$INCLUDE` files, symbols of the whole workspace, parameter help, highlights, folding, hover, completion, formatting. |
 | `qbnex dap` | `qb-dap` | Debug adapter on stdin/stdout: compiles with `qb` and runs on the VM with breakpoints, stepping and variables. |
 | VS Code extension | `packaging/vscode` | Syntax highlighting, the language server, the formatter and the debugger (F5). |
 | `qb file.bas -o file.qir` | `crates/web` | QIR for the WebAssembly build of the runner, which runs programs in a browser (Preview). |

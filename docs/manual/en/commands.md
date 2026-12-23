@@ -101,9 +101,10 @@ formatting twice gives the same result. On Windows `qb.cmd fmt` works too.
 Starts the Language Server Protocol server on stdin/stdout, for editors
 other than VS Code (Neovim, Helix, Emacs, Sublime LSP...). Configure the
 editor to run `qbnex lsp` (or `qb-lsp`) for `.bas`, `.bi`, `.bm` files.
-Features: diagnostics, outline, go to definition and references across
-`$INCLUDE` files, hover help for keywords and standard library procedures,
-completion, formatting. See [VS Code and tools](vscode.md).
+Features: diagnostics, outline, go to definition, references and rename across
+`$INCLUDE` files, symbols of the whole workspace, parameter help, highlights,
+folding, hover help for keywords and standard library procedures, completion,
+formatting. See [VS Code and tools](vscode.md).
 
 ## `qbnex dap`: debugger
 
