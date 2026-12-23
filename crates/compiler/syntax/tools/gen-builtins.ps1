@@ -34,7 +34,10 @@ $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine('')
 [void]$sb.AppendLine('/// (name, is_function, required suffix, syntax line)')
 [void]$sb.AppendLine('pub(crate) static REGISTRY: &[(&str, bool, &str, &str)] = &[')
-foreach ($k in ($entries.Keys | Sort-Object)) {
+# (Sort-Object follows the computer's language: another one gave another order)
+$keys = [string[]]$entries.Keys
+[Array]::Sort($keys, [StringComparer]::Ordinal)
+foreach ($k in $keys) {
     $e = $entries[$k]
     $syn = $e.syntax.Replace('\', '\\').Replace('"', '\"')
     $isf = $(if ($e.sub -eq 1) { 'true' } else { 'false' })

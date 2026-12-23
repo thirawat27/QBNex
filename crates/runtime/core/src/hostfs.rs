@@ -238,7 +238,9 @@ pub fn write(p: &Path, data: &[u8]) -> std::io::Result<()> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{create_dir, error_code, is_dir, is_file, remove_dir, remove_file, rename};
+    #[cfg(windows)]
+    use super::remove_file;
+    use super::{create_dir, error_code, is_dir, is_file, remove_dir, rename};
 
     /// What is wrong is told apart: a folder that does not exist (76), a file that is
     /// open or protected (75), and the caller's own error for anything else.

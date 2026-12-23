@@ -258,6 +258,9 @@ fn hidden_window() -> Result<Hidden, String> {
     if let Some(lib) = crate::window::missing_window_library() {
         return Err(format!("{lib} is not installed"));
     }
+    if let Some(e) = crate::window::no_event_loop() {
+        return Err(e.into());
+    }
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("qb-gl-window".into())
@@ -313,9 +316,12 @@ fn create() -> Result<Gl, String> {
     let pref = DisplayApiPreference::Cgl;
     #[cfg(all(unix, not(target_os = "macos")))]
     let pref = DisplayApiPreference::EglThenGlx(Box::new(winit::platform::x11::register_xlib_error_hook));
-    // what glutin and the driver load by name
+    // what glutin and the drivers load by name (the second line: AMD's)
     #[cfg(windows)]
-    qb_ffi::keep_system_libraries(&["opengl32.dll", "glu32.dll", "bcrypt.dll", "cryptsp.dll", "version.dll", "winmm.dll"]);
+    qb_ffi::keep_system_libraries(&[
+        "opengl32.dll", "glu32.dll", "bcrypt.dll", "cryptsp.dll", "version.dll", "winmm.dll",
+        "d3d11.dll", "devobj.dll", "dxgi.dll", "profapi.dll", "umpdc.dll",
+    ]);
     // SAFETY: the handles belong to a live window (kept alive in `Gl`).
     let display = unsafe { Display::new(rdh, pref) }.map_err(|e| e.to_string())?;
     let template = ConfigTemplateBuilder::new().compatible_with_native_window(rwh).with_depth_size(24).with_stencil_size(8).build();

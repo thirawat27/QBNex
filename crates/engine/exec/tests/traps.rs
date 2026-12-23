@@ -40,6 +40,15 @@ fn a_trap_left_by_resume_label_fires_again() {
     }
 }
 
+/// A note that ended while one statement held the program was no event: the queue is
+/// looked at every 10 ms, and between two looks it was empty, full and empty again.
+#[test]
+fn a_note_shorter_than_a_statement_is_an_event() {
+    for jit in ["off", "eager"] {
+        assert_eq!(run("short_note", jit, ""), " 1 \n 0 \n", "QB_JIT={jit}");
+    }
+}
+
 /// The program RUN starts over has said none of its ON ... GOSUB statements yet.
 #[test]
 fn run_switches_every_trap_off() {

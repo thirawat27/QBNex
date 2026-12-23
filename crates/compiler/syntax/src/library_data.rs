@@ -176,7 +176,7 @@ pub(crate) static LIBRARY: &[(&str, &str, bool, &str, &str)] = &[
     ("Utf8_FromCp437$", "utf8", true, "FUNCTION Utf8_FromCp437$ (text AS STRING, OPTIONAL graphics AS LONG = 0)", "DOS (CP437) text as UTF-8; graphics maps bytes 1-31 and 127 to their symbols."),
     ("Utf8_ToCp437$", "utf8", true, "FUNCTION Utf8_ToCp437$ (text AS STRING)", "UTF-8 text as DOS (CP437) bytes; \"?\" where CP437 has no glyph."),
     ("Ws_Connect&", "ws", true, "FUNCTION Ws_Connect& (url AS STRING, OPTIONAL headers AS STRING = \"\", OPTIONAL timeoutMs AS LONG = 0)", "Opens a connection to url (ws:// or wss://); returns its handle, or 0 with LastError. headers: \"Name: value\" lines separated by CHR$(10) or CR LF. timeoutMs 0 means 30 seconds for connecting."),
-    ("Ws_Send", "ws", false, "SUB Ws_Send (c AS LONG, message AS STRING)", "Sends a text message (UTF-8 text, as a string holds it)."),
+    ("Ws_Send", "ws", false, "SUB Ws_Send (c AS LONG, message AS STRING)", "Sends a text message (UTF-8 text, as a string holds it) in the background. Not sent, with LastError set, while over 256 MB wait for a server that reads too slowly."),
     ("Ws_SendBinary", "ws", false, "SUB Ws_SendBinary (c AS LONG, bytes AS STRING)", "Sends a binary message (any bytes)."),
     ("Ws_Receive$", "ws", true, "FUNCTION Ws_Receive$ (c AS LONG)", "The next message that has come; \"\" at once when there is none. Ws_Got tells an empty message from none, and Ws_Binary which kind it was."),
     ("Ws_Got&", "ws", true, "FUNCTION Ws_Got& ()", "-1 when the last Ws_Receive took a message (even an empty one), else 0."),

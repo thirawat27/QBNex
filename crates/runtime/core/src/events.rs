@@ -271,13 +271,19 @@ impl OnPlay {
         Ok(())
     }
 
-    /// Feeds the current queue length; returns the handler id when it should run now
-    /// (the trap is then "running" until [`OnPlay::done`]).
-    pub fn poll(&mut self, notes: i32) -> Option<u32> {
+    /// Feeds the current queue length. `PLAY` does it for the notes it queued: short ones
+    /// can end before the next poll, which would never see them.
+    pub fn watch(&mut self, notes: i32) {
         if self.id != 0 && self.active != 0 && self.state == 0 && self.last >= self.n && notes < self.n {
             self.state = 1;
         }
         self.last = notes;
+    }
+
+    /// [`OnPlay::watch`]; returns the handler id when it should run now
+    /// (the trap is then "running" until [`OnPlay::done`]).
+    pub fn poll(&mut self, notes: i32) -> Option<u32> {
+        self.watch(notes);
         if self.id != 0 && self.active == 1 && self.state == 1 {
             self.state = 2;
             return Some(self.id);

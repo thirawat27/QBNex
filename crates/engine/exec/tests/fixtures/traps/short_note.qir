@@ -1,0 +1,72 @@
+QIR 1
+meta console only
+global $__LONG_HITS i32
+datalabel L_FIRED
+func main
+line 2
+line 3
+const.i32 %0 1
+onplay %0 L_FIRED
+line 4
+const.i32 %1 1
+rt PLAYEVENT %1
+line 6
+const.str %2 x4D422054323535204C36342043
+rt PLAY %2
+line 7
+const.str %3 x4D46205038
+rt PLAY %3
+line 8
+const.f64 %5 0.1E+0
+rt %4 DELAYBEGIN %5
+label ~Y1
+rt %6 DELAYSTEP %4
+jz %6 ~Y1.E
+jmp ~Y1
+label ~Y1.E
+line 9
+load.i32 %7 $__LONG_HITS
+cvt.i64.i32 %8 %7
+rt %9 STR$.i64 %8
+const.str %10 x20
+concat %11 %9 %10
+const.i32 %12 0
+rt PRINTS %12 %11
+const.i32 %13 0
+rt PRINTNL %13
+line 11
+const.i32 %14 0
+store.i32 $__LONG_HITS %14
+line 12
+const.str %15 x4D46204C36342043
+rt PLAY %15
+line 13
+const.f64 %17 0.1E+0
+rt %16 DELAYBEGIN %17
+label ~Y2
+rt %18 DELAYSTEP %16
+jz %18 ~Y2.E
+jmp ~Y2
+label ~Y2.E
+line 14
+load.i32 %19 $__LONG_HITS
+cvt.i64.i32 %20 %19
+rt %21 STR$.i64 %20
+const.str %22 x20
+concat %23 %21 %22
+const.i32 %24 0
+rt PRINTS %24 %23
+const.i32 %25 0
+rt PRINTNL %25
+line 15
+system
+label L_FIRED
+line 17
+load.i32 %26 $__LONG_HITS
+const.i32 %27 1
+add.i32 %28 %26 %27
+store.i32 $__LONG_HITS %28
+line 18
+gret
+end
+endfunc

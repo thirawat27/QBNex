@@ -97,6 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `_PRINTSTRING` with a Unicode font on a text screen reads its text as UTF-32.
 - A page made after `WIDTH` no longer takes `VIEW` and `WINDOW` from a freed page.
 - `_FREEIMAGE` refuses the console (error 5); it used to stop all console output.
+- `ON PLAY`: a short note that ends while the program is in one long statement is an event too; it was lost.
+- Linux without a display: the message that `SUB _GL` is not run gives the real reason, not "EventLoop can't be recreated".
 - `SUB _GL` is run in every start of a program: when the first frame came before the window was ready, the program ran without it ("no OpenGL context").
 - `_PUTIMAGE` and `_MAPTRIANGLE` cut colours to the range of the destination page.
 - `CIRCLE` with a huge radius around the page no longer takes seconds to minutes.

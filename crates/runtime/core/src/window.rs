@@ -130,6 +130,9 @@ static CMDS: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
 static PROXY: Mutex<Option<EventLoopProxy<()>>> = Mutex::new(None);
 
 static EXISTS: AtomicBool = AtomicBool::new(false);
+/// Why the event loop could not start (no display). winit refuses a second try, and
+/// its error then says only that ("EventLoop can't be recreated").
+static NO_EVENT_LOOP: OnceLock<String> = OnceLock::new();
 static HEADLESS: AtomicBool = AtomicBool::new(false);
 static WIN_W: AtomicI32 = AtomicI32::new(640);
 static WIN_H: AtomicI32 = AtomicI32::new(400);
@@ -1001,7 +1004,7 @@ pub fn qb_window_run(
         eprintln!("QBNex: no window: {lib} is not installed (package libxkbcommon-x11-0 or libxkbcommon-x11); the program runs without one");
         None
     } else {
-        EventLoop::new().ok()
+        EventLoop::new().map_err(|e| NO_EVENT_LOOP.set(e.to_string())).ok()
     };
     let Some(event_loop) = event_loop else {
         return run_headless();
@@ -1044,6 +1047,11 @@ pub fn missing_window_library() -> Option<&'static str> {
         }
     }
     None
+}
+
+/// Why no window can be made in this process, once that is known.
+pub(crate) fn no_event_loop() -> Option<&'static str> {
+    NO_EVENT_LOOP.get().map(String::as_str)
 }
 
 fn run_headless() -> i32 {

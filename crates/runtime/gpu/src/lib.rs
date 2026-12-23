@@ -53,11 +53,12 @@ impl std::fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
-/// What wgpu and the drivers it opens load by name (measured with NVIDIA's drivers).
+/// What wgpu and the drivers it opens load by name (measured with NVIDIA's and
+/// AMD's drivers).
 #[cfg(windows)]
-const SYSTEM_LIBRARIES: [&str; 13] = [
+const SYSTEM_LIBRARIES: [&str; 14] = [
     "d3d12.dll", "D3D12Core.dll", "dxgi.dll", "d3dcompiler_47.dll", "D3DSCache.dll", "vulkan-1.dll",
-    "bcrypt.dll", "cryptsp.dll", "sspicli.dll", "userenv.dll", "version.dll", "winmm.dll", "wtsapi32.dll",
+    "bcrypt.dll", "cryptsp.dll", "profapi.dll", "sspicli.dll", "userenv.dll", "version.dll", "winmm.dll", "wtsapi32.dll",
 ];
 
 fn instance(backends: wgpu::Backends) -> wgpu::Instance {

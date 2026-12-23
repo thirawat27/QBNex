@@ -147,6 +147,10 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
         }
         "PLAY" => {
             let e = snd::qb_snd_play(s(0), &vm.rt().cmem[super::builtins::DBLOCK..]);
+            // (foreground music is waited for below: no event)
+            if snd::qb_snd_foreground() == 0 {
+                qb_runtime::events::play_trap().watch(snd::qb_snd_play_notes());
+            }
             hold_queue(vm.rt());
             Some(raise(e))
         }
