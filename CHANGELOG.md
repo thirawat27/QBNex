@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-24
+
 ### Added
 
 - `qb lsp`: rename in every program of the workspace that uses the name (refused, with the reason, when the program would change), parameter help while typing a call, symbols of the whole workspace, highlights of the name under the cursor, and folding by the structure of the program, with `'#region`.
@@ -1090,7 +1092,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.6.2...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.7.0...HEAD
+[2.7.0]: https://github.com/thirawat27/QBNex/compare/v2.6.2...v2.7.0
 [2.6.2]: https://github.com/thirawat27/QBNex/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/thirawat27/QBNex/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/thirawat27/QBNex/compare/v2.5.0...v2.6.0
