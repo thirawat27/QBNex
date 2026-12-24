@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - New in the status bar: the compiler's version and the state of the language
   server. Click it for a menu of all QBNex commands.
@@ -14,7 +14,7 @@
   stopping with an error.
 - The language server starts with the first BASIC file, not with the
   get-started page or a task.
-- With a QBNex later than 2.6.2: rename (F2) in every file that uses the name,
+- With QBNex 2.7.0 or later: rename (F2) in every file that uses the name,
   parameter help while typing a call, search of procedures and types in the whole
   folder (Ctrl+T), highlighting of the same name, and folding by the structure
   of the program, with `'#region`. Find references covers every program of the

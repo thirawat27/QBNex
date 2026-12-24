@@ -5,4 +5,4 @@
 - **Ctrl+T** finds a SUB, FUNCTION or TYPE in the whole folder.
 - Click **QBNex** in the status bar for all commands.
 
-F2 and Ctrl+T need a QBNex later than 2.6.2.
+F2 and Ctrl+T need QBNex 2.7.0 or later.

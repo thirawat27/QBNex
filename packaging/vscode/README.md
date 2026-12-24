@@ -171,7 +171,7 @@ The language server `qb-lsp` starts when you open a QBasic file and gives:
 - **Formatting** (Shift+Alt+F) through `qb-fmt`: keyword case, block indentation, spacing.
 
 Rename, parameter help, the search in the whole folder, exact highlighting and exact folding
-come from `qb-lsp` and need a QBNex later than 2.6.2; with an older one the rest keeps working.
+come from `qb-lsp` and need QBNex 2.7.0 or later; with an older one the rest keeps working.
 
 Format on save is on by default for QBasic files. To turn it off:
 
