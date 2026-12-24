@@ -182,6 +182,16 @@ fn sub_gl_goes_on_after_display() {
     assert!(out.contains("[pixel 2,2=FF00FF00]"), "the screen of the last _DISPLAY: {out}{err}");
 }
 
+/// A program with `SUB _GL` never ended: the graphics driver takes its context down with
+/// threads that the end of the process had already stopped, and waited for them for good.
+#[test]
+fn a_program_with_sub_gl_ends() {
+    let dir = tmpdir("glend");
+    let (code, out, err) = run_err(&dir, &fixture("wglend.qir"), "");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(7), "{out}{err}");
+}
+
 /// The first frames of a program can come before its window is made. `SUB _GL` then
 /// asked for a context without a window, got none and was never run. (Without a display
 /// the runs are headless and pass.)

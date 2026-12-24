@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use glutin::config::{ConfigTemplateBuilder, GlConfig};
-use glutin::context::{ContextAttributesBuilder, GlProfile, NotCurrentGlContext, PossiblyCurrentContext};
+use glutin::context::{ContextAttributesBuilder, GlProfile, NotCurrentGlContext, PossiblyCurrentContext, PossiblyCurrentGlContext};
 use glutin::display::{Display, DisplayApiPreference, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SurfaceAttributesBuilder, WindowSurface};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
@@ -430,6 +430,15 @@ pub fn end_frame() {
             }
         }
     });
+}
+
+/// Gives this thread's context back, before the program ends. Left to the end of the
+/// process it was dropped when the driver's own threads were gone already, and the driver
+/// waited for them for good: the program stayed, with a processor core at work.
+pub fn close() {
+    if let Some(gl) = GL.take() {
+        let _ = gl.context.make_not_current();
+    }
 }
 
 /// True when this thread's context draws into an offscreen framebuffer (a

@@ -109,6 +109,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ON PLAY`: notes that end while the handler is still running are an event once it returns. The event was lost, and music that the handler refills stopped for good when the handler or the computer was slow.
 - Linux without a display: the message that `SUB _GL` is not run gives the real reason, not "EventLoop can't be recreated".
 - `SUB _GL` is run in every start of a program: when the first frame came before the window was ready, the program ran without it ("no OpenGL context").
+- Windows: a program with `SUB _GL` ends. After `SYSTEM`, or when its window was closed, it could stay without a window and keep one processor core busy.
 - `SUB _GL` goes on after `_DISPLAY`, over the screen that `_DISPLAY` showed. It was not run any more and the picture in the window stood still.
 - `_PUTIMAGE` and `_MAPTRIANGLE` cut colours to the range of the destination page.
 - `CIRCLE` with a huge radius around the page no longer takes seconds to minutes.

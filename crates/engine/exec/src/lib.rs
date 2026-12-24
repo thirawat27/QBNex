@@ -127,11 +127,13 @@ pub fn run_linked(src: &str, fns: &[qb_jit::NativeFn], fingerprint: u64, out: &m
 
 /// Finishes what the program left open, before `process::exit`, which skips
 /// destructors: zip archives would lose their central directory, and WebSocket
-/// messages sent last would not go out.
+/// messages sent last would not go out. The OpenGL context of `SUB _GL` is given back
+/// (see [`qb_runtime::gl::close`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn finish_open() {
     qb_ext::ffi::finish_open_zips();
     qb_ext::ffi::finish_open_sockets();
+    qb_runtime::gl::close();
 }
 
 /// Program stdout of the runner and of native executables. On Windows a line
