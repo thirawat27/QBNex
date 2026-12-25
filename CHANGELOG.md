@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Conformance: `--fb-optional` checks only the output of a case that draws and has no `.fb` file, for packages whose windows show the fonts of the system. Without it such a case still fails.
+
 ## [2.7.0] - 2026-12-24
 
 ### Added

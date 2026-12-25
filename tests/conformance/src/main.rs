@@ -24,7 +24,9 @@
 //! whole record). When records exist they are compared with `<name>.fb`, so the
 //! golden framebuffer is pixel- and palette-exact. Records without a `<name>.fb`
 //! fail the case. `--fb-dump <dir>` keeps the raw captures (`<tag>.fbraw`) for
-//! debugging a mismatch.
+//! debugging a mismatch. With `--fb-optional` a case without a `<name>.fb` is not
+//! captured and only its output counts, for packages whose windows show the fonts
+//! of the system and as many frames as there is time for.
 //!
 //! OpenGL (`SUB _GL`): on a host without an OpenGL context the runner reports
 //! `qb-exec: SUB _GL is not run: no OpenGL context` on stderr; such a case is
@@ -57,6 +59,8 @@ struct Options {
     timeout: Duration,
     verbose: bool,
     fb_dump: Option<PathBuf>,
+    /// `--fb-optional`: a case without a `<name>.fb` is not captured.
+    fb_optional: bool,
     /// Extra compiler flags (`--qb-arg <flag>`, repeatable).
     qb_args: Vec<String>,
     /// Differential mode: compile every case a second time with these flags
@@ -83,7 +87,8 @@ fn require_gl() -> bool {
 
 fn usage() -> &'static str {
     "usage: conformance [--qb <path>] [--cases <dir>] [--work <dir>] [--filter <text>] \
-     [--timeout <secs>] [--qb-arg <flag>]... [--diff-arg <flag>]... [--bless] [--verbose] [--fb-dump <dir>]"
+     [--timeout <secs>] [--qb-arg <flag>]... [--diff-arg <flag>]... [--bless] [--verbose] [--fb-dump <dir>] \
+     [--fb-optional]"
 }
 
 fn repo_root() -> PathBuf {
@@ -115,6 +120,7 @@ fn parse_args() -> Result<Options, String> {
         timeout: Duration::from_secs(30),
         verbose: false,
         fb_dump: None,
+        fb_optional: false,
         qb_args: Vec::new(),
         diff_args: None,
     };
@@ -133,6 +139,7 @@ fn parse_args() -> Result<Options, String> {
                 opts.timeout = Duration::from_secs(secs);
             }
             "--fb-dump" => opts.fb_dump = Some(PathBuf::from(value("--fb-dump")?)),
+            "--fb-optional" => opts.fb_optional = true,
             "--qb-arg" => opts.qb_args.push(value("--qb-arg")?),
             "--diff-arg" => opts.diff_args.get_or_insert_with(Vec::new).push(value("--diff-arg")?),
             "--bless" => opts.bless = true,
@@ -322,7 +329,10 @@ fn run_program(opts: &Options, case: &Path, qb_args: &[String]) -> Result<(Vec<u
     let lprint = opts.work.join(format!("{tag}.lprint"));
     let _ = fs::remove_file(&lprint);
     let mut run = Command::new(&exe);
-    run.current_dir(&opts.work).env("QBNEX_FB_CAPTURE", &capture).env("QBNEX_NO_ERROR_DIALOG", "1");
+    run.current_dir(&opts.work).env("QBNEX_NO_ERROR_DIALOG", "1");
+    if !opts.fb_optional || case.with_extension("fb").exists() {
+        run.env("QBNEX_FB_CAPTURE", &capture);
+    }
     // GUI programs run without a window; `<name>.input` is replayed as keyboard/mouse
     // events (QBNEX_INPUT_SCRIPT, see crates/runtime/core/src/script.rs). An older
     // qb.exe passed with --qb (an oracle build) ignores both variables.
