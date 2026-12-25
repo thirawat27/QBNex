@@ -133,8 +133,8 @@ pub fn from_codepoint(cp: i64) -> Vec<u8> {
     u32::try_from(cp).ok().and_then(char::from_u32).map(|c| c.to_string().into_bytes()).unwrap_or_default()
 }
 
-/// Code page 437 as mapped by QBasic/QB64 `_MAPUNICODE` (0x01-0x1F and 0x7F
-/// are the PC graphic symbols).
+/// Code page 437 as `_MAPUNICODE` starts with (0x01-0x1F and 0x7F are the PC graphic
+/// symbols), except for 0xFF: a no-break space here, a plain space there.
 pub const CP437: [u16; 256] = [
     0x0020, 0x263A, 0x263B, 0x2665, 0x2666, 0x2663, 0x2660, 0x2022, 0x25D8, 0x25CB, 0x25D9, 0x2642, 0x2640, 0x266A,
     0x266B, 0x263C, 0x25BA, 0x25C4, 0x2195, 0x203C, 0x00B6, 0x00A7, 0x25AC, 0x21A8, 0x2191, 0x2193, 0x2192, 0x2190,

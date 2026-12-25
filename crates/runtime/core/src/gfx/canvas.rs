@@ -171,11 +171,31 @@ pub(super) fn fill(im: &ImgStruct, x1: i32, y1: i32, x2: i32, y2: i32, col: u32)
     full.is_some()
 }
 
-/// The pixels of image `i` now: the last copy while it still fits.
+/// Whether the part with the corners `part` (in any order) of two pictures `w` wide is the same.
+fn same_part(a: &[u32], b: &[u32], w: usize, part: [i32; 4]) -> bool {
+    if w == 0 || a.len() != b.len() {
+        return a.len() == b.len();
+    }
+    let h = a.len() / w;
+    // (a corner outside the picture: what is drawn is clipped to it)
+    let range = |p: i32, q: i32, most: usize| {
+        let end = usize::try_from(p.max(q).saturating_add(1)).unwrap_or(0).min(most);
+        usize::try_from(p.min(q)).unwrap_or(0).min(end)..end
+    };
+    let (xs, ys) = (range(part[0], part[2], w), range(part[1], part[3], h));
+    if xs.len() == w {
+        return a[ys.start * w..ys.end * w] == b[ys.start * w..ys.end * w];
+    }
+    ys.into_iter().all(|y| a[y * w..][xs.clone()] == b[y * w..][xs.clone()])
+}
+
+/// A picture of image `i` that has the pixels it has now in `part`, the corners of what
+/// is drawn: the last copy while that still fits. (Comparing the whole image for each
+/// tile of a large picture took most of a frame.)
 ///
 /// # Safety
 /// `i` must be a valid 32-bit image without a list.
-unsafe fn shot(s: &mut State, i: u32) -> Arc<Shot> {
+unsafe fn shot(s: &mut State, i: u32, part: [i32; 4]) -> Arc<Shot> {
     // SAFETY: guaranteed by the caller.
     let im = unsafe { &*slot(i) };
     let (w, h) = (u32::from(im.width), u32::from(im.height));
@@ -183,7 +203,7 @@ unsafe fn shot(s: &mut State, i: u32) -> Arc<Shot> {
     let px = unsafe { core::slice::from_raw_parts(im.offset32(), w as usize * h as usize) };
     if let Some(old) = s.shots.get(&i)
         && (old.w, old.h) == (w, h)
-        && old.px == px
+        && same_part(&old.px, px, w as usize, part)
     {
         return old.clone();
     }
@@ -245,7 +265,7 @@ pub unsafe fn put(si: u32, di: u32, c: PutCoords, passed: i32) -> Option<i32> {
             return None;
         }
         // SAFETY: a 32-bit surface without a list.
-        let shot = unsafe { shot(st, si) };
+        let shot = unsafe { shot(st, si, sr) };
         let opaque = shot.opaque;
         if !push(st, di, Op::Image { shot, d: dr, s: sr, blend }, covers, opaque, (dw as u32, dh as u32)) {
             return None;
@@ -430,6 +450,22 @@ pub(crate) mod tests {
                 fill(60, 0, 79, 9, 0x80FF_FFFF, true),
             ],
         }
+    }
+
+    #[test]
+    fn only_the_drawn_part_is_compared() {
+        let a: Vec<u32> = (0..12).collect(); // 4 x 3
+        let mut b = a.clone();
+        b[5] = 99; // column 1, row 1
+        assert!(same_part(&a, &a, 4, [0, 0, 3, 2]));
+        assert!(!same_part(&a, &b, 4, [0, 0, 3, 2]));
+        assert!(!same_part(&a, &b, 4, [1, 1, 1, 1]));
+        assert!(!same_part(&a, &b, 4, [2, 2, 0, 0]), "corners the other way round");
+        assert!(!same_part(&a, &b, 4, [-3, -3, 9, 9]), "corners outside");
+        assert!(same_part(&a, &b, 4, [2, 0, 3, 2]));
+        assert!(same_part(&a, &b, 4, [0, 2, 3, 2]));
+        assert!(same_part(&a, &b, 4, [7, 7, 9, 9]) && same_part(&a, &b, 4, [-5, -5, -1, -1]));
+        assert!(same_part(&[], &[], 0, [0, 0, 0, 0]));
     }
 
     #[test]

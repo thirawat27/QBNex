@@ -1,0 +1,20 @@
+after END TYPE
+A 5 
+B: first
+B: second
+D
+ 10  10  11 
+P 2 
+ 2 
+A 3 
+x
+y
+module code after END SUB
+P 2 
+P 11 
+P 17 
+inz}|<Z1>
+P 3 
+d, () 4 !
+a, b 4 !
+x 4 y

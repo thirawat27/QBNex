@@ -41,7 +41,7 @@ and `scale` are public too.
   transcribed instruction by instruction. Three x87 primitives inside them (`f2xm1`,
   `fyl2x`, `fyl2xp1`) are **not** correctly rounded by the hardware (about 3%
   of inputs are one ulp off, and the pattern is CPU-specific), so on x86/x86_64
-  they run on the x87 unit (`x87::HARDWARE`), which makes `EXP` and `^` with a
+  they run on the x87 unit (`x87::hw`), which makes `EXP` and `^` with a
   non-integer exponent identical to the legacy build on the same machine.
   On other targets (or with feature `soft-transcendentals`) a 120-bit software
   version is used, an intentional deviation (identical to the hardware for 97-98.5% of

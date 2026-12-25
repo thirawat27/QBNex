@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Security: when no compiler is installed, the extension no longer starts a
+  `qb.exe` that lies in the opened folder, also in one that is not trusted.
+
 ## 1.3.0
 
 - New in the status bar: the compiler's version and the state of the language

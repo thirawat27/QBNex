@@ -1201,8 +1201,8 @@ impl Ctx {
         // who still needs them: the current version of every other package
         let mut needed = Vec::new();
         for (other, versions) in &installed {
-            let remaining: Vec<&Version> = versions.iter().filter(|v| !gone.get(other).is_some_and(|g| g.contains(v))).collect();
-            let Some(cur) = remaining.last() else { continue };
+            let remaining: Vec<Version> = versions.iter().filter(|v| !gone.get(other).is_some_and(|g| g.contains(v))).cloned().collect();
+            let Some(cur) = Store::current_of(&remaining) else { continue };
             let Ok(m) = self.store.manifest(other, cur) else { continue };
             for (dep, range) in &m.dependencies {
                 let Some(g) = gone.get(dep) else { continue };

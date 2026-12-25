@@ -315,44 +315,35 @@ IF n = 1 THEN
         IF NOT goodelse THEN a$ = "Invalid Syntax for ELSE": GOTO errmes
         skipelsecheck:
         'End of ELSE Error checking
-        FOR i = controllevel TO 1 STEP -1
-            t = controltype(i)
-            IF t = 1 THEN
-                IF controlstate(controllevel) = 2 THEN a$ = "IF-THEN already contains an ELSE statement": GOTO errmes
-                controlstate(controllevel) = 2
-                IrElse
-                GOTO finishednonexec '***no error causing code, event checking done by IF***
-            END IF
-        NEXT
-        a$ = "ELSE without IF": GOTO errmes
+        '(an IF around a FOR or DO that is still open is not it)
+        IF controltype(controllevel) <> 1 THEN a$ = "ELSE without IF": GOTO errmes
+        IF controlstate(controllevel) = 2 THEN a$ = "IF-THEN already contains an ELSE statement": GOTO errmes
+        controlstate(controllevel) = 2
+        IrElse
+        GOTO finishednonexec '***no error causing code, event checking done by IF***
     END IF
 END IF
 
 IF n >= 3 THEN
     IF firstelement$ = "ELSEIF" THEN
-        FOR i = controllevel TO 1 STEP -1
-            t = controltype(i)
-            IF t = 1 THEN
-                IF controlstate(controllevel) = 2 THEN a$ = "ELSEIF invalid after ELSE": GOTO errmes
-                controlstate(controllevel) = 1
-                controlvalue(controllevel) = controlvalue(controllevel) + 1
-                e$ = getelement$(a$, n)
-                IF e$ <> "THEN" THEN a$ = "Expected ELSEIF expression THEN": GOTO errmes
-                e$ = fixoperationorder$(getelements$(ca$, 2, n - 1))
-                IrFix = e$
-                IF Error_Happened THEN GOTO errmes
-                e$ = evaluate(e$, typ)
-                IF Error_Happened THEN GOTO errmes
-                IF (typ AND ISREFERENCE) THEN e$ = refer$(e$, typ, 0)
-                IF Error_Happened THEN GOTO errmes
-                IF typ AND ISSTRING THEN
-                    a$ = "Expected ELSEIF LEN(stringexpression) THEN": GOTO errmes
-                END IF
-                IrElseIf IrFix
-                GOTO finishedline
-            END IF
-        NEXT
-        a$ = "ELSEIF without IF": GOTO errmes
+        IF controltype(controllevel) <> 1 THEN a$ = "ELSEIF without IF": GOTO errmes
+        IF controlstate(controllevel) = 2 THEN a$ = "ELSEIF invalid after ELSE": GOTO errmes
+        controlstate(controllevel) = 1
+        controlvalue(controllevel) = controlvalue(controllevel) + 1
+        e$ = getelement$(a$, n)
+        IF e$ <> "THEN" THEN a$ = "Expected ELSEIF expression THEN": GOTO errmes
+        e$ = fixoperationorder$(getelements$(ca$, 2, n - 1))
+        IrFix = e$
+        IF Error_Happened THEN GOTO errmes
+        e$ = evaluate(e$, typ)
+        IF Error_Happened THEN GOTO errmes
+        IF (typ AND ISREFERENCE) THEN e$ = refer$(e$, typ, 0)
+        IF Error_Happened THEN GOTO errmes
+        IF typ AND ISSTRING THEN
+            a$ = "Expected ELSEIF LEN(stringexpression) THEN": GOTO errmes
+        END IF
+        IrElseIf IrFix
+        GOTO finishedline
     END IF
 END IF
 

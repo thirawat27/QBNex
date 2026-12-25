@@ -135,6 +135,12 @@ export QBNEX_PACKAGES=tests/fixtures/package_store
 says diagnostics_package_clash "is in the packages alpha and beta"
 says diagnostics_package_version "is not in mlkit 0.0.9"
 says diagnostics_keyword_name "is a QBasic keyword"
+# Blocks and arguments that do not fit are errors of the compiler.
+says diagnostics_end_try "END TRY without TRY"
+says diagnostics_second_catch "TRY already contains a CATCH"
+says diagnostics_catch_after_finally "CATCH after FINALLY"
+says diagnostics_else_in_for "ELSE without IF"
+says diagnostics_array_for_value "takes a single value here"
 
 if [ "$FAIL" -eq 0 ]; then
   echo "DIAGNOSTICS_SMOKE_OK"

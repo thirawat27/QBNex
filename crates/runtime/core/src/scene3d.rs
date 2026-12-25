@@ -312,9 +312,10 @@ pub fn qb_3d_mesh_color(h: i32, color: u32) -> i32 {
     let mut s = state();
     let Some(m) = slot(&mut s.meshes, h) else { return code::INVALID_HANDLE };
     m.color = Some(rgba(color));
+    // a built model keeps its buffers and textures: only the colour changes
     #[cfg(feature = "gpu")]
-    {
-        m.model = None;
+    if let Some(Some(model)) = m.model.as_mut() {
+        model.set_color(rgba(color));
     }
     s.generation += 1;
     0
@@ -547,13 +548,25 @@ pub fn idle() -> bool {
     s.shown.is_empty() && s.clear == 0
 }
 
+/// `layer` over `frame`. Drawing onto the transparent layer has multiplied its colours by
+/// their alpha already (unlike the source of `raster::blend`).
+#[cfg(feature = "gpu")]
+fn over(frame: u32, layer: u32) -> u32 {
+    let la = layer >> 24;
+    let ch = |shift: u32| {
+        let (l, f) = ((layer >> shift) & 255, (frame >> shift) & 255);
+        (l + (f * (255 - la) + 127) / 255).min(255) << shift
+    };
+    ((la + (frame >> 24)).min(255) << 24) | ch(16) | ch(8) | ch(0)
+}
+
 /// Blends the shown layer over `frame`; no-op without a GPU or a layer.
 pub fn compose(frame: &mut [u32], w: u32, h: u32) {
     #[cfg(feature = "gpu")]
     gpu::layer(w, h, |layer| {
         for (d, &l) in frame.iter_mut().zip(layer.iter()) {
             if l >> 24 != 0 {
-                *d = crate::raster::blend(*d, l);
+                *d = over(*d, l);
             }
         }
     });
@@ -739,8 +752,9 @@ mod gpu {
             let (_, target) = side.target.as_mut()?;
             let renderer = side.renderer.get_or_insert_with(|| SceneRenderer::new(gpu, wgpu::TextureFormat::Bgra8Unorm));
             let frame = target.frame(gpu)?;
-            let c = rgba(s.clear);
-            let clear = wgpu::Color { r: f64::from(c[0]), g: f64::from(c[1]), b: f64::from(c[2]), a: f64::from(c[3]) };
+            // premultiplied, as what is drawn over it
+            let [r, g, b, a] = rgba(s.clear).map(f64::from);
+            let clear = wgpu::Color { r: r * a, g: g * a, b: b * a, a };
             renderer.render(gpu, &frame, &camera(&s.camera), &lighting, Some(clear), &instances);
             frame.present(gpu);
             let (lw, lh) = target.size();
@@ -932,6 +946,35 @@ pub(crate) mod tests {
         frame_done();
         compose(&mut frame, 16, 16);
         assert!(frame.iter().all(|&p| near(p, 0xFF00_FF00)), "{:08x}", frame[0]);
+    }
+
+    /// A half transparent mesh and a half transparent `_CLEAR3D` colour cover half
+    /// of what is under them, and a new `_MESHCOLOR` shows on a mesh drawn before.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn half_transparent_colours_over_the_frame() {
+        let _g = fresh();
+        if qb_3d_available() == 0 {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        }
+        let near = |a: u32, b: u32| (0..3).all(|k| ((a >> (k * 8)) & 255).abs_diff((b >> (k * 8)) & 255) <= 2);
+        let m = qb_3d_mesh_plane(8.0, 8.0);
+        qb_3d_camera(0.0, 5.0, 0.0, 0.0, 0.0, 0.0, 4.0, 1);
+        qb_3d_ambient(0xFFFF_FFFF, 1.0);
+        for (color, want) in [(0x80FF_0000, 0x0080_007F), (0x8000_FF00, 0x0000_807F), (0xFFFF_0000, 0x00FF_0000)] {
+            assert_eq!(qb_3d_mesh_color(m, color), 0);
+            qb_3d_draw(m, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+            frame_done();
+            let mut frame = vec![0xFF00_00FFu32; 16 * 16];
+            compose(&mut frame, 16, 16);
+            assert!(near(frame[8 * 16 + 8], want), "{color:08x}: {:08x}", frame[8 * 16 + 8]);
+        }
+        qb_3d_clear(0x80FF_0000, 1);
+        frame_done();
+        let mut frame = vec![0xFF00_00FFu32; 16 * 16];
+        compose(&mut frame, 16, 16);
+        assert!(near(frame[0], 0x0080_007F), "{:08x}", frame[0]);
     }
 
     fn shader(src: &str) -> i32 {

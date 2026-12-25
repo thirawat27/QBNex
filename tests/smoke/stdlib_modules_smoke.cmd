@@ -56,6 +56,13 @@ if "%COUNT%"=="0" (
     echo [FAIL] no module found in "%STDLIB%"
     exit /b 1
 )
+rem a module that resizes several arrays of another module
+set "QBNEX_PACKAGES=%REPO_ROOT%\tests\fixtures\package_store"
+"%QB%" run "%REPO_ROOT%\tests\fixtures\module_redim.bas" -q -o "%TMPDIR%\module_redim.exe" < NUL > "%TMPDIR%\module_redim.out" 2>&1
+findstr /x /c:"ok" "%TMPDIR%\module_redim.out" >nul || (
+    echo [FAIL] a module cannot resize all arrays of another module
+    set "FAIL=1"
+)
 if "%FAIL%"=="0" (
     echo [PASS] !COUNT! stdlib modules import on their own
     rd /s /q "%TMPDIR%" >nul 2>&1

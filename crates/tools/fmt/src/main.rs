@@ -109,6 +109,12 @@ fn run(args: Vec<OsString>, stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
                 continue;
             }
         };
+        // the blanks between the letters of UTF-16 would go: the file could not be read again
+        if input.starts_with(&[0xFF, 0xFE]) || input.starts_with(&[0xFE, 0xFF]) || input.contains(&0) {
+            let _ = writeln!(err, "{}", qb_paint::error_line("qb fmt", format!("{name}: UTF-16 or binary, not changed; save the file as UTF-8")));
+            failed = true;
+            continue;
+        }
         let formatted = format_bytes(&input, &opts);
         let differs = formatted != input;
         changed |= differs;
@@ -225,6 +231,24 @@ mod tests {
     #[test]
     fn the_sample_needs_formatting() {
         assert_ne!(tidy(), MESSY.as_bytes());
+    }
+
+    /// UTF-16 text is refused: without the blanks between its letters nothing could read it.
+    #[test]
+    fn utf_16_is_left_alone() {
+        let dir = work_dir("utf16");
+        let f = dir.join("wide.bas");
+        let mut wide = vec![0xFF, 0xFE];
+        wide.extend("PRINT 1\r\n".encode_utf16().flat_map(u16::to_le_bytes));
+        for bytes in [&wide[..], &wide[2..]] {
+            std::fs::write(&f, bytes).unwrap();
+            let name = f.clone().into_os_string();
+            let (code, _, err) = qb_fmt(&[&os("-w"), &name], "");
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("UTF-8"), "{err}");
+            assert_eq!(std::fs::read(&f).unwrap(), bytes);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A file that cannot be read is reported; the others are still done and

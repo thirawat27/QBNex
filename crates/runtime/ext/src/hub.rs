@@ -376,9 +376,14 @@ fn part_path(dest: &Path) -> PathBuf {
     with_suffix(dest, ".part")
 }
 
+/// Where the `ETag` of the version a `.part` holds a piece of is kept.
+fn part_etag_path(part: &Path) -> PathBuf {
+    with_suffix(part, ".etag")
+}
+
 /// Downloads `url` to `dest` through `dest.part`, resuming a `.part` left by an
-/// earlier attempt. `known` is the size when the caller has already counted it
-/// in `total`.
+/// earlier attempt when it is of the version the server has now. `known` is the size
+/// when the caller has already counted it in `total`.
 #[allow(clippy::too_many_arguments)]
 fn download(
     url: &str,
@@ -412,7 +417,9 @@ fn download(
             let _ = fs::remove_file(&part);
             progress.store(base, Ordering::Relaxed);
         }
-        let have = fs::metadata(&part).map_or(0, |m| m.len());
+        // without its version nothing says that a .part goes with what the server has now
+        let version = fs::read_to_string(part_etag_path(&part)).unwrap_or_default();
+        let have = if version.is_empty() { 0 } else { fs::metadata(&part).map_or(0, |m| m.len()) };
         let mut headers = auth_headers();
         if have > 0 {
             headers.push_str(&format!("Range: bytes={have}-\n"));
@@ -432,7 +439,7 @@ fn download(
             &[],
             30_000,
             u64::MAX,
-            &mut |status, head| match open_part(status, head, have, &part, repo, file) {
+            &mut |status, head| match open_part(status, head, have, &version, &part, repo, file) {
                 PartStart::Write { file: f, start, length, whole } => {
                     expected = length;
                     size = size.or(whole);
@@ -512,14 +519,16 @@ enum PartStart {
     /// Write the body to the file (opened, or why not), from byte `start`;
     /// `length` is the body's size and `whole` the file's when the server says.
     Write { file: Result<fs::File, String>, start: u64, length: Option<u64>, whole: Option<u64> },
-    /// The server cannot serve the rest of the `.part`: start it again.
+    /// The server cannot serve the rest of the `.part`, or has another version
+    /// of the file now: start it again.
     Restart,
     Fail(String),
 }
 
 /// Opens `part` for a response with `status`: appended to for the rest of
-/// `have` bytes already there (206), written afresh for any other success.
-fn open_part(status: u16, head: &[u8], have: u64, part: &Path, repo: &str, file: &str) -> PartStart {
+/// `have` bytes of `version` already there (206), written afresh for any other success.
+fn open_part(status: u16, head: &[u8], have: u64, version: &str, part: &Path, repo: &str, file: &str) -> PartStart {
+    let etag = header(head, "etag").unwrap_or_default();
     let length = header(head, "content-length").and_then(|v| v.parse::<u64>().ok());
     // "bytes <first>-<last>/<size of the file, or *>"
     let range = header(head, "content-range").unwrap_or_default();
@@ -529,11 +538,22 @@ fn open_part(status: u16, head: &[u8], have: u64, part: &Path, repo: &str, file:
     let (opened, start) = match status {
         // other bytes than those asked for do not go on where the .part ends
         206 if have > 0 && first.is_some_and(|f| f != have) => return PartStart::Restart,
+        // the Hub's CDN ignores If-Range, so the versions are compared here
+        206 if have > 0 && etag != version => return PartStart::Restart,
         206 if have > 0 => {
             whole = size.trim().parse::<u64>().ok();
             (fs::OpenOptions::new().append(true).open(part), have)
         }
-        200..=299 => (fs::File::create(part), 0),
+        200..=299 => {
+            // the old version's name goes before its bytes do, the new one's comes after
+            let _ = fs::remove_file(part_etag_path(part));
+            let f = fs::File::create(part);
+            if f.is_ok() && !etag.is_empty() {
+                // unwritten, it only costs the resuming
+                let _ = fs::write(part_etag_path(part), &etag);
+            }
+            (f, 0)
+        }
         416 if have > 0 => return PartStart::Restart,
         _ => return PartStart::Fail(status_error(status, head, repo, Some(file))),
     };
@@ -548,7 +568,9 @@ fn finish_part(f: fs::File, part: &Path, dest: &Path) -> Result<(), String> {
         let mut f = f;
         f.flush().and_then(|()| f.sync_all()).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
     }
-    fs::rename(part, dest).map_err(|e| format!("cannot rename {} to {}: {e}", part.display(), dest.display()))
+    fs::rename(part, dest).map_err(|e| format!("cannot rename {} to {}: {e}", part.display(), dest.display()))?;
+    let _ = fs::remove_file(part_etag_path(part));
+    Ok(())
 }
 
 /// Serializes tests that change process-wide environment variables.
@@ -656,8 +678,8 @@ mod tests {
     fn interrupted_download_is_not_used() {
         let _g = env_lock();
         let (url, rx) = start_scripted(vec![
-            (200, "application/octet-stream".into(), vec![b"hello ".to_vec(), b"world".to_vec()], true),
-            (206, "application/octet-stream".into(), vec![b"world".to_vec()], false),
+            (200, "application/octet-stream\r\nETag: \"v1\"".into(), vec![b"hello ".to_vec(), b"world".to_vec()], true),
+            (206, "application/octet-stream\r\nETag: \"v1\"".into(), vec![b"world".to_vec()], false),
         ]);
         let dir = test_env(&url, "resume");
         let r = parse_ref("hf:o/r/m.gguf").unwrap();
@@ -671,8 +693,41 @@ mod tests {
         assert_eq!(fetch(&r, &p, &t).unwrap(), dest);
         assert_eq!(rx.recv().unwrap().header("range"), Some("bytes=6-"));
         assert_eq!(fs::read(&dest).unwrap(), b"hello world");
-        assert!(!part_path(&dest).exists());
+        assert!(!part_path(&dest).exists() && !part_etag_path(&part_path(&dest)).exists());
         assert_eq!((p.load(Ordering::Relaxed), t.load(Ordering::Relaxed)), (11, 11));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The file changed on the server after a download was interrupted: the start of
+    /// the old version is not joined to the rest of the new one.
+    #[test]
+    fn another_version_is_not_joined() {
+        let _g = env_lock();
+        let kind = |etag: &str| format!("application/octet-stream{etag}");
+        let (url, rx) = start_scripted(vec![
+            (200, kind("\r\nETag: \"v1\""), vec![b"hello ".to_vec(), b"world".to_vec()], true),
+            (206, kind("\r\nETag: \"v2\""), vec![b"THERE".to_vec()], false),
+            (200, kind("\r\nETag: \"v2\""), vec![b"HELLO THERE".to_vec()], false),
+            // a server that names no version: nothing to go on with either
+            (200, kind(""), vec![b"hello ".to_vec(), b"world".to_vec()], true),
+            (200, kind(""), vec![b"HELLO THERE".to_vec()], false),
+        ]);
+        let dir = test_env(&url, "version");
+        let r = parse_ref("hf:o/r/m.gguf").unwrap();
+        let dest = dir.join("o--r").join("main").join("m.gguf");
+        let (p, t) = counters();
+        assert!(fetch(&r, &p, &t).is_err());
+        let (p, t) = counters();
+        fetch(&r, &p, &t).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"HELLO THERE");
+        assert_eq!((p.load(Ordering::Relaxed), t.load(Ordering::Relaxed)), (11, 11));
+        let ranges: Vec<_> = (0..3).map(|_| rx.recv().unwrap().header("range").map(str::to_string)).collect();
+        assert_eq!(ranges, [None, Some("bytes=6-".to_string()), None]);
+        fs::remove_file(&dest).unwrap();
+        assert!(fetch(&r, &p, &t).is_err());
+        fetch(&r, &p, &t).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"HELLO THERE");
+        assert!((0..2).all(|_| rx.recv().unwrap().header("range").is_none()));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -681,7 +736,7 @@ mod tests {
     #[test]
     fn a_wrong_range_is_not_joined() {
         let _g = env_lock();
-        let ranged = |range: &str, b: &[u8]| (206, format!("application/octet-stream\r\nContent-Range: bytes {range}"), vec![b.to_vec()], false);
+        let ranged = |range: &str, b: &[u8]| (206, format!("application/octet-stream\r\nETag: \"v1\"\r\nContent-Range: bytes {range}"), vec![b.to_vec()], false);
         let (url, rx) = start_scripted(vec![
             ranged("0-10/11", b"hello world"),
             (200, "application/octet-stream".into(), vec![b"hello world".to_vec()], false),
@@ -692,7 +747,11 @@ mod tests {
         let r = parse_ref("hf:o/r/m.gguf").unwrap();
         let dest = dir.join("o--r").join("main").join("m.gguf");
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        fs::write(part_path(&dest), b"hello ").unwrap();
+        let begun = || {
+            fs::write(part_path(&dest), b"hello ").unwrap();
+            fs::write(part_etag_path(&part_path(&dest)), "\"v1\"").unwrap();
+        };
+        begun();
         let (p, t) = counters();
         assert_eq!(fetch(&r, &p, &t).unwrap(), dest);
         assert_eq!(String::from_utf8(fs::read(&dest).unwrap()).unwrap(), "hello world");
@@ -701,7 +760,7 @@ mod tests {
         assert_eq!((p.load(Ordering::Relaxed), t.load(Ordering::Relaxed)), (11, 11));
         // the right place, but not all that was asked for: the rest comes with the next attempt
         fs::remove_file(&dest).unwrap();
-        fs::write(part_path(&dest), b"hello ").unwrap();
+        begun();
         let e = fetch(&r, &p, &t).unwrap_err();
         assert!(e.contains("8 of 11 bytes"), "{e}");
         assert!(!dest.exists());

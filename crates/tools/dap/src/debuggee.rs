@@ -79,7 +79,8 @@ pub enum Mode {
 pub struct Stepper {
     pub mode: Mode,
     pub stop_on_entry: bool,
-    prev: Option<(Loc, usize)>,
+    /// Place and depth of the last statement, and the statement that began that line.
+    prev: Option<(Loc, usize, u32)>,
 }
 
 impl Stepper {
@@ -96,8 +97,12 @@ impl Stepper {
     }
 
     fn reason(&mut self, pc: u32, at: Loc, depth: usize, pause: bool, breakpoints: &HashSet<Loc>) -> Option<&'static str> {
-        let moved = self.prev != Some((at, depth));
-        self.prev = Some((at, depth));
+        // the first statement of the line again is a new arrival: the procedure was called
+        // again, or the line jumped to its own start
+        let moved = !matches!(self.prev, Some((a, d, first)) if (a, d) == (at, depth) && pc > first);
+        if moved {
+            self.prev = Some((at, depth, pc));
+        }
         if pause {
             return Some("pause");
         }
@@ -385,6 +390,10 @@ mod tests {
         assert_eq!(s.check(1, (M, 2), 1, false, &none), None);
         // breakpoint once per arrival on the line
         assert_eq!(s.check(2, (M, 5), 1, false, &bp), Some("breakpoint"));
+        assert_eq!(s.check(3, (M, 5), 1, false, &bp), None);
+        // ... also when the line starts again (GOTO to its own label, a second call)
+        assert_eq!(s.check(2, (M, 5), 1, false, &bp), Some("breakpoint"));
+        assert_eq!(s.check(3, (M, 5), 1, false, &bp), None);
         assert_eq!(s.check(3, (M, 5), 1, false, &bp), None);
         // over: skips deeper frames, stops back in this frame
         s.resume("over", 3, 1);

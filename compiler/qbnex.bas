@@ -1150,10 +1150,6 @@ IF continuelinefrom = 0 THEN 'note: manager #2 requires this condition
 IF ExecLevel(ExecCounter) THEN addmetainclude$ = ""
 IF LEN(addmetainclude$) THEN
 
-    IF inclevel = 0 THEN
-        'backup line formatting
-    END IF
-
     a$ = addmetainclude$: addmetainclude$ = "" 'read/clear message
 
     IF inclevel = 0 THEN

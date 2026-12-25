@@ -53,10 +53,13 @@ jobs:
   dependabot:
     name: Auto-merge Dependabot updates
     # Dependabot opens its branches in this repository. GitHub merges the pull
-    # request by itself once every required check passes, and never before.
+    # request by itself once every required check passes, and never before. Crates only:
+    # the required checks do not test the extension's npm packages, nor the actions that
+    # only the release, Docker and publish workflows use.
     if: >-
       github.event_name == 'pull_request_target' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
+      startsWith(github.event.pull_request.head.ref, 'dependabot/cargo/') &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5

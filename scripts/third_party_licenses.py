@@ -3,7 +3,7 @@ builds or links, grouped by license: the runtime (qb-runtime, qb-audio, qb-gpu),
 (qb-exec), the launcher in front of every compiled program (qb-stub), the tools (qb-fmt,
 qb-lsp, qb-dap, qb-update, qb-web-pack), the package manager (qbit) and the installer (qb-setup).
 The packages mlkit and dataframe list their own in their repositories.
-Forks kept in crates/compat are listed with the notice of the project they come from.
+Forks (FORKS below) are listed with the notice of the project they come from.
 
 Usage (from the repository root): python scripts/third_party_licenses.py
 Needs cargo on PATH; reads Cargo.lock through `cargo metadata --locked`.
@@ -20,7 +20,7 @@ from pathlib import Path
 ROOTS = ("qb-runtime", "qb-audio", "qb-gpu", "qb-exec", "qb-stub", "qb-fmt", "qb-lsp", "qb-dap", "qb-setup",
          "qb-update", "qb-web-pack", "qb-qbit")
 
-# Workspace members that are other people's code: name -> where it comes from. Their
+# Crates we publish that are other people's code: name -> where it comes from. Their
 # LICENSE files go into the list in full.
 FORKS = {"nexframe": "fork of sctk-adwaita 0.10.1 (https://github.com/PolyMeilex/sctk-adwaita)"}
 
@@ -34,7 +34,7 @@ def main() -> int:
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     workspace = set(meta["workspace_members"])
     forks = {i for i in packages if packages[i]["name"] in FORKS}
-    # our own crates; the forks among the members are third-party code
+    # our own crates; a fork among the members would be third-party code
     own = workspace - forks
     # the other crates of crates/compat are our own few lines that stand in for a crate
     compat = repo / "crates" / "compat"

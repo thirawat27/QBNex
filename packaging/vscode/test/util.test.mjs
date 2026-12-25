@@ -63,7 +63,7 @@ test('resolveCompiler swaps a .cmd front end for qb.exe', () => {
 test('resolveTool lookup order', () => {
     const base = {
         tool: 'qb-lsp', subcommand: 'lsp', configured: '', extensionPath: '/ext', compiler: '/opt/qbnex/qb',
-        compilerCommand: 'qb', platform: 'linux', env: { PATH: '/usr/bin' }, home: '/home/u',
+        platform: 'linux', env: { PATH: '/usr/bin' }, home: '/home/u',
     };
     const all = ['/home/u/lsp', '/ext/server/qb-lsp', '/usr/bin/qb-lsp', '/opt/qbnex/qb-lsp'];
     assert.deepEqual(resolveTool({ ...base, configured: '~/lsp', exists: files(all) }), { command: { command: '/home/u/lsp', args: [] } });
@@ -71,7 +71,8 @@ test('resolveTool lookup order', () => {
     assert.deepEqual(resolveTool({ ...base, exists: files(all.slice(2)) }).command, { command: '/usr/bin/qb-lsp', args: [] });
     assert.deepEqual(resolveTool({ ...base, exists: files(all.slice(3)) }).command, { command: '/opt/qbnex/qb-lsp', args: [] });
     assert.deepEqual(resolveTool({ ...base, tool: 'qb-dap', subcommand: 'dap', exists: files([]) }).command, { command: '/opt/qbnex/qb', args: ['dap'] });
-    assert.deepEqual(resolveTool({ ...base, compiler: undefined, exists: files([]) }).command, { command: 'qb', args: ['lsp'] });
+    // nothing found: no bare name to spawn, which Windows would look for in the workspace first
+    assert.equal(resolveTool({ ...base, compiler: undefined, exists: files([]) }).command, undefined);
     const missing = resolveTool({ ...base, configured: '/nope/qb-lsp', exists: files(all.slice(3)) });
     assert.equal(missing.missingConfigured, '/nope/qb-lsp');
     assert.deepEqual(missing.command, { command: '/opt/qbnex/qb-lsp', args: [] });

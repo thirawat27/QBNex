@@ -51,11 +51,6 @@ fn align(v: usize, to: usize) -> usize {
     if to <= 1 { v } else { v.div_ceil(to) * to }
 }
 
-/// True when `ico` starts like an `.ico` file (reserved 0, type 1, at least one image).
-pub fn is_ico(ico: &[u8]) -> bool {
-    u16_at(ico, 0) == Some(0) && u16_at(ico, 2) == Some(1) && u16_at(ico, 4).is_some_and(|n| n > 0)
-}
-
 /// The resources of an `.ico` file: every image as an RT_ICON (ids 1..n) and the
 /// icon group `group` that lists them, which Explorer shows for the file.
 pub fn icon_resources(ico: &[u8], group: u16) -> Result<Vec<Resource>, String> {
@@ -807,8 +802,6 @@ mod tests {
     #[test]
     fn rejects_what_it_cannot_change() {
         assert!(icon_resources(b"not an icon", 1).is_err());
-        assert!(!is_ico(b"not an icon"));
-        assert!(is_ico(&sample_ico()));
         assert!(set_resources(b"\x7fELF", &[]).is_err());
         assert_eq!(parse_version_numbers("1,2,3,4"), Ok([1, 2, 3, 4]));
         assert!(parse_version_numbers("1,2,3").is_err());
@@ -845,10 +838,9 @@ mod tests {
         let mut none = ico.clone();
         put_u16(&mut none, 4, 0);
         assert!(icon_resources(&none, 1).unwrap_err().contains("no images"));
-        assert!(!is_ico(&none));
         let mut cursor = ico;
         put_u16(&mut cursor, 2, 2);
-        assert!(icon_resources(&cursor, 1).is_err() && !is_ico(&cursor), "a .cur file");
+        assert!(icon_resources(&cursor, 1).is_err(), "a .cur file");
     }
 
     #[test]

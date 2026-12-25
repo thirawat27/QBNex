@@ -116,6 +116,12 @@ set "QBNEX_PACKAGES=%ROOT%..\fixtures\package_store"
 call :says diagnostics_package_clash "is in the packages alpha and beta"
 call :says diagnostics_package_version "is not in mlkit 0.0.9"
 call :says diagnostics_keyword_name "is a QBasic keyword"
+rem Blocks and arguments that do not fit are errors of the compiler.
+call :says diagnostics_end_try "END TRY without TRY"
+call :says diagnostics_second_catch "TRY already contains a CATCH"
+call :says diagnostics_catch_after_finally "CATCH after FINALLY"
+call :says diagnostics_else_in_for "ELSE without IF"
+call :says diagnostics_array_for_value "takes a single value here"
 
 if "%FAIL%"=="0" (
     echo DIAGNOSTICS_SMOKE_OK

@@ -265,6 +265,22 @@ fn remove_refuses_while_needed_unless_forced() {
     assert_eq!(e.run(&["remove", "nothing", "--yes"]).code, 1);
 }
 
+/// Programs use app 1.0.0 (current.txt), not its newer pre-release, which needs nothing.
+#[test]
+fn remove_asks_the_version_in_use_not_a_pre_release() {
+    let e = env("remove-pre");
+    e.publish(&e.package("base", "1.0.0", ""));
+    e.publish(&e.package("app", "1.0.0", "[dependencies]\nbase = \"^1\"\n"));
+    e.publish(&e.package("app", "2.0.0-beta.1", ""));
+    assert_eq!(e.run(&["install", "app@1.0.0"]).code, 0);
+    let pre = e.run(&["install", "app@2.0.0-beta.1"]);
+    assert_eq!(pre.code, 0, "{}", pre.all());
+    assert!(read(&e.store.join("current.txt")).contains("app\t1.0.0\n"));
+    let out = e.run(&["remove", "base", "--yes"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(out.stderr.contains("app 1.0.0 needs base ^1"), "{}", out.stderr);
+}
+
 #[test]
 fn a_project_from_init_to_remove() {
     let e = env("project");

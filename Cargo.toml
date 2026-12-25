@@ -81,8 +81,6 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.image]
 opt-level = "z"
-[profile.release.package.png]
-opt-level = "z"
 [profile.release.package.rfd]
 opt-level = "z"
 [profile.release.package.zip]

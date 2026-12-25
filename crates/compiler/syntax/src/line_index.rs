@@ -42,10 +42,6 @@ impl LineIndex {
         }
     }
 
-    pub fn line_count(&self) -> usize {
-        self.starts.len()
-    }
-
     /// Zero-based (line, UTF-16 column) of a byte offset (clamped to the text).
     pub fn position(&self, text: &str, offset: usize) -> (u32, u32) {
         let mut offset = offset.min(text.len());
@@ -81,7 +77,7 @@ mod tests {
     fn round_trip() {
         let t = "ab\r\nc€d\re";
         let li = LineIndex::new(t);
-        assert_eq!(li.line_count(), 3);
+        assert_eq!(li.starts.len(), 3);
         assert_eq!(li.position(t, 5), (1, 1));
         assert_eq!(li.position(t, 8), (1, 2));
         assert_eq!(li.offset(t, 1, 2), 8);

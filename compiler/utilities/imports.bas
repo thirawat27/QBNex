@@ -1167,7 +1167,9 @@ SUB StdLib_ScanLocals (f$)
                     IF k THEN st = LTRIM$(LEFT$(u, k - 1)): u = MID$(u, k + 1) ELSE st = LTRIM$(u): u = ""
                     IF LEFT$(st, 4) = "DIM " OR LEFT$(st, 6) = "REDIM " OR LEFT$(st, 7) = "STATIC " THEN
                         st = LTRIM$(MID$(st, INSTR(st, " ") + 1))
-                        IF LEFT$(st, 7) <> "SHARED " THEN StdLib_AddListNames st, names, "@_PRESERVE@", sharedNames
+                        'REDIM _PRESERVE is of arrays that are there: those of the procedure are known
+                        'from their DIM or REDIM, others can be SHARED ones of an imported module
+                        IF LEFT$(st, 7) <> "SHARED " AND LEFT$(st, 10) <> "_PRESERVE " THEN StdLib_AddListNames st, names, "", sharedNames
                     ELSEIF LEFT$(st, 4) = "FOR " THEN
                         StdLib_AddListNames MID$(st, 5), names, "", sharedNames
                     END IF

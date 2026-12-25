@@ -944,18 +944,106 @@ FUNCTION ClassSyntax_EndClass$
     ClassSyntax_EndClass$ = ClassSyntax_DequeueLine$
 END FUNCTION
 
+FUNCTION ClassSyntax_ProcedureParts$ (rawLine$)
+    'a line that begins or ends a procedure (or ends a TYPE or CLASS) and has other statements
+    'too: these on lines of their own, as the code that keeps track of procedures wants them.
+    '"" for any other line
+    DIM n AS LONG
+    DIM k AS LONG
+    DIM parts AS STRING
+    DIM part AS STRING
+    DIM u AS STRING
+    DIM commentText AS STRING
+    DIM inClass AS LONG
+    DIM isAlone AS LONG
+    DIM joins AS LONG
+    DIM count AS LONG
+    REDIM stmts(1 TO 16) AS STRING
+
+    IF INSTR(rawLine$, ":") = 0 THEN EXIT FUNCTION
+    u = UCASE$(rawLine$)
+    IF INSTR(u, "SUB") = 0 AND INSTR(u, "FUNCTION") = 0 AND INSTR(u, "END") = 0 AND classSyntaxActive = 0 THEN EXIT FUNCTION
+    n = SyntaxExt_SplitTop&(SyntaxExt_CodePart$(rawLine$, commentText), ":", stmts())
+    IF n = 1 THEN EXIT FUNCTION
+    inClass = (classSyntaxActive <> 0 AND classSyntaxInMethod = 0) 'where METHOD begins one
+    FOR k = 1 TO n
+        part = ClassSyntax_SingleSpaced$(stmts(k))
+        u = UCASE$(part)
+        IF ClassSyntax_IsMethodEnd%(u) OR u = "END CLASS" THEN
+            isAlone = -1
+            inClass = (classSyntaxActive <> 0)
+        ELSEIF u = "END TYPE" THEN
+            'TYPE t: a AS LONG: END TYPE stays together
+            isAlone = (LEFT$(UCASE$(LTRIM$(stmts(1))), 5) <> "TYPE ")
+        ELSE
+            isAlone = ClassSyntax_IsProcedureHeader%(u)
+            IF inClass THEN isAlone = isAlone OR ClassSyntax_IsMethodHeader%(u)
+        END IF
+        IF LEN(part) THEN
+            IF joins <> 0 AND isAlone = 0 THEN
+                parts = parts + ":" + stmts(k)
+            ELSE
+                IF count THEN parts = parts + CHR$(10)
+                parts = parts + stmts(k)
+                count = count + 1
+                'a label keeps its colon
+                IF k = 1 AND isAlone = 0 AND INSTR(part, " ") = 0 THEN parts = parts + ":"
+            END IF
+            joins = (isAlone = 0 AND u <> "END TYPE")
+        END IF
+    NEXT
+    IF count > 1 THEN ClassSyntax_ProcedureParts$ = parts + commentText
+END FUNCTION
+
+FUNCTION ClassSyntax_ProcessParts$ (parts$)
+    'ClassSyntax_ProcessLine$ for each line of parts$
+    DIM p AS LONG
+    DIM remaining AS STRING
+    DIM lineText AS STRING
+    DIM collected AS STRING
+    DIM savedQueue AS STRING
+
+    savedQueue = classSyntaxQueue$
+    remaining = parts$
+    DO WHILE LEN(remaining)
+        p = INSTR(remaining + CHR$(10), CHR$(10))
+        lineText = LEFT$(remaining, p - 1)
+        remaining = MID$(remaining, p + 1)
+        classSyntaxQueue$ = ""
+        lineText = ClassSyntax_ProcessLine$(lineText)
+        IF Error_Happened THEN EXIT FUNCTION
+        IF LEN(lineText) THEN SyntaxExt_PushLine collected, lineText
+        IF LEN(classSyntaxQueue$) THEN SyntaxExt_PushLine collected, classSyntaxQueue$
+    LOOP
+    classSyntaxQueue$ = collected
+    ClassSyntax_ProcessParts$ = ClassSyntax_DequeueLine$
+    IF LEN(savedQueue) THEN ClassSyntax_QueueLine savedQueue
+END FUNCTION
+
+FUNCTION ClassSyntax_IsMethodHeader% (upper$)
+    'METHOD or CONSTRUCTOR of a class
+    ClassSyntax_IsMethodHeader% = (LEFT$(upper$, 7) = "METHOD " OR upper$ = "CONSTRUCTOR" OR LEFT$(upper$, 12) = "CONSTRUCTOR " OR LEFT$(upper$, 12) = "CONSTRUCTOR(")
+END FUNCTION
+
 FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
     'the source line rawLine$ with classes and the statement extensions as plain lines: the
     'first of them; further ones are queued
     DIM trimmedLine$
     DIM upperLine$
     DIM commentText$
+    DIM parts$
 
     classSyntaxSourceLine = rawLine$
     ClassSyntax_ProcessLine$ = rawLine$
     IF rawLine$ = CHR$(13) THEN classSyntaxSourceLine = "": EXIT FUNCTION
     'a line of a $IF branch that is not compiled declares nothing, opens and closes nothing
     IF ExecLevel(ExecCounter) THEN EXIT FUNCTION
+    parts$ = ClassSyntax_ProcedureParts$(rawLine$)
+    IF LEN(parts$) THEN
+        ClassSyntax_ProcessLine$ = ClassSyntax_ProcessParts$(parts$)
+        classSyntaxSourceLine = rawLine$
+        EXIT FUNCTION
+    END IF
     IF classSyntaxActive = 0 THEN ClassSyntax_ProcessLine$ = ClassSyntax_ProgramLine$(rawLine$): EXIT FUNCTION
 
     trimmedLine$ = ClassSyntax_SingleSpaced$(SyntaxExt_CodePart$(rawLine$, commentText$))
@@ -968,7 +1056,7 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
         ClassSyntax_ProcessLine$ = ClassSyntax_EndClass$
     ELSEIF ClassSyntax_IsMethodEnd%(upperLine$) THEN
         Give_Error "END METHOD without METHOD"
-    ELSEIF ClassSyntax_IsProcedureHeader%(upperLine$) OR LEFT$(upperLine$, 7) = "METHOD " OR upperLine$ = "CONSTRUCTOR" OR LEFT$(upperLine$, 12) = "CONSTRUCTOR " OR LEFT$(upperLine$, 12) = "CONSTRUCTOR(" THEN
+    ELSEIF ClassSyntax_IsProcedureHeader%(upperLine$) OR ClassSyntax_IsMethodHeader%(upperLine$) THEN
         ClassSyntax_BeginMethod trimmedLine$
         ClassSyntax_ProcessLine$ = ""
     ELSEIF LEN(trimmedLine$) THEN
@@ -1297,9 +1385,9 @@ SUB ClassSyntax_EmitInherited
     DIM argList AS STRING
     DIM paramText AS STRING
     DIM argName AS STRING
-    DIM depth AS LONG
+    DIM paramCount AS LONG
     DIM i AS LONG
-    DIM c AS STRING
+    REDIM params(1 TO 16) AS STRING
 
     IF LEN(classSyntaxBaseName$) = 0 OR LEN(classSyntaxInheritPending$) = 0 THEN EXIT SUB
     classIndex = ClassSyntax_FindRegistryClass&(classSyntaxClassName$)
@@ -1329,23 +1417,15 @@ SUB ClassSyntax_EmitInherited
             ClassSyntax_SplitHeader headerLine, kindText, generatedName, otherParams, returnClause
             'the names of the parameters, to pass them on (an array as name())
             argList = ""
-            paramText = ""
-            depth = 0
-            FOR i = 1 TO LEN(otherParams) + 1
-                c = MID$(otherParams, i, 1)
-                IF c = "(" THEN depth = depth + 1
-                IF c = ")" THEN depth = depth - 1
-                IF (c = "," AND depth = 0) OR i > LEN(otherParams) THEN
-                    paramText = LTRIM$(RTRIM$(paramText))
-                    IF UCASE$(LEFT$(paramText, 6)) = "BYVAL " THEN paramText = LTRIM$(MID$(paramText, 7))
-                    argName = ClassSyntax_FirstIdentifier$(paramText)
-                    IF LEN(argName) THEN
-                        IF INSTR(paramText, "()") THEN argName = argName + "()"
-                        argList = argList + ", " + argName
-                    END IF
-                    paramText = ""
-                ELSE
-                    paramText = paramText + c
+            paramCount = SyntaxExt_SplitTop&(otherParams, ",", params())
+            FOR i = 1 TO paramCount
+                paramText = LTRIM$(RTRIM$(params(i)))
+                IF UCASE$(LEFT$(paramText, 9)) = "OPTIONAL " THEN paramText = LTRIM$(MID$(paramText, 10))
+                IF UCASE$(LEFT$(paramText, 6)) = "BYVAL " THEN paramText = LTRIM$(MID$(paramText, 7))
+                argName = ClassSyntax_FirstIdentifier$(paramText)
+                IF LEN(argName) THEN
+                    IF INSTR(LEFT$(paramText, INSTR(paramText + "=", "=")), "()") THEN argName = argName + "()"
+                    argList = argList + ", " + argName
                 END IF
             NEXT
             ClassSyntax_QueueDeferredLine headerLine
@@ -1400,6 +1480,17 @@ SUB ClassSyntax_RegisterMethod (className$, methodName$, generatedName$)
 END SUB
 
 FUNCTION ClassSyntax_FindGeneratedMethod$ (className$, methodName$)
+    DIM generatedName AS STRING
+
+    generatedName = ClassSyntax_FindMethodKey$(className$, UCASE$(RTRIM$(methodName$)), 0)
+    'x.Label for FUNCTION Label$, as for the FUNCTIONs of a TYPE
+    IF LEN(generatedName) = 0 AND LEN(ClassSyntax_TypeSuffix$(methodName$)) = 0 THEN generatedName = ClassSyntax_FindMethodKey$(className$, UCASE$(RTRIM$(methodName$)), -1)
+    ClassSyntax_FindGeneratedMethod$ = generatedName
+END FUNCTION
+
+FUNCTION ClassSyntax_FindMethodKey$ (className$, upperName$, anySuffix AS LONG)
+    'the generated name of a method of the class or of one it extends; anySuffix: upperName$
+    'has no type suffix, the method can have one
     DIM classIndex AS LONG
     DIM remainingLines AS STRING
     DIM nextBreak AS LONG
@@ -1409,7 +1500,6 @@ FUNCTION ClassSyntax_FindGeneratedMethod$ (className$, methodName$)
     classIndex = ClassSyntax_FindRegistryClass&(className$)
     IF classIndex = 0 THEN EXIT FUNCTION
 
-    methodKey$ = UCASE$(RTRIM$(methodName$)) + "="
     remainingLines$ = classSyntaxRegistryMethods(classIndex)
     DO WHILE LEN(remainingLines$)
         nextBreak = INSTR(remainingLines$, CHR$(10))
@@ -1420,14 +1510,15 @@ FUNCTION ClassSyntax_FindGeneratedMethod$ (className$, methodName$)
             nextLine$ = LEFT$(remainingLines$, nextBreak - 1)
             remainingLines$ = MID$(remainingLines$, nextBreak + 1)
         END IF
-        IF LEFT$(nextLine$, LEN(methodKey$)) = methodKey$ THEN
-            ClassSyntax_FindGeneratedMethod$ = MID$(nextLine$, LEN(methodKey$) + 1)
+        methodKey = LEFT$(nextLine$, INSTR(nextLine$ + "=", "=") - 1)
+        IF methodKey = upperName$ OR (anySuffix <> 0 AND ClassSyntax_RemoveTypeSuffix$((methodKey)) = upperName$) THEN
+            ClassSyntax_FindMethodKey$ = MID$(nextLine$, LEN(methodKey) + 2)
             EXIT FUNCTION
         END IF
     LOOP
 
     IF LEN(classSyntaxRegistryBase(classIndex)) THEN
-        ClassSyntax_FindGeneratedMethod$ = ClassSyntax_FindGeneratedMethod$(classSyntaxRegistryBase(classIndex), methodName$)
+        ClassSyntax_FindMethodKey$ = ClassSyntax_FindMethodKey$(classSyntaxRegistryBase(classIndex), upperName$, anySuffix)
     END IF
 END FUNCTION
 
@@ -1606,7 +1697,25 @@ FUNCTION ClassSyntax_SingleSpaced$ (text$)
 END FUNCTION
 
 SUB ClassSyntax_RegisterDeclarationLine (rawLine$)
-    'DIM / REDIM / STATIC: "a AS T, b(9) AS U" and "AS T a, b"; the first statement of the line
+    'the declarations of a line, in any of its statements
+    DIM n AS LONG
+    DIM k AS LONG
+    DIM upper AS STRING
+    DIM commentText AS STRING
+    REDIM stmts(1 TO 16) AS STRING
+    REDIM seps(1 TO 16) AS STRING
+
+    IF INSTR(rawLine$, ":") = 0 THEN ClassSyntax_RegisterDeclaration rawLine$: EXIT SUB
+    upper = UCASE$(rawLine$)
+    IF INSTR(upper, "DIM") = 0 AND INSTR(upper, "STATIC") = 0 AND INSTR(upper, "COMMON") = 0 THEN EXIT SUB
+    n = SyntaxExt_SplitStatements&(SyntaxExt_CodePart$(rawLine$, commentText), stmts(), seps())
+    FOR k = 1 TO n
+        ClassSyntax_RegisterDeclaration stmts(k)
+    NEXT
+END SUB
+
+SUB ClassSyntax_RegisterDeclaration (rawLine$)
+    'DIM / REDIM / STATIC / COMMON: "a AS T, b(9) AS U" and "AS T a, b"
     DIM trimmedLine AS STRING
     DIM upperLine AS STRING
     DIM asPos AS LONG
@@ -1622,7 +1731,7 @@ SUB ClassSyntax_RegisterDeclarationLine (rawLine$)
 
     'most lines begin with another letter (a tab in front is left to the check below)
     c = LEFT$(LTRIM$(rawLine$), 1)
-    IF INSTR("DdRrSs" + CHR$(9), c) = 0 OR LEN(c) = 0 THEN EXIT SUB
+    IF INSTR("CcDdRrSs" + CHR$(9), c) = 0 OR LEN(c) = 0 THEN EXIT SUB
 
     'tabs and runs of blanks between the words are one space: DIM<tab>x AS T is a DIM
     trimmedLine = ClassSyntax_SingleSpaced$(rawLine$)
@@ -1638,6 +1747,9 @@ SUB ClassSyntax_RegisterDeclarationLine (rawLine$)
         leftText = MID$(trimmedLine, 17)
     ELSEIF LEFT$(upperLine, 6) = "REDIM " THEN
         leftText = MID$(trimmedLine, 7)
+        IF UCASE$(LEFT$(leftText, 7)) = "SHARED " THEN leftText = MID$(leftText, 8)
+    ELSEIF LEFT$(upperLine, 7) = "COMMON " THEN
+        leftText = MID$(trimmedLine, 8)
         IF UCASE$(LEFT$(leftText, 7)) = "SHARED " THEN leftText = MID$(leftText, 8)
     ELSE
         EXIT SUB
@@ -1760,6 +1872,7 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$)
     DIM emittedObjectExpr AS STRING
     DIM argsText AS STRING
     DIM hasParen AS LONG
+    DIM goesOn AS LONG
     DIM hasData AS LONG
     DIM codeText AS STRING
     DIM commentText AS STRING
@@ -1823,7 +1936,20 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$)
 
                 hasParen = 0
                 IF j <= LEN(codeText) THEN hasParen = (MID$(codeText, j, 1) = "(")
-                IF LEN(methodName) AND hasParen = 0 AND MID$(codeText, j, 1) <> "." THEN
+                '"x.inner.Add" goes on with a name; the point of "x.Add .5" starts a number
+                goesOn = (MID$(codeText, j, 1) = "." AND INSTR("0123456789", MID$(codeText + " ", j + 1, 1)) = 0)
+                IF hasParen THEN
+                    'x.Add (1 + 2) * 3: the brackets are only the start of the first argument
+                    closePos = ClassSyntax_FindMatchingCloseParen&(codeText, j)
+                    currentChar = LEFT$(LTRIM$(MID$(codeText, closePos + 1)), 1)
+                    IF closePos > 0 AND LEN(currentChar) > 0 AND INSTR(":=.", currentChar) = 0 AND ClassSyntax_MatchTokenAt%(LTRIM$(MID$(codeText, closePos + 1)), 1, "ELSE") = 0 THEN
+                        objectStart = ClassSyntax_FindDispatchObjectStart&(codeText, ClassSyntax_SkipLeftSpaces&(codeText, i - 1))
+                        IF objectStart > 0 AND objectStart >= flushPos THEN
+                            IF ClassSyntax_AtStatementStart%(outputText + MID$(codeText, flushPos, objectStart - flushPos)) THEN hasParen = 0
+                        END IF
+                    END IF
+                END IF
+                IF LEN(methodName) AND hasParen = 0 AND goesOn = 0 THEN
                     'a method without brackets: "x.Clear", "x.Add item$" as a statement,
                     '"x.Count" in an expression; only where x has no field of that name
                     objectEnd = ClassSyntax_SkipLeftSpaces&(codeText, i - 1)

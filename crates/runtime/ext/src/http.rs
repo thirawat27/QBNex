@@ -198,7 +198,7 @@ fn open(
         .into();
     let mut method = method.to_ascii_uppercase();
     let mut url = url.to_string();
-    let mut body = body.to_vec();
+    let mut body = body;
     let mut redirects = 0;
     // false once a redirect has left the server the caller named
     let mut same_origin = true;
@@ -224,7 +224,7 @@ fn open(
             let req = b.body(()).map_err(|e| e.to_string())?;
             agent.run(timed!(agent.configure_request(req), left).build())
         } else {
-            let req = b.body(body.clone()).map_err(|e| e.to_string())?;
+            let req = b.body(body).map_err(|e| e.to_string())?;
             agent.run(timed!(agent.configure_request(req), left).build())
         }
         .map_err(|e| e.to_string())?;
@@ -259,7 +259,7 @@ fn open(
         url = next;
         if as_get && method != "HEAD" {
             method = "GET".into();
-            body.clear();
+            body = &[];
             body_dropped = true;
         }
     };

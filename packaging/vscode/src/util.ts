@@ -132,8 +132,6 @@ export interface ToolLookup {
     extensionPath: string;
     /** The compiler's real path (symbolic links followed), when it was found. */
     compiler: string | undefined;
-    /** The compiler command as configured, used when it was not found. */
-    compilerCommand: string;
     platform: string;
     env: Env;
     home: string;
@@ -144,9 +142,11 @@ export interface ToolLookup {
  * Finds qb-lsp / qb-dap, in order: the setting, the copy bundled in the extension, the tool
  * on PATH, the tool in the compiler's folder (the install folder: on Linux and macOS only
  * qb and qbnex are linked onto PATH), and last the compiler itself (`qb lsp`, `qb dap`).
+ * No command when none of them is there: a bare name must not be started, as Windows would
+ * look for it in the workspace folder first, trusted or not.
  * `missingConfigured` is the configured path when it does not exist.
  */
-export function resolveTool(o: ToolLookup): { command: ToolCommand; missingConfigured?: string } {
+export function resolveTool(o: ToolLookup): { command?: ToolCommand; missingConfigured?: string } {
     const p = pathFor(o.platform);
     const file = o.tool + exeExtension(o.platform);
     let missingConfigured: string | undefined;
@@ -168,7 +168,7 @@ export function resolveTool(o: ToolLookup): { command: ToolCommand; missingConfi
             return { command: { command: c, args: [] }, missingConfigured };
         }
     }
-    return { command: { command: o.compiler ?? o.compilerCommand, args: [o.subcommand] }, missingConfigured };
+    return { command: o.compiler ? { command: o.compiler, args: [o.subcommand] } : undefined, missingConfigured };
 }
 
 /**

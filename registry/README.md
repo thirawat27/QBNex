@@ -2,8 +2,7 @@
 
 The package index of [QBNex](https://github.com/thirawat27/QBNex): what
 `qbit install <name>` reads. This folder is the content of the repository
-`thirawat27/qbit-registry`; it is kept in the QBNex repository until it is
-moved there.
+`thirawat27/qbit-registry`: a change made here has to be copied there.
 
 There is no server. `qbit` reads the files of this repository over
 `raw.githubusercontent.com`, and downloads a package from the GitHub Releases

@@ -241,6 +241,7 @@ IF n >= 1 THEN
                 IF nelereq THEN
                     nele = nelereq
                     MID$(id2.nele, params, 1) = CHR$(nele)
+                    SyntaxExt_SetRank syntaxExtLocalArrays$, n2$, nele 'for FOR EACH
 
                     ids(targetid) = id2: idMarkGen = idMarkGen + 1
 

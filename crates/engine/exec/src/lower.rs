@@ -1733,7 +1733,16 @@ impl<'a> Lw<'a> {
                 };
                 if let Some(s) = place
                     && rg.rmap[*dst as usize].is_none()
-                    && let Some(j) = put_chain(body, ii, &|r| rg.single(r))
+                    && let Some(j) = {
+                        let scope = self.app_var(vars, var);
+                        put_chain(body, ii, &|r| rg.single(r), &|i| match i {
+                            Inst::Rt { dst, name, .. } => scope != AppVar::Any && dst.is_some() && !is_chain_rt(name),
+                            Inst::Call { .. } => scope == AppVar::Local || (scope == AppVar::Global && self.keeps(k, vars, i, var)),
+                            // the string itself as a BYREF argument: the call can change it
+                            Inst::Addr { var: v, .. } => scope == AppVar::Any || (v != var && (scope == AppVar::Local || self.keeps(k, vars, i, var))),
+                            _ => false,
+                        })
+                    }
                 {
                     rg.rmap[*dst as usize] = Some(Rg::S(s));
                     self.put_plan.push(j);
@@ -2343,7 +2352,7 @@ impl<'a> Lw<'a> {
                     _ if *ty == IT::Str => {
                         if rg.rmap[*dst as usize].is_none()
                             && p & (K | M) == 0
-                            && let Some(j) = put_chain(body, ii, &|r| rg.single(r))
+                            && let Some(j) = put_chain(body, ii, &|r| rg.single(r), &|i| matches!(i, Inst::Addr { .. }))
                         {
                             rg.rmap[*dst as usize] = Some(Rg::S(p | M));
                             self.put_plan.push(j);
@@ -2421,7 +2430,7 @@ impl<'a> Lw<'a> {
                     && pr & (K | M) == 0
                     && rg.defs[*ptr as usize] == 1
                     && rg.rmap[*dst as usize].is_none()
-                    && let Some(j) = put_chain(body, ii, &|r| rg.single(r))
+                    && let Some(j) = put_chain(body, ii, &|r| rg.single(r), &|i| matches!(i, Inst::Addr { .. }))
                 {
                     rg.rmap[*dst as usize] = Some(Rg::S(pr | M));
                     self.put_plan.push(j);
@@ -3226,7 +3235,9 @@ fn same_val(body: &[Inst], a: u32, b: u32, one: &dyn Fn(u32) -> bool, depth: u32
 /// where the string came from, and nothing in between can change it. Then the string can
 /// be changed where it is (the copies made a loop over a long string quadratic).
 /// Returns the index of the builtin; the store is the instruction after it.
-fn put_chain(body: &[Inst], at: usize, single: &dyn Fn(u32) -> bool) -> Option<usize> {
+/// `keeps`: a call or builtin in between that cannot change the string, or an address that
+/// gives no call the string to change.
+fn put_chain(body: &[Inst], at: usize, single: &dyn Fn(u32) -> bool, keeps: &dyn Fn(&Inst) -> bool) -> Option<usize> {
     let (Inst::Load { dst: d, .. } | Inst::Ld { dst: d, .. }) = body[at] else { return None };
     if !single(d) {
         return None;
@@ -3241,18 +3252,20 @@ fn put_chain(body: &[Inst], at: usize, single: &dyn Fn(u32) -> bool) -> Option<u
         (Inst::Ld { ptr, off, .. }, Inst::St { ptr: p, off: o, src, .. }) => p == ptr && o == off && src == new,
         _ => false,
     };
-    let still = stable_until_uses(body, at, d, 1, &|i: &Inst| match i {
+    let kill = |i: &Inst| match i {
         Inst::Store { .. } | Inst::St { .. } | Inst::StFs { .. } | Inst::Copy { .. } | Inst::Read { .. } => true,
-        Inst::Rt { name, .. } => !rt_writes_nothing(name) && !matches!(name.as_str(), "MIDSET" | "MIDSET.n" | "ASCSET"),
+        Inst::Rt { name, .. } => !rt_writes_nothing(name) && !matches!(name.as_str(), "MIDSET" | "MIDSET.n" | "ASCSET") && !keeps(i),
+        Inst::Addr { .. } => !keeps(i),
         _ => false,
-    });
+    };
+    let still = stable_until_uses_with(body, at, d, 1, &kill, keeps);
     (back && still).then_some(j)
 }
 
 /// Builtins that write no variable or memory: they only read their arguments and
 /// return a value (the VM's own string instructions and the [`crate::rt::builtins::Pure`] ones).
 fn rt_writes_nothing(name: &str) -> bool {
-    matches!(name, "LEN" | "ASC" | "ASC.n" | "LEFT$" | "RIGHT$" | "MID$" | "MID$.n" | "CHR$" | "INSTR" | "INSTR.n" | "_INSTRREV" | "_INSTRREV.n") || crate::rt::builtins::pure(name).is_some()
+    matches!(name, "func__shl" | "func__shr" | "LEN" | "ASC" | "ASC.n" | "LEFT$" | "RIGHT$" | "MID$" | "MID$.n" | "CHR$" | "INSTR" | "INSTR.n" | "_INSTRREV" | "_INSTRREV.n") || crate::rt::builtins::pure(name).is_some()
 }
 
 fn alias_ok(body: &[Inst], at: usize, d: u32, var: &str, total: u32) -> bool {
@@ -3272,6 +3285,11 @@ fn is_chain_rt(name: &str) -> bool {
 /// (label), call or GOSUB. Jumps *out* of the run are fine: a path that leaves
 /// cannot come back without passing a label.
 fn stable_until_uses(body: &[Inst], at: usize, d: u32, total: u32, kill: &dyn Fn(&Inst) -> bool) -> bool {
+    stable_until_uses_with(body, at, d, total, kill, &|_| false)
+}
+
+/// [`stable_until_uses`], where the calls for which `keeps` holds may come in between.
+fn stable_until_uses_with(body: &[Inst], at: usize, d: u32, total: u32, kill: &dyn Fn(&Inst) -> bool, keeps: &dyn Fn(&Inst) -> bool) -> bool {
     let mut seen = 0;
     if total == 0 {
         return true;
@@ -3288,6 +3306,7 @@ fn stable_until_uses(body: &[Inst], at: usize, d: u32, total: u32, kill: &dyn Fn
         match i {
             // a merge point is harmless when every jump to it comes from inside the run
             Inst::Label(l) if local_label(body, l, at, j) => {}
+            Inst::Call { .. } if keeps(i) => {}
             Inst::Label(_)
             | Inst::Gosub(_)
             | Inst::GRet

@@ -43,7 +43,11 @@ jobs:
             exit 0
           fi
           pr=$(printf '%s\n' "$prs" | grep -m1 '^[0-9][0-9]*$')
-          if [ "$CONCLUSION" = "success" ]; then head="The package passed every check. A maintainer can merge it; the bot then adds it to the index."; else head="Some checks failed. Fix them in the package's release (or in this pull request) and push again."; fi
+          # check.yml runs as the pull request has it: one that changes more than package
+          # files may have changed the checks, and their result says nothing
+          other=$(gh api "repos/$REPO/pulls/$pr/files?per_page=100" --paginate \
+            --jq '.[] | .filename, (.previous_filename // empty) | select(test("^(sources|index)/") | not)')
+          if [ -n "$other" ]; then head="This pull request changes files outside sources/ and index/, so the checks below may not be the registry's own. A maintainer has to review it."; elif [ "$CONCLUSION" = "success" ]; then head="The package passed every check. A maintainer can merge it; the bot then adds it to the index."; else head="Some checks failed. Fix them in the package's release (or in this pull request) and push again."; fi
           {
             echo "<!-- qbit-registry-bot -->"
             echo "**qbit registry bot**: $head"

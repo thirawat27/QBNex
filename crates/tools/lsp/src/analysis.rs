@@ -305,7 +305,7 @@ pub fn analyze(p: &Parse) -> Analysis {
             }
             // a field with the name of a word: `a(1).name`
             TokenKind::Keyword if before.last_is(".") => refs.push(NameRef { name: s.to_string(), range: t.range(), is_line_number: false, is_type: false }),
-            TokenKind::String if is_interpolated(text, t.start as usize) => interpolated_names(text, t.range(), &mut refs),
+            TokenKind::String if is_interpolated(text, t.start as usize) => interpolated_names(text, t.range(), 0, &mut refs),
             TokenKind::Number => {
                 let after_jump = prev_sig.as_ref().is_some_and(|(k, w)| *k == TokenKind::Keyword && JUMP_WORDS.contains(&w.as_str()));
                 if (after_jump || in_jump_list) && s.bytes().all(|b| b.is_ascii_digit()) {
@@ -377,8 +377,14 @@ fn is_interpolated(text: &str, start: usize) -> bool {
 }
 
 /// The names in the `{}` of an interpolated string, by the compiler's rules: `{{` is a
-/// brace, and an expression can hold strings and braces of its own.
-fn interpolated_names(text: &str, string: Range<usize>, refs: &mut Vec<NameRef>) {
+/// brace, and an expression can hold strings and braces of its own. `level`: the number
+/// of interpolated strings around this one.
+fn interpolated_names(text: &str, string: Range<usize>, level: usize, refs: &mut Vec<NameRef>) {
+    /// Deeper strings are left out: no program nests so many, a damaged file can.
+    const MOST_LEVELS: usize = 64;
+    if level > MOST_LEVELS {
+        return;
+    }
     let b = text.as_bytes();
     let end = string.end - 1;
     let mut i = string.start + 1;
@@ -414,7 +420,7 @@ fn interpolated_names(text: &str, string: Range<usize>, refs: &mut Vec<NameRef>)
             match t.kind {
                 TokenKind::Keyword if !is_field => {}
                 TokenKind::Ident | TokenKind::Keyword => refs.push(NameRef { name: t.text(expression).to_string(), range, is_line_number: false, is_type: false }),
-                TokenKind::String if is_interpolated(expression, t.start as usize) => interpolated_names(text, range, refs),
+                TokenKind::String if is_interpolated(expression, t.start as usize) => interpolated_names(text, range, level + 1, refs),
                 _ => {}
             }
         }
@@ -826,6 +832,18 @@ mod tests {
         assert_eq!(names("TIMER(t) FREE: free = t\nDIM k AS UNSIGNED BIT * 5"), ["t", "free", "t", "k", "AS UNSIGNED", "AS BIT"]);
         assert_eq!(names("TYPE r\nname AS LONG\nEND TYPE\na(1).name = 2"), ["AS r", "name", "a", "name"]);
         assert_eq!(names("CLASS Dog EXTENDS Animal\nEND CLASS\ntype = class"), ["AS Dog", "AS Animal"]);
+    }
+
+    /// Every level of nesting used stack: a line of 40 KB ended the server.
+    #[test]
+    fn deeply_nested_interpolation() {
+        let nested = |n: usize| format!("PRINT {}x{}\n", "$\"{".repeat(n), "}\"".repeat(n));
+        let mut refs = Vec::new();
+        for n in [2, 20_000] {
+            let text = nested(n);
+            let end = text.trim_end().len();
+            interpolated_names(&text, 7..end, 0, &mut refs);
+        }
     }
 
     #[test]

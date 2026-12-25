@@ -32,8 +32,8 @@ END SUB
 ' An error with message and code (default 1).
 SUB Result_Fail (r AS Result, message AS STRING, OPTIONAL code AS LONG = 1)
     r.Failed = -1
+    r.Message = message 'first: message can be r.Value
     r.Value = ""
-    r.Message = message
     r.Code = code
 END SUB
 

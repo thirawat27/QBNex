@@ -309,7 +309,7 @@ async function newFile(sample: boolean): Promise<void> {
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: 'qbasic', content }));
 }
 
-/** A tool's command line (qb-lsp, qb-dap): see resolveTool for the order. */
+/** A tool's command line (qb-lsp, qb-dap): see resolveTool for the order. Throws when there is none. */
 function toolCommand(context: vscode.ExtensionContext, setting: string, tool: string, subcommand: string): ToolCommand {
     const doc = vscode.window.activeTextEditor?.document;
     const compilerCommand = compilerSetting(doc?.languageId === 'qbasic' ? doc : undefined);
@@ -329,12 +329,14 @@ function toolCommand(context: vscode.ExtensionContext, setting: string, tool: st
         configured: config().get<string>(setting, ''),
         extensionPath: context.extensionPath,
         compiler,
-        compilerCommand,
         platform: process.platform,
         env: process.env,
         home: os.homedir(),
         exists: isFile,
     });
+    if (!r.command) {
+        throw new Error('error' in found ? found.error : `${tool} was not found.`);
+    }
     if (r.missingConfigured) {
         void vscode.window.showWarningMessage(
             `QBNex: qbnex.${setting} is "${r.missingConfigured}", which does not exist; using ${[r.command.command, ...r.command.args].join(' ')} instead.`);

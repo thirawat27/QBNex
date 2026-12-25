@@ -1432,6 +1432,11 @@ self.set(*dst, r);
                 let g = self.ctx_load(types::I64, OFF_GLOBALS);
                 self.b.def_var(self.v_globals, g);
                 self.reload_events();
+                // Only after OK is it this function's frame: the VM can have stopped in
+                // another one, whose shorter window may end where the memory does.
+                let cont = self.b.create_block();
+                self.b.ins().brif(st, self.exit_blk, &[st.into()], cont, &[]);
+                self.to(cont);
                 for w in writes {
                     if !self.resident[*w as usize] {
                         let t = self.ty(*w);
@@ -1439,9 +1444,6 @@ self.set(*dst, r);
                         self.b.def_var(self.vars[(*w) as usize], v);
                     }
                 }
-                let cont = self.b.create_block();
-                self.b.ins().brif(st, self.exit_blk, &[st.into()], cont, &[]);
-                self.to(cont);
                 self.reload_views();
             }
             Inst::VAElem { load, reg, table, index, view_off, elem, idx, idx2, slow } => {

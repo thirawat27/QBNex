@@ -971,3 +971,25 @@ fn goto_and_brnopoll_are_not_event_safe_points() {
     // either; the first poll is the backward Jmp from `tail`, after i reached 3.
     assert_eq!((o.status, o.exit_pc, o.frame[0]), (status::EVENT, 10, 3));
 }
+
+/// Stops in another function, whose register window is not there (address 8) or shorter.
+extern "C" fn stops_elsewhere(ctx: *mut qb_jit::Ctx, _frame: *mut u64, _op: u32) -> u32 {
+    // SAFETY: called by the native code with its own context
+    unsafe { (*ctx).frame = std::ptr::dangling_mut::<u64>() };
+    status::DEOPT
+}
+
+/// The registers a `VmOp` writes are read back only when it comes back to this function:
+/// a program crashed now and then when the VM stopped in a procedure it had called.
+#[test]
+fn a_vm_op_that_stops_elsewhere_reads_no_registers() {
+    let mut f = Fb::new("vmop");
+    let r = f.slot(Ty::I64);
+    let out = f.slot(Ty::I64);
+    f.i(Inst::VmOp { op: 5, reads: vec![], writes: vec![r] });
+    f.bin(BinOp::Add, out, r, r);
+    f.t(Term::Ret);
+    let mut m = module(vec![f.f], vec![]);
+    m.vm_op = stops_elsewhere as *const () as usize;
+    assert_eq!(both(&m, 0, &Setup::default()).status, status::DEOPT);
+}

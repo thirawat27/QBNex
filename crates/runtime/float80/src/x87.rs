@@ -52,10 +52,6 @@ pub fn fyl2xp1(x: F80, y: F80) -> F80 {
     }
 }
 
-/// True when [`f2xm1`], [`fyl2x`] and [`fyl2xp1`] run on the x87 unit.
-pub const HARDWARE: bool =
-    cfg!(all(any(target_arch = "x86", target_arch = "x86_64"), not(feature = "soft-transcendentals")));
-
 /// Direct access to the x87 unit (`x86/x86_64` only), used by the primitives above
 /// and by tests that compare software results with the hardware.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

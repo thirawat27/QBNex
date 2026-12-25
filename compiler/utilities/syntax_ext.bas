@@ -700,6 +700,12 @@ SUB SyntaxExt_NextTryPart (code$, outLines$)
     phase = VAL(MID$(entry, INSTR(entry, "|") + 1))
     caught = VAL(MID$(entry, _INSTRREV(entry, "|") + 1))
 
+    IF LEFT$(keyword, 5) = "CATCH" THEN
+        IF phase = IN_FINALLY THEN Give_Error "CATCH after FINALLY": EXIT SUB
+        IF caught THEN Give_Error "TRY already contains a CATCH": EXIT SUB
+    ELSEIF keyword = "FINALLY" AND phase = IN_FINALLY THEN
+        Give_Error "TRY already contains a FINALLY": EXIT SUB
+    END IF
     IF phase = IN_BODY THEN
         SyntaxExt_PushLine outLines$, "ON ERROR GOTO QBNEX_TRY_LEAVE"
         SyntaxExt_PushLine outLines$, "GOTO QBNEX_TRY_F" + number
@@ -917,6 +923,9 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
         SyntaxExt_BeginTry outLines
     ELSEIF (upper = "CATCH" OR SyntaxExt_IsWord%(upper, "CATCH") OR upper = "FINALLY" OR upper = "END TRY") AND plain AND LEN(syntaxExtTryStack$) > 0 THEN
         SyntaxExt_NextTryPart trimmed, outLines
+    ELSEIF upper = "END TRY" OR upper = "END ENUM" THEN
+        'as END with an exit code it ended the program
+        Give_Error upper + " without " + MID$(upper, 5): EXIT FUNCTION
     ELSE
         IF INSTR(upper, "EACH") = 0 AND LEN(syntaxExtForStack$) = 0 THEN EXIT FUNCTION
         IF INSTR(upper, "FOR") = 0 AND INSTR(upper, "NEXT") = 0 THEN EXIT FUNCTION
@@ -956,9 +965,8 @@ FUNCTION SyntaxExt_ArrayRank& (arrayName$)
     DIM r AS LONG
 
     k = SyntaxExt_FindRank&(syntaxExtLocalArrays$, arrayName$)
-    IF k THEN
-        r = VAL(MID$(syntaxExtLocalArrays$, k))
-    ELSE
+    IF k THEN r = VAL(MID$(syntaxExtLocalArrays$, k))
+    IF r = 0 THEN
         k = SyntaxExt_FindRank&(syntaxExtArrays$, arrayName$)
         IF k THEN r = VAL(MID$(syntaxExtArrays$, k))
     END IF
@@ -1234,8 +1242,8 @@ FUNCTION SyntaxExt_InterpEnd& (text$, startPos AS LONG)
             END IF
         ELSE
             IF c = CHR$(34) THEN
-                i = INSTR(i + 1, text$, CHR$(34))
-                IF i = 0 THEN EXIT DO
+                i = SyntaxExt_StringEnd&(text$, i)
+                IF i > LEN(text$) THEN EXIT DO
             ELSEIF c = "{" THEN
                 depth = depth + 1
             ELSEIF c = "}" THEN
@@ -1246,6 +1254,25 @@ FUNCTION SyntaxExt_InterpEnd& (text$, startPos AS LONG)
     LOOP
     SyntaxExt_InterpEnd& = LEN(text$) + 1
 END FUNCTION
+
+FUNCTION SyntaxExt_StartsInterp% (text$, quotePos AS LONG)
+    'the " at quotePos begins a $"..." (the $ does not end a name)
+    IF quotePos < 2 THEN EXIT FUNCTION
+    IF MID$(text$, quotePos - 1, 1) <> "$" THEN EXIT FUNCTION
+    IF quotePos > 2 THEN IF ClassSyntax_IsIdentifierChar%(MID$(text$, quotePos - 2, 1)) THEN EXIT FUNCTION
+    SyntaxExt_StartsInterp% = -1
+END FUNCTION
+
+FUNCTION SyntaxExt_StringEnd& (text$, quotePos AS LONG)
+    'the " that closes the string that begins at quotePos, $"..." or not (behind the text without one)
+    DIM i AS LONG
+
+    IF SyntaxExt_StartsInterp%(text$, quotePos) THEN SyntaxExt_StringEnd& = SyntaxExt_InterpEnd&(text$, quotePos + 1): EXIT FUNCTION
+    i = INSTR(quotePos + 1, text$, CHR$(34))
+    IF i = 0 THEN i = LEN(text$) + 1
+    SyntaxExt_StringEnd& = i
+END FUNCTION
+
 FUNCTION SyntaxExt_InterpolateBody$ (body$)
     'text of $"..." -> ("lit" + _TOSTR$(expr) + "lit"); {{ and }} are literal braces
     DIM i AS LONG
@@ -1267,8 +1294,8 @@ FUNCTION SyntaxExt_InterpolateBody$ (body$)
             DO WHILE j <= LEN(body$)
                 c = MID$(body$, j, 1)
                 IF c = CHR$(34) THEN
-                    j = INSTR(j + 1, body$, CHR$(34))
-                    IF j = 0 THEN j = LEN(body$) + 1: EXIT DO
+                    j = SyntaxExt_StringEnd&(body$, j)
+                    IF j > LEN(body$) THEN EXIT DO
                 ELSEIF c = "{" THEN
                     depth = depth + 1
                 ELSEIF c = "}" THEN
@@ -1283,7 +1310,7 @@ FUNCTION SyntaxExt_InterpolateBody$ (body$)
                 lit = ""
             END IF
             IF nparts THEN parts = parts + " + "
-            parts = parts + "_TOSTR$(" + MID$(body$, i + 1, j - i - 1) + ")": nparts = nparts + 1
+            parts = parts + "_TOSTR$(" + SyntaxExt_Interpolate$(MID$(body$, i + 1, j - i - 1)) + ")": nparts = nparts + 1
             i = j + 1
             GOTO interpnext
         END IF
@@ -1303,7 +1330,6 @@ FUNCTION SyntaxExt_Interpolate$ (text$)
     DIM i AS LONG
     DIM j AS LONG
     DIM c AS STRING
-    DIM prevChar AS STRING
     DIM inString AS INTEGER
     DIM result AS STRING
 
@@ -1322,17 +1348,11 @@ FUNCTION SyntaxExt_Interpolate$ (text$)
             END IF
         END IF
         IF c = CHR$(34) THEN
-            IF inString = 0 AND i > 1 THEN
-                IF MID$(text$, i - 1, 1) = "$" THEN
-                    prevChar = ""
-                    IF i > 2 THEN prevChar = MID$(text$, i - 2, 1)
-                    IF ClassSyntax_IsIdentifierChar%(prevChar) = 0 THEN
-                        j = SyntaxExt_InterpEnd&(text$, i + 1)
-                        result = LEFT$(result, LEN(result) - 1) + SyntaxExt_InterpolateBody$(MID$(text$, i + 1, j - i - 1))
-                        i = j + 1
-                        GOTO interpchar
-                    END IF
-                END IF
+            IF inString = 0 AND SyntaxExt_StartsInterp%(text$, i) THEN
+                j = SyntaxExt_InterpEnd&(text$, i + 1)
+                result = LEFT$(result, LEN(result) - 1) + SyntaxExt_InterpolateBody$(MID$(text$, i + 1, j - i - 1))
+                i = j + 1
+                GOTO interpchar
             END IF
             inString = NOT inString
         END IF
@@ -1528,6 +1548,8 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
         result = result + word
         i = j
         IF asExpression = 0 AND (UCASE$(word) = "THEN" OR UCASE$(word) = "ELSE") THEN stmtStart = -1: GOTO optnext
+        'the name after them is assigned to, as at the start of a statement
+        IF stmtStart <> 0 AND (UCASE$(word) = "LET" OR UCASE$(word) = "FOR") THEN GOTO optnext
         IF UCASE$(word) = "CALL" THEN afterCall = -1: GOTO optnext
         isCall = afterCall
         afterCall = 0
@@ -1585,7 +1607,7 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
             stmtStart = 0
             GOTO optnext
         END IF
-        IF c = "=" THEN stmtStart = 0: GOTO optnext 'function return value / assignment
+        IF c = "=" AND stmtStart <> 0 THEN stmtStart = 0: GOTO optnext 'function return value / assignment
         IF stmtStart THEN
             'statement call: name args [: ...]
             e = j
@@ -1602,8 +1624,11 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
                     depth = depth - 1
                 ELSEIF c = ":" AND depth = 0 THEN
                     EXIT DO
-                ELSEIF depth = 0 AND UCASE$(MID$(codeText$, e, 6)) = " ELSE " THEN
-                    EXIT DO
+                ELSEIF depth = 0 AND (c = "E" OR c = "e") THEN
+                    k = SyntaxExt_WordEnd&(codeText$, e)
+                    IF UCASE$(MID$(codeText$, e, k - e)) = "ELSE" THEN
+                        IF SyntaxExt_WordEnd&(codeText$, e - 1) = e - 1 THEN EXIT DO
+                    END IF
                 END IF
                 e = e + 1
             LOOP
@@ -1612,9 +1637,12 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
             IF LEN(LTRIM$(inner)) THEN given = SyntaxExt_SplitTop&(inner, ",", parts())
             defs = SyntaxExt_OptDefaults$(entry, given)
             IF LEN(defs) THEN
-                IF given THEN defs = ", " + defs ELSE defs = " " + defs
-                result = result + MID$(codeText$, i, j - i) + SyntaxExt_OptCallsIn$(inner, -1) + defs
-                i = j + LEN(inner)
+                IF given THEN
+                    result = result + MID$(codeText$, i, j - i) + SyntaxExt_OptCallsIn$(inner, -1) + ", " + defs
+                    i = j + LEN(inner)
+                ELSE
+                    result = result + " " + defs 'the blanks before what follows (ELSE) are still to come
+                END IF
             END IF
             stmtStart = 0
             GOTO optnext

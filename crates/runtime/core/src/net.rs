@@ -250,9 +250,17 @@ fn client_connect(host: &[u8], port: i64, deadline: Option<Instant>) -> Option<B
         TcpStream::connect_timeout(&a, left).ok()
     })?;
     stream.set_nonblocking(true).ok()?;
+    send_at_once(&stream);
     let mut c = Conn::new(Sock::Stream(stream), port as i32);
     c.hostname = host.to_vec();
     Some(c)
+}
+
+/// Each PUT goes out when it is made: a small one after another waited for the other
+/// side to acknowledge the first, which it does up to 200 ms later.
+fn send_at_once(stream: &TcpStream) {
+    // (without it the data still arrives, only later)
+    let _ = stream.set_nodelay(true);
 }
 
 /// Accepts one pending connection, or `None` when nobody is waiting.
@@ -260,6 +268,7 @@ pub fn accept(host: &Conn) -> Option<Box<Conn>> {
     let Sock::Listener(listener) = &host.sock else { return None };
     let (stream, peer) = listener.accept().ok()?;
     stream.set_nonblocking(true).ok()?;
+    send_at_once(&stream);
     let mut c = Conn::new(Sock::Stream(stream), 0);
     if let SocketAddr::V4(v4) = peer {
         // IPv4 sockaddr bytes: port (network order), then the address.

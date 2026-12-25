@@ -198,15 +198,17 @@ impl<'a> Formatter<'a> {
             out.push_str(&self.p.text[a..b]);
             return;
         }
-        for (n, &(i, had_ws)) in sig.iter().enumerate() {
+        for (n, &(_, had_ws)) in sig.iter().enumerate() {
             if n > 0 && self.space_between(&sig, n, had_ws, before) {
                 out.push(' ');
             }
-            self.token(&sig, n, i, out);
+            self.token(&sig, n, before, out);
         }
     }
 
-    fn token(&self, sig: &[(usize, bool)], n: usize, i: usize, out: &mut String) {
+    /// Writes the token at `sig[n]`. `before`: the last token of the line that this one continues.
+    fn token(&self, sig: &[(usize, bool)], n: usize, before: Option<usize>, out: &mut String) {
+        let i = sig[n].0;
         let t = self.p.tokens[i];
         let text = self.text(i);
         if t.kind != TokenKind::Keyword {
@@ -214,8 +216,11 @@ impl<'a> Formatter<'a> {
             return;
         }
         // External names in DECLARE LIBRARY keep their case (they are linked by name).
-        if self.ctx[i].in_library && n > 0 {
-            let prev = self.text(sig[n - 1].0);
+        let prev = if n == 0 { before } else { Some(sig[n - 1].0) };
+        if self.ctx[i].in_library
+            && let Some(prev) = prev
+        {
+            let prev = self.text(prev);
             if prev.eq_ignore_ascii_case("SUB") || prev.eq_ignore_ascii_case("FUNCTION") || prev.eq_ignore_ascii_case("ALIAS") {
                 out.push_str(text);
                 return;
@@ -421,6 +426,10 @@ mod tests {
         let src = "declare library\nsub sleep (byval ms&)\nend declare\n";
         let opts = Options { keyword_case: KeywordCase::Upper, ..Options::default() };
         assert_eq!(format(src, &opts), "DECLARE LIBRARY\n    SUB sleep (BYVAL ms&)\nEND DECLARE\n");
+        // the name on the next line, after _
+        let src = "declare library\nsub zzz alias _\nSleep (byval ms&)\nfunction _\nsin# (byval x#)\nend declare\n";
+        let out = format(src, &opts);
+        assert!(out.contains("Sleep (BYVAL ms&)") && out.contains("sin#(BYVAL x#)"), "{out}");
     }
 
     #[test]

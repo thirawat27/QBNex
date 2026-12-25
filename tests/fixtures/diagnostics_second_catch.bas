@@ -1,0 +1,7 @@
+TRY
+    PRINT 1
+CATCH e
+    PRINT 2
+CATCH e
+    PRINT 3
+END TRY

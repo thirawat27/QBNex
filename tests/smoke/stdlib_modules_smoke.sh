@@ -41,6 +41,13 @@ if [ "$count" = 0 ]; then
   exit 1
 fi
 
+# a module that resizes several arrays of another module
+if ! QBNEX_PACKAGES="$REPO_ROOT/tests/fixtures/package_store" "$QB" run "$REPO_ROOT/tests/fixtures/module_redim.bas" -q \
+  -o "$TMPDIR_SMOKE/module_redim" < /dev/null 2>&1 | grep -qx 'ok'; then
+  echo "[FAIL] a module cannot resize all arrays of another module"
+  fail=1
+fi
+
 if [ "$fail" = 0 ]; then
   echo "[PASS] $count stdlib modules import on their own"
   rm -rf "$TMPDIR_SMOKE"

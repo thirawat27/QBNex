@@ -11,6 +11,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Conformance: `--fb-optional` checks only the output of a case that draws and has no `.fb` file, for packages whose windows show the fonts of the system. Without it such a case still fails.
 
+### Changed
+
+- `ASC(s$, i) = ...` and `MID$(s$, i, n) = ...` whose value calls a function, `_SHL` or `_SHR` change the string where it is: a loop over 200,000 characters takes 0.02 seconds instead of 0.7 to 1.4.
+- `_MESHCOLOR` on a mesh that has been drawn changes only its colour. The model was built again each time, 50 to 115 milliseconds for a large one.
+- `_PUTIMAGE` of a small part of a large 32-bit picture compares only that part, not the whole picture, with what the screen has of it.
+- TCP connections send each `PUT` at once. A small one after another waited until the other side had acknowledged the first.
+- `.png` images load in about half the time.
+- `qb fmt` refuses UTF-16 and binary files instead of writing something that cannot be read again.
+- Mistakes in blocks are errors of the compiler: `END TRY` and `END ENUM` without their block (they ended the program without a word), a second `CATCH` or `FINALLY`, `CATCH` after `FINALLY`, and `ELSE` or `ELSEIF` inside a `FOR`, `DO` or `SELECT CASE` that is still open. A whole array (`a()`) passed for a single value is named with its line.
+
+### Fixed
+
+- `REDIM _PRESERVE a(9), b(9)` in a module resizes both arrays of another module; the second one stayed as it was.
+- A SUB whose parameters are all `OPTIONAL` works right before `ELSE`, and a FUNCTION of that kind before `=` in an expression.
+- `obj.Method .5`: a number that starts with its point is an argument, and so are brackets that only begin one: `obj.Method (1 + 2) * 3`.
+- Statements on the line that begins a `METHOD`, `SUB`, `FUNCTION` or `CONSTRUCTOR` of a `CLASS` are part of it; they were left out without a word. `END SUB`, `END FUNCTION`, `END METHOD` and `END TYPE` may stand at the end of a line that starts with other statements.
+- Methods can be called on variables declared by a later statement of a line (`n = 1: DIM l AS List`) or by `COMMON`, and on the parameters of a one-line SUB.
+- A `CLASS` function with a type symbol (`Label$`) can be called without it, and a class that inherits a method with `OPTIONAL` parameters compiles.
+- `FOR EACH` over an array parameter walks the dimensions of the array that was passed, not those of an array of the module with the parameter's name.
+- `$"..."` inside the braces of another `$"..."` compiles.
+- `Result_Fail r, r.Value` keeps the message.
+- A program whose native code called into the interpreter and stopped there could, very rarely, end with an access violation.
+- An array declared without its dimensions (`DIM a()`) can be passed to a parameter that got its number of dimensions from another array.
+- A half transparent 3D mesh, and a half transparent `_CLEAR3D` colour, came out too dark over the picture.
+- A model download that goes on after an interruption starts again when the file has changed on the server, instead of joining the pieces of two versions.
+- `qb dap`: a breakpoint on a line that jumps to its own start, or in a one-line procedure called again, stops every time.
+- `qb fmt`: the name of an external function on the line after `_` keeps its case.
+- `qb lsp`: a line with thousands of nested interpolated strings no longer ends the server.
+- `qbit remove` asks the version in use whether it needs the package, not a newer pre-release.
+
+### Security
+
+- VS Code extension: when no compiler is installed, the extension no longer starts a `qb.exe` that lies in the opened folder, also in one that is not trusted.
+
 ## [2.7.0] - 2026-12-24
 
 ### Added

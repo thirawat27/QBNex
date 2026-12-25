@@ -713,6 +713,16 @@ SUB matchconventional (targetid, argn, idnum)
 END SUB
 
 'Passes the whole array e$ to the parameter argn of targetid, whose description is id2. kind$: "sub" or "function"
+'Whether the array reference e$ is arrayname() and not an element
+FUNCTION iswholearray (e$, typ AS LONG)
+    IF typ AND ISUDT THEN 'id, u, e and the offset
+        x = INSTR(INSTR(INSTR(e$, sp3) + 1, e$, sp3) + 1, e$, sp3)
+        iswholearray = (MID$(e$, x + 1, 4) = "(0)*")
+    ELSE
+        iswholearray = (RIGHT$(e$, 2) = sp3 + "0")
+    END IF
+END FUNCTION
+
 SUB passarray (kind$, id2 AS idstruct, targetid, argn, targettyp AS LONG, e$, sourcetyp AS LONG)
     IF (sourcetyp AND ISREFERENCE) = 0 OR (sourcetyp AND ISARRAY) = 0 THEN Give_Error "Expected arrayname()": EXIT SUB
 
@@ -720,14 +730,7 @@ SUB passarray (kind$, id2 AS idstruct, targetid, argn, targettyp AS LONG, e$, so
     elementflags = 511 + ISOFFSETINBITS + ISUDT + ISSTRING + ISFIXEDLENGTH + ISFLOAT
     IF (sourcetyp AND elementflags) <> (targettyp AND elementflags) THEN Give_Error "Incorrect array type passed to " + kind$: EXIT SUB
 
-    'check arrayname was followed by '()'
-    IF targettyp AND ISUDT THEN 'id, u, e and the offset
-        x = INSTR(INSTR(INSTR(e$, sp3) + 1, e$, sp3) + 1, e$, sp3)
-        whole = (MID$(e$, x + 1, 4) = "(0)*")
-    ELSE
-        whole = (RIGHT$(e$, 2) = sp3 + "0")
-    END IF
-    IF whole = 0 THEN Give_Error "Expected arrayname()": EXIT SUB
+    IF iswholearray(e$, sourcetyp) = 0 THEN Give_Error "Expected arrayname()": EXIT SUB
 
     idnum = VAL(e$)
     getid idnum
@@ -748,6 +751,10 @@ SUB passarray (kind$, id2 AS idstruct, targetid, argn, targettyp AS LONG, e$, so
             'the number of array elements required is unknown: this array sets it
             IF id.arrayelements > 0 THEN MID$(id2.nelereq, argn, 1) = CHR$(id.arrayelements)
             ids(targetid) = id2: idMarkGen = idMarkGen + 1
+        ELSEIF id.arrayelements = -1 AND (arrayelementslist(idnum) = 0 OR arrayelementslist(idnum) = nelereq) THEN
+            'DIM a(): the parameter tells the number of its array elements
+            IF nelereq = 1 THEN ids(idnum).arrayelements = 1
+            arrayelementslist(idnum) = nelereq
         ELSE
             IF id.arrayelements <> nelereq THEN Give_Error "Passing arrays with a differing number of elements to a SUB/FUNCTION is not supported": EXIT SUB
         END IF
@@ -765,6 +772,9 @@ FUNCTION passbyreference (kind$, id2 AS idstruct, targetid, argn, targettyp AS L
         EXIT FUNCTION
     END IF
     IF (sourcetyp AND ISREFERENCE) = 0 THEN EXIT FUNCTION
+    IF sourcetyp AND ISARRAY THEN
+        IF iswholearray(e$, sourcetyp) THEN Give_Error "The array " + CHR$(34) + RTRIM$(ids(VAL(e$)).n) + "()" + CHR$(34) + " is passed to " + kind$ + ", which takes a single value here": EXIT FUNCTION
+    END IF
     idnum = VAL(e$) 'id# of sourcetyp
 
     IF (targettyp AND ISSTRING) = 0 THEN
