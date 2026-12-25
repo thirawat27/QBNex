@@ -292,6 +292,7 @@ END CLASS
 ของ object อื่น) ใช้ใน method ได้เหมือนใน SUB
 เรียก method โดยไม่ใส่วงเล็บได้ (`pet.Speak`, `pet.Feed 3`, `PRINT pet.Weight`)
 เมื่อ class ไม่มี field ชื่อเดียวกัน
+`ME` เดี่ยวๆ คือตัว object เอง ใช้ส่งต่อได้ เช่น `Show ME`
 `oop.class` (และ `oop.interface`) เก็บ runtime ที่โค้ดที่แปลงแล้วใช้ ส่วน
 `'$IMPORT:'qbnex'` ก็ import ให้ด้วย
 

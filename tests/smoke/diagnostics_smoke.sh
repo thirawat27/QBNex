@@ -141,6 +141,8 @@ says diagnostics_second_catch "TRY already contains a CATCH"
 says diagnostics_catch_after_finally "CATCH after FINALLY"
 says diagnostics_else_in_for "ELSE without IF"
 says diagnostics_array_for_value "takes a single value here"
+says diagnostics_enum_text "The value of an ENUM member is a number"
+says diagnostics_optional_no_default "Expected a default value after ="
 
 if [ "$FAIL" -eq 0 ]; then
   echo "DIAGNOSTICS_SMOKE_OK"

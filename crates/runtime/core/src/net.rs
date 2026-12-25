@@ -17,7 +17,7 @@
 //!   a native `uint16`).
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 enum Sock {
@@ -176,11 +176,48 @@ fn valid_port(port: i64) -> Option<u16> {
     u16::try_from(port).ok()
 }
 
+/// Listens on `port` of every local IPv4 address.
+#[cfg(not(windows))]
+fn listen(port: u16) -> Option<TcpListener> {
+    TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).ok()
+}
+
+/// Listens on `port` of every local IPv4 address. The standard library lets 128
+/// connections wait on Windows and the system refuses the next one: a program that serves
+/// many clients calls `_OPENCONNECTION` too seldom for that. Elsewhere the limit is the
+/// system's own.
+#[cfg(windows)]
+fn listen(port: u16) -> Option<TcpListener> {
+    use std::os::windows::io::FromRawSocket;
+    use windows_sys::Win32::Networking::WinSock as ws;
+    const WAITING: i32 = 4096;
+    static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // SAFETY: plain Winsock calls with buffers that live through them; the socket is owned
+    // by the TcpListener as soon as it exists, which closes it on every way out.
+    unsafe {
+        if !*STARTED.get_or_init(|| ws::WSAStartup(0x0202, &mut std::mem::zeroed()) == 0) {
+            return None;
+        }
+        let flags = ws::WSA_FLAG_OVERLAPPED | ws::WSA_FLAG_NO_HANDLE_INHERIT;
+        let s = ws::WSASocketW(i32::from(ws::AF_INET), ws::SOCK_STREAM, ws::IPPROTO_TCP, std::ptr::null(), 0, flags);
+        if s == ws::INVALID_SOCKET {
+            return None;
+        }
+        let listener = TcpListener::from_raw_socket(s as _);
+        let mut at: ws::SOCKADDR_IN = std::mem::zeroed(); // 0.0.0.0
+        at.sin_family = ws::AF_INET;
+        at.sin_port = port.to_be();
+        let bound = ws::bind(s, (&raw const at).cast(), size_of::<ws::SOCKADDR_IN>() as i32) == 0;
+        // a negative number asks for that many (SOMAXCONN_HINT)
+        (bound && ws::listen(s, -WAITING) == 0).then_some(listener)
+    }
+}
+
 /// Opens a listening socket on every local IPv4 address (`0.0.0.0`, as QB64 does):
 /// other computers on the network can connect unless a firewall stops them.
 pub fn host_open(port: i64) -> Option<Box<Conn>> {
     let port16 = valid_port(port)?;
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port16)).ok()?;
+    let listener = listen(port16)?;
     listener.set_nonblocking(true).ok()?;
     Some(Conn::new(Sock::Listener(listener), port as i32))
 }
@@ -665,6 +702,20 @@ mod tests {
         };
         assert_eq!(server.port, i32::from(u16::from_ne_bytes(local.to_be_bytes())));
         assert_eq!(address(&server, 3, b""), format!("TCP/IP:{}:127.0.0.1", server.port).into_bytes());
+    }
+
+    /// Many clients at once wait until the program takes them (elsewhere a system
+    /// setting says how many).
+    #[cfg(windows)]
+    #[test]
+    fn many_connections_wait() {
+        let port = free_port();
+        let host = host_open(i64::from(port)).expect("listen");
+        let clients: Vec<_> = (0..600)
+            .map(|k| TcpStream::connect(("127.0.0.1", port)).unwrap_or_else(|e| panic!("client {k}: {e}")))
+            .collect();
+        let taken: Vec<_> = clients.iter().map(|_| poll(|| accept(&host))).collect();
+        assert_eq!(taken.len(), 600);
     }
 
     #[test]

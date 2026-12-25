@@ -122,6 +122,8 @@ call :says diagnostics_second_catch "TRY already contains a CATCH"
 call :says diagnostics_catch_after_finally "CATCH after FINALLY"
 call :says diagnostics_else_in_for "ELSE without IF"
 call :says diagnostics_array_for_value "takes a single value here"
+call :says diagnostics_enum_text "The value of an ENUM member is a number"
+call :says diagnostics_optional_no_default "Expected a default value after ="
 
 if "%FAIL%"=="0" (
     echo DIAGNOSTICS_SMOKE_OK

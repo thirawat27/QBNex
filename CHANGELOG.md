@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - TCP connections send each `PUT` at once. A small one after another waited until the other side had acknowledged the first.
 - `.png` images load in about half the time.
 - `qb fmt` refuses UTF-16 and binary files instead of writing something that cannot be read again.
-- Mistakes in blocks are errors of the compiler: `END TRY` and `END ENUM` without their block (they ended the program without a word), a second `CATCH` or `FINALLY`, `CATCH` after `FINALLY`, and `ELSE` or `ELSEIF` inside a `FOR`, `DO` or `SELECT CASE` that is still open. A whole array (`a()`) passed for a single value is named with its line.
+- Mistakes in blocks are errors of the compiler: `END TRY` and `END ENUM` without their block (they ended the program without a word), a second `CATCH` or `FINALLY`, `CATCH` after `FINALLY`, and `ELSE` or `ELSEIF` inside a `FOR`, `DO` or `SELECT CASE` that is still open. So are a text as the value of an `ENUM` member and `OPTIONAL a =` without a default. A whole array (`a()`) passed for a single value is named with its line.
 
 ### Fixed
 
@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FOR EACH` over an array parameter walks the dimensions of the array that was passed, not those of an array of the module with the parameter's name.
 - `$"..."` inside the braces of another `$"..."` compiles.
 - `Result_Fail r, r.Value` keeps the message.
+- `FOR` over an `_INTEGER64` ends at the largest and smallest value (it went on for ever), and one over an `_UNSIGNED _INTEGER64` reaches limits of 2^63 and more (it did not run). An empty loop with such a counter takes 0.4 nanoseconds more per turn.
+- `_OPENHOST` on Windows lets up to 4,096 clients wait to be taken with `_OPENCONNECTION`; with 128 waiting, the next ones were refused.
+- `ME` alone is the object inside a `CLASS`, so it can be passed to a SUB or FUNCTION: `Show ME`.
 - A program whose native code called into the interpreter and stopped there could, very rarely, end with an access violation.
 - An array declared without its dimensions (`DIM a()`) can be passed to a parameter that got its number of dimensions from another array.
 - A half transparent 3D mesh, and a half transparent `_CLEAR3D` colour, came out too dark over the picture.

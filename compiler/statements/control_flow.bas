@@ -245,6 +245,8 @@ IF n >= 1 THEN
             IF bits = 8 THEN ctyp = 16&
             IF bits = 16 THEN ctyp = 32&
             IF bits = 32 OR bits = 64 THEN ctyp = 64&
+            'no wider type: IrFor looks for the wrap at the ends of the range
+            IF bits = 64 AND (typ AND ISUNSIGNED) <> 0 THEN ctyp = 64& + ISUNSIGNED
         END IF
         IF ctyp = 0 THEN a$ = "Unsupported variable used in FOR statement": GOTO errmes
         'takes a unique number so the numbers (and QIR labels) that follow stay the same
@@ -263,17 +265,17 @@ IF n >= 1 THEN
         e$ = evaluatetotyp(e$, ctyp)
         IF Error_Happened THEN GOTO errmes
 
-        'step
+        'step (it can be negative for an unsigned variable too)
         e$ = fixoperationorder$(p3$)
         IF Error_Happened THEN GOTO errmes
-        e$ = evaluatetotyp(e$, ctyp)
+        e$ = evaluatetotyp(e$, ctyp AND NOT ISUNSIGNED)
         IF Error_Happened THEN GOTO errmes
 
 
 
         setrefer v$, typ, "", 1
         IF Error_Happened THEN GOTO errmes
-        IrFor controlid(controllevel), IrFix, ctyp, startvalue$, p2$, p3$
+        IrFor controlid(controllevel), IrFix, ctyp, startvalue$, p2$, p3$, bits = 64 AND (typ AND ISFLOAT) = 0
 
 
         GOTO finishedline

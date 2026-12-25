@@ -294,6 +294,7 @@ before compiling. A base class must be declared before a class that
 `OPTIONAL`, method calls on other objects) work in methods as in a SUB.
 A method may be called without brackets (`pet.Speak`, `pet.Feed 3`,
 `PRINT pet.Weight`) when the class has no field of that name.
+`ME` alone is the object itself, to pass it on: `Show ME`.
 `oop.class` (and `oop.interface`) hold the runtime the
 lowered code uses; `'$IMPORT:'qbnex'` imports them too.
 

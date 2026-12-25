@@ -602,6 +602,7 @@ FUNCTION ClassSyntax_TransformBody$ (sourceLine$)
     DIM outputText AS STRING
     DIM inString AS LONG
     DIM i AS LONG
+    DIM dataEnd AS LONG
     DIM currentChar$
 
     DO WHILE i < LEN(sourceLine$)
@@ -635,6 +636,21 @@ FUNCTION ClassSyntax_TransformBody$ (sourceLine$)
             IF ClassSyntax_MatchTextAt%(sourceLine$, i, "ME.") THEN
                 outputText = outputText + "self."
                 i = i + 2
+                GOTO ClassSyntax_TransformBody_NextChar
+            END IF
+
+            'the words of DATA stay
+            IF ClassSyntax_MatchTokenAt%(sourceLine$, i, "DATA") THEN
+                dataEnd = SyntaxExt_SkipData&(sourceLine$, i + 4)
+                outputText = outputText + MID$(sourceLine$, i, dataEnd - i)
+                i = dataEnd - 1
+                GOTO ClassSyntax_TransformBody_NextChar
+            END IF
+
+            'the object itself, as an argument
+            IF ClassSyntax_MatchTokenAt%(sourceLine$, i, "ME") THEN
+                outputText = outputText + "self"
+                i = i + 1
                 GOTO ClassSyntax_TransformBody_NextChar
             END IF
 

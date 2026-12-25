@@ -652,6 +652,7 @@ SUB SyntaxExt_EnumMembers (code$, outLines$)
             IF p = 0 AND INSTR(s, " ") > 0 THEN SyntaxExt_CheckClosed: EXIT SUB 'a statement, no member
             IF p THEN
                 syntaxExtEnumNext$ = LTRIM$(MID$(s, p + 1))
+                IF LEFT$(syntaxExtEnumNext$, 1) = CHR$(34) THEN Give_Error "The value of an ENUM member is a number": EXIT SUB
                 s = RTRIM$(LEFT$(s, p - 1))
             END IF
             SyntaxExt_PushLine outLines$, "CONST " + s + " = " + syntaxExtEnumNext$
@@ -1428,6 +1429,7 @@ FUNCTION SyntaxExt_OptHeader$ (codeText$)
             IF MID$(s, i, 1) = CHR$(34) THEN inString = NOT inString
             IF MID$(s, i, 1) = "=" AND inString = 0 THEN q = i: EXIT FOR
         NEXT
+        IF q > 0 AND LEN(LTRIM$(MID$(s, q + 1))) = 0 THEN Give_Error "Expected a default value after =": EXIT FUNCTION
         IF q THEN d = LTRIM$(RTRIM$(MID$(s, q + 1))): s = RTRIM$(LEFT$(s, q - 1)): anyOpt = -1: isOpt = -1
         IF isOpt AND LEN(d) = 0 THEN
             IF RIGHT$(s, 1) = "$" OR INSTR(UCASE$(s), " AS STRING") THEN d = CHR$(34) + CHR$(34) ELSE d = "0"

@@ -2660,31 +2660,96 @@ SUB IrLoop (cid AS LONG, kind AS LONG, e$, pre AS LONG)
     IrE "label ~W" + str2$(cid) + ".X"
 END SUB
 
-'--- FOR: var$ fixed variable, ctyp loop type (a type value), raw start/final/step
-SUB IrFor (cid AS LONG, var$, ctyp AS LONG, st$, fi$, sp$)
-    DIM p$, t AS LONG, ct$, vv$, ff$, ss$, r$, x$, z$, c$, n$
+'the start or final value e$ of a FOR loop over an _UNSIGNED _INTEGER64, as u64. exact$ gets it as
+'f80, which holds every 64-bit integer, negative ones too
+FUNCTION IrForBound$ (e$, exact$)
+    DIM r$, t AS LONG, from$
+    r$ = IrEval$(fixoperationorder$(e$), t)
+    IF IrTy$(t) = "u64" THEN
+        from$ = "u64"
+    ELSE
+        from$ = "i64": r$ = IrValueTo$(r$, t, 64&)
+    END IF
+    exact$ = IrCvt$(r$, from$, "f80")
+    IrForBound$ = IrCvt$(r$, from$, "u64")
+END FUNCTION
+
+'--- FOR: var$ fixed variable, ctyp loop type (a type value), raw start/final/step; wraps: the
+'loop type is no wider than the variable, so adding the step can pass the end of its range
+SUB IrFor (cid AS LONG, var$, ctyp AS LONG, st$, fi$, sp$, wraps AS LONG)
+    DIM p$, t AS LONG, ct$, vv$, ff$, ss$, r$, x$, z$, c$, n$, sx$, fx$, zero$, steptype$, s$, up AS LONG, i AS LONG
     p$ = IrPlace$(var$, t)
     IF p$ = "" THEN EXIT SUB
     ct$ = IrTy$(ctyp)
+    IF ct$ = "u64" THEN steptype$ = "i64" ELSE steptype$ = ct$
     n$ = str2$(cid)
-    vv$ = IrTemp$(ct$): ff$ = IrTemp$(ct$): ss$ = IrTemp$(ct$)
+    vv$ = IrTemp$(ct$): ff$ = IrTemp$(ct$): ss$ = IrTemp$(steptype$)
     IrCtlVar(controllevel) = p$ + CHR$(3) + vv$ + CHR$(3) + ff$ + CHR$(3) + ss$ + CHR$(3) + ct$
-    r$ = IrEvalTo$(fixoperationorder$(st$), ctyp): IrE "store." + ct$ + " " + vv$ + " " + r$
-    r$ = IrEvalTo$(fixoperationorder$(fi$), ctyp): IrE "store." + ct$ + " " + ff$ + " " + r$
-    r$ = IrEvalTo$(fixoperationorder$(sp$), ctyp): IrE "store." + ct$ + " " + ss$ + " " + r$
+    IF ct$ = "u64" THEN
+        sx$ = IrTemp$("f80"): fx$ = IrTemp$("f80")
+        r$ = IrForBound$(st$, x$): IrE "store.u64 " + vv$ + " " + r$: IrE "store.f80 " + sx$ + " " + x$
+        r$ = IrForBound$(fi$, x$): IrE "store.u64 " + ff$ + " " + r$: IrE "store.f80 " + fx$ + " " + x$
+    ELSE
+        r$ = IrEvalTo$(fixoperationorder$(st$), ctyp): IrE "store." + ct$ + " " + vv$ + " " + r$
+        r$ = IrEvalTo$(fixoperationorder$(fi$), ctyp): IrE "store." + ct$ + " " + ff$ + " " + r$
+    END IF
+    r$ = IrEvalTo$(fixoperationorder$(sp$), ctyp AND NOT ISUNSIGNED): IrE "store." + steptype$ + " " + ss$ + " " + r$
+    IF ct$ = "u64" THEN
+        'whether the loop begins is decided with the exact values: FOR u = 0 TO -1, u = -1 TO 0 STEP -1
+        r$ = IrReg$: IrE "load.u64 " + r$ + " " + vv$
+        IrStore p$, IrTrunc$(r$, ct$, IrRegOf$(IrPlaceSTy$(p$)))
+        r$ = IrReg$: IrE "load.f80 " + r$ + " " + sx$
+        x$ = IrReg$: IrE "load.f80 " + x$ + " " + fx$
+        z$ = IrReg$: IrE "load.i64 " + z$ + " " + ss$
+        zero$ = IrConst$("i64", "0")
+        c$ = IrReg$: IrE "lt.i64 " + c$ + " " + z$ + " " + zero$
+        IrE "jz " + c$ + " ~F" + n$ + ".U"
+        c$ = IrReg$: IrE "lt.f80 " + c$ + " " + r$ + " " + x$
+        IrE "jnz " + c$ + " ~F" + n$ + ".X"
+        'down to a negative number is down to 0
+        zero$ = IrConst$("f80", "0")
+        c$ = IrReg$: IrE "lt.f80 " + c$ + " " + x$ + " " + zero$
+        IrE "jz " + c$ + " ~F" + n$ + ".E"
+        zero$ = IrConst$("u64", "0")
+        IrE "store.u64 " + ff$ + " " + zero$
+        IrE "jmp ~F" + n$ + ".E"
+        IrE "label ~F" + n$ + ".U"
+        c$ = IrReg$: IrE "gt.f80 " + c$ + " " + r$ + " " + x$
+        IrE "jnz " + c$ + " ~F" + n$ + ".X"
+    END IF
     IrE "jmp ~F" + n$ + ".E"
     IrE "label ~F" + n$ + ".T"
     x$ = IrLoad$(p$)
     x$ = IrCvt$(x$, IrT, ct$)
-    r$ = IrReg$: IrE "load." + ct$ + " " + r$ + " " + ss$
+    r$ = IrReg$: IrE "load." + steptype$ + " " + r$ + " " + ss$
+    s$ = r$
+    r$ = IrCvt$(r$, steptype$, ct$)
     z$ = IrReg$: IrE "add." + ct$ + " " + z$ + " " + r$ + " " + x$
+    IF wraps THEN
+        up = LEN(sp$) > 0 AND LEN(sp$) < 10 'a small number without a sign
+        FOR i = 1 TO LEN(sp$)
+            IF INSTR("0123456789", MID$(sp$, i, 1)) = 0 THEN up = 0
+        NEXT
+        IF up = 0 THEN
+            zero$ = IrConst$(steptype$, "0")
+            c$ = IrReg$: IrE "lt." + steptype$ + " " + c$ + " " + s$ + " " + zero$
+            IrE "jz " + c$ + " ~F" + n$ + ".W"
+            c$ = IrReg$: IrE "gt." + ct$ + " " + c$ + " " + z$ + " " + x$
+            IrE "jnz " + c$ + " ~F" + n$ + ".X"
+            IrE "jmp ~F" + n$ + ".A"
+            IrE "label ~F" + n$ + ".W"
+        END IF
+        c$ = IrReg$: IrE "lt." + ct$ + " " + c$ + " " + z$ + " " + x$
+        IrE "jnz " + c$ + " ~F" + n$ + ".X"
+        IF up = 0 THEN IrE "label ~F" + n$ + ".A"
+    END IF
     IrE "store." + ct$ + " " + vv$ + " " + z$
     IrE "label ~F" + n$ + ".E"
     r$ = IrReg$: IrE "load." + ct$ + " " + r$ + " " + vv$
     IrStore p$, IrTrunc$(r$, ct$, IrRegOf$(IrPlaceSTy$(p$)))
-    x$ = IrReg$: IrE "load." + ct$ + " " + x$ + " " + ss$
-    z$ = IrConst$(ct$, "0")
-    c$ = IrReg$: IrE "lt." + ct$ + " " + c$ + " " + x$ + " " + z$
+    x$ = IrReg$: IrE "load." + steptype$ + " " + x$ + " " + ss$
+    z$ = IrConst$(steptype$, "0")
+    c$ = IrReg$: IrE "lt." + steptype$ + " " + c$ + " " + x$ + " " + z$
     IrE "jz " + c$ + " ~F" + n$ + ".P"
     x$ = IrReg$: IrE "load." + ct$ + " " + x$ + " " + ff$
     c$ = IrReg$: IrE "lt." + ct$ + " " + c$ + " " + r$ + " " + x$
