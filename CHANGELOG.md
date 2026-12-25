@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: JSON handles, counts and indexes are `LONG`, and up to 16,777,215 values exist at a time instead of 32,767. `Json_Parse%`, `Json_Get%`, `Json_Count%`, `Json_Object%` and `Json_Array%` are now `Json_Parse&`, ...: code that writes them with `%` no longer compiles; remove the `%` (this works with older versions too). Keep handles in a `LONG` or a variable without a type.
+- JSON stays fast in large documents: objects with many members, reading two arrays in turn or backwards, and replacing or removing members no longer walk through the ones before.
 - `ASC(s$, i) = ...` and `MID$(s$, i, n) = ...` whose value calls a function, `_SHL` or `_SHR` change the string where it is: a loop over 200,000 characters takes 0.02 seconds instead of 0.7 to 1.4.
 - `_MESHCOLOR` on a mesh that has been drawn changes only its colour. The model was built again each time, 50 to 115 milliseconds for a large one.
 - `_PUTIMAGE` of a small part of a large 32-bit picture compares only that part, not the whole picture, with what the screen has of it.

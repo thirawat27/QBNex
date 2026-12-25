@@ -927,7 +927,7 @@ PRINT row.Count; row.Get(2)
 
 #### JSON (`json`)
 
-RFC 8259 JSON, like Python's json. A value is a handle (an `INTEGER`, 0 = none). Values are read
+RFC 8259 JSON, like Python's json. A value is a handle (a `LONG`, 0 = none). Values are read
 with a path of names and 0-based indexes: `"user.tags.0"` or `"items[2].id"`. Objects keep the
 order of their members.
 

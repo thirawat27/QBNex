@@ -26,8 +26,8 @@ sum# = 0
 FOR i = 0 TO 2999
     sum# = sum# + Json_Num#(arr%, LTRIM$(STR$(i)))
 NEXT
-PRINT sum#; Json_Num#(arr%, "10"); Json_Num#(arr%, "2"); Json_Count%(big%)
+PRINT sum#; Json_Num#(arr%, "10"); Json_Num#(arr%, "2"); Json_Count&(big%)
 Json_SetNum big%, "m2", -1
 Json_Remove big%, "m1"
-PRINT Json_Num#(big%, "m2"); Json_Has%(big%, "m1"); Json_Count%(big%); Json_Key$(big%, 0)
+PRINT Json_Num#(big%, "m2"); Json_Has%(big%, "m1"); Json_Count&(big%); Json_Key$(big%, 0)
 SYSTEM

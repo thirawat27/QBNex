@@ -259,7 +259,7 @@ user 0
 {"name":"Ann","age":42,"list":["x",false]}
 ```
 
-A value is a handle (an INTEGER, 0 = none). Read with a path of member names
+A value is a handle (a LONG, 0 = none). Read with a path of member names
 and 0-based indexes: `"user.tags.0"` or `"items[2].id"` (`""` is the value
 itself).
 
@@ -281,9 +281,10 @@ itself).
 - **Write**: `Json_Stringify(v)`; `Json_Stringify(v, 2)` indents by 2.
   Parsed numbers are written back exactly as they were; NaN and infinities are
   written as `null`, and a byte that is not valid UTF-8 as `\ufffd`.
-- **Memory**: up to 32767 values exist at a time. `Json_Free v` gives back a
-  value and everything in it (first removing it from its parent);
-  `Json_FreeAll` gives back every value. When the pool is full,
+- **Memory**: up to 16,777,215 values exist at a time (about 200 bytes each). Keep
+  handles in a `LONG` or a variable without a type: an `INTEGER` holds them only up to
+  32767. `Json_Free v` gives back a value and everything in it (first removing it
+  from its parent); `Json_FreeAll` gives back every value. When the pool is full,
   `Json_Parse`, `Json_Object` and `Json_Array` return 0 and `Json_Set...` and
   `Json_Push...` add nothing (a copy is made whole or not at all), with
   `LastError` "out of JSON value space". `LastError` also says when a member is

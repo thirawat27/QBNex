@@ -9,7 +9,7 @@ DIM l AS List
 l.Add "x"
 DIM st AS List
 st.Add "p"
-v% = Json_Parse%("[1," + CHR$(34) + "a" + CHR$(34) + "]")
+v% = Json_Parse&("[1," + CHR$(34) + "a" + CHR$(34) + "]")
 PRINT Json_Stringify$(v%); l.Count; st.Pop$
 PRINT Json_Type$(v%, "[1]"); " "; Json_Str$(v%, "1")
 DIM u AS Url
