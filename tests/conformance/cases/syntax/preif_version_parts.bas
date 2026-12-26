@@ -1,7 +1,8 @@
 $CONSOLE:ONLY
-' VERSION compares number by number: 2.10 is after 2.9
-$IF VERSION < 2.10 THEN
-    PRINT "before 2.10"
+' VERSION compares number by number: 3.10 is after 3.9. The first check holds for
+' 3.0 to 3.9: give it the number of the next major version when that is released
+$IF VERSION < 3.10 THEN
+    PRINT "before 3.10"
 $END IF
 $IF VERSION > 2.5 THEN
     PRINT "after 2.5"
