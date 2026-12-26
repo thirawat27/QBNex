@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-26
+
 ### Added
 
 - Conformance: `--fb-optional` checks only the output of a case that draws and has no `.fb` file, for packages whose windows show the fonts of the system. Without it such a case still fails.
@@ -1135,7 +1137,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v2.7.0...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/thirawat27/QBNex/compare/v2.7.0...v3.0.0
 [2.7.0]: https://github.com/thirawat27/QBNex/compare/v2.6.2...v2.7.0
 [2.6.2]: https://github.com/thirawat27/QBNex/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/thirawat27/QBNex/compare/v2.6.0...v2.6.1

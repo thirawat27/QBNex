@@ -3731,7 +3731,7 @@ checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
 
 [[package]]
 name = "qb-audio"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "cpal",
  "libloading 0.9.1",
@@ -3744,7 +3744,7 @@ dependencies = [
 
 [[package]]
 name = "qb-dap"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "getrandom 0.4.4",
  "qb-exec",
@@ -3758,7 +3758,7 @@ dependencies = [
 
 [[package]]
 name = "qb-exec"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "divan",
  "memchr",
@@ -3777,7 +3777,7 @@ dependencies = [
 
 [[package]]
 name = "qb-exec-dll"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "qb-exec",
  "qb-ffi",
@@ -3788,7 +3788,7 @@ dependencies = [
 
 [[package]]
 name = "qb-ext"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "base64",
  "crc32fast",
@@ -3810,21 +3810,21 @@ dependencies = [
 
 [[package]]
 name = "qb-ffi"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "qb-float80",
 ]
 
 [[package]]
 name = "qb-float80"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "qb-fmt"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "insta",
  "proptest",
@@ -3834,7 +3834,7 @@ dependencies = [
 
 [[package]]
 name = "qb-gpu"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -3850,14 +3850,14 @@ dependencies = [
 
 [[package]]
 name = "qb-ir"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "rustc-hash 2.1.5",
 ]
 
 [[package]]
 name = "qb-jit"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -3871,7 +3871,7 @@ dependencies = [
 
 [[package]]
 name = "qb-link"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "object 0.41.1",
  "region 4.0.2",
@@ -3879,7 +3879,7 @@ dependencies = [
 
 [[package]]
 name = "qb-lsp"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "lsp-server",
  "lsp-types",
@@ -3892,7 +3892,7 @@ dependencies = [
 
 [[package]]
 name = "qb-native"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "qb-exec",
  "qb-jit",
@@ -3900,7 +3900,7 @@ dependencies = [
 
 [[package]]
 name = "qb-net"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
@@ -3921,18 +3921,18 @@ dependencies = [
 
 [[package]]
 name = "qb-paint"
-version = "2.7.0"
+version = "3.0.0"
 
 [[package]]
 name = "qb-payload"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "qb-qbit"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "qb-net",
  "qb-paint",
@@ -3946,7 +3946,7 @@ dependencies = [
 
 [[package]]
 name = "qb-runtime"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "arboard",
@@ -3975,7 +3975,7 @@ dependencies = [
 
 [[package]]
 name = "qb-setup"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "eframe",
  "image",
@@ -3992,7 +3992,7 @@ dependencies = [
 
 [[package]]
 name = "qb-stub"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "brotli",
  "brotli-decompressor",
@@ -4002,14 +4002,14 @@ dependencies = [
 
 [[package]]
 name = "qb-syntax"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "qb-update"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "qb-net",
  "qb-paint",
@@ -4017,7 +4017,7 @@ dependencies = [
 
 [[package]]
 name = "qb-web"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "qb-audio",
  "qb-exec",
@@ -4026,7 +4026,7 @@ dependencies = [
 
 [[package]]
 name = "qb-web-pack"
-version = "2.7.0"
+version = "3.0.0"
 dependencies = [
  "qb-paint",
  "serde_json",
@@ -4035,7 +4035,7 @@ dependencies = [
 
 [[package]]
 name = "qbnex-conformance"
-version = "2.7.0"
+version = "3.0.0"
 
 [[package]]
 name = "quick-error"
