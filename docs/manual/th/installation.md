@@ -34,9 +34,21 @@ Windows ควรยกเว้นโฟลเดอร์นี้จากก
 ไม่เพิ่มรายการในเมนู, `--desktop` และ `--associate` เปิดงานที่เลือกเพิ่มได้
 และ `qbnex-setup --uninstall` (ตัวที่อยู่ในโฟลเดอร์ที่ติดตั้ง) ลบทุกอย่างที่ติดตั้งไป
 โดยไม่แตะไฟล์ที่คุณเพิ่มเอง (`--uninstall --yes` ลบโดยไม่ถาม) ส่วน `--version` และ
-`--help` พิมพ์เวอร์ชันและ switch ของตัวติดตั้ง ตัวติดตั้งและ `qb` ยังไม่ได้ลงลายเซ็นดิจิทัล Windows SmartScreen
-และ macOS Gatekeeper อาจเตือนก่อนเปิดครั้งแรก (macOS:
-`xattr -d com.apple.quarantine qbnex_<tag>_osx-setup`)
+`--help` พิมพ์เวอร์ชันและ switch ของตัวติดตั้ง
+
+บน macOS และ Linux ไฟล์ตัวติดตั้งที่ดาวน์โหลดมายังไม่มีสิทธิ์รัน ต้องให้สิทธิ์ก่อน:
+
+```sh
+chmod +x qbnex_<tag>_osx-setup
+./qbnex_<tag>_osx-setup
+```
+
+ตัวติดตั้งและ `qb` ยังไม่ได้ลงลายเซ็นดิจิทัล Windows SmartScreen อาจเตือนก่อนเปิดครั้งแรก
+ส่วน macOS Gatekeeper จะบล็อกไฟล์ที่ดาวน์โหลดผ่านเบราว์เซอร์ โดยแจ้งว่า Apple ยืนยันไม่ได้ว่าไฟล์
+ปลอดมัลแวร์ และไม่มีปุ่มให้เปิดต่อ ให้ตรวจไฟล์กับ `SHA256SUMS.txt` (ด้านล่าง) ก่อน แล้วเลือกทางใดทางหนึ่ง:
+
+- ลบเครื่องหมายไฟล์ดาวน์โหลดด้วย `xattr -d com.apple.quarantine qbnex_<tag>_osx-setup`
+- ลองเปิดไฟล์หนึ่งครั้ง แล้วกด "Open Anyway" ใน System Settings > Privacy & Security
 
 แต่ละรุ่นมีไฟล์ `SHA256SUMS.txt` ด้วย ให้รัน
 `sha256sum -c SHA256SUMS.txt --ignore-missing` ในโฟลเดอร์ที่มีไฟล์ที่ดาวน์โหลดมาเพื่อตรวจไฟล์
@@ -56,6 +68,14 @@ Scoop ติดตั้งรุ่น `win-x64.zip` ไว้ใต้ `~\scoo
 
 ```sh
 brew install thirawat27/tap/qbnex
+```
+
+การใช้ชื่อเต็มเป็นการบอก Homebrew ให้เชื่อถือ formula นี้ ถ้า Homebrew (รุ่น 6 ขึ้นไป) ยังปฏิเสธเพราะ
+tap ยังไม่ได้รับความเชื่อถือ ให้ trust formula แล้วติดตั้งใหม่:
+
+```sh
+brew tap thirawat27/tap
+brew trust --formula thirawat27/tap/qbnex
 ```
 
 Homebrew ติดตั้งรุ่น `osx` (Apple Silicon) หรือ `lnx` (x86_64) และใส่ `qb`, `qbnex`, `qbit`, `qb-fmt`,

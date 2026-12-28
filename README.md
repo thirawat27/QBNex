@@ -266,8 +266,10 @@ to your PATH, the Start menu and "Apps & features"; on Linux/macOS into
 | `--gui` | Show the setup window even when not started from a terminal or a file manager |
 | `--uninstall` | Run from the install folder: remove what was installed |
 
-The installer and `qb` are not code-signed, so SmartScreen and Gatekeeper may warn on the
-first run. Details: [installation manual](docs/manual/en/installation.md).
+On macOS and Linux make the downloaded installer executable first: `chmod +x <file>`. The
+installer and `qb` are not code-signed: SmartScreen may warn on the first run, and macOS
+Gatekeeper blocks a file downloaded with a browser until you allow it
+(`xattr -d com.apple.quarantine <file>`). Details: [installation manual](docs/manual/en/installation.md).
 
 ### Scoop (Windows)
 
@@ -285,6 +287,9 @@ re-add.
 ```sh
 brew install thirawat27/tap/qbnex
 ```
+
+If Homebrew refuses because the tap is not trusted, run
+`brew tap thirawat27/tap && brew trust --formula thirawat27/tap/qbnex` and install again.
 
 This is for Apple Silicon macOS and x86_64 Linux. It puts `qb`, `qbnex`, `qbit`, `qb-fmt`, `qb-lsp` and
 `qb-dap` on your PATH. Update with `brew upgrade qbnex`: the tap follows each new release on

@@ -25,9 +25,9 @@ against the code. Intentional changes and fixed QB64 bugs are on
   installers and compiled programs carry data appended to the executable,
   which a signature would break, so SmartScreen and Gatekeeper may warn on
   first run.
-- **macOS is tested in CI only** (arm64, the `macos-latest` runner: build,
-  tests, smoke tests, conformance, self-host fixpoint). No macOS machine
-  has run QBNex by hand, and Intel Macs are not tested.
+- **macOS is tested mostly in CI** (arm64, the `macos-latest` runner: build,
+  tests, smoke tests, conformance, self-host fixpoint). QBNex 3.0.0 was also
+  tried by hand on macOS 26 (Apple Silicon). Intel Macs are not tested by hand.
 
 ## Two kinds of executable
 
@@ -239,7 +239,8 @@ Compiled, but different:
 
 - A program that uses no screen, window, mouse or key-state keyword (`SCREEN`,
   `LINE`, `LOCATE`, `_KEYHIT`, `_TITLE`, `_DEVICES`, ...) is built as a console
-  program, as if it began with `$CONSOLE:ONLY`. With `$CONSOLE` a program has its
+  program, as if it began with `$CONSOLE:ONLY`. Only what the program can reach
+  counts, not the procedures of a module or package that it never calls. With `$CONSOLE` a program has its
   window and a console; on Windows a program with a window and no `$CONSOLE`
   opens no console window.
 - `STICK`, `STRIG` and the `_DEVICES` functions read game controllers in a fixed
@@ -302,7 +303,9 @@ Compiled, but different:
   (integer arithmetic such as `x% * 2` is an `_INTEGER64`).
 - `SUB _GL` needs an OpenGL context (WGL, EGL/GLX or CGL; headless runs use an
   offscreen one): without one (no driver, `QB_GL=off`) it is not run and the
-  runner says so on stderr. `_glGetString` returns an `_OFFSET`
+  runner says so on stderr. On macOS the context is always offscreen (OpenGL 2.1)
+  and has the size of the screen page, not of the window: a larger window shows
+  the picture scaled. `_glGetString` returns an `_OFFSET`
   (QB64: a STRING).
 - `LPRINT` prints pages of 60 lines: on Windows as an image of 8x16
   characters on the default printer, on Linux and macOS through `lp`.

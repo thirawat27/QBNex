@@ -127,7 +127,7 @@ appimage="QBNex-${release_version}-x86_64.AppImage"
   echo "With a package manager or Docker instead:"
   echo
   echo '- Windows (Scoop): `scoop bucket add thirawat27 https://github.com/thirawat27/scoop-bucket`, then `scoop install thirawat27/qbnex`'
-  echo '- macOS and Linux x86_64 (Homebrew): `brew install thirawat27/tap/qbnex`'
+  echo '- macOS and Linux x86_64 (Homebrew): `brew install thirawat27/tap/qbnex` (if the tap is not trusted: `brew tap thirawat27/tap`, `brew trust --formula thirawat27/tap/qbnex`, then install again)'
   echo "- Docker (x86_64 and ARM 64-bit): \`docker run --rm -v \"\$(pwd)\":/project ghcr.io/${repo,,}:${release_version} qb yourfile.bas -o yourfile\`"
   echo
   echo 'Already installed? `qb update` updates QBNex the way it was installed.'
@@ -135,7 +135,7 @@ appimage="QBNex-${release_version}-x86_64.AppImage"
   echo "<details><summary>Installing on macOS and Linux</summary>"
   echo
   echo 'Make the downloaded file executable and run it: `chmod +x <file>`, then `./<file>`.'
-  echo 'macOS may block a file from the internet on its first run; allow it with'
+  echo 'macOS blocks a file downloaded with a browser until you allow it, with'
   echo "\`xattr -d com.apple.quarantine ${q}_osx-setup\` (or the name of the file you downloaded)."
   echo
   echo 'The AppImage needs no install: `chmod +x '"${appimage}"'`, then `./'"${appimage}"' myprogram.bas`.'

@@ -18,6 +18,7 @@ SUB IrInit
     REDIM IrFnDecls(1 TO 16) AS STRING, IrFnRetVar(1 TO 16) AS STRING
     REDIM IrFnRegs(1 TO 16) AS LONG
     REDIM IrFnPro(1 TO 16) AS STRING
+    REDIM IrFnGui(1 TO 16) AS LONG
     REDIM IrCtlId(0 TO 1000) AS LONG, IrCtlPart(0 TO 1000) AS LONG, IrCtlVar(0 TO 1000) AS STRING
     IrFnN = 1: IrFnName(1) = "main": IrFnCur = 1
     IrMod = "": IrModDecls = "|": IrUdtDone = "|": IrFailMsg = ""
@@ -196,6 +197,7 @@ FUNCTION IrFindFn& (nm$)
         REDIM _PRESERVE IrFnDecls(1 TO i) AS STRING, IrFnRetVar(1 TO i) AS STRING
         REDIM _PRESERVE IrFnRegs(1 TO i) AS LONG
         REDIM _PRESERVE IrFnPro(1 TO i) AS STRING
+        REDIM _PRESERVE IrFnGui(1 TO i) AS LONG
     END IF
     IrFnName(IrFnN) = nm$
     IrFindFn& = IrFnN
@@ -2932,6 +2934,24 @@ SUB IrMarkUsed
     LOOP
 END SUB
 
+'A statement or function that needs a window is used here. The program needs one only when
+'it can reach the procedure around it (IrAutoConsole): a module or package may draw in
+'procedures that a console program never calls.
+SUB IrNeedsWindow
+    IF IrFnCur = 0 THEN AutoConsoleOnlyEligible = 0 ELSE IrFnGui(IrFnCur) = -1
+END SUB
+
+'A program that says nothing about its console or window ($CONSOLE, $SCREENHIDE, ...) and
+'cannot reach anything that needs a window is a console program (after IrMarkUsed).
+SUB IrAutoConsole
+    DIM i AS LONG
+    IF AutoConsoleOnlyEligible = 0 OR ConsoleOnly <> 0 THEN EXIT SUB
+    FOR i = 1 TO IrFnN
+        IF IrFnUsed(i) <> 0 AND IrFnGui(i) <> 0 THEN EXIT SUB
+    NEXT
+    ConsoleOnly = 1: Console = 1: AutoConsoleOnlyActive = -1
+END SUB
+
 FUNCTION IrNameHash& (nm$, size AS LONG)
     DIM h AS LONG, i AS LONG
     FOR i = 1 TO LEN(nm$): h = (h * 31 + ASC(nm$, i)) AND &HFFFFFF: NEXT
@@ -2948,6 +2968,8 @@ SUB IrFinish (outExe$)
         IF ENVIRON$("QBNEX_IR_DEBUG") = "1" THEN PRINT RIGHT$(IrFnBody(IrFnCur), 600)
         SYSTEM 1
     END IF
+    IrMarkUsed
+    IrAutoConsole
     ir$ = tmpdir$ + "program.qir"
     fh = FREEFILE
     OPEN ir$ FOR OUTPUT AS #fh
@@ -2983,7 +3005,6 @@ SUB IrFinish (outExe$)
         NEXT
     END IF
     PRINT #fh, IrMod;
-    IrMarkUsed
     FOR i = 1 TO IrFnN
         IF IrFnUsed(i) = 0 THEN _CONTINUE
         IF IrFnRet(i) <> "" THEN PRINT #fh, "func " + IrFnName(i) + " -> " + IrFnRet(i) ELSE PRINT #fh, "func " + IrFnName(i)

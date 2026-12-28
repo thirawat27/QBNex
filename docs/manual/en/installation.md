@@ -36,9 +36,22 @@ mean the same), `--dir <folder>` (or `/DIR=<folder>`) picks another folder,
 `--associate` turn the optional tasks on. `qbnex-setup --uninstall` (the copy
 in the install folder) removes everything it installed and leaves files you
 added (`--uninstall --yes` removes it without asking). `--version` and
-`--help` print the installer's version and switches. The installer and `qb`
-are not code-signed: Windows SmartScreen and macOS Gatekeeper may warn before
-the first run (macOS: `xattr -d com.apple.quarantine qbnex_<tag>_osx-setup`).
+`--help` print the installer's version and switches.
+
+On macOS and Linux a downloaded installer is not executable yet, so make it so first:
+
+```sh
+chmod +x qbnex_<tag>_osx-setup
+./qbnex_<tag>_osx-setup
+```
+
+The installer and `qb` are not code-signed. Windows SmartScreen may warn before the first
+run. macOS Gatekeeper blocks a file downloaded with a browser: it says that Apple could not
+verify that it is free of malware, and offers no button to open it. Check the file against
+`SHA256SUMS.txt` (below), then either
+
+- remove the mark of the download, `xattr -d com.apple.quarantine qbnex_<tag>_osx-setup`, or
+- try to open it once, then click "Open Anyway" in System Settings > Privacy & Security.
 
 Each release also has `SHA256SUMS.txt`; in the folder with the downloaded
 files, `sha256sum -c SHA256SUMS.txt --ignore-missing` checks them.
@@ -58,6 +71,14 @@ up each new release automatically. Remove it with `scoop uninstall qbnex`.
 
 ```sh
 brew install thirawat27/tap/qbnex
+```
+
+The full name tells Homebrew to trust this formula. If Homebrew (6 or newer) still refuses because the
+tap is not trusted, trust the formula and install again:
+
+```sh
+brew tap thirawat27/tap
+brew trust --formula thirawat27/tap/qbnex
 ```
 
 Homebrew installs the `osx` (Apple Silicon) or `lnx` (x86_64) release and puts `qb`, `qbnex`, `qbit`,
