@@ -240,7 +240,8 @@ Compiled, but different:
 - A program that uses no screen, window, mouse or key-state keyword (`SCREEN`,
   `LINE`, `LOCATE`, `_KEYHIT`, `_TITLE`, `_DEVICES`, ...) is built as a console
   program, as if it began with `$CONSOLE:ONLY`. Only what the program can reach
-  counts, not the procedures of a module or package that it never calls. With `$CONSOLE` a program has its
+  counts, not the procedures of a module or package that it never calls. A program
+  with a `SUB _GL` always gets a window. With `$CONSOLE` a program has its
   window and a console; on Windows a program with a window and no `$CONSOLE`
   opens no console window.
 - `STICK`, `STRIG` and the `_DEVICES` functions read game controllers in a fixed

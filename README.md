@@ -231,7 +231,7 @@ is a copy of that runner with its own QIR appended.
 - **Using a release:** nothing else. The release bundle and the installer contain the compiler and the prebuilt runner.
 - **Building from source:** the Rust toolchain (`cargo`, from https://rustup.rs). `rust-toolchain.toml` pins Rust 1.100.1.
 - **Windows:** Windows 10 or newer, 64-bit. Excluding the QBNex folder from antivirus scanning helps (every compiled program is a new executable).
-- **macOS:** CoreAudio and Cocoa come with macOS. Tested in CI (arm64) only.
+- **macOS:** CoreAudio and Cocoa come with macOS. Tested mostly in CI (arm64); 3.0.0 was also tried by hand on macOS 26 (Apple Silicon).
 - **Linux:** xkbcommon and X11 development packages and `pkg-config` to build, plus a system linker (the `gcc` package). Tested in CI only.
 
 Window, graphics, audio, fonts, images and compression are Rust crates of the runtime
@@ -1481,7 +1481,7 @@ marker and exits non-zero on failure):
 | `audio_smoke` | `_VOICE`, `_ADSR`, `_WAVE`, `SOUND`, `PLAY` |
 | `chain_smoke` | `CHAIN` with COMMON variables and arrays, also from a SUB |
 | `window_smoke` (`.sh` only) | A program in a real X11 window under Xvfb; skipped without `xvfb-run` or `xdotool` |
-| `pe_subsystem_smoke` (`.cmd` only) | Window programs become GUI executables, `$CONSOLE` programs stay console executables |
+| `pe_subsystem_smoke` (`.cmd` only) | Window programs (also with only a `SUB _GL`) become GUI executables; `$CONSOLE` programs and those that cannot reach a drawing statement are console executables |
 | `benchmark_smoke` | Compile times of small, medium and large programs (manual, not in CI) |
 
 Fixture programs live in `tests/fixtures/`. CI runs every smoke script except the benchmark.
