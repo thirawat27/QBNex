@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Native executables (preview) on macOS and Linux: the native kit holds the LLVM library that `rust-lld` loads. Linking failed outside of `cargo`, and the program was written with the runner instead.
 - The manual says how to allow the installer on macOS, that it needs `chmod +x`, and what to do when Homebrew does not trust the tap.
 
+### Security
+
+- Linux: `zbus` 6.9.0, where a message with an unknown header field no longer cuts a program off from D-Bus (RUSTSEC-2026-0724).
+
 ## [3.0.0] - 2026-12-26
 
 ### Added
