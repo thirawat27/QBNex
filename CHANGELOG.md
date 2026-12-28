@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `$IMPORT` of a module or package that can draw (`dataframe` has charts) no longer turns a console program into one with a window: only statements that the program can reach count, not those in procedures it never calls. `PRINT` went to a window and standard output stayed empty.
+- A program whose only drawing is `SUB _GL` gets a window. It was built as a console program, which never called `SUB _GL`.
 - macOS: `SUB _GL` shows the software screen behind its output, and `glBegin`, matrices and the rest of OpenGL 1 work. The context had the core profile, where only `glClear` and the like did anything.
 - macOS: `SUB _GL` runs without a visible window (`$SCREENHIDE`, `QBNEX_HEADLESS=1`).
 - Native executables (preview) on macOS and Linux: the native kit holds the LLVM library that `rust-lld` loads. Linking failed outside of `cargo`, and the program was written with the runner instead.
