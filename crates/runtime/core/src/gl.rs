@@ -9,36 +9,27 @@
 //!
 //! The context lives on the program thread. Without a window (`QBNEX_HEADLESS`)
 //! it is made on a hidden window that is never shown, so `SUB _GL` still runs
-//! and [`read_pixels`] can read what it drew.
+//! and [`read_pixels`] can read what it drew. On macOS every run draws like
+//! that, also one with a visible window, which is given the pixels (`gl/cgl.rs`).
 //!
-//! Pure Rust: glutin (WGL on Windows, EGL/GLX loaded at run time on Linux,
-//! CGL on macOS). No GL headers or native libraries at build time.
+//! Pure Rust: glutin (WGL on Windows, EGL/GLX loaded at run time on Linux) and
+//! CGL on macOS. No GL headers or native libraries at build time.
 
 use std::cell::RefCell;
 use std::ffi::{c_void, CString};
-use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
-use glutin::config::{ConfigTemplateBuilder, GlConfig};
-use glutin::context::{ContextAttributesBuilder, GlProfile, NotCurrentGlContext, PossiblyCurrentContext, PossiblyCurrentGlContext};
-use glutin::display::{Display, DisplayApiPreference, GlDisplay};
-use glutin::surface::{GlSurface, Surface, SurfaceAttributesBuilder, WindowSurface};
-use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-use winit::window::Window;
+#[cfg(target_os = "macos")]
+mod cgl;
+#[cfg(not(target_os = "macos"))]
+mod window;
+#[cfg(target_os = "macos")]
+use cgl::Context;
+#[cfg(not(target_os = "macos"))]
+pub use window::set_window;
+#[cfg(not(target_os = "macos"))]
+use window::Context;
 
-/// A window and its raw handles, taken on the window's own thread (winit
-/// refuses them elsewhere); the handles stay valid while `window` lives.
-#[derive(Clone)]
-struct Hidden {
-    window: Arc<Window>,
-    wh: RawWindowHandle,
-    dh: RawDisplayHandle,
-}
-// SAFETY: the raw handles are plain identifiers of a window kept alive by `window`.
-unsafe impl Send for Hidden {}
-
-static WINDOW: Mutex<Option<Hidden>> = Mutex::new(None);
 static PRESENTING: AtomicBool = AtomicBool::new(false);
 /// `_GLRENDER`: 1 = `_BEHIND` (default), 2 = `_ONTOP`, 3 = `_ONLY`
 static RENDER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
@@ -46,12 +37,6 @@ static RENDER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(
 /// `_GLRENDER _BEHIND|_ONTOP|_ONLY` (1, 2, 3): where the software screen goes.
 pub fn set_render(mode: i32) {
     RENDER.store(mode, Ordering::Relaxed);
-}
-
-/// The program window (set by the window layer, on its thread, when it is created).
-pub fn set_window(w: Arc<Window>) {
-    let (Ok(wh), Ok(dh)) = (w.window_handle().map(|h| h.as_raw()), w.display_handle().map(|h| h.as_raw())) else { return };
-    *WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(Hidden { window: w, wh, dh });
 }
 
 /// True once frames go to the window through OpenGL (the window layer then
@@ -132,14 +117,14 @@ struct Fbo {
 }
 
 impl Fbo {
-    fn new(display: &Display) -> Result<Fbo, String> {
+    fn new(ctx: &Context) -> Result<Fbo, String> {
         let mut f = Fbo {
-            gen_framebuffers: load(display, "glGenFramebuffers")?,
-            bind_framebuffer: load(display, "glBindFramebuffer")?,
-            gen_renderbuffers: load(display, "glGenRenderbuffers")?,
-            bind_renderbuffer: load(display, "glBindRenderbuffer")?,
-            renderbuffer_storage: load(display, "glRenderbufferStorage")?,
-            framebuffer_renderbuffer: load(display, "glFramebufferRenderbuffer")?,
+            gen_framebuffers: load(ctx, "glGenFramebuffers")?,
+            bind_framebuffer: load(ctx, "glBindFramebuffer")?,
+            gen_renderbuffers: load(ctx, "glGenRenderbuffers")?,
+            bind_renderbuffer: load(ctx, "glBindRenderbuffer")?,
+            renderbuffer_storage: load(ctx, "glRenderbufferStorage")?,
+            framebuffer_renderbuffer: load(ctx, "glFramebufferRenderbuffer")?,
             fb: 0,
             color: 0,
             depth: 0,
@@ -166,14 +151,9 @@ impl Fbo {
 }
 
 struct Gl {
-    display: Display,
-    surface: Surface<WindowSurface>,
-    context: PossiblyCurrentContext,
-    window: Arc<Window>,
-    /// the hidden window of a headless run (its event loop thread keeps it alive)
-    own: bool,
+    ctx: Context,
     fns: Fns,
-    /// drawing target of a hidden window (headless)
+    /// drawing target of a context without a visible window
     fbo: Option<Fbo>,
     size: (u32, u32),
 }
@@ -222,76 +202,9 @@ fn draw_soft(f: &Fns, px: &[u32], sw: usize, sh: usize, w: u32, h: u32, blend: b
     (f.pop_attrib)();
 }
 
-/// A hidden window for a run without a visible one: its own event loop on a
-/// thread of its own (winit allows that on Windows and X11/Wayland).
-fn hidden_window() -> Result<Hidden, String> {
-    use std::sync::mpsc;
-    use winit::application::ApplicationHandler;
-    use winit::event::WindowEvent;
-    use winit::event_loop::{ActiveEventLoop, EventLoop};
-    use winit::window::WindowId;
-
-    struct H(Option<mpsc::Sender<Result<Hidden, String>>>);
-    impl ApplicationHandler for H {
-        fn resumed(&mut self, el: &ActiveEventLoop) {
-            if let Some(tx) = self.0.take() {
-                let attrs = Window::default_attributes()
-                    .with_title("QBNex _GL")
-                    .with_inner_size(winit::dpi::PhysicalSize::new(640u32, 400u32))
-                    .with_visible(false);
-                let r = el.create_window(attrs).map_err(|e| e.to_string()).and_then(|w| {
-                    // winit hands out the raw handles only on the window's own thread
-                    let wh = w.window_handle().map_err(|e| e.to_string())?.as_raw();
-                    let dh = w.display_handle().map_err(|e| e.to_string())?.as_raw();
-                    Ok(Hidden { window: Arc::new(w), wh, dh })
-                });
-                let _ = tx.send(r);
-            }
-        }
-        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
-    }
-
-    // macOS allows an event loop only on the main thread, which the program owns
-    if cfg!(target_os = "macos") {
-        return Err("no hidden OpenGL window on macOS (its event loop must run on the main thread)".into());
-    }
-    if let Some(lib) = crate::window::missing_window_library() {
-        return Err(format!("{lib} is not installed"));
-    }
-    if let Some(e) = crate::window::no_event_loop() {
-        return Err(e.into());
-    }
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("qb-gl-window".into())
-        .spawn(move || {
-            let mut b = EventLoop::builder();
-            #[cfg(windows)]
-            {
-                use winit::platform::windows::EventLoopBuilderExtWindows;
-                b.with_any_thread(true);
-            }
-            #[cfg(all(unix, not(target_os = "macos")))]
-            {
-                use winit::platform::x11::EventLoopBuilderExtX11;
-                b.with_any_thread(true);
-            }
-            match b.build() {
-                Ok(el) => {
-                    let _ = el.run_app(&mut H(Some(tx)));
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(e.to_string()));
-                }
-            }
-        })
-        .map_err(|e| e.to_string())?;
-    rx.recv().map_err(|e| e.to_string())?
-}
-
-fn load<T: Copy>(display: &Display, name: &str) -> Result<T, String> {
+fn load<T: Copy>(ctx: &Context, name: &str) -> Result<T, String> {
     let c = CString::new(name).map_err(|e| e.to_string())?;
-    let p = display.get_proc_address(&c);
+    let p = ctx.proc_address(&c);
     if p.is_null() {
         return Err(format!("OpenGL function {name} not found"));
     }
@@ -304,71 +217,29 @@ fn create() -> Result<Gl, String> {
     if std::env::var("QB_GL").is_ok_and(|v| v == "off") {
         return Err("disabled by QB_GL=off".into());
     }
-    let shared = WINDOW.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let (hw, own) = match shared {
-        Some(w) => (w, false),
-        None => (hidden_window()?, true),
-    };
-    let (window, rwh, rdh) = (hw.window, hw.wh, hw.dh);
-    #[cfg(windows)]
-    let pref = DisplayApiPreference::Wgl(Some(rwh));
-    #[cfg(target_os = "macos")]
-    let pref = DisplayApiPreference::Cgl;
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let pref = DisplayApiPreference::EglThenGlx(Box::new(winit::platform::x11::register_xlib_error_hook));
-    // what glutin and the drivers load by name (the second line: AMD's)
-    #[cfg(windows)]
-    qb_ffi::keep_system_libraries(&[
-        "opengl32.dll", "glu32.dll", "bcrypt.dll", "cryptsp.dll", "version.dll", "winmm.dll",
-        "d3d11.dll", "devobj.dll", "dxgi.dll", "profapi.dll", "umpdc.dll",
-    ]);
-    // SAFETY: the handles belong to a live window (kept alive in `Gl`).
-    let display = unsafe { Display::new(rdh, pref) }.map_err(|e| e.to_string())?;
-    let template = ConfigTemplateBuilder::new().compatible_with_native_window(rwh).with_depth_size(24).with_stencil_size(8).build();
-    // SAFETY: as above.
-    let config = unsafe { display.find_configs(template) }
-        .map_err(|e| e.to_string())?
-        // a driver's config before the generic (GL 1.1 software) one, then the deepest depth buffer
-        .max_by_key(|c| (c.hardware_accelerated(), c.depth_size()))
-        .ok_or("no OpenGL configuration")?;
-    let attrs = ContextAttributesBuilder::new().with_profile(GlProfile::Compatibility).build(Some(rwh));
-    // SAFETY: as above.
-    let ctx = unsafe { display.create_context(&config, &attrs) }.map_err(|e| e.to_string())?;
-    let size = window.inner_size();
-    let (w, h) = (non_zero(size.width), non_zero(size.height));
-    let sattrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(rwh, w, h);
-    // SAFETY: as above.
-    let surface = unsafe { display.create_window_surface(&config, &sattrs) }.map_err(|e| e.to_string())?;
-    let context = ctx.make_current(&surface).map_err(|e| e.to_string())?;
+    let ctx = Context::new()?;
     let fns = Fns {
-        viewport: load(&display, "glViewport")?,
-        clear_color: load(&display, "glClearColor")?,
-        clear: load(&display, "glClear")?,
-        matrix_mode: load(&display, "glMatrixMode")?,
-        load_identity: load(&display, "glLoadIdentity")?,
-        raster_pos2f: load(&display, "glRasterPos2f")?,
-        pixel_zoom: load(&display, "glPixelZoom")?,
-        pixel_storei: load(&display, "glPixelStorei")?,
-        draw_pixels: load(&display, "glDrawPixels")?,
-        read_pixels: load(&display, "glReadPixels")?,
-        finish: load(&display, "glFinish")?,
-        frustum: load(&display, "glFrustum")?,
-        enable: load(&display, "glEnable")?,
-        disable: load(&display, "glDisable")?,
-        blend_func: load(&display, "glBlendFunc")?,
-        push_attrib: load(&display, "glPushAttrib")?,
-        pop_attrib: load(&display, "glPopAttrib")?,
+        viewport: load(&ctx, "glViewport")?,
+        clear_color: load(&ctx, "glClearColor")?,
+        clear: load(&ctx, "glClear")?,
+        matrix_mode: load(&ctx, "glMatrixMode")?,
+        load_identity: load(&ctx, "glLoadIdentity")?,
+        raster_pos2f: load(&ctx, "glRasterPos2f")?,
+        pixel_zoom: load(&ctx, "glPixelZoom")?,
+        pixel_storei: load(&ctx, "glPixelStorei")?,
+        draw_pixels: load(&ctx, "glDrawPixels")?,
+        read_pixels: load(&ctx, "glReadPixels")?,
+        finish: load(&ctx, "glFinish")?,
+        frustum: load(&ctx, "glFrustum")?,
+        enable: load(&ctx, "glEnable")?,
+        disable: load(&ctx, "glDisable")?,
+        blend_func: load(&ctx, "glBlendFunc")?,
+        push_attrib: load(&ctx, "glPushAttrib")?,
+        pop_attrib: load(&ctx, "glPopAttrib")?,
     };
-    let fbo = if own { Some(Fbo::new(&display)?) } else { None };
     // (0, 0): the framebuffer gets its storage at the first frame
-    let size = if own { (0, 0) } else { (size.width.max(1), size.height.max(1)) };
-    Ok(Gl { display, surface, context, window, own, fns, fbo, size })
-}
-
-/// A window dimension as the non-zero size GL surfaces need (a minimised window
-/// reports 0).
-fn non_zero(v: u32) -> NonZeroU32 {
-    NonZeroU32::new(v).unwrap_or(NonZeroU32::MIN)
+    let (fbo, size) = if ctx.offscreen() { (Some(Fbo::new(&ctx)?), (0, 0)) } else { (None, ctx.window_size()) };
+    Ok(Gl { ctx, fns, fbo, size })
 }
 
 /// Starts a display frame for `SUB _GL`: makes the context current (creating
@@ -382,17 +253,16 @@ pub fn begin_frame(soft: Option<(&[u32], usize, usize)>) -> Result<(u32, u32), S
         }
         let gl = g.as_mut().expect("created above");
         let (w, h) = if let Some(fbo) = &gl.fbo {
-            // a headless run: an offscreen framebuffer of the screen's size
+            // no visible window: an offscreen framebuffer of the screen's size
             let (w, h) = soft.map_or((640, 400), |(_, w, h)| (w.max(1) as u32, h.max(1) as u32));
             fbo.bind(w, h, (w, h) != gl.size);
             gl.size = (w, h);
             (w, h)
         } else {
             PRESENTING.store(true, Ordering::Relaxed);
-            let size = gl.window.inner_size();
-            let (w, h) = (size.width.max(1), size.height.max(1));
+            let (w, h) = gl.ctx.window_size();
             if (w, h) != gl.size {
-                gl.surface.resize(&gl.context, non_zero(w), non_zero(h));
+                gl.ctx.resize(w, h);
                 gl.size = (w, h);
             }
             (w, h)
@@ -425,8 +295,8 @@ pub fn end_frame() {
             if let Some((px, sw, sh)) = ONTOP.with(|o| o.borrow_mut().take()) {
                 draw_soft(&gl.fns, &px, sw, sh, gl.size.0, gl.size.1, true);
             }
-            if !gl.own {
-                let _ = gl.surface.swap_buffers(&gl.context);
+            if gl.fbo.is_none() {
+                gl.ctx.swap_buffers();
             }
         }
     });
@@ -437,15 +307,15 @@ pub fn end_frame() {
 /// waited for them for good: the program stayed, with a processor core at work.
 pub fn close() {
     if let Some(gl) = GL.take() {
-        let _ = gl.context.make_not_current();
+        gl.ctx.close();
     }
 }
 
 /// True when this thread's context draws into an offscreen framebuffer (a
-/// hidden window: headless, or no program window); its frames are not shown
+/// hidden window: headless, or no program window; always on macOS); its frames are not shown
 /// by OpenGL, so the window layer gets them through [`read_pixels`].
 pub fn offscreen() -> bool {
-    GL.with(|g| g.borrow().as_ref().is_some_and(|gl| gl.own))
+    GL.with(|g| g.borrow().as_ref().is_some_and(|gl| gl.fbo.is_some()))
 }
 
 /// True between [`begin_frame`] and [`end_frame`] on this thread: `_gl*`
@@ -464,7 +334,7 @@ pub fn proc_address(name: &str) -> *const c_void {
         let g = g.borrow();
         let Some(gl) = g.as_ref() else { return std::ptr::null() };
         match CString::new(name) {
-            Ok(c) => gl.display.get_proc_address(&c),
+            Ok(c) => gl.ctx.proc_address(&c),
             Err(_) => std::ptr::null(),
         }
     })

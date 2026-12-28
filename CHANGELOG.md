@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- macOS: `SUB _GL` draws at the size of the screen page instead of the window's, and a larger window shows the picture scaled.
+
+### Fixed
+
+- `$IMPORT` of a module or package that can draw (`dataframe` has charts) no longer turns a console program into one with a window: only statements that the program can reach count, not those in procedures it never calls. `PRINT` went to a window and standard output stayed empty.
+- macOS: `SUB _GL` shows the software screen behind its output, and `glBegin`, matrices and the rest of OpenGL 1 work. The context had the core profile, where only `glClear` and the like did anything.
+- macOS: `SUB _GL` runs without a visible window (`$SCREENHIDE`, `QBNEX_HEADLESS=1`).
+- Native executables (preview) on macOS and Linux: the native kit holds the LLVM library that `rust-lld` loads. Linking failed outside of `cargo`, and the program was written with the runner instead.
+- The manual says how to allow the installer on macOS, that it needs `chmod +x`, and what to do when Homebrew does not trust the tap.
+
+### Security
+
+- Linux: `zbus` 6.9.0, where a message with an unknown header field no longer cuts a program off from D-Bus (RUSTSEC-2026-0724).
+
 ## [3.0.0] - 2026-12-26
 
 ### Added

@@ -12,7 +12,8 @@
 //!   system DLLs (no SDK files)
 //!
 //! On Linux and macOS ([`make_kit_unix`]) the kit holds `libqb_native.a`,
-//! `rust-lld` (run as `ld.lld` / `ld64.lld`) and `kit.txt`; the system library
+//! `rust-lld` (run as `ld.lld` / `ld64.lld`) with the `libLLVM` it loads, and
+//! `kit.txt`; the system library
 //! (glibc start files and shared libraries) or the macOS SDK are referenced
 //! where the system has them, not copied.
 //!
@@ -68,6 +69,18 @@ fn lld_in(dir: &Path) -> PathBuf {
     dir.join(if cfg!(windows) { "rust-lld.exe" } else { "rust-lld" })
 }
 
+/// The variable that names more folders for the shared libraries of a program.
+const LIBRARY_PATH: &str = if cfg!(target_os = "macos") { "DYLD_FALLBACK_LIBRARY_PATH" } else { "LD_LIBRARY_PATH" };
+
+/// The LLVM library `rust-lld` of a Linux or macOS toolchain loads. It looks for it from its
+/// own place (`lib/rustlib/<host>/bin`) in the toolchain's `lib`, so a copy elsewhere needs
+/// the library too. Empty for a linker that is not in a toolchain.
+fn llvm_libraries(lld: &Path) -> Vec<PathBuf> {
+    let Some(lib) = lld.ancestors().nth(4) else { return vec![] };
+    let Ok(files) = std::fs::read_dir(lib) else { return vec![] };
+    files.flatten().filter(|f| f.file_name().to_string_lossy().starts_with("libLLVM")).map(|f| f.path()).collect()
+}
+
 /// Links the object file `obj` with the kit into the executable `out`.
 pub fn link_native(kit: &Path, obj: &[u8], out: &Path) -> Result<(), LinkError> {
     let k = read_kit(kit)?;
@@ -79,6 +92,14 @@ pub fn link_native(kit: &Path, obj: &[u8], out: &Path) -> Result<(), LinkError> 
         cmd.arg(format!("/out:{}", out.display()));
     } else {
         cmd.arg("-o").arg(out);
+    }
+    if !cfg!(windows) {
+        // the kit's libLLVM (make_kit_unix), then what the caller has
+        let old = std::env::var_os(LIBRARY_PATH).unwrap_or_default();
+        let dirs = std::iter::once(kit.to_path_buf()).chain(std::env::split_paths(&old).filter(|d| !d.as_os_str().is_empty()));
+        if let Ok(path) = std::env::join_paths(dirs) {
+            cmd.env(LIBRARY_PATH, path);
+        }
     }
     let r = cmd.output();
     let _ = std::fs::remove_file(&obj_path);
@@ -322,6 +343,9 @@ pub fn make_kit_unix(staticlib: &Path, lld: &Path, native_libs: &str, sdk: Optio
     }
     std::fs::copy(staticlib, out.join("libqb_native.a")).map_err(|e| io("copy runtime library", e))?;
     std::fs::copy(lld, lld_in(out)).map_err(|e| io("copy rust-lld", e))?;
+    for l in llvm_libraries(lld) {
+        std::fs::copy(&l, out.join(l.file_name().unwrap_or_default())).map_err(|e| io("copy libLLVM", e))?;
+    }
     std::fs::write(out.join("kit.txt"), kit).map_err(|e| io("write kit.txt", e))?;
     std::fs::write(out.join("LICENSES.txt"), LICENSES_UNIX).map_err(|e| io("write LICENSES.txt", e))?;
     Ok(format!("native kit: {triple}, lld flavor {flavor}, libraries: {}", after.join(" ")))
@@ -330,7 +354,7 @@ pub fn make_kit_unix(staticlib: &Path, lld: &Path, native_libs: &str, sdk: Optio
 const LICENSES_UNIX: &str = "\
 QBNex native kit
 ================
-rust-lld: LLVM lld as shipped with the Rust toolchain.
+rust-lld, libLLVM*: LLVM lld and the LLVM library as shipped with the Rust toolchain.
   License: Apache-2.0 WITH LLVM-exception (https://llvm.org/LICENSE.txt).
 libqb_native.a: QBNex runtime (GPL-3.0-or-later with the QBNex Compiled Program
   Exception: programs linked with it may use any license) with the Rust standard library
@@ -406,6 +430,23 @@ mod tests {
         assert!(e.0.contains("cannot run the linker"), "{e}");
         let left: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["kit.txt"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `rust-lld` was copied without the library it loads, and only ran where cargo had
+    /// named the toolchain's `lib` folder in the environment.
+    #[test]
+    fn the_linker_comes_with_its_llvm_library() {
+        let d = folder("llvm");
+        let bin = d.join("lib/rustlib/any-host/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for f in ["libLLVM.dylib", "libLLVM.so.23.1-rust", "libstd-1.so"] {
+            std::fs::write(d.join("lib").join(f), "").unwrap();
+        }
+        let mut got = llvm_libraries(&bin.join("rust-lld"));
+        got.sort();
+        assert_eq!(got, [d.join("lib/libLLVM.dylib"), d.join("lib/libLLVM.so.23.1-rust")]);
+        assert!(llvm_libraries(Path::new("rust-lld")).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

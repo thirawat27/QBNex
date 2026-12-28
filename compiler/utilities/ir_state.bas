@@ -11,6 +11,7 @@ REDIM SHARED IrFnRegs(1 TO 16) AS LONG
 'per function: code run when it starts (DIM of its static arrays, hoisted)
 REDIM SHARED IrFnPro(1 TO 16) AS STRING
 REDIM SHARED IrFnUsed(1 TO 16) AS LONG 'the program can reach the function (IrMarkUsed)
+REDIM SHARED IrFnGui(1 TO 16) AS LONG 'the function uses a statement that needs a window (IrNeedsWindow)
 'lines IrE has not yet appended to IrFnBody(IrPendFn): appending every line to
 'the whole body copied it each time (quadratic for long functions); IrFlush
 DIM SHARED IrPendBody AS STRING, IrPendFn AS LONG

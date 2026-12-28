@@ -82,7 +82,7 @@ id2 = id
 targetid = currentid
 
 IF AutoConsoleOnlyEligible THEN
-    IF RequiresGuiCore%(commandname$(id2)) THEN AutoConsoleOnlyEligible = 0
+    IF RequiresGuiCore%(commandname$(id2)) THEN IrNeedsWindow
 END IF
 
 IF RTRIM$(id2.callname) = "sub_stub" THEN a$ = "Command not implemented": GOTO errmes

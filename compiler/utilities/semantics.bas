@@ -1017,7 +1017,7 @@ FUNCTION evaluatefunc$ (a2$, args AS LONG, typ AS LONG)
     n$ = commandname$(id2)
 
     IF AutoConsoleOnlyEligible THEN
-        IF RequiresGuiCore%(n$) THEN AutoConsoleOnlyEligible = 0
+        IF RequiresGuiCore%(n$) THEN IrNeedsWindow
     END IF
 
     IF RTRIM$(id2.callname) = "func_stub" THEN Give_Error "Command not implemented": EXIT FUNCTION

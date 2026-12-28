@@ -174,14 +174,6 @@ IF recompile THEN
     IF labelValidationResult = 1 THEN GOTO do_recompile
     IF labelValidationResult = 2 THEN a$ = ModuleError$: GOTO errmes
 
-    IF AutoConsoleOnlyEligible THEN
-        IF ConsoleOnly = 0 THEN
-            ConsoleOnly = 1
-            AutoConsoleOnlyActive = -1
-            Console = 1
-        END IF
-    END IF
-
 
 
 

@@ -28,6 +28,14 @@ fn fixture(p: &str) -> String {
     format!("{head}\nmeta console only\n{rest}")
 }
 
+/// `qb-exec` as a terminal starts it: cargo names the toolchain's libraries in these
+/// variables, which hid that the kit's linker could not find its own.
+fn qb_exec_command() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_qb-exec"));
+    c.env_remove("LD_LIBRARY_PATH").env_remove("DYLD_FALLBACK_LIBRARY_PATH");
+    c
+}
+
 fn run(exe: &Path, dir: &Path) -> (String, Option<i32>) {
     run_with(exe, dir, &[])
 }
@@ -60,7 +68,7 @@ fn window_program_builds_the_runner_payload() {
     std::fs::write(&qir, &src).unwrap();
     for mode in [None, Some("--native-link")] {
         let exe = dir.join("gui.exe");
-        let mut c = Command::new(env!("CARGO_BIN_EXE_qb-exec"));
+        let mut c = qb_exec_command();
         c.arg("build").arg(&qir).arg("-o").arg(&exe);
         if let Some(m) = mode {
             c.arg(m);
@@ -88,7 +96,7 @@ fn an_archive_left_open_is_complete() {
     std::fs::write(&qir, fixture("native/open_zip.qir")).unwrap();
     for mode in ["--payload", "--native-link"] {
         let exe = dir.join(format!("open_zip{mode}.exe"));
-        let o = Command::new(env!("CARGO_BIN_EXE_qb-exec")).arg("build").arg(&qir).arg("-o").arg(&exe).arg(mode).output().unwrap();
+        let o = qb_exec_command().arg("build").arg(&qir).arg("-o").arg(&exe).arg(mode).output().unwrap();
         assert!(o.status.success(), "{mode}: {}", String::from_utf8_lossy(&o.stderr));
         assert_eq!(qb_payload::program(&std::fs::read(&exe).unwrap()).is_none(), mode == "--native-link", "{mode}");
         for (args, code) in [(&[][..], 0), (&["error"][..], 1)] {
@@ -117,7 +125,7 @@ fn linked_executables_match_the_vm() {
         let exe = dir.join(format!("{name}.exe"));
         let pay = dir.join(format!("{name}_payload.exe"));
         let b = |out: &Path, mode: &str| {
-            let o = Command::new(env!("CARGO_BIN_EXE_qb-exec")).arg("build").arg(&qir).arg("-o").arg(out).arg(mode).output().unwrap();
+            let o = qb_exec_command().arg("build").arg(&qir).arg("-o").arg(out).arg(mode).output().unwrap();
             assert!(o.status.success(), "{name} {mode}: {}", String::from_utf8_lossy(&o.stderr));
         };
         b(&exe, "--native-link");

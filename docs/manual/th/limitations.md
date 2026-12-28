@@ -22,9 +22,9 @@ QBNex คอมไพล์ BASIC เป็น QIR แล้วรันด้�
   `qb-dap` เมื่อ release นั้น build พร้อมใบรับรองสำหรับลงลายเซ็น ส่วน `qb`
   ตัวติดตั้ง และโปรแกรมที่คอมไพล์แล้วมีข้อมูลต่อท้ายไฟล์ปฏิบัติการ ซึ่งลายเซ็นจะทำให้เสีย
   จึงอาจถูก SmartScreen และ Gatekeeper เตือนตอนเปิดครั้งแรก
-- **macOS ทดสอบใน CI เท่านั้น** (arm64 บน runner `macos-latest`: build, tests,
-  smoke tests, conformance และ self-host fixpoint) ยังไม่เคยรัน QBNex บนเครื่อง
-  macOS จริงด้วยมือ และยังไม่ได้ทดสอบบน Mac รุ่น Intel
+- **macOS ทดสอบใน CI เป็นหลัก** (arm64 บน runner `macos-latest`: build, tests,
+  smoke tests, conformance และ self-host fixpoint) QBNex 3.0.0 เคยลองด้วยมือบน
+  macOS 26 (Apple Silicon) แล้ว แต่ยังไม่ได้ลองด้วยมือบน Mac รุ่น Intel
 
 ## ไฟล์ปฏิบัติการสองแบบ
 
@@ -207,7 +207,8 @@ JIT คอมไพล์โค้ดที่ใช้ `_FLOAT` ได้ แ�
 
 - โปรแกรมที่ไม่ใช้ keyword ของจอ หน้าต่าง เมาส์ หรือสถานะปุ่ม (`SCREEN`, `LINE`, `LOCATE`,
   `_KEYHIT`, `_TITLE`, `_DEVICES`, ...) จะถูก build เป็นโปรแกรม console เหมือนขึ้นต้นด้วย
-  `$CONSOLE:ONLY` ถ้าใส่ `$CONSOLE` โปรแกรมจะมีทั้งหน้าต่างและ console ส่วนบน Windows
+  `$CONSOLE:ONLY` โดยนับเฉพาะส่วนที่โปรแกรมเรียกถึงได้ ไม่นับ procedure ของ module
+  หรือแพ็กเกจที่โปรแกรมไม่ได้เรียก ถ้าใส่ `$CONSOLE` โปรแกรมจะมีทั้งหน้าต่างและ console ส่วนบน Windows
   โปรแกรมที่มีหน้าต่างและไม่มี `$CONSOLE` จะไม่เปิดหน้าต่าง console
 - `STICK`, `STRIG` และฟังก์ชันกลุ่ม `_DEVICES` อ่านจอยเกมด้วยผังคงที่ (19 ปุ่ม 8 แกน)
   ไม่ขึ้นกับลำดับที่ไดรเวอร์รายงาน อุปกรณ์ที่ 1 คือคีย์บอร์ด มีปุ่มละหนึ่ง scan code
@@ -259,7 +260,8 @@ JIT คอมไพล์โค้ดที่ใช้ `_FLOAT` ได้ แ�
   (เลขคณิตจำนวนเต็มอย่าง `x% * 2` เป็น `_INTEGER64`)
 - `SUB _GL` ต้องมี OpenGL context (WGL, EGL/GLX หรือ CGL ถ้ารันแบบ headless จะใช้ context แบบ offscreen)
   ถ้าไม่มี (ไม่มีไดรเวอร์ หรือตั้ง `QB_GL=off`) จะไม่ถูกเรียก และ runner
-  แจ้งทาง stderr ส่วน `_glGetString` คืนค่าเป็น `_OFFSET` (QB64 คืน STRING)
+  แจ้งทาง stderr บน macOS จะวาดแบบ offscreen เสมอ (OpenGL 2.1) ด้วยขนาดของหน้าจอโปรแกรม
+  ไม่ใช่ขนาดหน้าต่าง หน้าต่างที่ใหญ่กว่าจะแสดงภาพแบบขยาย ส่วน `_glGetString` คืนค่าเป็น `_OFFSET` (QB64 คืน STRING)
 - `LPRINT` พิมพ์เป็นหน้า หน้าละ 60 บรรทัด บน Windows ส่งเป็นภาพตัวอักษร 8x16 ไปที่เครื่องพิมพ์
   หลัก บน Linux และ macOS ส่งผ่าน `lp` ถ้าตั้ง `QBNEX_LPRINT=<file>` จะต่อข้อความลงไฟล์นั้นแทน
   ถ้าไม่มีเครื่องพิมพ์ หน้านั้นจะถูกทิ้ง

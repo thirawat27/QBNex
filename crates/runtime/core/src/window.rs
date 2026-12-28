@@ -412,6 +412,8 @@ impl App {
             POS_Y.store(p.y, Ordering::SeqCst);
         }
         let handle = native_handle(&window);
+        // (macOS: the context of SUB _GL has no window, see gl/cgl.rs)
+        #[cfg(not(target_os = "macos"))]
         crate::gl::set_window(window.clone());
         self.win = Some(Win {
             window,
@@ -1050,6 +1052,7 @@ pub fn missing_window_library() -> Option<&'static str> {
 }
 
 /// Why no window can be made in this process, once that is known.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn no_event_loop() -> Option<&'static str> {
     NO_EVENT_LOOP.get().map(String::as_str)
 }
