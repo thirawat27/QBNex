@@ -222771,9 +222771,9 @@ local $~T9529 i64
 local $~T9530 i64
 local $~T9531 i64
 line 1455
-incline 2947 70
-line 1455
 incline 2948 70
+line 1455
+incline 2949 70
 load.i8 %0 $__BYTE_AUTOCONSOLEONLYELIGIBLE
 const.i32 %1 0
 cvt.i32.i8 %2 %0
@@ -222784,14 +222784,14 @@ ne.i32 %6 %4 %5
 or.i32 %7 %3 %6
 jz %7 ~I9528.1
 line 1455
-incline 2948 70
+incline 2949 70
 jmp ~EXIT
 line 1455
-incline 2948 70
+incline 2949 70
 label ~I9528.1
 label ~I9528.E
 line 1455
-incline 2949 70
+incline 2950 70
 const.i32 %8 1
 cvt.i64.i32 %9 %8
 store.i64 $~T9529 %9
@@ -222826,7 +222826,7 @@ gt.i64 %26 %18 %25
 jnz %26 ~F1117.X
 label ~F1117.B
 line 1455
-incline 2950 70
+incline 2951 70
 load.i32 %27 $_SUB_IRAUTOCONSOLE_LONG_I
 aaddr %28 $__ARRAY_LONG_IRFNUSED %27
 ld.i32 %29 %28 0
@@ -222837,33 +222837,39 @@ aaddr %33 $__ARRAY_LONG_IRFNGUI %32
 ld.i32 %34 %33 0
 const.i32 %35 0
 ne.i32 %36 %34 %35
-and.i32 %37 %31 %36
-jz %37 ~I9532.1
+load.i32 %37 $_SUB_IRAUTOCONSOLE_LONG_I
+aaddr %38 $__ARRAY_STRING_IRFNNAME %37
+ld.str %39 %38 0
+const.str %40 x5355425F5F474C
+eq.str %41 %39 %40
+or.i32 %42 %36 %41
+and.i32 %43 %31 %42
+jz %43 ~I9532.1
 line 1455
-incline 2950 70
+incline 2951 70
 jmp ~EXIT
 line 1455
-incline 2950 70
+incline 2951 70
 label ~I9532.1
 label ~I9532.E
 line 1455
-incline 2951 70
+incline 2952 70
 label ~F1117.C
 jmp ~F1117.T
 label ~F1117.X
 line 1455
-incline 2952 70
-const.i32 %38 1
-store.i32 $__LONG_CONSOLEONLY %38
+incline 2953 70
+const.i32 %44 1
+store.i32 $__LONG_CONSOLEONLY %44
 line 1455
-incline 2952 70
-const.i32 %39 1
-store.i32 $__LONG_CONSOLE %39
+incline 2953 70
+const.i32 %45 1
+store.i32 $__LONG_CONSOLE %45
 line 1455
-incline 2952 70
-const.i32 %40 -1
-cvt.i8.i32 %41 %40
-store.i8 $__BYTE_AUTOCONSOLEONLYACTIVE %41
+incline 2953 70
+const.i32 %46 -1
+cvt.i8.i32 %47 %46
+store.i8 $__BYTE_AUTOCONSOLEONLYACTIVE %47
 label ~EXIT
 ret
 endfunc
@@ -222877,9 +222883,9 @@ local $~T9533 i64
 local $~T9534 i64
 local $~T9535 i64
 line 1455
-incline 2956 70
-line 1455
 incline 2957 70
+line 1455
+incline 2958 70
 const.i32 %0 1
 cvt.i64.i32 %1 %0
 store.i64 $~T9533 %1
@@ -222915,7 +222921,7 @@ gt.i64 %19 %11 %18
 jnz %19 ~F1119.X
 label ~F1119.B
 line 1455
-incline 2957 70
+incline 2958 70
 load.i32 %20 $_FUNC_IRNAMEHASH_LONG_H
 const.i32 %21 31
 mul.i32 %22 %20 %21
@@ -222927,12 +222933,12 @@ const.i32 %27 16777215
 and.i32 %28 %26 %27
 store.i32 $_FUNC_IRNAMEHASH_LONG_H %28
 line 1455
-incline 2957 70
+incline 2958 70
 label ~F1119.C
 jmp ~F1119.T
 label ~F1119.X
 line 1455
-incline 2958 70
+incline 2959 70
 load.i32 %29 $_FUNC_IRNAMEHASH_LONG_H
 load.i32 %30 $_FUNC_IRNAMEHASH_LONG_SIZE
 mod.i32 %31 %29 %30
@@ -222965,18 +222971,18 @@ local $_SUB_IRFINISH_STRING_KIT str
 local $_SUB_IRFINISH_STRING_C str
 local $_SUB_IRFINISH_LONG_RC i32
 line 1455
-incline 2964 70
-line 1455
 incline 2965 70
-call SUB_IRFLUSH
 line 1455
 incline 2966 70
+call SUB_IRFLUSH
+line 1455
+incline 2967 70
 load.str %0 $__STRING_IRFAILMSG
 const.str %1 x
 ne.str %2 %0 %1
 jz %2 ~I9536.1
 line 1455
-incline 2967 70
+incline 2968 70
 const.str %3 x5149523A20756E737570706F727465643A20
 load.str %4 $__STRING_IRFAILMSG
 concat %5 %3 %4
@@ -222985,14 +222991,14 @@ rt PRINTS %6 %5
 const.i32 %7 0
 rt PRINTNL %7
 line 1455
-incline 2968 70
+incline 2969 70
 const.str %8 x51424E45585F49525F4445425547
 rt %9 ENVIRON$ %8
 const.str %10 x31
 eq.str %11 %9 %10
 jz %11 ~I9537.1
 line 1455
-incline 2968 70
+incline 2969 70
 load.i32 %12 $__LONG_IRFNCUR
 aaddr %13 $__ARRAY_STRING_IRFNBODY %12
 ld.str %14 %13 0
@@ -223003,37 +223009,37 @@ rt PRINTS %17 %16
 const.i32 %18 0
 rt PRINTNL %18
 line 1455
-incline 2968 70
+incline 2969 70
 label ~I9537.1
 label ~I9537.E
 line 1455
-incline 2969 70
+incline 2970 70
 const.i32 %19 1
 cvt.i64.i32 %20 %19
 system %20
 line 1455
-incline 2970 70
+incline 2971 70
 label ~I9536.1
 label ~I9536.E
 line 1455
-incline 2971 70
+incline 2972 70
 call SUB_IRMARKUSED
 line 1455
-incline 2972 70
+incline 2973 70
 call SUB_IRAUTOCONSOLE
 line 1455
-incline 2973 70
+incline 2974 70
 load.str %21 $__STRING_TMPDIR
 const.str %22 x70726F6772616D2E716972
 concat %23 %21 %22
 store.str $_SUB_IRFINISH_STRING_IR %23
 line 1455
-incline 2974 70
+incline 2975 70
 rt %24 FREEFILE
 cvt.i16.i32 %25 %24
 store.i16 $_SUB_IRFINISH_INTEGER_FH %25
 line 1455
-incline 2975 70
+incline 2976 70
 load.str %26 $_SUB_IRFINISH_STRING_IR
 load.i16 %27 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %28 %27
@@ -223041,14 +223047,14 @@ const.i32 %29 0
 const.i32 %30 2
 rt OPEN %26 %30 %28 %29
 line 1455
-incline 2976 70
+incline 2977 70
 load.i16 %31 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %32 %31
 const.str %33 x5149522031
 rt PRINTS %32 %33
 rt PRINTNL %32
 line 1455
-incline 2977 70
+incline 2978 70
 load.str %34 $_SUB_IRFINISH_STRING_OUTEXE
 const.i32 %35 4
 rt %36 RIGHT$ %34 %35
@@ -223057,16 +223063,16 @@ const.str %38 x2E716972
 eq.str %39 %37 %38
 jz %39 ~I9538.1
 line 1455
-incline 2977 70
+incline 2978 70
 const.i32 %40 -1
 cvt.i8.i32 %41 %40
 store.i8 $__BYTE_IREMITTEXT %41
 line 1455
-incline 2977 70
+incline 2978 70
 label ~I9538.1
 label ~I9538.E
 line 1455
-incline 2978 70
+incline 2979 70
 load.i8 %42 $__BYTE_IREMITTEXT
 load.i8 %43 $__BYTE_AUTOCONSOLEONLYACTIVE
 cvt.i32.i8 %44 %42
@@ -223074,102 +223080,102 @@ cvt.i32.i8 %45 %43
 and.i32 %46 %44 %45
 jz %46 ~I9539.1
 line 1455
-incline 2981 70
+incline 2982 70
 jmp ~I9539.E
 label ~I9539.1
 load.i32 %47 $__LONG_CONSOLEONLY
 jz %47 ~I9539.2
 line 1455
-incline 2982 70
+incline 2983 70
 load.i16 %48 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %49 %48
 const.str %50 x6D65746120636F6E736F6C65206F6E6C79
 rt PRINTS %49 %50
 rt PRINTNL %49
 line 1455
-incline 2983 70
+incline 2984 70
 jmp ~I9539.E
 label ~I9539.2
 load.i32 %51 $__LONG_CONSOLE
 jz %51 ~I9539.3
 line 1455
-incline 2984 70
+incline 2985 70
 load.i16 %52 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %53 %52
 const.str %54 x6D65746120636F6E736F6C65
 rt PRINTS %53 %54
 rt PRINTNL %53
 line 1455
-incline 2985 70
+incline 2986 70
 label ~I9539.3
 label ~I9539.E
 line 1455
-incline 2986 70
+incline 2987 70
 load.i32 %55 $__LONG_SCREENHIDE
 jz %55 ~I9540.1
 line 1455
-incline 2986 70
+incline 2987 70
 load.i16 %56 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %57 %56
 const.str %58 x6D6574612073637265656E68696465
 rt PRINTS %57 %58
 rt PRINTNL %57
 line 1455
-incline 2986 70
+incline 2987 70
 label ~I9540.1
 label ~I9540.E
 line 1455
-incline 2987 70
+incline 2988 70
 load.i32 %59 $__LONG_JITOFF
 jz %59 ~I9541.1
 line 1455
-incline 2987 70
+incline 2988 70
 load.i16 %60 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %61 %60
 const.str %62 x6D657461206A6974206F6666
 rt PRINTS %61 %62
 rt PRINTNL %61
 line 1455
-incline 2987 70
+incline 2988 70
 label ~I9541.1
 label ~I9541.E
 line 1455
-incline 2989 70
+incline 2990 70
 load.i16 %63 $__INTEGER_OPTIONBASE
 const.i32 %64 1
 cvt.i32.i16 %65 %63
 eq.i32 %66 %65 %64
 jz %66 ~I9542.1
 line 1455
-incline 2989 70
+incline 2990 70
 load.i16 %67 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %68 %67
 const.str %69 x6D657461206F7074696F6E626173652031
 rt PRINTS %68 %69
 rt PRINTNL %68
 line 1455
-incline 2989 70
+incline 2990 70
 label ~I9542.1
 label ~I9542.E
 line 1455
-incline 2990 70
+incline 2991 70
 load.i32 %70 $__LONG_RESIZE
 jz %70 ~I9543.1
 line 1455
-incline 2992 70
+incline 2993 70
 load.i32 %71 $__LONG_RESIZE_SCALE
 const.i32 %72 1
 eq.i32 %73 %71 %72
 jz %73 ~I9544.1
 line 1455
-incline 2993 70
+incline 2994 70
 load.i16 %74 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %75 %74
 const.str %76 x6D65746120726573697A652073747265746368
 rt PRINTS %75 %76
 rt PRINTNL %75
 line 1455
-incline 2994 70
+incline 2995 70
 jmp ~I9544.E
 label ~I9544.1
 load.i32 %77 $__LONG_RESIZE_SCALE
@@ -223177,42 +223183,42 @@ const.i32 %78 2
 eq.i32 %79 %77 %78
 jz %79 ~I9544.2
 line 1455
-incline 2995 70
+incline 2996 70
 load.i16 %80 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %81 %80
 const.str %82 x6D65746120726573697A6520736D6F6F7468
 rt PRINTS %81 %82
 rt PRINTNL %81
 line 1455
-incline 2996 70
+incline 2997 70
 jmp ~I9544.E
 label ~I9544.2
 line 1455
-incline 2997 70
+incline 2998 70
 load.i16 %83 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %84 %83
 const.str %85 x6D65746120726573697A65206F6E
 rt PRINTS %84 %85
 rt PRINTNL %84
 line 1455
-incline 2998 70
+incline 2999 70
 label ~I9544.E
 line 1455
-incline 2999 70
+incline 3000 70
 label ~I9543.1
 label ~I9543.E
 line 1455
-incline 3000 70
+incline 3001 70
 load.i16 %86 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %87 %86
 load.str %88 $__STRING_IREXTMETA
 rt PRINTS %87 %88
 line 1455
-incline 3001 70
+incline 3002 70
 load.i32 %89 $__LONG_USEGL
 jz %89 ~I9545.1
 line 1455
-incline 3003 70
+incline 3004 70
 const.i32 %90 2
 cvt.i64.i32 %91 %90
 store.i64 $~T9546 %91
@@ -223247,7 +223253,7 @@ gt.i64 %108 %100 %107
 jnz %108 ~F1121.X
 label ~F1121.B
 line 1455
-incline 3004 70
+incline 3005 70
 load.i32 %109 $_SUB_IRFINISH_LONG_I
 aaddr %110 $__ARRAY_STRING_IRFNNAME %109
 ld.str %111 %110 0
@@ -223255,33 +223261,33 @@ const.str %112 x5355425F5F474C
 eq.str %113 %111 %112
 jz %113 ~I9549.1
 line 1455
-incline 3004 70
+incline 3005 70
 load.i16 %114 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %115 %114
 const.str %116 x6D65746120676C737562205355425F5F474C
 rt PRINTS %115 %116
 rt PRINTNL %115
 line 1455
-incline 3004 70
+incline 3005 70
 label ~I9549.1
 label ~I9549.E
 line 1455
-incline 3005 70
+incline 3006 70
 label ~F1121.C
 jmp ~F1121.T
 label ~F1121.X
 line 1455
-incline 3006 70
+incline 3007 70
 label ~I9545.1
 label ~I9545.E
 line 1455
-incline 3007 70
+incline 3008 70
 load.i16 %117 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %118 %117
 load.str %119 $__STRING_IRMOD
 rt PRINTS %118 %119
 line 1455
-incline 3008 70
+incline 3009 70
 const.i32 %120 1
 cvt.i64.i32 %121 %120
 store.i64 $~T9550 %121
@@ -223316,7 +223322,7 @@ gt.i64 %138 %130 %137
 jnz %138 ~F1123.X
 label ~F1123.B
 line 1455
-incline 3009 70
+incline 3010 70
 load.i32 %139 $_SUB_IRFINISH_LONG_I
 aaddr %140 $__ARRAY_LONG_IRFNUSED %139
 ld.i32 %141 %140 0
@@ -223324,14 +223330,14 @@ const.i32 %142 0
 eq.i32 %143 %141 %142
 jz %143 ~I9553.1
 line 1455
-incline 3009 70
+incline 3010 70
 jmp ~F1123.C
 line 1455
-incline 3009 70
+incline 3010 70
 label ~I9553.1
 label ~I9553.E
 line 1455
-incline 3010 70
+incline 3011 70
 load.i32 %144 $_SUB_IRFINISH_LONG_I
 aaddr %145 $__ARRAY_STRING_IRFNRET %144
 ld.str %146 %145 0
@@ -223339,7 +223345,7 @@ const.str %147 x
 ne.str %148 %146 %147
 jz %148 ~I9554.1
 line 1455
-incline 3010 70
+incline 3011 70
 load.i16 %149 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %150 %149
 const.str %151 x66756E6320
@@ -223356,11 +223362,11 @@ concat %161 %160 %158
 rt PRINTS %150 %161
 rt PRINTNL %150
 line 1455
-incline 3010 70
+incline 3011 70
 jmp ~I9554.E
 label ~I9554.1
 line 1455
-incline 3010 70
+incline 3011 70
 load.i16 %162 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %163 %162
 const.str %164 x66756E6320
@@ -223371,10 +223377,10 @@ concat %168 %164 %167
 rt PRINTS %163 %168
 rt PRINTNL %163
 line 1455
-incline 3010 70
+incline 3011 70
 label ~I9554.E
 line 1455
-incline 3011 70
+incline 3012 70
 load.i16 %169 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %170 %169
 load.i32 %171 $_SUB_IRFINISH_LONG_I
@@ -223382,7 +223388,7 @@ aaddr %172 $__ARRAY_STRING_IRFNHEAD %171
 ld.str %173 %172 0
 rt PRINTS %170 %173
 line 1455
-incline 3012 70
+incline 3013 70
 load.i16 %174 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %175 %174
 load.i32 %176 $_SUB_IRFINISH_LONG_I
@@ -223390,7 +223396,7 @@ aaddr %177 $__ARRAY_STRING_IRFNPRO %176
 ld.str %178 %177 0
 rt PRINTS %175 %178
 line 1455
-incline 3013 70
+incline 3014 70
 load.i32 %179 $_SUB_IRFINISH_LONG_I
 const.i32 %180 1
 eq.i32 %181 %179 %180
@@ -223400,17 +223406,17 @@ gt.i32 %184 %182 %183
 and.i32 %185 %181 %184
 jz %185 ~I9555.1
 line 1455
-incline 3013 70
+incline 3014 70
 load.i16 %186 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %187 %186
 call %188 FUNC_IRRUNDISPATCH
 rt PRINTS %187 %188
 line 1455
-incline 3013 70
+incline 3014 70
 label ~I9555.1
 label ~I9555.E
 line 1455
-incline 3014 70
+incline 3015 70
 load.i16 %189 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %190 %189
 load.i32 %191 $_SUB_IRFINISH_LONG_I
@@ -223418,72 +223424,72 @@ aaddr %192 $__ARRAY_STRING_IRFNBODY %191
 ld.str %193 %192 0
 rt PRINTS %190 %193
 line 1455
-incline 3015 70
+incline 3016 70
 load.i32 %194 $_SUB_IRFINISH_LONG_I
 const.i32 %195 1
 eq.i32 %196 %194 %195
 jz %196 ~I9556.1
 line 1455
-incline 3015 70
+incline 3016 70
 load.i16 %197 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %198 %197
 const.str %199 x656E64
 rt PRINTS %198 %199
 rt PRINTNL %198
 line 1455
-incline 3015 70
+incline 3016 70
 label ~I9556.1
 label ~I9556.E
 line 1455
-incline 3016 70
+incline 3017 70
 load.i16 %200 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %201 %200
 const.str %202 x656E6466756E63
 rt PRINTS %201 %202
 rt PRINTNL %201
 line 1455
-incline 3017 70
+incline 3018 70
 label ~F1123.C
 jmp ~F1123.T
 label ~F1123.X
 line 1455
-incline 3018 70
+incline 3019 70
 load.i16 %203 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %204 %203
 rt CLOSE %204
 line 1455
-incline 3020 70
+incline 3021 70
 load.str %205 $__STRING_OS
 const.str %206 x57494E
 eq.str %207 %205 %206
 jz %207 ~I9557.1
 line 1455
-incline 3021 70
+incline 3022 70
 const.str %208 x6372617465735C656E67696E655C657865635C62696E5C77696E646F77735C71622D657865632E657865
 store.str $_SUB_IRFINISH_STRING_RUNNER %208
 line 1455
-incline 3022 70
+incline 3023 70
 jmp ~I9557.E
 label ~I9557.1
 load.i32 %209 $__LONG_MACOSX
 jz %209 ~I9557.2
 line 1455
-incline 3023 70
+incline 3024 70
 const.str %210 x6372617465732F656E67696E652F657865632F62696E2F6D61636F732F71622D65786563
 store.str $_SUB_IRFINISH_STRING_RUNNER %210
 line 1455
-incline 3024 70
+incline 3025 70
 jmp ~I9557.E
 label ~I9557.2
 line 1455
-incline 3025 70
+incline 3026 70
 const.str %211 x6372617465732F656E67696E652F657865632F62696E2F6C696E75782F71622D65786563
 store.str $_SUB_IRFINISH_STRING_RUNNER %211
 line 1455
-incline 3026 70
+incline 3027 70
 label ~I9557.E
 line 1455
-incline 3027 70
+incline 3028 70
 load.str %212 $_SUB_IRFINISH_STRING_RUNNER
 rt %213 _FILEEXISTS %212
 const.i32 %214 0
@@ -223502,7 +223508,7 @@ and.i32 %226 %215 %219
 and.i32 %227 %226 %225
 jz %227 ~I9558.1
 line 1455
-incline 3027 70
+incline 3028 70
 const.str %228 x5149523A2072756E6E6572206E6F7420666F756E643A20
 load.str %229 $_SUB_IRFINISH_STRING_RUNNER
 concat %230 %228 %229
@@ -223511,20 +223517,20 @@ rt PRINTS %231 %230
 const.i32 %232 0
 rt PRINTNL %232
 line 1455
-incline 3027 70
+incline 3028 70
 const.i32 %233 1
 cvt.i64.i32 %234 %233
 system %234
 line 1455
-incline 3027 70
+incline 3028 70
 label ~I9558.1
 label ~I9558.E
 line 1455
-incline 3029 70
+incline 3030 70
 load.str %235 $_SUB_IRFINISH_STRING_OUTEXE
 store.str $_SUB_IRFINISH_STRING_OUTPATH %235
 line 1455
-incline 3032 70
+incline 3033 70
 load.str %236 $_SUB_IRFINISH_STRING_OUTPATH
 const.str %237 x
 ne.str %238 %236 %237
@@ -223536,7 +223542,7 @@ eq.i32 %243 %242 %241
 and.i32 %244 %238 %243
 jz %244 ~I9559.1
 line 1455
-incline 3032 70
+incline 3033 70
 rt %245 _STARTDIR$
 store.str $~T9560 %245
 addr %246 $~T9560
@@ -223544,11 +223550,11 @@ addr %247 $_SUB_IRFINISH_STRING_OUTPATH
 call %248 FUNC_JOINPATH %246 %247
 store.str $_SUB_IRFINISH_STRING_OUTPATH %248
 line 1455
-incline 3032 70
+incline 3033 70
 label ~I9559.1
 label ~I9559.E
 line 1455
-incline 3034 70
+incline 3035 70
 load.i32 %249 $__LONG_MACOSX
 load.i8 %250 $__BYTE_IREMITTEXT
 const.i32 %251 0
@@ -223557,31 +223563,31 @@ eq.i32 %253 %252 %251
 and.i32 %254 %249 %253
 jz %254 ~I9561.1
 line 1455
-incline 3034 70
+incline 3035 70
 addr %255 $_SUB_IRFINISH_STRING_OUTPATH
 call %256 FUNC_IRAPPBUNDLEEXE %255
 store.str $_SUB_IRFINISH_STRING_OUTPATH %256
 line 1455
-incline 3034 70
+incline 3035 70
 label ~I9561.1
 label ~I9561.E
 line 1455
-incline 3035 70
+incline 3036 70
 load.str %257 $_SUB_IRFINISH_STRING_OUTPATH
 const.str %258 x
 ne.str %259 %257 %258
 jz %259 ~I9562.1
 line 1455
-incline 3036 70
+incline 3037 70
 load.str %260 $_SUB_IRFINISH_STRING_OUTPATH
 rt %261 _DIREXISTS %260
 jz %261 ~I9563.1
 line 1455
-incline 3037 70
+incline 3038 70
 const.i32 %262 0
 rt PRINTNL %262
 line 1455
-incline 3038 70
+incline 3039 70
 const.str %263 x43616E277420637265617465206F75747075742065786563757461626C65202D206974206973206120666F6C6465723A20
 load.str %264 $_SUB_IRFINISH_STRING_OUTPATH
 concat %265 %263 %264
@@ -223590,37 +223596,37 @@ rt PRINTS %266 %265
 const.i32 %267 0
 rt PRINTNL %267
 line 1455
-incline 3039 70
+incline 3040 70
 const.i32 %268 1
 cvt.i64.i32 %269 %268
 system %269
 line 1455
-incline 3040 70
+incline 3041 70
 label ~I9563.1
 label ~I9563.E
 line 1455
-incline 3041 70
+incline 3042 70
 addr %270 $_SUB_IRFINISH_STRING_OUTPATH
 call %271 FUNC_GETFILEPATH %270
 store.str $_SUB_IRFINISH_STRING_R %271
 line 1455
-incline 3042 70
+incline 3043 70
 load.str %272 $_SUB_IRFINISH_STRING_R
 rt %273 LEN %272
 jz %273 ~I9564.1
 line 1455
-incline 3043 70
+incline 3044 70
 load.str %274 $_SUB_IRFINISH_STRING_R
 rt %275 _DIREXISTS %274
 const.i32 %276 0
 eq.i32 %277 %275 %276
 jz %277 ~I9565.1
 line 1455
-incline 3044 70
+incline 3045 70
 const.i32 %278 0
 rt PRINTNL %278
 line 1455
-incline 3045 70
+incline 3046 70
 const.str %279 x43616E277420637265617465206F75747075742065786563757461626C65202D2070617468206E6F7420666F756E643A20
 load.str %280 $_SUB_IRFINISH_STRING_R
 concat %281 %279 %280
@@ -223629,30 +223635,30 @@ rt PRINTS %282 %281
 const.i32 %283 0
 rt PRINTNL %283
 line 1455
-incline 3046 70
+incline 3047 70
 const.i32 %284 1
 cvt.i64.i32 %285 %284
 system %285
 line 1455
-incline 3047 70
+incline 3048 70
 label ~I9565.1
 label ~I9565.E
 line 1455
-incline 3048 70
+incline 3049 70
 label ~I9564.1
 label ~I9564.E
 line 1455
-incline 3049 70
+incline 3050 70
 label ~I9562.1
 label ~I9562.E
 line 1455
-incline 3050 70
+incline 3051 70
 load.str %286 $_SUB_IRFINISH_STRING_OUTPATH
 const.str %287 x
 eq.str %288 %286 %287
 jz %288 ~I9566.1
 line 1455
-incline 3053 70
+incline 3054 70
 load.str %289 $__STRING_PATH__ASCII_CHR_046__EXE
 load.str %290 $__STRING_FILE
 load.str %291 $__STRING_EXTENSION
@@ -223660,16 +223666,16 @@ concat %292 %289 %290
 concat %293 %292 %291
 store.str $_SUB_IRFINISH_STRING_OUTPATH %293
 line 1455
-incline 3054 70
+incline 3055 70
 load.str %294 $_SUB_IRFINISH_STRING_OUTPATH
 rt %295 _DIREXISTS %294
 jz %295 ~I9567.1
 line 1455
-incline 3055 70
+incline 3056 70
 const.i32 %296 0
 rt PRINTNL %296
 line 1455
-incline 3056 70
+incline 3057 70
 const.str %297 x43616E277420637265617465206F75747075742065786563757461626C65202D206974206973206120666F6C6465723A20
 load.str %298 $_SUB_IRFINISH_STRING_OUTPATH
 concat %299 %297 %298
@@ -223678,27 +223684,27 @@ rt PRINTS %300 %299
 const.i32 %301 0
 rt PRINTNL %301
 line 1455
-incline 3057 70
+incline 3058 70
 const.str %302 x43686F6F736520616E6F74686572206E616D6520666F72207468652065786563757461626C652077697468202D6F203C6E616D653E
 const.i32 %303 0
 rt PRINTS %303 %302
 const.i32 %304 0
 rt PRINTNL %304
 line 1455
-incline 3058 70
+incline 3059 70
 const.i32 %305 1
 cvt.i64.i32 %306 %305
 system %306
 line 1455
-incline 3059 70
+incline 3060 70
 label ~I9567.1
 label ~I9567.E
 line 1455
-incline 3060 70
+incline 3061 70
 label ~I9566.1
 label ~I9566.E
 line 1455
-incline 3063 70
+incline 3064 70
 load.str %307 $_SUB_IRFINISH_STRING_OUTPATH
 const.i32 %308 4
 rt %309 RIGHT$ %307 %308
@@ -223707,20 +223713,20 @@ const.str %311 x2E716972
 eq.str %312 %310 %311
 jz %312 ~I9568.1
 line 1455
-incline 3063 70
+incline 3064 70
 const.i32 %313 -1
 cvt.i8.i32 %314 %313
 store.i8 $__BYTE_IREMITTEXT %314
 line 1455
-incline 3063 70
+incline 3064 70
 label ~I9568.1
 label ~I9568.E
 line 1455
-incline 3064 70
+incline 3065 70
 load.i8 %315 $__BYTE_IREMITTEXT
 jz %315 ~I9569.1
 line 1455
-incline 3065 70
+incline 3066 70
 load.str %316 $_SUB_IRFINISH_STRING_OUTPATH
 const.i32 %317 4
 rt %318 RIGHT$ %316 %317
@@ -223729,12 +223735,12 @@ const.str %320 x2E716972
 ne.str %321 %319 %320
 jz %321 ~I9570.1
 line 1455
-incline 3066 70
+incline 3067 70
 load.str %322 $__STRING_EXTENSION
 rt %323 LEN %322
 jz %323 ~I9571.1
 line 1455
-incline 3067 70
+incline 3068 70
 load.str %324 $_SUB_IRFINISH_STRING_OUTPATH
 load.str %325 $__STRING_EXTENSION
 rt %326 LEN %325
@@ -223745,7 +223751,7 @@ rt %330 LCASE$ %329
 eq.str %331 %328 %330
 jz %331 ~I9572.1
 line 1455
-incline 3067 70
+incline 3068 70
 load.str %332 $_SUB_IRFINISH_STRING_OUTPATH
 load.str %333 $_SUB_IRFINISH_STRING_OUTPATH
 rt %334 LEN %333
@@ -223755,15 +223761,15 @@ sub.i32 %337 %334 %336
 rt %338 LEFT$ %332 %337
 store.str $_SUB_IRFINISH_STRING_OUTPATH %338
 line 1455
-incline 3067 70
+incline 3068 70
 label ~I9572.1
 label ~I9572.E
 line 1455
-incline 3068 70
+incline 3069 70
 label ~I9571.1
 label ~I9571.E
 line 1455
-incline 3070 70
+incline 3071 70
 load.str %339 $_SUB_IRFINISH_STRING_OUTPATH
 const.i32 %340 4
 rt %341 RIGHT$ %339 %340
@@ -223772,7 +223778,7 @@ const.str %343 x2E657865
 eq.str %344 %342 %343
 jz %344 ~I9573.1
 line 1455
-incline 3070 70
+incline 3071 70
 load.str %345 $_SUB_IRFINISH_STRING_OUTPATH
 load.str %346 $_SUB_IRFINISH_STRING_OUTPATH
 rt %347 LEN %346
@@ -223781,26 +223787,26 @@ sub.i32 %349 %347 %348
 rt %350 LEFT$ %345 %349
 store.str $_SUB_IRFINISH_STRING_OUTPATH %350
 line 1455
-incline 3070 70
+incline 3071 70
 label ~I9573.1
 label ~I9573.E
 line 1455
-incline 3071 70
+incline 3072 70
 load.str %351 $_SUB_IRFINISH_STRING_OUTPATH
 const.str %352 x2E716972
 concat %353 %351 %352
 store.str $_SUB_IRFINISH_STRING_OUTPATH %353
 line 1455
-incline 3072 70
+incline 3073 70
 label ~I9570.1
 label ~I9570.E
 line 1455
-incline 3073 70
+incline 3074 70
 rt %354 FREEFILE
 cvt.i16.i32 %355 %354
 store.i16 $_SUB_IRFINISH_INTEGER_FH %355
 line 1455
-incline 3073 70
+incline 3074 70
 load.str %356 $_SUB_IRFINISH_STRING_IR
 load.i16 %357 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %358 %357
@@ -223808,7 +223814,7 @@ const.i32 %359 0
 const.i32 %360 4
 rt OPEN %356 %360 %358 %359
 line 1455
-incline 3073 70
+incline 3074 70
 load.i16 %361 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %362 %361
 rt %363 LOF %362
@@ -223816,7 +223822,7 @@ cvt.i32.i64 %364 %363
 rt %365 SPACE$ %364
 store.str $_SUB_IRFINISH_STRING_Q %365
 line 1455
-incline 3073 70
+incline 3074 70
 load.i16 %366 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %367 %366
 const.i64 %368 -1
@@ -223825,21 +223831,21 @@ rt %370 LEN %369
 rt %371 GETSTR %367 %368 %370
 store.str $_SUB_IRFINISH_STRING_Q %371
 line 1455
-incline 3073 70
+incline 3074 70
 load.i16 %372 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %373 %372
 rt CLOSE %373
 line 1455
-incline 3074 70
+incline 3075 70
 addr %374 $_SUB_IRFINISH_STRING_OUTPATH
 call SUB_IRPREPAREOUTPUT %374
 line 1455
-incline 3075 70
+incline 3076 70
 rt %375 FREEFILE
 cvt.i16.i32 %376 %375
 store.i16 $_SUB_IRFINISH_INTEGER_FH %376
 line 1455
-incline 3076 70
+incline 3077 70
 load.str %377 $_SUB_IRFINISH_STRING_OUTPATH
 load.i16 %378 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %379 %378
@@ -223847,30 +223853,30 @@ const.i32 %380 0
 const.i32 %381 4
 rt OPEN %377 %381 %379 %380
 line 1455
-incline 3077 70
+incline 3078 70
 load.i16 %382 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %383 %382
 const.i64 %384 -1
 load.str %385 $_SUB_IRFINISH_STRING_Q
 rt PUTSTR %383 %384 %385
 line 1455
-incline 3078 70
+incline 3079 70
 load.i16 %386 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %387 %386
 rt CLOSE %387
 line 1455
-incline 3079 70
+incline 3080 70
 load.i8 %388 $__BYTE_QUIETMODE
 const.i32 %389 0
 cvt.i32.i8 %390 %388
 eq.i32 %391 %390 %389
 jz %391 ~I9574.1
 line 1455
-incline 3079 70
+incline 3080 70
 const.i32 %392 0
 rt PRINTNL %392
 line 1455
-incline 3079 70
+incline 3080 70
 const.str %393 x514952207772697474656E3A20
 load.str %394 $_SUB_IRFINISH_STRING_OUTPATH
 concat %395 %393 %394
@@ -223879,46 +223885,46 @@ rt PRINTS %396 %395
 const.i32 %397 0
 rt PRINTNL %397
 line 1455
-incline 3079 70
+incline 3080 70
 label ~I9574.1
 label ~I9574.E
 line 1455
-incline 3080 70
+incline 3081 70
 call SUB_SHOWWARNINGSUMMARY
 line 1455
-incline 3081 70
+incline 3082 70
 load.i8 %398 $__BYTE_RUNAFTERBUILD
 jz %398 ~I9575.1
 line 1455
-incline 3081 70
+incline 3082 70
 const.str %399 x4E6F742072756E3A202D2D72756E2073746172747320616E2065786563757461626C652C20616E6420514952207465787420776173207772697474656E
 const.i32 %400 0
 rt PRINTS %400 %399
 const.i32 %401 0
 rt PRINTNL %401
 line 1455
-incline 3081 70
+incline 3082 70
 label ~I9575.1
 label ~I9575.E
 line 1455
-incline 3082 70
+incline 3083 70
 call SUB_EXITCOMPILERPROCESS
 line 1455
-incline 3083 70
+incline 3084 70
 label ~I9569.1
 label ~I9569.E
 line 1455
-incline 3087 70
+incline 3088 70
 addr %402 $_SUB_IRFINISH_STRING_OUTPATH
 addr %403 $__STRING_SOURCEFILE
 call %404 FUNC_IRSAMEPATH %402 %403
 jz %404 ~I9576.1
 line 1455
-incline 3088 70
+incline 3089 70
 const.i32 %405 0
 rt PRINTNL %405
 line 1455
-incline 3089 70
+incline 3090 70
 const.str %406 x43616E277420637265617465206F75747075742065786563757461626C65202D2069742069732074686520736F757263652066696C653A20
 load.str %407 $_SUB_IRFINISH_STRING_OUTPATH
 concat %408 %406 %407
@@ -223927,16 +223933,16 @@ rt PRINTS %409 %408
 const.i32 %410 0
 rt PRINTNL %410
 line 1455
-incline 3090 70
+incline 3091 70
 const.i32 %411 1
 cvt.i64.i32 %412 %411
 system %412
 line 1455
-incline 3091 70
+incline 3092 70
 label ~I9576.1
 label ~I9576.E
 line 1455
-incline 3093 70
+incline 3094 70
 load.str %413 $_SUB_IRFINISH_STRING_OUTPATH
 const.str %414 x
 ne.str %415 %413 %414
@@ -223953,27 +223959,27 @@ and.i32 %425 %415 %421
 and.i32 %426 %425 %424
 jz %426 ~I9577.1
 line 1455
-incline 3093 70
+incline 3094 70
 load.str %427 $_SUB_IRFINISH_STRING_OUTPATH
 const.str %428 x2E657865
 concat %429 %427 %428
 store.str $_SUB_IRFINISH_STRING_OUTPATH %429
 line 1455
-incline 3093 70
+incline 3094 70
 label ~I9577.1
 label ~I9577.E
 line 1455
-incline 3094 70
+incline 3095 70
 addr %430 $_SUB_IRFINISH_STRING_OUTPATH
 addr %431 $__STRING_SOURCEFILE
 call %432 FUNC_IRSAMEPATH %430 %431
 jz %432 ~I9578.1
 line 1455
-incline 3095 70
+incline 3096 70
 const.i32 %433 0
 rt PRINTNL %433
 line 1455
-incline 3096 70
+incline 3097 70
 const.str %434 x43616E277420637265617465206F75747075742065786563757461626C65202D2069742069732074686520736F757263652066696C653A20
 load.str %435 $_SUB_IRFINISH_STRING_OUTPATH
 concat %436 %434 %435
@@ -223982,16 +223988,16 @@ rt PRINTS %437 %436
 const.i32 %438 0
 rt PRINTNL %438
 line 1455
-incline 3097 70
+incline 3098 70
 const.i32 %439 1
 cvt.i64.i32 %440 %439
 system %440
 line 1455
-incline 3098 70
+incline 3099 70
 label ~I9578.1
 label ~I9578.E
 line 1455
-incline 3102 70
+incline 3103 70
 load.str %441 $_SUB_IRFINISH_STRING_RUNNER
 load.str %442 $_SUB_IRFINISH_STRING_RUNNER
 rt %443 LEN %442
@@ -224009,20 +224015,20 @@ concat %454 %453 %451
 concat %455 %454 %452
 store.str $_SUB_IRFINISH_STRING_KIT %455
 line 1455
-incline 3103 70
+incline 3104 70
 load.str %456 $_SUB_IRFINISH_STRING_KIT
 rt %457 _FILEEXISTS %456
 jz %457 ~I9579.1
 line 1455
-incline 3105 70
+incline 3106 70
 addr %458 $_SUB_IRFINISH_STRING_OUTPATH
 call SUB_IRPREPAREOUTPUT %458
 line 1455
-incline 3106 70
+incline 3107 70
 load.str %459 $_SUB_IRFINISH_STRING_OUTPATH
 rt KILL %459
 line 1455
-incline 3108 70
+incline 3109 70
 addr %460 $_SUB_IRFINISH_STRING_RUNNER
 call %461 FUNC_SHELLARG %460
 const.str %462 x206275696C6420
@@ -224039,13 +224045,13 @@ concat %472 %471 %467
 concat %473 %472 %468
 store.str $_SUB_IRFINISH_STRING_C %473
 line 1455
-incline 3111 70
+incline 3112 70
 load.str %474 $__STRING_OS
 const.str %475 x57494E
 eq.str %476 %474 %475
 jz %476 ~I9580.1
 line 1455
-incline 3111 70
+incline 3112 70
 const.i32 %477 34
 rt %478 CHR$ %477
 load.str %479 $_SUB_IRFINISH_STRING_C
@@ -224055,16 +224061,16 @@ concat %482 %478 %479
 concat %483 %482 %481
 store.str $_SUB_IRFINISH_STRING_C %483
 line 1455
-incline 3111 70
+incline 3112 70
 label ~I9580.1
 label ~I9580.E
 line 1455
-incline 3112 70
+incline 3113 70
 load.str %484 $_SUB_IRFINISH_STRING_C
 rt %485 SHELL %484
 store.i32 $_SUB_IRFINISH_LONG_RC %485
 line 1455
-incline 3113 70
+incline 3114 70
 load.i32 %486 $_SUB_IRFINISH_LONG_RC
 const.i32 %487 0
 eq.i32 %488 %486 %487
@@ -224073,23 +224079,23 @@ rt %490 _FILEEXISTS %489
 and.i32 %491 %488 %490
 jz %491 ~I9581.1
 line 1455
-incline 3114 70
+incline 3115 70
 addr %492 $_SUB_IRFINISH_STRING_RUNNER
 addr %493 $_SUB_IRFINISH_STRING_OUTPATH
 call SUB_IREXERESOURCES %492 %493
 line 1455
-incline 3115 70
+incline 3116 70
 addr %494 $_SUB_IRFINISH_STRING_OUTPATH
 call SUB_IRCOPYPACKAGELIBS %494
 line 1455
-incline 3116 70
+incline 3117 70
 load.i8 %495 $__BYTE_QUIETMODE
 const.i32 %496 0
 cvt.i32.i8 %497 %495
 eq.i32 %498 %497 %496
 jz %498 ~I9582.1
 line 1455
-incline 3116 70
+incline 3117 70
 const.str %499 x5149523A206C696E6B656420
 load.str %500 $_SUB_IRFINISH_STRING_OUTPATH
 concat %501 %499 %500
@@ -224098,58 +224104,58 @@ rt PRINTS %502 %501
 const.i32 %503 0
 rt PRINTNL %503
 line 1455
-incline 3116 70
+incline 3117 70
 addr %504 $_SUB_IRFINISH_STRING_OUTPATH
 call SUB_SHOWRUNHINT %504
 line 1455
-incline 3116 70
+incline 3117 70
 label ~I9582.1
 label ~I9582.E
 line 1455
-incline 3117 70
+incline 3118 70
 call SUB_SHOWWARNINGSUMMARY
 line 1455
-incline 3118 70
+incline 3119 70
 addr %505 $_SUB_IRFINISH_STRING_OUTPATH
 call SUB_IRRUNAFTERBUILD %505
 line 1455
-incline 3119 70
+incline 3120 70
 const.i32 %506 0
 cvt.i64.i32 %507 %506
 system %507
 line 1455
-incline 3120 70
+incline 3121 70
 label ~I9581.1
 label ~I9581.E
 line 1455
-incline 3121 70
+incline 3122 70
 load.i8 %508 $__BYTE_QUIETMODE
 const.i32 %509 0
 cvt.i32.i8 %510 %508
 eq.i32 %511 %510 %509
 jz %511 ~I9583.1
 line 1455
-incline 3121 70
+incline 3122 70
 const.str %512 x5149523A206E6174697665206C696E6B206661696C65642C2077726974696E67207468652072756E6E65722077697468207468652070726F6772616D
 const.i32 %513 0
 rt PRINTS %513 %512
 const.i32 %514 0
 rt PRINTNL %514
 line 1455
-incline 3121 70
+incline 3122 70
 label ~I9583.1
 label ~I9583.E
 line 1455
-incline 3122 70
+incline 3123 70
 label ~I9579.1
 label ~I9579.E
 line 1455
-incline 3124 70
+incline 3125 70
 rt %515 FREEFILE
 cvt.i16.i32 %516 %515
 store.i16 $_SUB_IRFINISH_INTEGER_FH %516
 line 1455
-incline 3124 70
+incline 3125 70
 load.str %517 $_SUB_IRFINISH_STRING_IR
 load.i16 %518 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %519 %518
@@ -224157,7 +224163,7 @@ const.i32 %520 0
 const.i32 %521 4
 rt OPEN %517 %521 %519 %520
 line 1455
-incline 3124 70
+incline 3125 70
 load.i16 %522 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %523 %522
 rt %524 LOF %523
@@ -224165,7 +224171,7 @@ cvt.i32.i64 %525 %524
 rt %526 SPACE$ %525
 store.str $_SUB_IRFINISH_STRING_Q %526
 line 1455
-incline 3124 70
+incline 3125 70
 load.i16 %527 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %528 %527
 const.i64 %529 -1
@@ -224174,16 +224180,16 @@ rt %531 LEN %530
 rt %532 GETSTR %528 %529 %531
 store.str $_SUB_IRFINISH_STRING_Q %532
 line 1455
-incline 3124 70
+incline 3125 70
 load.i16 %533 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %534 %533
 rt CLOSE %534
 line 1455
-incline 3129 70
+incline 3130 70
 load.str %535 $_SUB_IRFINISH_STRING_RUNNER
 store.str $_SUB_IRFINISH_STRING_FRONT %535
 line 1455
-incline 3130 70
+incline 3131 70
 load.str %536 $_SUB_IRFINISH_STRING_RUNNER
 load.str %537 $_SUB_IRFINISH_STRING_RUNNER
 rt %538 LEN %537
@@ -224195,24 +224201,24 @@ sub.i32 %543 %538 %542
 rt %544 LEFT$ %536 %543
 store.str $_SUB_IRFINISH_STRING_RUNNERDIR %544
 line 1455
-incline 3131 70
+incline 3132 70
 load.str %545 $_SUB_IRFINISH_STRING_RUNNERDIR
 const.str %546 x71622D657865632E7061636B
 concat %547 %545 %546
 rt %548 _FILEEXISTS %547
 jz %548 ~I9584.1
 line 1455
-incline 3131 70
+incline 3132 70
 load.str %549 $_SUB_IRFINISH_STRING_RUNNERDIR
 const.str %550 x71622D657865632E7061636B
 concat %551 %549 %550
 store.str $_SUB_IRFINISH_STRING_FRONT %551
 line 1455
-incline 3131 70
+incline 3132 70
 label ~I9584.1
 label ~I9584.E
 line 1455
-incline 3132 70
+incline 3133 70
 load.i32 %552 $__LONG_CONSOLEONLY
 addr %553 $_SUB_IRFINISH_STRING_Q
 call %554 FUNC_IRUSESGPU %553
@@ -224227,22 +224233,22 @@ and.i32 %562 %552 %557
 and.i32 %563 %562 %561
 jz %563 ~I9585.1
 line 1455
-incline 3132 70
+incline 3133 70
 load.str %564 $_SUB_IRFINISH_STRING_RUNNERDIR
 const.str %565 x71622D657865632D6C6974652E7061636B
 concat %566 %564 %565
 store.str $_SUB_IRFINISH_STRING_FRONT %566
 line 1455
-incline 3132 70
+incline 3133 70
 label ~I9585.1
 label ~I9585.E
 line 1455
-incline 3133 70
+incline 3134 70
 rt %567 FREEFILE
 cvt.i16.i32 %568 %567
 store.i16 $_SUB_IRFINISH_INTEGER_FH %568
 line 1455
-incline 3133 70
+incline 3134 70
 load.str %569 $_SUB_IRFINISH_STRING_FRONT
 load.i16 %570 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %571 %570
@@ -224250,7 +224256,7 @@ const.i32 %572 0
 const.i32 %573 4
 rt OPEN %569 %573 %571 %572
 line 1455
-incline 3133 70
+incline 3134 70
 load.i16 %574 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %575 %574
 rt %576 LOF %575
@@ -224258,7 +224264,7 @@ cvt.i32.i64 %577 %576
 rt %578 SPACE$ %577
 store.str $_SUB_IRFINISH_STRING_R %578
 line 1455
-incline 3133 70
+incline 3134 70
 load.i16 %579 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %580 %579
 const.i64 %581 -1
@@ -224267,12 +224273,12 @@ rt %583 LEN %582
 rt %584 GETSTR %580 %581 %583
 store.str $_SUB_IRFINISH_STRING_R %584
 line 1455
-incline 3133 70
+incline 3134 70
 load.i16 %585 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %586 %585
 rt CLOSE %586
 line 1455
-incline 3136 70
+incline 3137 70
 load.str %587 $__STRING_OS
 const.str %588 x57494E
 eq.str %589 %587 %588
@@ -224286,29 +224292,29 @@ and.i32 %596 %589 %592
 and.i32 %597 %596 %595
 jz %597 ~I9586.1
 line 1455
-incline 3136 70
+incline 3137 70
 addr %598 $_SUB_IRFINISH_STRING_R
 call SUB_IRGUISUBSYSTEM %598
 line 1455
-incline 3136 70
+incline 3137 70
 label ~I9586.1
 label ~I9586.E
 line 1455
-incline 3139 70
+incline 3140 70
 load.str %599 $_SUB_IRFINISH_STRING_Q
 rt %600 _DEFLATE$ %599
 store.str $_SUB_IRFINISH_STRING_Z %600
 line 1455
-incline 3140 70
+incline 3141 70
 addr %601 $_SUB_IRFINISH_STRING_OUTPATH
 call SUB_IRPREPAREOUTPUT %601
 line 1455
-incline 3141 70
+incline 3142 70
 rt %602 FREEFILE
 cvt.i16.i32 %603 %602
 store.i16 $_SUB_IRFINISH_INTEGER_FH %603
 line 1455
-incline 3142 70
+incline 3143 70
 load.str %604 $_SUB_IRFINISH_STRING_OUTPATH
 load.i16 %605 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %606 %605
@@ -224316,21 +224322,21 @@ const.i32 %607 0
 const.i32 %608 4
 rt OPEN %604 %608 %606 %607
 line 1455
-incline 3143 70
+incline 3144 70
 load.i16 %609 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %610 %609
 const.i64 %611 -1
 load.str %612 $_SUB_IRFINISH_STRING_R
 rt PUTSTR %610 %611 %612
 line 1455
-incline 3144 70
+incline 3145 70
 load.i16 %613 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %614 %613
 const.i64 %615 -1
 load.str %616 $_SUB_IRFINISH_STRING_Z
 rt PUTSTR %614 %615 %616
 line 1455
-incline 3145 70
+incline 3146 70
 load.str %617 $_SUB_IRFINISH_STRING_Z
 rt %618 LEN %617
 rt %619 MKL$ %618
@@ -224348,34 +224354,34 @@ concat %630 %629 %626
 concat %631 %630 %627
 store.str $_SUB_IRFINISH_STRING_L %631
 line 1455
-incline 3146 70
+incline 3147 70
 load.i16 %632 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %633 %632
 const.i64 %634 -1
 load.str %635 $_SUB_IRFINISH_STRING_L
 rt PUTSTR %633 %634 %635
 line 1455
-incline 3147 70
+incline 3148 70
 load.i16 %636 $_SUB_IRFINISH_INTEGER_FH
 cvt.i32.i16 %637 %636
 rt CLOSE %637
 line 1455
-incline 3148 70
+incline 3149 70
 addr %638 $_SUB_IRFINISH_STRING_RUNNER
 addr %639 $_SUB_IRFINISH_STRING_OUTPATH
 call SUB_IREXERESOURCES %638 %639
 line 1455
-incline 3149 70
+incline 3150 70
 addr %640 $_SUB_IRFINISH_STRING_OUTPATH
 call SUB_IRCOPYPACKAGELIBS %640
 line 1455
-incline 3150 70
+incline 3151 70
 load.str %641 $__STRING_OS
 const.str %642 x57494E
 ne.str %643 %641 %642
 jz %643 ~I9587.1
 line 1455
-incline 3150 70
+incline 3151 70
 const.str %644 x63686D6F64202B7820
 addr %645 $_SUB_IRFINISH_STRING_OUTPATH
 call %646 FUNC_QUOTEDFILENAME %645
@@ -224383,32 +224389,32 @@ concat %647 %644 %646
 const.i32 %648 2
 rt sub_shell2 %647 %648
 line 1455
-incline 3150 70
+incline 3151 70
 label ~I9587.1
 label ~I9587.E
 line 1455
-incline 3151 70
+incline 3152 70
 load.i8 %649 $__BYTE_QUIETMODE
 const.i32 %650 0
 cvt.i32.i8 %651 %649
 eq.i32 %652 %651 %650
 jz %652 ~I9588.1
 line 1455
-incline 3151 70
+incline 3152 70
 addr %653 $_SUB_IRFINISH_STRING_OUTPATH
 call SUB_SHOWBUILDCOMPLETE %653
 line 1455
-incline 3151 70
+incline 3152 70
 jmp ~I9588.E
 label ~I9588.1
 line 1455
-incline 3151 70
+incline 3152 70
 call SUB_SHOWWARNINGSUMMARY
 line 1455
-incline 3151 70
+incline 3152 70
 label ~I9588.E
 line 1455
-incline 3152 70
+incline 3153 70
 call %654 FUNC_HASERRORS
 const.i32 %655 0
 cvt.i32.i16 %656 %654
@@ -224419,15 +224425,15 @@ eq.i32 %660 %658 %659
 and.i32 %661 %657 %660
 jz %661 ~I9589.1
 line 1455
-incline 3152 70
+incline 3153 70
 addr %662 $_SUB_IRFINISH_STRING_OUTPATH
 call SUB_IRRUNAFTERBUILD %662
 line 1455
-incline 3152 70
+incline 3153 70
 label ~I9589.1
 label ~I9589.E
 line 1455
-incline 3153 70
+incline 3154 70
 call SUB_EXITCOMPILERPROCESS
 label ~EXIT
 ret
@@ -224439,17 +224445,17 @@ local $_FUNC_IRAPPBUNDLEEXE_STRING_B str
 local $_FUNC_IRAPPBUNDLEEXE_STRING_NM str
 local $_FUNC_IRAPPBUNDLEEXE_STRING_D str
 line 1455
-incline 3160 70
-line 1455
 incline 3161 70
+line 1455
+incline 3162 70
 load.str %0 $_FUNC_IRAPPBUNDLEEXE_STRING_P
 store.str $_FUNC_IRAPPBUNDLEEXE_STRING_IRAPPBUNDLEEXE %0
 line 1455
-incline 3162 70
+incline 3163 70
 load.str %1 $_FUNC_IRAPPBUNDLEEXE_STRING_P
 store.str $_FUNC_IRAPPBUNDLEEXE_STRING_B %1
 line 1455
-incline 3163 70
+incline 3164 70
 load.str %2 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 const.i32 %3 1
 rt %4 RIGHT$ %2 %3
@@ -224457,7 +224463,7 @@ const.str %5 x2F
 eq.str %6 %4 %5
 jz %6 ~I9590.1
 line 1455
-incline 3163 70
+incline 3164 70
 load.str %7 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 load.str %8 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 rt %9 LEN %8
@@ -224466,11 +224472,11 @@ sub.i32 %11 %9 %10
 rt %12 LEFT$ %7 %11
 store.str $_FUNC_IRAPPBUNDLEEXE_STRING_B %12
 line 1455
-incline 3163 70
+incline 3164 70
 label ~I9590.1
 label ~I9590.E
 line 1455
-incline 3164 70
+incline 3165 70
 load.str %13 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 const.i32 %14 4
 rt %15 RIGHT$ %13 %14
@@ -224484,14 +224490,14 @@ le.i32 %22 %20 %21
 or.i32 %23 %18 %22
 jz %23 ~I9591.1
 line 1455
-incline 3164 70
+incline 3165 70
 jmp ~EXIT
 line 1455
-incline 3164 70
+incline 3165 70
 label ~I9591.1
 label ~I9591.E
 line 1455
-incline 3165 70
+incline 3166 70
 load.str %24 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 load.str %25 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 const.str %26 x2F
@@ -224501,7 +224507,7 @@ add.i32 %29 %27 %28
 rt %30 MID$ %24 %29
 store.str $_FUNC_IRAPPBUNDLEEXE_STRING_NM %30
 line 1455
-incline 3166 70
+incline 3167 70
 load.str %31 $_FUNC_IRAPPBUNDLEEXE_STRING_NM
 load.str %32 $_FUNC_IRAPPBUNDLEEXE_STRING_NM
 rt %33 LEN %32
@@ -224510,83 +224516,83 @@ sub.i32 %35 %33 %34
 rt %36 LEFT$ %31 %35
 store.str $_FUNC_IRAPPBUNDLEEXE_STRING_NM %36
 line 1455
-incline 3167 70
+incline 3168 70
 load.str %37 $_FUNC_IRAPPBUNDLEEXE_STRING_NM
 rt %38 LEN %37
 const.i32 %39 0
 eq.i32 %40 %38 %39
 jz %40 ~I9592.1
 line 1455
-incline 3167 70
+incline 3168 70
 jmp ~EXIT
 line 1455
-incline 3167 70
+incline 3168 70
 label ~I9592.1
 label ~I9592.E
 line 1455
-incline 3169 70
+incline 3170 70
 addr %41 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 call %42 FUNC_GETFILEPATH %41
 store.str $_FUNC_IRAPPBUNDLEEXE_STRING_D %42
 line 1455
-incline 3170 70
+incline 3171 70
 load.str %43 $_FUNC_IRAPPBUNDLEEXE_STRING_D
 rt %44 LEN %43
 jz %44 ~I9593.1
 line 1455
-incline 3171 70
+incline 3172 70
 load.str %45 $_FUNC_IRAPPBUNDLEEXE_STRING_D
 rt %46 _DIREXISTS %45
 const.i32 %47 0
 eq.i32 %48 %46 %47
 jz %48 ~I9594.1
 line 1455
-incline 3171 70
+incline 3172 70
 jmp ~EXIT
 line 1455
-incline 3171 70
+incline 3172 70
 label ~I9594.1
 label ~I9594.E
 line 1455
-incline 3172 70
+incline 3173 70
 label ~I9593.1
 label ~I9593.E
 line 1455
-incline 3173 70
+incline 3174 70
 load.str %49 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 rt %50 _FILEEXISTS %49
 jz %50 ~I9595.1
 line 1455
-incline 3173 70
+incline 3174 70
 jmp ~EXIT
 line 1455
-incline 3173 70
+incline 3174 70
 label ~I9595.1
 label ~I9595.E
 line 1455
-incline 3174 70
+incline 3175 70
 onerror L_QBERROR_TEST
 line 1455
-incline 3175 70
+incline 3176 70
 const.i32 %51 0
 store.i32 $__LONG_E %51
 line 1455
-incline 3176 70
+incline 3177 70
 load.str %52 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 rt %53 _DIREXISTS %52
 const.i32 %54 0
 eq.i32 %55 %53 %54
 jz %55 ~I9596.1
 line 1455
-incline 3176 70
+incline 3177 70
 load.str %56 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 rt MKDIR %56
 line 1455
-incline 3176 70
+incline 3177 70
 label ~I9596.1
 label ~I9596.E
 line 1455
-incline 3177 70
+incline 3178 70
 load.i32 %57 $__LONG_E
 const.i32 %58 0
 eq.i32 %59 %57 %58
@@ -224599,17 +224605,17 @@ eq.i32 %65 %63 %64
 and.i32 %66 %59 %65
 jz %66 ~I9597.1
 line 1455
-incline 3177 70
+incline 3178 70
 load.str %67 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 const.str %68 x2F436F6E74656E7473
 concat %69 %67 %68
 rt MKDIR %69
 line 1455
-incline 3177 70
+incline 3178 70
 label ~I9597.1
 label ~I9597.E
 line 1455
-incline 3178 70
+incline 3179 70
 load.i32 %70 $__LONG_E
 const.i32 %71 0
 eq.i32 %72 %70 %71
@@ -224622,28 +224628,28 @@ eq.i32 %78 %76 %77
 and.i32 %79 %72 %78
 jz %79 ~I9598.1
 line 1455
-incline 3178 70
+incline 3179 70
 load.str %80 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 const.str %81 x2F436F6E74656E74732F4D61634F53
 concat %82 %80 %81
 rt MKDIR %82
 line 1455
-incline 3178 70
+incline 3179 70
 label ~I9598.1
 label ~I9598.E
 line 1455
-incline 3179 70
+incline 3180 70
 onerror L_QBERROR
 line 1455
-incline 3180 70
+incline 3181 70
 load.i32 %83 $__LONG_E
 jz %83 ~I9599.1
 line 1455
-incline 3181 70
+incline 3182 70
 const.i32 %84 0
 rt PRINTNL %84
 line 1455
-incline 3182 70
+incline 3183 70
 const.str %85 x43616E6E6F74206D616B6520746865206170702062756E646C6520
 load.str %86 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 const.str %87 x3A2069747320666F6C64657220697320726561642D6F6E6C79
@@ -224654,20 +224660,20 @@ rt PRINTS %90 %89
 const.i32 %91 0
 rt PRINTNL %91
 line 1455
-incline 3183 70
+incline 3184 70
 const.i32 %92 1
 cvt.i64.i32 %93 %92
 system %93
 line 1455
-incline 3184 70
+incline 3185 70
 label ~I9599.1
 label ~I9599.E
 line 1455
-incline 3185 70
+incline 3186 70
 load.str %94 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 store.str $__STRING_APPBUNDLE %94
 line 1455
-incline 3186 70
+incline 3187 70
 load.str %95 $_FUNC_IRAPPBUNDLEEXE_STRING_B
 const.str %96 x2F436F6E74656E74732F4D61634F532F
 load.str %97 $_FUNC_IRAPPBUNDLEEXE_STRING_NM
@@ -224688,26 +224694,26 @@ local $_SUB_IREXERESOURCES_STRING_C str
 local $_SUB_IREXERESOURCES_LONG_RC i32
 local $_SUB_IREXERESOURCES_STRING_M str
 line 1455
-incline 3194 70
-line 1455
 incline 3195 70
+line 1455
+incline 3196 70
 load.str %0 $__STRING_OS
 const.str %1 x57494E
 ne.str %2 %0 %1
 jz %2 ~I9600.1
 line 1455
-incline 3195 70
+incline 3196 70
 addr %3 $_SUB_IREXERESOURCES_STRING_EXE
 call SUB_IRUNIXRESOURCES %3
 line 1455
-incline 3195 70
+incline 3196 70
 jmp ~EXIT
 line 1455
-incline 3195 70
+incline 3196 70
 label ~I9600.1
 label ~I9600.E
 line 1455
-incline 3196 70
+incline 3197 70
 load.i32 %4 $__LONG_EXEICONSET
 const.i32 %5 0
 eq.i32 %6 %4 %5
@@ -224718,41 +224724,41 @@ eq.i32 %10 %9 %8
 and.i32 %11 %6 %10
 jz %11 ~I9601.1
 line 1455
-incline 3196 70
+incline 3197 70
 jmp ~EXIT
 line 1455
-incline 3196 70
+incline 3197 70
 label ~I9601.1
 label ~I9601.E
 line 1455
-incline 3197 70
+incline 3198 70
 load.str %12 $__STRING_TMPDIR
 const.str %13 x7265736F75726365732E747874
 concat %14 %12 %13
 store.str $_SUB_IREXERESOURCES_STRING_SPEC %14
 line 1455
-incline 3198 70
+incline 3199 70
 load.str %15 $__STRING_TMPDIR
 const.str %16 x7265736F75726365732E657272
 concat %17 %15 %16
 store.str $_SUB_IREXERESOURCES_STRING_ERRF %17
 line 1455
-incline 3199 70
+incline 3200 70
 rt %18 FREEFILE
 store.i32 $_SUB_IREXERESOURCES_LONG_FH %18
 line 1455
-incline 3200 70
+incline 3201 70
 load.str %19 $_SUB_IREXERESOURCES_STRING_SPEC
 load.i32 %20 $_SUB_IREXERESOURCES_LONG_FH
 const.i32 %21 0
 const.i32 %22 2
 rt OPEN %19 %22 %20 %21
 line 1455
-incline 3201 70
+incline 3202 70
 load.i32 %23 $__LONG_EXEICONSET
 jz %23 ~I9602.1
 line 1455
-incline 3201 70
+incline 3202 70
 load.i32 %24 $_SUB_IREXERESOURCES_LONG_FH
 const.str %25 x69636F6E3D
 load.str %26 $__STRING_EXEICONPATH
@@ -224760,16 +224766,16 @@ concat %27 %25 %26
 rt PRINTS %24 %27
 rt PRINTNL %24
 line 1455
-incline 3201 70
+incline 3202 70
 label ~I9602.1
 label ~I9602.E
 line 1455
-incline 3202 70
+incline 3203 70
 load.str %28 $__STRING_VIFILEVERSIONNUM
 rt %29 LEN %28
 jz %29 ~I9603.1
 line 1455
-incline 3202 70
+incline 3203 70
 load.i32 %30 $_SUB_IREXERESOURCES_LONG_FH
 const.str %31 x46494C4556455253494F4E233D
 load.str %32 $__STRING_VIFILEVERSIONNUM
@@ -224777,16 +224783,16 @@ concat %33 %31 %32
 rt PRINTS %30 %33
 rt PRINTNL %30
 line 1455
-incline 3202 70
+incline 3203 70
 label ~I9603.1
 label ~I9603.E
 line 1455
-incline 3203 70
+incline 3204 70
 load.str %34 $__STRING_VIPRODUCTVERSIONNUM
 rt %35 LEN %34
 jz %35 ~I9604.1
 line 1455
-incline 3203 70
+incline 3204 70
 load.i32 %36 $_SUB_IREXERESOURCES_LONG_FH
 const.str %37 x50524F4455435456455253494F4E233D
 load.str %38 $__STRING_VIPRODUCTVERSIONNUM
@@ -224794,16 +224800,16 @@ concat %39 %37 %38
 rt PRINTS %36 %39
 rt PRINTNL %36
 line 1455
-incline 3203 70
+incline 3204 70
 label ~I9604.1
 label ~I9604.E
 line 1455
-incline 3204 70
+incline 3205 70
 load.str %40 $__STRING_VICOMPANYNAME
 rt %41 LEN %40
 jz %41 ~I9605.1
 line 1455
-incline 3204 70
+incline 3205 70
 load.i32 %42 $_SUB_IREXERESOURCES_LONG_FH
 const.str %43 x436F6D70616E794E616D653D
 load.str %44 $__STRING_VICOMPANYNAME
@@ -224811,16 +224817,16 @@ concat %45 %43 %44
 rt PRINTS %42 %45
 rt PRINTNL %42
 line 1455
-incline 3204 70
+incline 3205 70
 label ~I9605.1
 label ~I9605.E
 line 1455
-incline 3205 70
+incline 3206 70
 load.str %46 $__STRING_VIFILEDESCRIPTION
 rt %47 LEN %46
 jz %47 ~I9606.1
 line 1455
-incline 3205 70
+incline 3206 70
 load.i32 %48 $_SUB_IREXERESOURCES_LONG_FH
 const.str %49 x46696C654465736372697074696F6E3D
 load.str %50 $__STRING_VIFILEDESCRIPTION
@@ -224828,16 +224834,16 @@ concat %51 %49 %50
 rt PRINTS %48 %51
 rt PRINTNL %48
 line 1455
-incline 3205 70
+incline 3206 70
 label ~I9606.1
 label ~I9606.E
 line 1455
-incline 3206 70
+incline 3207 70
 load.str %52 $__STRING_VIFILEVERSION
 rt %53 LEN %52
 jz %53 ~I9607.1
 line 1455
-incline 3206 70
+incline 3207 70
 load.i32 %54 $_SUB_IREXERESOURCES_LONG_FH
 const.str %55 x46696C6556657273696F6E3D
 load.str %56 $__STRING_VIFILEVERSION
@@ -224845,16 +224851,16 @@ concat %57 %55 %56
 rt PRINTS %54 %57
 rt PRINTNL %54
 line 1455
-incline 3206 70
+incline 3207 70
 label ~I9607.1
 label ~I9607.E
 line 1455
-incline 3207 70
+incline 3208 70
 load.str %58 $__STRING_VIINTERNALNAME
 rt %59 LEN %58
 jz %59 ~I9608.1
 line 1455
-incline 3207 70
+incline 3208 70
 load.i32 %60 $_SUB_IREXERESOURCES_LONG_FH
 const.str %61 x496E7465726E616C4E616D653D
 load.str %62 $__STRING_VIINTERNALNAME
@@ -224862,16 +224868,16 @@ concat %63 %61 %62
 rt PRINTS %60 %63
 rt PRINTNL %60
 line 1455
-incline 3207 70
+incline 3208 70
 label ~I9608.1
 label ~I9608.E
 line 1455
-incline 3208 70
+incline 3209 70
 load.str %64 $__STRING_VILEGALCOPYRIGHT
 rt %65 LEN %64
 jz %65 ~I9609.1
 line 1455
-incline 3208 70
+incline 3209 70
 load.i32 %66 $_SUB_IREXERESOURCES_LONG_FH
 const.str %67 x4C6567616C436F707972696768743D
 load.str %68 $__STRING_VILEGALCOPYRIGHT
@@ -224879,16 +224885,16 @@ concat %69 %67 %68
 rt PRINTS %66 %69
 rt PRINTNL %66
 line 1455
-incline 3208 70
+incline 3209 70
 label ~I9609.1
 label ~I9609.E
 line 1455
-incline 3209 70
+incline 3210 70
 load.str %70 $__STRING_VILEGALTRADEMARKS
 rt %71 LEN %70
 jz %71 ~I9610.1
 line 1455
-incline 3209 70
+incline 3210 70
 load.i32 %72 $_SUB_IREXERESOURCES_LONG_FH
 const.str %73 x4C6567616C54726164656D61726B733D
 load.str %74 $__STRING_VILEGALTRADEMARKS
@@ -224896,16 +224902,16 @@ concat %75 %73 %74
 rt PRINTS %72 %75
 rt PRINTNL %72
 line 1455
-incline 3209 70
+incline 3210 70
 label ~I9610.1
 label ~I9610.E
 line 1455
-incline 3210 70
+incline 3211 70
 load.str %76 $__STRING_VIORIGINALFILENAME
 rt %77 LEN %76
 jz %77 ~I9611.1
 line 1455
-incline 3210 70
+incline 3211 70
 load.i32 %78 $_SUB_IREXERESOURCES_LONG_FH
 const.str %79 x4F726967696E616C46696C656E616D653D
 load.str %80 $__STRING_VIORIGINALFILENAME
@@ -224913,16 +224919,16 @@ concat %81 %79 %80
 rt PRINTS %78 %81
 rt PRINTNL %78
 line 1455
-incline 3210 70
+incline 3211 70
 label ~I9611.1
 label ~I9611.E
 line 1455
-incline 3211 70
+incline 3212 70
 load.str %82 $__STRING_VIPRODUCTNAME
 rt %83 LEN %82
 jz %83 ~I9612.1
 line 1455
-incline 3211 70
+incline 3212 70
 load.i32 %84 $_SUB_IREXERESOURCES_LONG_FH
 const.str %85 x50726F647563744E616D653D
 load.str %86 $__STRING_VIPRODUCTNAME
@@ -224930,16 +224936,16 @@ concat %87 %85 %86
 rt PRINTS %84 %87
 rt PRINTNL %84
 line 1455
-incline 3211 70
+incline 3212 70
 label ~I9612.1
 label ~I9612.E
 line 1455
-incline 3212 70
+incline 3213 70
 load.str %88 $__STRING_VIPRODUCTVERSION
 rt %89 LEN %88
 jz %89 ~I9613.1
 line 1455
-incline 3212 70
+incline 3213 70
 load.i32 %90 $_SUB_IREXERESOURCES_LONG_FH
 const.str %91 x50726F6475637456657273696F6E3D
 load.str %92 $__STRING_VIPRODUCTVERSION
@@ -224947,16 +224953,16 @@ concat %93 %91 %92
 rt PRINTS %90 %93
 rt PRINTNL %90
 line 1455
-incline 3212 70
+incline 3213 70
 label ~I9613.1
 label ~I9613.E
 line 1455
-incline 3213 70
+incline 3214 70
 load.str %94 $__STRING_VICOMMENTS
 rt %95 LEN %94
 jz %95 ~I9614.1
 line 1455
-incline 3213 70
+incline 3214 70
 load.i32 %96 $_SUB_IREXERESOURCES_LONG_FH
 const.str %97 x436F6D6D656E74733D
 load.str %98 $__STRING_VICOMMENTS
@@ -224964,16 +224970,16 @@ concat %99 %97 %98
 rt PRINTS %96 %99
 rt PRINTNL %96
 line 1455
-incline 3213 70
+incline 3214 70
 label ~I9614.1
 label ~I9614.E
 line 1455
-incline 3214 70
+incline 3215 70
 load.str %100 $__STRING_VIWEB
 rt %101 LEN %100
 jz %101 ~I9615.1
 line 1455
-incline 3214 70
+incline 3215 70
 load.i32 %102 $_SUB_IREXERESOURCES_LONG_FH
 const.str %103 x5765623D
 load.str %104 $__STRING_VIWEB
@@ -224981,28 +224987,28 @@ concat %105 %103 %104
 rt PRINTS %102 %105
 rt PRINTNL %102
 line 1455
-incline 3214 70
+incline 3215 70
 label ~I9615.1
 label ~I9615.E
 line 1455
-incline 3215 70
+incline 3216 70
 load.i32 %106 $_SUB_IREXERESOURCES_LONG_FH
 rt CLOSE %106
 line 1455
-incline 3216 70
+incline 3217 70
 load.str %107 $_SUB_IREXERESOURCES_STRING_ERRF
 rt %108 _FILEEXISTS %107
 jz %108 ~I9616.1
 line 1455
-incline 3216 70
+incline 3217 70
 load.str %109 $_SUB_IREXERESOURCES_STRING_ERRF
 rt KILL %109
 line 1455
-incline 3216 70
+incline 3217 70
 label ~I9616.1
 label ~I9616.E
 line 1455
-incline 3217 70
+incline 3218 70
 addr %110 $_SUB_IREXERESOURCES_STRING_RUNNER
 call %111 FUNC_SHELLARG %110
 const.str %112 x207265736F757263657320
@@ -225022,7 +225028,7 @@ concat %125 %124 %118
 concat %126 %125 %120
 store.str $_SUB_IREXERESOURCES_STRING_C %126
 line 1455
-incline 3219 70
+incline 3220 70
 const.i32 %127 34
 rt %128 CHR$ %127
 load.str %129 $_SUB_IREXERESOURCES_STRING_C
@@ -225033,64 +225039,64 @@ concat %133 %132 %131
 rt %134 SHELL %133
 store.i32 $_SUB_IREXERESOURCES_LONG_RC %134
 line 1455
-incline 3220 70
+incline 3221 70
 load.i32 %135 $_SUB_IREXERESOURCES_LONG_RC
 const.i32 %136 0
 eq.i32 %137 %135 %136
 jz %137 ~I9617.1
 line 1455
-incline 3220 70
+incline 3221 70
 jmp ~EXIT
 line 1455
-incline 3220 70
+incline 3221 70
 label ~I9617.1
 label ~I9617.E
 line 1455
-incline 3221 70
+incline 3222 70
 const.str %138 x
 store.str $_SUB_IREXERESOURCES_STRING_M %138
 line 1455
-incline 3222 70
+incline 3223 70
 load.str %139 $_SUB_IREXERESOURCES_STRING_ERRF
 rt %140 _FILEEXISTS %139
 jz %140 ~I9618.1
 line 1455
-incline 3223 70
+incline 3224 70
 rt %141 FREEFILE
 store.i32 $_SUB_IREXERESOURCES_LONG_FH %141
 line 1455
-incline 3224 70
+incline 3225 70
 load.str %142 $_SUB_IREXERESOURCES_STRING_ERRF
 load.i32 %143 $_SUB_IREXERESOURCES_LONG_FH
 const.i32 %144 0
 const.i32 %145 1
 rt OPEN %142 %145 %143 %144
 line 1455
-incline 3225 70
+incline 3226 70
 load.i32 %146 $_SUB_IREXERESOURCES_LONG_FH
 rt %147 EOF %146
 const.i32 %148 0
 eq.i32 %149 %147 %148
 jz %149 ~I9619.1
 line 1455
-incline 3225 70
+incline 3226 70
 load.i32 %150 $_SUB_IREXERESOURCES_LONG_FH
 rt %151 LINEINPUT %150
 store.str $_SUB_IREXERESOURCES_STRING_M %151
 line 1455
-incline 3225 70
+incline 3226 70
 label ~I9619.1
 label ~I9619.E
 line 1455
-incline 3226 70
+incline 3227 70
 load.i32 %152 $_SUB_IREXERESOURCES_LONG_FH
 rt CLOSE %152
 line 1455
-incline 3227 70
+incline 3228 70
 label ~I9618.1
 label ~I9618.E
 line 1455
-incline 3228 70
+incline 3229 70
 load.str %153 $_SUB_IREXERESOURCES_STRING_M
 const.i32 %154 9
 rt %155 LEFT$ %153 %154
@@ -225098,23 +225104,23 @@ const.str %156 x71622D657865633A20
 eq.str %157 %155 %156
 jz %157 ~I9620.1
 line 1455
-incline 3228 70
+incline 3229 70
 load.str %158 $_SUB_IREXERESOURCES_STRING_M
 const.i32 %159 10
 rt %160 MID$ %158 %159
 store.str $_SUB_IREXERESOURCES_STRING_M %160
 line 1455
-incline 3228 70
+incline 3229 70
 label ~I9620.1
 label ~I9620.E
 line 1455
-incline 3229 70
+incline 3230 70
 load.str %161 $_SUB_IREXERESOURCES_STRING_M
 const.str %162 x
 eq.str %163 %161 %162
 jz %163 ~I9621.1
 line 1455
-incline 3229 70
+incline 3230 70
 const.str %164 x7468652072756E6E657220656E646564207769746820636F646520
 load.i32 %165 $_SUB_IREXERESOURCES_LONG_RC
 cvt.i64.i32 %166 %165
@@ -225123,15 +225129,15 @@ rt %168 LTRIM$ %167
 concat %169 %164 %168
 store.str $_SUB_IREXERESOURCES_STRING_M %169
 line 1455
-incline 3229 70
+incline 3230 70
 label ~I9621.1
 label ~I9621.E
 line 1455
-incline 3230 70
+incline 3231 70
 const.i32 %170 0
 rt PRINTNL %170
 line 1455
-incline 3231 70
+incline 3232 70
 const.str %171 x43616E6E6F74206769766520
 load.str %172 $_SUB_IREXERESOURCES_STRING_EXE
 const.str %173 x206974732069636F6E20616E642076657273696F6E20696E666F726D6174696F6E3A20
@@ -225144,20 +225150,20 @@ rt PRINTS %178 %177
 const.i32 %179 0
 rt PRINTNL %179
 line 1455
-incline 3232 70
+incline 3233 70
 load.str %180 $_SUB_IREXERESOURCES_STRING_EXE
 rt %181 _FILEEXISTS %180
 jz %181 ~I9622.1
 line 1455
-incline 3232 70
+incline 3233 70
 load.str %182 $_SUB_IREXERESOURCES_STRING_EXE
 rt KILL %182
 line 1455
-incline 3232 70
+incline 3233 70
 label ~I9622.1
 label ~I9622.E
 line 1455
-incline 3233 70
+incline 3234 70
 const.i32 %183 1
 cvt.i64.i32 %184 %183
 system %184
@@ -225199,14 +225205,14 @@ local $~T9662 str
 local $~T9664 str
 local $~T9665 str
 line 1455
-incline 3241 70
-line 1455
 incline 3242 70
+line 1455
+incline 3243 70
 const.i32 %0 10
 rt %1 CHR$ %0
 store.str $_SUB_IRUNIXRESOURCES_STRING_LF %1
 line 1455
-incline 3243 70
+incline 3244 70
 load.str %2 $_SUB_IRUNIXRESOURCES_STRING_EXE
 load.str %3 $_SUB_IRUNIXRESOURCES_STRING_EXE
 const.str %4 x2F
@@ -225216,29 +225222,29 @@ add.i32 %7 %5 %6
 rt %8 MID$ %2 %7
 store.str $_SUB_IRUNIXRESOURCES_STRING_NM %8
 line 1455
-incline 3244 70
+incline 3245 70
 load.i32 %9 $__LONG_EXEICONSET
 jz %9 ~I9623.1
 line 1455
-incline 3245 70
+incline 3246 70
 rt %10 FREEFILE
 store.i32 $_SUB_IRUNIXRESOURCES_LONG_FH %10
 line 1455
-incline 3245 70
+incline 3246 70
 load.str %11 $__STRING_EXEICONPATH
 load.i32 %12 $_SUB_IRUNIXRESOURCES_LONG_FH
 const.i32 %13 0
 const.i32 %14 4
 rt OPEN %11 %14 %12 %13
 line 1455
-incline 3245 70
+incline 3246 70
 load.i32 %15 $_SUB_IRUNIXRESOURCES_LONG_FH
 rt %16 LOF %15
 cvt.i32.i64 %17 %16
 rt %18 SPACE$ %17
 store.str $_SUB_IRUNIXRESOURCES_STRING_ICO %18
 line 1455
-incline 3245 70
+incline 3246 70
 load.i32 %19 $_SUB_IRUNIXRESOURCES_LONG_FH
 const.i64 %20 -1
 load.str %21 $_SUB_IRUNIXRESOURCES_STRING_ICO
@@ -225246,69 +225252,69 @@ rt %22 LEN %21
 rt %23 GETSTR %19 %20 %22
 store.str $_SUB_IRUNIXRESOURCES_STRING_ICO %23
 line 1455
-incline 3245 70
+incline 3246 70
 load.i32 %24 $_SUB_IRUNIXRESOURCES_LONG_FH
 rt CLOSE %24
 line 1455
-incline 3246 70
+incline 3247 70
 label ~I9623.1
 label ~I9623.E
 line 1455
-incline 3247 70
+incline 3248 70
 load.str %25 $__STRING_VIPRODUCTNAME
 store.str $_SUB_IRUNIXRESOURCES_STRING_TITLE %25
 line 1455
-incline 3248 70
+incline 3249 70
 load.str %26 $_SUB_IRUNIXRESOURCES_STRING_TITLE
 rt %27 LEN %26
 const.i32 %28 0
 eq.i32 %29 %27 %28
 jz %29 ~I9624.1
 line 1455
-incline 3248 70
+incline 3249 70
 load.str %30 $__STRING_VIFILEDESCRIPTION
 store.str $_SUB_IRUNIXRESOURCES_STRING_TITLE %30
 line 1455
-incline 3248 70
+incline 3249 70
 label ~I9624.1
 label ~I9624.E
 line 1455
-incline 3249 70
+incline 3250 70
 load.str %31 $_SUB_IRUNIXRESOURCES_STRING_TITLE
 rt %32 LEN %31
 const.i32 %33 0
 eq.i32 %34 %32 %33
 jz %34 ~I9625.1
 line 1455
-incline 3249 70
+incline 3250 70
 load.str %35 $_SUB_IRUNIXRESOURCES_STRING_NM
 store.str $_SUB_IRUNIXRESOURCES_STRING_TITLE %35
 line 1455
-incline 3249 70
+incline 3250 70
 label ~I9625.1
 label ~I9625.E
 line 1455
-incline 3250 70
+incline 3251 70
 load.str %36 $__STRING_APPBUNDLE
 rt %37 LEN %36
 jz %37 ~I9626.1
 line 1455
-incline 3251 70
+incline 3252 70
 load.str %38 $_SUB_IRUNIXRESOURCES_STRING_ICO
 rt %39 LEN %38
 jz %39 ~I9627.1
 line 1455
-incline 3252 70
+incline 3253 70
 addr %40 $_SUB_IRUNIXRESOURCES_STRING_ICO
 call %41 FUNC_ICONICNS %40
 store.str $_SUB_IRUNIXRESOURCES_STRING_ICON %41
 line 1455
-incline 3253 70
+incline 3254 70
 load.str %42 $_SUB_IRUNIXRESOURCES_STRING_ICON
 rt %43 LEN %42
 jz %43 ~I9628.1
 line 1455
-incline 3254 70
+incline 3255 70
 load.str %44 $__STRING_APPBUNDLE
 const.str %45 x2F436F6E74656E74732F5265736F7572636573
 concat %46 %44 %45
@@ -225317,17 +225323,17 @@ const.i32 %48 0
 eq.i32 %49 %47 %48
 jz %49 ~I9629.1
 line 1455
-incline 3254 70
+incline 3255 70
 load.str %50 $__STRING_APPBUNDLE
 const.str %51 x2F436F6E74656E74732F5265736F7572636573
 concat %52 %50 %51
 rt MKDIR %52
 line 1455
-incline 3254 70
+incline 3255 70
 label ~I9629.1
 label ~I9629.E
 line 1455
-incline 3255 70
+incline 3256 70
 load.str %53 $__STRING_APPBUNDLE
 const.str %54 x2F436F6E74656E74732F5265736F75726365732F
 load.str %55 $_SUB_IRUNIXRESOURCES_STRING_NM
@@ -225340,7 +225346,7 @@ addr %60 $~T9630
 addr %61 $_SUB_IRUNIXRESOURCES_STRING_ICON
 call SUB_IRWRITEFILE %60 %61
 line 1455
-incline 3256 70
+incline 3257 70
 jmp ~I9628.E
 label ~I9628.1
 load.i8 %62 $__BYTE_QUIETMODE
@@ -225349,107 +225355,107 @@ cvt.i32.i8 %64 %62
 eq.i32 %65 %64 %63
 jz %65 ~I9628.2
 line 1455
-incline 3257 70
+incline 3258 70
 const.str %66 x4E6F74653A20746865202445584549434F4E2066696C6520686173206E6F20696D616765206F6620612073697A65206D61634F532075736573202831362C2033322C2036342C203132382C203235362C20353132206F72203130323420706978656C73293B20746865206170702067657473206E6F2069636F6E
 const.i32 %67 0
 rt PRINTS %67 %66
 const.i32 %68 0
 rt PRINTNL %68
 line 1455
-incline 3258 70
+incline 3259 70
 label ~I9628.2
 label ~I9628.E
 line 1455
-incline 3259 70
+incline 3260 70
 label ~I9627.1
 label ~I9627.E
 line 1455
-incline 3261 70
+incline 3262 70
 addr %69 $__STRING_VIPRODUCTVERSIONNUM
 call %70 FUNC_IRVERSIONTRIPLE %69
 store.str $_SUB_IRUNIXRESOURCES_STRING_SHORT %70
 line 1455
-incline 3262 70
+incline 3263 70
 load.str %71 $_SUB_IRUNIXRESOURCES_STRING_SHORT
 rt %72 LEN %71
 const.i32 %73 0
 eq.i32 %74 %72 %73
 jz %74 ~I9631.1
 line 1455
-incline 3262 70
+incline 3263 70
 addr %75 $__STRING_VIFILEVERSIONNUM
 call %76 FUNC_IRVERSIONTRIPLE %75
 store.str $_SUB_IRUNIXRESOURCES_STRING_SHORT %76
 line 1455
-incline 3262 70
+incline 3263 70
 label ~I9631.1
 label ~I9631.E
 line 1455
-incline 3263 70
+incline 3264 70
 load.str %77 $_SUB_IRUNIXRESOURCES_STRING_SHORT
 rt %78 LEN %77
 const.i32 %79 0
 eq.i32 %80 %78 %79
 jz %80 ~I9632.1
 line 1455
-incline 3263 70
+incline 3264 70
 const.str %81 x312E30
 store.str $_SUB_IRUNIXRESOURCES_STRING_SHORT %81
 line 1455
-incline 3263 70
+incline 3264 70
 label ~I9632.1
 label ~I9632.E
 line 1455
-incline 3264 70
+incline 3265 70
 addr %82 $__STRING_VIFILEVERSIONNUM
 call %83 FUNC_IRVERSIONTRIPLE %82
 store.str $_SUB_IRUNIXRESOURCES_STRING_VER %83
 line 1455
-incline 3265 70
+incline 3266 70
 load.str %84 $_SUB_IRUNIXRESOURCES_STRING_VER
 rt %85 LEN %84
 const.i32 %86 0
 eq.i32 %87 %85 %86
 jz %87 ~I9633.1
 line 1455
-incline 3265 70
+incline 3266 70
 load.str %88 $_SUB_IRUNIXRESOURCES_STRING_SHORT
 store.str $_SUB_IRUNIXRESOURCES_STRING_VER %88
 line 1455
-incline 3265 70
+incline 3266 70
 label ~I9633.1
 label ~I9633.E
 line 1455
-incline 3266 70
+incline 3267 70
 addr %89 $__STRING_VICOMPANYNAME
 call %90 FUNC_IRBUNDLEIDPART %89
 store.str $_SUB_IRUNIXRESOURCES_STRING_ID %90
 line 1455
-incline 3267 70
+incline 3268 70
 load.str %91 $_SUB_IRUNIXRESOURCES_STRING_ID
 rt %92 LEN %91
 const.i32 %93 0
 eq.i32 %94 %92 %93
 jz %94 ~I9634.1
 line 1455
-incline 3267 70
+incline 3268 70
 const.str %95 x6F72672E71626E65782E617070
 store.str $_SUB_IRUNIXRESOURCES_STRING_ID %95
 line 1455
-incline 3267 70
+incline 3268 70
 jmp ~I9634.E
 label ~I9634.1
 line 1455
-incline 3267 70
+incline 3268 70
 const.str %96 x636F6D2E
 load.str %97 $_SUB_IRUNIXRESOURCES_STRING_ID
 concat %98 %96 %97
 store.str $_SUB_IRUNIXRESOURCES_STRING_ID %98
 line 1455
-incline 3267 70
+incline 3268 70
 label ~I9634.E
 line 1455
-incline 3268 70
+incline 3269 70
 load.str %99 $_SUB_IRUNIXRESOURCES_STRING_ID
 const.str %100 x2E
 addr %101 $_SUB_IRUNIXRESOURCES_STRING_NM
@@ -225458,7 +225464,7 @@ concat %103 %99 %100
 concat %104 %103 %102
 store.str $_SUB_IRUNIXRESOURCES_STRING_ID %104
 line 1455
-incline 3269 70
+incline 3270 70
 const.str %105 x3C3F786D6C2076657273696F6E3D
 const.i32 %106 34
 rt %107 CHR$ %106
@@ -225484,7 +225490,7 @@ concat %126 %125 %117
 concat %127 %126 %118
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %127
 line 1455
-incline 3270 70
+incline 3271 70
 load.str %128 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %129 x3C21444F435459504520706C697374205055424C494320
 const.i32 %130 34
@@ -225512,7 +225518,7 @@ concat %151 %150 %141
 concat %152 %151 %142
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %152
 line 1455
-incline 3271 70
+incline 3272 70
 load.str %153 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %154 x3C706C6973742076657273696F6E3D
 const.i32 %155 34
@@ -225534,7 +225540,7 @@ concat %170 %169 %162
 concat %171 %170 %163
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %171
 line 1455
-incline 3272 70
+incline 3273 70
 load.str %172 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %173 x434642756E646C65446576656C6F706D656E74526567696F6E
 store.str $~T9635 %173
@@ -225546,7 +225552,7 @@ call %177 FUNC_IRPLISTKEY %174 %176
 concat %178 %172 %177
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %178
 line 1455
-incline 3273 70
+incline 3274 70
 load.str %179 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %180 x434642756E646C6545786563757461626C65
 store.str $~T9637 %180
@@ -225556,7 +225562,7 @@ call %183 FUNC_IRPLISTKEY %181 %182
 concat %184 %179 %183
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %184
 line 1455
-incline 3274 70
+incline 3275 70
 load.str %185 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %186 x434642756E646C654964656E746966696572
 store.str $~T9638 %186
@@ -225566,7 +225572,7 @@ call %189 FUNC_IRPLISTKEY %187 %188
 concat %190 %185 %189
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %190
 line 1455
-incline 3275 70
+incline 3276 70
 load.str %191 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %192 x434642756E646C65496E666F44696374696F6E61727956657273696F6E
 store.str $~T9639 %192
@@ -225578,7 +225584,7 @@ call %196 FUNC_IRPLISTKEY %193 %195
 concat %197 %191 %196
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %197
 line 1455
-incline 3276 70
+incline 3277 70
 load.str %198 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %199 x434642756E646C654E616D65
 store.str $~T9641 %199
@@ -225588,7 +225594,7 @@ call %202 FUNC_IRPLISTKEY %200 %201
 concat %203 %198 %202
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %203
 line 1455
-incline 3277 70
+incline 3278 70
 load.str %204 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %205 x434642756E646C65446973706C61794E616D65
 store.str $~T9642 %205
@@ -225598,7 +225604,7 @@ call %208 FUNC_IRPLISTKEY %206 %207
 concat %209 %204 %208
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %209
 line 1455
-incline 3278 70
+incline 3279 70
 load.str %210 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %211 x434642756E646C655061636B61676554797065
 store.str $~T9643 %211
@@ -225610,7 +225616,7 @@ call %215 FUNC_IRPLISTKEY %212 %214
 concat %216 %210 %215
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %216
 line 1455
-incline 3279 70
+incline 3280 70
 load.str %217 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %218 x434642756E646C6553686F727456657273696F6E537472696E67
 store.str $~T9645 %218
@@ -225620,7 +225626,7 @@ call %221 FUNC_IRPLISTKEY %219 %220
 concat %222 %217 %221
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %222
 line 1455
-incline 3280 70
+incline 3281 70
 load.str %223 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %224 x434642756E646C6556657273696F6E
 store.str $~T9646 %224
@@ -225630,12 +225636,12 @@ call %227 FUNC_IRPLISTKEY %225 %226
 concat %228 %223 %227
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %228
 line 1455
-incline 3281 70
+incline 3282 70
 load.str %229 $_SUB_IRUNIXRESOURCES_STRING_ICON
 rt %230 LEN %229
 jz %230 ~I9647.1
 line 1455
-incline 3281 70
+incline 3282 70
 load.str %231 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %232 x434642756E646C6549636F6E46696C65
 store.str $~T9648 %232
@@ -225649,16 +225655,16 @@ call %238 FUNC_IRPLISTKEY %233 %237
 concat %239 %231 %238
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %239
 line 1455
-incline 3281 70
+incline 3282 70
 label ~I9647.1
 label ~I9647.E
 line 1455
-incline 3282 70
+incline 3283 70
 load.str %240 $__STRING_VILEGALCOPYRIGHT
 rt %241 LEN %240
 jz %241 ~I9650.1
 line 1455
-incline 3282 70
+incline 3283 70
 load.str %242 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %243 x4E5348756D616E5265616461626C65436F70797269676874
 store.str $~T9651 %243
@@ -225668,16 +225674,16 @@ call %246 FUNC_IRPLISTKEY %244 %245
 concat %247 %242 %246
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %247
 line 1455
-incline 3282 70
+incline 3283 70
 label ~I9650.1
 label ~I9650.E
 line 1455
-incline 3283 70
+incline 3284 70
 load.str %248 $__STRING_VICOMMENTS
 rt %249 LEN %248
 jz %249 ~I9652.1
 line 1455
-incline 3283 70
+incline 3284 70
 load.str %250 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %251 x434642756E646C65476574496E666F537472696E67
 store.str $~T9653 %251
@@ -225687,11 +225693,11 @@ call %254 FUNC_IRPLISTKEY %252 %253
 concat %255 %250 %254
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %255
 line 1455
-incline 3283 70
+incline 3284 70
 label ~I9652.1
 label ~I9652.E
 line 1455
-incline 3284 70
+incline 3285 70
 load.str %256 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %257 x20203C6B65793E4E53486967685265736F6C7574696F6E43617061626C653C2F6B65793E
 load.str %258 $_SUB_IRUNIXRESOURCES_STRING_LF
@@ -225703,7 +225709,7 @@ concat %263 %262 %259
 concat %264 %263 %260
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %264
 line 1455
-incline 3285 70
+incline 3286 70
 load.str %265 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %266 x3C2F646963743E
 load.str %267 $_SUB_IRUNIXRESOURCES_STRING_LF
@@ -225715,7 +225721,7 @@ concat %272 %271 %268
 concat %273 %272 %269
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %273
 line 1455
-incline 3286 70
+incline 3287 70
 load.str %274 $__STRING_APPBUNDLE
 const.str %275 x2F436F6E74656E74732F496E666F2E706C697374
 concat %276 %274 %275
@@ -225724,43 +225730,43 @@ addr %277 $~T9654
 addr %278 $_SUB_IRUNIXRESOURCES_STRING_D
 call SUB_IRWRITEFILE %277 %278
 line 1455
-incline 3287 70
+incline 3288 70
 jmp ~EXIT
 line 1455
-incline 3288 70
+incline 3289 70
 label ~I9626.1
 label ~I9626.E
 line 1455
-incline 3289 70
+incline 3290 70
 load.i8 %279 $__BYTE_DESKTOPFILEWANTED
 const.i32 %280 0
 cvt.i32.i8 %281 %279
 eq.i32 %282 %281 %280
 jz %282 ~I9655.1
 line 1455
-incline 3289 70
+incline 3290 70
 jmp ~EXIT
 line 1455
-incline 3289 70
+incline 3290 70
 label ~I9655.1
 label ~I9655.E
 line 1455
-incline 3290 70
+incline 3291 70
 load.str %283 $_SUB_IRUNIXRESOURCES_STRING_ICO
 rt %284 LEN %283
 jz %284 ~I9656.1
 line 1455
-incline 3291 70
+incline 3292 70
 addr %285 $_SUB_IRUNIXRESOURCES_STRING_ICO
 call %286 FUNC_ICONBESTPNG %285
 store.str $_SUB_IRUNIXRESOURCES_STRING_ICON %286
 line 1455
-incline 3292 70
+incline 3293 70
 load.str %287 $_SUB_IRUNIXRESOURCES_STRING_ICON
 rt %288 LEN %287
 jz %288 ~I9657.1
 line 1455
-incline 3292 70
+incline 3293 70
 load.str %289 $_SUB_IRUNIXRESOURCES_STRING_EXE
 const.str %290 x2E706E67
 concat %291 %289 %290
@@ -225769,15 +225775,15 @@ addr %292 $~T9658
 addr %293 $_SUB_IRUNIXRESOURCES_STRING_ICON
 call SUB_IRWRITEFILE %292 %293
 line 1455
-incline 3292 70
+incline 3293 70
 label ~I9657.1
 label ~I9657.E
 line 1455
-incline 3293 70
+incline 3294 70
 label ~I9656.1
 label ~I9656.E
 line 1455
-incline 3294 70
+incline 3295 70
 const.str %294 x5B4465736B746F7020456E7472795D
 load.str %295 $_SUB_IRUNIXRESOURCES_STRING_LF
 const.str %296 x547970653D4170706C69636174696F6E
@@ -225787,7 +225793,7 @@ concat %299 %298 %296
 concat %300 %299 %297
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %300
 line 1455
-incline 3295 70
+incline 3296 70
 load.str %301 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %302 x4E616D653D
 addr %303 $_SUB_IRUNIXRESOURCES_STRING_TITLE
@@ -225798,7 +225804,7 @@ concat %307 %306 %304
 concat %308 %307 %305
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %308
 line 1455
-incline 3296 70
+incline 3297 70
 load.str %309 $__STRING_VIFILEDESCRIPTION
 rt %310 LEN %309
 load.str %311 $__STRING_VIFILEDESCRIPTION
@@ -225807,7 +225813,7 @@ ne.str %313 %311 %312
 and.i32 %314 %310 %313
 jz %314 ~I9659.1
 line 1455
-incline 3296 70
+incline 3297 70
 load.str %315 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %316 x436F6D6D656E743D
 addr %317 $__STRING_VIFILEDESCRIPTION
@@ -225818,16 +225824,16 @@ concat %321 %320 %318
 concat %322 %321 %319
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %322
 line 1455
-incline 3296 70
+incline 3297 70
 label ~I9659.1
 label ~I9659.E
 line 1455
-incline 3297 70
+incline 3298 70
 load.str %323 $__STRING_VIPRODUCTVERSION
 rt %324 LEN %323
 jz %324 ~I9660.1
 line 1455
-incline 3297 70
+incline 3298 70
 load.str %325 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %326 x582D56657273696F6E3D
 addr %327 $__STRING_VIPRODUCTVERSION
@@ -225838,11 +225844,11 @@ concat %331 %330 %328
 concat %332 %331 %329
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %332
 line 1455
-incline 3297 70
+incline 3298 70
 label ~I9660.1
 label ~I9660.E
 line 1455
-incline 3298 70
+incline 3299 70
 load.str %333 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %334 x457865633D
 addr %335 $_SUB_IRUNIXRESOURCES_STRING_EXE
@@ -225853,12 +225859,12 @@ concat %339 %338 %336
 concat %340 %339 %337
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %340
 line 1455
-incline 3299 70
+incline 3300 70
 load.str %341 $_SUB_IRUNIXRESOURCES_STRING_ICON
 rt %342 LEN %341
 jz %342 ~I9661.1
 line 1455
-incline 3299 70
+incline 3300 70
 load.str %343 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %344 x49636F6E3D
 load.str %345 $_SUB_IRUNIXRESOURCES_STRING_EXE
@@ -225873,17 +225879,17 @@ concat %352 %351 %349
 concat %353 %352 %350
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %353
 line 1455
-incline 3299 70
+incline 3300 70
 label ~I9661.1
 label ~I9661.E
 line 1455
-incline 3301 70
+incline 3302 70
 load.i32 %354 $__LONG_CONSOLEONLY
 load.i32 %355 $__LONG_CONSOLE
 or.i32 %356 %354 %355
 jz %356 ~I9663.1
 line 1455
-incline 3301 70
+incline 3302 70
 load.str %357 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %358 x5465726D696E616C3D74727565
 load.str %359 $_SUB_IRUNIXRESOURCES_STRING_LF
@@ -225891,11 +225897,11 @@ concat %360 %357 %358
 concat %361 %360 %359
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %361
 line 1455
-incline 3301 70
+incline 3302 70
 jmp ~I9663.E
 label ~I9663.1
 line 1455
-incline 3301 70
+incline 3302 70
 load.str %362 $_SUB_IRUNIXRESOURCES_STRING_D
 const.str %363 x5465726D696E616C3D66616C7365
 load.str %364 $_SUB_IRUNIXRESOURCES_STRING_LF
@@ -225903,10 +225909,10 @@ concat %365 %362 %363
 concat %366 %365 %364
 store.str $_SUB_IRUNIXRESOURCES_STRING_D %366
 line 1455
-incline 3301 70
+incline 3302 70
 label ~I9663.E
 line 1455
-incline 3302 70
+incline 3303 70
 load.str %367 $_SUB_IRUNIXRESOURCES_STRING_EXE
 const.str %368 x2E6465736B746F70
 concat %369 %367 %368
@@ -225915,7 +225921,7 @@ addr %370 $~T9664
 addr %371 $_SUB_IRUNIXRESOURCES_STRING_D
 call SUB_IRWRITEFILE %370 %371
 line 1455
-incline 3303 70
+incline 3304 70
 const.str %372 x63686D6F64202B7820
 load.str %373 $_SUB_IRUNIXRESOURCES_STRING_EXE
 const.str %374 x2E6465736B746F70
@@ -225927,14 +225933,14 @@ concat %378 %372 %377
 const.i32 %379 2
 rt sub_shell2 %378 %379
 line 1455
-incline 3304 70
+incline 3305 70
 load.i8 %380 $__BYTE_QUIETMODE
 const.i32 %381 0
 cvt.i32.i8 %382 %380
 eq.i32 %383 %382 %381
 jz %383 ~I9666.1
 line 1455
-incline 3304 70
+incline 3305 70
 const.str %384 x4465736B746F702066696C653A20
 load.str %385 $_SUB_IRUNIXRESOURCES_STRING_EXE
 const.str %386 x2E6465736B746F70
@@ -225945,7 +225951,7 @@ rt PRINTS %389 %388
 const.i32 %390 0
 rt PRINTNL %390
 line 1455
-incline 3304 70
+incline 3305 70
 label ~I9666.1
 label ~I9666.E
 label ~EXIT
@@ -225956,30 +225962,30 @@ param $_SUB_IRWRITEFILE_STRING_F str byref
 param $_SUB_IRWRITEFILE_STRING_D str byref
 local $_SUB_IRWRITEFILE_LONG_FH i32
 line 1455
-incline 3309 70
-line 1455
 incline 3310 70
+line 1455
+incline 3311 70
 addr %0 $_SUB_IRWRITEFILE_STRING_F
 call SUB_IRPREPAREOUTPUT %0
 line 1455
-incline 3311 70
+incline 3312 70
 rt %1 FREEFILE
 store.i32 $_SUB_IRWRITEFILE_LONG_FH %1
 line 1455
-incline 3312 70
+incline 3313 70
 load.str %2 $_SUB_IRWRITEFILE_STRING_F
 load.i32 %3 $_SUB_IRWRITEFILE_LONG_FH
 const.i32 %4 0
 const.i32 %5 4
 rt OPEN %2 %5 %3 %4
 line 1455
-incline 3313 70
+incline 3314 70
 load.i32 %6 $_SUB_IRWRITEFILE_LONG_FH
 const.i64 %7 -1
 load.str %8 $_SUB_IRWRITEFILE_STRING_D
 rt PUTSTR %6 %7 %8
 line 1455
-incline 3314 70
+incline 3315 70
 load.i32 %9 $_SUB_IRWRITEFILE_LONG_FH
 rt CLOSE %9
 label ~EXIT
@@ -225994,13 +226000,13 @@ local $_FUNC_IRVERSIONTRIPLE_LONG_Q i32
 local $_FUNC_IRVERSIONTRIPLE_LONG_N i32
 local $_FUNC_IRVERSIONTRIPLE_STRING_PART str
 line 1455
-incline 3319 70
-line 1455
 incline 3320 70
+line 1455
+incline 3321 70
 const.i32 %0 1
 store.i32 $_FUNC_IRVERSIONTRIPLE_LONG_P %0
 line 1455
-incline 3321 70
+incline 3322 70
 label ~W1125.T
 label ~W1125.C
 load.i32 %1 $_FUNC_IRVERSIONTRIPLE_LONG_P
@@ -226013,31 +226019,31 @@ lt.i32 %7 %5 %6
 and.i32 %8 %4 %7
 jz %8 ~W1125.X
 line 1455
-incline 3322 70
+incline 3323 70
 load.i32 %9 $_FUNC_IRVERSIONTRIPLE_LONG_P
 load.str %10 $_FUNC_IRVERSIONTRIPLE_STRING_V
 const.str %11 x2C
 rt %12 INSTR.n %9 %10 %11
 store.i32 $_FUNC_IRVERSIONTRIPLE_LONG_Q %12
 line 1455
-incline 3322 70
+incline 3323 70
 load.i32 %13 $_FUNC_IRVERSIONTRIPLE_LONG_Q
 const.i32 %14 0
 eq.i32 %15 %13 %14
 jz %15 ~I9667.1
 line 1455
-incline 3322 70
+incline 3323 70
 load.str %16 $_FUNC_IRVERSIONTRIPLE_STRING_V
 rt %17 LEN %16
 const.i32 %18 1
 add.i32 %19 %17 %18
 store.i32 $_FUNC_IRVERSIONTRIPLE_LONG_Q %19
 line 1455
-incline 3322 70
+incline 3323 70
 label ~I9667.1
 label ~I9667.E
 line 1455
-incline 3323 70
+incline 3324 70
 load.str %20 $_FUNC_IRVERSIONTRIPLE_STRING_V
 load.i32 %21 $_FUNC_IRVERSIONTRIPLE_LONG_P
 load.i32 %22 $_FUNC_IRVERSIONTRIPLE_LONG_Q
@@ -226048,35 +226054,35 @@ rt %26 RTRIM$ %25
 rt %27 LTRIM$ %26
 store.str $_FUNC_IRVERSIONTRIPLE_STRING_PART %27
 line 1455
-incline 3324 70
+incline 3325 70
 load.str %28 $_FUNC_IRVERSIONTRIPLE_STRING_PART
 rt %29 LEN %28
 const.i32 %30 0
 eq.i32 %31 %29 %30
 jz %31 ~I9668.1
 line 1455
-incline 3324 70
+incline 3325 70
 jmp ~W1125.X
 line 1455
-incline 3324 70
+incline 3325 70
 label ~I9668.1
 label ~I9668.E
 line 1455
-incline 3325 70
+incline 3326 70
 load.i32 %32 $_FUNC_IRVERSIONTRIPLE_LONG_N
 jz %32 ~I9669.1
 line 1455
-incline 3325 70
+incline 3326 70
 load.str %33 $_FUNC_IRVERSIONTRIPLE_STRING_R
 const.str %34 x2E
 concat %35 %33 %34
 store.str $_FUNC_IRVERSIONTRIPLE_STRING_R %35
 line 1455
-incline 3325 70
+incline 3326 70
 label ~I9669.1
 label ~I9669.E
 line 1455
-incline 3326 70
+incline 3327 70
 load.str %36 $_FUNC_IRVERSIONTRIPLE_STRING_R
 load.str %37 $_FUNC_IRVERSIONTRIPLE_STRING_PART
 rt %38 VAL.f80 %37
@@ -226085,23 +226091,23 @@ rt %40 LTRIM$ %39
 concat %41 %36 %40
 store.str $_FUNC_IRVERSIONTRIPLE_STRING_R %41
 line 1455
-incline 3327 70
+incline 3328 70
 load.i32 %42 $_FUNC_IRVERSIONTRIPLE_LONG_N
 const.i32 %43 1
 add.i32 %44 %42 %43
 store.i32 $_FUNC_IRVERSIONTRIPLE_LONG_N %44
 line 1455
-incline 3328 70
+incline 3329 70
 load.i32 %45 $_FUNC_IRVERSIONTRIPLE_LONG_Q
 const.i32 %46 1
 add.i32 %47 %45 %46
 store.i32 $_FUNC_IRVERSIONTRIPLE_LONG_P %47
 line 1455
-incline 3329 70
+incline 3330 70
 jmp ~W1125.C
 label ~W1125.X
 line 1455
-incline 3330 70
+incline 3331 70
 load.str %48 $_FUNC_IRVERSIONTRIPLE_STRING_R
 store.str $_FUNC_IRVERSIONTRIPLE_STRING_IRVERSIONTRIPLE %48
 label ~EXIT
@@ -226118,9 +226124,9 @@ local $~T9670 i64
 local $~T9671 i64
 local $~T9672 i64
 line 1455
-incline 3336 70
-line 1455
 incline 3337 70
+line 1455
+incline 3338 70
 const.i32 %0 1
 cvt.i64.i32 %1 %0
 store.i64 $~T9670 %1
@@ -226156,7 +226162,7 @@ gt.i64 %19 %11 %18
 jnz %19 ~F1126.X
 label ~F1126.B
 line 1455
-incline 3338 70
+incline 3339 70
 load.str %20 $_FUNC_IRBUNDLEIDPART_STRING_S
 load.i32 %21 $_FUNC_IRBUNDLEIDPART_LONG_I
 const.i32 %22 1
@@ -226164,7 +226170,7 @@ rt %23 MID$.n %20 %21 %22
 rt %24 LCASE$ %23
 store.str $_FUNC_IRBUNDLEIDPART_STRING_C %24
 line 1455
-incline 3339 70
+incline 3340 70
 load.str %25 $_FUNC_IRBUNDLEIDPART_STRING_C
 const.str %26 x61
 ge.str %27 %25 %26
@@ -226182,31 +226188,31 @@ and.i32 %38 %34 %37
 or.i32 %39 %31 %38
 jz %39 ~I9673.1
 line 1455
-incline 3339 70
+incline 3340 70
 load.str %40 $_FUNC_IRBUNDLEIDPART_STRING_R
 load.str %41 $_FUNC_IRBUNDLEIDPART_STRING_C
 concat %42 %40 %41
 store.str $_FUNC_IRBUNDLEIDPART_STRING_R %42
 line 1455
-incline 3339 70
+incline 3340 70
 jmp ~I9673.E
 label ~I9673.1
 line 1455
-incline 3339 70
+incline 3340 70
 load.str %43 $_FUNC_IRBUNDLEIDPART_STRING_R
 const.str %44 x2D
 concat %45 %43 %44
 store.str $_FUNC_IRBUNDLEIDPART_STRING_R %45
 line 1455
-incline 3339 70
+incline 3340 70
 label ~I9673.E
 line 1455
-incline 3340 70
+incline 3341 70
 label ~F1126.C
 jmp ~F1126.T
 label ~F1126.X
 line 1455
-incline 3341 70
+incline 3342 70
 load.str %46 $_FUNC_IRBUNDLEIDPART_STRING_R
 store.str $_FUNC_IRBUNDLEIDPART_STRING_IRBUNDLEIDPART %46
 label ~EXIT
@@ -226225,9 +226231,9 @@ local $~T9675 i64
 local $~T9676 i64
 local $~T9677 str
 line 1455
-incline 3346 70
-line 1455
 incline 3347 70
+line 1455
+incline 3348 70
 const.i32 %0 1
 cvt.i64.i32 %1 %0
 store.i64 $~T9674 %1
@@ -226263,30 +226269,30 @@ gt.i64 %19 %11 %18
 jnz %19 ~F1128.X
 label ~F1128.B
 line 1455
-incline 3348 70
+incline 3349 70
 load.str %20 $_FUNC_IRPLISTKEY_STRING_V
 load.i32 %21 $_FUNC_IRPLISTKEY_LONG_I
 const.i32 %22 1
 rt %23 MID$.n %20 %21 %22
 store.str $_FUNC_IRPLISTKEY_STRING_C %23
 line 1455
-incline 3349 70
+incline 3350 70
 load.str %24 $_FUNC_IRPLISTKEY_STRING_C
 store.str $~T9677 %24
 line 1455
-incline 3350 70
+incline 3351 70
 load.str %25 $~T9677
 const.str %26 x26
 eq.str %27 %25 %26
 jz %27 ~S1130.1
 line 1455
-incline 3350 70
+incline 3351 70
 load.str %28 $_FUNC_IRPLISTKEY_STRING_R
 const.str %29 x26616D703B
 concat %30 %28 %29
 store.str $_FUNC_IRPLISTKEY_STRING_R %30
 line 1455
-incline 3351 70
+incline 3352 70
 jmp ~S1130.E
 label ~S1130.1
 load.str %31 $~T9677
@@ -226294,13 +226300,13 @@ const.str %32 x3C
 eq.str %33 %31 %32
 jz %33 ~S1130.2
 line 1455
-incline 3351 70
+incline 3352 70
 load.str %34 $_FUNC_IRPLISTKEY_STRING_R
 const.str %35 x266C743B
 concat %36 %34 %35
 store.str $_FUNC_IRPLISTKEY_STRING_R %36
 line 1455
-incline 3352 70
+incline 3353 70
 jmp ~S1130.E
 label ~S1130.2
 load.str %37 $~T9677
@@ -226308,32 +226314,32 @@ const.str %38 x3E
 eq.str %39 %37 %38
 jz %39 ~S1130.3
 line 1455
-incline 3352 70
+incline 3353 70
 load.str %40 $_FUNC_IRPLISTKEY_STRING_R
 const.str %41 x2667743B
 concat %42 %40 %41
 store.str $_FUNC_IRPLISTKEY_STRING_R %42
 line 1455
-incline 3353 70
+incline 3354 70
 jmp ~S1130.E
 label ~S1130.3
 line 1455
-incline 3353 70
+incline 3354 70
 load.str %43 $_FUNC_IRPLISTKEY_STRING_R
 load.str %44 $_FUNC_IRPLISTKEY_STRING_C
 concat %45 %43 %44
 store.str $_FUNC_IRPLISTKEY_STRING_R %45
 line 1455
-incline 3354 70
+incline 3355 70
 label ~S1130.4
 label ~S1130.E
 line 1455
-incline 3355 70
+incline 3356 70
 label ~F1128.C
 jmp ~F1128.T
 label ~F1128.X
 line 1455
-incline 3356 70
+incline 3357 70
 const.str %46 x20203C6B65793E
 load.str %47 $_FUNC_IRPLISTKEY_STRING_K
 const.str %48 x3C2F6B65793E
@@ -226366,9 +226372,9 @@ local $~T9678 i64
 local $~T9679 i64
 local $~T9680 i64
 line 1455
-incline 3361 70
-line 1455
 incline 3362 70
+line 1455
+incline 3363 70
 const.i32 %0 1
 cvt.i64.i32 %1 %0
 store.i64 $~T9678 %1
@@ -226404,26 +226410,26 @@ gt.i64 %19 %11 %18
 jnz %19 ~F1131.X
 label ~F1131.B
 line 1455
-incline 3363 70
+incline 3364 70
 load.str %20 $_FUNC_IRDESKTOPVALUE_STRING_V
 load.i32 %21 $_FUNC_IRDESKTOPVALUE_LONG_I
 const.i32 %22 1
 rt %23 MID$.n %20 %21 %22
 store.str $_FUNC_IRDESKTOPVALUE_STRING_C %23
 line 1455
-incline 3364 70
+incline 3365 70
 load.str %24 $_FUNC_IRDESKTOPVALUE_STRING_C
 const.str %25 x5C
 eq.str %26 %24 %25
 jz %26 ~I9681.1
 line 1455
-incline 3365 70
+incline 3366 70
 load.str %27 $_FUNC_IRDESKTOPVALUE_STRING_R
 const.str %28 x5C5C
 concat %29 %27 %28
 store.str $_FUNC_IRDESKTOPVALUE_STRING_R %29
 line 1455
-incline 3366 70
+incline 3367 70
 jmp ~I9681.E
 label ~I9681.1
 load.str %30 $_FUNC_IRDESKTOPVALUE_STRING_C
@@ -226437,31 +226443,31 @@ eq.str %37 %34 %36
 or.i32 %38 %33 %37
 jz %38 ~I9681.2
 line 1455
-incline 3367 70
+incline 3368 70
 load.str %39 $_FUNC_IRDESKTOPVALUE_STRING_R
 const.str %40 x20
 concat %41 %39 %40
 store.str $_FUNC_IRDESKTOPVALUE_STRING_R %41
 line 1455
-incline 3368 70
+incline 3369 70
 jmp ~I9681.E
 label ~I9681.2
 line 1455
-incline 3369 70
+incline 3370 70
 load.str %42 $_FUNC_IRDESKTOPVALUE_STRING_R
 load.str %43 $_FUNC_IRDESKTOPVALUE_STRING_C
 concat %44 %42 %43
 store.str $_FUNC_IRDESKTOPVALUE_STRING_R %44
 line 1455
-incline 3370 70
+incline 3371 70
 label ~I9681.E
 line 1455
-incline 3371 70
+incline 3372 70
 label ~F1131.C
 jmp ~F1131.T
 label ~F1131.X
 line 1455
-incline 3372 70
+incline 3373 70
 load.str %45 $_FUNC_IRDESKTOPVALUE_STRING_R
 store.str $_FUNC_IRDESKTOPVALUE_STRING_IRDESKTOPVALUE %45
 label ~EXIT
@@ -226480,9 +226486,9 @@ local $~T9684 i64
 local $~T9685 str
 local $~T9686 str
 line 1455
-incline 3378 70
-line 1455
 incline 3379 70
+line 1455
+incline 3380 70
 const.i32 %0 1
 cvt.i64.i32 %1 %0
 store.i64 $~T9682 %1
@@ -226518,18 +226524,18 @@ gt.i64 %19 %11 %18
 jnz %19 ~F1133.X
 label ~F1133.B
 line 1455
-incline 3380 70
+incline 3381 70
 load.str %20 $_FUNC_IRDESKTOPEXEC_STRING_P
 load.i32 %21 $_FUNC_IRDESKTOPEXEC_LONG_I
 const.i32 %22 1
 rt %23 MID$.n %20 %21 %22
 store.str $_FUNC_IRDESKTOPEXEC_STRING_C %23
 line 1455
-incline 3381 70
+incline 3382 70
 load.str %24 $_FUNC_IRDESKTOPEXEC_STRING_C
 store.str $~T9685 %24
 line 1455
-incline 3382 70
+incline 3383 70
 load.str %25 $~T9685
 const.i32 %26 34
 rt %27 CHR$ %26
@@ -226548,7 +226554,7 @@ eq.str %39 %37 %38
 or.i32 %40 %36 %39
 jz %40 ~S1135.1
 line 1455
-incline 3382 70
+incline 3383 70
 load.str %41 $_FUNC_IRDESKTOPEXEC_STRING_R
 const.str %42 x5C
 load.str %43 $_FUNC_IRDESKTOPEXEC_STRING_C
@@ -226556,7 +226562,7 @@ concat %44 %41 %42
 concat %45 %44 %43
 store.str $_FUNC_IRDESKTOPEXEC_STRING_R %45
 line 1455
-incline 3383 70
+incline 3384 70
 jmp ~S1135.E
 label ~S1135.1
 load.str %46 $~T9685
@@ -226564,32 +226570,32 @@ const.str %47 x25
 eq.str %48 %46 %47
 jz %48 ~S1135.2
 line 1455
-incline 3383 70
+incline 3384 70
 load.str %49 $_FUNC_IRDESKTOPEXEC_STRING_R
 const.str %50 x2525
 concat %51 %49 %50
 store.str $_FUNC_IRDESKTOPEXEC_STRING_R %51
 line 1455
-incline 3384 70
+incline 3385 70
 jmp ~S1135.E
 label ~S1135.2
 line 1455
-incline 3384 70
+incline 3385 70
 load.str %52 $_FUNC_IRDESKTOPEXEC_STRING_R
 load.str %53 $_FUNC_IRDESKTOPEXEC_STRING_C
 concat %54 %52 %53
 store.str $_FUNC_IRDESKTOPEXEC_STRING_R %54
 line 1455
-incline 3385 70
+incline 3386 70
 label ~S1135.3
 label ~S1135.E
 line 1455
-incline 3386 70
+incline 3387 70
 label ~F1133.C
 jmp ~F1133.T
 label ~F1133.X
 line 1455
-incline 3388 70
+incline 3389 70
 const.i32 %55 34
 rt %56 CHR$ %55
 load.str %57 $_FUNC_IRDESKTOPEXEC_STRING_R
@@ -226639,40 +226645,40 @@ local $~T9697 i32
 local $~T9698 i32
 local $~T9699 str
 line 1455
-incline 3396 70
-line 1455
 incline 3397 70
 line 1455
 incline 3398 70
+line 1455
+incline 3399 70
 load.str %0 $__STRING_STDLIBPACKAGESUSED
 rt %1 LEN %0
 const.i32 %2 2
 lt.i32 %3 %1 %2
 jz %3 ~I9687.1
 line 1455
-incline 3398 70
+incline 3399 70
 jmp ~EXIT
 line 1455
-incline 3398 70
+incline 3399 70
 label ~I9687.1
 label ~I9687.E
 line 1455
-incline 3399 70
+incline 3400 70
 addr %4 $_SUB_IRCOPYPACKAGELIBS_STRING_EXE
 call %5 FUNC_GETFILEPATH %4
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_OUT %5
 line 1455
-incline 3400 70
+incline 3401 70
 load.str %6 $__STRING_STDLIBPACKAGESUSED
 const.i32 %7 2
 rt %8 MID$ %6 %7
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_USED %8
 line 1455
-incline 3401 70
+incline 3402 70
 const.i32 %9 1
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_P %9
 line 1455
-incline 3402 70
+incline 3403 70
 label ~W1136.T
 label ~W1136.C
 load.i32 %10 $_SUB_IRCOPYPACKAGELIBS_LONG_P
@@ -226681,27 +226687,27 @@ rt %12 LEN %11
 le.i32 %13 %10 %12
 jz %13 ~W1136.X
 line 1455
-incline 3403 70
+incline 3404 70
 load.i32 %14 $_SUB_IRCOPYPACKAGELIBS_LONG_P
 load.str %15 $_SUB_IRCOPYPACKAGELIBS_STRING_USED
 const.str %16 x40
 rt %17 INSTR.n %14 %15 %16
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_E %17
 line 1455
-incline 3404 70
+incline 3405 70
 load.i32 %18 $_SUB_IRCOPYPACKAGELIBS_LONG_E
 const.i32 %19 0
 eq.i32 %20 %18 %19
 jz %20 ~I9688.1
 line 1455
-incline 3404 70
+incline 3405 70
 jmp ~W1136.X
 line 1455
-incline 3404 70
+incline 3405 70
 label ~I9688.1
 label ~I9688.E
 line 1455
-incline 3405 70
+incline 3406 70
 load.str %21 $_SUB_IRCOPYPACKAGELIBS_STRING_USED
 load.i32 %22 $_SUB_IRCOPYPACKAGELIBS_LONG_P
 load.i32 %23 $_SUB_IRCOPYPACKAGELIBS_LONG_E
@@ -226710,13 +226716,13 @@ sub.i32 %25 %23 %24
 rt %26 MID$.n %21 %22 %25
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_PV %26
 line 1455
-incline 3406 70
+incline 3407 70
 load.i32 %27 $_SUB_IRCOPYPACKAGELIBS_LONG_E
 const.i32 %28 1
 add.i32 %29 %27 %28
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_P %29
 line 1455
-incline 3407 70
+incline 3408 70
 addr %30 $_SUB_IRCOPYPACKAGELIBS_STRING_PV
 const.i32 %31 1
 store.i32 $~T9689 %31
@@ -226724,7 +226730,7 @@ addr %32 $~T9689
 call %33 FUNC_STDLIB_INDEXFIELD %30 %32
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_NM %33
 line 1455
-incline 3407 70
+incline 3408 70
 addr %34 $_SUB_IRCOPYPACKAGELIBS_STRING_PV
 const.i32 %35 2
 store.i32 $~T9690 %35
@@ -226732,13 +226738,13 @@ addr %36 $~T9690
 call %37 FUNC_STDLIB_INDEXFIELD %34 %36
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_V %37
 line 1455
-incline 3408 70
+incline 3409 70
 addr %38 $_SUB_IRCOPYPACKAGELIBS_STRING_NM
 addr %39 $_SUB_IRCOPYPACKAGELIBS_STRING_V
 call %40 FUNC_STDLIB_PACKAGEDIR %38 %39
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_DIR %40
 line 1455
-incline 3409 70
+incline 3410 70
 load.str %41 $_SUB_IRCOPYPACKAGELIBS_STRING_DIR
 const.str %42 x696E6465782E747874
 concat %43 %41 %42
@@ -226747,11 +226753,11 @@ addr %44 $~T9691
 call %45 FUNC_STDLIB_READLINES %44
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_IDX %45
 line 1455
-incline 3410 70
+incline 3411 70
 const.i32 %46 1
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_Q %46
 line 1455
-incline 3411 70
+incline 3412 70
 label ~W1137.T
 label ~W1137.C
 load.i32 %47 $_SUB_IRCOPYPACKAGELIBS_LONG_Q
@@ -226760,7 +226766,7 @@ rt %49 LEN %48
 le.i32 %50 %47 %49
 jz %50 ~W1137.X
 line 1455
-incline 3412 70
+incline 3413 70
 load.i32 %51 $_SUB_IRCOPYPACKAGELIBS_LONG_Q
 load.str %52 $_SUB_IRCOPYPACKAGELIBS_STRING_IDX
 const.i32 %53 10
@@ -226768,7 +226774,7 @@ rt %54 CHR$ %53
 rt %55 INSTR.n %51 %52 %54
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_F %55
 line 1455
-incline 3413 70
+incline 3414 70
 load.str %56 $_SUB_IRCOPYPACKAGELIBS_STRING_IDX
 load.i32 %57 $_SUB_IRCOPYPACKAGELIBS_LONG_Q
 load.i32 %58 $_SUB_IRCOPYPACKAGELIBS_LONG_F
@@ -226777,13 +226783,13 @@ sub.i32 %60 %58 %59
 rt %61 MID$.n %56 %57 %60
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_L %61
 line 1455
-incline 3414 70
+incline 3415 70
 load.i32 %62 $_SUB_IRCOPYPACKAGELIBS_LONG_F
 const.i32 %63 1
 add.i32 %64 %62 %63
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_Q %64
 line 1455
-incline 3415 70
+incline 3416 70
 addr %65 $_SUB_IRCOPYPACKAGELIBS_STRING_L
 const.i32 %66 1
 store.i32 $~T9693 %66
@@ -226793,14 +226799,14 @@ const.str %69 x6C6962
 ne.str %70 %68 %69
 jz %70 ~I9692.1
 line 1455
-incline 3415 70
+incline 3416 70
 jmp ~W1137.C
 line 1455
-incline 3415 70
+incline 3416 70
 label ~I9692.1
 label ~I9692.E
 line 1455
-incline 3417 70
+incline 3418 70
 addr %71 $_SUB_IRCOPYPACKAGELIBS_STRING_L
 const.i32 %72 2
 store.i32 $~T9695 %72
@@ -226814,11 +226820,11 @@ cvt.i32.i16 %78 %76
 eq.i32 %79 %78 %77
 jz %79 ~I9694.1
 line 1455
-incline 3418 70
+incline 3419 70
 const.i32 %80 0
 rt PRINTNL %80
 line 1455
-incline 3419 70
+incline 3420 70
 const.str %81 x5061636B61676520
 load.str %82 $_SUB_IRCOPYPACKAGELIBS_STRING_NM
 const.str %83 x20
@@ -226845,16 +226851,16 @@ rt PRINTS %101 %100
 const.i32 %102 0
 rt PRINTNL %102
 line 1455
-incline 3420 70
+incline 3421 70
 const.i32 %103 1
 cvt.i64.i32 %104 %103
 system %104
 line 1455
-incline 3421 70
+incline 3422 70
 label ~I9694.1
 label ~I9694.E
 line 1455
-incline 3422 70
+incline 3423 70
 addr %105 $_SUB_IRCOPYPACKAGELIBS_STRING_DIR
 addr %106 $_SUB_IRCOPYPACKAGELIBS_STRING_L
 const.i32 %107 2
@@ -226866,18 +226872,18 @@ addr %110 $~T9699
 call %111 FUNC_STDLIB_PACKAGEFILE %105 %110
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_SRC %111
 line 1455
-incline 3423 70
+incline 3424 70
 load.str %112 $_SUB_IRCOPYPACKAGELIBS_STRING_SRC
 rt %113 _FILEEXISTS %112
 const.i32 %114 0
 eq.i32 %115 %113 %114
 jz %115 ~I9700.1
 line 1455
-incline 3424 70
+incline 3425 70
 const.i32 %116 0
 rt PRINTNL %116
 line 1455
-incline 3425 70
+incline 3426 70
 const.str %117 x5061636B61676520
 load.str %118 $_SUB_IRCOPYPACKAGELIBS_STRING_NM
 const.str %119 x20
@@ -226900,16 +226906,16 @@ rt PRINTS %134 %133
 const.i32 %135 0
 rt PRINTNL %135
 line 1455
-incline 3426 70
+incline 3427 70
 const.i32 %136 1
 cvt.i64.i32 %137 %136
 system %137
 line 1455
-incline 3427 70
+incline 3428 70
 label ~I9700.1
 label ~I9700.E
 line 1455
-incline 3428 70
+incline 3429 70
 load.str %138 $_SUB_IRCOPYPACKAGELIBS_STRING_OUT
 load.str %139 $_SUB_IRCOPYPACKAGELIBS_STRING_SRC
 load.str %140 $_SUB_IRCOPYPACKAGELIBS_STRING_SRC
@@ -226921,38 +226927,38 @@ rt %145 MID$ %139 %144
 concat %146 %138 %145
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_DST %146
 line 1455
-incline 3429 70
+incline 3430 70
 onerror L_QBERROR_TEST
 line 1455
-incline 3430 70
+incline 3431 70
 const.i32 %147 0
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_E %147
 line 1455
-incline 3431 70
+incline 3432 70
 rt %148 FREEFILE
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_FH %148
 line 1455
-incline 3431 70
+incline 3432 70
 load.str %149 $_SUB_IRCOPYPACKAGELIBS_STRING_SRC
 load.i32 %150 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 const.i32 %151 0
 const.i32 %152 4
 rt OPEN %149 %152 %150 %151
 line 1455
-incline 3432 70
+incline 3433 70
 load.i32 %153 $_SUB_IRCOPYPACKAGELIBS_LONG_E
 const.i32 %154 0
 eq.i32 %155 %153 %154
 jz %155 ~I9701.1
 line 1455
-incline 3432 70
+incline 3433 70
 load.i32 %156 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 rt %157 LOF %156
 cvt.i32.i64 %158 %157
 rt %159 SPACE$ %158
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_A %159
 line 1455
-incline 3432 70
+incline 3433 70
 load.i32 %160 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 const.i64 %161 -1
 load.str %162 $_SUB_IRCOPYPACKAGELIBS_STRING_A
@@ -226960,26 +226966,26 @@ rt %163 LEN %162
 rt %164 GETSTR %160 %161 %163
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_A %164
 line 1455
-incline 3432 70
+incline 3433 70
 load.i32 %165 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 rt CLOSE %165
 line 1455
-incline 3432 70
+incline 3433 70
 label ~I9701.1
 label ~I9701.E
 line 1455
-incline 3433 70
+incline 3434 70
 onerror L_QBERROR
 line 1455
-incline 3434 70
+incline 3435 70
 load.i32 %166 $_SUB_IRCOPYPACKAGELIBS_LONG_E
 jz %166 ~I9702.1
 line 1455
-incline 3435 70
+incline 3436 70
 const.i32 %167 0
 rt PRINTNL %167
 line 1455
-incline 3436 70
+incline 3437 70
 const.str %168 x43616E6E6F74207265616420
 load.str %169 $_SUB_IRCOPYPACKAGELIBS_STRING_SRC
 const.str %170 x206F66207061636B61676520
@@ -227002,16 +227008,16 @@ rt PRINTS %185 %184
 const.i32 %186 0
 rt PRINTNL %186
 line 1455
-incline 3437 70
+incline 3438 70
 const.i32 %187 1
 cvt.i64.i32 %188 %187
 system %188
 line 1455
-incline 3438 70
+incline 3439 70
 label ~I9702.1
 label ~I9702.E
 line 1455
-incline 3439 70
+incline 3440 70
 const.i32 %189 0
 rt %190 CHR$ %189
 load.str %191 $_SUB_IRCOPYPACKAGELIBS_STRING_SRC
@@ -227027,22 +227033,22 @@ concat %200 %190 %197
 concat %201 %200 %199
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_LIBKEY %201
 line 1455
-incline 3440 70
+incline 3441 70
 load.str %202 $__STRING_OS
 const.str %203 x57494E
 eq.str %204 %202 %203
 jz %204 ~I9703.1
 line 1455
-incline 3440 70
+incline 3441 70
 load.str %205 $_SUB_IRCOPYPACKAGELIBS_STRING_LIBKEY
 rt %206 UCASE$ %205
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_LIBKEY %206
 line 1455
-incline 3440 70
+incline 3441 70
 label ~I9703.1
 label ~I9703.E
 line 1455
-incline 3441 70
+incline 3442 70
 load.str %207 $_SUB_IRCOPYPACKAGELIBS_STRING_LIBNAMES
 load.str %208 $_SUB_IRCOPYPACKAGELIBS_STRING_LIBKEY
 rt %209 INSTR %207 %208
@@ -227050,33 +227056,33 @@ const.i32 %210 0
 gt.i32 %211 %209 %210
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_DUP %211
 line 1455
-incline 3442 70
+incline 3443 70
 load.str %212 $_SUB_IRCOPYPACKAGELIBS_STRING_LIBNAMES
 load.str %213 $_SUB_IRCOPYPACKAGELIBS_STRING_LIBKEY
 concat %214 %212 %213
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_LIBNAMES %214
 line 1455
-incline 3443 70
+incline 3444 70
 load.str %215 $_SUB_IRCOPYPACKAGELIBS_STRING_DST
 rt %216 _FILEEXISTS %215
 jz %216 ~I9704.1
 line 1455
-incline 3445 70
+incline 3446 70
 const.i32 %217 0
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_SAME %217
 line 1455
-incline 3446 70
+incline 3447 70
 rt %218 FREEFILE
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_FH %218
 line 1455
-incline 3446 70
+incline 3447 70
 load.str %219 $_SUB_IRCOPYPACKAGELIBS_STRING_DST
 load.i32 %220 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 const.i32 %221 0
 const.i32 %222 4
 rt OPEN %219 %222 %220 %221
 line 1455
-incline 3447 70
+incline 3448 70
 load.i32 %223 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 rt %224 LOF %223
 load.str %225 $_SUB_IRCOPYPACKAGELIBS_STRING_A
@@ -227085,14 +227091,14 @@ cvt.i64.i32 %227 %226
 eq.i64 %228 %224 %227
 jz %228 ~I9705.1
 line 1455
-incline 3447 70
+incline 3448 70
 load.i32 %229 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 rt %230 LOF %229
 cvt.i32.i64 %231 %230
 rt %232 SPACE$ %231
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_B %232
 line 1455
-incline 3447 70
+incline 3448 70
 load.i32 %233 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 const.i64 %234 -1
 load.str %235 $_SUB_IRCOPYPACKAGELIBS_STRING_B
@@ -227100,48 +227106,48 @@ rt %236 LEN %235
 rt %237 GETSTR %233 %234 %236
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_B %237
 line 1455
-incline 3447 70
+incline 3448 70
 load.str %238 $_SUB_IRCOPYPACKAGELIBS_STRING_A
 load.str %239 $_SUB_IRCOPYPACKAGELIBS_STRING_B
 eq.str %240 %238 %239
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_SAME %240
 line 1455
-incline 3447 70
+incline 3448 70
 label ~I9705.1
 label ~I9705.E
 line 1455
-incline 3448 70
+incline 3449 70
 load.i32 %241 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 rt CLOSE %241
 line 1455
-incline 3449 70
+incline 3450 70
 const.str %242 x
 store.str $_SUB_IRCOPYPACKAGELIBS_STRING_B %242
 line 1455
-incline 3450 70
+incline 3451 70
 load.i32 %243 $_SUB_IRCOPYPACKAGELIBS_LONG_SAME
 jz %243 ~I9706.1
 line 1455
-incline 3450 70
+incline 3451 70
 jmp ~W1137.C
 line 1455
-incline 3450 70
+incline 3451 70
 label ~I9706.1
 label ~I9706.E
 line 1455
-incline 3451 70
+incline 3452 70
 label ~I9704.1
 label ~I9704.E
 line 1455
-incline 3453 70
+incline 3454 70
 load.i32 %244 $_SUB_IRCOPYPACKAGELIBS_LONG_DUP
 jz %244 ~I9707.1
 line 1455
-incline 3454 70
+incline 3455 70
 const.i32 %245 0
 rt PRINTNL %245
 line 1455
-incline 3455 70
+incline 3456 70
 const.str %246 x54776F207061636B61676573207468652070726F6772616D2075736573206861766520646966666572656E74206C6962726172696573206E616D656420
 load.str %247 $_SUB_IRCOPYPACKAGELIBS_STRING_SRC
 load.str %248 $_SUB_IRCOPYPACKAGELIBS_STRING_SRC
@@ -227166,16 +227172,16 @@ rt PRINTS %265 %264
 const.i32 %266 0
 rt PRINTNL %266
 line 1455
-incline 3456 70
+incline 3457 70
 const.i32 %267 1
 cvt.i64.i32 %268 %267
 system %268
 line 1455
-incline 3457 70
+incline 3458 70
 label ~I9707.1
 label ~I9707.E
 line 1455
-incline 3459 70
+incline 3460 70
 load.str %269 $_SUB_IRCOPYPACKAGELIBS_STRING_DST
 rt %270 _FILEEXISTS %269
 load.i8 %271 $__BYTE_QUIETMODE
@@ -227185,7 +227191,7 @@ eq.i32 %274 %273 %272
 and.i32 %275 %270 %274
 jz %275 ~I9708.1
 line 1455
-incline 3459 70
+incline 3460 70
 const.str %276 x5265706C6163656420
 load.str %277 $_SUB_IRCOPYPACKAGELIBS_STRING_DST
 const.str %278 x207769746820746865206C696272617279206F6620
@@ -227202,64 +227208,64 @@ rt PRINTS %287 %286
 const.i32 %288 0
 rt PRINTNL %288
 line 1455
-incline 3459 70
+incline 3460 70
 label ~I9708.1
 label ~I9708.E
 line 1455
-incline 3460 70
+incline 3461 70
 addr %289 $_SUB_IRCOPYPACKAGELIBS_STRING_DST
 call SUB_IRPREPAREOUTPUT %289
 line 1455
-incline 3461 70
+incline 3462 70
 onerror L_QBERROR_TEST
 line 1455
-incline 3462 70
+incline 3463 70
 const.i32 %290 0
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_E %290
 line 1455
-incline 3463 70
+incline 3464 70
 rt %291 FREEFILE
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_FH %291
 line 1455
-incline 3463 70
+incline 3464 70
 load.str %292 $_SUB_IRCOPYPACKAGELIBS_STRING_DST
 load.i32 %293 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 const.i32 %294 0
 const.i32 %295 4
 rt OPEN %292 %295 %293 %294
 line 1455
-incline 3464 70
+incline 3465 70
 load.i32 %296 $_SUB_IRCOPYPACKAGELIBS_LONG_E
 const.i32 %297 0
 eq.i32 %298 %296 %297
 jz %298 ~I9709.1
 line 1455
-incline 3464 70
+incline 3465 70
 load.i32 %299 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 const.i64 %300 -1
 load.str %301 $_SUB_IRCOPYPACKAGELIBS_STRING_A
 rt PUTSTR %299 %300 %301
 line 1455
-incline 3464 70
+incline 3465 70
 load.i32 %302 $_SUB_IRCOPYPACKAGELIBS_LONG_FH
 rt CLOSE %302
 line 1455
-incline 3464 70
+incline 3465 70
 label ~I9709.1
 label ~I9709.E
 line 1455
-incline 3465 70
+incline 3466 70
 onerror L_QBERROR
 line 1455
-incline 3466 70
+incline 3467 70
 load.i32 %303 $_SUB_IRCOPYPACKAGELIBS_LONG_E
 jz %303 ~I9710.1
 line 1455
-incline 3467 70
+incline 3468 70
 const.i32 %304 0
 rt PRINTNL %304
 line 1455
-incline 3468 70
+incline 3469 70
 const.str %305 x43616E6E6F7420777269746520
 load.str %306 $_SUB_IRCOPYPACKAGELIBS_STRING_DST
 const.str %307 x2028697320746865206469736B2066756C6C3F29
@@ -227270,30 +227276,30 @@ rt PRINTS %310 %309
 const.i32 %311 0
 rt PRINTNL %311
 line 1455
-incline 3469 70
+incline 3470 70
 const.i32 %312 1
 cvt.i64.i32 %313 %312
 system %313
 line 1455
-incline 3470 70
+incline 3471 70
 label ~I9710.1
 label ~I9710.E
 line 1455
-incline 3471 70
+incline 3472 70
 load.i32 %314 $_SUB_IRCOPYPACKAGELIBS_LONG_N
 const.i32 %315 1
 add.i32 %316 %314 %315
 store.i32 $_SUB_IRCOPYPACKAGELIBS_LONG_N %316
 line 1455
-incline 3472 70
+incline 3473 70
 jmp ~W1137.C
 label ~W1137.X
 line 1455
-incline 3473 70
+incline 3474 70
 jmp ~W1136.C
 label ~W1136.X
 line 1455
-incline 3474 70
+incline 3475 70
 load.i32 %317 $_SUB_IRCOPYPACKAGELIBS_LONG_N
 const.i32 %318 0
 gt.i32 %319 %317 %318
@@ -227304,14 +227310,14 @@ eq.i32 %323 %322 %321
 and.i32 %324 %319 %323
 jz %324 ~I9711.1
 line 1455
-incline 3474 70
+incline 3475 70
 const.str %325 x436F7069656420746865206C6962726172696573206F6620746865207061636B616765732069742075736573206E65787420746F206974
 const.i32 %326 0
 rt PRINTS %326 %325
 const.i32 %327 0
 rt PRINTNL %327
 line 1455
-incline 3474 70
+incline 3475 70
 label ~I9711.1
 label ~I9711.E
 label ~EXIT
@@ -227330,26 +227336,26 @@ local $~T9719 i32
 local $~T9720 i32
 local $~T9722 i32
 line 1455
-incline 3480 70
-line 1455
 incline 3481 70
+line 1455
+incline 3482 70
 load.i8 %0 $__BYTE_RUNAFTERBUILD
 const.i32 %1 0
 cvt.i32.i8 %2 %0
 eq.i32 %3 %2 %1
 jz %3 ~I9712.1
 line 1455
-incline 3481 70
+incline 3482 70
 jmp ~EXIT
 line 1455
-incline 3481 70
+incline 3482 70
 label ~I9712.1
 label ~I9712.E
 line 1455
-incline 3482 70
+incline 3483 70
 call SUB_CLEANUPERRORHANDLER
 line 1455
-incline 3483 70
+incline 3484 70
 const.i32 %4 1
 cvt.i64.i32 %5 %4
 store.i64 $~T9713 %5
@@ -227384,33 +227390,33 @@ gt.i64 %22 %14 %21
 jnz %22 ~F1138.X
 label ~F1138.B
 line 1455
-incline 3483 70
+incline 3484 70
 load.i32 %23 $_SUB_IRRUNAFTERBUILD_LONG_K
 rt CLOSE %23
 line 1455
-incline 3483 70
+incline 3484 70
 label ~F1138.C
 jmp ~F1138.T
 label ~F1138.X
 line 1455
-incline 3484 70
+incline 3485 70
 rt %24 _STARTDIR$
 rt CHDIR %24
 line 1455
-incline 3485 70
+incline 3486 70
 addr %25 $_SUB_IRRUNAFTERBUILD_STRING_EXE
 call %26 FUNC_SHELLARG %25
 load.str %27 $__STRING_RUNARGS
 concat %28 %26 %27
 store.str $_SUB_IRRUNAFTERBUILD_STRING_C %28
 line 1455
-incline 3486 70
+incline 3487 70
 load.str %29 $__STRING_OS
 const.str %30 x57494E
 eq.str %31 %29 %30
 jz %31 ~I9716.1
 line 1455
-incline 3486 70
+incline 3487 70
 const.i32 %32 34
 rt %33 CHR$ %32
 load.str %34 $_SUB_IRRUNAFTERBUILD_STRING_C
@@ -227420,24 +227426,24 @@ concat %37 %33 %34
 concat %38 %37 %36
 store.str $_SUB_IRRUNAFTERBUILD_STRING_C %38
 line 1455
-incline 3486 70
+incline 3487 70
 label ~I9716.1
 label ~I9716.E
 line 1455
-incline 3487 70
+incline 3488 70
 load.i8 %39 $__BYTE_QUIETMODE
 const.i32 %40 0
 cvt.i32.i8 %41 %39
 eq.i32 %42 %41 %40
 jz %42 ~I9717.1
 line 1455
-incline 3488 70
+incline 3489 70
 const.i32 %43 111
 store.i32 $~T9718 %43
 addr %44 $~T9718
 call SUB_TUICOLOR %44
 line 1455
-incline 3488 70
+incline 3489 70
 const.str %45 x52756E6E696E6720
 load.str %46 $_SUB_IRRUNAFTERBUILD_STRING_EXE
 load.str %47 $__STRING_RUNARGSSHOWN
@@ -227448,52 +227454,52 @@ rt PRINTS %50 %49
 const.i32 %51 0
 rt PRINTNL %51
 line 1455
-incline 3489 70
+incline 3490 70
 call SUB_TUIDEFAULT
 line 1455
-incline 3489 70
+incline 3490 70
 const.i32 %52 0
 rt PRINTNL %52
 line 1455
-incline 3490 70
+incline 3491 70
 label ~I9717.1
 label ~I9717.E
 line 1455
-incline 3492 70
+incline 3493 70
 const.i32 %53 0
 store.i32 $~T9719 %53
 addr %54 $~T9719
 call SUB_STDERRFORMESSAGES %54
 line 1455
-incline 3493 70
+incline 3494 70
 load.str %55 $_SUB_IRRUNAFTERBUILD_STRING_C
 rt %56 SHELL %55
 store.i32 $_SUB_IRRUNAFTERBUILD_LONG_RC %56
 line 1455
-incline 3494 70
+incline 3495 70
 const.i32 %57 -1
 store.i32 $~T9720 %57
 addr %58 $~T9720
 call SUB_STDERRFORMESSAGES %58
 line 1455
-incline 3495 70
+incline 3496 70
 load.i8 %59 $__BYTE_QUIETMODE
 const.i32 %60 0
 cvt.i32.i8 %61 %59
 eq.i32 %62 %61 %60
 jz %62 ~I9721.1
 line 1455
-incline 3496 70
+incline 3497 70
 const.i32 %63 0
 rt PRINTNL %63
 line 1455
-incline 3497 70
+incline 3498 70
 const.i32 %64 248
 store.i32 $~T9722 %64
 addr %65 $~T9722
 call SUB_TUICOLOR %65
 line 1455
-incline 3497 70
+incline 3498 70
 const.str %66 x50726F6772616D20656E6465642C206578697420636F646520
 load.i32 %67 $_SUB_IRRUNAFTERBUILD_LONG_RC
 cvt.i64.i32 %68 %67
@@ -227505,14 +227511,14 @@ rt PRINTS %72 %71
 const.i32 %73 0
 rt PRINTNL %73
 line 1455
-incline 3498 70
+incline 3499 70
 call SUB_TUIDEFAULT
 line 1455
-incline 3499 70
+incline 3500 70
 label ~I9721.1
 label ~I9721.E
 line 1455
-incline 3500 70
+incline 3501 70
 load.i32 %74 $_SUB_IRRUNAFTERBUILD_LONG_RC
 cvt.i64.i32 %75 %74
 system %75
@@ -227523,50 +227529,50 @@ func SUB_IRPREPAREOUTPUT
 param $_SUB_IRPREPAREOUTPUT_STRING_PATH str byref
 local $_SUB_IRPREPAREOUTPUT_LONG_FH i32
 line 1455
-incline 3509 70
-line 1455
 incline 3510 70
-onerror L_QBERROR_TEST
 line 1455
 incline 3511 70
+onerror L_QBERROR_TEST
+line 1455
+incline 3512 70
 const.i32 %0 0
 store.i32 $__LONG_E %0
 line 1455
-incline 3512 70
+incline 3513 70
 load.str %1 $_SUB_IRPREPAREOUTPUT_STRING_PATH
 const.str %2 x2E6F6C64
 concat %3 %1 %2
 rt %4 _FILEEXISTS %3
 jz %4 ~I9723.1
 line 1455
-incline 3512 70
+incline 3513 70
 load.str %5 $_SUB_IRPREPAREOUTPUT_STRING_PATH
 const.str %6 x2E6F6C64
 concat %7 %5 %6
 rt KILL %7
 line 1455
-incline 3512 70
+incline 3513 70
 label ~I9723.1
 label ~I9723.E
 line 1455
-incline 3513 70
+incline 3514 70
 const.i32 %8 0
 store.i32 $__LONG_E %8
 line 1455
-incline 3514 70
+incline 3515 70
 load.str %9 $_SUB_IRPREPAREOUTPUT_STRING_PATH
 rt %10 _FILEEXISTS %9
 jz %10 ~I9724.1
 line 1455
-incline 3514 70
+incline 3515 70
 load.str %11 $_SUB_IRPREPAREOUTPUT_STRING_PATH
 rt KILL %11
 line 1455
-incline 3514 70
+incline 3515 70
 label ~I9724.1
 label ~I9724.E
 line 1455
-incline 3515 70
+incline 3516 70
 load.i32 %12 $__LONG_E
 const.i32 %13 0
 ne.i32 %14 %12 %13
@@ -227576,7 +227582,7 @@ eq.str %17 %15 %16
 and.i32 %18 %14 %17
 jz %18 ~I9725.1
 line 1455
-incline 3516 70
+incline 3517 70
 load.str %19 $_SUB_IRPREPAREOUTPUT_STRING_PATH
 const.str %20 x2E6F6C64
 concat %21 %19 %20
@@ -227585,72 +227591,72 @@ const.i32 %23 0
 eq.i32 %24 %22 %23
 jz %24 ~I9726.1
 line 1455
-incline 3516 70
+incline 3517 70
 const.i32 %25 0
 store.i32 $__LONG_E %25
 line 1455
-incline 3516 70
+incline 3517 70
 load.str %26 $_SUB_IRPREPAREOUTPUT_STRING_PATH
 load.str %27 $_SUB_IRPREPAREOUTPUT_STRING_PATH
 const.str %28 x2E6F6C64
 concat %29 %27 %28
 rt NAME %26 %29
 line 1455
-incline 3516 70
+incline 3517 70
 label ~I9726.1
 label ~I9726.E
 line 1455
-incline 3517 70
+incline 3518 70
 label ~I9725.1
 label ~I9725.E
 line 1455
-incline 3518 70
+incline 3519 70
 load.i32 %30 $__LONG_E
 const.i32 %31 0
 eq.i32 %32 %30 %31
 jz %32 ~I9727.1
 line 1455
-incline 3519 70
+incline 3520 70
 rt %33 FREEFILE
 store.i32 $_SUB_IRPREPAREOUTPUT_LONG_FH %33
 line 1455
-incline 3520 70
+incline 3521 70
 load.str %34 $_SUB_IRPREPAREOUTPUT_STRING_PATH
 load.i32 %35 $_SUB_IRPREPAREOUTPUT_LONG_FH
 const.i32 %36 0
 const.i32 %37 4
 rt OPEN %34 %37 %35 %36
 line 1455
-incline 3521 70
+incline 3522 70
 load.i32 %38 $__LONG_E
 const.i32 %39 0
 eq.i32 %40 %38 %39
 jz %40 ~I9728.1
 line 1455
-incline 3521 70
+incline 3522 70
 load.i32 %41 $_SUB_IRPREPAREOUTPUT_LONG_FH
 rt CLOSE %41
 line 1455
-incline 3521 70
+incline 3522 70
 label ~I9728.1
 label ~I9728.E
 line 1455
-incline 3522 70
+incline 3523 70
 label ~I9727.1
 label ~I9727.E
 line 1455
-incline 3523 70
+incline 3524 70
 onerror L_QBERROR
 line 1455
-incline 3524 70
+incline 3525 70
 load.i32 %42 $__LONG_E
 jz %42 ~I9729.1
 line 1455
-incline 3525 70
+incline 3526 70
 const.i32 %43 0
 rt PRINTNL %43
 line 1455
-incline 3526 70
+incline 3527 70
 const.str %44 x43616E6E6F7420777269746520
 load.str %45 $_SUB_IRPREPAREOUTPUT_STRING_PATH
 const.str %46 x3A207468652066696C6520697320696E2075736520286973207468652070726F6772616D207374696C6C2072756E6E696E673F292C206F72206974206F722069747320666F6C64657220697320726561642D6F6E6C79
@@ -227661,12 +227667,12 @@ rt PRINTS %49 %48
 const.i32 %50 0
 rt PRINTNL %50
 line 1455
-incline 3527 70
+incline 3528 70
 const.i32 %51 1
 cvt.i64.i32 %52 %51
 system %52
 line 1455
-incline 3528 70
+incline 3529 70
 label ~I9729.1
 label ~I9729.E
 label ~EXIT
@@ -227680,40 +227686,40 @@ local $_FUNC_IRUSESGPU_STRING_N str
 local $_FUNC_IRUSESGPU_LONG_P i32
 local $_FUNC_IRUSESGPU_LONG_E i32
 line 1455
-incline 3536 70
-line 1455
 incline 3537 70
+line 1455
+incline 3538 70
 const.str %0 x6D657368206472617733642063616D65726120616D6269656E74206C6967687420636C656172336420677075336420736861646572206C6F61646D6F64656C206D6170747269616E676C6520646570746862756666657220667265656D65736820667265656C69676874206672656573686164657220
 store.str $_FUNC_IRUSESGPU_STRING_L %0
 line 1455
-incline 3538 70
+incline 3539 70
 const.i32 %1 1
 store.i32 $_FUNC_IRUSESGPU_LONG_P %1
 line 1455
-incline 3539 70
+incline 3540 70
 label ~W1140.T
 line 1455
-incline 3540 70
+incline 3541 70
 load.i32 %2 $_FUNC_IRUSESGPU_LONG_P
 load.str %3 $_FUNC_IRUSESGPU_STRING_L
 const.str %4 x20
 rt %5 INSTR.n %2 %3 %4
 store.i32 $_FUNC_IRUSESGPU_LONG_E %5
 line 1455
-incline 3541 70
+incline 3542 70
 load.i32 %6 $_FUNC_IRUSESGPU_LONG_E
 const.i32 %7 0
 eq.i32 %8 %6 %7
 jz %8 ~I9730.1
 line 1455
-incline 3541 70
+incline 3542 70
 jmp ~W1140.X
 line 1455
-incline 3541 70
+incline 3542 70
 label ~I9730.1
 label ~I9730.E
 line 1455
-incline 3542 70
+incline 3543 70
 load.str %9 $_FUNC_IRUSESGPU_STRING_L
 load.i32 %10 $_FUNC_IRUSESGPU_LONG_P
 load.i32 %11 $_FUNC_IRUSESGPU_LONG_E
@@ -227722,7 +227728,7 @@ sub.i32 %13 %11 %12
 rt %14 MID$.n %9 %10 %13
 store.str $_FUNC_IRUSESGPU_STRING_N %14
 line 1455
-incline 3544 70
+incline 3545 70
 load.str %15 $_FUNC_IRUSESGPU_STRING_Q
 const.str %16 x5F5F
 load.str %17 $_FUNC_IRUSESGPU_STRING_N
@@ -227730,25 +227736,25 @@ concat %18 %16 %17
 rt %19 INSTR %15 %18
 jz %19 ~I9731.1
 line 1455
-incline 3544 70
+incline 3545 70
 const.i32 %20 -1
 cvt.i16.i32 %21 %20
 store.i16 $_FUNC_IRUSESGPU_INTEGER_IRUSESGPU %21
 line 1455
-incline 3544 70
+incline 3545 70
 jmp ~EXIT
 line 1455
-incline 3544 70
+incline 3545 70
 label ~I9731.1
 label ~I9731.E
 line 1455
-incline 3545 70
+incline 3546 70
 load.i32 %22 $_FUNC_IRUSESGPU_LONG_E
 const.i32 %23 1
 add.i32 %24 %22 %23
 store.i32 $_FUNC_IRUSESGPU_LONG_P %24
 line 1455
-incline 3546 70
+incline 3547 70
 label ~W1140.C
 jmp ~W1140.T
 label ~W1140.X
@@ -227760,23 +227766,23 @@ func SUB_IRGUISUBSYSTEM
 param $_SUB_IRGUISUBSYSTEM_STRING_EXE str byref
 local $_SUB_IRGUISUBSYSTEM_LONG_PE i32
 line 1455
-incline 3552 70
-line 1455
 incline 3553 70
+line 1455
+incline 3554 70
 load.str %0 $_SUB_IRGUISUBSYSTEM_STRING_EXE
 rt %1 LEN %0
 const.i32 %2 64
 lt.i32 %3 %1 %2
 jz %3 ~I9732.1
 line 1455
-incline 3553 70
+incline 3554 70
 jmp ~EXIT
 line 1455
-incline 3553 70
+incline 3554 70
 label ~I9732.1
 label ~I9732.E
 line 1455
-incline 3554 70
+incline 3555 70
 load.str %4 $_SUB_IRGUISUBSYSTEM_STRING_EXE
 const.i32 %5 2
 rt %6 LEFT$ %4 %5
@@ -227784,14 +227790,14 @@ const.str %7 x4D5A
 ne.str %8 %6 %7
 jz %8 ~I9733.1
 line 1455
-incline 3554 70
+incline 3555 70
 jmp ~EXIT
 line 1455
-incline 3554 70
+incline 3555 70
 label ~I9733.1
 label ~I9733.E
 line 1455
-incline 3555 70
+incline 3556 70
 load.str %9 $_SUB_IRGUISUBSYSTEM_STRING_EXE
 const.i32 %10 61
 const.i32 %11 4
@@ -227799,7 +227805,7 @@ rt %12 MID$.n %9 %10 %11
 rt %13 CVL %12
 store.i32 $_SUB_IRGUISUBSYSTEM_LONG_PE %13
 line 1455
-incline 3556 70
+incline 3557 70
 load.i32 %14 $_SUB_IRGUISUBSYSTEM_LONG_PE
 const.i32 %15 0
 le.i32 %16 %14 %15
@@ -227812,14 +227818,14 @@ gt.i32 %22 %19 %21
 or.i32 %23 %16 %22
 jz %23 ~I9734.1
 line 1455
-incline 3556 70
+incline 3557 70
 jmp ~EXIT
 line 1455
-incline 3556 70
+incline 3557 70
 label ~I9734.1
 label ~I9734.E
 line 1455
-incline 3557 70
+incline 3558 70
 load.str %24 $_SUB_IRGUISUBSYSTEM_STRING_EXE
 load.i32 %25 $_SUB_IRGUISUBSYSTEM_LONG_PE
 const.i32 %26 1
@@ -227836,14 +227842,14 @@ concat %36 %35 %34
 ne.str %37 %29 %36
 jz %37 ~I9735.1
 line 1455
-incline 3557 70
+incline 3558 70
 jmp ~EXIT
 line 1455
-incline 3557 70
+incline 3558 70
 label ~I9735.1
 label ~I9735.E
 line 1455
-incline 3558 70
+incline 3559 70
 load.str %38 $_SUB_IRGUISUBSYSTEM_STRING_EXE
 load.i32 %39 $_SUB_IRGUISUBSYSTEM_LONG_PE
 const.i32 %40 93
@@ -227856,7 +227862,7 @@ cvt.i32.i16 %46 %44
 eq.i32 %47 %46 %45
 jz %47 ~I9736.1
 line 1455
-incline 3558 70
+incline 3559 70
 load.str %48 $_SUB_IRGUISUBSYSTEM_STRING_EXE
 load.i32 %49 $_SUB_IRGUISUBSYSTEM_LONG_PE
 const.i32 %50 93
@@ -227868,7 +227874,7 @@ const.i32 %55 2
 rt %56 MIDSET.n %48 %51 %55 %54
 store.str $_SUB_IRGUISUBSYSTEM_STRING_EXE %56
 line 1455
-incline 3558 70
+incline 3559 70
 label ~I9736.1
 label ~I9736.E
 label ~EXIT

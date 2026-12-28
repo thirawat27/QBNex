@@ -175,7 +175,7 @@ Cranelift.
 The compiler is self-hosting: it is written in QBNex BASIC (about 35,000 lines in `compiler/`) and
 compiles itself. Graphics, windowing, sound, fonts and images come from the Rust runtime (winit,
 softbuffer, cpal, skrifa, and wgpu for the optional GPU path); no OpenGL, FreeGLUT, FreeType or
-miniaudio library is linked. `SUB _GL` gets its OpenGL context through the Rust glutin crate.
+miniaudio library is linked. `SUB _GL` gets its OpenGL context through the Rust glutin crate (on macOS from CGL).
 
 Repository: https://github.com/thirawat27/QBNex
 

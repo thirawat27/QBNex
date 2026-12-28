@@ -2943,11 +2943,12 @@ END SUB
 
 'A program that says nothing about its console or window ($CONSOLE, $SCREENHIDE, ...) and
 'cannot reach anything that needs a window is a console program (after IrMarkUsed).
+'SUB _GL draws in the window, whatever else the program does.
 SUB IrAutoConsole
     DIM i AS LONG
     IF AutoConsoleOnlyEligible = 0 OR ConsoleOnly <> 0 THEN EXIT SUB
     FOR i = 1 TO IrFnN
-        IF IrFnUsed(i) <> 0 AND IrFnGui(i) <> 0 THEN EXIT SUB
+        IF IrFnUsed(i) <> 0 AND (IrFnGui(i) <> 0 OR IrFnName(i) = "SUB__GL") THEN EXIT SUB
     NEXT
     ConsoleOnly = 1: Console = 1: AutoConsoleOnlyActive = -1
 END SUB
