@@ -12,10 +12,12 @@
 
 use std::cell::RefCell;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+
+use sha2::Digest;
 
 /// What an `hf:` reference names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,6 +238,57 @@ fn is_model_file(name: &str) -> bool {
     !name.contains('/') && safe_file_path(name) && (NAMES.contains(&name) || name.ends_with(".safetensors"))
 }
 
+/// A file in the list of a repository.
+struct RepoFile {
+    name: String,
+    size: Option<u64>,
+    /// The SHA-256 of a file in large file storage.
+    sha256: Option<String>,
+    /// The git object id of any other file.
+    blob: Option<String>,
+}
+
+impl RepoFile {
+    fn of(v: &serde_json::Value) -> Option<RepoFile> {
+        let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
+        let large = v["lfs"].is_object();
+        Some(RepoFile {
+            name: text(&v["rfilename"])?,
+            size: v["size"].as_u64(),
+            sha256: text(&v["lfs"]["sha256"]),
+            // of a large file, this is the id of the pointer git keeps in its place
+            blob: text(&v["blobId"]).filter(|_| !large),
+        })
+    }
+
+    /// Whether the file at `path`, of `len` bytes, is this one, as far as the list tells.
+    fn is_at(&self, path: &Path, len: u64) -> bool {
+        if self.size.is_some_and(|s| s != len) {
+            return false;
+        }
+        match (&self.sha256, &self.blob) {
+            (Some(want), _) => hash_file(sha2::Sha256::new(), path).is_ok_and(|h| h.eq_ignore_ascii_case(want)),
+            (None, Some(want)) => {
+                let start = sha1::Sha1::new_with_prefix(format!("blob {len}\0"));
+                hash_file(start, path).is_ok_and(|h| h.eq_ignore_ascii_case(want))
+            }
+            (None, None) => true,
+        }
+    }
+}
+
+/// `hash` over the contents of a file (gigabytes), as lower-case hex.
+fn hash_file(mut hash: impl Digest, path: &Path) -> std::io::Result<String> {
+    let mut f = fs::File::open(path)?;
+    let mut buf = vec![0; 1 << 20];
+    loop {
+        match f.read(&mut buf)? {
+            0 => return Ok(hex::encode(hash.finalize())),
+            n => hash.update(&buf[..n]),
+        }
+    }
+}
+
 fn fetch_repo(ep: &str, repo: &str, revision: &str, progress: &AtomicU64, total: &AtomicU64) -> Result<PathBuf, String> {
     let url = format!("{ep}/api/models/{repo}/revision/{}?blobs=true", encode(revision));
     let resp = crate::http::request("GET", &url, &auth_headers(), &[], 30_000)?;
@@ -243,30 +296,28 @@ fn fetch_repo(ep: &str, repo: &str, revision: &str, progress: &AtomicU64, total:
         return Err(status_error(resp.status, &resp.headers, repo, None));
     }
     let info: serde_json::Value = serde_json::from_slice(&resp.body).map_err(|e| format!("bad file list from Hugging Face for {repo}: {e}"))?;
-    let files: Vec<(String, Option<u64>)> = info["siblings"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|s| Some((s["rfilename"].as_str()?.to_string(), s["size"].as_u64())))
-                .filter(|(n, _)| is_model_file(n))
-                .collect()
-        })
-        .unwrap_or_default();
-    if !files.iter().any(|(n, _)| n.ends_with(".safetensors")) {
+    let files: Vec<RepoFile> = info["siblings"].as_array().into_iter().flatten().filter_map(RepoFile::of).filter(|f| is_model_file(&f.name)).collect();
+    if !files.iter().any(|f| f.name.ends_with(".safetensors")) {
         return Err(format!("{repo} has no .safetensors model files; give one file instead (hf:{repo}/<file>)"));
     }
     let dir = repo_dir(repo, revision);
-    total.store(files.iter().filter_map(|(_, s)| *s).sum(), Ordering::Relaxed);
-    for (name, size) in &files {
-        let dest = under(&dir, name)?;
+    // a branch may move while its files are downloaded: they all come from the listed commit
+    let commit = info["sha"].as_str().unwrap_or(revision);
+    total.store(files.iter().filter_map(|f| f.size).sum(), Ordering::Relaxed);
+    for f in &files {
+        let dest = under(&dir, &f.name)?;
         if let Ok(m) = fs::metadata(&dest) {
-            if size.is_none() {
-                total.fetch_add(m.len(), Ordering::Relaxed);
+            if f.is_at(&dest, m.len()) {
+                if f.size.is_none() {
+                    total.fetch_add(m.len(), Ordering::Relaxed);
+                }
+                progress.fetch_add(m.len(), Ordering::Relaxed);
+                continue;
             }
-            progress.fetch_add(m.len(), Ordering::Relaxed);
-            continue;
+            // left by an earlier download, of another commit
+            fs::remove_file(&dest).map_err(|e| format!("cannot replace {}: {e}", dest.display()))?;
         }
-        download(&file_url(ep, repo, revision, name), &dest, repo, name, progress, total, *size)?;
+        download(&file_url(ep, repo, commit, &f.name), &dest, repo, &f.name, progress, total, f.size)?;
     }
     fs::write(dir.join(COMPLETE), b"").map_err(|e| format!("cannot write to {}: {e}", dir.display()))?;
     Ok(dir)
@@ -888,6 +939,47 @@ mod tests {
         }
         assert!(parse_ref("hf:o/r/..\\x.gguf").is_err());
         assert!(parse_ref("hf:o/r/C:x.gguf").is_err());
+    }
+
+    /// A download that stopped between two files goes on after the repository changed:
+    /// the files of the old commit are not mixed with those of the new one.
+    #[test]
+    fn repo_download_does_not_mix_two_commits() {
+        let _g = env_lock();
+        let json = || "application/json".to_string();
+        let bin = || "application/octet-stream".to_string();
+        let sha = |b: &[u8]| crate::hash::hex_digest(crate::hash::Algorithm::Sha256, b);
+        let git_id = |s: &str| crate::hash::hex_digest(crate::hash::Algorithm::Sha1, format!("blob {}\0{s}", s.len()).as_bytes());
+        let list = |commit: &str, config: &str, a: &[u8]| {
+            format!(
+                r#"{{"sha":"{commit}","siblings":[{{"rfilename":"config.json","size":{},"blobId":"{}"}},{{"rfilename":"a.safetensors","size":3,"lfs":{{"sha256":"{}","size":3}}}},{{"rfilename":"b.safetensors","size":3}}]}}"#,
+                config.len(),
+                git_id(config),
+                sha(a)
+            )
+            .into_bytes()
+        };
+        let (url, rx) = start_scripted(vec![
+            (200, json(), vec![list("c1", "v1", b"aaa")], false),
+            (200, bin(), vec![b"v1".to_vec()], false),
+            (200, bin(), vec![b"aaa".to_vec()], false),
+            (500, bin(), vec![b"down".to_vec()], false),
+            // the next run: another commit with a config of the same size, a.safetensors as it was
+            (200, json(), vec![list("c2", "v2", b"aaa")], false),
+            (200, bin(), vec![b"v2".to_vec()], false),
+            (200, bin(), vec![b"bbb".to_vec()], false),
+        ]);
+        let dir = test_env(&url, "commits");
+        let r = parse_ref("hf:o/r").unwrap();
+        let (p, t) = counters();
+        fetch(&r, &p, &t).unwrap_err();
+        let got = fetch(&r, &p, &t).unwrap();
+        assert_eq!(fs::read(got.join("config.json")).unwrap(), b"v2");
+        assert_eq!(fs::read(got.join("a.safetensors")).unwrap(), b"aaa");
+        assert_eq!(fs::read(got.join("b.safetensors")).unwrap(), b"bbb");
+        assert_eq!((p.load(Ordering::Relaxed), t.load(Ordering::Relaxed)), (8, 8));
+        assert_eq!(rx.try_iter().filter(|s| s.path.ends_with("a.safetensors")).count(), 1, "the file that did not change is kept");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
