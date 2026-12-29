@@ -45,7 +45,6 @@ jobs:
       # the zip is used only when the release's checksum list is signed by the QBNex
       # release key and gives the zip's SHA-256 (scripts/get-release.sh)
       - name: Get qbit
-        id: qbit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -67,11 +66,9 @@ jobs:
           unzip -q "${zips[0]}" -d "$d"
           chmod +x "$d/qbit"
           echo "$d" >> "$GITHUB_PATH"
-          echo "ready=1" >> "$GITHUB_OUTPUT"
 
       - name: Refresh the index
         id: refresh
-        if: steps.qbit.outputs.ready == '1'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NAME: ${{ inputs.name }}
@@ -91,7 +88,6 @@ jobs:
           qbit registry verify .
 
       - name: Commit
-        if: steps.qbit.outputs.ready == '1'
         run: |
           if [ -z "$(git status --porcelain -- index packages.txt)" ]; then
             echo "Nothing new."
