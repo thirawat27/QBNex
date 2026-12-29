@@ -39,7 +39,7 @@ fn pixel_buffer(w: i64, h: i64) -> Option<Vec<u32>> {
 }
 
 /// Clipboard text up to its first NUL, or the whole block when it has none.
-#[cfg(any(windows, test))]
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn until_nul<T: Copy + Default + PartialEq>(block: &[T]) -> &[T] {
     let end = block.iter().position(|&c| c == T::default()).unwrap_or(block.len());
     &block[..end]
@@ -273,10 +273,6 @@ mod platform {
         f(backend)
     }
 
-    fn until_nul(b: &[u8]) -> &[u8] {
-        &b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]
-    }
-
     pub fn set_text(text: &[u8]) {
         with(|b| match b {
             Backend::System(c) => {
@@ -288,8 +284,8 @@ mod platform {
 
     pub fn get_text() -> Vec<u8> {
         with(|b| match b {
-            Backend::System(c) => c.get_text().map(|s| until_nul(s.as_bytes()).to_vec()).unwrap_or_default(),
-            Backend::Private { text, .. } => until_nul(text).to_vec(),
+            Backend::System(c) => c.get_text().map(|s| super::until_nul(s.as_bytes()).to_vec()).unwrap_or_default(),
+            Backend::Private { text, .. } => super::until_nul(text).to_vec(),
         })
     }
 
