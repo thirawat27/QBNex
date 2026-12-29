@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
 
 - Security: when no compiler is installed, the extension no longer starts a
   `qb.exe` that lies in the opened folder, also in one that is not trusted.
