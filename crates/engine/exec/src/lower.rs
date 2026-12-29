@@ -206,7 +206,7 @@ enum MK {
     Arr,
 }
 
-fn mty(t: IT) -> MTy {
+pub(crate) fn mty(t: IT) -> MTy {
     ty_map(t).m
 }
 

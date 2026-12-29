@@ -12,7 +12,8 @@ use qb_ir as ir;
 use qb_ir::{StoreTy, Ty as IT, VarKind};
 
 use super::{Arr, ArrData, Vm};
-use crate::bytecode::{MTy, Module, Slot as BSlot};
+use crate::bytecode::{Module, Slot as BSlot};
+use crate::lower::mty;
 use crate::mem::ARR_TAG;
 
 /// Most array elements a [`Value::Array`] carries.
@@ -220,24 +221,6 @@ pub struct Stop<'a, 'm, 'o> {
     pub pc: u32,
     /// its source line
     pub line: u32,
-}
-
-fn mty(t: IT) -> MTy {
-    match t {
-        IT::I8 => MTy::I8,
-        IT::U8 => MTy::U8,
-        IT::I16 => MTy::I16,
-        IT::U16 => MTy::U16,
-        IT::I32 => MTy::I32,
-        IT::U32 => MTy::U32,
-        IT::I64 => MTy::I64,
-        IT::U64 => MTy::U64,
-        IT::F32 => MTy::F32,
-        IT::F64 => MTy::F64,
-        IT::F80 => MTy::F80,
-        IT::Str => MTy::Str,
-        IT::Ptr => MTy::Ptr,
-    }
 }
 
 fn num(t: IT, bits: u64) -> Value {
