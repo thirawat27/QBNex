@@ -168,6 +168,9 @@ mod tests {
                 assert!(text.contains(part), "{part}");
             }
             assert!(text.find("pkeyutl -verify") < text.find("sha256sum -c"), "the list is checked before it is used");
+            // a second zip, which the signed list does not name, came first in unzip's arguments
+            assert!(!text.contains("unzip -o qbit-*"), "only the zip that was checked is unpacked");
+            assert!(text.contains("\"${#zips[@]}\" -eq 1"), "a release with two zips is refused");
             let steps: Vec<&str> = text.split("\n      - ").collect();
             assert!(!steps[0].contains("GH_TOKEN"), "not for the whole job");
             for step in &steps[1..] {

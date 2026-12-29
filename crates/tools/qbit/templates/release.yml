@@ -43,8 +43,12 @@ jobs:
           { printf 'QBNex release checksums v1\n%s\n' "$tag"; cat SHA256SUMS.txt; } > msg
           openssl pkeyutl -verify -pubin -keyform DER -inkey key.der -rawin -in msg -sigfile sig.bin \
             || { echo "SHA256SUMS.txt of $tag is not signed by the QBNex release key; nothing is used"; exit 1; }
-          grep -E '  qbit-[^ ]+-linux-x64\.zip$' SHA256SUMS.txt | sha256sum -c -
-          unzip -o qbit-*-linux-x64.zip qbit -d "$here" && chmod +x "$here/qbit"
+          # the one zip that is unpacked is the one that is checked: a second zip in the
+          # release, which the signed list does not name, must not be taken for it
+          zips=(qbit-*-linux-x64.zip)
+          [ "${#zips[@]}" -eq 1 ] || { echo "the QBNex release $tag needs one qbit-*-linux-x64.zip"; exit 1; }
+          awk -v f="${zips[0]}" '$2 == f || $2 == "*" f' SHA256SUMS.txt | sha256sum -c -
+          unzip -o "${zips[0]}" qbit -d "$here" && chmod +x "$here/qbit"
       - name: Pack
         run: |
           ./qbit --version
