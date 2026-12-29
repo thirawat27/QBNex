@@ -1271,6 +1271,43 @@ fn com_once<T: PartialEq + From<i8>>(slot: &mut T, value: T) -> Option<()> {
     Some(())
 }
 
+/// What a read gives that got `done` bytes for `data`: the rest is filled with zeros, and
+/// it is past the end of the file (-10).
+#[cfg(not(windows))]
+fn end_read(s: &mut Slot, data: &mut [u8], done: usize) -> (i32, i64) {
+    s.file.pos += done as i64;
+    let short = done < data.len();
+    data[done..].fill(0);
+    s.file.eof_passed = u8::from(short);
+    (if short { -10 } else { 0 }, done as i64)
+}
+
+/// The start and length (0 = to the end of any file length) of the range to lock or
+/// unlock, by the rules of LockFile and UnlockFile: a lock may not overlap one this file
+/// number holds, and only a range that was locked, exactly, is unlocked.
+#[cfg(not(windows))]
+fn checked_lock(locks: &[(u64, u64)], start: i64, end: i64, lock: bool) -> Option<(u64, u64)> {
+    let start_u = start as u64;
+    let len = if end == -1 || (end - start) as u64 >= i64::MAX as u64 { 0 } else { (end - start) as u64 + 1 };
+    let last = |a: u64, n: u64| if n == 0 { u64::MAX } else { a + (n - 1) };
+    let allowed = if lock {
+        !locks.iter().any(|&(a, n)| a <= last(start_u, len) && start_u <= last(a, n))
+    } else {
+        locks.contains(&(start_u, len))
+    };
+    allowed.then_some((start_u, len))
+}
+
+/// Keeps `range` as locked, or forgets it.
+#[cfg(not(windows))]
+fn note_lock(locks: &mut Vec<(u64, u64)>, range: (u64, u64), lock: bool) {
+    if lock {
+        locks.push(range);
+    } else {
+        locks.retain(|&r| r != range);
+    }
+}
+
 #[cfg(windows)]
 #[path = "gfs/windows.rs"]
 mod os;

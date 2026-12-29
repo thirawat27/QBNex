@@ -2,7 +2,7 @@
 //! Opening follows `GFS_WINDOWS` (`OPEN_ALWAYS` creates, `how` 2 truncates)
 //! and fails with the codes Windows gives: a missing file -5, a missing
 //! folder -6, a folder or a forbidden name -7 / -5.
-use super::Slot;
+use super::{checked_lock, end_read, note_lock, Slot};
 use crate::vfs::{self, Data, Error};
 
 /// The file and the offset the next read or write starts at.
@@ -91,14 +91,7 @@ fn take(s: &mut Slot, buf: &mut [u8]) -> Option<usize> {
 
 pub fn read(s: &mut Slot, data: &mut [u8]) -> (i32, i64) {
     let Some(done) = take(s, data) else { return (-7, 0) };
-    s.file.pos += done as i64;
-    if done < data.len() {
-        data[done..].fill(0);
-        s.file.eof_passed = 1;
-        return (-10, done as i64);
-    }
-    s.file.eof_passed = 0;
-    (0, done as i64)
+    end_read(s, data, done)
 }
 
 /// Up to `buf.len()` bytes at the file offset; `Ok(0)` at the end of the file.
@@ -121,20 +114,8 @@ pub fn lock(s: &mut Slot, start: i64, end: i64, lock: bool) -> i32 {
     if s.os.0.is_none() {
         return -9;
     }
-    let start_u = start as u64;
-    let len: u64 = if end == -1 || (end - start) as u64 >= i64::MAX as u64 { 0 } else { (end - start) as u64 + 1 };
-    let last = |a: u64, n: u64| if n == 0 { u64::MAX } else { a + (n - 1) };
-    if lock {
-        if s.locks.iter().any(|&(a, n)| a <= last(start_u, len) && start_u <= last(a, n)) {
-            return -7;
-        }
-        s.locks.push((start_u, len));
-    } else {
-        if !s.locks.contains(&(start_u, len)) {
-            return -7;
-        }
-        s.locks.retain(|&r| r != (start_u, len));
-    }
+    let Some(range) = checked_lock(&s.locks, start, end, lock) else { return -7 };
+    note_lock(&mut s.locks, range, lock);
     0
 }
 

@@ -1,5 +1,5 @@
 //! Legacy GFS_C (fstream) behaviour on top of std::fs.
-use super::Slot;
+use super::{checked_lock, end_read, note_lock, Slot};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -142,14 +142,7 @@ pub fn read(s: &mut Slot, data: &mut [u8]) -> (i32, i64) {
             }
         }
     }
-    s.file.pos += done as i64;
-    if done < data.len() {
-        data[done..].fill(0);
-        s.file.eof_passed = 1;
-        return (-10, done as i64);
-    }
-    s.file.eof_passed = 0;
-    (0, done as i64)
+    end_read(s, data, done)
 }
 
 /// Up to `buf.len()` bytes at the file offset; `Ok(0)` at the end of the file.
@@ -240,29 +233,13 @@ fn setlk(fd: i32, fl: &mut libc::flock) -> i32 {
 /// (every LOCK succeeds).
 pub fn lock(s: &mut Slot, start: i64, end: i64, lock: bool) -> i32 {
     let Some(f) = s.os.0.as_ref() else { return -9 };
-    let start_u = start as u64;
-    // fcntl length 0 = to the end of any file length
-    let len: u64 = if end == -1 || (end - start) as u64 >= i64::MAX as u64 { 0 } else { (end - start) as u64 + 1 };
-    let last = |a: u64, n: u64| if n == 0 { u64::MAX } else { a + (n - 1) };
-    if lock {
-        // LockFile refuses a range that overlaps one this file number holds
-        // (fcntl would merge the two without a word)
-        if s.locks.iter().any(|&(a, n)| a <= last(start_u, len) && start_u <= last(a, n)) {
-            return -7;
-        }
-    } else if !s.locks.contains(&(start_u, len)) {
-        // UnlockFile takes only a range that was locked, exactly
-        return -7;
-    }
-    let e = record_lock(f, start, len, lock, s.file.write != 0);
+    // fcntl would merge two overlapping locks without a word
+    let Some(range) = checked_lock(&s.locks, start, end, lock) else { return -7 };
+    let e = record_lock(f, start, range.1, lock, s.file.write != 0);
     if e != 0 {
         return e;
     }
-    if lock {
-        s.locks.push((start_u, len));
-    } else {
-        s.locks.retain(|&r| r != (start_u, len));
-    }
+    note_lock(&mut s.locks, range, lock);
     0
 }
 
