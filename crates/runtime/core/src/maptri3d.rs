@@ -107,8 +107,8 @@ pub fn forget(key: u32) {
     let _ = key;
 }
 
-/// `_MEMIMAGE` of image `key`: from now on its triangles are drawn in
-/// software, at once (the program can read the pixels without a builtin).
+/// `_MEMIMAGE` of image `key`: from now on triangles drawn on it or from it are drawn
+/// in software, at once (the program can read and write the pixels without a builtin).
 pub fn expose(key: u32) {
     flush();
     #[cfg(feature = "gpu")]
@@ -236,7 +236,7 @@ mod imp {
                 s.queue.push(Queued { dst: dst_key, src: src_key, t });
                 return true;
             }
-            if s.exposed.contains(&dst_key) || w == 0 || h == 0 || sw == 0 || sh == 0 {
+            if s.exposed.contains(&dst_key) || s.exposed.contains(&src_key) || w == 0 || h == 0 || sw == 0 || sh == 0 {
                 return false;
             }
             let Some(g) = gpu3(s) else { return false };
@@ -590,6 +590,12 @@ mod tests {
         expose(100);
         // SAFETY: as above.
         assert!(!unsafe { queue(Dst { key: 100, px: hw.as_mut_ptr(), w, h }, SrcImg { key: 1, px: &red, w: 2, h: 2 }, tris[2].1) });
+        // and so is what takes its texture from one: a copy of it would miss what is
+        // written to its memory before the flush
+        expose(1);
+        // SAFETY: as above.
+        assert!(!unsafe { queue(Dst { key: 102, px: hw.as_mut_ptr(), w, h }, SrcImg { key: 1, px: &red, w: 2, h: 2 }, tris[2].1) });
+        forget(1);
         forget(100);
     }
 
