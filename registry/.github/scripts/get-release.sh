@@ -9,7 +9,8 @@
 # Exit 3: the release has no asset matching the first pattern (nothing was checked).
 # Anything else: a failure, said with ::error::.
 #
-# A release from before 2.3.0 carries no signature: it is checked by its SHA-256 only.
+# A release without a signature is refused, whatever its version: the newest release is
+# signed (2.3.0 was the first), and an old tag must not be a way around the check.
 #
 # Needs bash, gh (with GH_TOKEN), awk, sha256sum or shasum, and OpenSSL 3 (on macOS the
 # Homebrew one the runners carry).
@@ -19,7 +20,6 @@ set -euo pipefail
 # QBNex repository; its tests fail when the two differ.
 RELEASE_PUBLIC_KEY=467879e8d9d55080af3c6bc0319446c6c1b23c0b6b3867ba1325fd6ca4a59a9d
 SIGNED_PREFIX='QBNex release checksums v1'
-FIRST_SIGNED=2.3.0
 
 repo=$1
 dest=$2
@@ -49,14 +49,6 @@ openssl_bin() {
   fail "OpenSSL 3 is needed to check the release signature"
 }
 
-version=${tag#v}
-base=${version%%-*}
-must_sign=0
-if [ "$(printf '%s\n%s\n' "$FIRST_SIGNED" "$base" | sort -V | head -n1)" = "$FIRST_SIGNED" ]; then
-  # 2.3.0's own pre-releases came before signing began
-  if [ "$base" != "$FIRST_SIGNED" ] || [ "$version" = "$base" ]; then must_sign=1; fi
-fi
-
 if [ -f SHA256SUMS.txt.sig ]; then
   sig=$(tr -d '[:space:]' < SHA256SUMS.txt.sig)
   printf '%s' "$sig" | grep -Eqx '[0-9a-fA-F]{128}' || fail "SHA256SUMS.txt.sig of $tag is not a signature"
@@ -70,10 +62,8 @@ if [ -f SHA256SUMS.txt.sig ]; then
   fi
   rm -rf "$work"
   echo "SHA256SUMS.txt of $tag is signed by the QBNex release key"
-elif [ "$must_sign" = "1" ]; then
-  fail "release $tag has no SHA256SUMS.txt.sig: releases from $FIRST_SIGNED on are signed, so this one is not used"
 else
-  echo "::notice::release $tag is from before $FIRST_SIGNED and carries no signature: checked by its SHA-256 only"
+  fail "release $tag has no SHA256SUMS.txt.sig: QBNex releases are signed, so this one is not used"
 fi
 
 for p in "$@"; do

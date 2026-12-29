@@ -150,6 +150,8 @@ mod tests {
         };
         let line = text.lines().find_map(|l| l.strip_prefix("RELEASE_PUBLIC_KEY=")).expect("the script names the key");
         assert_eq!(line.trim(), RELEASE_PUBLIC_KEY);
+        // it asks for the newest release only: an old tag is no reason to go without
+        assert!(!text.contains("SHA-256 only"), "a release without a signature is refused");
     }
 
     #[test]
