@@ -333,14 +333,15 @@ SUB IrPrintItems (ch$, i0 AS LONG)
     DIM n AS LONG, i AS LONG, j AS LONG, e$, last$, sep$, usng AS LONG
     n = IrStmtN
     i = i0
-    IF UCASE$(IrEl$(i)) = "USING" THEN
-        j = IrFindSep(i + 1, "|;|")
-        IrE "rt USINGBEGIN " + ch$ + " " + IrEvalTo$(fixoperationorder$(IrEls$(i + 1, j - 1)), ISSTRING)
-        i = j + 1: usng = -1
-    END IF
     last$ = ""
     DO WHILE i <= n
-        j = IrFindSep(i, "|;|,|")
+        'USING can come after other items: PRINT #1, "total "; USING "##.#"; x
+        IF usng = 0 AND UCASE$(IrEl$(i)) = "USING" THEN
+            j = IrFindSep(i + 1, "|;|")
+            IrE "rt USINGBEGIN " + ch$ + " " + IrEvalTo$(fixoperationorder$(IrEls$(i + 1, j - 1)), ISSTRING)
+            i = j + 1: usng = -1
+        END IF
+        IF usng THEN j = IrFindSep(i, "|;|,|") ELSE j = IrFindSep(i, "|;|,|USING|")
         IF j > i THEN
             e$ = fixoperationorder$(IrEls$(i, j - 1))
             IF usng THEN IrUsingItem e$ ELSE IrPrintValue ch$, e$
@@ -348,7 +349,7 @@ SUB IrPrintItems (ch$, i0 AS LONG)
         sep$ = IrEl$(j)
         IF sep$ = "," AND usng = 0 THEN IrE "rt PRINTZONE " + ch$
         last$ = sep$
-        i = j + 1
+        IF UCASE$(sep$) = "USING" THEN i = j ELSE i = j + 1
     LOOP
     IF usng THEN IrE "rt USINGEND"
     IF last$ = "" THEN IrE "rt PRINTNL " + ch$
