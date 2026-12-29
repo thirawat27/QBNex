@@ -128,39 +128,12 @@
             LOOP
 
             t$ = getelements$(a$, 2, 2 + wordsInTypeName)
-            typ = typname2typ(t$)
-            IF Error_Happened THEN GOTO errmes
-            IF typ = 0 THEN a$ = "Undefined type": GOTO errmes
-            IF typ AND ISUDT THEN
-                IF UCASE$(RTRIM$(t$)) = "MEM" AND RTRIM$(udtxcname(typ AND 511)) = "_MEM" AND qbnexprefix_set = 1 THEN
-                    t$ = MID$(RTRIM$(udtxcname(typ AND 511)), 2)
-                ELSE
-                    t$ = RTRIM$(udtxcname(typ AND 511))
-                END IF
-            ELSE
-            END IF
-
-            'Now add each variable:
-            FOR i = 3 + wordsInTypeName TO n
-                thisElement$ = getelement$(ca$, i)
-                IF thisElement$ = "," THEN
-                ELSE
-                END IF
-            NEXT
         ELSE
             t$ = getelements$(a$, 3, n)
-            typ = typname2typ(t$)
-            IF Error_Happened THEN GOTO errmes
-            IF typ = 0 THEN a$ = "Undefined type": GOTO errmes
-            IF typ AND ISUDT THEN
-                IF UCASE$(RTRIM$(t$)) = "MEM" AND RTRIM$(udtxcname(typ AND 511)) = "_MEM" AND qbnexprefix_set = 1 THEN
-                    t$ = MID$(RTRIM$(udtxcname(typ AND 511)), 2)
-                ELSE
-                    t$ = RTRIM$(udtxcname(typ AND 511))
-                END IF
-            ELSE
-            END IF
         END IF
+        typ = typname2typ(t$)
+        IF Error_Happened THEN GOTO errmes
+        IF typ = 0 THEN a$ = "Undefined type": GOTO errmes
         GOTO finishednonexec
 
     END IF 'defining type
