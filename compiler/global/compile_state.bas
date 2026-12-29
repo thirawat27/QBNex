@@ -160,7 +160,6 @@
         nele AS STRING * 100
         nelereq AS STRING * 100
         linkid AS LONG
-        linkarg AS INTEGER
         staticscope AS INTEGER
         'For variables which are arguments passed to a sub/function
         sfid AS LONG 'id number of variable's parent sub/function

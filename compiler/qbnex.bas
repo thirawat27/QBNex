@@ -779,7 +779,6 @@ FUNCTION getpid& ()
 
                             'begin a new line
 
-                            impliedendif = 0
                             THENGOTO = 0
                             endifs = 0
                             lineelseused = 0
@@ -986,7 +985,6 @@ FUNCTION getpid& ()
     'lineelseused - counts how many line ELSEs can POSSIBLY follow
     'endifs - how many implied END IFs must close the end of the line
     'lineelseused - counts the number of indwelling ELSE statements on a line
-    'impliedendif - stops autoformat from adding "END IF"
 
     a$ = ""
 
@@ -1036,7 +1034,7 @@ FUNCTION getpid& ()
                     'note: parses 'END IF' then (after continuelinefrom) parses 'ELSE'
                     'consider the following: (square brackets make reading easier)
                     'eg. if a=1 then [if b=2 then c=2 else d=2] else e=3
-                    impliedendif = 1: a$ = "END" + sp + "IF"
+                    a$ = "END" + sp + "IF"
                     endifs = endifs - 1
                     continuelinefrom = i
                     lineelseused = lineelseused - 1
@@ -1061,7 +1059,7 @@ FUNCTION getpid& ()
     'we're reached the end of the line
     IF endifs > 0 THEN
         endifs = endifs - 1
-        impliedendif = 1: entireline$ = entireline$ + sp + ":" + sp + "END" + sp + "IF": n = n + 3
+        entireline$ = entireline$ + sp + ":" + sp + "END" + sp + "IF": n = n + 3
         i = i + 1 'skip the ":" (i is now equal to n+2)
         continuelinefrom = i
         GOTO gotcommand

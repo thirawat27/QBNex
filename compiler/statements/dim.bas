@@ -8,9 +8,6 @@ IF n >= 2 THEN
         dimoption = 2: redimoption = 1
         IF secondelement$ = "_PRESERVE" OR (secondelement$ = "PRESERVE" AND qbnexprefix_set = 1) THEN
             redimoption = 2
-            IF secondelement$ = "_PRESERVE" THEN
-            ELSE
-            END IF
             IF n = 2 THEN a$ = "Expected REDIM " + qbnexprefix$ + "PRESERVE ...": GOTO errmes
         END IF
     END IF

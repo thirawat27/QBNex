@@ -297,7 +297,6 @@ SUB DimRegister (cvarname$, varname$, method, elements$, t, namestart$, symbol$,
             IF elements$ = "?" THEN
                 nume = -1
                 id.linkid = glinkid
-                id.linkarg = glinkarg
             ELSE
                 nume = VAL(elements$)
             END IF

@@ -45,8 +45,6 @@ END IF
 IF firstelement$ = "RUN" THEN 'RUN
 IF n = 1 THEN
     'no parameters
-    IF LEN(subfunc$) THEN
-    END IF
 ELSE
     'parameter passed
     e$ = getelements$(ca$, 2, n)
@@ -61,8 +59,6 @@ ELSE
 
         LabelReference lbl$, -1
 
-    IF LEN(subfunc$) THEN
-    END IF
 ELSE
     'assume it's a string containing a filename to execute
     e$ = evaluatetotyp(e$, ISSTRING)

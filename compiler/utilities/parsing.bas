@@ -29,7 +29,6 @@ FUNCTION fixoperationorder$ (savea$)
     'note: items seperated by commas are done seperately
 
     b = 0
-    b2 = 0
     p1 = 0 'where level 1 began
     aa$ = ""
     n = numelements(a$)

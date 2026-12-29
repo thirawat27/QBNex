@@ -101,24 +101,18 @@
 
                     IF LEN(e$) THEN
                         ebak$ = e$
-                        pnrtnum = 0
                         printfilenumber:
                         e$ = fixoperationorder$(e$)
                         IF Error_Happened THEN EXIT SUB
-                        IF pnrtnum = 0 THEN
-                        END IF
                         e$ = evaluate(e$, typ)
                         IF Error_Happened THEN EXIT SUB
                         IF (typ AND ISSTRING) = 0 THEN
                             e$ = "STR$" + sp + "(" + sp + ebak$ + sp + ")"
-                            pnrtnum = 1
                             GOTO printfilenumber 'force re-evaluation
                         END IF
                         IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
                         IF Error_Happened THEN EXIT SUB
                     ELSE 'len(e$)=0
-                        IF a2$ = ";" THEN
-                        END IF
                     END IF 'len(e$)
 
                     e$ = ""
@@ -173,8 +167,6 @@
                     writefilenumber:
                     e$ = fixoperationorder$(e$)
                     IF Error_Happened THEN EXIT SUB
-                    IF reevaled = 0 THEN
-                    END IF
                     e$ = evaluate(e$, typ)
                     IF Error_Happened THEN EXIT SUB
                     IF reevaled = 0 THEN
@@ -352,27 +344,21 @@ SUB xprint (a$, ca$, n)
 
                 IF LEN(e$) THEN
                     ebak$ = e$
-                    pnrtnum = 0
                     printnumber:
                     e$ = fixoperationorder$(e$)
                     IF Error_Happened THEN EXIT SUB
                     IrFix = e$
-                    IF pnrtnum = 0 THEN
-                    END IF
                     e$ = evaluate(e$, typ)
                     IF Error_Happened THEN EXIT SUB
                     IF (typ AND ISSTRING) = 0 THEN
                         'not a string expresion!
                         e$ = "STR$" + sp + "(" + sp + ebak$ + sp + ")" + sp + "+" + sp + CHR$(34) + " " + CHR$(34)
-                        pnrtnum = 1
                         GOTO printnumber
                     END IF
                     IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
                     IF Error_Happened THEN EXIT SUB
                     IrPrintStr str2$(-lp), IrFix
                 ELSE
-                    IF a2$ = ";" THEN
-                    END IF
                 END IF 'len(e$)
                 IF a2$ = "," THEN IrRtCh "PRINTZONE", str2$(-lp)
                 e$ = ""
@@ -453,8 +439,6 @@ SUB xwrite (ca$, n)
                 writechecked:
                 e$ = fixoperationorder$(e$)
                 IF Error_Happened THEN EXIT SUB
-                IF reevaled = 0 THEN
-                END IF
                 e$ = evaluate(e$, typ)
                 IF Error_Happened THEN EXIT SUB
                 IF reevaled = 0 THEN

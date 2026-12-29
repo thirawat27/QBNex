@@ -3,7 +3,6 @@
 IF firstelement$ = "CLOSE" OR firstelement$ = "RESET" THEN
     IF firstelement$ = "RESET" THEN
         IF n > 1 THEN a$ = "Syntax error - RESET takes no parameters": GOTO errmes
-    ELSE
     END IF
 
     IF n = 1 THEN
@@ -45,7 +44,6 @@ IF firstelement$ = "CLOSE" OR firstelement$ = "RESET" THEN
             IF Error_Happened THEN GOTO errmes
             e$ = evaluatetotyp(e$, 64&)
             IF Error_Happened THEN GOTO errmes
-        ELSE
         END IF
 
     END IF

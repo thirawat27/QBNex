@@ -397,13 +397,9 @@ END IF
 'ENDIF
 IF n = 1 AND getelement(a$, 1) = "ENDIF" THEN
     IF controltype(controllevel) <> 1 THEN a$ = "END IF without IF": GOTO errmes
-    IF impliedendif = 0 THEN
-    END IF
 
     IrEndIf
 
-    FOR i = 1 TO controlvalue(controllevel)
-    NEXT
     controllevel = controllevel - 1
     GOTO finishednonexec '***no error causing code, event checking done by IF***
 END IF
@@ -415,14 +411,10 @@ IF n = 2 THEN
 
 
         IF controltype(controllevel) <> 1 THEN a$ = "END IF without IF": GOTO errmes
-        IF impliedendif = 0 THEN
-        END IF
 
 
         IrEndIf
 
-        FOR i = 1 TO controlvalue(controllevel)
-        NEXT
         controllevel = controllevel - 1
         GOTO finishednonexec '***no error causing code, event checking done by IF***
     END IF
@@ -565,8 +557,6 @@ IF n >= 1 THEN
         IF controltype(controllevel) = 19 THEN a$ = "Expected END SELECT": GOTO errmes
         IF controltype(controllevel) = 18 THEN
             controllevel = controllevel - 1
-            IF EveryCaseSet(SelectCaseCounter) = 0 THEN
-            END IF
         END IF
 
         IF controltype(controllevel) < 10 OR controltype(controllevel) > 17 THEN a$ = "CASE without SELECT CASE": GOTO errmes

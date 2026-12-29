@@ -490,7 +490,6 @@ IF n >= 2 THEN
             IF Error_Happened THEN GOTO errmes
             e$ = evaluatetotyp(e$, 32&)
             IF Error_Happened THEN GOTO errmes
-        ELSE
         END IF
         'sec
         e$ = fixoperationorder$(e2$)

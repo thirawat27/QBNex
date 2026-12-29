@@ -33,9 +33,6 @@ IF n >= 1 THEN
         a$ = "Unregistered SUB/FUNCTION encountered": GOTO errmes
         createsf:
         IF UCASE$(e$) = "_GL" THEN e$ = "_GL"
-        IF firstelement$ = "SUB" THEN
-        ELSE
-        END IF
         id2 = id
         targetid = currentid
 
@@ -53,7 +50,6 @@ IF n >= 1 THEN
                     ee$ = RIGHT$(ee$, LEN(ee$) - 1)
                     x = INSTR(ee$, CHR$(34)): IF x = 0 THEN a$ = "Expected " + CHR$(34): GOTO errmes
                     ee$ = LEFT$(ee$, x - 1)
-                ELSE
                 END IF
 
                 'strip fix046$ (created by unquoted periods)
@@ -163,10 +159,6 @@ IF n >= 1 THEN
                 glinkarg = params
 
 
-                IF params > 1 THEN
-
-
-                END IF
                 n2 = numelements(a2$)
                 array = 0
                 t2$ = ""
