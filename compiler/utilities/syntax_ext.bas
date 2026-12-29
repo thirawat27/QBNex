@@ -328,7 +328,7 @@ FUNCTION SyntaxExt_TrackLoops$ (codeText$)
             kind = "F"
         ELSEIF su = "DO" OR SyntaxExt_IsWord%(su, "DO") THEN
             kind = "D"
-        ELSEIF SyntaxExt_IsWord%(su, "WHILE") THEN
+        ELSEIF SyntaxExt_StartsWith%(su, "WHILE") THEN
             kind = "W"
         ELSEIF su = "WEND" OR su = "LOOP" OR SyntaxExt_IsWord%(su, "LOOP") THEN
             closes = 1
@@ -362,7 +362,7 @@ FUNCTION SyntaxExt_TrackLoops$ (codeText$)
             'GOTO label out of the TRY (main pass: the prepass listed the labels inside each
             'TRY body). Not ON ERROR GOTO; ON n GOTO a, b has a list of targets.
             p = INSTR(su, "GOTO")
-            IF SyntaxExt_IsWord%(LTRIM$(su), "ON") THEN
+            IF SyntaxExt_StartsWith%(LTRIM$(su), "ON") THEN
                 p = SyntaxExt_FindWord&(su, "GOTO")
                 IF p > 0 AND SyntaxExt_FindWord&(su, "ERROR") = 0 THEN s = SyntaxExt_OnGotoLeaves$(s, p): su = UCASE$(s)
                 p = 0
@@ -385,7 +385,7 @@ FUNCTION SyntaxExt_TrackLoops$ (codeText$)
                     closes = j
                     DO WHILE (MID$(su, closes, 1) >= "A" AND MID$(su, closes, 1) <= "Z") OR (MID$(su, closes, 1) >= "0" AND MID$(su, closes, 1) <= "9") OR MID$(su, closes, 1) = "_" OR MID$(su, closes, 1) = ".": closes = closes + 1: LOOP
                     IF closes > j THEN leaves = SyntaxExt_GotoLeaves$(MID$(su, j, closes - j))
-                    IF LEN(leaves) > 0 AND SyntaxExt_IsWord%(LTRIM$(su), "IF") <> 0 THEN leaves = "THEN " + leaves 'IF x GOTO label
+                    IF LEN(leaves) > 0 AND SyntaxExt_StartsWith%(LTRIM$(su), "IF") <> 0 THEN leaves = "THEN " + leaves 'IF x GOTO label
                     closes = 0
                 END IF
                 IF LEN(leaves) THEN
@@ -591,6 +591,22 @@ FUNCTION SyntaxExt_IsWord% (upperText$, word$)
     SELECT CASE MID$(upperText$, LEN(word$) + 1, 1)
         CASE " ", CHR$(9): SyntaxExt_IsWord% = -1
     END SELECT
+END FUNCTION
+
+FUNCTION SyntaxExt_StartsWith% (upperText$, word$)
+    'the statement upperText$ starts with the keyword word$; a "(" may follow it: WHILE(x < 5)
+    SyntaxExt_StartsWith% = SyntaxExt_IsWord%(upperText$, word$) OR LEFT$(upperText$, LEN(word$) + 1) = word$ + "("
+END FUNCTION
+
+FUNCTION SyntaxExt_LastWord$ (text$)
+    'the last word of text$: the name in "AS STRING * 5 name"
+    DIM t AS STRING
+    DIM i AS LONG
+    t = RTRIM$(text$)
+    FOR i = LEN(t) TO 1 STEP -1
+        IF MID$(t, i, 1) = " " OR MID$(t, i, 1) = CHR$(9) THEN EXIT FOR
+    NEXT
+    SyntaxExt_LastWord$ = MID$(t, i + 1)
 END FUNCTION
 
 FUNCTION SyntaxExt_AfterWord$ (text$)
@@ -1030,7 +1046,7 @@ SUB SyntaxExt_RecordArrays (codeText$)
                 IF p > 1 THEN
                     q = _INSTRREV(nm, ")")
                     IF q > p AND LEN(LTRIM$(MID$(nm, p + 1, q - p - 1))) > 0 THEN
-                        arrName = RTRIM$(LEFT$(nm, p - 1))
+                        arrName = SyntaxExt_LastWord$(LEFT$(nm, p - 1)) '"a" of "a (5)" and of "AS LONG a(5)"
                         rank = SyntaxExt_SplitTop&(MID$(nm, p + 1, q - p - 1), ",", dims())
                         IF classSyntaxScopeDepth THEN
                             SyntaxExt_SetRank syntaxExtLocalArrays$, arrName, rank
@@ -1104,7 +1120,7 @@ FUNCTION SyntaxExt_CheckStatements$ (line$, target$)
     FOR k = 1 TO n
         su = UCASE$(LTRIM$(RTRIM$(stmts(k))))
         p = 0
-        IF SyntaxExt_IsWord%(su, "IF") THEN p = SyntaxExt_FindWord&(UCASE$(stmts(k)), "GOTO")
+        IF SyntaxExt_StartsWith%(su, "IF") THEN p = SyntaxExt_FindWord&(UCASE$(stmts(k)), "GOTO")
         IF p THEN
             stmts(k) = LEFT$(stmts(k), p - 1) + "THEN " + check + ": " + MID$(stmts(k), p)
         ELSEIF UCASE$(seps(k)) = "THEN" AND LEN(su) > 0 THEN

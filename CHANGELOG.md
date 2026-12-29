@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DEF FN` sees every variable, constant and `ENUM` member of the program by its own name and type, also when it is declared as `DIM AS type a, b`, after a `:`, or in an included file; some of them were read as 0 or reported as undefined. `DEF FNx#` can set its result as `FNx = value`, and a function from an included file can no longer change the argument of a `DEF FN`.
 - `CONST` accepts numbers with an exponent together with a function or `_PI` (`CONST c = SQR(1E6)`); the compiler reported an invalid expression or an internal error.
 - `PRINT #n, item; USING format; value` and the same with `LPRINT` compile, as they do on the screen.
+- `TRY` inside a loop written `WHILE(condition)`, or with `IF(condition) GOTO label` in its body, handles and leaves errors as with a space before the bracket. `FOR EACH` works over arrays declared as `DIM AS type a(1, 1)`.
 
 ### Security
 
