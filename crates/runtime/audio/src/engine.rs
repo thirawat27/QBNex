@@ -1137,20 +1137,20 @@ mod tests {
     /// renders; nothing may panic and the counters must stay consistent.
     #[test]
     fn concurrent_basic_thread_and_mixer() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
         use std::sync::{Arc, Mutex};
         let shared = Arc::new(Mutex::new(engine()));
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let renders = Arc::new(AtomicU64::new(0));
         let mixer = {
-            let (shared, stop) = (shared.clone(), stop.clone());
+            let (shared, stop, renders) = (shared.clone(), stop.clone(), renders.clone());
             std::thread::spawn(move || {
                 let mut buf = vec![0f32; 2 * 64];
-                let mut n = 0u64;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                while !stop.load(Relaxed) {
                     shared.lock().unwrap_or_else(|e| e.into_inner()).render(&mut buf);
                     assert!(buf.iter().all(|x| x.is_finite()));
-                    n += 1;
+                    renders.fetch_add(1, Relaxed);
                 }
-                n
             })
         };
         let mut seed: u64 = 0xC0FF_EE00_1234_5678;
@@ -1160,7 +1160,16 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        for _ in 0..30_000 {
+        let mut seen = 0;
+        for i in 0..30_000 {
+            // The lock is not fair: on a busy computer this thread was done before the
+            // mixer had it once. The mixer gets a turn after every 1,000 calls.
+            if i % 1_000 == 0 {
+                while renders.load(Relaxed) == seen && !mixer.is_finished() {
+                    std::thread::yield_now();
+                }
+                seen = renders.load(Relaxed);
+            }
             let mut e = shared.lock().unwrap_or_else(|e| e.into_inner());
             let h = (next() % 12) as i32 - 2;
             let x = f64::from_bits(next());
@@ -1196,7 +1205,7 @@ mod tests {
                 _ => e.housekeeping(),
             }
         }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let renders = mixer.join().expect("mixer thread panicked");
-        assert!(renders > 0);
+        stop.store(true, Relaxed);
+        mixer.join().expect("mixer thread panicked");
+        assert!(renders.load(Relaxed) >= 30);
     }}
