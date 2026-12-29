@@ -369,7 +369,7 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRa
     '17=SELECT CASE _UNSIGNED LONG
     '18=CASE (awaiting END SELECT/CASE/CASE ELSE)
     '19=CASE ELSE (awaiting END SELECT)
-    DIM controlid(1000) AS LONG
+    DIM SHARED controlid(1000) AS LONG
     DIM controlvalue(1000) AS LONG
     DIM controlstate(1000) AS INTEGER
     DIM SHARED controlref(1000) AS LONG 'the line number the control was created on

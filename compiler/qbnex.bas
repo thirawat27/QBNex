@@ -1369,6 +1369,7 @@ IF definingtype THEN linenumber = definingtypeerror: a$ = "TYPE without END TYPE
 
 
     '$INCLUDE:'utilities\print_statements.bas'
+    '$INCLUDE:'utilities\event_statements.bas'
 
 FUNCTION IsDigitChar% (ch AS STRING)
     IF LEN(ch) = 0 THEN
