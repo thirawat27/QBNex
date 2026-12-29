@@ -167,13 +167,14 @@ impl Vm<'_, '_> {
     }
 
     /// Drops the frames above the first `depth`, innermost first: each procedure's BYREF
-    /// copies go back to its caller as at RET, so nothing it changed is lost.
-    pub(super) fn drop_frames(&mut self, depth: usize) {
+    /// copies go back to its caller as at RET, so nothing it changed is lost. The view follows to the last caller.
+    pub(crate) fn drop_frames(&mut self, depth: usize) {
         while self.frames.len() > depth {
             let fr = self.frames.pop().unwrap();
             let cx = self.ctx(fr.caller_view);
             self.unbind_args(&fr, cx, usize::MAX);
             self.drop_window(&fr);
+            self.set_view(fr.caller_view);
         }
     }
 

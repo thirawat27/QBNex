@@ -280,13 +280,7 @@ impl Vm<'_, '_> {
                 self.handler_leave();
             }
         }
-        while self.frames.len() > depth {
-            let Some(fr) = self.frames.pop() else { break };
-            let cx = self.ctx(fr.caller_view);
-            self.unbind_args(&fr, cx, usize::MAX);
-            self.drop_window(&fr);
-            self.set_view(fr.caller_view);
-        }
+        self.drop_frames(depth);
         self.try_unwind(depth);
     }
 }
