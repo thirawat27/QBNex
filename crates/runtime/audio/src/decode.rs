@@ -18,7 +18,6 @@
 //! [`MAX_DECODED_SECONDS`] and [`MAX_DECODED_BYTES`]; a streamed one
 //! ([`crate::stream`]) is decoded while it plays and has no limit.
 
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -30,6 +29,8 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+
+use crate::file;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SampleFormat {
@@ -465,7 +466,7 @@ fn track_time_base(track: &symphonia::core::formats::Track, rate: u32) -> Option
 }
 
 fn probe(path: &Path) -> Option<Box<dyn symphonia::core::formats::FormatReader>> {
-    let file = File::open(path).ok()?;
+    let (file, _) = file::open(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -642,8 +643,7 @@ const MODULE_MAX_FILE_BYTES: u64 = 128 << 20;
 /// The bytes of `path` when it holds at most `max` of them, read with a fallible
 /// allocation: a huge file fails to open instead of aborting the program.
 fn read_at_most(path: &Path, max: u64) -> Option<Vec<u8>> {
-    let f = File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
+    let (f, len) = file::open(path)?;
     if len > max {
         return None;
     }

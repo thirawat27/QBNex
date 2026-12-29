@@ -277,7 +277,7 @@ export class QBNexPlayer {
     this.ring = null;
     this.busy = false;
     this.audio = null;
-    this.audioAt = 0;
+    this.sound = null; // plays on `audio`
     this.saved = new Map();
     this.unsaved = new Map(); // changes the store does not have yet, by pathKey
     this.saveFailed = false;
@@ -414,12 +414,13 @@ export class QBNexPlayer {
     if (!this.audio && typeof AudioContext !== 'undefined') {
       try {
         this.audio = new AudioContext();
+        this.sound = new qbnexJs.SoundOut(this.audio);
       } catch {
         this.audio = null;
       }
     }
     this.audio?.resume?.();
-    this.audioAt = 0;
+    this.sound?.restart();
     this.overlay.hidden = true;
     // a $CONSOLE:ONLY program has no screen: its console output is shown in place of one
     this.consoleOnly = /^meta console only\r?$/m.test(this.program.qir);
@@ -456,6 +457,7 @@ export class QBNexPlayer {
     this.resizes?.disconnect();
     this.audio?.close();
     this.audio = null;
+    this.sound = null;
     this.host.removeEventListener('click', this.onClick);
   }
 
@@ -490,7 +492,7 @@ export class QBNexPlayer {
     if (m.type === 'fatal') this.fail(`could not load qb_web.wasm: ${m.message}`);
     else if (m.type === 'frame') this.draw(m.frame);
     else if (m.type === 'stdout') this.print(this.console.textContent + m.text);
-    else if (m.type === 'audio') this.play(m.pcm, m.rate);
+    else if (m.type === 'audio') this.sound?.play(m.pcm, m.rate, m.tail);
     else if (m.type === 'files') this.keep(m.changes);
     else if (m.type === 'done') this.done(m.result, m.changes);
   }
@@ -558,25 +560,6 @@ export class QBNexPlayer {
     this.canvas.classList.toggle('pixel', !smooth);
     this.canvas.style.width = `${Math.round(w * s)}px`;
     this.canvas.style.height = `${Math.round(h * s)}px`;
-  }
-
-  play(pcm, rate) {
-    const a = this.audio;
-    if (!a) return;
-    const n = pcm.length / 2;
-    const buf = a.createBuffer(2, n, rate);
-    const l = buf.getChannelData(0);
-    const r = buf.getChannelData(1);
-    for (let i = 0; i < n; i++) {
-      l[i] = pcm[2 * i];
-      r[i] = pcm[2 * i + 1];
-    }
-    const src = a.createBufferSource();
-    src.buffer = buf;
-    src.connect(a.destination);
-    this.audioAt = Math.max(this.audioAt, a.currentTime + 0.05);
-    src.start(this.audioAt);
-    this.audioAt += n / rate;
   }
 
   send(e) {

@@ -38,7 +38,8 @@
 //   pollEvent()           next input event as [kind, a, b, c, d, mods] or null (see EVENT_*)
 //   interactive           true when pollEvent delivers live keys: INPUT then waits for typing
 //                         once the stdin text is used up
-//   onAudio(pcm, rate)    interleaved stereo Float32Array of the program's sound
+//   onAudio(pcm, rate, tail)  interleaved stereo Float32Array of the program's sound;
+//                         tail: what still sounds after the program ended (see SoundOut)
 
 // Program text is bytes. As the native console does (crates/runtime/core/src/console/utf8.rs):
 // valid UTF-8 is shown as such (a program saved as UTF-8 prints Thai), and a byte that is not
@@ -183,6 +184,52 @@ const AUDIO_AHEAD = 0.25;
 /** Longest tail of sound mixed after the program ends. */
 const AUDIO_TAIL = 30;
 
+/** Seconds of sound waiting in the page: over MAX the program's sound is left out until MIN. */
+const SOUND_WAITING_MAX = 0.6;
+const SOUND_WAITING_MIN = 0.1;
+
+/**
+ * Plays the chunks of onAudio one after the other on an AudioContext.
+ *
+ * The program's sound comes as fast as its clock runs. While the context is suspended (no
+ * click on the page yet) and after a computation that let no sound out, more waits than was
+ * mixed ahead, and played in full, every later sound would come that much too late. So what
+ * is too late is left out. The tail comes at once, all of it still to be heard.
+ */
+export class SoundOut {
+  constructor(context) {
+    this.context = context;
+    this.restart();
+  }
+
+  /** For a new run. */
+  restart() {
+    this.at = 0;
+    this.late = false;
+  }
+
+  play(pcm, rate, tail) {
+    const waiting = this.at - this.context.currentTime;
+    if (waiting > SOUND_WAITING_MAX) this.late = true;
+    else if (waiting < SOUND_WAITING_MIN) this.late = false;
+    if (this.late && !tail) return;
+    const n = pcm.length / 2;
+    const buf = this.context.createBuffer(2, n, rate);
+    const l = buf.getChannelData(0);
+    const r = buf.getChannelData(1);
+    for (let i = 0; i < n; i++) {
+      l[i] = pcm[2 * i];
+      r[i] = pcm[2 * i + 1];
+    }
+    const src = this.context.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.context.destination);
+    this.at = Math.max(this.at, this.context.currentTime + 0.05);
+    src.start(this.at);
+    this.at += n / rate;
+  }
+}
+
 export class QBNex {
   constructor(module, hooks) {
     this.module = module;
@@ -275,7 +322,7 @@ export class QBNex {
       const first = take(chunk);
       if (!first) return;
       this.audio = { rate: first.rate, start: monoMs(), done: chunk };
-      this.hooks.onAudio(first.pcm, first.rate);
+      this.hooks.onAudio(first.pcm, first.rate, tail);
     }
     const a = this.audio;
     const limit = tail ? a.done + AUDIO_TAIL * a.rate : ((monoMs() - a.start) / 1000 + AUDIO_AHEAD) * a.rate;
@@ -284,7 +331,7 @@ export class QBNex {
       if (!c) return;
       a.done += chunk;
       if (tail && c.pcm.every((v) => v === 0)) return;
-      this.hooks.onAudio(c.pcm, c.rate);
+      this.hooks.onAudio(c.pcm, c.rate, tail);
     }
   }
 

@@ -65,7 +65,7 @@
   </section>
 </main>
 <script type="module">
-import { keyEvent, compileWasm, RING, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE, EVENT_WHEEL } from './qbnex.js';
+import { SoundOut, keyEvent, compileWasm, RING, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE, EVENT_WHEEL } from './qbnex.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('screen');
@@ -138,21 +138,7 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // sound: PCM chunks from the worker, played back to back
 let audio = null;
-let audioAt = 0;
-function play(pcm, rate) {
-  if (!audio) return;
-  const n = pcm.length / 2;
-  const buf = audio.createBuffer(2, n, rate);
-  const l = buf.getChannelData(0);
-  const r = buf.getChannelData(1);
-  for (let i = 0; i < n; i++) { l[i] = pcm[2 * i]; r[i] = pcm[2 * i + 1]; }
-  const src = audio.createBufferSource();
-  src.buffer = buf;
-  src.connect(audio.destination);
-  audioAt = Math.max(audioAt, audio.currentTime + 0.05);
-  src.start(audioAt);
-  audioAt += n / rate;
-}
+let sound = null; // plays on `audio`
 
 function draw(f) {
   if (!f) return;
@@ -174,7 +160,7 @@ worker.onmessage = ({ data }) => {
   } else if (data.type === 'stdout') {
     $('stdout').append(data.text); // only the new text: a new node, not the whole pane again
   } else if (data.type === 'audio') {
-    play(data.pcm, data.rate);
+    sound?.play(data.pcm, data.rate, data.tail);
   } else if (data.type === 'files') {
     keep(data.changes);
   } else if (data.type === 'done') {
@@ -216,9 +202,9 @@ $('file').onchange = async () => {
 $('run').onclick = () => {
   if (busy) return;
   if (!audio) {
-    try { audio = new AudioContext(); } catch { audio = null; }
+    try { audio = new AudioContext(); sound = new SoundOut(audio); } catch { audio = null; }
   }
-  audioAt = 0;
+  sound?.restart();
   busy = true;
   $('run').disabled = true;
   $('status').textContent = 'running…';

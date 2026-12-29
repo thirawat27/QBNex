@@ -71,8 +71,8 @@ const hooks = {
       }
     }
   },
-  onAudio(pcm, rate) {
-    postMessage({ type: 'audio', pcm, rate }, [pcm.buffer]);
+  onAudio(pcm, rate, tail) {
+    postMessage({ type: 'audio', pcm, rate, tail }, [pcm.buffer]);
   },
 };
 

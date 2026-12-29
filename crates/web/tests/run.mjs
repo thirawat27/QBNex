@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { QBNex, compileWasm, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE } from '../www/qbnex.js';
+import { SoundOut, QBNex, compileWasm, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE } from '../www/qbnex.js';
 import { normalizeBundle, loadBundle, mergeSaved, applyChanges, pathKey, decodeBase64, MemoryStore, IdbStore, wasmModule, QBNexPlayer, QBNexPlayerElement } from '../www/player.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -161,6 +161,50 @@ const lines = (r) => r.screenText.split('\n');
   check('sound rate', rate === 44100, rate);
   check('sound length', frames >= 0.5 * 44100, frames);
   check('sound not silent', peak > 0.05, peak);
+}
+
+// _SNDOPEN reads the program's files, also with "STREAM", which has no thread here
+{
+  let peak = 0;
+  const q = await QBNex.load(readFileSync(wasmPath), {
+    onAudio(pcm) { for (const v of pcm) peak = Math.max(peak, Math.abs(v)); },
+  });
+  const r = q.run(fixture('soundfile'));
+  check('sound file', r.status === 0 && lines(r)[0] === 'open-1 -1  .5  .5' && lines(r)[1] === 'missing-1', lines(r).slice(0, 2));
+  check('sound file not silent', peak > 0.2, peak);
+}
+
+// sound that waited while the page could not play it does not make every later one late
+{
+  const context = {
+    currentTime: 0,
+    destination: null,
+    starts: [],
+    createBuffer: (channels, n) => ({ getChannelData: () => new Float32Array(n) }),
+    createBufferSource: () => ({ connect() {}, start: (at) => context.starts.push(at) }),
+  };
+  const sound = new SoundOut(context);
+  const chunk = new Float32Array(2 * 2205); // 0.05 seconds
+  const live = (seconds, clock) => {
+    for (let i = 0; i < Math.round(seconds / 0.05); i++) {
+      sound.play(chunk, 44100, false);
+      if (clock) context.currentTime += 0.05;
+    }
+  };
+  const waiting = () => sound.at - context.currentTime;
+  live(0.25, false); // what is mixed ahead
+  live(5, true);
+  check('sound live', context.starts.length === 105 && waiting() < 0.35, [context.starts.length, waiting()]);
+  live(20, false); // suspended: the program's clock runs, the page's does not
+  check('sound suspended', waiting() < 0.7, waiting());
+  live(5, true);
+  check('sound goes on', waiting() < 0.35 && context.starts.length > 180, [waiting(), context.starts.length]);
+  const played = context.starts.length;
+  for (let i = 0; i < 100; i++) sound.play(chunk, 44100, true); // the end of a melody, all at once
+  check('sound tail complete', context.starts.length === played + 100 && waiting() > 5, waiting());
+  sound.restart();
+  live(0.1, true);
+  check('sound restart', waiting() < 0.2, waiting());
 }
 
 // the demo page's examples

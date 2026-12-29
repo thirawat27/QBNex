@@ -26,6 +26,8 @@ fn raise(err: i32) -> R<Option<V>> {
 /// thread keeps watching the close box: a close during the wait ends the
 /// program at once instead of after the device is up.
 fn start_audio(rt: &mut super::builtins::RtState<'_>) {
+    #[cfg(target_arch = "wasm32")]
+    qb_audio::file::set_reader(qb_runtime::hostfs::read);
     #[cfg(not(target_arch = "wasm32"))]
     if rt.window {
         let Ok(open) = std::thread::Builder::new().name("qb-audio-open".into()).spawn(snd::qb_snd_init) else {

@@ -1,0 +1,242 @@
+QIR 1
+global $__SINGLE_RATE f32
+global $__LONG_N i32
+global $__STRING_D str
+global $__LONG_I i32
+global $__STRING_H str
+global $__LONG_A i32
+global $__LONG_B i32
+global $__LONG_M i32
+func main
+local $~T1 i64
+local $~T2 i64
+local $~T3 i64
+line 3
+const.i32 %0 22050
+cvt.f32.i32 %1 %0
+store.f32 $__SINGLE_RATE %1
+line 4
+load.f32 %2 $__SINGLE_RATE
+const.i32 %3 2
+cvt.f32.i32 %4 %3
+div.f32 %5 %2 %4
+cvt.i32.f32 %6 %5
+store.i32 $__LONG_N %6
+line 5
+load.i32 %7 $__LONG_N
+const.i32 %8 128
+rt %9 STRING$ %7 %8
+store.str $__STRING_D %9
+line 6
+const.i32 %10 0
+cvt.i64.i32 %11 %10
+store.i64 $~T1 %11
+load.i32 %12 $__LONG_N
+const.i32 %13 1
+sub.i32 %14 %12 %13
+cvt.i64.i32 %15 %14
+store.i64 $~T2 %15
+const.i32 %16 1
+cvt.i64.i32 %17 %16
+store.i64 $~T3 %17
+jmp ~F1.E
+label ~F1.T
+load.i32 %18 $__LONG_I
+cvt.i64.i32 %19 %18
+load.i64 %20 $~T3
+add.i64 %21 %20 %19
+store.i64 $~T1 %21
+label ~F1.E
+load.i64 %22 $~T1
+cvt.i32.i64 %23 %22
+store.i32 $__LONG_I %23
+load.i64 %24 $~T3
+const.i64 %25 0
+lt.i64 %26 %24 %25
+jz %26 ~F1.P
+load.i64 %27 $~T2
+lt.i64 %28 %22 %27
+jnz %28 ~F1.X
+jmp ~F1.B
+label ~F1.P
+load.i64 %29 $~T2
+gt.i64 %30 %22 %29
+jnz %30 ~F1.X
+label ~F1.B
+line 7
+load.str %31 $__STRING_D
+load.i32 %32 $__LONG_I
+const.i32 %33 1
+add.i32 %34 %32 %33
+const.i32 %35 128
+const.i32 %36 100
+load.i32 %37 $__LONG_I
+const.i32 %38 440
+const.f64 %39 6.283185E+0
+load.f32 %40 $__SINGLE_RATE
+mul.i32 %41 %37 %38
+cvt.f64.i32 %42 %41
+mul.f64 %43 %42 %39
+cvt.f64.f32 %44 %40
+div.f64 %45 %43 %44
+rt %46 SIN %45
+cvt.f32.f64 %47 %46
+cvt.f32.i32 %48 %36
+mul.f32 %49 %48 %47
+rt %50 INT.f32 %49
+cvt.f32.i32 %51 %35
+add.f32 %52 %51 %50
+cvt.i32.f32 %53 %52
+rt %54 ASCSET %31 %34 %53
+store.str $__STRING_D %54
+line 8
+label ~F1.C
+jmp ~F1.T
+label ~F1.X
+line 9
+const.str %55 x52494646
+const.i32 %56 36
+load.i32 %57 $__LONG_N
+add.i32 %58 %56 %57
+rt %59 MKL$ %58
+const.str %60 x57415645666D7420
+const.i32 %61 16
+rt %62 MKL$ %61
+const.i32 %63 1
+cvt.i16.i32 %64 %63
+rt %65 MKI$ %64
+const.i32 %66 1
+cvt.i16.i32 %67 %66
+rt %68 MKI$ %67
+load.f32 %69 $__SINGLE_RATE
+cvt.i32.f32 %70 %69
+rt %71 MKL$ %70
+load.f32 %72 $__SINGLE_RATE
+cvt.i32.f32 %73 %72
+rt %74 MKL$ %73
+const.i32 %75 1
+cvt.i16.i32 %76 %75
+rt %77 MKI$ %76
+const.i32 %78 8
+cvt.i16.i32 %79 %78
+rt %80 MKI$ %79
+const.str %81 x64617461
+load.i32 %82 $__LONG_N
+rt %83 MKL$ %82
+concat %84 %55 %59
+concat %85 %84 %60
+concat %86 %85 %62
+concat %87 %86 %65
+concat %88 %87 %68
+concat %89 %88 %71
+concat %90 %89 %74
+concat %91 %90 %77
+concat %92 %91 %80
+concat %93 %92 %81
+concat %94 %93 %83
+store.str $__STRING_H %94
+line 10
+const.str %95 x626565702E776176
+const.i32 %96 1
+const.i32 %97 0
+const.i32 %98 2
+rt OPEN %95 %98 %96 %97
+line 11
+const.i32 %99 1
+load.str %100 $__STRING_H
+load.str %101 $__STRING_D
+concat %102 %100 %101
+rt PRINTS %99 %102
+line 12
+const.i32 %103 1
+rt CLOSE %103
+line 13
+const.str %104 x626565702E776176
+const.str %105 x
+const.i32 %106 0
+rt %107 _SNDOPEN %104 %105 %106
+cvt.u32.i32 %108 %107
+cvt.i32.u32 %109 %108
+store.i32 $__LONG_A %109
+line 14
+const.str %110 x626565702E776176
+const.str %111 x53545245414D
+const.i32 %112 1
+rt %113 _SNDOPEN %110 %111 %112
+cvt.u32.i32 %114 %113
+cvt.i32.u32 %115 %114
+store.i32 $__LONG_B %115
+line 15
+const.str %116 x6F70656E
+const.i32 %117 0
+rt PRINTS %117 %116
+load.i32 %118 $__LONG_A
+const.i32 %119 0
+gt.i32 %120 %118 %119
+cvt.i64.i32 %121 %120
+rt %122 STR$.i64 %121
+const.str %123 x20
+concat %124 %122 %123
+const.i32 %125 0
+rt PRINTS %125 %124
+load.i32 %126 $__LONG_B
+const.i32 %127 0
+gt.i32 %128 %126 %127
+cvt.i64.i32 %129 %128
+rt %130 STR$.i64 %129
+const.str %131 x20
+concat %132 %130 %131
+const.i32 %133 0
+rt PRINTS %133 %132
+load.i32 %134 $__LONG_A
+rt %135 _SNDLEN %134
+cvt.f32.f64 %136 %135
+rt %137 STR$.f32 %136
+const.str %138 x20
+concat %139 %137 %138
+const.i32 %140 0
+rt PRINTS %140 %139
+load.i32 %141 $__LONG_B
+rt %142 _SNDLEN %141
+cvt.f32.f64 %143 %142
+rt %144 STR$.f32 %143
+const.str %145 x20
+concat %146 %144 %145
+const.i32 %147 0
+rt PRINTS %147 %146
+const.i32 %148 0
+rt PRINTNL %148
+line 16
+const.str %149 x6E6F6E652E776176
+const.str %150 x
+const.i32 %151 0
+rt %152 _SNDOPEN %149 %150 %151
+cvt.u32.i32 %153 %152
+cvt.i32.u32 %154 %153
+store.i32 $__LONG_M %154
+line 17
+const.str %155 x6D697373696E67
+const.i32 %156 0
+rt PRINTS %156 %155
+load.i32 %157 $__LONG_M
+cvt.i64.i32 %158 %157
+rt %159 STR$.i64 %158
+const.str %160 x20
+concat %161 %159 %160
+const.i32 %162 0
+rt PRINTS %162 %161
+const.i32 %163 0
+rt PRINTNL %163
+line 18
+load.i32 %164 $__LONG_A
+rt _SNDPLAY %164
+line 19
+const.f64 %166 0.3E+0
+rt %165 DELAYBEGIN %166
+label ~Y4
+rt %167 DELAYSTEP %165
+jz %167 ~Y4.E
+jmp ~Y4
+label ~Y4.E
+end
+endfunc
