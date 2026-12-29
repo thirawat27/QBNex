@@ -765,7 +765,6 @@ SUB StdLib_HoistFile (path$, headText$, bodyText$, depth AS LONG)
     DIM lineNo AS LONG
     DIM segStart AS LONG
     DIM p AS LONG
-    DIM nl AS LONG
     DIM fromFolder AS LONG
     DIM pkgKey AS STRING
     DIM onceKey AS STRING
@@ -774,11 +773,8 @@ SUB StdLib_HoistFile (path$, headText$, bodyText$, depth AS LONG)
     segStart = 1
     p = 1
     DO WHILE p <= LEN(text)
-        nl = INSTR(p, text, CHR$(10))
-        IF nl = 0 THEN nl = LEN(text) + 1
-        lineText = MID$(text, p, nl - p)
+        lineText = StdLib_NextPart$(text, p, CHR$(10))
         IF RIGHT$(lineText, 1) = CHR$(13) THEN lineText = LEFT$(lineText, LEN(lineText) - 1)
-        p = nl + 1
         lineNo = lineNo + 1
 
         depKey = StdLib_MetaArgFromLine$(lineText, "$IMPORT")
@@ -853,7 +849,6 @@ SUB StdLib_PrepareHoistedImports
     DIM bodyText AS STRING
     DIM fh AS LONG
     DIM p AS LONG
-    DIM nl AS LONG
     DIM usesTry AS INTEGER
     DIM fromFolder AS LONG
     DIM lineNo AS LONG
@@ -878,10 +873,7 @@ SUB StdLib_PrepareHoistedImports
     IF INSTR(lineText, "$IMPORT") = 0 AND INSTR(lineText, "$INCLUDE") = 0 AND INSTR(lineText, "TRY") = 0 THEN p = LEN(text) + 1
     PreIf_ResetScan
     DO WHILE p <= LEN(text)
-        nl = INSTR(p, text, CHR$(10))
-        IF nl = 0 THEN nl = LEN(text) + 1
-        lineText = MID$(text, p, nl - p)
-        p = nl + 1
+        lineText = StdLib_NextPart$(text, p, CHR$(10))
         lineNo = lineNo + 1
         IF PreIf_SkipsLine%(lineText) THEN GOTO nextline
         stdlibOriginNow$ = "line " + LTRIM$(STR$(lineNo)) + " of " + sourcefile$
@@ -941,7 +933,6 @@ SUB StdLib_HoistIncludeImports (path$, headText$, bodyText$, depth AS LONG)
     DIM lineText AS STRING
     DIM argText AS STRING
     DIM p AS LONG
-    DIM nl AS LONG
     DIM fromFolder AS LONG
     DIM lineNo AS LONG
 
@@ -952,10 +943,7 @@ SUB StdLib_HoistIncludeImports (path$, headText$, bodyText$, depth AS LONG)
     IF INSTR(lineText, "$IMPORT") = 0 AND INSTR(lineText, "$INCLUDE") = 0 AND INSTR(lineText, "TRY") = 0 AND INSTR(lineText, "$LET") = 0 THEN EXIT SUB
     p = 1
     DO WHILE p <= LEN(text)
-        nl = INSTR(p, text, CHR$(10))
-        IF nl = 0 THEN nl = LEN(text) + 1
-        lineText = MID$(text, p, nl - p)
-        p = nl + 1
+        lineText = StdLib_NextPart$(text, p, CHR$(10))
         lineNo = lineNo + 1
         IF PreIf_SkipsLine%(lineText) THEN GOTO nextline
         stdlibOriginNow$ = "line " + LTRIM$(STR$(lineNo)) + " of " + path$
@@ -1143,7 +1131,7 @@ END SUB
 SUB StdLib_ScanLocals (f$)
     DIM text AS STRING, lineText AS STRING, codeText AS STRING, st AS STRING, u AS STRING
     DIM fileKey AS STRING, names AS STRING, sharedNames AS STRING
-    DIM p AS LONG, nl AS LONG, lineNo AS LONG, procStart AS LONG, pass AS LONG
+    DIM p AS LONG, lineNo AS LONG, procStart AS LONG, pass AS LONG
     DIM q1 AS LONG, q2 AS LONG, k AS LONG
     DIM inDeclare AS INTEGER
 
@@ -1156,10 +1144,7 @@ SUB StdLib_ScanLocals (f$)
     FOR pass = 1 TO 2
         p = 1: lineNo = 0: procStart = 0: inDeclare = 0
         DO WHILE p <= LEN(text)
-            nl = INSTR(p, text, CHR$(10))
-            IF nl = 0 THEN nl = LEN(text) + 1
-            lineText = MID$(text, p, nl - p)
-            p = nl + 1
+            lineText = StdLib_NextPart$(text, p, CHR$(10))
             lineNo = lineNo + 1
             codeText = StdLib_CodeOf$(lineText)
             u = UCASE$(LTRIM$(RTRIM$(codeText)))
@@ -1302,7 +1287,7 @@ END FUNCTION
 'procedures) for StdLib_ExplainNameError$.
 SUB StdLib_NoteGlobals (path$)
     DIM text AS STRING, u AS STRING, modKey AS STRING, nm AS STRING, list AS STRING
-    DIM p AS LONG, nl AS LONG, k AS LONG
+    DIM p AS LONG, k AS LONG
 
     nm = StdLib_ImportOriginOf$(path$, modKey)
     IF LEN(modKey) = 0 THEN
@@ -1312,11 +1297,8 @@ SUB StdLib_NoteGlobals (path$)
     text = StdLib_ReadText$(path$)
     p = 1
     DO WHILE p <= LEN(text)
-        nl = INSTR(p, text, CHR$(10))
-        IF nl = 0 THEN nl = LEN(text) + 1
-        u = UCASE$(LTRIM$(RTRIM$(StdLib_CodeOf$(MID$(text, p, nl - p)))))
+        u = UCASE$(LTRIM$(RTRIM$(StdLib_CodeOf$(StdLib_NextPart$(text, p, CHR$(10))))))
         IF RIGHT$(u, 1) = CHR$(13) THEN u = RTRIM$(LEFT$(u, LEN(u) - 1))
-        p = nl + 1
         nm = ""
         list = ""
         IF LEFT$(u, 5) = "TYPE " THEN nm = StdLib_LeadingName$(MID$(u, 6))

@@ -243,14 +243,11 @@ END FUNCTION
 
 '"|NAME|..." of the variables a STATIC statement in code declares.
 FUNCTION DefFn_StaticNames$ (code AS STRING)
-    DIM r AS STRING, p AS LONG, nl AS LONG, t AS STRING, part AS STRING, i AS LONG, j AS LONG
+    DIM r AS STRING, p AS LONG, t AS STRING, part AS STRING, i AS LONG, j AS LONG
     r = "|"
     p = 1
     DO WHILE p <= LEN(code)
-        nl = INSTR(p, code, CHR$(10))
-        IF nl = 0 THEN nl = LEN(code) + 1
-        t = UCASE$(DefFn_Trim$(MID$(code, p, nl - p)))
-        p = nl + 1
+        t = UCASE$(DefFn_Trim$(StdLib_NextPart$(code, p, CHR$(10))))
         IF LEFT$(t, 7) = "STATIC " THEN
             t = MID$(t, 8) + ","
             DO WHILE LEN(t)
@@ -513,17 +510,14 @@ END SUB
 'line 2 of D:\x\main.bas"; "" when it is not in the main source file.
 FUNCTION DefFn_OriginOf$ (bodyFile$, lineNo AS LONG)
     DIM text AS STRING, lineText AS STRING, t AS STRING, fnName AS STRING, c AS STRING
-    DIM p AS LONG, nl AS LONG, n AS LONG, k AS LONG
+    DIM p AS LONG, n AS LONG, k AS LONG
 
     IF _FILEEXISTS(bodyFile$) = 0 OR _FILEEXISTS(sourcefile$) = 0 THEN EXIT FUNCTION
     'the FUNCTION the line is in
     text = StdLib_ReadText$(bodyFile$)
     p = 1
     DO WHILE p <= LEN(text) AND n < lineNo
-        nl = INSTR(p, text, CHR$(10))
-        IF nl = 0 THEN nl = LEN(text) + 1
-        t = UCASE$(DefFn_Trim$(MID$(text, p, nl - p)))
-        p = nl + 1
+        t = UCASE$(DefFn_Trim$(StdLib_NextPart$(text, p, CHR$(10))))
         n = n + 1
         IF LEFT$(t, 9) = "FUNCTION " THEN
             t = LTRIM$(MID$(t, 10))
@@ -537,10 +531,7 @@ FUNCTION DefFn_OriginOf$ (bodyFile$, lineNo AS LONG)
     p = 1
     n = 0
     DO WHILE p <= LEN(text)
-        nl = INSTR(p, text, CHR$(10))
-        IF nl = 0 THEN nl = LEN(text) + 1
-        lineText = MID$(text, p, nl - p)
-        p = nl + 1
+        lineText = StdLib_NextPart$(text, p, CHR$(10))
         n = n + 1
         t = UCASE$(lineText)
         k = INSTR(t, "DEF " + fnName)
