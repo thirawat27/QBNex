@@ -362,7 +362,7 @@ impl Mem {
         let all = std::mem::take(&mut self.retired);
         for mut r in all {
             let (lo, hi) = span(&r.bytes);
-            let mut at: Vec<usize> = held.iter().filter(|v| (lo..hi).contains(v)).map(|v| (v - lo) as usize).collect();
+            let mut at: Vec<usize> = held.iter().filter(|v| (lo..hi).contains(*v)).map(|v| (v - lo) as usize).collect();
             if !at.is_empty() {
                 if r.moved != 0 {
                     self.copy_moved(&mut r, &mut at);
