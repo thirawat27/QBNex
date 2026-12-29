@@ -93,10 +93,15 @@ const PIT_HZ: f64 = 1_193_182.0;
 
 impl Pit {
     fn count(&mut self, k: usize) -> u16 {
-        let reload = if self.reload[k] == 0 { 65536.0 } else { f64::from(self.reload[k]) };
+        let reload = f64::from(self.period(k));
         let t0 = *self.loaded[k].get_or_insert_with(Instant::now);
         let ticks = (t0.elapsed().as_secs_f64() * PIT_HZ) % reload;
         (reload - ticks) as u32 as u16
+    }
+
+    /// The ticks counter `k` counts from its reload value to zero.
+    fn period(&self, k: usize) -> u32 {
+        if self.reload[k] == 0 { 65536 } else { u32::from(self.reload[k]) }
     }
 
     /// OUT to port p (&H40-&H43); Some: the speaker's new tone (0 = off).
@@ -145,8 +150,7 @@ impl Pit {
     /// The tone port &H61 and counter 2 give now, when it changed: Some(0.0) = off.
     fn speaker_tone(&mut self) -> Option<f64> {
         let on = self.port61 & 3 == 3;
-        let div = if self.reload[2] == 0 { 65536.0 } else { f64::from(self.reload[2]) };
-        let tone = on.then_some(PIT_HZ / div).filter(|&f| (37.0..=32767.0).contains(&f));
+        let tone = on.then_some(PIT_HZ / f64::from(self.period(2))).filter(|&f| (37.0..=32767.0).contains(&f));
         if tone == self.tone {
             return None;
         }
@@ -493,7 +497,7 @@ pub(crate) fn inp(vm: &mut dyn Host<'_>, port: i64) -> R<Option<i64>> {
             let t0 = *d.retrace_t0.get_or_insert_with(Instant::now);
             let us = t0.elapsed().as_micros();
             let refresh = if (us / 15) % 2 == 1 { 0x10 } else { 0 };
-            let out2 = if d.pit.count(2) > d.pit.reload[2] / 2 { 0x20 } else { 0 };
+            let out2 = if u32::from(d.pit.count(2)) > d.pit.period(2) / 2 { 0x20 } else { 0 };
             Ok(Some(i64::from(d.pit.port61 & 0x0F | refresh | out2)))
         }
         0x201 => Ok(Some(i64::from(joystick_port(vm)))),
@@ -1028,6 +1032,8 @@ mod tests {
         assert_eq!(p.out(0x43, 0x80), None);
         let v = u16::from(p.inp(0x42)) | u16::from(p.inp(0x42)) << 8;
         assert!(v <= 1193, "{v}");
+        // a reload value of 0 counts 65536 ticks
+        assert_eq!(Pit::default().period(2), 65536);
     }
 
     #[test]
