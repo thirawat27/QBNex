@@ -315,3 +315,18 @@ FUNCTION removecast$ (a$)
         removecast$ = RIGHT$(a$, LEN(a$) - INSTR(a$, "  )") - 2)
     END IF
 END FUNCTION
+
+'The argument that starts at element i of ca$ (n elements): the elements up to the next comma
+'outside brackets, or up to the end. i moves to the element after that comma, past n at the end.
+FUNCTION CallArgument$ (ca$, i, n)
+    DIM depth AS LONG, e$, result$
+    DO WHILE i <= n
+        e$ = getelement$(ca$, i)
+        i = i + 1
+        IF e$ = "(" THEN depth = depth + 1
+        IF e$ = ")" THEN depth = depth - 1
+        IF e$ = "," AND depth = 0 AND i <= n THEN EXIT DO
+        IF result$ = "" THEN result$ = e$ ELSE result$ = result$ + sp + e$
+    LOOP
+    CallArgument$ = result$
+END FUNCTION

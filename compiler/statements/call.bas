@@ -24,106 +24,59 @@ IF firstelement$ = "CALL" THEN
 
 
         IF n$ = "INTERRUPT" OR n$ = "INTERRUPTX" THEN 'assume CALL INTERRUPT[X] request
-        'print "CI: call interrupt command reached":sleep 1
-        argn = 0
-        n = numelements(a$)
-        B = 0
-        e$ = ""
-        FOR i = 2 TO n
-            e2$ = getelement$(ca$, i)
-            IF e2$ = "(" THEN B = B + 1
-            IF e2$ = ")" THEN B = B - 1
-            IF (e2$ = "," AND B = 0) OR i = n THEN
-                IF i = n THEN
-                    IF e$ = "" THEN e$ = e2$ ELSE e$ = e$ + sp + e2$
-                END IF
-                argn = argn + 1
+            n = numelements(a$)
+            i = 2
+            FOR argn = 1 TO 3
+                IF i > n THEN EXIT FOR
+                e$ = fixoperationorder$(CallArgument$(ca$, i, n))
+                IF Error_Happened THEN GOTO errmes
                 IF argn = 1 THEN 'interrupt number
-                e$ = fixoperationorder$(e$)
+                    e$ = evaluatetotyp(e$, 64&)
+                ELSE 'inregs, outregs
+                    e$ = evaluatetotyp(e$, -2) 'offset+size
+                END IF
                 IF Error_Happened THEN GOTO errmes
-                e$ = evaluatetotyp(e$, 64&)
-                IF Error_Happened THEN GOTO errmes
-                'print "CI: evaluated interrupt number as ["+e$+"]":sleep 1
-            END IF
-            IF argn = 2 OR argn = 3 THEN 'inregs, outregs
-            e$ = fixoperationorder$(e$)
-            IF Error_Happened THEN GOTO errmes
-            e2$ = e$
-            e$ = evaluatetotyp(e$, -2) 'offset+size
-            IF Error_Happened THEN GOTO errmes
-            'print "CI: evaluated in/out regs ["+e2$+"] as ["+e$+"]":sleep 1
-        END IF
-        e$ = ""
-    ELSE
-        IF e$ = "" THEN e$ = e2$ ELSE e$ = e$ + sp + e2$
-    END IF
-NEXT
-IF argn <> 3 THEN a$ = "Expected CALL INTERRUPT (interrupt-no, inregs, outregs)": GOTO errmes
-'print "CI: done":sleep 1
-GOTO finishedline
-END IF 'call interrupt
+            NEXT
+            IF argn <> 4 OR i <= n THEN a$ = "Expected CALL INTERRUPT (interrupt-no, inregs, outregs)": GOTO errmes
+            GOTO finishedline
+        END IF 'call interrupt
 
-
-'call to CALL ABSOLUTE beyond reasonable doubt
-IF n$ = "ABSOLUTE" THEN
-    argn = 0
-    n = numelements(a$)
-    B = 0
-    e$ = ""
-    FOR i = 2 TO n
-        e2$ = getelement$(ca$, i)
-        IF e2$ = "(" THEN B = B + 1
-        IF e2$ = ")" THEN B = B - 1
-        IF (e2$ = "," AND B = 0) OR i = n THEN
-            IF i < n THEN
+        'call to CALL ABSOLUTE beyond reasonable doubt
+        IF n$ = "ABSOLUTE" THEN
+            n = numelements(a$)
+            i = 2
+            DO WHILE i <= n
+                e$ = CallArgument$(ca$, i, n)
                 IF e$ = "" THEN a$ = "Expected expression before , or )": GOTO errmes
-                '1. variable or value?
                 e$ = fixoperationorder$(e$)
                 IF Error_Happened THEN GOTO errmes
-                ignore$ = evaluate(e$, typ)
-                IF Error_Happened THEN GOTO errmes
-
-                IF (typ AND ISPOINTER) <> 0 AND (typ AND ISREFERENCE) <> 0 THEN
-
-                    'assume standard variable
-                    'assume not string/array/udt/etc
-                    e$ = "VARPTR" + sp + "(" + sp + e$ + sp + ")"
+                IF i > n THEN 'the last argument is the offset of the code
                     e$ = evaluatetotyp(e$, UINTEGERTYPE - ISPOINTER)
                     IF Error_Happened THEN GOTO errmes
-
-                ELSE
-
-                    'assume not string
-                    'single, double or integer64?
-                    IF typ AND ISFLOAT THEN
-                        IF (typ AND 511) = 32 THEN
-                            e$ = evaluatetotyp(e$, SINGLETYPE - ISPOINTER)
-                        ELSE
-                            e$ = evaluatetotyp(e$, DOUBLETYPE - ISPOINTER)
-                        END IF
-                    ELSE
-                        e$ = evaluatetotyp(e$, INTEGER64TYPE - ISPOINTER)
-                    END IF
-                    IF Error_Happened THEN GOTO errmes
+                    EXIT DO
                 END IF
 
-            ELSE
-                IF e$ = "" THEN e$ = e2$ ELSE e$ = e$ + sp + e2$
-                e$ = fixoperationorder(e$)
+                '1. variable or value?
+                ignore$ = evaluate(e$, typ)
                 IF Error_Happened THEN GOTO errmes
-                e$ = evaluatetotyp(e$, UINTEGERTYPE - ISPOINTER)
+                IF (typ AND ISPOINTER) <> 0 AND (typ AND ISREFERENCE) <> 0 THEN
+                    'assume standard variable
+                    'assume not string/array/udt/etc
+                    e$ = evaluatetotyp("VARPTR" + sp + "(" + sp + e$ + sp + ")", UINTEGERTYPE - ISPOINTER)
+                ELSEIF (typ AND ISFLOAT) = 0 THEN
+                    'assume not string
+                    e$ = evaluatetotyp(e$, INTEGER64TYPE - ISPOINTER)
+                ELSEIF (typ AND 511) = 32 THEN
+                    e$ = evaluatetotyp(e$, SINGLETYPE - ISPOINTER)
+                ELSE
+                    e$ = evaluatetotyp(e$, DOUBLETYPE - ISPOINTER)
+                END IF
                 IF Error_Happened THEN GOTO errmes
-            END IF
-            argn = argn + 1
-            e$ = ""
-        ELSE
-            IF e$ = "" THEN e$ = e2$ ELSE e$ = e$ + sp + e2$
+            LOOP
+            GOTO finishedline
         END IF
-    NEXT
-    GOTO finishedline
-END IF
 
-ELSE 'n>2
+    ELSE 'n>2
 
     a$ = n$
     ca$ = cn$
