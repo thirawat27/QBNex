@@ -57,6 +57,18 @@ fn take_s_needs_a_register_source() {
     }
 }
 
+/// The arguments of `put.s` (`MID$(s$, 2, 1) = "x"`) are checked like those of `rt`.
+#[test]
+fn put_s_arguments_are_validated() {
+    use qb_exec::bytecode::Ty;
+    let src = "QIR 1\nmeta console only\nfunc main\nlocal $S str\nconst.str %0 x6162\nstore.str $S %0\nload.str %1 $S\nconst.i32 %2 2\nconst.str %3 x78\nrt %4 MIDSET %1 %2 %3\nstore.str $S %4\nend\nendfunc\n";
+    let mut m = qb_exec::compile(src).unwrap();
+    m.validate().unwrap();
+    let args = m.code.iter().find_map(|i| if let Ins::PutS { args, .. } = *i { Some(args) } else { None }).expect("put.s");
+    m.bargs[args as usize] = vec![(9999, Ty::I32)];
+    assert!(m.validate().is_err());
+}
+
 /// A BYVAL string argument is read as a register or a constant only.
 #[test]
 fn string_argument_needs_a_register_or_constant() {

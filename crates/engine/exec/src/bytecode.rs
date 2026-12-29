@@ -1661,7 +1661,7 @@ impl Module {
                     }
                     _ => {}
                 }
-                if let Ins::Rt { args, .. } = *ins {
+                if let Ins::Rt { args, .. } | Ins::PutS { args, .. } = *ins {
                     let Some(list) = self.bargs.get(args as usize) else {
                         return Err(format!("pc {pc}: bad argument list"));
                     };
