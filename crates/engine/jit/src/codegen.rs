@@ -578,6 +578,19 @@ enum AddrKey {
 
 
 
+/// The float condition of `cc`; None for the unsigned ones, which floats do not have.
+pub(super) fn float_cc(cc: Cc) -> Option<FloatCC> {
+    Some(match cc {
+        Cc::Eq => FloatCC::Equal,
+        Cc::Ne => FloatCC::NotEqual,
+        Cc::Lt => FloatCC::LessThan,
+        Cc::Le => FloatCC::LessThanOrEqual,
+        Cc::Gt => FloatCC::GreaterThan,
+        Cc::Ge => FloatCC::GreaterThanOrEqual,
+        Cc::ULt | Cc::ULe | Cc::UGt | Cc::UGe => return None,
+    })
+}
+
 impl<'a, M: cranelift_module::Module> Gen<'a, M> {
     /// Reference to module function `func` in the function being built.
     fn fref(&mut self, func: u32) -> ir::FuncRef {
@@ -1476,16 +1489,8 @@ self.set(*dst, r);
     /// `x cc y` as a condition: 1 or 0 of type I8.
     fn holds(&mut self, cc: Cc, t: Ty, x: Value, y: Value) -> Value {
         if t.is_float() {
-            let fc = match cc {
-                Cc::Eq => FloatCC::Equal,
-                Cc::Ne => FloatCC::NotEqual,
-                Cc::Lt => FloatCC::LessThan,
-                Cc::Le => FloatCC::LessThanOrEqual,
-                Cc::Gt => FloatCC::GreaterThan,
-                Cc::Ge => FloatCC::GreaterThanOrEqual,
-                // unsigned compares of floats: `Module::validate` rejects them first
-                Cc::ULt | Cc::ULe | Cc::UGt | Cc::UGe => FloatCC::Unordered,
-            };
+            // unsigned compares of floats: `Module::validate` rejects them first
+            let fc = float_cc(cc).unwrap_or(FloatCC::Unordered);
             self.b.ins().fcmp(fc, x, y)
         } else {
             let ic = match cc {

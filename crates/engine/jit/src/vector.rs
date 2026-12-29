@@ -709,15 +709,7 @@ impl Lower<'_> {
                 self.push(V::ToInt(a), t)
             }
             Op::Cmp(cc, a, b) if self.body.is_float(a) => {
-                let cc = match cc {
-                    Cc::Eq => FloatCC::Equal,
-                    Cc::Ne => FloatCC::NotEqual,
-                    Cc::Lt => FloatCC::LessThan,
-                    Cc::Le => FloatCC::LessThanOrEqual,
-                    Cc::Gt => FloatCC::GreaterThan,
-                    Cc::Ge => FloatCC::GreaterThanOrEqual,
-                    _ => return None,
-                };
+                let cc = float_cc(cc)?;
                 let ft = if self.single(a) && self.single(b) { F32S } else { F64S };
                 let (a, b) = (self.want(a, ft)?, self.want(b, ft)?);
                 self.push(V::FCmp(cc, a, b), t)
