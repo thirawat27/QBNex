@@ -1,135 +1,21 @@
 ' PRINT, WRITE and READ, to the screen and to files; GOSUB and ON ... GOTO (part of qbnex.bas)
 
-    SUB xfileprint (a$, ca$, n)
+    SUB xfileprint (ca$, n)
         IF n = 2 THEN Give_Error "Expected # ... , ...": EXIT SUB
-        a3$ = ""
-        b = 0
-        FOR i = 3 TO n
-            a2$ = getelement$(ca$, i)
-            IF a2$ = "(" THEN b = b + 1
-            IF a2$ = ")" THEN b = b - 1
-            IF a2$ = "," AND b = 0 THEN
-                IF a3$ = "" THEN Give_Error "Expected # ... , ...": EXIT SUB
-                GOTO printgotfn
-            END IF
-            IF a3$ = "" THEN a3$ = a2$ ELSE a3$ = a3$ + sp + a2$
-        NEXT
-        Give_Error "Expected # ... ,": EXIT SUB
-        printgotfn:
-        e$ = fixoperationorder$(a3$)
+        i = OutputFileNumber&(ca$, n)
         IF Error_Happened THEN EXIT SUB
-        e$ = evaluatetotyp(e$, 64&)
-        IF Error_Happened THEN EXIT SUB
-        i = i + 1
-
-        'PRINT USING? (file)
-        IF n >= i THEN
-            IF getelement(a$, i) = "USING" THEN
-                'get format string
-                fpujump:
-                e$ = "": b = 0: puformat$ = ""
-                FOR i = i + 1 TO n
-                    a2$ = getelement(ca$, i)
-                    IF a2$ = "(" THEN b = b + 1
-                    IF a2$ = ")" THEN b = b - 1
-                    IF b = 0 THEN
-                        IF a2$ = "," THEN Give_Error "Expected PRINT USING #filenumber, formatstring ; ...": EXIT SUB
-                        IF a2$ = ";" THEN
-                            e$ = fixoperationorder$(e$)
-                            IF Error_Happened THEN EXIT SUB
-                            e$ = evaluate(e$, typ)
-                            IF Error_Happened THEN EXIT SUB
-                            IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                            IF Error_Happened THEN EXIT SUB
-                            IF (typ AND ISSTRING) = 0 THEN Give_Error "Expected PRINT USING #filenumber, formatstring ; ...": EXIT SUB
-                            puformat$ = e$
-                            EXIT FOR
-                        END IF ';
-                    END IF 'b
-                    IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
-                NEXT
-                IF puformat$ = "" THEN Give_Error "Expected PRINT USING #filenumber, formatstring ; ...": EXIT SUB
-                IF i = n THEN Give_Error "Expected PRINT USING #filenumber, formatstring ; ...": EXIT SUB
-                'print expressions
-                b = 0
-                e$ = ""
-                last = 0
-                FOR i = i + 1 TO n
-                    a2$ = getelement(ca$, i)
-                    IF a2$ = "(" THEN b = b + 1
-                    IF a2$ = ")" THEN b = b - 1
-                    IF b = 0 THEN
-                        IF a2$ = ";" OR a2$ = "," THEN
-                            fprintulast:
-                            e$ = fixoperationorder$(e$)
-                            IF Error_Happened THEN EXIT SUB
-                            e$ = evaluate(e$, typ)
-                            IF Error_Happened THEN EXIT SUB
-                            IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                            IF Error_Happened THEN EXIT SUB
-                            e$ = ""
-                            IF last THEN EXIT FOR
-                            GOTO fprintunext
-                        END IF
-                    END IF
-                    IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
-                    fprintunext:
-                NEXT
-                IF e$ <> "" THEN a2$ = "": last = 1: GOTO fprintulast
-                EXIT SUB
-            END IF
-        END IF
-        'end of print using code
-
-        IF i > n THEN
-            GOTO printblankline
-        END IF
-        b = 0
-        e$ = ""
-        last = 0
-        FOR i = i TO n
-            a2$ = getelement(ca$, i)
-            IF a2$ = "(" THEN b = b + 1
-            IF a2$ = ")" THEN b = b - 1
-            IF b = 0 THEN
-                IF a2$ = ";" OR a2$ = "," OR UCASE$(a2$) = "USING" THEN
-                    printfilelast:
-
-                    IF UCASE$(a2$) = "USING" THEN
-                        IF e$ <> "" THEN gotofpu = 1 ELSE GOTO fpujump
-                    END IF
-
-                    IF LEN(e$) THEN
-                        ebak$ = e$
-                        printfilenumber:
-                        e$ = fixoperationorder$(e$)
-                        IF Error_Happened THEN EXIT SUB
-                        e$ = evaluate(e$, typ)
-                        IF Error_Happened THEN EXIT SUB
-                        IF (typ AND ISSTRING) = 0 THEN
-                            e$ = "STR$" + sp + "(" + sp + ebak$ + sp + ")"
-                            GOTO printfilenumber 'force re-evaluation
-                        END IF
-                        IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                        IF Error_Happened THEN EXIT SUB
-                    ELSE 'len(e$)=0
-                    END IF 'len(e$)
-
-                    e$ = ""
-                    IF gotofpu THEN GOTO fpujump
-                    IF last THEN EXIT FOR
-                    GOTO printfilenext
-                END IF ', or ;
-            END IF 'b=0
-            IF e$ <> "" THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
-            printfilenext:
-        NEXT
-        IF e$ <> "" THEN a2$ = "": last = 1: GOTO printfilelast
-        printblankline:
+        PrintItems ca$, i, n, "Expected PRINT USING #filenumber, formatstring ; ...", 0, 0
     END SUB
 
     SUB xfilewrite (ca$, n)
         IF n = 2 THEN Give_Error "Expected # ...": EXIT SUB
+        i = OutputFileNumber&(ca$, n)
+        IF Error_Happened THEN EXIT SUB
+        WriteItems ca$, i, n
+    END SUB
+
+    'Checks the number after the # of a PRINT or WRITE; gives the element after its comma.
+    FUNCTION OutputFileNumber& (ca$, n)
         a3$ = ""
         b = 0
         FOR i = 3 TO n
@@ -137,64 +23,120 @@
             IF a2$ = "(" THEN b = b + 1
             IF a2$ = ")" THEN b = b - 1
             IF a2$ = "," AND b = 0 THEN
-                IF a3$ = "" THEN Give_Error "Expected # ... , ...": EXIT SUB
-                GOTO writegotfn
+                IF a3$ = "" THEN Give_Error "Expected # ... , ...": EXIT FUNCTION
+                e$ = fixoperationorder$(a3$)
+                IF Error_Happened THEN EXIT FUNCTION
+                e$ = evaluatetotyp(e$, 64&)
+                OutputFileNumber& = i + 1
+                EXIT FUNCTION
             END IF
             IF a3$ = "" THEN a3$ = a2$ ELSE a3$ = a3$ + sp + a2$
         NEXT
-        Give_Error "Expected # ... ,": EXIT SUB
-        writegotfn:
-        e$ = fixoperationorder$(a3$)
-        IF Error_Happened THEN EXIT SUB
-        e$ = evaluatetotyp(e$, 64&)
-        IF Error_Happened THEN EXIT SUB
-        i = i + 1
-        IF i > n THEN
-            GOTO writeblankline
-        END IF
+        Give_Error "Expected # ... ,"
+    END FUNCTION
+
+    'The items of a PRINT from element first on: they are checked, and variables they create
+    'are made. With emit the code is made here too (lp = 1: for LPRINT); a PRINT # makes its own
+    'with IrPrintItems.
+    SUB PrintItems (ca$, first, n, usingExpected$, emit, lp)
         b = 0
         e$ = ""
-        last = 0
-        FOR i = i TO n
-            a2$ = getelement(ca$, i)
+        FOR i = first TO n + 1
+            a2$ = ""
+            IF i <= n THEN a2$ = getelement(ca$, i) ELSE IF e$ = "" THEN EXIT FOR
             IF a2$ = "(" THEN b = b + 1
             IF a2$ = ")" THEN b = b - 1
-            IF b = 0 THEN
-                IF a2$ = "," THEN
-                    writefilelast:
-                    ebak$ = e$
-                    reevaled = 0
-                    writefilenumber:
-                    e$ = fixoperationorder$(e$)
+            isUsing = (UCASE$(a2$) = "USING")
+            IF i > n OR (b = 0 AND (a2$ = ";" OR a2$ = "," OR isUsing)) THEN
+                IF LEN(e$) THEN
+                    fixed$ = CheckedItem$(e$, typ)
                     IF Error_Happened THEN EXIT SUB
-                    e$ = evaluate(e$, typ)
+                    'a number is printed as text with a space after it
+                    IF (typ AND ISSTRING) = 0 THEN fixed$ = CheckedItem$("STR$" + sp + "(" + sp + e$ + sp + ")" + sp + "+" + sp + CHR$(34) + " " + CHR$(34), typ)
                     IF Error_Happened THEN EXIT SUB
-                    IF reevaled = 0 THEN
-                        IF (typ AND ISSTRING) = 0 THEN
-                            e$ = "LTRIM$" + sp + "(" + sp + "STR$" + sp + "(" + sp + ebak$ + sp + ")" + sp + ")"
-                            IF last = 0 THEN e$ = e$ + sp + "+" + sp + CHR$(34) + "," + CHR$(34) + ",1"
-                            reevaled = 1
-                            GOTO writefilenumber 'force re-evaluation
-                        ELSE
-                            e$ = CHR$(34) + "\042" + CHR$(34) + ",1" + sp + "+" + sp + ebak$ + sp + "+" + sp + CHR$(34) + "\042" + CHR$(34) + ",1"
-                            IF last = 0 THEN e$ = e$ + sp + "+" + sp + CHR$(34) + "," + CHR$(34) + ",1"
-                            reevaled = 1
-                            GOTO writefilenumber 'force re-evaluation
-                        END IF
-                    END IF
-                    IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                    IF Error_Happened THEN EXIT SUB
-                    e$ = ""
-                    IF last THEN EXIT FOR
-                    GOTO writefilenext
-                END IF ',
-            END IF 'b=0
-            IF e$ <> "" THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
-            writefilenext:
+                    IF emit THEN IrPrintStr str2$(-lp), fixed$
+                END IF
+                e$ = ""
+                IF isUsing THEN PrintUsingItems ca$, i + 1, n, usingExpected$, emit, lp: EXIT SUB
+                IF emit <> 0 AND a2$ = "," THEN IrRtCh "PRINTZONE", str2$(-lp)
+                IF emit <> 0 AND i > n THEN IrRtCh "PRINTNL", str2$(-lp)
+            ELSE
+                IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
+            END IF
         NEXT
-        IF e$ <> "" THEN a2$ = ",": last = 1: GOTO writefilelast
-        writeblankline:
     END SUB
+
+    'The format string and the values after USING, as PrintItems does the plain items.
+    SUB PrintUsingItems (ca$, first, n, expected$, emit, lp)
+        b = 0
+        e$ = ""
+        format$ = ""
+        FOR i = first TO n + 1
+            a2$ = ""
+            IF i <= n THEN a2$ = getelement(ca$, i) ELSE IF format$ = "" THEN Give_Error expected$: EXIT SUB ELSE IF e$ = "" THEN EXIT FOR
+            IF a2$ = "(" THEN b = b + 1
+            IF a2$ = ")" THEN b = b - 1
+            IF i > n OR (b = 0 AND (a2$ = ";" OR a2$ = ",")) THEN
+                IF format$ = "" THEN
+                    IF a2$ = "," THEN Give_Error expected$: EXIT SUB
+                    format$ = CheckedItem$(e$, typ)
+                    IF Error_Happened THEN EXIT SUB
+                    IF (typ AND ISSTRING) = 0 OR i = n THEN Give_Error expected$: EXIT SUB
+                    IF emit THEN IrE "rt USINGBEGIN " + IrI32$(-lp) + " " + IrEvalTo$(format$, ISSTRING)
+                ELSE
+                    IF emit THEN
+                        e$ = fixoperationorder$(e$)
+                        IF Error_Happened THEN EXIT SUB
+                        IrUsingItem e$
+                        e$ = evaluate(e$, typ)
+                        IF Error_Happened THEN EXIT SUB
+                        IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
+                    ELSE
+                        ignore$ = CheckedItem$(e$, typ)
+                    END IF
+                    IF Error_Happened THEN EXIT SUB
+                END IF
+                e$ = ""
+            ELSE
+                IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
+            END IF
+        NEXT
+        IF emit = 0 THEN EXIT SUB
+        IrE "rt USINGEND"
+        a2$ = getelement(ca$, n)
+        IF a2$ <> "," AND a2$ <> ";" THEN IrRtCh "PRINTNL", str2$(-lp)
+    END SUB
+
+    'The items of a WRITE from element first on (the code is made by the caller).
+    SUB WriteItems (ca$, first, n)
+        b = 0
+        e$ = ""
+        FOR i = first TO n + 1
+            a2$ = ""
+            IF i <= n THEN a2$ = getelement(ca$, i) ELSE IF e$ = "" THEN EXIT FOR
+            IF a2$ = "(" THEN b = b + 1
+            IF a2$ = ")" THEN b = b - 1
+            IF i > n OR (b = 0 AND a2$ = ",") THEN
+                ignore$ = CheckedItem$(e$, typ)
+                IF Error_Happened THEN EXIT SUB
+                IF (typ AND ISSTRING) = 0 THEN ignore$ = CheckedItem$("STR$" + sp + "(" + sp + e$ + sp + ")", typ)
+                IF Error_Happened THEN EXIT SUB
+                e$ = ""
+            ELSE
+                IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
+            END IF
+        NEXT
+    END SUB
+
+    'The expression item$ in operation order and its type, after a check that it can be evaluated.
+    FUNCTION CheckedItem$ (item$, typ)
+        fixed$ = fixoperationorder$(item$)
+        IF Error_Happened THEN EXIT FUNCTION
+        e$ = evaluate(fixed$, typ)
+        IF Error_Happened THEN EXIT FUNCTION
+        IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
+        CheckedItem$ = fixed$
+    END FUNCTION
 
     SUB xgosub (ca$)
         a2$ = getelement(ca$, 2)
@@ -258,129 +200,11 @@ IrOnEnd u$
 END SUB
 
 SUB xprint (a$, ca$, n)
-
-    IF ASC(a$) = 76 THEN lp = 1 '"L"
-
-    'PRINT USING?
-    IF n >= 2 THEN
-        IF getelement(a$, 2) = "USING" THEN
-            'get format string
-            i = 3
-            pujump:
-            e$ = "": b = 0: puformat$ = ""
-            FOR i = i TO n
-                a2$ = getelement(ca$, i)
-                IF a2$ = "(" THEN b = b + 1
-                IF a2$ = ")" THEN b = b - 1
-                IF b = 0 THEN
-                    IF a2$ = "," THEN Give_Error "Expected PRINT USING formatstring ; ...": EXIT SUB
-                    IF a2$ = ";" THEN
-                        e$ = fixoperationorder$(e$)
-                        IF Error_Happened THEN EXIT SUB
-                        IrFix2 = e$
-                        e$ = evaluate(e$, typ)
-                        IF Error_Happened THEN EXIT SUB
-                        IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                        IF Error_Happened THEN EXIT SUB
-                        IF (typ AND ISSTRING) = 0 THEN Give_Error "Expected PRINT USING formatstring ; ...": EXIT SUB
-                        puformat$ = e$
-                        EXIT FOR
-                    END IF ';
-                END IF 'b
-                IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
-            NEXT
-            IF puformat$ = "" THEN Give_Error "Expected PRINT USING formatstring ; ...": EXIT SUB
-            IF i = n THEN Give_Error "Expected PRINT USING formatstring ; ...": EXIT SUB
-            IrE "rt USINGBEGIN " + IrI32$(-lp) + " " + IrEvalTo$(IrFix2, ISSTRING)
-
-            'print expressions
-            b = 0
-            e$ = ""
-            last = 0
-            FOR i = i + 1 TO n
-                a2$ = getelement(ca$, i)
-                IF a2$ = "(" THEN b = b + 1
-                IF a2$ = ")" THEN b = b - 1
-                IF b = 0 THEN
-                    IF a2$ = ";" OR a2$ = "," THEN
-                        printulast:
-                        e$ = fixoperationorder$(e$)
-                        IF Error_Happened THEN EXIT SUB
-                        IrUsingItem e$
-                        e$ = evaluate(e$, typ)
-                        IF Error_Happened THEN EXIT SUB
-                        IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                        IF Error_Happened THEN EXIT SUB
-                        e$ = ""
-                        IF last THEN EXIT FOR
-                        GOTO printunext
-                    END IF
-                END IF
-                IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
-                printunext:
-            NEXT
-            IF e$ <> "" THEN a2$ = "": last = 1: GOTO printulast
-            IrE "rt USINGEND"
-            IF a2$ <> "," AND a2$ <> ";" THEN IrRtCh "PRINTNL", str2$(-lp)
-            EXIT SUB
-        END IF
-    END IF
-    'end of print using code
-
-    b = 0
-    e$ = ""
-    last = 0
-    FOR i = 2 TO n
-        a2$ = getelement(ca$, i)
-        IF a2$ = "(" THEN b = b + 1
-        IF a2$ = ")" THEN b = b - 1
-        IF b = 0 THEN
-            IF a2$ = ";" OR a2$ = "," OR UCASE$(a2$) = "USING" THEN
-                printlast:
-
-                IF UCASE$(a2$) = "USING" THEN
-                    IF e$ <> "" THEN gotopu = 1 ELSE i = i + 1: GOTO pujump
-                END IF
-
-                IF LEN(e$) THEN
-                    ebak$ = e$
-                    printnumber:
-                    e$ = fixoperationorder$(e$)
-                    IF Error_Happened THEN EXIT SUB
-                    IrFix = e$
-                    e$ = evaluate(e$, typ)
-                    IF Error_Happened THEN EXIT SUB
-                    IF (typ AND ISSTRING) = 0 THEN
-                        'not a string expresion!
-                        e$ = "STR$" + sp + "(" + sp + ebak$ + sp + ")" + sp + "+" + sp + CHR$(34) + " " + CHR$(34)
-                        GOTO printnumber
-                    END IF
-                    IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                    IF Error_Happened THEN EXIT SUB
-                    IrPrintStr str2$(-lp), IrFix
-                ELSE
-                END IF 'len(e$)
-                IF a2$ = "," THEN IrRtCh "PRINTZONE", str2$(-lp)
-                e$ = ""
-
-                IF gotopu THEN i = i + 1: GOTO pujump
-
-                IF last THEN
-                    IrRtCh "PRINTNL", str2$(-lp)
-                    EXIT FOR
-                END IF
-
-                GOTO printnext
-            END IF 'a2$
-        END IF 'b=0
-
-        IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
-        printnext:
-    NEXT
-    IF LEN(e$) THEN a2$ = "": last = 1: GOTO printlast
+    lp = 0
+    IF ASC(a$) = 76 THEN lp = 1 'LPRINT
+    PrintItems ca$, 2, n, "Expected PRINT USING formatstring ; ...", -1, lp
     IF n = 1 THEN IrRtCh "PRINTNL", str2$(-lp)
 END SUB
-
 
 SUB xread (ca$, n)
     IF n = 1 THEN Give_Error "Expected variable": EXIT SUB
@@ -421,51 +245,5 @@ SUB xread (ca$, n)
 END SUB
 
 SUB xwrite (ca$, n)
-    IF n = 1 THEN
-        GOTO writeblankline2
-    END IF
-    b = 0
-    e$ = ""
-    last = 0
-    FOR i = 2 TO n
-        a2$ = getelement(ca$, i)
-        IF a2$ = "(" THEN b = b + 1
-        IF a2$ = ")" THEN b = b - 1
-        IF b = 0 THEN
-            IF a2$ = "," THEN
-                writelast:
-                ebak$ = e$
-                reevaled = 0
-                writechecked:
-                e$ = fixoperationorder$(e$)
-                IF Error_Happened THEN EXIT SUB
-                e$ = evaluate(e$, typ)
-                IF Error_Happened THEN EXIT SUB
-                IF reevaled = 0 THEN
-                    IF (typ AND ISSTRING) = 0 THEN
-                        e$ = "LTRIM$" + sp + "(" + sp + "STR$" + sp + "(" + sp + ebak$ + sp + ")" + sp + ")"
-                        IF last = 0 THEN e$ = e$ + sp + "+" + sp + CHR$(34) + "," + CHR$(34) + ",1"
-                        reevaled = 1
-                        GOTO writechecked 'force re-evaluation
-                    ELSE
-                        e$ = CHR$(34) + "\042" + CHR$(34) + ",1" + sp + "+" + sp + ebak$ + sp + "+" + sp + CHR$(34) + "\042" + CHR$(34) + ",1"
-                        IF last = 0 THEN e$ = e$ + sp + "+" + sp + CHR$(34) + "," + CHR$(34) + ",1"
-                        reevaled = 1
-                        GOTO writechecked 'force re-evaluation
-                    END IF
-                END IF
-                IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                IF Error_Happened THEN EXIT SUB
-                e$ = ""
-                IF last THEN EXIT FOR
-                GOTO writenext
-            END IF ',
-        END IF 'b=0
-        IF e$ <> "" THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
-        writenext:
-    NEXT
-    IF e$ <> "" THEN a2$ = ",": last = 1: GOTO writelast
-    writeblankline2:
+    WriteItems ca$, 2, n
 END SUB
-
-

@@ -231,7 +231,7 @@ END IF '"write"
 IF firstelement$ = "PRINT" THEN 'file print
 IF n > 1 THEN
     IF getelement$(a$, 2) = "#" THEN
-        xfileprint a$, ca$, n
+        xfileprint ca$, n
         IF Error_Happened THEN GOTO errmes
         GOTO finishedline
     END IF '#
