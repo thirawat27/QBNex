@@ -74,19 +74,9 @@ IF n > 1 THEN
     IF getelement$(a$, 2) = "#" THEN
         'which file?
         IF n = 2 THEN a$ = "Expected # ... , ...": GOTO errmes
-        a3$ = ""
-        B = 0
-        FOR i = 3 TO n
-            a2$ = getelement$(ca$, i)
-            IF a2$ = "(" THEN B = B + 1
-            IF a2$ = ")" THEN B = B - 1
-            IF a2$ = "," AND B = 0 THEN
-                IF a3$ = "" THEN a$ = "Expected # ... , ...": GOTO errmes
-                GOTO inputgotfn
-            END IF
-            IF a3$ = "" THEN a3$ = a2$ ELSE a3$ = a3$ + sp + a2$
-        NEXT
-        inputgotfn:
+        i = 3
+        a3$ = ItemUpTo$(ca$, i, n, ",")
+        IF a3$ = "" THEN a$ = "Expected # ... , ...": GOTO errmes
         e$ = fixoperationorder$(a3$)
         IF Error_Happened THEN GOTO errmes
         e$ = evaluatetotyp(e$, 64&)
@@ -164,18 +154,9 @@ IF firstelement$ = "INPUT" THEN
             IF a2$ <> "," THEN a$ = "Syntax error - comma expected": GOTO errmes
         ELSE
 
-            B = 0
-            e$ = ""
-            FOR i2 = i TO n
-                e2$ = getelement$(ca$, i2)
-                IF e2$ = "(" THEN B = B + 1
-                IF e2$ = ")" THEN B = B - 1
-                IF e2$ = "," AND B = 0 THEN i2 = i2 - 1: EXIT FOR
-                e$ = e$ + sp + e2$
-            NEXT
-            i = i2: IF i > n THEN i = n
+            e$ = ItemUpTo$(ca$, i, n, ",")
+            i = i - 1
             IF e$ = "" THEN a$ = "Expected variable": GOTO errmes
-            e$ = RIGHT$(e$, LEN(e$) - 1)
             e$ = fixoperationorder$(e$)
             IF Error_Happened THEN GOTO errmes
             e$ = evaluate(e$, t)
