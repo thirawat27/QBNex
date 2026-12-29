@@ -464,6 +464,24 @@ pub(crate) fn set_title(t: &[u8]) {
     qb_runtime::window::qb_window_set_title(&t);
 }
 
+/// The pixels of a graphics page of `n` pixels.
+fn compose_graphics(p: &ImgStruct, n: usize, phase: bool) -> Vec<u32> {
+    let mut px = vec![0u32; n];
+    if p.bytes_per_pixel == 4 {
+        // SAFETY: a 32-bit surface holds `n` pixels.
+        px.copy_from_slice(unsafe { core::slice::from_raw_parts(p.offset32(), n) });
+    } else {
+        // SAFETY: a palette surface holds `n` bytes.
+        let src = unsafe { core::slice::from_raw_parts(p.offset, n) };
+        // SAFETY: palettes hold 256 entries.
+        let lut = if p.pal.is_null() { [0xFF00_0000; 256] } else { unsafe { qb_runtime::gfx::palette::shown(p, phase) } };
+        for (d, s) in px.iter_mut().zip(src) {
+            *d = lut[usize::from(*s)];
+        }
+    }
+    px
+}
+
 /// The pixels a page shows: `(argb, width, height)`.
 /// `phase`: blink/cursor phase (see [`next_phase`]).
 pub(crate) fn compose(p: &ImgStruct, index: i32, fontwidth: &[i32], fontheight: &[i32], phase: bool) -> Option<(Vec<u32>, usize, usize)> {
@@ -480,20 +498,7 @@ pub(crate) fn compose(p: &ImgStruct, index: i32, fontwidth: &[i32], fontheight: 
     };
     let (w, h) = (usize::from(p.width), usize::from(p.height));
     if p.compatible_mode != 0 {
-        let mut px = vec![0u32; w * h];
-        if p.bytes_per_pixel == 4 {
-            // SAFETY: a 32-bit surface holds w*h pixels.
-            px.copy_from_slice(unsafe { core::slice::from_raw_parts(p.offset32(), w * h) });
-        } else {
-            // SAFETY: a palette surface holds w*h bytes.
-            let src = unsafe { core::slice::from_raw_parts(p.offset, w * h) };
-            // SAFETY: palettes hold 256 entries.
-            let lut = if p.pal.is_null() { [0xFF00_0000; 256] } else { unsafe { qb_runtime::gfx::palette::shown(p, phase) } };
-            for (d, s) in px.iter_mut().zip(src) {
-                *d = lut[usize::from(*s)];
-            }
-        }
-        return Some((px, w, h));
+        return Some((compose_graphics(p, w * h, phase), w, h));
     }
     // text page: builtin fonts 8/14/16 (+1 = double width); `_LOADFONT` fonts are drawn with 8x16
     let f = p.font as usize;
@@ -516,6 +521,12 @@ pub(crate) fn compose(p: &ImgStruct, index: i32, fontwidth: &[i32], fontheight: 
     let (cx, mut cy) = (i32::from(p.cursor_x) - 1, i32::from(p.cursor_y) - 1);
     let mut cx = cx;
     let blink = super::display::BLINK.load(Ordering::Relaxed);
+    // foreground, background, and whether this blink phase shows only the background, of
+    // an attribute; its bit 7: blinking, or (`_BLINK OFF`) a bright background colour
+    let colors = |attr: u8| {
+        let bg = if blink { (attr >> 4) & 7 } else { attr >> 4 };
+        (pal(usize::from(attr & 15)), pal(usize::from(bg)), blink && attr & 128 != 0 && phase)
+    };
     if p.holding_cursor == 2 && cy < h as i32 - 1 {
         cy += 1;
         cx = 0;
@@ -523,13 +534,8 @@ pub(crate) fn compose(p: &ImgStruct, index: i32, fontwidth: &[i32], fontheight: 
     for y in 0..h {
         for x in 0..w {
             let (chr, col) = (usize::from(cells[2 * (y * w + x)]), cells[2 * (y * w + x) + 1]);
-            let mut c = usize::from(col & 15);
-            // attribute bit 7: blinking, or (`_BLINK OFF`) a bright background colour
-            let bg = if blink { usize::from((col >> 4) & 7) } else { usize::from(col >> 4) };
-            if blink && col & 128 != 0 && phase {
-                c = bg;
-            }
-            let (fg, bg) = (pal(c), pal(bg));
+            let (fg, bg, hidden) = colors(col);
+            let fg = if hidden { bg } else { fg };
             for y3 in 0..fh {
                 let gy = row0 + y3;
                 let line = &mut px[(y * fh + y3) * fw_ + x * fw..][..fw];
@@ -555,13 +561,10 @@ pub(crate) fn compose(p: &ImgStruct, index: i32, fontwidth: &[i32], fontheight: 
             if k >= w * h {
                 break;
             }
-            let col = cells[2 * k + 1];
-            if blink && col & 128 != 0 && phase {
-                // the blink phase that shows only the background
+            let (fg, bg, hidden) = colors(cells[2 * k + 1]);
+            if hidden {
                 continue;
             }
-            let fg = pal(usize::from(col & 15));
-            let bg = pal(if blink { usize::from((col >> 4) & 7) } else { usize::from(col >> 4) });
             let (x0, y0) = ((k % w) * fw, (k / w) * fh);
             let cell_w = (fw * span.max(1) as usize).min(fw_ - x0);
             // a base letter of code page 437 with a mark appended keeps its byte in
