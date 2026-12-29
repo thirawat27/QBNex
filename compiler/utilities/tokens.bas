@@ -1,17 +1,7 @@
 FUNCTION getelement$ (a$, elenum)
     'element elenum of a$ ("" when there is none), from the token index (state.bas)
     DIM b AS LONG, p AS LONG
-    IF a$ = tkSrc1 THEN
-        b = 0
-    ELSEIF a$ = tkSrc2 THEN
-        b = tkStride
-    ELSEIF a$ = tkSrc3 THEN
-        b = 2 * tkStride
-    ELSEIF a$ = tkSrc4 THEN
-        b = 3 * tkStride
-    ELSE
-        b = tkIndex&(a$)
-    END IF
+    b = tkFind&(a$)
     IF elenum < 1 THEN EXIT FUNCTION
     IF elenum > tkPos(b) THEN EXIT FUNCTION
     p = tkPos(b + elenum)
@@ -91,17 +81,7 @@ FUNCTION getelements$ (a$, i1, i2)
     DIM b AS LONG, p AS LONG
     IF i2 < i1 THEN getelements$ = "": EXIT FUNCTION
     IF i1 >= 1 THEN
-        IF a$ = tkSrc1 THEN
-            b = 0
-        ELSEIF a$ = tkSrc2 THEN
-            b = tkStride
-        ELSEIF a$ = tkSrc3 THEN
-            b = 2 * tkStride
-        ELSEIF a$ = tkSrc4 THEN
-            b = 3 * tkStride
-        ELSE
-            b = tkIndex&(a$)
-        END IF
+        b = tkFind&(a$)
         IF i2 <= tkPos(b) THEN
             p = tkPos(b + i1)
             getelements$ = MID$(a$, p, tkPos(b + i2 + 1) - p - 1)
@@ -196,17 +176,7 @@ END FUNCTION
 
 FUNCTION numelements (a$)
     'the number of elements of a$, from the token index
-    IF a$ = tkSrc1 THEN
-        numelements = tkPos(0)
-    ELSEIF a$ = tkSrc2 THEN
-        numelements = tkPos(tkStride)
-    ELSEIF a$ = tkSrc3 THEN
-        numelements = tkPos(2 * tkStride)
-    ELSEIF a$ = tkSrc4 THEN
-        numelements = tkPos(3 * tkStride)
-    ELSE
-        numelements = tkPos(tkIndex&(a$))
-    END IF
+    numelements = tkPos(tkFind&(a$))
 END FUNCTION
 
 SUB replaceelement (a$, i, e$)
