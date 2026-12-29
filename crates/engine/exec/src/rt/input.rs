@@ -317,6 +317,27 @@ fn sc(i: usize) -> i32 {
     SCANCODE_LOOKUP.get(i).copied().unwrap_or(0)
 }
 
+/// Column of a key's characters in the scan code table (from its third one on) for the
+/// modifiers held; `numlock`: a number pad key with NUM LOCK on.
+fn modifier_column(shift: bool, ctrl: bool, alt: bool, numlock: bool) -> usize {
+    match (alt, ctrl, numlock, shift) {
+        (true, ..) => 3,
+        (_, true, ..) => 2,
+        (_, _, true, true) => 7,
+        (_, _, true, false) => 4,
+        (.., shift) => usize::from(shift),
+    }
+}
+
+/// Turns a mode kept as a held key (insert, SCROLL LOCK) on or off.
+fn toggle_mode(mode: u32) {
+    if held(mode) {
+        keybuf::qb_keyheld_remove(mode);
+    } else {
+        keybuf::qb_keyheld_add(mode, 0);
+    }
+}
+
 impl Input {
     /// Applies the queued events (program thread).
     pub(crate) fn pump(&mut self, cmem: &mut [u8]) {
@@ -685,6 +706,15 @@ impl Input {
         })
     }
 
+    /// Key `x` was taken from the program: its key-up is dropped too.
+    fn mask_keyup(&mut self, x: u32) {
+        match self.keyup_mask.iter().position(|&m| m == 0) {
+            Some(p) => self.keyup_mask[p] = x,
+            None if self.keyup_mask.len() < 256 => self.keyup_mask.push(x),
+            None => {}
+        }
+    }
+
     fn keydown(&mut self, cmem: &mut [u8], mut x: u32) {
         if x == 0 {
             x = QBK + QBK_CHR0;
@@ -693,11 +723,7 @@ impl Input {
         #[cfg(not(target_arch = "wasm32"))]
         if x == 13 && (held(VK + LALT) || held(VK + RALT)) && super::window::alt_enter() {
             // ALT+ENTER switched the full screen mode: the program sees neither the key nor its key-up
-            match self.keyup_mask.iter().position(|&m| m == 0) {
-                Some(p) => self.keyup_mask[p] = x,
-                None if self.keyup_mask.len() < 256 => self.keyup_mask.push(x),
-                None => {}
-            }
+            self.mask_keyup(x);
             return;
         }
         if x == 0x5200 {
@@ -711,11 +737,7 @@ impl Input {
         keybuf::qb_keyhit_push(i64::from(x2) | numpad);
         if Self::onkey_trap(x, x2) {
             // the trapped key does not reach the keyboard buffer, nor its key-up
-            match self.keyup_mask.iter().position(|&m| m == 0) {
-                Some(p) => self.keyup_mask[p] = x,
-                None if self.keyup_mask.len() < 256 => self.keyup_mask.push(x),
-                None => {}
-            }
+            self.mask_keyup(x);
             return;
         }
         let bios = &mut cmem[0x400..];
@@ -729,20 +751,9 @@ impl Input {
             let mut b2 = sc(x as usize * 10 + 1);
             if b2 != 0 {
                 self.scancodedown(b2);
-                let mut o = 0;
-                if shift {
-                    o = 1;
-                }
-                if ctrl {
-                    o = 2;
-                }
-                if alt {
-                    o = 3;
-                }
-                if glyph && !held(VK + LALT) && !held(VK + RCTRL) && held(VK + LCTRL) && held(VK + RALT) {
-                    o = 0; // alt-gr combination
-                }
-                let z = sc(x as usize * 10 + 2 + o);
+                let alt_gr = glyph && !held(VK + LALT) && !held(VK + RCTRL) && held(VK + LCTRL) && held(VK + RALT);
+                let column = if alt_gr { 0 } else { modifier_column(shift, ctrl, alt, false) };
+                let z = sc(x as usize * 10 + 2 + column);
                 if z == 0 {
                     return;
                 }
@@ -774,30 +785,10 @@ impl Input {
             if sc(r * 10 + 2) != 0 {
                 self.scancodedown(sc(r * 10 + 1));
                 if x == 0x5200 && !self.insert_held && !alt && !shift && !ctrl {
-                    if held(QBK + QBK_INSERT_MODE) {
-                        keybuf::qb_keyheld_remove(QBK + QBK_INSERT_MODE);
-                    } else {
-                        keybuf::qb_keyheld_add(QBK + QBK_INSERT_MODE, 0);
-                    }
+                    toggle_mode(QBK + QBK_INSERT_MODE);
                     Self::update_shift_state(cmem);
                 }
-                let mut o = 0;
-                if shift {
-                    o = 1;
-                }
-                if numlock {
-                    o = 4;
-                }
-                if numlock && shift {
-                    o = 7;
-                }
-                if ctrl {
-                    o = 2;
-                }
-                if alt {
-                    o = 3;
-                }
-                let z = sc(r * 10 + 2 + o);
+                let z = sc(r * 10 + 2 + modifier_column(shift, ctrl, alt, numlock));
                 if z == 0 {
                     return;
                 }
@@ -817,11 +808,7 @@ impl Input {
         if let Some(s) = Self::modifier_scancode(x) {
             self.scancodedown(s);
             if x == VK + SCROLLOCK && !self.scroll_lock_held && !ctrl {
-                if held(QBK + QBK_SCROLL_LOCK_MODE) {
-                    keybuf::qb_keyheld_remove(QBK + QBK_SCROLL_LOCK_MODE);
-                } else {
-                    keybuf::qb_keyheld_add(QBK + QBK_SCROLL_LOCK_MODE, 0);
-                }
+                toggle_mode(QBK + QBK_SCROLL_LOCK_MODE);
             }
             Self::update_shift_state(cmem);
         }
