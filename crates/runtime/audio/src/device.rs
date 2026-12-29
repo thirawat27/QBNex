@@ -442,7 +442,11 @@ mod tests {
             return;
         };
         assert!(dev.rate > 0);
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        // the first callback of a card can take a while on a busy computer
+        let t = std::time::Instant::now();
+        while frames.load(Ordering::Relaxed) == 0 && t.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let t = std::time::Instant::now();
         dev.close();
         assert!(t.elapsed() < std::time::Duration::from_secs(1), "close waited {:?}", t.elapsed());
