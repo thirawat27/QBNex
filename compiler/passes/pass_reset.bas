@@ -35,17 +35,7 @@
             topLevelRuntimeSeenProc = 0
             topLevelHoistScan = "": topLevelHoistWanted = 0: topLevelHoistInjected = 0: topLevelHoistSubSeen = 0
             topLevelHoistSrcFile = "": topLevelHoistSrcLine = 0: topLevelHoistFromMain = 0
-            classSyntaxActive = 0
-            classSyntaxTypeOpen = 0
-            classSyntaxInMethod = 0
-            classSyntaxHelperEmitted = 0
-            classSyntaxClassName$ = ""
-            classSyntaxBaseName$ = ""
-            classSyntaxInterfaces$ = ""
-            classSyntaxMethodKind$ = ""
-            classSyntaxMethodAlias$ = ""
-            classSyntaxGeneratedName$ = ""
-            classSyntaxOwnFieldLines$ = ""
+            ClassSyntax_Reset
             classSyntaxRegistryCount = 0
             classSyntaxScopeDepth = 0
             ClassSyntax_ClearRegistry
