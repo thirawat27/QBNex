@@ -292,12 +292,13 @@ pub fn parse_frame(buf: &[u8]) -> Result<Option<Frame>, (u16, String)> {
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use super::{accept_key, frame, parse_frame, weight, Conn, Ended, Message, Out, MAX_MESSAGE, MAX_QUEUED, MAX_WAITING};
+    use crate::http::tls_provider;
     use std::collections::VecDeque;
     use std::io::{ErrorKind, Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     /// How long the network may take nothing of what waits to be sent.
@@ -413,14 +414,9 @@ mod imp {
         }
     }
 
-    fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-        static P: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
-        P.get_or_init(|| Arc::new(qb_net::tls::provider())).clone()
-    }
-
     fn random<const N: usize>() -> [u8; N] {
         let mut b = [0u8; N];
-        if provider().secure_random.fill(&mut b).is_err() {
+        if tls_provider().secure_random.fill(&mut b).is_err() {
             // never expected; a predictable mask is still a valid frame
             let t = Instant::now().elapsed().as_nanos() as u64 ^ std::process::id() as u64;
             for (i, x) in b.iter_mut().enumerate() {
@@ -488,7 +484,7 @@ mod imp {
             }
             None => store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
         }
-        let cfg = rustls::ClientConfig::builder_with_provider(provider())
+        let cfg = rustls::ClientConfig::builder_with_provider(tls_provider())
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?
             .with_root_certificates(store)

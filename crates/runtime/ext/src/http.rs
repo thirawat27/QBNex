@@ -61,13 +61,18 @@ pub fn request_stream_head(
     Err("HTTP is not available in a browser build".into())
 }
 
-/// TLS through rustls with qb-net's provider (RustCrypto, pure Rust: no ring or
-/// aws-lc) and the Mozilla roots.
+/// qb-net's TLS provider (RustCrypto, pure Rust: no ring or aws-lc), which HTTP and
+/// WebSocket connections share.
 #[cfg(not(target_arch = "wasm32"))]
-fn tls_config(extra_roots: Option<&[u8]>) -> ureq::tls::TlsConfig {
+pub(crate) fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
     use std::sync::{Arc, OnceLock};
     static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
-    let provider = PROVIDER.get_or_init(|| Arc::new(qb_net::tls::provider()));
+    PROVIDER.get_or_init(|| Arc::new(qb_net::tls::provider())).clone()
+}
+
+/// TLS through rustls with [`tls_provider`] and the Mozilla roots.
+#[cfg(not(target_arch = "wasm32"))]
+fn tls_config(extra_roots: Option<&[u8]>) -> ureq::tls::TlsConfig {
     ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .root_certs(match extra_roots {
@@ -82,7 +87,7 @@ fn tls_config(extra_roots: Option<&[u8]>) -> ureq::tls::TlsConfig {
             ),
             None => ureq::tls::RootCerts::WebPki,
         })
-        .unversioned_rustls_crypto_provider(provider.clone())
+        .unversioned_rustls_crypto_provider(tls_provider())
         .build()
 }
 
