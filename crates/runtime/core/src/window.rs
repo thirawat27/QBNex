@@ -114,6 +114,21 @@ struct Frame {
     serial: u64,
 }
 
+impl Frame {
+    /// Where the picture goes in a window of `size`.
+    fn layout(&self, size: PhysicalSize<u32>, resizable: bool) -> raster::Layout {
+        raster::layout(
+            self.w as i32,
+            self.h as i32,
+            size.width as i32,
+            size.height as i32,
+            shown_full_screen(self.full_screen, resizable),
+            self.fullscreen_smooth,
+            self.resize_auto,
+        )
+    }
+}
+
 static FRAME: Mutex<Frame> = Mutex::new(Frame {
     px: Vec::new(),
     list: None,
@@ -602,15 +617,7 @@ impl App {
                 if let Some(target) = p.acquire(nw.get(), nh.get()) {
                     {
                         let frame = lock(&FRAME);
-                        let l = raster::layout(
-                            frame.w as i32,
-                            frame.h as i32,
-                            size.width as i32,
-                            size.height as i32,
-                            shown_full_screen(frame.full_screen, resizable),
-                            frame.fullscreen_smooth,
-                            frame.resize_auto,
-                        );
+                        let l = frame.layout(size, resizable);
                         SHOWN.store(frame.serial, Ordering::SeqCst);
                         let list = frame.list.clone();
                         if let Some(list) = list {
@@ -650,15 +657,7 @@ impl App {
             if let Some(list) = frame.list.take() {
                 frame.px = list.pixels();
             }
-            let l = raster::layout(
-                frame.w as i32,
-                frame.h as i32,
-                size.width as i32,
-                size.height as i32,
-                shown_full_screen(frame.full_screen, resizable),
-                frame.fullscreen_smooth,
-                frame.resize_auto,
-            );
+            let l = frame.layout(size, resizable);
             (std::mem::take(&mut frame.px), frame.w, frame.h, frame.serial, l)
         };
         #[cfg(feature = "gpu")]
