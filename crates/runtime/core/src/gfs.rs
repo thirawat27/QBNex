@@ -1096,55 +1096,79 @@ pub fn fixdir(name: &mut [u8]) {
 /// `gfs_open_com_syntax`: parses "COMn:options" (`fstr` includes the NUL
 /// terminator). Returns 0 not a COM name, -1 syntax error, else fills the
 /// `com_*` fields (legacy returned an undefined value here, treated as "COM").
-/// Legacy kept `x` in a function-static that is read before it is written, so
-/// after one COM name every later one failed; each call starts at 0.
+/// (Legacy kept a function-static that was read before it was written, so after one
+/// COM name every later one failed.)
 pub fn open_com_syntax(fstr: &[u8], f: &mut GfsFile) -> i32 {
-    let mut x = 0;
-    com_syntax(fstr, f, &mut x)
-}
-
-fn com_syntax(fstr: &[u8], f: &mut GfsFile, x: &mut i32) -> i32 {
     f.com_port = 0;
-    let len = fstr.len() as i32;
-    if len <= 3 {
-        return 0;
-    }
-    if fstr[0] & 223 != 67 || fstr[1] & 223 != 79 || fstr[2] & 223 != 77 {
-        return 0;
-    }
-    // legacy `v` is an int32: large numbers wrap instead of failing
-    let mut v: i32 = -1;
-    let mut i: i32 = 3;
-    let mut found = false;
-    while i < len - 1 {
-        let c = fstr[i as usize];
-        if c == 58 {
-            found = true;
-            break;
-        }
-        if !c.is_ascii_digit() {
-            return 0;
-        }
-        if v == -1 {
-            if c == 48 {
-                return 0;
-            }
-            v = 0;
-        }
-        v = v.wrapping_mul(10).wrapping_add(i32::from(c - 48));
-        i += 1;
-    }
-    if !found {
-        return 0;
-    }
-    if *x >= 7 || v <= 0 || v > 255 {
+    let Some((port, options)) = com_name(fstr) else { return 0 };
+    let Ok(port) = u8::try_from(port) else { return -1 };
+    if port == 0 {
         return -1;
     }
-    f.com_port = v as u8;
+    f.com_port = port;
+    match com_options(&options.to_ascii_uppercase(), f) {
+        Some(()) => 1,
+        None => -1,
+    }
+}
 
-    // upper-cased copy without the NUL terminator
-    let s: Vec<u8> = fstr[..fstr.len() - 1].iter().map(|c| c.to_ascii_uppercase()).collect();
-    let slen = s.len() as i32;
+/// The number and the options of "COMn:options" + NUL; None = the name of a file.
+/// Like legacy's int32, a large number wraps instead of failing.
+fn com_name(fstr: &[u8]) -> Option<(i32, &[u8])> {
+    let (_, text) = fstr.split_last()?;
+    let rest = text.get(3..).filter(|_| text[..3].eq_ignore_ascii_case(b"COM"))?;
+    let colon = rest.iter().position(|&c| c == b':')?;
+    let mut port: i32 = -1;
+    for &c in &rest[..colon] {
+        if !c.is_ascii_digit() || (port == -1 && c == b'0') {
+            return None;
+        }
+        port = if port == -1 { 0 } else { port };
+        port = port.wrapping_mul(10).wrapping_add(i32::from(c - b'0'));
+    }
+    Some((port, &rest[colon + 1..]))
+}
+
+/// One option of a COM name: up to three letters, then digits. Returns the letters and
+/// the number, -1 when there is none. The stop bits are read as text (`as_text`).
+fn com_option(option: &[u8], as_text: bool) -> Option<(&[u8], i32)> {
+    let letters = option.iter().take_while(|c| c.is_ascii_uppercase()).count();
+    let (word, digits) = option.split_at(if as_text { option.len() } else { letters });
+    if word.len() > 3 || !option[letters..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    const NONE: i32 = -1;
+    const ZERO: i32 = -2; // a leading 0: no digit may follow
+    let mut v = NONE;
+    for &c in digits {
+        v = match (v, i32::from(c - b'0')) {
+            (ZERO, _) => return None,
+            (NONE, 0) => ZERO,
+            (NONE, d) => d,
+            (v, 0) if v <= 0 => v, // wrapped around, as in legacy
+            (v, d) => v.wrapping_mul(10).wrapping_add(d),
+        };
+    }
+    Some((word, if v == ZERO { 0 } else { v }))
+}
+
+/// Stop bits (in tenths) when the name gives none.
+fn com_default_stop_bits(f: &GfsFile) -> i8 {
+    match (f.com_baud_rate <= 110, f.com_data_bits_per_byte == 5) {
+        (true, true) => 15,
+        (true, false) => 20,
+        (false, _) => 10,
+    }
+}
+
+/// `value` unless the name did not give it (-1).
+fn com_given<T: PartialEq + From<i8>>(value: T, default: T) -> T {
+    if value == T::from(-1) { default } else { value }
+}
+
+/// The upper-case options after "COMn:": speed, parity, data bits and stop bits in this
+/// order, then the named ones in any order. None = syntax error.
+fn com_options(options: &[u8], f: &mut GfsFile) -> Option<()> {
     f.com_baud_rate = -1;
     f.com_parity = -1;
     f.com_data_bits_per_byte = -1;
@@ -1157,261 +1181,94 @@ fn com_syntax(fstr: &[u8], f: &mut GfsFile, x: &mut i32) -> i32 {
     f.com_ds_x = -1;
     f.com_op_x = -1;
 
-    let (mut com_rb_used, mut com_tb_used) = (false, false);
-    let mut stage = 1;
-    let mut str_or_num = 1;
-    let mut strv: i64 = 0;
-    v = -1;
-    i += 1;
-    while i < slen {
-        let c = i64::from(s[i as usize]);
-        if c != 44 {
-            if c < 48 || (c > 57 && c < 65) || c > 90 {
-                return -1;
-            }
-            if str_or_num == 2 && c >= 65 {
-                return -1;
-            }
-            if c < 65 {
-                str_or_num = 2;
-            }
-            if str_or_num == 1 || stage == 4 {
-                if strv & 0xFF0000 != 0 {
-                    strv |= c << 24;
-                } else if strv & 0x00FF00 != 0 {
-                    strv |= c << 16;
-                } else if strv & 0x0000FF != 0 {
-                    strv |= c << 8;
-                } else {
-                    strv = c;
-                }
-                if strv > 16_777_216 {
-                    return -1;
-                }
-            } else {
-                if c > 48 && c <= 57 {
-                    if v == -2 {
-                        return -1;
-                    }
-                    if v == -1 {
-                        v = 0;
-                    }
-                    v = v.wrapping_mul(10).wrapping_add((c - 48) as i32);
-                } else {
-                    if v == -2 {
-                        return -1;
-                    }
-                    if v == -1 {
-                        v = -2;
-                    }
-                    if v > 0 {
-                        v = v.wrapping_mul(10);
-                    }
+    let mut list: Vec<&[u8]> = options.split(|&c| c == b',').collect();
+    // nothing after the last comma is no option
+    if list.last().is_some_and(|o| o.is_empty()) {
+        list.pop();
+    }
+    // RB and TB are read and ignored, but may be given only once
+    let (mut rb, mut tb) = (-1i8, -1i8);
+    for (at, option) in list.into_iter().enumerate() {
+        let (word, v) = com_option(option, at == 3)?;
+        match at {
+            0 if word.is_empty() && v != 0 => f.com_baud_rate = com_given(v, 300),
+            1 if v == -1 => {
+                f.com_parity = match word {
+                    b"N" => 0,
+                    b"" | b"E" => 1,
+                    b"O" => 2,
+                    b"S" => 3,
+                    b"M" => 4,
+                    b"PE" => 5,
+                    _ => return None,
                 }
             }
+            2 if word.is_empty() => {
+                f.com_data_bits_per_byte = match v {
+                    -1 => 7,
+                    5..=8 => v as i8,
+                    _ => return None,
+                }
+            }
+            // "1.5" is refused by com_option, as in legacy
+            3 => {
+                f.com_stop_bits = match word {
+                    b"" => com_default_stop_bits(f),
+                    b"1" => 10,
+                    b"2" => 20,
+                    _ => return None,
+                }
+            }
+            0..=2 => return None,
+            _ => match word {
+                b"RS" => com_once(&mut f.com_rs, 1)?,
+                b"BIN" => com_once(&mut f.com_bin_asc, 0)?,
+                b"ASC" => com_once(&mut f.com_bin_asc, 1)?,
+                b"TB" => com_once(&mut tb, 1)?,
+                b"RB" => com_once(&mut rb, 1)?,
+                b"LF" => com_once(&mut f.com_asc_lf, 1)?,
+                b"CD" => com_once(&mut f.com_cd_x, com_timeout(v, 0)?)?,
+                b"CS" => com_once(&mut f.com_cs_x, com_timeout(v, 1000)?)?,
+                b"DS" => com_once(&mut f.com_ds_x, com_timeout(v, 1000)?)?,
+                b"OP" => com_once(&mut f.com_op_x, com_timeout(v, 10000)?)?,
+                _ => return None,
+            },
         }
-        if c == 44 || i == slen - 1 {
-            if v == -2 {
-                v = 0;
-            }
-            let done = 'stage: {
-                if stage == 1 {
-                    if f.com_baud_rate != -1 || strv != 0 || v == 0 {
-                        return -1;
-                    }
-                    if v == -1 {
-                        v = 300;
-                    }
-                    f.com_baud_rate = v;
-                    stage += 1;
-                    break 'stage true;
-                }
-                if stage == 2 {
-                    if f.com_parity != -1 || v != -1 {
-                        return -1;
-                    }
-                    *x = match strv {
-                        78 => 0,
-                        0 | 69 => 1,
-                        79 => 2,
-                        83 => 3,
-                        77 => 4,
-                        17744 => 5,
-                        _ => -1,
-                    };
-                    if *x == -1 {
-                        return -1;
-                    }
-                    f.com_parity = *x as i8;
-                    stage += 1;
-                    break 'stage true;
-                }
-                if stage == 3 {
-                    if f.com_data_bits_per_byte != -1 || strv != 0 {
-                        return -1;
-                    }
-                    *x = match v {
-                        -1 => 7,
-                        5..=8 => v,
-                        _ => -1,
-                    };
-                    if *x == -1 {
-                        return -1;
-                    }
-                    f.com_data_bits_per_byte = *x as i8;
-                    stage += 1;
-                    break 'stage true;
-                }
-                if stage == 4 {
-                    if f.com_stop_bits != -1 || v != -1 {
-                        return -1;
-                    }
-                    *x = -1;
-                    if strv == 0 {
-                        *x = 10;
-                        if f.com_baud_rate <= 110 {
-                            *x = 20;
-                            if f.com_data_bits_per_byte == 5 {
-                                *x = 15;
-                            }
-                        }
-                    }
-                    match strv {
-                        49 => *x = 10,
-                        3_485_233 => *x = 15,
-                        50 => *x = 20,
-                        _ => {}
-                    }
-                    if *x == -1 {
-                        return -1;
-                    }
-                    f.com_stop_bits = *x as i8;
-                    stage += 1;
-                    break 'stage true;
-                }
-                if strv == 0 {
-                    return -1;
-                }
-                match strv {
-                    21330 => {
-                        if f.com_rs != -1 {
-                            return -1;
-                        }
-                        f.com_rs = 1;
-                    }
-                    5_130_562 => {
-                        if f.com_bin_asc != -1 {
-                            return -1;
-                        }
-                        f.com_bin_asc = 0;
-                    }
-                    4_412_225 => {
-                        if f.com_bin_asc != -1 {
-                            return -1;
-                        }
-                        f.com_bin_asc = 1;
-                    }
-                    16980 => {
-                        if com_tb_used {
-                            return -1;
-                        }
-                        com_tb_used = true;
-                    }
-                    16978 => {
-                        if com_rb_used {
-                            return -1;
-                        }
-                        com_rb_used = true;
-                    }
-                    17996 => {
-                        if f.com_asc_lf != -1 {
-                            return -1;
-                        }
-                        f.com_asc_lf = 1;
-                    }
-                    17475 | 21315 | 21316 | 20559 => {
-                        let (slot, default) = match strv {
-                            17475 => (&mut f.com_cd_x, 0),
-                            21315 => (&mut f.com_cs_x, 1000),
-                            21316 => (&mut f.com_ds_x, 1000),
-                            _ => (&mut f.com_op_x, 10000),
-                        };
-                        if *slot != -1 {
-                            return -1;
-                        }
-                        if v == -1 {
-                            v = default;
-                        }
-                        if v > 65535 {
-                            return -1;
-                        }
-                        *slot = v;
-                    }
-                    _ => return -1,
-                }
-                true
-            };
-            if done {
-                str_or_num = 1;
-                strv = 0;
-                v = -1;
-            }
-        }
-        i += 1;
     }
 
-    if f.com_baud_rate == -1 {
-        f.com_baud_rate = 300;
-    }
-    if f.com_parity == -1 {
-        f.com_parity = 1;
-    }
-    if f.com_data_bits_per_byte == -1 {
-        f.com_data_bits_per_byte = 7;
-    }
-    if f.com_stop_bits == -1 {
-        *x = 10;
-        if f.com_baud_rate <= 110 {
-            *x = 20;
-            if f.com_data_bits_per_byte == 5 {
-                *x = 15;
-            }
-        }
-        f.com_stop_bits = *x as i8;
-    }
-    if f.com_bin_asc == -1 {
-        f.com_bin_asc = 0;
-    }
-    if f.com_asc_lf == -1 {
+    f.com_baud_rate = com_given(f.com_baud_rate, 300);
+    f.com_parity = com_given(f.com_parity, 1);
+    f.com_data_bits_per_byte = com_given(f.com_data_bits_per_byte, 7);
+    f.com_stop_bits = com_given(f.com_stop_bits, com_default_stop_bits(f));
+    f.com_bin_asc = com_given(f.com_bin_asc, 0);
+    f.com_asc_lf = com_given(f.com_asc_lf, 0);
+    // LF means something in ASC mode only
+    if f.com_bin_asc == 0 {
         f.com_asc_lf = 0;
     }
-    if f.com_asc_lf == 1 && f.com_bin_asc == 0 {
-        f.com_asc_lf = 0;
+    f.com_rs = com_given(f.com_rs, 0);
+    f.com_cd_x = com_given(f.com_cd_x, 0);
+    f.com_cs_x = com_given(f.com_cs_x, 1000);
+    f.com_ds_x = com_given(f.com_ds_x, 1000);
+    f.com_op_x = com_given(f.com_op_x, f.com_cd_x.wrapping_mul(10).max(f.com_ds_x.wrapping_mul(10)).min(MAX_COM_TIMEOUT));
+    Some(())
+}
+
+/// Longest time (milliseconds) CD, CS, DS and OP take.
+const MAX_COM_TIMEOUT: i32 = 65535;
+
+/// The time an option gives, `default` without a number; None = too long.
+fn com_timeout(v: i32, default: i32) -> Option<i32> {
+    Some(com_given(v, default)).filter(|&v| v <= MAX_COM_TIMEOUT)
+}
+
+/// Sets an option that may be given only once (-1 = not given yet).
+fn com_once<T: PartialEq + From<i8>>(slot: &mut T, value: T) -> Option<()> {
+    if *slot != T::from(-1) {
+        return None;
     }
-    if f.com_rs == -1 {
-        f.com_rs = 0;
-    }
-    if f.com_cd_x == -1 {
-        f.com_cd_x = 0;
-    }
-    if f.com_cs_x == -1 {
-        f.com_cs_x = 1000;
-    }
-    if f.com_ds_x == -1 {
-        f.com_ds_x = 1000;
-    }
-    if f.com_op_x == -1 {
-        *x = f.com_cd_x * 10;
-        let z = f.com_ds_x * 10;
-        if z > *x {
-            *x = z;
-        }
-        if *x > 65535 {
-            *x = 65535;
-        }
-        f.com_op_x = *x;
-    }
-    1
+    *slot = value;
+    Some(())
 }
 
 #[cfg(windows)]
@@ -1719,34 +1576,39 @@ pub(crate) mod tests {
     #[test]
     fn com_syntax_parses_options_and_defaults() {
         let mut f = GfsFile::zeroed();
-        let mut x = 0;
-        assert_eq!(com_syntax(b"COM1:\0", &mut f, &mut x), 1);
+        assert_eq!(open_com_syntax(b"COM1:\0", &mut f), 1);
         assert_eq!(
             (f.com_port, f.com_baud_rate, f.com_parity, f.com_data_bits_per_byte, f.com_stop_bits),
             (1, 300, 1, 7, 10)
         );
         assert_eq!((f.com_cs_x, f.com_ds_x, f.com_op_x), (1000, 1000, 10000));
-        // a stale `x` (the OP timeout) makes the next name fail; open_com_syntax
-        // starts every call at 0, so a second COM name works
-        assert_eq!(x, 10000);
-        assert_eq!(com_syntax(b"COM1:\0", &mut GfsFile::zeroed(), &mut x), -1);
+        // a second COM name works (it failed in legacy)
         assert_eq!(open_com_syntax(b"COM1:\0", &mut GfsFile::zeroed()), 1);
         assert_eq!(open_com_syntax(b"COM2:\0", &mut GfsFile::zeroed()), 1);
-        x = 0;
         let mut f = GfsFile::zeroed();
-        assert_eq!(com_syntax(b"com2:9600,N,8,1,ASC,LF,CD0,DS500\0", &mut f, &mut x), 1);
+        assert_eq!(open_com_syntax(b"com2:9600,N,8,1,ASC,LF,CD0,DS500\0", &mut f), 1);
         assert_eq!(
             (f.com_port, f.com_baud_rate, f.com_parity, f.com_data_bits_per_byte, f.com_stop_bits),
             (2, 9600, 0, 8, 10)
         );
         assert_eq!((f.com_bin_asc, f.com_asc_lf, f.com_cd_x, f.com_ds_x), (1, 1, 0, 500));
-        assert_eq!(com_syntax(b"file.txt\0", &mut f, &mut x), 0);
+        assert_eq!(open_com_syntax(b"file.txt\0", &mut f), 0);
         assert_eq!(f.com_port, 0);
-        assert_eq!(com_syntax(b"COM0:\0", &mut f, &mut x), 0);
-        x = 0;
-        assert_eq!(com_syntax(b"COM300:\0", &mut f, &mut x), -1);
-        assert_eq!(com_syntax(b"COM1:9600,Q\0", &mut f, &mut x), -1);
-        assert_eq!(com_syntax(b"COM1\0", &mut f, &mut x), 0);
+        assert_eq!(open_com_syntax(b"COM0:\0", &mut f), 0);
+        assert_eq!(open_com_syntax(b"COM300:\0", &mut f), -1);
+        assert_eq!(open_com_syntax(b"COM1:9600,Q\0", &mut f), -1);
+        assert_eq!(open_com_syntax(b"COM1\0", &mut f), 0);
+        for bad in [
+            "COM1:0", "COM1:X", "COM1:9600,,4", "COM1:9600,,9", "COM1:9600,,,1.5", "COM1:9600,,,3", "COM1:,,,,", "COM1:,,,,,",
+            "COM1:,,,,RS,RS", "COM1:,,,,BIN,ASC", "COM1:,,,,TB,TB", "COM1:,,,,CD65536", "COM1:,,,,CD01", "COM1:,,,,BIN1X", "COM1:,,,,ABCD",
+        ] {
+            let expected = if bad == "COM1:,,,," { 1 } else { -1 };
+            assert_eq!(open_com_syntax(format!("{bad}\0").as_bytes(), &mut f), expected, "{bad}");
+        }
+        assert_eq!(open_com_syntax(b"COM1:110,PE,5,,RS,TB,RB,CS,OP65535\0", &mut f), 1);
+        assert_eq!((f.com_parity, f.com_stop_bits, f.com_rs, f.com_cs_x, f.com_op_x), (5, 15, 1, 1000, 65535));
+        assert_eq!(open_com_syntax(b"COM1:75,,8,,LF\0", &mut f), 1);
+        assert_eq!((f.com_parity, f.com_stop_bits, f.com_asc_lf), (1, 20, 0));
     }
 
     #[test]
