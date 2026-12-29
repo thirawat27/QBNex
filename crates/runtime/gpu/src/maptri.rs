@@ -74,7 +74,6 @@ impl Cull {
 
 /// A source image (hardware image) uploaded as a texture.
 pub struct SourceImage {
-    _texture: wgpu::Texture,
     view: wgpu::TextureView,
     pub width: u32,
     pub height: u32,
@@ -247,28 +246,8 @@ impl MapTriangle3d {
         let (orig_w, orig_h) = (width, height);
         let (texels, width, height) = crate::fit_texture(pixels, width, height, gpu.max_texture_size());
         let pixels = &texels[..];
-        let size = wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 };
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("qb-gpu maptriangle source"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Bgra8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        if width > 0 && height > 0 {
-            gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                bytemuck::cast_slice(pixels),
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
-                size,
-            );
-        }
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        SourceImage { _texture: texture, view, width: orig_w, height: orig_h }
+        let view = crate::upload_bgra(gpu, "qb-gpu maptriangle source", pixels, width, height);
+        SourceImage { view, width: orig_w, height: orig_h }
     }
 
     fn pipeline(&mut self, gpu: &Gpu, key: PipelineKey) -> &wgpu::RenderPipeline {

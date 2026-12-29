@@ -546,6 +546,32 @@ pub fn fit_size(w: u32, h: u32, max: u32) -> (u32, u32) {
     (s(w), s(h))
 }
 
+/// A texture holding the `w`x`h` image `px` (`0xAARRGGBB` pixels), to sample from; one
+/// blank texel for an image without any.
+fn upload_bgra(gpu: &Gpu, label: &str, px: &[u32], w: u32, h: u32) -> wgpu::TextureView {
+    let size = wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 };
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    if w > 0 && h > 0 {
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(px),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            size,
+        );
+    }
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
 /// Texel data ready for a texture of at most `max`×`max`: a `w`×`h` image
 /// (`px` shorter than `w*h` is padded with the default value, extra data is
 /// ignored) scaled down with nearest sampling when a side exceeds `max`

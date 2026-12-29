@@ -132,25 +132,7 @@ pub struct Canvas {
 }
 
 fn upload(gpu: &Gpu, t: Texels) -> wgpu::TextureView {
-    let size = wgpu::Extent3d { width: t.w, height: t.h, depth_or_array_layers: 1 };
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("qb-gpu canvas image"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Bgra8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    gpu.queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-        bytemuck::cast_slice(t.px),
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(t.w * 4), rows_per_image: Some(t.h) },
-        size,
-    );
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    crate::upload_bgra(gpu, "qb-gpu canvas image", t.px, t.w, t.h)
 }
 
 /// Drops kept textures, oldest first, until they hold at most `budget` bytes;
