@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Downloading a model repository again after it stopped halfway never mixes files of two versions of the repository: files that changed since are downloaded again, and all come from the same commit.
 - A mirrored 3D model (a negative scale in `_DRAWMESH`, or in a glTF file) is lit from the right side.
 - `_MAPTRIANGLE` in 3D from an image whose memory the program writes with `_MEMPUT` shows what was written last. It could show the picture of before.
+- `LOCK #1, 5 TO 4` is error 5 on Windows as on Linux and macOS; it locked nothing or the wrong bytes without a word.
 
 ### Security
 

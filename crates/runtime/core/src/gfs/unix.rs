@@ -239,9 +239,6 @@ fn setlk(fd: i32, fl: &mut libc::flock) -> i32 {
 /// allows that much). A file system without record locks behaves as before
 /// (every LOCK succeeds).
 pub fn lock(s: &mut Slot, start: i64, end: i64, lock: bool) -> i32 {
-    if end != -1 && end < start {
-        return -4;
-    }
     let Some(f) = s.os.0.as_ref() else { return -9 };
     let start_u = start as u64;
     // fcntl length 0 = to the end of any file length

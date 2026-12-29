@@ -966,7 +966,7 @@ impl Table {
             return -2;
         }
         let start = if start == -1 { 0 } else { start };
-        if start < 0 || end < -1 {
+        if start < 0 || end < -1 || (end != -1 && end < start) {
             return -4;
         }
         // another program may change the bytes once they are unlocked

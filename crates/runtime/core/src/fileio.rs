@@ -1707,6 +1707,8 @@ mod tests {
         assert_eq!(lock(f, 0, 0, 1, true), 5);
         assert_eq!(lock(f, 1, 10, 3, true), 0);
         assert_eq!(lock(f, 1, 10, 3, false), 0);
+        assert_eq!(lock(f, 5, 4, 3, true), 5);
+        assert_eq!(lock(f, 5, 1, 3, true), 5);
         assert_eq!(lock(f + 5, 1, 10, 3, true), 52);
         close(f);
     }
