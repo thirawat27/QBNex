@@ -42,7 +42,7 @@ fn walk(dir: &Path, prefix: &str, skip: &[PathBuf], out: &mut Vec<DataFile>) -> 
         if name.starts_with('.') {
             continue;
         }
-        let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        let path = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let p = e.path();
         if !skip.is_empty() && fs::canonicalize(&p).is_ok_and(|c| skip.contains(&c)) {
             continue;

@@ -26,7 +26,7 @@ pub fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), Strin
     for e in entries {
         let e = e.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         let name = e.file_name().into_string().map_err(|n| format!("{} has a name that is not UTF-8: {}", dir.display(), n.to_string_lossy()))?;
-        let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let ft = e.file_type().map_err(|err| format!("cannot read {}: {err}", e.path().display()))?;
         if ft.is_symlink() {
             return Err(format!("{} is a link; a package holds plain files only", e.path().display()));
