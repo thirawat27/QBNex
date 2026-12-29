@@ -42,35 +42,17 @@ measure_case() {
 
   while [ "$current" -le "$iterations" ]; do
     rm -f "$output_path"
-    if [ -n "$extra_flag" ]; then
-      result="$(perl -MTime::HiRes=time -e '
-        my $start = time;
-        {
-          local *STDOUT;
-          local *STDERR;
-          open STDOUT, ">", "/dev/null" or die $!;
-          open STDERR, ">", "/dev/null" or die $!;
-          system @ARGV;
-        }
-        my $status = $? >> 8;
-        my $elapsed = int((time - $start) * 1000 + 0.5);
-        print "$status $elapsed";
-      ' "$QB" "$source_path" "$extra_flag" -o "$output_path")"
-    else
-      result="$(perl -MTime::HiRes=time -e '
-        my $start = time;
-        {
-          local *STDOUT;
-          local *STDERR;
-          open STDOUT, ">", "/dev/null" or die $!;
-          open STDERR, ">", "/dev/null" or die $!;
-          system @ARGV;
-        }
-        my $status = $? >> 8;
-        my $elapsed = int((time - $start) * 1000 + 0.5);
-        print "$status $elapsed";
-      ' "$QB" "$source_path" -o "$output_path")"
-    fi
+    result="$(perl -MTime::HiRes=time -e '
+      # (what the compiler prints must not get into the result)
+      open my $result, ">&", \*STDOUT or die $!;
+      open STDOUT, ">", "/dev/null" or die $!;
+      open STDERR, ">", "/dev/null" or die $!;
+      my $start = time;
+      system @ARGV;
+      my $status = $? >> 8;
+      my $elapsed = int((time - $start) * 1000 + 0.5);
+      print $result "$status $elapsed";
+    ' "$QB" "$source_path" ${extra_flag:+"$extra_flag"} -o "$output_path")"
 
     status=${result%% *}
     elapsed_ms=${result##* }
