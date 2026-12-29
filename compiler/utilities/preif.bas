@@ -11,7 +11,7 @@ FUNCTION PreIf_SkipsLine% (lineText$)
         IF LEFT$(t, 1) = "$" THEN
             PreIf_SkipsLine% = -1
             'a mistake in the line is reported by the first pass
-            IF HandlePrepassConditionalDirective%(t) THEN ModuleError$ = "": EXIT FUNCTION
+            IF HandleConditionalDirective%(t) THEN ModuleError$ = "": EXIT FUNCTION
             IF LEFT$(t, 5) = "$LET " AND ExecLevel(ExecCounter) = 0 THEN
                 IF HandlePrepassMetaDirective%(t, "") THEN ModuleError$ = "": EXIT FUNCTION
             END IF

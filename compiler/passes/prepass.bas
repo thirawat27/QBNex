@@ -75,7 +75,7 @@
                                 GOTO finishedlinepp
                             END IF
 
-                            directiveResult = HandlePrepassConditionalDirective%(temp$)
+                            directiveResult = HandleConditionalDirective%(temp$)
                             IF directiveResult = 1 THEN GOTO finishedlinepp
                             IF directiveResult = 2 THEN a$ = ModuleError$: GOTO errmes
                         END IF

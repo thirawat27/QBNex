@@ -833,7 +833,7 @@ FUNCTION getpid& ()
                             IF ASC(a3$) = 36 THEN '$
 
                             'precompiler commands should always be executed FIRST.
-                            directiveResult = HandleMainPassConditionalDirective%(a3u$)
+                            directiveResult = HandleConditionalDirective%(a3u$)
                             IF directiveResult = 1 THEN GOTO finishednonexec
                             IF directiveResult = 2 THEN a$ = ModuleError$: GOTO errmes
 

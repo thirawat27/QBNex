@@ -161,29 +161,32 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
     END IF
 END FUNCTION
 
-FUNCTION HandlePrepassConditionalDirective% (upperLine AS STRING)
+'$IF, $ELSE IF, $ELSE and $END IF, the same in the prepass and the main pass. The $IF is not
+'pushed on the block stack (controltype): it only selects lines, so the blocks of the code it
+'encloses may open inside it and close after it, or the reverse.
+FUNCTION HandleConditionalDirective% (upperLine AS STRING)
     DIM conditionText AS STRING
     DIM conditionResult AS INTEGER
 
-    HandlePrepassConditionalDirective% = 0
+    HandleConditionalDirective% = 0
 
     IF upperLine = "$END IF" OR upperLine = "$ENDIF" THEN
         IF DefineElse(ExecCounter) = 0 THEN
             ModuleError$ = "$END IF without $IF"
-            HandlePrepassConditionalDirective% = 2
+            HandleConditionalDirective% = 2
             EXIT FUNCTION
         END IF
 
         DefineElse(ExecCounter) = 0
         ExecCounter = ExecCounter - 1
-        HandlePrepassConditionalDirective% = 1
+        HandleConditionalDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF LEFT$(upperLine, 4) = "$IF " THEN
         IF RIGHT$(upperLine, 5) <> " THEN" THEN
             ModuleError$ = "$IF without THEN"
-            HandlePrepassConditionalDirective% = 2
+            HandleConditionalDirective% = 2
             EXIT FUNCTION
         END IF
 
@@ -192,16 +195,19 @@ FUNCTION HandlePrepassConditionalDirective% (upperLine AS STRING)
 
         IF ExecCounter >= 255 THEN
             ModuleError$ = "Too many nested $IF blocks (the limit is 255)"
-            HandlePrepassConditionalDirective% = 2
+            HandleConditionalDirective% = 2
             EXIT FUNCTION
         END IF
         ExecCounter = ExecCounter + 1
         ExecLevel(ExecCounter) = -1
         DefineElse(ExecCounter) = 1
+        ExecRef(ExecCounter) = linenumber
+        ExecRefFile(ExecCounter) = ""
+        IF inclevel > 0 AND topLevelHoistFromMain = 0 THEN ExecRef(ExecCounter) = inclinenumber(inclevel): ExecRefFile(ExecCounter) = incname$(inclevel)
 
         ModuleError$ = "": conditionResult = EvalPreIF(conditionText, ModuleError$)
         IF ModuleError$ <> "" THEN
-            HandlePrepassConditionalDirective% = 2
+            HandleConditionalDirective% = 2
             EXIT FUNCTION
         END IF
 
@@ -210,20 +216,20 @@ FUNCTION HandlePrepassConditionalDirective% (upperLine AS STRING)
             IF ExecLevel(ExecCounter) = 0 THEN DefineElse(ExecCounter) = DefineElse(ExecCounter) OR 4
         END IF
 
-        HandlePrepassConditionalDirective% = 1
+        HandleConditionalDirective% = 1
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$ELSE" THEN
         IF DefineElse(ExecCounter) = 0 THEN
             ModuleError$ = "$ELSE without $IF"
-            HandlePrepassConditionalDirective% = 2
+            HandleConditionalDirective% = 2
             EXIT FUNCTION
         END IF
 
         IF DefineElse(ExecCounter) AND 2 THEN
             ModuleError$ = "$IF block already has $ELSE statement in it"
-            HandlePrepassConditionalDirective% = 2
+            HandleConditionalDirective% = 2
             EXIT FUNCTION
         END IF
 
@@ -234,7 +240,7 @@ FUNCTION HandlePrepassConditionalDirective% (upperLine AS STRING)
             ExecLevel(ExecCounter) = ExecLevel(ExecCounter - 1)
         END IF
 
-        HandlePrepassConditionalDirective% = 1
+        HandleConditionalDirective% = 1
         EXIT FUNCTION
     END IF
 
@@ -242,25 +248,25 @@ FUNCTION HandlePrepassConditionalDirective% (upperLine AS STRING)
         conditionText = LTRIM$(MID$(upperLine, 6))
         IF LEFT$(conditionText, 3) <> "IF " THEN
             ModuleError$ = "Expected $ELSE alone on its line, or $ELSE IF condition THEN"
-            HandlePrepassConditionalDirective% = 2
+            HandleConditionalDirective% = 2
             EXIT FUNCTION
         END IF
 
         IF DefineElse(ExecCounter) = 0 THEN
             ModuleError$ = "$ELSE IF without $IF"
-            HandlePrepassConditionalDirective% = 2
+            HandleConditionalDirective% = 2
             EXIT FUNCTION
         END IF
 
         IF DefineElse(ExecCounter) AND 2 THEN
             ModuleError$ = "$ELSE IF cannot follow $ELSE"
-            HandlePrepassConditionalDirective% = 2
+            HandleConditionalDirective% = 2
             EXIT FUNCTION
         END IF
 
         IF RIGHT$(conditionText, 5) <> " THEN" THEN
             ModuleError$ = "$ELSE IF without THEN"
-            HandlePrepassConditionalDirective% = 2
+            HandleConditionalDirective% = 2
             EXIT FUNCTION
         END IF
 
@@ -269,13 +275,13 @@ FUNCTION HandlePrepassConditionalDirective% (upperLine AS STRING)
 
         IF DefineElse(ExecCounter) AND 4 THEN
             ExecLevel(ExecCounter) = -1
-            HandlePrepassConditionalDirective% = 1
+            HandleConditionalDirective% = 1
             EXIT FUNCTION
         END IF
 
         ModuleError$ = "": conditionResult = EvalPreIF(conditionText, ModuleError$)
         IF ModuleError$ <> "" THEN
-            HandlePrepassConditionalDirective% = 2
+            HandleConditionalDirective% = 2
             EXIT FUNCTION
         END IF
 
@@ -284,7 +290,7 @@ FUNCTION HandlePrepassConditionalDirective% (upperLine AS STRING)
             IF ExecLevel(ExecCounter) = 0 THEN DefineElse(ExecCounter) = DefineElse(ExecCounter) OR 4
         END IF
 
-        HandlePrepassConditionalDirective% = 1
+        HandleConditionalDirective% = 1
         EXIT FUNCTION
     END IF
 END FUNCTION
@@ -370,155 +376,6 @@ SUB SetUserDefine (defineName AS STRING, defineValue AS STRING)
     UserDefineName$(UserDefineCount) = defineName
     UserDefineValue$(UserDefineCount) = defineValue
 END SUB
-
-FUNCTION HandleMainPassConditionalDirective% (upperLine AS STRING)
-    DIM conditionText AS STRING
-    DIM conditionResult AS INTEGER
-    DIM comparePos AS LONG
-    DIM compareOp AS STRING
-
-    HandleMainPassConditionalDirective% = 0
-
-    IF upperLine = "$END IF" OR upperLine = "$ENDIF" THEN
-        IF DefineElse(ExecCounter) = 0 THEN
-            ModuleError$ = "$END IF without $IF"
-            HandleMainPassConditionalDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        DefineElse(ExecCounter) = 0
-        ExecCounter = ExecCounter - 1
-        HandleMainPassConditionalDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF LEFT$(upperLine, 4) = "$IF " THEN
-        'a $IF right after SELECT CASE is not code before the first CASE: it may hold the
-        'CASE blocks (each line it compiles is checked as usual)
-        conditionText = LTRIM$(MID$(upperLine, 4))
-        conditionText = RTRIM$(LEFT$(conditionText, LEN(conditionText) - 4))
-
-        comparePos = 0
-        IF comparePos = 0 THEN compareOp = "<=": comparePos = INSTR(conditionText, compareOp)
-        IF comparePos = 0 THEN compareOp = "=<": comparePos = INSTR(conditionText, compareOp): compareOp = "<="
-        IF comparePos = 0 THEN compareOp = ">=": comparePos = INSTR(conditionText, compareOp)
-        IF comparePos = 0 THEN compareOp = "=>": comparePos = INSTR(conditionText, compareOp): compareOp = ">="
-        IF comparePos = 0 THEN compareOp = "<>": comparePos = INSTR(conditionText, compareOp)
-        IF comparePos = 0 THEN compareOp = "><": comparePos = INSTR(conditionText, compareOp): compareOp = "<>"
-        IF comparePos = 0 THEN compareOp = "=": comparePos = INSTR(conditionText, compareOp)
-        IF comparePos = 0 THEN compareOp = ">": comparePos = INSTR(conditionText, compareOp)
-        IF comparePos = 0 THEN compareOp = "<": comparePos = INSTR(conditionText, compareOp)
-
-        IF ExecCounter >= 255 THEN
-            ModuleError$ = "Too many nested $IF blocks (the limit is 255)"
-            HandleMainPassConditionalDirective% = 2
-            EXIT FUNCTION
-        END IF
-        ExecCounter = ExecCounter + 1
-        ExecLevel(ExecCounter) = -1
-        DefineElse(ExecCounter) = 1
-        ExecRef(ExecCounter) = linenumber
-        ExecRefFile(ExecCounter) = ""
-        IF inclevel > 0 AND topLevelHoistFromMain = 0 THEN ExecRef(ExecCounter) = inclinenumber(inclevel): ExecRefFile(ExecCounter) = incname$(inclevel)
-
-        ModuleError$ = "": conditionResult = EvalPreIF(conditionText, ModuleError$)
-        IF ModuleError$ <> "" THEN
-            HandleMainPassConditionalDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        IF conditionResult <> 0 THEN
-            ExecLevel(ExecCounter) = ExecLevel(ExecCounter - 1)
-            IF ExecLevel(ExecCounter) = 0 THEN DefineElse(ExecCounter) = DefineElse(ExecCounter) OR 4
-        END IF
-
-        'the $IF is not pushed on the block stack (controltype): it only selects lines, so the
-        'blocks of the code it encloses may open inside it and close after it, or the reverse
-        IF comparePos = 0 THEN
-        ELSE
-        END IF
-
-        HandleMainPassConditionalDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$ELSE" THEN
-        IF DefineElse(ExecCounter) = 0 THEN
-            ModuleError$ = "$ELSE without $IF"
-            HandleMainPassConditionalDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        IF DefineElse(ExecCounter) AND 2 THEN
-            ModuleError$ = "$IF block already has $ELSE statement in it"
-            HandleMainPassConditionalDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        DefineElse(ExecCounter) = DefineElse(ExecCounter) OR 2
-        IF DefineElse(ExecCounter) AND 4 THEN
-            ExecLevel(ExecCounter) = -1
-        ELSE
-            ExecLevel(ExecCounter) = ExecLevel(ExecCounter - 1)
-        END IF
-
-        HandleMainPassConditionalDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF LEFT$(upperLine, 5) = "$ELSE" THEN
-        conditionText = LTRIM$(MID$(upperLine, 6))
-        IF LEFT$(conditionText, 3) <> "IF " THEN
-            ModuleError$ = "Expected $ELSE alone on its line, or $ELSE IF condition THEN"
-            HandleMainPassConditionalDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        IF DefineElse(ExecCounter) = 0 THEN
-            ModuleError$ = "$ELSE IF without $IF"
-            HandleMainPassConditionalDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        IF DefineElse(ExecCounter) AND 2 THEN
-            ModuleError$ = "$ELSE IF cannot follow $ELSE"
-            HandleMainPassConditionalDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        IF RIGHT$(conditionText, 5) <> " THEN" THEN
-            ModuleError$ = "$ELSE IF without THEN"
-            HandleMainPassConditionalDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        conditionText = LTRIM$(MID$(conditionText, 3))
-        conditionText = RTRIM$(LEFT$(conditionText, LEN(conditionText) - 4))
-
-        IF DefineElse(ExecCounter) AND 4 THEN
-            ExecLevel(ExecCounter) = -1
-        ELSE
-            ModuleError$ = "": conditionResult = EvalPreIF(conditionText, ModuleError$)
-            IF ModuleError$ <> "" THEN
-                HandleMainPassConditionalDirective% = 2
-                EXIT FUNCTION
-            END IF
-
-            IF conditionResult <> 0 THEN
-                ExecLevel(ExecCounter) = ExecLevel(ExecCounter - 1)
-                IF ExecLevel(ExecCounter) = 0 THEN DefineElse(ExecCounter) = DefineElse(ExecCounter) OR 4
-            END IF
-        END IF
-
-        comparePos = INSTR(conditionText, "=")
-        IF comparePos = 0 THEN
-        ELSE
-        END IF
-
-        HandleMainPassConditionalDirective% = 1
-        EXIT FUNCTION
-    END IF
-END FUNCTION
 
 FUNCTION ValidateVersionInfoValue% (versionInfoKey AS STRING, versionInfoValue AS STRING)
     DIM viCommas AS LONG
