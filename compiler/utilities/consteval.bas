@@ -706,6 +706,65 @@ SUB ConstNames_Reset
     constIndexed = -1
 END SUB
 
+FUNCTION PP_PlainNumbers$ (e$)
+    'The numbers with an exponent (1E6, 2.5D-3) of the upper-case expression e$ written out, for
+    'the evaluator below reads digits only. An expression without a function or _PI is left as
+    'it is: evaluateconst does those, and keeps the SINGLE or DOUBLE type of the number.
+    CONST DIGITS = "0123456789", LARGEST_EXPONENT = 4932
+    DIM r AS STRING, w AS STRING, i AS LONG, j AS LONG, k AS LONG, calls AS LONG, x AS LONG
+    PP_PlainNumbers$ = e$
+    i = 1
+    DO WHILE i <= LEN(e$)
+        j = i
+        IF INSTR(DIGITS + ".", MID$(e$, i, 1)) THEN
+            DO WHILE j <= LEN(e$) AND INSTR(DIGITS + ".", MID$(e$, j, 1)) > 0: j = j + 1: LOOP
+            w = MID$(e$, i, j - i)
+            IF MID$(e$, j, 1) = "E" OR MID$(e$, j, 1) = "D" THEN
+                k = j + 1
+                IF INSTR("+-", MID$(e$, k, 1)) > 0 THEN k = k + 1
+                IF k <= LEN(e$) AND INSTR(DIGITS, MID$(e$, k, 1)) > 0 THEN
+                    DO WHILE k <= LEN(e$) AND INSTR(DIGITS, MID$(e$, k, 1)) > 0: k = k + 1: LOOP
+                    x = VAL(MID$(e$, j + 1, k - j - 1))
+                    IF ABS(x) > LARGEST_EXPONENT THEN EXIT FUNCTION
+                    w = PP_ShiftPoint$(w, x)
+                    j = k
+                END IF
+            END IF
+            r = r + w
+        ELSEIF PP_IsNameChar%(MID$(e$, i, 1)) THEN
+            DO WHILE PP_IsNameChar%(MID$(e$, j, 1)): j = j + 1: LOOP
+            w = MID$(e$, i, j - i)
+            IF w = "_PI" OR w = "PI" THEN
+                calls = -1
+            ELSEIF LEFT$(LTRIM$(MID$(e$, j)), 1) = "(" THEN
+                IF INSTR("|AND|OR|XOR|NOT|MOD|EQV|IMP|", "|" + w + "|") = 0 THEN calls = -1
+            END IF
+            r = r + w
+        ELSE
+            j = i + 1
+            r = r + MID$(e$, i, 1)
+        END IF
+        i = j
+    LOOP
+    IF calls THEN PP_PlainNumbers$ = r
+END FUNCTION
+
+FUNCTION PP_IsNameChar% (c$)
+    IF LEN(c$) THEN PP_IsNameChar% = INSTR("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789", c$) > 0
+END FUNCTION
+
+FUNCTION PP_ShiftPoint$ (number$, places AS LONG)
+    'the digits of number$ with the point moved places to the right (to the left when negative)
+    DIM digits AS STRING, p AS LONG, fraction AS LONG
+    digits = number$
+    p = INSTR(digits, ".")
+    IF p THEN fraction = LEN(digits) - p: digits = LEFT$(digits, p - 1) + MID$(digits, p + 1)
+    fraction = fraction - places
+    IF fraction <= 0 THEN PP_ShiftPoint$ = digits + STRING$(-fraction, "0"): EXIT FUNCTION
+    IF LEN(digits) <= fraction THEN digits = STRING$(fraction - LEN(digits) + 1, "0") + digits
+    PP_ShiftPoint$ = LEFT$(digits, LEN(digits) - fraction) + "." + RIGHT$(digits, fraction)
+END FUNCTION
+
 FUNCTION PP_RadixNumbers$ (e$)
     'The &H, &O and &B numbers of the upper-case expression e$ as decimal ones. It needs the
     'spaces (&HF AND 3) and comes before the & and % after a number are taken for type symbols.
@@ -803,7 +862,7 @@ REDIM PP_TypeMod(100) AS STRING, PP_ConvertedMod(100) AS STRING 'Large enough to
 REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then resized to just contain the necessary space in memory
     END IF
     'First strip all spaces
-    w$ = PP_RadixNumbers$(UCASE$(e$))
+    w$ = PP_PlainNumbers$(PP_RadixNumbers$(UCASE$(e$)))
     t$ = ""
     FOR i = 1 TO LEN(w$)
         IF MID$(w$, i, 1) <> " " THEN t$ = t$ + MID$(w$, i, 1)

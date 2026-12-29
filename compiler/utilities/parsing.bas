@@ -1490,6 +1490,7 @@ FUNCTION evaluateconstlinear$ (block() AS STRING, status() AS INTEGER, btype() A
         IF i >= n THEN Give_Error "Invalid CONST expression.8": EXIT FUNCTION
         o$ = UCASE$(block(i))
         IF isoperator(o$) = 0 THEN Give_Error "Invalid CONST expression.9": EXIT FUNCTION
+        IF status(i + 1) = 0 THEN Give_Error "Invalid CONST expression.8": EXIT FUNCTION 'a name that is no constant
         v$ = constoperation$(v$, typ&, o$, block(i + 1), btype(i + 1))
         IF Error_Happened THEN EXIT FUNCTION
         i = i + 2
