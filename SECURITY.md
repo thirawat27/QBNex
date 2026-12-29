@@ -4,7 +4,8 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 2.x.x | :white_check_mark: |
+| 3.x.x | :white_check_mark: |
+| 2.x.x | :x:                |
 | 1.x.x | :x:                |
 
 ## Reporting a Vulnerability
@@ -157,8 +158,8 @@ The QBNex compiler itself:
 
 Security updates will be released as:
 
-- **Patch releases** (`2.x.x`) for critical vulnerabilities
-- **Minor releases** (`2.x`) for security feature additions
+- **Patch releases** (`3.x.x`) for critical vulnerabilities
+- **Minor releases** (`3.x`) for security feature additions
 
 All security-related changes will be documented in [CHANGELOG.md](CHANGELOG.md).
 
