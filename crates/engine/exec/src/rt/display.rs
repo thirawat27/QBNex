@@ -6,7 +6,7 @@
 
 use qb_runtime::error::code;
 use super::builtins::Host as VmIface;
-use super::{Stop, R, V};
+use super::{width, Stop, R, V};
 use qb_runtime::console::{self, Host};
 use qb_runtime::gfx::{self, ImgStruct, IMG_FREEPAL, IMG_SCREEN};
 use qb_runtime::gfx::registry as reg;
@@ -1228,21 +1228,15 @@ impl Display {
         self.selectfont(f, w);
     }
 
-    /// SCREEN 0 again with a new text layout.
-    fn width_screen0(&mut self, cmem: *mut u8, w: i32, h: i32, f: i32) {
-        if w.max(h) > Self::TEXT_SIDE_MAX {
+    /// SCREEN 0 again with a new text layout; what is `None` stays as it is.
+    fn width_screen0(&mut self, cmem: *mut u8, columns: Option<i32>, rows: Option<i32>, font: Option<i32>) {
+        if columns.max(rows) > Some(Self::TEXT_SIDE_MAX) {
             self.err(code::ILLEGAL_FUNCTION_CALL);
             return;
         }
-        if w != -1 {
-            self.sub_screen_width = w;
-        }
-        if h != -1 {
-            self.sub_screen_height = h;
-        }
-        if f != -1 {
-            self.sub_screen_font = f;
-        }
+        self.sub_screen_width = columns.unwrap_or(self.sub_screen_width);
+        self.sub_screen_height = rows.unwrap_or(self.sub_screen_height);
+        self.sub_screen_font = font.unwrap_or(self.sub_screen_font);
         self.screen(cmem, 0, 0, 0, 0, 0, 1);
     }
 
@@ -1340,182 +1334,13 @@ impl Display {
                 self.selectfont(font, w);
                 return;
             }
-            let f0 = |height: i32, width: i32| {
-                let mut f = 8;
-                if height <= 49 {
-                    f = 14;
-                }
-                if height <= 42 {
-                    f = 16;
-                }
-                if width <= 40 {
-                    f += 1;
-                }
-                f
-            };
-            let low = (1..=8).contains(&mode) || mode == 13;
-            let fh = self.fontheight[font as usize];
-            if passed & 1 == 0 {
-                // width omitted
-                if height <= 0 {
-                    self.err(code::ILLEGAL_FUNCTION_CALL);
-                    return;
-                }
-                if mode == 0 {
-                    let f = f0(height, pw);
-                    if font == f && ph == height {
-                        return;
-                    }
-                    self.width_screen0(cmem, pw, height, f);
-                    return;
-                }
-                if low && ph == height * 8 {
-                    if font != 8 {
-                        self.width_revert(8, false);
-                    }
-                    return;
-                }
-                if mode == 9 || mode == 10 {
-                    let mut f = 0;
-                    if ph == height * 8 {
-                        f = 8;
-                    }
-                    if ph == height * 14 {
-                        f = 14;
-                    }
-                    if height == 43 && ph == 350 {
-                        f = 8;
-                    }
-                    if f != 0 {
-                        if font != f {
-                            self.width_revert(f, true);
-                        }
-                        return;
-                    }
-                }
-                if mode == 11 || mode == 12 {
-                    let mut f = 0;
-                    if ph == height * 8 {
-                        f = 8;
-                    }
-                    if ph == height * 16 {
-                        f = 16;
-                    }
-                    if f != 0 {
-                        if font != f {
-                            self.width_revert(f, true);
-                        }
-                        return;
-                    }
-                }
-                if height == 25 || height == 50 || height == 43 {
-                    self.width_screen0(cmem, -1, height, -1);
-                    return;
-                }
-                self.err(code::ILLEGAL_FUNCTION_CALL);
-                return;
+            let page = width::Page { mode, width: pw, height: ph, font, font_height: self.fontheight[font as usize] };
+            match width::plan(&page, (passed & 1 != 0).then_some(width), (passed & 2 != 0).then_some(height)) {
+                width::Plan::Keep => {}
+                width::Plan::Revert { font, window } => self.width_revert(font, window),
+                width::Plan::Text { columns, rows, font } => self.width_screen0(cmem, columns, rows, font),
+                width::Plan::Illegal => self.err(code::ILLEGAL_FUNCTION_CALL),
             }
-            if passed & 2 == 0 {
-                // height omitted
-                if width <= 0 {
-                    self.err(code::ILLEGAL_FUNCTION_CALL);
-                    return;
-                }
-                if mode == 0 {
-                    let f = f0(ph, width);
-                    if font == f && pw == width {
-                        return;
-                    }
-                    self.width_screen0(cmem, width, ph, f);
-                    return;
-                }
-                if low && pw == width * 8 {
-                    if font != 8 {
-                        self.width_revert(8, false);
-                    }
-                    return;
-                }
-                if (mode == 9 || mode == 10 || mode == 11 || mode == 12) && pw == width * 8 {
-                    let f = if fh > 8 { if mode <= 10 { 14 } else { 16 } } else { 8 };
-                    if font != f {
-                        self.width_revert(f, true);
-                    }
-                    return;
-                }
-                if width == 40 || width == 80 {
-                    self.width_screen0(cmem, width, -1, -1);
-                    return;
-                }
-                self.err(code::ILLEGAL_FUNCTION_CALL);
-                return;
-            }
-            // both passed
-            if width <= 0 || height <= 0 {
-                self.err(code::ILLEGAL_FUNCTION_CALL);
-                return;
-            }
-            if mode == 0 {
-                let f = f0(height, width);
-                if font == f && pw == width && ph == height {
-                    return;
-                }
-                self.width_screen0(cmem, width, height, f);
-                return;
-            }
-            if low && pw == width * 8 && ph == height * 8 {
-                if font != 8 {
-                    self.width_revert(8, false);
-                }
-                return;
-            }
-            if (mode == 9 || mode == 10) && pw == width * 8 {
-                let mut f = 0;
-                if ph == height * 8 {
-                    f = 8;
-                }
-                if ph == height * 14 {
-                    f = 14;
-                }
-                if height == 43 && ph == 350 {
-                    f = 8;
-                }
-                if f != 0 {
-                    if font != f {
-                        self.width_revert(f, true);
-                    }
-                    return;
-                }
-            }
-            if (mode == 11 || mode == 12) && pw == width * 8 {
-                let mut f = 0;
-                if ph == height * 8 {
-                    f = 8;
-                }
-                if ph == height * 16 {
-                    f = 16;
-                }
-                if f != 0 {
-                    if font != f {
-                        self.width_revert(f, true);
-                    }
-                    return;
-                }
-            }
-            if (width == 40 || width == 80) && (height == 25 || height == 50 || height == 43) {
-                let mut f = 16;
-                if height == 43 {
-                    f = 14;
-                }
-                if height == 50 {
-                    f = 8;
-                }
-                if width == 40 {
-                    f += 1;
-                }
-                self.width_screen0(cmem, width, height, f);
-                return;
-            }
-            self.err(code::ILLEGAL_FUNCTION_CALL);
         }
     }
 

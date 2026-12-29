@@ -21,6 +21,7 @@ mod files;
 mod glob;
 pub(crate) mod ids;
 mod using;
+mod width;
 pub(crate) mod memx;
 mod netx;
 mod scene3d;
