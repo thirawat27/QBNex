@@ -546,27 +546,48 @@ pub fn fit_size(w: u32, h: u32, max: u32) -> (u32, u32) {
     (s(w), s(h))
 }
 
-/// A texture holding the `w`x`h` image `px` (`0xAARRGGBB` pixels), to sample from; one
-/// blank texel for an image without any.
-fn upload_bgra(gpu: &Gpu, label: &str, px: &[u32], w: u32, h: u32) -> wgpu::TextureView {
-    let size = wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 };
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+/// An empty `width`x`height` texture of `0xAARRGGBB` pixels.
+fn bgra_texture(gpu: &Gpu, label: &str, width: u32, height: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size,
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Bgra8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage,
         view_formats: &[],
         texture_binding_view_dimension: None,
-    });
+    })
+}
+
+/// A render pass into `view` that starts by filling it with black.
+fn black_pass<'e>(enc: &'e mut wgpu::CommandEncoder, view: &wgpu::TextureView, label: &str) -> wgpu::RenderPass<'e> {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// A texture holding the `w`x`h` image `px` (`0xAARRGGBB` pixels), to sample from; one
+/// blank texel for an image without any.
+fn upload_bgra(gpu: &Gpu, label: &str, px: &[u32], w: u32, h: u32) -> wgpu::TextureView {
+    let texture = bgra_texture(gpu, label, w.max(1), h.max(1), wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
     if w > 0 && h > 0 {
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             bytemuck::cast_slice(px),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-            size,
+            texture.size(),
         );
     }
     texture.create_view(&wgpu::TextureViewDescriptor::default())

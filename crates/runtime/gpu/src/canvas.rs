@@ -253,17 +253,8 @@ impl Canvas {
     pub fn render(&mut self, gpu: &Gpu, w: u32, h: u32, quads: &[Quad], runs: &[Run]) -> &wgpu::TextureView {
         self.count += 1;
         if self.picture.as_ref().is_none_or(|p| (p.w, p.h) != (w, h)) {
-            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("qb-gpu canvas picture"),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Bgra8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
+            let texture = crate::bgra_texture(gpu, "qb-gpu canvas picture", w, h, usage);
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             self.picture = Some(Picture { texture, view, w, h });
         }
@@ -284,19 +275,7 @@ impl Canvas {
         let view = &self.picture.as_ref().expect("made above").view;
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("qb-gpu canvas") });
         {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("qb-gpu canvas"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = crate::black_pass(&mut enc, view, "qb-gpu canvas");
             pass.set_bind_group(1, &self.size_group, &[]);
             pass.set_vertex_buffer(0, self.quads.slice(..));
             for r in runs.iter().filter(|r| r.count > 0) {

@@ -7,24 +7,7 @@
 //! the target; the part outside is clipped. Filtering is nearest unless
 //! [`Blitter::smooth`] is set (bilinear).
 
-use crate::{Frame, Gpu};
-
-/// A render pass into `frame` that starts by filling it with black.
-fn black_pass<'e>(enc: &'e mut wgpu::CommandEncoder, frame: &Frame, label: &str) -> wgpu::RenderPass<'e> {
-    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &frame.view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    })
-}
+use crate::{bgra_texture, black_pass, Frame, Gpu};
 
 const SHADER: &str = r#"
 struct U {
@@ -165,7 +148,7 @@ impl Blitter {
     /// Fills `frame` with black.
     pub fn clear(&self, gpu: &Gpu, frame: &Frame) {
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("qb-gpu clear") });
-        black_pass(&mut enc, frame, "qb-gpu clear");
+        black_pass(&mut enc, &frame.view, "qb-gpu clear");
         gpu.queue.submit([enc.finish()]);
     }
 
@@ -182,17 +165,8 @@ impl Blitter {
         let (texels, width, height) = crate::fit_texture(pixels, width, height, gpu.max_texture_size());
         let pixels = &texels[..];
         if self.tex.as_ref().is_none_or(|t| t.width != width || t.height != height) {
-            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("qb-gpu framebuffer"),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Bgra8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
+            let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+            let texture = bgra_texture(gpu, "qb-gpu framebuffer", width, height, usage);
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let group = |s: &wgpu::Sampler| {
                 gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -240,7 +214,7 @@ impl Blitter {
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&u));
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("qb-gpu blit") });
         {
-            let mut pass = black_pass(&mut enc, frame, "qb-gpu blit");
+            let mut pass = black_pass(&mut enc, &frame.view, "qb-gpu blit");
 
             if w > 0 && h > 0 && frame.width > 0 && frame.height > 0 {
                 pass.set_pipeline(&self.pipeline);
