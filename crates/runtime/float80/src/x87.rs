@@ -62,85 +62,59 @@ pub mod hw {
     /// Control word of the legacy runtime: 64-bit precision, nearest, all masked.
     const CW: u16 = 0x037F;
 
-    #[must_use]
-    pub fn f2xm1(x: F80) -> F80 {
-        let mut a = x.to_bytes();
-        let mut old: u16 = 0;
-        // SAFETY: loads/stores 10 bytes at `a`, saves/restores the control word;
-        // every x87 register is declared clobbered.
-        unsafe {
+    /// Runs x87 instructions under [`CW`] and restores the control word of the caller.
+    macro_rules! x87 {
+        ([$($ins:literal),+], $($name:ident = $ptr:expr),+) => {{
+            let mut old: u16 = 0;
             asm!(
                 "fnstcw word ptr [{old}]",
                 "fldcw word ptr [{cw}]",
-                "fld tbyte ptr [{a}]",
-                "f2xm1",
-                "fstp tbyte ptr [{a}]",
+                $($ins,)+
                 "fnclex",
                 "fldcw word ptr [{old}]",
-                a = in(reg) a.as_mut_ptr(),
+                $($name = in(reg) $ptr,)+
                 old = in(reg) &raw mut old,
                 cw = in(reg) &CW,
                 out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
                 out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
                 options(nostack),
             );
-        }
+        }};
+    }
+
+    #[must_use]
+    pub fn f2xm1(x: F80) -> F80 {
+        let mut a = x.to_bytes();
+        // SAFETY: loads/stores 10 bytes at `a`, saves/restores the control word;
+        // every x87 register is declared clobbered.
+        unsafe { x87!(["fld tbyte ptr [{a}]", "f2xm1", "fstp tbyte ptr [{a}]"], a = a.as_mut_ptr()) }
         F80::from_bytes(a)
     }
 
     #[must_use]
     pub fn fyl2x(x: F80, y: F80) -> F80 {
-        two(x, y, false)
+        let (mut a, b) = (x.to_bytes(), y.to_bytes());
+        // SAFETY: as in `f2xm1`; `b` is only read.
+        unsafe {
+            x87!(
+                ["fld tbyte ptr [{b}]", "fld tbyte ptr [{a}]", "fyl2x", "fstp tbyte ptr [{a}]"],
+                a = a.as_mut_ptr(),
+                b = b.as_ptr()
+            );
+        }
+        F80::from_bytes(a)
     }
 
     #[must_use]
     pub fn fyl2xp1(x: F80, y: F80) -> F80 {
-        two(x, y, true)
-    }
-
-    fn two(x: F80, y: F80, p1: bool) -> F80 {
-        let mut a = x.to_bytes();
-        let b = y.to_bytes();
-        let mut old: u16 = 0;
-        // SAFETY: as in `f2xm1`.
+        let (mut a, b) = (x.to_bytes(), y.to_bytes());
+        // SAFETY: as in `fyl2x`.
         unsafe {
-            if p1 {
-                asm!(
-                    "fnstcw word ptr [{old}]",
-                    "fldcw word ptr [{cw}]",
-                    "fld tbyte ptr [{b}]",
-                    "fld tbyte ptr [{a}]",
-                    "fyl2xp1",
-                    "fstp tbyte ptr [{a}]",
-                    "fnclex",
-                    "fldcw word ptr [{old}]",
-                    a = in(reg) a.as_mut_ptr(),
-                    b = in(reg) b.as_ptr(),
-                    old = in(reg) &raw mut old,
-                    cw = in(reg) &CW,
-                    out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
-                    out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
-                    options(nostack),
-                );
-            } else {
-                asm!(
-                    "fnstcw word ptr [{old}]",
-                    "fldcw word ptr [{cw}]",
-                    "fld tbyte ptr [{b}]",
-                    "fld tbyte ptr [{a}]",
-                    "fyl2x",
-                    "fstp tbyte ptr [{a}]",
-                    "fnclex",
-                    "fldcw word ptr [{old}]",
-                    a = in(reg) a.as_mut_ptr(),
-                    b = in(reg) b.as_ptr(),
-                    old = in(reg) &raw mut old,
-                    cw = in(reg) &CW,
-                    out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
-                    out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
-                    options(nostack),
-                );
-            }
+            x87!(
+                ["fld tbyte ptr [{b}]", "fld tbyte ptr [{a}]", "fyl2xp1", "fstp tbyte ptr [{a}]"],
+                a = a.as_mut_ptr(),
+                b = b.as_ptr()
+            );
         }
         F80::from_bytes(a)
     }
@@ -149,23 +123,8 @@ pub mod hw {
     #[must_use]
     pub fn fldl2e() -> F80 {
         let mut a = [0u8; 10];
-        let mut old: u16 = 0;
         // SAFETY: as in `f2xm1`.
-        unsafe {
-            asm!(
-                "fnstcw word ptr [{old}]",
-                "fldcw word ptr [{cw}]",
-                "fldl2e",
-                "fstp tbyte ptr [{a}]",
-                "fldcw word ptr [{old}]",
-                a = in(reg) a.as_mut_ptr(),
-                old = in(reg) &raw mut old,
-                cw = in(reg) &CW,
-                out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
-                out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
-                options(nostack),
-            );
-        }
+        unsafe { x87!(["fldl2e", "fstp tbyte ptr [{a}]"], a = a.as_mut_ptr()) }
         F80::from_bytes(a)
     }
 }
