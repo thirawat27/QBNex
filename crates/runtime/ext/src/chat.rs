@@ -269,7 +269,16 @@ pub struct Reply {
 struct Pending {
     user: String,
     images: Vec<String>,
+    /// The tool calls the question closed.
+    closed: Option<OpenCalls>,
     stream: Stream,
+}
+
+/// The tool calls of the last answer and the results given so far, taken out while a
+/// request is under way.
+struct OpenCalls {
+    waiting: Vec<ToolCall>,
+    answers: Vec<String>,
 }
 
 /// Settings [`Chat::set`] knows.
@@ -661,18 +670,14 @@ impl Chat {
         if let Some(c) = self.waiting.get(self.answers.len()) {
             return Err(format!("the result of tool {} is missing: give it with ToolResult first", c.name));
         }
-        let (waiting, answers) = (std::mem::take(&mut self.waiting), std::mem::take(&mut self.answers));
-        self.push_results(&waiting, &answers);
+        let closed = self.close_tools();
         match self.send() {
             Ok(r) => {
                 self.record(r.clone());
                 Ok(r)
             }
             Err(e) => {
-                self.history.pop();
-                self.results.pop();
-                self.waiting = waiting;
-                self.answers = answers;
+                self.reopen_tools(closed);
                 Err(self.clean(e))
             }
         }
@@ -685,16 +690,29 @@ impl Chat {
         self.results.push((at, list));
     }
 
-    /// Before a new question: every call of the last answer needs a result in
-    /// the conversation, so the ones the program did not give say so.
-    fn close_tools(&mut self) {
+    /// Before a request: every call of the last answer needs a result in the
+    /// conversation, so the ones the program did not give say so. The calls are
+    /// returned for [`Chat::reopen_tools`].
+    fn close_tools(&mut self) -> Option<OpenCalls> {
         if self.waiting.is_empty() {
-            return;
+            return None;
         }
-        let waiting = std::mem::take(&mut self.waiting);
-        let mut answers = std::mem::take(&mut self.answers);
-        answers.resize(waiting.len(), NO_RESULT.to_string());
-        self.push_results(&waiting, &answers);
+        let open = OpenCalls { waiting: std::mem::take(&mut self.waiting), answers: std::mem::take(&mut self.answers) };
+        let mut answers = open.answers.clone();
+        answers.resize(open.waiting.len(), NO_RESULT.to_string());
+        self.push_results(&open.waiting, &answers);
+        Some(open)
+    }
+
+    /// Undoes [`Chat::close_tools`] when the request got no answer; the line it
+    /// added is the last one of the history again.
+    fn reopen_tools(&mut self, closed: Option<OpenCalls>) {
+        if let Some(open) = closed {
+            self.history.pop();
+            self.results.pop();
+            self.waiting = open.waiting;
+            self.answers = open.answers;
+        }
     }
 
     /// Adds a complete answer (and the calls it asks for) to the history.
@@ -747,11 +765,10 @@ impl Chat {
     /// the answer join the history; on failure the history is left as it was.
     pub fn ask(&mut self, text: &str) -> Result<Reply, String> {
         self.settle();
-        self.close_tools();
+        let closed = self.close_tools();
         self.history.push((Role::User, text.to_string()));
         self.take_images();
-        let result = self.send();
-        match result {
+        match self.send() {
             Ok(r) => {
                 self.record(r.clone());
                 Ok(r)
@@ -759,6 +776,7 @@ impl Chat {
             Err(e) => {
                 self.history.pop();
                 self.give_back_images();
+                self.reopen_tools(closed);
                 Err(self.clean(e))
             }
         }
@@ -777,17 +795,20 @@ impl Chat {
     /// later question calls) writes the question and the answer into the history.
     pub fn start(&mut self, text: &str) -> Result<Stream, String> {
         self.settle();
-        self.close_tools();
+        let closed = self.close_tools();
         self.history.push((Role::User, text.to_string()));
         self.take_images();
         let req = self.request(true);
         self.history.pop();
-        let pics = {
-            self.give_back_images();
-            self.next_images.clone()
+        self.give_back_images();
+        let req = match req {
+            Ok(r) => r,
+            Err(e) => {
+                self.reopen_tools(closed);
+                return Err(self.clean(e));
+            }
         };
-        let req = req.map_err(|e| self.clean(e))?;
-        self.next_images.clear();
+        let images = std::mem::take(&mut self.next_images);
         let stream = Stream::new();
         let job = StreamJob {
             shared: stream.shared.clone(),
@@ -802,7 +823,7 @@ impl Chat {
         // with the error a request gets there
         #[cfg(target_arch = "wasm32")]
         job.run();
-        self.pending = Some(Pending { user: text.to_string(), images: pics, stream: stream.clone() });
+        self.pending = Some(Pending { user: text.to_string(), images, closed, stream: stream.clone() });
         Ok(stream)
     }
 
@@ -814,6 +835,8 @@ impl Chat {
         let st = p.stream.shared.lock();
         if !st.finished {
             p.stream.shared.cancel.store(true, Ordering::Relaxed);
+            drop(st);
+            self.reopen_tools(p.closed);
             return;
         }
         let reply = st.error.is_none().then(|| st.reply.clone());
@@ -824,6 +847,8 @@ impl Chat {
                 self.images.push((self.history.len() - 1, p.images));
             }
             self.record(reply);
+        } else {
+            self.reopen_tools(p.closed);
         }
     }
 
@@ -2223,6 +2248,33 @@ mod tests {
         let e = c.ask("hi").unwrap_err();
         assert!(e.ends_with("slow down (retry after 7 s)"), "{e}");
         assert_eq!(c.history.len(), 2);
+    }
+
+    /// A question asked instead of a tool's result, which then does not get through:
+    /// the call still waits, with the results given so far.
+    #[test]
+    fn failed_question_keeps_the_waiting_tool_calls() {
+        let mut c = chat("openai", "gpt-x");
+        let calls = ["weather", "clock"].map(|n| ToolCall { id: n.into(), name: n.into(), args: "{}".into(), raw: None });
+        c.record(Reply { calls: calls.to_vec(), ..Reply::default() });
+        c.tool_result("rain").unwrap();
+        let before = c.history.clone();
+        let fail = || (500, "application/json".to_string(), vec![br#"{"error":{"message":"overloaded"}}"#.to_vec()], false);
+        let (base, _seen) = start_scripted(vec![fail(), fail()]);
+        c.set("base_url", &base).unwrap();
+        c.ask("never mind").unwrap_err();
+        assert_eq!(c.history, before);
+        assert_eq!(c.tool_waiting().map(|t| t.name.clone()), Some("clock".into()));
+        // the same for an answer that streams
+        let s = c.start("never mind").unwrap();
+        while !s.shared.lock().finished {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(c.tool_waiting().map(|t| t.name.clone()), Some("clock".into()));
+        assert_eq!(c.history, before);
+        assert!(c.results.is_empty());
+        c.tool_result("noon").unwrap();
+        assert_eq!(c.answers, ["rain", "noon"]);
     }
 
     #[test]
