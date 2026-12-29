@@ -795,22 +795,21 @@
                                                     END IF 'n>2
                                                     nosfparams:
 
+                                                    'sf: 1 = FUNCTION, 2 = SUB
+                                                    clearid
+                                                    id.n = n$
+                                                    id.subfunc = sf
+                                                    IF sf = 1 THEN id.callname = "FUNC_" + UCASE$(n$) ELSE id.callname = "SUB_" + UCASE$(n$)
+                                                    IF declaringlibrary THEN
+                                                        id.ccall = 1
+                                                        IF indirectlibrary = 0 THEN id.callname = aliasname$
+                                                    END IF
+                                                    id.args = params
+                                                    id.arg = params$
+                                                    id.argsize = paramsize$
+                                                    id.nele = nele$
+                                                    id.nelereq = nelereq$
                                                     IF sf = 1 THEN
-                                                        'function
-                                                        clearid
-                                                        id.n = n$
-                                                        id.subfunc = 1
-
-                                                        id.callname = "FUNC_" + UCASE$(n$)
-                                                        IF declaringlibrary THEN
-                                                            id.ccall = 1
-                                                            IF indirectlibrary = 0 THEN id.callname = aliasname$
-                                                        END IF
-                                                        id.args = params
-                                                        id.arg = params$
-                                                        id.argsize = paramsize$
-                                                        id.nele = nele$
-                                                        id.nelereq = nelereq$
                                                         IF symbol$ <> "" THEN
                                                             id.ret = typname2typ(symbol$)
                                                             IF Error_Happened THEN GOTO errmes
@@ -836,21 +835,6 @@
                                                         regid
                                                         IF Error_Happened THEN GOTO errmes
                                                     ELSE
-                                                        'sub
-                                                        clearid
-                                                        id.n = n$
-                                                        id.subfunc = 2
-                                                        id.callname = "SUB_" + UCASE$(n$)
-                                                        IF declaringlibrary THEN
-                                                            id.ccall = 1
-                                                            IF indirectlibrary = 0 THEN id.callname = aliasname$
-                                                        END IF
-                                                        id.args = params
-                                                        id.arg = params$
-                                                        id.argsize = paramsize$
-                                                        id.nele = nele$
-                                                        id.nelereq = nelereq$
-
                                                         'SUB _GL (no params): the runner calls it every frame (QIR "meta glsub"); enables the _gl*/_GL_* table
                                                         IF UCASE$(n$) = "_GL" AND params = 0 AND UseGL = 0 THEN reginternalsubfunc = 1: UseGL = 1: id.n = "_GL": DEPENDENCY(DEPENDENCY_GL) = 1
                                                         regid
