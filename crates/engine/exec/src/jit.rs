@@ -589,20 +589,21 @@ fn frame_regs(m: &bc::Module, ins: &Ins, n: u32, is_main: bool) -> Vec<u32> {
     };
     // a _FLOAT value is a register pair
     let width = |t: bc::Ty| if t == bc::Ty::F80 { 2 } else { 1 };
+    let place_regs = |p: u32| match m.places[p as usize] {
+        bc::Place::N(r, t) => r..r + width(t),
+        bc::Place::NG(g, _) if is_main => g..g + 1,
+        bc::Place::E { i, n: k, .. } => i..i + k,
+        // (the register holds the reference, see `Slot::R`)
+        bc::Place::R(r, _) => r..r + 1,
+        _ => 0..0,
+    };
     if let Ins::Call { f, desc } = ins {
         let c = &m.calls[*desc as usize];
         for a in &c.args {
             match *a {
                 // (the next register too: the argument may be a _FLOAT pair)
                 bc::Arg::N(r) => (r..r + 2).for_each(&mut add),
-                bc::Arg::Ref(p) => match m.places[p as usize] {
-                    bc::Place::N(r, t) => (r..r + width(t)).for_each(&mut add),
-                    bc::Place::NG(g, _) if is_main => add(g),
-                    bc::Place::E { i, n: k, .. } => (i..i + k).for_each(&mut add),
-                    // (the register holds the reference, see `Slot::R`)
-                    bc::Place::R(r, _) => add(r),
-                    _ => {}
-                },
+                bc::Arg::Ref(p) => place_regs(p).for_each(&mut add),
                 _ => {}
             }
         }
@@ -643,13 +644,7 @@ fn frame_regs(m: &bc::Module, ins: &Ins, n: u32, is_main: bool) -> Vec<u32> {
                 }
             }
         }
-        Opnd::Place(p) => match m.places[p as usize] {
-            bc::Place::N(r, t) => (r..r + width(t)).for_each(&mut add),
-            bc::Place::NG(g, _) if is_main => add(g),
-            bc::Place::E { i, n: k, .. } => (i..i + k).for_each(&mut add),
-            bc::Place::R(r, _) => add(r),
-            _ => {}
-        },
+        Opnd::Place(p) => place_regs(p).for_each(&mut add),
         _ => {}
     });
     v.into_iter().collect()
