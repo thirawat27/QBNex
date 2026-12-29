@@ -1023,7 +1023,6 @@ END FUNCTION
 
 FUNCTION ClassSyntax_ProcessParts$ (parts$)
     'ClassSyntax_ProcessLine$ for each line of parts$
-    DIM p AS LONG
     DIM remaining AS STRING
     DIM lineText AS STRING
     DIM collected AS STRING
@@ -1032,9 +1031,7 @@ FUNCTION ClassSyntax_ProcessParts$ (parts$)
     savedQueue = classSyntaxQueue$
     remaining = parts$
     DO WHILE LEN(remaining)
-        p = INSTR(remaining + CHR$(10), CHR$(10))
-        lineText = LEFT$(remaining, p - 1)
-        remaining = MID$(remaining, p + 1)
+        lineText = ClassSyntax_TakeLine$(remaining)
         classSyntaxQueue$ = ""
         lineText = ClassSyntax_ProcessLine$(lineText)
         IF Error_Happened THEN EXIT FUNCTION
@@ -1150,32 +1147,24 @@ SUB ClassSyntax_ClearScopes
 END SUB
 
 FUNCTION ClassSyntax_DequeueLine$ ()
-    DIM separatorPos AS LONG
-
-    IF LEN(classSyntaxQueue$) = 0 THEN EXIT FUNCTION
-
-    separatorPos = INSTR(classSyntaxQueue$, CHR$(10))
-    IF separatorPos = 0 THEN
-        ClassSyntax_DequeueLine$ = classSyntaxQueue$
-        classSyntaxQueue$ = ""
-    ELSE
-        ClassSyntax_DequeueLine$ = LEFT$(classSyntaxQueue$, separatorPos - 1)
-        classSyntaxQueue$ = MID$(classSyntaxQueue$, separatorPos + 1)
-    END IF
+    ClassSyntax_DequeueLine$ = ClassSyntax_TakeLine$(classSyntaxQueue$)
 END FUNCTION
 
 FUNCTION ClassSyntax_DequeueDeferredLine$ ()
-    DIM separatorPos AS LONG
+    ClassSyntax_DequeueDeferredLine$ = ClassSyntax_TakeLine$(classSyntaxDeferredQueue$)
+END FUNCTION
 
-    IF LEN(classSyntaxDeferredQueue$) = 0 THEN EXIT FUNCTION
+FUNCTION ClassSyntax_TakeLine$ (lines$)
+    'the first of the lines$ (CHR$(10) between them), which is taken off
+    DIM nextBreak AS LONG
 
-    separatorPos = INSTR(classSyntaxDeferredQueue$, CHR$(10))
-    IF separatorPos = 0 THEN
-        ClassSyntax_DequeueDeferredLine$ = classSyntaxDeferredQueue$
-        classSyntaxDeferredQueue$ = ""
+    nextBreak = INSTR(lines$, CHR$(10))
+    IF nextBreak = 0 THEN
+        ClassSyntax_TakeLine$ = lines$
+        lines$ = ""
     ELSE
-        ClassSyntax_DequeueDeferredLine$ = LEFT$(classSyntaxDeferredQueue$, separatorPos - 1)
-        classSyntaxDeferredQueue$ = MID$(classSyntaxDeferredQueue$, separatorPos + 1)
+        ClassSyntax_TakeLine$ = LEFT$(lines$, nextBreak - 1)
+        lines$ = MID$(lines$, nextBreak + 1)
     END IF
 END FUNCTION
 
@@ -1208,19 +1197,11 @@ END FUNCTION
 
 SUB ClassSyntax_QueueFieldLines (fieldLines$)
     DIM remainingLines AS STRING
-    DIM nextBreak AS LONG
     DIM nextLine AS STRING
 
     remainingLines$ = fieldLines$
     DO WHILE LEN(remainingLines$)
-        nextBreak = INSTR(remainingLines$, CHR$(10))
-        IF nextBreak = 0 THEN
-            nextLine$ = remainingLines$
-            remainingLines$ = ""
-        ELSE
-            nextLine$ = LEFT$(remainingLines$, nextBreak - 1)
-            remainingLines$ = MID$(remainingLines$, nextBreak + 1)
-        END IF
+        nextLine$ = ClassSyntax_TakeLine$(remainingLines$)
         IF LEN(LTRIM$(RTRIM$(nextLine$))) THEN ClassSyntax_QueueLine nextLine$
     LOOP
 END SUB
@@ -1266,20 +1247,12 @@ END SUB
 FUNCTION ClassSyntax_WithoutKey$ (lines$, key$)
     'lines$ ("KEY=value" lines) without the line of key$
     DIM remainingLines AS STRING
-    DIM nextBreak AS LONG
     DIM nextLine AS STRING
     DIM kept AS STRING
 
     remainingLines = lines$
     DO WHILE LEN(remainingLines)
-        nextBreak = INSTR(remainingLines, CHR$(10))
-        IF nextBreak = 0 THEN
-            nextLine = remainingLines
-            remainingLines = ""
-        ELSE
-            nextLine = LEFT$(remainingLines, nextBreak - 1)
-            remainingLines = MID$(remainingLines, nextBreak + 1)
-        END IF
+        nextLine = ClassSyntax_TakeLine$(remainingLines)
         IF LEFT$(nextLine, LEN(key$) + 1) <> key$ + "=" THEN ClassSyntax_AppendLine kept, nextLine
     LOOP
     ClassSyntax_WithoutKey$ = kept
@@ -1326,7 +1299,6 @@ SUB ClassSyntax_RegisterInherited (classIndex AS LONG, baseIndex AS LONG)
     'They are registered here, before the class's own methods are read, so that those
     'can call them; a method the class defines itself takes the place of the inherited one.
     DIM remainingLines AS STRING
-    DIM nextBreak AS LONG
     DIM nextLine AS STRING
     DIM eqPos AS LONG
     DIM methodKey AS STRING
@@ -1341,14 +1313,7 @@ SUB ClassSyntax_RegisterInherited (classIndex AS LONG, baseIndex AS LONG)
     basePrefix = "__QBNEX_" + ClassSyntax_SafeIdentifier$(RTRIM$(classSyntaxRegistryName(baseIndex))) + "_"
     remainingLines = classSyntaxRegistryHeaders(baseIndex)
     DO WHILE LEN(remainingLines)
-        nextBreak = INSTR(remainingLines, CHR$(10))
-        IF nextBreak = 0 THEN
-            nextLine = remainingLines
-            remainingLines = ""
-        ELSE
-            nextLine = LEFT$(remainingLines, nextBreak - 1)
-            remainingLines = MID$(remainingLines, nextBreak + 1)
-        END IF
+        nextLine = ClassSyntax_TakeLine$(remainingLines)
         eqPos = INSTR(nextLine, "=")
         IF eqPos > 1 THEN
             methodKey = LEFT$(nextLine, eqPos - 1)
@@ -1373,7 +1338,6 @@ END SUB
 SUB ClassSyntax_QueueFieldCopies (fieldLines$, toName$, fromName$)
     'one assignment a field: "name AS type" and "AS type name, name" lines of a class
     DIM remainingLines AS STRING
-    DIM nextBreak AS LONG
     DIM nextLine AS STRING
     DIM fieldName AS STRING
     DIM n AS LONG
@@ -1386,14 +1350,7 @@ SUB ClassSyntax_QueueFieldCopies (fieldLines$, toName$, fromName$)
 
     remainingLines = fieldLines$
     DO WHILE LEN(remainingLines)
-        nextBreak = INSTR(remainingLines, CHR$(10))
-        IF nextBreak = 0 THEN
-            nextLine = remainingLines
-            remainingLines = ""
-        ELSE
-            nextLine = LEFT$(remainingLines, nextBreak - 1)
-            remainingLines = MID$(remainingLines, nextBreak + 1)
-        END IF
+        nextLine = ClassSyntax_TakeLine$(remainingLines)
         n = SyntaxExt_SplitStatements&(DefFn_StripComment$(nextLine), stmts(), seps())
         FOR k = 1 TO n
             fieldName = ClassSyntax_FirstIdentifier$(stmts(k))
@@ -1412,7 +1369,6 @@ SUB ClassSyntax_EmitInherited
     DIM classIndex AS LONG
     DIM baseIndex AS LONG
     DIM remainingLines AS STRING
-    DIM nextBreak AS LONG
     DIM nextLine AS STRING
     DIM eqPos AS LONG
     DIM methodKey AS STRING
@@ -1436,14 +1392,7 @@ SUB ClassSyntax_EmitInherited
 
     remainingLines = classSyntaxInheritPending$
     DO WHILE LEN(remainingLines)
-        nextBreak = INSTR(remainingLines, CHR$(10))
-        IF nextBreak = 0 THEN
-            nextLine = remainingLines
-            remainingLines = ""
-        ELSE
-            nextLine = LEFT$(remainingLines, nextBreak - 1)
-            remainingLines = MID$(remainingLines, nextBreak + 1)
-        END IF
+        nextLine = ClassSyntax_TakeLine$(remainingLines)
         eqPos = INSTR(nextLine, "=")
         methodKey = LEFT$(nextLine, eqPos - 1)
         baseGenerated = MID$(nextLine, eqPos + 1)
@@ -1488,34 +1437,14 @@ END SUB
 SUB ClassSyntax_RegisterMethod (className$, methodName$, generatedName$)
     DIM classIndex AS LONG
     DIM methodKey AS STRING
-    DIM entryLine AS STRING
-    DIM remainingLines AS STRING
-    DIM nextBreak AS LONG
-    DIM nextLine AS STRING
     DIM updatedLines AS STRING
 
     classIndex = ClassSyntax_FindRegistryClass&(className$)
     IF classIndex = 0 THEN EXIT SUB
 
     methodKey$ = UCASE$(RTRIM$(methodName$))
-    entryLine$ = methodKey$ + "=" + generatedName$
-    remainingLines$ = classSyntaxRegistryMethods(classIndex)
-
-    DO WHILE LEN(remainingLines$)
-        nextBreak = INSTR(remainingLines$, CHR$(10))
-        IF nextBreak = 0 THEN
-            nextLine$ = remainingLines$
-            remainingLines$ = ""
-        ELSE
-            nextLine$ = LEFT$(remainingLines$, nextBreak - 1)
-            remainingLines$ = MID$(remainingLines$, nextBreak + 1)
-        END IF
-        IF LEFT$(nextLine$, LEN(methodKey$) + 1) <> methodKey$ + "=" THEN
-            ClassSyntax_AppendLine updatedLines$, nextLine$
-        END IF
-    LOOP
-
-    ClassSyntax_AppendLine updatedLines$, entryLine$
+    updatedLines$ = ClassSyntax_WithoutKey$(classSyntaxRegistryMethods(classIndex), methodKey$)
+    ClassSyntax_AppendLine updatedLines$, methodKey$ + "=" + generatedName$
     classSyntaxRegistryMethods(classIndex) = updatedLines$
 END SUB
 
@@ -1533,7 +1462,6 @@ FUNCTION ClassSyntax_FindMethodKey$ (className$, upperName$, anySuffix AS LONG)
     'has no type suffix, the method can have one
     DIM classIndex AS LONG
     DIM remainingLines AS STRING
-    DIM nextBreak AS LONG
     DIM nextLine AS STRING
     DIM methodKey AS STRING
 
@@ -1542,14 +1470,7 @@ FUNCTION ClassSyntax_FindMethodKey$ (className$, upperName$, anySuffix AS LONG)
 
     remainingLines$ = classSyntaxRegistryMethods(classIndex)
     DO WHILE LEN(remainingLines$)
-        nextBreak = INSTR(remainingLines$, CHR$(10))
-        IF nextBreak = 0 THEN
-            nextLine$ = remainingLines$
-            remainingLines$ = ""
-        ELSE
-            nextLine$ = LEFT$(remainingLines$, nextBreak - 1)
-            remainingLines$ = MID$(remainingLines$, nextBreak + 1)
-        END IF
+        nextLine$ = ClassSyntax_TakeLine$(remainingLines$)
         methodKey = LEFT$(nextLine$, INSTR(nextLine$ + "=", "=") - 1)
         IF methodKey = upperName$ OR (anySuffix <> 0 AND ClassSyntax_RemoveTypeSuffix$((methodKey)) = upperName$) THEN
             ClassSyntax_FindMethodKey$ = MID$(nextLine$, LEN(methodKey) + 2)
@@ -1615,13 +1536,7 @@ SUB ClassSyntax_ExitScope
 END SUB
 
 SUB ClassSyntax_RegisterScopeVar (varName$, typeName$)
-    DIM entryLine AS STRING
-    DIM scopeText AS STRING
-    DIM remainingLines AS STRING
-    DIM nextBreak AS LONG
-    DIM nextLine AS STRING
     DIM updatedLines AS STRING
-    DIM lookupKey AS STRING
 
     varName$ = LTRIM$(RTRIM$(varName$))
     typeName$ = LTRIM$(RTRIM$(typeName$))
@@ -1634,33 +1549,14 @@ SUB ClassSyntax_RegisterScopeVar (varName$, typeName$)
         classSyntaxTypedVars = -1
     END IF
 
-    lookupKey$ = UCASE$(varName$) + "="
-    entryLine$ = lookupKey$ + typeName$
-    scopeText$ = classSyntaxScopeVars(classSyntaxScopeDepth)
-    remainingLines$ = scopeText$
-
-    DO WHILE LEN(remainingLines$)
-        nextBreak = INSTR(remainingLines$, CHR$(10))
-        IF nextBreak = 0 THEN
-            nextLine$ = remainingLines$
-            remainingLines$ = ""
-        ELSE
-            nextLine$ = LEFT$(remainingLines$, nextBreak - 1)
-            remainingLines$ = MID$(remainingLines$, nextBreak + 1)
-        END IF
-        IF LEFT$(nextLine$, LEN(lookupKey$)) <> lookupKey$ THEN
-            ClassSyntax_AppendLine updatedLines$, nextLine$
-        END IF
-    LOOP
-
-    ClassSyntax_AppendLine updatedLines$, entryLine$
+    updatedLines$ = ClassSyntax_WithoutKey$(classSyntaxScopeVars(classSyntaxScopeDepth), UCASE$(varName$))
+    ClassSyntax_AppendLine updatedLines$, UCASE$(varName$) + "=" + typeName$
     classSyntaxScopeVars(classSyntaxScopeDepth) = updatedLines$
 END SUB
 
 FUNCTION ClassSyntax_LookupVarType$ (varName$)
     DIM scopeIndex AS LONG
     DIM remainingLines AS STRING
-    DIM nextBreak AS LONG
     DIM nextLine AS STRING
     DIM lookupKey AS STRING
 
@@ -1668,14 +1564,7 @@ FUNCTION ClassSyntax_LookupVarType$ (varName$)
     FOR scopeIndex = classSyntaxScopeDepth TO 0 STEP -1
         remainingLines$ = classSyntaxScopeVars(scopeIndex)
         DO WHILE LEN(remainingLines$)
-            nextBreak = INSTR(remainingLines$, CHR$(10))
-            IF nextBreak = 0 THEN
-                nextLine$ = remainingLines$
-                remainingLines$ = ""
-            ELSE
-                nextLine$ = LEFT$(remainingLines$, nextBreak - 1)
-                remainingLines$ = MID$(remainingLines$, nextBreak + 1)
-            END IF
+            nextLine$ = ClassSyntax_TakeLine$(remainingLines$)
             IF LEFT$(nextLine$, LEN(lookupKey$)) = lookupKey$ THEN
                 ClassSyntax_LookupVarType$ = MID$(nextLine$, LEN(lookupKey$) + 1)
                 EXIT FUNCTION
