@@ -878,11 +878,11 @@ FUNCTION JsonNumberValue# (t AS STRING)
     m$ = t
     IF p& THEN
         m$ = LEFT$(t, p& - 1)
-        IF LEN(t) - p& > 9 THEN
-            IF MID$(t, p& + 1, 1) = "-" THEN e& = -999999999 ELSE e& = 999999999
-        ELSE
-            e& = VAL(MID$(t, p& + 1))
-        END IF
+        i& = p& + 1
+        IF MID$(t, i&, 1) = "-" OR MID$(t, i&, 1) = "+" THEN i& = i& + 1
+        DO WHILE MID$(t, i&, 1) = "0": i& = i& + 1: LOOP ' 1e0000000001 is 1e1
+        IF LEN(t) - i& > 8 THEN e& = 999999999 ELSE e& = VAL(MID$(t, i&))
+        IF MID$(t, p& + 1, 1) = "-" THEN e& = -e&
     END IF
     neg% = (LEFT$(m$, 1) = "-")
     ' pos10& = decimal exponent of the first significant digit (d.ddd x 10^pos10&)
