@@ -319,7 +319,8 @@ pub unsafe fn memget(blk: &MemBlock, off: isize, bytes: isize) -> (*mut c_void, 
 /// `dbytes` bytes at `doff`.
 ///
 /// # Safety
-/// `doff` must be writable for `dbytes` bytes and `src` readable for the pattern.
+/// `doff` must be writable for `dbytes` bytes and `src` readable for the pattern,
+/// which is not part of what is written.
 pub unsafe fn memfill_nochecks(doff: isize, dbytes: isize, src: *const u8, sbytes: isize) {
     if dbytes <= 0 {
         return;
@@ -327,19 +328,20 @@ pub unsafe fn memfill_nochecks(doff: isize, dbytes: isize, src: *const u8, sbyte
     let dst = doff as *mut u8;
     // SAFETY: caller contract.
     unsafe {
-        if sbytes == 1 {
+        // Legacy wraps the source index after each byte (`si>=sbytes`), so a
+        // zero or negative pattern length repeats the first byte.
+        if sbytes <= 1 {
             std::ptr::write_bytes(dst, *src, dbytes as usize);
             return;
         }
-        // Legacy wraps the source index after each byte (`si>=sbytes`), so a
-        // zero or negative pattern length repeats the first byte.
-        let mut si: isize = 0;
-        for d in 0..dbytes {
-            *dst.offset(d) = *src.offset(si);
-            si += 1;
-            if si >= sbytes {
-                si = 0;
-            }
+        // the pattern once, then what is written so far again and again
+        let total = dbytes as usize;
+        let mut done = total.min(sbytes as usize);
+        std::ptr::copy_nonoverlapping(src, dst, done);
+        while done < total {
+            let n = done.min(total - done);
+            std::ptr::copy_nonoverlapping(dst, dst.add(done), n);
+            done += n;
         }
     }
 }
@@ -587,6 +589,25 @@ mod tests {
             let mut stale = b;
             stale.lock_id += 1;
             assert_eq!(memget(&stale, b.offset, 1).1, 308);
+        }
+    }
+
+    #[test]
+    fn memfill_repeats_patterns_of_every_length() {
+        for pattern in 1..=9u8 {
+            let src: Vec<u8> = (1..=pattern).collect();
+            for size in 0..=40 {
+                let (mut b, _) = memnew(42, false);
+                // SAFETY: the block holds 42 bytes, `src` the pattern.
+                unsafe {
+                    memfill_nochecks(b.offset, 42, [0u8].as_ptr(), 1);
+                    memfill_nochecks(b.offset + 1, size, src.as_ptr(), src.len() as isize);
+                }
+                let want: Vec<u8> = (0..42).map(|i| if i >= 1 && i <= size { src[(i - 1) as usize % src.len()] } else { 0 }).collect();
+                assert_eq!(bytes_of(&b), &want[..], "pattern {pattern}, size {size}");
+                // SAFETY: the block and its lock are live.
+                assert_eq!(unsafe { memfree(&mut b) }, 0);
+            }
         }
     }
 
