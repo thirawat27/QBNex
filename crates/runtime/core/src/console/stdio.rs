@@ -545,13 +545,13 @@ fn term(cmd: impl crossterm::Command) {
 #[cfg(all(not(windows), not(target_arch = "wasm32")))]
 pub fn cursor() -> Option<(i32, i32)> {
     use std::io::{IsTerminal, Write};
-    if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
+    if !std::io::stdout().is_terminal() {
         return None;
     }
     // SAFETY: stdio stream.
     unsafe { fflush(c_stdout()) };
     let _ = std::io::stdout().flush();
-    crossterm::cursor::position().ok().map(|(c, r)| (i32::from(r) + 1, i32::from(c) + 1))
+    super::keys::terminal_cursor()
 }
 
 /// CLS on the console.
@@ -904,38 +904,9 @@ pub fn wait_key(timeout_ms: Option<u64>) -> bool {
     }
     #[cfg(all(not(windows), not(target_arch = "wasm32")))]
     {
-        use crossterm::event::{self, Event, KeyEventKind};
-        use std::io::IsTerminal;
-        super::keys::key_mode_off();
-        if !std::io::stdin().is_terminal() || crossterm::terminal::enable_raw_mode().is_err() {
-            return sleep_out();
-        }
-        // the terminal goes back to line mode on every way out of the loop
-        let _cooked = core::mem::DropGuard::new((), |()| {
-            let _ = crossterm::terminal::disable_raw_mode();
-        });
-        while event::poll(Duration::ZERO).unwrap_or(false) {
-            let _ = event::read(); // keys typed before SLEEP
-        }
-        loop {
-            let wait = match deadline {
-                None => Duration::from_secs(3600),
-                Some(d) => match left(d) {
-                    Duration::ZERO => return false,
-                    w => w,
-                },
-            };
-            match event::poll(wait) {
-                Ok(true) => {
-                    if let Ok(Event::Key(k)) = event::read()
-                        && k.kind == KeyEventKind::Press
-                    {
-                        return true;
-                    }
-                }
-                Ok(false) => {}
-                Err(_) => return sleep_out(),
-            }
+        match super::keys::wait_for_key(deadline) {
+            Some(pressed) => pressed,
+            None => sleep_out(),
         }
     }
     #[cfg(target_arch = "wasm32")]

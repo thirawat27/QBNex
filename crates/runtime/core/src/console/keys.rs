@@ -215,6 +215,37 @@ pub fn key_mode_off() {
     unix::off();
 }
 
+/// Waits until a key is typed (true) or `deadline` passes (false); keys typed before do
+/// not count. `None` when stdin is no terminal, or is one no longer: no key can come.
+/// The terminal keeps its own Ctrl+C meanwhile, and is in line mode again afterwards.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub fn wait_for_key(deadline: Option<std::time::Instant>) -> Option<bool> {
+    unix::wait_for_key(deadline)
+}
+
+/// Asks the terminal on stdin and stdout for its cursor position (1-based row, column).
+/// Keys typed meanwhile stay for [`read_key`].
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub fn terminal_cursor() -> Option<(i32, i32)> {
+    unix::cursor()
+}
+
+/// Takes the first answer to a cursor position request, `ESC [ row ; column R`, out of
+/// what the terminal sent; the keys around it stay.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn take_cursor_answer(sent: &mut Vec<u8>) -> Option<(i32, i32)> {
+    let answer = |from: usize| {
+        let body = sent[from..].strip_prefix(b"\x1b[")?;
+        let body = &body[..body.iter().position(|b| !b.is_ascii_digit() && *b != b';')?];
+        let (row, column) = std::str::from_utf8(body).ok()?.split_once(';')?;
+        let end = from + 2 + body.len();
+        (sent[end] == b'R').then_some((end + 1, (row.parse().ok()?, column.parse().ok()?)))
+    };
+    let (from, (end, at)) = (0..sent.len()).find_map(|i| Some((i, answer(i)?)))?;
+    sent.drain(from..end);
+    Some(at)
+}
+
 #[cfg(windows)]
 mod win {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
@@ -281,6 +312,7 @@ mod win {
 mod unix {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     /// The terminal's line-mode settings while keys are read one at a time. A plain
     /// static, not a lock: the signal handlers read it.
@@ -409,22 +441,35 @@ mod unix {
         Bytes,
         /// Interrupted by a signal: wait again.
         Again,
-        /// Nothing typed (not waiting), or an error that may pass.
+        /// Nothing typed in time, or an error that may pass.
         Empty,
         /// The other end hung up: nothing will ever come.
         Gone,
     }
 
-    /// Reads what `fd` has into `pending`, first waiting for it when `wait`. After a hang-up
+    /// Milliseconds poll waits: for ever, or not at all.
+    pub(super) const FOREVER: libc::c_int = -1;
+    pub(super) const NO_WAIT: libc::c_int = 0;
+
+    /// The time to `deadline` for poll, rounded up so a wait never ends before it.
+    fn ms_until(deadline: Instant) -> libc::c_int {
+        let left = deadline.saturating_duration_since(Instant::now());
+        libc::c_int::try_from(left.as_micros().div_ceil(1000)).unwrap_or(libc::c_int::MAX)
+    }
+
+    /// Reads what `fd` has into `pending`, first waiting `wait_ms` for it. After a hang-up
     /// poll reports the descriptor ready and read gives 0 bytes at once, every time: taken
     /// as "nothing typed yet", INKEY$ in a loop and INPUT$ used a whole core forever.
-    pub(super) fn fill(fd: libc::c_int, pending: &mut Vec<u8>, wait: bool) -> Fill {
+    pub(super) fn fill(fd: libc::c_int, pending: &mut Vec<u8>, wait_ms: libc::c_int) -> Fill {
+        let wait = wait_ms != NO_WAIT;
         let interrupted = || std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
         if wait {
             let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
             // SAFETY: one valid pollfd.
-            if unsafe { libc::poll(&mut p, 1, -1) } < 0 {
-                return if interrupted() { Fill::Again } else { Fill::Empty };
+            match unsafe { libc::poll(&mut p, 1, wait_ms) } {
+                0 => return Fill::Empty,
+                1.. => {}
+                _ => return if interrupted() { Fill::Again } else { Fill::Empty },
             }
             if p.revents & libc::POLLIN == 0 && p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
                 return Fill::Gone;
@@ -454,11 +499,59 @@ mod unix {
         if GONE.load(Ordering::Relaxed) || !on() {
             return None;
         }
+        next_key(&mut PENDING.lock().unwrap_or_else(|e| e.into_inner()), || if wait { FOREVER } else { NO_WAIT })
+    }
+
+    pub fn wait_for_key(deadline: Option<Instant>) -> Option<bool> {
+        if GONE.load(Ordering::Relaxed) || !on() {
+            return None;
+        }
+        // the terminal goes back to line mode on every way out
+        let _line_mode = core::mem::DropGuard::new((), |()| off());
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        pending.clear();
+        // SAFETY: a plain call on fd 0, a terminal.
+        unsafe { libc::tcflush(0, libc::TCIFLUSH) };
+        let key = next_key(&mut pending, || deadline.map_or(FOREVER, ms_until));
+        if key.is_none() && GONE.load(Ordering::Relaxed) { None } else { Some(key.is_some()) }
+    }
+
+    pub fn cursor() -> Option<(i32, i32)> {
+        /// A terminal that has not answered after this long does not know the request.
+        const ANSWER: Duration = Duration::from_secs(2);
+        let reading_keys = ACTIVE.load(Ordering::Acquire);
+        if GONE.load(Ordering::Relaxed) || !on() {
+            return None;
+        }
+        let _mode = core::mem::DropGuard::new((), |()| {
+            if !reading_keys {
+                off();
+            }
+        });
+        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        let ask = b"\x1b[6n";
+        // SAFETY: four bytes of a valid buffer.
+        if unsafe { libc::write(1, ask.as_ptr().cast(), ask.len()) } != ask.len() as isize {
+            return None;
+        }
+        let deadline = Instant::now() + ANSWER;
+        loop {
+            if let Some(at) = super::take_cursor_answer(&mut pending) {
+                return Some(at);
+            }
+            match fill(0, &mut pending, ms_until(deadline)) {
+                Fill::Bytes | Fill::Again => {}
+                Fill::Empty | Fill::Gone => return None,
+            }
+        }
+    }
+
+    /// The next key, waiting for each piece of it as long as `wait_ms` says at that time.
+    fn next_key(pending: &mut Vec<u8>, wait_ms: impl Fn() -> libc::c_int) -> Option<Vec<u8>> {
         // the rest of a cut key follows within a few milliseconds; a lone Esc waits this long
         const REST_MS: libc::c_int = 30;
         loop {
-            if super::terminal_key_incomplete(&pending) {
+            if super::terminal_key_incomplete(pending) {
                 let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
                 let mut buf = [0u8; 64];
                 // SAFETY: one valid pollfd; `buf` holds 64 bytes.
@@ -470,7 +563,7 @@ mod unix {
                     continue;
                 }
             }
-            let (used, key) = super::terminal_key(&pending);
+            let (used, key) = super::terminal_key(pending);
             if used > 0 {
                 pending.drain(..used);
                 if !key.is_empty() {
@@ -478,7 +571,7 @@ mod unix {
                 }
                 continue;
             }
-            match fill(0, &mut pending, wait) {
+            match fill(0, pending, wait_ms()) {
                 Fill::Bytes | Fill::Again => {}
                 Fill::Empty => return None,
                 Fill::Gone => {
@@ -573,7 +666,7 @@ mod tests {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     #[test]
     fn a_hung_up_input_is_gone_not_empty() {
-        use super::unix::{fill, Fill};
+        use super::unix::{fill, Fill, FOREVER, NO_WAIT};
         let mut fds = [0; 2];
         // SAFETY: a two-element buffer for pipe().
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
@@ -583,13 +676,75 @@ mod tests {
             libc::close(fds[1]);
         }
         let mut pending = Vec::new();
-        assert_eq!(fill(fds[0], &mut pending, true), Fill::Bytes);
+        assert_eq!(fill(fds[0], &mut pending, FOREVER), Fill::Bytes);
         assert_eq!(pending, b"a");
         // the other end is closed: waiting must not spin on empty reads
-        assert_eq!(fill(fds[0], &mut pending, true), Fill::Gone);
-        assert_eq!(fill(fds[0], &mut pending, false), Fill::Empty);
+        assert_eq!(fill(fds[0], &mut pending, FOREVER), Fill::Gone);
+        assert_eq!(fill(fds[0], &mut pending, NO_WAIT), Fill::Empty);
         // SAFETY: the read end made above.
         unsafe { libc::close(fds[0]) };
+    }
+
+    /// Runs `child` in a process of its own on a new terminal, where `typed` is typed again
+    /// and again once keys are read one at a time; how the process ended, as waitpid tells.
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    fn on_a_terminal(typed: &[u8], child: impl FnOnce() -> bool) -> libc::c_int {
+        let mut tty = 0;
+        let none = core::ptr::null_mut();
+        // SAFETY: a valid place for the descriptor; the child only runs `child` and ends.
+        unsafe {
+            let pid = libc::forkpty(&mut tty, none, none.cast(), none.cast());
+            assert!(pid >= 0);
+            if pid == 0 {
+                libc::_exit(i32::from(child()));
+            }
+            let mut status = 0;
+            for _ in 0..500 {
+                let mut mode: libc::termios = core::mem::zeroed();
+                if libc::tcgetattr(tty, &mut mode) == 0 && mode.c_lflag & libc::ICANON == 0 {
+                    libc::write(tty, typed.as_ptr().cast(), typed.len());
+                }
+                libc::usleep(20_000);
+                if libc::waitpid(pid, &mut status, libc::WNOHANG) == pid {
+                    libc::close(tty);
+                    return status;
+                }
+            }
+            libc::kill(pid, libc::SIGKILL);
+            panic!("the process did not end");
+        }
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[test]
+    fn a_wait_for_a_key_ends_with_a_key_the_time_or_ctrl_c() {
+        use std::time::{Duration, Instant};
+        let soon = || Some(Instant::now() + Duration::from_millis(100));
+        let exit = |yes: bool| i32::from(yes) << 8;
+        assert_eq!(on_a_terminal(b"a", || wait_for_key(None) == Some(true)), exit(true));
+        assert_eq!(on_a_terminal(b"", || wait_for_key(soon()) == Some(false)), exit(true));
+        let ended = on_a_terminal(b"\x03", || wait_for_key(None).is_some());
+        assert!(libc::WIFSIGNALED(ended) && libc::WTERMSIG(ended) == libc::SIGINT, "{ended:#x}");
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[test]
+    fn asking_for_the_cursor_keeps_the_keys_typed() {
+        let child = || terminal_cursor() == Some((3, 9)) && read_key(true) == Some(b"x".to_vec()) && read_key(true) == Some(b"y".to_vec());
+        assert_eq!(on_a_terminal(b"x\x1b[3;9Ry", child), 1 << 8);
+    }
+
+    #[test]
+    fn cursor_answers_leave_the_keys_around_them() {
+        let mut sent = b"ab\x1b[A\x1b[12;80Rc".to_vec();
+        assert_eq!(take_cursor_answer(&mut sent), Some((12, 80)));
+        assert_eq!(sent, b"ab\x1b[Ac");
+        assert_eq!(take_cursor_answer(&mut sent), None);
+        for half in [&b"\x1b"[..], b"\x1b[", b"\x1b[12", b"\x1b[12;8", b"\x1b[;R", b"\x1b[1;2H"] {
+            let mut sent = half.to_vec();
+            assert_eq!(take_cursor_answer(&mut sent), None);
+            assert_eq!(sent, half);
+        }
     }
 
     #[test]
