@@ -256,7 +256,7 @@ impl Cpu<'_, '_> {
         }
         let (seg, sbp) = (self.p.seg, self.p.seg_bp);
         let (bx, si, di, bp) = (self.r16(BX), self.r16(SI), self.r16(DI), self.r16(BP));
-        let off: (usize, u16) = if self.p.a32 {
+        let off: (usize, u32) = if self.p.a32 {
             // the SIB byte comes before the displacement
             let (sib, stack) = if rm == 4 { self.sib(m == 0) } else { (0, false) };
             let disp: u32 = match m {
@@ -265,10 +265,10 @@ impl Cpu<'_, '_> {
                 _ => self.d(),
             };
             match rm {
-                4 => (if stack { sbp } else { seg }, sib.wrapping_add(disp) as u16),
-                5 if m == 0 => (seg, self.d() as u16),
-                5 => (sbp, self.c.r[BP].wrapping_add(disp) as u16),
-                k => (seg, self.c.r[k].wrapping_add(disp) as u16),
+                4 => (if stack { sbp } else { seg }, sib.wrapping_add(disp)),
+                5 if m == 0 => (seg, self.d()),
+                5 => (sbp, self.c.r[BP].wrapping_add(disp)),
+                k => (seg, self.c.r[k].wrapping_add(disp)),
             }
         } else {
             let disp: u16 = match m {
@@ -276,7 +276,7 @@ impl Cpu<'_, '_> {
                 1 => self.b() as i8 as i16 as u16,
                 _ => self.w(),
             };
-            match rm {
+            let (seg, off) = match rm {
                 0 => (seg, bx.wrapping_add(si).wrapping_add(disp)),
                 1 => (seg, bx.wrapping_add(di).wrapping_add(disp)),
                 2 => (sbp, bp.wrapping_add(si).wrapping_add(disp)),
@@ -286,10 +286,11 @@ impl Cpu<'_, '_> {
                 6 if m == 0 => (seg, self.w()),
                 6 => (sbp, bp.wrapping_add(disp)),
                 _ => (seg, bx.wrapping_add(disp)),
-            }
+            };
+            (seg, u32::from(off))
         };
-        self.last_off = u32::from(off.1);
-        Loc::Mem(off.0 + usize::from(off.1))
+        self.last_off = off.1;
+        Loc::Mem(off.0 + usize::from(off.1 as u16))
     }
     fn get(&self, l: Loc, size: u32) -> u32 {
         match l {
@@ -457,7 +458,9 @@ impl Cpu<'_, '_> {
                 }
                 let r = r as u32;
                 self.set_flag(CF, c != 0);
-                self.set_flag(OF, ((r ^ (r << 1)) & sg) != 0);
+                // the sign changed: by RCL the old sign is in CF, by RCR below the new one
+                let old = if op & 7 == 2 { c != 0 } else { r << 1 & sg != 0 };
+                self.set_flag(OF, (r & sg != 0) != old);
                 return r;
             }
             4 | 6 => {
@@ -1318,5 +1321,30 @@ mod tests {
         m[..5].copy_from_slice(&[0x66, 0xA1, 0xFF, 0xFF, 0xCB]);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call_absolute(&mut m, 0, 0xFFFF, 0, &[], &mut |_, _| {})));
         assert!(r.is_ok(), "panicked on a 32-bit read at the top");
+    }
+
+    /// LEA with a 32-bit address keeps all 32 bits; with a 16-bit one it wraps.
+    #[test]
+    fn lea_gives_the_whole_32_bit_address() {
+        // mov eax,20000 / lea eax,[eax+eax*4] / retf
+        let (c, _) = run(&[0x66, 0xB8, 0x20, 0x4E, 0, 0, 0x66, 0x67, 0x8D, 0x04, 0x80, 0xCB], &[]);
+        assert_eq!(c.r[AX], 100_000);
+        // mov bx,0FFFFh / lea eax,[bx+2] / retf
+        let (c, _) = run(&[0xBB, 0xFF, 0xFF, 0x66, 0x8D, 0x47, 2, 0xCB], &[]);
+        assert_eq!(c.r[AX], 1);
+    }
+
+    /// The overflow flag of a rotate through the carry by one bit.
+    #[test]
+    fn rcl_and_rcr_set_the_overflow_flag() {
+        let overflow = |ax: u16, op: u8| {
+            // clc / mov ax,n / rcl|rcr ax,1 / retf
+            let (c, _) = run(&[0xF8, 0xB8, ax as u8, (ax >> 8) as u8, 0xD1, op, 0xCB], &[]);
+            c.flags & OF != 0
+        };
+        // the sign changes from the operand to the result
+        for (ax, rcl, rcr) in [(0x4000, true, false), (0x8000, true, true), (0xC000, false, true), (0x2000, false, false)] {
+            assert_eq!((overflow(ax, 0xD0), overflow(ax, 0xD8)), (rcl, rcr), "{ax:#x}");
+        }
     }
 }
