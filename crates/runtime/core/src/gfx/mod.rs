@@ -146,6 +146,17 @@ pub fn qbr_d2l(v: f64) -> i32 {
     crate::round::fistp_i32(v)
 }
 
+/// Puts the graphics cursor at `(x, y)`, or that far from where it is (`STEP`).
+pub fn move_cursor(im: &mut ImgStruct, x: f32, y: f32, step: bool) {
+    if step {
+        im.x += x;
+        im.y += y;
+    } else {
+        im.x = x;
+        im.y = y;
+    }
+}
+
 /// Converts a coordinate pair through the page's WINDOW/VIEW mapping exactly
 /// like the repeated legacy block (float arithmetic, `qbr_float_to_long`).
 #[inline]

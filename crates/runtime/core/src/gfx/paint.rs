@@ -11,7 +11,7 @@
 
 use crate::error::code;
 use super::blend::blend_onto;
-use super::{map_point_f2l, ImgStruct};
+use super::{map_point_f2l, move_cursor, ImgStruct};
 
 /// Breadth-first fill shared by every PAINT variant. `test(offset)` decides
 /// whether a not-yet-visited pixel is filled; `plot(offset)` paints it. The
@@ -66,13 +66,7 @@ fn flood(
 /// Moves the graphics cursor (STEP or absolute) and maps it to pixels;
 /// `None` when the point is outside the VIEW.
 fn start_point(im: &mut ImgStruct, x: f32, y: f32, passed: i32) -> Option<(i32, i32)> {
-    if passed & 1 != 0 {
-        im.x += x;
-        im.y += y;
-    } else {
-        im.x = x;
-        im.y = y;
-    }
+    move_cursor(im, x, y, passed & 1 != 0);
     let (ix, iy) = map_point_f2l(im, im.x, im.y);
     if ix < im.view_x1 || iy < im.view_y1 || ix > im.view_x2 || iy > im.view_y2 {
         return None;

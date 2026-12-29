@@ -2,7 +2,7 @@
 
 use crate::error::code;
 use super::blend::pset;
-use super::{map_point_f2l, qbr_f2l, qbr_i32, ImgStruct};
+use super::{map_point_f2l, move_cursor, qbr_f2l, qbr_i32, ImgStruct};
 
 /// `PSET [STEP](x, y)[, color]`; passed: 1 = STEP, 2 = color.
 ///
@@ -12,13 +12,7 @@ pub unsafe fn sub_pset(im: &mut ImgStruct, x: f32, y: f32, mut col: u32, passed:
     if im.compatible_mode == 0 {
         return code::ILLEGAL_FUNCTION_CALL;
     }
-    if passed & 1 != 0 {
-        im.x += x;
-        im.y += y;
-    } else {
-        im.x = x;
-        im.y = y;
-    }
+    move_cursor(im, x, y, passed & 1 != 0);
     if passed & 2 == 0 {
         col = im.color;
     }
