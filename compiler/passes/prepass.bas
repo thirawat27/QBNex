@@ -473,20 +473,7 @@
 
                                                     END IF 'not a string type
 
-                                                    constlast = constlast + 1
-                                                    IF constlast > constmax THEN
-                                                        constmax = constmax * 2
-                                                        REDIM _PRESERVE constname(constmax) AS STRING
-                                                        REDIM _PRESERVE constcname(constmax) AS STRING
-                                                        REDIM _PRESERVE constnamesymbol(constmax) AS STRING 'optional name symbol
-                                                        REDIM _PRESERVE consttype(constmax) AS LONG 'variable type number
-                                                        REDIM _PRESERVE constinteger(constmax) AS _INTEGER64
-                                                        REDIM _PRESERVE constuinteger(constmax) AS _UNSIGNED _INTEGER64
-                                                        REDIM _PRESERVE constfloat(constmax) AS _FLOAT
-                                                        REDIM _PRESERVE conststring(constmax) AS STRING
-                                                        REDIM _PRESERVE constsubfunc(constmax) AS LONG
-                                                        REDIM _PRESERVE constdefined(constmax) AS LONG
-                                                    END IF
+                                                    AddConstant
 
                                                     i2 = constlast
 

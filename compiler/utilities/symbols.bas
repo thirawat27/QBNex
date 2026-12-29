@@ -137,6 +137,23 @@ FUNCTION findnextid& (try&, n2$)
     findnextid& = findid(n2$)
 END FUNCTION
 
+'Makes room for one more constant.
+SUB AddConstant
+    constlast = constlast + 1
+    IF constlast <= constmax THEN EXIT SUB
+    constmax = constmax * 2
+    REDIM _PRESERVE constname(constmax) AS STRING
+    REDIM _PRESERVE constcname(constmax) AS STRING
+    REDIM _PRESERVE constnamesymbol(constmax) AS STRING 'optional name symbol
+    REDIM _PRESERVE consttype(constmax) AS LONG 'variable type number
+    REDIM _PRESERVE constinteger(constmax) AS _INTEGER64
+    REDIM _PRESERVE constuinteger(constmax) AS _UNSIGNED _INTEGER64
+    REDIM _PRESERVE constfloat(constmax) AS _FLOAT
+    REDIM _PRESERVE conststring(constmax) AS STRING
+    REDIM _PRESERVE constsubfunc(constmax) AS LONG
+    REDIM _PRESERVE constdefined(constmax) AS LONG
+END SUB
+
 FUNCTION FindArray (secure$)
     FindArray = -1
     n$ = secure$
