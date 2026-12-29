@@ -48,28 +48,36 @@ pub struct RawQueue {
     pub pan: f32,
 }
 
+/// Writes a frame to the last of `blocks`, or to a new one when that is full.
+fn push_frame(blocks: &mut VecDeque<Block>, block_frames: usize, l: f32, r: f32) {
+    let need_new = match blocks.back() {
+        Some(b) => b.samples.len() >= block_frames * 2,
+        None => true,
+    };
+    if need_new {
+        blocks.push_back(Block { samples: Vec::with_capacity(block_frames * 2), force: false });
+    }
+    let Some(b) = blocks.back_mut() else { return };
+    b.samples.push(l);
+    b.samples.push(r);
+}
+
+/// The same for 16-bit frames (interleaved L R).
+fn push_frames(blocks: &mut VecDeque<Block>, block_frames: usize, frames: &[i16]) {
+    for f in frames.as_chunks::<2>().0 {
+        push_frame(blocks, block_frames, f[0] as f32 / 32768.0, f[1] as f32 / 32768.0);
+    }
+}
+
 impl RawQueue {
     pub fn new(rate: u32) -> Self {
         RawQueue { block_frames: ((rate >> 4) as usize).max(1), blocks: VecDeque::new(), later: VecDeque::new(), scratch: Vec::new(), read: 0, queued: 0, pushed: 0, note_ends: VecDeque::new(), note_frames: 0, volume: 1.0, pan: 0.0 }
     }
 
     pub fn push(&mut self, l: f32, r: f32) {
-        self.push_block(l, r);
+        push_frame(&mut self.blocks, self.block_frames, l, r);
         self.queued += 1;
         self.pushed += 1;
-    }
-
-    fn push_block(&mut self, l: f32, r: f32) {
-        let need_new = match self.blocks.back() {
-            Some(b) => b.samples.len() >= self.block_frames * 2,
-            None => true,
-        };
-        if need_new {
-            self.blocks.push_back(Block { samples: Vec::with_capacity(self.block_frames * 2), force: false });
-        }
-        let Some(b) = self.blocks.back_mut() else { return };
-        b.samples.push(l);
-        b.samples.push(r);
     }
 
     /// Records where PLAY notes end, in frames from the start of the next push.
@@ -138,30 +146,11 @@ impl RawQueue {
                 if g.remaining() == 0 {
                     self.later.pop_front();
                 }
-                let scratch = std::mem::take(&mut self.scratch);
-                for f in scratch[..n * 2].as_chunks::<2>().0 {
-                    self.push_block(f[0] as f32 / 32768.0, f[1] as f32 / 32768.0);
-                }
-                self.scratch = scratch;
+                push_frames(&mut self.blocks, self.block_frames, &self.scratch[..n * 2]);
             }
             Later::Frames(v, done) => {
                 let end = (*done + self.block_frames).min(v.len() / 2);
-                for f in v[*done * 2..end * 2].as_chunks::<2>().0 {
-                    let (l, r) = (f[0] as f32 / 32768.0, f[1] as f32 / 32768.0);
-                    // push_block without borrowing `self` twice
-                    match self.blocks.back_mut() {
-                        Some(b) if b.samples.len() < self.block_frames * 2 => {
-                            b.samples.push(l);
-                            b.samples.push(r);
-                        }
-                        _ => {
-                            let mut samples = Vec::with_capacity(self.block_frames * 2);
-                            samples.push(l);
-                            samples.push(r);
-                            self.blocks.push_back(Block { samples, force: false });
-                        }
-                    }
-                }
+                push_frames(&mut self.blocks, self.block_frames, &v[*done * 2..end * 2]);
                 *done = end;
                 if end * 2 >= v.len() {
                     self.later.pop_front();
