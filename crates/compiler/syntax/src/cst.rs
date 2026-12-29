@@ -620,7 +620,9 @@ impl Builder<'_> {
                 self.conditionals.push(tracked.then(|| Alternatives { start: self.open_blocks(), end: None }));
             }
             Some(Conditional::Else) => {
-                if let Some(Some(mut c)) = self.conditionals.pop() {
+                if self.conditionals.last().is_some_and(Option::is_some)
+                    && let Some(Some(mut c)) = self.conditionals.pop()
+                {
                     let end = self.open_blocks();
                     if c.end.is_none() && end != c.start {
                         c.end = Some(end);
@@ -897,6 +899,10 @@ mod tests {
         assert_eq!(messages("$IF WIN THEN\nIF a THEN\n$ELSE\nIF b THEN\n$END IF\nPRINT 1\n"), vec!["IF without END IF"]);
         assert_eq!(messages("$IF WIN THEN\nEND IF\n$ELSE\nPRINT 1\n$END IF\n"), vec!["END IF without IF"]);
         assert_eq!(messages("$ELSE\nIF a THEN\n$END IF\n"), vec!["IF without END IF"]);
+        // an $ELSE of an $IF nested too deep to follow leaves the ones around it alone
+        let (open, close) = ("$IF WIN THEN\n".repeat(MAX_BLOCK_DEPTH), "$END IF\n".repeat(MAX_BLOCK_DEPTH));
+        let src = format!("$IF WIN THEN\nFOR i = 1 TO 2\n{open}$ELSE\n{close}$ELSE\nFOR i = 1 TO 3\n$END IF\nNEXT\n");
+        assert_eq!(messages(&src), Vec::<String>::new());
     }
 
     #[test]
