@@ -45,7 +45,7 @@ RUN set -eu; \
     curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/1.29.4/$triple/rustup-init"; \
     echo "$sum  /tmp/rustup-init" | sha256sum -c -; \
     chmod +x /tmp/rustup-init; \
-    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.100.1; \
+    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.101.0; \
     rm /tmp/rustup-init
 
 # Set working directory

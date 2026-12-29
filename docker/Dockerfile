@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y \
 
 # Rust toolchain for the QIR runner qb-exec (crates/engine/exec): a pinned
 # rustup-init, checked against its SHA-256 before it runs (no `curl | sh`).
-# rustup then installs the toolchain rust-toolchain.toml names (1.100.1).
+# rustup then installs the toolchain rust-toolchain.toml names (1.101.0).
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 RUN set -eu; \
     case "$(uname -m)" in \
@@ -34,7 +34,7 @@ RUN set -eu; \
     curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/1.29.4/$triple/rustup-init"; \
     echo "$sum  /tmp/rustup-init" | sha256sum -c -; \
     chmod +x /tmp/rustup-init; \
-    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.100.1; \
+    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.101.0; \
     rm /tmp/rustup-init
 
 # Set working directory

@@ -35,7 +35,7 @@ members = [
 version = "3.0.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
-rust-version = "1.100"
+rust-version = "1.101"
 
 [patch.crates-io]
 # winit's title bar without the unmaintained ttf-parser (RUSTSEC-2026-0192).

@@ -2,6 +2,6 @@
 # scripts\setup_win.cmd adds only the target it builds qb-exec for (rustc's host target,
 # or QBNEX_RUST_TARGET).
 [toolchain]
-channel = "1.100.1"
+channel = "1.101.0"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

@@ -271,7 +271,7 @@ The runtime is a Cargo workspace under `crates/`. A new built-in needs:
 - a conformance case, and the manual page in English and Thai.
 
 Rust changes should pass `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` (as in CI). The toolchain
-is pinned in `rust-toolchain.toml` (Rust 1.100.1).
+is pinned in `rust-toolchain.toml` (Rust 1.101.0).
 
 ### Commit Messages
 

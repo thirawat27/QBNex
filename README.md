@@ -229,7 +229,7 @@ QIR (`bootstrap/qbnex.qir`) and run by the Rust runner `qb-exec`; every compiled
 is a copy of that runner with its own QIR appended.
 
 - **Using a release:** nothing else. The release bundle and the installer contain the compiler and the prebuilt runner.
-- **Building from source:** the Rust toolchain (`cargo`, from https://rustup.rs). `rust-toolchain.toml` pins Rust 1.100.1.
+- **Building from source:** the Rust toolchain (`cargo`, from https://rustup.rs). `rust-toolchain.toml` pins Rust 1.101.0.
 - **Windows:** Windows 10 or newer, 64-bit. Excluding the QBNex folder from antivirus scanning helps (every compiled program is a new executable).
 - **macOS:** CoreAudio and Cocoa come with macOS. Tested mostly in CI (arm64); 3.0.0 was also tried by hand on macOS 26 (Apple Silicon).
 - **Linux:** xkbcommon and X11 development packages and `pkg-config` to build, plus a system linker (the `gcc` package). Tested in CI only.
@@ -1247,7 +1247,7 @@ its minor and major line (`<major>.<minor>`, `<major>`) and `latest`. In the ima
 is `/project`, and the container runs as the non-root user `qbnex` (uid 1000), so files it writes
 into a mounted folder belong to uid 1000.
 
-`docker/Dockerfile` builds a smaller image from source (Ubuntu 22.04 pinned by digest; Rust 1.100.1
+`docker/Dockerfile` builds a smaller image from source (Ubuntu 22.04 pinned by digest; Rust 1.101.0
 from a checksum-verified rustup-init, plus the Linux build packages): the compiler, its standard
 library and `qbit`, without the tools behind `qb fmt`, `lsp`, `dap`, `web` and `update`, and
 without the example programs. The examples below use the
