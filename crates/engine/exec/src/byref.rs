@@ -25,7 +25,7 @@
 //! loads and stores go to the argument's storage. Whole arrays are always
 //! shared with the callee (`Vm::call`), and ON ERROR / event handlers and
 //! `SUB _GL`, which run while procedures are suspended, see the copies
-//! written back first (`Vm::sync_out`); neither needs this analysis.
+//! written back first (`Vm::sync_frames`); neither needs this analysis.
 //!
 //! The analysis is conservative (a variable passed on BYREF counts as
 //! written, a parameter's possible arguments are those of every call site),
