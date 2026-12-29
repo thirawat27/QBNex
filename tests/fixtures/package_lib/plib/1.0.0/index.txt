@@ -1,0 +1,2 @@
+module	plib	bas/plib.bas
+lib	lib/plib.dll

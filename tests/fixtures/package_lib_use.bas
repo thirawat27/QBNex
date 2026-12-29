@@ -1,0 +1,3 @@
+$CONSOLE:ONLY
+'$IMPORT:'plib'
+PRINT PlibOne%

@@ -3389,25 +3389,20 @@ END FUNCTION
 'so the program runs there and can be handed on as that folder. A library already there and
 'the same is left alone; one in use (the program still running) stops the build.
 SUB IrCopyPackageLibs (exe$)
-    DIM used$, p AS LONG, e AS LONG, pv$, nm$, v$, dir$, idx$, l$, q AS LONG, f AS LONG
+    DIM used$, p AS LONG, pv$, nm$, v$, dir$, idx$, l$, q AS LONG
     DIM src$, dst$, out$, a$, b$, fh AS LONG, n AS LONG, libKey$, libNames$, same AS LONG, dup AS LONG
     IF LEN(stdlibPackagesUsed$) < 2 THEN EXIT SUB
     out$ = getfilepath$(exe$)
     used$ = MID$(stdlibPackagesUsed$, 2)
     p = 1
     DO WHILE p <= LEN(used$)
-        e = INSTR(p, used$, "@")
-        IF e = 0 THEN EXIT DO
-        pv$ = MID$(used$, p, e - p)
-        p = e + 1
+        pv$ = StdLib_NextPart$(used$, p, "@")
         nm$ = StdLib_IndexField$(pv$, 1): v$ = StdLib_IndexField$(pv$, 2)
         dir$ = StdLib_PackageDir$(nm$, v$)
         idx$ = StdLib_ReadLines$(dir$ + "index.txt")
         q = 1
         DO WHILE q <= LEN(idx$)
-            f = INSTR(q, idx$, CHR$(10))
-            l$ = MID$(idx$, q, f - q)
-            q = f + 1
+            l$ = StdLib_NextPart$(idx$, q, CHR$(10))
             IF StdLib_IndexField$(l$, 1) <> "lib" THEN _CONTINUE
             'only a file inside the package folder is copied next to the program
             IF StdLib_PackagePathOk%(StdLib_IndexField$(l$, 2)) = 0 THEN

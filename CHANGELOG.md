@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A native library of a package that cannot be read, or cannot be written next to the program, stops the build with a message. The build went on, and the program got an empty library.
+
 ## [3.0.2] - 2026-12-29
 
 ### Changed

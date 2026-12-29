@@ -48,6 +48,20 @@ if ! QBNEX_PACKAGES="$REPO_ROOT/tests/fixtures/package_store" "$QB" run "$REPO_R
   fail=1
 fi
 
+# a package library that cannot be read stops the build (it became an empty file); root reads all
+if [ "$(id -u)" != 0 ]; then
+  cp -R "$REPO_ROOT/tests/fixtures/package_lib" "$TMPDIR_SMOKE/store"
+  lib="$TMPDIR_SMOKE/store/plib/1.0.0/lib/plib.dll"
+  mkdir "$(dirname "$lib")"
+  echo "a library" > "$lib"
+  chmod 000 "$lib"
+  if QBNEX_PACKAGES="$TMPDIR_SMOKE/store" "$QB" "$REPO_ROOT/tests/fixtures/package_lib_use.bas" -q \
+    -o "$TMPDIR_SMOKE/package_lib" < /dev/null > "$TMPDIR_SMOKE/package_lib.out" 2>&1 || ! grep -q "Cannot read" "$TMPDIR_SMOKE/package_lib.out"; then
+    echo "[FAIL] a package library that cannot be read did not stop the build"
+    fail=1
+  fi
+fi
+
 if [ "$fail" = 0 ]; then
   echo "[PASS] $count stdlib modules import on their own"
   rm -rf "$TMPDIR_SMOKE"
