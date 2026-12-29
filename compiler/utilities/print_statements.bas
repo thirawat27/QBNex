@@ -16,23 +16,14 @@
 
     'Checks the number after the # of a PRINT or WRITE; gives the element after its comma.
     FUNCTION OutputFileNumber& (ca$, n)
-        a3$ = ""
-        b = 0
-        FOR i = 3 TO n
-            a2$ = getelement$(ca$, i)
-            IF a2$ = "(" THEN b = b + 1
-            IF a2$ = ")" THEN b = b - 1
-            IF a2$ = "," AND b = 0 THEN
-                IF a3$ = "" THEN Give_Error "Expected # ... , ...": EXIT FUNCTION
-                e$ = fixoperationorder$(a3$)
-                IF Error_Happened THEN EXIT FUNCTION
-                e$ = evaluatetotyp(e$, 64&)
-                OutputFileNumber& = i + 1
-                EXIT FUNCTION
-            END IF
-            IF a3$ = "" THEN a3$ = a2$ ELSE a3$ = a3$ + sp + a2$
-        NEXT
-        Give_Error "Expected # ... ,"
+        i = 3
+        e$ = ItemUpTo$(ca$, i, n, ",")
+        IF i > n THEN Give_Error "Expected # ... ,": EXIT FUNCTION
+        IF e$ = "" THEN Give_Error "Expected # ... , ...": EXIT FUNCTION
+        e$ = fixoperationorder$(e$)
+        IF Error_Happened THEN EXIT FUNCTION
+        e$ = evaluatetotyp(e$, 64&)
+        OutputFileNumber& = i + 1
     END FUNCTION
 
     'The items of a PRINT from element first on: they are checked, and variables they create
