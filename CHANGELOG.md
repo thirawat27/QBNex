@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `Url` can be parsed from one of its own fields (`u.Parse u.pathname`); the field was emptied first.
 - `WIDTH` refuses a number of columns or rows that is far too large with error 5; `WIDTH 536870992` counted as 80 columns.
 - `CALL ABSOLUTE` machine code: `LEA` with a 32-bit address keeps all its 32 bits, and `RCL` by one bit sets the overflow flag as the processor does.
+- A program that uses a DLL or shared library with threads of its own (`DECLARE LIBRARY`, the `mlkit` package) no longer crashes now and then as it ends: the library stays loaded until the process is gone.
 
 ### Security
 

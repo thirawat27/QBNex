@@ -57,7 +57,7 @@ impl Vm<'_, '_> {
             let k = match self.xlibs.iter().position(|(n, _)| *n == xf.lib) {
                 Some(k) => k,
                 None => {
-                    let l = qb_ffi::Library::open_dynamic(&xf.lib, None).map_err(|e| Some(e.to_string()));
+                    let l = qb_ffi::Library::open_dynamic(&xf.lib, None).map(OpenLibrary::new).map_err(|e| Some(e.to_string()));
                     self.xlibs.push((xf.lib.clone(), l));
                     self.xlibs.len() - 1
                 }

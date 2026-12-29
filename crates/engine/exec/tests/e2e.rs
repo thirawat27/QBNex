@@ -202,16 +202,7 @@ fn declare_library_dot_slash_is_the_source_folder() {
     let (src_dir, out_dir) = (dir.join("src"), dir.join("out"));
     std::fs::create_dir_all(&src_dir).unwrap();
     std::fs::create_dir_all(&out_dir).unwrap();
-    let lib_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ffi/tests/testlib.rs");
-    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
-    let ok = Command::new(rustc)
-        .args(["--crate-type", "cdylib", "--crate-name", "qbdotlib", "-O", "--edition", "2024"])
-        .arg(&lib_src)
-        .arg("--out-dir")
-        .arg(&src_dir)
-        .status()
-        .unwrap();
-    assert!(ok.success());
+    build_testlib("qbdotlib", &src_dir);
     std::fs::write(
         src_dir.join("dotlib.bas"),
         "$CONSOLE:ONLY\nDECLARE DYNAMIC LIBRARY \"./qbdotlib\"\n    FUNCTION qb_test_neg_i16% (BYVAL x AS INTEGER)\nEND DECLARE\nPRINT qb_test_neg_i16(5)\n",
@@ -227,8 +218,28 @@ fn declare_library_dot_slash_is_the_source_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Builds `ffi/tests/testlib.rs` as `<name>.dll` into `out`.
-#[cfg(windows)]
+/// A thread that a library started may still run its code when the program ends: the
+/// library stays loaded until the process is gone.
+#[test]
+fn a_program_ends_while_a_thread_of_its_library_runs() {
+    let Some(qb) = qb() else { return };
+    install_runner();
+    let dir = tmpdir("libthread");
+    build_testlib("qbthreadlib", &dir);
+    std::fs::write(dir.join("libthread.bas"), "$CONSOLE:ONLY\nDECLARE DYNAMIC LIBRARY \"./qbthreadlib\"\n    SUB qb_test_start_thread\nEND DECLARE\nqb_test_start_thread\nPRINT \"done\"\n").unwrap();
+    let exe = dir.join(if cfg!(windows) { "libthread.exe" } else { "libthread" });
+    let guard = compiler_lock();
+    let out = Command::new(&qb).current_dir(&dir).arg("libthread.bas").arg("-o").arg(&exe).arg("-q").output().unwrap();
+    drop(guard);
+    assert!(out.status.success() && exe.exists(), "compile failed: {}{}", normalize(&out.stdout), normalize(&out.stderr));
+    for _ in 0..5 {
+        let run = Command::new(&exe).current_dir(&dir).env("QBNEX_NO_ERROR_DIALOG", "1").output().unwrap();
+        assert_eq!((run.status.code(), normalize(&run.stdout).as_str()), (Some(0), "done\n"), "{}", normalize(&run.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Builds `ffi/tests/testlib.rs` as the shared library `name` into `out`.
 fn build_testlib(name: &str, out: &Path) {
     let lib_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ffi/tests/testlib.rs");
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());

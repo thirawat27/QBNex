@@ -19,3 +19,13 @@ pub unsafe extern "C" fn qb_test_mix(a: i16, b: f64, c: i64, d: f32, s: *const u
 pub extern "C" fn qb_test_neg_i16(x: i16) -> i16 {
     -x
 }
+
+/// Starts a thread that runs code of this library until the process ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_test_start_thread() {
+    std::thread::spawn(|| {
+        loop {
+            std::hint::black_box(0);
+        }
+    });
+}

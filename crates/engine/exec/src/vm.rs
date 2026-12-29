@@ -109,6 +109,10 @@ struct Ctx {
     func: u32,
 }
 
+/// A library the program opened. It is never unloaded: a thread it started may still run
+/// its code when the program ends.
+type OpenLibrary = std::mem::ManuallyDrop<qb_ffi::Library>;
+
 pub struct Vm<'m, 'o> {
     m: &'m Module,
     /// console/file output and the runtime state of the builtins
@@ -170,7 +174,7 @@ pub struct Vm<'m, 'o> {
     xplans: Vec<Option<std::rc::Rc<qb_ffi::CallPlan>>>,
     /// (library spec, the library or why it could not be opened): each opened once.
     /// The reason is `None` once it has been reported.
-    xlibs: Vec<(String, Result<qb_ffi::Library, Option<String>>)>,
+    xlibs: Vec<(String, Result<OpenLibrary, Option<String>>)>,
     /// SUB/FUNCTIONs passed to library code with `_OFFSET(name)`
     cb: callback::State,
     /// unhandled errors continue after the statement (the program executable, headless)
