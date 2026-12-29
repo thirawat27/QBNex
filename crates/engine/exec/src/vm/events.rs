@@ -162,7 +162,6 @@ impl Vm<'_, '_> {
                 }
             }
         }
-        let _ = bits;
         // no new handlers while an ON ERROR handler runs
         if self.in_handler.is_some() {
             return None;
@@ -171,13 +170,7 @@ impl Vm<'_, '_> {
         for i in 0..t.count() {
             if let Some((id, _)) = t.take(i) {
                 drop(t);
-                // the handler runs as a GOSUB at module level and returns here
-                self.gosub.push(Gs { ev: i, ret: pc, depth: self.frames.len(), view: self.view });
-                self.handler_enter();
-                if self.view != 0 {
-                    self.set_view(0);
-                }
-                return Some(id - 1);
+                return Some(self.start_handler(i, id, pc));
             }
         }
         drop(t);
@@ -185,12 +178,7 @@ impl Vm<'_, '_> {
             let notes = qb_audio::ffi::qb_snd_play_notes();
             let due = qb_runtime::events::play_trap().poll(notes);
             if let Some(id) = due {
-                self.gosub.push(Gs { ev: PLAY_EV, ret: pc, depth: self.frames.len(), view: self.view });
-                self.handler_enter();
-                if self.view != 0 {
-                    self.set_view(0);
-                }
-                return Some(id - 1);
+                return Some(self.start_handler(PLAY_EV, id, pc));
             }
         }
         if self.key_poll {
@@ -208,12 +196,7 @@ impl Vm<'_, '_> {
                 if let Some((i, id)) = hit {
                     // SAFETY: as above.
                     unsafe { qb_runtime::events::onkey_inprogress = 1 };
-                    self.gosub.push(Gs { ev: KEY_EV - i as i32, ret: pc, depth: self.frames.len(), view: self.view });
-                    self.handler_enter();
-                    if self.view != 0 {
-                        self.set_view(0);
-                    }
-                    return Some(id - 1);
+                    return Some(self.start_handler(KEY_EV - i as i32, id, pc));
                 }
             }
         }
@@ -235,16 +218,22 @@ impl Vm<'_, '_> {
                 if let Some(id) = hit {
                     // SAFETY: as above.
                     unsafe { qb_runtime::events::onstrig_inprogress = 1 };
-                    self.gosub.push(Gs { ev: STRIG_EV, ret: pc, depth: self.frames.len(), view: self.view });
-                    self.handler_enter();
-                    if self.view != 0 {
-                        self.set_view(0);
-                    }
-                    return Some(id - 1);
+                    return Some(self.start_handler(STRIG_EV, id, pc));
                 }
             }
         }
         None
+    }
+
+    /// Runs the handler at `id` (1-based) of event `ev` as a GOSUB at module level that
+    /// returns to `pc`: the pc to go on at.
+    fn start_handler(&mut self, ev: i32, id: u32, pc: u32) -> u32 {
+        self.gosub.push(Gs { ev, ret: pc, depth: self.frames.len(), view: self.view });
+        self.handler_enter();
+        if self.view != 0 {
+            self.set_view(0);
+        }
+        id - 1
     }
 
     /// ON KEY: safe points look at the keys.
