@@ -599,6 +599,9 @@ struct Ctx {
     registry_note: Option<String>,
     /// Where the project's lock says each package came from (`registry` or `local`).
     locked: BTreeMap<String, String>,
+    /// The registry's packages in the project's lock, less those this command updates:
+    /// the same version keeps the bytes the lock pins.
+    pins: BTreeMap<String, LockEntry>,
     /// The names given to `qbit install`: the registry's packages, whatever is installed.
     asked: BTreeMap<String, Range>,
     /// What to say of a package at the end, by its name.
@@ -608,6 +611,11 @@ struct Ctx {
 /// Where a lock says each package came from.
 fn sources(lock: Option<&BTreeMap<String, LockEntry>>) -> BTreeMap<String, String> {
     lock.into_iter().flatten().map(|(n, e)| (n.clone(), e.source.clone())).collect()
+}
+
+/// The entries of a lock that pin a zip of the registry.
+fn pins(lock: Option<&BTreeMap<String, LockEntry>>) -> BTreeMap<String, LockEntry> {
+    lock.into_iter().flatten().filter(|(_, e)| e.source == "registry").map(|(n, e)| (n.clone(), e.clone())).collect()
 }
 
 /// Said of a package of this computer whose name the registry has too.
@@ -620,12 +628,7 @@ type Installed = BTreeMap<String, (Candidate, Record)>;
 
 impl Ctx {
     fn new(o: Opts) -> Res<Ctx> {
-        let root = match &o.store {
-            Some(s) => s.clone(),
-            None => platform::default_store()?,
-        };
-        let root = if root.is_absolute() { root } else { std::env::current_dir().map_err(|e| e.to_string())?.join(root) };
-        let store = Store::new(root);
+        let store = Store::new(store_root(&o)?);
         let reg_text = o.registry.clone().or_else(|| std::env::var("QBNEX_REGISTRY").ok().filter(|v| !v.trim().is_empty())).unwrap_or_else(|| registry::DEFAULT_REGISTRY.to_string());
         let source = Source::parse(&reg_text)?;
         let registry = Registry::new(source, Box::new(Web), &store.root.join(".cache").join("registry"), o.offline);
@@ -637,7 +640,7 @@ impl Ctx {
             Err(_) => own,
         };
         let cwd = std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?;
-        Ok(Ctx { o, store, registry, qbnex, platform: platform::current(), cwd, registry_note: None, locked: BTreeMap::new(), asked: BTreeMap::new(), notes: BTreeMap::new() })
+        Ok(Ctx { o, store, registry, qbnex, platform: platform::current(), cwd, registry_note: None, locked: BTreeMap::new(), pins: BTreeMap::new(), asked: BTreeMap::new(), notes: BTreeMap::new() })
     }
 
     fn say(&self, line: impl AsRef<str>) {
@@ -885,31 +888,54 @@ impl Ctx {
         let mut out = BTreeMap::new();
         for (name, cand) in picks {
             let v = &cand.version;
-            let rec = if cand.installed {
+            let want = self.pinned(name, v).map_or("", |e| e.sha_for(&self.platform));
+            let wrong = if cand.installed {
                 match self.store.verify(name, v) {
-                    Ok(rec) => {
+                    Ok(rec) if want.is_empty() || rec.sha256 == want => {
                         if named.contains(name) {
                             self.say(c(NOTE, format!("{name} {v} is installed already")));
                         }
-                        rec
+                        out.insert(name.clone(), (cand.clone(), rec));
+                        continue;
                     }
-                    Err(e) => {
-                        let file = cand.file.as_ref().ok_or(format!("{e}; install it again from where it came from"))?;
-                        self.say(c(WARN, format!("{e}; installing it again")));
-                        let rec = self.download_install(name, v, file)?;
-                        self.say(format!("{} {}", c(GOOD, "Installed"), c(LABEL, format!("{name} {v}"))));
-                        rec
-                    }
+                    Ok(_) => Some(format!("the installed {name} {v} is not the one {} pins", project::LOCK)),
+                    Err(e) => Some(e),
                 }
             } else {
-                let file = cand.file.as_ref().ok_or(format!("{name} {v} has no download for {}", self.platform))?;
-                let rec = self.download_install(name, v, file)?;
-                self.say(format!("{} {}", c(GOOD, "Installed"), c(LABEL, format!("{name} {v}"))));
-                rec
+                None
             };
+            let file = cand.file.as_ref().ok_or_else(|| match &wrong {
+                Some(e) => format!("{e}; install it again from where it came from"),
+                None => format!("{name} {v} has no download for {}", self.platform),
+            })?;
+            self.check_pin(name, v, file, want)?;
+            if let Some(e) = wrong {
+                self.say(c(WARN, format!("{e}; installing it again")));
+            }
+            let rec = self.download_install(name, v, file)?;
+            self.say(format!("{} {}", c(GOOD, "Installed"), c(LABEL, format!("{name} {v}"))));
             out.insert(name.clone(), (cand.clone(), rec));
         }
         Ok(out)
+    }
+
+    /// The lock entry that pins this version of a package.
+    fn pinned(&self, name: &str, v: &Version) -> Option<&LockEntry> {
+        self.pins.get(name).filter(|e| precedence(&e.version, v).is_eq())
+    }
+
+    /// Refuses a zip of the registry other than the one the lock pins (`want`, "" when the
+    /// lock does not know it).
+    fn check_pin(&self, name: &str, v: &Version, file: &FileEntry, want: &str) -> Result<(), String> {
+        if want.is_empty() || file.sha256 == want {
+            return Ok(());
+        }
+        Err(format!(
+            "the registry's {name} {v} for {} has SHA-256 {}, but {} pins {want}; it was changed after the lock was written (run qbit update {name} to accept it)",
+            self.platform,
+            file.sha256,
+            project::LOCK
+        ))
     }
 
     /// The lock entries of installed picks. Hashes of every platform's zip come from the
@@ -934,6 +960,12 @@ impl Ctx {
                     (Some(files), _) if files.keys().any(|k| k != "any") => platforms = files,
                     (None, Some(prev)) => platforms = prev.platforms.clone(),
                     _ => {}
+                }
+                // another platform's zip that changed is not taken for the pinned one either
+                if !platforms.is_empty()
+                    && let Some(pin) = self.pinned(name, &cand.version)
+                {
+                    platforms.extend(pin.platforms.clone());
                 }
                 if unknown || !platforms.is_empty() {
                     platforms.insert(self.platform.clone(), rec.sha256.clone());
@@ -1048,11 +1080,13 @@ impl Ctx {
             None => None,
         };
         self.locked = sources(old_lock.as_ref());
+        self.pins = pins(old_lock.as_ref());
         for (name, range) in &specs {
             self.asked.insert(name.clone(), range.clone().unwrap_or_else(Range::any));
         }
         for name in &just_installed {
             self.asked.remove(name);
+            self.pins.remove(name);
             self.locked.insert(name.clone(), "local".into());
         }
         let mut prefer = BTreeMap::new();
@@ -1100,6 +1134,7 @@ impl Ctx {
         let deps = p.dependencies()?;
         let lock = project::read_lock(&p.lock_path())?;
         self.locked = sources(lock.as_ref());
+        self.pins = pins(lock.as_ref());
         if let Some(lock) = &lock {
             let fits = deps.iter().all(|(n, r)| lock.get(n).is_some_and(|e| r.matches(&e.version)))
                 && lock.values().all(|e| e.dependencies.iter().all(|d| lock.contains_key(d)));
@@ -1145,14 +1180,7 @@ impl Ctx {
         let info = self.registry.package(name)?.ok_or(format!("{name} (in {}) is not in the registry", project::LOCK))?;
         let r = info.release(v).ok_or(format!("the registry has no {name} {v} (pinned in {})", project::LOCK))?;
         let file = r.file_for(&self.platform).ok_or(format!("{name} {v} has no download for {}", self.platform))?;
-        if !want.is_empty() && file.sha256 != want {
-            return Err(format!(
-                "the registry's {name} {v} for {} has SHA-256 {}, but {} pins {want}; it was changed after the lock was written (run qbit update {name} to accept it)",
-                self.platform,
-                file.sha256,
-                project::LOCK
-            ));
-        }
+        self.check_pin(name, v, file, &want)?;
         let rec = self.download_install(name, v, file)?;
         self.say(format!("{} {}", c(GOOD, "Installed"), c(LABEL, format!("{name} {v}"))));
         if !want.is_empty() && rec.sha256 != want {
@@ -1292,6 +1320,10 @@ impl Ctx {
             let deps = p.dependencies()?;
             let old = project::read_lock(&p.lock_path())?;
             self.locked = sources(old.as_ref());
+            if let Some(n) = &only {
+                self.pins = pins(old.as_ref());
+                self.pins.remove(n);
+            }
             if let Some(n) = &only
                 && !deps.contains_key(n)
                 && !old.as_ref().is_some_and(|l| l.contains_key(n))

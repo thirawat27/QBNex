@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - The release workflow that `qbit new` writes unpacks only the qbit zip whose checksum it checked. Another zip in the same release was unpacked too. A package made before has the old workflow: copy the new one from a fresh `qbit new`.
+- A package version that the registry changed after `qbnex.lock` was written is refused by `qbit install <other package>` and `qbit update <other package>` too, not only by `qbit install`. Those took the new contents and wrote their checksum into the lock.
 
 ## [3.0.1] - 2026-12-28
 

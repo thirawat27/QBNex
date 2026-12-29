@@ -413,6 +413,51 @@ fn a_lock_written_without_the_registry_names_its_platform() {
     assert!(lock.contains(&format!("sha256-{} = ", qb_qbit::platform::current())), "{lock}");
 }
 
+/// The lock pins the bytes, not only the version: a zip that the registry changed under
+/// a locked version is refused by every command but the update of that package.
+#[test]
+fn installing_another_package_does_not_replace_a_pinned_hash() {
+    let e = env("pinned");
+    e.publish(&e.package("a", "1.0.0", ""));
+    e.publish(&e.package("b", "1.0.0", ""));
+    let proj = e.root.join("app");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert_eq!(e.run_in(&proj, &["init"]).code, 0);
+    assert_eq!(e.run_in(&proj, &["install", "a"]).code, 0);
+    let lock = proj.join("qbnex.lock");
+    let pinned = read(&lock);
+    // the same version with other contents, and an empty store as on another computer
+    let changed = e.package("a", "1.0.0", "");
+    std::fs::write(changed.join("bas").join("a.bas"), "' changed\n").unwrap();
+    std::fs::remove_file(e.reg.join("a-1.0.0-any.zip")).unwrap();
+    std::fs::remove_file(e.index_path("a")).unwrap();
+    e.publish(&changed);
+    std::fs::remove_dir_all(&e.store).unwrap();
+    for args in [&["install"][..], &["install", "b"], &["install", "a"], &["update", "b"]] {
+        let out = e.run_in(&proj, args);
+        assert_ne!(out.code, 0, "{args:?}: {}", out.all());
+        assert!(args[0] == "update" || out.stderr.contains("changed after the lock was written"), "{args:?}: {}", out.all());
+        assert_eq!(read(&lock), pinned, "{args:?}");
+    }
+    let out = e.run_in(&proj, &["update", "a"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_ne!(read(&lock), pinned);
+    assert_eq!(e.run_in(&proj, &["install", "b"]).code, 0);
+
+    // a copy in the store that is not the pinned one is not taken for it either
+    let now = read(&lock);
+    e.publish(&e.package("c", "1.0.0", ""));
+    std::fs::write(&lock, now.replace(&sha_of(&now, "a"), &"0".repeat(64))).unwrap();
+    let out = e.run_in(&proj, &["install", "c"]);
+    assert_ne!(out.code, 0, "{}", out.all());
+}
+
+/// The hash a lock file gives package `name`.
+fn sha_of(lock: &str, name: &str) -> String {
+    let entry = lock.split_once(&format!("name = \"{name}\"")).unwrap().1;
+    entry.split_once("sha256 = \"").unwrap().1.split_once('"').unwrap().0.to_string()
+}
+
 #[test]
 fn pack_is_the_same_bytes_every_time() {
     let e = env("pack");
