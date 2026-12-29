@@ -101,6 +101,75 @@ fn has_html_ext(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
 }
 
+/// What goes into the output, compiled and read.
+struct Page<'a> {
+    rt: &'a Runtime,
+    template: &'a str,
+    title: &'a str,
+    manifest: &'a Manifest<'a>,
+    qir: &'a str,
+}
+
+impl Page<'_> {
+    /// Everything in the one HTML file `file`.
+    fn write_single(&self, file: PathBuf, warnings: Vec<String>) -> Result<Output, String> {
+        let json = bundle::manifest_inline(self.manifest, self.qir)?;
+        let url = html::data_url("application/json", json.to_string().as_bytes());
+        let page = html::render_template(self.template, self.title, &url);
+        let wasm = fs::read(&self.rt.wasm).map_err(|e| format!("cannot read {}: {e}", self.rt.wasm.display()))?;
+        let (qbnex_js, worker_js, player_js) = (read_text(&self.rt.qbnex_js)?, read_text(&self.rt.worker_js)?, read_text(&self.rt.player_js)?);
+        let page = html::single_file(&page, &Inline { wasm: &wasm, qbnex_js: &qbnex_js, worker_js: &worker_js, player_js: &player_js });
+        write(&file, page.as_bytes())?;
+        let serve_root = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        let serve_index = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(Output {
+            bytes: page.len() as u64,
+            path: file,
+            serve_root,
+            serve_index,
+            serve_scope: crate::serve::Scope::PageOnly,
+            data_files: self.manifest.files.len(),
+            warnings,
+        })
+    }
+
+    /// The folder `out`, to be put on a web server.
+    fn write_folder(&self, out: PathBuf, warnings: Vec<String>) -> Result<Output, String> {
+        prepare_folder(&out)?;
+        let json = bundle::manifest_folder(self.manifest);
+        let json = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())? + "\n";
+        let page = html::render_template(self.template, self.title, "qbnex.json");
+        let mut bytes = 0u64;
+        let mut put = |name: &str, data: &[u8]| -> Result<(), String> {
+            bytes += data.len() as u64;
+            write(&out.join(name), data)
+        };
+        put("index.html", page.as_bytes())?;
+        put("prog.qir", self.qir.as_bytes())?;
+        put("qbnex.json", json.as_bytes())?;
+        for (name, src) in [
+            (runtime::WASM, &self.rt.wasm),
+            (runtime::QBNEX_JS, &self.rt.qbnex_js),
+            (runtime::WORKER_JS, &self.rt.worker_js),
+            (runtime::PLAYER_JS, &self.rt.player_js),
+        ] {
+            put(name, &fs::read(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?)?;
+        }
+        for f in self.manifest.files {
+            copy_data(f, &out, &mut bytes)?;
+        }
+        Ok(Output {
+            path: out.clone(),
+            serve_root: out,
+            serve_index: "index.html".into(),
+            serve_scope: crate::serve::Scope::Folder,
+            data_files: self.manifest.files.len(),
+            bytes,
+            warnings,
+        })
+    }
+}
+
 /// Does the packing. `search` says where the runtime and `qb` may be.
 pub fn run(o: &Options, search: &Search) -> Result<Output, String> {
     let source = std::path::absolute(&o.program).map_err(|e| format!("{}: {e}", o.program.display()))?;
@@ -161,61 +230,8 @@ pub fn run(o: &Options, search: &Search) -> Result<Output, String> {
         files: &files,
     };
 
-    if single {
-        let file = output;
-        let json = bundle::manifest_inline(&manifest, &qir)?;
-        let url = html::data_url("application/json", json.to_string().as_bytes());
-        let page = html::render_template(&template, &title, &url);
-        let wasm = fs::read(&rt.wasm).map_err(|e| format!("cannot read {}: {e}", rt.wasm.display()))?;
-        let (qbnex_js, worker_js, player_js) = (read_text(&rt.qbnex_js)?, read_text(&rt.worker_js)?, read_text(&rt.player_js)?);
-        let page = html::single_file(&page, &Inline { wasm: &wasm, qbnex_js: &qbnex_js, worker_js: &worker_js, player_js: &player_js });
-        write(&file, page.as_bytes())?;
-        let serve_root = file.parent().map(Path::to_path_buf).unwrap_or_default();
-        let serve_index = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        return Ok(Output {
-            bytes: page.len() as u64,
-            path: file,
-            serve_root,
-            serve_index,
-            serve_scope: crate::serve::Scope::PageOnly,
-            data_files: files.len(),
-            warnings,
-        });
-    }
-
-    let out = output;
-    prepare_folder(&out)?;
-    let json = bundle::manifest_folder(&manifest);
-    let json = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())? + "\n";
-    let page = html::render_template(&template, &title, "qbnex.json");
-    let mut bytes = 0u64;
-    let mut put = |name: &str, data: &[u8]| -> Result<(), String> {
-        bytes += data.len() as u64;
-        write(&out.join(name), data)
-    };
-    put("index.html", page.as_bytes())?;
-    put("prog.qir", qir.as_bytes())?;
-    put("qbnex.json", json.as_bytes())?;
-    for (name, src) in [
-        (runtime::WASM, &rt.wasm),
-        (runtime::QBNEX_JS, &rt.qbnex_js),
-        (runtime::WORKER_JS, &rt.worker_js),
-        (runtime::PLAYER_JS, &rt.player_js),
-    ] {
-        put(name, &fs::read(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?)?;
-    }
-    for f in &files {
-        copy_data(f, &out, &mut bytes)?;
-    }
-    Ok(Output {
-        path: out.clone(),
-        serve_root: out,
-        serve_index: "index.html".into(),
-        serve_scope: crate::serve::Scope::Folder,
-        data_files: files.len(),
-        bytes,
-        warnings,
-    })
+    let page = Page { rt: &rt, template: &template, title: &title, manifest: &manifest, qir: &qir };
+    if single { page.write_single(output, warnings) } else { page.write_folder(output, warnings) }
 }
 
 fn copy_data(f: &DataFile, out: &Path, bytes: &mut u64) -> Result<(), String> {
