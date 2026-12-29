@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A question to an AI model that fails while tool calls wait for their results leaves the calls and the results given so far as they were; they were lost, and the conversation could not go on.
+- Downloading a model repository again after it stopped halfway never mixes files of two versions of the repository: files that changed since are downloaded again, and all come from the same commit.
+
+### Security
+
+- The release workflow that `qbit new` writes unpacks only the qbit zip whose checksum it checked. Another zip in the same release was unpacked too. A package made before has the old workflow: copy the new one from a fresh `qbit new`.
+
 ## [3.0.1] - 2026-12-28
 
 ### Changed
