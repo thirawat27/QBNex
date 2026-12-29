@@ -31,13 +31,7 @@ impl<'a, M: cranelift_module::Module> Gen<'a, M> {
         let mut steps = HashMap::new();
         let mut carried = Vec::new();
         let mut roots = Vec::new();
-        let mut regs: Vec<(Reg, N)> = env.iter().map(|(r, n)| (*r, *n)).collect();
-        regs.sort_unstable();
-        for (r, e) in regs {
-            let Some(phi) = body.nodes.iter().position(|o| *o == Op::Phi(r)).map(|p| p as N) else {
-                self.set_every_turn(r)?;
-                continue;
-            };
+        for (r, phi, e) in self.changed_slots(&body, &env)? {
             if e == phi {
                 steps.insert(r, 0);
             } else if let Some(k) = Self::step_of(&body, e, r) {
@@ -296,10 +290,7 @@ impl Emit {
         for k in 0..places {
             self.base(g, p, k);
         }
-        if g.fail.is_some() {
-            g.b.ins().jump(self.skip, &[]);
-            let dead = g.b.create_block();
-            g.b.switch_to_block(dead);
+        if self.gave_up(g) {
             return;
         }
         let dist: Vec<Dist> = (0..places).map(|k| self.distance(g, p, k)).collect();
@@ -401,16 +392,10 @@ impl Emit {
         // the slots as they are after so many turns
         g.to(done);
         let params = g.b.block_params(done).to_vec();
-        let mut steps: Vec<(Reg, i64)> = p.steps.iter().map(|(r, k)| (*r, *k)).filter(|s| s.1 != 0).collect();
-        steps.sort_unstable();
-        for (r, k) in steps {
-            let v = g.get_i64(r);
+        g.move_slots(p, |g, k| {
             let by = self.grow(g, p, k);
-            let d = g.b.ins().imul(params[0], by);
-            let v = g.b.ins().iadd(v, d);
-            let v = if g.ty(r) == Ty::I32 { g.b.ins().ireduce(types::I32, v) } else { v };
-            g.set(r, v);
-        }
+            g.b.ins().imul(params[0], by)
+        });
         for (c, v) in p.carried.iter().zip(&params[1..]) {
             g.set(c.0, *v);
         }

@@ -1529,6 +1529,36 @@ let mut written_here = HashSet::new();
         (!self.f.resumes || r >= self.temps()).then_some(())
     }
 
+    /// The slots a turn changes, in order: each with its value as the turn starts and as
+    /// it ends. `None` (no plan) where [`Self::set_every_turn`] finds none for a slot
+    /// that is written before it is read.
+    fn changed_slots(&self, body: &Body, env: &HashMap<Reg, N>) -> R<Vec<(Reg, N, N)>> {
+        let mut regs: Vec<(Reg, N)> = env.iter().map(|(r, n)| (*r, *n)).collect();
+        regs.sort_unstable();
+        let mut changed = Vec::new();
+        for (r, e) in regs {
+            match body.nodes.iter().position(|o| *o == Op::Phi(r)) {
+                Some(phi) => changed.push((r, phi as N, e)),
+                None => self.set_every_turn(r)?,
+            }
+        }
+        Some(changed)
+    }
+
+    /// Gives the slots that go up or down evenly the values they have after the loop;
+    /// `by` makes how far a slot with the given step has moved.
+    fn move_slots(&mut self, p: &Plan, mut by: impl FnMut(&mut Self, i64) -> Value) {
+        let mut steps: Vec<(Reg, i64)> = p.steps.iter().map(|(r, k)| (*r, *k)).filter(|s| s.1 != 0).collect();
+        steps.sort_unstable();
+        for (r, k) in steps {
+            let v = self.get_i64(r);
+            let d = by(self, k);
+            let v = self.b.ins().iadd(v, d);
+            let v = if self.ty(r) == Ty::I32 { self.b.ins().ireduce(types::I32, v) } else { v };
+            self.set(r, v);
+        }
+    }
+
     fn plan(&self, head: usize, latch: usize) -> R<Plan> {
         let (mut body, mut env, mut cond, mut go, first) = self.body(head, latch, None)?;
         // a FOR loop whose STEP is not known here goes by its sign: most are 1
@@ -1541,13 +1571,7 @@ let mut written_here = HashSet::new();
         let mut steps = HashMap::new();
         let mut accs = Vec::new();
         let mut ends = Vec::new();
-        let mut regs: Vec<(Reg, N)> = env.iter().map(|(r, n)| (*r, *n)).collect();
-        regs.sort_unstable();
-        for (r, e) in regs {
-            let Some(phi) = body.nodes.iter().position(|o| *o == Op::Phi(r)).map(|p| p as N) else {
-                self.set_every_turn(r)?;
-                continue;
-            };
+        for (r, phi, e) in self.changed_slots(&body, &env)? {
             if e == phi {
                 // (written on no way through: it stays what it is)
                 steps.insert(r, 0);
@@ -1837,6 +1861,17 @@ impl Emit {
         g.b.ins().band(x, y)
     }
 
+    /// Nothing can be made when the checks failed: the ordinary loop does all turns.
+    fn gave_up<M: cranelift_module::Module>(&self, g: &mut Gen<M>) -> bool {
+        if g.fail.is_none() {
+            return false;
+        }
+        g.b.ins().jump(self.skip, &[]);
+        let dead = g.b.create_block();
+        g.b.switch_to_block(dead);
+        true
+    }
+
     /// Checks place `k` for all turns and works out where the first one is.
     fn base<M: cranelift_module::Module>(&mut self, g: &mut Gen<M>, p: &Plan, k: usize) {
         let tl = MemFlagsData::trusted();
@@ -2073,10 +2108,7 @@ impl Emit {
         for &(k, _) in &used {
             self.base(g, p, k);
         }
-        if g.fail.is_some() {
-            g.b.ins().jump(self.skip, &[]);
-            let dead = g.b.create_block();
-            g.b.switch_to_block(dead);
+        if self.gave_up(g) {
             return;
         }
         // what is written overlaps nothing else
@@ -2357,15 +2389,7 @@ impl Emit {
         // the slots as they are after so many turns
         g.to(done);
         let params = g.b.block_params(done).to_vec();
-        let mut steps: Vec<(Reg, i64)> = p.steps.iter().map(|(r, k)| (*r, *k)).filter(|s| s.1 != 0).collect();
-        steps.sort_unstable();
-        for (r, k) in steps {
-            let v = g.get_i64(r);
-            let d = g.b.ins().imul_imm_s(params[0], k);
-            let v = g.b.ins().iadd(v, d);
-            let v = if g.ty(r) == Ty::I32 { g.b.ins().ireduce(types::I32, v) } else { v };
-            g.set(r, v);
-        }
+        g.move_slots(p, |g, k| g.b.ins().imul_imm_s(params[0], k));
         let mut at = 1;
         for a in &p.accs {
             let np = parts(a.ty);
