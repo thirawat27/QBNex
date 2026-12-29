@@ -21,7 +21,7 @@ DIM SHARED IrT AS STRING 'register type of the last value produced by IrEval$
 DIM SHARED IrFailMsg AS STRING 'first unsupported construct
 DIM SHARED IrUniq AS LONG
 DIM SHARED IrHexTab AS STRING, IrHexTabR AS STRING 'two hex digits per byte value (IrHexTables)
-DIM SHARED IrFix AS STRING, IrFix2 AS STRING, IrFix3 AS STRING 'fixed expressions captured by hooks
+DIM SHARED IrFix AS STRING, IrFix3 AS STRING 'fixed expressions captured by hooks
 DIM SHARED IrPendCase$, IrPendEvery AS LONG, IrPendElse AS LONG, IrPendCaseOn AS LONG, IrPendLevel AS LONG 'CASE waiting for finishedline
 DIM SHARED IrExtMeta AS STRING 'meta extfn lines (DECLARE LIBRARY)
 'DECLARE LIBRARY: spec of the library being declared ("" = none) and, per declared

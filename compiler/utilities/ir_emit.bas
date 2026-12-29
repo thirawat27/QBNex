@@ -24,7 +24,7 @@ SUB IrInit
     IrMod = "": IrModDecls = "|": IrUdtDone = "|": IrFailMsg = ""
     IrExtMeta = "": IrLibSpec = "": IrLibOf = "": IrPendLL = 0
     IrPendCase$ = "": IrPendEvery = 0: IrPendElse = 0: IrPendCaseOn = 0: IrPendLevel = 0
-    IrStmt = "": IrStmtN = 0: IrStmtFirst = "": IrFix = "": IrFix2 = "": IrFix3 = ""
+    IrStmt = "": IrStmtN = 0: IrStmtFirst = "": IrFix = "": IrFix3 = ""
     IrRunN = 0: IrRunTo = ""
     IrPendBody = "": IrPendFn = 0
     IrChainVars = ""
