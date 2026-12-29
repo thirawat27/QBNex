@@ -69,6 +69,21 @@ fn directional_light_follows_the_angle() {
     assert!(near(c, [0, 0, 0, 255], 1), "{c:?}");
 }
 
+/// A negative scale turns the triangles over: the faces still look outwards.
+#[test]
+fn mirrored_model_is_lit_from_the_same_side() {
+    let Some(g) = gpu() else { return };
+    let cube = Model::cube(&g, 2.0, white());
+    let light = |z: f32| only(vec![Light::Directional { direction: Vec3::new(0.0, 0.0, z), color: [1.0; 3], intensity: 1.0 }], 0.0);
+    for scale in [Vec3::ONE, Vec3::new(-1.0, 1.0, 1.0), Vec3::new(1.0, 1.0, -1.0), Vec3::new(-1.0, -1.0, 1.0), Vec3::NEG_ONE] {
+        let inst = [Instance { model: &cube, transform: transform(Vec3::ZERO, Vec3::ZERO, scale) }];
+        let c = px(&render(&g, &front_cam(), &light(-1.0), &inst), 16, 16);
+        assert!(near(c, [255, 255, 255, 255], 2), "{scale}: {c:?}");
+        let c = px(&render(&g, &front_cam(), &light(1.0), &inst), 16, 16);
+        assert!(near(c, [0, 0, 0, 255], 1), "{scale} from behind: {c:?}");
+    }
+}
+
 #[test]
 fn ambient_and_light_colour_multiply_the_base_colour() {
     let Some(g) = gpu() else { return };

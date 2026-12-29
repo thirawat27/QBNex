@@ -730,7 +730,10 @@ impl SceneRenderer {
             };
             for part in &inst.model.parts {
                 let m = inst.transform * part.local;
-                let nm = Mat4::from_mat3(Mat3::from_mat4(m).inverse().transpose());
+                // a mirrored model shows the back of its triangles, where the shader turns the
+                // normal around: turned here too, it points out of the model again
+                let m3 = Mat3::from_mat4(m);
+                let nm = Mat4::from_mat3(m3.inverse().transpose() * m3.determinant().signum());
                 let du = DrawUniform { model: m.to_cols_array(), normal: nm.to_cols_array(), base: part.material.base_color, params };
                 bytes.extend_from_slice(bytemuck::bytes_of(&du));
                 bytes.resize(bytes.len() + (stride - size) as usize, 0);
