@@ -303,14 +303,13 @@ impl Frame {
     }
 }
 
-/// Per-function QIR register tables (`Lw::function`). QIR numbers registers
-/// densely from 0 in each function, so they are arrays indexed by register
-/// (hash maps here were a large part of loading a big program).
 /// What one pass over a function's body says about its QIR registers. It needs nothing of
 /// the other functions, so a large program is scanned on several threads.
 struct RegScan {
     rty: Vec<Option<IT>>,
     defs: Vec<u32>,
+    /// where the register is first defined (an index of the body)
+    def_at: Vec<u32>,
     uses: Vec<u32>,
 }
 
@@ -328,10 +327,13 @@ fn reg_count(f: &ir::Func) -> usize {
 
 /// The types and the definition and use counts of the `n_regs` registers of `f`.
 fn scan_regs(m: &ir::Module, fnames: &HashMap<&str, &ir::Func>, f: &ir::Func, n_regs: usize) -> RegScan {
-    let mut s = RegScan { rty: vec![None; n_regs], defs: vec![0; n_regs], uses: vec![0; n_regs] };
-    for i in &f.body {
+    let mut s = RegScan { rty: vec![None; n_regs], defs: vec![0; n_regs], def_at: vec![0; n_regs], uses: vec![0; n_regs] };
+    for (k, i) in f.body.iter().enumerate() {
         let (d, us) = regs(i);
         if let Some(d) = d {
+            if s.defs[d as usize] == 0 {
+                s.def_at[d as usize] = k as u32;
+            }
             s.defs[d as usize] += 1;
             if let Some(t) = def_ty(m, fnames, i) {
                 s.rty[d as usize] = Some(t);
@@ -344,14 +346,21 @@ fn scan_regs(m: &ir::Module, fnames: &HashMap<&str, &ir::Func>, f: &ir::Func, n_
     s
 }
 
+/// Per-function QIR register tables (`Lw::function`). QIR numbers registers
+/// densely from 0 in each function, so they are arrays indexed by register
+/// (hash maps here were a large part of loading a big program).
 struct FnRegs {
     rty: Vec<Option<IT>>,
     defs: Vec<u32>,
+    /// where the register is first defined (an index of the body)
+    def_at: Vec<u32>,
     uses: Vec<u32>,
     /// QIR register -> VM register (allocated on first sight)
     rmap: Vec<Option<Rg>>,
     /// QIR register -> the register whose VM register it reuses (a widening cvt)
     alias_src: Vec<Option<u32>>,
+    /// VM register -> whether every QIR register on it is read once ([`FnRegs::put_n`])
+    n_once: Vec<Option<bool>>,
 }
 
 impl FnRegs {
@@ -375,8 +384,21 @@ impl FnRegs {
                 Rg::N(fr.new_n(0))
             }
         };
-        self.rmap[r as usize] = Some(x);
+        match x {
+            Rg::N(n) => self.put_n(r, n),
+            _ => self.rmap[r as usize] = Some(x),
+        }
         Ok(x)
+    }
+
+    /// Puts QIR register `r` on the VM register `n` (after `alias_src` of `r` is set).
+    fn put_n(&mut self, r: u32, n: R) {
+        self.rmap[r as usize] = Some(Rg::N(n));
+        let n = n as usize;
+        if self.n_once.len() <= n {
+            self.n_once.resize(n + 1, None);
+        }
+        self.n_once[n] = Some(self.n_once[n].unwrap_or(true) && self.single(r));
     }
 
     fn n(&mut self, fr: &mut Frame, mem: bool, r: u32) -> Res<R> {
@@ -398,6 +420,11 @@ impl FnRegs {
             Rg::S(x) => Ok(x),
             _ => Err(format!("%{r} is not a string")),
         }
+    }
+
+    /// Where the body defines `r`, when it does so once.
+    fn one_def(&self, r: u32) -> Option<usize> {
+        (self.defs[r as usize] == 1).then_some(self.def_at[r as usize] as usize)
     }
 
     /// Defined and read once. A widening cvt makes its result share the VM
@@ -1317,7 +1344,7 @@ impl<'a> Lw<'a> {
             return Err(format!("{}: register %{} is far above the program's {} instructions", f.name, n_regs - 1, self.ir.funcs.iter().map(|f| f.body.len()).sum::<usize>()));
         }
         self.reg_budget -= n_regs;
-        let RegScan { rty, defs, uses } = scan.unwrap_or_else(|| scan_regs(self.ir, &self.fnames, f, n_regs));
+        let RegScan { rty, defs, def_at, uses } = scan.unwrap_or_else(|| scan_regs(self.ir, &self.fnames, f, n_regs));
         // QIR registers: constants defined once become constant registers / K strings
         let mut rmap = vec![None::<Rg>; n_regs];
         for i in &f.body {
@@ -1345,7 +1372,7 @@ impl<'a> Lw<'a> {
                     rmap[*dst as usize] = Some(rg);
                 }
         }
-        Ok(FnRegs { rty, defs, uses, rmap, alias_src: vec![None; n_regs] })
+        Ok(FnRegs { rty, defs, def_at, uses, rmap, alias_src: vec![None; n_regs], n_once: Vec::new() })
     }
 
     /// Plans an append found by `app_chain`: the concats and the store emit nothing, but
@@ -1676,8 +1703,8 @@ impl<'a> Lw<'a> {
                         None => stable_until_uses(body, ii, *dst, n_uses, &|i: &Inst| regs(i).0 == Some(*src)),
                     };
                     if ok {
-                        rg.rmap[*dst as usize] = Some(Rg::N(s));
                         rg.alias_src[*dst as usize] = Some(*src);
+                        rg.put_n(*dst, s);
                         if let Some(v) = alias_var[*src as usize] {
                             alias_var[*dst as usize] = Some(v);
                         }
@@ -1724,7 +1751,7 @@ impl<'a> Lw<'a> {
             };
         }
         match ins {
-            Inst::Load { ty, dst, var } => {
+            Inst::Load { dst, var, .. } => {
                 let v = var!(var);
                 let place = match v {
                     Var::S(r) => Some(r),
@@ -1750,7 +1777,7 @@ impl<'a> Lw<'a> {
                     return Ok(());
                 }
                 match v {
-                    Var::S(r) if rg.rmap[*dst as usize].is_none() && let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.defs[r as usize] == 1, self.app_var(vars, var), &|i| self.keeps(k, vars, i, var)) => {
+                    Var::S(r) if rg.rmap[*dst as usize].is_none() && let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.one_def(r), self.app_var(vars, var), &|i| self.keeps(k, vars, i, var)) => {
                         // s$ = s$ + a ...: appended in the variable's own register (the
                         // concats copied all of s$ for each part)
                         self.plan_app(steps, AppTo { to: AppKind::Reg, s: r, off: 0, parts });
@@ -1761,7 +1788,11 @@ impl<'a> Lw<'a> {
                         let alias = !held && rg.defs[*dst as usize] == 1 && rg.rmap[*dst as usize].is_none() && alias_ok(body, ii, *dst, var, rg.uses[*dst as usize]);
                         let is_s = matches!(v, Var::S(_));
                         if alias {
-                            rg.rmap[*dst as usize] = Some(if is_s { Rg::S(r) } else { Rg::N(r) });
+                            if is_s {
+                                rg.rmap[*dst as usize] = Some(Rg::S(r));
+                            } else {
+                                rg.put_n(*dst, r);
+                            }
                             alias_var[*dst as usize] = Some(var.as_str());
                         } else if is_s {
                             let d = sreg!(*dst);
@@ -1779,7 +1810,7 @@ impl<'a> Lw<'a> {
                         // its only reader takes the string from the module-level register: no copy
                         rg.rmap[*dst as usize] = Some(Rg::S(g | GS));
                     }
-                    Var::SG(g) if let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.defs[r as usize] == 1, self.app_var(vars, var), &|i| self.keeps(k, vars, i, var)) => {
+                    Var::SG(g) if let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.one_def(r), self.app_var(vars, var), &|i| self.keeps(k, vars, i, var)) => {
                         // g$ = g$ + a ...: appended in place (the load copied all of g$)
                         self.plan_app(steps, AppTo { to: AppKind::Global, s: g, off: 0, parts });
                     }
@@ -1798,7 +1829,6 @@ impl<'a> Lw<'a> {
                     Var::A(..) => return Err("load of an array".into()),
                     Var::M(..) | Var::MG(..) => return Err("memory variable outside memory mode".into()),
                 }
-                let _ = ty;
             }
             Inst::Store { ty, var, src } => {
                 let v = var!(var);
@@ -1812,12 +1842,7 @@ impl<'a> Lw<'a> {
                             self.emit(Ins::Mov { d: r, s });
                         }
                         if t.is_int() {
-                            // every QIR register on the VM register is read once
-                            let once = |x: R| {
-                                let mut on = rg.rmap.iter().enumerate().filter(|(_, g)| matches!(g, Some(Rg::N(y)) if *y == x)).peekable();
-                                on.peek().is_some() && on.all(|(v, _)| rg.single(v as u32))
-                            };
-                            self.fuse_acc(k, r, once);
+                            self.fuse_acc(k, r, rg);
                         }
                     }
                     Var::S(r) => {
@@ -1958,7 +1983,7 @@ impl<'a> Lw<'a> {
                     && n == 1
                     && rg.defs[*ptr as usize] == 1
                     && rg.rmap[*dst as usize].is_none()
-                    && let Some((steps, parts)) = app_chain(body, ii, "", &|r| rg.single(r), &|r| rg.defs[r as usize] == 1, AppVar::Memory, &|i| in_register(vars, i))
+                    && let Some((steps, parts)) = app_chain(body, ii, "", &|r| rg.single(r), &|r| rg.one_def(r), AppVar::Memory, &|i| in_register(vars, i))
                 {
                     // a$(i) = a$(i) + x ...: appended in place; error 9 comes before
                     // the errors of the parts
@@ -2359,7 +2384,7 @@ impl<'a> Lw<'a> {
                             self.app_plan.push((j + 1, None));
                         } else if rg.rmap[*dst as usize].is_none()
                             && p & (K | M) == 0
-                            && let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.defs[r as usize] == 1, AppVar::Any, &|_| false)
+                            && let Some((steps, parts)) = app_chain(body, ii, var, &|r| rg.single(r), &|r| rg.one_def(r), AppVar::Any, &|_| false)
                         {
                             // s$ = s$ + a ...: appended in the variable's own buffer
                             self.plan_app(steps, AppTo { to: AppKind::Mem, s: p | M, off: 0, parts });
@@ -2399,7 +2424,7 @@ impl<'a> Lw<'a> {
             Inst::Addr { dst, var } | Inst::ARef { dst, var } => {
                 let (p, _) = mvar(var).ok_or_else(|| format!("address of {var} without storage"))?;
                 if rg.defs[*dst as usize] == 1 && rg.rmap[*dst as usize].is_none() {
-                    rg.rmap[*dst as usize] = Some(Rg::N(p));
+                    rg.put_n(*dst, p);
                 } else {
                     let d = nreg!(*dst);
                     self.emit(Ins::Mov { d, s: p });
@@ -2441,7 +2466,7 @@ impl<'a> Lw<'a> {
                     && pr & (K | M) == 0
                     && rg.defs[*ptr as usize] == 1
                     && rg.rmap[*dst as usize].is_none()
-                    && let Some((steps, parts)) = app_chain(body, ii, "", &|r| rg.single(r), &|r| rg.defs[r as usize] == 1, AppVar::Memory, &|i| in_register(vars, i))
+                    && let Some((steps, parts)) = app_chain(body, ii, "", &|r| rg.single(r), &|r| rg.one_def(r), AppVar::Memory, &|i| in_register(vars, i))
                 {
                     // a$(i) = a$(i) + x ..., t.s = t.s + x ...: appended in place
                     self.plan_app(steps, AppTo { to: AppKind::Mem, s: pr | M, off: *off, parts });
@@ -2798,7 +2823,7 @@ impl<'a> Lw<'a> {
     }
 
     /// `v = v + (a op b)` (inner op into a temporary, add into `v`) -> `acc`.
-    fn fuse_acc(&mut self, k: usize, v: R, once: impl Fn(R) -> bool) {
+    fn fuse_acc(&mut self, k: usize, v: R, rg: &FnRegs) {
         let n = self.pc();
         if n < self.barrier + 2 {
             return;
@@ -2817,7 +2842,8 @@ impl<'a> Lw<'a> {
         } else {
             return;
         };
-        if t < self.frames[k].n_vars || self.is_const(k, t) || !once(t) {
+        // (the temporary must not be read again: QIR registers are function-wide)
+        if t < self.frames[k].n_vars || self.is_const(k, t) || rg.n_once.get(t as usize) != Some(&Some(true)) {
             return;
         }
         let (op, x, y, wi) = match prev {
@@ -2831,8 +2857,6 @@ impl<'a> Lw<'a> {
             Ins::Xor { d, a, b } if d == t => (AccOp::Xor, a, b, W::W64),
             _ => return,
         };
-        // the temporary must not be read again (QIR registers are function-wide)
-        let _ = k;
         self.m.code.truncate(n as usize - 2);
         self.emit(Ins::Acc { op, d: v, a: x, b: y, wi, wo });
     }
@@ -3067,13 +3091,13 @@ fn str_read_only(body: &[Inst], at: usize, d: u32) -> bool {
 /// that write nothing (the parts). When only known code can change the variable (`scope`),
 /// also other builtins, stores to other variables, jumps forward within the run (HEX$ of a
 /// negative number) and the calls that `keeps` it. Returns the indices of the concats and
-/// of the store, and the parts. `one`: the register has one definition.
+/// of the store, and the parts. `def`: [`FnRegs::one_def`].
 fn app_chain(
     body: &[Inst],
     at: usize,
     var: &str,
     single: &dyn Fn(u32) -> bool,
-    one: &dyn Fn(u32) -> bool,
+    def: &dyn Fn(u32) -> Option<usize>,
     scope: AppVar,
     keeps: &dyn Fn(&Inst) -> bool,
 ) -> Option<(Vec<usize>, Vec<u32>)> {
@@ -3114,7 +3138,7 @@ fn app_chain(
                 if *off != o {
                     return None;
                 }
-                let first = same_val(body, ptr, *p, one, 0)?;
+                let first = same_val(body, ptr, *p, def, 0)?;
                 if body[first..at].iter().any(writes) {
                     return None;
                 }
@@ -3188,9 +3212,8 @@ fn writes(i: &Inst) -> bool {
 /// Registers `a` and `b` hold the same value: each has one definition, made by the same
 /// kind of instruction from operands that are the same in turn. Returns the index of the
 /// first of those definitions (the caller checks nothing is written after it).
-fn same_val(body: &[Inst], a: u32, b: u32, one: &dyn Fn(u32) -> bool, depth: u32) -> Option<usize> {
-    let def = |r: u32| body.iter().position(|i| regs(i).0 == Some(r));
-    if depth > 6 || !one(a) || !one(b) {
+fn same_val(body: &[Inst], a: u32, b: u32, def: &dyn Fn(u32) -> Option<usize>, depth: u32) -> Option<usize> {
+    if depth > 6 {
         return None;
     }
     let (i, j) = (def(a)?, def(b)?);
@@ -3199,7 +3222,7 @@ fn same_val(body: &[Inst], a: u32, b: u32, one: &dyn Fn(u32) -> bool, depth: u32
     }
     let mut first = i.min(j);
     let mut same = |x: u32, y: u32| -> Option<()> {
-        first = first.min(same_val(body, x, y, one, depth + 1)?);
+        first = first.min(same_val(body, x, y, def, depth + 1)?);
         Some(())
     };
     use Inst::*;
