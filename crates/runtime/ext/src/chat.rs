@@ -198,6 +198,11 @@ pub fn tool_schema(params: &str) -> Result<Value, String> {
     Ok(json!({"type": "object", "properties": props, "required": required}))
 }
 
+/// What a service calls the writer of a line: the program's side is "user" everywhere.
+fn role_name(r: Role, assistant: &'static str) -> &'static str {
+    if r == Role::User { "user" } else { assistant }
+}
+
 /// The arguments of a call as JSON (an empty object when they do not parse).
 fn args_value(args: &str) -> Value {
     serde_json::from_str::<Value>(args).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
@@ -386,218 +391,11 @@ impl Chat {
         }
         let base = self.base_url.trim_end_matches('/');
         let mut headers = String::from("content-type: application/json\r\n");
-        let role = |r: Role, assistant: &'static str| if r == Role::User { "user" } else { assistant };
         let (url, body) = match self.preset.api {
-            Api::Anthropic => {
-                if let Some(k) = &key {
-                    headers.push_str(&format!("x-api-key: {k}\r\n"));
-                }
-                headers.push_str("anthropic-version: 2026-10-21\r\n");
-                let mut messages = Vec::with_capacity(self.history.len());
-                for (i, (r, t)) in self.history.iter().enumerate() {
-                    if *r == Role::Tool {
-                        let content: Vec<Value> =
-                            self.results_of(i).iter().map(|x| json!({"type": "tool_result", "tool_use_id": x.id, "content": x.text})).collect();
-                        messages.push(json!({"role": "user", "content": content}));
-                        continue;
-                    }
-                    let calls = self.calls_of(i);
-                    if !calls.is_empty() {
-                        let mut content = Vec::with_capacity(calls.len() + 1);
-                        if !t.is_empty() {
-                            content.push(json!({"type": "text", "text": t}));
-                        }
-                        for c in calls {
-                            content.push(json!({"type": "tool_use", "id": c.id, "name": c.name, "input": args_value(&c.args)}));
-                        }
-                        messages.push(json!({"role": "assistant", "content": content}));
-                        continue;
-                    }
-                    let pics = self.images_of(i);
-                    if pics.is_empty() {
-                        messages.push(json!({"role": role(*r, "assistant"), "content": t}));
-                        continue;
-                    }
-                    // images first: Anthropic's guide says Claude reads them best before the text
-                    let mut content = Vec::with_capacity(pics.len() + 1);
-                    for p in pics {
-                        content.push(match image_source(p)? {
-                            ImageData::Url(u) => json!({"type": "image", "source": {"type": "url", "url": u}}),
-                            ImageData::Inline { mime, base64 } => json!({"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64}}),
-                        });
-                    }
-                    content.push(json!({"type": "text", "text": t}));
-                    messages.push(json!({"role": role(*r, "assistant"), "content": content}));
-                }
-                let max = match (self.max_tokens, stream) {
-                    (0, false) => 16_000,
-                    (0, true) => 64_000,
-                    (n, _) => n,
-                };
-                let mut b = json!({"model": self.model, "max_tokens": max});
-                if !self.system.is_empty() {
-                    b["system"] = json!(self.system);
-                }
-                b["messages"] = Value::Array(messages);
-                if !self.tools.is_empty() {
-                    b["tools"] = self.tools.iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.schema})).collect();
-                }
-                // no temperature or top_p: this API version answers 400 to them
-                if stream {
-                    b["stream"] = json!(true);
-                }
-                (format!("{base}/messages"), b)
-            }
-            Api::OpenAi => {
-                if let Some(k) = &key {
-                    headers.push_str(&format!("Authorization: Bearer {k}\r\n"));
-                }
-                let mut messages = Vec::with_capacity(self.history.len() + 1);
-                if !self.system.is_empty() {
-                    messages.push(json!({"role": "system", "content": self.system}));
-                }
-                for (i, (r, t)) in self.history.iter().enumerate() {
-                    if *r == Role::Tool {
-                        for x in self.results_of(i) {
-                            messages.push(json!({"role": "tool", "tool_call_id": x.id, "content": x.text}));
-                        }
-                        continue;
-                    }
-                    let calls = self.calls_of(i);
-                    if !calls.is_empty() {
-                        let list: Vec<Value> =
-                            calls.iter().map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.args}})).collect();
-                        let content = if t.is_empty() { Value::Null } else { json!(t) };
-                        messages.push(json!({"role": "assistant", "content": content, "tool_calls": list}));
-                        continue;
-                    }
-                    let pics = self.images_of(i);
-                    if pics.is_empty() {
-                        messages.push(json!({"role": role(*r, "assistant"), "content": t}));
-                        continue;
-                    }
-                    let mut content = vec![json!({"type": "text", "text": t})];
-                    for p in pics {
-                        let url = match image_source(p)? {
-                            ImageData::Url(u) => u,
-                            ImageData::Inline { mime, base64 } => format!("data:{mime};base64,{base64}"),
-                        };
-                        content.push(json!({"type": "image_url", "image_url": {"url": url}}));
-                    }
-                    messages.push(json!({"role": role(*r, "assistant"), "content": content}));
-                }
-                let mut b = json!({"model": self.model, "messages": messages});
-                if !self.tools.is_empty() {
-                    b["tools"] = self
-                        .tools
-                        .iter()
-                        .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.schema}}))
-                        .collect();
-                }
-                if self.max_tokens > 0 {
-                    // OpenAI has deprecated max_tokens (o-series models refuse it); the
-                    // other servers document max_tokens
-                    let name = if self.preset.name == "openai" { "max_completion_tokens" } else { "max_tokens" };
-                    b[name] = json!(self.max_tokens);
-                }
-                // sampling settings only when asked for: some reasoning models refuse them
-                if let Some(t) = self.temperature {
-                    b["temperature"] = json!(t);
-                }
-                if let Some(p) = self.top_p {
-                    b["top_p"] = json!(p);
-                }
-                if stream {
-                    b["stream"] = json!(true);
-                    // the token counts only come in a stream when asked for
-                    b["stream_options"] = json!({"include_usage": true});
-                }
-                (format!("{base}/chat/completions"), b)
-            }
-            Api::Gemini => {
-                // a header keeps the key out of the URL (and so out of any message that shows it)
-                if let Some(k) = &key {
-                    headers.push_str(&format!("x-goog-api-key: {k}\r\n"));
-                }
-                let model = self.model.strip_prefix("models/").unwrap_or(&self.model);
-                let mut contents = Vec::with_capacity(self.history.len());
-                for (i, (r, t)) in self.history.iter().enumerate() {
-                    if *r == Role::Tool {
-                        let parts: Vec<Value> = self
-                            .results_of(i)
-                            .iter()
-                            .map(|x| {
-                                let mut f = json!({"name": x.name, "response": {"result": x.text}});
-                                if !x.id.is_empty() {
-                                    f["id"] = json!(x.id);
-                                }
-                                json!({"functionResponse": f})
-                            })
-                            .collect();
-                        contents.push(json!({"role": "user", "parts": parts}));
-                        continue;
-                    }
-                    let calls = self.calls_of(i);
-                    if !calls.is_empty() {
-                        let mut parts = Vec::with_capacity(calls.len() + 1);
-                        if !t.is_empty() {
-                            parts.push(json!({"text": t}));
-                        }
-                        for c in calls {
-                            parts.push(c.raw.clone().unwrap_or_else(|| json!({"functionCall": {"name": c.name, "args": args_value(&c.args)}})));
-                        }
-                        contents.push(json!({"role": "model", "parts": parts}));
-                        continue;
-                    }
-                    let mut parts = Vec::new();
-                    for p in self.images_of(i) {
-                        parts.push(match image_source(p)? {
-                            // Gemini fetches http(s) files itself through file_data
-                            ImageData::Url(u) => json!({"file_data": {"mime_type": mime_of_name(&u), "file_uri": u}}),
-                            ImageData::Inline { mime, base64 } => json!({"inline_data": {"mime_type": mime, "data": base64}}),
-                        });
-                    }
-                    parts.push(json!({"text": t}));
-                    contents.push(json!({"role": role(*r, "model"), "parts": parts}));
-                }
-                let mut b = json!({});
-                if !self.system.is_empty() {
-                    b["systemInstruction"] = json!({"parts": [{"text": self.system}]});
-                }
-                b["contents"] = Value::Array(contents);
-                if !self.tools.is_empty() {
-                    let decls: Vec<Value> = self
-                        .tools
-                        .iter()
-                        .map(|t| {
-                            let mut d = json!({"name": t.name, "description": t.description});
-                            // Gemini refuses an object schema without properties: a tool without
-                            // arguments leaves the schema out
-                            if t.schema.get("properties").and_then(Value::as_object).is_some_and(|p| !p.is_empty()) {
-                                d["parameters"] = t.schema.clone();
-                            }
-                            d
-                        })
-                        .collect();
-                    b["tools"] = json!([{"functionDeclarations": decls}]);
-                }
-                let mut config = serde_json::Map::new();
-                if self.max_tokens > 0 {
-                    config.insert("maxOutputTokens".into(), json!(self.max_tokens));
-                }
-                if let Some(t) = self.temperature {
-                    config.insert("temperature".into(), json!(t));
-                }
-                if let Some(p) = self.top_p {
-                    config.insert("topP".into(), json!(p));
-                }
-                if !config.is_empty() {
-                    b["generationConfig"] = Value::Object(config);
-                }
-                let method = if stream { "streamGenerateContent?alt=sse" } else { "generateContent" };
-                (format!("{base}/models/{model}:{method}"), b)
-            }
-        };
+            Api::Anthropic => self.anthropic_request(base, key.as_deref(), &mut headers, stream),
+            Api::OpenAi => self.openai_request(base, key.as_deref(), &mut headers, stream),
+            Api::Gemini => self.gemini_request(base, key.as_deref(), &mut headers, stream),
+        }?;
         if body.to_string().len() > self.request_limit() {
             return Err(format!(
                 "the images are too big for {}: the request may be at most {} MB (send smaller or fewer images)",
@@ -606,6 +404,221 @@ impl Chat {
             ));
         }
         Ok(Request { url, headers, body: body.to_string() })
+    }
+
+    /// Address and body for Anthropic's Messages API; its headers are added to `headers`.
+    fn anthropic_request(&self, base: &str, key: Option<&str>, headers: &mut String, stream: bool) -> Result<(String, Value), String> {
+        if let Some(k) = key {
+            headers.push_str(&format!("x-api-key: {k}\r\n"));
+        }
+        headers.push_str("anthropic-version: 2026-10-21\r\n");
+        let mut messages = Vec::with_capacity(self.history.len());
+        for (i, (r, t)) in self.history.iter().enumerate() {
+            if *r == Role::Tool {
+                let content: Vec<Value> =
+                    self.results_of(i).iter().map(|x| json!({"type": "tool_result", "tool_use_id": x.id, "content": x.text})).collect();
+                messages.push(json!({"role": "user", "content": content}));
+                continue;
+            }
+            let calls = self.calls_of(i);
+            if !calls.is_empty() {
+                let mut content = Vec::with_capacity(calls.len() + 1);
+                if !t.is_empty() {
+                    content.push(json!({"type": "text", "text": t}));
+                }
+                for c in calls {
+                    content.push(json!({"type": "tool_use", "id": c.id, "name": c.name, "input": args_value(&c.args)}));
+                }
+                messages.push(json!({"role": "assistant", "content": content}));
+                continue;
+            }
+            let pics = self.images_of(i);
+            if pics.is_empty() {
+                messages.push(json!({"role": role_name(*r, "assistant"), "content": t}));
+                continue;
+            }
+            // images first: Anthropic's guide says Claude reads them best before the text
+            let mut content = Vec::with_capacity(pics.len() + 1);
+            for p in pics {
+                content.push(match image_source(p)? {
+                    ImageData::Url(u) => json!({"type": "image", "source": {"type": "url", "url": u}}),
+                    ImageData::Inline { mime, base64 } => json!({"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64}}),
+                });
+            }
+            content.push(json!({"type": "text", "text": t}));
+            messages.push(json!({"role": role_name(*r, "assistant"), "content": content}));
+        }
+        let max = match (self.max_tokens, stream) {
+            (0, false) => 16_000,
+            (0, true) => 64_000,
+            (n, _) => n,
+        };
+        let mut b = json!({"model": self.model, "max_tokens": max});
+        if !self.system.is_empty() {
+            b["system"] = json!(self.system);
+        }
+        b["messages"] = Value::Array(messages);
+        if !self.tools.is_empty() {
+            b["tools"] = self.tools.iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.schema})).collect();
+        }
+        // no temperature or top_p: this API version answers 400 to them
+        if stream {
+            b["stream"] = json!(true);
+        }
+        Ok((format!("{base}/messages"), b))
+    }
+
+    /// Address and body for the Chat Completions API of OpenAI and the servers that follow it; its headers are added to `headers`.
+    fn openai_request(&self, base: &str, key: Option<&str>, headers: &mut String, stream: bool) -> Result<(String, Value), String> {
+        if let Some(k) = key {
+            headers.push_str(&format!("Authorization: Bearer {k}\r\n"));
+        }
+        let mut messages = Vec::with_capacity(self.history.len() + 1);
+        if !self.system.is_empty() {
+            messages.push(json!({"role": "system", "content": self.system}));
+        }
+        for (i, (r, t)) in self.history.iter().enumerate() {
+            if *r == Role::Tool {
+                for x in self.results_of(i) {
+                    messages.push(json!({"role": "tool", "tool_call_id": x.id, "content": x.text}));
+                }
+                continue;
+            }
+            let calls = self.calls_of(i);
+            if !calls.is_empty() {
+                let list: Vec<Value> =
+                    calls.iter().map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.args}})).collect();
+                let content = if t.is_empty() { Value::Null } else { json!(t) };
+                messages.push(json!({"role": "assistant", "content": content, "tool_calls": list}));
+                continue;
+            }
+            let pics = self.images_of(i);
+            if pics.is_empty() {
+                messages.push(json!({"role": role_name(*r, "assistant"), "content": t}));
+                continue;
+            }
+            let mut content = vec![json!({"type": "text", "text": t})];
+            for p in pics {
+                let url = match image_source(p)? {
+                    ImageData::Url(u) => u,
+                    ImageData::Inline { mime, base64 } => format!("data:{mime};base64,{base64}"),
+                };
+                content.push(json!({"type": "image_url", "image_url": {"url": url}}));
+            }
+            messages.push(json!({"role": role_name(*r, "assistant"), "content": content}));
+        }
+        let mut b = json!({"model": self.model, "messages": messages});
+        if !self.tools.is_empty() {
+            b["tools"] = self
+                .tools
+                .iter()
+                .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.schema}}))
+                .collect();
+        }
+        if self.max_tokens > 0 {
+            // OpenAI has deprecated max_tokens (o-series models refuse it); the
+            // other servers document max_tokens
+            let name = if self.preset.name == "openai" { "max_completion_tokens" } else { "max_tokens" };
+            b[name] = json!(self.max_tokens);
+        }
+        // sampling settings only when asked for: some reasoning models refuse them
+        if let Some(t) = self.temperature {
+            b["temperature"] = json!(t);
+        }
+        if let Some(p) = self.top_p {
+            b["top_p"] = json!(p);
+        }
+        if stream {
+            b["stream"] = json!(true);
+            // the token counts only come in a stream when asked for
+            b["stream_options"] = json!({"include_usage": true});
+        }
+        Ok((format!("{base}/chat/completions"), b))
+    }
+
+    /// Address and body for Google's `generateContent`; its headers are added to `headers`.
+    fn gemini_request(&self, base: &str, key: Option<&str>, headers: &mut String, stream: bool) -> Result<(String, Value), String> {
+        // a header keeps the key out of the URL (and so out of any message that shows it)
+        if let Some(k) = key {
+            headers.push_str(&format!("x-goog-api-key: {k}\r\n"));
+        }
+        let model = self.model.strip_prefix("models/").unwrap_or(&self.model);
+        let mut contents = Vec::with_capacity(self.history.len());
+        for (i, (r, t)) in self.history.iter().enumerate() {
+            if *r == Role::Tool {
+                let parts: Vec<Value> = self
+                    .results_of(i)
+                    .iter()
+                    .map(|x| {
+                        let mut f = json!({"name": x.name, "response": {"result": x.text}});
+                        if !x.id.is_empty() {
+                            f["id"] = json!(x.id);
+                        }
+                        json!({"functionResponse": f})
+                    })
+                    .collect();
+                contents.push(json!({"role": "user", "parts": parts}));
+                continue;
+            }
+            let calls = self.calls_of(i);
+            if !calls.is_empty() {
+                let mut parts = Vec::with_capacity(calls.len() + 1);
+                if !t.is_empty() {
+                    parts.push(json!({"text": t}));
+                }
+                for c in calls {
+                    parts.push(c.raw.clone().unwrap_or_else(|| json!({"functionCall": {"name": c.name, "args": args_value(&c.args)}})));
+                }
+                contents.push(json!({"role": "model", "parts": parts}));
+                continue;
+            }
+            let mut parts = Vec::new();
+            for p in self.images_of(i) {
+                parts.push(match image_source(p)? {
+                    // Gemini fetches http(s) files itself through file_data
+                    ImageData::Url(u) => json!({"file_data": {"mime_type": mime_of_name(&u), "file_uri": u}}),
+                    ImageData::Inline { mime, base64 } => json!({"inline_data": {"mime_type": mime, "data": base64}}),
+                });
+            }
+            parts.push(json!({"text": t}));
+            contents.push(json!({"role": role_name(*r, "model"), "parts": parts}));
+        }
+        let mut b = json!({});
+        if !self.system.is_empty() {
+            b["systemInstruction"] = json!({"parts": [{"text": self.system}]});
+        }
+        b["contents"] = Value::Array(contents);
+        if !self.tools.is_empty() {
+            let decls: Vec<Value> = self
+                .tools
+                .iter()
+                .map(|t| {
+                    let mut d = json!({"name": t.name, "description": t.description});
+                    // Gemini refuses an object schema without properties: a tool without
+                    // arguments leaves the schema out
+                    if t.schema.get("properties").and_then(Value::as_object).is_some_and(|p| !p.is_empty()) {
+                        d["parameters"] = t.schema.clone();
+                    }
+                    d
+                })
+                .collect();
+            b["tools"] = json!([{"functionDeclarations": decls}]);
+        }
+        let mut config = serde_json::Map::new();
+        if self.max_tokens > 0 {
+            config.insert("maxOutputTokens".into(), json!(self.max_tokens));
+        }
+        if let Some(t) = self.temperature {
+            config.insert("temperature".into(), json!(t));
+        }
+        if let Some(p) = self.top_p {
+            config.insert("topP".into(), json!(p));
+        }
+        if !config.is_empty() {
+            b["generationConfig"] = Value::Object(config);
+        }
+        let method = if stream { "streamGenerateContent?alt=sse" } else { "generateContent" };
+        Ok((format!("{base}/models/{model}:{method}"), b))
     }
 
     /// The largest request body the service takes, from its documentation:
