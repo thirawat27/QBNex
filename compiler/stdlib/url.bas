@@ -55,7 +55,9 @@ SUB Url_Parse (urlParseParts AS Url, urlParseText AS STRING)
     DIM p&, c&, portValue&
 
     Core_SetError ""
-    urlParseParts.href = urlParseText
+    ' the text may be a field of the URL it is parsed into: u.Parse u.pathname
+    rest = urlParseText
+    urlParseParts.href = rest
     urlParseParts.protocol = ""
     urlParseParts.username = ""
     urlParseParts.password = ""
@@ -70,7 +72,6 @@ SUB Url_Parse (urlParseParts AS Url, urlParseText AS STRING)
     urlParseParts.queryData = ""
     urlParseParts.hasAuthority = 0
 
-    rest = urlParseText
     p& = INSTR(rest, "#")
     IF p& > 0 THEN
         urlParseParts.hash = MID$(rest, p&)

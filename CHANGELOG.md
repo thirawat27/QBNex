@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An inherited `CLASS` method sees fields declared as `AS LONG a, b` or several to a line; they were 0. A method with a type symbol can set its result without it (`Total = 5` in `METHOD Total&`).
 - `Json_Parse` reads a number whose exponent starts with many zeros (`1e0000000001`) as its value, not as the largest number.
 - `Path_Ext` gives no extension for `..` and `..name`, and `Path_Stem` keeps their dots.
+- A `Url` can be parsed from one of its own fields (`u.Parse u.pathname`); the field was emptied first.
 
 ### Security
 
