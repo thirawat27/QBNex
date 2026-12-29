@@ -251,7 +251,7 @@ END FUNCTION
 'at the first project folder (a qbnex.toml, as qbit finds the project): a project without a
 'lock yet uses current.txt, not the lock of a project around it.
 FUNCTION StdLib_ActivePackages$
-    DIM d$, k AS LONG, all$, l$, p AS LONG, e AS LONG, nm$, v$, inPkg AS INTEGER, out$
+    DIM d$, k AS LONG, all$, l$, p AS LONG, nm$, v$, inPkg AS INTEGER, out$
     IF stdlibPackagesReady THEN StdLib_ActivePackages$ = stdlibPackagesActive$: EXIT FUNCTION
     stdlibPackagesReady = -1
     stdlibPackagesActive$ = ""
@@ -274,9 +274,7 @@ FUNCTION StdLib_ActivePackages$
         all$ = StdLib_ReadLines$(stdlibPackageLock$)
         p = 1
         DO WHILE p <= LEN(all$)
-            e = INSTR(p, all$, CHR$(10))
-            l$ = MID$(all$, p, e - p)
-            p = e + 1
+            l$ = StdLib_NextPart$(all$, p, CHR$(10))
             IF LTRIM$(RTRIM$(l$)) = "[[package]]" THEN
                 StdLib_AddActivePackage out$, nm$, v$
                 nm$ = "": v$ = "": inPkg = -1
@@ -290,9 +288,7 @@ FUNCTION StdLib_ActivePackages$
         all$ = StdLib_ReadLines$(StdLib_PackageStore$ + "current.txt")
         p = 1
         DO WHILE p <= LEN(all$)
-            e = INSTR(p, all$, CHR$(10))
-            l$ = MID$(all$, p, e - p)
-            p = e + 1
+            l$ = StdLib_NextPart$(all$, p, CHR$(10))
             StdLib_AddActivePackage out$, StdLib_IndexField$(l$, 1), StdLib_IndexField$(l$, 2)
         LOOP
     END IF
@@ -316,24 +312,30 @@ FUNCTION StdLib_PackageFile$ (dir$, rel$)
     StdLib_PackageFile$ = dir$ + r$
 END FUNCTION
 
+'The part of text$ from position p to the next ends$, which p then goes past (each part of
+'the lists read with this has one after it).
+FUNCTION StdLib_NextPart$ (text$, p AS LONG, ends$)
+    DIM e AS LONG
+    e = INSTR(p, text$, ends$)
+    IF e = 0 THEN e = LEN(text$) + 1
+    StdLib_NextPart$ = MID$(text$, p, e - p)
+    p = e + LEN(ends$)
+END FUNCTION
+
 'The file of module key$ in an active package ("" when none has it). The package is noted,
 'so its native libraries go next to the executable.
 FUNCTION StdLib_PackageModulePath$ (key$)
-    DIM act$, pl$, p AS LONG, e AS LONG, nm$, v$, dir$, idx$, l$, q AS LONG, f AS LONG, path$
+    DIM act$, pl$, p AS LONG, nm$, v$, dir$, idx$, l$, q AS LONG, path$
     act$ = StdLib_ActivePackages$
     p = 1
     DO WHILE p <= LEN(act$)
-        e = INSTR(p, act$, CHR$(10))
-        pl$ = MID$(act$, p, e - p)
-        p = e + 1
+        pl$ = StdLib_NextPart$(act$, p, CHR$(10))
         nm$ = StdLib_IndexField$(pl$, 1): v$ = StdLib_IndexField$(pl$, 2)
         dir$ = StdLib_PackageDir$(nm$, v$)
         idx$ = StdLib_ReadLines$(dir$ + "index.txt")
         q = 1
         DO WHILE q <= LEN(idx$)
-            f = INSTR(q, idx$, CHR$(10))
-            l$ = MID$(idx$, q, f - q)
-            q = f + 1
+            l$ = StdLib_NextPart$(idx$, q, CHR$(10))
             IF StdLib_IndexField$(l$, 1) = "module" AND LCASE$(StdLib_IndexField$(l$, 2)) = key$ THEN
                 'a path qbit could not have written is no module of this package
                 IF StdLib_PackagePathOk%(StdLib_IndexField$(l$, 3)) = 0 THEN _CONTINUE
@@ -377,13 +379,11 @@ FUNCTION StdLib_PackageFileKey$ (f$)
 END FUNCTION
 'The version the active packages give package name$ ("" when it is not one of them).
 FUNCTION StdLib_ActiveVersion$ (name$)
-    DIM act$, pl$, p AS LONG, e AS LONG
+    DIM act$, pl$, p AS LONG
     act$ = StdLib_ActivePackages$
     p = 1
     DO WHILE p <= LEN(act$)
-        e = INSTR(p, act$, CHR$(10))
-        pl$ = MID$(act$, p, e - p)
-        p = e + 1
+        pl$ = StdLib_NextPart$(act$, p, CHR$(10))
         IF StdLib_IndexField$(pl$, 1) = name$ THEN StdLib_ActiveVersion$ = StdLib_IndexField$(pl$, 2): EXIT FUNCTION
     LOOP
 END FUNCTION
@@ -399,7 +399,7 @@ END FUNCTION
 'What to do about an $IMPORT of key$ that neither the standard library nor an active
 'package has.
 FUNCTION StdLib_MissingModuleText$ (key$)
-    DIM pk$, v$, act$, p AS LONG, e AS LONG, pl$, missing AS LONG
+    DIM pk$, v$, act$, p AS LONG, pl$, missing AS LONG
     pk$ = StdLib_KnownPackage$(key$)
     IF LEN(pk$) THEN
         v$ = StdLib_ActiveVersion$(pk$)
@@ -420,9 +420,7 @@ FUNCTION StdLib_MissingModuleText$ (key$)
         act$ = StdLib_ActivePackages$
         p = 1
         DO WHILE p <= LEN(act$)
-            e = INSTR(p, act$, CHR$(10))
-            pl$ = MID$(act$, p, e - p)
-            p = e + 1
+            pl$ = StdLib_NextPart$(act$, p, CHR$(10))
             IF _FILEEXISTS(StdLib_PackageDir$(StdLib_IndexField$(pl$, 1), StdLib_IndexField$(pl$, 2)) + "index.txt") = 0 THEN missing = missing + 1
         LOOP
         IF missing THEN
@@ -437,21 +435,17 @@ END FUNCTION
 'otherwise, and for a module of the standard library, which comes first): which one
 'a program gets must not depend on what else happens to be installed.
 FUNCTION StdLib_ModuleClash$ (key$, importPath$)
-    DIM act$, pl$, p AS LONG, e AS LONG, idx$, q AS LONG, f AS LONG, l$, nm$, hits$, n AS LONG
+    DIM act$, pl$, p AS LONG, idx$, q AS LONG, l$, nm$, hits$, n AS LONG
     IF LEN(StdLib_PackageStore$) = 0 OR INSTR(importPath$, StdLib_PackageStore$) <> 1 THEN EXIT FUNCTION
     act$ = StdLib_ActivePackages$
     p = 1
     DO WHILE p <= LEN(act$)
-        e = INSTR(p, act$, CHR$(10))
-        pl$ = MID$(act$, p, e - p)
-        p = e + 1
+        pl$ = StdLib_NextPart$(act$, p, CHR$(10))
         nm$ = StdLib_IndexField$(pl$, 1)
         idx$ = StdLib_ReadLines$(StdLib_PackageDir$(nm$, StdLib_IndexField$(pl$, 2)) + "index.txt")
         q = 1
         DO WHILE q <= LEN(idx$)
-            f = INSTR(q, idx$, CHR$(10))
-            l$ = MID$(idx$, q, f - q)
-            q = f + 1
+            l$ = StdLib_NextPart$(idx$, q, CHR$(10))
             IF StdLib_IndexField$(l$, 1) = "module" AND LCASE$(StdLib_IndexField$(l$, 2)) = key$ THEN
                 n = n + 1
                 IF n > 1 THEN hits$ = hits$ + " and "
