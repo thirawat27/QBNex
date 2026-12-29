@@ -83,6 +83,13 @@ FOR k = 1 TO 2
     _FREEFONT fh&
 NEXT
 PRINT "unicode text:"; px&(1) > 0; px&(2) = px&(1); right& = right1&
+' and in one that is MONOSPACE too every character is one cell wide
+img& = _NEWIMAGE(100, 50, 32)
+fh& = _LOADFONT(f$, 24, "MONOSPACE,UNICODE")
+_FONT fh&, img&
+PRINT "monospace unicode text:"; _PRINTWIDTH(s$, img&) / _FONTWIDTH(fh&)
+_FREEIMAGE img&
+_FREEFONT fh&
 KILL f$
 SYSTEM
 

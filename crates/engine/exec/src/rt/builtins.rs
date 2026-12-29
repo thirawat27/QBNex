@@ -294,14 +294,15 @@ impl<'a> RtState<'a> {
                 self.flush();
             }
         }
-        for c in b {
-            // CR returns to column 1 like LF (a line redrawn in place)
-            if *c == b'\n' || *c == b'\r' {
+        // CR returns to column 1 like LF (a line redrawn in place)
+        let line = match b.iter().rposition(|c| matches!(c, b'\n' | b'\r')) {
+            Some(end) => {
                 self.col = 1;
-            } else {
-                self.col += 1;
+                &b[end + 1..]
             }
-        }
+            None => b,
+        };
+        self.col += qb_runtime::console::utf8::cells(line);
         Ok(())
     }
     fn nl(&mut self, ch: i32) -> R<()> {

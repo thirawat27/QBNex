@@ -121,6 +121,25 @@ pub fn is_emoji_like(cp: u32) -> bool {
         || cp == 0x20E3
 }
 
+/// Whether PRINT takes `s` as UTF-8: all of it is, and it is not code page 437 box
+/// drawing that only looks so.
+pub fn is_utf8_text(s: &[u8]) -> bool {
+    std::str::from_utf8(s).is_ok() && !super::keys::box_pairs(s)
+}
+
+/// The cells `s` takes on a text page or in a terminal (a control character: one).
+pub fn cells(s: &[u8]) -> usize {
+    if s.is_ascii() || !is_utf8_text(s) {
+        return s.len();
+    }
+    let span = |c: char| match c as u32 {
+        cp if is_zero_width(cp) => 0,
+        cp if is_wide(cp) => 2,
+        _ => 1,
+    };
+    String::from_utf8_lossy(s).chars().map(span).sum()
+}
+
 /// Combining marks and joiners: attached to the previous cell, never given one.
 pub fn is_zero_width(cp: u32) -> bool {
     (0x0300..=0x036F).contains(&cp)
@@ -182,6 +201,16 @@ mod tests {
         assert_eq!(decode(&[0xED, 0xA0, 0x80]), (1, cp437(0xED)));
         assert_eq!(decode(&[0xE2, 0x82]), (1, cp437(0xE2)));
         assert_eq!(decode(&[0xF4, 0x90, 0x80, 0x80]), (1, cp437(0xF4)));
+    }
+
+    #[test]
+    fn cells_of_a_text() {
+        assert_eq!(cells(b""), 0);
+        assert_eq!(cells(b"a\tb"), 3);
+        assert_eq!(cells("กี่".as_bytes()), 1);
+        assert_eq!(cells("a一é".as_bytes()), 4);
+        assert_eq!(cells(&[0xE0, 0xB8]), 2, "no UTF-8: code page 437");
+        assert_eq!(cells(&[196, 191]), 2, "box drawing");
     }
 
     #[test]

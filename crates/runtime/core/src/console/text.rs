@@ -126,7 +126,7 @@ pub unsafe fn makefit(h: &mut dyn Host, text: &[u8]) {
         return;
     }
     if (*w).text != 0 {
-        if (*w).cursor_x as i32 + text.len() as i32 - 1 > (*w).width as i32 {
+        if (*w).cursor_x as i32 + utf8::cells(text) as i32 - 1 > (*w).width as i32 {
             newline(h);
         }
     } else {
@@ -247,7 +247,7 @@ pub unsafe fn print(h: &mut dyn Host, s: &[u8], finish_on_new_line: bool) {
     // code page 437. Taken pair by pair, the corner of a box drawn with
     // STRING$(10, 196) + CHR$(191) was one "L with middle dot" (C4 BF is U+013F); valid
     // UTF-8 that is only such pairs (CHR$(196) + CHR$(191)) is box drawing too.
-    let text_is_utf8 = std::str::from_utf8(s).is_ok() && !super::keys::box_pairs(s);
+    let text_is_utf8 = utf8::is_utf8_text(s);
     while i < len {
         let w = wp(h);
         let mut character = s[i as usize] as u32;

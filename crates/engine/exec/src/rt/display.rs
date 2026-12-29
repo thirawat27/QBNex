@@ -726,7 +726,7 @@ impl Display {
         // SAFETY: valid surfaces throughout.
         unsafe {
             if (*im(idx)).text != 0 {
-                return text.len() as i32;
+                return console::utf8::cells(text) as i32;
             }
             if text.is_empty() {
                 return 0;
@@ -734,7 +734,10 @@ impl Display {
             let f = (*im(idx)).font as i32;
             let fw = self.font_metric(f, false);
             if fw != 0 {
-                return fw * text.len() as i32;
+                // (a Unicode font: UTF-32, as in `measure_printable`)
+                let unicode = f >= 32 && self.fontflags[f as usize] & 32 != 0;
+                let count = if unicode { text.len() / 4 } else { text.len() };
+                return fw * count as i32;
             }
             let fh = self.font_metric(f, true);
             if let Some(w) = self.measure_printable(f as u32, fh, text) {

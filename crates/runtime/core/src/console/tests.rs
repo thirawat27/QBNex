@@ -392,6 +392,29 @@ fn wide_and_zero_width_characters() {
     assert_eq!(cells::content(1400 + t as i32, 4), "一\u{301}".as_bytes());
 }
 
+/// An item goes to a new line when its cells do not fit, however many bytes they take.
+#[test]
+fn an_item_is_measured_in_cells() {
+    let _g = lock();
+    let mut m = Mock::new(1450);
+    m.text(10, 5);
+    let mut put = |s: &[u8]| {
+        unsafe {
+            text::makefit(&mut m, s);
+            text::print(&mut m, s, false);
+        }
+        (m.w().cursor_y, m.w().cursor_x)
+    };
+    assert_eq!(put(b"abcd"), (1, 5));
+    // 5 cells of 3 bytes, and a mark that takes none
+    assert_eq!(put("กกกกกั".as_bytes()), (1, 10));
+    // one cell left: a wide character needs two
+    assert_eq!(put("一".as_bytes()), (2, 3));
+    // code page 437: a byte is a cell
+    assert_eq!(put(&[196; 7]), (2, 10));
+    assert_eq!(put(&[196, 191]), (3, 3));
+}
+
 #[test]
 fn locate_validation_and_hold() {
     let _g = lock();

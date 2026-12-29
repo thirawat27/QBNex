@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Linux and macOS: `CSRLIN` and `POS(0)` in a console program keep the keys typed for `INKEY$`; they were lost.
 - Browser: `_SNDOPEN` and `_SNDPLAYFILE` play the files of the program. No sound file could be opened.
 - Browser: sound stays in time after a long computation or when the page is clicked late. Every later sound came as much too late.
+- Thai and other UTF-8 text on a text page stays on its line when it fits: `PRINT` measured its bytes, three for a Thai letter. `_PRINTWIDTH` of a text page, and `TAB`, `,` and `POS` in the console, count characters too.
+- `_PRINTWIDTH` in a font opened with `"MONOSPACE,UNICODE"` gives the width of the text; it was four times as wide, and `PRINT` began a new line too early.
 
 ### Security
 
