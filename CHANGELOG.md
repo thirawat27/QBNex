@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Rust 1.101.0 builds QBNex, and the Rust crates are updated.
+- `_MEMFILL` with a value wider than a byte is about ten times as fast: 500 MB of a `LONG` take 0.03 instead of 0.35 seconds.
 
 ### Fixed
 
