@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `_FLOAT` that held a whole number and then takes an `_UNSIGNED _INTEGER64` in the same loop keeps the second value in native code.
 - Editor and formatter: an `$ELSE` inside more than 256 nested `$IF` blocks no longer upsets the blocks around it.
 - `INP(&H61)` bit 5 follows timer 2 when its reload value is 0, which counts 65536 ticks.
+- Graphics `GET` and `PUT` work with an array of 2 GB or more.
 
 ### Security
 

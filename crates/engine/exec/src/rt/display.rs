@@ -2277,7 +2277,7 @@ pub(crate) fn call_id(vm: &mut dyn VmIface<'_>, name: &str, id: super::ids::Id, 
                         (0, 0)
                     }
                 };
-                let len = (base + total).saturating_sub(elem) as i32;
+                let len = i32::try_from((base + total).saturating_sub(elem)).unwrap_or(i32::MAX);
                 if name == "sub_graphics_get" {
                     gerr(d, gfx::getput::qb_gfx_get(d.rp(), f32_(0), f32_(1), f32_(2), f32_(3), elem as *mut u8, len, u(6), i(7)));
                 } else {
