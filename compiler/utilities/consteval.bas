@@ -706,6 +706,63 @@ SUB ConstNames_Reset
     constIndexed = -1
 END SUB
 
+FUNCTION ConstDefinition% (ca$, n, i, constantName$, typeoverride, e$)
+    'name = expression from element i on: the name without its type symbol, the type that gives
+    '(0 for none) and the expression. Returns 1, with i after the comma, when another follows.
+    DIM symbol$, x$, depth AS LONG, k AS LONG
+    constantName$ = getelement$(ca$, i): i = i + 1
+    typeoverride = 0
+    symbol$ = removesymbol$(constantName$)
+    IF Error_Happened THEN EXIT FUNCTION
+    IF symbol$ <> "" THEN
+        typeoverride = typname2typ(symbol$)
+        IF Error_Happened THEN EXIT FUNCTION
+        IF typeoverride = 0 OR (typeoverride AND ISFIXEDLENGTH) <> 0 THEN Give_Error "Invalid constant type": EXIT FUNCTION
+    END IF
+
+    IF getelement$(ca$, i) <> "=" THEN Give_Error "Expected =": EXIT FUNCTION
+    i = i + 1
+
+    e$ = ""
+    FOR k = i TO n
+        x$ = getelement$(ca$, k)
+        IF x$ = "(" THEN depth = depth + 1
+        IF x$ = ")" THEN depth = depth - 1
+        IF x$ = "," AND depth = 0 THEN
+            i = k + 1
+            IF i > n - 2 THEN Give_Error "Expected CONST ... , name = value/expression": EXIT FUNCTION
+            ConstDefinition% = 1
+            EXIT FUNCTION
+        END IF
+        IF LEN(e$) = 0 THEN e$ = x$ ELSE e$ = e$ + sp + x$
+    NEXT
+END FUNCTION
+
+FUNCTION ConstReadable$ (e$)
+    'e$ as it is written, for Evaluate_Expression$: the length after a string literal
+    '("abc",3) and the value before a number (1000,1E3) are left out
+    DIM x$, r$, k AS LONG
+    FOR k = 1 TO numelements(e$)
+        x$ = getelement$(e$, k)
+        IF LEN(x$) > 1 THEN
+            IF ASC(x$, 1) = 34 THEN x$ = LEFT$(x$, _INSTRREV(x$, ",") - 1) ELSE x$ = MID$(x$, INSTR(x$, ",") + 1)
+        END IF
+        IF LEN(r$) = 0 THEN r$ = x$ ELSE r$ = r$ + " " + x$
+    NEXT
+    ConstReadable$ = r$
+END FUNCTION
+
+SUB JoinPeriods (a$, ca$)
+    'a . b as one name in both forms of the line
+    DIM i AS LONG
+    i = INSTR(a$, sp + "." + sp)
+    DO WHILE i
+        a$ = LEFT$(a$, i - 1) + fix046$ + RIGHT$(a$, LEN(a$) - i - 2)
+        ca$ = LEFT$(ca$, i - 1) + fix046$ + RIGHT$(ca$, LEN(ca$) - i - 2)
+        i = INSTR(a$, sp + "." + sp)
+    LOOP
+END SUB
+
 FUNCTION PP_PlainNumbers$ (e$)
     'The numbers with an exponent (1E6, 2.5D-3) of the upper-case expression e$ written out, for
     'the evaluator below reads digits only. An expression without a function or _PI is left as

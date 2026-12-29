@@ -71,19 +71,8 @@ IF n >= 1 THEN
 
         IF closedmain = 0 THEN closemain
 
-        'check for open controls (copy #2)
-        IF controllevel <> 0 THEN
-        a$ = "Unidentified open control block"
-        SELECT CASE controltype(controllevel)
-        CASE 1: a$ = "IF without END IF"
-        CASE 2: a$ = "FOR without NEXT"
-        CASE 3, 4: a$ = "DO without LOOP"
-        CASE 5: a$ = "WHILE without WEND"
-        CASE 10 TO 19: a$ = "SELECT CASE without END SELECT"
-        END SELECT
-        ControlBlock_ReportAt
-        GOTO errmes
-    END IF
+        ControlBlock_CheckClosed
+        IF Error_Happened THEN GOTO errmes
 
     subfunc = RTRIM$(id.callname) 'SUB_..."
     IrBeginFn LTRIM$(RTRIM$(removecast$(RTRIM$(id.callname)))), ""
@@ -324,19 +313,8 @@ IF n = 2 THEN
             'END SUB must close a SUB and END FUNCTION a FUNCTION (as in QBasic)
             IF (sf = 2) <> (LEFT$(subfunc, 4) = "SUB_") THEN a$ = "END " + secondelement$ + " without " + secondelement$: GOTO errmes
 
-            'check for open controls (copy #3)
-            IF controllevel <> 0 THEN
-            a$ = "Unidentified open control block"
-            SELECT CASE controltype(controllevel)
-            CASE 1: a$ = "IF without END IF"
-            CASE 2: a$ = "FOR without NEXT"
-            CASE 3, 4: a$ = "DO without LOOP"
-            CASE 5: a$ = "WHILE without WEND"
-            CASE 10 TO 19: a$ = "SELECT CASE without END SELECT"
-            END SELECT
-            ControlBlock_ReportAt
-            GOTO errmes
-        END IF
+            ControlBlock_CheckClosed
+            IF Error_Happened THEN GOTO errmes
 
         staticarraylist = "": staticarraylistn = 0 'remove previously listed arrays
         dimstatic = 0
@@ -387,37 +365,8 @@ IF n >= 1 AND firstelement$ = "CONST" THEN
     i = 2
 
     constdefpending:
-    pending = 0
-
-    n$ = getelement$(ca$, i): i = i + 1
-    typeoverride = 0
-    s$ = removesymbol$(n$)
+    pending = ConstDefinition%(ca$, n, i, n$, typeoverride, e$)
     IF Error_Happened THEN GOTO errmes
-    IF s$ <> "" THEN
-        typeoverride = typname2typ(s$)
-        IF Error_Happened THEN GOTO errmes
-        IF typeoverride AND ISFIXEDLENGTH THEN a$ = "Invalid constant type": GOTO errmes
-        IF typeoverride = 0 THEN a$ = "Invalid constant type": GOTO errmes
-    END IF
-
-    IF getelement$(a$, i) <> "=" THEN a$ = "Expected =": GOTO errmes
-    i = i + 1
-
-    'get expression
-    e$ = ""
-    B = 0
-    FOR i2 = i TO n
-        e2$ = getelement$(ca$, i2)
-        IF e2$ = "(" THEN B = B + 1
-        IF e2$ = ")" THEN B = B - 1
-        IF e2$ = "," AND B = 0 THEN
-            pending = 1
-            i = i2 + 1
-            IF i > n - 2 THEN a$ = "Expected CONST ... , name = value/expression": GOTO errmes
-            EXIT FOR
-        END IF
-        IF LEN(e$) = 0 THEN e$ = e2$ ELSE e$ = e$ + sp + e2$
-    NEXT
 
     e$ = fixoperationorder(e$)
     IF Error_Happened THEN GOTO errmes

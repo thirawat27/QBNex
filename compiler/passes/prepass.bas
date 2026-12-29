@@ -402,13 +402,8 @@
                                                         IF subfuncn > 0 AND closedsubfunc <> 0 THEN a$ = "Statement cannot be placed between SUB/FUNCTIONs": GOTO errmes
 
                                                         'convert periods to _046_
-                                                        i2 = INSTR(a$, sp + "." + sp)
-                                                        IF i2 THEN
-                                                            DO
-                                                                a$ = LEFT$(a$, i2 - 1) + fix046$ + RIGHT$(a$, LEN(a$) - i2 - 2)
-                                                                ca$ = LEFT$(ca$, i2 - 1) + fix046$ + RIGHT$(ca$, LEN(ca$) - i2 - 2)
-                                                                i2 = INSTR(a$, sp + "." + sp)
-                                                            LOOP UNTIL i2 = 0
+                                                        IF INSTR(a$, sp + "." + sp) THEN
+                                                            JoinPeriods a$, ca$
                                                             n = numelements(a$)
                                                             firstelement$ = getelement(a$, 1): secondelement$ = getelement(a$, 2)
                                                         END IF
@@ -416,55 +411,9 @@
                                                         IF n < 3 THEN a$ = "Expected CONST name = value/expression": GOTO errmes
                                                         i = 2
                                                         constdefpendingpp:
-                                                        pending = 0
-
-                                                        n$ = getelement$(ca$, i): i = i + 1
-                                                        typeoverride = 0
-                                                        s$ = removesymbol$(n$)
+                                                        pending = ConstDefinition%(ca$, n, i, n$, typeoverride, e$)
                                                         IF Error_Happened THEN GOTO errmes
-                                                        IF s$ <> "" THEN
-                                                            typeoverride = typname2typ(s$)
-                                                            IF Error_Happened THEN GOTO errmes
-                                                            IF typeoverride AND ISFIXEDLENGTH THEN a$ = "Invalid constant type": GOTO errmes
-                                                            IF typeoverride = 0 THEN a$ = "Invalid constant type": GOTO errmes
-                                                        END IF
-
-                                                        IF getelement$(a$, i) <> "=" THEN a$ = "Expected =": GOTO errmes
-                                                        i = i + 1
-
-                                                        'get expression
-                                                        e$ = ""
-                                                        readable_e$ = ""
-                                                        B = 0
-                                                        FOR i2 = i TO n
-                                                            e2$ = getelement$(ca$, i2)
-                                                            IF e2$ = "(" THEN B = B + 1
-                                                            IF e2$ = ")" THEN B = B - 1
-                                                            IF e2$ = "," AND B = 0 THEN
-                                                                pending = 1
-                                                                i = i2 + 1
-                                                                IF i > n - 2 THEN a$ = "Expected CONST ... , name = value/expression": GOTO errmes
-                                                                EXIT FOR
-                                                            END IF
-                                                            IF LEN(e$) = 0 THEN e$ = e2$ ELSE e$ = e$ + sp + e2$
-
-                                                            e3$ = e2$
-                                                            IF LEN(e2$) > 1 THEN
-                                                                IF ASC(e2$, 1) = 34 THEN
-                                                                    removeComma = _INSTRREV(e2$, ",")
-                                                                    e3$ = LEFT$(e2$, removeComma - 1)
-                                                                ELSE
-                                                                    removeComma = INSTR(e2$, ",")
-                                                                    e3$ = MID$(e2$, removeComma + 1)
-                                                                END IF
-                                                            END IF
-
-                                                            IF LEN(readable_e$) = 0 THEN
-                                                                readable_e$ = e3$
-                                                            ELSE
-                                                                readable_e$ = readable_e$ + " " + e3$
-                                                            END IF
-                                                        NEXT
+                                                        readable_e$ = ConstReadable$(e$)
 
                                                         'intercept current expression and pass it through Evaluate_Expression$
                                                         '(unless it is a literal string)
@@ -674,13 +623,8 @@
                                                     END IF
 
                                                     'convert periods to _046_
-                                                    i2 = INSTR(a$, sp + "." + sp)
-                                                    IF i2 THEN
-                                                        DO
-                                                            a$ = LEFT$(a$, i2 - 1) + fix046$ + RIGHT$(a$, LEN(a$) - i2 - 2)
-                                                            ca$ = LEFT$(ca$, i2 - 1) + fix046$ + RIGHT$(ca$, LEN(ca$) - i2 - 2)
-                                                            i2 = INSTR(a$, sp + "." + sp)
-                                                        LOOP UNTIL i2 = 0
+                                                    IF INSTR(a$, sp + "." + sp) THEN
+                                                        JoinPeriods a$, ca$
                                                         n = numelements(a$)
                                                         firstelement$ = getelement(a$, 1): secondelement$ = getelement(a$, 2)
                                                     END IF

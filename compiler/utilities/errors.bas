@@ -105,6 +105,22 @@ SUB ControlBlock_ReportAt
     END IF
 END SUB
 
+SUB ControlBlock_CheckClosed
+    'a procedure or the program ends here: the error of a block that is still open
+    DIM text$
+    IF controllevel = 0 THEN EXIT SUB
+    text$ = "Unidentified open control block"
+    SELECT CASE controltype(controllevel)
+        CASE 1: text$ = "IF without END IF"
+        CASE 2: text$ = "FOR without NEXT"
+        CASE 3, 4: text$ = "DO without LOOP"
+        CASE 5: text$ = "WHILE without WEND"
+        CASE 10 TO 19: text$ = "SELECT CASE without END SELECT"
+    END SELECT
+    ControlBlock_ReportAt
+    Give_Error text$
+END SUB
+
 SUB HandleFrontendErrorAndExit (errMessage$)
     DIM fullContext AS STRING
     DIM secondaryContext AS STRING

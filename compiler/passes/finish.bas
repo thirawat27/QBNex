@@ -1,18 +1,7 @@
 ' After the last line: open blocks, another pass, the executable, error traps (part of qbnex.bas)
 
-'check for open controls (copy #1)
-IF controllevel THEN
-    a$ = "Unidentified open control block"
-    SELECT CASE controltype(controllevel)
-    CASE 1: a$ = "IF without END IF"
-    CASE 2: a$ = "FOR without NEXT"
-    CASE 3, 4: a$ = "DO without LOOP"
-    CASE 5: a$ = "WHILE without WEND"
-    CASE 10 TO 19: a$ = "SELECT CASE without END SELECT"
-    END SELECT
-    ControlBlock_ReportAt
-    GOTO errmes
-END IF
+ControlBlock_CheckClosed
+IF Error_Happened THEN GOTO errmes
 IF ExecCounter > 0 THEN
     linenumber = ExecRef(ExecCounter)
     IF LEN(ExecRefFile(ExecCounter)) THEN inclevel = 1: incname$(1) = ExecRefFile(ExecCounter): inclinenumber(1) = linenumber
