@@ -378,11 +378,11 @@ fn id_order(a: &ResId, b: &ResId) -> std::cmp::Ordering {
     }
 }
 
-/// The bytes of a resource section at `rva` holding `res`.
-pub fn build_resource_section(res: &[Resource], rva: u32) -> Vec<u8> {
-    // type -> name -> (lang, data index)
-    // (language, index into `res`) per name, names per type
-    type Names = Vec<(ResId, Vec<(u16, usize)>)>;
+/// The names of one type, each with its (language, index of the resource) pairs.
+type Names = Vec<(ResId, Vec<(u16, usize)>)>;
+
+/// The resources as type -> name -> language, in the order the section needs.
+fn resource_tree(res: &[Resource]) -> Vec<(ResId, Names)> {
     let mut tree: Vec<(ResId, Names)> = Vec::new();
     for (i, r) in res.iter().enumerate() {
         let t = match tree.iter().position(|(k, _)| *k == r.kind) {
@@ -409,6 +409,12 @@ pub fn build_resource_section(res: &[Resource], rva: u32) -> Vec<u8> {
             langs.sort_by_key(|l| l.0);
         }
     }
+    tree
+}
+
+/// The bytes of a resource section at `rva` holding `res`.
+pub fn build_resource_section(res: &[Resource], rva: u32) -> Vec<u8> {
+    let tree = resource_tree(res);
     let dir_size = |n: usize| 16 + 8 * n;
     // layout: every directory, then the data entries, then the names, then the data
     let mut dirs_len = dir_size(tree.len());
