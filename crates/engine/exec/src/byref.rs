@@ -90,167 +90,194 @@ struct FnInfo {
 /// `(function, parameter)` pairs (lowered function order: `order[k]` is the
 /// index in `src.funcs`) whose BYREF parameter must refer to its argument.
 pub(crate) fn reference_params(src: &ir::Module, order: &[usize]) -> HashSet<(usize, usize)> {
-    let fidx: HashMap<&str, usize> = order.iter().enumerate().map(|(k, &i)| (src.funcs[i].name.as_str(), k)).collect();
-    // module-level storage: globals, then every function's statics
-    let mut module: HashMap<(usize, &str), u32> = HashMap::new();
-    for g in &src.globals {
-        let id = module.len() as u32;
-        module.entry((usize::MAX, g.name.as_str())).or_insert(id);
-    }
-    for (k, &fi) in order.iter().enumerate() {
-        for l in src.funcs[fi].locals.iter().filter(|l| l.kind == VarKind::Static) {
-            let id = module.len() as u32;
-            module.entry((k, l.name.as_str())).or_insert(id);
-        }
-    }
-    let n_module = module.len() as u32;
-    let mut next_local = n_module;
-    let mut infos = Vec::with_capacity(order.len());
-    for (k, &fi) in order.iter().enumerate() {
-        let f = &src.funcs[fi];
-        let mut own: HashMap<&str, Res> = HashMap::new();
-        for (j, p) in f.params.iter().enumerate() {
-            let byref = matches!(p.kind, VarKind::Param { byref: true }) || p.array;
-            let r = if byref {
-                Res::Param(j)
-            } else {
-                next_local += 1;
-                Res::Key(next_local - 1)
-            };
-            own.insert(p.name.as_str(), r);
-        }
-        for l in &f.locals {
-            let r = if l.kind == VarKind::Static {
-                Res::Key(module[&(k, l.name.as_str())])
-            } else {
-                next_local += 1;
-                Res::Key(next_local - 1)
-            };
-            own.insert(l.name.as_str(), r);
-        }
-        let resolve = |n: &str| -> Option<Res> { own.get(n).copied().or_else(|| module.get(&(usize::MAX, n)).map(|&g| Res::Key(g))) };
-        let mut info = FnInfo { touch: Bits::new(n_module as usize), written: Bits::new(n_module as usize), pwritten: vec![false; f.params.len()], sites: Vec::new() };
-        // register -> variable whose address it holds (addr / aref / aaddr)
-        let mut addr_of: HashMap<u32, Res> = HashMap::new();
-        for i in &f.body {
-            let (var, write) = match i {
-                Inst::Load { var, .. } | Inst::LBound { var, .. } | Inst::UBound { var, .. } => (Some(var), false),
-                Inst::Store { var, .. } | Inst::Dim { var, .. } | Inst::Erase { var } => (Some(var), true),
-                Inst::Addr { dst, var } | Inst::ARef { dst, var } | Inst::AAddr { dst, var, .. } => {
-                    if let Some(r) = resolve(var) {
-                        addr_of.insert(*dst, r);
-                    }
-                    (Some(var), true)
-                }
-                _ => (None, false),
-            };
-            if let Some(r) = var.and_then(|v| resolve(v)) {
-                match r {
-                    Res::Key(g) if g < n_module => {
-                        info.touch.set(g);
-                        if write {
-                            info.written.set(g);
-                        }
-                    }
-                    Res::Param(j) if write => info.pwritten[j] = true,
-                    _ => {}
-                }
-            }
-            if let Inst::Call { func, args, .. } = i
-                && let Some(&callee) = fidx.get(func.as_str())
-            {
-                info.sites.push(Site { callee, args: args.iter().map(|a| addr_of.get(a).copied()).collect() });
-            }
-            // a register redefined by anything else no longer holds that address
-            if !matches!(i, Inst::Addr { .. } | Inst::ARef { .. } | Inst::AAddr { .. })
-                && let Some(d) = def_reg(i)
-            {
-                addr_of.remove(&d);
-            }
-        }
-        infos.push(info);
-    }
-    // what each function uses through its callees too
-    loop {
-        let mut changed = false;
-        for k in 0..infos.len() {
-            let callees: Vec<usize> = infos[k].sites.iter().map(|s| s.callee).collect();
-            for g in callees {
-                if g == k {
-                    continue;
-                }
-                let (t, w) = (infos[g].touch.clone(), infos[g].written.clone());
-                changed |= infos[k].touch.or(&t);
-                changed |= infos[k].written.or(&w);
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    // storage each BYREF parameter may stand for, over all call sites
-    let mut alias: Vec<Vec<HashSet<u32>>> = order.iter().map(|&fi| vec![HashSet::new(); src.funcs[fi].params.len()]).collect();
-    loop {
-        let mut changed = false;
-        for (c, info) in infos.iter().enumerate() {
-            for s in &info.sites {
-                for (j, a) in s.args.iter().enumerate() {
-                    let Some(r) = a else { continue };
-                    let keys = keys_of(&alias, c, *r);
-                    if j < alias[s.callee].len() {
-                        for key in keys {
-                            changed |= alias[s.callee][j].insert(key);
-                        }
-                    }
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    let funcs: Vec<&ir::Func> = order.iter().map(|&i| &src.funcs[i]).collect();
+    let mut a = Analysis::new(src, &funcs);
+    a.add_callees_use();
+    let alias = a.aliases(&funcs);
     let mut out = HashSet::new();
-    for (f, info) in infos.iter().enumerate() {
-        let params = &src.funcs[order[f]].params;
-        for (j, p) in params.iter().enumerate() {
-            if p.array || !matches!(p.kind, VarKind::Param { byref: true }) {
-                continue;
+    a.reached_by_name(&funcs, &alias, &mut out);
+    a.sharing_arguments(&funcs, &alias, &mut out);
+    out
+}
+
+/// A scalar or array element passed BYREF.
+fn is_byref_scalar(p: &ir::VarDecl) -> bool {
+    !p.array && matches!(p.kind, VarKind::Param { byref: true })
+}
+
+/// Per function and parameter: the storage it may stand for.
+type Aliases = Vec<Vec<HashSet<u32>>>;
+
+/// Names of module-level storage: `(usize::MAX, name)` for a global, `(function, name)`
+/// for a static.
+type ModuleIds<'a> = HashMap<(usize, &'a str), u32>;
+
+struct Analysis {
+    /// storage ids below this are module-level
+    n_module: u32,
+    infos: Vec<FnInfo>,
+}
+
+impl Analysis {
+    fn new(src: &ir::Module, funcs: &[&ir::Func]) -> Analysis {
+        // module-level storage: globals, then every function's statics
+        let mut module: ModuleIds = HashMap::new();
+        for g in &src.globals {
+            let id = module.len() as u32;
+            module.entry((usize::MAX, g.name.as_str())).or_insert(id);
+        }
+        for (k, f) in funcs.iter().enumerate() {
+            for l in f.locals.iter().filter(|l| l.kind == VarKind::Static) {
+                let id = module.len() as u32;
+                module.entry((k, l.name.as_str())).or_insert(id);
             }
-            // 1. the callee reaches the argument by its module-level name (a moved
-            // string is seen as empty even when only read)
-            let moved = is_string(p);
-            let named = alias[f][j]
-                .iter()
-                .any(|&g| g < n_module && info.touch.get(g) && (moved || info.pwritten[j] || info.written.get(g)));
-            if named {
-                out.insert((f, j));
+        }
+        let n_module = module.len() as u32;
+        let index: HashMap<&str, usize> = funcs.iter().enumerate().map(|(k, f)| (f.name.as_str(), k)).collect();
+        let mut next_local = n_module;
+        let infos = funcs
+            .iter()
+            .enumerate()
+            .map(|(k, f)| {
+                let own = own_names(k, f, &module, &mut next_local);
+                let resolve = |n: &str| own.get(n).copied().or_else(|| module.get(&(usize::MAX, n)).map(|&g| Res::Key(g)));
+                fn_info(f, n_module, resolve, &index)
+            })
+            .collect();
+        Analysis { n_module, infos }
+    }
+
+    /// Adds what each function uses through its callees to its own use.
+    fn add_callees_use(&mut self) {
+        let infos = &mut self.infos;
+        loop {
+            let mut changed = false;
+            for k in 0..infos.len() {
+                let callees: Vec<usize> = infos[k].sites.iter().map(|s| s.callee).filter(|&g| g != k).collect();
+                for g in callees {
+                    let (t, w) = (infos[g].touch.clone(), infos[g].written.clone());
+                    changed |= infos[k].touch.or(&t);
+                    changed |= infos[k].written.or(&w);
+                }
+            }
+            if !changed {
+                break;
             }
         }
     }
-    // 2. arguments of one call that share storage
-    for (c, info) in infos.iter().enumerate() {
-        for s in &info.sites {
-            let keys: Vec<HashSet<u32>> = s.args.iter().map(|a| a.map(|r| keys_of(&alias, c, r)).unwrap_or_default()).collect();
-            let cp = &src.funcs[order[s.callee]].params;
+
+    /// Storage each BYREF parameter may stand for, over all call sites.
+    fn aliases(&self, funcs: &[&ir::Func]) -> Aliases {
+        let mut alias: Aliases = funcs.iter().map(|f| vec![HashSet::new(); f.params.len()]).collect();
+        loop {
+            let mut changed = false;
+            for (c, info) in self.infos.iter().enumerate() {
+                for s in &info.sites {
+                    for (j, r) in s.args.iter().enumerate().filter_map(|(j, a)| Some((j, (*a)?))) {
+                        let keys = keys_of(&alias, c, r);
+                        let Some(of_param) = alias[s.callee].get_mut(j) else { continue };
+                        for key in keys {
+                            changed |= of_param.insert(key);
+                        }
+                    }
+                }
+            }
+            if !changed {
+                return alias;
+            }
+        }
+    }
+
+    /// Rule 1: the callee reaches the argument by its module-level name (a moved string is
+    /// seen as empty even when only read).
+    fn reached_by_name(&self, funcs: &[&ir::Func], alias: &Aliases, out: &mut HashSet<(usize, usize)>) {
+        for (f, info) in self.infos.iter().enumerate() {
+            for (j, p) in funcs[f].params.iter().enumerate().filter(|(_, p)| is_byref_scalar(p)) {
+                let seen = is_string(p) || info.pwritten[j];
+                if alias[f][j].iter().any(|&g| g < self.n_module && info.touch.get(g) && (seen || info.written.get(g))) {
+                    out.insert((f, j));
+                }
+            }
+        }
+    }
+
+    /// Rule 2: arguments of one call that share storage.
+    fn sharing_arguments(&self, funcs: &[&ir::Func], alias: &Aliases, out: &mut HashSet<(usize, usize)>) {
+        for (c, s) in self.infos.iter().enumerate().flat_map(|(c, info)| info.sites.iter().map(move |s| (c, s))) {
+            let keys: Vec<HashSet<u32>> = s.args.iter().map(|a| a.map(|r| keys_of(alias, c, r)).unwrap_or_default()).collect();
+            let params = &funcs[s.callee].params;
             // a moved string matters as much as a write: the other argument gets ""
             let written = |j: usize| {
-                infos[s.callee].pwritten.get(j).copied().unwrap_or(false) || cp.get(j).is_some_and(is_string)
+                self.infos[s.callee].pwritten.get(j).copied().unwrap_or(false) || params.get(j).is_some_and(is_string)
             };
             for i in 0..keys.len() {
                 for j in i + 1..keys.len() {
                     if keys[i].is_disjoint(&keys[j]) || !(written(i) || written(j)) {
                         continue;
                     }
-                    for x in [i, j] {
-                        if cp.get(x).is_some_and(|p| !p.array && matches!(p.kind, VarKind::Param { byref: true })) {
-                            out.insert((s.callee, x));
-                        }
-                    }
+                    out.extend([i, j].into_iter().filter(|&x| params.get(x).is_some_and(is_byref_scalar)).map(|x| (s.callee, x)));
                 }
             }
         }
     }
-    out
+}
+
+/// What the parameters and locals of `f` (function `k`) stand for.
+fn own_names<'a>(k: usize, f: &'a ir::Func, module: &ModuleIds, next_local: &mut u32) -> HashMap<&'a str, Res> {
+    let mut local = || {
+        *next_local += 1;
+        Res::Key(*next_local - 1)
+    };
+    let mut own = HashMap::new();
+    for (j, p) in f.params.iter().enumerate() {
+        let byref = matches!(p.kind, VarKind::Param { byref: true }) || p.array;
+        own.insert(p.name.as_str(), if byref { Res::Param(j) } else { local() });
+    }
+    for l in &f.locals {
+        let r = if l.kind == VarKind::Static { Res::Key(module[&(k, l.name.as_str())]) } else { local() };
+        own.insert(l.name.as_str(), r);
+    }
+    own
+}
+
+/// What `f` itself uses and calls.
+fn fn_info(f: &ir::Func, n_module: u32, resolve: impl Fn(&str) -> Option<Res>, index: &HashMap<&str, usize>) -> FnInfo {
+    let mut info = FnInfo { touch: Bits::new(n_module as usize), written: Bits::new(n_module as usize), pwritten: vec![false; f.params.len()], sites: Vec::new() };
+    // register -> variable whose address it holds (addr / aref / aaddr)
+    let mut addr_of: HashMap<u32, Res> = HashMap::new();
+    for i in &f.body {
+        let (var, write) = match i {
+            Inst::Load { var, .. } | Inst::LBound { var, .. } | Inst::UBound { var, .. } => (Some(var), false),
+            Inst::Store { var, .. } | Inst::Dim { var, .. } | Inst::Erase { var } => (Some(var), true),
+            Inst::Addr { var, .. } | Inst::ARef { var, .. } | Inst::AAddr { var, .. } => (Some(var), true),
+            _ => (None, false),
+        };
+        let place = var.and_then(|v| resolve(v));
+        match place {
+            Some(Res::Key(g)) if g < n_module => {
+                info.touch.set(g);
+                if write {
+                    info.written.set(g);
+                }
+            }
+            Some(Res::Param(j)) if write => info.pwritten[j] = true,
+            _ => {}
+        }
+        if let Inst::Call { func, args, .. } = i
+            && let Some(&callee) = index.get(func.as_str())
+        {
+            info.sites.push(Site { callee, args: args.iter().map(|a| addr_of.get(a).copied()).collect() });
+        }
+        if let Inst::Addr { dst, .. } | Inst::ARef { dst, .. } | Inst::AAddr { dst, .. } = i {
+            if let Some(r) = place {
+                addr_of.insert(*dst, r);
+            }
+        } else if let Some(d) = def_reg(i) {
+            // a register redefined by anything else no longer holds that address
+            addr_of.remove(&d);
+        }
+    }
+    info
 }
 
 /// A scalar string parameter (variable-length or `STRING * n`), which a call
