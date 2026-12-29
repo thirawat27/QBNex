@@ -121,7 +121,11 @@ FUNCTION Path_Ext$ (p AS STRING)
     DIM b AS STRING, i AS LONG
     b = Path_Base$(p)
     FOR i = LEN(b) TO 2 STEP -1
-        IF MID$(b, i, 1) = "." THEN Path_Ext$ = MID$(b, i): EXIT FUNCTION
+        IF MID$(b, i, 1) = "." THEN
+            ' dots at the start belong to the name: "..", ".bashrc"
+            IF LEFT$(b, i - 1) <> STRING$(i - 1, ".") THEN Path_Ext$ = MID$(b, i)
+            EXIT FUNCTION
+        END IF
     NEXT
 END FUNCTION
 
