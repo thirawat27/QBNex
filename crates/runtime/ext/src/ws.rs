@@ -499,10 +499,8 @@ mod imp {
         }
     }
 
-    pub fn connect(url: &str, headers: &str, timeout_ms: i64, extra_roots: Option<&[u8]>) -> Result<Conn, String> {
-        let t = parse_url(url)?;
-        let timeout = Duration::from_millis(if timeout_ms <= 0 { 30_000 } else { timeout_ms as u64 });
-        let deadline = Instant::now() + timeout;
+    /// The first address of the host that answers before `deadline`.
+    fn connect_tcp(t: &Target, deadline: Instant) -> Result<TcpStream, String> {
         let addrs: Vec<_> = (t.host.as_str(), t.port).to_socket_addrs().map_err(|e| format!("cannot find {}: {e}", t.host))?.collect();
         let mut last = format!("cannot find {}", t.host);
         let mut tcp = None;
@@ -522,17 +520,11 @@ mod imp {
         }
         let tcp = tcp.ok_or(last)?;
         let _ = tcp.set_nodelay(true);
-        let tcp = Socket { tcp, deadline: Some(deadline) };
-        let mut stream = if t.tls {
-            let name = rustls::pki_types::ServerName::try_from(t.host.clone()).map_err(|e| format!("{}: {e}", t.host))?;
-            let conn = rustls::ClientConnection::new(tls_config(extra_roots)?, name).map_err(|e| e.to_string())?;
-            Stream::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
-        } else {
-            Stream::Plain(tcp)
-        };
+        Ok(tcp)
+    }
 
-        use base64::Engine as _;
-        let key = base64::engine::general_purpose::STANDARD.encode(random::<16>());
+    /// The request that turns the connection into a WebSocket, with the program's `headers`.
+    fn upgrade_request(t: &Target, headers: &str, key: &str) -> Result<String, String> {
         let default_port = if t.tls { 443 } else { 80 };
         let host_header = match (t.host.contains(':'), t.port == default_port) {
             (true, true) => format!("[{}]", t.host),
@@ -553,10 +545,11 @@ mod imp {
             req.push_str(&format!("{k}: {}\r\n", v.trim()));
         }
         req.push_str("\r\n");
-        stream.write_all(req.as_bytes()).map_err(|e| io_err(e, "cannot send the WebSocket request"))?;
-        stream.flush().map_err(|e| io_err(e, "cannot send the WebSocket request"))?;
+        Ok(req)
+    }
 
-        // the answer's head; bytes after it are already frames
+    /// The head of the server's answer, and the bytes after it: they are already frames.
+    fn read_head(stream: &mut Stream) -> Result<(String, Vec<u8>), String> {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
         let end = loop {
@@ -573,8 +566,12 @@ mod imp {
                 Err(e) => return Err(io_err(e, "no answer from the WebSocket server")),
             }
         };
-        let head = String::from_utf8_lossy(&buf[..end]).into_owned();
-        let rest = buf[end..].to_vec();
+        let rest = buf.split_off(end);
+        Ok((String::from_utf8_lossy(&buf).into_owned(), rest))
+    }
+
+    /// Whether the server agreed to the WebSocket asked for with `key`.
+    fn check_answer(head: &str, key: &str) -> Result<(), String> {
         let mut lines = head.split("\r\n");
         let status_line = lines.next().unwrap_or("");
         let status: u16 = status_line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -600,12 +597,36 @@ mod imp {
         if !upgrade || !connection {
             return Err("the server's answer lacks \"Upgrade: websocket\" or \"Connection: Upgrade\"".into());
         }
-        if accept != accept_key(&key) {
+        if accept != accept_key(key) {
             return Err("the server answered with a wrong Sec-WebSocket-Accept".into());
         }
         if !extensions.is_empty() {
             return Err(format!("the server turned on an extension that was not asked for: {extensions}"));
         }
+        Ok(())
+    }
+
+    pub fn connect(url: &str, headers: &str, timeout_ms: i64, extra_roots: Option<&[u8]>) -> Result<Conn, String> {
+        let t = parse_url(url)?;
+        let timeout = Duration::from_millis(if timeout_ms <= 0 { 30_000 } else { timeout_ms as u64 });
+        let deadline = Instant::now() + timeout;
+        let tcp = Socket { tcp: connect_tcp(&t, deadline)?, deadline: Some(deadline) };
+        let mut stream = if t.tls {
+            let name = rustls::pki_types::ServerName::try_from(t.host.clone()).map_err(|e| format!("{}: {e}", t.host))?;
+            let conn = rustls::ClientConnection::new(tls_config(extra_roots)?, name).map_err(|e| e.to_string())?;
+            Stream::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
+        } else {
+            Stream::Plain(tcp)
+        };
+
+        use base64::Engine as _;
+        let key = base64::engine::general_purpose::STANDARD.encode(random::<16>());
+        let req = upgrade_request(&t, headers, &key)?;
+        stream.write_all(req.as_bytes()).map_err(|e| io_err(e, "cannot send the WebSocket request"))?;
+        stream.flush().map_err(|e| io_err(e, "cannot send the WebSocket request"))?;
+
+        let (head, rest) = read_head(&mut stream)?;
+        check_answer(&head, &key)?;
 
         // the thread polls: a short read timeout lets it send between reads
         let socket = stream.socket();
@@ -625,6 +646,12 @@ mod imp {
             })
             .map_err(|e| e.to_string())?;
         Ok(Conn { tx: out_tx, rx: in_rx, waiting: VecDeque::new(), held, queued, max_queued: MAX_QUEUED, ended, close_sent: false })
+    }
+
+    /// Closes the connection for what the server did wrong.
+    fn refuse(w: &mut Wire, ended: &Mutex<Ended>, code: u16, why: &str) {
+        w.last(&close_payload(code, b""));
+        finish(ended, code, String::new(), format!("the WebSocket was closed: {why}"));
     }
 
     fn finish(ended: &Mutex<Ended>, code: u16, reason: String, error: String) {
@@ -816,18 +843,15 @@ mod imp {
                             0 => match partial.as_mut() {
                                 Some((_, d)) if d.len() + payload.len() <= MAX_MESSAGE => d.extend_from_slice(&payload),
                                 Some(_) => {
-                                    w.last(&close_payload(1009, b""));
-                                    return finish(&ended, 1009, String::new(), "the WebSocket was closed: a message is too big".into());
+                                    return refuse(&mut w, &ended, 1009, "a message is too big");
                                 }
                                 None => {
-                                    w.last(&close_payload(1002, b""));
-                                    return finish(&ended, 1002, String::new(), "the WebSocket was closed: a continuation with no message".into());
+                                    return refuse(&mut w, &ended, 1002, "a continuation with no message");
                                 }
                             },
                             1 | 2 => {
                                 if partial.is_some() {
-                                    w.last(&close_payload(1002, b""));
-                                    return finish(&ended, 1002, String::new(), "the WebSocket was closed: a new message inside another".into());
+                                    return refuse(&mut w, &ended, 1002, "a new message inside another");
                                 }
                                 partial = Some((op == 2, payload));
                             }
@@ -858,8 +882,7 @@ mod imp {
                             }
                             10 => {}
                             _ => {
-                                w.last(&close_payload(1002, b""));
-                                return finish(&ended, 1002, String::new(), format!("the WebSocket was closed: unknown opcode {op}"));
+                                return refuse(&mut w, &ended, 1002, &format!("unknown opcode {op}"));
                             }
                         }
                         // the program may have dropped the receiving end: keep going to close cleanly
@@ -868,8 +891,7 @@ mod imp {
                             && let Some((binary, data)) = partial.take()
                         {
                             if !binary && std::str::from_utf8(&data).is_err() {
-                                w.last(&close_payload(1007, b""));
-                                return finish(&ended, 1007, String::new(), "the WebSocket was closed: a text message is not UTF-8".into());
+                                return refuse(&mut w, &ended, 1007, "a text message is not UTF-8");
                             }
                             let m = Message { binary, data };
                             held.fetch_add(weight(&m), Ordering::AcqRel);
