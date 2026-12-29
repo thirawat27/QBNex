@@ -6,7 +6,9 @@ IF n >= 1 THEN
         IF n = 1 THEN a$ = "Expected SHARED ...": GOTO errmes
         i = 2
         IF subfuncn = 0 THEN a$ = "SHARED must be used within a SUB/FUNCTION": GOTO errmes
-
+        'the FUNCTION made from a DEF FN (utilities\deffn.bas) lists every name it uses
+        fromDefFn = 0
+        IF getelement$(a$, 2) = "QBNEX_DEFFN" THEN fromDefFn = -1: i = 3
 
         subfuncshr:
 
@@ -50,8 +52,15 @@ IF n >= 1 THEN
 
             IF LEN(s$) <> 0 AND LEN(t$) <> 0 THEN a$ = "Expected symbol or AS type after variable name": GOTO errmes
 
+            'a name of a DEF FN means what it means in the main module
+            IF fromDefFn THEN
+                GOSUB DefFnName
+                IF Error_Happened THEN GOTO errmes
+                IF try THEN GOTO shrnext
+            END IF
+
             'no symbol of type specified, apply default
-            IF s$ = "" AND t$ = "" THEN s$ = defaultsymbol$(n$)
+            IF s$ = "" AND t$ = "" AND method = 1 THEN s$ = defaultsymbol$(n$)
 
             NormalSharedBlock:
             'switch to main module
@@ -123,6 +132,7 @@ IF n >= 1 THEN
 
             IF newSharedSyntax THEN RETURN
 
+            shrnext:
             IF getelement$(a$, i) = "," THEN i = i + 1: GOTO subfuncshr
             IF getelement$(a$, i) <> "" THEN a$ = "Expected ,": GOTO errmes
 
@@ -183,6 +193,36 @@ IF n >= 1 THEN
             IF getelement$(a$, i) <> "" THEN a$ = "Expected ,": GOTO errmes
 
             GOTO finishedline
+
+            DefFnName:
+            'Sorts out the name n$ (symbol s$, an array when a is set) of a DEF FN. try is set for
+            'one that needs no SHARED: a constant or a procedure. n$ becomes the variable of a
+            'TYPE for one of its elements, and method 0 stands for a variable the main module has
+            'under the name without a symbol (DIM name AS type).
+            try = 0
+            IF a = 0 THEN
+                IF visibleconstant(UCASE$(n$)) >= 0 THEN try = 1: RETURN
+            END IF
+            oldsubfunc$ = subfunc$
+            subfunc$ = ""
+            x = INSTR(n$, fix046$)
+            IF x > 1 AND a = 0 THEN
+                try = findid(LEFT$(n$, x - 1))
+                DO WHILE try
+                    IF id.t AND ISUDT THEN n$ = LEFT$(n$, x - 1): EXIT DO
+                    IF try = 2 THEN findanotherid = 1: try = findid(LEFT$(n$, x - 1)) ELSE try = 0
+                LOOP
+            END IF
+            try = findid(n$ + s$)
+            DO WHILE try
+                IF id.subfunc THEN EXIT DO
+                IF s$ = "" THEN
+                    IF (a <> 0 AND id.arraytype <> 0) OR (a = 0 AND id.t <> 0) THEN method = 0: try = 0: EXIT DO
+                END IF
+                IF try = 2 THEN findanotherid = 1: try = findid(n$ + s$) ELSE try = 0
+            LOOP
+            subfunc$ = oldsubfunc$
+            RETURN
 
             SharedType:
             'the type t$ after AS: t and tsize, and its symbol ts$ (none for a TYPE)

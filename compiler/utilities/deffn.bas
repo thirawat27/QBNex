@@ -12,7 +12,7 @@
 '(StdLib_PrepareHoistedImports):
 '
 '    FUNCTION FnName (parameters)
-'    SHARED a, b, c()          <- module-level variables and arrays the definition uses
+'    SHARED QBNEX_DEFFN a, b, c()   <- module-level names the definition uses
 '    statements / FnName = expression
 '    END FUNCTION
 '
@@ -33,6 +33,17 @@ END FUNCTION
 
 FUNCTION DefFn_IsSuffix% (c AS STRING)
     DefFn_IsSuffix% = INSTR("$%&!#~`", c) > 0
+END FUNCTION
+
+'n without its type suffix.
+FUNCTION DefFn_BaseName$ (n AS STRING)
+    DIM i AS LONG
+    i = LEN(n)
+    DO WHILE i > 1
+        IF DefFn_IsSuffix%(MID$(n, i, 1)) = 0 THEN EXIT DO
+        i = i - 1
+    LOOP
+    DefFn_BaseName$ = LEFT$(n, i)
 END FUNCTION
 
 'Removes a trailing ' comment that is outside string literals.
@@ -115,48 +126,11 @@ FUNCTION DefFn_ParamNames$ (params AS STRING)
     DefFn_ParamNames$ = r
 END FUNCTION
 
-'Names declared in the source that are never SHARED: CONSTs (global), the program's
-'SUB/FUNCTION names and every DEF FN name, as "|NAME|...".
-FUNCTION DefFn_KnownNames$ (text AS STRING)
-    DIM r AS STRING, p AS LONG, nl AS LONG, t AS STRING, part AS STRING, i AS LONG, j AS LONG
-    DIM nm AS STRING, d AS STRING, e AS STRING
-    r = "|"
-    p = 1
-    DO WHILE p <= LEN(text)
-        nl = INSTR(p, text, CHR$(10))
-        IF nl = 0 THEN nl = LEN(text) + 1
-        t = UCASE$(DefFn_Trim$(MID$(text, p, nl - p)))
-        p = nl + 1
-        IF LEFT$(t, 8) = "DECLARE " THEN t = DefFn_Trim$(MID$(t, 9))
-        IF LEFT$(t, 6) = "CONST " THEN
-            t = DefFn_StripComment$(MID$(t, 7)) + ","
-            DO WHILE LEN(t)
-                i = INSTR(t, ",")
-                part = LEFT$(t, i - 1)
-                j = INSTR(part, "=")
-                IF j THEN r = r + LTRIM$(RTRIM$(LEFT$(part, j - 1))) + "|"
-                t = MID$(t, i + 1)
-            LOOP
-        ELSEIF LEFT$(t, 4) = "SUB " OR LEFT$(t, 9) = "FUNCTION " THEN
-            t = DefFn_Trim$(MID$(t, INSTR(t, " ") + 1))
-            i = 1
-            DO WHILE i <= LEN(t)
-                IF DefFn_IsIdChar%(MID$(t, i, 1)) = 0 AND DefFn_IsSuffix%(MID$(t, i, 1)) = 0 THEN EXIT DO
-                i = i + 1
-            LOOP
-            nm = LEFT$(t, i - 1)
-            IF LEN(nm) THEN r = r + nm + "|"
-        ELSEIF DefFn_Parse%(t, nm, d, e) THEN
-            r = r + nm + "|"
-        END IF
-    LOOP
-    DefFn_KnownNames$ = r
-END FUNCTION
-
-'Comma-separated module variables and arrays ("name()") that code reads or writes. Skipped:
-'parameters, the names in notHere, keywords and built-in SUB/FUNCTIONs, labels (after
-'GOTO/GOSUB/RESUME/RESTORE/RUN, or "name:" starting a line), DATA items and names
-'starting with "_".
+'Comma-separated names that code reads or writes, "name()" for one followed by a bracket: the
+'module's variables, arrays, constants and procedures (SHARED sorts them out, see
+'statements\shared.bas). Skipped: parameters, the names in notHere, keywords and built-in
+'SUB/FUNCTIONs, labels (after GOTO/GOSUB/RESUME/RESTORE/RUN, or "name:" starting a line),
+'DATA items and names starting with "_".
 FUNCTION DefFn_SharedList$ (code AS STRING, fnName AS STRING, paramNames AS STRING, notHere AS STRING)
     DIM i AS LONG, j AS LONG, c AS STRING, nm AS STRING, u AS STRING, k AS LONG
     DIM seen AS STRING, r AS STRING, notShared AS STRING, prevWord AS STRING
@@ -214,15 +188,6 @@ FUNCTION DefFn_SharedList$ (code AS STRING, fnName AS STRING, paramNames AS STRI
                 k = k + 1
             LOOP
             u = UCASE$(nm)
-            'p.x where p is DIMmed AS a type: the variable is p
-            k = INSTR(nm, ".")
-            IF k > 1 THEN
-                IF INSTR(defFnDimTypes$, "|" + LEFT$(u, k - 1) + "=") THEN nm = LEFT$(nm, k - 1): u = UCASE$(nm)
-            END IF
-            k = i
-            DO WHILE MID$(code, k, 1) = " "
-                k = k + 1
-            LOOP
             isArray = (MID$(code, k, 1) = "(")
             IF u = "DATA" OR u = "REM" THEN
                 'the rest of the line is not code
@@ -234,25 +199,13 @@ FUNCTION DefFn_SharedList$ (code AS STRING, fnName AS STRING, paramNames AS STRI
                 'a label definition
             ELSEIF INSTR("|GOTO|GOSUB|RESUME|RESTORE|RUN|", "|" + prevWord + "|") THEN
                 'a label reference
-            ELSEIF LEFT$(u, 1) <> "_" AND u <> UCASE$(fnName) AND INSTR(paramNames + notHere + notShared + seen, "|" + u + "|") = 0 THEN
+            ELSEIF LEFT$(u, 1) <> "_" AND DefFn_BaseName$(u) <> UCASE$(DefFn_BaseName$(fnName)) AND INSTR(paramNames + notHere + notShared + seen, "|" + u + "|") = 0 THEN
                 'built-in names are hashed without their type suffix (LEFT$ is "LEFT")
-                baseName = u
-                IF isArray THEN
-                    DO WHILE LEN(baseName) > 1 AND DefFn_IsSuffix%(RIGHT$(baseName, 1))
-                        baseName = LEFT$(baseName, LEN(baseName) - 1)
-                    LOOP
-                END IF
+                IF isArray THEN baseName = DefFn_BaseName$(u) ELSE baseName = u
                 IF HashFind(u, HASHFLAG_RESERVED + HASHFLAG_OPERATOR + HASHFLAG_TYPE + HASHFLAG_SUB + HASHFLAG_FUNCTION + HASHFLAG_CUSTOMSYNTAX, rf, rr) = 0 AND HashFind(baseName, HASHFLAG_RESERVED + HASHFLAG_SUB + HASHFLAG_FUNCTION, rf, rr) = 0 THEN
                     seen = seen + u + "|"
                     IF LEN(r) THEN r = r + ", "
                     IF isArray THEN r = r + nm + "()" ELSE r = r + nm
-                    'DIM name AS type: SHARED must name the type too, or it would be a new
-                    'variable of the default type
-                    k = INSTR(defFnDimTypes$, "|" + u + "=")
-                    IF k THEN
-                        k = k + LEN(u) + 2
-                        r = r + " AS " + MID$(defFnDimTypes$, k, INSTR(k, defFnDimTypes$, "|") - k)
-                    END IF
                 END IF
             END IF
             prevWord = u
@@ -316,54 +269,6 @@ FUNCTION DefFn_StaticNames$ (code AS STRING)
     DefFn_StaticNames$ = r
 END FUNCTION
 
-'"|NAME=TYPE|..." of the variables and arrays the module declares with DIM / REDIM /
-'COMMON name AS type (outside SUBs and FUNCTIONs).
-FUNCTION DefFn_DimTypes$ (text AS STRING)
-    DIM r AS STRING, p AS LONG, nl AS LONG, t AS STRING, part AS STRING, i AS LONG, j AS LONG
-    DIM depth AS LONG, c AS STRING, inProc AS LONG, nm AS STRING
-    r = "|"
-    p = 1
-    DO WHILE p <= LEN(text)
-        nl = INSTR(p, text, CHR$(10))
-        IF nl = 0 THEN nl = LEN(text) + 1
-        t = UCASE$(DefFn_StripComment$(DefFn_Trim$(MID$(text, p, nl - p))))
-        IF RIGHT$(t, 1) = CHR$(13) THEN t = RTRIM$(LEFT$(t, LEN(t) - 1))
-        p = nl + 1
-        IF LEFT$(t, 4) = "SUB " OR LEFT$(t, 9) = "FUNCTION " THEN
-            inProc = -1
-        ELSEIF t = "END SUB" OR t = "END FUNCTION" THEN
-            inProc = 0
-        ELSEIF inProc = 0 AND (LEFT$(t, 4) = "DIM " OR LEFT$(t, 6) = "REDIM " OR LEFT$(t, 7) = "COMMON ") THEN
-            t = DefFn_Trim$(MID$(t, INSTR(t, " ") + 1))
-            IF LEFT$(t, 7) = "SHARED " THEN t = DefFn_Trim$(MID$(t, 8))
-            IF LEFT$(t, 10) = "_PRESERVE " THEN t = DefFn_Trim$(MID$(t, 11))
-            t = t + ","
-            part = ""
-            depth = 0
-            FOR i = 1 TO LEN(t)
-                c = MID$(t, i, 1)
-                IF c = "(" THEN depth = depth + 1
-                IF c = ")" THEN depth = depth - 1
-                IF c = "," AND depth = 0 THEN
-                    part = DefFn_Trim$(part)
-                    j = 1
-                    DO WHILE j <= LEN(part)
-                        IF DefFn_IsIdChar%(MID$(part, j, 1)) = 0 THEN EXIT DO
-                        j = j + 1
-                    LOOP
-                    nm = LEFT$(part, j - 1)
-                    j = INSTR(part, " AS ")
-                    IF LEN(nm) > 0 AND nm <> "AS" AND j > 0 THEN r = r + nm + "=" + LTRIM$(RTRIM$(MID$(part, j + 4))) + "|"
-                    part = ""
-                ELSE
-                    part = part + c
-                END IF
-            NEXT
-        END IF
-    LOOP
-    DefFn_DimTypes$ = r
-END FUNCTION
-
 'Position of the ":" that ends the first statement of text (outside string literals and
 'before a comment), 0 when there is none.
 FUNCTION DefFn_StatementEnd& (text AS STRING)
@@ -382,7 +287,7 @@ END FUNCTION
 'become blanks and their FUNCTIONs are added to defFnBodyText$. The files buf includes are
 'read where they are included; lines that $IF leaves out are left alone.
 SUB DefFn_RewriteText (buf AS STRING, f$, depth AS LONG, defState AS STRING, anyDefType AS LONG)
-    DIM lineText AS STRING, knownNames AS STRING, t AS STRING, before AS STRING
+    DIM lineText AS STRING, t AS STRING, before AS STRING
     DIM incName AS STRING, incPath AS STRING, incText AS STRING, fromFolder AS LONG
     DIM p AS LONG, e AS LONG, n AS LONG, i AS LONG, c AS LONG, lineNo AS LONG, firstNo AS LONG
     DIM defLine AS LONG, defText AS STRING
@@ -412,7 +317,7 @@ SUB DefFn_RewriteText (buf AS STRING, f$, depth AS LONG, defState AS STRING, any
         IF PreIf_SkipsLine%(lineText) = 0 THEN
             before = lineText
             IF defFnIncInDef = 0 THEN defLine = firstNo: defText = lineText
-            DefFn_TakeLine lineText, -1, buf, knownNames, defState, anyDefType
+            DefFn_TakeLine lineText, -1, defState, anyDefType
             IF lineText <> before THEN
                 'only what was taken is overwritten: the line ends stay
                 FOR i = 1 TO LEN(lineText)
@@ -446,10 +351,10 @@ SUB DefFn_RewriteText (buf AS STRING, f$, depth AS LONG, defState AS STRING, any
 END SUB
 
 'Overwrites the DEF FN definitions in lineText (a line, or lines joined by "_") with blanks.
-'record: their FUNCTIONs are added to defFnBodyText$ (text is the file lineText is from).
+'record: their FUNCTIONs are added to defFnBodyText$.
 'A line number, a label and other statements of the line stay. defFnIncInDef is set
 'between DEF and END DEF.
-SUB DefFn_TakeLine (lineText AS STRING, record AS LONG, text AS STRING, knownNames AS STRING, defState AS STRING, anyDefType AS LONG)
+SUB DefFn_TakeLine (lineText AS STRING, record AS LONG, defState AS STRING, anyDefType AS LONG)
     STATIC fnName AS STRING, params AS STRING, body AS STRING, code AS STRING
     DIM at AS LONG, cut AS LONG, following AS LONG, number AS LONG, kind AS LONG
     DIM stmt AS STRING, u AS STRING, expr AS STRING, part AS STRING, newName AS STRING, newParams AS STRING
@@ -480,7 +385,7 @@ SUB DefFn_TakeLine (lineText AS STRING, record AS LONG, text AS STRING, knownNam
                 defFnIncInDef = 0
                 IF record THEN
                     DefFn_AddBody part, body, code
-                    DefFn_AddFunction fnName, params, body, code, knownNames, defState, -1
+                    DefFn_AddFunction fnName, params, body, code, defState, -1
                 END IF
                 part = ""
             ELSE
@@ -496,13 +401,7 @@ SUB DefFn_TakeLine (lineText AS STRING, record AS LONG, text AS STRING, knownNam
             END IF
             kind = DefFn_Parse%(stmt, newName, newParams, expr)
             IF kind THEN
-                IF record THEN
-                    IF LEN(knownNames) = 0 THEN
-                        knownNames = DefFn_KnownNames$(text)
-                        defFnDimTypes$ = defFnDimTypes$ + MID$(DefFn_DimTypes$(text), 2)
-                    END IF
-                    IF kind = 1 THEN DefFn_AddFunction newName, newParams, newName + " = " + expr + CHR$(13) + CHR$(10), expr, knownNames, defState, 0
-                END IF
+                IF record <> 0 AND kind = 1 THEN DefFn_AddFunction newName, newParams, newName + " = " + expr + CHR$(13) + CHR$(10), expr, defState, 0
                 IF kind = 2 THEN fnName = newName: params = newParams: body = "": code = "": defFnIncInDef = -1
                 MID$(lineText, at + number, following - at - number) = SPACE$(following - at - number)
             END IF
@@ -520,47 +419,23 @@ SUB DefFn_AddBody (lineText AS STRING, body AS STRING, code AS STRING)
 END SUB
 
 'The FUNCTION for one DEF FN, added to defFnBodyText$. code: what it reads and writes.
-SUB DefFn_AddFunction (fnName AS STRING, params AS STRING, body AS STRING, code AS STRING, knownNames AS STRING, defState AS STRING, multiLine AS LONG)
-    DIM sharedVars AS STRING, crlf AS STRING, byValue AS STRING, list AS STRING
+SUB DefFn_AddFunction (fnName AS STRING, params AS STRING, body AS STRING, code AS STRING, defState AS STRING, multiLine AS LONG)
+    DIM sharedVars AS STRING, crlf AS STRING, byValue AS STRING, list AS STRING, notHere AS STRING
 
     crlf = CHR$(13) + CHR$(10)
+    IF multiLine THEN notHere = DefFn_StaticNames$(code)
+    sharedVars = DefFn_SharedList$(code, fnName, DefFn_ParamNames$(params), notHere)
     list = params
     'the arguments are passed by value: nothing but a function it calls can change a
     'parameter in the single-line form
-    IF multiLine <> 0 OR DefFn_UsesName%(code, knownNames) <> 0 THEN byValue = DefFn_ByValue$(list)
+    IF multiLine <> 0 OR INSTR(sharedVars, "()") > 0 THEN byValue = DefFn_ByValue$(list)
     defFnBodyText$ = defFnBodyText$ + "DEFSNG A-Z" + crlf + defState + "FUNCTION " + fnName
     IF LEN(list) THEN defFnBodyText$ = defFnBodyText$ + " (" + list + ")"
     defFnBodyText$ = defFnBodyText$ + crlf
-    IF multiLine THEN
-        sharedVars = DefFn_SharedList$(code, fnName, DefFn_ParamNames$(params), knownNames + MID$(DefFn_StaticNames$(code), 2))
-    ELSE
-        sharedVars = DefFn_SharedList$(code, fnName, DefFn_ParamNames$(params), knownNames)
-    END IF
-    IF LEN(sharedVars) THEN defFnBodyText$ = defFnBodyText$ + "SHARED " + sharedVars + crlf
+    IF LEN(sharedVars) THEN defFnBodyText$ = defFnBodyText$ + "SHARED QBNEX_DEFFN " + sharedVars + crlf
     'CHR$(2): replaced at the end by the DEFtype lines of the whole file
     defFnBodyText$ = defFnBodyText$ + byValue + body + "END FUNCTION" + crlf + CHR$(2)
 END SUB
-
-'code has a name of the list names ("|NAME|...") in it.
-FUNCTION DefFn_UsesName% (code AS STRING, names AS STRING)
-    DIM i AS LONG, j AS LONG
-    i = 1
-    DO WHILE i <= LEN(code)
-        IF MID$(code, i, 1) = CHR$(34) THEN
-            i = INSTR(i + 1, code, CHR$(34))
-            IF i = 0 THEN EXIT FUNCTION
-        ELSEIF DefFn_IsIdStart%(MID$(code, i, 1)) THEN
-            j = i
-            DO WHILE j <= LEN(code)
-                IF DefFn_IsIdChar%(MID$(code, j, 1)) = 0 AND DefFn_IsSuffix%(MID$(code, j, 1)) = 0 THEN EXIT DO
-                j = j + 1
-            LOOP
-            IF INSTR(names, "|" + UCASE$(MID$(code, i, j - i)) + "|") THEN DefFn_UsesName% = -1: EXIT FUNCTION
-            i = j - 1
-        END IF
-        i = i + 1
-    LOOP
-END FUNCTION
 
 'Renames the parameters in params (x$ to x_QBNEXV$) and returns the lines that give the body
 'its own copies of them under their names.
@@ -600,7 +475,7 @@ FUNCTION DefFn_IncludeLine$ (lineText AS STRING)
     DIM t AS STRING, none AS STRING, ignored AS LONG
 
     t = lineText
-    IF ExecLevel(ExecCounter) = 0 THEN DefFn_TakeLine t, 0, none, none, none, ignored
+    IF ExecLevel(ExecCounter) = 0 THEN DefFn_TakeLine t, 0, none, ignored
     DefFn_IncludeLine$ = t
 END FUNCTION
 
@@ -610,7 +485,6 @@ SUB DefFn_RewriteBuffer
     DIM defState AS STRING, anyDefType AS LONG, mark AS STRING, crlf AS STRING, p AS LONG
 
     defFnBodyText$ = ""
-    defFnDimTypes$ = "|"
     defFnIncInDef = 0
     defFnOnceScanned$ = ""
     mark = CHR$(2)
