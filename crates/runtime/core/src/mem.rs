@@ -12,6 +12,8 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::Mutex;
 
+use crate::error::code;
+
 /// `lock_id` written into a block by `_MEMFREE`; never a live lock id.
 pub const MEM_LOCK_INVALID_ID: u64 = 1_073_741_821;
 /// First lock id handed out is this + 1 (must never be 0 or 1).
@@ -169,9 +171,9 @@ fn in_range(b: &MemBlock, off: isize, bytes: isize) -> bool {
 /// `blk.lock_offset` must be null or point to a lock from [`new_mem_lock`].
 pub unsafe fn memfree(blk: &mut MemBlock) -> i32 {
     // SAFETY: caller contract.
-    let Some(id) = (unsafe { lock_of(blk.lock_offset) }) else { return 309 };
+    let Some(id) = (unsafe { lock_of(blk.lock_offset) }) else { return code::MEMORY_NOT_INITIALIZED };
     if id != blk.lock_id as u64 {
-        return 307;
+        return code::MEMORY_ALREADY_FREED;
     }
     let lock = blk.lock_offset as *mut MemLock;
     // SAFETY: caller contract. Unsecured and _MEMNEW locks belong to this block
@@ -206,7 +208,7 @@ pub fn mem_at_offset(offset: isize, size: isize, new_error: bool) -> (MemBlock, 
         b.size = 0;
         b.offset = 0;
         if size < 0 {
-            err = 301;
+            err = code::INVALID_SIZE;
         }
     }
     (b, err)
@@ -305,9 +307,9 @@ pub unsafe fn memexists(blk: &MemBlock) -> i32 {
 pub unsafe fn memget(blk: &MemBlock, off: isize, bytes: isize) -> (*mut c_void, i32) {
     // SAFETY: caller contract.
     let err = match unsafe { lock_of(blk.lock_offset) } {
-        None => 309,
-        Some(id) if id != blk.lock_id as u64 => 308,
-        Some(_) if !in_range(blk, off, bytes) => 300,
+        None => code::MEMORY_NOT_INITIALIZED,
+        Some(id) if id != blk.lock_id as u64 => code::MEMORY_HAS_BEEN_FREED,
+        Some(_) if !in_range(blk, off, bytes) => code::MEMORY_REGION_OUT_OF_RANGE,
         Some(_) => return (off as *mut c_void, 0),
     };
     (null_mut(), err)
@@ -349,15 +351,15 @@ pub unsafe fn memfill_nochecks(doff: isize, dbytes: isize, src: *const u8, sbyte
 pub unsafe fn memfill(blk: &MemBlock, doff: isize, dbytes: isize, src: *const u8, sbytes: isize) -> i32 {
     // SAFETY: caller contract.
     match unsafe { lock_of(blk.lock_offset) } {
-        None => return 309,
-        Some(id) if id != blk.lock_id as u64 => return 308,
+        None => return code::MEMORY_NOT_INITIALIZED,
+        Some(id) if id != blk.lock_id as u64 => return code::MEMORY_HAS_BEEN_FREED,
         Some(_) => {}
     }
     if dbytes < 0 || sbytes == 0 {
-        return 301;
+        return code::INVALID_SIZE;
     }
     if !in_range(blk, doff, dbytes) {
-        return 300;
+        return code::MEMORY_REGION_OUT_OF_RANGE;
     }
     if blk.sound != 0 {
         // the mixer reads a _MEMSOUND block while the program writes it: byte by
@@ -384,9 +386,9 @@ pub unsafe fn memcopy(s: &MemBlock, soff: isize, bytes: isize, d: &MemBlock, dof
     // SAFETY: caller contract.
     let (sid, did) = unsafe { (lock_of(s.lock_offset), lock_of(d.lock_offset)) };
     let (sid, did) = match (sid, did) {
-        (None, None) => return 312,
-        (None, _) => return 310,
-        (_, None) => return 311,
+        (None, None) => return code::BOTH_MEMORIES_NOT_INITIALIZED,
+        (None, _) => return code::SOURCE_MEMORY_NOT_INITIALIZED,
+        (_, None) => return code::DESTINATION_MEMORY_NOT_INITIALIZED,
         (Some(a), Some(b)) => (a, b),
     };
     let sbad = sid != s.lock_id as u64;
@@ -395,21 +397,21 @@ pub unsafe fn memcopy(s: &MemBlock, soff: isize, bytes: isize, d: &MemBlock, dof
     let drange = !in_range(d, doff, bytes);
     if bytes < 0 || srange || drange || sbad || dbad {
         if sbad && dbad {
-            return 313;
+            return code::BOTH_MEMORIES_FREED;
         }
         if sbad {
-            return 305;
+            return code::SOURCE_MEMORY_FREED;
         }
         if dbad {
-            return 306;
+            return code::DESTINATION_MEMORY_FREED;
         }
         if bytes < 0 {
-            return 301;
+            return code::INVALID_SIZE;
         }
         if srange {
-            return if drange { 304 } else { 302 };
+            return if drange { code::BOTH_MEMORIES_OUT_OF_RANGE } else { code::SOURCE_MEMORY_OUT_OF_RANGE };
         }
-        return 303;
+        return code::DESTINATION_MEMORY_OUT_OF_RANGE;
     }
     // SAFETY: both ranges checked against live blocks; a _MEMSOUND block on either
     // side is read by the mixer meanwhile, so it is copied with atomic accesses.

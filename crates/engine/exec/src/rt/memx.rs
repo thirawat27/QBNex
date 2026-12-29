@@ -3,6 +3,7 @@
 
 use super::builtins::Host;
 use super::{e, Stop, R, V};
+use qb_runtime::error::code;
 use qb_runtime::mem::{self, MemBlock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -130,7 +131,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 let src: Vec<u8> = if name == "_MEMFILLS" {
                     a[3].s().to_vec()
                 } else {
-                    let n = usize::try_from(i(4)).map_err(|_| Stop::Err(301))?;
+                    let n = usize::try_from(i(4)).map_err(|_| Stop::Err(code::INVALID_SIZE))?;
                     vm.bytes(p(3), n)?.to_vec()
                 };
                 let b = blk(vm, p(0))?;

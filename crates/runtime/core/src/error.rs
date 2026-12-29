@@ -43,8 +43,18 @@ pub mod code {
     pub const INVALID_HANDLE: i32 = 258;
     pub const MEMORY_REGION_OUT_OF_RANGE: i32 = 300;
     pub const INVALID_SIZE: i32 = 301;
+    pub const SOURCE_MEMORY_OUT_OF_RANGE: i32 = 302;
+    pub const DESTINATION_MEMORY_OUT_OF_RANGE: i32 = 303;
+    pub const BOTH_MEMORIES_OUT_OF_RANGE: i32 = 304;
+    pub const SOURCE_MEMORY_FREED: i32 = 305;
+    pub const DESTINATION_MEMORY_FREED: i32 = 306;
     pub const MEMORY_ALREADY_FREED: i32 = 307;
     pub const MEMORY_HAS_BEEN_FREED: i32 = 308;
+    pub const MEMORY_NOT_INITIALIZED: i32 = 309;
+    pub const SOURCE_MEMORY_NOT_INITIALIZED: i32 = 310;
+    pub const DESTINATION_MEMORY_NOT_INITIALIZED: i32 = 311;
+    pub const BOTH_MEMORIES_NOT_INITIALIZED: i32 = 312;
+    pub const BOTH_MEMORIES_FREED: i32 = 313;
 }
 
 /// Message for an error number (`_ERRORMESSAGE$`).
