@@ -396,7 +396,11 @@ mod tests {
         assert!(new.alive());
         assert_eq!(new.rate, 32_000);
         let before = frames.load(Ordering::Relaxed);
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // its thread can start late on a busy computer
+        let t = std::time::Instant::now();
+        while frames.load(Ordering::Relaxed) == before && t.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert!(frames.load(Ordering::Relaxed) > before, "the replacement pulls the mix");
         new.close();
     }

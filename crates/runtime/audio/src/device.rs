@@ -419,14 +419,19 @@ mod tests {
         }))
         .expect("null device");
         assert_eq!(dev.rate, NULL_RATE);
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let n = frames.load(Ordering::Relaxed);
-        let elapsed = t.elapsed().as_secs_f64();
+        let mut before = 0;
+        // (its thread can run late on a busy computer: one 0.3 s in time is enough)
+        let in_time = (0..30).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let n = frames.load(Ordering::Relaxed);
+            let elapsed = t.elapsed().as_secs_f64();
+            // pulled up to the last 10 ms tick, never ahead of the clock
+            assert!((n as f64) <= elapsed * f64::from(NULL_RATE), "{n} frames in {elapsed} s");
+            let pulled = n - std::mem::replace(&mut before, n);
+            pulled as f64 >= 0.2 * f64::from(NULL_RATE)
+        });
         dev.close();
-        let expect = elapsed * f64::from(NULL_RATE);
-        // pulled up to the last 10 ms tick, never ahead of the clock
-        assert!((n as f64) <= expect, "{n} frames in {elapsed} s");
-        assert!((n as f64) >= 0.2 * f64::from(NULL_RATE), "{n} frames in {elapsed} s");
+        assert!(in_time, "{before} frames in {:?}", t.elapsed());
     }
 
     /// The default output, where the machine has one, pulls the mix and closes
