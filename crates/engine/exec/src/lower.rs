@@ -1946,12 +1946,7 @@ impl<'a> Lw<'a> {
                 let base = if direct {
                     nreg!(idx[0])
                 } else {
-                    let base = self.frames[k].new_run(n);
-                    for (j, r) in idx.iter().enumerate() {
-                        let s = nreg!(*r);
-                        self.emit(Ins::Mov { d: base + j as R, s });
-                    }
-                    base
+                    self.copy_to_run(k, rg, idx.iter().copied())?
                 };
                 reg!(*dst);
                 ptrs[*dst as usize] = Some(Ptr::Elem { a, i: base, n, ety });
@@ -2024,12 +2019,7 @@ impl<'a> Lw<'a> {
             Inst::Dim { kind, var, bounds } => {
                 let Var::A(a, _) = var!(var) else { return Err("dim of a scalar".into()) };
                 let n = bounds.len() as u32;
-                let base = self.frames[k].new_run(2 * n);
-                for (j, (lo, hi)) in bounds.iter().enumerate() {
-                    let (lo, hi) = (nreg!(*lo), nreg!(*hi));
-                    self.emit(Ins::Mov { d: base + 2 * j as R, s: lo });
-                    self.emit(Ins::Mov { d: base + 2 * j as R + 1, s: hi });
-                }
+                let base = self.copy_to_run(k, rg, bounds.iter().flat_map(|&(lo, hi)| [lo, hi]))?;
                 self.emit(Ins::Dim { a, dims: base, n, mode: dim_mode(*kind) });
             }
             Inst::Erase { var } => {
@@ -2437,12 +2427,7 @@ impl<'a> Lw<'a> {
                 let base = if n == 1 {
                     nreg!(idx[0])
                 } else {
-                    let base = self.frames[k].new_run(n);
-                    for (j, r) in idx.iter().enumerate() {
-                        let s = nreg!(*r);
-                        self.emit(Ins::Mov { d: base + j as R, s });
-                    }
-                    base
+                    self.copy_to_run(k, rg, idx.iter().copied())?
                 };
                 let d = nreg!(*dst);
                 self.emit(Ins::AAddrM { d, a: p, i: base, n });
@@ -2514,12 +2499,7 @@ impl<'a> Lw<'a> {
             Inst::Dim { kind, var, bounds } => {
                 let (p, _) = mvar(var).ok_or_else(|| format!("array {var} without storage"))?;
                 let n = bounds.len() as u32;
-                let base = self.frames[k].new_run(2 * n);
-                for (j, (lo, hi)) in bounds.iter().enumerate() {
-                    let (lo, hi) = (nreg!(*lo), nreg!(*hi));
-                    self.emit(Ins::Mov { d: base + 2 * j as R, s: lo });
-                    self.emit(Ins::Mov { d: base + 2 * j as R + 1, s: hi });
-                }
+                let base = self.copy_to_run(k, rg, bounds.iter().flat_map(|&(lo, hi)| [lo, hi]))?;
                 self.emit(Ins::DimM { a: p, dims: base, n, mode: dim_mode(*kind) });
                 return Ok(true);
             }
@@ -2749,6 +2729,17 @@ impl<'a> Lw<'a> {
             Some(Rg::N(n)) if self.is_const(k, n) => self.frames[k].num_init.get(n as usize).copied(),
             _ => None,
         }
+    }
+
+    /// Copies the numeric registers `regs` into new registers in a row (the subscripts of
+    /// an element, the bounds of a DIM); gives the first one.
+    fn copy_to_run(&mut self, k: usize, rg: &mut FnRegs, regs: impl Iterator<Item = u32> + Clone) -> Res<R> {
+        let base = self.frames[k].new_run(regs.clone().count() as u32);
+        for (d, r) in (base..).zip(regs) {
+            let s = rg.n(&mut self.frames[k], self.mem, r)?;
+            self.emit(Ins::Mov { d, s });
+        }
+        Ok(base)
     }
 
     /// A TYPE assignment copies field by field: for each field, `padd` of the two
