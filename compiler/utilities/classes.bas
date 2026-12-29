@@ -604,6 +604,7 @@ FUNCTION ClassSyntax_TransformBody$ (sourceLine$)
     DIM i AS LONG
     DIM dataEnd AS LONG
     DIM currentChar$
+    DIM plainName AS STRING
 
     DO WHILE i < LEN(sourceLine$)
         i = i + 1
@@ -665,6 +666,15 @@ FUNCTION ClassSyntax_TransformBody$ (sourceLine$)
                     outputText = outputText + classSyntaxGeneratedName$
                     i = i + LEN(classSyntaxMethodAlias$) - 1
                     GOTO ClassSyntax_TransformBody_NextChar
+                END IF
+                'Total = 5 in METHOD Total&, as in any FUNCTION
+                plainName = ClassSyntax_RemoveTypeSuffix$(classSyntaxMethodAlias$)
+                IF ClassSyntax_MatchTokenAt%(sourceLine$, i, plainName) THEN
+                    IF i + LEN(plainName) > LEN(sourceLine$) OR DefFn_IsSuffix%(MID$(sourceLine$, i + LEN(plainName), 1)) = 0 THEN
+                        outputText = outputText + classSyntaxGeneratedName$
+                        i = i + LEN(plainName) - 1
+                        GOTO ClassSyntax_TransformBody_NextChar
+                    END IF
                 END IF
             END IF
         END IF
@@ -1361,11 +1371,18 @@ SUB ClassSyntax_RegisterInherited (classIndex AS LONG, baseIndex AS LONG)
 END SUB
 
 SUB ClassSyntax_QueueFieldCopies (fieldLines$, toName$, fromName$)
-    'one assignment a field: "name AS type" lines of a class
+    'one assignment a field: "name AS type" and "AS type name, name" lines of a class
     DIM remainingLines AS STRING
     DIM nextBreak AS LONG
     DIM nextLine AS STRING
     DIM fieldName AS STRING
+    DIM n AS LONG
+    DIM k AS LONG
+    DIM m AS LONG
+    DIM j AS LONG
+    REDIM stmts(1 TO 4) AS STRING
+    REDIM seps(1 TO 4) AS STRING
+    REDIM items(1 TO 4) AS STRING
 
     remainingLines = fieldLines$
     DO WHILE LEN(remainingLines)
@@ -1377,8 +1394,15 @@ SUB ClassSyntax_QueueFieldCopies (fieldLines$, toName$, fromName$)
             nextLine = LEFT$(remainingLines, nextBreak - 1)
             remainingLines = MID$(remainingLines, nextBreak + 1)
         END IF
-        fieldName = ClassSyntax_FirstIdentifier$(nextLine)
-        IF LEN(fieldName) > 0 AND UCASE$(fieldName) <> "AS" THEN ClassSyntax_QueueDeferredLine "    " + toName$ + "." + fieldName + " = " + fromName$ + "." + fieldName
+        n = SyntaxExt_SplitStatements&(DefFn_StripComment$(nextLine), stmts(), seps())
+        FOR k = 1 TO n
+            fieldName = ClassSyntax_FirstIdentifier$(stmts(k))
+            IF UCASE$(fieldName) = "AS" THEN m = SyntaxExt_SplitTop&(stmts(k), ",", items()) ELSE m = 1: items(1) = fieldName
+            FOR j = 1 TO m
+                fieldName = SyntaxExt_LastWord$(items(j))
+                IF LEN(fieldName) THEN ClassSyntax_QueueDeferredLine "    " + toName$ + "." + fieldName + " = " + fromName$ + "." + fieldName
+            NEXT
+        NEXT
     LOOP
 END SUB
 
