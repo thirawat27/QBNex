@@ -56,14 +56,14 @@ jobs:
           # the whole history, to see that a tag's commit is on main
           fetch-depth: 0
 
-      # A tag can be pushed on any commit; only one that main holds (reviewed and merged)
-      # is released. Before the --depth=1 fetch below, which cuts the history off.
-      - name: Tag commit is on main
-        if: github.ref_type == 'tag'
+      # A tag can be pushed on any commit, and a manual run started from any branch; only a
+      # commit that main holds (reviewed and merged) is released. Before the --depth=1 fetch
+      # below, which cuts the history off.
+      - name: Commit is on main
         shell: bash
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::$GITHUB_REF_NAME points at a commit that is not on main; tag a commit of main"
+            echo "::error::$GITHUB_REF_NAME is at a commit that is not on main; release a commit of main"
             exit 1
           fi
 
