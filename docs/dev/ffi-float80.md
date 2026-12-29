@@ -90,7 +90,8 @@ use qb_ffi::{Library, Signature, Ty, Value, call, find_default_symbol};
 - `DECLARE DYNAMIC LIBRARY "spec"` and `DECLARE LIBRARY "spec"` without a
   header: `Library::open_dynamic(spec, None)` once per library (the compiler has
   already made a `./` spec an absolute path in the source folder), then
-  `lib.symbol(name)`. `library_candidates` lists the files tried:
+  `lib.symbol(name)`. It stays loaded until the process ends, for a thread it
+  started may still run its code then. `library_candidates` lists the files tried:
   - a spec with a path (`lib/name`, `C:\libs\name`) first there, as in QB64:
     `path\name.dll`, `System32\path\name.dll`; `lib<name>.so.<ver>`,
     `lib<name>.so` in the path, `/usr/lib64/path`, `/usr/lib/path` (`.dylib`
