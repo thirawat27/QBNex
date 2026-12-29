@@ -176,6 +176,44 @@ fn variable_set_every_turn_is_right_after_an_error() {
     same("last_value_after_error");
 }
 
+/// A `_FLOAT` register that held an integer and then holds an unsigned one gives the second
+/// (native code reads an integer back from where it came).
+#[test]
+fn float80_register_reused_for_an_unsigned_integer() {
+    let src = "QIR 1
+func main
+local $I i32
+local $S f64
+const.i32 %0 0
+store.i32 $I %0
+const.f64 %20 0
+store.f64 $S %20
+label L
+load.i32 %1 $I
+const.i32 %2 1
+add.i32 %3 %1 %2
+store.i32 $I %3
+cvt.f80.i32 %4 %3
+cvt.u64.i32 %5 %3
+mul.u64 %6 %5 %5
+cvt.f80.u64 %4 %6
+cvt.f64.f80 %7 %4
+load.f64 %8 $S
+add.f64 %9 %8 %7
+store.f64 $S %9
+load.i32 %10 $I
+const.i32 %11 10
+lt.i32 %12 %10 %11
+jnz %12 L
+load.f64 %13 $S
+rt PRINTN.f64 %0 %13
+rt PRINTNL %0
+end
+endfunc
+";
+    assert_eq!(same_src("float80_register_reused", src).out, " 385 \n");
+}
+
 #[test]
 fn float_conversions_the_vm_keeps_for_itself() {
     assert_eq!(same("float_to_unsigned64_and_assert").out, "fails 500 \n 501  18446744073709551610 \n");

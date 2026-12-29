@@ -1443,7 +1443,7 @@ impl Lower<'_> {
     /// One straight-line instruction at `pc`.
     fn inst(&mut self, pc: u32, ins: &Ins) {
         self.inst_code(pc, ins);
-        if !self.xints.is_empty() && !matches!(ins, Ins::XFromI { .. }) {
+        if !self.xints.is_empty() && !matches!(ins, Ins::XFromI { u: false, .. }) {
             if light(self.m, ins) {
                 // (any mention counts as a write, except as an argument of a builtin)
                 let x = &mut self.xints;

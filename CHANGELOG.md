@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Thai and other UTF-8 text on a text page stays on its line when it fits: `PRINT` measured its bytes, three for a Thai letter. `_PRINTWIDTH` of a text page, and `TAB`, `,` and `POS` in the console, count characters too.
 - `_PRINTWIDTH` in a font opened with `"MONOSPACE,UNICODE"` gives the width of the text; it was four times as wide, and `PRINT` began a new line too early.
 - A program with many thousand lines of `a$(i) = a$(i) + ...` or `t = t + a(i) * b` in one procedure starts at once; 20,000 such lines took 40 seconds before the program began.
+- A `_FLOAT` that held a whole number and then takes an `_UNSIGNED _INTEGER64` in the same loop keeps the second value in native code.
 
 ### Security
 
