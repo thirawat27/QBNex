@@ -1164,16 +1164,10 @@ IF LEN(addmetainclude$) THEN
 
     StdLib_SplitIncludeRange a$, incRangeFrom, incRangeTo
     IF inclevel = 100 THEN a$ = "Too many indwelling INCLUDE files": GOTO errmes
-    '1. Find the file, as the first pass does (ResolveIncludeFile$)
+    '1. Find the file
+    f$ = Include_Find$(a$, includingFromRoot)
+    IF Error_Happened THEN GOTO errmes
     fh = 99 + inclevel + 1
-    incSearchMode& = 0
-    IF includingFromRoot <> 0 AND inclevel = 0 THEN incSearchMode& = 2
-    IF inclevel = 0 THEN incFolder$ = getfilepath$(sourcefile$) ELSE incFolder$ = getfilepath$(incname(inclevel))
-    IF incSearchMode& = 0 AND inclevel > 0 THEN
-        IF IsCompilerFile%(incname(inclevel)) THEN incSearchMode& = 1
-    END IF
-    f$ = ResolveIncludeFile$(a$, incFolder$, incSearchMode&, incFoundIn&)
-    IF LEN(f$) = 0 THEN a$ = IncludeNotFoundText$(a$, incFolder$, incSearchMode&): GOTO errmes
     'a file with $INCLUDEONCE in it is read the first time only
     IF IncludeOnce_Skip%(f$, incRangeTo) = 0 THEN
         qberrorhappened = -2 '***
@@ -1181,14 +1175,7 @@ IF LEN(addmetainclude$) THEN
         qberrorhappened2: '***
         IF qberrorhappened <> -2 THEN qberrorhappened = 0: a$ = "File " + f$ + " cannot be read": GOTO errmes
         qberrorhappened = 0 'opened: a later internal error must not RESUME into this loop
-        inclevel = inclevel + 1: incname$(inclevel) = f$: inclinenumber(inclevel) = 0
-        incRangeEnd(inclevel) = incRangeTo
-        IF incRangeFrom > 1 THEN
-            FOR incRangeSkip = 2 TO incRangeFrom
-                IF EOF(fh) = 0 THEN LINE INPUT #fh, x$
-            NEXT
-            inclinenumber(inclevel) = incRangeFrom - 1
-        END IF
+        Include_Enter f$, fh
     END IF
 END IF 'fall through to next section...
 '--------------------

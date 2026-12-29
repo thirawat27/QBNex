@@ -607,6 +607,35 @@ FUNCTION ResolveIncludeFile$ (name$, folder$, mode AS LONG, foundIn AS LONG)
     NEXT
 END FUNCTION
 
+'The path of the file an $INCLUDE names: a user's file next to the including file, the main
+'source file or in the folder qb was started in; the files the compiler includes from the
+'first and last line (fromRoot) in the QBNex folder.
+FUNCTION Include_Find$ (name$, fromRoot)
+    DIM mode AS LONG, folder$, f$, foundIn AS LONG
+    IF inclevel = 0 THEN
+        IF fromRoot THEN mode = 2
+        folder$ = getfilepath$(sourcefile$)
+    ELSE
+        IF IsCompilerFile%(incname(inclevel)) THEN mode = 1
+        folder$ = getfilepath$(incname(inclevel))
+    END IF
+    f$ = ResolveIncludeFile$(name$, folder$, mode, foundIn)
+    IF LEN(f$) = 0 THEN Give_Error IncludeNotFoundText$(name$, folder$, mode)
+    Include_Find$ = f$
+END FUNCTION
+
+'The next line comes from the include file name$, open as #fh, from line incRangeFrom on.
+SUB Include_Enter (name$, fh)
+    DIM skipped$, i AS LONG
+    inclevel = inclevel + 1: incname$(inclevel) = name$: inclinenumber(inclevel) = 0
+    incRangeEnd(inclevel) = incRangeTo
+    IF incRangeFrom <= 1 THEN EXIT SUB
+    FOR i = 2 TO incRangeFrom
+        IF EOF(fh) = 0 THEN LINE INPUT #fh, skipped$
+    NEXT
+    inclinenumber(inclevel) = incRangeFrom - 1
+END SUB
+
 '"File name not found", with the folders it was looked for in.
 FUNCTION IncludeNotFoundText$ (name$, folder$, mode AS LONG)
     DIM r AS STRING, d AS STRING, seen AS STRING, k AS LONG

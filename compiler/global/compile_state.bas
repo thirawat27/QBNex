@@ -281,7 +281,7 @@ DIM SHARED defFnBodyText AS STRING 'FUNCTIONs made from single-line DEF FN (deff
 DIM SHARED defFnIncInDef AS LONG 'deffn.bas: inside DEF FN ... END DEF of an included file
 DIM SHARED defFnOnceScanned AS STRING 'deffn.bas: the $INCLUDEONCE files already scanned for DEF FN
 DIM SHARED syntaxExtEnumActive AS LONG, syntaxExtEnumLine AS LONG, syntaxExtEnumLevel AS LONG, syntaxExtEnumNext AS STRING, syntaxExtForStack AS STRING, syntaxExtTryStack AS STRING, syntaxExtTryLines AS STRING, syntaxExtCounter AS LONG, syntaxExtOptional AS STRING, syntaxExtArrays AS STRING, syntaxExtLocalArrays AS STRING, syntaxExtUsesTry AS LONG, syntaxExtLoopStack AS STRING, syntaxExtTryLabels AS STRING, syntaxExtMainPass AS LONG 'syntax_ext.bas
-DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeSkip AS LONG, incRangeEnd(100) AS LONG 'include of a line range: 'file|from|to'
+DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeEnd(100) AS LONG 'include of a line range: 'file|from|to'
     DIM SHARED topLevelRuntimeProcDepth AS LONG
     DIM SHARED topLevelRuntimeTypeDepth AS LONG
     DIM SHARED topLevelRuntimeDeclareDepth AS LONG
