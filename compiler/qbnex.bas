@@ -1356,6 +1356,7 @@ IF definingtype THEN linenumber = definingtypeerror: a$ = "TYPE without END TYPE
 
 
     '$INCLUDE:'utilities\print_statements.bas'
+    '$INCLUDE:'utilities\control_values.bas'
     '$INCLUDE:'utilities\event_statements.bas'
     '$INCLUDE:'utilities\mem_statements.bas'
 

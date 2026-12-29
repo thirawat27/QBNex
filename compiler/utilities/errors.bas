@@ -105,6 +105,18 @@ SUB ControlBlock_ReportAt
     END IF
 END SUB
 
+SUB ControlBlock_Begin (blockType)
+    'a FOR, DO, WHILE or IF block of this controltype() begins with the current statement
+    IF SelectCaseCounter > 0 THEN
+        'nothing stands between SELECT CASE and its first CASE
+        IF SelectCaseHasCaseBlock(SelectCaseCounter) = 0 THEN Give_Error "Expected CASE expression": EXIT SUB
+    END IF
+    IF controllevel >= 1000 THEN Give_Error "Too many nested blocks (the limit is 1000)": EXIT SUB
+    controllevel = controllevel + 1
+    ControlBlock_Opened
+    controltype(controllevel) = blockType
+END SUB
+
 SUB ControlBlock_CheckClosed
     'a procedure or the program ends here: the error of a block that is still open
     DIM text$

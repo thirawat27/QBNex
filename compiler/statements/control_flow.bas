@@ -16,25 +16,8 @@ IF n >= 1 THEN
             IF a2$ = "," THEN
 
                 lastnextele:
-                e$ = fixoperationorder(v$)
+                e$ = LoopVariable$(v$, typ, "Unsupported variable after NEXT")
                 IF Error_Happened THEN GOTO errmes
-                e$ = evaluate(e$, typ)
-                IF Error_Happened THEN GOTO errmes
-                IF (typ AND ISREFERENCE) THEN
-                    getid VAL(e$)
-                    IF Error_Happened THEN GOTO errmes
-                    IF (id.t AND ISPOINTER) THEN
-                        IF (id.t AND ISSTRING) = 0 THEN
-                            IF (id.t AND ISOFFSETINBITS) = 0 THEN
-                                IF (id.t AND ISARRAY) = 0 THEN
-                                    GOTO fornextfoundvar2
-                                END IF
-                            END IF
-                        END IF
-                    END IF
-                END IF
-                a$ = "Unsupported variable after NEXT": GOTO errmes
-                fornextfoundvar2:
                 simplenext:
                 IF controltype(controllevel) <> 2 THEN a$ = "NEXT without FOR": GOTO errmes
                 IF n <> 1 AND controlvalue(controllevel) <> currentid THEN a$ = "Incorrect variable after NEXT": GOTO errmes
@@ -60,25 +43,12 @@ END IF
 IF n >= 1 THEN
     IF firstelement$ = "WHILE" THEN
 
-        'prevents code from being placed before 'CASE condition' in a SELECT CASE block
-        IF SelectCaseCounter > 0 AND SelectCaseHasCaseBlock(SelectCaseCounter) = 0 THEN
-            a$ = "Expected CASE expression": GOTO errmes
-        END IF
-
-        IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
-        controllevel = controllevel + 1
-        ControlBlock_Opened
-        controltype(controllevel) = 5
+        ControlBlock_Begin 5
+        IF Error_Happened THEN GOTO errmes
         controlid(controllevel) = uniquenumber
         IF n >= 2 THEN
-            e$ = fixoperationorder(getelements$(ca$, 2, n))
+            IrFix = CheckedCondition$(getelements$(ca$, 2, n), "WHILE ERROR! Cannot accept a STRING type.")
             IF Error_Happened THEN GOTO errmes
-            IrFix = e$
-            e$ = evaluate(e$, typ)
-            IF Error_Happened THEN GOTO errmes
-            IF (typ AND ISREFERENCE) THEN e$ = refer$(e$, typ, 0)
-            IF Error_Happened THEN GOTO errmes
-            IF (typ AND ISSTRING) THEN a$ = "WHILE ERROR! Cannot accept a STRING type.": GOTO errmes
             IrWhile controlid(controllevel), IrFix, 0
         ELSE
             a$ = "WHILE ERROR! Expected expression after WHILE.": GOTO errmes
@@ -103,32 +73,18 @@ END IF
 IF n >= 1 THEN
     IF firstelement$ = "DO" THEN
 
-        'prevents code from being placed before 'CASE condition' in a SELECT CASE block
-        IF SelectCaseCounter > 0 AND SelectCaseHasCaseBlock(SelectCaseCounter) = 0 THEN
-            a$ = "Expected CASE expression": GOTO errmes
-        END IF
-
-        IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
-        controllevel = controllevel + 1
-        ControlBlock_Opened
+        ControlBlock_Begin 3
+        IF Error_Happened THEN GOTO errmes
         IF n >= 2 THEN
             whileuntil = 0
             IF secondelement$ = "WHILE" THEN whileuntil = 1
             IF secondelement$ = "UNTIL" THEN whileuntil = 2
             IF whileuntil = 0 THEN a$ = "DO ERROR! Expected WHILE or UNTIL after DO.": GOTO errmes
             IF whileuntil > 0 AND n = 2 THEN a$ = "Condition expected after WHILE/UNTIL": GOTO errmes
-            e$ = fixoperationorder(getelements$(ca$, 3, n))
+            IrFix = CheckedCondition$(getelements$(ca$, 3, n), "DO ERROR! Cannot accept a STRING type.")
             IF Error_Happened THEN GOTO errmes
-            IrFix = e$
-            e$ = evaluate(e$, typ)
-            IF Error_Happened THEN GOTO errmes
-            IF (typ AND ISREFERENCE) THEN e$ = refer$(e$, typ, 0)
-            IF Error_Happened THEN GOTO errmes
-            IF (typ AND ISSTRING) THEN a$ = "DO ERROR! Cannot accept a STRING type.": GOTO errmes
             controltype(controllevel) = 4
-        ELSE
-            controltype(controllevel) = 3
-        END IF
+            END IF
         controlid(controllevel) = uniquenumber
         IrDo controlid(controllevel)
         IF controltype(controllevel) = 4 THEN IrWhile controlid(controllevel), IrFix, whileuntil - 1
@@ -146,14 +102,8 @@ IF n >= 1 THEN
             IF secondelement$ = "UNTIL" THEN whileuntil = 2
             IF whileuntil = 0 THEN a$ = "LOOP ERROR! Expected WHILE or UNTIL after LOOP.": GOTO errmes
             IF whileuntil > 0 AND n = 2 THEN a$ = "Condition expected after WHILE/UNTIL": GOTO errmes
-            e$ = fixoperationorder(getelements$(ca$, 3, n))
+            IrFix = CheckedCondition$(getelements$(ca$, 3, n), "LOOP ERROR! Cannot accept a STRING type.")
             IF Error_Happened THEN GOTO errmes
-            IrFix = e$
-            e$ = evaluate(e$, typ)
-            IF Error_Happened THEN GOTO errmes
-            IF (typ AND ISREFERENCE) THEN e$ = refer$(e$, typ, 0)
-            IF Error_Happened THEN GOTO errmes
-            IF (typ AND ISSTRING) THEN a$ = "LOOP ERROR! Cannot accept a STRING type.": GOTO errmes
         END IF
         IF n >= 2 THEN IrLoop controlid(controllevel), whileuntil, IrFix, 0 ELSE IrLoop controlid(controllevel), 0, "", (controltype(controllevel) = 4)
         controllevel = controllevel - 1
@@ -167,15 +117,8 @@ IF n >= 1 THEN
     IF firstelement$ = "FOR" THEN
 
 
-        'prevents code from being placed before 'CASE condition' in a SELECT CASE block
-        IF SelectCaseCounter > 0 AND SelectCaseHasCaseBlock(SelectCaseCounter) = 0 THEN
-            a$ = "Expected CASE expression": GOTO errmes
-        END IF
-
-        IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
-        controllevel = controllevel + 1
-        ControlBlock_Opened
-        controltype(controllevel) = 2
+        ControlBlock_Begin 2
+        IF Error_Happened THEN GOTO errmes
         controlid(controllevel) = uniquenumber
 
         v$ = ""
@@ -212,26 +155,9 @@ IF n >= 1 THEN
         IF E <> 0 AND mode < 3 THEN a$ = "Expected FOR name = start TO end": GOTO errmes
         IF E THEN a$ = "Expected FOR name = start TO end STEP increment": GOTO errmes
 
-        e$ = fixoperationorder(v$)
+        e$ = LoopVariable$(v$, typ, "Unsupported variable used in FOR statement")
         IF Error_Happened THEN GOTO errmes
-        IrFix = e$
-        e$ = evaluate(e$, typ)
-        IF Error_Happened THEN GOTO errmes
-        IF (typ AND ISREFERENCE) THEN
-            getid VAL(e$)
-            IF Error_Happened THEN GOTO errmes
-            IF (id.t AND ISPOINTER) THEN
-                IF (id.t AND ISSTRING) = 0 THEN
-                    IF (id.t AND ISOFFSETINBITS) = 0 THEN
-                        IF (id.t AND ISARRAY) = 0 THEN
-                            GOTO fornextfoundvar
-                        END IF
-                    END IF
-                END IF
-            END IF
-        END IF
-        a$ = "Unsupported variable used in FOR statement": GOTO errmes
-        fornextfoundvar:
+        IrFix = fixoperationorder$(v$)
         controlvalue(controllevel) = currentid
         v$ = e$
 
@@ -334,16 +260,8 @@ IF n >= 3 THEN
         controlvalue(controllevel) = controlvalue(controllevel) + 1
         e$ = getelement$(a$, n)
         IF e$ <> "THEN" THEN a$ = "Expected ELSEIF expression THEN": GOTO errmes
-        e$ = fixoperationorder$(getelements$(ca$, 2, n - 1))
-        IrFix = e$
+        IrFix = CheckedCondition$(getelements$(ca$, 2, n - 1), "Expected ELSEIF LEN(stringexpression) THEN")
         IF Error_Happened THEN GOTO errmes
-        e$ = evaluate(e$, typ)
-        IF Error_Happened THEN GOTO errmes
-        IF (typ AND ISREFERENCE) THEN e$ = refer$(e$, typ, 0)
-        IF Error_Happened THEN GOTO errmes
-        IF typ AND ISSTRING THEN
-            a$ = "Expected ELSEIF LEN(stringexpression) THEN": GOTO errmes
-        END IF
         IrElseIf IrFix
         GOTO finishedline
     END IF
@@ -352,35 +270,19 @@ END IF
 IF n >= 3 THEN
     IF firstelement$ = "IF" THEN
 
-        'prevents code from being placed before 'CASE condition' in a SELECT CASE block
-        IF SelectCaseCounter > 0 AND SelectCaseHasCaseBlock(SelectCaseCounter) = 0 THEN
-            a$ = "Expected CASE expression": GOTO errmes
-        END IF
-
         e$ = getelement(a$, n)
         iftype = 0
         IF e$ = "THEN" THEN iftype = 1
         IF e$ = "GOTO" THEN iftype = 2
         IF iftype = 0 THEN a$ = "Expected IF expression THEN/GOTO": GOTO errmes
 
-        IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
-        controllevel = controllevel + 1
-        ControlBlock_Opened
-        controltype(controllevel) = 1
+        ControlBlock_Begin 1
+        IF Error_Happened THEN GOTO errmes
         controlvalue(controllevel) = 0 'number of extra closing } required at END IF
         controlstate(controllevel) = 0
 
-        e$ = fixoperationorder$(getelements(ca$, 2, n - 1))
-        IrFix = e$
+        IrFix = CheckedCondition$(getelements$(ca$, 2, n - 1), "Expected IF LEN(stringexpression) THEN")
         IF Error_Happened THEN GOTO errmes
-        e$ = evaluate(e$, typ)
-        IF Error_Happened THEN GOTO errmes
-        IF (typ AND ISREFERENCE) THEN e$ = refer$(e$, typ, 0)
-        IF Error_Happened THEN GOTO errmes
-
-        IF typ AND ISSTRING THEN
-            a$ = "Expected IF LEN(stringexpression) THEN": GOTO errmes
-        END IF
 
         IrIf IrFix
 
@@ -394,30 +296,12 @@ IF n >= 3 THEN
 END IF
 END IF
 
-'ENDIF
-IF n = 1 AND getelement(a$, 1) = "ENDIF" THEN
+'ENDIF, END IF
+IF (n = 1 AND firstelement$ = "ENDIF") OR (n = 2 AND firstelement$ = "END" AND secondelement$ = "IF") THEN
     IF controltype(controllevel) <> 1 THEN a$ = "END IF without IF": GOTO errmes
-
     IrEndIf
-
     controllevel = controllevel - 1
     GOTO finishednonexec '***no error causing code, event checking done by IF***
-END IF
-
-
-'END IF
-IF n = 2 THEN
-    IF getelement(a$, 1) = "END" AND getelement(a$, 2) = "IF" THEN
-
-
-        IF controltype(controllevel) <> 1 THEN a$ = "END IF without IF": GOTO errmes
-
-
-        IrEndIf
-
-        controllevel = controllevel - 1
-        GOTO finishednonexec '***no error causing code, event checking done by IF***
-    END IF
 END IF
 
 
@@ -434,18 +318,11 @@ IF n >= 1 THEN
         IF UBOUND(EveryCaseSet) <= SelectCaseCounter THEN REDIM _PRESERVE EveryCaseSet(SelectCaseCounter)
         IF UBOUND(SelectCaseHasCaseBlock) <= SelectCaseCounter THEN REDIM _PRESERVE SelectCaseHasCaseBlock(SelectCaseCounter)
         SelectCaseHasCaseBlock(SelectCaseCounter) = 0
-        IF secondelement$ = "EVERYCASE" THEN
-            EveryCaseSet(SelectCaseCounter) = -1
-            IF n = 2 THEN a$ = "Expected SELECT CASE expression": GOTO errmes
-            e$ = fixoperationorder(getelements$(ca$, 3, n))
-            IF Error_Happened THEN GOTO errmes
-        ELSE
-            EveryCaseSet(SelectCaseCounter) = 0
-            IF n = 1 OR secondelement$ <> "CASE" THEN a$ = "Expected CASE or EVERYCASE": GOTO errmes
-            IF n = 2 THEN a$ = "Expected SELECT CASE expression": GOTO errmes
-            e$ = fixoperationorder(getelements$(ca$, 3, n))
-            IF Error_Happened THEN GOTO errmes
-        END IF
+        EveryCaseSet(SelectCaseCounter) = (secondelement$ = "EVERYCASE")
+        IF secondelement$ <> "EVERYCASE" AND secondelement$ <> "CASE" THEN a$ = "Expected CASE or EVERYCASE": GOTO errmes
+        IF n = 2 THEN a$ = "Expected SELECT CASE expression": GOTO errmes
+        e$ = fixoperationorder(getelements$(ca$, 3, n))
+        IF Error_Happened THEN GOTO errmes
 
         IrFix = e$
         e$ = evaluate(e$, typ)
@@ -456,49 +333,23 @@ IF n >= 1 THEN
         controllevel = controllevel + 1
         controlvalue(controllevel) = 0 'id
 
+        bits = typ AND 511
         IF (typ AND ISSTRING) THEN
             t = 0
-            IF (typ AND ISUDT) = 0 AND (typ AND ISARRAY) = 0 AND (typ AND ISREFERENCE) <> 0 THEN
-                controlvalue(controllevel) = VAL(e$)
-            ELSE
-                IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                IF Error_Happened THEN GOTO errmes
-            END IF
-
+        ELSEIF (typ AND ISFLOAT) THEN
+            t = 3
+            IF bits = 32 THEN t = 4
+            IF bits = 64 THEN t = 5
+        ELSEIF (typ AND ISUNSIGNED) THEN
+            IF bits <= 32 THEN t = 7 ELSE t = 2
         ELSE
-
-            IF (typ AND ISFLOAT) THEN
-
-                IF (typ AND 511) > 64 THEN t = 3
-                IF (typ AND 511) = 32 THEN t = 4
-                IF (typ AND 511) = 64 THEN t = 5
-                IF (typ AND ISUDT) = 0 AND (typ AND ISARRAY) = 0 AND (typ AND ISREFERENCE) <> 0 THEN
-                    controlvalue(controllevel) = VAL(e$)
-                ELSE
-                    IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                    IF Error_Happened THEN GOTO errmes
-
-                END IF
-
-            ELSE
-
-                'non-float
-                t = 1
-                IF (typ AND ISUNSIGNED) THEN
-                    IF (typ AND 511) <= 32 THEN t = 7
-                    IF (typ AND 511) > 32 THEN t = 2
-                ELSE
-                    IF (typ AND 511) <= 32 THEN t = 6
-                    IF (typ AND 511) > 32 THEN t = 1
-                END IF
-                IF (typ AND ISUDT) = 0 AND (typ AND ISARRAY) = 0 AND (typ AND ISREFERENCE) <> 0 THEN
-                    controlvalue(controllevel) = VAL(e$)
-                ELSE
-                    IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                    IF Error_Happened THEN GOTO errmes
-                END IF
-
-            END IF
+            IF bits <= 32 THEN t = 6 ELSE t = 1
+        END IF
+        IF (typ AND ISUDT) = 0 AND (typ AND ISARRAY) = 0 AND (typ AND ISREFERENCE) <> 0 THEN
+            controlvalue(controllevel) = VAL(e$)
+        ELSE
+            IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
+            IF Error_Happened THEN GOTO errmes
         END IF
 
 
@@ -642,20 +493,10 @@ IF n >= 1 THEN
                     IF el$ = "" OR er$ = "" THEN a$ = "Expected expression TO expression": GOTO errmes
                     el$ = RIGHT$(el$, LEN(el$) - 1): er$ = RIGHT$(er$, LEN(er$) - 1)
                     'evaluate each side
-                    FOR i2 = 1 TO 2
-                        IF i2 = 1 THEN e$ = el$ ELSE e$ = er$
-                        e$ = fixoperationorder(e$)
-                        IF Error_Happened THEN GOTO errmes
-                        e$ = evaluate(e$, typ)
-                        IF Error_Happened THEN GOTO errmes
-                        IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                        IF Error_Happened THEN GOTO errmes
-                        IF t = 0 THEN
-                            IF (typ AND ISSTRING) = 0 THEN a$ = "Expected string expression": GOTO errmes
-                        ELSE
-                            IF (typ AND ISSTRING) THEN a$ = "Expected numeric expression": GOTO errmes
-                        END IF
-                    NEXT
+                    e$ = CaseValue$(el$, t)
+                    IF Error_Happened THEN GOTO errmes
+                    e$ = CaseValue$(er$, t)
+                    IF Error_Happened THEN GOTO errmes
                     GOTO addedexp
                 END IF
 
@@ -671,7 +512,7 @@ IF n >= 1 THEN
                 'TYPE 2?
                 x$ = getelement$(e$, 1)
                 IF isoperator(x$) THEN 'non-standard usage correction
-                IF x$ = "=" OR x$ = "<>" OR x$ = ">" OR x$ = "<" OR x$ = ">=" OR x$ = "<=" THEN
+                IF INSTR("|=|<>|>|<|>=|<=|", "|" + x$ + "|") THEN
                     e$ = "IS" + sp + e$
                     x$ = "IS"
                 END IF
@@ -680,33 +521,14 @@ IF n >= 1 THEN
                 n2 = numelements(e$)
                 IF n2 < 3 THEN a$ = "Expected IS =,<>,>,<,>=,<= expression": GOTO errmes
                 o$ = getelement$(e$, 2)
-                o = 0
-                IF o$ = "=" THEN o = 1
-                IF o$ = "<>" THEN o = 1
-                IF o$ = ">" THEN o = 1
-                IF o$ = "<" THEN o = 1
-                IF o$ = ">=" THEN o = 1
-                IF o$ = "<=" THEN o = 1
-                IF o <> 1 THEN a$ = "Expected IS =,<>,>,<,>=,<= expression": GOTO errmes
+                IF INSTR("|=|<>|>|<|>=|<=|", "|" + o$ + "|") = 0 THEN a$ = "Expected IS =,<>,>,<,>=,<= expression": GOTO errmes
                 e$ = getelements$(e$, 3, n2)
                 'fall through to type 3 using modified e$
             END IF
 
             'TYPE 3? simple expression
-            e$ = fixoperationorder(e$)
+            IrFix = CaseValue$(e$, t)
             IF Error_Happened THEN GOTO errmes
-            IrFix = e$
-            e$ = evaluate(e$, typ)
-            IF Error_Happened THEN GOTO errmes
-            IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-            IF Error_Happened THEN GOTO errmes
-            IF t = 0 THEN
-                'string comparison
-                IF (typ AND ISSTRING) = 0 THEN a$ = "Expected string expression": GOTO errmes
-            ELSE
-                'numeric
-                IF (typ AND ISSTRING) THEN a$ = "Expected numeric expression": GOTO errmes
-            END IF
 
             addedexp:
             e$ = ""

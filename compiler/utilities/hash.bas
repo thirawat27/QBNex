@@ -114,51 +114,22 @@ FUNCTION HashFindRev (a$, searchflags, resultflags, resultreference)
 END FUNCTION
 
 FUNCTION HashFindCont (resultflags, resultreference)
-    IF HashFind_Reverse THEN
-        i = HashFind_NextListItem
-        hashfindrevc_next:
+    'the next item HashFind or HashFindRev found by, in the direction it searched
+    i = HashFind_NextListItem
+    DO WHILE i
+        IF HashFind_Reverse THEN i2 = HashList(i).PrevItem ELSE i2 = HashList(i).NextItem
         f = HashList(i).Flags
         IF HashFind_SearchFlags AND f THEN
             IF HashListName(i) = HashFind_Name THEN
                 resultflags = f
                 resultreference = HashList(i).Reference
-                i2 = HashList(i).PrevItem
-                IF i2 THEN
-                    HashFindCont = 2
-                    HashFind_NextListItem = i2
-                    EXIT FUNCTION
-                ELSE
-                    HashFindCont = 1
-                    EXIT FUNCTION
-                END IF
+                HashFindCont = 1
+                IF i2 THEN HashFindCont = 2: HashFind_NextListItem = i2
+                EXIT FUNCTION
             END IF
         END IF
-        i = HashList(i).PrevItem
-        IF i THEN GOTO hashfindrevc_next
-        EXIT FUNCTION
-    ELSE
-        i = HashFind_NextListItem
-        hashfindc_next:
-        f = HashList(i).Flags
-        IF HashFind_SearchFlags AND f THEN
-            IF HashListName(i) = HashFind_Name THEN
-                resultflags = f
-                resultreference = HashList(i).Reference
-                i2 = HashList(i).NextItem
-                IF i2 THEN
-                    HashFindCont = 2
-                    HashFind_NextListItem = i2
-                    EXIT FUNCTION
-                ELSE
-                    HashFindCont = 1
-                    EXIT FUNCTION
-                END IF
-            END IF
-        END IF
-        i = HashList(i).NextItem
-        IF i THEN GOTO hashfindc_next
-        EXIT FUNCTION
-    END IF
+        i = i2
+    LOOP
 END FUNCTION
 
 SUB HashClear
