@@ -109,6 +109,24 @@ FUNCTION getelements$ (a$, i1, i2)
     GOTO getelementsnext
 END FUNCTION
 
+'The elements of a$ from element i up to the next one that is stopAt$ outside brackets,
+'where i is left; i is n + 1 when there is none, and the item then goes to the end.
+FUNCTION ItemUpTo$ (a$, i, n, stopAt$)
+    b = 0
+    r$ = ""
+    DO WHILE i <= n
+        e$ = getelement$(a$, i)
+        IF e$ = "(" THEN b = b + 1
+        IF e$ = ")" THEN b = b - 1
+        IF b = 0 THEN
+            IF UCASE$(e$) = stopAt$ THEN EXIT DO
+        END IF
+        IF LEN(r$) THEN r$ = r$ + sp + e$ ELSE r$ = e$
+        i = i + 1
+    LOOP
+    ItemUpTo$ = r$
+END FUNCTION
+
 SUB insertelements (a$, i, elements$)
     DIM b AS LONG, n AS LONG, m AS LONG, k AS LONG, p AS LONG, q AS LONG, d AS LONG
     IF i = 0 THEN

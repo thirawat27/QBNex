@@ -68,19 +68,11 @@ IF firstelement$ = "KEY" THEN
         GOTO finishedline
     END IF
     'search for comma to indicate assignment
-    B = 0: e$ = ""
-    FOR i = 2 TO n
-        e2$ = getelement(ca$, i)
-        IF e2$ = "(" THEN B = B + 1
-        IF e2$ = ")" THEN B = B - 1
-        IF e2$ = "," AND B = 0 THEN
-            i = i + 1: GOTO key_assignment
-        END IF
-        IF LEN(e$) THEN e$ = e$ + sp + e2$ ELSE e$ = e2$
-    NEXT
+    i = 2
+    e$ = ItemUpTo$(ca$, i, n, ",")
     'assume KEY(x) ON/OFF/STOP and handle as a sub
-    GOTO key_fallthrough
-    key_assignment:
+    IF i > n THEN GOTO key_fallthrough
+    i = i + 1
     'KEY x, "string"
     'index
     e$ = fixoperationorder(e$)
@@ -101,18 +93,10 @@ key_fallthrough:
 IF firstelement$ = "FIELD" THEN
 
     'get filenumber
-    B = 0: e$ = ""
-    FOR i = 2 TO n
-        e2$ = getelement(ca$, i)
-        IF e2$ = "(" THEN B = B + 1
-        IF e2$ = ")" THEN B = B - 1
-        IF e2$ = "," AND B = 0 THEN
-            i = i + 1: GOTO fieldgotfn
-        END IF
-        IF LEN(e$) THEN e$ = e$ + sp + e2$ ELSE e$ = e2$
-    NEXT
-    GOTO fielderror
-    fieldgotfn:
+    i = 2
+    e$ = ItemUpTo$(ca$, i, n, ",")
+    IF i > n THEN GOTO fielderror
+    i = i + 1
     IF e$ = "#" OR LEN(e$) = 0 THEN GOTO fielderror
     IF LEFT$(e$, 2) = "#" + sp THEN e$ = RIGHT$(e$, LEN(e$) - 2)
     e$ = fixoperationorder(e$)
@@ -124,18 +108,9 @@ IF firstelement$ = "FIELD" THEN
 
     'get fieldwidth
     IF i > n THEN GOTO fielderror
-    B = 0: e$ = ""
-    FOR i = i TO n
-        e2$ = getelement(ca$, i)
-        IF e2$ = "(" THEN B = B + 1
-        IF e2$ = ")" THEN B = B - 1
-        IF UCASE$(e2$) = "AS" AND B = 0 THEN
-            i = i + 1: GOTO fieldgotfw
-        END IF
-        IF LEN(e$) THEN e$ = e$ + sp + e2$ ELSE e$ = e2$
-    NEXT
-    GOTO fielderror
-    fieldgotfw:
+    e$ = ItemUpTo$(ca$, i, n, "AS")
+    IF i > n THEN GOTO fielderror
+    i = i + 1
     IF LEN(e$) = 0 THEN GOTO fielderror
     e$ = fixoperationorder(e$)
     IF Error_Happened THEN GOTO errmes
