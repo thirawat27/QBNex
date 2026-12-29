@@ -544,6 +544,109 @@ impl Adapter {
         }
     }
 
+    /// The breakpoints of one source file (they replace its earlier ones).
+    fn set_breakpoints(&mut self, req: &Value, args: &Value) {
+        let path = args["source"]["path"].as_str().map(PathBuf::from);
+        let asked: Vec<u32> = args["breakpoints"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|b| b["line"].as_u64()).map(|l| u32::try_from(l).unwrap_or(u32::MAX)).collect())
+            .unwrap_or_default();
+        let mut bps = Vec::with_capacity(asked.len());
+        for line in asked {
+            self.next_bp += 1;
+            bps.push(Breakpoint { id: self.next_bp, line });
+        }
+        let body: Vec<Value> = bps.iter().map(|b| self.breakpoint_json(path.as_deref(), b)).collect();
+        if let Some(p) = path {
+            match self.sources.iter_mut().find(|(s, _)| same_file(s, &p)) {
+                Some(entry) => entry.1 = bps,
+                None => self.sources.push((p, bps)),
+            }
+            self.sync_breakpoints();
+        }
+        self.respond(req, json!({"breakpoints": body}));
+    }
+
+    /// The frames of the stopped program.
+    fn stack_trace(&mut self, req: &Value, args: &Value) {
+        let all = self.snapshot.as_ref().map(|s| s.frames.as_slice()).unwrap_or_default();
+        let n = all.len();
+        let number = |key: &str| args[key].as_u64().map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+        // levels 0 (or none) asks for all frames from startFrame on; a
+        // frame keeps its place in the whole stack as its id
+        let levels = number("levels").filter(|&l| l > 0).unwrap_or(usize::MAX);
+        let frames: Vec<Value> = all
+            .iter()
+            .enumerate()
+            .skip(number("startFrame").unwrap_or(0))
+            .take(levels)
+            .map(|(i, f)| {
+                // a statement of an $INCLUDE file is shown in that file, at its line there
+                let path = self.source_path(f.file);
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                json!({
+                    "id": i, "name": func_name(&f.func, &self.casing), "line": f.line, "column": 1,
+                    "source": {"name": name, "path": path.to_string_lossy()},
+                })
+            })
+            .collect();
+        self.respond(req, json!({"stackFrames": frames, "totalFrames": n}));
+    }
+
+    /// The variables a frame sees: its own and the globals.
+    fn scopes(&mut self, req: &Value, args: &Value) {
+        let i = args["frameId"].as_u64().unwrap_or(0) as usize;
+        let Some(s) = self.snapshot.clone() else { return self.fail(req, "not stopped") };
+        let Some(f) = s.frames.get(i) else { return self.fail(req, "no such frame") };
+        let locals: Vec<(String, Val)> = f.locals.iter().map(|v| (var_name(&v.qir, &f.func, &self.casing), v.val.clone())).collect();
+        let globals: Vec<(String, Val)> = s.globals.iter().map(|v| (var_name(&v.qir, "main", &self.casing), v.val.clone())).collect();
+        let (nl, ng) = (locals.len(), globals.len());
+        let lref = self.new_ref(false, locals);
+        let gref = self.new_ref(false, globals);
+        let local_name = if f.func == "main" { "Module" } else { "Locals" };
+        self.respond(
+            req,
+            json!({"scopes": [
+                {"name": local_name, "presentationHint": "locals", "variablesReference": lref, "namedVariables": nl, "expensive": false},
+                {"name": "Globals", "variablesReference": gref, "namedVariables": ng, "expensive": false},
+            ]}),
+        );
+    }
+
+    /// The children of a scope or of a value.
+    fn variables(&mut self, req: &Value, args: &Value) {
+        let r = args["variablesReference"].as_u64().unwrap_or(0) as usize;
+        let Some(c) = r.checked_sub(1).and_then(|i| self.refs.get(i)) else {
+            return self.fail(req, "unknown variablesReference");
+        };
+        // A client that was told `indexedVariables` asks for the named
+        // children and then for the elements in slices.
+        let wanted = match args["filter"].as_str() {
+            Some("indexed") => c.indexed,
+            Some("named") => !c.indexed,
+            _ => true,
+        };
+        let number = |key: &str| args[key].as_u64().map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+        // a count of 0 asks for all of them
+        let count = number("count").filter(|&n| n > 0).unwrap_or(usize::MAX);
+        let items: Vec<(String, Val)> = if wanted { c.items.iter().skip(number("start").unwrap_or(0)).take(count).cloned().collect() } else { Vec::new() };
+        let vars: Vec<Value> = items.into_iter().map(|(name, v)| self.var_json(name, &v)).collect();
+        self.respond(req, json!({"variables": vars}));
+    }
+
+    /// A watch or hover expression.
+    fn evaluate_request(&mut self, req: &Value, args: &Value) {
+        let expr = args["expression"].as_str().unwrap_or("").trim().to_string();
+        let frame = args["frameId"].as_u64().unwrap_or(0) as usize;
+        match self.evaluate(&expr, frame) {
+            Some(v) => {
+                let r = self.child_ref(&v);
+                self.respond(req, json!({"result": v.display(), "type": v.type_name(), "variablesReference": r}));
+            }
+            None => self.fail(req, &format!("cannot evaluate {expr}")),
+        }
+    }
+
     /// Handles a client message; `false` ends the session.
     fn client(&mut self, req: Value) -> bool {
         if !req["type"].is_string() {
@@ -577,27 +680,7 @@ impl Adapter {
                 }
                 Err(e) => self.fail(&req, &e),
             },
-            "setBreakpoints" => {
-                let path = args["source"]["path"].as_str().map(PathBuf::from);
-                let asked: Vec<u32> = args["breakpoints"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(|b| b["line"].as_u64()).map(|l| u32::try_from(l).unwrap_or(u32::MAX)).collect())
-                    .unwrap_or_default();
-                let mut bps = Vec::with_capacity(asked.len());
-                for line in asked {
-                    self.next_bp += 1;
-                    bps.push(Breakpoint { id: self.next_bp, line });
-                }
-                let body: Vec<Value> = bps.iter().map(|b| self.breakpoint_json(path.as_deref(), b)).collect();
-                if let Some(p) = path {
-                    match self.sources.iter_mut().find(|(s, _)| same_file(s, &p)) {
-                        Some(entry) => entry.1 = bps,
-                        None => self.sources.push((p, bps)),
-                    }
-                    self.sync_breakpoints();
-                }
-                self.respond(&req, json!({"breakpoints": body}));
-            }
+            "setBreakpoints" => self.set_breakpoints(&req, &args),
             "setExceptionBreakpoints" | "setFunctionBreakpoints" => self.respond(&req, json!({"breakpoints": []})),
             "configurationDone" => {
                 self.configured = true;
@@ -605,78 +688,10 @@ impl Adapter {
                 self.try_start();
             }
             "threads" => self.respond(&req, json!({"threads": [{"id": 1, "name": "main"}]})),
-            "stackTrace" => {
-                let all = self.snapshot.as_ref().map(|s| s.frames.as_slice()).unwrap_or_default();
-                let n = all.len();
-                let number = |key: &str| args[key].as_u64().map(|n| usize::try_from(n).unwrap_or(usize::MAX));
-                // levels 0 (or none) asks for all frames from startFrame on; a
-                // frame keeps its place in the whole stack as its id
-                let levels = number("levels").filter(|&l| l > 0).unwrap_or(usize::MAX);
-                let frames: Vec<Value> = all
-                    .iter()
-                    .enumerate()
-                    .skip(number("startFrame").unwrap_or(0))
-                    .take(levels)
-                    .map(|(i, f)| {
-                        // a statement of an $INCLUDE file is shown in that file, at its line there
-                        let path = self.source_path(f.file);
-                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        json!({
-                            "id": i, "name": func_name(&f.func, &self.casing), "line": f.line, "column": 1,
-                            "source": {"name": name, "path": path.to_string_lossy()},
-                        })
-                    })
-                    .collect();
-                self.respond(&req, json!({"stackFrames": frames, "totalFrames": n}));
-            }
-            "scopes" => {
-                let i = args["frameId"].as_u64().unwrap_or(0) as usize;
-                let Some(s) = self.snapshot.clone() else { return self.fail_ret(&req, "not stopped") };
-                let Some(f) = s.frames.get(i) else { return self.fail_ret(&req, "no such frame") };
-                let locals: Vec<(String, Val)> = f.locals.iter().map(|v| (var_name(&v.qir, &f.func, &self.casing), v.val.clone())).collect();
-                let globals: Vec<(String, Val)> = s.globals.iter().map(|v| (var_name(&v.qir, "main", &self.casing), v.val.clone())).collect();
-                let (nl, ng) = (locals.len(), globals.len());
-                let lref = self.new_ref(false, locals);
-                let gref = self.new_ref(false, globals);
-                let local_name = if f.func == "main" { "Module" } else { "Locals" };
-                self.respond(
-                    &req,
-                    json!({"scopes": [
-                        {"name": local_name, "presentationHint": "locals", "variablesReference": lref, "namedVariables": nl, "expensive": false},
-                        {"name": "Globals", "variablesReference": gref, "namedVariables": ng, "expensive": false},
-                    ]}),
-                );
-            }
-            "variables" => {
-                let r = args["variablesReference"].as_u64().unwrap_or(0) as usize;
-                let Some(c) = r.checked_sub(1).and_then(|i| self.refs.get(i)) else {
-                    return self.fail_ret(&req, "unknown variablesReference");
-                };
-                // A client that was told `indexedVariables` asks for the named
-                // children and then for the elements in slices.
-                let wanted = match args["filter"].as_str() {
-                    Some("indexed") => c.indexed,
-                    Some("named") => !c.indexed,
-                    _ => true,
-                };
-                let number = |key: &str| args[key].as_u64().map(|n| usize::try_from(n).unwrap_or(usize::MAX));
-                // a count of 0 asks for all of them
-                let count = number("count").filter(|&n| n > 0).unwrap_or(usize::MAX);
-                let items: Vec<(String, Val)> = if wanted { c.items.iter().skip(number("start").unwrap_or(0)).take(count).cloned().collect() } else { Vec::new() };
-                let vars: Vec<Value> = items.into_iter().map(|(name, v)| self.var_json(name, &v)).collect();
-                self.respond(&req, json!({"variables": vars}));
-            }
-            "evaluate" => {
-                let expr = args["expression"].as_str().unwrap_or("").trim().to_string();
-                let frame = args["frameId"].as_u64().unwrap_or(0) as usize;
-                match self.evaluate(&expr, frame) {
-                    Some(v) => {
-                        let r = self.child_ref(&v);
-                        self.respond(&req, json!({"result": v.display(), "type": v.type_name(), "variablesReference": r}));
-                    }
-                    None => self.fail(&req, &format!("cannot evaluate {expr}")),
-                }
-            }
+            "stackTrace" => self.stack_trace(&req, &args),
+            "scopes" => self.scopes(&req, &args),
+            "variables" => self.variables(&req, &args),
+            "evaluate" => self.evaluate_request(&req, &args),
             cmd @ ("continue" | "next" | "stepIn" | "stepOut") => {
                 let mode = match cmd {
                     "next" => "over",
@@ -777,11 +792,6 @@ impl Adapter {
         for b in changed {
             self.event("breakpoint", json!({"reason": "changed", "breakpoint": b}));
         }
-    }
-
-    fn fail_ret(&mut self, req: &Value, m: &str) -> bool {
-        self.fail(req, m);
-        true
     }
 
     fn new_ref(&mut self, indexed: bool, items: Vec<(String, Val)>) -> usize {
