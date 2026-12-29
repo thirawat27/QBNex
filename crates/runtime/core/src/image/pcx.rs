@@ -102,6 +102,22 @@ impl Pcx<'_> {
         y * self.width * self.components
     }
 
+    /// Reads one plane of line `y`, whose bytes hold `per_byte` pixels each: `put` gets
+    /// each pixel of the picture (the data from there on), its byte and its place in it.
+    fn read_plane(&mut self, y: usize, per_byte: usize, put: impl Fn(&mut [u8], u8, usize)) {
+        let mut p = self.row(y);
+        for x in 0..self.bytes_per_line() {
+            if self.line_done(x, per_byte) {
+                break;
+            }
+            let v = self.next_value();
+            for k in 0..per_byte.min(self.width.saturating_sub(x * per_byte)) {
+                put(&mut self.px[p..], v, k);
+                p += self.components;
+            }
+        }
+    }
+
     fn apply_palette16(&mut self, y: usize, channels: usize) {
         let mut p = self.row(y);
         for _ in 0..self.width {
@@ -114,45 +130,17 @@ impl Pcx<'_> {
     }
 
     fn decode_1bit(&mut self) -> bool {
-        let (bpl, w) = (self.bytes_per_line(), self.width);
         match self.bit_planes() {
             1 => {
                 for y in 0..self.height {
-                    let mut p = self.row(y);
-                    for x in 0..bpl {
-                        if self.line_done(x, 8) {
-                            break;
-                        }
-                        let v = self.next_value();
-                        let mut bit = 0;
-                        while bit < 8 && x * 8 + bit < w {
-                            let index = (v >> (7 - bit)) & 1;
-                            let g = index.wrapping_mul(255);
-                            self.px[p..p + 3].fill(g);
-                            p += 3;
-                            bit += 1;
-                        }
-                    }
+                    self.read_plane(y, 8, |px, v, bit| px[..3].fill(((v >> (7 - bit)) & 1) * 255));
                 }
                 true
             }
             planes @ 2..=4 => {
                 for y in 0..self.height {
                     for c in 0..planes {
-                        let mut p = self.row(y);
-                        for x in 0..bpl {
-                            if self.line_done(x, 8) {
-                                break;
-                            }
-                            let v = self.next_value();
-                            let mut bit = 0;
-                            while bit < 8 && x * 8 + bit < w {
-                                let index = (v >> (7 - bit)) & 1;
-                                self.px[p] |= (index & 1) << c;
-                                p += self.components;
-                                bit += 1;
-                            }
-                        }
+                        self.read_plane(y, 8, |px, v, bit| px[0] |= ((v >> (7 - bit)) & 1) << c);
                     }
                     self.apply_palette16(y, self.components);
                 }
@@ -169,32 +157,17 @@ impl Pcx<'_> {
             0x55, 0xFF, 0x55, 0xFF, 0x55, 0x55, 0xFF, 0xFF, 0xFF, 0x55, 0x55, 0xFF, 0x55, 0xFF,
             0xFF, 0xFF, 0x55, 0xFF, 0xFF, 0xFF,
         ];
-        let (bpl, w) = (self.bytes_per_line(), self.width);
         match self.bit_planes() {
             1 => {
                 let bg = self.palette16(0) >> 4;
                 let i = (self.palette16(3) & 0x20) >> 5;
                 let p_bit = (self.palette16(3) & 0x40) >> 6;
                 for y in 0..self.height {
-                    let mut p = self.row(y);
-                    for x in 0..bpl {
-                        if self.line_done(x, 4) {
-                            break;
-                        }
-                        let v = self.next_value();
-                        for bit in 0..4 {
-                            if x * 4 + bit < w {
-                                let index = (v >> ((3 - bit) * 2)) & 3;
-                                let cga = if index == 0 {
-                                    bg
-                                } else {
-                                    ((index << 1) + p_bit) + (i << 3)
-                                } as usize;
-                                self.px[p..p + 3].copy_from_slice(&CGA[cga * 3..cga * 3 + 3]);
-                                p += 3;
-                            }
-                        }
-                    }
+                    self.read_plane(y, 4, |px, v, pair| {
+                        let index = (v >> ((3 - pair) * 2)) & 3;
+                        let cga = if index == 0 { bg } else { (index << 1) + p_bit + (i << 3) } as usize;
+                        px[..3].copy_from_slice(&CGA[cga * 3..cga * 3 + 3]);
+                    });
                 }
                 if self.header[1] == 5 {
                     // dr_pcx reads the palette marker but never uses the palette.
@@ -205,21 +178,10 @@ impl Pcx<'_> {
             4 => {
                 for y in 0..self.height {
                     for c in 0..4u32 {
-                        let mut p = self.row(y);
-                        for x in 0..bpl {
-                            if self.line_done(x, 4) {
-                                break;
-                            }
-                            let v = self.next_value();
-                            let mut pair = 0;
-                            while pair < 4 && x * 4 + pair < w {
-                                let mask = 4u8 << (3 - pair);
-                                let index = (v & mask) >> (3 - pair);
-                                self.px[p] |= (index & 3) << (c * 2);
-                                p += self.components;
-                                pair += 1;
-                            }
-                        }
+                        self.read_plane(y, 4, |px, v, pair| {
+                            let mask = 4u8 << (3 - pair);
+                            px[0] |= (((v & mask) >> (3 - pair)) & 3) << (c * 2);
+                        });
                     }
                     // dr_pcx loops over bitPlanes (4) channels here although a
                     // pixel has 3: the 4th write lands on the next pixel's red.
@@ -236,24 +198,12 @@ impl Pcx<'_> {
         if planes > 1 {
             return false;
         }
-        let (bpl, w) = (self.bytes_per_line(), self.width);
         for y in 0..self.height {
             for c in 0..planes {
-                let mut p = self.row(y);
-                for x in 0..bpl {
-                    if self.line_done(x, 2) {
-                        break;
-                    }
-                    let v = self.next_value();
-                    let mut nibble = 0;
-                    while nibble < 2 && x * 2 + nibble < w {
-                        let mask = 4u8 << (1 - nibble);
-                        let index = (v & mask) >> (1 - nibble);
-                        self.px[p] |= (index & 0x0F) << (c * 4);
-                        p += self.components;
-                        nibble += 1;
-                    }
-                }
+                self.read_plane(y, 2, |px, v, nibble| {
+                    let mask = 4u8 << (1 - nibble);
+                    px[0] |= (((v & mask) >> (1 - nibble)) & 0x0F) << (c * 4);
+                });
             }
             self.apply_palette16(y, self.components);
         }
@@ -261,21 +211,10 @@ impl Pcx<'_> {
     }
 
     fn decode_8bit(&mut self) -> bool {
-        let (bpl, w) = (self.bytes_per_line(), self.width);
         match self.bit_planes() {
             1 => {
                 for y in 0..self.height {
-                    let mut p = self.row(y);
-                    for x in 0..bpl {
-                        if self.line_done(x, 1) {
-                            break;
-                        }
-                        let v = self.next_value();
-                        if x < w {
-                            self.px[p..p + 3].fill(v);
-                            p += 3;
-                        }
-                    }
+                    self.read_plane(y, 1, |px, v, _| px[..3].fill(v));
                 }
                 if self.rd.byte() == 0x0C {
                     let Some(pal) = self.rd.exact(768) else {
@@ -292,20 +231,9 @@ impl Pcx<'_> {
                 true
             }
             3 | 4 => {
-                let comps = self.components;
                 for y in 0..self.height {
-                    for c in 0..comps {
-                        let mut p = self.row(y);
-                        for x in 0..bpl {
-                            if self.line_done(x, 1) {
-                                break;
-                            }
-                            let v = self.next_value();
-                            if x < w {
-                                self.px[p + c] = v;
-                                p += comps;
-                            }
-                        }
+                    for c in 0..self.components {
+                        self.read_plane(y, 1, |px, v, _| px[c] = v);
                     }
                 }
                 true
