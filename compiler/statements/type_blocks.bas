@@ -26,7 +26,7 @@
                         except = 1
                         GOTO udtperiod
                     END IF
-                    IF try = 2 THEN findanotherid = 1: try = findid(UCASE$(a3$)) ELSE try = 0
+                    try = findnextid&(try, UCASE$(a3$))
                     IF Error_Happened THEN GOTO errmes
                 LOOP
                 'not a udt; fuse lhs & rhs with _046_

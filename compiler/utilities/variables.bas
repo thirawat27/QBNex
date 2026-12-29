@@ -137,7 +137,7 @@ SUB assign (a$, n)
                 END IF
             END IF
         END IF
-        IF try = 2 THEN findanotherid = 1: try = findid(a2$) ELSE try = 0
+        try = findnextid&(try, a2$)
         IF Error_Happened THEN EXIT SUB
     LOOP
 END IF
@@ -313,7 +313,7 @@ SUB DimRegister (cvarname$, varname$, method, elements$, t, namestart$, symbol$,
                     arraydesc = currentid: scope2$ = scope$
                     EXIT DO
                 END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(findname$) ELSE try = 0
+                try = findnextid&(try, findname$)
                 IF Error_Happened THEN EXIT SUB
             LOOP
 

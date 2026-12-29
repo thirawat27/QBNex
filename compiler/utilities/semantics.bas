@@ -279,7 +279,7 @@ FUNCTION evaluatename (a$, i, n, l$, r$, typ AS LONG)
                 EXIT FUNCTION
             END IF
             evaluatename = 0
-            IF try = 2 THEN findanotherid = 1: try = findid(l$) ELSE try = 0
+            try = findnextid&(try, l$)
             IF Error_Happened THEN EXIT FUNCTION
         LOOP
     NEXT
@@ -410,7 +410,7 @@ SUB usevariable (l$, r$, typ AS LONG)
     IF Error_Happened THEN EXIT SUB
     DO WHILE try
         IF id.t <> 0 AND (id.t AND ISUDT) = 0 THEN EXIT DO
-        IF try = 2 THEN findanotherid = 1: try = findid(n$ + typ$) ELSE try = 0
+        try = findnextid&(try, n$ + typ$)
         IF Error_Happened THEN EXIT SUB
     LOOP
     IF try = 0 THEN

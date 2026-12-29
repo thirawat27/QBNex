@@ -27,7 +27,7 @@ IF n >= 1 THEN
         IF Error_Happened THEN GOTO errmes
         DO WHILE try
             IF id.subfunc = sf THEN GOTO createsf
-            IF try = 2 THEN findanotherid = 1: try = findid(e$) ELSE try = 0
+            try = findnextid&(try, e$)
             IF Error_Happened THEN GOTO errmes
         LOOP
         a$ = "Unregistered SUB/FUNCTION encountered": GOTO errmes

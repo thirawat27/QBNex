@@ -225,7 +225,7 @@ IF commonoption THEN
                 END IF 'match
 
             END IF 'arraytype
-            IF try = 2 THEN findanotherid = 1: try = findid(v$) ELSE try = 0
+            try = findnextid&(try, v$)
             IF Error_Happened THEN GOTO errmes
         LOOP
 

@@ -130,6 +130,13 @@ noid:
     currentid = -1
 END FUNCTION
 
+'The next id of that name after a findid that gave try& (2: there may be more); 0 when there is none.
+FUNCTION findnextid& (try&, n2$)
+    IF try& <> 2 THEN EXIT FUNCTION
+    findanotherid = 1
+    findnextid& = findid(n2$)
+END FUNCTION
+
 FUNCTION FindArray (secure$)
     FindArray = -1
     n$ = secure$
@@ -150,7 +157,7 @@ gotsc2:
         try = findid(n2$): IF Error_Happened THEN EXIT FUNCTION
         DO WHILE try
             IF id.arraytype THEN EXIT FUNCTION
-            IF try = 2 THEN findanotherid = 1: try = findid(n2$) ELSE try = 0
+            try = findnextid&(try, n2$)
             IF Error_Happened THEN EXIT FUNCTION
         LOOP
     ELSE
@@ -160,7 +167,7 @@ gotsc2:
                 IF subfuncn = 0 THEN EXIT FUNCTION
                 IF id.insubfuncn = subfuncn THEN EXIT FUNCTION
             END IF
-            IF try = 2 THEN findanotherid = 1: try = findid(n2$) ELSE try = 0
+            try = findnextid&(try, n2$)
             IF Error_Happened THEN EXIT FUNCTION
         LOOP
 
@@ -172,7 +179,7 @@ gotsc2:
                 IF id.insubfuncn = subfuncn THEN EXIT FUNCTION
                 EXIT FUNCTION
             END IF
-            IF try = 2 THEN findanotherid = 1: try = findid(n2$) ELSE try = 0
+            try = findnextid&(try, n2$)
             IF Error_Happened THEN EXIT FUNCTION
         LOOP
 
@@ -180,7 +187,7 @@ gotsc2:
         try = findid(n2$): IF Error_Happened THEN EXIT FUNCTION
         DO WHILE try
             IF id.arraytype THEN EXIT FUNCTION
-            IF try = 2 THEN findanotherid = 1: try = findid(n2$) ELSE try = 0
+            try = findnextid&(try, n2$)
             IF Error_Happened THEN EXIT FUNCTION
         LOOP
 
@@ -188,7 +195,7 @@ gotsc2:
         try = findid(n2$): IF Error_Happened THEN EXIT FUNCTION
         DO WHILE try
             IF id.arraytype THEN EXIT FUNCTION
-            IF try = 2 THEN findanotherid = 1: try = findid(n2$) ELSE try = 0
+            try = findnextid&(try, n2$)
             IF Error_Happened THEN EXIT FUNCTION
         LOOP
     END IF

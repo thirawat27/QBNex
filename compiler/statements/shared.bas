@@ -100,7 +100,7 @@ IF n >= 1 THEN
 
                 END IF
 
-                IF try = 2 THEN findanotherid = 1: try = findid(n2$) ELSE try = 0
+                try = findnextid&(try, n2$)
                 IF Error_Happened THEN GOTO errmes
             LOOP
             'unknown variable
@@ -210,7 +210,7 @@ IF n >= 1 THEN
                 try = findid(LEFT$(n$, x - 1))
                 DO WHILE try
                     IF id.t AND ISUDT THEN n$ = LEFT$(n$, x - 1): EXIT DO
-                    IF try = 2 THEN findanotherid = 1: try = findid(LEFT$(n$, x - 1)) ELSE try = 0
+                    try = findnextid&(try, LEFT$(n$, x - 1))
                 LOOP
             END IF
             try = findid(n$ + s$)
@@ -219,7 +219,7 @@ IF n >= 1 THEN
                 IF s$ = "" THEN
                     IF (a <> 0 AND id.arraytype <> 0) OR (a = 0 AND id.t <> 0) THEN method = 0: try = 0: EXIT DO
                 END IF
-                IF try = 2 THEN findanotherid = 1: try = findid(n$ + s$) ELSE try = 0
+                try = findnextid&(try, n$ + s$)
             LOOP
             subfunc$ = oldsubfunc$
             RETURN

@@ -93,14 +93,9 @@ try = findid(firstelement$)
 IF Error_Happened THEN GOTO errmes
 DO WHILE try
     IF id.subfunc = 2 THEN validsub = 1: EXIT DO
-    IF try = 2 THEN
-        findidsecondarg = "": IF n >= 2 THEN findidsecondarg = getelement$(a$, 2)
-        findanotherid = 1
-        try = findid(firstelement$)
-        IF Error_Happened THEN GOTO errmes
-    ELSE
-        try = 0
-    END IF
+    IF try = 2 AND n >= 2 THEN findidsecondarg = getelement$(a$, 2)
+    try = findnextid&(try, firstelement$)
+    IF Error_Happened THEN GOTO errmes
 LOOP
 IF validsub = 0 THEN a$ = "'" + cn$ + "' is not a SUB of this program": GOTO errmes
 END IF

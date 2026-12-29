@@ -775,7 +775,7 @@ FUNCTION IrFindName% (l2$, nextl$, funcs AS LONG)
                 END IF
             END IF
             IF funcs <> 0 AND id.subfunc = 1 THEN IrFindName% = 2: EXIT FUNCTION
-            IF try = 2 THEN findanotherid = 1: try = findid(l$) ELSE try = 0
+            try = findnextid&(try, l$)
             IF Error_Happened THEN Error_Happened = 0: try = 0
         LOOP
     NEXT
@@ -1323,7 +1323,7 @@ FUNCTION IrProcAddrName$ (e$)
                 END IF
             END IF
         END IF
-        IF try = 2 THEN findanotherid = 1: try = findid(e$) ELSE try = 0
+        try = findnextid&(try, e$)
     LOOP
     IF Error_Happened THEN Error_Happened = 0: Error_Message = "": found$ = ""
     id = saveid: currentid = savecur

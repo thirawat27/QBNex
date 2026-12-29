@@ -91,7 +91,7 @@ SUB OnEventCall (event$, first$, second$, target$, ca$, i AS LONG, n)
     IF Error_Happened THEN EXIT SUB
     DO WHILE try
         IF id.subfunc = 2 THEN found = -1: EXIT DO
-        IF try = 2 THEN findanotherid = 1: try = findid(target$) ELSE try = 0
+        try = findnextid&(try, target$)
         IF Error_Happened THEN EXIT SUB
     LOOP
     IF found = 0 THEN Give_Error "Expected GOSUB/sub": EXIT SUB

@@ -138,7 +138,7 @@ IF targettyp = -3 THEN
                 END IF
             END IF
             '---
-            IF try = 2 THEN findanotherid = 1: try = findid(try_string$) ELSE try = 0
+            try = findnextid&(try, try_string$)
             IF Error_Happened THEN GOTO errmes
         END IF 'if try
         IF try = 0 THEN 'add symbol?
@@ -256,14 +256,9 @@ GOTO finishedline
 
 END IF
 
-IF try = 2 THEN
-    findidsecondarg = "": IF n >= 2 THEN findidsecondarg = getelement$(a$, 2)
-    findanotherid = 1
-    try = findid(firstelement$)
-    IF Error_Happened THEN GOTO errmes
-ELSE
-    try = 0
-END IF
+IF try = 2 AND n >= 2 THEN findidsecondarg = getelement$(a$, 2)
+try = findnextid&(try, firstelement$)
+IF Error_Happened THEN GOTO errmes
 LOOP
 
 END IF

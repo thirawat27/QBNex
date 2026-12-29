@@ -537,7 +537,7 @@ FUNCTION identifyvariable (a$, i, n, uboundlbound AS _BYTE, rewritten)
                     EXIT FUNCTION
                 END IF
             END IF
-            IF try = 2 THEN findanotherid = 1: try = findid(name$) ELSE try = 0
+            try = findnextid&(try, name$)
             IF Error_Happened THEN EXIT FUNCTION
         LOOP
     NEXT
@@ -691,7 +691,7 @@ FUNCTION SimpleVariableExists% (e$, es$)
         IF Error_Happened THEN EXIT FUNCTION
         DO WHILE try
             IF id.arraytype = 0 THEN SimpleVariableExists% = -1: EXIT FUNCTION
-            IF try = 2 THEN findanotherid = 1: try = findid(n$) ELSE try = 0
+            try = findnextid&(try, n$)
             IF Error_Happened THEN EXIT FUNCTION
         LOOP
         IF LEN(es$) THEN EXIT FUNCTION

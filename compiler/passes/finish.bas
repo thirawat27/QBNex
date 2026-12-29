@@ -138,7 +138,7 @@ FOR x = 1 TO commonarraylistn
     IF Error_Happened THEN GOTO errmes
     DO WHILE try
         IF id.arraytype THEN GOTO foundcommonarray2
-        IF try = 2 THEN findanotherid = 1: try = findid(varname$) ELSE try = 0
+        try = findnextid&(try, varname$)
         IF Error_Happened THEN GOTO errmes
     LOOP
     foundcommonarray2:
