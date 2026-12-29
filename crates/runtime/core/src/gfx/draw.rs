@@ -22,6 +22,32 @@ fn cvt_i64(v: f64) -> i64 {
 }
 
 
+/// Where `DRAW` is, and what the next line does (`B`: it is not drawn, `N`: back to its start).
+struct Pen {
+    x: f64,
+    y: f64,
+    prefix_b: bool,
+    prefix_n: bool,
+}
+
+impl Pen {
+    /// Draws the line to `(x, y)` in color `col` as the prefixes say, and uses them up.
+    ///
+    /// # Safety
+    /// See [`draw`].
+    unsafe fn go_to(&mut self, im: &mut ImgStruct, x: f64, y: f64, col: u32) {
+        if !self.prefix_b {
+            // SAFETY: fast_line clips to the view.
+            unsafe { fast_line(im, qbr_i32(self.x), qbr_i32(self.y), qbr_i32(x), qbr_i32(y), col) };
+        }
+        if !self.prefix_n {
+            (self.x, self.y) = (x, y);
+        }
+        self.prefix_b = false;
+        self.prefix_n = false;
+    }
+}
+
 struct Parser {
     cp: *const u8,
     len: i32,
@@ -35,6 +61,20 @@ impl Parser {
     fn at(&self, k: i32) -> u8 {
         // SAFETY: callers check k < len; the string or cmem block holds len bytes.
         unsafe { *self.cp.add(k as usize) }
+    }
+
+    /// Goes to the next character that is no blank; `None` at the end of the string.
+    fn next_char(&mut self) -> Option<u8> {
+        loop {
+            self.i += 1;
+            if self.i >= self.len {
+                return None;
+            }
+            let c = self.at(self.i);
+            if c != 32 && c != 9 {
+                return Some(c);
+            }
+        }
     }
 
     /// The `len` bytes of the variable at VARPTR$ offset `offset`, zero padded.
@@ -187,7 +227,7 @@ pub unsafe fn draw(im: &mut ImgStruct, s: *const u8, len: i32, cmem: *const u8) 
         [vx, vy, ex, ey, hx, hy, fx, fy] = vectors(r, draw_ta);
     }
     // the cursor is mapped with float arithmetic, then kept as double
-    let (mut px, mut py): (f64, f64) = if im.clipping_or_scaling != 0 {
+    let (px, py): (f64, f64) = if im.clipping_or_scaling != 0 {
         if im.clipping_or_scaling == 2 {
             (
                 f64::from(im.x * im.scaling_x + im.scaling_offset_x + im.view_offset_x as f32),
@@ -214,7 +254,7 @@ pub unsafe fn draw(im: &mut ImgStruct, s: *const u8, len: i32, cmem: *const u8) 
         }
     };
     let mut col = im.draw_color;
-    let (mut prefix_b, mut prefix_n) = (false, false);
+    let mut pen = Pen { x: px, y: py, prefix_b: false, prefix_n: false };
     // full-width positions: a string over 64 KiB must not truncate
     let mut stack: Vec<(*const u8, i32, i32)> = Vec::new();
     let mut p = Parser { cp: s, len, i: 0, cmem, invalid: false, undefined: true };
@@ -227,7 +267,7 @@ pub unsafe fn draw(im: &mut ImgStruct, s: *const u8, len: i32, cmem: *const u8) 
                 p.i = i;
                 continue;
             }
-            let (x, y) = unmap(im, px, py);
+            let (x, y) = unmap(im, pen.x, pen.y);
             im.x = x as f32;
             im.y = y as f32;
             return 0;
@@ -238,17 +278,7 @@ pub unsafe fn draw(im: &mut ImgStruct, s: *const u8, len: i32, cmem: *const u8) 
         }
         let step: (f64, f64) = match c {
             b'M' => {
-                loop {
-                    p.i += 1;
-                    if p.i >= p.len {
-                        return ERR;
-                    }
-                    let c = p.at(p.i);
-                    if c != 32 && c != 9 {
-                        break;
-                    }
-                }
-                let c = p.at(p.i);
+                let Some(c) = p.next_char() else { return ERR };
                 let relative = c == 43 || c == 45;
                 let mut px2 = p.num();
                 if p.bad() {
@@ -269,33 +299,15 @@ pub unsafe fn draw(im: &mut ImgStruct, s: *const u8, len: i32, cmem: *const u8) 
                 if relative {
                     let xx = (px2 * ir) * hx - (py2 * ir) * vx;
                     let yy = px2 * hy - py2 * vy;
-                    px2 = px + xx * draw_scale;
-                    py2 = py + yy * draw_scale;
+                    px2 = pen.x + xx * draw_scale;
+                    py2 = pen.y + yy * draw_scale;
                 }
-                if !prefix_b {
-                    // SAFETY: fast_line clips to the view.
-                    unsafe { fast_line(im, qbr_i32(px), qbr_i32(py), qbr_i32(px2), qbr_i32(py2), col) };
-                }
-                if !prefix_n {
-                    px = px2;
-                    py = py2;
-                }
-                prefix_b = false;
-                prefix_n = false;
+                // SAFETY: guaranteed by the caller.
+                unsafe { pen.go_to(im, px2, py2, col) };
                 continue;
             }
             b'T' => {
-                loop {
-                    p.i += 1;
-                    if p.i >= p.len {
-                        return ERR;
-                    }
-                    let c = p.at(p.i);
-                    if c != 32 && c != 9 {
-                        break;
-                    }
-                }
-                let c = p.at(p.i);
+                let Some(c) = p.next_char() else { return ERR };
                 if c != 65 && c != 97 {
                     return ERR;
                 }
@@ -332,12 +344,12 @@ pub unsafe fn draw(im: &mut ImgStruct, s: *const u8, len: i32, cmem: *const u8) 
                 continue;
             }
             b'B' => {
-                prefix_b = true;
+                pen.prefix_b = true;
                 p.i += 1;
                 continue;
             }
             b'N' => {
-                prefix_n = true;
+                pen.prefix_n = true;
                 p.i += 1;
                 continue;
             }
@@ -375,7 +387,7 @@ pub unsafe fn draw(im: &mut ImgStruct, s: *const u8, len: i32, cmem: *const u8) 
                 if border as f64 != d {
                     return ERR;
                 }
-                let (xx, yy) = unmap(im, px, py);
+                let (xx, yy) = unmap(im, pen.x, pen.y);
                 // SAFETY: guaranteed by the caller; cannot fail (not a text surface).
                 unsafe { paint_color(im, xx as f32, yy as f32, fill as u32, border as u32, 2 + 4) };
                 col = fill as u32;
@@ -439,18 +451,10 @@ pub unsafe fn draw(im: &mut ImgStruct, s: *const u8, len: i32, cmem: *const u8) 
         }
         let xx = step.0 * d * ir;
         let yy = step.1 * d;
-        let px2 = px + xx * draw_scale;
-        let py2 = py + yy * draw_scale;
-        if !prefix_b {
-            // SAFETY: fast_line clips to the view.
-            unsafe { fast_line(im, qbr_i32(px), qbr_i32(py), qbr_i32(px2), qbr_i32(py2), col) };
-        }
-        if !prefix_n {
-            px = px2;
-            py = py2;
-        }
-        prefix_b = false;
-        prefix_n = false;
+        let px2 = pen.x + xx * draw_scale;
+        let py2 = pen.y + yy * draw_scale;
+        // SAFETY: guaranteed by the caller.
+        unsafe { pen.go_to(im, px2, py2, col) };
     }
 }
 
