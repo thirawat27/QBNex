@@ -1490,6 +1490,41 @@ FUNCTION SyntaxExt_OptCalls$ (codeText$)
     SyntaxExt_OptCalls$ = SyntaxExt_OptCallsIn$(codeText$, 0)
 END FUNCTION
 
+'Where the arguments that start at from& of codeText$ end: at the ) of the bracket there
+'(inBrackets&), else at the : or ELSE that ends the statement; past the text if at neither.
+FUNCTION SyntaxExt_ArgumentsEnd& (codeText$, from&, inBrackets&)
+    DIM e AS LONG
+    DIM k AS LONG
+    DIM depth AS LONG
+    DIM c AS STRING
+
+    e = from&
+    DO WHILE e <= LEN(codeText$)
+        c = MID$(codeText$, e, 1)
+        IF c = CHR$(34) THEN
+            'a bracket in a string literal is text
+            k = INSTR(e + 1, codeText$, CHR$(34))
+            IF k = 0 THEN e = LEN(codeText$) + 1: EXIT DO
+            e = k
+        ELSEIF c = "(" THEN
+            depth = depth + 1
+        ELSEIF c = ")" THEN
+            depth = depth - 1
+            IF inBrackets& <> 0 AND depth = 0 THEN EXIT DO
+        ELSEIF inBrackets& = 0 AND depth = 0 THEN
+            IF c = ":" THEN EXIT DO
+            IF UCASE$(c) = "E" THEN
+                k = SyntaxExt_WordEnd&(codeText$, e)
+                IF UCASE$(MID$(codeText$, e, k - e)) = "ELSE" THEN
+                    IF SyntaxExt_WordEnd&(codeText$, e - 1) = e - 1 THEN EXIT DO
+                END IF
+            END IF
+        END IF
+        e = e + 1
+    LOOP
+    SyntaxExt_ArgumentsEnd& = e
+END FUNCTION
+
 FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
     'append missing defaults to calls of procedures with OPTIONAL parameters; codeText$ is a
     'line of statements, or (asExpression) the arguments of a call, where a name is never
@@ -1497,7 +1532,6 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
     DIM i AS LONG
     DIM j AS LONG
     DIM k AS LONG
-    DIM depth AS LONG
     DIM c AS STRING
     DIM word AS STRING
     DIM entry AS STRING
@@ -1594,23 +1628,7 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
             GOTO optnext
         END IF
         IF c = "(" THEN
-            depth = 0
-            e = j
-            DO WHILE e <= LEN(codeText$)
-                c = MID$(codeText$, e, 1)
-                IF c = CHR$(34) THEN
-                    'a bracket in a string literal is text
-                    k = INSTR(e + 1, codeText$, CHR$(34))
-                    IF k = 0 THEN e = LEN(codeText$) + 1: EXIT DO
-                    e = k
-                ELSEIF c = "(" THEN
-                    depth = depth + 1
-                ELSEIF c = ")" THEN
-                    depth = depth - 1
-                    IF depth = 0 THEN EXIT DO
-                END IF
-                e = e + 1
-            LOOP
+            e = SyntaxExt_ArgumentsEnd&(codeText$, j, -1)
             inner = MID$(codeText$, j + 1, e - j - 1)
             given = 0
             IF LEN(LTRIM$(inner)) THEN given = SyntaxExt_SplitTop&(inner, ",", parts())
@@ -1628,28 +1646,7 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
         IF c = "=" AND stmtStart <> 0 THEN stmtStart = 0: GOTO optnext 'function return value / assignment
         IF stmtStart THEN
             'statement call: name args [: ...]
-            e = j
-            depth = 0
-            DO WHILE e <= LEN(codeText$)
-                c = MID$(codeText$, e, 1)
-                IF c = CHR$(34) THEN
-                    k = INSTR(e + 1, codeText$, CHR$(34))
-                    IF k = 0 THEN e = LEN(codeText$) + 1: EXIT DO
-                    e = k
-                ELSEIF c = "(" THEN
-                    depth = depth + 1
-                ELSEIF c = ")" THEN
-                    depth = depth - 1
-                ELSEIF c = ":" AND depth = 0 THEN
-                    EXIT DO
-                ELSEIF depth = 0 AND (c = "E" OR c = "e") THEN
-                    k = SyntaxExt_WordEnd&(codeText$, e)
-                    IF UCASE$(MID$(codeText$, e, k - e)) = "ELSE" THEN
-                        IF SyntaxExt_WordEnd&(codeText$, e - 1) = e - 1 THEN EXIT DO
-                    END IF
-                END IF
-                e = e + 1
-            LOOP
+            e = SyntaxExt_ArgumentsEnd&(codeText$, j, 0)
             inner = RTRIM$(MID$(codeText$, j, e - j))
             given = 0
             IF LEN(LTRIM$(inner)) THEN given = SyntaxExt_SplitTop&(inner, ",", parts())
