@@ -1380,22 +1380,17 @@ END FUNCTION
 'Does a package the program imports carry the library x$ (x.dll, libx.so, libx.dylib)?
 'IrCopyPackageLibs puts it next to the program, where the runner looks first.
 FUNCTION IrPackageLibFound% (x$)
-    DIM used$, p AS LONG, e AS LONG, pv$, dir$, idx$, l$, q AS LONG, f AS LONG, b$, k AS LONG
+    DIM used$, p AS LONG, pv$, dir$, idx$, l$, q AS LONG, b$, k AS LONG
     IF LEN(stdlibPackagesUsed$) < 2 THEN EXIT FUNCTION
     used$ = MID$(stdlibPackagesUsed$, 2)
     p = 1
     DO WHILE p <= LEN(used$)
-        e = INSTR(p, used$, "@")
-        IF e = 0 THEN EXIT DO
-        pv$ = MID$(used$, p, e - p)
-        p = e + 1
+        pv$ = StdLib_NextPart$(used$, p, "@")
         dir$ = StdLib_PackageDir$(StdLib_IndexField$(pv$, 1), StdLib_IndexField$(pv$, 2))
         idx$ = StdLib_ReadLines$(dir$ + "index.txt")
         q = 1
         DO WHILE q <= LEN(idx$)
-            f = INSTR(q, idx$, CHR$(10))
-            l$ = MID$(idx$, q, f - q)
-            q = f + 1
+            l$ = StdLib_NextPart$(idx$, q, CHR$(10))
             IF StdLib_IndexField$(l$, 1) <> "lib" THEN _CONTINUE
             b$ = LCASE$(StdLib_IndexField$(l$, 2))
             k = _INSTRREV(b$, "/")
