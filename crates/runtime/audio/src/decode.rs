@@ -187,10 +187,6 @@ impl Pcm {
         }
     }
 
-    pub fn to_f32(&self) -> Vec<f32> {
-        (0..self.frames * self.channels as usize).map(|i| self.sample(i)).collect()
-    }
-
     pub fn bytes_per_frame(&self) -> usize {
         self.format.bytes() * self.channels as usize
     }
