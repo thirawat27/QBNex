@@ -161,19 +161,37 @@ FUNCTION HandleSimpleDirective% (upperLine AS STRING)
     END IF
 END FUNCTION
 
+'Reports text$ as the error of a directive: the result 2 of the functions below.
+FUNCTION DirectiveError% (text$)
+    ModuleError$ = text$
+    DirectiveError% = 2
+END FUNCTION
+
+'Compiles the lines after $IF or $ELSE IF when the condition is true (and those around the $IF are).
+FUNCTION EnterConditionalBranch% (conditionText AS STRING)
+    DIM conditionResult AS INTEGER
+
+    ModuleError$ = "": conditionResult = EvalPreIF(conditionText, ModuleError$)
+    IF ModuleError$ <> "" THEN EnterConditionalBranch% = 2: EXIT FUNCTION
+
+    IF conditionResult <> 0 THEN
+        ExecLevel(ExecCounter) = ExecLevel(ExecCounter - 1)
+        IF ExecLevel(ExecCounter) = 0 THEN DefineElse(ExecCounter) = DefineElse(ExecCounter) OR 4
+    END IF
+    EnterConditionalBranch% = 1
+END FUNCTION
+
 '$IF, $ELSE IF, $ELSE and $END IF, the same in the prepass and the main pass. The $IF is not
 'pushed on the block stack (controltype): it only selects lines, so the blocks of the code it
 'encloses may open inside it and close after it, or the reverse.
 FUNCTION HandleConditionalDirective% (upperLine AS STRING)
     DIM conditionText AS STRING
-    DIM conditionResult AS INTEGER
 
     HandleConditionalDirective% = 0
 
     IF upperLine = "$END IF" OR upperLine = "$ENDIF" THEN
         IF DefineElse(ExecCounter) = 0 THEN
-            ModuleError$ = "$END IF without $IF"
-            HandleConditionalDirective% = 2
+            HandleConditionalDirective% = DirectiveError%("$END IF without $IF")
             EXIT FUNCTION
         END IF
 
@@ -185,8 +203,7 @@ FUNCTION HandleConditionalDirective% (upperLine AS STRING)
 
     IF LEFT$(upperLine, 4) = "$IF " THEN
         IF RIGHT$(upperLine, 5) <> " THEN" THEN
-            ModuleError$ = "$IF without THEN"
-            HandleConditionalDirective% = 2
+            HandleConditionalDirective% = DirectiveError%("$IF without THEN")
             EXIT FUNCTION
         END IF
 
@@ -194,8 +211,7 @@ FUNCTION HandleConditionalDirective% (upperLine AS STRING)
         conditionText = RTRIM$(LEFT$(conditionText, LEN(conditionText) - 4))
 
         IF ExecCounter >= 255 THEN
-            ModuleError$ = "Too many nested $IF blocks (the limit is 255)"
-            HandleConditionalDirective% = 2
+            HandleConditionalDirective% = DirectiveError%("Too many nested $IF blocks (the limit is 255)")
             EXIT FUNCTION
         END IF
         ExecCounter = ExecCounter + 1
@@ -205,31 +221,18 @@ FUNCTION HandleConditionalDirective% (upperLine AS STRING)
         ExecRefFile(ExecCounter) = ""
         IF inclevel > 0 AND topLevelHoistFromMain = 0 THEN ExecRef(ExecCounter) = inclinenumber(inclevel): ExecRefFile(ExecCounter) = incname$(inclevel)
 
-        ModuleError$ = "": conditionResult = EvalPreIF(conditionText, ModuleError$)
-        IF ModuleError$ <> "" THEN
-            HandleConditionalDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        IF conditionResult <> 0 THEN
-            ExecLevel(ExecCounter) = ExecLevel(ExecCounter - 1)
-            IF ExecLevel(ExecCounter) = 0 THEN DefineElse(ExecCounter) = DefineElse(ExecCounter) OR 4
-        END IF
-
-        HandleConditionalDirective% = 1
+        HandleConditionalDirective% = EnterConditionalBranch%(conditionText)
         EXIT FUNCTION
     END IF
 
     IF upperLine = "$ELSE" THEN
         IF DefineElse(ExecCounter) = 0 THEN
-            ModuleError$ = "$ELSE without $IF"
-            HandleConditionalDirective% = 2
+            HandleConditionalDirective% = DirectiveError%("$ELSE without $IF")
             EXIT FUNCTION
         END IF
 
         IF DefineElse(ExecCounter) AND 2 THEN
-            ModuleError$ = "$IF block already has $ELSE statement in it"
-            HandleConditionalDirective% = 2
+            HandleConditionalDirective% = DirectiveError%("$IF block already has $ELSE statement in it")
             EXIT FUNCTION
         END IF
 
@@ -247,26 +250,22 @@ FUNCTION HandleConditionalDirective% (upperLine AS STRING)
     IF LEFT$(upperLine, 5) = "$ELSE" THEN
         conditionText = LTRIM$(MID$(upperLine, 6))
         IF LEFT$(conditionText, 3) <> "IF " THEN
-            ModuleError$ = "Expected $ELSE alone on its line, or $ELSE IF condition THEN"
-            HandleConditionalDirective% = 2
+            HandleConditionalDirective% = DirectiveError%("Expected $ELSE alone on its line, or $ELSE IF condition THEN")
             EXIT FUNCTION
         END IF
 
         IF DefineElse(ExecCounter) = 0 THEN
-            ModuleError$ = "$ELSE IF without $IF"
-            HandleConditionalDirective% = 2
+            HandleConditionalDirective% = DirectiveError%("$ELSE IF without $IF")
             EXIT FUNCTION
         END IF
 
         IF DefineElse(ExecCounter) AND 2 THEN
-            ModuleError$ = "$ELSE IF cannot follow $ELSE"
-            HandleConditionalDirective% = 2
+            HandleConditionalDirective% = DirectiveError%("$ELSE IF cannot follow $ELSE")
             EXIT FUNCTION
         END IF
 
         IF RIGHT$(conditionText, 5) <> " THEN" THEN
-            ModuleError$ = "$ELSE IF without THEN"
-            HandleConditionalDirective% = 2
+            HandleConditionalDirective% = DirectiveError%("$ELSE IF without THEN")
             EXIT FUNCTION
         END IF
 
@@ -279,18 +278,7 @@ FUNCTION HandleConditionalDirective% (upperLine AS STRING)
             EXIT FUNCTION
         END IF
 
-        ModuleError$ = "": conditionResult = EvalPreIF(conditionText, ModuleError$)
-        IF ModuleError$ <> "" THEN
-            HandleConditionalDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        IF conditionResult <> 0 THEN
-            ExecLevel(ExecCounter) = ExecLevel(ExecCounter - 1)
-            IF ExecLevel(ExecCounter) = 0 THEN DefineElse(ExecCounter) = DefineElse(ExecCounter) OR 4
-        END IF
-
-        HandleConditionalDirective% = 1
+        HandleConditionalDirective% = EnterConditionalBranch%(conditionText)
         EXIT FUNCTION
     END IF
 END FUNCTION
