@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.2] - 2026-12-29
+
 ### Changed
 
 - Rust 1.101.0 builds QBNex, and the Rust crates are updated.
@@ -1196,7 +1198,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v3.0.1...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v3.0.2...HEAD
+[3.0.2]: https://github.com/thirawat27/QBNex/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/thirawat27/QBNex/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/thirawat27/QBNex/compare/v2.7.0...v3.0.0
 [2.7.0]: https://github.com/thirawat27/QBNex/compare/v2.6.2...v2.7.0

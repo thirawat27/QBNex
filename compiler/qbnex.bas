@@ -13,17 +13,17 @@ $JIT:OFF
 
 $EXEICON:'./qbnex.ico'
 
-$VERSIONINFO:FILEVERSION#=3,0,1,0
-$VERSIONINFO:PRODUCTVERSION#=3,0,1,0
+$VERSIONINFO:FILEVERSION#=3,0,2,0
+$VERSIONINFO:PRODUCTVERSION#=3,0,2,0
 $VERSIONINFO:CompanyName=thirawat27
 $VERSIONINFO:FileDescription=QBNex CLI Compiler
-$VERSIONINFO:FileVersion=3.0.1
+$VERSIONINFO:FileVersion=3.0.2
 $VERSIONINFO:InternalName=qb.exe
 $VERSIONINFO:LegalCopyright=Copyright (c) 2026 thirawat27
 $VERSIONINFO:LegalTrademarks=QBNex
 $VERSIONINFO:OriginalFilename=qb.exe
 $VERSIONINFO:ProductName=QBNex
-$VERSIONINFO:ProductVersion=3.0.1
+$VERSIONINFO:ProductVersion=3.0.2
 $VERSIONINFO:Comments=QBNex IS a modern extended BASIC programming language that retains QB4.5/QBasic compatibility AND compiles native binaries FOR Windows, Linux AND macOS.
 $VERSIONINFO:Web=https://github.com/thirawat27/QBNex
 
