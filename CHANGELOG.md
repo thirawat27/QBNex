@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `qb game.bas --native` links the program to an ordinary executable of machine code, also when it has a window. `qb update --native-kit` gets what it needs, once for each version. A native kit that is only there no longer changes what `qb` builds: say `--native`.
+- Web: keyboard and mouse work while a program runs from any web host, and from a single file (`qb web game.bas -s`), in Chrome and Edge 137 or newer. The page needed two special headers from its server, which many hosts cannot send. Browsers without this still need them.
+
+### Fixed
+
+- Web: the single file of `qb web -s` runs when it is opened from the disk in Chrome. It stopped with "worker: could not start".
 
 ## [3.1.0] - 2026-12-30
 

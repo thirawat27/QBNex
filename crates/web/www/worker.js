@@ -1,14 +1,17 @@
 // Runs QBNex programs off the page's thread: _DELAY/_LIMIT really wait here,
 // and frames, console text, sound and written files are posted to the page
-// while the program runs. Keyboard and mouse events arrive through a
-// SharedArrayBuffer ring the page writes (only when the page is cross-origin
-// isolated; see serve.mjs), because a busy worker cannot receive messages.
+// while the program runs. Keyboard and mouse events come from the page's InputLink
+// (qbnex.js): through a SharedArrayBuffer ring when the page is cross-origin isolated,
+// else as messages, which a busy worker does not receive: the program is then suspended
+// while it waits (CAN_SUSPEND).
 //
 // Messages from the page:
 //   { type: 'init', module }      the compiled qb_web.wasm (WebAssembly.Module); without
 //                                 it the worker fetches 'qb_web.wasm' (exactly that relative
 //                                 name: qb web -s patches fetch for it)
-//   { type: 'events', sab }       the input ring (Int32Array layout: qbnex.js RING)
+//   { type: 'events', sab }       live input, before the first run: the ring (Int32Array
+//                                 layout: qbnex.js RING); without sab, 'event' messages
+//   { type: 'event', event }      an input event (EVENT_* of qbnex.js)
 //   { type: 'run', qir, stdin, files, saveEvery }
 //                                 files: [{ path, data: Uint8Array }] put into the file
 //                                 system first; saveEvery: ms between 'files' messages
@@ -20,12 +23,13 @@ import { QBNex, RING } from './qbnex.js';
 
 let qb = null;
 let ring = null;
+let queue = []; // events that came as messages
 let lastStdout = 0;
 let saveEvery = 0;
 let lastSave = 0;
 
 function pollEvent() {
-  if (!ring) return null;
+  if (!ring) return queue.shift() ?? null;
   const written = Atomics.load(ring, 0);
   const read = Atomics.load(ring, 1);
   if (read >= written) return null;
@@ -54,6 +58,7 @@ function transferable(changes) {
 
 const hooks = {
   interactive: false,
+  suspend: false,
   wake: null,
   pollEvent,
   onFrame(f) {
@@ -95,19 +100,31 @@ onmessage = async (ev) => {
     return;
   }
   if (m.type === 'events') {
-    ring = new Int32Array(m.sab);
     hooks.interactive = true;
-    hooks.wake = ring;
+    if (m.sab) {
+      ring = new Int32Array(m.sab);
+      hooks.wake = ring;
+    } else {
+      hooks.suspend = true;
+      qb?.instantiate(); // made with the blocking imports, if it was quicker
+    }
+    return;
+  }
+  if (m.type === 'event') {
+    queue.push(m.event);
     return;
   }
   if (m.type !== 'run') return;
   await start(() => fetch('qb_web.wasm'));
   if (!qb) return;
-  if (ring) Atomics.store(ring, 1, Atomics.load(ring, 0)); // drop keys typed before the run
+  // drop keys typed before the run
+  if (ring) Atomics.store(ring, 1, Atomics.load(ring, 0));
+  queue = [];
   saveEvery = m.saveEvery || 0;
   lastSave = performance.now();
   const t0 = performance.now();
-  const r = qb.run(m.qir, m.stdin || '', { files: m.files || [] });
+  const files = { files: m.files || [] };
+  const r = hooks.suspend ? await qb.runAsync(m.qir, m.stdin || '', files) : qb.run(m.qir, m.stdin || '', files);
   r.ms = performance.now() - t0;
   let changes = [];
   if (r.status !== 3) {

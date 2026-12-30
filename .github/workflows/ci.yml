@@ -86,6 +86,14 @@ jobs:
         shell: bash
         run: node crates/web/tests/run.mjs dist/web-runtime/qb_web.wasm
 
+      # the runner's own Chrome: typing and clicking, with and without the isolation
+      # headers, and the single file of qb web -s opened from the disk
+      - name: Web pages in a browser
+        shell: bash
+        run: |
+          cargo build --locked --release -p qb-web-pack
+          node crates/web/tests/browser.mjs dist/web-runtime/qb_web.wasm target/release/qb-web-pack
+
       - name: Upload web runtime
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

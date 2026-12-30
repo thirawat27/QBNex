@@ -43,11 +43,15 @@ node crates/web/www/serve.mjs          # http://localhost:8080/
 `serve.mjs` serves `www/`. It sends `qb_web.wasm` from `www/` if a copy is
 there, otherwise from `target/wasm/wasm32-unknown-unknown/wasm-release/`
 (then `release/`).
-It also sends the cross-origin isolation headers. Live keyboard and mouse need
-them, because the page shares a `SharedArrayBuffer` with the worker.
+It also sends the cross-origin isolation headers. With them, `InputLink`
+(`qbnex.js`) passes keys and the mouse to the worker through a
+`SharedArrayBuffer`. Without them it posts messages, and the worker suspends the
+program while it waits (JavaScript Promise Integration, `CAN_SUSPEND`) so that it
+hears them.
 
-Any static server works if you copy `qb_web.wasm` into `www/`. Without those
-headers, programs still run, and INPUT uses the prepared answers box.
+Any static server works if you copy `qb_web.wasm` into `www/`. Without the
+headers and in a browser that cannot suspend, programs still run, and INPUT uses
+the prepared answers box.
 
 The page has these parts:
 
@@ -99,8 +103,9 @@ writes it. The player:
 
 Without `src` the element reads `<script type="application/json" id="qbnex-bundle">`:
 the bundle itself, or a JSON string with its URL. Live keyboard and mouse need a
-cross-origin isolated page (`qb web -r` and `serve.mjs` send the headers);
-without it the program still runs, and INPUT reads `input.stdin` of the bundle.
+cross-origin isolated page (`qb web -r` and `serve.mjs` send the headers) or a
+browser that can suspend a program (`CAN_SUSPEND`); without either the program
+still runs, and INPUT reads `input.stdin` of the bundle.
 
 ## File system
 

@@ -38,6 +38,9 @@
 //   pollEvent()           next input event as [kind, a, b, c, d, mods] or null (see EVENT_*)
 //   interactive           true when pollEvent delivers live keys: INPUT then waits for typing
 //                         once the stdin text is used up
+//   suspend               true: a sleep and an event poll suspend the program instead of
+//                         blocking the thread, which so gets its messages while the program
+//                         runs. Needs CAN_SUSPEND and runAsync instead of run
 //   onAudio(pcm, rate, tail)  interleaved stereo Float32Array of the program's sound;
 //                         tail: what still sounds after the program ended (see SoundOut)
 
@@ -114,6 +117,56 @@ export class WheelNotches {
 /** Event ring the page shares with worker.js (Int32Array): [0] events written, [1] events read, then RING slots of 6 ints. */
 export const RING = 256;
 
+/**
+ * True when a running program can be suspended (WebAssembly JavaScript Promise Integration):
+ * the worker then hears of keys by messages, which any page may send, from any host.
+ */
+export const CAN_SUSPEND = typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
+
+/**
+ * The page's end of a program's live keyboard and mouse. The events reach the worker
+ * through a SharedArrayBuffer ring where the page may have one (it is cross-origin
+ * isolated), else as messages, which the worker gets when it can suspend the program.
+ */
+export class InputLink {
+  ring = null;
+  #worker;
+
+  /** @param {Worker} worker a worker.js that has no program yet */
+  constructor(worker) {
+    this.#worker = worker;
+    if (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
+      const sab = new SharedArrayBuffer(4 * (2 + RING * 6));
+      this.ring = new Int32Array(sab);
+      worker.postMessage({ type: 'events', sab });
+    } else if (CAN_SUSPEND) {
+      worker.postMessage({ type: 'events' });
+    } else {
+      this.#worker = null;
+    }
+  }
+
+  /** False when the browser has neither way: INPUT then reads the prepared answers only. */
+  get live() {
+    return this.#worker !== null;
+  }
+
+  /** @param {number[]} e an event (EVENT_*) */
+  send(e) {
+    if (!this.live) return;
+    const ring = this.ring;
+    if (!ring) {
+      this.#worker.postMessage({ type: 'event', event: e });
+      return;
+    }
+    const written = Atomics.load(ring, 0);
+    if (written - Atomics.load(ring, 1) >= RING) return; // full: drop
+    ring.set(e, 2 + (written % RING) * 6);
+    Atomics.store(ring, 0, written + 1);
+    Atomics.notify(ring, 0); // ends the worker's sleep
+  }
+}
+
 const NAMED = {
   PageUp: 20, PageDown: 21, Home: 22, End: 23, ArrowLeft: 24, ArrowUp: 25, ArrowRight: 26, ArrowDown: 27,
   Insert: 28, Delete: 29, Pause: 36, Cancel: 37, Enter: 38, Escape: 39, Tab: 40, Backspace: 41,
@@ -175,6 +228,29 @@ function defaultSleep(ms, wake) {
     const until = monoMs() + ms;
     while (monoMs() < until) { /* wait */ }
   }
+}
+
+/** Lets the messages that wait for this thread be handled, without the 4 ms a timer costs. */
+function yieldTask() {
+  return new Promise((resolve) => {
+    const c = new MessageChannel();
+    c.port1.onmessage = () => {
+      c.port1.close();
+      resolve();
+    };
+    c.port2.postMessage(0);
+  });
+}
+
+/** A timer may be this late (ms): the rest of a wait is spent in yields. */
+const TIMER_SLACK = 5;
+/** A program that polls for input all the time hears of new events this often (ms). */
+const POLL_YIELD = 4;
+
+/** Waits up to `ms` (at most 20) with the thread free. */
+function pause(ms) {
+  if (ms <= TIMER_SLACK) return yieldTask();
+  return new Promise((resolve) => { setTimeout(resolve, Math.min(ms - TIMER_SLACK, 20)); });
 }
 
 /**
@@ -305,13 +381,11 @@ export class QBNex {
       },
       qb_web_poll_event: (ptr) => {
         tick();
-        const e = hooks.pollEvent ? hooks.pollEvent() : null;
-        if (!e) return 0;
-        new Int32Array(self.x.memory.buffer, ptr, 6).set(e.slice(0, 6));
-        return 1;
+        return self.takeEvent(ptr);
       },
       qb_web_interactive: () => (hooks.interactive ? 1 : 0),
     };
+    if (hooks.suspend) Object.assign(qbnex, this.suspending(tick));
     // Every other import is a host service the browser build does not have:
     // calling one stops the program with a clear message instead of a link error.
     const imports = { qbnex };
@@ -325,6 +399,41 @@ export class QBNex {
     }
     this.x = new WebAssembly.Instance(module, imports).exports;
     this.audio = null;
+  }
+
+  /** Writes the next input event to `ptr`; 0 when there is none. */
+  takeEvent(ptr) {
+    const e = this.hooks.pollEvent ? this.hooks.pollEvent() : null;
+    if (!e) return 0;
+    new Int32Array(this.x.memory.buffer, ptr, 6).set(e.slice(0, 6));
+    return 1;
+  }
+
+  /** The imports a program waits in, for hooks.suspend: they give the thread back meanwhile. */
+  suspending(tick) {
+    let yielded = monoMs();
+    const sleep = async (ms) => {
+      const until = monoMs() + ms;
+      for (;;) {
+        tick();
+        const left = until - monoMs();
+        if (!(left > 0)) break; // not `left <= 0`: NaN would wait forever
+        await pause(left);
+        yielded = monoMs();
+      }
+    };
+    const poll = async (ptr) => {
+      tick();
+      if (monoMs() - yielded >= POLL_YIELD) {
+        await yieldTask();
+        yielded = monoMs();
+      }
+      return this.takeEvent(ptr);
+    };
+    return {
+      qb_web_sleep_ms: new WebAssembly.Suspending(sleep),
+      qb_web_poll_event: new WebAssembly.Suspending(poll),
+    };
   }
 
   /**
@@ -434,11 +543,43 @@ export class QBNex {
   }
 
   /**
+   * Runs a program to its end; the thread is busy until then.
    * @param {string} qir program text (`qb --ir`)
    * @param {string} stdin text INPUT and LINE INPUT read (lines end with \n)
    * @param {{files?: {path: string, data: Uint8Array}[]}} options
    */
   run(qir, stdin = '', options = {}) {
+    const args = this.prepare(qir, stdin, options);
+    let status;
+    try {
+      status = this.x.qb_web_run(...args);
+    } catch (e) {
+      return trapped(e);
+    } finally {
+      this.release(args);
+    }
+    return this.outcome(status);
+  }
+
+  /**
+   * Like run, but the thread is free whenever the program waits (hooks.suspend).
+   * @returns {Promise<object>} what run returns
+   */
+  async runAsync(qir, stdin = '', options = {}) {
+    const args = this.prepare(qir, stdin, options);
+    let status;
+    try {
+      status = await WebAssembly.promising(this.x.qb_web_run)(...args);
+    } catch (e) {
+      return trapped(e);
+    } finally {
+      this.release(args);
+    }
+    return this.outcome(status);
+  }
+
+  /** A fresh instance with the files in place; returns the arguments of qb_web_run. */
+  prepare(qir, stdin, options) {
     if (this.used) this.instantiate();
     this.used = true;
     this.stdoutPos = 0;
@@ -447,21 +588,17 @@ export class QBNex {
     const src = enc.encode(qir);
     // UTF-8, as a terminal sends it (the low byte of each UTF-16 unit turned Thai into control codes)
     const inp = enc.encode(stdin);
-    const ps = this.put(src);
-    const pi = this.put(inp);
-    let status;
+    return [this.put(src), src.length, this.put(inp), inp.length];
+  }
+
+  release([src, srcLen, inp, inpLen]) {
     try {
-      status = this.x.qb_web_run(ps, src.length, pi, inp.length);
-    } catch (e) {
-      // a trap (e.g. an unsupported import or a VM abort): the instance state is gone, and
-      // with it the console text (null: what was streamed so far is all there is)
-      return { status: 3, exitCode: 0, error: 0, line: 0, message: String(e && e.message || e), stdout: null, screenText: '', frame: null };
-    } finally {
-      try {
-        this.x.qb_web_free(ps, src.length);
-        this.x.qb_web_free(pi, inp.length);
-      } catch { /* instance trapped */ }
-    }
+      this.x.qb_web_free(src, srcLen);
+      this.x.qb_web_free(inp, inpLen);
+    } catch { /* instance trapped */ }
+  }
+
+  outcome(status) {
     this.pumpAudio(true);
     return {
       status,
@@ -474,6 +611,14 @@ export class QBNex {
       frame: this.frame(1),
     };
   }
+}
+
+/**
+ * A run that ended in a trap (e.g. an unsupported import or a VM abort): the instance state
+ * is gone, and with it the console text (null: what was streamed so far is all there is).
+ */
+function trapped(e) {
+  return { status: 3, exitCode: 0, error: 0, line: 0, message: String(e && e.message || e), stdout: null, screenText: '', frame: null };
 }
 
 export default QBNex;

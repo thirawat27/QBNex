@@ -1,7 +1,7 @@
 // Serves the QBNex web runner on http://localhost:8080 (node www/serve.mjs [port]).
 //
-// Sends the cross-origin isolation headers (COOP/COEP) the page needs for
-// live keyboard and mouse input (SharedArrayBuffer), and serves qb_web.wasm
+// Sends the cross-origin isolation headers (COOP/COEP), with which live keyboard and mouse
+// input works in every browser (InputLink in qbnex.js), and serves qb_web.wasm
 // from this folder or, when it is not here, from the cargo build output
 // (target/wasm/wasm32-unknown-unknown/wasm-release, then .../release). Local use only.
 import { createServer } from 'node:http';

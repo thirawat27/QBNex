@@ -1,0 +1,246 @@
+QIR 1
+global $__STRING_GOT str
+global $__STRING_K str
+global $__LONG_N i32
+global $__STRING_A str
+global $__DOUBLE_T f64
+global $__SINGLE_I f32
+global $__DOUBLE_E f64
+func main
+local $~T5 f64
+local $~T6 f64
+local $~T7 f64
+local $~T8 i32
+line 2
+const.i32 %0 320
+const.i32 %1 200
+const.i32 %2 32
+const.i32 %3 1
+rt %4 func__newimage %0 %1 %2 %3
+const.i32 %5 0
+const.i32 %6 0
+const.i32 %7 0
+const.i32 %8 0
+const.i32 %9 1
+rt qbg_screen %4 %5 %6 %7 %8 %9
+line 3
+line 4
+label ~W1.T
+line 5
+rt %10 INKEY$
+store.str $__STRING_K %10
+line 6
+load.str %11 $__STRING_K
+const.str %12 x
+ne.str %13 %11 %12
+jz %13 ~I1.1
+line 6
+load.str %14 $__STRING_GOT
+load.str %15 $__STRING_K
+concat %16 %14 %15
+store.str $__STRING_GOT %16
+line 6
+label ~I1.1
+label ~I1.E
+line 7
+label ~W2.C
+const.i32 %17 0
+const.i32 %18 0
+rt %19 func__mouseinput %17 %18
+jz %19 ~W2.X
+line 8
+const.i32 %20 1
+const.i32 %21 0
+const.i32 %22 0
+rt %23 func__mousebutton %20 %21 %22
+jz %23 ~I2.1
+line 8
+load.str %24 $__STRING_GOT
+const.str %25 x5B
+const.i32 %26 0
+const.i32 %27 0
+rt %28 func__mousex %26 %27
+rt %29 STR$.f32 %28
+rt %30 LTRIM$ %29
+const.str %31 x2C
+const.i32 %32 0
+const.i32 %33 0
+rt %34 func__mousey %32 %33
+rt %35 STR$.f32 %34
+rt %36 LTRIM$ %35
+const.str %37 x5D
+concat %38 %24 %25
+concat %39 %38 %30
+concat %40 %39 %31
+concat %41 %40 %36
+concat %42 %41 %37
+store.str $__STRING_GOT %42
+line 8
+label ~I2.1
+label ~I2.E
+line 9
+jmp ~W2.C
+label ~W2.X
+line 10
+load.i32 %43 $__LONG_N
+const.i32 %44 1
+add.i32 %45 %43 %44
+store.i32 $__LONG_N %45
+line 11
+load.str %46 $__STRING_GOT
+const.str %47 x71
+rt %48 INSTR %46 %47
+jz %48 ~I3.1
+line 11
+jmp ~W1.X
+line 11
+label ~I3.1
+label ~I3.E
+line 12
+load.i32 %49 $__LONG_N
+const.i32 %50 2
+mod.i32 %51 %49 %50
+jz %51 ~I4.1
+line 12
+const.i32 %52 60
+cvt.f64.i32 %53 %52
+rt sub__limit %53
+line 12
+label ~I4.1
+label ~I4.E
+line 13
+label ~W1.C
+jmp ~W1.T
+label ~W1.X
+line 14
+const.i32 %54 0
+const.str %55 x6E616D653F20
+const.str %56 x737472
+rt INPUTPROMPT.t %55 %54 %56
+rt %57 INPUTITEM.s %54
+store.str $__STRING_A %57
+line 15
+const.f64 %58 0.001E+0
+rt %59 TIMER.n %58
+store.f64 $__DOUBLE_T %59
+line 16
+const.i32 %60 1
+cvt.f64.i32 %61 %60
+store.f64 $~T5 %61
+const.i32 %62 60
+cvt.f64.i32 %63 %62
+store.f64 $~T6 %63
+const.i32 %64 1
+cvt.f64.i32 %65 %64
+store.f64 $~T7 %65
+jmp ~F3.E
+label ~F3.T
+load.f32 %66 $__SINGLE_I
+cvt.f64.f32 %67 %66
+load.f64 %68 $~T7
+add.f64 %69 %68 %67
+store.f64 $~T5 %69
+label ~F3.E
+load.f64 %70 $~T5
+cvt.f32.f64 %71 %70
+store.f32 $__SINGLE_I %71
+load.f64 %72 $~T7
+const.f64 %73 0
+lt.f64 %74 %72 %73
+jz %74 ~F3.P
+load.f64 %75 $~T6
+lt.f64 %76 %70 %75
+jnz %76 ~F3.X
+jmp ~F3.B
+label ~F3.P
+load.f64 %77 $~T6
+gt.f64 %78 %70 %77
+jnz %78 ~F3.X
+label ~F3.B
+line 16
+const.i32 %79 60
+cvt.f64.i32 %80 %79
+rt sub__limit %80
+line 16
+rt sub__display
+line 16
+label ~F3.C
+jmp ~F3.T
+label ~F3.X
+line 17
+const.f64 %81 0.001E+0
+rt %82 TIMER.n %81
+load.f64 %83 $__DOUBLE_T
+sub.f64 %84 %82 %83
+store.f64 $__DOUBLE_E %84
+line 18
+const.str %85 x726573756C742E747874
+const.i32 %86 1
+const.i32 %87 0
+const.i32 %88 2
+rt OPEN %85 %88 %86 %87
+line 19
+const.i32 %89 1
+load.str %90 $__STRING_GOT
+rt PRINTS %89 %90
+const.str %91 x7C
+rt PRINTS %89 %91
+load.str %92 $__STRING_A
+rt PRINTS %89 %92
+const.str %93 x7C
+rt PRINTS %89 %93
+const.i32 %94 5000
+store.i32 $~T8 %94
+addr %95 $~T8
+call %96 FUNC_DEEP %95
+cvt.i64.i32 %97 %96
+rt PRINTN.i64 %89 %97
+const.str %98 x7C
+rt PRINTS %89 %98
+load.f64 %99 $__DOUBLE_E
+const.i32 %100 10
+cvt.f64.i32 %101 %100
+mul.f64 %102 %99 %101
+rt %103 INT.f64 %102
+rt PRINTN.f64 %89 %103
+rt PRINTNL %89
+line 20
+const.i32 %104 1
+rt CLOSE %104
+line 21
+const.i32 %105 7
+cvt.i64.i32 %106 %105
+system %106
+end
+endfunc
+func FUNC_DEEP -> i32
+local $_FUNC_DEEP_LONG_DEEP i32
+param $_FUNC_DEEP_LONG_N i32 byref
+local $~T10 i32
+line 23
+load.i32 %0 $_FUNC_DEEP_LONG_N
+const.i32 %1 0
+eq.i32 %2 %0 %1
+jz %2 ~I9.1
+line 23
+const.i32 %3 0
+store.i32 $_FUNC_DEEP_LONG_DEEP %3
+line 23
+jmp ~I9.E
+label ~I9.1
+line 23
+const.i32 %4 1
+load.i32 %5 $_FUNC_DEEP_LONG_N
+const.i32 %6 1
+sub.i32 %7 %5 %6
+store.i32 $~T10 %7
+addr %8 $~T10
+call %9 FUNC_DEEP %8
+add.i32 %10 %4 %9
+store.i32 $_FUNC_DEEP_LONG_DEEP %10
+line 23
+label ~I9.E
+label ~EXIT
+load.i32 %11 $_FUNC_DEEP_LONG_DEEP
+ret %11
+endfunc

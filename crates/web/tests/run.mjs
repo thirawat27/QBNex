@@ -463,7 +463,7 @@ async function onPage(qir, store = new MemoryStore()) {
   let read = 0;
   const got = () => {
     const out = [];
-    for (; read < p.ring[0]; read++) out.push([...p.ring.subarray(2 + read * 6, 8 + read * 6)]);
+    for (; read < p.input.ring[0]; read++) out.push([...p.input.ring.subarray(2 + read * 6, 8 + read * 6)]);
     return out;
   };
   return { host, p, fire, got };

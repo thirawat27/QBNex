@@ -14,7 +14,7 @@
 //!   told when `_DISPLAY` finished a frame.
 //! - **INPUT** reads the stdin text given to [`qb_web_run`] and echoes what it
 //!   consumed on the screen, unless the page gives live keys and mouse events
-//!   (`qb_web_run`'s host imports, on a cross-origin isolated page).
+//!   (`qb_web_run`'s host imports; `InputLink` in www/qbnex.js).
 //! - **Files** live in an in-memory tree (`qb_runtime::vfs`), one per run:
 //!   OPEN, GET/PUT, INPUT #, KILL, NAME, MKDIR, FILES, ... work on it with the
 //!   desktop's error numbers. The page seeds it before the run
