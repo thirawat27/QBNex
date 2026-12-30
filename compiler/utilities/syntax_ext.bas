@@ -967,16 +967,12 @@ FUNCTION SyntaxExt_LowerLine$ (rawLine$)
     LOOP
 END FUNCTION
 
-FUNCTION SyntaxExt_ArrayKey$ (arrayName$)
-    SyntaxExt_ArrayKey$ = SyntaxExt_OptKey$(arrayName$)
-END FUNCTION
-
 FUNCTION SyntaxExt_FindRank& (list$, arrayName$)
     'position of the rank of an array in a list of "NAME<tab>rank" lines (0 = not in it)
     DIM k AS LONG
 
-    k = INSTR(list$, CHR$(10) + SyntaxExt_ArrayKey$(arrayName$) + CHR$(9))
-    IF k THEN SyntaxExt_FindRank& = k + LEN(SyntaxExt_ArrayKey$(arrayName$)) + 2
+    k = INSTR(list$, CHR$(10) + SyntaxExt_OptKey$(arrayName$) + CHR$(9))
+    IF k THEN SyntaxExt_FindRank& = k + LEN(SyntaxExt_OptKey$(arrayName$)) + 2
 END FUNCTION
 
 FUNCTION SyntaxExt_ArrayRank& (arrayName$)
@@ -1005,7 +1001,7 @@ SUB SyntaxExt_SetRank (list$, arrayName$, rank AS LONG)
         list$ = LEFT$(list$, k - 1) + LTRIM$(STR$(rank)) + MID$(list$, e)
     ELSE
         IF LEN(list$) = 0 THEN list$ = CHR$(10)
-        list$ = list$ + SyntaxExt_ArrayKey$(arrayName$) + CHR$(9) + LTRIM$(STR$(rank)) + CHR$(10)
+        list$ = list$ + SyntaxExt_OptKey$(arrayName$) + CHR$(9) + LTRIM$(STR$(rank)) + CHR$(10)
     END IF
 END SUB
 
