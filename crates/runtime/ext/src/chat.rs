@@ -396,14 +396,15 @@ impl Chat {
             Api::OpenAi => self.openai_request(base, key.as_deref(), &mut headers, stream),
             Api::Gemini => self.gemini_request(base, key.as_deref(), &mut headers, stream),
         }?;
-        if body.to_string().len() > self.request_limit() {
+        let body = body.to_string();
+        if body.len() > self.request_limit() {
             return Err(format!(
                 "the images are too big for {}: the request may be at most {} MB (send smaller or fewer images)",
                 self.preset.name,
                 self.request_limit() / 1_000_000
             ));
         }
-        Ok(Request { url, headers, body: body.to_string() })
+        Ok(Request { url, headers, body })
     }
 
     /// Address and body for Anthropic's Messages API; its headers are added to `headers`.
