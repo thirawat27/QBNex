@@ -1419,6 +1419,10 @@ FUNCTION matchformat (a$, ca$, lastt)
                             IF Expression THEN separgs$(Expression) = getelements$(ca$, i, position - 1): Expression = 0
                             i = position + OptWords(x, which)
                             separgs$(x) = CHR$(0) + str2(which)
+                        ELSEIF position > 0 THEN
+                            'no value before the word: LOCK #1, TO 3 (it would be read as the value)
+                            fits = 0
+                            IF Lev(x) > EntryLev(x) THEN BranchTaken(Branches) = 0
                         ELSEIF Lev(x) > EntryLev(x) THEN
                             BranchTaken(Branches) = 0 'don't enter the optional higher level and continue as normal
                         ELSE
