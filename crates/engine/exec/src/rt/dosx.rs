@@ -689,13 +689,14 @@ fn chain_file(common: &[u8]) -> Option<std::path::PathBuf> {
 /// code (rather than starting it and ending at once: waiting keeps the console
 /// output in order and the exit code for whoever started this program).
 fn run_program(vm: &mut dyn Host<'_>, cmd: &str, exe: &str) -> R<()> {
+    // taken also when nothing starts: the next CHAIN gives its own values
+    let common = std::mem::take(&mut vm.rt().dos.chain_out);
     let found = std::path::Path::new(exe).is_file() || (cfg!(windows) && std::path::Path::new(&format!("{exe}.exe")).is_file());
     if !found {
         return e(code::FILE_NOT_FOUND);
     }
     // shell_command keeps the quotes of "C:\Program Files (x86)\next.exe" "a b" itself
     let mut c = super::builtins::shell_command(cmd.as_bytes());
-    let common = std::mem::take(&mut vm.rt().dos.chain_out);
     let file = if common.is_empty() {
         None
     } else {
@@ -994,6 +995,7 @@ pub(crate) fn call(vm: &mut dyn Host<'_>, name: &str, a: &[V]) -> Option<R<Optio
         "CHAIN" => {
             let f = String::from_utf8_lossy(a[0].s()).into_owned();
             if f.is_empty() {
+                vm.rt().dos.chain_out.clear();
                 return Some(e(code::FILE_NOT_FOUND));
             }
             let (cmd, exe) = chain_command(&f);
