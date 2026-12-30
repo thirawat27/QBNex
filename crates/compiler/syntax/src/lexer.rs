@@ -400,6 +400,12 @@ impl<'a> Lexer<'a> {
         let kind = if kw { TokenKind::Keyword } else { TokenKind::Ident };
         self.push(kind, end);
         if kw && upper == "DATA" && end == word_end {
+            // `DATA_`: the items are on the next line (`DATA _` has the item `_`)
+            if self.peek() == Some('_') && self.is_continuation(self.pos) {
+                while self.peek().is_some() && self.tokens.last().is_some_and(|t| t.kind != TokenKind::Newline) {
+                    self.step();
+                }
+            }
             self.data_text();
         }
     }
@@ -507,6 +513,9 @@ mod tests {
         assert_eq!(kinds("rem $dynamic")[0], (MetaComment, "rem $dynamic"));
         assert_eq!(kinds("start: CLS")[..2], [(Label, "start"), (Colon, ":")]);
         assert_eq!(kinds("DATA 1, \"a:b\", x y : PRINT")[1], (DataText, "1, \"a:b\", x y"));
+        assert_eq!(kinds("DATA_ \r\n 1, x y: PRINT")[..4], [(Keyword, "DATA"), (LineContinuation, "_"), (Newline, "\r\n"), (DataText, "1, x y")]);
+        assert_eq!(kinds("DATA _\n1")[1], (DataText, "_"));
+        assert_eq!(kinds("DATA_")[1], (LineContinuation, "_"));
         assert_eq!(kinds("x = &HFF& + 1.5E+3#")[2], (Number, "&HFF&"));
         assert_eq!(kinds("x = &HFF& + 1.5E+3#")[4], (Number, "1.5E+3#"));
         assert_eq!(kinds("a = b _\n + c")[3], (LineContinuation, "_"));

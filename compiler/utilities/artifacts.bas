@@ -32,32 +32,6 @@ FUNCTION ResolveAbsoluteDirectory$ (pathCandidate$)
     ResolveAbsoluteDirectory$ = resolvedPath
 END FUNCTION
 
-FUNCTION IsCompilerRelativeOutputPath% (pathCandidate$)
-    pathCandidate$ = RTRIM$(pathCandidate$)
-
-    SELECT CASE pathCandidate$
-        CASE "..\..\", "../../", ".\", "./"
-            IsCompilerRelativeOutputPath% = -1
-        CASE ELSE
-            IsCompilerRelativeOutputPath% = 0
-    END SELECT
-END FUNCTION
-
-'a compiler-relative output folder (the legacy "..\..\" and ".\") is the compiler's folder
-FUNCTION ResolveCompilerRelativeOutputDirectory$ (pathCandidate$)
-    DIM resolvedPath AS STRING
-
-    IF LEN(pathCandidate$) = 0 THEN EXIT FUNCTION
-    IF IsCompilerRelativeOutputPath%(pathCandidate$) = 0 THEN EXIT FUNCTION
-    resolvedPath = _CWD$
-
-    IF LEN(resolvedPath) THEN
-        IF RIGHT$(resolvedPath, 1) <> pathsep$ THEN resolvedPath = resolvedPath + pathsep$
-    END IF
-
-    ResolveCompilerRelativeOutputDirectory$ = resolvedPath
-END FUNCTION
-
 FUNCTION ResolveOutputBinaryPath$ (outputPath$)
     DIM pathOut AS STRING
     DIM outputName AS STRING
@@ -72,11 +46,7 @@ FUNCTION ResolveOutputBinaryPath$ (outputPath$)
     END IF
 
     outputName = MID$(outputPath$, LEN(pathOut) + 1)
-    IF IsCompilerRelativeOutputPath%(pathOut) THEN
-        pathOut = ResolveCompilerRelativeOutputDirectory$(pathOut)
-    ELSE
-        pathOut = ResolveAbsoluteDirectory$(pathOut)
-    END IF
+    pathOut = ResolveAbsoluteDirectory$(pathOut)
 
     IF pathOut = "" THEN
         ResolveOutputBinaryPath$ = outputPath$
@@ -92,11 +62,7 @@ SUB PreparePendingOutputBinary (sourceBaseName AS STRING)
     pendingOutputBinary$ = path.exe$ + sourceBaseName + extension$
     pathOut = getfilepath$(pendingOutputBinary$)
     IF LEN(pathOut) THEN
-        IF IsCompilerRelativeOutputPath%(pathOut) THEN
-            pathOut = ResolveCompilerRelativeOutputDirectory$(pathOut)
-        ELSE
-            pathOut = ResolveAbsoluteDirectory$(pathOut)
-        END IF
+        pathOut = ResolveAbsoluteDirectory$(pathOut)
         IF LEN(pathOut) THEN pendingOutputBinary$ = pathOut + sourceBaseName + extension$
     END IF
 

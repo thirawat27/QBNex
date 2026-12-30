@@ -396,14 +396,15 @@ impl Chat {
             Api::OpenAi => self.openai_request(base, key.as_deref(), &mut headers, stream),
             Api::Gemini => self.gemini_request(base, key.as_deref(), &mut headers, stream),
         }?;
-        if body.to_string().len() > self.request_limit() {
+        let body = body.to_string();
+        if body.len() > self.request_limit() {
             return Err(format!(
                 "the images are too big for {}: the request may be at most {} MB (send smaller or fewer images)",
                 self.preset.name,
                 self.request_limit() / 1_000_000
             ));
         }
-        Ok(Request { url, headers, body: body.to_string() })
+        Ok(Request { url, headers, body })
     }
 
     /// Address and body for Anthropic's Messages API; its headers are added to `headers`.
@@ -430,6 +431,10 @@ impl Chat {
                     content.push(json!({"type": "tool_use", "id": c.id, "name": c.name, "input": args_value(&c.args)}));
                 }
                 messages.push(json!({"role": "assistant", "content": content}));
+                continue;
+            }
+            // an answer may be empty, but the service refuses to get an empty one back
+            if *r == Role::Assistant && t.is_empty() {
                 continue;
             }
             let pics = self.images_of(i);
@@ -717,6 +722,14 @@ impl Chat {
         Some(open)
     }
 
+    /// Adds a line to the history without sending it. As before a question, the calls
+    /// that wait get their results first: they belong right after the call.
+    pub fn add(&mut self, role: Role, text: &str) {
+        self.settle();
+        self.close_tools();
+        self.history.push((role, text.to_string()));
+    }
+
     /// Undoes [`Chat::close_tools`] when the request got no answer; the line it
     /// added is the last one of the history again.
     fn reopen_tools(&mut self, closed: Option<OpenCalls>) {
@@ -800,7 +813,7 @@ impl Chat {
         let api = self.preset.api;
         let resp = crate::http::request("POST", &req.url, &req.headers, req.body.as_bytes(), self.timeout_ms)
             .map_err(|e| format!("{}: {e}", self.preset.name))?;
-        parse_reply(api, resp.status, &resp.body).map_err(|e| e + &retry_note(resp.status, &resp.headers))
+        parse_reply(api, resp.status, &resp.body).map_err(|_| error_reply(api, resp.status, &resp.headers, &resp.body, self.resolved_key().as_deref()))
     }
 
     /// Asks `text` and returns at once; the answer arrives piece by piece in
@@ -1080,9 +1093,7 @@ fn retry_note(status: u16, headers: &[u8]) -> String {
     if !matches!(status, 429 | 503) {
         return String::new();
     }
-    String::from_utf8_lossy(headers)
-        .split(['\r', '\n'])
-        .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("retry-after")).map(|(_, v)| v.trim().to_string()))
+    crate::http::header(headers, "retry-after")
         .filter(|v| !v.is_empty())
         .map_or(String::new(), |v| format!(" (retry after {} s)", clip(&v, 40)))
 }
@@ -1153,6 +1164,13 @@ fn gemini_blocked(v: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The error [`parse_reply`] finds in an answer. The key goes out of the answer first: a
+/// message cut in the middle of it would show the rest.
+fn error_reply(api: Api, status: u16, headers: &[u8], body: &[u8], key: Option<&str>) -> String {
+    let body = hide(String::from_utf8_lossy(body).into_owned(), key);
+    parse_reply(api, status, body.as_bytes()).err().unwrap_or_default() + &retry_note(status, headers)
 }
 
 /// Reads a whole (non-streamed) answer.
@@ -1523,7 +1541,7 @@ impl StreamJob {
         });
         let name = self.preset.name;
         let error = match result {
-            Ok((status, head)) if status >= 300 => Some(parse_reply(api, status, &raw).err().unwrap_or_default() + &retry_note(status, &head)),
+            Ok((status, head)) if status >= 300 => Some(error_reply(api, status, &head, &raw, self.key.as_deref())),
             _ if failed.is_some() => failed,
             _ if complete => None,
             Err(e) if !received => Some(format!("{name}: {e}")),
@@ -2298,6 +2316,45 @@ mod tests {
         c.set("base_url", &base).unwrap();
         let e = c.ask("hi").unwrap_err();
         assert!(!e.contains("sk-secret-123") && e.contains("bad key ***"), "{e}");
+    }
+
+    #[test]
+    fn a_long_error_page_shows_no_part_of_the_key() {
+        let page = format!("{}sk-secret-123 is wrong", "x".repeat(190)).into_bytes();
+        let answer = || (401, "text/html".to_string(), vec![page.clone()], false);
+        let (base, _seen) = start_scripted(vec![answer(), answer()]);
+        let mut c = chat("anthropic", "");
+        c.set("key", "sk-secret-123").unwrap();
+        c.set("base_url", &base).unwrap();
+        let e = c.ask("hi").unwrap_err();
+        assert!(e.contains("anthropic 401: xxx") && !e.contains("sk-"), "{e}");
+        let s = c.start("hi").unwrap();
+        while !s.shared.lock().finished {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let e = s.shared.lock().error.clone().unwrap();
+        assert!(e.contains("anthropic 401: xxx") && !e.contains("sk-"), "{e}");
+    }
+
+    #[test]
+    fn a_line_added_while_a_tool_waits_goes_after_its_result() {
+        for svc in ["anthropic", "openai", "gemini"] {
+            let mut c = chat(svc, "m");
+            c.history.push((User, "weather?".into()));
+            c.record(Reply { calls: vec![ToolCall { id: "1".into(), name: "weather".into(), args: "{}".into(), raw: None }], ..Reply::default() });
+            c.add(User, "be brief");
+            assert_eq!(c.history.iter().map(|(r, _)| *r).collect::<Vec<_>>(), [User, Assistant, Role::Tool, User], "{svc}");
+            assert_eq!(c.results.last().unwrap().1[0].text, NO_RESULT, "{svc}");
+            assert!(c.tool_waiting().is_none(), "{svc}");
+        }
+    }
+
+    #[test]
+    fn an_empty_answer_is_not_sent_to_anthropic() {
+        let mut c = chat("anthropic", "");
+        c.history = hist(&[(User, "a"), (Assistant, ""), (User, "b"), (Assistant, "c")]);
+        let messages = body(&c.request(false).unwrap())["messages"].clone();
+        assert_eq!(messages, json!([{"role": "user", "content": "a"}, {"role": "user", "content": "b"}, {"role": "assistant", "content": "c"}]));
     }
 
     fn closed_port() -> String {

@@ -148,12 +148,14 @@ fn unix_target() -> (&'static str, &'static str) {
 }
 
 /// System DLLs searched (in this order) for the functions the runtime
-/// library imports.
+/// library imports. The C runtime comes before `ntdll`, which exports maths functions of
+/// its own (`sin`, `log`, `pow` ...) that differ from it in the last digit: a program must
+/// print the same numbers with and without `--native`.
 const SYSTEM_DLLS: &[&str] = &[
-    "kernel32", "ntdll", "ws2_32", "advapi32", "userenv", "user32", "gdi32", "shell32", "ole32", "oleaut32",
+    "kernel32", "ucrtbase", "ntdll", "ws2_32", "advapi32", "userenv", "user32", "gdi32", "shell32", "ole32", "oleaut32",
     "winmm", "opengl32", "dwmapi", "imm32", "comdlg32", "comctl32", "bcrypt", "bcryptprimitives", "secur32",
     "crypt32", "dbghelp", "iphlpapi", "setupapi", "hid", "dinput8", "xinput1_4", "uxtheme", "version", "shlwapi",
-    "propsys", "avrt", "ksuser", "mfplat", "dsound", "glu32", "psapi", "powrprof", "winhttp", "wininet", "ucrtbase",
+    "propsys", "avrt", "ksuser", "mfplat", "dsound", "glu32", "psapi", "powrprof", "winhttp", "wininet",
 ];
 
 /// Functions Cranelift may call in program objects (libcalls) besides the

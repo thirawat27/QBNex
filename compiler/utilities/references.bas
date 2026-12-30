@@ -34,6 +34,11 @@ FUNCTION operatorusage (operator$, typ AS LONG, lhs AS LONG, rhs AS LONG, result
     END SELECT
 END FUNCTION
 
+'The operator o$ as the program writes it, for messages
+FUNCTION OperatorName$ (o$)
+    IF o$ = CHR$(241) THEN OperatorName$ = "-" ELSE OperatorName$ = UCASE$(o$)
+END FUNCTION
+
 'Makes the id that the reference a$ starts with the current one; a$ keeps what comes after it.
 SUB GetReferenceId (a$)
     DIM idText$, i AS LONG

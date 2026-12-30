@@ -196,6 +196,10 @@ impl Display {
                 return;
             }
         }
+        // a new image may get this index
+        self.depth.remove(&i);
+        self.depth_mode.remove(&i);
+        qb_runtime::maptri3d::forget(i);
         // (qb_img_free ends the image's _MEMIMAGE lock with its pixels)
         console::cells::release(i as i32);
         for p in self.page.iter_mut() {
@@ -212,12 +216,7 @@ impl Display {
             (*p).cursor_x = 1;
             (*p).cursor_y = 1;
             (*p).top_row = 1;
-            let fh = self.fontheight[f as usize].max(1);
-            (*p).bottom_row = if (*p).compatible_mode != 0 { ((*p).height as i32 / fh) as i16 } else { (*p).height as i16 };
-            (*p).bottom_row -= 1;
-            if (*p).bottom_row <= 0 {
-                (*p).bottom_row = 1;
-            }
+            (*p).bottom_row = (*p).default_bottom_row(self.fontheight[f as usize]);
         }
     }
 
@@ -403,9 +402,7 @@ impl Display {
             Err(_) => {
                 #[cfg(windows)]
                 {
-                    // the system's font folder, wherever Windows is installed (not always C:)
-                    let windir = std::env::var_os("WINDIR").map_or_else(|| std::path::PathBuf::from("C:\\Windows"), std::path::PathBuf::from);
-                    match std::fs::read(windir.join("Fonts").join(&path)) {
+                    match std::fs::read(super::window::windows_fonts().join(&path)) {
                         Ok(c) => c,
                         Err(_) => return -1,
                     }
@@ -844,10 +841,6 @@ impl Display {
             self.read_index = self.display_index;
         }
         reg::qb_img_release_owned(idx as i32);
-        // a new image may get this index
-        self.depth.remove(&idx);
-        self.depth_mode.remove(&idx);
-        qb_runtime::maptri3d::forget(idx);
         self.freeimg(idx);
     }
 
@@ -1065,18 +1058,11 @@ impl Display {
             (*w).top_row = 1;
             // (rows of the font's height, as QB64: the font number is the height
             // only for the built-in 8, 14 and 16; _LOADFONT handles are 32 and up)
-            (*w).bottom_row = if (*w).text == 0 {
-                (i32::from((*w).height) / self.fontheight.get((*w).font as usize).copied().unwrap_or(0).max(1)) as i16
-            } else {
-                (*w).height as i16
-            };
-            if (*w).cursor_y > (*w).bottom_row {
+            let fh = self.fontheight.get((*w).font as usize).copied().unwrap_or(0);
+            if (*w).cursor_y > (*w).text_rows(fh) {
                 (*w).cursor_y = 1;
             }
-            (*w).bottom_row -= 1;
-            if (*w).bottom_row <= 0 {
-                (*w).bottom_row = 1;
-            }
+            (*w).bottom_row = (*w).default_bottom_row(fh);
         }
     }
 

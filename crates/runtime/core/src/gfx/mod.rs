@@ -106,6 +106,20 @@ impl ImgStruct {
     pub fn offset32(&self) -> *mut u32 {
         self.offset as *mut u32
     }
+
+    /// Rows of text in a font `font_height` pixels high (a text page counts in rows
+    /// already). An image lower than one row still has row 1.
+    pub fn text_rows(&self, font_height: i32) -> i16 {
+        let height = i32::from(self.height);
+        let rows = if self.text != 0 { height } else { height / font_height.max(1) };
+        rows.clamp(1, i32::from(i16::MAX)) as i16
+    }
+
+    /// The last row PRINT uses while VIEW PRINT is not in effect: the row below it is
+    /// left free, as in QBasic.
+    pub fn default_bottom_row(&self, font_height: i32) -> i16 {
+        (self.text_rows(font_height) - 1).max(1)
+    }
 }
 
 /// `img_struct.flags`

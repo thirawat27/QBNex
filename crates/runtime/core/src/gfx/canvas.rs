@@ -57,10 +57,22 @@ pub struct List {
     pub ops: Vec<Op>,
     /// Every pixel it gives has alpha 255.
     opaque: bool,
+    /// Bytes of the copies of pictures that were made for it.
+    bytes: usize,
 }
 
-/// A longer list is drawn at once (a program that never covers its image).
+impl List {
+    /// Too long to go on with (a program that never covers its image): it is drawn at once.
+    fn is_full(&self) -> bool {
+        self.ops.len() > MAX_OPS || self.bytes > MAX_BYTES
+    }
+}
+
+/// Most things in a list.
 const MAX_OPS: usize = 1 << 18;
+/// Most memory for the copies a list holds. A source that changes between two `_PUTIMAGE`
+/// is copied each time: 8 MB for a full HD picture.
+const MAX_BYTES: usize = if cfg!(test) { 1 << 20 } else { 256 << 20 };
 /// Largest side of a hardware image: every GPU takes textures of this size.
 const MAX_SIDE: u16 = 8192;
 
@@ -130,7 +142,7 @@ pub unsafe fn mark(i: u32) {
 
 fn push(s: &mut State, i: u32, op: Op, covers: bool, opaque: bool, size: (u32, u32)) -> bool {
     if covers && opaque {
-        s.lists.insert(i, Arc::new(List { w: size.0, h: size.1, ops: vec![op], opaque: true }));
+        s.lists.insert(i, Arc::new(List { w: size.0, h: size.1, ops: vec![op], opaque: true, bytes: 0 }));
         return true;
     }
     let Some(l) = s.lists.get_mut(&i) else { return false };
@@ -162,7 +174,7 @@ pub(super) fn fill(im: &ImgStruct, x1: i32, y1: i32, x2: i32, y2: i32, col: u32)
         }
         let l = Arc::make_mut(s.lists.get_mut(&i)?);
         l.opaque &= blend || opaque;
-        Some(l.ops.len() > MAX_OPS)
+        Some(l.is_full())
     });
     if full == Some(true) {
         // SAFETY: a registry entry (see `index`).
@@ -191,11 +203,11 @@ fn same_part(a: &[u32], b: &[u32], w: usize, part: [i32; 4]) -> bool {
 
 /// A picture of image `i` that has the pixels it has now in `part`, the corners of what
 /// is drawn: the last copy while that still fits. (Comparing the whole image for each
-/// tile of a large picture took most of a frame.)
+/// tile of a large picture took most of a frame.) Also the bytes a new copy took.
 ///
 /// # Safety
 /// `i` must be a valid 32-bit image without a list.
-unsafe fn shot(s: &mut State, i: u32, part: [i32; 4]) -> Arc<Shot> {
+unsafe fn shot(s: &mut State, i: u32, part: [i32; 4]) -> (Arc<Shot>, usize) {
     // SAFETY: guaranteed by the caller.
     let im = unsafe { &*slot(i) };
     let (w, h) = (u32::from(im.width), u32::from(im.height));
@@ -205,11 +217,11 @@ unsafe fn shot(s: &mut State, i: u32, part: [i32; 4]) -> Arc<Shot> {
         && (old.w, old.h) == (w, h)
         && same_part(&old.px, px, w as usize, part)
     {
-        return old.clone();
+        return (old.clone(), 0);
     }
     let new = Arc::new(Shot { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), w, h, px: px.to_vec(), opaque: px.iter().all(|p| p >> 24 == 255) });
     s.shots.insert(i, new.clone());
-    new
+    (new, size_of_val(px))
 }
 
 /// `_PUTIMAGE` from image `si` onto image `di`: the error code when it was
@@ -265,14 +277,15 @@ pub unsafe fn put(si: u32, di: u32, c: PutCoords, passed: i32) -> Option<i32> {
             return None;
         }
         // SAFETY: a 32-bit surface without a list.
-        let shot = unsafe { shot(st, si, sr) };
+        let (shot, copied) = unsafe { shot(st, si, sr) };
         let opaque = shot.opaque;
         if !push(st, di, Op::Image { shot, d: dr, s: sr, blend }, covers, opaque, (dw as u32, dh as u32)) {
             return None;
         }
         let l = Arc::make_mut(st.lists.get_mut(&di)?);
         l.opaque &= blend || opaque;
-        Some(l.ops.len() > MAX_OPS)
+        l.bytes += copied;
+        Some(l.is_full())
     })?;
     // SAFETY: as above. The graphics cursors move as the software routine moves them.
     unsafe {
@@ -427,6 +440,7 @@ pub(crate) mod tests {
             w: 80,
             h: 60,
             opaque: true,
+            bytes: 0,
             ops: vec![
                 fill(0, 0, 79, 59, 0xFF10_2030, true),
                 fill(5, 5, 40, 30, 0xFFE0_8040, true),
@@ -466,6 +480,43 @@ pub(crate) mod tests {
         assert!(same_part(&a, &b, 4, [0, 2, 3, 2]));
         assert!(same_part(&a, &b, 4, [7, 7, 9, 9]) && same_part(&a, &b, 4, [-5, -5, -1, -1]));
         assert!(same_part(&[], &[], 0, [0, 0, 0, 0]));
+    }
+
+    /// A picture that is changed and put again and again on an image that is never covered:
+    /// the list kept every copy, 8 MB for each frame of a full HD picture.
+    #[test]
+    fn the_copies_of_a_list_are_bounded() {
+        use crate::gfx::registry::{qb_img_free, qb_imgnew, tests};
+        let _g = tests::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        tests::init();
+        const SIDE: usize = 128; // 64 KB for each copy
+        let mut e = 0;
+        let mut new = || unsafe { qb_imgnew(SIDE as i32, SIDE as i32, 32, &mut e) as u32 };
+        let (src, dst) = (new(), new());
+        assert_eq!(e, 0);
+        // SAFETY: fresh registry images of SIDE x SIDE pixels.
+        unsafe {
+            let pixels = |i: u32| core::slice::from_raw_parts_mut((*slot(i)).offset32(), SIDE * SIDE);
+            mark(dst);
+            set_ready(true);
+            pixels(src).fill(0xFF00_0001);
+            assert!(fill(&*slot(dst), 0, 0, SIDE as i32 - 1, SIDE as i32 - 1, 0xFF00_0000), "starts a list");
+            let at = PutCoords { dx1: 4.0, dy1: 0.0, dx2: 0.0, dy2: 0.0, sx1: 0.0, sy1: 0.0, sx2: 0.0, sy2: 0.0 };
+            let mut puts = 0;
+            while put(src, dst, at, 1) == Some(0) {
+                puts += 1;
+                assert!(list(dst).is_none_or(|l| l.bytes <= MAX_BYTES));
+                assert!(puts < 100, "the list only grows");
+                pixels(src).fill(0xFF00_0001 + puts);
+            }
+            assert_eq!(puts as usize, MAX_BYTES / (SIDE * SIDE * 4) + 1);
+            // nothing is written down any more, and the pixels hold the last picture put
+            assert!(list(dst).is_none());
+            assert_eq!((pixels(dst)[3], pixels(dst)[4]), (0xFF00_0000, 0xFF00_0000 + puts));
+            set_ready(false);
+        }
+        qb_img_free(src);
+        qb_img_free(dst);
     }
 
     #[test]

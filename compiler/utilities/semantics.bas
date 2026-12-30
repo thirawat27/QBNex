@@ -494,7 +494,7 @@ FUNCTION evaluate$ (a2$, typ AS LONG)
                 block(i - 1) = ""
             END IF
             IF i < blockn THEN after = evaledblock(i + 1) ELSE after = 0
-            IF after = 0 THEN Give_Error "Expected variable/value after '" + UCASE$(o$) + "'": EXIT FUNCTION
+            IF after = 0 THEN Give_Error "Expected variable/value after '" + OperatorName$(o$) + "'": EXIT FUNCTION
             t& = blocktype(i + 1)
             typ = operationtype&(o$, (typ), t&)
             IF Error_Happened THEN EXIT FUNCTION
@@ -711,7 +711,6 @@ SUB matchconventional (targetid, argn, idnum)
     recompile = 1
 END SUB
 
-'Passes the whole array e$ to the parameter argn of targetid, whose description is id2. kind$: "sub" or "function"
 'Whether the array reference e$ is arrayname() and not an element
 FUNCTION iswholearray (e$, typ AS LONG)
     IF typ AND ISUDT THEN 'id, u, e and the offset
@@ -722,6 +721,7 @@ FUNCTION iswholearray (e$, typ AS LONG)
     END IF
 END FUNCTION
 
+'Passes the whole array e$ to the parameter argn of targetid, whose description is id2. kind$: "sub" or "function"
 SUB passarray (kind$, id2 AS idstruct, targetid, argn, targettyp AS LONG, e$, sourcetyp AS LONG)
     IF (sourcetyp AND ISREFERENCE) = 0 OR (sourcetyp AND ISARRAY) = 0 THEN Give_Error "Expected arrayname()": EXIT SUB
 
@@ -1419,6 +1419,10 @@ FUNCTION matchformat (a$, ca$, lastt)
                             IF Expression THEN separgs$(Expression) = getelements$(ca$, i, position - 1): Expression = 0
                             i = position + OptWords(x, which)
                             separgs$(x) = CHR$(0) + str2(which)
+                        ELSEIF position > 0 THEN
+                            'no value before the word: LOCK #1, TO 3 (it would be read as the value)
+                            fits = 0
+                            IF Lev(x) > EntryLev(x) THEN BranchTaken(Branches) = 0
                         ELSEIF Lev(x) > EntryLev(x) THEN
                             BranchTaken(Branches) = 0 'don't enter the optional higher level and continue as normal
                         ELSE

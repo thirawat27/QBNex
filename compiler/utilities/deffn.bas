@@ -60,9 +60,9 @@ END FUNCTION
 'Leading spaces and tabs removed.
 FUNCTION DefFn_Trim$ (t AS STRING)
     DIM s AS STRING
-    s = LTRIM$(t)
+    s = StdLib_LTrimBlank$(t)
     DO WHILE LEFT$(s, 1) = CHR$(9)
-        s = LTRIM$(MID$(s, 2))
+        s = StdLib_LTrimBlank$(MID$(s, 2))
     LOOP
     DefFn_Trim$ = s
 END FUNCTION
@@ -357,7 +357,7 @@ SUB DefFn_TakeLine (lineText AS STRING, record AS LONG, defState AS STRING, anyD
     DIM stmt AS STRING, u AS STRING, expr AS STRING, part AS STRING, newName AS STRING, newParams AS STRING
 
     IF defFnIncInDef THEN
-        IF LEFT$(LTRIM$(lineText), 1) = "$" THEN EXIT SUB 'a metacommand is not part of the definition
+        IF LEFT$(StdLib_LTrimBlank$(lineText), 1) = "$" THEN EXIT SUB 'a metacommand is not part of the definition
     ELSEIF INSTR(UCASE$(lineText), "DEF") = 0 THEN
         EXIT SUB
     END IF
@@ -456,7 +456,7 @@ FUNCTION DefFn_ByValue$ (params AS STRING)
             IF DefFn_IsSuffix%(MID$(item, j, 1)) = 0 THEN EXIT DO
             j = j + 1
         LOOP
-        IF i > 1 AND LEFT$(LTRIM$(MID$(item, j)), 1) <> "(" THEN
+        IF i > 1 AND LEFT$(StdLib_LTrimBlank$(MID$(item, j)), 1) <> "(" THEN
             renamed = LEFT$(item, i - 1) + "_QBNEXV" + MID$(item, i, j - i)
             r = r + "DIM " + item + crlf + LEFT$(item, j - 1) + " = " + renamed + crlf
             item = renamed + MID$(item, j)
@@ -520,7 +520,7 @@ FUNCTION DefFn_OriginOf$ (bodyFile$, lineNo AS LONG)
         t = UCASE$(DefFn_Trim$(StdLib_NextPart$(text, p, CHR$(10))))
         n = n + 1
         IF LEFT$(t, 9) = "FUNCTION " THEN
-            t = LTRIM$(MID$(t, 10))
+            t = StdLib_LTrimBlank$(MID$(t, 10))
             k = INSTR(t, " ")
             IF k THEN fnName = LEFT$(t, k - 1) ELSE fnName = t
         END IF

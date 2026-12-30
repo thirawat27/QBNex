@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use sha2::Digest;
+use crate::http::header;
 
 /// What an `hf:` reference names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,14 +364,6 @@ fn auth_headers() -> String {
         h.push_str(&format!("Authorization: Bearer {t}\n"));
     }
     h
-}
-
-/// The value of header `name` in "Name: value" lines.
-fn header(head: &[u8], name: &str) -> Option<String> {
-    String::from_utf8_lossy(head).split("\r\n").find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
-    })
 }
 
 /// The error for an unsuccessful answer. The Hub says which kind in `X-Error-Code`;

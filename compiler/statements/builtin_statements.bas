@@ -325,10 +325,6 @@ IF firstelement$ = "SWAP" THEN
     END IF
 
     'swap UDT?
-    'note: entire UDTs, unlike thier elements cannot be swapped like standard variables
-    '      as UDT sizes may vary, and to avoid a malloc operation, QBNex should allocate a buffer
-    '      in global.txt for the purpose of swapping each UDT type
-
     IF e1typ AND ISUDT THEN
         a$ = e1$
         'retrieve ID
@@ -339,15 +335,12 @@ IF firstelement$ = "SWAP" THEN
             IF Error_Happened THEN GOTO errmes
             u = VAL(a$)
             i = INSTR(a$, sp3): a$ = RIGHT$(a$, LEN(a$) - i): E = VAL(a$)
-            i = INSTR(a$, sp3): o$ = RIGHT$(a$, LEN(a$) - i)
-            n$ = "UDT_" + RTRIM$(id.n): IF id.t = 0 THEN n$ = "ARRAY_" + n$ + "[0]"
             IF E = 0 THEN 'not an element of UDT u
                 e$ = e2$: t2 = e2typ
                 IF (t2 AND ISUDT) = 0 THEN a$ = "Expected SWAP with similar user defined type": GOTO errmes
                 idnumber2 = VAL(e$)
                 getid idnumber2
                 IF Error_Happened THEN GOTO errmes
-                n2$ = "UDT_" + RTRIM$(id.n): IF id.t = 0 THEN n2$ = "ARRAY_" + n2$ + "[0]"
                 i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): u2 = VAL(e$)
                 i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): e2 = VAL(e$)
 
@@ -375,29 +368,24 @@ IF firstelement$ = "SWAP" THEN
     IF e1typc <> e2typc THEN a$ = "Type mismatch": GOTO errmes
     t = e1typ
     IF t AND ISOFFSETINBITS THEN a$ = "Cannot SWAP bit-length variables": GOTO errmes
-    B = t AND 511
-    t$ = str2$(B): IF B > 64 THEN t$ = "float80"
     e1$ = refer(e1$, e1typ, 0): e2$ = refer(e2$, e2typ, 0)
     IF Error_Happened THEN GOTO errmes
     GOTO finishedline
 END IF
 
 IF firstelement$ = "OPTION" THEN
-    IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
-    IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
-    IF n = 1 THEN a$ = "Expected OPTION BASE" + e$: GOTO errmes
+    IF n = 1 THEN a$ = ExpectedOption$: GOTO errmes
     e$ = getelement$(a$, 2)
+    IF n > 2 AND INSTR(e$, "EXPLICIT") > 0 THEN a$ = "Expected nothing after OPTION " + e$: GOTO errmes
     SELECT CASE e$
         CASE "BASE"
             e$ = getelement$(a$, 3)
-            IF e$ <> "0" AND e$ <> "1" THEN a$ = "Expected OPTION BASE 0 or 1": GOTO errmes
+            IF (e$ <> "0" AND e$ <> "1") OR n > 3 THEN a$ = "Expected OPTION BASE 0 or 1": GOTO errmes
             IF e$ = "1" THEN optionbase = 1 ELSE optionbase = 0
             GOTO finishedline
         CASE "EXPLICIT", "_EXPLICIT"
             IF e$ = "EXPLICIT" AND qbnexprefix$ = "_" THEN
-                IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
-                IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
-                a$ = "Expected OPTION BASE" + e$: GOTO errmes
+                a$ = ExpectedOption$: GOTO errmes
             END IF
 
             opex_desiredState = -1
@@ -411,9 +399,7 @@ IF firstelement$ = "OPTION" THEN
             GOTO finishedline
         CASE "EXPLICITARRAY", "_EXPLICITARRAY"
             IF e$ = "EXPLICITARRAY" AND qbnexprefix$ = "_" THEN
-                IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
-                IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
-                a$ = "Expected OPTION BASE" + e$: GOTO errmes
+                a$ = ExpectedOption$: GOTO errmes
             END IF
 
             opexarray_desiredState = -1
@@ -426,9 +412,7 @@ IF firstelement$ = "OPTION" THEN
 
             GOTO finishedline
         CASE ELSE
-            IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
-            IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
-            a$ = "Expected OPTION BASE" + e$: GOTO errmes
+            a$ = ExpectedOption$: GOTO errmes
     END SELECT
 END IF
 

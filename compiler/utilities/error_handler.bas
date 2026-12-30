@@ -7,8 +7,6 @@ SUB InitErrorHandler
 
     ErrorCount = 0
     CurrentFile = ""
-    ErrorOutputFile = 0
-    ErrorOutputFileEnabled = 0
     VerboseMode = -1
     WarningsAsErrors = 0
     ErrorsFlushed = 0
@@ -1147,7 +1145,7 @@ FUNCTION FindErrorColumn% (errCode AS INTEGER, message AS STRING, context AS STR
     DIM columnPos AS INTEGER
     DIM token AS STRING
     DIM upperContext AS STRING
-    DIM i AS INTEGER
+    DIM i AS LONG
     DIM typoToken AS STRING
     DIM suggestion AS STRING
 
@@ -1569,11 +1567,5 @@ SUB CleanupErrorHandler
     LastRenderedFingerprint = ""
     ClearErrorContextStack
 
-    IF ErrorOutputFileEnabled AND ErrorOutputFile > 0 THEN
-        CLOSE #ErrorOutputFile
-        ErrorOutputFile = 0
-    END IF
-
-    ErrorOutputFileEnabled = 0
     ErrorsFlushed = 0
 END SUB

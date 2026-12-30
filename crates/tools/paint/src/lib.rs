@@ -76,6 +76,14 @@ macro_rules! errln {
     ($($a:tt)+) => { $crate::write_err(format_args!("{}\n", format_args!($($a)+))) };
 }
 
+/// Takes the name of the tool off the front of its arguments when it was started as
+/// `qb <name> …`: qb.cmd and qbnex.cmd (QBNEX_SUBCOMMAND) pass the name on.
+pub fn drop_subcommand<S: AsRef<std::ffi::OsStr>>(args: &mut Vec<S>, name: &str) {
+    if std::env::var("QBNEX_SUBCOMMAND").is_ok_and(|s| s.eq_ignore_ascii_case(name)) && args.first().is_some_and(|a| a.as_ref().eq_ignore_ascii_case(name)) {
+        args.remove(0);
+    }
+}
+
 /// The command line without the program name, for a tool that takes text: an argument that
 /// is not Unicode is an error to show, where `std::env::args` panics.
 pub fn args() -> Result<Vec<String>, String> {

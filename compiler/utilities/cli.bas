@@ -202,7 +202,7 @@ SUB RunInOwnConsoleWindow
     ENVIRON "QBNEX_OWN_CONSOLE="
     'the build folder (#26) is free for the child, and relative names are resolved where
     'qb was started
-    FOR k = 1 TO 255: CLOSE k: NEXT
+    CloseCompilerFiles -1
     CHDIR _STARTDIR$
     'cmd /c takes away the first and the last quote of a line with several quoted names
     IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)

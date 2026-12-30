@@ -57,9 +57,16 @@ pub extern "C" fn qb_native_start() -> ! {
     run()
 }
 
-/// `main` (the system library's start-up code calls it).
+/// `main` (the system library's start-up code calls it). Rust's own start-up code, which
+/// does not run here, ignores SIGPIPE: without that, writing to a pipe or a connection the
+/// other side has closed would end the program instead of giving an error.
 #[cfg(not(windows))]
 #[unsafe(no_mangle)]
 pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
+    // SAFETY: the program has one thread yet, and no handler is set.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
     run()
 }

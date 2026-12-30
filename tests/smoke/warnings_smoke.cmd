@@ -109,6 +109,13 @@ findstr /L /C:"Build complete:" "%OUT_WERROR%" >nul && (
     set "FAIL=1"
 )
 
+rem An unused variable of an included file: the line of that file is shown.
+"%QB%" "%ROOT%..\fixtures\unused_variable_include.bas" --warnings-as-errors -o "%BIN_WERROR%" > "%OUT_WERROR%" 2>&1
+findstr /L /C:"1 | DIM SHARED neverused AS LONG" "%OUT_WERROR%" >nul || (
+    echo [FAIL] A warning about an included file does not show its line.
+    set "FAIL=1"
+)
+
 if "%FAIL%"=="0" (
     echo WARNINGS_SMOKE_OK
     rmdir /s /q "%TMPDIR%" >nul 2>&1

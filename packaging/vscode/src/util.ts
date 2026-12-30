@@ -181,7 +181,8 @@ export function outputPath(args: readonly string[], source: string, platform: st
     let out: string | undefined;
     let i = 0;
     while (i + 1 < args.length) {
-        if (args[i] === '-o' || args[i] === '--output') {
+        // (qb takes its options in any letter case)
+        if (['-o', '--output'].includes(args[i].toLowerCase())) {
             out = args[i + 1];
             i += 2;
         } else {

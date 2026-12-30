@@ -382,10 +382,6 @@ fn repeat(c: u8, n: usize) -> R<Vec<u8>> {
     Ok(v)
 }
 
-fn float1(a: &V, f: impl Fn(f64) -> f64) -> V {
-    V::F(f(a.f()))
-}
-
 fn mid(s: &[u8], start: i64, len: Option<i64>) -> Vec<u8> {
     let (a, b) = mid_range(s.len(), start, len);
     s[a..b].to_vec()
@@ -666,12 +662,22 @@ pub(crate) fn pure_call(p: Pure, s: &[u8], v: &V) -> R<V> {
     })
 }
 
+/// The [`Pure`] builtin called `name` of its argument `a`.
+fn pure_named(name: &str, a: &V) -> R<Option<V>> {
+    let p = pure(name).expect("a name `pure` knows");
+    match a {
+        V::S(s) => pure_call(p, s, &V::I(0)),
+        v => pure_call(p, b"", v),
+    }
+    .map(Some)
+}
+
 /// [`NumFn`] `n` (DOUBLE to DOUBLE) for native code: the value or the error.
 pub(crate) fn num_f64(n: NumFn, x: f64) -> Result<f64, i32> {
     num_call(n, &V::F(x)).map(|v| v.f()).map_err(|Stop::Err(c)| c)
 }
 
-/// [`NumFn`] `n` of `v`: the same results and errors as its case in `call_main`.
+/// [`NumFn`] `n` of `v`.
 fn num_call(n: NumFn, v: &V) -> R<V> {
     let x = v.f();
     Ok(match n {
@@ -794,6 +800,15 @@ fn guarded_stage(name: &str) -> Option<u8> {
     }
 }
 
+/// Bytes of a CALL ABSOLUTE argument of the IR type `ty`.
+fn abs_size(ty: &str) -> usize {
+    match ty {
+        "i16" => 2,
+        "i32" | "f32" => 4,
+        _ => 8,
+    }
+}
+
 /// [`call`] that starts at module `stage` of the chain and sets it to the module that
 /// answered. Most modules take or leave a builtin by its name alone, so the modules
 /// before the one that answered once never answer it: the VM keeps the stage per
@@ -870,6 +885,9 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
     if name == "_OFFSET.s" {
         let p = vm.str_data(a[0].p())?;
         return Ok(Some(V::I(p as i64)));
+    }
+    if name == "_ASSERTFAIL" {
+        return e(a[0].i() as i32);
     }
     if name == "getpid" {
         return Ok(Some(V::I(i64::from(std::process::id()))));
@@ -1024,7 +1042,7 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
         // CALL ABSOLUTE argument: the value in a DBLOCK slot (copied back by ABSGET)
         let v = a[0].clone();
         let rt = vm.rt();
-        let size = if ty == "i16" { 2 } else if ty == "i32" || ty == "f32" { 4 } else { 8 };
+        let size = abs_size(ty);
         let off = rt.cmem_next;
         // the arguments are near pointers into DBLOCK (one 64 KB segment)
         if off + size > 0x1_0000 || DBLOCK + off + size > rt.cmem.len() {
@@ -1049,7 +1067,7 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
         let off = a[0].i() as usize;
         let rt = vm.rt();
         let b = DBLOCK + off;
-        let size = if ty == "i16" { 2 } else if ty == "i32" || ty == "f32" { 4 } else { 8 };
+        let size = abs_size(ty);
         if b + size > rt.cmem.len() {
             return e(code::OUT_OF_MEMORY);
         }
@@ -1190,12 +1208,11 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
         }
         ids::USINGS | ids::USINGEND => return super::using::using(vm, name, a),
         _ if id == ids::NONE && name.starts_with("USINGN.") => return super::using::using(vm, name, a),
-        _ if id == ids::NONE && name.starts_with("STR$.") => return ok(V::S(str_num(suffix_ty(n), &a[0]))),
-        ids::VAL => return ok(V::F(val(s(0)))),
-        ids::VAL_F80 => {
-            let b = qb_runtime::val::val(s(0)).map_err(Stop::Err)?;
-            return ok(V::X(qb_float80::F80::from_bytes(b)));
-        }
+        _ if id == ids::NONE && name.starts_with("STR$.") => return pure_named(name, &a[0]),
+        ids::UCASE_S | ids::LCASE_S | ids::LTRIM_S | ids::RTRIM_S | ids::TRIM_S | ids::SPACE_S | ids::MKI_S | ids::MKL_S
+        | ids::CVI | ids::CVL | ids::VAL | ids::VAL_F80 | ids::ABS_I64 | ids::ABS_F32 | ids::ABS_F64 | ids::SGN_I64
+        | ids::SGN_F64 | ids::INT_F32 | ids::INT_F64 | ids::FIX_F32 | ids::FIX_F64 | ids::SQR | ids::SIN | ids::COS
+        | ids::TAN | ids::ATN | ids::LOG | ids::EXP_S | ids::EXP => return pure_named(name, &a[0]),
         ids::HEX_S | ids::OCT_S | ids::BIN_S => {
             let v = i(0) as u64;
             let t = match name {
@@ -1205,12 +1222,8 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
             };
             return ok(V::S(t.into_bytes()));
         }
-        ids::MKI_S => return ok(V::S((i(0) as i16).to_le_bytes().to_vec())),
-        ids::MKL_S => return ok(V::S((i(0) as i32).to_le_bytes().to_vec())),
         ids::MKS_S => return ok(V::S((f(0) as f32).to_le_bytes().to_vec())),
         ids::MKD_S => return ok(V::S(f(0).to_le_bytes().to_vec())),
-        ids::CVI => return ok(V::I(i16::from_le_bytes(fixed(s(0))?).into())),
-        ids::CVL => return ok(V::I(i32::from_le_bytes(fixed(s(0))?).into())),
         ids::CVS => return ok(V::F(f32::from_le_bytes(fixed(s(0))?).into())),
         ids::CVD => return ok(V::F(f64::from_le_bytes(fixed(s(0))?))),
         ids::MKSMBF_S => {
@@ -1265,12 +1278,6 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
         ids::INSTR_N => return ok(V::I(qb_instr(i(0) as i32, s(1), s(2), true).into())),
         ids::INSTRREV => return ok(V::I(qb_instrrev(0, s(0), s(1), false).into())),
         ids::INSTRREV_N => return ok(V::I(qb_instrrev(i(0) as i32, s(1), s(2), true).into())),
-        ids::UCASE_S => return ok(V::S(s(0).to_ascii_uppercase())),
-        ids::LCASE_S => return ok(V::S(s(0).to_ascii_lowercase())),
-        ids::LTRIM_S => return ok(V::S(trim_l(s(0)))),
-        ids::RTRIM_S => return ok(V::S(trim_r(s(0)))),
-        ids::TRIM_S => return ok(V::S(trim_l(&trim_r(s(0))))),
-        ids::SPACE_S => return ok(V::S(repeat(b' ', count(&a[0])?)?)),
         ids::STRING_S => {
             let c = i(1);
             if !(0..=255).contains(&c) {
@@ -1295,10 +1302,7 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
             r.extend_from_slice(src);
             return ok(V::S(r));
         }
-        ids::ABS_I64 => return ok(V::I(i(0).wrapping_abs())),
-        ids::ABS_F32 | ids::ABS_F64 => return ok(V::F(f(0).abs())),
         ids::ABS_F80 => return ok(V::X(a[0].x().abs())),
-        ids::SGN_I64 => return ok(V::I(i(0).signum())),
         ids::SGN_F80 => {
             use std::cmp::Ordering::*;
             let z = qb_float80::F80::from_i64(0);
@@ -1308,47 +1312,13 @@ fn call_main_id<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super::ids::I
                 _ => 0,
             }));
         }
-        ids::SGN_F64 => {
-            let x = f(0);
-            return ok(V::I(if x > 0.0 { 1 } else if x < 0.0 { -1 } else { 0 }));
-        }
-        ids::INT_F32 => return ok(V::F(f64::from((f(0) as f32).floor()))),
-        ids::INT_F64 => return ok(float1(&a[0], f64::floor)),
-        ids::FIX_F32 | ids::FIX_F64 => return ok(float1(&a[0], f64::trunc)),
         ids::INT_F80 => return ok(V::X(qb_float80::qb::int_float(a[0].x()))),
         ids::FIX_F80 => return ok(V::X(qb_float80::qb::fix_float(a[0].x()))),
-        ids::SQR => {
-            if f(0) < 0.0 {
-                return e(code::ILLEGAL_FUNCTION_CALL);
-            }
-            return ok(float1(&a[0], f64::sqrt));
-        }
-        ids::SIN => return ok(float1(&a[0], f64::sin)),
-        ids::COS => return ok(float1(&a[0], f64::cos)),
-        ids::TAN => return ok(float1(&a[0], f64::tan)),
-        ids::ATN => return ok(float1(&a[0], f64::atan)),
-        ids::LOG => {
-            if f(0) <= 0.0 {
-                return e(code::ILLEGAL_FUNCTION_CALL);
-            }
-            return ok(float1(&a[0], f64::ln));
-        }
-        ids::EXP_S => return match qb_runtime::mathfn::exp_single(f(0)) {
-            Ok(v) => ok(V::F(v)),
-            Err(c) => e(c),
-        },
         // EXP of a _FLOAT keeps the 80-bit precision (QB64's func_exp_float: expl).
         ids::EXP_F80 => return match qb_float80::qb::exp_float(a[0].x()) {
             Ok(v) => ok(V::X(v)),
             Err(c) => e(c),
         },
-        ids::EXP => {
-            let r = f(0).exp();
-            if r.is_infinite() {
-                return e(code::OVERFLOW);
-            }
-            return ok(V::F(r));
-        }
         ids::ROUND_F64 => return ok(cvt(Ty::I64, Ty::F64, &a[0], true)),
         ids::RND => return ok(V::F(f64::from(rt.rnd.rnd(None)))),
         ids::RND_N => return ok(V::F(f64::from(rt.rnd.rnd(Some(f(0) as f32))))),

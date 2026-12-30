@@ -47,14 +47,23 @@ IF firstelement$ = "RUN" THEN 'RUN
         'no parameters
     ELSE
         'parameter passed
-        e$ = getelements$(ca$, 2, n)
-        e$ = fixoperationorder$(e$)
-        IF Error_Happened THEN GOTO errmes
-        ignore$ = evaluate(e$, typ)
-        IF Error_Happened THEN GOTO errmes
-        IF n = 2 AND ((typ AND ISSTRING) = 0) THEN
-            'assume it's a label or line number
-            lbl$ = getelement$(ca$, 2)
+        lbl$ = getelement$(ca$, 2)
+        'with OPTION _EXPLICIT a name that is no variable, function or constant is a label:
+        'evaluating it is the error of an undeclared variable
+        IrRunLabel = 0
+        IF n = 2 AND optionexplicit <> 0 THEN
+            IF validlabel(lbl$) THEN IrRunLabel = (findid(lbl$) = 0 AND visibleconstant(UCASE$(lbl$)) < 0)
+            IF Error_Happened THEN GOTO errmes
+        END IF
+        IF IrRunLabel = 0 THEN
+            e$ = getelements$(ca$, 2, n)
+            e$ = fixoperationorder$(e$)
+            IF Error_Happened THEN GOTO errmes
+            ignore$ = evaluate(e$, typ)
+            IF Error_Happened THEN GOTO errmes
+            IF n = 2 AND (typ AND ISSTRING) = 0 THEN IrRunLabel = -1 'a line number
+        END IF
+        IF IrRunLabel THEN
             IF validlabel(lbl$) = 0 THEN a$ = "Invalid label!": GOTO errmes 'invalid label
 
             LabelReference lbl$, -1

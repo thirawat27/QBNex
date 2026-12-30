@@ -155,6 +155,7 @@ pub fn zone_spaces(col: i32, width: i32) -> Option<i32> {
 /// Fills the rectangle with `color`, as much of it as lies inside the image: an image
 /// lower than one character still has a text row 1 (`bottom_row` is at least 1).
 unsafe fn fill_rows(w: *mut ImgStruct, x1: i32, y1: i32, x2: i32, y2: i32, color: u32) {
+    let (x1, y1) = (x1.max(0), y1.max(0));
     let (x2, y2) = (x2.min((*w).width as i32 - 1), y2.min((*w).height as i32 - 1));
     if x1 <= x2 && y1 <= y2 {
         qb_gfx_fast_boxfill(w, x1, y1, x2, y2, color);
@@ -451,7 +452,8 @@ unsafe fn control(h: &mut dyn Host, character: u32, i: &mut i32, entered_new_lin
                 return Ctl::Done;
             }
             if (*w).cursor_x % 8 != 0 {
-                *i -= 1; // more spaces will be required
+                // more spaces will be required: the same character is read again
+                *i -= if !text && h.font_flags((*w).font) & 32 != 0 { 4 } else { 1 };
             }
             Ctl::Print(32)
         }
@@ -473,18 +475,17 @@ pub unsafe fn view_print(h: &mut dyn Host, top: i32, bottom: i32, passed: i32) {
         return;
     }
     let w = wp(h);
-    let mut maxrows = (*w).height as i32;
-    if (*w).text == 0 {
-        maxrows /= h.font_height((*w).font);
-    }
+    let fh = h.font_height((*w).font);
     if passed == 0 {
         (*w).top_row = 1;
         set_cy(w, 1);
-        (*w).bottom_row = maxrows as i16;
+        (*w).bottom_row = (*w).text_rows(fh);
         (*w).cursor_x = 1;
         (*w).holding_cursor = 0;
         return;
     }
+    // (rows that are asked for must fit whole)
+    let maxrows = if (*w).text != 0 { i32::from((*w).height) } else { i32::from((*w).height) / fh.max(1) };
     if top <= 0 || top > maxrows || bottom < top || bottom > maxrows {
         h.error(code::ILLEGAL_FUNCTION_CALL);
         return;
@@ -790,38 +791,41 @@ pub unsafe fn screen(h: &mut dyn Host, y: i32, x: i32, mut returncol: i32, passe
         return 0;
     }
     let (x, y) = (x - 1, y - 1);
-    let mut sig = Vec::with_capacity((fw * fh) as usize);
-    let mut firstcol = 0u32;
-    let mut blank = true;
+    let mut cell = Vec::with_capacity((fw * fh) as usize);
     for y2 in 0..fh {
         for x2 in 0..fw {
-            let mut col = crate::gfx::point::point(&*r, x * fw + x2, y * fh + y2);
-            if col != 0 {
-                if blank {
-                    blank = false;
-                    firstcol = col;
-                }
-                col = 255;
-            }
-            sig.push(col as u8);
+            cell.push(crate::gfx::point::point(&*r, x * fw + x2, y * fh + y2));
         }
     }
-    if blank {
-        return if returncol != 0 { 1 } else { 32 };
-    }
-    for i in 0..256usize {
-        let glyph: &[u8] = match f {
-            8 => &charset8x8[i * 64..],
-            14 => &charset8x16[i * 128 + 8..],
-            _ => &charset8x16[i * 128..],
-        };
-        if glyph[..sig.len()] == sig[..] {
-            return if returncol != 0 { firstcol } else { i as u32 };
-        }
-    }
-    if returncol != 0 {
-        0
+    let first = cell[0];
+    let second = cell.iter().copied().find(|c| *c != first);
+    // The background of a palette image is 0. On a 32-bit image it is the present one, or, when
+    // that has changed since the text was printed, one of the two colours of the cell.
+    let backgrounds = if (*r).bytes_per_pixel == 1 {
+        [Some(0), None, None]
     } else {
-        32
+        let present = (*r).background_color;
+        [Some(present).filter(|c| second.is_none() || cell.contains(c)), Some(first), second]
+    };
+    if second.is_none() && (first == 0 || Some(first) == backgrounds[0]) {
+        return match (returncol, first) {
+            (0, _) => 32,
+            (_, 0) => 1,
+            (_, colour) => colour,
+        };
     }
+    for background in backgrounds.into_iter().flatten() {
+        for i in 0..256usize {
+            let glyph: &[u8] = match f {
+                8 => &charset8x8[i * 64..],
+                14 => &charset8x16[i * 128 + 8..],
+                _ => &charset8x16[i * 128..],
+            };
+            if glyph.iter().zip(&cell).all(|(g, c)| (*g != 0) == (*c != background)) {
+                let ink = cell.iter().copied().find(|c| *c != background).unwrap_or(0);
+                return if returncol != 0 { ink } else { i as u32 };
+            }
+        }
+    }
+    if returncol != 0 { 0 } else { 32 }
 }

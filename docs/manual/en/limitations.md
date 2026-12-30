@@ -256,7 +256,7 @@ Compiled, but different:
   `FRE(-2)`, 60000 for anything else. `TRON` and `TROFF` do nothing.
   `FILEATTR(n, 2)` returns a number that stands for the open file, not a DOS
   handle. `IOCTL` and `IOCTL$` are an illegal function call (error 5) on an open
-  file.
+  file, and so is `WIDTH #n, columns` always.
 - `KEY ON`, `KEY OFF`, `KEY LIST` and `KEY n, text$` compile and do nothing:
   there is no function-key line and no soft keys. `KEY(n) ON|OFF|STOP` works.
 - `PUT #` and `GET #` of a whole array of variable-length strings (QB64 rejects

@@ -309,9 +309,6 @@ DIM SHARED dimshared AS INTEGER
 
 'Allows passing of known elements to recompilation
 DIM SHARED sflistn AS INTEGER
-'COMMON SHARED sfidlist() AS LONG
-'COMMON SHARED sfarglist() AS INTEGER
-'COMMON SHARED sfelelist() AS INTEGER
 DIM SHARED glinkid AS LONG
 DIM SHARED glinkarg AS INTEGER
 DIM SHARED typname2typsize AS LONG

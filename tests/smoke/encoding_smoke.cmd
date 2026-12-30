@@ -129,7 +129,7 @@ if "%EC_UTF16%"=="0" (
     echo [FAIL] UTF-16 source should fail compilation.
     set "FAIL=1"
 )
-findstr /L /C:"UTF-16 LE encoding detected" "%OUT_UTF16%" >nul || (
+findstr /L /C:"Fatal [E1006]  UTF-16 LE encoding detected" "%OUT_UTF16%" >nul || (
     echo [FAIL] UTF-16 diagnostics are missing the encoding error.
     set "FAIL=1"
 )

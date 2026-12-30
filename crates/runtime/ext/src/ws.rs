@@ -112,7 +112,9 @@ impl Conn {
             return true;
         }
         if self.is_closed() {
-            return false;
+            // the last message may have come just before the end
+            self.pull();
+            return !self.waiting.is_empty();
         }
         match self.rx.recv_timeout(Duration::from_millis(ms)) {
             Ok(m) => {
@@ -829,16 +831,18 @@ mod imp {
             if closing_since.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {
                 return finish(&ended, 1006, "no answer to the close".into(), String::new());
             }
-            // frames already read
+            // frames already read (their bytes go at once after the loop: a server may
+            // send thousands of tiny ones together)
+            let mut done = 0;
             loop {
-                match parse_frame(&buf) {
+                match parse_frame(&buf[done..]) {
                     Ok(None) => break,
                     Err((code, why)) => {
                         w.last(&close_payload(code, why.as_bytes()));
                         return finish(&ended, code, String::new(), format!("the WebSocket was closed: {why}"));
                     }
                     Ok(Some((fin, op, payload, used))) => {
-                        buf.drain(..used);
+                        done += used;
                         match op {
                             0 => match partial.as_mut() {
                                 Some((_, d)) if d.len() + payload.len() <= MAX_MESSAGE => d.extend_from_slice(&payload),
@@ -900,6 +904,7 @@ mod imp {
                     }
                 }
             }
+            buf.drain(..done);
             // answers to pings go out before the thread waits for more
             if !pongs.is_empty() && !w.busy() && closing_since.is_none() {
                 continue;

@@ -572,13 +572,18 @@ fn work_steps(mode: Mode) -> &'static [Key] {
 }
 
 /// How the command line reaches the compiler: by name when it is on PATH, else by
-/// its full path, quoted when it has a space.
+/// its full path, quoted when it has a space. PowerShell, the shell of a Windows
+/// terminal, takes a quoted path for text unless `&` is in front.
 fn compiler_command(on_path: bool, dir: &Path) -> String {
     if on_path {
         return "qb".into();
     }
     let full = dir.join(platform::compiler_name()).display().to_string();
-    if full.contains(' ') { format!("\"{full}\"") } else { full }
+    match full.contains(' ') {
+        true if cfg!(windows) => format!("& \"{full}\""),
+        true => format!("\"{full}\""),
+        false => full,
+    }
 }
 
 impl App {
@@ -1357,6 +1362,8 @@ impl App {
                 ui.label(RichText::new(Key::NextSteps.text()).font(self.bold(14.0)));
                 if !self.wizard.add_path {
                     ui.label(RichText::new(Key::DoneNoPath.text()).small().color(p.muted));
+                } else if let Some(note) = platform::off_path() {
+                    ui.label(RichText::new(note).small().color(p.muted));
                 }
                 card(&p).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1652,7 +1659,7 @@ mod tests {
         assert_eq!(compiler_command(true, Path::new("/x")), "qb");
         let spaced = std::env::temp_dir().join("My Apps");
         let line = compiler_command(false, &spaced);
-        assert!(line.starts_with('"') && line.ends_with('"') && line.contains(platform::compiler_name()), "{line}");
+        assert!(line.starts_with(if cfg!(windows) { "& \"" } else { "\"" }) && line.ends_with('"') && line.contains(platform::compiler_name()), "{line}");
         assert!(!compiler_command(false, &std::env::temp_dir().join("apps")).contains(' ') || std::env::temp_dir().to_string_lossy().contains(' '));
     }
 

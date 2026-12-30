@@ -18,4 +18,7 @@ CONST HEX_DIGITS = "0123456789ABCDEF"
 'a library module have nine characters more as the compiler reads them (QBNexLib_, imports.bas)
 CONST NAME_MAX = 100
 
+'the most dimensions of an array
+CONST IR_MAX_DIMS = 64
+
 DIM SHARED CRLF AS STRING: CRLF = CHR$(13) + CHR$(10) 'carriage return+line feed

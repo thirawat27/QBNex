@@ -198,12 +198,12 @@ if errorlevel 1 (
     goto packagesdone
 )
 echo Building the package manager 'qbit'
-cargo build --release --locked -p qb-qbit --target-dir target
+cargo build --release --locked -p qb-qbit --target %QBNEX_RUST_TARGET% --target-dir target
 if not "%ERRORLEVEL%"=="0" (
     echo Error: failed to build qbit.
     goto fail
 )
-copy /y target\release\qbit.exe qbit.exe >nul
+copy /y target\%QBNEX_RUST_TARGET%\release\qbit.exe qbit.exe >nul
 if errorlevel 1 (
     echo Error: cannot copy qbit.exe; it is probably still running.
     goto fail

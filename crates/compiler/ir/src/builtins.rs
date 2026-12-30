@@ -209,6 +209,8 @@ pub static TABLE: &[Builtin] = &[
     // ---- error state
     b!("ERR", [], I32),
     b!("ERL", [], I32),
+    // ends a failed _ASSERT with its error number (ERROR n takes only 1 to 255)
+    b!("_ASSERTFAIL", [I32]),
     b!("_ERRORLINE", [], I32),
     b!("_INCLERRORLINE", [], I32),
     b!("_INCLERRORFILE$", [], Str),
@@ -346,7 +348,7 @@ pub static TABLE: &[Builtin] = &[
     b!("func__green32", [U32], I32),
     b!("func__blue32", [U32], I32),
     b!("func__alpha32", [U32], I32),
-    b!("func__palettecolor", [I32, I32, I32], I32),
+    b!("func__palettecolor", [I32, I32, I32], U32),
     b!("sub__palettecolor", [I32, U32, I32, I32]),
     b!("sub_graphics_get", [F80, F80, F80, F80, Ptr, Ptr, U32, I32]),
     b!("sub_graphics_put", [F80, F80, Ptr, Ptr, I32, U32, I32]),

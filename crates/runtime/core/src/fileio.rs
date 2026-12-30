@@ -1108,7 +1108,6 @@ pub fn lof(i: i32) -> (i64, i32) {
     (size, 0)
 }
 
-/// EOF: -1 or 0.
 /// Column the next character of `PRINT #i` goes to (1 = start of a line), for TAB.
 pub fn column(i: i32) -> usize {
     let mut t = table();

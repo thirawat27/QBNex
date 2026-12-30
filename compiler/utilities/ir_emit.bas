@@ -747,15 +747,23 @@ FUNCTION IrIndex$ (e$)
     IrIndex$ = r$
 END FUNCTION
 
+'IrSplitArgs& of the bounds or indexes of an array, which are no more than IR_MAX_DIMS
+FUNCTION IrDimCount& (a$)
+    DIM c AS LONG
+    c = IrSplitArgs(a$)
+    IF c > IR_MAX_DIMS THEN Give_Error "An array has at most" + STR$(IR_MAX_DIMS) + " dimensions": c = IR_MAX_DIMS
+    IrDimCount& = c
+END FUNCTION
+
 'element of array idn with raw index elements idx$
 FUNCTION IrElemPlace$ (idn AS LONG, idx$, typ AS LONG)
     DIM c AS LONG, k AS LONG, regs$, nm$, d$, at AS LONG, later AS LONG, quiet AS LONG
-    DIM sv(1 TO 64) AS STRING
+    DIM sv(1 TO IR_MAX_DIMS) AS STRING
     'the element an assignment stores to (IrAssign): its address is taken after the right
     'side; the indexes (and the elements they read) are evaluated here as before
     later = IrAaddrLater: IrAaddrLater = 0
     nm$ = IrVar$(idn)
-    c = IrSplitArgs(idx$)
+    c = IrDimCount&(idx$)
     FOR k = 1 TO c: sv(k) = IrArgs(k): NEXT
     quiet = IrQuiet: IrQuiet = 0 'the indexes are expressions of their own
     FOR k = 1 TO c
@@ -2015,8 +2023,8 @@ END SUB
 '--- DIM / REDIM of an array: idn, raw bounds "a TO b, c"
 SUB IrDimArray (nm$, e$, kind$)
     DIM c AS LONG, k AS LONG, it$, n AS LONG, i AS LONG, lo$, hi$, regs$, k2 AS LONG
-    DIM sv(1 TO 64) AS STRING
-    c = IrSplitArgs(e$)
+    DIM sv(1 TO IR_MAX_DIMS) AS STRING
+    c = IrDimCount&(e$)
     FOR k = 1 TO c: sv(k) = IrArgs(k): NEXT
     FOR k = 1 TO c
         it$ = sv(k): n = numelements(it$): i = 0

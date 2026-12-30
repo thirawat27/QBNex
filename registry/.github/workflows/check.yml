@@ -273,13 +273,18 @@ jobs:
         run: |
           set -e
           read -r -a names <<< "$PACKAGES"
+          zips=()
           for name in "${names[@]}"; do
             if ! printf '%s' "$name" | grep -Eqx '[a-z]([a-z0-9-]{0,62}[a-z0-9])?'; then
               echo "::error::not a package name"
               exit 1
             fi
-            # dependencies come from this pull request's registry
-            qbit --registry . install "dl/$name"/*.zip
+            zips+=("dl/$name"/*.zip)
+          done
+          # in one call, for one package of this pull request may need another; their other
+          # dependencies come from this pull request's registry
+          qbit --registry . install "${zips[@]}"
+          for name in "${names[@]}"; do
             dir=$(dirname "$(ls "$QBNEX_PACKAGES/$name"/*/index.txt | sort | tail -n 1)")
             module=$(grep -m1 '^module' "$dir/index.txt" | cut -f2)
             # on the console, and ended by SYSTEM: a window needs a screen, and would

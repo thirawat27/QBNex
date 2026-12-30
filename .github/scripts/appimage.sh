@@ -58,6 +58,12 @@ if [ ! -f "\$dest/.qbnex-appimage" ]; then
   tmp="\$(mktemp -d "\$cache/.appimage-XXXXXX")"
   cp -R "\$here/usr/lib/qbnex/." "\$tmp/"
   chmod -R u+w "\$tmp"
+  # the settings saved with the version used last
+  ini="\$(ls -t "\$cache"/appimage-*/target/qb-config.ini 2>/dev/null | head -n 1)"
+  if [ -n "\$ini" ]; then
+    mkdir -p "\$tmp/target"
+    cp "\$ini" "\$tmp/target/qb-config.ini"
+  fi
   : > "\$tmp/.qbnex-appimage"
   # another start of this version may have finished first: keep that one
   mv -T "\$tmp" "\$dest" 2>/dev/null || rm -rf "\$tmp"

@@ -822,7 +822,7 @@ nosfparams:
                             IF Error_Happened THEN GOTO errmes
                         ELSE
                             'SUB _GL (no params): the runner calls it every frame (QIR "meta glsub"); enables the _gl*/_GL_* table
-                            IF UCASE$(n$) = "_GL" AND params = 0 AND UseGL = 0 THEN reginternalsubfunc = 1: UseGL = 1: id.n = "_GL": DEPENDENCY(DEPENDENCY_GL) = 1
+                            IF UCASE$(n$) = "_GL" AND params = 0 AND UseGL = 0 THEN reginternalsubfunc = 1: UseGL = 1: id.n = "_GL"
                             regid
                             reginternalsubfunc = 0
 

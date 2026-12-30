@@ -78,7 +78,7 @@ FUNCTION Source_Continues% (text$, scanFrom AS LONG, lineStart AS LONG)
     IF INSTR(text$, "_") = 0 THEN EXIT FUNCTION
     n = Source_TextEnd&(text$)
     IF n = 0 THEN EXIT FUNCTION
-    IF ASC(text$, n) <> 95 OR LEFT$(LTRIM$(text$), 1) = "$" THEN EXIT FUNCTION
+    IF ASC(text$, n) <> 95 OR LEFT$(StdLib_LTrimBlank$(text$), 1) = "$" THEN EXIT FUNCTION
     IF SyntaxExt_ScanCode&(MID$(text$, scanFrom + 1), inText) < LEN(text$) - scanFrom OR inText <> 0 THEN EXIT FUNCTION
     scanFrom = lineStart
     lineStart = n

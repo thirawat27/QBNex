@@ -99,7 +99,7 @@ FUNCTION ClassSyntax_DispatchAt& (codeText AS STRING, dot AS LONG, flushPos AS L
     objectExpr = MID$(codeText, objectStart, objectEnd - objectStart + 1)
     className = ClassSyntax_ResolveDispatchType$(objectExpr)
     IF LEN(className) = 0 THEN EXIT FUNCTION
-    objectExpr = LTRIM$(RTRIM$(objectExpr))
+    objectExpr = StdLib_TrimBlank$(objectExpr)
     textBefore = outputText + MID$(codeText, flushPos, objectStart - flushPos)
     atStart = ClassSyntax_AtStatementStart%(textBefore)
 
@@ -134,7 +134,7 @@ FUNCTION ClassSyntax_ClosesArguments% (codeText AS STRING, closePos AS LONG)
     DIM rest AS STRING
     ClassSyntax_ClosesArguments% = -1
     IF closePos = 0 THEN EXIT FUNCTION
-    rest = LTRIM$(MID$(codeText, closePos + 1))
+    rest = StdLib_LTrimBlank$(MID$(codeText, closePos + 1))
     IF LEN(rest) = 0 THEN EXIT FUNCTION
     IF INSTR(":=.", LEFT$(rest, 1)) = 0 AND ClassSyntax_MatchTokenAt%(rest, 1, "ELSE") = 0 THEN ClassSyntax_ClosesArguments% = 0
 END FUNCTION
@@ -145,11 +145,11 @@ FUNCTION ClassSyntax_BracketCall$ (generatedName AS STRING, objectExpr AS STRING
     DIM object AS STRING, callText AS STRING
     object = objectExpr
     DO WHILE ClassSyntax_IsWrappedExpression%(object)
-        object = LTRIM$(RTRIM$(MID$(object, 2, LEN(object) - 2)))
+        object = StdLib_TrimBlank$(MID$(object, 2, LEN(object) - 2))
     LOOP
     IF atStart THEN callText = "CALL "
     callText = callText + generatedName + "(" + object
-    IF LEN(LTRIM$(RTRIM$(argsText))) THEN callText = callText + ", " + argsText
+    IF LEN(StdLib_TrimBlank$(argsText)) THEN callText = callText + ", " + argsText
     ClassSyntax_BracketCall$ = callText + ")"
 END FUNCTION
 

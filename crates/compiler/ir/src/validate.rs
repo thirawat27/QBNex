@@ -423,6 +423,25 @@ fn check_inst(s: &Scope, i: &Inst, lbl: &HashSet<&str>, main_labels: &HashSet<&s
     Ok(())
 }
 
+/// Whether a field of type `t` is of type `t` too, itself or somewhere inside it. No memory
+/// layout can hold that, and what walks the fields would never end.
+fn holds_itself(m: &Module, t: &UdtDef) -> bool {
+    let mut seen = HashSet::default();
+    let mut todo = vec![t];
+    while let Some(u) = todo.pop() {
+        for f in &u.fields {
+            let StoreTy::Udt(name) = &f.ty else { continue };
+            if *name == t.name {
+                return true;
+            }
+            if seen.insert(name.as_str()) {
+                todo.extend(m.udt(name));
+            }
+        }
+    }
+    false
+}
+
 /// Checks names, register types, operand types, labels, call and builtin signatures.
 pub fn validate(m: &Module) -> Result<(), IrError> {
     let Some(main) = m.func("main") else {
@@ -454,6 +473,9 @@ pub fn validate(m: &Module) -> Result<(), IrError> {
                 return bad(&t.name, format!("field {} outside the type", fl.name));
             }
         }
+    }
+    if let Some(t) = m.types.iter().find(|t| holds_itself(m, t)) {
+        return bad(&t.name, "the type contains itself");
     }
     let mut gnames = HashSet::default();
     for g in &m.globals {

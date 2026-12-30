@@ -510,14 +510,11 @@ impl<'m> Vm<'m, '_> {
                     let ty = self.m.funcs[f].arr_tys[(a & !G) as usize];
                     // a static array (also one passed as a() to the SUB doing the ERASE)
                     // keeps its dimensions and is only cleared, as in QBasic
-                    let keep = match self.arrs[i].as_deref() {
-                        Some(old) if old.fixed => Some(old.dims.clone()),
-                        _ => None,
-                    };
-                    let mut new = tryc!(Arr::new(ty, keep.clone().unwrap_or_default()));
-                    new.fixed = keep.is_some();
-                    // in place: the array may be shared with a caller (passed as a())
-                    put_arr(&mut self.arrs[i], new);
+                    match self.arrs[i].as_deref_mut() {
+                        Some(old) if old.fixed => old.zero(),
+                        // in place: the array may be shared with a caller (passed as a())
+                        _ => put_arr(&mut self.arrs[i], tryc!(Arr::new(ty, Vec::new()))),
+                    }
                 }
                 Ins::Chain { pl, get, k } => tryc!(self.chain(pl, get, k)),
                 Ins::ReadN { d, typ } => {

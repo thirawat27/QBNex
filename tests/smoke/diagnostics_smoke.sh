@@ -143,6 +143,12 @@ says diagnostics_else_in_for "ELSE without IF"
 says diagnostics_array_for_value "takes a single value here"
 says diagnostics_enum_text "The value of an ENUM member is a number"
 says diagnostics_optional_no_default "Expected a default value after ="
+says diagnostics_array_dimensions "An array has at most 64 dimensions"
+says diagnostics_backslash_digits 'C:\data\500\log.txt'
+says diagnostics_next_comma "Error [E1005]  Expected a variable after NEXT"
+says diagnostics_option_base_extra "Expected OPTION BASE 0 or 1"
+says diagnostics_option_explicit_extra "Expected nothing after OPTION _EXPLICIT"
+says diagnostics_negation_operand "Expected variable/value after '-'"
 
 if [ "$FAIL" -eq 0 ]; then
   echo "DIAGNOSTICS_SMOKE_OK"

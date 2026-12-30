@@ -10,7 +10,7 @@ mod parse;
 mod print;
 mod validate;
 
-pub use parse::parse;
+pub use parse::{hex_bytes, parse};
 #[doc(hidden)]
 pub use parse::parse_one_thread;
 pub use print::print;

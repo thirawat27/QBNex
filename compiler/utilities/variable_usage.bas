@@ -56,7 +56,7 @@ SUB AddVariable (shownName$, n$)
     usedVariableList(i).includeLevel = inclevel
     IF inclevel > 0 THEN
         usedVariableList(i).includedLine = inclinenumber(inclevel)
-        usedVariableList(i).includedFile = MID$(incname$(inclevel), LEN(getfilepath$(incname$(inclevel))) + 1)
+        usedVariableList(i).includedFile = incname$(inclevel)
     ELSE
         usedVariableList(i).includedLine = 0
         usedVariableList(i).includedFile = ""

@@ -108,6 +108,13 @@ if grep -F "Build complete:" "$OUT_WERROR" >/dev/null 2>&1; then
   FAIL=1
 fi
 
+# An unused variable of an included file: the line of that file is shown.
+"$QB" "tests/fixtures/unused_variable_include.bas" --warnings-as-errors -o "$BIN_WERROR" >"$OUT_WERROR" 2>&1 || true
+grep -F "1 | DIM SHARED neverused AS LONG" "$OUT_WERROR" >/dev/null 2>&1 || {
+  echo "[FAIL] A warning about an included file does not show its line."
+  FAIL=1
+}
+
 if [ "$FAIL" -eq 0 ]; then
   echo "WARNINGS_SMOKE_OK"
   rm -rf "$SMOKE_TMP"

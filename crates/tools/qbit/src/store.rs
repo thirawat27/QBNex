@@ -476,7 +476,7 @@ pub fn unzip(zip_path: &Path, dir: &Path) -> Result<(), String> {
         if !seen.insert(name.to_lowercase()) {
             return Err(bad(format!("{name} is in it twice")));
         }
-        let path = name.split('/').fold(dir.to_path_buf(), |p, part| p.join(part));
+        let path = qb_net::file::join(dir, name);
         if f.is_dir() {
             std::fs::create_dir_all(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
             continue;

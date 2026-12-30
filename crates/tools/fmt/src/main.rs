@@ -32,9 +32,7 @@ fn main() -> ExitCode {
     // (the system's own strings: a file name that is not Unicode is still a file)
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // qb.cmd / qbnex.cmd pass "fmt" on (see there)
-    if std::env::var("QBNEX_SUBCOMMAND").is_ok_and(|s| s.eq_ignore_ascii_case("fmt")) && args.first().is_some_and(|a| a.eq_ignore_ascii_case("fmt")) {
-        args.remove(0);
-    }
+    qb_paint::drop_subcommand(&mut args, "fmt");
     ExitCode::from(run(args, &mut io::stdin().lock(), &mut io::stdout().lock(), &mut io::stderr()))
 }
 

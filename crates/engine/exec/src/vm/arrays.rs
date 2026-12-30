@@ -178,9 +178,10 @@ impl Arr {
         Ok(Arr::with_data(dims, data))
     }
 
-    /// CLEAR: every element back to 0 / "" (the storage stays where it is).
+    /// CLEAR and ERASE: every element back to 0 / "" (the storage of the array stays where
+    /// it is; that of its strings is given back).
     pub(super) fn zero(&mut self) {
-        each_arr!(&mut self.data, v => v.fill(Default::default()), v.iter_mut().for_each(Vec::clear))
+        each_arr!(&mut self.data, v => v.fill(Default::default()), v.iter_mut().for_each(|s| *s = Vec::new()))
     }
 
     pub(super) fn with_data(dims: Vec<(i64, i64)>, mut data: ArrData) -> Arr {

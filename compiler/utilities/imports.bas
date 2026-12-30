@@ -31,16 +31,12 @@ FUNCTION StdLib_NormalizeImportKey$ (module$)
     StdLib_NormalizeImportKey$ = resultText
 END FUNCTION
 
-FUNCTION StdLib_CanonicalImportKey$ (module$)
-    StdLib_CanonicalImportKey$ = StdLib_NormalizeImportKey$(module$)
-END FUNCTION
-
 FUNCTION StdLib_ImportPath$ (module$)
     DIM normalizedKey AS STRING
     DIM relativeModulePath AS STRING
     DIM importChar AS STRING
 
-    normalizedKey = StdLib_CanonicalImportKey$(module$)
+    normalizedKey = StdLib_NormalizeImportKey$(module$)
     IF LEN(normalizedKey) = 0 THEN EXIT FUNCTION
 
     FOR i = 1 TO LEN(normalizedKey)
@@ -461,7 +457,7 @@ FUNCTION StdLib_QueueImport$ (module$)
     DIM normalizedKey AS STRING
     DIM importPath AS STRING
 
-    normalizedKey = StdLib_CanonicalImportKey$(module$)
+    normalizedKey = StdLib_NormalizeImportKey$(module$)
     IF LEN(normalizedKey) = 0 THEN
         Give_Error "Expected $IMPORT:'module.name'"
         EXIT FUNCTION
@@ -491,15 +487,20 @@ END FUNCTION
 ' import is not "after a SUB" (the top-level runtime lowering).
 '-------------------------------------------------------------------------------
 
+'LTRIM$ for a line of the program: t$ without the spaces and tabs in front.
+FUNCTION StdLib_LTrimBlank$ (t$)
+    DIM a AS LONG, c AS LONG
+    FOR a = 1 TO LEN(t$)
+        c = ASC(t$, a)
+        IF c <> 32 AND c <> 9 THEN EXIT FOR
+    NEXT
+    StdLib_LTrimBlank$ = MID$(t$, a)
+END FUNCTION
+
 't$ without the spaces and tabs at its ends (a CR at the end goes too).
 FUNCTION StdLib_TrimBlank$ (t$)
     DIM a AS LONG, b AS LONG, c AS LONG
-    a = 1: b = LEN(t$)
-    DO WHILE a <= b
-        c = ASC(t$, a)
-        IF c <> 32 AND c <> 9 THEN EXIT DO
-        a = a + 1
-    LOOP
+    a = LEN(t$) - LEN(StdLib_LTrimBlank$(t$)) + 1: b = LEN(t$)
     DO WHILE b >= a
         c = ASC(t$, b)
         IF c <> 32 AND c <> 9 AND c <> 13 THEN EXIT DO
@@ -844,7 +845,7 @@ SUB StdLib_HoistModule (module$, headText$, bodyText$)
     DIM moduleKey AS STRING
     DIM modulePath AS STRING
 
-    moduleKey = StdLib_CanonicalImportKey$(module$)
+    moduleKey = StdLib_NormalizeImportKey$(module$)
     IF LEN(moduleKey) = 0 THEN EXIT SUB
     'same de-duplication as StdLib_QueueImport$: each module once ('qbnex' is the list of
     'its modules, each imported by its own key, so it combines with them in any order)
@@ -997,7 +998,7 @@ FUNCTION StdLib_ImportOriginOf$ (path$, modKey$)
     rel = Path_Normalize$(path$)
     IF os$ = "WIN" THEN p = (UCASE$(LEFT$(rel, LEN(r))) = UCASE$(r)) ELSE p = (LEFT$(rel, LEN(r)) = r)
     IF p THEN
-        modKey$ = StdLib_CanonicalImportKey$(MID$(rel, LEN(r) + 1))
+        modKey$ = StdLib_NormalizeImportKey$(MID$(rel, LEN(r) + 1))
     ELSE
         modKey$ = StdLib_PackageFileKey$(path$)
         IF LEN(modKey$) = 0 THEN EXIT FUNCTION

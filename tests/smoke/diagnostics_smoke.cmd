@@ -124,6 +124,12 @@ call :says diagnostics_else_in_for "ELSE without IF"
 call :says diagnostics_array_for_value "takes a single value here"
 call :says diagnostics_enum_text "The value of an ENUM member is a number"
 call :says diagnostics_optional_no_default "Expected a default value after ="
+call :says diagnostics_array_dimensions "An array has at most 64 dimensions"
+call :says diagnostics_backslash_digits "C:\data\500\log.txt"
+call :says diagnostics_next_comma "Error [E1005]  Expected a variable after NEXT"
+call :says diagnostics_option_base_extra "Expected OPTION BASE 0 or 1"
+call :says diagnostics_option_explicit_extra "Expected nothing after OPTION _EXPLICIT"
+call :says diagnostics_negation_operand "Expected variable/value after '-'"
 
 if "%FAIL%"=="0" (
     echo DIAGNOSTICS_SMOKE_OK

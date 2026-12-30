@@ -105,6 +105,9 @@ fn a_second_run_does_not_pack_the_first_output() {
     assert!(page.len() < 20_000, "{}", page.len());
     run(&["-s"]);
     assert_eq!(fs::read(dir.join("game.html")).unwrap().len(), page.len());
+    // and the folder without the page
+    run(&[]);
+    assert_eq!(files(), first);
 }
 
 #[test]

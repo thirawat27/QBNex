@@ -1,0 +1,11 @@
+$CONSOLE:ONLY
+'whole numbers past the 64-bit integers are floating-point in CONST as they are at run time
+CONST p = 2 ^ 70, q = 100000000000000000000, s = 18446744073709551615, t = -9223372036854775808
+CONST v = 9223372036854775808, w = p / 2 ^ 69, z = 000000000000000000000000012
+PRINT p = 2 ^ 70; q = 1D20; q; 100000000000000000000
+PRINT s; t; v; w; z
+CONST e = -EXP(100)
+PRINT ABS(e / -EXP(100#) - 1) < 1D-12
+DIM x AS DOUBLE
+x = p * 2: PRINT x = 2 ^ 71
+SYSTEM

@@ -1,0 +1,10 @@
+$CONSOLE:ONLY
+foo
+SUB foo
+    PRINT "in"
+10 END SUB
+PRINT "after"
+FUNCTION five
+20  five = 5
+30 END FUNCTION
+PRINT five

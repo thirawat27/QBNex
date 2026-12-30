@@ -189,43 +189,50 @@ FUNCTION IconMaskBit% (d$, rowAt AS _INTEGER64, x AS _INTEGER64)
     IconMaskBit% = ((ASC(d$, rowAt + x \ 8) \ 2 ^ (7 - x MOD 8)) AND 1) <> 0
 END FUNCTION
 
-'the largest image of ico$ as a PNG ("" when there is none that can be used)
-FUNCTION IconBestPng$ (ico$)
-    DIM n AS _INTEGER64, k AS _INTEGER64, best AS _INTEGER64, bestSize AS _INTEGER64, s AS _INTEGER64
-    n = IconCount&&(ico$)
-    FOR k = 1 TO n
-        s = IconSize&&(ico$, k)
-        IF s > bestSize THEN best = k: bestSize = s
-    NEXT
-    IF best THEN IconBestPng$ = IconImagePng$(ico$, best)
+'bits per pixel of image k (1-based) of ico$, one that IconSize&& accepts; a PNG image counts as 32
+FUNCTION IconDepth&& (ico$, k AS _INTEGER64)
+    DIM e AS _INTEGER64, at AS _INTEGER64
+    e = 7 + (k - 1) * IconEntrySize&&
+    at = IconLE32&&(ico$, e + 12)
+    IF MID$(ico$, at + 1, 4) = CHR$(137) + "PNG" THEN IconDepth&& = 32: EXIT FUNCTION
+    IF IconLE32&&(ico$, e + 8) >= IconBmpHeaderSize&& THEN IconDepth&& = IconLE16&&(ico$, at + 15)
 END FUNCTION
 
-'ico$ as an Apple .icns: every image of a size macOS has a PNG slot for (16, 32, 64, 128,
-'256, 512, 1024), one per size; "" when the icon has none of those sizes
-FUNCTION IconIcns$ (ico$)
-    DIM n AS _INTEGER64, k AS _INTEGER64, s AS _INTEGER64, kind$, png$, body$, done$
+'the largest image of ico$ as a PNG ("" when there is none that can be used)
+FUNCTION IconBestPng$ (ico$)
+    IconBestPng$ = IconPngOfSize$(ico$, 0)
+END FUNCTION
+
+'the image of ico$ of size onlySize (0: of the largest) with the most colours as a PNG, or the next best
+'when it cannot be converted; "" when there is none that can be used
+FUNCTION IconPngOfSize$ (ico$, onlySize AS _INTEGER64)
+    DIM n AS _INTEGER64, k AS _INTEGER64, best AS _INTEGER64, s AS _INTEGER64, png$
+    DIM rank AS _INTEGER64, bestRank AS _INTEGER64
     n = IconCount&&(ico$)
-    FOR k = 1 TO n
-        s = IconSize&&(ico$, k)
-        SELECT CASE s
-            CASE 16: kind$ = "icp4"
-            CASE 32: kind$ = "icp5"
-            CASE 64: kind$ = "icp6"
-            CASE 128: kind$ = "ic07"
-            CASE 256: kind$ = "ic08"
-            CASE 512: kind$ = "ic09"
-            CASE 1024: kind$ = "ic10"
-            CASE ELSE: kind$ = ""
-        END SELECT
-        IF LEN(kind$) THEN
-            IF INSTR(done$, kind$) = 0 THEN
-                png$ = IconImagePng$(ico$, k)
-                IF LEN(png$) THEN
-                    body$ = body$ + kind$ + IconBE32$(LEN(png$) + 8) + png$
-                    done$ = done$ + kind$ + " "
-                END IF
+    DIM tried(n) AS _BYTE
+    DO
+        best = 0: bestRank = 0
+        FOR k = 1 TO n
+            s = IconSize&&(ico$, k)
+            IF s > 0 AND tried(k) = 0 AND (onlySize = 0 OR s = onlySize) THEN
+                rank = s * 65536 + IconDepth&&(ico$, k)
+                IF rank > bestRank THEN best = k: bestRank = rank
             END IF
-        END IF
+        NEXT
+        IF best = 0 THEN EXIT FUNCTION
+        tried(best) = -1
+        png$ = IconImagePng$(ico$, best)
+    LOOP UNTIL LEN(png$)
+    IconPngOfSize$ = png$
+END FUNCTION
+
+'ico$ as an Apple .icns: the best image of every size macOS has a PNG slot for; "" when the icon has
+'none of those sizes
+FUNCTION IconIcns$ (ico$)
+    DIM i AS LONG, png$, body$
+    FOR i = 0 TO 6 '16, 32, 64, 128, 256, 512, 1024
+        png$ = IconPngOfSize$(ico$, 16 * 2 ^ i)
+        IF LEN(png$) THEN body$ = body$ + MID$("icp4icp5icp6ic07ic08ic09ic10", i * 4 + 1, 4) + IconBE32$(LEN(png$) + 8) + png$
     NEXT
     IF LEN(body$) THEN IconIcns$ = "icns" + IconBE32$(LEN(body$) + 8) + body$
 END FUNCTION

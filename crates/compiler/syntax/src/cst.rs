@@ -353,10 +353,14 @@ fn split_statements(text: &str, tokens: &[Token]) -> Vec<Item> {
 /// Whether a word the lexer takes for a keyword is a name here: the words of the
 /// extensions and of a few clauses are not reserved, and mean something in one place
 /// only. `words`: the statement (upper case), `n`: which of them, `role`: what the
-/// statement does, `library`: whether it is directly in a DECLARE LIBRARY.
-fn is_name(words: &[String], n: usize, role: Role, library: bool) -> bool {
+/// statement does, `within`: the block it is directly in.
+fn is_name(words: &[String], n: usize, role: Role, within: Option<BlockKind>) -> bool {
     let at = |i: usize| words.get(i).map_or("", String::as_str);
     let first = at(0);
+    let library = within == Some(BlockKind::DeclareLibrary);
+    if n == 0 && is_field(within, at(1)) {
+        return true;
+    }
     !match at(n) {
         // the word of the block the statement opens, divides or closes
         "TRY" | "CATCH" | "FINALLY" | "ENUM" => match role {
@@ -380,6 +384,12 @@ fn is_name(words: &[String], n: usize, role: Role, library: bool) -> bool {
     }
 }
 
+/// `name AS type` directly in a TYPE or CLASS: `name` is a field, also when it is a word
+/// like NEXT or DO. `second`: the second word (upper case).
+fn is_field(within: Option<BlockKind>, second: &str) -> bool {
+    matches!(within, Some(BlockKind::Type | BlockKind::Class)) && second == "AS"
+}
+
 /// What a statement does to the blocks. `within`: the block it is directly in;
 /// `in_class`: whether it is somewhere in a CLASS.
 fn classify(text: &str, tokens: &[Token], stmt: &[u32], within: Option<BlockKind>, in_class: bool) -> Role {
@@ -394,7 +404,7 @@ fn classify(text: &str, tokens: &[Token], stmt: &[u32], within: Option<BlockKind
             return Role::Open(BlockKind::Constructor);
         }
     }
-    if first.kind != TokenKind::Keyword {
+    if first.kind != TokenKind::Keyword || is_field(within, &sig.get(1).map(|t| upper(text, t)).unwrap_or_default()) {
         return Role::Plain;
     }
     let has = |s: &str| sig.iter().any(|t| t.text(text) == s);
@@ -656,7 +666,8 @@ impl Builder<'_> {
     fn statement(&mut self, stmt: Vec<u32>) {
         let (text, tokens) = (self.text, self.tokens);
         let in_class = self.stack.iter().any(|f| f.kind == BlockKind::Class);
-        let mut role = classify(text, tokens, &stmt, self.stack.last().map(|f| f.kind), in_class);
+        let within = self.stack.last().map(|f| f.kind);
+        let mut role = classify(text, tokens, &stmt, within, in_class);
         let sig: Vec<u32> = stmt.iter().copied().filter(|&i| !tokens[i as usize].kind.is_trivia()).collect();
         let words: Vec<String> = sig.iter().map(|&i| upper(text, &tokens[i as usize])).collect();
         match role {
@@ -664,9 +675,8 @@ impl Builder<'_> {
             Role::Close(BlockKind::Method | BlockKind::Constructor, _) => self.retag.push((sig[1], TokenKind::Keyword)),
             _ => {}
         }
-        let library = self.stack.last().is_some_and(|f| f.kind == BlockKind::DeclareLibrary);
         for (n, &i) in sig.iter().enumerate() {
-            if tokens[i as usize].kind == TokenKind::Keyword && is_name(&words, n, role, library) {
+            if tokens[i as usize].kind == TokenKind::Keyword && is_name(&words, n, role, within) {
                 self.retag.push((i, TokenKind::Ident));
             }
         }
@@ -680,7 +690,7 @@ impl Builder<'_> {
         }
         // Inside DECLARE LIBRARY, SUB/FUNCTION lines are declarations, not blocks.
         if matches!(role, Role::Open(BlockKind::Sub | BlockKind::Function))
-            && self.stack.last().is_some_and(|f| f.kind == BlockKind::DeclareLibrary)
+            && within == Some(BlockKind::DeclareLibrary)
         {
             role = Role::Plain;
         }
@@ -832,6 +842,8 @@ mod tests {
             "TRY\ncatch = 1\nfinally = 2\nCATCH\nEND TRY\n",
             "TYPE t\ncatch AS LONG\ntry AS LONG\nEND TYPE\n",
             "TYPE point\nx AS LONG\nEND TYPE\nTYPE Key ' a command\ntype AS LONG\nEND TYPE\n",
+            "TYPE node\nnext AS LONG\ndo AS LONG\nloop AS LONG\nselect AS LONG\ncase AS LONG\nEND TYPE\n",
+            "CLASS node\nnext AS LONG: do AS LONG\nMETHOD Go\nDO\nLOOP\nEND METHOD\nEND CLASS\n",
             "ENUM words\nTry\nCatch, Finally = 5\nEND ENUM\n",
             "DIM try AS LONG, enum AS LONG\nIF try THEN enum = try - 1\n",
         ] {

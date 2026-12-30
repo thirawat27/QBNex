@@ -555,7 +555,7 @@ END FUNCTION
 
 ' The 17 digits that tell a DOUBLE from its neighbours; STR$ writes 16 at most (rounded).
 FUNCTION JsonExactText$ (value AS DOUBLE, rounded AS STRING)
-    DIM e AS LONG, n AS _INTEGER64, s$
+    DIM e AS LONG, n AS _INTEGER64, s$, back AS DOUBLE
     e = INT(LOG(ABS(value)) / LOG(10#))
     n = ABS(value) / VAL("1E" + LTRIM$(STR$(e - 16)))
     'LOG can be off by one next to a power of ten

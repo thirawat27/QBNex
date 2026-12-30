@@ -30,7 +30,7 @@ END FUNCTION
 'next to a relational or logical operator: PRINT a$ < "K", PRINT "abc" = "abc".
 SUB AddImpliedSemicolons (a$, ca$, n)
     DIM i AS LONG, needed AS LONG, this$, after$, relations$
-    relations$ = " = < > <> <= >= => =< AND OR XOR EQV IMP MOD NOT "
+    relations$ = " = < > <> <= >= => =< AND OR XOR EQV IMP MOD NOT _ANDALSO _ORELSE "
     i = 2
     DO WHILE i < n
         this$ = getelement$(a$, i)

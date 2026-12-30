@@ -223,9 +223,9 @@ fn decimal_to_f80(neg: bool, digits: &[u8], e10: i64, inexact_tail: bool) -> F80
     qb_float80::dec::decimal_to_f80(neg, digits, e10, inexact_tail).to_bytes()
 }
 
-/// Nearest-even conversion of an x87 extended value to `f64`, for platforms
-/// whose native extended type is a plain double and for the QIR backend.
-pub fn f64_from_f80(f: F80) -> f64 {
+/// Nearest-even conversion of an x87 extended value to `f64`: the tests compare with it.
+#[cfg(test)]
+pub(crate) fn f64_from_f80(f: F80) -> f64 {
     // x87 `fst qword` (an unnormal gives the indefinite NaN).
     qb_float80::F80::from_bytes(f).to_f64()
 }

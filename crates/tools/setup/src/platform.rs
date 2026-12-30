@@ -91,6 +91,8 @@ mod imp {
     use std::path::{Path, PathBuf};
     use std::ptr::{null, null_mut};
 
+    use qb_net::file::windows_program;
+
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, STGM_READ};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     use windows::core::{HSTRING, Interface};
@@ -360,17 +362,9 @@ mod imp {
         let menu = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs");
         // a desktop moved elsewhere (OneDrive) is named in the registry
         let shell = Key::open(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
-        let moved = shell.and_then(|k| k.get_str("Desktop").ok().flatten()).map(|(v, _)| expand_profile(&v, &profile.to_string_lossy()));
+        let moved = shell.and_then(|k| k.get_str("Desktop").ok().flatten()).map(|(v, _)| expand_vars(&v, &env_var));
         let desktop = moved.map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| PathBuf::from(&profile).join("Desktop"));
         Ok((menu, desktop))
-    }
-
-    fn expand_profile(value: &str, profile: &str) -> String {
-        let lower = value.to_ascii_lowercase();
-        match lower.find("%userprofile%") {
-            Some(at) => format!("{}{profile}{}", &value[..at], &value[at + "%userprofile%".len()..]),
-            None => value.to_string(),
-        }
     }
 
     /// COM on this thread for as long as the value lives.
@@ -535,6 +529,11 @@ mod imp {
         path.map_err(|e| format!("QBNex was removed, but {} is still on your PATH; take it out by hand ({e})", dir.display()))
     }
 
+    /// PATH is set in the registry: a new terminal always has it.
+    pub fn off_path() -> Option<String> {
+        None
+    }
+
     pub fn path_hint(_dir: &Path) -> String {
         "Open a new terminal and run: qb --version".into()
     }
@@ -614,7 +613,7 @@ mod imp {
     /// Shows `path` (a file or a folder) with the program the system uses for it.
     pub fn open(path: &Path) {
         let null = std::process::Stdio::null;
-        let _ = std::process::Command::new("explorer").arg(path).stdin(null()).stdout(null()).stderr(null()).spawn();
+        let _ = std::process::Command::new(windows_program("explorer.exe")).arg(path).stdin(null()).stdout(null()).stderr(null()).spawn();
     }
 
     /// Removes the (now empty) install folder. A running program cannot delete its own
@@ -628,7 +627,7 @@ mod imp {
             let cmd = remove_after_exit_command(&cmd_quoted(&me.to_string_lossy()), &cmd_quoted(&dir.to_string_lossy()));
             // the setup window has no console: the helper must not inherit its handles
             let null = std::process::Stdio::null;
-            let _ = std::process::Command::new("cmd").raw_arg(cmd).creation_flags(CREATE_NO_WINDOW).stdin(null()).stdout(null()).stderr(null()).spawn();
+            let _ = std::process::Command::new(windows_program(r"System32\cmd.exe")).raw_arg(cmd).creation_flags(CREATE_NO_WINDOW).stdin(null()).stdout(null()).stderr(null()).spawn();
         } else {
             let _ = std::fs::remove_dir(dir);
         }
@@ -679,12 +678,6 @@ mod imp {
             assert!(key.get_str("Number").is_err());
             drop(key);
             Key::delete(&path);
-        }
-
-        #[test]
-        fn a_moved_desktop_is_expanded() {
-            assert_eq!(expand_profile(r"%USERPROFILE%\OneDrive\Desktop", r"C:\Users\me"), r"C:\Users\me\OneDrive\Desktop");
-            assert_eq!(expand_profile(r"D:\Desk", r"C:\Users\me"), r"D:\Desk");
         }
 
         #[test]
@@ -1141,20 +1134,23 @@ mod imp {
         Ok(())
     }
 
-    pub fn path_hint(_dir: &Path) -> String {
+    /// What to do when the folder of the `qb` link is not on PATH.
+    pub fn off_path() -> Option<String> {
         let bin = match bin_dir() {
             Ok(b) => b,
-            Err(e) => return e,
+            Err(e) => return Some(e),
         };
         let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == bin));
-        if on_path {
-            "Run: qb --version".into()
-        } else {
+        (!on_path).then(|| {
             format!(
                 "{} is not on PATH. Add it (for example in ~/.profile: export PATH=\"$HOME/.local/bin:$PATH\"), then run: qb --version",
                 bin.display()
             )
-        }
+        })
+    }
+
+    pub fn path_hint(_dir: &Path) -> String {
+        off_path().unwrap_or_else(|| "Run: qb --version".into())
     }
 
     /// What an install into `dir` as root must tell the user: the links and menu

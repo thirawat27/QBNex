@@ -594,7 +594,7 @@ the whole request. HTTPS uses rustls with the Mozilla root certificates.
 Redirects are followed, as a browser does: after 303, and after 301 or 302 of a
 `POST`, the new address is read with `GET`. On the way to another server the
 headers that hold secrets (`Authorization`, `Cookie`, `X-Api-Key`,
-`X-Goog-Api-Key` and other names that end in `api-key`, `token`, `secret` or `auth`) and `Host` are left out. A request whose body or method
+`X-Goog-Api-Key` and other names that end in `api-key`, `auth-key`, `subscription-key`, `token`, `secret` or `auth`) and `Host` are left out. A request whose body or method
 would have to go to another server (307 and 308, or 301 and 302 of `PUT`,
 `PATCH` and `DELETE`) is not sent on: `Http_Status` is then that 3xx number and
 `Http_Header("Location")` the address, for the program to decide.

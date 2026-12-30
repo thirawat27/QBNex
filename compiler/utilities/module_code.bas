@@ -46,7 +46,7 @@ FUNCTION TopLevelRuntime_HasLater% (upperLine$, statement$)
         ELSEIF inQuote = 0 THEN
             IF c = "'" THEN EXIT FUNCTION
             IF c = ":" THEN
-                part = LTRIM$(MID$(upperLine$, i + 1))
+                part = StdLib_LTrimBlank$(MID$(upperLine$, i + 1))
                 IF TopLevelRuntime_IsKeyword%(part, "REM") THEN EXIT FUNCTION
                 IF TopLevelRuntime_IsKeyword%(part, statement$) OR LEFT$(part, LEN(statement$) + 1) = statement$ + ":" THEN TopLevelRuntime_HasLater% = -1: EXIT FUNCTION
             END IF
@@ -58,10 +58,10 @@ FUNCTION TopLevelRuntime_IsDeclareLibrary% (upperLine$)
     DIM rest AS STRING
 
     IF LEFT$(upperLine$, 8) <> "DECLARE " THEN EXIT FUNCTION
-    rest = LTRIM$(MID$(upperLine$, 9))
-    IF LEFT$(rest, 8) = "DYNAMIC " THEN rest = LTRIM$(MID$(rest, 9))
-    IF LEFT$(rest, 11) = "CUSTOMTYPE " THEN rest = LTRIM$(MID$(rest, 12))
-    IF LEFT$(rest, 7) = "STATIC " THEN rest = LTRIM$(MID$(rest, 8))
+    rest = StdLib_LTrimBlank$(MID$(upperLine$, 9))
+    IF LEFT$(rest, 8) = "DYNAMIC " THEN rest = StdLib_LTrimBlank$(MID$(rest, 9))
+    IF LEFT$(rest, 11) = "CUSTOMTYPE " THEN rest = StdLib_LTrimBlank$(MID$(rest, 12))
+    IF LEFT$(rest, 7) = "STATIC " THEN rest = StdLib_LTrimBlank$(MID$(rest, 8))
     IF rest = "LIBRARY" OR LEFT$(rest, 8) = "LIBRARY " OR LEFT$(rest, 8) = "LIBRARY'" THEN TopLevelRuntime_IsDeclareLibrary = -1
 END FUNCTION
 
@@ -156,7 +156,7 @@ FUNCTION TopLevelRuntime_TakeData$ (lineText$)
             IF UCASE$(MID$(code, i, wordEnd - i)) = "DATA" THEN
                 'a statement: first in the line, after a ":" or after the line number
                 before = StdLib_TrimBlank$(LEFT$(code, i - 1))
-                IF LEN(before) = 0 OR RIGHT$(before, 1) = ":" OR TopLevelRuntime_IsLineNumber%(before) THEN
+                IF LEN(before) = 0 OR RIGHT$(before, 1) = ":" OR SyntaxExt_IsLineNumber%(before) THEN
                     dataEnd = SyntaxExt_SkipData&(code, wordEnd)
                     IF LEN(taken) THEN taken = taken + ":"
                     taken = taken + MID$(code, i, dataEnd - i)
@@ -172,12 +172,13 @@ FUNCTION TopLevelRuntime_TakeData$ (lineText$)
     TopLevelRuntime_TakeData$ = taken
 END FUNCTION
 
-FUNCTION TopLevelRuntime_IsLineNumber% (text$)
-    DIM i AS LONG
-    FOR i = 1 TO LEN(text$)
-        IF INSTR("0123456789.", MID$(text$, i, 1)) = 0 THEN EXIT FUNCTION
-    NEXT
-    TopLevelRuntime_IsLineNumber% = -1
+FUNCTION TopLevelRuntime_WithoutNumber$ (upperLine$)
+    'the line without its line number: 100 END SUB
+    DIM p AS LONG
+    TopLevelRuntime_WithoutNumber$ = upperLine$
+    IF INSTR(DECIMAL_DIGITS, LEFT$(upperLine$, 1)) = 0 THEN EXIT FUNCTION
+    p = INSTR(upperLine$, " ")
+    IF p > 0 THEN IF SyntaxExt_IsLineNumber%(LEFT$(upperLine$, p - 1)) THEN TopLevelRuntime_WithoutNumber$ = StdLib_LTrimBlank$(MID$(upperLine$, p + 1))
 END FUNCTION
 
 FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
@@ -185,6 +186,7 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
     'comes after a SUB in front of the first one
     DIM trimmedLine AS STRING
     DIM upperLine AS STRING
+    DIM unnumbered AS STRING
     DIM lineText AS STRING
 
     'only a moved line sets these (TopLevelRuntime_MarkLine$): its included file and line, or
@@ -205,7 +207,8 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
 
     trimmedLine = ClassSyntax_SingleSpaced$(lineText)
     upperLine = UCASE$(trimmedLine)
-    IF TopLevelRuntime_IsKeyword%(upperLine, "END SUB") OR TopLevelRuntime_IsKeyword%(upperLine, "END FUNCTION") THEN
+    unnumbered = TopLevelRuntime_WithoutNumber$(upperLine)
+    IF TopLevelRuntime_IsKeyword%(unnumbered, "END SUB") OR TopLevelRuntime_IsKeyword%(unnumbered, "END FUNCTION") THEN
         IF topLevelRuntimeProcDepth > 0 THEN topLevelRuntimeProcDepth = topLevelRuntimeProcDepth - 1
         EXIT FUNCTION
     END IF

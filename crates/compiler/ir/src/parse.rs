@@ -100,7 +100,8 @@ fn store_ty(t: &str) -> Option<StoreTy> {
     Ty::from_name(t).map(StoreTy::Scalar)
 }
 
-pub(crate) fn hex_bytes(h: &str) -> Option<Vec<u8>> {
+/// Bytes of the hex digits of a string literal (without its `x`).
+pub fn hex_bytes(h: &str) -> Option<Vec<u8>> {
     // (`from_str_radix` alone would take a sign: `+f` is not a byte)
     if !h.len().is_multiple_of(2) || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;

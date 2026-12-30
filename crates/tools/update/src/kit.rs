@@ -75,7 +75,7 @@ fn extract(zip: &Path, dir: &Path) -> Result<Vec<String>, String> {
             use std::os::unix::fs::PermissionsExt;
             out.set_permissions(std::fs::Permissions::from_mode(0o755)).map_err(failed)?;
         }
-        names.push(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
+        names.push(qb_net::file::slashed(&rel));
     }
     if !names.iter().any(|n| n == "kit.txt") {
         return Err(bad(&"it has no kit.txt"));
@@ -103,12 +103,7 @@ pub fn list_in_manifest(root: &Path, names: &[String]) -> Result<(), String> {
         text.push('\n');
     }
     // whole or not at all: without its list an install cannot be removed
-    let part = root.join(format!("{MANIFEST}.{}.part", qb_net::file::unique()));
-    let written = std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &path));
-    written.map_err(|e| {
-        let _ = std::fs::remove_file(&part);
-        format!("cannot write {}: {e}", path.display())
-    })
+    qb_net::file::write_atomic(&path, text.as_bytes())
 }
 
 #[cfg(test)]

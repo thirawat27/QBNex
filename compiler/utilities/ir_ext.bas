@@ -191,7 +191,7 @@ FUNCTION IrExtSub% (nm$, sv() AS STRING, nargs AS LONG)
             ELSE
                 e$ = IrI32$(314)
             END IF
-            IrE "error " + e$
+            IrE "rt _ASSERTFAIL " + e$
             IrE "label " + lbl$ + ".E"
         CASE ELSE
             EXIT FUNCTION

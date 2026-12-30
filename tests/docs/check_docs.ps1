@@ -159,7 +159,8 @@ if (-not $store) {
     }
 }
 
-$cache = @{}
+# (keys as they are written: @{} would take two programs that differ in letter case for one)
+$cache = [System.Collections.Hashtable]::new([StringComparer]::Ordinal)
 $results = [System.Collections.Generic.List[object]]::new()
 $n = 0
 foreach ($b in $blocks) {
@@ -210,7 +211,7 @@ foreach ($b in $blocks) {
             if ($b.Mode -eq 'output') {
                 if ($null -eq $b.Expected) { $status = 'FAIL'; $detail = 'output marker without a ```text block'; break }
                 $got = Normalize $r.Out; $want = Normalize $b.Expected
-                if ($got -ne $want) { $status = 'FAIL'; $detail = "output differs:`n--- expected`n$want`n--- got`n$got" }
+                if ($got -cne $want) { $status = 'FAIL'; $detail = "output differs:`n--- expected`n$want`n--- got`n$got" }
             }
         }
     }

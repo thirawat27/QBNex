@@ -270,6 +270,10 @@ impl<'a> Formatter<'a> {
         if pk == K::Hash && (nk.is_comment() || nk == K::LineContinuation) {
             return had_ws;
         }
+        // `DATA _` has the item `_` instead
+        if nk == K::LineContinuation && pk == K::Keyword && self.text(p).eq_ignore_ascii_case("DATA") {
+            return false;
+        }
         if nk.is_comment() || nk == K::LineContinuation {
             return true;
         }

@@ -572,7 +572,7 @@ HTTPS ใช้ rustls กับ root certificate ของ Mozilla
 
 redirect จะตามให้เองแบบเดียวกับเบราว์เซอร์ คือหลัง 303 และหลัง 301 หรือ 302 ของ `POST` จะอ่านที่อยู่ใหม่ด้วย
 `GET` เมื่อต้องไปเซิร์ฟเวอร์อื่น จะไม่ส่ง header ที่เก็บความลับ (`Authorization`, `Cookie`, `X-Api-Key`,
-`X-Goog-Api-Key` และชื่ออื่นที่ลงท้ายด้วย `api-key`, `token`, `secret` หรือ `auth`) และ `Host` ไปด้วย ถ้าการตามไปต้องส่ง body หรือ method เดิมให้เซิร์ฟเวอร์อื่น (307 และ
+`X-Goog-Api-Key` และชื่ออื่นที่ลงท้ายด้วย `api-key`, `auth-key`, `subscription-key`, `token`, `secret` หรือ `auth`) และ `Host` ไปด้วย ถ้าการตามไปต้องส่ง body หรือ method เดิมให้เซิร์ฟเวอร์อื่น (307 และ
 308 หรือ 301 และ 302 ของ `PUT`, `PATCH` และ `DELETE`) จะไม่ส่งต่อ `Http_Status` จะเป็นเลข 3xx นั้น และ
 `Http_Header("Location")` เป็นที่อยู่ใหม่ ให้โปรแกรมตัดสินใจเอง
 

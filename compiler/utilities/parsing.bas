@@ -141,7 +141,7 @@ SUB CheckBrackets (a$)
     IF b > 0 THEN Give_Error "Missing )"
 END SUB
 
-'Signs that do nothing: ++ is +, -+ is -, two minus signs after an operator go, and so does a
+'Signs that do nothing: ++ is +, -+ is -, two minus signs where a value starts go, and so does a
 'unary plus (QBasic accepts x = +5, PRINT +5, 2 * +3 and f(+1)). A "+" with nothing after it is
 'kept, so the usual error is still reported.
 SUB DropExtraSigns (a$, n)
@@ -152,9 +152,9 @@ SUB DropExtraSigns (a$, n)
         i = 1
         DO WHILE i <= n - 2
             drop = 0
-            IF getelement(a$, i + 1) = "-" AND getelement(a$, i + 2) = "-" THEN drop = isoperator(getelement(a$, i))
+            IF getelement(a$, i) = "-" AND getelement(a$, i + 1) = "-" THEN drop = IsUnaryAt(a$, i)
             IF drop THEN
-                removeelements a$, i + 1, i + 2, 0
+                removeelements a$, i, i + 1, 0
                 n = n - 2
             ELSE
                 i = i + 1
@@ -392,6 +392,11 @@ FUNCTION NumberElement$ (e$)
     c = ASC(e$, LEN(e$))
     IF c < 48 OR c > 57 THEN EXIT FUNCTION 'extension given
     IF INSTR(e$, "`") <> 0 OR INSTR(e$, ".") <> 0 THEN EXIT FUNCTION '`n, or a float
+    'past the 64-bit integers it is a _FLOAT, as at run time (IrNumLit$)
+    IF ASC(e$) = 45 THEN x = 2: l$ = "9223372036854775808" ELSE x = 1: l$ = "18446744073709551615"
+    DO WHILE MID$(e$, x, 1) = "0": x = x + 1: LOOP
+    c = LEN(e$) - x + 1
+    IF c > LEN(l$) OR (c = LEN(l$) AND MID$(e$, x) > l$) THEN NumberElement$ = e$ + "F+0": EXIT FUNCTION
     IF ASC(e$) = 45 THEN
         s$ = "&&"
         IF (e$ < "-2147483648" AND LEN(e$) = 11) OR LEN(e$) < 11 THEN s$ = "&"
@@ -405,8 +410,6 @@ FUNCTION NumberElement$ (e$)
     NumberElement$ = e$ + s$
 END FUNCTION
 
-'Identifies the elements of the bottom bracket level: constants become their value, names the spelling
-'they are declared with. rewritten: a$ is a new expression, with a method call turned into a function call.
 'The code of the first character of element i of a$, which has n; 0 past the last one
 FUNCTION elementcode (a$, i, n)
     IF i <= n THEN elementcode = ASC(getelement$(a$, i))
@@ -511,6 +514,8 @@ FUNCTION identifyconstant (a$, i)
     identifyconstant = 1
 END FUNCTION
 
+'Identifies the elements of the bottom bracket level: constants become their value, names the spelling
+'they are declared with. rewritten: a$ is a new expression, with a method call turned into a function call.
 SUB IdentifyElements (a$, n, uboundlbound AS _BYTE, rewritten)
     CONST NOTHING = 0, LITERAL = 1, NUMBER = 2, OPERATOR = 3, NAMED = 4
     b = 0
@@ -815,7 +820,8 @@ FUNCTION formatnumber$ (a$, i)
 END FUNCTION
 
 'The number &H..., &O... or &B... at position i of a$ as its decimal value (with a minus in front of
-'a negative one), its type symbol and ,as written
+'a negative one, in brackets before a ^, which would come before the minus), its type symbol and
+',as written
 FUNCTION formatradix$ (a$, i)
     SELECT CASE MID$(a$, i + 1, 1)
         CASE "H": digitbits = 4: radix = 16
@@ -868,7 +874,13 @@ FUNCTION formatradix$ (a$, i)
             num$ = "-" + sp + str2u64$(v~&&)
         END IF
     END IF
-    formatradix$ = num$ + e$ + bitn$ + "," + aswritten$
+    num$ = num$ + e$ + bitn$ + "," + aswritten$
+    IF LEFT$(num$, 1) = "-" THEN
+        i2 = i
+        DO WHILE MID$(a$, i2, 1) = " " OR MID$(a$, i2, 1) = CHR$(9): i2 = i2 + 1: LOOP
+        IF MID$(a$, i2, 1) = "^" THEN num$ = "(" + sp + num$ + sp + ")"
+    END IF
+    formatradix$ = num$
 END FUNCTION
 
 'DATA from position i of a$ (after the word, ca$ in the case it was written in) to the end of the

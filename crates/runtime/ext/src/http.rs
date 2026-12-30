@@ -302,13 +302,21 @@ fn with_headers(mut b: ureq::http::request::Builder, headers: &str, same_origin:
     Ok(b)
 }
 
+/// The value of header `name` in "Name: value" lines.
+pub(crate) fn header(head: &[u8], name: &str) -> Option<String> {
+    String::from_utf8_lossy(head).split(['\r', '\n']).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+    })
+}
+
 /// Headers that carry the caller's credentials: the standard ones, and by the end of their
 /// name those services make up (`X-Api-Key`, `api-key`, `X-Auth-Token`, `PRIVATE-TOKEN`).
 #[cfg(not(target_arch = "wasm32"))]
 fn is_credential_header(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     matches!(name.as_str(), "authorization" | "cookie" | "proxy-authorization")
-        || ["api-key", "apikey", "access-key", "token", "secret", "auth"].iter().any(|end| name.ends_with(end))
+        || ["api-key", "apikey", "access-key", "auth-key", "subscription-key", "token", "secret", "auth"].iter().any(|end| name.ends_with(end))
 }
 
 /// True when `url` starts with `<scheme>://`. A relative address can hold `://` later on
@@ -327,7 +335,7 @@ fn scheme_of(url: &str) -> String {
 }
 
 /// Scheme, host and port of `url` (what a redirect must keep for the caller's
-/// credentials to go along), in lower case.
+/// credentials to go along), in lower case and without the port the scheme has anyway.
 #[cfg(not(target_arch = "wasm32"))]
 fn origin_of(url: &str) -> String {
     let scheme_end = url.find("://").map_or(0, |p| p + 3);
@@ -335,7 +343,13 @@ fn origin_of(url: &str) -> String {
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
     // user:password@host is the same server as host
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    format!("{}{}", url[..scheme_end].to_ascii_lowercase(), host.to_ascii_lowercase())
+    let scheme = url[..scheme_end].to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "https://" => ":443",
+        "http://" => ":80",
+        _ => "",
+    };
+    format!("{scheme}{}", host.strip_suffix(default_port).unwrap_or(host).to_ascii_lowercase())
 }
 
 /// The value of a `Location` header as a URL: bytes a URL cannot hold as they are
@@ -667,7 +681,7 @@ pub(crate) mod tests {
 
     #[test]
     fn credential_headers_are_known_by_their_names() {
-        for h in ["Authorization", "cookie", "X-Api-Key", "x-goog-api-key", "api-key", "X-Auth-Token", "PRIVATE-TOKEN", "X-Client-Secret"] {
+        for h in ["Authorization", "cookie", "X-Api-Key", "x-goog-api-key", "api-key", "X-Auth-Token", "PRIVATE-TOKEN", "X-Client-Secret", "X-Auth-Key", "Ocp-Apim-Subscription-Key"] {
             assert!(is_credential_header(h), "{h}");
         }
         for h in ["Accept", "Content-Type", "User-Agent", "X-Request-Id", "Idempotency-Key", "Author"] {
@@ -882,6 +896,12 @@ mod redirect_tests {
         assert_eq!(origin_of("http://user:pw@h/x"), "http://h");
         assert_ne!(origin_of("http://h/x"), origin_of("https://h/x"));
         assert_ne!(origin_of("http://h/x"), origin_of("http://h:81/x"));
+        // the port of the scheme, written out, is the same server
+        assert_eq!(origin_of("https://h:443/x"), origin_of("https://h/x"));
+        assert_eq!(origin_of("HTTP://h:80"), origin_of("http://h/x"));
+        assert_eq!(origin_of("https://[::1]:443/x"), origin_of("https://[::1]/x"));
+        assert_ne!(origin_of("https://h:80/x"), origin_of("https://h/x"));
+        assert_ne!(origin_of("http://h:443/x"), origin_of("http://h/x"));
         assert!(is_credential_header("authorization") && is_credential_header("COOKIE") && is_credential_header("Proxy-Authorization"));
         assert!(is_credential_header("X-API-Key") && is_credential_header("x-goog-api-key"));
         assert!(!is_credential_header("Accept"));

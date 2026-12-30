@@ -261,21 +261,13 @@ END SUB
 
 'RUN | RUN label/line | RUN file$ (as the statement handler: a single non-string element is a label)
 SUB IrRun
-    DIM n AS LONG, e$, t AS LONG, p$, k AS LONG, isstr AS LONG
+    DIM n AS LONG, k AS LONG
     n = IrStmtN
     IF n = 1 THEN IrE "rt RUN " + IrI32$(0): EXIT SUB
-    e$ = IrEl$(2)
-    IF n = 2 THEN
-        isstr = (LEFT$(e$, 1) = CHR$(34)) OR (RIGHT$(e$, 1) = "$")
-        IF isstr = 0 THEN
-            p$ = IrTryPlace$(e$, t)
-            IF LEN(p$) THEN isstr = (IrPlaceSTy$(p$) = "str")
-        END IF
-        IF isstr = 0 THEN
-            k = IrRunTarget&(IrLbl$(UCASE$(e$)))
-            IrE "rt RUN " + IrI32$(k)
-            EXIT SUB
-        END IF
+    IF IrRunLabel THEN
+        k = IrRunTarget&(IrLbl$(UCASE$(IrEl$(2))))
+        IrE "rt RUN " + IrI32$(k)
+        EXIT SUB
     END IF
     IrE "rt RUNFILE " + IrEvalTo$(fixoperationorder$(IrEls$(2, n)), ISSTRING)
 END SUB

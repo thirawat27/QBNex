@@ -155,11 +155,8 @@ impl Host for Mock {
         self.errors.push(n)
     }
     fn font_width(&mut self, f: u32) -> i32 {
-        if f >= 32 {
-            0
-        } else {
-            8
-        }
+        // 32: proportional; 33: monospace, for UTF-32 text
+        if f == 32 { 0 } else { 8 }
     }
     fn font_height(&mut self, f: u32) -> i32 {
         match f {
@@ -168,8 +165,8 @@ impl Host for Mock {
             _ => 16,
         }
     }
-    fn font_flags(&mut self, _f: u32) -> i32 {
-        0
+    fn font_flags(&mut self, f: u32) -> i32 {
+        if f == 33 { 32 } else { 0 }
     }
     fn printchr_custom(&mut self, ch: u32) {
         self.custom.push(ch)
@@ -530,6 +527,44 @@ fn clearing_a_row_of_a_low_image_stays_inside_it() {
     (m.w().cursor_x, m.w().cursor_y) = (1, 1);
     unsafe { text::print(&mut m, b"\t", false) };
     assert!(pixels[64 * 8..].iter().all(|&b| b == 1), "tab");
+}
+
+/// VIEW PRINT without rows gives such an image row 1 too. It had none, and the gap a comma
+/// leaves on row 0 was written in front of the pixels.
+#[test]
+fn view_print_of_a_low_image_keeps_row_one() {
+    let _g = lock();
+    let mut m = Mock::new(1760);
+    let g = m.gfx8(64, 8, 8);
+    let mut memory = vec![1u8; 64 * 64];
+    m.s[g].im.offset = memory[64 * 32..].as_mut_ptr();
+    m.w().font = 32;
+    m.w().background_color = 6;
+    unsafe { text::view_print(&mut m, 0, 0, 0) };
+    assert_eq!(m.w().bottom_row, 1);
+    for s in [&b"a"[..], b"\t"] {
+        unsafe { text::print(&mut m, s, true) };
+        unsafe { text::tab(&mut m) };
+    }
+    assert!(memory[..64 * 32].iter().all(|&b| b == 1), "in front of the pixels");
+    assert!(memory[64 * 40..].iter().all(|&b| b == 1), "behind the pixels");
+    // rows that are asked for must exist, as before
+    unsafe { text::view_print(&mut m, 1, 1, 3) };
+    assert_eq!(m.errors, vec![5]);
+}
+
+/// CHR$(9) steps on to the next column that is a multiple of 8 also in a font whose text is
+/// UTF-32: "print it again" went back one byte of the four, and the rest was garbled.
+#[test]
+fn a_tab_in_utf32_text_keeps_the_text_after_it() {
+    let _g = lock();
+    let mut m = Mock::new(1780);
+    m.gfx8(640, 32, 8);
+    m.w().font = 33;
+    let text: Vec<u8> = ['\t', 'A', 'B'].iter().flat_map(|c| (*c as u32).to_le_bytes()).collect();
+    unsafe { text::print(&mut m, &text, false) };
+    assert_eq!(m.custom.iter().copied().filter(|&c| c != 32).collect::<Vec<_>>(), [65, 66]);
+    assert_eq!(m.w().cursor_x, 11);
 }
 
 #[test]

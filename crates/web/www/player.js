@@ -262,6 +262,17 @@ button:focus-visible { outline: 2px solid #9cc2ff; outline-offset: 2px; }
 /** Characters of console text kept on the page; a program that prints for hours loses the first lines. */
 const CONSOLE_KEPT = 200_000;
 
+/** Console text as a terminal shows it: Backspace takes back the last character of the line. */
+function takenBack(text) {
+  if (!text.includes('\b')) return text;
+  const kept = [];
+  for (const c of text) {
+    if (c !== '\b') kept.push(c);
+    else if (kept.length && kept.at(-1) !== '\n') kept.pop();
+  }
+  return kept.join('');
+}
+
 const BUTTON = { 0: 0, 2: 1, 1: 2 }; // DOM left/middle/right -> QBasic buttons 1/3/2
 
 export class QBNexPlayer {
@@ -444,6 +455,7 @@ export class QBNexPlayer {
     this.worker?.terminate();
     this.worker = null;
     this.busy = false;
+    this.sound?.restart();
   }
 
   /** Stops the program and gives back what the player holds; it is not used after that. */
@@ -522,11 +534,7 @@ export class QBNexPlayer {
   /** Shows what a program without a screen wrote to its console. */
   print(text) {
     if (!this.consoleOnly) return;
-    text = (text || '').slice(-CONSOLE_KEPT);
-    // Backspace takes back the last character of the line, as on a terminal
-    const back = /[^\n\x08]\x08/gu;
-    for (let before = ''; before !== text; ) text = (before = text).replace(back, '');
-    this.console.textContent = text.replaceAll('\b', '');
+    this.console.textContent = takenBack((text || '').slice(-CONSOLE_KEPT));
     this.console.scrollTop = this.console.scrollHeight;
   }
 

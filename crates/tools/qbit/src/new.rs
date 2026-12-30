@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::manifest::{check_name, is_device_name, is_stdlib_module};
+use crate::manifest::{check_name, is_stdlib_module};
 
 const PACKAGE_TOML: &str = include_str!("../templates/package.toml");
 const MODULE: &str = include_str!("../templates/module.bas");
@@ -49,10 +49,6 @@ fn libs_section(lib: &str) -> String {
 pub fn scaffold(dir: &Path, name: &str, native: bool, qbnex: &str) -> Result<Vec<String>, String> {
     check_name(name)?;
     let module = name.replace('-', "_");
-    // the package would be refused by its own package.toml, or by Windows
-    if is_device_name(name) {
-        return Err(format!("{name} is a device name on Windows, which cannot hold bas/{name}.bas; use another name"));
-    }
     if is_stdlib_module(&module) {
         return Err(format!("{module} is a module of the standard library, which $IMPORT finds first; use another name"));
     }
@@ -99,7 +95,7 @@ pub fn scaffold(dir: &Path, name: &str, native: bool, qbnex: &str) -> Result<Vec
         files.push(("src/lib.rs".into(), fill(LIB_RS)));
     }
     for (rel, text) in &files {
-        let path = rel.split('/').fold(dir.to_path_buf(), |p, part| p.join(part));
+        let path = qb_net::file::join(dir, rel);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }

@@ -252,48 +252,9 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then ulimit -v 8000000; fi
           cargo test --workspace --locked
 
-      # Each script runs under the shell its first line names (dash is sh on Ubuntu,
-      # bash 3.2 on macOS), so a bash-only script never runs under dash.
-      - name: Smoke tests (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          for t in cli cli_options diagnostics warnings labels encoding stdlib stdlib_modules compiler_robustness audio chain window; do
-            f="tests/smoke/${t}_smoke.sh"
-            case "$(head -n 1 "$f")" in *bash*) sh_bin=bash ;; *) sh_bin=sh ;; esac
-            echo "::group::${t}_smoke"; "$sh_bin" "$f"; echo "::endgroup::"
-          done
-
-      - name: Smoke tests (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          for %%t in (cli cli_options diagnostics warnings labels encoding stdlib stdlib_modules compiler_robustness audio chain pe_subsystem) do (
-            call tests\smoke\%%t_smoke.cmd || exit /b 1
-          )
-
-      - name: Conformance (golden output)
-        shell: bash
-        run: cargo run --locked --release -p qbnex-conformance -- --timeout 60
-
-      # Every example compiles and runs headless for a few seconds without an error
-      # or an internal error (scripts/corpus_check.ps1 also checks a local corpus).
-      - name: Examples run
-        shell: pwsh
-        run: pwsh scripts/corpus_check.ps1 -Dirs examples -Seconds 3 -Strict
-
-      # bootstrap/qbnex.qir is the Windows build of the compiler; Linux proves gen2 == gen3.
-      - name: Self-host fixpoint (gen2 == gen3)
-        if: runner.os == 'Linux'
-        shell: bash
-        env:
-          QBNEX_FIXPOINT_BOOTSTRAP: 0
-        run: sh scripts/selfhost_fixpoint.sh
-
-      - name: Self-host fixpoint (gen2 == gen3 == bootstrap) (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: call scripts\selfhost_fixpoint.cmd
+      # smoke tests, conformance, examples and the self-host fixpoint
+      - name: Compiler checks
+        uses: ./.github/actions/compiler-checks
 
       # The tools behind `qbnex fmt|lsp|dap|web` go into the bundle; qbnex-setup builds the installer.
       - name: Build developer tools and installer

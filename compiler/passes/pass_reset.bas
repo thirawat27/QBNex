@@ -78,6 +78,7 @@ wholeline$ = ""
 diagnosticSourceLine = ""
 classSyntaxSourceLine = ""
 linefragment$ = ""
+continuelinefrom = 0 'the statement that started the compile again may have had others after it
 idn = 0
 tempSharedIds$ = ""
 localHashItems$ = ""
@@ -93,24 +94,6 @@ totalWarnings = 0
 uniquenumbern = 0
 
 
-''create a type for storing memory blocks
-''UDT
-''names
-'DIM SHARED lasttype AS LONG
-'DIM SHARED udtxname(1000) AS STRING * 256
-'DIM SHARED udtxcname(1000) AS STRING * 256
-'DIM SHARED udtxsize(1000) AS LONG
-'DIM SHARED udtxbytealign(1000) AS INTEGER 'first element MUST be on a byte alignment & size is a multiple of 8
-'DIM SHARED udtxnext(1000) AS LONG
-''elements
-'DIM SHARED lasttypeelement AS LONG
-'DIM SHARED udtename(1000) AS STRING * 256
-'DIM SHARED udtecname(1000) AS STRING * 256
-'DIM SHARED udtebytealign(1000) AS INTEGER
-'DIM SHARED udtesize(1000) AS LONG
-'DIM SHARED udtetype(1000) AS LONG
-'DIM SHARED udtetypesize(1000) AS LONG
-'DIM SHARED udtenext(1000) AS LONG
 
 'import _MEM type
 ptrsz = OS_BITS \ 8
@@ -189,10 +172,7 @@ udtenext(i2) = 0
 
 
 'begin compilation
-FOR closeall = 1 TO 255
-    IF closeall <> 26 THEN CLOSE closeall 'keep the temp folder lock (#26): closing it lets a parallel qb take the folder
-NEXT
-'temp folder lock #26 stays held (no close/relock window)
+CloseCompilerFiles 0
 
 
 ioFailed = 0

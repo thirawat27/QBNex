@@ -1,0 +1,1 @@
+The legacy compiler declared CLNG as an INTEGER, so its result was cut to 16 bits in HEX$, SQR, EXP and _IIF. Expected output written by hand.
