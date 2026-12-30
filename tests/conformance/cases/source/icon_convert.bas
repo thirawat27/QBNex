@@ -23,6 +23,13 @@ PRINT LEN(IconIcns$(OneImageIco$(2, bmp$)))
 png$ = IconPng$(STRING$(16 * 16 * 4, 200), 16, 16)
 icns$ = IconIcns$(OneImageIco$(16, png$))
 PRINT LEFT$(icns$, 4); " "; MID$(icns$, 9, 4); " "; MID$(icns$, 17) = png$; LEN(icns$) = LEN(png$) + 16
+
+' of two images of one size the one with more colors; a larger one that cannot be converted
+' (16 bits per pixel) leaves the smaller
+bmp$ = Le32$(40) + Le32$(16) + Le32$(32) + Le16$(1) + Le16$(1) + STRING$(24 + 8 + 128, 0)
+PRINT IconBestPng$(TwoImageIco$(16, bmp$, 16, png$)) = png$; MID$(IconIcns$(TwoImageIco$(16, bmp$, 16, png$)), 17) = png$
+bmp$ = Le32$(40) + Le32$(32) + Le32$(64) + Le16$(1) + Le16$(16) + STRING$(24 + 2048 + 128, 0)
+PRINT IconBestPng$(TwoImageIco$(32, bmp$, 16, png$)) = png$
 SYSTEM
 
 SUB ShowPng (p$)
@@ -50,6 +57,13 @@ END FUNCTION
 ' an .ico file with one image of size x size pixels
 FUNCTION OneImageIco$ (size AS LONG, d$)
     OneImageIco$ = Le16$(0) + Le16$(1) + Le16$(1) + CHR$(size) + CHR$(size) + CHR$(0) + CHR$(0) + Le16$(1) + Le16$(32) + Le32$(LEN(d$)) + Le32$(22) + d$
+END FUNCTION
+
+FUNCTION TwoImageIco$ (size1 AS LONG, d1$, size2 AS LONG, d2$)
+    h$ = Le16$(0) + Le16$(1) + Le16$(2)
+    h$ = h$ + CHR$(size1) + CHR$(size1) + CHR$(0) + CHR$(0) + Le16$(1) + Le16$(0) + Le32$(LEN(d1$)) + Le32$(38)
+    h$ = h$ + CHR$(size2) + CHR$(size2) + CHR$(0) + CHR$(0) + Le16$(1) + Le16$(0) + Le32$(LEN(d2$)) + Le32$(38 + LEN(d1$))
+    TwoImageIco$ = h$ + d1$ + d2$
 END FUNCTION
 
 '$INCLUDE:'../../../../compiler/utilities/icon.bas'
