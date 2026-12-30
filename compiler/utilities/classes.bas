@@ -168,146 +168,130 @@ FUNCTION TopLevelRuntime_IsLineNumber% (text$)
 END FUNCTION
 
 FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
+    'Follows which SUB, TYPE or DECLARE LIBRARY the source is in, and moves module code that
+    'comes after a SUB in front of the first one
     DIM trimmedLine AS STRING
     DIM upperLine AS STRING
     DIM lineText AS STRING
-    DIM markEnd AS LONG
-    DIM markHead AS STRING
-    DIM fieldEnd AS LONG
-    DIM fileStart AS LONG
 
     'only a moved line sets these (TopLevelRuntime_MarkLine$): its included file and line, or
     'that it comes from the main file
     topLevelHoistSrcFile = "": topLevelHoistSrcLine = 0: topLevelHoistFromMain = 0
     topLevelHoistIndex = 0
 
-    IF rawLine$ = CHR$(13) THEN
-        TopLevelRuntime_ProcessLine$ = rawLine$
-        EXIT FUNCTION
-    END IF
-
     lineText = rawLine$
-    'A line moved in front of the first SUB (TopLevelRuntime_MarkLine$). Fed at the main
-    'level, the caller adds 1 to linenumber after this call; fed inside an included file
-    '(the first SUB is there), the caller takes 1 away and adds it back.
-    IF LEFT$(lineText, 1) = CHR$(1) THEN
-        markEnd = INSTR(lineText, CHR$(2))
-        IF markEnd > 2 THEN
-            markHead = MID$(lineText, 2, markEnd - 2)
-            lineText = MID$(lineText, markEnd + 1)
-            fieldEnd = INSTR(markHead, CHR$(3))
-            IF fieldEnd THEN
-                fileStart = INSTR(fieldEnd + 1, markHead, CHR$(3))
-                IF fileStart THEN
-                    topLevelHoistSrcLine = VAL(MID$(markHead, fieldEnd + 1, fileStart - fieldEnd - 1))
-                    topLevelHoistSrcFile = MID$(markHead, fileStart + 1)
-                END IF
-                markHead = LEFT$(markHead, fieldEnd - 1)
-            ELSE
-                topLevelHoistFromMain = -1
-            END IF
-            IF inclevel THEN linenumber = VAL(markHead) ELSE linenumber = VAL(markHead) - 1
-            IF topLevelHoistLines THEN
-                topLevelHoistLines = topLevelHoistLines - 1
-                topLevelHoistFed = topLevelHoistFed + 1: topLevelHoistIndex = topLevelHoistFed
-            END IF
-            classSyntaxQueuedLine = 0 'the caller counts this line: it carries its own number
-            classSyntaxSourceLine = ""
-        END IF
-    END IF
-
-    trimmedLine = ClassSyntax_SingleSpaced$(lineText)
-    upperLine = UCASE$(trimmedLine)
+    TopLevelRuntime_ReadMark lineText
+    'what most lines are: the text as it is; the cases below change it
+    TopLevelRuntime_ProcessLine$ = lineText
+    IF lineText = CHR$(13) THEN EXIT FUNCTION
 
     'A line of a $IF branch that is not compiled declares no SUB and is not module code:
     'a SUB there made every later module line wait in front of a SUB line the
     'precompiler then skipped, and the lines were lost without a message.
-    IF ExecLevel(ExecCounter) THEN
-        TopLevelRuntime_ProcessLine$ = lineText
-        EXIT FUNCTION
-    END IF
+    IF ExecLevel(ExecCounter) THEN EXIT FUNCTION
 
+    trimmedLine = ClassSyntax_SingleSpaced$(lineText)
+    upperLine = UCASE$(trimmedLine)
     IF TopLevelRuntime_IsKeyword%(upperLine, "END SUB") OR TopLevelRuntime_IsKeyword%(upperLine, "END FUNCTION") THEN
         IF topLevelRuntimeProcDepth > 0 THEN topLevelRuntimeProcDepth = topLevelRuntimeProcDepth - 1
-        TopLevelRuntime_ProcessLine$ = lineText
         EXIT FUNCTION
     END IF
     IF TopLevelRuntime_IsKeyword%(upperLine, "END TYPE") THEN
         IF topLevelRuntimeTypeDepth > 0 THEN topLevelRuntimeTypeDepth = topLevelRuntimeTypeDepth - 1
-        TopLevelRuntime_ProcessLine$ = lineText
         EXIT FUNCTION
     END IF
     IF TopLevelRuntime_IsKeyword%(upperLine, "END DECLARE") THEN
         IF topLevelRuntimeDeclareDepth > 0 THEN topLevelRuntimeDeclareDepth = topLevelRuntimeDeclareDepth - 1
-        TopLevelRuntime_ProcessLine$ = lineText
         EXIT FUNCTION
     END IF
-
     IF TopLevelRuntime_IsDeclareLibrary%(upperLine) THEN
         topLevelRuntimeDeclareDepth = topLevelRuntimeDeclareDepth + 1
-        TopLevelRuntime_ProcessLine$ = lineText
         EXIT FUNCTION
     END IF
     'SUB/FUNCTION lines inside DECLARE LIBRARY are prototypes, not procedure bodies
-    IF topLevelRuntimeDeclareDepth THEN
-        TopLevelRuntime_ProcessLine$ = lineText
-        EXIT FUNCTION
-    END IF
+    IF topLevelRuntimeDeclareDepth THEN EXIT FUNCTION
     IF LEFT$(upperLine, 5) = "TYPE " THEN
         IF TopLevelRuntime_HasLater%(upperLine, "END TYPE") = 0 THEN topLevelRuntimeTypeDepth = topLevelRuntimeTypeDepth + 1
-        TopLevelRuntime_ProcessLine$ = lineText
         EXIT FUNCTION
     END IF
     IF LEFT$(upperLine, 4) = "SUB " OR LEFT$(upperLine, 9) = "FUNCTION " THEN
-        IF topLevelRuntimeSeenProc = 0 AND topLevelRuntimeProcDepth = 0 THEN
-            topLevelHoistSubSeen = -1
-            'Feed the module code found after the SUBs (marked lines) in front of this first
-            'SUB, then this line again. Inside an included file it lands at that include
-            'level, after what the file declares before its first SUB (DIM SHARED, TYPE...).
-            IF topLevelHoistReady <> 0 AND topLevelHoistInjected = 0 AND LEN(topLevelHoist) <> 0 THEN
-                topLevelHoistInjected = -1
-                topLevelHoistLines = TopLevelRuntime_CountLines&(topLevelHoist)
-                ClassSyntax_PushFrontLine TopLevelRuntime_MarkLine$(lineText)
-                classSyntaxQueue$ = topLevelHoist + CHR$(10) + classSyntaxQueue$
-                TopLevelRuntime_ProcessLine$ = TopLevelRuntime_ProcessLine$(ClassSyntax_DequeueLine$)
-                EXIT FUNCTION
-            END IF
+        IF TopLevelRuntime_FeedHoisted%(lineText) THEN
+            TopLevelRuntime_ProcessLine$ = TopLevelRuntime_ProcessLine$(ClassSyntax_DequeueLine$)
+            EXIT FUNCTION
         END IF
         'SUB a: PRINT "a": END SUB on one line opens and closes the procedure
         IF TopLevelRuntime_EndsProc%(upperLine) = 0 THEN topLevelRuntimeProcDepth = topLevelRuntimeProcDepth + 1
         topLevelRuntimeSeenProc = -1
-        TopLevelRuntime_ProcessLine$ = lineText
         EXIT FUNCTION
     END IF
-
-    IF topLevelRuntimeProcDepth OR topLevelRuntimeTypeDepth OR topLevelRuntimeDeclareDepth THEN
-        TopLevelRuntime_ProcessLine$ = lineText
-        EXIT FUNCTION
-    END IF
+    IF topLevelRuntimeProcDepth <> 0 OR topLevelRuntimeTypeDepth <> 0 THEN EXIT FUNCTION
 
     'Code before the first SUB/FUNCTION is ordinary main-module code and stays in place
     '(only code that follows a procedure is moved, in front of the first SUB)
-    IF topLevelRuntimeSeenProc = 0 THEN
-        TopLevelRuntime_ProcessLine$ = lineText
-        EXIT FUNCTION
-    END IF
+    IF topLevelRuntimeSeenProc = 0 THEN EXIT FUNCTION
+    IF TopLevelRuntime_ShouldCapture%(trimmedLine, upperLine) = 0 THEN EXIT FUNCTION
 
-    IF TopLevelRuntime_ShouldCapture%(trimmedLine, upperLine) THEN
-        'Module code after a SUB is always moved in front of the first SUB: it is module
-        'code, with the module's variables and its real line numbers. (Without a label it
-        'used to go into a SUB of its own, where x of the module was a new, empty x.)
-        'Its DATA stays here, in the order of the program, and so does what its label means
-        'to RESTORE. With topLevelHoistInjected the line was already fed there (lines of an
-        'included file too: they are fed at the main level and keep their file and line for
-        'error messages).
-        IF topLevelHoistInjected = 0 THEN topLevelHoistWanted = -1
-        TopLevelRuntime_ProcessLine$ = TopLevelRuntime_TakeData$(lineText)
-        ClassSyntax_AppendLine topLevelHoistScan, TopLevelRuntime_MarkLine$(lineText)
-        IF topLevelHoistInjected THEN TopLevelRuntime_PlaceDataLabels
-        EXIT FUNCTION
-    END IF
+    'Module code after a SUB is always moved in front of the first SUB: it is module
+    'code, with the module's variables and its real line numbers. (Without a label it
+    'used to go into a SUB of its own, where x of the module was a new, empty x.)
+    'Its DATA stays here, in the order of the program, and so does what its label means
+    'to RESTORE. With topLevelHoistInjected the line was already fed there (lines of an
+    'included file too: they are fed at the main level and keep their file and line for
+    'error messages).
+    IF topLevelHoistInjected = 0 THEN topLevelHoistWanted = -1
+    TopLevelRuntime_ProcessLine$ = TopLevelRuntime_TakeData$(lineText)
+    ClassSyntax_AppendLine topLevelHoistScan, TopLevelRuntime_MarkLine$(lineText)
+    IF topLevelHoistInjected THEN TopLevelRuntime_PlaceDataLabels
+END FUNCTION
 
-    TopLevelRuntime_ProcessLine$ = lineText
+SUB TopLevelRuntime_ReadMark (lineText AS STRING)
+    'A line moved in front of the first SUB (TopLevelRuntime_MarkLine$) loses its mark, which
+    'gives its real place. Fed at the main level, the caller adds 1 to linenumber after this
+    'call; fed inside an included file (the first SUB is there), the caller takes 1 away and
+    'adds it back.
+    DIM markEnd AS LONG
+    DIM markHead AS STRING
+    DIM fieldEnd AS LONG
+    DIM fileStart AS LONG
+
+    IF LEFT$(lineText, 1) <> CHR$(1) THEN EXIT SUB
+    markEnd = INSTR(lineText, CHR$(2))
+    IF markEnd <= 2 THEN EXIT SUB
+    markHead = MID$(lineText, 2, markEnd - 2)
+    lineText = MID$(lineText, markEnd + 1)
+    fieldEnd = INSTR(markHead, CHR$(3))
+    IF fieldEnd THEN
+        fileStart = INSTR(fieldEnd + 1, markHead, CHR$(3))
+        IF fileStart THEN
+            topLevelHoistSrcLine = VAL(MID$(markHead, fieldEnd + 1, fileStart - fieldEnd - 1))
+            topLevelHoistSrcFile = MID$(markHead, fileStart + 1)
+        END IF
+        markHead = LEFT$(markHead, fieldEnd - 1)
+    ELSE
+        topLevelHoistFromMain = -1
+    END IF
+    IF inclevel THEN linenumber = VAL(markHead) ELSE linenumber = VAL(markHead) - 1
+    IF topLevelHoistLines THEN
+        topLevelHoistLines = topLevelHoistLines - 1
+        topLevelHoistFed = topLevelHoistFed + 1: topLevelHoistIndex = topLevelHoistFed
+    END IF
+    classSyntaxQueuedLine = 0 'the caller counts this line: it carries its own number
+    classSyntaxSourceLine = ""
+END SUB
+
+FUNCTION TopLevelRuntime_FeedHoisted% (lineText AS STRING)
+    'At the first SUB line of the program (lineText): -1 when the module code found after the
+    'SUBs (marked lines) now waits in the queue, with this line after it. Inside an included
+    'file it lands at that include level, after what the file declares before its first SUB
+    '(DIM SHARED, TYPE...).
+    IF topLevelRuntimeSeenProc <> 0 OR topLevelRuntimeProcDepth <> 0 THEN EXIT FUNCTION
+    topLevelHoistSubSeen = -1
+    IF topLevelHoistReady = 0 OR topLevelHoistInjected <> 0 OR LEN(topLevelHoist) = 0 THEN EXIT FUNCTION
+    topLevelHoistInjected = -1
+    topLevelHoistLines = TopLevelRuntime_CountLines&(topLevelHoist)
+    ClassSyntax_PushFrontLine TopLevelRuntime_MarkLine$(lineText)
+    classSyntaxQueue$ = topLevelHoist + CHR$(10) + classSyntaxQueue$
+    TopLevelRuntime_FeedHoisted% = -1
 END FUNCTION
 
 FUNCTION ClassSyntax_IsIdentifierChar% (c$)

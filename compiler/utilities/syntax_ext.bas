@@ -343,7 +343,7 @@ FUNCTION SyntaxExt_TrackLoops$ (codeText$)
                 leaves = ""
                 IF SyntaxExt_WordAt%(su, p, "EXIT") THEN
                     j = p + 4
-                    DO WHILE MID$(su, j, 1) = " " OR MID$(su, j, 1) = CHR$(9): j = j + 1: LOOP
+                    j = ClassSyntax_SkipBlanks&(su, j)
                     IF SyntaxExt_WordAt%(su, j, "FOR") THEN
                         leaves = SyntaxExt_TryLeaves$("F")
                     ELSEIF SyntaxExt_WordAt%(su, j, "DO") THEN
@@ -381,7 +381,7 @@ FUNCTION SyntaxExt_TrackLoops$ (codeText$)
                 leaves = ""
                 IF SyntaxExt_WordAt%(su, p, "GOTO") THEN
                     j = p + 4
-                    DO WHILE MID$(su, j, 1) = " " OR MID$(su, j, 1) = CHR$(9): j = j + 1: LOOP
+                    j = ClassSyntax_SkipBlanks&(su, j)
                     closes = j
                     DO WHILE (MID$(su, closes, 1) >= "A" AND MID$(su, closes, 1) <= "Z") OR (MID$(su, closes, 1) >= "0" AND MID$(su, closes, 1) <= "9") OR MID$(su, closes, 1) = "_" OR MID$(su, closes, 1) = ".": closes = closes + 1: LOOP
                     IF closes > j THEN leaves = SyntaxExt_GotoLeaves$(MID$(su, j, closes - j))
@@ -855,7 +855,7 @@ FUNCTION SyntaxExt_ExitFor$ (statement$, changed AS INTEGER)
     DO WHILE p
         IF SyntaxExt_WordAt%(su, p, "EXIT") THEN
             j = p + 4
-            DO WHILE MID$(su, j, 1) = " " OR MID$(su, j, 1) = CHR$(9): j = j + 1: LOOP
+            j = ClassSyntax_SkipBlanks&(su, j)
             IF SyntaxExt_WordAt%(su, j, "FOR") THEN
                 s = LEFT$(s, p - 1) + ended + MID$(s, p)
                 su = UCASE$(s)
@@ -1531,40 +1531,17 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
     'a statement
     DIM i AS LONG
     DIM j AS LONG
-    DIM k AS LONG
     DIM c AS STRING
-    DIM word AS STRING
-    DIM entry AS STRING
     DIM result AS STRING
-    DIM stmtStart AS INTEGER
-    DIM inner AS STRING
-    DIM given AS LONG
-    DIM defs AS STRING
-    DIM e AS LONG
-    DIM upper AS STRING
-    DIM q AS LONG
-    DIM t AS LONG
-    DIM afterCall AS INTEGER
-    DIM isCall AS INTEGER
+    DIM stmtStart AS LONG
+    DIM afterCall AS LONG
+    DIM isField AS LONG
 
-    'Only a name in the list changes the line (the scan below copies everything else as
-    'it is), and its key is the name in capitals: a line that holds none of the keys, most
-    'lines, is the answer, without the scan (one call per character of every line).
-    upper = UCASE$(codeText$)
-    q = INSTR(syntaxExtOptional$, CHR$(10))
-    DO
-        IF q = 0 OR q >= LEN(syntaxExtOptional$) THEN SyntaxExt_OptCallsIn$ = codeText$: EXIT FUNCTION
-        t = INSTR(q + 1, syntaxExtOptional$, CHR$(9))
-        IF t > q + 1 THEN
-            IF INSTR(upper, MID$(syntaxExtOptional$, q + 1, t - q - 1)) THEN EXIT DO
-        END IF
-        q = INSTR(q + 1, syntaxExtOptional$, CHR$(10))
-    LOOP
+    IF SyntaxExt_NamesOptional%(codeText$) = 0 THEN SyntaxExt_OptCallsIn$ = codeText$: EXIT FUNCTION
 
-    REDIM parts(1 TO 16) AS STRING
-    IF asExpression THEN stmtStart = 0 ELSE stmtStart = -1
     i = 1
     IF asExpression = 0 THEN
+        stmtStart = -1
         'a line number
         DO WHILE i <= LEN(codeText$)
             IF INSTR(" 0123456789" + CHR$(9), MID$(codeText$, i, 1)) = 0 THEN EXIT DO
@@ -1574,101 +1551,124 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
     END IF
     DO WHILE i <= LEN(codeText$)
         c = MID$(codeText$, i, 1)
-        IF c = CHR$(34) THEN
-            j = INSTR(i + 1, codeText$, CHR$(34))
-            IF j = 0 THEN j = LEN(codeText$)
-            result = result + MID$(codeText$, i, j - i + 1)
-            i = j + 1
-            stmtStart = 0
-            GOTO optnext
-        END IF
-        IF c = ":" AND asExpression = 0 THEN result = result + c: i = i + 1: stmtStart = -1: GOTO optnext
-        IF c = " " OR c = CHR$(9) THEN result = result + c: i = i + 1: GOTO optnext
-        IF ClassSyntax_IsIdentifierChar%(c) = 0 OR (c >= "0" AND c <= "9") THEN result = result + c: i = i + 1: stmtStart = 0: GOTO optnext
-        'identifier (with dots) and type suffix
-        j = SyntaxExt_WordEnd&(codeText$, i)
-        IF i > 1 THEN
-            'a field: a(1).name
-            IF MID$(codeText$, i - 1, 1) = "." THEN result = result + MID$(codeText$, i, j - i): i = j: stmtStart = 0: GOTO optnext
-        END IF
-        IF UCASE$(MID$(codeText$, i, j - i)) = "DATA" THEN j = SyntaxExt_SkipData&(codeText$, j)
-        DO WHILE j <= LEN(codeText$)
-            IF INSTR("%&!#$~`", MID$(codeText$, j, 1)) = 0 THEN EXIT DO
-            j = j + 1
-        LOOP
-        word = MID$(codeText$, i, j - i)
-        result = result + word
-        i = j
-        IF asExpression = 0 AND (UCASE$(word) = "THEN" OR UCASE$(word) = "ELSE") THEN stmtStart = -1: GOTO optnext
-        'the name after them is assigned to, as at the start of a statement
-        IF stmtStart <> 0 AND (UCASE$(word) = "LET" OR UCASE$(word) = "FOR") THEN GOTO optnext
-        IF UCASE$(word) = "CALL" THEN afterCall = -1: GOTO optnext
-        isCall = afterCall
-        afterCall = 0
-        k = INSTR(syntaxExtOptional$, CHR$(10) + SyntaxExt_OptKey$(word) + CHR$(9))
-        IF k = 0 THEN stmtStart = 0: GOTO optnext
-        entry = MID$(syntaxExtOptional$, k + 1, INSTR(k + 1, syntaxExtOptional$, CHR$(10)) - k - 1)
-        'next non-blank character
-        j = i
-        DO WHILE MID$(codeText$, j, 1) = " " OR MID$(codeText$, j, 1) = CHR$(9)
-            j = j + 1
-        LOOP
-        c = MID$(codeText$, j, 1)
-        'a field of a TYPE: name AS LONG
-        IF UCASE$(MID$(codeText$, j, 2)) = "AS" AND SyntaxExt_WordEnd&(codeText$, j) = j + 2 THEN stmtStart = 0: GOTO optnext
-        IF stmtStart <> 0 AND isCall = 0 AND c = "(" THEN
-            'name (a$) + "x", 2: the bracket belongs to the first argument
-            IF SyntaxExt_SplitTop&(MID$(codeText$, j + 1, ClassSyntax_FindMatchingCloseParen&(codeText$, j) - j - 1), ",", parts()) = 1 THEN c = ""
-        END IF
-        IF stmtStart <> 0 AND isCall <> 0 AND c <> "(" THEN
-            'CALL name
-            defs = SyntaxExt_OptDefaults$(entry, 0)
-            IF LEN(defs) THEN result = result + "(" + defs + ")"
-            stmtStart = 0
-            GOTO optnext
-        END IF
-        IF c = "(" THEN
-            e = SyntaxExt_ArgumentsEnd&(codeText$, j, -1)
-            inner = MID$(codeText$, j + 1, e - j - 1)
-            given = 0
-            IF LEN(LTRIM$(inner)) THEN given = SyntaxExt_SplitTop&(inner, ",", parts())
-            defs = SyntaxExt_OptDefaults$(entry, given)
-            IF LEN(defs) THEN
-                IF given THEN defs = ", " + defs
-                'the arguments can be calls that need their defaults too: h(h(1)) was
-                'h(h(1), 5), the inner call copied as it was
-                result = result + MID$(codeText$, i, j - i + 1) + SyntaxExt_OptCallsIn$(inner, -1) + defs
-                i = e
+        IF ClassSyntax_IsIdentifierChar%(c) = 0 OR (c >= "0" AND c <= "9") THEN
+            j = i + 1
+            IF c = CHR$(34) THEN
+                j = INSTR(j, codeText$, CHR$(34)) + 1
+                IF j = 1 THEN j = LEN(codeText$) + 1
             END IF
-            stmtStart = 0
-            GOTO optnext
-        END IF
-        IF c = "=" AND stmtStart <> 0 THEN stmtStart = 0: GOTO optnext 'function return value / assignment
-        IF stmtStart THEN
-            'statement call: name args [: ...]
-            e = SyntaxExt_ArgumentsEnd&(codeText$, j, 0)
-            inner = RTRIM$(MID$(codeText$, j, e - j))
-            given = 0
-            IF LEN(LTRIM$(inner)) THEN given = SyntaxExt_SplitTop&(inner, ",", parts())
-            defs = SyntaxExt_OptDefaults$(entry, given)
-            IF LEN(defs) THEN
-                IF given THEN
-                    result = result + MID$(codeText$, i, j - i) + SyntaxExt_OptCallsIn$(inner, -1) + ", " + defs
-                    i = j + LEN(inner)
-                ELSE
-                    result = result + " " + defs 'the blanks before what follows (ELSE) are still to come
-                END IF
+            result = result + MID$(codeText$, i, j - i)
+            i = j
+            IF c <> " " AND c <> CHR$(9) THEN stmtStart = (c = ":" AND asExpression = 0)
+        ELSE
+            'identifier (with dots) and type suffix
+            j = SyntaxExt_WordEnd&(codeText$, i)
+            isField = 0
+            IF i > 1 THEN isField = (MID$(codeText$, i - 1, 1) = ".") 'a(1).name
+            IF isField = 0 THEN
+                IF UCASE$(MID$(codeText$, i, j - i)) = "DATA" THEN j = SyntaxExt_SkipData&(codeText$, j)
+                DO WHILE j <= LEN(codeText$)
+                    IF INSTR("%&!#$~`", MID$(codeText$, j, 1)) = 0 THEN EXIT DO
+                    j = j + 1
+                LOOP
             END IF
-            stmtStart = 0
-            GOTO optnext
+            c = MID$(codeText$, i, j - i)
+            result = result + c
+            i = j
+            IF isField THEN
+                stmtStart = 0
+            ELSEIF asExpression = 0 AND (UCASE$(c) = "THEN" OR UCASE$(c) = "ELSE") THEN
+                stmtStart = -1
+            ELSEIF UCASE$(c) = "CALL" THEN
+                afterCall = -1
+            ELSEIF stmtStart = 0 OR (UCASE$(c) <> "LET" AND UCASE$(c) <> "FOR") THEN
+                '(the name after LET and FOR is assigned to, as at the start of a statement)
+                result = result + SyntaxExt_OptCall$(codeText$, i, c, stmtStart, afterCall)
+                stmtStart = 0
+                afterCall = 0
+            END IF
         END IF
-        'function used without arguments inside an expression
-        defs = SyntaxExt_OptDefaults$(entry, 0)
-        IF LEN(defs) THEN result = result + "(" + defs + ")"
-        stmtStart = 0
-optnext:
     LOOP
     SyntaxExt_OptCallsIn$ = result
+END FUNCTION
+
+FUNCTION SyntaxExt_NamesOptional% (codeText$)
+    'Only a name in the list of procedures with OPTIONAL parameters changes a line, and its
+    'key is the name in capitals: a line that holds none of the keys, most lines, needs no
+    'scan (one call per character of every line).
+    DIM upper AS STRING
+    DIM p AS LONG
+    DIM tabAt AS LONG
+
+    upper = UCASE$(codeText$)
+    p = INSTR(syntaxExtOptional$, CHR$(10))
+    DO WHILE p > 0 AND p < LEN(syntaxExtOptional$)
+        tabAt = INSTR(p + 1, syntaxExtOptional$, CHR$(9))
+        IF tabAt > p + 1 THEN
+            IF INSTR(upper, MID$(syntaxExtOptional$, p + 1, tabAt - p - 1)) THEN SyntaxExt_NamesOptional% = -1: EXIT FUNCTION
+        END IF
+        p = INSTR(p + 1, syntaxExtOptional$, CHR$(10))
+    LOOP
+END FUNCTION
+
+FUNCTION SyntaxExt_OptCall$ (codeText$, i AS LONG, word$, stmtStart AS LONG, isCall AS LONG)
+    'What follows the name word$ (i: the position after it), with the missing defaults when it
+    'is a call of a procedure with OPTIONAL parameters; i moves over the text it stands for.
+    'stmtStart: the name starts a statement; isCall: it comes after CALL
+    DIM j AS LONG
+    DIM k AS LONG
+    DIM e AS LONG
+    DIM given AS LONG
+    DIM isStatement AS LONG
+    DIM c AS STRING
+    DIM entry AS STRING
+    DIM inner AS STRING
+    DIM defs AS STRING
+    REDIM parts(1 TO 16) AS STRING
+
+    k = INSTR(syntaxExtOptional$, CHR$(10) + SyntaxExt_OptKey$(word$) + CHR$(9))
+    IF k = 0 THEN EXIT FUNCTION
+    entry = MID$(syntaxExtOptional$, k + 1, INSTR(k + 1, syntaxExtOptional$, CHR$(10)) - k - 1)
+    j = ClassSyntax_SkipBlanks&(codeText$, i)
+    'a field of a TYPE: name AS LONG
+    IF UCASE$(MID$(codeText$, j, 2)) = "AS" AND SyntaxExt_WordEnd&(codeText$, j) = j + 2 THEN EXIT FUNCTION
+
+    c = MID$(codeText$, j, 1)
+    isStatement = (stmtStart <> 0 AND isCall = 0)
+    IF isStatement <> 0 AND c = "(" THEN
+        'name (a$) + "x", 2: the bracket belongs to the first argument
+        IF SyntaxExt_SplitTop&(MID$(codeText$, j + 1, ClassSyntax_FindMatchingCloseParen&(codeText$, j) - j - 1), ",", parts()) = 1 THEN c = ""
+    END IF
+
+    IF c = "(" THEN
+        e = SyntaxExt_ArgumentsEnd&(codeText$, j, -1)
+        inner = MID$(codeText$, j + 1, e - j - 1)
+    ELSEIF isStatement = 0 THEN
+        'CALL name, or a function used without arguments inside an expression
+        defs = SyntaxExt_OptDefaults$(entry, 0)
+        IF LEN(defs) THEN SyntaxExt_OptCall$ = "(" + defs + ")"
+        EXIT FUNCTION
+    ELSEIF c = "=" THEN
+        EXIT FUNCTION 'function return value / assignment
+    ELSE
+        'statement call: name args [: ...]
+        inner = RTRIM$(MID$(codeText$, j, SyntaxExt_ArgumentsEnd&(codeText$, j, 0) - j))
+        e = j + LEN(inner)
+    END IF
+
+    IF LEN(LTRIM$(inner)) THEN given = SyntaxExt_SplitTop&(inner, ",", parts())
+    defs = SyntaxExt_OptDefaults$(entry, given)
+    IF LEN(defs) = 0 THEN EXIT FUNCTION
+    IF given = 0 AND c <> "(" THEN
+        SyntaxExt_OptCall$ = " " + defs 'the blanks before what follows (ELSE) are still to come
+        EXIT FUNCTION
+    END IF
+    IF given THEN defs = ", " + defs
+    'the arguments can be calls that need their defaults too: h(h(1)) was h(h(1), 5), the
+    'inner call copied as it was
+    IF c = "(" THEN j = j + 1 'the bracket is copied too
+    SyntaxExt_OptCall$ = MID$(codeText$, i, j - i) + SyntaxExt_OptCallsIn$(inner, -1) + defs
+    i = e
 END FUNCTION
 
 FUNCTION SyntaxExt_Optional$ (rawLine$)
