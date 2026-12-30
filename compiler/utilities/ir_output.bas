@@ -611,7 +611,7 @@ END SUB
 '--run: start the executable just built, from the folder qb was started in, and leave with
 'its exit code. The build files are closed first, so the build folder is free while it runs.
 SUB IrRunAfterBuild (exe$)
-    DIM c$, rc AS LONG, k AS LONG
+    DIM c$, rc AS LONG
     IF RunAfterBuild = 0 THEN EXIT SUB
     CleanupErrorHandler
     CloseCompilerFiles -1

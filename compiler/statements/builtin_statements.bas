@@ -325,10 +325,6 @@ IF firstelement$ = "SWAP" THEN
     END IF
 
     'swap UDT?
-    'note: entire UDTs, unlike thier elements cannot be swapped like standard variables
-    '      as UDT sizes may vary, and to avoid a malloc operation, QBNex should allocate a buffer
-    '      in global.txt for the purpose of swapping each UDT type
-
     IF e1typ AND ISUDT THEN
         a$ = e1$
         'retrieve ID
@@ -339,15 +335,12 @@ IF firstelement$ = "SWAP" THEN
             IF Error_Happened THEN GOTO errmes
             u = VAL(a$)
             i = INSTR(a$, sp3): a$ = RIGHT$(a$, LEN(a$) - i): E = VAL(a$)
-            i = INSTR(a$, sp3): o$ = RIGHT$(a$, LEN(a$) - i)
-            n$ = "UDT_" + RTRIM$(id.n): IF id.t = 0 THEN n$ = "ARRAY_" + n$ + "[0]"
             IF E = 0 THEN 'not an element of UDT u
                 e$ = e2$: t2 = e2typ
                 IF (t2 AND ISUDT) = 0 THEN a$ = "Expected SWAP with similar user defined type": GOTO errmes
                 idnumber2 = VAL(e$)
                 getid idnumber2
                 IF Error_Happened THEN GOTO errmes
-                n2$ = "UDT_" + RTRIM$(id.n): IF id.t = 0 THEN n2$ = "ARRAY_" + n2$ + "[0]"
                 i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): u2 = VAL(e$)
                 i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): e2 = VAL(e$)
 
@@ -375,8 +368,6 @@ IF firstelement$ = "SWAP" THEN
     IF e1typc <> e2typc THEN a$ = "Type mismatch": GOTO errmes
     t = e1typ
     IF t AND ISOFFSETINBITS THEN a$ = "Cannot SWAP bit-length variables": GOTO errmes
-    B = t AND 511
-    t$ = str2$(B): IF B > 64 THEN t$ = "float80"
     e1$ = refer(e1$, e1typ, 0): e2$ = refer(e2$, e2typ, 0)
     IF Error_Happened THEN GOTO errmes
     GOTO finishedline
