@@ -204,6 +204,11 @@ pub fn run(o: &Options, search: &Search) -> Result<Output, String> {
     if web_dir.join("qbnex.json").is_file() {
         outputs.push(web_dir);
     }
+    // the page an earlier `qb web -s` left next to the program
+    let page = src_dir.join(format!("{stem}.html"));
+    if is_page(&page) {
+        outputs.push(page);
+    }
     let (files, mut warnings) = bundle::collect(&o.data, &src_dir, &outputs)?;
     if !single {
         let reads = o.data.iter().chain(files.iter().map(|f| &f.source)).chain([&source]);
@@ -243,12 +248,17 @@ fn copy_data(f: &DataFile, out: &Path, bytes: &mut u64) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `file` is a page this tool made.
+fn is_page(file: &Path) -> bool {
+    fs::read(file).is_ok_and(|b| String::from_utf8_lossy(&b).contains(html::PAGE_MARK))
+}
+
 /// Refuses to replace `file` when it is there and is not a page this tool made: the name
 /// came from the program, not from `-o`.
 fn check_page(file: &Path) -> Result<(), String> {
-    match fs::read(file) {
+    match fs::metadata(file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Ok(b) if String::from_utf8_lossy(&b).contains(html::PAGE_MARK) => Ok(()),
+        _ if is_page(file) => Ok(()),
         _ => Err(format!("{} is there already and is not an earlier qb web page; name the page with -o (the same name replaces it)", file.display())),
     }
 }
