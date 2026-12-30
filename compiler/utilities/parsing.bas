@@ -392,6 +392,11 @@ FUNCTION NumberElement$ (e$)
     c = ASC(e$, LEN(e$))
     IF c < 48 OR c > 57 THEN EXIT FUNCTION 'extension given
     IF INSTR(e$, "`") <> 0 OR INSTR(e$, ".") <> 0 THEN EXIT FUNCTION '`n, or a float
+    'past the 64-bit integers it is a _FLOAT, as at run time (IrNumLit$)
+    IF ASC(e$) = 45 THEN x = 2: l$ = "9223372036854775808" ELSE x = 1: l$ = "18446744073709551615"
+    DO WHILE MID$(e$, x, 1) = "0": x = x + 1: LOOP
+    c = LEN(e$) - x + 1
+    IF c > LEN(l$) OR (c = LEN(l$) AND MID$(e$, x) > l$) THEN NumberElement$ = e$ + "F+0": EXIT FUNCTION
     IF ASC(e$) = 45 THEN
         s$ = "&&"
         IF (e$ < "-2147483648" AND LEN(e$) = 11) OR LEN(e$) < 11 THEN s$ = "&"
