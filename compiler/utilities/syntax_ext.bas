@@ -780,7 +780,10 @@ FUNCTION SyntaxExt_ForEach$ (clause$)
     syntaxExtCounter = syntaxExtCounter + 1
     element = StdLib_TrimBlank$(LEFT$(clause$, p - 1))
     array = StdLib_TrimBlank$(MID$(clause$, p + 4))
-    IF RIGHT$(array, 2) = "()" THEN array = StdLib_TrimBlank$(LEFT$(array, LEN(array) - 2))
+    IF RIGHT$(array, 1) = ")" THEN 'a() or a( )
+        j = INSTR(array, "(")
+        IF j > 0 AND LEN(StdLib_TrimBlank$(MID$(array, j + 1, LEN(array) - j - 1))) = 0 THEN array = StdLib_TrimBlank$(LEFT$(array, j - 1))
+    END IF
     ranks = SyntaxExt_ArrayRank&(array)
     FOR j = 1 TO ranks
         idxVar = "QBNEX_EACH" + LTRIM$(STR$(syntaxExtCounter)) + "_" + LTRIM$(STR$(j)) + "&"

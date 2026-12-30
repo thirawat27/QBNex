@@ -1,0 +1,8 @@
+$CONSOLE:ONLY
+DIM a(2) AS LONG
+a(1) = 5
+FOR EACH v IN a( )
+    PRINT v;
+NEXT
+PRINT
+SYSTEM
