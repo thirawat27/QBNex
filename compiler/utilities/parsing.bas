@@ -1450,3 +1450,28 @@ FUNCTION evaluateconstlinear$ (block() AS STRING, status() AS INTEGER, btype() A
     t = typ&
     evaluateconstlinear$ = v$
 END FUNCTION
+
+'The name after ALIAS, which may be in quotes (e$ is its element).
+FUNCTION AliasText$ (e$)
+    DIM t$, x AS LONG
+    t$ = e$
+    IF LEFT$(t$, 1) = CHR$(34) THEN
+        x = INSTR(2, t$, CHR$(34))
+        IF x = 0 THEN Give_Error "Expected " + CHR$(34): EXIT FUNCTION
+        t$ = MID$(t$, 2, x - 2)
+    END IF
+    'fix046$ stands for the periods of a name without quotes
+    x = INSTR(t$, fix046$)
+    DO WHILE x
+        t$ = LEFT$(t$, x - 1) + "." + MID$(t$, x + LEN(fix046$))
+        x = INSTR(t$, fix046$)
+    LOOP
+    AliasText$ = t$
+END FUNCTION
+
+'Takes ALIAS and its name (elements 3 and 4) out of a SUB, FUNCTION or DECLARE line.
+SUB DropAliasSection (a$, ca$, n)
+    removeelements a$, 3, 4, 0
+    removeelements ca$, 3, 4, 0
+    n = n - 2
+END SUB

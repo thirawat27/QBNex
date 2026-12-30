@@ -100,6 +100,17 @@ FUNCTION TopLevelRuntime_MarkLine$ (lineText$)
     TopLevelRuntime_MarkLine$ = TopLevelRuntime_Mark$ + lineText$
 END FUNCTION
 
+SUB TopLevelRuntime_Reset
+    'the state of TopLevelRuntime_ProcessLine$ at the start of a pass
+    topLevelRuntimeProcDepth = 0
+    topLevelRuntimeTypeDepth = 0
+    topLevelRuntimeDeclareDepth = 0
+    topLevelRuntimeSeenProc = 0
+    topLevelHoistScan = "": topLevelHoistWanted = 0: topLevelHoistInjected = 0: topLevelHoistSubSeen = 0
+    topLevelHoistSrcFile = "": topLevelHoistSrcLine = 0: topLevelHoistFromMain = 0
+    TopLevelRuntime_ResetDataLabels
+END SUB
+
 SUB TopLevelRuntime_ResetDataLabels
     topLevelHoistLines = 0: topLevelHoistFed = 0: topLevelHoistIndex = 0
     topLevelHoistPassed = 0: topLevelDataLabels = ""

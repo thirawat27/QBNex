@@ -11,14 +11,7 @@ SUB setrefer (a2$, typ2 AS LONG, e2$, method AS LONG)
     IrRhsState = ""
     IF method <> 1 THEN IrRhsSrc = e2$: IrRhsFixed = e$: IrRhsState = IrSymState$
 
-    'retrieve ID
-    i = INSTR(a$, sp3)
-    IF i THEN
-        idnumber = VAL(LEFT$(a$, i - 1)): a$ = RIGHT$(a$, LEN(a$) - i)
-    ELSE
-        idnumber = VAL(a$)
-    END IF
-    getid idnumber
+    GetReferenceId a$
     IF Error_Happened THEN EXIT SUB
 
     'UDT?

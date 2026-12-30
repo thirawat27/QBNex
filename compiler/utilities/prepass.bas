@@ -28,13 +28,7 @@ SUB ResetPrepassManagers
     includeOnceFiles$ = "" 'files with $INCLUDEONCE are read again in each pass
     ClassSyntax_Reset
     classSyntaxDeferredQueue$ = ""
-    topLevelRuntimeProcDepth = 0
-    topLevelRuntimeTypeDepth = 0
-    topLevelRuntimeDeclareDepth = 0
-    topLevelRuntimeSeenProc = 0
-    topLevelHoistScan = "": topLevelHoistWanted = 0: topLevelHoistInjected = 0: topLevelHoistSubSeen = 0
-    topLevelHoistSrcFile = "": topLevelHoistSrcLine = 0: topLevelHoistFromMain = 0
-    TopLevelRuntime_ResetDataLabels
+    TopLevelRuntime_Reset
     ClassSyntax_ClearRegistry
     ClassSyntax_ClearScopes
     SyntaxExt_Reset

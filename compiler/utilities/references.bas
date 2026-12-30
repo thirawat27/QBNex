@@ -34,6 +34,15 @@ FUNCTION operatorusage (operator$, typ AS LONG, lhs AS LONG, rhs AS LONG, result
     END SELECT
 END FUNCTION
 
+'Makes the id that the reference a$ starts with the current one; a$ keeps what comes after it.
+SUB GetReferenceId (a$)
+    DIM idText$, i AS LONG
+    idText$ = a$
+    i = INSTR(a$, sp3)
+    IF i THEN idText$ = LEFT$(a$, i - 1): a$ = MID$(a$, i + 1)
+    getid VAL(idText$)
+END SUB
+
 FUNCTION refer$ (a2$, typ AS LONG, method AS LONG)
     typbak = typ
     'method: 0 resolve the reference to the value it holds: typ becomes the
@@ -43,14 +52,7 @@ FUNCTION refer$ (a2$, typ AS LONG, method AS LONG)
 
     a$ = a2$
 
-    'retrieve ID
-    i = INSTR(a$, sp3)
-    IF i THEN
-        idnumber = VAL(LEFT$(a$, i - 1)): a$ = RIGHT$(a$, LEN(a$) - i)
-    ELSE
-        idnumber = VAL(a$)
-    END IF
-    getid idnumber
+    GetReferenceId a$
     IF Error_Happened THEN EXIT FUNCTION
 
     'UDT?

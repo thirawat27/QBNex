@@ -29,13 +29,7 @@ IF topLevelHoistReady = 0 THEN 'the second round lowers module code after the SU
     syntaxExtOptional$ = "" 'OPTIONAL defaults: built in the prepass, used in the main pass
 END IF
 syntaxExtArrays$ = "" 'array ranks for FOR EACH, same lifetime
-topLevelRuntimeProcDepth = 0
-topLevelRuntimeTypeDepth = 0
-topLevelRuntimeDeclareDepth = 0
-topLevelRuntimeSeenProc = 0
-topLevelHoistScan = "": topLevelHoistWanted = 0: topLevelHoistInjected = 0: topLevelHoistSubSeen = 0
-topLevelHoistSrcFile = "": topLevelHoistSrcLine = 0: topLevelHoistFromMain = 0
-TopLevelRuntime_ResetDataLabels
+TopLevelRuntime_Reset
 ClassSyntax_Reset
 classSyntaxRegistryCount = 0
 classSyntaxScopeDepth = 0

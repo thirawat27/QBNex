@@ -43,26 +43,9 @@ createsf:
             IF ee$ = "ALIAS" THEN
                 IF declaringlibrary = 0 THEN a$ = "ALIAS can only be used with DECLARE LIBRARY": GOTO errmes
                 IF n = 3 THEN a$ = "Expected ALIAS name-in-library": GOTO errmes
-                ee$ = getelement$(ca$, 4)
-
-                'strip string content (optional)
-                IF LEFT$(ee$, 1) = CHR$(34) THEN
-                    ee$ = RIGHT$(ee$, LEN(ee$) - 1)
-                    x = INSTR(ee$, CHR$(34)): IF x = 0 THEN a$ = "Expected " + CHR$(34): GOTO errmes
-                    ee$ = LEFT$(ee$, x - 1)
-                END IF
-
-                'strip fix046$ (created by unquoted periods)
-                DO WHILE INSTR(ee$, fix046$)
-                    x = INSTR(ee$, fix046$): ee$ = LEFT$(ee$, x - 1) + "." + RIGHT$(ee$, LEN(ee$) - x + 1 - LEN(fix046$))
-                LOOP
-                aliasname$ = ee$
-                'remove ALIAS section from line
-                IF n <= 4 THEN a$ = getelements(a$, 1, 2)
-                IF n >= 5 THEN a$ = getelements(a$, 1, 2) + sp + getelements(a$, 5, n)
-                IF n <= 4 THEN ca$ = getelements(ca$, 1, 2)
-                IF n >= 5 THEN ca$ = getelements(ca$, 1, 2) + sp + getelements(ca$, 5, n)
-                n = n - 2
+                aliasname$ = AliasText$(getelement$(ca$, 4))
+                IF Error_Happened THEN GOTO errmes
+                DropAliasSection a$, ca$, n
             END IF
         END IF
 

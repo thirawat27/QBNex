@@ -631,17 +631,8 @@ declaresubfunc:
                             IF e$ = "ALIAS" THEN
                                 IF declaringlibrary = 0 THEN a$ = "ALIAS can only be used with DECLARE LIBRARY": GOTO errmes
                                 IF n = 3 THEN a$ = "Expected ALIAS name-in-library": GOTO errmes
-                                e$ = getelement$(ca$, 4)
-                                'strip string content (optional)
-                                IF LEFT$(e$, 1) = CHR$(34) THEN
-                                    e$ = RIGHT$(e$, LEN(e$) - 1)
-                                    x = INSTR(e$, CHR$(34)): IF x = 0 THEN a$ = "Expected " + CHR$(34): GOTO errmes
-                                    e$ = LEFT$(e$, x - 1)
-                                END IF
-                                'strip fix046$ (created by unquoted periods)
-                                DO WHILE INSTR(e$, fix046$)
-                                    x = INSTR(e$, fix046$): e$ = LEFT$(e$, x - 1) + "." + RIGHT$(e$, LEN(e$) - x + 1 - LEN(fix046$))
-                                LOOP
+                                e$ = AliasText$(getelement$(ca$, 4))
+                                IF Error_Happened THEN GOTO errmes
                                 'validate alias name
                                 IF LEN(e$) = 0 THEN a$ = "Expected ALIAS name-in-library": GOTO errmes
                                 FOR x = 1 TO LEN(e$)
@@ -649,12 +640,7 @@ declaresubfunc:
                                     IF alphanumeric(a) = 0 AND a <> ASC_FULLSTOP AND a <> ASC_COLON THEN a$ = "Expected ALIAS name-in-library": GOTO errmes
                                 NEXT
                                 aliasname$ = e$
-                                'remove ALIAS section from line
-                                IF n <= 4 THEN a$ = getelements(a$, 1, 2)
-                                IF n >= 5 THEN a$ = getelements(a$, 1, 2) + sp + getelements(a$, 5, n)
-                                IF n <= 4 THEN ca$ = getelements(ca$, 1, 2)
-                                IF n >= 5 THEN ca$ = getelements(ca$, 1, 2) + sp + getelements(ca$, 5, n)
-                                n = n - 2
+                                DropAliasSection a$, ca$, n
                             END IF
                         END IF
 
