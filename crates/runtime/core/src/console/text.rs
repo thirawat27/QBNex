@@ -452,7 +452,8 @@ unsafe fn control(h: &mut dyn Host, character: u32, i: &mut i32, entered_new_lin
                 return Ctl::Done;
             }
             if (*w).cursor_x % 8 != 0 {
-                *i -= 1; // more spaces will be required
+                // more spaces will be required: the same character is read again
+                *i -= if !text && h.font_flags((*w).font) & 32 != 0 { 4 } else { 1 };
             }
             Ctl::Print(32)
         }
