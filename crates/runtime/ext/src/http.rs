@@ -316,7 +316,7 @@ pub(crate) fn header(head: &[u8], name: &str) -> Option<String> {
 fn is_credential_header(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     matches!(name.as_str(), "authorization" | "cookie" | "proxy-authorization")
-        || ["api-key", "apikey", "access-key", "token", "secret", "auth"].iter().any(|end| name.ends_with(end))
+        || ["api-key", "apikey", "access-key", "auth-key", "subscription-key", "token", "secret", "auth"].iter().any(|end| name.ends_with(end))
 }
 
 /// True when `url` starts with `<scheme>://`. A relative address can hold `://` later on
@@ -675,7 +675,7 @@ pub(crate) mod tests {
 
     #[test]
     fn credential_headers_are_known_by_their_names() {
-        for h in ["Authorization", "cookie", "X-Api-Key", "x-goog-api-key", "api-key", "X-Auth-Token", "PRIVATE-TOKEN", "X-Client-Secret"] {
+        for h in ["Authorization", "cookie", "X-Api-Key", "x-goog-api-key", "api-key", "X-Auth-Token", "PRIVATE-TOKEN", "X-Client-Secret", "X-Auth-Key", "Ocp-Apim-Subscription-Key"] {
             assert!(is_credential_header(h), "{h}");
         }
         for h in ["Accept", "Content-Type", "User-Agent", "X-Request-Id", "Idempotency-Key", "Author"] {
