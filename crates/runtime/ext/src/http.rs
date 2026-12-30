@@ -335,7 +335,7 @@ fn scheme_of(url: &str) -> String {
 }
 
 /// Scheme, host and port of `url` (what a redirect must keep for the caller's
-/// credentials to go along), in lower case.
+/// credentials to go along), in lower case and without the port the scheme has anyway.
 #[cfg(not(target_arch = "wasm32"))]
 fn origin_of(url: &str) -> String {
     let scheme_end = url.find("://").map_or(0, |p| p + 3);
@@ -343,7 +343,13 @@ fn origin_of(url: &str) -> String {
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
     // user:password@host is the same server as host
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    format!("{}{}", url[..scheme_end].to_ascii_lowercase(), host.to_ascii_lowercase())
+    let scheme = url[..scheme_end].to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "https://" => ":443",
+        "http://" => ":80",
+        _ => "",
+    };
+    format!("{scheme}{}", host.strip_suffix(default_port).unwrap_or(host).to_ascii_lowercase())
 }
 
 /// The value of a `Location` header as a URL: bytes a URL cannot hold as they are
@@ -890,6 +896,12 @@ mod redirect_tests {
         assert_eq!(origin_of("http://user:pw@h/x"), "http://h");
         assert_ne!(origin_of("http://h/x"), origin_of("https://h/x"));
         assert_ne!(origin_of("http://h/x"), origin_of("http://h:81/x"));
+        // the port of the scheme, written out, is the same server
+        assert_eq!(origin_of("https://h:443/x"), origin_of("https://h/x"));
+        assert_eq!(origin_of("HTTP://h:80"), origin_of("http://h/x"));
+        assert_eq!(origin_of("https://[::1]:443/x"), origin_of("https://[::1]/x"));
+        assert_ne!(origin_of("https://h:80/x"), origin_of("https://h/x"));
+        assert_ne!(origin_of("http://h:443/x"), origin_of("http://h/x"));
         assert!(is_credential_header("authorization") && is_credential_header("COOKIE") && is_credential_header("Proxy-Authorization"));
         assert!(is_credential_header("X-API-Key") && is_credential_header("x-goog-api-key"));
         assert!(!is_credential_header("Accept"));
