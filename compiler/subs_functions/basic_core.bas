@@ -286,7 +286,7 @@ id.n = "CLng"
 id.subfunc = 1
 id.args = 1
 id.arg = MKL$(-1)
-id.ret = INTEGERTYPE - ISPOINTER
+id.ret = LONGTYPE - ISPOINTER
 id.hr_syntax = "CLNG(expression)"
 regid
 
