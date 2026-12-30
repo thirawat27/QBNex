@@ -1583,12 +1583,16 @@ let mut written_here = HashSet::new();
                 continue;
             }
             let (mut op, mut wrap) = (None, None);
-            if !body.is_float(phi) && self.ty(r) == Ty::I64 && Self::acc_of(&body, e, phi, &mut op, &mut wrap).is_some() && (wrap.is_none() || Self::wrap_ends(&body, e, phi)) {
+            let sum = !body.is_float(phi) && self.ty(r) == Ty::I64 && Self::acc_of(&body, e, phi, &mut op, &mut wrap).is_some() && (wrap.is_none() || Self::wrap_ends(&body, e, phi));
+            if sum {
                 accs.push((r, e, phi, op?, wrap));
-            } else if r < temps && body.uses(e, phi) {
+            } else if (r < temps && body.uses(e, phi)) || env.iter().any(|(&other, &end)| other != r && body.uses(end, phi)) {
+                // the turns done together do not write this slot: the turn after them would
+                // read the value from before the loop, here or in another slot (`x = prev`)
                 return None;
             }
-            // (anything else that reads the value of the turn before finds neither)
+            // (a guard, a condition or a store that reads the value of the turn before
+            // finds neither a step nor a sum)
         }
         if accs.is_empty() && body.stores == 0 {
             return None;
