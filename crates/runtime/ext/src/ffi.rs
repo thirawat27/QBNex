@@ -493,7 +493,7 @@ pub extern "C" fn qb_ext_http_headers() -> i64 {
 static SOCKETS: Mutex<(BTreeMap<i32, ws::Conn>, i32)> = Mutex::new((BTreeMap::new(), 0));
 
 fn sockets() -> MutexGuard<'static, (BTreeMap<i32, ws::Conn>, i32)> {
-    SOCKETS.lock().unwrap_or_else(|p| p.into_inner())
+    lock(&SOCKETS)
 }
 
 /// Opens a WebSocket (`ws://` or `wss://`); returns its handle (> 0), or -1
@@ -1324,6 +1324,12 @@ pub extern "C" fn qb_ext_dt_part(ms: f64, part: i32, local: i32) -> i64 {
         }
     }
 }
+
+/// True when the test runner asks for the test hooks (`QBNEX_TEST_HOOKS=1`).
+fn test_hooks_on() -> bool {
+    std::env::var_os("QBNEX_TEST_HOOKS").is_some_and(|v| v == "1")
+}
+
 /// Test hook: starts the in-process HTTP test server for `count` requests
 /// on 127.0.0.1 and returns its port (conformance tests, no internet). Every
 /// `qb_ext_*` function is part of every compiled program, so the hook answers only
@@ -1331,7 +1337,7 @@ pub extern "C" fn qb_ext_dt_part(ms: f64, part: i32, local: i32) -> i64 {
 #[doc(hidden)]
 #[unsafe(no_mangle)]
 pub extern "C" fn qb_ext_test_http_server(count: i32) -> i32 {
-    if std::env::var_os("QBNEX_TEST_HOOKS").is_none_or(|v| v != "1") {
+    if !test_hooks_on() {
         return -1;
     }
     let base = http::testserver::start(count.max(1) as usize);
@@ -1344,7 +1350,7 @@ pub extern "C" fn qb_ext_test_http_server(count: i32) -> i32 {
 #[doc(hidden)]
 #[unsafe(no_mangle)]
 pub extern "C" fn qb_ext_test_ws_server(count: i32) -> i32 {
-    if std::env::var_os("QBNEX_TEST_HOOKS").is_none_or(|v| v != "1") {
+    if !test_hooks_on() {
         return -1;
     }
     match ws::testserver::start(count.max(1) as usize) {
@@ -1364,7 +1370,7 @@ pub extern "C" fn qb_ext_test_ws_server(count: i32) -> i32 {
 #[doc(hidden)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qb_ext_test_chat_server(api: i32, reply: *const u8, rl: i64) -> i64 {
-    if std::env::var_os("QBNEX_TEST_HOOKS").is_none_or(|v| v != "1") {
+    if !test_hooks_on() {
         return -1;
     }
     let api = match api {
