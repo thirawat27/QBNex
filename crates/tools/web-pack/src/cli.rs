@@ -80,11 +80,7 @@ fn port(v: &OsString) -> Result<u16, String> {
 pub fn parse(args: Vec<OsString>) -> Result<Parsed, String> {
     let mut args = args;
     // qb.cmd / qbnex.cmd pass "web" on (see the tools in qb.exe)
-    if std::env::var("QBNEX_SUBCOMMAND").is_ok_and(|s| s.eq_ignore_ascii_case("web"))
-        && args.first().is_some_and(|a| a.eq_ignore_ascii_case("web"))
-    {
-        args.remove(0);
-    }
+    qb_paint::drop_subcommand(&mut args, "web");
     let mut o = Options::default();
     let mut program: Option<PathBuf> = None;
     let mut it: Args = args.into_iter().peekable();

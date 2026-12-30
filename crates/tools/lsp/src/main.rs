@@ -3,9 +3,7 @@
 fn main() -> std::process::ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // qb.cmd / qbnex.cmd pass "lsp" on (see there)
-    if std::env::var("QBNEX_SUBCOMMAND").is_ok_and(|s| s.eq_ignore_ascii_case("lsp")) && args.first().is_some_and(|a| a.eq_ignore_ascii_case("lsp")) {
-        args.remove(0);
-    }
+    qb_paint::drop_subcommand(&mut args, "lsp");
     // other arguments are ignored: editors add their own (--stdio)
     match args.first().map(String::as_str) {
         Some("-h" | "--help") => {

@@ -18,9 +18,7 @@ fn main() -> ExitCode {
     // SAFETY: no other thread exists yet, so changing the environment cannot race.
     unsafe { std::env::remove_var(qb_dap::adapter::TOKEN_VAR) };
     // qb.cmd / qbnex.cmd pass "dap" on (see there)
-    if std::env::var("QBNEX_SUBCOMMAND").is_ok_and(|s| s.eq_ignore_ascii_case("dap")) && args.first().is_some_and(|a| a.eq_ignore_ascii_case("dap")) {
-        args.remove(0);
-    }
+    qb_paint::drop_subcommand(&mut args, "dap");
     match args.first().and_then(|a| a.to_str()) {
         Some("-h" | "--help") => {
             print!("{}", qb_paint::help("usage: qb-dap\n\nDebug adapter (Debug Adapter Protocol) for QBNex programs on standard input/output.\nAn editor starts it; it is not used from a terminal.\n"));
