@@ -247,6 +247,12 @@ const lines = (r) => r.screenText.split('\n');
   check('load error', r.status === 2 && r.message.length > 0, r);
 }
 
+// files that cannot be put into the instance end the run, not the worker
+{
+  const r = qb.run(fixture('hello'), '', { files: [undefined] });
+  check('files that do not load', r.status === 3 && r.message.length > 0, r.message);
+}
+
 // a fresh instance per run: the screen of the previous program is gone
 {
   const r = qb.run(fixture('hello'));

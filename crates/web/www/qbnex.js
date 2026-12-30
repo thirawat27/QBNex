@@ -554,16 +554,18 @@ export class QBNex {
    * @param {{files?: {path: string, data: Uint8Array}[]}} options
    */
   run(qir, stdin = '', options = {}) {
-    const args = this.prepare(qir, stdin, options);
-    let status;
     try {
-      status = this.x.qb_web_run(...args);
+      const args = this.prepare(qir, stdin, options);
+      let status;
+      try {
+        status = this.x.qb_web_run(...args);
+      } finally {
+        this.release(args);
+      }
+      return this.outcome(status);
     } catch (e) {
       return trapped(e);
-    } finally {
-      this.release(args);
     }
-    return this.outcome(status);
   }
 
   /**
@@ -571,16 +573,18 @@ export class QBNex {
    * @returns {Promise<object>} what run returns
    */
   async runAsync(qir, stdin = '', options = {}) {
-    const args = this.prepare(qir, stdin, options);
-    let status;
     try {
-      status = await WebAssembly.promising(this.x.qb_web_run)(...args);
+      const args = this.prepare(qir, stdin, options);
+      let status;
+      try {
+        status = await WebAssembly.promising(this.x.qb_web_run)(...args);
+      } finally {
+        this.release(args);
+      }
+      return this.outcome(status);
     } catch (e) {
       return trapped(e);
-    } finally {
-      this.release(args);
     }
-    return this.outcome(status);
   }
 
   /** A fresh instance with the files in place; returns the arguments of qb_web_run. */
@@ -619,7 +623,8 @@ export class QBNex {
 }
 
 /**
- * A run that ended in a trap (e.g. an unsupported import or a VM abort): the instance state
+ * A run that ended in a trap (e.g. an unsupported import, a VM abort, or files that do not
+ * fit in its memory): the instance state
  * is gone, and with it the console text (null: what was streamed so far is all there is).
  */
 function trapped(e) {
