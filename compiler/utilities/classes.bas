@@ -1863,28 +1863,16 @@ FUNCTION ClassSyntax_AtStatementStart% (textBefore$)
 END FUNCTION
 
 FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$)
+    'object.method(...) becomes a call of the procedure made from the method
     DIM outputText AS STRING
+    DIM codeText AS STRING
+    DIM commentText AS STRING
+    DIM currentChar AS STRING
     DIM i AS LONG
     DIM inString AS LONG
     DIM flushPos AS LONG
-    DIM objectEnd AS LONG
-    DIM objectStart AS LONG
-    DIM methodStart AS LONG
-    DIM j AS LONG
-    DIM methodName AS STRING
-    DIM openPos AS LONG
-    DIM closePos AS LONG
-    DIM currentChar AS STRING
-    DIM className AS STRING
-    DIM generatedName AS STRING
-    DIM objectExpr AS STRING
-    DIM emittedObjectExpr AS STRING
-    DIM argsText AS STRING
-    DIM hasParen AS LONG
-    DIM goesOn AS LONG
     DIM hasData AS LONG
-    DIM codeText AS STRING
-    DIM commentText AS STRING
+    DIM after AS LONG
 
     'a dispatch needs "object.method(" with a registered class: skip the character scan
     'of every source line when there is no class or no "."
@@ -1901,142 +1889,145 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$)
     i = 1
     DO WHILE i <= LEN(codeText)
         currentChar = MID$(codeText, i, 1)
-
+        after = 0
         IF currentChar = CHR$(34) THEN
-            IF inString THEN inString = 0 ELSE inString = -1
-            i = i + 1
-            GOTO ClassSyntax_RewriteDispatch_Next
-        END IF
-
-        IF inString = 0 THEN
-            IF hasData THEN
-                IF ClassSyntax_MatchTokenAt%(codeText, i, "DATA") THEN
-                    'not the variable data.x or the field x.data
-                    IF SyntaxExt_WordEnd&(codeText, i) = i + 4 AND RIGHT$(LEFT$(codeText, i - 1), 1) <> "." THEN
-                        i = SyntaxExt_SkipData&(codeText, i + 4)
-                        GOTO ClassSyntax_RewriteDispatch_Next
-                    END IF
-                END IF
-            END IF
-
+            inString = NOT inString
+        ELSEIF inString = 0 THEN
+            IF hasData THEN after = ClassSyntax_SkipDataAt&(codeText, i)
             IF currentChar = "." THEN
-                methodStart = i + 1
-                DO WHILE methodStart <= LEN(codeText) AND (MID$(codeText, methodStart, 1) = " " OR MID$(codeText, methodStart, 1) = CHR$(9))
-                    methodStart = methodStart + 1
-                LOOP
-                j = methodStart
-                DO WHILE j <= LEN(codeText) AND (MID$(codeText, j, 1) = " " OR MID$(codeText, j, 1) = CHR$(9))
-                    j = j + 1
-                LOOP
-
-                DO WHILE j <= LEN(codeText)
-                    currentChar = MID$(codeText, j, 1)
-                    IF ClassSyntax_IsIdentifierChar%(currentChar) OR ClassSyntax_IsTypeSuffixChar%(currentChar) THEN
-                        j = j + 1
-                    ELSE
-                        EXIT DO
-                    END IF
-                LOOP
-                methodName = MID$(codeText, methodStart, j - methodStart)
-
-                DO WHILE j <= LEN(codeText) AND (MID$(codeText, j, 1) = " " OR MID$(codeText, j, 1) = CHR$(9))
-                    j = j + 1
-                LOOP
-
-                hasParen = 0
-                IF j <= LEN(codeText) THEN hasParen = (MID$(codeText, j, 1) = "(")
-                '"x.inner.Add" goes on with a name; the point of "x.Add .5" starts a number
-                goesOn = (MID$(codeText, j, 1) = "." AND INSTR("0123456789", MID$(codeText + " ", j + 1, 1)) = 0)
-                IF hasParen THEN
-                    'x.Add (1 + 2) * 3: the brackets are only the start of the first argument
-                    closePos = ClassSyntax_FindMatchingCloseParen&(codeText, j)
-                    currentChar = LEFT$(LTRIM$(MID$(codeText, closePos + 1)), 1)
-                    IF closePos > 0 AND LEN(currentChar) > 0 AND INSTR(":=.", currentChar) = 0 AND ClassSyntax_MatchTokenAt%(LTRIM$(MID$(codeText, closePos + 1)), 1, "ELSE") = 0 THEN
-                        objectStart = ClassSyntax_FindDispatchObjectStart&(codeText, ClassSyntax_SkipLeftSpaces&(codeText, i - 1))
-                        IF objectStart > 0 AND objectStart >= flushPos THEN
-                            IF ClassSyntax_AtStatementStart%(outputText + MID$(codeText, flushPos, objectStart - flushPos)) THEN hasParen = 0
-                        END IF
-                    END IF
-                END IF
-                IF LEN(methodName) AND hasParen = 0 AND goesOn = 0 THEN
-                    'a method without brackets: "x.Clear", "x.Add item$" as a statement,
-                    '"x.Count" in an expression; only where x has no field of that name
-                    objectEnd = ClassSyntax_SkipLeftSpaces&(codeText, i - 1)
-                    objectStart = ClassSyntax_FindDispatchObjectStart&(codeText, objectEnd)
-                    IF objectStart > 0 AND objectStart >= flushPos THEN
-                        objectExpr = MID$(codeText, objectStart, objectEnd - objectStart + 1)
-                        className = ClassSyntax_ResolveDispatchType$(objectExpr)
-                        generatedName = ""
-                        IF LEN(className) THEN
-                            generatedName = ClassSyntax_FindGeneratedMethod$(className, methodName)
-                            IF LEN(generatedName) = 0 THEN
-                                generatedName = ClassSyntax_TypeMethod$(className, methodName)
-                            ELSEIF ClassSyntax_HasField%(ClassSyntax_FindUDTIndex&(className), methodName) THEN
-                                generatedName = ""
-                            END IF
-                        END IF
-                        IF LEN(generatedName) THEN
-                            emittedObjectExpr = LTRIM$(RTRIM$(objectExpr))
-                            IF objectStart > flushPos THEN outputText = outputText + MID$(codeText, flushPos, objectStart - flushPos)
-                            IF ClassSyntax_AtStatementStart%(outputText) THEN
-                                outputText = outputText + generatedName + " " + emittedObjectExpr
-                                currentChar = MID$(codeText, j, 1)
-                                IF j <= LEN(codeText) AND currentChar <> ":" AND UCASE$(MID$(codeText, j, 5)) <> "ELSE " AND UCASE$(MID$(codeText, j)) <> "ELSE" THEN
-                                    outputText = outputText + ", "
-                                ELSE
-                                    outputText = outputText + " "
-                                END IF
-                            ELSE
-                                outputText = outputText + generatedName + "(" + emittedObjectExpr + ")"
-                                IF j > methodStart + LEN(methodName) THEN outputText = outputText + " "
-                            END IF
-                            i = j
-                            flushPos = i
-                            GOTO ClassSyntax_RewriteDispatch_Next
-                        END IF
-                    END IF
-                END IF
-
-                IF LEN(methodName) AND hasParen THEN
-                    objectEnd = ClassSyntax_SkipLeftSpaces&(codeText, i - 1)
-                    objectStart = ClassSyntax_FindDispatchObjectStart&(codeText, objectEnd)
-                    IF objectStart > 0 AND objectStart >= flushPos THEN
-                        objectExpr = MID$(codeText, objectStart, objectEnd - objectStart + 1)
-                        emittedObjectExpr = LTRIM$(RTRIM$(objectExpr))
-                        DO WHILE ClassSyntax_IsWrappedExpression%(emittedObjectExpr)
-                            emittedObjectExpr = LTRIM$(RTRIM$(MID$(emittedObjectExpr, 2, LEN(emittedObjectExpr) - 2)))
-                        LOOP
-                        className = ClassSyntax_ResolveDispatchType$(objectExpr)
-                        IF LEN(className) THEN
-                            generatedName = ClassSyntax_FindGeneratedMethod$(className, methodName)
-                            IF LEN(generatedName) = 0 THEN generatedName = ClassSyntax_TypeMethod$(className, methodName)
-                            IF LEN(generatedName) THEN
-                                openPos = j
-                                closePos = ClassSyntax_FindMatchingCloseParen&(codeText, openPos)
-                                IF closePos > 0 THEN
-                                    argsText = MID$(codeText, openPos + 1, closePos - openPos - 1)
-                                    IF objectStart > flushPos THEN outputText = outputText + MID$(codeText, flushPos, objectStart - flushPos)
-                                    'object.method(...) as a statement: with CALL, or the object in
-                                    'brackets would be an expression (a TYPE cannot be one)
-                                    IF ClassSyntax_AtStatementStart%(outputText) THEN outputText = outputText + "CALL "
-                                    outputText = outputText + generatedName + "(" + emittedObjectExpr
-                                    IF LEN(LTRIM$(RTRIM$(argsText))) THEN outputText = outputText + ", " + argsText
-                                    outputText = outputText + ")"
-                                    i = closePos + 1
-                                    flushPos = i
-                                    GOTO ClassSyntax_RewriteDispatch_Next
-                                END IF
-                            END IF
-                        END IF
-                    END IF
-                END IF
+                after = ClassSyntax_DispatchAt&(codeText, i, flushPos, outputText)
+                IF after THEN flushPos = after
             END IF
         END IF
-
-        i = i + 1
-ClassSyntax_RewriteDispatch_Next:
+        IF after THEN i = after ELSE i = i + 1
     LOOP
 
     IF flushPos <= LEN(codeText) THEN outputText = outputText + MID$(codeText, flushPos)
     ClassSyntax_RewriteDispatch$ = outputText + commentText
+END FUNCTION
+
+FUNCTION ClassSyntax_SkipDataAt& (codeText AS STRING, i AS LONG)
+    'the position after the DATA statement that starts at i, 0 when none does: the variable
+    'data.x and the field x.data are not one
+    IF ClassSyntax_MatchTokenAt%(codeText, i, "DATA") = 0 THEN EXIT FUNCTION
+    IF SyntaxExt_WordEnd&(codeText, i) <> i + 4 OR RIGHT$(LEFT$(codeText, i - 1), 1) = "." THEN EXIT FUNCTION
+    ClassSyntax_SkipDataAt& = SyntaxExt_SkipData&(codeText, i + 4)
+END FUNCTION
+
+FUNCTION ClassSyntax_DispatchAt& (codeText AS STRING, dot AS LONG, flushPos AS LONG, outputText AS STRING)
+    'Adds the text from flushPos on to outputText with the method call around the "." at dot
+    'rewritten, and gives the position after the call; 0 (and nothing added) when it is none.
+    DIM methodStart AS LONG
+    DIM afterName AS LONG
+    DIM after AS LONG
+    DIM closePos AS LONG
+    DIM objectEnd AS LONG
+    DIM objectStart AS LONG
+    DIM hasParen AS LONG
+    DIM atStart AS LONG
+    DIM methodName AS STRING
+    DIM className AS STRING
+    DIM generatedName AS STRING
+    DIM objectExpr AS STRING
+    DIM textBefore AS STRING
+
+    methodStart = ClassSyntax_SkipBlanks&(codeText, dot + 1)
+    afterName = methodStart
+    DO WHILE afterName <= LEN(codeText)
+        IF ClassSyntax_IsIdentifierChar%(MID$(codeText, afterName, 1)) = 0 AND ClassSyntax_IsTypeSuffixChar%(MID$(codeText, afterName, 1)) = 0 THEN EXIT DO
+        afterName = afterName + 1
+    LOOP
+    methodName = MID$(codeText, methodStart, afterName - methodStart)
+    IF LEN(methodName) = 0 THEN EXIT FUNCTION
+    after = ClassSyntax_SkipBlanks&(codeText, afterName)
+    '"x.inner.Add" goes on with a name; the point of "x.Add .5" starts a number
+    IF MID$(codeText, after, 1) = "." AND INSTR(DECIMAL_DIGITS, MID$(codeText + " ", after + 1, 1)) = 0 THEN EXIT FUNCTION
+
+    objectEnd = ClassSyntax_SkipLeftSpaces&(codeText, dot - 1)
+    objectStart = ClassSyntax_FindDispatchObjectStart&(codeText, objectEnd)
+    IF objectStart <= 0 OR objectStart < flushPos THEN EXIT FUNCTION
+    objectExpr = MID$(codeText, objectStart, objectEnd - objectStart + 1)
+    className = ClassSyntax_ResolveDispatchType$(objectExpr)
+    IF LEN(className) = 0 THEN EXIT FUNCTION
+    objectExpr = LTRIM$(RTRIM$(objectExpr))
+    textBefore = outputText + MID$(codeText, flushPos, objectStart - flushPos)
+    atStart = ClassSyntax_AtStatementStart%(textBefore)
+
+    IF MID$(codeText, after, 1) = "(" THEN
+        closePos = ClassSyntax_FindMatchingCloseParen&(codeText, after)
+        hasParen = -1
+        IF atStart THEN hasParen = ClassSyntax_ClosesArguments%(codeText, closePos)
+    END IF
+
+    generatedName = ClassSyntax_FindGeneratedMethod$(className, methodName)
+    IF LEN(generatedName) = 0 THEN
+        generatedName = ClassSyntax_TypeMethod$(className, methodName)
+    ELSEIF hasParen = 0 THEN
+        'without brackets only where the object has no field of that name
+        IF ClassSyntax_HasField%(ClassSyntax_FindUDTIndex&(className), methodName) THEN EXIT FUNCTION
+    END IF
+    IF LEN(generatedName) = 0 THEN EXIT FUNCTION
+
+    IF hasParen THEN
+        IF closePos = 0 THEN EXIT FUNCTION
+        outputText = textBefore + ClassSyntax_BracketCall$(generatedName, objectExpr, MID$(codeText, after + 1, closePos - after - 1), atStart)
+        ClassSyntax_DispatchAt& = closePos + 1
+    ELSE
+        outputText = textBefore + ClassSyntax_PlainCall$(generatedName, objectExpr, MID$(codeText, after), atStart, after > afterName)
+        ClassSyntax_DispatchAt& = after
+    END IF
+END FUNCTION
+
+FUNCTION ClassSyntax_ClosesArguments% (codeText AS STRING, closePos AS LONG)
+    'whether the bracket at closePos ends the arguments of a method called as a statement:
+    'in x.Add (1 + 2) * 3 the brackets are only the start of the first argument
+    DIM rest AS STRING
+    ClassSyntax_ClosesArguments% = -1
+    IF closePos = 0 THEN EXIT FUNCTION
+    rest = LTRIM$(MID$(codeText, closePos + 1))
+    IF LEN(rest) = 0 THEN EXIT FUNCTION
+    IF INSTR(":=.", LEFT$(rest, 1)) = 0 AND ClassSyntax_MatchTokenAt%(rest, 1, "ELSE") = 0 THEN ClassSyntax_ClosesArguments% = 0
+END FUNCTION
+
+FUNCTION ClassSyntax_BracketCall$ (generatedName AS STRING, objectExpr AS STRING, argsText AS STRING, atStart AS LONG)
+    'object.method(arguments). As a statement with CALL, or the object in brackets would be
+    'an expression (a TYPE cannot be one)
+    DIM object AS STRING, callText AS STRING
+    object = objectExpr
+    DO WHILE ClassSyntax_IsWrappedExpression%(object)
+        object = LTRIM$(RTRIM$(MID$(object, 2, LEN(object) - 2)))
+    LOOP
+    IF atStart THEN callText = "CALL "
+    callText = callText + generatedName + "(" + object
+    IF LEN(LTRIM$(RTRIM$(argsText))) THEN callText = callText + ", " + argsText
+    ClassSyntax_BracketCall$ = callText + ")"
+END FUNCTION
+
+FUNCTION ClassSyntax_PlainCall$ (generatedName AS STRING, objectExpr AS STRING, rest AS STRING, atStart AS LONG, blankAfter AS LONG)
+    'a method without brackets: "x.Clear" and "x.Add item$" as a statement (rest is what
+    'follows), "x.Count" in an expression
+    DIM callText AS STRING
+    IF atStart THEN
+        callText = generatedName + " " + objectExpr
+        IF LEN(rest) = 0 OR LEFT$(rest, 1) = ":" OR UCASE$(LEFT$(rest, 5)) = "ELSE " OR UCASE$(rest) = "ELSE" THEN
+            callText = callText + " "
+        ELSE
+            callText = callText + ", "
+        END IF
+    ELSE
+        callText = generatedName + "(" + objectExpr + ")"
+        IF blankAfter THEN callText = callText + " "
+    END IF
+    ClassSyntax_PlainCall$ = callText
+END FUNCTION
+
+FUNCTION ClassSyntax_SkipBlanks& (t AS STRING, first AS LONG)
+    'the first position from first on that is no space or tab
+    DIM p AS LONG
+    p = first
+    DO WHILE p <= LEN(t)
+        IF ASC(t, p) <> 32 AND ASC(t, p) <> 9 THEN EXIT DO
+        p = p + 1
+    LOOP
+    ClassSyntax_SkipBlanks& = p
 END FUNCTION
