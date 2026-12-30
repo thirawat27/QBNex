@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use semver::Version;
 use toml_edit::{DocumentMut, Item};
 
-use crate::manifest::{check_name, toml_error};
+use crate::manifest::{check_name, is_device_name, toml_error};
 use crate::range::{Range, parse_version};
 use crate::store::write_atomic;
 
@@ -104,7 +104,8 @@ pub fn name_from_folder(folder: &str) -> String {
     }
     let s = s.trim_matches('-').to_string();
     let s = if s.starts_with(|ch: char| ch.is_ascii_lowercase()) { s } else { format!("app-{s}").trim_end_matches('-').to_string() };
-    s.chars().take(64).collect::<String>().trim_end_matches('-').to_string()
+    let s = s.chars().take(64).collect::<String>().trim_end_matches('-').to_string();
+    if is_device_name(&s) { format!("app-{s}") } else { s }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -357,5 +358,8 @@ mod tests {
         assert_eq!(name_from_folder("2048"), "app-2048");
         assert_eq!(name_from_folder("___"), "app");
         assert!(check_name(&name_from_folder("Ünïcode Stuff")).is_ok());
+        // a folder of this name can be made on Linux
+        assert_eq!(name_from_folder("aux"), "app-aux");
+        assert!(check_name("aux").is_err() && check_name("com1").is_err() && check_name("com10").is_ok());
     }
 }

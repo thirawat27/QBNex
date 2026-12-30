@@ -32,13 +32,20 @@ pub struct Manifest {
     pub dependencies: BTreeMap<String, Range>,
 }
 
-/// A package name: lower-case letters, digits and `-`, starting with a letter.
+/// A package name: lower-case letters, digits and `-`, starting with a letter, and no
+/// device name, for a package has a folder of its name.
 pub fn check_name(name: &str) -> Result<(), String> {
     let ok = name.len() <= 64
         && name.starts_with(|ch: char| ch.is_ascii_lowercase())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !name.ends_with('-');
-    if ok { Ok(()) } else { Err(format!("\"{name}\" is not a package name (lower-case letters, digits and -, starting with a letter)")) }
+    if !ok {
+        return Err(format!("\"{name}\" is not a package name (lower-case letters, digits and -, starting with a letter)"));
+    }
+    if is_device_name(name) {
+        return Err(format!("{name} is a device name on Windows, which cannot hold a folder of that name; use another name"));
+    }
+    Ok(())
 }
 
 /// A package's version: three numbers, maybe a pre-release. Build metadata (`+2`) is
