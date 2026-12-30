@@ -375,15 +375,15 @@ pub unsafe fn qb_imgrevert(i: i32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
     // The registry is process-global; serialise the tests that use it.
-    static LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static LOCK: Mutex<()> = Mutex::new(());
 
     /// Start-up as in QB64: indexes 0 and 1 are reserved (handles 0/-1).
-    fn init() {
+    pub(crate) fn init() {
         qb_img_init();
         if unsafe { nextimg } == 0 {
             let mut e = 0;
