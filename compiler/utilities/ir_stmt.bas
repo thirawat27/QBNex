@@ -49,8 +49,7 @@ FUNCTION IrChan$ (a0 AS LONG, b AS LONG)
 END FUNCTION
 
 SUB IrStmtEnd
-    DIM f$, s2$, n AS LONG, i AS LONG, j AS LONG, k AS LONG, t AS LONG, t2 AS LONG, p$, q$, x$, y$, z$, w$, ch$, m$
-    DIM mv(1 TO 8) AS STRING
+    DIM f$, s2$, n AS LONG, i AS LONG, j AS LONG, t AS LONG, p$, x$, y$, ch$
     IrFlushCase
 
     f$ = IrMemName$(UCASE$(IrStmtFirst)): IrStmtFirst = ""
@@ -59,73 +58,16 @@ SUB IrStmtEnd
     s2$ = UCASE$(IrEl$(2))
     SELECT CASE f$
         CASE "MID$"
-            j = IrMatch(IrStmt, 2, n)
-            k = IrSplitArgs(IrEls$(3, j - 1))
-            FOR i = 1 TO k: mv(i) = IrArgs(i): NEXT
-            p$ = IrPlace$(fixoperationorder$(mv(1)), t)
-            IF p$ = "" THEN EXIT SUB
-            x$ = IrLoad$(p$)
-            y$ = IrArgAs$(fixoperationorder$(mv(2)), "i32")
-            z$ = IrEvalTo$(fixoperationorder$(IrEls$(j + 2, n)), ISSTRING)
-            IF k >= 3 THEN
-                w$ = IrArgAs$(fixoperationorder$(mv(3)), "i32")
-                m$ = IrRt$("MIDSET.n", " " + x$ + " " + y$ + " " + w$ + " " + z$, "str")
-            ELSE
-                m$ = IrRt$("MIDSET", " " + x$ + " " + y$ + " " + z$, "str")
-            END IF
-            IrStore p$, m$
+            IrMidSet n
         CASE "CALL"
             IF s2$ = "ABSOLUTE" THEN IrCallAbsolute
             IF s2$ = "INTERRUPT" OR s2$ = "INTERRUPTX" THEN IrInterrupt - 1
         CASE "ASC"
-            'ASC(s$[, position]) = code
-            j = IrMatch(IrStmt, 2, n)
-            k = IrSplitArgs(IrEls$(3, j - 1))
-            FOR i = 1 TO k: mv(i) = IrArgs(i): NEXT
-            p$ = IrPlace$(fixoperationorder$(mv(1)), t)
-            IF p$ = "" THEN EXIT SUB
-            x$ = IrLoad$(p$)
-            IF k >= 2 THEN y$ = IrArgAs$(fixoperationorder$(mv(2)), "i32") ELSE y$ = IrI32$(1)
-            z$ = IrArgAs$(fixoperationorder$(IrEls$(j + 2, n)), "i32")
-            m$ = IrRt$("ASCSET", " " + x$ + " " + y$ + " " + z$, "str")
-            IrStore p$, m$
+            IrAscSet n
         CASE "LSET", "RSET"
-            j = IrFindSep(2, "|=|")
-            p$ = IrPlaceAtRaw$(2, j - 1, t)
-            IF p$ = "" THEN EXIT SUB
-            IF LEFT$(IrPlaceSTy$(p$), 4) = "udt:" THEN
-                'record = record: both TYPEs are read and written as fixed-length strings of
-                'their size, so the source bytes are aligned and padded with spaces like a string
-                q$ = IrPlaceAtRaw$(j + 1, n, t2)
-                IF q$ = "" THEN EXIT SUB
-                x$ = "P" + CHR$(2) + IrAddr$(p$) + CHR$(2) + "0" + CHR$(2) + "fstr:" + str2$(IrSize&(IrPlaceSTy$(p$)))
-                y$ = "P" + CHR$(2) + IrAddr$(q$) + CHR$(2) + "0" + CHR$(2) + "fstr:" + str2$(IrSize&(IrPlaceSTy$(q$)))
-                w$ = IrLoad$(x$)
-                z$ = IrLoad$(y$)
-                m$ = IrRt$(f$, " " + w$ + " " + z$, "str")
-                IrStore x$, m$
-                EXIT SUB
-            END IF
-            x$ = IrLoad$(p$)
-            z$ = IrEvalTo$(fixoperationorder$(IrEls$(j + 1, n)), ISSTRING)
-            m$ = IrRt$(f$, " " + x$ + " " + z$, "str")
-            IF IrPlaceSTy$(p$) = "str" THEN IrE "rt LSETVAR " + IrAddr$(p$) + " " + m$ ELSE IrStore p$, m$
+            IrAlign f$, n
         CASE "SWAP"
-            j = IrFindSep(2, "|,|")
-            p$ = IrPlaceAtRaw$(2, j - 1, t)
-            q$ = IrPlaceAtRaw$(j + 1, n, t2)
-            IF p$ = "" OR q$ = "" THEN EXIT SUB
-            IF LEFT$(IrPlaceSTy$(p$), 4) = "udt:" THEN
-                k = IrSize&(IrPlaceSTy$(p$))
-                w$ = IrTemp$(IrPlaceSTy$(p$))
-                z$ = "V" + CHR$(2) + w$ + CHR$(2) + IrPlaceSTy$(p$)
-                IrE "copy " + IrAddr$(z$) + " " + IrAddr$(p$) + " " + str2$(k)
-                IrE "copy " + IrAddr$(p$) + " " + IrAddr$(q$) + " " + str2$(k)
-                IrE "copy " + IrAddr$(q$) + " " + IrAddr$(z$) + " " + str2$(k)
-                EXIT SUB
-            END IF
-            x$ = IrLoad$(p$): y$ = IrLoad$(q$)
-            IrStore p$, y$: IrStore q$, x$
+            IrSwap n
         CASE "ERASE"
             i = 2
             DO WHILE i <= n
@@ -174,20 +116,7 @@ SUB IrStmtEnd
         CASE "_MEMFILL", "_MEMPUT", "_MEMGET", "_MEMCOPY", "_MEMFREE"
             IrMemStmt f$
         CASE "FIELD"
-            j = IrFindSep(2, "|,|")
-            ch$ = IrChan$(2, j - 1)
-            IrE "rt FIELDNEW " + ch$
-            i = j + 1
-            DO WHILE i <= n
-                j = IrFindSep(i, "|,|")
-                k = IrFindSep(i, "|AS|")
-                x$ = IrCvt$(IrExprAt$(i, k - 1, t), IrT, "i32")
-                p$ = IrPlaceAtRaw$(k + 1, j - 1, t)
-                IF p$ = "" THEN EXIT SUB
-                IF IrPlaceSTy$(p$) <> "str" THEN IrNotSup "FIELD of a non-STRING variable": EXIT SUB
-                IrE "rt FIELD " + ch$ + " " + x$ + " " + IrAddr$(p$)
-                i = j + 1
-            LOOP
+            IrField n
         CASE "RUN"
             IrRun
         CASE "INTERRUPT", "INTERRUPTX"
@@ -199,6 +128,107 @@ SUB IrStmtEnd
                 IF IrFindSep(2, "|GOTO|GOSUB|") > n THEN IrNotSup "ON " + s2$
             END IF
     END SELECT
+END SUB
+
+'MID$(s$, start[, length]) = text$
+SUB IrMidSet (n AS LONG)
+    DIM p$, x$, y$, z$, w$, m$, i AS LONG, j AS LONG, k AS LONG, t AS LONG
+    DIM mv(1 TO 8) AS STRING
+    j = IrMatch(IrStmt, 2, n)
+    k = IrSplitArgs(IrEls$(3, j - 1))
+    FOR i = 1 TO k: mv(i) = IrArgs(i): NEXT
+    p$ = IrPlace$(fixoperationorder$(mv(1)), t)
+    IF p$ = "" THEN EXIT SUB
+    x$ = IrLoad$(p$)
+    y$ = IrArgAs$(fixoperationorder$(mv(2)), "i32")
+    z$ = IrEvalTo$(fixoperationorder$(IrEls$(j + 2, n)), ISSTRING)
+    IF k >= 3 THEN
+        w$ = IrArgAs$(fixoperationorder$(mv(3)), "i32")
+        m$ = IrRt$("MIDSET.n", " " + x$ + " " + y$ + " " + w$ + " " + z$, "str")
+    ELSE
+        m$ = IrRt$("MIDSET", " " + x$ + " " + y$ + " " + z$, "str")
+    END IF
+    IrStore p$, m$
+END SUB
+
+'ASC(s$[, position]) = code
+SUB IrAscSet (n AS LONG)
+    DIM p$, x$, y$, z$, m$, i AS LONG, j AS LONG, k AS LONG, t AS LONG
+    DIM mv(1 TO 8) AS STRING
+    j = IrMatch(IrStmt, 2, n)
+    k = IrSplitArgs(IrEls$(3, j - 1))
+    FOR i = 1 TO k: mv(i) = IrArgs(i): NEXT
+    p$ = IrPlace$(fixoperationorder$(mv(1)), t)
+    IF p$ = "" THEN EXIT SUB
+    x$ = IrLoad$(p$)
+    IF k >= 2 THEN y$ = IrArgAs$(fixoperationorder$(mv(2)), "i32") ELSE y$ = IrI32$(1)
+    z$ = IrArgAs$(fixoperationorder$(IrEls$(j + 2, n)), "i32")
+    m$ = IrRt$("ASCSET", " " + x$ + " " + y$ + " " + z$, "str")
+    IrStore p$, m$
+END SUB
+
+'LSET and RSET (f$) of a string, or of a record
+SUB IrAlign (f$, n AS LONG)
+    DIM p$, q$, x$, y$, z$, w$, m$, j AS LONG, t AS LONG, t2 AS LONG
+    j = IrFindSep(2, "|=|")
+    p$ = IrPlaceAtRaw$(2, j - 1, t)
+    IF p$ = "" THEN EXIT SUB
+    IF LEFT$(IrPlaceSTy$(p$), 4) = "udt:" THEN
+        'record = record: both TYPEs are read and written as fixed-length strings of
+        'their size, so the source bytes are aligned and padded with spaces like a string
+        q$ = IrPlaceAtRaw$(j + 1, n, t2)
+        IF q$ = "" THEN EXIT SUB
+        x$ = "P" + CHR$(2) + IrAddr$(p$) + CHR$(2) + "0" + CHR$(2) + "fstr:" + str2$(IrSize&(IrPlaceSTy$(p$)))
+        y$ = "P" + CHR$(2) + IrAddr$(q$) + CHR$(2) + "0" + CHR$(2) + "fstr:" + str2$(IrSize&(IrPlaceSTy$(q$)))
+        w$ = IrLoad$(x$)
+        z$ = IrLoad$(y$)
+        m$ = IrRt$(f$, " " + w$ + " " + z$, "str")
+        IrStore x$, m$
+        EXIT SUB
+    END IF
+    x$ = IrLoad$(p$)
+    z$ = IrEvalTo$(fixoperationorder$(IrEls$(j + 1, n)), ISSTRING)
+    m$ = IrRt$(f$, " " + x$ + " " + z$, "str")
+    IF IrPlaceSTy$(p$) = "str" THEN IrE "rt LSETVAR " + IrAddr$(p$) + " " + m$ ELSE IrStore p$, m$
+END SUB
+
+'SWAP a, b
+SUB IrSwap (n AS LONG)
+    DIM p$, q$, x$, y$, z$, w$, j AS LONG, k AS LONG, t AS LONG, t2 AS LONG
+    j = IrFindSep(2, "|,|")
+    p$ = IrPlaceAtRaw$(2, j - 1, t)
+    q$ = IrPlaceAtRaw$(j + 1, n, t2)
+    IF p$ = "" OR q$ = "" THEN EXIT SUB
+    IF LEFT$(IrPlaceSTy$(p$), 4) = "udt:" THEN
+        k = IrSize&(IrPlaceSTy$(p$))
+        w$ = IrTemp$(IrPlaceSTy$(p$))
+        z$ = "V" + CHR$(2) + w$ + CHR$(2) + IrPlaceSTy$(p$)
+        IrE "copy " + IrAddr$(z$) + " " + IrAddr$(p$) + " " + str2$(k)
+        IrE "copy " + IrAddr$(p$) + " " + IrAddr$(q$) + " " + str2$(k)
+        IrE "copy " + IrAddr$(q$) + " " + IrAddr$(z$) + " " + str2$(k)
+        EXIT SUB
+    END IF
+    x$ = IrLoad$(p$): y$ = IrLoad$(q$)
+    IrStore p$, y$: IrStore q$, x$
+END SUB
+
+'FIELD #file, width AS name$, ...
+SUB IrField (n AS LONG)
+    DIM p$, x$, ch$, i AS LONG, j AS LONG, k AS LONG, t AS LONG
+    j = IrFindSep(2, "|,|")
+    ch$ = IrChan$(2, j - 1)
+    IrE "rt FIELDNEW " + ch$
+    i = j + 1
+    DO WHILE i <= n
+        j = IrFindSep(i, "|,|")
+        k = IrFindSep(i, "|AS|")
+        x$ = IrCvt$(IrExprAt$(i, k - 1, t), IrT, "i32")
+        p$ = IrPlaceAtRaw$(k + 1, j - 1, t)
+        IF p$ = "" THEN EXIT SUB
+        IF IrPlaceSTy$(p$) <> "str" THEN IrNotSup "FIELD of a non-STRING variable": EXIT SUB
+        IrE "rt FIELD " + ch$ + " " + x$ + " " + IrAddr$(p$)
+        i = j + 1
+    LOOP
 END SUB
 
 'CALL INTERRUPT[X](intno, inregs, outregs) or INTERRUPT[X] intno, inregs, outregs: the
