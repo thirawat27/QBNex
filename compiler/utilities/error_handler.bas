@@ -7,8 +7,6 @@ SUB InitErrorHandler
 
     ErrorCount = 0
     CurrentFile = ""
-    ErrorOutputFile = 0
-    ErrorOutputFileEnabled = 0
     VerboseMode = -1
     WarningsAsErrors = 0
     ErrorsFlushed = 0
@@ -1569,11 +1567,5 @@ SUB CleanupErrorHandler
     LastRenderedFingerprint = ""
     ClearErrorContextStack
 
-    IF ErrorOutputFileEnabled AND ErrorOutputFile > 0 THEN
-        CLOSE #ErrorOutputFile
-        ErrorOutputFile = 0
-    END IF
-
-    ErrorOutputFileEnabled = 0
     ErrorsFlushed = 0
 END SUB

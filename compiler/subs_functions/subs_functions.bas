@@ -28,8 +28,6 @@
 clearid
 id.n = "Asc": id.subfunc = 2: id.callname = "sub_stub": regid
 clearid
-id.n = "Asc": id.subfunc = 2: id.callname = "sub_stub": regid
-clearid
 id.n = "End": id.subfunc = 2: id.callname = "sub_stub": regid
 clearid
 id.n = "LSet": id.subfunc = 2: id.callname = "sub_stub": regid

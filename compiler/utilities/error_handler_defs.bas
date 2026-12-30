@@ -113,8 +113,6 @@ DIM SHARED Errors(1 TO 1000) AS ErrorInfo
 DIM SHARED ErrorCount AS LONG
 DIM SHARED Stats AS ErrorStats
 DIM SHARED CurrentFile AS STRING
-DIM SHARED ErrorOutputFile AS INTEGER
-DIM SHARED ErrorOutputFileEnabled AS _BYTE
 DIM SHARED VerboseMode AS _BYTE
 DIM SHARED DiagnosticNeighborLines AS INTEGER 'source lines shown before and after a diagnostic (-d)
 DIM SHARED WarningsAsErrors AS _BYTE
