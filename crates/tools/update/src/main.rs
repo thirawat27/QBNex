@@ -424,7 +424,7 @@ fn package_update(cmd: &str, place: &Place) -> Result<u8, String> {
             "$f = '{qb}'; for ($i = 0; $i -lt {tries}; $i++) {{ try {{ [IO.File]::Open($f, 'Open', 'ReadWrite', 'None').Close(); break }} catch {{ Start-Sleep -Milliseconds {pause} }} }}; \
              {cmd}; Write-Host; Read-Host 'Press Enter to close this window'"
         );
-        std::process::Command::new("powershell")
+        std::process::Command::new(qb_net::file::windows_program(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
             .creation_flags(CREATE_NEW_CONSOLE)
             .spawn()

@@ -91,6 +91,8 @@ mod imp {
     use std::path::{Path, PathBuf};
     use std::ptr::{null, null_mut};
 
+    use qb_net::file::windows_program;
+
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, STGM_READ};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     use windows::core::{HSTRING, Interface};
@@ -619,7 +621,7 @@ mod imp {
     /// Shows `path` (a file or a folder) with the program the system uses for it.
     pub fn open(path: &Path) {
         let null = std::process::Stdio::null;
-        let _ = std::process::Command::new("explorer").arg(path).stdin(null()).stdout(null()).stderr(null()).spawn();
+        let _ = std::process::Command::new(windows_program("explorer.exe")).arg(path).stdin(null()).stdout(null()).stderr(null()).spawn();
     }
 
     /// Removes the (now empty) install folder. A running program cannot delete its own
@@ -633,7 +635,7 @@ mod imp {
             let cmd = remove_after_exit_command(&cmd_quoted(&me.to_string_lossy()), &cmd_quoted(&dir.to_string_lossy()));
             // the setup window has no console: the helper must not inherit its handles
             let null = std::process::Stdio::null;
-            let _ = std::process::Command::new("cmd").raw_arg(cmd).creation_flags(CREATE_NO_WINDOW).stdin(null()).stdout(null()).stderr(null()).spawn();
+            let _ = std::process::Command::new(windows_program(r"System32\cmd.exe")).raw_arg(cmd).creation_flags(CREATE_NO_WINDOW).stdin(null()).stdout(null()).stderr(null()).spawn();
         } else {
             let _ = std::fs::remove_dir(dir);
         }
