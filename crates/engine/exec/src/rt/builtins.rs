@@ -794,6 +794,15 @@ fn guarded_stage(name: &str) -> Option<u8> {
     }
 }
 
+/// Bytes of a CALL ABSOLUTE argument of the IR type `ty`.
+fn abs_size(ty: &str) -> usize {
+    match ty {
+        "i16" => 2,
+        "i32" | "f32" => 4,
+        _ => 8,
+    }
+}
+
 /// [`call`] that starts at module `stage` of the chain and sets it to the module that
 /// answered. Most modules take or leave a builtin by its name alone, so the modules
 /// before the one that answered once never answer it: the VM keeps the stage per
@@ -1024,7 +1033,7 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
         // CALL ABSOLUTE argument: the value in a DBLOCK slot (copied back by ABSGET)
         let v = a[0].clone();
         let rt = vm.rt();
-        let size = if ty == "i16" { 2 } else if ty == "i32" || ty == "f32" { 4 } else { 8 };
+        let size = abs_size(ty);
         let off = rt.cmem_next;
         // the arguments are near pointers into DBLOCK (one 64 KB segment)
         if off + size > 0x1_0000 || DBLOCK + off + size > rt.cmem.len() {
@@ -1049,7 +1058,7 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
         let off = a[0].i() as usize;
         let rt = vm.rt();
         let b = DBLOCK + off;
-        let size = if ty == "i16" { 2 } else if ty == "i32" || ty == "f32" { 4 } else { 8 };
+        let size = abs_size(ty);
         if b + size > rt.cmem.len() {
             return e(code::OUT_OF_MEMORY);
         }
