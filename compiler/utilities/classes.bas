@@ -1325,21 +1325,27 @@ SUB ClassSyntax_RegisterScopeVar (varName$, typeName$)
 END SUB
 
 FUNCTION ClassSyntax_LookupVarType$ (varName$)
-    DIM scopeIndex AS LONG
-    DIM remainingLines AS STRING
-    DIM nextLine AS STRING
+    'found in place: taking the lines off a copy one by one took minutes in a program with
+    'thousands of variables
+    DIM scopeIndex AS LONG, first AS LONG, last AS LONG
     DIM lookupKey AS STRING
 
     lookupKey$ = UCASE$(StdLib_TrimBlank$(varName$)) + "="
     FOR scopeIndex = classSyntaxScopeDepth TO 0 STEP -1
-        remainingLines$ = classSyntaxScopeVars(scopeIndex)
-        DO WHILE LEN(remainingLines$)
-            nextLine$ = ClassSyntax_TakeLine$(remainingLines$)
-            IF LEFT$(nextLine$, LEN(lookupKey$)) = lookupKey$ THEN
-                ClassSyntax_LookupVarType$ = MID$(nextLine$, LEN(lookupKey$) + 1)
-                EXIT FUNCTION
-            END IF
-        LOOP
+        first = 0
+        IF LEFT$(classSyntaxScopeVars(scopeIndex), LEN(lookupKey$)) = lookupKey$ THEN
+            first = 1
+        ELSE
+            first = INSTR(classSyntaxScopeVars(scopeIndex), CHR$(10) + lookupKey$)
+            IF first THEN first = first + 1
+        END IF
+        IF first THEN
+            first = first + LEN(lookupKey$)
+            last = INSTR(first, classSyntaxScopeVars(scopeIndex), CHR$(10))
+            IF last = 0 THEN last = LEN(classSyntaxScopeVars(scopeIndex)) + 1
+            ClassSyntax_LookupVarType$ = MID$(classSyntaxScopeVars(scopeIndex), first, last - first)
+            EXIT FUNCTION
+        END IF
     NEXT
 END FUNCTION
 
