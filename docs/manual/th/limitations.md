@@ -31,18 +31,19 @@ QBNex คอมไพล์ BASIC เป็น QIR แล้วรันด้�
 | แบบ | คืออะไร | สถานะ |
 | --- | --- | --- |
 | Runner + QIR (ค่าเริ่มต้น) | launcher ที่มี `qb-exec` บีบอัดอยู่ข้างใน ต่อด้วย QIR ของโปรแกรมที่บีบอัดแล้ว ตอนเริ่ม launcher จะเรียก runner จากโฟลเดอร์ cache ของผู้ใช้ ซึ่งจะรันโปรแกรมบน VM และคอมไพล์โค้ดที่ทำงานบ่อยด้วย Cranelift (JIT) | ใช้ได้แล้ว |
-| Native | `qb-exec build` นำ machine code ที่สร้างไว้ล่วงหน้ามา link เป็นไฟล์ปฏิบัติการด้วย `rust-lld` คอมไพเลอร์จะทำแบบนี้ก็ต่อเมื่อมี native kit อยู่ใน `crates/engine/exec/bin/<os>/native/` | ทดลอง |
+| Native (`--native`) | โปรแกรมที่คอมไพล์ไว้ล่วงหน้าแล้วลิงก์กับ runtime ด้วย `rust-lld` เป็น executable ปกติ ดู[คำสั่ง](commands.md#executable-แบบ-native---native) | ใช้ได้แล้ว |
 
 ไฟล์แบบ native:
 
-- native kit ต้อง build ด้วย Rust toolchain (`scripts/native-kit.ps1` /
-  `native-kit.sh`) ทั้งสคริปต์ setup และชุด release ไม่ได้ build ให้ ถ้าไม่มี kit
-  หรือ link ไม่สำเร็จ คอมไพเลอร์จะสร้างแบบค่าเริ่มต้นแทน
-- เป็นโปรแกรม console เท่านั้น โปรแกรมที่มีหน้าต่างยังใช้แบบ runner + QIR
+- คอมไพเลอร์ต้องมี native kit ซึ่ง `qb update --native-kit` ดึงมาให้ (ถ้าใช้จาก source
+  ให้ build ด้วย `scripts/native-kit.ps1` หรือ `native-kit.sh` ดู[การติดตั้ง](installation.md))
+- ตอนลิงก์ต้องใช้ไฟล์ของระบบ Linux: ไฟล์สำหรับพัฒนาของไลบรารีระบบ (`libc6-dev` บน
+  Debian และ Ubuntu, `glibc-devel` บน Fedora) macOS: Xcode command line tools
+  (`xcode-select --install`) Windows: ไม่ต้องมีอะไรเพิ่ม ตัวโปรแกรมที่เสร็จแล้วไม่ต้องใช้สิ่งเหล่านี้
+- ยังไม่มี kit สำหรับ Windows บน ARM
 - ยังมี VM และ Cranelift อยู่ข้างใน machine code ใช้ชุดคำสั่งพื้นฐาน (baseline)
   ของสถาปัตยกรรม จึงรันบน CPU รุ่นเก่าได้ด้วย มีเพียง JIT ที่ใช้ชุดคำสั่งเสริมของ CPU ที่รันอยู่
-- ทดสอบบน Windows ในเครื่องพัฒนาแล้ว ส่วน Linux (ELF) และ macOS (Mach-O)
-  build และทดสอบใน CI เท่านั้น
+- CI ลิงก์และรันชุดทดสอบ conformance ทั้งหมดด้วยวิธีนี้บน Windows x64, Linux x64 และ macOS arm64
 
 ทั้งสองแบบทำงานเร็วพอ ๆ กัน บน Windows x64 โปรแกรม hello world แบบปกติใหญ่ประมาณ
 4.8 MB (มี runtime ครบ: กราฟิก เสียง เครือข่าย JIT บีบอัดไว้) และเริ่มทำงานในเวลาไม่ถึง 0.1 วินาที

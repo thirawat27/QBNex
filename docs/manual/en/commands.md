@@ -29,6 +29,7 @@ path is resolved against the current folder.
 | `<file>` | Source file (UTF-8, or CP437 bytes as QBasic saved them). |
 | `-o <file>` | Output executable. On macOS a name ending in `.app` makes an app bundle. A name ending in `.qir` writes the program's QIR text instead (what [qb-web](../../../crates/web/README.md) runs). |
 | `--emit-ir` | Write the QIR text instead of an executable (`-o x.exe` becomes `x.qir`). |
+| `--native` | Link the program to an ordinary executable of machine code (see [Native executables](#native-executables---native)). |
 | `--desktop-file` | Linux: also write `<name>.desktop` (and the `$EXEICON` icon as `<name>.png`) next to the program. |
 | `run <file>`, `--run` | Run the program after a successful build, from the current folder; qb exits with the program's exit code. What qb itself prints (banner, diagnostics, "Running", "Program ended") goes to stderr, so `qb run app.bas > out.txt` keeps the program's output alone. |
 | `-- <args>` | Arguments for the program (`COMMAND$`); the program runs after the build. |
@@ -73,11 +74,26 @@ interpreter (unless `QB_JIT` is set): for short or string-heavy programs, such a
 A statement the QIR back end does not
 cover yet stops the build with `QIR: unsupported: line N: ...`.
 
-Native executables (**Preview**): when a native kit sits next to the runner
-(`crates/engine/exec/bin/<os>/native/kit.txt`, built on Windows by
-`scripts/native-kit.ps1`, on Linux/macOS by `scripts/native-kit.sh`), the
-compiler links an ordinary executable with `rust-lld` instead of appending
-the QIR, and falls back to the runner copy if the link fails.
+## Native executables: `--native`
+
+```bash
+qb update --native-kit             # once: get the linker and the runtime library
+qb game.bas --native               # link game (game.exe on Windows)
+```
+
+`--native` compiles the program to machine code and links it with the runtime
+into an ordinary executable: nothing is appended to it, no runner is unpacked
+into the cache folder, and nothing is compiled when it starts. It works for
+console programs and for programs with a window, and gives the same output as the
+default kind at about the same speed. The file is larger (about 24 MB against
+5 to 8 MB). What it needs on each system is in
+[limitations](limitations.md#two-kinds-of-executable).
+
+`qb update --native-kit` downloads the native kit of the installed version
+(about 100 MB) from the GitHub release, checks it like the installer, and puts it
+in `crates/engine/exec/bin/<os>/native/` of the QBNex folder. A kit belongs to one
+version: after `qb update`, run it again. Without a kit, or when linking fails,
+`--native` stops with a message and exit code 1.
 
 ## `qbnex fmt`: formatter
 
@@ -133,6 +149,7 @@ qbnex update --check          print the installed and the newest version; exit c
 qbnex update --yes            do not ask before installing
 qbnex update --version 3.x.x  install that release instead of the newest
 qbnex update --pre            also consider pre-releases
+qbnex update --native-kit     get what qb --native needs, for the installed version
 ```
 
 `qb update` reads the release list of the GitHub project (it sends only a generic
@@ -171,7 +188,7 @@ background and does not wait for it. No line and no check happen with `-q`, when
 | `QB_PROFILE=<file>` | Write the hottest functions and source lines (a line of an `$INCLUDE` file with the file's name), with call counts and inclusive time, to the file when the program ends (a sample every millisecond; use it with `QB_JIT=off`). |
 | `QB_EXEC_DISASM=1` | Print the bytecode the runner made from the QIR on stderr. |
 | `QB_GPU_FALLBACK=1` | The program uses only the software adapter, for example WARP on Windows (offscreen rendering, and the window when that adapter can present to it). |
-| `QBNEX_NATIVE_KIT=<dir>` | Native kit folder used by `qb-exec build --native-link` instead of `native/` next to the runner. `qb` itself links natively only when `native/kit.txt` is next to the runner. |
+| `QBNEX_NATIVE_KIT=<dir>` | Native kit folder used by `qb-exec build --native-link` instead of `native/` next to the runner. `qb --native` uses it too. |
 | `QBNEX_INPUT_SCRIPT=<file>` | Feed keyboard, mouse and window events from a script (tests; one command per line: `wait 100`, `key a`, `type Hi`, `click 1`, `close`, `snapshot`, `pixel x y`, ...; the full list is at the top of `crates/runtime/core/src/script.rs`). |
 | `QBNEX_FB_CAPTURE=<file>` | Append the display page to the file at each `_DISPLAY` and at the end (conformance tests). |
 | `QB_AUDIO_DEVICE=null` / `none` | Silent audio device that keeps real time / no audio at all (tests). |

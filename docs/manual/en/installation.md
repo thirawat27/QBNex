@@ -189,15 +189,13 @@ stage-0 compile), `QBNEX_SKIP_SELFHOST=1` (stop at `qb-stage0`),
 runners: every program carries a copy of `qb-exec`), and on Windows `QBNEX_CI=1` (no pause at the end).
 See the header of `scripts/setup_win.cmd` and `scripts/setup_lnx.sh`.
 
-**Native executables (Preview):** `scripts/native-kit.ps1` (Windows) or
-`scripts/native-kit.sh` builds the native kit (`qb-native` plus the Rust
-toolchain's `rust-lld`) in `target/release/native` (or the folder given as
-the first argument). `native-kit.sh` needs the system library development files
-(`libc6-dev`) on Linux, and
-the Xcode command line tools on macOS. The kit has GPU 3D like the runner
-(`QBNEX_GPU=0` builds it without). Copied to `crates/engine/exec/bin/<os>/native/`, it makes
-the compiler link ordinary executables instead of appending QIR to the runner
-(see [commands](commands.md)).
+**Native kit:** `qb --native` links programs with the native kit. An installed
+QBNex gets it with `qb update --native-kit`; from source, `scripts/native-kit.ps1`
+(Windows) or `scripts/native-kit.sh` builds it (`qb-native` plus the Rust toolchain's
+`rust-lld`) in `target/release/native`, or the folder given as the first argument. It
+has GPU 3D like the runner (`QBNEX_GPU=0` builds it without). Copy it to
+`crates/engine/exec/bin/<os>/native/`. See
+[commands](commands.md#native-executables---native).
 
 ### What you get
 

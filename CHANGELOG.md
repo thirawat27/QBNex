@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `qb game.bas --native` links the program to an ordinary executable of machine code, also when it has a window. `qb update --native-kit` gets what it needs, once for each version. A native kit that is only there no longer changes what `qb` builds: say `--native`.
+
 ## [3.1.0] - 2026-12-30
 
 ### Added

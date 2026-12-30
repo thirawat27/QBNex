@@ -410,3 +410,17 @@ jobs:
         run: |
           export QBNEX_NATIVE_KIT="$PWD/target/release/native"
           cargo test --locked --release -p qb-exec --test native_link --test aot -- --nocapture
+
+      # qb itself is linked first (by the runner with bootstrap/qbnex.qir), then every
+      # conformance case.
+      - name: Conformance of linked programs
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in Windows) os=windows exe=.exe ;; macOS) os=macos exe= ;; *) os=linux exe= ;; esac
+          bin="crates/engine/exec/bin/$os"
+          mkdir -p "$bin"
+          cp "target/release/qb-exec$exe" "$bin/"
+          mv target/release/native "$bin/native"
+          "$bin/qb-exec$exe" build bootstrap/qbnex.qir -o "qb-stage0$exe" --payload
+          "./qb-stage0$exe" compiler/qbnex.bas --native -q -o "$PWD/qb$exe"
+          cargo run --locked --release -p qbnex-conformance -- --timeout 60 --qb-arg --native

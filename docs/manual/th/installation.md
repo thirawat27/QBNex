@@ -183,14 +183,12 @@ sh scripts/setup_osx.command
 และบน Windows `QBNEX_CI=1` (ไม่หยุดรอตอนจบ) ดูหัวไฟล์ของ `scripts/setup_win.cmd` และ
 `scripts/setup_lnx.sh`
 
-**executable แบบ native (ทดลอง):** `scripts/native-kit.ps1` (Windows) หรือ
-`scripts/native-kit.sh` จะ build native kit (`qb-native` กับ `rust-lld` ของ
-toolchain Rust) ไว้ที่ `target/release/native` (หรือโฟลเดอร์ที่ส่งเป็น argument แรก)
-`native-kit.sh` ต้องมีไฟล์สำหรับพัฒนาของไลบรารีระบบ (`libc6-dev`) บน Linux และต้องมี Xcode command line tools บน macOS
-kit นี้มี 3D บน GPU เหมือน runner (ตั้ง `QBNEX_GPU=0` เพื่อ build แบบไม่มี)
-ถ้าคัดลอกไปไว้ที่ `crates/engine/exec/bin/<os>/native/`
-คอมไพเลอร์จะลิงก์ executable ปกติแทนการต่อ QIR ท้าย runner
-(ดู[คำสั่ง](commands.md))
+**Native kit:** `qb --native` ลิงก์โปรแกรมด้วย native kit ถ้าติดตั้ง QBNex ไว้แล้วให้สั่ง
+`qb update --native-kit` ถ้าใช้จาก source ให้ build ด้วย `scripts/native-kit.ps1` (Windows)
+หรือ `scripts/native-kit.sh` ซึ่งรวม `qb-native` กับ `rust-lld` ของ toolchain Rust ไว้ที่
+`target/release/native` (หรือโฟลเดอร์ที่ส่งเป็น argument แรก) kit นี้มี 3D บน GPU เหมือน runner
+(ตั้ง `QBNEX_GPU=0` เพื่อ build แบบไม่มี) แล้วคัดลอกไปไว้ที่
+`crates/engine/exec/bin/<os>/native/` ดู[คำสั่ง](commands.md#executable-แบบ-native---native)
 
 ### ไฟล์ที่ได้
 

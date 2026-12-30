@@ -218,7 +218,7 @@ Repository: https://github.com/thirawat27/QBNex
   - Self-hosting compiler written in QBNex BASIC
   - BASIC is translated to QIR and run by a Rust VM with a Cranelift JIT for hot code
   - Standalone executables (runner + program)
-  - Native executables linked with `rust-lld` (Preview, needs the native kit)
+  - Native executables (`qb game.bas --native`, after `qb update --native-kit`)
   - Windows x64, Linux and macOS
 
 - **Graphics, window and sound**
@@ -483,6 +483,7 @@ took and a "Run it" line with the command that starts the program.
 | `run <file>` | - | Compile, then run the program (same as `--run`) | `qb run file.bas` |
 | `-o <file>` | `--output` | Output file; a name ending in `.qir` writes the QIR text (for qb-web) | `qb file.bas -o myapp.exe` |
 | `--emit-ir` | - | Write the QIR text instead of an executable | `qb file.bas --emit-ir -o file.qir` |
+| `--native` | - | Link an ordinary executable of machine code (once before: `qb update --native-kit`) | `qb file.bas --native` |
 | `--desktop-file` | - | Linux: also write `<name>.desktop` (and the `$EXEICON` icon as `<name>.png`) next to the program | `qb file.bas --desktop-file` |
 | `--run` | - | Run the program after a successful build; qb exits with the program's exit code | `qb file.bas --run` |
 | `-- <args>` | - | Arguments for the program (`COMMAND$`); the program runs after the build | `qb run file.bas -- a b` |
@@ -1352,8 +1353,8 @@ port with `-p 8080:8080`.
          ▼
 ┌─────────────────┐
 │   Packaging     │  Launcher + packed runner qb-exec, then the QIR
-│                 │  compressed (or link a native executable when the
-│                 │  native kit exists)
+│                 │  compressed (or a linked native executable with
+│                 │  --native)
 └────────┬────────┘
          ▼
 ┌─────────────────┐
@@ -1398,8 +1399,8 @@ lowers it to bytecode and runs it on a register VM; hot functions are compiled b
 JIT (`QB_JIT`). The runtime (window, graphics, sound, files, network) is the Rust crate
 `qb-runtime` with `qb-audio`, `qb-gpu` and `qb-ext`. On Windows a window program without
 `$CONSOLE` is made a GUI executable, so no empty console opens next to its window; `$CONSOLE`
-and `$CONSOLE:ONLY` programs stay console executables. With the native kit next to the runner,
-`qb` links a native executable instead; when that link fails it writes the runner with the QIR.
+and `$CONSOLE:ONLY` programs stay console executables. With
+`--native`, `qb` links an ordinary executable with the native kit instead.
 
 **Sizes and speed.** A small program compiles quickly; compile time grows with the size of the
 program. Every program carries the packed runner (with graphics, sound, network and the JIT)
