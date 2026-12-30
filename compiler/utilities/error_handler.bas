@@ -1147,7 +1147,7 @@ FUNCTION FindErrorColumn% (errCode AS INTEGER, message AS STRING, context AS STR
     DIM columnPos AS INTEGER
     DIM token AS STRING
     DIM upperContext AS STRING
-    DIM i AS INTEGER
+    DIM i AS LONG
     DIM typoToken AS STRING
     DIM suggestion AS STRING
 
