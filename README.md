@@ -1442,7 +1442,7 @@ Build complete: hello.exe
 
 **A compile error** (detailed form, the default; `qb C:\work\app.bas -m`):
 ```
-[!!] QBNex :: Fatal [E1106]  IF statement is missing THEN or GOTO
+[x] QBNex :: Error [E1106]  IF statement is missing THEN or GOTO
   [@] C:\work\app.bas(42,26)
   [#] source
     42 | IF score > 10 PRINT "win"
@@ -1450,7 +1450,7 @@ Build complete: hello.exe
   [>] next     Add THEN after the IF condition. If you intended a jump, use IF condition GOTO label.
   [::] flow    Legacy Frontend :: syntax validation -> file: C:\work\app.bas
   [.] detail   Expected IF expression THEN/GOTO
-  [>>] while   IF SCORE > 10 PRINT "win",3
+  [>>] while   IF SCORE > 10 PRINT "win"
   [!] cause    The compiler parsed an IF condition but never found THEN or GOTO to finish the statement.
   [+] example  IF score > 10 THEN PRINT "win"
 

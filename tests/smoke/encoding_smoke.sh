@@ -98,7 +98,7 @@ if [ "$EC_UTF16" -eq 0 ]; then
   echo "[FAIL] UTF-16 source should fail compilation."
   FAIL=1
 fi
-grep -F "UTF-16 LE encoding detected" "$OUT_UTF16" >/dev/null 2>&1 || {
+grep -F "Fatal [E1006]  UTF-16 LE encoding detected" "$OUT_UTF16" >/dev/null 2>&1 || {
   echo "[FAIL] UTF-16 diagnostics are missing the encoding error."
   FAIL=1
 }
