@@ -535,6 +535,11 @@ mod imp {
         path.map_err(|e| format!("QBNex was removed, but {} is still on your PATH; take it out by hand ({e})", dir.display()))
     }
 
+    /// PATH is set in the registry: a new terminal always has it.
+    pub fn off_path() -> Option<String> {
+        None
+    }
+
     pub fn path_hint(_dir: &Path) -> String {
         "Open a new terminal and run: qb --version".into()
     }
@@ -1141,20 +1146,23 @@ mod imp {
         Ok(())
     }
 
-    pub fn path_hint(_dir: &Path) -> String {
+    /// What to do when the folder of the `qb` link is not on PATH.
+    pub fn off_path() -> Option<String> {
         let bin = match bin_dir() {
             Ok(b) => b,
-            Err(e) => return e,
+            Err(e) => return Some(e),
         };
         let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == bin));
-        if on_path {
-            "Run: qb --version".into()
-        } else {
+        (!on_path).then(|| {
             format!(
                 "{} is not on PATH. Add it (for example in ~/.profile: export PATH=\"$HOME/.local/bin:$PATH\"), then run: qb --version",
                 bin.display()
             )
-        }
+        })
+    }
+
+    pub fn path_hint(_dir: &Path) -> String {
+        off_path().unwrap_or_else(|| "Run: qb --version".into())
     }
 
     /// What an install into `dir` as root must tell the user: the links and menu
