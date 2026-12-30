@@ -618,6 +618,25 @@ FUNCTION Include_Find$ (name$, fromRoot)
     Include_Find$ = f$
 END FUNCTION
 
+'Opens the file spec$ of an $INCLUDE (name, or name|from|to): the next lines come from it.
+'A file with $INCLUDEONCE in it is read the first time only.
+SUB Include_Open (spec$)
+    DIM f$, f2$, fh AS LONG
+    StdLib_SplitIncludeRange spec$, incRangeFrom, incRangeTo
+    IF inclevel = 100 THEN Give_Error "Too many indwelling INCLUDE files": EXIT SUB
+    f$ = Include_Find$(spec$, includingFromRoot)
+    IF Error_Happened THEN EXIT SUB
+    IF IncludeOnce_Skip%(f$, incRangeTo) THEN EXIT SUB
+    fh = 99 + inclevel + 1
+    f2$ = Source_IncludeToOpen$(f$)
+    ioFailed = 0
+    ON ERROR GOTO qberror_test
+    OPEN f2$ FOR BINARY AS #fh
+    ON ERROR GOTO qberror
+    IF ioFailed THEN Give_Error "File " + f$ + " cannot be read": EXIT SUB
+    Include_Enter f$, fh
+END SUB
+
 'The next line comes from the include file name$, open as #fh, from line incRangeFrom on.
 SUB Include_Enter (name$, fh)
     DIM skipped$, i AS LONG

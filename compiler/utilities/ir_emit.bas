@@ -3178,12 +3178,12 @@ FUNCTION IrAppBundleExe$ (p$)
     END IF
     IF _FILEEXISTS(b$) THEN EXIT FUNCTION
     ON ERROR GOTO qberror_test
-    E = 0
+    ioFailed = 0
     IF _DIREXISTS(b$) = 0 THEN MKDIR b$
-    IF E = 0 AND _DIREXISTS(b$ + "/Contents") = 0 THEN MKDIR b$ + "/Contents"
-    IF E = 0 AND _DIREXISTS(b$ + "/Contents/MacOS") = 0 THEN MKDIR b$ + "/Contents/MacOS"
+    IF ioFailed = 0 AND _DIREXISTS(b$ + "/Contents") = 0 THEN MKDIR b$ + "/Contents"
+    IF ioFailed = 0 AND _DIREXISTS(b$ + "/Contents/MacOS") = 0 THEN MKDIR b$ + "/Contents/MacOS"
     ON ERROR GOTO qberror
-    IF E THEN
+    IF ioFailed THEN
         PRINT
         PRINT "Cannot make the app bundle " + b$ + ": its folder is read-only"
         SYSTEM 1
@@ -3428,11 +3428,11 @@ SUB IrCopyPackageLibs (exe$)
             END IF
             dst$ = out$ + MID$(src$, _INSTRREV(src$, pathsep$) + 1)
             ON ERROR GOTO qberror_test
-            E = 0
+            ioFailed = 0
             fh = FREEFILE: OPEN src$ FOR BINARY AS #fh
-            IF E = 0 THEN a$ = SPACE$(LOF(fh)): GET #fh,, a$: CLOSE #fh
+            IF ioFailed = 0 THEN a$ = SPACE$(LOF(fh)): GET #fh,, a$: CLOSE #fh
             ON ERROR GOTO qberror
-            IF E THEN
+            IF ioFailed THEN
                 PRINT
                 PRINT "Cannot read " + src$ + " of package " + nm$ + " " + v$ + ": run  qbit install " + nm$ + "  again"
                 SYSTEM 1
@@ -3460,11 +3460,11 @@ SUB IrCopyPackageLibs (exe$)
             IF _FILEEXISTS(dst$) AND QuietMode = 0 THEN PRINT "Replaced " + dst$ + " with the library of " + nm$ + " " + v$
             IrPrepareOutput dst$
             ON ERROR GOTO qberror_test
-            E = 0
+            ioFailed = 0
             fh = FREEFILE: OPEN dst$ FOR BINARY AS #fh
-            IF E = 0 THEN PUT #fh,, a$: CLOSE #fh
+            IF ioFailed = 0 THEN PUT #fh,, a$: CLOSE #fh
             ON ERROR GOTO qberror
-            IF E THEN
+            IF ioFailed THEN
                 PRINT
                 PRINT "Cannot write " + dst$ + " (is the disk full?)"
                 SYSTEM 1
@@ -3509,20 +3509,20 @@ END SUB
 SUB IrPrepareOutput (path$)
     DIM fh AS LONG
     ON ERROR GOTO qberror_test
-    E = 0
+    ioFailed = 0
     IF _FILEEXISTS(path$ + ".old") THEN KILL path$ + ".old"
-    E = 0
+    ioFailed = 0
     IF _FILEEXISTS(path$) THEN KILL path$
-    IF E <> 0 AND os$ = "WIN" THEN
-        IF _FILEEXISTS(path$ + ".old") = 0 THEN E = 0: NAME path$ AS path$ + ".old"
+    IF ioFailed <> 0 AND os$ = "WIN" THEN
+        IF _FILEEXISTS(path$ + ".old") = 0 THEN ioFailed = 0: NAME path$ AS path$ + ".old"
     END IF
-    IF E = 0 THEN
+    IF ioFailed = 0 THEN
         fh = FREEFILE
         OPEN path$ FOR BINARY AS #fh
-        IF E = 0 THEN CLOSE #fh
+        IF ioFailed = 0 THEN CLOSE #fh
     END IF
     ON ERROR GOTO qberror
-    IF E THEN
+    IF ioFailed THEN
         PRINT
         PRINT "Cannot write " + path$ + ": the file is in use (is the program still running?), or it or its folder is read-only"
         SYSTEM 1

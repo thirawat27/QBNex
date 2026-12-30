@@ -138,7 +138,7 @@ DIM SHARED LevelEntered(OptMax) 'up to 64 levels supported
 DIM SHARED separgs(OptMax + 1) AS STRING
 DIM SHARED separgsUsed AS LONG 'entries of these arrays the last seperateargs call may have filled
 DIM SHARED separgs_local(OptMax + 1) AS STRING
-DIM SHARED E
+DIM SHARED ioFailed AS LONG 'set by the handler qberror_test: a statement on a file or folder failed
 DIM SHARED Error_Happened AS LONG
 DIM SHARED Error_Message AS STRING
 DIM SHARED FrontendErrorHandled AS _BYTE
@@ -167,24 +167,24 @@ END DECLARE
 
 thisinstancepid = getpid&
 IF os$ = "LNX" THEN
-    'the errors go to qberror_test (E = 1): a read-only QBNex folder is said as such
+    'the errors go to qberror_test (ioFailed): a read-only QBNex folder is said as such
     'one compiler at a time reads and writes the folder records: MKDIR of search.lock
     'fails while another holds it. OPEN ... LOCK is not enforced on macOS, so without it
     'two compilers started together took the same folder and read each other's output.
     'A lock left by a stopped compiler is passed after about five seconds.
     searchlock$ = "./target/qb-temp/search.lock"
     FOR searchtry = 1 TO 50
-        E = 0
+        ioFailed = 0
         MKDIR searchlock$
-        IF E = 0 THEN EXIT FOR
+        IF ioFailed = 0 THEN EXIT FOR
         'not made and not there: the folder is read-only, reported below
         IF _DIREXISTS(searchlock$) = 0 THEN EXIT FOR
         _DELAY 0.1
     NEXT
-    E = 0
+    ioFailed = 0
     fh = FREEFILE
     OPEN "./target/qb-temp/tempfoldersearch.bin" FOR RANDOM AS #fh LEN = LEN(tempfolderindex)
-    IF E THEN ReportNoBuildFolder
+    IF ioFailed THEN ReportNoBuildFolder
     tempfolderrecords = LOF(fh) / LEN(tempfolderindex)
     i = 1
     IF tempfolderrecords = 0 THEN
@@ -218,32 +218,32 @@ IF os$ = "LNX" THEN
     END IF
     CLOSE #fh
     IF _DIREXISTS(searchlock$) THEN RMDIR searchlock$
-    E = 0
+    ioFailed = 0
     IF i > 1 THEN
         tmpdir$ = "./target/qb-temp" + str2$(i) + "/"
         IF _DIREXISTS(tmpdir$) = 0 THEN
             MKDIR tmpdir$
         END IF
     END IF
-    E = 0
+    ioFailed = 0
     OPEN tmpdir$ + "temp.bin" FOR OUTPUT LOCK WRITE AS #26
     'locked: another compiler read the records at the same moment and took this folder,
     'so the next one is tried, as on Windows. Only a folder that cannot be made ends it.
-    DO WHILE E
+    DO WHILE ioFailed
         i = i + 1
         IF i = 1000 THEN ReportNoBuildFolder
         tmpdir$ = "./target/qb-temp" + str2$(i) + "/"
         IF _DIREXISTS(tmpdir$) = 0 THEN MKDIR tmpdir$
         IF _DIREXISTS(tmpdir$) = 0 THEN ReportNoBuildFolder
-        E = 0
+        ioFailed = 0
         OPEN tmpdir$ + "temp.bin" FOR OUTPUT LOCK WRITE AS #26
     LOOP
 ELSE
     ON ERROR GOTO qberror_test
-    E = 0
+    ioFailed = 0
     i = 1
     OPEN tmpdir$ + "temp.bin" FOR OUTPUT LOCK WRITE AS #26
-    DO WHILE E
+    DO WHILE ioFailed
         i = i + 1
         IF i = 1000 THEN ReportNoBuildFolder
         IF _DIREXISTS(".\target\qb-temp" + str2$(i)) = 0 THEN MKDIR ".\target\qb-temp" + str2$(i)
@@ -251,7 +251,7 @@ ELSE
         IF _DIREXISTS(".\target\qb-temp" + str2$(i)) = 0 THEN ReportNoBuildFolder
         'this branch is Windows only (Linux and macOS take the one above)
         tmpdir$ = ".\target\qb-temp" + str2$(i) + "\"
-        E = 0
+        ioFailed = 0
         OPEN tmpdir$ + "temp.bin" FOR OUTPUT LOCK WRITE AS #26
     LOOP
 END IF
@@ -1160,21 +1160,8 @@ forceInclude:
                 END IF
             END IF
 
-            StdLib_SplitIncludeRange a$, incRangeFrom, incRangeTo
-            IF inclevel = 100 THEN a$ = "Too many indwelling INCLUDE files": GOTO errmes
-            '1. Find the file
-            f$ = Include_Find$(a$, includingFromRoot)
+            Include_Open a$
             IF Error_Happened THEN GOTO errmes
-            fh = 99 + inclevel + 1
-            'a file with $INCLUDEONCE in it is read the first time only
-            IF IncludeOnce_Skip%(f$, incRangeTo) = 0 THEN
-                qberrorhappened = -2 '***
-                OPEN Source_IncludeToOpen$(f$) FOR BINARY AS #fh
-qberrorhappened2: '***
-                IF qberrorhappened <> -2 THEN qberrorhappened = 0: a$ = "File " + f$ + " cannot be read": GOTO errmes
-                qberrorhappened = 0 'opened: a later internal error must not RESUME into this loop
-                Include_Enter f$, fh
-            END IF
         END IF 'fall through to next section...
         '--------------------
         DO WHILE inclevel

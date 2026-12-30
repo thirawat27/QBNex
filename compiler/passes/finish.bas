@@ -192,27 +192,9 @@ IF HasErrors% THEN ExitCompilerProcess
 IrFinish outputfile_cmd$
 
 qberror_test:
-E = 1
+ioFailed = 1
 RESUME NEXT
 
 qberror:
-
-'not for the source file or an $INCLUDE file that cannot be opened (qberrorhappened
-'-1 is the probe that opens the source, -2 and -3 open an include; 53 file not found,
-'76 path not found, 75 access denied): "Cannot locate source file" or "File ... cannot
-'be read" follows
-IF NOT ((ERR = 53 OR ERR = 75 OR ERR = 76) AND qberrorhappened < 0) THEN PRINT "QIR: internal error"; ERR; "at line"; _ERRORLINE; _INCLERRORLINE; _INCLERRORFILE$
-
-qberrorhappenedvalue = qberrorhappened
-qberrorhappened = 1
-
-IF qberrorhappenedvalue >= 0 THEN
-    a$ = "UNEXPECTED INTERNAL COMPILER ERROR! (error" + STR$(ERR) + " at compiler line" + STR$(_ERRORLINE) + ")": GOTO errmes 'internal comiler error
-END IF
-
-
-IF qberrorhappenedvalue = -1 THEN RESUME qberrorhappened1
-IF qberrorhappenedvalue = -2 THEN RESUME qberrorhappened2
-IF qberrorhappenedvalue = -3 THEN RESUME qberrorhappened3
-END
-
+PRINT "QIR: internal error"; ERR; "at line"; _ERRORLINE; _INCLERRORLINE; _INCLERRORFILE$
+a$ = "UNEXPECTED INTERNAL COMPILER ERROR! (error" + STR$(ERR) + " at compiler line" + STR$(_ERRORLINE) + ")": GOTO errmes

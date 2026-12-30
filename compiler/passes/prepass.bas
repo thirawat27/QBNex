@@ -878,22 +878,8 @@ forceInclude_prepass:
             END IF
         END IF
 
-        StdLib_SplitIncludeRange a$, incRangeFrom, incRangeTo
-        IF inclevel = 100 THEN a$ = "Too many indwelling INCLUDE files": GOTO errmes
-        '1. Find the file
-        f$ = Include_Find$(a$, includingFromRoot)
+        Include_Open a$
         IF Error_Happened THEN GOTO errmes
-        fh = 99 + inclevel + 1
-        'a file with $INCLUDEONCE in it is read the first time only
-        IF IncludeOnce_Skip%(f$, incRangeTo) = 0 THEN
-            qberrorhappened = -3
-            'We're using the faster LINE INPUT, which requires a BINARY open.
-            OPEN Source_IncludeToOpen$(f$) FOR BINARY AS #fh
-qberrorhappened3:
-            IF qberrorhappened <> -3 THEN qberrorhappened = 0: a$ = "File " + f$ + " cannot be read": GOTO errmes
-            qberrorhappened = 0 'opened: a later internal error must not RESUME into this loop
-            Include_Enter f$, fh
-        END IF
     END IF 'fall through to next section...
     '--------------------
     DO WHILE inclevel

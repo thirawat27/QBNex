@@ -76,7 +76,6 @@ viFileVersionNum$ = "": viProductVersionNum$ = "": viCompanyName$ = ""
 viFileDescription$ = "": viFileVersion$ = "": viInternalName$ = ""
 viLegalCopyright$ = "": viLegalTrademarks$ = "": viOriginalFilename$ = ""
 viProductName$ = "": viProductVersion$ = "": viComments$ = "": viWeb$ = ""
-qberrorhappened = 0
 FOR i = 1 TO 27: defineaz(i) = "SINGLE": defineextaz(i) = "!": NEXT
 controllevel = 0
 findidsecondarg$ = "": findanotherid = 0: findidinternal = 0: currentid = 0
@@ -202,10 +201,11 @@ NEXT
 'temp folder lock #26 stays held (no close/relock window)
 
 
-qberrorhappened = -1
+ioFailed = 0
+ON ERROR GOTO qberror_test
 OPEN sourcefile$ FOR INPUT AS #1
-qberrorhappened1:
-IF qberrorhappened = 1 THEN
+ON ERROR GOTO qberror
+IF ioFailed THEN
     PRINT
     PRINT "Cannot locate source file: " + sourcefile$
     IF ConsoleMode THEN SYSTEM 1
@@ -213,7 +213,6 @@ IF qberrorhappened = 1 THEN
 ELSE
     CLOSE #1
 END IF
-qberrorhappened = 0
 
 reginternal
 
