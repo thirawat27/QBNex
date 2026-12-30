@@ -1,0 +1,3 @@
+$CONSOLE:ONLY
+x = 2
+PRINT x ^ -NOT 0

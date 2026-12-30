@@ -1,0 +1,3 @@
+$CONSOLE:ONLY
+FOR i = 1 TO 2
+NEXT i,
