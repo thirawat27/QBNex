@@ -99,182 +99,135 @@ END FUNCTION
 'The first call for an expression: checks its brackets and joins the signs + and - to what follows.
 'n is the number of elements of a$ (kept up to date by this and the next procedures).
 SUB PrepareSigns (a$, n)
-    'Quick check for duplicate binary operations: the first pair of equal
-    'neighbours AND, OR, XOR, IMP or EQV (searched in the line; no element
-    'contains the separator, so a match is a pair of whole elements)
+    CheckDoubledOperators a$
+    IF Error_Happened THEN EXIT SUB
+    CheckBrackets a$
+    IF Error_Happened THEN EXIT SUB
+    DropExtraSigns a$, n
+    MarkNegations a$, n
+END SUB
+
+'An error for a binary operator written twice (a AND AND b): the first such pair of the line.
+'No element contains the separator, so a match is a pair of whole elements.
+SUB CheckDoubledOperators (a$)
     uppercasea$ = sp + UCASE$(a$) + sp
     dupat = 0: dupop$ = ""
     FOR i = 1 TO 5
-        SELECT CASE i
-            CASE 1: temp1$ = "AND"
-            CASE 2: temp1$ = "OR"
-            CASE 3: temp1$ = "XOR"
-            CASE 4: temp1$ = "IMP"
-            CASE 5: temp1$ = "EQV"
-        END SELECT
-        x = INSTR(uppercasea$, sp + temp1$ + sp + temp1$ + sp)
-        IF x THEN
-            IF dupat = 0 OR x < dupat THEN dupat = x: dupop$ = temp1$
-        END IF
+        operator$ = RTRIM$(MID$("AND OR  XOR IMP EQV ", i * 4 - 3, 4))
+        x = INSTR(uppercasea$, sp + operator$ + sp + operator$ + sp)
+        IF x <> 0 AND (dupat = 0 OR x < dupat) THEN dupat = x: dupop$ = operator$
     NEXT
-    IF dupat THEN Give_Error "Error: " + dupop$ + " " + dupop$: EXIT SUB
+    IF dupat THEN Give_Error "Error: " + dupop$ + " " + dupop$
+END SUB
 
-    '----------------A. 'Quick' mismatched brackets check----------------
+'An error for a bracket without its partner.
+SUB CheckBrackets (a$)
+    a2$ = sp + a$ + sp
     b = 0
-    a2$ = sp + a$ + sp
-    b1$ = sp + "(" + sp
-    b2$ = sp + ")" + sp
     i = 1
-findmmb:
-    i1 = INSTR(i, a2$, b1$)
-    i2 = INSTR(i, a2$, b2$)
-    i3 = i1
-    IF i2 THEN
-        IF i1 = 0 THEN
-            i3 = i2
+    DO
+        opens = INSTR(i, a2$, sp + "(" + sp)
+        closes = INSTR(i, a2$, sp + ")" + sp)
+        IF opens = 0 AND closes = 0 THEN EXIT DO
+        IF closes = 0 OR (opens <> 0 AND opens < closes) THEN
+            b = b + 1
+            i = opens + 2
         ELSE
-            IF i2 < i1 THEN i3 = i2
+            b = b - 1
+            i = closes + 2
         END IF
-    END IF
-    IF i3 THEN
-        IF i3 = i1 THEN b = b + 1
-        IF i3 = i2 THEN b = b - 1
-        i = i3 + 2
         IF b < 0 THEN Give_Error "Missing (": EXIT SUB
-        GOTO findmmb
-    END IF
-    IF b > 0 THEN Give_Error "Missing )": EXIT SUB
+    LOOP
+    IF b > 0 THEN Give_Error "Missing )"
+END SUB
 
-    '----------------B. 'Quick' correction of over-use of +,- ----------------
-    'note: the results of this change are beneficial to foolayout
-    a2$ = sp + a$ + sp
+'Signs that do nothing: ++ is +, -+ is -, two minus signs after an operator go, and so does a
+'unary plus (QBasic accepts x = +5, PRINT +5, 2 * +3 and f(+1)). A "+" with nothing after it is
+'kept, so the usual error is still reported.
+SUB DropExtraSigns (a$, n)
+    DropPlusAfter a$, n, "+"
+    DropPlusAfter a$, n, "-"
 
-    'rule 1: change ++ to +
-rule1:
-    i = INSTR(a2$, sp + "+" + sp + "+" + sp)
-    IF i THEN
-        a2$ = LEFT$(a2$, i + 2) + RIGHT$(a2$, LEN(a2$) - i - 4)
-        a$ = MID$(a2$, 2, LEN(a2$) - 2)
-        n = n - 1
-        GOTO rule1
-    END IF
-
-    'rule 2: change -+ to -
-rule2:
-    i = INSTR(a2$, sp + "-" + sp + "+" + sp)
-    IF i THEN
-        a2$ = LEFT$(a2$, i + 2) + RIGHT$(a2$, LEN(a2$) - i - 4)
-        a$ = MID$(a2$, 2, LEN(a2$) - 2)
-        n = n - 1
-        GOTO rule2
-    END IF
-
-    'rule 3: change anyoperator-- to anyoperator
-rule3:
-    IF INSTR(a2$, sp + "-" + sp + "-" + sp) THEN
-        FOR i = 1 TO n - 2
-            IF isoperator(getelement(a$, i)) THEN
-                IF getelement(a$, i + 1) = "-" THEN
-                    IF getelement(a$, i + 2) = "-" THEN
-                        removeelements a$, i + 1, i + 2, 0
-                        a2$ = sp + a$ + sp
-                        n = n - 2
-                        GOTO rule3
-                    END IF
-                END IF
-            END IF
-        NEXT
-    END IF 'rule 3
-
-    'rule 4: drop a unary plus (QBasic accepts x = +5, PRINT +5, 2 * +3 and f(+1)): a "+"
-    'that starts the expression or follows an operator, "(" or "," has no effect. A "+"
-    'with nothing after it is kept, so the usual error is still reported.
-rule4:
-    IF INSTR(sp + a$ + sp, sp + "+" + sp) THEN
-        FOR i = 1 TO n - 1
-            IF getelement(a$, i) = "+" THEN
-                uplus = 0
-                IF i = 1 THEN
-                    uplus = 1
-                ELSE
-                    a2$ = getelement(a$, i - 1)
-                    IF a2$ = "(" OR a2$ = "," THEN uplus = 1
-                    IF isoperator(a2$) THEN uplus = 1
-                END IF
-                IF uplus THEN
-                    removeelements a$, i, i, 0
-                    n = n - 1
-                    GOTO rule4
-                END IF
-            END IF
-        NEXT
-    END IF 'rule 4
-
-    '----------------C. 'Quick' location of negation----------------
-    'note: the results of this change are beneficial to foolayout
-
-    'for numbers...
-    'before: anyoperator,-,number
-    'after:  anyoperator,-number
-
-    'for variables...
-    'before: anyoperator,-,variable
-    'after:  anyoperator,CHR$(241),variable
-
-    'exception for numbers followed by ^... (they will be bracketed up along with the ^ later)
-    'before: anyoperator,-,number,^
-    'after:  anyoperator,CHR$(241),number,^
-
-    'only elements starting with "-" change here: none, no scan
-    IF INSTR(sp + a$, sp + "-") = 0 THEN GOTO negscandone
-    FOR i = 1 TO n - 1
-        IF i > n - 1 THEN EXIT FOR 'n changes, so manually exit if required
-
-        IF ASC(getelement(a$, i)) = 45 THEN '-
-
-            neg = 0
-            IF i = 1 THEN
-                neg = 1
+    IF INSTR(sp + a$ + sp, sp + "-" + sp + "-" + sp) THEN
+        i = 1
+        DO WHILE i <= n - 2
+            drop = 0
+            IF getelement(a$, i + 1) = "-" AND getelement(a$, i + 2) = "-" THEN drop = isoperator(getelement(a$, i))
+            IF drop THEN
+                removeelements a$, i + 1, i + 2, 0
+                n = n - 2
             ELSE
-                a2$ = getelement(a$, i - 1)
-                c = ASC(a2$)
-                IF c = 40 OR c = 44 THEN '(,
-                    neg = 1
-                ELSE
-                    IF isoperator(a2$) THEN neg = 1
-                END IF '()
-            END IF 'i=1
-            IF neg = 1 THEN
+                i = i + 1
+            END IF
+        LOOP
+    END IF
 
-                a2$ = getelement(a$, i + 1)
-                c = ASC(a2$)
-                IF c >= 48 AND c <= 57 THEN
-                    c2 = 0: IF i < n - 1 THEN c2 = ASC(getelement(a$, i + 2))
-                    IF c2 <> 94 THEN 'not ^
-                        'number...
-                        i2 = INSTR(a2$, ",")
-                        IF i2 AND ASC(a2$, i2 + 1) <> 38 THEN '&H/&O/&B values don't need the assumed negation
-                            a2$ = "-" + LEFT$(a2$, i2) + "-" + RIGHT$(a2$, LEN(a2$) - i2)
-                        ELSE
-                            a2$ = "-" + a2$
-                        END IF
-                        removeelements a$, i, i + 1, 0
-                        insertelements a$, i - 1, a2$
-                        n = n - 1
+    IF INSTR(sp + a$ + sp, sp + "+" + sp) THEN
+        i = 1
+        DO WHILE i <= n - 1
+            drop = 0
+            IF getelement(a$, i) = "+" THEN drop = IsUnaryAt(a$, i)
+            IF drop THEN
+                removeelements a$, i, i, 0
+                n = n - 1
+            ELSE
+                i = i + 1
+            END IF
+        LOOP
+    END IF
+END SUB
 
-                        GOTO negdone
+'Takes away every "+" that comes right after sign$.
+SUB DropPlusAfter (a$, n, sign$)
+    a2$ = sp + a$ + sp
+    DO
+        i = INSTR(a2$, sp + sign$ + sp + "+" + sp)
+        IF i = 0 THEN EXIT DO
+        a2$ = LEFT$(a2$, i + 2) + MID$(a2$, i + 5)
+        n = n - 1
+    LOOP
+    a$ = MID$(a2$, 2, LEN(a2$) - 2)
+END SUB
 
-                    END IF
+'Whether a sign that is element i of a$ belongs to what follows it: it is the first element, or
+'comes after an operator, "(" or ",".
+FUNCTION IsUnaryAt (a$, i)
+    IF i = 1 THEN IsUnaryAt = 1: EXIT FUNCTION
+    e$ = getelement(a$, i - 1)
+    IF e$ = "(" OR e$ = "," THEN IsUnaryAt = 1: EXIT FUNCTION
+    IF isoperator(e$) THEN IsUnaryAt = 1
+END FUNCTION
+
+'A minus sign that is a negation is joined to the number after it. In front of a variable, and
+'of a number with a ^ after it (they get brackets along with the ^ later), it becomes the
+'element CHR$(241).
+SUB MarkNegations (a$, n)
+    'only elements starting with "-" change here: none, no scan
+    IF INSTR(sp + a$, sp + "-") = 0 THEN EXIT SUB
+    i = 1
+    DO WHILE i <= n - 1 'n changes
+        neg = 0
+        IF ASC(getelement(a$, i)) = 45 THEN neg = IsUnaryAt(a$, i)
+        IF neg THEN
+            a2$ = getelement(a$, i + 1)
+            c = ASC(a2$)
+            isnumber = (c >= 48 AND c <= 57)
+            IF isnumber <> 0 AND i < n - 1 THEN isnumber = (ASC(getelement(a$, i + 2)) <> 94) 'not ^
+            IF isnumber THEN
+                i2 = INSTR(a2$, ",")
+                IF i2 THEN
+                    '&H/&O/&B values don't need the assumed negation
+                    IF ASC(a2$, i2 + 1) <> 38 THEN a2$ = LEFT$(a2$, i2) + "-" + MID$(a2$, i2 + 1)
                 END IF
-
-                'not a number (or for exceptions)...
+                removeelements a$, i, i + 1, 0
+                insertelements a$, i - 1, "-" + a2$
+                n = n - 1
+            ELSE
                 replaceelement a$, i, CHR$(241)
-
-            END IF 'isoperator
-        END IF '-
-negdone:
-    NEXT
-negscandone:
+            END IF
+        END IF
+        i = i + 1
+    LOOP
 END SUB
 
 'Puts {} around the right side of ^ where it starts with a negation. pownegused: brackets were added.
