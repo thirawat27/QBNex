@@ -433,6 +433,10 @@ impl Chat {
                 messages.push(json!({"role": "assistant", "content": content}));
                 continue;
             }
+            // an answer may be empty, but the service refuses to get an empty one back
+            if *r == Role::Assistant && t.is_empty() {
+                continue;
+            }
             let pics = self.images_of(i);
             if pics.is_empty() {
                 messages.push(json!({"role": role_name(*r, "assistant"), "content": t}));
