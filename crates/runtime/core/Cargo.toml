@@ -90,7 +90,7 @@ xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 x11-dl = "2.21"
 # _SCREENIMAGE, _SCREENCLICK and _SCREENPRINT on Wayland with no X server: the desktop portal
 # over the session D-Bus. Pure Rust; the runtime it brings drives the connection in block_on.
-zbus = { version = "6.6.0", default-features = false, features = ["default-rt"] }
+zbus = { version = "6.10.0", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(unix)'.dependencies]
 # fcntl record locks and flock for LOCK / UNLOCK and OPEN ... LOCK.
