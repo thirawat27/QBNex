@@ -66,6 +66,13 @@ pub fn package_files(dir: &Path, m: &Manifest, platform: &str) -> Result<Vec<Str
     for rel in &set {
         manifest::check_rel_path(rel)?;
     }
+    // Windows and macOS keep one of the two, so qbit install refuses such a zip
+    let mut seen = std::collections::HashMap::new();
+    for rel in &set {
+        if let Some(other) = seen.insert(rel.to_lowercase(), rel) {
+            return Err(format!("{other} and {rel} differ in letter case only: rename one file, or write its name in {} as it is on the disk", manifest::FILE));
+        }
+    }
     Ok(set.into_iter().collect())
 }
 

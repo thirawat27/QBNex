@@ -506,6 +506,15 @@ fn pack_is_the_same_bytes_every_time() {
     let out = e.run(&["pack", bad.to_str().unwrap()]);
     assert_eq!(out.code, 1);
     assert!(out.stderr.contains("bas/broken.bas is missing"), "{}", out.stderr);
+
+    // package.toml spells the file as Windows also finds it: both names got into the zip,
+    // and `qbit install` refused it
+    let two = e.package("cased", "1.0.0", "");
+    std::fs::write(two.join("bas").join("CASED.bas"), "' cased 1.0.0\n").unwrap();
+    std::fs::write(two.join("package.toml"), read(&two.join("package.toml")).replace("bas/cased.bas", "bas/CASED.bas")).unwrap();
+    let out = e.run(&["pack", two.to_str().unwrap()]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(out.stderr.contains("differ in letter case only"), "{}", out.stderr);
 }
 
 #[test]
