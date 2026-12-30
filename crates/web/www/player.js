@@ -411,6 +411,7 @@ export class QBNexPlayer {
   /** Starts (or restarts) the program. */
   async start() {
     if (!this.program && !(await this.load())) return;
+    if (this.closed) return; // taken off the page, perhaps while it loaded
     if (!this.audio && typeof AudioContext !== 'undefined') {
       try {
         this.audio = new AudioContext();
@@ -520,7 +521,7 @@ export class QBNexPlayer {
       this.fail(`The program stopped: ${r.message}`);
     }
     // after the bar has taken its place, so the last line is in view
-    this.print(r.stdout);
+    if (r.stdout !== null) this.print(r.stdout);
   }
 
   /** Shows what a program without a screen wrote to its console. */
@@ -601,6 +602,7 @@ export class QBNexPlayer {
       if (this.consoleOnly && (e.ctrlKey || e.metaKey) && /^(c|C|a|A)$/.test(e.key)) return;
       e.preventDefault();
       const ev = q().keyEvent(e, pressed);
+      if (pressed) this.audio?.resume?.();
       if (ev && pressed) this.down.set(e.code, [q().EVENT_KEY, 0, 0, ...ev.slice(3)]);
       else this.down.delete(e.code);
       this.send(ev);
@@ -629,11 +631,17 @@ export class QBNexPlayer {
     c.addEventListener('wheel', (e) => {
       if (!this.busy || !q()) return;
       e.preventDefault();
-      this.send([q().EVENT_WHEEL, e.deltaY < 0 ? 1 : -1, ...at(e), 0, 0]);
+      this.wheel ??= new (q().WheelNotches)();
+      const notches = this.wheel.take(e);
+      for (let i = 0; i < Math.abs(notches); i++) this.send([q().EVENT_WHEEL, Math.sign(notches), ...at(e), 0, 0]);
     }, { passive: false });
     c.addEventListener('contextmenu', (e) => e.preventDefault());
     // keys typed while the screen has no focus would scroll the page or go nowhere
-    this.onClick = () => this.view.focus();
+    // (a browser lets a page make sound only after a click or a key: any of the player's counts)
+    this.onClick = () => {
+      this.audio?.resume?.();
+      this.view.focus();
+    };
     this.host.addEventListener('click', this.onClick);
   }
 }

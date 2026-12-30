@@ -65,7 +65,7 @@
   </section>
 </main>
 <script type="module">
-import { SoundOut, keyEvent, compileWasm, RING, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE, EVENT_WHEEL } from './qbnex.js';
+import { SoundOut, WheelNotches, keyEvent, compileWasm, RING, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE, EVENT_WHEEL } from './qbnex.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('screen');
@@ -133,7 +133,8 @@ canvas.addEventListener('mouseup', (e) => {
   down.delete(e.button);
   send([EVENT_BUTTON, BUTTON[e.button], 0, ...at(e), 0]);
 });
-canvas.addEventListener('wheel', (e) => { if (busy) { e.preventDefault(); send([EVENT_WHEEL, e.deltaY < 0 ? 1 : -1, ...at(e), 0, 0]); } }, { passive: false });
+const wheel = new WheelNotches();
+canvas.addEventListener('wheel', (e) => { if (busy) { e.preventDefault(); const n = wheel.take(e); for (let i = 0; i < Math.abs(n); i++) send([EVENT_WHEEL, Math.sign(n), ...at(e), 0, 0]); } }, { passive: false });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // sound: PCM chunks from the worker, played back to back
@@ -169,7 +170,7 @@ worker.onmessage = ({ data }) => {
     busy = false;
     $('run').disabled = false;
     draw(r.frame);
-    $('stdout').textContent = r.stdout;
+    if (r.stdout !== null) $('stdout').textContent = r.stdout;
     const t = `${r.ms.toFixed(0)} ms`;
     let status = `stopped: ${r.message}`;
     if (r.status === 0) status = `finished (exit code ${r.exitCode}, ${t})`;

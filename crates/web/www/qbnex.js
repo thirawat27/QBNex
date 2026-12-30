@@ -89,6 +89,28 @@ export const EVENT_BUTTON = 2; // a button (0 left, 1 right, 2 middle), b down, 
 export const EVENT_MOVE = 3; // a x, b y
 export const EVENT_WHEEL = 4; // a direction (1 up, -1 down), b x, c y
 
+/**
+ * Turns wheel events into notches, as the window of a desktop program does: a mouse wheel
+ * gives one per step, a touchpad one for each stretch of its many small movements, and
+ * sideways scrolling none.
+ */
+export class WheelNotches {
+  static UNITS = 120; // of `wheelDeltaY`, for a step of a mouse wheel
+  /** The same units in a pixel, a line and a page of `deltaY`, where there is no `wheelDeltaY`. */
+  static PER_DELTA = [1.2, 40, 120];
+  sum = 0;
+
+  /** The notches a wheel event completes: above 0 up, below 0 down. */
+  take(e) {
+    const up = e.wheelDeltaY ?? -e.deltaY * WheelNotches.PER_DELTA[e.deltaMode ?? 0];
+    if (up * this.sum < 0) this.sum = 0; // turned round: what was left of the other way goes
+    this.sum += up;
+    const notches = Math.trunc(this.sum / WheelNotches.UNITS);
+    this.sum -= notches * WheelNotches.UNITS;
+    return notches;
+  }
+}
+
 /** Event ring the page shares with worker.js (Int32Array): [0] events written, [1] events read, then RING slots of 6 ints. */
 export const RING = 256;
 
@@ -431,8 +453,9 @@ export class QBNex {
     try {
       status = this.x.qb_web_run(ps, src.length, pi, inp.length);
     } catch (e) {
-      // a trap (e.g. an unsupported import or a VM abort): the instance state is gone
-      return { status: 3, exitCode: 0, error: 0, line: 0, message: String(e && e.message || e), stdout: '', screenText: '', frame: null };
+      // a trap (e.g. an unsupported import or a VM abort): the instance state is gone, and
+      // with it the console text (null: what was streamed so far is all there is)
+      return { status: 3, exitCode: 0, error: 0, line: 0, message: String(e && e.message || e), stdout: null, screenText: '', frame: null };
     } finally {
       try {
         this.x.qb_web_free(ps, src.length);

@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SoundOut, QBNex, compileWasm, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE } from '../www/qbnex.js';
+import { SoundOut, QBNex, compileWasm, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE, EVENT_WHEEL } from '../www/qbnex.js';
 import { normalizeBundle, loadBundle, mergeSaved, applyChanges, pathKey, decodeBase64, MemoryStore, IdbStore, wasmModule, QBNexPlayer, QBNexPlayerElement } from '../www/player.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -533,6 +533,51 @@ const typed = (k, code = `Key${k.toUpperCase()}`) => ({ key: k, code, ctrlKey: f
   fire(p.canvas, 'mouseup', { button: 0, clientX: 900, clientY: -30 });
   const l = got();
   check('drag outside', l.length === 2 && same(l[0], [EVENT_MOVE, 639, 0, 0, 0, 0]) && same(l[1], [EVENT_BUTTON, 0, 0, 639, 0, 0]), l);
+}
+
+// the wheel: a step of a mouse is a notch, small movements add up, sideways is nothing
+{
+  const { p, fire, got } = await onPage('QIR 1\n');
+  const wheel = (props) => {
+    fire(p.canvas, 'wheel', { clientX: 5, clientY: 6, deltaMode: 0, ...props });
+    return got().map((e) => (e[0] === EVENT_WHEEL && e[2] === 5 && e[3] === 6 ? e[1] : 'wrong'));
+  };
+  check('wheel up', same(wheel({ deltaY: -100, wheelDeltaY: 120 }), [1]));
+  check('wheel down in lines', same(wheel({ deltaY: 3, deltaMode: 1 }), [-1]));
+  check('wheel sideways', same(wheel({ deltaX: 50, deltaY: 0, wheelDeltaY: 0 }), []));
+  const small = [];
+  for (let i = 0; i < 40; i++) small.push(...wheel({ deltaY: -5, wheelDeltaY: 6 }));
+  check('wheel of a touchpad', same(small, [1, 1]), small);
+  check('wheel two notches', same(wheel({ deltaY: 200, wheelDeltaY: -240 }), [-1, -1]));
+}
+
+// a program that stopped without a result keeps the text it had written
+{
+  const { p } = await onPage(consoleQir);
+  p.message({ type: 'stdout', text: 'line 1\n' });
+  p.done({ status: 3, message: 'unreachable', stdout: null, frame: null }, []);
+  check('console text after a trap', p.console.textContent === 'line 1\n', p.console.textContent);
+}
+
+// any click or key lets the sound start, on a console too
+{
+  const { host, p, fire } = await onPage(consoleQir);
+  let resumed = 0;
+  p.audio = { resume: () => resumed++, close() {} };
+  fire(host, 'click');
+  fire(p.console, 'keydown', typed('a'));
+  check('sound after a click and a key', resumed === 2, resumed);
+}
+
+// a player taken off the page while its program loads does not start it
+{
+  const { p } = await onPage('QIR 1\n');
+  const program = p.program;
+  p.program = null;
+  p.load = async () => { p.close(); p.program = program; return true; };
+  const before = workers.length;
+  await p.start();
+  check('closed while loading', workers.length === before, workers.length - before);
 }
 
 // files that could not be kept (the browser's quota): the page says so, and the next
