@@ -78,6 +78,10 @@ SUB ParseExpression (exp$)
                 IF op = 0 AND LEFT$(OName$(P), 1) = "_" AND qbnexprefix_set = 1 THEN
                     'try again without prefix
                     op = INSTR(startAt, exp$, MID$(OName$(P), 2))
+                    DO WHILE op > 1 'not the SEC inside _ARCSEC
+                        IF PP_IsNameChar%(MID$(exp$, op - 1, 1)) = 0 THEN EXIT DO
+                        op = INSTR(op + 1, exp$, MID$(OName$(P), 2))
+                    LOOP
                     IF op > 0 THEN
                         exp$ = LEFT$(exp$, op - 1) + "_" + MID$(exp$, op)
                         lowest = lowest + 1
