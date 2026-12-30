@@ -220,7 +220,7 @@ JIT คอมไพล์โค้ดที่ใช้ `_FLOAT` ได้ แ�
 - `FRE` คืนค่าคงที่: 16777216 สำหรับ `FRE(-1)` และ `SETMEM(n)`, 30000 สำหรับ `FRE(-2)`
   และ 60000 สำหรับกรณีอื่น `TRON` และ `TROFF` ไม่ทำอะไร `FILEATTR(n, 2)` คืนเลขที่ใช้แทน
   ไฟล์ที่เปิดอยู่ ไม่ใช่ DOS handle ส่วน `IOCTL` และ `IOCTL$` กับไฟล์ที่เปิดอยู่จะเกิด
-  illegal function call (error 5)
+  illegal function call (error 5) และ `WIDTH #n, columns` เกิด error นี้เสมอ
 - `KEY ON`, `KEY OFF`, `KEY LIST` และ `KEY n, text$` คอมไพล์ได้แต่ไม่ทำอะไร:
   ไม่มีแถบปุ่มฟังก์ชันและไม่มี soft key ส่วน `KEY(n) ON|OFF|STOP` ใช้ได้
 - `PUT #` และ `GET #` ของ array ของ string ความยาวไม่คงที่ทั้งตัว (QB64 ไม่รับ) ทำทีละสมาชิก
