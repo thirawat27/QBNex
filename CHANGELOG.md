@@ -65,6 +65,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - VS Code: `-O` and `--Output` in the compiler arguments name the program too, as `-o` does.
 - Web player: a new run and a stopped program end the sound that still waited, files that do not fit end the run with a message, and many Backspaces in the console text take no time.
 - `qb web` leaves the page of an earlier `qb web -s` out of the bundle.
+- `OPTION _EXPLICIT` followed by other statements on its line (`OPTION _EXPLICIT: DIM a AS LONG: PRINT a`) runs them once; they ran twice.
+- `$IMPORT:'json'` compiles in a program with `OPTION _EXPLICIT`, and so does `RUN label`.
+- `RUN` with a string constant (`CONST menu = "menu": RUN menu`) starts that program.
+- `CONST` works out a whole number above 18446744073709551615 as a floating-point one (`CONST p = 2 ^ 70`); it became the largest number of 64 bits. A minus before a power after `AND`, `OR`, `NOT` or `MOD` counts as it does at run time: `CONST m = 30 AND -3 ^ 2` is 22, not 8.
+- A negative `&H`, `&O` or `&B` number before `^` is one value: `&HFFFE ^ 2` is 4, not -4.
+- `- - x ^ 2`, `$NOPREFIX` with `ARCSEC`, `ARCCSC` and `ARCCOT` in a `CONST`, `FOR EACH v IN a( )`, code after an `END SUB` that has a line number, and `DATA` with the word `THEN` or a bracket inside `TRY` were errors.
+- An array of more than 64 dimensions, `LEN(a())` of a whole array, `NEXT i,` and extra text after `OPTION` are reported; the compiler stopped with an internal error, or accepted them.
+- A program with thousands of variables of a `TYPE` compiles many times faster: 4,000 of them take 3 seconds instead of 41.
 - Web: the single file of `qb web -s` runs when it is opened from the disk in Chrome. It stopped with "worker: could not start".
 
 ### Security
