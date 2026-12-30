@@ -156,7 +156,7 @@ FUNCTION TopLevelRuntime_TakeData$ (lineText$)
             IF UCASE$(MID$(code, i, wordEnd - i)) = "DATA" THEN
                 'a statement: first in the line, after a ":" or after the line number
                 before = StdLib_TrimBlank$(LEFT$(code, i - 1))
-                IF LEN(before) = 0 OR RIGHT$(before, 1) = ":" OR TopLevelRuntime_IsLineNumber%(before) THEN
+                IF LEN(before) = 0 OR RIGHT$(before, 1) = ":" OR SyntaxExt_IsLineNumber%(before) THEN
                     dataEnd = SyntaxExt_SkipData&(code, wordEnd)
                     IF LEN(taken) THEN taken = taken + ":"
                     taken = taken + MID$(code, i, dataEnd - i)
@@ -178,15 +178,7 @@ FUNCTION TopLevelRuntime_WithoutNumber$ (upperLine$)
     TopLevelRuntime_WithoutNumber$ = upperLine$
     IF INSTR(DECIMAL_DIGITS, LEFT$(upperLine$, 1)) = 0 THEN EXIT FUNCTION
     p = INSTR(upperLine$, " ")
-    IF p > 0 THEN IF TopLevelRuntime_IsLineNumber%(LEFT$(upperLine$, p - 1)) THEN TopLevelRuntime_WithoutNumber$ = StdLib_LTrimBlank$(MID$(upperLine$, p + 1))
-END FUNCTION
-
-FUNCTION TopLevelRuntime_IsLineNumber% (text$)
-    DIM i AS LONG
-    FOR i = 1 TO LEN(text$)
-        IF INSTR("0123456789.", MID$(text$, i, 1)) = 0 THEN EXIT FUNCTION
-    NEXT
-    TopLevelRuntime_IsLineNumber% = -1
+    IF p > 0 THEN IF SyntaxExt_IsLineNumber%(LEFT$(upperLine$, p - 1)) THEN TopLevelRuntime_WithoutNumber$ = StdLib_LTrimBlank$(MID$(upperLine$, p + 1))
 END FUNCTION
 
 FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
