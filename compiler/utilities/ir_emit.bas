@@ -2967,7 +2967,8 @@ END FUNCTION
 '================================================================ packaging
 
 SUB IrFinish (outExe$)
-    DIM fh AS INTEGER, i AS LONG, runner$, runnerDir$, front$, outPath$, ir$, r$, q$, z$, l$
+    'Writes the QIR of the program, makes the executable (or the QIR text) and ends the compiler
+    DIM ir$, runner$, outPath$
     IrFlush
     IF IrFailMsg <> "" THEN
         PRINT "QIR: unsupported: " + IrFailMsg
@@ -2976,11 +2977,40 @@ SUB IrFinish (outExe$)
     END IF
     IrMarkUsed
     IrAutoConsole
+    '--emit-ir or -o <name>.qir: the QIR text itself (what qb-web runs), no executable
+    IF LCASE$(RIGHT$(outExe$, 4)) = ".qir" THEN IrEmitText = -1
     ir$ = tmpdir$ + "program.qir"
+    IrWriteProgram ir$
+
+    runner$ = IrRunnerPath$
+    IF _FILEEXISTS(runner$) = 0 AND IrEmitText = 0 THEN PRINT "QIR: runner not found: " + runner$: SYSTEM 1
+    outPath$ = IrOutputPath$(outExe$)
+    IF LCASE$(RIGHT$(outPath$, 4)) = ".qir" THEN IrEmitText = -1
+    IF IrEmitText THEN
+        IrWriteText ir$, outPath$
+        ExitCompilerProcess
+    END IF
+
+    'qb prog.bas -o prog.bas replaced the source with the executable; checked before .exe is
+    'added too, or on Windows it wrote prog.bas.exe
+    IrKeepSource outPath$
+    'the name's own extension: a folder called app.exe.d does not make prog an .exe
+    IF UCASE$(RIGHT$(outPath$, 4)) <> ".EXE" AND os$ = "WIN" THEN outPath$ = outPath$ + ".exe"
+    IrKeepSource outPath$
+
+    IF IrLinkNative%(ir$, runner$, outPath$) THEN SYSTEM 0
+    IrWritePacked ir$, runner$, outPath$
+    IF QuietMode = 0 THEN ShowBuildComplete outPath$ ELSE ShowWarningSummary
+    IF HasErrors% = 0 AND compfailed = 0 THEN IrRunAfterBuild outPath$
+    ExitCompilerProcess
+END SUB
+
+'Writes the QIR text of the whole program into the file ir$.
+SUB IrWriteProgram (ir$)
+    DIM fh AS INTEGER, i AS LONG
     fh = FREEFILE
     OPEN ir$ FOR OUTPUT AS #fh
     PRINT #fh, "QIR 1"
-    IF LCASE$(RIGHT$(outExe$, 4)) = ".qir" THEN IrEmitText = -1
     IF IrEmitText AND AutoConsoleOnlyActive THEN
         'QIR text is for qb-web: a page has no terminal, so a program that is console-only
         'only because it draws nothing (not $CONSOLE:ONLY) prints on the page's screen
@@ -3022,112 +3052,116 @@ SUB IrFinish (outExe$)
         PRINT #fh, "endfunc"
     NEXT
     CLOSE #fh
+END SUB
 
+'The runner, which becomes the front of the executable.
+FUNCTION IrRunnerPath$
     IF os$ = "WIN" THEN
-        runner$ = "crates\engine\exec\bin\windows\qb-exec.exe"
+        IrRunnerPath$ = "crates\engine\exec\bin\windows\qb-exec.exe"
     ELSEIF MacOSX THEN
-        runner$ = "crates/engine/exec/bin/macos/qb-exec"
+        IrRunnerPath$ = "crates/engine/exec/bin/macos/qb-exec"
     ELSE
-        runner$ = "crates/engine/exec/bin/linux/qb-exec"
+        IrRunnerPath$ = "crates/engine/exec/bin/linux/qb-exec"
     END IF
-    IF _FILEEXISTS(runner$) = 0 AND IrEmitText = 0 AND LCASE$(RIGHT$(outExe$, 4)) <> ".qir" THEN PRINT "QIR: runner not found: " + runner$: SYSTEM 1
+END FUNCTION
 
+'Where the output goes: outExe$ (from -o), else next to the source file.
+FUNCTION IrOutputPath$ (outExe$)
+    DIM outPath$, folder$, hint$
     outPath$ = outExe$
     'a relative -o is relative to the folder the compiler was started from (the folder
     'check below looked in the compiler's own folder)
     IF outPath$ <> "" AND IsAbsolutePath%(outPath$) = 0 THEN outPath$ = JoinPath$(_STARTDIR$, outPath$)
     'macOS: -o name.app builds an app bundle, the executable in name.app/Contents/MacOS
     IF MacOSX AND IrEmitText = 0 THEN outPath$ = IrAppBundleExe$(outPath$)
-    IF outPath$ <> "" THEN
-        IF _DIREXISTS(outPath$) THEN
-            PRINT
-            PRINT "Can't create output executable - it is a folder: " + outPath$
-            SYSTEM 1
-        END IF
-        r$ = getfilepath$(outPath$)
-        IF LEN(r$) THEN
-            IF _DIREXISTS(r$) = 0 THEN
-                PRINT
-                PRINT "Can't create output executable - path not found: " + r$
-                SYSTEM 1
-            END IF
-        END IF
-    END IF
     IF outPath$ = "" THEN
-        'no -o: next to the source file, where a folder of that name (app/ next to app.bas
-        'on Linux and macOS) cannot be replaced either
+        'a folder of that name (app/ next to app.bas on Linux and macOS) cannot be replaced either
         outPath$ = path.exe$ + file$ + extension$
-        IF _DIREXISTS(outPath$) THEN
-            PRINT
-            PRINT "Can't create output executable - it is a folder: " + outPath$
-            PRINT "Choose another name for the executable with -o <name>"
-            SYSTEM 1
+        hint$ = "Choose another name for the executable with -o <name>"
+    ELSE
+        folder$ = getfilepath$(outPath$)
+    END IF
+    IF _DIREXISTS(outPath$) THEN IrOutputFailed "it is a folder: " + outPath$, hint$
+    IF LEN(folder$) THEN
+        IF _DIREXISTS(folder$) = 0 THEN IrOutputFailed "path not found: " + folder$, ""
+    END IF
+    IrOutputPath$ = outPath$
+END FUNCTION
+
+SUB IrKeepSource (outPath$)
+    IF IrSamePath%(outPath$, sourcefile$) THEN IrOutputFailed "it is the source file: " + outPath$, ""
+END SUB
+
+SUB IrOutputFailed (why$, hint$)
+    PRINT
+    PRINT "Can't create output executable - " + why$
+    IF LEN(hint$) THEN PRINT hint$
+    SYSTEM 1
+END SUB
+
+FUNCTION IrFileText$ (path$)
+    DIM fh AS INTEGER, t$
+    fh = FREEFILE
+    OPEN path$ FOR BINARY AS #fh
+    t$ = SPACE$(LOF(fh))
+    GET #fh,, t$
+    CLOSE #fh
+    IrFileText$ = t$
+END FUNCTION
+
+'The QIR text as the output: outPath$ gets the extension .qir.
+SUB IrWriteText (ir$, outPath$)
+    DIM fh AS INTEGER, q$
+    IF LCASE$(RIGHT$(outPath$, 4)) <> ".qir" THEN
+        IF LEN(extension$) THEN
+            IF LCASE$(RIGHT$(outPath$, LEN(extension$))) = LCASE$(extension$) THEN outPath$ = LEFT$(outPath$, LEN(outPath$) - LEN(extension$))
         END IF
+        'x.exe becomes x.qir on every system
+        IF LCASE$(RIGHT$(outPath$, 4)) = ".exe" THEN outPath$ = LEFT$(outPath$, LEN(outPath$) - 4)
+        outPath$ = outPath$ + ".qir"
     END IF
+    q$ = IrFileText$(ir$)
+    IrPrepareOutput outPath$
+    fh = FREEFILE
+    OPEN outPath$ FOR BINARY AS #fh
+    PUT #fh,, q$
+    CLOSE #fh
+    IF QuietMode = 0 THEN PRINT: PRINT "QIR written: " + outPath$
+    ShowWarningSummary
+    IF RunAfterBuild THEN PRINT "Not run: --run starts an executable, and QIR text was written"
+END SUB
 
-    ' --emit-ir or -o <name>.qir: the QIR text itself (what qb-web runs), no executable
-    IF LCASE$(RIGHT$(outPath$, 4)) = ".qir" THEN IrEmitText = -1
-    IF IrEmitText THEN
-        IF LCASE$(RIGHT$(outPath$, 4)) <> ".qir" THEN
-            IF LEN(extension$) THEN
-                IF LCASE$(RIGHT$(outPath$, LEN(extension$))) = LCASE$(extension$) THEN outPath$ = LEFT$(outPath$, LEN(outPath$) - LEN(extension$))
-            END IF
-            'x.exe becomes x.qir on every system
-            IF LCASE$(RIGHT$(outPath$, 4)) = ".exe" THEN outPath$ = LEFT$(outPath$, LEN(outPath$) - 4)
-            outPath$ = outPath$ + ".qir"
-        END IF
-        fh = FREEFILE: OPEN ir$ FOR BINARY AS #fh: q$ = SPACE$(LOF(fh)): GET #fh,, q$: CLOSE #fh
-        IrPrepareOutput outPath$
-        fh = FREEFILE
-        OPEN outPath$ FOR BINARY AS #fh
-        PUT #fh,, q$
-        CLOSE #fh
-        IF QuietMode = 0 THEN PRINT: PRINT "QIR written: " + outPath$
-        ShowWarningSummary
-        IF RunAfterBuild THEN PRINT "Not run: --run starts an executable, and QIR text was written"
-        ExitCompilerProcess
-    END IF
-
-    'qb prog.bas -o prog.bas replaced the source with the executable; checked before .exe is
-    'added too, or on Windows it wrote prog.bas.exe
-    IF IrSamePath%(outPath$, sourcefile$) THEN
-        PRINT
-        PRINT "Can't create output executable - it is the source file: " + outPath$
-        SYSTEM 1
-    END IF
-    'the name's own extension: a folder called app.exe.d does not make prog an .exe
-    IF outPath$ <> "" AND UCASE$(RIGHT$(outPath$, 4)) <> ".EXE" AND os$ = "WIN" THEN outPath$ = outPath$ + ".exe"
-    IF IrSamePath%(outPath$, sourcefile$) THEN
-        PRINT
-        PRINT "Can't create output executable - it is the source file: " + outPath$
-        SYSTEM 1
-    END IF
-
-    ' With the native kit next to the runner, link a standard
-    ' executable (rust-lld + qb-native); else the runner with the QIR appended.
+'With the native kit next to the runner, links a standard executable (rust-lld + qb-native).
+'0 when there is no kit or the link failed.
+FUNCTION IrLinkNative% (ir$, runner$, outPath$)
+    DIM kit$, c$, rc AS LONG
     kit$ = LEFT$(runner$, LEN(runner$) - LEN("qb-exec" + extension$)) + "native" + pathsep$ + "kit.txt"
-    IF _FILEEXISTS(kit$) THEN
-        'the linker writes the file: it is removed after the check, so a failed link leaves none
-        IrPrepareOutput outPath$
-        KILL outPath$
-        'ShellArg$: cmd /c would replace %NAME% in a path (QuotedFilename$ only adds quotes)
-        c$ = ShellArg$(runner$) + " build " + ShellArg$(ir$) + " -o " + ShellArg$(outPath$) + " --native-link"
-        'cmd /c takes away the first and the last quote of a line with several quoted
-        'names: one more pair around the whole line is what it removes
-        IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)
-        rc = _SHELLHIDE(c$)
-        IF rc = 0 AND _FILEEXISTS(outPath$) THEN
-            IrExeResources runner$, outPath$
-            IrCopyPackageLibs outPath$
-            IF QuietMode = 0 THEN PRINT "QIR: linked " + outPath$: ShowRunHint outPath$
-            ShowWarningSummary
-            IrRunAfterBuild outPath$
-            SYSTEM 0
-        END IF
+    IF _FILEEXISTS(kit$) = 0 THEN EXIT FUNCTION
+    'the linker writes the file: it is removed after the check, so a failed link leaves none
+    IrPrepareOutput outPath$
+    KILL outPath$
+    'ShellArg$: cmd /c would replace %NAME% in a path (QuotedFilename$ only adds quotes)
+    c$ = ShellArg$(runner$) + " build " + ShellArg$(ir$) + " -o " + ShellArg$(outPath$) + " --native-link"
+    'cmd /c takes away the first and the last quote of a line with several quoted
+    'names: one more pair around the whole line is what it removes
+    IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)
+    rc = _SHELLHIDE(c$)
+    IF rc <> 0 OR _FILEEXISTS(outPath$) = 0 THEN
         IF QuietMode = 0 THEN PRINT "QIR: native link failed, writing the runner with the program"
+        EXIT FUNCTION
     END IF
+    IrExeResources runner$, outPath$
+    IrCopyPackageLibs outPath$
+    IF QuietMode = 0 THEN PRINT "QIR: linked " + outPath$: ShowRunHint outPath$
+    ShowWarningSummary
+    IrRunAfterBuild outPath$
+    IrLinkNative% = -1
+END FUNCTION
 
-    fh = FREEFILE: OPEN ir$ FOR BINARY AS #fh: q$ = SPACE$(LOF(fh)): GET #fh,, q$: CLOSE #fh
+'The executable as the runner with the program's QIR behind it.
+SUB IrWritePacked (ir$, runner$, outPath$)
+    DIM fh AS INTEGER, q$, r$, z$, l$, front$, runnerDir$
+    q$ = IrFileText$(ir$)
     'The front of the executable: the launcher with the runner packed behind it (setup's
     'qb-pack; the launcher unpacks it into a cache folder once), else a copy of the runner.
     'A console-only program that does not use the 3D layer gets the runner built without
@@ -3136,7 +3170,7 @@ SUB IrFinish (outExe$)
     runnerDir$ = LEFT$(runner$, LEN(runner$) - LEN("qb-exec" + extension$))
     IF _FILEEXISTS(runnerDir$ + "qb-exec.pack") THEN front$ = runnerDir$ + "qb-exec.pack"
     IF ConsoleOnly AND IrUsesGpu%(q$) = 0 AND _FILEEXISTS(runnerDir$ + "qb-exec-lite.pack") THEN front$ = runnerDir$ + "qb-exec-lite.pack"
-    fh = FREEFILE: OPEN front$ FOR BINARY AS #fh: r$ = SPACE$(LOF(fh)): GET #fh,, r$: CLOSE #fh
+    r$ = IrFileText$(front$)
     'a window program (no $CONSOLE) is a GUI program on Windows, as `qb-exec build` makes
     'it: a console program would open an empty console next to its window
     IF os$ = "WIN" AND ConsoleOnly = 0 AND Console = 0 THEN IrGuiSubsystem r$
@@ -3154,9 +3188,6 @@ SUB IrFinish (outExe$)
     IrExeResources runner$, outPath$
     IrCopyPackageLibs outPath$
     IF os$ <> "WIN" THEN SHELL _HIDE "chmod +x " + QuotedFilename$(outPath$)
-    IF QuietMode = 0 THEN ShowBuildComplete outPath$ ELSE ShowWarningSummary
-    IF HasErrors% = 0 AND compfailed = 0 THEN IrRunAfterBuild outPath$
-    ExitCompilerProcess
 END SUB
 
 'macOS: for an output path that ends in .app (with or without a slash), makes the bundle's
