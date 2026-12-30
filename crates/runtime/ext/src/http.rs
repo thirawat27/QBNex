@@ -302,6 +302,14 @@ fn with_headers(mut b: ureq::http::request::Builder, headers: &str, same_origin:
     Ok(b)
 }
 
+/// The value of header `name` in "Name: value" lines.
+pub(crate) fn header(head: &[u8], name: &str) -> Option<String> {
+    String::from_utf8_lossy(head).split(['\r', '\n']).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+    })
+}
+
 /// Headers that carry the caller's credentials: the standard ones, and by the end of their
 /// name those services make up (`X-Api-Key`, `api-key`, `X-Auth-Token`, `PRIVATE-TOKEN`).
 #[cfg(not(target_arch = "wasm32"))]
