@@ -1556,12 +1556,8 @@ self.set(*dst, r);
 
     fn helper_call(&mut self, name: &str, params: &[ir::Type], ret: Option<ir::Type>, args: &[Value]) -> Option<Value> {
         let mut sig = Signature::new(self.cc);
-        for p in params {
-            sig.params.push(AbiParam::new(*p));
-        }
-        if let Some(r) = ret {
-            sig.returns.push(AbiParam::new(r));
-        }
+        sig.params.extend(params.iter().map(|p| AbiParam::new(*p)));
+        sig.returns.extend(ret.map(AbiParam::new));
         let fref = self.import(name, sig);
         let c = self.b.ins().call(fref, args);
         self.b.inst_results(c).first().copied()
@@ -1569,12 +1565,7 @@ self.set(*dst, r);
 
     /// [`Gen::helper_call`] of a helper that returns a value of type `ret`.
     fn helper_value(&mut self, name: &str, params: &[ir::Type], ret: ir::Type, args: &[Value]) -> Value {
-        let mut sig = Signature::new(self.cc);
-        sig.params.extend(params.iter().map(|p| AbiParam::new(*p)));
-        sig.returns.push(AbiParam::new(ret));
-        let fref = self.import(name, sig);
-        let c = self.b.ins().call(fref, args);
-        self.b.inst_results(c)[0]
+        self.helper_call(name, params, Some(ret), args).expect("a call that returns a value has a result")
     }
 
     /// Function reference for the external function `name` (one of [`symbols`]).
