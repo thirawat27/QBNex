@@ -189,8 +189,9 @@ const lines = (r) => r.screenText.split('\n');
     currentTime: 0,
     destination: null,
     starts: [],
+    stops: 0,
     createBuffer: (channels, n) => ({ getChannelData: () => new Float32Array(n) }),
-    createBufferSource: () => ({ connect() {}, start: (at) => context.starts.push(at) }),
+    createBufferSource: () => ({ connect() {}, start: (at) => context.starts.push(at), stop: () => context.stops++ }),
   };
   const sound = new SoundOut(context);
   const chunk = new Float32Array(2 * 2205); // 0.05 seconds
@@ -211,7 +212,10 @@ const lines = (r) => r.screenText.split('\n');
   const played = context.starts.length;
   for (let i = 0; i < 100; i++) sound.play(chunk, 44100, true); // the end of a melody, all at once
   check('sound tail complete', context.starts.length === played + 100 && waiting() > 5, waiting());
-  sound.restart();
+  sound.playing.values().next().value.onended(); // one is at its end
+  const left = sound.playing.size;
+  sound.restart(); // the rest of the melody is not mixed with the next run
+  check('sound restart stops the last run', left > 100 && context.stops === left && sound.playing.size === 0, [left, context.stops]);
   live(0.1, true);
   check('sound restart', waiting() < 0.2, waiting());
 }

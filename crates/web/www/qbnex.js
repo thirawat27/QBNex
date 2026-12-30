@@ -297,11 +297,14 @@ const SOUND_WAITING_MIN = 0.1;
 export class SoundOut {
   constructor(context) {
     this.context = context;
+    this.playing = new Set(); // started and not at its end yet
     this.restart();
   }
 
-  /** For a new run. */
+  /** For a new run: what waits of the last one is not played. */
   restart() {
+    for (const src of this.playing) src.stop();
+    this.playing.clear();
     this.at = 0;
     this.late = false;
   }
@@ -323,6 +326,8 @@ export class SoundOut {
     src.buffer = buf;
     src.connect(this.context.destination);
     this.at = Math.max(this.at, this.context.currentTime + 0.05);
+    src.onended = () => this.playing.delete(src);
+    this.playing.add(src);
     src.start(this.at);
     this.at += n / rate;
   }

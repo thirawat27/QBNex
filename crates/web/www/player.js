@@ -455,6 +455,7 @@ export class QBNexPlayer {
     this.worker?.terminate();
     this.worker = null;
     this.busy = false;
+    this.sound?.restart();
   }
 
   /** Stops the program and gives back what the player holds; it is not used after that. */
