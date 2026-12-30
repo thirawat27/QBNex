@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.2
+
+- Security: `minimatch` 11.0.31 (GHSA-p9q2-3w37-w9wr), which the language client uses.
+- The page of the extension says that it is for QBNex 3.x (2.x works too).
+
 ## 1.3.1
 
 - Security: when no compiler is installed, the extension no longer starts a
