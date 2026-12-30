@@ -268,7 +268,7 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
         CASE "LEN"
             x$ = IrTryPlace$(sv(1), t)
             IF LEN(x$) THEN
-                IF (t AND ISSTRING) = 0 THEN
+                IF (t AND ISSTRING) = 0 AND LEFT$(x$, 1) <> "A" THEN 'a whole array: IrLoad$ has the error
                     IrCallFunc$ = IrI32$(IrSize&(IrPlaceSTy$(x$))): IrT = "i32": EXIT FUNCTION
                 END IF
                 x$ = IrLoad$(x$)
