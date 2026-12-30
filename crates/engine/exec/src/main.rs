@@ -199,9 +199,7 @@ fn resources(args: &[std::ffi::OsString]) -> ! {
     }
     let exe = read(exe_path);
     let out = rs::set_resources(&exe, &add).unwrap_or_else(|e| fail(format!("{}: {e}", exe_path.to_string_lossy())));
-    if let Err(e) = std::fs::write(exe_path, out) {
-        fail(format!("cannot write {}: {e}", exe_path.to_string_lossy()))
-    }
+    write_program(exe_path, &out);
     std::process::exit(0)
 }
 
@@ -233,9 +231,7 @@ fn bytecode(args: &[std::ffi::OsString]) -> ! {
     out.extend_from_slice(&bytes);
     out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     out.extend_from_slice(qb_payload::MAGIC_BYTECODE);
-    if let Err(e) = std::fs::write(path, out) {
-        fail(&format!("cannot write {}: {e}", path.to_string_lossy()));
-    }
+    write_program(path, &out);
     std::process::exit(0)
 }
 
