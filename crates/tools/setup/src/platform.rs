@@ -362,17 +362,9 @@ mod imp {
         let menu = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs");
         // a desktop moved elsewhere (OneDrive) is named in the registry
         let shell = Key::open(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
-        let moved = shell.and_then(|k| k.get_str("Desktop").ok().flatten()).map(|(v, _)| expand_profile(&v, &profile.to_string_lossy()));
+        let moved = shell.and_then(|k| k.get_str("Desktop").ok().flatten()).map(|(v, _)| expand_vars(&v, &env_var));
         let desktop = moved.map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| PathBuf::from(&profile).join("Desktop"));
         Ok((menu, desktop))
-    }
-
-    fn expand_profile(value: &str, profile: &str) -> String {
-        let lower = value.to_ascii_lowercase();
-        match lower.find("%userprofile%") {
-            Some(at) => format!("{}{profile}{}", &value[..at], &value[at + "%userprofile%".len()..]),
-            None => value.to_string(),
-        }
     }
 
     /// COM on this thread for as long as the value lives.
@@ -686,12 +678,6 @@ mod imp {
             assert!(key.get_str("Number").is_err());
             drop(key);
             Key::delete(&path);
-        }
-
-        #[test]
-        fn a_moved_desktop_is_expanded() {
-            assert_eq!(expand_profile(r"%USERPROFILE%\OneDrive\Desktop", r"C:\Users\me"), r"C:\Users\me\OneDrive\Desktop");
-            assert_eq!(expand_profile(r"D:\Desk", r"C:\Users\me"), r"D:\Desk");
         }
 
         #[test]
