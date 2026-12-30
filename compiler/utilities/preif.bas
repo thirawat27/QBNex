@@ -63,168 +63,125 @@ FUNCTION PreIf_IsNumber% (text$, asVersion AS LONG)
 END FUNCTION
 
 FUNCTION EvalPreIF (text$, err$)
-    temp$ = text$ 'so we don't corrupt the string sent to us for evaluation
-    err$ = "" 'null the err message to begin with
+    'the value of the condition text$ of a $IF; err$ is the message when it is none
+    temp$ = text$
+    err$ = ""
     'an empty condition ($IF THEN) is a mistake, not a false condition
     IF LEN(_TRIM$(temp$)) = 0 THEN err$ = "Expected $IF condition THEN": EXIT FUNCTION
-    'first order of business is to solve for <>=
-    DIM PC_Op(3) AS STRING
-    PC_Op(1) = "="
-    PC_Op(2) = "<"
-    PC_Op(3) = ">"
+    PreIf_SolveComparisons temp$, err$
+    IF LEN(err$) THEN EXIT FUNCTION
+    PreIf_SolveLogic temp$
+    IF VerifyNumber(temp$) THEN EvalPreIF = VAL(temp$): EXIT FUNCTION
+    IF INSTR(temp$, " ") THEN err$ = "Invalid Resolution of $IF; check statements" 'more than one word is left
+    EvalPreIF = PreIf_IsTrue%(temp$)
+END FUNCTION
+
+SUB PreIf_SolveComparisons (temp$, err$)
+    'every "flag = value" (or < > <= >= <>) in temp$ becomes -1 or 0
+    DIM first AS LONG, second AS LONG, i AS LONG, flag$, value$, symbol$, result$, before$, after$
     DO
-        'look for the existence of the first symbol if there is any
-        firstsymbol$ = "": first = 0
-        FOR i = 1 TO UBOUND(PC_Op)
-            temp = INSTR(temp$, PC_Op(i))
-            IF first = 0 THEN first = temp: firstsymbol$ = PC_Op(i)
-            IF temp <> 0 AND temp < first THEN first = temp: firstsymbol$ = PC_Op(i)
-        NEXT
-        IF firstsymbol$ <> "" THEN 'we've got = < >; let's see if we have a combination of them
-            second = 0
-            FOR i = first + 1 TO LEN(temp$)
-                a$ = MID$(temp$, i, 1)
-                SELECT CASE a$
-                    CASE " " 'ignore spaces
-                    CASE "=", "<", ">"
-                        IF a$ = firstsymbol$ THEN err$ = "Duplicate operator (" + a$ + ")": EXIT FUNCTION
-                        second = i
-                    CASE ELSE 'we found a symbol we don't recognize
-                        EXIT FOR
-                END SELECT
-            NEXT
-        END IF
-        IF first THEN 'we found a symbol
-            l$ = RTRIM$(LEFT$(temp$, first - 1))
-            IF second THEN rightstart = second + 1 ELSE rightstart = first + 1
-
-            r$ = LTRIM$(MID$(temp$, rightstart))
-            symbol$ = MID$(temp$, first, 1) + MID$(temp$, second, 1)
-            'now we check for spaces to separate this segment from any other AND/OR conditions and such
-            FOR i = LEN(l$) TO 1 STEP -1
-                IF ASC(l$, i) = 32 THEN EXIT FOR
-            NEXT
-            leftside$ = RTRIM$(LEFT$(temp$, i))
-            l$ = LTRIM$(RTRIM$(MID$(temp$, i + 1, LEN(l$) - i)))
-            IF validname(l$) = 0 THEN err$ = "Invalid flag name": EXIT FUNCTION
-            FOR i = 1 TO LEN(r$)
-                IF ASC(r$, i) = 32 THEN EXIT FOR
-            NEXT
-            rightside$ = LTRIM$(MID$(r$, i + 1))
-            r$ = LTRIM$(RTRIM$(LEFT$(r$, i - 1)))
-            IF symbol$ = "=<" THEN symbol$ = "<="
-            IF symbol$ = "=>" THEN symbol$ = ">="
-            IF symbol$ = "><" THEN symbol$ = "<>"
-            result$ = " 0 "
-            IF symbol$ = "<>" THEN 'check to see if we're NOT equal in any case with <>
-                FOR i = 0 TO UserDefineCount
-                    IF UserDefineName$(i) = l$ THEN IF PreIf_Compare%(UserDefineValue$(i), r$, i = 7) <> 0 THEN result$ = " -1 ": GOTO finishedcheck
-                NEXT
-            END IF
-            IF INSTR(symbol$, "=") THEN 'check to see if we're equal in any case with =
-                UserFound = 0
-                FOR i = 0 TO UserDefineCount
-                    IF UserDefineName$(i) = l$ THEN
-                        UserFound = -1
-                        IF PreIf_Compare%(UserDefineValue$(i), r$, i = 7) = 0 THEN result$ = " -1 ": GOTO finishedcheck
-                    END IF
-                NEXT
-                IF UserFound = 0 AND LTRIM$(RTRIM$(r$)) = "UNDEFINED" THEN result$ = " -1 ": GOTO finishedcheck
-                IF UserFound = -1 AND LTRIM$(RTRIM$(r$)) = "DEFINED" THEN result$ = " -1 ": GOTO finishedcheck
-            END IF
-
-            IF INSTR(symbol$, ">") THEN 'check to see if we're greater than in any case with >
-                FOR i = 0 TO UserDefineCount
-                    IF UserDefineName$(i) = l$ THEN IF PreIf_Compare%(UserDefineValue$(i), r$, i = 7) > 0 THEN result$ = " -1 ": GOTO finishedcheck
-                NEXT
-            END IF
-            IF INSTR(symbol$, "<") THEN 'check to see if we're less than in any case with <
-                FOR i = 0 TO UserDefineCount
-                    IF UserDefineName$(i) = l$ THEN IF PreIf_Compare%(UserDefineValue$(i), r$, i = 7) < 0 THEN result$ = " -1 ": GOTO finishedcheck
-                NEXT
-            END IF
-
-
-finishedcheck:
-            temp$ = leftside$ + result$ + rightside$
-        END IF
-    LOOP UNTIL first = 0
-
-    'And at this point we should now be down to a statement with nothing but AND/OR/XORS in it
-
-    PC_Op(1) = " AND "
-    PC_Op(2) = " OR "
-    PC_Op(3) = " XOR "
-
-    DO
-        first = 0
-        FOR i = 1 TO UBOUND(PC_Op)
-            IF PC_Op(i) <> "" THEN
-                t = INSTR(temp$, PC_Op(i))
-                IF first <> 0 THEN
-                    IF t < first AND t <> 0 THEN first = t: firstsymbol = i
-                ELSE
-                    first = t: firstsymbol = i
-                END IF
-            END IF
-        NEXT
-        IF first = 0 THEN EXIT DO
-        leftside$ = RTRIM$(LEFT$(temp$, first - 1))
-        symbol$ = MID$(temp$, first, LEN(PC_Op(firstsymbol)))
-        t$ = MID$(temp$, first + LEN(PC_Op(firstsymbol)))
-        t = INSTR(t$, " ") 'the first space we come to
-        IF t THEN
-            m$ = LTRIM$(RTRIM$(LEFT$(t$, t - 1)))
-            rightside$ = LTRIM$(MID$(t$, t))
+        first = PreIf_NextOf&(temp$, "=|<|>|", symbol$)
+        IF first = 0 THEN EXIT SUB
+        second = PreIf_SecondSymbol&(temp$, first)
+        IF second THEN
+            IF MID$(temp$, second, 1) = symbol$ THEN err$ = "Duplicate operator (" + symbol$ + ")": EXIT SUB
+            symbol$ = symbol$ + MID$(temp$, second, 1)
         ELSE
-            m$ = LTRIM$(MID$(t$, t))
-            rightside$ = ""
+            second = first
         END IF
-        leftresult = 0
-        IF VerifyNumber(leftside$) THEN
-            IF VAL(leftside$) <> 0 THEN leftresult = -1
-        ELSE
-            FOR i = 0 TO UserDefineCount
-                IF UserDefineName$(i) = leftside$ THEN
-                    t$ = LTRIM$(RTRIM$(UserDefineValue$(i)))
-                    IF t$ <> "0" AND t$ <> "" THEN leftresult = -1: EXIT FOR
-                END IF
-            NEXT
-        END IF
-        rightresult = 0
-        IF VerifyNumber(m$) THEN
-            IF VAL(m$) <> 0 THEN rightresult = -1
-        ELSE
-            FOR i = 0 TO UserDefineCount
-                IF UserDefineName$(i) = m$ THEN
-                    t$ = LTRIM$(RTRIM$(UserDefineValue$(i)))
-                    IF t$ <> "0" AND t$ <> "" THEN rightresult = -1: EXIT FOR
-                END IF
-            NEXT
-        END IF
-        SELECT CASE LTRIM$(RTRIM$(symbol$))
-            CASE "AND"
-                IF leftresult <> 0 AND rightresult <> 0 THEN result$ = " -1 " ELSE result$ = " 0 "
-            CASE "OR"
-                IF leftresult <> 0 OR rightresult <> 0 THEN result$ = " -1 " ELSE result$ = " 0 "
-            CASE "XOR"
-                IF leftresult <> rightresult THEN result$ = " -1 " ELSE result$ = " 0 "
-        END SELECT
-        temp$ = result$ + rightside$
+
+        'the words next to the symbol; what is around them are other AND/OR conditions
+        before$ = RTRIM$(LEFT$(temp$, first - 1))
+        i = _INSTRREV(before$, " ")
+        flag$ = MID$(before$, i + 1)
+        before$ = RTRIM$(LEFT$(before$, i))
+        IF validname(flag$) = 0 THEN err$ = "Invalid flag name": EXIT SUB
+        value$ = LTRIM$(MID$(temp$, second + 1))
+        i = INSTR(value$ + " ", " ")
+        after$ = LTRIM$(MID$(value$, i + 1))
+        value$ = LEFT$(value$, i - 1)
+
+        IF PreIf_Holds%(flag$, symbol$, value$) THEN result$ = " -1 " ELSE result$ = " 0 "
+        temp$ = before$ + result$ + after$
     LOOP
+END SUB
 
-    IF VerifyNumber(temp$) THEN
-        EvalPreIF = VAL(temp$)
-    ELSE
-        IF INSTR(temp$, " ") THEN err$ = "Invalid Resolution of $IF; check statements" 'If we've got more than 1 statement, it's invalid
-        FOR i = 0 TO UserDefineCount
-            IF UserDefineName$(i) = temp$ THEN
-                t$ = LTRIM$(RTRIM$(UserDefineValue$(i)))
-                IF t$ <> "0" AND t$ <> "" THEN EvalPreIF = -1: EXIT FOR
-            END IF
-        NEXT
+FUNCTION PreIf_SecondSymbol& (temp$, first AS LONG)
+    'where the second half of <=, >= or <> stands after the symbol at first (blanks may part
+    'them), 0 for none. Of three symbols the last counts; one written twice is given at once.
+    DIM i AS LONG
+    FOR i = first + 1 TO LEN(temp$)
+        SELECT CASE MID$(temp$, i, 1)
+            CASE " "
+            CASE "=", "<", ">"
+                PreIf_SecondSymbol& = i
+                IF MID$(temp$, i, 1) = MID$(temp$, first, 1) THEN EXIT FUNCTION
+            CASE ELSE
+                EXIT FUNCTION
+        END SELECT
+    NEXT
+END FUNCTION
+
+FUNCTION PreIf_Holds% (flag$, symbol$, value$)
+    'whether flag$ has a value for which the comparison is true
+    DIM i AS LONG, order AS LONG, known AS LONG, relation$
+    FOR i = 0 TO UserDefineCount
+        IF UserDefineName$(i) = flag$ THEN
+            known = -1
+            order = PreIf_Compare%(UserDefineValue$(i), value$, i = 7)
+            relation$ = MID$("<=>", order + 2, 1)
+            IF INSTR(symbol$, relation$) THEN PreIf_Holds% = -1: EXIT FUNCTION
+        END IF
+    NEXT
+    IF INSTR(symbol$, "=") THEN
+        IF known THEN PreIf_Holds% = (value$ = "DEFINED") ELSE PreIf_Holds% = (value$ = "UNDEFINED")
     END IF
+END FUNCTION
 
+SUB PreIf_SolveLogic (temp$)
+    'AND, OR and XOR of flags and numbers, from left to right
+    DIM first AS LONG, t AS LONG, symbol$, rightWord$, after$, leftTrue AS LONG, rightTrue AS LONG, result AS LONG
+    DO
+        first = PreIf_NextOf&(temp$, " AND | OR | XOR |", symbol$)
+        IF first = 0 THEN EXIT SUB
+        rightWord$ = MID$(temp$, first + LEN(symbol$))
+        after$ = ""
+        t = INSTR(rightWord$, " ")
+        IF t THEN after$ = LTRIM$(MID$(rightWord$, t)): rightWord$ = LEFT$(rightWord$, t - 1)
+        leftTrue = PreIf_IsTrue%(RTRIM$(LEFT$(temp$, first - 1)))
+        rightTrue = PreIf_IsTrue%(rightWord$)
+        SELECT CASE symbol$
+            CASE " AND ": result = leftTrue AND rightTrue
+            CASE " OR ": result = leftTrue OR rightTrue
+            CASE " XOR ": result = leftTrue XOR rightTrue
+        END SELECT
+        IF result THEN temp$ = " -1 " + after$ ELSE temp$ = " 0 " + after$
+    LOOP
+END SUB
+
+FUNCTION PreIf_NextOf& (temp$, list$, found$)
+    'where the first of the words of list$ (each with a | after it) stands in temp$; found$: which
+    DIM p AS LONG, q AS LONG, at AS LONG, first AS LONG
+    p = 1
+    DO WHILE p < LEN(list$)
+        q = INSTR(p, list$, "|")
+        at = INSTR(temp$, MID$(list$, p, q - p))
+        IF at <> 0 AND (first = 0 OR at < first) THEN first = at: found$ = MID$(list$, p, q - p)
+        p = q + 1
+    LOOP
+    PreIf_NextOf& = first
+END FUNCTION
+
+FUNCTION PreIf_IsTrue% (word$)
+    'a number other than 0, or a flag with a value other than 0 and nothing
+    DIM i AS LONG, v$
+    IF VerifyNumber(word$) THEN PreIf_IsTrue% = (VAL(word$) <> 0): EXIT FUNCTION
+    FOR i = 0 TO UserDefineCount
+        IF UserDefineName$(i) = word$ THEN
+            v$ = LTRIM$(RTRIM$(UserDefineValue$(i)))
+            IF v$ <> "0" AND v$ <> "" THEN PreIf_IsTrue% = -1: EXIT FUNCTION
+        END IF
+    NEXT
 END FUNCTION
 
 FUNCTION VerifyNumber (text$)
