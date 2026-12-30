@@ -172,6 +172,15 @@ FUNCTION TopLevelRuntime_TakeData$ (lineText$)
     TopLevelRuntime_TakeData$ = taken
 END FUNCTION
 
+FUNCTION TopLevelRuntime_WithoutNumber$ (upperLine$)
+    'the line without its line number: 100 END SUB
+    DIM p AS LONG
+    TopLevelRuntime_WithoutNumber$ = upperLine$
+    IF INSTR(DECIMAL_DIGITS, LEFT$(upperLine$, 1)) = 0 THEN EXIT FUNCTION
+    p = INSTR(upperLine$, " ")
+    IF p > 0 THEN IF TopLevelRuntime_IsLineNumber%(LEFT$(upperLine$, p - 1)) THEN TopLevelRuntime_WithoutNumber$ = StdLib_LTrimBlank$(MID$(upperLine$, p + 1))
+END FUNCTION
+
 FUNCTION TopLevelRuntime_IsLineNumber% (text$)
     DIM i AS LONG
     FOR i = 1 TO LEN(text$)
@@ -185,6 +194,7 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
     'comes after a SUB in front of the first one
     DIM trimmedLine AS STRING
     DIM upperLine AS STRING
+    DIM unnumbered AS STRING
     DIM lineText AS STRING
 
     'only a moved line sets these (TopLevelRuntime_MarkLine$): its included file and line, or
@@ -205,7 +215,8 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
 
     trimmedLine = ClassSyntax_SingleSpaced$(lineText)
     upperLine = UCASE$(trimmedLine)
-    IF TopLevelRuntime_IsKeyword%(upperLine, "END SUB") OR TopLevelRuntime_IsKeyword%(upperLine, "END FUNCTION") THEN
+    unnumbered = TopLevelRuntime_WithoutNumber$(upperLine)
+    IF TopLevelRuntime_IsKeyword%(unnumbered, "END SUB") OR TopLevelRuntime_IsKeyword%(unnumbered, "END FUNCTION") THEN
         IF topLevelRuntimeProcDepth > 0 THEN topLevelRuntimeProcDepth = topLevelRuntimeProcDepth - 1
         EXIT FUNCTION
     END IF

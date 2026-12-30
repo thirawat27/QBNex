@@ -636,7 +636,7 @@ FUNCTION ClassSyntax_ProgramLine$ (rawLine$)
     upperLine$ = UCASE$(trimmedLine$)
     ClassSyntax_ProgramLine$ = rawLine$
 
-    IF upperLine$ = "END SUB" OR upperLine$ = "END FUNCTION" THEN
+    IF TopLevelRuntime_WithoutNumber$(upperLine$) = "END SUB" OR TopLevelRuntime_WithoutNumber$(upperLine$) = "END FUNCTION" THEN
         SyntaxExt_CheckClosed
         ClassSyntax_ExitScope
         EXIT FUNCTION
