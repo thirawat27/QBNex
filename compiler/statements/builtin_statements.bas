@@ -387,10 +387,11 @@ IF firstelement$ = "OPTION" THEN
     IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
     IF n = 1 THEN a$ = "Expected OPTION BASE" + e$: GOTO errmes
     e$ = getelement$(a$, 2)
+    IF n > 2 AND INSTR(e$, "EXPLICIT") > 0 THEN a$ = "Expected nothing after OPTION " + e$: GOTO errmes
     SELECT CASE e$
         CASE "BASE"
             e$ = getelement$(a$, 3)
-            IF e$ <> "0" AND e$ <> "1" THEN a$ = "Expected OPTION BASE 0 or 1": GOTO errmes
+            IF (e$ <> "0" AND e$ <> "1") OR n > 3 THEN a$ = "Expected OPTION BASE 0 or 1": GOTO errmes
             IF e$ = "1" THEN optionbase = 1 ELSE optionbase = 0
             GOTO finishedline
         CASE "EXPLICIT", "_EXPLICIT"

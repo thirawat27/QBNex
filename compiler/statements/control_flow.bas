@@ -14,6 +14,7 @@ IF n >= 1 THEN
             a2$ = getelement(ca$, i)
 
             IF a2$ = "," THEN
+                IF i = n THEN a$ = "Expected a variable after NEXT ... ,": GOTO errmes
 
 lastnextele:
                 e$ = LoopVariable$(v$, typ, "Unsupported variable after NEXT")
