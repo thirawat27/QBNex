@@ -1307,27 +1307,6 @@ SUB reginternal
     reginternalsubfunc = 0
 END SUB
 
-'this sub is faulty atm!
-'sub replacelement (a$, i, newe$)
-''note: performs no action for out of range values of i
-'e=1
-'s=1
-'do
-'x=instr(s,a$,sp)
-'if x then
-'if e=i then
-'a1$=left$(a$,s-1): a2$=right$(a$,len(a$)-x+1)
-'a$=a1$+sp+newe$+a2$ 'note: a2 includes spacer
-'exit sub
-'end if
-'s=x+1
-'e=e+1
-'end if
-'loop until x=0
-'if e=i then
-'a$=left$(a$,s-1)+sp+newe$
-'end if
-'end sub
 
 
 '$INCLUDE:'utilities\assignments.bas'
