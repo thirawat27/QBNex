@@ -71,8 +71,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CONST` works out a whole number above 18446744073709551615 as a floating-point one (`CONST p = 2 ^ 70`); it became the largest number of 64 bits. A minus before a power after `AND`, `OR`, `NOT` or `MOD` counts as it does at run time: `CONST m = 30 AND -3 ^ 2` is 22, not 8.
 - A negative `&H`, `&O` or `&B` number before `^` is one value: `&HFFFE ^ 2` is 4, not -4.
 - `- - x ^ 2`, `$NOPREFIX` with `ARCSEC`, `ARCCSC` and `ARCCOT` in a `CONST`, `FOR EACH v IN a( )`, code after an `END SUB` that has a line number, and `DATA` with the word `THEN` or a bracket inside `TRY` were errors.
-- An array of more than 64 dimensions, `LEN(a())` of a whole array, `NEXT i,` and extra text after `OPTION` are reported; the compiler stopped with an internal error, or accepted them.
+- An array of more than 64 dimensions, `NEXT i,` and extra text after `OPTION` are reported; the compiler stopped with an internal error, or accepted them.
 - A program with thousands of variables of a `TYPE` compiles many times faster: 4,000 of them take 3 seconds instead of 41.
+- `CLNG` gives a `LONG` wherever it stands: `HEX$(CLNG(70000))` was `1170`, and `SQR` and `EXP` of it were wrong or an overflow.
+- `LOF`, `LOC` and `SEEK()` are 64 bits wide also inside `HEX$`, `_IIF` and the like, for files of 2 GB and more.
+- `_PALETTECOLOR` in a `LONG` is the same number as `_RGB32` gives, so the two compare equal.
+- `LEN(a())` of a whole array is the bytes of all its elements, `_MEMELEMENT(x)` and `_MEMSOUND(handle)` compile, and so does `LOCK #1, TO 3`.
+- `PRINT` takes `_ANDALSO` and `_ORELSE` next to a text: `PRINT a$ = "x" _ORELSE a$ = "y"`.
+- `SCREEN(row, column)` reads the text of a 32-bit image, also after the background color has changed; every character was 219.
+- A failed `_ASSERT` is error 315 (or 314 without a message) and says so. It was reported as error 5, "Illegal function call".
+- The compiler stopped with an internal error, without a message about the program, when a line with an error had a text like `"C:\data\500\log.txt"` in it, and for ever when the line had more than 32,767 characters.
+- Errors of the compiler have their number again (`[E1005]`; it was `[E0000]`), `Fatal` is left to those that end the build at once, and a file in UTF-16 gets the advice for it.
+- `--warnings-as-errors` shows the line of an included file that an unused variable is in, not the last line compiled.
+- `$EXEICON` on Linux and macOS takes the image with the most colors of the largest size, and the next one when that one cannot be converted.
 - Web: the single file of `qb web -s` runs when it is opened from the disk in Chrome. It stopped with "worker: could not start".
 
 ### Security
