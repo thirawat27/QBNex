@@ -3896,6 +3896,7 @@ dependencies = [
 name = "qb-native"
 version = "3.1.0"
 dependencies = [
+ "libc",
  "qb-exec",
  "qb-jit",
 ]

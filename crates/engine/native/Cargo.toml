@@ -20,3 +20,6 @@ bench = false
 [dependencies]
 qb-exec = { path = "../exec", features = ["native-syms"] }
 qb-jit = { path = "../jit", features = ["native-syms"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
