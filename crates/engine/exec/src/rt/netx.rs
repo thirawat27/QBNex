@@ -27,9 +27,7 @@ pub(crate) struct Net {
 
 impl Drop for Net {
     fn drop(&mut self) {
-        for h in self.handles.drain(..).flatten() {
-            Conn::close(*h.conn);
-        }
+        self.close_all();
     }
 }
 
