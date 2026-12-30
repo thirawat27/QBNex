@@ -46,7 +46,7 @@ FUNCTION TopLevelRuntime_HasLater% (upperLine$, statement$)
         ELSEIF inQuote = 0 THEN
             IF c = "'" THEN EXIT FUNCTION
             IF c = ":" THEN
-                part = LTRIM$(MID$(upperLine$, i + 1))
+                part = StdLib_LTrimBlank$(MID$(upperLine$, i + 1))
                 IF TopLevelRuntime_IsKeyword%(part, "REM") THEN EXIT FUNCTION
                 IF TopLevelRuntime_IsKeyword%(part, statement$) OR LEFT$(part, LEN(statement$) + 1) = statement$ + ":" THEN TopLevelRuntime_HasLater% = -1: EXIT FUNCTION
             END IF
@@ -58,10 +58,10 @@ FUNCTION TopLevelRuntime_IsDeclareLibrary% (upperLine$)
     DIM rest AS STRING
 
     IF LEFT$(upperLine$, 8) <> "DECLARE " THEN EXIT FUNCTION
-    rest = LTRIM$(MID$(upperLine$, 9))
-    IF LEFT$(rest, 8) = "DYNAMIC " THEN rest = LTRIM$(MID$(rest, 9))
-    IF LEFT$(rest, 11) = "CUSTOMTYPE " THEN rest = LTRIM$(MID$(rest, 12))
-    IF LEFT$(rest, 7) = "STATIC " THEN rest = LTRIM$(MID$(rest, 8))
+    rest = StdLib_LTrimBlank$(MID$(upperLine$, 9))
+    IF LEFT$(rest, 8) = "DYNAMIC " THEN rest = StdLib_LTrimBlank$(MID$(rest, 9))
+    IF LEFT$(rest, 11) = "CUSTOMTYPE " THEN rest = StdLib_LTrimBlank$(MID$(rest, 12))
+    IF LEFT$(rest, 7) = "STATIC " THEN rest = StdLib_LTrimBlank$(MID$(rest, 8))
     IF rest = "LIBRARY" OR LEFT$(rest, 8) = "LIBRARY " OR LEFT$(rest, 8) = "LIBRARY'" THEN TopLevelRuntime_IsDeclareLibrary = -1
 END FUNCTION
 

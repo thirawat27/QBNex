@@ -41,7 +41,7 @@ FUNCTION ClassSyntax_FirstToken$ (text$)
     DIM i AS LONG
     DIM c$
 
-    text$ = LTRIM$(RTRIM$(text$))
+    text$ = StdLib_TrimBlank$(text$)
     FOR i = 1 TO LEN(text$)
         c$ = MID$(text$, i, 1)
         IF c$ = " " OR c$ = CHR$(9) THEN
@@ -167,7 +167,7 @@ END FUNCTION
 FUNCTION ClassSyntax_IsWrappedExpression% (text$)
     DIM closePos AS LONG
 
-    text$ = LTRIM$(RTRIM$(text$))
+    text$ = StdLib_TrimBlank$(text$)
     IF LEN(text$) < 2 THEN EXIT FUNCTION
     IF LEFT$(text$, 1) <> "(" OR RIGHT$(text$, 1) <> ")" THEN EXIT FUNCTION
     closePos = ClassSyntax_FindMatchingCloseParen&(text$, 1)
@@ -266,16 +266,16 @@ FUNCTION ClassSyntax_ResolveDispatchType$ (exprText$)
     DIM openPos AS LONG
     DIM prefixExpr AS STRING
 
-    trimmedExpr = LTRIM$(RTRIM$(exprText$))
+    trimmedExpr = StdLib_TrimBlank$(exprText$)
     DO WHILE ClassSyntax_IsWrappedExpression%(trimmedExpr)
-        trimmedExpr = LTRIM$(RTRIM$(MID$(trimmedExpr, 2, LEN(trimmedExpr) - 2)))
+        trimmedExpr = StdLib_TrimBlank$(MID$(trimmedExpr, 2, LEN(trimmedExpr) - 2))
     LOOP
     IF LEN(trimmedExpr) = 0 THEN EXIT FUNCTION
 
     dotPos = ClassSyntax_FindLastTopLevelDot&(trimmedExpr)
     IF dotPos THEN
         leftExpr = LEFT$(trimmedExpr, dotPos - 1)
-        memberExpr = LTRIM$(RTRIM$(MID$(trimmedExpr, dotPos + 1)))
+        memberExpr = StdLib_TrimBlank$(MID$(trimmedExpr, dotPos + 1))
         memberName = ClassSyntax_FirstIdentifier$(memberExpr)
         baseType = ClassSyntax_ResolveDispatchType$(leftExpr)
         IF LEN(baseType) > 0 AND LEN(memberName) > 0 THEN
@@ -287,7 +287,7 @@ FUNCTION ClassSyntax_ResolveDispatchType$ (exprText$)
     IF RIGHT$(trimmedExpr, 1) = ")" THEN
         openPos = ClassSyntax_FindMatchingOpenParen&(trimmedExpr, LEN(trimmedExpr))
         IF openPos > 1 THEN
-            prefixExpr = RTRIM$(LEFT$(trimmedExpr, openPos - 1))
+            prefixExpr = StdLib_TrimBlank$(LEFT$(trimmedExpr, openPos - 1))
             IF LEN(prefixExpr) THEN
                 ClassSyntax_ResolveDispatchType$ = ClassSyntax_ResolveDispatchType$(prefixExpr)
                 EXIT FUNCTION
@@ -344,13 +344,13 @@ END FUNCTION
 FUNCTION ClassSyntax_SelfParams$ (paramsClause$, className$)
     DIM innerText AS STRING
 
-    innerText = LTRIM$(RTRIM$(paramsClause$))
+    innerText = StdLib_TrimBlank$(paramsClause$)
     IF LEFT$(innerText, 1) = "(" AND RIGHT$(innerText, 1) = ")" THEN
         innerText = MID$(innerText, 2, LEN(innerText) - 2)
     ELSE
         innerText = ""
     END IF
-    innerText = LTRIM$(RTRIM$(innerText))
+    innerText = StdLib_TrimBlank$(innerText)
 
     IF LEN(innerText) THEN
         ClassSyntax_SelfParams$ = "(self AS " + className$ + ", " + innerText + ")"
@@ -469,10 +469,10 @@ SUB ClassSyntax_EmitHelper
     DO WHILE LEN(interfacesText$)
         separatorPos = INSTR(interfacesText$, ",")
         IF separatorPos = 0 THEN
-            interfaceName$ = LTRIM$(RTRIM$(interfacesText$))
+            interfaceName$ = StdLib_TrimBlank$(interfacesText$)
             interfacesText$ = ""
         ELSE
-            interfaceName$ = LTRIM$(RTRIM$(LEFT$(interfacesText$, separatorPos - 1)))
+            interfaceName$ = StdLib_TrimBlank$(LEFT$(interfacesText$, separatorPos - 1))
             interfacesText$ = MID$(interfacesText$, separatorPos + 1)
         END IF
         IF LEN(interfaceName$) THEN
@@ -500,11 +500,11 @@ FUNCTION ClassSyntax_BuildMethodHeader$ (rawLine$)
     DIM kindText$
     DIM headerLine AS STRING
 
-    trimmedLine$ = LTRIM$(RTRIM$(rawLine$))
+    trimmedLine$ = StdLib_TrimBlank$(rawLine$)
     upperLine$ = UCASE$(trimmedLine$)
 
     IF upperLine$ = "CONSTRUCTOR" OR LEFT$(upperLine$, 12) = "CONSTRUCTOR " OR LEFT$(upperLine$, 12) = "CONSTRUCTOR(" THEN
-        signatureText$ = LTRIM$(MID$(trimmedLine$, 12))
+        signatureText$ = StdLib_LTrimBlank$(MID$(trimmedLine$, 12))
         nameText$ = "CONSTRUCTOR"
         kindText$ = "SUB"
         generatedBase$ = "__QBNEX_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "_CTOR"
@@ -518,22 +518,22 @@ FUNCTION ClassSyntax_BuildMethodHeader$ (rawLine$)
         END IF
     ELSE
         IF LEFT$(upperLine$, 4) = "SUB " THEN
-            signatureText$ = LTRIM$(MID$(trimmedLine$, 4))
+            signatureText$ = StdLib_LTrimBlank$(MID$(trimmedLine$, 4))
             kindText$ = "SUB"
         ELSEIF LEFT$(upperLine$, 9) = "FUNCTION " THEN
-            signatureText$ = LTRIM$(MID$(trimmedLine$, 9))
+            signatureText$ = StdLib_LTrimBlank$(MID$(trimmedLine$, 9))
             kindText$ = "FUNCTION"
         ELSE
-            signatureText$ = LTRIM$(MID$(trimmedLine$, 7))
+            signatureText$ = StdLib_LTrimBlank$(MID$(trimmedLine$, 7))
         END IF
 
         openPos = INSTR(signatureText$, "(")
         IF openPos THEN
-            nameText$ = RTRIM$(LEFT$(signatureText$, openPos - 1))
+            nameText$ = StdLib_TrimBlank$(LEFT$(signatureText$, openPos - 1))
             closePos = ClassSyntax_FindMatchingCloseParen&(signatureText$, openPos)
             IF closePos = 0 THEN closePos = LEN(signatureText$)
             paramsClause$ = MID$(signatureText$, openPos, closePos - openPos + 1)
-            returnClause$ = LTRIM$(MID$(signatureText$, closePos + 1))
+            returnClause$ = StdLib_LTrimBlank$(MID$(signatureText$, closePos + 1))
         ELSE
             nameText$ = RTRIM$(signatureText$)
             paramsClause$ = "()"
@@ -583,13 +583,13 @@ FUNCTION ClassSyntax_BeginClass$ (headerText$)
     classSyntaxTypeOpen = -1
     classSyntaxClassName$ = className$
 
-    remainderText$ = LTRIM$(MID$(headerText$, LEN(className$) + 1))
+    remainderText$ = StdLib_LTrimBlank$(MID$(headerText$, LEN(className$) + 1))
     IF LEFT$(UCASE$(remainderText$), 8) = "EXTENDS " THEN
-        remainderText$ = LTRIM$(MID$(remainderText$, 9))
+        remainderText$ = StdLib_LTrimBlank$(MID$(remainderText$, 9))
         classSyntaxBaseName$ = ClassSyntax_FirstToken$(remainderText$)
-        remainderText$ = LTRIM$(MID$(remainderText$, LEN(classSyntaxBaseName$) + 1))
+        remainderText$ = StdLib_LTrimBlank$(MID$(remainderText$, LEN(classSyntaxBaseName$) + 1))
     END IF
-    IF LEFT$(UCASE$(remainderText$), 11) = "IMPLEMENTS " THEN classSyntaxInterfaces$ = LTRIM$(MID$(remainderText$, 12))
+    IF LEFT$(UCASE$(remainderText$), 11) = "IMPLEMENTS " THEN classSyntaxInterfaces$ = StdLib_LTrimBlank$(MID$(remainderText$, 12))
 
     ClassSyntax_QueueLine "TYPE " + classSyntaxClassName$
     ClassSyntax_QueueLine "    Header AS QBNex_ObjectHeader"
@@ -653,7 +653,7 @@ FUNCTION ClassSyntax_ProgramLine$ (rawLine$)
 
     IF settled = 0 THEN ClassSyntax_RegisterDeclarationLine rawLine$
     IF LEFT$(upperLine$, 6) = "CLASS " THEN
-        ClassSyntax_ProgramLine$ = ClassSyntax_BeginClass$(LTRIM$(MID$(trimmedLine$, 6)))
+        ClassSyntax_ProgramLine$ = ClassSyntax_BeginClass$(StdLib_LTrimBlank$(MID$(trimmedLine$, 6)))
     ELSEIF settled = 0 THEN
         ClassSyntax_ProgramLine$ = ClassSyntax_RewriteDispatch$(rawLine$)
     END IF
@@ -761,7 +761,7 @@ FUNCTION ClassSyntax_ProcedureParts$ (rawLine$)
             inClass = (classSyntaxActive <> 0)
         ELSEIF u = "END TYPE" THEN
             'TYPE t: a AS LONG: END TYPE stays together
-            isAlone = (LEFT$(UCASE$(LTRIM$(stmts(1))), 5) <> "TYPE ")
+            isAlone = (LEFT$(UCASE$(StdLib_LTrimBlank$(stmts(1))), 5) <> "TYPE ")
         ELSE
             isAlone = ClassSyntax_IsProcedureHeader%(u)
             IF inClass THEN isAlone = isAlone OR ClassSyntax_IsMethodHeader%(u)
@@ -774,7 +774,7 @@ FUNCTION ClassSyntax_ProcedureParts$ (rawLine$)
                 parts = parts + stmts(k)
                 count = count + 1
                 'a label keeps its colon
-                IF k = 1 AND isAlone = 0 AND INSTR(part, " ") = 0 THEN parts = parts + ":"
+                IF k = 1 AND isAlone = 0 AND INSTR(ClassSyntax_SingleSpaced$(part), " ") = 0 THEN parts = parts + ":"
             END IF
             joins = (isAlone = 0 AND u <> "END TYPE")
         END IF
@@ -963,7 +963,7 @@ SUB ClassSyntax_QueueFieldLines (fieldLines$)
     remainingLines$ = fieldLines$
     DO WHILE LEN(remainingLines$)
         nextLine$ = ClassSyntax_TakeLine$(remainingLines$)
-        IF LEN(LTRIM$(RTRIM$(nextLine$))) THEN ClassSyntax_QueueLine nextLine$
+        IF LEN(StdLib_TrimBlank$(nextLine$)) THEN ClassSyntax_QueueLine nextLine$
     LOOP
 END SUB
 
@@ -1046,16 +1046,16 @@ SUB ClassSyntax_SplitHeader (headerLine$, kindText$, generatedName$, otherParams
 
     generatedName$ = ""
     kindText$ = ClassSyntax_FirstToken$(headerLine$)
-    restText = LTRIM$(MID$(LTRIM$(headerLine$), LEN(kindText$) + 1))
+    restText = StdLib_LTrimBlank$(MID$(StdLib_LTrimBlank$(headerLine$), LEN(kindText$) + 1))
     openPos = INSTR(restText, "(")
     IF openPos = 0 THEN EXIT SUB
     closePos = ClassSyntax_FindMatchingCloseParen&(restText, openPos)
     IF closePos = 0 THEN EXIT SUB
-    generatedName$ = RTRIM$(LEFT$(restText, openPos - 1))
+    generatedName$ = StdLib_TrimBlank$(LEFT$(restText, openPos - 1))
     otherParams$ = MID$(restText, openPos + 1, closePos - openPos - 1)
-    returnClause$ = LTRIM$(MID$(restText, closePos + 1))
+    returnClause$ = StdLib_LTrimBlank$(MID$(restText, closePos + 1))
     commaPos = INSTR(otherParams$, ",")
-    IF commaPos THEN otherParams$ = LTRIM$(RTRIM$(MID$(otherParams$, commaPos + 1))) ELSE otherParams$ = ""
+    IF commaPos THEN otherParams$ = StdLib_TrimBlank$(MID$(otherParams$, commaPos + 1)) ELSE otherParams$ = ""
 END SUB
 
 SUB ClassSyntax_RegisterInherited (classIndex AS LONG, baseIndex AS LONG)
@@ -1174,9 +1174,9 @@ SUB ClassSyntax_EmitInherited
             argList = ""
             paramCount = SyntaxExt_SplitTop&(otherParams, ",", params())
             FOR i = 1 TO paramCount
-                paramText = LTRIM$(RTRIM$(params(i)))
-                IF UCASE$(LEFT$(paramText, 9)) = "OPTIONAL " THEN paramText = LTRIM$(MID$(paramText, 10))
-                IF UCASE$(LEFT$(paramText, 6)) = "BYVAL " THEN paramText = LTRIM$(MID$(paramText, 7))
+                paramText = StdLib_TrimBlank$(params(i))
+                IF UCASE$(LEFT$(paramText, 9)) = "OPTIONAL " THEN paramText = StdLib_LTrimBlank$(MID$(paramText, 10))
+                IF UCASE$(LEFT$(paramText, 6)) = "BYVAL " THEN paramText = StdLib_LTrimBlank$(MID$(paramText, 7))
                 argName = ClassSyntax_FirstIdentifier$(paramText)
                 IF LEN(argName) THEN
                     IF INSTR(LEFT$(paramText, INSTR(paramText + "=", "=")), "()") THEN argName = argName + "()"
@@ -1308,8 +1308,8 @@ END SUB
 SUB ClassSyntax_RegisterScopeVar (varName$, typeName$)
     DIM updatedLines AS STRING
 
-    varName$ = LTRIM$(RTRIM$(varName$))
-    typeName$ = LTRIM$(RTRIM$(typeName$))
+    varName$ = StdLib_TrimBlank$(varName$)
+    typeName$ = StdLib_TrimBlank$(typeName$)
     IF LEN(varName$) = 0 OR LEN(typeName$) = 0 THEN EXIT SUB
     'a name starts with a letter (not "1" of "a(1 TO 9, 1 TO 9)")
     IF UCASE$(LEFT$(varName$, 1)) < "A" OR UCASE$(LEFT$(varName$, 1)) > "Z" THEN EXIT SUB
@@ -1330,7 +1330,7 @@ FUNCTION ClassSyntax_LookupVarType$ (varName$)
     DIM nextLine AS STRING
     DIM lookupKey AS STRING
 
-    lookupKey$ = UCASE$(LTRIM$(RTRIM$(varName$))) + "="
+    lookupKey$ = UCASE$(StdLib_TrimBlank$(varName$)) + "="
     FOR scopeIndex = classSyntaxScopeDepth TO 0 STEP -1
         remainingLines$ = classSyntaxScopeVars(scopeIndex)
         DO WHILE LEN(remainingLines$)
@@ -1347,7 +1347,7 @@ FUNCTION ClassSyntax_FirstIdentifier$ (text$)
     DIM i AS LONG
     DIM c$
 
-    text$ = LTRIM$(RTRIM$(text$))
+    text$ = StdLib_TrimBlank$(text$)
     FOR i = 1 TO LEN(text$)
         c$ = MID$(text$, i, 1)
         IF c$ = " " OR c$ = CHR$(9) OR c$ = "(" THEN
@@ -1363,7 +1363,7 @@ END FUNCTION
 FUNCTION ClassSyntax_SingleSpaced$ (text$)
     DIM r$, i AS LONG
     'most lines are single spaced after their indentation
-    r$ = LTRIM$(text$)
+    r$ = StdLib_LTrimBlank$(text$)
     IF INSTR(r$, "  ") = 0 AND INSTR(r$, CHR$(9)) = 0 AND RIGHT$(r$, 1) <> " " THEN ClassSyntax_SingleSpaced$ = r$: EXIT FUNCTION
     'a word (with what is between quotes, blanks included) is copied at once, not a
     'character at a time; a run of blanks between words becomes one space
@@ -1429,7 +1429,7 @@ SUB ClassSyntax_RegisterDeclaration (rawLine$)
     DIM partStart AS LONG
 
     'most lines begin with another letter (a tab in front is left to the check below)
-    c = LEFT$(LTRIM$(rawLine$), 1)
+    c = LEFT$(StdLib_LTrimBlank$(rawLine$), 1)
     IF INSTR("CcDdRrSs" + CHR$(9), c) = 0 OR LEN(c) = 0 THEN EXIT SUB
 
     'tabs and runs of blanks between the words are one space: DIM<tab>x AS T is a DIM
@@ -1460,10 +1460,10 @@ SUB ClassSyntax_RegisterDeclaration (rawLine$)
         IF c = CHR$(34) THEN inString = NOT inString
         IF inString = 0 AND (c = ":" OR c = "'") THEN leftText = LEFT$(leftText, i - 1): EXIT FOR
     NEXT
-    leftText = LTRIM$(RTRIM$(leftText))
+    leftText = StdLib_TrimBlank$(leftText)
 
     IF UCASE$(LEFT$(leftText, 3)) = "AS " THEN
-        leftText = LTRIM$(MID$(leftText, 4))
+        leftText = StdLib_LTrimBlank$(MID$(leftText, 4))
         sharedType = ClassSyntax_FirstToken$(leftText)
         leftText = MID$(leftText, LEN(sharedType) + 1)
     END IF
@@ -1476,7 +1476,7 @@ SUB ClassSyntax_RegisterDeclaration (rawLine$)
         IF c = "(" THEN depth = depth + 1
         IF c = ")" THEN depth = depth - 1
         IF c = "," AND depth = 0 THEN
-            partText = LTRIM$(RTRIM$(MID$(leftText, partStart, i - partStart)))
+            partText = StdLib_TrimBlank$(MID$(leftText, partStart, i - partStart))
             partStart = i + 1
             asPos = INSTR(UCASE$(partText), " AS ")
             IF asPos THEN

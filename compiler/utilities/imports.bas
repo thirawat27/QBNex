@@ -491,15 +491,20 @@ END FUNCTION
 ' import is not "after a SUB" (the top-level runtime lowering).
 '-------------------------------------------------------------------------------
 
+'LTRIM$ for a line of the program: t$ without the spaces and tabs in front.
+FUNCTION StdLib_LTrimBlank$ (t$)
+    DIM a AS LONG, c AS LONG
+    FOR a = 1 TO LEN(t$)
+        c = ASC(t$, a)
+        IF c <> 32 AND c <> 9 THEN EXIT FOR
+    NEXT
+    StdLib_LTrimBlank$ = MID$(t$, a)
+END FUNCTION
+
 't$ without the spaces and tabs at its ends (a CR at the end goes too).
 FUNCTION StdLib_TrimBlank$ (t$)
     DIM a AS LONG, b AS LONG, c AS LONG
-    a = 1: b = LEN(t$)
-    DO WHILE a <= b
-        c = ASC(t$, a)
-        IF c <> 32 AND c <> 9 THEN EXIT DO
-        a = a + 1
-    LOOP
+    a = LEN(t$) - LEN(StdLib_LTrimBlank$(t$)) + 1: b = LEN(t$)
     DO WHILE b >= a
         c = ASC(t$, b)
         IF c <> 32 AND c <> 9 AND c <> 13 THEN EXIT DO
