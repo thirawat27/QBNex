@@ -2,9 +2,6 @@
 
 use crate::b64;
 
-/// Marks the place in the worker source where the blob URL of qbnex.js goes.
-const QBNEX_URL_TOKEN: &str = "__QBNEX_JS_URL__";
-
 /// In every one-file page (written by `shim`): tells a page of this tool from another.
 pub const PAGE_MARK: &str = "window.QBNEX_INLINE = ";
 
@@ -54,6 +51,29 @@ fn rewrite_qbnex_import(src: &str, replacement: &str) -> String {
         }
     }
     out
+}
+
+/// worker.js and the module it imports as one classic script. A page opened from a file
+/// has no origin, and Chrome gives such a page neither module workers nor modules from
+/// blob URLs in a worker.
+fn classic_worker(worker_js: &str, qbnex_js: &str) -> String {
+    let mut names = String::new();
+    let mut worker = String::with_capacity(worker_js.len());
+    for line in worker_js.lines() {
+        match line.strip_prefix("import ").and_then(|l| l.split_once(" from ")) {
+            Some((n, _)) => names = n.to_string(), // `{ A, B }`, also what the module returns
+            None => {
+                worker.push_str(line);
+                worker.push('\n');
+            }
+        }
+    }
+    let mut module = String::with_capacity(qbnex_js.len());
+    for line in qbnex_js.lines().filter(|l| !l.starts_with("export default ")) {
+        module.push_str(line.strip_prefix("export ").unwrap_or(line));
+        module.push('\n');
+    }
+    format!("const {names} = (() => {{\n{module}return {names};\n}})();\n{worker}")
 }
 
 /// The files that go inline into a one-file page.
@@ -135,17 +155,15 @@ fn file_name_of(url: &str) -> &str {
 /// `new Worker('worker.js')` are answered from the data the page holds. The worker is made
 /// from a Blob URL, since a page opened from a file or a data URL cannot load a worker file.
 fn shim(i: &Inline) -> String {
-    let worker = rewrite_qbnex_import(i.worker_js, QBNEX_URL_TOKEN);
+    let worker = classic_worker(i.worker_js, i.qbnex_js);
     format!(
         "<script>\n(function () {{\n\
   var wasmB64 = {wasm};\n\
   var bin = atob(wasmB64), n = bin.length, bytes = new Uint8Array(n);\n\
   for (var k = 0; k < n; k++) bytes[k] = bin.charCodeAt(k);\n\
   var wasmUrl = URL.createObjectURL(new Blob([bytes], {{ type: 'application/wasm' }}));\n\
-  var qbnexUrl = URL.createObjectURL(new Blob([{qbnex}], {{ type: 'text/javascript' }}));\n\
-  var workerSrc = {worker}\n\
-    .split('{qtoken}').join(qbnexUrl);\n\
-  var prelude = 'const __nativeFetch = self.fetch.bind(self); self.fetch = function (u, o) {{ return __nativeFetch(/qb_web\\\\.wasm([?#]|$)/.test(String(u)) ? ' + JSON.stringify(wasmUrl) + ' : u, o); }};\\n';\n\
+  var workerSrc = {worker};\n\
+  var prelude = '\"use strict\"; const __nativeFetch = self.fetch.bind(self); self.fetch = function (u, o) {{ return __nativeFetch(/qb_web\\\\.wasm([?#]|$)/.test(String(u)) ? ' + JSON.stringify(wasmUrl) + ' : u, o); }};\\n';\n\
   var workerUrl = URL.createObjectURL(new Blob([prelude + workerSrc], {{ type: 'text/javascript' }}));\n\
   var nativeFetch = window.fetch.bind(window);\n\
   window.fetch = function (u, o) {{\n\
@@ -154,15 +172,13 @@ fn shim(i: &Inline) -> String {
   }};\n\
   var NativeWorker = window.Worker;\n\
   window.Worker = function (u, o) {{\n\
-    return new NativeWorker(/(^|\\/)worker\\.js([?#]|$)/.test(String(u)) ? workerUrl : u, o);\n\
+    return /(^|\\/)worker\\.js([?#]|$)/.test(String(u)) ? new NativeWorker(workerUrl) : new NativeWorker(u, o);\n\
   }};\n\
   window.Worker.prototype = NativeWorker.prototype;\n\
-  window.QBNEX_INLINE = {{ wasmUrl: wasmUrl, workerUrl: workerUrl, qbnexUrl: qbnexUrl }};\n\
+  window.QBNEX_INLINE = {{ wasmUrl: wasmUrl, workerUrl: workerUrl }};\n\
 }})();\n</script>",
         wasm = js_string(&b64::encode(i.wasm)),
-        qbnex = js_string(i.qbnex_js),
         worker = js_string(&worker),
-        qtoken = QBNEX_URL_TOKEN,
     )
 }
 
@@ -284,9 +300,17 @@ mod tests {
     }
 
     #[test]
-    fn worker_gets_blob_import() {
-        let out = shim(&inline());
-        assert!(out.contains("__QBNEX_JS_URL__"), "token for the runtime blob URL");
-        assert!(!out.contains("'./qbnex.js'"));
+    fn the_worker_is_one_classic_script() {
+        let i = Inline { qbnex_js: "const a = 1;\nexport const Q = a;\nexport default Q;\n", ..inline() };
+        assert_eq!(
+            classic_worker(i.worker_js, i.qbnex_js),
+            "const { Q } = (() => {\nconst a = 1;\nconst Q = a;\nreturn { Q };\n})();\nfetch('qb_web.wasm');\n"
+        );
+        // the real ones: nothing that only a module may have is left
+        let web = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/www/");
+        let read = |n: &str| std::fs::read_to_string(format!("{web}{n}")).unwrap();
+        let js = classic_worker(&read("worker.js"), &read("qbnex.js"));
+        assert!(js.starts_with("const { QBNex, "), "{}", &js[..80]);
+        assert!(!js.lines().any(|l| l.starts_with("import ") || l.starts_with("export ")) && !js.contains("import.meta"));
     }
 }
