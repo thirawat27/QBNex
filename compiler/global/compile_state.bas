@@ -285,7 +285,7 @@ DIM SHARED topLevelRuntimeProcDepth AS LONG
 DIM SHARED topLevelRuntimeTypeDepth AS LONG
 DIM SHARED topLevelRuntimeDeclareDepth AS LONG
 DIM SHARED topLevelRuntimeSeenProc AS LONG
-'Module code with labels after the SUBs is moved before the first SUB (classes.bas)
+'Module code with labels after the SUBs is moved before the first SUB (module_code.bas)
 DIM SHARED topLevelHoist AS STRING, topLevelHoistScan AS STRING, topLevelHoistReady AS LONG
 DIM SHARED topLevelHoistWanted AS LONG, topLevelHoistInjected AS LONG
 DIM SHARED topLevelHoistSubSeen AS LONG, topLevelHoistFromMain AS LONG

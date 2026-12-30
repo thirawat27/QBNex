@@ -265,7 +265,7 @@ The runtime is a Cargo workspace under `crates/`. A new built-in needs:
 
 - its keyword in the file of its subject in `compiler/subs_functions/` (syntax, argument types),
 - an entry in the QIR table (`crates/compiler/ir/src/builtins.rs`),
-- the emitter case in `compiler/utilities/ir_emit.bas` / `ir_stmt.bas` when it is not a plain call,
+- the emitter case in `compiler/utilities/ir_func.bas` / `ir_stmt.bas` when it is not a plain call,
 - its implementation in `crates/engine/exec/src/rt/` (and the runtime crates),
 - the keyword in `crates/compiler/syntax` so the formatter and language server know it,
 - a conformance case, and the manual page in English and Thai.

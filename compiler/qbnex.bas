@@ -1297,7 +1297,9 @@ END SUB
 '$INCLUDE:'utilities\tokens.bas'
 '$INCLUDE:'utilities\imports.bas'
 '$INCLUDE:'utilities\deffn.bas'
+'$INCLUDE:'utilities\module_code.bas'
 '$INCLUDE:'utilities\classes.bas'
+'$INCLUDE:'utilities\class_dispatch.bas'
 '$INCLUDE:'utilities\syntax_ext.bas'
 
 
@@ -1429,6 +1431,10 @@ END SUB
 
 '$INCLUDE:'utilities\udts.bas'
 '$INCLUDE:'utilities\ir_emit.bas'
+'$INCLUDE:'utilities\ir_libs.bas'
+'$INCLUDE:'utilities\ir_func.bas'
+'$INCLUDE:'utilities\ir_flow.bas'
+'$INCLUDE:'utilities\ir_output.bas'
 '$INCLUDE:'utilities\ir_stmt.bas'
 '$INCLUDE:'utilities\ir_mem.bas'
 '$INCLUDE:'utilities\ir_ext.bas'
