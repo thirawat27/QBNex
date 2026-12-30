@@ -33,12 +33,23 @@ END FUNCTION
 FUNCTION Sys_Env$ (varName AS STRING, OPTIONAL fallback AS STRING = "")
     DIM v AS STRING
     v = ENVIRON$(varName)
-    IF LEN(v) THEN Sys_Env$ = v ELSE Sys_Env$ = fallback
+    IF LEN(v) = 0 THEN IF Sys_HasEnv&(varName) = 0 THEN v = fallback
+    Sys_Env$ = v
 END FUNCTION
 
 ' -1 when environment variable varName is set.
 FUNCTION Sys_HasEnv& (varName AS STRING)
-    Sys_HasEnv& = (LEN(ENVIRON$(varName)) > 0)
+    DIM i AS LONG, entry AS STRING, want AS STRING
+    IF LEN(varName) = 0 THEN EXIT FUNCTION
+    IF LEN(ENVIRON$(varName)) THEN Sys_HasEnv& = -1: EXIT FUNCTION
+    'set to an empty value: its name is in the list all the same
+    want = varName + "="
+    DO
+        i = i + 1
+        entry = ENVIRON$(i)
+        IF INSTR(_OS$, "WIN") THEN entry = UCASE$(entry): want = UCASE$(want)
+        IF entry = want THEN Sys_HasEnv& = -1: EXIT FUNCTION
+    LOOP WHILE LEN(entry)
 END FUNCTION
 
 ' The user's home folder.

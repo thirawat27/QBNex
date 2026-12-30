@@ -25,4 +25,9 @@ IF Json_Num#(w%, "[0]") = d# AND Json_Num#(w%, "[2]") = 1D+300 / 3 THEN PRINT "s
 PRINT Url_ToPath$("file://localhost/C:/a%20b.txt")
 PRINT Url_ToPath$("file://localhost/usr/x")
 PRINT Url_ToPath$("file://server/share/x")
+' STR$ of this number is that of its neighbour
+d# = 4857711038.9893265#
+v% = Json_Array&
+Json_PushNum v%, d#
+t$ = Json_Stringify$(v%): PRINT t$; Json_Num#(Json_Parse&(t$), "[0]") = d#
 SYSTEM

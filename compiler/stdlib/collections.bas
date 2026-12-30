@@ -2,7 +2,8 @@
 ' QBNex Standard Library - collections ('$IMPORT:'collections')
 '===============================================================================
 ' List, Dict and Set of strings. A new variable is ready to use (no Init); a
-' copy of it (b = a) is the same collection, as in Python. Free gives the
+' copy of it (b = a) is the same collection, as in Python, once the first item
+' is in it (a copy of a variable never used is a collection of its own). Free gives the
 ' memory back early; otherwise it lasts until the program ends. A copy made
 ' before Free is then an empty list too: it never sees a later list that
 ' happens to get the same memory.

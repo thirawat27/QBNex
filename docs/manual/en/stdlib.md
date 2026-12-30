@@ -173,7 +173,8 @@ Bob=7
 A new `List`, `Dict` or `Set` variable is ready to use (no init). Items are
 strings: store numbers with `STR$` and read them with `VAL`. Indexes start at
 0 and a negative index counts from the end (-1 = the last item). A copy
-(`b = a`) is the same collection, as in Python. `Free` gives the memory back
+(`b = a`) is the same collection, as in Python, once the first item is in it
+(a copy of a variable never used is a collection of its own). `Free` gives the memory back
 early; otherwise it lasts until the program ends. Lists work as fields of
 your own TYPEs, as array elements and as SUB parameters.
 
@@ -261,7 +262,9 @@ user 0
 
 A value is a handle (a LONG, 0 = none). Read with a path of member names
 and 0-based indexes: `"user.tags.0"` or `"items[2].id"` (`""` is the value
-itself).
+itself). A member whose own name has a `.`, `[` or `]` is read by that name
+(`"example.com"`) unless the steps lead somewhere too. A member with an empty
+name is reached only with `Json_Key` and `Json_Count`.
 
 - **Parse**: `Json_Parse(text$)` returns the root, or 0 with `LastError`
   and `Json_ErrorPos` (1-based byte). Strings are bytes: `\uXXXX` escapes
@@ -591,7 +594,7 @@ the whole request. HTTPS uses rustls with the Mozilla root certificates.
 Redirects are followed, as a browser does: after 303, and after 301 or 302 of a
 `POST`, the new address is read with `GET`. On the way to another server the
 headers that hold secrets (`Authorization`, `Cookie`, `X-Api-Key`,
-`X-Goog-Api-Key`, ...) and `Host` are left out. A request whose body or method
+`X-Goog-Api-Key` and other names that end in `api-key`, `token`, `secret` or `auth`) and `Host` are left out. A request whose body or method
 would have to go to another server (307 and 308, or 301 and 302 of `PUT`,
 `PATCH` and `DELETE`) is not sent on: `Http_Status` is then that 3xx number and
 `Http_Header("Location")` the address, for the program to decide.

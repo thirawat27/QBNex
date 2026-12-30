@@ -49,6 +49,12 @@ END FUNCTION
 ' POST body to url; returns the body of the answer.
 FUNCTION Http_Post$ (url AS STRING, body AS STRING, OPTIONAL contentType AS STRING = "application/json", OPTIONAL timeoutMs AS LONG = 0)
     DIM h AS STRING
+    IF INSTR(contentType, CHR$(13)) > 0 OR INSTR(contentType, CHR$(10)) > 0 THEN
+        'a line break would start another header
+        Http_LastStatus = -1: Http_LastHeaders = ""
+        Core_SetError "a content type cannot have a line break"
+        EXIT FUNCTION
+    END IF
     IF LEN(contentType) THEN h = "Content-Type: " + contentType
     Http_Post$ = Http_Request$("POST", url, body, h, timeoutMs)
 END FUNCTION

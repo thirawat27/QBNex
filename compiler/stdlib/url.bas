@@ -56,7 +56,9 @@ SUB Url_Parse (urlParseParts AS Url, urlParseText AS STRING)
 
     Core_SetError ""
     ' the text may be a field of the URL it is parsed into: u.Parse u.pathname
-    rest = urlParseText
+    ' line breaks and tabs are no part of a URL (JavaScript drops them too); queryData
+    ' has a line for each parameter
+    rest = UrlWithout$(UrlWithout$(UrlWithout$(urlParseText, CHR$(10)), CHR$(13)), CHR$(9))
     urlParseParts.href = rest
     urlParseParts.protocol = ""
     urlParseParts.username = ""
@@ -138,6 +140,18 @@ SUB Url_Parse (urlParseParts AS Url, urlParseText AS STRING)
         urlParseParts.origin = urlParseParts.protocol + "//" + urlParseParts.host
     END IF
 END SUB
+
+' t without the character c.
+FUNCTION UrlWithout$ (t AS STRING, c AS STRING)
+    DIM r$, p&
+    r$ = t
+    p& = INSTR(r$, c)
+    DO WHILE p&
+        r$ = LEFT$(r$, p& - 1) + MID$(r$, p& + 1)
+        p& = INSTR(p&, r$, c)
+    LOOP
+    UrlWithout$ = r$
+END FUNCTION
 
 ' Length of "scheme:" at the start of a reference (0 when there is none).
 FUNCTION UrlSchemeEnd& (t AS STRING)
@@ -294,19 +308,22 @@ END FUNCTION
 
 ' The URL text of u's fields.
 FUNCTION Url_Format$ (urlFormatParts AS Url)
+    Url_Format$ = urlFormatParts.protocol + UrlAuthority$(urlFormatParts) + urlFormatParts.pathname + urlFormatParts.search + urlFormatParts.hash
+END FUNCTION
+
+' "//user:password@host:port", "" for a URL without an authority.
+FUNCTION UrlAuthority$ (urlAuthorityParts AS Url)
     DIM r$
-    IF LEN(urlFormatParts.protocol) > 0 THEN r$ = urlFormatParts.protocol
-    IF LEN(urlFormatParts.hostname) > 0 OR urlFormatParts.hasAuthority THEN
-        r$ = r$ + "//"
-        IF LEN(urlFormatParts.username) > 0 OR LEN(urlFormatParts.password) > 0 THEN
-            r$ = r$ + urlFormatParts.username
-            IF LEN(urlFormatParts.password) > 0 THEN r$ = r$ + ":" + urlFormatParts.password
-            r$ = r$ + "@"
-        END IF
-        r$ = r$ + urlFormatParts.hostname
-        IF urlFormatParts.port > 0 THEN r$ = r$ + ":" + LTRIM$(STR$(urlFormatParts.port))
+    IF LEN(urlAuthorityParts.hostname) = 0 AND urlAuthorityParts.hasAuthority = 0 THEN EXIT FUNCTION
+    r$ = "//"
+    IF LEN(urlAuthorityParts.username) > 0 OR LEN(urlAuthorityParts.password) > 0 THEN
+        r$ = r$ + urlAuthorityParts.username
+        IF LEN(urlAuthorityParts.password) > 0 THEN r$ = r$ + ":" + urlAuthorityParts.password
+        r$ = r$ + "@"
     END IF
-    Url_Format$ = r$ + urlFormatParts.pathname + urlFormatParts.search + urlFormatParts.hash
+    r$ = r$ + urlAuthorityParts.hostname
+    IF urlAuthorityParts.port > 0 THEN r$ = r$ + ":" + LTRIM$(STR$(urlAuthorityParts.port))
+    UrlAuthority$ = r$
 END FUNCTION
 
 ' A reference resolved against a base URL (RFC 3986 section 5.2; Python urljoin).
@@ -331,15 +348,7 @@ FUNCTION Url_Resolve$ (urlResolveBase AS STRING, urlResolveRelative AS STRING)
         query$ = MID$(r$, p&)
         r$ = LEFT$(r$, p& - 1)
     END IF
-    IF LEN(b.hostname) > 0 OR b.hasAuthority THEN
-        authority$ = "//"
-        IF LEN(b.username) > 0 OR LEN(b.password) > 0 THEN
-            authority$ = authority$ + b.username
-            IF LEN(b.password) > 0 THEN authority$ = authority$ + ":" + b.password
-            authority$ = authority$ + "@"
-        END IF
-        authority$ = authority$ + b.host
-    END IF
+    authority$ = UrlAuthority$(b)
     IF LEFT$(r$, 2) = "//" THEN
         Url_Parse res, b.protocol + urlResolveRelative
         res.pathname = UrlNormalizePath$(res.pathname)

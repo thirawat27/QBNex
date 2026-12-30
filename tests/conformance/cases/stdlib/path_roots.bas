@@ -11,4 +11,6 @@ ELSE
     PRINT (Path_Dir$("/a.txt") = "/"); (Path_Join$(Path_Dir$("/a.txt"), "b.txt") = "/b.txt"); (Path_Dir$("/d/a.txt") = "/d")
     PRINT (Path_Join$("/srv/pub", "x") = "/srv/pub/x"); (Path_Dir$("C:/a.txt") = "C:"); (Path_Join$("C:", "x") = "C:/x")
 END IF
+' doubled separators count as one
+PRINT (Path_Dir$("a//b") = "a"); (Path_Dir$("a///b") = "a"); (Path_Base$(Path_Dir$("x/a//b")) = "a"); (Path_Dir$("//b") = Path_Sep$ OR Path_Sep$ = "\")
 SYSTEM

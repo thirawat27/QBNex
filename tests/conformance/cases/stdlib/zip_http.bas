@@ -39,5 +39,7 @@ b$ = Http_Get$(base$ + "/redirect", 5000)
 PRINT "redirect"; Http_Status&; "["; b$; "]"
 b$ = Http_Get$("not a url", 2000)
 PRINT "bad url"; Http_Status&; (LEN(LastError$) > 0); "["; b$; "] ["; Http_Headers$; "]"
+b$ = Http_Post$(base$ + "/p", "hi", "text/plain" + CHR$(13) + CHR$(10) + "X-Evil: 1", 2000)
+PRINT "content type"; Http_Status&; "["; b$; "] "; LastError$
 PRINT "done"
 SYSTEM

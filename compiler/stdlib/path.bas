@@ -111,6 +111,11 @@ FUNCTION Path_Dir$ (p AS STRING)
     DIM n AS LONG
     n = Path_LastSep&(p)
     IF n = 0 THEN EXIT FUNCTION
+    'more than one separator between two names counts as one
+    DO WHILE n > 1
+        IF INSTR("/\", MID$(p, n - 1, 1)) = 0 THEN EXIT DO
+        n = n - 1
+    LOOP
     'the root of a drive keeps its separator: "C:" is the current folder of that drive
     IF n = 3 AND MID$(p, 2, 1) = ":" AND LEN(Path_Drive$(p)) = 2 THEN Path_Dir$ = LEFT$(p, 2) + Path_Sep$: EXIT FUNCTION
     IF n = 1 THEN Path_Dir$ = Path_Sep$ ELSE Path_Dir$ = Path_Normalize$(LEFT$(p, n - 1))

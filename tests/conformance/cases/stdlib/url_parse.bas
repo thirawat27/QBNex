@@ -38,4 +38,7 @@ FOR i% = 1 TO 36
 NEXT
 PRINT Url_FromPath$("C:\dir name\f#1.txt"); " "; Url_ToPath$("file:///C:/dir%20name/f.txt"); " "; Url_ToPath$("file:///usr/lib"); " "; Url_ToPath$("relative/x"); " "; Url_FromPath$("/usr/a b")
 PRINT "done"
+' a line break is no part of a URL and starts no parameter
+v.Parse "http://h/p?a=1" + CHR$(10) + "b=2" + CHR$(13) + CHR$(9) + "&c=3"
+PRINT v.queryCount; "["; v.Query$("a"); "] ["; v.Query$("b"); "] ["; v.Query$("c"); "] "; v.href
 SYSTEM

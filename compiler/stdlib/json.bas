@@ -453,28 +453,10 @@ FUNCTION JsonGetType% (valueIndex AS LONG)
     IF JsonValid%(valueIndex) THEN JsonGetType% = JsonValueType%(valueIndex) ELSE JsonGetType% = JSON_TYPE_NULL
 END FUNCTION
 
-FUNCTION JsonGetBoolean% (valueIndex AS LONG)
-    IF JsonValid%(valueIndex) THEN JsonGetBoolean% = JsonBoolValue%(valueIndex)
-END FUNCTION
-
-FUNCTION JsonGetNumber# (valueIndex AS LONG)
-    IF JsonValid%(valueIndex) THEN JsonGetNumber# = JsonNumValue#(valueIndex)
-END FUNCTION
-
-FUNCTION JsonGetString$ (valueIndex AS LONG)
-    IF JsonValid%(valueIndex) THEN
-        IF JsonValueType%(valueIndex) = JSON_TYPE_STRING THEN JsonGetString$ = JsonStrValue$(valueIndex)
-    END IF
-END FUNCTION
-
 FUNCTION JsonArrayLength& (arrayIndex AS LONG)
     IF JsonValid%(arrayIndex) THEN
         IF JsonValueType%(arrayIndex) = JSON_TYPE_ARRAY OR JsonValueType%(arrayIndex) = JSON_TYPE_OBJECT THEN JsonArrayLength& = JsonChildCount&(arrayIndex)
     END IF
-END FUNCTION
-
-FUNCTION JsonObjectCount& (objectIndex AS LONG)
-    JsonObjectCount& = JsonArrayLength&(objectIndex)
 END FUNCTION
 
 ' 0-based element of an array (or member of an object, in order); 0 if none.
@@ -520,10 +502,6 @@ FUNCTION JsonObjectGet& (objectIndex AS LONG, memberName AS STRING)
     LOOP
 END FUNCTION
 
-FUNCTION JsonObjectHas% (objectIndex AS LONG, memberName AS STRING)
-    JsonObjectHas% = (JsonObjectGet&(objectIndex, memberName) > 0)
-END FUNCTION
-
 ' Name of the 0-based member of an object.
 FUNCTION JsonObjectKey$ (objectIndex AS LONG, index AS LONG)
     DIM c&
@@ -550,13 +528,14 @@ END FUNCTION
 ' JSON text for a DOUBLE: STR$ digits with a leading 0 and an E exponent; all its digits
 ' where STR$ rounds to another number (0.1 + 0.2).
 FUNCTION JsonNumberText$ (value AS DOUBLE)
-    DIM s$
+    DIM s$, back AS DOUBLE 'VAL is a _FLOAT: comparing that rounds it once more
     IF value <> value OR value - value <> 0 THEN
         JsonNumberText$ = "null" ' NaN and the infinities have no JSON form (inf - inf is NaN)
         EXIT FUNCTION
     END IF
     s$ = LTRIM$(STR$(value))
-    IF VAL(s$) <> value THEN JsonNumberText$ = JsonExactText$(value, s$): EXIT FUNCTION
+    back = VAL(s$)
+    IF back <> value THEN JsonNumberText$ = JsonExactText$(value, s$): EXIT FUNCTION
     JsonNumberText$ = JsonNumberForm$(s$)
 END FUNCTION
 
@@ -593,7 +572,8 @@ FUNCTION JsonExactText$ (value AS DOUBLE, rounded AS STRING)
             IF e > 0 THEN s$ = s$ + "E+" + LTRIM$(STR$(e)) ELSE s$ = s$ + "E" + LTRIM$(STR$(e))
     END SELECT
     IF value < 0 THEN s$ = "-" + s$
-    IF VAL(s$) = value THEN JsonExactText$ = s$ ELSE JsonExactText$ = JsonNumberForm$(rounded)
+    back = VAL(s$)
+    IF back = value THEN JsonExactText$ = s$ ELSE JsonExactText$ = JsonNumberForm$(rounded)
 END FUNCTION
 
 FUNCTION JsonStringifyValue$ (valueIndex AS LONG, indent AS INTEGER)
@@ -724,6 +704,7 @@ FUNCTION Json_Parse& (jsonString AS STRING)
         NEXT
     END IF
     JsonParseLogged& = 0
+    JsonSrc$ = "" 'not kept for the rest of the run
     Core_SetError JsonErrMsg$
     Json_Parse& = v&
 END FUNCTION
@@ -869,7 +850,7 @@ FUNCTION JsonParseNumberAt& ()
     JsonParseNumberAt& = v&
 END FUNCTION
 
-' ' Value of a JSON number lexeme. Magnitudes beyond DOUBLE become the largest
+' Value of a JSON number lexeme. Magnitudes beyond DOUBLE become the largest
 ' DOUBLE (with sign) and tiny ones 0, so VAL never sees an out-of-range text.
 FUNCTION JsonNumberValue# (t AS STRING)
     DIM p&, e&, m$, i&, c%, intDigits&, seenPoint%, lead&, pos10&, neg%, leadInt%, r#
@@ -1117,30 +1098,42 @@ FUNCTION JsonParseObjectAt& ()
     JsonParseObjectAt& = o&
 END FUNCTION
 
-'-------------------------------------------
-
 '---------------------------------------------------------------- public API
 
 ' The value at path inside v ("" = v itself): member names and 0-based
-' indexes, "user.tags.0" or "items[2].id". 0 when there is none.
+' indexes, "user.tags.0" or "items[2].id". 0 when there is none. A member whose
+' own name has a ".", "[" or "]" ("example.com") is found when the path does not
+' lead anywhere as steps.
 FUNCTION Json_Get& (v AS LONG, OPTIONAL path AS STRING = "")
-    DIM cur&, i&, c$, part$, p$
-    cur& = v
-    IF NOT JsonValid%(cur&) THEN EXIT FUNCTION
-    p$ = path + "."
-    FOR i& = 1 TO LEN(p$)
-        c$ = MID$(p$, i&, 1)
-        IF c$ = "." OR c$ = "[" OR c$ = "]" THEN
-            IF LEN(part$) THEN
-                cur& = JsonStep&(cur&, part$)
-                IF cur& = 0 THEN EXIT FUNCTION
-                part$ = ""
+    IF JsonValid%(v) THEN Json_Get& = JsonFind&(v, path, 1)
+END FUNCTION
+
+' The value at the part of path from start on, inside v.
+FUNCTION JsonFind& (v AS LONG, path AS STRING, start AS LONG)
+    DIM i&, child&, found&
+    IF start > LEN(path) THEN JsonFind& = v: EXIT FUNCTION
+    IF JsonIsPathMark%(path, start) THEN
+        found& = JsonFind&(v, path, start + 1)
+        IF found& THEN JsonFind& = found&: EXIT FUNCTION
+    END IF
+    'the shortest name first: "a.b" is member b of a before it is the member "a.b"
+    FOR i& = start + 1 TO LEN(path) + 1
+        IF JsonIsPathMark%(path, i&) THEN
+            child& = JsonStep&(v, MID$(path, start, i& - start))
+            IF child& THEN
+                found& = JsonFind&(child&, path, i&)
+                IF found& THEN JsonFind& = found&: EXIT FUNCTION
             END IF
-        ELSE
-            part$ = part$ + c$
         END IF
     NEXT
-    Json_Get& = cur&
+END FUNCTION
+
+' Is position p of a path a mark between two steps, or behind its end?
+FUNCTION JsonIsPathMark% (path AS STRING, p AS LONG)
+    IF p > LEN(path) THEN JsonIsPathMark% = -1: EXIT FUNCTION
+    SELECT CASE ASC(path, p)
+        CASE 46, 91, 93: JsonIsPathMark% = -1 '. [ ]
+    END SELECT
 END FUNCTION
 
 ' The member name of an object, or the index of an array, one step down.

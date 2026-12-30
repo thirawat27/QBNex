@@ -10,4 +10,5 @@ post 200  27 -1
 put 404 [PUT /missing x-test=put body=]
 redirect 200 [GET /target x-test= body=]
 bad url-1 -1 [] []
+content type-1 [] a content type cannot have a line break
 done

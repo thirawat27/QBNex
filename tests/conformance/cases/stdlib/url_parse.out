@@ -51,3 +51,4 @@ normalize [http://h/a/g] [http://h/mid/6] [http://h/]
  [g;x=1/../y] -> http://a/b/c/y
 file:///C:/dir%20name/f%231.txt C:/dir name/f.txt /usr/lib relative/x file:///usr/a%20b
 done
+ 2 [1b=2] [] [3] http://h/p?a=1b=2&c=3
