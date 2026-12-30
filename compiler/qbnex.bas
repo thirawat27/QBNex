@@ -38,6 +38,8 @@ DIM SHARED OName(1000) AS STRING 'Operation name
 DIM SHARED PL(1000) AS INTEGER 'Priority level
 DIM SHARED PLFirst(0 TO 250) AS INTEGER, PLNext(0) AS INTEGER 'first operator of each level, next one of the same level
 DIM SHARED PP_TypeMod(0) AS STRING, PP_ConvertedMod(0) AS STRING 'Prepass Name Conversion variables.
+CONST PP_SYMBOLS = 15 'the entries of PP_TypeMod that are type symbols
+CONST PP_PREFIXED = 21 'and those that are always known; the rest only after $NOPREFIX
 Set_OrderOfOperations
 
 DIM SHARED createdVariable$ 'internal name of the variable dim2 made last

@@ -879,44 +879,29 @@ FUNCTION PP_RadixNumbers$ (e$)
     PP_RadixNumbers$ = t
 END FUNCTION
 
-SUB PreParse (e$)
-    STATIC TotalPrefixedPP_TypeMod AS LONG, TotalPP_TypeMod AS LONG
+'The words that would be taken for others (~% for ~ and %, _RGB for _RGB32) and what stands for
+'them while an expression is worked out.
+SUB PP_InitTypeMods
+    DIM list$, i AS LONG, p AS LONG, q AS LONG
+    list$ = "~`=C_UBI ~%%=C_UBY ~%&=C_UOF ~%=C_UIN ~&&=C_UIF ~&=C_ULO `=C_BI %%=C_BY %&=C_OF %=C_IN &&=C_IF &=C_LO !=C_SI ##=C_FL #=C_DO "
+    list$ = list$ + "_RGB32=C_RG _RGBA32=C_RA _RED32=C_RX _GREEN32=C_GR _BLUE32=C_BL _ALPHA32=C_AL "
+    list$ = list$ + "RGB32=C_RG RGBA32=C_RA RED32=C_RX GREEN32=C_GR BLUE32=C_BL ALPHA32=C_AL "
+    REDIM PP_TypeMod(27) AS STRING, PP_ConvertedMod(27) AS STRING
+    PP_TypeMod$(0) = "Initialized"
+    p = 1
+    FOR i = 1 TO UBOUND(PP_TypeMod)
+        q = INSTR(p, list$, "=")
+        PP_TypeMod$(i) = MID$(list$, p, q - p)
+        p = INSTR(q, list$, " ") + 1
+        PP_ConvertedMod$(i) = MID$(list$, q + 1, p - q - 2)
+    NEXT
+END SUB
 
-    IF PP_TypeMod$(0) = "" THEN
-        REDIM PP_TypeMod(100) AS STRING, PP_ConvertedMod(100) AS STRING 'Large enough to hold all values to begin with
-        PP_TypeMod$(0) = "Initialized" 'Set so we don't do this section over and over, as we keep the values in shared memory.
-        'and the below is a conversion list so symbols don't get cross confused.
-        i = i + 1: PP_TypeMod$(i) = "~`": PP_ConvertedMod$(i) = "C_UBI" 'unsigned bit
-        i = i + 1: PP_TypeMod$(i) = "~%%": PP_ConvertedMod$(i) = "C_UBY" 'unsigned byte
-        i = i + 1: PP_TypeMod$(i) = "~%&": PP_ConvertedMod$(i) = "C_UOF" 'unsigned offset
-        i = i + 1: PP_TypeMod$(i) = "~%": PP_ConvertedMod$(i) = "C_UIN" 'unsigned integer
-        i = i + 1: PP_TypeMod$(i) = "~&&": PP_ConvertedMod$(i) = "C_UIF" 'unsigned integer64
-        i = i + 1: PP_TypeMod$(i) = "~&": PP_ConvertedMod$(i) = "C_ULO" 'unsigned long
-        i = i + 1: PP_TypeMod$(i) = "`": PP_ConvertedMod$(i) = "C_BI" 'bit
-        i = i + 1: PP_TypeMod$(i) = "%%": PP_ConvertedMod$(i) = "C_BY" 'byte
-        i = i + 1: PP_TypeMod$(i) = "%&": PP_ConvertedMod$(i) = "C_OF" 'offset
-        i = i + 1: PP_TypeMod$(i) = "%": PP_ConvertedMod$(i) = "C_IN" 'integer
-        i = i + 1: PP_TypeMod$(i) = "&&": PP_ConvertedMod$(i) = "C_IF" 'integer64
-        i = i + 1: PP_TypeMod$(i) = "&": PP_ConvertedMod$(i) = "C_LO" 'long
-        i = i + 1: PP_TypeMod$(i) = "!": PP_ConvertedMod$(i) = "C_SI" 'single
-        i = i + 1: PP_TypeMod$(i) = "##": PP_ConvertedMod$(i) = "C_FL" 'float
-        i = i + 1: PP_TypeMod$(i) = "#": PP_ConvertedMod$(i) = "C_DO" 'double
-        i = i + 1: PP_TypeMod$(i) = "_RGB32": PP_ConvertedMod$(i) = "C_RG" 'rgb32
-        i = i + 1: PP_TypeMod$(i) = "_RGBA32": PP_ConvertedMod$(i) = "C_RA" 'rgba32
-        i = i + 1: PP_TypeMod$(i) = "_RED32": PP_ConvertedMod$(i) = "C_RX" 'red32
-        i = i + 1: PP_TypeMod$(i) = "_GREEN32": PP_ConvertedMod$(i) = "C_GR" 'green32
-        i = i + 1: PP_TypeMod$(i) = "_BLUE32": PP_ConvertedMod$(i) = "C_BL" 'blue32
-        i = i + 1: PP_TypeMod$(i) = "_ALPHA32": PP_ConvertedMod$(i) = "C_AL" 'alpha32
-        TotalPrefixedPP_TypeMod = i
-        i = i + 1: PP_TypeMod$(i) = "RGB32": PP_ConvertedMod$(i) = "C_RG" 'rgb32
-        i = i + 1: PP_TypeMod$(i) = "RGBA32": PP_ConvertedMod$(i) = "C_RA" 'rgba32
-        i = i + 1: PP_TypeMod$(i) = "RED32": PP_ConvertedMod$(i) = "C_RX" 'red32
-        i = i + 1: PP_TypeMod$(i) = "GREEN32": PP_ConvertedMod$(i) = "C_GR" 'green32
-        i = i + 1: PP_TypeMod$(i) = "BLUE32": PP_ConvertedMod$(i) = "C_BL" 'blue32
-        i = i + 1: PP_TypeMod$(i) = "ALPHA32": PP_ConvertedMod$(i) = "C_AL" 'alpha32
-        TotalPP_TypeMod = i
-        REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then resized to just contain the necessary space in memory
-    END IF
+'Makes the text e$ of a constant expression ready for the evaluator: names of CONSTs become
+'values, blanks go, and brackets show what the evaluator's order of operations would miss.
+'e$ is "ERROR..." when it is not an expression.
+SUB PreParse (e$)
+    IF PP_TypeMod$(0) = "" THEN PP_InitTypeMods
     'The names of CONSTs become values while blanks still part them from words: without
     'blanks a AND b is one name
     w$ = PP_PlainNumbers$(PP_RadixNumbers$(UCASE$(e$)))
@@ -928,38 +913,49 @@ SUB PreParse (e$)
     FOR i = 1 TO LEN(w$)
         IF MID$(w$, i, 1) <> " " THEN t$ = t$ + MID$(w$, i, 1)
     NEXT
-
     IF t$ = "" THEN e$ = "ERROR -- NULL string; nothing to evaluate": EXIT SUB
 
-    'ERROR CHECK by counting our brackets
-    l = 0
-    DO
-        l = INSTR(l + 1, t$, "("): IF l THEN c = c + 1
-    LOOP UNTIL l = 0
-    l = 0
-    DO
-        l = INSTR(l + 1, t$, ")"): IF l THEN c1 = c1 + 1
-    LOOP UNTIL l = 0
+    c = PP_CountOf&(t$, "(")
+    c1 = PP_CountOf&(t$, ")")
     IF c <> c1 THEN e$ = "ERROR -- Bad Parenthesis:" + STR$(c) + "( vs" + STR$(c1) + ")": EXIT SUB
 
-    'Modify so that NOT will process properly: NOT takes everything after it up to the
-    'next AND, OR, XOR, EQV or IMP of its own bracket level (1 + NOT 2 + 1 is
-    '1 + (NOT 2 + 1), (1 + NOT 0) * 3 is (1 + (NOT 0)) * 3), so it is put in brackets.
-    '(This looked for "NOT " after the spaces were gone, so it never ran and NOT after
-    'an operator was misread: 10 / NOT 1 was a division by zero.)
-    l = 0
+    PP_BracketNot t$
+    PP_ConvertTypeMods t$
+    PP_BracketNegatedPowers t$
+    e$ = PP_BracketNeighbours$(t$)
+    IF LEN(e$) THEN EXIT SUB
+
+    VerifyString t$
+    e$ = t$
+END SUB
+
+FUNCTION PP_CountOf& (t$, c$)
+    DIM p AS LONG, n AS LONG
+    p = INSTR(t$, c$)
+    DO WHILE p
+        n = n + 1
+        p = INSTR(p + 1, t$, c$)
+    LOOP
+    PP_CountOf& = n
+END FUNCTION
+
+'NOT takes everything after it up to the next AND, OR, XOR, EQV or IMP of its own bracket level
+'(1 + NOT 2 + 1 is 1 + (NOT 2 + 1), (1 + NOT 0) * 3 is (1 + (NOT 0)) * 3), so it is put in
+'brackets.
+SUB PP_BracketNot (t$)
+    DIM l AS LONG, l1 AS LONG, depth AS LONG, m$
     DO
         l = INSTR(l + 1, t$, "NOT")
         IF l = 0 THEN EXIT DO
-        c = 0
+        depth = 0
         FOR l1 = l + 3 TO LEN(t$)
             m$ = MID$(t$, l1, 1)
             IF m$ = "(" THEN
-                c = c + 1
+                depth = depth + 1
             ELSEIF m$ = ")" THEN
-                IF c = 0 THEN EXIT FOR
-                c = c - 1
-            ELSEIF c = 0 THEN
+                IF depth = 0 THEN EXIT FOR
+                depth = depth - 1
+            ELSEIF depth = 0 THEN
                 IF m$ = "," THEN EXIT FOR
                 m$ = MID$(t$, l1, 3)
                 IF m$ = "AND" OR m$ = "XOR" OR m$ = "EQV" OR m$ = "IMP" OR LEFT$(m$, 2) = "OR" THEN EXIT FOR
@@ -968,119 +964,99 @@ SUB PreParse (e$)
         t$ = LEFT$(t$, l - 1) + "(" + MID$(t$, l, l1 - l) + ")" + MID$(t$, l1)
         l = l + 3
     LOOP
-    c = 0: l1 = 0: m$ = ""
+END SUB
 
-    uboundPP_TypeMod = TotalPrefixedPP_TypeMod
-    IF qbnexprefix_set = 1 THEN uboundPP_TypeMod = TotalPP_TypeMod
-    FOR j = 1 TO uboundPP_TypeMod
+'Type symbols and the words that hold another one, by the list of PP_InitTypeMods: 5% is (5)C_IN.
+SUB PP_ConvertTypeMods (t$)
+    DIM last AS LONG, i AS LONG, j AS LONG, l AS LONG, l1 AS LONG, l2 AS LONG, m$, after$
+    last = PP_PREFIXED
+    IF qbnexprefix_set = 1 THEN last = UBOUND(PP_TypeMod)
+    FOR j = 1 TO last
         l = 0
         DO
             l = INSTR(l + 1, t$, PP_TypeMod$(j))
             IF l = 0 THEN EXIT DO
-            'l1: the last character of the operator or bracket in front of the value
-            lo = LEN(PP_TypeMod$(j))
-            l1 = _INSTRREV(l, t$, "(")
-            FOR i = 1 TO UBOUND(PL)
-                IF PL(i) > 10 THEN
-                    l2 = _INSTRREV(l, t$, OName$(i))
-                    IF l2 > 0 THEN l2 = l2 + LEN(OName$(i)) - 1
-                    IF l2 > l1 THEN l1 = l2
-                END IF
-            NEXT
-            l$ = LEFT$(t$, l1)
-            m$ = MID$(t$, l1 + 1, l - l1 - 1)
-            r$ = PP_ConvertedMod$(j) + MID$(t$, l + lo)
-            IF j > 15 THEN
-                t$ = l$ + m$ + r$ 'replacement routine for commands which might get confused with others, like _RGB and _RGB32
+            after$ = PP_ConvertedMod$(j) + MID$(t$, l + LEN(PP_TypeMod$(j)))
+            IF j > PP_SYMBOLS THEN
+                t$ = LEFT$(t$, l - 1) + after$
             ELSE
-                'the first 15 commands need to properly place the parenthesis around the value we want to convert.
-                t$ = l$ + "(" + m$ + ")" + r$
+                'l1: the last character of the operator or bracket in front of the value
+                l1 = _INSTRREV(l, t$, "(")
+                FOR i = 1 TO UBOUND(PL)
+                    IF PL(i) > 10 THEN
+                        l2 = _INSTRREV(l, t$, OName$(i))
+                        IF l2 > 0 THEN l2 = l2 + LEN(OName$(i)) - 1
+                        IF l2 > l1 THEN l1 = l2
+                    END IF
+                NEXT
+                m$ = MID$(t$, l1 + 1, l - l1 - 1)
+                t$ = LEFT$(t$, l1) + "(" + m$ + ")" + after$
             END IF
-            l = l + 2 + LEN(PP_TypeMod$(j)) 'move forward from the length of the symbol we checked + the new "(" and  ")"
+            l = l + 2 + LEN(PP_TypeMod$(j)) 'the symbol, and the new "(" and ")"
         LOOP
     NEXT
+END SUB
 
-    'A minus sign in front of a power negates the power: -2 ^ 2 is -(2 ^ 2) = -4. The
-    'evaluator below takes the sign into the number first, so the power is put in brackets
-    'here: (0-2^2). Not after ^ itself: in 2 ^ -3 the sign belongs to the exponent.
-    l = 0
+'A minus sign in front of a power negates the power: -2 ^ 2 is -(2 ^ 2) = -4. The evaluator
+'takes the sign into the number first, so the power is put in brackets here: (0-2^2). Not
+'after ^ itself: in 2 ^ -3 the sign belongs to the exponent.
+SUB PP_BracketNegatedPowers (t$)
+    DIM l AS LONG, powerEnd AS LONG, first AS LONG, last AS LONG, isSign AS LONG
     DO
         l = INSTR(l + 1, t$, "-")
         IF l = 0 THEN EXIT DO
-        good = 0
-        IF l = 1 THEN
-            good = -1
-        ELSEIF INSTR("(*/\+-<>=,", MID$(t$, l - 1, 1)) THEN
-            good = -1
-        END IF
-        IF good THEN
-            E = PP_OperandEnd&(t$, l + 1)
-            IF E > l AND MID$(t$, E + 1, 1) = "^" THEN
-                DO WHILE MID$(t$, E + 1, 1) = "^"
-                    c1 = E + 2
-                    IF MID$(t$, c1, 1) = "-" OR MID$(t$, c1, 1) = "+" THEN c1 = c1 + 1
-                    c = PP_OperandEnd&(t$, c1)
-                    IF c < c1 THEN EXIT DO
-                    E = c
+        isSign = (l = 1)
+        IF l > 1 THEN isSign = INSTR("(*/\+-<>=,", MID$(t$, l - 1, 1))
+        IF isSign THEN
+            powerEnd = PP_OperandEnd&(t$, l + 1)
+            IF powerEnd > l AND MID$(t$, powerEnd + 1, 1) = "^" THEN
+                DO WHILE MID$(t$, powerEnd + 1, 1) = "^"
+                    first = powerEnd + 2
+                    IF MID$(t$, first, 1) = "-" OR MID$(t$, first, 1) = "+" THEN first = first + 1
+                    last = PP_OperandEnd&(t$, first)
+                    IF last < first THEN EXIT DO
+                    powerEnd = last
                 LOOP
-                t$ = LEFT$(t$, l - 1) + "(0" + MID$(t$, l, E - l + 1) + ")" + MID$(t$, E + 1)
+                t$ = LEFT$(t$, l - 1) + "(0" + MID$(t$, l, powerEnd - l + 1) + ")" + MID$(t$, powerEnd + 1)
                 l = l + 2
             END IF
         END IF
     LOOP
-    c = 0: c1 = 0
-
-    'Check for bad operators before a ( bracket
-    l = 0
-    DO
-        l = INSTR(l + 1, t$, "(")
-        IF l > 0 AND l > 2 THEN 'Don't check the starting bracket; there's nothing before it.
-            good = 0
-            FOR i = 1 TO UBOUND(OName)
-                m$ = MID$(t$, l - LEN(OName$(i)), LEN(OName$(i)))
-                IF m$ = OName$(i) THEN
-                    good = -1: EXIT FOR 'We found an operator after our ), and it's not a CONST (like PI)
-                ELSE
-                    IF LEFT$(OName$(i), 1) = "_" AND qbnexprefix_set = 1 THEN
-                        'try without prefix
-                        m$ = MID$(t$, l - (LEN(OName$(i)) - 1), LEN(OName$(i)) - 1)
-                        IF m$ = MID$(OName$(i), 2) THEN good = -1: EXIT FOR
-                    END IF
-                END IF
-            NEXT
-            IF MID$(t$, l - 1, 1) = "(" THEN good = -1 'a bracket inside a bracket: (((1 + 2) * 3) + 1)
-            IF NOT good THEN e$ = "ERROR - Improper operations before (.": EXIT SUB
-            l = l + 1
-        END IF
-    LOOP UNTIL l = 0
-
-    'Check for bad operators after a ) bracket
-    l = 0
-    DO
-        l = INSTR(l + 1, t$, ")")
-        IF l > 0 AND l < LEN(t$) THEN
-            good = 0
-            FOR i = 1 TO UBOUND(OName)
-                m$ = MID$(t$, l + 1, LEN(OName$(i)))
-                IF m$ = OName$(i) THEN
-                    good = -1: EXIT FOR 'We found an operator after our ), and it's not a CONST (like PI
-                ELSE
-                    IF LEFT$(OName$(i), 1) = "_" AND qbnexprefix_set = 1 THEN
-                        'try without prefix
-                        m$ = MID$(t$, l + 1, LEN(OName$(i)) - 1)
-                        IF m$ = MID$(OName$(i), 2) THEN good = -1: EXIT FOR
-                    END IF
-                END IF
-            NEXT
-            IF MID$(t$, l + 1, 1) = ")" THEN good = -1
-            IF NOT good THEN e$ = "ERROR - Improper operations after ).": EXIT SUB
-            l = l + 1
-        END IF
-    LOOP UNTIL l = 0 OR l = LEN(t$) 'last symbol is a bracket
-
-    VerifyString t$
-    e$ = t$
 END SUB
+
+'The error for a "(" that comes after no operator, or a ")" with none after it; "" for none.
+FUNCTION PP_BracketNeighbours$ (t$)
+    DIM l AS LONG
+    l = INSTR(3, t$, "(") 'nothing to check in front of a first bracket
+    DO WHILE l
+        IF MID$(t$, l - 1, 1) <> "(" THEN
+            IF PP_OperatorAt%(t$, l, -1) = 0 THEN PP_BracketNeighbours$ = "ERROR - Improper operations before (.": EXIT FUNCTION
+        END IF
+        l = INSTR(l + 1, t$, "(")
+    LOOP
+    l = INSTR(t$, ")")
+    DO WHILE l > 0 AND l < LEN(t$)
+        IF MID$(t$, l + 1, 1) <> ")" THEN
+            IF PP_OperatorAt%(t$, l + 1, 0) = 0 THEN PP_BracketNeighbours$ = "ERROR - Improper operations after ).": EXIT FUNCTION
+        END IF
+        l = INSTR(l + 1, t$, ")")
+    LOOP
+END FUNCTION
+
+'Whether an operator or function name starts at p in t$, or ends just before p (before <> 0).
+FUNCTION PP_OperatorAt% (t$, p AS LONG, before AS LONG)
+    DIM i AS LONG, k AS LONG, name$
+    FOR i = 1 TO UBOUND(OName)
+        name$ = OName$(i)
+        k = p
+        IF before THEN k = p - LEN(name$)
+        IF MID$(t$, k, LEN(name$)) = name$ THEN PP_OperatorAt% = -1: EXIT FUNCTION
+        IF qbnexprefix_set = 1 AND LEFT$(name$, 1) = "_" THEN
+            IF before THEN k = k + 1
+            IF MID$(t$, k, LEN(name$) - 1) = MID$(name$, 2) THEN PP_OperatorAt% = -1: EXIT FUNCTION
+        END IF
+    NEXT
+END FUNCTION
 
 
 SUB VerifyString (t$)
