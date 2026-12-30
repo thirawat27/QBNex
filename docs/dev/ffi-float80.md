@@ -138,6 +138,6 @@ procedure in the VM that is inside a library call on the same thread.
 
 Evidence: `cargo test -p qb-ffi` (real `getpid`, `strlen`,
 `GetCurrentProcessId`, `MessageBeep`, 20 mixed arguments, a cdylib built from
-`tests/testlib.rs` by the test) passes on Windows x64 (`*-windows-msvc` and `*-windows-gnu` targets),
+`crates/engine/ffi/tests/testlib.rs` by the test) passes on Windows x64 (`*-windows-msvc` and `*-windows-gnu` targets),
 Linux x86-64 (WSL Debian) and Linux AArch64 (qemu-aarch64). macOS and Windows
 on ARM are compiled (`cargo build --target ...`) but not run.

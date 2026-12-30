@@ -20,8 +20,8 @@ against the code. Intentional changes and fixed QB64 bugs are on
 - `qb fmt`, `qb lsp` and `qb dap` run the tools `qb-fmt`, `qb-lsp` and
   `qb-dap`. The release bundles include them; when QBNex is built from
   source, build them with `cargo` first.
-- **Release files are not code-signed**, except `qb-fmt`, `qb-lsp` and
-  `qb-dap` when the release was built with a signing certificate. `qb`, the
+- **Release files are not code-signed**, except `qb-fmt`, `qb-lsp`,
+  `qb-dap`, `qb-web-pack`, `qb-update` and `qbit` when the release was built with a signing certificate. `qb`, the
   installers and compiled programs carry data appended to the executable,
   which a signature would break, so SmartScreen and Gatekeeper may warn on
   first run.

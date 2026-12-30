@@ -96,6 +96,8 @@ The user manual is in [`docs/manual`](docs/manual/README.md), in English and Tha
 | [Commands: compile, fmt, lsp, dap](docs/manual/en/commands.md) | [คำสั่ง: คอมไพล์, fmt, lsp, dap](docs/manual/th/commands.md) |
 | [Language extensions (available and planned)](docs/manual/en/language.md) | [ส่วนขยายของภาษา (ใช้ได้แล้วและวางแผนไว้)](docs/manual/th/language.md) |
 | [Standard library: collections, json, url, regex, http, ...](docs/manual/en/stdlib.md) | [ไลบรารีมาตรฐาน: collections, json, url, regex, http, ...](docs/manual/th/stdlib.md) |
+| [Packages and qbit](docs/manual/en/packages.md) | [Package และ qbit](docs/manual/th/packages.md) |
+| [Helping test the AI library](docs/manual/en/ai-testing.md) | [ช่วยทดสอบไลบรารี AI](docs/manual/th/ai-testing.md) |
 | [Graphics and 3D](docs/manual/en/graphics-3d.md) | [กราฟิกและ 3 มิติ](docs/manual/th/graphics-3d.md) |
 | [Web (WebAssembly) build](docs/manual/en/web.md) | [รันบนเว็บ (WebAssembly)](docs/manual/th/web.md) |
 | [VS Code, formatter, language server, debugger](docs/manual/en/vscode.md) | [VS Code, formatter, language server, debugger](docs/manual/th/vscode.md) |
@@ -217,6 +219,8 @@ Repository: https://github.com/thirawat27/QBNex
 
 - **Tools**
   - Formatter (`qbnex fmt`), language server (`qbnex lsp`), debugger (`qbnex dap`), VS Code extension (`packaging/vscode`)
+  - Package manager `qbit` for AI, data frame, GUI, 2D game and database packages
+  - Self-update (`qb update`)
   - Browser build of the QIR runner (WebAssembly, Preview)
   - One-file installer `qbnex-setup` for Windows, Linux and macOS
 
@@ -320,10 +324,12 @@ The setup script:
 2. Packs `bootstrap/qbnex.qir` into it, giving a stage-0 compiler (`qb-stage0`)
 3. Lets stage 0 compile `compiler/qbnex.bas` into `qb` / `qb.exe` in the project root
    (run it as `qb` or `qbnex`) and runs a smoke test
+4. Builds the package manager `qbit` next to `qb`, and installs the packages `mlkit` and
+   `dataframe` when it can
 
 Setup variables: `QBNEX_QB_EXEC` (use a prebuilt `qb-exec`), `QBNEX_RUST_TARGET`,
 `QBNEX_BOOTSTRAP`, `QBNEX_QIR_PACK=ir|native`, `QBNEX_STAGE1_ARGS`, `QBNEX_SKIP_SELFHOST=1`,
-`QBNEX_KEEP_STAGE0=1`, `QBNEX_GPU=0` (runner without the GPU feature), `QBNEX_PACK=0` (no
+`QBNEX_KEEP_STAGE0=1`, `QBNEX_SKIP_PACKAGES=1` (do not install the packages), `QBNEX_GPU=0` (runner without the GPU feature), `QBNEX_PACK=0` (no
 packed runners), `QBNEX_CI=1` (Windows: no pause at the end). On macOS,
 `QBNEX_RUST_TARGET=x86_64-apple-darwin` builds for Intel Macs and
 `QBNEX_RUST_TARGET=universal2-apple-darwin` builds universal executables (Apple Silicon and Intel,
@@ -456,6 +462,7 @@ took and a "Run it" line with the command that starts the program.
 | `run <file>` | - | Compile, then run the program (same as `--run`) | `qb run file.bas` |
 | `-o <file>` | `--output` | Output file; a name ending in `.qir` writes the QIR text (for qb-web) | `qb file.bas -o myapp.exe` |
 | `--emit-ir` | - | Write the QIR text instead of an executable | `qb file.bas --emit-ir -o file.qir` |
+| `--desktop-file` | - | Linux: also write `<name>.desktop` (and the `$EXEICON` icon as `<name>.png`) next to the program | `qb file.bas --desktop-file` |
 | `--run` | - | Run the program after a successful build; qb exits with the program's exit code | `qb file.bas --run` |
 | `-- <args>` | - | Arguments for the program (`COMMAND$`); the program runs after the build | `qb run file.bas -- a b` |
 | `-w` | `--warnings` | Show warnings, and a warning count at the end | `qb file.bas -w` |
@@ -1229,9 +1236,12 @@ PRINT "Has IPet: "; QBNEX_Implements&(pet.Header.ClassID, "IPet")
 | `qbnex lsp` | `qb-lsp` | Language server on stdin/stdout: diagnostics, outline, go to definition, references and rename across `$INCLUDE` files, symbols of the whole workspace, parameter help, highlights, folding, hover, completion, formatting. |
 | `qbnex dap` | `qb-dap` | Debug adapter on stdin/stdout: compiles with `qb` and runs on the VM with breakpoints, stepping and variables. |
 | VS Code extension | `packaging/vscode` | Syntax highlighting, the language server, the formatter and the debugger (F5). |
+| `qb web file.bas [options]` | `qb-web-pack` | Packs a program into a page that runs in a browser (Preview); `-r` serves it and opens the browser. |
+| `qb update` | `qb-update` | Finds, verifies and installs a newer release. |
+| `qbit <command>` | `qbit` | Package manager: see [Packages](#packages). |
 | `qb file.bas -o file.qir` | `crates/web` | QIR for the WebAssembly build of the runner, which runs programs in a browser (Preview). |
 
-`qbnex fmt|lsp|dap` (and `qb.cmd fmt|lsp|dap` on Windows) finds the tools next to the script,
+`qbnex fmt|lsp|dap` (and `qb.cmd fmt|lsp|dap` on Windows) finds the tools next to `qb`,
 then in `target/release` or `target/debug` of the checkout, then on `PATH`. Build them with
 `cargo build --release -p qb-fmt -p qb-lsp -p qb-dap`; release bundles include them.
 Details: [commands](docs/manual/en/commands.md), [VS Code and tools](docs/manual/en/vscode.md),
@@ -2242,15 +2252,16 @@ QBNex/
 ├── docker/                     # Dockerfile, Dockerfile.dev, docker-compose.yml
 ├── docs/
 │   ├── manual/                 # User manual (en, th)
-│   └── dev/                    # Developer reference (QIR, deviations, FFI, 3D API)
-├── examples/                   # Showcase programs
+│   ├── dev/                    # Developer reference (QIR, deviations, FFI, 3D API)
+│   └── superpowers/plans/      # Design plans of finished work
+├── examples/                   # showcase/ (graphics) and stdlib/ (standard library) programs
 ├── licenses/                   # License texts of QB64 and the third-party components
 ├── packaging/
 │   └── vscode/                 # VS Code extension
 ├── registry/                   # README, CONTRIBUTING and bot workflows of thirawat27/qbit-registry
 ├── scripts/                    # setup_win.cmd, setup_lnx.sh, setup_osx.command, selfhost_fixpoint.*,
-│                               # native-kit.*, qir_pack.ps1, reset.cmd, qbnex-launcher.sh,
-│                               # third_party_licenses.py, bench/
+│                               # native-kit.*, qir_pack.ps1, release.*, reset.cmd,
+│                               # qbnex-launcher.sh, corpus_check.ps1, third_party_licenses.py, bench/
 ├── tests/
 │   ├── conformance/            # qbnex-conformance runner + cases/ with golden outputs
 │   ├── corpus-local/           # Your own BASIC programs (ignored by git)
@@ -2260,7 +2271,7 @@ QBNex/
 │   └── smoke/                  # Smoke and benchmark scripts (*.cmd / *.sh)
 ├── Cargo.toml                  # Cargo workspace (holds the release version)
 ├── rust-toolchain.toml         # Pinned Rust version (also used by CI)
-├── qb.cmd, qbnex.cmd           # Windows launchers (compiler + fmt/lsp/dap subcommands)
+├── qb.cmd, qbnex.cmd           # Windows launchers (compiler + fmt/lsp/dap/web/update subcommands)
 ├── README.md, CHANGELOG.md, CONTRIBUTING.md, SECURITY.md
 ├── LICENSE, LICENSE-EXCEPTION.txt, NOTICE.txt, TRADEMARKS.md, CLA.md
 └── .dockerignore, .gitattributes, .gitignore
@@ -2283,9 +2294,9 @@ QBNex/
 
 ### Continuous Integration and Releases
 
-- **`ci.yml`** (pushes and pull requests to `main`, and weekly for the audit): dependency audit, build, clippy, the third-party license list, Rust tests, smoke scripts, conformance, GPU tests, self-host fixpoint, the portable bundle, the one-file installer and native executables on Linux, macOS and Windows x64. A commit message containing `ci-skip` skips the push jobs. Actions are pinned to commit SHAs and run with read-only permissions.
+- **`ci.yml`** (pushes and pull requests to `main`, and weekly for the audit): dependency audit, build, clippy, the third-party license list, Rust tests, smoke scripts, conformance, GPU tests, self-host fixpoint, the portable bundle, the one-file installer and native executables on Linux (x64 and arm64), macOS arm64 and Windows x64 (native executables not on Linux arm64), and the WebAssembly build with its tests. A commit message containing `ci-skip` skips the push jobs. Actions are pinned to commit SHAs and run with read-only permissions.
 - **`release.yml`** (tags `v*` and manual dispatch): checks that the tagged commit is on `main`, runs the Rust tests, smoke scripts, conformance, examples and self-host fixpoint, builds and packages `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`, `qbnex_<tag>_lnx-arm64.tar.gz`, `qbnex_<tag>_osx.tar.gz`, `qbnex_<tag>_osx-x64.tar.gz`, `qbnex_<tag>_osx-universal.tar.gz`, the matching `-setup` installers and the x86_64 AppImage, tests the installers, signs `qb-fmt`, `qb-lsp`, `qb-dap`, `qb-web-pack`, `qb-update` and `qbit` (and notarizes them on macOS) when signing secrets are set, publishes a GitHub Release with `SHA256SUMS.txt`, and then has `docker.yml` publish `ghcr.io/thirawat27/qbnex` (amd64 and arm64) from the Linux bundles.
-- **`docs.yml`** (pushes and pull requests that change `README.md`, `docs/`, `tests/docs/`, or the compiler and the runtime: `compiler/`, `bootstrap/`, `crates/engine/`, `crates/runtime/`): runs `tests/docs/check_docs.ps1`, so every BASIC block of the README and the manual still compiles and prints what it shows. `ci.yml` skips pushes that only change prose.
+- **`docs.yml`** (pushes and pull requests that change `README.md`, `docs/`, `tests/docs/`, or the compiler and the runtime: `compiler/`, `bootstrap/`, `crates/compiler/`, `crates/engine/`, `crates/runtime/`): runs `tests/docs/check_docs.ps1`, so every BASIC block of the README and the manual still compiles and prints what it shows. `ci.yml` skips pushes that only change prose.
 - **`extension.yml`** (changes to `packaging/vscode/` or `crates/compiler/syntax/`): `npm ci`, `npm audit`, `npm test` of the VS Code extension, and a check that `syntaxes/qbasic.tmLanguage.json` is what `npm run grammar` generates.
 - **`extension-publish.yml`** (tags `extension-v*`): tests and packages the VS Code extension once and publishes that `.vsix` to the Visual Studio Marketplace and Open VSX (secrets `VSCE_PAT`, `OVSX_PAT`; see `packaging/vscode/PUBLISHING.md`). It makes no GitHub Release, so `qb update` keeps finding the compiler releases.
 - **`docker.yml`** (changes to `docker/`): validates `docker/docker-compose.yml`, builds `docker/Dockerfile`, runs `qb --version` and `qbit --version` in the image and compiles and runs a hello program as the image's user (uid 1000).

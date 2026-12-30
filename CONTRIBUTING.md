@@ -96,12 +96,12 @@ QBNex is primarily written in **QBNex BASIC** itself (self-hosting compiler). Th
 - **`crates/`**: Rust code (Cargo workspace)
   - `compiler/ir` (`qb-ir`): QIR types, parser, validator and builtin table; `compiler/syntax` (`qb-syntax`): lexer and keyword tables for the tools
   - `engine/exec` (`qb-exec`): runner for compiled QIR programs (VM); `engine/jit` (`qb-jit`): Cranelift JIT; `engine/link`, `engine/native`: native executables; `engine/ffi` (`qb-ffi`): `DECLARE LIBRARY`
-  - `runtime/core` (`qb-runtime`): window, graphics, console, files, network; `runtime/audio` (`qb-audio`); `runtime/float80` (`qb-float80`); `runtime/gpu` (`qb-gpu`); `runtime/ext` (`qb-ext`, the Rust side of the `regex`, `hash`, `zip`, `http`, `utf8` and `datetime` modules)
-  - `tools/fmt`, `tools/lsp`, `tools/dap`, `tools/setup` (`qb-fmt`, `qb-lsp`, `qb-dap`, the installer `qbnex-setup`); `web` (`qb-web`)
+  - `runtime/core` (`qb-runtime`): window, graphics, console, files, network; `runtime/audio` (`qb-audio`); `runtime/float80` (`qb-float80`); `runtime/gpu` (`qb-gpu`); `runtime/ext` (`qb-ext`, the Rust side of the `regex`, `hash`, `zip`, `http`, `ws`, `utf8` and `datetime` modules)
+  - `tools/fmt`, `tools/lsp`, `tools/dap`, `tools/setup` (`qb-fmt`, `qb-lsp`, `qb-dap`, the installer `qbnex-setup`); `tools/web-pack` (`qb web`), `tools/update` (`qb update`), `tools/qbit` (the package manager), `tools/net` and `tools/paint` (shared by the tools); `web` (`qb-web`)
 - **`bootstrap/qbnex.qir`**: the compiler in QIR, used by the setup scripts
 - **`tests/`**: `smoke/` scripts, `fixtures/`, `conformance/` runner and cases, `docs/` documentation test
-- **`scripts/`**: setup, self-host fixpoint, native kit, benchmarks
-- **`.github/workflows/`**: `ci.yml`, `docs.yml`, `release.yml`; `bot.yml` labels pull requests by the files they change (`area:`) and by the lines they change (`size:`), reminds a compiler change to refresh `bootstrap/qbnex.qir`, labels issues (`area:`, `os:`, kind) and asks a bug report for a missing version, system or program (`needs-info`), welcomes first-time contributors, turns on auto-merge for Dependabot, and runs the comment commands `/rerun`, `/label`, `/unlabel`, `/relabel`, `/assign`, `/unassign`, `/close`, `/reopen` and `/help` for people who can write to the repository
+- **`scripts/`**: setup, self-host fixpoint, native kit, release, benchmarks
+- **`.github/workflows/`**: `ci.yml`, `docs.yml`, `docker.yml`, `extension.yml`, `extension-publish.yml`, `release.yml`; `bot.yml` labels pull requests by the files they change (`area:`) and by the lines they change (`size:`), reminds a compiler change to refresh `bootstrap/qbnex.qir`, labels issues (`area:`, `os:`, kind) and asks a bug report for a missing version, system or program (`needs-info`), welcomes first-time contributors, turns on auto-merge for Dependabot, and runs the comment commands `/rerun`, `/label`, `/unlabel`, `/relabel`, `/assign`, `/unassign`, `/close`, `/reopen` and `/help` for people who can write to the repository
 
 #### Finding Work
 
@@ -381,9 +381,9 @@ Create test programs that demonstrate:
 
 QBNex uses GitHub Actions for CI:
 
-- **Push and pull requests** (`main`): `ci.yml` runs a dependency audit (also every Monday), clippy, a check that `licenses/THIRD_PARTY.TXT` is current (`python scripts/third_party_licenses.py` writes it), and builds and tests on Linux x64, macOS arm64 and Windows x64 (workspace tests, smoke tests, conformance, native executables; the self-host fixpoint compares against `bootstrap/qbnex.qir` on Windows, where it is built, and checks gen2 == gen3 on Linux). Pushes that only change Markdown, `docs/` or `packaging/vscode/` skip it; `ci-skip` in the commit message skips it too. `extension.yml` tests the VS Code extension (and checks its generated grammar) when `packaging/vscode/` or `crates/compiler/syntax/` changes, and `docker.yml` builds `docker/Dockerfile` when `docker/` changes.
-- **Documentation** (`docs.yml`): runs `tests/docs/check_docs.ps1` for changes to `README.md`, `docs/`, `tests/docs/`, `compiler/`, `bootstrap/`, `crates/engine/` or `crates/runtime/`.
-- **Releases** (`v*` tags): `release.yml` checks that the tagged commit is on `main`, builds, tests (workspace tests, smoke tests, conformance, examples, self-host fixpoint) and packages Linux, macOS and Windows x64, and the one-file installers
+- **Push and pull requests** (`main`): `ci.yml` runs a dependency audit (also every Monday), clippy, a check that `licenses/THIRD_PARTY.TXT` is current (`python scripts/third_party_licenses.py` writes it), and builds and tests the WebAssembly runtime, and builds and tests on Linux x64, Linux arm64, macOS arm64 and Windows x64 (workspace tests, smoke tests, conformance, native executables; the self-host fixpoint compares against `bootstrap/qbnex.qir` on Windows, where it is built, and checks gen2 == gen3 on Linux). Pushes that only change Markdown, `docs/` or `packaging/vscode/` skip it; `ci-skip` in the commit message skips it too. `extension.yml` tests the VS Code extension (and checks its generated grammar) when `packaging/vscode/` or `crates/compiler/syntax/` changes, and `docker.yml` builds `docker/Dockerfile` when `docker/` changes.
+- **Documentation** (`docs.yml`): runs `tests/docs/check_docs.ps1` for changes to `README.md`, `docs/`, `tests/docs/`, `compiler/`, `bootstrap/`, `crates/compiler/`, `crates/engine/` or `crates/runtime/`.
+- **Releases** (`v*` tags): `release.yml` checks that the tagged commit is on `main`, builds, tests (workspace tests, smoke tests, conformance, examples, self-host fixpoint) and packages Linux (x64 and arm64), macOS (Apple Silicon, Intel and universal) and Windows x64, with the one-file installers and the AppImage
 
 #### Code signing (release secrets)
 
@@ -506,7 +506,7 @@ QBNex/
 │   ├── compiler/               # ir (QIR types, parser, validator), syntax (lexer for tools)
 │   ├── engine/                 # exec (runner, VM), jit (Cranelift), link, native, ffi
 │   ├── runtime/                # core, audio, float80, gpu, ext
-│   ├── tools/                  # fmt, lsp, dap, setup (the one-file installer)
+│   ├── tools/                  # fmt, lsp, dap, web-pack, update, qbit, net, paint, setup (the one-file installer)
 │   └── web/                    # WebAssembly build of the runner
 ├── bootstrap/qbnex.qir         # The compiler in QIR (setup bootstrap)
 ├── tests/
@@ -518,7 +518,8 @@ QBNex/
 ├── docker/                     # Dockerfile, Dockerfile.dev, docker-compose.yml
 ├── packaging/vscode/           # VS Code extension
 ├── docs/                       # manual/ (users, en + th), dev/ (developer reference)
-├── .github/                    # ci.yml (build, test, conformance, native exe), docs.yml, release.yml
+├── registry/                   # Content of the package registry thirawat27/qbit-registry
+├── .github/                    # ci.yml (build, test, conformance, native exe), docs.yml, docker.yml, extension*.yml, release.yml, bot.yml
 ├── assets/                     # Logo and icons
 ├── licenses/                   # License files
 ├── README.md                   # Main documentation

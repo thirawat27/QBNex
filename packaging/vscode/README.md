@@ -27,7 +27,7 @@ the editor is exactly what the compiler does:
 
 ## Quick start
 
-1. **Install QBNex 2.x** from the [QBNex releases](https://github.com/thirawat27/QBNex/releases)
+1. **Install QBNex 3.x** from the [QBNex releases](https://github.com/thirawat27/QBNex/releases)
    (Windows, Linux and macOS). The installer puts `qb` on `PATH`; the release bundle also
    holds `qb-lsp` and `qb-dap`. Check it in a new terminal:
 
@@ -212,7 +212,7 @@ Type the prefix and press Tab.
 Press **F5** in a `.bas` file. The extension compiles the program with `qb` and runs it
 under `qb-dap` on the qb-exec VM (JIT off). You get:
 
-- breakpoints by line in the launched file;
+- breakpoints by line in the launched program and the files it `$INCLUDE`s;
 - continue, pause, step over / into / out (per statement);
 - the call stack of SUB / FUNCTION frames;
 - variables of each frame and the globals: numbers, strings, arrays (up to 1000 elements
@@ -302,7 +302,7 @@ The same tools run from the command line on every system: `qb fmt file.bas`, `qb
 
 - VS Code 1.91 or later, or an editor built on it that installs from Open VSX
   (VSCodium, Cursor, Windsurf, ...).
-- QBNex 2.x. QBNex 1.x has no language server and no debugger.
+- QBNex 3.x (2.x works too). QBNex 1.x has no language server and no debugger.
 
 ## Troubleshooting
 
@@ -310,7 +310,7 @@ The same tools run from the command line on every system: `qb fmt file.bas`, `qb
 | --- | --- |
 | *compile failed (see the QBNex output)* | Open the *QBNex* output panel (View → Output) for the compiler's message; the errors are also in *Problems*. |
 | `qb` is not found | Open a new terminal and run `qb --version`. If it fails, reinstall QBNex or set `qbnex.compilerPath` to the full path. After installing, restart VS Code so it sees the new `PATH`. |
-| An old compiler runs (`qb --version` shows 1.x) | Another `qb` comes first on `PATH`. Set `qbnex.compilerPath` to the 2.x `qb` (on Windows the `qb.exe` itself). |
+| An old compiler runs (`qb --version` shows 1.x) | Another `qb` comes first on `PATH`. Set `qbnex.compilerPath` to the 3.x `qb` (on Windows the `qb.exe` itself). |
 | No errors underlined, no hover | The language server did not start: see the *QBNex Language Server* output panel, check `qbnex.lsp.path`, then run *QBNex: Restart Language Server*. The item in the status bar tells its state. |
 | *... was not written by this compile* | `qbnex.compileArgs` writes the executable elsewhere than Run expects: keep one `-o <file>` in it. |
 | The program waits for input while debugging | Give the configuration an `input` file. |

@@ -23,7 +23,7 @@ platform: package it with `npx vsce package --target win32-x64` (or
 | Feature | How |
 | --- | --- |
 | Highlighting | TextMate grammar from the same keyword tables the tools use (all built-ins of the compiler). |
-| Snippets | `if`, `for`, `do`, `select`, `sub`, `function`, `type`, `openin`, `onerror`, `gameloop`, `include`, ... (17). |
+| Snippets | `if`, `for`, `do`, `select`, `sub`, `function`, `type`, `openin`, `onerror`, `gameloop`, `include`, ... (21). |
 | Diagnostics | As you type: syntax and block errors (`FOR` without `NEXT`...), missing `$INCLUDE` files. |
 | Outline, go to definition, find references | SUB, FUNCTION, TYPE and fields, CLASS with its fields and methods, CONST, labels, line numbers; across `$INCLUDE` files. |
 | Rename (F2) | A variable, SUB, FUNCTION, TYPE, field, method, CONST or label in every program of the folder that uses it, also in `$"{name}"`; comments and other strings stay. Refused, with the reason, when the new name is taken or would change what the program does. |
@@ -62,7 +62,7 @@ Stop also ends a compile that is still running. *Run Without Debugging* runs the
 program the same way, without breakpoints, and ends it with the session.
 
 `launch.json` options: `program`, `qir` (a QIR file instead of compiling),
-`compiler`, `cwd`, `stopOnEntry`, `input` (a file the program reads as
+`compiler`, `cwd`, `args` (the program's `COMMAND$`), `stopOnEntry`, `input` (a file the program reads as
 standard input).
 
 Limits: without `input`, INPUT sees end of file; GOSUB does

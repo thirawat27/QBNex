@@ -185,7 +185,7 @@ string ↔ ตัวเลขทำผ่าน builtin (`STR$.*`, `VAL`)
 `line N` = เริ่ม statement ของบรรทัด N ใน source (บรรทัดหลัง `$INCLUDE` ใช้หมายเลขของ compiler). ใช้สำหรับ:
 1. หมายเลขบรรทัดใน error (`ERL`, ข้อความ "Unhandled error")
 2. จุด `RESUME` (กลับมาทำ statement นี้ซ้ำ) และ `RESUME NEXT` (ไป `line` ถัดไป)
-3. จุด poll event (ON TIMER ฯลฯ, v1.x)
+3. จุด poll event (ON TIMER ฯลฯ ดู §7)
 
 statement ในส่วน THEN/ELSE ของ IF บรรทัดเดียวไม่มี `line` ของตัวเอง
 
@@ -278,6 +278,12 @@ ret %9
 endfunc
 ```
 
-## 10. สิ่งที่จะเพิ่มใน v1.x (compatible)
+## 10. การขยาย v1.x (compatible)
 
-events (`ON TIMER/KEY` + `line` poll), `CHAIN`/`COMMON`, `_MEM` ops, `DECLARE LIBRARY` call thunk, binary encoding + cache. ทุกอย่างเพิ่มเป็น op/builtin/meta ใหม่ ไม่เปลี่ยนความหมายของของเดิม
+สิ่งที่เพิ่มหลังรุ่นแรกของ `QIR 1` เป็น op/builtin/meta ใหม่ ไม่เปลี่ยนความหมายของของเดิม และของที่จะเพิ่มต่อไปต้องทำแบบเดียวกัน. ที่มีแล้ว:
+
+- events: `ontimer`, `onkey`, `onplay`, `onstrig` (§7)
+- `CHAIN`/`COMMON`: builtin `CHAINPUT*`/`CHAINGET*`
+- `_MEM`: builtin `_MEM*`
+- `DECLARE LIBRARY`: `meta extfn` (§3.1); thunk อยู่ใน `crates/engine/ffi` ([ffi-float80.md](ffi-float80.md))
+- bytecode แบบ binary: `QBNEXBC0` (§8)

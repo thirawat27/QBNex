@@ -3,7 +3,7 @@
 [Manual index](../README.md) · [ภาษาไทย](../th/commands.md)
 
 `qb` and `qbnex` are the same compiler, and both run the developer tools
-(`qb fmt`, `qb lsp`, `qb dap`, `qb web`).
+(`qb fmt`, `qb lsp`, `qb dap`, `qb web`, `qb update`).
 
 ## Compile
 
@@ -27,8 +27,9 @@ path is resolved against the current folder.
 | Switch | Meaning |
 | --- | --- |
 | `<file>` | Source file (UTF-8, or CP437 bytes as QBasic saved them). |
-| `-o <file>` | Output executable. A name ending in `.qir` writes the program's QIR text instead (what [qb-web](../../../crates/web/README.md) runs). |
+| `-o <file>` | Output executable. On macOS a name ending in `.app` makes an app bundle. A name ending in `.qir` writes the program's QIR text instead (what [qb-web](../../../crates/web/README.md) runs). |
 | `--emit-ir` | Write the QIR text instead of an executable (`-o x.exe` becomes `x.qir`). |
+| `--desktop-file` | Linux: also write `<name>.desktop` (and the `$EXEICON` icon as `<name>.png`) next to the program. |
 | `run <file>`, `--run` | Run the program after a successful build, from the current folder; qb exits with the program's exit code. What qb itself prints (banner, diagnostics, "Running", "Program ended") goes to stderr, so `qb run app.bas > out.txt` keeps the program's output alone. |
 | `-- <args>` | Arguments for the program (`COMMAND$`); the program runs after the build. |
 | `--output`, `--quiet`, `--warnings`, `--no-color`, `--explicit`, `--werror` | Long spellings of `-o`, `-q`, `-w`, `-m`, `-e`, `-Werror`. |
@@ -130,21 +131,24 @@ the browser. `qb web --help` lists the switches; the details are in
 qbnex update                  look for a newer release, then download, verify and install it
 qbnex update --check          print the installed and the newest version; exit code 0 = up to date, 10 = update available
 qbnex update --yes            do not ask before installing
-qbnex update --version 2.x.x  install that release instead of the newest
+qbnex update --version 3.x.x  install that release instead of the newest
 qbnex update --pre            also consider pre-releases
 ```
 
 `qb update` reads the release list of the GitHub project (it sends only a generic
 `qbnex-update/<version>` User-Agent, nothing about you or your machine), downloads the
-installer for your system, and checks its SHA-256 against the release's `SHA256SUMS.txt`.
-It stops, and installs nothing, when the checksum differs or is missing. The installer
+installer for your system, and checks its SHA-256 against the release's `SHA256SUMS.txt`,
+and that list against its Ed25519 signature `SHA256SUMS.txt.sig`. It stops, and installs
+nothing, when the checksum differs or is missing, or when a release from 2.3.0 on has no
+valid signature. The installer
 then runs in the background with `--yes --dir <your install folder>` after `qb` has
 exited; what it says is written to a log file whose path is printed. The installer keeps
 the previous version and puts it back if the update fails.
 
-Installs under Scoop or Homebrew are not replaced: `qb update` prints `scoop update qbnex`
-or `brew upgrade qbnex` instead. A source checkout or an unpacked archive is not replaced
-either; `qb update` says so.
+An install under Scoop or Homebrew is updated by that package manager: `qb update` asks,
+then runs `scoop update qbnex` (in a window of its own once `qb` has exited) or
+`brew upgrade qbnex`. An AppImage is replaced by the release's AppImage. A source checkout or an unpacked archive is not
+replaced; `qb update` says so.
 
 After a successful build in a terminal, `qb` reads the result of the last
 check (`target/update-check.txt` in the install folder) and prints one line when a newer

@@ -18,8 +18,8 @@ QBNex คอมไพล์ BASIC เป็น QIR แล้วรันด้�
   ที่บีบอัดไว้ (หรือตัว runner) จาก `crates/engine/exec/bin/<os>/` แล้วต่อโปรแกรมเข้าไปท้ายไฟล์
 - `qb fmt`, `qb lsp` และ `qb dap` เรียกเครื่องมือ `qb-fmt`, `qb-lsp` และ `qb-dap`
   ซึ่งมีอยู่ในชุด release แล้ว ถ้า build QBNex จาก source ต้อง build เครื่องมือเหล่านี้ด้วย `cargo` ก่อน
-- **ไฟล์ใน release ยังไม่ได้ลงลายเซ็นดิจิทัล** ยกเว้น `qb-fmt`, `qb-lsp` และ
-  `qb-dap` เมื่อ release นั้น build พร้อมใบรับรองสำหรับลงลายเซ็น ส่วน `qb`
+- **ไฟล์ใน release ยังไม่ได้ลงลายเซ็นดิจิทัล** ยกเว้น `qb-fmt`, `qb-lsp`,
+  `qb-dap`, `qb-web-pack`, `qb-update` และ `qbit` เมื่อ release นั้น build พร้อมใบรับรองสำหรับลงลายเซ็น ส่วน `qb`
   ตัวติดตั้ง และโปรแกรมที่คอมไพล์แล้วมีข้อมูลต่อท้ายไฟล์ปฏิบัติการ ซึ่งลายเซ็นจะทำให้เสีย
   จึงอาจถูก SmartScreen และ Gatekeeper เตือนตอนเปิดครั้งแรก
 - **macOS ทดสอบใน CI เป็นหลัก** (arm64 บน runner `macos-latest`: build, tests,

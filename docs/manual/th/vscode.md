@@ -23,7 +23,7 @@ code --install-extension qbnex-<version>.vsix
 | ความสามารถ | ทำอย่างไร |
 | --- | --- |
 | ไฮไลต์โค้ด | TextMate grammar ที่สร้างจากตาราง keyword ชุดเดียวกับเครื่องมืออื่น (ครบทุก built-in ของคอมไพเลอร์) |
-| Snippet | `if`, `for`, `do`, `select`, `sub`, `function`, `type`, `openin`, `onerror`, `gameloop`, `include` ... (17 ชุด) |
+| Snippet | `if`, `for`, `do`, `select`, `sub`, `function`, `type`, `openin`, `onerror`, `gameloop`, `include` ... (21 ชุด) |
 | Diagnostics | ขณะพิมพ์: error ของ syntax และ block (`FOR` ที่ไม่มี `NEXT` ...), ไฟล์ `$INCLUDE` ที่หาไม่เจอ |
 | Outline, ไปยังจุดประกาศ, ค้นหาจุดที่ใช้ | SUB, FUNCTION, TYPE และ field, CLASS พร้อม field และ method, CONST, label, เลขบรรทัด ข้ามไฟล์ `$INCLUDE` |
 | เปลี่ยนชื่อ (F2) | ตัวแปร, SUB, FUNCTION, TYPE, field, method, CONST หรือ label ในทุกโปรแกรมของโฟลเดอร์ที่ใช้ชื่อนั้น รวมถึงใน `$"{name}"` โดยไม่แตะ comment และ string อื่น ถ้าชื่อใหม่ซ้ำหรือจะทำให้โปรแกรมทำงานต่างไป จะไม่เปลี่ยนและบอกเหตุผล |
@@ -61,7 +61,7 @@ code --install-extension qbnex-<version>.vsix
 แบบเดียวกันโดยไม่มี breakpoint และจบโปรแกรมพร้อมกับ session
 
 ตัวเลือกใน `launch.json`: `program`, `qir` (ใช้ไฟล์ QIR แทนการคอมไพล์),
-`compiler`, `cwd`, `stopOnEntry`, `input` (ไฟล์ที่โปรแกรมอ่านเป็น
+`compiler`, `cwd`, `args` (`COMMAND$` ของโปรแกรม), `stopOnEntry`, `input` (ไฟล์ที่โปรแกรมอ่านเป็น
 standard input)
 
 ข้อจำกัด: ถ้าไม่ระบุ `input` คำสั่ง INPUT จะเจอ end of file, GOSUB ไม่เพิ่ม

@@ -46,7 +46,7 @@ Keep those names stable.
 ```json
 {
   "format": 1,
-  "qbnex": "2.x.x version that made it",
+  "qbnex": "3.x.x version that made it",
   "title": "Program title",
   "program": "prog.qir",
   "files": [ { "path": "DATA/LEVEL1.DAT", "url": "files/DATA/LEVEL1.DAT", "size": 1234 } ],
@@ -69,7 +69,7 @@ Keep those names stable.
 - `format` other than 1 is refused by the player. Unknown keys are ignored, so later
   versions can add keys.
 
-### ### The page (`template.html`)
+### The page (`template.html`)
 
 ```html
 <qbnex-player src="{{BUNDLE}}"></qbnex-player>
@@ -95,11 +95,12 @@ Keep those names stable.
 - Bundle `files[].path` keeps the `--data` folder name as its first part
   (`levels/l1.dat`); `url`s are percent-encoded. `persist` is the program file name in
   lower case with every non-alphanumeric character turned into `-`, or `null`.
-File system in the browser
+
+### File system in the browser
 
 - There is one in-memory file system per run, inside the wasm module. OPEN, GET, PUT,
   INPUT #, PRINT #, LINE INPUT #, EOF, LOF, SEEK, KILL, NAME, MKDIR, RMDIR, CHDIR,
-  FILES, DIR$, `_FILEEXISTS`, `_DIREXISTS` all work on it, with the same QBasic error
+  FILES, `_FILEEXISTS`, `_DIREXISTS` all work on it, with the same QBasic error
   numbers as on the desktop.
 - Seeding: `player.js` passes the bundle files in before `run`.
 - Saving: when the program ends, and every few seconds while it runs, `player.js`
@@ -182,19 +183,21 @@ combined, for example `-sr`. An `-o` name that ends in `.html` means `-s`, the s
 ```
 qb update            check, then download, verify and install the newest release
 qb update --check    print the installed and the newest version; exit 0 = up to date, 10 = update available
-qb update --version 2.x.x | --yes | --pre
+qb update --version 3.x.x | --yes | --pre
 ```
 
 - Source: `https://api.github.com/repos/thirawat27/QBNex/releases/latest`, and
   `/releases` for `--pre`. Send a generic User-Agent `qbnex-update/<version>`. Send no user data.
 - Asset: `qbnex_v<ver>_<suffix>-setup[.exe]`. The suffixes are the ones in `release.yml`
   (`win-x64`, `lnx`, `osx`, ...). Verify the asset's SHA-256 against `SHA256SUMS.txt` from
-  the same release. Stop on a mismatch.
+  the same release, and that list against its Ed25519 signature `SHA256SUMS.txt.sig`
+  (`qb_net::sign`; required from 2.3.0 on). Stop on a mismatch.
 - Install: run the installer with `--yes --dir <current install folder>`, after `qb` has
   exited (Windows cannot replace a running exe). The installer already keeps the previous
   version and brings it back if the install fails.
 - Package managers: when the install path is under Scoop (`scoop\apps`) or Homebrew
-  (`Cellar`), do not install. Print `scoop update qbnex` or `brew upgrade qbnex` instead.
+  (`Cellar`), do not run the installer. Ask, then run `scoop update qbnex` (in a new window once
+  `qb` has exited) or `brew upgrade qbnex`. An AppImage is replaced by the release's AppImage.
 - HTTP: `ureq` with rustls and the qb-net TLS provider (`crates/tools/net/src/tls`, also used by `crates/runtime/ext`),
   so there is no C or C++.
 - Update notice: after a successful compile, `qb` reads the cache file

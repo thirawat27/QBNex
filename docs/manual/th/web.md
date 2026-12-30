@@ -70,6 +70,7 @@ qb web game.bas -d levels        # เพิ่มโฟลเดอร์ level
 `crates/web/www` กับ
 `target/wasm/wasm32-unknown-unknown/wasm-release/qb_web.wasm`
 (หรือ `.../release/`) ดูหัวข้อ Build ข้างบน
+
 ## รัน
 
 ```bash

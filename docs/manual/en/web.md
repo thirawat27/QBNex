@@ -70,6 +70,7 @@ An install has the runtime in the `web` folder next to `qb`. In a checkout it
 uses `crates/web/www` and
 `target/wasm/wasm32-unknown-unknown/wasm-release/qb_web.wasm`
 (or `.../release/`); see Build above.
+
 ## Run it
 
 ```bash

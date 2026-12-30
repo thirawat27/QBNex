@@ -6,13 +6,16 @@
 
 Tagged releases publish `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`
 (Linux x86_64), `qbnex_<tag>_lnx-arm64.tar.gz` (Linux on ARM 64-bit, such as
-Raspberry Pi OS 64-bit) and `qbnex_<tag>_osx.tar.gz`. Extract to a folder you can write to. On
+Raspberry Pi OS 64-bit), `qbnex_<tag>_osx.tar.gz` (Mac with Apple Silicon),
+`qbnex_<tag>_osx-x64.tar.gz` (Mac with an Intel processor) and
+`qbnex_<tag>_osx-universal.tar.gz` (any Mac). Extract to a folder you can write to. On
 Windows it helps to exclude that folder from antivirus scanning (compiled
 programs are new executables, which scanners like to inspect).
 
 The same releases have a one-file installer per system:
 `qbnex_<tag>_win-x64-setup.exe`, `qbnex_<tag>_lnx-setup`,
-`qbnex_<tag>_lnx-arm64-setup` and `qbnex_<tag>_osx-setup`. Run it: a setup window (in English) leads through the license,
+`qbnex_<tag>_lnx-arm64-setup`, `qbnex_<tag>_osx-setup`, `qbnex_<tag>_osx-x64-setup` and
+`qbnex_<tag>_osx-universal-setup`. Run it: a setup window (in English) leads through the license,
 the folder and the tasks below, shows the progress, and can be cancelled at
 any point (a cancelled or failed install puts back what was there before).
 It installs for the current user, without administrator rights:
@@ -115,7 +118,7 @@ README's Docker guide covers graphics programs and building the image from sourc
 
 `qb update` installs the newest release over an installation made by `qbnex-setup`
 (`qb update --check` only looks; `qb update --yes` does not ask). It verifies the installer
-against `SHA256SUMS.txt` first. A Scoop or Homebrew install is updated by that package manager:
+against `SHA256SUMS.txt`, and that list against its signature, first. A Scoop or Homebrew install is updated by that package manager:
 `qb update` runs `scoop update qbnex` (in a window of its own once qb has exited) or
 `brew upgrade qbnex`. An AppImage is replaced by the release's AppImage, also checked against
 `SHA256SUMS.txt`. Each asks first unless given `--yes`.
@@ -181,7 +184,9 @@ Setup variables: `QBNEX_QB_EXEC` (use a prebuilt `qb-exec` instead of
 building it), `QBNEX_RUST_TARGET`, `QBNEX_BOOTSTRAP`,
 `QBNEX_QIR_PACK=ir|native`, `QBNEX_STAGE1_ARGS` (extra switches for the
 stage-0 compile), `QBNEX_SKIP_SELFHOST=1` (stop at `qb-stage0`),
-`QBNEX_KEEP_STAGE0=1`, and on Windows `QBNEX_CI=1` (no pause at the end).
+`QBNEX_KEEP_STAGE0=1`, `QBNEX_SKIP_PACKAGES=1` (see [Packages](#packages)),
+`QBNEX_GPU=0` (runner without the GPU feature), `QBNEX_PACK=0` (no packed
+runners: every program carries a copy of `qb-exec`), and on Windows `QBNEX_CI=1` (no pause at the end).
 See the header of `scripts/setup_win.cmd` and `scripts/setup_lnx.sh`.
 
 **Native executables (Preview):** `scripts/native-kit.ps1` (Windows) or
@@ -198,9 +203,9 @@ the compiler link ordinary executables instead of appending QIR to the runner
 
 | File | What it is |
 | --- | --- |
-| `qb` / `qb.exe` | The compiler. |
-| `qbnex` (Linux/macOS), `qbnex.cmd` (Windows) | Same compiler under the product name, plus the `fmt`, `lsp` and `dap` subcommands (see [commands](commands.md)). |
-| `qb.cmd` | Windows wrapper with the same subcommands. Typing `qb` in a folder that holds `qb.exe` runs `qb.exe` itself, so use `qbnex` or `qb.cmd` for the subcommands. |
+| `qb` / `qb.exe` | The compiler. It also runs the `fmt`, `lsp`, `dap`, `web` and `update` subcommands (see [commands](commands.md)). |
+| `qbnex` (Linux/macOS), `qbnex.cmd` (Windows) | Same compiler under the product name, with the same subcommands. |
+| `qb.cmd` | Windows wrapper that passes its arguments to `qb.exe`. |
 
 ### Developer tools (optional)
 
@@ -237,4 +242,5 @@ qb hello.bas        # writes hello.exe (Windows) or hello next to hello.bas
 Without `-o` the output goes next to the source file (see [commands](commands.md)).
 
 Platform notes: the Windows build is the one tested most. Linux and macOS
-builds are built and tested in CI (GitHub Actions) only.
+builds are built and tested in CI (GitHub Actions); 3.0.0 was also tried by hand
+on macOS 26 (Apple Silicon).

@@ -1,6 +1,6 @@
 # 3D API ระดับสูง (`_MESH` / `_CAMERA` / `_LIGHT`)
 
-สถานะ: ชั้น GPU (`qb_gpu::scene`), runtime (`qb_runtime::scene3d`, ฟังก์ชัน export `qb_3d_*`), QIR (`qb_ir` table + `qb-exec` `rt/scene3d.rs`) และ keyword ใน compiler (`compiler/subs_functions/subs_functions.bas`) มีแล้วพร้อม test.
+สถานะ: ชั้น GPU (`qb_gpu::scene`), runtime (`qb_runtime::scene3d`, ฟังก์ชัน export `qb_3d_*`), QIR (`qb_ir` table + `qb-exec` `rt/scene3d.rs`) และ keyword ใน compiler (`compiler/subs_functions/scene3d.bas`) มีแล้วพร้อม test.
 คู่มือผู้ใช้: [`docs/manual/en/graphics-3d.md`](../manual/en/graphics-3d.md). โค้ด: `crates/runtime/gpu`, `crates/runtime/core/src/scene3d.rs`.
 
 ## เป้าหมาย
@@ -86,7 +86,7 @@ ambient อย่างเดียว, depth ระหว่างสอง mod
 - device รายงาน error ระหว่างรัน (validation, หน่วยความจำไม่พอ): ไม่ panic; 3D ปิดตัวเอง (`_GPU3D` = 0) และหน้าต่างเปลี่ยนไปใช้ softbuffer
 - `_MAPTRIANGLE` 3D (`qb_runtime::maptri3d`): คิวสามเหลี่ยมแล้ววาดเป็นชุดบน GPU (`qb_gpu::maptri`) ก่อน builtin ตัวถัดไปที่ไม่ใช่ `_MAPTRIANGLE`/ฟังก์ชันคำนวณล้วน, ก่อนแสดงหรือ capture เฟรม; adapter แบบ software, `_MEMIMAGE` และ GPU error ใช้ `raster::tri3d`
 - error: handle ผิด = 258, argument ผิด = 5 (`_LIGHT` kind ผิดก็ 5)
-- keyword ทั้งหมดอยู่ใน `compiler/subs_functions/subs_functions.bas` และ `crates/compiler/syntax/src/keywords.rs` (LSP/formatter) แล้ว
+- keyword ทั้งหมดอยู่ใน `compiler/subs_functions/scene3d.bas` และ `crates/compiler/syntax/src/keywords.rs` (LSP/formatter) แล้ว
 
 ## `_SHADER` (WGSL ของผู้ใช้)
 

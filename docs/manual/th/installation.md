@@ -6,13 +6,15 @@
 
 รุ่นที่ติด tag จะมีไฟล์ `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`
 (Linux x86_64), `qbnex_<tag>_lnx-arm64.tar.gz` (Linux บน ARM 64 บิต เช่น Raspberry Pi OS
-64 บิต) และ `qbnex_<tag>_osx.tar.gz` ให้แตกไฟล์ไว้ในโฟลเดอร์ที่เขียนไฟล์ได้ บน
+64 บิต), `qbnex_<tag>_osx.tar.gz` (Mac ที่ใช้ Apple Silicon), `qbnex_<tag>_osx-x64.tar.gz`
+(Mac ที่ใช้ Intel) และ `qbnex_<tag>_osx-universal.tar.gz` (Mac ทุกรุ่น) ให้แตกไฟล์ไว้ในโฟลเดอร์ที่เขียนไฟล์ได้ บน
 Windows ควรยกเว้นโฟลเดอร์นี้จากการสแกนของโปรแกรมแอนตี้ไวรัส
 (โปรแกรมที่คอมไพล์ออกมาเป็นไฟล์ exe ใหม่ ซึ่งตัวสแกนมักจะเข้าไปตรวจ)
 
 รุ่นเดียวกันมีตัวติดตั้งไฟล์เดียวของแต่ละระบบด้วย:
 `qbnex_<tag>_win-x64-setup.exe`, `qbnex_<tag>_lnx-setup`,
-`qbnex_<tag>_lnx-arm64-setup` และ `qbnex_<tag>_osx-setup` เปิดแล้วจะมีหน้าต่างติดตั้ง (ข้อความภาษาอังกฤษ) พาไปทีละขั้น:
+`qbnex_<tag>_lnx-arm64-setup`, `qbnex_<tag>_osx-setup`, `qbnex_<tag>_osx-x64-setup` และ
+`qbnex_<tag>_osx-universal-setup` เปิดแล้วจะมีหน้าต่างติดตั้ง (ข้อความภาษาอังกฤษ) พาไปทีละขั้น:
 สัญญาอนุญาต โฟลเดอร์ และงานเพิ่มเติมด้านล่าง แสดงความคืบหน้า และยกเลิกได้ทุกเมื่อ
 (ถ้ายกเลิกหรือติดตั้งไม่สำเร็จ ของเดิมจะถูกคืนกลับมา) ติดตั้งให้ผู้ใช้ปัจจุบัน
 โดยไม่ต้องใช้สิทธิ์ผู้ดูแลระบบ:
@@ -112,7 +114,7 @@ container ทำงานใน `/project` ในชื่อผู้ใช้ 
 
 `qb update` ติดตั้งรุ่นล่าสุดทับการติดตั้งที่ทำด้วย `qbnex-setup`
 (`qb update --check` แค่ตรวจ ส่วน `qb update --yes` ไม่ถามก่อน) โดยตรวจตัวติดตั้งกับ
-`SHA256SUMS.txt` ก่อนเสมอ ถ้าติดตั้งผ่าน Scoop หรือ Homebrew `qb update` จะสั่งตัวจัดการแพ็กเกจนั้นให้
+`SHA256SUMS.txt` และตรวจลายเซ็นของรายการนั้นก่อนเสมอ ถ้าติดตั้งผ่าน Scoop หรือ Homebrew `qb update` จะสั่งตัวจัดการแพ็กเกจนั้นให้
 คือ `scoop update qbnex` (เปิดในหน้าต่างใหม่หลัง qb ปิดแล้ว) หรือ `brew upgrade qbnex`
 ส่วน AppImage จะถูกแทนด้วย AppImage ของรุ่นใหม่ ซึ่งตรวจกับ `SHA256SUMS.txt` เช่นกัน
 ทุกแบบจะถามก่อน ยกเว้นใส่ `--yes`
@@ -175,7 +177,9 @@ sh scripts/setup_osx.command
 ตัวแปรของสคริปต์ setup: `QBNEX_QB_EXEC` (ใช้ `qb-exec` ที่ build ไว้แล้ว
 แทนการ build ใหม่), `QBNEX_RUST_TARGET`, `QBNEX_BOOTSTRAP`,
 `QBNEX_QIR_PACK=ir|native`, `QBNEX_STAGE1_ARGS` (switch เพิ่มเติมตอน stage 0
-คอมไพล์), `QBNEX_SKIP_SELFHOST=1` (หยุดที่ `qb-stage0`), `QBNEX_KEEP_STAGE0=1`
+คอมไพล์), `QBNEX_SKIP_SELFHOST=1` (หยุดที่ `qb-stage0`), `QBNEX_KEEP_STAGE0=1`,
+`QBNEX_SKIP_PACKAGES=1` (ดู[หัวข้อ Package](#package)), `QBNEX_GPU=0` (runner ที่ไม่มี GPU feature),
+`QBNEX_PACK=0` (ไม่บีบอัด runner ทุกโปรแกรมจะมีสำเนา `qb-exec` ทั้งตัว)
 และบน Windows `QBNEX_CI=1` (ไม่หยุดรอตอนจบ) ดูหัวไฟล์ของ `scripts/setup_win.cmd` และ
 `scripts/setup_lnx.sh`
 
@@ -192,9 +196,9 @@ kit นี้มี 3D บน GPU เหมือน runner (ตั้ง `QBNEX
 
 | ไฟล์ | คืออะไร |
 | --- | --- |
-| `qb` / `qb.exe` | ตัวคอมไพเลอร์ |
-| `qbnex` (Linux/macOS), `qbnex.cmd` (Windows) | คอมไพเลอร์ตัวเดียวกันภายใต้ชื่อผลิตภัณฑ์ และรับคำสั่งย่อย `fmt`, `lsp`, `dap` (ดู[คำสั่ง](commands.md)) |
-| `qb.cmd` | wrapper บน Windows ที่มีคำสั่งย่อยชุดเดียวกัน แต่ถ้าพิมพ์ `qb` ในโฟลเดอร์ที่มี `qb.exe` อยู่ Windows จะรัน `qb.exe` โดยตรง ดังนั้นให้ใช้ `qbnex` หรือ `qb.cmd` เมื่อต้องการคำสั่งย่อย |
+| `qb` / `qb.exe` | ตัวคอมไพเลอร์ และรันคำสั่งย่อย `fmt`, `lsp`, `dap`, `web`, `update` ได้ด้วย (ดู[คำสั่ง](commands.md)) |
+| `qbnex` (Linux/macOS), `qbnex.cmd` (Windows) | คอมไพเลอร์ตัวเดียวกันภายใต้ชื่อผลิตภัณฑ์ รับคำสั่งย่อยชุดเดียวกัน |
+| `qb.cmd` | wrapper บน Windows ที่ส่งอาร์กิวเมนต์ต่อให้ `qb.exe` |
 
 ### เครื่องมือสำหรับนักพัฒนา (ไม่บังคับ)
 
@@ -225,7 +229,8 @@ qb --version
 qb hello.bas        # ได้ hello.exe (Windows) หรือ hello ในโฟลเดอร์ QBNex
 ```
 
-ถ้าไม่ใส่ `-o` ไฟล์ผลลัพธ์จะไปอยู่ในโฟลเดอร์ QBNex (ดู[คำสั่ง](commands.md))
+ถ้าไม่ใส่ `-o` ไฟล์ผลลัพธ์จะไปอยู่ข้างไฟล์ source (ดู[คำสั่ง](commands.md))
 
 หมายเหตุเรื่องแพลตฟอร์ม: build บน Windows ผ่านการทดสอบมากที่สุด ส่วนบน
-Linux และ macOS build และทดสอบใน CI (GitHub Actions) เท่านั้น
+Linux และ macOS build และทดสอบใน CI (GitHub Actions) และ 3.0.0 เคยลองด้วยมือบน
+macOS 26 (Apple Silicon) แล้ว
