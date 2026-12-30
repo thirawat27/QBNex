@@ -7,22 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `qb game.bas --native` links the program to an ordinary executable of machine code, also when it has a window. `qb update --native-kit` gets what it needs, once for each version. A native kit that is only there no longer changes what `qb` builds: say `--native`.
-- Web: keyboard and mouse work while a program runs from any web host, and from a single file (`qb web game.bas -s`), in Chrome and Edge 137 or newer. The page needed two special headers from its server, which many hosts cannot send. Browsers without this still need them.
-- High-level 3D (`_DRAW3D`, `_MESH*`, `_LOADMODEL`, `_CAMERA`, `_LIGHT`) is drawn on every computer and in a browser: without a graphics card the processor draws the same picture. It drew nothing. A `_SHADER` still needs a graphics card, and `_GPU3D` is 0 without one, as before.
-
-### Fixed
-
-- Web: the single file of `qb web -s` runs when it is opened from the disk in Chrome. It stopped with "worker: could not start".
-
 ## [3.1.0] - 2026-12-30
 
 ### Added
 
 - OpenGL for the GPU: hardware images, `_DRAW3D`, `_MESH*`, `_SHADER` and 3D `_MAPTRIANGLE` run through OpenGL on a computer whose graphics card has no Vulkan or Direct3D 12 driver; it drew in software. `QB_GPU=opengl`, `vulkan`, `dx12` or `metal` picks one, and `QB_GPU=verbose` says which one is used (`QB_GPU=opengl,verbose` does both).
 - New showcase: thirteen programs in `examples/showcase`, with pictures and a video made only of the frames they draw. The programs by contributors stay as they are.
+- `qb game.bas --native` links the program to an ordinary executable of machine code, also when it has a window. `qb update --native-kit` gets what it needs, once for each version. A native kit that is only there no longer changes what `qb` builds: say `--native`.
+- Web: keyboard and mouse work while a program runs from any web host, and from a single file (`qb web game.bas -s`), in Chrome and Edge 137 or newer. The page needed two special headers from its server, which many hosts cannot send. Browsers without this still need them.
+- High-level 3D (`_DRAW3D`, `_MESH*`, `_LOADMODEL`, `_CAMERA`, `_LIGHT`) is drawn on every computer and in a browser: without a graphics card the processor draws the same picture. It drew nothing. A `_SHADER` still needs a graphics card, and `_GPU3D` is 0 without one, as before.
 
 ### Fixed
 
@@ -55,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web player: the console text stays when a program stops with a failure, sound starts after a click or a key in any part of the player, a player removed while it loads does not start, and the wheel of a touchpad counts notches as a mouse does.
 - Debugger: a breakpoint on a line with a call stops once, not again after the call returns.
 - `qb-fmt` and the editor read `1E` and `1E+` as a number, as the compiler does.
+- Web: the single file of `qb web -s` runs when it is opened from the disk in Chrome. It stopped with "worker: could not start".
 
 ### Security
 
