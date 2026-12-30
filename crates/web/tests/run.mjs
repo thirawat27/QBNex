@@ -513,6 +513,9 @@ const typed = (k, code = `Key${k.toUpperCase()}`) => ({ key: k, code, ctrlKey: f
   p.message({ type: 'stdout', text: 'name? Boc' });
   p.message({ type: 'stdout', text: '\b \bb\n\b\b' });
   check('console backspace', p.console.textContent === 'name? Bob\n', p.console.textContent);
+  const long = performance.now();
+  p.print('keep\n' + 'x'.repeat(90_000) + '\b'.repeat(90_001));
+  check('console many backspaces', p.console.textContent === 'keep\n' && performance.now() - long < 1000, performance.now() - long);
 }
 
 // a key or button that is down when the page loses the focus is let go: its release
