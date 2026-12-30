@@ -338,6 +338,9 @@ impl<'a> Lexer<'a> {
                     j += 1;
                 }
                 i = j;
+            } else if !self.src[i + 1..].starts_with(is_ident_char) {
+                // `1E` and `1E+` are 1: a letter no name goes on from belongs to the number
+                i = j;
             }
         }
         self.scan_suffix(i, true)
@@ -460,6 +463,15 @@ impl<'a> Lexer<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The compiler reads an exponent letter without digits as part of the number.
+    #[test]
+    fn a_number_with_a_bare_exponent_letter() {
+        let after_equals = |s: &str| lex(s).get(2).map(|t| t.text(s).to_string()).unwrap_or_default();
+        for (src, number) in [("1E", "1E"), ("1E+", "1E+"), ("2E + 3", "2E"), (".5d*2", ".5d"), ("3.e", "3.e"), ("1ELSE", "1"), ("1E5", "1E5"), ("1Ex", "1")] {
+            assert_eq!(after_equals(&format!("x={src}")), number, "{src}");
+        }
+    }
 
     fn kinds(src: &str) -> Vec<(TokenKind, &str)> {
         lex(src).into_iter().filter(|t| t.kind != TokenKind::Whitespace).map(|t| (t.kind, t.text(src))).collect()

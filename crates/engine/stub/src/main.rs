@@ -18,6 +18,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use qb_payload::PackedRunner;
@@ -283,6 +284,9 @@ fn executable_header(b: &[u8; 4]) -> bool {
         || matches!(b, [0xCF | 0xCE, 0xFA, 0xED, 0xFE] | [0xFE, 0xED, 0xFA, 0xCF | 0xCE] | [0xCA, 0xFE, 0xBA, 0xBE] | [0xBE, 0xBA, 0xFE, 0xCA])
 }
 
+/// Counts the links this process made, for names no other thread uses.
+static LINKS: AtomicU32 = AtomicU32::new(0);
+
 /// The runner `runner` (`len` bytes) under the program's own name, so the task
 /// manager, `ps` and `top` show the program and not `qb-exec-<id>`: a hard link
 /// in the folder `<base>.d` next to it, one per program name, the bytes still on
@@ -297,13 +301,21 @@ fn named(runner: &Path, base: &str, me: &Path, len: u64) -> PathBuf {
     if ready(&path) {
         return path;
     }
-    // (a link to a damaged runner that was since unpacked again goes)
-    let _ = std::fs::remove_file(&path);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    // a link appears whole; another start of a program of that name may make it first
-    if std::fs::hard_link(runner, &path).is_ok() || ready(&path) { path } else { runner.to_path_buf() }
+    // The link is made under a name of this process and then renamed over what is there
+    // (a link to a damaged runner that was since unpacked again). Removing that first
+    // could take away the good link another start of the program had just made.
+    let mut own = path.clone().into_os_string();
+    own.push(format!(".{}-{}", std::process::id(), LINKS.fetch_add(1, Ordering::Relaxed)));
+    let own = PathBuf::from(own);
+    if std::fs::hard_link(runner, &own).is_ok() {
+        let _ = std::fs::rename(&own, &path);
+        // rename leaves both names when they are the same file already
+        let _ = std::fs::remove_file(&own);
+    }
+    if ready(&path) { path } else { runner.to_path_buf() }
 }
 
 fn main() {
@@ -758,6 +770,21 @@ mod tests {
         std::fs::write(&link, b"cut short").unwrap();
         assert_eq!(named(&runner, "runner", &me, 100), link);
         assert!(std::fs::read(&link).unwrap() == bytes);
+
+        // several first starts at once: a path that was returned stays there
+        for _ in 0..20 {
+            std::fs::remove_file(&link).unwrap();
+            std::thread::scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(|| {
+                        assert_eq!(named(&runner, "runner", &me, 100), link);
+                        assert!(link.exists());
+                    });
+                }
+            });
+        }
+        let names: Vec<_> = std::fs::read_dir(d.join("runner.d")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names.len(), 2, "only the two programs' names: {names:?}");
 
         let gone = d.join("gone");
         assert_eq!(named(&gone, "gone", &me, 100), gone);

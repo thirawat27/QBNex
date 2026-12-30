@@ -79,13 +79,14 @@ pub enum Mode {
 pub struct Stepper {
     pub mode: Mode,
     pub stop_on_entry: bool,
-    /// Place and depth of the last statement, and the statement that began that line.
-    prev: Option<(Loc, usize, u32)>,
+    /// For each frame (index = depth - 1) the place of its last statement, and the
+    /// statement that began that line: a call does not end the line it stands on.
+    prev: Vec<Option<(Loc, u32)>>,
 }
 
 impl Stepper {
     pub fn new(stop_on_entry: bool) -> Self {
-        Stepper { mode: Mode::Run, stop_on_entry, prev: None }
+        Stepper { mode: Mode::Run, stop_on_entry, prev: Vec::new() }
     }
 
     /// Reason to stop at this statement (at place `at`), if any.
@@ -99,9 +100,13 @@ impl Stepper {
     fn reason(&mut self, pc: u32, at: Loc, depth: usize, pause: bool, breakpoints: &HashSet<Loc>) -> Option<&'static str> {
         // the first statement of the line again is a new arrival: the procedure was called
         // again, or the line jumped to its own start
-        let moved = !matches!(self.prev, Some((a, d, first)) if (a, d) == (at, depth) && pc > first);
+        let depth_index = depth.saturating_sub(1);
+        self.prev.truncate(depth_index + 1);
+        self.prev.resize(depth_index + 1, None);
+        let prev = &mut self.prev[depth_index];
+        let moved = !matches!(prev, Some((a, first)) if *a == at && pc > *first);
         if moved {
-            self.prev = Some((at, depth, pc));
+            *prev = Some((at, pc));
         }
         if pause {
             return Some("pause");
@@ -406,6 +411,20 @@ mod tests {
         assert_eq!(s.check(5, (M, 7), 1, false, &none), Some("step"));
         s.resume("continue", 5, 1);
         assert_eq!(s.check(6, (M, 8), 1, true, &none), Some("pause"));
+    }
+
+    /// `x = 1: CALL s: y = 2` with a breakpoint: the rest of the line after the call is
+    /// not a new arrival; a second call is one for the procedure's line.
+    #[test]
+    fn a_call_does_not_end_the_line() {
+        let bp: HashSet<Loc> = [(M, 4), (M, 9)].into();
+        let mut s = Stepper::new(false);
+        assert_eq!(s.check(0, (M, 4), 1, false, &bp), Some("breakpoint"));
+        assert_eq!(s.check(1, (M, 4), 1, false, &bp), None);
+        assert_eq!(s.check(20, (M, 9), 2, false, &bp), Some("breakpoint"));
+        assert_eq!(s.check(2, (M, 4), 1, false, &bp), None);
+        assert_eq!(s.check(20, (M, 9), 2, false, &bp), Some("breakpoint"));
+        assert_eq!(s.check(3, (M, 4), 1, false, &bp), None);
     }
 
     /// The compiler puts statements of its own in front of a program that imports a
