@@ -997,6 +997,12 @@ SUB PP_ConvertTypeMods (t$)
     NEXT
 END SUB
 
+'Whether t$ ends in AND, OR, NOT ... (and not in the E of 1E-2 or in a digit of &HAE)
+FUNCTION PP_EndsInWordOperator% (t$)
+    IF RIGHT$(t$, 2) = "OR" THEN PP_EndsInWordOperator% = -1: EXIT FUNCTION 'also XOR
+    PP_EndsInWordOperator% = INSTR(" AND EQV IMP MOD NOT ", " " + RIGHT$(t$, 3) + " ") > 0
+END FUNCTION
+
 'A minus sign in front of a power negates the power: -2 ^ 2 is -(2 ^ 2) = -4. The evaluator
 'takes the sign into the number first, so the power is put in brackets here: (0-2^2). Not
 'after ^ itself: in 2 ^ -3 the sign belongs to the exponent.
@@ -1007,6 +1013,7 @@ SUB PP_BracketNegatedPowers (t$)
         IF l = 0 THEN EXIT DO
         isSign = (l = 1)
         IF l > 1 THEN isSign = INSTR("(*/\+-<>=,", MID$(t$, l - 1, 1))
+        IF l > 3 AND isSign = 0 THEN isSign = PP_EndsInWordOperator%(LEFT$(t$, l - 1))
         IF isSign THEN
             powerEnd = PP_OperandEnd&(t$, l + 1)
             IF powerEnd > l AND MID$(t$, powerEnd + 1, 1) = "^" THEN
