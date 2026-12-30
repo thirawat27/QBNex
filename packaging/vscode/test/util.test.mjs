@@ -85,6 +85,8 @@ test('outputPath follows -o and the platform suffix', () => {
     assert.equal(outputPath(['C:\\p\\a.bas'], 'C:\\p\\a.bas', 'win32'), 'C:\\p\\a.exe');
     assert.equal(outputPath(['a.bas', '-o', 'bin/app'], '/p/a.bas', 'linux'), posix.join('/p', 'bin/app'));
     assert.equal(outputPath(['a.bas', '--output', 'bin/app'], 'C:\\p\\a.bas', 'win32'), 'C:\\p\\bin\\app.exe');
+    assert.equal(outputPath(['a.bas', '-O', 'bin/app'], '/p/a.bas', 'linux'), '/p/bin/app');
+    assert.equal(outputPath(['a.bas', '--Output', 'bin/app'], '/p/a.bas', 'linux'), '/p/bin/app');
     assert.equal(outputPath(['a.bas', '-o', 'C:/out/App.EXE'], 'C:\\p\\a.bas', 'win32'), 'C:\\out\\App.EXE');
     assert.equal(outputPath(['a.bas', '-o', '/tmp/x'], '/p/a.bas', 'linux'), '/tmp/x');
     // macOS app bundles: the program inside name.app
