@@ -820,7 +820,8 @@ FUNCTION formatnumber$ (a$, i)
 END FUNCTION
 
 'The number &H..., &O... or &B... at position i of a$ as its decimal value (with a minus in front of
-'a negative one), its type symbol and ,as written
+'a negative one, in brackets before a ^, which would come before the minus), its type symbol and
+',as written
 FUNCTION formatradix$ (a$, i)
     SELECT CASE MID$(a$, i + 1, 1)
         CASE "H": digitbits = 4: radix = 16
@@ -873,7 +874,13 @@ FUNCTION formatradix$ (a$, i)
             num$ = "-" + sp + str2u64$(v~&&)
         END IF
     END IF
-    formatradix$ = num$ + e$ + bitn$ + "," + aswritten$
+    num$ = num$ + e$ + bitn$ + "," + aswritten$
+    IF LEFT$(num$, 1) = "-" THEN
+        i2 = i
+        DO WHILE MID$(a$, i2, 1) = " " OR MID$(a$, i2, 1) = CHR$(9): i2 = i2 + 1: LOOP
+        IF MID$(a$, i2, 1) = "^" THEN num$ = "(" + sp + num$ + sp + ")"
+    END IF
+    formatradix$ = num$
 END FUNCTION
 
 'DATA from position i of a$ (after the word, ca$ in the case it was written in) to the end of the

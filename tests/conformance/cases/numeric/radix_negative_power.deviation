@@ -1,0 +1,1 @@
+QBNex applies the sign of a negative &H, &O or &B number before a power; the legacy compiler gave &HFFFE ^ 2 as -4. Expected output written by hand.
