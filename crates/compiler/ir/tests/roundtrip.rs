@@ -283,3 +283,16 @@ fn variadic_extfn_and_callback_address() {
     let main = src.replace("fnaddr %4 CMP", "fnaddr %4 main");
     assert!(validate(&parse(&main).unwrap()).is_err());
 }
+
+#[test]
+fn a_type_cannot_hold_itself() {
+    let with = |types: &str| validate(&parse(&format!("QIR 1\n{types}func main\nend\nendfunc\n")).unwrap());
+    with("type A 8\nfield x f64 0\nendtype\ntype B 16\nfield p udt:A 0\nfield q udt:A 8\nendtype\n").unwrap();
+    for types in [
+        "type A 8\nfield x udt:A 0\nendtype\n",
+        "type A 8\nfield x udt:B 0\nendtype\ntype B 8\nfield x udt:C 0\nendtype\ntype C 8\nfield x udt:A 0\nendtype\n",
+        "type D 8\nfield x udt:A 0\nendtype\ntype A 8\nfield x udt:A 0\nendtype\n",
+    ] {
+        assert!(with(types).unwrap_err().to_string().contains("contains itself"), "{types}");
+    }
+}
