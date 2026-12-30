@@ -196,6 +196,10 @@ impl Display {
                 return;
             }
         }
+        // a new image may get this index
+        self.depth.remove(&i);
+        self.depth_mode.remove(&i);
+        qb_runtime::maptri3d::forget(i);
         // (qb_img_free ends the image's _MEMIMAGE lock with its pixels)
         console::cells::release(i as i32);
         for p in self.page.iter_mut() {
@@ -839,10 +843,6 @@ impl Display {
             self.read_index = self.display_index;
         }
         reg::qb_img_release_owned(idx as i32);
-        // a new image may get this index
-        self.depth.remove(&idx);
-        self.depth_mode.remove(&idx);
-        qb_runtime::maptri3d::forget(idx);
         self.freeimg(idx);
     }
 
