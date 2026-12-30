@@ -538,6 +538,7 @@ FUNCTION SyntaxExt_SplitStatements& (text$, stmts$(), seps$())
             j = SyntaxExt_WordEnd&(text$, i)
             IF j - i = 4 THEN w = UCASE$(MID$(text$, i, 4))
             IF i > 1 THEN IF ASC(text$, i - 1) = 46 THEN w = ""
+            IF w = "DATA" THEN j = SyntaxExt_SkipData&(text$, j) 'THEN and brackets are text there
             IF w <> "THEN" AND w <> "ELSE" THEN w = ""
         END IF
         IF LEN(w) > 0 AND depth <= 0 THEN
