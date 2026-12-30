@@ -4,6 +4,7 @@
 use std::io::{Cursor, Write};
 use std::path::{Component, Path, PathBuf};
 
+use qb_net::file::slashed;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -55,7 +56,7 @@ pub fn names(zip: &[u8]) -> Result<Vec<String>, String> {
             let name = f.name().map(|n| n.into_owned()).unwrap_or_default();
             return Err(format!("damaged installer: unsafe path {name}"));
         };
-        out.push(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
+        out.push(slashed(&rel));
     }
     Ok(out)
 }
@@ -84,7 +85,7 @@ pub fn extract(zip: &[u8], dir: &Path, files: &mut Vec<String>, on_file: &mut dy
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
-        let name = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+        let name = slashed(&rel);
         if !on_file(&name, done) {
             return Err(CANCELLED.into());
         }
@@ -116,7 +117,7 @@ pub fn pack(src: &Path, out: &Path) -> Result<usize, String> {
     let mut w = ZipWriter::new(Cursor::new(Vec::new()));
     for p in &paths {
         let rel = p.strip_prefix(src).map_err(|e| e.to_string())?;
-        let name = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+        let name = slashed(rel);
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).unix_permissions(mode_of(p));
         w.start_file(name, opts).map_err(|e| e.to_string())?;
         let data = std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
