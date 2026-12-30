@@ -126,9 +126,22 @@ static C_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// shows while the program goes on. Into a file or a pipe it is flushed at the
 /// points where order or timing matter (input, SLEEP, SHELL, errors, the end).
 fn stdout_is_terminal() -> bool {
-    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::io::IsTerminal::is_terminal(&std::io::stdout()))
+    use std::sync::atomic::Ordering;
+    match STDOUT_KIND.load(Ordering::Relaxed) {
+        KIND_UNKNOWN => {
+            let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
+            STDOUT_KIND.store(if terminal { KIND_TERMINAL } else { KIND_FILE }, Ordering::Relaxed);
+            terminal
+        }
+        kind => kind == KIND_TERMINAL,
+    }
 }
+
+/// What stdout is, once asked for; `_STDERR` points stdout elsewhere and makes it unknown again.
+static STDOUT_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(KIND_UNKNOWN);
+const KIND_UNKNOWN: u8 = 0;
+const KIND_TERMINAL: u8 = 1;
+const KIND_FILE: u8 = 2;
 
 /// Flushes the console text the system runtime holds, if any. The runner calls it
 /// before it writes stdout itself, before input and waits, and at the end.
@@ -191,6 +204,7 @@ pub fn stdout_to_stderr(on: bool) {
                 dup2(saved, 1);
                 close(saved);
             }
+            STDOUT_KIND.store(KIND_UNKNOWN, Ordering::Relaxed);
             // the Win32 standard handle too: Rust's stdout, the console calls of COLOR and
             // LOCATE and the programs SHELL starts take that one
             #[cfg(windows)]
@@ -529,12 +543,16 @@ pub fn ansi_color(c: u32) -> u8 {
 
 /// Sends one terminal command (Linux, macOS). Text the system runtime still holds
 /// is written first, so PRINT text and cursor moves reach the terminal in the
-/// order the program made them.
+/// order the program made them. Into a file or a pipe nothing is sent, as the Windows
+/// console calls do nothing there: the codes would be text in the output.
 #[cfg(all(not(windows), not(target_arch = "wasm32")))]
 fn term(cmd: impl crossterm::Command) {
     use std::io::Write;
     // SAFETY: stdio stream.
     unsafe { fflush(c_stdout()) };
+    if !stdout_is_terminal() {
+        return;
+    }
     let mut o = std::io::stdout();
     let _ = crossterm::queue!(o, cmd);
     let _ = o.flush();
@@ -594,7 +612,12 @@ pub fn cls(h: &mut dyn Host, use_color: u32, passed: i32) {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        term(crossterm::terminal::Clear(crossterm::terminal::ClearType::All));
+        if stdout_is_terminal() {
+            term(crossterm::terminal::Clear(crossterm::terminal::ClearType::All));
+        } else {
+            // as on Windows
+            write_raw(b"\x0c");
+        }
         #[cfg(target_arch = "wasm32")]
         write_raw(b"\x1b[2J");
         locate(1, 1, 3);
