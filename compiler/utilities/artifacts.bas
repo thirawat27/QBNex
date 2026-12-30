@@ -36,10 +36,10 @@ FUNCTION IsCompilerRelativeOutputPath% (pathCandidate$)
     pathCandidate$ = RTRIM$(pathCandidate$)
 
     SELECT CASE pathCandidate$
-    CASE "..\..\", "../../", ".\", "./"
-        IsCompilerRelativeOutputPath% = -1
-    CASE ELSE
-        IsCompilerRelativeOutputPath% = 0
+        CASE "..\..\", "../../", ".\", "./"
+            IsCompilerRelativeOutputPath% = -1
+        CASE ELSE
+            IsCompilerRelativeOutputPath% = 0
     END SELECT
 END FUNCTION
 

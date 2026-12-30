@@ -99,7 +99,7 @@ FUNCTION ValidateUTF8Buffer% (text AS STRING, invalidPos AS LONG, invalidLine AS
             END IF
             bytePos = bytePos + n
         END IF
-        utf8nextbyte:
+utf8nextbyte:
     LOOP
 
     IF nulCount = 0 AND badCount = 0 THEN ValidateUTF8Buffer% = -1: EXIT FUNCTION
@@ -184,7 +184,7 @@ FUNCTION Source_IncludeToOpen$ (f$)
     fh = FREEFILE
     OPEN f$ FOR BINARY AS #fh
     text = SPACE$(LOF(fh))
-    GET #fh, , text
+    GET #fh,, text
     CLOSE #fh
     IF Source_NeedsCleaning%(text) = 0 THEN EXIT FUNCTION
     Source_Check text, f$
@@ -208,7 +208,7 @@ SUB lineinput3load (f$)
     OPEN f$ FOR BINARY AS #1
     l = LOF(1)
     lineinput3buffer$ = SPACE$(l)
-    GET #1, , lineinput3buffer$
+    GET #1,, lineinput3buffer$
     CLOSE #1
     Source_Check lineinput3buffer$, f$
     IF Source_NeedsCleaning%(lineinput3buffer$) THEN lineinput3buffer$ = Source_Cleaned$(lineinput3buffer$)

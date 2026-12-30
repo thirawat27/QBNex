@@ -36,7 +36,7 @@ IF firstelement$ = "CLOSE" OR firstelement$ = "RESET" THEN
             s = 2
             IF a3$ = "" THEN a3$ = a2$ ELSE a3$ = a3$ + sp + a2$
 
-            closenexta:
+closenexta:
         NEXT
 
         IF s = 2 THEN
@@ -53,10 +53,10 @@ END IF 'close
 
 'data, restore, read
 IF firstelement$ = "READ" THEN 'file input
-xread ca$, n
-IF Error_Happened THEN GOTO errmes
-'note: layout done in xread sub
-GOTO finishedline
+    xread ca$, n
+    IF Error_Happened THEN GOTO errmes
+    'note: layout done in xread sub
+    GOTO finishedline
 END IF 'read
 
 
@@ -70,55 +70,55 @@ IF n >= 2 THEN
 END IF
 
 IF firstelement$ = "INPUT" THEN 'file input
-IF n > 1 THEN
-    IF getelement$(a$, 2) = "#" THEN
-        'which file?
-        IF n = 2 THEN a$ = "Expected # ... , ...": GOTO errmes
-        i = 3
-        a3$ = ItemUpTo$(ca$, i, n, ",")
-        IF a3$ = "" THEN a$ = "Expected # ... , ...": GOTO errmes
-        e$ = fixoperationorder$(a3$)
-        IF Error_Happened THEN GOTO errmes
-        e$ = evaluatetotyp(e$, 64&)
-        IF Error_Happened THEN GOTO errmes
-        i = i + 1
-        IF i > n THEN a$ = "Expected , ...": GOTO errmes
-        a3$ = ""
-        B = 0
-        FOR i = i TO n
-            a2$ = getelement$(ca$, i)
-            IF a2$ = "(" THEN B = B + 1
-            IF a2$ = ")" THEN B = B - 1
-            IF i = n THEN
-                IF a3$ = "" THEN a3$ = a2$ ELSE a3$ = a3$ + sp + a2$
-                a2$ = ",": B = 0
-            END IF
-            IF a2$ = "," AND B = 0 THEN
-                IF a3$ = "" THEN a$ = "Expected , ...": GOTO errmes
-                e$ = fixoperationorder$(a3$)
-                IF Error_Happened THEN GOTO errmes
-                e$ = evaluate(e$, t)
-                IF Error_Happened THEN GOTO errmes
-                IF (t AND ISREFERENCE) = 0 THEN a$ = "Expected variable-name": GOTO errmes
-                IF (t AND ISSTRING) THEN
-                    e$ = refer(e$, t, 0)
-                    IF Error_Happened THEN GOTO errmes
-                ELSE
-                    IF lineinput THEN a$ = "Expected string-variable": GOTO errmes
-
-                    'numeric variable: setrefer checks the target (the value comes from the runtime)
-                    setrefer e$, t, "", 1
-                    IF Error_Happened THEN GOTO errmes
+    IF n > 1 THEN
+        IF getelement$(a$, 2) = "#" THEN
+            'which file?
+            IF n = 2 THEN a$ = "Expected # ... , ...": GOTO errmes
+            i = 3
+            a3$ = ItemUpTo$(ca$, i, n, ",")
+            IF a3$ = "" THEN a$ = "Expected # ... , ...": GOTO errmes
+            e$ = fixoperationorder$(a3$)
+            IF Error_Happened THEN GOTO errmes
+            e$ = evaluatetotyp(e$, 64&)
+            IF Error_Happened THEN GOTO errmes
+            i = i + 1
+            IF i > n THEN a$ = "Expected , ...": GOTO errmes
+            a3$ = ""
+            B = 0
+            FOR i = i TO n
+                a2$ = getelement$(ca$, i)
+                IF a2$ = "(" THEN B = B + 1
+                IF a2$ = ")" THEN B = B - 1
+                IF i = n THEN
+                    IF a3$ = "" THEN a3$ = a2$ ELSE a3$ = a3$ + sp + a2$
+                    a2$ = ",": B = 0
                 END IF
-                IF i = n THEN EXIT FOR
-                IF lineinput THEN a$ = "Too many variables": GOTO errmes
-                a3$ = "": a2$ = ""
-            END IF
-            IF a3$ = "" THEN a3$ = a2$ ELSE a3$ = a3$ + sp + a2$
-        NEXT
-        GOTO finishedline
+                IF a2$ = "," AND B = 0 THEN
+                    IF a3$ = "" THEN a$ = "Expected , ...": GOTO errmes
+                    e$ = fixoperationorder$(a3$)
+                    IF Error_Happened THEN GOTO errmes
+                    e$ = evaluate(e$, t)
+                    IF Error_Happened THEN GOTO errmes
+                    IF (t AND ISREFERENCE) = 0 THEN a$ = "Expected variable-name": GOTO errmes
+                    IF (t AND ISSTRING) THEN
+                        e$ = refer(e$, t, 0)
+                        IF Error_Happened THEN GOTO errmes
+                    ELSE
+                        IF lineinput THEN a$ = "Expected string-variable": GOTO errmes
+
+                        'numeric variable: setrefer checks the target (the value comes from the runtime)
+                        setrefer e$, t, "", 1
+                        IF Error_Happened THEN GOTO errmes
+                    END IF
+                    IF i = n THEN EXIT FOR
+                    IF lineinput THEN a$ = "Too many variables": GOTO errmes
+                    a3$ = "": a2$ = ""
+                END IF
+                IF a3$ = "" THEN a3$ = a2$ ELSE a3$ = a3$ + sp + a2$
+            NEXT
+            GOTO finishedline
+        END IF
     END IF
-END IF
 END IF 'input#
 
 
@@ -146,7 +146,7 @@ IF firstelement$ = "INPUT" THEN
         a$ = "Syntax error - Reference: INPUT [;] " + CHR$(34) + "[Question or statement text]" + CHR$(34) + "{,|;} variable[, ...] or INPUT ; variable[, ...]": GOTO errmes
     END IF
     'there was no promptstring, so print a ?
-    finishedpromptstring:
+finishedpromptstring:
     numvar = 0
     FOR i = i TO n
         IF commaneeded = 1 THEN
@@ -184,7 +184,7 @@ IF firstelement$ = "INPUT" THEN
             GOTO gotinputvar
 
         END IF
-        gotinputvar:
+gotinputvar:
         commaneeded = commaneeded + 1: IF commaneeded = 2 THEN commaneeded = 0
     NEXT
     IF numvar = 0 THEN a$ = "Syntax error - Reference: INPUT [;] " + CHR$(34) + "[Question or statement text]" + CHR$(34) + "{,|;} variable[, ...] or INPUT ; variable[, ...]": GOTO errmes
@@ -194,75 +194,75 @@ END IF
 
 
 IF firstelement$ = "WRITE" THEN 'file write
-IF n > 1 THEN
-    IF getelement$(a$, 2) = "#" THEN
-        xfilewrite ca$, n
-        IF Error_Happened THEN GOTO errmes
-        GOTO finishedline
-    END IF '#
-END IF 'n>1
+    IF n > 1 THEN
+        IF getelement$(a$, 2) = "#" THEN
+            xfilewrite ca$, n
+            IF Error_Happened THEN GOTO errmes
+            GOTO finishedline
+        END IF '#
+    END IF 'n>1
 END IF '"write"
 
 IF firstelement$ = "WRITE" THEN 'write
-xwrite ca$, n
-IF Error_Happened THEN GOTO errmes
-GOTO finishedline
+    xwrite ca$, n
+    IF Error_Happened THEN GOTO errmes
+    GOTO finishedline
 END IF '"write"
 
 IF firstelement$ = "PRINT" THEN 'file print
-IF n > 1 THEN
-    IF getelement$(a$, 2) = "#" THEN
-        xfileprint ca$, n
-        IF Error_Happened THEN GOTO errmes
-        GOTO finishedline
-    END IF '#
-END IF 'n>1
+    IF n > 1 THEN
+        IF getelement$(a$, 2) = "#" THEN
+            xfileprint ca$, n
+            IF Error_Happened THEN GOTO errmes
+            GOTO finishedline
+        END IF '#
+    END IF 'n>1
 END IF '"print"
 
 IF firstelement$ = "PRINT" OR firstelement$ = "LPRINT" THEN
     IF secondelement$ <> "USING" THEN 'check to see if we need to auto-add semicolons
-    elementon = 2
-    redosemi:
-    FOR i = elementon TO n - 1
-        nextchar$ = getelement$(a$, i + 1)
-        temp1$ = getelement$(a$, i)
-        'no implied ; next to a relational/logical operator: PRINT a$ < "K", PRINT "abc" = "abc"
-        IF INSTR(" = < > <> <= >= => =< AND OR XOR EQV IMP MOD NOT ", " " + nextchar$ + " ") THEN GOTO redosemi_next
-        IF INSTR(" = < > <> <= >= => =< AND OR XOR EQV IMP MOD NOT * / \ ^ ", " " + temp1$ + " ") THEN GOTO redosemi_next
-        IF nextchar$ <> ";" AND nextchar$ <> "," AND nextchar$ <> "+" AND nextchar$ <> ")" THEN
-            beginpoint = INSTR(beginpoint, temp1$, CHR$(34))
-            endpoint = INSTR(beginpoint + 1, temp1$, CHR$(34) + ",")
-            IF beginpoint <> 0 AND endpoint <> 0 THEN 'if we have both positions
-            'Quote without semicolon check (like PRINT "abc"123)
-            textlength = endpoint - beginpoint - 1
-            textvalue$ = MID$(temp1$, endpoint + 2, LEN(LTRIM$(STR$(textlength))))
-            IF VAL(textvalue$) = textlength THEN
-                insertelements a$, i, ";"
-                insertelements ca$, i, ";"
-                n = n + 1
-                elementon = i + 2 'just a easy way to reduce redundant calls to the routine
-                GOTO redosemi
-            END IF
-        END IF
-        IF temp1$ <> "USING" THEN
-            IF LEFT$(LTRIM$(nextchar$), 1) = CHR$(34) THEN
-                IF temp1$ <> ";" AND temp1$ <> "," AND temp1$ <> "+" AND temp1$ <> "(" THEN
-                    insertelements a$, i, ";"
-                    insertelements ca$, i, ";"
-                    n = n + 1
-                    elementon = i + 2 'just a easy way to reduce redundant calls to the routine
-                    GOTO redosemi
+        elementon = 2
+redosemi:
+        FOR i = elementon TO n - 1
+            nextchar$ = getelement$(a$, i + 1)
+            temp1$ = getelement$(a$, i)
+            'no implied ; next to a relational/logical operator: PRINT a$ < "K", PRINT "abc" = "abc"
+            IF INSTR(" = < > <> <= >= => =< AND OR XOR EQV IMP MOD NOT ", " " + nextchar$ + " ") THEN GOTO redosemi_next
+            IF INSTR(" = < > <> <= >= => =< AND OR XOR EQV IMP MOD NOT * / \ ^ ", " " + temp1$ + " ") THEN GOTO redosemi_next
+            IF nextchar$ <> ";" AND nextchar$ <> "," AND nextchar$ <> "+" AND nextchar$ <> ")" THEN
+                beginpoint = INSTR(beginpoint, temp1$, CHR$(34))
+                endpoint = INSTR(beginpoint + 1, temp1$, CHR$(34) + ",")
+                IF beginpoint <> 0 AND endpoint <> 0 THEN 'if we have both positions
+                    'Quote without semicolon check (like PRINT "abc"123)
+                    textlength = endpoint - beginpoint - 1
+                    textvalue$ = MID$(temp1$, endpoint + 2, LEN(LTRIM$(STR$(textlength))))
+                    IF VAL(textvalue$) = textlength THEN
+                        insertelements a$, i, ";"
+                        insertelements ca$, i, ";"
+                        n = n + 1
+                        elementon = i + 2 'just a easy way to reduce redundant calls to the routine
+                        GOTO redosemi
+                    END IF
+                END IF
+                IF temp1$ <> "USING" THEN
+                    IF LEFT$(LTRIM$(nextchar$), 1) = CHR$(34) THEN
+                        IF temp1$ <> ";" AND temp1$ <> "," AND temp1$ <> "+" AND temp1$ <> "(" THEN
+                            insertelements a$, i, ";"
+                            insertelements ca$, i, ";"
+                            n = n + 1
+                            elementon = i + 2 'just a easy way to reduce redundant calls to the routine
+                            GOTO redosemi
+                        END IF
+                    END IF
                 END IF
             END IF
-        END IF
+redosemi_next:
+        NEXT
     END IF
-    redosemi_next:
-NEXT
-END IF
 
-xprint a$, ca$, n
-IF Error_Happened THEN GOTO errmes
-GOTO finishedline
+    xprint a$, ca$, n
+    IF Error_Happened THEN GOTO errmes
+    GOTO finishedline
 END IF
 
 
@@ -292,7 +292,7 @@ IF firstelement$ = "LSET" OR firstelement$ = "RSET" THEN
             IF part = 1 THEN dest$ = a3$: part = 2: a3$ = "": GOTO lrsetgotpart
         END IF
         IF LEN(a3$) THEN a3$ = a3$ + sp + a2$ ELSE a3$ = a2$
-        lrsetgotpart:
+lrsetgotpart:
         i = i + 1
     LOOP
     IF dest$ = "" THEN a$ = "Expected LSET/RSET stringvariable=string": GOTO errmes
@@ -378,44 +378,44 @@ IF firstelement$ = "SWAP" THEN
             i = INSTR(a$, sp3): o$ = RIGHT$(a$, LEN(a$) - i)
             n$ = "UDT_" + RTRIM$(id.n): IF id.t = 0 THEN n$ = "ARRAY_" + n$ + "[0]"
             IF E = 0 THEN 'not an element of UDT u
-            e$ = e2$: t2 = e2typ
-            IF (t2 AND ISUDT) = 0 THEN a$ = "Expected SWAP with similar user defined type": GOTO errmes
-            idnumber2 = VAL(e$)
-            getid idnumber2
-            IF Error_Happened THEN GOTO errmes
-            n2$ = "UDT_" + RTRIM$(id.n): IF id.t = 0 THEN n2$ = "ARRAY_" + n2$ + "[0]"
-            i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): u2 = VAL(e$)
-            i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): e2 = VAL(e$)
+                e$ = e2$: t2 = e2typ
+                IF (t2 AND ISUDT) = 0 THEN a$ = "Expected SWAP with similar user defined type": GOTO errmes
+                idnumber2 = VAL(e$)
+                getid idnumber2
+                IF Error_Happened THEN GOTO errmes
+                n2$ = "UDT_" + RTRIM$(id.n): IF id.t = 0 THEN n2$ = "ARRAY_" + n2$ + "[0]"
+                i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): u2 = VAL(e$)
+                i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): e2 = VAL(e$)
 
-            i = INSTR(e$, sp3)
-            'WARNING: u2 may need minor modifications based on e to see if they are the same
-            IF u <> u2 OR e2 <> 0 THEN a$ = "Expected SWAP with similar user defined type": GOTO errmes
-            GOTO finishedline
-        END IF 'e=0
-    END IF 'i
-END IF 'isudt
+                i = INSTR(e$, sp3)
+                'WARNING: u2 may need minor modifications based on e to see if they are the same
+                IF u <> u2 OR e2 <> 0 THEN a$ = "Expected SWAP with similar user defined type": GOTO errmes
+                GOTO finishedline
+            END IF 'e=0
+        END IF 'i
+    END IF 'isudt
 
-'cull irrelavent flags to make comparison possible
-e1typc = e1typ
-IF e1typc AND ISPOINTER THEN e1typc = e1typc - ISPOINTER
-IF e1typc AND ISINCONVENTIONALMEMORY THEN e1typc = e1typc - ISINCONVENTIONALMEMORY
-IF e1typc AND ISARRAY THEN e1typc = e1typc - ISARRAY
-IF e1typc AND ISUNSIGNED THEN e1typc = e1typc - ISUNSIGNED
-IF e1typc AND ISUDT THEN e1typc = e1typc - ISUDT
-e2typc = e2typ
-IF e2typc AND ISPOINTER THEN e2typc = e2typc - ISPOINTER
-IF e2typc AND ISINCONVENTIONALMEMORY THEN e2typc = e2typc - ISINCONVENTIONALMEMORY
-IF e2typc AND ISARRAY THEN e2typc = e2typc - ISARRAY
-IF e2typc AND ISUNSIGNED THEN e2typc = e2typc - ISUNSIGNED
-IF e2typc AND ISUDT THEN e2typc = e2typc - ISUDT
-IF e1typc <> e2typc THEN a$ = "Type mismatch": GOTO errmes
-t = e1typ
-IF t AND ISOFFSETINBITS THEN a$ = "Cannot SWAP bit-length variables": GOTO errmes
-B = t AND 511
-t$ = str2$(B): IF B > 64 THEN t$ = "float80"
-e1$ = refer(e1$, e1typ, 0): e2$ = refer(e2$, e2typ, 0)
-IF Error_Happened THEN GOTO errmes
-GOTO finishedline
+    'cull irrelavent flags to make comparison possible
+    e1typc = e1typ
+    IF e1typc AND ISPOINTER THEN e1typc = e1typc - ISPOINTER
+    IF e1typc AND ISINCONVENTIONALMEMORY THEN e1typc = e1typc - ISINCONVENTIONALMEMORY
+    IF e1typc AND ISARRAY THEN e1typc = e1typc - ISARRAY
+    IF e1typc AND ISUNSIGNED THEN e1typc = e1typc - ISUNSIGNED
+    IF e1typc AND ISUDT THEN e1typc = e1typc - ISUDT
+    e2typc = e2typ
+    IF e2typc AND ISPOINTER THEN e2typc = e2typc - ISPOINTER
+    IF e2typc AND ISINCONVENTIONALMEMORY THEN e2typc = e2typc - ISINCONVENTIONALMEMORY
+    IF e2typc AND ISARRAY THEN e2typc = e2typc - ISARRAY
+    IF e2typc AND ISUNSIGNED THEN e2typc = e2typc - ISUNSIGNED
+    IF e2typc AND ISUDT THEN e2typc = e2typc - ISUDT
+    IF e1typc <> e2typc THEN a$ = "Type mismatch": GOTO errmes
+    t = e1typ
+    IF t AND ISOFFSETINBITS THEN a$ = "Cannot SWAP bit-length variables": GOTO errmes
+    B = t AND 511
+    t$ = str2$(B): IF B > 64 THEN t$ = "float80"
+    e1$ = refer(e1$, e1typ, 0): e2$ = refer(e2$, e2typ, 0)
+    IF Error_Happened THEN GOTO errmes
+    GOTO finishedline
 END IF
 
 IF firstelement$ = "OPTION" THEN
@@ -424,47 +424,47 @@ IF firstelement$ = "OPTION" THEN
     IF n = 1 THEN a$ = "Expected OPTION BASE" + e$: GOTO errmes
     e$ = getelement$(a$, 2)
     SELECT CASE e$
-    CASE "BASE"
-        e$ = getelement$(a$, 3)
-        IF e$ <> "0" AND e$ <> "1" THEN a$ = "Expected OPTION BASE 0 or 1": GOTO errmes
-        IF e$ = "1" THEN optionbase = 1 ELSE optionbase = 0
-        GOTO finishedline
-    CASE "EXPLICIT", "_EXPLICIT"
-        IF e$ = "EXPLICIT" AND qbnexprefix$ = "_" THEN
+        CASE "BASE"
+            e$ = getelement$(a$, 3)
+            IF e$ <> "0" AND e$ <> "1" THEN a$ = "Expected OPTION BASE 0 or 1": GOTO errmes
+            IF e$ = "1" THEN optionbase = 1 ELSE optionbase = 0
+            GOTO finishedline
+        CASE "EXPLICIT", "_EXPLICIT"
+            IF e$ = "EXPLICIT" AND qbnexprefix$ = "_" THEN
+                IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
+                IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
+                a$ = "Expected OPTION BASE" + e$: GOTO errmes
+            END IF
+
+            opex_desiredState = -1
+            IF optionexplicit = 0 THEN
+                IF opex_recompileAttempts = 0 THEN
+                    opex_recompileAttempts = opex_recompileAttempts + 1
+                    GOTO do_recompile
+                END IF
+            END IF
+
+            GOTO finishedline
+        CASE "EXPLICITARRAY", "_EXPLICITARRAY"
+            IF e$ = "EXPLICITARRAY" AND qbnexprefix$ = "_" THEN
+                IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
+                IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
+                a$ = "Expected OPTION BASE" + e$: GOTO errmes
+            END IF
+
+            opexarray_desiredState = -1
+            IF optionexplicitarray = 0 THEN
+                IF opexarray_recompileAttempts = 0 THEN
+                    opexarray_recompileAttempts = opexarray_recompileAttempts + 1
+                    GOTO do_recompile
+                END IF
+            END IF
+
+            GOTO finishedline
+        CASE ELSE
             IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
             IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
             a$ = "Expected OPTION BASE" + e$: GOTO errmes
-        END IF
-
-        opex_desiredState = -1
-        IF optionexplicit = 0 THEN
-            IF opex_recompileAttempts = 0 THEN
-                opex_recompileAttempts = opex_recompileAttempts + 1
-                GOTO do_recompile
-            END IF
-        END IF
-
-        GOTO finishedline
-    CASE "EXPLICITARRAY", "_EXPLICITARRAY"
-        IF e$ = "EXPLICITARRAY" AND qbnexprefix$ = "_" THEN
-            IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
-            IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
-            a$ = "Expected OPTION BASE" + e$: GOTO errmes
-        END IF
-
-        opexarray_desiredState = -1
-        IF optionexplicitarray = 0 THEN
-            IF opexarray_recompileAttempts = 0 THEN
-                opexarray_recompileAttempts = opexarray_recompileAttempts + 1
-                GOTO do_recompile
-            END IF
-        END IF
-
-        GOTO finishedline
-    CASE ELSE
-        IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
-        IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
-        a$ = "Expected OPTION BASE" + e$: GOTO errmes
     END SELECT
 END IF
 

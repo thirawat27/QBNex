@@ -7,20 +7,20 @@ FUNCTION ExitBlockLabel$ (block$)
     FOR i = controllevel TO 1 STEP -1
         t = controltype(i)
         SELECT CASE block$
-        CASE "DO"
-            IF t = 3 OR t = 4 THEN ExitBlockLabel$ = "~W" + str2$(controlid(i)) + ".X": EXIT FUNCTION
-        CASE "FOR"
-            IF t = 2 THEN ExitBlockLabel$ = "~F" + str2$(controlid(i)) + ".X": EXIT FUNCTION
-        CASE "WHILE"
-            IF t = 5 THEN ExitBlockLabel$ = "~W" + str2$(controlid(i)) + ".X": EXIT FUNCTION
-        CASE "SELECT", "CASE"
-            IF t = 18 OR t = 19 THEN 'CASE/CASE ELSE
-                part$ = "E"
-                'SELECT EVERYCASE goes on with its next CASE, a plain SELECT CASE is over
-                IF block$ = "CASE" THEN IF EveryCaseSet(SelectCaseCounter) THEN part$ = str2$(IrCtlPart(i - 1))
-                ExitBlockLabel$ = "~S" + str2$(controlid(i - 1)) + "." + part$
-                EXIT FUNCTION
-            END IF
+            CASE "DO"
+                IF t = 3 OR t = 4 THEN ExitBlockLabel$ = "~W" + str2$(controlid(i)) + ".X": EXIT FUNCTION
+            CASE "FOR"
+                IF t = 2 THEN ExitBlockLabel$ = "~F" + str2$(controlid(i)) + ".X": EXIT FUNCTION
+            CASE "WHILE"
+                IF t = 5 THEN ExitBlockLabel$ = "~W" + str2$(controlid(i)) + ".X": EXIT FUNCTION
+            CASE "SELECT", "CASE"
+                IF t = 18 OR t = 19 THEN 'CASE/CASE ELSE
+                    part$ = "E"
+                    'SELECT EVERYCASE goes on with its next CASE, a plain SELECT CASE is over
+                    IF block$ = "CASE" THEN IF EveryCaseSet(SelectCaseCounter) THEN part$ = str2$(IrCtlPart(i - 1))
+                    ExitBlockLabel$ = "~S" + str2$(controlid(i - 1)) + "." + part$
+                    EXIT FUNCTION
+                END IF
         END SELECT
     NEXT
 END FUNCTION

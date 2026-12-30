@@ -1333,7 +1333,7 @@ FUNCTION SyntaxExt_InterpolateBody$ (body$)
         END IF
         lit = lit + c
         i = i + 1
-        interpnext:
+interpnext:
     LOOP
     IF LEN(lit) OR nparts = 0 THEN
         IF nparts THEN parts = parts + " + "
@@ -1375,7 +1375,7 @@ FUNCTION SyntaxExt_Interpolate$ (text$)
         END IF
         result = result + c
         i = i + 1
-        interpchar:
+interpchar:
     LOOP
     SyntaxExt_Interpolate$ = result
 END FUNCTION
@@ -1666,7 +1666,7 @@ FUNCTION SyntaxExt_OptCallsIn$ (codeText$, asExpression AS LONG)
         defs = SyntaxExt_OptDefaults$(entry, 0)
         IF LEN(defs) THEN result = result + "(" + defs + ")"
         stmtStart = 0
-        optnext:
+optnext:
     LOOP
     SyntaxExt_OptCallsIn$ = result
 END FUNCTION

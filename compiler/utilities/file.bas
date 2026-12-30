@@ -52,7 +52,7 @@ END FUNCTION
 FUNCTION RemoveFileExtension$ (f$)
     DIM i AS LONG
     DIM a AS LONG
-    
+
     FOR i = LEN(f$) TO 1 STEP -1
         a = ASC(f$, i)
         IF a = 47 OR a = 92 THEN EXIT FOR
@@ -127,7 +127,7 @@ FUNCTION FolderListing$ (dir$, globs$, filesOnly AS LONG)
     IF _FILEEXISTS(lst$) THEN
         fh = FREEFILE
         OPEN lst$ FOR BINARY AS #fh
-        IF LOF(fh) THEN listing$ = SPACE$(LOF(fh)): GET #fh, , listing$
+        IF LOF(fh) THEN listing$ = SPACE$(LOF(fh)): GET #fh,, listing$
         CLOSE #fh
         KILL lst$
     END IF

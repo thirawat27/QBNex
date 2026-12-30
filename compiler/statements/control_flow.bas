@@ -15,10 +15,10 @@ IF n >= 1 THEN
 
             IF a2$ = "," THEN
 
-                lastnextele:
+lastnextele:
                 e$ = LoopVariable$(v$, typ, "Unsupported variable after NEXT")
                 IF Error_Happened THEN GOTO errmes
-                simplenext:
+simplenext:
                 IF controltype(controllevel) <> 2 THEN a$ = "NEXT without FOR": GOTO errmes
                 IF n <> 1 AND controlvalue(controllevel) <> currentid THEN a$ = "Incorrect variable after NEXT": GOTO errmes
                 IrNext controlid(controllevel)
@@ -84,7 +84,7 @@ IF n >= 1 THEN
             IrFix = CheckedCondition$(getelements$(ca$, 3, n), "DO ERROR! Cannot accept a STRING type.")
             IF Error_Happened THEN GOTO errmes
             controltype(controllevel) = 4
-            END IF
+        END IF
         controlid(controllevel) = uniquenumber
         IrDo controlid(controllevel)
         IF controltype(controllevel) = 4 THEN IrWhile controlid(controllevel), IrFix, whileuntil - 1
@@ -234,13 +234,13 @@ IF n = 1 THEN
         DO
             count = count + 1
             SELECT CASE MID$(temp$, count, 1)
-            CASE IS = "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", ":"
-            CASE ELSE: EXIT DO
+                CASE IS = "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", ":"
+                CASE ELSE: EXIT DO
             END SELECT
         LOOP UNTIL count >= LEN(temp$)
         IF MID$(temp$, count, 4) = "ELSE" OR MID$(temp$, count, 2) = "IF" THEN goodelse = -1 'We only had numbers before our else
         IF NOT goodelse THEN a$ = "Invalid Syntax for ELSE": GOTO errmes
-        skipelsecheck:
+skipelsecheck:
         'End of ELSE Error checking
         '(an IF around a FOR or DO that is still open is not it)
         IF controltype(controllevel) <> 1 THEN a$ = "ELSE without IF": GOTO errmes
@@ -287,12 +287,12 @@ IF n >= 3 THEN
 
 
         IF iftype = 2 THEN 'IF ... GOTO
-        GOTO finishedline
-    END IF
+            GOTO finishedline
+        END IF
 
-    THENGOTO = 1 'possible: IF a=1 THEN 10
-    GOTO finishedline2
-END IF
+        THENGOTO = 1 'possible: IF a=1 THEN 10
+        GOTO finishedline2
+    END IF
 END IF
 
 'ENDIF, END IF
@@ -511,38 +511,38 @@ IF n >= 1 THEN
                 'TYPE 2?
                 x$ = getelement$(e$, 1)
                 IF isoperator(x$) THEN 'non-standard usage correction
-                IF INSTR("|=|<>|>|<|>=|<=|", "|" + x$ + "|") THEN
-                    e$ = "IS" + sp + e$
-                    x$ = "IS"
+                    IF INSTR("|=|<>|>|<|>=|<=|", "|" + x$ + "|") THEN
+                        e$ = "IS" + sp + e$
+                        x$ = "IS"
+                    END IF
                 END IF
+                IF UCASE$(x$) = "IS" THEN
+                    n2 = numelements(e$)
+                    IF n2 < 3 THEN a$ = "Expected IS =,<>,>,<,>=,<= expression": GOTO errmes
+                    o$ = getelement$(e$, 2)
+                    IF INSTR("|=|<>|>|<|>=|<=|", "|" + o$ + "|") = 0 THEN a$ = "Expected IS =,<>,>,<,>=,<= expression": GOTO errmes
+                    e$ = getelements$(e$, 3, n2)
+                    'fall through to type 3 using modified e$
+                END IF
+
+                'TYPE 3? simple expression
+                IrFix = CaseValue$(e$, t)
+                IF Error_Happened THEN GOTO errmes
+
+addedexp:
+                e$ = ""
+            ELSE
+                e$ = e$ + sp + e2$
             END IF
-            IF UCASE$(x$) = "IS" THEN
-                n2 = numelements(e$)
-                IF n2 < 3 THEN a$ = "Expected IS =,<>,>,<,>=,<= expression": GOTO errmes
-                o$ = getelement$(e$, 2)
-                IF INSTR("|=|<>|>|<|>=|<=|", "|" + o$ + "|") = 0 THEN a$ = "Expected IS =,<>,>,<,>=,<= expression": GOTO errmes
-                e$ = getelements$(e$, 3, n2)
-                'fall through to type 3 using modified e$
-            END IF
-
-            'TYPE 3? simple expression
-            IrFix = CaseValue$(e$, t)
-            IF Error_Happened THEN GOTO errmes
-
-            addedexp:
-            e$ = ""
-        ELSE
-            e$ = e$ + sp + e2$
-        END IF
-    NEXT
+        NEXT
 
 
-    IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
-    controllevel = controllevel + 1
-    controlref(controllevel) = controlref(controllevel - 1): controlinc(controllevel) = controlinc(controllevel - 1)
-    controltype(controllevel) = 18
-    GOTO finishedline
-END IF
+        IF controllevel >= 1000 THEN a$ = "Too many nested blocks (the limit is 1000)": GOTO errmes
+        controllevel = controllevel + 1
+        controlref(controllevel) = controlref(controllevel - 1): controlinc(controllevel) = controlinc(controllevel - 1)
+        controltype(controllevel) = 18
+        GOTO finishedline
+    END IF
 END IF
 
 

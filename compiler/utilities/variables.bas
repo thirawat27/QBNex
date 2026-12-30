@@ -5,109 +5,109 @@ FUNCTION allocarray (elements$)
     e$ = elements$
 
     IF ASC(e$) = 63 THEN '?
-    undefined = -1
+        undefined = -1
+        nume = 1
+        IF LEN(e$) = 1 THEN GOTO undefinedarray
+        undefined = 1
+        nume = VAL(RIGHT$(e$, LEN(e$) - 1))
+        GOTO undefinedarray
+    END IF
+
+
+    'work out how many elements there are (critical to later calculations)
     nume = 1
-    IF LEN(e$) = 1 THEN GOTO undefinedarray
-    undefined = 1
-    nume = VAL(RIGHT$(e$, LEN(e$) - 1))
-    GOTO undefinedarray
-END IF
+    n = numelements(e$)
+    FOR i = 1 TO n
+        e2$ = getelement(e$, i)
+        IF e2$ = "(" THEN b = b + 1
+        IF b = 0 AND e2$ = "," THEN nume = nume + 1
+        IF e2$ = ")" THEN b = b - 1
+    NEXT
 
+    descstatic = 0
+    IF arraydesc THEN
+        IF id.arrayelements <> nume THEN
 
-'work out how many elements there are (critical to later calculations)
-nume = 1
-n = numelements(e$)
-FOR i = 1 TO n
-    e2$ = getelement(e$, i)
-    IF e2$ = "(" THEN b = b + 1
-    IF b = 0 AND e2$ = "," THEN nume = nume + 1
-    IF e2$ = ")" THEN b = b - 1
-NEXT
+            IF id.arrayelements = -1 THEN 'unknown
+                IF arrayelementslist(currentid) <> 0 AND nume <> arrayelementslist(currentid) THEN Give_Error "Cannot change the number of elements an array has!": EXIT FUNCTION
+                IF nume = 1 THEN id.arrayelements = 1: ids(currentid).arrayelements = 1 'lucky guess!
+                arrayelementslist(currentid) = nume
+            ELSE
+                Give_Error "Cannot change the number of elements an array has!": EXIT FUNCTION
+            END IF
 
-descstatic = 0
-IF arraydesc THEN
-    IF id.arrayelements <> nume THEN
-
-        IF id.arrayelements = -1 THEN 'unknown
-        IF arrayelementslist(currentid) <> 0 AND nume <> arrayelementslist(currentid) THEN Give_Error "Cannot change the number of elements an array has!": EXIT FUNCTION
-        IF nume = 1 THEN id.arrayelements = 1: ids(currentid).arrayelements = 1 'lucky guess!
-        arrayelementslist(currentid) = nume
-    ELSE
-        Give_Error "Cannot change the number of elements an array has!": EXIT FUNCTION
+        END IF
+        IF id.staticarray THEN descstatic = 1
     END IF
 
-END IF
-IF id.staticarray THEN descstatic = 1
-END IF
 
+    constdimensions = 1
+    e3$ = "": e3base$ = ""
+    FOR i = 1 TO n
+        e2$ = getelement(e$, i)
+        IF e2$ = "(" THEN b = b + 1
+        IF (e2$ = "," AND b = 0) OR i = n THEN
+            IF i = n THEN e3$ = e3$ + sp + e2$
+            e3$ = RIGHT$(e3$, LEN(e3$) - 1)
+            IF e3base$ <> "" THEN e3base$ = RIGHT$(e3base$, LEN(e3base$) - 1)
+            'PRINT e3base$ + "[TO]" + e3$
+            'set the base
 
-constdimensions = 1
-e3$ = "": e3base$ = ""
-FOR i = 1 TO n
-    e2$ = getelement(e$, i)
-    IF e2$ = "(" THEN b = b + 1
-    IF (e2$ = "," AND b = 0) OR i = n THEN
-        IF i = n THEN e3$ = e3$ + sp + e2$
-        e3$ = RIGHT$(e3$, LEN(e3$) - 1)
-        IF e3base$ <> "" THEN e3base$ = RIGHT$(e3base$, LEN(e3base$) - 1)
-        'PRINT e3base$ + "[TO]" + e3$
-        'set the base
+            IF e3base$ = "" THEN e3base$ = str2$(optionbase + 0)
+            constequation = 1
 
-        IF e3base$ = "" THEN e3base$ = str2$(optionbase + 0)
-        constequation = 1
+            e3base$ = fixoperationorder$(e3base$)
+            IF Error_Happened THEN EXIT FUNCTION
+            e3base$ = evaluatetotyp$(e3base$, 64&)
+            IF Error_Happened THEN EXIT FUNCTION
 
-        e3base$ = fixoperationorder$(e3base$)
-        IF Error_Happened THEN EXIT FUNCTION
-        e3base$ = evaluatetotyp$(e3base$, 64&)
-        IF Error_Happened THEN EXIT FUNCTION
+            IF constequation = 0 THEN constdimensions = 0
+            'set the number of indexes
+            constequation = 1
 
-        IF constequation = 0 THEN constdimensions = 0
-        'set the number of indexes
-        constequation = 1
+            e3$ = fixoperationorder$(e3$)
+            IF Error_Happened THEN EXIT FUNCTION
+            e3$ = evaluatetotyp$(e3$, 64&)
+            IF Error_Happened THEN EXIT FUNCTION
 
-        e3$ = fixoperationorder$(e3$)
-        IF Error_Happened THEN EXIT FUNCTION
-        e3$ = evaluatetotyp$(e3$, 64&)
-        IF Error_Happened THEN EXIT FUNCTION
-
-        IF constequation = 0 THEN constdimensions = 0
-        e3$ = "": e3base$ = ""
-        GOTO aanexte
-    END IF
-    IF e2$ = ")" THEN b = b - 1
-    IF UCASE$(e2$) = "TO" AND b = 0 THEN
-        e3base$ = e3$
-        e3$ = ""
-    ELSE
-        e3$ = e3$ + sp + e2$
-    END IF
-    aanexte:
-NEXT
+            IF constequation = 0 THEN constdimensions = 0
+            e3$ = "": e3base$ = ""
+            GOTO aanexte
+        END IF
+        IF e2$ = ")" THEN b = b - 1
+        IF UCASE$(e2$) = "TO" AND b = 0 THEN
+            e3base$ = e3$
+            e3$ = ""
+        ELSE
+            e3$ = e3$ + sp + e2$
+        END IF
+aanexte:
+    NEXT
 
 undefinedarray:
 
-staticarray = constdimensions
-IF subfuncn <> 0 AND dimstatic = 0 THEN staticarray = 0 'arrays in SUBS/FUNCTIONS are DYNAMIC
-IF dimstatic = 3 THEN staticarray = 0 'STATIC arrayname() listed arrays keep thier values but are dynamic in memory
-IF DynamicMode THEN staticarray = 0
-IF redimoption THEN staticarray = 0
-IF dimoption = 3 THEN staticarray = 0 'STATIC a(100) arrays are still dynamic
+    staticarray = constdimensions
+    IF subfuncn <> 0 AND dimstatic = 0 THEN staticarray = 0 'arrays in SUBS/FUNCTIONS are DYNAMIC
+    IF dimstatic = 3 THEN staticarray = 0 'STATIC arrayname() listed arrays keep thier values but are dynamic in memory
+    IF DynamicMode THEN staticarray = 0
+    IF redimoption THEN staticarray = 0
+    IF dimoption = 3 THEN staticarray = 0 'STATIC a(100) arrays are still dynamic
 
-IF arraydesc THEN
-    IF staticarray = 1 THEN
-        IF descstatic THEN Give_Error "Cannot redefine a static array!": EXIT FUNCTION
-        staticarray = 0
+    IF arraydesc THEN
+        IF staticarray = 1 THEN
+            IF descstatic THEN Give_Error "Cannot redefine a static array!": EXIT FUNCTION
+            staticarray = 0
+        END IF
     END IF
-END IF
 
-IF staticarray THEN
-    allocarray = nume + 65536 'flags a static array
-ELSE
-    allocarray = nume
-    IF undefined = -1 THEN allocarray = -1
-END IF
+    IF staticarray THEN
+        allocarray = nume + 65536 'flags a static array
+    ELSE
+        allocarray = nume
+        IF undefined = -1 THEN allocarray = -1
+    END IF
 
-dimshared = dimsharedlast
+    dimshared = dimsharedlast
 
 END FUNCTION
 
@@ -117,43 +117,43 @@ SUB assign (a$, n)
         IF c = 40 THEN b = b + 1 '(
         IF c = 41 THEN b = b - 1 ')
         IF c = 61 AND b = 0 THEN '=
-        IF i = 1 THEN Give_Error "Expected ... =": EXIT SUB
-        IF i = n THEN Give_Error "Expected = ...": EXIT SUB
+            IF i = 1 THEN Give_Error "Expected ... =": EXIT SUB
+            IF i = n THEN Give_Error "Expected = ...": EXIT SUB
 
-        a2$ = fixoperationorder(getelements$(a$, 1, i - 1))
-        IF Error_Happened THEN EXIT SUB
-        irlhs$ = a2$
+            a2$ = fixoperationorder(getelements$(a$, 1, i - 1))
+            IF Error_Happened THEN EXIT SUB
+            irlhs$ = a2$
 
-        'note: evaluating a2$ will fail if it is setting a function's return value without this check (as the function, not the return-variable) will be found by evaluate)
-        IF i = 2 THEN 'lhs has only 1 element
-        try = findid(a2$)
-        IF Error_Happened THEN EXIT SUB
-        DO WHILE try
-            IF id.t THEN
-                IF subfuncn = id.insubfuncn THEN 'avoid global before local
-                IF (id.t AND ISUDT) = 0 THEN
-                    makeidrefer a2$, typ
-                    GOTO assignsimplevariable
-                END IF
+            'note: evaluating a2$ will fail if it is setting a function's return value without this check (as the function, not the return-variable) will be found by evaluate)
+            IF i = 2 THEN 'lhs has only 1 element
+                try = findid(a2$)
+                IF Error_Happened THEN EXIT SUB
+                DO WHILE try
+                    IF id.t THEN
+                        IF subfuncn = id.insubfuncn THEN 'avoid global before local
+                            IF (id.t AND ISUDT) = 0 THEN
+                                makeidrefer a2$, typ
+                                GOTO assignsimplevariable
+                            END IF
+                        END IF
+                    END IF
+                    try = findnextid&(try, a2$)
+                    IF Error_Happened THEN EXIT SUB
+                LOOP
             END IF
-        END IF
-        try = findnextid&(try, a2$)
-        IF Error_Happened THEN EXIT SUB
-    LOOP
-END IF
 
-a2$ = evaluate$(a2$, typ): IF Error_Happened THEN EXIT SUB
+            a2$ = evaluate$(a2$, typ): IF Error_Happened THEN EXIT SUB
 assignsimplevariable:
-IF (typ AND ISREFERENCE) = 0 THEN Give_Error "Expected variable =": EXIT SUB
-setrefer a2$, typ, getelements$(a$, i + 1, n), 0
-IF Error_Happened THEN EXIT SUB
-IrAssign irlhs$, getelements$(a$, i + 1, n)
+            IF (typ AND ISREFERENCE) = 0 THEN Give_Error "Expected variable =": EXIT SUB
+            setrefer a2$, typ, getelements$(a$, i + 1, n), 0
+            IF Error_Happened THEN EXIT SUB
+            IrAssign irlhs$, getelements$(a$, i + 1, n)
 
-EXIT SUB
+            EXIT SUB
 
-END IF '=,b=0
-NEXT
-Give_Error "Expected =": EXIT SUB
+        END IF '=,b=0
+    NEXT
+    Give_Error "Expected =": EXIT SUB
 END SUB
 
 SUB clearid

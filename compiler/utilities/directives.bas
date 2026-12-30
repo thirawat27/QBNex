@@ -328,15 +328,15 @@ FUNCTION HandlePrepassMetaDirective% (upperLine AS STRING, rawLine AS STRING)
     FOR i = 1 TO LEN(defineValue)
         charCode = ASC(defineValue, i)
         SELECT CASE charCode
-        CASE 32
-        CASE 46
-            normalizedValue = normalizedValue + "."
-        CASE IS < 48, IS > 90
-            ModuleError$ = "Invalid value"
-            HandlePrepassMetaDirective% = 2
-            EXIT FUNCTION
-        CASE ELSE
-            normalizedValue = normalizedValue + CHR$(charCode)
+            CASE 32
+            CASE 46
+                normalizedValue = normalizedValue + "."
+            CASE IS < 48, IS > 90
+                ModuleError$ = "Invalid value"
+                HandlePrepassMetaDirective% = 2
+                EXIT FUNCTION
+            CASE ELSE
+                normalizedValue = normalizedValue + CHR$(charCode)
         END SELECT
     NEXT
     defineValue = normalizedValue
@@ -421,44 +421,44 @@ FUNCTION HandleVersionInfoDirective% (upperLine AS STRING, rawLine AS STRING)
     versionInfoValue = StrReplace$(LTRIM$(RTRIM$(MID$(rawLine, secondDelimiter + 1))), CHR$(34), "'")
 
     SELECT CASE versionInfoKey
-    CASE "FILEVERSION#"
-        IF ValidateVersionInfoValue%(versionInfoKey, versionInfoValue) THEN
+        CASE "FILEVERSION#"
+            IF ValidateVersionInfoValue%(versionInfoKey, versionInfoValue) THEN
+                HandleVersionInfoDirective% = 2
+                EXIT FUNCTION
+            END IF
+            viFileVersionNum$ = versionInfoValue
+        CASE "PRODUCTVERSION#"
+            IF ValidateVersionInfoValue%(versionInfoKey, versionInfoValue) THEN
+                HandleVersionInfoDirective% = 2
+                EXIT FUNCTION
+            END IF
+            viProductVersionNum$ = versionInfoValue
+        CASE "COMPANYNAME"
+            viCompanyName$ = versionInfoValue
+        CASE "FILEDESCRIPTION"
+            viFileDescription$ = versionInfoValue
+        CASE "FILEVERSION"
+            viFileVersion$ = versionInfoValue
+        CASE "INTERNALNAME"
+            viInternalName$ = versionInfoValue
+        CASE "LEGALCOPYRIGHT"
+            viLegalCopyright$ = versionInfoValue
+        CASE "LEGALTRADEMARKS"
+            viLegalTrademarks$ = versionInfoValue
+        CASE "ORIGINALFILENAME"
+            viOriginalFilename$ = versionInfoValue
+        CASE "PRODUCTNAME"
+            viProductName$ = versionInfoValue
+        CASE "PRODUCTVERSION"
+            viProductVersion$ = versionInfoValue
+        CASE "COMMENTS"
+            viComments$ = versionInfoValue
+        CASE "WEB"
+            viWeb$ = versionInfoValue
+        CASE ELSE
+            ModuleError$ = "Invalid key. (Use FILEVERSION#, PRODUCTVERSION#, CompanyName, FileDescription, FileVersion, InternalName, LegalCopyright, LegalTrademarks, OriginalFilename, ProductName, ProductVersion, Comments or Web)"
             HandleVersionInfoDirective% = 2
             EXIT FUNCTION
-        END IF
-        viFileVersionNum$ = versionInfoValue
-    CASE "PRODUCTVERSION#"
-        IF ValidateVersionInfoValue%(versionInfoKey, versionInfoValue) THEN
-            HandleVersionInfoDirective% = 2
-            EXIT FUNCTION
-        END IF
-        viProductVersionNum$ = versionInfoValue
-    CASE "COMPANYNAME"
-        viCompanyName$ = versionInfoValue
-    CASE "FILEDESCRIPTION"
-        viFileDescription$ = versionInfoValue
-    CASE "FILEVERSION"
-        viFileVersion$ = versionInfoValue
-    CASE "INTERNALNAME"
-        viInternalName$ = versionInfoValue
-    CASE "LEGALCOPYRIGHT"
-        viLegalCopyright$ = versionInfoValue
-    CASE "LEGALTRADEMARKS"
-        viLegalTrademarks$ = versionInfoValue
-    CASE "ORIGINALFILENAME"
-        viOriginalFilename$ = versionInfoValue
-    CASE "PRODUCTNAME"
-        viProductName$ = versionInfoValue
-    CASE "PRODUCTVERSION"
-        viProductVersion$ = versionInfoValue
-    CASE "COMMENTS"
-        viComments$ = versionInfoValue
-    CASE "WEB"
-        viWeb$ = versionInfoValue
-    CASE ELSE
-        ModuleError$ = "Invalid key. (Use FILEVERSION#, PRODUCTVERSION#, CompanyName, FileDescription, FileVersion, InternalName, LegalCopyright, LegalTrademarks, OriginalFilename, ProductName, ProductVersion, Comments or Web)"
-        HandleVersionInfoDirective% = 2
-        EXIT FUNCTION
     END SELECT
 
     VersionInfoSet = -1

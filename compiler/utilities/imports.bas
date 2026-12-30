@@ -539,7 +539,7 @@ FUNCTION StdLib_ReadText$ (path$)
 
     fh = FREEFILE
     OPEN path$ FOR BINARY AS #fh
-    IF LOF(fh) THEN text = SPACE$(LOF(fh)): GET #fh, , text
+    IF LOF(fh) THEN text = SPACE$(LOF(fh)): GET #fh,, text
     CLOSE #fh
     IF Source_NeedsCleaning%(text) THEN text = Source_Cleaned$(text)
     StdLib_ReadText$ = text
@@ -564,10 +564,10 @@ END FUNCTION
 'the including file or in the QBNex folder. "" when there is no k-th folder.
 FUNCTION IncludeSearchFolder$ (k AS LONG, folder$, mode AS LONG)
     SELECT CASE mode * 10 + k
-    CASE 1, 11: IncludeSearchFolder$ = folder$
-    CASE 2: IncludeSearchFolder$ = getfilepath$(sourcefile$)
-    CASE 3: IncludeSearchFolder$ = JoinPath$(_STARTDIR$, "")
-    CASE 12, 21: IncludeSearchFolder$ = QBNexRoot$
+        CASE 1, 11: IncludeSearchFolder$ = folder$
+        CASE 2: IncludeSearchFolder$ = getfilepath$(sourcefile$)
+        CASE 3: IncludeSearchFolder$ = JoinPath$(_STARTDIR$, "")
+        CASE 12, 21: IncludeSearchFolder$ = QBNexRoot$
     END SELECT
 END FUNCTION
 
@@ -888,7 +888,7 @@ SUB StdLib_PrepareHoistedImports
             'and its $IMPORT lines are hoisted like the main source's
             StdLib_HoistIncludeImports moduleName, headText, bodyText, 0
         END IF
-        nextline:
+nextline:
     LOOP
     PreIf_ResetScan
     IF syntaxExtUsesTry THEN usesTry = -1 'a hoisted module uses TRY
@@ -953,7 +953,7 @@ SUB StdLib_HoistIncludeImports (path$, headText$, bodyText$, depth AS LONG)
         IF LEN(argText) THEN StdLib_HoistIncludeImports StdLib_FindInclude$(getfilepath$(path$), argText, fromFolder), headText$, bodyText$, depth + 1
         IF RIGHT$(lineText, 1) = CHR$(13) THEN lineText = LEFT$(lineText, LEN(lineText) - 1)
         IF SyntaxExt_LineHasTry%(lineText) THEN syntaxExtUsesTry = -1
-        nextline:
+nextline:
     LOOP
 END SUB
 

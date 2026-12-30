@@ -58,7 +58,7 @@ FUNCTION HashFind (a$, searchflags, resultflags, resultreference)
     i = HashTable(HashValue(a$) AND HASH_TABLE_MASK)
     IF i THEN
         ua$ = UCASE$(a$)
-        hashfind_next:
+hashfind_next:
         f = HashList(i).Flags
         IF searchflags AND f THEN
             IF HashListName(i) = ua$ THEN
@@ -88,7 +88,7 @@ FUNCTION HashFindRev (a$, searchflags, resultflags, resultreference)
     IF i THEN
         i = HashList(i).LastItem
         ua$ = UCASE$(a$)
-        hashfindrev_next:
+hashfindrev_next:
         f = HashList(i).Flags
         IF searchflags AND f THEN
             IF HashListName(i) = ua$ THEN

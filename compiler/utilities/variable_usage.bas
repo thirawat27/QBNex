@@ -127,12 +127,12 @@ SUB addWarning (whichLineNumber AS LONG, includeLevel AS LONG, incLineNumber AS 
         warningCode = WARN_GENERIC
         warningMessage = RTRIM$(header$)
         SELECT CASE LCASE$(RTRIM$(header$))
-        CASE "unused variable"
-            warningCode = WARN_UNUSED_VARIABLE
-        CASE "duplicate constant definition"
-            warningCode = WARN_DUPLICATE_CONSTANT
-        CASE "empty select case block"
-            warningCode = WARN_EMPTY_SELECT_CASE
+            CASE "unused variable"
+                warningCode = WARN_UNUSED_VARIABLE
+            CASE "duplicate constant definition"
+                warningCode = WARN_DUPLICATE_CONSTANT
+            CASE "empty select case block"
+                warningCode = WARN_EMPTY_SELECT_CASE
         END SELECT
 
         activePhase = GetErrorPhase$

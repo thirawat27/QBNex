@@ -1,6 +1,6 @@
 ' String Extensions
 
-' Please reserve this module for only string methods that can be 
+' Please reserve this module for only string methods that can be
 ' utilized outside of QBNex. Meaning, anyone could add this to their
 ' personal project and leverage the same functionality.
 

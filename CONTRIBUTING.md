@@ -231,7 +231,7 @@ The compiler is written in QBNex BASIC itself. Follow these conventions:
 - Constants: `UPPER_CASE`
 
 **Formatting:**
-- Use consistent indentation (spaces preferred)
+- Indent with 4 spaces per block; `qb fmt -w <file>` does it (the sources of the compiler are kept in that form)
 - Keep lines under 120 characters when possible
 - Use whitespace to improve readability
 - Add comments for complex logic

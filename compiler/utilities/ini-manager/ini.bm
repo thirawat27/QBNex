@@ -74,7 +74,7 @@ FUNCTION IniGetSection$ (__section$)
                 'we found it; time to identify where this section ends
                 '(either another [section] or the end of the file
                 Bracket1 = sectionStart
-                checkAgain:
+checkAgain:
                 Bracket1 = INSTR(Bracket1 + 1, IniWholeFile$, "[")
 
                 IF Bracket1 > 0 THEN
@@ -159,7 +159,7 @@ FUNCTION ReadSetting$ (file$, __section$, __key$)
     IniLastKey$ = key$
 
     IF IniPosition > 0 THEN Equal = IniPosition: GOTO KeyFound
-    CheckKey:
+CheckKey:
     IniPosition = INSTR(IniPosition + 1, LCASE$(IniSectionData$), LCASE$(key$))
 
     IF IniPosition > 0 THEN
@@ -183,7 +183,7 @@ FUNCTION ReadSetting$ (file$, __section$, __key$)
 
         'so far so good; check if there is an assignment
         Equal = INSTR(IniPosition, IniSectionData$, "=")
-        KeyFound:
+KeyFound:
         FoundLF = INSTR(IniPosition, IniSectionData$, IniLF$)
 
         IF FoundLF > 0 THEN
@@ -229,7 +229,7 @@ FUNCTION IniCurrentSection$
 
     GlobalPosition = INSTR(IniWholeFile$, IniSectionData$) + IniPosition - 1
 
-    CheckSection:
+CheckSection:
     FOR i = GlobalPosition - 1 TO 1 STEP -1
         IF ASC(IniWholeFile$, i) = ASC("[") THEN
             GlobalPosition = i: EXIT FOR
@@ -340,7 +340,7 @@ SUB WriteSetting (file$, __section$, __key$, __value$)
             beginSection = 0
             endSection = 0
 
-            CheckSection:
+CheckSection:
             beginSection = INSTR(beginSection + 1, LCASE$(IniWholeFile$), LCASE$(section$))
             IF beginSection = 0 THEN GOTO CreateSection
 
@@ -384,7 +384,7 @@ SUB WriteSetting (file$, __section$, __key$, __value$)
             IF IniCODE = 0 THEN IniCODE = 7
             EXIT SUB
         ELSE
-            CreateSection:
+CreateSection:
             IniNewFile$ = IniWholeFile$
             IF section$ = "[]" THEN GOTO WriteAtTop
 
@@ -403,7 +403,7 @@ SUB WriteSetting (file$, __section$, __key$, __value$)
         END IF
 
         'if not found, key$=value$ is written to the beginning of the file
-        WriteAtTop:
+WriteAtTop:
         IniNewFile$ = key$ + "=" + value$ + IniLF$
         IF LEFT$(LTRIM$(IniWholeFile$), 1) = "[" THEN IniNewFile$ = IniNewFile$ + IniLF$
         IniNewFile$ = IniNewFile$ + IniWholeFile$
@@ -480,11 +480,11 @@ SUB IniLoad (file$)
             IniWholeFile$ = SPACE$(currentIniFileLOF)
             GET #fileNum, 1, IniWholeFile$
             CLOSE #fileNum
-            
+
             'Check if this ini file uses CRLF or LF
             IF INSTR(IniWholeFile$, CHR$(13)) THEN IniLF$ = CHR$(13) + CHR$(10) ELSE IniLF$ = CHR$(10)
         ELSE
-            IniFileNotFound:
+IniFileNotFound:
             IniCODE = 1
 
             IF INSTR(_OS$, "WIN") THEN

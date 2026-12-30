@@ -54,7 +54,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "D2R"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_deg2rad"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -64,7 +64,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "D2G"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_deg2grad"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -74,7 +74,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "R2D"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_rad2deg"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -84,7 +84,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "R2G"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_rad2grad"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -94,7 +94,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "G2D"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_grad2deg"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -104,7 +104,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "G2R"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_grad2rad"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -112,7 +112,7 @@ id.ret = FLOATTYPE - ISPOINTER
 id.hr_syntax = "_G2R(gradient!)"
 regid
 
-clearid   'Clear the old id info so we set the slate for a new one
+clearid 'Clear the old id info so we set the slate for a new one
 id.n = qbnexprefix$ + "Atan2" 'The name of our new one
 id.subfunc = 1 'And this is a function
 id.callname = "atan2" 'the runtime name of the function
@@ -122,7 +122,7 @@ id.ret = FLOATTYPE - ISPOINTER 'we want it to return to us a nice _FLOAT value
 id.hr_syntax = "_ATAN2(y, x)"
 regid 'and we're finished with ID registration
 
-clearid   'Clear the old id info so we set the slate for a new one
+clearid 'Clear the old id info so we set the slate for a new one
 id.n = qbnexprefix$ + "Hypot" 'The name of our new one
 id.subfunc = 1 'And this is a function
 id.callname = "hypot" 'the runtime name of the function
@@ -134,7 +134,7 @@ regid 'and we're finished with ID registration
 
 clearid
 id.n = qbnexprefix$ + "Asin"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "asin"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -144,7 +144,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Acos"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "acos"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -154,7 +154,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Sinh"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "sinh"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -164,7 +164,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Cosh"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "cosh"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -174,7 +174,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Tanh"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "tanh"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -184,7 +184,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Asinh"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "asinh"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -194,7 +194,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Acosh"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "acosh"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -204,7 +204,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Atanh"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "atanh"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -214,7 +214,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Ceil"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "ceil"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -252,7 +252,7 @@ id.hr_syntax = "_DESKTOPWIDTH"
 regid
 
 clearid
-id.n = qbnexprefix$ + "ScreenIcon"     'name change to from _ICONIFYWINDOW to _SCREENICON to match the screenshow and screenhide
+id.n = qbnexprefix$ + "ScreenIcon" 'name change to from _ICONIFYWINDOW to _SCREENICON to match the screenshow and screenhide
 id.subfunc = 2
 id.callname = "sub_screenicon"
 id.hr_syntax = "_SCREENICON"
@@ -297,7 +297,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Arcsec"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_arcsec"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -307,7 +307,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Arccsc"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_arccsc"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -317,7 +317,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Arccot"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_arccot"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -327,7 +327,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Sech"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_sech"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -337,7 +337,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Csch"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_csch"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -347,7 +347,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Coth"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_coth"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -357,7 +357,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Sec"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_sec"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -367,7 +367,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Csc"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_csc"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)
@@ -377,7 +377,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "Cot"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_cot"
 id.args = 1
 id.arg = MKL$(FLOATTYPE - ISPOINTER)

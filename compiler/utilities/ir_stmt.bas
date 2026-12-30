@@ -76,7 +76,7 @@ SUB IrStmtEnd
             IrStore p$, m$
         CASE "CALL"
             IF s2$ = "ABSOLUTE" THEN IrCallAbsolute
-            IF s2$ = "INTERRUPT" OR s2$ = "INTERRUPTX" THEN IrInterrupt -1
+            IF s2$ = "INTERRUPT" OR s2$ = "INTERRUPTX" THEN IrInterrupt - 1
         CASE "ASC"
             'ASC(s$[, position]) = code
             j = IrMatch(IrStmt, 2, n)
@@ -551,17 +551,17 @@ FUNCTION IrOnEventHead$ (event$, first$, second$)
     DIM x$, y$
     x$ = first$: y$ = second$
     SELECT CASE event$
-    CASE "STRIG"
-        x$ = IrArgAs$(fixoperationorder$(x$), "i32")
-        'a statement that names no controller passes the value the runner knows as "none"
-        IF LEN(y$) THEN y$ = IrArgAs$(fixoperationorder$(y$), "i32") ELSE y$ = IrConst$("i32", "-2147483648")
-        IrOnEventHead$ = "onstrig " + x$ + " " + y$
-    CASE "TIMER"
-        IF y$ = "" THEN y$ = x$: x$ = ""
-        IF LEN(x$) THEN x$ = IrArgAs$(fixoperationorder$(x$), "i32") ELSE x$ = IrI32$(0)
-        IrOnEventHead$ = "ontimer " + x$ + " " + IrArgAs$(fixoperationorder$(y$), "f64")
-    CASE ELSE
-        IrOnEventHead$ = "onkey " + IrArgAs$(fixoperationorder$(x$), "i32")
+        CASE "STRIG"
+            x$ = IrArgAs$(fixoperationorder$(x$), "i32")
+            'a statement that names no controller passes the value the runner knows as "none"
+            IF LEN(y$) THEN y$ = IrArgAs$(fixoperationorder$(y$), "i32") ELSE y$ = IrConst$("i32", "-2147483648")
+            IrOnEventHead$ = "onstrig " + x$ + " " + y$
+        CASE "TIMER"
+            IF y$ = "" THEN y$ = x$: x$ = ""
+            IF LEN(x$) THEN x$ = IrArgAs$(fixoperationorder$(x$), "i32") ELSE x$ = IrI32$(0)
+            IrOnEventHead$ = "ontimer " + x$ + " " + IrArgAs$(fixoperationorder$(y$), "f64")
+        CASE ELSE
+            IrOnEventHead$ = "onkey " + IrArgAs$(fixoperationorder$(x$), "i32")
     END SELECT
 END FUNCTION
 

@@ -78,25 +78,25 @@ IF firstelement$ = "CALL" THEN
 
     ELSE 'n>2
 
-    a$ = n$
-    ca$ = cn$
+        a$ = n$
+        ca$ = cn$
 
-END IF 'n>2
+    END IF 'n>2
 
-n = numelements(a$)
-firstelement$ = getelement$(a$, 1)
+    n = numelements(a$)
+    firstelement$ = getelement$(a$, 1)
 
-'valid SUB name
-validsub = 0
-findidsecondarg = "": IF n >= 2 THEN findidsecondarg = getelement$(a$, 2)
-try = findid(firstelement$)
-IF Error_Happened THEN GOTO errmes
-DO WHILE try
-    IF id.subfunc = 2 THEN validsub = 1: EXIT DO
-    IF try = 2 AND n >= 2 THEN findidsecondarg = getelement$(a$, 2)
-    try = findnextid&(try, firstelement$)
+    'valid SUB name
+    validsub = 0
+    findidsecondarg = "": IF n >= 2 THEN findidsecondarg = getelement$(a$, 2)
+    try = findid(firstelement$)
     IF Error_Happened THEN GOTO errmes
-LOOP
-IF validsub = 0 THEN a$ = "'" + cn$ + "' is not a SUB of this program": GOTO errmes
+    DO WHILE try
+        IF id.subfunc = 2 THEN validsub = 1: EXIT DO
+        IF try = 2 AND n >= 2 THEN findidsecondarg = getelement$(a$, 2)
+        try = findnextid&(try, firstelement$)
+        IF Error_Happened THEN GOTO errmes
+    LOOP
+    IF validsub = 0 THEN a$ = "'" + cn$ + "' is not a SUB of this program": GOTO errmes
 END IF
 

@@ -1,6 +1,6 @@
 SUB InitCompilerServices
     InitErrorHandler
-    SetVerboseMode -1
+    SetVerboseMode - 1
     SetMaxErrors 100
 END SUB
 

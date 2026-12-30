@@ -15,55 +15,55 @@ FUNCTION arrayreference$ (indexes$, typ)
     typ = id2.arraytype + ISARRAY + ISREFERENCE
 
     IF a$ = "" THEN 'no indexes passed eg. a()
-    r$ = "0"
-    GOTO gotarrayindex
-END IF
-
-n = numelements(a$)
-
-'find number of elements supplied
-elements = 1
-b = 0
-FOR i = 1 TO n
-    a = ASC(getelement(a$, i))
-    IF a = 40 THEN b = b + 1
-    IF a = 41 THEN b = b - 1
-    IF a = 44 AND b = 0 THEN elements = elements + 1
-NEXT
-
-IF id2.arrayelements = -1 THEN
-    IF arrayelementslist(currentid) <> 0 AND elements <> arrayelementslist(currentid) THEN Give_Error "Cannot change the number of elements an array has!": EXIT FUNCTION
-    IF elements = 1 THEN id2.arrayelements = 1: ids(currentid).arrayelements = 1 'lucky guess
-    arrayelementslist(currentid) = elements
-ELSE
-    IF elements <> id2.arrayelements THEN Give_Error "Cannot change the number of elements an array has!": EXIT FUNCTION
-END IF
-
-firsti = 1
-FOR i = 1 TO n
-    l$ = getelement(a$, i)
-    IF l$ = "(" THEN b = b + 1
-    IF l$ = ")" THEN b = b - 1
-    IF (l$ = "," AND b = 0) OR (i = n) THEN
-        IF i = n THEN
-            IF l$ = "," THEN Give_Error "Array index missing": EXIT FUNCTION
-            e$ = evaluatetotyp(getelements$(a$, firsti, i), 64&)
-            IF Error_Happened THEN EXIT FUNCTION
-        ELSE
-            e$ = evaluatetotyp(getelements$(a$, firsti, i - 1), 64&)
-            IF Error_Happened THEN EXIT FUNCTION
-        END IF
-        IF e$ = "" THEN Give_Error "Array index missing": EXIT FUNCTION
-        firsti = i + 1
+        r$ = "0"
+        GOTO gotarrayindex
     END IF
-NEXT
-'an element reference carries no index text; only a whole array (no indexes) has the index 0
-r$ = ""
+
+    n = numelements(a$)
+
+    'find number of elements supplied
+    elements = 1
+    b = 0
+    FOR i = 1 TO n
+        a = ASC(getelement(a$, i))
+        IF a = 40 THEN b = b + 1
+        IF a = 41 THEN b = b - 1
+        IF a = 44 AND b = 0 THEN elements = elements + 1
+    NEXT
+
+    IF id2.arrayelements = -1 THEN
+        IF arrayelementslist(currentid) <> 0 AND elements <> arrayelementslist(currentid) THEN Give_Error "Cannot change the number of elements an array has!": EXIT FUNCTION
+        IF elements = 1 THEN id2.arrayelements = 1: ids(currentid).arrayelements = 1 'lucky guess
+        arrayelementslist(currentid) = elements
+    ELSE
+        IF elements <> id2.arrayelements THEN Give_Error "Cannot change the number of elements an array has!": EXIT FUNCTION
+    END IF
+
+    firsti = 1
+    FOR i = 1 TO n
+        l$ = getelement(a$, i)
+        IF l$ = "(" THEN b = b + 1
+        IF l$ = ")" THEN b = b - 1
+        IF (l$ = "," AND b = 0) OR (i = n) THEN
+            IF i = n THEN
+                IF l$ = "," THEN Give_Error "Array index missing": EXIT FUNCTION
+                e$ = evaluatetotyp(getelements$(a$, firsti, i), 64&)
+                IF Error_Happened THEN EXIT FUNCTION
+            ELSE
+                e$ = evaluatetotyp(getelements$(a$, firsti, i - 1), 64&)
+                IF Error_Happened THEN EXIT FUNCTION
+            END IF
+            IF e$ = "" THEN Give_Error "Array index missing": EXIT FUNCTION
+            firsti = i + 1
+        END IF
+    NEXT
+    'an element reference carries no index text; only a whole array (no indexes) has the index 0
+    r$ = ""
 gotarrayindex:
 
-r$ = idnumber$ + sp3 + r$
-arrayreference$ = r$
-'PRINT "arrayreference returning:" + r$
+    r$ = idnumber$ + sp3 + r$
+    arrayreference$ = r$
+    'PRINT "arrayreference returning:" + r$
 
 END FUNCTION
 
@@ -96,7 +96,7 @@ FUNCTION udtreference$ (o$, a$, typ AS LONG)
     IF n = 0 THEN GOTO fulludt
 
     i = 1
-    udtfindelenext:
+udtfindelenext:
     IF getelement$(a$, i) <> "." THEN Give_Error "Expected .": EXIT FUNCTION
     i = i + 1
     n$ = getelement$(a$, i)
@@ -105,7 +105,7 @@ FUNCTION udtreference$ (o$, a$, typ AS LONG)
 
     IF n$ = "" THEN Give_Error "Expected .elementname": EXIT FUNCTION
     n2$ = UdtPadded$(n$)
-    udtfindele:
+udtfindele:
     IF E = 0 THEN E = udtxnext(u) ELSE E = udtenext(E)
     IF E = 0 THEN Give_Error "Element not defined": EXIT FUNCTION
     IF udtebytealign(E) THEN
@@ -127,7 +127,7 @@ FUNCTION udtreference$ (o$, a$, typ AS LONG)
             Give_Error "Incorrect symbol after element name": EXIT FUNCTION
         END IF
     END IF
-    correctsymbol:
+correctsymbol:
 
     'Move into another UDT structure?
     IF i <> n THEN
@@ -144,7 +144,7 @@ FUNCTION udtreference$ (o$, a$, typ AS LONG)
         E = 0
     END IF
 
-    fulludt:
+fulludt:
 
     r$ = r$ + str2$(u) + sp3 + str2$(E) + sp3
 
@@ -153,26 +153,26 @@ FUNCTION udtreference$ (o$, a$, typ AS LONG)
 
     IF o$ <> "" THEN
         IF o <> 0 THEN 'dont add an unnecessary 0
-        o$ = o$ + "+" + str2$(o)
+            o$ = o$ + "+" + str2$(o)
+        END IF
+    ELSE
+        o$ = str2$(o)
     END IF
-ELSE
-    o$ = str2$(o)
-END IF
 
-r$ = r$ + o$
+    r$ = r$ + o$
 
-udtreference$ = r$
-typ = udtetype(E) + ISUDT + ISREFERENCE
+    udtreference$ = r$
+    typ = udtetype(E) + ISUDT + ISREFERENCE
 
-'full udt override:
-IF E = 0 THEN
-    typ = u + ISUDT + ISREFERENCE
-END IF
+    'full udt override:
+    IF E = 0 THEN
+        typ = u + ISUDT + ISREFERENCE
+    END IF
 
-IF obak$ <> "" THEN typ = typ + ISARRAY
-IF incmem THEN typ = typ + ISINCONVENTIONALMEMORY
+    IF obak$ <> "" THEN typ = typ + ISARRAY
+    IF incmem THEN typ = typ + ISINCONVENTIONALMEMORY
 
-'print "UDTREF:"+r$+","+str2$(typ)
+    'print "UDTREF:"+r$+","+str2$(typ)
 
 END FUNCTION
 

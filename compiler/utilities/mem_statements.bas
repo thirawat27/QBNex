@@ -9,9 +9,9 @@ SUB CheckMemStatement (word$, ca$, n)
 
     count = 3 'the block, the offset and the value or variable
     SELECT CASE word$
-    CASE "MEMGET": expected$ = "variable"
-    CASE "MEMPUT": expected$ = "variable|value[AS type]"
-    CASE ELSE: expected$ = "bytes, variable|value[AS type]": count = 4
+        CASE "MEMGET": expected$ = "variable"
+        CASE "MEMPUT": expected$ = "variable|value[AS type]"
+        CASE ELSE: expected$ = "bytes, variable|value[AS type]": count = 4
     END SELECT
     expected$ = "Expected " + qbnexprefix$ + word$ + " mem-reference, offset, " + expected$
 

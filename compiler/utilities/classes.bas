@@ -751,7 +751,7 @@ FUNCTION ClassSyntax_TransformBody$ (sourceLine$)
         END IF
 
         outputText = outputText + currentChar$
-        ClassSyntax_TransformBody_NextChar:
+ClassSyntax_TransformBody_NextChar:
     LOOP
 
     ClassSyntax_TransformBody$ = outputText
@@ -2034,7 +2034,7 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$)
         END IF
 
         i = i + 1
-        ClassSyntax_RewriteDispatch_Next:
+ClassSyntax_RewriteDispatch_Next:
     LOOP
 
     IF flushPos <= LEN(codeText) THEN outputText = outputText + MID$(codeText, flushPos)

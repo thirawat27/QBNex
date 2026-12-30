@@ -63,7 +63,7 @@ FUNCTION fixoperationorder$ (savea$)
             b = b - 1
 
             IF b = 0 THEN
-                foopassit:
+foopassit:
                 IF p1 <> i THEN
                     foo$ = fixoperationorder(getelements(a$, p1, i - 1))
                     IF Error_Happened THEN EXIT FUNCTION
@@ -85,7 +85,7 @@ FUNCTION fixoperationorder$ (savea$)
             aa$ = aa$ + a2$ + sp
         END IF
 
-        foopass:
+foopass:
     NEXT
 
     IF LEN(aa$) THEN aa$ = LEFT$(aa$, LEN(aa$) - 1)
@@ -125,7 +125,7 @@ SUB PrepareSigns (a$, n)
     b1$ = sp + "(" + sp
     b2$ = sp + ")" + sp
     i = 1
-    findmmb:
+findmmb:
     i1 = INSTR(i, a2$, b1$)
     i2 = INSTR(i, a2$, b2$)
     i3 = i1
@@ -150,7 +150,7 @@ SUB PrepareSigns (a$, n)
     a2$ = sp + a$ + sp
 
     'rule 1: change ++ to +
-    rule1:
+rule1:
     i = INSTR(a2$, sp + "+" + sp + "+" + sp)
     IF i THEN
         a2$ = LEFT$(a2$, i + 2) + RIGHT$(a2$, LEN(a2$) - i - 4)
@@ -160,7 +160,7 @@ SUB PrepareSigns (a$, n)
     END IF
 
     'rule 2: change -+ to -
-    rule2:
+rule2:
     i = INSTR(a2$, sp + "-" + sp + "+" + sp)
     IF i THEN
         a2$ = LEFT$(a2$, i + 2) + RIGHT$(a2$, LEN(a2$) - i - 4)
@@ -170,7 +170,7 @@ SUB PrepareSigns (a$, n)
     END IF
 
     'rule 3: change anyoperator-- to anyoperator
-    rule3:
+rule3:
     IF INSTR(a2$, sp + "-" + sp + "-" + sp) THEN
         FOR i = 1 TO n - 2
             IF isoperator(getelement(a$, i)) THEN
@@ -189,7 +189,7 @@ SUB PrepareSigns (a$, n)
     'rule 4: drop a unary plus (QBasic accepts x = +5, PRINT +5, 2 * +3 and f(+1)): a "+"
     'that starts the expression or follows an operator, "(" or "," has no effect. A "+"
     'with nothing after it is kept, so the usual error is still reported.
-    rule4:
+rule4:
     IF INSTR(sp + a$ + sp, sp + "+" + sp) THEN
         FOR i = 1 TO n - 1
             IF getelement(a$, i) = "+" THEN
@@ -272,15 +272,15 @@ SUB PrepareSigns (a$, n)
 
             END IF 'isoperator
         END IF '-
-        negdone:
+negdone:
     NEXT
-    negscandone:
+negscandone:
 END SUB
 
 'Puts {} around the right side of ^ where it starts with a negation. pownegused: brackets were added.
 SUB BracketPowers (a$, n, pownegused)
     pownegused = 0
-    powneg:
+powneg:
     IF INSTR(a$, "^" + sp + CHR$(241)) THEN 'quick check
         b = 0
         b1 = 0
@@ -319,7 +319,7 @@ END SUB
 'Puts {} around the parts of the bottom bracket level, by the priority of their operators.
 SUB BracketOperators (a$, n, pownegused)
     '----------------E. Find lowest & highest operator level in bottom bracket level----------------
-    NOT_recheck:
+NOT_recheck:
     lco = 255
     hco = 0
     b = 0
@@ -391,13 +391,13 @@ SUB BracketOperators (a$, n, pownegused)
                 END IF 'b=0
                 a3$ = a3$ + sp + a2$
                 n = n + 1
-                fixop0:
+fixop0:
             NEXT
             a3$ = a3$ + sp + "}"
             n = n + 1
             a$ = a3$
 
-            lco_bracketting_done:
+lco_bracketting_done:
 
             '--------(F)G. Remove indwelling {}bracketting from power-negation--------
             IF pownegused THEN

@@ -20,7 +20,7 @@
 
 DECLARE LIBRARY
     FUNCTION qb_ext_ws_open& (BYVAL url AS _OFFSET, BYVAL ul AS _INTEGER64, BYVAL headers AS _OFFSET, BYVAL hl AS _INTEGER64, BYVAL timeoutMs AS LONG)
-    FUNCTION qb_ext_ws_send& (BYVAL h AS LONG, BYVAL dat AS _OFFSET, BYVAL dl AS _INTEGER64, BYVAL binary AS LONG)
+    FUNCTION qb_ext_ws_send& (BYVAL h AS LONG, BYVAL dat AS _OFFSET, BYVAL dl AS _INTEGER64, BYVAL isBinary AS LONG)
     FUNCTION qb_ext_ws_receive&& (BYVAL h AS LONG)
     FUNCTION qb_ext_ws_binary& ()
     FUNCTION qb_ext_ws_wait& (BYVAL h AS LONG, BYVAL ms AS LONG)

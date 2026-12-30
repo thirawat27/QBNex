@@ -10,7 +10,7 @@ IF n >= 1 THEN
         fromDefFn = 0
         IF getelement$(a$, 2) = "QBNEX_DEFFN" THEN fromDefFn = -1: i = 3
 
-        subfuncshr:
+subfuncshr:
 
         'get variable name
         n$ = getelement$(ca$, i): i = i + 1
@@ -37,7 +37,7 @@ IF n >= 1 THEN
             t$ = ""
             ts$ = ""
             IF getelement$(a$, i) = "AS" THEN
-                getshrtyp:
+getshrtyp:
                 i = i + 1
                 t2$ = getelement$(a$, i)
                 IF t2$ <> "," AND t2$ <> "" THEN
@@ -62,7 +62,7 @@ IF n >= 1 THEN
             'no symbol of type specified, apply default
             IF s$ = "" AND t$ = "" AND method = 1 THEN s$ = defaultsymbol$(n$)
 
-            NormalSharedBlock:
+NormalSharedBlock:
             'switch to main module
             oldsubfunc$ = subfunc$
             subfunc$ = ""
@@ -113,7 +113,7 @@ IF n >= 1 THEN
             IF Error_Happened THEN GOTO errmes
             'note: variable created!
 
-            shrfound:
+shrfound:
             IF (ids(currentid).share AND 2) = 0 THEN tempSharedIds$ = tempSharedIds$ + MKL$(currentid)
             ids(currentid).share = ids(currentid).share OR 2: idMarkGen = idMarkGen + 1 'set as temporarily shared
 
@@ -132,7 +132,7 @@ IF n >= 1 THEN
 
             IF newSharedSyntax THEN RETURN
 
-            shrnext:
+shrnext:
             IF getelement$(a$, i) = "," THEN i = i + 1: GOTO subfuncshr
             IF getelement$(a$, i) <> "" THEN a$ = "Expected ,": GOTO errmes
 
@@ -146,7 +146,7 @@ IF n >= 1 THEN
             ts$ = ""
             n$ = ""
             previousElement$ = ""
-            getshrtyp2:
+getshrtyp2:
             i = i + 1
             t2$ = getelement$(a$, i)
             IF t2$ <> "," AND t2$ <> "(" AND t2$ <> "" THEN
@@ -163,7 +163,7 @@ IF n >= 1 THEN
 
             GOSUB SharedType
 
-            subfuncshr2:
+subfuncshr2:
             s$ = removesymbol(n$)
             IF Error_Happened THEN GOTO errmes
             IF s$ <> "" THEN
@@ -194,7 +194,7 @@ IF n >= 1 THEN
 
             GOTO finishedline
 
-            DefFnName:
+DefFnName:
             'Sorts out the name n$ (symbol s$, an array when a is set) of a DEF FN. try is set for
             'one that needs no SHARED: a constant or a procedure. n$ becomes the variable of a
             'TYPE for one of its elements, and method 0 stands for a variable the main module has
@@ -224,7 +224,7 @@ IF n >= 1 THEN
             subfunc$ = oldsubfunc$
             RETURN
 
-            SharedType:
+SharedType:
             'the type t$ after AS: t and tsize, and its symbol ts$ (none for a TYPE)
             t = typname2typ(t$)
             IF Error_Happened THEN GOTO errmes

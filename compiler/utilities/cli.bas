@@ -20,7 +20,7 @@ END SUB
 
 SUB CliHint (before$, code$, after$)
     'a hint with a command line or a name in it, colored as the help colors them
-    TuiDefault: PRINT before$;
+TuiDefault: PRINT before$;
     PaintCmd code$
     PRINT after$
 END SUB
@@ -69,7 +69,7 @@ SUB HelpRow (sw$, desc$)
     'a switch in a 24-column field, then its description
     PRINT "  ";: PaintCmd sw$
     IF LEN(desc$) THEN
-        TuiDefault: PRINT SPACE$(24 - LEN(sw$)) + desc$
+TuiDefault: PRINT SPACE$(24 - LEN(sw$)) + desc$
     ELSE
         PRINT
     END IF
@@ -142,7 +142,7 @@ SUB ShowWelcome
     _DEST _CONSOLE
     PRINT
     PrintCommandLineBanner
-    TuiDefault: PRINT "QBasic and QuickBASIC programs, compiled into standalone executables."
+TuiDefault: PRINT "QBasic and QuickBASIC programs, compiled into standalone executables."
     PRINT
     HelpHead "Start here:"
     WelcomeRow "qb hello.bas", "Compile hello.bas into a program next to it"
@@ -167,21 +167,21 @@ SUB ShowDoubleClickHelp
     PRINT
     PrintCommandLineBanner
     PRINT
-    TuiDefault: PRINT "QBNex is a command-line compiler: it runs in a terminal, not on its own."
+TuiDefault: PRINT "QBNex is a command-line compiler: it runs in a terminal, not on its own."
     PRINT
     TuiColor 248: PRINT "  1. ";
-    TuiDefault: PRINT "Open a terminal (Windows Terminal, PowerShell or Command Prompt)."
+TuiDefault: PRINT "Open a terminal (Windows Terminal, PowerShell or Command Prompt)."
     TuiColor 248: PRINT "  2. ";
-    TuiDefault: PRINT "Go to the folder of your program and run:  ";
+TuiDefault: PRINT "Go to the folder of your program and run:  ";
     PaintCmd "qb myprogram.bas": PRINT
     TuiColor 248: PRINT "  3. ";
-    TuiDefault: PRINT "Run ";
+TuiDefault: PRINT "Run ";
     PaintCmd "qb -h"
     PRINT " to see every option."
     PRINT
     TuiColor 248: PRINT "To install QBNex and put qb on your PATH, run the qbnex-setup installer."
     PRINT
-    TuiDefault: PRINT "Press any key to close this window . . .";
+TuiDefault: PRINT "Press any key to close this window . . .";
     SLEEP
     PRINT
 END SUB
@@ -207,7 +207,7 @@ SUB RunInOwnConsoleWindow
     rc = SHELL(c$)
     _DEST _CONSOLE
     PRINT
-    TuiDefault: PRINT "Press any key to close this window . . .";
+TuiDefault: PRINT "Press any key to close this window . . .";
     SLEEP
     PRINT
     SYSTEM rc
@@ -224,7 +224,7 @@ END SUB
 SUB InfoRow (label$, value$)
     'a label in the color of the help's switches, then its value
     TuiColor 111: PRINT label$;
-    TuiDefault: PRINT value$
+TuiDefault: PRINT value$
 END SUB
 
 FUNCTION NativePath$ (p$)
@@ -293,7 +293,7 @@ END SUB
 
 SUB ShowSettingsUsageAndExit (token$)
     TuiColor 210: PRINT "Invalid settings switch: ";
-    TuiDefault: PRINT token$
+TuiDefault: PRINT token$
     PRINT
     HelpHead "Valid switches:"
     HelpRow "-s:ignorewarnings=true/false", ""
@@ -307,7 +307,7 @@ END SUB
 
 SUB SettingRow (name$, value AS LONG, note$)
     TuiColor 111: PRINT "  " + name$ + SPACE$(15 - LEN(name$));
-    TuiDefault: PRINT "= ";
+TuiDefault: PRINT "= ";
     TuiColor 114: IF value THEN PRINT "true "; ELSE PRINT "false";
     TuiColor 248: PRINT "   " + note$
     TuiDefault
@@ -316,7 +316,7 @@ END SUB
 SUB SettingLine (name$, value AS LONG)
     'one setting read or just changed with -s:<name>[=true|false]
     TuiColor 111: PRINT name$;
-    TuiDefault: PRINT " = ";
+TuiDefault: PRINT " = ";
     TuiColor 114: IF value THEN PRINT "true" ELSE PRINT "false"
     TuiDefault
 END SUB
@@ -326,49 +326,49 @@ SUB HandleSettingsSwitch (token$)
     PrintCommandLineBanner
 
     SELECT CASE LCASE$(MID$(token$, 3))
-    CASE ""
-        TuiColor 111: PRINT "Settings file: ";
-        TuiDefault: PRINT SettingsFilePath$
-        SettingRow "ignorewarnings", (IgnoreWarnings), "hide warnings, even with -w or -Werror"
-        SettingRow "debuginfo", (compilerdebuginfo), "kept for old scripts; no effect"
-        SettingRow "checkupdates", CheckUpdatesEnabled%, "check three times a day, say when a newer release exists"
-        PRINT
-        TuiColor 248: PRINT "Change one with -s:<name>=true or -s:<name>=false."
-        TuiDefault
-        SYSTEM
-    CASE ":ignorewarnings"
-        SettingLine "ignorewarnings", (IgnoreWarnings)
-        SYSTEM
-    CASE ":ignorewarnings=true"
-        WriteConfigSetting generalSettingsSection$, "IgnoreWarnings", "True"
-        SettingLine "ignorewarnings", -1
-        IgnoreWarnings = -1
-    CASE ":ignorewarnings=false"
-        WriteConfigSetting generalSettingsSection$, "IgnoreWarnings", "False"
-        SettingLine "ignorewarnings", 0
-        IgnoreWarnings = 0
-    CASE ":checkupdates"
-        SettingLine "checkupdates", CheckUpdatesEnabled%
-        SYSTEM
-    CASE ":checkupdates=true"
-        WriteConfigSetting generalSettingsSection$, "CheckUpdates", "True"
-        SettingLine "checkupdates", -1
-    CASE ":checkupdates=false"
-        WriteConfigSetting generalSettingsSection$, "CheckUpdates", "False"
-        SettingLine "checkupdates", 0
-    CASE ":debuginfo"
-        SettingLine "debuginfo", (compilerdebuginfo)
-        SYSTEM
-    CASE ":debuginfo=true"
-        SettingLine "debuginfo", -1
-        WriteConfigSetting generalSettingsSection$, "DebugInfo", "True" + DebugInfoIniWarning$
-        compilerdebuginfo = 1
-    CASE ":debuginfo=false"
-        SettingLine "debuginfo", 0
-        WriteConfigSetting generalSettingsSection$, "DebugInfo", "False" + DebugInfoIniWarning$
-        compilerdebuginfo = 0
-    CASE ELSE
-        ShowSettingsUsageAndExit token$
+        CASE ""
+            TuiColor 111: PRINT "Settings file: ";
+TuiDefault: PRINT SettingsFilePath$
+            SettingRow "ignorewarnings", (IgnoreWarnings), "hide warnings, even with -w or -Werror"
+            SettingRow "debuginfo", (compilerdebuginfo), "kept for old scripts; no effect"
+            SettingRow "checkupdates", CheckUpdatesEnabled%, "check three times a day, say when a newer release exists"
+            PRINT
+            TuiColor 248: PRINT "Change one with -s:<name>=true or -s:<name>=false."
+            TuiDefault
+            SYSTEM
+        CASE ":ignorewarnings"
+            SettingLine "ignorewarnings", (IgnoreWarnings)
+            SYSTEM
+        CASE ":ignorewarnings=true"
+            WriteConfigSetting generalSettingsSection$, "IgnoreWarnings", "True"
+            SettingLine "ignorewarnings", -1
+            IgnoreWarnings = -1
+        CASE ":ignorewarnings=false"
+            WriteConfigSetting generalSettingsSection$, "IgnoreWarnings", "False"
+            SettingLine "ignorewarnings", 0
+            IgnoreWarnings = 0
+        CASE ":checkupdates"
+            SettingLine "checkupdates", CheckUpdatesEnabled%
+            SYSTEM
+        CASE ":checkupdates=true"
+            WriteConfigSetting generalSettingsSection$, "CheckUpdates", "True"
+            SettingLine "checkupdates", -1
+        CASE ":checkupdates=false"
+            WriteConfigSetting generalSettingsSection$, "CheckUpdates", "False"
+            SettingLine "checkupdates", 0
+        CASE ":debuginfo"
+            SettingLine "debuginfo", (compilerdebuginfo)
+            SYSTEM
+        CASE ":debuginfo=true"
+            SettingLine "debuginfo", -1
+            WriteConfigSetting generalSettingsSection$, "DebugInfo", "True" + DebugInfoIniWarning$
+            compilerdebuginfo = 1
+        CASE ":debuginfo=false"
+            SettingLine "debuginfo", 0
+            WriteConfigSetting generalSettingsSection$, "DebugInfo", "False" + DebugInfoIniWarning$
+            compilerdebuginfo = 0
+        CASE ELSE
+            ShowSettingsUsageAndExit token$
     END SELECT
 
     _DEST 0
@@ -503,9 +503,9 @@ FUNCTION FindTool$ (pkg$)
     IF os$ = "WIN" THEN tool$ = tool$ + ".exe"
     FOR k = 1 TO 3
         SELECT CASE k
-        CASE 1: d$ = ""
-        CASE 2: d$ = "target" + pathsep$ + "release" + pathsep$
-        CASE 3: d$ = "target" + pathsep$ + "debug" + pathsep$
+            CASE 1: d$ = ""
+            CASE 2: d$ = "target" + pathsep$ + "release" + pathsep$
+            CASE 3: d$ = "target" + pathsep$ + "debug" + pathsep$
         END SELECT
         IF _FILEEXISTS(d$ + tool$) THEN FindTool$ = QBNexRoot$ + d$ + tool$: EXIT FUNCTION
     NEXT
@@ -561,10 +561,10 @@ SUB ShowUpdateNotice
             IF p THEN
                 k$ = LEFT$(ln$, p - 1): v$ = MID$(ln$, p + 1)
                 SELECT CASE k$
-                CASE "checked": checked = VAL(v$)
-                CASE "installed": installed$ = v$
-                CASE "newest": newest$ = v$
-                CASE "update": update = (VAL(v$) = 1)
+                    CASE "checked": checked = VAL(v$)
+                    CASE "installed": installed$ = v$
+                    CASE "newest": newest$ = v$
+                    CASE "update": update = (VAL(v$) = 1)
                 END SELECT
             END IF
         LOOP
@@ -717,10 +717,10 @@ END SUB
 'and ends qb. Only for a name that is no file, so help.bas still compiles with qb help.
 SUB CommandWordHint (word$)
     SELECT CASE word$
-    CASE "help", "version", "info", "examples": CliHint "Did you mean ", "qb --" + word$, "?"
-    CASE "build", "compile": CliHint "To compile a program, run ", "qb hello.bas", ""
-    CASE "new", "init", "add", "install", "remove", "search", "publish": CliHint "Packages have their own tool: ", "qbit " + word$, ""
-    CASE ELSE: EXIT SUB
+        CASE "help", "version", "info", "examples": CliHint "Did you mean ", "qb --" + word$, "?"
+        CASE "build", "compile": CliHint "To compile a program, run ", "qb hello.bas", ""
+        CASE "new", "init", "add", "install", "remove", "search", "publish": CliHint "Packages have their own tool: ", "qbit " + word$, ""
+        CASE ELSE: EXIT SUB
     END SELECT
     SYSTEM 1
 END SUB
@@ -728,17 +728,17 @@ END SUB
 '-w -q -m -d -k -e, alone or run together (-wq)
 SUB ApplyLetterSwitch (c$)
     SELECT CASE c$
-    CASE "w": ShowWarnings = -1
-    CASE "q": QuietMode = -1
-    CASE "m": MonochromeLoggingMode = -1
-    CASE "d"
-        'the default detail, plus the source lines around each diagnostic
-        SetVerboseMode -1
-        DiagnosticNeighborLines = 2
-    CASE "k"
-        SetVerboseMode 0
-        DiagnosticNeighborLines = 0
-    CASE "e": optionexplicit_cmd = -1
+        CASE "w": ShowWarnings = -1
+        CASE "q": QuietMode = -1
+        CASE "m": MonochromeLoggingMode = -1
+        CASE "d"
+            'the default detail, plus the source lines around each diagnostic
+            SetVerboseMode - 1
+            DiagnosticNeighborLines = 2
+        CASE "k"
+            SetVerboseMode 0
+            DiagnosticNeighborLines = 0
+        CASE "e": optionexplicit_cmd = -1
     END SELECT
 END SUB
 
@@ -750,8 +750,8 @@ FUNCTION ParseCMDLineArgs$ ()
     firstArg = 1
     IF _COMMANDCOUNT >= 1 THEN
         SELECT CASE LCASE$(COMMAND$(1))
-        CASE "fmt", "lsp", "dap", "web", "update": RunToolSubcommand LCASE$(COMMAND$(1))
-        CASE "run": runSubcommand = -1: RunAfterBuild = -1: firstArg = 2: StdErrForMessages -1
+            CASE "fmt", "lsp", "dap", "web", "update": RunToolSubcommand LCASE$(COMMAND$(1))
+            CASE "run": runSubcommand = -1: RunAfterBuild = -1: firstArg = 2: StdErrForMessages - 1
         END SELECT
     END IF
 
@@ -795,97 +795,97 @@ FUNCTION ParseCMDLineArgs$ ()
             IF token$ = "-werror" OR token$ = "-run" OR token$ = "-desktop" THEN sw$ = token$
         END IF
         SELECT CASE sw$
-        CASE "-run"
-            RunAfterBuild = -1
-            cmdlineswitch = -1
-        CASE "-desktop"
-            'only Linux desktops read .desktop files; elsewhere a note says it did nothing
-            IF os$ = "LNX" AND MacOSX = 0 THEN DesktopFileWanted = -1 ELSE desktopIgnored = -1
-            cmdlineswitch = -1
-        CASE "-?"
-            ShowCommandLineHelp
-            SYSTEM
-        CASE "-v"
-            _DEST _CONSOLE
-            PrintVersionLine
-            SYSTEM
-        CASE "-i"
-            IF LCASE$(token$) = "-ir" THEN
-                cmdlineswitch = -1 'not in the help; accepted for old scripts: QIR is the only output
-            ELSEIF LCASE$(token$) = "-irtext" THEN
-                IrEmitText = -1 'write the QIR text (qb-web) instead of an executable
+            CASE "-run"
+                RunAfterBuild = -1
                 cmdlineswitch = -1
-            ELSE
-                ShowProjectInfo
+            CASE "-desktop"
+                'only Linux desktops read .desktop files; elsewhere a note says it did nothing
+                IF os$ = "LNX" AND MacOSX = 0 THEN DesktopFileWanted = -1 ELSE desktopIgnored = -1
+                cmdlineswitch = -1
+            CASE "-?"
+                ShowCommandLineHelp
                 SYSTEM
-            END IF
-        CASE "-g"
-            ShowCommandExamples
-            SYSTEM
-        CASE "-c", "-x", "-p", "-z"
-            'QB64 switches that change nothing here (compiling is what qb always does,
-            'it always prints to the console and nothing is precompiled): not in the help,
-            'but accepted so old build scripts keep working; a note says they did nothing
-            noEffect$ = noEffect$ + " " + COMMAND$(i)
-            cmdlineswitch = -1
-        CASE "-o"
-            IF LEN(COMMAND$(i + 1)) = 0 THEN
-                CliError "Missing file name after -o"
-                CliHint "Run ", "qb --help", " for usage."
-                SYSTEM 1
-            END IF
-            'qb x.bas -o -q wrote -q.exe and dropped -q; a name that starts with - is
-            'written .\-name (./-name)
-            IF LEFT$(COMMAND$(i + 1), 1) = "-" THEN
-                CliError "Missing file name after -o: " + COMMAND$(i + 1) + " is a switch"
-                CliHint "For a file whose name starts with -, write ", "." + pathsep$ + COMMAND$(i + 1), ""
-                SYSTEM 1
-            END IF
-            outputfile_cmd$ = COMMAND$(i + 1): i = i + 1
-            cmdlineswitch = -1
-        CASE "-w", "-q", "-m", "-d", "-k", "-e"
-            ApplyLetterSwitch MID$(sw$, 2, 1)
-            cmdlineswitch = -1
-        CASE "-werror"
-            SetWarningsAsErrors -1
-            cmdlineswitch = -1
-        CASE "-s"
-            HandleSettingsSwitch token$
-            'set here: the one in HandleSettingsSwitch is that SUB's own variable, so
-            '-s:name=value went on to the "no source file" help and exit code 1
-            settingsMode = -1
-        CASE "-l"
-            CliError "The -l switch is no longer supported in the CLI compiler."
-            SYSTEM 1
-        CASE ELSE
-            'a switch starts with "-" (or "/" on Windows); on macOS/Linux "/..." is an absolute path,
-            'and an existing file is always a path. Keep the original case of file names.
-            rawtoken$ = COMMAND$(i)
-            isswitch = (LEFT$(token$, 1) = "-")
-            IF LEFT$(token$, 1) = "/" AND os$ = "WIN" THEN isswitch = -1
-            '(qb works in its own folder: the name is relative to the one it was started in)
-            IF IsAbsolutePath%(rawtoken$) THEN e$ = rawtoken$ ELSE e$ = JoinPath$(_STARTDIR$, rawtoken$)
-            IF _FILEEXISTS(e$) THEN isswitch = 0
-            IF isswitch THEN
-                'one-letter switches run together: -wq is -w -q
-                letters = (LEFT$(token$, 1) = "-" AND LEN(token$) > 2)
-                FOR k = 2 TO LEN(token$)
-                    IF INSTR("wqmdke", MID$(token$, k, 1)) = 0 THEN letters = 0
-                NEXT
-                IF letters = 0 THEN ReportUnknownSwitch rawtoken$
-                FOR k = 2 TO LEN(token$)
-                    ApplyLetterSwitch MID$(token$, k, 1)
-                NEXT
+            CASE "-v"
+                _DEST _CONSOLE
+                PrintVersionLine
+                SYSTEM
+            CASE "-i"
+                IF LCASE$(token$) = "-ir" THEN
+                    cmdlineswitch = -1 'not in the help; accepted for old scripts: QIR is the only output
+                ELSEIF LCASE$(token$) = "-irtext" THEN
+                    IrEmitText = -1 'write the QIR text (qb-web) instead of an executable
+                    cmdlineswitch = -1
+                ELSE
+                    ShowProjectInfo
+                    SYSTEM
+                END IF
+            CASE "-g"
+                ShowCommandExamples
+                SYSTEM
+            CASE "-c", "-x", "-p", "-z"
+                'QB64 switches that change nothing here (compiling is what qb always does,
+                'it always prints to the console and nothing is precompiled): not in the help,
+                'but accepted so old build scripts keep working; a note says they did nothing
+                noEffect$ = noEffect$ + " " + COMMAND$(i)
                 cmdlineswitch = -1
-            ELSEIF PassedFileName$ = "" THEN
-                PassedFileName$ = rawtoken$
-            ELSE
-                CliError "Only one source file can be compiled: " + PassedFileName$ + " and " + rawtoken$
-                CommandWordHint LCASE$(PassedFileName$)
-                PRINT "To pass arguments to the program, put them after --:"
-                CliHint "  ", "qb run " + PassedFileName$ + " -- " + rawtoken$, ""
+            CASE "-o"
+                IF LEN(COMMAND$(i + 1)) = 0 THEN
+                    CliError "Missing file name after -o"
+                    CliHint "Run ", "qb --help", " for usage."
+                    SYSTEM 1
+                END IF
+                'qb x.bas -o -q wrote -q.exe and dropped -q; a name that starts with - is
+                'written .\-name (./-name)
+                IF LEFT$(COMMAND$(i + 1), 1) = "-" THEN
+                    CliError "Missing file name after -o: " + COMMAND$(i + 1) + " is a switch"
+                    CliHint "For a file whose name starts with -, write ", "." + pathsep$ + COMMAND$(i + 1), ""
+                    SYSTEM 1
+                END IF
+                outputfile_cmd$ = COMMAND$(i + 1): i = i + 1
+                cmdlineswitch = -1
+            CASE "-w", "-q", "-m", "-d", "-k", "-e"
+                ApplyLetterSwitch MID$(sw$, 2, 1)
+                cmdlineswitch = -1
+            CASE "-werror"
+                SetWarningsAsErrors - 1
+                cmdlineswitch = -1
+            CASE "-s"
+                HandleSettingsSwitch token$
+                'set here: the one in HandleSettingsSwitch is that SUB's own variable, so
+                '-s:name=value went on to the "no source file" help and exit code 1
+                settingsMode = -1
+            CASE "-l"
+                CliError "The -l switch is no longer supported in the CLI compiler."
                 SYSTEM 1
-            END IF
+            CASE ELSE
+                'a switch starts with "-" (or "/" on Windows); on macOS/Linux "/..." is an absolute path,
+                'and an existing file is always a path. Keep the original case of file names.
+                rawtoken$ = COMMAND$(i)
+                isswitch = (LEFT$(token$, 1) = "-")
+                IF LEFT$(token$, 1) = "/" AND os$ = "WIN" THEN isswitch = -1
+                '(qb works in its own folder: the name is relative to the one it was started in)
+                IF IsAbsolutePath%(rawtoken$) THEN e$ = rawtoken$ ELSE e$ = JoinPath$(_STARTDIR$, rawtoken$)
+                IF _FILEEXISTS(e$) THEN isswitch = 0
+                IF isswitch THEN
+                    'one-letter switches run together: -wq is -w -q
+                    letters = (LEFT$(token$, 1) = "-" AND LEN(token$) > 2)
+                    FOR k = 2 TO LEN(token$)
+                        IF INSTR("wqmdke", MID$(token$, k, 1)) = 0 THEN letters = 0
+                    NEXT
+                    IF letters = 0 THEN ReportUnknownSwitch rawtoken$
+                    FOR k = 2 TO LEN(token$)
+                        ApplyLetterSwitch MID$(token$, k, 1)
+                    NEXT
+                    cmdlineswitch = -1
+                ELSEIF PassedFileName$ = "" THEN
+                    PassedFileName$ = rawtoken$
+                ELSE
+                    CliError "Only one source file can be compiled: " + PassedFileName$ + " and " + rawtoken$
+                    CommandWordHint LCASE$(PassedFileName$)
+                    PRINT "To pass arguments to the program, put them after --:"
+                    CliHint "  ", "qb run " + PassedFileName$ + " -- " + rawtoken$, ""
+                    SYSTEM 1
+                END IF
         END SELECT
     NEXT i
 
@@ -907,7 +907,7 @@ FUNCTION ParseCMDLineArgs$ ()
     'when stderr is no terminal either
     IF RunAfterBuild THEN
         IF ENVIRON$("QBNEX_STDERR_TERMINAL") <> "1" THEN MonochromeLoggingMode = -1
-        StdErrForMessages -1
+        StdErrForMessages - 1
     END IF
 
     IF LEN(PassedFileName$) THEN

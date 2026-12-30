@@ -76,7 +76,7 @@ SUB ReportUnusedVariableWarnings
     header$ = "unused variable"
     FOR i = 1 TO totalVariablesCreated
         IF usedVariableList(i).used = 0 THEN
-            addWarning usedVariableList(i).linenumber, usedVariableList(i).includeLevel, usedVariableList(i).includedLine, usedVariableList(i).includedFile, header$, usedVariableList(i).NAME + SPACE$((maxVarNameLen + 1) - LEN(usedVariableList(i).NAME)) + "  " + usedVariableList(i).varType
+            addWarning usedVariableList(i).linenumber, usedVariableList(i).includeLevel, usedVariableList(i).includedLine, usedVariableList(i).includedFile, header$, usedVariableList(i).NAME +SPACE$((maxVarNameLen + 1) - LEN(usedVariableList(i).NAME)) + "  " + usedVariableList(i).varType
         END IF
     NEXT
 END SUB

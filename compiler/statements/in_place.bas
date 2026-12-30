@@ -41,76 +41,76 @@ IF n >= 1 THEN
         DO
 
             IF i > n THEN 'got part 3
-            IF part <> 3 OR LEN(a3$) = 0 THEN a$ = "Expected ASC ( ... , ... ) = ...": GOTO errmes
-            expression$ = a3$
-            EXIT DO
-        END IF
+                IF part <> 3 OR LEN(a3$) = 0 THEN a$ = "Expected ASC ( ... , ... ) = ...": GOTO errmes
+                expression$ = a3$
+                EXIT DO
+            END IF
 
-        a2$ = getelement$(ca$, i)
-        IF a2$ = "(" THEN B = B + 1
-        IF a2$ = ")" THEN B = B - 1
+            a2$ = getelement$(ca$, i)
+            IF a2$ = "(" THEN B = B + 1
+            IF a2$ = ")" THEN B = B - 1
 
-        IF B = -1 THEN
+            IF B = -1 THEN
 
-            IF part = 1 THEN 'eg. ASC(a$)=65
-            IF getelement$(a$, i + 1) <> "=" THEN a$ = "Expected =": GOTO errmes
-            stringvariable$ = a3$
-            position$ = "1"
-            part = 3: a3$ = "": i = i + 1: GOTO ascgotpart
-        END IF
+                IF part = 1 THEN 'eg. ASC(a$)=65
+                    IF getelement$(a$, i + 1) <> "=" THEN a$ = "Expected =": GOTO errmes
+                    stringvariable$ = a3$
+                    position$ = "1"
+                    part = 3: a3$ = "": i = i + 1: GOTO ascgotpart
+                END IF
 
-        IF part = 2 THEN 'eg. ASC(a$,i)=65
-        IF getelement$(a$, i + 1) <> "=" THEN a$ = "Expected =": GOTO errmes
-        position$ = a3$
-        part = 3: a3$ = "": i = i + 1: GOTO ascgotpart
-    END IF
+                IF part = 2 THEN 'eg. ASC(a$,i)=65
+                    IF getelement$(a$, i + 1) <> "=" THEN a$ = "Expected =": GOTO errmes
+                    position$ = a3$
+                    part = 3: a3$ = "": i = i + 1: GOTO ascgotpart
+                END IF
 
-    'fall through, already in part 3
+                'fall through, already in part 3
 
-END IF
+            END IF
 
-IF a2$ = "," AND B = 0 THEN
-    IF part = 1 THEN stringvariable$ = a3$: part = 2: a3$ = "": GOTO ascgotpart
-END IF
+            IF a2$ = "," AND B = 0 THEN
+                IF part = 1 THEN stringvariable$ = a3$: part = 2: a3$ = "": GOTO ascgotpart
+            END IF
 
-IF LEN(a3$) THEN a3$ = a3$ + sp + a2$ ELSE a3$ = a2$
+            IF LEN(a3$) THEN a3$ = a3$ + sp + a2$ ELSE a3$ = a2$
 ascgotpart:
-i = i + 1
-LOOP
-IF LEN(stringvariable$) = 0 OR LEN(position$) = 0 THEN a$ = "Expected ASC ( ... , ... ) = ...": GOTO errmes
+            i = i + 1
+        LOOP
+        IF LEN(stringvariable$) = 0 OR LEN(position$) = 0 THEN a$ = "Expected ASC ( ... , ... ) = ...": GOTO errmes
 
-'validate stringvariable$
-stringvariable$ = fixoperationorder$(stringvariable$)
-IF Error_Happened THEN GOTO errmes
+        'validate stringvariable$
+        stringvariable$ = fixoperationorder$(stringvariable$)
+        IF Error_Happened THEN GOTO errmes
 
-e$ = evaluate(stringvariable$, sourcetyp)
-IF Error_Happened THEN GOTO errmes
-IF (sourcetyp AND ISREFERENCE) = 0 OR (sourcetyp AND ISSTRING) = 0 THEN a$ = "Expected ASC ( string-variable , ...": GOTO errmes
-stringvariable$ = evaluatetotyp(stringvariable$, ISSTRING)
-IF Error_Happened THEN GOTO errmes
+        e$ = evaluate(stringvariable$, sourcetyp)
+        IF Error_Happened THEN GOTO errmes
+        IF (sourcetyp AND ISREFERENCE) = 0 OR (sourcetyp AND ISSTRING) = 0 THEN a$ = "Expected ASC ( string-variable , ...": GOTO errmes
+        stringvariable$ = evaluatetotyp(stringvariable$, ISSTRING)
+        IF Error_Happened THEN GOTO errmes
 
 
-IF position$ = "1" THEN
+        IF position$ = "1" THEN
 
-    e$ = fixoperationorder$(expression$)
-    IF Error_Happened THEN GOTO errmes
-    e$ = evaluatetotyp(e$, 32&)
-    IF Error_Happened THEN GOTO errmes
+            e$ = fixoperationorder$(expression$)
+            IF Error_Happened THEN GOTO errmes
+            e$ = evaluatetotyp(e$, 32&)
+            IF Error_Happened THEN GOTO errmes
 
-ELSE
+        ELSE
 
-    e$ = fixoperationorder$(position$)
-    IF Error_Happened THEN GOTO errmes
-    e$ = evaluatetotyp(e$, 32&)
-    IF Error_Happened THEN GOTO errmes
-    e$ = fixoperationorder$(expression$)
-    IF Error_Happened THEN GOTO errmes
-    e$ = evaluatetotyp(e$, 32&)
-    IF Error_Happened THEN GOTO errmes
+            e$ = fixoperationorder$(position$)
+            IF Error_Happened THEN GOTO errmes
+            e$ = evaluatetotyp(e$, 32&)
+            IF Error_Happened THEN GOTO errmes
+            e$ = fixoperationorder$(expression$)
+            IF Error_Happened THEN GOTO errmes
+            e$ = evaluatetotyp(e$, 32&)
+            IF Error_Happened THEN GOTO errmes
 
-END IF
-GOTO finishedline
-END IF
+        END IF
+        GOTO finishedline
+    END IF
 END IF
 
 
@@ -151,7 +151,7 @@ IF n >= 1 THEN
                 IF part = 2 THEN start$ = a3$: part = 3: a3$ = "": GOTO midgotpart
             END IF
             IF LEN(a3$) THEN a3$ = a3$ + sp + a2$ ELSE a3$ = a2$
-            midgotpart:
+midgotpart:
             i = i + 1
         LOOP
         IF stringvariable$ = "" THEN a$ = "Syntax error - first parameter must be a string variable/array-element": GOTO errmes
@@ -189,7 +189,7 @@ END IF
 IF n >= 2 THEN
     IF firstelement$ = "ERASE" THEN
         i = 2
-        erasenextarray:
+erasenextarray:
         var$ = getelement$(ca$, i)
         x$ = var$: ls$ = removesymbol(x$)
         IF Error_Happened THEN GOTO errmes
@@ -202,7 +202,7 @@ IF n >= 2 THEN
         IF Error_Happened THEN GOTO errmes
         a$ = "Undefined array passed to ERASE": GOTO errmes
 
-        erasedarray:
+erasedarray:
         IF i < n THEN
             i = i + 1: n$ = getelement$(a$, i): IF n$ <> "," THEN a$ = "Expected ,": GOTO errmes
             i = i + 1: IF i > n THEN a$ = "Expected , ...": GOTO errmes

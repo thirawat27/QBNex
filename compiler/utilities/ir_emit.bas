@@ -2193,7 +2193,7 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
                 r$ = IrI32$(0): IrT = "i32"
             END IF
     END SELECT
-    irfdone:
+irfdone:
     IF IrT = "str" AND (typ AND ISSTRING) = 0 THEN IrNotSup "type of " + nm$
     IrCallFunc$ = r$
 END FUNCTION
@@ -3076,11 +3076,11 @@ SUB IrFinish (outExe$)
             IF LCASE$(RIGHT$(outPath$, 4)) = ".exe" THEN outPath$ = LEFT$(outPath$, LEN(outPath$) - 4)
             outPath$ = outPath$ + ".qir"
         END IF
-        fh = FREEFILE: OPEN ir$ FOR BINARY AS #fh: q$ = SPACE$(LOF(fh)): GET #fh, , q$: CLOSE #fh
+        fh = FREEFILE: OPEN ir$ FOR BINARY AS #fh: q$ = SPACE$(LOF(fh)): GET #fh,, q$: CLOSE #fh
         IrPrepareOutput outPath$
         fh = FREEFILE
         OPEN outPath$ FOR BINARY AS #fh
-        PUT #fh, , q$
+        PUT #fh,, q$
         CLOSE #fh
         IF QuietMode = 0 THEN PRINT: PRINT "QIR written: " + outPath$
         ShowWarningSummary
@@ -3127,7 +3127,7 @@ SUB IrFinish (outExe$)
         IF QuietMode = 0 THEN PRINT "QIR: native link failed, writing the runner with the program"
     END IF
 
-    fh = FREEFILE: OPEN ir$ FOR BINARY AS #fh: q$ = SPACE$(LOF(fh)): GET #fh, , q$: CLOSE #fh
+    fh = FREEFILE: OPEN ir$ FOR BINARY AS #fh: q$ = SPACE$(LOF(fh)): GET #fh,, q$: CLOSE #fh
     'The front of the executable: the launcher with the runner packed behind it (setup's
     'qb-pack; the launcher unpacks it into a cache folder once), else a copy of the runner.
     'A console-only program that does not use the 3D layer gets the runner built without
@@ -3136,7 +3136,7 @@ SUB IrFinish (outExe$)
     runnerDir$ = LEFT$(runner$, LEN(runner$) - LEN("qb-exec" + extension$))
     IF _FILEEXISTS(runnerDir$ + "qb-exec.pack") THEN front$ = runnerDir$ + "qb-exec.pack"
     IF ConsoleOnly AND IrUsesGpu%(q$) = 0 AND _FILEEXISTS(runnerDir$ + "qb-exec-lite.pack") THEN front$ = runnerDir$ + "qb-exec-lite.pack"
-    fh = FREEFILE: OPEN front$ FOR BINARY AS #fh: r$ = SPACE$(LOF(fh)): GET #fh, , r$: CLOSE #fh
+    fh = FREEFILE: OPEN front$ FOR BINARY AS #fh: r$ = SPACE$(LOF(fh)): GET #fh,, r$: CLOSE #fh
     'a window program (no $CONSOLE) is a GUI program on Windows, as `qb-exec build` makes
     'it: a console program would open an empty console next to its window
     IF os$ = "WIN" AND ConsoleOnly = 0 AND Console = 0 THEN IrGuiSubsystem r$
@@ -3146,10 +3146,10 @@ SUB IrFinish (outExe$)
     IrPrepareOutput outPath$
     fh = FREEFILE
     OPEN outPath$ FOR BINARY AS #fh
-    PUT #fh, , r$
-    PUT #fh, , z$
+    PUT #fh,, r$
+    PUT #fh,, z$
     l$ = MKL$(LEN(z$)) + MKL$(0) + MKL$(LEN(q$)) + MKL$(0) + "QBNEXIZ0"
-    PUT #fh, , l$
+    PUT #fh,, l$
     CLOSE #fh
     IrExeResources runner$, outPath$
     IrCopyPackageLibs outPath$
@@ -3248,7 +3248,7 @@ SUB IrUnixResources (exe$)
     lf$ = CHR$(10)
     nm$ = MID$(exe$, _INSTRREV(exe$, "/") + 1)
     IF ExeIconSet THEN
-        fh = FREEFILE: OPEN ExeIconPath$ FOR BINARY AS #fh: ico$ = SPACE$(LOF(fh)): GET #fh, , ico$: CLOSE #fh
+        fh = FREEFILE: OPEN ExeIconPath$ FOR BINARY AS #fh: ico$ = SPACE$(LOF(fh)): GET #fh,, ico$: CLOSE #fh
     END IF
     title$ = viProductName$
     IF LEN(title$) = 0 THEN title$ = viFileDescription$
@@ -3316,7 +3316,7 @@ SUB IrWriteFile (f$, d$)
     IrPrepareOutput f$
     fh = FREEFILE
     OPEN f$ FOR BINARY AS #fh
-    PUT #fh, , d$
+    PUT #fh,, d$
     CLOSE #fh
 END SUB
 
@@ -3430,7 +3430,7 @@ SUB IrCopyPackageLibs (exe$)
             ON ERROR GOTO qberror_test
             E = 0
             fh = FREEFILE: OPEN src$ FOR BINARY AS #fh
-            IF E = 0 THEN a$ = SPACE$(LOF(fh)): GET #fh, , a$: CLOSE #fh
+            IF E = 0 THEN a$ = SPACE$(LOF(fh)): GET #fh,, a$: CLOSE #fh
             ON ERROR GOTO qberror
             IF E THEN
                 PRINT
@@ -3445,7 +3445,7 @@ SUB IrCopyPackageLibs (exe$)
                 'a file of another size differs: no need to read it
                 same = 0
                 fh = FREEFILE: OPEN dst$ FOR BINARY AS #fh
-                IF LOF(fh) = LEN(a$) THEN b$ = SPACE$(LOF(fh)): GET #fh, , b$: same = (a$ = b$)
+                IF LOF(fh) = LEN(a$) THEN b$ = SPACE$(LOF(fh)): GET #fh,, b$: same = (a$ = b$)
                 CLOSE #fh
                 b$ = ""
                 IF same THEN _CONTINUE
@@ -3462,7 +3462,7 @@ SUB IrCopyPackageLibs (exe$)
             ON ERROR GOTO qberror_test
             E = 0
             fh = FREEFILE: OPEN dst$ FOR BINARY AS #fh
-            IF E = 0 THEN PUT #fh, , a$: CLOSE #fh
+            IF E = 0 THEN PUT #fh,, a$: CLOSE #fh
             ON ERROR GOTO qberror
             IF E THEN
                 PRINT
@@ -3487,12 +3487,12 @@ SUB IrRunAfterBuild (exe$)
     IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)
     IF QuietMode = 0 THEN
         TuiColor 111: PRINT "Running " + exe$ + RunArgsShown$
-        TuiDefault: PRINT
+TuiDefault: PRINT
     END IF
     'the program writes to the real stdout; qb's own lines stay on stderr
     StdErrForMessages 0
     rc = SHELL(c$)
-    StdErrForMessages -1
+    StdErrForMessages - 1
     IF QuietMode = 0 THEN
         PRINT
         TuiColor 248: PRINT "Program ended, exit code " + LTRIM$(STR$(rc))

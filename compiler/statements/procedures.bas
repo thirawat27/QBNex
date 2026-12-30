@@ -3,7 +3,7 @@
 'begin SUB/FUNCTION
 IF n >= 1 THEN
     dynamiclibrary = 0
-    declaresubfunc2:
+declaresubfunc2:
     sf = 0
     IF firstelement$ = "FUNCTION" THEN sf = 1
     IF firstelement$ = "SUB" THEN sf = 2
@@ -31,7 +31,7 @@ IF n >= 1 THEN
             IF Error_Happened THEN GOTO errmes
         LOOP
         a$ = "Unregistered SUB/FUNCTION encountered": GOTO errmes
-        createsf:
+createsf:
         IF UCASE$(e$) = "_GL" THEN e$ = "_GL"
         id2 = id
         targetid = currentid
@@ -74,231 +74,231 @@ IF n >= 1 THEN
         ControlBlock_CheckClosed
         IF Error_Happened THEN GOTO errmes
 
-    subfunc = RTRIM$(id.callname) 'SUB_..."
-    IrBeginFn LTRIM$(RTRIM$(removecast$(RTRIM$(id.callname)))), ""
-    subfuncn = subfuncn + 1
-    closedsubfunc = 0
-    ControlBlock_Opened
+        subfunc = RTRIM$(id.callname) 'SUB_..."
+        IrBeginFn LTRIM$(RTRIM$(removecast$(RTRIM$(id.callname)))), ""
+        subfuncn = subfuncn + 1
+        closedsubfunc = 0
+        ControlBlock_Opened
 
 
 
-    declibjmp1:
+declibjmp1:
 
-    IF declaringlibrary THEN
-        'QIR call name -> library symbol (the ALIAS, or the declared name) and library
-        IrLibOf = IrLibOf + CHR$(1) + LTRIM$(RTRIM$(removecast$(RTRIM$(id2.callname)))) + CHR$(2) + aliasname$ + CHR$(2) + IrLibSpec + CHR$(1)
-    END IF
-
-
-    IF sf = 1 THEN
-        rettyp = id.ret
-
-        IF declaringlibrary THEN GOTO declibjmp2
-
-        'create variable to return result
-        'if type wasn't specified, define it
-        IF symbol$ = "" THEN symbol$ = defaultsymbol$(e$)
-        reginternalvariable = 1
-        ignore = dim2(e$, symbol$, 0, "")
-        IF Error_Happened THEN GOTO errmes
-        reginternalvariable = 0
-        IrFnRet(IrFnCur) = IrTy$(rettyp): IrFnRetVar(IrFnCur) = IrVar$(currentid)
-    ELSE
-
-        IF declaringlibrary THEN GOTO declibjmp2
-    END IF
-    declibjmp2:
-
-    staticsf = 0
-    e$ = getelement$(a$, n)
-    IF e$ = "STATIC" THEN
-        IF declaringlibrary THEN a$ = "STATIC cannot be used in a library declaration": GOTO errmes
-        staticsf = 2
-        a$ = LEFT$(a$, LEN(a$) - 7): n = n - 1 'remove STATIC
-    END IF
-
-    'check items to pass
-    params = 0
-    AllowLocalName = 1
-    IF n > 2 THEN
-        e$ = getelement$(a$, 3)
-        IF e$ <> "(" THEN a$ = "Expected (": GOTO errmes
-        e$ = getelement$(a$, n)
-        IF e$ <> ")" THEN a$ = "Expected )": GOTO errmes
-        IF n = 4 THEN GOTO nosfparams2
-        IF n < 4 THEN a$ = "Expected ( ... )": GOTO errmes
-        B = 0
-        a2$ = ""
-        FOR i = 4 TO n - 1
-            e$ = getelement$(ca$, i)
-            IF e$ = "(" THEN B = B + 1
-            IF e$ = ")" THEN B = B - 1
-            IF e$ = "," AND B = 0 THEN
-                IF i = n - 1 THEN a$ = "Expected , ... )": GOTO errmes
-                getlastparam2:
-                IF a2$ = "" THEN a$ = "Expected ... ,": GOTO errmes
-                a2$ = LEFT$(a2$, LEN(a2$) - 1)
-                'the ... of a variadic DECLARE LIBRARY FUNCTION (checked by the prepass)
-                IF declaringlibrary <> 0 AND a2$ = "..." THEN
-                    GOTO declibjmp3
-                END IF
-                'possible format: [BYVAL]a[%][(1)][AS][type]
-                params = params + 1
-                glinkid = targetid
-                glinkarg = params
-
-
-                n2 = numelements(a2$)
-                array = 0
-                t2$ = ""
-                e$ = getelement$(a2$, 1)
-
-                byvalue = 0
-                IF UCASE$(e$) = "BYVAL" THEN
-                    IF declaringlibrary = 0 THEN a$ = "BYVAL can only be used with DECLARE LIBRARY": GOTO errmes
-                    byvalue = 1: a2$ = RIGHT$(a2$, LEN(a2$) - 6)
-                    n2 = numelements(a2$): e$ = getelement$(a2$, 1)
-                END IF
-
-
-                n2$ = e$
-                dimmethod = 0
-
-
-                symbol2$ = removesymbol$(n2$)
-                IF validname(n2$) = 0 THEN a$ = "Invalid name": GOTO errmes
-
-                IF Error_Happened THEN GOTO errmes
-                IF symbol2$ <> "" THEN dimmethod = 1
-                m = 0
-                FOR i2 = 2 TO n2
-                    e$ = getelement$(a2$, i2)
-                    IF e$ = "(" THEN
-                        IF m <> 0 THEN a$ = "Syntax error - too many opening brackets": GOTO errmes
-                        m = 1
-                        array = 1
-                        GOTO gotaa2
-                    END IF
-                    IF e$ = ")" THEN
-                        IF m <> 1 THEN a$ = "Syntax error - closing bracket without opening bracket": GOTO errmes
-                        m = 2
-                        GOTO gotaa2
-                    END IF
-                    IF UCASE$(e$) = "AS" THEN
-                        IF m <> 0 AND m <> 2 THEN a$ = "Syntax error - check your brackets": GOTO errmes
-                        m = 3
-                        GOTO gotaa2
-                    END IF
-                    IF m = 1 THEN GOTO gotaa2 'ignore contents of option bracket telling how many dimensions (add to layout as is)
-                    IF m <> 3 THEN a$ = "Syntax error - check your brackets": GOTO errmes
-                    IF t2$ = "" THEN t2$ = e$ ELSE t2$ = t2$ + " " + e$
-                    gotaa2:
-                NEXT i2
-                IF m = 1 THEN a$ = "Syntax error - check your brackets": GOTO errmes
-                IF symbol2$ <> "" AND t2$ <> "" THEN a$ = "Syntax error - check parameter types": GOTO errmes
-
-
-                IF LEN(t2$) THEN 'add type-name after AS
-                t2$ = UCASE$(t2$)
-                t3$ = t2$
-                typ = typname2typ(t3$)
-                IF Error_Happened THEN GOTO errmes
-                IF typ = 0 THEN a$ = "Undefined type": GOTO errmes
-            END IF
-
-            IF t2$ = "" THEN t2$ = symbol2$
-            IF t2$ = "" THEN
-                IF LEFT$(n2$, 1) = "_" THEN v = 27 ELSE v = ASC(UCASE$(n2$)) - 64
-                t2$ = defineaz(v)
-                dimmethod = 1
-            END IF
-
-
-            IF array = 1 THEN
-                IF declaringlibrary THEN a$ = "Arrays cannot be passed to a library": GOTO errmes
-                dimsfarray = 1
-                'note: id2.nele is currently 0
-                nelereq = ASC(MID$(id2.nelereq, params, 1))
-                IF nelereq THEN
-                    nele = nelereq
-                    MID$(id2.nele, params, 1) = CHR$(nele)
-                    SyntaxExt_SetRank syntaxExtLocalArrays$, n2$, nele 'for FOR EACH
-
-                    ids(targetid) = id2: idMarkGen = idMarkGen + 1
-
-                    ignore = dim2(n2$, t2$, dimmethod, str2$(nele))
-                    IF Error_Happened THEN GOTO errmes
-                    IrParam currentid
-                ELSE
-                    nele = 1
-                    MID$(id2.nele, params, 1) = CHR$(nele)
-
-                    ids(targetid) = id2: idMarkGen = idMarkGen + 1
-
-                    ignore = dim2(n2$, t2$, dimmethod, "?")
-                    IF Error_Happened THEN GOTO errmes
-                    IrParam currentid
-                END IF
-
-                dimsfarray = 0
-                r$ = refer$(str2$(currentid), id.t, 1)
-                IF Error_Happened THEN GOTO errmes
-            ELSE
-
-                IF declaringlibrary THEN
-                    'is it a udt?
-                    xx = UdtByName&(t2$)
-                    IF xx THEN GOTO decudt
-                    t$ = typkind$(0, t2$)
-                    IF Error_Happened THEN GOTO errmes
-                    IF t$ = "str" THEN
-                        IF byvalue = 1 THEN a$ = "STRINGs cannot be passed using BYVAL": GOTO errmes
-                        byvalue = 1 'use t$ as is
-                    END IF
-                    decudt:
-                    GOTO declibjmp3
-                END IF
-
-                dimsfarray = 1
-                ignore = dim2(n2$, t2$, dimmethod, "")
-                IF Error_Happened THEN GOTO errmes
-                IrParam currentid
-
-
-                dimsfarray = 0
-                t$ = ""
-                typ = id.t 'the typ of the ID created by dim2
-
-                t$ = typkind$(typ, "")
-                IF Error_Happened THEN GOTO errmes
-                IF t$ = "" THEN a$ = "Unsupported array element type": GOTO errmes
-                'searchpoint
-                'get the name of the variable
-                r$ = refer$(str2$(currentid), id.t, 1)
-                IF Error_Happened THEN GOTO errmes
-            END IF
-            declibjmp3:
-
-            a2$ = ""
-        ELSE
-            a2$ = a2$ + e$ + sp
-            IF i = n - 1 THEN GOTO getlastparam2
+        IF declaringlibrary THEN
+            'QIR call name -> library symbol (the ALIAS, or the declared name) and library
+            IrLibOf = IrLibOf + CHR$(1) + LTRIM$(RTRIM$(removecast$(RTRIM$(id2.callname)))) + CHR$(2) + aliasname$ + CHR$(2) + IrLibSpec + CHR$(1)
         END IF
-    NEXT i
-    nosfparams2:
-END IF 'n>2
-AllowLocalName = 0
+
+
+        IF sf = 1 THEN
+            rettyp = id.ret
+
+            IF declaringlibrary THEN GOTO declibjmp2
+
+            'create variable to return result
+            'if type wasn't specified, define it
+            IF symbol$ = "" THEN symbol$ = defaultsymbol$(e$)
+            reginternalvariable = 1
+            ignore = dim2(e$, symbol$, 0, "")
+            IF Error_Happened THEN GOTO errmes
+            reginternalvariable = 0
+            IrFnRet(IrFnCur) = IrTy$(rettyp): IrFnRetVar(IrFnCur) = IrVar$(currentid)
+        ELSE
+
+            IF declaringlibrary THEN GOTO declibjmp2
+        END IF
+declibjmp2:
+
+        staticsf = 0
+        e$ = getelement$(a$, n)
+        IF e$ = "STATIC" THEN
+            IF declaringlibrary THEN a$ = "STATIC cannot be used in a library declaration": GOTO errmes
+            staticsf = 2
+            a$ = LEFT$(a$, LEN(a$) - 7): n = n - 1 'remove STATIC
+        END IF
+
+        'check items to pass
+        params = 0
+        AllowLocalName = 1
+        IF n > 2 THEN
+            e$ = getelement$(a$, 3)
+            IF e$ <> "(" THEN a$ = "Expected (": GOTO errmes
+            e$ = getelement$(a$, n)
+            IF e$ <> ")" THEN a$ = "Expected )": GOTO errmes
+            IF n = 4 THEN GOTO nosfparams2
+            IF n < 4 THEN a$ = "Expected ( ... )": GOTO errmes
+            B = 0
+            a2$ = ""
+            FOR i = 4 TO n - 1
+                e$ = getelement$(ca$, i)
+                IF e$ = "(" THEN B = B + 1
+                IF e$ = ")" THEN B = B - 1
+                IF e$ = "," AND B = 0 THEN
+                    IF i = n - 1 THEN a$ = "Expected , ... )": GOTO errmes
+getlastparam2:
+                    IF a2$ = "" THEN a$ = "Expected ... ,": GOTO errmes
+                    a2$ = LEFT$(a2$, LEN(a2$) - 1)
+                    'the ... of a variadic DECLARE LIBRARY FUNCTION (checked by the prepass)
+                    IF declaringlibrary <> 0 AND a2$ = "..." THEN
+                        GOTO declibjmp3
+                    END IF
+                    'possible format: [BYVAL]a[%][(1)][AS][type]
+                    params = params + 1
+                    glinkid = targetid
+                    glinkarg = params
+
+
+                    n2 = numelements(a2$)
+                    array = 0
+                    t2$ = ""
+                    e$ = getelement$(a2$, 1)
+
+                    byvalue = 0
+                    IF UCASE$(e$) = "BYVAL" THEN
+                        IF declaringlibrary = 0 THEN a$ = "BYVAL can only be used with DECLARE LIBRARY": GOTO errmes
+                        byvalue = 1: a2$ = RIGHT$(a2$, LEN(a2$) - 6)
+                        n2 = numelements(a2$): e$ = getelement$(a2$, 1)
+                    END IF
+
+
+                    n2$ = e$
+                    dimmethod = 0
+
+
+                    symbol2$ = removesymbol$(n2$)
+                    IF validname(n2$) = 0 THEN a$ = "Invalid name": GOTO errmes
+
+                    IF Error_Happened THEN GOTO errmes
+                    IF symbol2$ <> "" THEN dimmethod = 1
+                    m = 0
+                    FOR i2 = 2 TO n2
+                        e$ = getelement$(a2$, i2)
+                        IF e$ = "(" THEN
+                            IF m <> 0 THEN a$ = "Syntax error - too many opening brackets": GOTO errmes
+                            m = 1
+                            array = 1
+                            GOTO gotaa2
+                        END IF
+                        IF e$ = ")" THEN
+                            IF m <> 1 THEN a$ = "Syntax error - closing bracket without opening bracket": GOTO errmes
+                            m = 2
+                            GOTO gotaa2
+                        END IF
+                        IF UCASE$(e$) = "AS" THEN
+                            IF m <> 0 AND m <> 2 THEN a$ = "Syntax error - check your brackets": GOTO errmes
+                            m = 3
+                            GOTO gotaa2
+                        END IF
+                        IF m = 1 THEN GOTO gotaa2 'ignore contents of option bracket telling how many dimensions (add to layout as is)
+                        IF m <> 3 THEN a$ = "Syntax error - check your brackets": GOTO errmes
+                        IF t2$ = "" THEN t2$ = e$ ELSE t2$ = t2$ + " " + e$
+gotaa2:
+                    NEXT i2
+                    IF m = 1 THEN a$ = "Syntax error - check your brackets": GOTO errmes
+                    IF symbol2$ <> "" AND t2$ <> "" THEN a$ = "Syntax error - check parameter types": GOTO errmes
+
+
+                    IF LEN(t2$) THEN 'add type-name after AS
+                        t2$ = UCASE$(t2$)
+                        t3$ = t2$
+                        typ = typname2typ(t3$)
+                        IF Error_Happened THEN GOTO errmes
+                        IF typ = 0 THEN a$ = "Undefined type": GOTO errmes
+                    END IF
+
+                    IF t2$ = "" THEN t2$ = symbol2$
+                    IF t2$ = "" THEN
+                        IF LEFT$(n2$, 1) = "_" THEN v = 27 ELSE v = ASC(UCASE$(n2$)) - 64
+                        t2$ = defineaz(v)
+                        dimmethod = 1
+                    END IF
+
+
+                    IF array = 1 THEN
+                        IF declaringlibrary THEN a$ = "Arrays cannot be passed to a library": GOTO errmes
+                        dimsfarray = 1
+                        'note: id2.nele is currently 0
+                        nelereq = ASC(MID$(id2.nelereq, params, 1))
+                        IF nelereq THEN
+                            nele = nelereq
+                            MID$(id2.nele, params, 1) = CHR$(nele)
+                            SyntaxExt_SetRank syntaxExtLocalArrays$, n2$, nele 'for FOR EACH
+
+                            ids(targetid) = id2: idMarkGen = idMarkGen + 1
+
+                            ignore = dim2(n2$, t2$, dimmethod, str2$(nele))
+                            IF Error_Happened THEN GOTO errmes
+                            IrParam currentid
+                        ELSE
+                            nele = 1
+                            MID$(id2.nele, params, 1) = CHR$(nele)
+
+                            ids(targetid) = id2: idMarkGen = idMarkGen + 1
+
+                            ignore = dim2(n2$, t2$, dimmethod, "?")
+                            IF Error_Happened THEN GOTO errmes
+                            IrParam currentid
+                        END IF
+
+                        dimsfarray = 0
+                        r$ = refer$(str2$(currentid), id.t, 1)
+                        IF Error_Happened THEN GOTO errmes
+                    ELSE
+
+                        IF declaringlibrary THEN
+                            'is it a udt?
+                            xx = UdtByName&(t2$)
+                            IF xx THEN GOTO decudt
+                            t$ = typkind$(0, t2$)
+                            IF Error_Happened THEN GOTO errmes
+                            IF t$ = "str" THEN
+                                IF byvalue = 1 THEN a$ = "STRINGs cannot be passed using BYVAL": GOTO errmes
+                                byvalue = 1 'use t$ as is
+                            END IF
+decudt:
+                            GOTO declibjmp3
+                        END IF
+
+                        dimsfarray = 1
+                        ignore = dim2(n2$, t2$, dimmethod, "")
+                        IF Error_Happened THEN GOTO errmes
+                        IrParam currentid
+
+
+                        dimsfarray = 0
+                        t$ = ""
+                        typ = id.t 'the typ of the ID created by dim2
+
+                        t$ = typkind$(typ, "")
+                        IF Error_Happened THEN GOTO errmes
+                        IF t$ = "" THEN a$ = "Unsupported array element type": GOTO errmes
+                        'searchpoint
+                        'get the name of the variable
+                        r$ = refer$(str2$(currentid), id.t, 1)
+                        IF Error_Happened THEN GOTO errmes
+                    END IF
+declibjmp3:
+
+                    a2$ = ""
+                ELSE
+                    a2$ = a2$ + e$ + sp
+                    IF i = n - 1 THEN GOTO getlastparam2
+                END IF
+            NEXT i
+nosfparams2:
+        END IF 'n>2
+        AllowLocalName = 0
 
 
 
-IF declaringlibrary THEN GOTO declibjmp4
+        IF declaringlibrary THEN GOTO declibjmp4
 
-dimstatic = staticsf
+        dimstatic = staticsf
 
 declibjmp4:
 
-GOTO finishednonexec
-END IF
+        GOTO finishednonexec
+    END IF
 END IF
 
 'END SUB/FUNCTION
@@ -316,45 +316,45 @@ IF n = 2 THEN
             ControlBlock_CheckClosed
             IF Error_Happened THEN GOTO errmes
 
-        staticarraylist = "": staticarraylistn = 0 'remove previously listed arrays
-        dimstatic = 0
-        IrEndFn
+            staticarraylist = "": staticarraylistn = 0 'remove previously listed arrays
+            dimstatic = 0
+            IrEndFn
 
-        'release _MEM lock for this scope
+            'release _MEM lock for this scope
 
 
-        'ret???.txt
-        subfunc = ""
-        closedsubfunc = -1
+            'ret???.txt
+            subfunc = ""
+            closedsubfunc = -1
 
-        'unshare temp. shared variables
-        'only the ids SHARED inside this procedure (every id at every END SUB was quadratic)
-        FOR i = 1 TO LEN(tempSharedIds$) STEP 4
-            tsi = CVL(MID$(tempSharedIds$, i, 4))
-            IF ids(tsi).share AND 2 THEN ids(tsi).share = ids(tsi).share - 2: idMarkGen = idMarkGen + 1
-        NEXT
-        tempSharedIds$ = ""
+            'unshare temp. shared variables
+            'only the ids SHARED inside this procedure (every id at every END SUB was quadratic)
+            FOR i = 1 TO LEN(tempSharedIds$) STEP 4
+                tsi = CVL(MID$(tempSharedIds$, i, 4))
+                IF ids(tsi).share AND 2 THEN ids(tsi).share = ids(tsi).share - 2: idMarkGen = idMarkGen + 1
+            NEXT
+            tempSharedIds$ = ""
 
-        'nothing outside this procedure finds its variables (findid, regid): out of the hash
-        'table, or each I of every SUB makes the search for the next one longer
-        FOR i = 1 TO LEN(localHashItems$) STEP 4
-            lhi = CVL(MID$(localHashItems$, i, 4))
-            IF ids(HashList(lhi).Reference).share = 0 THEN HashRemove lhi
-        NEXT
-        localHashItems$ = ""
+            'nothing outside this procedure finds its variables (findid, regid): out of the hash
+            'table, or each I of every SUB makes the search for the next one longer
+            FOR i = 1 TO LEN(localHashItems$) STEP 4
+                lhi = CVL(MID$(localHashItems$, i, 4))
+                IF ids(HashList(lhi).Reference).share = 0 THEN HashRemove lhi
+            NEXT
+            localHashItems$ = ""
 
-        FOR i = 1 TO revertmaymusthaven
-            x = revertmaymusthave(i)
-            SWAP ids(x).musthave, ids(x).mayhave
-        NEXT
-        revertmaymusthaven = 0
+            FOR i = 1 TO revertmaymusthaven
+                x = revertmaymusthave(i)
+                SWAP ids(x).musthave, ids(x).mayhave
+            NEXT
+            revertmaymusthaven = 0
 
-        'undeclare constants in sub/function's scope
-        'constlast = constlastshared
-        GOTO finishednonexec
+            'undeclare constants in sub/function's scope
+            'constlast = constlastshared
+            GOTO finishednonexec
 
+        END IF
     END IF
-END IF
 END IF
 
 
@@ -364,7 +364,7 @@ IF n >= 1 AND firstelement$ = "CONST" THEN
     IF n < 3 THEN a$ = "Expected CONST name = value/expression": GOTO errmes
     i = 2
 
-    constdefpending:
+constdefpending:
     pending = ConstDefinition%(ca$, n, i, n$, typeoverride, e$)
     IF Error_Happened THEN GOTO errmes
 
@@ -396,7 +396,7 @@ IF n >= 2 THEN
     IF firstelement$ = "DEFDBL" THEN a$ = a$ + sp + "AS" + sp + "DOUBLE": n = n + 2: GOTO definetype
     IF firstelement$ = "DEFSTR" THEN a$ = a$ + sp + "AS" + sp + "STRING": n = n + 2: GOTO definetype
     IF firstelement$ = "_DEFINE" OR (firstelement$ = "DEFINE" AND qbnexprefix_set = 1) THEN
-        definetype:
+definetype:
         'get type from rhs
         typ$ = ""
         typ2$ = ""
@@ -415,7 +415,7 @@ IF n >= 2 THEN
         n = i - 1
         'the data is from element 2 to element n
         i = 2 - 1
-        definenext:
+definenext:
         'expects an alphabet letter or underscore
         i = i + 1: e$ = getelement$(a$, i): E = ASC(UCASE$(e$))
         IF LEN(e$) > 1 THEN a$ = qbnexprefix$ + "DEFINE: Expected an alphabet letter or the underscore character (_)": GOTO errmes

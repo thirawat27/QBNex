@@ -12,14 +12,14 @@ END IF
 IF n = 2 THEN
     IF getelement$(a$, 1) = "GOTO" THEN
         a2$ = getelement$(ca$, 2)
-        THENGOTO:
+THENGOTO:
         IF validlabel(a2$) = 0 THEN a$ = "Invalid label!": GOTO errmes
 
         LabelReference a2$, 0
 
-    IrGoto a2$
-    GOTO finishedline
-END IF
+        IrGoto a2$
+        GOTO finishedline
+    END IF
 END IF
 
 IF n = 1 THEN
@@ -28,44 +28,44 @@ IF n = 1 THEN
         FOR i = controllevel TO 1 STEP -1
             t = controltype(i)
             IF t = 2 THEN 'for...next
-            IrE "jmp ~F" + str2$(controlid(i)) + ".C"
-            GOTO finishedline
-        ELSEIF t = 3 OR t = 4 THEN 'do...loop
-            IrE "jmp ~W" + str2$(controlid(i)) + ".C"
-            GOTO finishedline
-        ELSEIF t = 5 THEN 'while...wend
-            IrE "jmp ~W" + str2$(controlid(i)) + ".C"
-            GOTO finishedline
-        END IF
-    NEXT
-    a$ = qbnexprefix$ + "CONTINUE outside DO..LOOP/FOR..NEXT/WHILE..WEND block": GOTO errmes
-END IF
+                IrE "jmp ~F" + str2$(controlid(i)) + ".C"
+                GOTO finishedline
+            ELSEIF t = 3 OR t = 4 THEN 'do...loop
+                IrE "jmp ~W" + str2$(controlid(i)) + ".C"
+                GOTO finishedline
+            ELSEIF t = 5 THEN 'while...wend
+                IrE "jmp ~W" + str2$(controlid(i)) + ".C"
+                GOTO finishedline
+            END IF
+        NEXT
+        a$ = qbnexprefix$ + "CONTINUE outside DO..LOOP/FOR..NEXT/WHILE..WEND block": GOTO errmes
+    END IF
 END IF
 
 IF firstelement$ = "RUN" THEN 'RUN
-IF n = 1 THEN
-    'no parameters
-ELSE
-    'parameter passed
-    e$ = getelements$(ca$, 2, n)
-    e$ = fixoperationorder$(e$)
-    IF Error_Happened THEN GOTO errmes
-    ignore$ = evaluate(e$, typ)
-    IF Error_Happened THEN GOTO errmes
-    IF n = 2 AND ((typ AND ISSTRING) = 0) THEN
-        'assume it's a label or line number
-        lbl$ = getelement$(ca$, 2)
-        IF validlabel(lbl$) = 0 THEN a$ = "Invalid label!": GOTO errmes 'invalid label
+    IF n = 1 THEN
+        'no parameters
+    ELSE
+        'parameter passed
+        e$ = getelements$(ca$, 2, n)
+        e$ = fixoperationorder$(e$)
+        IF Error_Happened THEN GOTO errmes
+        ignore$ = evaluate(e$, typ)
+        IF Error_Happened THEN GOTO errmes
+        IF n = 2 AND ((typ AND ISSTRING) = 0) THEN
+            'assume it's a label or line number
+            lbl$ = getelement$(ca$, 2)
+            IF validlabel(lbl$) = 0 THEN a$ = "Invalid label!": GOTO errmes 'invalid label
 
-        LabelReference lbl$, -1
+            LabelReference lbl$, -1
 
-ELSE
-    'assume it's a string containing a filename to execute
-    e$ = evaluatetotyp(e$, ISSTRING)
-    IF Error_Happened THEN GOTO errmes
-END IF 'isstring
-END IF 'n=1
-GOTO finishedline
+        ELSE
+            'assume it's a string containing a filename to execute
+            e$ = evaluatetotyp(e$, ISSTRING)
+            IF Error_Happened THEN GOTO errmes
+        END IF 'isstring
+    END IF 'n=1
+    GOTO finishedline
 END IF 'run
 
 
@@ -129,16 +129,16 @@ IF n >= 1 THEN
 
             LabelReference a2$, 0
 
-        IrE "gretl " + IrLbl$(a2$)
-        GOTO finishedline
+            IrE "gretl " + IrLbl$(a2$)
+            GOTO finishedline
+        END IF
     END IF
-END IF
 END IF
 
 IF n >= 1 THEN
     IF firstelement$ = "RESUME" THEN
         IF n = 1 THEN
-            resumeprev:
+resumeprev:
 
 
             IrE "resume"
@@ -159,9 +159,9 @@ IF n >= 1 THEN
 
         LabelReference s$, 0
 
-    IrE "resume " + IrLbl$(s$)
-    GOTO finishedline
-END IF
+        IrE "resume " + IrLbl$(s$)
+        GOTO finishedline
+    END IF
 END IF
 
 IF n = 4 THEN
@@ -191,9 +191,9 @@ IF n = 4 THEN
         LabelReference lbl$, -1
 
 
-    IrE "onerror " + IrLbl$(lbl$)
-    GOTO finishedline
-END IF
+        IrE "onerror " + IrLbl$(lbl$)
+        GOTO finishedline
+    END IF
 END IF
 
 IF n >= 1 THEN
@@ -215,10 +215,10 @@ IF n >= 1 THEN
             END IF
             Labels(r).Data_Referenced = 1
 
-        IrE "restore " + IrLbl$(lbl$)
+            IrE "restore " + IrLbl$(lbl$)
+        END IF
+        GOTO finishedline
     END IF
-    GOTO finishedline
-END IF
 END IF
 
 

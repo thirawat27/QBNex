@@ -87,7 +87,7 @@ SUB TuiBanner
     TuiColor 114: PRINT "v" + Version$;
     TuiColor 248: PRINT "  " + U8$(183) + "  BASIC " + U8$(8594) + " QIR " + U8$(8594) + " executable"
     PRINT "  " + U8$(128196) + " ";
-    TuiDefault: PRINT "Source  ";
+TuiDefault: PRINT "Source  ";
     'one kind of separator, the system's own (the path is joined from parts)
     s$ = sourcefile
     IF INSTR(s$, "\") THEN
@@ -99,7 +99,7 @@ SUB TuiBanner
     o$ = ActiveOptionsText$("  " + U8$(183) + "  ")
     IF LEN(o$) THEN
         PRINT "  " + U8$(9881) + " ";
-        TuiDefault: PRINT "Options ";
+TuiDefault: PRINT "Options ";
         TuiColor 222: PRINT o$
     END IF
     TuiDefault
@@ -122,7 +122,7 @@ SUB DrawCompilerProgress (percentage AS LONG)
     n$ = str2$(p) + "%"
     PRINT CHR$(13);
     PRINT "  " + U8$(128296) + " ";
-    TuiDefault: PRINT "Building  ";
+TuiDefault: PRINT "Building  ";
     TuiColor 105: PRINT TuiRepeat$(9608, x);
     rest = 32 - x
     IF part > 0 THEN

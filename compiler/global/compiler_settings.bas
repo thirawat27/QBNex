@@ -7,9 +7,9 @@ generalSettingsSection$ = "COMPILER SETTINGS"
 DebugInfoIniWarning$ = " 'Managed by qbnex -s"
 
 IniSetAddQuotes 0
-IniSetForceReload -1
-IniSetAllowBasicComments -1
-IniSetAutoCommit -1
+IniSetForceReload - 1
+IniSetAllowBasicComments - 1
+IniSetAutoCommit - 1
 
 IgnoreWarnings = ReadWriteBooleanSettingValue%(generalSettingsSection$, "IgnoreWarnings", 0)
 'the file is written only when a setting is missing or invalid (-s writes the ones it changes):

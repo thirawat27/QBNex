@@ -1,139 +1,139 @@
 ' PRINT, WRITE and READ, to the screen and to files; GOSUB and ON ... GOTO (part of qbnex.bas)
 
-    SUB xfileprint (ca$, n)
-        IF n = 2 THEN Give_Error "Expected # ... , ...": EXIT SUB
-        i = OutputFileNumber&(ca$, n)
-        IF Error_Happened THEN EXIT SUB
-        PrintItems ca$, i, n, "Expected PRINT USING #filenumber, formatstring ; ...", 0, 0
-    END SUB
+SUB xfileprint (ca$, n)
+    IF n = 2 THEN Give_Error "Expected # ... , ...": EXIT SUB
+    i = OutputFileNumber&(ca$, n)
+    IF Error_Happened THEN EXIT SUB
+    PrintItems ca$, i, n, "Expected PRINT USING #filenumber, formatstring ; ...", 0, 0
+END SUB
 
-    SUB xfilewrite (ca$, n)
-        IF n = 2 THEN Give_Error "Expected # ...": EXIT SUB
-        i = OutputFileNumber&(ca$, n)
-        IF Error_Happened THEN EXIT SUB
-        WriteItems ca$, i, n
-    END SUB
+SUB xfilewrite (ca$, n)
+    IF n = 2 THEN Give_Error "Expected # ...": EXIT SUB
+    i = OutputFileNumber&(ca$, n)
+    IF Error_Happened THEN EXIT SUB
+    WriteItems ca$, i, n
+END SUB
 
-    'Checks the number after the # of a PRINT or WRITE; gives the element after its comma.
-    FUNCTION OutputFileNumber& (ca$, n)
-        i = 3
-        e$ = ItemUpTo$(ca$, i, n, ",")
-        IF i > n THEN Give_Error "Expected # ... ,": EXIT FUNCTION
-        IF e$ = "" THEN Give_Error "Expected # ... , ...": EXIT FUNCTION
-        e$ = fixoperationorder$(e$)
-        IF Error_Happened THEN EXIT FUNCTION
-        e$ = evaluatetotyp(e$, 64&)
-        OutputFileNumber& = i + 1
-    END FUNCTION
+'Checks the number after the # of a PRINT or WRITE; gives the element after its comma.
+FUNCTION OutputFileNumber& (ca$, n)
+    i = 3
+    e$ = ItemUpTo$(ca$, i, n, ",")
+    IF i > n THEN Give_Error "Expected # ... ,": EXIT FUNCTION
+    IF e$ = "" THEN Give_Error "Expected # ... , ...": EXIT FUNCTION
+    e$ = fixoperationorder$(e$)
+    IF Error_Happened THEN EXIT FUNCTION
+    e$ = evaluatetotyp(e$, 64&)
+    OutputFileNumber& = i + 1
+END FUNCTION
 
-    'The items of a PRINT from element first on: they are checked, and variables they create
-    'are made. With emit the code is made here too (lp = 1: for LPRINT); a PRINT # makes its own
-    'with IrPrintItems.
-    SUB PrintItems (ca$, first, n, usingExpected$, emit, lp)
-        b = 0
-        e$ = ""
-        FOR i = first TO n + 1
-            a2$ = ""
-            IF i <= n THEN a2$ = getelement(ca$, i) ELSE IF e$ = "" THEN EXIT FOR
-            IF a2$ = "(" THEN b = b + 1
-            IF a2$ = ")" THEN b = b - 1
-            isUsing = (UCASE$(a2$) = "USING")
-            IF i > n OR (b = 0 AND (a2$ = ";" OR a2$ = "," OR isUsing)) THEN
-                IF LEN(e$) THEN
-                    fixed$ = CheckedItem$(e$, typ)
-                    IF Error_Happened THEN EXIT SUB
-                    'a number is printed as text with a space after it
-                    IF (typ AND ISSTRING) = 0 THEN fixed$ = CheckedItem$("STR$" + sp + "(" + sp + e$ + sp + ")" + sp + "+" + sp + CHR$(34) + " " + CHR$(34), typ)
-                    IF Error_Happened THEN EXIT SUB
-                    IF emit THEN IrPrintStr str2$(-lp), fixed$
-                END IF
-                e$ = ""
-                IF isUsing THEN PrintUsingItems ca$, i + 1, n, usingExpected$, emit, lp: EXIT SUB
-                IF emit <> 0 AND a2$ = "," THEN IrRtCh "PRINTZONE", str2$(-lp)
-                IF emit <> 0 AND i > n THEN IrRtCh "PRINTNL", str2$(-lp)
-            ELSE
-                IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
+'The items of a PRINT from element first on: they are checked, and variables they create
+'are made. With emit the code is made here too (lp = 1: for LPRINT); a PRINT # makes its own
+'with IrPrintItems.
+SUB PrintItems (ca$, first, n, usingExpected$, emit, lp)
+    b = 0
+    e$ = ""
+    FOR i = first TO n + 1
+        a2$ = ""
+        IF i <= n THEN a2$ = getelement(ca$, i) ELSE IF e$ = "" THEN EXIT FOR
+        IF a2$ = "(" THEN b = b + 1
+        IF a2$ = ")" THEN b = b - 1
+        isUsing = (UCASE$(a2$) = "USING")
+        IF i > n OR (b = 0 AND (a2$ = ";" OR a2$ = "," OR isUsing)) THEN
+            IF LEN(e$) THEN
+                fixed$ = CheckedItem$(e$, typ)
+                IF Error_Happened THEN EXIT SUB
+                'a number is printed as text with a space after it
+                IF (typ AND ISSTRING) = 0 THEN fixed$ = CheckedItem$("STR$" + sp + "(" + sp + e$ + sp + ")" + sp + "+" + sp + CHR$(34) + " " + CHR$(34), typ)
+                IF Error_Happened THEN EXIT SUB
+                IF emit THEN IrPrintStr str2$(-lp), fixed$
             END IF
-        NEXT
-    END SUB
+            e$ = ""
+            IF isUsing THEN PrintUsingItems ca$, i + 1, n, usingExpected$, emit, lp: EXIT SUB
+            IF emit <> 0 AND a2$ = "," THEN IrRtCh "PRINTZONE", str2$(-lp)
+            IF emit <> 0 AND i > n THEN IrRtCh "PRINTNL", str2$(-lp)
+        ELSE
+            IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
+        END IF
+    NEXT
+END SUB
 
-    'The format string and the values after USING, as PrintItems does the plain items.
-    SUB PrintUsingItems (ca$, first, n, expected$, emit, lp)
-        b = 0
-        e$ = ""
-        format$ = ""
-        FOR i = first TO n + 1
-            a2$ = ""
-            IF i <= n THEN a2$ = getelement(ca$, i) ELSE IF format$ = "" THEN Give_Error expected$: EXIT SUB ELSE IF e$ = "" THEN EXIT FOR
-            IF a2$ = "(" THEN b = b + 1
-            IF a2$ = ")" THEN b = b - 1
-            IF i > n OR (b = 0 AND (a2$ = ";" OR a2$ = ",")) THEN
-                IF format$ = "" THEN
-                    IF a2$ = "," THEN Give_Error expected$: EXIT SUB
-                    format$ = CheckedItem$(e$, typ)
+'The format string and the values after USING, as PrintItems does the plain items.
+SUB PrintUsingItems (ca$, first, n, expected$, emit, lp)
+    b = 0
+    e$ = ""
+    format$ = ""
+    FOR i = first TO n + 1
+        a2$ = ""
+        IF i <= n THEN a2$ = getelement(ca$, i) ELSE IF format$ = "" THEN Give_Error expected$: EXIT SUB ELSE IF e$ = "" THEN EXIT FOR
+        IF a2$ = "(" THEN b = b + 1
+        IF a2$ = ")" THEN b = b - 1
+        IF i > n OR (b = 0 AND (a2$ = ";" OR a2$ = ",")) THEN
+            IF format$ = "" THEN
+                IF a2$ = "," THEN Give_Error expected$: EXIT SUB
+                format$ = CheckedItem$(e$, typ)
+                IF Error_Happened THEN EXIT SUB
+                IF (typ AND ISSTRING) = 0 OR i = n THEN Give_Error expected$: EXIT SUB
+                IF emit THEN IrE "rt USINGBEGIN " + IrI32$(-lp) + " " + IrEvalTo$(format$, ISSTRING)
+            ELSE
+                IF emit THEN
+                    e$ = fixoperationorder$(e$)
                     IF Error_Happened THEN EXIT SUB
-                    IF (typ AND ISSTRING) = 0 OR i = n THEN Give_Error expected$: EXIT SUB
-                    IF emit THEN IrE "rt USINGBEGIN " + IrI32$(-lp) + " " + IrEvalTo$(format$, ISSTRING)
+                    IrUsingItem e$
+                    e$ = evaluate(e$, typ)
+                    IF Error_Happened THEN EXIT SUB
+                    IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
                 ELSE
-                    IF emit THEN
-                        e$ = fixoperationorder$(e$)
-                        IF Error_Happened THEN EXIT SUB
-                        IrUsingItem e$
-                        e$ = evaluate(e$, typ)
-                        IF Error_Happened THEN EXIT SUB
-                        IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-                    ELSE
-                        ignore$ = CheckedItem$(e$, typ)
-                    END IF
-                    IF Error_Happened THEN EXIT SUB
+                    ignore$ = CheckedItem$(e$, typ)
                 END IF
-                e$ = ""
-            ELSE
-                IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
-            END IF
-        NEXT
-        IF emit = 0 THEN EXIT SUB
-        IrE "rt USINGEND"
-        a2$ = getelement(ca$, n)
-        IF a2$ <> "," AND a2$ <> ";" THEN IrRtCh "PRINTNL", str2$(-lp)
-    END SUB
-
-    'The items of a WRITE from element first on (the code is made by the caller).
-    SUB WriteItems (ca$, first, n)
-        b = 0
-        e$ = ""
-        FOR i = first TO n + 1
-            a2$ = ""
-            IF i <= n THEN a2$ = getelement(ca$, i) ELSE IF e$ = "" THEN EXIT FOR
-            IF a2$ = "(" THEN b = b + 1
-            IF a2$ = ")" THEN b = b - 1
-            IF i > n OR (b = 0 AND a2$ = ",") THEN
-                ignore$ = CheckedItem$(e$, typ)
                 IF Error_Happened THEN EXIT SUB
-                IF (typ AND ISSTRING) = 0 THEN ignore$ = CheckedItem$("STR$" + sp + "(" + sp + e$ + sp + ")", typ)
-                IF Error_Happened THEN EXIT SUB
-                e$ = ""
-            ELSE
-                IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
             END IF
-        NEXT
-    END SUB
+            e$ = ""
+        ELSE
+            IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
+        END IF
+    NEXT
+    IF emit = 0 THEN EXIT SUB
+    IrE "rt USINGEND"
+    a2$ = getelement(ca$, n)
+    IF a2$ <> "," AND a2$ <> ";" THEN IrRtCh "PRINTNL", str2$(-lp)
+END SUB
 
-    'The expression item$ in operation order and its type, after a check that it can be evaluated.
-    FUNCTION CheckedItem$ (item$, typ)
-        fixed$ = fixoperationorder$(item$)
-        IF Error_Happened THEN EXIT FUNCTION
-        e$ = evaluate(fixed$, typ)
-        IF Error_Happened THEN EXIT FUNCTION
-        IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
-        CheckedItem$ = fixed$
-    END FUNCTION
+'The items of a WRITE from element first on (the code is made by the caller).
+SUB WriteItems (ca$, first, n)
+    b = 0
+    e$ = ""
+    FOR i = first TO n + 1
+        a2$ = ""
+        IF i <= n THEN a2$ = getelement(ca$, i) ELSE IF e$ = "" THEN EXIT FOR
+        IF a2$ = "(" THEN b = b + 1
+        IF a2$ = ")" THEN b = b - 1
+        IF i > n OR (b = 0 AND a2$ = ",") THEN
+            ignore$ = CheckedItem$(e$, typ)
+            IF Error_Happened THEN EXIT SUB
+            IF (typ AND ISSTRING) = 0 THEN ignore$ = CheckedItem$("STR$" + sp + "(" + sp + e$ + sp + ")", typ)
+            IF Error_Happened THEN EXIT SUB
+            e$ = ""
+        ELSE
+            IF LEN(e$) THEN e$ = e$ + sp + a2$ ELSE e$ = a2$
+        END IF
+    NEXT
+END SUB
 
-    SUB xgosub (ca$)
-        a2$ = getelement(ca$, 2)
-        IF validlabel(a2$) = 0 THEN Give_Error "Invalid label": EXIT SUB
+'The expression item$ in operation order and its type, after a check that it can be evaluated.
+FUNCTION CheckedItem$ (item$, typ)
+    fixed$ = fixoperationorder$(item$)
+    IF Error_Happened THEN EXIT FUNCTION
+    e$ = evaluate(fixed$, typ)
+    IF Error_Happened THEN EXIT FUNCTION
+    IF (typ AND ISREFERENCE) THEN e$ = refer(e$, typ, 0)
+    CheckedItem$ = fixed$
+END FUNCTION
 
-        LabelReference a2$, 0
+SUB xgosub (ca$)
+    a2$ = getelement(ca$, 2)
+    IF validlabel(a2$) = 0 THEN Give_Error "Invalid label": EXIT SUB
+
+    LabelReference a2$, 0
 
     'note: This code fragment also used by ON ... GOTO/GOSUB
     'assume label is reachable (revise)
@@ -175,19 +175,19 @@ SUB xongotogosub (a$, ca$, n)
 
             LabelReference e$, 0
 
-        IF g THEN 'gosub
-        lb$ = e$
-        IrOnItem 1, ln, lb$, u$
-        'note: This code fragment also used by ON ... GOTO/GOSUB
-        'assume label is reachable (revise)
-        'add return point jump
-    ELSE 'goto
-        IrOnItem 0, ln, e$, u$
-    END IF
-    labelwaslast = 1
-END IF
-NEXT
-IrOnEnd u$
+            IF g THEN 'gosub
+                lb$ = e$
+                IrOnItem 1, ln, lb$, u$
+                'note: This code fragment also used by ON ... GOTO/GOSUB
+                'assume label is reachable (revise)
+                'add return point jump
+            ELSE 'goto
+                IrOnItem 0, ln, e$, u$
+            END IF
+            labelwaslast = 1
+        END IF
+    NEXT
+    IrOnEnd u$
 END SUB
 
 SUB xprint (a$, ca$, n)

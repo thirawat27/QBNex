@@ -23,7 +23,7 @@ FUNCTION tkIndex& (a$)
         s = tkNext
     END IF
     tkSetSrc s, a$
-    tkindexagain:
+tkindexagain:
     b = s * tkStride
     IF LEN(a$) = 0 THEN tkPos(b) = 0: tkIndex& = b: EXIT FUNCTION
     n = 0: p = 1
@@ -91,7 +91,7 @@ FUNCTION getelements$ (a$, i1, i2)
     'not all of i1 to i2 are elements of a$: the result of the former scan
     n = 1
     p = 1
-    getelementsnext:
+getelementsnext:
     i = INSTR(p, a$, sp)
     IF n = i1 THEN
         i1pos = p

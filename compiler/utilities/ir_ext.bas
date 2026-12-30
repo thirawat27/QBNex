@@ -166,7 +166,7 @@ FUNCTION IrExtFunc% (nm$, sv() AS STRING, nargs AS LONG, typ AS LONG, result$)
         CASE ELSE
             EXIT FUNCTION
     END SELECT
-    irextdone:
+irextdone:
     result$ = r$
     IrExtFunc% = -1
 END FUNCTION

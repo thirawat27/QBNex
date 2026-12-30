@@ -2,7 +2,7 @@
 
 clearid
 id.n = qbnexprefix$ + "ScreenIcon"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func_screenicon"
 id.args = 0
 id.ret = LONGTYPE - ISPOINTER
@@ -63,7 +63,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "CInp"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func__cinp"
 id.args = 1
 id.arg = MKL$(LONGTYPE - ISPOINTER)
@@ -74,7 +74,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "CapsLock"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func__capslock"
 id.args = 0
 id.ret = LONGTYPE - ISPOINTER
@@ -83,7 +83,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "ScrollLock"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func__scrolllock"
 id.args = 0
 id.ret = LONGTYPE - ISPOINTER
@@ -92,7 +92,7 @@ regid
 
 clearid
 id.n = qbnexprefix$ + "NumLock"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func__numlock"
 id.args = 0
 id.ret = LONGTYPE - ISPOINTER
@@ -143,14 +143,14 @@ id.n = qbnexprefix$ + "ConsoleCursor"
 id.subfunc = 2
 id.callname = "sub__console_cursor"
 id.args = 2
-id.arg = MKL$(LONGTYPE - ISPOINTER)  + MKL$(LONGTYPE - ISPOINTER)
+id.arg = MKL$(LONGTYPE - ISPOINTER) + MKL$(LONGTYPE - ISPOINTER)
 id.specialformat = "[{_Show|_Hide}][,?]"
 id.hr_syntax = "_CONSOLECURSOR {_Show|_Hide}[, size%]"
 regid
 
 clearid
 id.n = qbnexprefix$ + "ConsoleInput"
-id.subfunc =  1
+id.subfunc = 1
 id.callname = "func__getconsoleinput"
 id.args = 0
 id.ret = LONGTYPE - ISPOINTER

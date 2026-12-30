@@ -197,26 +197,26 @@ SUB Coll_DropBlock (b AS LONG, cap AS LONG)
     Coll_FreeBlock(k) = b
 END SUB
 
-' Moves the items of list h to element off of block b (its own block or a new one).
-SUB Coll_MoveItems (h AS LONG, b AS LONG, off AS LONG)
+' Moves the items of list h to element first of block b (its own block or a new one).
+SUB Coll_MoveItems (h AS LONG, b AS LONG, first AS LONG)
     DIM i AS LONG, n AS LONG, src AS LONG, dst AS LONG, slot AS LONG
     n = Coll_Count(h)
     src = Coll_Base(h) + Coll_Off(h)
-    dst = b + off
+    dst = b + first
     IF dst > src THEN
         FOR i = n - 1 TO 0 STEP -1
             slot = Coll_Ord(src + i)
             Coll_Ord(dst + i) = slot
-            Coll_ItemPos(slot) = off + i
+            Coll_ItemPos(slot) = first + i
         NEXT
     ELSE
         FOR i = 0 TO n - 1
             slot = Coll_Ord(src + i)
             Coll_Ord(dst + i) = slot
-            Coll_ItemPos(slot) = off + i
+            Coll_ItemPos(slot) = first + i
         NEXT
     END IF
-    Coll_Off(h) = off
+    Coll_Off(h) = first
 END SUB
 
 ' Makes room for one more item in list h, before the first item (atFront) or

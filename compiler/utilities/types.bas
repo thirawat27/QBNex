@@ -5,77 +5,77 @@ FUNCTION symboltype (s$) 'returns type or 0(not a valid symbol)
     a = ASC(s$)
     l = LEN(s$)
     IF a = 37 THEN '%
-    IF l = 1 THEN symboltype = 16: EXIT FUNCTION
-    IF l > 2 THEN EXIT FUNCTION
-    IF ASC(s$, 2) = 37 THEN symboltype = 8: EXIT FUNCTION
-    IF ASC(s$, 2) = 38 THEN symboltype = OFFSETTYPE - ISPOINTER: EXIT FUNCTION '%&
-    EXIT FUNCTION
-END IF
-IF a = 38 THEN '&
-IF l = 1 THEN symboltype = 32: EXIT FUNCTION
-IF l > 2 THEN EXIT FUNCTION
-IF ASC(s$, 2) = 38 THEN symboltype = 64: EXIT FUNCTION
-EXIT FUNCTION
-END IF
-IF a = 33 THEN '!
-IF l = 1 THEN symboltype = 32 + ISFLOAT: EXIT FUNCTION
-EXIT FUNCTION
-END IF
-IF a = 35 THEN '#
-IF l = 1 THEN symboltype = 64 + ISFLOAT: EXIT FUNCTION
-IF l > 2 THEN EXIT FUNCTION
-IF ASC(s$, 2) = 35 THEN symboltype = 64 + ISFLOAT: EXIT FUNCTION
-EXIT FUNCTION
-END IF
-IF a = 36 THEN '$
-IF l = 1 THEN symboltype = ISSTRING: EXIT FUNCTION
-IF isuinteger(RIGHT$(s$, l - 1)) THEN
-    IF l >= (1 + 10) THEN
-        IF l > (1 + 10) THEN EXIT FUNCTION
-        IF s$ > "$2147483647" THEN EXIT FUNCTION
+        IF l = 1 THEN symboltype = 16: EXIT FUNCTION
+        IF l > 2 THEN EXIT FUNCTION
+        IF ASC(s$, 2) = 37 THEN symboltype = 8: EXIT FUNCTION
+        IF ASC(s$, 2) = 38 THEN symboltype = OFFSETTYPE - ISPOINTER: EXIT FUNCTION '%&
+        EXIT FUNCTION
     END IF
-    symboltype = ISSTRING + ISFIXEDLENGTH
-    EXIT FUNCTION
-END IF
-EXIT FUNCTION
-END IF
-IF a = 96 THEN '`
-IF l = 1 THEN symboltype = 1 + ISOFFSETINBITS: EXIT FUNCTION
-IF isuinteger(RIGHT$(s$, l - 1)) THEN
-    IF l > 3 THEN EXIT FUNCTION
-    n = VAL(RIGHT$(s$, l - 1))
-    IF n > 64 THEN EXIT FUNCTION
-    symboltype = n + ISOFFSETINBITS: EXIT FUNCTION
-END IF
-EXIT FUNCTION
-END IF
-IF a = 126 THEN '~
-IF l = 1 THEN EXIT FUNCTION
-a = ASC(s$, 2)
-IF a = 37 THEN '%
-IF l = 2 THEN symboltype = 16 + ISUNSIGNED: EXIT FUNCTION
-IF l > 3 THEN EXIT FUNCTION
-IF ASC(s$, 3) = 37 THEN symboltype = 8 + ISUNSIGNED: EXIT FUNCTION
-IF ASC(s$, 3) = 38 THEN symboltype = UOFFSETTYPE - ISPOINTER: EXIT FUNCTION '~%&
-EXIT FUNCTION
-END IF
-IF a = 38 THEN '&
-IF l = 2 THEN symboltype = 32 + ISUNSIGNED: EXIT FUNCTION
-IF l > 3 THEN EXIT FUNCTION
-IF ASC(s$, 3) = 38 THEN symboltype = 64 + ISUNSIGNED: EXIT FUNCTION
-EXIT FUNCTION
-END IF
-IF a = 96 THEN '`
-IF l = 2 THEN symboltype = 1 + ISOFFSETINBITS + ISUNSIGNED: EXIT FUNCTION
-IF isuinteger(RIGHT$(s$, l - 2)) THEN
-    IF l > 4 THEN EXIT FUNCTION
-    n = VAL(RIGHT$(s$, l - 2))
-    IF n > 64 THEN EXIT FUNCTION
-    symboltype = n + ISOFFSETINBITS + ISUNSIGNED: EXIT FUNCTION
-END IF
-EXIT FUNCTION
-END IF
-END IF '~
+    IF a = 38 THEN '&
+        IF l = 1 THEN symboltype = 32: EXIT FUNCTION
+        IF l > 2 THEN EXIT FUNCTION
+        IF ASC(s$, 2) = 38 THEN symboltype = 64: EXIT FUNCTION
+        EXIT FUNCTION
+    END IF
+    IF a = 33 THEN '!
+        IF l = 1 THEN symboltype = 32 + ISFLOAT: EXIT FUNCTION
+        EXIT FUNCTION
+    END IF
+    IF a = 35 THEN '#
+        IF l = 1 THEN symboltype = 64 + ISFLOAT: EXIT FUNCTION
+        IF l > 2 THEN EXIT FUNCTION
+        IF ASC(s$, 2) = 35 THEN symboltype = 64 + ISFLOAT: EXIT FUNCTION
+        EXIT FUNCTION
+    END IF
+    IF a = 36 THEN '$
+        IF l = 1 THEN symboltype = ISSTRING: EXIT FUNCTION
+        IF isuinteger(RIGHT$(s$, l - 1)) THEN
+            IF l >= (1 + 10) THEN
+                IF l > (1 + 10) THEN EXIT FUNCTION
+                IF s$ > "$2147483647" THEN EXIT FUNCTION
+            END IF
+            symboltype = ISSTRING + ISFIXEDLENGTH
+            EXIT FUNCTION
+        END IF
+        EXIT FUNCTION
+    END IF
+    IF a = 96 THEN '`
+        IF l = 1 THEN symboltype = 1 + ISOFFSETINBITS: EXIT FUNCTION
+        IF isuinteger(RIGHT$(s$, l - 1)) THEN
+            IF l > 3 THEN EXIT FUNCTION
+            n = VAL(RIGHT$(s$, l - 1))
+            IF n > 64 THEN EXIT FUNCTION
+            symboltype = n + ISOFFSETINBITS: EXIT FUNCTION
+        END IF
+        EXIT FUNCTION
+    END IF
+    IF a = 126 THEN '~
+        IF l = 1 THEN EXIT FUNCTION
+        a = ASC(s$, 2)
+        IF a = 37 THEN '%
+            IF l = 2 THEN symboltype = 16 + ISUNSIGNED: EXIT FUNCTION
+            IF l > 3 THEN EXIT FUNCTION
+            IF ASC(s$, 3) = 37 THEN symboltype = 8 + ISUNSIGNED: EXIT FUNCTION
+            IF ASC(s$, 3) = 38 THEN symboltype = UOFFSETTYPE - ISPOINTER: EXIT FUNCTION '~%&
+            EXIT FUNCTION
+        END IF
+        IF a = 38 THEN '&
+            IF l = 2 THEN symboltype = 32 + ISUNSIGNED: EXIT FUNCTION
+            IF l > 3 THEN EXIT FUNCTION
+            IF ASC(s$, 3) = 38 THEN symboltype = 64 + ISUNSIGNED: EXIT FUNCTION
+            EXIT FUNCTION
+        END IF
+        IF a = 96 THEN '`
+            IF l = 2 THEN symboltype = 1 + ISOFFSETINBITS + ISUNSIGNED: EXIT FUNCTION
+            IF isuinteger(RIGHT$(s$, l - 2)) THEN
+                IF l > 4 THEN EXIT FUNCTION
+                n = VAL(RIGHT$(s$, l - 2))
+                IF n > 64 THEN EXIT FUNCTION
+                symboltype = n + ISOFFSETINBITS + ISUNSIGNED: EXIT FUNCTION
+            END IF
+            EXIT FUNCTION
+        END IF
+    END IF '~
 END FUNCTION
 
 FUNCTION removesymbol$ (varname$)
@@ -87,7 +87,7 @@ FUNCTION removesymbol$ (varname$)
     i = INSTR(varname$, "#"): IF i THEN GOTO foundsymbol
     i = INSTR(varname$, "$"): IF i THEN GOTO foundsymbol
     EXIT FUNCTION
-    foundsymbol:
+foundsymbol:
     IF i = 1 THEN Give_Error "Expected variable name before symbol": EXIT FUNCTION
     symbol$ = RIGHT$(varname$, LEN(varname$) - i + 1)
     IF symboltype(symbol$) = 0 THEN Give_Error "Invalid symbol": EXIT FUNCTION
@@ -184,7 +184,7 @@ FUNCTION type2symbol$ (typ$)
     t2$ = "OFFSET": s$ = "%&": IF qbnexprefix_set = 1 AND LEFT$(t$, LEN(t2$)) = t2$ THEN GOTO t2sfound
     t2$ = "FLOAT": s$ = "##": IF qbnexprefix_set = 1 AND LEFT$(t$, LEN(t2$)) = t2$ THEN GOTO t2sfound
     Give_Error e$: EXIT FUNCTION
-    t2sfound:
+t2sfound:
     type2symbol$ = s$
     IF LEN(t2$) <> LEN(t$) THEN
         IF s$ <> "$" AND s$ <> "~`1" AND s$ <> "`1" THEN Give_Error e$: EXIT FUNCTION
@@ -305,7 +305,7 @@ FUNCTION typname2typ& (t2$)
         IF isuinteger(n$) = 0 OR LEN(n$) > 10 THEN Give_Error "Invalid number/constant after STRING * type": EXIT FUNCTION
         b = VAL(n$)
         IF b = 0 OR VAL(n$) > 2147483647 THEN Give_Error "Invalid number after STRING * type": EXIT FUNCTION
-        constantlenstr:
+constantlenstr:
         typname2typsize = b
         typname2typ& = STRINGTYPE + ISFIXEDLENGTH
         EXIT FUNCTION
@@ -612,7 +612,7 @@ FUNCTION symbol2fulltypename$ (s2$)
 
     t$ = s$
 
-    gotsym2typ:
+gotsym2typ:
 
     IF RIGHT$(" " + t$, 5) = " _BIT" THEN t$ = t$ + " * 1" 'clarify (_UNSIGNED) _BIT as (_UNSIGNED) _BIT * 1
 

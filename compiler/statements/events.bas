@@ -27,7 +27,7 @@ IF n > 1 THEN
             END IF
             IF Error_Happened THEN GOTO errmes
             a$ = "Expected PALETTE USING array-name": GOTO errmes
-            pu_gotarray:
+pu_gotarray:
             'add () if index not specified
             IF n = 3 THEN
                 e$ = e$ + sp + "(" + sp + ")"
@@ -104,7 +104,7 @@ IF firstelement$ = "FIELD" THEN
     e$ = evaluatetotyp(e$, 32&)
     IF Error_Happened THEN GOTO errmes
 
-    fieldnext:
+fieldnext:
 
     'get fieldwidth
     IF i > n THEN GOTO fielderror
@@ -134,7 +134,7 @@ IF firstelement$ = "FIELD" THEN
         IF LEN(e$) THEN e$ = e$ + sp + e2$ ELSE e$ = e2$
     NEXT
     GOTO fielderror
-    fieldgotfname:
+fieldgotfname:
     IF LEN(e$) = 0 THEN GOTO fielderror
     'evaluate it to check it is a STRING
     e$ = fixoperationorder(e$)
@@ -157,7 +157,7 @@ IF firstelement$ = "FIELD" THEN
 
     GOTO finishedline
 
-    fielderror: a$ = "Expected FIELD #filenumber, characters AS variable$, ...": GOTO errmes
+fielderror: a$ = "Expected FIELD #filenumber, characters AS variable$, ...": GOTO errmes
 END IF
 
 

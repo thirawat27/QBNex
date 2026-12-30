@@ -51,8 +51,8 @@ FUNCTION Evaluate_Expression$ (e$)
     DO
         c = c + 1
         SELECT CASE MID$(exp$, c, 1)
-        CASE "0" TO "9", ".", "-" 'At this point, we should only have number values left.
-        CASE ELSE: Evaluate_Expression$ = "ERROR - Unknown Diagnosis: (" + exp$ + ") ": EXIT FUNCTION
+            CASE "0" TO "9", ".", "-" 'At this point, we should only have number values left.
+            CASE ELSE: Evaluate_Expression$ = "ERROR - Unknown Diagnosis: (" + exp$ + ") ": EXIT FUNCTION
         END SELECT
     LOOP UNTIL c >= LEN(exp$)
 
@@ -85,67 +85,67 @@ SUB ParseExpression (exp$)
                 END IF
                 IF op > 0 AND op < lowest THEN lowest = op: OpOn = P
                 P = PLNext(P)
-        LOOP
-        IF OpOn = 0 THEN EXIT DO 'We haven't gotten to the proper PL for this OP to be processed yet.
-        IF LEFT$(exp$, 1) = "-" THEN startAt = 2 ELSE startAt = 1
-        op = Eval_FindOp&(startAt, exp$, OName$(OpOn))
+            LOOP
+            IF OpOn = 0 THEN EXIT DO 'We haven't gotten to the proper PL for this OP to be processed yet.
+            IF LEFT$(exp$, 1) = "-" THEN startAt = 2 ELSE startAt = 1
+            op = Eval_FindOp&(startAt, exp$, OName$(OpOn))
 
-        numset = 0
+            numset = 0
 
-    IF op THEN
-        c = LEN(OName$(OpOn)) - 1
-        'a type conversion (level 5) works on the number in front of it only
-        IF PL(OpOn) > 5 THEN
-        DO
-            SELECT CASE MID$(exp$, op + c + 1, 1)
-            CASE "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "N": numset = -1 'Valid digit
-            CASE "-" 'We need to check if it's a minus or a negative
-                IF OName$(OpOn) = "_PI" OR numset THEN EXIT DO
-            CASE ",": numset = 0
-            CASE ELSE 'Not a valid digit, we found our separator
-                EXIT DO
-            END SELECT
-            c = c + 1
-        LOOP UNTIL op + c >= LEN(exp$)
-        END IF
-        E = op + c
-
-        c = 0
-        DO
-            c = c + 1
-            SELECT CASE MID$(exp$, op - c, 1)
-            CASE "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "N" 'Valid digit
-            CASE "-" 'a minus after a number, else the sign of ours
-                IF op - c > 1 THEN
-                    IF INSTR("0123456789.", MID$(exp$, op - c - 1, 1)) THEN EXIT DO 'We found our seperator
+            IF op THEN
+                c = LEN(OName$(OpOn)) - 1
+                'a type conversion (level 5) works on the number in front of it only
+                IF PL(OpOn) > 5 THEN
+                    DO
+                        SELECT CASE MID$(exp$, op + c + 1, 1)
+                            CASE "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "N": numset = -1 'Valid digit
+                            CASE "-" 'We need to check if it's a minus or a negative
+                                IF OName$(OpOn) = "_PI" OR numset THEN EXIT DO
+                            CASE ",": numset = 0
+                            CASE ELSE 'Not a valid digit, we found our separator
+                                EXIT DO
+                        END SELECT
+                        c = c + 1
+                    LOOP UNTIL op + c >= LEN(exp$)
                 END IF
-            CASE ELSE 'Not a valid digit, we found our separator
-                EXIT DO
-            END SELECT
-        LOOP UNTIL op - c <= 0
-        s = op - c
-        num(1) = MID$(exp$, s + 1, op - s - 1) 'Get our first number
-        num(2) = MID$(exp$, op + LEN(OName$(OpOn)), E - op - LEN(OName$(OpOn)) + 1) 'Get our second number
-        IF MID$(num(1), 1, 1) = "N" THEN MID$(num(1), 1) = "-"
-        IF MID$(num(2), 1, 1) = "N" THEN MID$(num(2), 1) = "-"
-        IF LEFT$(num(1), 2) = "-N" THEN num(1) = MID$(num(1), 3) 'minus a negative number
-        IF LEFT$(num(2), 2) = "-N" THEN num(2) = MID$(num(2), 3)
-        IF num(1) = "-" THEN
-            num(3) = "N" + EvaluateNumbers(OpOn, num())
-        ELSE
-            num(3) = EvaluateNumbers(OpOn, num())
-        END IF
-        IF MID$(num(3), 1, 1) = "-" THEN MID$(num(3), 1) = "N"
-        IF LEFT$(num(3), 5) = "ERROR" THEN exp$ = num(3): EXIT SUB
-        'Only the result is taken out of scientific notation: N2S on the whole expression
-        'kept what follows "E+" as the exponent and dropped the rest of the expression
-        num(3) = N2S(RTRIM$(LTRIM$(num(3))))
-        IF MID$(num(3), 1, 1) = "-" THEN MID$(num(3), 1) = "N"
-        exp$ = LTRIM$(DWD(LEFT$(exp$, s) + num(3) + MID$(exp$, E + 1)))
-    END IF
-    op = 0
-LOOP
-NEXT
+                E = op + c
+
+                c = 0
+                DO
+                    c = c + 1
+                    SELECT CASE MID$(exp$, op - c, 1)
+                        CASE "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "N" 'Valid digit
+                        CASE "-" 'a minus after a number, else the sign of ours
+                            IF op - c > 1 THEN
+                                IF INSTR("0123456789.", MID$(exp$, op - c - 1, 1)) THEN EXIT DO 'We found our seperator
+                            END IF
+                        CASE ELSE 'Not a valid digit, we found our separator
+                            EXIT DO
+                    END SELECT
+                LOOP UNTIL op - c <= 0
+                s = op - c
+                num(1) = MID$(exp$, s + 1, op - s - 1) 'Get our first number
+                num(2) = MID$(exp$, op + LEN(OName$(OpOn)), E - op - LEN(OName$(OpOn)) + 1) 'Get our second number
+                IF MID$(num(1), 1, 1) = "N" THEN MID$(num(1), 1) = "-"
+                IF MID$(num(2), 1, 1) = "N" THEN MID$(num(2), 1) = "-"
+                IF LEFT$(num(1), 2) = "-N" THEN num(1) = MID$(num(1), 3) 'minus a negative number
+                IF LEFT$(num(2), 2) = "-N" THEN num(2) = MID$(num(2), 3)
+                IF num(1) = "-" THEN
+                    num(3) = "N" + EvaluateNumbers(OpOn, num())
+                ELSE
+                    num(3) = EvaluateNumbers(OpOn, num())
+                END IF
+                IF MID$(num(3), 1, 1) = "-" THEN MID$(num(3), 1) = "N"
+                IF LEFT$(num(3), 5) = "ERROR" THEN exp$ = num(3): EXIT SUB
+                'Only the result is taken out of scientific notation: N2S on the whole expression
+                'kept what follows "E+" as the exponent and dropped the rest of the expression
+                num(3) = N2S(RTRIM$(LTRIM$(num(3))))
+                IF MID$(num(3), 1, 1) = "-" THEN MID$(num(3), 1) = "N"
+                exp$ = LTRIM$(DWD(LEFT$(exp$, s) + num(3) + MID$(exp$, E + 1)))
+            END IF
+            op = 0
+        LOOP
+    NEXT
 
 END SUB
 
@@ -154,7 +154,7 @@ SUB Set_OrderOfOperations
     'PL sets our priortity level. 1 is highest to 65535 for the lowest.
     'I used a range here so I could add in new priority levels as needed.
     'OName ended up becoming the name of our commands, as I modified things.... Go figure!  LOL!
-REDIM OName(10000) AS STRING, PL(10000) AS INTEGER
+    REDIM OName(10000) AS STRING, PL(10000) AS INTEGER
     'Constants get evaluated first, with a Priority Level of 1
 
     i = i + 1: OName$(i) = "C_UOF": PL(i) = 5 'convert to unsigned offset
@@ -251,7 +251,7 @@ REDIM OName(10000) AS STRING, PL(10000) AS INTEGER
     i = i + 1: OName$(i) = "IMP": PL(i) = 130
     i = i + 1: OName$(i) = ",": PL(i) = 1000
 
-REDIM _PRESERVE OName(i) AS STRING, PL(i) AS INTEGER
+    REDIM _PRESERVE OName(i) AS STRING, PL(i) AS INTEGER
 
     'the operators of each level as a chain: ParseExpression compared every operator
     'with each of its 250 levels for every CONST
@@ -883,7 +883,7 @@ SUB PreParse (e$)
     STATIC TotalPrefixedPP_TypeMod AS LONG, TotalPP_TypeMod AS LONG
 
     IF PP_TypeMod$(0) = "" THEN
-REDIM PP_TypeMod(100) AS STRING, PP_ConvertedMod(100) AS STRING 'Large enough to hold all values to begin with
+        REDIM PP_TypeMod(100) AS STRING, PP_ConvertedMod(100) AS STRING 'Large enough to hold all values to begin with
         PP_TypeMod$(0) = "Initialized" 'Set so we don't do this section over and over, as we keep the values in shared memory.
         'and the below is a conversion list so symbols don't get cross confused.
         i = i + 1: PP_TypeMod$(i) = "~`": PP_ConvertedMod$(i) = "C_UBI" 'unsigned bit
@@ -915,7 +915,7 @@ REDIM PP_TypeMod(100) AS STRING, PP_ConvertedMod(100) AS STRING 'Large enough to
         i = i + 1: PP_TypeMod$(i) = "BLUE32": PP_ConvertedMod$(i) = "C_BL" 'blue32
         i = i + 1: PP_TypeMod$(i) = "ALPHA32": PP_ConvertedMod$(i) = "C_AL" 'alpha32
         TotalPP_TypeMod = i
-REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then resized to just contain the necessary space in memory
+        REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then resized to just contain the necessary space in memory
     END IF
     'The names of CONSTs become values while blanks still part them from words: without
     'blanks a AND b is one name
@@ -1035,51 +1035,51 @@ REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then 
     DO
         l = INSTR(l + 1, t$, "(")
         IF l > 0 AND l > 2 THEN 'Don't check the starting bracket; there's nothing before it.
-        good = 0
-        FOR i = 1 TO UBOUND(OName)
-            m$ = MID$(t$, l - LEN(OName$(i)), LEN(OName$(i)))
-            IF m$ = OName$(i) THEN
-                good = -1: EXIT FOR 'We found an operator after our ), and it's not a CONST (like PI)
-            ELSE
-                IF LEFT$(OName$(i), 1) = "_" AND qbnexprefix_set = 1 THEN
-                    'try without prefix
-                    m$ = MID$(t$, l - (LEN(OName$(i)) - 1), LEN(OName$(i)) - 1)
-                    IF m$ = MID$(OName$(i), 2) THEN good = -1: EXIT FOR
+            good = 0
+            FOR i = 1 TO UBOUND(OName)
+                m$ = MID$(t$, l - LEN(OName$(i)), LEN(OName$(i)))
+                IF m$ = OName$(i) THEN
+                    good = -1: EXIT FOR 'We found an operator after our ), and it's not a CONST (like PI)
+                ELSE
+                    IF LEFT$(OName$(i), 1) = "_" AND qbnexprefix_set = 1 THEN
+                        'try without prefix
+                        m$ = MID$(t$, l - (LEN(OName$(i)) - 1), LEN(OName$(i)) - 1)
+                        IF m$ = MID$(OName$(i), 2) THEN good = -1: EXIT FOR
+                    END IF
                 END IF
-            END IF
-        NEXT
-        IF MID$(t$, l - 1, 1) = "(" THEN good = -1 'a bracket inside a bracket: (((1 + 2) * 3) + 1)
-        IF NOT good THEN e$ = "ERROR - Improper operations before (.": EXIT SUB
-        l = l + 1
-    END IF
-LOOP UNTIL l = 0
+            NEXT
+            IF MID$(t$, l - 1, 1) = "(" THEN good = -1 'a bracket inside a bracket: (((1 + 2) * 3) + 1)
+            IF NOT good THEN e$ = "ERROR - Improper operations before (.": EXIT SUB
+            l = l + 1
+        END IF
+    LOOP UNTIL l = 0
 
-'Check for bad operators after a ) bracket
-l = 0
-DO
-    l = INSTR(l + 1, t$, ")")
-    IF l > 0 AND l < LEN(t$) THEN
-        good = 0
-        FOR i = 1 TO UBOUND(OName)
-            m$ = MID$(t$, l + 1, LEN(OName$(i)))
-            IF m$ = OName$(i) THEN
-                good = -1: EXIT FOR 'We found an operator after our ), and it's not a CONST (like PI
-            ELSE
-                IF LEFT$(OName$(i), 1) = "_" AND qbnexprefix_set = 1 THEN
-                    'try without prefix
-                    m$ = MID$(t$, l + 1, LEN(OName$(i)) - 1)
-                    IF m$ = MID$(OName$(i), 2) THEN good = -1: EXIT FOR
+    'Check for bad operators after a ) bracket
+    l = 0
+    DO
+        l = INSTR(l + 1, t$, ")")
+        IF l > 0 AND l < LEN(t$) THEN
+            good = 0
+            FOR i = 1 TO UBOUND(OName)
+                m$ = MID$(t$, l + 1, LEN(OName$(i)))
+                IF m$ = OName$(i) THEN
+                    good = -1: EXIT FOR 'We found an operator after our ), and it's not a CONST (like PI
+                ELSE
+                    IF LEFT$(OName$(i), 1) = "_" AND qbnexprefix_set = 1 THEN
+                        'try without prefix
+                        m$ = MID$(t$, l + 1, LEN(OName$(i)) - 1)
+                        IF m$ = MID$(OName$(i), 2) THEN good = -1: EXIT FOR
+                    END IF
                 END IF
-            END IF
-        NEXT
-        IF MID$(t$, l + 1, 1) = ")" THEN good = -1
-        IF NOT good THEN e$ = "ERROR - Improper operations after ).": EXIT SUB
-        l = l + 1
-    END IF
-LOOP UNTIL l = 0 OR l = LEN(t$) 'last symbol is a bracket
+            NEXT
+            IF MID$(t$, l + 1, 1) = ")" THEN good = -1
+            IF NOT good THEN e$ = "ERROR - Improper operations after ).": EXIT SUB
+            l = l + 1
+        END IF
+    LOOP UNTIL l = 0 OR l = LEN(t$) 'last symbol is a bracket
 
-VerifyString t$
-e$ = t$
+    VerifyString t$
+    e$ = t$
 END SUB
 
 
@@ -1089,24 +1089,24 @@ SUB VerifyString (t$)
     DO
         comp$ = MID$(t$, j, 1)
         SELECT CASE comp$
-        CASE "0" TO "9", ".", "(", ")", ",": j = j + 1
-        CASE ELSE
-            good = 0
-            extrachar = 0
-            FOR i = 1 TO UBOUND(OName)
-                IF MID$(t$, j, LEN(OName$(i))) = OName$(i) THEN
-                    good = -1: EXIT FOR 'We found an operator after our ), and it's not a CONST (like PI)
-                ELSE
-                    IF LEFT$(OName$(i), 1) = "_" AND qbnexprefix_set = 1 THEN
-                        'try without prefix
-                        IF MID$(t$, j, LEN(OName$(i)) - 1) = MID$(OName$(i), 2) THEN
-                            good = -1: extrachar = 1: EXIT FOR
+            CASE "0" TO "9", ".", "(", ")", ",": j = j + 1
+            CASE ELSE
+                good = 0
+                extrachar = 0
+                FOR i = 1 TO UBOUND(OName)
+                    IF MID$(t$, j, LEN(OName$(i))) = OName$(i) THEN
+                        good = -1: EXIT FOR 'We found an operator after our ), and it's not a CONST (like PI)
+                    ELSE
+                        IF LEFT$(OName$(i), 1) = "_" AND qbnexprefix_set = 1 THEN
+                            'try without prefix
+                            IF MID$(t$, j, LEN(OName$(i)) - 1) = MID$(OName$(i), 2) THEN
+                                good = -1: extrachar = 1: EXIT FOR
+                            END IF
                         END IF
                     END IF
-                END IF
-            NEXT
-            IF NOT good THEN t$ = "ERROR - Bad Operational value. (" + comp$ + ")": EXIT SUB
-            j = j + (LEN(OName$(i)) - extrachar)
+                NEXT
+                IF NOT good THEN t$ = "ERROR - Bad Operational value. (" + comp$ + ")": EXIT SUB
+                j = j + (LEN(OName$(i)) - extrachar)
         END SELECT
     LOOP UNTIL j > LEN(t$)
 END SUB
@@ -1122,10 +1122,10 @@ FUNCTION N2S$ (exp$) 'scientific Notation to String
     IF check1 < 1 OR check1 > 1 THEN N2S = exp$: EXIT FUNCTION 'If no scientic notation is found, or if we find more than 1 type, it's not SN!
 
     SELECT CASE l 'l now tells us where the SN starts at.
-    CASE IS < dp: l = dp
-    CASE IS < dm: l = dm
-    CASE IS < ep: l = ep
-    CASE IS < em: l = em
+        CASE IS < dp: l = dp
+        CASE IS < dm: l = dm
+        CASE IS < ep: l = ep
+        CASE IS < em: l = em
     END SELECT
 
     l$ = LEFT$(t$, l - 1) 'The left of the SN
@@ -1133,31 +1133,31 @@ FUNCTION N2S$ (exp$) 'scientific Notation to String
 
 
     IF INSTR(l$, ".") THEN 'Location of the decimal, if any
-    IF r&& > 0 THEN
-        r&& = r&& - LEN(l$) + 2
-    ELSE
+        IF r&& > 0 THEN
+            r&& = r&& - LEN(l$) + 2
+        ELSE
+            r&& = r&& + 1
+        END IF
+        l$ = LEFT$(l$, 1) + MID$(l$, 3)
+    ELSEIF r&& < 0 THEN
         r&& = r&& + 1
     END IF
-    l$ = LEFT$(l$, 1) + MID$(l$, 3)
-ELSEIF r&& < 0 THEN
-    r&& = r&& + 1
-END IF
 
-SELECT CASE r&&
-CASE 0 'what the heck? We solved it already?
-    'l$ = l$
-CASE IS < 0
-    FOR i = 1 TO -r&&
-        l$ = "0" + l$
-    NEXT
-    l$ = "0." + l$
-CASE ELSE
-    FOR i = 1 TO r&&
-        l$ = l$ + "0"
-    NEXT
-END SELECT
+    SELECT CASE r&&
+        CASE 0 'what the heck? We solved it already?
+            'l$ = l$
+        CASE IS < 0
+            FOR i = 1 TO -r&&
+                l$ = "0" + l$
+            NEXT
+            l$ = "0." + l$
+        CASE ELSE
+            FOR i = 1 TO r&&
+                l$ = l$ + "0"
+            NEXT
+    END SELECT
 
-N2S$ = sign$ + l$
+    N2S$ = sign$ + l$
 END FUNCTION
 
 FUNCTION ConstOverflow% (srct AS LONG, dstt AS LONG, fv AS _FLOAT, iv AS _INTEGER64, uv AS _UNSIGNED _INTEGER64)
