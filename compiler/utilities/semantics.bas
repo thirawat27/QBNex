@@ -711,7 +711,6 @@ SUB matchconventional (targetid, argn, idnum)
     recompile = 1
 END SUB
 
-'Passes the whole array e$ to the parameter argn of targetid, whose description is id2. kind$: "sub" or "function"
 'Whether the array reference e$ is arrayname() and not an element
 FUNCTION iswholearray (e$, typ AS LONG)
     IF typ AND ISUDT THEN 'id, u, e and the offset
@@ -722,6 +721,7 @@ FUNCTION iswholearray (e$, typ AS LONG)
     END IF
 END FUNCTION
 
+'Passes the whole array e$ to the parameter argn of targetid, whose description is id2. kind$: "sub" or "function"
 SUB passarray (kind$, id2 AS idstruct, targetid, argn, targettyp AS LONG, e$, sourcetyp AS LONG)
     IF (sourcetyp AND ISREFERENCE) = 0 OR (sourcetyp AND ISARRAY) = 0 THEN Give_Error "Expected arrayname()": EXIT SUB
 

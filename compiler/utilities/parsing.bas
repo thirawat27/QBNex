@@ -410,8 +410,6 @@ FUNCTION NumberElement$ (e$)
     NumberElement$ = e$ + s$
 END FUNCTION
 
-'Identifies the elements of the bottom bracket level: constants become their value, names the spelling
-'they are declared with. rewritten: a$ is a new expression, with a method call turned into a function call.
 'The code of the first character of element i of a$, which has n; 0 past the last one
 FUNCTION elementcode (a$, i, n)
     IF i <= n THEN elementcode = ASC(getelement$(a$, i))
@@ -516,6 +514,8 @@ FUNCTION identifyconstant (a$, i)
     identifyconstant = 1
 END FUNCTION
 
+'Identifies the elements of the bottom bracket level: constants become their value, names the spelling
+'they are declared with. rewritten: a$ is a new expression, with a method call turned into a function call.
 SUB IdentifyElements (a$, n, uboundlbound AS _BYTE, rewritten)
     CONST NOTHING = 0, LITERAL = 1, NUMBER = 2, OPERATOR = 3, NAMED = 4
     b = 0
