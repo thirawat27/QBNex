@@ -28,7 +28,7 @@ id.subfunc = 1
 id.callname = "func_seek"
 id.args = 1
 id.arg = MKL$(LONGTYPE - ISPOINTER)
-id.ret = LONGTYPE - ISPOINTER
+id.ret = INTEGER64TYPE - ISPOINTER
 id.hr_syntax = "SEEK(filenumber&)"
 regid
 
@@ -38,7 +38,7 @@ id.subfunc = 1
 id.callname = "func_loc"
 id.args = 1
 id.arg = MKL$(LONGTYPE - ISPOINTER)
-id.ret = LONGTYPE - ISPOINTER
+id.ret = INTEGER64TYPE - ISPOINTER
 id.hr_syntax = "LOC(fileOrPortNumber%)"
 regid
 
@@ -58,7 +58,7 @@ id.subfunc = 1
 id.callname = "func_lof"
 id.args = 1
 id.arg = MKL$(LONGTYPE - ISPOINTER)
-id.ret = LONGTYPE - ISPOINTER
+id.ret = INTEGER64TYPE - ISPOINTER
 id.hr_syntax = "LOF(fileNumber&)"
 regid
 
