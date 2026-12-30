@@ -268,7 +268,11 @@ FUNCTION IrCallFunc$ (idn AS LONG, a$, typ AS LONG)
         CASE "LEN"
             x$ = IrTryPlace$(sv(1), t)
             IF LEN(x$) THEN
-                IF (t AND ISSTRING) = 0 AND LEFT$(x$, 1) <> "A" THEN 'a whole array: IrLoad$ has the error
+                IF LEFT$(x$, 1) = "A" THEN 'a whole array: the bytes of all its elements
+                    r$ = IrReg$: IrE "rt " + r$ + " _ARRBYTES " + IrAddr$(x$)
+                    IrCallFunc$ = IrCvt$(r$, "i64", "i32"): IrT = "i32": EXIT FUNCTION
+                END IF
+                IF (t AND ISSTRING) = 0 THEN
                     IrCallFunc$ = IrI32$(IrSize&(IrPlaceSTy$(x$))): IrT = "i32": EXIT FUNCTION
                 END IF
                 x$ = IrLoad$(x$)
