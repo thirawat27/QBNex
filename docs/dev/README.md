@@ -18,7 +18,7 @@ program.bas --(compiler/qbnex.bas, run as qb.exe)--> program.qir
 program.qir --appended to a copy of qb-exec--------> program.exe
 program.exe: qb-exec loads its own QIR -> VM (crates/engine/exec)
              hot functions -> Cranelift JIT (crates/engine/jit)
-             runtime calls -> qb-runtime, qb-audio, qb-ext, qb-gpu (crates/runtime/*)
+             runtime calls -> qb-runtime, qb-audio, qb-ext, qb-gpu, qb-scene (crates/runtime/*)
 ```
 
 The compiler is BASIC and is compiled by itself. `bootstrap/qbnex.qir` is that compiler
