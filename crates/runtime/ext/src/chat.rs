@@ -801,7 +801,7 @@ impl Chat {
         let api = self.preset.api;
         let resp = crate::http::request("POST", &req.url, &req.headers, req.body.as_bytes(), self.timeout_ms)
             .map_err(|e| format!("{}: {e}", self.preset.name))?;
-        parse_reply(api, resp.status, &resp.body).map_err(|e| e + &retry_note(resp.status, &resp.headers))
+        parse_reply(api, resp.status, &resp.body).map_err(|_| error_reply(api, resp.status, &resp.headers, &resp.body, self.resolved_key().as_deref()))
     }
 
     /// Asks `text` and returns at once; the answer arrives piece by piece in
@@ -1081,9 +1081,7 @@ fn retry_note(status: u16, headers: &[u8]) -> String {
     if !matches!(status, 429 | 503) {
         return String::new();
     }
-    String::from_utf8_lossy(headers)
-        .split(['\r', '\n'])
-        .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("retry-after")).map(|(_, v)| v.trim().to_string()))
+    crate::http::header(headers, "retry-after")
         .filter(|v| !v.is_empty())
         .map_or(String::new(), |v| format!(" (retry after {} s)", clip(&v, 40)))
 }
@@ -1154,6 +1152,13 @@ fn gemini_blocked(v: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The error [`parse_reply`] finds in an answer. The key goes out of the answer first: a
+/// message cut in the middle of it would show the rest.
+fn error_reply(api: Api, status: u16, headers: &[u8], body: &[u8], key: Option<&str>) -> String {
+    let body = hide(String::from_utf8_lossy(body).into_owned(), key);
+    parse_reply(api, status, body.as_bytes()).err().unwrap_or_default() + &retry_note(status, headers)
 }
 
 /// Reads a whole (non-streamed) answer.
@@ -1524,7 +1529,7 @@ impl StreamJob {
         });
         let name = self.preset.name;
         let error = match result {
-            Ok((status, head)) if status >= 300 => Some(parse_reply(api, status, &raw).err().unwrap_or_default() + &retry_note(status, &head)),
+            Ok((status, head)) if status >= 300 => Some(error_reply(api, status, &head, &raw, self.key.as_deref())),
             _ if failed.is_some() => failed,
             _ if complete => None,
             Err(e) if !received => Some(format!("{name}: {e}")),
