@@ -4,6 +4,7 @@
 
 use jiff::civil::{DateTime, Time};
 use jiff::fmt::strtime::{self, BrokenDownTime};
+use jiff::fmt::temporal::Pieces;
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 
@@ -64,14 +65,38 @@ fn broken_down(ms: f64, local: bool) -> Option<BrokenDownTime> {
 /// `2024-03-05T14:08:09.010+07:00` (local).
 pub fn iso(ms: f64, local: bool) -> Option<String> {
     let t = broken_down(ms, local)?;
-    strtime::format(if local { "%Y-%m-%dT%H:%M:%S%.3f%:z" } else { "%Y-%m-%dT%H:%M:%S%.3fZ" }, t).ok()
+    let year = t.year()?;
+    // ISO 8601 writes a year before 0 with a sign and six digits (as JavaScript does)
+    let year = if year < 0 { format!("-{:06}", -i32::from(year)) } else { format!("{year:04}") };
+    strtime::format(if local { "-%m-%dT%H:%M:%S%.3f%:z" } else { "-%m-%dT%H:%M:%S%.3fZ" }, t).ok().map(|rest| year + &rest)
 }
 
 /// strftime-like formatting (`%Y-%m-%d %H:%M:%S`, `%A`, `%B`, `%j`, `%3f`,
 /// `%z`, `%%`, ...). `Err` for an invalid format.
 pub fn format(ms: f64, fmt: &str, local: bool) -> Result<String, String> {
     let t = broken_down(ms, local).ok_or("time out of range")?;
-    strtime::format(fmt, t).map_err(|_| format!("invalid format: {fmt}"))
+    strtime::format(epoch_seconds(fmt, ms), t).map_err(|_| format!("invalid format: {fmt}"))
+}
+
+/// `fmt` with its `%s` filled in: the whole second `ms` lies in, also before 1970 (-1.5 s
+/// is in second -2, whose `%S` is 58; the formatter rounds towards zero).
+fn epoch_seconds(fmt: &str, ms: f64) -> String {
+    let mut out = String::with_capacity(fmt.len());
+    let mut chars = fmt.chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.as_str().chars().next()) {
+            ('%', Some('s')) => {
+                chars.next();
+                out.push_str(&format!("{}", (ms / 1000.0).floor()));
+            }
+            ('%', Some(next)) => {
+                chars.next();
+                out.extend(['%', next]);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Parses text. With an empty `fmt`: RFC 3339 / ISO 8601 (with offset, or
@@ -82,31 +107,48 @@ pub fn parse(text: &str, fmt: &str, local: bool) -> Result<f64, String> {
     let text = text.trim();
     let civil = if fmt.is_empty() {
         if let Ok(t) = text.parse::<Timestamp>() {
-            return Ok(t.as_millisecond() as f64);
+            return Ok(floor_ms(t.as_nanosecond()));
         }
-        // a UTC time past the range of `Timestamp`
-        if let Some(dt) = text.strip_suffix(['Z', 'z']).and_then(|t| t.parse::<DateTime>().ok()).filter(|d| d.year().abs() == 9999) {
-            return to_ms(dt, false);
+        // a time with an offset past the range of `Timestamp`
+        if let Ok(pieces) = Pieces::parse(text)
+            && let Some(offset) = pieces.to_numeric_offset()
+        {
+            return at_offset(pieces.date().to_datetime(pieces.time().unwrap_or(Time::midnight())), offset).ok_or_else(|| format!("time out of range: {text}"));
         }
         text.parse::<DateTime>().map_err(|_| format!("not an ISO 8601 date/time: {text}"))?
     } else {
         let parts = strtime::parse(fmt, text).map_err(|e| format!("{e}: {text}"))?;
         if let Ok(t) = parts.to_timestamp() {
-            return Ok(t.as_millisecond() as f64);
+            return Ok(floor_ms(t.as_nanosecond()));
         }
         let date = parts.to_date().map_err(|e| format!("{e}: {text}"))?;
         // what the pattern leaves out is 0, as an hour without minutes already is
         let time = parts.to_time().or_else(|_| {
             Time::new(parts.hour().unwrap_or(0), parts.minute().unwrap_or(0), parts.second().unwrap_or(0), parts.subsec_nanosecond().unwrap_or(0))
         });
-        date.to_datetime(time.map_err(|e| format!("{e}: {text}"))?)
+        let civil = date.to_datetime(time.map_err(|e| format!("{e}: {text}"))?);
+        if let Some(offset) = parts.offset() {
+            return at_offset(civil, offset).ok_or_else(|| format!("time out of range: {text}"));
+        }
+        civil
     };
     to_ms(civil, local)
 }
 
+/// The time a clock `offset` ahead of UTC shows as `civil`. None past the years there are.
+fn at_offset(civil: DateTime, offset: Offset) -> Option<f64> {
+    let utc = civil.checked_sub(SignedDuration::from_secs(offset.seconds().into())).ok()?;
+    to_ms(utc, false).ok()
+}
+
+/// The whole millisecond a time lies in, also before 1970.
+fn floor_ms(nanoseconds: i128) -> f64 {
+    nanoseconds.div_euclid(1_000_000) as f64
+}
+
 fn to_ms(dt: DateTime, local: bool) -> Result<f64, String> {
     if !local {
-        return Ok(dt.duration_since(EPOCH).as_millis() as f64);
+        return Ok(floor_ms(dt.duration_since(EPOCH).as_nanos()));
     }
     let zone = zone(local);
     let t = zone.to_ambiguous_timestamp(dt);
@@ -114,7 +156,7 @@ fn to_ms(dt: DateTime, local: bool) -> Result<f64, String> {
     if matches!(t.offset(), AmbiguousOffset::Gap { .. }) {
         return Err("time does not exist in the local time zone".into());
     }
-    t.earlier().map(|t| t.as_millisecond() as f64).map_err(|e| e.to_string())
+    t.earlier().map(|t| floor_ms(t.as_nanosecond())).map_err(|e| e.to_string())
 }
 
 /// Builds a time from calendar parts (month 1-12). Out-of-range parts are
@@ -225,6 +267,8 @@ mod tests {
         assert_eq!(make(9999, 12, 31, 0, 0, 0, 0, false), Ok(last - 86_399_999.0));
         assert_eq!(parse("9999-12-31", "", false), Ok(last - 86_399_999.0));
         assert_eq!(parse("9999-12-31T23:59:59.999Z", "", false), Ok(last));
+        assert_eq!(parse("9999-12-31T23:59:59.999+07:00", "", false), Ok(last - 7.0 * 3_600_000.0));
+        assert!(parse("9999-12-31T23:59:59-07:00", "", false).is_err());
         assert_eq!(parse("31/12/9999", "%d/%m/%Y", false), Ok(last - 86_399_999.0));
         assert_eq!(iso(last, false).unwrap(), "9999-12-31T23:59:59.999Z");
         assert_eq!(format(last, "%F %T %A %j %V %z %:z", false).unwrap(), "9999-12-31 23:59:59 Friday 365 52 +0000 +00:00");
@@ -244,6 +288,11 @@ mod tests {
         assert_eq!(parse("05/03/2024 07:08", "%d/%m/%Y %H:%M", false), Ok(1_709_622_480_000.0));
         assert_eq!(parse("05.03.2024", "%d.%m.%Y", false), Ok(1_709_596_800_000.0));
         assert_eq!(parse("05.03.2024 14:08 +0700", "%d.%m.%Y %H:%M %z", false), Ok(1_709_622_480_000.0));
+        // the offset counts also where the time is put together from its parts
+        assert_eq!(parse("05.03.2024 30 +0700", "%d.%m.%Y %M %z", false), Ok(1_709_596_800_000.0 + 1_800_000.0 - 7.0 * 3_600_000.0));
+        // before 1970 a time lies in the millisecond that began before it, too
+        assert_eq!(parse("1969-12-31T23:59:59.9999Z", "", false), Ok(-1.0));
+        assert_eq!(parse("1969-12-31T23:59:59.9999", "", false), Ok(-1.0));
         assert!(parse("yesterday", "", false).is_err());
         assert!(parse("31.02.2024", "%d.%m.%Y", false).is_err());
         // a time that was read is used or refused, never left out

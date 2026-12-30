@@ -31,6 +31,8 @@ pub fn len(s: &[u8]) -> usize {
 pub fn mid(s: &[u8], start: i64, count: i64) -> Vec<u8> {
     // `as usize` would wrap a large start or count on a 32-bit target (wasm32)
     let first = usize::try_from(start.max(1) - 1).unwrap_or(usize::MAX);
+    // characters before the first one count too, as in `MID$("abc", 0, 3)` = "ab"
+    let count = if start < 1 && count >= 0 { count.saturating_add(start.saturating_sub(1)).max(0) } else { count };
     if count == 0 {
         return Vec::new();
     }
@@ -183,6 +185,11 @@ mod tests {
         assert_eq!(mid(s, 2, 2), "é€".as_bytes());
         assert_eq!(mid(s, 4, -1), "😀b".as_bytes());
         assert_eq!(mid(s, 9, 1), b"");
+        // as MID$: the characters before the first one count
+        assert_eq!(mid(s, 0, 3), "aé".as_bytes());
+        assert_eq!(mid(s, -5, 5), b"");
+        assert_eq!(mid(s, i64::MIN, i64::MAX), b"");
+        assert_eq!(mid(s, -5, -1), s);
         assert_eq!(left(s, 3), "aé€".as_bytes());
         assert_eq!(right(s, 2), "😀b".as_bytes());
         assert_eq!(right(s, 99), s);
@@ -224,6 +231,9 @@ mod tests {
             assert_eq!(len(s), r.len());
             for start in -1..=r.len() as i64 + 2 {
                 for count in -2..=r.len() as i64 + 2 {
+                    let asked = count;
+                    // what stands before the first character counts, as in MID$
+                    let count = if start < 1 && count >= 0 { (count + start - 1).max(0) } else { count };
                     let first = (start.max(1) - 1) as usize;
                     let want = if first >= r.len() || count == 0 {
                         Vec::new()
@@ -231,7 +241,7 @@ mod tests {
                         let last = if count < 0 { r.len() } else { (first + count as usize).min(r.len()) };
                         s[r[first].0..r[last - 1].1].to_vec()
                     };
-                    assert_eq!(mid(s, start, count), want, "{s:?} {start} {count}");
+                    assert_eq!(mid(s, start, asked), want, "{s:?} {start} {asked}");
                 }
                 assert_eq!(codepoint(s, start), r.get((start - 1).max(-1) as usize).map_or(-1, |&(a, b)| match std::str::from_utf8(&s[a..b]) {
                     Ok(t) => i64::from(u32::from(t.chars().next().unwrap())),

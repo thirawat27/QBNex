@@ -319,8 +319,22 @@ fn fetch_repo(ep: &str, repo: &str, revision: &str, progress: &AtomicU64, total:
         }
         download(&file_url(ep, repo, commit, &f.name), &dest, repo, &f.name, progress, total, f.size)?;
     }
+    remove_unlisted(&dir, &files)?;
     fs::write(dir.join(COMPLETE), b"").map_err(|e| format!("cannot write to {}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+/// Removes the model files an unfinished download of an earlier commit left in `dir` and
+/// the listed commit does not have: a program that loads the folder would take them too.
+fn remove_unlisted(dir: &Path, files: &[RepoFile]) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    for name in entries.flatten().filter_map(|e| e.file_name().into_string().ok()) {
+        if is_model_file(&name) && !files.iter().any(|f| f.name == name) {
+            let path = dir.join(&name);
+            fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn file_url(ep: &str, repo: &str, revision: &str, file: &str) -> String {
@@ -979,6 +993,32 @@ mod tests {
         assert_eq!(fs::read(got.join("b.safetensors")).unwrap(), b"bbb");
         assert_eq!((p.load(Ordering::Relaxed), t.load(Ordering::Relaxed)), (8, 8));
         assert_eq!(rx.try_iter().filter(|s| s.path.ends_with("a.safetensors")).count(), 1, "the file that did not change is kept");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_of_an_earlier_commit_does_not_stay() {
+        let _g = env_lock();
+        let json = || "application/json".to_string();
+        let bin = || "application/octet-stream".to_string();
+        let list = |names: &[&str]| {
+            let files: Vec<String> = names.iter().map(|n| format!(r#"{{"rfilename":"{n}","size":3}}"#)).collect();
+            format!(r#"{{"siblings":[{}]}}"#, files.join(",")).into_bytes()
+        };
+        let (url, _rx) = start_scripted(vec![
+            (200, json(), vec![list(&["model-1.safetensors", "model-2.safetensors"])], false),
+            (200, bin(), vec![b"old".to_vec()], false),
+            (500, bin(), vec![b"down".to_vec()], false),
+            (200, json(), vec![list(&["model.safetensors"])], false),
+            (200, bin(), vec![b"new".to_vec()], false),
+        ]);
+        let dir = test_env(&url, "unlisted");
+        let r = parse_ref("hf:o/r").unwrap();
+        let (p, t) = counters();
+        fetch(&r, &p, &t).unwrap_err();
+        let got = fetch(&r, &p, &t).unwrap();
+        assert_eq!(fs::read(got.join("model.safetensors")).unwrap(), b"new");
+        assert!(!got.join("model-1.safetensors").exists());
         let _ = fs::remove_dir_all(dir);
     }
 

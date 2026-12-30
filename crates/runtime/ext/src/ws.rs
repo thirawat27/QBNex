@@ -775,9 +775,9 @@ mod imp {
         }
     }
 
-    /// Answers to pings kept while a message is on its way (over 500 of the longest): a
-    /// server that sends pings and does not read gets the newest.
-    const MAX_PONGS: usize = 64 * 1024;
+    /// Answers to pings kept while a message is on its way: a server that sends pings
+    /// (125 bytes at most) faster than it reads gets the newest.
+    const MAX_PONGS: usize = 512;
 
     fn run(mut w: Wire, mut buf: Vec<u8>, out: Receiver<Out>, inbox: Sender<Message>, ended: Arc<Mutex<Ended>>, held: &AtomicUsize, queued: &AtomicUsize) {
         let mut chunk = vec![0u8; 64 * 1024];
@@ -875,7 +875,7 @@ mod imp {
                                 return finish(&ended, code, reason, String::new());
                             }
                             9 => {
-                                if pongs.iter().map(Vec::len).sum::<usize>() >= MAX_PONGS {
+                                if pongs.len() >= MAX_PONGS {
                                     pongs.pop_front();
                                 }
                                 pongs.push_back(payload);

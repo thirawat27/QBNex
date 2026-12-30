@@ -58,8 +58,8 @@ fn read_limited(r: impl Read, size: u64, limit: u64) -> Result<Vec<u8>, String> 
     Ok(buf)
 }
 
-/// Extracts every member below `dest` (created if needed). Members whose
-/// names would leave `dest` (`../x`, absolute paths) are rejected.
+/// Extracts every member below `dest` (created if needed). A member whose name would
+/// leave `dest` (`../x`) is rejected, an absolute name is taken as one below `dest`.
 /// Returns the number of files written.
 pub fn extract(path: &Path, dest: &Path) -> Result<usize, String> {
     extract_limited(path, dest, MAX_EXTRACT)

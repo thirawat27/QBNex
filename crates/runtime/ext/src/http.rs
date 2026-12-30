@@ -175,8 +175,8 @@ fn head_of(resp: &ureq::http::Response<ureq::Body>) -> Vec<u8> {
 }
 
 /// Sends the request and follows redirects; the body is left unread. With
-/// `streaming` the timeout covers connecting, the response head and each read
-/// rather than the whole exchange.
+/// `streaming` the timeout covers connecting, each write, the response head and each
+/// read rather than the whole exchange.
 #[cfg(not(target_arch = "wasm32"))]
 fn open(
     method: &str,
@@ -212,7 +212,11 @@ fn open(
     macro_rules! timed {
         ($c:expr, $left:expr) => {
             if streaming {
-                $c.timeout_connect(Some($left)).timeout_recv_response(Some($left)).timeout_per_read(Some(timeout))
+                $c.timeout_connect(Some($left))
+                    .timeout_send_request(Some($left))
+                    .timeout_per_write(Some(timeout))
+                    .timeout_recv_response(Some($left))
+                    .timeout_per_read(Some(timeout))
             } else {
                 $c.timeout_global(Some($left))
             }
@@ -298,11 +302,13 @@ fn with_headers(mut b: ureq::http::request::Builder, headers: &str, same_origin:
     Ok(b)
 }
 
-/// Headers that carry the caller's credentials (the last two: the keys of the AI
-/// services, see `chat`).
+/// Headers that carry the caller's credentials: the standard ones, and by the end of their
+/// name those services make up (`X-Api-Key`, `api-key`, `X-Auth-Token`, `PRIVATE-TOKEN`).
 #[cfg(not(target_arch = "wasm32"))]
 fn is_credential_header(name: &str) -> bool {
-    ["authorization", "cookie", "proxy-authorization", "x-api-key", "x-goog-api-key"].iter().any(|h| name.eq_ignore_ascii_case(h))
+    let name = name.to_ascii_lowercase();
+    matches!(name.as_str(), "authorization" | "cookie" | "proxy-authorization")
+        || ["api-key", "apikey", "access-key", "token", "secret", "auth"].iter().any(|end| name.ends_with(end))
 }
 
 /// True when `url` starts with `<scheme>://`. A relative address can hold `://` later on
@@ -644,6 +650,29 @@ pub(crate) mod tests {
         drop(l);
         assert!(request("GET", &format!("http://127.0.0.1:{port}/"), "", b"", 2000).is_err());
         assert!(request("GET", "not a url", "", b"", 2000).is_err());
+    }
+
+    #[test]
+    fn a_server_that_stops_reading_ends_a_streamed_request() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        // accepts and never reads: the socket buffers fill up long before 64 MB
+        let server = std::thread::spawn(move || l.accept().map(|(s, _)| s));
+        let start = std::time::Instant::now();
+        let e = open("POST", &url, "", &vec![b'x'; 64 << 20], 500, None, true).unwrap_err();
+        assert!(e.to_lowercase().contains("timeout"), "{e}");
+        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
+        drop(server.join());
+    }
+
+    #[test]
+    fn credential_headers_are_known_by_their_names() {
+        for h in ["Authorization", "cookie", "X-Api-Key", "x-goog-api-key", "api-key", "X-Auth-Token", "PRIVATE-TOKEN", "X-Client-Secret"] {
+            assert!(is_credential_header(h), "{h}");
+        }
+        for h in ["Accept", "Content-Type", "User-Agent", "X-Request-Id", "Idempotency-Key", "Author"] {
+            assert!(!is_credential_header(h), "{h}");
+        }
     }
 
     /// The test server's key: qb-net's provider verifies only, so the server signs with
