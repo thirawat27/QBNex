@@ -141,7 +141,7 @@ SUB CheckBrackets (a$)
     IF b > 0 THEN Give_Error "Missing )"
 END SUB
 
-'Signs that do nothing: ++ is +, -+ is -, two minus signs after an operator go, and so does a
+'Signs that do nothing: ++ is +, -+ is -, two minus signs where a value starts go, and so does a
 'unary plus (QBasic accepts x = +5, PRINT +5, 2 * +3 and f(+1)). A "+" with nothing after it is
 'kept, so the usual error is still reported.
 SUB DropExtraSigns (a$, n)
@@ -152,9 +152,9 @@ SUB DropExtraSigns (a$, n)
         i = 1
         DO WHILE i <= n - 2
             drop = 0
-            IF getelement(a$, i + 1) = "-" AND getelement(a$, i + 2) = "-" THEN drop = isoperator(getelement(a$, i))
+            IF getelement(a$, i) = "-" AND getelement(a$, i + 1) = "-" THEN drop = IsUnaryAt(a$, i)
             IF drop THEN
-                removeelements a$, i + 1, i + 2, 0
+                removeelements a$, i, i + 1, 0
                 n = n - 2
             ELSE
                 i = i + 1
