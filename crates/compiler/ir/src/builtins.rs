@@ -346,7 +346,7 @@ pub static TABLE: &[Builtin] = &[
     b!("func__green32", [U32], I32),
     b!("func__blue32", [U32], I32),
     b!("func__alpha32", [U32], I32),
-    b!("func__palettecolor", [I32, I32, I32], I32),
+    b!("func__palettecolor", [I32, I32, I32], U32),
     b!("sub__palettecolor", [I32, U32, I32, I32]),
     b!("sub_graphics_get", [F80, F80, F80, F80, Ptr, Ptr, U32, I32]),
     b!("sub_graphics_put", [F80, F80, Ptr, Ptr, I32, U32, I32]),

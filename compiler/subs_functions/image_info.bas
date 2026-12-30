@@ -98,7 +98,7 @@ id.callname = "func__palettecolor"
 id.args = 2
 id.arg = MKL$(LONGTYPE - ISPOINTER) + MKL$(LONGTYPE - ISPOINTER)
 id.specialformat = "?[,?]"
-id.ret = LONGTYPE - ISPOINTER
+id.ret = ULONGTYPE - ISPOINTER
 id.hr_syntax = "_PALETTECOLOR(attributeNumber%, imgHandle&)"
 regid
 
