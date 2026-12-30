@@ -73,16 +73,8 @@ fn apply_derived(im: &mut ImgStruct, mode: u16) {
     im.cursor_x = 1;
     im.cursor_y = 1;
     im.top_row = 1;
-    let mut bottom = if mode != 0 {
-        (i32::from(im.height) / im.font as i32) as i16
-    } else {
-        im.height as i16
-    };
-    bottom = bottom.wrapping_sub(1);
-    if bottom <= 0 {
-        bottom = 1;
-    }
-    im.bottom_row = bottom;
+    // (the number of a built-in font is its height)
+    im.bottom_row = im.default_bottom_row(im.font as i32);
     if mode == 0 {
         return;
     }

@@ -212,12 +212,7 @@ impl Display {
             (*p).cursor_x = 1;
             (*p).cursor_y = 1;
             (*p).top_row = 1;
-            let fh = self.fontheight[f as usize].max(1);
-            (*p).bottom_row = if (*p).compatible_mode != 0 { ((*p).height as i32 / fh) as i16 } else { (*p).height as i16 };
-            (*p).bottom_row -= 1;
-            if (*p).bottom_row <= 0 {
-                (*p).bottom_row = 1;
-            }
+            (*p).bottom_row = (*p).default_bottom_row(self.fontheight[f as usize]);
         }
     }
 
@@ -1065,18 +1060,11 @@ impl Display {
             (*w).top_row = 1;
             // (rows of the font's height, as QB64: the font number is the height
             // only for the built-in 8, 14 and 16; _LOADFONT handles are 32 and up)
-            (*w).bottom_row = if (*w).text == 0 {
-                (i32::from((*w).height) / self.fontheight.get((*w).font as usize).copied().unwrap_or(0).max(1)) as i16
-            } else {
-                (*w).height as i16
-            };
-            if (*w).cursor_y > (*w).bottom_row {
+            let fh = self.fontheight.get((*w).font as usize).copied().unwrap_or(0);
+            if (*w).cursor_y > (*w).text_rows(fh) {
                 (*w).cursor_y = 1;
             }
-            (*w).bottom_row -= 1;
-            if (*w).bottom_row <= 0 {
-                (*w).bottom_row = 1;
-            }
+            (*w).bottom_row = (*w).default_bottom_row(fh);
         }
     }
 

@@ -155,6 +155,7 @@ pub fn zone_spaces(col: i32, width: i32) -> Option<i32> {
 /// Fills the rectangle with `color`, as much of it as lies inside the image: an image
 /// lower than one character still has a text row 1 (`bottom_row` is at least 1).
 unsafe fn fill_rows(w: *mut ImgStruct, x1: i32, y1: i32, x2: i32, y2: i32, color: u32) {
+    let (x1, y1) = (x1.max(0), y1.max(0));
     let (x2, y2) = (x2.min((*w).width as i32 - 1), y2.min((*w).height as i32 - 1));
     if x1 <= x2 && y1 <= y2 {
         qb_gfx_fast_boxfill(w, x1, y1, x2, y2, color);
@@ -473,18 +474,17 @@ pub unsafe fn view_print(h: &mut dyn Host, top: i32, bottom: i32, passed: i32) {
         return;
     }
     let w = wp(h);
-    let mut maxrows = (*w).height as i32;
-    if (*w).text == 0 {
-        maxrows /= h.font_height((*w).font);
-    }
+    let fh = h.font_height((*w).font);
     if passed == 0 {
         (*w).top_row = 1;
         set_cy(w, 1);
-        (*w).bottom_row = maxrows as i16;
+        (*w).bottom_row = (*w).text_rows(fh);
         (*w).cursor_x = 1;
         (*w).holding_cursor = 0;
         return;
     }
+    // (rows that are asked for must fit whole)
+    let maxrows = if (*w).text != 0 { i32::from((*w).height) } else { i32::from((*w).height) / fh.max(1) };
     if top <= 0 || top > maxrows || bottom < top || bottom > maxrows {
         h.error(code::ILLEGAL_FUNCTION_CALL);
         return;
