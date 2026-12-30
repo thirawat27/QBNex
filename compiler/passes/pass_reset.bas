@@ -78,6 +78,7 @@ wholeline$ = ""
 diagnosticSourceLine = ""
 classSyntaxSourceLine = ""
 linefragment$ = ""
+continuelinefrom = 0 'the statement that started the compile again may have had others after it
 idn = 0
 tempSharedIds$ = ""
 localHashItems$ = ""
