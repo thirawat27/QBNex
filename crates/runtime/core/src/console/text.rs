@@ -791,38 +791,41 @@ pub unsafe fn screen(h: &mut dyn Host, y: i32, x: i32, mut returncol: i32, passe
         return 0;
     }
     let (x, y) = (x - 1, y - 1);
-    let mut sig = Vec::with_capacity((fw * fh) as usize);
-    let mut firstcol = 0u32;
-    let mut blank = true;
+    let mut cell = Vec::with_capacity((fw * fh) as usize);
     for y2 in 0..fh {
         for x2 in 0..fw {
-            let mut col = crate::gfx::point::point(&*r, x * fw + x2, y * fh + y2);
-            if col != 0 {
-                if blank {
-                    blank = false;
-                    firstcol = col;
-                }
-                col = 255;
-            }
-            sig.push(col as u8);
+            cell.push(crate::gfx::point::point(&*r, x * fw + x2, y * fh + y2));
         }
     }
-    if blank {
-        return if returncol != 0 { 1 } else { 32 };
-    }
-    for i in 0..256usize {
-        let glyph: &[u8] = match f {
-            8 => &charset8x8[i * 64..],
-            14 => &charset8x16[i * 128 + 8..],
-            _ => &charset8x16[i * 128..],
-        };
-        if glyph[..sig.len()] == sig[..] {
-            return if returncol != 0 { firstcol } else { i as u32 };
-        }
-    }
-    if returncol != 0 {
-        0
+    let first = cell[0];
+    let second = cell.iter().copied().find(|c| *c != first);
+    // The background of a palette image is 0. On a 32-bit image it is the present one, or, when
+    // that has changed since the text was printed, one of the two colours of the cell.
+    let backgrounds = if (*r).bytes_per_pixel == 1 {
+        [Some(0), None, None]
     } else {
-        32
+        let present = (*r).background_color;
+        [Some(present).filter(|c| second.is_none() || cell.contains(c)), Some(first), second]
+    };
+    if second.is_none() && (first == 0 || Some(first) == backgrounds[0]) {
+        return match (returncol, first) {
+            (0, _) => 32,
+            (_, 0) => 1,
+            (_, colour) => colour,
+        };
     }
+    for background in backgrounds.into_iter().flatten() {
+        for i in 0..256usize {
+            let glyph: &[u8] = match f {
+                8 => &charset8x8[i * 64..],
+                14 => &charset8x16[i * 128 + 8..],
+                _ => &charset8x16[i * 128..],
+            };
+            if glyph.iter().zip(&cell).all(|(g, c)| (*g != 0) == (*c != background)) {
+                let ink = cell.iter().copied().find(|c| *c != background).unwrap_or(0);
+                return if returncol != 0 { ink } else { i as u32 };
+            }
+        }
+    }
+    if returncol != 0 { 0 } else { 32 }
 }

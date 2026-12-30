@@ -1,0 +1,1 @@
+Legacy SCREEN() compared the pixels of a 32-bit image with 0, so every character was 219. Expected output written by hand.
