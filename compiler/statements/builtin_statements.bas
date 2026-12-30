@@ -221,43 +221,7 @@ END IF '"print"
 
 IF firstelement$ = "PRINT" OR firstelement$ = "LPRINT" THEN
     IF secondelement$ <> "USING" THEN 'check to see if we need to auto-add semicolons
-        elementon = 2
-redosemi:
-        FOR i = elementon TO n - 1
-            nextchar$ = getelement$(a$, i + 1)
-            temp1$ = getelement$(a$, i)
-            'no implied ; next to a relational/logical operator: PRINT a$ < "K", PRINT "abc" = "abc"
-            IF INSTR(" = < > <> <= >= => =< AND OR XOR EQV IMP MOD NOT ", " " + nextchar$ + " ") THEN GOTO redosemi_next
-            IF INSTR(" = < > <> <= >= => =< AND OR XOR EQV IMP MOD NOT * / \ ^ ", " " + temp1$ + " ") THEN GOTO redosemi_next
-            IF nextchar$ <> ";" AND nextchar$ <> "," AND nextchar$ <> "+" AND nextchar$ <> ")" THEN
-                beginpoint = INSTR(beginpoint, temp1$, CHR$(34))
-                endpoint = INSTR(beginpoint + 1, temp1$, CHR$(34) + ",")
-                IF beginpoint <> 0 AND endpoint <> 0 THEN 'if we have both positions
-                    'Quote without semicolon check (like PRINT "abc"123)
-                    textlength = endpoint - beginpoint - 1
-                    textvalue$ = MID$(temp1$, endpoint + 2, LEN(LTRIM$(STR$(textlength))))
-                    IF VAL(textvalue$) = textlength THEN
-                        insertelements a$, i, ";"
-                        insertelements ca$, i, ";"
-                        n = n + 1
-                        elementon = i + 2 'just a easy way to reduce redundant calls to the routine
-                        GOTO redosemi
-                    END IF
-                END IF
-                IF temp1$ <> "USING" THEN
-                    IF LEFT$(LTRIM$(nextchar$), 1) = CHR$(34) THEN
-                        IF temp1$ <> ";" AND temp1$ <> "," AND temp1$ <> "+" AND temp1$ <> "(" THEN
-                            insertelements a$, i, ";"
-                            insertelements ca$, i, ";"
-                            n = n + 1
-                            elementon = i + 2 'just a easy way to reduce redundant calls to the routine
-                            GOTO redosemi
-                        END IF
-                    END IF
-                END IF
-            END IF
-redosemi_next:
-        NEXT
+        AddImpliedSemicolons a$, ca$, n
     END IF
 
     xprint a$, ca$, n

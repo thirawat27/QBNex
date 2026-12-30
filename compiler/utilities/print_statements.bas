@@ -26,6 +26,33 @@ FUNCTION OutputFileNumber& (ca$, n)
     OutputFileNumber& = i + 1
 END FUNCTION
 
+'Adds the ; that a PRINT may leave out next to a string literal (PRINT "x is"x"!"), but none
+'next to a relational or logical operator: PRINT a$ < "K", PRINT "abc" = "abc".
+SUB AddImpliedSemicolons (a$, ca$, n)
+    DIM i AS LONG, needed AS LONG, this$, after$, relations$
+    relations$ = " = < > <> <= >= => =< AND OR XOR EQV IMP MOD NOT "
+    i = 2
+    DO WHILE i < n
+        this$ = getelement$(a$, i)
+        after$ = getelement$(a$, i + 1)
+        needed = 0
+        IF INSTR(relations$ + "; , + ) ", " " + after$ + " ") = 0 AND INSTR(relations$ + "* / \ ^ ", " " + this$ + " ") = 0 THEN
+            IF LEFT$(this$, 1) = CHR$(34) THEN
+                needed = -1
+            ELSEIF LEFT$(after$, 1) = CHR$(34) THEN
+                needed = (INSTR(" USING ; , + ( ", " " + this$ + " ") = 0)
+            END IF
+        END IF
+        IF needed THEN
+            insertelements a$, i, ";"
+            insertelements ca$, i, ";"
+            n = n + 1
+            i = i + 1
+        END IF
+        i = i + 1
+    LOOP
+END SUB
+
 'The items of a PRINT from element first on: they are checked, and variables they create
 'are made. With emit the code is made here too (lp = 1: for LPRINT); a PRINT # makes its own
 'with IrPrintItems.
