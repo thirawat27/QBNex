@@ -190,10 +190,7 @@ udtenext(i2) = 0
 
 
 'begin compilation
-FOR closeall = 1 TO 255
-    IF closeall <> 26 THEN CLOSE closeall 'keep the temp folder lock (#26): closing it lets a parallel qb take the folder
-NEXT
-'temp folder lock #26 stays held (no close/relock window)
+CloseCompilerFiles 0
 
 
 ioFailed = 0
