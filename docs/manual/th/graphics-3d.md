@@ -64,13 +64,18 @@ GPU ใช้ผ่าน Direct3D 12 บน Windows, Vulkan บน Windows แ�
 `QB_GPU=opengl,verbose` จะพิมพ์บอกด้วยว่าใช้อะไร ทุกแบบวาดภาพได้เหมือนกัน
 ส่วน `SUB _GL` มี OpenGL context ของตัวเอง ไม่ขึ้นกับค่านี้
 
-## 3 มิติระดับสูง: model, กล้อง, แสง (ทดลอง)
+## 3 มิติระดับสูง: model, กล้อง, แสง
 
-คอมไพเลอร์รู้จักคำสั่งและฟังก์ชันเหล่านี้แล้ว build มาตรฐานวาดด้วย GPU
-ผ่าน wgpu หรือด้วย adapter แบบ software (WARP, llvmpipe) เมื่อไม่มี GPU
-ถ้าไม่มี adapter เลยหรือตั้ง `QB_GPU=off` คำสั่งทั้งหมดยังรันได้
-และไม่เกิด error ถ้าอาร์กิวเมนต์ถูกต้อง แต่ `_DRAW3D` จะไม่วาดอะไร และ `_GPU3D` คืน 0
-error เหมือนกันทุก build คือ handle ของ
+คำสั่งเหล่านี้ใช้ได้บนทุกเครื่องและใน[เบราว์เซอร์](web.md) โดยวาดด้วย GPU
+หรือด้วย adapter แบบ software (WARP, llvmpipe) เมื่อไม่มี GPU
+ถ้าไม่มี adapter เลย ตั้ง `QB_GPU=off` หรือรันในเบราว์เซอร์ CPU จะวาดภาพเดียวกันให้
+มีแค่ `_SHADER` ที่ต้องใช้ GPU: ในกรณีเหล่านี้ `_GPU3D` คืน 0 และ mesh ที่ใช้ shader
+จะวาดด้วยแสงปกติ จึงควรเช็ก `_GPU3D` เฉพาะในโปรแกรมที่ขาด shader ไม่ได้
+
+`_LOADMODEL` อ่านรูปทรง สีพื้น และ texture ของไฟล์ glTF แต่ไม่อ่าน skin และ animation
+ให้ขยับ model ด้วย `_DRAW3D`
+
+error เหมือนกันทุกที่ คือ handle ของ
 mesh, แสง หรือ shader ที่ไม่มีอยู่ได้ error 258 และอาร์กิวเมนต์ผิดได้ error 5
 (เช่น kind ของ `_LIGHT` ที่ไม่ใช่ 1 หรือ 2, ทิศของแสงแบบทิศทางเป็นเวกเตอร์ศูนย์,
 eye = target ใน `_CAMERA`, มุมมองนอกช่วง 1-179 หรือ near >= far ใน
@@ -78,7 +83,6 @@ eye = target ใน `_CAMERA`, มุมมองนอกช่วง 1-179 ห
 
 ```basic
 SCREEN _NEWIMAGE(800, 600, 32)
-IF _GPU3D = 0 THEN PRINT "no GPU: 3D statements do nothing"
 
 box& = _MESHCUBE(1)
 floor& = _MESHPLANE(20, 20)
@@ -125,6 +129,6 @@ _FREEMESH box&: _FREELIGHT lamp&
 | `_LIGHT(kind&, x, y, z, colour~&, intensity! [, range!])` | แหล่งแสง: kind 1 = ทิศทาง (x, y, z คือทิศ), 2 = จุด (x, y, z คือตำแหน่ง) |
 | `_LIGHTON l&, on&` · `_FREELIGHT l&` | เปิดปิด (เปิดพร้อมกันได้สูงสุด 8 ดวง), คืนหน่วยความจำ |
 | `_CLEAR3D [colour~&]` | ล้างสีและ depth ของชั้น 3 มิติ |
-| `_GPU3D` | คืน -1 เมื่อวาด 3 มิติได้ |
+| `_GPU3D` | คืน -1 เมื่อ GPU วาด 3 มิติ (ใช้ `_SHADER` ได้) และ 0 เมื่อ CPU วาดแทน |
 | `_SHADER(wgsl$)` · `_SHADERERROR$` | คอมไพล์ฟังก์ชัน WGSL `fn shade(i: ShadeIn) -> vec4<f32>` คืน -1 เมื่อคอมไพล์ไม่ผ่าน และ `_SHADERERROR$` บอกบรรทัด คอลัมน์ และเหตุผล ส่วน runner ที่ build โดยไม่มี `gpu` (`QBNEX_GPU=0`) จะคืน handle โดยไม่ตรวจโค้ด |
 | `_SHADERPARAM sh&, index&, value!` · `_MESHSHADER m&, sh&` · `_FREESHADER sh&` | ตั้งพารามิเตอร์ 1 ใน 16 ตัว, วาด mesh ด้วย shader นั้น (0 = แสงปกติ), คืนหน่วยความจำ |

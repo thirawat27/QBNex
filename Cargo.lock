@@ -3843,13 +3843,11 @@ dependencies = [
  "bytemuck",
  "glam",
  "naga 31.0.1",
- "png",
  "pollster",
  "qb-ffi",
- "serde_json",
+ "qb-scene",
  "wgpu 31.0.1",
  "winit",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -3966,6 +3964,7 @@ dependencies = [
  "qb-ffi",
  "qb-float80",
  "qb-gpu",
+ "qb-scene",
  "skrifa 0.50.0",
  "softbuffer",
  "windows-sys 0.61.2",
@@ -3974,6 +3973,17 @@ dependencies = [
  "xkbcommon-dl",
  "zbus",
  "zlib-rs",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "qb-scene"
+version = "3.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "png",
+ "serde_json",
  "zune-jpeg",
 ]
 

@@ -12,6 +12,7 @@ members = [
     "crates/engine/payload",
     "crates/engine/stub",
     "crates/runtime/gpu",
+    "crates/runtime/scene",
     "crates/runtime/float80",
     "crates/engine/ffi",
     "crates/compiler/syntax",

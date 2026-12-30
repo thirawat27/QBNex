@@ -5,12 +5,10 @@
 //! `_FREELIGHT`, `_CLEAR3D`, `_GPU3D`). Design: `docs/dev/3d-api.md`.
 //!
 //! Handles and state live here; `qb-exec` calls the `qb_3d_*` functions.
-//! `_DRAW3D` queues a draw; `_DISPLAY` (seen through [`frame_done`], called
-//! by the frame capture hook every `_DISPLAY`) turns the queue into the shown
-//! 3D layer. The layer is rendered on the GPU (feature `gpu`,
-//! `qb_gpu::scene`) into a transparent image and blended over a frame by
-//! [`compose`], and over captured frames. Without the feature or an adapter every statement still
-//! works (handles, errors) but nothing is drawn and `_GPU3D` is 0.
+//! `_DRAW3D` queues a draw; `_DISPLAY` ([`frame_done`]) turns the queue into the shown
+//! 3D layer: a transparent image that [`compose`] blends over a frame, and over captured
+//! frames. The graphics card draws it (feature `gpu`, `qb_gpu::scene`), or the processor
+//! (`qb_scene::soft`) when there is no usable card, and in the browser.
 //!
 //! Errors: an unknown mesh/light handle is error 258 (invalid handle),
 //! bad arguments error 5. Functions creating handles return -1 on failure.
@@ -18,27 +16,20 @@
 use crate::error::code;
 use std::sync::Mutex;
 
+use qb_scene::camera::{Camera, Projection};
+use qb_scene::glam::Vec3;
+use qb_scene::{Image, Light, Lighting, Material, Model, transform};
 
 /// Draws queued in one frame at most (a runaway loop without `_DISPLAY`).
 const MAX_QUEUE: usize = 1 << 20;
 
-#[derive(Debug, Clone, PartialEq)]
-enum Shape {
-    Gltf(Vec<u8>),
-    Cube(f32),
-    Plane(f32, f32),
-    Built { pos: Vec<[f32; 3]>, uv: Vec<[f32; 2]>, idx: Vec<u32> },
-}
-
 struct Mesh {
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
-    shape: Shape,
-    color: Option<[f32; 4]>,
-    texture: Option<(Vec<u32>, u32, u32)>,
+    model: Model,
     /// `_MESHSHADER` handle, 0 = lit
     shader: i32,
+    /// the model on the graphics card, from its first draw on; `Some(None)`: too large for it
     #[cfg(feature = "gpu")]
-    model: Option<Option<qb_gpu::scene::Model>>,
+    on_card: Option<Option<qb_gpu::scene::Model>>,
 }
 
 /// A `_SHADER`: the 16 `_SHADERPARAM` values and (with a GPU layer) the
@@ -100,6 +91,18 @@ struct State {
     clear: u32,
     /// bumped whenever what the shown layer looks like may change
     generation: u64,
+    /// the layer the processor drew last
+    drawn: Option<Layer>,
+}
+
+/// A 3D layer: `0xAARRGGBB`, colours multiplied by their alpha, transparent where nothing
+/// was drawn.
+struct Layer {
+    /// [`State::generation`] when it was drawn
+    generation: u64,
+    size: (u32, u32),
+    px: Vec<u32>,
+    renderer: qb_scene::soft::Renderer,
 }
 
 const DEFAULT_CAMERA: Camera3 = Camera3 { eye: [0.0, 0.0, 5.0], target: [0.0; 3], fov_or_height: 60.0, ortho: false, near: 0.1, far: 1000.0 };
@@ -117,6 +120,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     shown: Vec::new(),
     clear: 0,
     generation: 0,
+    drawn: None,
 });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -144,20 +148,15 @@ fn slot<T>(v: &mut [Option<T>], h: i32) -> Option<&mut T> {
     v.get_mut(h as usize - 1).and_then(Option::as_mut)
 }
 
-fn new_mesh(shape: Shape) -> Mesh {
-    Mesh {
-        shape,
-        color: None,
-        texture: None,
+fn add_mesh(model: Model) -> i32 {
+    let mut s = state();
+    let mesh = Mesh {
+        model,
         shader: 0,
         #[cfg(feature = "gpu")]
-        model: None,
-    }
-}
-
-fn add_mesh(shape: Shape) -> i32 {
-    let mut s = state();
-    add(&mut s.meshes, new_mesh(shape))
+        on_card: None,
+    };
+    add(&mut s.meshes, mesh)
 }
 
 /// Resets everything (tests, `RUN`).
@@ -174,6 +173,7 @@ pub fn reset() {
     s.queue.clear();
     s.shown.clear();
     s.clear = 0;
+    s.drawn = None;
     s.generation += 1;
 }
 
@@ -209,7 +209,8 @@ pub fn light(h: i32) -> Option<Light3> {
 
 // ---- the statements and functions ----------------------------------------------
 
-/// `_GPU3D`: -1 when 3D can be drawn (feature `gpu` and an adapter), else 0.
+/// `_GPU3D`: -1 when the graphics card draws 3D (feature `gpu` and an adapter), so that a
+/// `_SHADER` works; 0 when the processor draws it, without `_SHADER`s.
 pub fn qb_3d_available() -> i32 {
     #[cfg(feature = "gpu")]
     {
@@ -226,27 +227,7 @@ pub fn qb_3d_available() -> i32 {
 pub fn qb_3d_load_model(path: &[u8]) -> i32 {
     // as OPEN reads a name: "models\ship.glb" on Linux and macOS, any bytes on Unix
     let Ok(bytes) = crate::hostfs::read(&crate::gfs::user_path(path)) else { return -1 };
-    let is_glb = bytes.starts_with(b"glTF");
-    let is_json = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
-    if !is_glb && !is_json {
-        return -1;
-    }
-    // With a GPU the model is checked by building it, and that model is kept
-    // (it used to be parsed and uploaded again at its first draw).
-    #[cfg(feature = "gpu")]
-    let model = match gpu::with(|g| qb_gpu::scene::Model::from_gltf(&g.gpu, &bytes)) {
-        Some(Err(_)) => return -1,
-        Some(Ok(m)) => Some(m),
-        None => None,
-    };
-    #[allow(unused_mut)]
-    let mut mesh = new_mesh(Shape::Gltf(bytes));
-    #[cfg(feature = "gpu")]
-    if let Some(m) = model {
-        mesh.model = Some(Some(m));
-    }
-    let mut s = state();
-    add(&mut s.meshes, mesh)
+    Model::from_gltf(&bytes).map_or(-1, add_mesh)
 }
 
 /// `_MESHCUBE(size!)`.
@@ -254,7 +235,7 @@ pub fn qb_3d_mesh_cube(size: f32) -> i32 {
     if !(size.is_finite() && size > 0.0) {
         return -1;
     }
-    add_mesh(Shape::Cube(size))
+    add_mesh(Model::cube(size, Material::default()))
 }
 
 /// `_MESHPLANE(width!, depth!)`.
@@ -262,7 +243,7 @@ pub fn qb_3d_mesh_plane(w: f32, d: f32) -> i32 {
     if !(w.is_finite() && d.is_finite() && w > 0.0 && d > 0.0) {
         return -1;
     }
-    add_mesh(Shape::Plane(w, d))
+    add_mesh(Model::plane(w, d, Material::default()))
 }
 
 /// `_MESHBEGIN`: starts a mesh built vertex by vertex (drops an unfinished one).
@@ -299,22 +280,21 @@ pub fn qb_3d_mesh_triangle(a: i32, b: i32, c: i32) -> i32 {
 
 /// `_MESHEND`: the built mesh's handle; -1 without `_MESHBEGIN` or triangles.
 pub fn qb_3d_mesh_end() -> i32 {
-    let mut s = state();
-    let Some(b) = s.builder.take() else { return -1 };
+    let Some(b) = state().builder.take() else { return -1 };
     if b.idx.is_empty() {
         return -1;
     }
-    add(&mut s.meshes, new_mesh(Shape::Built { pos: b.pos, uv: b.uv, idx: b.idx }))
+    Model::from_arrays(&b.pos, &[], &b.uv, &b.idx, Material::default(), None).map_or(-1, add_mesh)
 }
 
 /// `_MESHCOLOR mesh&, colour~&` (`_RGBA32` value; multiplies the texture).
 pub fn qb_3d_mesh_color(h: i32, color: u32) -> i32 {
     let mut s = state();
     let Some(m) = slot(&mut s.meshes, h) else { return code::INVALID_HANDLE };
-    m.color = Some(rgba(color));
-    // a built model keeps its buffers and textures: only the colour changes
+    m.model.set_color(rgba(color));
+    // a model on the card keeps its buffers and textures: only the colour changes
     #[cfg(feature = "gpu")]
-    if let Some(Some(model)) = m.model.as_mut() {
+    if let Some(Some(model)) = m.on_card.as_mut() {
         model.set_color(rgba(color));
     }
     s.generation += 1;
@@ -326,13 +306,19 @@ pub fn qb_3d_mesh_texture(h: i32, px: &[u32], w: i32, hh: i32) -> i32 {
     if w <= 0 || hh <= 0 || px.len() < w as usize * hh as usize {
         return code::ILLEGAL_FUNCTION_CALL;
     }
-    let v = px[..w as usize * hh as usize].to_vec();
+    let rgba = px[..w as usize * hh as usize]
+        .iter()
+        .flat_map(|p| {
+            let [b, g, r, a] = p.to_le_bytes();
+            [r, g, b, a]
+        })
+        .collect();
     let mut s = state();
     let Some(m) = slot(&mut s.meshes, h) else { return code::INVALID_HANDLE };
-    m.texture = Some((v, w as u32, hh as u32));
+    m.model.set_texture(Image { width: w as u32, height: hh as u32, rgba });
     #[cfg(feature = "gpu")]
     {
-        m.model = None;
+        m.on_card = None;
     }
     s.generation += 1;
     0
@@ -354,7 +340,7 @@ pub fn qb_3d_free_mesh(h: i32) -> i32 {
 /// `_SHADER(wgsl$)`: user WGSL defining `fn shade(i: ShadeIn) -> vec4<f32>`
 /// (see `qb_gpu::scene::Shader`). Returns the handle, or -1 when it does not
 /// compile (`_SHADERERROR$` tells why). Without the `gpu` feature the text is
-/// kept unchecked.
+/// kept unchecked. A mesh drawn by the processor gets the default light instead.
 pub fn qb_3d_shader(src: &[u8]) -> i32 {
     #[cfg_attr(not(feature = "gpu"), allow(unused_variables))]
     let text = String::from_utf8_lossy(src).into_owned();
@@ -550,7 +536,6 @@ pub fn idle() -> bool {
 
 /// `layer` over `frame`. Drawing onto the transparent layer has multiplied its colours by
 /// their alpha already (unlike the source of `raster::blend`).
-#[cfg(feature = "gpu")]
 fn over(frame: u32, layer: u32) -> u32 {
     let la = layer >> 24;
     let ch = |shift: u32| {
@@ -560,18 +545,78 @@ fn over(frame: u32, layer: u32) -> u32 {
     ((la + (frame >> 24)).min(255) << 24) | ch(16) | ch(8) | ch(0)
 }
 
-/// Blends the shown layer over `frame`; no-op without a GPU or a layer.
+/// Blends the shown layer over `frame`; a no-op when there is none.
 pub fn compose(frame: &mut [u32], w: u32, h: u32) {
-    #[cfg(feature = "gpu")]
-    gpu::layer(w, h, |layer| {
-        for (d, &l) in frame.iter_mut().zip(layer.iter()) {
+    let blend = |layer: &[u32]| {
+        for (d, &l) in frame.iter_mut().zip(layer) {
             if l >> 24 != 0 {
                 *d = over(*d, l);
             }
         }
-    });
-    #[cfg(not(feature = "gpu"))]
-    let _ = (frame, w, h);
+    };
+    let mut s = state();
+    if s.shown.is_empty() && s.clear == 0 {
+        return;
+    }
+    #[cfg(feature = "gpu")]
+    let blend = match gpu::layer(&mut s, w, h, blend) {
+        Ok(()) => return,
+        Err(blend) => blend,
+    };
+    s.draw(w, h, blend);
+}
+
+impl State {
+    fn camera(&self) -> Camera {
+        let c = &self.camera;
+        let projection = if c.ortho {
+            Projection::Orthographic { height: c.fov_or_height, near: c.near, far: c.far }
+        } else {
+            Projection::Perspective { fov_y: c.fov_or_height.to_radians(), near: c.near, far: c.far }
+        };
+        let eye = Vec3::from(c.eye);
+        let target = Vec3::from(c.target);
+        // looking straight up or down: pick another up vector
+        let dir = (target - eye).normalize_or_zero();
+        let up = if dir.cross(Vec3::Y).length_squared() < 1e-6 { Vec3::Z } else { Vec3::Y };
+        Camera { eye, target, up, projection }
+    }
+
+    fn lighting(&self) -> Lighting {
+        if !self.lights_touched {
+            return Lighting::default();
+        }
+        let light = |l: &Light3| {
+            if l.kind == 1 {
+                Light::Directional { direction: Vec3::from(l.v), color: l.color, intensity: l.intensity }
+            } else {
+                Light::Point { position: Vec3::from(l.v), color: l.color, intensity: l.intensity, range: l.range }
+            }
+        };
+        Lighting { ambient: self.ambient, lights: self.lights.iter().flatten().filter(|l| l.on).map(light).collect() }
+    }
+
+    /// The meshes of the shown draws with their places.
+    fn placed(&self) -> impl Iterator<Item = (&Mesh, qb_scene::glam::Mat4)> {
+        self.shown.iter().filter_map(|d| {
+            let [x, y, z, rx, ry, rz, sx, sy, sz] = d.t;
+            let at = transform(Vec3::new(x, y, z), Vec3::new(rx, ry, rz), Vec3::new(sx, sy, sz));
+            Some((self.meshes.get(d.mesh as usize - 1)?.as_ref()?, at))
+        })
+    }
+
+    /// Gives `f` the shown layer drawn by the processor; kept while nothing changes.
+    fn draw(&mut self, w: u32, h: u32, f: impl FnOnce(&[u32])) {
+        let mut layer = self.drawn.take().unwrap_or_else(|| Layer { generation: self.generation.wrapping_sub(1), size: (0, 0), px: Vec::new(), renderer: Default::default() });
+        if (layer.generation, layer.size) != (self.generation, (w, h)) {
+            let instances: Vec<_> = self.placed().map(|(m, transform)| qb_scene::soft::Instance { model: &m.model, transform }).collect();
+            layer.px.resize(w as usize * h as usize, 0);
+            layer.renderer.render(&mut layer.px, w, h, &self.camera(), &self.lighting(), rgba(self.clear), &instances);
+            (layer.generation, layer.size) = (self.generation, (w, h));
+        }
+        f(&layer.px);
+        self.drawn = Some(layer);
+    }
 }
 
 /// Capture hook: composes the shown layer into a frame record's 32-bit pixels.
@@ -593,11 +638,9 @@ mod gpu {
     //! The GPU side: the shared headless device (batched 3D `_MAPTRIANGLE`
     //! draws on it too), models built lazily, the layer cache.
 
-    use super::{rgba, state, Camera3, Light3, Mesh, Shape};
-    use qb_gpu::glam::Vec3;
-    use qb_gpu::scene::{transform, Image, Instance, Light, Lighting, Material, Model, SceneRenderer};
-    use qb_gpu::three::{Camera, Projection};
-    use qb_gpu::{wgpu, Gpu, Target};
+    use super::{State, rgba};
+    use qb_gpu::scene::{Instance, Model, SceneRenderer};
+    use qb_gpu::{Gpu, Target, wgpu};
     use std::sync::{Arc, Mutex};
 
     pub(super) struct Side {
@@ -619,14 +662,14 @@ mod gpu {
 
     /// Runs `f` with the GPU (taken on first use); `None` without an adapter,
     /// or after the device reported an error, here or in the other user of the
-    /// shared device (3D is then off, `_GPU3D` = 0, and the device is let go).
+    /// shared device (the device is let go and the processor draws).
     pub(super) fn with<T>(f: impl FnOnce(&mut Side) -> T) -> Option<T> {
         let mut g = SIDE.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none() {
             *g = Some(Gpu::shared_headless().map(side));
         }
         if g.as_ref().and_then(Option::as_ref).is_some_and(|s| s.gpu.failed()) {
-            eprintln!("qb-runtime: GPU error; 3D drawing is off");
+            eprintln!("qb-runtime: GPU error; the processor draws 3D from now on");
             *g = Some(None);
         }
         g.as_mut().and_then(Option::as_mut).map(f)
@@ -638,6 +681,12 @@ mod gpu {
         *SIDE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    /// Leaves the drawing to the processor, as on a computer without an adapter.
+    #[cfg(test)]
+    pub(super) fn turn_off() {
+        *SIDE.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
+    }
+
     /// A device of its own, for a test that breaks it: breaking the shared
     /// one would turn off the GPU for the other tests drawing on it.
     #[cfg(test)]
@@ -645,141 +694,66 @@ mod gpu {
         *SIDE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Gpu::headless().map(|gpu| side(Arc::new(gpu))));
     }
 
-    fn build(gpu: &Gpu, m: &Mesh) -> Option<Model> {
-        let mat = Material { base_color: m.color.unwrap_or([1.0; 4]), texture: None };
-        let mut model = match &m.shape {
-            Shape::Gltf(b) => {
-                let mut md = Model::from_gltf(gpu, b).ok()?;
-                if let Some(c) = m.color {
-                    md.set_color(c);
-                }
-                md
+    /// Runs `f` on the shown layer drawn by the card (kept for the next frame, not copied).
+    /// Gives `f` back when it cannot draw it: no adapter, an error, a mesh too large.
+    pub(super) fn layer<F: FnOnce(&[u32])>(s: &mut State, w: u32, h: u32, f: F) -> Result<(), F> {
+        let mut f = Some(f);
+        with(|side| draw(side, s, w, h).map(|px| f.take().map(|f| f(px))));
+        f.map_or(Ok(()), Err)
+    }
+
+    fn draw<'a>(side: &'a mut Side, s: &mut State, w: u32, h: u32) -> Option<&'a [u32]> {
+        let generation = s.generation;
+        if side.cache.as_ref().is_none_or(|c| (c.0, c.1, c.2) != (generation, w, h)) {
+            let old = side.cache.take().map(|c| c.3).unwrap_or_default();
+            side.cache = Some((generation, w, h, render(side, s, w, h, old)?));
+        }
+        side.cache.as_ref().map(|c| c.3.as_slice())
+    }
+
+    /// Draws the layer into `px`, the pixels of an earlier one.
+    fn render(side: &mut Side, s: &mut State, w: u32, h: u32, mut px: Vec<u32>) -> Option<Vec<u32>> {
+        let gpu = &side.gpu;
+        for d in &s.shown {
+            let Some(Some(m)) = s.meshes.get_mut(d.mesh as usize - 1) else { continue };
+            // (a mesh too large for the card: the processor draws the scene)
+            let on_card = m.on_card.get_or_insert_with(|| Model::new(gpu, &m.model).ok()).as_mut()?;
+            // _MESHSHADER: the compiled shader and its parameters
+            let sh = s.shaders.get(m.shader.max(1) as usize - 1).and_then(Option::as_ref).filter(|_| m.shader > 0);
+            on_card.shader = sh.map(|e| (e.compiled.clone(), e.params));
+        }
+        let instances: Vec<Instance> = s.placed().filter_map(|(m, transform)| Some(Instance { model: m.on_card.as_ref()?.as_ref()?, transform })).collect();
+        // the target, the readback buffer and the pixel vector are reused from frame to frame
+        if side.target.as_ref().is_none_or(|t| t.0 != (w, h)) {
+            side.target = Some(((w, h), Target::offscreen_with_format(gpu, w, h, wgpu::TextureFormat::Bgra8Unorm)));
+        }
+        let (_, target) = side.target.as_mut()?;
+        let renderer = side.renderer.get_or_insert_with(|| SceneRenderer::new(gpu, wgpu::TextureFormat::Bgra8Unorm));
+        let frame = target.frame(gpu)?;
+        // premultiplied, as what is drawn over it
+        let [r, g, b, a] = rgba(s.clear).map(f64::from);
+        let clear = wgpu::Color { r: r * a, g: g * a, b: b * a, a };
+        renderer.render(gpu, &frame, &s.camera(), &s.lighting(), Some(clear), &instances);
+        frame.present(gpu);
+        let (lw, lh) = target.size();
+        let Target::Offscreen { texture, .. } = &*target else { return None };
+        px.resize(lw as usize * lh as usize, 0);
+        let row_len = lw as usize;
+        let ok = side.readback.read(gpu, texture, (0, 0, lw, lh), |j, bytes| {
+            for (d, b) in px[j * row_len..(j + 1) * row_len].iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *d = u32::from_le_bytes(*b);
             }
-            Shape::Cube(s) => Model::cube(gpu, *s, mat),
-            Shape::Plane(w, d) => Model::plane(gpu, *w, *d, mat),
-            Shape::Built { pos, uv, idx } => Model::from_arrays(gpu, pos, &[], uv, idx, mat, None).ok()?,
-        };
-        if let Some((px, w, h)) = &m.texture {
-            let rgba = px
-                .iter()
-                .flat_map(|p| {
-                    let [b, g, r, a] = p.to_le_bytes();
-                    [r, g, b, a]
-                })
-                .collect();
-            model.set_texture(gpu, Image { width: *w, height: *h, rgba });
-        }
-        Some(model)
-    }
-
-    fn camera(c: &Camera3) -> Camera {
-        let projection = if c.ortho {
-            Projection::Orthographic { height: c.fov_or_height, near: c.near, far: c.far }
-        } else {
-            Projection::Perspective { fov_y: c.fov_or_height.to_radians(), near: c.near, far: c.far }
-        };
-        let eye = Vec3::from(c.eye);
-        let target = Vec3::from(c.target);
-        // looking straight up or down: pick another up vector
-        let dir = (target - eye).normalize_or_zero();
-        let up = if dir.cross(Vec3::Y).length_squared() < 1e-6 { Vec3::Z } else { Vec3::Y };
-        Camera { eye, target, up, projection }
-    }
-
-    fn light(l: &Light3) -> Light {
-        if l.kind == 1 {
-            Light::Directional { direction: Vec3::from(l.v), color: l.color, intensity: l.intensity }
-        } else {
-            Light::Point { position: Vec3::from(l.v), color: l.color, intensity: l.intensity, range: l.range }
-        }
-    }
-
-    /// Runs `f` on the shown layer rendered at `w`×`h` (`0xAARRGGBB`,
-    /// transparent where nothing was drawn; kept for the next frame, not
-    /// copied); `None` without a GPU or a layer.
-    pub(super) fn layer<T>(w: u32, h: u32, f: impl FnOnce(&[u32]) -> T) -> Option<T> {
-        let mut s = state();
-        if s.shown.is_empty() && s.clear == 0 {
+        });
+        // an error while drawing: the pixels are not used, and 3D turns off
+        if !ok || gpu.failed() {
             return None;
         }
-        let generation = s.generation;
-        with(|side| {
-            if let Some((g, cw, ch, px)) = &side.cache
-                && (*g, *cw, *ch) == (generation, w, h)
-            {
-                return Some(f(px));
-            }
-            let gpu = &side.gpu;
-            for d in s.shown.clone() {
-                let i = d.mesh as usize - 1;
-                if let Some(Some(m)) = s.meshes.get_mut(i)
-                    && m.model.is_none()
-                {
-                    let built = build(gpu, m);
-                    m.model = Some(built);
-                }
-            }
-            // _MESHSHADER: the compiled shader and its parameters on each shown model
-            let st = &mut *s;
-            for d in &st.shown {
-                let Some(Some(m)) = st.meshes.get_mut(d.mesh as usize - 1) else { continue };
-                let sh = st.shaders.get(m.shader.max(1) as usize - 1).and_then(Option::as_ref).filter(|_| m.shader > 0);
-                if let Some(Some(model)) = m.model.as_mut() {
-                    model.shader = sh.map(|e| (e.compiled.clone(), e.params));
-                }
-            }
-            let lighting = if s.lights_touched {
-                Lighting { ambient: s.ambient, lights: s.lights.iter().flatten().filter(|l| l.on).map(light).collect() }
-            } else {
-                Lighting::default()
-            };
-            let instances: Vec<Instance> = s
-                .shown
-                .iter()
-                .filter_map(|d| {
-                    let m = s.meshes.get(d.mesh as usize - 1)?.as_ref()?.model.as_ref()?.as_ref()?;
-                    let t = d.t;
-                    Some(Instance {
-                        model: m,
-                        transform: transform(Vec3::new(t[0], t[1], t[2]), Vec3::new(t[3], t[4], t[5]), Vec3::new(t[6], t[7], t[8])),
-                    })
-                })
-                .collect();
-            // the target, the readback buffer and the pixel vector are reused from frame to frame
-            if side.target.as_ref().is_none_or(|t| t.0 != (w, h)) {
-                side.target = Some(((w, h), Target::offscreen_with_format(gpu, w, h, wgpu::TextureFormat::Bgra8Unorm)));
-            }
-            let (_, target) = side.target.as_mut()?;
-            let renderer = side.renderer.get_or_insert_with(|| SceneRenderer::new(gpu, wgpu::TextureFormat::Bgra8Unorm));
-            let frame = target.frame(gpu)?;
-            // premultiplied, as what is drawn over it
-            let [r, g, b, a] = rgba(s.clear).map(f64::from);
-            let clear = wgpu::Color { r: r * a, g: g * a, b: b * a, a };
-            renderer.render(gpu, &frame, &camera(&s.camera), &lighting, Some(clear), &instances);
-            frame.present(gpu);
-            let (lw, lh) = target.size();
-            let Target::Offscreen { texture, .. } = &*target else { return None };
-            let mut px = side.cache.take().map(|c| c.3).unwrap_or_default();
-            px.resize(lw as usize * lh as usize, 0);
-            let row_len = lw as usize;
-            let ok = side.readback.read(gpu, texture, (0, 0, lw, lh), |j, bytes| {
-                for (d, b) in px[j * row_len..(j + 1) * row_len].iter_mut().zip(bytes.as_chunks::<4>().0) {
-                    *d = u32::from_le_bytes(*b);
-                }
-            });
-            // an error while drawing: the pixels are not used, and 3D turns off
-            if !ok || gpu.failed() {
-                return None;
-            }
-            // a frame above the device's texture limit was rendered smaller: scale up
-            if (lw, lh) != (w, h) {
-                let small = std::mem::take(&mut px);
-                px = (0..w * h).map(|i| small[((i / w) * lh / h * lw + (i % w) * lw / w) as usize]).collect();
-            }
-            let cache = side.cache.insert((generation, w, h, px));
-            Some(f(&cache.3))
-        })
-        .flatten()
+        // a frame above the device's texture limit was rendered smaller: scale up
+        if (lw, lh) != (w, h) {
+            let small = std::mem::take(&mut px);
+            px = (0..w * h).map(|i| small[((i / w) * lh / h * lw + (i % w) * lw / w) as usize]).collect();
+        }
+        Some(px)
     }
 }
 
@@ -832,7 +806,10 @@ pub(crate) mod tests {
         assert_eq!(qb_3d_mesh_triangle(0, 1, 2), code::ILLEGAL_FUNCTION_CALL, "builder closed");
         let s = state();
         let Some(Some(mesh)) = s.meshes.first() else { panic!() };
-        assert_eq!(mesh.shape, Shape::Built { pos: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uv: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], idx: vec![0, 1, 2] });
+let part = &mesh.model.parts[0];
+        let verts: Vec<_> = part.verts.iter().map(|v| (v.pos, v.uv)).collect();
+        assert_eq!(verts, [([0.0; 3], [0.0, 0.0]), ([1.0, 0.0, 0.0], [1.0, 0.0]), ([0.0, 1.0, 0.0], [0.0, 1.0])]);
+        assert_eq!(part.idx, [0, 1, 2]);
     }
 
     #[test]
@@ -898,14 +875,39 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(&bad);
     }
 
-    #[cfg(feature = "gpu")]
+    /// Runs a test that draws on the graphics card, where there is one, and on the processor.
+    fn both_ways(test: impl Fn()) {
+        let _g = fresh();
+        #[cfg(feature = "gpu")]
+        {
+            if qb_3d_available() == -1 {
+                test();
+            } else {
+                eprintln!("skipped: no GPU adapter");
+            }
+            gpu::turn_off();
+        }
+        let _back = NewDevice;
+        reset();
+        assert_eq!(qb_3d_available(), 0);
+        test();
+    }
+
+    /// The next test takes the shared device again.
+    struct NewDevice;
+    impl Drop for NewDevice {
+        fn drop(&mut self) {
+            #[cfg(feature = "gpu")]
+            gpu::reset();
+        }
+    }
+
     #[test]
     fn display_draws_a_lit_cube_over_the_frame() {
-        let _g = fresh();
-        if qb_3d_available() == 0 {
-            eprintln!("skipped: no GPU adapter");
-            return;
-        }
+        both_ways(lit_cube_over_the_frame);
+    }
+
+    fn lit_cube_over_the_frame() {
         let m = qb_3d_mesh_cube(2.0);
         assert_eq!(qb_3d_mesh_color(m, 0xFFFF_0000), 0);
         assert_eq!(qb_3d_camera(0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 4.0, 1), 0);
@@ -950,14 +952,12 @@ pub(crate) mod tests {
 
     /// A half transparent mesh and a half transparent `_CLEAR3D` colour cover half
     /// of what is under them, and a new `_MESHCOLOR` shows on a mesh drawn before.
-    #[cfg(feature = "gpu")]
     #[test]
     fn half_transparent_colours_over_the_frame() {
-        let _g = fresh();
-        if qb_3d_available() == 0 {
-            eprintln!("skipped: no GPU adapter");
-            return;
-        }
+        both_ways(half_transparent_colours);
+    }
+
+    fn half_transparent_colours() {
         let near = |a: u32, b: u32| (0..3).all(|k| ((a >> (k * 8)) & 255).abs_diff((b >> (k * 8)) & 255) <= 2);
         let m = qb_3d_mesh_plane(8.0, 8.0);
         qb_3d_camera(0.0, 5.0, 0.0, 0.0, 0.0, 0.0, 4.0, 1);
@@ -1011,15 +1011,8 @@ pub(crate) mod tests {
 
     #[cfg(feature = "gpu")]
     #[test]
-    fn device_error_turns_3d_off_without_a_panic() {
+    fn after_a_device_error_the_processor_draws() {
         let _g = fresh();
-        /// The next test takes the shared device again.
-        struct NewDevice;
-        impl Drop for NewDevice {
-            fn drop(&mut self) {
-                gpu::reset();
-            }
-        }
         let _d = NewDevice;
         gpu::use_own_device();
         if qb_3d_available() == 0 {
@@ -1040,10 +1033,11 @@ pub(crate) mod tests {
             })
         });
         assert_eq!(qb_3d_available(), 0);
-        // the shown draw composes nothing now
+        // the shown draw is still there
         let mut px = vec![0xFF10_2030u32; 16 * 16];
         compose(&mut px, 16, 16);
-        assert!(px.iter().all(|&p| p == 0xFF10_2030));
+        assert_ne!(px[8 * 16 + 8], 0xFF10_2030);
+        assert_eq!(px[0], 0xFF10_2030);
         // the shared device the other tests draw on is not the broken one
         assert!(qb_gpu::Gpu::shared_headless().is_none_or(|g| !g.failed()));
     }

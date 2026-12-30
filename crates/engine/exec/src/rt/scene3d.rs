@@ -2,8 +2,8 @@
 //! `_AMBIENT`, `_LIGHT*`, `_CLEAR3D`, `_GPU3D`), routed to the
 //! `qb_runtime::scene3d` exported functions.
 //! Arguments follow the registry callnames (trailing `passed` flags where the
-//! keyword has optional parts). `_DISPLAY` needs nothing here: the frame
-//! capture hook moves the queued draws to the shown layer.
+//! keyword has optional parts). `_DISPLAY` needs nothing here:
+//! `scene3d::frame_done` moves the queued draws to the shown layer.
 
 use qb_runtime::error::code;
 use super::builtins::Host;

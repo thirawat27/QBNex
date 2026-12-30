@@ -1,62 +1,25 @@
-//! Models, lights and a lit scene renderer — the GPU side of the
-//! `_MESH` / `_LOADMODEL` / `_CAMERA` / `_LIGHT` / `_DRAW3D` BASIC API
-//! (design: `docs/dev/3d-api.md`).
+//! Draws the scenes of [`qb_scene`] on the graphics card.
 //!
-//! - [`Model`]: one or more [`Part`]s (vertex/index buffers, a [`Material`],
-//!   a local transform), from glTF 2.0 ([`Model::from_gltf`]), from arrays
-//!   ([`Model::from_arrays`]) or primitives ([`Model::cube`], [`Model::plane`]).
-//! - [`Lighting`]: ambient colour plus up to [`MAX_LIGHTS`] [`Light`]s,
-//!   directional or point.
+//! - [`Model`]: a [`qb_scene::Model`] in buffers and textures of the card.
+//! - [`Shader`]: the text of a `_SHADER`.
 //! - [`SceneRenderer`]: draws [`Instance`]s with a [`Camera`] and a depth
 //!   buffer, Lambert diffuse:
 //!   `base × texture × (ambient + Σ max(n·l, 0) × colour × intensity × atten)`,
 //!   point attenuation `1 / (1 + (d/range)²)` (`range <= 0`: `1/d²`).
+//!
+//! `qb_scene::soft` draws the same picture without a card: what changes here changes there.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Mat4, Vec3};
+use glam::Mat4;
+pub use qb_scene::{Image, Light, Lighting, LoadError, MAX_LIGHTS, Material, MeshVertex, compute_normals, transform};
 use wgpu::util::DeviceExt;
 
 use crate::three::Camera;
 use crate::{Frame, Gpu};
-
-/// Lights a [`Lighting`] can hold; more are ignored.
-pub const MAX_LIGHTS: usize = 8;
-
-/// A lit-mesh vertex.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
-pub struct MeshVertex {
-    pub pos: [f32; 3],
-    pub normal: [f32; 3],
-    pub uv: [f32; 2],
-}
-
-/// RGBA8 texture pixels (not sRGB: values are used as they are).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Image {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
-/// Surface description of a part.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Material {
-    /// Linear RGBA multiplier.
-    pub base_color: [f32; 4],
-    /// Index into [`Model::images`].
-    pub texture: Option<usize>,
-}
-
-impl Default for Material {
-    fn default() -> Material {
-        Material { base_color: [1.0; 4], texture: None }
-    }
-}
 
 /// One drawable piece of a model.
 pub struct Part {
@@ -68,147 +31,35 @@ pub struct Part {
     pub local: Mat4,
 }
 
-/// A model: parts, the images they use, and its bounds.
+/// A model on the graphics card.
 pub struct Model {
     pub parts: Vec<Part>,
-    pub images: Vec<Image>,
     textures: Vec<wgpu::TextureView>,
-    /// Axis-aligned bounds in model space (after node transforms).
-    pub bounds: (Vec3, Vec3),
     /// `_MESHSHADER`: the shader and its 16 `_SHADERPARAM` values (`None`: lit).
     pub shader: Option<(Arc<Shader>, [f32; 16])>,
 }
 
-#[derive(Debug)]
-pub struct LoadError(pub String);
-
-impl std::fmt::Display for LoadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "qb-gpu model: {}", self.0)
-    }
-}
-
-impl std::error::Error for LoadError {}
-
-/// Smooth vertex normals from triangle faces (area weighted).
-pub fn compute_normals(pos: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
-    let mut n = vec![Vec3::ZERO; pos.len()];
-    for t in idx.as_chunks::<3>().0 {
-        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
-        if a >= pos.len() || b >= pos.len() || c >= pos.len() {
-            continue;
-        }
-        let (pa, pb, pc) = (Vec3::from(pos[a]), Vec3::from(pos[b]), Vec3::from(pos[c]));
-        let f = (pb - pa).cross(pc - pa);
-        n[a] += f;
-        n[b] += f;
-        n[c] += f;
-    }
-    n.into_iter().map(|v| v.normalize_or(Vec3::Y).to_array()).collect()
-}
-
-struct PartData {
-    verts: Vec<MeshVertex>,
-    idx: Vec<u32>,
-    material: Material,
-    local: Mat4,
-}
-
 impl Model {
-    /// Whether the buffers of a part with this many vertices and indices are within what the
-    /// device makes: wgpu ends the program over a larger one.
-    fn fits(gpu: &Gpu, verts: usize, idx: usize) -> Result<(), LoadError> {
+    /// Copies `model` to the card. An error for a part too large for it: wgpu ends the
+    /// program over a buffer above the device's limit.
+    pub fn new(gpu: &Gpu, model: &qb_scene::Model) -> Result<Model, LoadError> {
         let max = gpu.device.limits().max_buffer_size;
-        if (verts * size_of::<MeshVertex>()).max(idx * size_of::<u32>()) as u64 > max {
-            return Err(LoadError(format!("a mesh of {verts} vertices and {idx} indices is too large for the GPU")));
-        }
-        Ok(())
-    }
-
-    fn build(gpu: &Gpu, data: Vec<PartData>, images: Vec<Image>) -> Model {
-        let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-        let parts = data
-            .into_iter()
-            .map(|p| {
-                for v in &p.verts {
-                    let w = p.local.transform_point3(Vec3::from(v.pos));
-                    lo = lo.min(w);
-                    hi = hi.max(w);
-                }
-                let vbuf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("qb-gpu model vertices"),
-                    contents: bytemuck::cast_slice(&p.verts),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                let ibuf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("qb-gpu model indices"),
-                    contents: bytemuck::cast_slice(&p.idx),
-                    usage: wgpu::BufferUsages::INDEX,
-                });
-                Part {
-                    vbuf,
-                    ibuf,
-                    index_count: p.idx.len() as u32,
-                    material: p.material,
-                    local: p.local,
-                }
-            })
-            .collect();
-        let textures = images.iter().map(|i| upload(gpu, i)).collect();
-        if lo.x > hi.x {
-            (lo, hi) = (Vec3::ZERO, Vec3::ZERO);
-        }
-        Model { parts, images, textures, bounds: (lo, hi), shader: None }
-    }
-
-    /// A model from arrays (`_MESH`). `normals` empty: computed. `uvs` empty: zeros.
-    /// `indices` empty: consecutive triangles.
-    pub fn from_arrays(
-        gpu: &Gpu,
-        positions: &[[f32; 3]],
-        normals: &[[f32; 3]],
-        uvs: &[[f32; 2]],
-        indices: &[u32],
-        material: Material,
-        image: Option<Image>,
-    ) -> Result<Model, LoadError> {
-        Model::fits(gpu, positions.len(), if indices.is_empty() { positions.len() } else { indices.len() })?;
-        let idx: Vec<u32> = if indices.is_empty() { (0..positions.len() as u32).collect() } else { indices.to_vec() };
-        if !idx.len().is_multiple_of(3) {
-            return Err(LoadError("index count is not a multiple of 3".into()));
-        }
-        if let Some(&bad) = idx.iter().find(|&&i| i as usize >= positions.len()) {
-            return Err(LoadError(format!("index {bad} out of range")));
-        }
-        if !normals.is_empty() && normals.len() != positions.len() || !uvs.is_empty() && uvs.len() != positions.len() {
-            return Err(LoadError("normals/uvs must match the positions".into()));
-        }
-        let n = if normals.is_empty() { compute_normals(positions, &idx) } else { normals.to_vec() };
-        let verts = (0..positions.len())
-            .map(|i| MeshVertex { pos: positions[i], normal: n[i], uv: uvs.get(i).copied().unwrap_or([0.0; 2]) })
-            .collect();
-        let mut material = material;
-        let images = match image {
-            Some(img) => {
-                material.texture = Some(0);
-                vec![img]
+        let buffer = |label, contents: &[u8], usage| gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage });
+        let mut parts = Vec::with_capacity(model.parts.len());
+        for p in &model.parts {
+            let (verts, idx): (&[u8], &[u8]) = (bytemuck::cast_slice(&p.verts), bytemuck::cast_slice(&p.idx));
+            if verts.len().max(idx.len()) as u64 > max {
+                return Err(LoadError(format!("a mesh of {} vertices and {} indices is too large for the GPU", p.verts.len(), p.idx.len())));
             }
-            None => {
-                material.texture = None;
-                vec![]
-            }
-        };
-        Ok(Model::build(gpu, vec![PartData { verts, idx, material, local: Mat4::IDENTITY }], images))
-    }
-
-    /// `_MESHTEXTURE`: every part uses `image` from now on.
-    pub fn set_texture(&mut self, gpu: &Gpu, image: Image) {
-        self.textures.push(upload(gpu, &image));
-        self.images.push(image);
-        let i = self.images.len() - 1;
-        for p in &mut self.parts {
-            p.material.texture = Some(i);
+            parts.push(Part {
+                vbuf: buffer("qb-gpu model vertices", verts, wgpu::BufferUsages::VERTEX),
+                ibuf: buffer("qb-gpu model indices", idx, wgpu::BufferUsages::INDEX),
+                index_count: p.idx.len() as u32,
+                material: p.material.clone(),
+                local: p.local,
+            });
         }
+        Ok(Model { parts, textures: model.images.iter().map(|i| upload(gpu, i)).collect(), shader: None })
     }
 
     /// `_MESHCOLOR`: every part's base colour.
@@ -216,66 +67,6 @@ impl Model {
         for p in &mut self.parts {
             p.material.base_color = color;
         }
-    }
-
-    /// `_MESHCUBE`: a cube of edge `size` centred on the origin, flat faces.
-    pub fn cube(gpu: &Gpu, size: f32, material: Material) -> Model {
-        let h = size / 2.0;
-        let faces: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
-            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-            ([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-            ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
-            ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
-            ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
-            ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
-        ];
-        let (mut verts, mut idx) = (Vec::new(), Vec::new());
-        for (n, u, v) in faces {
-            let (n, u, v) = (Vec3::from(n), Vec3::from(u), Vec3::from(v));
-            let base = verts.len() as u32;
-            for (su, sv, uv) in [(-1.0, -1.0, [0.0, 1.0]), (1.0, -1.0, [1.0, 1.0]), (1.0, 1.0, [1.0, 0.0]), (-1.0, 1.0, [0.0, 0.0])] {
-                let p = (n + u * su + v * sv) * h;
-                verts.push(MeshVertex { pos: p.to_array(), normal: n.to_array(), uv });
-            }
-            idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-        }
-        Model::build(gpu, vec![PartData { verts, idx, material, local: Mat4::IDENTITY }], vec![])
-    }
-
-    /// `_MESHPLANE`: a `w`×`d` plane in XZ facing +Y.
-    pub fn plane(gpu: &Gpu, w: f32, d: f32, material: Material) -> Model {
-        let (x, z) = (w / 2.0, d / 2.0);
-        let n = [0.0, 1.0, 0.0];
-        let verts = vec![
-            MeshVertex { pos: [-x, 0.0, z], normal: n, uv: [0.0, 1.0] },
-            MeshVertex { pos: [x, 0.0, z], normal: n, uv: [1.0, 1.0] },
-            MeshVertex { pos: [x, 0.0, -z], normal: n, uv: [1.0, 0.0] },
-            MeshVertex { pos: [-x, 0.0, -z], normal: n, uv: [0.0, 0.0] },
-        ];
-        Model::build(gpu, vec![PartData { verts, idx: vec![0, 1, 2, 0, 2, 3], material, local: Mat4::IDENTITY }], vec![])
-    }
-
-    /// `_LOADMODEL`: glTF 2.0, `.glb` or `.gltf` with embedded (data URI) buffers.
-    pub fn from_gltf(gpu: &Gpu, bytes: &[u8]) -> Result<Model, LoadError> {
-        let file = crate::gltf::read(bytes).map_err(LoadError)?;
-        let mut data = Vec::new();
-        for p in file.primitives {
-            let pos = p.pos;
-            Model::fits(gpu, pos.len(), p.indices.as_ref().map_or(pos.len(), Vec::len))?;
-            let idx = p.indices.unwrap_or_else(|| (0..pos.len() as u32).collect());
-            let nrm = p.normals.unwrap_or_else(|| compute_normals(&pos, &idx));
-            let uv = p.uv.unwrap_or_else(|| vec![[0.0; 2]; pos.len()]);
-            if nrm.len() != pos.len() || uv.len() != pos.len() || idx.iter().any(|&i| i as usize >= pos.len()) {
-                return Err(LoadError("inconsistent primitive".into()));
-            }
-            let material = Material { base_color: p.base_color, texture: p.image.filter(|&i| i < file.images.len()) };
-            let verts = Vec::from_fn(pos.len(), |i| MeshVertex { pos: pos[i], normal: nrm[i], uv: uv[i] });
-            data.push(PartData { verts, idx, material, local: p.world });
-        }
-        if data.is_empty() {
-            return Err(LoadError("no triangle meshes".into()));
-        }
-        Ok(Model::build(gpu, data, file.images))
     }
 }
 
@@ -310,43 +101,11 @@ fn upload(gpu: &Gpu, img: &Image) -> wgpu::TextureView {
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-/// A light source.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Light {
-    /// Light travelling along `direction` (from the light towards the scene).
-    Directional { direction: Vec3, color: [f32; 3], intensity: f32 },
-    /// Light at `position`; `range` softens the fall-off (see module docs).
-    Point { position: Vec3, color: [f32; 3], intensity: f32, range: f32 },
-}
-
-/// Ambient light plus the active lights.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Lighting {
-    pub ambient: [f32; 3],
-    pub lights: Vec<Light>,
-}
-
-impl Default for Lighting {
-    /// Dim ambient, one white light from above-front.
-    fn default() -> Lighting {
-        Lighting {
-            ambient: [0.2; 3],
-            lights: vec![Light::Directional { direction: Vec3::new(-0.3, -1.0, -0.5), color: [1.0; 3], intensity: 0.8 }],
-        }
-    }
-}
-
 /// One model drawn with a world transform.
 #[derive(Clone, Copy)]
 pub struct Instance<'a> {
     pub model: &'a Model,
     pub transform: Mat4,
-}
-
-/// `_DRAW3D` transform: translate × rotate (degrees, Y then X then Z) × scale.
-pub fn transform(pos: Vec3, rot_deg: Vec3, scale: Vec3) -> Mat4 {
-    let r = Mat4::from_rotation_y(rot_deg.y.to_radians()) * Mat4::from_rotation_x(rot_deg.x.to_radians()) * Mat4::from_rotation_z(rot_deg.z.to_radians());
-    Mat4::from_translation(pos) * r * Mat4::from_scale(scale)
 }
 
 #[repr(C)]
@@ -730,10 +489,7 @@ impl SceneRenderer {
             };
             for part in &inst.model.parts {
                 let m = inst.transform * part.local;
-                // a mirrored model shows the back of its triangles, where the shader turns the
-                // normal around: turned here too, it points out of the model again
-                let m3 = Mat3::from_mat4(m);
-                let nm = Mat4::from_mat3(m3.inverse().transpose() * m3.determinant().signum());
+                let nm = Mat4::from_mat3(qb_scene::normal_matrix(m));
                 let du = DrawUniform { model: m.to_cols_array(), normal: nm.to_cols_array(), base: part.material.base_color, params };
                 bytes.extend_from_slice(bytemuck::bytes_of(&du));
                 bytes.resize(bytes.len() + (stride - size) as usize, 0);
@@ -840,6 +596,7 @@ impl SceneRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
 
     /// A program that compiles, uses and frees shaders all the time keeps the pipelines of
     /// those it still has, not of all it ever had.
@@ -853,7 +610,7 @@ mod tests {
         let mut t = crate::Target::offscreen(&g, 8, 8);
         let mut r = SceneRenderer::new(&g, t.format());
         let cam = Camera::orthographic(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 4.0);
-        let mut cube = Model::cube(&g, 1.0, Material::default());
+        let mut cube = Model::new(&g, &qb_scene::Model::cube(1.0, Material::default())).expect("model");
         for k in 0..5 {
             let sh = Shader::compile(&format!("fn shade(i: ShadeIn) -> vec4<f32> {{ return vec4<f32>({k}.0, 0.0, 0.0, 1.0); }}")).expect("shader");
             cube.shader = Some((Arc::new(sh), [0.0; 16]));

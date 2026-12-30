@@ -8,7 +8,7 @@
 - โปรแกรม BASIC วาดฉาก 3D (model, กล้อง, แสง) ได้โดยไม่ต้องเขียน `_MAPTRIANGLE` ทีละสามเหลี่ยม
 - backward compatible: ไม่มี keyword เดิมเปลี่ยนความหมาย; ทุกชื่อใหม่ขึ้นต้น `_` แบบ QB64
 - handle เป็น `LONG` แบบเดียวกับ `_LOADIMAGE` (ค่าลบ = ไม่ถูกต้อง, `_FREE*` คืนทรัพยากร)
-- ไม่มี GPU: ทุกคำสั่งยังทำงานโดยไม่ error แต่ `_DRAW3D` ไม่วาดอะไร และ `_GPU3D` คืน 0 (โปรแกรมเช็คได้)
+- ไม่มี GPU: ทุกคำสั่งยังทำงานโดยไม่ error และ CPU วาดภาพเดียวกัน (`qb_scene::soft`) มีแค่ `_SHADER` ที่ใช้ไม่ได้ (วาดด้วยแสงปกติ) และ `_GPU3D` คืน 0 (โปรแกรมเช็คได้)
 - ฉาก 3D วาดเป็น layer ใต้หรือบน SCREEN ตาม `_DISPLAYORDER` เดิม (`_HARDWARE` layer)
 
 ## API (BASIC)
@@ -45,7 +45,7 @@ _FREELIGHT l&
 ' ---- frame ----
 _CLEAR3D [colour~&]          ' ล้าง colour + depth ของ layer 3D
 _DISPLAY                     ' เดิม: ประกอบ SCREEN + layer 3D แล้วแสดง
-f% = _GPU3D                  ' -1 เมื่อมี GPU และวาด 3D ได้
+f% = _GPU3D                  ' -1 เมื่อ GPU วาด (ใช้ _SHADER ได้), 0 เมื่อ CPU วาด
 ```
 
 ความหมาย:
@@ -63,8 +63,9 @@ f% = _GPU3D                  ' -1 เมื่อมี GPU และวาด 3
 
 | ชั้น | ที่อยู่ | งาน |
 | --- | --- | --- |
-| GPU | `crates/runtime/gpu/src/scene.rs` | `Model` (glTF/array/primitive), `Material`, `Light`, `Lighting`, `SceneRenderer::render` (depth, Lambert) — **เสร็จ** |
-| runtime | `crates/runtime/core` (feature `gpu`) | ตาราง handle model/light, คิว `_DRAW3D`, render ลง layer 3D ตอนประกอบ frame; ไม่มี GPU = no-op |
+| ฉาก | `crates/runtime/scene` (`qb-scene`) | `Model` (glTF/array/primitive), `Material`, `Light`, `Lighting`, `Camera` และตัววาดด้วย CPU `soft::Renderer` (ใช้ในเบราว์เซอร์ด้วย) |
+| GPU | `crates/runtime/gpu/src/scene.rs` | `Model` ของ `qb-scene` ในหน่วยความจำของการ์ด, `Shader`, `SceneRenderer::render` (depth, Lambert) สูตรเดียวกับ `soft` แก้ที่หนึ่งต้องแก้อีกที่ |
+| runtime | `crates/runtime/core` (feature `gpu`) | ตาราง handle model/light, คิว `_DRAW3D`, render ลง layer 3D ตอนประกอบ frame; ไม่มี GPU = `qb_scene::soft` |
 | compiler | `compiler/subs_functions` + qb-syntax builtins | keyword ใหม่, ตรวจ argument |
 | tests | `crates/runtime/gpu/tests/scene.rs`, `crates/runtime/core/src/gpu_tests.rs` | render offscreen แล้วตรวจค่าสี, skip เมื่อไม่มี adapter |
 
@@ -81,9 +82,9 @@ ambient อย่างเดียว, depth ระหว่างสอง mod
 
 ## สถานะ implementation
 
-- `_DISPLAY` (ทั้งสองเส้นทางเรียก hook `qb_fb_capture`) ย้ายคิว `_DRAW3D` ไปเป็น layer ที่แสดง; หน้าต่างผสม layer ผ่าน `scene3d::compose` (เรียกจาก `present` ใน `crates/engine/exec/src/rt/window.rs`); โหมด `_AUTODISPLAY` แสดงคิวเมื่อยังไม่มี layer
-- ไม่มี feature `gpu` หรือไม่มี adapter: handle/error ทำงานครบ, ไม่วาด, `_GPU3D` = 0
-- device รายงาน error ระหว่างรัน (validation, หน่วยความจำไม่พอ): ไม่ panic; 3D ปิดตัวเอง (`_GPU3D` = 0) และหน้าต่างเปลี่ยนไปใช้ softbuffer
+- `_DISPLAY` เรียก `scene3d::frame_done` ซึ่งย้ายคิว `_DRAW3D` ไปเป็น layer ที่แสดง; หน้าต่างผสม layer ผ่าน `scene3d::compose` (เรียกจาก `present` ใน `crates/engine/exec/src/rt/window.rs`); โหมด `_AUTODISPLAY` แสดงคิวเมื่อยังไม่มี layer
+- ไม่มี feature `gpu` หรือไม่มี adapter: handle/error ทำงานครบ, CPU วาด, `_GPU3D` = 0
+- device รายงาน error ระหว่างรัน (validation, หน่วยความจำไม่พอ): ไม่ panic; CPU วาด 3D ต่อ (`_GPU3D` = 0) และหน้าต่างเปลี่ยนไปใช้ softbuffer
 - `_MAPTRIANGLE` 3D (`qb_runtime::maptri3d`): คิวสามเหลี่ยมแล้ววาดเป็นชุดบน GPU (`qb_gpu::maptri`) ก่อน builtin ตัวถัดไปที่ไม่ใช่ `_MAPTRIANGLE`/ฟังก์ชันคำนวณล้วน, ก่อนแสดงหรือ capture เฟรม; adapter แบบ software, `_MEMIMAGE` และ GPU error ใช้ `raster::tri3d`
 - error: handle ผิด = 258, argument ผิด = 5 (`_LIGHT` kind ผิดก็ 5)
 - keyword ทั้งหมดอยู่ใน `compiler/subs_functions/scene3d.bas` และ `crates/compiler/syntax/src/keywords.rs` (LSP/formatter) แล้ว

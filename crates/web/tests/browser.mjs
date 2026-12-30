@@ -142,7 +142,8 @@ class Page {
   /** Waits until `expression` is true, or says `what` did not happen. */
   async until(expression, what) {
     for (let i = 0; i < 300; i++) {
-      if (await this.eval(expression)) return;
+      // (a page that is still being made has nothing to ask yet)
+      if (await this.eval(expression).catch(() => false)) return;
       await new Promise((r) => { setTimeout(r, 100); });
     }
     throw new Error(`${what}: not within 30 s`);

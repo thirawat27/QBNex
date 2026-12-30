@@ -22,16 +22,15 @@
 pub mod blit;
 pub mod canvas;
 pub mod choice;
-mod gltf;
 pub mod maptri;
 pub mod scene;
-pub mod three;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use choice::Choice;
 pub use glam;
+pub use qb_scene::camera as three;
 pub use wgpu;
 
 /// GPU context.

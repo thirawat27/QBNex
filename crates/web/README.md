@@ -131,6 +131,7 @@ The page side (`qbnex.js`):
 | QBasic | Browser |
 |---|---|
 | PRINT, CLS, LOCATE, COLOR, SCREEN 0/13 and the other graphics | drawn on qb-runtime surfaces; the worker posts frames on `_DISPLAY`, `_LIMIT`, `_DELAY` and while the program polls input |
+| `_DRAW3D` and the other high-level 3D statements | qb-scene's renderer on the processor; no `_SHADER` (`_GPU3D` is 0) |
 | INKEY$, `_KEYHIT`, `_KEYDOWN` | keyboard events of the canvas, translated by qb-runtime's keymap (same codes as the desktop window) |
 | `_MOUSEINPUT`, `_MOUSEX/_MOUSEY`, `_MOUSEBUTTON`, `_MOUSEWHEEL` | mouse events of the canvas, in screen pixels |
 | INPUT, LINE INPUT | prepared answers first, then live typing on the screen (Backspace, Enter) |

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `qb game.bas --native` links the program to an ordinary executable of machine code, also when it has a window. `qb update --native-kit` gets what it needs, once for each version. A native kit that is only there no longer changes what `qb` builds: say `--native`.
 - Web: keyboard and mouse work while a program runs from any web host, and from a single file (`qb web game.bas -s`), in Chrome and Edge 137 or newer. The page needed two special headers from its server, which many hosts cannot send. Browsers without this still need them.
+- High-level 3D (`_DRAW3D`, `_MESH*`, `_LOADMODEL`, `_CAMERA`, `_LIGHT`) is drawn on every computer and in a browser: without a graphics card the processor draws the same picture. It drew nothing. A `_SHADER` still needs a graphics card, and `_GPU3D` is 0 without one, as before.
 
 ### Fixed
 

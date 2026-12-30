@@ -1,4 +1,4 @@
-//! The camera of the 3D scenes ([`crate::scene`]).
+//! The camera of the 3D scenes.
 //!
 //! Conventions: right-handed world, camera looks along −Z by default, clip
 //! depth 0..1 (wgpu).

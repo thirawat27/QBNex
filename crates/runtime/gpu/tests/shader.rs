@@ -68,11 +68,11 @@ fn near(a: [u8; 4], b: [u8; 4], tol: u8) -> bool {
 fn shader_params_reach_the_pixels_and_mix_with_lit_models() {
     let Some(g) = gpu() else { return };
     let sh = Arc::new(Shader::compile("fn shade(i: ShadeIn) -> vec4<f32> { return vec4<f32>(i.params[0].xyz, 1.0); }").expect("shader"));
-    let mut left = Model::cube(&g, 1.0, Material::default());
+    let mut left = Model::new(&g, &qb_scene::Model::cube(1.0, Material::default())).expect("model");
     let mut params = [0.0f32; 16];
     params[..3].copy_from_slice(&[0.25, 0.5, 1.0]);
     left.shader = Some((sh, params));
-    let right = Model::cube(&g, 1.0, Material { base_color: [1.0, 0.0, 0.0, 1.0], texture: None });
+    let right = Model::new(&g, &qb_scene::Model::cube(1.0, Material { base_color: [1.0, 0.0, 0.0, 1.0], texture: None })).expect("model");
     let mut t = Target::offscreen(&g, N, N);
     let mut r = SceneRenderer::new(&g, t.format());
     let cam = Camera::orthographic(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 4.0);
@@ -94,7 +94,7 @@ fn shader_params_reach_the_pixels_and_mix_with_lit_models() {
 #[test]
 fn many_instances_render_in_one_batch_like_single_draws() {
     let Some(g) = gpu() else { return };
-    let cube = Model::cube(&g, 0.5, Material::default());
+    let cube = Model::new(&g, &qb_scene::Model::cube(0.5, Material::default())).expect("model");
     let cam = Camera::orthographic(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, 4.0);
     let lit = Lighting::default();
     let render = |inst: &[Instance]| {

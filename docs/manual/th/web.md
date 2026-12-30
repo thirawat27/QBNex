@@ -138,6 +138,7 @@ node crates/web/www/serve.mjs          # http://localhost:8080/
 | QBasic | ในเบราว์เซอร์ |
 | --- | --- |
 | PRINT, CLS, LOCATE, COLOR, กราฟิก SCREEN 0/13/32-bit, `_DISPLAY` | runtime เป็นคนวาด เฟรมถูกส่งตอน `_DISPLAY`, `_LIMIT`, `_DELAY` และระหว่างที่โปรแกรมรออ่าน input |
+| `_DRAW3D`, `_MESH*`, `_LOADMODEL`, `_CAMERA`, `_LIGHT` | ได้ภาพเดียวกับบนเดสก์ท็อป โดยใช้ CPU วาด แต่ไม่ใช้ `_SHADER`: `_GPU3D` คืน 0 |
 | INKEY$, `_KEYHIT`, `_KEYDOWN`, `_MOUSEINPUT`, `_MOUSEX`, `_MOUSEY`, `_MOUSEBUTTON`, `_MOUSEWHEEL` | เหตุการณ์คีย์บอร์ดและเมาส์ของ canvas (ดู[คีย์บอร์ดและเมาส์แบบโต้ตอบ](#คีย์บอร์ดและเมาส์แบบโต้ตอบ)) |
 | INPUT, LINE INPUT | อ่านคำตอบที่เตรียมไว้ก่อน แล้วจึงรอพิมพ์บนหน้าจอ |
 | SOUND, BEEP, PLAY, `_SND*` | ผสมเสียงที่ 44.1 kHz แล้วเล่นผ่าน WebAudio ใช้เฉพาะขีดจำกัดคิวของ `PLAY "MB"` |

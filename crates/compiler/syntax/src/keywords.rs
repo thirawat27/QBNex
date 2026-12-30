@@ -155,7 +155,7 @@ static LANGUAGE: &[(&str, KeywordKind, &str, &str)] = {
         ("_LIGHTON", B, "", "Turns a light off or on (at most 8 lights are on)."),
         ("_FREELIGHT", B, "", "Frees a light."),
         ("_CLEAR3D", B, "", "Clears the colour and depth of the 3D layer."),
-        ("_GPU3D", F, "", "-1 when a GPU can draw 3D; without one the 3D statements do nothing."),
+        ("_GPU3D", F, "", "-1 when a GPU draws 3D; 0 when the processor does, without _SHADERs."),
     ]
 };
 

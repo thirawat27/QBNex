@@ -143,6 +143,7 @@ bundle; the bar under the screen says so.
 | QBasic | In the browser |
 | --- | --- |
 | PRINT, CLS, LOCATE, COLOR, SCREEN 0/13/32-bit graphics, `_DISPLAY` | Drawn by the runtime; frames are posted on `_DISPLAY`, `_LIMIT`, `_DELAY` and while the program polls input |
+| `_DRAW3D`, `_MESH*`, `_LOADMODEL`, `_CAMERA`, `_LIGHT` | The same picture as on the desktop, drawn by the processor. A `_SHADER` is not used: `_GPU3D` returns 0 |
 | INKEY$, `_KEYHIT`, `_KEYDOWN`, `_MOUSEINPUT`, `_MOUSEX`, `_MOUSEY`, `_MOUSEBUTTON`, `_MOUSEWHEEL` | Keyboard and mouse events of the canvas (see [Live keyboard and mouse](#live-keyboard-and-mouse)) |
 | INPUT, LINE INPUT | The prepared answers first, then live typing on the screen |
 | SOUND, BEEP, PLAY, `_SND*` | Mixed at 44.1 kHz and played through WebAudio; only the `PLAY "MB"` queue limit applies |

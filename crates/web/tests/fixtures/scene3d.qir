@@ -1,0 +1,115 @@
+QIR 1
+global $__LONG_C i32
+global $__LONG_L i32
+func main
+line 2
+const.i32 %0 64
+const.i32 %1 64
+const.i32 %2 32
+const.i32 %3 1
+rt %4 func__newimage %0 %1 %2 %3
+const.i32 %5 0
+const.i32 %6 0
+const.i32 %7 0
+const.i32 %8 0
+const.i32 %9 1
+rt qbg_screen %4 %5 %6 %7 %8 %9
+line 3
+const.i32 %10 0
+const.i32 %11 0
+const.i32 %12 0
+const.i32 %13 255
+const.i32 %14 0
+const.i32 %15 3
+rt %16 func__rgb32 %11 %12 %13 %14 %15
+const.i32 %17 2
+rt sub_cls %10 %16 %17
+line 4
+rt %18 func__gpu3d
+cvt.i64.i32 %19 %18
+rt %20 STR$.i64 %19
+const.str %21 x20
+concat %22 %20 %21
+const.i32 %23 0
+rt PRINTS %23 %22
+const.i32 %24 0
+rt PRINTNL %24
+line 5
+const.i32 %25 2
+cvt.f32.i32 %26 %25
+rt %27 func__meshcube %26
+store.i32 $__LONG_C %27
+line 6
+load.i32 %28 $__LONG_C
+const.i32 %29 255
+const.i32 %30 0
+const.i32 %31 0
+const.i32 %32 0
+const.i32 %33 3
+rt %34 func__rgb32 %29 %30 %31 %32 %33
+rt sub__meshcolor %28 %34
+line 7
+const.i32 %35 0
+cvt.f32.i32 %36 %35
+const.i32 %37 0
+cvt.f32.i32 %38 %37
+const.i32 %39 5
+cvt.f32.i32 %40 %39
+const.i32 %41 0
+cvt.f32.i32 %42 %41
+const.i32 %43 0
+cvt.f32.i32 %44 %43
+const.i32 %45 0
+cvt.f32.i32 %46 %45
+const.i32 %47 4
+cvt.f32.i32 %48 %47
+const.i32 %49 0
+rt sub__cameraortho %36 %38 %40 %42 %44 %46 %48 %49
+line 8
+const.i32 %50 255
+const.i32 %51 255
+const.i32 %52 255
+const.i32 %53 0
+const.i32 %54 3
+rt %55 func__rgb32 %50 %51 %52 %53 %54
+const.f64 %56 0.5E+0
+cvt.f32.f64 %57 %56
+const.i32 %58 1
+rt sub__ambient %55 %57 %58
+line 9
+const.i32 %59 1
+const.i32 %60 0
+cvt.f32.i32 %61 %60
+const.i32 %62 0
+cvt.f32.i32 %63 %62
+const.i32 %64 -1
+cvt.f32.i32 %65 %64
+const.i32 %66 255
+const.i32 %67 255
+const.i32 %68 255
+const.i32 %69 0
+const.i32 %70 3
+rt %71 func__rgb32 %66 %67 %68 %69 %70
+const.f64 %72 0.5E+0
+cvt.f32.f64 %73 %72
+const.f32 %74 0
+const.i32 %75 0
+rt %76 func__light %59 %61 %63 %65 %71 %73 %74 %75
+store.i32 $__LONG_L %76
+line 10
+load.i32 %77 $__LONG_C
+const.f32 %78 0
+const.f32 %79 0
+const.f32 %80 0
+const.f32 %81 0
+const.f32 %82 0
+const.f32 %83 0
+const.f32 %84 0
+const.f32 %85 0
+const.f32 %86 0
+const.i32 %87 0
+rt sub__draw3d %77 %78 %79 %80 %81 %82 %83 %84 %85 %86 %87
+line 11
+rt sub__display
+end
+endfunc
