@@ -599,11 +599,16 @@ struct Overlay {
 
 static OVERLAY: Mutex<Option<Overlay>> = Mutex::new(None);
 
+/// The font folder of Windows, wherever it is installed (not always C:).
+pub(crate) fn windows_fonts() -> std::path::PathBuf {
+    std::env::var_os("WINDIR").map_or_else(|| std::path::PathBuf::from("C:\\Windows"), std::path::PathBuf::from).join("Fonts")
+}
+
 /// System fonts with Thai, CJK and other scripts code page 437 lacks, in the
 /// order they are tried.
 fn unicode_font_files() -> Vec<std::path::PathBuf> {
     if cfg!(windows) {
-        let dir = std::env::var_os("WINDIR").map_or_else(|| std::path::PathBuf::from("C:\\Windows"), std::path::PathBuf::from).join("Fonts");
+        let dir = windows_fonts();
         ["tahoma.ttf", "LeelawUI.ttf", "msgothic.ttc", "msyh.ttc", "malgun.ttf", "seguisym.ttf"].iter().map(|f| dir.join(f)).collect()
     } else if cfg!(target_os = "macos") {
         [

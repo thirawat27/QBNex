@@ -402,9 +402,7 @@ impl Display {
             Err(_) => {
                 #[cfg(windows)]
                 {
-                    // the system's font folder, wherever Windows is installed (not always C:)
-                    let windir = std::env::var_os("WINDIR").map_or_else(|| std::path::PathBuf::from("C:\\Windows"), std::path::PathBuf::from);
-                    match std::fs::read(windir.join("Fonts").join(&path)) {
+                    match std::fs::read(super::window::windows_fonts().join(&path)) {
                         Ok(c) => c,
                         Err(_) => return -1,
                     }
