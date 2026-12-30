@@ -650,30 +650,80 @@ fn read_at_most(path: &Path, max: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= max).then_some(bytes)
 }
 
-/// False for an Impulse Tracker module whose sample headers ask for more sound than the
-/// file can hold. xmrs takes the length of a compressed sample from its header and makes
-/// room for it before it reads the data: a file of 2 KB could ask for 8 GB, which ends
-/// the program instead of failing `_SNDOPEN`. True for every other file.
-fn it_samples_fit(bytes: &[u8]) -> bool {
-    /// Offsets in the header of the file, and of the length in a sample header.
-    const ORDERS: usize = 0x20;
-    const INSTRUMENTS: usize = 0x22;
-    const SAMPLES: usize = 0x24;
-    const HEADER_SIZE: usize = 0xC0;
-    const SAMPLE_LENGTH: usize = 0x30;
+/// Rows a module's patterns may have in all, and patterns of a ScreamTracker module (64
+/// rows each). More than hours of music; the importer makes room for every channel of
+/// every row before it reads a note.
+const MODULE_MAX_ROWS: usize = 1 << 16;
+const S3M_MAX_PATTERNS: usize = MODULE_MAX_ROWS / 64;
+
+/// False for a module (Impulse Tracker, ScreamTracker) whose headers ask for more sound or
+/// more pattern rows than a module of its size can hold. xmrs makes room for what a header
+/// says, once for every entry of the tables, also when many entries point at the same data:
+/// a file of 2 KB could ask for 8 GB, which ends the program instead of failing `_SNDOPEN`.
+/// True for every other file (xmrs limits XM itself; MOD has 31 samples of 128 KB at most).
+fn module_fits(bytes: &[u8]) -> bool {
     /// Samples a byte of the file can hold at most (compressed: one bit each).
     const SAMPLES_PER_BYTE: usize = 8;
-    let u16_at = |at: usize| bytes.get(at..at + 2).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])));
-    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes(le4(b)) as usize);
-    if !bytes.starts_with(b"IMPM") {
-        return true;
-    }
-    let (Some(orders), Some(instruments), Some(samples)) = (u16_at(ORDERS), u16_at(INSTRUMENTS), u16_at(SAMPLES)) else { return false };
-    let table = HEADER_SIZE + orders + 4 * instruments;
     let room = bytes.len().saturating_mul(SAMPLES_PER_BYTE);
-    // (a header outside the file has no length; xmrs refuses the file)
-    let lengths = (0..samples).filter_map(|k| u32_at(u32_at(table + 4 * k)?.checked_add(SAMPLE_LENGTH)?));
-    lengths.fold(0usize, usize::saturating_add) <= room
+    let fits = if bytes.starts_with(b"IMPM") {
+        it_fits(bytes, room)
+    } else if bytes.get(0x2C..0x30) == Some(b"SCRM") {
+        s3m_fits(bytes, room)
+    } else {
+        Some(true)
+    };
+    // (a header cut short: xmrs would refuse the file too)
+    fits.unwrap_or(false)
+}
+
+fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+    bytes.get(at..at.checked_add(2)?).map(|b| u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<usize> {
+    bytes.get(at..at.checked_add(4)?).map(|b| u32::from_le_bytes(le4(b)) as usize)
+}
+
+/// Entries of the tables of a module: orders, instruments, samples, patterns (IT) or
+/// orders, instruments, patterns (S3M), from the counts at 0x20.
+fn module_count(bytes: &[u8], k: usize) -> Option<usize> {
+    u16_at(bytes, 0x20 + 2 * k).map(usize::from)
+}
+
+/// [`module_fits`] for Impulse Tracker; `None` when the header is cut short.
+fn it_fits(bytes: &[u8], room: usize) -> Option<bool> {
+    const HEADER_SIZE: usize = 0xC0;
+    const SAMPLE_LENGTH: usize = 0x30;
+    const PATTERN_ROWS: usize = 2;
+    let count = |k| module_count(bytes, k);
+    let (orders, instruments, samples, patterns) = (count(0)?, count(1)?, count(2)?, count(3)?);
+    let sample_table = HEADER_SIZE + orders + 4 * instruments;
+    let pattern_table = sample_table + 4 * samples;
+    // (an entry that points outside the file counts nothing; xmrs refuses the file)
+    let lengths = (0..samples).filter_map(|k| u32_at(bytes, u32_at(bytes, sample_table + 4 * k)?.checked_add(SAMPLE_LENGTH)?));
+    let rows = (0..patterns).filter_map(|k| match u32_at(bytes, pattern_table + 4 * k)? {
+        0 => None,
+        at => u16_at(bytes, at.checked_add(PATTERN_ROWS)?),
+    });
+    // a row count is signed: a negative one is no row
+    let rows: usize = rows.filter_map(|n| usize::try_from(n.cast_signed()).ok()).sum();
+    Some(lengths.fold(0, usize::saturating_add) <= room && rows <= MODULE_MAX_ROWS)
+}
+
+/// [`module_fits`] for ScreamTracker 3; `None` when the header is cut short.
+fn s3m_fits(bytes: &[u8], room: usize) -> Option<bool> {
+    const HEADER_SIZE: usize = 0x60;
+    const SAMPLE_LENGTH: usize = 0x10;
+    let (orders, instruments, patterns) = (module_count(bytes, 0)?, module_count(bytes, 1)?, module_count(bytes, 2)?);
+    let table = HEADER_SIZE + orders;
+    let lengths = (0..instruments).filter_map(|k| {
+        // offsets count in 16 bytes; type 1 is a sample, the others have no sound
+        let at = usize::from(u16_at(bytes, table + 2 * k)?) * 16;
+        (at != 0 && bytes.get(at) == Some(&1)).then(|| u32_at(bytes, at + SAMPLE_LENGTH)).flatten()
+    });
+    // the importer cuts a sample at the end of the file
+    let total = lengths.map(|n| n.min(bytes.len())).fold(0, usize::saturating_add);
+    Some(total <= room && patterns <= S3M_MAX_PATTERNS)
 }
 
 fn decode_module(path: &Path, device_rate: u32) -> Option<Pcm> {
@@ -682,7 +732,7 @@ fn decode_module(path: &Path, device_rate: u32) -> Option<Pcm> {
         return None;
     }
     let bytes = read_at_most(path, MODULE_MAX_FILE_BYTES)?;
-    if !it_samples_fit(&bytes) {
+    if !module_fits(&bytes) {
         return None;
     }
     let module = xmrs::prelude::Module::load(&bytes).ok()?;
@@ -1013,11 +1063,11 @@ mod tests {
             v.extend([0u8; 64]);
             v
         };
-        assert!(it_samples_fit(&it(64, 1, 1)));
-        assert!(it_samples_fit(b"some other file"));
+        assert!(module_fits(&it(64, 1, 1)));
+        assert!(module_fits(b"some other file"));
         for (flags, convert) in [(1, 0xFF), (1 | 8, 1)] {
             let v = it(u32::MAX, flags, convert);
-            assert!(!it_samples_fit(&v));
+            assert!(!module_fits(&v));
             let p = tmp(&format!("huge{convert}.it"), &v);
             assert!(load_file(&p, 8000).is_none());
             std::fs::remove_file(&p).ok();
@@ -1025,7 +1075,57 @@ mod tests {
         // cut anywhere: no panic
         let v = it(64, 1, 1);
         for n in 0..v.len() {
-            it_samples_fit(&v[..n]);
+            module_fits(&v[..n]);
+        }
+    }
+
+    /// Small modules whose many table entries point at the same data: each entry gets its
+    /// own copy, so the sum counts.
+    #[test]
+    fn module_tables_that_share_one_big_entry_are_refused() {
+        // 200 patterns at one header without data that claims `rows` rows
+        let it = |rows: u16| {
+            let mut v = vec![0u8; 0xC0];
+            v[..4].copy_from_slice(b"IMPM");
+            v[0x26] = 200;
+            let pattern = (v.len() + 4 * 200) as u32;
+            v.extend(std::iter::repeat_n(pattern.to_le_bytes(), 200).flatten());
+            v.extend([0, 0]);
+            v.extend(rows.to_le_bytes());
+            v.extend([0u8; 4]);
+            v
+        };
+        assert!(module_fits(&it(200)));
+        assert!(!module_fits(&it(32767)));
+        // `samples` instruments at one 8-bit sample that claims 4 GB, `patterns` at one empty pattern
+        let s3m = |samples: u16, patterns: u16| {
+            let mut v = vec![0u8; 0x60];
+            v[0x1D] = 0x10;
+            v[0x22..0x24].copy_from_slice(&samples.to_le_bytes());
+            v[0x24..0x26].copy_from_slice(&patterns.to_le_bytes());
+            v[0x2C..0x30].copy_from_slice(b"SCRM");
+            let end = (v.len() + 2 * usize::from(samples) + 2 * usize::from(patterns)).next_multiple_of(16);
+            v.extend(std::iter::repeat_n(((end / 16) as u16).to_le_bytes(), usize::from(samples)).flatten());
+            v.extend(std::iter::repeat_n(((end / 16 + 5) as u16).to_le_bytes(), usize::from(patterns)).flatten());
+            v.resize(end + 80 + 80, 0);
+            v[end] = 1;
+            v[end + 0x10..end + 0x14].copy_from_slice(&u32::MAX.to_le_bytes());
+            v[end + 0x4C..end + 0x50].copy_from_slice(b"SCRS");
+            v
+        };
+        assert!(module_fits(&s3m(3, 100)));
+        assert!(!module_fits(&s3m(20_000, 1)));
+        assert!(!module_fits(&s3m(1, 20_000)));
+        for (name, v) in [("rows.it", it(32767)), ("samples.s3m", s3m(20_000, 1)), ("patterns.s3m", s3m(1, 20_000))] {
+            let p = tmp(name, &v);
+            assert!(load_file(&p, 8000).is_none(), "{name}");
+            std::fs::remove_file(&p).ok();
+        }
+        // cut anywhere: no panic
+        for v in [it(64), s3m(3, 3)] {
+            for n in 0..v.len() {
+                module_fits(&v[..n]);
+            }
         }
     }
 
