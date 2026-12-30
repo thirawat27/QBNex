@@ -11,6 +11,7 @@ use super::{qbr_i32, ImgStruct};
 
 const DBLOCK: usize = 1280;
 const STACK_MAX: usize = 8192;
+const ERR: i32 = code::ILLEGAL_FUNCTION_CALL;
 
 /// Truncating `double` -> `int64` cast (`cvttsd2si`): toward zero, `INT64_MIN` when out of range.
 fn cvt_i64(v: f64) -> i64 {
@@ -179,22 +180,53 @@ impl Parser {
         }
     }
 
-    fn bad(&self) -> bool {
-        self.invalid || self.undefined
+    /// The number an argument must have.
+    fn number(&mut self) -> Result<f64, i32> {
+        let d = self.num();
+        if self.invalid || self.undefined { Err(ERR) } else { Ok(d) }
+    }
+
+    /// A number that must be whole: a color.
+    fn color(&mut self) -> Result<u32, i32> {
+        let d = self.number()?;
+        let c = cvt_i64(d);
+        if c as f64 == d { Ok(c as u32) } else { Err(ERR) }
+    }
+
+    /// Legacy read the byte after the first number even when it was one past the
+    /// end of the string; whatever it was (terminator or comma), the command
+    /// failed: a comma left the second number empty. Callers do not guarantee
+    /// that byte exists, so the end is checked instead.
+    fn comma(&mut self) -> Result<(), i32> {
+        if self.i >= self.len || self.at(self.i) != b',' {
+            return Err(ERR);
+        }
+        self.i += 1;
+        Ok(())
     }
 }
 
-/// Unit vectors (up, right, up-right "E", down-right "F") after rotating by `ta` degrees.
-fn vectors(r: f64, ta: f64) -> [f64; 8] {
-    let (mut vx, mut vy, mut ex, mut ey, mut hx, mut hy, mut fx, mut fy) = (0.0, -1.0, r, -1.0, r, 0.0, r, 1.0);
-    let d = ta * 0.0174532925199433;
-    let (sin_ta, cos_ta) = (d.sin(), d.cos());
-    let rot = |x: f64, y: f64| (x * cos_ta + y * sin_ta, y * cos_ta - x * sin_ta);
-    (vx, vy) = rot(vx, vy);
-    (hx, hy) = rot(hx, hy);
-    (ex, ey) = rot(ex, ey);
-    (fx, fy) = rot(fx, fy);
-    [vx, vy, ex, ey, hx, hy, fx, fy]
+/// The steps of U, R, E and F; D, L, G and H go the opposite way.
+struct Steps {
+    up: (f64, f64),
+    right: (f64, f64),
+    up_right: (f64, f64),
+    down_right: (f64, f64),
+}
+
+impl Steps {
+    /// `aspect`: the height of a pixel in pixel widths; `angle` in degrees.
+    fn new(aspect: f64, angle: f64) -> Steps {
+        let d = angle * 0.0174532925199433;
+        let (sin, cos) = (d.sin(), d.cos());
+        let rotated = |x: f64, y: f64| (x * cos + y * sin, y * cos - x * sin);
+        Steps {
+            up: rotated(0.0, -1.0),
+            right: rotated(aspect, 0.0),
+            up_right: rotated(aspect, -1.0),
+            down_right: rotated(aspect, 1.0),
+        }
+    }
 }
 
 /// `DRAW s$`. Returns a QBasic error code (state changes made before the
@@ -206,255 +238,245 @@ fn vectors(r: f64, ta: f64) -> [f64; 8] {
 /// uses `VARPTR$` (it may be null otherwise). No terminator is needed: the
 /// parser never reads at or past `len`.
 pub unsafe fn draw(im: &mut ImgStruct, s: *const u8, len: i32, cmem: *const u8) -> i32 {
-    const ERR: i32 = code::ILLEGAL_FUNCTION_CALL;
     if im.text != 0 {
         return ERR;
     }
-    let mut draw_ta = im.draw_ta;
-    let mut draw_scale = im.draw_scale;
-    let r = match im.compatible_mode {
+    let aspect = match im.compatible_mode {
         1 | 7 | 13 => 4.0 / ((3.0 / 200.0) * 320.0),
         2 | 8 => 4.0 / ((3.0 / 200.0) * 640.0),
         9 | 10 => 4.0 / ((3.0 / 350.0) * 640.0),
-        // 4 / (3/480 * 640): square pixels
-        11 | 12 => 1.0,
-        m if m <= 13 => 1.0, // unreachable modes; legacy kept a stale static
+        // 11 and 12 have square pixels, as 32-bit and 256-color images do
         _ => 1.0,
     };
-    let ir = 1.0 / r;
-    let [mut vx, mut vy, mut ex, mut ey, mut hx, mut hy, mut fx, mut fy] = [0.0, -1.0, r, -1.0, r, 0.0, r, 1.0];
-    if draw_ta != 0.0 {
-        [vx, vy, ex, ey, hx, hy, fx, fy] = vectors(r, draw_ta);
+    let (x, y) = to_pixels(im);
+    let mut drawing = Drawing {
+        steps: Steps::new(aspect, im.draw_ta),
+        aspect,
+        col: im.draw_color,
+        pen: Pen { x, y, prefix_b: false, prefix_n: false },
+        p: Parser { cp: s, len, i: 0, cmem, invalid: false, undefined: true },
+        stack: Vec::new(),
+        im,
+    };
+    // SAFETY: guaranteed by the caller.
+    match unsafe { drawing.run() } {
+        Ok(()) => 0,
+        Err(e) => e,
     }
-    // the cursor is mapped with float arithmetic, then kept as double
-    let (px, py): (f64, f64) = if im.clipping_or_scaling != 0 {
-        if im.clipping_or_scaling == 2 {
-            (
-                f64::from(im.x * im.scaling_x + im.scaling_offset_x + im.view_offset_x as f32),
-                f64::from(im.y * im.scaling_y + im.scaling_offset_y + im.view_offset_y as f32),
-            )
-        } else {
-            (f64::from(im.x + im.view_offset_x as f32), f64::from(im.y + im.view_offset_y as f32))
-        }
-    } else {
-        (f64::from(im.x), f64::from(im.y))
-    };
-    let unmap = |im: &ImgStruct, px: f64, py: f64| -> (f64, f64) {
-        if im.clipping_or_scaling != 0 {
-            if im.clipping_or_scaling == 2 {
-                (
-                    (px - f64::from(im.view_offset_x) - f64::from(im.scaling_offset_x)) / f64::from(im.scaling_x),
-                    (py - f64::from(im.view_offset_y) - f64::from(im.scaling_offset_y)) / f64::from(im.scaling_y),
-                )
-            } else {
-                (px - f64::from(im.view_offset_x), py - f64::from(im.view_offset_y))
-            }
-        } else {
-            (px, py)
-        }
-    };
-    let mut col = im.draw_color;
-    let mut pen = Pen { x: px, y: py, prefix_b: false, prefix_n: false };
-    // full-width positions: a string over 64 KiB must not truncate
-    let mut stack: Vec<(*const u8, i32, i32)> = Vec::new();
-    let mut p = Parser { cp: s, len, i: 0, cmem, invalid: false, undefined: true };
+}
 
-    loop {
-        if p.i >= p.len {
-            if let Some((cp, l, i)) = stack.pop() {
-                p.cp = cp;
-                p.len = l;
-                p.i = i;
-                continue;
-            }
-            let (x, y) = unmap(im, pen.x, pen.y);
-            im.x = x as f32;
-            im.y = y as f32;
-            return 0;
-        }
-        let mut c = p.at(p.i);
-        if c.is_ascii_lowercase() {
-            c -= 32;
-        }
-        let step: (f64, f64) = match c {
-            b'M' => {
-                let Some(c) = p.next_char() else { return ERR };
-                let relative = c == 43 || c == 45;
-                let mut px2 = p.num();
-                if p.bad() {
-                    return ERR;
-                }
-                // legacy read the byte at p.i even when it was one past the end
-                // of the string; whatever it was (terminator or comma), the
-                // command failed: a comma left the y number empty. Callers do
-                // not guarantee that byte exists, so the end is checked instead.
-                if p.i >= p.len || p.at(p.i) != 44 {
-                    return ERR;
-                }
-                p.i += 1;
-                let mut py2 = p.num();
-                if p.bad() {
-                    return ERR;
-                }
-                if relative {
-                    let xx = (px2 * ir) * hx - (py2 * ir) * vx;
-                    let yy = px2 * hy - py2 * vy;
-                    px2 = pen.x + xx * draw_scale;
-                    py2 = pen.y + yy * draw_scale;
-                }
+/// The graphics cursor in pixels: mapped with float arithmetic, then kept as double.
+fn to_pixels(im: &ImgStruct) -> (f64, f64) {
+    match im.clipping_or_scaling {
+        0 => (f64::from(im.x), f64::from(im.y)),
+        2 => (
+            f64::from(im.x * im.scaling_x + im.scaling_offset_x + im.view_offset_x as f32),
+            f64::from(im.y * im.scaling_y + im.scaling_offset_y + im.view_offset_y as f32),
+        ),
+        _ => (f64::from(im.x + im.view_offset_x as f32), f64::from(im.y + im.view_offset_y as f32)),
+    }
+}
+
+/// The other way: where the pixel `(px, py)` is for VIEW and WINDOW.
+fn from_pixels(im: &ImgStruct, px: f64, py: f64) -> (f64, f64) {
+    match im.clipping_or_scaling {
+        0 => (px, py),
+        2 => (
+            (px - f64::from(im.view_offset_x) - f64::from(im.scaling_offset_x)) / f64::from(im.scaling_x),
+            (py - f64::from(im.view_offset_y) - f64::from(im.scaling_offset_y)) / f64::from(im.scaling_y),
+        ),
+        _ => (px - f64::from(im.view_offset_x), py - f64::from(im.view_offset_y)),
+    }
+}
+
+/// A `DRAW` statement at work.
+struct Drawing<'a> {
+    im: &'a mut ImgStruct,
+    p: Parser,
+    pen: Pen,
+    steps: Steps,
+    aspect: f64,
+    col: u32,
+    /// The strings that `X` left, to go on with: start, length and position
+    /// (full-width: a string over 64 KiB must not truncate).
+    stack: Vec<(*const u8, i32, i32)>,
+}
+
+impl Drawing<'_> {
+    /// # Safety
+    /// See [`draw`].
+    unsafe fn run(&mut self) -> Result<(), i32> {
+        loop {
+            if self.p.i < self.p.len {
                 // SAFETY: guaranteed by the caller.
-                unsafe { pen.go_to(im, px2, py2, col) };
-                continue;
+                unsafe { self.command()? };
+            } else if let Some((cp, len, i)) = self.stack.pop() {
+                (self.p.cp, self.p.len, self.p.i) = (cp, len, i);
+            } else {
+                let (x, y) = from_pixels(self.im, self.pen.x, self.pen.y);
+                (self.im.x, self.im.y) = (x as f32, y as f32);
+                return Ok(());
             }
-            b'T' => {
-                let Some(c) = p.next_char() else { return ERR };
-                if c != 65 && c != 97 {
-                    return ERR;
-                }
-                p.i += 1;
-                let d = p.num();
-                if p.bad() {
-                    return ERR;
-                }
-                draw_ta = d;
-                im.draw_ta = draw_ta;
-                [vx, vy, ex, ey, hx, hy, fx, fy] = vectors(r, draw_ta);
-                continue;
-            }
-            b'U' => (vx, vy),
-            b'D' => (-vx, -vy),
-            b'L' => (-hx, -hy),
-            b'R' => (hx, hy),
-            b'E' => (ex, ey),
-            b'F' => (fx, fy),
-            b'G' => (-ex, -ey),
-            b'H' => (-fx, -fy),
-            b'C' => {
-                p.i += 1;
-                let d = p.num();
-                if p.bad() {
-                    return ERR;
-                }
-                let c64 = cvt_i64(d);
-                if c64 as f64 != d {
-                    return ERR;
-                }
-                col = c64 as u32;
-                im.draw_color = col;
-                continue;
-            }
-            b'B' => {
-                pen.prefix_b = true;
-                p.i += 1;
-                continue;
-            }
-            b'N' => {
-                pen.prefix_n = true;
-                p.i += 1;
-                continue;
-            }
-            b'S' => {
-                p.i += 1;
-                let d = p.num();
-                if p.bad() || d < 0.0 {
-                    return ERR;
-                }
-                draw_scale = d / 4.0;
-                im.draw_scale = draw_scale;
-                continue;
-            }
-            b'P' => {
-                p.i += 1;
-                let d = p.num();
-                if p.bad() {
-                    return ERR;
-                }
-                let fill = cvt_i64(d);
-                if fill as f64 != d {
-                    return ERR;
-                }
-                if p.i >= p.len || p.at(p.i) != 44 {
-                    // (legacy read one byte past the end; the result is the
-                    // same error, see `M`)
-                    return ERR;
-                }
-                p.i += 1;
-                let d = p.num();
-                if p.bad() {
-                    return ERR;
-                }
-                let border = cvt_i64(d);
-                if border as f64 != d {
-                    return ERR;
-                }
-                let (xx, yy) = unmap(im, pen.x, pen.y);
-                // SAFETY: guaranteed by the caller; cannot fail (not a text surface).
-                unsafe { paint_color(im, xx as f32, yy as f32, fill as u32, border as u32, 2 + 4) };
-                col = fill as u32;
-                continue;
-            }
-            b'A' => {
-                p.i += 1;
-                let d = p.num();
-                if p.bad() {
-                    return ERR;
-                }
-                draw_ta = if d == 0.0 {
-                    0.0
-                } else if d == 1.0 {
-                    90.0
-                } else if d == 2.0 {
-                    180.0
-                } else if d == 3.0 {
-                    270.0
-                } else {
-                    return ERR;
-                };
-                im.draw_ta = draw_ta;
-                [vx, vy, ex, ey, hx, hy, fx, fy] = vectors(r, draw_ta);
-                continue;
-            }
-            b'X' => {
-                p.i += 1;
-                if p.i + 2 >= p.len || p.at(p.i) != 3 {
-                    return ERR;
-                }
-                let offset = p.at(p.i + 2) as usize * 256 + p.at(p.i + 1) as usize;
-                p.i += 3;
-                if stack.len() == STACK_MAX {
-                    return code::OVERFLOW;
-                }
-                stack.push((p.cp, p.len, p.i));
-                // string descriptor in DBLOCK: u16 length, u16 offset
-                let at = |k: usize| -> usize { p.cmem_var(offset + k, 1)[0] as usize };
-                let (l, o) = (at(1) * 256 + at(0), at(3) * 256 + at(2));
-                // SAFETY: the descriptor addresses a string inside cmem.
-                p.cp = unsafe { cmem.add(DBLOCK + o) };
-                p.len = l as i32;
-                p.i = 0;
-                continue;
-            }
-            32 | 9 | 59 => {
-                p.i += 1;
-                continue;
-            }
-            _ => return ERR,
-        };
-        // U D L R E F G H
-        p.i += 1;
-        let mut d = p.num();
-        if p.invalid {
-            return ERR;
         }
-        if p.undefined {
+    }
+
+    /// Runs the command at the position of the parser and moves it past it.
+    ///
+    /// # Safety
+    /// See [`draw`].
+    unsafe fn command(&mut self) -> Result<(), i32> {
+        let back = |(x, y): (f64, f64)| (-x, -y);
+        let c = self.p.at(self.p.i).to_ascii_uppercase();
+        let step = match c {
+            // SAFETY: guaranteed by the caller.
+            b'M' => return unsafe { self.move_to() },
+            b'U' => self.steps.up,
+            b'D' => back(self.steps.up),
+            b'L' => back(self.steps.right),
+            b'R' => self.steps.right,
+            b'E' => self.steps.up_right,
+            b'F' => self.steps.down_right,
+            b'G' => back(self.steps.up_right),
+            b'H' => back(self.steps.down_right),
+            b'T' => return self.turn(),
+            _ => {
+                self.p.i += 1;
+                match c {
+                    b' ' | b'\t' | b';' => {}
+                    b'B' => self.pen.prefix_b = true,
+                    b'N' => self.pen.prefix_n = true,
+                    b'A' => return self.quarter_turns(),
+                    b'C' => {
+                        self.col = self.p.color()?;
+                        self.im.draw_color = self.col;
+                    }
+                    b'S' => {
+                        let d = self.p.number()?;
+                        if d < 0.0 {
+                            return Err(ERR);
+                        }
+                        self.im.draw_scale = d / 4.0;
+                    }
+                    // SAFETY: guaranteed by the caller.
+                    b'P' => return unsafe { self.paint() },
+                    // SAFETY: guaranteed by the caller.
+                    b'X' => return unsafe { self.sub_string() },
+                    _ => return Err(ERR),
+                }
+                return Ok(());
+            }
+        };
+        self.p.i += 1;
+        let mut d = self.p.num();
+        if self.p.invalid {
+            return Err(ERR);
+        }
+        if self.p.undefined {
             d = 1.0;
         }
-        let xx = step.0 * d * ir;
-        let yy = step.1 * d;
-        let px2 = pen.x + xx * draw_scale;
-        let py2 = pen.y + yy * draw_scale;
+        let (xx, yy) = (step.0 * d * (1.0 / self.aspect), step.1 * d);
         // SAFETY: guaranteed by the caller.
-        unsafe { pen.go_to(im, px2, py2, col) };
+        unsafe { self.line_by(xx, yy) };
+        Ok(())
+    }
+
+    /// Draws a line to a place given from the pen on, in the scale of `S`.
+    ///
+    /// # Safety
+    /// See [`draw`].
+    unsafe fn line_by(&mut self, xx: f64, yy: f64) {
+        let scale = self.im.draw_scale;
+        let (x, y) = (self.pen.x + xx * scale, self.pen.y + yy * scale);
+        // SAFETY: guaranteed by the caller.
+        unsafe { self.pen.go_to(self.im, x, y, self.col) };
+    }
+
+    /// `M x,y`; with a sign before x the place is relative to the pen.
+    ///
+    /// # Safety
+    /// See [`draw`].
+    unsafe fn move_to(&mut self) -> Result<(), i32> {
+        let first = self.p.next_char().ok_or(ERR)?;
+        let x = self.p.number()?;
+        self.p.comma()?;
+        let y = self.p.number()?;
+        if first == b'+' || first == b'-' {
+            let ((hx, hy), (vx, vy)) = (self.steps.right, self.steps.up);
+            let ir = 1.0 / self.aspect;
+            // SAFETY: guaranteed by the caller.
+            unsafe { self.line_by((x * ir) * hx - (y * ir) * vx, x * hy - y * vy) };
+        } else {
+            // SAFETY: guaranteed by the caller.
+            unsafe { self.pen.go_to(self.im, x, y, self.col) };
+        }
+        Ok(())
+    }
+
+    /// `TA degrees`.
+    fn turn(&mut self) -> Result<(), i32> {
+        if !matches!(self.p.next_char(), Some(b'A' | b'a')) {
+            return Err(ERR);
+        }
+        self.p.i += 1;
+        let angle = self.p.number()?;
+        self.set_angle(angle);
+        Ok(())
+    }
+
+    /// `A0` to `A3`.
+    fn quarter_turns(&mut self) -> Result<(), i32> {
+        let turns = self.p.number()?;
+        if ![0.0, 1.0, 2.0, 3.0].contains(&turns) {
+            return Err(ERR);
+        }
+        self.set_angle(turns.abs() * 90.0); // (-0 is 0)
+        Ok(())
+    }
+
+    fn set_angle(&mut self, angle: f64) {
+        self.im.draw_ta = angle;
+        self.steps = Steps::new(self.aspect, angle);
+    }
+
+    /// `P fill,border`.
+    ///
+    /// # Safety
+    /// See [`draw`].
+    unsafe fn paint(&mut self) -> Result<(), i32> {
+        let fill = self.p.color()?;
+        self.p.comma()?;
+        let border = self.p.color()?;
+        let (x, y) = from_pixels(self.im, self.pen.x, self.pen.y);
+        // SAFETY: guaranteed by the caller; cannot fail (not a text surface).
+        unsafe { paint_color(self.im, x as f32, y as f32, fill, border, 2 + 4) };
+        self.col = fill;
+        Ok(())
+    }
+
+    /// `X` + `VARPTR$(text$)`: goes on with that string, then with the rest of this one.
+    ///
+    /// # Safety
+    /// See [`draw`].
+    unsafe fn sub_string(&mut self) -> Result<(), i32> {
+        const STRING: u8 = 3;
+        let p = &mut self.p;
+        if p.i + 2 >= p.len || p.at(p.i) != STRING {
+            return Err(ERR);
+        }
+        let offset = usize::from(u16::from_le_bytes([p.at(p.i + 1), p.at(p.i + 2)]));
+        p.i += 3;
+        if self.stack.len() == STACK_MAX {
+            return Err(code::OVERFLOW);
+        }
+        self.stack.push((p.cp, p.len, p.i));
+        // string descriptor in DBLOCK: u16 length, u16 offset
+        let word = |k: usize| u16::from_le_bytes([p.cmem_var(offset + k, 1)[0], p.cmem_var(offset + k + 1, 1)[0]]);
+        let (len, start) = (word(0), word(2));
+        // SAFETY: the descriptor addresses a string inside cmem.
+        p.cp = unsafe { p.cmem.add(DBLOCK + usize::from(start)) };
+        p.len = i32::from(len);
+        p.i = 0;
+        Ok(())
     }
 }
 
