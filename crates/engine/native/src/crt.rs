@@ -3,12 +3,11 @@
 //!
 //! - Thread-local storage: Rust's `thread_local!` uses the PE TLS directory
 //!   (`_tls_used`, `_tls_index`), normally supplied by the default runtime library.
+//! - The initializers crates put into `.CRT$XC*` run before the program.
 //! - `_fltused`, `atexit`, the `type_info` vtable and `__CxxFrameHandler3`
 //!   (panics abort, so no Rust unwinding ever reaches it).
 //! - `memcpy`, `memset`, `strlen`, `__chkstk`, ... come from `ntdll.dll`
 //!   through the import libraries of the native kit.
-
-use std::sync::Mutex;
 
 /// Floating-point use marker the `*-windows-msvc` target expects.
 #[unsafe(no_mangle)]
@@ -66,25 +65,36 @@ pub static _tls_used: TlsDirectory = TlsDirectory {
     characteristics: 0,
 };
 
-static AT_EXIT: Mutex<Vec<extern "C" fn()>> = Mutex::new(Vec::new());
+// Initializers of the crates (`.CRT$XCU`; the window library keeps the id of the main
+// thread this way), between these two markers.
+#[unsafe(link_section = ".CRT$XCA")]
+#[used]
+static XCA: usize = 0;
+#[unsafe(link_section = ".CRT$XCZ")]
+#[used]
+static XCZ: usize = 0;
 
-/// `atexit`: functions run (last registered first) when the program ends.
-#[unsafe(no_mangle)]
-pub extern "C" fn atexit(f: extern "C" fn()) -> i32 {
-    match AT_EXIT.lock() {
-        Ok(mut v) => {
-            v.push(f);
-            0
+/// Runs the initializers, as the default start-up code does before `main`.
+pub(crate) fn run_initializers() {
+    let end = &raw const XCZ;
+    // SAFETY: the linker sorts `.CRT$XC*`: from XCA to XCZ there are only pointers to
+    // `extern "C" fn()` and null padding.
+    unsafe {
+        let mut p = (&raw const XCA).add(1);
+        while p < end {
+            if let Some(f) = p.cast::<Option<extern "C" fn()>>().read_volatile() {
+                f();
+            }
+            p = p.add(1);
         }
-        Err(_) => -1,
     }
 }
 
-pub(crate) fn run_atexit() {
-    let fs = AT_EXIT.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
-    for f in fs.into_iter().rev() {
-        f();
-    }
+/// `atexit`: accepted and not kept. A program always ends with `std::process::exit`
+/// (ExitProcess), which runs no such function in the runner either.
+#[unsafe(no_mangle)]
+pub extern "C" fn atexit(_f: extern "C" fn()) -> i32 {
+    0
 }
 
 /// vtable of `type_info`, referenced by the catch descriptors of Rust's

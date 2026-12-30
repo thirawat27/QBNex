@@ -13,21 +13,25 @@
 //!
 //! On Linux and macOS ([`make_kit_unix`]) the kit holds `libqb_native.a`,
 //! `rust-lld` (run as `ld.lld` / `ld64.lld`) with the `libLLVM` it loads, and
-//! `kit.txt`; the system library
-//! (glibc start files and shared libraries) or the macOS SDK are referenced
-//! where the system has them, not copied.
+//! `kit.txt`; the system library (glibc start files and shared libraries) or the
+//! macOS SDK are used where the system has them, not copied. They are looked for
+//! when a program is linked, so a kit works on other computers than the one that
+//! built it.
 //!
-//! `kit.txt`: first line `qbnex-native-kit 1 <target triple>`, then one item
+//! `kit.txt`: first line `qbnex-native-kit 2 <QBNex version> <target triple>`, then one item
 //! per line: `flavor <lld flavor>`, `arg <linker argument>`, `input <file
-//! relative to the kit>`, `after <linker argument after the inputs>`. The
+//! relative to the kit>`, `libs <rustc's native-static-libs>` (Linux, macOS: the
+//! system libraries the runtime needs, see [`unix_link_command`]). The
 //! object file and the output are added by [`link_native`]:
-//! `rust-lld -flavor F <arg>... <object> <input>... <after>... -o <out>`.
+//! `rust-lld -flavor F <arg>... <object> <input>... <libraries> -o <out>`.
 
 use crate::LinkError;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const KIT_HEADER: &str = "qbnex-native-kit 1";
+/// First words of kit.txt. A kit links programs with the runtime of its own version, so
+/// one of another version is refused.
+const KIT_HEADER: &str = concat!("qbnex-native-kit 2 ", env!("CARGO_PKG_VERSION"));
 
 /// The kit directory: `$QBNEX_NATIVE_KIT`, else `native/` next to `exe`.
 pub fn find_kit(exe: Option<&Path>) -> Option<PathBuf> {
@@ -42,22 +46,23 @@ struct KitFile {
     flavor: String,
     args: Vec<String>,
     inputs: Vec<PathBuf>,
-    after: Vec<String>,
+    /// The system libraries of the runtime, for a kit of Linux or macOS.
+    libs: Option<String>,
 }
 
 fn read_kit(dir: &Path) -> Result<KitFile, LinkError> {
     let text = std::fs::read_to_string(dir.join("kit.txt")).map_err(|e| LinkError(format!("native kit: {e}")))?;
     let mut lines = text.lines();
-    if !lines.next().is_some_and(|l| l.starts_with(KIT_HEADER)) {
-        return Err(LinkError("native kit: kit.txt has an unknown format".into()));
+    if !lines.next().is_some_and(|l| l.strip_prefix(KIT_HEADER).is_some_and(|rest| rest.starts_with(' '))) {
+        return Err(LinkError(format!("native kit: {} is of another version of QBNex; run qb update --native-kit", dir.join("kit.txt").display())));
     }
-    let mut k = KitFile { flavor: "link".into(), args: vec![], inputs: vec![], after: vec![] };
+    let mut k = KitFile { flavor: "link".into(), args: vec![], inputs: vec![], libs: None };
     for l in lines {
         match l.split_once(' ') {
             Some(("flavor", v)) => k.flavor = v.to_string(),
             Some(("arg", v)) => k.args.push(v.to_string()),
             Some(("input", v)) => k.inputs.push(dir.join(v)),
-            Some(("after", v)) => k.after.push(v.to_string()),
+            Some(("libs", v)) => k.libs = Some(v.to_string()),
             _ if l.trim().is_empty() => {}
             _ => return Err(LinkError(format!("native kit: bad line in kit.txt: {l}"))),
         }
@@ -83,11 +88,17 @@ fn llvm_libraries(lld: &Path) -> Vec<PathBuf> {
 
 /// Links the object file `obj` with the kit into the executable `out`.
 pub fn link_native(kit: &Path, obj: &[u8], out: &Path) -> Result<(), LinkError> {
-    let k = read_kit(kit)?;
+    let mut k = read_kit(kit)?;
+    let mut after = Vec::new();
+    if let Some(libs) = &k.libs {
+        let host = unix_link_command(libs, macos_sdk().as_deref())?;
+        k.args.extend(host.0);
+        after = host.1;
+    }
     let obj_path = out.with_extension("qbnex.o");
     std::fs::write(&obj_path, obj).map_err(|e| LinkError(format!("cannot write {}: {e}", obj_path.display())))?;
     let mut cmd = std::process::Command::new(lld_in(kit));
-    cmd.arg("-flavor").arg(&k.flavor).args(&k.args).arg(&obj_path).args(&k.inputs).args(&k.after);
+    cmd.arg("-flavor").arg(&k.flavor).args(&k.args).arg(&obj_path).args(&k.inputs).args(&after);
     if k.flavor == "link" {
         cmd.arg(format!("/out:{}", out.display()));
     } else {
@@ -110,6 +121,30 @@ pub fn link_native(kit: &Path, obj: &[u8], out: &Path) -> Result<(), LinkError> 
         return Err(LinkError(format!("link failed: {}", msg.trim())));
     }
     Ok(())
+}
+
+/// The macOS SDK (`$SDKROOT`, else the one of the Xcode command line tools); None on
+/// other systems and when there is none.
+fn macos_sdk() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    if let Some(dir) = std::env::var_os("SDKROOT").filter(|d| !d.is_empty()) {
+        return Some(dir.into());
+    }
+    let o = std::process::Command::new("xcrun").args(["--sdk", "macosx", "--show-sdk-path"]).output().ok()?;
+    let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    (o.status.success() && !path.is_empty()).then(|| path.into())
+}
+
+/// Target triple and lld flavor of a Linux or macOS kit for this system.
+fn unix_target() -> (&'static str, &'static str) {
+    match (cfg!(target_os = "macos"), cfg!(target_arch = "aarch64")) {
+        (true, true) => ("aarch64-apple-darwin", "darwin"),
+        (true, false) => ("x86_64-apple-darwin", "darwin"),
+        (false, true) => ("aarch64-unknown-linux-gnu", "gnu"),
+        (false, false) => ("x86_64-unknown-linux-gnu", "gnu"),
+    }
 }
 
 /// System DLLs searched (in this order) for the functions the runtime
@@ -238,25 +273,23 @@ pub fn make_kit_windows(staticlib: &Path, lld: &Path, system_dir: &Path, out: &P
     Ok(format!("native kit: {} imports from {} DLLs ({})", n, by_dll.len(), by_dll.keys().copied().collect::<Vec<_>>().join(", ")))
 }
 
-/// Linker command of a Linux (ELF) or macOS (Mach-O) native kit for the
-/// host: `(triple, flavor, args, after)`. `native_libs` is the
-/// `native-static-libs` line rustc prints for `qb-native` (`-lc -lm ...`,
-/// `-framework AppKit ...`); `sdk` is the macOS SDK (`xcrun --show-sdk-path`).
-pub fn unix_link_command(native_libs: &str, sdk: Option<&Path>) -> Result<(String, String, Vec<String>, Vec<String>), LinkError> {
+/// Linker arguments of a Linux (ELF) or macOS (Mach-O) program on this computer: those
+/// before and those after the inputs. `native_libs` is the `native-static-libs` line rustc
+/// prints for `qb-native` (`-lc -lm ...`, `-framework AppKit ...`); `sdk` is the macOS SDK.
+pub fn unix_link_command(native_libs: &str, sdk: Option<&Path>) -> Result<(Vec<String>, Vec<String>), LinkError> {
     if cfg!(target_os = "macos") {
-        let sdk = sdk.ok_or_else(|| LinkError("macOS native kit: no SDK (pass --sdk or install the Xcode command line tools)".into()))?;
+        let sdk = sdk.ok_or_else(|| LinkError("no macOS SDK: install the Xcode command line tools (xcode-select --install)".into()))?;
         let (arch, min) = if cfg!(target_arch = "aarch64") { ("arm64", "11.0") } else { ("x86_64", "10.12") };
         let ver = sdk_version(sdk).unwrap_or_else(|| min.to_string());
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let mut args = s(&["-arch", arch, "-platform_version", "macos", min, &ver, "-dead_strip"]);
+        let mut args = s(&["-arch", arch, "-platform_version", "macos", min, &ver, "-dead_strip", "-S", "-x"]);
         args.push("-syslibroot".into());
         args.push(sdk.display().to_string());
         let mut after: Vec<String> = native_libs.split_whitespace().map(str::to_string).collect();
         if !after.iter().any(|a| a == "-lSystem") {
             after.push("-lSystem".into());
         }
-        let triple = if arch == "arm64" { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" };
-        return Ok((triple.into(), "darwin".into(), args, after));
+        return Ok((args, after));
     }
     let (ma, emu, dl) = if cfg!(target_arch = "aarch64") {
         ("aarch64-linux-gnu", "aarch64linux", "/lib/ld-linux-aarch64.so.1")
@@ -275,11 +308,11 @@ pub fn unix_link_command(native_libs: &str, sdk: Option<&Path>) -> Result<(Strin
     let find = |f: &str| dirs.iter().map(|d| d.join(f)).find(|p| p.is_file());
     let crt = |f: &str| {
         find(f).map(|p| p.display().to_string()).ok_or_else(|| {
-            LinkError(format!("Linux native kit: no {f} (install the system library development files: libc6-dev / glibc-devel)"))
+            LinkError(format!("no {f}: install the development files of the system library (libc6-dev on Debian and Ubuntu, glibc-devel on Fedora, glibc on Arch)"))
         })
     };
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let mut args = s(&["-m", emu, "-pie", "--dynamic-linker", dl, "--eh-frame-hdr", "--gc-sections", "--as-needed"]);
+    let mut args = s(&["-m", emu, "-pie", "--dynamic-linker", dl, "--eh-frame-hdr", "--gc-sections", "--icf=safe", "--strip-all", "--as-needed"]);
     args.extend(s(&["-z", "noexecstack", "-z", "relro", "-z", "now"]));
     for d in &dirs {
         args.push(format!("-L{}", d.display()));
@@ -310,12 +343,11 @@ pub fn unix_link_command(native_libs: &str, sdk: Option<&Path>) -> Result<(Strin
         });
         match versioned {
             Some(f) => after.push(format!("-l:{f}")),
-            None => return Err(LinkError(format!("Linux native kit: library {name} not found (lib{name}.so)"))),
+            None => return Err(LinkError(format!("the system library lib{name}.so was not found"))),
         }
     }
     after.push(crt("crtn.o")?);
-    let triple = if emu == "aarch64linux" { "aarch64-unknown-linux-gnu" } else { "x86_64-unknown-linux-gnu" };
-    Ok((triple.into(), "gnu".into(), args, after))
+    Ok((args, after))
 }
 
 /// `"Version": "14.2"` of the SDK's `SDKSettings.json`.
@@ -327,20 +359,14 @@ fn sdk_version(sdk: &Path) -> Option<String> {
 }
 
 /// Builds a Linux or macOS native kit for the host in `out` from the runtime
-/// library `staticlib` (`libqb_native.a`), the linker `lld`, rustc's
-/// `native-static-libs` line for it and (macOS) the SDK. Returns a summary.
-pub fn make_kit_unix(staticlib: &Path, lld: &Path, native_libs: &str, sdk: Option<&Path>, out: &Path) -> Result<String, LinkError> {
+/// library `staticlib` (`libqb_native.a`), the linker `lld` and rustc's
+/// `native-static-libs` line for it. Returns a summary.
+pub fn make_kit_unix(staticlib: &Path, lld: &Path, native_libs: &str, out: &Path) -> Result<String, LinkError> {
     let io = |what: &str, e: std::io::Error| LinkError(format!("{what}: {e}"));
-    let (triple, flavor, args, after) = unix_link_command(native_libs, sdk)?;
+    let (triple, flavor) = unix_target();
+    let native_libs = native_libs.trim();
     std::fs::create_dir_all(out).map_err(|e| io("create kit", e))?;
-    let mut kit = format!("{KIT_HEADER} {triple}\nflavor {flavor}\n");
-    for a in &args {
-        kit.push_str(&format!("arg {a}\n"));
-    }
-    kit.push_str("input libqb_native.a\n");
-    for a in &after {
-        kit.push_str(&format!("after {a}\n"));
-    }
+    let kit = format!("{KIT_HEADER} {triple}\nflavor {flavor}\ninput libqb_native.a\nlibs {native_libs}\n");
     std::fs::copy(staticlib, out.join("libqb_native.a")).map_err(|e| io("copy runtime library", e))?;
     std::fs::copy(lld, lld_in(out)).map_err(|e| io("copy rust-lld", e))?;
     for l in llvm_libraries(lld) {
@@ -348,7 +374,7 @@ pub fn make_kit_unix(staticlib: &Path, lld: &Path, native_libs: &str, sdk: Optio
     }
     std::fs::write(out.join("kit.txt"), kit).map_err(|e| io("write kit.txt", e))?;
     std::fs::write(out.join("LICENSES.txt"), LICENSES_UNIX).map_err(|e| io("write LICENSES.txt", e))?;
-    Ok(format!("native kit: {triple}, lld flavor {flavor}, libraries: {}", after.join(" ")))
+    Ok(format!("native kit: {triple}, lld flavor {flavor}, libraries: {native_libs}"))
 }
 
 const LICENSES_UNIX: &str = "\
@@ -393,14 +419,14 @@ mod tests {
     fn a_kit_file_is_read_in_the_order_it_is_written() {
         let d = folder("kit");
         let text = format!(
-            "{KIT_HEADER} x86_64-unknown-linux-gnu\nflavor gnu\narg -pie\narg -L/opt/my libs\n\ninput libqb_native.a\ninput imp/user32.lib\nafter -lc\nafter -lm\n"
+            "{KIT_HEADER} x86_64-unknown-linux-gnu\nflavor gnu\narg -pie\narg -L/opt/my libs\n\ninput libqb_native.a\ninput imp/user32.lib\nlibs -lc -lm\n"
         );
         std::fs::write(d.join("kit.txt"), text).unwrap();
         let k = read_kit(&d).unwrap();
         assert_eq!(k.flavor, "gnu");
         assert_eq!(k.args, ["-pie", "-L/opt/my libs"]);
         assert_eq!(k.inputs, [d.join("libqb_native.a"), d.join("imp/user32.lib")]);
-        assert_eq!(k.after, ["-lc", "-lm"]);
+        assert_eq!(k.libs.as_deref(), Some("-lc -lm"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -410,10 +436,10 @@ mod tests {
     fn a_kit_this_version_does_not_know_is_refused() {
         let d = folder("badkit");
         assert!(read_kit(&d).is_err(), "no kit.txt");
-        for text in ["", "qbnex-native-kit 9 x86_64-pc-windows-msvc\n", "flavor link\n"] {
+        for text in ["", "qbnex-native-kit 1 x86_64-pc-windows-msvc\n", "flavor link\n"] {
             std::fs::write(d.join("kit.txt"), text).unwrap();
             let e = read_kit(&d).err().unwrap_or_else(|| panic!("{text:?} was accepted"));
-            assert!(e.0.contains("unknown format"), "{e}");
+            assert!(e.0.contains("another version"), "{e}");
         }
         std::fs::write(d.join("kit.txt"), format!("{KIT_HEADER} any\nflavor link\nscript x.ld\n")).unwrap();
         let e = read_kit(&d).err().expect("an unknown line was accepted");

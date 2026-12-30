@@ -30,6 +30,8 @@ mod lower;
 mod mem;
 mod par;
 pub mod payload;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod process;
 mod rt;
 mod vm;
 
@@ -114,15 +116,15 @@ pub fn build_native_object(src: &str) -> Result<Vec<u8>, RunError> {
 /// Runs a program linked into this executable (qb-native): `fns` and
 /// `fingerprint` come from the object's entry table. Same behaviour as
 /// [`run_program`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run_linked(src: &str, fns: &[qb_jit::NativeFn], fingerprint: u64, out: &mut dyn Write) -> Result<i32, RunError> {
-    let m = compile(src)?;
-    let mut vm = Vm::new(&m, out);
-    vm.load_linked(fns, fingerprint).map_err(RunError::load)?;
-    vm.set_continue_unhandled(true);
-    if qb_runtime::error::end_prompt_wanted() {
-        vm.set_end_prompt(Some(wait_end_key));
-    }
-    vm.run_status()
+    run_as_console(&compile(src)?, Code::Linked(fns, fingerprint), out)
+}
+
+/// Like [`run_linked`] for a program with a window, as [`run_program_window`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_linked_window(src: &str, fns: &[qb_jit::NativeFn], fingerprint: u64, out: &mut dyn Write) -> Result<i32, RunError> {
+    run_as_window(&compile(src)?, Code::Linked(fns, fingerprint), out)
 }
 
 /// Finishes what the program left open, before `process::exit`, which skips
@@ -172,7 +174,7 @@ pub fn run_ir_native(src: &str, image: &[u8], out: &mut dyn Write) -> Result<i32
 /// errors are reported on stderr and the program continues, as a QB64
 /// program does without a window. `image`: native image from [`build_native`].
 pub fn run_program(src: &str, image: Option<&[u8]>, out: &mut dyn Write) -> Result<i32, RunError> {
-    run_module(&compile(src)?, image, out)
+    run_as_console(&compile(src)?, Code::image(image), out)
 }
 
 /// [`run_program`] for a program stored as bytecode (`codec.rs`).
@@ -180,16 +182,41 @@ pub fn run_bytecode(bytes: &[u8], out: &mut dyn Write) -> Result<i32, RunError> 
     let t = timing::now();
     let m = codec::read(bytes).map_err(RunError::load)?;
     timing::mark("read bytecode", t);
-    run_module(&m, None, out)
+    run_as_console(&m, Code::None, out)
 }
 
-fn run_module(m: &bytecode::Module, image: Option<&[u8]>, out: &mut dyn Write) -> Result<i32, RunError> {
+/// Machine code made ahead of time for a program.
+enum Code<'a> {
+    /// None: the VM and its JIT.
+    None,
+    /// An image from [`build_native`].
+    Image(&'a [u8]),
+    /// Functions linked into this executable, with the fingerprint of their object.
+    #[cfg(not(target_arch = "wasm32"))]
+    Linked(&'a [qb_jit::NativeFn], u64),
+}
+
+impl<'a> Code<'a> {
+    fn image(image: Option<&'a [u8]>) -> Self {
+        image.map_or(Code::None, Code::Image)
+    }
+
+    fn load(self, vm: &mut Vm) -> Result<(), RunError> {
+        match self {
+            Code::None => Ok(()),
+            Code::Image(img) => vm.load_native(img),
+            #[cfg(not(target_arch = "wasm32"))]
+            Code::Linked(fns, fingerprint) => vm.load_linked(fns, fingerprint),
+        }
+        .map_err(RunError::load)
+    }
+}
+
+fn run_as_console(m: &bytecode::Module, code: Code, out: &mut dyn Write) -> Result<i32, RunError> {
     let t = timing::now();
     let mut vm = Vm::new(m, out);
     timing::mark("start the VM", t);
-    if let Some(img) = image {
-        vm.load_native(img).map_err(RunError::load)?;
-    }
+    code.load(&mut vm)?;
     vm.set_continue_unhandled(true);
     // END waits for a key only when somebody could press one (the runtime's END
     // policy: stdin and stdout on the console, QBNEX_NO_ERROR_DIALOG unset)
@@ -200,6 +227,15 @@ fn run_module(m: &bytecode::Module, image: Option<&[u8]>, out: &mut dyn Write) -
     let r = vm.run_status();
     timing::mark("run", t);
     r
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_as_window(m: &bytecode::Module, code: Code, out: &mut dyn Write) -> Result<i32, RunError> {
+    let mut vm = Vm::new(m, out);
+    code.load(&mut vm)?;
+    vm.set_continue_unhandled(true);
+    vm.set_window();
+    vm.run_status()
 }
 
 /// The key END waits for (console branch of sub_end).
@@ -249,14 +285,7 @@ pub fn screen_hidden(src: &str) -> bool {
 /// [`run_window_main`] owns the main thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_program_window(src: &str, image: Option<&[u8]>, out: &mut dyn Write) -> Result<i32, RunError> {
-    let m = compile(src)?;
-    let mut vm = Vm::new(&m, out);
-    if let Some(img) = image {
-        vm.load_native(img).map_err(RunError::load)?;
-    }
-    vm.set_continue_unhandled(true);
-    vm.set_window();
-    vm.run_status()
+    run_as_window(&compile(src)?, Code::image(image), out)
 }
 
 /// The window layer of a GUI program, on the main thread (never returns

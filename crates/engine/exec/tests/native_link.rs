@@ -54,30 +54,83 @@ fn run_with(exe: &Path, dir: &Path, args: &[&str]) -> (String, Option<i32>) {
     (String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"), o.status.code())
 }
 
-/// A GUI program (no `meta console`) is never native-linked (native
-/// executables are console-only): `build` writes the runner with the program,
-/// which opens the window, even with `--native-link` and without a kit.
+/// A program with a window is linked like a console program: it draws the same frame as
+/// the runner with the program (the headless window layer; its input script takes a
+/// snapshot), and on Windows it is a GUI program unless it asked for the console.
 #[test]
-fn window_program_builds_the_runner_payload() {
+fn window_programs_are_linked() {
+    let Some(kit) = std::env::var_os("QBNEX_NATIVE_KIT").map(PathBuf::from) else {
+        eprintln!("skipped: QBNEX_NATIVE_KIT not set");
+        return;
+    };
+    assert!(kit.join("kit.txt").is_file(), "no kit.txt in {}", kit.display());
     let dir = std::env::temp_dir().join(format!("qb-native-gui-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native/hello.qir")).unwrap();
-    let src: String = src.lines().filter(|l| !l.starts_with("meta console")).map(|l| format!("{l}\n")).collect();
-    assert!(qb_exec::wants_window(&src));
-    let qir = dir.join("gui.qir");
-    std::fs::write(&qir, &src).unwrap();
-    for mode in [None, Some("--native-link")] {
-        let exe = dir.join("gui.exe");
-        let mut c = qb_exec_command();
-        c.arg("build").arg(&qir).arg("-o").arg(&exe);
-        if let Some(m) = mode {
-            c.arg(m);
+    // SLEEP shows the screen, then ready.txt tells the script to take the snapshot: a
+    // program starts late on a busy machine
+    let body = "func main\nconst.str %0 x68656C6C6F\nconst.i32 %1 0\nrt PRINTS %1 %0\nrt PRINTNL %1\n\
+                const.i32 %10 1\nrt SLEEP %10\nconst.str %11 x72656164792E747874\nconst.i32 %12 2\n\
+                const.i32 %13 1\nconst.i32 %14 0\nrt OPEN %11 %12 %13 %14\nrt CLOSE %13\nend\nendfunc\n";
+    let plain = format!("QIR 1\n{body}");
+    let with_console = format!("QIR 1\nmeta console\n{body}");
+    std::fs::write(dir.join("keys.input"), "waitfile ready.txt\nsnapshot\nclose\n").unwrap();
+    for (name, src, console) in [("gui", &plain, false), ("gui_console", &with_console, true)] {
+        assert!(qb_exec::wants_window(src));
+        let qir = dir.join(format!("{name}.qir"));
+        std::fs::write(&qir, src).unwrap();
+        let mut seen = Vec::new();
+        for mode in ["--native-link", "--payload"] {
+            let exe = dir.join(format!("{name}{mode}.exe"));
+            let o = qb_exec_command().arg("build").arg(&qir).arg("-o").arg(&exe).arg(mode).output().unwrap();
+            assert!(o.status.success(), "{name} {mode}: {}", String::from_utf8_lossy(&o.stderr));
+            let bytes = std::fs::read(&exe).unwrap();
+            assert_eq!(qb_payload::program(&bytes).is_none(), mode == "--native-link", "{name} {mode}");
+            if cfg!(windows) {
+                let want = if console { qb_payload::SUBSYSTEM_CONSOLE } else { qb_payload::SUBSYSTEM_GUI };
+                assert_eq!(qb_payload::pe_subsystem(&bytes), Some(want), "{name} {mode}");
+            }
+            let _ = std::fs::remove_file(dir.join("ready.txt"));
+            let o = Command::new(&exe)
+                .current_dir(&dir)
+                .env("QBNEX_NO_ERROR_DIALOG", "1")
+                .env("QBNEX_HEADLESS", "1")
+                .env("QBNEX_INPUT_SCRIPT", dir.join("keys.input"))
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{name} {mode}: {}", String::from_utf8_lossy(&o.stderr));
+            seen.push(String::from_utf8_lossy(&o.stdout).into_owned());
         }
-        let o = c.output().unwrap();
-        assert!(o.status.success(), "{mode:?}: {}", String::from_utf8_lossy(&o.stderr));
-        let bytes = std::fs::read(&exe).unwrap();
-        assert!(bytes.ends_with(b"QBNEXAO1"), "{mode:?}: GUI program was not written as the runner payload");
+        assert!(seen[0].starts_with("[frame 640x400 "), "{name}: no snapshot in {:?}", seen[0]);
+        assert_eq!(seen[0], seen[1], "{name}: native and runner draw different frames");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With a display the program has a real window (kept hidden) and an OpenGL context: the
+/// window library needs what the start-up code of an ordinary executable does for it.
+/// (Without a display the run is headless.)
+#[test]
+fn a_linked_program_opens_its_window() {
+    let Some(_) = std::env::var_os("QBNEX_NATIVE_KIT") else {
+        eprintln!("skipped: QBNEX_NATIVE_KIT not set");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("qb-native-window-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let qir = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/window/wglend.qir")).unwrap();
+    std::fs::write(dir.join("w.qir"), qir.replacen("QIR 1\n", "QIR 1\nmeta screenhide\n", 1)).unwrap();
+    let exe = dir.join("w.exe");
+    let o = qb_exec_command().arg("build").arg(dir.join("w.qir")).arg("-o").arg(&exe).arg("--native-link").output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = Command::new(&exe)
+        .current_dir(&dir)
+        .env("QBNEX_NO_ERROR_DIALOG", "1")
+        .env_remove("QBNEX_HEADLESS")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(7), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
