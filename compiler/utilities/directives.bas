@@ -15,151 +15,58 @@ FUNCTION Directive_Text$ (lineText$)
 END FUNCTION
 
 FUNCTION HandleSimpleDirective% (upperLine AS STRING)
-    HandleSimpleDirective% = 0
-
+    '1 for a directive that is done with here, 3 for one the main pass goes on with, 0 for others
+    DIM result AS LONG
     IF LEFT$(upperLine, 5) = "$LET " THEN
         HandleSimpleDirective% = HandlePrepassMetaDirective%(upperLine, "")
         EXIT FUNCTION
     END IF
 
-    IF upperLine = "$COLOR:0" THEN
-        addmetainclude$ = ResolveColorSupportInclude$(0)
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$COLOR:32" THEN
-        addmetainclude$ = ResolveColorSupportInclude$(32)
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$NOPREFIX" THEN
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$VIRTUALKEYBOARD:ON" THEN
-        addWarning linenumber, inclevel, inclinenumber(inclevel), incname$(inclevel), "Deprecated feature", "$VirtualKeyboard"
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$VIRTUALKEYBOARD:OFF" THEN
-        addWarning linenumber, inclevel, inclinenumber(inclevel), incname$(inclevel), "Deprecated feature", "$VirtualKeyboard"
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$DEBUG" THEN
-        addWarning linenumber, inclevel, inclinenumber(inclevel), incname$(inclevel), "$Debug", "$Debug is not supported in the CLI compiler"
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$CHECKING:OFF" THEN
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$CHECKING:ON" THEN
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$CONSOLE" THEN
-        Console = 1
-        AutoConsoleOnlyEligible = 0
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$CONSOLE:ONLY" THEN
-        ConsoleOnly = 1
-        Console = 1
-        AutoConsoleOnlyEligible = 0
-        IF prepass = 0 THEN
-            HandleSimpleDirective% = 3
-        ELSE
-            HandleSimpleDirective% = 1
-        END IF
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$ASSERTS" THEN
-        Asserts = 1
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$ASSERTS:CONSOLE" THEN
-        Asserts = 1
-        Console = 1
-        AutoConsoleOnlyEligible = 0
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    'the runner stays in its interpreter: for short or string-heavy programs (qb itself)
-    'compiling to machine code costs more time and memory than it saves
-    IF upperLine = "$JIT:OFF" THEN
-        JitOff = 1
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$JIT:ON" THEN
-        JitOff = 0
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$SCREENHIDE" THEN
-        ScreenHide = 1
-        AutoConsoleOnlyEligible = 0
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$SCREENSHOW" THEN
-        ScreenHide = 0
-        AutoConsoleOnlyEligible = 0
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$RESIZE:OFF" THEN
-        Resize = 0
-        Resize_Scale = 0
-        AutoConsoleOnlyEligible = 0
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$RESIZE:ON" THEN
-        Resize = 1
-        Resize_Scale = 0
-        AutoConsoleOnlyEligible = 0
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$RESIZE:STRETCH" THEN
-        Resize = 1
-        Resize_Scale = 1
-        AutoConsoleOnlyEligible = 0
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
-
-    IF upperLine = "$RESIZE:SMOOTH" THEN
-        Resize = 1
-        Resize_Scale = 2
-        AutoConsoleOnlyEligible = 0
-        HandleSimpleDirective% = 1
-        EXIT FUNCTION
-    END IF
+    result = 1
+    SELECT CASE upperLine
+        CASE "$COLOR:0": addmetainclude$ = ResolveColorSupportInclude$(0)
+        CASE "$COLOR:32": addmetainclude$ = ResolveColorSupportInclude$(32)
+        CASE "$NOPREFIX", "$CHECKING:OFF", "$CHECKING:ON"
+        CASE "$VIRTUALKEYBOARD:ON", "$VIRTUALKEYBOARD:OFF"
+            addWarning linenumber, inclevel, inclinenumber(inclevel), incname$(inclevel), "Deprecated feature", "$VirtualKeyboard"
+        CASE "$DEBUG"
+            addWarning linenumber, inclevel, inclinenumber(inclevel), incname$(inclevel), "$Debug", "$Debug is not supported in the CLI compiler"
+        CASE "$CONSOLE"
+            Console = 1
+            AutoConsoleOnlyEligible = 0
+        CASE "$CONSOLE:ONLY"
+            ConsoleOnly = 1
+            Console = 1
+            AutoConsoleOnlyEligible = 0
+            IF prepass = 0 THEN result = 3
+        CASE "$ASSERTS": Asserts = 1
+        CASE "$ASSERTS:CONSOLE"
+            Asserts = 1
+            Console = 1
+            AutoConsoleOnlyEligible = 0
+        CASE "$JIT:OFF"
+            'the runner stays in its interpreter: for short or string-heavy programs (qb itself)
+            'compiling to machine code costs more time and memory than it saves
+            JitOff = 1
+        CASE "$JIT:ON": JitOff = 0
+        CASE "$SCREENHIDE", "$SCREENSHOW"
+            ScreenHide = ABS(upperLine = "$SCREENHIDE")
+            AutoConsoleOnlyEligible = 0
+        CASE "$RESIZE:OFF": SetResizeMode 0, 0
+        CASE "$RESIZE:ON": SetResizeMode 1, 0
+        CASE "$RESIZE:STRETCH": SetResizeMode 1, 1
+        CASE "$RESIZE:SMOOTH": SetResizeMode 1, 2
+        CASE ELSE: result = 0
+    END SELECT
+    HandleSimpleDirective% = result
 END FUNCTION
+
+SUB SetResizeMode (canResize AS LONG, scaling AS LONG)
+    '$RESIZE; scaling: 0 none, 1 stretch, 2 smooth
+    Resize = canResize
+    Resize_Scale = scaling
+    AutoConsoleOnlyEligible = 0
+END SUB
 
 'Reports text$ as the error of a directive: the result 2 of the functions below.
 FUNCTION DirectiveError% (text$)
