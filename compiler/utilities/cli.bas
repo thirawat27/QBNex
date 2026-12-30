@@ -742,8 +742,105 @@ SUB ApplyLetterSwitch (c$)
     END SELECT
 END SUB
 
+SUB CliColorSettings (runSubcommand AS LONG)
+    'What turns the colors of the messages off
+    DIM i AS LONG, termVar$
+    'NO_COLOR (no-color.org): any non-empty value turns colors off, like -m
+    IF LEN(ENVIRON$("NO_COLOR")) THEN MonochromeLoggingMode = -1
+    'output going to a pipe, a file or a CI log gets no color escape sequences; qb run
+    'writes its messages to stderr
+    termVar$ = "QBNEX_STDOUT_TERMINAL"
+    IF runSubcommand THEN termVar$ = "QBNEX_STDERR_TERMINAL"
+    IF ENVIRON$(termVar$) <> "1" THEN MonochromeLoggingMode = -1
+    '-m anywhere on the line, also after -h, -i, -g or -s, which print before the
+    'arguments are read up to it
+    FOR i = 1 TO _COMMANDCOUNT
+        IF COMMAND$(i) = "--" THEN EXIT FOR
+        IF LCASE$(COMMAND$(i)) = "-m" THEN MonochromeLoggingMode = -1
+    NEXT i
+END SUB
+
+SUB CollectRunArgs (first AS LONG)
+    'The arguments from number first on are for the program that runs after the build
+    DIM k AS LONG
+    FOR k = first TO _COMMANDCOUNT
+        RunArgs$ = RunArgs$ + " " + ShellArg$(COMMAND$(k))
+        IF INSTR(COMMAND$(k), " ") OR LEN(COMMAND$(k)) = 0 THEN
+            RunArgsShown$ = RunArgsShown$ + " " + CHR$(34) + COMMAND$(k) + CHR$(34)
+        ELSE
+            RunArgsShown$ = RunArgsShown$ + " " + COMMAND$(k)
+        END IF
+    NEXT
+END SUB
+
+FUNCTION CliSwitchName$ (token$)
+    'A switch is its letter alone: -emit-ir was taken for -e, and -O2 took the next
+    'word (the source file) as the name after -o. Longer ones: -ir, -irtext, -s:name.
+    DIM sw$
+    sw$ = LCASE$(LEFT$(token$, 2))
+    IF LEN(token$) > 2 AND LEFT$(token$, 1) = "-" THEN
+        IF token$ <> "-ir" AND token$ <> "-irtext" AND sw$ <> "-s" THEN sw$ = ""
+        IF token$ = "-werror" OR token$ = "-run" OR token$ = "-desktop" THEN sw$ = token$
+    END IF
+    CliSwitchName$ = sw$
+END FUNCTION
+
+SUB CheckOutputName (outName$)
+    'Ends the compiler when outName$, the word after -o, is no file name
+    IF LEN(outName$) = 0 THEN
+        CliError "Missing file name after -o"
+        CliHint "Run ", "qb --help", " for usage."
+        SYSTEM 1
+    END IF
+    'qb x.bas -o -q wrote -q.exe and dropped -q; a name that starts with - is
+    'written .\-name (./-name)
+    IF LEFT$(outName$, 1) = "-" THEN
+        CliError "Missing file name after -o: " + outName$ + " is a switch"
+        CliHint "For a file whose name starts with -, write ", "." + pathsep$ + outName$, ""
+        SYSTEM 1
+    END IF
+END SUB
+
+FUNCTION IsSwitchWord% (rawtoken$, token$)
+    'a switch starts with "-" (or "/" on Windows); on macOS/Linux "/..." is an absolute path,
+    'and an existing file is always a path
+    DIM path$
+    IF LEFT$(token$, 1) <> "-" AND (LEFT$(token$, 1) <> "/" OR os$ <> "WIN") THEN EXIT FUNCTION
+    '(qb works in its own folder: the name is relative to the one it was started in)
+    IF IsAbsolutePath%(rawtoken$) THEN path$ = rawtoken$ ELSE path$ = JoinPath$(_STARTDIR$, rawtoken$)
+    IsSwitchWord% = (_FILEEXISTS(path$) = 0)
+END FUNCTION
+
+SUB ApplyJoinedSwitches (rawtoken$, token$)
+    'one-letter switches run together: -wq is -w -q; anything else is an unknown switch
+    DIM k AS LONG, known AS LONG
+    known = (LEFT$(token$, 1) = "-" AND LEN(token$) > 2)
+    FOR k = 2 TO LEN(token$)
+        IF INSTR("wqmdke", MID$(token$, k, 1)) = 0 THEN known = 0
+    NEXT
+    IF known = 0 THEN ReportUnknownSwitch rawtoken$
+    FOR k = 2 TO LEN(token$)
+        ApplyLetterSwitch MID$(token$, k, 1)
+    NEXT
+END SUB
+
+SUB CliSecondSourceFile (firstName$, secondName$)
+    CliError "Only one source file can be compiled: " + firstName$ + " and " + secondName$
+    CommandWordHint LCASE$(firstName$)
+    PRINT "To pass arguments to the program, put them after --:"
+    CliHint "  ", "qb run " + firstName$ + " -- " + secondName$, ""
+    SYSTEM 1
+END SUB
+
+SUB CliNote (text$)
+    'a note in the gray of the help's notes
+    IF QuietMode THEN EXIT SUB
+    TuiColor 248: PRINT "Note: " + text$
+    TuiDefault
+END SUB
+
 FUNCTION ParseCMDLineArgs$ ()
-    DIM PassedFileName$, firstArg AS LONG, runSubcommand AS LONG, k AS LONG, termVar$, noEffect$
+    DIM PassedFileName$, firstArg AS LONG, runSubcommand AS LONG, noEffect$
 
     'qb fmt / lsp / dap go to the tools; qb run <file> builds and runs; everything else
     'is for the compiler
@@ -755,45 +852,18 @@ FUNCTION ParseCMDLineArgs$ ()
         END SELECT
     END IF
 
-    'NO_COLOR (no-color.org): any non-empty value turns colors off, like -m
-    IF LEN(ENVIRON$("NO_COLOR")) THEN MonochromeLoggingMode = -1
-    'output going to a pipe, a file or a CI log gets no color escape sequences; qb run
-    'writes its messages to stderr
-    termVar$ = "QBNEX_STDOUT_TERMINAL"
-    IF runSubcommand THEN termVar$ = "QBNEX_STDERR_TERMINAL"
-    IF ENVIRON$(termVar$) <> "1" THEN MonochromeLoggingMode = -1
-    '-m anywhere on the line, also after -h, -i, -g or -s, which print before the
-    'loop below reaches it
-    FOR i = 1 TO _COMMANDCOUNT
-        IF COMMAND$(i) = "--" THEN EXIT FOR
-        IF LCASE$(COMMAND$(i)) = "-m" THEN MonochromeLoggingMode = -1
-    NEXT i
+    CliColorSettings runSubcommand
 
     FOR i = firstArg TO _COMMANDCOUNT
         'everything after -- is for the program, which then runs after the build
         IF COMMAND$(i) = "--" THEN
-            FOR k = i + 1 TO _COMMANDCOUNT
-                RunArgs$ = RunArgs$ + " " + ShellArg$(COMMAND$(k))
-                IF INSTR(COMMAND$(k), " ") OR LEN(COMMAND$(k)) = 0 THEN
-                    RunArgsShown$ = RunArgsShown$ + " " + CHR$(34) + COMMAND$(k) + CHR$(34)
-                ELSE
-                    RunArgsShown$ = RunArgsShown$ + " " + COMMAND$(k)
-                END IF
-            NEXT
+            CollectRunArgs i + 1
             RunAfterBuild = -1
             cmdlineswitch = -1
             EXIT FOR
         END IF
-        token$ = COMMAND$(i)
-        token$ = NormalizeCommandToken$(token$)
-
-        'A switch is its letter alone: -emit-ir was taken for -e, and -O2 took the next
-        'word (the source file) as the name after -o. Longer ones: -ir, -irtext, -s:name.
-        sw$ = LCASE$(LEFT$(token$, 2))
-        IF LEN(token$) > 2 AND LEFT$(token$, 1) = "-" THEN
-            IF token$ <> "-ir" AND token$ <> "-irtext" AND sw$ <> "-s" THEN sw$ = ""
-            IF token$ = "-werror" OR token$ = "-run" OR token$ = "-desktop" THEN sw$ = token$
-        END IF
+        token$ = NormalizeCommandToken$(COMMAND$(i))
+        sw$ = CliSwitchName$(token$)
         SELECT CASE sw$
             CASE "-run"
                 RunAfterBuild = -1
@@ -829,18 +899,7 @@ FUNCTION ParseCMDLineArgs$ ()
                 noEffect$ = noEffect$ + " " + COMMAND$(i)
                 cmdlineswitch = -1
             CASE "-o"
-                IF LEN(COMMAND$(i + 1)) = 0 THEN
-                    CliError "Missing file name after -o"
-                    CliHint "Run ", "qb --help", " for usage."
-                    SYSTEM 1
-                END IF
-                'qb x.bas -o -q wrote -q.exe and dropped -q; a name that starts with - is
-                'written .\-name (./-name)
-                IF LEFT$(COMMAND$(i + 1), 1) = "-" THEN
-                    CliError "Missing file name after -o: " + COMMAND$(i + 1) + " is a switch"
-                    CliHint "For a file whose name starts with -, write ", "." + pathsep$ + COMMAND$(i + 1), ""
-                    SYSTEM 1
-                END IF
+                CheckOutputName COMMAND$(i + 1)
                 outputfile_cmd$ = COMMAND$(i + 1): i = i + 1
                 cmdlineswitch = -1
             CASE "-w", "-q", "-m", "-d", "-k", "-e"
@@ -858,47 +917,19 @@ FUNCTION ParseCMDLineArgs$ ()
                 CliError "The -l switch is no longer supported in the CLI compiler."
                 SYSTEM 1
             CASE ELSE
-                'a switch starts with "-" (or "/" on Windows); on macOS/Linux "/..." is an absolute path,
-                'and an existing file is always a path. Keep the original case of file names.
-                rawtoken$ = COMMAND$(i)
-                isswitch = (LEFT$(token$, 1) = "-")
-                IF LEFT$(token$, 1) = "/" AND os$ = "WIN" THEN isswitch = -1
-                '(qb works in its own folder: the name is relative to the one it was started in)
-                IF IsAbsolutePath%(rawtoken$) THEN e$ = rawtoken$ ELSE e$ = JoinPath$(_STARTDIR$, rawtoken$)
-                IF _FILEEXISTS(e$) THEN isswitch = 0
-                IF isswitch THEN
-                    'one-letter switches run together: -wq is -w -q
-                    letters = (LEFT$(token$, 1) = "-" AND LEN(token$) > 2)
-                    FOR k = 2 TO LEN(token$)
-                        IF INSTR("wqmdke", MID$(token$, k, 1)) = 0 THEN letters = 0
-                    NEXT
-                    IF letters = 0 THEN ReportUnknownSwitch rawtoken$
-                    FOR k = 2 TO LEN(token$)
-                        ApplyLetterSwitch MID$(token$, k, 1)
-                    NEXT
+                IF IsSwitchWord%(COMMAND$(i), token$) THEN
+                    ApplyJoinedSwitches COMMAND$(i), token$
                     cmdlineswitch = -1
                 ELSEIF PassedFileName$ = "" THEN
-                    PassedFileName$ = rawtoken$
+                    PassedFileName$ = COMMAND$(i)
                 ELSE
-                    CliError "Only one source file can be compiled: " + PassedFileName$ + " and " + rawtoken$
-                    CommandWordHint LCASE$(PassedFileName$)
-                    PRINT "To pass arguments to the program, put them after --:"
-                    CliHint "  ", "qb run " + PassedFileName$ + " -- " + rawtoken$, ""
-                    SYSTEM 1
+                    CliSecondSourceFile PassedFileName$, COMMAND$(i)
                 END IF
         END SELECT
     NEXT i
 
-    IF LEN(noEffect$) AND QuietMode = 0 THEN
-        'a note in the gray of the help's notes
-        TuiColor 248: PRINT "Note: QB64 switch(es)" + noEffect$ + " have no effect in qb (it always builds an executable)."
-        TuiDefault
-    END IF
-
-    IF desktopIgnored AND QuietMode = 0 THEN
-        TuiColor 248: PRINT "Note: --desktop-file writes a Linux .desktop file; it has no effect on this system."
-        TuiDefault
-    END IF
+    IF LEN(noEffect$) THEN CliNote "QB64 switch(es)" + noEffect$ + " have no effect in qb (it always builds an executable)."
+    IF desktopIgnored THEN CliNote "--desktop-file writes a Linux .desktop file; it has no effect on this system."
 
     'the ignorewarnings setting hides warnings, also the ones -Werror would block on
     IF IgnoreWarnings THEN SetWarningsAsErrors 0
