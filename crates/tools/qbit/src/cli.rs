@@ -1469,12 +1469,13 @@ impl Ctx {
         }
         let field = |k: &str, v: &str| {
             if !v.is_empty() {
-                qb_paint::outln!("{}{}", c(LABEL, format!("{k:<12}")), printable(v));
+                qb_paint::outln!("{}{}", c(LABEL, format!("{k:<12}")), v);
             }
         };
-        field("License:", &info.license);
-        field("Homepage:", &info.homepage);
-        field("Repository:", &info.repository);
+        // the registry's text, without its control characters; the colours below keep theirs
+        field("License:", &printable(&info.license));
+        field("Homepage:", &printable(&info.homepage));
+        field("Repository:", &printable(&info.repository));
         let versions: Vec<String> = info
             .releases
             .iter()
@@ -1498,7 +1499,7 @@ impl Ctx {
             field("Needs:", &if deps.is_empty() { "nothing else".to_string() } else { deps.join(", ") });
             let plats: Vec<&str> = r.files.keys().map(String::as_str).collect();
             let here = if r.file_for(&self.platform).is_some() { c(GOOD, format!("(has {})", self.platform)) } else { c(WARN, format!("(none for {})", self.platform)) };
-            field("Platforms:", &format!("{} {here}", plats.join(", ")));
+            field("Platforms:", &format!("{} {here}", printable(&plats.join(", "))));
         }
         Ok(())
     }
