@@ -56,8 +56,15 @@ software. Without one (only a software adapter such as WARP, or
 software renderer draws them. A window shows its frames in software until the
 program has a use for the GPU: it makes a hardware image (mode 33), or scaling
 the picture to the window takes the processor long. From then on wgpu
-presents the frames (DX12, Vulkan or Metal), unless there is no hardware
-adapter or `QB_GPU=off`.
+presents the frames, unless there is no hardware adapter or `QB_GPU=off`.
+
+The GPU is used through Direct3D 12 on Windows, Vulkan on Windows and Linux,
+Metal on macOS, and OpenGL (3.3 or ES 3.0 and later) on Windows and Linux. The
+program takes the first of them, in this order, that has a hardware adapter, so
+a card with only an OpenGL driver is used too. `QB_GPU=opengl`, `vulkan`,
+`dx12` or `metal` picks one, and `QB_GPU=opengl,verbose` also prints what is
+used. All of them draw the same pictures. `SUB _GL` has an OpenGL context of its
+own, whatever is chosen here.
 
 ## High-level 3D: models, camera, lights (Preview)
 

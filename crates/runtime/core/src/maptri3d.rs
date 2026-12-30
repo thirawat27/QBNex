@@ -205,7 +205,7 @@ mod imp {
     }
 
     fn verbose() -> bool {
-        std::env::var("QB_GPU").is_ok_and(|v| v == "verbose")
+        qb_gpu::choice::Choice::from_env().verbose
     }
 
     fn gpu3(s: &mut State) -> Option<&mut Gpu3> {

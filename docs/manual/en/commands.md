@@ -163,7 +163,7 @@ background and does not wait for it. No line and no check happen with `-q`, when
 | --- | --- |
 | `QBNEX_NO_ERROR_DIALOG=1` | Runtime errors go to stderr, exit code 1, no dialog; `END` also does not wait with "Press any key to continue". Without it the dialog is still skipped when stdout or stderr is redirected. |
 | `QB_JIT=off` / `eager` / `<n>` | QIR runner: no JIT, compile at once, or after n loop iterations. |
-| `QB_GPU=off` / `verbose` | Never use the GPU (the window and 3D fall back to software, `_GPU3D` returns 0) / log the choice. |
+| `QB_GPU=off` / `vulkan`, `opengl`, `dx12`, `metal` / `verbose` | Never use the GPU (the window and 3D fall back to software, `_GPU3D` returns 0) / use this graphics interface only / log the choice. Commas join words: `opengl,verbose`. |
 | `QBNEX_HEADLESS` | Run graphics programs without a window (tests). |
 | `QB_JIT_THREADS=<n>` | Number of threads the JIT compiles with (default: up to 8, fewer on a CPU with fewer threads and for a small program). |
 | `QB_JIT_STATS=1` | Print JIT statistics, including compile times, on stderr. |

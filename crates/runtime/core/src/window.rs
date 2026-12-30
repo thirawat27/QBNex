@@ -341,14 +341,14 @@ fn presenter(window: &Arc<Window>, gpu: bool) -> Option<Presenter> {
     if gpu {
         match crate::gpu_present::Present::new(window.clone()) {
             Ok(p) => {
-                if std::env::var("QB_GPU").is_ok_and(|v| v == "verbose") {
+                if qb_gpu::choice::Choice::from_env().verbose {
                     eprintln!("qb-runtime: presenting through the GPU ({})", p.adapter_name());
                 }
                 canvas::set_ready(true);
                 return Some(Presenter::Gpu(Box::new(p)));
             }
             Err(e) => {
-                if std::env::var("QB_GPU").is_ok_and(|v| v == "verbose") {
+                if qb_gpu::choice::Choice::from_env().verbose {
                     eprintln!("qb-runtime: {e}; using the software presenter");
                 }
             }

@@ -157,7 +157,7 @@ qbnex update --pre            นับรุ่นทดลอง (pre-release)
 | --- | --- |
 | `QBNEX_NO_ERROR_DIALOG=1` | runtime error ออกทาง stderr, exit code 1, ไม่มีกล่องข้อความ และ `END` จะไม่รอด้วย "Press any key to continue" ถ้าไม่ตั้งตัวแปรนี้ กล่องข้อความก็ยังถูกข้ามเมื่อ stdout หรือ stderr ถูก redirect |
 | `QB_JIT=off` / `eager` / `<n>` | runner ของ QIR: ไม่ใช้ JIT, คอมไพล์ทันที หรือคอมไพล์หลัง loop วนครบ n รอบ |
-| `QB_GPU=off` / `verbose` | ไม่ใช้ GPU เลย (หน้าต่างและ 3D กลับไปใช้ทางซอฟต์แวร์, `_GPU3D` คืน 0) / log ว่าเลือกอะไร |
+| `QB_GPU=off` / `vulkan`, `opengl`, `dx12`, `metal` / `verbose` | ไม่ใช้ GPU เลย (หน้าต่างและ 3D กลับไปใช้ทางซอฟต์แวร์, `_GPU3D` คืน 0) / ใช้เฉพาะ graphics API นี้ / log ว่าเลือกอะไร คั่นหลายคำด้วย comma ได้: `opengl,verbose` |
 | `QBNEX_HEADLESS` | รันโปรแกรมกราฟิกโดยไม่เปิดหน้าต่าง (ใช้ตอนทดสอบ) |
 | `QB_JIT_THREADS=<n>` | จำนวน thread ที่ JIT ใช้คอมไพล์ (ค่าเริ่มต้น: ไม่เกิน 8 และน้อยกว่านั้นเมื่อ CPU มี thread น้อยกว่าหรือโปรแกรมเล็ก) |
 | `QB_JIT_STATS=1` | พิมพ์สถิติของ JIT รวมถึงเวลาคอมไพล์ ออกทาง stderr |

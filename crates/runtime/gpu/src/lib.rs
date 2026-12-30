@@ -1,5 +1,5 @@
-//! `qb-gpu` — GPU backend for QBNex, on wgpu (Vulkan / DX12 /
-//! Metal / WebGPU). Pure Rust.
+//! `qb-gpu` — GPU backend for QBNex, on wgpu (Vulkan / OpenGL / DX12 /
+//! Metal / WebGPU). Pure Rust. Which one is used: [`choice`].
 //!
 //! - [`Gpu`]: instance, adapter, device and queue. [`Gpu::headless`] picks a
 //!   hardware adapter or the platform's software one (WARP, llvmpipe, ...)
@@ -21,6 +21,7 @@
 
 pub mod blit;
 pub mod canvas;
+pub mod choice;
 mod gltf;
 pub mod maptri;
 pub mod scene;
@@ -29,6 +30,7 @@ pub mod three;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use choice::Choice;
 pub use glam;
 pub use wgpu;
 
@@ -61,21 +63,15 @@ const SYSTEM_LIBRARIES: [&str; 14] = [
     "bcrypt.dll", "cryptsp.dll", "profapi.dll", "sspicli.dll", "userenv.dll", "version.dll", "winmm.dll", "wtsapi32.dll",
 ];
 
-fn instance(backends: wgpu::Backends) -> wgpu::Instance {
+fn instance(backends: wgpu::Backends, window: Option<&Arc<winit::window::Window>>) -> wgpu::Instance {
     #[cfg(windows)]
     qb_ffi::keep_system_libraries(&SYSTEM_LIBRARIES);
-    wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() })
-}
-
-/// The graphics interfaces to look for an adapter in, in order. Opening one loads the
-/// drivers of every GPU in the machine, so Windows asks for its own first and for Vulkan
-/// only when that has none; elsewhere there is one. `WGPU_BACKEND` overrides.
-fn backends() -> Vec<wgpu::Backends> {
-    match wgpu::Backends::from_env() {
-        Some(b) => vec![b],
-        None if cfg!(windows) => vec![wgpu::Backends::DX12, wgpu::Backends::PRIMARY],
-        None => vec![wgpu::Backends::PRIMARY],
-    }
+    let desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        display: window.map(|w| Box::new(w.clone()) as Box<dyn wgpu::wgt::WgpuHasDisplayHandle>),
+        ..desc
+    })
 }
 
 /// `QB_GPU_FALLBACK=1`: use the software adapter only.
@@ -89,27 +85,84 @@ fn fallback_forced() -> bool {
 /// load and unload driver libraries; doing it while another thread uses a
 /// device crashed that thread inside the loader (seen with Mesa's lavapipe).
 /// So it happens once, and every [`Gpu`] gets its own device on the shared
-/// adapter. `QB_GPU_FALLBACK=1` (read then) picks the software adapter.
+/// adapter. `QB_GPU` and `QB_GPU_FALLBACK=1` (read then) pick the interface and the
+/// software adapter, see [`choice`].
 fn shared() -> Option<(wgpu::Instance, wgpu::Adapter)> {
     static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, wgpu::Adapter)>> = std::sync::OnceLock::new();
-    SHARED
-        .get_or_init(|| {
-            let pick = |backends: wgpu::Backends, fallback: bool| {
-                let instance = instance(backends);
-                let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::default(),
-                    force_fallback_adapter: fallback,
-                    compatible_surface: None,
-                    apply_limit_buckets: false,
-                }))
-                .ok()?;
-                Some((instance, adapter))
-            };
-            let all = backends();
-            let find = |fallback: bool| all.iter().find_map(|&b| pick(b, fallback));
-            if fallback_forced() { find(true) } else { find(false).or_else(|| find(true)) }
-        })
-        .clone()
+    SHARED.get_or_init(|| find_adapter(&Choice::from_env(), fallback_forced())).clone()
+}
+
+/// The first hardware adapter, or the first software one when there is none (or
+/// `software`, which asks for one).
+fn find_adapter(choice: &Choice, software: bool) -> Option<(wgpu::Instance, wgpu::Adapter)> {
+    let mut on_cpu = None;
+    for backends in choice.order() {
+        let instance = instance(backends, None);
+        let Some(adapter) = request_adapter(&instance, None, software) else { continue };
+        if software || adapter.get_info().device_type != wgpu::DeviceType::Cpu {
+            return Some((instance, adapter));
+        }
+        on_cpu.get_or_insert((instance, adapter));
+    }
+    on_cpu
+}
+
+fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'static>>, software: bool) -> Option<wgpu::Adapter> {
+    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::default(),
+        force_fallback_adapter: software,
+        compatible_surface: surface,
+        apply_limit_buckets: false,
+    }))
+    .ok()
+}
+
+/// An adapter that can show pictures in a window, with its instance and the surface.
+type WindowAdapter = (wgpu::Instance, wgpu::Adapter, wgpu::Surface<'static>);
+
+/// The adapter for `window`: the shared one when it can present there.
+fn window_adapter(window: &Arc<winit::window::Window>) -> Result<WindowAdapter, GpuError> {
+    let (instance, adapter) = shared().ok_or_else(|| GpuError("no adapter".into()))?;
+    let info = adapter.get_info();
+    // Only a software adapter (WARP, llvmpipe): presenting through it is no
+    // faster than the software presenter and adds a driver that can fail, so
+    // the window keeps softbuffer unless QB_GPU_FALLBACK=1 asks for it.
+    if info.device_type == wgpu::DeviceType::Cpu && !fallback_forced() {
+        return Err(GpuError(format!("{} is a software adapter", info.name)));
+    }
+    if info.backend != wgpu::Backend::Gl || cfg!(windows) {
+        let surface = instance.create_surface(window.clone()).map_err(|e| GpuError(e.to_string()))?;
+        if adapter.is_surface_supported(&surface) {
+            return Ok((instance, adapter, surface));
+        }
+        // another adapter of the same interface (asking enumerates them again)
+        if let Some(adapter) = request_adapter(&instance, Some(&surface), false) {
+            return Ok((instance, adapter, surface));
+        }
+    }
+    opengl_window_adapter(window).ok_or_else(|| GpuError("no adapter can present to the window".into()))
+}
+
+/// OpenGL for `window`. Its instance is one of its own: on Linux an OpenGL context can only
+/// show pictures on the display it was made for (X11 or Wayland), and the shared one is
+/// made without a display.
+fn opengl_window_adapter(window: &Arc<winit::window::Window>) -> Option<WindowAdapter> {
+    let choice = Choice::from_env();
+    if !choice.only.is_none_or(|b| b.contains(wgpu::Backends::GL)) {
+        return None;
+    }
+    let instance = instance(wgpu::Backends::GL, Some(window));
+    let surface = instance.create_surface(window.clone()).ok()?;
+    let adapter = request_adapter(&instance, Some(&surface), fallback_forced())?;
+    (adapter.get_info().device_type != wgpu::DeviceType::Cpu || fallback_forced()).then_some((instance, adapter, surface))
+}
+
+/// The limits asked for: those of WebGPU's smallest devices, or of WebGL 2 where the
+/// adapter has less (OpenGL ES 3.0, OpenGL 3.3: no compute shaders, which nothing here uses).
+fn limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    let has = adapter.limits();
+    let small = wgpu::Limits::downlevel_defaults().using_resolution(has.clone());
+    if small.check_limits(&has) { small } else { wgpu::Limits::downlevel_webgl2_defaults().using_resolution(has) }
 }
 
 /// A device on `adapter` whose errors are not fatal: wgpu's default handler
@@ -124,7 +177,7 @@ fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue, Arc<Ato
             // Direct3D keeps a table of this many entries from the start, 32 bytes each; the
             // default of a million is 32 MB. One texture or buffer in use takes one.
             max_non_sampler_bindings: 1 << 16,
-            ..wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
+            ..limits(adapter)
         },
         // The default takes hundreds of megabytes at once, which a window of widgets never
         // uses: start small, and let a program with many textures grow to the same blocks.
@@ -158,10 +211,10 @@ fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue, Arc<Ato
 impl Gpu {
     /// A GPU for offscreen rendering: hardware if there is one, else the
     /// software adapter; `None` when the system has no adapter at all.
-    /// `QB_GPU=off` disables the GPU, `QB_GPU_FALLBACK=1` forces the software adapter.
+    /// `QB_GPU` picks the interface or turns the GPU off (see [`choice`]),
+    /// `QB_GPU_FALLBACK=1` forces the software adapter.
     pub fn headless() -> Option<Gpu> {
-        // QB_GPU=off: behave as if there were no adapter.
-        if std::env::var("QB_GPU").is_ok_and(|v| v == "off") {
+        if Choice::from_env().off {
             return None;
         }
         let (instance, adapter) = shared()?;
@@ -178,7 +231,7 @@ impl Gpu {
     /// software, since the error may have come from another holder.
     pub fn shared_headless() -> Option<Arc<Gpu>> {
         static SHARED_HEADLESS: Mutex<Weak<Gpu>> = Mutex::new(Weak::new());
-        if std::env::var("QB_GPU").is_ok_and(|v| v == "off") {
+        if Choice::from_env().off {
             return None;
         }
         let mut slot = SHARED_HEADLESS.lock().unwrap_or_else(|e| e.into_inner());
@@ -196,29 +249,10 @@ impl Gpu {
     /// `QB_GPU=off` refuses (the caller keeps its software presenter), and so
     /// does a machine whose only adapter is a software one, unless `QB_GPU_FALLBACK=1`.
     pub fn for_window(window: Arc<winit::window::Window>) -> Result<(Gpu, Target), GpuError> {
-        if std::env::var("QB_GPU").is_ok_and(|v| v == "off") {
+        if Choice::from_env().off {
             return Err(GpuError("disabled by QB_GPU=off".into()));
         }
-        let (instance, shared_adapter) = shared().ok_or_else(|| GpuError("no adapter".into()))?;
-        // Only a software adapter (WARP, llvmpipe): presenting through it is no
-        // faster than the software presenter and adds a driver that can fail, so
-        // the window keeps softbuffer unless QB_GPU_FALLBACK=1 asks for it.
-        if shared_adapter.get_info().device_type == wgpu::DeviceType::Cpu && !fallback_forced() {
-            return Err(GpuError(format!("{} is a software adapter", shared_adapter.get_info().name)));
-        }
-        let surface = instance.create_surface(window.clone()).map_err(|e| GpuError(e.to_string()))?;
-        // the shared adapter when it can present here; asking for another one enumerates again
-        let adapter = if shared_adapter.is_surface_supported(&surface) {
-            shared_adapter
-        } else {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::default(),
-                force_fallback_adapter: false,
-                compatible_surface: Some(&surface),
-                apply_limit_buckets: false,
-            }))
-            .map_err(|e| GpuError(e.to_string()))?
-        };
+        let (instance, adapter, surface) = window_adapter(&window)?;
         let (device, queue, failed) = device(&adapter)?;
         let gpu = Gpu { instance, adapter, device, queue, failed };
         let size = window.inner_size();
@@ -266,8 +300,10 @@ impl Gpu {
         self.device.limits().max_texture_dimension_2d
     }
 
+    /// The adapter and the graphics interface it is used through.
     pub fn adapter_name(&self) -> String {
-        self.adapter.get_info().name
+        let info = self.adapter.get_info();
+        format!("{}, {}", info.name, choice::backend_name(info.backend))
     }
 }
 

@@ -148,7 +148,7 @@ jobs:
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
-        run: for i in 1 2 3 4 5; do sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y libxkbcommon-dev libx11-dev pkg-config mesa-vulkan-drivers libxkbcommon-x11-0 xvfb xdotool imagemagick gdb && ok=1 && break; sleep 20; done; [ -n "${ok:-}" ]
+        run: for i in 1 2 3 4 5; do sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y libxkbcommon-dev libx11-dev pkg-config mesa-vulkan-drivers libegl1 libgles2 libgl1-mesa-dri libxkbcommon-x11-0 xvfb xdotool imagemagick gdb && ok=1 && break; sleep 20; done; [ -n "${ok:-}" ]
 
       # rust-toolchain.toml pins the version; rustup installs it (and its components) here.
       - name: Install Rust toolchain
@@ -231,13 +231,18 @@ jobs:
           cargo test --workspace --locked --no-fail-fast
 
       # The GPU paths against the software reference. Linux uses Mesa's software
-      # Vulkan (lavapipe), Windows WARP; a runner without any adapter skips them.
+      # Vulkan (lavapipe) and OpenGL (llvmpipe), Windows WARP; a runner without any
+      # adapter skips them.
       - name: GPU tests
         shell: bash
         env:
           QB_AUDIO_DEVICE: none
         run: |
           cargo test --locked -p qb-gpu -- --nocapture 2>&1 | tee gpu.log
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            QB_GPU=opengl cargo test --locked -p qb-gpu -- --nocapture 2>&1 | tee gpu-opengl.log
+            grep -q 'qb-gpu adapter: .*OpenGL' gpu-opengl.log || { echo "::error::the OpenGL adapter was not used"; exit 1; }
+          fi
           # Ten runs: a crash in the driver shows up even when it is rare, and gdb
           # (Linux) prints where it happened.
           cargo test --locked --color never -p qb-runtime --features gpu --lib --no-run > gpu-build.log 2>&1 || { cat gpu-build.log; exit 1; }

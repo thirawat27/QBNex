@@ -105,3 +105,47 @@ if [ "$(tr -d ' \r' < "$TAG.done")" != "-1" ]; then
   exit 1
 fi
 echo "[PASS] window smoke: drawing on screen, Esc received"
+
+# The same picture through each graphics interface. QB_GPU_FALLBACK=1 uses the software
+# drivers of Mesa; an interface without one is skipped.
+cat > "$SMOKE_TMP/gpu.bas" <<'BAS'
+SCREEN _NEWIMAGE(320, 200, 32)
+_TITLE "QBNex window smoke"
+LINE (0, 0)-(159, 199), _RGB32(255, 0, 0), BF
+LINE (160, 0)-(319, 199), _RGB32(0, 0, 128), BF
+green& = _NEWIMAGE(80, 80, 32)
+_DEST green&: CLS , _RGB32(0, 255, 0): _DEST 0
+card& = _COPYIMAGE(green&, 33)
+_PUTIMAGE (120, 60), card&
+_DISPLAY
+OPEN COMMAND$ + ".ready" FOR OUTPUT AS #1: CLOSE #1
+t! = TIMER
+DO: _LIMIT 30: LOOP UNTIL INKEY$ = CHR$(27) OR ABS(TIMER - t!) > 20
+SYSTEM
+BAS
+"$QB" "$SMOKE_TMP/gpu.bas" -o "$SMOKE_TMP/gpu" > "$SMOKE_TMP/build.txt" 2>&1 || { cat "$SMOKE_TMP/build.txt"; echo "[FAIL] window smoke: build"; exit 1; }
+for api in vulkan:Vulkan opengl:OpenGL; do
+  name="${api#*:}"; TAG="$SMOKE_TMP/${api%:*}"; SHOT="$TAG.png"
+  if ! QB_GPU="${api%:*},verbose" QB_GPU_FALLBACK=1 timeout 60 xvfb-run -a -s "-screen 0 800x600x24" sh "$SMOKE_TMP/drive.sh" "$SMOKE_TMP/gpu" "$TAG" "$SHOT"; then
+    cat "$TAG.stderr" 2>/dev/null || true
+    echo "[FAIL] window smoke ($name): the program did not end cleanly"
+    exit 1
+  fi
+  if grep -q "no adapter" "$TAG.stderr"; then
+    echo "[SKIP] window smoke ($name): no driver"
+    continue
+  fi
+  if ! grep -q "presenting through the GPU (.*$name)" "$TAG.stderr"; then
+    cat "$TAG.stderr"
+    echo "[FAIL] window smoke ($name): the window was not drawn through $name"
+    exit 1
+  fi
+  colors="$(convert "$SHOT" -format %c histogram:info:)"
+  for c in '#FF0000' '#00FF00' '#000080'; do
+    case "$colors" in
+      *"$c"*) ;;
+      *) echo "$colors" | head -20; echo "[FAIL] window smoke ($name): colour $c is not on the screen"; exit 1 ;;
+    esac
+  done
+  echo "[PASS] window smoke: drawing through $name"
+done
