@@ -43,6 +43,13 @@ pub(crate) struct File {
 
 type Result<T> = std::result::Result<T, String>;
 
+/// Whether a file that requires this extension still shows its shape here: those that only
+/// change how a surface or the light looks, and KHR_mesh_quantization, which is read for
+/// texture coordinates and an error of its own for positions. Others (compressed meshes, other image formats) leave nothing or something wrong to draw.
+fn readable_without(extension: &str) -> bool {
+    extension.starts_with("KHR_materials_") || matches!(extension, "KHR_mesh_quantization" | "KHR_texture_transform" | "KHR_lights_punctual")
+}
+
 /// Reads a `.glb` or `.gltf` file.
 pub(crate) fn read(bytes: &[u8]) -> Result<File> {
     let (json, bin) = split_glb(bytes)?;
@@ -53,6 +60,11 @@ pub(crate) fn read(bytes: &[u8]) -> Result<File> {
     let version = doc["asset"]["version"].as_str().unwrap_or("");
     if !version.starts_with("2.") {
         return Err(format!("glTF version {version:?} is not 2.x"));
+    }
+    for name in list(&doc, "extensionsRequired").iter().filter_map(Value::as_str) {
+        if !readable_without(name) {
+            return Err(format!("the file needs the glTF extension {name}, which is not supported"));
+        }
     }
     let buffers = buffers(&doc, bin)?;
     let (mut images, mut pixels) = (Vec::new(), 0);
@@ -438,7 +450,12 @@ fn scene_nodes(doc: &Value) -> Result<Vec<(&Value, Mat4)>> {
     };
     let roots: Vec<usize> = match scene {
         Some(s) => list(s, "nodes").iter().map(|n| n.as_u64().map(|n| n as usize).ok_or("a scene node that is not an index")).collect::<std::result::Result<_, _>>()?,
-        None => (0..list(doc, "nodes").len()).collect(),
+        // no scene: every node that is nobody's child
+        None => {
+            let nodes = list(doc, "nodes");
+            let children: std::collections::HashSet<u64> = nodes.iter().flat_map(|n| list(n, "children")).filter_map(Value::as_u64).collect();
+            (0..nodes.len()).filter(|&n| !children.contains(&(n as u64))).collect()
+        }
     };
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -550,6 +567,21 @@ fn jpeg_rgba(bytes: &[u8], max_pixels: u64) -> Result<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A child is placed by its parent also in a file that names no scene.
+    #[test]
+    fn a_file_without_scenes_keeps_the_place_of_a_parent() {
+        let doc: Value = serde_json::from_str(r#"{"nodes":[{"translation":[100,0,0],"children":[1]},{"translation":[1,0,0]}]}"#).unwrap();
+        let places: Vec<Vec3> = scene_nodes(&doc).unwrap().iter().map(|(_, m)| m.transform_point3(Vec3::ZERO)).collect();
+        assert_eq!(places, [Vec3::new(100.0, 0.0, 0.0), Vec3::new(101.0, 0.0, 0.0)]);
+    }
+
+    #[test]
+    fn a_required_extension_that_hides_the_shape_is_an_error() {
+        let file = |name: &str| read(format!(r#"{{"asset":{{"version":"2.0"}},"extensionsRequired":["{name}"]}}"#).as_bytes());
+        assert!(file("KHR_draco_mesh_compression").is_err_and(|e| e.contains("KHR_draco_mesh_compression")));
+        assert!(file("KHR_materials_unlit").is_ok());
+    }
 
     /// A `.glb` holding one quad (4 positions, 6 indices) under a moved, scaled node.
     fn quad_glb(extra_json: &str) -> Vec<u8> {

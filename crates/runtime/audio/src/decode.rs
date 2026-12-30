@@ -650,12 +650,41 @@ fn read_at_most(path: &Path, max: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= max).then_some(bytes)
 }
 
+/// False for an Impulse Tracker module whose sample headers ask for more sound than the
+/// file can hold. xmrs takes the length of a compressed sample from its header and makes
+/// room for it before it reads the data: a file of 2 KB could ask for 8 GB, which ends
+/// the program instead of failing `_SNDOPEN`. True for every other file.
+fn it_samples_fit(bytes: &[u8]) -> bool {
+    /// Offsets in the header of the file, and of the length in a sample header.
+    const ORDERS: usize = 0x20;
+    const INSTRUMENTS: usize = 0x22;
+    const SAMPLES: usize = 0x24;
+    const HEADER_SIZE: usize = 0xC0;
+    const SAMPLE_LENGTH: usize = 0x30;
+    /// Samples a byte of the file can hold at most (compressed: one bit each).
+    const SAMPLES_PER_BYTE: usize = 8;
+    let u16_at = |at: usize| bytes.get(at..at + 2).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])));
+    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes(le4(b)) as usize);
+    if !bytes.starts_with(b"IMPM") {
+        return true;
+    }
+    let (Some(orders), Some(instruments), Some(samples)) = (u16_at(ORDERS), u16_at(INSTRUMENTS), u16_at(SAMPLES)) else { return false };
+    let table = HEADER_SIZE + orders + 4 * instruments;
+    let room = bytes.len().saturating_mul(SAMPLES_PER_BYTE);
+    // (a header outside the file has no length; xmrs refuses the file)
+    let lengths = (0..samples).filter_map(|k| u32_at(u32_at(table + 4 * k)?.checked_add(SAMPLE_LENGTH)?));
+    lengths.fold(0usize, usize::saturating_add) <= room
+}
+
 fn decode_module(path: &Path, device_rate: u32) -> Option<Pcm> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if !MODULE_EXTENSIONS.contains(&ext.as_str()) || device_rate == 0 {
         return None;
     }
     let bytes = read_at_most(path, MODULE_MAX_FILE_BYTES)?;
+    if !it_samples_fit(&bytes) {
+        return None;
+    }
     let module = xmrs::prelude::Module::load(&bytes).ok()?;
     drop(bytes);
     let mut player = xmrsplayer::prelude::XmrsPlayer::new(&module, device_rate, 0);
@@ -963,6 +992,41 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} panics: {:?}", bad.len(), &bad[..bad.len().min(10)]);
+    }
+
+    /// A small module whose sample claims 4 GB: refused before room is made for it.
+    #[test]
+    fn it_module_with_a_huge_sample_length_is_refused() {
+        // one order, no instrument, one sample whose header follows its offset
+        let it = |length: u32, flags: u8, convert: u8| {
+            let mut v = vec![0u8; 0xC0 + 1 + 4];
+            v[..4].copy_from_slice(b"IMPM");
+            (v[0x20], v[0x24]) = (1, 1);
+            let header = v.len() as u32;
+            v[0xC1..0xC5].copy_from_slice(&header.to_le_bytes());
+            let mut sample = vec![0u8; 80];
+            sample[..4].copy_from_slice(b"IMPS");
+            (sample[0x12], sample[0x2E]) = (flags, convert);
+            sample[0x30..0x34].copy_from_slice(&length.to_le_bytes());
+            sample[0x48..0x4C].copy_from_slice(&(header + 80).to_le_bytes());
+            v.extend(sample);
+            v.extend([0u8; 64]);
+            v
+        };
+        assert!(it_samples_fit(&it(64, 1, 1)));
+        assert!(it_samples_fit(b"some other file"));
+        for (flags, convert) in [(1, 0xFF), (1 | 8, 1)] {
+            let v = it(u32::MAX, flags, convert);
+            assert!(!it_samples_fit(&v));
+            let p = tmp(&format!("huge{convert}.it"), &v);
+            assert!(load_file(&p, 8000).is_none());
+            std::fs::remove_file(&p).ok();
+        }
+        // cut anywhere: no panic
+        let v = it(64, 1, 1);
+        for n in 0..v.len() {
+            it_samples_fit(&v[..n]);
+        }
     }
 
     /// `_SNDOPEN` of a damaged or foreign file must fail (handle 0), never panic: a
