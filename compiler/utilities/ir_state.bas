@@ -40,6 +40,7 @@ REDIM SHARED IrArgs(1 TO 100) AS STRING
 DIM SHARED IrStmt AS STRING, IrStmtN AS LONG, IrStmtFirst AS STRING
 'RUN label / CLEAR targets: count and the main labels (CHR$(10)-separated) of RUNFROM 1..IrRunN
 DIM SHARED IrRunN AS LONG, IrRunTo AS STRING
+DIM SHARED IrRunLabel AS LONG 'the one element after RUN is a label (statements/jumps.bas), not a file name
 'COMMON variables in order, each name + CHR$(1) + SHARED flag + CHR$(2): CHAIN passes them on
 DIM SHARED IrChainVars AS STRING
 'included files named by "incline": name + CHR$(2) + index + CHR$(1) per file (after a leading CHR$(1)), their count,
