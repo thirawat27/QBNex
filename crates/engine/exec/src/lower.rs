@@ -3049,8 +3049,6 @@ fn to_global(v: Var) -> Var {
     }
 }
 
-/// `load %d $x` may reuse `$x`'s register when every use of `%d` comes
-/// before anything that could change `$x` (store, call, control flow).
 /// The string loaded into `d` at `at` is read once, by LEN, ASC, LEFT$, RIGHT$, MID$ or a
 /// string comparison, before anything could change memory: that reader can take the
 /// string from memory instead of a copy.
@@ -3282,6 +3280,8 @@ fn rt_writes_nothing(name: &str) -> bool {
     matches!(name, "func__shl" | "func__shr" | "LEN" | "ASC" | "ASC.n" | "LEFT$" | "RIGHT$" | "MID$" | "MID$.n" | "CHR$" | "INSTR" | "INSTR.n" | "_INSTRREV" | "_INSTRREV.n") || crate::rt::builtins::pure(name).is_some()
 }
 
+/// `load %d $x` may reuse `$x`'s register when every use of `%d` comes
+/// before anything that could change `$x` (store, call, control flow).
 fn alias_ok(body: &[Inst], at: usize, d: u32, var: &str, total: u32) -> bool {
     // (COMMON writes the variable without a store)
     stable_until_uses(body, at, d, total, &|i: &Inst| {
@@ -3379,8 +3379,8 @@ fn invert(i: Ins) -> Ins {
     }
 }
 
-/// `meta extfn <name> <lib|-> <ret> <arg types...> [...]` (emitter: DECLARE LIBRARY).
-/// The native call of a DECLARE LIBRARY function.
+/// The native call of a DECLARE LIBRARY function
+/// (`meta extfn <name> <lib|-> <ret> <arg types...> [...]`).
 fn xfn(f: &ir::ExtFn) -> Option<XFn> {
     let ty = |t: IT| ty_map(t).x;
     let ret = match f.ret {
