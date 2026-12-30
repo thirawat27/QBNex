@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-30
+
 ### Added
 
 - OpenGL for the GPU: hardware images, `_DRAW3D`, `_MESH*`, `_SHADER` and 3D `_MAPTRIANGLE` run through OpenGL on a computer whose graphics card has no Vulkan or Direct3D 12 driver; it drew in software. `QB_GPU=opengl`, `vulkan`, `dx12` or `metal` picks one, and `QB_GPU=verbose` says which one is used (`QB_GPU=opengl,verbose` does both).
@@ -1244,7 +1246,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v3.0.2...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/thirawat27/QBNex/compare/v3.0.2...v3.1.0
 [3.0.2]: https://github.com/thirawat27/QBNex/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/thirawat27/QBNex/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/thirawat27/QBNex/compare/v2.7.0...v3.0.0
