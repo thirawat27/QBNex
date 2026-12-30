@@ -76,7 +76,7 @@ pub struct LoadError(pub String);
 
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "qb-gpu model: {}", self.0)
+        write!(f, "3D model: {}", self.0)
     }
 }
 
