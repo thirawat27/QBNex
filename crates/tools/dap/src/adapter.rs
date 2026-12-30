@@ -224,11 +224,7 @@ fn program_args(v: &Value) -> Result<Vec<String>, String> {
 
 /// Bytes of a QIR hex literal (`x41 42` written `x4142`).
 fn unhex(h: &str) -> Option<Vec<u8>> {
-    let h = h.strip_prefix('x')?;
-    if !h.len().is_multiple_of(2) || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).ok()).collect()
+    qb_ir::hex_bytes(h.strip_prefix('x')?)
 }
 
 /// Statement lines per file from QIR text: `line N` starts a statement of the
