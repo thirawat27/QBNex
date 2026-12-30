@@ -722,6 +722,14 @@ impl Chat {
         Some(open)
     }
 
+    /// Adds a line to the history without sending it. As before a question, the calls
+    /// that wait get their results first: they belong right after the call.
+    pub fn add(&mut self, role: Role, text: &str) {
+        self.settle();
+        self.close_tools();
+        self.history.push((role, text.to_string()));
+    }
+
     /// Undoes [`Chat::close_tools`] when the request got no answer; the line it
     /// added is the last one of the history again.
     fn reopen_tools(&mut self, closed: Option<OpenCalls>) {
@@ -2308,6 +2316,45 @@ mod tests {
         c.set("base_url", &base).unwrap();
         let e = c.ask("hi").unwrap_err();
         assert!(!e.contains("sk-secret-123") && e.contains("bad key ***"), "{e}");
+    }
+
+    #[test]
+    fn a_long_error_page_shows_no_part_of_the_key() {
+        let page = format!("{}sk-secret-123 is wrong", "x".repeat(190)).into_bytes();
+        let answer = || (401, "text/html".to_string(), vec![page.clone()], false);
+        let (base, _seen) = start_scripted(vec![answer(), answer()]);
+        let mut c = chat("anthropic", "");
+        c.set("key", "sk-secret-123").unwrap();
+        c.set("base_url", &base).unwrap();
+        let e = c.ask("hi").unwrap_err();
+        assert!(e.contains("anthropic 401: xxx") && !e.contains("sk-"), "{e}");
+        let s = c.start("hi").unwrap();
+        while !s.shared.lock().finished {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let e = s.shared.lock().error.clone().unwrap();
+        assert!(e.contains("anthropic 401: xxx") && !e.contains("sk-"), "{e}");
+    }
+
+    #[test]
+    fn a_line_added_while_a_tool_waits_goes_after_its_result() {
+        for svc in ["anthropic", "openai", "gemini"] {
+            let mut c = chat(svc, "m");
+            c.history.push((User, "weather?".into()));
+            c.record(Reply { calls: vec![ToolCall { id: "1".into(), name: "weather".into(), args: "{}".into(), raw: None }], ..Reply::default() });
+            c.add(User, "be brief");
+            assert_eq!(c.history.iter().map(|(r, _)| *r).collect::<Vec<_>>(), [User, Assistant, Role::Tool, User], "{svc}");
+            assert_eq!(c.results.last().unwrap().1[0].text, NO_RESULT, "{svc}");
+            assert!(c.tool_waiting().is_none(), "{svc}");
+        }
+    }
+
+    #[test]
+    fn an_empty_answer_is_not_sent_to_anthropic() {
+        let mut c = chat("anthropic", "");
+        c.history = hist(&[(User, "a"), (Assistant, ""), (User, "b"), (Assistant, "c")]);
+        let messages = body(&c.request(false).unwrap())["messages"].clone();
+        assert_eq!(messages, json!([{"role": "user", "content": "a"}, {"role": "user", "content": "b"}, {"role": "assistant", "content": "c"}]));
     }
 
     fn closed_port() -> String {

@@ -854,8 +854,7 @@ pub unsafe extern "C" fn qb_ext_chat_add(h: i64, role: *const u8, rl: i64, t: *c
             "ai" | "assistant" => chat::Role::Assistant,
             other => return Err(format!("unknown role \"{other}\"; known: user, ai, assistant")),
         };
-        c.settle();
-        c.history.push((role, t));
+        c.add(role, &t);
         Ok(())
     }))
 }
