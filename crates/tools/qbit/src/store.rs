@@ -34,6 +34,8 @@ pub const INDEX: &str = "index.txt";
 pub const RECORD: &str = ".qbit";
 const LOCK: &str = ".qbit.lock";
 const TMP: &str = ".tmp";
+/// Folders in `.tmp` that hold `<name>/<version>`, an installed version being replaced.
+const ASIDE: &str = "old";
 
 /// How long a qbit waits for another one to finish.
 const LOCK_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -238,9 +240,30 @@ impl Store {
         Ok(lock)
     }
 
-    /// Removes what an interrupted qbit left in `.tmp` (only called with the lock held).
+    /// Removes what an interrupted qbit left in `.tmp` (only called with the lock held). A
+    /// version that was moved aside and has no copy in place yet goes back first.
     fn clean_tmp(&self) {
-        let _ = std::fs::remove_dir_all(self.tmp());
+        if self.put_back().is_ok() {
+            let _ = std::fs::remove_dir_all(self.tmp());
+        }
+    }
+
+    /// Moves the versions `commit` had moved aside when it was interrupted back.
+    fn put_back(&self) -> std::io::Result<()> {
+        let folders = |dir: &Path| -> Vec<std::fs::DirEntry> { std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).collect() };
+        for aside in folders(&self.tmp()).iter().filter(|e| e.file_name().to_string_lossy().starts_with(ASIDE)) {
+            for package in folders(&aside.path()) {
+                for version in folders(&package.path()) {
+                    let home = self.root.join(package.file_name());
+                    let target = home.join(version.file_name());
+                    if !target.exists() {
+                        std::fs::create_dir_all(&home)?;
+                        std::fs::rename(version.path(), &target)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A new empty folder in `.tmp`.
@@ -362,13 +385,16 @@ impl Store {
         let target = self.dir(&m.name, &m.version);
         std::fs::create_dir_all(self.root.join(&m.name)).map_err(|e| format!("cannot create {}: {e}", self.root.join(&m.name).display()))?;
         if target.exists() {
-            let old = self.tmp().join(format!("old-{}", unique()));
+            // <name>/<version> in it, for put_back
+            let aside = self.new_tmp(ASIDE)?;
+            let old = aside.join(&m.name).join(m.version.to_string());
+            std::fs::create_dir_all(aside.join(&m.name)).map_err(|e| format!("cannot create {}: {e}", aside.display()))?;
             std::fs::rename(&target, &old).map_err(|e| in_use(&m.name, &m.version, &target, "replace", e))?;
             if let Err(e) = std::fs::rename(stage, &target) {
                 let _ = std::fs::rename(&old, &target);
                 return Err(format!("cannot put {} {} in place: {e}", m.name, m.version));
             }
-            let _ = std::fs::remove_dir_all(&old);
+            let _ = std::fs::remove_dir_all(&aside);
         } else {
             std::fs::rename(stage, &target).map_err(|e| format!("cannot put {} {} in place: {e}", m.name, m.version))?;
         }
@@ -525,6 +551,25 @@ mod tests {
         // a stamp of another copy (a record copied from elsewhere): the full hash decides
         std::fs::write(&file, "' one\n").unwrap();
         assert!(store.verify("geo", &v).is_ok(), "the same bytes again pass on their hash");
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    /// qbit was killed between moving the old copy aside and the new one into place.
+    #[test]
+    fn a_version_moved_aside_comes_back_and_a_replaced_one_does_not() {
+        let store = temp_store("aside");
+        for (name, text) in [("geo", "old"), ("two", "old")] {
+            let dir = store.new_tmp(ASIDE).unwrap().join(name).join("1.0.0");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("a.bas"), text).unwrap();
+        }
+        let v = Version::new(1, 0, 0);
+        std::fs::create_dir_all(store.dir("two", &v)).unwrap();
+        std::fs::write(store.dir("two", &v).join("a.bas"), "new").unwrap();
+        drop(store.lock(&mut |_| {}).unwrap());
+        assert_eq!(std::fs::read_to_string(store.dir("geo", &v).join("a.bas")).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(store.dir("two", &v).join("a.bas")).unwrap(), "new");
+        assert!(!store.tmp().exists());
         let _ = std::fs::remove_dir_all(&store.root);
     }
 

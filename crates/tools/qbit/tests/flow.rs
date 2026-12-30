@@ -225,6 +225,35 @@ fn zip_file(path: &Path, files: &[(&str, &str)]) {
     w.finish().unwrap();
 }
 
+/// The registry's zip of a pinned version was swapped: `update` says so and takes it only
+/// when the package is named.
+#[test]
+fn update_does_not_take_a_swapped_zip_silently() {
+    let e = env("swapped");
+    e.publish(&e.package("geo", "1.0.0", ""));
+    let proj = e.root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert_eq!(e.run_in(&proj, &["init"]).code, 0);
+    assert_eq!(e.run_in(&proj, &["install", "geo"]).code, 0);
+    let zip = e.reg.join("geo-1.0.0-any.zip");
+    let toml = read(&e.src.join("geo-1.0.0").join("package.toml"));
+    zip_file(&zip, &[("package.toml", &toml), ("bas/geo.bas", "' other code\n")]);
+    let bytes = std::fs::read(&zip).unwrap();
+    let sha = qb_qbit::net::sha256_hex(&bytes);
+    edit_index(&e, "geo", |v| {
+        v["versions"][0]["files"]["any"]["sha256"] = sha.clone().into();
+        v["versions"][0]["files"]["any"]["size"] = (bytes.len() as u64).into();
+    });
+    std::fs::remove_dir_all(e.store.join("geo")).unwrap();
+    let out = e.run_in(&proj, &["update"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(out.stderr.contains("changed after the lock was written"), "{}", out.stderr);
+    assert!(!read(&proj.join("qbnex.lock")).contains(&sha));
+    let out = e.run_in(&proj, &["update", "geo"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(read(&proj.join("qbnex.lock")).contains(&sha));
+}
+
 #[test]
 fn a_zip_that_escapes_its_folder_is_refused() {
     let e = env("slip");

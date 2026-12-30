@@ -1320,8 +1320,9 @@ impl Ctx {
             let deps = p.dependencies()?;
             let old = project::read_lock(&p.lock_path())?;
             self.locked = sources(old.as_ref());
+            // a version that stays keeps the bytes of the lock; naming the package accepts others
+            self.pins = pins(old.as_ref());
             if let Some(n) = &only {
-                self.pins = pins(old.as_ref());
                 self.pins.remove(n);
             }
             if let Some(n) = &only

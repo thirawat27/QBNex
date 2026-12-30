@@ -46,7 +46,7 @@ Module 'tensor' is in the 'mlkit' package, which is not installed: run qbit inst
 | `qbit install` | ในโปรเจกต์: ติดตั้งตรงตามที่ `qbnex.lock` ระบุ (หรือเลือกเวอร์ชันตาม `qbnex.toml` แล้วเขียน lock) |
 | `qbit remove <ชื่อ>[@เวอร์ชัน]` | ถอน package หรือถอนเฉพาะเวอร์ชันนั้น จะไม่ยอมถ้า package อื่นที่ติดตั้งยังต้องใช้ (`--force`) |
 | `qbit list` | package ที่ติดตั้งไว้ และเวอร์ชันที่โปรเจกต์ล็อกไว้ |
-| `qbit update [ชื่อ]` | อัปเดตเป็นเวอร์ชันใหม่ (ในโปรเจกต์: ภายในช่วงของ `qbnex.toml`) |
+| `qbit update [ชื่อ]` | อัปเดตเป็นเวอร์ชันใหม่ (ในโปรเจกต์: ภายในช่วงของ `qbnex.toml`) เวอร์ชันที่ไม่เปลี่ยนต้องยังเป็นไฟล์เดิมตาม `qbnex.lock` ถ้าไฟล์เปลี่ยนไป ให้ระบุชื่อ package เพื่อยอมรับ |
 | `qbit search <คำ>`, `qbit info <ชื่อ>` | ค้น package ใน registry และดูเวอร์ชันกับรายละเอียด |
 | `qbit init` | สร้าง `qbnex.toml` ให้โปรเจกต์ในโฟลเดอร์นี้ |
 | `qbit new <ชื่อ> [--native]` | สร้าง package ใหม่ที่พร้อมเผยแพร่ |

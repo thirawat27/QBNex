@@ -74,10 +74,34 @@ fn conflict(name: &str, reqs: &[(Range, String)], cands: &[Candidate]) -> String
     }
 }
 
+/// The version of `name` to use for the requirements `reqs`, from `cands` (highest first).
+fn pick(name: &str, reqs: &[(Range, String)], cands: &[Candidate], env: &Env) -> Result<Candidate, String> {
+    if cands.is_empty() {
+        let by: Vec<&str> = reqs.iter().map(|(_, b)| b.as_str()).collect();
+        return Err(format!("there is no package {name} (needed by {}) in the registry or the store", by.join(", ")));
+    }
+    let prefer = env.prefer.get(name);
+    let is_preferred = |c: &Candidate| prefer.is_some_and(|p| precedence(p, &c.version).is_eq());
+    // a yanked version is used where the lock pins it, and an installed one only when
+    // no version that is not yanked fits: being installed does not keep it chosen
+    let fits = |c: &&Candidate| reqs.iter().all(|(r, _)| r.matches(&c.version));
+    let mut matching: Vec<&Candidate> = cands.iter().filter(|c| fits(c) && (!c.yanked || is_preferred(c))).collect();
+    if matching.is_empty() {
+        matching = cands.iter().filter(|c| fits(c) && c.installed).collect();
+    }
+    let Some(first) = matching.first() else { return Err(conflict(name, reqs, cands)) };
+    let usable: Vec<&Candidate> = matching.iter().copied().filter(|c| unusable(name, c, env).is_none()).collect();
+    match usable.iter().find(|c| is_preferred(c)).or(usable.first()) {
+        Some(best) => Ok((*best).clone()),
+        None => Err(unusable(name, first, env).unwrap_or_default()),
+    }
+}
+
 /// Resolves `roots`; `candidates(name)` lists the versions of a package (any order).
 pub fn resolve(roots: &[Req], env: &Env, candidates: &mut dyn FnMut(&str) -> Result<Vec<Candidate>, String>) -> Result<BTreeMap<String, Candidate>, String> {
     let mut known: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     let mut picks: BTreeMap<String, Candidate> = BTreeMap::new();
+    let mut failed = None;
     for _ in 0..200 {
         let mut reqs: BTreeMap<String, Vec<(Range, String)>> = BTreeMap::new();
         for r in roots {
@@ -89,42 +113,29 @@ pub fn resolve(roots: &[Req], env: &Env, candidates: &mut dyn FnMut(&str) -> Res
             }
         }
         let mut next = BTreeMap::new();
+        failed = None;
         for (name, rs) in &reqs {
             if !known.contains_key(name) {
                 let mut list = candidates(name)?;
                 list.sort_by(|a, b| precedence(&b.version, &a.version));
                 known.insert(name.clone(), list);
             }
-            let cands = &known[name];
-            if cands.is_empty() {
-                let by: Vec<&str> = rs.iter().map(|(_, b)| b.as_str()).collect();
-                return Err(format!("there is no package {name} (needed by {}) in the registry or the store", by.join(", ")));
+            match pick(name, rs, &known[name], env) {
+                Ok(c) => {
+                    next.insert(name.clone(), c);
+                }
+                // One of the requirements can be of a version this round replaces: only a
+                // conflict that is still there once the other picks settle counts.
+                Err(e) => failed = failed.or(Some(e)),
             }
-            let prefer = env.prefer.get(name);
-            let is_preferred = |c: &Candidate| prefer.is_some_and(|p| precedence(p, &c.version).is_eq());
-            // a yanked version is used where the lock pins it, and an installed one only when
-            // no version that is not yanked fits: being installed does not keep it chosen
-            let fits = |c: &&Candidate| rs.iter().all(|(r, _)| r.matches(&c.version));
-            let mut matching: Vec<&Candidate> = cands.iter().filter(|c| fits(c) && (!c.yanked || is_preferred(c))).collect();
-            if matching.is_empty() {
-                matching = cands.iter().filter(|c| fits(c) && c.installed).collect();
-            }
-            if matching.is_empty() {
-                return Err(conflict(name, rs, cands));
-            }
-            let usable: Vec<&Candidate> = matching.iter().copied().filter(|c| unusable(name, c, env).is_none()).collect();
-            let Some(best) = usable.iter().find(|c| is_preferred(c)).or(usable.first()) else {
-                return Err(unusable(name, matching[0], env).unwrap_or_default());
-            };
-            next.insert(name.clone(), (*best).clone());
         }
         let same = next.len() == picks.len() && next.iter().all(|(n, c)| picks.get(n).is_some_and(|p| precedence(&p.version, &c.version).is_eq()));
         picks = next;
         if same {
-            return Ok(picks);
+            return failed.map_or(Ok(picks), Err);
         }
     }
-    Err("the versions of the packages do not settle (their dependencies keep changing the choice); pin versions in qbnex.toml".into())
+    Err(failed.unwrap_or_else(|| "the versions of the packages do not settle (their dependencies keep changing the choice); pin versions in qbnex.toml".into()))
 }
 
 #[cfg(test)]
@@ -150,6 +161,10 @@ mod tests {
         u.insert("left", vec![cand("1.0.0", &[("base", "^1.0")]), cand("1.1.0", &[("base", "^1.2")])]);
         u.insert("right", vec![cand("1.0.0", &[("base", "~1.2.0")])]);
         u.insert("base", vec![cand("1.0.0", &[]), cand("1.2.0", &[]), cand("1.2.5", &[]), cand("1.3.0", &[]), cand("2.0.0", &[])]);
+        // right2 brings left2 down to 1.0.0, which wants the base right2 wants
+        u.insert("app2", vec![cand("1.0.0", &[("left2", "^1"), ("right2", "^1")])]);
+        u.insert("left2", vec![cand("1.0.0", &[("base", "^1")]), cand("1.1.0", &[("base", "^2")])]);
+        u.insert("right2", vec![cand("1.0.0", &[("left2", "~1.0.0"), ("base", "^1")])]);
         u.insert("old", vec![cand("1.0.0", &[("base", "^2")])]);
         let mut gated = cand("2.0.0", &[]);
         gated.qbnex = Some(Range::parse(">=9.0.0").unwrap());
@@ -178,6 +193,12 @@ mod tests {
         assert_eq!(p["left"], "1.1.0");
         assert_eq!(p["base"], "1.2.5", "^1.2 and ~1.2.0 together");
         assert_eq!(p.len(), 4);
+    }
+
+    #[test]
+    fn a_requirement_of_a_version_that_is_replaced_is_no_conflict() {
+        let p = run(&[("app2", "*")], &[]).unwrap();
+        assert_eq!((p["left2"].as_str(), p["base"].as_str()), ("1.0.0", "1.3.0"));
     }
 
     #[test]
