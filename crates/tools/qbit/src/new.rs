@@ -95,7 +95,7 @@ pub fn scaffold(dir: &Path, name: &str, native: bool, qbnex: &str) -> Result<Vec
         files.push(("src/lib.rs".into(), fill(LIB_RS)));
     }
     for (rel, text) in &files {
-        let path = rel.split('/').fold(dir.to_path_buf(), |p, part| p.join(part));
+        let path = qb_net::file::join(dir, rel);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }

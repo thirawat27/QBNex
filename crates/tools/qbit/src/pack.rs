@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{Cursor, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
@@ -18,6 +18,7 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 use crate::manifest::{self, Manifest};
 use crate::net::sha256_hex;
 use crate::store;
+use qb_net::file::join;
 
 /// Every file under `dir` as `/` paths (prefixed with `prefix`). A link is refused: a
 /// package holds plain files only.
@@ -74,10 +75,6 @@ pub fn package_files(dir: &Path, m: &Manifest, platform: &str) -> Result<Vec<Str
         }
     }
     Ok(set.into_iter().collect())
-}
-
-fn join(dir: &Path, rel: &str) -> PathBuf {
-    rel.split('/').fold(dir.to_path_buf(), |p, part| p.join(part))
 }
 
 /// Copies the package files from `src` into `stage` (an empty folder).

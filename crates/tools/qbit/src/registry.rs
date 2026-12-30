@@ -273,7 +273,7 @@ fn locate(url: &str, source: &Source) -> Result<Location, String> {
             // `/x` is from the registry's root here too
             let rel = url.strip_prefix('/').unwrap_or(url);
             checked(rel)?;
-            Ok(Location::Local(rel.split('/').fold(dir.clone(), |p, part| p.join(part))))
+            Ok(Location::Local(qb_net::file::join(dir, rel)))
         }
     }
 }
@@ -437,7 +437,7 @@ impl Registry {
     fn fetch(&self, rel: &str) -> Result<Option<String>, String> {
         let base = match &self.source {
             Source::Dir(dir) => {
-                let p = rel.split('/').fold(dir.clone(), |p, part| p.join(part));
+                let p = qb_net::file::join(dir, rel);
                 return match std::fs::read_to_string(&p) {
                     Ok(t) => Ok(Some(t)),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -452,7 +452,7 @@ impl Registry {
             }
             Source::Url(base) => base,
         };
-        let cached = self.cache.as_ref().map(|c| rel.split('/').fold(c.clone(), |p, part| p.join(part)));
+        let cached = self.cache.as_ref().map(|c| qb_net::file::join(c, rel));
         let age = cached.as_ref().and_then(|c| std::fs::metadata(c).ok()).and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok());
         if let Some(c) = &cached
             && (self.offline || (!self.fresh.get() && age.is_some_and(|a| a < CACHE_TTL)))
