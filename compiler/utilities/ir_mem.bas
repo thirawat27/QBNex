@@ -58,7 +58,7 @@ FUNCTION IrMemName$ (f$)
     IF qbnexprefix_set = 1 AND LEFT$(f$, 3) = "MEM" THEN IrMemName$ = "_" + f$ ELSE IrMemName$ = f$
 END FUNCTION
 
-'m = _MEMNEW(n) / _MEM(x) / _MEM(offset, size): writes the block at dst$
+'m = _MEMNEW(n) / _MEM(x) / _MEM(offset, size) / _MEMELEMENT(x): writes the block at dst$
 'returns 0 if rhs$ is not one of those
 FUNCTION IrMemAssign% (dst$, rhs$)
     DIM f$, n AS LONG, j AS LONG, inner$, k AS LONG, x$, y$, p$, t AS LONG, st$, sz AS LONG, mt AS LONG, es AS LONG, vn$, sy$
@@ -79,7 +79,7 @@ FUNCTION IrMemAssign% (dst$, rhs$)
         IrMemAssign% = -1
         EXIT FUNCTION
     END IF
-    IF (f$ <> "_MEMNEW" AND f$ <> "_MEM" AND f$ <> "_MEMSOUND") OR getelement$(rhs$, 2) <> "(" THEN EXIT FUNCTION
+    IF (f$ <> "_MEMNEW" AND f$ <> "_MEM" AND f$ <> "_MEMELEMENT" AND f$ <> "_MEMSOUND") OR getelement$(rhs$, 2) <> "(" THEN EXIT FUNCTION
     j = IrMatch(rhs$, 2, n)
     IF j <> n THEN EXIT FUNCTION
     IrMemAssign% = -1
