@@ -1,29 +1,19 @@
-' Physics in 3D: five animated scenes drawn with the high-level 3D API
-' (_MESH*, _CAMERA, _LIGHT, _DRAW3D) and four small WGSL shaders (_SHADER).
-'   1 Pendulum wave      16 pendulums whose periods drift apart and back into step
-'   2 Orbits             planets and a moon moving under the Sun's gravity
-'   3 Bouncing balls     40 balls with gravity, bounces and ball-to-ball collisions
-'   4 Wave interference  two point sources rippling a field of 1,936 columns
-'   5 Lorenz attractor   the chaotic Lorenz system traced as a growing tube
-' Nothing is written on the picture: the scene name is in the window title.
+' Physics in 3D: three simulations worked out in BASIC and drawn on the GPU with
+' the high-level 3D API (_MESH*, _CAMERA, _LIGHT, _DRAW3D) and small WGSL shaders.
+'   1 Silk        a sheet of 2,809 points falls onto a ball, slides and flutters
+'   2 Dominoes    240 dominoes on a spiral knock each other over
+'   3 Chaos       60 double pendulums that start 0.0002 degrees apart
 ' The physics advances 1/60 s per frame, so every run looks the same.
-' Keys: 1-5 or N = scene, A = automatic tour, Esc = quit.
-' Command line: SCENE=k starts with scene k, PAUSE=n holds the picture from
-' frame n on (for screenshots), NOLIMIT drops the 60 fps cap.
+' Keys: 1-3 or N = scene, R = again, A = automatic tour, Esc = quit.
+' Command line: SCENE=k starts with scene k.
 CONST PI = 3.14159265
-CONST SCENES = 5, HUES = 36
-CONST SW = 960, SH = 600
-CONST NP = 16 '                pendulums
-CONST NPL = 6 '                planets
-CONST TRAIL = 60 '             trail dots per planet
-CONST NBALL = 40, HALF = 4 '   balls, half the width of the arena
-CONST GRID = 44 '              wave columns per side
-CONST LSTEPS = 6000, CHUNKS = 60, RING = 8 ' Lorenz steps, tube pieces, sides
-CONST NSTAR = 260
+CONST SCENES = 3, SW = 960, SH = 600
+CONST CLOTH = 52, REST = 0.1, BALLR = 1.05 '       silk: cells per side, their size
+CONST DOMINOES = 240, DH = 0.62, DW = 0.34, THICK = 0.085, GAP = 0.36
+CONST PENDULUMS = 60, TRAIL = 90, G = 9.81
 
 SCREEN _NEWIMAGE(SW, SH, 32)
 _TITLE "QBNex 3D physics"
-RANDOMIZE 7
 IF _GPU3D = 0 THEN
     COLOR _RGB32(255, 200, 140)
     _PRINTSTRING (SW \ 2 - 160, SH \ 2), "No GPU adapter: the 3D scenes need one."
@@ -31,130 +21,327 @@ IF _GPU3D = 0 THEN
     SYSTEM
 END IF
 
-DIM SHARED shiny&, glow&, ground&, soft&
-DIM SHARED ball&(HUES - 1), water&(HUES - 1), shadow&(7)
-DIM SHARED metal&, glass&, floorm&, sun&, halo&, ringm&, moon&, head&
-DIM SHARED planet&(NPL - 1), tube&(CHUNKS - 1)
-DIM SHARED sunlight&, filllight&, lamp&
-DIM SHARED scenename$(SCENES), fr&, tsim
-' Lorenz curve and the frame carried along it
-DIM SHARED lx(LSTEPS), ly(LSTEPS), lz(LSTEPS)
-DIM SHARED ltx(LSTEPS), lty(LSTEPS), ltz(LSTEPS), lqx(LSTEPS), lqy(LSTEPS), lqz(LSTEPS)
-' planets: position, velocity, size, trail ring buffer
-DIM SHARED px(NPL - 1), py(NPL - 1), pz(NPL - 1), pvx(NPL - 1), pvy(NPL - 1), pvz(NPL - 1), psize(NPL - 1)
-DIM SHARED tailx(NPL - 1, TRAIL - 1), taily(NPL - 1, TRAIL - 1), tailz(NPL - 1, TRAIL - 1), tailn&
-' balls
-DIM SHARED bx(NBALL - 1), by(NBALL - 1), bz(NBALL - 1), bvx(NBALL - 1), bvy(NBALL - 1), bvz(NBALL - 1)
-DIM SHARED brad(NBALL - 1), bmass(NBALL - 1), bhue(NBALL - 1) AS INTEGER
-DIM SHARED starx(NSTAR - 1), stary(NSTAR - 1), starc(NSTAR - 1)
+DIM SHARED satin&, plastic&, floorsh&, glow&, silk&, ball&, ground&, rod&
+DIM SHARED domino&(DOMINOES), orb&(PENDULUMS)
+DIM SHARED frame&, scenename$(SCENES)
+scenename$(1) = "Silk": scenename$(2) = "Dominoes": scenename$(3) = "Chaos"
+' silk: place now and one step ago
+DIM SHARED cx(CLOTH, CLOTH), cy(CLOTH, CLOTH), cz(CLOTH, CLOTH)
+DIM SHARED ox(CLOTH, CLOTH), oy(CLOTH, CLOTH), oz(CLOTH, CLOTH)
+' dominoes: place, direction, lean and its speed
+DIM SHARED dx(DOMINOES), dz(DOMINOES), da(DOMINOES), lean(DOMINOES), spin(DOMINOES)
+' double pendulums: angles and speeds, and where the lower ends have been
+DIM SHARED a1(PENDULUMS) AS DOUBLE, a2(PENDULUMS) AS DOUBLE
+DIM SHARED w1(PENDULUMS) AS DOUBLE, w2(PENDULUMS) AS DOUBLE
+DIM SHARED tx(PENDULUMS, TRAIL - 1), ty(PENDULUMS, TRAIL - 1)
 
-scenename$(1) = "Pendulum wave"
-scenename$(2) = "Orbits"
-scenename$(3) = "Bouncing balls"
-scenename$(4) = "Wave interference"
-scenename$(5) = "Lorenz attractor"
+MakeShaders
+MakeMeshes
+_AMBIENT _RGB32(120, 140, 190), 0.5
+sun& = _LIGHT(1, -0.5, -1, -0.45, _RGB32(255, 244, 226), 1)
+fill& = _LIGHT(1, 0.7, -0.3, 0.6, _RGB32(110, 150, 255), 0.35)
 
-BuildShaders
-BuildMeshes
-BuildLorenz
-FOR i = 0 TO NSTAR - 1
-    starx(i) = RND * SW: stary(i) = RND * SH: starc(i) = 60 + RND * 190
-NEXT
-sunlight& = _LIGHT(1, -0.45, -1, -0.55, _RGB32(255, 248, 235), 0.95)
-filllight& = _LIGHT(1, 0.6, -0.3, 0.8, _RGB32(150, 180, 255), 0.25)
-lamp& = _LIGHT(2, 0, 0, 0, _RGB32(255, 225, 180), 1.7, 16)
-
-cmd$ = UCASE$(COMMAND$)
-scene% = 1
-p = INSTR(cmd$, "SCENE="): IF p THEN scene% = VAL(MID$(cmd$, p + 6))
+scene% = 1: tour% = -1
+p = INSTR(UCASE$(COMMAND$), "SCENE=")
+IF p THEN scene% = VAL(MID$(COMMAND$, p + 6)): tour% = 0
 IF scene% < 1 OR scene% > SCENES THEN scene% = 1
-pause& = -1
-q = INSTR(cmd$, "PAUSE="): IF q THEN pause& = VAL(MID$(cmd$, q + 6))
-tour% = -1: IF p OR q THEN tour% = 0
-nolimit% = INSTR(cmd$, "NOLIMIT") > 0
-
-StartScene scene%
+Start scene%
 DO
-    IF nolimit% = 0 THEN _LIMIT 60
+    _LIMIT 60
     k$ = UCASE$(INKEY$)
-    IF k$ = CHR$(27) THEN EXIT DO
     IF k$ = "A" THEN tour% = NOT tour%
-    IF k$ = "N" THEN scene% = scene% MOD SCENES + 1: StartScene scene%
-    IF k$ >= "1" AND k$ <= CHR$(48 + SCENES) THEN scene% = VAL(k$): tour% = 0: StartScene scene%
-    IF tour% AND fr& >= 60 * 14 THEN scene% = scene% MOD SCENES + 1: StartScene scene%
-    IF pause& < 0 OR fr& < pause& THEN
-        tsim = fr& / 60
-        Advance scene%
-        fr& = fr& + 1
-    END IF
+    IF k$ = "R" THEN Start scene%
+    IF k$ = "N" OR (tour% AND frame& > 60 * 13) THEN scene% = scene% MOD SCENES + 1: Start scene%
+    IF k$ >= "1" AND k$ <= CHR$(48 + SCENES) THEN scene% = VAL(k$): tour% = 0: Start scene%
+    frame& = frame& + 1
     Backdrop scene%
     _CLEAR3D 0
     SELECT CASE scene%
-        CASE 1: DrawPendulums
-        CASE 2: DrawOrbits
-        CASE 3: DrawBalls
-        CASE 4: DrawWaves
-        CASE 5: DrawLorenz
+        CASE 1: StepSilk: DrawSilk
+        CASE 2: StepDominoes: DrawDominoes
+        CASE 3: StepChaos: DrawChaos
     END SELECT
     _DISPLAY
-LOOP
+LOOP UNTIL k$ = CHR$(27)
 SYSTEM
 
-' planets: size, colour
-planetdata:
-DATA 0.16,170,160,150
-DATA 0.26,235,190,120
-DATA 0.28,70,140,235
-DATA 0.22,220,110,70
-DATA 0.62,215,170,120
-DATA 0.48,230,210,160
+SUB Start (scene%)
+    frame& = 0
+    _TITLE "QBNex 3D physics - " + scenename$(scene%)
+    SELECT CASE scene%
+        CASE 1
+            FOR i = 0 TO CLOTH
+                FOR j = 0 TO CLOTH
+                    cx(i, j) = (i - CLOTH / 2) * REST + 0.25: cz(i, j) = (j - CLOTH / 2) * REST - 0.1
+                    cy(i, j) = 3 + 0.02 * SIN(i * 0.7) * COS(j * 0.5)
+                    ox(i, j) = cx(i, j): oy(i, j) = cy(i, j): oz(i, j) = cz(i, j)
+                NEXT
+            NEXT
+        CASE 2
+            ' an outgoing spiral with the same gap between neighbours
+            t = 2.2
+            FOR i = 1 TO DOMINOES
+                r = 0.34 * t
+                dx(i) = r * COS(t): dz(i) = r * SIN(t)
+                da(i) = ATN(1 / t) - t ' along the spiral
+                lean(i) = 0: spin(i) = 0
+                t = t + GAP / SQR(r * r + 0.34 * 0.34)
+            NEXT
+            spin(1) = 1.6
+        CASE 3
+            FOR i = 1 TO PENDULUMS
+                a1(i) = 2.2 + i * 0.0000035: a2(i) = 2.75: w1(i) = 0: w2(i) = 0
+                FOR j = 0 TO TRAIL - 1: Ends i, tx(i, j), ty(i, j): NEXT
+            NEXT
+    END SELECT
+END SUB
 
-' ---- set-up ------------------------------------------------------------------
+' ---- silk: points held together by springs that cannot stretch (Verlet) ---------
 
-SUB BuildShaders
+SUB StepSilk
+    time = frame& / 60
+    FOR stp = 1 TO 4
+        gust = 0.00002 * (1 + SIN(time * 1.7)) * (time > 3)
+        FOR i = 0 TO CLOTH
+            FOR j = 0 TO CLOTH
+                nx = cx(i, j) + (cx(i, j) - ox(i, j)) * 0.996 - gust * SIN(j * 0.2 + time * 3) * 2
+                ny = cy(i, j) + (cy(i, j) - oy(i, j)) * 0.996 - 0.00016
+                nz = cz(i, j) + (cz(i, j) - oz(i, j)) * 0.996 - gust * COS(i * 0.17 + time * 2)
+                ox(i, j) = cx(i, j): oy(i, j) = cy(i, j): oz(i, j) = cz(i, j)
+                cx(i, j) = nx: cy(i, j) = ny: cz(i, j) = nz
+            NEXT
+        NEXT
+        FOR pass = 1 TO 5
+            FOR i = 0 TO CLOTH
+                FOR j = 0 TO CLOTH
+                    IF i < CLOTH THEN Hold i, j, i + 1, j, REST
+                    IF j < CLOTH THEN Hold i, j, i, j + 1, REST
+                    IF i < CLOTH AND j < CLOTH THEN Hold i, j, i + 1, j + 1, REST * 1.41421
+                    IF i < CLOTH - 1 THEN Hold i, j, i + 2, j, REST * 2
+                    IF j < CLOTH - 1 THEN Hold i, j, i, j + 2, REST * 2
+                NEXT
+            NEXT
+        NEXT
+        FOR i = 0 TO CLOTH
+            FOR j = 0 TO CLOTH: Collide i, j: NEXT
+        NEXT
+    NEXT
+END SUB
+
+' Pulls two points of the sheet back to the distance they should have.
+SUB Hold (i, j, k, l, want)
+    ux = cx(k, l) - cx(i, j): uy = cy(k, l) - cy(i, j): uz = cz(k, l) - cz(i, j)
+    d = SQR(ux * ux + uy * uy + uz * uz) + 0.00001
+    q = 0.5 * (d - want) / d
+    ux = ux * q: uy = uy * q: uz = uz * q
+    cx(i, j) = cx(i, j) + ux: cy(i, j) = cy(i, j) + uy: cz(i, j) = cz(i, j) + uz
+    cx(k, l) = cx(k, l) - ux: cy(k, l) = cy(k, l) - uy: cz(k, l) = cz(k, l) - uz
+END SUB
+
+' Keeps a point outside of the ball and above the floor; touching rubs.
+SUB Collide (i, j)
+    hy = cy(i, j) - BALLR
+    d = SQR(cx(i, j) ^ 2 + hy * hy + cz(i, j) ^ 2)
+    IF d < BALLR + 0.03 THEN
+        q = (BALLR + 0.03) / d
+        cx(i, j) = cx(i, j) * q: cz(i, j) = cz(i, j) * q: cy(i, j) = BALLR + hy * q
+        Rub i, j, 0.12
+    END IF
+    IF cy(i, j) < 0.02 THEN cy(i, j) = 0.02: Rub i, j, 0.5
+END SUB
+
+SUB Rub (i, j, k)
+    ox(i, j) = ox(i, j) + (cx(i, j) - ox(i, j)) * k
+    oy(i, j) = oy(i, j) + (cy(i, j) - oy(i, j)) * k
+    oz(i, j) = oz(i, j) + (cz(i, j) - oz(i, j)) * k
+END SUB
+
+SUB DrawSilk
+    t = frame& / 60 * 0.22 + 0.6
+    LookFrom 4.6 * SIN(t), 2.7, 4.6 * COS(t), 0, 0.85, 0, 46
+    _DRAW3D ground&
+    _DRAW3D ball&, 0, BALLR, 0, 0, 0, 0, BALLR, BALLR, BALLR
+    _MESHBEGIN
+    FOR i = 0 TO CLOTH
+        FOR j = 0 TO CLOTH: _MESHVERTEX cx(i, j), cy(i, j), cz(i, j), i / CLOTH, j / CLOTH: NEXT
+    NEXT
+    FOR i = 0 TO CLOTH - 1
+        FOR j = 0 TO CLOTH - 1
+            v& = i * (CLOTH + 1) + j
+            _MESHTRIANGLE v&, v& + 1, v& + CLOTH + 1
+            _MESHTRIANGLE v& + 1, v& + CLOTH + 2, v& + CLOTH + 1
+        NEXT
+    NEXT
+    IF silk& THEN _FREEMESH silk&
+    silk& = _MESHEND
+    _MESHCOLOR silk&, _RGB32(214, 40, 70)
+    _MESHSHADER silk&, satin&
+    _DRAW3D silk&
+END SUB
+
+' ---- dominoes: each one is a bar that tips over its lower edge --------------------
+
+SUB StepDominoes
+    h = 1 / 240
+    FOR stp = 1 TO 4
+        FOR i = 1 TO DOMINOES
+            IF spin(i) > 0 THEN
+                spin(i) = spin(i) + 0.75 * G / DH * SIN(lean(i)) * h
+                lean(i) = lean(i) + spin(i) * h
+                IF i = DOMINOES THEN
+                    limit = PI / 2 ' the last one falls flat
+                ELSE
+                    ' its top edge hits the back of the next one, or rests on it
+                    IF spin(i + 1) = 0 AND lean(i + 1) = 0 AND DH * SIN(lean(i)) > GAP - THICK THEN
+                        spin(i + 1) = spin(i) * 0.85: spin(i) = spin(i) * 0.75
+                    END IF
+                    limit = lean(i + 1) + 0.47
+                    IF limit > 1.16 THEN limit = 1.16
+                END IF
+                IF lean(i) >= limit THEN
+                    lean(i) = limit
+                    IF i = DOMINOES OR limit = 1.16 THEN spin(i) = 0 ELSE spin(i) = spin(i + 1) + 0.0001
+                END IF
+            END IF
+        NEXT
+    NEXT
+END SUB
+
+SUB DrawDominoes
+    t = frame& / 60
+    LookFrom 7.6 * SIN(t * 0.12 + 0.4), 5.6, 7.6 * COS(t * 0.12 + 0.4), 0, 0, 0, 48
+    _DRAW3D ground&
+    FOR i = 1 TO DOMINOES
+        ' turned around the lower front edge
+        s = SIN(lean(i)): c = COS(lean(i)): h = THICK / 2
+        fwd = h - h * c + DH / 2 * s: up = h * s + DH / 2 * c
+        a = da(i)
+        _DRAW3D domino&(i), dx(i) + SIN(a) * fwd, up, dz(i) + COS(a) * fwd, _R2D(lean(i)), _R2D(a), 0
+    NEXT
+END SUB
+
+' ---- double pendulums, fourth-order Runge-Kutta ----------------------------------
+
+SUB StepChaos
+    DIM h AS DOUBLE, p1 AS DOUBLE, p2 AS DOUBLE, p3 AS DOUBLE, p4 AS DOUBLE
+    DIM q1 AS DOUBLE, q2 AS DOUBLE, q3 AS DOUBLE, q4 AS DOUBLE
+    h = 1 / 240
+    FOR i = 1 TO PENDULUMS
+        FOR stp = 1 TO 4
+            Accel a1(i), a2(i), w1(i), w2(i), p1, q1
+            Accel a1(i) + h / 2 * w1(i), a2(i) + h / 2 * w2(i), w1(i) + h / 2 * p1, w2(i) + h / 2 * q1, p2, q2
+            Accel a1(i) + h / 2 * w1(i) + h * h / 4 * p1, a2(i) + h / 2 * w2(i) + h * h / 4 * q1, w1(i) + h / 2 * p2, w2(i) + h / 2 * q2, p3, q3
+            Accel a1(i) + h * w1(i) + h * h / 2 * p2, a2(i) + h * w2(i) + h * h / 2 * q2, w1(i) + h * p3, w2(i) + h * q3, p4, q4
+            a1(i) = a1(i) + h * w1(i) + h * h / 6 * (p1 + p2 + p3)
+            a2(i) = a2(i) + h * w2(i) + h * h / 6 * (q1 + q2 + q3)
+            w1(i) = w1(i) + h / 6 * (p1 + 2 * p2 + 2 * p3 + p4)
+            w2(i) = w2(i) + h / 6 * (q1 + 2 * q2 + 2 * q3 + q4)
+        NEXT
+        k = frame& MOD TRAIL
+        Ends i, tx(i, k), ty(i, k)
+    NEXT
+END SUB
+
+' Angular accelerations of two equal rods and weights of length and mass 1.
+SUB Accel (t1#, t2#, v1#, v2#, r1#, r2#)
+    d# = t1# - t2#
+    m# = 3 - COS(2 * d#)
+    r1# = (-3 * G * SIN(t1#) - G * SIN(t1# - 2 * t2#) - 2 * SIN(d#) * (v2# * v2# + v1# * v1# * COS(d#))) / m#
+    r2# = 2 * SIN(d#) * (2 * v1# * v1# + 2 * G * COS(t1#) + v2# * v2# * COS(d#)) / m#
+END SUB
+
+SUB Ends (i, ex, ey)
+    ex = SIN(a1(i)) + SIN(a2(i)): ey = -COS(a1(i)) - COS(a2(i))
+END SUB
+
+SUB DrawChaos
+    t = frame& / 60
+    LookFrom 2.2 * SIN(t * 0.3), 2.6, 5.4, 0, 2.05, 0, 50
+    _DRAW3D ground&
+    FOR i = 1 TO PENDULUMS
+        z = (i - PENDULUMS / 2) * 0.028
+        jx = SIN(a1(i)): jy = -COS(a1(i))
+        Bar 0, 2.35, z, jx, 2.35 + jy, z, 0.012
+        ex = jx + SIN(a2(i)): ey = jy - COS(a2(i))
+        Bar jx, 2.35 + jy, z, ex, 2.35 + ey, z, 0.012
+        _DRAW3D orb&(i), ex, 2.35 + ey, z, 0, 0, 0, 0.055, 0.055, 0.055
+        FOR j = 1 TO TRAIL - 1 STEP 3
+            k = (frame& - j + TRAIL * 2) MOD TRAIL
+            r = 0.03 * (1 - j / TRAIL)
+            _DRAW3D orb&(i), tx(i, k), 2.35 + ty(i, k), z, 0, 0, 0, r, r, r
+        NEXT
+    NEXT
+END SUB
+
+' A thin rod between two points of a plane parallel to the screen.
+SUB Bar (x1, y1, z1, x2, y2, z2, w)
+    d = SQR((x2 - x1) ^ 2 + (y2 - y1) ^ 2)
+    _DRAW3D rod&, (x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2, 0, 0, _R2D(_ATAN2(y2 - y1, x2 - x1)), d, w, w
+END SUB
+
+' ---- shared: camera, sky, shaders, meshes ----------------------------------------
+
+SUB LookFrom (ex, ey, ez, lx, ly, lz, fov)
+    _CAMERA (ex, ey, ez) TO (lx, ly, lz), fov
+    SetEye satin&, ex, ey, ez: SetEye plastic&, ex, ey, ez: SetEye floorsh&, ex, ey, ez: SetEye glow&, ex, ey, ez
+END SUB
+
+SUB SetEye (sh&, ex, ey, ez)
+    _SHADERPARAM sh&, 0, ex: _SHADERPARAM sh&, 1, ey: _SHADERPARAM sh&, 2, ez
+END SUB
+
+' A soft vertical gradient behind the 3D picture.
+SUB Backdrop (scene%)
+    _DEST 0
+    FOR y = 0 TO SH - 1
+        k = y / SH
+        SELECT CASE scene%
+            CASE 1: c~& = _RGB32(26 + 40 * k, 30 + 40 * k, 46 + 46 * k)
+            CASE 2: c~& = _RGB32(20 + 30 * k, 38 + 40 * k, 60 + 40 * k)
+            CASE 3: c~& = _RGB32(8 + 14 * k, 8 + 12 * k, 20 + 26 * k)
+        END SELECT
+        LINE (0, y)-(SW - 1, y), c~&
+    NEXT
+END SUB
+
+FUNCTION Hue~& (h, v)
+    r = ABS(h * 6 - 3) - 1: gr = 2 - ABS(h * 6 - 2): b = 2 - ABS(h * 6 - 4)
+    Hue~& = _RGB32(255 * v * Soft(r), 255 * v * Soft(gr), 255 * v * Soft(b))
+END FUNCTION
+
+FUNCTION Soft (x)
+    IF x < 0 THEN x = 0
+    IF x > 1 THEN x = 1
+    Soft = 0.12 + 0.88 * x
+END FUNCTION
+
+SUB MakeShaders
     nl$ = CHR$(10)
-    ' Blinn-Phong highlight and a rim light on top of the normal lighting.
-    ' params: 0 = eye (w: rim), 1 = light direction (w: highlight), 2 = point light (w > 0.5: use it)
-    s$ = "fn shade(i: ShadeIn) -> vec4<f32> {" + nl$
-    s$ = s$ + "    let v = normalize(i.params[0].xyz - i.world);" + nl$
-    s$ = s$ + "    var l = normalize(-i.params[1].xyz);" + nl$
-    s$ = s$ + "    if (i.params[2].w > 0.5) { l = normalize(i.params[2].xyz - i.world); }" + nl$
-    s$ = s$ + "    let h = normalize(l + v);" + nl$
-    s$ = s$ + "    let lit = select(0.0, 1.0, dot(i.normal, l) > 0.0);" + nl$
-    s$ = s$ + "    let spec = pow(max(dot(i.normal, h), 0.0), 60.0) * i.params[1].w * lit;" + nl$
-    s$ = s$ + "    let rim = pow(1.0 - max(dot(i.normal, v), 0.0), 3.0) * i.params[0].w;" + nl$
-    s$ = s$ + "    return vec4<f32>(i.base.rgb * (i.light + vec3<f32>(rim)) + vec3<f32>(spec), i.base.a);" + nl$
-    s$ = s$ + "}"
-    shiny& = MakeShader(s$)
-    ' Glowing: unlit, brighter where the surface faces the eye; a transparent
-    ' mesh fades out toward its outline (the Sun's corona).
-    s$ = "fn shade(i: ShadeIn) -> vec4<f32> {" + nl$
-    s$ = s$ + "    let k = max(dot(i.normal, normalize(i.params[0].xyz - i.world)), 0.0);" + nl$
-    s$ = s$ + "    if (i.base.a < 0.99) { return vec4<f32>(i.base.rgb, i.base.a * k * k * k); }" + nl$
-    s$ = s$ + "    return vec4<f32>(i.base.rgb * (0.7 + 0.5 * k), 1.0);" + nl$
-    s$ = s$ + "}"
-    glow& = MakeShader(s$)
-    ' Checkered ground fading out at the edge. params 3: square size, radius, fade width
-    s$ = "fn shade(i: ShadeIn) -> vec4<f32> {" + nl$
-    s$ = s$ + "    let s = i.params[3].x;" + nl$
-    s$ = s$ + "    let c = floor(i.world.x / s) + floor(i.world.z / s);" + nl$
-    s$ = s$ + "    let k = mix(1.0, 0.8, c - 2.0 * floor(c * 0.5));" + nl$
-    s$ = s$ + "    let fade = clamp((i.params[3].y - length(i.world.xz)) / i.params[3].z, 0.0, 1.0);" + nl$
-    s$ = s$ + "    return vec4<f32>(i.base.rgb * k * i.light, fade);" + nl$
-    s$ = s$ + "}"
-    ground& = MakeShader(s$)
-    ' Soft round shadow: u runs from 0 at the centre to 1 at the rim.
-    s$ = "fn shade(i: ShadeIn) -> vec4<f32> {" + nl$
-    s$ = s$ + "    let d = clamp(i.uv.x, 0.0, 1.0);" + nl$
-    s$ = s$ + "    return vec4<f32>(0.0, 0.0, 0.0, i.base.a * (1.0 - d * d));" + nl$
-    s$ = s$ + "}"
-    soft& = MakeShader(s$)
+    head$ = "fn shade(i: ShadeIn) -> vec4<f32> {" + nl$
+    head$ = head$ + "  let v = normalize(i.params[0].xyz - i.world); let l = normalize(vec3f(0.5, 1.0, 0.45));" + nl$
+    head$ = head$ + "  let h = normalize(l + v); let nv = max(dot(i.normal, v), 0.0); let nh = max(dot(i.normal, h), 0.0);" + nl$
+    ' cloth: a broad sheen, a bright edge, and a fine pattern woven in with the uv coordinates
+    s$ = "  let w = 0.92 + 0.08 * sin(i.uv.x * 160.0) * sin(i.uv.y * 160.0);" + nl$
+    s$ = s$ + "  let edge = step(0.035, i.uv.x) * step(i.uv.x, 0.965) * step(0.035, i.uv.y) * step(i.uv.y, 0.965);" + nl$
+    s$ = s$ + "  let c = mix(vec3f(0.95, 0.72, 0.30), i.base.rgb, edge) * w;" + nl$
+    s$ = s$ + "  let sheen = pow(1.0 - nv, 3.0) * 0.55 + pow(nh, 14.0) * 0.35;" + nl$
+    s$ = s$ + "  return vec4f(c * i.light + (c * 0.7 + 0.3) * sheen, 1.0); }"
+    satin& = MakeShader(head$ + s$)
+    s$ = "  return vec4f(i.base.rgb * i.light + vec3f(pow(nh, 70.0) * 0.7 + pow(1.0 - nv, 4.0) * 0.25), 1.0); }"
+    plastic& = MakeShader(head$ + s$)
+    ' floor: soft tiles that fade out into the background
+    s$ = "  let q = abs(fract(i.world.xz * 0.8) - 0.5); let line = smoothstep(0.47, 0.5, max(q.x, q.y));" + nl$
+    s$ = s$ + "  let fade = clamp(1.25 - length(i.world.xz) / 7.0, 0.0, 1.0);" + nl$
+    s$ = s$ + "  let c = i.base.rgb * i.light * (1.0 - 0.35 * line) + vec3f(pow(nh, 30.0) * 0.12);" + nl$
+    s$ = s$ + "  return vec4f(c, fade); }"
+    floorsh& = MakeShader(head$ + s$)
+    s$ = "  return vec4f(i.base.rgb * (0.75 + 0.45 * nv) + vec3f(pow(nv, 6.0) * 0.25), 1.0); }"
+    glow& = MakeShader(head$ + s$)
 END SUB
 
 FUNCTION MakeShader& (src$)
     h& = _SHADER(src$)
     IF h& = -1 THEN
-        _DEST 0: COLOR _RGB32(255, 160, 120)
         PRINT "shader error: "; _SHADERERROR$
         SLEEP
         SYSTEM
@@ -162,426 +349,55 @@ FUNCTION MakeShader& (src$)
     MakeShader& = h&
 END FUNCTION
 
-' A sphere of radius rr: one vertex at each pole and rings of sl vertices.
-SUB SphereGeo (rr, sl, st)
-    _MESHVERTEX 0, rr, 0
-    FOR i = 1 TO st - 1
-        th = i / st * PI
-        FOR j = 0 TO sl - 1
-            ph = j / sl * 2 * PI
-            _MESHVERTEX rr * SIN(th) * COS(ph), rr * COS(th), rr * SIN(th) * SIN(ph)
-        NEXT
+SUB MakeMeshes
+    ball& = Sphere&(40, 24, _RGB32(236, 238, 245), plastic&)
+    rod& = _MESHCUBE(1): _MESHCOLOR rod&, _RGB32(150, 160, 190)
+    ground& = _MESHPLANE(18, 18): _MESHCOLOR ground&, _RGB32(96, 106, 140): _MESHSHADER ground&, floorsh&
+    FOR i = 1 TO DOMINOES
+        domino&(i) = Box&(DW, DH, THICK)
+        _MESHCOLOR domino&(i), Hue~&(i / DOMINOES * 0.85, 1): _MESHSHADER domino&(i), plastic&
     NEXT
-    _MESHVERTEX 0, -rr, 0
-    bottom& = 1 + (st - 1) * sl
-    FOR j = 0 TO sl - 1
-        j2 = (j + 1) MOD sl
-        _MESHTRIANGLE 0, 1 + j2, 1 + j
-        _MESHTRIANGLE bottom&, 1 + (st - 2) * sl + j, 1 + (st - 2) * sl + j2
-    NEXT
-    FOR i = 0 TO st - 3
-        FOR j = 0 TO sl - 1
-            j2 = (j + 1) MOD sl
-            a& = 1 + i * sl + j: b& = 1 + i * sl + j2
-            _MESHTRIANGLE a&, b&, a& + sl
-            _MESHTRIANGLE b&, b& + sl, a& + sl
-        NEXT
+    FOR i = 1 TO PENDULUMS
+        orb&(i) = Sphere&(10, 6, Hue~&(i / PENDULUMS * 0.8, 1), glow&)
     NEXT
 END SUB
 
-FUNCTION Sphere& (rr, colour~&, sh&)
+FUNCTION Sphere& (slices, stacks, c~&, sh&)
     _MESHBEGIN
-    SphereGeo rr, 32, 20
+    FOR i = 0 TO stacks
+        th = i / stacks * PI
+        FOR j = 0 TO slices
+            ph = j / slices * 2 * PI
+            _MESHVERTEX SIN(th) * COS(ph), COS(th), SIN(th) * SIN(ph)
+        NEXT
+    NEXT
+    FOR i = 0 TO stacks - 1
+        FOR j = 0 TO slices - 1
+            v& = i * (slices + 1) + j
+            _MESHTRIANGLE v&, v& + 1, v& + slices + 1
+            _MESHTRIANGLE v& + 1, v& + slices + 2, v& + slices + 1
+        NEXT
+    NEXT
     m& = _MESHEND
-    _MESHCOLOR m&, colour~&
-    _MESHSHADER m&, sh&
+    _MESHCOLOR m&, c~&: _MESHSHADER m&, sh&
     Sphere& = m&
 END FUNCTION
 
-FUNCTION Hue~& (h)
-    r = 0.5 + 0.5 * COS(2 * PI * h)
-    g = 0.5 + 0.5 * COS(2 * PI * (h - 1 / 3))
-    b = 0.5 + 0.5 * COS(2 * PI * (h - 2 / 3))
-    Hue~& = _RGB32(30 + 225 * r, 30 + 225 * g, 30 + 225 * b)
-END FUNCTION
-
-SUB BuildMeshes
-    FOR i = 0 TO HUES - 1
-        ball&(i) = Sphere&(1, Hue~&(i / HUES), shiny&)
-        ' water: deep blue, cyan, then white crests
-        h = i / (HUES - 1)
-        IF h < 0.6 THEN
-            k = h / 0.6: c~& = _RGB32(12 + 30 * k, 40 + 150 * k, 110 + 120 * k)
-        ELSE
-            k = (h - 0.6) / 0.4: c~& = _RGB32(42 + 200 * k, 190 + 60 * k, 230 + 25 * k)
-        END IF
-        water&(i) = _MESHCUBE(1)
-        _MESHCOLOR water&(i), c~&
-        _MESHSHADER water&(i), shiny&
-    NEXT
-    metal& = _MESHCUBE(1)
-    _MESHCOLOR metal&, _RGB32(170, 175, 190)
-    _MESHSHADER metal&, shiny&
-    glass& = _MESHCUBE(1)
-    _MESHCOLOR glass&, _RGBA32(150, 200, 255, 60)
-    floorm& = _MESHPLANE(80, 80)
-    _MESHCOLOR floorm&, _RGB32(200, 205, 215)
-    _MESHSHADER floorm&, ground&
-    ' shadow discs, darker for balls close to the ground
-    FOR k = 0 TO 7
-        _MESHBEGIN
-        _MESHVERTEX 0, 0, 0, 0, 0
-        FOR j = 0 TO 31
-            a = j / 32 * 2 * PI
-            _MESHVERTEX COS(a), 0, SIN(a), 1, 0
-        NEXT
-        FOR j = 0 TO 31
-            _MESHTRIANGLE 0, 1 + j, 1 + (j + 1) MOD 32
-        NEXT
-        shadow&(k) = _MESHEND
-        _MESHCOLOR shadow&(k), _RGBA32(0, 0, 0, 150 - k * 17)
-        _MESHSHADER shadow&(k), soft&
-    NEXT
-    ' the Sun, its corona, the planets, a moon and a ring
-    sun& = Sphere&(1, _RGB32(255, 205, 90), glow&)
-    halo& = Sphere&(1, _RGBA32(255, 160, 50, 150), glow&)
-    head& = Sphere&(1, _RGB32(255, 250, 220), glow&)
-    RESTORE planetdata
-    FOR i = 0 TO NPL - 1
-        READ psize(i), r, g, b
-        planet&(i) = Sphere&(1, _RGB32(r, g, b), shiny&)
-    NEXT
-    moon& = Sphere&(1, _RGB32(200, 200, 205), shiny&)
+' A box with its own four corners on every side, so the edges stay sharp.
+FUNCTION Box& (w, h, d)
     _MESHBEGIN
-    FOR j = 0 TO 63
-        a = j / 64 * 2 * PI
-        _MESHVERTEX 1.4 * COS(a), 0, 1.4 * SIN(a)
-        _MESHVERTEX 2.3 * COS(a), 0, 2.3 * SIN(a)
-    NEXT
-    FOR j = 0 TO 63
-        j2 = (j + 1) MOD 64
-        _MESHTRIANGLE 2 * j, 2 * j + 1, 2 * j2
-        _MESHTRIANGLE 2 * j + 1, 2 * j2 + 1, 2 * j2
-    NEXT
-    ringm& = _MESHEND
-    _MESHCOLOR ringm&, _RGBA32(225, 200, 150, 190)
-END SUB
-
-' The Lorenz system (sigma 10, rho 28, beta 8/3) by Runge-Kutta, then a frame
-' carried along the curve without twisting, then the tube in CHUNKS pieces.
-SUB BuildLorenz
-    x = 1: y = 1: z = 1: dt = 0.006
-    FOR i = 0 TO LSTEPS
-        lx(i) = x * 0.13: ly(i) = (z - 24) * 0.13: lz(i) = y * 0.13
-        LorenzD x, y, z, k1x, k1y, k1z
-        LorenzD x + dt / 2 * k1x, y + dt / 2 * k1y, z + dt / 2 * k1z, k2x, k2y, k2z
-        LorenzD x + dt / 2 * k2x, y + dt / 2 * k2y, z + dt / 2 * k2z, k3x, k3y, k3z
-        LorenzD x + dt * k3x, y + dt * k3y, z + dt * k3z, k4x, k4y, k4z
-        x = x + dt / 6 * (k1x + 2 * k2x + 2 * k3x + k4x)
-        y = y + dt / 6 * (k1y + 2 * k2y + 2 * k3y + k4y)
-        z = z + dt / 6 * (k1z + 2 * k2z + 2 * k3z + k4z)
-    NEXT
-    FOR i = 0 TO LSTEPS
-        i0 = i - 1: IF i0 < 0 THEN i0 = 0
-        i1 = i + 1: IF i1 > LSTEPS THEN i1 = LSTEPS
-        dx = lx(i1) - lx(i0): dy = ly(i1) - ly(i0): dz = lz(i1) - lz(i0)
-        l = SQR(dx * dx + dy * dy + dz * dz): IF l < 1E-9 THEN l = 1
-        ltx(i) = dx / l: lty(i) = dy / l: ltz(i) = dz / l
-    NEXT
-    ux = -lty(0): uy = ltx(0): uz = 0
-    l = SQR(ux * ux + uy * uy + uz * uz): lqx(0) = ux / l: lqy(0) = uy / l: lqz(0) = uz / l
-    FOR i = 1 TO LSTEPS
-        d = lqx(i - 1) * ltx(i) + lqy(i - 1) * lty(i) + lqz(i - 1) * ltz(i)
-        ux = lqx(i - 1) - d * ltx(i): uy = lqy(i - 1) - d * lty(i): uz = lqz(i - 1) - d * ltz(i)
-        l = SQR(ux * ux + uy * uy + uz * uz)
-        IF l < 1E-9 THEN
-            lqx(i) = lqx(i - 1): lqy(i) = lqy(i - 1): lqz(i) = lqz(i - 1)
-        ELSE
-            lqx(i) = ux / l: lqy(i) = uy / l: lqz(i) = uz / l
-        END IF
-    NEXT
-    piece = LSTEPS \ CHUNKS: rad = 0.045
-    FOR c = 0 TO CHUNKS - 1
-        _MESHBEGIN
-        FOR i = c * piece TO c * piece + piece
-            bxx = lty(i) * lqz(i) - ltz(i) * lqy(i)
-            byy = ltz(i) * lqx(i) - ltx(i) * lqz(i)
-            bzz = ltx(i) * lqy(i) - lty(i) * lqx(i)
-            FOR j = 0 TO RING - 1
-                ph = j / RING * 2 * PI
-                ddx = COS(ph) * lqx(i) + SIN(ph) * bxx
-                ddy = COS(ph) * lqy(i) + SIN(ph) * byy
-                ddz = COS(ph) * lqz(i) + SIN(ph) * bzz
-                _MESHVERTEX lx(i) + rad * ddx, ly(i) + rad * ddy, lz(i) + rad * ddz
-            NEXT
+    FOR side = 0 TO 5
+        axis = side \ 2: s = 1 - 2 * (side AND 1)
+        FOR k = 0 TO 3
+            p = 1 - 2 * (k AND 1): q = 1 - 2 * (k \ 2)
+            SELECT CASE axis
+                CASE 0: _MESHVERTEX s * w / 2, p * s * h / 2, q * d / 2
+                CASE 1: _MESHVERTEX q * w / 2, s * h / 2, p * s * d / 2
+                CASE 2: _MESHVERTEX p * s * w / 2, q * h / 2, s * d / 2
+            END SELECT
         NEXT
-        FOR i = 0 TO piece - 1
-            FOR j = 0 TO RING - 1
-                j2 = (j + 1) MOD RING
-                a& = i * RING + j: b& = i * RING + j2
-                _MESHTRIANGLE a&, a& + RING, b&
-                _MESHTRIANGLE b&, a& + RING, b& + RING
-            NEXT
-        NEXT
-        tube&(c) = _MESHEND
-        _MESHCOLOR tube&(c), Hue~&(0.62 + 0.75 * c / CHUNKS)
-        _MESHSHADER tube&(c), shiny&
+        _MESHTRIANGLE side * 4, side * 4 + 1, side * 4 + 2
+        _MESHTRIANGLE side * 4 + 1, side * 4 + 3, side * 4 + 2
     NEXT
-END SUB
-
-SUB LorenzD (x, y, z, dx, dy, dz)
-    dx = 10 * (y - x): dy = x * (28 - z) - y: dz = x * y - 8 / 3 * z
-END SUB
-
-' ---- scenes ------------------------------------------------------------------
-
-SUB StartScene (s%)
-    fr& = 0: tsim = 0
-    _TITLE "QBNex 3D physics - " + scenename$(s%)
-    _LIGHTON sunlight&, s% <> 2
-    _LIGHTON filllight&, s% <> 2
-    _LIGHTON lamp&, s% = 2
-    IF s% = 2 THEN _AMBIENT _RGB32(255, 255, 255), 0.07 ELSE _AMBIENT _RGB32(255, 255, 255), 0.3
-    ' highlight from the sunlight, or from the lamp in the Sun
-    _SHADERPARAM shiny&, 4, -0.45: _SHADERPARAM shiny&, 5, -1: _SHADERPARAM shiny&, 6, -0.55
-    _SHADERPARAM shiny&, 7, 0.55
-    _SHADERPARAM shiny&, 11, -(s% = 2)
-    _SHADERPARAM shiny&, 3, 0.25
-    SELECT CASE s%
-        CASE 2
-            FOR i = 0 TO NPL - 1
-                rr = 2.2 + 1.2 * i
-                a = i * 2.1
-                v = SQR(40 / rr) * (1 + 0.05 * (i MOD 3))
-                px(i) = rr * COS(a): py(i) = 0: pz(i) = rr * SIN(a)
-                pvx(i) = -v * SIN(a): pvz(i) = v * COS(a): pvy(i) = v * 0.04 * (i - 2.5)
-                FOR j = 0 TO TRAIL - 1
-                    tailx(i, j) = px(i): taily(i, j) = py(i): tailz(i, j) = pz(i)
-                NEXT
-            NEXT
-            tailn& = 0
-        CASE 3
-            FOR i = 0 TO NBALL - 1
-                brad(i) = 0.17 + RND * 0.25: bmass(i) = brad(i) ^ 3
-                bx(i) = (RND * 2 - 1) * (HALF - 0.6): bz(i) = (RND * 2 - 1) * (HALF - 0.6)
-                by(i) = 1.5 + i * 0.16
-                bvx(i) = RND * 2 - 1: bvy(i) = 0: bvz(i) = RND * 2 - 1
-                bhue(i) = INT(RND * HUES)
-            NEXT
-        CASE 4
-            _SHADERPARAM shiny&, 7, 0.9
-    END SELECT
-END SUB
-
-SUB Advance (s%)
-    SELECT CASE s%
-        CASE 2 ' gravity of the Sun (GM = 40), velocity Verlet in four substeps
-            h = 1 / 240
-            FOR st = 1 TO 4
-                FOR i = 0 TO NPL - 1
-                    Gravity px(i), py(i), pz(i), ax, ay, az
-                    pvx(i) = pvx(i) + ax * h / 2: pvy(i) = pvy(i) + ay * h / 2: pvz(i) = pvz(i) + az * h / 2
-                    px(i) = px(i) + pvx(i) * h: py(i) = py(i) + pvy(i) * h: pz(i) = pz(i) + pvz(i) * h
-                    Gravity px(i), py(i), pz(i), ax, ay, az
-                    pvx(i) = pvx(i) + ax * h / 2: pvy(i) = pvy(i) + ay * h / 2: pvz(i) = pvz(i) + az * h / 2
-                NEXT
-            NEXT
-            IF fr& MOD 3 = 0 THEN
-                tailn& = (tailn& + 1) MOD TRAIL
-                FOR i = 0 TO NPL - 1
-                    tailx(i, tailn&) = px(i): taily(i, tailn&) = py(i): tailz(i, tailn&) = pz(i)
-                NEXT
-            END IF
-        CASE 3
-            ' every five seconds the resting balls are thrown up again
-            IF fr& MOD 300 = 299 THEN
-                FOR i = 0 TO NBALL - 1
-                    IF by(i) < brad(i) + 0.1 THEN
-                        bvy(i) = 5 + RND * 4: bvx(i) = bvx(i) + RND * 4 - 2: bvz(i) = bvz(i) + RND * 4 - 2
-                    END IF
-                NEXT
-            END IF
-            h = 1 / 240
-            FOR st = 1 TO 4
-                FOR i = 0 TO NBALL - 1
-                    bvy(i) = bvy(i) - 9.8 * h
-                    bx(i) = bx(i) + bvx(i) * h: by(i) = by(i) + bvy(i) * h: bz(i) = bz(i) + bvz(i) * h
-                    IF by(i) < brad(i) THEN
-                        by(i) = brad(i)
-                        IF bvy(i) < 0 THEN bvy(i) = -bvy(i) * 0.8
-                        bvx(i) = bvx(i) * 0.996: bvz(i) = bvz(i) * 0.996
-                    END IF
-                    w = HALF - brad(i)
-                    IF bx(i) > w THEN bx(i) = w: bvx(i) = -ABS(bvx(i)) * 0.9
-                    IF bx(i) < -w THEN bx(i) = -w: bvx(i) = ABS(bvx(i)) * 0.9
-                    IF bz(i) > w THEN bz(i) = w: bvz(i) = -ABS(bvz(i)) * 0.9
-                    IF bz(i) < -w THEN bz(i) = -w: bvz(i) = ABS(bvz(i)) * 0.9
-                NEXT
-                FOR i = 0 TO NBALL - 2
-                    FOR j = i + 1 TO NBALL - 1
-                        dx = bx(i) - bx(j): dy = by(i) - by(j): dz = bz(i) - bz(j)
-                        rr = brad(i) + brad(j)
-                        d2 = dx * dx + dy * dy + dz * dz
-                        IF d2 < rr * rr AND d2 > 1E-8 THEN
-                            d = SQR(d2): nx = dx / d: ny = dy / d: nz = dz / d
-                            wi = 1 / bmass(i): wj = 1 / bmass(j)
-                            push = (rr - d) / (wi + wj)
-                            bx(i) = bx(i) + nx * push * wi: by(i) = by(i) + ny * push * wi: bz(i) = bz(i) + nz * push * wi
-                            bx(j) = bx(j) - nx * push * wj: by(j) = by(j) - ny * push * wj: bz(j) = bz(j) - nz * push * wj
-                            vn = (bvx(i) - bvx(j)) * nx + (bvy(i) - bvy(j)) * ny + (bvz(i) - bvz(j)) * nz
-                            IF vn < 0 THEN
-                                kick = -1.9 * vn / (wi + wj)
-                                bvx(i) = bvx(i) + kick * wi * nx: bvy(i) = bvy(i) + kick * wi * ny: bvz(i) = bvz(i) + kick * wi * nz
-                                bvx(j) = bvx(j) - kick * wj * nx: bvy(j) = bvy(j) - kick * wj * ny: bvz(j) = bvz(j) - kick * wj * nz
-                            END IF
-                        END IF
-                    NEXT
-                NEXT
-            NEXT
-    END SELECT
-END SUB
-
-SUB Gravity (x, y, z, ax, ay, az)
-    r2 = x * x + y * y + z * z + 0.01
-    f = -40 / (r2 * SQR(r2))
-    ax = f * x: ay = f * y: az = f * z
-END SUB
-
-' camera and the eye position the shaders need
-SUB Look (ex, ey, ez, tx, ty, tz, fov)
-    _CAMERA (ex, ey, ez) TO (tx, ty, tz), fov
-    _SHADERPARAM shiny&, 0, ex: _SHADERPARAM shiny&, 1, ey: _SHADERPARAM shiny&, 2, ez
-    _SHADERPARAM glow&, 0, ex: _SHADERPARAM glow&, 1, ey: _SHADERPARAM glow&, 2, ez
-END SUB
-
-SUB DrawGround (size, radius)
-    _SHADERPARAM ground&, 12, size: _SHADERPARAM ground&, 13, radius: _SHADERPARAM ground&, 14, radius * 0.4
-    _DRAW3D floorm&
-END SUB
-
-SUB DrawPendulums
-    ' pendulum n swings 16 + n times in 40 s: periods from 2.5 s down to 1.3 s
-    a = 0.75 + 0.3 * SIN(tsim * 0.15)
-    Look 8.6 * SIN(a), 5.2, 8.6 * COS(a), 0, 1.7, 0, 45
-    DrawGround 1, 9
-    top = 3.4
-    _DRAW3D metal&, 0, top + 0.04, 0, 0, 0, 0, 6.1, 0.08, 0.08
-    _DRAW3D metal&, -3, top / 2, 0, 0, 0, 0, 0.1, top + 0.1, 0.1
-    _DRAW3D metal&, 3, top / 2, 0, 0, 0, 0, 0.1, top + 0.1, 0.1
-    _DRAW3D metal&, 0, 0.02, 0, 0, 0, 0, 6.4, 0.04, 0.5
-    FOR n = 0 TO NP - 1
-        period = 40 / (16 + n)
-        length = 2.6 * (period / 2.5) ^ 2
-        th = 0.45 * COS(2 * PI * tsim / period)
-        x = (n - (NP - 1) / 2) * 0.36
-        cy = top - length * COS(th): cz = -length * SIN(th)
-        _DRAW3D metal&, x, (top + cy) / 2, cz / 2, th * 180 / PI, 0, 0, 0.018, length, 0.018
-        _DRAW3D ball&((n * HUES) \ NP), x, cy, cz, 0, 0, 0, 0.14, 0.14, 0.14
-    NEXT
-END SUB
-
-SUB DrawOrbits
-    a = 0.4 + tsim * 0.07
-    Look 13.5 * COS(a), 7, 13.5 * SIN(a), 0, -0.4, 0, 50
-    _SHADERPARAM shiny&, 8, 0: _SHADERPARAM shiny&, 9, 0: _SHADERPARAM shiny&, 10, 0
-    _DRAW3D sun&, 0, 0, 0, 0, tsim * 10, 0
-    FOR i = 0 TO NPL - 1
-        s = psize(i)
-        _DRAW3D planet&(i), px(i), py(i), pz(i), 0, tsim * 40, 0, s, s, s
-        FOR j = 1 TO TRAIL - 1
-            k = (tailn& - j + TRAIL) MOD TRAIL
-            d = 0.055 * (1 - j / TRAIL) + 0.01
-            _DRAW3D planet&(i), tailx(i, k), taily(i, k), tailz(i, k), 0, 0, 0, d, d, d
-        NEXT
-    NEXT
-    ' a moon around the blue planet
-    ma = tsim * 4.2
-    _DRAW3D moon&, px(2) + 0.6 * COS(ma), py(2) + 0.12 * SIN(ma), pz(2) + 0.6 * SIN(ma), 0, 0, 0, 0.08, 0.08, 0.08
-    ' see-through things last: the ring and the corona
-    _DRAW3D ringm&, px(5), py(5), pz(5), 20, 0, 12, 0.48, 0.48, 0.48
-    _DRAW3D halo&, 0, 0, 0, 0, 0, 0, 1.45, 1.45, 1.45
-    _DRAW3D halo&, 0, 0, 0, 0, 0, 0, 2.1, 2.1, 2.1
-END SUB
-
-SUB DrawBalls
-    a = 0.6 + tsim * 0.12
-    Look 9.8 * COS(a), 6.2, 9.8 * SIN(a), 0, 0.7, 0, 50
-    DrawGround 1, 13
-    FOR i = 0 TO NBALL - 1
-        r = brad(i)
-        _DRAW3D ball&(bhue(i)), bx(i), by(i), bz(i), 0, 0, 0, r, r, r
-    NEXT
-    FOR i = 0 TO NBALL - 1
-        hgt = by(i) - brad(i)
-        k = INT(hgt / 0.7): IF k > 7 THEN k = 7
-        s = brad(i) * (1.1 + 0.3 * hgt)
-        _DRAW3D shadow&(k), bx(i), 0.005 + i * 0.0002, bz(i), 0, 0, 0, s, 1, s
-    NEXT
-    w = HALF + 0.06
-    _DRAW3D glass&, 0, 0.3, w, 0, 0, 0, 2 * w + 0.12, 0.6, 0.12
-    _DRAW3D glass&, 0, 0.3, -w, 0, 0, 0, 2 * w + 0.12, 0.6, 0.12
-    _DRAW3D glass&, w, 0.3, 0, 0, 0, 0, 0.12, 0.6, 2 * w
-    _DRAW3D glass&, -w, 0.3, 0, 0, 0, 0, 0.12, 0.6, 2 * w
-END SUB
-
-SUB DrawWaves
-    a = 0.55 + tsim * 0.1
-    Look 9 * COS(a), 6.8, 9 * SIN(a), 0, -0.3, 0, 48
-    k = 2 * PI / 1.1: w = 2 * PI * 0.7: sp = 0.2
-    FOR i = 0 TO GRID - 1
-        x = (i - (GRID - 1) / 2) * sp
-        FOR j = 0 TO GRID - 1
-            z = (j - (GRID - 1) / 2) * sp
-            hgt = Wave(x, z, k, w)
-            ci = INT((hgt + 0.75) / 1.5 * (HUES - 1)): IF ci < 0 THEN ci = 0
-            IF ci > HUES - 1 THEN ci = HUES - 1
-            hh = 0.9 + hgt
-            _DRAW3D water&(ci), x, hh / 2 - 0.5, z, 0, 0, 0, sp * 0.9, hh, sp * 0.9
-        NEXT
-    NEXT
-    ' the two sources
-    FOR s = -1 TO 1 STEP 2
-        hgt = Wave(s * 1.6, 0, k, w)
-        _DRAW3D ball&(3), s * 1.6, hgt + 0.75, 0, 0, 0, 0, 0.16, 0.16, 0.16
-    NEXT
-END SUB
-
-' height of the water at (x, z): two circular waves that fade with distance
-FUNCTION Wave (x, z, k, w)
-    r1 = SQR((x - 1.6) ^ 2 + z * z): r2 = SQR((x + 1.6) ^ 2 + z * z)
-    Wave = 0.38 * (SIN(k * r1 - w * tsim) / (1 + 0.3 * r1) + SIN(k * r2 - w * tsim) / (1 + 0.3 * r2))
+    Box& = _MESHEND
 END FUNCTION
-
-SUB DrawLorenz
-    a = PI / 2 + 0.55 * SIN(tsim * 0.22)
-    Look 10.5 * COS(a), 1.8, 10.5 * SIN(a), 0, 0.1, 0, 46
-    piece = LSTEPS \ CHUNKS
-    shown = 1 + fr& \ 7: IF shown > CHUNKS THEN shown = CHUNKS
-    FOR c = 0 TO shown - 1
-        _DRAW3D tube&(c)
-    NEXT
-    IF shown < CHUNKS THEN p = shown * piece ELSE p = (fr& * 12) MOD LSTEPS
-    _DRAW3D head&, lx(p), ly(p), lz(p), 0, 0, 0, 0.11, 0.11, 0.11
-END SUB
-
-' ---- the picture behind the 3D layer -----------------------------------------
-
-SUB Backdrop (s%)
-    SELECT CASE s%
-        CASE 1: r1 = 40: g1 = 46: b1 = 70: r2 = 140: g2 = 150: b2 = 175
-        CASE 2: r1 = 2: g1 = 3: b1 = 10: r2 = 12: g2 = 14: b2 = 34
-        CASE 3: r1 = 70: g1 = 90: b1 = 130: r2 = 200: g2 = 205: b2 = 215
-        CASE 4: r1 = 6: g1 = 12: b1 = 30: r2 = 30: g2 = 60: b2 = 100
-        CASE ELSE: r1 = 8: g1 = 6: b1 = 18: r2 = 40: g2 = 24: b2 = 60
-    END SELECT
-    FOR y = 0 TO SH - 1 STEP 4
-        k = y / SH
-        LINE (0, y)-(SW - 1, y + 3), _RGB32(r1 + (r2 - r1) * k, g1 + (g2 - g1) * k, b1 + (b2 - b1) * k), BF
-    NEXT
-    IF s% = 2 OR s% = 5 THEN
-        FOR i = 0 TO NSTAR - 1
-            c = starc(i): IF s% = 5 THEN c = c * 0.5
-            PSET (starx(i), stary(i)), _RGB32(c, c, c + 20)
-        NEXT
-    END IF
-END SUB

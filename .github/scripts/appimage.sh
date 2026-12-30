@@ -135,20 +135,20 @@ cat > "$app/usr/share/metainfo/$id.appdata.xml" <<EOF
   </provides>
   <screenshots>
     <screenshot type="default">
-      <caption>Write a QBasic program, compile it with qb and run the result</caption>
-      <image>$shots/qbnex-at-work.png</image>
+      <caption>A flight over mountains, drawn by a BASIC program with a shader</caption>
+      <image>$shots/highlands.png</image>
     </screenshot>
     <screenshot>
-      <caption>A ray tracer in about 100 lines of BASIC, compiled with QBNex</caption>
-      <image>$shots/raytrace.png</image>
+      <caption>Neon Rush, an arcade game written in BASIC</caption>
+      <image>$shots/neonrush.png</image>
     </screenshot>
     <screenshot>
-      <caption>A QuickBASIC-style text-mode application</caption>
-      <image>$shots/textui.png</image>
+      <caption>A spreadsheet in text mode, as QuickBASIC programs looked</caption>
+      <image>$shots/qbcalc.png</image>
     </screenshot>
     <screenshot>
-      <caption>Star Patrol, an arcade game written in BASIC</caption>
-      <image>$shots/starfighter.png</image>
+      <caption>A sheet of silk falls over a ball: physics in BASIC, drawn on the GPU</caption>
+      <image>$shots/physics3d.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>

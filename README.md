@@ -13,65 +13,86 @@
 
 ## Showcase / ตัวอย่างผลงาน
 
-Every picture below is a real window of a program built with **QBNex**: the source is in
-[`examples/showcase`](examples/showcase), compiled unchanged with `qb` and captured while it runs.
-No other tools drew or edited them. Try them yourself:
+<p align="center">
+  <a href="assets/showcase/showcase.mp4"><img src="assets/showcase/showcase.gif" alt="The showcase programs, one after the other" width="800"></a><br>
+  <a href="assets/showcase/showcase.mp4">Watch the video with sound</a> / <a href="assets/showcase/showcase.mp4">ดูวิดีโอพร้อมเสียง</a>
+</p>
 
-ทุกภาพด้านล่างคือหน้าต่างจริงของโปรแกรมที่คอมไพล์ด้วย **QBNex** ซอร์สอยู่ใน
-[`examples/showcase`](examples/showcase) คอมไพล์ไปรันได้เลยตามคำสั่งนี้:
+The video and every picture below are the frames the programs in
+[`examples/showcase`](examples/showcase) drew, compiled unchanged with `qb`. The music of the
+video is made by one of them too. Try them yourself:
+
+วิดีโอและทุกภาพด้านล่างคือเฟรมที่โปรแกรมใน [`examples/showcase`](examples/showcase) วาดขึ้นเอง
+คอมไพล์ด้วย `qb` โดยไม่แก้อะไร แม้แต่เพลงในวิดีโอก็สร้างจากโปรแกรมในชุดนี้ ลองรันเองได้เลย:
 
 ```bash
-qb examples/showcase/raytrace.bas -o raytrace
+qb examples/showcase/highlands.bas -o highlands
 ```
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/showcase/raytrace.png" alt="Ray tracer written in BASIC"></td>
-    <td width="50%"><img src="assets/showcase/starfighter.png" alt="Star Patrol, a playable shooter"></td>
+    <td width="50%"><img src="assets/showcase/highlands.png" alt="A flight over snowy mountains and lakes"></td>
+    <td width="50%"><img src="assets/showcase/voxels.png" alt="An island of blocks with trees, water and clouds"></td>
   </tr>
   <tr>
-    <td><b>Ray tracer</b> (<a href="examples/showcase/raytrace.bas">raytrace.bas</a>)<br>Spheres, shadows, reflections and 2x2 anti-aliasing in about 100 lines. The pixel loops run through the Cranelift JIT, so a full 640x400 frame takes seconds, not minutes. The animated version, <a href="examples/showcase/raytrace_gpu.bas">raytrace_gpu.bas</a>, traces six moving scenes (glass, a Newton's cradle, coloured lamps, a double helix) live on the GPU with a WGSL <code>_SHADER</code>.</td>
-    <td><b>Games</b> (<a href="examples/showcase/starfighter.bas">starfighter.bas</a>)<br>A playable shooter: <code>_KEYDOWN</code> input, <code>_DISPLAY</code> double buffering, <code>_LIMIT</code> at 60 FPS, sprites from <code>DATA</code>, particles, <code>SOUND</code>, and an off-screen image drawn with <code>_PUTIMAGE</code>. It plays itself until you press Space.</td>
+    <td valign="top"><b>Highlands</b> (<a href="examples/showcase/highlands.bas">highlands.bas</a>)<br>A flight over endless mountains, lakes and clouds. There is no model and no picture file: a WGSL shader (<code>_SHADER</code>) makes the land from noise and marches a ray through it for every pixel, while BASIC flies the camera and moves the sun.</td>
+    <td valign="top"><b>Voxel island</b> (<a href="examples/showcase/voxels.bas">voxels.bas</a>)<br>Beaches, meadows, peaks and trees made of blocks. BASIC makes the land, paints the block textures and builds the meshes (<code>_MESH*</code>); the GPU draws them while the sun goes round. Fly with WASD.</td>
   </tr>
   <tr>
-    <td><img src="assets/showcase/dashboard.png" alt="Sales dashboard with charts"></td>
-    <td><img src="assets/showcase/textui.png" alt="DOS-style text user interface"></td>
+    <td width="50%"><img src="assets/showcase/neonrush.png" alt="Neon Rush, an arcade racing game at sunset"></td>
+    <td width="50%"><img src="assets/showcase/dungeon.png" alt="A torch-lit dungeon in first person"></td>
   </tr>
   <tr>
-    <td><b>Business charts and reports</b> (<a href="examples/showcase/dashboard.bas">dashboard.bas</a>)<br>KPI cards, a bar chart with a least-squares trend line and a donut chart, from <code>DATA</code> statements (or a CSV read with <code>LINE INPUT</code>).</td>
-    <td><b>Classic text-mode applications</b> (<a href="examples/showcase/textui.bas">textui.bas</a>)<br>Menu bar, windows with drop shadows, a data table and a dialog, drawn with CP437 box characters and the 8x16 VGA font, just as QuickBASIC programs looked.</td>
+    <td valign="top"><b>Neon Rush</b> (<a href="examples/showcase/neonrush.bas">neonrush.bas</a>)<br>An arcade racer with hills, bends and traffic, drawn strip by strip like the classics of the 80s. It drives itself until you press a key.</td>
+    <td valign="top"><b>The dungeon</b> (<a href="examples/showcase/dungeon.bas">dungeon.bas</a>)<br>A ray caster with textured walls, floor and ceiling, flickering torches and a new maze every time. Every texture is painted by the program.</td>
   </tr>
   <tr>
-    <td><img src="assets/showcase/physics3d.png" alt="Forty colliding balls with highlights and soft shadows, drawn on the GPU"></td>
-    <td><img src="assets/showcase/mandelbrot.png" alt="Mandelbrot set zoom"></td>
+    <td width="50%"><img src="assets/showcase/physics3d.png" alt="A sheet of silk falling over a ball"></td>
+    <td width="50%"><img src="assets/showcase/galaxy.png" alt="Two galaxies tearing each other apart"></td>
   </tr>
   <tr>
-    <td><b>Physics in 3D</b> (<a href="examples/showcase/physics3d.bas">physics3d.bas</a>)<br>Five animated scenes on the GPU: a pendulum wave, planets under gravity, 40 colliding balls, wave interference on 1,936 columns and the Lorenz attractor. Drawn with <code>_MESH*</code>, <code>_CAMERA</code>, <code>_LIGHT</code> and <code>_DRAW3D</code>; highlights, glow and soft shadows come from small WGSL shaders (<code>_SHADER</code>). More 3D: <a href="examples/showcase/shapes3d.bas">shapes3d.bas</a>.</td>
-    <td><b>Fractals</b> (<a href="examples/showcase/mandelbrot.bas">mandelbrot.bas</a>)<br>A smooth-coloured zoom into the Mandelbrot set in double precision: 256,000 pixels at up to 600 iterations each.</td>
+    <td valign="top"><b>Physics in 3D</b> (<a href="examples/showcase/physics3d.bas">physics3d.bas</a>)<br>Three simulations worked out in BASIC and drawn on the GPU: silk of 2,809 points, 240 dominoes on a spiral, and 60 double pendulums that start 0.0002 degrees apart.</td>
+    <td valign="top"><b>Colliding galaxies</b> (<a href="examples/showcase/galaxy.bas">galaxy.bas</a>)<br>24,000 stars and two heavy cores. The arms and the bridge between the galaxies are not drawn: they are what gravity does.</td>
   </tr>
   <tr>
-    <td><img src="assets/showcase/fractal_tree.png" alt="Recursive fractal tree at sunset"></td>
-    <td><img src="assets/showcase/life.png" alt="Conway's Game of Life"></td>
+    <td width="50%"><img src="assets/showcase/pathtracer.png" alt="A room lit by one lamp, with a glass and a mirror ball"></td>
+    <td width="50%"><img src="assets/showcase/fluid.png" alt="Coloured ink swirling in water"></td>
   </tr>
   <tr>
-    <td><b>Generative art and teaching</b> (<a href="examples/showcase/fractal_tree.bas">fractal_tree.bas</a>)<br>A recursive tree with blossoms over a per-pixel sunset gradient. Short enough to read in a lesson, and a good first look at recursion and trigonometry.</td>
-    <td><b>Simulations</b> (<a href="examples/showcase/life.bas">life.bas</a>)<br>Conway's Game of Life on a wrapping grid, animated at 30 generations a second. Cells are coloured by age and leave fading trails; Space starts a new world.</td>
+    <td valign="top"><b>Path tracer</b> (<a href="examples/showcase/pathtracer.bas">pathtracer.bas</a>)<br>Every pixel follows real light paths on the processor, so soft shadows and the colour the walls bleed onto the floor come out by themselves. The hot loops run through the Cranelift JIT.</td>
+    <td valign="top"><b>Ink in water</b> (<a href="examples/showcase/fluid.bas">fluid.bas</a>)<br>A real fluid simulation (stable fluids), solved in BASIC for every frame. Drag the mouse to stir.</td>
   </tr>
   <tr>
-    <td><img src="assets/showcase/solarsystem.png" alt="The solar system in 3D: the Sun, the orbits and all eight planets"></td>
-    <td><img src="assets/showcase/torus3d.png" alt="A torus of coloured tiles in 3D"></td>
+    <td width="50%"><img src="assets/showcase/garden.png" alt="A night garden with a moon, fireflies and a pond"></td>
+    <td width="50%"><img src="assets/showcase/fractals.png" alt="A deep zoom into the Mandelbrot set"></td>
   </tr>
   <tr>
-    <td><b>Solar system</b> (<a href="examples/showcase/solarsystem.bas">solarsystem.bas</a>, by <a href="https://github.com/Gokipp">Gokipp</a>)<br>The Sun and eight planets with procedural textures and real orbital periods, starting near where they are today, six moons, the rings of Saturn and Uranus and a turning star sky. Follow a planet with 1-8 for its facts.</td>
-    <td><b>Classic demos in real 3D</b> (<a href="examples/showcase/torus3d.bas">torus3d.bas</a>, by <a href="https://github.com/Gokipp">Gokipp</a>)<br>The QBasic TORUS demo as a 3D mesh with the same menu. The palette cycling and tile borders are a small WGSL shader (<code>_SHADER</code>, <code>_SHADERPARAM</code>).</td>
+    <td valign="top"><b>Night garden</b> (<a href="examples/showcase/garden.bas">garden.bas</a>)<br>Seven plants grow from a few rewriting rules in <code>DATA</code> lines and sway in the wind; the pond mirrors them. A good first look at recursion.</td>
+    <td valign="top"><b>Fractal explorer</b> (<a href="examples/showcase/fractals.bas">fractals.bas</a>)<br>A dive into the Mandelbrot set in double precision. Zoom with the wheel, drag to move, J for the Julia set under the mouse.</td>
   </tr>
   <tr>
-    <td><img src="assets/showcase/sort3d.png" alt="Forty 3D bars sorted by Shell sort"></td>
-    <td><img src="assets/showcase/surface3d.png" alt="Shaded 3D surface plot of sin(r)/r"></td>
+    <td width="50%"><img src="assets/showcase/opsboard.png" alt="A live dashboard with gauges, a chart and a heat map"></td>
+    <td width="50%"><img src="assets/showcase/qbcalc.png" alt="A spreadsheet in text mode"></td>
   </tr>
   <tr>
-    <td><b>Sorting algorithms</b> (<a href="examples/showcase/sort3d.bas">sort3d.bas</a>, by <a href="https://github.com/Gokipp">Gokipp</a>)<br>The QuickBASIC SORTDEMO with lit 3D bars on a floor: insertion, bubble, heap, exchange, shell and quick sort, with the original menu, timing and sound.</td>
-    <td><b>Plots</b> (<a href="examples/showcase/surface3d.bas">surface3d.bas</a>)<br>A shaded 3D surface of z = sin(r)/r. More 3D shapes: <a href="examples/showcase/shapes3d.bas">shapes3d.bas</a>.</td>
+    <td valign="top"><b>Live dashboard</b> (<a href="examples/showcase/opsboard.bas">opsboard.bas</a>)<br>Gauges, a scrolling chart, a heat map of 128 machines, a ring chart and a log, drawn at twice the size and scaled down for smooth lines.</td>
+    <td valign="top"><b>Spreadsheet in text mode</b> (<a href="examples/showcase/qbcalc.bas">qbcalc.bas</a>)<br>Formulas such as <code>=SUM(B4:B9)</code> and <code>=IF(...)</code>, sorting, saving and bars, drawn with CP437 box characters and the 8x16 VGA font.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/showcase/demo.png" alt="A megademo with a logo of light over a star field"></td>
+    <td width="50%"><img src="assets/showcase/solarsystem.png" alt="The solar system in 3D: the Sun, the orbits and all eight planets"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Megademo</b> (<a href="examples/showcase/demo.bas">demo.bas</a>)<br>Six parts in the spirit of the demo scene, in time with a tune that is synthesised sample by sample for <code>_SNDRAW</code>. It is the music of the video above.</td>
+    <td valign="top"><b>Solar system</b> (<a href="examples/showcase/solarsystem.bas">solarsystem.bas</a>, by <a href="https://github.com/Gokipp">Gokipp</a>)<br>The Sun and eight planets with procedural textures and real orbital periods, starting near where they are today, six moons, the rings of Saturn and Uranus and a turning star sky. Follow a planet with 1-8 for its facts.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/showcase/torus3d.png" alt="A torus of coloured tiles in 3D"></td>
+    <td width="50%"><img src="assets/showcase/sort3d.png" alt="Forty 3D bars sorted by Shell sort"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Classic demos in real 3D</b> (<a href="examples/showcase/torus3d.bas">torus3d.bas</a>, by <a href="https://github.com/Gokipp">Gokipp</a>)<br>The QBasic TORUS demo as a 3D mesh with the same menu. The palette cycling and tile borders are a small WGSL shader (<code>_SHADER</code>, <code>_SHADERPARAM</code>).</td>
+    <td valign="top"><b>Sorting algorithms</b> (<a href="examples/showcase/sort3d.bas">sort3d.bas</a>, by <a href="https://github.com/Gokipp">Gokipp</a>)<br>The QuickBASIC SORTDEMO with lit 3D bars on a floor: insertion, bubble, heap, exchange, shell and quick sort, with the original menu, timing and sound.</td>
   </tr>
 </table>
 
@@ -203,7 +224,7 @@ Repository: https://github.com/thirawat27/QBNex
 - **Graphics, window and sound**
   - All QBasic `SCREEN` modes (0-13) and QB64 32-bit images; `PSET`, `LINE`, `CIRCLE`, `PAINT`, `DRAW`, `GET`/`PUT`, `_PUTIMAGE`, `_LOADIMAGE` (PNG, JPEG, BMP, PCX, ...), TrueType fonts
   - `_MAPTRIANGLE` 3D with a depth buffer, batched on the GPU when there is one (software renderer otherwise)
-  - High-level 3D (Preview) on the GPU (wgpu: Vulkan, DX12, Metal): `_LOADMODEL`, `_MESH*`, `_CAMERA`, `_LIGHT`, `_DRAW3D`, WGSL shaders with `_SHADER`
+  - High-level 3D (Preview) on the GPU (wgpu: Vulkan, OpenGL, DX12, Metal): `_LOADMODEL`, `_MESH*`, `_CAMERA`, `_LIGHT`, `_DRAW3D`, WGSL shaders with `_SHADER`
   - QB64 `SUB _GL` with an OpenGL context on the program window (`_GLRENDER`)
   - ALT+ENTER full screen (`_ALLOWFULLSCREEN`)
   - `SOUND`, `PLAY`, `BEEP` with QBasic's `MF`/`MB` music modes, `_SND*` sound files, 4-voice synthesis (`_VOICE`, `_ADSR`, `_WAVE`)
@@ -399,7 +420,7 @@ The compiler can be run as either `qb` or `qbnex`. Without `-o` the executable g
 the source file; use `-o` to put it somewhere else.
 
 `qb run hello.bas` compiles and runs the program in one step. The programs in `examples` are
-there to try too: `qb run examples/showcase/life.bas`.
+there to try too: `qb run examples/showcase/neonrush.bas`.
 
 **3. Run the executable:**
 ```bash
@@ -515,7 +536,7 @@ DebugInfo=False 'Managed by qbnex -s
 | `QB_JIT=off` / `eager` / `<n>` | No JIT, compile at once, or after n loop iterations |
 | `QB_JIT_THREADS=<n>`, `QB_JIT_STATS=1` | JIT compiler threads; JIT statistics on stderr |
 | `QB_PROFILE=<file>` | Write the hottest functions and lines to a file at the end |
-| `QB_GPU=off` / `verbose` | Never use the GPU (window and 3D fall back to software) / log the choice |
+| `QB_GPU=off` / `vulkan`, `opengl`, `dx12`, `metal` / `verbose` | Never use the GPU (window and 3D fall back to software) / use this graphics interface only / log the choice |
 | `QB_GPU_FALLBACK=1` | Use only the software adapter (for example WARP on Windows) |
 | `QB_EXEC_DISASM=1` | Print the bytecode the runner made from the QIR on stderr |
 | `QBNEX_NATIVE_KIT=<dir>` | Native kit folder used by `qb-exec build --native-link` instead of `native/` next to the runner |
