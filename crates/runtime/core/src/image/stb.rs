@@ -243,15 +243,14 @@ fn bmp_set_mask_defaults(info: &mut BmpInfo, compress: u32) {
             info.ma = 0xff << 24;
             info.all_a = 0;
         } else {
-            info.mr = 0;
-            info.mg = 0;
-            info.mb = 0;
-            info.ma = 0;
+            (info.mr, info.mg, info.mb, info.ma) = (0, 0, 0, 0);
         }
     }
 }
 
-pub fn bmp_load(s: &mut Ctx) -> Option<Rgba> {
+/// `stbi__bmp_parse_header`: what the header says, the width and the height (negative:
+/// the rows go from top to bottom).
+fn bmp_header(s: &mut Ctx) -> Option<(BmpInfo, u32, i32)> {
     let mut info = BmpInfo {
         bpp: 0,
         offset: 0,
@@ -263,7 +262,6 @@ pub fn bmp_load(s: &mut Ctx) -> Option<Rgba> {
         all_a: 255,
         extra_read: 14,
     };
-    // stbi__bmp_parse_header
     if s.get8() != b'B' || s.get8() != b'M' {
         return None;
     }
@@ -333,24 +331,26 @@ pub fn bmp_load(s: &mut Ctx) -> Option<Rgba> {
             }
         }
     }
+    Some((info, img_x, img_y as i32))
+}
 
-    // stbi__bmp_load
-    let flip_vertically = (img_y as i32) > 0;
-    let img_y = (img_y as i32).wrapping_abs() as u32;
+/// `stbi__bmp_load`.
+pub fn bmp_load(s: &mut Ctx) -> Option<Rgba> {
+    let (info, img_x, height) = bmp_header(s)?;
+    let img_y = height.unsigned_abs();
     if img_y > MAX_DIMENSIONS || img_x > MAX_DIMENSIONS {
         return None;
     }
-    let (mr, mg, mb, ma) = (info.mr, info.mg, info.mb, info.ma);
-    let mut all_a = info.all_a;
-    let offset = info.offset as i64;
-    let extra = info.extra_read as i64;
+    let offset = i64::from(info.offset);
+    // from the end of the header to the pixels
+    let gap = offset - i64::from(info.extra_read) - i64::from(info.hsz);
     let mut psize: i64 = 0;
-    if hsz == 12 {
+    if info.hsz == 12 {
         if info.bpp < 24 {
-            psize = (offset - extra - 24) / 3;
+            psize = (gap - 12) / 3;
         }
     } else if info.bpp < 16 {
-        psize = (offset - extra - hsz as i64) >> 2;
+        psize = gap >> 2;
     }
     if psize == 0 && offset != s.consumed() {
         return None;
@@ -366,153 +366,17 @@ pub fn bmp_load(s: &mut Ctx) -> Option<Rgba> {
         return None;
     }
     let mut out = alloc(4 * w * h)?;
-    let mut z = 0usize;
     if info.bpp < 16 {
-        if psize == 0 || psize > 256 {
-            return None;
-        }
-        // Entries past psize are uninitialised stack memory in stb_image; 0 here.
-        let mut pal = [[0u8; 4]; 256];
-        for e in pal.iter_mut().take(psize.max(0) as usize) {
-            e[2] = s.get8();
-            e[1] = s.get8();
-            e[0] = s.get8();
-            if hsz != 12 {
-                s.get8();
-            }
-            e[3] = 255;
-        }
-        s.skip(offset - extra - hsz as i64 - psize * if hsz == 12 { 3 } else { 4 });
-        let width: i64 = match info.bpp {
-            1 => (img_x as i64 + 7) >> 3,
-            4 => (img_x as i64 + 1) >> 1,
-            8 => img_x as i64,
-            _ => return None,
-        };
-        let pad = (-width) & 3;
-        let put = |out: &mut [u8], z: &mut usize, c: usize| {
-            out[*z..*z + 3].copy_from_slice(&pal[c][..3]);
-            out[*z + 3] = 255;
-            *z += 4;
-        };
-        if info.bpp == 1 {
-            for _ in 0..h {
-                let mut bit_offset = 7i32;
-                let mut v = s.get8() as i32;
-                for i in 0..w {
-                    let color = ((v >> bit_offset) & 1) as usize;
-                    put(&mut out, &mut z, color);
-                    if i + 1 == w {
-                        break;
-                    }
-                    bit_offset -= 1;
-                    if bit_offset < 0 {
-                        bit_offset = 7;
-                        v = s.get8() as i32;
-                    }
-                }
-                s.skip(pad);
-            }
-        } else {
-            for _ in 0..h {
-                let mut i = 0;
-                while i < w {
-                    let mut v = s.get8() as usize;
-                    let mut v2 = 0;
-                    if info.bpp == 4 {
-                        v2 = v & 15;
-                        v >>= 4;
-                    }
-                    put(&mut out, &mut z, v);
-                    if i + 1 == w {
-                        break;
-                    }
-                    let v = if info.bpp == 8 { s.get8() as usize } else { v2 };
-                    put(&mut out, &mut z, v);
-                    i += 2;
-                }
-                s.skip(pad);
-            }
-        }
+        bmp_palette_rows(s, &info, gap, psize, w, &mut out)?;
     } else {
-        s.skip(offset - extra - hsz as i64);
-        let width: i64 = match info.bpp {
-            24 => 3 * img_x as i64,
-            16 => 2 * img_x as i64,
-            _ => 0,
-        };
-        let pad = (-width) & 3;
-        let easy = if info.bpp == 24 {
-            1
-        } else if info.bpp == 32
-            && mb == 0xff
-            && mg == 0xff00
-            && mr == 0x00ff0000
-            && ma == 0xff000000
-        {
-            2
-        } else {
-            0
-        };
-        let (mut rs, mut gs, mut bs, mut as_, mut rc, mut gc, mut bc, mut ac) =
-            (0, 0, 0, 0, 0, 0, 0, 0);
-        if easy == 0 {
-            if mr == 0 || mg == 0 || mb == 0 {
-                return None;
+        s.skip(gap);
+        if bmp_color_rows(s, &info, w, &mut out)? == 0 {
+            for p in out.as_chunks_mut::<4>().0 {
+                p[3] = 255;
             }
-            rs = high_bit(mr) - 7;
-            rc = mr.count_ones() as i32;
-            gs = high_bit(mg) - 7;
-            gc = mg.count_ones() as i32;
-            bs = high_bit(mb) - 7;
-            bc = mb.count_ones() as i32;
-            as_ = high_bit(ma) - 7;
-            ac = ma.count_ones() as i32;
-            if rc > 8 || gc > 8 || bc > 8 || ac > 8 {
-                return None;
-            }
-        }
-        for _ in 0..h {
-            if easy != 0 {
-                for _ in 0..w {
-                    out[z + 2] = s.get8();
-                    out[z + 1] = s.get8();
-                    out[z] = s.get8();
-                    z += 3;
-                    let a = if easy == 2 { s.get8() } else { 255 };
-                    all_a |= a as u32;
-                    out[z] = a;
-                    z += 1;
-                }
-            } else {
-                for _ in 0..w {
-                    let v = if info.bpp == 16 {
-                        s.get16le() as u32
-                    } else {
-                        s.get32le()
-                    };
-                    out[z] = shiftsigned(v & mr, rs, rc) as u8;
-                    out[z + 1] = shiftsigned(v & mg, gs, gc) as u8;
-                    out[z + 2] = shiftsigned(v & mb, bs, bc) as u8;
-                    let a = if ma != 0 {
-                        shiftsigned(v & ma, as_, ac)
-                    } else {
-                        255
-                    };
-                    all_a |= a;
-                    out[z + 3] = a as u8;
-                    z += 4;
-                }
-            }
-            s.skip(pad);
         }
     }
-    if all_a == 0 {
-        for p in out.as_chunks_mut::<4>().0 {
-            p[3] = 255;
-        }
-    }
-    if flip_vertically {
+    if height > 0 {
         flip_rows(&mut out, w * 4, h);
     }
     Some(Rgba {
@@ -520,6 +384,114 @@ pub fn bmp_load(s: &mut Ctx) -> Option<Rgba> {
         h: img_y,
         px: out,
     })
+}
+
+/// Bytes that fill a row of `width` bytes up to a multiple of 4.
+fn bmp_padding(width: usize) -> i64 {
+    (width.next_multiple_of(4) - width) as i64
+}
+
+/// The palette and the rows of an image with 1, 4 or 8 bits per pixel, as RGBA.
+fn bmp_palette_rows(s: &mut Ctx, info: &BmpInfo, gap: i64, psize: i64, w: usize, out: &mut [u8]) -> Option<()> {
+    if psize == 0 || psize > 256 {
+        return None;
+    }
+    // Entries past psize are uninitialised stack memory in stb_image; 0 here.
+    let mut pal = [[0u8, 0, 0, 255]; 256];
+    for e in pal.iter_mut().take(psize.max(0) as usize) {
+        e[2] = s.get8();
+        e[1] = s.get8();
+        e[0] = s.get8();
+        if info.hsz != 12 {
+            s.get8();
+        }
+    }
+    s.skip(gap - psize * if info.hsz == 12 { 3 } else { 4 });
+    let bits = match info.bpp {
+        1 | 4 | 8 => info.bpp as usize,
+        _ => return None,
+    };
+    let in_byte = 8 / bits;
+    let pad = bmp_padding(w.div_ceil(in_byte));
+    if w == 0 {
+        return Some(());
+    }
+    for row in out.chunks_exact_mut(w * 4) {
+        // the leftmost pixel is in the highest bits
+        for pixels in row.chunks_mut(in_byte * 4) {
+            let v = usize::from(s.get8());
+            for (k, px) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *px = pal[(v >> (8 - bits * (k + 1))) & ((1 << bits) - 1)];
+            }
+        }
+        s.skip(pad);
+    }
+    Some(())
+}
+
+/// Where one color is in a pixel of 16 or 32 bits.
+struct BmpChannel {
+    mask: u32,
+    shift: i32,
+    bits: i32,
+}
+
+impl BmpChannel {
+    /// `None` for more than 8 bits.
+    fn new(mask: u32) -> Option<BmpChannel> {
+        let bits = mask.count_ones() as i32;
+        (bits <= 8).then(|| BmpChannel { mask, shift: high_bit(mask) - 7, bits })
+    }
+
+    fn of(&self, pixel: u32) -> u8 {
+        shiftsigned(pixel & self.mask, self.shift, self.bits) as u8
+    }
+}
+
+/// The rows of an image with 16, 24 or 32 bits per pixel, as RGBA. Returns all alpha
+/// values joined with OR: 0 when the file leaves its alpha unused.
+fn bmp_color_rows(s: &mut Ctx, info: &BmpInfo, w: usize, out: &mut [u8]) -> Option<u32> {
+    let pad = match info.bpp {
+        24 => bmp_padding(3 * w),
+        16 => bmp_padding(2 * w),
+        _ => 0,
+    };
+    let mut all_a = info.all_a;
+    let bgra = info.bpp == 32 && (info.mr, info.mg, info.mb, info.ma) == (0x00ff_0000, 0xff00, 0xff, 0xff00_0000);
+    if info.bpp == 24 || bgra {
+        if w == 0 {
+            return Some(all_a);
+        }
+        for row in out.chunks_exact_mut(w * 4) {
+            for px in row.as_chunks_mut::<4>().0 {
+                let (b, g, r) = (s.get8(), s.get8(), s.get8());
+                let a = if bgra { s.get8() } else { 255 };
+                all_a |= u32::from(a);
+                *px = [r, g, b, a];
+            }
+            s.skip(pad);
+        }
+        return Some(all_a);
+    }
+
+    if info.mr == 0 || info.mg == 0 || info.mb == 0 {
+        return None;
+    }
+    let (r, g, b) = (BmpChannel::new(info.mr)?, BmpChannel::new(info.mg)?, BmpChannel::new(info.mb)?);
+    let alpha = BmpChannel::new(info.ma)?;
+    if w == 0 {
+        return Some(all_a);
+    }
+    for row in out.chunks_exact_mut(w * 4) {
+        for px in row.as_chunks_mut::<4>().0 {
+            let v = if info.bpp == 16 { s.get16le() as u32 } else { s.get32le() };
+            let a = if info.ma != 0 { alpha.of(v) } else { 255 };
+            all_a |= u32::from(a);
+            *px = [r.of(v), g.of(v), b.of(v), a];
+        }
+        s.skip(pad);
+    }
+    Some(all_a)
 }
 
 fn flip_rows(px: &mut [u8], stride: usize, h: usize) {
