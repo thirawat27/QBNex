@@ -19,7 +19,7 @@ for f in $(cd "$STDLIB" && find . -name '*.bas' | sort); do
   key="$(printf '%s' "${f#./}" | sed 's/\.bas$//; s#/#.#g')"
   count=$((count + 1))
   src="$TMPDIR_SMOKE/m$count.bas"
-  printf '%s\n' '$CONSOLE:ONLY' "'\$IMPORT:'$key'" 'PRINT "ok"' 'SYSTEM' > "$src"
+  printf '%s\n' 'OPTION _EXPLICIT' '$CONSOLE:ONLY' "'\$IMPORT:'$key'" 'PRINT "ok"' 'SYSTEM' > "$src"
   if ! "$QB" "$src" -o "$TMPDIR_SMOKE/m$count" > "$TMPDIR_SMOKE/m$count.log" 2>&1 || [ ! -x "$TMPDIR_SMOKE/m$count" ]; then
     echo "[FAIL] import of $key does not compile (log: $TMPDIR_SMOKE/m$count.log)"
     fail=1

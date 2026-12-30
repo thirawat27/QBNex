@@ -1,7 +1,8 @@
 @echo off
 rem Compiles and runs one program per stdlib module, each importing only that
 rem module ('$IMPORT:'<key>', 'oop.class' for oop\class.bas), so a module that
-rem does not stand on its own (for example a broken metacommand in it) fails here.
+rem does not stand on its own (for example a broken metacommand in it, or a
+rem variable without DIM under OPTION _EXPLICIT) fails here.
 setlocal EnableExtensions EnableDelayedExpansion
 set "QBNEX_NO_ERROR_DIALOG=1"
 
@@ -27,7 +28,8 @@ for /r "%STDLIB%" %%f in (*.bas) do (
     set "key=!key:\=.!"
     set /a COUNT+=1
     set "SRC=%TMPDIR%\m!COUNT!.bas"
-    > "!SRC!" echo $CONSOLE:ONLY
+    > "!SRC!" echo OPTION _EXPLICIT
+    >> "!SRC!" echo $CONSOLE:ONLY
     >> "!SRC!" echo '$IMPORT:'!key!'
     >> "!SRC!" echo PRINT "ok"
     >> "!SRC!" echo SYSTEM
