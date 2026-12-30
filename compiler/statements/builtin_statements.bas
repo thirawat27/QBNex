@@ -383,9 +383,7 @@ IF firstelement$ = "SWAP" THEN
 END IF
 
 IF firstelement$ = "OPTION" THEN
-    IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
-    IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
-    IF n = 1 THEN a$ = "Expected OPTION BASE" + e$: GOTO errmes
+    IF n = 1 THEN a$ = ExpectedOption$: GOTO errmes
     e$ = getelement$(a$, 2)
     IF n > 2 AND INSTR(e$, "EXPLICIT") > 0 THEN a$ = "Expected nothing after OPTION " + e$: GOTO errmes
     SELECT CASE e$
@@ -396,9 +394,7 @@ IF firstelement$ = "OPTION" THEN
             GOTO finishedline
         CASE "EXPLICIT", "_EXPLICIT"
             IF e$ = "EXPLICIT" AND qbnexprefix$ = "_" THEN
-                IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
-                IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
-                a$ = "Expected OPTION BASE" + e$: GOTO errmes
+                a$ = ExpectedOption$: GOTO errmes
             END IF
 
             opex_desiredState = -1
@@ -412,9 +408,7 @@ IF firstelement$ = "OPTION" THEN
             GOTO finishedline
         CASE "EXPLICITARRAY", "_EXPLICITARRAY"
             IF e$ = "EXPLICITARRAY" AND qbnexprefix$ = "_" THEN
-                IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
-                IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
-                a$ = "Expected OPTION BASE" + e$: GOTO errmes
+                a$ = ExpectedOption$: GOTO errmes
             END IF
 
             opexarray_desiredState = -1
@@ -427,9 +421,7 @@ IF firstelement$ = "OPTION" THEN
 
             GOTO finishedline
         CASE ELSE
-            IF optionexplicit = 0 THEN e$ = " or OPTION " + qbnexprefix$ + "EXPLICIT" ELSE e$ = ""
-            IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
-            a$ = "Expected OPTION BASE" + e$: GOTO errmes
+            a$ = ExpectedOption$: GOTO errmes
     END SELECT
 END IF
 

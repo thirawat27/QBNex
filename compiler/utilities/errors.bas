@@ -229,3 +229,12 @@ SUB HandleFrontendErrorAndExit (errMessage$)
     CleanupErrorHandler
     SYSTEM 1
 END SUB
+
+'The error of an unknown OPTION: the ones that are not set yet
+FUNCTION ExpectedOption$
+    DIM e$
+    e$ = "Expected OPTION BASE"
+    IF optionexplicit = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICIT"
+    IF optionexplicitarray = 0 THEN e$ = e$ + " or OPTION " + qbnexprefix$ + "EXPLICITARRAY"
+    ExpectedOption$ = e$
+END FUNCTION
