@@ -209,6 +209,8 @@ pub static TABLE: &[Builtin] = &[
     // ---- error state
     b!("ERR", [], I32),
     b!("ERL", [], I32),
+    // ends a failed _ASSERT with its error number (ERROR n takes only 1 to 255)
+    b!("_ASSERTFAIL", [I32]),
     b!("_ERRORLINE", [], I32),
     b!("_INCLERRORLINE", [], I32),
     b!("_INCLERRORFILE$", [], Str),

@@ -886,6 +886,9 @@ pub(crate) fn call_from<'a>(vm: &mut dyn Host<'a>, name: &'static str, id: super
         let p = vm.str_data(a[0].p())?;
         return Ok(Some(V::I(p as i64)));
     }
+    if name == "_ASSERTFAIL" {
+        return e(a[0].i() as i32);
+    }
     if name == "getpid" {
         return Ok(Some(V::I(i64::from(std::process::id()))));
     }
