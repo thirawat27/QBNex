@@ -10,7 +10,7 @@
 use glam::{Mat4, Quat, Vec3};
 use serde_json::Value;
 
-use crate::scene::Image;
+use crate::Image;
 
 /// Most pixels a model's textures may have together (1 GiB of RGBA): a larger one is
 /// refused rather than its size overflowing or exhausting memory.

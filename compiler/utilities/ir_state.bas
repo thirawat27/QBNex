@@ -2,6 +2,8 @@
 ' needs DIM SHARED before the SUB/FUNCTION area. Spec: docs/dev/qir.md
 '--emit-ir or -o <name>.qir: write the QIR text (for qb-web) instead of an executable
 DIM SHARED IrEmitText AS _BYTE
+'--native: link machine code (native kit) instead of packing the runner
+DIM SHARED NativeWanted AS _BYTE
 'functions: 1 = main
 DIM SHARED IrFnN AS LONG, IrFnCur AS LONG
 REDIM SHARED IrFnName(1 TO 16) AS STRING, IrFnRet(1 TO 16) AS STRING

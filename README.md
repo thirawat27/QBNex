@@ -218,13 +218,13 @@ Repository: https://github.com/thirawat27/QBNex
   - Self-hosting compiler written in QBNex BASIC
   - BASIC is translated to QIR and run by a Rust VM with a Cranelift JIT for hot code
   - Standalone executables (runner + program)
-  - Native executables linked with `rust-lld` (Preview, needs the native kit)
+  - Native executables (`qb game.bas --native`, after `qb update --native-kit`)
   - Windows x64, Linux and macOS
 
 - **Graphics, window and sound**
   - All QBasic `SCREEN` modes (0-13) and QB64 32-bit images; `PSET`, `LINE`, `CIRCLE`, `PAINT`, `DRAW`, `GET`/`PUT`, `_PUTIMAGE`, `_LOADIMAGE` (PNG, JPEG, BMP, PCX, ...), TrueType fonts
   - `_MAPTRIANGLE` 3D with a depth buffer, batched on the GPU when there is one (software renderer otherwise)
-  - High-level 3D (Preview) on the GPU (wgpu: Vulkan, OpenGL, DX12, Metal): `_LOADMODEL`, `_MESH*`, `_CAMERA`, `_LIGHT`, `_DRAW3D`, WGSL shaders with `_SHADER`
+  - High-level 3D on the GPU (wgpu: Vulkan, OpenGL, DX12, Metal), or on the processor without one: `_LOADMODEL`, `_MESH*`, `_CAMERA`, `_LIGHT`, `_DRAW3D`, WGSL shaders with `_SHADER`
   - QB64 `SUB _GL` with an OpenGL context on the program window (`_GLRENDER`)
   - ALT+ENTER full screen (`_ALLOWFULLSCREEN`)
   - `SOUND`, `PLAY`, `BEEP` with QBasic's `MF`/`MB` music modes, `_SND*` sound files, 4-voice synthesis (`_VOICE`, `_ADSR`, `_WAVE`)
@@ -242,7 +242,7 @@ Repository: https://github.com/thirawat27/QBNex
   - Formatter (`qbnex fmt`), language server (`qbnex lsp`), debugger (`qbnex dap`), VS Code extension (`packaging/vscode`)
   - Package manager `qbit` for AI, data frame, GUI, 2D game and database packages
   - Self-update (`qb update`)
-  - Browser build of the QIR runner (WebAssembly, Preview)
+  - Browser build of the QIR runner (WebAssembly)
   - One-file installer `qbnex-setup` for Windows, Linux and macOS
 
 ---
@@ -483,6 +483,7 @@ took and a "Run it" line with the command that starts the program.
 | `run <file>` | - | Compile, then run the program (same as `--run`) | `qb run file.bas` |
 | `-o <file>` | `--output` | Output file; a name ending in `.qir` writes the QIR text (for qb-web) | `qb file.bas -o myapp.exe` |
 | `--emit-ir` | - | Write the QIR text instead of an executable | `qb file.bas --emit-ir -o file.qir` |
+| `--native` | - | Link an ordinary executable of machine code (once before: `qb update --native-kit`) | `qb file.bas --native` |
 | `--desktop-file` | - | Linux: also write `<name>.desktop` (and the `$EXEICON` icon as `<name>.png`) next to the program | `qb file.bas --desktop-file` |
 | `--run` | - | Run the program after a successful build; qb exits with the program's exit code | `qb file.bas --run` |
 | `-- <args>` | - | Arguments for the program (`COMMAND$`); the program runs after the build | `qb run file.bas -- a b` |
@@ -1257,10 +1258,10 @@ PRINT "Has IPet: "; QBNEX_Implements&(pet.Header.ClassID, "IPet")
 | `qbnex lsp` | `qb-lsp` | Language server on stdin/stdout: diagnostics, outline, go to definition, references and rename across `$INCLUDE` files, symbols of the whole workspace, parameter help, highlights, folding, hover, completion, formatting. |
 | `qbnex dap` | `qb-dap` | Debug adapter on stdin/stdout: compiles with `qb` and runs on the VM with breakpoints, stepping and variables. |
 | VS Code extension | `packaging/vscode` | Syntax highlighting, the language server, the formatter and the debugger (F5). |
-| `qb web file.bas [options]` | `qb-web-pack` | Packs a program into a page that runs in a browser (Preview); `-r` serves it and opens the browser. |
+| `qb web file.bas [options]` | `qb-web-pack` | Packs a program into a page that runs in a browser; `-r` serves it and opens the browser. |
 | `qb update` | `qb-update` | Finds, verifies and installs a newer release. |
 | `qbit <command>` | `qbit` | Package manager: see [Packages](#packages). |
-| `qb file.bas -o file.qir` | `crates/web` | QIR for the WebAssembly build of the runner, which runs programs in a browser (Preview). |
+| `qb file.bas -o file.qir` | `crates/web` | QIR for the WebAssembly build of the runner, which runs programs in a browser. |
 
 `qbnex fmt|lsp|dap` (and `qb.cmd fmt|lsp|dap` on Windows) finds the tools next to `qb`,
 then in `target/release` or `target/debug` of the checkout, then on `PATH`. Build them with
@@ -1352,8 +1353,8 @@ port with `-p 8080:8080`.
          ▼
 ┌─────────────────┐
 │   Packaging     │  Launcher + packed runner qb-exec, then the QIR
-│                 │  compressed (or link a native executable when the
-│                 │  native kit exists)
+│                 │  compressed (or a linked native executable with
+│                 │  --native)
 └────────┬────────┘
          ▼
 ┌─────────────────┐
@@ -1398,8 +1399,8 @@ lowers it to bytecode and runs it on a register VM; hot functions are compiled b
 JIT (`QB_JIT`). The runtime (window, graphics, sound, files, network) is the Rust crate
 `qb-runtime` with `qb-audio`, `qb-gpu` and `qb-ext`. On Windows a window program without
 `$CONSOLE` is made a GUI executable, so no empty console opens next to its window; `$CONSOLE`
-and `$CONSOLE:ONLY` programs stay console executables. With the native kit next to the runner,
-`qb` links a native executable instead; when that link fails it writes the runner with the QIR.
+and `$CONSOLE:ONLY` programs stay console executables. With
+`--native`, `qb` links an ordinary executable with the native kit instead.
 
 **Sizes and speed.** A small program compiles quickly; compile time grows with the size of the
 program. Every program carries the packed runner (with graphics, sound, network and the JIT)
@@ -1586,7 +1587,7 @@ with data appended. Exclude the QBNex folder or your output folder from scanning
 **`permission denied: ./myprogram` (Linux/macOS).** `chmod +x myprogram`.
 
 **No window or no sound.** On Linux check that the ALSA and X11/Wayland libraries are installed;
-in Docker see the [Docker Guide](#docker-guide). `_GPU3D` returns 0 without a GPU runtime;
+in Docker see the [Docker Guide](#docker-guide). Without a GPU the processor draws 3D and `_GPU3D` returns 0;
 `SUB _GL` needs an OpenGL driver (`QB_GL=off` disables it).
 
 **Import problems.** The form is `'$IMPORT:'module'` (apostrophe, `$IMPORT:`, the name in
@@ -2258,6 +2259,7 @@ QBNex/
 │   ├── runtime/audio/          # qb-audio: audio engine (SOUND, PLAY, _SND*)
 │   ├── runtime/float80/        # qb-float80: software 80-bit _FLOAT
 │   ├── runtime/gpu/            # qb-gpu: optional wgpu presentation and 3D renderer
+│   ├── runtime/scene/          # qb-scene: 3D models, lights, camera; renderer on the processor
 │   ├── runtime/ext/            # qb-ext: Rust side of the regex, hash, zip, http, ws, utf8 and datetime modules
 │   ├── tools/fmt/              # qb-fmt: formatter (qbnex fmt)
 │   ├── tools/lsp/              # qb-lsp: language server (qbnex lsp)
@@ -2309,7 +2311,7 @@ QBNex/
 - **Built-in statements and functions**: `compiler/subs_functions/` (one file per subject), the QIR builtin table in `crates/compiler/ir/src/builtins.rs`, the implementation in `crates/engine/exec/src/rt/` and the runtime crates; the keyword list for the tools in `crates/compiler/syntax`
 - **Compiler core**: `compiler/qbnex.bas`, `compiler/passes/`, `compiler/statements/` and `compiler/utilities/` (QIR format: `docs/dev/qir.md`)
 - **VM / JIT**: `crates/engine/exec/src/vm.rs` and `vm/`, native code in `crates/engine/jit`
-- **Runtime**: `crates/runtime/core`, `crates/runtime/audio`, `crates/runtime/gpu`, `crates/runtime/ext`
+- **Runtime**: `crates/runtime/core`, `crates/runtime/audio`, `crates/runtime/gpu`, `crates/runtime/scene`, `crates/runtime/ext`
 - **Editor tools**: `crates/tools/fmt`, `crates/tools/lsp`, `crates/tools/dap`, and `packaging/vscode`
 - **Behaviour changes**: a conformance case in `tests/conformance/cases`; an intentional difference from QB64 gets an entry in `docs/dev/deviations.md`; user-visible changes go into `docs/manual` (en and th) and [CHANGELOG.md](CHANGELOG.md)
 

@@ -104,8 +104,7 @@ SUB IrFinish (outExe$)
     IF UCASE$(RIGHT$(outPath$, 4)) <> ".EXE" AND os$ = "WIN" THEN outPath$ = outPath$ + ".exe"
     IrKeepSource outPath$
 
-    IF IrLinkNative%(ir$, runner$, outPath$) THEN SYSTEM 0
-    IrWritePacked ir$, runner$, outPath$
+    IF NativeWanted THEN IrLinkNative ir$, runner$, outPath$ ELSE IrWritePacked ir$, runner$, outPath$
     IF QuietMode = 0 THEN ShowBuildComplete outPath$ ELSE ShowWarningSummary
     IF HasErrors% = 0 AND compfailed = 0 THEN IrRunAfterBuild outPath$
     ExitCompilerProcess
@@ -237,32 +236,29 @@ SUB IrWriteText (ir$, outPath$)
     IF RunAfterBuild THEN PRINT "Not run: --run starts an executable, and QIR text was written"
 END SUB
 
-'With the native kit next to the runner, links a standard executable (rust-lld + qb-native).
-'0 when there is no kit or the link failed.
-FUNCTION IrLinkNative% (ir$, runner$, outPath$)
-    DIM kit$, c$, rc AS LONG
-    kit$ = LEFT$(runner$, LEN(runner$) - LEN("qb-exec" + extension$)) + "native" + pathsep$ + "kit.txt"
-    IF _FILEEXISTS(kit$) = 0 THEN EXIT FUNCTION
+'--native: links a standard executable (rust-lld + qb-native) with the native kit; ends the
+'compiler with the linker's message when that fails.
+SUB IrLinkNative (ir$, runner$, outPath$)
+    DIM c$, said$, rc AS LONG
     'the linker writes the file: it is removed after the check, so a failed link leaves none
     IrPrepareOutput outPath$
     KILL outPath$
+    said$ = tmpdir$ + "native.txt"
     'ShellArg$: cmd /c would replace %NAME% in a path (QuotedFilename$ only adds quotes)
-    c$ = ShellArg$(runner$) + " build " + ShellArg$(ir$) + " -o " + ShellArg$(outPath$) + " --native-link"
+    c$ = ShellArg$(runner$) + " build " + ShellArg$(ir$) + " -o " + ShellArg$(outPath$) + " --native-link 2> " + ShellArg$(said$)
     'cmd /c takes away the first and the last quote of a line with several quoted
     'names: one more pair around the whole line is what it removes
     IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)
     rc = _SHELLHIDE(c$)
     IF rc <> 0 OR _FILEEXISTS(outPath$) = 0 THEN
-        IF QuietMode = 0 THEN PRINT "QIR: native link failed, writing the runner with the program"
-        EXIT FUNCTION
+        PRINT
+        PRINT "Can't create native executable"
+        IF _FILEEXISTS(said$) THEN PRINT RTRIM$(IrFileText$(said$))
+        SYSTEM 1
     END IF
     IrExeResources runner$, outPath$
     IrCopyPackageLibs outPath$
-    IF QuietMode = 0 THEN PRINT "QIR: linked " + outPath$: ShowRunHint outPath$
-    ShowWarningSummary
-    IrRunAfterBuild outPath$
-    IrLinkNative% = -1
-END FUNCTION
+END SUB
 
 'The executable as the runner with the program's QIR behind it.
 SUB IrWritePacked (ir$, runner$, outPath$)

@@ -1,0 +1,20 @@
+[package]
+name = "qb-scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "3D scenes for QBNex: models (glTF 2.0), lights, the camera, and a renderer on the processor. qb-gpu draws the same scenes on the graphics card."
+publish = false
+
+[lib]
+name = "qb_scene"
+path = "src/lib.rs"
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+glam = { version = "0.34", features = ["bytemuck"] }
+# _LOADMODEL: glTF 2.0 .gltf/.glb read by src/gltf.rs, with embedded PNG/JPEG textures
+serde_json = "1"
+png = "0.18"
+zune-jpeg = "0.5.15"

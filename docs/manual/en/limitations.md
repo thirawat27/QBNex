@@ -34,21 +34,23 @@ against the code. Intentional changes and fixed QB64 bugs are on
 | Kind | What it is | Status |
 | --- | --- | --- |
 | Runner + QIR (default) | The launcher with `qb-exec` packed behind it and the program's QIR appended (compressed). At start the launcher starts the runner from the user's cache folder, which runs the program on the VM and compiles hot code with Cranelift (JIT). | Available |
-| Native | `qb-exec build` links machine code made ahead of time into an executable with `rust-lld`. The compiler does this only when a native kit exists in `crates/engine/exec/bin/<os>/native/`. | Preview |
+| Native (`--native`) | The program compiled ahead of time and linked with the runtime by `rust-lld` into an ordinary executable. See [commands](commands.md#native-executables---native). | Available |
 
 Native executables:
 
-- The native kit is built with the Rust toolchain
-  (`scripts/native-kit.ps1` / `native-kit.sh`). Neither the setup scripts
-  nor the release bundle build it. When the kit is missing, or a link
-  fails, the compiler makes the default kind.
-- They are console programs only. A program with a window still uses the
-  runner + QIR kind.
+- The compiler needs the native kit: `qb update --native-kit` gets it. (In a
+  source checkout, build it with `scripts/native-kit.ps1` or `native-kit.sh`; see
+  [installation](installation.md).)
+- Linking uses files of the system. Linux: the development files of the system
+  library (`libc6-dev` on Debian and Ubuntu, `glibc-devel` on Fedora). macOS: the
+  Xcode command line tools (`xcode-select --install`). Windows: nothing. The
+  finished program needs none of them.
+- There is no kit for Windows on ARM.
 - They still contain the VM and Cranelift. The machine code uses the
   baseline instruction set of the architecture, so it runs on older CPUs
   too; only the JIT uses the extensions of the CPU it runs on.
-- Windows is tested on the development machine. Linux (ELF) and macOS
-  (Mach-O) are built and tested in CI only.
+- CI links and runs the whole conformance suite this way on Windows x64,
+  Linux x64 and macOS arm64.
 
 Both kinds run at about the same speed. On Windows x64 a hello world of the
 default kind is about 4.8 MB (the whole runtime: graphics, sound, network, JIT,

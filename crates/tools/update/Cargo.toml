@@ -15,3 +15,5 @@ path = "src/main.rs"
 qb-paint = { path = "../paint" }
 # HTTPS, checksums, the progress line and where this copy lives (shared with qbit)
 qb-net = { path = "../net" }
+# the native kit is a zip
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

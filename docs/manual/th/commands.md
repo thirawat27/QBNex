@@ -29,6 +29,7 @@ relative จะนับจากโฟลเดอร์ปัจจุบั�
 | `<file>` | ไฟล์ source (UTF-8 หรือไบต์ CP437 แบบที่ QBasic บันทึกไว้) |
 | `-o <file>` | ไฟล์ executable ที่ต้องการ บน macOS ถ้าชื่อลงท้ายด้วย `.app` จะสร้าง app bundle ถ้าชื่อลงท้ายด้วย `.qir` จะเขียน QIR text ของโปรแกรมแทน (สิ่งที่ [qb-web](../../../crates/web/README.md) ใช้รัน) |
 | `--emit-ir` | เขียน QIR text แทน executable (`-o x.exe` จะกลายเป็น `x.qir`) |
+| `--native` | ลิงก์โปรแกรมเป็น executable ปกติที่เป็น machine code (ดู[หัวข้อ native](#executable-แบบ-native---native)) |
 | `--desktop-file` | Linux: เขียน `<name>.desktop` (และไอคอนจาก `$EXEICON` เป็น `<name>.png`) ไว้ข้างโปรแกรมด้วย |
 | `run <file>`, `--run` | รันโปรแกรมหลัง build ผ่าน จากโฟลเดอร์ปัจจุบัน แล้ว qb จบด้วย exit code ของโปรแกรม ข้อความของ qb เอง (banner, diagnostic, "Running", "Program ended") ออกทาง stderr ดังนั้น `qb run app.bas > out.txt` จะได้แต่ output ของโปรแกรม |
 | `-- <args>` | อาร์กิวเมนต์ของโปรแกรม (`COMMAND$`) และรันโปรแกรมหลัง build |
@@ -70,11 +71,24 @@ loop ที่ทำงานบ่อยเป็นโค้ดเครื่
 ถ้าโปรแกรมใช้คำสั่งที่ QIR back end ยังไม่รองรับ การ build จะหยุดพร้อมข้อความ
 `QIR: unsupported: line N: ...`
 
-executable แบบ native (**ทดลอง**): ถ้ามี native kit อยู่ข้าง runner
-(`crates/engine/exec/bin/<os>/native/kit.txt` สร้างบน Windows ด้วย
-`scripts/native-kit.ps1` และบน Linux/macOS ด้วย `scripts/native-kit.sh`)
-คอมไพเลอร์จะลิงก์เป็น executable ปกติด้วย `rust-lld` แทนการต่อท้าย QIR
-และถ้าลิงก์ไม่ผ่านจะกลับไปใช้สำเนาของ runner
+## executable แบบ native: `--native`
+
+```bash
+qb update --native-kit             # ครั้งเดียว: ดึง linker กับไลบรารี runtime
+qb game.bas --native               # ลิงก์เป็น game (บน Windows คือ game.exe)
+```
+
+`--native` คอมไพล์โปรแกรมเป็น machine code แล้วลิงก์กับ runtime เป็น executable ปกติ
+ไม่มีอะไรต่อท้ายไฟล์ ไม่ต้องคลาย runner ลงโฟลเดอร์ cache และไม่ต้องคอมไพล์อะไรตอนเริ่ม
+ใช้ได้ทั้งโปรแกรม console และโปรแกรมที่มีหน้าต่าง ให้ผลลัพธ์เหมือนแบบปกติและเร็วพอ ๆ กัน
+แต่ไฟล์ใหญ่กว่า (ประมาณ 24 MB เทียบกับ 5 ถึง 8 MB) สิ่งที่ต้องมีในแต่ละระบบดูที่
+[ข้อจำกัด](limitations.md#ไฟล์ปฏิบัติการสองแบบ)
+
+`qb update --native-kit` ดาวน์โหลด native kit ของเวอร์ชันที่ติดตั้งอยู่ (ประมาณ 100 MB)
+จาก release บน GitHub ตรวจสอบแบบเดียวกับตัวติดตั้ง แล้ววางไว้ที่
+`crates/engine/exec/bin/<os>/native/` ในโฟลเดอร์ของ QBNex kit ใช้ได้กับเวอร์ชันเดียว
+หลัง `qb update` จึงต้องสั่งอีกครั้ง ถ้าไม่มี kit หรือลิงก์ไม่สำเร็จ `--native`
+จะหยุดพร้อมข้อความและ exit code 1
 
 ## `qbnex fmt`: จัดรูปแบบโค้ด
 
@@ -129,6 +143,7 @@ qbnex update --check          แสดงรุ่นที่ติดตั�
 qbnex update --yes            ติดตั้งโดยไม่ถาม
 qbnex update --version 3.x.x  ติดตั้งรุ่นที่ระบุแทนรุ่นล่าสุด
 qbnex update --pre            นับรุ่นทดลอง (pre-release) ด้วย
+qbnex update --native-kit     ดึงสิ่งที่ qb --native ต้องใช้ ของเวอร์ชันที่ติดตั้งอยู่
 ```
 
 `qb update` อ่านรายการรุ่นของโปรเจกต์บน GitHub (ส่งแค่ User-Agent ทั่วไปว่า
@@ -165,7 +180,7 @@ qbnex update --pre            นับรุ่นทดลอง (pre-release)
 | `QB_PROFILE=<file>` | เขียนฟังก์ชันและบรรทัดที่ใช้เวลามากที่สุด (บรรทัดในไฟล์ `$INCLUDE` จะบอกชื่อไฟล์ด้วย) พร้อมจำนวนครั้งที่เรียกและเวลารวม ลงไฟล์เมื่อโปรแกรมจบ (สุ่มเก็บทุก 1 มิลลิวินาที ควรใช้คู่กับ `QB_JIT=off`) |
 | `QB_EXEC_DISASM=1` | พิมพ์ bytecode ที่ runner แปลงจาก QIR ออกทาง stderr |
 | `QB_GPU_FALLBACK=1` | โปรแกรมใช้เฉพาะ adapter แบบ software เช่น WARP บน Windows (ทั้งการวาดแบบ offscreen และหน้าต่าง ถ้า adapter นั้นแสดงผลบนหน้าต่างได้) |
-| `QBNEX_NATIVE_KIT=<dir>` | โฟลเดอร์ native kit ที่ `qb-exec build --native-link` จะใช้แทน `native/` ข้าง runner ส่วน `qb` เองจะลิงก์แบบ native ก็ต่อเมื่อมี `native/kit.txt` อยู่ข้าง runner เท่านั้น |
+| `QBNEX_NATIVE_KIT=<dir>` | โฟลเดอร์ native kit ที่ `qb-exec build --native-link` จะใช้แทน `native/` ข้าง runner `qb --native` ก็ใช้ด้วย |
 | `QBNEX_INPUT_SCRIPT=<file>` | ป้อนเหตุการณ์คีย์บอร์ด เมาส์ และหน้าต่างจาก script (ใช้ตอนทดสอบ บรรทัดละหนึ่งคำสั่ง: `wait 100`, `key a`, `type Hi`, `click 1`, `close`, `snapshot`, `pixel x y`, ... รายการเต็มอยู่ต้นไฟล์ `crates/runtime/core/src/script.rs`) |
 | `QBNEX_FB_CAPTURE=<file>` | เขียนต่อท้ายภาพของหน้าจอที่แสดงลงไฟล์ทุกครั้งที่ `_DISPLAY` และตอนจบโปรแกรม (ใช้ใน conformance test) |
 | `QB_AUDIO_DEVICE=null` / `none` | อุปกรณ์เสียงเงียบที่เดินตามเวลาจริง / ไม่เปิดเสียงเลย (ใช้ตอนทดสอบ) |

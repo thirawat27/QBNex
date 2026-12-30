@@ -521,6 +521,36 @@ jobs:
       # qbit on its own, one zip per system: qbit self update reads these, and package
       # repositories download qbit from here to pack their releases.
       # (not for the universal build: qbit self update takes the zip of the processor it runs on)
+      # What `qb update --native-kit` downloads: the linker and the runtime library of
+      # `qb --native` (crates/tools/update/src/kit.rs reads the name). The universal macOS
+      # build has none; qb-update takes the kit of the Mac's own processor.
+      - name: Make native kit zip (Unix)
+        if: runner.os != 'Windows' && matrix.platform != 'macos-universal'
+        shell: bash
+        run: |
+          CARGO_BUILD_JOBS=3 sh scripts/native-kit.sh dist/native-kit
+          cp -R LICENSE LICENSE-EXCEPTION.txt NOTICE.txt licenses dist/native-kit/
+          (cd dist/native-kit && zip -q -r "../qbnex_${RELEASE_TAG}_${{ matrix.artifact_suffix }}-native-kit.zip" .)
+
+      - name: Make native kit zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:CARGO_BUILD_JOBS = "3"
+          ./scripts/native-kit.ps1 -Out dist/native-kit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Recurse LICENSE, LICENSE-EXCEPTION.txt, NOTICE.txt, licenses dist/native-kit/
+          Compress-Archive -Path dist/native-kit/* -DestinationPath "dist/qbnex_$($env:RELEASE_TAG)_${{ matrix.artifact_suffix }}-native-kit.zip"
+
+      - name: Check native kit
+        if: matrix.platform != 'macos-universal'
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in Windows) os=windows exe=.exe ;; macOS) os=macos exe= ;; *) os=linux exe= ;; esac
+          mv dist/native-kit "crates/engine/exec/bin/$os/native"
+          "./qb$exe" tests/smoke/fixtures/native_hello.bas --native -q -o "$PWD/dist/native_hello$exe"
+          test "$("dist/native_hello$exe" | tr -d '\r')" = "linked"
+
       - name: Make qbit zip
         if: matrix.platform != 'macos-universal'
         shell: bash

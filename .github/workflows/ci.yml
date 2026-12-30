@@ -86,6 +86,14 @@ jobs:
         shell: bash
         run: node crates/web/tests/run.mjs dist/web-runtime/qb_web.wasm
 
+      # the runner's own Chrome: typing and clicking, with and without the isolation
+      # headers, and the single file of qb web -s opened from the disk
+      - name: Web pages in a browser
+        shell: bash
+        run: |
+          cargo build --locked --release -p qb-web-pack
+          node crates/web/tests/browser.mjs dist/web-runtime/qb_web.wasm target/release/qb-web-pack
+
       - name: Upload web runtime
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -410,3 +418,17 @@ jobs:
         run: |
           export QBNEX_NATIVE_KIT="$PWD/target/release/native"
           cargo test --locked --release -p qb-exec --test native_link --test aot -- --nocapture
+
+      # qb itself is linked first (by the runner with bootstrap/qbnex.qir), then every
+      # conformance case.
+      - name: Conformance of linked programs
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in Windows) os=windows exe=.exe ;; macOS) os=macos exe= ;; *) os=linux exe= ;; esac
+          bin="crates/engine/exec/bin/$os"
+          mkdir -p "$bin"
+          cp "target/release/qb-exec$exe" "$bin/"
+          mv target/release/native "$bin/native"
+          "$bin/qb-exec$exe" build bootstrap/qbnex.qir -o "qb-stage0$exe" --payload
+          "./qb-stage0$exe" compiler/qbnex.bas --native -q -o "$PWD/qb$exe"
+          cargo run --locked --release -p qbnex-conformance -- --timeout 60 --qb-arg --native

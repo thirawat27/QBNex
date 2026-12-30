@@ -7,6 +7,7 @@
 //! qb update --yes            do not ask
 //! qb update --version 2.1.0  that release instead of the newest
 //! qb update --pre            consider pre-releases too
+//! qb update --native-kit     get the native kit of this version (for `qb --native`)
 //! qb-update --refresh        (run by qb) update the once-a-day cache; silent, never fails loudly
 //! ```
 //!
@@ -22,6 +23,7 @@
 
 mod apply;
 mod cache;
+mod kit;
 mod net;
 mod release;
 
@@ -60,6 +62,7 @@ Usage: qb update [options]
   -y, --yes           install without asking
   --version <x.y.z>   install that release instead of the newest
   --pre               also consider pre-releases
+  --native-kit        get what qb --native needs, for the installed version
   -h, --help          this text
 ";
 
@@ -70,6 +73,7 @@ struct Args {
     pre: bool,
     refresh: bool,
     help: bool,
+    native_kit: bool,
     version: Option<String>,
     root: Option<PathBuf>,
     stamp: Option<String>,
@@ -91,6 +95,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "-y" | "--yes" => a.yes = true,
             "--pre" | "--prerelease" => a.pre = true,
             "--refresh" => a.refresh = true,
+            "--native-kit" => a.native_kit = true,
             "-h" | "--help" | "-?" => a.help = true,
             "--version" => a.version = Some(need(inline.or_else(|| it.next()), "a version, for example 2.1.0")?),
             "--root" => a.root = Some(PathBuf::from(need(inline.or_else(|| it.next()), "a folder")?)),
@@ -136,7 +141,8 @@ fn main() -> ExitCode {
         refresh(&args, &place);
         return ExitCode::SUCCESS;
     }
-    match run(&args, &place) {
+    let result = if args.native_kit { native_kit(&args, &place).map(|()| 0) } else { run(&args, &place) };
+    match result {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             qb_paint::errln!("{}", qb_paint::error_line("qb update", e));
@@ -322,6 +328,39 @@ fn install(args: &Args, place: &Place, installed: &Version, rel: &Found) -> Resu
     Ok(())
 }
 
+/// Downloads the native kit of the installed version and puts it next to the runner.
+fn native_kit(args: &Args, place: &Place) -> Result<(), String> {
+    use qb_paint::{GOOD, LABEL, c};
+    if args.version.is_some() || args.pre || args.check {
+        return Err("--native-kit gets the kit of the installed version: it goes with no other option but --yes".into());
+    }
+    let to = kit::folder(&place.root)?;
+    let version = installed_text(place);
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let suffix = release::platform_suffix(os, arch).ok_or(format!("there is no native kit for {os} on {arch}"))?;
+    let rel = fetch(&Args { version: Some(version.clone()), ..Args::default() }, FETCH_TIMEOUT)?;
+    let asset = kit::asset(&rel, suffix).ok_or(format!("release {} has no native kit for {suffix}; see {}", rel.tag, rel.page))?;
+    check_writable(&place.root)?;
+    let expected = expected_sum(&rel, &asset.name)?;
+    qb_paint::outln!();
+    if !confirm(args, &format!("Get the native kit of QBNex {version} (download {})?", mib(asset.size)))? {
+        qb_paint::outln!("Not installed.");
+        return Ok(());
+    }
+    sweep_old_downloads();
+    let workdir = new_workdir()?;
+    let result = (|| {
+        let zip = workdir.join(&asset.name);
+        download_verified(asset, &expected, &zip)?;
+        let names = kit::unpack(&zip, &to)?;
+        kit::list_in_manifest(&place.root, &names)
+    })();
+    let _ = std::fs::remove_dir_all(&workdir);
+    result?;
+    qb_paint::outln!("{} {}", c(GOOD, "The native kit is installed. Use it with:"), c(LABEL, "qb program.bas --native"));
+    Ok(())
+}
+
 /// Asks `question` [Y/n]: Enter alone is yes; true with --yes. An error when there is no
 /// terminal to answer.
 fn confirm(args: &Args, question: &str) -> Result<bool, String> {
@@ -451,26 +490,32 @@ fn appimage_update(args: &Args, image: &std::path::Path, installed: &Version, re
     Ok(())
 }
 
-fn download_and_start(asset: &release::Asset, expected: &str, place: &Place, workdir: &std::path::Path) -> Result<PathBuf, String> {
-    let setup = workdir.join(&asset.name);
-    let mut file = std::fs::File::create(&setup).map_err(|e| format!("cannot create {}: {e}", setup.display()))?;
+/// Downloads an asset to `to`; the file is there only when its SHA-256 is `expected`.
+fn download_verified(asset: &release::Asset, expected: &str, to: &std::path::Path) -> Result<(), String> {
+    let mut file = std::fs::File::create(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
     let mut shown = progress(&asset.name, asset.size);
     let got = net::download(&asset.url, asset.size, &mut file, &mut |done, total| shown.update(done, total));
     shown.finish();
     drop(file);
     let got = got.map_err(|e| {
         // a download stopped half way (too large, cut off) is no use to anybody
-        let _ = std::fs::remove_file(&setup);
+        let _ = std::fs::remove_file(to);
         format!("download failed: {e}")
     })?;
     if got != expected {
-        let _ = std::fs::remove_file(&setup);
+        let _ = std::fs::remove_file(to);
         return Err(format!(
             "the download does not match {}: expected {expected}, got {got}. Nothing was installed.",
             release::SUMS_ASSET
         ));
     }
     qb_paint::outln!("{}", qb_paint::c(qb_paint::GOOD, format!("SHA-256 matches {}", release::SUMS_ASSET)));
+    Ok(())
+}
+
+fn download_and_start(asset: &release::Asset, expected: &str, place: &Place, workdir: &std::path::Path) -> Result<PathBuf, String> {
+    let setup = workdir.join(&asset.name);
+    download_verified(asset, expected, &setup)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -556,6 +601,7 @@ mod tests {
         assert_eq!(args(&["--version=2.0.1"]).unwrap().version.as_deref(), Some("2.0.1"));
         let a = args(&["--refresh", "--root", "C:\\q", "--stamp", "42"]).unwrap();
         assert!(a.refresh);
+        assert!(args(&["--native-kit"]).unwrap().native_kit);
         assert_eq!(a.stamp.as_deref(), Some("42"));
         assert_eq!(a.root, Some(PathBuf::from("C:\\q")));
         assert!(args(&["--version"]).is_err());

@@ -43,7 +43,7 @@ fn main() {
         return;
     };
     println!("adapter: {}", gpu.adapter_name());
-    let cube = Model::cube(&gpu, 0.8, Material::default());
+    let cube = Model::new(&gpu, &qb_scene::Model::cube(0.8, Material::default())).expect("cube");
     let instances: Vec<Instance> = (0..834)
         .map(|i| {
             let (x, z) = ((i % 29) as f32 - 14.0, (i / 29) as f32 - 14.0);
@@ -68,6 +68,7 @@ fn main() {
             idx.extend([a, b, a + 1, a + 1, b, b + 1]);
         }
     }
-    let grid = Model::from_arrays(&gpu, &pos, &[], &[], &idx, Material::default(), None).expect("grid");
+    let grid = qb_scene::Model::from_arrays(&pos, &[], &[], &idx, Material::default(), None).expect("grid");
+    let grid = Model::new(&gpu, &grid).expect("grid");
     time("grid mesh", &gpu, frames, &[Instance { model: &grid, transform: Mat4::IDENTITY }], idx.len() / 3);
 }

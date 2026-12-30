@@ -96,7 +96,7 @@ QBNex is primarily written in **QBNex BASIC** itself (self-hosting compiler). Th
 - **`crates/`**: Rust code (Cargo workspace)
   - `compiler/ir` (`qb-ir`): QIR types, parser, validator and builtin table; `compiler/syntax` (`qb-syntax`): lexer and keyword tables for the tools
   - `engine/exec` (`qb-exec`): runner for compiled QIR programs (VM); `engine/jit` (`qb-jit`): Cranelift JIT; `engine/link`, `engine/native`: native executables; `engine/ffi` (`qb-ffi`): `DECLARE LIBRARY`
-  - `runtime/core` (`qb-runtime`): window, graphics, console, files, network; `runtime/audio` (`qb-audio`); `runtime/float80` (`qb-float80`); `runtime/gpu` (`qb-gpu`); `runtime/ext` (`qb-ext`, the Rust side of the `regex`, `hash`, `zip`, `http`, `ws`, `utf8` and `datetime` modules)
+  - `runtime/core` (`qb-runtime`): window, graphics, console, files, network; `runtime/audio` (`qb-audio`); `runtime/float80` (`qb-float80`); `runtime/gpu` (`qb-gpu`); `runtime/scene` (`qb-scene`, 3D models and their renderer on the processor); `runtime/ext` (`qb-ext`, the Rust side of the `regex`, `hash`, `zip`, `http`, `ws`, `utf8` and `datetime` modules)
   - `tools/fmt`, `tools/lsp`, `tools/dap`, `tools/setup` (`qb-fmt`, `qb-lsp`, `qb-dap`, the installer `qbnex-setup`); `tools/web-pack` (`qb web`), `tools/update` (`qb update`), `tools/qbit` (the package manager), `tools/net` and `tools/paint` (shared by the tools); `web` (`qb-web`)
 - **`bootstrap/qbnex.qir`**: the compiler in QIR, used by the setup scripts
 - **`tests/`**: `smoke/` scripts, `fixtures/`, `conformance/` runner and cases, `docs/` documentation test

@@ -65,7 +65,7 @@
   </section>
 </main>
 <script type="module">
-import { SoundOut, WheelNotches, keyEvent, compileWasm, RING, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE, EVENT_WHEEL } from './qbnex.js';
+import { SoundOut, WheelNotches, keyEvent, compileWasm, InputLink, EVENT_KEY, EVENT_BUTTON, EVENT_MOVE, EVENT_WHEEL } from './qbnex.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('screen');
@@ -79,24 +79,13 @@ compileWasm(fetch('qb_web.wasm'))
 const files = new Map();
 let busy = false;
 
-// keyboard/mouse ring shared with the worker (needs cross-origin isolation: serve.mjs)
-let ring = null;
-if (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
-  const sab = new SharedArrayBuffer(4 * (2 + RING * 6));
-  ring = new Int32Array(sab);
-  worker.postMessage({ type: 'events', sab });
-  $('keysnote').textContent = 'Live keyboard and mouse: on.';
-} else {
-  $('keysnote').textContent = 'Live keyboard and mouse need a cross-origin isolated page (node www/serve.mjs). INPUT uses the prepared answers.';
-}
+const input = new InputLink(worker);
+$('keysnote').textContent = input.live
+  ? 'Live keyboard and mouse: on.'
+  : 'Live keyboard and mouse need a newer browser, or a cross-origin isolated page (node www/serve.mjs). INPUT uses the prepared answers.';
 
 function send(e) {
-  if (!ring || !busy || !e) return;
-  const written = Atomics.load(ring, 0);
-  if (written - Atomics.load(ring, 1) >= RING) return; // full: drop
-  ring.set(e, 2 + (written % RING) * 6);
-  Atomics.store(ring, 0, written + 1);
-  Atomics.notify(ring, 0); // ends the worker's sleep
+  if (busy && e) input.send(e);
 }
 
 function key(e, pressed) {

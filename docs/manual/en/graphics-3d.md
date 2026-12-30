@@ -66,14 +66,19 @@ a card with only an OpenGL driver is used too. `QB_GPU=opengl`, `vulkan`,
 used. All of them draw the same pictures. `SUB _GL` has an OpenGL context of its
 own, whatever is chosen here.
 
-## High-level 3D: models, camera, lights (Preview)
+## High-level 3D: models, camera, lights
 
-The compiler knows these statements and functions; the standard builds draw
-them on the GPU with wgpu, or on a software adapter (WARP, llvmpipe) when
-there is no GPU. With no adapter at all or `QB_GPU=off` the statements
-still run and raise no error for valid arguments, `_DRAW3D` draws nothing
-and `_GPU3D` returns 0. Errors are the same on
-every build: an unknown mesh, light or shader handle is error 258, and bad
+These statements work on every computer and in a [browser](web.md). The GPU
+draws them, or a software adapter (WARP, llvmpipe) when there is no GPU. With
+no adapter at all, with `QB_GPU=off` and in a browser the processor draws the
+same picture. Only a `_SHADER` needs a GPU: there `_GPU3D` returns 0, and a
+mesh with a shader is drawn with the normal lighting. So check `_GPU3D` only in
+a program that cannot do without its shaders.
+
+`_LOADMODEL` reads the shapes, base colours and textures of a glTF file, not
+its skins and animations. Move a model with `_DRAW3D`.
+
+Errors are the same everywhere: an unknown mesh, light or shader handle is error 258, and bad
 arguments are error 5 (for example a `_LIGHT` kind other than 1 or 2, a zero
 direction for a directional light, eye = target in `_CAMERA`, a field of
 view outside 1-179, or near >= far in `_CAMERARANGE`). Design (in Thai):
@@ -81,7 +86,6 @@ view outside 1-179, or near >= far in `_CAMERARANGE`). Design (in Thai):
 
 ```basic
 SCREEN _NEWIMAGE(800, 600, 32)
-IF _GPU3D = 0 THEN PRINT "no GPU: 3D statements do nothing"
 
 box& = _MESHCUBE(1)
 floor& = _MESHPLANE(20, 20)
@@ -128,6 +132,6 @@ _FREEMESH box&: _FREELIGHT lamp&
 | `_LIGHT(kind&, x, y, z, colour~&, intensity! [, range!])` | Light: kind 1 = directional (x, y, z is the direction), 2 = point (x, y, z is the position). |
 | `_LIGHTON l&, on&` · `_FREELIGHT l&` | Switch (at most 8 lights on), free. |
 | `_CLEAR3D [colour~&]` | Clear colour and depth of the 3D layer. |
-| `_GPU3D` | -1 when 3D can be drawn. |
+| `_GPU3D` | -1 when the GPU draws 3D, so `_SHADER` works; 0 when the processor does. |
 | `_SHADER(wgsl$)` · `_SHADERERROR$` | Compile a WGSL function `fn shade(i: ShadeIn) -> vec4<f32>`; -1 when it does not compile, and `_SHADERERROR$` gives the line, column and reason; a runner built without `gpu` (`QBNEX_GPU=0`) returns a handle without checking the code. |
 | `_SHADERPARAM sh&, index&, value!` · `_MESHSHADER m&, sh&` · `_FREESHADER sh&` | Set one of 16 parameters, draw a mesh with the shader (0 = normal lighting), free. |

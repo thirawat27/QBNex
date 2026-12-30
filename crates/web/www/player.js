@@ -274,7 +274,7 @@ export class QBNexPlayer {
     this.options = options;
     this.store = options.store || (typeof indexedDB !== 'undefined' ? new IdbStore() : new MemoryStore());
     this.worker = null;
-    this.ring = null;
+    this.input = null;
     this.busy = false;
     this.audio = null;
     this.sound = null; // plays on `audio`
@@ -399,12 +399,7 @@ export class QBNexPlayer {
     w.onmessage = (ev) => this.message(ev.data);
     w.onerror = (e) => this.fail(`worker: ${e.message || 'could not start'}`);
     w.postMessage({ type: 'init', module: this.module });
-    this.ring = null;
-    if (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
-      const sab = new SharedArrayBuffer(4 * (2 + qbnexJs.RING * 6));
-      this.ring = new Int32Array(sab);
-      w.postMessage({ type: 'events', sab });
-    }
+    this.input = new qbnexJs.InputLink(w);
     this.worker = w;
   }
 
@@ -432,7 +427,7 @@ export class QBNexPlayer {
     this.newWorker();
     const files = mergeSaved(this.program.files, this.saved);
     this.busy = true;
-    this.status(this.ring ? '' : 'Live keyboard and mouse need a cross-origin isolated page (qb web -r sends the headers).');
+    this.status(this.input.live ? '' : 'Live keyboard and mouse need a newer browser, or a cross-origin isolated page (qb web -r sends the headers).');
     this.view.focus();
     this.worker.postMessage({
       type: 'run',
@@ -564,14 +559,7 @@ export class QBNexPlayer {
   }
 
   send(e) {
-    const ring = this.ring;
-    if (!ring || !this.busy || !e) return;
-    const RING = qbnexJs.RING;
-    const written = Atomics.load(ring, 0);
-    if (written - Atomics.load(ring, 1) >= RING) return; // full: drop
-    ring.set(e, 2 + (written % RING) * 6);
-    Atomics.store(ring, 0, written + 1);
-    Atomics.notify(ring, 0); // ends the worker's sleep
+    if (this.busy && e) this.input.send(e);
   }
 
   /** What shows the program: its screen, or the console of a program without one. */

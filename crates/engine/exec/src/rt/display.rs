@@ -2044,6 +2044,8 @@ pub(crate) fn call_id(vm: &mut dyn VmIface<'_>, name: &str, id: super::ids::Id, 
                 }
             }
             ids::SUB_DISPLAY => {
+                // the queued _DRAW3Ds become the 3D layer of this frame
+                qb_runtime::scene3d::frame_done();
                 d.capture(gfx::capture::KIND_DISPLAY);
                 #[cfg(not(target_arch = "wasm32"))]
                 if d.window {

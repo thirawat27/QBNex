@@ -51,7 +51,7 @@ Blob URL.
 | Switch | Long form | Meaning |
 | --- | --- | --- |
 | `-s` | `--single` | One HTML file instead of a folder. `-o name.html` means `-s` too |
-| `-r` | `--run` | Serve the output on `http://127.0.0.1:<port>/` with the COOP/COEP headers that live keyboard and mouse need, and open the default browser. Ctrl+C stops it. No Node needed |
+| `-r` | `--run` | Serve the output on `http://127.0.0.1:<port>/` with the COOP/COEP headers (see [Live keyboard and mouse](#live-keyboard-and-mouse)), and open the default browser. Ctrl+C stops it. No Node needed |
 | `-p <n>` | `--port` | Port for `-r` (default 8080; the next free port when it is taken) |
 | `-d <dir>` | `--data` | Add the files of a folder to the program's file system (repeatable). The folder name is kept: `-d levels` gives `levels/<file>`. `.` and the program's own folder add the files at the top. Files and folders in it whose name starts with `.` (`.git`, `.env`) are left out. The folder may not be in the output's own `files/`, which every run empties. Without `-d` nothing is added |
 | `-t <text>` | `--title` | Page title (default: the program's file name) |
@@ -77,12 +77,9 @@ uses `crates/web/www` and
 node crates/web/www/serve.mjs          # http://localhost:8080/
 ```
 
-`serve.mjs` serves `www/` with the cross-origin isolation headers (COOP/COEP)
-that live keyboard and mouse input need (the page shares a
-`SharedArrayBuffer` with the worker). It sends `qb_web.wasm` from `www/`, or
+`serve.mjs` serves `www/` with the cross-origin isolation headers (COOP/COEP). It sends `qb_web.wasm` from `www/`, or
 else from `target/wasm/wasm32-unknown-unknown/wasm-release/` (or `release/`).
-Any other static server works when `qb_web.wasm` is in `www/`; without the headers programs still run, and
-INPUT reads only the prepared answers.
+Any other static server works when `qb_web.wasm` is in `www/`.
 
 The page has a list of examples (`hello`: text, COLOR, BEEP; `graphics`: a
 SCREEN 13 animation; `guess`: an INPUT game with SOUND and PLAY), a box to open
@@ -94,8 +91,7 @@ and a list of the files the program wrote (the next run starts with them).
   `SLEEP` really wait, and frames stream to the canvas while it runs.
 - `qbnex.js` compiles the module once per page (streaming while it downloads)
   and makes a fresh instance per run.
-- A sleeping program does not use the CPU when the page is cross-origin
-  isolated (the worker waits with `Atomics.wait`); a frame that shows the same
+- A sleeping program does not use the CPU; a frame that shows the same
   screen as the last one is not sent again.
 - Text screens use the builtin 8x16 font; SCREEN 13, 32-bit and palette
   pages are drawn as pixels.
@@ -126,16 +122,29 @@ keyboard. It then:
 A program with a console only (`$CONSOLE:ONLY`) gets the keyboard on its text, where
 Ctrl+C with a selection copies. Taking the player off the page stops its program.
 
-Serve the folder with the cross-origin isolation headers for live keyboard and
-mouse (`qb web -r` does); without them the program runs, and INPUT reads
-the answers given in the bundle.
+## Live keyboard and mouse
+
+A program gets keys and the mouse while it runs in either of two cases:
+
+- The browser can suspend a WebAssembly program (JavaScript Promise Integration):
+  Chrome and Edge since version 137. The page may then come from any host, with no
+  special headers, or be a single file (`-s`) opened from the disk.
+- The page is cross-origin isolated: its server sends the headers
+  `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`. `qb web -r` and `serve.mjs` do. This
+  works in every current browser. Send them when your visitors use Firefox or Safari
+  versions without the first way.
+
+With neither, the program still runs, and INPUT reads the answers given in the
+bundle; the bar under the screen says so.
 
 ## What works / what does not
 
 | QBasic | In the browser |
 | --- | --- |
 | PRINT, CLS, LOCATE, COLOR, SCREEN 0/13/32-bit graphics, `_DISPLAY` | Drawn by the runtime; frames are posted on `_DISPLAY`, `_LIMIT`, `_DELAY` and while the program polls input |
-| INKEY$, `_KEYHIT`, `_KEYDOWN`, `_MOUSEINPUT`, `_MOUSEX`, `_MOUSEY`, `_MOUSEBUTTON`, `_MOUSEWHEEL` | Keyboard and mouse events of the canvas (needs the isolation headers) |
+| `_DRAW3D`, `_MESH*`, `_LOADMODEL`, `_CAMERA`, `_LIGHT` | The same picture as on the desktop, drawn by the processor. A `_SHADER` is not used: `_GPU3D` returns 0 |
+| INKEY$, `_KEYHIT`, `_KEYDOWN`, `_MOUSEINPUT`, `_MOUSEX`, `_MOUSEY`, `_MOUSEBUTTON`, `_MOUSEWHEEL` | Keyboard and mouse events of the canvas (see [Live keyboard and mouse](#live-keyboard-and-mouse)) |
 | INPUT, LINE INPUT | The prepared answers first, then live typing on the screen |
 | SOUND, BEEP, PLAY, `_SND*` | Mixed at 44.1 kHz and played through WebAudio; only the `PLAY "MB"` queue limit applies |
 | TIMER, `_DELAY`, `_LIMIT`, `SLEEP n` | The page's clock |
@@ -146,4 +155,5 @@ the answers given in the bundle.
 Unsupported statements end in QBasic errors, not crashes. Tests:
 `node crates/web/tests/run.mjs [path/to/qb_web.wasm]` (headless, in Node; it
 also checks the file statements against the desktop's output) and
-`cargo test -p qb-web`.
+`cargo test -p qb-web`. `node crates/web/tests/browser.mjs <qb_web.wasm> <qb-web-pack>`
+plays a program in Chrome.

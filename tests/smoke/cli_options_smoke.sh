@@ -242,6 +242,11 @@ missing "$T/emit.exe"
 run qir 0 "$T/clean.bas" -o "$T/named.qir"
 exists "$T/named.qir"
 
+# ---- --native: without a native kit it says how to get one and writes nothing ----
+QBNEX_NATIVE_KIT="$T" run native 1 "$T/clean.bas" --native -o "$T/native"
+has native "qb update --native-kit"
+missing "$T/native"
+
 # ---- a source file whose name starts with - or has a point in it ----
 printf 'PRINT "DASH_OK"\n' > "$T/-dash.bas"
 printf 'PRINT "POINT_OK"\n' > "$T/v1.2.bas"

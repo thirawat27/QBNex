@@ -92,6 +92,15 @@ const lines = (r) => r.screenText.split('\n');
   check('screen13 no text', r.screenText === '');
 }
 
+// _DRAW3D: a lit cube, drawn by the processor, over the 32-bit screen
+{
+  const r = qb.run(fixture('scene3d'));
+  const f = r.frame;
+  check('scene3d status', r.status === 0, r);
+  check('scene3d cube', f && same(px(f, 32, 32), [255, 0, 0]), f && px(f, 32, 32));
+  check('scene3d edges', f && same(px(f, 17, 32), [255, 0, 0]) && same(px(f, 14, 32), [0, 0, 255]), f && [px(f, 17, 32), px(f, 14, 32)]);
+}
+
 // TIMER and _DELAY use the page's clock
 {
   const r = qb.run(fixture('timer'));
@@ -463,7 +472,7 @@ async function onPage(qir, store = new MemoryStore()) {
   let read = 0;
   const got = () => {
     const out = [];
-    for (; read < p.ring[0]; read++) out.push([...p.ring.subarray(2 + read * 6, 8 + read * 6)]);
+    for (; read < p.input.ring[0]; read++) out.push([...p.input.ring.subarray(2 + read * 6, 8 + read * 6)]);
     return out;
   };
   return { host, p, fire, got };
