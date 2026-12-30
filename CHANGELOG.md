@@ -37,7 +37,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET` and `PUT` with a computed record or position of -1 are error 63 (Bad record number), as with every other number below 1; they read or wrote at the current place.
 - A `PUT` after a `GET` of a last record that the end of the file cuts short writes a record of its own. It wrote into the middle of the short one.
 - `CASE ELSE` of a `SELECT EVERYCASE` in a loop runs again when no `CASE` matches this time; one match switched it off for the rest of the loop.
-- A tab in front of a method call, of `DATA` after a `SUB`, of `$IF`, `$ELSE` and `$END IF`, after `THEN`, or in a `DEF FN` counts as a blank. Such lines were errors.
+- A tab counts as a blank everywhere in a program: in the fields and methods of a `CLASS`, in `TRY` and `SELECT EVERYCASE`, in front of `DATA` after a `SUB` and of `$IF`, `$ELSE` and `$END IF`, after `THEN`, and in a `DEF FN`. Such lines were errors, some of them internal ones.
+- A `FOR` loop that keeps the value a variable had a turn before (`x = prev: prev = a(i)`) gives the right result for every number of turns; machine code took the value from before the loop now and then.
+- A program that a `CHAIN` starts gets the `COMMON` values of that `CHAIN` only, not also those of one before it that failed.
+- An image that gets the number of a freed one starts without the 3D depth of the old one, whichever statement freed it.
+- `VIEW PRINT` and `PRINT` on an image lower than one row of its font write nothing outside the image, and a tab in a font with `UNICODE` text no longer takes the characters after it along.
+- A picture that is changed and drawn again and again on a hardware image no longer fills the memory.
+- On Linux and macOS a console program writes no color codes into a file or a pipe, and a `--native` program whose reader ends (`prog | head`) ends too, as others do.
+- `bot.Add` while the AI waits for the result of a tool, and an empty answer in the conversation, no longer make the service refuse the next question.
+- A WebSocket message that comes together with the end of the connection is read; it was lost.
+- `Http_*`: `https://host` and `https://host:443` are the same server, so a redirect between them keeps its headers.
 - `CONST` finds the names next to `AND`, `OR`, `XOR`, `EQV`, `IMP` and `MOD`, and among the arguments of a function: `CONST c = ABS(a AND b)`, `CONST g = _RGB32(a, b, d)`.
 - `FOR i = (a = b) TO 5`: an `=` after the first one compares. It was an error.
 - A whole array used as a value (`x = a()`), `UBOUND(, 1)` and a `DECLARE LIBRARY` without `END DECLARE` are reported with a message and their line.
@@ -48,14 +57,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web player: the console text stays when a program stops with a failure, sound starts after a click or a key in any part of the player, a player removed while it loads does not start, and the wheel of a touchpad counts notches as a mouse does.
 - Debugger: a breakpoint on a line with a call stops once, not again after the call returns.
 - `qb-fmt` and the editor read `1E` and `1E+` as a number, as the compiler does.
+- `qb fmt` keeps `DATA_` with its items on the next line; the space it put in made the program read other data. In a `TYPE` or `CLASS` it reads a field called `next`, `do` or `case` as a name.
+- `qbit pack` refuses two files whose names differ in letter case only, which `qbit install` refused later, and `qbit` refuses a package called like a Windows device (`aux`, `con`).
+- `qbit info` shows its colors; it showed their codes.
+- Installer: the last page says so when the folder of the `qb` command is not on `PATH`, and shows a command that PowerShell runs when the folder has a space in it.
+- The AppImage keeps the compiler's settings from one version to the next.
+- VS Code: `-O` and `--Output` in the compiler arguments name the program too, as `-o` does.
+- Web player: a new run and a stopped program end the sound that still waited, files that do not fit end the run with a message, and many Backspaces in the console text take no time.
+- `qb web` leaves the page of an earlier `qb web -s` out of the bundle.
 - Web: the single file of `qb web -s` runs when it is opened from the disk in Chrome. It stopped with "worker: could not start".
 
 ### Security
 
-- An Impulse Tracker file (`.it`) of a few kilobytes that claims gigabytes of samples is refused by `_SNDOPEN`; it could use up the memory and end the program.
+- An Impulse Tracker or ScreamTracker file (`.it`, `.s3m`) of a few kilobytes that claims gigabytes of samples or patterns is refused by `_SNDOPEN`; it could use up the memory and end the program.
 - `Http_Post` refuses a content type with a line break in it: it could add headers of its own to the request.
 - `qbit update` in a project refuses a package whose file changed in the registry while its version stayed the same, and says so; `qbit update <name>` accepts it. It installed the changed file without a word.
-- Keys in headers such as `api-key`, `X-Auth-Token` and `PRIVATE-TOKEN` are not sent on when a server redirects to another server, as with `Authorization` and `X-Api-Key`.
+- Keys in headers such as `api-key`, `X-Auth-Token`, `X-Auth-Key`, `Ocp-Apim-Subscription-Key` and `PRIVATE-TOKEN` are not sent on when a server redirects to another server, as with `Authorization` and `X-Api-Key`.
+- The error text of an AI chat never shows a part of the API key, also when a long answer of the service is cut in the middle of it.
+- The installer, `qb update` and `qbnex-setup --uninstall` start the programs of Windows by their full path.
 - A WebSocket server that sends a flood of empty pings no longer keeps the program busy.
 - `zbus` 6.11.0 (RUSTSEC-2026-0740) and, in the VS Code extension, `minimatch` 11.0.31 (GHSA-p9q2-3w37-w9wr).
 
