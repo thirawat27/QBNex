@@ -502,39 +502,35 @@ FUNCTION HandleExeIconDirective% (upperLine AS STRING, rawLine AS STRING)
     END IF
 
 
-    IF INSTR(_OS$, "WIN") THEN
-        'a relative name (app.ico, icons\app.ico, .\app.ico) is next to the source file,
-        'not in the QBNex folder the compiler works in
-        IF IsAbsolutePath%(exeIconFile) = 0 THEN
-            iconPath = exeIconFile
-            DO WHILE LEFT$(iconPath, 2) = "./" OR LEFT$(iconPath, 2) = ".\"
-                iconPath = MID$(iconPath, 3)
-            LOOP
-            IF LEN(path.source$) THEN iconPath = JoinPath$(path.source$, iconPath) ELSE iconPath = JoinPath$(_STARTDIR$, iconPath)
-            exeIconFile = iconPath
-        END IF
-
-        IF _FILEEXISTS(exeIconFile) = 0 THEN
-            ModuleError$ = "File '" + exeIconFile + "' not found"
-            HandleExeIconDirective% = 2
-            EXIT FUNCTION
-        END IF
-
-        'the icon goes into the executable: an .ico starts with 0, 1 (an icon) and its image count
-        iconHead = STRING$(6, 0)
-        iconHandle = FREEFILE
-        OPEN exeIconFile FOR BINARY AS #iconHandle
-        IF LOF(iconHandle) >= 6 THEN GET #iconHandle, 1, iconHead
-        CLOSE #iconHandle
-        IF LEFT$(iconHead, 4) <> CHR$(0) + CHR$(0) + CHR$(1) + CHR$(0) OR CVI(MID$(iconHead, 5, 2)) = 0 THEN
-            ModuleError$ = "File '" + exeIconFile + "' is not an icon (.ico) file"
-            HandleExeIconDirective% = 2
-            EXIT FUNCTION
-        END IF
-
+    'a relative name (app.ico, icons\app.ico, .\app.ico) is next to the source file, not in
+    'the QBNex folder the compiler works in
+    IF IsAbsolutePath%(exeIconFile) = 0 THEN
+        iconPath = exeIconFile
+        DO WHILE LEFT$(iconPath, 2) = "./" OR LEFT$(iconPath, 2) = ".\"
+            iconPath = MID$(iconPath, 3)
+        LOOP
+        IF LEN(path.source$) THEN iconPath = JoinPath$(path.source$, iconPath) ELSE iconPath = JoinPath$(_STARTDIR$, iconPath)
+        exeIconFile = iconPath
     END IF
 
-    ExeIconPath$ = exeIconFile
-    ExeIconSet = linenumber
-    HandleExeIconDirective% = 3
+    'the icon goes into the executable: an .ico starts with 0, 1 (an icon) and its image count
+    iconPath = ResolvePathCase$(exeIconFile)
+    IF LEN(iconPath) = 0 THEN
+        ModuleError$ = "File '" + exeIconFile + "' not found"
+    ELSE
+        iconHead = STRING$(6, 0)
+        iconHandle = FREEFILE
+        OPEN iconPath FOR BINARY AS #iconHandle
+        IF LOF(iconHandle) >= 6 THEN GET #iconHandle, 1, iconHead
+        CLOSE #iconHandle
+        IF LEFT$(iconHead, 4) = CHR$(0) + CHR$(0) + CHR$(1) + CHR$(0) AND CVI(MID$(iconHead, 5, 2)) <> 0 THEN
+            ExeIconPath$ = iconPath
+            ExeIconSet = linenumber
+            HandleExeIconDirective% = 3
+            EXIT FUNCTION
+        END IF
+        ModuleError$ = "File '" + exeIconFile + "' is not an icon (.ico) file"
+    END IF
+    'Linux and macOS programs hold no icon: a missing one matters where one was asked for
+    IF os$ = "WIN" OR DesktopFileWanted <> 0 THEN HandleExeIconDirective% = 2 ELSE HandleExeIconDirective% = 3
 END FUNCTION

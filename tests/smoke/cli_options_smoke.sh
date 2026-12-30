@@ -264,6 +264,23 @@ hasnot settings_set "Usage:"
 run settings_bad 1 -s:no-such-setting
 has settings_bad "Invalid settings switch"
 
+# ---- $EXEICON: a relative name is next to the source, whatever folder qb is started in ----
+if [ "$(uname -s)" = Linux ]; then
+  mkdir -p "$T/src"
+  cp "$REPO_ROOT/assets/icons/windows/QBNex.ico" "$T/src/smokeicon.ico"
+  printf "\$EXEICON:'./smokeicon.ico'\nPRINT \"ICON_OK\"\n" > "$T/src/icon.bas"
+  run icon 0 "$T/src/icon.bas" -q --desktop-file -o "$T/icon"
+  exists "$T/icon.desktop"
+  [ -s "$T/icon.png" ] || { echo "[FAIL] the icon was not written as $T/icon.png"; FAIL=1; }
+  missing "$REPO_ROOT/smokeicon.ico"
+  # one that is not there: an error only where the icon is used
+  printf "\$EXEICON:'nosuchicon.ico'\nPRINT \"ICON_OK\"\n" > "$T/src/noicon.bas"
+  run noicon 0 "$T/src/noicon.bas" -q -o "$T/noicon"
+  run noicon_desktop 1 "$T/src/noicon.bas" -q --desktop-file -o "$T/noicon2"
+  has noicon_desktop "nosuchicon.ico' not found"
+  missing "$REPO_ROOT/nosuchicon.ico"
+fi
+
 if [ "$FAIL" = 0 ]; then
   echo "CLI_OPTIONS_SMOKE_OK"
   rm -rf "$T"

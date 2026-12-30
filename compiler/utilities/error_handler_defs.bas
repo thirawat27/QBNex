@@ -83,7 +83,6 @@ TYPE ErrorInfo
     contextTrace AS STRING * 512
     fingerprint AS STRING * 512
     duplicateCount AS LONG
-    recovered AS _BYTE
     wasPrinted AS _BYTE
 END TYPE
 
@@ -92,7 +91,6 @@ END TYPE
 '-------------------------------------------------------------------------------
 
 TYPE ErrorStats
-    infoCount AS LONG
     warningCount AS LONG
     errorCount AS LONG
     fatalCount AS LONG

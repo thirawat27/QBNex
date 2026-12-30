@@ -481,7 +481,6 @@ FUNCTION evaluate$ (a2$, typ AS LONG)
         isop = 0
         IF evaledblock(i) = 0 THEN isop = isoperator(block(i))
         IF isop THEN
-            constequation = 0
             o$ = block(i)
             IF operatorusage(o$, typ, lhs&, rhs&, result&) = 2 THEN 'unary: its operand is one more value
                 nonop = nonop + 1
@@ -1063,6 +1062,7 @@ FUNCTION evaluatefunc$ (a2$, args AS LONG, typ AS LONG)
                 symbol$ = type2symbol$(e$)
             ELSEIF argn = 1 AND bounds <> 0 THEN
                 'perform a "fake" evaluation of the array
+                IF LEN(e$) = 0 THEN Give_Error "Expected array-name": EXIT FUNCTION
                 e$ = evaluate(e$ + sp + "(" + sp + ")", sourcetyp)
                 IF Error_Happened THEN EXIT FUNCTION
                 IF (sourcetyp AND ISREFERENCE) = 0 OR (sourcetyp AND ISARRAY) = 0 THEN Give_Error "Expected array-name": EXIT FUNCTION

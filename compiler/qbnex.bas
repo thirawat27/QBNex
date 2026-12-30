@@ -374,11 +374,9 @@ FUNCTION getpid& ()
         State AS _UNSIGNED _BYTE '0=label referenced, 1=label created
         cn AS STRING * 256
         Scope AS LONG
-        Data_Offset AS _INTEGER64 'offset within data
         Data_Referenced AS _UNSIGNED _BYTE 'set to 1 if data is referenced (data_offset will be used to create the data offset variable)
         Error_Line AS LONG 'the line number to reference on errors
         Scope_Restriction AS LONG 'cannot exist inside this scope (post checked)
-        SourceLineNumber AS LONG
     END TYPE
     DIM SHARED nLabels, Labels_Ubound
     Labels_Ubound = 100
@@ -813,7 +811,7 @@ FUNCTION getpid& ()
                                 END IF
                             END IF
 
-                            a3$ = LTRIM$(RTRIM$(a3$))
+                            a3$ = StdLib_TrimBlank$(a3$)
                             diagnosticSourceLine = a3$
                             IF LEN(_TRIM$(classSyntaxSourceLine)) THEN diagnosticSourceLine = _TRIM$(classSyntaxSourceLine)
                             wholeline = a3$
@@ -928,7 +926,6 @@ FUNCTION getpid& ()
 
                         r = DefineLabel(a$)
                         IF Error_Happened THEN GOTO errmes
-                    Labels(r).SourceLineNumber = linenumber
 
 
                     IrLabelDef a$
@@ -1133,6 +1130,7 @@ a$ = "Syntax error": GOTO errmes
 
 finishedline:
 IrStmtEnd
+IF Error_Happened THEN GOTO errmes 'found while the QIR of the statement was written
 THENGOTO = 0
 finishedline2:
 
@@ -1236,6 +1234,7 @@ linenumber = 0
 IF closedmain = 0 THEN closemain
 
 IF definingtype THEN linenumber = definingtypeerror: a$ = "TYPE without END TYPE": GOTO errmes
+IF declaringlibrary THEN linenumber = declaringlibraryline: a$ = "DECLARE LIBRARY without END DECLARE": GOTO errmes
 
 '$INCLUDE:'passes\finish.bas'
 

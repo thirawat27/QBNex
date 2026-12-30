@@ -1,0 +1,2 @@
+DIM a(3)
+PRINT UBOUND(, 1)

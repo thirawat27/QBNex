@@ -253,7 +253,7 @@
     DIM SHARED findanotherid AS INTEGER
     DIM SHARED findidinternal AS LONG
     DIM SHARED currentid AS LONG 'is the index of the last ID accessed
-    DIM SHARED linenumber AS LONG, reallinenumber AS LONG, totallinenumber AS LONG, definingtypeerror AS LONG
+    DIM SHARED linenumber AS LONG, reallinenumber AS LONG, totallinenumber AS LONG, definingtypeerror AS LONG, declaringlibraryline AS LONG
     DIM SHARED wholeline AS STRING
     DIM SHARED diagnosticSourceLine AS STRING
     DIM SHARED linefragment AS STRING
@@ -291,6 +291,12 @@ DIM SHARED incRangeFrom AS LONG, incRangeTo AS LONG, incRangeEnd(100) AS LONG 'i
     DIM SHARED topLevelHoistWanted AS LONG, topLevelHoistInjected AS LONG
     DIM SHARED topLevelHoistSubSeen AS LONG, topLevelHoistFromMain AS LONG
     DIM SHARED topLevelHoistSrcFile AS STRING, topLevelHoistSrcLine AS LONG
+    'DATA is not moved: a label of a moved line marks the DATA at its own place (IrLabelDef)
+    DIM SHARED topLevelHoistLines AS LONG 'moved lines still to be fed
+    DIM SHARED topLevelHoistFed AS LONG 'moved lines fed so far
+    DIM SHARED topLevelHoistIndex AS LONG 'which of them the line being compiled is; 0 = none
+    DIM SHARED topLevelHoistPassed AS LONG 'places of moved lines passed so far
+    DIM SHARED topLevelDataLabels AS STRING '"number of the moved line:label", a line each
 
     DIM SHARED closedmain AS INTEGER
     DIM SHARED module AS STRING

@@ -88,7 +88,7 @@ FUNCTION DefFn_Parse% (lineText AS STRING, fnName AS STRING, params AS STRING, e
         i = i + 1
     LOOP
     fnName = LEFT$(t, i - 1)
-    t = LTRIM$(MID$(t, i))
+    t = DefFn_Trim$(MID$(t, i))
     params = ""
     IF LEFT$(t, 1) = "(" THEN
         depth = 0
@@ -102,25 +102,24 @@ FUNCTION DefFn_Parse% (lineText AS STRING, fnName AS STRING, params AS STRING, e
         NEXT
         IF depth <> 0 THEN EXIT FUNCTION
         params = MID$(t, 2, i - 2)
-        t = LTRIM$(MID$(t, i + 1))
+        t = DefFn_Trim$(MID$(t, i + 1))
     END IF
     t = DefFn_StripComment$(t)
     IF LEN(t) = 0 THEN DefFn_Parse% = 2: EXIT FUNCTION
     IF LEFT$(t, 1) <> "=" THEN EXIT FUNCTION
-    expr = LTRIM$(MID$(t, 2))
+    expr = DefFn_Trim$(MID$(t, 2))
     IF LEN(expr) = 0 THEN EXIT FUNCTION
     DefFn_Parse% = 1
 END FUNCTION
 
 '"|NAME1|NAME2|" of a parameter list such as "x, y AS INTEGER, s$".
 FUNCTION DefFn_ParamNames$ (params AS STRING)
-    DIM r AS STRING, p AS STRING, i AS LONG, j AS LONG
+    DIM r AS STRING, p AS STRING, i AS LONG
     r = "|"
     p = params + ","
     DO WHILE LEN(p)
         i = INSTR(p, ",")
-        j = INSTR(LTRIM$(LEFT$(p, i - 1)), " ")
-        IF j THEN r = r + UCASE$(LEFT$(LTRIM$(LEFT$(p, i - 1)), j - 1)) + "|" ELSE r = r + UCASE$(LTRIM$(RTRIM$(LEFT$(p, i - 1)))) + "|"
+        r = r + UCASE$(ClassSyntax_FirstToken$(DefFn_Trim$(LEFT$(p, i - 1)))) + "|"
         p = MID$(p, i + 1)
     LOOP
     DefFn_ParamNames$ = r
@@ -287,7 +286,7 @@ SUB DefFn_RewriteText (buf AS STRING, f$, depth AS LONG, defState AS STRING, any
     DIM lineText AS STRING, t AS STRING, before AS STRING
     DIM incName AS STRING, incPath AS STRING, incText AS STRING, fromFolder AS LONG
     DIM p AS LONG, e AS LONG, n AS LONG, i AS LONG, c AS LONG, lineNo AS LONG, firstNo AS LONG
-    DIM defLine AS LONG, defText AS STRING
+    DIM defLine AS LONG, defText AS STRING, scanFrom AS LONG, lineStart AS LONG
 
     t = UCASE$(buf)
     IF INSTR(t, "DEF") = 0 AND INSTR(t, "$INCLUDE") = 0 AND INSTR(t, "$LET") = 0 THEN EXIT SUB
@@ -298,13 +297,14 @@ SUB DefFn_RewriteText (buf AS STRING, f$, depth AS LONG, defState AS STRING, any
         lineText = ""
         e = p
         firstNo = lineNo + 1
+        scanFrom = 0: lineStart = 0
         DO
             i = Source_LineEnd&(buf, e)
             lineText = lineText + MID$(buf, e, i - e)
             lineNo = lineNo + 1
             e = i
             IF e > n THEN EXIT DO
-            IF Source_Continues%(lineText) = 0 THEN EXIT DO
+            IF Source_Continues%(lineText, scanFrom, lineStart) = 0 THEN EXIT DO
             MID$(lineText, Source_TextEnd&(lineText), 1) = " "
             i = Source_NextLine&(buf, e)
             lineText = lineText + SPACE$(i - e)

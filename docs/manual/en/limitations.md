@@ -333,7 +333,8 @@ Compiled, but different:
   On macOS they go into an app bundle when the output is named `-o name.app`
   (an `Info.plist` and an `.icns` icon); on Linux `--desktop-file` writes
   `name.desktop` and `name.png` next to the program. Otherwise Linux and macOS
-  executables have no place for either, so both are checked and change nothing.
+  executables have no place for either: both change nothing there, and a missing
+  icon file is only an error with `--desktop-file`.
 - `ON TIMER(n) sub argument` and the other `ON` events with an argument take
   the argument's value when the `ON` statement runs, not when the event fires.
   `$CHECKING:OFF` is accepted and changes nothing; the checks stay on.

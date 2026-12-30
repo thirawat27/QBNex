@@ -121,7 +121,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
         "GETFIELD" | "PUTFIELD" => {
             let pos = i(1);
             let rl = vm.rt().reclen.get(&ch0).copied().unwrap_or(0);
-            let passed = pos != -1;
+            let passed = pos != fio::NO_POSITION;
             let mut buf = match vm.rt().field_buf.remove(&ch0) {
                 Some(b) => b,
                 None => match zeros(rl) {
@@ -292,7 +292,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
         "GETARR" | "PUTARR" => {
             // every element of the array, as one block of bytes
             let pos = i(1);
-            let passed = pos != -1;
+            let passed = pos != fio::NO_POSITION;
             let (base, total) = match vm.array_extent(a[2].p()) {
                 Ok(x) => x,
                 Err(x) => return Some(Err(x)),
@@ -310,7 +310,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
         "GETSTRARR" | "PUTSTRARR" => Some(str_array(vm, name == "PUTSTRARR", ch0, i(1), a[2].p()).map(|_| None)),
         "GETREC" | "PUTREC" => {
             let (pos, size) = (i(1), i(3) as usize);
-            let passed = pos != -1;
+            let passed = pos != fio::NO_POSITION;
             let ptr = a[2].p();
             let r = match vm.bytes(ptr, size) {
                 Ok(b) => b,
@@ -322,7 +322,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
         "PUTSTR" => {
             let pos = i(1);
             let d = s(2);
-            let err = fio::qb_file_put_string(ch0, pos, d, pos != -1);
+            let err = fio::qb_file_put_string(ch0, pos, d, pos != fio::NO_POSITION);
             Some(chk(err).map(|_| None))
         }
         "GETSTR" => {
@@ -331,7 +331,7 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
                 Ok(b) => b,
                 Err(x) => return Some(Err(x)),
             };
-            let (v, err) = fio::qb_file_get_string(ch0, pos, &mut fixed, pos != -1);
+            let (v, err) = fio::qb_file_get_string(ch0, pos, &mut fixed, pos != fio::NO_POSITION);
             let v = v.unwrap_or(fixed);
             Some(chk(err).map(|_| Some(V::S(v))))
         }
@@ -352,13 +352,13 @@ fn str_array<'a>(vm: &mut dyn Host<'a>, put: bool, ch: i32, pos: i64, desc: u64)
     // a variable-length string element is the 8-byte handle of its string
     for k in 0..total / 8 {
         let p = base + k * 8;
-        let at = if k == 0 { pos } else { -1 };
+        let at = if k == 0 { pos } else { fio::NO_POSITION };
         let cur = vm.load_str(p)?;
         if put {
-            chk(fio::qb_file_put_string(ch, at, &cur, at != -1))?;
+            chk(fio::qb_file_put_string(ch, at, &cur, at != fio::NO_POSITION))?;
         } else {
             let mut fixed = zeros(cur.len())?;
-            let (v, err) = fio::qb_file_get_string(ch, at, &mut fixed, at != -1);
+            let (v, err) = fio::qb_file_get_string(ch, at, &mut fixed, at != fio::NO_POSITION);
             chk(err)?;
             vm.store_str(p, &v.unwrap_or(fixed))?;
         }

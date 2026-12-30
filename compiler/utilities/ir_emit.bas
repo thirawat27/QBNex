@@ -278,6 +278,16 @@ END FUNCTION
 
 SUB IrLabelDef (l$)
     IrE "label " + IrLbl$(l$)
+    IF topLevelHoistIndex THEN
+        'the line was moved in front of the first SUB, the DATA after it was not
+        ClassSyntax_AppendLine topLevelDataLabels, str2$(topLevelHoistIndex) + ":" + l$
+    ELSE
+        IrDataLabel l$
+    END IF
+END SUB
+
+'RESTORE l$ reads the DATA that follows from here on
+SUB IrDataLabel (l$)
     IrMod = IrMod + "datalabel " + IrLbl$(l$) + CHR$(10)
 END SUB
 
@@ -582,7 +592,7 @@ END FUNCTION
 
 FUNCTION IrLoad$ (p$)
     DIM st$, d$
-    IF LEFT$(p$, 1) = "A" THEN IrNotSup "array used as a value": IrT = "i32": IrLoad$ = IrI32$(0): EXIT FUNCTION
+    IF LEFT$(p$, 1) = "A" THEN Give_Error "Expected an element of the array: an array is not a value": IrT = "i32": IrLoad$ = IrI32$(0): EXIT FUNCTION
     st$ = IrPlaceSTy$(p$)
     IrT = IrRegOf$(st$)
     IF IrT = "" THEN IrNotSup "user defined type used as a value": IrT = "i32": IrLoad$ = IrI32$(0): EXIT FUNCTION
@@ -600,7 +610,7 @@ END FUNCTION
 'stores r$ (already of the place's register type)
 SUB IrStore (p$, r$)
     DIM st$, t$
-    IF LEFT$(p$, 1) = "A" THEN IrNotSup "expected a variable, not an array": EXIT SUB
+    IF LEFT$(p$, 1) = "A" THEN Give_Error "Expected an element of the array: an array is not a value": EXIT SUB
     st$ = IrPlaceSTy$(p$)
     t$ = IrRegOf$(st$)
     IF LEFT$(p$, 1) = "V" THEN
@@ -2765,8 +2775,9 @@ SUB IrNext (cid AS LONG)
     IrE "label ~F" + str2$(cid) + ".X"
 END SUB
 
-'--- SELECT CASE
-SUB IrSelect (e$, cid AS LONG)
+'--- SELECT CASE. $~SM<id> of a SELECT EVERYCASE notes that a CASE matched, for its CASE ELSE;
+'it is cleared here, as the statement can run again in a loop
+SUB IrSelect (e$, cid AS LONG, everycase AS LONG)
     DIM r$, t AS LONG, nm$, bid AS LONG
     bid = cid
     IrCtlId(controllevel) = bid: IrCtlPart(controllevel) = 0
@@ -2774,6 +2785,10 @@ SUB IrSelect (e$, cid AS LONG)
     nm$ = IrTemp$(IrT)
     IrE "store." + IrT + " " + nm$ + " " + r$
     IrCtlVar(controllevel) = nm$ + CHR$(3) + IrT + CHR$(3) + str2$(t)
+    IF everycase THEN
+        IrHead "local $~SM" + str2$(bid) + " i32"
+        r$ = IrI32$(0): IrE "store.i32 $~SM" + str2$(bid) + " " + r$
+    END IF
 END SUB
 
 'CASE: raw text after CASE (comma separated items)
@@ -2781,7 +2796,6 @@ SUB IrCase (raw$, everycase AS LONG, iselse AS LONG)
     DIM bid AS LONG, p AS LONG, nm$, st$, c AS LONG, k AS LONG, it$, acc$, one$, x$, y$, t AS LONG, op$, i AS LONG, n AS LONG
     REDIM sv(1 TO 100) AS STRING
     bid = IrCtlId(controllevel): p = IrCtlPart(controllevel)
-    nm$ = IrPart$(IrCtlVar(controllevel) + CHR$(3), 1)
     nm$ = LEFT$(IrCtlVar(controllevel), INSTR(IrCtlVar(controllevel), CHR$(3)) - 1)
     st$ = MID$(IrCtlVar(controllevel), LEN(nm$) + 2)
     st$ = LEFT$(st$, INSTR(st$, CHR$(3)) - 1)
@@ -2846,10 +2860,6 @@ SUB IrCase (raw$, everycase AS LONG, iselse AS LONG)
     NEXT
     IrE "jz " + acc$ + " ~S" + str2$(bid) + "." + str2$(p)
     IF everycase THEN
-        IF INSTR(IrFnDecls(IrFnCur), "|$~SM" + str2$(bid) + "|") = 0 THEN
-            IrFnDecls(IrFnCur) = IrFnDecls(IrFnCur) + "|$~SM" + str2$(bid) + "|"
-            IrHead "local $~SM" + str2$(bid) + " i32"
-        END IF
         x$ = IrI32$(-1): IrE "store.i32 $~SM" + str2$(bid) + " " + x$
     END IF
 END SUB

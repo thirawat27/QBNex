@@ -7,6 +7,7 @@
             IF secondelement$ = "LIBRARY" OR secondelement$ = "DYNAMIC" OR secondelement$ = "CUSTOMTYPE" OR secondelement$ = "STATIC" THEN
 
                 declaringlibrary = 1
+                declaringlibraryline = linenumber
                 dynamiclibrary = 0
                 customtypelibrary = 0
                 indirectlibrary = 0

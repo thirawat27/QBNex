@@ -495,7 +495,8 @@ SUB IrGetPut (f$)
         r$ = IrExprAt$(j + 1, k - 1, t)
         pos$ = IrCvt$(r$, IrT, "i64")
     ELSE
-        pos$ = IrConst$("i64", "-1")
+        'no position: a number no program computes (NO_POSITION in crates/runtime/core/src/fileio.rs)
+        pos$ = IrConst$("i64", "-9223372036854775808")
     END IF
     IF k > n THEN IrE "rt " + f$ + "FIELD " + ch$ + " " + pos$: EXIT SUB
     p$ = IrPlaceAtRaw$(k + 1, n, t)

@@ -100,6 +100,73 @@ FUNCTION TopLevelRuntime_MarkLine$ (lineText$)
     TopLevelRuntime_MarkLine$ = TopLevelRuntime_Mark$ + lineText$
 END FUNCTION
 
+SUB TopLevelRuntime_ResetDataLabels
+    topLevelHoistLines = 0: topLevelHoistFed = 0: topLevelHoistIndex = 0
+    topLevelHoistPassed = 0: topLevelDataLabels = ""
+END SUB
+
+FUNCTION TopLevelRuntime_CountLines& (text$)
+    DIM n AS LONG, p AS LONG
+    IF LEN(text$) = 0 THEN EXIT FUNCTION
+    DO
+        n = n + 1
+        p = INSTR(p + 1, text$, CHR$(10))
+    LOOP WHILE p
+    TopLevelRuntime_CountLines& = n
+END FUNCTION
+
+SUB TopLevelRuntime_PlaceDataLabels
+    'the place of the next moved line: its labels are the DATA labels here
+    DIM entry AS STRING
+    topLevelHoistPassed = topLevelHoistPassed + 1
+    DO WHILE LEN(topLevelDataLabels)
+        IF VAL(topLevelDataLabels) > topLevelHoistPassed THEN EXIT DO
+        entry = ClassSyntax_TakeLine$(topLevelDataLabels)
+        IrDataLabel MID$(entry, INSTR(entry, ":") + 1)
+    LOOP
+END SUB
+
+FUNCTION TopLevelRuntime_TakeData$ (lineText$)
+    'takes the DATA statements out of a line of module code and returns them as a line
+    DIM code AS STRING, comment AS STRING, before AS STRING, taken AS STRING
+    DIM i AS LONG, wordEnd AS LONG, dataEnd AS LONG, inString AS LONG
+
+    IF INSTR(UCASE$(lineText$), "DATA") = 0 THEN EXIT FUNCTION
+    code = SyntaxExt_CodePart$(lineText$, comment)
+    i = 1
+    DO WHILE i <= LEN(code)
+        wordEnd = i
+        IF MID$(code, i, 1) = CHR$(34) THEN
+            inString = NOT inString
+        ELSEIF inString = 0 THEN
+            wordEnd = SyntaxExt_WordEnd&(code, i)
+            IF UCASE$(MID$(code, i, wordEnd - i)) = "DATA" THEN
+                'a statement: first in the line, after a ":" or after the line number
+                before = StdLib_TrimBlank$(LEFT$(code, i - 1))
+                IF LEN(before) = 0 OR RIGHT$(before, 1) = ":" OR TopLevelRuntime_IsLineNumber%(before) THEN
+                    dataEnd = SyntaxExt_SkipData&(code, wordEnd)
+                    IF LEN(taken) THEN taken = taken + ":"
+                    taken = taken + MID$(code, i, dataEnd - i)
+                    code = LEFT$(code, i - 1) + MID$(code, dataEnd)
+                    wordEnd = i
+                END IF
+            END IF
+        END IF
+        IF wordEnd > i THEN i = wordEnd ELSE i = i + 1
+    LOOP
+    IF LEN(taken) = 0 THEN EXIT FUNCTION
+    lineText$ = code + comment
+    TopLevelRuntime_TakeData$ = taken
+END FUNCTION
+
+FUNCTION TopLevelRuntime_IsLineNumber% (text$)
+    DIM i AS LONG
+    FOR i = 1 TO LEN(text$)
+        IF INSTR("0123456789.", MID$(text$, i, 1)) = 0 THEN EXIT FUNCTION
+    NEXT
+    TopLevelRuntime_IsLineNumber% = -1
+END FUNCTION
+
 FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
     DIM trimmedLine AS STRING
     DIM upperLine AS STRING
@@ -112,6 +179,7 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
     'only a moved line sets these (TopLevelRuntime_MarkLine$): its included file and line, or
     'that it comes from the main file
     topLevelHoistSrcFile = "": topLevelHoistSrcLine = 0: topLevelHoistFromMain = 0
+    topLevelHoistIndex = 0
 
     IF rawLine$ = CHR$(13) THEN
         TopLevelRuntime_ProcessLine$ = rawLine$
@@ -139,6 +207,10 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
                 topLevelHoistFromMain = -1
             END IF
             IF inclevel THEN linenumber = VAL(markHead) ELSE linenumber = VAL(markHead) - 1
+            IF topLevelHoistLines THEN
+                topLevelHoistLines = topLevelHoistLines - 1
+                topLevelHoistFed = topLevelHoistFed + 1: topLevelHoistIndex = topLevelHoistFed
+            END IF
             classSyntaxQueuedLine = 0 'the caller counts this line: it carries its own number
             classSyntaxSourceLine = ""
         END IF
@@ -194,6 +266,7 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
             'level, after what the file declares before its first SUB (DIM SHARED, TYPE...).
             IF topLevelHoistReady <> 0 AND topLevelHoistInjected = 0 AND LEN(topLevelHoist) <> 0 THEN
                 topLevelHoistInjected = -1
+                topLevelHoistLines = TopLevelRuntime_CountLines&(topLevelHoist)
                 ClassSyntax_PushFrontLine TopLevelRuntime_MarkLine$(lineText)
                 classSyntaxQueue$ = topLevelHoist + CHR$(10) + classSyntaxQueue$
                 TopLevelRuntime_ProcessLine$ = TopLevelRuntime_ProcessLine$(ClassSyntax_DequeueLine$)
@@ -220,19 +293,17 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
     END IF
 
     IF TopLevelRuntime_ShouldCapture%(trimmedLine, upperLine) THEN
-        'Already fed in front of the first SUB (lines of an included file too: they are
-        'fed at the main level and keep their file and line for error messages)
-        IF topLevelHoistInjected THEN
-            ClassSyntax_AppendLine topLevelHoistScan, TopLevelRuntime_MarkLine$(lineText)
-            TopLevelRuntime_ProcessLine$ = ""
-            EXIT FUNCTION
-        END IF
         'Module code after a SUB is always moved in front of the first SUB: it is module
         'code, with the module's variables and its real line numbers. (Without a label it
         'used to go into a SUB of its own, where x of the module was a new, empty x.)
-        topLevelHoistWanted = -1
+        'Its DATA stays here, in the order of the program, and so does what its label means
+        'to RESTORE. With topLevelHoistInjected the line was already fed there (lines of an
+        'included file too: they are fed at the main level and keep their file and line for
+        'error messages).
+        IF topLevelHoistInjected = 0 THEN topLevelHoistWanted = -1
+        TopLevelRuntime_ProcessLine$ = TopLevelRuntime_TakeData$(lineText)
         ClassSyntax_AppendLine topLevelHoistScan, TopLevelRuntime_MarkLine$(lineText)
-        TopLevelRuntime_ProcessLine$ = ""
+        IF topLevelHoistInjected THEN TopLevelRuntime_PlaceDataLabels
         EXIT FUNCTION
     END IF
 
@@ -1245,17 +1316,22 @@ SUB ClassSyntax_RegisterCurrentClass
 END SUB
 
 FUNCTION ClassSyntax_WithoutKey$ (lines$, key$)
-    'lines$ ("KEY=value" lines) without the line of key$
-    DIM remainingLines AS STRING
-    DIM nextLine AS STRING
-    DIM kept AS STRING
+    'lines$ ("KEY=value" lines, each key once) without the line of key$
+    DIM found AS LONG
+    DIM lineEnd AS LONG
 
-    remainingLines = lines$
-    DO WHILE LEN(remainingLines)
-        nextLine = ClassSyntax_TakeLine$(remainingLines)
-        IF LEFT$(nextLine, LEN(key$) + 1) <> key$ + "=" THEN ClassSyntax_AppendLine kept, nextLine
-    LOOP
-    ClassSyntax_WithoutKey$ = kept
+    ClassSyntax_WithoutKey$ = lines$
+    'found is also where the line starts in lines$, as the text searched has a break before it
+    found = INSTR(CHR$(10) + lines$, CHR$(10) + key$ + "=")
+    IF found = 0 THEN EXIT FUNCTION
+    lineEnd = INSTR(found, lines$, CHR$(10))
+    IF lineEnd THEN
+        ClassSyntax_WithoutKey$ = LEFT$(lines$, found - 1) + MID$(lines$, lineEnd + 1)
+    ELSEIF found > 1 THEN
+        ClassSyntax_WithoutKey$ = LEFT$(lines$, found - 2)
+    ELSE
+        ClassSyntax_WithoutKey$ = ""
+    END IF
 END FUNCTION
 
 SUB ClassSyntax_RegisterHeader (className$, methodName$, headerLine$)
@@ -1461,19 +1537,23 @@ FUNCTION ClassSyntax_FindMethodKey$ (className$, upperName$, anySuffix AS LONG)
     'the generated name of a method of the class or of one it extends; anySuffix: upperName$
     'has no type suffix, the method can have one
     DIM classIndex AS LONG
-    DIM remainingLines AS STRING
-    DIM nextLine AS STRING
+    DIM methodLines AS STRING
+    DIM found AS LONG
+    DIM keyEnd AS LONG
     DIM methodKey AS STRING
 
     classIndex = ClassSyntax_FindRegistryClass&(className$)
     IF classIndex = 0 THEN EXIT FUNCTION
 
-    remainingLines$ = classSyntaxRegistryMethods(classIndex)
-    DO WHILE LEN(remainingLines$)
-        nextLine$ = ClassSyntax_TakeLine$(remainingLines$)
-        methodKey = LEFT$(nextLine$, INSTR(nextLine$ + "=", "=") - 1)
+    methodLines = CHR$(10) + classSyntaxRegistryMethods(classIndex) + CHR$(10)
+    DO
+        found = INSTR(found + 1, methodLines, CHR$(10) + upperName$)
+        IF found = 0 THEN EXIT DO
+        keyEnd = INSTR(found, methodLines, "=")
+        IF keyEnd = 0 THEN EXIT DO
+        methodKey = MID$(methodLines, found + 1, keyEnd - found - 1)
         IF methodKey = upperName$ OR (anySuffix <> 0 AND ClassSyntax_RemoveTypeSuffix$((methodKey)) = upperName$) THEN
-            ClassSyntax_FindMethodKey$ = MID$(nextLine$, LEN(methodKey) + 2)
+            ClassSyntax_FindMethodKey$ = MID$(methodLines, keyEnd + 1, INSTR(keyEnd, methodLines, CHR$(10)) - keyEnd - 1)
             EXIT FUNCTION
         END IF
     LOOP
@@ -1775,7 +1855,7 @@ FUNCTION ClassSyntax_AtStatementStart% (textBefore$)
     'THEN or ELSE
     DIM t AS STRING
 
-    t = UCASE$(LTRIM$(RTRIM$(textBefore$)))
+    t = UCASE$(StdLib_TrimBlank$(textBefore$))
     IF t >= "0" AND t < ":" THEN t = MID$(t, SyntaxExt_WordEnd&(t, 1))
     IF LEN(t) = 0 OR RIGHT$(t, 1) = ":" THEN ClassSyntax_AtStatementStart% = -1: EXIT FUNCTION
     IF LEN(t) < 4 THEN EXIT FUNCTION

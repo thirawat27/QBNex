@@ -34,6 +34,7 @@ SUB ResetPrepassManagers
     topLevelRuntimeSeenProc = 0
     topLevelHoistScan = "": topLevelHoistWanted = 0: topLevelHoistInjected = 0: topLevelHoistSubSeen = 0
     topLevelHoistSrcFile = "": topLevelHoistSrcLine = 0: topLevelHoistFromMain = 0
+    TopLevelRuntime_ResetDataLabels
     ClassSyntax_ClearRegistry
     ClassSyntax_ClearScopes
     SyntaxExt_Reset
@@ -70,9 +71,13 @@ SUB StartMainPassSession
     END IF
 END SUB
 
-FUNCTION Source_Continues% (text$)
+FUNCTION Source_Continues% (text$, scanFrom AS LONG, lineStart AS LONG)
     'the line ends with "_" and the next one goes on with its statement. A "$" line is left to
-    'lineformat$.
+    'lineformat$. The caller puts the next line in place of the "_" and what follows it, and
+    'asks again. scanFrom and lineStart are 0 for the first line and belong to this function:
+    'where the last line joined and the one before it start, so that a statement on many lines
+    'is not read from its beginning for each. (The one before it is read again, as the "_" at
+    'its end is gone, which can make a REM of a REM_.)
     DIM n AS LONG
     DIM inText AS LONG
 
@@ -80,7 +85,10 @@ FUNCTION Source_Continues% (text$)
     n = Source_TextEnd&(text$)
     IF n = 0 THEN EXIT FUNCTION
     IF ASC(text$, n) <> 95 OR LEFT$(LTRIM$(text$), 1) = "$" THEN EXIT FUNCTION
-    IF SyntaxExt_ScanCode&(text$, inText) = LEN(text$) AND inText = 0 THEN Source_Continues% = -1
+    IF SyntaxExt_ScanCode&(MID$(text$, scanFrom + 1), inText) < LEN(text$) - scanFrom OR inText <> 0 THEN EXIT FUNCTION
+    scanFrom = lineStart
+    lineStart = n
+    Source_Continues% = -1
 END FUNCTION
 
 FUNCTION Source_TextEnd& (text$)
@@ -99,11 +107,12 @@ FUNCTION NextSourceLine$
     'rewritten before lineformat$ sees them. sourceJoinedLines: how many were added.
     DIM text AS STRING
     DIM following AS STRING
+    DIM scanFrom AS LONG, lineStart AS LONG
 
     sourceJoinedLines = 0
     text = lineinput3$
     IF text = CHR$(13) THEN NextSourceLine$ = text: EXIT FUNCTION
-    DO WHILE Source_Continues%(text)
+    DO WHILE Source_Continues%(text, scanFrom, lineStart)
         following = lineinput3$
         IF following = CHR$(13) THEN EXIT DO
         text = LEFT$(text, Source_TextEnd&(text) - 1) + " " + following
@@ -146,6 +155,7 @@ FUNCTION NextIncludeLine$
     DIM text AS STRING
     DIM x AS STRING
     DIM fh AS LONG
+    DIM scanFrom AS LONG, lineStart AS LONG
 
     fh = 99 + inclevel
     DO
@@ -153,7 +163,7 @@ FUNCTION NextIncludeLine$
         x = StdLib_HideLocals$(incname(inclevel), inclinenumber(inclevel) + 1, x) 'a library module's own variables (imports.bas)
         inclinenumber(inclevel) = inclinenumber(inclevel) + 1
         IF LEN(text) THEN text = LEFT$(text, Source_TextEnd&(text) - 1) + " " + x ELSE text = x
-        IF Source_Continues%(text) = 0 THEN EXIT DO
+        IF Source_Continues%(text, scanFrom, lineStart) = 0 THEN EXIT DO
     LOOP WHILE IncludeHasLine%
     IF LEN(defFnBodyText$) THEN text = DefFn_IncludeLine$(text) 'its DEF FN became a FUNCTION (deffn.bas)
     NextIncludeLine$ = text

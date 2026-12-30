@@ -70,7 +70,7 @@ bad loop_condition_alone 'LOOP without DO' 'loop_condition_alone.bas(2)'
 bad do_while_loop_until 'DO WHILE/UNTIL' 'do_while_loop_until.bas(3)'
 bad error_directive_text 'Compilation check failed: Needs the '\''Widget'\'' Library' 'error_directive_text.bas(1)'
 bad class_without_import '$IMPORT:'\''oop.class'\''' 'class_without_import.bas(1)'
-bad array_assigned 'expected a variable, not an array' 'line 2'
+bad array_assigned 'Expected an element of the array' 'array_assigned.bas(2)'
 bad erase_number 'Undefined array passed to ERASE' 'erase_number.bas(1)'
 bad fixed_string_const_too_long 'STRING * out-of-range constant' 'fixed_string_const_too_long.bas(2)'
 bad fixed_string_too_long 'Cannot create a fixed string longer than 2147483647 bytes' 'fixed_string_too_long.bas(1)'
@@ -83,6 +83,9 @@ bad sub_argument_count 'Incorrect number of arguments passed to SUB' 'sub_argume
 bad call_argument_count 'Incorrect number of arguments passed to SUB' 'call_argument_count.bas(1)'
 bad call_unknown_sub ''\''nofoo'\'' is not a SUB of this program' 'call_unknown_sub.bas(1)'
 bad function_name_number 'Identifier contains invalid characters' 'function_name_number.bas(1)'
+bad array_as_value 'Expected an element of the array' 'array_as_value.bas(2)'
+bad ubound_without_array 'Expected array-name' 'ubound_without_array.bas(2)'
+bad declare_library_open 'DECLARE LIBRARY without END DECLARE' 'declare_library_open.bas(2)'
 stops dim_bounds_reversed 'Line: 3 (in main module): Subscript out of range'
 good ifdef_valid
 good ifdef_block_branches

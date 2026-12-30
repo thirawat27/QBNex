@@ -205,7 +205,6 @@ REDIM OName(10000) AS STRING, PL(10000) AS INTEGER
     i = i + 1: OName$(i) = "_SEC": PL(i) = 10
     i = i + 1: OName$(i) = "_CSC": PL(i) = 10
     i = i + 1: OName$(i) = "_COT": PL(i) = 10
-    i = i + 1: OName$(i) = "ASC": PL(i) = 10
     i = i + 1: OName$(i) = "C_RG": PL(i) = 10 '_RGB32 converted
     i = i + 1: OName$(i) = "C_RA": PL(i) = 10 '_RGBA32 converted
     i = i + 1: OName$(i) = "_RGB": PL(i) = 10
@@ -918,8 +917,13 @@ REDIM PP_TypeMod(100) AS STRING, PP_ConvertedMod(100) AS STRING 'Large enough to
         TotalPP_TypeMod = i
 REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then resized to just contain the necessary space in memory
     END IF
-    'First strip all spaces
+    'The names of CONSTs become values while blanks still part them from words: without
+    'blanks a AND b is one name
     w$ = PP_PlainNumbers$(PP_RadixNumbers$(UCASE$(e$)))
+    sep$ = "()+-*/\><=^, "
+    IF ConstNames_Replace%(w$, sep$) = 0 THEN e$ = "ERROR - Not a numeric expression": EXIT SUB
+
+    'strip all spaces
     t$ = ""
     FOR i = 1 TO LEN(w$)
         IF MID$(w$, i, 1) <> " " THEN t$ = t$ + MID$(w$, i, 1)
@@ -937,10 +941,6 @@ REDIM _PRESERVE PP_TypeMod(i) AS STRING, PP_ConvertedMod(i) AS STRING 'And then 
         l = INSTR(l + 1, t$, ")"): IF l THEN c1 = c1 + 1
     LOOP UNTIL l = 0
     IF c <> c1 THEN e$ = "ERROR -- Bad Parenthesis:" + STR$(c) + "( vs" + STR$(c1) + ")": EXIT SUB
-
-    'replace existing CONST values
-    sep$ = "()+-*/\><=^"
-    IF ConstNames_Replace%(t$, sep$) = 0 THEN e$ = "ERROR - Not a numeric expression": EXIT SUB
 
     'Modify so that NOT will process properly: NOT takes everything after it up to the
     'next AND, OR, XOR, EQV or IMP of its own bracket level (1 + NOT 2 + 1 is

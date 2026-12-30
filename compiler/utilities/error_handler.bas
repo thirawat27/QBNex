@@ -20,7 +20,6 @@ SUB InitErrorHandler
         ErrorContextStack(i) = ""
     NEXT
 
-    Stats.infoCount = 0
     Stats.warningCount = 0
     Stats.errorCount = 0
     Stats.fatalCount = 0
@@ -710,7 +709,6 @@ SUB ReportDetailedErrorWithSeverity (errCode AS INTEGER, severity AS INTEGER, me
             Errors(ErrorCount).contextTrace = contextTrace
             Errors(ErrorCount).fingerprint = fingerprint
             Errors(ErrorCount).duplicateCount = 1
-            Errors(ErrorCount).recovered = 0
             Errors(ErrorCount).wasPrinted = 0
 
             Stats.totalCount = Stats.totalCount + 1
@@ -750,14 +748,11 @@ SUB ReportDetailedErrorWithSeverity (errCode AS INTEGER, severity AS INTEGER, me
         Errors(errIdx).contextTrace = contextTrace
         Errors(errIdx).fingerprint = fingerprint
         Errors(errIdx).duplicateCount = 1
-        Errors(errIdx).recovered = 0
         Errors(errIdx).wasPrinted = 0
     END IF
 
     Stats.totalCount = Stats.totalCount + 1
     SELECT CASE severity
-    CASE ERR_INFO
-        Stats.infoCount = Stats.infoCount + 1
     CASE ERR_WARNING
         Stats.warningCount = Stats.warningCount + 1
         IF WarningsAsErrors THEN Stats.hasErrors = -1

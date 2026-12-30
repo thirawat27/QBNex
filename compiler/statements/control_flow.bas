@@ -129,8 +129,7 @@ IF n >= 1 THEN
         E = 0
         FOR i = 2 TO n
             e$ = getelement$(a$, i)
-            IF e$ = "=" THEN
-                IF mode <> 0 THEN E = 1: EXIT FOR
+            IF e$ = "=" AND mode = 0 THEN 'any later one compares, in a value: FOR i = (a = b) TO 5
                 mode = 1
                 v$ = getelements$(ca$, 2, i - 1)
                 equpos = i
@@ -356,7 +355,7 @@ IF n >= 1 THEN
         ControlBlock_Opened
         controltype(controllevel) = 10 + t
         controlid(controllevel) = u
-        IrSelect IrFix, u
+        IrSelect IrFix, u, EveryCaseSet(SelectCaseCounter)
         GOTO finishedline
     END IF
 END IF

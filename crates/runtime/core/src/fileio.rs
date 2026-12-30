@@ -876,6 +876,11 @@ fn line_input(t: &mut Table, fileno: i32, cx: &mut Ctx) -> Option<Vec<u8>> {
 
 // --- GET / PUT -------------------------------------------------------------------
 
+/// The position argument of a GET or PUT that names none (`GET #1, , x`): a value no
+/// program can mean, so a computed -1 is a bad record number like every other.
+/// (`compiler/utilities/ir_stmt.bas` writes the same number.)
+pub const NO_POSITION: i64 = i64::MIN;
+
 /// Byte offset for GET/PUT: record `offset` (1-based) or -1 = current position.
 fn record_offset(type_: u8, record_length: i64, offset: i64, passed: bool) -> Result<i64, i32> {
     if !passed {
@@ -917,8 +922,11 @@ fn get_bytes(t: &mut Table, fileno: i32, offset: i64, buf: &mut [u8], passed: bo
     if e != 0 && e != -10 {
         return cx.raise(map(e));
     }
-    if ty == 1 && e != -10 && len < rl {
-        let p = if offset != -1 { offset + rl } else { t.getpos(i) - len + rl };
+    // On to the next record, also after a last one that is cut short: a PUT that follows
+    // would write into the middle of it. At the end of the file (nothing read) the place stays.
+    let got = t.read_bytes();
+    if ty == 1 && got > 0 && got < rl {
+        let p = if offset != -1 { offset + rl } else { t.getpos(i) - got + rl };
         if t.setpos(i, p) != 0 {
             cx.raise(54);
         }

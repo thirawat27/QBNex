@@ -7,9 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- OpenGL for the GPU: hardware images, `_DRAW3D`, `_MESH*`, `_SHADER` and 3D `_MAPTRIANGLE` run through OpenGL on a computer whose graphics card has no Vulkan or Direct3D 12 driver; it drew in software. `QB_GPU=opengl`, `vulkan`, `dx12` or `metal` picks one, and `QB_GPU=verbose` says which one is used (`QB_GPU=opengl,verbose` does both).
+- New showcase: thirteen programs in `examples/showcase`, with pictures and a video made only of the frames they draw. The programs by contributors stay as they are.
+
 ### Fixed
 
 - A native library of a package that cannot be read, or cannot be written next to the program, stops the build with a message. The build went on, and the program got an empty library.
+- An array whose bounds are constants with an operator (`CONST N = 5: DIM a(N + 1)`) is a static array, as with a plain number: `ERASE` clears it and keeps its size, and it can be used before its `DIM` runs. After `ERASE`, using it was error 9.
+- `RESTORE label` reads the `DATA` after its label also when both stand after a `SUB` or `FUNCTION`. It read the first `DATA` that follows the first `SUB`, without a message.
+- `Json_Stringify` writes every number so that it reads back as the same number; about one in ten thousand came back as its neighbour. `Json_Parse` no longer keeps the text it read in memory.
+- `Json_Get` and the other JSON readers find a member whose name has a `.`, `[` or `]` in it (`"example.com"`).
+- `Path_Dir` of a path with doubled separators ends without one: `Path_Dir("a//b")` is `a`, it was `a/`.
+- `Utf8_Mid` with a start below 1 counts the characters before the first one, as `MID$` does.
+- `Date_Iso` writes a year before 0 in a form `Date_Parse` reads back, and `%s` in `Date_Format` gives the right second for a time before 1970.
+- `Sys_HasEnv` is true for a variable that is set to an empty value, and `Sys_Env` returns the empty value.
+- Line breaks and tabs in the text of a URL are left out; a line break in the query started another parameter.
+- `Date_Parse` uses a UTC offset also where the pattern leaves out the hour, and in the last hours of the year 9999; it dropped the offset. A time before 1970 with less than a millisecond is rounded down like every other time.
+- A streamed request (an AI chat) to a server that stops reading ends with a timeout; with several megabytes to send it waited for ever.
+- A downloaded model repository holds no files of an earlier, unfinished download that the current version does not have.
+- `qbit install` and `qbit update` find the versions that fit in more cases: a requirement of a version that is replaced on the way was reported as a conflict.
+- `qbit` killed while it installs a version again keeps the installed copy; the next command deleted it.
+- `GET` and `PUT` with a computed record or position of -1 are error 63 (Bad record number), as with every other number below 1; they read or wrote at the current place.
+- A `PUT` after a `GET` of a last record that the end of the file cuts short writes a record of its own. It wrote into the middle of the short one.
+- `CASE ELSE` of a `SELECT EVERYCASE` in a loop runs again when no `CASE` matches this time; one match switched it off for the rest of the loop.
+- A tab in front of a method call, of `DATA` after a `SUB`, of `$IF`, `$ELSE` and `$END IF`, after `THEN`, or in a `DEF FN` counts as a blank. Such lines were errors.
+- `CONST` finds the names next to `AND`, `OR`, `XOR`, `EQV`, `IMP` and `MOD`, and among the arguments of a function: `CONST c = ABS(a AND b)`, `CONST g = _RGB32(a, b, d)`.
+- `FOR i = (a = b) TO 5`: an `=` after the first one compares. It was an error.
+- A whole array used as a value (`x = a()`), `UBOUND(, 1)` and a `DECLARE LIBRARY` without `END DECLARE` are reported with a message and their line.
+- `$EXEICON` with a relative name is next to the source also on Linux and macOS, so `--desktop-file` and an app bundle get the icon. An empty file of that name was left in the QBNex folder.
+- A `CLASS` with hundreds of methods and a statement continued with `_` over thousands of lines compile many times faster; the time grew with the square of their number.
+- Two copies of a program that start for the first time together no longer take away each other's runner.
+- 3D models: a glTF file without a scene keeps its child nodes in place, and one that needs an extension QBNex does not read (compressed meshes) fails to load with `_LOADMODEL` instead of showing something wrong.
+- Web player: the console text stays when a program stops with a failure, sound starts after a click or a key in any part of the player, a player removed while it loads does not start, and the wheel of a touchpad counts notches as a mouse does.
+- Debugger: a breakpoint on a line with a call stops once, not again after the call returns.
+- `qb-fmt` and the editor read `1E` and `1E+` as a number, as the compiler does.
+
+### Security
+
+- An Impulse Tracker file (`.it`) of a few kilobytes that claims gigabytes of samples is refused by `_SNDOPEN`; it could use up the memory and end the program.
+- `Http_Post` refuses a content type with a line break in it: it could add headers of its own to the request.
+- `qbit update` in a project refuses a package whose file changed in the registry while its version stayed the same, and says so; `qbit update <name>` accepts it. It installed the changed file without a word.
+- Keys in headers such as `api-key`, `X-Auth-Token` and `PRIVATE-TOKEN` are not sent on when a server redirects to another server, as with `Authorization` and `X-Api-Key`.
+- A WebSocket server that sends a flood of empty pings no longer keeps the program busy.
+- `zbus` 6.11.0 (RUSTSEC-2026-0740) and, in the VS Code extension, `minimatch` 11.0.31 (GHSA-p9q2-3w37-w9wr).
 
 ## [3.0.2] - 2026-12-29
 

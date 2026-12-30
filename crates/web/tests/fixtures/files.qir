@@ -96,12 +96,12 @@ const.i32 %38 0
 const.i32 %39 1
 rt OPEN %36 %39 %37 %38
 line 17
-label ~W6.T
-label ~W6.C
+label ~W1.T
+label ~W1.C
 const.i32 %40 1
 rt %41 EOF %40
 not.i32 %42 %41
-jz %42 ~W6.X
+jz %42 ~W1.X
 line 18
 const.i32 %43 1
 rt %44 LINEINPUT %43
@@ -116,8 +116,8 @@ rt PRINTS %48 %47
 const.i32 %49 0
 rt PRINTNL %49
 line 20
-jmp ~W6.C
-label ~W6.X
+jmp ~W1.C
+label ~W1.X
 line 21
 const.i32 %50 1
 rt CLOSE %50
@@ -188,7 +188,7 @@ rt %89 SPACE$ %88
 store.str $__STRING_Y %89
 line 30
 const.i32 %90 2
-const.i64 %91 -1
+const.i64 %91 -9223372036854775808
 load.str %92 $__STRING_Y
 rt %93 LEN %92
 rt %94 GETSTR %90 %91 %93
@@ -239,30 +239,30 @@ store.f64 $~T2 %123
 const.i32 %124 1
 cvt.f64.i32 %125 %124
 store.f64 $~T3 %125
-jmp ~F15.E
-label ~F15.T
+jmp ~F2.E
+label ~F2.T
 load.f32 %126 $__SINGLE_I
 cvt.f64.f32 %127 %126
 load.f64 %128 $~T3
 add.f64 %129 %128 %127
 store.f64 $~T1 %129
-label ~F15.E
+label ~F2.E
 load.f64 %130 $~T1
 cvt.f32.f64 %131 %130
 store.f32 $__SINGLE_I %131
 load.f64 %132 $~T3
 const.f64 %133 0
 lt.f64 %134 %132 %133
-jz %134 ~F15.P
+jz %134 ~F2.P
 load.f64 %135 $~T2
 lt.f64 %136 %130 %135
-jnz %136 ~F15.X
-jmp ~F15.B
-label ~F15.P
+jnz %136 ~F2.X
+jmp ~F2.B
+label ~F2.P
 load.f64 %137 $~T2
 gt.f64 %138 %130 %137
-jnz %138 ~F15.X
-label ~F15.B
+jnz %138 ~F2.X
+label ~F2.B
 line 40
 addr %139 $__UDT_R
 load.f32 %140 $__SINGLE_I
@@ -287,9 +287,9 @@ addr %154 $__UDT_R
 const.i32 %155 6
 rt PUTREC %151 %153 %154 %155
 line 40
-label ~F15.C
-jmp ~F15.T
-label ~F15.X
+label ~F2.C
+jmp ~F2.T
+label ~F2.X
 line 41
 const.i32 %156 3
 const.i32 %157 2
@@ -694,38 +694,38 @@ store.f64 $~T5 %409
 const.i32 %410 1
 cvt.f64.i32 %411 %410
 store.f64 $~T6 %411
-jmp ~F37.E
-label ~F37.T
+jmp ~F4.E
+label ~F4.T
 load.f32 %412 $__SINGLE_I
 cvt.f64.f32 %413 %412
 load.f64 %414 $~T6
 add.f64 %415 %414 %413
 store.f64 $~T4 %415
-label ~F37.E
+label ~F4.E
 load.f64 %416 $~T4
 cvt.f32.f64 %417 %416
 store.f32 $__SINGLE_I %417
 load.f64 %418 $~T6
 const.f64 %419 0
 lt.f64 %420 %418 %419
-jz %420 ~F37.P
+jz %420 ~F4.P
 load.f64 %421 $~T5
 lt.f64 %422 %416 %421
-jnz %422 ~F37.X
-jmp ~F37.B
-label ~F37.P
+jnz %422 ~F4.X
+jmp ~F4.B
+label ~F4.P
 load.f64 %423 $~T5
 gt.f64 %424 %416 %423
-jnz %424 ~F37.X
-label ~F37.B
+jnz %424 ~F4.X
+label ~F4.B
 line 68
 const.i32 %425 1
 rt %426 LINEINPUT %425
 store.str $__STRING_A %426
 line 68
-label ~F37.C
-jmp ~F37.T
-label ~F37.X
+label ~F4.C
+jmp ~F4.T
+label ~F4.X
 line 68
 const.str %427 x7061737420656E64
 const.i32 %428 0
@@ -789,14 +789,5 @@ cvt.f32.i32 %458 %457
 store.f32 $__SINGLE_E %458
 line 80
 resume next
-call SUB_QBNEX_TOPLEVEL_RUNTIME0
 end
-endfunc
-func SUB_QBNEX_TOPLEVEL_RUNTIME0
-label ~EXIT
-ret
-endfunc
-func SUB_VWATCH
-label ~EXIT
-ret
 endfunc
