@@ -494,7 +494,7 @@ FUNCTION evaluate$ (a2$, typ AS LONG)
                 block(i - 1) = ""
             END IF
             IF i < blockn THEN after = evaledblock(i + 1) ELSE after = 0
-            IF after = 0 THEN Give_Error "Expected variable/value after '" + UCASE$(o$) + "'": EXIT FUNCTION
+            IF after = 0 THEN Give_Error "Expected variable/value after '" + OperatorName$(o$) + "'": EXIT FUNCTION
             t& = blocktype(i + 1)
             typ = operationtype&(o$, (typ), t&)
             IF Error_Happened THEN EXIT FUNCTION
