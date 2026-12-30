@@ -122,6 +122,8 @@ SUB ShowCommandLineHelp
     HelpRow "-s[:switch=true/false]", "View/edit compiler settings (-s lists them)"
     HelpRow "--emit-ir", "Write the program's QIR text instead of an executable"
     HelpRow "", "   (also when -o names a .qir file; for qb-web)"
+    HelpRow "--native", "Link the program to an ordinary executable of machine"
+    HelpRow "", "   code (get the linker once: qb update --native-kit)"
     HelpRow "--desktop-file", "Linux: also write <name>.desktop (and the $EXEICON"
     HelpRow "", "   as <name>.png) next to the program"
     PRINT
@@ -395,6 +397,7 @@ FUNCTION NormalizeCommandToken$ (token$)
     IF normalized = "--settings" THEN normalized = "-s"
     IF normalized = "--ir" THEN normalized = "-ir"
     IF normalized = "--emit-ir" THEN normalized = "-irtext"
+    IF normalized = "--native" THEN normalized = "-native"
     IF normalized = "--desktop-file" THEN normalized = "-desktop"
 
     NormalizeCommandToken$ = normalized
@@ -411,6 +414,7 @@ FUNCTION ActiveOptionsText$ (sep$)
     IF VerboseMode = 0 THEN r$ = r$ + sep$ + "-k compact errors"
     IF LEN(outputfile_cmd$) THEN r$ = r$ + sep$ + "-o " + outputfile_cmd$
     IF IrEmitText THEN r$ = r$ + sep$ + "--emit-ir QIR text"
+    IF NativeWanted THEN r$ = r$ + sep$ + "--native machine code"
     IF RunAfterBuild THEN r$ = r$ + sep$ + "--run run after the build"
     IF IgnoreWarnings THEN r$ = r$ + sep$ + "ignorewarnings=true (qb -s)"
     ActiveOptionsText$ = MID$(r$, LEN(sep$) + 1)
@@ -639,7 +643,7 @@ SUB ReportUnknownSwitch (raw$)
     CliError "Unknown switch: " + raw$
     'one-letter switches are too short to guess from
     IF LEN(raw$) > 2 THEN
-        s$ = ClosestWord$(raw$, "--help --version --info --examples --output --run --warnings -Werror --warnings-as-errors --quiet --no-color --verbose-errors --compact-errors --explicit --settings --emit-ir --desktop-file")
+        s$ = ClosestWord$(raw$, "--help --version --info --examples --output --run --warnings -Werror --warnings-as-errors --quiet --no-color --verbose-errors --compact-errors --explicit --settings --emit-ir --native --desktop-file")
         IF LEN(s$) THEN CliHint "Did you mean ", s$, "?"
     END IF
     CliHint "Run ", "qb --help", " for usage."
@@ -780,7 +784,7 @@ FUNCTION CliSwitchName$ (token$)
     sw$ = LCASE$(LEFT$(token$, 2))
     IF LEN(token$) > 2 AND LEFT$(token$, 1) = "-" THEN
         IF token$ <> "-ir" AND token$ <> "-irtext" AND sw$ <> "-s" THEN sw$ = ""
-        IF token$ = "-werror" OR token$ = "-run" OR token$ = "-desktop" THEN sw$ = token$
+        IF token$ = "-werror" OR token$ = "-run" OR token$ = "-desktop" OR token$ = "-native" THEN sw$ = token$
     END IF
     CliSwitchName$ = sw$
 END FUNCTION
@@ -867,6 +871,9 @@ FUNCTION ParseCMDLineArgs$ ()
         SELECT CASE sw$
             CASE "-run"
                 RunAfterBuild = -1
+                cmdlineswitch = -1
+            CASE "-native"
+                NativeWanted = -1
                 cmdlineswitch = -1
             CASE "-desktop"
                 'only Linux desktops read .desktop files; elsewhere a note says it did nothing

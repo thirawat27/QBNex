@@ -260,6 +260,13 @@ call :missing "%T%\emit.exe"
 call :run qir 0 "%T%\clean.bas" -o "%T%\named.qir"
 call :exists "%T%\named.qir"
 
+rem ---- --native: without a native kit it says how to get one and writes nothing ----
+set "QBNEX_NATIVE_KIT=%T%"
+call :run native 1 "%T%\clean.bas" --native -o "%T%\native.exe"
+set "QBNEX_NATIVE_KIT="
+call :has native "qb update --native-kit"
+call :missing "%T%\native.exe"
+
 rem ---- a source file whose name starts with - or has a point in it ----
 > "%T%\-dash.bas" echo PRINT "DASH_OK"
 > "%T%\v1.2.bas" echo PRINT "POINT_OK"
