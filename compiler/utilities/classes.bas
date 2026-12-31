@@ -460,7 +460,8 @@ SUB ClassSyntax_EmitHelper
     ClassSyntax_QueueDeferredLine "    STATIC cachedClassID AS LONG"
     ClassSyntax_QueueDeferredLine "    IF cachedClassID = 0 THEN"
     IF LEN(classSyntaxBaseName$) THEN
-        ClassSyntax_QueueDeferredLine "        cachedClassID = QBNEX_EnsureClass(" + CHR$(34) + classSyntaxClassName$ + CHR$(34) + ", QBNEX_FindClass(" + CHR$(34) + classSyntaxBaseName$ + CHR$(34) + "))"
+        'the helper of the base class registers it when it was not used yet
+        ClassSyntax_QueueDeferredLine "        cachedClassID = QBNEX_EnsureClass(" + CHR$(34) + classSyntaxClassName$ + CHR$(34) + ", __QBNEX_CLASSID_" + ClassSyntax_SafeIdentifier$(classSyntaxBaseName$) + "&)"
     ELSE
         ClassSyntax_QueueDeferredLine "        cachedClassID = QBNEX_EnsureClass(" + CHR$(34) + classSyntaxClassName$ + CHR$(34) + ", 0)"
     END IF
@@ -695,7 +696,6 @@ END SUB
 SUB ClassSyntax_BeginMethod (trimmedLine$)
     'METHOD, SUB, FUNCTION or CONSTRUCTOR of a class
     DIM methodHeader$
-    DIM classId$
 
     ClassSyntax_FieldsDone
     IF Error_Happened THEN EXIT SUB
@@ -706,8 +706,16 @@ SUB ClassSyntax_BeginMethod (trimmedLine$)
     classSyntaxInheritPending$ = ClassSyntax_WithoutKey$(classSyntaxInheritPending$, UCASE$(RTRIM$(classSyntaxMethodAlias$)))
     classSyntaxInMethod = -1
     ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$(methodHeader$)
+    ClassSyntax_QueueClassId classSyntaxMethodAlias$
+END SUB
+
+SUB ClassSyntax_QueueClassId (methodName$)
+    'the first lines of a method: a constructor sets the class of the object, any other
+    'method does when the object has none yet
+    DIM classId$
+
     classId$ = "self.Header.ClassID = __QBNEX_CLASSID_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "&"
-    IF classSyntaxMethodAlias$ = "CONSTRUCTOR" THEN
+    IF UCASE$(methodName$) = "CONSTRUCTOR" THEN
         ClassSyntax_QueueDeferredLine "    " + classId$
         ClassSyntax_QueueDeferredLine "    self.Header.Flags = 0"
     ELSE
@@ -1084,7 +1092,7 @@ SUB ClassSyntax_RegisterInherited (classIndex AS LONG, baseIndex AS LONG)
         IF eqPos > 1 THEN
             methodKey = LEFT$(nextLine, eqPos - 1)
             ClassSyntax_SplitHeader MID$(nextLine, eqPos + 1), kindText, baseGenerated, otherParams, returnClause
-            IF methodKey <> "CONSTRUCTOR" AND LEFT$(baseGenerated, LEN(basePrefix)) = basePrefix THEN
+            IF LEFT$(baseGenerated, LEN(basePrefix)) = basePrefix THEN
                 newGenerated = "__QBNEX_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "_" + MID$(baseGenerated, LEN(basePrefix) + 1)
                 newHeader = kindText + " " + newGenerated + "(self AS " + classSyntaxClassName$
                 IF LEN(otherParams) THEN newHeader = newHeader + ", " + otherParams
@@ -1184,6 +1192,7 @@ SUB ClassSyntax_EmitInherited
                 END IF
             NEXT
             ClassSyntax_QueueDeferredLine headerLine
+            ClassSyntax_QueueClassId methodKey
             ClassSyntax_QueueDeferredLine "    DIM qbnexBase AS " + classSyntaxBaseName$
             ClassSyntax_QueueDeferredLine "    qbnexBase.Header = self.Header"
             ClassSyntax_QueueFieldCopies classSyntaxRegistryFlatFields(baseIndex), "qbnexBase", "self"
@@ -1193,7 +1202,8 @@ SUB ClassSyntax_EmitInherited
                 ClassSyntax_QueueDeferredLine "    " + baseGenerated + " qbnexBase" + argList
             END IF
             ClassSyntax_QueueFieldCopies classSyntaxRegistryFlatFields(baseIndex), "self", "qbnexBase"
-            ClassSyntax_QueueDeferredLine "    self.Header = qbnexBase.Header"
+            'not the ClassID: a constructor of the base class sets its own
+            ClassSyntax_QueueDeferredLine "    self.Header.Flags = qbnexBase.Header.Flags"
             ClassSyntax_QueueDeferredLine "END " + kindText
         END IF
     LOOP

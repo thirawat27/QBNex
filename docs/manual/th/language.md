@@ -296,10 +296,10 @@ END CLASS
 `oop.class` (และ `oop.interface`) เก็บ runtime ที่โค้ดที่แปลงแล้วใช้ ส่วน
 `'$IMPORT:'qbnex'` ก็ import ให้ด้วย
 
-**การสร้าง object และการสืบทอด** `CONSTRUCTOR` จะกลายเป็น SUB ชื่อ
-`__QBNEX_<Class>_CTOR (self AS <Class>, ...)` ให้เรียกโดยส่ง object เป็น argument แรก
-class ลูกได้ field และ method ของ class แม่มาด้วย แต่ไม่ได้ constructor มา
-`CONSTRUCTOR` ของ class ลูกจึงต้องกำหนดค่า field ของแม่เอง
+**การสร้าง object และการสืบทอด** `pet.Constructor "Buddy", 3, "Collie"` เรียก
+`CONSTRUCTOR` ของ class ของ `pet` class ลูกมี field และ method ของ class แม่ครบ
+และใช้ constructor ของแม่ด้วยถ้าไม่ได้เขียนเอง ถ้าเขียน `CONSTRUCTOR` เอง
+ต้องกำหนดค่า field ของแม่ด้วย
 
 <!-- docs-test: output -->
 ```basic
@@ -333,10 +333,8 @@ CLASS Dog EXTENDS Animal
     END FUNCTION
 END CLASS
 
-DIM other AS Animal
-__QBNEX_Animal_CTOR other, "Kiki", 5
 DIM pet AS Dog
-__QBNEX_Dog_CTOR pet, "Buddy", 3, "Collie"
+pet.Constructor "Buddy", 3, "Collie"
 PRINT pet.Describe$()
 PRINT pet.Bark$()
 PRINT QBNEX_ObjectClassName$(pet.Header)
@@ -350,8 +348,11 @@ Dog
 -1
 ```
 
-`QBNEX_ObjectIs&` รู้จัก class แม่ก็ต่อเมื่อเคยสร้าง object ของ class แม่ก่อน object แรกของ class ลูก
-อย่างในตัวอย่าง ไม่อย่างนั้นจะคืน 0 สำหรับ class แม่
+object จะรู้ class ของตัวเองเมื่อเรียก constructor หรือ method แรก ก่อนหน้านั้น
+`QBNEX_ObjectClassName$` เป็น `""` และ `QBNEX_ObjectIs&` เป็น 0
+method ของ class แม่เรียก method ของ class แม่เสมอ เช่น ถ้า `Dog` มี `Describe$` ของตัวเอง
+`pet.Describe$()` จะเรียกของ `Dog` แต่ method ที่สืบทอดจาก `Animal` ซึ่งเรียก
+`ME.Describe$()` จะยังได้ของ `Animal`
 
 **Interface** `IMPLEMENTS IPet` ใน class บอกว่า class นั้นมี method ของ `IPet`
 ตรวจได้ด้วย `QBNEX_Implements&(pet.Header.ClassID, "IPet")`

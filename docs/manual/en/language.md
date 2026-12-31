@@ -298,10 +298,10 @@ A method may be called without brackets (`pet.Speak`, `pet.Feed 3`,
 `oop.class` (and `oop.interface`) hold the runtime the
 lowered code uses; `'$IMPORT:'qbnex'` imports them too.
 
-**Creating objects and inheritance.** A `CONSTRUCTOR` becomes the SUB
-`__QBNEX_<Class>_CTOR (self AS <Class>, ...)`; call it with the object as the
-first argument. A derived class inherits the fields and methods of its base
-class, but not its constructor: its own `CONSTRUCTOR` sets the base fields too.
+**Creating objects and inheritance.** `pet.Constructor "Buddy", 3, "Collie"`
+calls the `CONSTRUCTOR` of the class of `pet`. A derived class has the fields
+and methods of its base class. It also has the constructor of its base class,
+unless it defines one; its own `CONSTRUCTOR` sets the base fields too.
 
 <!-- docs-test: output -->
 ```basic
@@ -335,10 +335,8 @@ CLASS Dog EXTENDS Animal
     END FUNCTION
 END CLASS
 
-DIM other AS Animal
-__QBNEX_Animal_CTOR other, "Kiki", 5
 DIM pet AS Dog
-__QBNEX_Dog_CTOR pet, "Buddy", 3, "Collie"
+pet.Constructor "Buddy", 3, "Collie"
 PRINT pet.Describe$()
 PRINT pet.Bark$()
 PRINT QBNEX_ObjectClassName$(pet.Header)
@@ -352,8 +350,11 @@ Dog
 -1
 ```
 
-`QBNEX_ObjectIs&` knows the base class only when an object of the base class was made
-before the first object of the derived class, as in the example; otherwise it returns 0 for it.
+An object gets its class from its constructor or from the first method called
+on it; before that, `QBNEX_ObjectClassName$` is `""` and `QBNEX_ObjectIs&` is 0.
+A method of the base class calls the methods of the base class: when `Dog` has a
+`Describe$` of its own, `pet.Describe$()` calls that one, but a method inherited
+from `Animal` that calls `ME.Describe$()` still gets the one of `Animal`.
 
 **Interfaces.** `IMPLEMENTS IPet` in a class says that it has the methods of
 `IPet`; `QBNEX_Implements&(pet.Header.ClassID, "IPet")` checks it.
