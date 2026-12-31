@@ -582,6 +582,7 @@ END SUB
 FUNCTION IrTemp$ (st$)
     DIM nm$
     nm$ = "$~T" + str2$(IrNew)
+    IF LEFT$(st$, 4) = "obj:" THEN nm$ = "$~O" + MID$(nm$, 4) 'the engine frees what it holds
     IrHead "local " + nm$ + " " + IrDecl$(st$)
     IrTemp$ = nm$
 END FUNCTION
@@ -833,7 +834,9 @@ FUNCTION IrFindName% (l2$, nextl$, funcs AS LONG)
                     IrFindName% = 1: EXIT FUNCTION
                 END IF
             END IF
-            IF funcs <> 0 AND id.subfunc = 1 THEN IrFindName% = 2: EXIT FUNCTION
+            IF funcs <> 0 AND id.subfunc = 1 THEN
+                IF nextl$ = "(" OR IrIsOwnObject% = 0 THEN IrFindName% = 2: EXIT FUNCTION
+            END IF
             try = findnextid&(try, l$)
             IF Error_Happened THEN Error_Happened = 0: try = 0
         LOOP
@@ -864,10 +867,6 @@ FUNCTION IrPlaceOf$ (a$, i AS LONG, n AS LONG, typ AS LONG, idn AS LONG)
         p$ = IrElemPlace$(idn, getelements$(a$, i + 2, j - 1), typ)
         i = j + 1
         IF LEN(p$) = 0 THEN EXIT FUNCTION
-        IF LEN(IrAaddrHeld) > 0 AND i <= n AND (typ AND ISUDT) <> 0 THEN
-            'the way to the field goes through the object of the element
-            IF udtxclass(typ AND 511) THEN IrE IrAaddrHeld: IrAaddrHeld = ""
-        END IF
         IF typ AND ISUDT THEN p$ = IrUdtPlace$(p$, typ AND 511, a$, i, n, typ)
         IrPlaceOf$ = p$: EXIT FUNCTION
     END IF

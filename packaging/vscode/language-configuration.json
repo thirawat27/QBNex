@@ -19,8 +19,8 @@
   ],
   "wordPattern": "[A-Za-z_][\\w.]*[%&!#$~`]*|-?\\d+(\\.\\d+)?([EeDd][+-]?\\d+)?[%&!#]*",
   "indentationRules": {
-    "increaseIndentPattern": { "pattern": "^\\s*((IF\\b.*\\bTHEN\\s*('.*)?$)|(ELSEIF\\b.*\\bTHEN\\s*('.*)?$)|ELSE\\s*('.*)?$|FOR\\b|DO\\b|WHILE\\b|SELECT\\s+CASE\\b|CASE\\b|SUB\\b|FUNCTION\\b|DEF\\s*FN[^=]*$|TYPE\\s+\\w|DECLARE\\s+.*\\bLIBRARY\\b|(TRY|FINALLY)\\s*('.*)?$|CATCH(\\s+[^=']*)?('.*)?$|CLASS\\b|METHOD\\s+\\w|CONSTRUCTOR\\s*(\\(.*|'.*)?$|ENUM(\\s+[^=(']*)?('.*)?$)", "flags": "i" },
-    "decreaseIndentPattern": { "pattern": "^\\s*(END\\s*(IF|SUB|FUNCTION|TYPE|SELECT|DECLARE|DEF|TRY|CLASS|METHOD|CONSTRUCTOR|ENUM)\\b|NEXT\\b|LOOP\\b|WEND\\b|ELSE\\b|ELSEIF\\b|CASE\\b|CATCH(\\s+[^=']*)?('.*)?$|FINALLY\\s*('.*)?$)", "flags": "i" }
+    "increaseIndentPattern": { "pattern": "^\\s*((IF\\b.*\\bTHEN\\s*('.*)?$)|(ELSEIF\\b.*\\bTHEN\\s*('.*)?$)|ELSE\\s*('.*)?$|FOR\\b|DO\\b|WHILE\\b|SELECT\\s+CASE\\b|CASE\\b|(STATIC\\s+)?(SUB|FUNCTION)\\b|DEF\\s*FN[^=]*$|TYPE\\s+\\w|DECLARE\\s+.*\\bLIBRARY\\b|(TRY|FINALLY)\\s*('.*)?$|CATCH(\\s+[^=']*)?('.*)?$|CLASS\\b|(STATIC\\s+)?METHOD\\s+\\w|PROPERTY\\s+\\w|CONSTRUCTOR\\s*(\\(.*|'.*)?$|ENUM(\\s+[^=(']*)?('.*)?$)", "flags": "i" },
+    "decreaseIndentPattern": { "pattern": "^\\s*(END\\s*(IF|SUB|FUNCTION|TYPE|SELECT|DECLARE|DEF|TRY|CLASS|METHOD|PROPERTY|CONSTRUCTOR|ENUM)\\b|NEXT\\b|LOOP\\b|WEND\\b|ELSE\\b|ELSEIF\\b|CASE\\b|CATCH(\\s+[^=']*)?('.*)?$|FINALLY\\s*('.*)?$)", "flags": "i" }
   },
   "folding": {
     "markers": {

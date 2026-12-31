@@ -111,12 +111,28 @@ const grammar = {
                     match: `(?i)(?<![\\w.])(DEF)\\s+(FN${NAME})`,
                     captures: { 1: { name: 'storage.type.function.qbasic' }, 2: { name: 'entity.name.function.qbasic' } },
                 },
+                // words only a CLASS and its objects have
+                {
+                    match: `(?i)^\\s*(STATIC\\s+)?(METHOD|PROPERTY(?:\\s+(?:GET|SET|LET))?)\\s+(${NAME})`,
+                    captures: { 1: { name: 'storage.modifier.qbasic' }, 2: { name: 'storage.type.function.qbasic' }, 3: { name: 'entity.name.function.qbasic' } },
+                },
+                { name: 'storage.type.function.qbasic', match: "(?i)^\\s*CONSTRUCTOR(?=\\s*(?:\\(|'|$))" },
+                {
+                    match: '(?i)(?<![\\w.])(END|EXIT)\\s+(METHOD|PROPERTY|CONSTRUCTOR)(?!\\w)',
+                    captures: { 1: { name: 'keyword.control.qbasic' }, 2: { name: 'storage.type.function.qbasic' } },
+                },
+                { name: 'variable.language.qbasic', match: '(?i)(?<![\\w.])(?:ME|SUPER)(?=\\s*[.(])' },
+                { name: 'constant.language.qbasic', match: '(?i)(?<![\\w.$])NOTHING(?![\\w.$%&!#~`])' },
+                {
+                    match: `(?i)(?<![\\w.$])(NEW)\\s+(?!${words(allKeywords).slice(4)})(${NAME})`,
+                    captures: { 1: { name: 'keyword.operator.new.qbasic' }, 2: { name: 'entity.name.type.qbasic' } },
+                },
                 {
                     match: `(?i)^\\s*(TYPE|CLASS|ENUM)\\s+(${NAME})`,
                     captures: { 1: { name: 'storage.type.qbasic' }, 2: { name: 'entity.name.type.qbasic' } },
                 },
                 {
-                    match: `(?i)(?<![\\w.])(AS)\\s+(?!${words(allKeywords).slice(4)})(${NAME})`,
+                    match: `(?i)(?<![\\w.])(AS)\\s+(?!NEW\\s+\\w)(?!${words(allKeywords).slice(4)})(${NAME})`,
                     captures: { 1: { name: 'keyword.other.as.qbasic' }, 2: { name: 'entity.name.type.qbasic' } },
                 },
             ],

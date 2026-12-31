@@ -8,5 +8,9 @@ Bo says Woof, not ...
  4  3  2  1 
 ZedWoof, not ...
 RexCopy 0 
- 91  61 The object is NOTHING
+own 5 
+compared
+-1  2 
+ 13  63 Type mismatch
+ 91  65 The object is NOTHING
 after

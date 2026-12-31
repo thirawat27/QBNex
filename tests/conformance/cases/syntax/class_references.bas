@@ -56,12 +56,20 @@ DIM c AS Dog
 c = d.Clone
 c.Name = "Copy"
 PRINT d.Name; c.Name; c IS d
+d = Own("own"): PRINT d.Name; d.Tricks
+IF a = pets(2) AND a <> d THEN PRINT "compared"
+a = d: c = a: PRINT c IS d; (NEW Dog("x", 2)).Tricks
 ON ERROR GOTO bad
+a = NEW Animal("no dog"): d = a
 a = NOTHING
 PRINT a.Name
 PRINT "after"
 SYSTEM
 bad: PRINT ERR; _ERRORLINE; _ERRORMESSAGE$: RESUME NEXT
+FUNCTION Own (n AS STRING) AS Dog
+    Own = NEW Dog(n, 1)
+    Own.Tricks = Own.Tricks + 4
+END FUNCTION
 FUNCTION Make (n AS STRING) AS Dog
     Make = NEW Dog(n, 9)
 END FUNCTION

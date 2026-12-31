@@ -614,7 +614,7 @@ SUB IrRunAfterBuild (exe$)
     DIM c$, rc AS LONG
     IF RunAfterBuild = 0 THEN EXIT SUB
     CleanupErrorHandler
-    CloseCompilerFiles -1
+    CloseCompilerFiles - 1
     CHDIR _STARTDIR$
     c$ = ShellArg$(exe$) + RunArgs$
     IF os$ = "WIN" THEN c$ = CHR$(34) + c$ + CHR$(34)

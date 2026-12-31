@@ -1,0 +1,21 @@
+ 0 Sshape shape
+base: 1 base
+ 4 QSshape/sq shape/sq
+sq: 2 base
+ 24 QSshape/sq shape/sq
+sq: 3 base
+ 28 
+changed one -1  4 
+changednew.
+ 2047  2036 
+sq: 3! 1 
+sq: 3!! 2 
+ 28 
+base: 1  24 
+ 2  24 
+shape
+ok
+err 13 
+resumed
+err 91 
+err 91 

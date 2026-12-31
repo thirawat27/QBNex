@@ -24,14 +24,16 @@ pub enum BlockKind {
     /// `METHOD` of a CLASS (its `SUB`s and `FUNCTION`s keep their own kind).
     Method,
     Constructor,
+    /// `PROPERTY GET name` and `PROPERTY SET name` of a CLASS.
+    Property,
     Enum,
     Try,
 }
 
 impl BlockKind {
-    /// SUB, FUNCTION, METHOD or CONSTRUCTOR: what a CLASS has as members.
+    /// SUB, FUNCTION, METHOD, PROPERTY or CONSTRUCTOR: what a CLASS has as members.
     pub fn is_procedure(self) -> bool {
-        matches!(self, BlockKind::Sub | BlockKind::Function | BlockKind::Method | BlockKind::Constructor)
+        matches!(self, BlockKind::Sub | BlockKind::Function | BlockKind::Method | BlockKind::Constructor | BlockKind::Property)
     }
     /// Opening keyword(s), for messages.
     pub fn opener(self) -> &'static str {
@@ -49,6 +51,7 @@ impl BlockKind {
             BlockKind::Class => "CLASS",
             BlockKind::Method => "METHOD",
             BlockKind::Constructor => "CONSTRUCTOR",
+            BlockKind::Property => "PROPERTY",
             BlockKind::Enum => "ENUM",
             BlockKind::Try => "TRY",
         }
@@ -69,6 +72,7 @@ impl BlockKind {
             BlockKind::Class => "END CLASS",
             BlockKind::Method => "END METHOD",
             BlockKind::Constructor => "END CONSTRUCTOR",
+            BlockKind::Property => "END PROPERTY",
             BlockKind::Enum => "END ENUM",
             BlockKind::Try => "END TRY",
         }
@@ -403,6 +407,9 @@ fn classify(text: &str, tokens: &[Token], stmt: &[u32], within: Option<BlockKind
         if word.eq_ignore_ascii_case("CONSTRUCTOR") {
             return Role::Open(BlockKind::Constructor);
         }
+        if word.eq_ignore_ascii_case("PROPERTY") && sig.len() > 1 {
+            return Role::Open(BlockKind::Property);
+        }
     }
     if first.kind != TokenKind::Keyword || is_field(within, &sig.get(1).map(|t| upper(text, t)).unwrap_or_default()) {
         return Role::Plain;
@@ -413,6 +420,15 @@ fn classify(text: &str, tokens: &[Token], stmt: &[u32], within: Option<BlockKind
     };
     let head = kw(0);
     let last_is_then = sig.last().is_some_and(|t| t.kind == TokenKind::Keyword && upper(text, t) == "THEN");
+    // STATIC SUB, FUNCTION and METHOD of a CLASS
+    if head == "STATIC" && within == Some(BlockKind::Class) {
+        match sig.get(1).map(|t| upper(text, t)).unwrap_or_default().as_str() {
+            "SUB" => return Role::Open(BlockKind::Sub),
+            "FUNCTION" => return Role::Open(BlockKind::Function),
+            "METHOD" => return Role::Open(BlockKind::Method),
+            _ => return Role::Plain,
+        }
+    }
     match head.as_str() {
         "IF" if last_is_then => Role::Open(BlockKind::If),
         "ELSEIF" | "ELSE" => Role::Middle(BlockKind::If),
@@ -425,6 +441,9 @@ fn classify(text: &str, tokens: &[Token], stmt: &[u32], within: Option<BlockKind
                 }
                 if t.text(text).eq_ignore_ascii_case("CONSTRUCTOR") {
                     return Role::Close(BlockKind::Constructor, 1);
+                }
+                if t.text(text).eq_ignore_ascii_case("PROPERTY") {
+                    return Role::Close(BlockKind::Property, 1);
                 }
             }
             let k = match kw(1).as_str() {
@@ -545,7 +564,7 @@ struct Builder<'a> {
     /// the `$IF`s around; none for one nested deeper than [`MAX_BLOCK_DEPTH`]
     conditionals: Vec<Option<Alternatives>>,
     /// tokens that are something else here than the lexer says: words that are names
-    /// ([`is_name`]), and METHOD and CONSTRUCTOR where they are keywords
+    /// ([`is_name`]), and METHOD, PROPERTY and CONSTRUCTOR where they are keywords
     retag: Vec<(u32, TokenKind)>,
 }
 
@@ -671,8 +690,11 @@ impl Builder<'_> {
         let sig: Vec<u32> = stmt.iter().copied().filter(|&i| !tokens[i as usize].kind.is_trivia()).collect();
         let words: Vec<String> = sig.iter().map(|&i| upper(text, &tokens[i as usize])).collect();
         match role {
-            Role::Open(BlockKind::Method | BlockKind::Constructor) => self.retag.push((sig[0], TokenKind::Keyword)),
-            Role::Close(BlockKind::Method | BlockKind::Constructor, _) => self.retag.push((sig[1], TokenKind::Keyword)),
+            Role::Open(BlockKind::Method | BlockKind::Constructor | BlockKind::Property) => {
+                let at = usize::from(words[0] == "STATIC");
+                self.retag.push((sig[at], TokenKind::Keyword));
+            }
+            Role::Close(BlockKind::Method | BlockKind::Constructor | BlockKind::Property, _) => self.retag.push((sig[1], TokenKind::Keyword)),
             _ => {}
         }
         for (n, &i) in sig.iter().enumerate() {
@@ -826,6 +848,10 @@ mod tests {
         assert_eq!(depths(src), vec![0, 1, 1, 2, 1, 1, 2, 3, 2, 1, 1, 2, 1, 1, 2, 1, 1, 1, 0, 0]);
         assert_eq!(messages("CLASS c\nCONSTRUCTOR(n AS LONG)\nEND CONSTRUCTOR\nEND CLASS\n"), Vec::<String>::new());
         assert_eq!(messages("CLASS c\nMETHOD m\nEND CLASS\n"), vec!["METHOD without END METHOD"]);
+        // PROPERTY and STATIC members; STATIC with a field opens nothing
+        let src = "CLASS c\nSTATIC n AS LONG = 1\nPROPERTY GET Size AS LONG\nSize = 2\nEND PROPERTY\nPROPERTY SET Size (v AS LONG)\nEXIT PROPERTY\nEND PROPERTY\nSTATIC SUB Hi\nEND SUB\nSTATIC METHOD Two ()\nEND METHOD\nEND CLASS\nproperty = 1\n";
+        assert_eq!(messages(src), Vec::<String>::new());
+        assert_eq!(depths(src), vec![0, 1, 1, 2, 1, 1, 2, 1, 1, 1, 1, 1, 0, 0]);
         assert_eq!(messages("CLASS c\nEND METHOD\nEND CLASS\n"), vec!["END METHOD without METHOD"]);
         // elsewhere both are names like any other
         assert_eq!(messages("method = 1: constructor = 2\nPRINT method\nSUB method\nEND SUB\nmethod\nEND method\n"), Vec::<String>::new());

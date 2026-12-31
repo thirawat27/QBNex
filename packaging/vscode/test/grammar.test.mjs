@@ -91,6 +91,17 @@ test('highlights QBasic/QB64/QBNex constructs', async () => {
     assert.equal(scopeOf(tokens, 'hi'), 'string.quoted.double.qbasic');
 });
 
+test('highlights the words of a CLASS', async () => {
+    const g = await loadGrammar();
+    const tokens = tokenize(g, ['CLASS Dog', '    PROPERTY GET Size AS LONG', '        Size = SUPER.Size', '    END PROPERTY', '    STATIC METHOD Make', 'DIM d AS NEW Dog(1)', 'IF d IS NOTHING THEN property = 1'].join('\n'));
+    assert.equal(scopeOf(tokens, 'PROPERTY GET'), 'storage.type.function.qbasic');
+    assert.equal(scopeOf(tokens, 'Make'), 'entity.name.function.qbasic');
+    assert.equal(scopeOf(tokens, 'SUPER'), 'variable.language.qbasic');
+    assert.equal(scopeOf(tokens, 'NEW'), 'keyword.operator.new.qbasic');
+    assert.equal(scopeOf(tokens, 'NOTHING'), 'constant.language.qbasic');
+    assert.equal(scopeOf(tokens, 'property'), 'variable.other.qbasic');
+});
+
 test('keywords inside names and strings are not keywords', async () => {
     const g = await loadGrammar();
     const tokens = tokenize(g, 'printer$ = "IF THEN"\nremark = endif.x');

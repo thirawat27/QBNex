@@ -3,7 +3,7 @@ SUB ExitCompilerProcess
     IF HasErrors% THEN PrintAllErrors: exitCode = 1
     IF compfailed <> 0 THEN exitCode = 1
     CleanupErrorHandler
-    CloseCompilerFiles -1
+    CloseCompilerFiles - 1
     SYSTEM exitCode
 END SUB
 

@@ -296,17 +296,18 @@ END CLASS
 `oop.class` (และ `oop.interface`) เก็บ runtime ที่โค้ดที่แปลงแล้วใช้ ส่วน
 `'$IMPORT:'qbnex'` ก็ import ให้ด้วย
 
-**การสร้าง object และการสืบทอด** `pet.Constructor "Buddy", 3, "Collie"` เรียก
-`CONSTRUCTOR` ของ class ของ `pet` class ลูกมี field และ method ของ class แม่ครบ
-และใช้ constructor ของแม่ด้วยถ้าไม่ได้เขียนเอง ถ้าเขียน `CONSTRUCTOR` เอง
-ต้องกำหนดค่า field ของแม่ด้วย
+**การสร้าง object การสืบทอด และการเขียนทับ** `NEW Dog(...)` สร้าง object แล้วเรียก
+`CONSTRUCTOR` ให้ ส่วน `DIM d AS NEW Dog(...)` และ `DIM d AS Dog = value` ประกาศพร้อม
+กำหนดค่าในบรรทัดเดียว class ลูกมี field, method และ constructor ของ class แม่ครบ method
+ที่ลูกเขียนใหม่จะแทนของแม่ รวมถึงตอนที่ method ของแม่เป็นฝ่ายเรียก `SUPER.Name` เรียก
+ของแม่ และ `SUPER(...)` เรียก constructor ของแม่
 
 <!-- docs-test: output -->
 ```basic
 '$IMPORT:'oop.class'
 
 CLASS Animal
-    Name AS STRING * 32
+    Name AS STRING
     Age AS INTEGER
 
     CONSTRUCTOR (petName AS STRING, petAge AS INTEGER)
@@ -314,45 +315,142 @@ CLASS Animal
         ME.Age = petAge
     END CONSTRUCTOR
 
-    FUNCTION Describe$ ()
-        Describe$ = RTRIM$(ME.Name) + " (age" + STR$(ME.Age) + ")"
-    END FUNCTION
+    METHOD Sound () AS STRING
+        Sound = "..."
+    END METHOD
+
+    METHOD Describe () AS STRING
+        Describe = ME.Name + " (age" + STR$(ME.Age) + ") says " + ME.Sound
+    END METHOD
 END CLASS
 
 CLASS Dog EXTENDS Animal
-    Breed AS STRING * 32
+    Breed AS STRING
 
     CONSTRUCTOR (petName AS STRING, petAge AS INTEGER, petBreed AS STRING)
-        ME.Name = petName
-        ME.Age = petAge
+        SUPER(petName, petAge)
         ME.Breed = petBreed
     END CONSTRUCTOR
 
-    FUNCTION Bark$ ()
-        Bark$ = "Woof!"
-    END FUNCTION
+    METHOD Sound () AS STRING
+        Sound = "Woof!"
+    END METHOD
+
+    METHOD Describe () AS STRING
+        Describe = SUPER.Describe + " and is a " + ME.Breed
+    END METHOD
 END CLASS
 
-DIM pet AS Dog
-pet.Constructor "Buddy", 3, "Collie"
-PRINT pet.Describe$()
-PRINT pet.Bark$()
-PRINT QBNEX_ObjectClassName$(pet.Header)
-PRINT QBNEX_ObjectIs&(pet.Header, "Animal")
+DIM pets(1 TO 2) AS Animal, i AS LONG
+pets(1) = NEW Animal("Someone", 5)
+pets(2) = NEW Dog("Buddy", 3, "Collie")
+FOR i = 1 TO 2
+    PRINT pets(i).Describe; pets(i) IS Dog
+NEXT
 ```
 
 ```text
-Buddy (age 3)
-Woof!
-Dog
--1
+Someone (age 5) says ... 0 
+Buddy (age 3) says Woof! and is a Collie-1 
 ```
 
-object จะรู้ class ของตัวเองเมื่อเรียก constructor หรือ method แรก ก่อนหน้านั้น
-`QBNEX_ObjectClassName$` เป็น `""` และ `QBNEX_ObjectIs&` เป็น 0
-method ของ class แม่เรียก method ของ class แม่เสมอ เช่น ถ้า `Dog` มี `Describe$` ของตัวเอง
-`pet.Describe$()` จะเรียกของ `Dog` แต่ method ที่สืบทอดจาก `Animal` ซึ่งเรียก
-`ME.Describe$()` จะยังได้ของ `Animal`
+method จะแทนกันเมื่อชื่อ ประเภท และชนิดของพารามิเตอร์ตรงกัน ถ้าพารามิเตอร์ต่างกันถือเป็น
+คนละ method และตัวที่ทำงานจะขึ้นกับชนิดของตัวแปร
+
+**object เป็นการอ้างอิง** `b = a` ทำให้ตัวแปรทั้งสองชี้ object เดียวกัน เหมือนใน
+JavaScript และ Python ถ้าต้องการสำเนาใช้ `a.Clone` (คัดลอก field ส่วน object ที่ field
+ชี้อยู่ยังใช้ร่วมกัน) พารามิเตอร์ก็ได้ object ตัวเดียวกัน procedure จึงแก้ field ได้ แต่การให้
+พารามิเตอร์ชี้ object อื่นไม่เปลี่ยนตัวแปรของผู้เรียก FUNCTION หรือ METHOD คืน object ได้
+เช่น `FUNCTION Make (n AS LONG) AS Dog` และเรียกต่อกันได้ เช่น `list.First.Rename "x"`
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'oop.class'
+
+CLASS Node
+    Value AS LONG
+    NextNode AS Node
+END CLASS
+
+DIM a AS Node, b AS Node, c AS Node
+a = NEW Node
+a.Value = 1
+b = a
+b.Value = 2
+c = a.Clone
+c.Value = 3
+PRINT a.Value; c.Value; a = b; a = c
+PRINT a.NextNode = NOTHING
+a.NextNode = c
+PRINT a.NextNode.Value
+```
+
+```text
+ 2  3 -1  0 
+-1 
+ 3 
+```
+
+- `NOTHING` คือไม่มี object การใช้ field หรือ method ของมันเป็น error 91
+  "The object is NOTHING"
+- `a = b` และ `a <> b` ในนิพจน์ หรือ `a IS b` และ `a IS NOT b` บอกว่าชี้ object เดียวกันหรือไม่
+  ส่วน `a IS Dog` บอกว่าเป็น `Dog` หรือ class ที่สืบทอดจากมันหรือไม่
+- `DIM d AS Dog` ใช้ได้ทันทีเหมือนเดิม object ถูกสร้างเมื่อใช้ครั้งแรกโดยไม่เรียก constructor
+  field ที่เป็น class ถูกสร้างพร้อม object ที่มีมัน ยกเว้นแบบที่จะสร้างต่อไม่รู้จบ
+  (`NextNode AS Node` ใน `Node`) จะเริ่มเป็น `NOTHING`
+- เก็บ object ของ class ลูกในที่ที่ประกาศเป็น class แม่ได้ ส่วนทางกลับกัน `d = a` เมื่อ
+  `d AS Dog` และ `a AS Animal` จะตรวจตอนโปรแกรมทำงาน เป็น error 13 ถ้า object นั้นไม่ใช่ `Dog`
+- หน่วยความจำของ object ถูกคืนเมื่อไม่มีอะไรชี้มันแล้ว object ที่ชี้กันเป็นวงจะอยู่จนจบโปรแกรม
+  ถ้าต้องการคืนก่อนให้กำหนด field ตัวหนึ่งเป็น `NOTHING`
+- object ไม่มีที่อยู่และขนาดตายตัว จึงใช้กับ `GET`, `PUT`, `_MEM`, `VARPTR` และ `COMMON` ไม่ได้
+
+**Property และสมาชิก STATIC** `PROPERTY GET` ทำงานเมื่ออ่านค่า และ `PROPERTY SET` ทำงานเมื่อ
+กำหนดค่า ถ้าไม่มี `PROPERTY SET` จะอ่านได้อย่างเดียว ถ้าเขียนแค่ `PROPERTY Name AS type` จะเท่ากับ
+`PROPERTY GET` field แบบ `STATIC` เป็นของ class ส่วน `STATIC SUB`, `FUNCTION` หรือ `METHOD`
+เรียกได้โดยไม่ต้องมี object (ไม่มี `ME`) ใช้ผ่านชื่อ class ส่วน `EXIT METHOD`, `EXIT PROPERTY`
+และ `EXIT CONSTRUCTOR` ใช้ออกก่อนจบ
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'oop.class'
+
+CLASS Account
+    Amount AS DOUBLE
+    STATIC Count AS LONG = 0
+
+    CONSTRUCTOR (start AS DOUBLE)
+        ME.Amount = start
+        Account.Count = Account.Count + 1
+    END CONSTRUCTOR
+
+    PROPERTY GET Balance AS DOUBLE
+        Balance = ME.Amount
+    END PROPERTY
+
+    PROPERTY SET Balance (value AS DOUBLE)
+        IF value < 0 THEN EXIT PROPERTY
+        ME.Amount = value
+    END PROPERTY
+
+    STATIC FUNCTION Empty () AS Account
+        Empty = NEW Account(0)
+    END FUNCTION
+END CLASS
+
+DIM a AS NEW Account(100), b AS Account
+b = Account.Empty
+b.Balance = 50
+b.Balance = -1
+PRINT a.Balance; b.Balance; Account.Count
+```
+
+```text
+ 100  50  2 
+```
+
+`QBNEX_ObjectClassName$(pet.Header)` ให้ชื่อ class ของ object และ
+`QBNEX_ObjectIs&(pet.Header, "Animal")` ตรวจจากชื่อ ก่อนที่ constructor หรือ method จะทำงาน
+กับ object นั้น ทั้งสองให้ `""` และ 0
 
 **Interface** `IMPLEMENTS IPet` ใน class บอกว่า class นั้นมี method ของ `IPet`
 ตรวจได้ด้วย `QBNEX_Implements&(pet.Header.ClassID, "IPet")`
@@ -411,7 +509,6 @@ x += 2
   [`utf8`](stdlib.md#utf8) และ [`regex`](stdlib.md#regex) แทน)
 - `_LIST` / `_DICT` ในตัวภาษา (ตอนนี้ใช้โมดูล [`collections`](stdlib.md#collections))
 - `_REGEX`, `_RANDOMSEED` และ UUID แบบ built-in
-- CLASS ใน QIR: virtual dispatch, `NEW`/`DELETE`, property, function
-  pointer (`@SubName`), overload ตามชนิด
-- `x += 1` (รวม `-=`, `*=`, `/=`), บรรทัด comment แบบ `# comment`,
-  `IMPORT module` ที่ไม่ใช้รูป `'$IMPORT:` และ `FUNCTION name (...) AS type`
+- function pointer (`@SubName`) และ overload ตามชนิด
+- `x += 1` (รวม `-=`, `*=`, `/=`), บรรทัด comment แบบ `# comment` และ
+  `IMPORT module` ที่ไม่ใช้รูป `'$IMPORT:`

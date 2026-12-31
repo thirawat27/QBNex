@@ -298,17 +298,19 @@ A method may be called without brackets (`pet.Speak`, `pet.Feed 3`,
 `oop.class` (and `oop.interface`) hold the runtime the
 lowered code uses; `'$IMPORT:'qbnex'` imports them too.
 
-**Creating objects and inheritance.** `pet.Constructor "Buddy", 3, "Collie"`
-calls the `CONSTRUCTOR` of the class of `pet`. A derived class has the fields
-and methods of its base class. It also has the constructor of its base class,
-unless it defines one; its own `CONSTRUCTOR` sets the base fields too.
+**Creating objects, inheritance and overriding.** `NEW Dog(...)` makes an object
+and calls its `CONSTRUCTOR`; `DIM d AS NEW Dog(...)` and `DIM d AS Dog = value` declare
+and assign at once. A derived class has the fields, methods and constructor of its base
+class. A method it defines again takes the place of the one of the base class, also when
+the base class calls it. `SUPER.Name` calls the one of the base class, and `SUPER(...)`
+its constructor.
 
 <!-- docs-test: output -->
 ```basic
 '$IMPORT:'oop.class'
 
 CLASS Animal
-    Name AS STRING * 32
+    Name AS STRING
     Age AS INTEGER
 
     CONSTRUCTOR (petName AS STRING, petAge AS INTEGER)
@@ -316,45 +318,144 @@ CLASS Animal
         ME.Age = petAge
     END CONSTRUCTOR
 
-    FUNCTION Describe$ ()
-        Describe$ = RTRIM$(ME.Name) + " (age" + STR$(ME.Age) + ")"
-    END FUNCTION
+    METHOD Sound () AS STRING
+        Sound = "..."
+    END METHOD
+
+    METHOD Describe () AS STRING
+        Describe = ME.Name + " (age" + STR$(ME.Age) + ") says " + ME.Sound
+    END METHOD
 END CLASS
 
 CLASS Dog EXTENDS Animal
-    Breed AS STRING * 32
+    Breed AS STRING
 
     CONSTRUCTOR (petName AS STRING, petAge AS INTEGER, petBreed AS STRING)
-        ME.Name = petName
-        ME.Age = petAge
+        SUPER(petName, petAge)
         ME.Breed = petBreed
     END CONSTRUCTOR
 
-    FUNCTION Bark$ ()
-        Bark$ = "Woof!"
-    END FUNCTION
+    METHOD Sound () AS STRING
+        Sound = "Woof!"
+    END METHOD
+
+    METHOD Describe () AS STRING
+        Describe = SUPER.Describe + " and is a " + ME.Breed
+    END METHOD
 END CLASS
 
-DIM pet AS Dog
-pet.Constructor "Buddy", 3, "Collie"
-PRINT pet.Describe$()
-PRINT pet.Bark$()
-PRINT QBNEX_ObjectClassName$(pet.Header)
-PRINT QBNEX_ObjectIs&(pet.Header, "Animal")
+DIM pets(1 TO 2) AS Animal, i AS LONG
+pets(1) = NEW Animal("Someone", 5)
+pets(2) = NEW Dog("Buddy", 3, "Collie")
+FOR i = 1 TO 2
+    PRINT pets(i).Describe; pets(i) IS Dog
+NEXT
 ```
 
 ```text
-Buddy (age 3)
-Woof!
-Dog
--1
+Someone (age 5) says ... 0 
+Buddy (age 3) says Woof! and is a Collie-1 
 ```
 
-An object gets its class from its constructor or from the first method called
-on it; before that, `QBNEX_ObjectClassName$` is `""` and `QBNEX_ObjectIs&` is 0.
-A method of the base class calls the methods of the base class: when `Dog` has a
-`Describe$` of its own, `pet.Describe$()` calls that one, but a method inherited
-from `Animal` that calls `ME.Describe$()` still gets the one of `Animal`.
+A method is replaced by one with the same name, kind and parameter types. One with other
+parameters is a different method: which one runs then depends on the type of the variable.
+
+**Objects are references.** `b = a` makes both variables name the same object, as in
+JavaScript and Python; `a.Clone` makes a copy (its fields are copied, the objects they
+name are shared). A parameter gets the object too: the procedure can change its fields,
+but giving the parameter another object does not change the variable of the caller.
+A FUNCTION or METHOD can give an object back, `FUNCTION Make (n AS LONG) AS Dog`, and calls
+can be chained: `list.First.Rename "x"`.
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'oop.class'
+
+CLASS Node
+    Value AS LONG
+    NextNode AS Node
+END CLASS
+
+DIM a AS Node, b AS Node, c AS Node
+a = NEW Node
+a.Value = 1
+b = a
+b.Value = 2
+c = a.Clone
+c.Value = 3
+PRINT a.Value; c.Value; a = b; a = c
+PRINT a.NextNode = NOTHING
+a.NextNode = c
+PRINT a.NextNode.Value
+```
+
+```text
+ 2  3 -1  0 
+-1 
+ 3 
+```
+
+- `NOTHING` is no object. Using a field or method of it is error 91, "The object is NOTHING".
+- `a = b` and `a <> b` in an expression, or `a IS b` and `a IS NOT b`, tell whether both name
+  the same object. `a IS Dog` tells whether it is a `Dog` or of a class that extends it.
+- `DIM d AS Dog` can be used at once, as before: the object is made at its first use, without
+  calling the constructor. A field of a class is made with the object that has it, but
+  one that could go on for ever (`NextNode AS Node` in `Node`) starts as `NOTHING`.
+- An object of a derived class can be stored where the base class is declared. The other way
+  round, `d = a` with `d AS Dog` and `a AS Animal`, is checked while the program runs: error
+  13 when the object is no `Dog`.
+- The memory of an object is freed with the last reference to it. Objects that name each other
+  in a ring stay until the program ends; set one of the fields to `NOTHING` to free them.
+- An object has no fixed address or size: `GET`, `PUT`, `_MEM`, `VARPTR` and `COMMON`
+  do not take one.
+
+**Properties and STATIC members.** `PROPERTY GET` runs when the property is read and
+`PROPERTY SET` when it gets a value; one without a `PROPERTY SET` is read-only. `PROPERTY Name AS
+type` alone is a `PROPERTY GET`. A `STATIC` field belongs to the class, and a
+`STATIC SUB`, `FUNCTION` or `METHOD` is called without an object (no `ME`); use them
+through the name of the class. `EXIT METHOD`, `EXIT PROPERTY` and `EXIT CONSTRUCTOR` leave early.
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'oop.class'
+
+CLASS Account
+    Amount AS DOUBLE
+    STATIC Count AS LONG = 0
+
+    CONSTRUCTOR (start AS DOUBLE)
+        ME.Amount = start
+        Account.Count = Account.Count + 1
+    END CONSTRUCTOR
+
+    PROPERTY GET Balance AS DOUBLE
+        Balance = ME.Amount
+    END PROPERTY
+
+    PROPERTY SET Balance (value AS DOUBLE)
+        IF value < 0 THEN EXIT PROPERTY
+        ME.Amount = value
+    END PROPERTY
+
+    STATIC FUNCTION Empty () AS Account
+        Empty = NEW Account(0)
+    END FUNCTION
+END CLASS
+
+DIM a AS NEW Account(100), b AS Account
+b = Account.Empty
+b.Balance = 50
+b.Balance = -1
+PRINT a.Balance; b.Balance; Account.Count
+```
+
+```text
+ 100  50  2 
+```
+
+`QBNEX_ObjectClassName$(pet.Header)` gives the name of the class of an object, and
+`QBNEX_ObjectIs&(pet.Header, "Animal")` checks it by name. Before a constructor or a method ran
+on the object, they give `""` and 0.
 
 **Interfaces.** `IMPLEMENTS IPet` in a class says that it has the methods of
 `IPet`; `QBNEX_Implements&(pet.Header.ClassID, "IPet")` checks it.
@@ -414,7 +515,6 @@ x += 2
   [`utf8`](stdlib.md#utf8) and [`regex`](stdlib.md#regex) modules).
 - Built-in `_LIST` / `_DICT` (today: the [`collections`](stdlib.md#collections) module).
 - `_REGEX`, `_RANDOMSEED` and UUIDs as built-ins.
-- CLASS in QIR: virtual dispatch, `NEW`/`DELETE`, properties; function
-  pointers (`@SubName`); overloading by type.
-- `x += 1` (and `-=`, `*=`, `/=`), `# comment` lines, `IMPORT module`
-  without the `'$IMPORT:` form and `FUNCTION name (...) AS type`.
+- Function pointers (`@SubName`) and overloading by type.
+- `x += 1` (and `-=`, `*=`, `/=`), `# comment` lines and `IMPORT module`
+  without the `'$IMPORT:` form.

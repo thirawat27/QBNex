@@ -1106,8 +1106,8 @@ impl<'a> Lw<'a> {
             StoreTy::Udt(u) => {
                 let i = self.ir.types.iter().position(|t| t.name == *u).ok_or_else(|| format!("unknown TYPE {u}"))?;
                 // (a temporary of the compiler, `$~T1`: SWAP copies the bytes of one of its
-                // two variables there, the strings stay theirs)
-                let own = !d.name.starts_with("$~") && !self.type_strs[i].at.is_empty();
+                // two variables there, the strings stay theirs; `$~O1` has an object of its own)
+                let own = !d.name.starts_with("$~T") && !self.type_strs[i].at.is_empty();
                 (MK::Udt, self.ir.types[i].size, if own { TYPE_STRS + i as u32 } else { NO_STRS })
             }
         };

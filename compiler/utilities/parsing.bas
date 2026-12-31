@@ -488,6 +488,9 @@ FUNCTION identifyvariable (a$, i, n, uboundlbound AS _BYTE, rewritten)
                     replaceelement a$, i, name$
                     identifyvariable = 1
                     t = id.t
+                    IF id.subfunc = 1 AND nextc = 46 THEN
+                        IF IrIsClass%(id.ret) THEN t = id.ret 'the variable of the result (evaluatename)
+                    END IF
                     'note: a UDT may or may not be followed by a period (eg. if whole udt is being referred to)
                     IF (t AND ISUDT) <> 0 AND nextc = 46 THEN identifyudtelements a$, i, n, t, first, rewritten
                     EXIT FUNCTION

@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- CLASS works as in JavaScript and Python: `NEW Dog(...)`, `NOTHING`, methods that a derived class replaces also when its base class calls them, `SUPER.Name` and `SUPER(...)`, `PROPERTY GET` and `PROPERTY SET`, `STATIC` fields and methods, `a IS Dog`, `a.Clone`, `DIM d AS NEW Dog(...)`, calls one after the other (`a.Add(1).Add(2)`), and classes with fields of their own class (lists and trees). The memory of an object is freed with the last reference to it. See [CLASS](docs/manual/en/language.md) in the manual.
+- `FUNCTION name (...) AS type`, also for a FUNCTION that gives an object of a CLASS.
+- The editor knows `PROPERTY` and `STATIC` members, what follows `SUPER.` and the name of a class, and variables declared with `AS NEW`.
+
 ### Changed
 
+- **A variable of a CLASS is a reference.** `b = a` makes both name the same object; it copied the fields. Write `b = a.Clone` for a copy. `DIM d AS Dog` is ready to use as before, and a plain `TYPE` is copied as before. `GET`, `PUT`, `_MEM`, `VARPTR` and `COMMON` do not take an object any more.
+- A method that a derived class has too is called for its objects everywhere, also from a method of the base class.
 - New showcase again: twenty programs in `examples/showcase` replace the thirteen of 3.1.0, with new pictures, and a video and its music made by them. Four of them look and work as in the QBasic years: `skyline.bas`, `ledger.bas`, `blocks.bas` and `bricks.bas`. `solarsystem.bas`, `torus3d.bas` and `sort3d.bas` by [Gokipp](https://github.com/Gokipp) stay as they are.
 - The README is a short front page. The statement tables, code examples, Docker guide, compiler messages and troubleshooting are pages of the manual now, in English and Thai, and what is for developers is in `CONTRIBUTING.md` and `docs/dev`. Its moving picture is a WebP with 30 frames a second, sharper and smaller than the GIF.
 

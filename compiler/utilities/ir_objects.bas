@@ -27,6 +27,12 @@ FUNCTION IrIsSelf% (p$)
     IF LEN(IrSelfVar) > 0 AND LEFT$(p$, 1) = "V" THEN IrIsSelf% = (IrPart$(p$, 2) = IrSelfVar)
 END FUNCTION
 
+FUNCTION IrIsOwnObject%
+    'id is the FUNCTION being compiled and gives an object: without brackets its name is the
+    'variable of the result
+    IF IrIsClass%(id.ret) THEN IrIsOwnObject% = (RTRIM$(id.callname) = subfunc)
+END FUNCTION
+
 FUNCTION IrNil$
     IrNil$ = IrConst$("i64", "-9223372036854775808")
 END FUNCTION
@@ -74,6 +80,8 @@ END SUB
 FUNCTION IrObjPtr$ (p$, u AS LONG)
     DIM b$, o$, h$, d$, l$
     IF IrIsSelf%(p$) THEN IrObjPtr$ = IrSelfReg: EXIT FUNCTION
+    'the element whose address was left for later holds the object
+    IF LEN(IrAaddrHeld) THEN IrE IrAaddrHeld: IrAaddrHeld = ""
     IF LEFT$(p$, 1) = "V" THEN b$ = IrAddr$(p$): o$ = "0" ELSE b$ = IrPart$(p$, 2): o$ = IrPart$(p$, 3)
     l$ = "~U" + str2$(IrNew)
     h$ = IrReg$: IrE "ld.i64 " + h$ + " " + b$ + " " + o$

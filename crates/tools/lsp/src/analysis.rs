@@ -58,7 +58,7 @@ impl Symbol {
     /// METHOD with a type suffix.
     pub fn is_function_method(&self) -> bool {
         self.kind == SymbolKind::Method
-            && (qb_syntax::strip_suffix(&self.name) != self.name || self.detail.get(..8).is_some_and(|w| w.eq_ignore_ascii_case("FUNCTION")))
+            && (qb_syntax::strip_suffix(&self.name) != self.name || self.type_name.is_some() || self.detail.get(..8).is_some_and(|w| w.eq_ignore_ascii_case("FUNCTION")))
     }
 }
 
@@ -443,7 +443,11 @@ fn is_name(k: TokenKind) -> bool {
 
 /// The fields a line of a TYPE or CLASS declares: `x AS LONG`, or `AS LONG x, y`.
 fn fields(p: &Parse, stmt: &Node) -> Vec<Symbol> {
-    let sig = sig_tokens(p, stmt);
+    let mut sig = sig_tokens(p, stmt);
+    // `STATIC count AS LONG`, one for all objects
+    if sig.len() > 2 && sig[0].2.eq_ignore_ascii_case("STATIC") && !sig[1].2.eq_ignore_ascii_case("AS") {
+        sig.remove(0);
+    }
     let is = |i: usize, word: &str| sig.get(i).is_some_and(|t| t.2.eq_ignore_ascii_case(word));
     let (ty, names) = if is(0, "AS") {
         let ty = if is(1, "_UNSIGNED") { 2 } else { 1 };
@@ -489,6 +493,25 @@ fn block_symbol(p: &Parse, block: &Node, kind: SymbolKind, name: usize) -> Optio
     })
 }
 
+/// The symbol of a member of a CLASS that is called: `STATIC FUNCTION name`,
+/// `PROPERTY GET name`, ... Its type is what it gives, `(...) AS type`.
+fn member_symbol(p: &Parse, block: &Node, member: BlockKind) -> Option<Symbol> {
+    let sig = sig_tokens(p, block.header()?);
+    let is = |i: usize, words: &[&str]| sig.get(i).is_some_and(|t| words.iter().any(|w| t.2.eq_ignore_ascii_case(w)));
+    let mut name = usize::from(member != BlockKind::Constructor) + usize::from(is(0, &["STATIC"]));
+    if member == BlockKind::Property && is(name, &["GET", "SET", "LET"]) && sig.get(name + 1).is_some_and(|t| is_name(t.0)) && !is(name + 1, &["AS"]) {
+        name += 1;
+    }
+    let mut s = block_symbol(p, block, SymbolKind::Method, name)?;
+    if let [.., before, ty] = &sig[..]
+        && before.2.eq_ignore_ascii_case("AS")
+        && is_name(ty.0)
+    {
+        s.type_name = Some(ty.2.clone());
+    }
+    Some(s)
+}
+
 /// `within`: the innermost block around `node`.
 fn collect_defs(p: &Parse, node: &Node, out: &mut Vec<Symbol>, procedures: &mut Vec<Procedure>, within: Option<BlockKind>, scope: Option<&Range<usize>>) {
     let in_library = within == Some(BlockKind::DeclareLibrary);
@@ -529,7 +552,7 @@ fn collect_defs(p: &Parse, node: &Node, out: &mut Vec<Symbol>, procedures: &mut 
                     for part in child.child_nodes().filter(|n| n.kind == NodeKind::Body).flat_map(Node::child_nodes) {
                         match part.kind {
                             NodeKind::Block(member) if member.is_procedure() => {
-                                s.children.extend(block_symbol(p, part, SymbolKind::Method, usize::from(member != BlockKind::Constructor)));
+                                s.children.extend(member_symbol(p, part, member));
                             }
                             NodeKind::Statement(_) => s.children.extend(fields(p, part)),
                             _ => {}
@@ -676,6 +699,10 @@ fn statement_defs(p: &Parse, stmt: &Node, out: &mut Vec<Symbol>, in_library: boo
                 }
                 let up = t.2.to_ascii_uppercase();
                 if after_as {
+                    // DIM d AS NEW Dog(...)
+                    if up == "NEW" && sig.get(i + 1).is_some_and(|n| n.0 == TokenKind::Ident) {
+                        continue;
+                    }
                     after_as = false;
                     if is_name(t.0) {
                         match own_var.filter(|_| !expect_name) {

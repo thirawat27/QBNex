@@ -1236,8 +1236,8 @@ SUB ClassSyntax_RegisterScopeVar (varName$, typeName$)
     varName$ = StdLib_TrimBlank$(varName$)
     typeName$ = StdLib_TrimBlank$(typeName$)
     IF LEN(varName$) = 0 OR LEN(typeName$) = 0 THEN EXIT SUB
-    'a name starts with a letter (not "1" of "a(1 TO 9, 1 TO 9)")
-    IF UCASE$(LEFT$(varName$, 1)) < "A" OR UCASE$(LEFT$(varName$, 1)) > "Z" THEN EXIT SUB
+    'a name starts with a letter or _ (not "1" of "a(1 TO 9, 1 TO 9)")
+    IF LEFT$(varName$, 1) <> "_" AND (UCASE$(LEFT$(varName$, 1)) < "A" OR UCASE$(LEFT$(varName$, 1)) > "Z") THEN EXIT SUB
     IF ClassSyntax_FindRegistryClass&(typeName$) = 0 THEN
         'a variable of a TYPE: x.Method(...) calls TypeName_Method (ClassSyntax_TypeMethod$)
         IF LEFT$(typeName$, 1) = "_" OR ClassSyntax_FindUDTIndex&(typeName$) = 0 THEN EXIT SUB

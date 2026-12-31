@@ -280,7 +280,9 @@ FUNCTION evaluatename (a$, i, n, l$, r$, typ AS LONG)
                     EXIT FUNCTION
                 END IF
             END IF
-            IF id.subfunc = 1 THEN
+            own = 0
+            IF id.subfunc = 1 AND bracket = 0 THEN own = IrIsOwnObject%
+            IF id.subfunc = 1 AND own = 0 THEN
                 constequation = 0
                 IF bracket = 0 THEN r$ = evaluatefunc("", 0, typ): EXIT FUNCTION
                 last = matchingbracket(a$, i + 2, n, commas)

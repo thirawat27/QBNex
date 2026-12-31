@@ -690,6 +690,12 @@ impl Server {
         {
             return Some(class.name.clone());
         }
+        // `SUPER.` the class it extends
+        if base == "SUPER"
+            && let Some(class) = doc.analysis.class_at(off)
+        {
+            return class.type_name.clone();
+        }
         let typed = |s: &&Symbol| s.kind == SymbolKind::Variable && s.type_name.is_some();
         doc.analysis
             .named(&base, Some(off))
@@ -697,7 +703,12 @@ impl Server {
             .filter(typed)
             .find(|s| s.scope.is_some())
             .or_else(|| files.iter().flat_map(|d| d.analysis.named(&base, None)).find(typed))
-            .and_then(|s| s.type_name.clone())
+            .map(|s| s.type_name.clone())
+            // `Dog.` the STATIC members of a class
+            .unwrap_or_else(|| {
+                let class = |s: &&Symbol| s.kind == SymbolKind::Class;
+                files.iter().flat_map(|d| d.analysis.named(&base, None)).find(class).map(|s| s.name.clone())
+            })
     }
 
     /// Members of a TYPE or CLASS defined in the file set, those of its base classes
@@ -1605,6 +1616,45 @@ END SUB
         assert_eq!(tree, vec![own("Shape", &["x", "y", "Move"]), own("Circle", &["r", "CONSTRUCTOR", "Area&"]), own("Move", &[])]);
         assert_eq!(symbols[0].kind, lt::SymbolKind::CLASS);
         assert_eq!(symbols[0].children.as_ref().unwrap()[2].kind, lt::SymbolKind::METHOD);
+    }
+
+    #[test]
+    fn properties_static_members_and_super_have_members() {
+        let src = "CLASS Base
+  n AS LONG
+  STATIC count AS LONG = 1
+  PROPERTY GET Size AS LONG
+    Size = ME.n
+  END PROPERTY
+END CLASS
+CLASS Part EXTENDS Base
+  STATIC FUNCTION Make (n AS LONG) AS Part
+    Make = NEW Part
+  END FUNCTION
+  METHOD Next () AS Base
+    PRINT SUPER.Size
+  END METHOD
+END CLASS
+DIM p AS NEW Part
+PRINT p.Size; Part.count
+";
+        let server = open(src);
+        assert!(server.docs[&uri_key("untitled:c")].parse.diagnostics.is_empty());
+        let labels = |line, character| -> Vec<String> {
+            match server.completion("untitled:c", lt::Position { line, character }, true) {
+                lt::CompletionResponse::Array(a) => a.into_iter().map(|i| i.label).collect(),
+                lt::CompletionResponse::List(l) => l.items.into_iter().map(|i| i.label).collect(),
+            }
+        };
+        let base = ["n", "count", "Size"];
+        assert_eq!(labels(12, 16), base, "SUPER.");
+        assert_eq!(labels(16, 8), ["Make", "Next", "n", "count", "Size"], "a variable AS NEW Part");
+        assert_eq!(labels(16, 19), ["Make", "Next", "n", "count", "Size"], "the class");
+        let def = |line, character| -> Vec<(u32, u32)> {
+            server.definition("untitled:c", lt::Position { line, character }).iter().map(|l| (l.range.start.line, l.range.start.character)).collect()
+        };
+        assert_eq!(def(16, 9), vec![(3, 15)]);
+        assert_eq!(def(16, 20), vec![(2, 9)]);
     }
 
     #[test]
