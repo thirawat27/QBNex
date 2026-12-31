@@ -20,78 +20,130 @@
 
 The video and every picture below are the frames the programs in
 [`examples/showcase`](examples/showcase) drew, compiled unchanged with `qb`. The music of the
-video is made by one of them too. Try them yourself:
+video is made by one of them too. (The pictures that build up slowly are shown faster.)
+Try them yourself:
 
 วิดีโอและทุกภาพด้านล่างคือเฟรมที่โปรแกรมใน [`examples/showcase`](examples/showcase) วาดขึ้นเอง
-คอมไพล์ด้วย `qb` โดยไม่แก้อะไร แม้แต่เพลงในวิดีโอก็สร้างจากโปรแกรมในชุดนี้ ลองรันเองได้เลย:
+คอมไพล์ด้วย `qb` โดยไม่แก้อะไร แม้แต่เพลงในวิดีโอก็สร้างจากโปรแกรมในชุดนี้
+(ภาพที่ค่อยๆ สะสมจะแสดงเร็วกว่าจริง) ลองรันเองได้เลย:
 
 ```bash
-qb examples/showcase/highlands.bas -o highlands
+qb examples/showcase/neoncity.bas -o neoncity
 ```
+
+**Straight from the QBasic years / กลิ่นอายยุค QBasic**
+
+The kind of program you typed in from a magazine, written with `SCREEN 0`, `9`, `12` and `13`, `PLAY`,
+`PCOPY`, `PALETTE` and `RANDOM` files. The games play by themselves until you press a key.
+
+โปรแกรมแบบที่คุ้นตาในยุคนั้น เขียนด้วยคำสั่ง QBasic เดิม เกมจะเล่นเองจนกว่าจะกดปุ่ม
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/showcase/highlands.png" alt="A flight over snowy mountains and lakes"></td>
-    <td width="50%"><img src="assets/showcase/voxels.png" alt="An island of blocks with trees, water and clouds"></td>
+    <td width="50%"><img src="assets/showcase/skyline.png" alt="Two gorillas on the roofs of a city, one of them hit by a banana"></td>
+    <td width="50%"><img src="assets/showcase/ledger.png" alt="A blue text screen with the income and expenses of a shop"></td>
   </tr>
   <tr>
-    <td valign="top"><b>Highlands</b> (<a href="examples/showcase/highlands.bas">highlands.bas</a>)<br>A flight over endless mountains, lakes and clouds. There is no model and no picture file: a WGSL shader (<code>_SHADER</code>) makes the land from noise and marches a ray through it for every pixel, while BASIC flies the camera and moves the sun.</td>
-    <td valign="top"><b>Voxel island</b> (<a href="examples/showcase/voxels.bas">voxels.bas</a>)<br>Beaches, meadows, peaks and trees made of blocks. BASIC makes the land, paints the block textures and builds the meshes (<code>_MESH*</code>); the GPU draws them while the sun goes round. Fly with WASD.</td>
+    <td valign="top"><b>Skyline duel</b> (<a href="examples/showcase/skyline.bas">skyline.bas</a>)<br>Two gorillas throw bananas over the roofs, and the wind joins in. Type the angle and the speed, as in 1991. <code>SCREEN 9</code>, page flipping and music with <code>PLAY</code>.</td>
+    <td valign="top"><b>Shop ledger</b> (<a href="examples/showcase/ledger.bas">ledger.bas</a>)<br>The accounts program every small business had somebody write: money in, money out, the balance, forms and a report with charts, all in the text screen. The entries are records of a <code>TYPE</code> in a <code>RANDOM</code> file.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/showcase/neonrush.png" alt="Neon Rush, an arcade racing game at sunset"></td>
-    <td width="50%"><img src="assets/showcase/dungeon.png" alt="A torch-lit dungeon in first person"></td>
+    <td width="50%"><img src="assets/showcase/blocks.png" alt="A falling blocks puzzle with bevelled blocks in sixteen colours"></td>
+    <td width="50%"><img src="assets/showcase/bricks.png" alt="A wall of bricks in rainbow colours above a bat and a ball"></td>
   </tr>
   <tr>
-    <td valign="top"><b>Neon Rush</b> (<a href="examples/showcase/neonrush.bas">neonrush.bas</a>)<br>An arcade racer with hills, bends and traffic, drawn strip by strip like the classics of the 80s. It drives itself until you press a key.</td>
-    <td valign="top"><b>The dungeon</b> (<a href="examples/showcase/dungeon.bas">dungeon.bas</a>)<br>A ray caster with textured walls, floor and ceiling, flickering torches and a new maze every time. Every texture is painted by the program.</td>
+    <td valign="top"><b>Falling blocks</b> (<a href="examples/showcase/blocks.bas">blocks.bas</a>)<br>The puzzle that emptied offices, in the sixteen colours of <code>SCREEN 12</code>. The computer waits for four rows at once.</td>
+    <td valign="top"><b>Brick wall</b> (<a href="examples/showcase/bricks.bas">bricks.bas</a>)<br>Bat, ball and a wall to knock down, in <code>SCREEN 13</code> with its 256 colours set by <code>PALETTE</code>. Play with the mouse or the arrows.</td>
+  </tr>
+</table>
+
+**What it can do today / สิ่งที่ทำได้ในวันนี้**
+
+<table>
+  <tr>
+    <td width="50%"><img src="assets/showcase/blackhole.png" alt="A black hole with a glowing disc of gas bent around it"></td>
+    <td width="50%"><img src="assets/showcase/neoncity.png" alt="A wet city street at night with neon signs and flying cars"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/showcase/physics3d.png" alt="A sheet of silk falling over a ball"></td>
-    <td width="50%"><img src="assets/showcase/galaxy.png" alt="Two galaxies tearing each other apart"></td>
+    <td valign="top"><b>Black hole</b> (<a href="examples/showcase/blackhole.bas">blackhole.bas</a>)<br>Light bends around the hole, so the far side of the glowing disc is seen above and below it. Nothing is faked: a WGSL shader (<code>_SHADER</code>) follows every ray step by step through curved space.</td>
+    <td valign="top"><b>Neon city</b> (<a href="examples/showcase/neoncity.bas">neoncity.bas</a>)<br>Rain, signs, flying cars and a street that mirrors them all. Every tower and every window comes from a few lines of arithmetic, not from a model or a picture file.</td>
   </tr>
   <tr>
-    <td valign="top"><b>Physics in 3D</b> (<a href="examples/showcase/physics3d.bas">physics3d.bas</a>)<br>Three simulations worked out in BASIC and drawn on the GPU: silk of 2,809 points, 240 dominoes on a spiral, and 60 double pendulums that start 0.0002 degrees apart.</td>
-    <td valign="top"><b>Colliding galaxies</b> (<a href="examples/showcase/galaxy.bas">galaxy.bas</a>)<br>24,000 stars and two heavy cores. The arms and the bridge between the galaxies are not drawn: they are what gravity does.</td>
+    <td width="50%"><img src="assets/showcase/ocean.png" alt="A sailing ship on the open sea at sunset"></td>
+    <td width="50%"><img src="assets/showcase/aurora.png" alt="Green and violet northern lights over a frozen lake"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/showcase/pathtracer.png" alt="A room lit by one lamp, with a glass and a mirror ball"></td>
-    <td width="50%"><img src="assets/showcase/fluid.png" alt="Coloured ink swirling in water"></td>
+    <td valign="top"><b>Open sea</b> (<a href="examples/showcase/ocean.bas">ocean.bas</a>)<br>Thirty layers of rolling swell, foam, clouds and a low sun, with a sailing ship that rides the waves.</td>
+    <td valign="top"><b>Northern lights</b> (<a href="examples/showcase/aurora.bas">aurora.bas</a>)<br>Curtains of light over snowy peaks, and all of it once more in the cracked ice of the lake.</td>
   </tr>
   <tr>
-    <td valign="top"><b>Path tracer</b> (<a href="examples/showcase/pathtracer.bas">pathtracer.bas</a>)<br>Every pixel follows real light paths on the processor, so soft shadows and the colour the walls bleed onto the floor come out by themselves. The hot loops run through the Cranelift JIT.</td>
-    <td valign="top"><b>Ink in water</b> (<a href="examples/showcase/fluid.bas">fluid.bas</a>)<br>A real fluid simulation (stable fluids), solved in BASIC for every frame. Drag the mouse to stir.</td>
+    <td width="50%"><img src="assets/showcase/jewels.png" alt="Five cut gems on black glass"></td>
+    <td width="50%"><img src="assets/showcase/clockwork.png" alt="Brass wheels of a watch behind a blue dial"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/showcase/garden.png" alt="A night garden with a moon, fireflies and a pond"></td>
-    <td width="50%"><img src="assets/showcase/fractals.png" alt="A deep zoom into the Mandelbrot set"></td>
+    <td valign="top"><b>Jewels</b> (<a href="examples/showcase/jewels.bas">jewels.bas</a>)<br>Five cut stones on black glass. Every ray is bent, split into colours and reflected inside the stone up to eight times, as in a real brilliant. The shader takes some seconds to start.</td>
+    <td valign="top"><b>Clockwork</b> (<a href="examples/showcase/clockwork.bas">clockwork.bas</a>)<br>The wheels of a watch in brass, gold and steel. The teeth really mesh, and the hands show the time of the computer.</td>
   </tr>
   <tr>
-    <td valign="top"><b>Night garden</b> (<a href="examples/showcase/garden.bas">garden.bas</a>)<br>Seven plants grow from a few rewriting rules in <code>DATA</code> lines and sway in the wind; the pond mirrors them. A good first look at recursion.</td>
-    <td valign="top"><b>Fractal explorer</b> (<a href="examples/showcase/fractals.bas">fractals.bas</a>)<br>A dive into the Mandelbrot set in double precision. Zoom with the wheel, drag to move, J for the Julia set under the mouse.</td>
+    <td width="50%"><img src="assets/showcase/mandelbulb.png" alt="A three-dimensional fractal in rose and copper"></td>
+    <td width="50%"><img src="assets/showcase/cathedral.png" alt="A golden hall full of square holes, over a floor of water"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/showcase/opsboard.png" alt="A live dashboard with gauges, a chart and a heat map"></td>
-    <td width="50%"><img src="assets/showcase/qbcalc.png" alt="A spreadsheet in text mode"></td>
+    <td valign="top"><b>Mandelbulb</b> (<a href="examples/showcase/mandelbulb.bas">mandelbulb.bas</a>)<br>The Mandelbrot formula in three dimensions: a shape with detail at every size, and light that shines out of its deepest folds.</td>
+    <td valign="top"><b>The endless cathedral</b> (<a href="examples/showcase/cathedral.bas">cathedral.bas</a>)<br>A cube with square holes, smaller holes in what is left, and so on: the Menger sponge, repeated for ever. Lamps, shadows, fog and a floor of water make halls of it that nobody has modelled.</td>
   </tr>
   <tr>
-    <td valign="top"><b>Live dashboard</b> (<a href="examples/showcase/opsboard.bas">opsboard.bas</a>)<br>Gauges, a scrolling chart, a heat map of 128 machines, a ring chart and a log, drawn at twice the size and scaled down for smooth lines.</td>
-    <td valign="top"><b>Spreadsheet in text mode</b> (<a href="examples/showcase/qbcalc.bas">qbcalc.bas</a>)<br>Formulas such as <code>=SUM(B4:B9)</code> and <code>=IF(...)</code>, sorting, saving and bars, drawn with CP437 box characters and the 8x16 VGA font.</td>
+    <td width="50%"><img src="assets/showcase/starstorm.png" alt="A space shooter: a boss fires spirals of coloured shots"></td>
+    <td width="50%"><img src="assets/showcase/isocity.png" alt="An island town seen from above at dusk"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/showcase/demo.png" alt="A megademo with a logo of light over a star field"></td>
+    <td valign="top"><b>Star storm</b> (<a href="examples/showcase/starstorm.bas">starstorm.bas</a>)<br>A space shooter in the “bullet storm” style, with a boss of three moods and up to 1,500 shots in the air. It plays by itself until you press an arrow key.</td>
+    <td valign="top"><b>Little city</b> (<a href="examples/showcase/isocity.bas">isocity.bas</a>)<br>An island town at dusk. Every house, tower and tree is drawn by the program, and the cars keep to their lanes. Pick a tool, click a square and build.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/showcase/studio.png" alt="A music workstation with tracks, notes, meters and a mixer"></td>
+    <td width="50%"><img src="assets/showcase/delver.png" alt="A dungeon drawn with coloured characters and lit by lava"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Studio</b> (<a href="examples/showcase/studio.bas">studio.bas</a>)<br>A small music workstation. The song is synthesised sample by sample for <code>_SNDRAW</code>, and every meter, wave and note shows what is being heard. It is the music of the video above.</td>
+    <td valign="top"><b>Delver</b> (<a href="examples/showcase/delver.bas">delver.bas</a>)<br>A dungeon crawler drawn with nothing but the 256 characters of 1981. Torches, lava and crystals throw coloured light that walls really stop. It explores by itself until you take over.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/showcase/flame.png" alt="A fractal flame of fine white, gold and blue veils"></td>
+    <td width="50%"><img src="assets/showcase/attractor.png" alt="A sphere of fine violet and gold threads"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Fractal flame</b> (<a href="examples/showcase/flame.bas">flame.bas</a>)<br>One point jumps about by a few random rules, hundreds of millions of times; the picture is only the count of where it landed. All of it runs on the processor, in plain BASIC.</td>
+    <td valign="top"><b>Strange attractors</b> (<a href="examples/showcase/attractor.bas">attractor.bas</a>)<br>Three short equations push a point through space for ever, and it never comes back to the same place. Five of them to look at, from any side.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/showcase/nebula.png" alt="A cloud of violet and gold light, like a nebula"></td>
+    <td width="50%"><img src="assets/showcase/silk.png" alt="Thousands of shining threads that flow like cloth"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Nebula</b> (<a href="examples/showcase/nebula.bas">nebula.bas</a>)<br>The Mandelbrot set from the other side (the “Buddhabrot”): points that escape leave a trace of everywhere they went. Short, middle and long journeys expose the three colours.</td>
+    <td valign="top"><b>Silk</b> (<a href="examples/showcase/silk.bas">silk.bas</a>)<br>Tens of thousands of threads follow an invisible wind. Each is faint; where many run side by side they shine like cloth.</td>
+  </tr>
+</table>
+
+**By the community / ผลงานจากชุมชน**
+
+These three were written by [**Gokipp**](https://github.com/Gokipp). Thank you! /
+สามโปรแกรมนี้เขียนโดย [**Gokipp**](https://github.com/Gokipp) ขอบคุณมากครับ
+
+<table>
+  <tr>
     <td width="50%"><img src="assets/showcase/solarsystem.png" alt="The solar system in 3D: the Sun, the orbits and all eight planets"></td>
-  </tr>
-  <tr>
-    <td valign="top"><b>Megademo</b> (<a href="examples/showcase/demo.bas">demo.bas</a>)<br>Six parts in the spirit of the demo scene, in time with a tune that is synthesised sample by sample for <code>_SNDRAW</code>. It is the music of the video above.</td>
-    <td valign="top"><b>Solar system</b> (<a href="examples/showcase/solarsystem.bas">solarsystem.bas</a>, by <a href="https://github.com/Gokipp">Gokipp</a>)<br>The Sun and eight planets with procedural textures and real orbital periods, starting near where they are today, six moons, the rings of Saturn and Uranus and a turning star sky. Follow a planet with 1-8 for its facts.</td>
-  </tr>
-  <tr>
     <td width="50%"><img src="assets/showcase/torus3d.png" alt="A torus of coloured tiles in 3D"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Solar system</b> (<a href="examples/showcase/solarsystem.bas">solarsystem.bas</a>, by <a href="https://github.com/Gokipp">Gokipp</a>)<br>The Sun and eight planets with procedural textures and real orbital periods, starting near where they are today, six moons, the rings of Saturn and Uranus and a turning star sky. Follow a planet with 1-8 for its facts.</td>
+    <td valign="top"><b>Classic demos in real 3D</b> (<a href="examples/showcase/torus3d.bas">torus3d.bas</a>, by <a href="https://github.com/Gokipp">Gokipp</a>)<br>The QBasic TORUS demo as a 3D mesh with the same menu. The palette cycling and tile borders are a small WGSL shader (<code>_SHADER</code>, <code>_SHADERPARAM</code>).</td>
+  </tr>
+  <tr>
     <td width="50%"><img src="assets/showcase/sort3d.png" alt="Forty 3D bars sorted by Shell sort"></td>
   </tr>
   <tr>
-    <td valign="top"><b>Classic demos in real 3D</b> (<a href="examples/showcase/torus3d.bas">torus3d.bas</a>, by <a href="https://github.com/Gokipp">Gokipp</a>)<br>The QBasic TORUS demo as a 3D mesh with the same menu. The palette cycling and tile borders are a small WGSL shader (<code>_SHADER</code>, <code>_SHADERPARAM</code>).</td>
     <td valign="top"><b>Sorting algorithms</b> (<a href="examples/showcase/sort3d.bas">sort3d.bas</a>, by <a href="https://github.com/Gokipp">Gokipp</a>)<br>The QuickBASIC SORTDEMO with lit 3D bars on a floor: insertion, bubble, heap, exchange, shell and quick sort, with the original menu, timing and sound.</td>
   </tr>
 </table>
@@ -420,7 +472,7 @@ The compiler can be run as either `qb` or `qbnex`. Without `-o` the executable g
 the source file; use `-o` to put it somewhere else.
 
 `qb run hello.bas` compiles and runs the program in one step. The programs in `examples` are
-there to try too: `qb run examples/showcase/neonrush.bas`.
+there to try too: `qb run examples/showcase/starstorm.bas`.
 
 **3. Run the executable:**
 ```bash
@@ -2378,6 +2430,7 @@ QBNex is based on QB64; the parts that come from it keep their MIT license ([lic
 - **QBasic/QuickBASIC** - The original BASIC implementation by Microsoft that inspired this project
 - **QB64** - Modern QBasic compiler that served as the foundation for QBNex
 - **FreeGLUT, miniaudio, FreeType, STB Image, GLEW** - The libraries the QB64 runtime was built on; the QBNex runtime now uses Rust crates instead (winit, softbuffer, cpal, Symphonia, skrifa, png, zune-jpeg, wgpu, Cranelift and more, see `licenses/THIRD_PARTY.TXT`)
+- **[Gokipp](https://github.com/Gokipp)** - Wrote the showcase programs `solarsystem.bas`, `torus3d.bas` and `sort3d.bas`, and reported bugs in the compiler and the runtime
 - **Contributors** - Everyone who has contributed code, documentation, or feedback to this project
 
 ---

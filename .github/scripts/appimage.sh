@@ -141,20 +141,20 @@ cat > "$app/usr/share/metainfo/$id.appdata.xml" <<EOF
   </provides>
   <screenshots>
     <screenshot type="default">
-      <caption>A flight over mountains, drawn by a BASIC program with a shader</caption>
-      <image>$shots/highlands.png</image>
+      <caption>A city street in the rain, drawn by a BASIC program with a shader</caption>
+      <image>$shots/neoncity.png</image>
     </screenshot>
     <screenshot>
-      <caption>Neon Rush, an arcade game written in BASIC</caption>
-      <image>$shots/neonrush.png</image>
+      <caption>Star storm, a space shooter written in BASIC</caption>
+      <image>$shots/starstorm.png</image>
     </screenshot>
     <screenshot>
-      <caption>A spreadsheet in text mode, as QuickBASIC programs looked</caption>
-      <image>$shots/qbcalc.png</image>
+      <caption>A music workstation: the program synthesises the song it shows</caption>
+      <image>$shots/studio.png</image>
     </screenshot>
     <screenshot>
-      <caption>A sheet of silk falls over a ball: physics in BASIC, drawn on the GPU</caption>
-      <image>$shots/physics3d.png</image>
+      <caption>An island town to build with the mouse</caption>
+      <image>$shots/isocity.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>

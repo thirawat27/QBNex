@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- New showcase again: twenty programs in `examples/showcase` replace the thirteen of 3.1.0, with new pictures, and a video and its music made by them. Four of them look and work as in the QBasic years: `skyline.bas`, `ledger.bas`, `blocks.bas` and `bricks.bas`. `solarsystem.bas`, `torus3d.bas` and `sort3d.bas` by [Gokipp](https://github.com/Gokipp) stay as they are.
+
 ## [3.1.0] - 2026-12-31
 
 ### Added
