@@ -675,6 +675,7 @@ FUNCTION ClassSyntax_ProgramLine$ (rawLine$)
     DIM dispatched$
     DIM extended$
     DIM commentText$
+    DIM unnumbered$
     DIM settled AS LONG
 
     'Statement extensions (ENUM, FOR EACH, TRY) lower to plain lines first (syntax_ext.bas)
@@ -702,7 +703,8 @@ FUNCTION ClassSyntax_ProgramLine$ (rawLine$)
     upperLine$ = UCASE$(trimmedLine$)
     ClassSyntax_ProgramLine$ = rawLine$
 
-    IF TopLevelRuntime_WithoutNumber$(upperLine$) = "END SUB" OR TopLevelRuntime_WithoutNumber$(upperLine$) = "END FUNCTION" THEN
+    unnumbered$ = TopLevelRuntime_WithoutNumber$(upperLine$)
+    IF unnumbered$ = "END SUB" OR unnumbered$ = "END FUNCTION" THEN
         SyntaxExt_CheckClosed
         ClassSyntax_ExitScope
         EXIT FUNCTION
@@ -892,6 +894,10 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
     IF rawLine$ = CHR$(13) THEN classSyntaxSourceLine = "": EXIT FUNCTION
     'a line of a $IF branch that is not compiled declares nothing, opens and closes nothing
     IF ExecLevel(ExecCounter) THEN EXIT FUNCTION
+    'an empty line or a comment outside CLASS and ENUM has nothing to lower
+    IF classSyntaxActive = 0 AND syntaxExtEnumActive = 0 THEN
+        IF INSTR("'", LEFT$(StdLib_LTrimBlank$(rawLine$), 1)) THEN EXIT FUNCTION
+    END IF
     parts$ = ClassSyntax_ProcedureParts$(rawLine$)
     IF LEN(parts$) THEN
         ClassSyntax_ProcessLine$ = ClassSyntax_ProcessParts$(parts$)

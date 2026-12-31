@@ -490,6 +490,7 @@ END FUNCTION
 'LTRIM$ for a line of the program: t$ without the spaces and tabs in front.
 FUNCTION StdLib_LTrimBlank$ (t$)
     DIM a AS LONG, c AS LONG
+    IF INSTR(t$, CHR$(9)) = 0 THEN StdLib_LTrimBlank$ = LTRIM$(t$): EXIT FUNCTION
     FOR a = 1 TO LEN(t$)
         c = ASC(t$, a)
         IF c <> 32 AND c <> 9 THEN EXIT FOR

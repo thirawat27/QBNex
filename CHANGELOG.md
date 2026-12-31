@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A variable of a CLASS is a reference.** `b = a` makes both name the same object; it copied the fields. Write `b = a.Clone` for a copy. `DIM d AS Dog` is ready to use as before, and a plain `TYPE` is copied as before. `GET`, `PUT`, `_MEM`, `VARPTR` and `COMMON` do not take an object any more.
 - A method that a derived class has too is called for its objects everywhere, also from a method of the base class.
+- Large programs compile a little faster (the compiler itself by about 5%).
+- The conformance runner runs up to four cases at a time (`--jobs <n>`): the suite takes one minute instead of three.
 - New showcase again: twenty programs in `examples/showcase` replace the thirteen of 3.1.0, with new pictures, and a video and its music made by them. Four of them look and work as in the QBasic years: `skyline.bas`, `ledger.bas`, `blocks.bas` and `bricks.bas`. `solarsystem.bas`, `torus3d.bas` and `sort3d.bas` by [Gokipp](https://github.com/Gokipp) stay as they are.
 - The README is a short front page. The statement tables, code examples, Docker guide, compiler messages and troubleshooting are pages of the manual now, in English and Thai, and what is for developers is in `CONTRIBUTING.md` and `docs/dev`. Its moving picture is a WebP with 30 frames a second, sharper and smaller than the GIF.
 

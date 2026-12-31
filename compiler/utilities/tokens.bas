@@ -1,7 +1,18 @@
 FUNCTION getelement$ (a$, elenum)
-    'element elenum of a$ ("" when there is none), from the token index (state.bas)
+    'element elenum of a$ ("" when there is none), from the token index (state.bas). It is
+    'called millions of times in a large program, so tkFind& is written out here
     DIM b AS LONG, p AS LONG
-    b = tkFind&(a$)
+    IF a$ = tkSrc1 THEN
+        b = 0
+    ELSEIF a$ = tkSrc2 THEN
+        b = tkStride
+    ELSEIF a$ = tkSrc3 THEN
+        b = 2 * tkStride
+    ELSEIF a$ = tkSrc4 THEN
+        b = 3 * tkStride
+    ELSE
+        b = tkIndex&(a$)
+    END IF
     IF elenum < 1 THEN EXIT FUNCTION
     IF elenum > tkPos(b) THEN EXIT FUNCTION
     p = tkPos(b + elenum)
