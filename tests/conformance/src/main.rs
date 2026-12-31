@@ -36,13 +36,18 @@
 //! A case with a `<name>.windows` file next to it drives cmd.exe and is
 //! reported as `[skip]` on other systems.
 //!
+//! `--jobs <n>` cases run at the same time (4 at most by default), each in a folder of
+//! its own. One that fails is run again alone, and that run decides.
+//!
 //! The runner only uses `std` so it builds offline and on every CI host.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -66,6 +71,8 @@ struct Options {
     /// Differential mode: compile every case a second time with these flags
     /// (`--diff-arg <flag>`, repeatable) and compare the two runs with each other.
     diff_args: Option<Vec<String>>,
+    /// Cases run at the same time (`--jobs <n>`).
+    jobs: usize,
 }
 
 enum Outcome {
@@ -88,7 +95,7 @@ fn require_gl() -> bool {
 fn usage() -> &'static str {
     "usage: conformance [--qb <path>] [--cases <dir>] [--work <dir>] [--filter <text>] \
      [--timeout <secs>] [--qb-arg <flag>]... [--diff-arg <flag>]... [--bless] [--verbose] [--fb-dump <dir>] \
-     [--fb-optional]"
+     [--fb-optional] [--jobs <n>]"
 }
 
 fn repo_root() -> PathBuf {
@@ -123,6 +130,8 @@ fn parse_args() -> Result<Options, String> {
         fb_optional: false,
         qb_args: Vec::new(),
         diff_args: None,
+        // more would need several GB of memory with --native
+        jobs: thread::available_parallelism().map_or(1, usize::from).min(4),
     };
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -137,6 +146,13 @@ fn parse_args() -> Result<Options, String> {
                     .parse()
                     .map_err(|_| "--timeout expects whole seconds".to_string())?;
                 opts.timeout = Duration::from_secs(secs);
+            }
+            "--jobs" => {
+                opts.jobs = value("--jobs")?
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or("--jobs expects a number from 1 up")?;
             }
             "--fb-dump" => opts.fb_dump = Some(PathBuf::from(value("--fb-dump")?)),
             "--fb-optional" => opts.fb_optional = true,
@@ -297,8 +313,10 @@ fn run_program(opts: &Options, case: &Path, qb_args: &[String]) -> Result<(Vec<u
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    let exe = opts
-        .work
+    // A folder of its own: programs that run at the same time may use the same file names.
+    let work = opts.work.join(&tag);
+    fs::create_dir_all(&work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
+    let exe = work
         .join(if cfg!(windows) { format!("{tag}.exe") } else { tag.clone() });
     let _ = fs::remove_file(&exe);
 
@@ -324,12 +342,12 @@ fn run_program(opts: &Options, case: &Path, qb_args: &[String]) -> Result<(Vec<u
 
     let stdin = fs::read(case.with_extension("in")).ok();
     // Programs run inside the scratch dir so file-I/O cases never touch the repo.
-    let capture = opts.work.join(format!("{tag}.fbraw"));
+    let capture = work.join(format!("{tag}.fbraw"));
     let _ = fs::remove_file(&capture);
-    let lprint = opts.work.join(format!("{tag}.lprint"));
+    let lprint = work.join(format!("{tag}.lprint"));
     let _ = fs::remove_file(&lprint);
     let mut run = Command::new(&exe);
-    run.current_dir(&opts.work).env("QBNEX_NO_ERROR_DIALOG", "1");
+    run.current_dir(&work).env("QBNEX_NO_ERROR_DIALOG", "1");
     if !opts.fb_optional || case.with_extension("fb").exists() {
         run.env("QBNEX_FB_CAPTURE", &capture);
     }
@@ -538,6 +556,29 @@ fn fresh_dir(base: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     Err(last)
 }
 
+/// A case that was run, or `outcome: None` for one that `--bless` leaves alone.
+struct Finished {
+    outcome: Option<Outcome>,
+    xfail_reason: Option<String>,
+    seconds: f32,
+}
+
+fn finish_case(opts: &Options, case: &Path) -> Finished {
+    let start = Instant::now();
+    let xfail_reason = fs::read_to_string(case.with_extension("xfail"))
+        .ok()
+        .map(|s| s.lines().next().unwrap_or("").trim().to_string());
+    let outcome = if opts.bless && case.with_extension("deviation").exists() {
+        None
+    } else if opts.bless && xfail_reason.is_some() {
+        // Never capture golden output from a known-broken run.
+        Some(run_case(&Options { bless: false, ..opts.clone() }, case))
+    } else {
+        Some(run_case(opts, case))
+    };
+    Finished { outcome, xfail_reason, seconds: start.elapsed().as_secs_f32() }
+}
+
 fn main() -> ExitCode {
     let mut opts = match parse_args() {
         Ok(o) => o,
@@ -576,58 +617,76 @@ fn main() -> ExitCode {
 
     let (mut passed, mut blessed, mut xfailed, mut failed) = (0usize, 0usize, 0usize, Vec::new());
     let mut skipped = 0usize;
-    for case in &cases {
+    let mut report = |case: &Path, done: Finished| {
         let rel = case.trim_prefix(&opts.cases).display().to_string();
-        let xfail_reason = fs::read_to_string(case.with_extension("xfail"))
-            .ok()
-            .map(|s| s.lines().next().unwrap_or("").trim().to_string());
-        let start = Instant::now();
-        if opts.bless && case.with_extension("deviation").exists() {
+        let Finished { outcome, xfail_reason, seconds } = done;
+        let Some(outcome) = outcome else {
             println!("[keep]  {rel} (intentional deviation, hand-written golden)");
-            continue;
-        }
-        if let Some(reason) = xfail_reason {
-            let outcome = if opts.bless {
-                // Never capture golden output from a known-broken run.
-                let check = Options { bless: false, ..opts.clone() };
-                run_case(&check, case)
-            } else {
-                run_case(&opts, case)
-            };
-            match outcome {
-                Outcome::Fail(_) => {
-                    xfailed += 1;
-                    println!("[xfail] {rel} ({reason})");
-                }
-                Outcome::Pass | Outcome::Blessed => {
-                    println!("[XPASS] {rel}\n    known defect no longer reproduces; delete the .xfail marker ({reason})");
-                    failed.push(rel);
-                }
-                Outcome::Skip(why) => {
-                    skipped += 1;
-                    println!("[skip]  {rel} ({why})");
-                }
-            }
-            continue;
-        }
-        match run_case(&opts, case) {
-            Outcome::Pass => {
-                passed += 1;
-                println!("[ok]    {rel} ({:.1}s)", start.elapsed().as_secs_f32());
-            }
-            Outcome::Blessed => {
-                blessed += 1;
-                println!("[bless] {rel}");
-            }
-            Outcome::Fail(why) => {
-                println!("[FAIL]  {rel}\n    {why}");
-                failed.push(rel);
-            }
-            Outcome::Skip(why) => {
+            return;
+        };
+        match (outcome, xfail_reason) {
+            (Outcome::Skip(why), _) => {
                 skipped += 1;
                 println!("[skip]  {rel} ({why})");
             }
+            (Outcome::Fail(_), Some(reason)) => {
+                xfailed += 1;
+                println!("[xfail] {rel} ({reason})");
+            }
+            (Outcome::Pass | Outcome::Blessed, Some(reason)) => {
+                println!("[XPASS] {rel}\n    known defect no longer reproduces; delete the .xfail marker ({reason})");
+                failed.push(rel);
+            }
+            (Outcome::Pass, None) => {
+                passed += 1;
+                println!("[ok]    {rel} ({seconds:.1}s)");
+            }
+            (Outcome::Blessed, None) => {
+                blessed += 1;
+                println!("[bless] {rel}");
+            }
+            (Outcome::Fail(why), None) => {
+                println!("[FAIL]  {rel}\n    {why}");
+                failed.push(rel);
+            }
         }
+    };
+    // Every worker takes the next case; the results are reported in the order of the cases.
+    let next = AtomicUsize::new(0);
+    let mut alone = Vec::new();
+    thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel::<(usize, Finished)>();
+        for _ in 0..opts.jobs.min(cases.len()) {
+            let (tx, next, cases, opts) = (tx.clone(), &next, &cases, &opts);
+            scope.spawn(move || loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(case) = cases.get(index) else { break };
+                if tx.send((index, finish_case(opts, case))).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(tx);
+        let mut waiting = BTreeMap::new();
+        let mut shown = 0;
+        for (index, done) in rx {
+            waiting.insert(index, done);
+            while let Some(done) = waiting.remove(&shown) {
+                let case = &cases[shown];
+                shown += 1;
+                // Cases that measure time can fail beside others: such a case is run again
+                // alone at the end, and only that run counts.
+                if opts.jobs > 1 && matches!(done.outcome, Some(Outcome::Fail(_))) && done.xfail_reason.is_none() {
+                    println!("[again] {}", case.trim_prefix(&opts.cases).display());
+                    alone.push(case);
+                } else {
+                    report(case, done);
+                }
+            }
+        }
+    });
+    for case in alone {
+        report(case, finish_case(&opts, case));
     }
     let _ = fs::remove_dir_all(&opts.work);
 
