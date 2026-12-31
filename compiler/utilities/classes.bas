@@ -681,7 +681,11 @@ FUNCTION ClassSyntax_ProgramLine$ (rawLine$)
     'Statement extensions (ENUM, FOR EACH, TRY) lower to plain lines first (syntax_ext.bas)
     'x.Method(...) first, so that the call it becomes gets its OPTIONAL defaults; a DIM
     'of the line is known first ("DIM l AS List: PRINT l.Pop$")
-    IF classSyntaxRegistryCount THEN rawLine$ = ClassSyntax_LowerDim$(rawLine$)
+    IF classSyntaxRegistryCount THEN
+        'the {x.Method} of a $"..." are calls like any other
+        IF INSTR(rawLine$, "$" + CHR$(34)) THEN rawLine$ = SyntaxExt_Interpolate$(rawLine$)
+        rawLine$ = ClassSyntax_LowerDim$(rawLine$)
+    END IF
     ClassSyntax_RegisterDeclarationLine rawLine$
     dispatched$ = ClassSyntax_RewriteObjects$(rawLine$)
     'a line no step below changes was registered and dispatched already: the second

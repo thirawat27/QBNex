@@ -1,0 +1,11 @@
+CLASS Pet
+    Nm AS STRING
+    CONSTRUCTOR (s AS STRING)
+        ME.Nm = s
+    END CONSTRUCTOR
+    METHOD Greet (OPTIONAL w AS STRING = "Hi", OPTIONAL n AS LONG = 1) AS STRING
+        DIM i AS LONG, r AS STRING
+        FOR i = 1 TO n: r = r + w + " " + ME.Nm + ".": NEXT
+        Greet = r
+    END METHOD
+END CLASS

@@ -240,7 +240,7 @@ IF n >= 1 THEN
                         IF passed_byref THEN GOTO sete
                     END IF
 
-                    passbyvalue "sub", i, id2.args, targettyp, 0, e$, sourcetyp
+                    passbyvalue "sub", id2.n, i, id2.args, targettyp, 0, e$, sourcetyp
                     IF Error_Happened THEN GOTO errmes
 
                 END IF 'not "NULL"

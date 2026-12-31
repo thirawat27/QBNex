@@ -1178,12 +1178,6 @@ forceInclude:
                 linenumber = linenumber - 1 'lower official linenumber to counter later increment
                 GOTO includeline
             END IF
-            IF LEN(classSyntaxDeferredQueue$) THEN
-                a3$ = NextDeferredLine$
-                continuelinefrom = 0
-                linenumber = linenumber - 1
-                GOTO includeline
-            END IF
             '3. Close & return control
             CLOSE #fh
             inclevel = inclevel - 1

@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An object of a derived CLASS keeps its class and knows its base classes: `QBNEX_ObjectIs&` was 0 for a base class no object had been made of, and calling an inherited method first turned the object into one of the base class.
 - A derived CLASS without a `CONSTRUCTOR` has the one of its base class; `pet.Constructor "Rex", 3` did not compile.
+- A `DIM SHARED` after an `$INCLUDE` file with a CLASS is known to the lines after it.
+- A method with `OPTIONAL` parameters gets their defaults inside `$"{...}"` too.
+- A message about an argument of a method no longer counts the object as the first one.
 
 ## [3.1.0] - 2026-12-31
 

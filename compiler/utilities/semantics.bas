@@ -820,7 +820,12 @@ END FUNCTION
 
 'Passes the value of e$: its type must fit the parameter, and a reference is read. nth is the number
 'of the argument in messages, args the number the SUB/FUNCTION takes, anynumber set when any number type is right
-SUB passbyvalue (kind$, nth, args, targettyp AS LONG, anynumber, e$, sourcetyp AS LONG)
+SUB passbyvalue (kind$, procName$, nth, args, targettyp AS LONG, anynumber, e$, sourcetyp AS LONG)
+    DIM shown AS LONG, own AS LONG
+    'the object a method is called for is no argument in the messages
+    shown = nth: own = args
+    IF LEFT$(procName$, 8) = "__QBNEX_" OR LEFT$(procName$, 13) = "__QBNEX0_LET_" THEN shown = nth - 1: own = args - 1
+
     'an object that a FUNCTION gives, or one in brackets
     IF (targettyp AND ISUDT) <> 0 AND anynumber = 0 THEN
         u = UdtValue&(e$, sourcetyp)
@@ -831,10 +836,10 @@ SUB passbyvalue (kind$, nth, args, targettyp AS LONG, anynumber, e$, sourcetyp A
 
     IF (targettyp AND ISSTRING) <> (sourcetyp AND ISSTRING) THEN
         IF targettyp AND ISSTRING THEN need$ = "string" ELSE need$ = "number"
-        IF args = 1 THEN
+        IF own = 1 THEN
             Give_Error UCASE$(LEFT$(need$, 1)) + MID$(need$, 2) + " required for " + kind$
         ELSE
-            Give_Error str_nth$(nth) + " " + kind$ + " argument requires a " + need$
+            Give_Error str_nth$(shown) + " " + kind$ + " argument requires a " + need$
         END IF
         EXIT SUB
     END IF
@@ -852,10 +857,10 @@ SUB passbyvalue (kind$, nth, args, targettyp AS LONG, anynumber, e$, sourcetyp A
 
     x$ = RTRIM$(udtxcname(targettyp AND 511))
     IF qbnexprefix_set <> 0 AND x$ = "_MEM" THEN x$ = "MEM"
-    IF args = 1 THEN
+    IF own = 1 THEN
         Give_Error "TYPE '" + x$ + "' required for " + kind$
     ELSE
-        Give_Error str_nth$(nth) + " " + kind$ + " argument requires TYPE '" + x$ + "'"
+        Give_Error str_nth$(shown) + " " + kind$ + " argument requires TYPE '" + x$ + "'"
     END IF
 END SUB
 
@@ -1012,7 +1017,7 @@ SUB passfuncarg (id2 AS idstruct, targetid, argn, nth, targettyp AS LONG, derefe
 
     'FRE takes a number or a string: FRE(text$) asks for the free string space, as FRE(0) does
     IF (sourcetyp AND ISSTRING) <> 0 AND RTRIM$(id2.callname) = "func_fre" THEN sourcetyp = LONGTYPE - ISPOINTER
-    passbyvalue "function", nth, id2.args, targettyp, anynumber, e$, sourcetyp
+    passbyvalue "function", id2.n, nth, id2.args, targettyp, anynumber, e$, sourcetyp
 END SUB
 
 'The arguments a function with the special format f$ can leave out: firstomit to lastomit, both 0 when none

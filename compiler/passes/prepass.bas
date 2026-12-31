@@ -923,13 +923,6 @@ forceInclude_prepass:
 
             GOTO prepassline
         END IF
-        IF LEN(classSyntaxDeferredQueue$) THEN
-            wholeline$ = NextDeferredLine$
-            linenumber = linenumber - 1
-
-
-            GOTO prepassline
-        END IF
         '3. Close & return control
         CLOSE #fh
         inclevel = inclevel - 1
