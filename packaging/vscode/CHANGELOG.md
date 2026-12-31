@@ -4,6 +4,8 @@
 
 - Security: `minimatch` 11.0.31 (GHSA-p9q2-3w37-w9wr), which the language client uses.
 - The page of the extension says that it is for QBNex 3.x (2.x works too).
+- Run and Debug find the program when `-O` or `--OUTPUT` is written in capitals
+  in the compiler arguments, as `qb` takes them.
 
 ## 1.3.1
 

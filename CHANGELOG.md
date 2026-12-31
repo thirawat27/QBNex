@@ -7,13 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- Drawing in memory is faster, with the same pixels as before: a filled box with transparency about 7 times, `_PUTIMAGE` of an opaque picture 13 times, of a transparent or a scaled one about 2 times, text with the built-in fonts (`PRINT`, `_PRINTSTRING`) 2 to 3 times, `PAINT` 2 to 3 times, a horizontal `LINE` 8 times or more.
-- A program that draws with many different transparencies, such as a fade, takes up to 16 MB less memory: colors are mixed without the tables QB64 used.
-- `STR$` of a `SINGLE` or `DOUBLE` is 3 times as fast, and `VAL` of an ordinary number is 6 times as fast, with the same results.
-
-## [3.1.0] - 2026-12-30
+## [3.1.0] - 2026-12-31
 
 ### Added
 
@@ -22,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `qb game.bas --native` links the program to an ordinary executable of machine code, also when it has a window. `qb update --native-kit` gets what it needs, once for each version. A native kit that is only there no longer changes what `qb` builds: say `--native`.
 - Web: keyboard and mouse work while a program runs from any web host, and from a single file (`qb web game.bas -s`), in Chrome and Edge 137 or newer. The page needed two special headers from its server, which many hosts cannot send. Browsers without this still need them.
 - High-level 3D (`_DRAW3D`, `_MESH*`, `_LOADMODEL`, `_CAMERA`, `_LIGHT`) is drawn on every computer and in a browser: without a graphics card the processor draws the same picture. It drew nothing. A `_SHADER` still needs a graphics card, and `_GPU3D` is 0 without one, as before.
+
+### Changed
+
+- Drawing in memory is faster, with the same pixels as before: a filled box with transparency about 7 times, `_PUTIMAGE` of an opaque picture 13 times, of a transparent or a scaled one about 2 times, text with the built-in fonts (`PRINT`, `_PRINTSTRING`) 2 to 3 times, `PAINT` 2 to 3 times, a horizontal `LINE` 8 times or more.
+- A program that draws with many different transparencies, such as a fade, takes up to 16 MB less memory: colors are mixed without the tables QB64 used.
+- `STR$` of a `SINGLE` or `DOUBLE` is 3 times as fast, and `VAL` of an ordinary number is 6 times as fast, with the same results.
 
 ### Fixed
 
