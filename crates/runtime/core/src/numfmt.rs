@@ -59,27 +59,71 @@ fn push_digits(mut v: u64, out: &mut Vec<u8>) {
     out.extend_from_slice(&buf[i..]);
 }
 
-/// Formats as `% .{prec}E`: sign column, exponent with at least 2 digits.
-fn printf_sci(v: f64, prec: usize) -> Vec<u8> {
-    let sign = if v.is_sign_negative() { '-' } else { ' ' };
-    let text = format!("{:.*e}", prec, v.abs());
-    let (mantissa, exp) = text.split_once('e').expect("exponent");
-    let exp: i32 = exp.parse().expect("exponent digits");
-    let exp_sign = if exp < 0 { '-' } else { '+' };
-    format!("{sign}{mantissa}E{exp_sign}{:02}", exp.abs()).into_bytes()
+/// A finite value as `N` rounded decimal digits, `d.ddd * 10^exp`: what `printf("%E")`
+/// shows of it.
+struct Digits<const N: usize> {
+    digits: [u8; N],
+    /// Digits up to the last one that is not `0`; 0 for the value 0.
+    len: usize,
+    exp: i32,
 }
 
-/// Formats as `% .{decimals}f`.
-fn printf_fixed(v: f64, decimals: usize) -> Vec<u8> {
-    let sign = if v.is_sign_negative() { '-' } else { ' ' };
-    format!("{sign}{:.*}", decimals, v.abs()).into_bytes()
-}
-
-/// Removes the leading "0" of " 0.xxx" / "-0.xxx" (QBasic prints " .xxx").
-fn cull_leading_zero(mut out: Vec<u8>) -> Vec<u8> {
-    if out.get(1) == Some(&b'0') && out.len() > 2 {
-        out.remove(1);
+impl<const N: usize> Digits<N> {
+    fn of(v: f64) -> Self {
+        use std::io::Write;
+        let mut text = [0u8; 32];
+        let mut rest = &mut text[..];
+        write!(rest, "{:.*e}", N - 1, v.abs()).expect("digits, point and exponent fit");
+        let mut digits = [0u8; N];
+        digits[0] = text[0];
+        digits[1..].copy_from_slice(&text[2..=N]);
+        // after the `e`: a minus or not, digits, and zero bytes
+        let (minus, tail) = if text[N + 2] == b'-' { (true, &text[N + 3..]) } else { (false, &text[N + 2..]) };
+        let exp = tail.iter().take_while(|c| **c != 0).fold(0, |e, c| e * 10 + i32::from(c - b'0'));
+        let len = digits.iter().rposition(|c| *c != b'0').map_or(0, |i| i + 1);
+        Digits { digits, len, exp: if minus { -exp } else { exp } }
     }
+
+    /// `-d.dddE+xx` with the sign column, `mark` for the `E`, without trailing zeros.
+    fn scientific(&self, negative: bool, mark: u8) -> Vec<u8> {
+        let mut out = sign_column(negative);
+        out.push(self.digits[0]);
+        if self.len > 1 {
+            out.push(b'.');
+            out.extend_from_slice(&self.digits[1..self.len]);
+        }
+        out.extend_from_slice(&[mark, if self.exp < 0 { b'-' } else { b'+' }]);
+        if self.exp.abs() < 10 {
+            out.push(b'0');
+        }
+        push_digits(self.exp.unsigned_abs().into(), &mut out);
+        out
+    }
+
+    /// `-ddd.ddd` with the sign column, without trailing zeros; QBasic leaves out the 0
+    /// in front of the point. `exp` is below `N`.
+    fn fixed(&self, negative: bool) -> Vec<u8> {
+        let mut out = sign_column(negative);
+        let digits = &self.digits[..self.len];
+        if self.exp < 0 {
+            out.push(b'.');
+            out.resize(out.len() + (-1 - self.exp) as usize, b'0');
+            out.extend_from_slice(digits);
+        } else {
+            let whole = self.exp as usize + 1;
+            out.extend_from_slice(&self.digits[..whole]);
+            if self.len > whole {
+                out.push(b'.');
+                out.extend_from_slice(&digits[whole..]);
+            }
+        }
+        out
+    }
+}
+
+fn sign_column(negative: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32);
+    out.push(if negative { b'-' } else { b' ' });
     out
 }
 
@@ -92,41 +136,17 @@ pub fn str_f32(v: f32) -> Vec<u8> {
     if !v.is_finite() {
         return zero(); // legacy read a stale buffer here
     }
-    let v = f64::from(v); // printf promotes float to double
-    let mut buf = printf_sci(v, 6);
-    if buf.len() == 13 {
-        buf.insert(11, b'0'); // normalise to a 3-digit exponent
+    if v.abs() < 1e7 && v.trunc() == v {
+        return str_i64(v as i64); // a whole number of at most 7 digits
     }
-    let mut digits: i32 = 7;
-    for i in (1..=8).rev() {
-        if buf[i] == b'0' {
-            digits -= 1;
-        } else if buf[i] != b'.' {
-            break;
-        }
+    let d = Digits::<7>::of(f64::from(v)); // printf promotes float to double
+    if d.len == 0 {
+        zero()
+    } else if d.exp <= 6 && d.exp - d.len as i32 >= -8 {
+        d.fixed(v < 0.0)
+    } else {
+        d.scientific(v < 0.0, b'E')
     }
-    if digits == 0 {
-        return zero();
-    }
-    let mut exponent = i32::from(buf[11] - b'0') * 100
-        + i32::from(buf[12] - b'0') * 10
-        + i32::from(buf[13] - b'0');
-    if buf[10] == b'-' {
-        exponent = -exponent;
-    }
-    if exponent <= 6 && exponent - digits >= -8 {
-        let decimals = (-(exponent - digits + 1)).max(0) as usize;
-        return cull_leading_zero(printf_fixed(v, decimals));
-    }
-    let mut keep = (digits + 2) as usize;
-    if digits == 1 {
-        keep -= 1; // no decimal point
-    }
-    let mut out = buf[..keep].to_vec();
-    out.extend_from_slice(&buf[9..=10]); // "E" and sign
-    let first = if exponent.abs() > 99 { 11 } else { 12 };
-    out.extend_from_slice(&buf[first..=13]);
-    out
 }
 
 /// `STR$` of a DOUBLE (and of a _FLOAT, which legacy converted to double).
@@ -134,55 +154,17 @@ pub fn str_f64(v: f64) -> Vec<u8> {
     if !v.is_finite() {
         return zero();
     }
-    let buf = printf_sci(v, 15);
-    let l = buf.len();
-    let at = |i: usize| buf.get(i).copied().unwrap_or(0); // index l is the NUL terminator
-
-    // Exponent: scan backwards to the sign.
-    let (mut exponent, mut mult) = (0i32, 1i32);
-    for i in (1..=l).rev() {
-        let c = at(i);
-        if c == 0 || c == b' ' {
-            continue;
-        }
-        if c == b'+' {
-            break;
-        }
-        if c == b'-' {
-            exponent = -exponent;
-            break;
-        }
-        exponent += i32::from(c - b'0') * mult;
-        mult *= 10;
+    if v.abs() < 1e16 && v.trunc() == v {
+        return str_i64(v as i64); // a whole number of at most 16 digits
     }
-    // Position of the 'E' and of the last significant mantissa character.
-    let (mut last, mut exp_at) = (0usize, 0usize);
-    for i in (1..=l).rev() {
-        let c = at(i);
-        if exp_at == 0 {
-            if c == b'E' {
-                exp_at = i;
-            }
-        } else if c != b'0' && c != b'.' {
-            last = i;
-            break;
-        }
+    let d = Digits::<16>::of(v);
+    if d.len == 0 {
+        zero()
+    } else if (-16..16).contains(&d.exp) {
+        d.fixed(v < 0.0)
+    } else {
+        d.scientific(v < 0.0, b'D')
     }
-    if last == 0 {
-        return zero();
-    }
-    if exponent >= 16 || exponent <= -17 {
-        let mut out = buf[..=last].to_vec();
-        out.push(b'D');
-        out.extend_from_slice(&buf[exp_at + 1..l]);
-        return out;
-    }
-    // Significant digits: the mantissa is " d.ddd...", so the digit at index
-    // i >= 3 is significant digit number i - 1. (Legacy used the index itself
-    // as the count and printed one decimal too many: " 2.50" for 2.5.)
-    let digits = if last == 1 { 1 } else { last as i32 - 1 };
-    let decimals = (digits - 1 - exponent).max(0) as usize; // no 19 limit
-    cull_leading_zero(printf_fixed(v, decimals))
 }
 
 /// `STR$` of a `_FLOAT` given as the 10 bytes of an x87 extended value: QB64's
@@ -192,11 +174,177 @@ pub fn str_f80(v: [u8; 10]) -> Vec<u8> {
 }
 
 #[cfg(test)]
+mod reference {
+    //! `STR$` as QB64 made it, from the text of `printf`: what the functions above must give.
+
+    /// Formats as `% .{prec}E`: sign column, exponent with at least 2 digits.
+    fn printf_sci(v: f64, prec: usize) -> Vec<u8> {
+        let sign = if v.is_sign_negative() { '-' } else { ' ' };
+        let text = format!("{:.*e}", prec, v.abs());
+        let (mantissa, exp) = text.split_once('e').expect("exponent");
+        let exp: i32 = exp.parse().expect("exponent digits");
+        let exp_sign = if exp < 0 { '-' } else { '+' };
+        format!("{sign}{mantissa}E{exp_sign}{:02}", exp.abs()).into_bytes()
+    }
+
+    /// Formats as `% .{decimals}f`.
+    fn printf_fixed(v: f64, decimals: usize) -> Vec<u8> {
+        let sign = if v.is_sign_negative() { '-' } else { ' ' };
+        format!("{sign}{:.*}", decimals, v.abs()).into_bytes()
+    }
+
+    /// Removes the leading "0" of " 0.xxx" / "-0.xxx" (QBasic prints " .xxx").
+    fn cull_leading_zero(mut out: Vec<u8>) -> Vec<u8> {
+        if out.get(1) == Some(&b'0') && out.len() > 2 {
+            out.remove(1);
+        }
+        out
+    }
+
+    fn zero() -> Vec<u8> {
+        b" 0".to_vec()
+    }
+
+    /// `STR$` of a SINGLE.
+    pub fn str_f32(v: f32) -> Vec<u8> {
+        if !v.is_finite() {
+            return zero(); // legacy read a stale buffer here
+        }
+        let v = f64::from(v); // printf promotes float to double
+        let mut buf = printf_sci(v, 6);
+        if buf.len() == 13 {
+            buf.insert(11, b'0'); // normalise to a 3-digit exponent
+        }
+        let mut digits: i32 = 7;
+        for i in (1..=8).rev() {
+            if buf[i] == b'0' {
+                digits -= 1;
+            } else if buf[i] != b'.' {
+                break;
+            }
+        }
+        if digits == 0 {
+            return zero();
+        }
+        let mut exponent = i32::from(buf[11] - b'0') * 100
+            + i32::from(buf[12] - b'0') * 10
+            + i32::from(buf[13] - b'0');
+        if buf[10] == b'-' {
+            exponent = -exponent;
+        }
+        if exponent <= 6 && exponent - digits >= -8 {
+            let decimals = (-(exponent - digits + 1)).max(0) as usize;
+            return cull_leading_zero(printf_fixed(v, decimals));
+        }
+        let mut keep = (digits + 2) as usize;
+        if digits == 1 {
+            keep -= 1; // no decimal point
+        }
+        let mut out = buf[..keep].to_vec();
+        out.extend_from_slice(&buf[9..=10]); // "E" and sign
+        let first = if exponent.abs() > 99 { 11 } else { 12 };
+        out.extend_from_slice(&buf[first..=13]);
+        out
+    }
+
+    /// `STR$` of a DOUBLE (and of a _FLOAT, which legacy converted to double).
+    pub fn str_f64(v: f64) -> Vec<u8> {
+        if !v.is_finite() {
+            return zero();
+        }
+        let buf = printf_sci(v, 15);
+        let l = buf.len();
+        let at = |i: usize| buf.get(i).copied().unwrap_or(0); // index l is the NUL terminator
+
+        // Exponent: scan backwards to the sign.
+        let (mut exponent, mut mult) = (0i32, 1i32);
+        for i in (1..=l).rev() {
+            let c = at(i);
+            if c == 0 || c == b' ' {
+                continue;
+            }
+            if c == b'+' {
+                break;
+            }
+            if c == b'-' {
+                exponent = -exponent;
+                break;
+            }
+            exponent += i32::from(c - b'0') * mult;
+            mult *= 10;
+        }
+        // Position of the 'E' and of the last significant mantissa character.
+        let (mut last, mut exp_at) = (0usize, 0usize);
+        for i in (1..=l).rev() {
+            let c = at(i);
+            if exp_at == 0 {
+                if c == b'E' {
+                    exp_at = i;
+                }
+            } else if c != b'0' && c != b'.' {
+                last = i;
+                break;
+            }
+        }
+        if last == 0 {
+            return zero();
+        }
+        if exponent >= 16 || exponent <= -17 {
+            let mut out = buf[..=last].to_vec();
+            out.push(b'D');
+            out.extend_from_slice(&buf[exp_at + 1..l]);
+            return out;
+        }
+        // Significant digits: the mantissa is " d.ddd...", so the digit at index
+        // i >= 3 is significant digit number i - 1. (Legacy used the index itself
+        // as the count and printed one decimal too many: " 2.50" for 2.5.)
+        let digits = if last == 1 { 1 } else { last as i32 - 1 };
+        let decimals = (digits - 1 - exponent).max(0) as usize; // no 19 limit
+        cull_leading_zero(printf_fixed(v, decimals))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     fn s(b: Vec<u8>) -> String {
         String::from_utf8(b).unwrap()
+    }
+
+    #[test]
+    fn numbers_match_the_printf_version() {
+        let mut seed = 0x1234_5678_9ABC_DEF1u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let check = |v: f64| {
+            for v in [v, -v] {
+                assert_eq!(s(str_f64(v)), s(reference::str_f64(v)), "{v:e}");
+                assert_eq!(s(str_f32(v as f32)), s(reference::str_f32(v as f32)), "{:e}", v as f32);
+            }
+        };
+        for v in [0.0, f64::NAN, f64::INFINITY, f64::MAX, f64::MIN_POSITIVE, 5e-324, 9999999.0, 9999999.5, 1e7] {
+            check(v);
+        }
+        // around every power of ten, where the form changes
+        for e in -330..310 {
+            let p: f64 = format!("1e{e}").parse().unwrap();
+            for v in [p, p.next_up(), p.next_down(), p * 9.5, p * 0.999_999_95, p * 1.234_567_8] {
+                check(v);
+            }
+        }
+        for _ in 0..100_000 {
+            let r = next();
+            check(f64::from_bits(r)); // any size
+            check((r >> 40) as f64 / 1000.0); // money, measurements
+            check((r >> 12) as f64 * 1e-10);
+            check(f64::from(f32::from_bits(r as u32)));
+            check((r >> (r & 63)) as f64);
+        }
     }
 
     #[test]

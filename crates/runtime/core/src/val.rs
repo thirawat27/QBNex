@@ -18,6 +18,9 @@ const MAX_DIGITS: usize = 1000;
 /// Parses like legacy `func_val`. `Err(code)` means the runtime must raise
 /// that error and use 0 as the result.
 pub fn val(s: &[u8]) -> Result<F80, i32> {
+    if let Some(p) = plain(s) {
+        return Ok(p.to_f80());
+    }
     match scan(s) {
         Scan::Literal(at) => literal(&s[at..]).map(int_to_f80),
         Scan::Decimal(d) => Ok(d.to_f80()),
@@ -27,9 +30,78 @@ pub fn val(s: &[u8]) -> Result<F80, i32> {
 /// [`val`] as a DOUBLE, rounded once: by way of the 80-bit value a number just past
 /// the middle of two DOUBLEs was rounded to that middle first, and then down.
 pub fn val_f64(s: &[u8]) -> Result<f64, i32> {
+    if let Some(v) = plain(s).and_then(|p| p.to_f64()) {
+        return Ok(v);
+    }
     match scan(s) {
         Scan::Literal(at) => literal(&s[at..]).map(|v| v as f64),
         Scan::Decimal(d) => Ok(d.to_f64()),
+    }
+}
+
+/// `(-1)^neg * number / 10^decimals`: a number as people write it, which one division of
+/// two exact values rounds correctly.
+struct Plain {
+    neg: bool,
+    /// below 10^18
+    number: u64,
+    /// at most 19
+    decimals: usize,
+}
+
+const POW10: [u64; 20] = {
+    let mut p = [1u64; 20];
+    let mut i = 1;
+    while i < 20 {
+        p[i] = p[i - 1] * 10;
+        i += 1;
+    }
+    p
+};
+
+/// What [`scan`] reads, without its list of digits: `None` (for [`scan`]) with an
+/// exponent, `&` in front, or more digits than [`Plain`] holds.
+fn plain(s: &[u8]) -> Option<Plain> {
+    let mut p = Plain { neg: false, number: 0, decimals: 0 };
+    let (mut started, mut point) = (false, false);
+    for &c in s {
+        match c {
+            b' ' | b'\t' => continue,
+            b'0'..=b'9' => {
+                if p.number >= POW10[17] || p.decimals == 19 {
+                    return None;
+                }
+                p.number = p.number * 10 + u64::from(c - b'0');
+                p.decimals += usize::from(point);
+            }
+            b'-' if !started => p.neg = true,
+            b'+' if !started => {}
+            b'.' if !point => point = true,
+            b'D' | b'E' | b'd' | b'e' => return None,
+            b'&' if !started => return None,
+            _ => break,
+        }
+        started = true;
+    }
+    Some(p)
+}
+
+impl Plain {
+    fn signed(&self) -> i64 {
+        if self.neg { -(self.number as i64) } else { self.number as i64 }
+    }
+
+    fn to_f80(&self) -> F80 {
+        let n = int_to_f80(self.signed());
+        if self.decimals == 0 || self.number == 0 {
+            return n;
+        }
+        (qb_float80::F80::from_bytes(n) / qb_float80::F80::from_u64(POW10[self.decimals])).to_bytes()
+    }
+
+    /// `None` when the number or the power is not exact as a DOUBLE.
+    fn to_f64(&self) -> Option<f64> {
+        (self.number <= 1 << 53).then(|| self.signed() as f64 / POW10[self.decimals] as f64)
     }
 }
 
@@ -269,6 +341,50 @@ mod tests {
             assert_eq!(val_f64(s.as_bytes()), val(s.as_bytes()).map(f64_from_f80), "{s}");
         }
         assert_eq!(val_f64(b"&H10000000000000000"), Err(code::OVERFLOW));
+    }
+
+    /// The short way gives the bits of the long one, for every text of a small alphabet
+    /// and for longer numbers.
+    #[test]
+    fn plain_numbers_match_the_scanner() {
+        let slow80 = |s: &[u8]| match scan(s) {
+            Scan::Literal(at) => literal(&s[at..]).map(int_to_f80),
+            Scan::Decimal(d) => Ok(d.to_f80()),
+        };
+        let slow64 = |s: &[u8]| match scan(s) {
+            Scan::Literal(at) => literal(&s[at..]).map(|v| v as f64),
+            Scan::Decimal(d) => Ok(d.to_f64()),
+        };
+        let check = |s: &[u8]| {
+            let name = String::from_utf8_lossy(s);
+            assert_eq!(val(s), slow80(s), "{name}");
+            assert_eq!(val_f64(s).map(f64::to_bits), slow64(s).map(f64::to_bits), "{name}");
+        };
+        const LETTERS: &[u8] = b"0179.-+ E&x";
+        for len in 0..6u32 {
+            for mut n in 0..LETTERS.len().pow(len) {
+                let text: Vec<u8> = (0..len)
+                    .map(|_| {
+                        let c = LETTERS[n % LETTERS.len()];
+                        n /= LETTERS.len();
+                        c
+                    })
+                    .collect();
+                check(&text);
+            }
+        }
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..100_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let digits = (seed >> (seed & 63)).to_string();
+            let point = (seed >> 32) as usize % (digits.len() + 1);
+            let zeros = "0".repeat((seed >> 40) as usize % 6);
+            for text in [format!("{}.{}", &digits[..point], &digits[point..]), format!("-.{zeros}{digits}"), format!("{digits}{zeros}")] {
+                check(text.as_bytes());
+            }
+        }
     }
 
     #[test]
