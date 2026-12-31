@@ -84,7 +84,8 @@ PRINT total
 ```
 
 Every element from LBOUND to UBOUND; arrays with more dimensions are walked
-with the first index outermost. The loop variable is a copy of the element.
+with the first index outermost. The loop variable is a copy of the element; one of a CLASS (declare it with `DIM`)
+names the object of the element.
 `FOR EACH` may follow `THEN` or `ELSE`, a line number, or `:` on the line.
 
 ### `ENUM`
