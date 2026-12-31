@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 
 - Colors for what a `CLASS` has since QBNex 3.2.0: `METHOD`, `PROPERTY GET` and
   `PROPERTY SET`, `STATIC` methods, `CONSTRUCTOR`, `ME`, `SUPER`, `NEW` and
