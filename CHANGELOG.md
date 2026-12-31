@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-31
+
 ### Added
 
 - CLASS works as in JavaScript and Python: `NEW Dog(...)`, `NOTHING`, methods that a derived class replaces also when its base class calls them, `SUPER.Name` and `SUPER(...)`, `PROPERTY GET` and `PROPERTY SET`, `STATIC` fields and methods, `a IS Dog`, `a.Clone`, `DIM d AS NEW Dog(...)`, calls one after the other (`a.Add(1).Add(2)`), and classes with fields of their own class (lists and trees). The memory of an object is freed with the last reference to it. See [CLASS](docs/manual/en/language.md) in the manual.
@@ -1320,7 +1322,8 @@ their former size. `2.0.0` (2026-11-27) adds the items marked "Since 2.0.0-previ
 
 ---
 
-[Unreleased]: https://github.com/thirawat27/QBNex/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/thirawat27/QBNex/compare/v3.2.0...HEAD
+[3.2.0]: https://github.com/thirawat27/QBNex/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/thirawat27/QBNex/compare/v3.0.2...v3.1.0
 [3.0.2]: https://github.com/thirawat27/QBNex/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/thirawat27/QBNex/compare/v3.0.0...v3.0.1
