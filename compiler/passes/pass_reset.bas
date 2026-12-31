@@ -34,6 +34,11 @@ ClassSyntax_Reset
 classSyntaxRegistryCount = 0
 classSyntaxScopeDepth = 0
 ClassSyntax_ClearRegistry
+classSyntaxTypes = ""
+classSyntaxFuncTypes = ""
+classSyntaxUsed = ""
+classSyntaxVirtual = ""
+classSyntaxGenerated = 0
 lasttype = 0
 lasttypeelement = 0
 IF recompileDimSharedInitialized = 0 THEN
@@ -43,6 +48,9 @@ IF recompileDimSharedInitialized = 0 THEN
     DIM SHARED udtxbytealign(1000) AS INTEGER 'first element MUST be on a byte alignment & size is a multiple of 8
     DIM SHARED udtxnext(1000) AS LONG
     DIM SHARED udtxvariable(1000) AS INTEGER 'true if the udt contains variable length elements
+    DIM SHARED udtxclass(1000) AS INTEGER '1: made from a CLASS (its variables hold references), 2: any object
+    DIM SHARED udtxbase(1000) AS LONG 'the class that it extends
+    DIM SHARED udtxforward(1000) AS INTEGER 'a class that a field named before its declaration
     'elements
     DIM SHARED udtename(1000) AS STRING * 256
     DIM SHARED udtecname(1000) AS STRING * 256
@@ -51,6 +59,7 @@ IF recompileDimSharedInitialized = 0 THEN
     DIM SHARED udtetype(1000) AS LONG
     DIM SHARED udtetypesize(1000) AS LONG
     DIM SHARED udtenext(1000) AS LONG
+    DIM SHARED udtenull(1000) AS INTEGER 'an object that starts as NOTHING
     DIM SHARED usedVariableList(1000) AS usedVarList
     recompileDimSharedInitialized = -1
 END IF

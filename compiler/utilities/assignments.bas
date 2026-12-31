@@ -30,7 +30,7 @@ SUB setrefer (a2$, typ2 AS LONG, e2$, method AS LONG)
             IF Error_Happened THEN EXIT SUB
             IF (t2 AND ISUDT) = 0 THEN Give_Error "Expected = similar user defined type": EXIT SUB
 
-            IF (t2 AND ISREFERENCE) = 0 THEN
+            IF UdtIsValue%(e$, CLNG(t2)) THEN
                 e2 = 0: u2 = t2 AND 511
             ELSE
                 idnumber2 = VAL(e$)
@@ -39,7 +39,8 @@ SUB setrefer (a2$, typ2 AS LONG, e2$, method AS LONG)
                 i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): u2 = VAL(e$)
                 i = INSTR(e$, sp3): e$ = RIGHT$(e$, LEN(e$) - i): e2 = VAL(e$)
             END IF
-            IF u <> u2 OR e2 <> 0 THEN Give_Error "Expected = similar user defined type": EXIT SUB
+            IF e2 <> 0 THEN u2 = 0
+            IF UdtFits%(CLNG(u), CLNG(u2)) = 0 THEN Give_Error "Expected = similar user defined type": EXIT SUB
             EXIT SUB
         END IF 'e=0
 

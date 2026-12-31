@@ -1296,6 +1296,7 @@ END SUB
 '$INCLUDE:'utilities\module_code.bas'
 '$INCLUDE:'utilities\classes.bas'
 '$INCLUDE:'utilities\class_dispatch.bas'
+'$INCLUDE:'utilities\class_objects.bas'
 '$INCLUDE:'utilities\syntax_ext.bas'
 
 
@@ -1412,6 +1413,7 @@ END SUB
 '$INCLUDE:'utilities\ir_output.bas'
 '$INCLUDE:'utilities\ir_stmt.bas'
 '$INCLUDE:'utilities\ir_mem.bas'
+'$INCLUDE:'utilities\ir_objects.bas'
 '$INCLUDE:'utilities\ir_ext.bas'
 '$INCLUDE:'utilities\icon.bas'
 

@@ -39,6 +39,7 @@ SUB IrCommonVar (e$, isShared AS LONG)
     DIM p$, t AS LONG
     p$ = IrPlace$(fixoperationorder$(e$), t)
     IF p$ = "" THEN EXIT SUB
+    IF LEFT$(IrPlaceSTy$(p$), 4) = "obj:" THEN Give_Error "An object cannot be passed to another program with COMMON": EXIT SUB
     IrChainVars = IrChainVars + IrSwapSep$(p$) + CHR$(1) + LTRIM$(STR$(isShared)) + CHR$(2)
     IrChainVal "CHAINGET", p$
 END SUB
@@ -65,6 +66,7 @@ SUB IrCommonArr (aid AS LONG, isShared AS LONG)
     IF ids(aid).arraytype = 0 THEN IrNotSup "COMMON array not found": EXIT SUB
     nm$ = IrVar$(aid)
     st$ = IrSTy$(ids(aid).arraytype, ids(aid).tsize)
+    IF LEFT$(st$, 4) = "obj:" THEN Give_Error "An object cannot be passed to another program with COMMON": EXIT SUB
     sz = -1 'variable-length STRING elements go one by one
     IF st$ <> "str" THEN sz = IrSize&(st$)
     IrChainVars = IrChainVars + CHR$(3) + nm$ + CHR$(3) + LTRIM$(STR$(sz)) + CHR$(3) + RTRIM$(ids(aid).n) + CHR$(1) + LTRIM$(STR$(isShared)) + CHR$(2)
@@ -207,6 +209,7 @@ END FUNCTION
 SUB IrBeginFn (nm$, ret$)
     IrFnCur = IrFindFn(nm$)
     IrFnRet(IrFnCur) = ret$
+    IrSelfVar = "": IrSelfReg = "": IrObjHold = 0
 END SUB
 
 'END SUB / END FUNCTION
@@ -216,7 +219,13 @@ SUB IrEndFn
     IrE "label ~EXIT"
     IF LEN(IrFnRet(IrFnCur)) THEN
         r$ = IrReg$
-        IrE "load." + IrFnRet(IrFnCur) + " " + r$ + " " + IrFnRetVar(IrFnCur)
+        IF LEFT$(IrFnRetVar(IrFnCur), 1) = "&" THEN
+            IrFnRetVar(IrFnCur) = MID$(IrFnRetVar(IrFnCur), 2)
+            IrE "addr " + r$ + " " + IrFnRetVar(IrFnCur)
+            r$ = IrRt$("OBJTAKE", " " + r$, "i64")
+        ELSE
+            IrE "load." + IrFnRet(IrFnCur) + " " + r$ + " " + IrFnRetVar(IrFnCur)
+        END IF
         IrE "ret " + r$
     ELSE
         IrE "ret"
@@ -352,7 +361,10 @@ END FUNCTION
 
 FUNCTION IrSTy$ (t AS LONG, tsize AS LONG)
     IF (t AND ISSTRING) <> 0 AND (t AND ISFIXEDLENGTH) <> 0 THEN IrSTy$ = "fstr:" + str2$(tsize): EXIT FUNCTION
-    IF t AND ISUDT THEN IrSTy$ = "udt:" + IrUdt$(t AND 511): EXIT FUNCTION
+    IF t AND ISUDT THEN
+        IF udtxclass(t AND 511) THEN IrSTy$ = "obj:T_" + RTRIM$(udtxname(t AND 511)): EXIT FUNCTION
+        IrSTy$ = "udt:" + IrUdt$(t AND 511): EXIT FUNCTION
+    END IF
     IrSTy$ = IrTy$(t)
 END FUNCTION
 
@@ -370,7 +382,7 @@ FUNCTION IrUdt$ (u AS LONG)
         END IF
         ft = udtetype(e)
         IF ft AND ISUDT THEN
-            fty$ = "udt:" + IrUdt$(ft AND 511)
+            fty$ = IrDecl$(IrSTy$(ft, 0))
         ELSEIF (ft AND ISSTRING) <> 0 AND (ft AND ISFIXEDLENGTH) <> 0 THEN
             fty$ = "fstr:" + str2$(udtetypesize(e))
         ELSEIF ft AND ISSTRING THEN
@@ -405,6 +417,7 @@ FUNCTION IrUdtHasStr% (st$)
     DO WHILE e
         ft = udtetype(e)
         IF ft AND ISUDT THEN
+            IF udtxclass(ft AND 511) THEN IrUdtHasStr% = -1: EXIT FUNCTION
             IF IrUdtHasStr%("udt:T_" + RTRIM$(udtxname(ft AND 511))) THEN IrUdtHasStr% = -1: EXIT FUNCTION
         ELSEIF (ft AND ISSTRING) <> 0 AND (ft AND ISFIXEDLENGTH) = 0 THEN
             IrUdtHasStr% = -1: EXIT FUNCTION
@@ -425,7 +438,12 @@ SUB IrCopyUdt (d$, s$, st$, off0 AS LONG)
         END IF
         ft = udtetype(e)
         fo = off0 + o \ 8
-        IF (ft AND ISUDT) <> 0 AND IrUdtHasStr%("udt:T_" + RTRIM$(udtxname(ft AND 511))) THEN
+        IF IrIsClass%(ft) THEN
+            a$ = IrReg$: IrE "padd " + a$ + " " + d$ + " " + IrConst$("i64", str2$(fo))
+            b$ = IrReg$: IrE "padd " + b$ + " " + s$ + " " + IrConst$("i64", str2$(fo))
+            IrObjUse b$, ft AND 511
+            IrE "rt OBJSET " + a$ + " " + b$
+        ELSEIF (ft AND ISUDT) <> 0 AND IrUdtHasStr%("udt:T_" + RTRIM$(udtxname(ft AND 511))) THEN
             IrCopyUdt d$, s$, "udt:T_" + RTRIM$(udtxname(ft AND 511)), fo
         ELSEIF (ft AND ISSTRING) <> 0 AND (ft AND ISFIXEDLENGTH) = 0 AND (ft AND ISUDT) = 0 THEN
             x$ = IrReg$: IrE "ld.str " + x$ + " " + s$ + " " + str2$(fo)
@@ -523,9 +541,9 @@ FUNCTION IrVar$ (idn AS LONG)
     IrVar$ = nm$
     IF ids(idn).sfarg > 0 THEN EXIT FUNCTION 'parameter: declared with its SUB
     IF ids(idn).arraytype THEN
-        st$ = "array " + IrSTy$(ids(idn).arraytype, ids(idn).tsize)
+        st$ = "array " + IrDecl$(IrSTy$(ids(idn).arraytype, ids(idn).tsize))
     ELSE
-        st$ = IrSTy$(ids(idn).t, ids(idn).tsize)
+        st$ = IrDecl$(IrSTy$(ids(idn).t, ids(idn).tsize))
     END IF
     sc$ = RTRIM$(ids(idn).insubfunc)
     IF sc$ = "" THEN
@@ -548,7 +566,11 @@ SUB IrParam (idn AS LONG)
     DIM nm$, st$
     nm$ = "$" + LTRIM$(RTRIM$(removecast$(RTRIM$(ids(idn).callname))))
     IF ids(idn).arraytype THEN
-        st$ = "array " + IrSTy$(ids(idn).arraytype, ids(idn).tsize) + " byref"
+        st$ = "array " + IrDecl$(IrSTy$(ids(idn).arraytype, ids(idn).tsize)) + " byref"
+    ELSEIF IrIsClass%(ids(idn).t) THEN
+        IrFnDecls(IrFnCur) = IrFnDecls(IrFnCur) + "|" + nm$ + "|"
+        IrObjParam idn, nm$
+        EXIT SUB
     ELSE
         st$ = IrSTy$(ids(idn).t, ids(idn).tsize) + " byref"
     END IF
@@ -560,7 +582,7 @@ END SUB
 FUNCTION IrTemp$ (st$)
     DIM nm$
     nm$ = "$~T" + str2$(IrNew)
-    IrHead "local " + nm$ + " " + st$
+    IrHead "local " + nm$ + " " + IrDecl$(st$)
     IrTemp$ = nm$
 END FUNCTION
 
@@ -586,7 +608,7 @@ END FUNCTION
 'register type used for the value of a storage type
 FUNCTION IrRegOf$ (st$)
     IF LEFT$(st$, 5) = "fstr:" THEN IrRegOf$ = "str": EXIT FUNCTION
-    IF LEFT$(st$, 4) = "udt:" THEN IrRegOf$ = "": EXIT FUNCTION
+    IF LEFT$(st$, 4) = "udt:" OR LEFT$(st$, 4) = "obj:" THEN IrRegOf$ = "": EXIT FUNCTION
     IrRegOf$ = st$
 END FUNCTION
 
@@ -691,17 +713,26 @@ END FUNCTION
 
 'follows ".field.field" (elements i..n of a$) from base place p$ of UDT u
 FUNCTION IrUdtPlace$ (p$, u0 AS LONG, a$, i AS LONG, n AS LONG, typ AS LONG)
-    DIM u AS LONG, e AS LONG, o AS LONG, nm$, base$, boff AS LONG, st$, ft AS LONG, sx$
+    DIM u AS LONG, e AS LONG, o AS LONG, nm$, base$, boff AS LONG, st$, ft AS LONG, sx$, first AS LONG
     u = u0
-    IF LEFT$(p$, 1) = "V" THEN
+    IF udtxclass(u) THEN
+        'the object itself is a value: only its fields are looked up in it
+        IF getelement$(a$, i) <> "." OR i > n THEN typ = u + ISUDT: IrUdtPlace$ = p$: EXIT FUNCTION
+        base$ = IrObjPtr$(p$, u): boff = 0
+        st$ = "obj:"
+    ELSEIF LEFT$(p$, 1) = "V" THEN
         base$ = IrAddr$(p$): boff = 0
     ELSE
         base$ = IrPart$(p$, 2): boff = VAL(IrPart$(p$, 3))
     END IF
     typ = u + ISUDT
-    st$ = "udt:" + IrUdt$(u)
+    IF LEN(st$) = 0 THEN st$ = "udt:" + IrUdt$(u)
     DO WHILE i <= n
         IF getelement$(a$, i) <> "." THEN EXIT DO
+        IF first <> 0 AND LEFT$(st$, 4) = "obj:" THEN
+            base$ = IrObjPtr$("P" + CHR$(2) + base$ + CHR$(2) + str2$(boff) + CHR$(2) + st$, u): boff = 0
+        END IF
+        first = -1
         nm$ = UCASE$(getelement$(a$, i + 1))
         sx$ = removesymbol$(nm$): IF Error_Happened THEN Error_Happened = 0
         ft = 0
@@ -719,7 +750,7 @@ FUNCTION IrUdtPlace$ (p$, u0 AS LONG, a$, i AS LONG, n AS LONG, typ AS LONG)
         boff = boff + o \ 8
         ft = udtetype(e)
         IF ft AND ISUDT THEN
-            u = ft AND 511: typ = u + ISUDT: st$ = "udt:" + IrUdt$(u)
+            u = ft AND 511: typ = u + ISUDT: st$ = IrSTy$(ft, 0)
         ELSEIF (ft AND ISSTRING) <> 0 AND (ft AND ISFIXEDLENGTH) <> 0 THEN
             typ = STRINGTYPE + ISFIXEDLENGTH: st$ = "fstr:" + str2$(udtetypesize(e))
         ELSE
@@ -757,8 +788,17 @@ END FUNCTION
 
 'element of array idn with raw index elements idx$
 FUNCTION IrElemPlace$ (idn AS LONG, idx$, typ AS LONG)
-    DIM c AS LONG, k AS LONG, regs$, nm$, d$, at AS LONG, later AS LONG, quiet AS LONG
+    DIM c AS LONG, k AS LONG, regs$, nm$, d$, at AS LONG, later AS LONG, quiet AS LONG, hold AS LONG
     DIM sv(1 TO IR_MAX_DIMS) AS STRING
+    IF LEFT$(ids(idn).n, 12) = "__QBNEX0_AT_" THEN
+        'an object as one of another class (class_objects.bas)
+        k = IrAaddrLater: IrAaddrLater = 0
+        nm$ = IrObjPlace$(idx$)
+        IrAaddrLater = k
+        typ = ids(idn).arraytype
+        IF LEN(nm$) THEN IrElemPlace$ = LEFT$(nm$, _INSTRREV(nm$, CHR$(2))) + IrSTy$(typ, 0)
+        EXIT FUNCTION
+    END IF
     'the element an assignment stores to (IrAssign): its address is taken after the right
     'side; the indexes (and the elements they read) are evaluated here as before
     later = IrAaddrLater: IrAaddrLater = 0
@@ -766,10 +806,11 @@ FUNCTION IrElemPlace$ (idn AS LONG, idx$, typ AS LONG)
     c = IrDimCount&(idx$)
     FOR k = 1 TO c: sv(k) = IrArgs(k): NEXT
     quiet = IrQuiet: IrQuiet = 0 'the indexes are expressions of their own
+    hold = IrObjHold: IrObjHold = 0
     FOR k = 1 TO c
         regs$ = regs$ + " " + IrIndex$(sv(k))
     NEXT
-    IrQuiet = quiet
+    IrQuiet = quiet: IrObjHold = hold
     d$ = IrReg$
     IF later THEN IrAaddrHeld = "aaddr " + d$ + " " + nm$ + regs$ ELSE IrE "aaddr " + d$ + " " + nm$ + regs$
     at = ids(idn).arraytype
@@ -822,6 +863,11 @@ FUNCTION IrPlaceOf$ (a$, i AS LONG, n AS LONG, typ AS LONG, idn AS LONG)
         END IF
         p$ = IrElemPlace$(idn, getelements$(a$, i + 2, j - 1), typ)
         i = j + 1
+        IF LEN(p$) = 0 THEN EXIT FUNCTION
+        IF LEN(IrAaddrHeld) > 0 AND i <= n AND (typ AND ISUDT) <> 0 THEN
+            'the way to the field goes through the object of the element
+            IF udtxclass(typ AND 511) THEN IrE IrAaddrHeld: IrAaddrHeld = ""
+        END IF
         IF typ AND ISUDT THEN p$ = IrUdtPlace$(p$, typ AND 511, a$, i, n, typ)
         IrPlaceOf$ = p$: EXIT FUNCTION
     END IF
@@ -1215,7 +1261,11 @@ END FUNCTION
 'same type, otherwise of a temporary holding the converted value). back$: see IrWriteBack
 FUNCTION IrByRefArg$ (e$, pt AS LONG, ptsize AS LONG, back$)
     DIM p$, t AS LONG, st$, tmp$, r$, held$
+    IF IrIsClass%(pt) THEN IrByRefArg$ = IrObjArg$(e$, 0, p$, pt AND 511): EXIT FUNCTION
+    'the field of an object lives as long as the object: it is kept during the call
+    IrObjHold = (classSyntaxRegistryCount > 0)
     p$ = IrArgPlace$(e$, t, held$)
+    IrObjHold = 0
     IF pt AND ISARRAY THEN
         IF LEFT$(p$, 1) = "A" THEN IrByRefArg$ = IrAddr$(p$): EXIT FUNCTION
         IrNotSup "expected array argument": IrByRefArg$ = IrConst$("ptr", "0"): EXIT FUNCTION
@@ -1350,6 +1400,7 @@ END FUNCTION
 
 FUNCTION IrUserCall$ (idn AS LONG, nargs AS LONG)
     DIM k AS LONG, pt AS LONG, ps AS LONG, regs$, d$, nm$, rt$, back$
+    DIM j AS LONG, copied AS LONG, virtual$, c$, x$
     DIM sv(1 TO 100) AS STRING
     FOR k = 1 TO nargs: sv(k) = IrArgs(k): NEXT
     nm$ = LTRIM$(RTRIM$(removecast$(RTRIM$(ids(idn).callname))))
@@ -1358,17 +1409,34 @@ FUNCTION IrUserCall$ (idn AS LONG, nargs AS LONG)
         IrUserCall$ = IrRt$("getpid", "", "i32"): EXIT FUNCTION
     END IF
     IF ids(idn).ccall THEN IrUserCall$ = IrExtCall$(idn, nargs, "-"): EXIT FUNCTION
+    IF LEFT$(nm$, 14) = "FUNC___QBNEX0_" THEN
+        IF MID$(nm$, 15, 4) <> "NEW_" AND MID$(nm$, 15, 4) <> "CLS_" AND MID$(nm$, 15, 4) <> "LET_" THEN IrUserCall$ = IrObjectCall$(MID$(nm$, 15), sv()): EXIT FUNCTION
+    END IF
     FOR k = 1 TO ids(idn).args
         pt = CVL(MID$(ids(idn).arg, k * 4 - 3, 4))
         ps = CVL(MID$(ids(idn).argsize, k * 4 - 3, 4))
         IF k > nargs THEN IrNotSup "missing argument": EXIT FOR
-        regs$ = regs$ + " " + IrByRefArg$(sv(k), pt, ps, back$)
+        IF IrIsClass%(pt) THEN
+            copied = 0
+            FOR j = k + 1 TO nargs
+                IF copied = 0 THEN copied = IrCallsUser%(sv(j))
+            NEXT
+            IF k = 1 AND IrIsMethod%(nm$) <> 0 THEN
+                regs$ = regs$ + " " + IrSelfArg$(nm$, sv(k), copied, virtual$, c$)
+            ELSE
+                regs$ = regs$ + " " + IrObjArg$(sv(k), copied, x$, pt AND 511)
+            END IF
+        ELSE
+            regs$ = regs$ + " " + IrByRefArg$(sv(k), pt, ps, back$)
+        END IF
     NEXT
     IF ids(idn).subfunc = 1 THEN
-        rt$ = IrTy$(ids(idn).ret)
+        rt$ = IrRetTy$(ids(idn).ret)
         d$ = IrReg$
-        IrE "call " + d$ + " " + nm$ + regs$
+        IF LEN(virtual$) THEN IrVirtualCall d$ + " ", nm$, regs$, virtual$, c$ ELSE IrE "call " + d$ + " " + nm$ + regs$
         IrT = rt$
+    ELSEIF LEN(virtual$) THEN
+        IrVirtualCall "", nm$, regs$, virtual$, c$
     ELSE
         IrE "call " + nm$ + regs$
     END IF
@@ -1664,7 +1732,9 @@ SUB IrAssign (lhs$, rhs$)
     'into the old bytes of the array when f changed its size (REDIM), and the value
     'was stored there.
     IrAaddrHeld = "": IrAaddrLater = -1
+    IF classSyntaxRegistryCount THEN IrObjHold = IrCallsUser%(rhs$)
     p$ = IrPlace$(lhs$, t)
+    IrObjHold = 0
     IrAaddrLater = 0: held$ = IrAaddrHeld: IrAaddrHeld = ""
     IF p$ = "" THEN IrRhsState = "": EXIT SUB
     IF LEN(IrRhsState) <> 0 AND rhs$ = IrRhsSrc THEN
@@ -1673,6 +1743,7 @@ SUB IrAssign (lhs$, rhs$)
     IrRhsState = ""
     IF LEN(e$) = 0 THEN e$ = fixoperationorder$(rhs$)
     st$ = IrPlaceSTy$(p$)
+    IF LEFT$(st$, 4) = "obj:" THEN IrAssignObject p$, held$, e$: EXIT SUB
     IF LEFT$(st$, 4) = "udt:" THEN
         IF LEN(held$) THEN IrE held$
         IF IrMemAssign%(IrAddr$(p$), e$) THEN EXIT SUB
@@ -1817,6 +1888,7 @@ END SUB
 'DIM/REDIM statement for id idn; elements$ raw bounds ("" = not an array)
 SUB IrDimStmt (idn0 AS LONG, elements$, redimopt AS LONG, vn$, sy0$)
     DIM nm$, k$, aid AS LONG, p$, t AS LONG, saveid AS idstruct, savecur AS LONG, vs$
+    IF UCASE$(LEFT$(vn$, 12)) = "__QBNEX0_AT_" THEN EXIT SUB 'no variable (IrElemPlace$)
     aid = idn0
     IF aid >= 1 AND aid <= idn THEN
         IF ids(aid).arraytype = 0 AND LEN(elements$) THEN aid = 0

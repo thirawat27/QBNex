@@ -131,7 +131,11 @@ SUB assign (a$, n)
                 DO WHILE try
                     IF id.t THEN
                         IF subfuncn = id.insubfuncn THEN 'avoid global before local
-                            IF (id.t AND ISUDT) = 0 THEN
+                            IF IrIsClass%(id.t) THEN
+                                a2$ = str2$(currentid) + sp3 + str2$(id.t AND 511) + sp3 + "0" + sp3 + "0"
+                                typ = (id.t AND (ISUDT + 511)) + ISREFERENCE
+                                GOTO assignsimplevariable
+                            ELSEIF (id.t AND ISUDT) = 0 THEN
                                 makeidrefer a2$, typ
                                 GOTO assignsimplevariable
                             END IF

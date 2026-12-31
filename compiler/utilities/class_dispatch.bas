@@ -14,13 +14,11 @@ END FUNCTION
 
 FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$)
     'object.method(...) becomes a call of the procedure made from the method
-    DIM outputText AS STRING
     DIM codeText AS STRING
     DIM commentText AS STRING
     DIM currentChar AS STRING
     DIM i AS LONG
     DIM inString AS LONG
-    DIM flushPos AS LONG
     DIM hasData AS LONG
     DIM after AS LONG
 
@@ -35,7 +33,6 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$)
     codeText = SyntaxExt_CodePart$(sourceLine$, commentText)
     hasData = INSTR(UCASE$(codeText), "DATA")
 
-    flushPos = 1
     i = 1
     DO WHILE i <= LEN(codeText)
         currentChar = MID$(codeText, i, 1)
@@ -44,16 +41,13 @@ FUNCTION ClassSyntax_RewriteDispatch$ (sourceLine$)
             inString = NOT inString
         ELSEIF inString = 0 THEN
             IF hasData THEN after = ClassSyntax_SkipDataAt&(codeText, i)
-            IF currentChar = "." THEN
-                after = ClassSyntax_DispatchAt&(codeText, i, flushPos, outputText)
-                IF after THEN flushPos = after
-            END IF
+            IF currentChar = "." THEN after = ClassSyntax_DispatchAt&(codeText, i)
+            IF Error_Happened THEN EXIT FUNCTION
         END IF
         IF after THEN i = after ELSE i = i + 1
     LOOP
 
-    IF flushPos <= LEN(codeText) THEN outputText = outputText + MID$(codeText, flushPos)
-    ClassSyntax_RewriteDispatch$ = outputText + commentText
+    ClassSyntax_RewriteDispatch$ = codeText + commentText
 END FUNCTION
 
 FUNCTION ClassSyntax_SkipDataAt& (codeText AS STRING, i AS LONG)
@@ -64,9 +58,9 @@ FUNCTION ClassSyntax_SkipDataAt& (codeText AS STRING, i AS LONG)
     ClassSyntax_SkipDataAt& = SyntaxExt_SkipData&(codeText, i + 4)
 END FUNCTION
 
-FUNCTION ClassSyntax_DispatchAt& (codeText AS STRING, dot AS LONG, flushPos AS LONG, outputText AS STRING)
-    'Adds the text from flushPos on to outputText with the method call around the "." at dot
-    'rewritten, and gives the position after the call; 0 (and nothing added) when it is none.
+FUNCTION ClassSyntax_DispatchAt& (codeText AS STRING, dot AS LONG)
+    'Rewrites the method call around the "." at dot in codeText, and gives the position to
+    'go on from: what the call has in its brackets is looked at next. 0 when it is none.
     DIM methodStart AS LONG
     DIM afterName AS LONG
     DIM after AS LONG
@@ -75,11 +69,17 @@ FUNCTION ClassSyntax_DispatchAt& (codeText AS STRING, dot AS LONG, flushPos AS L
     DIM objectStart AS LONG
     DIM hasParen AS LONG
     DIM atStart AS LONG
+    DIM isField AS LONG
+    DIM isCall AS LONG
+    DIM follows AS STRING
     DIM methodName AS STRING
     DIM className AS STRING
     DIM generatedName AS STRING
     DIM objectExpr AS STRING
     DIM textBefore AS STRING
+    DIM callText AS STRING
+    DIM member AS STRING
+    DIM unused AS STRING
 
     methodStart = ClassSyntax_SkipBlanks&(codeText, dot + 1)
     afterName = methodStart
@@ -90,42 +90,154 @@ FUNCTION ClassSyntax_DispatchAt& (codeText AS STRING, dot AS LONG, flushPos AS L
     methodName = MID$(codeText, methodStart, afterName - methodStart)
     IF LEN(methodName) = 0 THEN EXIT FUNCTION
     after = ClassSyntax_SkipBlanks&(codeText, afterName)
-    '"x.inner.Add" goes on with a name; the point of "x.Add .5" starts a number
-    IF MID$(codeText, after, 1) = "." AND INSTR(DECIMAL_DIGITS, MID$(codeText + " ", after + 1, 1)) = 0 THEN EXIT FUNCTION
+    follows = MID$(codeText, after, 1)
+    'the point of "x.Add .5" starts a number
+    IF follows = "." AND after > afterName AND INSTR(DECIMAL_DIGITS, MID$(codeText + " ", after + 1, 1)) > 0 THEN follows = ""
 
     objectEnd = ClassSyntax_SkipLeftSpaces&(codeText, dot - 1)
     objectStart = ClassSyntax_FindDispatchObjectStart&(codeText, objectEnd)
-    IF objectStart <= 0 OR objectStart < flushPos THEN EXIT FUNCTION
-    objectExpr = MID$(codeText, objectStart, objectEnd - objectStart + 1)
-    className = ClassSyntax_ResolveDispatchType$(objectExpr)
-    IF LEN(className) = 0 THEN EXIT FUNCTION
-    objectExpr = StdLib_TrimBlank$(objectExpr)
-    textBefore = outputText + MID$(codeText, flushPos, objectStart - flushPos)
-    atStart = ClassSyntax_AtStatementStart%(textBefore)
+    IF objectStart <= 0 THEN EXIT FUNCTION
+    objectExpr = StdLib_TrimBlank$(MID$(codeText, objectStart, objectEnd - objectStart + 1))
+    className = ClassSyntax_ResolveDispatchType$((objectExpr))
+    textBefore = LEFT$(codeText, objectStart - 1)
+    atStart = ClassSyntax_AtStatementStart%((textBefore))
 
-    IF MID$(codeText, after, 1) = "(" THEN
+    IF LEN(className) = 0 THEN
+        'Dog.count and Dog.Create(...): the class itself
+        IF ClassSyntax_IsClassName%((objectExpr)) = 0 THEN EXIT FUNCTION
+        member = ClassSyntax_FindStatic$(objectExpr, methodName)
+        IF LEN(member) = 0 THEN Give_Error "The class " + objectExpr + " has no STATIC member " + methodName: EXIT FUNCTION
+    ELSE
+        isCall = LEN(ClassSyntax_CallType$((objectExpr)))
+        isField = ClassSyntax_HasField%(ClassSyntax_FindUDTIndex&(className), methodName)
+        generatedName = ClassSyntax_FindGeneratedMethod$(className, methodName)
+        IF isField = 0 AND LEN(generatedName) = 0 THEN member = ClassSyntax_FindStatic$(className, methodName)
+    END IF
+    IF LEFT$(member, 1) = "V" THEN
+        codeText = textBefore + MID$(member, 2) + MID$(codeText, afterName)
+        ClassSyntax_DispatchAt& = LEN(textBefore) + LEN(member)
+        EXIT FUNCTION
+    ELSEIF LEN(member) THEN
+        generatedName = MID$(member, 2)
+        objectExpr = ""
+    END IF
+
+    IF atStart <> 0 AND follows = "=" AND isField = 0 AND LEN(className) > 0 THEN
+        'x.Name = value with a PROPERTY SET of that name
+        callText = ClassSyntax_FindGeneratedMethod$(className, "LET:" + methodName)
+        IF LEN(callText) THEN
+            closePos = ClassSyntax_StatementEnd&(codeText, after + 1)
+            ClassSyntax_DispatchAt& = LEN(textBefore) + 6 + LEN(callText)
+            codeText = textBefore + "CALL " + callText + "(" + objectExpr + ", " + StdLib_TrimBlank$(MID$(codeText, after + 1, closePos - after - 1)) + ")" + MID$(codeText, closePos)
+            EXIT FUNCTION
+        END IF
+        IF LEN(generatedName) > 0 AND ClassSyntax_FindRegistryClass&(className) > 0 THEN Give_Error methodName + " cannot be given a value: it is no field, and " + className + " has no PROPERTY SET of that name": EXIT FUNCTION
+    END IF
+
+    IF follows = "." THEN atStart = 0 'x.Owner.Name = ...: the call gives an object
+    IF follows = "(" THEN
         closePos = ClassSyntax_FindMatchingCloseParen&(codeText, after)
         hasParen = -1
         IF atStart THEN hasParen = ClassSyntax_ClosesArguments%(codeText, closePos)
+        IF closePos THEN IF MID$(codeText, ClassSyntax_SkipBlanks&(codeText, closePos + 1), 1) = "." THEN atStart = 0
     END IF
 
-    generatedName = ClassSyntax_FindGeneratedMethod$(className, methodName)
+    'without brackets only where the object has no field of that name
+    IF isField <> 0 AND hasParen = 0 THEN generatedName = ""
     IF LEN(generatedName) = 0 THEN
-        generatedName = ClassSyntax_TypeMethod$(className, methodName)
-    ELSEIF hasParen = 0 THEN
-        'without brackets only where the object has no field of that name
-        IF ClassSyntax_HasField%(ClassSyntax_FindUDTIndex&(className), methodName) THEN EXIT FUNCTION
+        IF isField = 0 THEN
+            IF UCASE$(methodName) = "CLONE" AND ClassSyntax_FindRegistryClass&(className) > 0 THEN
+                generatedName = "__QBNEX0_CLONE_" + ClassSyntax_SafeIdentifier$(className)
+                atStart = 0
+            ELSE
+                IF follows <> "." THEN generatedName = ClassSyntax_TypeMethod$(className, methodName)
+                IF syntaxExtMainPass <> 0 AND ClassSyntax_FindRegistryClass&(className) > 0 AND ClassSyntax_IsProcedure%(generatedName) = 0 THEN Give_Error "The class " + className + " has no member " + methodName: EXIT FUNCTION
+            END IF
+        ELSEIF isCall THEN
+            'a field of the object that a FUNCTION gives
+            callText = "__QBNEX0_AT_" + ClassSyntax_SafeIdentifier$(className) + "("
+            codeText = textBefore + callText + objectExpr + ")" + MID$(codeText, dot)
+            ClassSyntax_DispatchAt& = LEN(textBefore) + LEN(callText) + LEN(objectExpr) + 3
+            EXIT FUNCTION
+        END IF
     END IF
     IF LEN(generatedName) = 0 THEN EXIT FUNCTION
 
-    IF hasParen THEN
+    IF atStart THEN unused = ClassSyntax_UnusedResult$(className, generatedName, LEFT$(member, 1) = "F")
+    IF LEN(unused) THEN
+        IF hasParen = 0 THEN
+            closePos = ClassSyntax_StatementEnd&(codeText, after)
+            callText = StdLib_TrimBlank$(MID$(codeText, after, closePos - after))
+        ELSE
+            callText = MID$(codeText, after + 1, closePos - after - 1)
+            closePos = closePos + 1
+        END IF
+        callText = unused + " " + ClassSyntax_BracketCall$(generatedName, objectExpr, callText, 0)
+        after = closePos
+    ELSEIF hasParen THEN
         IF closePos = 0 THEN EXIT FUNCTION
-        outputText = textBefore + ClassSyntax_BracketCall$(generatedName, objectExpr, MID$(codeText, after + 1, closePos - after - 1), atStart)
-        ClassSyntax_DispatchAt& = closePos + 1
+        callText = ClassSyntax_BracketCall$(generatedName, objectExpr, MID$(codeText, after + 1, closePos - after - 1), atStart)
+        after = closePos + 1
     ELSE
-        outputText = textBefore + ClassSyntax_PlainCall$(generatedName, objectExpr, MID$(codeText, after), atStart, after > afterName)
-        ClassSyntax_DispatchAt& = after
+        callText = ClassSyntax_PlainCall$(generatedName, objectExpr, MID$(codeText, after), atStart, after > afterName)
     END IF
+    codeText = textBefore + callText + MID$(codeText, after)
+    ClassSyntax_DispatchAt& = LEN(textBefore) + INSTR(callText, generatedName) + LEN(generatedName)
+END FUNCTION
+
+FUNCTION ClassSyntax_IsProcedure% (generatedName AS STRING)
+    'the program has a SUB or FUNCTION of that name
+    DIM nameText AS STRING
+    IF LEN(generatedName) = 0 THEN EXIT FUNCTION
+    nameText = ClassSyntax_RemoveTypeSuffix$(generatedName)
+    ClassSyntax_IsProcedure% = (HashFind(nameText, HASHFLAG_SUB + HASHFLAG_FUNCTION, hashresflags, hashresref) <> 0)
+END FUNCTION
+
+FUNCTION ClassSyntax_UnusedResult$ (className AS STRING, generatedName AS STRING, isFunction AS LONG)
+    'a method that is a FUNCTION, called as a statement: the SUB that takes the result nobody
+    'wants (ClassSyntax_QueueGenerated); "" for a SUB
+    DIM k AS LONG, found AS LONG, t AS STRING
+    found = isFunction
+    k = ClassSyntax_FindRegistryClass&(className)
+    DO WHILE k <> 0 AND found = 0
+        found = INSTR(classSyntaxRegistryHeaders(k), "=FUNCTION " + generatedName + "(")
+        IF LEN(classSyntaxRegistryBase(k)) THEN k = ClassSyntax_FindRegistryClass&(classSyntaxRegistryBase(k)) ELSE k = 0
+    LOOP
+    IF found = 0 THEN EXIT FUNCTION
+    t = FunctionType$(generatedName)
+    IF RIGHT$(generatedName, 1) = "$" OR LEFT$(t, 6) = "STRING" THEN
+        ClassSyntax_UnusedResult$ = "__QBNEX0_DROPTEXT"
+    ELSEIF ClassSyntax_FindRegistryClass&(t) THEN
+        ClassSyntax_UnusedResult$ = "__QBNEX0_DROP_" + ClassSyntax_SafeIdentifier$(t)
+    ELSE
+        ClassSyntax_UnusedResult$ = "__QBNEX0_DROPNUMBER"
+    END IF
+END FUNCTION
+
+FUNCTION ClassSyntax_StatementEnd& (codeText AS STRING, first AS LONG)
+    'the position of the ":" or ELSE that ends the statement with the code from first on
+    DIM i AS LONG
+    DIM depth AS LONG
+    DIM c AS STRING
+    i = first
+    DO WHILE i <= LEN(codeText)
+        c = MID$(codeText, i, 1)
+        IF c = CHR$(34) THEN
+            i = INSTR(i + 1, codeText, c)
+            IF i = 0 THEN i = LEN(codeText) + 1: EXIT DO
+        ELSEIF c = "(" THEN
+            depth = depth + 1
+        ELSEIF c = ")" THEN
+            depth = depth - 1
+        ELSEIF depth = 0 THEN
+            IF c = ":" THEN EXIT DO
+            IF ClassSyntax_MatchTokenAt%(codeText, i, "ELSE") THEN
+                IF MID$(codeText, i - 1, 1) <> "." THEN EXIT DO
+            END IF
+        END IF
+        i = i + 1
+    LOOP
+    ClassSyntax_StatementEnd& = i
 END FUNCTION
 
 FUNCTION ClassSyntax_ClosesArguments% (codeText AS STRING, closePos AS LONG)
@@ -148,9 +260,12 @@ FUNCTION ClassSyntax_BracketCall$ (generatedName AS STRING, objectExpr AS STRING
         object = StdLib_TrimBlank$(MID$(object, 2, LEN(object) - 2))
     LOOP
     IF atStart THEN callText = "CALL "
-    callText = callText + generatedName + "(" + object
-    IF LEN(StdLib_TrimBlank$(argsText)) THEN callText = callText + ", " + argsText
-    ClassSyntax_BracketCall$ = callText + ")"
+    callText = callText + generatedName
+    IF LEN(object) > 0 AND LEN(StdLib_TrimBlank$(argsText)) > 0 THEN object = object + ", "
+    object = object + argsText
+    'a STATIC method without arguments has no brackets
+    IF LEN(StdLib_TrimBlank$(object)) THEN callText = callText + "(" + object + ")"
+    ClassSyntax_BracketCall$ = callText
 END FUNCTION
 
 FUNCTION ClassSyntax_PlainCall$ (generatedName AS STRING, objectExpr AS STRING, rest AS STRING, atStart AS LONG, blankAfter AS LONG)
@@ -161,11 +276,12 @@ FUNCTION ClassSyntax_PlainCall$ (generatedName AS STRING, objectExpr AS STRING, 
         callText = generatedName + " " + objectExpr
         IF LEN(rest) = 0 OR LEFT$(rest, 1) = ":" OR UCASE$(LEFT$(rest, 5)) = "ELSE " OR UCASE$(rest) = "ELSE" THEN
             callText = callText + " "
-        ELSE
+        ELSEIF LEN(objectExpr) THEN
             callText = callText + ", "
         END IF
     ELSE
-        callText = generatedName + "(" + objectExpr + ")"
+        callText = generatedName
+        IF LEN(objectExpr) THEN callText = callText + "(" + objectExpr + ")"
         IF blankAfter THEN callText = callText + " "
     END IF
     ClassSyntax_PlainCall$ = callText

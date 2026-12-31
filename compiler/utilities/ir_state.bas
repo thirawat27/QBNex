@@ -53,3 +53,6 @@ DIM SHARED IrRhsSrc AS STRING, IrRhsFixed AS STRING, IrRhsState AS STRING
 'IrAssign asks IrElemPlace$ to hold back the "aaddr" of the element being assigned
 '(IrAaddrLater) and emits the held line (IrAaddrHeld) after the right side
 DIM SHARED IrAaddrLater AS LONG, IrAaddrHeld AS STRING
+'the variable of the object of the method being compiled, and the register with its address;
+'IrObjHold: an object that a place leads through is kept alive until the procedure ends
+DIM SHARED IrSelfVar AS STRING, IrSelfReg AS STRING, IrObjHold AS LONG

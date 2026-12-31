@@ -80,12 +80,14 @@ declibjmp1:
 
             'create variable to return result
             'if type wasn't specified, define it
+            IF symbol$ = "" THEN symbol$ = FunctionType$(e$)
             IF symbol$ = "" THEN symbol$ = defaultsymbol$(e$)
             reginternalvariable = 1
             ignore = dim2(e$, symbol$, 0, "")
             IF Error_Happened THEN GOTO errmes
             reginternalvariable = 0
-            IrFnRet(IrFnCur) = IrTy$(rettyp): IrFnRetVar(IrFnCur) = IrVar$(currentid)
+            IrFnRet(IrFnCur) = IrRetTy$(rettyp): IrFnRetVar(IrFnCur) = IrVar$(currentid)
+            IF IrIsClass%(CLNG(rettyp)) THEN IrFnRetVar(IrFnCur) = "&" + IrFnRetVar(IrFnCur) 'its reference is given (IrEndFn)
         ELSE
 
             IF declaringlibrary THEN GOTO declibjmp2

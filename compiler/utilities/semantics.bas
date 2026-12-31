@@ -19,6 +19,17 @@ FUNCTION arrayreference$ (indexes$, typ)
         GOTO gotarrayindex
     END IF
 
+    'the object of a cast (class_objects.bas) stands where an index would
+    IF LEFT$(id2.n, 12) = "__QBNEX0_AT_" THEN
+        e$ = evaluate(a$, sourcetyp&)
+        IF Error_Happened THEN EXIT FUNCTION
+        u = UdtValue&(e$, sourcetyp&)
+        IF u = 0 THEN Give_Error "Expected an object": EXIT FUNCTION
+        IF UdtFits%(typ AND 511, CLNG(u)) = 0 THEN Give_Error "Expected = similar user defined type": EXIT FUNCTION
+        r$ = ""
+        GOTO gotarrayindex
+    END IF
+
     n = numelements(a$)
 
     'find number of elements supplied
@@ -461,6 +472,9 @@ FUNCTION evaluate$ (a2$, typ AS LONG)
                 blocktype(i) = t&
                 evaledblock(i) = 1
             END IF
+            IF blockn > 1 AND (blocktype(i) AND ISUDT) <> 0 THEN
+                IF UdtIsValue%(block(i), blocktype(i)) THEN Give_Error "User defined types in expressions are invalid": EXIT FUNCTION
+            END IF
             IF blocktype(i) AND ISREFERENCE THEN
                 IF blockn = 1 THEN
                     typ = blocktype(1)
@@ -782,7 +796,10 @@ FUNCTION passbyreference (kind$, id2 AS idstruct, targetid, argn, targettyp AS L
         valueflags = 511 + ISOFFSETINBITS + ISUDT + ISFLOAT + ISSTRING
         t = sourcetyp AND valueflags
         IF (targettyp AND ISUDT) = 0 AND (t AND ISUDT) <> 0 THEN t = t - ISUDT
-        IF t <> (targettyp AND valueflags) THEN EXIT FUNCTION
+        IF t <> (targettyp AND valueflags) THEN
+            IF (targettyp AND ISUDT) = 0 THEN EXIT FUNCTION
+            IF UdtFits%(targettyp AND 511, UdtValue&(e$, sourcetyp)) = 0 THEN EXIT FUNCTION
+        END IF
         passbyreference = 1
 
         IF sourcetyp AND ISUDT THEN 'udt/udt array
@@ -802,6 +819,14 @@ END FUNCTION
 'Passes the value of e$: its type must fit the parameter, and a reference is read. nth is the number
 'of the argument in messages, args the number the SUB/FUNCTION takes, anynumber set when any number type is right
 SUB passbyvalue (kind$, nth, args, targettyp AS LONG, anynumber, e$, sourcetyp AS LONG)
+    'an object that a FUNCTION gives, or one in brackets
+    IF (targettyp AND ISUDT) <> 0 AND anynumber = 0 THEN
+        u = UdtValue&(e$, sourcetyp)
+        IF udtxclass(u) THEN
+            IF UdtFits%(targettyp AND 511, CLNG(u)) THEN EXIT SUB
+        END IF
+    END IF
+
     IF (targettyp AND ISSTRING) <> (sourcetyp AND ISSTRING) THEN
         IF targettyp AND ISSTRING THEN need$ = "string" ELSE need$ = "number"
         IF args = 1 THEN
@@ -816,6 +841,7 @@ SUB passbyvalue (kind$, nth, args, targettyp AS LONG, anynumber, e$, sourcetyp A
     IF (sourcetyp AND ISREFERENCE) THEN e$ = refer(e$, sourcetyp, 0)
     IF Error_Happened THEN EXIT SUB
 
+    IF (targettyp AND ISUDT) = 0 AND (sourcetyp AND ISUDT) <> 0 THEN Give_Error "User defined types in expressions are invalid": EXIT SUB
     IF anynumber THEN
         IF sourcetyp AND ISUDT THEN Give_Error "Number required for " + kind$
         EXIT SUB
@@ -886,6 +912,10 @@ FUNCTION evaluatefuncarg (id2 AS idstruct, n$, targetid, args AS LONG, argn, nth
     IF argn > id2.args THEN readplainvalue e$, sourcetyp, "after the declared arguments": EXIT FUNCTION
     targettyp = CVL(MID$(id2.arg, argn * 4 - 3, 4))
 
+    SELECT CASE n$
+        CASE "_MEM", "_OFFSET", "VARPTR", "VARSEG"
+            IF udtxclass(UdtValue&(e$, sourcetyp)) THEN Give_Error "The address of an object cannot be taken": EXIT FUNCTION
+    END SELECT
     SELECT CASE n$
         CASE "_MEM"
             IF argn = 1 THEN
@@ -1150,6 +1180,9 @@ FUNCTION evaluatetotyp$ (a2$, targettyp AS LONG)
             EXIT FUNCTION
     END SELECT
 
+    IF sourcetyp AND ISUDT THEN
+        IF UdtIsValue%(e$, sourcetyp) THEN Give_Error "User defined types in expressions are invalid": EXIT FUNCTION
+    END IF
     IF (sourcetyp AND ISOFFSET) <> 0 AND (targettyp AND ISOFFSET) = 0 AND targettyp >= 0 THEN
         Give_Error "Cannot convert _OFFSET type to other types": EXIT FUNCTION
     END IF

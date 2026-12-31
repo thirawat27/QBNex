@@ -196,9 +196,18 @@ END SUB
 SUB IrSwap (n AS LONG)
     DIM p$, q$, x$, y$, z$, w$, j AS LONG, k AS LONG, t AS LONG, t2 AS LONG
     j = IrFindSep(2, "|,|")
+    IrObjHold = (classSyntaxRegistryCount > 0)
     p$ = IrPlaceAtRaw$(2, j - 1, t)
     q$ = IrPlaceAtRaw$(j + 1, n, t2)
+    IrObjHold = 0
     IF p$ = "" OR q$ = "" THEN EXIT SUB
+    IF LEFT$(IrPlaceSTy$(p$), 4) = "obj:" THEN
+        'the references change places
+        IF IrIsSelf%(p$) OR IrIsSelf%(q$) THEN Give_Error "ME is the object of the method: it cannot be given a value": EXIT SUB
+        p$ = LEFT$(p$, _INSTRREV(p$, CHR$(2))) + "i64": q$ = LEFT$(q$, _INSTRREV(q$, CHR$(2))) + "i64"
+        IF LEFT$(p$, 1) = "V" THEN p$ = "P" + CHR$(2) + IrAddr$(p$) + CHR$(2) + "0" + CHR$(2) + "i64"
+        IF LEFT$(q$, 1) = "V" THEN q$ = "P" + CHR$(2) + IrAddr$(q$) + CHR$(2) + "0" + CHR$(2) + "i64"
+    END IF
     IF LEFT$(IrPlaceSTy$(p$), 4) = "udt:" THEN
         k = IrSize&(IrPlaceSTy$(p$))
         w$ = IrTemp$(IrPlaceSTy$(p$))
@@ -627,7 +636,7 @@ FUNCTION IrOnEventArg$ (idn AS LONG, arg$)
     ps = CVL(MID$(ids(idn).argsize, 1, 4))
     IF pt AND ISARRAY THEN EXIT FUNCTION
     st$ = IrSTy$(pt, ps)
-    IF LEFT$(st$, 4) = "udt:" THEN EXIT FUNCTION
+    IF LEFT$(st$, 4) = "udt:" OR LEFT$(st$, 4) = "obj:" THEN EXIT FUNCTION
     g$ = "$~EVA" + str2$(IrNew)
     IrModDecls = IrModDecls + g$ + "|"
     IrMod = IrMod + "global " + g$ + " " + st$ + CHR$(10)

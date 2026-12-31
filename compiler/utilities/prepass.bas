@@ -31,6 +31,7 @@ SUB ResetPrepassManagers
     TopLevelRuntime_Reset
     ClassSyntax_ClearRegistry
     ClassSyntax_ClearScopes
+    classSyntaxGenerated = 0
     SyntaxExt_Reset
     syntaxExtMainPass = -1
     defFnIncInDef = 0
@@ -212,6 +213,7 @@ FUNCTION NextMainFileLine$
         NextMainFileLine$ = TopLevelRuntime_ProcessLine$(ClassSyntax_ProcessLine$(text))
         EXIT FUNCTION
     END IF
+    IF LEN(classSyntaxDeferredQueue$) = 0 THEN ClassSyntax_QueueGenerated: IF Error_Happened THEN EXIT FUNCTION
     IF LEN(classSyntaxDeferredQueue$) THEN
         text = NextDeferredLine$
     ELSE

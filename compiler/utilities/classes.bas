@@ -271,6 +271,16 @@ FUNCTION ClassSyntax_ResolveDispatchType$ (exprText$)
         trimmedExpr = StdLib_TrimBlank$(MID$(trimmedExpr, 2, LEN(trimmedExpr) - 2))
     LOOP
     IF LEN(trimmedExpr) = 0 THEN EXIT FUNCTION
+    IF UCASE$(LEFT$(trimmedExpr, 12)) = "__QBNEX0_AT_" THEN
+        'an object as one of the class in the name (class_objects.bas)
+        openPos = INSTR(trimmedExpr, "(")
+        IF ClassSyntax_FindMatchingCloseParen&(trimmedExpr, openPos) = LEN(trimmedExpr) THEN
+            ClassSyntax_ResolveDispatchType$ = UCASE$(StdLib_TrimBlank$(MID$(trimmedExpr, 13, openPos - 13)))
+            EXIT FUNCTION
+        END IF
+    END IF
+    baseType = ClassSyntax_CallType$(trimmedExpr)
+    IF LEN(baseType) THEN ClassSyntax_ResolveDispatchType$ = baseType: EXIT FUNCTION
 
     dotPos = ClassSyntax_FindLastTopLevelDot&(trimmedExpr)
     IF dotPos THEN
@@ -352,7 +362,9 @@ FUNCTION ClassSyntax_SelfParams$ (paramsClause$, className$)
     END IF
     innerText = StdLib_TrimBlank$(innerText)
 
-    IF LEN(innerText) THEN
+    IF classSyntaxMethodStatic THEN
+        IF LEN(innerText) THEN ClassSyntax_SelfParams$ = " (" + innerText + ")"
+    ELSEIF LEN(innerText) THEN
         ClassSyntax_SelfParams$ = "(self AS " + className$ + ", " + innerText + ")"
     ELSE
         ClassSyntax_SelfParams$ = "(self AS " + className$ + ")"
@@ -393,6 +405,16 @@ FUNCTION ClassSyntax_TransformBody$ (sourceLine$)
                     outputText = outputText + currentChar$
                     GOTO ClassSyntax_TransformBody_NextChar
                 END IF
+            END IF
+
+            IF ClassSyntax_MatchTokenAt%(sourceLine$, i, "SUPER") THEN
+                outputText = outputText + ClassSyntax_Super$(MID$(sourceLine$, i + 5))
+                IF Error_Happened THEN EXIT FUNCTION
+                i = i + 4
+                GOTO ClassSyntax_TransformBody_NextChar
+            END IF
+            IF classSyntaxMethodStatic THEN
+                IF ClassSyntax_MatchTokenAt%(sourceLine$, i, "ME") THEN Give_Error "A STATIC method has no object: ME cannot be used": EXIT FUNCTION
             END IF
 
             IF ClassSyntax_MatchTextAt%(sourceLine$, i, "ME.") THEN
@@ -500,9 +522,27 @@ FUNCTION ClassSyntax_BuildMethodHeader$ (rawLine$)
     DIM suffixText$
     DIM kindText$
     DIM headerLine AS STRING
+    REDIM params(1 TO 4) AS STRING
+
+    DIM prefixText AS STRING
 
     trimmedLine$ = StdLib_TrimBlank$(rawLine$)
+    prefixText = "__QBNEX_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "_"
+    IF classSyntaxMethodStatic THEN prefixText = "__QBNEX0_CLS_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "_"
     upperLine$ = UCASE$(trimmedLine$)
+    IF LEFT$(upperLine$, 9) = "PROPERTY " THEN
+        'PROPERTY GET is a FUNCTION, PROPERTY SET a SUB that x.name = value calls
+        trimmedLine$ = StdLib_LTrimBlank$(MID$(trimmedLine$, 10))
+        upperLine$ = UCASE$(ClassSyntax_FirstToken$(trimmedLine$))
+        IF upperLine$ = "SET" OR upperLine$ = "LET" THEN
+            trimmedLine$ = "SUB " + StdLib_LTrimBlank$(MID$(trimmedLine$, 4))
+            prefixText = "__QBNEX0_LET_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "_"
+        ELSE
+            IF upperLine$ = "GET" THEN trimmedLine$ = StdLib_LTrimBlank$(MID$(trimmedLine$, 4))
+            trimmedLine$ = "FUNCTION " + trimmedLine$
+        END IF
+        upperLine$ = UCASE$(trimmedLine$)
+    END IF
 
     IF upperLine$ = "CONSTRUCTOR" OR LEFT$(upperLine$, 12) = "CONSTRUCTOR " OR LEFT$(upperLine$, 12) = "CONSTRUCTOR(" THEN
         signatureText$ = StdLib_LTrimBlank$(MID$(trimmedLine$, 12))
@@ -538,6 +578,11 @@ FUNCTION ClassSyntax_BuildMethodHeader$ (rawLine$)
         ELSE
             nameText$ = RTRIM$(signatureText$)
             paramsClause$ = "()"
+            openPos = INSTR(UCASE$(nameText$), " AS ")
+            IF openPos THEN
+                returnClause$ = MID$(nameText$, openPos + 1)
+                nameText$ = RTRIM$(LEFT$(nameText$, openPos - 1))
+            END IF
         END IF
 
         IF kindText$ = "" THEN
@@ -549,7 +594,7 @@ FUNCTION ClassSyntax_BuildMethodHeader$ (rawLine$)
             END IF
         END IF
 
-        generatedBase$ = "__QBNEX_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "_" + ClassSyntax_SafeIdentifier$(ClassSyntax_RemoveTypeSuffix$(nameText$))
+        generatedBase$ = prefixText + ClassSyntax_SafeIdentifier$(ClassSyntax_RemoveTypeSuffix$(nameText$))
     END IF
 
     suffixText$ = ClassSyntax_TypeSuffix$(nameText$)
@@ -560,6 +605,10 @@ FUNCTION ClassSyntax_BuildMethodHeader$ (rawLine$)
 
     headerLine = kindText$ + " " + classSyntaxGeneratedName$ + ClassSyntax_SelfParams$(paramsClause$, classSyntaxClassName$)
     IF kindText$ = "FUNCTION" AND LEN(returnClause$) THEN headerLine = headerLine + " " + returnClause$
+    IF LEFT$(generatedBase$, 13) = "__QBNEX0_LET_" THEN
+        IF SyntaxExt_SplitTop&(paramsClause$, ",", params()) <> 1 OR LEN(StdLib_TrimBlank$(paramsClause$)) < 3 THEN Give_Error "PROPERTY SET takes one value: PROPERTY SET name (value AS type)"
+        classSyntaxMethodAlias$ = "LET:" + nameText$
+    END IF
     ClassSyntax_BuildMethodHeader$ = headerLine
 END FUNCTION
 
@@ -568,7 +617,7 @@ FUNCTION ClassSyntax_IsProcedureHeader% (upper$)
 END FUNCTION
 
 FUNCTION ClassSyntax_IsMethodEnd% (upper$)
-    ClassSyntax_IsMethodEnd% = (upper$ = "END METHOD" OR upper$ = "END CONSTRUCTOR" OR upper$ = "END SUB" OR upper$ = "END FUNCTION")
+    ClassSyntax_IsMethodEnd% = (upper$ = "END METHOD" OR upper$ = "END PROPERTY" OR upper$ = "END CONSTRUCTOR" OR upper$ = "END SUB" OR upper$ = "END FUNCTION")
 END FUNCTION
 
 FUNCTION ClassSyntax_BeginClass$ (headerText$)
@@ -592,6 +641,13 @@ FUNCTION ClassSyntax_BeginClass$ (headerText$)
     END IF
     IF LEFT$(UCASE$(remainderText$), 11) = "IMPLEMENTS " THEN classSyntaxInterfaces$ = StdLib_LTrimBlank$(MID$(remainderText$, 12))
 
+    IF LEN(classSyntaxTypes) = 0 THEN
+        classSyntaxTypes = "|"
+        ClassSyntax_QueueLine "TYPE __QBNEX0_ROOT"
+        ClassSyntax_QueueLine "    Header AS QBNex_ObjectHeader"
+        ClassSyntax_QueueLine "END TYPE"
+    END IF
+    classSyntaxTypes = classSyntaxTypes + UCASE$(classSyntaxClassName$) + ":" + UCASE$(classSyntaxBaseName$) + "|"
     ClassSyntax_QueueLine "TYPE " + classSyntaxClassName$
     ClassSyntax_QueueLine "    Header AS QBNex_ObjectHeader"
     IF LEN(classSyntaxBaseName$) THEN
@@ -616,8 +672,9 @@ FUNCTION ClassSyntax_ProgramLine$ (rawLine$)
     'Statement extensions (ENUM, FOR EACH, TRY) lower to plain lines first (syntax_ext.bas)
     'x.Method(...) first, so that the call it becomes gets its OPTIONAL defaults; a DIM
     'of the line is known first ("DIM l AS List: PRINT l.Pop$")
+    IF classSyntaxRegistryCount THEN rawLine$ = ClassSyntax_LowerDim$(rawLine$)
     ClassSyntax_RegisterDeclarationLine rawLine$
-    dispatched$ = ClassSyntax_RewriteDispatch$(rawLine$)
+    dispatched$ = ClassSyntax_RewriteObjects$(rawLine$)
     'a line no step below changes was registered and dispatched already: the second
     'registration and dispatch of it further down are skipped
     IF dispatched$ = rawLine$ THEN settled = -1 ELSE rawLine$ = dispatched$
@@ -627,7 +684,7 @@ FUNCTION ClassSyntax_ProgramLine$ (rawLine$)
         'a rewritten SUB/FUNCTION header (OPTIONAL parameters) still goes through the class scope tracking
         IF ClassSyntax_IsProcedureHeader%(UCASE$(ClassSyntax_SingleSpaced$(extended$))) = 0 THEN
             'method calls inside a lowered line ($"...{x.Count()}...")
-            ClassSyntax_ProgramLine$ = ClassSyntax_RewriteDispatch$(extended$)
+            ClassSyntax_ProgramLine$ = ClassSyntax_RewriteObjects$(extended$)
             EXIT FUNCTION
         END IF
         rawLine$ = extended$
@@ -647,6 +704,7 @@ FUNCTION ClassSyntax_ProgramLine$ (rawLine$)
         IF topLevelRuntimeDeclareDepth = 0 THEN
             SyntaxExt_CheckClosed
             ClassSyntax_RegisterProcedureHeader rawLine$
+            ClassSyntax_ProgramLine$ = ClassSyntax_FunctionHeader$(rawLine$)
             IF TopLevelRuntime_EndsProc%(upperLine$) THEN ClassSyntax_ExitScope
         END IF
         EXIT FUNCTION
@@ -656,7 +714,7 @@ FUNCTION ClassSyntax_ProgramLine$ (rawLine$)
     IF LEFT$(upperLine$, 6) = "CLASS " THEN
         ClassSyntax_ProgramLine$ = ClassSyntax_BeginClass$(StdLib_LTrimBlank$(MID$(trimmedLine$, 6)))
     ELSEIF settled = 0 THEN
-        ClassSyntax_ProgramLine$ = ClassSyntax_RewriteDispatch$(rawLine$)
+        ClassSyntax_ProgramLine$ = ClassSyntax_RewriteObjects$(rawLine$)
     END IF
 END FUNCTION
 
@@ -669,6 +727,7 @@ SUB ClassSyntax_MethodLine (rawLine$, upperLine$)
             ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$("END SUB")
         END IF
         classSyntaxInMethod = 0
+        classSyntaxMethodStatic = 0
         classSyntaxMethodKind$ = ""
         classSyntaxMethodAlias$ = ""
         classSyntaxGeneratedName$ = ""
@@ -678,7 +737,7 @@ SUB ClassSyntax_MethodLine (rawLine$, upperLine$)
         'NextDeferredLine$ (prepass.bas) lowers it like any other line, when it is fed
         '($"...{ME.v}..." is taken apart here: TransformBody$ leaves string literals alone)
         IF INSTR(rawLine$, "$" + CHR$(34)) THEN rawLine$ = SyntaxExt_Interpolate$(rawLine$)
-        ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$(ClassSyntax_TransformBody$(rawLine$))
+        ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$(ClassSyntax_ExitKind$(ClassSyntax_TransformBody$(rawLine$)))
     END IF
 END SUB
 
@@ -699,31 +758,19 @@ SUB ClassSyntax_BeginMethod (trimmedLine$)
 
     ClassSyntax_FieldsDone
     IF Error_Happened THEN EXIT SUB
+    classSyntaxMethodStatic = (UCASE$(LEFT$(trimmedLine$, 7)) = "STATIC ")
+    IF classSyntaxMethodStatic THEN trimmedLine$ = StdLib_LTrimBlank$(MID$(trimmedLine$, 8))
     methodHeader$ = ClassSyntax_BuildMethodHeader$(trimmedLine$)
-    ClassSyntax_RegisterMethod classSyntaxClassName$, classSyntaxMethodAlias$, classSyntaxGeneratedName$
-    ClassSyntax_RegisterHeader classSyntaxClassName$, classSyntaxMethodAlias$, methodHeader$
-    'the class has this method of its own: the inherited one is not wanted
-    classSyntaxInheritPending$ = ClassSyntax_WithoutKey$(classSyntaxInheritPending$, UCASE$(RTRIM$(classSyntaxMethodAlias$)))
+    IF Error_Happened THEN EXIT SUB
+    IF classSyntaxMethodStatic THEN
+        ClassSyntax_AppendLine classSyntaxOwnStatics, UCASE$(classSyntaxMethodAlias$) + "=" + LEFT$(classSyntaxMethodKind$, 1) + classSyntaxGeneratedName$
+        ClassSyntax_RegisterCurrentClass
+    ELSE
+        ClassSyntax_RegisterMethod classSyntaxClassName$, classSyntaxMethodAlias$, classSyntaxGeneratedName$
+        ClassSyntax_RegisterHeader classSyntaxClassName$, classSyntaxMethodAlias$, methodHeader$
+    END IF
     classSyntaxInMethod = -1
     ClassSyntax_QueueDeferredLine TopLevelRuntime_MarkLine$(methodHeader$)
-    ClassSyntax_QueueClassId classSyntaxMethodAlias$
-END SUB
-
-SUB ClassSyntax_QueueClassId (methodName$)
-    'the first lines of a method: a constructor sets the class of the object, any other
-    'method does when the object has none yet
-    DIM classId$
-
-    classId$ = "self.Header.ClassID = __QBNEX_CLASSID_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "&"
-    IF UCASE$(methodName$) = "CONSTRUCTOR" THEN
-        ClassSyntax_QueueDeferredLine "    " + classId$
-        ClassSyntax_QueueDeferredLine "    self.Header.Flags = 0"
-    ELSE
-        ClassSyntax_QueueDeferredLine "    IF self.Header.ClassID = 0 THEN"
-        ClassSyntax_QueueDeferredLine "        " + classId$
-        ClassSyntax_QueueDeferredLine "        self.Header.Flags = 0"
-        ClassSyntax_QueueDeferredLine "    END IF"
-    END IF
 END SUB
 
 FUNCTION ClassSyntax_EndClass$
@@ -732,7 +779,13 @@ FUNCTION ClassSyntax_EndClass$
 
     ClassSyntax_FieldsDone
     IF Error_Happened THEN EXIT FUNCTION
-    ClassSyntax_EmitInherited
+    'the variable that __QBNEX0_AT_Class(x) stands for (class_objects.bas), and the STATIC members
+    ClassSyntax_QueueLine "DIM SHARED __QBNEX0_AT_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "(0) AS " + classSyntaxClassName$
+    DO WHILE LEN(classSyntaxStaticLines)
+        savedQueue$ = ClassSyntax_TakeLine$(classSyntaxStaticLines)
+        ClassSyntax_RegisterDeclarationLine savedQueue$
+        ClassSyntax_QueueLine ClassSyntax_RewriteObjects$(savedQueue$)
+    LOOP
     savedQueue$ = classSyntaxQueue$
     ClassSyntax_Reset
     classSyntaxQueue$ = savedQueue$
@@ -814,7 +867,8 @@ END FUNCTION
 
 FUNCTION ClassSyntax_IsMethodHeader% (upper$)
     'METHOD or CONSTRUCTOR of a class
-    ClassSyntax_IsMethodHeader% = (LEFT$(upper$, 7) = "METHOD " OR upper$ = "CONSTRUCTOR" OR LEFT$(upper$, 12) = "CONSTRUCTOR " OR LEFT$(upper$, 12) = "CONSTRUCTOR(")
+    IF LEFT$(upper$, 7) = "STATIC " THEN ClassSyntax_IsMethodHeader% = ClassSyntax_IsMethodHeader%(MID$(upper$, 8)) OR ClassSyntax_IsProcedureHeader%(MID$(upper$, 8)): EXIT FUNCTION
+    ClassSyntax_IsMethodHeader% = (LEFT$(upper$, 7) = "METHOD " OR LEFT$(upper$, 9) = "PROPERTY " OR upper$ = "CONSTRUCTOR" OR LEFT$(upper$, 12) = "CONSTRUCTOR " OR LEFT$(upper$, 12) = "CONSTRUCTOR(")
 END FUNCTION
 
 FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
@@ -851,6 +905,9 @@ FUNCTION ClassSyntax_ProcessLine$ (rawLine$)
     ELSEIF ClassSyntax_IsProcedureHeader%(upperLine$) OR ClassSyntax_IsMethodHeader%(upperLine$) THEN
         ClassSyntax_BeginMethod trimmedLine$
         ClassSyntax_ProcessLine$ = ""
+    ELSEIF LEFT$(upperLine$, 7) = "STATIC " THEN
+        ClassSyntax_StaticField trimmedLine$
+        ClassSyntax_ProcessLine$ = ""
     ELSEIF LEN(trimmedLine$) THEN
         IF classSyntaxHelperEmitted THEN Give_Error "Class fields must be declared before methods": EXIT FUNCTION
         ClassSyntax_AppendLine classSyntaxOwnFieldLines$, rawLine$
@@ -870,8 +927,9 @@ SUB ClassSyntax_Reset
     classSyntaxMethodAlias$ = ""
     classSyntaxGeneratedName$ = ""
     classSyntaxOwnFieldLines$ = ""
-    classSyntaxInheritPending$ = ""
-    classSyntaxInheritDone = 0
+    classSyntaxOwnStatics = ""
+    classSyntaxStaticLines = ""
+    classSyntaxMethodStatic = 0
 END SUB
 
 SUB ClassSyntax_QueueLine (line$)
@@ -903,6 +961,7 @@ SUB ClassSyntax_ClearRegistry
         classSyntaxRegistryFlatFields(i) = ""
         classSyntaxRegistryMethods(i) = ""
         classSyntaxRegistryHeaders(i) = ""
+        classSyntaxRegistryStatics(i) = ""
     NEXT
 END SUB
 
@@ -990,6 +1049,7 @@ SUB ClassSyntax_RegisterCurrentClass
             REDIM _PRESERVE classSyntaxRegistryFlatFields(1 TO classIndex) AS STRING
             REDIM _PRESERVE classSyntaxRegistryMethods(1 TO classIndex) AS STRING
             REDIM _PRESERVE classSyntaxRegistryHeaders(1 TO classIndex) AS STRING
+            REDIM _PRESERVE classSyntaxRegistryStatics(1 TO classIndex) AS STRING
         END IF
         classIndex = classSyntaxRegistryCount
     END IF
@@ -1009,8 +1069,7 @@ SUB ClassSyntax_RegisterCurrentClass
     IF LEN(flattenedFields$) > 0 AND LEN(classSyntaxOwnFieldLines$) > 0 THEN flattenedFields$ = flattenedFields$ + CHR$(10)
     flattenedFields$ = flattenedFields$ + classSyntaxOwnFieldLines$
     classSyntaxRegistryFlatFields(classIndex) = flattenedFields$
-    IF LEN(classSyntaxBaseName$) > 0 AND classSyntaxInheritDone = 0 THEN ClassSyntax_RegisterInherited classIndex, baseIndex
-    classSyntaxInheritDone = -1
+    classSyntaxRegistryStatics(classIndex) = classSyntaxOwnStatics
 END SUB
 
 FUNCTION ClassSyntax_WithoutKey$ (lines$, key$)
@@ -1064,150 +1123,6 @@ SUB ClassSyntax_SplitHeader (headerLine$, kindText$, generatedName$, otherParams
     returnClause$ = StdLib_LTrimBlank$(MID$(restText, closePos + 1))
     commaPos = INSTR(otherParams$, ",")
     IF commaPos THEN otherParams$ = StdLib_TrimBlank$(MID$(otherParams$, commaPos + 1)) ELSE otherParams$ = ""
-END SUB
-
-SUB ClassSyntax_RegisterInherited (classIndex AS LONG, baseIndex AS LONG)
-    'A method of the base class takes "self AS Base": an object of the derived class is
-    'another TYPE and cannot be passed to it. Every inherited method therefore gets a
-    'procedure of the derived class (ClassSyntax_EmitInherited writes them at END CLASS).
-    'They are registered here, before the class's own methods are read, so that those
-    'can call them; a method the class defines itself takes the place of the inherited one.
-    DIM remainingLines AS STRING
-    DIM nextLine AS STRING
-    DIM eqPos AS LONG
-    DIM methodKey AS STRING
-    DIM kindText AS STRING
-    DIM baseGenerated AS STRING
-    DIM otherParams AS STRING
-    DIM returnClause AS STRING
-    DIM newGenerated AS STRING
-    DIM newHeader AS STRING
-    DIM basePrefix AS STRING
-
-    basePrefix = "__QBNEX_" + ClassSyntax_SafeIdentifier$(RTRIM$(classSyntaxRegistryName(baseIndex))) + "_"
-    remainingLines = classSyntaxRegistryHeaders(baseIndex)
-    DO WHILE LEN(remainingLines)
-        nextLine = ClassSyntax_TakeLine$(remainingLines)
-        eqPos = INSTR(nextLine, "=")
-        IF eqPos > 1 THEN
-            methodKey = LEFT$(nextLine, eqPos - 1)
-            ClassSyntax_SplitHeader MID$(nextLine, eqPos + 1), kindText, baseGenerated, otherParams, returnClause
-            IF LEFT$(baseGenerated, LEN(basePrefix)) = basePrefix THEN
-                newGenerated = "__QBNEX_" + ClassSyntax_SafeIdentifier$(classSyntaxClassName$) + "_" + MID$(baseGenerated, LEN(basePrefix) + 1)
-                newHeader = kindText + " " + newGenerated + "(self AS " + classSyntaxClassName$
-                IF LEN(otherParams) THEN newHeader = newHeader + ", " + otherParams
-                newHeader = newHeader + ")"
-                IF LEN(returnClause) THEN newHeader = newHeader + " " + returnClause
-                classSyntaxRegistryMethods(classIndex) = ClassSyntax_WithoutKey$(classSyntaxRegistryMethods(classIndex), methodKey)
-                ClassSyntax_AppendLine classSyntaxRegistryMethods(classIndex), methodKey + "=" + newGenerated
-                classSyntaxRegistryHeaders(classIndex) = ClassSyntax_WithoutKey$(classSyntaxRegistryHeaders(classIndex), methodKey)
-                ClassSyntax_AppendLine classSyntaxRegistryHeaders(classIndex), methodKey + "=" + newHeader
-                'KEY=the base procedure it calls
-                ClassSyntax_AppendLine classSyntaxInheritPending$, methodKey + "=" + baseGenerated
-            END IF
-        END IF
-    LOOP
-END SUB
-
-SUB ClassSyntax_QueueFieldCopies (fieldLines$, toName$, fromName$)
-    'one assignment a field: "name AS type" and "AS type name, name" lines of a class
-    DIM remainingLines AS STRING
-    DIM nextLine AS STRING
-    DIM fieldName AS STRING
-    DIM n AS LONG
-    DIM k AS LONG
-    DIM m AS LONG
-    DIM j AS LONG
-    REDIM stmts(1 TO 4) AS STRING
-    REDIM seps(1 TO 4) AS STRING
-    REDIM items(1 TO 4) AS STRING
-
-    remainingLines = fieldLines$
-    DO WHILE LEN(remainingLines)
-        nextLine = ClassSyntax_TakeLine$(remainingLines)
-        n = SyntaxExt_SplitStatements&(DefFn_StripComment$(nextLine), stmts(), seps())
-        FOR k = 1 TO n
-            fieldName = ClassSyntax_FirstIdentifier$(stmts(k))
-            IF UCASE$(fieldName) = "AS" THEN m = SyntaxExt_SplitTop&(stmts(k), ",", items()) ELSE m = 1: items(1) = fieldName
-            FOR j = 1 TO m
-                fieldName = SyntaxExt_LastWord$(items(j))
-                IF LEN(fieldName) THEN ClassSyntax_QueueDeferredLine "    " + toName$ + "." + fieldName + " = " + fromName$ + "." + fieldName
-            NEXT
-        NEXT
-    LOOP
-END SUB
-
-SUB ClassSyntax_EmitInherited
-    'the procedures registered by ClassSyntax_RegisterInherited that the class did not
-    'replace: copy the object into one of the base class, call the base method, copy back
-    DIM classIndex AS LONG
-    DIM baseIndex AS LONG
-    DIM remainingLines AS STRING
-    DIM nextLine AS STRING
-    DIM eqPos AS LONG
-    DIM methodKey AS STRING
-    DIM kindText AS STRING
-    DIM generatedName AS STRING
-    DIM otherParams AS STRING
-    DIM returnClause AS STRING
-    DIM baseGenerated AS STRING
-    DIM headerLine AS STRING
-    DIM argList AS STRING
-    DIM paramText AS STRING
-    DIM argName AS STRING
-    DIM paramCount AS LONG
-    DIM i AS LONG
-    REDIM params(1 TO 16) AS STRING
-
-    IF LEN(classSyntaxBaseName$) = 0 OR LEN(classSyntaxInheritPending$) = 0 THEN EXIT SUB
-    classIndex = ClassSyntax_FindRegistryClass&(classSyntaxClassName$)
-    baseIndex = ClassSyntax_FindRegistryClass&(classSyntaxBaseName$)
-    IF classIndex = 0 OR baseIndex = 0 THEN EXIT SUB
-
-    remainingLines = classSyntaxInheritPending$
-    DO WHILE LEN(remainingLines)
-        nextLine = ClassSyntax_TakeLine$(remainingLines)
-        eqPos = INSTR(nextLine, "=")
-        methodKey = LEFT$(nextLine, eqPos - 1)
-        baseGenerated = MID$(nextLine, eqPos + 1)
-        headerLine = ""
-        i = INSTR(CHR$(10) + classSyntaxRegistryHeaders(classIndex), CHR$(10) + methodKey + "=")
-        IF i THEN
-            headerLine = MID$(classSyntaxRegistryHeaders(classIndex), i + LEN(methodKey) + 1)
-            IF INSTR(headerLine, CHR$(10)) THEN headerLine = LEFT$(headerLine, INSTR(headerLine, CHR$(10)) - 1)
-        END IF
-        IF LEN(headerLine) THEN
-            ClassSyntax_SplitHeader headerLine, kindText, generatedName, otherParams, returnClause
-            'the names of the parameters, to pass them on (an array as name())
-            argList = ""
-            paramCount = SyntaxExt_SplitTop&(otherParams, ",", params())
-            FOR i = 1 TO paramCount
-                paramText = StdLib_TrimBlank$(params(i))
-                IF UCASE$(LEFT$(paramText, 9)) = "OPTIONAL " THEN paramText = StdLib_LTrimBlank$(MID$(paramText, 10))
-                IF UCASE$(LEFT$(paramText, 6)) = "BYVAL " THEN paramText = StdLib_LTrimBlank$(MID$(paramText, 7))
-                argName = ClassSyntax_FirstIdentifier$(paramText)
-                IF LEN(argName) THEN
-                    IF INSTR(LEFT$(paramText, INSTR(paramText + "=", "=")), "()") THEN argName = argName + "()"
-                    argList = argList + ", " + argName
-                END IF
-            NEXT
-            ClassSyntax_QueueDeferredLine headerLine
-            ClassSyntax_QueueClassId methodKey
-            ClassSyntax_QueueDeferredLine "    DIM qbnexBase AS " + classSyntaxBaseName$
-            ClassSyntax_QueueDeferredLine "    qbnexBase.Header = self.Header"
-            ClassSyntax_QueueFieldCopies classSyntaxRegistryFlatFields(baseIndex), "qbnexBase", "self"
-            IF kindText = "FUNCTION" THEN
-                ClassSyntax_QueueDeferredLine "    " + generatedName + " = " + baseGenerated + "(qbnexBase" + argList + ")"
-            ELSE
-                ClassSyntax_QueueDeferredLine "    " + baseGenerated + " qbnexBase" + argList
-            END IF
-            ClassSyntax_QueueFieldCopies classSyntaxRegistryFlatFields(baseIndex), "self", "qbnexBase"
-            'not the ClassID: a constructor of the base class sets its own
-            ClassSyntax_QueueDeferredLine "    self.Header.Flags = qbnexBase.Header.Flags"
-            ClassSyntax_QueueDeferredLine "END " + kindText
-        END IF
-    LOOP
-    classSyntaxInheritPending$ = ""
 END SUB
 
 SUB ClassSyntax_RegisterMethod (className$, methodName$, generatedName$)

@@ -7,7 +7,10 @@ FUNCTION TopLevelRuntime_ShouldCapture% (trimmedLine$, upperLine$)
     IF TopLevelRuntime_IsKeyword%(upperLine$, "REM") THEN EXIT FUNCTION
     IF TopLevelRuntime_IsKeyword%(upperLine$, "OPTION") THEN EXIT FUNCTION
     IF TopLevelRuntime_IsKeyword%(upperLine$, "CONST") THEN EXIT FUNCTION
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "DIM SHARED") THEN EXIT FUNCTION
+    'what a CLASS declares can be moved: nothing in front of it knows the names
+    IF TopLevelRuntime_IsKeyword%(upperLine$, "DIM SHARED") THEN
+        IF LEFT$(upperLine$, 20) <> "DIM SHARED __QBNEX0_" THEN EXIT FUNCTION
+    END IF
     IF TopLevelRuntime_IsKeyword%(upperLine$, "DATA") THEN EXIT FUNCTION
     IF TopLevelRuntime_IsKeyword%(upperLine$, "COMMON") THEN EXIT FUNCTION
     IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFINT") THEN EXIT FUNCTION

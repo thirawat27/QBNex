@@ -219,9 +219,10 @@ ppblda:
                             IF ii >= n OR getelement$(a$, ii) <> "AS" THEN a$ = "Expected element-name AS type, AS type element-list, or END TYPE": GOTO errmes
                             t$ = getelements$(a$, ii + 1, n)
 
-                            IF t$ = RTRIM$(udtxname(definingtype)) THEN a$ = "Invalid self-reference": GOTO errmes
+                            IF udtxclass(definingtype) = 0 AND t$ = RTRIM$(udtxname(definingtype)) THEN a$ = "Invalid self-reference": GOTO errmes
                             typ = typname2typ(t$)
                             IF Error_Happened THEN GOTO errmes
+                            IF typ = 0 AND udtxclass(definingtype) <> 0 THEN typ = UdtForward&(t$)
                             IF typ = 0 THEN a$ = "Undefined type": GOTO errmes
                             typsize = typname2typsize
 
@@ -254,9 +255,17 @@ NormalTypeBlock:
                             'Calculate element's size
                             IF typ AND ISUDT THEN
                                 u = typ AND 511
-                                udtesize(i2) = udtxsize(u)
-                                IF udtxbytealign(u) THEN udtxbytealign(i) = 1: udtebytealign(i2) = 1
-                                IF udtxvariable(u) THEN udtxvariable(i) = -1
+                                IF udtxclass(u) THEN
+                                    'a reference to an object
+                                    udtesize(i2) = 64
+                                    udtxbytealign(i) = 1: udtebytealign(i2) = 1
+                                    udtxvariable(i) = -1
+                                    udtenull(i2) = UdtStartsNothing%(CLNG(i), CLNG(u), udtename(i2))
+                                ELSE
+                                    udtesize(i2) = udtxsize(u)
+                                    IF udtxbytealign(u) THEN udtxbytealign(i) = 1: udtebytealign(i2) = 1
+                                    IF udtxvariable(u) THEN udtxvariable(i) = -1
+                                END IF
                             ELSE
                                 IF (typ AND ISSTRING) THEN
                                     IF (typ AND ISFIXEDLENGTH) = 0 THEN
@@ -311,9 +320,10 @@ buildTypeName:
                             END IF
 
                             t$ = RTRIM$(t$)
-                            IF t$ = RTRIM$(udtxname(definingtype)) THEN a$ = "Invalid self-reference": GOTO errmes
+                            IF udtxclass(definingtype) = 0 AND t$ = RTRIM$(udtxname(definingtype)) THEN a$ = "Invalid self-reference": GOTO errmes
                             typ = typname2typ(t$)
                             IF Error_Happened THEN GOTO errmes
+                            IF typ = 0 AND udtxclass(definingtype) <> 0 THEN typ = UdtForward&(t$)
                             IF typ = 0 THEN a$ = "Undefined type": GOTO errmes
                             typsize = typname2typsize
 
@@ -357,9 +367,15 @@ getNextElement:
                         IF firstelement$ = "TYPE" THEN
                             IF n <> 2 THEN a$ = "Expected TYPE typename": GOTO errmes
                             'a type value holds the number of its TYPE in 9 bits
-                            IF lasttype >= 511 THEN a$ = "Too many TYPEs (a program can have 510)": GOTO errmes
-                            lasttype = lasttype + 1
-                            definingtype = lasttype
+                            definingtype = UdtByName&(secondelement$)
+                            IF definingtype THEN
+                                IF udtxforward(definingtype) = 0 THEN definingtype = 0
+                            END IF
+                            IF definingtype = 0 THEN
+                                IF lasttype >= 511 THEN a$ = "Too many TYPEs (a program can have 510)": GOTO errmes
+                                lasttype = lasttype + 1
+                                definingtype = lasttype
+                            END IF
                             i = definingtype
                             WHILE i > UBOUND(udtenext): increaseUDTArrays: WEND
                             IF validname(secondelement$) = 0 THEN a$ = "Invalid name": GOTO errmes
@@ -368,6 +384,8 @@ getNextElement:
                             udtxnext(i) = 0
                             udtxsize(i) = 0
                             udtxvariable(i) = 0
+                            UdtClassBegin CLNG(i)
+                            IF Error_Happened THEN GOTO errmes
 
                             hashname$ = secondelement$
                             hashflags = HASHFLAG_UDT
@@ -796,6 +814,22 @@ nosfparams:
                         id.nele = nele$
                         id.nelereq = nelereq$
                         IF sf = 1 THEN
+                            objectResult = 0
+                            IF symbol$ = "" AND declaringlibrary = 0 THEN
+                                symbol$ = FunctionType$(n$)
+                                IF LEN(symbol$) THEN
+                                    objectResult = UdtByName&(symbol$)
+                                    IF objectResult THEN
+                                        IF udtxclass(objectResult) = 0 THEN a$ = "A FUNCTION gives a number, a string or an object of a CLASS": GOTO errmes
+                                    ELSE
+                                        IF typname2typ(symbol$) = 0 THEN a$ = "Undefined type": GOTO errmes
+                                        IF Error_Happened THEN GOTO errmes
+                                        IF typname2typsize THEN a$ = "Invalid FUNCTION return type": GOTO errmes
+                                        symbol$ = type2symbol$(symbol$)
+                                        IF Error_Happened THEN GOTO errmes
+                                    END IF
+                                END IF
+                            END IF
                             IF symbol$ <> "" THEN
                                 id.ret = typname2typ(symbol$)
                                 IF Error_Happened THEN GOTO errmes
@@ -810,7 +844,9 @@ nosfparams:
                             IF sfvarargs THEN IrVarArgs = IrVarArgs + CHR$(1) + LTRIM$(RTRIM$(removecast$(RTRIM$(id.callname)))) + CHR$(1)
 
                             s$ = LEFT$(symbol$, 1)
-                            IF s$ <> "~" AND s$ <> "`" AND s$ <> "%" AND s$ <> "&" AND s$ <> "!" AND s$ <> "#" AND s$ <> "$" THEN
+                            IF objectResult THEN
+                                symbol$ = ""
+                            ELSEIF s$ <> "~" AND s$ <> "`" AND s$ <> "%" AND s$ <> "&" AND s$ <> "!" AND s$ <> "#" AND s$ <> "$" THEN
                                 symbol$ = type2symbol$(symbol$)
                                 IF Error_Happened THEN GOTO errmes
                             END IF

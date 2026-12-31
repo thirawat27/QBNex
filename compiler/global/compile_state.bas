@@ -84,7 +84,14 @@ DIM SHARED classSyntaxRegistryBase(1 TO 256) AS STRING
 DIM SHARED classSyntaxRegistryFlatFields(1 TO 256) AS STRING
 DIM SHARED classSyntaxRegistryMethods(1 TO 256) AS STRING
 DIM SHARED classSyntaxRegistryHeaders(1 TO 256) AS STRING 'per class: METHOD=header line of the generated procedure
-DIM SHARED classSyntaxInheritPending AS STRING, classSyntaxInheritDone AS LONG 'inherited methods of the class being read
+DIM SHARED classSyntaxRegistryStatics(1 TO 256) AS STRING 'per class: NAME=V or P and the variable or procedure of a STATIC member
+DIM SHARED classSyntaxOwnStatics AS STRING, classSyntaxStaticLines AS STRING 'STATIC members of the class being read, and the lines that make them
+DIM SHARED classSyntaxMethodStatic AS LONG 'the method being read is STATIC: it has no object
+DIM SHARED classSyntaxTypes AS STRING '|CLASS:BASE| of each class, for its TYPE in the prepass
+DIM SHARED classSyntaxFuncTypes AS STRING '(prepass, used in the main pass) NAME=type of each FUNCTION ... AS type
+DIM SHARED classSyntaxUsed AS STRING '(prepass) the generated procedures that the program calls (class_objects.bas)
+DIM SHARED classSyntaxVirtual AS STRING '(prepass, used by the emitter) the methods that other classes replace
+DIM SHARED classSyntaxGenerated AS LONG 'the generated procedures of this pass were queued
 DIM SHARED classSyntaxScopeDepth AS LONG
 DIM SHARED classSyntaxScopeVars(0 TO 63) AS STRING
 
