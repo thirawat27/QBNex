@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Drawing in memory is faster, with the same pixels as before: a filled box with transparency about 7 times, `_PUTIMAGE` of an opaque picture 13 times, of a transparent or a scaled one about 2 times, text with the built-in fonts (`PRINT`, `_PRINTSTRING`) 2 to 3 times, `PAINT` 2 to 3 times, a horizontal `LINE` 8 times or more.
+- A program that draws with many different transparencies, such as a fade, takes up to 16 MB less memory: colors are mixed without the tables QB64 used.
+- `STR$` of a `SINGLE` or `DOUBLE` is 3 times as fast, and `VAL` of an ordinary number is 6 times as fast, with the same results.
+
 ## [3.1.0] - 2026-12-30
 
 ### Added
