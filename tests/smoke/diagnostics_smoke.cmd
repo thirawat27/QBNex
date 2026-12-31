@@ -130,6 +130,10 @@ call :says diagnostics_next_comma "Error [E1005]  Expected a variable after NEXT
 call :says diagnostics_option_base_extra "Expected OPTION BASE 0 or 1"
 call :says diagnostics_option_explicit_extra "Expected nothing after OPTION _EXPLICIT"
 call :says diagnostics_negation_operand "Expected variable/value after '-'"
+call :says diagnostics_unknown_parameter_type "diagnostics_unknown_parameter_type.bas(1"
+call :says diagnostics_unknown_library_type "diagnostics_unknown_library_type.bas(2"
+call :says diagnostics_open_type_after_sub "TYPE without END TYPE"
+call :says diagnostics_const_unknown_after_sub "diagnostics_const_unknown_after_sub.bas(5"
 
 if "%FAIL%"=="0" (
     echo DIAGNOSTICS_SMOKE_OK

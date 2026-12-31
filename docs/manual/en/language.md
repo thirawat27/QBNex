@@ -291,7 +291,7 @@ END CLASS
 `CLASS ... END CLASS` with fields, `CONSTRUCTOR`, `METHOD`/`SUB`/`FUNCTION`
 members, `EXTENDS` and `IMPLEMENTS` is rewritten into TYPEs and procedures
 before compiling. A base class must be declared before a class that
-`EXTENDS` it. The extensions of this page (`TRY`, `FOR EACH`, `$"..."`,
+`EXTENDS` it; a SUB may use a class that is declared after it. The extensions of this page (`TRY`, `FOR EACH`, `$"..."`,
 `OPTIONAL`, method calls on other objects) work in methods as in a SUB.
 A method may be called without brackets (`pet.Speak`, `pet.Feed 3`,
 `PRINT pet.Weight`) when the class has no field of that name.

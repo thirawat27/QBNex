@@ -35,6 +35,7 @@ explained, with its tests, in
 - `STR$` of doubles needing more than 19 decimals prints the digits (QB64 printed ` .0f`); `STR$` of a non-finite SINGLE is ` 0`.
 - DOUBLE and `_FLOAT` values print like QBasic 4.5 and QB64 (`PRINT`, `STR$`, `PRINT #`, `WRITE`): at most 16 significant digits, no trailing zeros. `PRINT 2.5#` shows ` 2.5`.
 - Main-module code before the first SUB stays in the main module; `ON ERROR GOTO` handlers in the main module work.
+- Module code may also come after or between the SUBs (QB64 stops with an error): it runs after the code in front of the first SUB, in the order of the file. What it declares (`DIM SHARED`, `CONST`, `COMMON`, `TYPE`, `CLASS`, `OPTION`) is known to every SUB, also to one above it. `DEFINT`, `DEFSTR`, `_DEFINE`... are for the lines below them only, as in QBasic.
 - `_MEMFREE` of a `_MEMNEW` block no longer frees twice (heap corruption in QB64).
 - Reads past buffers in QB64 (GET of strings, FILES, SHELL, stretched `_PUTIMAGE`, 2-bit GET, HEX$) now give defined results.
 - `VIEW` after `WINDOW` gives the same picture as `WINDOW` after `VIEW` (QB64 drew it lower and filled the wrong area).

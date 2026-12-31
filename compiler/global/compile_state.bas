@@ -88,6 +88,7 @@ DIM SHARED classSyntaxRegistryStatics(1 TO 256) AS STRING 'per class: NAME=V or 
 DIM SHARED classSyntaxOwnStatics AS STRING, classSyntaxStaticLines AS STRING 'STATIC members of the class being read, and the lines that make them
 DIM SHARED classSyntaxMethodStatic AS LONG 'the method being read is STATIC: it has no object
 DIM SHARED classSyntaxTypes AS STRING '|CLASS:BASE| of each class, for its TYPE in the prepass
+DIM SHARED classSyntaxTypesKnown AS STRING 'those of the first round: a moved TYPE comes before its CLASS (module_code.bas)
 DIM SHARED classSyntaxFuncTypes AS STRING '(prepass, used in the main pass) NAME=type of each FUNCTION ... AS type
 DIM SHARED classSyntaxUsed AS STRING '(prepass) the generated procedures that the program calls (class_objects.bas)
 DIM SHARED classSyntaxVirtual AS STRING '(prepass, used by the emitter) the methods that other classes replace
@@ -297,6 +298,9 @@ DIM SHARED topLevelHoist AS STRING, topLevelHoistScan AS STRING, topLevelHoistRe
 DIM SHARED topLevelHoistWanted AS LONG, topLevelHoistInjected AS LONG
 DIM SHARED topLevelHoistSubSeen AS LONG, topLevelHoistFromMain AS LONG
 DIM SHARED topLevelHoistSrcFile AS STRING, topLevelHoistSrcLine AS LONG
+DIM SHARED topLevelHoistDef(1 TO 27) AS STRING, topLevelHoistDefExt(1 TO 27) AS STRING, topLevelHoistDefKept AS LONG
+DIM SHARED topLevelNameMissing AS LONG 'a SUB names a type or CONST that is not declared yet
+DIM SHARED constHeldSubfunc AS LONG 'prepass.bas: a CONST of the module after this SUB
 'DATA is not moved: a label of a moved line marks the DATA at its own place (IrLabelDef)
 DIM SHARED topLevelHoistLines AS LONG 'moved lines still to be fed
 DIM SHARED topLevelHoistFed AS LONG 'moved lines fed so far

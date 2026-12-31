@@ -47,7 +47,7 @@ END FUNCTION
 
 SUB UdtClassBegin (i AS LONG)
     'TYPE number i begins: is it one made from a CLASS?
-    DIM p AS LONG, keyText AS STRING
+    DIM p AS LONG, keyText AS STRING, types AS STRING
     udtxclass(i) = 0
     udtxbase(i) = 0
     udtxforward(i) = 0
@@ -55,11 +55,13 @@ SUB UdtClassBegin (i AS LONG)
         udtxclass(i) = 2
     ELSE
         keyText = "|" + RTRIM$(udtxname(i)) + ":"
-        p = INSTR(classSyntaxTypes, keyText)
+        types = classSyntaxTypes
+        IF INSTR(types, keyText) = 0 THEN types = classSyntaxTypesKnown
+        p = INSTR(types, keyText)
         IF p THEN
             p = p + LEN(keyText)
             udtxclass(i) = 1
-            udtxbase(i) = UdtByName&(MID$(classSyntaxTypes, p, INSTR(p, classSyntaxTypes, "|") - p))
+            udtxbase(i) = UdtByName&(MID$(types, p, INSTR(p, types, "|") - p))
         END IF
     END IF
     IF udtxclass(i) THEN udtxvariable(i) = -1

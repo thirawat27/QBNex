@@ -26,16 +26,15 @@ defFnIncInDef = 0
 syntaxExtMainPass = 0
 IF topLevelHoistReady = 0 THEN 'the second round lowers module code after the SUBs with those of the first
     syntaxExtTryLabels$ = "|" 'labels inside TRY bodies: built in the prepass, used in the main pass
+    classSyntaxFuncTypes = "" 'the results of the FUNCTIONs and methods
     syntaxExtOptional$ = "" 'OPTIONAL defaults: built in the prepass, used in the main pass
 END IF
 syntaxExtArrays$ = "" 'array ranks for FOR EACH, same lifetime
 TopLevelRuntime_Reset
 ClassSyntax_Reset
-classSyntaxRegistryCount = 0
 classSyntaxScopeDepth = 0
 ClassSyntax_ClearRegistry
 classSyntaxTypes = ""
-classSyntaxFuncTypes = ""
 classSyntaxUsed = ""
 classSyntaxVirtual = ""
 classSyntaxGenerated = 0

@@ -5,23 +5,46 @@ FUNCTION TopLevelRuntime_ShouldCapture% (trimmedLine$, upperLine$)
     IF LEFT$(trimmedLine$, 1) = "'" THEN EXIT FUNCTION
     IF LEFT$(trimmedLine$, 1) = "$" THEN EXIT FUNCTION
     IF TopLevelRuntime_IsKeyword%(upperLine$, "REM") THEN EXIT FUNCTION
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "OPTION") THEN EXIT FUNCTION
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "CONST") THEN EXIT FUNCTION
-    'what a CLASS declares can be moved: nothing in front of it knows the names
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "DIM SHARED") THEN
-        IF LEFT$(upperLine$, 20) <> "DIM SHARED __QBNEX0_" THEN EXIT FUNCTION
-    END IF
     IF TopLevelRuntime_IsKeyword%(upperLine$, "DATA") THEN EXIT FUNCTION
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "COMMON") THEN EXIT FUNCTION
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFINT") THEN EXIT FUNCTION
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFLNG") THEN EXIT FUNCTION
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFSNG") THEN EXIT FUNCTION
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFDBL") THEN EXIT FUNCTION
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFSTR") THEN EXIT FUNCTION
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "_DEFINE") THEN EXIT FUNCTION
-    IF TopLevelRuntime_IsKeyword%(upperLine$, "DEFINE") THEN EXIT FUNCTION
     TopLevelRuntime_ShouldCapture = -1
 END FUNCTION
+
+FUNCTION TopLevelRuntime_DefStatements$ (lineText$, others AS LONG)
+    'the DEFINT, _DEFINE... statements of a line, as a line; others: it has other code too
+    REDIM stmts(1 TO 16) AS STRING, seps(1 TO 16) AS STRING
+    DIM found AS STRING, word AS STRING, comment AS STRING
+    DIM k AS LONG, n AS LONG
+
+    others = -1
+    IF INSTR(UCASE$(lineText$), "DEF") = 0 THEN EXIT FUNCTION
+    n = SyntaxExt_SplitStatements&(SyntaxExt_CodePart$(lineText$, comment), stmts(), seps())
+    others = LEN(StdLib_TrimBlank$(seps(1)))
+    FOR k = 1 TO n
+        word = UCASE$(StdLib_TrimBlank$(stmts(k)))
+        SELECT CASE LEFT$(word, SyntaxExt_WordEnd&(word, 1) - 1)
+            CASE "DEFINT", "DEFLNG", "DEFSNG", "DEFDBL", "DEFSTR", "_DEFINE", "DEFINE"
+                IF LEN(found) THEN found = found + ": "
+                found = found + StdLib_TrimBlank$(stmts(k))
+            CASE ELSE
+                IF LEN(word) THEN others = -1
+        END SELECT
+    NEXT
+    TopLevelRuntime_DefStatements$ = found
+END FUNCTION
+
+SUB TopLevelRuntime_KeepDefs (putBack AS LONG)
+    'the types of DEFINT, _DEFINE... at the first SUB: kept while the moved code, which has
+    'its own, is compiled, and put back for the SUB
+    DIM i AS LONG
+    FOR i = 1 TO 27
+        IF putBack THEN
+            defineaz(i) = topLevelHoistDef(i): defineextaz(i) = topLevelHoistDefExt(i)
+        ELSE
+            topLevelHoistDef(i) = defineaz(i): topLevelHoistDefExt(i) = defineextaz(i)
+        END IF
+    NEXT
+    topLevelHoistDefKept = (putBack = 0)
+END SUB
 
 FUNCTION TopLevelRuntime_IsKeyword% (upperLine$, keyword$)
     'keyword alone, or followed by a space or a comment
@@ -113,7 +136,24 @@ SUB TopLevelRuntime_Reset
     topLevelRuntimeSeenProc = 0
     topLevelHoistScan = "": topLevelHoistWanted = 0: topLevelHoistInjected = 0: topLevelHoistSubSeen = 0
     topLevelHoistSrcFile = "": topLevelHoistSrcLine = 0: topLevelHoistFromMain = 0
+    topLevelHoistDefKept = 0: topLevelNameMissing = 0
     TopLevelRuntime_ResetDataLabels
+END SUB
+
+SUB TopLevelRuntime_RegisterShared
+    'the SHARED variables of the moved code, for x.Method in the SUBs that were in front of it
+    DIM rest AS STRING, text AS STRING, depth AS LONG
+
+    IF INSTR(UCASE$(topLevelHoist), "SHARED") = 0 THEN EXIT SUB
+    depth = classSyntaxScopeDepth 'the first SUB has begun its own
+    classSyntaxScopeDepth = 0
+    rest = topLevelHoist
+    DO WHILE LEN(rest)
+        text = ClassSyntax_TakeLine$(rest)
+        text = MID$(text, INSTR(text, CHR$(2)) + 1)
+        IF INSTR(UCASE$(text), "SHARED") THEN ClassSyntax_RegisterDeclarationLine text
+    LOOP
+    classSyntaxScopeDepth = depth
 END SUB
 
 SUB TopLevelRuntime_ResetDataLabels
@@ -191,6 +231,8 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
     DIM upperLine AS STRING
     DIM unnumbered AS STRING
     DIM lineText AS STRING
+    DIM kept AS STRING
+    DIM others AS LONG
 
     'only a moved line sets these (TopLevelRuntime_MarkLine$): its included file and line, or
     'that it comes from the main file
@@ -217,6 +259,7 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
     END IF
     IF TopLevelRuntime_IsKeyword%(upperLine, "END TYPE") THEN
         IF topLevelRuntimeTypeDepth > 0 THEN topLevelRuntimeTypeDepth = topLevelRuntimeTypeDepth - 1
+        TopLevelRuntime_ProcessLine$ = TopLevelRuntime_MoveDeclaration$(lineText)
         EXIT FUNCTION
     END IF
     IF TopLevelRuntime_IsKeyword%(upperLine, "END DECLARE") THEN
@@ -231,9 +274,14 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
     IF topLevelRuntimeDeclareDepth THEN EXIT FUNCTION
     IF LEFT$(upperLine, 5) = "TYPE " THEN
         IF TopLevelRuntime_HasLater%(upperLine, "END TYPE") = 0 THEN topLevelRuntimeTypeDepth = topLevelRuntimeTypeDepth + 1
+        TopLevelRuntime_ProcessLine$ = TopLevelRuntime_MoveDeclaration$(lineText)
         EXIT FUNCTION
     END IF
     IF LEFT$(upperLine, 4) = "SUB " OR LEFT$(upperLine, 9) = "FUNCTION " THEN
+        IF topLevelHoistDefKept THEN 'the moved code ends here
+            TopLevelRuntime_KeepDefs 1
+            TopLevelRuntime_RegisterShared
+        END IF
         IF TopLevelRuntime_FeedHoisted%(lineText) THEN
             TopLevelRuntime_ProcessLine$ = TopLevelRuntime_ProcessLine$(ClassSyntax_DequeueLine$)
             EXIT FUNCTION
@@ -243,7 +291,8 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
         topLevelRuntimeSeenProc = -1
         EXIT FUNCTION
     END IF
-    IF topLevelRuntimeProcDepth <> 0 OR topLevelRuntimeTypeDepth <> 0 THEN EXIT FUNCTION
+    IF topLevelRuntimeTypeDepth THEN TopLevelRuntime_ProcessLine$ = TopLevelRuntime_MoveDeclaration$(lineText): EXIT FUNCTION
+    IF topLevelRuntimeProcDepth THEN EXIT FUNCTION
 
     'Code before the first SUB/FUNCTION is ordinary main-module code and stays in place
     '(only code that follows a procedure is moved, in front of the first SUB)
@@ -257,10 +306,46 @@ FUNCTION TopLevelRuntime_ProcessLine$ (rawLine$)
     'to RESTORE. With topLevelHoistInjected the line was already fed there (lines of an
     'included file too: they are fed at the main level and keep their file and line for
     'error messages).
+    '
+    'DEFINT, _DEFINE... are for the moved code as well as for the SUBs after them, and they
+    'alone move nothing. A CONST also stays while the code is not moved yet: the first round
+    'may need its value (STRING * n in a TYPE).
+    kept = TopLevelRuntime_DefStatements$(lineText, others)
+    IF others = 0 THEN
+        ClassSyntax_AppendLine topLevelHoistScan, TopLevelRuntime_MarkLine$(lineText)
+        IF topLevelHoistInjected THEN TopLevelRuntime_PlaceDataLabels
+        EXIT FUNCTION
+    END IF
     IF topLevelHoistInjected = 0 THEN topLevelHoistWanted = -1
-    TopLevelRuntime_ProcessLine$ = TopLevelRuntime_TakeData$(lineText)
+    IF topLevelHoistInjected = 0 AND TopLevelRuntime_IsKeyword%(upperLine, "CONST") <> 0 THEN
+        ClassSyntax_AppendLine topLevelHoistScan, TopLevelRuntime_MarkLine$(lineText)
+        EXIT FUNCTION
+    END IF
+    TopLevelRuntime_ProcessLine$ = kept
+    kept = TopLevelRuntime_TakeData$(lineText)
+    IF LEN(kept) THEN TopLevelRuntime_ProcessLine$ = kept
     ClassSyntax_AppendLine topLevelHoistScan, TopLevelRuntime_MarkLine$(lineText)
     IF topLevelHoistInjected THEN TopLevelRuntime_PlaceDataLabels
+END FUNCTION
+
+FUNCTION TopLevelRuntime_MoveDeclaration$ (lineText$)
+    'a line of a TYPE: after a SUB it moves with the module code, so that the code and every
+    'SUB know the type. A TYPE alone does not start the second round (TopLevelRuntime_NameLater%
+    'does); until then it stays.
+    TopLevelRuntime_MoveDeclaration$ = lineText$
+    IF topLevelRuntimeSeenProc = 0 OR topLevelRuntimeProcDepth <> 0 THEN EXIT FUNCTION
+    ClassSyntax_AppendLine topLevelHoistScan, TopLevelRuntime_MarkLine$(lineText$)
+    IF topLevelHoistInjected = 0 THEN EXIT FUNCTION
+    TopLevelRuntime_PlaceDataLabels
+    TopLevelRuntime_MoveDeclaration$ = ""
+END FUNCTION
+
+FUNCTION TopLevelRuntime_NameLater%
+    'True when a type or CONST that a SUB names may still be declared after it: the program is
+    'read to its end, then again with those of the module in front of the SUBs
+    IF topLevelHoistReady THEN EXIT FUNCTION
+    topLevelNameMissing = -1
+    TopLevelRuntime_NameLater% = -1
 END FUNCTION
 
 SUB TopLevelRuntime_ReadMark (lineText AS STRING)
@@ -308,6 +393,7 @@ FUNCTION TopLevelRuntime_FeedHoisted% (lineText AS STRING)
     IF topLevelHoistReady = 0 OR topLevelHoistInjected <> 0 OR LEN(topLevelHoist) = 0 THEN EXIT FUNCTION
     topLevelHoistInjected = -1
     topLevelHoistLines = TopLevelRuntime_CountLines&(topLevelHoist)
+    TopLevelRuntime_KeepDefs 0
     ClassSyntax_PushFrontLine TopLevelRuntime_MarkLine$(lineText)
     classSyntaxQueue$ = topLevelHoist + CHR$(10) + classSyntaxQueue$
     TopLevelRuntime_FeedHoisted% = -1

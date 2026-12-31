@@ -512,7 +512,7 @@ opex_recompileAttempts = 0
 opexarray_desiredState = 0
 opexarray_recompileAttempts = 0
 
-topLevelHoist = "": topLevelHoistReady = 0
+topLevelHoist = "": topLevelHoistReady = 0: classSyntaxTypesKnown = ""
 
 recompile:
 qbnexprefix_set = qbnexprefix_set_desiredState
@@ -700,8 +700,9 @@ totallinenumber = reallinenumber
 'Labels in module code after the SUBs (in the main file or an included file)
 'must be module labels; compile again with that code moved in front of the
 'first SUB (TopLevelRuntime_ProcessLine$)
-IF topLevelHoistReady = 0 AND topLevelHoistWanted <> 0 AND topLevelHoistSubSeen <> 0 AND compfailed = 0 THEN
-    topLevelHoist = topLevelHoistScan: topLevelHoistReady = -1
+IF topLevelHoistWanted <> 0 AND topLevelHoistSubSeen <> 0 THEN topLevelNameMissing = -1
+IF topLevelHoistReady = 0 AND topLevelNameMissing <> 0 AND topLevelRuntimeTypeDepth = 0 AND compfailed = 0 THEN
+    topLevelHoist = topLevelHoistScan: topLevelHoistReady = -1: classSyntaxTypesKnown = classSyntaxTypes
     GOTO do_recompile
 END IF
 'the first time that code was lowered before the procedures, TYPEs and labels after

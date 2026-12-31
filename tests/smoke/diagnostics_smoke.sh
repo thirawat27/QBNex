@@ -149,6 +149,10 @@ says diagnostics_next_comma "Error [E1005]  Expected a variable after NEXT"
 says diagnostics_option_base_extra "Expected OPTION BASE 0 or 1"
 says diagnostics_option_explicit_extra "Expected nothing after OPTION _EXPLICIT"
 says diagnostics_negation_operand "Expected variable/value after '-'"
+says diagnostics_unknown_parameter_type "diagnostics_unknown_parameter_type.bas(1"
+says diagnostics_unknown_library_type "diagnostics_unknown_library_type.bas(2"
+says diagnostics_open_type_after_sub "TYPE without END TYPE"
+says diagnostics_const_unknown_after_sub "diagnostics_const_unknown_after_sub.bas(5"
 
 if [ "$FAIL" -eq 0 ]; then
   echo "DIAGNOSTICS_SMOKE_OK"

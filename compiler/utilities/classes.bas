@@ -972,6 +972,8 @@ END SUB
 SUB ClassSyntax_ClearRegistry
     DIM i AS LONG
 
+    'the second round keeps the classes of the first: a SUB in front of a CLASS uses it too
+    IF topLevelHoistReady THEN EXIT SUB
     classSyntaxRegistryCount = 0
     FOR i = 1 TO UBOUND(classSyntaxRegistryName)
         classSyntaxRegistryName(i) = ""

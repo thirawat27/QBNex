@@ -30,6 +30,7 @@ SUB ResetPrepassManagers
     classSyntaxDeferredQueue$ = ""
     TopLevelRuntime_Reset
     ClassSyntax_ClearRegistry
+    classSyntaxTypes = "" 'the main pass makes the same lines (module_code.bas counts them)
     ClassSyntax_ClearScopes
     classSyntaxGenerated = 0
     SyntaxExt_Reset

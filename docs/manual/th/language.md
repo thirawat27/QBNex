@@ -288,7 +288,7 @@ END CLASS
 
 `CLASS ... END CLASS` ที่มี field, `CONSTRUCTOR`, สมาชิกแบบ
 `METHOD`/`SUB`/`FUNCTION`, `EXTENDS` และ `IMPLEMENTS` จะถูกเขียนใหม่เป็น TYPE
-กับ procedure ก่อนคอมไพล์ class แม่ต้องประกาศก่อน class ที่ `EXTENDS` มัน
+กับ procedure ก่อนคอมไพล์ class แม่ต้องประกาศก่อน class ที่ `EXTENDS` มัน ส่วน SUB ใช้ class ที่ประกาศทีหลังได้
 ส่วนขยายในหน้านี้ (`TRY`, `FOR EACH`, `$"..."`, `OPTIONAL` และการเรียก method
 ของ object อื่น) ใช้ใน method ได้เหมือนใน SUB
 เรียก method โดยไม่ใส่วงเล็บได้ (`pet.Speak`, `pet.Feed 3`, `PRINT pet.Weight`)

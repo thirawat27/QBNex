@@ -1,0 +1,9 @@
+SUB Inner (q AS Rec)
+    PRINT "Inner"; q.n; level
+END SUB
+DIM SHARED level AS LONG
+TYPE Rec
+    n AS LONG
+END TYPE
+CONST top = 5
+level = top

@@ -1,0 +1,3 @@
+SUB A (x AS NoSuch)
+END SUB
+PRINT 1

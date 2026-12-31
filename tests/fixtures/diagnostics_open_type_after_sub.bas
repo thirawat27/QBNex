@@ -1,0 +1,6 @@
+SUB A
+    PRINT "a"
+END SUB
+PRINT 1
+TYPE T
+    x AS LONG

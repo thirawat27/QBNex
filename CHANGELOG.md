@@ -26,7 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An object of a derived CLASS keeps its class and knows its base classes: `QBNEX_ObjectIs&` was 0 for a base class no object had been made of, and calling an inherited method first turned the object into one of the base class.
 - A derived CLASS without a `CONSTRUCTOR` has the one of its base class; `pet.Constructor "Rex", 3` did not compile.
-- A `DIM SHARED` after an `$INCLUDE` file with a CLASS is known to the lines after it.
+- What the module declares after a SUB, in the main file or an included one, works as in front of it: `DIM SHARED`, `CONST`, `COMMON` and `OPTION` stopped the build there with "Statement cannot be placed between SUB/FUNCTIONs" or "'g' is not defined".
+- `DEFINT`, `DEFSTR`, `_DEFINE`... after a SUB are for the module code after them too; it silently used SINGLE variables.
+- A SUB can use a `TYPE`, `CONST` or `CLASS` that the module declares after it, also for its parameters and result.
+- `RESTORE label` finds its `DATA` in a program whose CLASS comes after a SUB.
 - A method with `OPTIONAL` parameters gets their defaults inside `$"{...}"` too.
 - A message about an argument of a method no longer counts the object as the first one.
 

@@ -417,7 +417,12 @@ getNextElement:
                         'DEF... do not change type, the expression is stored in a suitable type
                         'based on its value if type isn't forced/specified
 
-                        IF subfuncn > 0 AND closedsubfunc <> 0 THEN a$ = "Statement cannot be placed between SUB/FUNCTIONs": GOTO errmes
+                        constHeldSubfunc = 0
+                        IF subfuncn > 0 AND closedsubfunc <> 0 THEN
+                            'a CONST of the module: the next round has it in front of the SUBs
+                            IF topLevelHoistReady THEN a$ = "Statement cannot be placed between SUB/FUNCTIONs": GOTO errmes
+                            constHeldSubfunc = subfuncn: subfuncn = 0
+                        END IF
 
                         'convert periods to _046_
                         IF INSTR(a$, sp + "." + sp) THEN
@@ -430,7 +435,7 @@ getNextElement:
                         i = 2
 constdefpendingpp:
                         pending = ConstDefinition%(ca$, n, i, n$, typeoverride, e$)
-                        IF Error_Happened THEN GOTO errmes
+                        IF Error_Happened THEN GOTO constfailedpp
                         readable_e$ = ConstReadable$(e$)
 
                         'intercept current expression and pass it through Evaluate_Expression$
@@ -440,19 +445,19 @@ constdefpendingpp:
                             IF LEFT$(temp1$, 5) <> "ERROR" AND e$ <> temp1$ THEN
                                 e$ = lineformat(temp1$) 'retrieve parseable format
                             ELSE
-                                IF temp1$ = "ERROR - Division By Zero" THEN a$ = temp1$: GOTO errmes
+                                IF temp1$ = "ERROR - Division By Zero" THEN a$ = temp1$: GOTO constfailedpp
                                 IF INSTR(temp1$, "Improper operations") THEN
-                                    a$ = "Invalid CONST expression.14": GOTO errmes
+                                    a$ = "Invalid CONST expression.14": GOTO constfailedpp
                                 END IF
                             END IF
                         END IF
 
                         'Proceed as usual
                         e$ = fixoperationorder(e$)
-                        IF Error_Happened THEN GOTO errmes
+                        IF Error_Happened THEN GOTO constfailedpp
 
                         e$ = evaluateconst(e$, t)
-                        IF Error_Happened THEN GOTO errmes
+                        IF Error_Happened THEN GOTO constfailedpp
 
                         IF t AND ISSTRING THEN 'string type
 
@@ -574,8 +579,17 @@ constAddDone:
                         IF pending THEN
                             GOTO constdefpendingpp
                         END IF
+                        IF constHeldSubfunc THEN subfuncn = constHeldSubfunc
 
                         GOTO finishedlinepp
+
+constfailedpp:
+                        'a CONST of a SUB may use one that the module has after it: the next round
+                        'knows that one
+                        IF subfuncn > 0 AND closedsubfunc = 0 THEN
+                            IF TopLevelRuntime_NameLater% THEN Error_Happened = 0: Error_Message = "": GOTO finishedlinepp
+                        END IF
+                        GOTO errmes
                     END IF
 
 
@@ -761,7 +775,7 @@ gotaa:
                                     IF array = 1 THEN
                                         t = typname2typ(t2$)
                                         IF Error_Happened THEN GOTO errmes
-                                        IF t = 0 THEN a$ = "Illegal SUB/FUNCTION parameter": GOTO errmes
+                                        IF t = 0 THEN IF TopLevelRuntime_NameLater% THEN t = typname2typ("LONG") ELSE a$ = "Illegal SUB/FUNCTION parameter": GOTO errmes
                                         IF (t AND ISFIXEDLENGTH) THEN paramsize = typname2typsize
                                         t = t + ISARRAY
                                         'check for recompilation override
@@ -775,7 +789,7 @@ gotaa:
                                     ELSE
                                         t = typname2typ(t2$)
                                         IF Error_Happened THEN GOTO errmes
-                                        IF t = 0 THEN a$ = "Illegal SUB/FUNCTION parameter": GOTO errmes
+                                        IF t = 0 THEN IF TopLevelRuntime_NameLater% THEN t = typname2typ("LONG") ELSE a$ = "Illegal SUB/FUNCTION parameter": GOTO errmes
                                         IF (t AND ISFIXEDLENGTH) THEN paramsize = typname2typsize
 
                                         IF byvalue THEN
@@ -822,6 +836,7 @@ nosfparams:
                                     IF objectResult THEN
                                         IF udtxclass(objectResult) = 0 THEN a$ = "A FUNCTION gives a number, a string or an object of a CLASS": GOTO errmes
                                     ELSE
+                                        IF typname2typ(symbol$) = 0 THEN IF TopLevelRuntime_NameLater% THEN symbol$ = "LONG" ELSE a$ = "Undefined type": GOTO errmes
                                         IF typname2typ(symbol$) = 0 THEN a$ = "Undefined type": GOTO errmes
                                         IF Error_Happened THEN GOTO errmes
                                         IF typname2typsize THEN a$ = "Invalid FUNCTION return type": GOTO errmes
