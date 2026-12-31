@@ -508,7 +508,7 @@ jobs:
         shell: bash
         run: |
           case "$RUNNER_OS" in Windows) os=windows exe=.exe ;; macOS) os=macos exe= ;; *) os=linux exe= ;; esac
-          mv dist/native-kit "crates/engine/exec/bin/$os/native"
+          cp -r dist/native-kit "crates/engine/exec/bin/$os/native"
           "./qb$exe" tests/smoke/fixtures/native_hello.bas --native -q -o "$PWD/dist/native_hello$exe"
           test "$("dist/native_hello$exe" | tr -d '\r')" = "linked"
 
