@@ -395,6 +395,14 @@ mod tests {
     }
 
     #[test]
+    fn indents_properties_and_static_members() {
+        let src = "class Dog\nstatic n as long = 0\nproperty get Size as long\nSize = n\nend property\nstatic sub Wipe\nn = 0\nend sub\nend class\nproperty = 1\n";
+        let want = "CLASS Dog\n    STATIC n AS LONG = 0\n    PROPERTY GET Size AS LONG\n        Size = n\n    END PROPERTY\n    STATIC SUB Wipe\n        n = 0\n    END SUB\nEND CLASS\nproperty = 1\n";
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(want), want);
+    }
+
+    #[test]
     fn names_that_open_a_block_elsewhere() {
         let src = "Try = 1\nenum = try - 1\ntry\nx = enum\ncatch Catch\nend try\nfinally = 2\nprint 1\n";
         let want = "Try = 1\nenum = try - 1\nTRY\n    x = enum\nCATCH Catch\nEND TRY\nfinally = 2\nPRINT 1\n";

@@ -22,6 +22,8 @@ struct Head {
 }
 
 const HEAD: usize = size_of::<Head>();
+// the compiler reads the class number there (docs/dev/qir.md, 6.1)
+const _: () = assert!(HEAD - std::mem::offset_of!(Head, class) == 24);
 
 /// The bytes of the objects of a class, and where the string and object slots are in them.
 struct Class {
