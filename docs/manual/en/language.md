@@ -298,6 +298,78 @@ A method may be called without brackets (`pet.Speak`, `pet.Feed 3`,
 `oop.class` (and `oop.interface`) hold the runtime the
 lowered code uses; `'$IMPORT:'qbnex'` imports them too.
 
+**Creating objects and inheritance.** A `CONSTRUCTOR` becomes the SUB
+`__QBNEX_<Class>_CTOR (self AS <Class>, ...)`; call it with the object as the
+first argument. A derived class inherits the fields and methods of its base
+class, but not its constructor: its own `CONSTRUCTOR` sets the base fields too.
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'oop.class'
+
+CLASS Animal
+    Name AS STRING * 32
+    Age AS INTEGER
+
+    CONSTRUCTOR (petName AS STRING, petAge AS INTEGER)
+        ME.Name = petName
+        ME.Age = petAge
+    END CONSTRUCTOR
+
+    FUNCTION Describe$ ()
+        Describe$ = RTRIM$(ME.Name) + " (age" + STR$(ME.Age) + ")"
+    END FUNCTION
+END CLASS
+
+CLASS Dog EXTENDS Animal
+    Breed AS STRING * 32
+
+    CONSTRUCTOR (petName AS STRING, petAge AS INTEGER, petBreed AS STRING)
+        ME.Name = petName
+        ME.Age = petAge
+        ME.Breed = petBreed
+    END CONSTRUCTOR
+
+    FUNCTION Bark$ ()
+        Bark$ = "Woof!"
+    END FUNCTION
+END CLASS
+
+DIM other AS Animal
+__QBNEX_Animal_CTOR other, "Kiki", 5
+DIM pet AS Dog
+__QBNEX_Dog_CTOR pet, "Buddy", 3, "Collie"
+PRINT pet.Describe$()
+PRINT pet.Bark$()
+PRINT QBNEX_ObjectClassName$(pet.Header)
+PRINT QBNEX_ObjectIs&(pet.Header, "Animal")
+```
+
+```text
+Buddy (age 3)
+Woof!
+Dog
+-1
+```
+
+`QBNEX_ObjectIs&` knows the base class only when an object of the base class was made
+before the first object of the derived class, as in the example; otherwise it returns 0 for it.
+
+**Interfaces.** `IMPLEMENTS IPet` in a class says that it has the methods of
+`IPet`; `QBNEX_Implements&(pet.Header.ClassID, "IPet")` checks it.
+
+**Runtime API** (the first field of every object is `Header`):
+
+- `QBNEX_RegisterClass&(className$, baseClassID&)` - Register class
+- `QBNEX_FindClass&(className$)` - Find class by name
+- `QBNEX_RegisterMethod(classID, methodName$, slot)` - Register method
+- `QBNEX_RegisterInterface(classID, interfaceName$)` - Register interface
+- `QBNEX_ObjectInit(header, classID)` - Initialize object
+- `QBNEX_ObjectClassName$(header)` - Get object class name
+- `QBNEX_ObjectIs&(object, className$)` - Check inheritance
+- `QBNEX_Implements&(classID, interfaceName$)` - Check interface
+- `QBNEX_FindMethodSlot&(classID, methodName$)` - Find method slot
+
 ### `DECLARE LIBRARY`, `_FLOAT`, `_MEM`
 
 As in QB64. External functions are called through

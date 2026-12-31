@@ -108,7 +108,7 @@ docker run --rm -v "$(pwd)":/project ghcr.io/thirawat27/qbnex qb myprogram.bas -
 
 container ทำงานใน `/project` ในชื่อผู้ใช้ `qbnex` (uid 1000) มี tag เป็นเลขรุ่น, สาย
 `<major>.<minor>` และ `<major>` และ `latest` ใช้ `docker pull` เพื่อรับรุ่นใหม่ ส่วนโปรแกรมกราฟิก
-และการ build image จากซอร์ส ดูได้ในหัวข้อ Docker Guide ของ README
+Docker Compose และการ build image จากซอร์ส ดูที่[หน้า Docker](docker.md)
 
 ## อัปเดต
 
@@ -169,6 +169,8 @@ sh scripts/setup_osx.command
    runner ได้เป็นคอมไพเลอร์ stage-0
 3. ให้ stage 0 คอมไพล์ `compiler/qbnex.bas` ออกมาเป็น `qb` / `qb.exe` ที่
    root ของ repository แล้วรัน smoke test
+
+`scripts/reset.cmd` (Windows) ลบโฟลเดอร์ build ของคอมไพเลอร์ ค่าตั้ง และ `qb.exe`
 
 โปรแกรมที่คอมไพล์แล้วคือ launcher ที่มี runner บีบอัดอยู่ข้างใน ต่อท้ายด้วย QIR ของโปรแกรมที่บีบอัดแล้ว
 จึงไม่ต้องใช้ไฟล์อื่นประกอบ ตอนรันครั้งแรกจะคลาย runner ลงโฟลเดอร์ cache ของผู้ใช้

@@ -141,7 +141,8 @@ Documentation improvements are always welcome:
   each feature carries a status label (Available, Preview, Planned; see `docs/manual/README.md`).
 - **`docs/dev`**: developer reference (QIR format, deviations from QB64, FFI, 3D API). An
   intentional difference from QB64 gets an entry in `docs/dev/deviations.md`.
-- **README.md**: overview, usage and examples; where it and the manual disagree, the manual wins.
+- **README.md**: the front page: what QBNex is, installing, a first program and links. Everything
+  that explains how to use it belongs in the manual.
 - **CHANGELOG.md**: every user-visible change, under the version being prepared.
 - **Code comments**: clarity in complex sections.
 
@@ -343,6 +344,51 @@ ends the program instead of waiting at a dialog. The conformance runner also set
 `QBNEX_TEST_HOOKS=1`, which turns on the runtime's test hooks (the local HTTP server of
 `qb-ext` that `stdlib/zip_http` uses); a case run by hand needs it too.
 
+**Smoke scripts.** Run them from the repository root after setup. Each prints `[PASS]` or a `*_SMOKE_OK`
+marker and exits non-zero on failure:
+
+| Script | Covers |
+| --- | --- |
+| `cli_smoke` | `--help`, `--version`, unknown switches, output paths, `-q`, `-s`, `-x`, `-z`, warnings-as-errors |
+| `cli_options_smoke` | Every `qb --help` command and option does what its line says and prints something of its own |
+| `diagnostics_smoke` | Detailed and compact diagnostics, include-chain reporting |
+| `warnings_smoke` | Warnings and `--warnings-as-errors` |
+| `labels_smoke` | Label resolution, stale-output protection |
+| `encoding_smoke` | UTF-16 and invalid UTF-8 rejection, BOM, CP437, empty source, spaced paths |
+| `stdlib_smoke`, `stdlib_modules_smoke` | Standard library imports and includes, every module |
+| `compiler_robustness_smoke` | Malformed input ends in a diagnostic, not an internal error |
+| `audio_smoke` | `_VOICE`, `_ADSR`, `_WAVE`, `SOUND`, `PLAY` |
+| `chain_smoke` | `CHAIN` with COMMON variables and arrays, also from a SUB |
+| `window_smoke` (`.sh` only) | A program in a real X11 window under Xvfb; skipped without `xvfb-run` or `xdotool` |
+| `pe_subsystem_smoke` (`.cmd` only) | Window programs (also with only a `SUB _GL`) become GUI executables; `$CONSOLE` programs and those that cannot reach a drawing statement are console executables |
+| `benchmark_smoke` | Compile times of small, medium and large programs (manual, not in CI) |
+
+Fixture programs live in `tests/fixtures/`. CI runs every smoke script except the benchmark.
+
+**Writing a test program.** End with `SYSTEM <code>` so scripts see the result:
+
+```basic
+' test_basic.bas
+DIM failures AS LONG
+
+IF 2 + 2 <> 4 THEN failures = failures + 1
+IF LEN("Hello") <> 5 THEN failures = failures + 1
+IF LCASE$("HELLO") <> "hello" THEN failures = failures + 1
+
+IF failures = 0 THEN
+    PRINT "ALL_TESTS_PASSED"
+    SYSTEM 0
+ELSE
+    PRINT "TEST_FAILURES: "; failures
+    SYSTEM 1
+END IF
+```
+
+```bash
+qb test_basic.bas -o test_basic.exe
+QBNEX_NO_ERROR_DIALOG=1 ./test_basic.exe
+```
+
 **Conformance cases.** A behaviour change gets a case in `tests/conformance/cases/<area>/`:
 
 | File | Meaning |
@@ -383,7 +429,26 @@ QBNex uses GitHub Actions for CI:
 
 - **Push and pull requests** (`main`): `ci.yml` runs a dependency audit (also every Monday), clippy, a check that `licenses/THIRD_PARTY.TXT` is current (`python scripts/third_party_licenses.py` writes it), and builds and tests the WebAssembly runtime, and builds and tests on Linux x64, Linux arm64, macOS arm64 and Windows x64 (workspace tests, smoke tests, conformance, native executables; the self-host fixpoint compares against `bootstrap/qbnex.qir` on Windows, where it is built, and checks gen2 == gen3 on Linux). Pushes that only change Markdown, `docs/` or `packaging/vscode/` skip it; `ci-skip` in the commit message skips it too. `extension.yml` tests the VS Code extension (and checks its generated grammar) when `packaging/vscode/` or `crates/compiler/syntax/` changes, and `docker.yml` builds `docker/Dockerfile` when `docker/` changes.
 - **Documentation** (`docs.yml`): runs `tests/docs/check_docs.ps1` for changes to `README.md`, `docs/`, `tests/docs/`, `compiler/`, `bootstrap/`, `crates/compiler/`, `crates/engine/` or `crates/runtime/`.
-- **Releases** (`v*` tags): `release.yml` checks that the tagged commit is on `main`, builds, tests (workspace tests, smoke tests, conformance, examples, self-host fixpoint) and packages Linux (x64 and arm64), macOS (Apple Silicon, Intel and universal) and Windows x64, with the one-file installers and the AppImage
+- **`release.yml`** (tags `v*` and manual dispatch): checks that the tagged commit is on `main`, runs the Rust tests, smoke scripts, conformance, examples and self-host fixpoint, builds and packages `qbnex_<tag>_win-x64.zip`, `qbnex_<tag>_lnx.tar.gz`, `qbnex_<tag>_lnx-arm64.tar.gz`, `qbnex_<tag>_osx.tar.gz`, `qbnex_<tag>_osx-x64.tar.gz`, `qbnex_<tag>_osx-universal.tar.gz`, the matching `-setup` installers and the x86_64 AppImage, tests the installers, signs `qb-fmt`, `qb-lsp`, `qb-dap`, `qb-web-pack`, `qb-update` and `qbit` (and notarizes them on macOS) when signing secrets are set, publishes a GitHub Release with `SHA256SUMS.txt`, and then has `docker.yml` publish `ghcr.io/thirawat27/qbnex` (amd64 and arm64) from the Linux bundles.
+- **`extension-publish.yml`** (tags `extension-v*`): tests and packages the VS Code extension once and publishes that `.vsix` to the Visual Studio Marketplace and Open VSX (secrets `VSCE_PAT`, `OVSX_PAT`; see `packaging/vscode/PUBLISHING.md`). It makes no GitHub Release, so `qb update` keeps finding the compiler releases.
+
+#### Making a release
+
+The tag must match `version` in `[workspace.package]` of `Cargo.toml` and point at a commit of `main` (the release fails otherwise); a tag with a suffix such as `v<version>-preview.<n>` is published as a pre-release. The release notes are the CHANGELOG section of that exact version, else the section of the version without its suffix (`[<version>]`); without either the release stops.
+
+`<version>` below is `[workspace.package] version` in `Cargo.toml`:
+
+```bash
+git tag v<version>
+git push origin v<version>
+```
+
+Or let the release script do all of it: double-click `scripts/release.bat` on Windows or `scripts/release.command` on macOS, or run `sh scripts/release.sh` on Linux (all three run `scripts/release.ps1`; Linux and macOS need PowerShell 7, `pwsh`, and say how to install it when it is missing). It asks for the new QBNex version and/or VS Code extension version, writes it everywhere it is kept (`Cargo.toml`, `Cargo.lock`, `compiler/global/version.bas`, `compiler/qbnex.bas`, `bootstrap/qbnex.qir`, the extension's `package.json` and `package-lock.json`), moves the `[Unreleased]` notes of the changelog to the new version, commits, tags `v<version>` and `extension-v<version>`, and pushes main and the tags together. `-DryRun` shows what it would do; `-NoPush` stops before the push.
+
+```bash
+scripts\release.bat
+scripts\release.bat -QBNex <version> -Extension <version> -DryRun
+```
 
 #### Code signing (release secrets)
 
@@ -494,39 +559,100 @@ Brief summary of changes
 
 ```
 QBNex/
-├── compiler/                   # Compiler source code (QBNex BASIC)
-│   ├── qbnex.bas               # Main compiler
+├── .github/
+│   ├── scripts/                # Release bundle, release-notes and repository bot helpers
+│   ├── workflows/              # ci.yml, release.yml, docs.yml, extension.yml,
+│   │                           #   extension-publish.yml, docker.yml, bot.yml
+│   └── dependabot.yml
+├── assets/                     # Logo, platform icons, showcase screenshots
+├── bootstrap/
+│   └── qbnex.qir               # The compiler in QIR (input of the setup scripts)
+├── compiler/                   # QBNex compiler source (BASIC)
+│   ├── qbnex.bas               # Main orchestrator entry point
 │   ├── global/                 # Version, constants, settings
+│   ├── includes/               # Shared include files
 │   ├── passes/                 # First pass, reset and finish of a pass
 │   ├── statements/             # Statements of the main pass, by group
-│   ├── stdlib/                 # Standard library modules
-│   ├── subs_functions/         # Built-in functions/subs
-│   └── utilities/              # Helper modules
-├── crates/                     # Cargo workspace
-│   ├── compiler/               # ir (QIR types, parser, validator), syntax (lexer for tools)
-│   ├── engine/                 # exec (runner, VM), jit (Cranelift), link, native, ffi
-│   ├── runtime/                # core, audio, float80, gpu, ext
-│   ├── tools/                  # fmt, lsp, dap, web-pack, update, qbit, net, paint, setup (the one-file installer)
-│   └── web/                    # WebAssembly build of the runner
-├── bootstrap/qbnex.qir         # The compiler in QIR (setup bootstrap)
-├── tests/
-│   ├── conformance/            # Conformance runner and cases
-│   ├── fixtures/               # Test input programs
-│   ├── smoke/                  # Smoke test scripts
-│   └── docs/                   # Compiles the BASIC examples of README.md and docs/manual
-├── scripts/                    # Platform setup scripts (setup_*.cmd/sh/command)
+│   ├── stdlib/                 # Standard library modules, one file each (core, collections,
+│   │                           #   strings, json, url, path, csv, math, sys, result, regex,
+│   │                           #   hash, zip, http, ws, utf8, datetime, ext; qbnex.bas imports
+│   │                           #   them all; oop/ for CLASS)
+│   ├── subs_functions/         # Built-in statement and function table
+│   ├── support/                # $COLOR tables, SUB _GL keyword table
+│   └── utilities/              # Compiler modules (QIR emission, CLI, imports, DEF FN, ...)
+├── crates/                     # Rust crates (Cargo workspace)
+│   ├── compat/                 # Stand-ins for sctk-adwaita and accesskit_unix, which the window
+│   │                           #   libraries ask for by name; they hand over QBNex's forks
+│   ├── compiler/ir/            # qb-ir: QIR types, text parser/printer, validator, builtin table
+│   ├── compiler/syntax/        # qb-syntax: lexer and keyword tables for the tools
+│   ├── engine/exec/            # qb-exec: runner for compiled QIR programs (VM, loader; bin/<os>/qb-exec)
+│   ├── engine/exec-dll/        # The runner as a library, which the launcher loads on Windows
+│   ├── engine/payload/         # qb-payload: layout of a compiled program (payload forms, packed runner)
+│   ├── engine/stub/            # qb-stub: launcher in front of every program; qb-pack packs the runner
+│   ├── engine/jit/             # qb-jit: Cranelift JIT tier
+│   ├── engine/link/            # qb-link: linker/loader for native program code (Cranelift object
+│   │                           #   -> loadable image; rust-lld toolchain)
+│   ├── engine/native/          # qb-native: runtime library linked into native executables
+│   ├── engine/ffi/             # qb-ffi: DECLARE LIBRARY calls into shared libraries
+│   ├── runtime/core/           # qb-runtime: window, graphics, console, files, network, memory, 3D scene
+│   ├── runtime/audio/          # qb-audio: audio engine (SOUND, PLAY, _SND*)
+│   ├── runtime/float80/        # qb-float80: software 80-bit _FLOAT
+│   ├── runtime/gpu/            # qb-gpu: optional wgpu presentation and 3D renderer
+│   ├── runtime/scene/          # qb-scene: 3D models, lights, camera; renderer on the processor
+│   ├── runtime/ext/            # qb-ext: Rust side of the regex, hash, zip, http, ws, utf8 and datetime modules
+│   ├── tools/fmt/              # qb-fmt: formatter (qbnex fmt)
+│   ├── tools/lsp/              # qb-lsp: language server (qbnex lsp)
+│   ├── tools/dap/              # qb-dap: debug adapter (qbnex dap)
+│   ├── tools/web-pack/         # qb-web-pack: packs a program for the browser (qbnex web)
+│   ├── tools/update/           # qb-update: checks for and installs a newer release (qbnex update)
+│   ├── tools/net/              # qb-net: checked downloads shared by qbit and qb-update
+│   ├── tools/paint/            # Colours of the tools' screens
+│   ├── tools/setup/            # qb-setup: the one-file installer qbnex-setup
+│   ├── tools/qbit/             # qb-qbit: the package manager qbit (packages such as
+│   │                           #   mlkit and arcadebox live in their own repositories)
+│   └── web/                    # qb-web: WebAssembly build of the runner
 ├── docker/                     # Dockerfile, Dockerfile.dev, docker-compose.yml
-├── packaging/vscode/           # VS Code extension
-├── docs/                       # manual/ (users, en + th), dev/ (developer reference)
-├── registry/                   # Content of the package registry thirawat27/qbit-registry
-├── .github/                    # ci.yml (build, test, conformance, native exe), docs.yml, docker.yml, extension*.yml, release.yml, bot.yml
-├── assets/                     # Logo and icons
-├── licenses/                   # License files
-├── README.md                   # Main documentation
-├── CHANGELOG.md                # Version history
-├── SECURITY.md                 # Security policies
-└── CONTRIBUTING.md             # This file
+├── docs/
+│   ├── manual/                 # User manual (en, th)
+│   ├── dev/                    # Developer reference (QIR, deviations, FFI, 3D API)
+│   └── superpowers/plans/      # Design plans of finished work
+├── examples/                   # showcase/ (graphics) and stdlib/ (standard library) programs
+├── licenses/                   # License texts of QB64 and the third-party components
+├── packaging/
+│   └── vscode/                 # VS Code extension
+├── registry/                   # README, CONTRIBUTING and bot workflows of thirawat27/qbit-registry
+├── scripts/                    # setup_win.cmd, setup_lnx.sh, setup_osx.command, selfhost_fixpoint.*,
+│                               # native-kit.*, qir_pack.ps1, release.*, reset.cmd,
+│                               # qbnex-launcher.sh, corpus_check.ps1, third_party_licenses.py, bench/
+├── tests/
+│   ├── conformance/            # qbnex-conformance runner + cases/ with golden outputs
+│   ├── corpus-local/           # Your own BASIC programs (ignored by git)
+│   ├── data/                   # Fonts and images used by tests
+│   ├── docs/                   # check_docs.ps1: compiles the BASIC examples of the docs
+│   ├── fixtures/               # Programs used by the smoke scripts
+│   └── smoke/                  # Smoke and benchmark scripts (*.cmd / *.sh)
+├── Cargo.toml                  # Cargo workspace (holds the release version)
+├── rust-toolchain.toml         # Pinned Rust version (also used by CI)
+├── qb.cmd, qbnex.cmd           # Windows launchers (compiler + fmt/lsp/dap/web/update subcommands)
+├── README.md, CHANGELOG.md, CONTRIBUTING.md, SECURITY.md
+├── LICENSE, LICENSE-EXCEPTION.txt, NOTICE.txt, TRADEMARKS.md, CLA.md
+└── .dockerignore, .gitattributes, .gitignore
+
+# Generated by setup and builds (not source, ignored by git)
+# - target/ (cargo output, target/qb-temp*, target/qb-config.ini)
+# - qb, qb.exe, qbnex, qb-stage0(.exe)
+# - crates/engine/exec/bin/ (the prebuilt runner and the native kit)
+# - dist/ (release bundles)
 ```
+
+### Where a change goes
+
+- **Built-in statements and functions**: `compiler/subs_functions/` (one file per subject), the QIR builtin table in `crates/compiler/ir/src/builtins.rs`, the implementation in `crates/engine/exec/src/rt/` and the runtime crates; the keyword list for the tools in `crates/compiler/syntax`
+- **Compiler core**: `compiler/qbnex.bas`, `compiler/passes/`, `compiler/statements/` and `compiler/utilities/` (QIR format: `docs/dev/qir.md`)
+- **VM / JIT**: `crates/engine/exec/src/vm.rs` and `vm/`, native code in `crates/engine/jit`
+- **Runtime**: `crates/runtime/core`, `crates/runtime/audio`, `crates/runtime/gpu`, `crates/runtime/scene`, `crates/runtime/ext`
+- **Editor tools**: `crates/tools/fmt`, `crates/tools/lsp`, `crates/tools/dap`, and `packaging/vscode`
+- **Behaviour changes**: a conformance case in `tests/conformance/cases`; an intentional difference from QB64 gets an entry in `docs/dev/deviations.md`; user-visible changes go into `docs/manual` (en and th) and [CHANGELOG.md](CHANGELOG.md)
 
 ## Getting Help
 

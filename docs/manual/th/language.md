@@ -296,6 +296,78 @@ END CLASS
 `oop.class` (และ `oop.interface`) เก็บ runtime ที่โค้ดที่แปลงแล้วใช้ ส่วน
 `'$IMPORT:'qbnex'` ก็ import ให้ด้วย
 
+**การสร้าง object และการสืบทอด** `CONSTRUCTOR` จะกลายเป็น SUB ชื่อ
+`__QBNEX_<Class>_CTOR (self AS <Class>, ...)` ให้เรียกโดยส่ง object เป็น argument แรก
+class ลูกได้ field และ method ของ class แม่มาด้วย แต่ไม่ได้ constructor มา
+`CONSTRUCTOR` ของ class ลูกจึงต้องกำหนดค่า field ของแม่เอง
+
+<!-- docs-test: output -->
+```basic
+'$IMPORT:'oop.class'
+
+CLASS Animal
+    Name AS STRING * 32
+    Age AS INTEGER
+
+    CONSTRUCTOR (petName AS STRING, petAge AS INTEGER)
+        ME.Name = petName
+        ME.Age = petAge
+    END CONSTRUCTOR
+
+    FUNCTION Describe$ ()
+        Describe$ = RTRIM$(ME.Name) + " (age" + STR$(ME.Age) + ")"
+    END FUNCTION
+END CLASS
+
+CLASS Dog EXTENDS Animal
+    Breed AS STRING * 32
+
+    CONSTRUCTOR (petName AS STRING, petAge AS INTEGER, petBreed AS STRING)
+        ME.Name = petName
+        ME.Age = petAge
+        ME.Breed = petBreed
+    END CONSTRUCTOR
+
+    FUNCTION Bark$ ()
+        Bark$ = "Woof!"
+    END FUNCTION
+END CLASS
+
+DIM other AS Animal
+__QBNEX_Animal_CTOR other, "Kiki", 5
+DIM pet AS Dog
+__QBNEX_Dog_CTOR pet, "Buddy", 3, "Collie"
+PRINT pet.Describe$()
+PRINT pet.Bark$()
+PRINT QBNEX_ObjectClassName$(pet.Header)
+PRINT QBNEX_ObjectIs&(pet.Header, "Animal")
+```
+
+```text
+Buddy (age 3)
+Woof!
+Dog
+-1
+```
+
+`QBNEX_ObjectIs&` รู้จัก class แม่ก็ต่อเมื่อเคยสร้าง object ของ class แม่ก่อน object แรกของ class ลูก
+อย่างในตัวอย่าง ไม่อย่างนั้นจะคืน 0 สำหรับ class แม่
+
+**Interface** `IMPLEMENTS IPet` ใน class บอกว่า class นั้นมี method ของ `IPet`
+ตรวจได้ด้วย `QBNEX_Implements&(pet.Header.ClassID, "IPet")`
+
+**Runtime API** (field แรกของทุก object คือ `Header`):
+
+- `QBNEX_RegisterClass&(className$, baseClassID&)` - ลงทะเบียน class
+- `QBNEX_FindClass&(className$)` - หา class จากชื่อ
+- `QBNEX_RegisterMethod(classID, methodName$, slot)` - ลงทะเบียน method
+- `QBNEX_RegisterInterface(classID, interfaceName$)` - ลงทะเบียน interface
+- `QBNEX_ObjectInit(header, classID)` - เตรียม object
+- `QBNEX_ObjectClassName$(header)` - ชื่อ class ของ object
+- `QBNEX_ObjectIs&(object, className$)` - ตรวจว่าเป็น class นี้หรือสืบทอดมา
+- `QBNEX_Implements&(classID, interfaceName$)` - ตรวจว่ามี interface นี้
+- `QBNEX_FindMethodSlot&(classID, methodName$)` - หาช่องของ method
+
 ### `DECLARE LIBRARY`, `_FLOAT`, `_MEM`
 
 ใช้ได้เหมือน QB64 ฟังก์ชันภายนอกถูกเรียกผ่าน

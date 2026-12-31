@@ -111,8 +111,8 @@ docker run --rm -v "$(pwd)":/project ghcr.io/thirawat27/qbnex qb myprogram.bas -
 ```
 
 The container works in `/project` as user `qbnex` (uid 1000). Tags: the version, its
-`<major>.<minor>` and `<major>` line, and `latest`; `docker pull` gets a new release. The
-README's Docker guide covers graphics programs and building the image from source.
+`<major>.<minor>` and `<major>` line, and `latest`; `docker pull` gets a new release.
+[Docker](docker.md) covers graphics programs, Docker Compose and building the image from source.
 
 ## Updating
 
@@ -174,6 +174,8 @@ sh scripts/setup_osx.command
    into that runner, giving a stage-0 compiler.
 3. Lets stage 0 compile `compiler/qbnex.bas` into `qb` / `qb.exe` in the
    repository root, then runs a smoke test.
+
+`scripts/reset.cmd` (Windows) removes the compiler's build folders, its settings and `qb.exe`.
 
 A compiled program is the launcher with the packed runner and the program's
 compressed QIR appended, so it needs no other files. On its first start it

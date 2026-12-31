@@ -5,6 +5,7 @@ User documentation: [docs/manual](../manual/README.md).
 
 | Document | Contents |
 | --- | --- |
+| [pipeline.md](pipeline.md) | How a program is compiled, packaged and started, step by step; sizes and speed; how the compiler builds itself. |
 | [qir.md](qir.md) | The QIR text format: types, instructions, the builtin table (mostly in Thai). The crate `crates/compiler/ir` is normative where they differ. |
 | [deviations.md](deviations.md) | Legacy defects that QBNex fixed and intentional deviations from QB64, with the conformance cases that check them. |
 | [ffi-float80.md](ffi-float80.md) | `DECLARE LIBRARY` calls (`crates/engine/ffi`) and the software 80-bit `_FLOAT` (`crates/runtime/float80`). |

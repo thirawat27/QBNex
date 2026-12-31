@@ -48,6 +48,29 @@ Exit code 0 means the program compiled (with `--run`, the exit code is the
 program's). Diagnostics name the file, line and
 column and quote the source line.
 
+### Compiler settings
+
+`qb -s` reads and writes `target/qb-config.ini` in the QBNex folder:
+
+| Setting | `-s` switch | Default | Meaning |
+| --- | --- | --- | --- |
+| `DebugInfo` | `-s:debuginfo=true/false` | `false` | Accepted for old scripts; no effect. |
+| `IgnoreWarnings` | `-s:ignorewarnings=true/false` | `false` | Hide warnings even with `-w` or `-Werror`. |
+| `CheckUpdates` | `-s:checkupdates=true/false` | `true` | Look for a newer release three times a day and say so. |
+
+```bash
+qb -s                          # show the settings
+qb -s:ignorewarnings           # show one setting
+qb -s:ignorewarnings=true      # change it
+```
+
+```ini
+[COMPILER SETTINGS]
+IgnoreWarnings=False
+CheckUpdates=True
+DebugInfo=False 'Managed by qbnex -s
+```
+
 ## Run
 
 Run the executable you built: `hello.exe` or `./hello`.

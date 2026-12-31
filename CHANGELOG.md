@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - New showcase again: twenty programs in `examples/showcase` replace the thirteen of 3.1.0, with new pictures, and a video and its music made by them. Four of them look and work as in the QBasic years: `skyline.bas`, `ledger.bas`, `blocks.bas` and `bricks.bas`. `solarsystem.bas`, `torus3d.bas` and `sort3d.bas` by [Gokipp](https://github.com/Gokipp) stay as they are.
+- The README is a short front page. The statement tables, code examples, Docker guide, compiler messages and troubleshooting are pages of the manual now, in English and Thai, and what is for developers is in `CONTRIBUTING.md` and `docs/dev`. Its moving picture is a WebP with 30 frames a second, sharper and smaller than the GIF.
 
 ## [3.1.0] - 2026-12-31
 

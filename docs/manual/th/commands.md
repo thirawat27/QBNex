@@ -47,6 +47,29 @@ relative จะนับจากโฟลเดอร์ปัจจุบั�
 exit code 0 แปลว่าคอมไพล์ผ่าน (ถ้าใช้ `--run` จะเป็น exit code ของโปรแกรม) diagnostic จะบอกชื่อไฟล์ บรรทัด คอลัมน์ และ
 ยกบรรทัด source ที่มีปัญหามาให้ดู
 
+### ค่าตั้งของคอมไพเลอร์
+
+`qb -s` อ่านและเขียน `target/qb-config.ini` ในโฟลเดอร์ QBNex:
+
+| ค่าตั้ง | switch `-s` | ค่าเริ่มต้น | ความหมาย |
+| --- | --- | --- | --- |
+| `DebugInfo` | `-s:debuginfo=true/false` | `false` | รับไว้เพื่อสคริปต์เก่า ไม่มีผล |
+| `IgnoreWarnings` | `-s:ignorewarnings=true/false` | `false` | ซ่อนคำเตือนแม้ใช้ `-w` หรือ `-Werror` |
+| `CheckUpdates` | `-s:checkupdates=true/false` | `true` | ตรวจหารุ่นใหม่วันละ 3 ครั้งแล้วแจ้ง |
+
+```bash
+qb -s                          # show the settings
+qb -s:ignorewarnings           # show one setting
+qb -s:ignorewarnings=true      # change it
+```
+
+```ini
+[COMPILER SETTINGS]
+IgnoreWarnings=False
+CheckUpdates=True
+DebugInfo=False 'Managed by qbnex -s
+```
+
 ## รันโปรแกรม
 
 รัน executable ที่ build ได้ เช่น `hello.exe` หรือ `./hello`

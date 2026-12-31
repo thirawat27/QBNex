@@ -16,12 +16,16 @@ installed one. คู่มือนี้อธิบาย QBNex รุ่น�
 | [Installation](en/installation.md) | [การติดตั้ง](th/installation.md) |
 | [The `qb` / `qbnex` commands](en/commands.md) | [คำสั่ง `qb` / `qbnex`](th/commands.md) |
 | [Language extensions](en/language.md) | [ส่วนขยายของภาษา](th/language.md) |
+| [Statements and functions](en/reference.md) | [คำสั่งและฟังก์ชัน](th/reference.md) |
+| [Code examples](en/examples.md) | [ตัวอย่างโค้ด](th/examples.md) |
 | [Standard library](en/stdlib.md) | [ไลบรารีมาตรฐาน](th/stdlib.md) |
 | [Packages and qbit](en/packages.md) | [Package และ qbit](th/packages.md) |
 | [Helping test the AI library](en/ai-testing.md) | [ช่วยทดสอบไลบรารี AI](th/ai-testing.md) |
 | [Graphics and 3D](en/graphics-3d.md) | [กราฟิกและ 3 มิติ](th/graphics-3d.md) |
 | [Web (WebAssembly) build](en/web.md) | [รันบนเว็บ (WebAssembly)](th/web.md) |
 | [VS Code, formatter, language server, debugger](en/vscode.md) | [VS Code, formatter, language server, debugger](th/vscode.md) |
+| [Docker](en/docker.md) | [Docker](th/docker.md) |
+| [Messages and troubleshooting](en/troubleshooting.md) | [ข้อความจากคอมไพเลอร์และการแก้ปัญหา](th/troubleshooting.md) |
 | [Differences from QB64 and QBasic](en/differences.md) | [ความแตกต่างจาก QB64 และ QBasic](th/differences.md) |
 | [Limitations and differences from QB64](en/limitations.md) | [ข้อจำกัดและความต่างจาก QB64](th/limitations.md) |
 
