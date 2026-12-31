@@ -40,6 +40,7 @@ pub mod code {
     pub const FEATURE_UNAVAILABLE: i32 = 73;
     pub const PATH_FILE_ACCESS_ERROR: i32 = 75;
     pub const PATH_NOT_FOUND: i32 = 76;
+    pub const OBJECT_IS_NOTHING: i32 = 91;
     pub const INVALID_HANDLE: i32 = 258;
     pub const MEMORY_REGION_OUT_OF_RANGE: i32 = 300;
     pub const INVALID_SIZE: i32 = 301;
@@ -115,6 +116,7 @@ pub fn human_error(code: i32) -> &'static str {
         74 => "Rename across disks",
         75 => "Path/File access error",
         76 => "Path not found",
+        91 => "The object is NOTHING",
         258 => "Invalid handle",
         300 => "Memory region out of range",
         301 => "Invalid size",

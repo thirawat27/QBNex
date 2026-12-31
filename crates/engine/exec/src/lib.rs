@@ -28,6 +28,7 @@ mod jit;
 include!(concat!(env!("OUT_DIR"), "/ext_symbols.rs"));
 mod lower;
 mod mem;
+mod objects;
 mod par;
 pub mod payload;
 #[cfg(not(target_arch = "wasm32"))]

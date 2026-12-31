@@ -73,6 +73,9 @@ impl<'o> Host<'o> for Vm<'_, 'o> {
     fn load_str(&mut self, p: u64) -> crate::rt::R<Vec<u8>> {
         self.mem.ld_str(p).map(|s| s.to_vec()).map_err(Stop::Err)
     }
+    fn objects(&mut self) -> &mut crate::mem::Mem {
+        &mut self.mem
+    }
     fn store_str(&mut self, p: u64, s: &[u8]) -> crate::rt::R<()> {
         rt::str_store_hook(&mut self.rt, p, s.len());
         self.mem.st_str(p, s).map_err(Stop::Err)

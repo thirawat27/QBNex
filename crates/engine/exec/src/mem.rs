@@ -84,6 +84,7 @@ pub(crate) struct Mem {
     /// The same for the characters of variable-length strings, by string handle: until
     /// the string is assigned again.
     str_locks: BTreeMap<u64, *mut MemLock>,
+    pub(crate) objects: crate::objects::Objects,
 }
 
 /// Arrays whose element addresses native code computes inline (block ids below this).
@@ -101,6 +102,9 @@ const VAR_POOL_PER_SIZE: usize = 64;
 
 /// Tag of an array-descriptor reference; every other pointer is a real address.
 pub(crate) const ARR_TAG: u64 = 1 << 63;
+/// Tag of a reference to an object in a string slot (`objects.rs`); a string handle never
+/// has it.
+pub(crate) const OBJ_TAG: u64 = 1 << 63;
 
 type R<T> = Result<T, i32>;
 
@@ -411,8 +415,10 @@ impl Mem {
         (1..self.strs.len()).filter(|i| !self.free_strs.contains(&(*i as u64))).map(|i| self.strs[i].as_slice()).collect()
     }
 
-    fn free_str(&mut self, h: u64) {
-        if h != 0 && (h as usize) < self.strs.len() {
+    pub(crate) fn free_str(&mut self, h: u64) {
+        if h & OBJ_TAG != 0 {
+            self.release(h);
+        } else if h != 0 && (h as usize) < self.strs.len() {
             self.end_str_lock(h);
             // a small buffer stays with the handle for the next new_str, while the
             // kept buffers stay under their total
@@ -426,6 +432,12 @@ impl Mem {
             }
             self.free_strs.push(h);
         }
+    }
+
+    /// The handle of a copy of the string `h`.
+    pub(crate) fn copy_str(&mut self, h: u64) -> u64 {
+        let s = self.strs.get(h as usize).cloned().unwrap_or_default();
+        self.new_str(&s)
     }
 
     fn new_str(&mut self, s: &[u8]) -> u64 {

@@ -58,6 +58,8 @@ pub(crate) trait Host<'a> {
     /// The lock of the `_MEM` blocks over the characters of the string variable at `p`, which
     /// ends when it is assigned again; None for "".
     fn str_lock(&mut self, p: u64) -> R<Option<*mut MemLock>>;
+    /// The memory of the program, for the objects of a CLASS.
+    fn objects(&mut self) -> &mut crate::mem::Mem;
     /// Assigns the string variable whose storage is at `p` (runs `str_store_hook`).
     fn store_str(&mut self, p: u64, s: &[u8]) -> R<()>;
 }

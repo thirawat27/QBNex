@@ -259,6 +259,16 @@ pub static TABLE: &[Builtin] = &[
     b!("PUTFIELD", [I32, I64]),
     // LSET/RSET result stored into a string variable (and its FIELD buffer)
     b!("LSETVAR", [Ptr, Str]),
+    // ---- objects of a CLASS (docs/dev/qir.md section 6.1): slot addresses unless told
+    // OBJUSE slot class size slots: the address of the object's bytes; an unused slot gets a
+    // new object (`slots`: the offsets of its string and object fields, MKL$ each)
+    b!("OBJUSE", [Ptr, I32, I32, Str], Ptr),
+    b!("OBJSET", [Ptr, Ptr]),
+    b!("OBJCLONE", [Ptr, Ptr]),
+    // OBJTAKE moves the reference out of a slot, OBJGIVE into one
+    b!("OBJTAKE", [Ptr], I64),
+    b!("OBJGIVE", [Ptr, I64]),
+    b!("OBJCOUNT", [], I64),
     b!("INPUT$", [I32, I32], Str),
     b!("LINEINPUT", [I32], Str),
     b!("INPUTITEM.s", [I32], Str),

@@ -82,6 +82,16 @@ pub(crate) fn call<'a>(vm: &mut dyn Host<'a>, name: &str, a: &[V]) -> Option<R<O
     let p = |k: usize| a[k].p();
     let r = (|| -> R<Option<V>> {
         match name {
+            // the objects of a CLASS (`objects.rs`)
+            "OBJUSE" => {
+                let (class, size) = (i(1) as u32, i(2) as usize);
+                return vm.objects().obj_use(p(0), class, size, a[3].s()).map_err(Stop::Err).map(|q| Some(V::P(q)));
+            }
+            "OBJSET" => vm.objects().obj_set(p(0), p(1)).map_err(Stop::Err)?,
+            "OBJCLONE" => vm.objects().obj_clone(p(0), p(1)).map_err(Stop::Err)?,
+            "OBJTAKE" => return vm.objects().obj_take(p(0)).map_err(Stop::Err).map(|h| Some(V::I(h as i64))),
+            "OBJGIVE" => vm.objects().obj_give(p(0), i(1) as u64).map_err(Stop::Err)?,
+            "OBJCOUNT" => return Ok(Some(V::I(vm.objects().live_objects() as i64))),
             "_MEMNEW" => {
                 let (b, err) = mem::memnew(i(1) as isize, false);
                 set_blk(vm, p(0), b)?;
