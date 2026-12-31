@@ -468,7 +468,7 @@ PRINT a.Balance; b.Balance; Account.Count
 - `QBNEX_RegisterInterface(classID, interfaceName$)` - Register interface
 - `QBNEX_ObjectInit(header, classID)` - Initialize object
 - `QBNEX_ObjectClassName$(header)` - Get object class name
-- `QBNEX_ObjectIs&(object, className$)` - Check inheritance
+- `QBNEX_ObjectIs&(header, className$)` - Check inheritance
 - `QBNEX_Implements&(classID, interfaceName$)` - Check interface
 - `QBNEX_FindMethodSlot&(classID, methodName$)` - Find method slot
 

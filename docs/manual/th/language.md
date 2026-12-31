@@ -463,7 +463,7 @@ PRINT a.Balance; b.Balance; Account.Count
 - `QBNEX_RegisterInterface(classID, interfaceName$)` - ลงทะเบียน interface
 - `QBNEX_ObjectInit(header, classID)` - เตรียม object
 - `QBNEX_ObjectClassName$(header)` - ชื่อ class ของ object
-- `QBNEX_ObjectIs&(object, className$)` - ตรวจว่าเป็น class นี้หรือสืบทอดมา
+- `QBNEX_ObjectIs&(header, className$)` - ตรวจว่าเป็น class นี้หรือสืบทอดมา
 - `QBNEX_Implements&(classID, interfaceName$)` - ตรวจว่ามี interface นี้
 - `QBNEX_FindMethodSlot&(classID, methodName$)` - หาช่องของ method
 
