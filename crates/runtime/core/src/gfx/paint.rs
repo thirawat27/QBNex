@@ -1,65 +1,56 @@
 //! PAINT: color fill (`sub_paint` 8-bit, `sub_paint32`, `sub_paint32x`) and
 //! tiled fill (`sub_paint` with a pattern string).
 //!
-//! The legacy fills keep two node lists (65536 entries each, `uint16`
-//! coordinates) and a `done` byte map. Every pixel is tested exactly once,
-//! before it is painted, so the filled set is the 4-connected region of
-//! fillable pixels around the start point inside the VIEW, independent of
-//! traversal order. The Rust code keeps the same breadth-first traversal but
-//! grows the lists instead of overrunning them (legacy wrote past the end of
-//! its 65536-entry lists, undefined behaviour, on very large frontiers).
+//! The legacy fills walk outwards from the start point, one pixel after the other.
+//! Every pixel is tested before it is painted, so the filled set is the 4-connected
+//! region of fillable pixels around the start point inside the VIEW, whatever the order.
+//! The Rust code fills a run of a row at a time.
 
 use crate::error::code;
-use super::blend::blend_onto;
+use super::blend::blend_fill;
 use super::{map_point_f2l, move_cursor, ImgStruct};
 
-/// Breadth-first fill shared by every PAINT variant. `test(offset)` decides
-/// whether a not-yet-visited pixel is filled; `plot(offset)` paints it. The
-/// start pixel is painted by the caller.
-#[allow(clippy::int_plus_one)] // same comparisons as legacy
-fn flood(
-    im: &ImgStruct,
-    ix: i32,
-    iy: i32,
-    mut test: impl FnMut(usize) -> bool,
-    mut plot: impl FnMut(usize, i32, i32),
-) {
-    let width = i32::from(im.width);
-    let mut done = vec![false; usize::from(im.width) * usize::from(im.height)];
-    done[(iy * width + ix) as usize] = true;
-    // node: (x, y, type) where type bits are 1 left, 2 right, 4 above, 8 below
-    let mut a: Vec<(i32, i32, u8)> = vec![(ix, iy, 15)];
-    let mut b: Vec<(i32, i32, u8)> = Vec::new();
-    loop {
-        b.clear();
-        for &(x, y, t) in &a {
-            let mut visit = |x2: i32, y2: i32, nt: u8| {
-                let off = (y2 * width + x2) as usize;
-                if !done[off] {
-                    done[off] = true;
-                    if test(off) {
-                        plot(off, x2, y2);
-                        b.push((x2, y2, nt));
-                    }
+/// The fill shared by every PAINT variant. `test(offset)` tells whether a pixel not yet
+/// painted is filled; `plot(offset, x, y, n)` paints `n` pixels to the right from (x, y).
+/// The start pixel is painted whatever its test says.
+fn flood(im: &ImgStruct, ix: i32, iy: i32, test: impl Fn(usize) -> bool, mut plot: impl FnMut(usize, i32, i32, usize)) {
+    let width = im.width as usize;
+    let (left, right) = (im.view_x1 as usize, im.view_x2 as usize);
+    let mut done = vec![false; width * im.height as usize];
+    // one pixel of every run still to fill
+    let mut seeds = vec![(ix as usize, iy)];
+    let mut first = true;
+    while let Some((x, y)) = seeds.pop() {
+        let row = y as usize * width;
+        if done[row + x] {
+            continue;
+        }
+        debug_assert!(first || test(row + x));
+        first = false;
+        let open = |done: &[bool], o: usize| !done[o] && test(o);
+        let (mut x1, mut x2) = (x, x);
+        while x1 > left && open(&done, row + x1 - 1) {
+            x1 -= 1;
+        }
+        while x2 < right && open(&done, row + x2 + 1) {
+            x2 += 1;
+        }
+        done[row + x1..=row + x2].fill(true);
+        plot(row + x1, x1 as i32, y, x2 - x1 + 1);
+        for y in [y - 1, y + 1] {
+            if y < im.view_y1 || y > im.view_y2 {
+                continue;
+            }
+            let row = y as usize * width;
+            let mut inside = false;
+            for x in x1..=x2 {
+                let now = open(&done, row + x);
+                if now && !inside {
+                    seeds.push((x, y));
                 }
-            };
-            if t & 1 != 0 && x - 1 >= im.view_x1 {
-                visit(x - 1, y, 13);
-            }
-            if t & 2 != 0 && x + 1 <= im.view_x2 {
-                visit(x + 1, y, 14);
-            }
-            if t & 4 != 0 && y - 1 >= im.view_y1 {
-                visit(x, y - 1, 7);
-            }
-            if t & 8 != 0 && y + 1 <= im.view_y2 {
-                visit(x, y + 1, 11);
+                inside = now;
             }
         }
-        if b.is_empty() {
-            return;
-        }
-        core::mem::swap(&mut a, &mut b);
     }
 }
 
@@ -104,24 +95,21 @@ pub unsafe fn paint_color(im: &mut ImgStruct, x: f32, y: f32, mut fillcol: u32, 
         if get(start) == bordercol {
             return 0;
         }
-        if im.alpha_disabled != 0 {
-            let set = |o: usize| unsafe { *p.add(o) = fillcol };
-            set(start);
-            flood(im, ix, iy, |o| get(o) != bordercol, |o, _, _| set(o));
-        } else {
-            let set = |o: usize| unsafe { blend_onto(p.add(o), fillcol) };
-            set(start);
-            flood(im, ix, iy, |o| get(o) != bordercol, |o, _, _| set(o));
-        }
+        flood(im, ix, iy, |o| get(o) != bordercol, |o, _, _, n| {
+            let run = unsafe { core::slice::from_raw_parts_mut(p.add(o), n) };
+            if im.alpha_disabled != 0 {
+                run.fill(fillcol);
+            } else {
+                blend_fill(run, fillcol);
+            }
+        });
     } else {
         let p = im.offset;
         let get = |o: usize| u32::from(unsafe { *p.add(o) });
         if get(start) == bordercol {
             return 0;
         }
-        let set = |o: usize| unsafe { *p.add(o) = fillcol as u8 };
-        set(start);
-        flood(im, ix, iy, |o| get(o) != bordercol, |o, _, _| set(o));
+        flood(im, ix, iy, |o| get(o) != bordercol, |o, _, _, n| unsafe { p.add(o).write_bytes(fillcol as u8, n) });
     }
     0
 }
@@ -204,9 +192,8 @@ pub unsafe fn paint_tile(im: &mut ImgStruct, x: f32, y: f32, tile: &[u8], mut bo
     if bordercol != 0 && get(start) == bordercol {
         return 0;
     }
-    unsafe { *p.add(start) = tile_at(ix, iy) };
     let test = |o: usize| if bordercol != 0 { get(o) != bordercol } else { get(o) == first };
-    flood(im, ix, iy, test, |o, x2, y2| unsafe { *p.add(o) = tile_at(x2, y2) });
+    flood(im, ix, iy, test, |o, x, y, n| (0..n).for_each(|i| unsafe { *p.add(o + i) = tile_at(x + i as i32, y) }));
     0
 }
 
@@ -242,6 +229,92 @@ mod tests {
     use super::*;
     use crate::gfx::line::sub_line;
     use crate::gfx::testutil::TestImage;
+
+    /// The legacy walk, one pixel after the other: what [`flood`] must fill.
+    #[allow(clippy::int_plus_one)] // same comparisons as legacy
+    fn walk(
+        im: &ImgStruct,
+        ix: i32,
+        iy: i32,
+        mut test: impl FnMut(usize) -> bool,
+        mut plot: impl FnMut(usize, i32, i32),
+    ) {
+        let width = i32::from(im.width);
+        let mut done = vec![false; usize::from(im.width) * usize::from(im.height)];
+        done[(iy * width + ix) as usize] = true;
+        // node: (x, y, type) where type bits are 1 left, 2 right, 4 above, 8 below
+        let mut a: Vec<(i32, i32, u8)> = vec![(ix, iy, 15)];
+        let mut b: Vec<(i32, i32, u8)> = Vec::new();
+        loop {
+            b.clear();
+            for &(x, y, t) in &a {
+                let mut visit = |x2: i32, y2: i32, nt: u8| {
+                    let off = (y2 * width + x2) as usize;
+                    if !done[off] {
+                        done[off] = true;
+                        if test(off) {
+                            plot(off, x2, y2);
+                            b.push((x2, y2, nt));
+                        }
+                    }
+                };
+                if t & 1 != 0 && x - 1 >= im.view_x1 {
+                    visit(x - 1, y, 13);
+                }
+                if t & 2 != 0 && x + 1 <= im.view_x2 {
+                    visit(x + 1, y, 14);
+                }
+                if t & 4 != 0 && y - 1 >= im.view_y1 {
+                    visit(x, y - 1, 7);
+                }
+                if t & 8 != 0 && y + 1 <= im.view_y2 {
+                    visit(x, y + 1, 11);
+                }
+            }
+            if b.is_empty() {
+                return;
+            }
+            core::mem::swap(&mut a, &mut b);
+        }
+    }
+
+    #[test]
+    fn runs_fill_what_the_legacy_walk_filled() {
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) % n
+        };
+        for round in 0..3000 {
+            let (w, h) = (1 + rnd(30) as u16, 1 + rnd(20) as u16);
+            let mut t = TestImage::new(w, h, 13);
+            let walls = rnd(60);
+            for o in 0..usize::from(w) * usize::from(h) {
+                // SAFETY: inside the image.
+                unsafe { *t.img.offset.add(o) = u8::from(rnd(100) < walls) };
+            }
+            if rnd(2) == 0 {
+                (t.img.view_x1, t.img.view_y1) = (rnd(w.into()) as i32, rnd(h.into()) as i32);
+                t.img.view_x2 = t.img.view_x1 + rnd((i32::from(w) - t.img.view_x1) as u64) as i32;
+                t.img.view_y2 = t.img.view_y1 + rnd((i32::from(h) - t.img.view_y1) as u64) as i32;
+            }
+            let ix = t.img.view_x1 + rnd((t.img.view_x2 - t.img.view_x1 + 1) as u64) as i32;
+            let iy = t.img.view_y1 + rnd((t.img.view_y2 - t.img.view_y1 + 1) as u64) as i32;
+            let start = iy as usize * usize::from(w) + ix as usize;
+            let open = |o: usize| t.bytes()[o] == 0;
+            let mut want = vec![0; t.bytes().len()];
+            want[start] = 1;
+            walk(&t.img, ix, iy, open, |o, _, _| want[o] += 1);
+            let mut got = vec![0; want.len()];
+            flood(&t.img, ix, iy, open, |o, x, y, n| {
+                assert_eq!(o, y as usize * usize::from(w) + x as usize);
+                got[o..o + n].iter_mut().for_each(|c| *c += 1);
+            });
+            assert_eq!(got, want, "round {round}: {w} x {h} from {ix}, {iy}");
+        }
+    }
 
     fn boxed(mode: u16) -> Box<TestImage> {
         let mut t = TestImage::new(16, 16, mode);

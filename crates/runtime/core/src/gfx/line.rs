@@ -2,7 +2,7 @@
 //! `fast_boxfill` and `sub_line`, as in QB64.
 
 use crate::error::code;
-use super::blend::{blend_onto, pset};
+use super::blend::{blend_fill, pset};
 use super::{cvt_i32, map_point_f2l, qbr_f2l, ImgStruct, IMG_HARDWARE};
 
 /// Result of the legacy `lineclip` (it used globals `lineclip_*`).
@@ -191,7 +191,22 @@ pub unsafe fn fast_line(im: &ImgStruct, x1: i32, y1: i32, x2: i32, y2: i32, col:
     let c = lineclip(x1, y1, x2, y2, im.view_x1, im.view_y1, im.view_x2, im.view_y2);
     if c.draw {
         // SAFETY: lineclip keeps every plotted point inside the view.
-        walk(c, |x, y| unsafe { pset(im, x, y, col) });
+        unsafe { solid(im, c, col) };
+    }
+}
+
+/// Every pixel of a clipped line. One along an axis is a box one pixel wide.
+///
+/// # Safety
+/// The line must lie inside `im`.
+unsafe fn solid(im: &ImgStruct, c: Clip, col: u32) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if c.x1 == c.x2 || c.y1 == c.y2 {
+            fast_boxfill(im, c.x1.min(c.x2), c.y1.min(c.y2), c.x1.max(c.x2), c.y1.max(c.y2), col);
+        } else {
+            walk(c, |x, y| pset(im, x, y, col));
+        }
     }
 }
 
@@ -205,7 +220,10 @@ pub unsafe fn qb32_line(im: &ImgStruct, x1f: f32, y1f: f32, x2f: f32, y2f: f32, 
     let c = lineclip(x1, y1, x2, y2, im.view_x1, im.view_y1, im.view_x2, im.view_y2);
     let mut style = (style & 65535).wrapping_add(style << 16);
     style = style.rotate_left((c.skip & 15) as u32);
-    if c.draw {
+    if c.draw && style == u32::MAX {
+        // SAFETY: lineclip keeps every plotted point inside the view.
+        unsafe { solid(im, c, col) };
+    } else if c.draw {
         walk(c, |x, y| {
             style = style.rotate_left(1);
             if style & 1 != 0 {
@@ -224,35 +242,25 @@ pub unsafe fn fast_boxfill(im: &ImgStruct, x1: i32, y1: i32, x2: i32, y2: i32, c
     if im.flags & IMG_HARDWARE != 0 && super::canvas::fill(im, x1, y1, x2, y2, col) {
         return;
     }
+    if x1 > x2 {
+        return;
+    }
     let w = i32::from(im.width);
+    let width = (x2 - x1 + 1) as usize;
     // SAFETY: guaranteed by the caller.
     unsafe {
         if im.bytes_per_pixel == 1 {
             let c = (col & im.mask) as u8;
-            let width = (x2 - x1 + 1) as usize;
             for y in y1..=y2 {
                 core::ptr::write_bytes(im.offset.offset((y * w + x1) as isize), c, width);
             }
             return;
         }
-        let a = col >> 24;
-        if im.alpha_disabled != 0 || a == 255 {
-            for y in y1..=y2 {
-                let row = im.offset32().offset((y * w) as isize);
-                for x in x1..=x2 {
-                    *row.offset(x as isize) = col;
-                }
-            }
-            return;
-        }
-        if a == 0 {
-            return;
-        }
-        for y in y1..=y2 {
-            let row = im.offset32().offset((y * w) as isize);
-            for x in x1..=x2 {
-                blend_onto(row.offset(x as isize), col);
-            }
+        let row = |y: i32| core::slice::from_raw_parts_mut(im.offset32().offset((y * w + x1) as isize), width);
+        if im.alpha_disabled != 0 || col >> 24 == 255 {
+            (y1..=y2).for_each(|y| row(y).fill(col));
+        } else {
+            (y1..=y2).for_each(|y| blend_fill(row(y), col));
         }
     }
 }
@@ -434,6 +442,24 @@ mod tests {
         assert_eq!((t.p8(2, 2), t.p8(5, 5), t.p8(3, 3)), (4, 4, 0));
         unsafe { sub_line(&mut t.img, 10.0, 6.0, 8.0, 2.0, 6, 2, 0, 1 | 8) };
         assert!((8..=10).all(|x| (2..=6).all(|y| t.p8(x, y) == 6)));
+    }
+
+    /// Lines along an axis, drawn as boxes, cover the pixels of the general way, once each.
+    #[test]
+    fn straight_lines_match_the_general_way() {
+        for mode in [13, 32] {
+            for (x1, y1, x2, y2) in [(1, 2, 9, 2), (9, 2, 1, 2), (4, 0, 4, 7), (4, 7, 4, 0), (3, 3, 3, 3), (-5, 1, 40, 1), (0, 0, 9, 7), (5, -3, 5, 30)] {
+                let (t, u) = (TestImage::new(10, 8, mode), TestImage::new(10, 8, mode));
+                let col = 0x60FF_8007;
+                let c = lineclip(x1, y1, x2, y2, 0, 0, 9, 7);
+                // SAFETY: `lineclip` keeps the points inside the image.
+                unsafe {
+                    fast_line(&t.img, x1, y1, x2, y2, col);
+                    walk(c, |x, y| pset(&u.img, x, y, col));
+                }
+                assert_eq!(t.pixels, u.pixels, "mode {mode}: ({x1},{y1})-({x2},{y2})");
+            }
+        }
     }
 
     #[test]

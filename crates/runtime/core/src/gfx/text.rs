@@ -2,88 +2,105 @@
 //! (the default-font part of `printchr`). Custom fonts (`_LOADFONT`) and text
 //! surfaces are drawn elsewhere.
 
-use super::blend::{pset, pset_and_clip};
+use super::blend::{blend_onto, pset};
 use super::data::{charset8x16, charset8x8};
-use super::ImgStruct;
+use super::{ImgStruct, IMG_HARDWARE};
 
-/// Draws `character` at the text cursor of graphics surface `im` with font
-/// 8, 14 or 16 (`_PRINTMODE` 1 keep background, 2 only background, 3 fill).
-/// Other font numbers draw nothing.
-///
-/// # Safety
-/// `im` must be a valid surface. Pixels of the cell outside it are skipped (legacy
-/// did not clip, and wrote past the buffer of an image smaller than one cell).
-pub unsafe fn printchr_builtin(im: &ImgStruct, character: i32) {
-    let (rows, glyph): (u32, &[u8]) = match im.font {
-        8 => (8, &charset8x8[..]),
-        14 => (14, &charset8x16[..]),
-        16 => (16, &charset8x16[..]),
-        _ => return,
-    };
-    let ch = (character & 255) as usize; // built-in fonts are not unicode
-    let start = match im.font {
-        8 => ch * 64,
-        14 => ch * 128 + 8, // rows 1..=14 of the 8x16 glyph
-        _ => ch * 128,
-    };
-    let x = 8u32.wrapping_mul((im.cursor_x as i32 - 1) as u32);
-    let y = ((im.cursor_y as i32 - 1) as u32).wrapping_mul(rows);
-    let (color, background) = (im.color, im.background_color);
-    let (w, h) = (i32::from(im.width), i32::from(im.height));
-    for y2 in 0..rows {
-        for x2 in 0..8u32 {
-            let ink = glyph[start + (y2 * 8 + x2) as usize] != 0;
-            let px = x.wrapping_add(x2) as i32;
-            let py = y.wrapping_add(y2) as i32;
-            if px < 0 || py < 0 || px >= w || py >= h {
-                continue;
-            }
-            // SAFETY: guaranteed by the caller.
+/// Height and glyphs of built-in font 8, 14 or 16: 8 bytes a row, `rows` rows of every
+/// character `cell` bytes apart. `None` for another font number.
+struct Font {
+    rows: i32,
+    cell: usize,
+    glyphs: &'static [u8],
+}
+
+impl Font {
+    fn of(im: &ImgStruct) -> Option<Font> {
+        match im.font {
+            8 => Some(Font { rows: 8, cell: 64, glyphs: &charset8x8[..] }),
+            // rows 1..=14 of the 8x16 glyph
+            14 => Some(Font { rows: 14, cell: 128, glyphs: &charset8x16[8..] }),
+            16 => Some(Font { rows: 16, cell: 128, glyphs: &charset8x16[..] }),
+            _ => None,
+        }
+    }
+
+    /// Draws character `ch` with its top left corner at (`left`, `top`) in the colors and
+    /// the `_PRINTMODE` of `im` (1 keep background, 2 only background, 3 fill), the part
+    /// inside the rectangle `clip` (x1, y1, x2, y2; inclusive).
+    ///
+    /// # Safety
+    /// `im` must be a valid surface and `clip` inside it.
+    unsafe fn draw(&self, im: &ImgStruct, ch: u8, left: i32, top: i32, clip: [i32; 4]) {
+        let (ink, paper) = match im.print_mode {
+            3 => (true, true),
+            1 => (true, false),
+            2 => (false, true),
+            _ => return,
+        };
+        let (left, top) = (i64::from(left), i64::from(top));
+        let [x1, y1, x2, y2] = clip.map(i64::from);
+        let (from, to) = ((x1 - left).max(0), (x2 - left + 1).min(8));
+        if from >= to {
+            return;
+        }
+        let start = usize::from(ch) * self.cell;
+        let (color, background) = (im.color, im.background_color);
+        for y in (y1 - top).max(0)..(y2 - top + 1).min(i64::from(self.rows)) {
+            let row = &self.glyphs[start + y as usize * 8..][from as usize..to as usize];
+            let (px, py) = ((left + from) as i32, (top + y) as i32);
+            let shown = row.iter().map(|&g| if g != 0 { ink.then_some(color) } else { paper.then_some(background) });
+            // SAFETY: the run is inside `clip`, so inside `im`.
             unsafe {
-                match im.print_mode {
-                    3 => pset(im, px, py, if ink { color } else { background }),
-                    1 if ink => pset(im, px, py, color),
-                    2 if !ink => pset(im, px, py, background),
-                    _ => {}
+                if im.flags & IMG_HARDWARE != 0 || im.bytes_per_pixel != 4 {
+                    for (x, c) in (px..).zip(shown) {
+                        if let Some(c) = c {
+                            pset(im, x, py, c);
+                        }
+                    }
+                    continue;
+                }
+                let at = im.offset32().offset((py * i32::from(im.width) + px) as isize);
+                for (p, c) in core::slice::from_raw_parts_mut(at, row.len()).iter_mut().zip(shown) {
+                    match c {
+                        Some(c) if im.alpha_disabled != 0 => *p = c,
+                        Some(c) => blend_onto(p, c),
+                        None => {}
+                    }
                 }
             }
         }
     }
 }
 
+/// Draws `character` at the text cursor of graphics surface `im` with font
+/// 8, 14 or 16. Other font numbers draw nothing.
+///
+/// # Safety
+/// `im` must be a valid surface. Pixels of the cell outside it are skipped (legacy
+/// did not clip, and wrote past the buffer of an image smaller than one cell).
+pub unsafe fn printchr_builtin(im: &ImgStruct, character: i32) {
+    let Some(font) = Font::of(im) else { return };
+    let x = 8 * (i32::from(im.cursor_x) - 1);
+    let y = font.rows * (i32::from(im.cursor_y) - 1);
+    let clip = [0, 0, i32::from(im.width) - 1, i32::from(im.height) - 1];
+    // SAFETY: guaranteed by the caller; the built-in fonts are not unicode.
+    unsafe { font.draw(im, character as u8, x, y, clip) };
+}
+
 /// `_PRINTSTRING` with font 8, 14 or 16: `text` with the top left corner of its
-/// first character at pixel (`x`, `y`), 8 pixels a character, clipped at the
-/// edges of `im`. Other font numbers draw nothing.
+/// first character at pixel (`x`, `y`), 8 pixels a character, clipped to the
+/// VIEW of `im`. Other font numbers draw nothing.
 ///
 /// # Safety
 /// `im` must be a valid graphics surface.
 pub unsafe fn printstring_builtin(im: &ImgStruct, x: i32, y: i32, text: &[u8]) {
-    let (rows, glyph, skip): (i32, &[u8], usize) = match im.font {
-        8 => (8, &charset8x8[..], 0),
-        14 => (14, &charset8x16[..], 8), // rows 1..=14 of the 8x16 glyph
-        16 => (16, &charset8x16[..], 0),
-        _ => return,
-    };
-    let cell = if im.font == 8 { 64 } else { 128 };
-    let (color, background) = (im.color, im.background_color);
+    let Some(font) = Font::of(im) else { return };
+    let clip = [im.view_x1, im.view_y1, im.view_x2, im.view_y2];
     for (n, &ch) in text.iter().enumerate() {
-        let start = usize::from(ch) * cell + skip;
         let left = x.saturating_add((n as i32).saturating_mul(8));
-        for y2 in 0..rows {
-            for x2 in 0..8 {
-                let ink = glyph[start + (y2 * 8 + x2) as usize] != 0;
-                let (px, py) = (left.saturating_add(x2), y.saturating_add(y2));
-                // SAFETY: the clipping variant checks the position.
-                unsafe {
-                    match im.print_mode {
-                        3 => pset_and_clip(im, px, py, if ink { color } else { background }),
-                        1 if ink => pset_and_clip(im, px, py, color),
-                        2 if !ink => pset_and_clip(im, px, py, background),
-                        _ => {}
-                    }
-                }
-            }
-        }
+        // SAFETY: the VIEW rectangle lies inside the surface.
+        unsafe { font.draw(im, ch, left, y, clip) };
     }
 }
 

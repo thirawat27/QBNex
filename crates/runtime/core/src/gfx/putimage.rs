@@ -5,7 +5,7 @@
 //! the caller; it passes the two surfaces here.
 
 use crate::error::code;
-use super::blend::blend_onto;
+use super::blend::{blend_onto, blend_row};
 use super::{qbr_d2l, qbr_f2l, ImgStruct};
 
 /// `_PUTIMAGE` coordinates as passed by generated code.
@@ -97,6 +97,22 @@ unsafe fn plot(k: Kind, s: &ImgStruct, d: &ImgStruct, soff: isize, doff: isize) 
                     *d.offset32().offset(doff) = *s.pal.add(col as usize);
                 }
             }
+        }
+    }
+}
+
+/// Copies the `n` pixels from `soff` of `s` to `doff` of `d`, as [`plot`] one by one.
+///
+/// # Safety
+/// Both runs must lie inside their surfaces, which are not the same one.
+unsafe fn copy_row(k: Kind, s: &ImgStruct, d: &ImgStruct, soff: isize, doff: isize, n: usize) {
+    use core::slice::{from_raw_parts, from_raw_parts_mut};
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        match k {
+            Kind::Blend32 => blend_row(from_raw_parts_mut(d.offset32().offset(doff), n), from_raw_parts(s.offset32().offset(soff), n)),
+            Kind::Copy32 => core::ptr::copy_nonoverlapping(s.offset32().offset(soff), d.offset32().offset(doff), n),
+            _ => (0..n as isize).for_each(|i| plot(k, s, d, soff + i, doff + i)),
         }
     }
 }
@@ -488,8 +504,13 @@ unsafe fn copy_clipped(s: &ImgStruct, d: &ImgStruct, c: [i64; 8], mirror: bool, 
     for row in 0..=(dy2 - dy1) {
         let sy = if flip { sy2 - row } else { sy1 + row } as isize;
         let dy = (dy1 + row) as isize;
+        if !mirror {
+            // SAFETY: clipped to both surfaces, which the caller keeps apart.
+            unsafe { copy_row(k, s, d, sy * sw + sx1 as isize, dy * dw + dx1 as isize, (dx2 - dx1 + 1) as usize) };
+            continue;
+        }
         for col in 0..=(dx2 - dx1) {
-            let sx = if mirror { sx2 - col } else { sx1 + col } as isize;
+            let sx = (sx2 - col) as isize;
             // SAFETY: clipped to both surfaces.
             unsafe { plot(k, s, d, sy * sw + sx, dy * dw + (dx1 + col) as isize) };
         }
@@ -545,26 +566,60 @@ unsafe fn stretch(
     let start_y = if flip { dy2 } else { dy1 };
     let xdir: i32 = if mirror { -1 } else { 1 };
     let ydir: i32 = if flip { -1 } else { 1 };
-    let fsx1 = fsx1 - mx; // "prev value is moved on from"
     let mut fy = fsy1;
     let sh = s.height as isize;
+    // The source column of every destination column, the same in each row. Legacy read
+    // outside the source buffer where the position is outside the source (a one pixel wide
+    // or high destination skips the source clipping): those are left out. The position only
+    // grows, so what stays is one run, which starts at destination column `x0`.
+    let mut fx = fsx1 - mx; // "prev value is moved on from"
+    let mut x0 = 0;
+    let mut columns: Vec<isize> = Vec::with_capacity(w as usize);
+    for col in 0..w {
+        fx += mx;
+        let sx = qbr_d2l(fx) as isize;
+        if sx >= 0 && sx < sw {
+            let dx = (start_x + col * xdir) as isize;
+            x0 = if columns.is_empty() { dx } else { x0.min(dx) };
+            columns.push(sx);
+        }
+    }
+    if mirror {
+        columns.reverse();
+    }
+    // 32-bit pixels are gathered to a row first; the next destination row often shows the same
+    let wide = matches!(k, Kind::Blend32 | Kind::Copy32);
+    let mut line: Vec<u32> = Vec::new();
+    let mut line_of = -1;
     for row in 0..h {
         let sy = qbr_d2l(fy) as isize;
-        let dy = (start_y + row * ydir) as isize;
-        let mut fx = fsx1;
-        for col in 0..w {
-            fx += mx;
-            let sx = qbr_d2l(fx) as isize;
-            let dx = (start_x + col * xdir) as isize;
-            if sx < 0 || sx >= sw || sy < 0 || sy >= sh {
-                // Legacy read outside the source buffer here (a one pixel
-                // wide or high destination skips the source clipping).
+        fy += my;
+        if sy < 0 || sy >= sh {
+            continue;
+        }
+        let at = (start_y + row * ydir) as isize * dw + x0;
+        // SAFETY: destination clipped by the caller, source checked above; `line` is not
+        // part of either.
+        unsafe {
+            if !wide {
+                for (i, &sx) in columns.iter().enumerate() {
+                    plot(k, s, d, sy * sw + sx, at + i as isize);
+                }
                 continue;
             }
-            // SAFETY: destination clipped by the caller, source checked above.
-            unsafe { plot(k, s, d, sy * sw + sx, dy * dw + dx) };
+            if line_of != sy {
+                line_of = sy;
+                let from = s.offset32().offset(sy * sw);
+                line.clear();
+                line.extend(columns.iter().map(|&sx| *from.offset(sx)));
+            }
+            let to = core::slice::from_raw_parts_mut(d.offset32().offset(at), line.len());
+            if matches!(k, Kind::Blend32) {
+                blend_row(to, &line);
+            } else {
+                to.copy_from_slice(&line);
+            }
         }
-        fy += my;
     }
 }
 
@@ -694,6 +749,82 @@ mod tests {
         s.img.alpha_disabled = 1;
         put(&mut s, &mut d, PutCoords::default(), 1);
         assert_eq!(d.p32(0, 0), 0x80FE_0000);
+    }
+
+    /// Every destination pixel from its own source position, one after the other: what
+    /// the rows of [`stretch`] and [`copy_row`] must give.
+    unsafe fn pixel_by_pixel(s: &ImgStruct, d: &ImgStruct, [dx1, dy1, dx2, dy2]: [i32; 4], [fsx1, fsy1, mx, my]: [f64; 4], mirror: bool, flip: bool) {
+        let k = kind(s, d);
+        let mut fy = fsy1;
+        for row in 0..=dy2 - dy1 {
+            let sy = qbr_d2l(fy) as isize;
+            let dy = if flip { dy2 - row } else { dy1 + row } as isize;
+            let mut fx = fsx1 - mx;
+            for col in 0..=dx2 - dx1 {
+                fx += mx;
+                let sx = qbr_d2l(fx) as isize;
+                let dx = if mirror { dx2 - col } else { dx1 + col } as isize;
+                if sx >= 0 && sx < s.width as isize && sy >= 0 && sy < s.height as isize {
+                    // SAFETY: checked above; the caller keeps the destination inside `d`.
+                    unsafe { plot(k, s, d, sy * s.width as isize + sx, dy * d.width as isize + dx) };
+                }
+            }
+            fy += my;
+        }
+    }
+
+    #[test]
+    fn rows_match_single_pixels() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) % n
+        };
+        for round in 0..4000 {
+            let (smode, dmode) = [(32, 32), (32, 32), (13, 32), (13, 13), (13, 9)][round % 5];
+            let mut s = TestImage::new(1 + rnd(24) as u16, 1 + rnd(9) as u16, smode);
+            for p in &mut s.pixels {
+                let c = rnd(1 << 32) as u32;
+                *p = if smode == 32 { c & 0xFF_FFFF | [0, 255, 127, 128, c >> 24][rnd(5) as usize] << 24 } else { c & 0x0707_0707 };
+            }
+            if smode != 32 && rnd(2) == 0 {
+                s.img.transparent_color = 3;
+            }
+            s.img.alpha_disabled = u8::from(rnd(4) == 0);
+            let (dw, dh) = (1 + rnd(40) as u16, 1 + rnd(12) as u16);
+            let mut d = TestImage::new(dw, dh, dmode);
+            let mut want = TestImage::new(dw, dh, dmode);
+            for (p, q) in d.pixels.iter_mut().zip(&mut want.pixels) {
+                *p = if dmode == 32 { rnd(1 << 32) as u32 } else { 0 };
+                *q = *p;
+            }
+            let (x1, x2) = (rnd(dw.into()) as i32, rnd(dw.into()) as i32);
+            let (y1, y2) = (rnd(dh.into()) as i32, rnd(dh.into()) as i32);
+            let to = [x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)];
+            let (mirror, flip) = (rnd(2) == 0, rnd(2) == 0);
+            // positions that begin and end outside the source too
+            let at = |r: u64, n: u16| r as f64 / 100.0 * (f64::from(n) + 4.0) - 2.5;
+            let from = [at(rnd(100), s.img.width), at(rnd(100), s.img.height), rnd(300) as f64 / 100.0, rnd(300) as f64 / 100.0];
+            // SAFETY: `to` is inside both destinations.
+            unsafe {
+                stretch(&s.img, &d.img, to[0], to[1], to[2], to[3], from[0], from[1], from[2], from[3], mirror, flip);
+                pixel_by_pixel(&s.img, &want.img, to, from, mirror, flip);
+            }
+            assert_eq!(d.pixels, want.pixels, "stretch {round}: {to:?} {from:?} {mirror} {flip}");
+
+            // the same size: a part of the source that fits
+            let (w, h) = ((to[2] - to[0]).min(i32::from(s.img.width) - 1), (to[3] - to[1]).min(i32::from(s.img.height) - 1));
+            let to = [to[0], to[1], to[0] + w, to[1] + h];
+            let (sx, sy) = (rnd((i32::from(s.img.width) - w) as u64) as i32, rnd((i32::from(s.img.height) - h) as u64) as i32);
+            // SAFETY: as above.
+            unsafe {
+                copy_clipped(&s.img, &d.img, [to[0], to[1], to[2], to[3], sx, sy, sx + w, sy + h].map(i64::from), mirror, flip, true);
+                pixel_by_pixel(&s.img, &want.img, to, [f64::from(sx), f64::from(sy), 1.0, 1.0], mirror, flip);
+            }
+            assert_eq!(d.pixels, want.pixels, "copy {round}: {to:?} from {sx}, {sy} {mirror} {flip}");
+        }
     }
 
     #[test]
