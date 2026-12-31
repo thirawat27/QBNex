@@ -449,8 +449,7 @@ PRINT a.Balance; b.Balance; Account.Count
 ```
 
 `QBNEX_ObjectClassName$(pet.Header)` ให้ชื่อ class ของ object และ
-`QBNEX_ObjectIs&(pet.Header, "Animal")` ตรวจจากชื่อ ก่อนที่ constructor หรือ method จะทำงาน
-กับ object นั้น ทั้งสองให้ `""` และ 0
+`QBNEX_ObjectIs&(pet.Header, "Animal")` ตรวจจากชื่อ
 
 **Interface** `IMPLEMENTS IPet` ใน class บอกว่า class นั้นมี method ของ `IPet`
 ตรวจได้ด้วย `QBNEX_Implements&(pet.Header.ClassID, "IPet")`

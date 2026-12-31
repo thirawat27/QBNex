@@ -217,6 +217,28 @@ statement ในส่วน THEN/ELSE ของ IF บรรทัดเดี�
 - builtin รายงาน error ผ่านกลไกเดียวกับ `error` (§7) — เช่น `MID$` start < 1 → error 5
 - การเพิ่มชื่อใหม่ = เปลี่ยนแบบ compatible; เปลี่ยน signature ของชื่อเดิม = ห้าม (เพิ่มชื่อใหม่แทน)
 
+### 6.1 Object ของ CLASS
+
+ตัวแปร, element และ field ของ class คือ slot 8 ไบต์ ประกาศเป็น `udt:~OBJ`
+(`type ~OBJ 8` / `field REF str 0`) ทุกอย่างที่คืน string จึงคืน reference ให้ด้วย
+
+| ค่าใน slot | ความหมาย |
+|---|---|
+| `0` | ยังไม่ได้ใช้ compiler สร้าง object เมื่อใช้ครั้งแรก (`SUB___QBNEX0_INIT_<CLASS>`) |
+| `-9223372036854775808` (บิตสูงสุดบิตเดียว) | `NOTHING` |
+| บิตสูงสุด + ที่อยู่ | object ข้อมูลเรียงแบบ TYPE ของ class และหมายเลข class เป็น `i32` ที่ 24 ไบต์ก่อนที่อยู่นั้น |
+
+| Builtin | งาน |
+|---|---|
+| `rt %p OBJUSE %slot %class %size %slots` | ที่อยู่ของ object ถ้ายังไม่ได้ใช้จะสร้างก่อน `%slots` คือตำแหน่งของ field ที่เป็น string และ object ตัวละ 4 ไบต์ ถ้าเป็น `NOTHING` คือ error 91 |
+| `rt OBJSET %dst %src` | slot `%dst` ชี้ object เดียวกับ `%src` |
+| `rt OBJCLONE %dst %src` | slot `%dst` ชี้สำเนาของ object |
+| `rt %h OBJTAKE %slot` | เอา reference ออกจาก slot เป็น `i64` ใช้คืนค่าจาก FUNCTION |
+| `rt OBJGIVE %slot %h` | ใส่ reference จาก `OBJTAKE` ลง slot |
+| `rt %n OBJCOUNT` | จำนวน object ที่มีอยู่ (ใช้ในเทสต์) |
+
+ตัวแปรชั่วคราว `$~T<n>` ไม่เป็นเจ้าของ string ข้างใน ส่วน `$~O<n>` เป็นเจ้าของ object
+
 ## 7. Error
 
 | op | ความหมาย |

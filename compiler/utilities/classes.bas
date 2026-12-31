@@ -408,9 +408,17 @@ FUNCTION ClassSyntax_TransformBody$ (sourceLine$)
             END IF
 
             IF ClassSyntax_MatchTokenAt%(sourceLine$, i, "SUPER") THEN
-                outputText = outputText + ClassSyntax_Super$(MID$(sourceLine$, i + 5))
+                outputText = outputText + ClassSyntax_Super$(MID$(sourceLine$, i + 5), ClassSyntax_AtStatementStart%(outputText))
                 IF Error_Happened THEN EXIT FUNCTION
                 i = i + 4
+                IF RIGHT$(outputText, 16) = "__QBNEX0_NOTHING" THEN
+                    'SUPER(): no brackets around nothing
+                    dataEnd = ClassSyntax_SkipBlanks&(sourceLine$, i + 1)
+                    IF MID$(sourceLine$, dataEnd, 1) = "(" THEN
+                        dataEnd = ClassSyntax_SkipBlanks&(sourceLine$, dataEnd + 1)
+                        IF MID$(sourceLine$, dataEnd, 1) = ")" THEN i = dataEnd
+                    END IF
+                END IF
                 GOTO ClassSyntax_TransformBody_NextChar
             END IF
             IF classSyntaxMethodStatic THEN

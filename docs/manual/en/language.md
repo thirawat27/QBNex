@@ -454,8 +454,7 @@ PRINT a.Balance; b.Balance; Account.Count
 ```
 
 `QBNEX_ObjectClassName$(pet.Header)` gives the name of the class of an object, and
-`QBNEX_ObjectIs&(pet.Header, "Animal")` checks it by name. Before a constructor or a method ran
-on the object, they give `""` and 0.
+`QBNEX_ObjectIs&(pet.Header, "Animal")` checks it by name.
 
 **Interfaces.** `IMPLEMENTS IPet` in a class says that it has the methods of
 `IPet`; `QBNEX_Implements&(pet.Header.ClassID, "IPet")` checks it.

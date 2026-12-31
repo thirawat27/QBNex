@@ -33,7 +33,8 @@
 The compiler reads the source, inlines `$INCLUDE` files, evaluates `$IF`/`$LET`,
 resolves `'$IMPORT` lines (module declarations go before the program, procedures after it, so
 diagnostics still name the module file and line), rewrites `DEF FN` and CLASS into ordinary
-procedures, and records variables, procedures and types.
+procedures (`classes.bas`; `class_objects.bas` lowers `NEW`, `SUPER` and the like, and
+`ir_objects.bas` emits the references), and records variables, procedures and types.
 
 <!-- docs-test: skip needs mylib.bas -->
 ```basic

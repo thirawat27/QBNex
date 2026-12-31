@@ -1350,7 +1350,7 @@ FUNCTION StdLib_ExplainNameError$ (m$)
         stdlibReservedHit$ = ""
         EXIT FUNCTION
     END IF
-    IF m$ = "Undefined type" AND classSyntaxActive <> 0 THEN
+    IF m$ = "Undefined type" AND LEN(classSyntaxTypes) > 0 THEN
         'the first field of each class
         IF ClassSyntax_FindUDTIndex&("QBNex_ObjectHeader") = 0 THEN
             StdLib_ExplainNameError$ = "CLASS needs the object system of the standard library: add '$IMPORT:'oop.class' at the top of the program"

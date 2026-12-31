@@ -30,6 +30,8 @@ FUNCTION UdtForward& (t$)
     'the number of the class t$, which a field of the class being read names before it is
     'declared
     IF validname(t$) = 0 OR lasttype >= 511 THEN EXIT FUNCTION
+    'not declared: '$IMPORT:'oop.class' is missing (StdLib_ExplainNameError$)
+    IF UCASE$(RTRIM$(t$)) = "QBNEX_OBJECTHEADER" THEN EXIT FUNCTION
     lasttype = lasttype + 1
     DO WHILE lasttype > UBOUND(udtenext): increaseUDTArrays: LOOP
     udtxname(lasttype) = t$
@@ -601,6 +603,7 @@ SUB ClassSyntax_QueueGenerated
     ClassSyntax_QueueFunction "NOTHING", "", "__QBNEX0_ROOT"
     ClassSyntax_QueueFunction "ISNULL", "(o AS __QBNEX0_ROOT)", "LONG"
     ClassSyntax_QueueFunction "SAME", "(o AS __QBNEX0_ROOT, p AS __QBNEX0_ROOT)", "LONG"
+    ClassSyntax_QueueDeferredLine "SUB __QBNEX0_DROP___QBNEX0_NOTHING: END SUB"
     ClassSyntax_QueueDeferredLine "SUB __QBNEX0_DROPTEXT (t AS STRING): END SUB"
     ClassSyntax_QueueDeferredLine "SUB __QBNEX0_DROPNUMBER (n AS _FLOAT): END SUB"
     FOR u = 1 TO classSyntaxRegistryCount
@@ -646,19 +649,22 @@ FUNCTION ClassSyntax_ConstructorTakes% (className$)
     ClassSyntax_ConstructorTakes% = (LEN(params) > 0)
 END FUNCTION
 
-FUNCTION ClassSyntax_Super$ (rest$)
+FUNCTION ClassSyntax_Super$ (rest$, atStart AS LONG)
     'SUPER in a method, with what follows it: the object as one of the base class. SUPER(...)
-    'is its constructor
+    'at the start of a statement is its constructor; any other SUPER is a name of the program
     DIM first AS STRING
     ClassSyntax_Super$ = "SUPER"
     first = LEFT$(StdLib_LTrimBlank$(rest$), 1)
     IF LEN(classSyntaxBaseName$) = 0 THEN
-        IF first = "." OR first = "(" THEN Give_Error "SUPER needs a class that EXTENDS another"
+        IF first = "." OR (first = "(" AND atStart <> 0) THEN Give_Error "SUPER needs a class that EXTENDS another"
         EXIT FUNCTION
     END IF
+    IF first <> "." AND (atStart = 0 OR first = "=") THEN EXIT FUNCTION
     IF classSyntaxMethodStatic THEN Give_Error "A STATIC method has no object: SUPER cannot be used": EXIT FUNCTION
     IF first = "." THEN
         ClassSyntax_Super$ = "__QBNEX0_AT_" + ClassSyntax_SafeIdentifier$(classSyntaxBaseName$) + "(self)"
+    ELSEIF LEN(ClassSyntax_FindHeader$(classSyntaxBaseName$, "CONSTRUCTOR")) = 0 THEN
+        ClassSyntax_Super$ = "__QBNEX0_DROP___QBNEX0_NOTHING" 'no constructor: nothing to do
     ELSE
         ClassSyntax_Super$ = "__QBNEX0_AT_" + ClassSyntax_SafeIdentifier$(classSyntaxBaseName$) + "(self).CONSTRUCTOR"
     END IF
