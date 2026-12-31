@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Colors for what a `CLASS` has since QBNex 3.2.0: `METHOD`, `PROPERTY GET` and
+  `PROPERTY SET`, `STATIC` methods, `CONSTRUCTOR`, `ME`, `SUPER`, `NEW` and
+  `NOTHING`, also in `DIM d AS NEW Dog(...)`.
+- The lines inside a `PROPERTY`, a `STATIC METHOD`, a `STATIC SUB` and a
+  `STATIC FUNCTION` are indented as you type.
+
 ## 1.3.2
 
 - Security: `minimatch` 11.0.31 (GHSA-p9q2-3w37-w9wr), which the language client uses.
