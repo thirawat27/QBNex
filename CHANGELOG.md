@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RESTORE label` finds its `DATA` in a program whose CLASS comes after a SUB.
 - A method with `OPTIONAL` parameters gets their defaults inside `$"{...}"` too.
 - A message about an argument of a method no longer counts the object as the first one.
+- Classes in a module of a package work as in the program itself. `NEW Num` that only the package used stopped the build with "Unregistered SUB/FUNCTION encountered", and `SUB` or `FUNCTION` members and methods named `Sub` or `Function` with "CLASS without END CLASS" or "Expected element-name AS type".
+- In a SUB of an imported module, `$"{n}"` with a parameter or local variable was 0 or empty without a message, `FOR EACH` did not compile, and neither did a variable with the name of its type (`DIM num AS Num`).
+- The parameters and variables of a method in an imported module no longer clash with a SUB of the program that has the same name.
+- A program with a CLASS can have a SUB or FUNCTION named `t`, `o`, `p` or `n`.
+- In a program with a CLASS, a parameter named `new` that is not the first one (`old AS LONG, new AS LONG`) no longer stops the build.
+- `qb fmt` and the editor take `Sub = 5` in a method named `Sub` for what it is, not for the start of a SUB.
 
 ## [3.1.0] - 2026-12-31
 

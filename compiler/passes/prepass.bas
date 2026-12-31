@@ -16,6 +16,7 @@ prepassLastLine:
         forceIncludeFromRoot$ = ""
         IF firstLine <> 0 THEN StdLib_PrepareHoistedImports: forceIncludeFromRoot$ = stdlibHeadFile$
         IF lastLine <> 0 AND LEN(stdlibBodyFile$) THEN forceIncludeFromRoot$ = stdlibBodyFile$
+        IF lastLine THEN stdlibBodyDue = 0
         firstLine = 0: lastLine = 0
         IF LEN(forceIncludeFromRoot$) THEN GOTO forceInclude_prepass
 forceIncludeCompleted_prepass:

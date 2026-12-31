@@ -274,6 +274,8 @@ DIM SHARED addmetadynamic AS INTEGER
 DIM SHARED addmetainclude AS STRING
 DIM SHARED importedModules AS STRING
 DIM SHARED stdlibHoisted AS STRING, stdlibHeadFile AS STRING, stdlibBodyFile AS STRING 'hoisted $IMPORT modules (imports.bas)
+DIM SHARED stdlibBodyDue AS LONG 'the procedures of the imported modules are still to come in this pass
+DIM SHARED stdlibMethodLine AS LONG 'the line is one of a method, fed behind its file
 DIM SHARED stdlibImportOrigins AS STRING, stdlibOriginNow AS STRING 'imports.bas: the $IMPORT line that brought each hoisted module in
 'imports.bas: the library's parameters and local variables read as QBNexLib_<name> (StdLib_HideLocals$)
 DIM SHARED stdlibHideLastFile AS STRING, stdlibHideLastIs AS INTEGER, stdlibHideScanned AS STRING, stdlibHideProcs AS STRING

@@ -2,3 +2,4 @@ alpha	1.0.0
 beta	1.0.0
 gamma	1.0.0
 mlkit	0.0.9
+classpkg	1.0.0

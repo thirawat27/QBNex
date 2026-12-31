@@ -783,6 +783,7 @@ SUB StdLib_HoistFile (path$, headText$, bodyText$, depth AS LONG)
     DIM incPath AS STRING
     DIM inBody AS INTEGER
     DIM inDeclare AS INTEGER
+    DIM inClass AS INTEGER
     DIM lineNo AS LONG
     DIM segStart AS LONG
     DIM p AS LONG
@@ -825,13 +826,18 @@ SUB StdLib_HoistFile (path$, headText$, bodyText$, depth AS LONG)
             END IF
             segStart = lineNo + 1
         ELSEIF inBody = 0 THEN
-            upperText = UCASE$(LTRIM$(lineText))
+            upperText = UCASE$(StdLib_LTrimBlank$(lineText))
             'SUB/FUNCTION prototypes inside DECLARE [DYNAMIC|CUSTOMTYPE|STATIC] LIBRARY
             '... END DECLARE are declarations: they stay in the head.
             IF inDeclare THEN
                 IF LEFT$(upperText, 11) = "END DECLARE" THEN inDeclare = 0
             ELSEIF LEFT$(upperText, 8) = "DECLARE " AND INSTR(upperText, " LIBRARY") > 0 THEN
                 inDeclare = -1
+            ELSEIF inClass THEN
+                'its SUBs and FUNCTIONs, and what a method named Sub gives ("Sub = 5"), are part of it
+                IF LEFT$(upperText, 9) = "END CLASS" THEN inClass = 0
+            ELSEIF LEFT$(upperText, 6) = "CLASS " THEN
+                inClass = -1
             ELSEIF LEFT$(upperText, 4) = "SUB " OR LEFT$(upperText, 9) = "FUNCTION " THEN
                 StdLib_EmitRange path$, segStart, lineNo - 1, 0, headText$, bodyText$
                 segStart = lineNo
@@ -885,6 +891,7 @@ SUB StdLib_PrepareHoistedImports
     syntaxExtUsesTry = 0
     stdlibHeadFile$ = ""
     stdlibBodyFile$ = ""
+    stdlibBodyDue = 0
     IF _FILEEXISTS(sourcefile$) = 0 THEN EXIT SUB
 
     text = StdLib_ReadText$(sourcefile$)
@@ -944,6 +951,7 @@ nextline:
         OPEN stdlibBodyFile$ FOR OUTPUT AS #fh
         PRINT #fh, bodyText;
         CLOSE #fh
+        stdlibBodyDue = -1
     END IF
 END SUB
 SUB StdLib_HoistIncludeImports (path$, headText$, bodyText$, depth AS LONG)
@@ -1146,15 +1154,15 @@ SUB StdLib_AddListNames (list$, names$, skip$, notThese$)
     NEXT
 END SUB
 
-'Finds the parameters and local variables (DIM, REDIM, STATIC, FOR) of every SUB and
-'FUNCTION of module file f$, once per file. A record per procedure in stdlibHideProcs$:
+'Finds the parameters and local variables (DIM, REDIM, STATIC, FOR) of every SUB,
+'FUNCTION and method of module file f$, once per file. A record per procedure in stdlibHideProcs$:
 'CHR$(0) file CHR$(1) MKL$(first line) MKL$(last line) "@NAME@NAME@" CHR$(2).
 SUB StdLib_ScanLocals (f$)
     DIM text AS STRING, lineText AS STRING, codeText AS STRING, st AS STRING, u AS STRING
     DIM fileKey AS STRING, names AS STRING, sharedNames AS STRING
     DIM p AS LONG, lineNo AS LONG, procStart AS LONG, pass AS LONG
     DIM q1 AS LONG, q2 AS LONG, k AS LONG
-    DIM inDeclare AS INTEGER
+    DIM inDeclare AS INTEGER, inClass AS INTEGER, begins AS INTEGER, ends AS INTEGER
 
     fileKey = CHR$(0) + UCASE$(f$) + CHR$(1)
     IF INSTR(stdlibHideScanned$, fileKey) THEN EXIT SUB
@@ -1163,19 +1171,29 @@ SUB StdLib_ScanLocals (f$)
     sharedNames = "@"
     'pass 1: the module's DIM SHARED names (a procedure may REDIM them); pass 2: the procedures
     FOR pass = 1 TO 2
-        p = 1: lineNo = 0: procStart = 0: inDeclare = 0
+        p = 1: lineNo = 0: procStart = 0: inDeclare = 0: inClass = 0
         DO WHILE p <= LEN(text)
             lineText = StdLib_NextPart$(text, p, CHR$(10))
             lineNo = lineNo + 1
             codeText = StdLib_CodeOf$(lineText)
             u = UCASE$(LTRIM$(RTRIM$(codeText)))
             IF RIGHT$(u, 1) = CHR$(13) THEN u = RTRIM$(LEFT$(u, LEN(u) - 1))
+            u = StdLib_LTrimBlank$(u)
+            begins = ClassSyntax_IsProcedureHeader%(u)
+            ends = (LEFT$(u, 7) = "END SUB" OR LEFT$(u, 12) = "END FUNCTION")
+            IF inClass THEN
+                IF ClassSyntax_IsMethodHeader%(u) THEN begins = -1
+                IF ClassSyntax_IsMethodEnd%(u) THEN ends = -1
+                IF u = "END CLASS" THEN inClass = 0: procStart = 0
+            ELSEIF procStart = 0 AND LEFT$(u, 6) = "CLASS " THEN
+                inClass = -1
+            END IF
             IF inDeclare THEN
                 IF LEFT$(u, 11) = "END DECLARE" THEN inDeclare = 0
             ELSEIF LEFT$(u, 8) = "DECLARE " THEN
                 IF INSTR(u, " LIBRARY") THEN inDeclare = -1
             ELSEIF procStart = 0 THEN
-                IF LEFT$(u, 4) = "SUB " OR LEFT$(u, 9) = "FUNCTION " THEN
+                IF begins THEN
                     procStart = lineNo
                     names = "@"
                     q1 = INSTR(codeText, "(")
@@ -1184,7 +1202,7 @@ SUB StdLib_ScanLocals (f$)
                 ELSEIF pass = 1 AND (LEFT$(u, 11) = "DIM SHARED " OR LEFT$(u, 13) = "REDIM SHARED ") THEN
                     StdLib_AddListNames MID$(u, INSTR(u, "SHARED ") + 7), sharedNames, "", ""
                 END IF
-            ELSEIF LEFT$(u, 7) = "END SUB" OR LEFT$(u, 12) = "END FUNCTION" THEN
+            ELSEIF ends THEN
                 IF pass = 2 AND LEN(names) > 1 THEN
                     stdlibHideProcs$ = stdlibHideProcs$ + fileKey + MKL$(procStart) + MKL$(lineNo) + names + CHR$(2)
                 END IF
@@ -1200,7 +1218,7 @@ SUB StdLib_ScanLocals (f$)
                         'from their DIM or REDIM, others can be SHARED ones of an imported module
                         IF LEFT$(st, 7) <> "SHARED " AND LEFT$(st, 10) <> "_PRESERVE " THEN StdLib_AddListNames st, names, "", sharedNames
                     ELSEIF LEFT$(st, 4) = "FOR " THEN
-                        StdLib_AddListNames MID$(st, 5), names, "", sharedNames
+                        StdLib_AddListNames MID$(st, 5), names, "@EACH@", sharedNames
                     END IF
                 LOOP WHILE LEN(u)
             END IF
@@ -1245,61 +1263,114 @@ END FUNCTION
 'Line lineNo of file f$ as the compiler reads it: in a standard library module, the
 'parameters and local variables of the procedure it belongs to become QBNexLib_<name>.
 'Strings, comments, members after a dot and &H/&O/&B literals stay as written.
-FUNCTION StdLib_HideLocals$ (f$, lineNo AS LONG, lineText$)
-    DIM names AS STRING, r AS STRING, w AS STRING
+FUNCTION StdLib_HideLocals$ (f$, lineNo AS LONG, sourceLine$)
+    DIM lineText AS STRING, names AS STRING, r AS STRING, w AS STRING, before AS STRING, opens AS INTEGER, starts AS INTEGER
     DIM i AS LONG, j AS LONG, c AS LONG, pc AS LONG, segStart AS LONG
 
-    StdLib_HideLocals$ = lineText$
+    StdLib_HideLocals$ = sourceLine$
     IF StdLib_IsModuleFile%(f$) = 0 THEN EXIT FUNCTION
     StdLib_ScanLocals f$
     names = StdLib_LocalsAt$(f$, lineNo)
     IF LEN(names) < 3 THEN EXIT FUNCTION
+    lineText = sourceLine$
+    'the {name} of a $"..." are names too
+    IF INSTR(lineText, "$" + CHR$(34)) THEN lineText = SyntaxExt_Interpolate$(lineText)
+    StdLib_HideLocals$ = lineText
     segStart = 1
+    starts = -1
     i = 1
-    DO WHILE i <= LEN(lineText$)
-        c = ASC(lineText$, i)
+    DO WHILE i <= LEN(lineText)
+        c = ASC(lineText, i)
         IF c = 34 THEN
-            j = INSTR(i + 1, lineText$, CHR$(34))
-            IF j = 0 THEN j = LEN(lineText$)
+            j = INSTR(i + 1, lineText, CHR$(34))
+            IF j = 0 THEN j = LEN(lineText)
             i = j + 1
         ELSEIF c = 39 THEN
             EXIT DO
         ELSEIF (c >= 65 AND c <= 90) OR (c >= 97 AND c <= 122) THEN
             j = i + 1
-            DO WHILE j <= LEN(lineText$)
-                pc = ASC(lineText$, j)
+            DO WHILE j <= LEN(lineText)
+                pc = ASC(lineText, j)
                 IF (pc >= 65 AND pc <= 90) OR (pc >= 97 AND pc <= 122) OR (pc >= 48 AND pc <= 57) OR pc = 95 THEN j = j + 1 ELSE EXIT DO
             LOOP
-            w = MID$(lineText$, i, j - i)
+            w = MID$(lineText, i, j - i)
             pc = 0
-            IF i > 1 THEN pc = ASC(lineText$, i - 1)
+            IF i > 1 THEN pc = ASC(lineText, i - 1)
             IF UCASE$(w) = "REM" THEN EXIT DO
             IF pc <> 46 AND pc <> 38 THEN
-                IF INSTR(names, "@" + UCASE$(w) + "@") THEN
-                    r = r + MID$(lineText$, segStart, i - segStart) + "QBNexLib_" + w
+                w = UCASE$(w)
+                'AS Num and NEW Num name a type, also with a variable num; OPEN f$ AS n and
+                'NAME a$ AS b$ do not
+                IF (w = "OPEN" OR w = "NAME") AND INSTR(" (" + CHR$(9) + CHR$(34), MID$(lineText, j, 1)) > 0 THEN opens = -1
+                IF INSTR(names, "@" + w + "@") = 0 THEN
+                ELSEIF opens = 0 AND (before = "AS" OR before = "NEW") THEN
+                ELSEIF StdLib_IsKeywordHere%(lineText, w, j, before, starts) THEN
+                ELSE
+                    r = r + MID$(lineText, segStart, i - segStart) + "QBNexLib_" + MID$(lineText, i, j - i)
                     segStart = j
                 END IF
+                before = w
+                starts = (w = "THEN" OR w = "ELSE" OR (w = "STATIC" AND starts <> 0))
             END IF
             i = j
         ELSEIF (c >= 48 AND c <= 57) OR c = 95 THEN
             'digits run into a name: 1E5, x1, a_b
             j = i + 1
-            DO WHILE j <= LEN(lineText$)
-                pc = ASC(lineText$, j)
+            DO WHILE j <= LEN(lineText)
+                pc = ASC(lineText, j)
                 IF (pc >= 65 AND pc <= 90) OR (pc >= 97 AND pc <= 122) OR (pc >= 48 AND pc <= 57) OR pc = 95 THEN j = j + 1 ELSE EXIT DO
             LOOP
             i = j
         ELSE
+            IF c <> 32 AND c <> 9 THEN before = CHR$(c): starts = (c = 58)
+            IF c = 58 THEN opens = 0
             i = i + 1
         END IF
     LOOP
-    IF segStart > 1 THEN StdLib_HideLocals$ = r + MID$(lineText$, segStart)
+    IF segStart > 1 THEN StdLib_HideLocals$ = r + MID$(lineText, segStart)
+END FUNCTION
+
+'The words of CLASS, TRY, FOR EACH and OPTIONAL are not reserved: a parameter can be named
+'method. Whether word w$, which ends before position after, is such a word where it stands.
+'before$: the word or character before it; starts: it begins a statement.
+FUNCTION StdLib_IsKeywordHere% (lineText$, w$, after AS LONG, before$, starts AS INTEGER)
+    DIM i AS LONG, c AS STRING, following AS STRING
+
+    IF INSTR(" METHOD PROPERTY CONSTRUCTOR GET SET LET NEW EACH IN OPTIONAL TRY CATCH FINALLY ENUM ", " " + w$ + " ") = 0 THEN EXIT FUNCTION
+    i = after
+    DO WHILE i <= LEN(lineText$)
+        IF ASC(lineText$, i) <> 32 AND ASC(lineText$, i) <> 9 THEN EXIT DO
+        i = i + 1
+    LOOP
+    c = MID$(lineText$, i, 1)
+    following = UCASE$(StdLib_LeadingName$(MID$(lineText$, i)))
+    SELECT CASE w$
+        CASE "METHOD", "PROPERTY", "CONSTRUCTOR"
+            IF before$ = "END" OR before$ = "EXIT" THEN StdLib_IsKeywordHere% = -1: EXIT FUNCTION
+            IF starts THEN StdLib_IsKeywordHere% = (LEN(following) > 0 OR c = "_" OR (w$ = "CONSTRUCTOR" AND c <> "="))
+        CASE "GET", "SET", "LET"
+            StdLib_IsKeywordHere% = (before$ = "PROPERTY")
+        CASE "NEW"
+            IF LEN(following) = 0 OR INSTR("=(,", before$) = 0 THEN EXIT FUNCTION
+            StdLib_IsKeywordHere% = (INSTR(" THEN ELSE GOTO GOSUB TO STEP AND OR XOR EQV IMP MOD IS AS FOR _ANDALSO _ORELSE ", " " + following + " ") = 0)
+        CASE "EACH"
+            StdLib_IsKeywordHere% = (before$ = "FOR" AND c <> "=")
+        CASE "IN"
+            StdLib_IsKeywordHere% = (UCASE$(LEFT$(StdLib_LTrimBlank$(lineText$), 9)) = "FOR EACH " AND LEN(following) > 0 AND before$ <> "EACH")
+        CASE "OPTIONAL"
+            StdLib_IsKeywordHere% = (LEN(following) > 0 AND following <> "AS")
+        CASE ELSE 'TRY, CATCH name, FINALLY, ENUM name
+            IF before$ = "END" THEN StdLib_IsKeywordHere% = -1: EXIT FUNCTION
+            IF starts THEN StdLib_IsKeywordHere% = (LEN(c) = 0 OR c = "'" OR LEN(following) > 0)
+    END SELECT
 END FUNCTION
 
 'The program's own names may not start with QBNexLib_ (StdLib_HideLocals$).
 FUNCTION StdLib_ReservedName% (n$)
     IF UCASE$(LEFT$(n$, 9)) <> "QBNEXLIB_" THEN EXIT FUNCTION
     IF StdLib_InModuleLine% THEN EXIT FUNCTION
+    'the methods of a module's classes come behind it (NextDeferredLine$)
+    IF stdlibMethodLine THEN IF INSTR(stdlibHideProcs$, "@" + UCASE$(ClassSyntax_RemoveTypeSuffix$(MID$(n$, 10))) + "@") THEN EXIT FUNCTION
     stdlibReservedHit$ = n$
     StdLib_ReservedName% = -1
 END FUNCTION

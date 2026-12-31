@@ -65,6 +65,13 @@ findstr /x /c:"ok" "%TMPDIR%\module_redim.out" >nul || (
     echo [FAIL] a module cannot resize all arrays of another module
     set "FAIL=1"
 )
+rem the classes of a package
+"%QB%" run "%REPO_ROOT%\tests\fixtures\module_class.bas" -q -o "%TMPDIR%\module_class.exe" < NUL > "%TMPDIR%\module_class.out" 2>&1
+findstr /x /c:"ok" "%TMPDIR%\module_class.out" >nul || (
+    echo [FAIL] the classes of a package do not work as in a program
+    type "%TMPDIR%\module_class.out"
+    set "FAIL=1"
+)
 rem a package library that cannot be read stops the build (it became an empty file)
 xcopy /e /i /q "%REPO_ROOT%\tests\fixtures\package_lib" "%TMPDIR%\store" >nul
 mkdir "%TMPDIR%\store\plib\1.0.0\lib"

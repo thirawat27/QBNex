@@ -48,6 +48,14 @@ if ! QBNEX_PACKAGES="$REPO_ROOT/tests/fixtures/package_store" "$QB" run "$REPO_R
   fail=1
 fi
 
+# the classes of a package
+if ! QBNEX_PACKAGES="$REPO_ROOT/tests/fixtures/package_store" "$QB" run "$REPO_ROOT/tests/fixtures/module_class.bas" -q \
+  -o "$TMPDIR_SMOKE/module_class" < /dev/null > "$TMPDIR_SMOKE/module_class.out" 2>&1 || ! grep -qx 'ok' "$TMPDIR_SMOKE/module_class.out"; then
+  echo "[FAIL] the classes of a package do not work as in a program"
+  cat "$TMPDIR_SMOKE/module_class.out"
+  fail=1
+fi
+
 # a package library that cannot be read stops the build (it became an empty file); root reads all
 if [ "$(id -u)" != 0 ]; then
   cp -R "$REPO_ROOT/tests/fixtures/package_lib" "$TMPDIR_SMOKE/store"

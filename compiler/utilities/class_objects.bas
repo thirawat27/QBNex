@@ -219,7 +219,7 @@ FUNCTION ClassSyntax_LowerNew$ (codeText AS STRING)
         ELSE
             word = MID$(text, ClassSyntax_SkipLeftSpaces&(text, i - 1) + 0, 1)
             IF j > i + 3 AND LEN(nameText) > 0 AND syntaxExtMainPass <> 0 AND INSTR("=(,", word) > 0 THEN
-                IF INSTR(" THEN ELSE GOTO GOSUB TO STEP AND OR XOR EQV IMP MOD IS FOR _ANDALSO _ORELSE ", " " + UCASE$(nameText) + " ") = 0 THEN Give_Error "NEW needs the name of a class: " + nameText + " is none": EXIT FUNCTION
+                IF INSTR(" THEN ELSE GOTO GOSUB TO STEP AND OR XOR EQV IMP MOD IS AS FOR _ANDALSO _ORELSE ", " " + UCASE$(nameText) + " ") = 0 THEN Give_Error "NEW needs the name of a class: " + nameText + " is none": EXIT FUNCTION
             END IF
             i = i + 3
         END IF
@@ -602,20 +602,21 @@ SUB ClassSyntax_QueueGenerated
         IF udtxforward(u) THEN Give_Error "The class " + RTRIM$(udtxcname(u)) + ", which a field names, is not declared": EXIT SUB
     NEXT
     IF syntaxExtMainPass = 0 THEN ClassSyntax_FindOverrides
+    'their parameters have names no program has: a SUB T would clash with a "t" here
     ClassSyntax_QueueFunction "NOTHING", "", "__QBNEX0_ROOT"
-    ClassSyntax_QueueFunction "ISNULL", "(o AS __QBNEX0_ROOT)", "LONG"
-    ClassSyntax_QueueFunction "SAME", "(o AS __QBNEX0_ROOT, p AS __QBNEX0_ROOT)", "LONG"
+    ClassSyntax_QueueFunction "ISNULL", "(__QBNEX0_O AS __QBNEX0_ROOT)", "LONG"
+    ClassSyntax_QueueFunction "SAME", "(__QBNEX0_O AS __QBNEX0_ROOT, __QBNEX0_P AS __QBNEX0_ROOT)", "LONG"
     ClassSyntax_QueueDeferredLine "SUB __QBNEX0_DROP___QBNEX0_NOTHING: END SUB"
-    ClassSyntax_QueueDeferredLine "SUB __QBNEX0_DROPTEXT (t AS STRING): END SUB"
-    ClassSyntax_QueueDeferredLine "SUB __QBNEX0_DROPNUMBER (n AS _FLOAT): END SUB"
+    ClassSyntax_QueueDeferredLine "SUB __QBNEX0_DROPTEXT (__QBNEX0_T AS STRING): END SUB"
+    ClassSyntax_QueueDeferredLine "SUB __QBNEX0_DROPNUMBER (__QBNEX0_N AS _FLOAT): END SUB"
     FOR u = 1 TO classSyntaxRegistryCount
         className = classSyntaxRegistryName(u)
-        ClassSyntax_QueueDeferredLine "SUB __QBNEX0_DROP_" + className + " (o AS " + className + "): END SUB"
-        ClassSyntax_QueueFunction "ISA_" + className, "(o AS __QBNEX0_ROOT)", "LONG"
-        ClassSyntax_QueueFunction "CLONE_" + className, "(o AS " + className + ")", className
+        ClassSyntax_QueueDeferredLine "SUB __QBNEX0_DROP_" + className + " (__QBNEX0_O AS " + className + "): END SUB"
+        ClassSyntax_QueueFunction "ISA_" + className, "(__QBNEX0_O AS __QBNEX0_ROOT)", "LONG"
+        ClassSyntax_QueueFunction "CLONE_" + className, "(__QBNEX0_O AS " + className + ")", className
         'the emitter makes the object, this fills in what it starts with
-        ClassSyntax_QueueDeferredLine "SUB __QBNEX0_INIT_" + className + " (self AS " + className + ")"
-        ClassSyntax_QueueDeferredLine "    self.Header.ClassID = __QBNEX_CLASSID_" + className + "&"
+        ClassSyntax_QueueDeferredLine "SUB __QBNEX0_INIT_" + className + " (__QBNEX0_O AS " + className + ")"
+        ClassSyntax_QueueDeferredLine "    __QBNEX0_O.Header.ClassID = __QBNEX_CLASSID_" + className + "&"
         ClassSyntax_QueueDeferredLine "END SUB"
     NEXT
     p = 2
@@ -629,9 +630,9 @@ SUB ClassSyntax_QueueGenerated
         IF LEN(header) THEN ClassSyntax_SplitHeader header, kindText, generatedName, params, returnClause
         IF LEN(params) THEN header = "(" + params + ")" ELSE header = ""
         ClassSyntax_QueueDeferredLine "FUNCTION __QBNEX0_" + nameText + " " + header + " AS " + className
-        ClassSyntax_QueueDeferredLine "    DIM qbnexNew AS " + className
-        IF LEN(generatedName) THEN ClassSyntax_QueueDeferredLine "    " + generatedName + " qbnexNew" + ClassSyntax_ArgList$(params)
-        ClassSyntax_QueueDeferredLine "    __QBNEX0_" + nameText + " = qbnexNew"
+        ClassSyntax_QueueDeferredLine "    DIM __QBNEX0_OBJECT AS " + className
+        IF LEN(generatedName) THEN ClassSyntax_QueueDeferredLine "    " + generatedName + " __QBNEX0_OBJECT" + ClassSyntax_ArgList$(params)
+        ClassSyntax_QueueDeferredLine "    __QBNEX0_" + nameText + " = __QBNEX0_OBJECT"
         ClassSyntax_QueueDeferredLine "END FUNCTION"
     LOOP
 END SUB

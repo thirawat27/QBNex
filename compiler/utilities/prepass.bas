@@ -174,6 +174,7 @@ FUNCTION NextDeferredLine$
     DIM rest AS STRING
     DIM p AS LONG
 
+    stdlibMethodLine = -1
     IF classSyntaxActive THEN Give_Error "CLASS without END CLASS": EXIT FUNCTION
     lineText = ClassSyntax_DequeueDeferredLine$
     IF LEFT$(lineText, 1) = CHR$(1) THEN
@@ -210,11 +211,13 @@ FUNCTION NextMainFileLine$
     END IF
 
     text = NextSourceLine$
+    stdlibMethodLine = 0
     IF text <> CHR$(13) THEN
         NextMainFileLine$ = TopLevelRuntime_ProcessLine$(ClassSyntax_ProcessLine$(text))
         EXIT FUNCTION
     END IF
-    IF LEN(classSyntaxDeferredQueue$) = 0 THEN ClassSyntax_QueueGenerated: IF Error_Happened THEN EXIT FUNCTION
+    'behind the procedures of the imported modules too, which use NEW and declare classes
+    IF LEN(classSyntaxDeferredQueue$) = 0 AND stdlibBodyDue = 0 THEN ClassSyntax_QueueGenerated: IF Error_Happened THEN EXIT FUNCTION
     IF LEN(classSyntaxDeferredQueue$) THEN
         text = NextDeferredLine$
     ELSE

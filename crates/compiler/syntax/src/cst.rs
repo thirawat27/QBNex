@@ -481,6 +481,8 @@ fn classify(text: &str, tokens: &[Token], stmt: &[u32], within: Option<BlockKind
         "WEND" => Role::Close(BlockKind::While, 1),
         "SELECT" => Role::Open(BlockKind::Select),
         "CASE" => Role::Middle(BlockKind::Select),
+        // `Sub = 5`: what a method named Sub gives
+        "SUB" | "FUNCTION" if in_class && sig.get(1).is_some_and(|t| t.text(text) == "=") => Role::Plain,
         "SUB" => Role::Open(BlockKind::Sub),
         "FUNCTION" => Role::Open(BlockKind::Function),
         // (names of commands that are not reserved too: `TYPE point`, `TYPE key`)
@@ -848,6 +850,8 @@ mod tests {
         assert_eq!(depths(src), vec![0, 1, 1, 2, 1, 1, 2, 3, 2, 1, 1, 2, 1, 1, 2, 1, 1, 1, 0, 0]);
         assert_eq!(messages("CLASS c\nCONSTRUCTOR(n AS LONG)\nEND CONSTRUCTOR\nEND CLASS\n"), Vec::<String>::new());
         assert_eq!(messages("CLASS c\nMETHOD m\nEND CLASS\n"), vec!["METHOD without END METHOD"]);
+        // what a method named Sub or Function gives opens nothing
+        assert_eq!(messages("CLASS c\nMETHOD Sub AS LONG\nSub = 5\nEND METHOD\nMETHOD Function AS LONG\nFunction = 6\nEND METHOD\nEND CLASS\n"), Vec::<String>::new());
         // PROPERTY and STATIC members; STATIC with a field opens nothing
         let src = "CLASS c\nSTATIC n AS LONG = 1\nPROPERTY GET Size AS LONG\nSize = 2\nEND PROPERTY\nPROPERTY SET Size (v AS LONG)\nEXIT PROPERTY\nEND PROPERTY\nSTATIC SUB Hi\nEND SUB\nSTATIC METHOD Two ()\nEND METHOD\nEND CLASS\nproperty = 1\n";
         assert_eq!(messages(src), Vec::<String>::new());
