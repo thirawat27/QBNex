@@ -44,7 +44,7 @@ qb-ext = { path = "../../runtime/ext" }
 # INSTR / _INSTRREV substring search
 memchr = "2.8"
 # builtin call arguments without an allocation per call
-smallvec = "1.16"
+smallvec = "2.0"
 
 [dev-dependencies]
 # benchmarks (benches/load.rs)
